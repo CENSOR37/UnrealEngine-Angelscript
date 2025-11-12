@@ -77,6 +77,9 @@ namespace UE::Dataflow
 		DATAFLOW_NODE_REGISTER_CREATION_FACTORY(FCollectionSelectionByAttrDataflowNode);
 		DATAFLOW_NODE_REGISTER_CREATION_FACTORY(FGeometrySelectionToVertexSelectionDataflowNode);
 		DATAFLOW_NODE_REGISTER_CREATION_FACTORY(FCollectionSelectInternalFacesDataflowNode);
+		DATAFLOW_NODE_REGISTER_CREATION_FACTORY(FCollectionSelectTransformStringDataflowNode);
+		DATAFLOW_NODE_REGISTER_CREATION_FACTORY(FCollectionSetTransformStringValueDataflowNode);
+			;
 
 		// generic input nodes
 		DATAFLOW_NODE_REGISTER_CREATION_FACTORY(FCollectionSelectionSetOperationDataflowNode);
@@ -100,7 +103,7 @@ void FCollectionTransformSelectionAllDataflowNode::Evaluate(UE::Dataflow::FConte
 		const TArray<int32>& SelectionArr = TransformSelectionFacade.SelectAll();
 
 		FDataflowTransformSelection NewTransformSelection;
-		NewTransformSelection.Initialize(InCollection.NumElements(FGeometryCollection::TransformGroup), false);
+		NewTransformSelection.InitializeFromCollection(InCollection, false);
 		NewTransformSelection.SetFromArray(SelectionArr);
 
 		SetValue(Context, MoveTemp(NewTransformSelection), &TransformSelection);
@@ -299,7 +302,7 @@ void FCollectionTransformSelectionNoneDataflowNode::Evaluate(UE::Dataflow::FCont
 		const TArray<int32>& SelectionArr = TransformSelectionFacade.SelectNone();
 
 		FDataflowTransformSelection NewTransformSelection;
-		NewTransformSelection.Initialize(InCollection.NumElements(FGeometryCollection::TransformGroup), false);
+		NewTransformSelection.InitializeFromCollection(InCollection, false);
 		NewTransformSelection.SetFromArray(SelectionArr);
 
 		SetValue(Context, MoveTemp(NewTransformSelection), &TransformSelection);
@@ -337,7 +340,7 @@ void FCollectionTransformSelectionRandomDataflowNode::Evaluate(UE::Dataflow::FCo
 		const TArray<int32>& SelectionArr = TransformSelectionFacade.SelectRandom(bDeterministic, RandomSeedVal, RandomThresholdVal);
 
 		FDataflowTransformSelection NewTransformSelection;
-		NewTransformSelection.Initialize(InCollection.NumElements(FGeometryCollection::TransformGroup), false);
+		NewTransformSelection.InitializeFromCollection(InCollection, false);
 		NewTransformSelection.SetFromArray(SelectionArr);
 
 		SetValue(Context, MoveTemp(NewTransformSelection), &TransformSelection);
@@ -359,7 +362,7 @@ void FCollectionTransformSelectionRootDataflowNode::Evaluate(UE::Dataflow::FCont
 		const TArray<int32>& SelectionArr = TransformSelectionFacade.SelectRootBones();
 
 		FDataflowTransformSelection NewTransformSelection;
-		NewTransformSelection.Initialize(InCollection.NumElements(FGeometryCollection::TransformGroup), false);
+		NewTransformSelection.InitializeFromCollection(InCollection, false);
 		NewTransformSelection.SetFromArray(SelectionArr);
 
 		SetValue(Context, MoveTemp(NewTransformSelection), &TransformSelection);
@@ -379,10 +382,8 @@ void FCollectionTransformSelectionCustomDataflowNode::Evaluate(UE::Dataflow::FCo
 
 		if (InCollection.HasGroup(FGeometryCollection::TransformGroup))
 		{
-			const int32 NumTransforms = InCollection.NumElements(FGeometryCollection::TransformGroup);
-
 			FDataflowTransformSelection NewTransformSelection;
-			NewTransformSelection.Initialize(NumTransforms, false);
+			NewTransformSelection.InitializeFromCollection(InCollection, false);
 
 			const FString InBoneIndices = GetValue<FString>(Context, &BoneIndicies);
 
@@ -394,15 +395,17 @@ void FCollectionTransformSelectionCustomDataflowNode::Evaluate(UE::Dataflow::FCo
 				if (IndexStr.IsNumeric())
 				{
 					int32 Index = FCString::Atoi(*IndexStr);
-					if (Index >= 0 && Index < NumTransforms)
+					if (NewTransformSelection.IsValidIndex(Index))
 					{
 						NewTransformSelection.SetSelected(Index);
 					}
 					else
 					{
 						// ERROR: INVALID INDEX
-						FString ErrorStr = "Invalid specified index found.";
-						UE_LOG(LogTemp, Error, TEXT("[Dataflow ERROR] %s"), *ErrorStr);
+						Context.Error(FString::Printf(
+							TEXT("Index %d is not a valid vertex index for transform group size %d."),
+							Index, NewTransformSelection.Num()),
+							this);
 					}
 				}
 			}
@@ -499,10 +502,8 @@ void FCollectionTransformSelectionCustomDataflowNode_v2::Evaluate(UE::Dataflow::
 
 		if (InCollection.HasGroup(FGeometryCollection::TransformGroup))
 		{
-			const int32 NumTransforms = InCollection.NumElements(FGeometryCollection::TransformGroup);
-
 			FDataflowTransformSelection NewTransformSelection;
-			NewTransformSelection.Initialize(NumTransforms, false);
+			NewTransformSelection.InitializeFromCollection(InCollection, false);
 
 			const FString InBoneIndices = GetValue(Context, &BoneIndices);
 
@@ -545,21 +546,22 @@ void FCollectionTransformSelectionFromIndexArrayDataflowNode::Evaluate(UE::Dataf
 
 		if (InCollection.HasGroup(FGeometryCollection::TransformGroup))
 		{
-			const int32 NumTransforms = InCollection.NumElements(FGeometryCollection::TransformGroup);
-
 			const TArray<int32>& InBoneIndices = GetValue(Context, &BoneIndices);
 
 			FDataflowTransformSelection NewTransformSelection;
-			NewTransformSelection.Initialize(NumTransforms, false);
+			NewTransformSelection.InitializeFromCollection(InCollection, false);
 			for (int32 SelectedIdx : InBoneIndices)
 			{
-				if (SelectedIdx >= 0 && SelectedIdx < NumTransforms)
+				if (NewTransformSelection.IsValidIndex(SelectedIdx))
 				{
 					NewTransformSelection.SetSelected(SelectedIdx);
 				}
 				else
 				{
-					UE_LOG(LogChaos, Error, TEXT("[Dataflow ERROR] Invalid selection index %d is outside valid bone index range [0, %d)"), SelectedIdx, NumTransforms);
+					Context.Error(FString::Printf(
+							TEXT("Index %d is not a valid vertex index for transform group size %d."),
+							SelectedIdx, NewTransformSelection.Num()),
+							this);
 				}
 			}
 
@@ -708,7 +710,7 @@ void FCollectionTransformSelectionTargetLevelDataflowNode::Evaluate(UE::Dataflow
 		const TArray<int32> AllAtLevel = TransformSelectionFacade.GetBonesExactlyAtLevel(InTargetLevel, bSkipEmbedded);
 
 		FDataflowTransformSelection NewTransformSelection;
-		NewTransformSelection.Initialize(OutCollection.NumElements(FGeometryCollection::TransformGroup), false);
+		NewTransformSelection.InitializeFromCollection(OutCollection, false);
 		NewTransformSelection.SetFromArray(AllAtLevel);
 
 		SetValue(Context, MoveTemp(NewTransformSelection), &TransformSelection);
@@ -749,7 +751,7 @@ void FCollectionTransformSelectionLeafDataflowNode::Evaluate(UE::Dataflow::FCont
 		const TArray<int32>& SelectionArr = TransformSelectionFacade.SelectLeaf();
 
 		FDataflowTransformSelection NewTransformSelection;
-		NewTransformSelection.Initialize(InCollection.NumElements(FGeometryCollection::TransformGroup), false);
+		NewTransformSelection.InitializeFromCollection(InCollection, false);
 		NewTransformSelection.SetFromArray(SelectionArr);
 
 		SetValue(Context, MoveTemp(NewTransformSelection), &TransformSelection);
@@ -774,7 +776,7 @@ void FCollectionTransformSelectionClusterDataflowNode::Evaluate(UE::Dataflow::FC
 		const TArray<int32>& SelectionArr = TransformSelectionFacade.SelectLeaf(); // used to be buggy SelectCluster() - see comment above 
 
 		FDataflowTransformSelection NewTransformSelection;
-		NewTransformSelection.Initialize(InCollection.NumElements(FGeometryCollection::TransformGroup), false);
+		NewTransformSelection.InitializeFromCollection(InCollection, false);
 		NewTransformSelection.SetFromArray(SelectionArr);
 
 		SetValue(Context, MoveTemp(NewTransformSelection), &TransformSelection);
@@ -795,7 +797,7 @@ void FCollectionTransformSelectionClusterDataflowNode_v2::Evaluate(UE::Dataflow:
 		const TArray<int32>& SelectionArr = TransformSelectionFacade.SelectCluster(); 
 
 		FDataflowTransformSelection NewTransformSelection;
-		NewTransformSelection.Initialize(InCollection.NumElements(FGeometryCollection::TransformGroup), false);
+		NewTransformSelection.InitializeFromCollection(InCollection, false);
 		NewTransformSelection.SetFromArray(SelectionArr);
 
 		SetValue(Context, MoveTemp(NewTransformSelection), &TransformSelection);
@@ -819,7 +821,7 @@ void FCollectionTransformSelectionBySizeDataflowNode::Evaluate(UE::Dataflow::FCo
 		const TArray<int32>& SelectionArr = TransformSelectionFacade.SelectBySize(InSizeMin, InSizeMax, bInclusive, bInsideRange, bUseRelativeSize);
 
 		FDataflowTransformSelection NewTransformSelection;
-		NewTransformSelection.Initialize(InCollection.NumElements(FGeometryCollection::TransformGroup), false);
+		NewTransformSelection.InitializeFromCollection(InCollection, false);
 		NewTransformSelection.SetFromArray(SelectionArr);
 
 		SetValue(Context, MoveTemp(NewTransformSelection), &TransformSelection);
@@ -845,7 +847,7 @@ void FCollectionTransformSelectionByVolumeDataflowNode::Evaluate(UE::Dataflow::F
 		const TArray<int32>& SelectionArr = TransformSelectionFacade.SelectByVolume(InVolumeMin, InVolumeMax, bInclusive, bInsideRange);
 
 		FDataflowTransformSelection NewTransformSelection;
-		NewTransformSelection.Initialize(InCollection.NumElements(FGeometryCollection::TransformGroup), false);
+		NewTransformSelection.InitializeFromCollection(InCollection, false);
 		NewTransformSelection.SetFromArray(SelectionArr);
 
 		SetValue(Context, MoveTemp(NewTransformSelection), &TransformSelection);
@@ -881,7 +883,7 @@ void FCollectionTransformSelectionInBoxDataflowNode::Evaluate(UE::Dataflow::FCon
 		}
 
 		FDataflowTransformSelection NewTransformSelection;
-		NewTransformSelection.Initialize(InCollection.NumElements(FGeometryCollection::TransformGroup), false);
+		NewTransformSelection.InitializeFromCollection(InCollection, false);
 		NewTransformSelection.SetFromArray(SelectionArr);
 
 		SetValue(Context, MoveTemp(NewTransformSelection), &TransformSelection);
@@ -946,7 +948,7 @@ void FCollectionTransformSelectionInSphereDataflowNode::Evaluate(UE::Dataflow::F
 		}
 
 		FDataflowTransformSelection NewTransformSelection;
-		NewTransformSelection.Initialize(InCollection.NumElements(FGeometryCollection::TransformGroup), false);
+		NewTransformSelection.InitializeFromCollection(InCollection, false);
 		NewTransformSelection.SetFromArray(SelectionArr);
 
 		SetValue(Context, MoveTemp(NewTransformSelection), &TransformSelection);
@@ -999,7 +1001,7 @@ void FCollectionTransformSelectionByFloatAttrDataflowNode::Evaluate(UE::Dataflow
 		const TArray<int32>& SelectionArr = TransformSelectionFacade.SelectByFloatAttribute(GroupName, AttrName, InMin, InMax, bInclusive, bInsideRange);
 
 		FDataflowTransformSelection NewTransformSelection;
-		NewTransformSelection.Initialize(InCollection.NumElements(FGeometryCollection::TransformGroup), false);
+		NewTransformSelection.InitializeFromCollection(InCollection, false);
 		NewTransformSelection.SetFromArray(SelectionArr);
 
 		SetValue(Context, MoveTemp(NewTransformSelection), &TransformSelection);
@@ -1055,7 +1057,7 @@ void FCollectionTransformSelectionByIntAttrDataflowNode::Evaluate(UE::Dataflow::
 		const TArray<int32>& SelectionArr = TransformSelectionFacade.SelectByIntAttribute(GroupName, AttrName, InMin, InMax, bInclusive, bInsideRange);
 
 		FDataflowTransformSelection NewTransformSelection;
-		NewTransformSelection.Initialize(InCollection.NumElements(FGeometryCollection::TransformGroup), false);
+		NewTransformSelection.InitializeFromCollection(InCollection, false);
 		NewTransformSelection.SetFromArray(SelectionArr);
 
 		SetValue(Context, MoveTemp(NewTransformSelection), &TransformSelection);
@@ -1075,10 +1077,8 @@ void FCollectionVertexSelectionCustomDataflowNode::Evaluate(UE::Dataflow::FConte
 
 		if (InCollection.HasGroup(FGeometryCollection::VerticesGroup))
 		{
-			const int32 NumVertices = InCollection.NumElements(FGeometryCollection::VerticesGroup);
-
 			FDataflowVertexSelection NewVertexSelection;
-			NewVertexSelection.Initialize(NumVertices, false);
+			NewVertexSelection.InitializeFromCollection(InCollection, false);
 
 			const FString InVertexIndices = GetValue<FString>(Context, &VertexIndicies);
 
@@ -1090,15 +1090,17 @@ void FCollectionVertexSelectionCustomDataflowNode::Evaluate(UE::Dataflow::FConte
 				if (IndexStr.IsNumeric())
 				{
 					int32 Index = FCString::Atoi(*IndexStr);
-					if (Index >= 0 && Index < NumVertices)
+					if (NewVertexSelection.IsValidIndex(Index))
 					{
 						NewVertexSelection.SetSelected(Index);
 					}
 					else
 					{
 						// ERROR: INVALID INDEX
-						FString ErrorStr = "Invalid specified index found.";
-						UE_LOG(LogTemp, Error, TEXT("[Dataflow ERROR] %s"), *ErrorStr);
+						Context.Error(FString::Printf(
+							TEXT("Index %d is not a valid vertex index for vertex group size %d."),
+							Index, NewVertexSelection.Num()),
+							this);
 					}
 				}
 			}
@@ -1125,10 +1127,8 @@ void FCollectionFaceSelectionCustomDataflowNode::Evaluate(UE::Dataflow::FContext
 
 		if (InCollection.HasGroup(FGeometryCollection::FacesGroup))
 		{
-			const int32 NumFaces = InCollection.NumElements(FGeometryCollection::FacesGroup);
-
 			FDataflowFaceSelection NewFaceSelection;
-			NewFaceSelection.Initialize(NumFaces, false);
+			NewFaceSelection.InitializeFromCollection(InCollection, false);
 
 			const FString InFaceIndices = GetValue<FString>(Context, &FaceIndicies);
 
@@ -1140,14 +1140,16 @@ void FCollectionFaceSelectionCustomDataflowNode::Evaluate(UE::Dataflow::FContext
 				if (IndexStr.IsNumeric())
 				{
 					const int32 Index = FCString::Atoi(*IndexStr);
-					if (Index >= 0 && Index < NumFaces)
+					if (NewFaceSelection.IsValidIndex(Index))
 					{
 						NewFaceSelection.SetSelected(Index);
 					}
 					else
 					{
-						// ERROR: INVALID INDEX
-						UE_LOG(LogTemp, Error, TEXT("[Dataflow ERROR] Invalid specified index found."));
+						Context.Error(FString::Printf(
+							TEXT("Index %d is not a valid vertex index for face group size %d."),
+							Index, NewFaceSelection.Num()),
+							this);
 					}
 				}
 			}
@@ -1179,7 +1181,7 @@ void FCollectionSelectionConvertDataflowNode::Evaluate(UE::Dataflow::FContext& C
 			const TArray<int32>& SelectionArr = TransformSelectionFacade.ConvertVertexSelectionToTransformSelection(InVertexSelection.AsArray(), bAllElementsMustBeSelected);
 
 			FDataflowTransformSelection NewTransformSelection;
-			NewTransformSelection.Initialize(InCollection.NumElements(FGeometryCollection::TransformGroup), false);
+			NewTransformSelection.InitializeFromCollection(InCollection, false);
 			NewTransformSelection.SetFromArray(SelectionArr);
 
 			SetValue(Context, MoveTemp(NewTransformSelection), &TransformSelection);
@@ -1193,7 +1195,7 @@ void FCollectionSelectionConvertDataflowNode::Evaluate(UE::Dataflow::FContext& C
 			const TArray<int32>& SelectionArr = TransformSelectionFacade.ConvertFaceSelectionToTransformSelection(InFaceSelection.AsArray(), bAllElementsMustBeSelected);
 
 			FDataflowTransformSelection NewTransformSelection;
-			NewTransformSelection.Initialize(InCollection.NumElements(FGeometryCollection::TransformGroup), false);
+			NewTransformSelection.InitializeFromCollection(InCollection, false);
 			NewTransformSelection.SetFromArray(SelectionArr);
 
 			SetValue(Context, MoveTemp(NewTransformSelection), &TransformSelection);
@@ -1215,7 +1217,7 @@ void FCollectionSelectionConvertDataflowNode::Evaluate(UE::Dataflow::FContext& C
 			const TArray<int32>& SelectionArr = TransformSelectionFacade.ConvertVertexSelectionToFaceSelection(InVertexSelection.AsArray(), bAllElementsMustBeSelected);
 
 			FDataflowFaceSelection NewFaceSelection;
-			NewFaceSelection.Initialize(InCollection.NumElements(FGeometryCollection::FacesGroup), false);
+			NewFaceSelection.InitializeFromCollection(InCollection, false);
 			NewFaceSelection.SetFromArray(SelectionArr);
 
 			SetValue(Context, MoveTemp(NewFaceSelection), &FaceSelection);
@@ -1229,7 +1231,7 @@ void FCollectionSelectionConvertDataflowNode::Evaluate(UE::Dataflow::FContext& C
 			const TArray<int32>& SelectionArr = TransformSelectionFacade.ConvertTransformSelectionToFaceSelection(InTransformSelection.AsArray());
 
 			FDataflowFaceSelection NewFaceSelection;
-			NewFaceSelection.Initialize(InCollection.NumElements(FGeometryCollection::FacesGroup), false);
+			NewFaceSelection.InitializeFromCollection(InCollection, false);
 			NewFaceSelection.SetFromArray(SelectionArr);
 
 			SetValue(Context, MoveTemp(NewFaceSelection), &FaceSelection);
@@ -1251,7 +1253,7 @@ void FCollectionSelectionConvertDataflowNode::Evaluate(UE::Dataflow::FContext& C
 			const TArray<int32>& SelectionArr = TransformSelectionFacade.ConvertFaceSelectionToVertexSelection(InFaceSelection.AsArray());
 
 			FDataflowVertexSelection NewVertexSelection;
-			NewVertexSelection.Initialize(InCollection.NumElements(FGeometryCollection::VerticesGroup), false);
+			NewVertexSelection.InitializeFromCollection(InCollection, false);
 			NewVertexSelection.SetFromArray(SelectionArr);
 
 			SetValue(Context, MoveTemp(NewVertexSelection), &VertexSelection);
@@ -1265,7 +1267,7 @@ void FCollectionSelectionConvertDataflowNode::Evaluate(UE::Dataflow::FContext& C
 			const TArray<int32>& SelectionArr = TransformSelectionFacade.ConvertTransformSelectionToVertexSelection(InTransformSelection.AsArray());
 
 			FDataflowVertexSelection NewVertexSelection;
-			NewVertexSelection.Initialize(InCollection.NumElements(FGeometryCollection::VerticesGroup), false);
+			NewVertexSelection.InitializeFromCollection(InCollection, false);
 			NewVertexSelection.SetFromArray(SelectionArr);
 
 			SetValue(Context, MoveTemp(NewVertexSelection), &VertexSelection);
@@ -1562,10 +1564,10 @@ void FCollectionSelectionByAttrDataflowNode::Evaluate(UE::Dataflow::FContext& Co
 		{
 			if (InCollection.HasAttribute(AttributeName, GroupName))
 			{
-				const int32 NumFaces = InCollection.NumElements(GroupName);
+				const int32 GroupSize = InCollection.NumElements(GroupName);
 
 				FDataflowSelection NewGenericSelection;
-				NewGenericSelection.Initialize(NumFaces, false);
+				NewGenericSelection.Initialize(GroupSize, false);
 
 				CreateSelectionFromAttr(InCollection,
 					GroupName,
@@ -1610,6 +1612,13 @@ void FCollectionSelectionByAttrDataflowNode::Evaluate(UE::Dataflow::FContext& Co
 					OutMaterialSelection.Initialize(NewGenericSelection);
 				}
 				SetValue(Context, MoveTemp(OutMaterialSelection), &MaterialSelection);
+				
+				FDataflowCurveSelection OutCurveSelection;
+				if (GroupName == UE::Dataflow::Private::GetAttributeFromEnumAsName(ESelectionByAttrGroup::Curves))
+				{
+					OutCurveSelection.Initialize(NewGenericSelection);
+				}
+				SetValue(Context, MoveTemp(OutCurveSelection), &CurveSelection);
 
 				return;
 			}
@@ -1620,6 +1629,7 @@ void FCollectionSelectionByAttrDataflowNode::Evaluate(UE::Dataflow::FContext& Co
 		SetValue(Context, FDataflowTransformSelection(), &TransformSelection);
 		SetValue(Context, FDataflowGeometrySelection(), &GeometrySelection);
 		SetValue(Context, FDataflowMaterialSelection(), &MaterialSelection);
+		SetValue(Context, FDataflowCurveSelection(), &CurveSelection);
 	}
 	else if (Out->IsA<FManagedArrayCollection>(&Collection))
 	{
@@ -1632,11 +1642,10 @@ void FGeometrySelectionToVertexSelectionDataflowNode::Evaluate(UE::Dataflow::FCo
 	if (Out->IsA<FDataflowVertexSelection>(&VertexSelection))
 	{
 		const FManagedArrayCollection& InCollection = GetValue<FManagedArrayCollection>(Context, &Collection);
-		const int32 NumVertices = InCollection.NumElements(FGeometryCollection::VerticesGroup);
 		const int32 NumGeometries = InCollection.NumElements(FGeometryCollection::GeometryGroup);
 		
 		FDataflowVertexSelection InVertexSelection;
-		InVertexSelection.Initialize(NumVertices, false);
+		InVertexSelection.InitializeFromCollection(InCollection, false);
 		const TManagedArray<int32>* VertexStart = InCollection.FindAttributeTyped<int32>("VertexStart", FGeometryCollection::GeometryGroup);
 		const TManagedArray<int32>* VertexCount = InCollection.FindAttributeTyped<int32>("VertexCount", FGeometryCollection::GeometryGroup);
 		TArray<int32> InGeometryIndexArray;
@@ -1801,7 +1810,7 @@ void FCollectionSelectInternalFacesDataflowNode::Evaluate(UE::Dataflow::FContext
 		const int32 TotalNumFaces = InCollection.NumElements(FGeometryCollection::FacesGroup);
 
 		FDataflowFaceSelection OutFaceSelection;
-		OutFaceSelection.Initialize(TotalNumFaces, false);
+		OutFaceSelection.InitializeFromCollection(InCollection, false);
 
 		if (TransformIndexFromGeometry && FaceStart && FaceCount && InternalFaces)
 		{
@@ -1843,5 +1852,123 @@ void FCollectionSelectInternalFacesDataflowNode::Evaluate(UE::Dataflow::FContext
 			}
 		}
 		SetValue(Context, OutFaceSelection, &FaceSelection);
+	}
+}
+
+/////////////////////////////////////////////////////////////////////////////////
+
+FCollectionSelectTransformStringDataflowNode::FCollectionSelectTransformStringDataflowNode(const UE::Dataflow::FNodeParameters& InParam, FGuid InGuid)
+	: FDataflowNode(InParam, InGuid)
+{
+	RegisterInputConnection(&Collection);
+	RegisterInputConnection(&SearchText);
+	RegisterInputConnection(&Attribute).SetCanHidePin(true).SetPinIsHidden(true);
+
+	RegisterOutputConnection(&Collection, &Collection);
+	RegisterOutputConnection(&TransformSelection);
+}
+
+void FCollectionSelectTransformStringDataflowNode::Evaluate(UE::Dataflow::FContext& Context, const FDataflowOutput* Out) const
+{
+	if (Out->IsA(&Collection))
+	{
+		SafeForwardInput(Context, &Collection, &Collection);
+	}
+	else if (Out->IsA(&TransformSelection))
+	{
+		const FManagedArrayCollection& InCollection = GetValue(Context, &Collection);
+		const FString& InSearchText = GetValue(Context, &SearchText);
+		const FString& InAttributeName = GetValue(Context, &Attribute);
+
+		FDataflowTransformSelection OutSelection;
+		OutSelection.InitFromArray(InCollection, {});
+
+		const TManagedArray<FString>* StringAttribute = InCollection.FindAttributeTyped<FString>(FName(InAttributeName), FTransformCollection::TransformGroup);
+		if (StringAttribute)
+		{
+			const int32 Num = StringAttribute->Num();
+			for (int32 Index = 0; Index < Num; Index++)
+			{
+				const FString& Value = (*StringAttribute)[Index];
+
+				bool bSelect = false;
+				switch (Method)
+				{
+				case EDataflowCollectionSelectionByNameMethod::Exact:
+					bSelect = (Value == InSearchText);
+					break;
+				case EDataflowCollectionSelectionByNameMethod::StartsWith:
+					bSelect = Value.StartsWith(InSearchText, ESearchCase::CaseSensitive);
+					break;
+				case EDataflowCollectionSelectionByNameMethod::EndsWith:
+					bSelect = Value.EndsWith(InSearchText, ESearchCase::CaseSensitive);
+					break;
+				case EDataflowCollectionSelectionByNameMethod::Contains:
+					bSelect = Value.Contains(InSearchText, ESearchCase::CaseSensitive);
+					break;
+				}
+				if (bSelect)
+				{
+					OutSelection.SetSelected(Index);
+				}
+				else
+				{
+					OutSelection.SetNotSelected(Index);
+				}
+			}
+		}
+		SetValue(Context, OutSelection, &TransformSelection);
+	}
+}
+
+//////////////////////////////////////////////////////////////////////////////////////
+FCollectionSetTransformStringValueDataflowNode::FCollectionSetTransformStringValueDataflowNode(const UE::Dataflow::FNodeParameters& InParam, FGuid InGuid)
+	: FDataflowNode(InParam, InGuid)
+{
+	RegisterInputConnection(&Collection);
+	RegisterInputConnection(&TextToSet);
+	RegisterInputConnection(&TransformSelection);
+	RegisterInputConnection(&Attribute).SetCanHidePin(true).SetPinIsHidden(true);
+
+	RegisterOutputConnection(&Collection, &Collection);
+}
+
+void FCollectionSetTransformStringValueDataflowNode::Evaluate(UE::Dataflow::FContext& Context, const FDataflowOutput* Out) const
+{
+	if (Out->IsA(&Collection))
+	{
+		FManagedArrayCollection CollectionToUpdate = GetValue(Context, &Collection);
+		FString InTextToSet = GetValue(Context, &TextToSet);
+		const FString& InAttributeName = GetValue(Context, &Attribute);
+
+		FDataflowTransformSelection InSelection = GetValue(Context, &TransformSelection);
+		if (!IsConnected(&TransformSelection))
+		{
+			InSelection.InitFromArray(CollectionToUpdate, {});
+			InSelection.Invert();
+		}
+
+		const FString StringFormat = InTextToSet
+			.Replace(TEXT("{Current}"), TEXT("{0}"))
+			.Replace(TEXT("{Index}"), TEXT("{1}"));
+
+		// make sure we have the right format
+		// todo : add the ability to choose the attribute ?
+		TManagedArray<FString>* StringAttribute = CollectionToUpdate.FindAttributeTyped<FString>(FName(InAttributeName), FTransformCollection::TransformGroup);
+		if (StringAttribute)
+		{
+			const int32 Num = StringAttribute->Num();
+			int32 SelectionIndex = 0;
+			for (int32 Index = 0; Index < Num; Index++)
+			{
+				if (InSelection.IsSelected(Index))
+				{
+					const FString& CurrentValue = (*StringAttribute)[Index];
+					(*StringAttribute)[Index] = FString::Format(*StringFormat, { CurrentValue, SelectionIndex });
+					SelectionIndex++;
+				}
+			}
+		}
+		SetValue(Context, MoveTemp(CollectionToUpdate), &Collection);
 	}
 }

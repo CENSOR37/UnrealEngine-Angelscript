@@ -30,7 +30,7 @@ namespace AutomationTool
 	[ParamHelp("run", "Run the game after it is built (including server, if -server)", ParamType = typeof(bool))]
 	[ParamHelp("zenstore", "Save cooked output data to the Zen storage server", ParamType = typeof(bool))]
 	[ParamHelp("iterate", "Uses the iterative cooking/deploy", ParamType = typeof(bool))]
-	[ParamHelp("snapshot", "Imports the most recently published project snapshot (if cooking, this forces the use of -cookincremental)", ParamType = typeof(bool))]
+	[ParamHelp("snapshot", "Imports the most recently published project snapshot (if cooking, this forces the use of -forcerecook=false)", ParamType = typeof(bool))]
 	[ParamHelp("cookincremental", "Cooks incrementally using previously-cooked data or a published snapshot as a base", ParamType = typeof(bool))]
 	public interface IProjectParamsHelpers
 	{
@@ -313,11 +313,13 @@ namespace AutomationTool
 			this.DiscVersion = InParams.DiscVersion;
             this.DLCIncludeEngineContent = InParams.DLCIncludeEngineContent;
 			this.DLCActLikePatch = InParams.DLCActLikePatch;
+			this.DLCSkipNamedPak = InParams.DLCSkipNamedPak;
 			this.DLCPakPluginFile = InParams.DLCPakPluginFile;
 			this.DLCOverrideCookedSubDir = InParams.DLCOverrideCookedSubDir;
 			this.DLCOverrideStagedSubDir = InParams.DLCOverrideStagedSubDir;
 			this.DLCOverrideCryptoSettings = InParams.DLCOverrideCryptoSettings;
 			this.DLCOverrideEncryptionKeyGuid = InParams.DLCOverrideEncryptionKeyGuid;
+			this.StageOnlyCookedLocalizationForGameFeatures = InParams.StageOnlyCookedLocalizationForGameFeatures;
 			this.DiffCookedContentPath = InParams.DiffCookedContentPath;
             this.AdditionalBuildOptions = InParams.AdditionalBuildOptions;
             this.AdditionalCookerOptions = InParams.AdditionalCookerOptions;
@@ -367,6 +369,7 @@ namespace AutomationTool
             this.UnversionedCookedContent = InParams.UnversionedCookedContent;
 			this.OptionalContent = InParams.OptionalContent;
 			this.SkipCookingEditorContent = InParams.SkipCookingEditorContent;
+			this.SkipCookingErrorSummary = InParams.SkipCookingErrorSummary;
 			this.FileServer = InParams.FileServer;
 			this.DedicatedServer = InParams.DedicatedServer;
 			this.Client = InParams.Client;
@@ -455,6 +458,10 @@ namespace AutomationTool
 			this.SessionLabel = InParams.SessionLabel;
 			this.ProjectDescriptor = InParams.ProjectDescriptor;
 			this.Upload = InParams.Upload;
+			this.ApplyIoStoreOnDemand = InParams.ApplyIoStoreOnDemand;
+			this.CreateDefaultOnDemandPakRule = InParams.CreateDefaultOnDemandPakRule;
+			this.GenerateOptionalPakForNonChunkedBuild = InParams.GenerateOptionalPakForNonChunkedBuild;
+			this.GenerateOnDemandPakForNonChunkedBuild = InParams.GenerateOnDemandPakForNonChunkedBuild;
 			this.XcodeBuildOptions = InParams.XcodeBuildOptions;
 			this.bMakeMacNative = InParams.bMakeMacNative;
 		}
@@ -524,6 +531,7 @@ namespace AutomationTool
             bool? EncryptPakIndex = null,
 			bool? EncryptEverything = null,
 			bool? SkipCookingEditorContent = null,
+			bool? SkipCookingErrorSummary = null,
             string AdditionalCookerOptions = null,
 			string OriginalReleaseVersion = null,
 			string BasedOnReleaseVersion = null,
@@ -546,6 +554,8 @@ namespace AutomationTool
             bool? DLCIncludeEngineContent = null,
 			bool? DLCPakPluginFile = null,
 			bool? DLCActLikePatch = null,
+			bool? DLCSkipNamedPak = null,
+			bool? StageOnlyCookedLocalizationForGameFeatures = null,
 			bool? CrashReporter = null,
 			bool? DedicatedServer = null,
 			bool? Client = null,
@@ -637,6 +647,9 @@ namespace AutomationTool
 			ParamList<string> InMapsToRebuildHLOD = null,
 			ParamList<string> TitleID = null,
 			string Upload = null,
+			bool? CreateDefaultOnDemandPakRule = null,
+			bool? GenerateOptionalPakForNonChunkedBuild = null,
+			bool? GenerateOnDemandPakForNonChunkedBuild = null,
 			string XcodeBuildOptions = null,
 			bool bMakeMacNative = false
 			)
@@ -767,8 +780,11 @@ namespace AutomationTool
             this.DLCIncludeEngineContent = GetParamValueIfNotSpecified(Command, DLCIncludeEngineContent, this.DLCIncludeEngineContent, "DLCIncludeEngineContent");
 			this.DLCPakPluginFile = GetParamValueIfNotSpecified(Command, DLCPakPluginFile, this.DLCPakPluginFile, "DLCPakPluginFile");
 			this.DLCActLikePatch = GetParamValueIfNotSpecified(Command, DLCActLikePatch, this.DLCActLikePatch, "DLCActLikePatch");
+			this.DLCSkipNamedPak = GetParamValueIfNotSpecified(Command, DLCSkipNamedPak, this.DLCSkipNamedPak, "DLCSkipNamedPak");
 			this.DLCOverrideCookedSubDir = ParseParamValueIfNotSpecified(Command, DLCOverrideCookedSubDir, "DLCOverrideCookedSubDir", null);
 			this.DLCOverrideStagedSubDir = ParseParamValueIfNotSpecified(Command, DLCOverrideStagedSubDir, "DLCOverrideStagedSubDir", null);
+
+			this.StageOnlyCookedLocalizationForGameFeatures = GetParamValueIfNotSpecified(Command, StageOnlyCookedLocalizationForGameFeatures, this.StageOnlyCookedLocalizationForGameFeatures, "StageOnlyCookedLocalizationForGameFeatures");
 
 			this.SkipCook = GetParamValueIfNotSpecified(Command, SkipCook, this.SkipCook, "skipcook");
 			if (this.SkipCook)
@@ -831,6 +847,7 @@ namespace AutomationTool
             this.UnversionedCookedContent = GetOptionalParamValueIfNotSpecified(Command, UnversionedCookedContent, this.UnversionedCookedContent, "UnversionedCookedContent", "VersionCookedContent");
 			this.OptionalContent = GetOptionalParamValueIfNotSpecified(Command, OptionalContent, this.OptionalContent, "editoroptional", "noeditoroptional");
 			this.SkipCookingEditorContent = GetParamValueIfNotSpecified(Command, SkipCookingEditorContent, this.SkipCookingEditorContent, "SkipCookingEditorContent");
+			this.SkipCookingErrorSummary = GetParamValueIfNotSpecified(Command, SkipCookingErrorSummary, this.SkipCookingErrorSummary, "SkipCookingErrorSummary");
 			this.Compressed = GetParamValueIfNotSpecified(Command, Compressed, this.Compressed, "compressed");
 			this.ForceUncompressed = GetParamValueIfNotSpecified(Command, ForceUncompressed, this.ForceUncompressed, "ForceUncompressed");
 			this.UseMergedModules = GetParamValueIfNotSpecified(Command, UseMergedModules, this.UseMergedModules, "UseMergedModules");
@@ -1091,6 +1108,11 @@ namespace AutomationTool
 				// Required to force the project to use chunk manifests
 				this.Manifests = true;
 			}
+
+			this.CreateDefaultOnDemandPakRule = GetParamValueIfNotSpecified(Command, CreateDefaultOnDemandPakRule, false, "CreateDefaultOnDemandPakRule") || this.ApplyIoStoreOnDemand;
+
+			this.GenerateOptionalPakForNonChunkedBuild = GetParamValueIfNotSpecified(Command, GenerateOptionalPakForNonChunkedBuild, false, "GenerateOptionalPakForNonChunkedBuild");
+			this.GenerateOnDemandPakForNonChunkedBuild = GetParamValueIfNotSpecified(Command, GenerateOnDemandPakForNonChunkedBuild, false, "GenerateOnDemandPakForNonChunkedBuild");
 
 			this.XcodeBuildOptions = ParseParamValueIfNotSpecified(Command, XcodeBuildOptions, "xcodebuildoptions", null);
 			this.bMakeMacNative = GetParamValueIfNotSpecified(Command, null, this.bMakeMacNative, "macnative");
@@ -1843,7 +1865,13 @@ namespace AutomationTool
         /// </summary>
         public string InternationalizationPreset;
 
-        /// <summary>
+		/// <summary>
+		/// Include all tag mapping ini files when staging
+		/// </summary>
+		[Help("StageTagMappingConfigFiles", "Include all tag mapping ini files when staging")]
+		public bool StageTagMappingConfigFiles;
+
+		/// <summary>
 		/// Cook: While cooking clean up packages as we go along rather then cleaning everything (and potentially having to reload some of it) when we run out of space
 		/// </summary>
 		[Help("CookPartialgc", "while cooking clean up packages as we are done with them rather then cleaning everything up when we run out of space")]
@@ -1969,6 +1997,17 @@ namespace AutomationTool
 		public string DLCOverrideEncryptionKeyGuid;
 
 		/// <summary>
+		/// When true the DLC Name will not be added to the generated pak files.
+		/// </summary>
+		public bool DLCSkipNamedPak = false;
+
+		/// <summary>
+		/// When true only the GameFeaturePlugins that are cooked will have thier GameFeaturePlugin data staged.
+		/// This check is performed by looking for a cooked GameFeatureData asset within the GameFeaturePlugin expected folder.
+		/// </summary>
+		public bool StageOnlyCookedLocalizationForGameFeatures = false;
+
+		/// <summary>
 		/// After cook completes diff the cooked content against another cooked content directory.
 		///  report all errors to the log
 		/// </summary>
@@ -2070,6 +2109,9 @@ namespace AutomationTool
         /// </summary>
 		[Help("SkipCookingEditorContent", "Skips content under /Engine/Editor when cooking")]
         public bool SkipCookingEditorContent;
+
+		[Help("SkipCookingErrorSummary", "Skips error summary when cooking")]
+		public bool SkipCookingErrorSummary;
 
 		/// <summary>
 		/// Cook: Uses the iterative deploy, command line: -iterativedeploy or -iterate
@@ -2466,6 +2508,15 @@ namespace AutomationTool
 
 		[Help("applyiostoreondemand", "Forces IoStoreOnDemand to be enabled for the project even if it is not set up for it")]
 		public bool ApplyIoStoreOnDemand { get; }
+
+		[Help("createdefaultondemandpakrule", "Creates a default pakfile rule for OnDemand data if no other such rule exists. The default rule will include all bulkdata types.")]
+		public bool CreateDefaultOnDemandPakRule { get; }
+
+		[Help("GenerateOptionalPakForNonChunkedBuild", "When true non chunked builds will attempt to generate an optional pak for optional bulk data.")]
+		public bool GenerateOptionalPakForNonChunkedBuild { get; }
+
+		[Help("GenerateOnDemandPakForNonChunkedBuild", "When true non chunked builds will attempt to generate an OnDemand pak. Will also force ApplyIoStoreOnDemand to true")]
+		public bool GenerateOnDemandPakForNonChunkedBuild { get; }
 
 		[Help("XcodeBuildOptions", "Extra options to pass to xcodebuild")]
 		public string XcodeBuildOptions { get; set; }
@@ -3374,6 +3425,7 @@ namespace AutomationTool
 				Logger.LogDebug("UnversionedCookedContent={UnversionedCookedContent}", UnversionedCookedContent);
 				Logger.LogDebug("OptionalContent={OptionalContent}", OptionalContent);
 				Logger.LogDebug("SkipCookingEditorContent={SkipCookingEditorContent}", SkipCookingEditorContent);
+				Logger.LogDebug("SkipCookingErrorSummary={SkipCookingErrorSummary}", SkipCookingErrorSummary);
                 Logger.LogDebug("GeneratePatch={GeneratePatch}", GeneratePatch);
 				Logger.LogDebug("AddPatchLevel={AddPatchLevel}", AddPatchLevel);
 				Logger.LogDebug("DiscVersion={DiscVersion}", DiscVersion);

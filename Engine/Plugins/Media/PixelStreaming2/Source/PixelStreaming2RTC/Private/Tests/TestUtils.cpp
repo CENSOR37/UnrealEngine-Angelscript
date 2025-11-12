@@ -11,9 +11,8 @@
 #include "PixelStreaming2PluginSettings.h"
 #include "UtilsAsync.h"
 #include "VideoProducer.h"
-#include "SocketUtils.h"
-
 #include "SocketSubsystem.h"
+#include "SocketUtils.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 
@@ -24,7 +23,7 @@ namespace UE::PixelStreaming2
 		// Start of IANA un-registerable ports (49152 - 65535)
 		static int NextStreamerPort = 49152;
 		NextStreamerPort = GetNextAvailablePort(NextStreamerPort);
-		return NextStreamerPort++;
+		return NextStreamerPort;
 	}
 
 	int32 TestUtils::NextPlayerPort()
@@ -32,7 +31,7 @@ namespace UE::PixelStreaming2
 		// Half of IANA un-registerable ports (49152 - 65535)
 		static int NextPlayerPort = 57344;
 		NextPlayerPort = GetNextAvailablePort(NextPlayerPort);
-		return NextPlayerPort++;
+		return NextPlayerPort;
 	}
 
 	/* ---------- Latent Automation Commands ----------- */
@@ -145,10 +144,17 @@ namespace UE::PixelStreaming2
 				UE_LOG(LogPixelStreaming2RTC, Log, TEXT("%s"), *WidthTestString);
 			}
 
-			EpicRtcPixelFormat Format = Buffer->GetFormat();
-			if (Format != EpicRtcPixelFormat::I420)
+			FEpicRtcVideoBuffer* const BaseFrameBuffer = static_cast<FEpicRtcVideoBuffer*>(Buffer.GetReference());
+			if (!BaseFrameBuffer)
+			{
+				UE_LOG(LogPixelStreaming2RTC, Error, TEXT("Invalid frame buffer"));
+				return true;
+			}
+
+			if (BaseFrameBuffer->GetBufferFormat() != PixelCaptureBufferFormat::FORMAT_I420)
 			{
 				UE_LOG(LogPixelStreaming2RTC, Error, TEXT("Invalid Pixel Format"));
+				return true;
 			}
 
 			uint8_t* DataY = reinterpret_cast<uint8_t*>(Buffer->GetData());
@@ -223,32 +229,7 @@ namespace UE::PixelStreaming2
 		return *bComplete.Get(); // Not connected or timed out so run this latent test again next frame
 	}
 
-	bool FWaitForPlayerTrackOrTimeout::Update()
-	{
-		double DeltaTime = FPlatformTime::Seconds() - StartTime;
-		if (DeltaTime > TimeoutSeconds)
-		{
-			UE_LOG(LogPixelStreaming2RTC, Error, TEXT("Player timed out waiting for a track."));
-			return true;
-		}
-		return *bComplete.Get();
-	}
-
-	bool FWaitAndCheckBool::Update()
-	{
-		double DeltaTime = FPlatformTime::Seconds() - StartTime;
-		if (DeltaTime > WaitSeconds)
-		{
-			if ((*bCheck.Get()) != bExpectedValue)
-			{
-				UE_LOGFMT(LogPixelStreaming2RTC, Error, "FWaitAndCheckBool failed. Expected [{0}] but got [{1}]", bExpectedValue, *bCheck.Get());
-			}
-			return true;
-		}
-		return false; // We keep updating this until the timeout is complete and then we check that there's no tracks added
-	}
-
-	bool FWAitForBoolOrTimeout::Update()
+	bool FWaitForBoolOrTimeout::Update()
 	{
 		double DeltaTime = FPlatformTime::Seconds() - StartTime;
 		if (DeltaTime > WaitSeconds)
@@ -267,80 +248,22 @@ namespace UE::PixelStreaming2
 		return false; // We keep updating this until the timeout is complete and then we check that there's no tracks added
 	}
 
-	bool FWaitAndCheckStreamerBool::Update()
-	{
-		double DeltaTime = FPlatformTime::Seconds() - StartTime;
-		if (DeltaTime > WaitSeconds)
-		{
-			if ((*bCheck.Get()) != bExpectedValue)
-			{
-				UE_LOGFMT(LogPixelStreaming2RTC, Error, "{0} failed. Expected [{1}] but got [{2}]", CheckName, bExpectedValue, *bCheck.Get());
-			}
-			return true;
-		}
-		return false; // We keep updating this until the timeout is complete and then we check that there's no tracks added
-	}
-
-	bool FWaitForStreamerDataChannelMessageOrTimeout::Update()
-	{
-		double DeltaTime = FPlatformTime::Seconds() - StartTime;
-		if (DeltaTime > TimeoutSeconds)
-		{
-			UE_LOG(LogPixelStreaming2RTC, Error, TEXT("Streamer timed out waiting for a datachannel message."));
-			return true;
-		}
-		return *bComplete.Get(); // Not connected or timed out so run this latent test again next frame
-	}
-
-	bool FSubscribePlayerAfterStreamerConnectedOrTimeout::Update()
-	{
-		if (OutPlayer->Subscribe(StreamerName))
-		{
-			return true;
-		}
-
-		double DeltaTime = FPlatformTime::Seconds() - StartTime;
-		if (DeltaTime > TimeoutSeconds)
-		{
-			UE_LOG(LogPixelStreaming2RTC, Error, TEXT("Timed out waiting to subscribe player."));
-			return true;
-		}
-		return false; // Not connected or timed out so run this latent test again next frame
-	}
-
-	bool FCleanupAll::Update()
-	{
-		if (OutPlayer)
-		{
-			OutPlayer.Reset();
-		}
-
-		if (OutStreamer)
-		{
-			OutStreamer->StopStreaming();
-			OutStreamer.Reset();
-		}
-
-		if (OutSignallingServer)
-		{
-			OutSignallingServer->Stop();
-			OutSignallingServer.Reset();
-		}
-
-		// Restore media directions back to default
-		SetMediaDirection(EMediaType::Audio, EMediaDirection::Bidirectional);
-		SetMediaDirection(EMediaType::Video, EMediaDirection::Bidirectional);
-		return true;
-	}
-
 	bool FCleanupAllPlayers::Update()
 	{
-		for(TSharedPtr<FMockPlayer>& Player : OutPlayers)
+		bool bPlayersReset = false;
+		for (TSharedPtr<FMockPlayer>& Player : OutPlayers)
 		{
 			if (Player)
 			{
 				Player.Reset();
+				bPlayersReset = true;
 			}
+		}
+
+		if (bPlayersReset)
+		{
+			// If the players have been reset, we need to wait a frame as their websockets need to tick to properly close
+			return false;
 		}
 
 		if (OutStreamer)
@@ -365,6 +288,18 @@ namespace UE::PixelStreaming2
 	{
 		Func();
 		return true;
+	}
+
+	bool FCheckLambdaOrTimeout::Update()
+	{
+		const double DeltaTime = FPlatformTime::Seconds() - StartTime;
+		if (DeltaTime > TimeoutSeconds)
+		{
+			UE_LOGFMT(LogPixelStreaming2RTC, Error, "Timed out waiting for lambda [{0}] to return true.", CheckName);
+			return true;
+		}
+
+		return Func();
 	}
 
 	/* ---------- Utility functions ----------- */
@@ -398,7 +333,7 @@ namespace UE::PixelStreaming2
 	TSharedPtr<IPixelStreaming2Streamer> CreateStreamer(const FString& StreamerName, int StreamerPort)
 	{
 		TSharedPtr<IPixelStreaming2Streamer> OutStreamer = IPixelStreaming2Module::Get().CreateStreamer(StreamerName);
-		OutStreamer->SetVideoProducer(FVideoProducer::Create());
+		OutStreamer->SetVideoProducer(FVideoProducerBase::Create());
 		OutStreamer->SetConnectionURL(FString::Printf(TEXT("ws://127.0.0.1:%d"), StreamerPort));
 
 		OutStreamer->OnStreamingStarted().AddLambda([](IPixelStreaming2Streamer*) {

@@ -9,6 +9,8 @@
 #include "ILiveLinkClient.h"
 #include "ILiveLinkModule.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(LiveLinkHubMessages)
+
 const FName UE::LiveLinkHub::Private::LiveLinkHubProviderType = TEXT("LiveLinkHub");
 FName FLiveLinkHubMessageAnnotation::ProviderTypeAnnotation = TEXT("ProviderType");
 FName FLiveLinkHubMessageAnnotation::AutoConnectModeAnnotation = TEXT("AutoConnect");
@@ -111,22 +113,26 @@ void FLiveLinkHubTimecodeSettings::AssignTimecodeSettingsAsProviderToEngine() co
 	{
 		TOptional<FLiveLinkSubjectKey> Target = UE::LiveLinkHubMessages::Private::FindSubjectKey(LiveLinkClient, SubjectName);
 
+		FName ObjectName = MakeUniqueObjectName(GEngine, ULiveLinkTimecodeProvider::StaticClass(), "DefaultLiveLinkTimecodeProvider");
+		ULiveLinkTimecodeProvider* LiveLinkProvider = NewObject<ULiveLinkTimecodeProvider>(GEngine, ObjectName);
+
 		if (Target)
 		{
-			FName ObjectName = MakeUniqueObjectName(GEngine, ULiveLinkTimecodeProvider::StaticClass(), "DefaultLiveLinkTimecodeProvider");
-			ULiveLinkTimecodeProvider* LiveLinkProvider = NewObject<ULiveLinkTimecodeProvider>(GEngine, ObjectName);
 			LiveLinkProvider->SetTargetSubjectKey(*Target);
-			LiveLinkProvider->OverrideFrameRate = DesiredFrameRate;
-			LiveLinkProvider->FrameDelay = FrameDelay;
-			LiveLinkProvider->BufferSize = BufferSize;
-
-			GEngine->SetTimecodeProvider(LiveLinkProvider);
-			UE_LOG(LogLiveLinkHubMessages, Display, TEXT("Live Link Timecode provider assigned to %s."), *SubjectName.ToString());
 		}
 		else
 		{
-			UE_LOG(LogLiveLinkHubMessages, Warning, TEXT("Failed to assign Live Link Timecode provider to %s."), *SubjectName.ToString());
+			// Create a mock subject key in order to match a subject when it comes online.
+			LiveLinkProvider->SetTargetSubjectKey(FLiveLinkSubjectKey{ FGuid{}, SubjectName });
+			UE_LOG(LogLiveLinkHubMessages, Warning, TEXT("Assigned tiemcode provider with invalid subject %s."), *SubjectName.ToString());
 		}
+
+		LiveLinkProvider->OverrideFrameRate = DesiredFrameRate;
+		LiveLinkProvider->FrameDelay = FrameDelay;
+		LiveLinkProvider->BufferSize = BufferSize;
+		LiveLinkProvider->Evaluation = OverrideEvaluationType ? *OverrideEvaluationType : EvaluationType;
+		GEngine->SetTimecodeProvider(LiveLinkProvider);
+		UE_LOG(LogLiveLinkHubMessages, Display, TEXT("Live Link Timecode provider assigned to %s."), *SubjectName.ToString());
 	}
 	else
 	{

@@ -3,10 +3,11 @@
 #pragma once
 
 #include "CoreTypes.h"
+#include "Concepts/FloatingPoint.h"
+#include "Concepts/Integral.h"
 #include "Misc/AssertionMacros.h"
 #include "HAL/PlatformMath.h"
 #include "Math/MathFwd.h"
-#include "Templates/Identity.h"
 #include "Templates/Requires.h"
 
 // Assert on non finite numbers. Used to track NaNs.
@@ -156,6 +157,8 @@ class TRange;
 #define UE_DOUBLE_TWO_PI		(6.28318530717958647692)
 #define UE_DOUBLE_PI_SQUARED	(9.86960440108935861883)
 
+#define UE_LN2		(0.69314718056f)
+
 // Common square roots
 #define UE_SQRT_2		(1.4142135623730950488016887242097f)
 #define UE_SQRT_3		(1.7320508075688772935274463415059f)
@@ -268,14 +271,14 @@ struct FMath : public FPlatformMath
 	// Random Number Functions
 
 	/** Helper function for rand implementations. Returns a random number in [0..A) */
-	[[nodiscard]] static FORCEINLINE int32 RandHelper(int32 A)
+	[[nodiscard]] static UE_FORCEINLINE_HINT int32 RandHelper(int32 A)
 	{
 		// Note that on some platforms RAND_MAX is a large number so we cannot do ((rand()/(RAND_MAX+1)) * A)
 		// or else we may include the upper bound results, which should be excluded.
 		return A > 0 ? Min(TruncToInt(FRand() * (float)A), A - 1) : 0;
 	}
 
-	[[nodiscard]] static FORCEINLINE int64 RandHelper64(int64 A)
+	[[nodiscard]] static UE_FORCEINLINE_HINT int64 RandHelper64(int64 A)
 	{
 		// Note that on some platforms RAND_MAX is a large number so we cannot do ((rand()/(RAND_MAX+1)) * A)
 		// or else we may include the upper bound results, which should be excluded.
@@ -283,37 +286,37 @@ struct FMath : public FPlatformMath
 	}
 
 	/** Helper function for rand implementations. Returns a random number >= Min and <= Max */
-	[[nodiscard]] static FORCEINLINE int32 RandRange(int32 Min, int32 Max)
+	[[nodiscard]] static inline int32 RandRange(int32 Min, int32 Max)
 	{
 		const int32 Range = (Max - Min) + 1;
 		return Min + RandHelper(Range);
 	}
 
-	[[nodiscard]] static FORCEINLINE int64 RandRange(int64 Min, int64 Max)
+	[[nodiscard]] static inline int64 RandRange(int64 Min, int64 Max)
 	{
 		const int64 Range = (Max - Min) + 1;
 		return Min + RandHelper64(Range);
 	}
 
 	/** Util to generate a random number in a range. Overloaded to distinguish from int32 version, where passing a float is typically a mistake. */
-	[[nodiscard]] static FORCEINLINE float RandRange(float InMin, float InMax)
+	[[nodiscard]] static UE_FORCEINLINE_HINT float RandRange(float InMin, float InMax)
 	{
 		return FRandRange(InMin, InMax);
 	}
 
-	[[nodiscard]] static FORCEINLINE double RandRange(double InMin, double InMax)
+	[[nodiscard]] static UE_FORCEINLINE_HINT double RandRange(double InMin, double InMax)
 	{
 		return FRandRange(InMin, InMax);
 	}
 
 	/** Util to generate a random number in a range. */
-	[[nodiscard]] static FORCEINLINE float FRandRange(float InMin, float InMax)
+	[[nodiscard]] static UE_FORCEINLINE_HINT float FRandRange(float InMin, float InMax)
 	{
 		return InMin + (InMax - InMin) * FRand();
 	}
 
 	/** Util to generate a random number in a range. */
-	[[nodiscard]] static FORCEINLINE double FRandRange(double InMin, double InMax)
+	[[nodiscard]] static UE_FORCEINLINE_HINT double FRandRange(double InMin, double InMax)
 	{
 		return InMin + (InMax - InMin) * FRand();	// LWC_TODO: Implement FRandDbl() for increased precision
 	}
@@ -321,7 +324,7 @@ struct FMath : public FPlatformMath
 	RESOLVE_FLOAT_AMBIGUITY_2_ARGS(FRandRange);
 
 	/** Util to generate a random boolean. */
-	[[nodiscard]] static FORCEINLINE bool RandBool()
+	[[nodiscard]] static UE_FORCEINLINE_HINT bool RandBool()
 	{
 		return (RandRange(0,1) == 1) ? true : false;
 	}
@@ -362,7 +365,7 @@ struct FMath : public FPlatformMath
 
 	/** Checks if value is within a range, exclusive on MaxValue) */
 	template< class T, class U> 
-	[[nodiscard]] static constexpr FORCEINLINE bool IsWithin(const T& TestValue, const U& MinValue, const U& MaxValue)
+	[[nodiscard]] static constexpr UE_FORCEINLINE_HINT bool IsWithin(const T& TestValue, const U& MinValue, const U& MaxValue)
 	{
 		return ((TestValue >= MinValue) && (TestValue < MaxValue));
 	}
@@ -370,7 +373,7 @@ struct FMath : public FPlatformMath
 
 	/** Checks if value is within a range, inclusive on MaxValue) */
 	template< class T, class U> 
-	[[nodiscard]] static constexpr FORCEINLINE bool IsWithinInclusive(const T& TestValue, const U& MinValue, const U& MaxValue)
+	[[nodiscard]] static constexpr UE_FORCEINLINE_HINT bool IsWithinInclusive(const T& TestValue, const U& MinValue, const U& MaxValue)
 	{
 		return ((TestValue>=MinValue) && (TestValue <= MaxValue));
 	}
@@ -382,12 +385,12 @@ struct FMath : public FPlatformMath
 	 *	@param ErrorTolerance	Maximum allowed difference for considering them as 'nearly equal'
 	 *	@return					true if A and B are nearly equal
 	 */
-	[[nodiscard]] static FORCEINLINE bool IsNearlyEqual(float A, float B, float ErrorTolerance = UE_SMALL_NUMBER)
+	[[nodiscard]] static UE_FORCEINLINE_HINT bool IsNearlyEqual(float A, float B, float ErrorTolerance = UE_SMALL_NUMBER)
 	{
 		return Abs<float>( A - B ) <= ErrorTolerance;
 	}
 
-	[[nodiscard]] static FORCEINLINE bool IsNearlyEqual(double A, double B, double ErrorTolerance = UE_DOUBLE_SMALL_NUMBER)
+	[[nodiscard]] static UE_FORCEINLINE_HINT bool IsNearlyEqual(double A, double B, double ErrorTolerance = UE_DOUBLE_SMALL_NUMBER)
 	{
 		return Abs<double>(A - B) <= ErrorTolerance;
 	}
@@ -401,7 +404,7 @@ struct FMath : public FPlatformMath
 	 *	@param ErrorTolerance	Maximum allowed difference for considering Value as 'nearly zero'
 	 *	@return					true if Value is nearly zero
 	 */
-	[[nodiscard]] static FORCEINLINE bool IsNearlyZero(float Value, float ErrorTolerance = UE_SMALL_NUMBER)
+	[[nodiscard]] static UE_FORCEINLINE_HINT bool IsNearlyZero(float Value, float ErrorTolerance = UE_SMALL_NUMBER)
 	{
 		return Abs<float>( Value ) <= ErrorTolerance;
 	}
@@ -412,7 +415,7 @@ struct FMath : public FPlatformMath
 	 *	@param ErrorTolerance	Maximum allowed difference for considering Value as 'nearly zero'
 	 *	@return					true if Value is nearly zero
 	 */
-	[[nodiscard]] static FORCEINLINE bool IsNearlyZero(double Value, double ErrorTolerance = UE_DOUBLE_SMALL_NUMBER)
+	[[nodiscard]] static UE_FORCEINLINE_HINT bool IsNearlyZero(double Value, double ErrorTolerance = UE_DOUBLE_SMALL_NUMBER)
 	{
 		return Abs<double>( Value ) <= ErrorTolerance;
 	}
@@ -480,7 +483,7 @@ public:
 	 *	                        numbers are allowed to differ.
 	 *	@return					true if the two values are nearly equal.
 	 */
-	[[nodiscard]] static FORCEINLINE bool IsNearlyEqualByULP(float A, float B, int32 MaxUlps = 4)
+	[[nodiscard]] static UE_FORCEINLINE_HINT bool IsNearlyEqualByULP(float A, float B, int32 MaxUlps = 4)
 	{
 		return TIsNearlyEqualByULP<float, uint32, uint32(1U << 31)>(A, B, MaxUlps);
 	}
@@ -502,7 +505,7 @@ public:
 	 *	                        numbers are allowed to differ.
 	 *	@return					true if the two values are nearly equal.
 	 */
-	[[nodiscard]] static FORCEINLINE bool IsNearlyEqualByULP(double A, double B, int32 MaxUlps = 4)
+	[[nodiscard]] static UE_FORCEINLINE_HINT bool IsNearlyEqualByULP(double A, double B, int32 MaxUlps = 4)
 	{
 		return TIsNearlyEqualByULP<double, uint64, uint64(1ULL << 63)>(A, B, MaxUlps);
 	}
@@ -513,19 +516,19 @@ public:
 	*	@return			true if Value is a power of two
 	*/
 	template <typename T>
-	[[nodiscard]] static constexpr FORCEINLINE bool IsPowerOfTwo( T Value )
+	[[nodiscard]] static constexpr UE_FORCEINLINE_HINT bool IsPowerOfTwo( T Value )
 	{
 		return ((Value & (Value - 1)) == (T)0);
 	}
 
 	/** Converts a float to a nearest less or equal integer. */
-	[[nodiscard]] static FORCEINLINE float Floor(float F)
+	[[nodiscard]] static UE_FORCEINLINE_HINT float Floor(float F)
 	{
 		return FloorToFloat(F);
 	}
 
 	/** Converts a double to a nearest less or equal integer. */
-	[[nodiscard]] static FORCEINLINE double Floor(double F)
+	[[nodiscard]] static UE_FORCEINLINE_HINT double Floor(double F)
 	{
 		return FloorToDouble(F);
 	}
@@ -534,13 +537,10 @@ public:
 	 * Converts an integral type to a nearest less or equal integer.
 	 * Unlike std::floor, it returns an IntegralType.
 	 */
-	template <
-		typename IntegralType
-		UE_REQUIRES(std::is_integral_v<IntegralType>)
-	>
-	[[nodiscard]] static constexpr FORCEINLINE IntegralType Floor(IntegralType I)
+	template <UE::CIntegral IntegralType>
+	[[nodiscard]] static constexpr UE_FORCEINLINE_HINT IntegralType Floor(IntegralType I)
 	{
-	    return I;
+		return I;
 	}
 
 
@@ -548,48 +548,48 @@ public:
 
 	/** Returns highest of 3 values */
 	template< class T > 
-	[[nodiscard]] static constexpr FORCEINLINE T Max3( const T A, const T B, const T C )
+	[[nodiscard]] static constexpr UE_FORCEINLINE_HINT T Max3( const T A, const T B, const T C )
 	{
 		return Max ( Max( A, B ), C );
 	}
 
 	/** Returns lowest of 3 values */
 	template< class T > 
-	[[nodiscard]] static constexpr FORCEINLINE T Min3( const T A, const T B, const T C )
+	[[nodiscard]] static constexpr UE_FORCEINLINE_HINT T Min3( const T A, const T B, const T C )
 	{
 		return Min ( Min( A, B ), C );
 	}
 
 	template< class T > 
-	[[nodiscard]] static constexpr FORCEINLINE int32 Max3Index( const T A, const T B, const T C )
+	[[nodiscard]] static constexpr UE_FORCEINLINE_HINT int32 Max3Index( const T A, const T B, const T C )
 	{
 		return ( A > B ) ? ( ( A > C ) ? 0 : 2 ) : ( ( B > C ) ? 1 : 2 );
 	}
 
 	/** Returns index of the lowest value */
 	template< class T > 
-	[[nodiscard]] static constexpr FORCEINLINE int32 Min3Index( const T A, const T B, const T C )
+	[[nodiscard]] static constexpr UE_FORCEINLINE_HINT int32 Min3Index( const T A, const T B, const T C )
 	{
 		return ( A < B ) ? ( ( A < C ) ? 0 : 2 ) : ( ( B < C ) ? 1 : 2 );
 	}
 
 	/** Multiples value by itself */
 	template< class T > 
-	[[nodiscard]] static constexpr FORCEINLINE T Square( const T A )
+	[[nodiscard]] static constexpr UE_FORCEINLINE_HINT T Square( const T A )
 	{
 		return A*A;
 	}
 
 	/** Cubes the value */
 	template< class T > 
-    [[nodiscard]] static constexpr FORCEINLINE T Cube( const T A )
+    [[nodiscard]] static constexpr UE_FORCEINLINE_HINT T Cube( const T A )
 	{
 		return A*A*A;
 	}
 
 	/** Clamps X to be between Min and Max, inclusive */
 	template< class T >
-	[[nodiscard]] static constexpr FORCEINLINE T Clamp(const T X, const T MinValue, const T MaxValue)
+	[[nodiscard]] static constexpr UE_FORCEINLINE_HINT T Clamp(const T X, const T MinValue, const T MaxValue)
 	{
 		return Max(Min(X, MaxValue), MinValue);
 	}
@@ -597,26 +597,22 @@ public:
 	MIX_FLOATS_3_ARGS(Clamp);
 	
 	/** Clamps X to be between Min and Max, inclusive. Explicitly defined here for floats/doubles because static analysis gets confused between template and int versions. */
-	[[nodiscard]] static constexpr FORCEINLINE float Clamp(const float X, const float Min, const float Max) { return Clamp<float>(X, Min, Max); }
-	[[nodiscard]] static constexpr FORCEINLINE double Clamp(const double X, const double Min, const double Max) { return Clamp<double>(X, Min, Max); }
+	[[nodiscard]] static constexpr UE_FORCEINLINE_HINT float Clamp(const float X, const float Min, const float Max) { return Clamp<float>(X, Min, Max); }
+	[[nodiscard]] static constexpr UE_FORCEINLINE_HINT double Clamp(const double X, const double Min, const double Max) { return Clamp<double>(X, Min, Max); }
 
 	/** Clamps X to be between Min and Max, inclusive. Overload to support mixed int64/int32 types. */
-	[[nodiscard]] static constexpr FORCEINLINE int64 Clamp(const int64 X, const int32 Min, const int32 Max) { return Clamp<int64>(X, Min, Max); }
+	[[nodiscard]] static constexpr UE_FORCEINLINE_HINT int64 Clamp(const int64 X, const int32 Min, const int32 Max) { return Clamp<int64>(X, Min, Max); }
 
-private:
-	template< class T >
-	[[nodiscard]] static constexpr FORCEINLINE T WrapImpl(const T X, const T Min, const T Max)
+public:
+	/** Wraps X to be between Min and Max, inclusive. */
+	/** When X can wrap to both Min and Max, it will wrap to Min if it lies below the range and wrap to Max if it is above the range. */
+	template <UE::CFloatingPoint T>
+	[[nodiscard]] static constexpr UE_FORCEINLINE_HINT T Wrap(const T X, const T Min, const T Max)
 	{
-		// Use unsigned type for integers to allow for large ranges which don't overflow on subtraction
-		// We don't do that for floating point types because there are no unsigned versions of those.  We
-		// could bump up to the next size up (though there's no `long double` on some platforms), but such
-		// values near the extremes are unlikely.
-		using SizeType = typename std::conditional_t<std::is_integral_v<T>, std::make_unsigned<T>, TIdentity<T>>::type;
-
 		// Our asserts are not constexpr-friendly yet
 		// checkSlow(Min <= Max);
 
-		SizeType Size = (SizeType)Max - (SizeType)Min;
+		T Size = Max - Min;
 		if (Size == 0)
 		{
 			// Guard against zero-sized ranges causing division by zero.
@@ -626,44 +622,20 @@ private:
 		T EndVal = X;
 		if (EndVal < Min)
 		{
-			SizeType Mod = FMath::Modulo((SizeType)((SizeType)Min - (SizeType)EndVal), Size);
-			EndVal = (Mod != (T)0) ? (T)((SizeType)Max - Mod) : Min;
+			T Mod = FMath::Modulo(Min - EndVal, Size);
+			EndVal = (Mod != (T)0) ? Max - Mod : Min;
 		}
 		else if (EndVal > Max)
 		{
-			SizeType Mod = FMath::Modulo((SizeType)((SizeType)EndVal - (SizeType)Max), Size);
-			EndVal = (Mod != (T)0) ? (T)((SizeType)Min + Mod) : Max;
+			T Mod = FMath::Modulo(EndVal - Max, Size);
+			EndVal = (Mod != (T)0) ? Min + Mod : Max;
 		}
 		return EndVal;
 	}
 
-public:
-	/** Wraps X to be between Min and Max, inclusive. */
-	/** When X can wrap to both Min and Max, it will wrap to Min if it lies below the range and wrap to Max if it is above the range. */
-	template <
-		typename T
-		UE_REQUIRES(std::is_floating_point_v<T>)
-	>
-	[[nodiscard]] static constexpr FORCEINLINE T Wrap(const T X, const T Min, const T Max)
-	{
-		return WrapImpl(X, Min, Max);
-	}
-	template <
-		typename T
-		UE_REQUIRES(!std::is_floating_point_v<T>)
-	>
-	UE_DEPRECATED(5.5, "Use of FMath::Wrap with non-floating point arguments is deprecated - consider FMath::WrapExclusive instead.")
-	[[nodiscard]] static constexpr FORCEINLINE T Wrap(const T X, const T Min, const T Max)
-	{
-		return WrapImpl(X, Min, Max);
-	}
-
 	/** Wraps X to be between Min and Max, exclusive. Will never return Max. */
-	template <
-		typename T
-		UE_REQUIRES(std::is_integral_v<T>)
-	>
-	[[nodiscard]] static constexpr FORCEINLINE T WrapExclusive(const T X, const T Min, const T Max)
+	template <UE::CIntegral T>
+	[[nodiscard]] static constexpr inline T WrapExclusive(const T X, const T Min, const T Max)
 	{
 		// Use unsigned type allow for large ranges which don't overflow on subtraction.
 		using SizeType = std::make_unsigned_t<T>;
@@ -696,7 +668,7 @@ public:
 	}
 
 	template <typename ValueType, typename BaseType>
-	[[nodiscard]] static constexpr FORCEINLINE auto Modulo(ValueType Value, BaseType Base)
+	[[nodiscard]] static constexpr inline auto Modulo(ValueType Value, BaseType Base)
 	{
 		if constexpr (std::is_floating_point_v<ValueType>)
 		{
@@ -710,7 +682,7 @@ public:
 
 	/** Snaps a value to the nearest grid multiple */
 	template< class T >
-	[[nodiscard]] static constexpr FORCEINLINE T GridSnap(T Location, T Grid)
+	[[nodiscard]] static constexpr UE_FORCEINLINE_HINT T GridSnap(T Location, T Grid)
 	{
 		return (Grid == T{}) ? Location : (Floor((Location + (Grid/(T)2)) / Grid) * Grid);
 	}
@@ -719,21 +691,21 @@ public:
 
 	/** Divides two integers and rounds up */
 	template <class T>
-	[[nodiscard]] static constexpr FORCEINLINE T DivideAndRoundUp(T Dividend, T Divisor)
+	[[nodiscard]] static constexpr UE_FORCEINLINE_HINT T DivideAndRoundUp(T Dividend, T Divisor)
 	{
 		return (Dividend + Divisor - 1) / Divisor;
 	}
 
 	/** Divides two integers and rounds down */
 	template <class T>
-	[[nodiscard]] static constexpr FORCEINLINE T DivideAndRoundDown(T Dividend, T Divisor)
+	[[nodiscard]] static constexpr UE_FORCEINLINE_HINT T DivideAndRoundDown(T Dividend, T Divisor)
 	{
 		return Dividend / Divisor;
 	}
 
 	/** Divides two integers and rounds to nearest */
 	template <class T>
-	[[nodiscard]] static constexpr FORCEINLINE T DivideAndRoundNearest(T Dividend, T Divisor)
+	[[nodiscard]] static constexpr inline T DivideAndRoundNearest(T Dividend, T Divisor)
 	{
 		return (Dividend >= 0)
 			? (Dividend + Divisor / 2) / Divisor
@@ -747,7 +719,7 @@ public:
 	 *
 	 * @return the base 2 log of the value
 	 */
-	[[nodiscard]] static FORCEINLINE float Log2(float Value)
+	[[nodiscard]] static inline float Log2(float Value)
 	{
 		// Cached value for fast conversions
 		constexpr float LogToLog2 = 1.44269502f; // 1.f / Loge(2.f)
@@ -762,7 +734,7 @@ public:
 	 *
 	 * @return the base 2 log of the value
 	 */
-	[[nodiscard]] static FORCEINLINE double Log2(double Value)
+	[[nodiscard]] static inline double Log2(double Value)
 	{
 		// Cached value for fast conversions
 		constexpr double LogToLog2 = 1.4426950408889634; // 1.0 / Loge(2.0);
@@ -777,11 +749,8 @@ public:
 	* @param ScalarCos	Pointer to where the Cos result should be stored
 	* @param Value  input angles 
 	*/
-	template <
-		typename T
-		UE_REQUIRES(std::is_floating_point_v<T>)
-	>
-	static constexpr FORCEINLINE void SinCos(std::decay_t<T>* ScalarSin, std::decay_t<T>* ScalarCos, T  Value )
+	template <UE::CFloatingPoint T>
+	static constexpr inline void SinCos(std::decay_t<T>* ScalarSin, std::decay_t<T>* ScalarCos, T  Value )
 	{
 		// Map Value to y in [-pi,pi], x = 2*pi*quotient + remainder.
 		T quotient = (UE_INV_PI*0.5f)*Value;
@@ -822,7 +791,7 @@ public:
 		*ScalarCos = sign*p;
 	}
 
-	static FORCEINLINE void SinCos(double* ScalarSin, double* ScalarCos, double Value)
+	static inline void SinCos(double* ScalarSin, double* ScalarCos, double Value)
 	{
 		// No approximations for doubles
 		*ScalarSin = FMath::Sin(Value);
@@ -834,7 +803,7 @@ public:
 		typename U
 		UE_REQUIRES(!std::is_same_v<T, U>)
 	>
-	static FORCEINLINE void SinCos(T* ScalarSin, T* ScalarCos, U Value)
+	static UE_FORCEINLINE_HINT void SinCos(T* ScalarSin, T* ScalarCos, U Value)
 	{
 		SinCos(ScalarSin, ScalarCos, T(Value));
 	}
@@ -852,7 +821,7 @@ public:
 	* @param Value  input angle
 	* @return ASin of Value
 	*/
-	[[nodiscard]] static FORCEINLINE float FastAsin(float Value)
+	[[nodiscard]] static inline float FastAsin(float Value)
 	{
 		// Clamp input to [-1,1].
 		const bool nonnegative = (Value >= 0.0f);
@@ -871,7 +840,7 @@ public:
 	}
 #undef FASTASIN_HALF_PI
 
-	[[nodiscard]] static FORCEINLINE double FastAsin(double Value)
+	[[nodiscard]] static UE_FORCEINLINE_HINT double FastAsin(double Value)
 	{
 		// TODO: add fast approximation
 		return FMath::Asin(Value);
@@ -885,13 +854,13 @@ public:
 	 * @return					Value in degrees.
 	 */
 	template<class T>
-	[[nodiscard]] static constexpr FORCEINLINE auto RadiansToDegrees(T const& RadVal) -> decltype(RadVal * (180.f / UE_PI))
+	[[nodiscard]] static constexpr UE_FORCEINLINE_HINT auto RadiansToDegrees(T const& RadVal) -> decltype(RadVal * (180.f / UE_PI))
 	{
 		return RadVal * (180.f / UE_PI);
 	}
 
-	static constexpr FORCEINLINE float RadiansToDegrees(float const& RadVal) { return RadVal * (180.f / UE_PI); }
-	static constexpr FORCEINLINE double RadiansToDegrees(double const& RadVal) { return RadVal * (180.0 / UE_DOUBLE_PI); }
+	static constexpr UE_FORCEINLINE_HINT float RadiansToDegrees(float const& RadVal) { return RadVal * (180.f / UE_PI); }
+	static constexpr UE_FORCEINLINE_HINT double RadiansToDegrees(double const& RadVal) { return RadVal * (180.0 / UE_DOUBLE_PI); }
 
 	/** 
 	 * Converts degrees to radians.
@@ -899,13 +868,13 @@ public:
 	 * @return					Value in radians.
 	 */
 	template<class T>
-	[[nodiscard]] static constexpr FORCEINLINE auto DegreesToRadians(T const& DegVal) -> decltype(DegVal * (UE_PI / 180.f))
+	[[nodiscard]] static constexpr UE_FORCEINLINE_HINT auto DegreesToRadians(T const& DegVal) -> decltype(DegVal * (UE_PI / 180.f))
 	{
 		return DegVal * (UE_PI / 180.f);
 	}
 
-	static constexpr FORCEINLINE float DegreesToRadians(float const& DegVal) { return DegVal * (UE_PI / 180.f); }
-	static constexpr FORCEINLINE double DegreesToRadians(double const& DegVal) { return DegVal * (UE_DOUBLE_PI / 180.0); }
+	static constexpr UE_FORCEINLINE_HINT float DegreesToRadians(float const& DegVal) { return DegVal * (UE_PI / 180.f); }
+	static constexpr UE_FORCEINLINE_HINT double DegreesToRadians(double const& DegVal) { return DegVal * (UE_DOUBLE_PI / 180.0); }
 
 	/** 
 	 * Clamps an arbitrary angle to be between the given angles.  Will clamp to nearest boundary.
@@ -925,26 +894,15 @@ public:
 		typename T2
 		UE_REQUIRES(std::is_floating_point_v<T> || std::is_floating_point_v<T2>)
 	>
-	[[nodiscard]] static constexpr auto FindDeltaAngleDegrees(T A1, T2 A2) -> decltype(A1 * A2)
+	[[nodiscard]] static constexpr auto FindDeltaAngleDegrees(T A1, T2 A2) -> decltype(A1 - A2)
 	{
 		// Find the difference
 		auto Delta = A2 - A1;
 
-		// If change is larger than 180
-		if (Delta > 180.0f)
-		{
-			// Flip to negative equivalent
-			Delta = Delta - 360.0f;
-		}
-		else if (Delta < -180.0f)
-		{
-			// Otherwise, if change is smaller than -180
-			// Flip to positive equivalent
-			Delta = Delta + 360.0f;
-		}
+		using DeltaType = decltype(Delta);
 
 		// Return delta in [-180,180] range
-		return Delta;
+		return Wrap(Delta, (DeltaType)-180, (DeltaType)180);
 	}
 
 	/** Find the smallest angle between two headings (in radians) */
@@ -953,33 +911,19 @@ public:
 		typename T2
 		UE_REQUIRES(std::is_floating_point_v<T> || std::is_floating_point_v<T2>)
 	>
-	[[nodiscard]] static constexpr auto FindDeltaAngleRadians(T A1, T2 A2) -> decltype(A1 * A2)
+	[[nodiscard]] static constexpr auto FindDeltaAngleRadians(T A1, T2 A2) -> decltype(A1 - A2)
 	{
 		// Find the difference
 		auto Delta = A2 - A1;
 
-		// If change is larger than PI
-		if (Delta > UE_PI)
-		{
-			// Flip to negative equivalent
-			Delta = Delta - UE_TWO_PI;
-		}
-		else if (Delta < -UE_PI)
-		{
-			// Otherwise, if change is smaller than -PI
-			// Flip to positive equivalent
-			Delta = Delta + UE_TWO_PI;
-		}
+		using DeltaType = decltype(Delta);
 
 		// Return delta in [-PI,PI] range
-		return Delta;
+		return Wrap(Delta, (DeltaType)-UE_PI, (DeltaType)UE_PI);
 	}
 
 	/** Given a heading which may be outside the +/- PI range, 'unwind' it back into that range. */
-	template <
-		typename T
-		UE_REQUIRES(std::is_floating_point_v<T>)
-	>
+	template <UE::CFloatingPoint T>
 	[[nodiscard]] static constexpr T UnwindRadians(T A)
 	{
 		while(A > UE_PI)
@@ -996,10 +940,7 @@ public:
 	}
 
 	/** Utility to ensure angle is between +/- 180 degrees by unwinding. */
-	template <
-		typename T
-		UE_REQUIRES(std::is_floating_point_v<T>)
-	>
+	template <UE::CFloatingPoint T>
 	[[nodiscard]] static constexpr T UnwindDegrees(T A)
 	{
 		while(A > 180.f)
@@ -1036,28 +977,28 @@ public:
 
 	/** Converts given Cartesian coordinate pair to Polar coordinate system. */
 	template<typename T>
-	static FORCEINLINE void CartesianToPolar(const T X, const T Y, T& OutRad, T& OutAng)
+	static inline void CartesianToPolar(const T X, const T Y, T& OutRad, T& OutAng)
 	{
 		OutRad = Sqrt(Square(X) + Square(Y));
 		OutAng = Atan2(Y, X);
 	}
 	/** Converts given Cartesian coordinate pair to Polar coordinate system. */
 	template<typename T>
-	static FORCEINLINE void CartesianToPolar(const UE::Math::TVector2<T> InCart, UE::Math::TVector2<T>& OutPolar)
+	static UE_FORCEINLINE_HINT void CartesianToPolar(const UE::Math::TVector2<T> InCart, UE::Math::TVector2<T>& OutPolar)
 	{
 		CartesianToPolar(InCart.X, InCart.Y, OutPolar.X, OutPolar.Y);
 	}
 
 	/** Converts given Polar coordinate pair to Cartesian coordinate system. */
 	template<typename T>
-	static FORCEINLINE void PolarToCartesian(const T Rad, const T Ang, T& OutX, T& OutY)
+	static inline void PolarToCartesian(const T Rad, const T Ang, T& OutX, T& OutY)
 	{
 		OutX = Rad * Cos(Ang);
 		OutY = Rad * Sin(Ang);
 	}
 	/** Converts given Polar coordinate pair to Cartesian coordinate system. */
 	template<typename T>
-	static FORCEINLINE void PolarToCartesian(const UE::Math::TVector2<T> InPolar, UE::Math::TVector2<T>& OutCart)
+	static UE_FORCEINLINE_HINT void PolarToCartesian(const UE::Math::TVector2<T> InPolar, UE::Math::TVector2<T>& OutCart)
 	{
 		PolarToCartesian(InPolar.X, InPolar.Y, OutCart.X, OutCart.Y);
 	}
@@ -1102,12 +1043,8 @@ public:
 	// Interpolation Functions
 
 	/** Calculates the percentage along a line from MinValue to MaxValue that Value is. */
-	template <
-		typename T,
-		typename T2
-		UE_REQUIRES(std::is_floating_point_v<T>)
-	>
-	[[nodiscard]] static constexpr FORCEINLINE auto GetRangePct(T MinValue, T MaxValue, T2 Value)
+	template <UE::CFloatingPoint T, typename T2>
+	[[nodiscard]] static constexpr inline auto GetRangePct(T MinValue, T MaxValue, T2 Value)
 	{
 		// Avoid Divide by Zero.
 		// But also if our range is a point, output whether Value is before or after.
@@ -1122,22 +1059,14 @@ public:
 	}
 
 	/** Same as above, but taking a 2d vector as the range. */
-	template <
-		typename T,
-		typename T2
-		UE_REQUIRES(std::is_floating_point_v<T>)
-	>
+	template <UE::CFloatingPoint T, typename T2>
 	[[nodiscard]] static auto GetRangePct(UE::Math::TVector2<T> const& Range, T2 Value)
 	{
 		return GetRangePct(Range.X, Range.Y, Value);
 	}
 	
 	/** Basically a Vector2d version of Lerp. */
-	template <
-		typename T,
-		typename T2
-		UE_REQUIRES(std::is_floating_point_v<T>)
-	>
+	template <UE::CFloatingPoint T, typename T2>
 	[[nodiscard]] static auto GetRangeValue(UE::Math::TVector2<T> const& Range, T2 Pct)
 	{
 		return Lerp(Range.X, Range.Y, Pct);
@@ -1145,7 +1074,7 @@ public:
 
 	/** For the given Value clamped to the [Input:Range] inclusive, returns the corresponding percentage in [Output:Range] Inclusive. */
 	template<typename T, typename T2>
-	[[nodiscard]] static FORCEINLINE auto GetMappedRangeValueClamped(const UE::Math::TVector2<T>& InputRange, const UE::Math::TVector2<T>& OutputRange, const T2 Value)
+	[[nodiscard]] static inline auto GetMappedRangeValueClamped(const UE::Math::TVector2<T>& InputRange, const UE::Math::TVector2<T>& OutputRange, const T2 Value)
 	{
 		using RangePctType = decltype(T() * T2());
 		const RangePctType ClampedPct = Clamp<RangePctType>(GetRangePct(InputRange, Value), 0.f, 1.f);
@@ -1154,25 +1083,25 @@ public:
 
 	/** Transform the given Value relative to the input range to the Output Range. */
 	template<typename T, typename T2>
-	[[nodiscard]] static FORCEINLINE auto GetMappedRangeValueUnclamped(const UE::Math::TVector2<T>& InputRange, const UE::Math::TVector2<T>& OutputRange, const T2 Value)
+	[[nodiscard]] static UE_FORCEINLINE_HINT auto GetMappedRangeValueUnclamped(const UE::Math::TVector2<T>& InputRange, const UE::Math::TVector2<T>& OutputRange, const T2 Value)
 	{
 		return GetRangeValue(OutputRange, GetRangePct(InputRange, Value));
 	}
 
 	template<class T>
-	[[nodiscard]] static FORCEINLINE double GetRangePct(TRange<T> const& Range, T Value)
+	[[nodiscard]] static UE_FORCEINLINE_HINT double GetRangePct(TRange<T> const& Range, T Value)
 	{
 		return GetRangePct(Range.GetLowerBoundValue(), Range.GetUpperBoundValue(), Value);
 	}
 
 	template<class T>
-	[[nodiscard]] static FORCEINLINE T GetRangeValue(TRange<T> const& Range, T Pct)
+	[[nodiscard]] static UE_FORCEINLINE_HINT T GetRangeValue(TRange<T> const& Range, T Pct)
 	{
 		return FMath::Lerp<T>(Range.GetLowerBoundValue(), Range.GetUpperBoundValue(), Pct);
 	}
 
 	template<class T>
-	[[nodiscard]] static FORCEINLINE T GetMappedRangeValueClamped(const TRange<T>& InputRange, const TRange<T>& OutputRange, const T Value)
+	[[nodiscard]] static inline T GetMappedRangeValueClamped(const TRange<T>& InputRange, const TRange<T>& OutputRange, const T Value)
 	{
 		const T ClampedPct = FMath::Clamp<T>(GetRangePct(InputRange, Value), 0, 1);
 		return GetRangeValue(OutputRange, ClampedPct);
@@ -1184,7 +1113,7 @@ public:
 		typename U
 		UE_REQUIRES(!TCustomLerp<T>::Value && (std::is_floating_point_v<U> || std::is_same_v<T, U>) && !std::is_same_v<T, bool>)
 	>
-	[[nodiscard]] static constexpr FORCEINLINE_DEBUGGABLE T Lerp( const T& A, const T& B, const U& Alpha )
+	[[nodiscard]] static constexpr UE_FORCEINLINE_HINT T Lerp( const T& A, const T& B, const U& Alpha )
 	{
 		return (T)(A + Alpha * (B-A));
 	}
@@ -1195,7 +1124,7 @@ public:
 		typename U
 		UE_REQUIRES(TCustomLerp<T>::Value)
 	>
-	[[nodiscard]] static FORCEINLINE_DEBUGGABLE T Lerp(const T& A, const T& B, const U& Alpha)
+	[[nodiscard]] static UE_FORCEINLINE_HINT T Lerp(const T& A, const T& B, const U& Alpha)
 	{
 		return TCustomLerp<T>::Lerp(A, B, Alpha);
 	}
@@ -1215,14 +1144,14 @@ public:
 
 	/** Performs a linear interpolation between two values, Alpha ranges from 0-1. Handles full numeric range of T */
 	template< class T > 
-	[[nodiscard]] static constexpr FORCEINLINE_DEBUGGABLE T LerpStable( const T& A, const T& B, double Alpha )
+	[[nodiscard]] static constexpr UE_FORCEINLINE_HINT T LerpStable( const T& A, const T& B, double Alpha )
 	{
 		return (T)((A * (1.0 - Alpha)) + (B * Alpha));
 	}
 
 	/** Performs a linear interpolation between two values, Alpha ranges from 0-1. Handles full numeric range of T */
 	template< class T >
-	[[nodiscard]] static constexpr FORCEINLINE_DEBUGGABLE T LerpStable(const T& A, const T& B, float Alpha)
+	[[nodiscard]] static constexpr UE_FORCEINLINE_HINT T LerpStable(const T& A, const T& B, float Alpha)
 	{
 		return (T)((A * (1.0f - Alpha)) + (B * Alpha));
 	}
@@ -1246,7 +1175,7 @@ public:
 		typename U
 		UE_REQUIRES(!TCustomLerp<T>::Value && (std::is_floating_point_v<U> || std::is_same_v<T, U>))
 	>
-	[[nodiscard]] static constexpr FORCEINLINE_DEBUGGABLE T BiLerp(const T& P00,const T& P10,const T& P01,const T& P11, const U& FracX, const U& FracY)
+	[[nodiscard]] static constexpr inline T BiLerp(const T& P00,const T& P10,const T& P01,const T& P11, const U& FracX, const U& FracY)
 	{
 		return Lerp(
 			Lerp(P00,P10,FracX),
@@ -1261,7 +1190,7 @@ public:
 		typename U
 		UE_REQUIRES(TCustomLerp<T>::Value)
 	>
-	[[nodiscard]] static FORCEINLINE_DEBUGGABLE T BiLerp(const T& P00, const T& P10, const T& P01, const T& P11, const U& FracX, const U& FracY)
+	[[nodiscard]] static UE_FORCEINLINE_HINT T BiLerp(const T& P00, const T& P10, const T& P01, const T& P11, const U& FracX, const U& FracY)
 	{
 		return TCustomLerp<T>::BiLerp(P00, P10, P01, P11, FracX, FracY);
 	}
@@ -1280,7 +1209,7 @@ public:
 		typename U
 		UE_REQUIRES(!TCustomLerp<T>::Value && (std::is_floating_point_v<U> || std::is_same_v<T, U>))
 	>
-	[[nodiscard]] static constexpr FORCEINLINE_DEBUGGABLE T CubicInterp( const T& P0, const T& T0, const T& P1, const T& T1, const U& A )
+	[[nodiscard]] static constexpr inline T CubicInterp( const T& P0, const T& T0, const T& P1, const T& T1, const U& A )
 	{
 		const U A2 = A * A;
 		const U A3 = A2 * A;
@@ -1294,7 +1223,7 @@ public:
 		typename U
 		UE_REQUIRES(TCustomLerp<T>::Value)
 	>
-	[[nodiscard]] static FORCEINLINE_DEBUGGABLE T CubicInterp(const T& P0, const T& T0, const T& P1, const T& T1, const U& A)
+	[[nodiscard]] static UE_FORCEINLINE_HINT T CubicInterp(const T& P0, const T& T0, const T& P1, const T& T1, const U& A)
 	{
 		return TCustomLerp<T>::CubicInterp(P0, T0, P1, T1, A);
 	}
@@ -1308,12 +1237,8 @@ public:
 	 *
 	 * @return  Interpolated value
 	 */
-	template <
-		typename T,
-		typename U
-		UE_REQUIRES(std::is_floating_point_v<U>)
-	>
-	[[nodiscard]] static constexpr FORCEINLINE_DEBUGGABLE T CubicInterpDerivative( const T& P0, const T& T0, const T& P1, const T& T1, const U& A )
+	template <typename T, UE::CFloatingPoint U>
+	[[nodiscard]] static constexpr inline T CubicInterpDerivative( const T& P0, const T& T0, const T& P1, const T& T1, const U& A )
 	{
 		T a = 6.f*P0 + 3.f*T0 + 3.f*T1 - 6.f*P1;
 		T b = -6.f*P0 - 4.f*T0 - 2.f*T1 + 6.f*P1;
@@ -1333,12 +1258,8 @@ public:
 	 *
 	 * @return  Interpolated value
 	 */
-	template <
-		typename T,
-		typename U
-		UE_REQUIRES(std::is_floating_point_v<U>)
-	>
-	[[nodiscard]] static constexpr FORCEINLINE_DEBUGGABLE T CubicInterpSecondDerivative( const T& P0, const T& T0, const T& P1, const T& T1, const U& A )
+	template <typename T, UE::CFloatingPoint U>
+	[[nodiscard]] static constexpr inline T CubicInterpSecondDerivative( const T& P0, const T& T0, const T& P1, const T& T1, const U& A )
 	{
 		T a = 12.f*P0 + 6.f*T0 + 6.f*T1 - 12.f*P1;
 		T b = -6.f*P0 - 4.f*T0 - 2.f*T1 + 6.f*P1;
@@ -1348,7 +1269,7 @@ public:
 
 	/** Interpolate between A and B, applying an ease in function.  Exp controls the degree of the curve. */
 	template< class T >
-	[[nodiscard]] static FORCEINLINE_DEBUGGABLE T InterpEaseIn(const T& A, const T& B, float Alpha, float Exp)
+	[[nodiscard]] static inline T InterpEaseIn(const T& A, const T& B, float Alpha, float Exp)
 	{
 		float const ModifiedAlpha = Pow(Alpha, Exp);
 		return Lerp<T>(A, B, ModifiedAlpha);
@@ -1356,7 +1277,7 @@ public:
 
 	/** Interpolate between A and B, applying an ease out function.  Exp controls the degree of the curve. */
 	template< class T >
-	[[nodiscard]] static FORCEINLINE_DEBUGGABLE T InterpEaseOut(const T& A, const T& B, float Alpha, float Exp)
+	[[nodiscard]] static inline T InterpEaseOut(const T& A, const T& B, float Alpha, float Exp)
 	{
 		float const ModifiedAlpha = 1.f - Pow(1.f - Alpha, Exp);
 		return Lerp<T>(A, B, ModifiedAlpha);
@@ -1364,7 +1285,7 @@ public:
 
 	/** Interpolate between A and B, applying an ease in/out function.  Exp controls the degree of the curve. */
 	template< class T > 
-	[[nodiscard]] static FORCEINLINE_DEBUGGABLE T InterpEaseInOut( const T& A, const T& B, float Alpha, float Exp )
+	[[nodiscard]] static inline T InterpEaseInOut( const T& A, const T& B, float Alpha, float Exp )
 	{
 		return Lerp<T>(A, B, (Alpha < 0.5f) ?
 			InterpEaseIn(0.f, 1.f, Alpha * 2.f, Exp) * 0.5f :
@@ -1373,7 +1294,7 @@ public:
 
 	/** Interpolation between A and B, applying a step function. */
 	template< class T >
-	[[nodiscard]] static constexpr FORCEINLINE_DEBUGGABLE T InterpStep(const T& A, const T& B, float Alpha, int32 Steps)
+	[[nodiscard]] static constexpr inline T InterpStep(const T& A, const T& B, float Alpha, int32 Steps)
 	{
 		if (Steps <= 1 || Alpha <= 0)
 		{
@@ -1392,7 +1313,7 @@ public:
 
 	/** Interpolation between A and B, applying a sinusoidal in function. */
 	template< class T >
-	[[nodiscard]] static FORCEINLINE_DEBUGGABLE T InterpSinIn(const T& A, const T& B, float Alpha)
+	[[nodiscard]] static inline T InterpSinIn(const T& A, const T& B, float Alpha)
 	{
 		float const ModifiedAlpha = -1.f * Cos(Alpha * UE_HALF_PI) + 1.f;
 		return Lerp<T>(A, B, ModifiedAlpha);
@@ -1400,7 +1321,7 @@ public:
 	
 	/** Interpolation between A and B, applying a sinusoidal out function. */
 	template< class T >
-	[[nodiscard]] static FORCEINLINE_DEBUGGABLE T InterpSinOut(const T& A, const T& B, float Alpha)
+	[[nodiscard]] static inline T InterpSinOut(const T& A, const T& B, float Alpha)
 	{
 		float const ModifiedAlpha = Sin(Alpha * UE_HALF_PI);
 		return Lerp<T>(A, B, ModifiedAlpha);
@@ -1408,7 +1329,7 @@ public:
 
 	/** Interpolation between A and B, applying a sinusoidal in/out function. */
 	template< class T >
-	[[nodiscard]] static FORCEINLINE_DEBUGGABLE T InterpSinInOut(const T& A, const T& B, float Alpha)
+	[[nodiscard]] static inline T InterpSinInOut(const T& A, const T& B, float Alpha)
 	{
 		return Lerp<T>(A, B, (Alpha < 0.5f) ?
 			InterpSinIn(0.f, 1.f, Alpha * 2.f) * 0.5f :
@@ -1417,7 +1338,7 @@ public:
 
 	/** Interpolation between A and B, applying an exponential in function. */
 	template< class T >
-	[[nodiscard]] static FORCEINLINE_DEBUGGABLE T InterpExpoIn(const T& A, const T& B, float Alpha)
+	[[nodiscard]] static inline T InterpExpoIn(const T& A, const T& B, float Alpha)
 	{
 		float const ModifiedAlpha = (Alpha == 0.f) ? 0.f : Pow(2.f, 10.f * (Alpha - 1.f));
 		return Lerp<T>(A, B, ModifiedAlpha);
@@ -1425,7 +1346,7 @@ public:
 
 	/** Interpolation between A and B, applying an exponential out function. */
 	template< class T >
-	[[nodiscard]] static FORCEINLINE_DEBUGGABLE T InterpExpoOut(const T& A, const T& B, float Alpha)
+	[[nodiscard]] static inline T InterpExpoOut(const T& A, const T& B, float Alpha)
 	{
 		float const ModifiedAlpha = (Alpha == 1.f) ? 1.f : -Pow(2.f, -10.f * Alpha) + 1.f;
 		return Lerp<T>(A, B, ModifiedAlpha);
@@ -1433,7 +1354,7 @@ public:
 
 	/** Interpolation between A and B, applying an exponential in/out function. */
 	template< class T >
-	[[nodiscard]] static FORCEINLINE_DEBUGGABLE T InterpExpoInOut(const T& A, const T& B, float Alpha)
+	[[nodiscard]] static inline T InterpExpoInOut(const T& A, const T& B, float Alpha)
 	{
 		return Lerp<T>(A, B, (Alpha < 0.5f) ?
 			InterpExpoIn(0.f, 1.f, Alpha * 2.f) * 0.5f :
@@ -1442,7 +1363,7 @@ public:
 
 	/** Interpolation between A and B, applying a circular in function. */
 	template< class T >
-	[[nodiscard]] static FORCEINLINE_DEBUGGABLE T InterpCircularIn(const T& A, const T& B, float Alpha)
+	[[nodiscard]] static inline T InterpCircularIn(const T& A, const T& B, float Alpha)
 	{
 		float const ModifiedAlpha = -1.f * (Sqrt(1.f - Alpha * Alpha) - 1.f);
 		return Lerp<T>(A, B, ModifiedAlpha);
@@ -1450,7 +1371,7 @@ public:
 
 	/** Interpolation between A and B, applying a circular out function. */
 	template< class T >
-	[[nodiscard]] static FORCEINLINE_DEBUGGABLE T InterpCircularOut(const T& A, const T& B, float Alpha)
+	[[nodiscard]] static inline T InterpCircularOut(const T& A, const T& B, float Alpha)
 	{
 		Alpha -= 1.f;
 		float const ModifiedAlpha = Sqrt(1.f - Alpha  * Alpha);
@@ -1459,7 +1380,7 @@ public:
 
 	/** Interpolation between A and B, applying a circular in/out function. */
 	template< class T >
-	[[nodiscard]] static FORCEINLINE_DEBUGGABLE T InterpCircularInOut(const T& A, const T& B, float Alpha)
+	[[nodiscard]] static inline T InterpCircularInOut(const T& A, const T& B, float Alpha)
 	{
 		return Lerp<T>(A, B, (Alpha < 0.5f) ?
 			InterpCircularIn(0.f, 1.f, Alpha * 2.f) * 0.5f :
@@ -1483,7 +1404,7 @@ public:
 	 *	T - The interpolation factor in the range 0 to 1. 0 returns P1. 1 returns P2.
 	 */
 	template< class U > 
-	[[nodiscard]] static constexpr FORCEINLINE_DEBUGGABLE U CubicCRSplineInterp(const U& P0, const U& P1, const U& P2, const U& P3, const float T0, const float T1, const float T2, const float T3, const float T)
+	[[nodiscard]] static constexpr inline U CubicCRSplineInterp(const U& P0, const U& P1, const U& P2, const U& P3, const float T0, const float T1, const float T2, const float T3, const float T)
 	{
 		//Based on http://www.cemyuksel.com/research/catmullrom_param/catmullrom.pdf 
 		float InvT1MinusT0 = 1.0f / (T1 - T0);
@@ -1503,7 +1424,7 @@ public:
 
 	/* Same as CubicCRSplineInterp but with additional saftey checks. If the checks fail P1 is returned. **/
 	template< class U >
-	[[nodiscard]] static constexpr FORCEINLINE_DEBUGGABLE U CubicCRSplineInterpSafe(const U& P0, const U& P1, const U& P2, const U& P3, const float T0, const float T1, const float T2, const float T3, const float T)
+	[[nodiscard]] static constexpr inline U CubicCRSplineInterpSafe(const U& P0, const U& P1, const U& P2, const U& P3, const float T0, const float T1, const float T2, const float T3, const float T)
 	{
 		//Based on http://www.cemyuksel.com/research/catmullrom_param/catmullrom.pdf 
 		float T1MinusT0 = (T1 - T0);
@@ -2001,6 +1922,10 @@ public:
 	template<typename FReal>
 	[[nodiscard]] static bool LineBoxIntersection( const UE::Math::TBox<FReal>& Box, const UE::Math::TVector<FReal>& Start, const UE::Math::TVector<FReal>& End, const UE::Math::TVector<FReal>& Direction, const UE::Math::TVector<FReal>& OneOverDirection );
 
+	/** Determines whether a line intersects a 2D box. */
+	template<typename FReal>
+	[[nodiscard]] static bool LineBoxIntersection2D( const UE::Math::TBox2<FReal>& Box, const UE::Math::TVector2<FReal>& Start, const UE::Math::TVector2<FReal>& End );
+
 	/* Swept-Box vs Box test */
 	static CORE_API bool LineExtentBoxIntersection(const FBox& inBox, const FVector& Start, const FVector& End, const FVector& Extent, FVector& HitLocation, FVector& HitNormal, float& HitTime);
 
@@ -2266,12 +2191,12 @@ public:
 	* @param F		Floating point value to convert
 	* @return		The rounded integer
 	*/
-	[[nodiscard]] static FORCEINLINE float RoundFromZero(float F)
+	[[nodiscard]] static UE_FORCEINLINE_HINT float RoundFromZero(float F)
 	{
 		return (F < 0.0f) ? FloorToFloat(F) : CeilToFloat(F);
 	}
 
-	[[nodiscard]] static FORCEINLINE double RoundFromZero(double F)
+	[[nodiscard]] static UE_FORCEINLINE_HINT double RoundFromZero(double F)
 	{
 		return (F < 0.0) ? FloorToDouble(F) : CeilToDouble(F);
 	}
@@ -2281,12 +2206,12 @@ public:
 	* @param F		Floating point value to convert
 	* @return		The rounded integer
 	*/
-	[[nodiscard]] static FORCEINLINE float RoundToZero(float F)
+	[[nodiscard]] static UE_FORCEINLINE_HINT float RoundToZero(float F)
 	{
 		return (F < 0.0f) ? CeilToFloat(F) : FloorToFloat(F);
 	}
 
-	[[nodiscard]] static FORCEINLINE double RoundToZero(double F)
+	[[nodiscard]] static UE_FORCEINLINE_HINT double RoundToZero(double F)
 	{
 		return (F < 0.0) ? CeilToDouble(F) : FloorToDouble(F);
 	}
@@ -2296,12 +2221,12 @@ public:
 	* @param F		Floating point value to convert
 	* @return		The rounded integer
 	*/
-	[[nodiscard]] static FORCEINLINE float RoundToNegativeInfinity(float F)
+	[[nodiscard]] static UE_FORCEINLINE_HINT float RoundToNegativeInfinity(float F)
 	{
 		return FloorToFloat(F);
 	}
 
-	[[nodiscard]] static FORCEINLINE double RoundToNegativeInfinity(double F)
+	[[nodiscard]] static UE_FORCEINLINE_HINT double RoundToNegativeInfinity(double F)
 	{
 		return FloorToDouble(F);
 	}
@@ -2311,12 +2236,12 @@ public:
 	* @param F		Floating point value to convert
 	* @return		The rounded integer
 	*/
-	[[nodiscard]] static FORCEINLINE float RoundToPositiveInfinity(float F)
+	[[nodiscard]] static UE_FORCEINLINE_HINT float RoundToPositiveInfinity(float F)
 	{
 		return CeilToFloat(F);
 	}
 
-	[[nodiscard]] static FORCEINLINE double RoundToPositiveInfinity(double F)
+	[[nodiscard]] static UE_FORCEINLINE_HINT double RoundToPositiveInfinity(double F)
 	{
 		return CeilToDouble(F);
 	}
@@ -2664,17 +2589,15 @@ namespace LWC
 	 */
 
 	// Generic float type to int type, to enable specializations below.
-	template<typename OutIntType, typename InFloatType>
-	FORCEINLINE OutIntType FloatToIntCastChecked(InFloatType FloatValue)
+	template <UE::CIntegral OutIntType, UE::CFloatingPoint InFloatType>
+	inline OutIntType FloatToIntCastChecked(InFloatType FloatValue)
 	{
-		static_assert(std::is_floating_point_v<InFloatType>, "Only floating point input type supported!");
-		static_assert(std::is_integral_v<OutIntType>, "Only integral output type supported!");
 		return (OutIntType)(FloatValue);
 	}
 
 	// float->int32
 	template<>
-	FORCEINLINE int32 FloatToIntCastChecked(float FloatValue)
+	inline int32 FloatToIntCastChecked(float FloatValue)
 	{
 		// floats over 2^31 - 1 - 64 overflow int32 after conversion.
 		checkf(FloatValue >= float(TNumericLimits<int32>::Lowest()) && FloatValue <= float(TNumericLimits<int32>::Max() - 64), TEXT("Input value %f will exceed int32 limits"), FloatValue);
@@ -2683,7 +2606,7 @@ namespace LWC
 
 	// float->int64
 	template<>
-	FORCEINLINE int64 FloatToIntCastChecked(float FloatValue)
+	inline int64 FloatToIntCastChecked(float FloatValue)
 	{
 		// floats over 2^63 - 1 - 2^39 overflow int64 after conversion.
 		checkf(FloatValue >= float(TNumericLimits<int64>::Lowest()) && FloatValue <= float(TNumericLimits<int64>::Max() - (int64)549755813888), TEXT("Input value %f will exceed int64 limits"), FloatValue);
@@ -2692,7 +2615,7 @@ namespace LWC
 
 	// double->int32
 	template<>
-	FORCEINLINE int32 FloatToIntCastChecked(double FloatValue)
+	inline int32 FloatToIntCastChecked(double FloatValue)
 	{
 		checkf(FloatValue >= double(TNumericLimits<int32>::Lowest()) && FloatValue <= double(TNumericLimits<int32>::Max()), TEXT("Input value %f will exceed int32 limits"), FloatValue);
 		return FMath::TruncToInt32(FloatValue);
@@ -2700,7 +2623,7 @@ namespace LWC
 
 	// double->int64
 	template<>
-	FORCEINLINE int64 FloatToIntCastChecked(double FloatValue)
+	inline int64 FloatToIntCastChecked(double FloatValue)
 	{
 		// doubles over 2^63 - 1 - 512 overflow int64 after conversion.
 		checkf(FloatValue >= double(TNumericLimits<int64>::Lowest()) && FloatValue <= double(TNumericLimits<int64>::Max() - 512), TEXT("Input value %f will exceed int64 limits"), FloatValue);
@@ -2710,8 +2633,6 @@ namespace LWC
 } // namespace LWC
 } // namespace UE
 
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_4
-#include "Templates/Decay.h"
-#include "Templates/IsFloatingPoint.h"
-#include "Templates/IsIntegral.h"
+#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_7
+#include "Templates/Identity.h"
 #endif

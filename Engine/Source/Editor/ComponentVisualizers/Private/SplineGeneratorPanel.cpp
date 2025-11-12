@@ -45,6 +45,8 @@
 #include "Widgets/SBoxPanel.h"
 #include "Widgets/Text/STextBlock.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(SplineGeneratorPanel)
+
 class SWindow;
 struct FFocusEvent;
 struct FGeometry;
@@ -90,9 +92,14 @@ void USplineGeneratorBase::Reset()
 		SelectedSplineComponent->UpdateSpline();
 		SelectedSplineComponent->bSplineHasBeenEdited = true;
 
-		FProperty* SplineCurvesProperty = FindFProperty<FProperty>(USplineComponent::StaticClass(), USplineComponent::GetSplinePropertyName());
-		FComponentVisualizer::NotifyPropertyModified(SelectedSplineComponent.Get(), SplineCurvesProperty);
-
+		TArray<FProperty*> SplineProperties;
+		for (const FName& Property : USplineComponent::GetSplinePropertyNames())
+		{
+			SplineProperties.Add(FindFProperty<FProperty>(USplineComponent::StaticClass(), Property));
+		}
+		
+		FComponentVisualizer::NotifyPropertiesModified(SelectedSplineComponent.Get(), SplineProperties);
+		
 		GEditor->RedrawLevelEditingViewports(true);
 	}
 }
@@ -120,8 +127,13 @@ void USplineGeneratorBase::PreviewCurve()
 		SelectedSplineComponent->UpdateSpline();
 		SelectedSplineComponent->bSplineHasBeenEdited = true;
 
-		FProperty* SplineCurvesProperty = FindFProperty<FProperty>(USplineComponent::StaticClass(), USplineComponent::GetSplinePropertyName());
-		FComponentVisualizer::NotifyPropertyModified(SelectedSplineComponent.Get(), SplineCurvesProperty);
+		TArray<FProperty*> SplineProperties;
+		for (const FName& Property : USplineComponent::GetSplinePropertyNames())
+		{
+			SplineProperties.Add(FindFProperty<FProperty>(USplineComponent::StaticClass(), Property));
+		}
+		
+		FComponentVisualizer::NotifyPropertiesModified(SelectedSplineComponent.Get(), SplineProperties);
 
 		GEditor->RedrawLevelEditingViewports(true);
 	}

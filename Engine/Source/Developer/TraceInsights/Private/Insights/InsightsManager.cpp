@@ -29,6 +29,7 @@
 // TraceServices
 #include "TraceServices/AnalysisService.h"
 #include "TraceServices/Model/Diagnostics.h"
+#include "TraceServices/Model/Modules.h"
 #include "TraceServices/Model/NetProfiler.h"
 
 // TraceInsightsCore
@@ -111,6 +112,7 @@ FInsightsManager::FInsightsManager(TSharedRef<TraceServices::IAnalysisService> I
 	, ModuleService(InTraceModuleService)
 	, CommandList(new FUICommandList())
 	, ActionManager(this)
+	, SourceFilePathHelper(MakeShared<FSourceFilePathHelper>())
 {
 }
 
@@ -157,7 +159,7 @@ void FInsightsManager::Shutdown()
 	FInsightsCommands::Unregister();
 
 	// Unregister tick function.
-	FTSTicker::GetCoreTicker().RemoveTicker(OnTickHandle);
+	FTSTicker::RemoveTicker(OnTickHandle);
 
 	// If the MessageLog module was already unloaded as part of the global Shutdown process, do not load it again.
 	if (FModuleManager::Get().IsModuleLoaded("MessageLog"))
@@ -311,7 +313,6 @@ bool FInsightsManager::Tick(float DeltaTime)
 
 	PollAnalysisInfo();
 
-#if !WITH_EDITOR
 	if (!bIsSessionInfoSet && Session.IsValid())
 	{
 		{
@@ -320,21 +321,28 @@ bool FInsightsManager::Tick(float DeltaTime)
 			if (DiagnosticsProvider && DiagnosticsProvider->IsSessionInfoAvailable())
 			{
 				bIsSessionInfoSet = true;
+				SourceFilePathHelper->InitVFSMapping(DiagnosticsProvider->GetSessionInfo().VFSPaths);
 				InstanceId = DiagnosticsProvider->GetSessionInfo().InstanceId;
+
+#if !WITH_EDITOR
 				TSharedPtr<SWidget> TraceControlPtr = TraceControl.Pin();
 				if (TraceControlPtr.IsValid())
 				{
 					FModuleManager::LoadModuleChecked<UE::TraceTools::ITraceToolsModule>("TraceTools").SetTraceControlWidgetInstanceId(TraceControlPtr.ToSharedRef(), InstanceId);
 				}
+#endif // !WITH_EDITOR
 			}
 		}
 
+#if !WITH_EDITOR
 		if (bIsSessionInfoSet)
 		{
 			UpdateAppTitle();
 		}
+#endif // !WITH_EDITOR
 	}
 
+#if !WITH_EDITOR
 	ISourceCodeAccessModule& SourceCodeAccessModule = FModuleManager::LoadModuleChecked<ISourceCodeAccessModule>("SourceCodeAccess");
 	ISourceCodeAccessor& SourceCodeAccessor = SourceCodeAccessModule.GetAccessor();
 	SourceCodeAccessor.Tick(DeltaTime);
@@ -393,6 +401,19 @@ void FInsightsManager::UpdateSessionDuration()
 				*FormatTimeAuto(SessionDuration, 2));
 
 			OnSessionAnalysisCompleted();
+		}
+
+		if (bIsAnalysisComplete && !bIsSymbolResolvingComplete)
+		{
+			const TraceServices::IModuleProvider* ModuleProvider = ReadModuleProvider(*Session.Get());
+			if (ModuleProvider)
+			{
+				if (ModuleProvider->HasFinishedResolving())
+				{
+					bIsSymbolResolvingComplete = true;
+					OnSessionSymbolResolverCompleted();
+				}
+			}
 		}
 	}
 }
@@ -457,8 +478,10 @@ void FInsightsManager::ResetSession(bool bNotify)
 		Session->Stop(true);
 		Session.Reset();
 
+		CurrentTraceStreamType = ETraceStreamType::Unknown;
+		CurrentTraceName.Reset();
 		CurrentTraceId = 0;
-		CurrentTraceFilename.Reset();
+		CurrentDirectTracePort = 0;
 
 		if (bNotify)
 		{
@@ -468,6 +491,7 @@ void FInsightsManager::ResetSession(bool bNotify)
 
 	bIsSessionInfoSet = false;
 	bIsAnalysisComplete = false;
+	bIsSymbolResolvingComplete = false;
 	SessionDuration = 0.0;
 	AnalysisStopwatch.Restart();
 	AnalysisDuration = 0.0;
@@ -485,7 +509,7 @@ void FInsightsManager::PollAnalysisInfo()
 			TSharedPtr<TraceServices::IAnalysisSession> EditableSession = ConstCastSharedPtr<TraceServices::IAnalysisSession>(Session);
 			TraceServices::FAnalysisSessionEditScope SessionEditScope(*EditableSession.Get());
 			const auto Messages = EditableSession->DrainPendingMessages();
-			
+
 			FMessageLog ReportMessageLog(AnalysisLogListingName);
 			for (const auto& Message : Messages)
 			{
@@ -508,7 +532,7 @@ void FInsightsManager::OnSessionChanged()
 	{
 		FMessageLog(AnalysisLogListingName).NewPage(FText::FromString(Session->GetName()));
 	}
-	
+
 	SessionChangedEvent.Broadcast();
 }
 
@@ -676,7 +700,7 @@ void FInsightsManager::AutoLoadLiveSession()
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
-void FInsightsManager::LoadLastLiveSession(float RetryTime)
+void FInsightsManager::LoadLastLiveSession(float InRetryTime)
 {
 	ResetSession();
 
@@ -705,22 +729,22 @@ void FInsightsManager::LoadLastLiveSession(float RetryTime)
 		LoadTrace(LastLiveSessionTraceId);
 	}
 
-	if (Session == nullptr && RetryTime > 0)
+	if (Session == nullptr && InRetryTime > 0)
 	{
-		RetryLoadLastLiveSessionTimer = RetryTime;
+		RetryLoadLastLiveSessionTimer = InRetryTime;
 	}
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
-void FInsightsManager::LoadTrace(uint32 InTraceId, bool InAutoQuit)
+void FInsightsManager::LoadTrace(uint32 InTraceId)
 {
 	ResetSession();
 
 	UE::Trace::FStoreClient* StoreClient = TraceStoreConnection.GetStoreClient();
 	if (!StoreClient)
 	{
-		if (InAutoQuit)
+		if (bAutoQuit)
 		{
 			RequestEngineExit(AutoQuitMsgOnFail);
 		}
@@ -732,7 +756,7 @@ void FInsightsManager::LoadTrace(uint32 InTraceId, bool InAutoQuit)
 	UE::Trace::FStoreClient::FTraceData TraceData = StoreClient->ReadTrace(InTraceId);
 	if (!TraceData)
 	{
-		if (InAutoQuit)
+		if (bAutoQuit)
 		{
 			RequestEngineExit(AutoQuitMsgOnFail);
 		}
@@ -765,13 +789,14 @@ void FInsightsManager::LoadTrace(uint32 InTraceId, bool InAutoQuit)
 
 	if (Session)
 	{
+		CurrentTraceStreamType = ETraceStreamType::TraceStore;
+		CurrentTraceName = TraceName;
 		CurrentTraceId = InTraceId;
-		CurrentTraceFilename = TraceName;
+		CurrentDirectTracePort = 0;
 		bIsSessionInfoSet = false;
 		OnSessionChanged();
-		bSessionAnalysisCompletedAutoQuit = InAutoQuit;
 	}
-	else if (InAutoQuit)
+	else if (bAutoQuit)
 	{
 		RequestEngineExit(AutoQuitMsgOnFail);
 	}
@@ -790,13 +815,13 @@ void FInsightsManager::LoadTraceFile()
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
-void FInsightsManager::LoadTraceFile(const FString& InTraceFilename, bool InAutoQuit)
+void FInsightsManager::LoadTraceFile(const FString& InTraceFilename)
 {
 	IPlatformFile& PlatformFile = IPlatformFile::GetPlatformPhysical();
 	if (!PlatformFile.FileExists(*InTraceFilename))
 	{
 		const uint32 TraceId = uint32(FCString::Strtoui64(*InTraceFilename, nullptr, 10));
-		return LoadTrace(TraceId, InAutoQuit);
+		return LoadTrace(TraceId);
 	}
 
 	ResetSession();
@@ -805,13 +830,14 @@ void FInsightsManager::LoadTraceFile(const FString& InTraceFilename, bool InAuto
 
 	if (Session)
 	{
+		CurrentTraceStreamType = ETraceStreamType::TraceFile;
+		CurrentTraceName = InTraceFilename;
 		CurrentTraceId = 0;
-		CurrentTraceFilename = InTraceFilename;
+		CurrentDirectTracePort = 0;
 		bIsSessionInfoSet = false;
 		OnSessionChanged();
-		bSessionAnalysisCompletedAutoQuit = InAutoQuit;
 	}
-	else if (InAutoQuit)
+	else if (bAutoQuit)
 	{
 		RequestEngineExit(AutoQuitMsgOnFail);
 	}
@@ -819,24 +845,57 @@ void FInsightsManager::LoadTraceFile(const FString& InTraceFilename, bool InAuto
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
-uint16 FInsightsManager::ListenForDirectTrace()
+uint16 FInsightsManager::ListenForDirectTrace(const TCHAR* InStreamName, uint16 InPort)
 {
-	constexpr uint32 TraceId = 0; 
-	FString TraceName(TEXT("DirectTrace"));
+	ResetSession();
+
 	TUniquePtr<UE::Trace::FDirectSocketStream> TraceData = MakeUnique<UE::Trace::FDirectSocketStream>();
-	const uint16 Port = TraceData->StartListening();
-	
+	uint16 Port = TraceData->StartListening(InPort);
+
+	constexpr uint32 TraceId = 0;
+	FString TraceName = InStreamName ? InStreamName : FString::Printf(TEXT("Direct Trace Stream on Port %u"), uint32(Port));
 	Session = AnalysisService->StartAnalysis(TraceId, *TraceName, MoveTemp(TraceData));
 
 	if (Session)
 	{
-		CurrentTraceId = TraceId;
-		CurrentTraceFilename = TraceName;
+		CurrentTraceStreamType = ETraceStreamType::DirectTrace;
+		CurrentTraceName = TraceName;
+		CurrentTraceId = 0;
+		CurrentDirectTracePort = Port;
 		bIsSessionInfoSet = false;
 		OnSessionChanged();
 	}
+	else if (bAutoQuit)
+	{
+		RequestEngineExit(AutoQuitMsgOnFail);
+	}
 
 	return Port;
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+void FInsightsManager::StartAnalysisWithStream(TUniquePtr<UE::Trace::IInDataStream>&& InStream, const TCHAR* InStreamName)
+{
+	ResetSession();
+
+	constexpr uint32 TraceId = 0;
+	FString TraceName = InStreamName ? InStreamName : TEXT("CustomStream");
+	Session = AnalysisService->StartAnalysis(TraceId, *TraceName, MoveTemp(InStream));
+
+	if (Session)
+	{
+		CurrentTraceStreamType = ETraceStreamType::Custom;
+		CurrentTraceName = TraceName;
+		CurrentTraceId = 0;
+		CurrentDirectTracePort = 0;
+		bIsSessionInfoSet = false;
+		OnSessionChanged();
+	}
+	else if (bAutoQuit)
+	{
+		RequestEngineExit(AutoQuitMsgOnFail);
+	}
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -894,17 +953,23 @@ bool FInsightsManager::OnDrop(const FDragDropEvent& DragDropEvent)
 
 void FInsightsManager::UpdateAppTitle()
 {
-#if !WITH_EDITOR
+#if !WITH_EDITOR || defined(__INTELLISENSE__)
 	TSharedPtr<SWindow> RootWindow = FGlobalTabmanager::Get()->GetRootWindow();
 	if (RootWindow)
 	{
-		if (CurrentTraceFilename.IsEmpty())
+		if (CurrentTraceName.IsEmpty())
 		{
 			const FText AppTitle = LOCTEXT("UnrealInsightsAppName", "Unreal Insights");
 			RootWindow->SetTitle(AppTitle);
 		}
 		else
 		{
+			const FString SessionName =
+				(CurrentTraceStreamType == ETraceStreamType::TraceFile ||
+				 CurrentTraceStreamType == ETraceStreamType::TraceStore) ?
+					FPaths::GetBaseFilename(CurrentTraceName) :
+					CurrentTraceName;
+
 			bool bWasAppTitleUpdated = false;
 			if (Session.IsValid())
 			{
@@ -914,7 +979,6 @@ void FInsightsManager::UpdateAppTitle()
 				{
 					TraceServices::FSessionInfo SessionInfo = DiagnosticsProvider->GetSessionInfo();
 
-					const FString SessionName = FPaths::GetBaseFilename(CurrentTraceFilename);
 					const FText AppTitle = FText::Format(LOCTEXT("UnrealInsightsAppNameFmt2", "{0}{1} - {2} - {3} - {4} - {5} Unreal Insights"),
 						FText::FromString(SessionName),
 						!SessionInfo.Branch.IsEmpty() ? FText::FromString(TEXT(" - ") + SessionInfo.Branch) : FText::GetEmpty(),
@@ -930,7 +994,6 @@ void FInsightsManager::UpdateAppTitle()
 
 			if (!bWasAppTitleUpdated)
 			{
-				const FString SessionName = FPaths::GetBaseFilename(CurrentTraceFilename);
 				const FText AppTitle = FText::Format(LOCTEXT("UnrealInsightsAppNameFmt", "{0} - Unreal Insights"), FText::FromString(SessionName));
 				RootWindow->SetTitle(AppTitle);
 			}
@@ -972,13 +1035,25 @@ void FInsightsManager::OnSessionAnalysisCompleted()
 	if (FInsightsTestRunner::Get().IsValid())
 	{
 		// Don't quit now. Let the test runner to execute.
-		bSessionAnalysisCompletedAutoQuit = false;
+		bAutoQuit = false;
 	}
 #endif
 
-	if (bSessionAnalysisCompletedAutoQuit)
+	if (bAutoQuit && !bWaitForSymbolResolver)
 	{
-		bSessionAnalysisCompletedAutoQuit = false;
+		bAutoQuit = false;
+		RequestEngineExit(AutoQuitMsg);
+	}
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+void FInsightsManager::OnSessionSymbolResolverCompleted()
+{
+	if (bAutoQuit && bWaitForSymbolResolver)
+	{
+		bAutoQuit = false;
+		bWaitForSymbolResolver = false;
 		RequestEngineExit(AutoQuitMsg);
 	}
 }

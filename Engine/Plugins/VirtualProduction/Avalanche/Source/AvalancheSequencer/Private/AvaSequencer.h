@@ -12,7 +12,6 @@
 #include "Widgets/Views/STreeView.h"
 
 class AActor;
-class FAvaEaseCurveTool;
 class FAvaEditorSelection;
 class FAvaNavigationToolProvider;
 class FAvaSequencerAction;
@@ -169,14 +168,13 @@ public:
 
 	void FixBindingHierarchy();
 
-	TSharedRef<FAvaEaseCurveTool> GetEaseCurveTool() const;
-	
 	TArrayView<TWeakObjectPtr<>> ResolveBoundObjects(const FGuid& InBindingId, UMovieSceneSequence* Sequence) const;
 
-	//~ Begin IAvaSequencer
+	TSharedRef<ISequencer> GetOrCreateSequencer() const;
 
+	//~ Begin IAvaSequencer
 	virtual const IAvaSequencerProvider& GetProvider() const override { return Provider; }
-	virtual TSharedRef<ISequencer> GetSequencer() const override;
+	virtual TSharedPtr<ISequencer> GetSequencerPtr() const override;
 	virtual USequencerSettings* GetSequencerSettings() const override;
 	virtual void SetBaseCommandList(const TSharedPtr<FUICommandList>& InBaseCommandList) override;
 	virtual UAvaSequence* GetViewedSequence() const override;
@@ -189,15 +187,15 @@ public:
 	virtual void OnEditorSelectionChanged(const FAvaEditorSelection& InEditorSelection) override;
 	virtual void NotifyOnSequenceTreeChanged() override;
 	virtual const TArray<TWeakObjectPtr<UAvaSequence>>& GetRootSequences() const override;
-
 	virtual bool CanAddSequence() const override;
 	virtual UAvaSequence* AddSequence(UAvaSequence* const InParentSequence = nullptr) override;
-
 	virtual void DeleteSequences(const TSet<UAvaSequence*>& InSequences) override;
-
+	virtual uint32 AddSequenceFromPresets(TConstArrayView<const FAvaSequencePreset*> InPresets) override;
 	//~ End IAvaSequencer
 
-	// BEGIN REMOVE AFTER OLD TREE VIEW REMOVAL
+	/** Creates new sequences based on a given preset group */
+	void AddSequencesFromPresetGroup(FName InPresetGroup);
+
 	bool AddSequence_CanExecute() const;
 	void AddSequence_Execute();
 
@@ -224,7 +222,6 @@ public:
 
 	bool StopSequences_CanExecute() const;
 	void StopSequences_Execute();
-	// END REMOVE AFTER OLD TREE VIEW REMOVAL
 
 	/** Called when PostUndo has been called for the given sequence */
 	void OnSequenceEditUndo(UAvaSequence* InSequence);
@@ -245,9 +242,6 @@ private:
 
 	void OnUpdateCameraCut(UObject* InCameraObject, bool bInJumpCut);
 
-	void OnSidebarStateChanged(const FSidebarState& InNewState);
-
-	void ExtendSidebarSelectionMenu(FMenuBuilder& OutMenuBuilder);
 	void ExtendSidebarMarkedFramesMenu(FMenuBuilder& OutMenuBuilder);
 
 	void OnSequencerClosed(const TSharedRef<ISequencer> InSequencer);
@@ -311,8 +305,6 @@ private:
 
 	/** Whether FAvaSequencer is allowed to select to/from the ISequencer instance */
 	const bool bCanProcessSequencerSelections;
-
-	TSharedPtr<FAvaEaseCurveTool> EaseCurveTool;
 
 	TSharedPtr<FExtender> SidebarExtender;
 

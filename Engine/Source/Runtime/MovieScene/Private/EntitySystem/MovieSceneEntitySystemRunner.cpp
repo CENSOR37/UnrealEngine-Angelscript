@@ -9,7 +9,9 @@
 #include "Evaluation/PreAnimatedState/MovieScenePreAnimatedCaptureSource.h"
 #include "Evaluation/MovieSceneEvaluationTemplateInstance.h"
 #include "IMovieScenePlayer.h"
+#include "Logging/LogVerbosity.h"
 #include "MovieSceneSequence.h"
+#include "MovieSceneTimeHelpers.h"
 #include "Algo/Reverse.h"
 #include "Algo/Sort.h"
 #include "ProfilingDebugging/CountersTrace.h"
@@ -176,6 +178,24 @@ void FMovieSceneEntitySystemRunner::QueueUpdate(const FMovieSceneContext& Contex
 		bRequireFullFlush = true;
 	}
 	UpdateQueue.Add(FUpdateParamsAndContext{ FSimpleDelegate(), Context, { Instance, Flags } });
+
+#if !NO_LOGGING
+	if (LogMovieSceneECS.GetVerbosity() >= ELogVerbosity::VeryVerbose)
+	{
+		using namespace UE::MovieScene;
+
+		const FInstanceRegistry* InstanceRegistry = GetLinker()->GetInstanceRegistry();
+		const FSequenceInstance& SequenceInstance = InstanceRegistry->GetInstance(Instance);
+		const TSharedRef<FSharedPlaybackState> SharedPlaybackState = SequenceInstance.GetSharedPlaybackState();
+		const UMovieSceneSequence* Sequence = SharedPlaybackState->GetSequence(SequenceInstance.GetSequenceID());
+
+		UE_LOG(LogMovieSceneECS, VeryVerbose, TEXT("Queue update: Instance(%d,%d); Status='%s'; Range=%s; Sequence='%s'"),
+				Instance.InstanceID, Instance.InstanceSerial,
+				*UEnum::GetValueAsString(Context.GetStatus()),
+				*LexToString(Context.GetRange()),
+				*GetNameSafe(Sequence));
+	}
+#endif
 }
 
 void FMovieSceneEntitySystemRunner::QueueUpdate(const FMovieSceneContext& Context, FInstanceHandle Instance, FSimpleDelegate&& OnFlushedDelegate, UE::MovieScene::ERunnerUpdateFlags Flags)
@@ -186,6 +206,24 @@ void FMovieSceneEntitySystemRunner::QueueUpdate(const FMovieSceneContext& Contex
 	}
 
 	UpdateQueue.Add(FUpdateParamsAndContext{ OnFlushedDelegate, Context, { Instance, Flags } });
+
+#if !NO_LOGGING
+	if (LogMovieSceneECS.GetVerbosity() >= ELogVerbosity::VeryVerbose)
+	{
+		using namespace UE::MovieScene;
+
+		const FInstanceRegistry* InstanceRegistry = GetLinker()->GetInstanceRegistry();
+		const FSequenceInstance& SequenceInstance = InstanceRegistry->GetInstance(Instance);
+		const TSharedRef<FSharedPlaybackState> SharedPlaybackState = SequenceInstance.GetSharedPlaybackState();
+		const UMovieSceneSequence* Sequence = SharedPlaybackState->GetSequence(SequenceInstance.GetSequenceID());
+
+		UE_LOG(LogMovieSceneECS, VeryVerbose, TEXT("Queue update: Instance(%d,%d); Status='%s'; Range=%s; Sequence='%s'"),
+				Instance.InstanceID, Instance.InstanceSerial,
+				*UEnum::GetValueAsString(Context.GetStatus()),
+				*LexToString(Context.GetRange()),
+				*GetNameSafe(Sequence));
+	}
+#endif
 }
 
 bool FMovieSceneEntitySystemRunner::QueueFinalUpdate(FInstanceHandle InInstanceHandle)
@@ -260,6 +298,21 @@ bool FMovieSceneEntitySystemRunner::QueueFinalUpdateImpl(FInstanceHandle InInsta
 	LastUpdate.Params.UpdateFlags = (bDestroyInstance ? (ERunnerUpdateFlags::Finish | ERunnerUpdateFlags::Destroy) : ERunnerUpdateFlags::Finish);
 	LastUpdate.OnFlushed = InOnLastFlushDelegate;
 	UpdateQueue.Add(LastUpdate);
+
+#if !NO_LOGGING
+	if (LogMovieSceneECS.GetVerbosity() >= ELogVerbosity::VeryVerbose)
+	{
+		using namespace UE::MovieScene;
+
+		const TSharedRef<FSharedPlaybackState> SharedPlaybackState = Instance.GetSharedPlaybackState();
+		const UMovieSceneSequence* Sequence = SharedPlaybackState->GetSequence(Instance.GetSequenceID());
+
+		UE_LOG(LogMovieSceneECS, VeryVerbose, TEXT("Queue update: Instance(%d,%d); %s; Sequence='%s'"),
+				InInstanceHandle.InstanceID, InInstanceHandle.InstanceSerial,
+				bDestroyInstance ? TEXT("Destroy Instance") : TEXT("Finish Instance"),
+				*GetNameSafe(Sequence));
+	}
+#endif
 
 	return true;
 }
@@ -486,6 +539,8 @@ void FMovieSceneEntitySystemRunner::FlushOutstanding(double BudgetMs, UE::MovieS
 	{
 		TargetState = FlushState::Everything;
 	}
+
+	UE_LOG(LogMovieSceneECS, VeryVerbose, TEXT("Flushing ECS runner state '0x%#08x' with budget %fms"), FlushState, BudgetMs);
 
 	const double BudgetSeconds = BudgetMs / 1000.f;
 	if (bRequireFullFlush)
@@ -733,6 +788,8 @@ UE::MovieScene::ERunnerFlushResult FMovieSceneEntitySystemRunner::GameThread_Upd
 					Algo::Reverse(Dissections);
 				}
 
+				bool bHasJumped = Request.Context.HasJumped();
+
 				for (int32 Index = 0; Index < Dissections.Num() - 1; ++Index)
 				{
 					// Never finish or destroy sequence instances until the _last_ dissected update
@@ -740,12 +797,15 @@ UE::MovieScene::ERunnerFlushResult FMovieSceneEntitySystemRunner::GameThread_Upd
 
 					FDissectedUpdate Dissection{
 						FSimpleDelegate(), // Never trigger the OnFlushed delegate until the final dissection
-						FMovieSceneContext(FMovieSceneEvaluationRange(Dissections[Index], Request.Context.GetFrameRate(), Request.Context.GetDirection()), Request.Context.GetStatus()),
+						FMovieSceneContext(FMovieSceneEvaluationRange(Dissections[Index], Request.Context.GetFrameRate(), Request.Context.GetDirection()), Request.Context.GetStatus()).SetHasJumped(bHasJumped),
 						Request.Params.InstanceHandle,
 						Index,
 						Flags
 					};
 					DissectedUpdates.Add(Dissection);
+
+					// Only the first dissection needs to know if we've jumped
+					bHasJumped = false;
 
 					// Only mark the first dissection for update this round
 					if (Index == 0)
@@ -757,12 +817,18 @@ UE::MovieScene::ERunnerFlushResult FMovieSceneEntitySystemRunner::GameThread_Upd
 				// Add the last one with MAX_int32 so it gets evaluated with all the others in this flush
 				FDissectedUpdate Dissection{
 					MoveTemp(Request.OnFlushed),
-					FMovieSceneContext(FMovieSceneEvaluationRange(Dissections.Last(), Request.Context.GetFrameRate(), Request.Context.GetDirection()), Request.Context.GetStatus()),
+					FMovieSceneContext(FMovieSceneEvaluationRange(Dissections.Last(), Request.Context.GetFrameRate(), Request.Context.GetDirection()), Request.Context.GetStatus()).SetHasJumped(bHasJumped),
 					Request.Params.InstanceHandle,
 					MAX_int32,
 					Request.Params.UpdateFlags
 				};
 				DissectedUpdates.Add(Dissection);
+
+				// Only mark the first dissection for update this round
+				if (Dissections.Num() == 1)
+				{
+					MarkForUpdate(Request.Params.InstanceHandle, Request.Params.UpdateFlags);
+				}
 
 				Dissections.Reset();
 			}
@@ -825,6 +891,32 @@ UE::MovieScene::ERunnerFlushResult FMovieSceneEntitySystemRunner::GameThread_Upd
 	//       to ensure that up-to-date versions are used inside FEntityManager::OnStructureChanged
 	Linker->EntityManager.IncrementSystemSerial();
 
+#if !NO_LOGGING
+	if (LogMovieSceneECS.GetVerbosity() >= ELogVerbosity::VeryVerbose && DissectedUpdates.Num() > 0)
+	{
+		UE_LOG(LogMovieSceneECS, VeryVerbose, TEXT("Executing %d dissected updates"), DissectedUpdates.Num());
+
+		for (int32 Index = 0; Index < DissectedUpdates.Num(); ++Index)
+		{
+			const FDissectedUpdate& DissectedUpdate(DissectedUpdates[Index]);
+			const FSequenceInstance& Instance = InstanceRegistry->GetInstance(DissectedUpdate.InstanceHandle);
+			const TSharedRef<FSharedPlaybackState> SharedPlaybackState = Instance.GetSharedPlaybackState();
+			const UMovieSceneSequence* Sequence = SharedPlaybackState->GetSequence(Instance.GetSequenceID());
+
+			UE_LOG(LogMovieSceneECS, VeryVerbose,
+					TEXT("[%d] Order='%s'; Instance(%d,%d); Status='%s'; Range=%s; OnFlushed='%s'; Flags='%#03x', Sequence='%s'"),
+					Index,
+					DissectedUpdate.Order == MAX_int32 ? TEXT("MAX") : *LexToString(DissectedUpdate.Order),
+					DissectedUpdate.InstanceHandle.InstanceID, DissectedUpdate.InstanceHandle.InstanceSerial,
+					*UEnum::GetValueAsString(DissectedUpdate.Context.GetStatus()),
+					*LexToString(DissectedUpdate.Context.GetRange()),
+					DissectedUpdate.OnFlushed.IsBound() ? TEXT("BOUND") : TEXT("unbound"),
+					DissectedUpdate.UpdateFlags,
+					*GetNameSafe(Sequence));
+		}
+	}
+#endif
+
 	// Update all systems
 	if (DissectedUpdates.Num() != 0)
 	{
@@ -866,6 +958,30 @@ UE::MovieScene::ERunnerFlushResult FMovieSceneEntitySystemRunner::GameThread_Upd
 		}
 		DissectedUpdates.RemoveAt(0, Index);
 	}
+
+#if !NO_LOGGING
+	if (LogMovieSceneECS.GetVerbosity() >= ELogVerbosity::VeryVerbose && CurrentInstances.Num() > 0)
+	{
+		UE_LOG(LogMovieSceneECS, VeryVerbose, TEXT("Running evaluation for %d current instances to update"), CurrentInstances.Num());
+
+		for (int32 Index = 0; Index < CurrentInstances.Num(); ++Index)
+		{
+			const FQueuedUpdateParams& UpdateParams(CurrentInstances[Index]);
+			const FSequenceInstance& Instance = InstanceRegistry->GetInstance(UpdateParams.InstanceHandle);
+			const TSharedRef<FSharedPlaybackState> SharedPlaybackState = Instance.GetSharedPlaybackState();
+			const UMovieSceneSequence* Sequence = SharedPlaybackState->GetSequence(Instance.GetSequenceID());
+
+			UE_LOG(LogMovieSceneECS, VeryVerbose,
+					TEXT("[%d] Instance(%d,%d); Status='%s'; Range=%s; Flags='%#03x', Sequence='%s'"),
+					Index,
+					UpdateParams.InstanceHandle.InstanceID, UpdateParams.InstanceHandle.InstanceSerial,
+					*UEnum::GetValueAsString(Instance.GetContext().GetStatus()),
+					*LexToString(Instance.GetContext().GetRange()),
+					UpdateParams.UpdateFlags,
+					*GetNameSafe(Sequence));
+		}
+	}
+#endif
 
 #if DO_GUARD_SLOW
 	// Check that there are no duplicates in the CurrentInstances array

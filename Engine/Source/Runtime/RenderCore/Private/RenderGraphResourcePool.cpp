@@ -182,10 +182,8 @@ FRDGPooledBuffer* FRDGBufferPool::CreateBuffer(FRHICommandListBase& RHICmdList, 
 	
 	LLM_SCOPE_BYNAME(TEXT("RHIMisc/BufferPool"));
 	UE_TRACE_METADATA_CLEAR_SCOPE(); // Do not associate a pooled buffer with specific asset
-#if LLM_ALLOW_ASSETS_TAGS
 	LLM_TAGSET_SCOPE_CLEAR(ELLMTagSet::Assets);
 	LLM_TAGSET_SCOPE_CLEAR(ELLMTagSet::AssetClasses);
-#endif // LLM_ALLOW_ASSETS_TAGS
 
 	const FRHIBufferCreateDesc CreateDesc =
 		FRHIBufferCreateDesc::Create(InDebugName, NumBytes, Desc.BytesPerElement, Desc.Usage)
@@ -263,9 +261,10 @@ uint32 FRDGTransientRenderTarget::AddRef() const
 uint32 FRDGTransientRenderTarget::Release()
 {
 	const int32 Refs = FPlatformAtomics::InterlockedDecrement(&RefCount);
-	check(Refs >= 0 && LifetimeState == ERDGTransientResourceLifetimeState::Allocated);
+	check(Refs >= 0);
 	if (Refs == 0)
 	{
+		check(LifetimeState == ERDGTransientResourceLifetimeState::Allocated);
 		if (GRDGTransientResourceAllocator.IsValid())
 		{
 			GRDGTransientResourceAllocator.AddPendingDeallocation(this);

@@ -27,6 +27,7 @@ FSimpleStreamableAssetManager* FSimpleStreamableAssetManager::Instance = nullptr
 int32 FSimpleStreamableAssetManager::GUseSimpleStreamableAssetManager = 0;
 int32 FSimpleStreamableAssetManager::GSimpleStreamableAssetManagerSparseArrayGrowSize = 64;
 int32 FSimpleStreamableAssetManager::GSimpleStreamableAssetManagerEnsureAssetUniqueOnRegistration = 1;
+int32 FSimpleStreamableAssetManager::GSimpleStreamableAssetManagerConsiderVisibility = 0;
 
 FAutoConsoleVariableRef FSimpleStreamableAssetManager::CVarUseSimpleStreamableAssetManager(
 TEXT("s.StreamableAssets.UseSimpleStreamableAssetManager"),
@@ -43,6 +44,7 @@ FSimpleStreamableAssetManager::GSimpleStreamableAssetManagerSparseArrayGrowSize,
 TEXT("The growth size of SparseArray used for tracking objects pointing specific assets"),
 ECVF_SetByGameSetting
 );
+
 FAutoConsoleVariableRef FSimpleStreamableAssetManager::CVarUseSimpleStreamableAssetManagerEnsureAssetUniqueOnRegistration(
 TEXT("s.StreamableAssets.SimpleStreamableAssetManager.SortAssetsOnRegistration"),
 FSimpleStreamableAssetManager::GSimpleStreamableAssetManagerEnsureAssetUniqueOnRegistration,
@@ -52,6 +54,12 @@ TEXT("If true when object will be added, referenced assets will be sorted \n")
 ECVF_SetByGameSetting
 );
 
+FAutoConsoleVariableRef FSimpleStreamableAssetManager::CVarSimpleStreamableAssetManagerConsiderVisibility(
+TEXT("s.StreamableAssets.SimpleStreamableAssetManager.ConsiderVisibility"),
+FSimpleStreamableAssetManager::GSimpleStreamableAssetManagerConsiderVisibility,
+TEXT("Whether the SimpleStreamableAssetManager should consider the asset visibility when computing the biggest bounds normalized size (ScreenSize / Distance)"),
+ECVF_SetByGameSetting
+);
 
 void FSimpleStreamableAssetManager::Init()
 {
@@ -80,13 +88,15 @@ void FSimpleStreamableAssetManager::UnregisterAsset(UStreamableRenderAsset* InAs
 	if (IsEnabled())
 	{
 		check(Instance != nullptr);
-		Instance->RemovedAssetsRecords.Push(FAssetRecord{
-			.AssetRegistrationIndex = InAsset->SimpleStreamableAssetManagerIndex
+		// Lock here since TSharedPtr SimpleStreamableAssetManagerIndex is modified while it could be accessed by other threads
+		FScopedLock ScopedLock(GetCriticalSection(), IsEnabled());
+		Instance->RemovedAssetsRecords.Push(FRemovedAssetRecord{
+			.SimpleStreamableAssetManagerIndex = MoveTemp(InAsset->SimpleStreamableAssetManagerIndex)
 #if SIMPLE_STREAMABLE_ASSET_MANAGER_ALLOW_DEBUG_POINTER
 			, .StreamableRenderAsset_ForDebug = InAsset
 #endif
 		});
-		InAsset->SimpleStreamableAssetManagerIndex = INDEX_NONE;
+		InAsset->SimpleStreamableAssetManagerIndex = MakeShared<int32, ESPMode::ThreadSafe>(INDEX_NONE);
 	}
 }
 
@@ -120,7 +130,7 @@ void FSimpleStreamableAssetManager::UpdateBoundSizes(
 
 void FSimpleStreamableAssetManager::GetRenderAssetScreenSize(
 		EStreamableRenderAssetType AssetType,
-		const UStreamableRenderAsset* InAsset,
+		const int32 InAssetIndex,
 		float& MaxSize,
 		float& MaxSize_VisibleOnly,
 		int32& MaxNumForcedLODs,
@@ -129,7 +139,7 @@ void FSimpleStreamableAssetManager::GetRenderAssetScreenSize(
 		const TCHAR* LogPrefix)
 {
 	check(Instance != nullptr);
-	Instance->GetRenderAssetScreenSize_Impl(AssetType, InAsset, MaxSize, MaxSize_VisibleOnly, MaxNumForcedLODs, MaxAssetSize, MaxAllowedMip, LogPrefix);
+	Instance->GetRenderAssetScreenSize_Impl(AssetType, InAssetIndex, MaxSize, MaxSize_VisibleOnly, MaxNumForcedLODs, MaxAssetSize, MaxAllowedMip, LogPrefix);
 }
 
 void FSimpleStreamableAssetManager::GetDistanceAndRange(const FUpdate& Record, float& MinDistanceSq, float& MinRangeSq, float& MaxRangeSq)
@@ -148,20 +158,29 @@ void FSimpleStreamableAssetManager::Register(FRegister&& Record)
 	check(Instance != nullptr);
 	Instance->RegisterRecords.Push(MoveTemp(Record));
 }
+
 void FSimpleStreamableAssetManager::Unregister(FUnregister&& Record)
 {
 	check(Instance != nullptr);
 	Instance->UnregisterRecords.Push(MoveTemp(Record));
 }
+
 void FSimpleStreamableAssetManager::Update(FUpdate&& Record)
 {
 	check(Instance != nullptr);
 	Instance->UpdateRecords.Push(MoveTemp(Record));
 }
 
+void FSimpleStreamableAssetManager::Update(FUpdateLastRenderTime&& Record)
+{
+	check(Instance != nullptr);
+	Instance->UpdateLastRenderTimeRecords.Push(MoveTemp(Record));
+}
+
 void FSimpleStreamableAssetManager::GetAssetReferenceBounds_Impl(const UStreamableRenderAsset* Asset, TArray<FBox>& AssetBoxes) const
 {
-	const int32 AssetIndex = Asset->SimpleStreamableAssetManagerIndex;
+	check(Asset->SimpleStreamableAssetManagerIndex.IsValid());
+	const int32 AssetIndex = *Asset->SimpleStreamableAssetManagerIndex;
 
 	if (AssetIndex != INDEX_NONE)
 	{
@@ -214,9 +233,10 @@ void FSimpleStreamableAssetManager::UpdateTask_Async()
 	
 
 	TArray<TLocklessGrowingStorage<FUpdate>::FStorageShard*> Pending_UpdateRecords{};
+	TArray<TLocklessGrowingStorage<FUpdateLastRenderTime>::FStorageShard*> Pending_UpdateLastRenderTimeRecords{};
 	TArray<TLocklessGrowingStorage<FRegister>::FStorageShard*> Pending_RegisterRecords{};
 	TArray<TLocklessGrowingStorage<FUnregister>::FStorageShard*> Pending_UnregisterRecords{};
-	TArray<TLocklessGrowingStorage<FAssetRecord>::FStorageShard*> Pending_RemovedAssetRecords{};
+	TArray<TLocklessGrowingStorage<FRemovedAssetRecord>::FStorageShard*> Pending_RemovedAssetRecords{};
 
 	{
 		/** It is important to extract Shards in this order
@@ -226,6 +246,7 @@ void FSimpleStreamableAssetManager::UpdateTask_Async()
 		 */
 		SCOPED_NAMED_EVENT(FSimpleStreamableAssetManager_MoveData, FColor::Silver);
 		Pending_UpdateRecords = UpdateRecords.ExtractShards();
+		Pending_UpdateLastRenderTimeRecords = UpdateLastRenderTimeRecords.ExtractShards();
 		Pending_RegisterRecords = RegisterRecords.ExtractShards();
 		Pending_UnregisterRecords = UnregisterRecords.ExtractShards();
 		Pending_RemovedAssetRecords = RemovedAssetsRecords.ExtractShards();
@@ -297,9 +318,8 @@ void FSimpleStreamableAssetManager::UpdateTask_Async()
 				}
 			}
 		}
-		
+
 		{
-			
 			SCOPED_NAMED_EVENT(FSimpleStreamableAssetManager_Update, FColor::Silver);
 			for (TLocklessGrowingStorage<FUpdate>::FStorageShard* Shard : Pending_UpdateRecords)
 			{
@@ -312,20 +332,32 @@ void FSimpleStreamableAssetManager::UpdateTask_Async()
 		}
 
 		{
-			SCOPED_NAMED_EVENT(FSimpleStreamableAssetManager_RemoveAssets, FColor::Silver);
-			for (TLocklessGrowingStorage<FAssetRecord>::FStorageShard* Shard : Pending_RemovedAssetRecords)
+			SCOPED_NAMED_EVENT(FSimpleStreamableAssetManager_UpdateLastRenderTime, FColor::Silver);
+			for (TLocklessGrowingStorage<FUpdateLastRenderTime>::FStorageShard* Shard : Pending_UpdateLastRenderTimeRecords)
 			{
-				TArrayView<FAssetRecord> View = Shard->GetData();
-				for (const FAssetRecord& Record : View)
+				TArrayView<FUpdateLastRenderTime> View = Shard->GetData();
+				for (FUpdateLastRenderTime& Entry : View)
 				{
-					const int32 AssetIndex = Record.AssetRegistrationIndex;
+					UpdateRecord(Entry);
+				}
+			}
+		}
+
+		{
+			SCOPED_NAMED_EVENT(FSimpleStreamableAssetManager_RemoveAssets, FColor::Silver);
+			for (TLocklessGrowingStorage<FRemovedAssetRecord>::FStorageShard* Shard : Pending_RemovedAssetRecords)
+			{
+				TArrayView<FRemovedAssetRecord> View = Shard->GetData();
+				for (const FRemovedAssetRecord& Record : View)
+				{
+					const int32 AssetIndex = *Record.SimpleStreamableAssetManagerIndex;
 					if (AssetIndex != INDEX_NONE)
 					{
 						AssetUsedIndices[AssetIndex] = false;
 						--UsedAssetIndices;
 						FreeAssetIndexHint = FMath::Min(FreeAssetIndexHint, AssetIndex);
-						
 						AssetIndexToBounds4Index[AssetIndex].Empty();
+						*Record.SimpleStreamableAssetManagerIndex = INDEX_NONE;
 					}
 				}
 			}
@@ -354,7 +386,7 @@ void FSimpleStreamableAssetManager::UpdateTask_Async()
 			delete Shard;
 		}
 		TRACE_COUNTER_SET(UpdatedObjects, Updates);
-		
+
 #if COUNTERSTRACE_ENABLED
 		int32 Added = 0;
 #endif
@@ -379,7 +411,12 @@ void FSimpleStreamableAssetManager::UpdateTask_Async()
 		}
 		TRACE_COUNTER_SET(RemovedObjects, Removed);
 
-		for (TLocklessGrowingStorage<FAssetRecord>::FStorageShard* Shard : Pending_RemovedAssetRecords)
+		for (TLocklessGrowingStorage<FRemovedAssetRecord>::FStorageShard* Shard : Pending_RemovedAssetRecords)
+		{
+			delete Shard;
+		}
+
+		for (TLocklessGrowingStorage<FUpdateLastRenderTime>::FStorageShard* Shard : Pending_UpdateLastRenderTimeRecords)
 		{
 			delete Shard;
 		}
@@ -469,7 +506,7 @@ void FSimpleStreamableAssetManager::RegisterRecord(FRegister& Record)
 	{
 		float MinDistanceSq = 0, MinRangeSq = 0, MaxRangeSq = FLT_MAX;
         GetDistanceAndRange(Record, MinDistanceSq, MinRangeSq, MaxRangeSq);
-        SetBounds(ObjectIndex, Record.ObjectBounds, PackedRelativeBox_Identity, Record.LastRenderedTime,Record.ObjectBounds.Origin, MinDistanceSq, MinRangeSq, MaxRangeSq);
+        SetBounds(ObjectIndex, Record.ObjectBounds, PackedRelativeBox_Identity, Record.StreamingScaleFactor, Record.LastRenderedTime, Record.ObjectBounds.Origin, MinDistanceSq, MinRangeSq, MaxRangeSq);
        	
 		const bool bForceLOD = Record.bForceMipStreaming;
 		AddRenderAssetElements(TArrayView<FStreamingRenderAssetPrimitiveInfo>(Assets.GetData(), AssetCount), ObjectIndex, bForceLOD);
@@ -483,7 +520,16 @@ void FSimpleStreamableAssetManager::UpdateRecord(FUpdate& Record)
 	{
 		float MinDistanceSq = 0, MinRangeSq = 0, MaxRangeSq = FLT_MAX;
 		GetDistanceAndRange(Record, MinDistanceSq, MinRangeSq, MaxRangeSq);
-		SetBounds(ObjectIndex, Record.ObjectBounds, PackedRelativeBox_Identity, Record.LastRenderedTime,Record.ObjectBounds.Origin, MinDistanceSq, MinRangeSq, MaxRangeSq);
+		SetBounds(ObjectIndex, Record.ObjectBounds, PackedRelativeBox_Identity, Record.StreamingScaleFactor, Record.LastRenderedTime, Record.ObjectBounds.Origin, MinDistanceSq, MinRangeSq, MaxRangeSq);
+	}
+}
+
+void FSimpleStreamableAssetManager::UpdateRecord(FUpdateLastRenderTime& Record)
+{
+	const int32 ObjectIndex = *Record.ObjectRegistrationIndex;
+	if (ObjectIndex != INDEX_NONE) // Filter out updates for not registered proxies
+	{
+		TrySetLastRenderTime(ObjectIndex, Record.LastRenderedTime);
 	}
 }
 
@@ -497,9 +543,16 @@ void FSimpleStreamableAssetManager::UnregisterRecord(FUnregister& Record)
 	}
 }
 
+void FSimpleStreamableAssetManager::TrySetLastRenderTime(int32 BoundsIndex, float LastRenderedTime)
+{
+	const int32 ObjectBounds4Index = BoundsIndex / 4;
+	if (ObjectBounds4.IsValidIndex(ObjectBounds4Index))
+	{
+		ObjectBounds4[ObjectBounds4Index].UpdateLastRenderTime(BoundsIndex % 4, LastRenderedTime);
+	}
+}
 
-
-void FSimpleStreamableAssetManager::SetBounds(int32 BoundsIndex, const FBoxSphereBounds& Bounds, uint32 PackedRelativeBox, float LastRenderTime, const FVector4& RangeOrigin, float MinDistanceSq, float MinRangeSq, float MaxRangeSq)
+void FSimpleStreamableAssetManager::SetBounds(int32 BoundsIndex, const FBoxSphereBounds& Bounds, uint32 PackedRelativeBox, float StreamingScaleFactor, float LastRenderTime, const FVector4& RangeOrigin, float MinDistanceSq, float MinRangeSq, float MaxRangeSq)
 {
 	const int32 ObjectBounds4Index = BoundsIndex / 4;
 
@@ -509,7 +562,7 @@ void FSimpleStreamableAssetManager::SetBounds(int32 BoundsIndex, const FBoxSpher
 		ObjectBounds4.Add(FBounds4{});
 	}
 	// We store 4 Objects in one entry
-	ObjectBounds4[ObjectBounds4Index].Set(BoundsIndex % 4, Bounds, PackedRelativeBox, LastRenderTime, RangeOrigin, MinDistanceSq, MinRangeSq, MaxRangeSq);
+	ObjectBounds4[ObjectBounds4Index].Set(BoundsIndex % 4, Bounds, PackedRelativeBox, StreamingScaleFactor, LastRenderTime, RangeOrigin, MinDistanceSq, MinRangeSq, MaxRangeSq);
 }
 
 FBoxSphereBounds FSimpleStreamableAssetManager::GetBounds(int32 BoundsIndex) const
@@ -549,9 +602,10 @@ void FSimpleStreamableAssetManager::AddRenderAssetElements(const TArrayView<FStr
 		
 		const int32 AssetIndex = [&]
 		{
-			if (RenderAsset->SimpleStreamableAssetManagerIndex != INDEX_NONE)
+			int32& SimpleStreamableAssetManagerIndex = *RenderAsset->SimpleStreamableAssetManagerIndex;
+			if (SimpleStreamableAssetManagerIndex != INDEX_NONE)
 			{
-				return RenderAsset->SimpleStreamableAssetManagerIndex;
+				return SimpleStreamableAssetManagerIndex;
 			}
 			else
 			{
@@ -564,7 +618,7 @@ void FSimpleStreamableAssetManager::AddRenderAssetElements(const TArrayView<FStr
 				check(NewAssetIndex != INDEX_NONE);
 				FreeAssetIndexHint = NewAssetIndex + 1;
 				++UsedAssetIndices;
-				RenderAsset->SimpleStreamableAssetManagerIndex = NewAssetIndex;
+				SimpleStreamableAssetManagerIndex = NewAssetIndex;
 				
 				return NewAssetIndex;
 			}
@@ -618,7 +672,7 @@ void FSimpleStreamableAssetManager::RemoveRenderAssetElements(int32 ObjectRegist
 
 void FSimpleStreamableAssetManager::GetRenderAssetScreenSize_Impl(
 		EStreamableRenderAssetType AssetType,
-		const UStreamableRenderAsset* InAsset,
+		const int32 InAssetIndex,
 		float& MaxSize,
 		float& MaxSize_VisibleOnly,
 		int32& MaxNumForcedLODs,
@@ -628,11 +682,10 @@ void FSimpleStreamableAssetManager::GetRenderAssetScreenSize_Impl(
 {
 	if (AssetType != EStreamableRenderAssetType::Texture || MaxSize_VisibleOnly < MaxAssetSize || LogPrefix)
 	{
-		const int32 AssetIndex = InAsset->SimpleStreamableAssetManagerIndex;
 		// Asset might be registered, but it might not be yet used by any proxy
-		if (AssetIndex != INDEX_NONE)
+		if (InAssetIndex != INDEX_NONE)
 		{
-			const TSimpleSparseArray<FAssetBoundElement>& AssetBoundElements = AssetIndexToBounds4Index[AssetIndex];
+			const TSimpleSparseArray<FAssetBoundElement>& AssetBoundElements = AssetIndexToBounds4Index[InAssetIndex];
 						
 			for (const FAssetBoundElement& AssetBoundElement : AssetBoundElements.GetSparseView())	
 			{
@@ -642,11 +695,16 @@ void FSimpleStreamableAssetManager::GetRenderAssetScreenSize_Impl(
 				{
 					const FBoundsViewInfo& BoundsViewInfo = BoundsViewInfos[ObjectRegistrationIndex];
 			
-					const float TexelFactor = AssetBoundElement.TexelFactor;
+					const float TexelFactor = (AssetType != EStreamableRenderAssetType::Texture) ? AssetBoundElement.TexelFactor : AssetBoundElement.TexelFactor * BoundsViewInfo.ComponentScale;
 					const bool bForcedLODs = AssetBoundElement.bForceLOD;
-					FRenderAssetInstanceAsyncView::ProcessElement(AssetType, BoundsViewInfo, AssetType != EStreamableRenderAssetType::Texture ? TexelFactor : TexelFactor * BoundsViewInfo.ComponentScale, bForcedLODs, MaxSize, MaxSize_VisibleOnly, MaxNumForcedLODs);
+					FRenderAssetInstanceAsyncView::ProcessElement(AssetType, BoundsViewInfo, TexelFactor, bForcedLODs, MaxSize, MaxSize_VisibleOnly, MaxNumForcedLODs);
 
-					if (MaxSize_VisibleOnly >= MaxAssetSize || MaxNumForcedLODs >= MaxAllowedMip)
+					if (LogPrefix)
+					{
+						FBoxSphereBounds Bounds = GetBounds(ObjectRegistrationIndex);
+						FRenderAssetInstanceView::OutputToLog(Bounds, ObjectRegistrationIndex, ObjectBounds4, TexelFactor, bForcedLODs, BoundsViewInfo.MaxNormalizedSize, BoundsViewInfo.MaxNormalizedSize_VisibleOnly, LogPrefix);
+					}
+					else if (MaxSize_VisibleOnly >= MaxAssetSize || MaxNumForcedLODs >= MaxAllowedMip)
 					{
 						return;
 					}

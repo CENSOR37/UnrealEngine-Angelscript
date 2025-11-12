@@ -50,8 +50,20 @@ struct FShaderGlobalDefines
 	// COMPILE_SHADERS_FOR_DEVELOPMENT = COMPILE_SHADERS_FOR_DEVELOPMENT_ALLOWED && bAllowDevelopmentShaderCompile;
 	bool COMPILE_SHADERS_FOR_DEVELOPMENT_ALLOWED;
 	bool bSupportsDualBlending;
+	UE_DEPRECATED(5.7, "LegacyGBufferFormat is no longer used in the engine")
 	int LegacyGBufferFormat;
+	UE_DEPRECATED(5.7, "bNeedVelocityDepth is no longer used in the engine")
 	bool bNeedVelocityDepth;
+
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	// Explicitly-defaulted ctors & assignment operators are needed temporarily due to deprecation of
+	// LegacyGBufferFormat/bNeedVelocityDepth fields. These can be removed along with the fields in 5.9
+	FShaderGlobalDefines() = default;
+	FShaderGlobalDefines(FShaderGlobalDefines&&) = default;
+	FShaderGlobalDefines(const FShaderGlobalDefines&) = default;
+	FShaderGlobalDefines& operator=(FShaderGlobalDefines&&) = default;
+	FShaderGlobalDefines& operator=(const FShaderGlobalDefines&) = default;
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 };
 
 
@@ -193,7 +205,7 @@ struct FShaderMaterialPropertyDefines
 	uint8 IS_MATERIAL_SHADER : 1;
 	//// end
 
-	uint8 SUBTRATE_GBUFFER_FORMAT;
+	uint8 SUBSTRATE_GBUFFER_FORMAT;
 
 	uint32 MATERIALDECALRESPONSEMASK;
 
@@ -202,7 +214,8 @@ struct FShaderMaterialPropertyDefines
 	uint8 IS_DECAL : 1;
 	uint8 IS_BASE_PASS : 1;
 	uint8 COMPUTE_SHADED : 1;
-	uint8 USES_WORLD_POSITION_OFFSET;
+	uint8 USES_WORLD_POSITION_OFFSET : 1;
+	uint8 USES_FIRST_PERSON_INTERPOLATION : 1;
 	uint32 DECAL_RENDERTARGET_COUNT;
 	uint32 GBUFFER_LAYOUT;
 
@@ -280,7 +293,7 @@ struct FShaderMaterialDerivedDefines
 	bool PLATFORM_SUPPORTS_EDITOR_SHADERS;
 
 	bool SUBSTRATE_ENABLED;
-	uint8 SUBTRATE_GBUFFER_FORMAT;
+	uint8 SUBSTRATE_GBUFFER_FORMAT;
 	bool SHADER_SUBSTRATE_TRANSLUCENT_ENABLED;
 
 	bool OIT_ENABLED;

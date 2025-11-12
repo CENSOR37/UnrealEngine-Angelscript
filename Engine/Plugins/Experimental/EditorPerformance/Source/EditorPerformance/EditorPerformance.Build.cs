@@ -18,6 +18,7 @@ public class EditorPerformance : ModuleRules
 				"SlateCore",
 				"InputCore",
 				"EditorFramework",
+				"EditorWidgets",
 				"UnrealEd",
 				"ToolMenus",
 				"OutputLog",
@@ -27,7 +28,8 @@ public class EditorPerformance : ModuleRules
 				"ToolWidgets",
 				"DerivedDataCache",
 				"Virtualization",
-				"StudioTelemetry"
+				"StudioTelemetry",
+				"StallLogSubsystem"
 			});
 
 		PrivateIncludePathModuleNames.AddRange

@@ -4,6 +4,7 @@
 #include "Misc/CoreDelegates.h"
 #include "Modules/ModuleManager.h"
 #include "UObject/Class.h"
+#include "UObject/ObjectInstancingGraph.h"
 #include "UObject/Package.h"
 #include "UObject/UnrealType.h"
 #include "Misc/PackageName.h"
@@ -154,6 +155,7 @@ void FObjectInstancingGraph::SetDestinationRoot(UObject* DestinationSubobjectRoo
 
 	// add the subobject roots to the Source -> Destination mapping
 	SourceToDestinationMap.Add(SourceRoot, DestinationRoot);
+	DestinationToSourceMap.Add(DestinationRoot, SourceRoot);
 
 	bCreatingArchetype = DestinationSubobjectRoot->HasAnyFlags(RF_ArchetypeObject);
 	if (DestinationSubobjectRoot->GetPackage()->HasAnyPackageFlags(PKG_Cooked))
@@ -163,12 +165,6 @@ void FObjectInstancingGraph::SetDestinationRoot(UObject* DestinationSubobjectRoo
 		//Make sure to never reconstruct found existing destination subobjects in cooked packages,
 		//they should always have been created from the correct up-to-date template already.
 		bCreatingArchetype = false;
-	}
-
-	// If the destination root's underlying type should use dynamic instancing, enable it for this object graph.
-	if (DestinationSubobjectRoot->GetClass()->ShouldUseDynamicSubobjectInstancing())
-	{
-		bCanUseDynamicInstancing = true;
 	}
 
 	#if WITH_EDITORONLY_DATA
@@ -255,8 +251,9 @@ UObject* FObjectInstancingGraph::GetInstancedSubobject( UObject* SourceSubobject
 						const bool bShouldLoadForClient = SourceSubobject->NeedsLoadForClient();
 						const bool bShouldLoadForServer = SourceSubobject->NeedsLoadForServer();
 						const bool bShouldLoadForEditor = ( GIsEditor && ( bShouldLoadForClient || !CurrentObject->RootPackageHasAnyFlags(PKG_PlayInEditor) ) );
+						const bool bShouldLoadForStandalone = (!GIsEditor && !GIsClient && !GIsServer);
 
-						if ( ((GIsClient && bShouldLoadForClient) || (GIsServer && bShouldLoadForServer) || bShouldLoadForEditor) )
+						if ( (GIsClient && bShouldLoadForClient) || (GIsServer && bShouldLoadForServer) || bShouldLoadForEditor || bShouldLoadForStandalone )
 						{
 							// this is the first time the instance corresponding to SourceSubobject has been requested
 
@@ -289,14 +286,29 @@ UObject* FObjectInstancingGraph::GetInstancedSubobject( UObject* SourceSubobject
 								// we need to check the object's type against the type that we're about to instance below. If there's a mismatch, rename
 								// the existing object out of the way, as subobject recycling will assert in that case. Any serialized data will be lost.
 								UObject* ExistingObject = StaticFindObjectFast(nullptr, SubobjectOuter, SubobjectName);
-								if (ExistingObject
-									&& !ExistingObject->GetClass()->IsChildOf(SourceSubobject->GetClass()))
+								if (ExistingObject)
 								{
-									// Keep the existing base name and scope in case some other property was overridden and serialized this reference.
-									// If nothing else winds up referencing this object after load, the export will be garbage collected (which would
-									// happen whether or not we renamed the object below - that is being done in order to free up the name for instancing).
-									FName NewName = MakeUniqueObjectName(SubobjectOuter, ExistingObject->GetClass(), SubobjectName);
-									ExistingObject->Rename(*NewName.ToString(), nullptr, REN_DoNotDirty | REN_NonTransactional | REN_DontCreateRedirectors);
+									if (!ExistingObject->HasAnyFlags(RF_NeedLoad)
+										&& SourceSubobject->IsA(ExistingObject->GetClass()))
+									{
+										if (SourceSubobject->GetClass() == ExistingObject->GetClass())
+										{
+											InstancedSubobject = ExistingObject;
+										}
+										else
+										{
+											// Use the serialized instance data to construct a new object of the correct source type.
+											SourceSubobject = ExistingObject;
+										}
+									}
+									else
+									{
+										// Keep the existing base name and scope in case some other property was overridden and serialized this reference.
+										// If nothing else winds up referencing this object after load, the export will be garbage collected (which would
+										// happen whether or not we renamed the object below - that is being done in order to free up the name for instancing).
+										FName NewName = MakeUniqueObjectName(SubobjectOuter, ExistingObject->GetClass(), SubobjectName);
+										ExistingObject->Rename(*NewName.ToString(), nullptr, REN_DoNotDirty | REN_NonTransactional | REN_DontCreateRedirectors);
+									}
 								}
 							}
 
@@ -317,12 +329,8 @@ UObject* FObjectInstancingGraph::GetInstancedSubobject( UObject* SourceSubobject
 
 							if (!InstancedSubobject)
 							{
-								// use dynamic instancing if necessary
-								const UClass* SubobjectClass = SourceSubobject->GetClass();
-								TGuardValue<bool> UseDynamicInstancing(bCanUseDynamicInstancing, SubobjectClass->ShouldUseDynamicSubobjectInstancing());
-
 								// finally, create the subobject instance
-								FStaticConstructObjectParameters Params(SubobjectClass);
+								FStaticConstructObjectParameters Params(SourceSubobject->GetClass());
 								Params.Outer = SubobjectOuter;
 								Params.Name = SubobjectName;
 								Params.SetFlags = SubobjectOuter->GetMaskedFlags(RF_PropagateToSubObjects);
@@ -371,16 +379,39 @@ UObject* FObjectInstancingGraph::InstancePropertyValue(UObject* SubObjectTemplat
 	bool bCausesInstancing   = !!(Flags & EInstancePropertyValueFlags::CausesInstancing);
 	bool bAllowSelfReference = !!(Flags & EInstancePropertyValueFlags::AllowSelfReference);
 
+	UObject* CurrentSourceRoot = SourceRoot;
+
 	if (CurrentValue->GetClass()->HasAnyClassFlags(CLASS_DefaultToInstanced))
 	{
 		bCausesInstancing = true; // these are always instanced no matter what
 	}
-	else if (!bCausesInstancing && bCanUseDynamicInstancing)
+	else if (!bCausesInstancing && !bAllowSelfReference && Owner->GetClass()->ShouldUseDynamicSubobjectInstancing())
 	{
 		// Dynamic instancing means that we'll analyze the current value to determine how instancing should proceed. At
 		// construction time for example, the current value will have been initialized to the value from the default data
 		// object, so in that case we'll compare that value against the owner's archetype to see if it should be instanced.
-		if (CurrentValue == SourceRoot)
+		if (Owner != DestinationRoot)
+		{
+			// In this case, we're initializing an owner as a subgraph within the context of its outer destination root. If
+			// the owner archetype does not exist within the outer object's source hierarchy, we need to adjust the source
+			// root that we're using for analysis to match the archetype of the owner of the subgraph that we're instancing.
+			if (UObject** SourceSubobjectPtr = DestinationToSourceMap.Find(Owner))
+			{
+				// We only need to adjust the source root if it falls outside of the current source object hierarchy.
+				// This allows for subobjects to reference their outer chains back to their instance hierarchy's root.
+				UObject* SourceSubobject = *SourceSubobjectPtr;
+				if (!SourceSubobject->IsIn(SourceRoot))
+				{
+					while (SourceToDestinationMap.Contains(SourceSubobject))
+					{
+						CurrentSourceRoot = SourceSubobject;
+						SourceSubobject = SourceSubobject->GetOuter();
+					}
+				}
+			}
+		}
+
+		if (CurrentValue == CurrentSourceRoot)
 		{
 			// In this case, the current value was initialized to reference the source graph's root. The instancing
 			// graph will already contain the mapping from the archetype source to the root instance, so we'll allow
@@ -390,7 +421,7 @@ UObject* FObjectInstancingGraph::InstancePropertyValue(UObject* SubObjectTemplat
 			// Must also set the flag here b/c it's required later on (unlike the instancing flag)
 			Flags |= EInstancePropertyValueFlags::AllowSelfReference;
 		}
-		else if (CurrentValue->IsIn(SourceRoot))
+		else if (CurrentValue->IsIn(CurrentSourceRoot))
 		{
 			// In this case, the current value was initialized from the default data to reference an archetype that's
 			// exists within the source object graph. The instancing graph may not yet contain a mapping for this
@@ -424,6 +455,8 @@ UObject* FObjectInstancingGraph::InstancePropertyValue(UObject* SubObjectTemplat
 	}
 	else
 	{
+		TGuardValue<UObject*> ScopedSourceRoot(SourceRoot, CurrentSourceRoot);
+
 		if (SubObjectTemplate == nullptr )
 		{
 			// should only be here if our archetype doesn't contain this subobject property
@@ -464,6 +497,7 @@ void FObjectInstancingGraph::AddNewInstance(UObject* ObjectInstance, UObject* In
 		check(SourceObject);
 
 		SourceToDestinationMap.Add(SourceObject, ObjectInstance);
+		DestinationToSourceMap.Add(ObjectInstance, SourceObject);
 	}
 }
 

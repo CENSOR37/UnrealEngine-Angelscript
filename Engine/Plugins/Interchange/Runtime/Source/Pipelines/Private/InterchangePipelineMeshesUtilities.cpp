@@ -4,8 +4,11 @@
 
 #include "CoreMinimal.h"
 #include "Nodes/InterchangeBaseNode.h"
+#include "Nodes/InterchangeSourceNode.h"
 #include "InterchangeMeshFactoryNode.h"
+#include "InterchangeMeshLODContainerNode.h"
 #include "InterchangeMeshNode.h"
+#include "InterchangeSceneComponentNodes.h"
 #include "InterchangeSceneNode.h"
 #include "Nodes/InterchangeBaseNodeContainer.h"
 #include "UObject/Object.h"
@@ -72,7 +75,7 @@ namespace UE::Private::InterchangeMeshPipeline
 						{
 							int32 LodNumber = FPlatformString::Atoi(*LODXNumber);
 							FString MatchName = ParentUniqueID;
-							
+
 							TArray<FString>& LodChildUids = TmpSceneMeshNodeUidsPerLodParentUidMap.FindOrAdd(MatchName);
 							//Add LOD at the correct index
 							if (LodNumber >= LodChildUids.Num())
@@ -104,6 +107,14 @@ namespace UE::Private::InterchangeMeshPipeline
 			if (LodChildUids.Num() > 1)
 			{
 				SceneMeshNodeUidsPerLodParentUidMap.Add(LodPrefixNodePair);
+
+				//Make sure that the Parent now has the LOD specialization, so that StaticMesh Creation can track the LOD Group instantiation as necessary.
+				// #interchange_lod_rework: rework as needed.
+				const UInterchangeSceneNode* SceneNodeConst = Cast<UInterchangeSceneNode>(BaseNodeContainer->GetNode(LodPrefixNodePair.Key));
+				if (UInterchangeSceneNode* SceneNode = const_cast<UInterchangeSceneNode*>(SceneNodeConst))
+				{
+					SceneNode->RegisterAttribute<bool>(UE::Interchange::FAttributeKey(FString(TEXT("LODGroup_WithoutLODSpecialization"))), true);
+				}
 			}
 		}
 	}
@@ -215,12 +226,15 @@ bool FInterchangePipelineMeshesUtilitiesContext::IsSkeletalMeshInstance(const FI
 		if (MeshInstance.SceneNodePerLodIndex.Contains(0))
 		{
 			const FInterchangeLodSceneNodeContainer& LodSceneNodeContainer = MeshInstance.SceneNodePerLodIndex.FindChecked(0);
-			for (const TObjectPtr<const UInterchangeSceneNode>& SceneNode : LodSceneNodeContainer.SceneNodes)
+			for (const TObjectPtr<const UInterchangeBaseNode>& BaseNode : LodSceneNodeContainer.BaseNodes)
 			{
-				if (UE::Private::InterchangeMeshPipeline::IsSceneNodeNestedInSkeleton(BaseNodeContainer, SceneNode))
+				if (const UInterchangeSceneNode* SceneNode = Cast<const UInterchangeSceneNode>(BaseNode))
 				{
-					bOutIsStaticMeshNestedInSkeleton = true;
-					return true;
+					if (UE::Private::InterchangeMeshPipeline::IsSceneNodeNestedInSkeleton(BaseNodeContainer, SceneNode))
+					{
+						bOutIsStaticMeshNestedInSkeleton = true;
+						return true;
+					}
 				}
 			}
 		}
@@ -317,6 +331,14 @@ UInterchangePipelineMeshesUtilities* UInterchangePipelineMeshesUtilities::Create
 					FInterchangeMeshGeometry& MeshGeometry = PipelineMeshesUtilities->MeshGeometriesPerMeshUid.FindOrAdd(NodeUid);
 					MeshGeometry.MeshUid = NodeUid;
 					MeshGeometry.MeshNode = MeshNode;
+
+					if (MeshNode->GetAssemblyPartDependenciesCount() > 0)
+					{
+						PipelineMeshesUtilities->AssemblyMeshUids.Add(NodeUid);
+						TArray<FString> AssemblyPartDependencies;
+						MeshNode->GetAssemblyPartDependencies(AssemblyPartDependencies);
+						PipelineMeshesUtilities->AssemblyMeshUids.Append(AssemblyPartDependencies);
+					}
 				}
 			}
 		}
@@ -325,10 +347,212 @@ UInterchangePipelineMeshesUtilities* UInterchangePipelineMeshesUtilities::Create
 	TMap<FString, TArray<FString>> SceneMeshNodeUidsPerLodParentUidMap;
 	UE::Private::InterchangeMeshPipeline::FindNamedLodGroup(BaseNodeContainer, SceneMeshNodeUidsPerLodParentUidMap);
 
+	//returns false if NodeUid is not a Mesh.
+	auto ProcessMeshNode = [&PipelineMeshesUtilities, &BaseNodeContainer, &SceneMeshNodeUidsPerLodParentUidMap](const FString& NodeUid, const UInterchangeBaseNode* BaseNode, const FString& MeshUid) -> bool
+		{
+			const UInterchangeBaseNode* MeshNode = BaseNodeContainer->GetNode(MeshUid);
+
+			if (MeshNode && MeshNode->IsA<UInterchangeMeshNode>())
+			{
+				FInterchangeMeshGeometry& MeshGeometry = PipelineMeshesUtilities->MeshGeometriesPerMeshUid.FindChecked(MeshUid);
+
+				const UInterchangeBaseNode* BaseParentNode = BaseNodeContainer->GetNode(BaseNode->GetParentUid());
+				const UInterchangeBaseNode* LodGroupNode = nullptr;
+				int32 LodIndex = 0;
+				if (BaseParentNode)
+				{
+					if (SceneMeshNodeUidsPerLodParentUidMap.Contains(BaseParentNode->GetUniqueID()))
+					{
+						LodGroupNode = BaseParentNode;
+						const TArray<FString>& LodChildUids = SceneMeshNodeUidsPerLodParentUidMap.FindChecked(BaseParentNode->GetUniqueID());
+						for (int32 ChildLodIndex = 0; ChildLodIndex < LodChildUids.Num(); ++ChildLodIndex)
+						{
+							const FString& ChildrenUid = LodChildUids[ChildLodIndex];
+							if (ChildrenUid.Equals(BaseNode->GetUniqueID()))
+							{
+								LodIndex = ChildLodIndex;
+								break;
+							}
+						}
+					}
+					else
+					{
+						if (const UInterchangeSceneNode* ParentMeshSceneNode = Cast<UInterchangeSceneNode>(BaseParentNode))
+						{
+							FString LastChildUid = BaseNode->GetUniqueID();
+							do
+							{
+								if (ParentMeshSceneNode->IsSpecializedTypeContains(UE::Interchange::FSceneNodeStaticData::GetLodGroupSpecializeTypeString()))
+								{
+									LodGroupNode = ParentMeshSceneNode;
+									TArray<FString> LodGroupChildrens = BaseNodeContainer->GetNodeChildrenUids(ParentMeshSceneNode->GetUniqueID());
+									for (int32 ChildLodIndex = 0; ChildLodIndex < LodGroupChildrens.Num(); ++ChildLodIndex)
+									{
+										const FString& ChildrenUid = LodGroupChildrens[ChildLodIndex];
+										if (ChildrenUid.Equals(LastChildUid))
+										{
+											LodIndex = ChildLodIndex;
+											break;
+										}
+									}
+									break;
+								}
+								LastChildUid = ParentMeshSceneNode->GetUniqueID();
+								ParentMeshSceneNode = Cast<const UInterchangeSceneNode>(BaseNodeContainer->GetNode(ParentMeshSceneNode->GetParentUid()));
+							} while (ParentMeshSceneNode);
+						}
+					}
+				}
+
+				if (MeshGeometry.MeshNode->IsA<UInterchangeGeometryCacheNode>())
+				{
+					FInterchangeMeshInstance& MeshInstance = PipelineMeshesUtilities->MeshInstancesPerMeshInstanceUid.FindOrAdd(NodeUid);
+					MeshInstance.LodGroupNode = nullptr;
+					MeshInstance.MeshInstanceUid = NodeUid;
+					FInterchangeLodSceneNodeContainer& InstancedSceneNodes = MeshInstance.SceneNodePerLodIndex.FindOrAdd(LodIndex);
+					InstancedSceneNodes.BaseNodes.AddUnique(BaseNode);
+					MeshGeometry.ReferencingMeshInstanceUids.Add(MeshInstance.MeshInstanceUid);
+					MeshInstance.ReferencingMeshGeometryUids.Add(MeshUid);
+					MeshInstance.bReferenceSkinnedMesh = false;
+					MeshInstance.bReferenceMorphTarget = false;
+					MeshInstance.bHasMorphTargets = false;
+					MeshInstance.bIsAnimated = true;
+				}
+				else if (LodGroupNode)
+				{
+					//We have a LOD
+					FInterchangeMeshInstance& MeshInstance = PipelineMeshesUtilities->MeshInstancesPerMeshInstanceUid.FindOrAdd(LodGroupNode->GetUniqueID());
+					if (MeshInstance.LodGroupNode != nullptr)
+					{
+						//This LodGroup was already created, verify everything is ok
+						checkSlow(MeshInstance.LodGroupNode == LodGroupNode);
+						checkSlow(MeshInstance.MeshInstanceUid.Equals(LodGroupNode->GetUniqueID()));
+					}
+					else
+					{
+						MeshInstance.LodGroupNode = LodGroupNode;
+						MeshInstance.MeshInstanceUid = LodGroupNode->GetUniqueID();
+					}
+					FInterchangeLodSceneNodeContainer& InstancedSceneNodes = MeshInstance.SceneNodePerLodIndex.FindOrAdd(LodIndex);
+					InstancedSceneNodes.BaseNodes.AddUnique(BaseNode);
+					MeshGeometry.ReferencingMeshInstanceUids.Add(MeshInstance.MeshInstanceUid);
+					MeshInstance.ReferencingMeshGeometryUids.Add(MeshUid);
+					MeshInstance.bReferenceSkinnedMesh |= MeshGeometry.MeshNode->IsSkinnedMesh();
+					MeshInstance.bReferenceMorphTarget |= MeshGeometry.MeshNode->IsMorphTarget();
+					MeshInstance.bHasMorphTargets |= MeshGeometry.MeshNode->GetMorphTargetDependeciesCount() > 0;
+				}
+				else
+				{
+					FInterchangeMeshInstance& MeshInstance = PipelineMeshesUtilities->MeshInstancesPerMeshInstanceUid.FindOrAdd(NodeUid);
+					MeshInstance.LodGroupNode = nullptr;
+					MeshInstance.MeshInstanceUid = NodeUid;
+					FInterchangeLodSceneNodeContainer& InstancedSceneNodes = MeshInstance.SceneNodePerLodIndex.FindOrAdd(LodIndex);
+					InstancedSceneNodes.BaseNodes.AddUnique(BaseNode);
+					MeshGeometry.ReferencingMeshInstanceUids.Add(MeshInstance.MeshInstanceUid);
+					MeshInstance.ReferencingMeshGeometryUids.Add(MeshUid);
+					MeshInstance.bReferenceSkinnedMesh |= MeshGeometry.MeshNode->IsSkinnedMesh();
+					MeshInstance.bReferenceMorphTarget |= MeshGeometry.MeshNode->IsMorphTarget();
+					MeshInstance.bHasMorphTargets |= MeshGeometry.MeshNode->GetMorphTargetDependeciesCount() > 0;
+				}
+
+				return true;
+			}
+
+			return false;
+		};
+
+
+	BaseNodeContainer->BreakableIterateNodesOfType<UInterchangeInstancedStaticMeshComponentNode>([&PipelineMeshesUtilities, &BaseNodeContainer, &ProcessMeshNode](const FString& ISMComponentNodeUid, UInterchangeInstancedStaticMeshComponentNode* ISMComponentNode)
+		{
+			FString AssetInstanceUid;
+			if (ISMComponentNode->GetCustomInstancedAssetUid(AssetInstanceUid))
+			{
+				if (!ProcessMeshNode(ISMComponentNodeUid, ISMComponentNode, AssetInstanceUid))
+				{
+					//if not mesh node it's likely LODContainerNode:
+					if (const UInterchangeMeshLODContainerNode* LODContainerNode = Cast<const UInterchangeMeshLODContainerNode>(BaseNodeContainer->GetNode(AssetInstanceUid)))
+					{
+						const FString LodPrefix = TEXT("LOD");
+
+						TArray<FString> LODMeshUids;
+						LODContainerNode->GetMeshLODNodeUids(LODMeshUids);
+
+						TArray<const UInterchangeBaseNode*> OrderedLODs;
+						OrderedLODs.Reserve(LODMeshUids.Num());
+
+						for (const FString& LODMeshUid : LODMeshUids)
+						{
+							if (const UInterchangeBaseNode* LODMeshNode = Cast<const UInterchangeBaseNode>(BaseNodeContainer->GetNode(LODMeshUid)))
+							{
+								FString LODMeshNodeName = LODMeshNode->GetDisplayLabel();
+								if (LODMeshNodeName.StartsWith(LodPrefix, ESearchCase::CaseSensitive))
+								{
+									FString LODXNumber = LODMeshNodeName.RightChop(3);
+									if (LODXNumber.IsNumeric())
+									{
+										int32 LodNumber = FPlatformString::Atoi(*LODXNumber);
+
+										//Add LOD at the correct index
+										if (LodNumber >= OrderedLODs.Num())
+										{
+											int32 AddCount = LodNumber + 1 - OrderedLODs.Num();
+											OrderedLODs.AddDefaulted(AddCount);
+										}
+										OrderedLODs[LodNumber] = LODMeshNode;
+									}
+								}
+							}
+						}
+
+						for (int32 ChildLodIndex = OrderedLODs.Num() - 1; ChildLodIndex >= 0; ChildLodIndex--)
+						{
+							if (OrderedLODs[ChildLodIndex] == nullptr)
+							{
+								OrderedLODs.RemoveAt(ChildLodIndex, EAllowShrinking::No);
+							}
+						}
+						//Shrink the array to the correct size
+						OrderedLODs.Shrink();
+
+						if (OrderedLODs.Num() > 0)
+						{
+
+							FInterchangeMeshInstance& MeshInstance = PipelineMeshesUtilities->MeshInstancesPerMeshInstanceUid.FindOrAdd(AssetInstanceUid);
+							if (MeshInstance.LodGroupNode != nullptr)
+							{
+								//This LodGroup was already created, verify everything is ok
+								checkSlow(MeshInstance.LodGroupNode == LODContainerNode);
+								checkSlow(MeshInstance.MeshInstanceUid.Equals(LODContainerNode->GetUniqueID()));
+							}
+							else
+							{
+								MeshInstance.LodGroupNode = LODContainerNode;
+								MeshInstance.MeshInstanceUid = LODContainerNode->GetUniqueID();
+							}
+
+							for (int32 LODIndex = 0; LODIndex < OrderedLODs.Num(); LODIndex++)
+							{
+								FInterchangeLodSceneNodeContainer& InstancedSceneNodes = MeshInstance.SceneNodePerLodIndex.FindOrAdd(LODIndex);
+								InstancedSceneNodes.BaseNodes.AddUnique(OrderedLODs[LODIndex]);
+								FInterchangeMeshGeometry& MeshGeometry = PipelineMeshesUtilities->MeshGeometriesPerMeshUid.FindChecked(OrderedLODs[LODIndex]->GetUniqueID());
+								MeshGeometry.ReferencingMeshInstanceUids.Add(MeshInstance.MeshInstanceUid);
+								MeshInstance.ReferencingMeshGeometryUids.Add(OrderedLODs[LODIndex]->GetUniqueID());
+								MeshInstance.bReferenceSkinnedMesh |= MeshGeometry.MeshNode->IsSkinnedMesh();
+								MeshInstance.bReferenceMorphTarget |= MeshGeometry.MeshNode->IsMorphTarget();
+								MeshInstance.bHasMorphTargets |= MeshGeometry.MeshNode->GetMorphTargetDependeciesCount() > 0;
+							}
+						}
+					}
+				}
+			}
+
+			return false;
+		});
+
 	//Find all translated scene node we need for this pipeline
 	bool bHasSockets = false;
 	BaseNodeContainer->IterateNodes(
-		[&PipelineMeshesUtilities, &BaseNodeContainer, &SceneMeshNodeUidsPerLodParentUidMap, &SkeletonRootNodeUids, &bHasSockets](const FString& NodeUid, const UInterchangeBaseNode* Node)
+		[&PipelineMeshesUtilities, &BaseNodeContainer, &SceneMeshNodeUidsPerLodParentUidMap, &SkeletonRootNodeUids, &bHasSockets, &ProcessMeshNode](const FString& NodeUid, const UInterchangeBaseNode* Node)
 		{
 			if (Node->GetNodeContainerType() == EInterchangeNodeContainerType::TranslatedScene)
 			{
@@ -351,108 +575,7 @@ UInterchangePipelineMeshesUtilities* UInterchangePipelineMeshesUtilities::Create
 					FString MeshUid;
 					if (SceneNode->GetCustomAssetInstanceUid(MeshUid))
 					{
-						const UInterchangeBaseNode* MeshNode = BaseNodeContainer->GetNode(MeshUid);
-
-						if (MeshNode && MeshNode->IsA<UInterchangeMeshNode>())
-						{
-							FInterchangeMeshGeometry& MeshGeometry = PipelineMeshesUtilities->MeshGeometriesPerMeshUid.FindChecked(MeshUid);
-
-							const UInterchangeSceneNode* ParentMeshSceneNode = Cast<UInterchangeSceneNode>(BaseNodeContainer->GetNode(SceneNode->GetParentUid()));
-							const UInterchangeSceneNode* LodGroupNode = nullptr;
-							int32 LodIndex = 0;
-							if (ParentMeshSceneNode)
-							{
-								if (SceneMeshNodeUidsPerLodParentUidMap.Contains(ParentMeshSceneNode->GetUniqueID()))
-								{
-									LodGroupNode = ParentMeshSceneNode;
-									const TArray<FString>& LodChildUids = SceneMeshNodeUidsPerLodParentUidMap.FindChecked(ParentMeshSceneNode->GetUniqueID());
-									for (int32 ChildLodIndex = 0; ChildLodIndex < LodChildUids.Num(); ++ChildLodIndex)
-									{
-										const FString& ChildrenUid = LodChildUids[ChildLodIndex];
-										if (ChildrenUid.Equals(SceneNode->GetUniqueID()))
-										{
-											LodIndex = ChildLodIndex;
-											break;
-										}
-									}
-								}
-								else
-								{
-									FString LastChildUid = SceneNode->GetUniqueID();
-									do
-									{
-										if (ParentMeshSceneNode->IsSpecializedTypeContains(UE::Interchange::FSceneNodeStaticData::GetLodGroupSpecializeTypeString()))
-										{
-											LodGroupNode = ParentMeshSceneNode;
-											TArray<FString> LodGroupChildrens = BaseNodeContainer->GetNodeChildrenUids(ParentMeshSceneNode->GetUniqueID());
-											for (int32 ChildLodIndex = 0; ChildLodIndex < LodGroupChildrens.Num(); ++ChildLodIndex)
-											{
-												const FString& ChildrenUid = LodGroupChildrens[ChildLodIndex];
-												if (ChildrenUid.Equals(LastChildUid))
-												{
-													LodIndex = ChildLodIndex;
-													break;
-												}
-											}
-											break;
-										}
-										LastChildUid = ParentMeshSceneNode->GetUniqueID();
-										ParentMeshSceneNode = Cast<const UInterchangeSceneNode>(BaseNodeContainer->GetNode(ParentMeshSceneNode->GetParentUid()));
-									} while (ParentMeshSceneNode);
-								}
-							}
-
-							if (MeshGeometry.MeshNode->IsA<UInterchangeGeometryCacheNode>())
-							{
-								FInterchangeMeshInstance& MeshInstance = PipelineMeshesUtilities->MeshInstancesPerMeshInstanceUid.FindOrAdd(NodeUid);
-								MeshInstance.LodGroupNode = nullptr;
-								MeshInstance.MeshInstanceUid = NodeUid;
-								FInterchangeLodSceneNodeContainer& InstancedSceneNodes = MeshInstance.SceneNodePerLodIndex.FindOrAdd(LodIndex);
-								InstancedSceneNodes.SceneNodes.AddUnique(SceneNode);
-								MeshGeometry.ReferencingMeshInstanceUids.Add(MeshInstance.MeshInstanceUid);
-								MeshInstance.ReferencingMeshGeometryUids.Add(MeshUid);
-								MeshInstance.bReferenceSkinnedMesh = false;
-								MeshInstance.bReferenceMorphTarget = false;
-								MeshInstance.bHasMorphTargets = false;
-								MeshInstance.bIsAnimated = true;
-							}
-							else if (LodGroupNode)
-							{
-								//We have a LOD
-								FInterchangeMeshInstance& MeshInstance = PipelineMeshesUtilities->MeshInstancesPerMeshInstanceUid.FindOrAdd(LodGroupNode->GetUniqueID());
-								if (MeshInstance.LodGroupNode != nullptr)
-								{
-									//This LodGroup was already created, verify everything is ok
-									checkSlow(MeshInstance.LodGroupNode == LodGroupNode);
-									checkSlow(MeshInstance.MeshInstanceUid.Equals(LodGroupNode->GetUniqueID()));
-								}
-								else
-								{
-									MeshInstance.LodGroupNode = LodGroupNode;
-									MeshInstance.MeshInstanceUid = LodGroupNode->GetUniqueID();
-								}
-								FInterchangeLodSceneNodeContainer& InstancedSceneNodes = MeshInstance.SceneNodePerLodIndex.FindOrAdd(LodIndex);
-								InstancedSceneNodes.SceneNodes.AddUnique(SceneNode);
-								MeshGeometry.ReferencingMeshInstanceUids.Add(MeshInstance.MeshInstanceUid);
-								MeshInstance.ReferencingMeshGeometryUids.Add(MeshUid);
-								MeshInstance.bReferenceSkinnedMesh |= MeshGeometry.MeshNode->IsSkinnedMesh();
-								MeshInstance.bReferenceMorphTarget |= MeshGeometry.MeshNode->IsMorphTarget();
-								MeshInstance.bHasMorphTargets |= MeshGeometry.MeshNode->GetMorphTargetDependeciesCount() > 0;
-							}
-							else
-							{
-								FInterchangeMeshInstance& MeshInstance = PipelineMeshesUtilities->MeshInstancesPerMeshInstanceUid.FindOrAdd(NodeUid);
-								MeshInstance.LodGroupNode = nullptr;
-								MeshInstance.MeshInstanceUid = NodeUid;
-								FInterchangeLodSceneNodeContainer& InstancedSceneNodes = MeshInstance.SceneNodePerLodIndex.FindOrAdd(LodIndex);
-								InstancedSceneNodes.SceneNodes.AddUnique(SceneNode);
-								MeshGeometry.ReferencingMeshInstanceUids.Add(MeshInstance.MeshInstanceUid);
-								MeshInstance.ReferencingMeshGeometryUids.Add(MeshUid);
-								MeshInstance.bReferenceSkinnedMesh |= MeshGeometry.MeshNode->IsSkinnedMesh();
-								MeshInstance.bReferenceMorphTarget |= MeshGeometry.MeshNode->IsMorphTarget();
-								MeshInstance.bHasMorphTargets |= MeshGeometry.MeshNode->GetMorphTargetDependeciesCount() > 0;
-							}
-						}
+						ProcessMeshNode(NodeUid, SceneNode, MeshUid);
 					}
 				}
 			}
@@ -478,7 +601,7 @@ UInterchangePipelineMeshesUtilities* UInterchangePipelineMeshesUtilities::Create
 					}
 				}
 			);
-			PipelineMeshesUtilities->MeshGeometriesPerMeshUid.begin().Value().AttachedSocketUids = SocketUIDs;
+			PipelineMeshesUtilities->MeshGeometriesPerMeshUid.FindArbitraryElement()->Value.AttachedSocketUids = SocketUIDs;
 		}
 		else
 		{
@@ -540,7 +663,15 @@ UInterchangePipelineMeshesUtilities* UInterchangePipelineMeshesUtilities::Create
 		SkinnedMeshNode->GetSkeletonDependency(0, JointNodeUid);
 		while (!JointNodeUid.Equals(UInterchangeBaseNode::InvalidNodeUid()) && !SkeletonRootNodeUids.Contains(JointNodeUid))
 		{
-			JointNodeUid = BaseNodeContainer->GetNode(JointNodeUid)->GetParentUid();
+			const UInterchangeBaseNode* JointNode = BaseNodeContainer->GetNode(JointNodeUid);
+			if (ensureMsgf(JointNode, TEXT("Node set as SkeletonDependency must exist in the container!")))
+			{
+				JointNodeUid = JointNode->GetParentUid();
+			}
+			else
+			{
+				break;
+			}
 		}
 		//Add the MeshGeometry to the map per joint uid
 		if (SkeletonRootNodeUids.Contains(JointNodeUid))
@@ -791,9 +922,20 @@ void UInterchangePipelineMeshesUtilities::IterateAllMeshInstanceUsingMeshGeometr
 	}
 }
 
-void UInterchangePipelineMeshesUtilities::GetCombinedSkinnedMeshInstances(TMap<FString, TArray<FString>>& OutMeshInstanceUidsPerSkeletonRootUid) const
+void UInterchangePipelineMeshesUtilities::GetCombinedSkinnedMeshInstances(TMap<FString, TArray<FString>>& OutMeshInstanceUidsPerSkeletonRootUid,
+	bool bUseSingleBoneForConvertedMeshes /*= false*/) const
 {
-	check(BaseNodeContainer);
+	if (!ensure(BaseNodeContainer))
+	{
+		return;
+	}
+
+	bool bAllowSceneRootAsJoint = true;
+	if (const UInterchangeSourceNode* SourceNode = UInterchangeSourceNode::GetUniqueInstance(BaseNodeContainer))
+	{
+		SourceNode->GetCustomAllowSceneRootAsJoint(bAllowSceneRootAsJoint);
+	}
+
 
 	for (const TPair<FString, FInterchangeMeshInstance>& MeshInstanceUidAndMeshInstance : MeshInstancesPerMeshInstanceUid)
 	{
@@ -804,10 +946,11 @@ void UInterchangePipelineMeshesUtilities::GetCombinedSkinnedMeshInstances(TMap<F
 		{
 			continue;
 		}
+
 		bool bIsStaticMesh = !MeshInstance.bReferenceSkinnedMesh;
 		//Find the root skeleton for this MeshInstance
 		FString SkeletonRootUid; // = CurrentDataContext.FindSkeletalMeshSkeletonRootFromMeshInstance(MeshInstance, BaseNodeContainer);
-		
+
 		for (const FString& MeshGeometryUid : MeshInstance.ReferencingMeshGeometryUids)
 		{
 			if (const FString* SkeletonRootUidPtr = SkeletonRootUidPerMeshUid.Find(MeshGeometryUid))
@@ -834,22 +977,50 @@ void UInterchangePipelineMeshesUtilities::GetCombinedSkinnedMeshInstances(TMap<F
 					{
 						FString ParentUid = SceneNode->GetParentUid();
 						FString LastSceneNodeUid = SkeletonRootUid;
-						while (!ParentUid.Equals(UInterchangeBaseNode::InvalidNodeUid()))
+
+						const UInterchangeSceneNode* ParentNode = Cast<UInterchangeSceneNode>(BaseNodeContainer->GetNode(ParentUid));
+						while (ParentNode)
 						{
-							if (const UInterchangeSceneNode* ParentNode = Cast<UInterchangeSceneNode>(BaseNodeContainer->GetNode(ParentUid)))
+							bool bIsSceneRoot = false;
+							ParentNode->GetCustomIsSceneRoot(bIsSceneRoot);
+							if (!bAllowSceneRootAsJoint && bIsSceneRoot)
 							{
-								if(ParentNode->IsSpecializedTypeContains(UE::Interchange::FSceneNodeStaticData::GetJointSpecializeTypeString()))
-								{
-									SkeletonRootUid = ParentUid;
-								}
-								LastSceneNodeUid = ParentUid;
-								ParentUid = ParentNode->GetParentUid();
+								//Do not include scene root node in Skeleton.
+								break;
 							}
+
+							if (ParentNode->IsSpecializedTypeContains(UE::Interchange::FSceneNodeStaticData::GetJointSpecializeTypeString()))
+							{
+								SkeletonRootUid = ParentUid;
+							}
+							LastSceneNodeUid = ParentUid;
+							ParentUid = ParentNode->GetParentUid();
+
+							ParentNode = Cast<UInterchangeSceneNode>(BaseNodeContainer->GetNode(ParentUid));
 						}
+
 						//If we did not find any joint because we have non nested mesh, get the deepest scene node
 						if (!bIsNestedIntoSkeleton && SkeletonRootUid.Equals(MeshInstance.MeshInstanceUid))
 						{
 							SkeletonRootUid = LastSceneNodeUid;
+						}
+
+						//If we want to use a single bone skeleton for the static mesh, we need create or reuse a dedicated scene node for that
+						//Make sure to ignore nested static meshes so we don't affect "Import Meshes In Bone Hierarchy" option behaviour
+						if (!bIsNestedIntoSkeleton && bUseSingleBoneForConvertedMeshes)
+						{
+							//Make sure to use the SkeletonRootUid found above so all meshes under the same root joint will use the same single bone skeleton too.
+							const FString NodeUid = SkeletonRootUid + "_SingleBone_RootNode";
+
+							const UInterchangeBaseNode* SingleBoneRootNode = BaseNodeContainer->GetNode(NodeUid);
+							if (!SingleBoneRootNode)
+							{
+								UInterchangeSceneNode* SkeletonRootNode = NewObject<UInterchangeSceneNode>(BaseNodeContainer);
+								BaseNodeContainer->SetupNode(SkeletonRootNode, NodeUid, "Root", EInterchangeNodeContainerType::TranslatedScene);
+								SkeletonRootNode->SetCustomLocalTransform(BaseNodeContainer, FTransform::Identity);
+							}
+
+							SkeletonRootUid = NodeUid;
 						}
 					}
 				}
@@ -865,6 +1036,7 @@ void UInterchangePipelineMeshesUtilities::GetCombinedSkinnedMeshInstances(TMap<F
 			//Skip this MeshInstance
 			continue;
 		}
+
 		TArray<FString>& MeshInstanceUids = OutMeshInstanceUidsPerSkeletonRootUid.FindOrAdd(SkeletonRootUid);
 		MeshInstanceUids.Add(MeshInstanceUidAndMeshInstance.Key);
 	}
@@ -888,15 +1060,18 @@ FString UInterchangePipelineMeshesUtilities::GetMeshInstanceSkeletonRootUid(cons
 		return SkeletonRootUid;
 	}
 	const int32 BaseLodIndex = 0;
-	if (MeshInstance.SceneNodePerLodIndex[BaseLodIndex].SceneNodes.Num() > 0)
+	if (MeshInstance.SceneNodePerLodIndex[BaseLodIndex].BaseNodes.Num() > 0)
 	{
-		const UInterchangeSceneNode* SceneNode = MeshInstance.SceneNodePerLodIndex[BaseLodIndex].SceneNodes[0];
-		FString MeshNodeUid;
-		if (SceneNode->GetCustomAssetInstanceUid(MeshNodeUid))
+		const UInterchangeBaseNode* BaseNode = MeshInstance.SceneNodePerLodIndex[BaseLodIndex].BaseNodes[0];
+		if (const UInterchangeSceneNode* SceneNode = Cast<const UInterchangeSceneNode>(BaseNode))
 		{
-			if (SkeletonRootUidPerMeshUid.Contains(MeshNodeUid))
+			FString MeshNodeUid;
+			if (SceneNode->GetCustomAssetInstanceUid(MeshNodeUid))
 			{
-				SkeletonRootUid = SkeletonRootUidPerMeshUid.FindChecked(MeshNodeUid);
+				if (SkeletonRootUidPerMeshUid.Contains(MeshNodeUid))
+				{
+					SkeletonRootUid = SkeletonRootUidPerMeshUid.FindChecked(MeshNodeUid);
+				}
 			}
 		}
 	}
@@ -922,4 +1097,14 @@ FString UInterchangePipelineMeshesUtilities::GetMeshGeometrySkeletonRootUid(cons
 		SkeletonRootUid = SkeletonRootUidPerMeshUid.FindChecked(MeshGeometry.MeshUid);
 	}
 	return SkeletonRootUid;
+}
+
+bool UInterchangePipelineMeshesUtilities::HasAssemblyMeshDependencies() const
+{
+	return !AssemblyMeshUids.IsEmpty();
+}
+
+bool UInterchangePipelineMeshesUtilities::IsAssemblyMeshUid(const FString& MeshUid) const
+{
+	return AssemblyMeshUids.Contains(MeshUid);
 }

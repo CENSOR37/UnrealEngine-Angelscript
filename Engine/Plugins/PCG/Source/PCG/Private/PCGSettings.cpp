@@ -11,29 +11,29 @@
 #include "PCGPin.h"
 #include "PCGSubgraph.h"
 #include "PCGSubsystem.h"
-#include "Compute/PCGComputeCommon.h"
-#include "Compute/PCGComputeGraph.h"
-#include "Compute/PCGDataBinding.h"
-#include "Compute/PCGDataForGPU.h"
 #include "Elements/PCGAddTag.h"
 #include "Helpers/PCGHelpers.h"
 #include "Helpers/PCGSettingsHelpers.h"
-#include "Metadata/Accessors/PCGAttributeAccessorHelpers.h"
 #include "Metadata/Accessors/IPCGAttributeAccessor.h"
+#include "Metadata/Accessors/PCGAttributeAccessorHelpers.h"
 
 #include "Misc/Crc.h"
 #include "Serialization/ArchiveObjectCrc32.h"
 #include "UObject/FortniteMainBranchObjectVersion.h"
 #include "UObject/FortniteReleaseBranchCustomObjectVersion.h"
 #include "UObject/ObjectSaveContext.h"
+#include "UObject/UE5ReleaseStreamObjectVersion.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(PCGSettings)
 
 #if WITH_EDITOR
 #include "Editor.h"
+#include "Hash/PCGSettingsHashContext.h"
 #endif
 
 #define LOCTEXT_NAMESPACE "PCGSettings"
+
+PCG_DEFINE_TYPE_INFO(FPCGDataTypeInfoSettings, UPCGSettings)
 
 namespace PCGSettings
 {
@@ -63,7 +63,7 @@ public:
 		const bool bSkipUID = !OriginalSettings->GetPackage()->HasAnyPackageFlags(PKG_TransientFlags) && OriginalSettings->GetPackage() != GetTransientPackage();
 		const uint32 SettingsPathOrUIDCrc = bSkipUID ? FCrc::StrCrc32(*OriginalSettings->GetPathName()) : FCrc::TypeCrc32(OriginalSettings->GetStableUID());
 				
-		FPCGSettingsObjectCrc Ar;
+		FPCGSettingsObjectCrc Ar(PCGSettings);
 		uint32 ArCrc = Ar.Crc32(const_cast<UPCGSettings*>(PCGSettings), SettingsPathOrUIDCrc);
 		return FPCGCrc(ArCrc);
 	}
@@ -71,27 +71,24 @@ public:
 #if WITH_EDITOR
 	virtual bool ShouldSkipProperty(const FProperty* InProperty) const override
 	{
-		// Omit CRC'ing data collections here as it is very slow. Rely instead on UID/ObjectPath.
-		const FStructProperty* StructProperty = CastField<FStructProperty>(InProperty);
-		if (StructProperty && StructProperty->Struct && StructProperty->Struct->IsChildOf(FPCGDataCollection::StaticStruct()))
+		// @todo_pcg: convert FPCGSettingsObjectCrc to use the new hashing framework (FPCGSettingsHashContext) which skips transient properties by default.
+		if (InProperty && InProperty->HasAnyPropertyFlags(CPF_Transient))
 		{
 			return true;
 		}
 
-		const bool bSkip = InProperty && (
-			InProperty->GetFName() == GET_MEMBER_NAME_CHECKED(UPCGSettings, UID)
-			|| InProperty->GetFName() == GET_MEMBER_NAME_CHECKED(UPCGSettings, DebugSettings)
-			|| InProperty->GetFName() == GET_MEMBER_NAME_CHECKED(UPCGSettings, DeterminismSettings)
-			|| InProperty->GetFName() == GET_MEMBER_NAME_CHECKED(UPCGSettings, bDebug)
-			|| InProperty->GetFName() == GET_MEMBER_NAME_CHECKED(UPCGSettings, Category)
-			|| InProperty->GetFName() == GET_MEMBER_NAME_CHECKED(UPCGSettings, Description)
-			|| InProperty->GetFName() == GET_MEMBER_NAME_CHECKED(UPCGSettings, bExposeToLibrary)
-			|| InProperty->GetFName() == GET_MEMBER_NAME_CHECKED(UPCGSettings, CachedOverridableParams)
-			);
-
-		return bSkip;
+		static FPCGSettingsHashPolicy Policy;
+		return !Policy.ShouldHashProperty(PCGSettings, InProperty);
 	}
 #endif // WITH_EDITOR
+
+private: 
+	FPCGSettingsObjectCrc(const UPCGSettings* InPCGSettings)
+		: PCGSettings(InPCGSettings)
+	{
+	}
+
+	const UPCGSettings* PCGSettings = nullptr;
 };
 
 FString FPCGSettingsOverridableParam::GetPropertyPath() const
@@ -284,6 +281,7 @@ void UPCGSettings::PostEditUndo()
 	// CachedOverridableParams was reset to previous value
 	// Therefore we need to rebuild the properties array since it is transient.
 	InitializeCachedOverridableParams();
+	InitializeOverriddenSettingsPropertyBag();
 
 	Super::PostEditUndo();
 }
@@ -309,6 +307,8 @@ void UPCGSettings::PostLoad()
 	InitializeCachedOverridableParams(/*bReset=*/false);
 #endif // WITH_EDITOR
 
+	InitializeOverriddenSettingsPropertyBag();
+
 #if WITH_EDITOR
 	if (ExecutionMode_DEPRECATED != EPCGSettingsExecutionMode::Enabled)
 	{
@@ -329,6 +329,8 @@ void UPCGSettings::PostInitProperties()
 	InitializeCachedOverridableParams();
 #endif //WITH_EDITOR
 
+	InitializeOverriddenSettingsPropertyBag();
+
 	// For new objects, use type hash as a seed so we don't get multiple nodes doing randomness in an identical way (we had a case where
 	// a Point Subset followed by a Density Noise produced uniform densities because the random seeds/streams were correllated).
 	// It is still possible to chain nodes of the same type (Point Subset -> Point Subset) and see correllated behaviour, in which
@@ -343,11 +345,13 @@ void UPCGSettings::PostInitProperties()
 
 void UPCGSettings::Serialize(FArchive& Ar)
 {
+	LLM_SCOPE_BYTAG(PCG);
 	Super::Serialize(Ar);
 
 	Ar.UsingCustomVersion(FPCGCustomVersion::GUID);
 	Ar.UsingCustomVersion(FFortniteMainBranchObjectVersion::GUID);
 	Ar.UsingCustomVersion(FFortniteReleaseBranchCustomObjectVersion::GUID);
+	Ar.UsingCustomVersion(FUE5ReleaseStreamObjectVersion::GUID);
 
 #if WITH_EDITOR
 	if (Ar.IsLoading())
@@ -422,6 +426,16 @@ bool UPCGSettings::HasOverridableParam(FName InParamName) const
 	}) != nullptr;
 }
 
+FInstancedPropertyBag UPCGSettings::CreateEmptyPropertyBagInstance() const
+{
+	TRACE_CPUPROFILER_EVENT_SCOPE(UPCGSettings::CreateEmptyPropertyBagInstance);
+
+	FInstancedPropertyBag Instance;
+	Instance.InitializeFromBagStruct(OverriddenSettingsPropertyBag);
+
+	return Instance;
+}
+
 void UPCGSettings::AddExecutionDependencyPin(TArray<FPCGPinProperties>& OutPins) const
 {
 	if (HasExecutionDependencyPin())
@@ -443,7 +457,7 @@ void UPCGSettings::FillOverridableParamsPins(TArray<FPCGPinProperties>& OutPins)
 	}
 
 	// Validating that we are not clashing with existing pins
-	TMap<FName, EPCGDataType> InputPinsLabelsAndTypes;
+	TMap<FName, FPCGDataTypeIdentifier> InputPinsLabelsAndTypes;
 
 	for (const FPCGPinProperties& InputPinProperties : OutPins)
 	{
@@ -470,7 +484,7 @@ void UPCGSettings::FillOverridableParamsPins(TArray<FPCGPinProperties>& OutPins)
 
 	// Adding the multi-pin connection for params.
 	// If it already exists (and is the correct type), we can keep it.
-	const EPCGDataType* PinType = InputPinsLabelsAndTypes.Find(PCGPinConstants::DefaultParamsLabel);
+	const FPCGDataTypeIdentifier* PinType = InputPinsLabelsAndTypes.Find(PCGPinConstants::DefaultParamsLabel);
 	if (PinType)
 	{
 		if (*PinType != EPCGDataType::Param)
@@ -484,6 +498,7 @@ void UPCGSettings::FillOverridableParamsPins(TArray<FPCGPinProperties>& OutPins)
 	else
 	{
 		FPCGPinProperties& ParamPin = OutPins.Emplace_GetRef(PCGPinConstants::DefaultParamsLabel, EPCGDataType::Param, /*bInAllowMultipleConnections=*/ true, /*bAllowMultipleData=*/ true);
+		ParamPin.AllowedTypes.CustomSubtype = static_cast<int32>(EPCGMetadataTypes::Unknown);
 		ParamPin.SetOverrideOrUserParamPin();
 
 #if WITH_EDITOR
@@ -512,6 +527,7 @@ void UPCGSettings::FillOverridableParamsPins(TArray<FPCGPinProperties>& OutPins)
 		FPCGPinProperties& ParamPin = OutPins.Emplace_GetRef(OverridableParam.Label, EPCGDataType::Param, /*bInAllowMultipleConnections=*/ false, /*bAllowMultipleData=*/ false);
 		ParamPin.SetOverrideOrUserParamPin();
 #if WITH_EDITOR
+		ParamPin.AllowedTypes.CustomSubtype = static_cast<int32>(OverridableParam.UnderlyingType);
 
 		if (!OverridableParam.Properties.IsEmpty())
 		{
@@ -543,25 +559,39 @@ TArray<FPCGPinProperties> UPCGSettings::AllInputPinProperties() const
 
 EPCGDataType UPCGSettings::GetTypeUnionOfIncidentEdges(const FName& PinLabel) const
 {
-	EPCGDataType Result = EPCGDataType::None;
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	return GetTypeUnionIDOfIncidentEdges(PinLabel);
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+}
 
-	const UPCGNode* Node = Cast<UPCGNode>(GetOuter());
-	const UPCGPin* Pin = Node ? Node->GetInputPin(PinLabel) : nullptr;
-	if (Pin && Pin->EdgeCount() > 0)
+FPCGDataTypeIdentifier UPCGSettings::GetTypeUnionIDOfIncidentEdges(const FName& PinLabel) const
+{
+	return GetTypeUnionIDOfAllIncidentEdges({PinLabel});
+}
+
+FPCGDataTypeIdentifier UPCGSettings::GetTypeUnionIDOfAllIncidentEdges(TConstArrayView<FName> PinLabels) const
+{
+	TArray<FPCGDataTypeIdentifier, TInlineAllocator<32>> AllTypes;
+	PCGSettingsHelpers::FPinTypeScopeHelper PinTypeHelper;
+	
+	for (const FName PinLabel : PinLabels)
 	{
-		PCGSettingsHelpers::FPinTypeScopeHelper PinTypeHelper;
-
-		for (const UPCGEdge* Edge : Pin->Edges)
+		const UPCGNode* Node = Cast<UPCGNode>(GetOuter());
+		const UPCGPin* Pin = Node ? Node->GetInputPin(PinLabel) : nullptr;
+		if (Pin && Pin->EdgeCount() > 0)
 		{
-			const UPCGPin* OtherOutputPin = Edge ? Edge->GetOtherPin(Pin) : nullptr;
-			if (OtherOutputPin)
+			for (const UPCGEdge* Edge : Pin->Edges)
 			{
-				Result |= PinTypeHelper.GetCurrentPinType(OtherOutputPin);
+				const UPCGPin* OtherOutputPin = Edge ? Edge->GetOtherPin(Pin) : nullptr;
+				if (OtherOutputPin)
+				{
+					AllTypes.AddUnique(PinTypeHelper.GetCurrentPinTypeID(OtherOutputPin));
+				}
 			}
 		}
 	}
 
-	return Result;
+	return FPCGModule::GetConstDataTypeRegistry().GetIdentifiersUnion(AllTypes);
 }
 
 TArray<FPCGPinProperties> UPCGSettings::AllOutputPinProperties() const
@@ -732,6 +762,7 @@ void UPCGSettings::PostPaste()
 	// Params are not properly built when importing from pasted text (because param
 	// Properties are transient/unserialized), so we should reinitialize in post
 	InitializeCachedOverridableParams(/*bReset=*/true);
+	InitializeOverriddenSettingsPropertyBag();
 }
 
 bool UPCGSettings::CanUseExecutionDependencyPinForCulling() const
@@ -906,22 +937,64 @@ bool UPCGSettings::IsPropertyOverriddenByPin(const TArrayView<const FName>& Prop
 	return false;
 }
 
+bool UPCGSettings::IsPinUsedByNodeExecution(const UPCGPin* InPin) const
+{
+#if WITH_EDITOR
+	if (InPin && ShouldExecuteOnGPU())
+	{
+		auto MatchesPinLabel = [PinLabel = InPin->Properties.Label](const FPCGSettingsOverridableParam& OverridableParam) { return OverridableParam.Label == PinLabel; };
+
+		const FPCGSettingsOverridableParam* Param = OverridableParams().FindByPredicate(MatchesPinLabel);
+
+		// Pin is not in use if we are in GPU execution mode and the pin is an OverridableParam that doesn't support GPU overrides.
+		// Generic overrides pin is also not supported.
+		if ((Param && !Param->bSupportsGPU) || InPin->Properties.Label == PCGPinConstants::DefaultParamsLabel)
+		{
+			return false;
+		}
+	}
+#endif
+
+	return true;
+}
+
 bool UPCGSettings::DoesPinSupportPassThrough(UPCGPin* InPin) const
 {
 	return InPin && !InPin->Properties.IsAdvancedPin();
 }
 
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 EPCGDataType UPCGSettings::GetCurrentPinTypes(const UPCGPin* InPin) const
 {
-	check(InPin);
+	return EPCGDataType::DeprecationSentinel;
+}
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
+FPCGDataTypeIdentifier UPCGSettings::GetCurrentPinTypesID(const UPCGPin* InPin) const
+{
+	// To support old code, we call the legacy version. If we have anything different from the Sentinel, it means the function is overridden
+	// in a child class and we want to use that result to avoid any issue, even if we have a loss of info. We'll show a message to indicate
+	// the child class to have its code updated
+	// All PCG vanilla nodes are updated, and none is implementing `GetCurrentPinTypes` anymore.
+	// @todo_pcg: To be removed when GetCurrentPinTypes is removed, in 2 versions
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	const EPCGDataType LegacyResult = GetCurrentPinTypes(InPin);
+	if (LegacyResult != EPCGDataType::DeprecationSentinel)
+	{
+		UE_LOG(LogPCG, Warning, TEXT("Class '%s' implements `GetCurrentPinTypes` and not `GetCurrentPinTypesID`. Needs to be updated."), *GetClass()->GetName());
+		return LegacyResult;
+	}
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	
 	if (HasDynamicPins() && InPin->IsOutputPin())
 	{
 		const UPCGNode* Node = Cast<const UPCGNode>(GetOuter());
-		if (Node && Node->GetInputPin(PCGPinConstants::DefaultInputLabel) != nullptr)
+		const UPCGPin* FirstPin = Node && !Node->GetInputPins().IsEmpty() ? Node->GetInputPins()[0] : nullptr;
+		
+		if (FirstPin != nullptr && !FirstPin->Properties.IsAdvancedPin() && !FirstPin->Properties.IsDatalessPin())
 		{
-			const EPCGDataType InputTypeUnion = GetTypeUnionOfIncidentEdges(PCGPinConstants::DefaultInputLabel);
-			return InputTypeUnion != EPCGDataType::None ? InputTypeUnion : EPCGDataType::Any;
+			const FPCGDataTypeIdentifier InputTypeUnion = GetTypeUnionIDOfIncidentEdges(FirstPin->Properties.Label);
+			return InputTypeUnion.IsValid() ? InputTypeUnion : InPin->Properties.AllowedTypes;
 		}
 	}
 
@@ -934,6 +1007,8 @@ TArray<FPCGSettingsOverridableParam> UPCGSettings::GatherOverridableParams() con
 	PCGSettingsHelpers::FPCGGetAllOverridableParamsConfig Config;
 	Config.bUseSeed = UseSeed();
 	Config.IncludeMetadataValues.Add(PCGObjectMetadata::Overridable);
+	Config.IncludeMetadataValues.Add(PCGObjectMetadata::OverridableCPUAndGPU);
+	Config.IncludeMetadataValues.Add(PCGObjectMetadata::OverridableCPUAndGPUWithReadback);
 	Config.ExcludeMetadataValues.Add(PCGObjectMetadata::NotOverridable);
 
 	return PCGSettingsHelpers::GetAllOverridableParams(GetClass(), Config);
@@ -1068,6 +1143,28 @@ void UPCGSettings::InitializeCachedOverridableParams(bool bReset)
 			bHasAnyOverridableHardReferences = true;
 		}
 	}
+}
+
+void UPCGSettings::InitializeOverriddenSettingsPropertyBag()
+{
+	TRACE_CPUPROFILER_EVENT_SCOPE(UPCGSettings::InitializeOverriddenSettingsPropertyBag);
+
+	const UClass* BaseClass = UPCGSettings::StaticClass();
+	const UClass* SettingsClass = GetClass();
+
+	TArray<FPropertyBagPropertyDesc> Descriptors;
+
+	for (TFieldIterator<FProperty> It(SettingsClass); It; ++It)
+	{
+		// Only include properties declared in classes *after* the abstract base class UPCGSettings (almost all properties in UPCGSettings are not interesting for override).
+		// @todo_pcg: We should probably allow some UPCGSettings properties (e.g. Seed).
+		if (It->GetOwnerClass()->IsChildOf(BaseClass) && It->GetOwnerClass() != BaseClass)
+		{
+			Descriptors.Emplace(It->GetFName(), *It);
+		}
+	}
+
+	OverriddenSettingsPropertyBag = UPropertyBag::GetOrCreateFromDescs(Descriptors);
 }
 
 void UPCGSettings::FixingOverridableParamPropertyClass(FPCGSettingsOverridableParam& Param) const

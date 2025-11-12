@@ -71,7 +71,7 @@ void FMovieSceneObjectBindingIDPicker::OnGetMenuContent(FMenuBuilder& MenuBuilde
 
 	bool bHadAnyEntries = false;
 
-	if (Node->BindingID.Guid.IsValid() && IsClassAllowed(Node))
+	if (Node->BindingID.Guid.IsValid() && IsNodeAllowed(Node))
 	{
 		bHadAnyEntries = true;
 		MenuBuilder.AddMenuEntry(
@@ -103,7 +103,7 @@ void FMovieSceneObjectBindingIDPicker::OnGetMenuContent(FMenuBuilder& MenuBuilde
 					);
 			}
 		}
-		else if (IsClassAllowed(Child))
+		else if (IsNodeAllowed(Child))
 		{
 			bHadAnyEntries = true;
 			MenuBuilder.AddMenuEntry(
@@ -213,10 +213,15 @@ FReply FMovieSceneObjectBindingIDPicker::AttemptBindingFixup()
 	return FReply::Handled();
 }
 
+bool FMovieSceneObjectBindingIDPicker::IsNodeAllowed(const TSharedPtr<FSequenceBindingNode>& Node) const
+{
+	return IsClassAllowed(Node);
+}
+
 bool FMovieSceneObjectBindingIDPicker::IsClassAllowed(const TSharedPtr<FSequenceBindingNode>& Node) const
 {
 	const UClass* InClass = nullptr;
-	auto BindingID = Node->BindingID;
+	const UE::MovieScene::FFixedObjectBindingID& BindingID = Node->BindingID;
 
 	TSharedPtr<ISequencer> Sequencer = WeakSequencer.Pin();
 	UMovieSceneSequence* BindSequence = Sequencer.IsValid() ? Sequencer->GetEvaluationState()->FindSequence(BindingID.SequenceID) : nullptr;
@@ -346,10 +351,12 @@ void FMovieSceneObjectBindingIDPicker::SetCurrentValueFromFixed(UE::MovieScene::
 	TSharedPtr<ISequencer>              Sequencer = WeakSequencer.Pin();
 	const FMovieSceneSequenceHierarchy* Hierarchy = Sequencer.IsValid() ? Sequencer->GetEvaluationTemplate().GetHierarchy() : nullptr;
 
-	// If there is no sequencer, just set the ID directly 
+	// If there is no sequencer, use a relative binding since there should be no contexts where this is different from a fixed binding
+	//    but relative bindings will support cases where this needs to be resolved within the context of a different subsequence (ie, if Sequence A
+	//    has a GetSequenceBinding node for itself inside its director BP, and that sequence is added to another sequence).
 	if (!Sequencer.IsValid())
 	{
-		SetCurrentValue(InValue);
+		SetCurrentValue(UE::MovieScene::FRelativeObjectBindingID(InValue.Guid, InValue.SequenceID));
 	}
 	// If we don't know the local sequence ID, or we have no hierarchy, or we're resetting the binding; set a relative ID
 	else if (LocalSequenceID == MovieSceneSequenceID::Invalid || !InValue.Guid.IsValid() || Hierarchy == nullptr)

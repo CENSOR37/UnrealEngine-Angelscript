@@ -15,11 +15,13 @@
 //----------------------------------------------------------------------//
 //  UMassZoneGraphAnnotationTagsInitializer
 //----------------------------------------------------------------------//
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(MassZoneGraphAnnotationProcessors)
 UMassZoneGraphAnnotationTagsInitializer::UMassZoneGraphAnnotationTagsInitializer()
 	: EntityQuery(*this)
 {
 	ObservedType = FMassZoneGraphAnnotationFragment::StaticStruct();
-	Operation = EMassObservedOperation::Add;
+	ObservedOperations = EMassObservedOperationFlags::Add;
 }
 
 void UMassZoneGraphAnnotationTagsInitializer::ConfigureQueries(const TSharedRef<FMassEntityManager>& EntityManager)

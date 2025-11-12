@@ -22,6 +22,8 @@ public class ChaosClothAssetTools : ModuleRules
 				"RenderCore",
 				"RHI",
 				"Chaos",
+				"ChaosCloth",
+				"ChaosClothEditor",  // For Chaos::FSimulationEditorExtender
 				"ChaosClothAsset",
 				"ChaosClothAssetEngine",
 				"DataflowEngine",
@@ -30,11 +32,12 @@ public class ChaosClothAssetTools : ModuleRules
 				"Projects",
 				"ClothPainter",                 // For clothing asset exporter
 				"ClothingSystemRuntimeCommon",
+				"ClothingSystemEditorInterface",  // For UChaosClothAssetSKMClothingAssetFactory
 				"GeometryCore",					// For DynamicMesh conversion
 				"MeshConversion",
 				"MeshDescription",
 				"SkeletalMeshDescription",		// For FSkeletalMeshAttributes::DefaultSkinWeightProfileName
-				"SkeletalMeshUtilitiesCommon"           
+				"SkeletalMeshUtilitiesCommon"
 			}
 		);
 	}

@@ -9,6 +9,7 @@
 #include "Framework/MultiBox/MultiBox.h"
 #include "Framework/MultiBox/MultiBoxBuilder.h"
 #include "Framework/Application/SlateApplication.h"
+#include "Framework/MultiBox/SToolBarButtonBlock.h"
 #include "Internationalization/Internationalization.h"
 #include "UObject/WeakObjectPtrTemplates.h"
 
@@ -819,6 +820,29 @@ void UToolMenus::AssembleMenuSection(UToolMenu* GeneratedMenu, const UToolMenu* 
 			for (int32 i = 0; i < RemainingBlocks.Num(); ++i)
 			{
 				FToolMenuEntry& Block = RemainingBlocks[i];
+				
+				if (!Block.Name.IsNone())
+				{
+					// Replace blocks that have the same name. Children blocks override parent blocks.
+					int32 TargetIndex = DestSection->IndexOfBlock(Block.Name);
+					if (TargetIndex != INDEX_NONE)
+					{
+						if (Block.InsertPosition.IsDefault())
+						{
+							DestSection->Blocks[TargetIndex] = Block;
+                            RemainingBlocks.RemoveAt(i);
+                            --i;
+                            ++NumHandled;
+                            break;
+						}
+						else
+						{
+							// Allow positioning logic to run as specified on the new item
+							DestSection->Blocks.RemoveAt(TargetIndex);
+						}
+					}
+				}
+				
 				int32 DestIndex = DestSection->FindBlockInsertIndex(Block);
 				if (DestIndex != INDEX_NONE)
 				{
@@ -832,11 +856,21 @@ void UToolMenus::AssembleMenuSection(UToolMenu* GeneratedMenu, const UToolMenu* 
 			}
 			if (NumHandled == 0)
 			{
-				for (const FToolMenuEntry& Block : RemainingBlocks)
+				FToolMenuEntry& Block = RemainingBlocks[0];
+				if ((Block.InsertPosition.Fallback & EToolMenuInsertFallback::Log) == EToolMenuInsertFallback::Log)
 				{
 					UE_LOG(LogToolMenus, Warning, TEXT("Menu item not found: '%s' for insert: '%s'"), *Block.InsertPosition.Name.ToString(), *Block.Name.ToString());
 				}
-				break;
+				if ((Block.InsertPosition.Fallback & EToolMenuInsertFallback::Insert) == EToolMenuInsertFallback::Insert)
+				{
+					// Insert the first remaining block and try	again. Later blocks may have depended on that first block.
+					DestSection->Blocks.Add(Block);
+					RemainingBlocks.RemoveAt(0);
+				}
+				else
+				{
+					break;	
+				}
 			}
 		}
 	}
@@ -1954,7 +1988,7 @@ void UToolMenus::PopulateToolBarBuilderWithEntry(
 					*Block.Name.ToString(), *MenuData->MenuName.ToString());
 			}
 
-			ToolBarBuilder.AddToolBarButton(
+			TSharedPtr<FToolBarButtonBlock> ButtonBlock = ToolBarBuilder.AddToolBarButton(
 				Block.Command,
 				Block.Name,
 				Block.Label,
@@ -1966,6 +2000,15 @@ void UToolMenus::PopulateToolBarBuilderWithEntry(
 				ToolbarLabelOverride,
 				ActualResizeParams
 			);
+			
+			if (Block.MakeCustomWidget.IsBound())
+			{
+				FToolMenuCustomWidgetContext EntryWidgetContext;
+				TSharedRef<FMultiBox> MultiBox = ToolBarBuilder.GetMultiBox();
+				EntryWidgetContext.StyleSet = MultiBox->GetStyleSet();
+				EntryWidgetContext.StyleName = MultiBox->GetStyleName();
+				ButtonBlock->SetCustomWidget(Block.MakeCustomWidget.Execute(MenuData->Context, EntryWidgetContext));
+			}
 
 			if (bPopCommandList)
 			{
@@ -1992,7 +2035,7 @@ void UToolMenus::PopulateToolBarBuilderWithEntry(
 		}
 		else
 		{
-			ToolBarBuilder.AddToolBarButton(
+			TSharedPtr<FToolBarButtonBlock> ButtonBlock = ToolBarBuilder.AddToolBarButton(
 				UIAction,
 				Block.Name,
 				Block.Label,
@@ -2004,6 +2047,15 @@ void UToolMenus::PopulateToolBarBuilderWithEntry(
 				ToolbarLabelOverride,
 				ActualResizeParams
 			);
+			
+			if (Block.MakeCustomWidget.IsBound())
+			{
+				FToolMenuCustomWidgetContext EntryWidgetContext;
+				TSharedRef<FMultiBox> MultiBox = ToolBarBuilder.GetMultiBox();
+				EntryWidgetContext.StyleSet = MultiBox->GetStyleSet();
+				EntryWidgetContext.StyleName = MultiBox->GetStyleName();
+				ButtonBlock->SetCustomWidget(Block.MakeCustomWidget.Execute(MenuData->Context, EntryWidgetContext));
+			}
 		}
 
 		if (Block.ToolBarData.OptionsDropdownData.IsValid())
@@ -2866,7 +2918,7 @@ TSharedRef<SWidget> UToolMenus::GenerateWidget(UToolMenu* GeneratedMenu)
 	if (GeneratedMenu->IsEditing())
 	{
 		// Convert toolbar into menu during editing
-		if (GeneratedMenu->MenuType == EMultiBoxType::ToolBar || GeneratedMenu->MenuType == EMultiBoxType::VerticalToolBar || GeneratedMenu->MenuType == EMultiBoxType::UniformToolBar || GeneratedMenu->MenuType == EMultiBoxType::SlimHorizontalToolBar || GeneratedMenu->MenuType == EMultiBoxType::SlimWrappingToolBar)
+		if (GeneratedMenu->MenuType == EMultiBoxType::ToolBar || GeneratedMenu->MenuType == EMultiBoxType::VerticalToolBar || GeneratedMenu->MenuType == EMultiBoxType::UniformToolBar || GeneratedMenu->MenuType == EMultiBoxType::SlimHorizontalToolBar || GeneratedMenu->MenuType == EMultiBoxType::SlimWrappingToolBar || GeneratedMenu->MenuType == EMultiBoxType::SlimHorizontalUniformToolBar)
 		{
 			for (FToolMenuSection& Section : GeneratedMenu->Sections)
 			{
@@ -2922,7 +2974,7 @@ TSharedRef<SWidget> UToolMenus::GenerateWidget(UToolMenu* GeneratedMenu)
 		TSharedRef<SWidget> Result = MenuBarBuilder.MakeWidget();
 		GeneratedWidget = Result;
 	}
-	else if (GeneratedMenu->MenuType == EMultiBoxType::ToolBar || GeneratedMenu->MenuType == EMultiBoxType::VerticalToolBar || GeneratedMenu->MenuType == EMultiBoxType::UniformToolBar || GeneratedMenu->MenuType == EMultiBoxType::SlimHorizontalToolBar || GeneratedMenu->MenuType == EMultiBoxType::SlimWrappingToolBar)
+	else if (GeneratedMenu->MenuType == EMultiBoxType::ToolBar || GeneratedMenu->MenuType == EMultiBoxType::VerticalToolBar || GeneratedMenu->MenuType == EMultiBoxType::UniformToolBar || GeneratedMenu->MenuType == EMultiBoxType::SlimHorizontalToolBar || GeneratedMenu->MenuType == EMultiBoxType::SlimWrappingToolBar  || GeneratedMenu->MenuType == EMultiBoxType::SlimHorizontalUniformToolBar)
 	{
 		FToolBarBuilder ToolbarBuilder(GeneratedMenu->MenuType, GeneratedMenu->Context.CommandList, GeneratedMenu->MenuName, GeneratedMenu->Context.GetAllExtenders(), GeneratedMenu->bToolBarForceSmallIcons);
 		ToolbarBuilder.SetExtendersEnabled(GeneratedMenu->bExtendersEnabled);
@@ -3164,7 +3216,7 @@ bool UToolMenus::RefreshMenuWidget(const FName InName, FGeneratedToolMenuWidget&
 		PopulateMenuBarBuilder(MenuBarBuilder, GeneratedMenu);
 		MultiBoxWidget->SetMultiBox(MenuBarBuilder.GetMultiBox());
 	}
-	else if (GeneratedMenu->MenuType == EMultiBoxType::ToolBar || GeneratedMenu->MenuType == EMultiBoxType::VerticalToolBar || GeneratedMenu->MenuType == EMultiBoxType::UniformToolBar || GeneratedMenu->MenuType == EMultiBoxType::SlimHorizontalToolBar || GeneratedMenu->MenuType == EMultiBoxType::SlimWrappingToolBar)
+	else if (GeneratedMenu->MenuType == EMultiBoxType::ToolBar || GeneratedMenu->MenuType == EMultiBoxType::VerticalToolBar || GeneratedMenu->MenuType == EMultiBoxType::UniformToolBar || GeneratedMenu->MenuType == EMultiBoxType::SlimHorizontalToolBar || GeneratedMenu->MenuType == EMultiBoxType::SlimWrappingToolBar || GeneratedMenu->MenuType == EMultiBoxType::SlimHorizontalUniformToolBar)
 	{
 		FToolBarBuilder ToolbarBuilder(GeneratedMenu->MenuType, GeneratedMenu->Context.CommandList, GeneratedMenu->MenuName, GeneratedMenu->Context.GetAllExtenders(), GeneratedMenu->bToolBarForceSmallIcons);
 		ToolbarBuilder.SetExtendersEnabled(GeneratedMenu->bExtendersEnabled);

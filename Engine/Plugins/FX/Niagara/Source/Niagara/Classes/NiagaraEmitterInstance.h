@@ -138,7 +138,11 @@ public:
 		}
 	}
 
-	[[nodiscard]] const UNiagaraRendererProperties* GetRenderer(int32 i) const { return GetRenderers()[i]; }
+	[[nodiscard]] const UNiagaraRendererProperties* GetRenderer(int32 i) const
+	{
+		TConstArrayView<UNiagaraRendererProperties*> LocalRenderers = GetRenderers();
+		return LocalRenderers.IsValidIndex(i) ? LocalRenderers[i] : nullptr;
+	}
 
 	////////////////////////////////////////////////////////////////////////////////////////////////////
 	//-TODO:Stateless: Should we cache this data? clean up const casting
@@ -163,10 +167,10 @@ public:
 	NIAGARA_API TArrayView<FNiagaraScriptExecutionContext> GetEventExecutionContexts();
 
 	UE_DEPRECATED(5.4, "Please update your code to handle execution path for different emitter types")
-	FORCEINLINE  FVersionedNiagaraEmitter GetCachedEmitter() const { return VersionedEmitter; }
+	inline  FVersionedNiagaraEmitter GetCachedEmitter() const { return VersionedEmitter; }
 
 	UE_DEPRECATED(5.4, "Please update your code to handle execution path for different emitter types")
-	FORCEINLINE FVersionedNiagaraEmitterData* GetCachedEmitterData()const { return VersionedEmitter.GetEmitterData(); }
+	inline FVersionedNiagaraEmitterData* GetCachedEmitterData()const { return VersionedEmitter.GetEmitterData(); }
 
 	UE_DEPRECATED(5.4, "Please update your code to handle execution path for different emitter types")
 	NIAGARA_API TArray<FNiagaraSpawnInfo>& GetSpawnInfo();

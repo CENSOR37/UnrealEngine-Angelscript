@@ -2,7 +2,6 @@
 
 #pragma once
 
-#include "CoreTypes.h"
 #include "UObject/Interface.h"
 
 #include "IPixelStreaming2AudioConsumer.generated.h"
@@ -17,7 +16,7 @@ class UPixelStreaming2AudioConsumer : public UInterface
  * An "Audio Consumer" is an object that is responsible for outputting the audio received from a peer. For example, by
  * passing the audio into a UE submix.
  */
-class PIXELSTREAMING2CORE_API IPixelStreaming2AudioConsumer
+class IPixelStreaming2AudioConsumer
 {
 	GENERATED_BODY()
 
@@ -34,10 +33,16 @@ public:
 	/**
 	 * @brief Called when a audio consumer is added.
 	 */
-	virtual void OnConsumerAdded() = 0;
+	virtual void OnAudioConsumerAdded() = 0;
+
+	UE_DEPRECATED(5.7, "OnConsumerAdded has been deprecated. Please use OnAudioConsumerAdded instead.")
+	virtual void OnConsumerAdded() {}
 
 	/**
 	 * @brief Called when a audio consumer is removed.
 	 */
-	virtual void OnConsumerRemoved() = 0;
+	virtual void OnAudioConsumerRemoved() = 0;
+	
+	UE_DEPRECATED(5.7, "OnConsumerRemoved has been deprecated. Please use OnAudioConsumerRemoved instead.")
+	virtual void OnConsumerRemoved() {}
 };

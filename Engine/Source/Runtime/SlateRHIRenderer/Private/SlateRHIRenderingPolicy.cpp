@@ -14,6 +14,7 @@
 #include "SceneView.h"
 #include "SceneUtils.h"
 #include "Engine/Engine.h"
+#include "Engine/RendererSettings.h"
 #include "SlateShaders.h"
 #include "Rendering/SlateRenderer.h"
 #include "SlateRHIRenderer.h"
@@ -1330,7 +1331,7 @@ void DrawSlateRenderBatch(
 		{
 			static const int32 MaterialPSOCollectorIndex = FPSOCollectorCreateManager::GetIndex(GetFeatureLevelShadingPath(GMaxRHIFeatureLevel), SlateMaterialPSOCollectorName);
 			// Material Render Proxy is not cached in the state, but could be done for better debugging if needed
-			PSOCollectorStats::CheckFullPipelineStateInCache(State.GraphicsPSOInit, EPSOPrecacheResult::Unknown, nullptr, nullptr, nullptr, MaterialPSOCollectorIndex);
+			PSOCollectorStats::CheckFullPipelineStateInCache(State.GraphicsPSOInit, EPSOPrecacheResult::Unknown, (const FMaterial*)nullptr, nullptr, nullptr, MaterialPSOCollectorIndex);
 		}
 #endif // PSO_PRECACHING_VALIDATE
 
@@ -1435,7 +1436,7 @@ void AddSlateDrawElementsPass(
 	FRandomStream BatchColors(1337);
 #endif
 
-	const FSlateRenderBatchCreateInputs RenderBatchCreateInputs
+	FSlateRenderBatchCreateInputs RenderBatchCreateInputs
 	{
 		  .ShaderMap             = ShaderMap
 		, .SceneViewAllocator    = SceneViewAllocator
@@ -1665,6 +1666,11 @@ void AddSlateDrawElementsPass(
 					RenderBatchTailOp = RenderBatchOp;
 				}
 				NumRenderBatchOps++;
+
+#if WITH_SLATE_VISUALIZERS
+				// Batch Color was used, move to new random color for next batch.
+				RenderBatchCreateInputs.BatchColor = FLinearColor(BatchColors.GetUnitVector());
+#endif
 			}
 
 			break;
@@ -1711,6 +1717,12 @@ static TArray<ESlateShader> SlateShaderTypesToPrecache =
 	ESlateShader::RoundedBox
 };
 
+static EPixelFormat GetDefaultBackBufferPixelFormat()
+{
+	static const auto CVarDefaultBackBufferPixelFormat = IConsoleManager::Get().FindTConsoleVariableDataInt(TEXT("r.DefaultBackBufferPixelFormat"));
+	return EDefaultBackBufferPixelFormat::Convert2PixelFormat(EDefaultBackBufferPixelFormat::FromInt(CVarDefaultBackBufferPixelFormat->GetValueOnGameThread()));
+}
+
 void AddSlatePSOInitializer(
 	FRHIBlendState* BlendState, 
 	bool bInstanced, 
@@ -1735,7 +1747,7 @@ void AddSlatePSOInitializer(
 	GraphicsPSOInit.PrimitiveType = GetRHIPrimitiveType(DrawPrimitiveType);
 
 	FGraphicsPipelineRenderTargetsInfo RenderTargetsInfo;
-	AddRenderTargetInfo(PF_A2B10G10R10, ETextureCreateFlags::RenderTargetable, RenderTargetsInfo);
+	AddRenderTargetInfo(GetDefaultBackBufferPixelFormat(), ETextureCreateFlags::RenderTargetable, RenderTargetsInfo);
 	RenderTargetsInfo.NumSamples = 1;
 
 	GraphicsPSOInit.StatePrecachePSOHash = RHIComputeStatePrecachePSOHash(GraphicsPSOInit);		
@@ -1810,8 +1822,7 @@ class FSlateMaterialPSOCollector : public IPSOCollector
 {
 public:
 	FSlateMaterialPSOCollector(ERHIFeatureLevel::Type InFeatureLevel) : 
-		IPSOCollector(FPSOCollectorCreateManager::GetIndex(GetFeatureLevelShadingPath(InFeatureLevel), SlateMaterialPSOCollectorName)),
-		FeatureLevel(InFeatureLevel)
+		IPSOCollector(FPSOCollectorCreateManager::GetIndex(GetFeatureLevelShadingPath(InFeatureLevel), SlateMaterialPSOCollectorName))
 	{
 	}
 
@@ -1822,10 +1833,6 @@ public:
 		const FPSOPrecacheParams& PreCacheParams,
 		TArray<FPSOPrecacheData>& PSOInitializers
 	) override final;
-
-private:
-
-	ERHIFeatureLevel::Type FeatureLevel;
 };
 
 void FSlateMaterialPSOCollector::CollectPSOInitializers(
@@ -1892,4 +1899,4 @@ IPSOCollector* CreateSlateMaterialPSOCollector(ERHIFeatureLevel::Type FeatureLev
 	return new FSlateMaterialPSOCollector(FeatureLevel);
 }
 FRegisterPSOCollectorCreateFunction RegisterSlateMaterialPSOCollector(&CreateSlateMaterialPSOCollector, EShadingPath::Deferred, SlateMaterialPSOCollectorName);
-
+FRegisterPSOCollectorCreateFunction RegisterMobileSlateMaterialPSOCollector(&CreateSlateMaterialPSOCollector, EShadingPath::Mobile, SlateMaterialPSOCollectorName);

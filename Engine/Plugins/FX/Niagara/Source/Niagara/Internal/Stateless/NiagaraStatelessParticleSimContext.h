@@ -25,7 +25,7 @@ enum class EParticleComponent
 	NormalizedAge,
 	PreviousAge,
 	PreviousNormalizedAge,
-	UniqueIndex,
+	UniqueID,
 	MaterialRandom,
 	Num
 };
@@ -42,6 +42,7 @@ public:
 
 private:
 	void SimulateInternal(int32 EmitterRandomSeed, float EmitterAge, float DeltaTime, FSpawnInfoShaderParameters& SpawnParameters, uint32 ActiveParticles);
+	void CompactDeadParticles();
 
 public:
 	uint32 GetNumInstances() const { return NumInstances; }
@@ -52,6 +53,9 @@ public:
 
 	const FQuat4f& GetToSimulationRotation(ENiagaraCoordinateSpace SourceSpace) const;
 
+	// When modifying particle alive you need to notify the simulation that it needs to compact killed instances or not
+	void SetNeedsParticleKillCompaction(bool bNeedsCompaction) const { bNeedsParticleKillCompaction |= bNeedsCompaction; }
+
 	// Get a pointer to required particle components
 	int32* GetParticleAlive() const { return static_cast<int32*>(RequiredComponents[int32(EParticleComponent::Alive)]); }
 	float* GetParticleLifetime() { return static_cast<float*>(RequiredComponents[int32(EParticleComponent::Lifetime)]); }
@@ -59,7 +63,7 @@ public:
 	float* GetParticleNormalizedAge() { return static_cast<float*>(RequiredComponents[int32(EParticleComponent::NormalizedAge)]); }
 	float* GetParticlePreviousAge() { return static_cast<float*>(RequiredComponents[int32(EParticleComponent::PreviousAge)]); }
 	float* GetParticlePreviousNormalizedAge() { return static_cast<float*>(RequiredComponents[int32(EParticleComponent::PreviousNormalizedAge)]); }
-	int32* GetParticleUniqueIndex() { return static_cast<int32*>(RequiredComponents[int32(EParticleComponent::UniqueIndex)]); }
+	int32* GetParticleUniqueID() { return static_cast<int32*>(RequiredComponents[int32(EParticleComponent::UniqueID)]); }
 	float* GetParticleMaterialRandom() { return static_cast<float*>(RequiredComponents[int32(EParticleComponent::MaterialRandom)]); }
 
 	const float* GetParticleLifetime() const { return static_cast<float*>(RequiredComponents[int32(EParticleComponent::Lifetime)]); }
@@ -67,7 +71,7 @@ public:
 	const float* GetParticleNormalizedAge() const { return static_cast<float*>(RequiredComponents[int32(EParticleComponent::NormalizedAge)]); }
 	const float* GetParticlePreviousAge() const { return static_cast<float*>(RequiredComponents[int32(EParticleComponent::PreviousAge)]); }
 	const float* GetParticlePreviousNormalizedAge() const { return static_cast<float*>(RequiredComponents[int32(EParticleComponent::PreviousNormalizedAge)]); }
-	const int32* GetParticleUniqueIndex() const { return static_cast<int32*>(RequiredComponents[int32(EParticleComponent::UniqueIndex)]); }
+	const int32* GetParticleUniqueID() const { return static_cast<int32*>(RequiredComponents[int32(EParticleComponent::UniqueID)]); }
 
 	// Get a pointer to an optional particle component (i.e. one not required in the data set)
 	float* GetParticleVariableFloat(int32 iVariable) const { return iVariable >= 0 ? reinterpret_cast<float*>(VariableComponents[iVariable]) : nullptr; }
@@ -97,7 +101,7 @@ public:
 	TType GetParameterBufferValue(int32 Offset, int32 Element) const
 	{
 		TType Value;
-		FMemory::Memcpy(&Value, &DynamicBufferData[Offset * 4], sizeof(TType));
+		FMemory::Memcpy(&Value, &DynamicBufferData[(Offset * 4) + (Element * sizeof(TType))], sizeof(TType));
 		return Value;
 	}
 
@@ -106,7 +110,7 @@ public:
 	template<typename TType>
 	TType GetParameterBufferFloat(int32 Offset, int32 Element) const { return GetParameterBufferValue<TType>(Offset, Element); }
 	template<typename TType>
-	TType GetParameterBufferFloat(int32 Offset, const TType& DefaultValue) const { return Offset >= 0 ? GetParameterBufferValue<TType>(Offset, 0) : DefaultValue; }
+	TType GetParameterBufferFloatDefaulted(int32 Offset, const TType& DefaultValue) const { return Offset >= 0 ? GetParameterBufferValue<TType>(Offset, 0) : DefaultValue; }
 
 	template<typename TType>
 	TType GetStaticFloat(uint32 Offset, uint32 Element) const;
@@ -116,28 +120,103 @@ public:
 	template<> FVector4f GetStaticFloat<FVector4f>(uint32 Offset, uint32 Element) const { Offset += Element * 4; return FVector4f(StaticFloatData[Offset], StaticFloatData[Offset + 1], StaticFloatData[Offset + 2], StaticFloatData[Offset + 3]); }
 	template<> FLinearColor GetStaticFloat<FLinearColor>(uint32 Offset, uint32 Element) const { Offset += Element * 4; return FLinearColor(StaticFloatData[Offset], StaticFloatData[Offset + 1], StaticFloatData[Offset + 2], StaticFloatData[Offset + 3]); }
 
-	template<typename TType>
-	TType LerpStaticFloat(FUintVector2 Parameters, float U) const
-	{
-		const float Offset = U * float(Parameters.Y);
-		const TType Value0 = GetStaticFloat<TType>(Parameters.X, FMath::FloorToInt(Offset));
-		const TType Value1 = GetStaticFloat<TType>(Parameters.X, FMath::CeilToInt(Offset));
-		return FMath::Lerp(Value0, Value1, FMath::Fractional(Offset));
-	}
-
-	float			Lerp(const float& Lhs, const float& Rhs, const float& U, bool bUniform) const { return FMath::Lerp(Lhs, Rhs, U); }
-	FVector2f		Lerp(const FVector2f& Lhs, const FVector2f& Rhs, const FVector2f& U, bool bUniform) const { const FVector2f V = FMath::Lerp(Lhs, Rhs, U); return bUniform ? FVector2f(V.X, V.X) : V; }
-	FVector3f		Lerp(const FVector3f& Lhs, const FVector3f& Rhs, const FVector3f& U, bool bUniform) const { const FVector3f V = FMath::Lerp(Lhs, Rhs, U); return bUniform ? FVector3f(V.X, V.X, V.X) : V; }
-	FVector4f		Lerp(const FVector4f& Lhs, const FVector4f& Rhs, const FVector4f& U, bool bUniform) const { const FVector4f V = FMath::Lerp(Lhs, Rhs, U); return bUniform ? FVector4f(V.X, V.X, V.X, V.X) : V; }
+	float		Lerp(const float& Lhs, const float& Rhs, const float& U, bool bUniform) const { return FMath::Lerp(Lhs, Rhs, U); }
+	FVector2f	Lerp(const FVector2f& Lhs, const FVector2f& Rhs, const FVector2f& U, bool bUniform) const { return FMath::Lerp(Lhs, Rhs, bUniform ? FVector2f(U.X, U.X) : U); }
+	FVector3f	Lerp(const FVector3f& Lhs, const FVector3f& Rhs, const FVector3f& U, bool bUniform) const { return FMath::Lerp(Lhs, Rhs, bUniform ? FVector3f(U.X, U.X, U.X) : U); }
+	FVector4f	Lerp(const FVector4f& Lhs, const FVector4f& Rhs, const FVector4f& U, bool bUniform) const { return FMath::Lerp(Lhs, Rhs, bUniform ? FVector4f(U.X, U.X, U.X, U.X) : U); }
 
 	template<typename TType>
 	TType SampleCurve(const FNiagaraStatelessBuiltDistributionType& Distribution, float Time) const
 	{
-		const uint32 DataOffset = FNiagaraStatelessBuiltDistribution::GetDataOffset(Distribution);
-		const float Offset = FNiagaraStatelessBuiltDistribution::ConvertTimeToLookup(Distribution, Time);
-		const TType Value0 = GetStaticFloat<TType>(DataOffset, FMath::FloorToInt(Offset));
-		const TType Value1 = GetStaticFloat<TType>(DataOffset, FMath::CeilToInt(Offset));
-		return FMath::Lerp(Value0, Value1, FMath::Fractional(Offset));
+		const uint32 DataOffset = FNiagaraStatelessBuiltDistribution::GetBufferOffset(Distribution);
+		uint32 IndexA, IndexB;
+		float Interp;
+		FNiagaraStatelessBuiltDistribution::ConvertTimeToLookup(Distribution, Time, IndexA, IndexB, Interp);
+		const TType Value0 = GetStaticFloat<TType>(DataOffset, IndexA);
+		const TType Value1 = GetStaticFloat<TType>(DataOffset, IndexB);
+		return FMath::Lerp(Value0, Value1, Interp);
+	}
+
+private:
+	template<typename TType>
+	void GetDistributionTableValues(FNiagaraStatelessBuiltDistributionTypeIn BuiltDistribution, uint32 IndexA, uint32 IndexB, TType& OutValueA, TType& OutValueB) const
+	{
+		const uint32 BaseOffset = FNiagaraStatelessBuiltDistribution::GetBufferOffset(BuiltDistribution);
+		if (FNiagaraStatelessBuiltDistribution::IsBufferReadModeStatic(BuiltDistribution))
+		{
+			OutValueA = GetStaticFloat<TType>(BaseOffset, IndexA);
+			OutValueB = GetStaticFloat<TType>(BaseOffset, IndexB);
+		}
+		else
+		{
+			OutValueA = GetParameterBufferFloat<TType>(BaseOffset, IndexA);
+			OutValueB = GetParameterBufferFloat<TType>(BaseOffset, IndexB);
+		}
+	}
+
+	template<typename TType>
+	TType GetDistributionRandomValue(FNiagaraStatelessBuiltDistributionTypeIn BuiltDistribution, uint32 iInstance, uint32 RandomSeedOffset) const
+	{
+		const float Random = RandomFloat(iInstance, RandomSeedOffset);
+
+		uint32 Indicies[2];
+		float Interp;
+		FNiagaraStatelessBuiltDistribution::ConvertRandomToLookup(BuiltDistribution, Random, Indicies[0], Indicies[1], Interp);
+
+		TType Values[2];
+		GetDistributionTableValues(BuiltDistribution, Indicies[0], Indicies[1], Values[0], Values[1]);
+
+		if (FNiagaraStatelessBuiltDistribution::IsInterpolationModeLinear(BuiltDistribution))
+		{
+			const bool bUniformRandom = FNiagaraStatelessBuiltDistribution::IsUniformRandomEnabled(BuiltDistribution);
+			return Lerp(Values[0], Values[1], TRandomFloat<TType>(iInstance, RandomSeedOffset), bUniformRandom);
+		}
+		else
+		{
+			return Values[0];
+		}
+	}
+
+	template<typename TType>
+	TType GetDistributionTimeValue(FNiagaraStatelessBuiltDistributionTypeIn BuiltDistribution, float Time) const
+	{
+		uint32 Indicies[2];
+		float Interp;
+		FNiagaraStatelessBuiltDistribution::ConvertTimeToLookup(BuiltDistribution, Time, Indicies[0], Indicies[1], Interp);
+
+		TType Values[2];
+		GetDistributionTableValues(BuiltDistribution, Indicies[0], Indicies[1], Values[0], Values[1]);
+
+		return FMath::Lerp(Values[0], Values[1], Interp);
+	}
+
+public:
+	template<typename TType>
+	TType SampleDistributionValue(FNiagaraStatelessBuiltDistributionTypeIn BuiltDistribution, uint32 iInstance, uint32 RandomSeedOffset, float Time) const
+	{
+		if (FNiagaraStatelessBuiltDistribution::IsLookupValueModeRandom(BuiltDistribution))
+		{
+			return GetDistributionRandomValue<TType>(BuiltDistribution, iInstance, RandomSeedOffset);
+		}
+		else
+		{
+			return GetDistributionTimeValue<TType>(BuiltDistribution, Time);
+		}
+	}
+
+	template<typename TType>
+	void SampleDistributionValues(FNiagaraStatelessBuiltDistributionTypeIn BuiltDistribution, uint32 iInstance, uint32 RandomSeedOffset, float TimeA, float TimeB, TType& OutValueA, TType& OutValueB) const
+	{
+		if (FNiagaraStatelessBuiltDistribution::IsLookupValueModeRandom(BuiltDistribution))
+		{
+			OutValueA = GetDistributionRandomValue<TType>(BuiltDistribution, iInstance, RandomSeedOffset);
+			OutValueB = OutValueA;
+		}
+		else
+		{
+			OutValueA = GetDistributionTimeValue<TType>(BuiltDistribution, TimeA);
+			OutValueB = GetDistributionTimeValue<TType>(BuiltDistribution, TimeB);
+		}
 	}
 
 	template<typename TType>
@@ -234,6 +313,8 @@ private:
 	uint8*									BufferFloatData = nullptr;
 	uint8*									BufferInt32Data = nullptr;
 
+	mutable bool							bNeedsParticleKillCompaction = false;
+
 	void*									RequiredComponents[int32(EParticleComponent::Num)] = {};
 	TArray<uint8*, TInlineAllocator<16>>	VariableComponents;
 
@@ -243,47 +324,6 @@ private:
 	mutable int32							ShaderParameterOffset = 0;
 	const TConstArrayView<float>			StaticFloatData;
 	const TConstArrayView<uint8>			DynamicBufferData;
-};
-
-template<typename TType>
-struct FStatelessDistributionSampler
-{
-	explicit FStatelessDistributionSampler(const FParticleSimulationContext& ParticleSimulationContext, const FNiagaraStatelessBuiltDistributionType& InBuiltDistribution, int32 iInstance, uint32 RandomSeedOffset)
-		: BuiltDistribution(InBuiltDistribution)
-	{
-		if (FNiagaraStatelessBuiltDistribution::IsRandom(BuiltDistribution))
-		{
-			RandomOffset = ParticleSimulationContext.TRandomFloat<TType>(iInstance, RandomSeedOffset);
-		}
-	}
-
-	bool IsValid() const { return FNiagaraStatelessBuiltDistribution::IsValid(BuiltDistribution); }
-
-	TType GetValue(const FParticleSimulationContext& ParticleSimulationContext, float Time) const
-	{
-		const uint32 DataOffset = FNiagaraStatelessBuiltDistribution::GetDataOffset(BuiltDistribution);
-		if (FNiagaraStatelessBuiltDistribution::IsBinding(BuiltDistribution))
-		{
-			return ParticleSimulationContext.GetParameterBufferFloat<TType>(DataOffset, 0);
-		}
-		else if (FNiagaraStatelessBuiltDistribution::IsRandom(BuiltDistribution))
-		{
-			//-OPT: Could move into constructor
-			const TType	Value0 = ParticleSimulationContext.GetStaticFloat<TType>(DataOffset, 0);
-			const TType	Value1 = ParticleSimulationContext.GetStaticFloat<TType>(DataOffset, 1);
-			return ParticleSimulationContext.Lerp(Value0, Value1, RandomOffset, FNiagaraStatelessBuiltDistribution::IsUniform(BuiltDistribution));
-		}
-		else
-		{
-			const float Offset = FNiagaraStatelessBuiltDistribution::ConvertTimeToLookup(BuiltDistribution, Time);
-			const TType	Value0 = ParticleSimulationContext.GetStaticFloat<TType>(DataOffset, FMath::FloorToInt(Offset));
-			const TType	Value1 = ParticleSimulationContext.GetStaticFloat<TType>(DataOffset, FMath::CeilToInt(Offset));
-			return FMath::Lerp(Value0, Value1, FMath::Fractional(Offset));
-		}
-	}
-
-	const FNiagaraStatelessBuiltDistributionType	BuiltDistribution;
-	TType											RandomOffset = {};
 };
 
 } //namespace NiagaraStateless

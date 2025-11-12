@@ -8,7 +8,6 @@
 #include "Widgets/DeclarativeSyntaxSupport.h"
 #include "PersonaDelegates.h"
 #include "IPersonaViewport.h"
-#include "EngineDefines.h"
 #include "Toolkits/AssetEditorToolkit.h"
 #include "BlueprintEditor.h"
 #include "IPersonaPreviewScene.h"
@@ -18,8 +17,8 @@
 #include "SEditorViewport.h"
 #include "PersonaModule.h"
 #include "SNameComboBox.h"
+#include "ScopedTransaction.h"
 
-class FScopedTransaction;
 class FUICommandList_Pinnable;
 class SAnimViewportToolBar;
 class SAnimationEditorViewportTabBody;
@@ -98,7 +97,6 @@ public:
 protected:
 	// SEditorViewport interface
 	virtual TSharedRef<FEditorViewportClient> MakeEditorViewportClient() override;
-	virtual TSharedPtr<SWidget> MakeViewportToolbar() override;
 	virtual TSharedPtr<SWidget> BuildViewportToolbar() override;
 	virtual TSharedPtr<IPreviewProfileController> CreatePreviewProfileController() override;
 	virtual void OnFocusViewportToSelection() override;
@@ -229,7 +227,6 @@ public:
 	virtual TSharedRef<IPinnedCommandList> GetPinnedCommandList() const override;
 	virtual TWeakPtr<SWidget> AddNotification(TAttribute<EMessageSeverity::Type> InSeverity, TAttribute<bool> InCanBeDismissed, const TSharedRef<SWidget>& InNotificationWidget, FPersonaViewportNotificationOptions InOptions) override;
 	virtual void RemoveNotification(const TWeakPtr<SWidget>& InContainingWidget) override;
-	virtual void AddToolbarExtender(FName MenuToExtend, FMenuExtensionDelegate MenuBuilderDelegate) override;
 	virtual FPersonaViewportKeyDownDelegate& GetKeyDownDelegate() override { return OnKeyDownDelegate; }
 	virtual void AddOverlayWidget( TSharedRef<SWidget> InOverlaidWidget, int32 ZOrder = INDEX_NONE ) override;
 	virtual void RemoveOverlayWidget( TSharedRef<SWidget> InOverlaidWidget ) override;
@@ -282,9 +279,6 @@ public:
 	/** Function to get slider value which represents wind strength (0 - 1)*/
 	TOptional<float> GetWindStrengthSliderValue() const;
 
-	/** Function to get slider value which returns a string*/
-	FText GetWindStrengthLabel() const;
-
 	bool IsApplyingClothWind() const;
 
 	/** Show gravity scale */
@@ -303,6 +297,10 @@ public:
 	void OnSetLODTrackDebuggedInstance();
 	void OnLODModelChanged();
 	void OnDebugForcedLODChanged();
+
+	void OnSetSkinWeightProfile(FName InProfileName, ESkinWeightProfileLayer InLayer);
+	bool IsSkinWeightProfileSelected(FName InProfileName, ESkinWeightProfileLayer InLayer) const;
+	TArray<FName> GetSelectedProfileNames() const;
 
 	void OnBeginSliderMovementFloorOffset();
 	void OnFloorOffsetChanged(float InNewValue);
@@ -441,6 +439,11 @@ private:
 	bool CanShowPreviewMesh() const;
 	bool IsShowPreviewMeshEnabled() const;
 
+	/** Called to toggle showing the Nanite fallback of the current preview mesh */
+	void ToggleShowNaniteFallback();
+	bool CanShowNaniteFallback() const;
+	bool IsShowNaniteFallbackEnabled() const;
+
 	/** Run a lambda function on each preview mesh in the scene */
 	FORCEINLINE_DEBUGGABLE void ForEachDebugMesh(TFunction<void (UDebugSkelMeshComponent*)> PerMeshFunction)
 	{
@@ -476,12 +479,6 @@ private:
 	/** Populates choices for UV Channel combo box */
 	void PopulateUVChoices();
 
-	/** Populates choices for Skin Weight Profile combo box for each lod based on current preview asset */
-	void PopulateSkinWeightProfileNames();
-
-	/** Checks if Skin Weight Profile selection is still valid and otherwise resets it, called through PostCache from currenty Preview Skeletal Mesh */
-	void UpdateSkinWeightSelection(USkeletalMesh* InSkeletalMesh);
-
 	void AnimChanged(UAnimationAsset* AnimAsset);
 
 	/** Open the preview scene settings */
@@ -503,9 +500,6 @@ public:
 	bool CanChangeCameraMode() const;
 
 private:
-	/** Tests to see if bone move mode buttons should be visible */
-	EVisibility GetBoneMoveModeButtonVisibility() const;
-
 	/** Function to mute/unmute viewport audio */
 	void OnToggleMuteAudio();
 
@@ -640,10 +634,6 @@ private:
 	TArray<int32> NumUVChannels;
 
 public:
-	/** Skin Weight Profile Selector */
-	TSharedPtr<SNameComboBox> SkinWeightCombo;
-	TArray<TSharedPtr<FName>> SkinWeightProfileNames;
-
 	/** Box that contains scrub panel */
 	TSharedPtr<SVerticalBox> ScrubPanelContainer;
 
@@ -658,9 +648,6 @@ public:
 
 	/** Min LOD notification */
 	TWeakPtr<SWidget> WeakMinLODNotification;
-
-	/** Min LOD notification */
-	TWeakPtr<SWidget> WeakSkinWeightPreviewNotification;
 
 	/** Current LOD selection*/
 	int32 LODSelection;
@@ -689,7 +676,4 @@ public:
 
 	/** Add a notification to tell the user a min LOD is being applied */
 	void AddMinLODNotification();
-
-	/** Add a notification to tell the user a Skin Weight Profile is being previewed */
-	void AddSkinWeightProfileNotification();
 };

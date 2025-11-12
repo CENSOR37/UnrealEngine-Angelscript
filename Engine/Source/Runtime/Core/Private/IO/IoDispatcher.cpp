@@ -59,8 +59,16 @@ static const TCHAR* const GetIoErrorText_ErrorCodeTextArray[] =
 	TEXT("Disabled"),
 	TEXT("Not Installed"),
 	TEXT("Pending Host Group"),
-	TEXT("Timeout")
+	TEXT("Timeout"),
+	TEXT("Delete Error"),
+	TEXT("Out Of Diskspace"),
+	TEXT("FileSeek Failed"),
+	TEXT("FileFlush Failed"),
+	TEXT("FileMove Failed"),
+	TEXT("FileClose Failed"),
+	TEXT("File Corrupt")
 };
+static_assert(std::size(GetIoErrorText_ErrorCodeTextArray) == static_cast<uint32>(EIoErrorCode::Last), "GetIoErrorText_ErrorCodeTextArray is missing entries to match EIoErrorCode. Please update the array.");
 
 const TCHAR* const* GetIoErrorText_ErrorCodeText = GetIoErrorText_ErrorCodeTextArray;
 
@@ -97,7 +105,7 @@ public:
 	~FIoRequestStats()
 	{
 #if CSV_PROFILER_STATS
-		FTSTicker::GetCoreTicker().RemoveTicker(TickerHandle);
+		FTSTicker::RemoveTicker(TickerHandle);
 #endif
 	}
 
@@ -168,7 +176,7 @@ private:
 	}
 #endif
 
-	int64 PendingIoRequests = 0;
+	TSAN_ATOMIC(int64) PendingIoRequests = 0;
 #if COUNTERSTRACE_ENABLED
 	FCountersTrace::FCounterInt PendingIoRequestsCounter;
 #endif

@@ -275,7 +275,7 @@ struct FSoundWaveEnvelopeDataPerSound
 // Sort predicate for sorting spectral data by frequency (lowest first)
 struct FCompareSpectralDataByFrequencyHz
 {
-	FORCEINLINE bool operator()(const FSoundWaveSpectralData& A, const FSoundWaveSpectralData& B) const
+	inline bool operator()(const FSoundWaveSpectralData& A, const FSoundWaveSpectralData& B) const
 	{
 		return A.FrequencyHz < B.FrequencyHz;
 	}
@@ -493,6 +493,12 @@ public:
 #if WITH_EDITOR
 	ENGINE_API TArray<FSoundWaveCuePoint> GetSoundWaveCuePoints() const;
 	ENGINE_API void SetSoundWaveCuePoints(const TArray<FSoundWaveCuePoint>& InCuePoints);
+
+	ENGINE_API const ESoundWaveCuePointOrigin GetCuePointOrigin() const;
+	ENGINE_API void SetCuePointOrigin(const ESoundWaveCuePointOrigin InCuePointOrigin);
+
+	/** Set gated LUFS and SamplePeakDB values */
+	ENGINE_API void SetLoudnessValues(const float InLUFS, const float InSamplePeakDB);
 #endif //WITH_EDITOR
 
 	/** Filters for the cue points that _are_ loop regions and returns those as a new array */
@@ -501,6 +507,13 @@ public:
 
 	/** Returns the Runtime format of the wave */
 	ENGINE_API FName GetRuntimeFormat() const;
+
+	/**
+	* For use when creating a new soundwave with another soundwave used as a template
+	* We do not want to inherit these values from the template, as the data may be incorrect
+	* rather we re-parse them from the incoming file.
+	*/
+	ENGINE_API void ResetInvalidTemplateArguments();
 
 private:
 	// cached proxy
@@ -615,8 +628,8 @@ public:
 #if WITH_EDITOR
 	ENGINE_API const FWaveTransformUObjectConfiguration& GetTransformationChainConfig() const;
 	ENGINE_API const FWaveTransformUObjectConfiguration& UpdateTransformations();
-	ENGINE_API TArray<uint8> CreateNewCueData(const char ChunkName[4]);
-	ENGINE_API void OverwriteSoundWaveDataWithTransformationData();
+	// Pass in a Transformations array to overwrite this soundwave with another soundwaves transformation data
+	ENGINE_API void OverwriteSoundWaveDataWithTransformationData(const TArrayView<TObjectPtr<UWaveformTransformationBase>> InTransformations = {});
 	ENGINE_API FWaveformTransformationInfo GetWaveformTransformationInfo() const;
 
 #endif
@@ -748,11 +761,11 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = Subtitles)
 	float SubtitlePriority;
 
-	/** Playback volume of sound 0 to 1 - Default is 1.0. */
+	/** Linear volume multiplier for sound playback, default is 1.0 */
 	UPROPERTY(Category = Sound, meta = (ClampMin = "0.0"), EditAnywhere)
 	float Volume;
 
-	/** Playback pitch for sound. */
+	/** Playback rate multiplier for sound, range is 0.125 - 4.0, default is 1.0  */
 	UPROPERTY(Category = Sound, meta = (ClampMin = "0.125", ClampMax = "4.0"), EditAnywhere)
 	float Pitch;
 
@@ -768,6 +781,14 @@ public:
 	/** Sizes of the bulk data for the source wav data */
 	UPROPERTY()
 	TArray<int32> ChannelSizes;
+
+	/** Gated Loudness Units Full Scale of the SoundWave. Can be modified by transformations. */
+	UPROPERTY(Category = Info, AssetRegistrySearchable, VisibleAnywhere)
+	float LUFS;
+
+	/** Highest Sample Peak in db of the SoundWave. Can be modified by transformations. */
+	UPROPERTY(Category = Info, AssetRegistrySearchable, VisibleAnywhere)
+	float SamplePeakDB;
 
 #endif // WITH_EDITORONLY_DATA
 
@@ -1789,7 +1810,7 @@ public:
 
 	ENGINE_API const FSoundWavePtr GetSoundWaveData();
 	
-	friend FORCEINLINE uint32 GetTypeHash(const FSoundWaveProxy& InProxy)
+	friend inline uint32 GetTypeHash(const FSoundWaveProxy& InProxy)
 	{
 		return InProxy.TypeHash;
 	}

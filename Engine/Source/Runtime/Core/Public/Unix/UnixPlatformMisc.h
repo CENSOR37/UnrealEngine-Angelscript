@@ -45,6 +45,7 @@ struct FUnixPlatformMisc : public FGenericPlatformMisc
 	static CORE_API void RequestExit(bool Force, const TCHAR* CallSite = nullptr);
 	static CORE_API void RequestExitWithStatus(bool Force, uint8 ReturnCode, const TCHAR* CallSite = nullptr);
 	static CORE_API const TCHAR* GetSystemErrorMessage(TCHAR* OutBuffer, int32 BufferCount, int32 Error);
+	static CORE_API uint32 GetLastError();
 
 	static CORE_API void NormalizePath(FString& InPath);
 	static CORE_API void NormalizePath(FStringBuilderBase& InPath);
@@ -56,7 +57,7 @@ struct FUnixPlatformMisc : public FGenericPlatformMisc
 
 	static CORE_API EAppReturnType::Type MessageBoxExt(EAppMsgType::Type MsgType, const TCHAR* Text, const TCHAR* Caption);
 
-	FORCEINLINE static void MemoryBarrier()
+	UE_FORCEINLINE_HINT static void MemoryBarrier()
 	{
 		__sync_synchronize();
 	}
@@ -79,6 +80,8 @@ struct FUnixPlatformMisc : public FGenericPlatformMisc
 	static CORE_API bool HasCPUIDInstruction();
 	static CORE_API FString GetCPUVendor();
 	static CORE_API FString GetCPUBrand();
+	static CORE_API uint32 GetCPUModelID();
+	static CORE_API uint32 GetCPUMicrocodeRevision();
 
 	/**
 	 * Uses cpuid instruction to get the vendor string

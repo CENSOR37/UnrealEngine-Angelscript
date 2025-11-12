@@ -5,6 +5,7 @@
 #include "HAL/UnrealMemory.h"
 #include "Logging/LogMacros.h"
 #include "Misc/Parse.h"
+#include "Misc/ScopeExit.h"
 #include "Misc/ScopeLock.h"
 #include "Misc/CommandLine.h"
 #include "Stats/Stats.h"
@@ -57,6 +58,21 @@ static const uint32 appZLIBVersion()
 static uint32 appGZIPVersion()
 {
 	return uint32(ZLIB_VERNUM); // we use zlib library for gzip
+}
+
+// Convert ECompressionFlags to the equivalent zlib compression level.
+static int GetZlibCompressionLevel(const ECompressionFlags CompressionFlags)
+{
+	return (CompressionFlags & COMPRESS_BiasSize) ? Z_BEST_COMPRESSION
+		: (CompressionFlags & COMPRESS_BiasSpeed) ? Z_BEST_SPEED
+		: Z_DEFAULT_COMPRESSION;
+}
+
+static int GetLZ4HCCompressionLevel(const ECompressionFlags CompressionFlags)
+{
+	return (CompressionFlags & COMPRESS_BiasSize) ? LZ4HC_CLEVEL_MAX
+		: (CompressionFlags & COMPRESS_BiasSpeed) ? LZ4HC_CLEVEL_MIN
+		: LZ4HC_CLEVEL_DEFAULT;
 }
 
 /**
@@ -138,7 +154,7 @@ static bool appCompressMemoryZLIB(void* CompressedBuffer, int64& CompressedSize,
 	}
 }
 
-static bool appCompressMemoryGZIP(void* CompressedBuffer, int64& CompressedSize, const void* UncompressedBuffer, int64 UncompressedSize)
+static bool appCompressMemoryGZIP(void* CompressedBuffer, int64& CompressedSize, const void* UncompressedBuffer, int64 UncompressedSize, int CompressionLevel)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(appCompressMemoryGZIP);
 	DECLARE_SCOPE_CYCLE_COUNTER( TEXT( "Compress Memory GZIP" ), STAT_appCompressMemoryGZIP, STATGROUP_Compression );
@@ -162,13 +178,27 @@ static bool appCompressMemoryGZIP(void* CompressedBuffer, int64& CompressedSize,
 	// Init deflate settings to use GZIP
 	int windowsBits = 15;
 	int GZIP_ENCODING = 16;
-	deflateInit2(
+	int InitError = deflateInit2(
 		&gzipstream,
-		Z_DEFAULT_COMPRESSION,
+		CompressionLevel,
 		Z_DEFLATED,
 		windowsBits | GZIP_ENCODING,
 		MAX_MEM_LEVEL,
-		Z_DEFAULT_STRATEGY);
+		Z_DEFAULT_STRATEGY
+	);
+	if (InitError != Z_OK)
+	{
+		UE_LOG(LogCompression, Error, TEXT("Failed to init ZLIB - error code %d"), InitError);
+		return false;
+	}
+	ON_SCOPE_EXIT
+	{
+		int EndError = deflateEnd(&gzipstream);
+		if (EndError != Z_OK)
+		{
+			UE_LOG(LogCompression, Warning, TEXT("Failed to shut down ZLIB - error code %d"), EndError);
+		}
+	};
 
 	// Setup output buffer
 	const unsigned long GzipHeaderLength = 12;
@@ -177,14 +207,13 @@ static bool appCompressMemoryGZIP(void* CompressedBuffer, int64& CompressedSize,
 	gzipstream.next_out = (uint8*)CompressedBuffer;
 	gzipstream.avail_out = CompressedSize;
 
-	int status = 0;
-	while ((status = deflate(&gzipstream, Z_FINISH)) == Z_OK);
-	deflateEnd(&gzipstream);
+	int Status = 0;
+	while ((Status = deflate(&gzipstream, Z_FINISH)) == Z_OK);
 
 	// Propagate compressed size from intermediate variable back into out variable.
 	CompressedSize = gzipstream.total_out;
 
-	bool bOperationSucceeded = (status == Z_STREAM_END);
+	bool bOperationSucceeded = (Status == Z_STREAM_END);
 	return bOperationSucceeded;
 }
 
@@ -806,12 +835,12 @@ bool FCompression::CompressMemory(FName FormatName, void* CompressedBuffer, int6
 	if (FormatName == NAME_Zlib)
 	{
 		// hardcoded zlib
-		bCompressSucceeded = appCompressMemoryZLIB(CompressedBuffer, CompressedSize, UncompressedBuffer, UncompressedSize, CompressionData, Z_DEFAULT_COMPRESSION);
+		bCompressSucceeded = appCompressMemoryZLIB(CompressedBuffer, CompressedSize, UncompressedBuffer, UncompressedSize, CompressionData, GetZlibCompressionLevel(Flags));
 	}
 	else if (FormatName == NAME_Gzip)
 	{
 		// hardcoded gzip
-		bCompressSucceeded = appCompressMemoryGZIP(CompressedBuffer, CompressedSize, UncompressedBuffer, UncompressedSize);
+		bCompressSucceeded = appCompressMemoryGZIP(CompressedBuffer, CompressedSize, UncompressedBuffer, UncompressedSize, GetZlibCompressionLevel(Flags));
 	}
 	else if (FormatName == NAME_LZ4)
 	{
@@ -822,7 +851,7 @@ bool FCompression::CompressMemory(FName FormatName, void* CompressedBuffer, int6
 			return false;
 		}
 
-		CompressedSize = LZ4_compress_HC((const char*)UncompressedBuffer, (char*)CompressedBuffer, UncompressedSize, CompressedSize, LZ4HC_CLEVEL_MAX);
+		CompressedSize = LZ4_compress_HC((const char*)UncompressedBuffer, (char*)CompressedBuffer, UncompressedSize, CompressedSize, GetLZ4HCCompressionLevel(Flags));
 		bCompressSucceeded = CompressedSize > 0;
 	}
 	else

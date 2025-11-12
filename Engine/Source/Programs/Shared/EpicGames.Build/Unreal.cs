@@ -39,13 +39,13 @@ namespace UnrealBuildBase
 			// Search up through the directory tree for the deepest instance of the sub-path "Engine/Binaries/DotNET"
 			while (FoundRootDirectory != null)
 			{
-				if (String.Equals("DotNET", FoundRootDirectory.GetDirectoryName()))
+				if (String.Equals("DotNET", FoundRootDirectory.GetDirectoryName(), StringComparison.OrdinalIgnoreCase))
 				{
 					FoundRootDirectory = FoundRootDirectory.ParentDirectory;
-					if (FoundRootDirectory != null && String.Equals("Binaries", FoundRootDirectory.GetDirectoryName()))
+					if (FoundRootDirectory != null && String.Equals("Binaries", FoundRootDirectory.GetDirectoryName(), StringComparison.OrdinalIgnoreCase))
 					{
 						FoundRootDirectory = FoundRootDirectory.ParentDirectory;
-						if (FoundRootDirectory != null && String.Equals("Engine", FoundRootDirectory.GetDirectoryName()))
+						if (FoundRootDirectory != null && String.Equals("Engine", FoundRootDirectory.GetDirectoryName(), StringComparison.OrdinalIgnoreCase))
 						{
 							FoundRootDirectory = FoundRootDirectory.ParentDirectory;
 							break;
@@ -63,13 +63,13 @@ namespace UnrealBuildBase
 				FoundRootDirectory = DirectoryReference.FindCorrectCase(DirectoryReference.FromString(AssemblyLocation)!);
 				while (FoundRootDirectory != null)
 				{
-					if (String.Equals("Programs", FoundRootDirectory.GetDirectoryName()))
+					if (String.Equals("Programs", FoundRootDirectory.GetDirectoryName(), StringComparison.OrdinalIgnoreCase))
 					{
 						FoundRootDirectory = FoundRootDirectory.ParentDirectory;
-						if (FoundRootDirectory != null && String.Equals("Source", FoundRootDirectory.GetDirectoryName()))
+						if (FoundRootDirectory != null && String.Equals("Source", FoundRootDirectory.GetDirectoryName(), StringComparison.OrdinalIgnoreCase))
 						{
 							FoundRootDirectory = FoundRootDirectory.ParentDirectory;
-							if (FoundRootDirectory != null && String.Equals("Engine", FoundRootDirectory.GetDirectoryName()))
+							if (FoundRootDirectory != null && String.Equals("Engine", FoundRootDirectory.GetDirectoryName(), StringComparison.OrdinalIgnoreCase))
 							{
 								FoundRootDirectory = FoundRootDirectory.ParentDirectory;
 								break;
@@ -99,6 +99,13 @@ namespace UnrealBuildBase
 
 		private static FileReference FindUnrealBuildToolDll()
 		{
+			// Return the entry assembly location if it is UnrealBuildTool
+			FileReference? entryDll = FileReference.FromString(Assembly.GetEntryAssembly()?.GetOriginalLocation());
+			if (entryDll?.GetFileName().Equals("UnrealBuildTool.dll", StringComparison.OrdinalIgnoreCase) == true)
+			{
+				return FileReference.FindCorrectCase(entryDll);
+			}
+
 			// UnrealBuildTool.dll is assumed to be located under {RootDirectory}/Engine/Binaries/DotNET/UnrealBuildTool/
 			FileReference UnrealBuildToolDllPath = FileReference.Combine(EngineDirectory, "Binaries", "DotNET", "UnrealBuildTool", "UnrealBuildTool.dll");
 
@@ -112,7 +119,7 @@ namespace UnrealBuildBase
 			return UnrealBuildToolDllPath;
 		}
 
-		private static string DotnetVersionDirectory = "8.0.300";
+		private static string DotnetVersionDirectory = "8.0.412";
 
 		private static string FindRelativeDotnetDirectory(RuntimePlatform.Type HostPlatform)
 		{
@@ -367,7 +374,7 @@ namespace UnrealBuildBase
 		private static bool DataDrivenPlatformInfoIniIsPresent(string PlatformName) => IniPresentForPlatform.Value.Contains(PlatformName);
 
 		// cached dictionary of BaseDir to extension directories
-		private static ConcurrentDictionary<DirectoryReference, Tuple<List<DirectoryReference>, List<DirectoryReference>>> CachedExtensionDirectories = new();
+		private static ConcurrentDictionary<DirectoryReference, Lazy<(List<DirectoryReference>, List<DirectoryReference>)>> CachedExtensionDirectories = new();
 
 		/// <summary>
 		/// Finds all the extension directories for the given base directory. This includes platform extensions and restricted folders.
@@ -379,29 +386,27 @@ namespace UnrealBuildBase
 		/// <returns>List of extension directories, including the given base directory</returns>
 		public static List<DirectoryReference> GetExtensionDirs(DirectoryReference BaseDir, bool bIncludePlatformDirectories = true, bool bIncludeRestrictedDirectories = true, bool bIncludeBaseDirectory = true)
 		{
-			Tuple<List<DirectoryReference>, List<DirectoryReference>> CachedDirs = CachedExtensionDirectories.GetOrAdd(BaseDir, _ =>
+			(List<DirectoryReference>, List<DirectoryReference>) CachedDirs = CachedExtensionDirectories.GetOrAdd(BaseDir, new Lazy<(List<DirectoryReference>, List<DirectoryReference>)>(() =>
 			{
-				Tuple<List<DirectoryReference>, List<DirectoryReference>> NewCachedDirs = Tuple.Create(new List<DirectoryReference>(), new List<DirectoryReference>());
+				(List<DirectoryReference>, List<DirectoryReference>) NewCachedDirs = new([], []);
 
-				DirectoryReference PlatformExtensionBaseDir = DirectoryReference.Combine(BaseDir, "Platforms");
-				if (DirectoryReference.Exists(PlatformExtensionBaseDir))
+				DirectoryItem BaseDirItem = DirectoryItem.GetItemByDirectoryReference(BaseDir);
+				if (BaseDirItem.TryGetDirectory("Platforms", out DirectoryItem? PlatformExtensionBaseDir))
 				{
-					NewCachedDirs.Item1.AddRange(DirectoryReference.EnumerateDirectories(PlatformExtensionBaseDir));
+					NewCachedDirs.Item1.AddRange(PlatformExtensionBaseDir.EnumerateDirectories().Select(d => d.Location));
 				}
 
-				DirectoryReference RestrictedBaseDir = DirectoryReference.Combine(BaseDir, "Restricted");
-				if (DirectoryReference.Exists(RestrictedBaseDir))
+				if (BaseDirItem.TryGetDirectory("Restricted", out DirectoryItem? RestrictedBaseDir))
 				{
-					IEnumerable<DirectoryReference> RestrictedDirs = DirectoryReference.EnumerateDirectories(RestrictedBaseDir);
-					NewCachedDirs.Item2.AddRange(RestrictedDirs);
+					IEnumerable<DirectoryItem> RestrictedDirs = RestrictedBaseDir.EnumerateDirectories();
+					NewCachedDirs.Item2.AddRange(RestrictedDirs.Select(d => d.Location));
 
 					// also look for nested platforms in the restricted
-					foreach (DirectoryReference RestrictedDir in RestrictedDirs)
+					foreach (DirectoryItem RestrictedDir in RestrictedDirs)
 					{
-						DirectoryReference RestrictedPlatformExtensionBaseDir = DirectoryReference.Combine(RestrictedDir, "Platforms");
-						if (DirectoryReference.Exists(RestrictedPlatformExtensionBaseDir))
+						if (RestrictedDir.TryGetDirectory("Platforms", out DirectoryItem? RestrictedPlatformExtensionBaseDir))
 						{
-							NewCachedDirs.Item1.AddRange(DirectoryReference.EnumerateDirectories(RestrictedPlatformExtensionBaseDir));
+							NewCachedDirs.Item1.AddRange(RestrictedPlatformExtensionBaseDir.EnumerateDirectories().Select(d => d.Location));
 						}
 					}
 				}
@@ -413,7 +418,7 @@ namespace UnrealBuildBase
 					NewCachedDirs.Item1.RemoveAll(x => !DataDrivenPlatformInfoIniIsPresent(x.GetDirectoryName()));
 				}
 				return NewCachedDirs;
-			});
+			})).Value;
 
 			// now return what the caller wanted (always include BaseDir)
 			List<DirectoryReference> ExtensionDirs = [];

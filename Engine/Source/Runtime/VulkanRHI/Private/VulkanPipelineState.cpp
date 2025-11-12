@@ -12,6 +12,7 @@
 #include "VulkanPendingState.h"
 #include "VulkanPipeline.h"
 #include "VulkanLLM.h"
+#include "VulkanBindlessDescriptorManager.h"
 #include "RHICoreShader.h"
 #include "GlobalRenderResources.h"  // For GBlackTexture
 
@@ -203,7 +204,7 @@ bool FVulkanComputePipelineDescriptorState::InternalUpdateDescriptorSets(FVulkan
 	// We are not using UseVulkanDescriptorCache() for compute pipelines
 	// Compute tend to use volatile resources that polute descriptor cache
 
-	if (!Context.GetCommandBuffer().AcquirePoolSetAndDescriptorsIfNeeded(*DescriptorSetsLayout, true, DescriptorSetHandles.GetData()))
+	if (!Context.AcquirePoolSetAndDescriptorsIfNeeded(*DescriptorSetsLayout, true, DescriptorSetHandles.GetData()))
 	{
 		return false;
 	}
@@ -223,7 +224,7 @@ bool FVulkanComputePipelineDescriptorState::InternalUpdateDescriptorSets(FVulkan
 		INC_DWORD_STAT(STAT_VulkanNumDescSets);
 		SCOPE_CYCLE_COUNTER(STAT_VulkanVkUpdateDS);
 #endif
-		VulkanRHI::vkUpdateDescriptorSets(Device.GetInstanceHandle(), DSWriteContainer.DescriptorWrites.Num(), DSWriteContainer.DescriptorWrites.GetData(), 0, nullptr);
+		VulkanRHI::vkUpdateDescriptorSets(Device.GetHandle(), DSWriteContainer.DescriptorWrites.Num(), DSWriteContainer.DescriptorWrites.GetData(), 0, nullptr);
 	}
 
 	return true;
@@ -280,7 +281,7 @@ void FVulkanComputePipelineDescriptorState::UpdateBindlessDescriptors(FVulkanCom
 		VkBufferDeviceAddressInfo BufferInfo;
 		ZeroVulkanStruct(BufferInfo, VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO);
 		BufferInfo.buffer = WriteDescriptorSet.pBufferInfo->buffer;
-		VkDeviceAddress BufferAddress = VulkanRHI::vkGetBufferDeviceAddressKHR(Device.GetInstanceHandle(), &BufferInfo);
+		VkDeviceAddress BufferAddress = VulkanRHI::vkGetBufferDeviceAddressKHR(Device.GetHandle(), &BufferInfo);
 
 		DescriptorAddressInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_ADDRESS_INFO_EXT;
 		DescriptorAddressInfo.address = BufferAddress + WriteDescriptorSet.pBufferInfo->offset;
@@ -291,7 +292,7 @@ void FVulkanComputePipelineDescriptorState::UpdateBindlessDescriptors(FVulkanCom
 	Device.GetBindlessDescriptorManager()->RegisterUniformBuffers(Context, VK_PIPELINE_BIND_POINT_COMPUTE, StageUBs);
 }
 
-FVulkanGraphicsPipelineDescriptorState::FVulkanGraphicsPipelineDescriptorState(FVulkanDevice& InDevice, FVulkanRHIGraphicsPipelineState* InGfxPipeline)
+FVulkanGraphicsPipelineDescriptorState::FVulkanGraphicsPipelineDescriptorState(FVulkanDevice& InDevice, FVulkanGraphicsPipelineState* InGfxPipeline)
 	: FVulkanCommonPipelineDescriptorState(InDevice, ShaderStage::NumGraphicsStages, InGfxPipeline->UsesBindless())
 	, GfxPipeline(InGfxPipeline)
 {
@@ -427,7 +428,7 @@ bool FVulkanGraphicsPipelineDescriptorState::InternalUpdateDescriptorSets(FVulka
 		const bool bNeedsWrite = (bIsResourcesDirty || ShouldAlwaysWriteDescriptors());
 
 		// Allocate sets based on what changed
-		if (Context.GetCommandBuffer().AcquirePoolSetAndDescriptorsIfNeeded(*DescriptorSetsLayout, bNeedsWrite, DescriptorSetHandles.GetData()))
+		if (Context.AcquirePoolSetAndDescriptorsIfNeeded(*DescriptorSetsLayout, bNeedsWrite, DescriptorSetHandles.GetData()))
 		{
 			uint32 RemainingSetsMask = UsedSetsMask;
 			uint32 Set = 0;
@@ -453,7 +454,7 @@ bool FVulkanGraphicsPipelineDescriptorState::InternalUpdateDescriptorSets(FVulka
 			INC_DWORD_STAT_BY(STAT_VulkanNumDescSets, NumSets);
 			SCOPE_CYCLE_COUNTER(STAT_VulkanVkUpdateDS);
 	#endif
-			VulkanRHI::vkUpdateDescriptorSets(Device.GetInstanceHandle(), DSWriteContainer.DescriptorWrites.Num(), DSWriteContainer.DescriptorWrites.GetData(), 0, nullptr);
+			VulkanRHI::vkUpdateDescriptorSets(Device.GetHandle(), DSWriteContainer.DescriptorWrites.Num(), DSWriteContainer.DescriptorWrites.GetData(), 0, nullptr);
 
 			bIsResourcesDirty = false;
 		}
@@ -524,7 +525,7 @@ void FVulkanGraphicsPipelineDescriptorState::UpdateBindlessDescriptors(FVulkanCo
 				VkBufferDeviceAddressInfo BufferInfo;
 				ZeroVulkanStruct(BufferInfo, VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO);
 				BufferInfo.buffer = WriteDescriptorSet.pBufferInfo->buffer;
-				VkDeviceAddress BufferAddress = VulkanRHI::vkGetBufferDeviceAddressKHR(Device.GetInstanceHandle(), &BufferInfo);
+				VkDeviceAddress BufferAddress = VulkanRHI::vkGetBufferDeviceAddressKHR(Device.GetHandle(), &BufferInfo);
 
 				DescriptorAddressInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_ADDRESS_INFO_EXT;
 				DescriptorAddressInfo.address = BufferAddress + WriteDescriptorSet.pBufferInfo->offset;
@@ -566,7 +567,7 @@ void FVulkanCommandListContext::ApplyStaticUniformBuffers(TRHIShader* Shader)
 
 void FVulkanCommandListContext::RHISetGraphicsPipelineState(FRHIGraphicsPipelineState* GraphicsState, uint32 StencilRef, bool bApplyAdditionalState)
 {
-	FVulkanRHIGraphicsPipelineState* Pipeline = ResourceCast(GraphicsState);
+	FVulkanGraphicsPipelineState* Pipeline = ResourceCast(GraphicsState);
 	
 	FVulkanPipelineStateCacheManager* PipelineStateCache = Device.GetPipelineStateCache();
 	PipelineStateCache->LRUTouch(Pipeline);
@@ -583,7 +584,6 @@ void FVulkanCommandListContext::RHISetGraphicsPipelineState(FRHIGraphicsPipeline
 #endif
 		PendingGfxState->Bind(CommandBuffer.GetHandle());
 		CommandBuffer.bHasPipeline = true;
-		PendingGfxState->MarkNeedsDynamicStates();
 	}
 
 	PendingGfxState->SetStencilRef(StencilRef);
@@ -604,11 +604,7 @@ void FVulkanCommandListContext::RHISetGraphicsPipelineState(FRHIGraphicsPipeline
 
 void FVulkanCommandListContext::RHISetComputePipelineState(FRHIComputePipelineState* ComputePipelineState)
 {
-	FVulkanCommandBuffer* CmdBuffer = GetActiveCmdBuffer();
-	if (CmdBuffer->CurrentDescriptorPoolSetContainer == nullptr)
-	{
-		CmdBuffer->CurrentDescriptorPoolSetContainer = &Device.GetDescriptorPoolsManager().AcquirePoolSetContainer();
-	}
+	AcquirePoolSetContainer();
 
 	//#todo-rco: Set PendingGfx to null
 	FVulkanComputePipeline* ComputePipeline = ResourceCast(ComputePipelineState);
@@ -625,113 +621,6 @@ template bool FVulkanGraphicsPipelineDescriptorState::InternalUpdateDescriptorSe
 template bool FVulkanComputePipelineDescriptorState::InternalUpdateDescriptorSets<true>(FVulkanCommandListContext& Context);
 template bool FVulkanComputePipelineDescriptorState::InternalUpdateDescriptorSets<false>(FVulkanCommandListContext& Context);
 
-
-void FVulkanDescriptorSetWriter::CheckAllWritten()
-{
-#if VULKAN_VALIDATE_DESCRIPTORS_WRITTEN
-	auto GetVkDescriptorTypeString = [](VkDescriptorType Type)
-	{
-		switch (Type)
-		{
-			// + 19 to skip "VK_DESCRIPTOR_TYPE_"
-	#define VKSWITCHCASE(x)	case x: return FString(&TEXT(#x)[19]);
-			VKSWITCHCASE(VK_DESCRIPTOR_TYPE_SAMPLER)
-				VKSWITCHCASE(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
-				VKSWITCHCASE(VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE)
-				VKSWITCHCASE(VK_DESCRIPTOR_TYPE_STORAGE_IMAGE)
-				VKSWITCHCASE(VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER)
-				VKSWITCHCASE(VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER)
-				VKSWITCHCASE(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER)
-				VKSWITCHCASE(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER)
-				VKSWITCHCASE(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC)
-				VKSWITCHCASE(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC)
-				VKSWITCHCASE(VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT)
-	#undef VKSWITCHCASE
-		default:
-			break;
-		}
-
-		return FString::Printf(TEXT("Unknown VkDescriptorType %d"), (int32)Type);
-	};
-
-	const uint32 Writes = NumWrites;
-	if (Writes == 0)
-		return;
-
-	bool bFail = false;
-	if(Writes <= 32) //early out for the most common case.
-	{
-		bFail = WrittenMask[0] != ((1llu << Writes)-1);
-	}
-	else
-	{
-		const int32 Last = int32(WrittenMask.Num()-1);
-		for(int32 i = 0; !bFail && i < Last; ++i)
-		{
-			uint64 Mask = WrittenMask[i];
-			bFail = bFail || Mask != 0xffffffff; 
-		}
-
-		const uint32 TailCount = Writes - (Last * 32);
-		check(TailCount != 0);
-		const uint32 TailMask = (1llu << TailCount)-1;
-		bFail = bFail || TailMask != WrittenMask[Last];
-	}
-
-	if(bFail)
-	{
-		FString Descriptors;
-		for (uint32 i = 0; i < Writes; ++i)
-		{
-			uint32 Index = i / 32;
-			uint32 Mask = i % 32;
-			if(0 == (WrittenMask[Index] & (1llu << Mask)))
-			{
-				FString TypeString = GetVkDescriptorTypeString(WriteDescriptors[i].descriptorType);
-				Descriptors += FString::Printf(TEXT("\t\tDescriptorWrite %d/%d Was not written(Type %s)\n"), i, NumWrites, *TypeString);
-			}
-		}
-		UE_LOG(LogVulkanRHI, Warning, TEXT("Not All descriptors where filled out. this can/will cause a driver crash\n%s\n"), *Descriptors);
-		ensureMsgf(false, TEXT("Not All descriptors where filled out. this can/will cause a driver crash\n%s\n"), *Descriptors);
-	}
-#endif
-}
-
-void FVulkanDescriptorSetWriter::Reset()
-{
-	bHasVolatileResources = false;
-
-#if VULKAN_VALIDATE_DESCRIPTORS_WRITTEN
-	WrittenMask = BaseWrittenMask;
-#endif
-}
-void FVulkanDescriptorSetWriter::SetWritten(uint32 DescriptorIndex)
-{
-#if VULKAN_VALIDATE_DESCRIPTORS_WRITTEN
-	uint32 Index = DescriptorIndex / 32;
-	uint32 Mask = DescriptorIndex % 32;
-	WrittenMask[Index] |= (1<<Mask);
-#endif
-}
-void FVulkanDescriptorSetWriter::SetWrittenBase(uint32 DescriptorIndex)
-{
-#if VULKAN_VALIDATE_DESCRIPTORS_WRITTEN	
-	uint32 Index = DescriptorIndex / 32;
-	uint32 Mask = DescriptorIndex % 32;
-	BaseWrittenMask[Index] |= (1<<Mask);
-#endif
-}
-
-void FVulkanDescriptorSetWriter::InitWrittenMasks(uint32 NumDescriptorWrites)
-{
-#if VULKAN_VALIDATE_DESCRIPTORS_WRITTEN	
-	uint32 Size = (NumDescriptorWrites + 31) / 32;
-	WrittenMask.Empty(Size);
-	WrittenMask.SetNumZeroed(Size);
-	BaseWrittenMask.Empty(Size);
-	BaseWrittenMask.SetNumZeroed(Size);
-#endif
-}
 
 void FVulkanCommonPipelineDescriptorState::SetSRV(bool bCompute, uint8 DescriptorSet, uint32 BindingIndex, FVulkanShaderResourceView* SRV)
 {

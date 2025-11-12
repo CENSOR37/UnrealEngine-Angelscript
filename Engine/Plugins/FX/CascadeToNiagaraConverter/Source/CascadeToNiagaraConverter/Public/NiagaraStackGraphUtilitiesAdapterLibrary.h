@@ -184,6 +184,7 @@ enum class ENiagaraScriptInputType : uint8
 	Vec3,
 	Vec4,
 	LinearColor,
+	Matrix,
 	Quaternion,
 	Struct,
 	Enum,
@@ -615,8 +616,8 @@ public:
 
 	/**
 	 * Init the System Conversion Context.
-	 * @param InSystem					The System to convert.
-	 * @param InSystemViewModelGuid		A Guid key to the FNiagaraSystemViewModel pointing at the InSystem.
+	 * @param InSystem				The System to convert.
+	 * @param InSystemViewModel		The FNiagaraSystemViewModel pointing at the InSystem.
 	 */
 	void Init(UNiagaraSystem* InSystem, const TSharedPtr<FNiagaraSystemViewModel>& InSystemViewModel)
 	{
@@ -630,6 +631,10 @@ public:
 	/** Add an empty emitter to the system and return an emitter conversion context. */
 	UFUNCTION(BlueprintCallable, Category = "FXConverterUtilities")
 	UNiagaraEmitterConversionContext* AddEmptyEmitter(FString NewEmitterNameString);
+
+	/** Add an emitter based on the specified template to the system and return an emitter conversion context. */
+	UFUNCTION(BlueprintCallable, Category = "FXConverterUtilities")
+	UNiagaraEmitterConversionContext* AddTemplateEmitter(FString NewEmitterNameString, FString Template);
 
 	UFUNCTION(BlueprintCallable, Category = "FXConverterUtilities")
 	void SetWarmupTime(float InWarmupTime);
@@ -646,14 +651,16 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "FXConverterUtilities")
 	void Finalize();
 
-	UNiagaraEmitterConversionContext* const* FindEmitterConversionContextByName(const FName& EmitterName);
+	UNiagaraEmitterConversionContext* FindEmitterConversionContextByName(const FName& EmitterName);
 
 private:
-	UNiagaraSystem* System;
+	UPROPERTY()
+	TObjectPtr<UNiagaraSystem> System;
 
 	TSharedPtr<FNiagaraSystemViewModel> SystemViewModel;
 
-	TMap<FName, UNiagaraEmitterConversionContext*> EmitterNameToConversionContextMap;
+	UPROPERTY()
+	TMap<FName, TObjectPtr<UNiagaraEmitterConversionContext>> EmitterNameToConversionContextMap;
 };
 
 /** 
@@ -669,7 +676,8 @@ class UNiagaraEmitterConversionContext : public UObject
 
 public:
 	UNiagaraEmitterConversionContext()
-		: PastedFunctionCallNode(nullptr)
+		: bEnabled(false)
+		, PastedFunctionCallNode(nullptr)
 	{};
 
 	UFUNCTION(BlueprintCallable, Category = "FXConverterUtilities")
@@ -799,21 +807,25 @@ public:
 	void RemoveModuleScriptsForAssets(TArray<FAssetData> ScriptsToRemove);
 
 private:
+	UPROPERTY()
 	FVersionedNiagaraEmitter Emitter;
 
 	TSharedPtr<FNiagaraEmitterHandleViewModel> EmitterHandleViewModel;
 
 	TArray<FNiagaraEventHandlerAddAction> EventHandlerAddActions;
 
+	UPROPERTY()
 	TArray<FStackEntryAddAction> StackEntryAddActions;
 
-	TMap<FString, UNiagaraRendererProperties*> RendererNameToStagedRendererPropertiesMap;
+	UPROPERTY()
+	TMap<FString, TObjectPtr<UNiagaraRendererProperties>> RendererNameToStagedRendererPropertiesMap;
 
 	TArray<FGenericConverterMessage> EmitterMessages;
 
 	bool bEnabled;
 
-	UNiagaraNodeFunctionCall* PastedFunctionCallNode;
+	UPROPERTY()
+	TObjectPtr<UNiagaraNodeFunctionCall> PastedFunctionCallNode;
 
 	UFUNCTION()
 	void SetPastedFunctionCallNode(UNiagaraNodeFunctionCall* InFunctionCallNode) {PastedFunctionCallNode = InFunctionCallNode;};
@@ -881,9 +893,11 @@ private:
 	// Execution category to add this script to when it is finalized to a system or emitter.
 	EScriptExecutionCategory TargetExecutionCategory;
 
-	TArray<const UNiagaraClipboardFunctionInput*> FunctionInputs;
+	UPROPERTY()
+	TArray<TObjectPtr<const UNiagaraClipboardFunctionInput>> FunctionInputs;
 
-	UNiagaraScript* Script;
+	UPROPERTY()
+	TObjectPtr<UNiagaraScript> Script;
 
 	FGuid ScriptVersionGuid;
 
@@ -902,7 +916,9 @@ class UNiagaraScriptConversionContextInput : public UObject
 	GENERATED_BODY()
 
 public:
-	UNiagaraScriptConversionContextInput() {};
+	UNiagaraScriptConversionContextInput()
+		: InputType(ENiagaraScriptInputType::NONE)
+	{};
 
 	UFUNCTION()
 	void Init(UNiagaraClipboardFunctionInput* InClipboardFunctionInput, const ENiagaraScriptInputType InInputType, const FNiagaraTypeDefinition& InTypeDefinition);
@@ -980,6 +996,9 @@ public:
 	static FAssetData CreateAssetData(FString InPath);
 
 	UFUNCTION(BlueprintCallable, Category = "FXConverterUtilities")
+	static UNiagaraScriptConversionContextInput* CreateScriptInputLinkedEnum(const FString& ParameterNameString, const FString& UserDefinedEnumAssetPath);
+
+	UFUNCTION(BlueprintCallable, Category = "FXConverterUtilities")
 	static UNiagaraScriptConversionContextInput* CreateScriptInputLinkedParameter(FString ParameterNameString, ENiagaraScriptInputType InputType);
 
 	UFUNCTION(BlueprintCallable, Category = "FXConverterUtilities")
@@ -989,7 +1008,19 @@ public:
 	static UNiagaraScriptConversionContextInput* CreateScriptInputFloat(float Value);
 
 	UFUNCTION(BlueprintCallable, Category = "FXConverterUtilities")
+	static UNiagaraScriptConversionContextInput* CreateScriptInputLinearColor(FLinearColor Value);
+
+	UFUNCTION(BlueprintCallable, Category = "FXConverterUtilities")
+	static UNiagaraScriptConversionContextInput* CreateScriptInputMatrix(FMatrix44f Value);
+
+	UFUNCTION(BlueprintCallable, Category = "FXConverterUtilities")
+	static UNiagaraScriptConversionContextInput* CreateScriptInputQuat(FQuat4f Value);
+
+	UFUNCTION(BlueprintCallable, Category = "FXConverterUtilities")
 	static UNiagaraScriptConversionContextInput* CreateScriptInputVec2(FVector2D Value);
+
+	UFUNCTION(BlueprintCallable, Category = "FXConverterUtilities")
+	static UNiagaraScriptConversionContextInput* CreateScriptInputVec4(FVector4f Value);
 
 	UFUNCTION(BlueprintCallable, Category = "FXConverterUtilities")
 	static UNiagaraScriptConversionContextInput* CreateScriptInputVector(FVector Value);
@@ -1666,25 +1697,4 @@ public:
 		bool bCancelledByPythonError;
 };
 
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "CascadeToNiagaraConverterModule.h"
-#include "CoreMinimal.h"
-#include "NiagaraMessages.h"
-#include "Particles/Acceleration/ParticleModuleAccelerationDragScaleOverLife.h"
-#include "Particles/Acceleration/ParticleModuleAccelerationOverLifetime.h"
-#include "Particles/Attractor/ParticleModuleAttractorParticle.h"
-#include "Particles/Camera/ParticleModuleCameraOffset.h"
-#include "Particles/Collision/ParticleModuleCollisionBase.h"
-#include "Particles/Location/ParticleModuleLocationPrimitiveCylinder.h"
-#include "Particles/Orientation/ParticleModuleOrientationAxisLock.h"
-#include "Particles/ParticleModuleRequired.h"
-#include "Particles/ParticleSpriteEmitter.h"
-#include "Particles/SubUVAnimation.h"
-#include "Particles/Trail/ParticleModuleTrailSource.h"
-#include "Particles/TypeData/ParticleModuleTypeDataGpu.h"
-#include "Particles/TypeData/ParticleModuleTypeDataMesh.h"
-#include "Particles/TypeData/ParticleModuleTypeDataRibbon.h"
-#include "Particles/Velocity/ParticleModuleVelocityInheritParent.h"
-#include "ViewModels/Stack/NiagaraStackGraphUtilities.h"
-#endif
 

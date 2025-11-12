@@ -23,6 +23,7 @@
 #include "InterchangeWriterBase.h"
 #include "Nodes/InterchangeBaseNodeContainer.h"
 #include "Templates/Tuple.h"
+#include "UObject/GCObject.h"
 #include "UObject/Package.h"
 #include "UObject/Object.h"
 #include "UObject/ObjectMacros.h"
@@ -325,6 +326,8 @@ namespace UE
 			void InitCancel();
 
 			void CleanUp();
+
+			double TaskExecuteStarted;
 
 		private:
 			FCriticalSection ClassPermissionLock;

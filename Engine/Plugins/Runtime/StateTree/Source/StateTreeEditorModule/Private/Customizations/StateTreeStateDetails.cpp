@@ -7,10 +7,12 @@
 #include "PropertyBagDetails.h"
 #include "PropertyRestriction.h"
 #include "StateTree.h"
+#include "StateTreeEditingSubsystem.h"
 #include "StateTreeEditor.h"
 #include "StateTreeEditorData.h"
 #include "StateTreeEditorNodeUtils.h"
 #include "StateTreeEditorStyle.h"
+#include "StateTreeEditorDataExtension.h"
 #include "StateTreePropertyHelpers.h"
 #include "StateTreeSchema.h"
 #include "StateTreeStateParametersDetails.h"
@@ -28,6 +30,12 @@ TSharedRef<IDetailCustomization> FStateTreeStateDetails::MakeInstance()
 	return MakeShareable(new FStateTreeStateDetails);
 }
 
+void FStateTreeStateDetails::PendingDelete()
+{
+	Super::PendingDelete();
+	bIsPendingDelete = true;
+}
+
 void FStateTreeStateDetails::CustomizeDetails(IDetailLayoutBuilder& DetailBuilder)
 {
 	const TSharedRef<IPropertyUtilities> PropUtils = DetailBuilder.GetPropertyUtilities();
@@ -35,7 +43,7 @@ void FStateTreeStateDetails::CustomizeDetails(IDetailLayoutBuilder& DetailBuilde
 
 	TArray<TWeakObjectPtr<UObject>> Objects;
 	DetailBuilder.GetObjectsBeingCustomized(Objects);
-	
+
 	// Find StateTreeEditorData associated with this panel.
 	UStateTreeEditorData* EditorData = nullptr;
 	for (TWeakObjectPtr<UObject>& WeakObject : Objects)
@@ -63,10 +71,16 @@ void FStateTreeStateDetails::CustomizeDetails(IDetailLayoutBuilder& DetailBuilde
 			}
 		}
 	}
-	
-	const UStateTreeSchema* Schema = EditorData ? EditorData->Schema : nullptr;
+
+	const UStateTreeSchema* Schema = EditorData ? EditorData->Schema.Get() : nullptr;
 	const FString SchemaPath = Schema ? Schema->GetClass()->GetPathName() : FString();
 	TWeakObjectPtr<UStateTreeEditorData> WeakEditorData = EditorData;
+
+	TSharedPtr<FStateTreeViewModel> ViewModel;
+	if (UStateTreeEditingSubsystem* StateTreeEditingSubsystem = EditorData != nullptr ? GEditor->GetEditorSubsystem<UStateTreeEditingSubsystem>() : nullptr)
+	{
+		ViewModel = StateTreeEditingSubsystem->FindOrAddViewModel(EditorData->GetOuterUStateTree());
+	}
 
 	const TSharedPtr<IPropertyHandle> IDProperty = DetailBuilder.GetProperty(GET_MEMBER_NAME_CHECKED(UStateTreeState, ID));
 	const TSharedPtr<IPropertyHandle> NameProperty = DetailBuilder.GetProperty(GET_MEMBER_NAME_CHECKED(UStateTreeState, Name));
@@ -88,10 +102,10 @@ void FStateTreeStateDetails::CustomizeDetails(IDetailLayoutBuilder& DetailBuilde
 	const TSharedPtr<IPropertyHandle> RequiredEventToEnterProperty = DetailBuilder.GetProperty(GET_MEMBER_NAME_CHECKED(UStateTreeState, RequiredEventToEnter));
 	const TSharedPtr<IPropertyHandle> CheckPrerequisitesProperty = DetailBuilder.GetProperty(GET_MEMBER_NAME_CHECKED(UStateTreeState, bCheckPrerequisitesWhenActivatingChildDirectly));
 	const TSharedPtr<IPropertyHandle> WeightProperty = DetailBuilder.GetProperty(GET_MEMBER_NAME_CHECKED(UStateTreeState, Weight));
-	
+
 	// Never show enabled
 	EnabledProperty->MarkHiddenByCustomization();
-	
+
 	// Show ID only for debugging
 	if (UE::StateTree::Editor::GbDisplayItemIds == false)
 	{
@@ -113,13 +127,13 @@ void FStateTreeStateDetails::CustomizeDetails(IDetailLayoutBuilder& DetailBuilde
 			.VAlign(VAlign_Center)
 			[
 				SNew(SHorizontalBox)
-		
+
 				// Debugger labels
 				+ SHorizontalBox::Slot()
 				.AutoWidth()
 				.VAlign(VAlign_Center)
 				[
-					UE::StateTreeEditor::DebuggerExtensions::CreateStateWidget(EnabledProperty, EditorData)
+					UE::StateTreeEditor::DebuggerExtensions::CreateStateWidget(EnabledProperty, ViewModel)
 				]
 				// Options
 				+ SHorizontalBox::Slot()
@@ -128,12 +142,12 @@ void FStateTreeStateDetails::CustomizeDetails(IDetailLayoutBuilder& DetailBuilde
 				[
 					SNew(SComboButton)
 					.ButtonStyle(FAppStyle::Get(), "SimpleButton")
-					.OnGetMenuContent_Lambda([EnabledProperty, WeakEditorData]()
+					.OnGetMenuContent_Lambda([EnabledProperty, ViewModel]()
 					{
 						FMenuBuilder MenuBuilder(/*ShouldCloseWindowAfterMenuSelection*/true, /*CommandList*/nullptr);
 						// Append debugger items.
-						UE::StateTreeEditor::DebuggerExtensions::AppendStateMenuItems(MenuBuilder, EnabledProperty, WeakEditorData.Get());
-						return MenuBuilder.MakeWidget();	
+						UE::StateTreeEditor::DebuggerExtensions::AppendStateMenuItems(MenuBuilder, EnabledProperty, ViewModel);
+						return MenuBuilder.MakeWidget();
 					})
 					.ToolTipText(LOCTEXT("ItemActions", "Item actions"))
 					.HasDownArrow(false)
@@ -160,7 +174,7 @@ void FStateTreeStateDetails::CustomizeDetails(IDetailLayoutBuilder& DetailBuilde
 	// Color
 	ColorRefProperty->MarkHiddenByCustomization();
 	StateCategory.AddProperty(ColorRefProperty);
-	
+
 	// Custom Tick Rate
 	CustomTickRateProperty->MarkHiddenByCustomization();
 	if (Schema && Schema->IsScheduledTickAllowed())
@@ -170,6 +184,21 @@ void FStateTreeStateDetails::CustomizeDetails(IDetailLayoutBuilder& DetailBuilde
 
 	// Type
 	TypeProperty->MarkHiddenByCustomization();
+	if (Schema)
+	{
+		// Restrict IsStateTypeAllowed
+		TSharedRef<FPropertyRestriction> SchemaSupported = MakeShared<FPropertyRestriction>(LOCTEXT("StateTypeAllowedRestriction", "The schema restricts the state type."));
+		const UEnum* EnumPtr = StaticEnum<EStateTreeStateType>();
+		for (int32 Index = 0; Index < EnumPtr->NumEnums(); ++Index)
+		{
+			const EStateTreeStateType EnumValue = static_cast<EStateTreeStateType>(EnumPtr->GetValueByIndex(Index));
+			if (!Schema->IsStateTypeAllowed(EnumValue))
+			{
+				SchemaSupported->AddHiddenValue(EnumPtr->GetNameStringByIndex(Index));
+			}
+		}
+		TypeProperty->AddRestriction(SchemaSupported);
+	}
 	StateCategory.AddProperty(TypeProperty);
 
 	// Per state type properties
@@ -181,17 +210,20 @@ void FStateTreeStateDetails::CustomizeDetails(IDetailLayoutBuilder& DetailBuilde
 	if (StateType == EStateTreeStateType::State || StateType == EStateTreeStateType::Subtree)
 	{
 		// Restrict IsStateSelectionAllowed
-		TSharedRef<FPropertyRestriction> SchemaSupported = MakeShared<FPropertyRestriction>(LOCTEXT("StateSelectionAllowedRestriction", "The schema restricts the selection behavior."));
-		const UEnum* EnumPtr = StaticEnum<EStateTreeStateSelectionBehavior>();
-		for (int32 Index = 0; Index < EnumPtr->NumEnums(); ++Index)
+		if (Schema)
 		{
-			const EStateTreeStateSelectionBehavior EnumValue = static_cast<EStateTreeStateSelectionBehavior>(EnumPtr->GetValueByIndex(Index));
-			if (!Schema->IsStateSelectionAllowed(EnumValue))
+			TSharedRef<FPropertyRestriction> SchemaSupported = MakeShared<FPropertyRestriction>(LOCTEXT("StateSelectionAllowedRestriction", "The schema restricts the selection behavior."));
+			const UEnum* EnumPtr = StaticEnum<EStateTreeStateSelectionBehavior>();
+			for (int32 Index = 0; Index < EnumPtr->NumEnums(); ++Index)
 			{
-				SchemaSupported->AddHiddenValue(EnumPtr->GetNameStringByIndex(Index));
+				const EStateTreeStateSelectionBehavior EnumValue = static_cast<EStateTreeStateSelectionBehavior>(EnumPtr->GetValueByIndex(Index));
+				if (!Schema->IsStateSelectionAllowed(EnumValue))
+				{
+					SchemaSupported->AddHiddenValue(EnumPtr->GetNameStringByIndex(Index));
+				}
 			}
+			SelectionBehaviorProperty->AddRestriction(SchemaSupported);
 		}
-		SelectionBehaviorProperty->AddRestriction(SchemaSupported);
 		StateCategory.AddProperty(SelectionBehaviorProperty);
 	}
 	else if (StateType == EStateTreeStateType::Linked)
@@ -238,7 +270,6 @@ void FStateTreeStateDetails::CustomizeDetails(IDetailLayoutBuilder& DetailBuilde
 		bool bFixedLayout = false;
 		ParametersFixedLayoutProperty->GetValue(bFixedLayout);
 
-		
 		const TSharedRef<SHorizontalBox> HeaderContentWidget = SNew(SHorizontalBox)
 			.IsEnabled(PropUtils, &IPropertyUtilities::IsPropertyEditingEnabled);
 
@@ -275,7 +306,7 @@ void FStateTreeStateDetails::CustomizeDetails(IDetailLayoutBuilder& DetailBuilde
 						FLinearColor(UE::StateTree::Colors::Blue)).ToSharedRef()
 				];
 		}
-		
+
 		ParametersCategory.HeaderContent(HeaderContentWidget, /*FullRowContent*/true);
 
 		FGuid ID;
@@ -286,7 +317,7 @@ void FStateTreeStateDetails::CustomizeDetails(IDetailLayoutBuilder& DetailBuilde
 			MakeShareable(new FStateTreeStateParametersInstanceDataDetails(ParametersProperty, ParametersProperty, PropUtils, bFixedLayout, ID, WeakEditorData, WeakState));
 		ParametersCategory.AddCustomBuilder(InstanceDetails);
 	}
-	
+
 	// Enter conditions
 	const FName EnterConditionsCategoryName(TEXT("Enter Conditions"));
 	if (Schema && Schema->AllowEnterConditions())
@@ -364,10 +395,10 @@ void FStateTreeStateDetails::CustomizeDetails(IDetailLayoutBuilder& DetailBuilde
 			const FName TaskCategoryName(TEXT("Task"));
 			IDetailCategoryBuilder& Category = DetailBuilder.EditCategory(TaskCategoryName);
 			Category.SetSortOrder(4);
-			
+
 			IDetailPropertyRow& Row = Category.AddProperty(SingleTaskProperty);
 			Row.ShouldAutoExpand(true);
-			
+
 			TasksProperty->MarkHiddenByCustomization();
 		}
 	}
@@ -389,28 +420,47 @@ void FStateTreeStateDetails::CustomizeDetails(IDetailLayoutBuilder& DetailBuilde
 		LOCTEXT("StateDetailsTransitionsAddTooltip", "Add new Transition"),
 		/*SortOrder*/5);
 
-	// Refresh the UI when the type changes.	
-	TypeProperty->SetOnPropertyValueChanged(FSimpleDelegate::CreateLambda([WeakPropertyUtilities = WeakPropertyUtilities] ()
+	// Refresh the UI when the type changes.
+	TypeProperty->SetOnPropertyValueChanged(FSimpleDelegate::CreateLambda([WeakPropertyUtilities = WeakPropertyUtilities]
 		{
 			if (const TSharedPtr<IPropertyUtilities> PropertyUtilities = WeakPropertyUtilities.Pin())
 			{
 				PropertyUtilities->ForceRefresh();
 			}
 		}));
+
+	for (UStateTreeEditorDataExtension* Extension : EditorData->Extensions)
+	{
+		if (Extension)
+		{
+			Extension->CustomizeDetails(WeakState.Get(), DetailBuilder);
+		}
+	}
 }
 
 void FStateTreeStateDetails::PostUndo(bool bSuccess)
 {
+	// Prevent redundant calls to force refresh which doubles the number of DetailCustomization 
+	if (bIsPendingDelete)
+	{
+		return;
+	}
+
 	// Refresh view on undo or redo so that the customization based on e.g. State type will be reflected correctly.
 	if (const TSharedPtr<IPropertyUtilities> PropertyUtilities = WeakPropertyUtilities.Pin())
 	{
 		PropertyUtilities->ForceRefresh();
 	}
-	
 }
 
 void FStateTreeStateDetails::PostRedo(bool bSuccess)
 {
+	// Prevent redundant calls to force refresh which doubles the number of DetailCustomization
+	if (bIsPendingDelete)
+	{
+		return;
+	}
+
 	// Refresh view on undo or redo so that the customization based on e.g. State type will be reflected correctly.
 	if (const TSharedPtr<IPropertyUtilities> PropertyUtilities = WeakPropertyUtilities.Pin())
 	{

@@ -37,36 +37,60 @@ constexpr const TCHAR* OpenXRReferenceSpaceTypeToString(XrReferenceSpaceType e)
 	}
 }
 
+// In order to get the parameters that are in x (whatever they are) I need to implicitly capture everything.  This is quite dangerous in a lambda that is going to 
+// be passed off somewhere, but this lambda is being immediately used inline.
+// I find this a bit obtuse to read, so what this does:
+// Define a macro with one parameter, intended to be an openxr api call and parameters, eg: "xrStringToPath(Instance, PathString, &Path)".
+// Define a lamba with no parameters, implicit capture by reference, returning a bool.
+// In the body of the lambda ensureMsgf with the condition of the ensure calling the function and assigning its return to XRES_Result then use the comma operator and test the result.  This means that the function is in the
+// condition of the ensure, which appears in the log before the message. Because of the implicit capture the paramters of x are available.  Then we build the message of the ensure including both x and the XRES_Result. Then return the result of the ensure.
+// Call this lambda immediately, thats the last two parentheses.
+// Sample Usage: if (XR_ENSURE(xrStringToPath(Instance, PathString, &Path))) {...}
+// Sample Usage 2: XrResult ResultForLater = XR_ERROR_VALIDATION_FAILURE; if (XR_ENSURE(ResultForLater = xrStringToPath(Instance, PathString, &Path))) {...}
+// Note: in Sample Usage 2 we initialize ResultForLater and we might need to suppress static analysis with //-V547 where we use ResultForLater.
 #if DO_CHECK
-#define XR_ENSURE(x) [] (XrResult Result) \
+#define XR_ENSURE(xrCall) \
+	[&] () -> bool \
 	{ \
-		return ensureMsgf(XR_SUCCEEDED(Result), TEXT("OpenXR call failed with result %s"), OpenXRResultToString(Result)); \
-	} (x)
+		XrResult XRES_Result; \
+		return ensureMsgf((XRES_Result = xrCall, XR_SUCCEEDED(XRES_Result)), TEXT("XR call %hs failed with result: %s"), #xrCall, OpenXRResultToString(XRES_Result)); \
+	} ()
 #else
-#define XR_ENSURE(x) XR_SUCCEEDED(x)
+#define XR_ENSURE(xrCall) XR_SUCCEEDED(xrCall)
 #endif
 
-FORCEINLINE FQuat ToFQuat(XrQuaternionf Quat)
+// To handle cases where we have an XrResult as a variable, and want an ensure for a function we called earlier.  Must manually provide call info text.
+// Sample usage: bool Success = XR_ENSURE_RESULT(Result, "xrRequestExitSession");
+#if DO_CHECK
+#define XR_ENSURE_WITH_CALLINFO(xrCall, xrCallInfoText) [] (XrResult Result) \
+	{ \
+		return ensureMsgf(XR_SUCCEEDED(Result), TEXT("XR call %hs failed with result %s"), #xrCallInfoText, OpenXRResultToString(Result)); \
+	} (xrCall)
+#else
+#define XR_ENSURE_WITH_CALLINFO(xrCall, xrCallInfoText) XR_SUCCEEDED(xrCall)
+#endif
+
+inline FQuat ToFQuat(XrQuaternionf Quat)
 {
 	return FQuat(-Quat.z, Quat.x, Quat.y, -Quat.w);
 }
 
-FORCEINLINE XrQuaternionf ToXrQuat(FQuat Quat)
+inline XrQuaternionf ToXrQuat(FQuat Quat)
 {
 	return XrQuaternionf{ (float)Quat.Y, (float)Quat.Z, -(float)Quat.X, -(float)Quat.W };
 }
 
-FORCEINLINE FVector ToFVector(XrVector3f Vector, float Scale = 1.0f)
+inline FVector ToFVector(XrVector3f Vector, float Scale = 1.0f)
 {
 	return FVector(-Vector.z * Scale, Vector.x * Scale, Vector.y * Scale);
 }
 
-FORCEINLINE FVector3f ToFVector3f(XrVector3f Vector, float Scale = 1.0f)
+inline FVector3f ToFVector3f(XrVector3f Vector, float Scale = 1.0f)
 {
 	return FVector3f(-Vector.z * Scale, Vector.x * Scale, Vector.y * Scale);
 }
 
-FORCEINLINE XrVector3f ToXrVector(FVector Vector, float Scale = 1.0f)
+inline XrVector3f ToXrVector(FVector Vector, float Scale = 1.0f)
 {
 	if (Vector.IsZero())
 		return XrVector3f{ 0.0f, 0.0f, 0.0f };
@@ -74,54 +98,54 @@ FORCEINLINE XrVector3f ToXrVector(FVector Vector, float Scale = 1.0f)
 	return XrVector3f{ (float)Vector.Y / Scale, (float)Vector.Z / Scale, (float)-Vector.X / Scale };
 }
 
-FORCEINLINE FTransform ToFTransform(XrPosef Transform, float Scale = 1.0f)
+inline FTransform ToFTransform(XrPosef Transform, float Scale = 1.0f)
 {
 	return FTransform(ToFQuat(Transform.orientation), ToFVector(Transform.position, Scale));
 }
 
-FORCEINLINE XrPosef ToXrPose(FTransform Transform, float Scale = 1.0f)
+inline XrPosef ToXrPose(FTransform Transform, float Scale = 1.0f)
 {
 	return XrPosef{ ToXrQuat(Transform.GetRotation()), ToXrVector(Transform.GetTranslation(), Scale) };
 }
 
-FORCEINLINE FTimespan ToFTimespan(XrTime Time)
+inline FTimespan ToFTimespan(XrTime Time)
 {
 	// XrTime is a nanosecond counter, FTimespan is a 100-nanosecond counter. 
 	// We are losing some precision here.
 	return FTimespan((Time + 50) / 100); 
 }
 
-FORCEINLINE XrTime ToXrTime(FTimespan Time)
+inline XrTime ToXrTime(FTimespan Time)
 {
 	return Time.GetTicks() * 100;
 }
 
-FORCEINLINE FIntRect ToFIntRect(XrRect2Di Rect)
+inline FIntRect ToFIntRect(XrRect2Di Rect)
 {
 	return FIntRect(Rect.offset.x, Rect.offset.y, Rect.offset.x + Rect.extent.width, Rect.offset.y + Rect.extent.height);
 }
 
-FORCEINLINE XrRect2Di ToXrRect(FIntRect Rect)
+inline XrRect2Di ToXrRect(FIntRect Rect)
 {
 	return XrRect2Di{ { Rect.Min.X, Rect.Min.Y }, { Rect.Width(), Rect.Height() } };
 }
 
-FORCEINLINE FVector2D ToFVector2D(XrVector2f Vector, float Scale = 1.0f)
+inline FVector2D ToFVector2D(XrVector2f Vector, float Scale = 1.0f)
 {
 	return FVector2D(Vector.x * Scale, Vector.y * Scale);
 }
 
-FORCEINLINE XrVector2f ToXrVector2f(FVector2D Vector, float Scale = 1.0f)
+inline XrVector2f ToXrVector2f(FVector2D Vector, float Scale = 1.0f)
 {
 	return XrVector2f{ (float)Vector.X / Scale, (float)Vector.Y / Scale };
 }
 
-FORCEINLINE FVector2D ToFVector2D(XrExtent2Df Extent, float Scale = 1.0f)
+inline FVector2D ToFVector2D(XrExtent2Df Extent, float Scale = 1.0f)
 {
 	return FVector2D(Extent.width * Scale, Extent.height * Scale);
 }
 
-FORCEINLINE XrExtent2Df ToXrExtent2D(FVector2D Vector, float Scale = 1.0f)
+inline XrExtent2Df ToXrExtent2D(FVector2D Vector, float Scale = 1.0f)
 {
 	if (Vector.IsZero())
 		return XrExtent2Df{ 0.0f, 0.0f };
@@ -129,7 +153,7 @@ FORCEINLINE XrExtent2Df ToXrExtent2D(FVector2D Vector, float Scale = 1.0f)
 	return XrExtent2Df{ (float)Vector.X / Scale, (float)Vector.Y / Scale };
 }
 
-FORCEINLINE uint32 ToXrPriority(int32 Priority)
+inline uint32 ToXrPriority(int32 Priority)
 {
 	// Ensure negative priority numbers map to the lower half of the 32-bit range.
 	// We do this by casting to an unsigned int and then flipping the signed bit.
@@ -198,6 +222,8 @@ public:
 	 * @return FName representing the path
 	 */
 	FName ToName() const;
+
+	XrPath ToXRPath() const { return Path; }
 
 	operator bool() const { return Path != XR_NULL_PATH; }
 	operator XrPath() const { return Path; }
@@ -299,7 +325,7 @@ bool InitOpenXRCore(XrInstance Instance);
 
 void OPENXRHMD_API EnumerateOpenXRApiLayers(TArray<XrApiLayerProperties>& OutProperties);
 
-FORCEINLINE void FilterActionName(const char* InActionName, char* OutActionName)
+inline void FilterActionName(const char* InActionName, char* OutActionName)
 {
 	static_assert(XR_MAX_ACTION_NAME_SIZE == XR_MAX_ACTION_SET_NAME_SIZE);
 
@@ -327,7 +353,7 @@ namespace OpenXR
 			}
 			else
 			{
-				Ptr = (XrBaseOutStructure*)Ptr->next;
+				Ptr = Ptr->next;
 			}
 		}
 		return nullptr;
@@ -345,9 +371,20 @@ namespace OpenXR
 			}
 			else
 			{
-				Ptr = (XrBaseInStructure*)Ptr->next;
+				Ptr = Ptr->next;
 			}
 		}
 		return nullptr;
+	}
+
+	inline void AppendChainStruct(void*& Tail, void* NewTail)
+	{
+		XrBaseOutStructure*& TailXR = reinterpret_cast<XrBaseOutStructure*&>(Tail);
+		XrBaseOutStructure*& NewTailXR = reinterpret_cast<XrBaseOutStructure*&>(NewTail);
+		
+		check(TailXR->next == nullptr);
+		check(NewTailXR->next == nullptr);
+		TailXR->next = NewTailXR;
+		Tail = NewTailXR;
 	}
 }

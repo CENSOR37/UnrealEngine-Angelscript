@@ -24,6 +24,8 @@
 #include "ToolMenu.h"
 #include "ToolMenus.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(AssetDefinition_SkeletalMesh)
+
 #define LOCTEXT_NAMESPACE "AssetTypeActions"
 
 UAssetDefinition_SkeletalMesh::UAssetDefinition_SkeletalMesh()
@@ -80,6 +82,12 @@ EAssetCommandResult UAssetDefinition_SkeletalMesh::OpenAssets(const FAssetOpenAr
 void UAssetDefinition_SkeletalMesh::GetAssetStatusInfo(const TSharedPtr<IAssetStatusInfoProvider>& InAssetStatusInfoProvider, TArray<FAssetDisplayInfo>& OutStatusInfo) const
 {
 	Super::GetAssetStatusInfo(InAssetStatusInfoProvider, OutStatusInfo);
+
+	const FAssetData AssetData = InAssetStatusInfoProvider->TryGetAssetData();
+	if (AssetData.IsValid())
+	{
+		ThumbnailSkinningOverlayAssetNames.AddUnique(AssetData.GetFullName());
+	}
 
 	FAssetDisplayInfo SkinningStatus;
 	SkinningStatus.StatusIcon = FAppStyle::GetBrush("ClassThumbnailOverlays.SkeletalMesh_NeedSkinning");

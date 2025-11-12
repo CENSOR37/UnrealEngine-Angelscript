@@ -5,6 +5,7 @@
 =============================================================================*/
 
 #include "VulkanState.h"
+#include "VulkanBindlessDescriptorManager.h"
 #include "VulkanPendingState.h"
 #include "VulkanDescriptorSets.h"
 #include "RHIUtilities.h"
@@ -226,18 +227,17 @@ FVulkanSamplerState::FVulkanSamplerState(const VkSamplerCreateInfo& InInfo, FVul
 	, BindlessHandle()
 	, bIsImmutable(bInIsImmutable)
 {
-	VERIFYVULKANRESULT(VulkanRHI::vkCreateSampler(InDevice.GetInstanceHandle(), &InInfo, VULKAN_CPU_ALLOCATOR, &Sampler));
+	VERIFYVULKANRESULT(VulkanRHI::vkCreateSampler(InDevice.GetHandle(), &InInfo, VULKAN_CPU_ALLOCATOR, &Sampler));
 
 	if (UseVulkanDescriptorCache())
 	{
 		SamplerId = ++GVulkanSamplerHandleIdCounter;
 	}
 
-	if (InDevice.SupportsBindless() && (RHIGetRuntimeBindlessSamplersConfiguration(GMaxRHIShaderPlatform) != ERHIBindlessConfiguration::Disabled))
+	if (InDevice.SupportsBindless() && (RHIGetRuntimeBindlessConfiguration(GMaxRHIShaderPlatform) != ERHIBindlessConfiguration::Disabled))
 	{
 		FVulkanBindlessDescriptorManager* BindlessDescriptorManager = InDevice.GetBindlessDescriptorManager();
-		BindlessHandle = BindlessDescriptorManager->ReserveDescriptor(VK_DESCRIPTOR_TYPE_SAMPLER);
-		BindlessDescriptorManager->UpdateSampler(BindlessHandle, Sampler);
+		BindlessHandle = BindlessDescriptorManager->AllocateDescriptor(Sampler);
 	}
 }
 

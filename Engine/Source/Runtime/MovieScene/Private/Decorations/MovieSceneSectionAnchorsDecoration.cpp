@@ -4,6 +4,8 @@
 #include "MovieScene.h"
 #include "Decorations/MovieSceneScalingAnchors.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(MovieSceneSectionAnchorsDecoration)
+
 
 void UMovieSceneSectionAnchorsDecoration::OnReconstruct(UMovieScene* MovieScene)
 {
@@ -23,6 +25,11 @@ void UMovieSceneSectionAnchorsDecoration::OnDestroy(UMovieScene* MovieScene)
 	{
 		Anchors->Modify();
 		Anchors->RemoveScalingDriver(this);
+
+		if (!Anchors->HasAnyScalingDrivers())
+		{
+			MovieScene->RemoveDecoration<UMovieSceneScalingAnchors>();
+		}
 	}
 }
 

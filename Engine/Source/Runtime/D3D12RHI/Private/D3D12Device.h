@@ -19,6 +19,8 @@ D3D12Device.h: D3D12 Device Interfaces
 #include "D3D12GPUProfiler.h"
 
 #include "Containers/LruCache.h"
+#include "Containers/SpscQueue.h"
+#include "Containers/MpscQueue.h"
 
 class FD3D12Device;
 class FD3D12DynamicRHI;
@@ -101,8 +103,11 @@ public:
 class FD3D12Queue final
 {
 public:
+	void CleanupResources();
+
 	FD3D12Device* const Device;
 	ED3D12QueueType const QueueType;
+	int32 const QueueIndex;
 
 	// The underlying D3D queue object
 	TRefCountPtr<ID3D12CommandQueue> D3DCommandQueue;
@@ -110,16 +115,8 @@ public:
 	// A single D3D fence to manage completion of work on this queue
 	FD3D12Fence Fence;
 
-	struct : public TQueue<FD3D12Payload*, EQueueMode::Mpsc>
-	{
-		FD3D12Payload* Peek()
-		{
-			if (FD3D12Payload** Result = TQueue::Peek())
-				return *Result;
-
-			return nullptr;
-		}		
-	} PendingSubmission, PendingInterrupt;
+	TMpscQueue<FD3D12Payload*> PendingSubmission;
+	TSpscQueue<FD3D12Payload*> PendingInterrupt;
 
 	FD3D12Payload*          PayloadToSubmit  = nullptr;
 	FD3D12CommandAllocator* BarrierAllocator = nullptr;
@@ -162,7 +159,7 @@ public:
 #endif
 	);
 
-	FD3D12Queue(FD3D12Device* Device, ED3D12QueueType QueueType);
+	FD3D12Queue(FD3D12Device* Device, ED3D12QueueType QueueType, int32 QueueIndex);
 	~FD3D12Queue();
 
 #if RHI_NEW_GPU_PROFILER
@@ -306,6 +303,15 @@ public:
 		void**                  ppCommandList
 	);
 
+#if !D3D12RHI_SUPPORTS_UNCOMPRESSED_UAV
+	void CreateUnorderedAccessViewAlias(
+		ID3D12Resource* InResource,
+		ID3D12Resource* InCounterResource,
+		const D3D12_RESOURCE_DESC& InAliasResourceDesc,
+		const D3D12_UNORDERED_ACCESS_VIEW_DESC& InAliasViewDesc,
+		D3D12_CPU_DESCRIPTOR_HANDLE InOfflineCpuHandle);
+#endif
+
 	TRefCountPtr<ID3D12CommandQueue> TileMappingQueue;
 	FD3D12Fence TileMappingFence;
 
@@ -330,7 +336,7 @@ private:
 	FD3D12BindlessDescriptorAllocator& BindlessDescriptorAllocator;
 	FD3D12BindlessDescriptorManager BindlessDescriptorManager;
 #endif
-	TArray<FD3D12OfflineDescriptorManager, TInlineAllocator<(uint32)ERHIDescriptorHeapType::Count>> OfflineDescriptorManagers;
+	TArray<FD3D12OfflineDescriptorManager, TFixedAllocator<(uint32)ERHIDescriptorHeapType::Count>> OfflineDescriptorManagers;
 
 	FD3D12GlobalOnlineSamplerHeap GlobalSamplerHeap;
 	FD3D12OnlineDescriptorManager OnlineDescriptorManager;
@@ -341,7 +347,7 @@ private:
 	
 	FD3D12CommandContext* ImmediateCommandContext = nullptr;
 
-	TArray<FD3D12Queue, TInlineAllocator<(uint32)ED3D12QueueType::Count>> Queues;
+	TArray<FD3D12Queue, TFixedAllocator<(uint32)ED3D12QueueType::Count>> Queues;
 
 	TLruCache<D3D12_SAMPLER_DESC, TRefCountPtr<FD3D12SamplerState>> SamplerCache;
 	uint32 SamplerID = 0;

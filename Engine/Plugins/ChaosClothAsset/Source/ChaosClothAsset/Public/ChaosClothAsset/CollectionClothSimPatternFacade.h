@@ -40,6 +40,7 @@ namespace UE::Chaos::ClothAsset
 		UE_API int32 GetSimVertices2DOffset() const;
 		UE_API TConstArrayView<FVector2f> GetSimPosition2D() const;
 		UE_API TConstArrayView<int32> GetSimVertex3DLookup() const;
+		UE_API TConstArrayView<int32> GetSimImportVertexID() const;
 
 		//~ Sim Faces Group
 		// Note: SimIndices points to the collection arrays, not the pattern arrays
@@ -61,12 +62,12 @@ namespace UE::Chaos::ClothAsset
 	protected:
 		friend class FCollectionClothSimPatternFacade;  // For other instances access
 		friend class FCollectionClothConstFacade;
-		UE_API FCollectionClothSimPatternConstFacade(const TSharedRef<const class FClothCollection>& InClothCollection, int32 InPatternIndex);
+		FCollectionClothSimPatternConstFacade(const TSharedRef<const class FConstClothCollection>& InClothCollection, int32 InPatternIndex);
 
 		static constexpr int32 GetBaseElementIndex() { return 0; }
 		int32 GetElementIndex() const { return GetBaseElementIndex() + PatternIndex; }
 
-		TSharedRef<const class FClothCollection> ClothCollection;
+		TSharedRef<const class FConstClothCollection> ClothCollection;
 		int32 PatternIndex;
 	};
 
@@ -101,6 +102,7 @@ namespace UE::Chaos::ClothAsset
 		//~ Sim Vertices 2D Group
 		// Note: Use the FCollectionClothConstFacade accessors instead of these for the array indices to match the SimIndices2D values
 		UE_API TArrayView<FVector2f> GetSimPosition2D();
+		UE_API TArrayView<int32> GetSimImportVertexID();
 
 		/** This will remove the 2D vertices, but the associated seams and 3D vertices will still exist, and point to INDEX_NONE */
 		UE_API void RemoveSimVertices2D(int32 NumSimVertices);
@@ -120,17 +122,17 @@ namespace UE::Chaos::ClothAsset
 
 	private:
 		friend class FCollectionClothFacade;
-		UE_API FCollectionClothSimPatternFacade(const TSharedRef<class FClothCollection>& InClothCollection, int32 InPatternIndex);
+		FCollectionClothSimPatternFacade(const TSharedRef<class FClothCollection>& InClothCollection, int32 InPatternIndex);
 
-		UE_API void SetDefaults();
+		void SetDefaults();
 
 		/** Append this many 2D and 3D SimVertices which correspond to each other. Returns {2D start index (local pattern index), 3D start index}. */
-		UE_API FIntVector2 AppendSimVertices(int32 NumSimVertices);
+		FIntVector2 AppendSimVertices(int32 NumSimVertices);
 
-		UE_API void SetNumSimVertices2D(int32 NumSimVertices);
-		UE_API TArrayView<int32> GetSimVertex3DLookup();
+		void SetNumSimVertices2D(int32 NumSimVertices);
+		TArrayView<int32> GetSimVertex3DLookup();
 
-		TSharedRef<class FClothCollection> GetClothCollection() { return ConstCastSharedRef<class FClothCollection>(ClothCollection); }
+		TSharedRef<class FClothCollection> GetClothCollection();
 	};
 }  // End namespace UE::Chaos::ClothAsset
 

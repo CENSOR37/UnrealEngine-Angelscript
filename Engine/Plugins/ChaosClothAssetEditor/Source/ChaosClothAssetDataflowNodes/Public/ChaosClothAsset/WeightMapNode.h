@@ -6,6 +6,8 @@
 #include "Dataflow/DataflowFunctionProperty.h"
 #include "GeometryCollection/ManagedArrayCollection.h"
 #include "ChaosClothAsset/ConnectableValue.h"
+#include "Dataflow/DataflowCollectionAddScalarVertexPropertyNode.h"
+
 #include "WeightMapNode.generated.h"
 
 #if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_5
@@ -22,10 +24,12 @@ enum class EChaosClothAssetWeightMapMeshTarget : uint8
 	Render
 };
 
+
+
 /** Painted weight map attributes node. */
 PRAGMA_DISABLE_DEPRECATION_WARNINGS  // For Name implicit operators.
 USTRUCT(Meta = (DataflowCloth))
-struct FChaosClothAssetWeightMapNode : public FDataflowNode
+struct FChaosClothAssetWeightMapNode : public FDataflowVertexAttributeEditableNode
 {
 PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	GENERATED_USTRUCT_BODY()
@@ -59,8 +63,9 @@ public:
 	EChaosClothAssetWeightMapOverrideType MapOverrideType = EChaosClothAssetWeightMapOverrideType::ReplaceChanged;
 
 	/**
-	 * The type of transfer used to transfer the weight map when a TransferCollection is connected.
-	 * This property is disabled when no TransferCollection input has been conencted.
+	 * The type of transfer used to transfer the weight map when a TransferCollection is connected and MeshTarget is Simulation.
+	 * Render weight maps always do a 3D transfer.
+	 * This property is disabled when no TransferCollection input has been connected.
 	 */
 	UPROPERTY(EditAnywhere, Category = "Weight Map")
 	EChaosClothAssetWeightMapTransferType TransferType = EChaosClothAssetWeightMapTransferType::Use2DSimMesh;
@@ -93,6 +98,15 @@ private:
 	virtual void Serialize(FArchive& Ar) override;
 	virtual FDataflowOutput* RedirectSerializedOutput(const FName& MissingOutputName) override;
 	//~ End FDataflowNode interface
+
+	//~ Begin - FDataflowVertexAttributeEditableNode API
+	virtual void GetSupportedViewModes(UE::Dataflow::FContext& Context, TArray<FName>& OutViewModeNames) const override;
+	virtual void GetVertexAttributeValues(UE::Dataflow::FContext& Context, TArray<float>& OutValues) const override;
+	virtual void SetVertexAttributeValues(UE::Dataflow::FContext& Context, const TArray<float>& InValues, const TArray<int32>& InWeightIndices) override;
+	virtual void GetExtraVertexMapping(UE::Dataflow::FContext& Context, FName SelectedViewMode, TArray<int32>& OutMappingToWeight, TArray<TArray<int32>>& OutMappingFromWeight) const override;
+	virtual const TArray<float>& GetStoredAttributeValues() const override { return VertexWeights; }
+	virtual void SwapStoredAttributeValuesWith(TArray<float>& OtherValues) override;
+	//~ End - FDataflowVertexAttributeEditableNode API
 
 	void OnTransfer(UE::Dataflow::FContext& Context);
 

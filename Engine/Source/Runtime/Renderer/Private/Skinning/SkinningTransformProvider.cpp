@@ -4,16 +4,20 @@
 #include "ScenePrivate.h"
 #include "RenderUtils.h"
 #include "SkeletalRenderPublic.h"
-#include "Nanite/NaniteSkinningSceneExtension.h"
+#include "SkinningSceneExtension.h"
 
 IMPLEMENT_SCENE_EXTENSION(FSkinningTransformProvider);
 
 bool FSkinningTransformProvider::ShouldCreateExtension(FScene& InScene)
 {
+#if USE_SKINNING_SCENE_EXTENSION_FOR_NON_NANITE
+	return true;
+#else
 	return NaniteSkinnedMeshesSupported() && DoesRuntimeSupportNanite(GetFeatureLevelShaderPlatform(InScene.GetFeatureLevel()), true, true);
+#endif
 }
 
-void FSkinningTransformProvider::RegisterProvider(const FSkinningTransformProvider::FProviderId& Id, const FOnProvideTransforms& Delegate)
+void FSkinningTransformProvider::RegisterProvider(const FSkinningTransformProvider::FProviderId& Id, const FOnProvideTransforms& Delegate, bool bUsesSkeletonBatches)
 {
 #if DO_CHECK
 	for (const FTransformProvider& ProviderCheck : Providers)
@@ -26,6 +30,7 @@ void FSkinningTransformProvider::RegisterProvider(const FSkinningTransformProvid
 	FTransformProvider& Provider = Providers.Emplace_GetRef();
 	Provider.Id = Id;
 	Provider.Delegate = Delegate;
+	Provider.bUsesSkeletonBatches = bUsesSkeletonBatches;
 }
 
 void FSkinningTransformProvider::UnregisterProvider(const FSkinningTransformProvider::FProviderId& Id)
@@ -45,7 +50,7 @@ void FSkinningTransformProvider::UnregisterProvider(const FSkinningTransformProv
 
 void FSkinningTransformProvider::Broadcast(const TConstArrayView<FProviderRange> Ranges, FProviderContext& Context)
 {
-	const TConstArrayView<FUintVector2> IndirectionView = Context.Indirections;
+	const TConstArrayView<FSkinningTransformProvider::FProviderIndirection> IndirectionView = Context.Indirections;
 
 	for (const FTransformProvider& Provider : Providers)
 	{
@@ -67,11 +72,11 @@ void FSkinningTransformProvider::Broadcast(const TConstArrayView<FProviderRange>
 const FSkinningTransformProvider::FProviderId& GetRefPoseProviderId()
 {
 	// TODO: Temp until skinning scene extension is refactored into a public API outside of Nanite
-	return Nanite::FSkinningSceneExtension::GetRefPoseProviderId();
+	return FSkinningSceneExtension::GetRefPoseProviderId();
 }
 
 const FSkinningTransformProvider::FProviderId& GetAnimRuntimeProviderId()
 {
 	// TODO: Temp until skinning scene extension is refactored into a public API outside of Nanite
-	return Nanite::FSkinningSceneExtension::GetAnimRuntimeProviderId();
+	return FSkinningSceneExtension::GetAnimRuntimeProviderId();
 }

@@ -1,17 +1,18 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
-using System;
-using System.Collections.Generic;
-using System.IO;
-using System.Reflection;
-using System.Text;
-using System.Threading.Tasks;
 using EpicGames.Core;
 using EpicGames.UHT.Tables;
 using EpicGames.UHT.Tokenizer;
 using EpicGames.UHT.Types;
 using EpicGames.UHT.Utils;
 using Microsoft.Extensions.Logging;
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Reflection;
+using System.Text;
+using System.Threading.Tasks;
 using UnrealBuildBase;
 
 namespace UnrealBuildTool.Modes
@@ -63,34 +64,24 @@ namespace UnrealBuildTool.Modes
 		private readonly EGeneratedCodeVersion _defaultGeneratedCodeVersion = EGeneratedCodeVersion.V1;
 
 		/// <summary>
-		/// Internal version of pointer warning for native pointers in the engine
+		/// Internal version of pointer warning for native pointers
 		/// </summary>
-		private readonly UhtIssueBehavior _engineNativePointerMemberBehavior = UhtIssueBehavior.AllowSilently;
+		private readonly UhtIssueBehaviorSet _nativePointerMemberBehavior = new(UhtIssueBehavior.AllowSilently, UhtIssueBehavior.AllowSilently, UhtIssueBehavior.AllowSilently);
 
 		/// <summary>
 		/// Internal version of pointer warning for object pointers in the engine
 		/// </summary>
-		private readonly UhtIssueBehavior _engineObjectPtrMemberBehavior = UhtIssueBehavior.AllowSilently;
+		private readonly UhtIssueBehaviorSet _objectPtrMemberBehavior = new(UhtIssueBehavior.AllowSilently, UhtIssueBehavior.AllowSilently, UhtIssueBehavior.AllowSilently);
 
 		/// <summary>
-		/// Internal version of pointer warning for native pointers in engine plugins
+		/// Internal version of behavior when there is a missing generated header include
 		/// </summary>
-		private readonly UhtIssueBehavior _enginePluginNativePointerMemberBehavior = UhtIssueBehavior.AllowSilently;
+		private readonly UhtIssueBehaviorSet _missingGeneratedHeaderIncludeBehavior = new(UhtIssueBehavior.AllowSilently, UhtIssueBehavior.AllowSilently);
 
 		/// <summary>
-		/// Internal version of pointer warning for object pointers in engine plugins
+		/// Internal version of the behavior set when the underlying type of a regular and namespaced enum isn't set
 		/// </summary>
-		private readonly UhtIssueBehavior _enginePluginObjectPtrMemberBehavior = UhtIssueBehavior.AllowSilently;
-
-		/// <summary>
-		/// Internal version of pointer warning for native pointers outside the engine
-		/// </summary>
-		private readonly UhtIssueBehavior _nonEngineNativePointerMemberBehavior = UhtIssueBehavior.AllowSilently;
-
-		/// <summary>
-		/// Internal version of pointer warning for object pointers outside the engine
-		/// </summary>
-		private readonly UhtIssueBehavior _nonEngineObjectPtrMemberBehavior = UhtIssueBehavior.AllowSilently;
+		private readonly UhtIssueBehaviorSet _enumUnderlyingTypeNotSet = new(UhtIssueBehavior.AllowSilently, UhtIssueBehavior.AllowSilently);
 
 		/// <summary>
 		/// If true, deprecation warnings should be shown
@@ -106,26 +97,6 @@ namespace UnrealBuildTool.Modes
 		/// If true, UInterface properties are enabled in RigVM
 		/// </summary>
 		private readonly bool _areRigVMUInterfaceProeprtiesEnabled = false;
-
-		/// <summary>
-		/// Internal version of behavior when there is a missing generated header include in the engine code.
-		/// </summary>
-		private readonly UhtIssueBehavior _engineMissingGeneratedHeaderIncludeBehavior = UhtIssueBehavior.AllowSilently;
-
-		/// <summary>
-		/// Internal version of behavior when there is a missing generated header include in non engine code.
-		/// </summary>
-		private readonly UhtIssueBehavior _nonEngineMissingGeneratedHeaderIncludeBehavior = UhtIssueBehavior.AllowSilently;
-
-		/// <summary>
-		/// Internal version of the behavior set when the underlying type of a regular and namespaced enum isn't set in the engine code.
-		/// </summary>
-		private readonly UhtIssueBehavior _engineEnumUnderlyingTypeNotSet = UhtIssueBehavior.AllowSilently;
-
-		/// <summary>
-		/// Internal version of the behavior set when the underlying type of a regular and namespaced enum isn't set in the non engine code.
-		/// </summary>
-		private readonly UhtIssueBehavior _nonEngineEnumUnderlyingTypeNotSet = UhtIssueBehavior.AllowSilently;
 
 		/// <summary>
 		/// Collection of known documentation policies
@@ -162,22 +133,10 @@ namespace UnrealBuildTool.Modes
 		public EGeneratedCodeVersion DefaultGeneratedCodeVersion => _defaultGeneratedCodeVersion;
 
 		/// <inheritdoc/>
-		public UhtIssueBehavior EngineNativePointerMemberBehavior => _engineNativePointerMemberBehavior;
+		public UhtIssueBehaviorSet NativePointerMemberBehavior => _nativePointerMemberBehavior;
 
 		/// <inheritdoc/>
-		public UhtIssueBehavior EngineObjectPtrMemberBehavior => _engineObjectPtrMemberBehavior;
-
-		/// <inheritdoc/>
-		public UhtIssueBehavior EnginePluginNativePointerMemberBehavior => _enginePluginNativePointerMemberBehavior;
-
-		/// <inheritdoc/>
-		public UhtIssueBehavior EnginePluginObjectPtrMemberBehavior => _enginePluginObjectPtrMemberBehavior;
-
-		/// <inheritdoc/>
-		public UhtIssueBehavior NonEngineNativePointerMemberBehavior => _nonEngineNativePointerMemberBehavior;
-
-		/// <inheritdoc/>
-		public UhtIssueBehavior NonEngineObjectPtrMemberBehavior => _nonEngineObjectPtrMemberBehavior;
+		public UhtIssueBehaviorSet ObjectPtrMemberBehavior => _objectPtrMemberBehavior;
 
 		/// <summary>
 		/// If true, UObject properties are enabled in RigVM
@@ -195,16 +154,10 @@ namespace UnrealBuildTool.Modes
 		public bool ShowDeprecations => _showDeprecations;
 
 		/// <inheritdoc/>
-		public UhtIssueBehavior EngineMissingGeneratedHeaderIncludeBehavior => _engineMissingGeneratedHeaderIncludeBehavior;
+		public UhtIssueBehaviorSet MissingGeneratedHeaderIncludeBehavior => _missingGeneratedHeaderIncludeBehavior;
 
 		/// <inheritdoc/>
-		public UhtIssueBehavior NonEngineMissingGeneratedHeaderIncludeBehavior => _nonEngineMissingGeneratedHeaderIncludeBehavior;
-
-		/// <inheritdoc/>
-		public UhtIssueBehavior EngineEnumUnderlyingTypeNotSet => _engineEnumUnderlyingTypeNotSet;
-
-		/// <inheritdoc/>
-		public UhtIssueBehavior NonEngineEnumUnderlyingTypeNotSet => _nonEngineEnumUnderlyingTypeNotSet;
+		public UhtIssueBehaviorSet EnumUnderlyingTypeNotSet => _enumUnderlyingTypeNotSet;
 
 		/// <inheritdoc/>
 		public IReadOnlyDictionary<string, UhtDocumentationPolicy> DocumentationPolicies => _documentationPolicies;
@@ -308,20 +261,13 @@ namespace UnrealBuildTool.Modes
 			_units = GetHashSet("UnrealHeaderTool", "Units", StringViewComparer.OrdinalIgnoreCase);
 			_delegateParameterCountStrings = GetList("UnrealHeaderTool", "DelegateParameterCountStrings");
 			_defaultGeneratedCodeVersion = GetGeneratedCodeVersion("UnrealHeaderTool", "DefaultGeneratedCodeVersion", EGeneratedCodeVersion.V1);
-			_engineNativePointerMemberBehavior = GetIssueBehavior("UnrealHeaderTool", "EngineNativePointerMemberBehavior", UhtIssueBehavior.AllowSilently);
-			_engineObjectPtrMemberBehavior = GetIssueBehavior("UnrealHeaderTool", "EngineObjectPtrMemberBehavior", UhtIssueBehavior.AllowSilently);
-			_enginePluginNativePointerMemberBehavior = GetIssueBehavior("UnrealHeaderTool", "EnginePluginNativePointerMemberBehavior", UhtIssueBehavior.AllowSilently);
-			_enginePluginObjectPtrMemberBehavior = GetIssueBehavior("UnrealHeaderTool", "EnginePluginObjectPtrMemberBehavior", UhtIssueBehavior.AllowSilently);
-			_nonEngineNativePointerMemberBehavior = GetIssueBehavior("UnrealHeaderTool", "NonEngineNativePointerMemberBehavior", UhtIssueBehavior.AllowSilently);
-			_nonEngineObjectPtrMemberBehavior = GetIssueBehavior("UnrealHeaderTool", "NonEngineObjectPtrMemberBehavior", UhtIssueBehavior.AllowSilently);
+			_nativePointerMemberBehavior = GetIssueBehaviorSet3("UnrealHeaderTool", "NativePointerMemberBehavior", _nativePointerMemberBehavior);
+			_objectPtrMemberBehavior = GetIssueBehaviorSet3("UnrealHeaderTool", "ObjectPtrMemberBehavior", _objectPtrMemberBehavior);
+			_missingGeneratedHeaderIncludeBehavior = GetIssueBehaviorSet2("UnrealHeaderTool", "MissingGeneratedHeaderIncludeBehavior", _missingGeneratedHeaderIncludeBehavior);
+			_enumUnderlyingTypeNotSet = GetIssueBehaviorSet2("UnrealHeaderTool", "EnumUnderlyingTypeNotSet", _enumUnderlyingTypeNotSet);
 			_areRigVMUObjectPropertiesEnabled = GetBoolean("UnrealHeaderTool", "AreRigVMUObjectPropertiesEnabled", false);
 			_areRigVMUInterfaceProeprtiesEnabled = GetBoolean("UnrealHeaderTool", "AreRigVMUInterfaceProeprtiesEnabled", false);
 			_showDeprecations = GetBoolean("UnrealHeaderTool", "ShowDeprecations", true);
-			_engineMissingGeneratedHeaderIncludeBehavior = GetIssueBehavior("UnrealHeaderTool", "EngineMissingGeneratedHeaderIncludeBehavior", UhtIssueBehavior.AllowSilently);
-			_nonEngineMissingGeneratedHeaderIncludeBehavior = GetIssueBehavior("UnrealHeaderTool", "NonEngineMissingGeneratedHeaderIncludeBehavior", UhtIssueBehavior.AllowSilently);
-			_engineEnumUnderlyingTypeNotSet = GetIssueBehavior("UnrealHeaderTool", "EngineEnumUnderlyingTypeNotSet", UhtIssueBehavior.AllowSilently);
-			_nonEngineEnumUnderlyingTypeNotSet = GetIssueBehavior("UnrealHeaderTool", "NonEngineEnumUnderlyingTypeNotSet", UhtIssueBehavior.AllowSilently);
-
 			GetDocumentationPolicies("UnrealHeaderTool", "DocumentationPolicies");
 			_defaultDocumentationPolicy = GetString("UnrealHeaderTool", "DefaultDocumentationPolicy", "");
 		}
@@ -384,6 +330,21 @@ namespace UnrealBuildTool.Modes
 				return Value;
 			}
 			return Default;
+		}
+
+		private UhtIssueBehaviorSet GetIssueBehaviorSet3(string SectionName, string PartialKeyName, UhtIssueBehaviorSet Default)
+		{
+			return new UhtIssueBehaviorSet(
+				GetIssueBehavior(SectionName, $"Engine{PartialKeyName}", Default.Engine),
+				GetIssueBehavior(SectionName, $"EnginePlugin{PartialKeyName}", Default.EnginePlugin),
+				GetIssueBehavior(SectionName, $"NonEngine{PartialKeyName}", Default.NonEngine));
+		}
+
+		private UhtIssueBehaviorSet GetIssueBehaviorSet2(string SectionName, string PartialKeyName, UhtIssueBehaviorSet Default)
+		{
+			return new UhtIssueBehaviorSet(
+				GetIssueBehavior(SectionName, $"Engine{PartialKeyName}", Default.Engine),
+				GetIssueBehavior(SectionName, $"NonEngine{PartialKeyName}", Default.NonEngine));
 		}
 
 		private EGeneratedCodeVersion GetGeneratedCodeVersion(string SectionName, string KeyName, EGeneratedCodeVersion Default)
@@ -1173,6 +1134,10 @@ namespace UnrealBuildTool.Modes
 			try
 			{
 
+				// Start a time to track runtime
+				Stopwatch stopwatch = new();
+				stopwatch.Start();
+
 				// Initialize the attributes
 				UhtTables Tables = new();
 
@@ -1311,6 +1276,15 @@ namespace UnrealBuildTool.Modes
 				// Read and parse
 				Session.Run(ManifestPath!, Arguments);
 				Session.LogMessages();
+
+				// Generate summary message
+				stopwatch.Stop();
+				if (!Session.HasErrors || Session.TotalFilesWritten != 0)
+				{
+					string ActualTargetName = Session.Manifest != null ? Session.Manifest.TargetName : "UnknownTarget";
+					Logger.LogInformation("UHT processed {TargetName} in {Time} seconds ({TotalFilesWritten} files written)", ActualTargetName, stopwatch.Elapsed.TotalSeconds, Session.TotalFilesWritten);
+				}
+
 				return (int)(Session.HasErrors ? CompilationResult.OtherCompilationError : CompilationResult.Succeeded);
 			}
 			catch (Exception Ex)

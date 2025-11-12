@@ -11,6 +11,8 @@
 #include "Textures/SlateIcon.h"
 #include "EngineLogs.h"
 #include "HAL/IConsoleManager.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(EdGraphNode)
 #if WITH_EDITOR
 #include "CookerSettings.h"
 #include "Kismet2/BlueprintEditorUtils.h"
@@ -327,11 +329,19 @@ void UEdGraphNode::DiffProperties(UStruct* StructA, UStruct* StructB, uint8* Dat
 
 		auto ShouldSkipProperty = [](const FProperty& Prop)
 			{
-				return !Prop.HasAnyPropertyFlags(CPF_Edit | CPF_BlueprintVisible) ||
-					Prop.HasAnyPropertyFlags(CPF_Transient) ||
-					Prop.HasAnyPropertyFlags(CPF_DisableEditOnInstance) ||
-					Prop.IsA(FDelegateProperty::StaticClass()) ||
-					Prop.IsA(FMulticastDelegateProperty::StaticClass());
+				// if the property is an inner property (e.g. for a container) then use the outer property for visibility:
+				const FProperty* PropertyToTest = &Prop;
+				const FProperty* Owner = Prop.GetOwnerProperty();
+				if(Owner)
+				{
+					PropertyToTest = Owner;
+				}
+
+				return !PropertyToTest->HasAnyPropertyFlags(CPF_Edit | CPF_BlueprintVisible) ||
+					PropertyToTest->HasAnyPropertyFlags(CPF_Transient) ||
+					PropertyToTest->HasAnyPropertyFlags(CPF_DisableEditOnInstance) ||
+					PropertyToTest->IsA(FDelegateProperty::StaticClass()) ||
+					PropertyToTest->IsA(FMulticastDelegateProperty::StaticClass());
 			};
 
 		// skip properties we cant see
@@ -1054,6 +1064,52 @@ void UEdGraphNode::ForEachNodeDirectlyConnectedToOutputs(TFunctionRef<void(UEdGr
 		},
 		Func
 	);
+}
+
+bool UEdGraphNode::IsSnappedToAny(const TSet<TObjectPtr<UObject>>& NodeSet ) const
+{
+	for (const UEdGraphPin* Pin : Pins)
+	{
+		for (UEdGraphPin* Connection : Pin->LinkedTo)
+		{
+			if(Connection->IsSnappedParentOf(this))
+			{
+				if( NodeSet.Contains(Connection->GetOwningNode()))
+				{
+					return true;
+				}
+				else if(Connection->GetOwningNode()->IsSnappedToAny(NodeSet))
+				{
+					return true;
+				}
+			}
+		}
+	}
+	return false;
+}
+
+UEdGraphNode* UEdGraphNode::GetRootSnappedParent(const TSet<TObjectPtr<UObject>>& NodeSet) const
+{
+	for (const UEdGraphPin* Pin : Pins)
+	{
+		for (UEdGraphPin* Connection : Pin->LinkedTo)
+		{
+			if(Connection->IsSnappedParentOf(this))
+			{
+				UEdGraphNode* OwningNode = Connection->GetOwningNode();
+				if( NodeSet.Contains(OwningNode))
+				{
+					return OwningNode;
+				}
+				OwningNode = OwningNode->GetRootSnappedParent(NodeSet);
+				if(OwningNode)
+				{
+					return OwningNode;
+				}
+			}
+		}
+	}
+	return nullptr;
 }
 
 #endif	//#if WITH_EDITOR

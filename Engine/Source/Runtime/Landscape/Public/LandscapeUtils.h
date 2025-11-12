@@ -14,6 +14,7 @@
 
 enum EShaderPlatform : uint16;
 class AActor;
+class ALandscapeProxy;
 class FRDGBuilder;
 class FRDGEventName;
 class ULandscapeComponent;
@@ -27,6 +28,7 @@ class FTextureResource;
 class FMaterialUpdateContext;
 enum class ELandscapeToolTargetType : uint8;
 enum class ELandscapeToolTargetTypeFlags : uint8;
+struct FShaderCompilerEnvironment;
 
 namespace UE::Landscape
 {
@@ -38,10 +40,12 @@ enum class EBuildFlags : uint8;
 */
 LANDSCAPE_API bool DoesPlatformSupportEditLayers(EShaderPlatform InShaderPlatform);
 
+/** Provides an opportunity to modify the shader compiler environment (for landscape debugging purposes) */
+LANDSCAPE_API void ModifyShaderCompilerEnvironmentForDebug(FShaderCompilerEnvironment& OutEnvironment);
+
 LANDSCAPE_API ELandscapeToolTargetTypeFlags GetLandscapeToolTargetTypeAsFlags(ELandscapeToolTargetType InTargetType);
 LANDSCAPE_API ELandscapeToolTargetType GetLandscapeToolTargetTypeSingleFlagAsType(ELandscapeToolTargetTypeFlags InSingleFlag);
 LANDSCAPE_API FString GetLandscapeToolTargetTypeFlagsAsString(ELandscapeToolTargetTypeFlags InTargetTypeFlags);
-
 
 // ----------------------------------------------------------------------------------
 
@@ -367,5 +371,8 @@ LANDSCAPE_API FString ConvertTargetLayerNamesToString(const TArrayView<const FNa
 LANDSCAPE_API bool DeleteActors(const TArray<AActor*>& InActorsToDelete, UWorld* InWorld, bool bInAllowUI);
 
 #endif // WITH_EDITOR
+
+/** Helper to sort ALandscapeProxy actors by their section base. Compares X axis values by default and Y values if needed */
+LANDSCAPE_API bool LandscapeProxySortPredicate(const TWeakObjectPtr<ALandscapeProxy> APtr, const TWeakObjectPtr<ALandscapeProxy> BPtr);
 
 } // end namespace UE::Landscape

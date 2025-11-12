@@ -3,6 +3,7 @@
 #include "ModelingToolsEditorMode.h"
 #include "Components/StaticMeshComponent.h"
 #include "IGeometryProcessingInterfacesModule.h"
+#include "Kismet2/ComponentEditorUtils.h"
 #include "Editor/UnrealEdEngine.h"
 #include "Tools/EdModeInteractiveToolsContext.h"
 #include "GeometryProcessingInterfaces/IUVEditorModularFeature.h"
@@ -171,6 +172,12 @@ FString GetToolName(const UInteractiveTool& Tool)
 	const FString* ToolName = FTextInspector::GetSourceString(Tool.GetToolInfo().ToolDisplayName);
 	return ToolName ? *ToolName : FString(TEXT("<Invalid ToolName>"));
 }
+
+bool bAllowNonEditableTargets = false;
+static FAutoConsoleVariableRef CVarAllowNonEditableComponents(
+	TEXT("ModelingTools.AllowNonEditableTargets"),
+	bAllowNonEditableTargets,
+	TEXT("Determines whether Modeling Mode allows tools to be run on internal components that do not show up in the component outliner."));
 }
 
 UModelingToolsEditorMode::UModelingToolsEditorMode()
@@ -272,7 +279,7 @@ void UModelingToolsEditorMode::Tick(FEditorViewportClient* ViewportClient, float
 {
 	Super::Tick(ViewportClient, DeltaTime);
 
-	if (Toolkit.IsValid())
+	if (Toolkit.IsValid() && FApp::HasFocus())
 	{
 		FModelingToolsEditorModeToolkit* ModelingToolkit = (FModelingToolsEditorModeToolkit*)Toolkit.Get();
 		ModelingToolkit->ShowRealtimeAndModeWarnings(ViewportClient->IsRealtime() == false);
@@ -307,6 +314,26 @@ void UModelingToolsEditorMode::Enter()
 
 	// Register builders for the generic component tool target, to support tools that only need the primitive component (e.g. the transform tool)
 	GetInteractiveToolsContext()->TargetManager->AddTargetFactory(NewObject<UPrimitiveComponentToolTargetFactory>(GetToolManager()));
+
+	GetInteractiveToolsContext()->TargetManager->SetInputFilterFunction([](const UObject* InputObject)->bool 
+	{
+		if (bAllowNonEditableTargets)
+		{
+			return true;
+		}
+			
+		// This check for editability is pretty much the same as the filtering that happens for component outliner in
+		//  ShouldAddInstancedActorComponent inside SSCSEditor::BuildSubTreeForActorNode
+		const UActorComponent* ActorComp = Cast<UActorComponent>(InputObject);
+		const USceneComponent* SceneComp = Cast<USceneComponent>(ActorComp);
+		const USceneComponent* ParentSceneComp = SceneComp != nullptr ? SceneComp->GetAttachParent() : nullptr;
+		if (FComponentEditorUtils::CanEditComponentInstance(ActorComp, ParentSceneComp,/*bAllowUserContructionScript*/ true))
+		{
+			return true;
+		}
+		return false;
+	});
+
 
 	// listen to post-build
 	GetToolManager()->OnToolPostBuild.AddUObject(this, &UModelingToolsEditorMode::OnToolPostBuild);
@@ -353,6 +380,16 @@ void UModelingToolsEditorMode::Enter()
 	{
 		UModelingToolsHostCustomizationAPI::Register(GetInteractiveToolsContext(), 
 			StaticCastSharedRef<FModelingToolsEditorModeToolkit>(Toolkit.ToSharedRef()));
+	}
+
+	// Ensure the ModeManager has initialized a focused viewport client otherwise the tool manager will not Tick.
+	FEditorModeTools& ModeManager = GLevelEditorModeTools();
+	if (ModeManager.GetFocusedViewportClient() == nullptr && GEditor)
+	{
+		if (FViewport* ActiveViewport = GEditor->GetActiveViewport())
+		{
+			ModeManager.ReceivedFocus(static_cast<FEditorViewportClient*>(ActiveViewport->GetClient()), ActiveViewport);
+		}
 	}
 
 	// set up SelectionManager and register known factory types
@@ -1234,8 +1271,14 @@ void UModelingToolsEditorMode::RegisterUVEditor()
 					TArray<TObjectPtr<UObject>> SelectedObjects;
 					UseToolsContext->GetParentEditorModeManager()->GetSelectedActors()->GetSelectedObjects(SelectedActors);
 					UseToolsContext->GetParentEditorModeManager()->GetSelectedComponents()->GetSelectedObjects(SelectedComponents);
-					SelectedObjects.Append(SelectedActors);
-					SelectedObjects.Append(SelectedComponents);
+					if (SelectedComponents.Num() > 0)
+					{
+						SelectedObjects.Append(SelectedComponents);
+					}
+					else
+					{
+						SelectedObjects.Append(SelectedActors);
+					}
 					return UVEditorAPI->CanLaunchUVEditor(SelectedObjects);
 				}
 				return false;
@@ -1594,11 +1637,13 @@ bool UModelingToolsEditorMode::TestForEditorGizmoHit(const FInputDeviceRay& Clic
 	// we need to filter out clicks on the gizmo. This function can do this check.
 	if ( ShouldDrawWidget() )
 	{
-		FViewport* FocusedViewport = GetToolManager()->GetContextQueriesAPI()->GetFocusedViewport();
-		HHitProxy* HitResult = FocusedViewport->GetHitProxy(ClickPos.ScreenPosition.X, ClickPos.ScreenPosition.Y);
-		if (HitResult && HitResult->IsA(HWidgetAxis::StaticGetType()))
+		if (FViewport* FocusedViewport = GetToolManager()->GetContextQueriesAPI()->GetFocusedViewport())
 		{
-			return true;
+			HHitProxy* HitResult = FocusedViewport->GetHitProxy(ClickPos.ScreenPosition.X, ClickPos.ScreenPosition.Y);
+			if (HitResult && HitResult->IsA(HWidgetAxis::StaticGetType()))
+			{
+				return true;
+			}
 		}
 	}
 	return false;

@@ -3,30 +3,25 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "BaseGizmos/GizmoElementArrowHead.h"
 #include "BaseGizmos/GizmoElementBase.h"
+#include "GizmoElementGroup.h"
 #include "InputState.h"
 #include "UObject/ObjectMacros.h"
+
 #include "GizmoElementArrow.generated.h"
 
 class UGizmoElementBox;
 class UGizmoElementCone;
 class UGizmoElementCylinder;
+class UGizmoElementSphere;
 
 /**
  * Simple object intended to be used as part of 3D Gizmos.
  * Draws a 3D arrow based on parameters.
  */
-
-UENUM()
-enum class EGizmoElementArrowHeadType
-{
-	Cone,
-	Cube
-};
-
-
 UCLASS(Transient, MinimalAPI)
-class UGizmoElementArrow : public UGizmoElementBase
+class UGizmoElementArrow : public UGizmoElementGroupBase
 {
 	GENERATED_BODY()
 
@@ -35,10 +30,10 @@ public:
 
 	//~ Begin UGizmoElementBase Interface.
 	INTERACTIVETOOLSFRAMEWORK_API virtual void Render(IToolsContextRenderAPI* RenderAPI, const FRenderTraversalState& RenderState) override;
-	INTERACTIVETOOLSFRAMEWORK_API virtual FInputRayHit LineTrace(const UGizmoViewContext* ViewContext, const FLineTraceTraversalState& LineTraceState, const FVector& RayOrigin, const FVector& RayDirection) override;
+	INTERACTIVETOOLSFRAMEWORK_API virtual FInputRayHit LineTrace(const UGizmoViewContext* ViewContext, const FLineTraceTraversalState& LineTraceState, const FVector& RayOrigin, const FVector& RayDirection, FLineTraceOutput& OutLineTraceOutput) override;
 	//~ End UGizmoElementBase Interface.
 
-	// Location of base of arrow cylinder
+	// Location of the base of arrow cylinder
 	INTERACTIVETOOLSFRAMEWORK_API virtual void SetBase(const FVector& InBase);
 	INTERACTIVETOOLSFRAMEWORK_API virtual FVector GetBase() const;
 
@@ -69,7 +64,7 @@ public:
 	// Number of sides for cylinder and cone, if relevant.
 	INTERACTIVETOOLSFRAMEWORK_API virtual void SetNumSides(int32 InNumSides);
 	INTERACTIVETOOLSFRAMEWORK_API virtual int32 GetNumSides() const;
-	
+
 	// Whether to render and end cap on the base of the arrow head. Applicable when the ArrowHeadType is Cone.
 	INTERACTIVETOOLSFRAMEWORK_API virtual void SetEndCaps(bool InEndCaps);
 	INTERACTIVETOOLSFRAMEWORK_API virtual bool GetEndCaps() const;
@@ -78,12 +73,23 @@ public:
 	INTERACTIVETOOLSFRAMEWORK_API virtual void SetHeadType(EGizmoElementArrowHeadType InHeadType);
 	INTERACTIVETOOLSFRAMEWORK_API virtual EGizmoElementArrowHeadType GetHeadType() const;
 
+	// Whether to render the body element with dashing.
+	INTERACTIVETOOLSFRAMEWORK_API virtual void SetIsDashed(bool bInDashing);
+	INTERACTIVETOOLSFRAMEWORK_API virtual bool IsDashed() const;
+
+	// The dash parameters for the body element, if enabled. If GapLength is not specified, it defaults to half DashLength.
+	INTERACTIVETOOLSFRAMEWORK_API virtual void SetDashParameters(const float InDashLength = 10.0f, const TOptional<float>& InGapLength = TOptional<float>());
+	INTERACTIVETOOLSFRAMEWORK_API virtual void GetDashParameters(float& OutDashLength, float& OutGapLength) const;
+
 	// Pixel hit distance threshold, element will be scaled enough to add this threshold when line-tracing.
 	INTERACTIVETOOLSFRAMEWORK_API virtual void SetPixelHitDistanceThreshold(float InPixelHitDistanceThreshold) override;
 
+	// Minimum Pixel hit distance threshold, element will be scaled enough to add this threshold when line-tracing.
+	INTERACTIVETOOLSFRAMEWORK_API virtual void SetMinimumPixelHitDistanceThreshold(float InMinimumPixelHitDistanceThreshold) override;
+	
 	// Hit Mask Gizmo element used for adaptive pixel hit threshold
 	INTERACTIVETOOLSFRAMEWORK_API void SetHitMask(const TWeakObjectPtr<UGizmoElementBase>& InHitMask);
-	
+
 protected:
 
 	// Update arrow cylinder based on parameters
@@ -102,13 +108,9 @@ protected:
 	UPROPERTY()
 	TObjectPtr<UGizmoElementCylinder> CylinderElement;
 
-	// Arrow cone head
+	// Arrow head
 	UPROPERTY()
-	TObjectPtr<UGizmoElementCone> ConeElement;
-
-	// Arrow box head
-	UPROPERTY()
-	TObjectPtr<UGizmoElementBox> BoxElement;
+	TObjectPtr<UGizmoElementArrowHead> HeadElement;
 
 	// Location of center of arrow base circle.
 	UPROPERTY()
@@ -142,7 +144,7 @@ protected:
 	UPROPERTY()
 	int32 NumSides = 32;
 
-	// Whether to render and end cap on the base of the arrow head.
+	// Whether to render an end cap on the base of the arrow head.
 	UPROPERTY()
 	bool bEndCaps = false;
 

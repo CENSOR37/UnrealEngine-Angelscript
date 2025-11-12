@@ -5,12 +5,44 @@
 #include "StructUtils/PropertyBag.h"
 #include "UI/BaseLogicUI/SRCLogicPanelBase.h"
 
+class FMenuBuilder;
 class FRCControllerModel;
 class SRCControllerPanel;
 class URCController;
-struct FRCPanelStyle;
 enum class ECheckBoxState : uint8;
 enum class EPropertyBagPropertyType : uint8;
+struct FRCPanelStyle;
+
+namespace UE::RemoteControl::UI::Private
+{
+/**
+ * Helper struct used when generating Controllers.
+ * Wraps the TypeObject and the Bag Type.
+ *
+ * Additionally, some facultative MetaData can be added to create a Custom Controller extending the initial type
+ * e.g. External Texture custom controller is a specialized String controller
+ * See RCCustomControllerUtilities.h for helper functions related to custom controllers.
+ */
+struct FRCControllerPropertyInfo
+{
+	static const FLazyName CategoryName;
+	static const FLazyName InitialDescriptionName;
+	static const FString CategoryMeta;
+
+	FRCControllerPropertyInfo() {}
+	FRCControllerPropertyInfo(UObject* InValueTypeObject) : ValueTypeObject(InValueTypeObject) {}
+
+	/** The type of the controller which will be created starting from this FRCControllerPropertyInfo */
+	EPropertyBagPropertyType Type = EPropertyBagPropertyType::Name;
+
+	/** Object defining an Enum, Struct, or Class */
+	UObject* ValueTypeObject = nullptr;
+
+	/** MetaData Map which can be used to pass additional settings or information to be used when customizing a Custom Controller */
+	TMap<FName, FString> CustomMetaData;
+};
+
+}
 
 /*
 * ~ SRCControllerPanel ~
@@ -20,28 +52,6 @@ enum class EPropertyBagPropertyType : uint8;
 */
 class REMOTECONTROLUI_API SRCControllerPanel : public SRCLogicPanelBase
 {
-	/** Helper struct used when generating Controllers.
-	 * Wraps the TypeObject and the Bag Type.
-	 * 
-	 * Additionally, some facultative MetaData can be added to create a Custom Controller extending the initial type
-	 * e.g. External Texture custom controller is a specialized String controller
-	 * See RCCustomControllerUtilities.h for helper functions related to custom controllers.
-	 */
-	struct FRCControllerPropertyInfo
-	{
-		FRCControllerPropertyInfo(){}
-		FRCControllerPropertyInfo(UObject* InValueTypeObject) : ValueTypeObject(InValueTypeObject){}
-
-		/** The type of the controller which will be created starting from this FRCControllerPropertyInfo */
-		EPropertyBagPropertyType Type = EPropertyBagPropertyType::Name;
-		
-		/** Object defining an Enum, Struct, or Class */
-		UObject* ValueTypeObject = nullptr;
-
-		/** MetaData Map which can be used to pass additional settings or information to be used when customizing a Custom Controller */
-		TMap<FName, FString> CustomMetaData;
-	};
-	
 public:
 	SLATE_BEGIN_ARGS(SRCControllerPanel)
 	{}
@@ -50,7 +60,7 @@ public:
 
 	SLATE_END_ARGS()
 
-	static FRCControllerPropertyInfo GetPropertyInfoForCustomType(const FName& InType);
+	static UE::RemoteControl::UI::Private::FRCControllerPropertyInfo GetPropertyInfoForCustomType(const FName& InType);
 
 	/** Constructs this widget with InArgs */
 	void Construct(const FArguments& InArgs, const TSharedRef<SRemoteControlPanel>& InPanel);
@@ -64,8 +74,14 @@ public:
 	/** Delete Items UI command implementation for this panel */
 	virtual void DeleteSelectedPanelItems() override;
 
+	/** Checks to make sure selected items are duplicatable */
+	virtual bool CanDuplicateItems() const override;
+
 	/** "Duplicate Items" UI command implementation for Controller panel*/
 	virtual void DuplicateSelectedPanelItems() override;
+
+	/** Checks to make sure selected items are copyable. */
+	virtual bool CanCopyItems() const override;
 
 	/** "Copy Items" UI command implementation for Controller panel*/
 	virtual void CopySelectedPanelItems() override;
@@ -78,6 +94,9 @@ public:
 
 	/** Returns the UI items currently selected by the user (if any). To be implemented per child panel*/
 	virtual TArray<TSharedPtr<FRCLogicModeBase>> GetSelectedLogicItems() const override;
+
+	/** Get the currently selected controller models. */
+	TArray<TSharedPtr<FRCControllerModel>> GetSelectedControllers() const;
 
 	/** Retrieve the current number of Controllers */
 	int32 NumControllerItems() const;
@@ -98,10 +117,23 @@ private:
 	/** Builds a menu containing the list of all possible Controllers*/
 	TSharedRef<SWidget> GetControllerMenuContentWidget() const;
 
+	/** Builds a menu containing the list of all possible structs on which to base a Controller. */
+	void GetControllerMenuStructContentWidget(FMenuBuilder& InMenuBuilder) const;
+
+	/** Builds a menu containing the list of all possible enums on which to base a Controller. */
+	void GetControllerMenuEnumContentWidget(FMenuBuilder& InMenuBuilder) const;
+
 	TSharedRef<SWidget> GetMultiControllerSwitchWidget();
 
-	/** Handles click event for Add Controller button*/
-	void OnAddControllerClicked(const EPropertyBagPropertyType InValueType, const FRCControllerPropertyInfo InControllerPropertyInfo) const;
+	/** Handles click event for Add Controller button */
+	void OnAddControllerClicked(const EPropertyBagPropertyType InValueType, const UE::RemoteControl::UI::Private::FRCControllerPropertyInfo InControllerPropertyInfo) const;
+	void OnAddControllerClicked(const EPropertyBagPropertyType InValueType, const UE::RemoteControl::UI::Private::FRCControllerPropertyInfo InControllerPropertyInfo, TSubclassOf<URCController> InControllerClass) const;
+
+	/** Handles adding a new category */
+	void OnAddCategoryClicked() const;
+
+	/** Handles selection of controller type in submenus. */
+	void OnAddControllerSelected(TSharedPtr<UE::RemoteControl::UI::Private::FRCControllerPropertyInfo> InControllerPropertyInfo) const;
 
 	/** Handles checkbox changes event for the MultiController mode selection widget */
 	void OnToggleMultiControllersMode(ECheckBoxState CheckBoxState);

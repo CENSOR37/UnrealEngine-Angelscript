@@ -10,6 +10,7 @@
 #include "Dataflow/DataflowGraphSchemaAction.h"
 #include "Dataflow/DataflowNodeFactory.h"
 #include "Dataflow/DataflowAssetEditUtils.h"
+#include "Editor/AssetReferenceFilter.h"
 #include "EdGraph/EdGraphNode.h"
 #include "EdGraph/EdGraph.h"
 #include "Framework/Commands/GenericCommands.h"
@@ -17,6 +18,7 @@
 #include "ToolMenuSection.h"
 #include "ToolMenu.h"
 #include "GraphEditorActions.h"
+#include "Dataflow/DataflowAnyTypeRegistry.h"
 #include "Dataflow/DataflowSettings.h"
 #include "Dataflow/DataflowObject.h"
 #include "Dataflow/DataflowSubGraph.h"
@@ -109,6 +111,14 @@ void UDataflowSchema::GetContextMenuActions(class UToolMenu* Menu, class UGraphN
 				FToolMenuSection& Section = Menu->AddSection("DataflowSchema_PinContextMenu_SectionDebug", LOCTEXT("DataflowSchema_PinContextMenu_SectionDebug_Text", "Debug"));
 				const bool bConnectionWatched = EdNode->IsConnectionWatched(*Connection);
 				Section.AddMenuEntry(bConnectionWatched? FGraphEditorCommands::Get().StopWatchingPin: FGraphEditorCommands::Get().StartWatchingPin);
+			}
+		}
+		else if (Context->Pin && Context->Pin->Direction == EGPD_Input)
+		{
+			if (FDataflowConnection* Connection = UDataflowEdNode::GetConnectionFromPin(Context->Pin))
+			{
+				FToolMenuSection& Section = Menu->FindOrAddSection("Pin Actions");
+				Section.AddMenuEntry(FGraphEditorCommands::Get().PromoteToVariable);
 			}
 		}
 	}
@@ -320,32 +330,72 @@ bool HasLoopIfConnected(const UEdGraphNode* FromNode, const UEdGraphNode* ToNode
 	return false;
 }
 
+TSharedPtr<UE::Dataflow::FGraph> UDataflowSchema::GetDataflowGraphFromPin(const UEdGraphPin& Pin)
+{
+	if (UDataflowEdNode* EdNode = Cast<UDataflowEdNode>(Pin.GetOwningNode()))
+	{
+		return EdNode->DataflowGraph;
+	}
+	return {};
+}
+
+TSharedPtr<const FDataflowNode> UDataflowSchema::GetDataflowNodeFromPin(const UEdGraphPin& Pin)
+{
+	if (UDataflowEdNode* EdNode = Cast<UDataflowEdNode>(Pin.GetOwningNode()))
+	{
+		return EdNode->GetDataflowNode();
+	}
+	return {};
+}
+
+const FDataflowInput* UDataflowSchema::GetDataflowInputFromPin(const UEdGraphPin& Pin)
+{
+	if (TSharedPtr<const FDataflowNode> DataflowNode = GetDataflowNodeFromPin(Pin))
+	{
+		if (Pin.Direction == EEdGraphPinDirection::EGPD_Input)
+		{
+			return DataflowNode->FindInput(Pin.PinName);
+		}
+	}
+	return nullptr;
+}
+
+const FDataflowOutput* UDataflowSchema::GetDataflowOutputFromPin(const UEdGraphPin& Pin)
+{
+	if (TSharedPtr<const FDataflowNode> DataflowNode = GetDataflowNodeFromPin(Pin))
+	{
+		if (Pin.Direction == EEdGraphPinDirection::EGPD_Output)
+		{
+			return DataflowNode->FindOutput(Pin.PinName);
+		}
+	}
+	return nullptr;
+}
+
 bool UDataflowSchema::CanConnectPins(const UEdGraphPin& OutputPin, const UEdGraphPin& InputPin)
 {
-	if (ensure(
-		OutputPin.Direction == EEdGraphPinDirection::EGPD_Output
-		&& InputPin.Direction == EEdGraphPinDirection::EGPD_Input
-		))
+	ensure(OutputPin.Direction == EEdGraphPinDirection::EGPD_Output && InputPin.Direction == EEdGraphPinDirection::EGPD_Input);
+
+	const TSharedPtr<UE::Dataflow::FGraph> Graph = GetDataflowGraphFromPin(OutputPin);
+	const FDataflowOutput* Output = GetDataflowOutputFromPin(OutputPin);
+	const FDataflowInput* Input  = GetDataflowInputFromPin(InputPin);
+	if (Graph && Output && Input)
 	{
-		UDataflowEdNode* EdOutputNode = Cast<UDataflowEdNode>(OutputPin.GetOwningNode());
-		UDataflowEdNode* EdInputNode = Cast<UDataflowEdNode>(InputPin.GetOwningNode());
-		if (EdOutputNode && EdInputNode)
-		{
-			if (EdOutputNode->DataflowGraph && EdInputNode->DataflowGraph)
-			{
-				TSharedPtr<const FDataflowNode> OutputNode = EdOutputNode->GetDataflowNode();
-				TSharedPtr<const FDataflowNode> InputNode = EdInputNode->GetDataflowNode();
-				if (OutputNode && InputNode)
-				{
-					const FDataflowOutput* Output = OutputNode->FindOutput(OutputPin.PinName);
-					const FDataflowInput* Input = InputNode->FindInput(InputPin.PinName);
-					if (Output && Input)
-					{
-						return EdOutputNode->DataflowGraph->CanConnect(*Output, *Input);
-					}
-				}
-			}
-		}
+		return Graph->CanConnect(*Output, *Input);
+	}
+	return false;
+}
+
+bool UDataflowSchema::CanConvertPins(const UEdGraphPin& OutputPin, const UEdGraphPin& InputPin)
+{
+	ensure(OutputPin.Direction == EEdGraphPinDirection::EGPD_Output && InputPin.Direction == EEdGraphPinDirection::EGPD_Input);
+	
+	const FDataflowOutput* Output = GetDataflowOutputFromPin(OutputPin);
+	const FDataflowInput* Input = GetDataflowInputFromPin(InputPin);
+	if (Output && Input)
+	{
+		const FName AutoConvertNodeName = UE::Dataflow::FAnyTypesRegistry::GetAutoConvertNodeTypeStatic(Output->GetType(), Input->GetType());
+		return AutoConvertNodeName != NAME_None;
 	}
 	return false;
 }
@@ -372,26 +422,28 @@ const FPinConnectionResponse UDataflowSchema::CanCreateConnection(const UEdGraph
 
 			if (EdNodeA && EdNodeB && (EdNodeA != EdNodeB))
 			{
-				if (CanConnectPins(*PinA, *PinB))
+				if (HasLoopIfConnected(EdNodeA, EdNodeB))
 				{
-					// cycle checking on connect
-					if (!HasLoopIfConnected(EdNodeA, EdNodeB))
-					{
-						if (PinB->LinkedTo.Num())
-						{
-							return (bSwapped) ?
-								FPinConnectionResponse(CONNECT_RESPONSE_BREAK_OTHERS_A, LOCTEXT("PinSteal", "Disconnect existing input and connect new input."))
-								:
-								FPinConnectionResponse(CONNECT_RESPONSE_BREAK_OTHERS_B, LOCTEXT("PinSteal", "Disconnect existing input and connect new input."));
+					return FPinConnectionResponse(CONNECT_RESPONSE_DISALLOW, LOCTEXT("PinError_Loop", "Graph Cycle"));
+				}
 
-						}
+				const bool bCompatibleTypes = CanConnectPins(*PinA, *PinB);
+				const bool bCanConvert = CanConvertPins(*PinA, *PinB);
 
-						return FPinConnectionResponse(CONNECT_RESPONSE_MAKE, LOCTEXT("PinConnect", "Connect input to output."));
-					}
-					else
+				if (bCanConvert && !bCompatibleTypes)
+				{
+					return FPinConnectionResponse(CONNECT_RESPONSE_MAKE_WITH_CONVERSION_NODE, LOCTEXT("PinConnectWithConversion", "Connect input to output using a conversion node."));
+				}
+				if (bCompatibleTypes)
+				{
+					if (PinB->LinkedTo.Num())
 					{
-						return FPinConnectionResponse(CONNECT_RESPONSE_DISALLOW, LOCTEXT("PinError_Loop", "Graph Cycle"));
+						return (bSwapped) ?
+							FPinConnectionResponse(CONNECT_RESPONSE_BREAK_OTHERS_A, LOCTEXT("PinSteal", "Disconnect existing input and connect new input."))
+							:
+							FPinConnectionResponse(CONNECT_RESPONSE_BREAK_OTHERS_B, LOCTEXT("PinSteal", "Disconnect existing input and connect new input."));
 					}
+					return FPinConnectionResponse(CONNECT_RESPONSE_MAKE, LOCTEXT("PinConnect", "Connect input to output."));
 				}
 				else
 				{
@@ -410,6 +462,91 @@ const FPinConnectionResponse UDataflowSchema::CanCreateConnection(const UEdGraph
 	return FPinConnectionResponse(CONNECT_RESPONSE_DISALLOW, NoConnectionResponse[FMath::RandRange(0, NoConnectionResponse.Num()-1)]);
 }
 
+bool UDataflowSchema::CreateAutomaticConversionNodeAndConnections(UEdGraphPin* InSourcePin, UEdGraphPin* InTargetPin) const
+{
+	if (!InSourcePin || !InTargetPin)
+	{
+		return false;
+	}
+
+	UEdGraphPin* FromPin = InSourcePin;
+	UEdGraphPin* ToPin = InTargetPin;
+	if (FromPin->Direction == EEdGraphPinDirection::EGPD_Input)
+	{
+		Swap(FromPin, ToPin);
+	}
+	if (FromPin->Direction != EEdGraphPinDirection::EGPD_Output && ToPin->Direction != EEdGraphPinDirection::EGPD_Input)
+	{
+		return false;
+	}
+
+	UDataflowEdNode* const SourceEdNode = Cast<UDataflowEdNode>(FromPin->GetOwningNode());
+	UDataflowEdNode* const TargetEdNode = Cast<UDataflowEdNode>(ToPin->GetOwningNode());
+
+	if (!SourceEdNode || !TargetEdNode)
+	{
+		return false;
+	}
+
+	const FDataflowOutput* Output = GetDataflowOutputFromPin(*FromPin);
+	const FDataflowInput* Input = GetDataflowInputFromPin(*ToPin);
+	if (!Output || !Input)
+	{
+		return false;
+	}
+
+	const FName AutoConvertNodeName = UE::Dataflow::FAnyTypesRegistry::GetAutoConvertNodeTypeStatic(Output->GetType(), Input->GetType());
+	if (AutoConvertNodeName == NAME_None)
+	{
+		return false;
+	}
+
+	UEdGraph* EdGraph = SourceEdNode->GetGraph();
+
+
+	TSharedPtr<FAssetSchemaAction_Dataflow_CreateNode_DataflowEdNode> NewAutoConvertNodeAction
+		= FAssetSchemaAction_Dataflow_CreateNode_DataflowEdNode::CreateAction(EdGraph, AutoConvertNodeName);
+	if (NewAutoConvertNodeAction)
+	{
+		const FVector2f AutoConvertNodeLocation = (SourceEdNode->GetPosition() + TargetEdNode->GetPosition()) * 0.5f;
+		if (UEdGraphNode* AutoConvertEdNode = NewAutoConvertNodeAction->PerformAction(EdGraph, nullptr, AutoConvertNodeLocation, false))
+		{
+			UEdGraphPin* InputPin = nullptr;
+			UEdGraphPin* OutputPin = nullptr;
+			for (UEdGraphPin* Pin : AutoConvertEdNode->GetAllPins())
+			{
+				if (InputPin == nullptr && Pin && Pin->Direction == EEdGraphPinDirection::EGPD_Input)
+				{
+					if (CanConnectPins(*FromPin, *Pin))
+					{
+						InputPin = Pin;
+					}
+				}
+				if (OutputPin == nullptr && Pin && Pin->Direction == EEdGraphPinDirection::EGPD_Output)
+				{
+					if (CanConnectPins(*Pin, *ToPin))
+					{
+						OutputPin = Pin;
+					}
+				}
+				if (InputPin && OutputPin)
+				{
+					break;
+				}
+			}
+			if (InputPin && OutputPin)
+			{
+				ToPin->BreakAllPinLinks(true);
+				EdGraph->GetSchema()->TryCreateConnection(FromPin, InputPin);
+				EdGraph->GetSchema()->TryCreateConnection(OutputPin, ToPin);
+				return true;
+			}
+		}
+	}
+
+	return false;
+}
+
 UE::Dataflow::FPin::EDirection UDataflowSchema::GetDirectionFromPinDirection(EEdGraphPinDirection InPinDirection)
 {
 	switch (InPinDirection)
@@ -423,12 +560,15 @@ UE::Dataflow::FPin::EDirection UDataflowSchema::GetDirectionFromPinDirection(EEd
 	}
 }
 
-void UDataflowSchema::GetAssetsGraphHoverMessage(const TArray<FAssetData>&Assets, const UEdGraph * HoverGraph, FString & OutTooltipText, bool& OutOkIcon) const
+void UDataflowSchema::GetAssetsGraphHoverMessage(const TArray<FAssetData>&Assets, const UEdGraph * HoverGraph, FString& OutTooltipText, bool& OutOkIcon) const
 {
 	using FDataflowNodeFactory = UE::Dataflow::FNodeFactory;
 
+	const TSharedPtr<IAssetReferenceFilter> AssetReferenceFilter = UE::Dataflow::FEditAssetUtils::MakeAssetReferenceFilter(HoverGraph);
+
+	OutTooltipText.Reset();
 	OutOkIcon = false;
-	OutTooltipText = FString(TEXT("No supported node found"));
+	
 	for (const FAssetData& AssetData : Assets)
 	{
 		if (UObject* AssetObject = AssetData.GetAsset())
@@ -436,17 +576,37 @@ void UDataflowSchema::GetAssetsGraphHoverMessage(const TArray<FAssetData>&Assets
 			const FName GetterNodeType = FDataflowNodeFactory::GetInstance()->GetGetterNodeFromAssetClass(*AssetObject->GetClass());
 			if (!GetterNodeType.IsNone())
 			{
+				if (AssetReferenceFilter)
+				{
+					FText FailureReason;
+					if (!AssetReferenceFilter->PassesFilter(AssetData, &FailureReason))
+					{
+						if (OutTooltipText.IsEmpty())
+						{
+							OutTooltipText = FailureReason.ToString();
+						}
+						continue;
+					}
+				}
+
+				OutTooltipText = LOCTEXT("DataflowSchema_DropAssetOnGraphSupported", "Place as a getter node here.").ToString();
 				OutOkIcon = true;
-				OutTooltipText = FString(TEXT("Place as a getter node here."));
-				break; // at least one is require to be a positive drop
+				return; // at least one is require to be a positive drop
 			}
 		}
 	}
+
+	if (OutTooltipText.IsEmpty())
+	{
+		OutTooltipText = LOCTEXT("DataflowSchema_NoDropAssetOnGraphSupported", "No supported node found").ToString();
+	}
 }
+
 void UDataflowSchema::DroppedAssetsOnGraph(const TArray<FAssetData>& Assets, const FVector2f& GraphPosition, UEdGraph* Graph) const
 {
 	using FDataflowNodeFactory = UE::Dataflow::FNodeFactory;
 
+	const TSharedPtr<IAssetReferenceFilter> AssetReferenceFilter = UE::Dataflow::FEditAssetUtils::MakeAssetReferenceFilter(Graph);
 	const FVector2f NodeOffset{ 0.0f,100.0f };
 	FVector2f NodePosition = GraphPosition;
 
@@ -457,6 +617,11 @@ void UDataflowSchema::DroppedAssetsOnGraph(const TArray<FAssetData>& Assets, con
 			const FName GetterNodeType = FDataflowNodeFactory::GetInstance()->GetGetterNodeFromAssetClass(*AssetObject->GetClass());
 			if (!GetterNodeType.IsNone())
 			{
+				if (AssetReferenceFilter.IsValid() && !AssetReferenceFilter->PassesFilter(AssetData))
+				{
+					continue;
+				}
+
 				if (UDataflowEdNode* DataflowEdNode = UE::Dataflow::FEditAssetUtils::AddNewNode(Graph, FDeprecateSlateVector2D(NodePosition), AssetObject->GetFName(), GetterNodeType, nullptr))
 				{
 					NodePosition += NodeOffset;
@@ -472,10 +637,12 @@ void UDataflowSchema::DroppedAssetsOnGraph(const TArray<FAssetData>& Assets, con
 
 void UDataflowSchema::GetAssetsNodeHoverMessage(const TArray<struct FAssetData>& Assets, const UEdGraphNode* HoverNode, FString& OutTooltipText, bool& OutOkIcon) const
 {
+	OutTooltipText.Reset();
 	OutOkIcon = false;
-	OutTooltipText = FString(TEXT("Asset type unsupported by this node"));
+
 	if (TSharedPtr<const FDataflowNode> DataflowNode = UDataflowEdNode::GetDataflowNodeFromEdNode(HoverNode))
 	{
+		const TSharedPtr<IAssetReferenceFilter> AssetReferenceFilter = UE::Dataflow::FEditAssetUtils::MakeAssetReferenceFilter(HoverNode->GetGraph());
 		bool bNeedInvalidation = false;
 		for (const FAssetData& AssetData : Assets)
 		{
@@ -483,12 +650,30 @@ void UDataflowSchema::GetAssetsNodeHoverMessage(const TArray<struct FAssetData>&
 			{
 				if (DataflowNode->SupportsAssetProperty(AssetObject))
 				{
+					if (AssetReferenceFilter)
+					{
+						FText FailureReason;
+						if (!AssetReferenceFilter->PassesFilter(AssetData, &FailureReason))
+						{
+							if (OutTooltipText.IsEmpty())
+							{
+								OutTooltipText = FailureReason.ToString();
+							}
+							continue;
+						}
+					}
+
+					OutTooltipText = LOCTEXT("DataflowSchema_DropAssetOnNodeSupported", "Set asset property on this node.").ToString();
 					OutOkIcon = true;
-					OutTooltipText = FString(TEXT("Set asset property on this node."));
-					break; // at least one is require to be a positive drop
+					return; // at least one is require to be a positive drop
 				}
 			}
 		}
+	}
+
+	if (OutTooltipText.IsEmpty())
+	{
+		OutTooltipText = LOCTEXT("DataflowSchema_NoDropAssetOnNodeSupported", "Asset type unsupported by this node").ToString();
 	}
 }
 
@@ -496,6 +681,7 @@ void UDataflowSchema::DroppedAssetsOnNode(const TArray<struct FAssetData>& Asset
 {
 	if (TSharedPtr<FDataflowNode> DataflowNode = UDataflowEdNode::GetDataflowNodeFromEdNode(Node))
 	{
+		const TSharedPtr<IAssetReferenceFilter> AssetReferenceFilter = UE::Dataflow::FEditAssetUtils::MakeAssetReferenceFilter(Node->GetGraph());
 		bool bNeedInvalidation = false;
 		for (const FAssetData& AssetData : Assets)
 		{
@@ -503,8 +689,14 @@ void UDataflowSchema::DroppedAssetsOnNode(const TArray<struct FAssetData>& Asset
 			{
 				if (DataflowNode->SupportsAssetProperty(AssetObject))
 				{
+					if (AssetReferenceFilter.IsValid() && !AssetReferenceFilter->PassesFilter(AssetData))
+					{
+						continue;
+					}
+
 					DataflowNode->SetAssetProperty(AssetObject);
 					bNeedInvalidation = true;
+					break;
 				}
 			}
 		}

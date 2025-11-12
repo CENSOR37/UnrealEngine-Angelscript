@@ -253,6 +253,10 @@ void UNiagaraSimulationStageGeneric::PostLoad()
 		ParticleIterationStateBinding.Setup(GetDefaultParticleStateBinding(), GetDefaultParticleStateBinding(), ENiagaraRendererSourceDataMode::Particles);
 	}
 
+	// Make sure we post load all FNiagaraVariableAttributeBinding
+	EnabledBinding.PostLoad(ENiagaraRendererSourceDataMode::Emitter);
+	ParticleIterationStateBinding.PostLoad(ENiagaraRendererSourceDataMode::Particles);
+
 	// Handle Deprecated Properties
 	if (ElementCountBinding_DEPRECATED.IsValid())
 	{
@@ -367,6 +371,15 @@ FVersionedNiagaraEmitter UNiagaraSimulationStageBase::GetOuterEmitter() const
 		return FVersionedNiagaraEmitter(SrcEmitter, OuterEmitterVersion);
 	}
 	return FVersionedNiagaraEmitter();
+}
+
+FVersionedNiagaraEmitterBase UNiagaraSimulationStageBase::GetOuterEmitterBase() const
+{
+	if (UNiagaraEmitterBase* SrcEmitter = GetTypedOuter<UNiagaraEmitterBase>())
+	{
+		return FVersionedNiagaraEmitterBase(SrcEmitter, OuterEmitterVersion);
+	}
+	return FVersionedNiagaraEmitterBase();
 }
 
 FName UNiagaraSimulationStageGeneric::GetStackContextReplacementName() const 

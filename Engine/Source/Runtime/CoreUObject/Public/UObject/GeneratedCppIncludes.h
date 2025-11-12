@@ -2,6 +2,8 @@
 
 #pragma once
 
+#include "Templates/NoDestroy.h"
+#include "UObject/RegisterCompiledInObjects.h"
 #include "UObject/Object.h"
 #include "UObject/UObjectGlobals.h"
 #include "UObject/CoreNative.h"
@@ -16,3 +18,6 @@
 #include "UObject/Utf8StrProperty.h"
 #include "UObject/TextProperty.h"
 #include "UObject/FieldPathProperty.h"
+#include "UObject/ScriptMacros.h"
+#include "UObject/PropertyOptional.h"
+#include "UObject/PropertyWithSetterAndGetter.h"

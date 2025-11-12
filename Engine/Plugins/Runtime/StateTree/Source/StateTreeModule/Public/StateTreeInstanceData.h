@@ -5,6 +5,8 @@
 #include "StructUtils/InstancedStructContainer.h"
 #include "Debugger/StateTreeRuntimeValidation.h"
 #include "StateTreeEvents.h"
+#include "StateTreeExecutionRuntimeDataTypes.h"
+#include "StateTreeInstanceContainer.h"
 #include "StateTreeTypes.h"
 #include "StateTreeExecutionTypes.h"
 #include "Misc/MTAccessDetector.h"
@@ -27,30 +29,13 @@ namespace UE::StateTree::Debug
 
 namespace UE::StateTree::InstanceData
 {
-	namespace Internal
-	{
-		/** @return whether the handle is valid relative to the given frame. */
-		[[nodiscard]] bool IsHandleSourceValid(
-			const FStateTreeInstanceStorage& InstanceStorage,
-			const FStateTreeExecutionFrame* ParentFrame,
-			const FStateTreeExecutionFrame& CurrentFrame,
-			const FStateTreeDataHandle Handle);
-
-		/** @return data view of the specified handle in temporary instance. */
-		[[nodiscard]] FStateTreeDataView GetTemporaryDataView(
-			FStateTreeInstanceStorage& InstanceStorage,
-			const FStateTreeExecutionFrame* ParentFrame,
-			const FStateTreeExecutionFrame& CurrentFrame,
-			const FStateTreeDataHandle Handle);
-	}
-
 	/** @return data view of the specified handle relative to the given frame. */
 	[[nodiscard]] UE_API FStateTreeDataView GetDataView(
 		FStateTreeInstanceStorage& InstanceStorage,
 		FStateTreeInstanceStorage* SharedInstanceStorage,
 		const FStateTreeExecutionFrame* ParentFrame,
 		const FStateTreeExecutionFrame& CurrentFrame,
-		const FStateTreeDataHandle Handle);
+		const FStateTreeDataHandle& Handle);
 
 	/** @return data view of the specified handle relative to the given frame, or tries to find a matching temporary instance. */
 	[[nodiscard]] UE_API FStateTreeDataView GetDataViewOrTemporary(
@@ -58,27 +43,12 @@ namespace UE::StateTree::InstanceData
 		FStateTreeInstanceStorage* SharedInstanceStorage,
 		const FStateTreeExecutionFrame* ParentFrame,
 		const FStateTreeExecutionFrame& CurrentFrame,
-		const FStateTreeDataHandle Handle);
+		const FStateTreeDataHandle& Handle);
 }
-
-/** Wrapper class to store an object amongst the structs. */
-USTRUCT()
-struct FStateTreeInstanceObjectWrapper
-{
-	GENERATED_BODY()
-
-	FStateTreeInstanceObjectWrapper() = default;
-	FStateTreeInstanceObjectWrapper(UObject* Object)
-		: InstanceObject(Object)
-	{}
-	
-	UPROPERTY()
-	TObjectPtr<UObject> InstanceObject = nullptr;
-};
 
 /**
  * Holds temporary instance data created during state selection.
- * The data is identified by Frame (StateTree + RootState) and DataHandle.
+ * The data is identified by Frame and DataHandle.
  */
 USTRUCT()
 struct FStateTreeTemporaryInstanceData
@@ -276,6 +246,24 @@ struct FStateTreeInstanceStorage
 		return ExecutionState;
 	}
 
+	/** @return the storage's execution runtime data for the state tree. */
+	[[nodiscard]] const UE::StateTree::InstanceData::FInstanceContainer& GetExecutionRuntimeData() const
+	{
+		return ExecutionRuntimeData;
+	}
+
+	/** @return the storage's execution runtime data for the state tree. */
+	[[nodiscard]] UE::StateTree::InstanceData::FInstanceContainer& GetExecutionRuntimeData()
+	{
+		return ExecutionRuntimeData;
+	}
+
+	/**
+	 * Add or reuse the execution runtime data for the state tree.
+	 * Return the base index for the execution runtime data.
+	 */
+	[[nodiscard]] UE_API int32 AddExecutionRuntimeData(TNotNull<UObject*> Owner, UE::StateTree::FExecutionFrameHandle FrameHandle);
+
 	/**
 	 * Adds temporary instance data associated with specified frame and data handle.
 	 * @returns mutable struct view to the instance.
@@ -313,7 +301,7 @@ struct FStateTreeInstanceStorage
 	}
 
 	/** @return a unique number used to make active frame id and active state id. */
-	UE_API uint32 GenerateUniqueId();
+	UE_API uint32 GenerateUniqueId(); //@TODO rename to GenerateUniqueID
 
 	/** Note, called by FStateTreeInstanceData. */
 	UE_API void AddStructReferencedObjects(FReferenceCollector& Collector);
@@ -337,13 +325,37 @@ struct FStateTreeInstanceStorage
 	UE_API UE::StateTree::Debug::FRuntimeValidation GetRuntimeValidation() const;
 
 protected:
-	/** Struct instances (Not transient, as we use FStateTreeInstanceData to store default values for instance data) */
+	/**
+	 * Struct for global and active instances.
+	 * The buffer format is:
+	 *  for each frames
+	 *    Global parameters, if it's a global frame.
+	 *    Global node instances, if it's a global frame. (evaluator, global tasks)
+	 *    Active state parameters
+	 *    Active node instances (tasks)
+	 * @note Not transient, as we use FStateTreeInstanceData to store default values for instance data.
+	 */
 	UPROPERTY()
 	FInstancedStructContainer InstanceStructs;
 
 	/** Execution state of the state tree instance. */
 	UPROPERTY(Transient)
 	FStateTreeExecutionState ExecutionState;
+
+	/**
+	 * Struct for the execution runtime data.
+	 * They stay alive until the owning execution context stops.
+	 */
+	UPROPERTY(Transient)
+	UE::StateTree::InstanceData::FInstanceContainer ExecutionRuntimeData;
+
+	/** Info to find the index where the execution runtime data starts for a specific state tree. */
+	struct FExecutionRuntimeInfo
+	{
+		FObjectKey StateTree;
+		int32 StartIndex = 0;
+	};
+	TArray<FExecutionRuntimeInfo, TInlineAllocator<1>> ExecutionRuntimeDataInfos;
 
 	/** Temporary instances */
 	UPROPERTY(Transient)
@@ -372,7 +384,7 @@ protected:
 	 * The instance data supports multiple reader threads or a single writer thread.
 	 * The detector supports recursive access.
 	 */
-	UE_MT_DECLARE_MRSW_RECURSIVE_ACCESS_DETECTOR(AccessDetector)
+	UE_MT_DECLARE_MRSW_RECURSIVE_ACCESS_DETECTOR(AccessDetector);
 
 	/* True if the storage owns the event queue. */
 	bool bIsOwningEventQueue = true;

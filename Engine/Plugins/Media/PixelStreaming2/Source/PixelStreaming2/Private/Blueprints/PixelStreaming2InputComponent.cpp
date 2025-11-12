@@ -9,6 +9,9 @@
 #include "Logging.h"
 #include "PixelStreaming2Common.h"
 #include "PixelStreaming2Utils.h"
+#include "PixelStreaming2InputEnums.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(PixelStreaming2InputComponent)
 
 UPixelStreaming2Input::UPixelStreaming2Input(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)

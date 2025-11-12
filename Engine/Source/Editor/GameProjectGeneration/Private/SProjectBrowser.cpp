@@ -47,6 +47,7 @@
 #include "Misc/MessageDialog.h"
 #include "Misc/OutputDeviceRedirector.h"
 #include "Misc/Paths.h"
+#include "Misc/StringOutputDevice.h"
 #include "Misc/UProjectInfo.h"
 #include "Modules/ModuleManager.h"
 #include "PlatformInfo.h"
@@ -221,7 +222,7 @@ public:
 							.Padding(FMargin(0))
 							[
 								SNew(SImage)
-								.Image(ProjectItem->ProjectThumbnail ? ProjectItem->ProjectThumbnail.Get() : FAppStyle::Get().GetBrush("UnrealDefaultThumbnail"))
+								.Image(ProjectItem->ProjectThumbnail ? ProjectItem->ProjectThumbnail.Get() : FAppStyle::Get().GetBrush("UnrealDefaultThumbnailRounded"))
 								.ColorAndOpacity(FAppStyle::Get().GetSlateColor("Colors.Foreground"))
 							]
 						]
@@ -377,6 +378,10 @@ void SProjectBrowser::Construct( const FArguments& InArgs )
 		.OnContextMenuOpening(this, &SProjectBrowser::OnGetContextMenuContent)
 		.OnMouseButtonDoubleClick(this, &SProjectBrowser::HandleProjectItemDoubleClick)
 		.OnSelectionChanged(this, &SProjectBrowser::HandleProjectViewSelectionChanged)
+		.AllowOverscroll(InArgs._AllowScrolling ? EAllowOverscroll::Yes : EAllowOverscroll::No)
+		.ConsumeMouseWheel(InArgs._AllowScrolling ? EConsumeMouseWheel::Always : EConsumeMouseWheel::Never)
+		.ScrollbarVisibility(InArgs._AllowScrolling ? EVisibility::Visible : EVisibility::Collapsed)
+		.WheelScrollMultiplier(InArgs._AllowScrolling ? GetGlobalScrollAmount() : 0.f)
 		.ItemHeight(ProjectBrowserDefs::ProjectTileHeight+9)
 		.ItemWidth(ProjectBrowserDefs::ProjectTileWidth+9);
 
@@ -429,7 +434,9 @@ void SProjectBrowser::Construct( const FArguments& InArgs )
 		+ SVerticalBox::Slot()
 		.AutoHeight()
 		[
-			SNew(SHorizontalBox)	
+			SNew(SHorizontalBox)
+			.Visibility(InArgs._ShowHeaderBar ? EVisibility::Visible : EVisibility::Collapsed)
+
 			+ SHorizontalBox::Slot()
 			.Padding(FMargin(0, 0, 5.f, 5))
 			.VAlign(VAlign_Center)
@@ -1257,7 +1264,10 @@ void SProjectBrowser::OnFilterTextChanged(const FText& InText)
 void SProjectBrowser::OnAutoloadLastProjectChanged(ECheckBoxState NewState)
 {
 	UEditorSettings *Settings = GetMutableDefault<UEditorSettings>();
+
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	Settings->bLoadTheMostRecentlyLoadedProjectAtStartup = (NewState == ECheckBoxState::Checked);
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 	FProperty* AutoloadProjectProperty = FindFProperty<FProperty>(Settings->GetClass(), "bLoadTheMostRecentlyLoadedProjectAtStartup");
 	if (AutoloadProjectProperty != NULL)

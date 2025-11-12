@@ -125,6 +125,14 @@ public:
 	*/
 	virtual bool IsSceneOpened() const = 0;
 
+	/**
+	* Returns true if media can be used.
+	*
+	* Note: DCRA media is available only in cluster mode
+	* and should be ignored during preview rendering.
+	*/
+	virtual bool IsMediaAvailable() const = 0;
+
 	/** Returns true if preview rendering mode is used. */
 	virtual bool IsPreviewRendering() const = 0;
 
@@ -133,7 +141,32 @@ public:
 
 	/** Returns true if the DCRA preview feature in Standalone/Package builds is used. */
 	virtual bool IsPreviewInGameEnabled() const = 0;
-	
+
+	/**
+	* Returns true if this DCRA is under an exclusive lock.
+	* While exclusively locked:
+	*  - No proxy actors may use this DCRA simultaneously.
+	*  - Default scene preview rendering is disabled.
+	*  - PIE rendering is disabled.
+	*
+	* Intended for scenarios where a system (e.g. Movie Render Queue) requires
+	* sole ownership of the DCRA without interference.
+	*/
+	virtual bool IsExclusiveLocked() const = 0;
+
+	/**
+	 * Checks whether the current cluster node is rendering offscreen (headless).
+	 * 
+	 * Note: The DCRA can render in both Preview and Runtime Cluster modes at the same time.
+	 *       This is why this function is DCRA-specific rather than global.
+	 *
+	 * Usage:
+	 *   - Editor/In-Game Preview: Determined by UDisplayClusterConfigurationClusterNode::bRenderHeadless
+	 *   - Cluster Runtime:        Determined by the "RenderOffscreen" command-line argument
+	 *
+	 * @return true if rendering offscreen (headless), false otherwise.
+	 */
+	virtual bool IsClusterNodeRenderingOffscreen() const = 0;
 
 	/** Returns the rendering mode for PIE. */
 	virtual EDisplayClusterRenderFrameMode GetRenderModeForPIE() const = 0;

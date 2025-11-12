@@ -21,6 +21,7 @@ FLightSceneProxy::FLightSceneProxy(const ULightComponent* InLightComponent)
 	, SceneInterface(InLightComponent->GetScene())
 	, IndirectLightingScale(InLightComponent->IndirectLightingIntensity)
 	, VolumetricScatteringIntensity(FMath::Max(InLightComponent->VolumetricScatteringIntensity, 0.0f))
+	, RayEndBias(InLightComponent->bOverrideRayEndBias ? FMath::Max(InLightComponent->RayEndBias, 0.0f) : -1.0f)
 	, ShadowResolutionScale(InLightComponent->ShadowResolutionScale)
 	, ShadowBias(InLightComponent->ShadowBias)
 	, ShadowSlopeBias(InLightComponent->ShadowSlopeBias)
@@ -197,4 +198,37 @@ FSphere FLightSceneProxy::GetBoundingSphere() const
 FTexture* FLightSceneProxy::GetIESTextureResource() const
 {
 	return IESTexture ? IESTexture->GetResource() : nullptr;
+}
+
+void FLightSceneProxy::SetTransmission_GameThread(const ULightComponent* Component)
+{
+	ENQUEUE_RENDER_COMMAND(FSetTransmissionCommand)(
+		[Proxy = this, ComponentTransmission = Component->bTransmission, ComponentCastsShadow = Component->CastShadows && Component->CastDynamicShadows](FRHICommandList& RHICmdList)
+	{
+		if (ComponentCastsShadow && IsMobilePlatform(Proxy->SceneInterface->GetShaderPlatform()))
+		{
+			Proxy->bTransmission = false;
+		}
+		else
+		{
+			Proxy->bTransmission = ComponentTransmission && Proxy->bCastDynamicShadow && !Proxy->bStaticShadowing;
+		}
+	});
+}
+
+void FLightSceneProxy::SetLightFunctionMaterial_GameThread(const ULightComponent* Component)
+{
+	const FMaterialRenderProxy* NewLightFunctionMaterial = nullptr;
+
+	if (Component->LightFunctionMaterial &&
+		Component->LightFunctionMaterial->GetMaterial()->MaterialDomain == MD_LightFunction)
+	{
+		NewLightFunctionMaterial = Component->LightFunctionMaterial->GetRenderProxy();
+	}
+
+	ENQUEUE_RENDER_COMMAND(FUpdateTransmissionCommand)(
+		[Proxy = this, NewLightFunctionMaterial](FRHICommandList& RHICmdList)
+	{
+		Proxy->LightFunctionMaterial = NewLightFunctionMaterial;
+	});
 }

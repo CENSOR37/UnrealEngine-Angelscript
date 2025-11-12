@@ -338,6 +338,55 @@ export void NNERuntimeBasicCPUOperatorMemoryCellUpdateOutput(
 	}
 }
 
+export void NNERuntimeBasicCPUOperatorGRUMaskInput(
+	uniform float Masked[],
+	uniform const float InputMemory[],
+	uniform const float RememberGate[],
+	uniform const int BatchSize,
+	uniform const int OutputSize,
+	uniform const int InputSize,
+	uniform const int MaskedStride,
+	uniform const int InputMemoryStride,
+	uniform const int RememberGateStride)
+{
+	foreach(BatchIdx = 0 ... BatchSize, Idx = 0 ... InputSize)
+	{
+		Masked[BatchIdx * MaskedStride + Idx] = InputMemory[BatchIdx * InputMemoryStride + Idx];
+	}
+
+	foreach(BatchIdx = 0 ... BatchSize, Idx = 0 ... OutputSize)
+	{
+		Masked[BatchIdx * MaskedStride + InputSize + Idx] =
+			NNERuntimeBasicCPUSigmoid(RememberGate[BatchIdx * RememberGateStride + Idx]) *
+			InputMemory[BatchIdx * InputMemoryStride + InputSize + Idx];
+	}
+}
+
+export void NNERuntimeBasicCPUOperatorGRUCellUpdateOutput(
+	uniform float OutputMemory[],
+	uniform const float InputMemory[],
+	uniform const float UpdateGate[],
+	uniform const float ActivationGate[],
+	uniform const int BatchSize,
+	uniform const int OutputSize,
+	uniform const int InputSize,
+	uniform const int OutputMemoryStride,
+	uniform const int InputMemoryStride,
+	uniform const int UpdateGateStride,
+	uniform const int ActivationGateStride)
+{
+	foreach(BatchIdx = 0 ... BatchSize, Idx = 0 ... OutputSize)
+	{
+		const float MemoryValue = InputMemory[BatchIdx * InputMemoryStride + InputSize + Idx];
+		const float UpdateGateValue = NNERuntimeBasicCPUSigmoid(UpdateGate[BatchIdx * UpdateGateStride + Idx]);
+		const float ActivationGateValue = NNERuntimeBasicCPUTanH(ActivationGate[BatchIdx * ActivationGateStride + Idx]);
+		const float OutputValue = (1.0f - UpdateGateValue) * MemoryValue + UpdateGateValue * ActivationGateValue;
+
+		OutputMemory[BatchIdx * OutputMemoryStride + Idx] = OutputValue;
+		OutputMemory[BatchIdx * OutputMemoryStride + OutputSize + Idx] = OutputValue;
+	}
+}
+
 export void NNERuntimeBasicCPUOperatorAggregateGatherElements(
 	uniform float OutputBuffer[],
 	uniform const float InputBuffer[],
@@ -640,5 +689,133 @@ export void NNERuntimeBasicCPUOperatorLayerFiLM(
 			(InputOutput[BatchIdx * InputOutputStride + Idx] *
 				Condition[BatchIdx * ConditionStride + Idx]) +
 			Condition[BatchIdx * ConditionStride + InputOutputNum + Idx];
+	}
+}
+
+export void NNERuntimeBasicCPUOperatorConv1d(
+	uniform float Output[],
+	uniform const float Input[],
+	uniform const float Weights[],
+	uniform const float Biases[],
+	uniform const int BatchNum,
+	uniform const int InChannelsNum,
+	uniform const int OutChannelsNum,
+	uniform const int InputNum,
+	uniform const int KernelSize,
+	uniform const int Padding,
+	uniform const int PaddingMode,
+	uniform const int OutputStride,
+	uniform const int InputStride)
+{
+	uniform int OutputNum = InputNum + 2 * Padding - KernelSize + 1;
+
+	for (uniform int BatchIdx = 0; BatchIdx < BatchNum; BatchIdx++)
+	{
+		uniform const float* InputItr = Input + BatchIdx * InputStride;
+		uniform float* OutputItr = Output + BatchIdx * OutputStride;
+
+		for (uniform int OutChannelsIdx = 0; OutChannelsIdx < OutChannelsNum; OutChannelsIdx++)
+		{
+			uniform const float* WeightsItr = Weights + OutChannelsIdx * InChannelsNum * KernelSize;
+			uniform float* OutChannelsItr = OutputItr + OutChannelsIdx * OutputNum;
+			uniform float Bias = Biases[OutChannelsIdx];
+
+			foreach (OutputIdx = 0 ... OutputNum)
+			{
+				float Sum = Bias;
+
+				for (uniform int InChannelsIdx = 0; InChannelsIdx < InChannelsNum; InChannelsIdx++)
+				{
+					uniform const float* WeightsInChannelsItr = WeightsItr + InChannelsIdx * KernelSize;
+					uniform const float* InChannelsItr = InputItr + InChannelsIdx * InputNum;
+
+					if (PaddingMode == 0) //Zeros
+					{
+						for (uniform int KernelIdx = 0; KernelIdx < KernelSize; KernelIdx++)
+						{
+							int Idx = OutputIdx + KernelIdx - Padding;
+							float Val = (Idx < 0 || Idx >= InputNum) ? 0.0f : InChannelsItr[Idx];
+							Sum += Val * WeightsInChannelsItr[KernelIdx];
+						}
+					}
+					else if (PaddingMode == 1) //Circular
+					{
+						for (uniform int KernelIdx = 0; KernelIdx < KernelSize; KernelIdx++)
+						{
+							int Idx = OutputIdx + KernelIdx - Padding;
+							#pragma ignore warning
+							Idx = Idx % InputNum;
+							if (Idx < 0) {Idx += InputNum;}
+							#pragma ignore warning
+							Sum += InChannelsItr[Idx] * WeightsInChannelsItr[KernelIdx];
+						}
+					}
+				}
+				OutChannelsItr[OutputIdx] = Sum;
+			}
+		}
+	}
+}
+
+
+export void NNERuntimeBasicCPUOperatorConv2d(
+	uniform float Output[],
+	uniform const float Input[],
+	uniform const float Weights[],
+	uniform const float Biases[],
+	uniform const int BatchNum,
+	uniform const int InChannelsNum,
+	uniform const int OutChannelsNum,
+	uniform const int InputHeight,
+	uniform const int InputWidth,
+	uniform const int KernelSize,
+	uniform const int Stride,
+	uniform const int Padding,
+	uniform const int PaddingMode,
+	uniform const int OutputStride,
+	uniform const int InputStride)
+{
+	uniform int OutputHeight = (InputHeight + 2 * Padding - KernelSize) / Stride + 1;
+	uniform int OutputWidth = (InputWidth + 2 * Padding - KernelSize) / Stride + 1;
+
+	for (uniform int BatchIdx = 0; BatchIdx < BatchNum; BatchIdx++)
+	{
+		uniform const float* InputBatchItr = Input + BatchIdx * InputStride;
+		uniform float* OutputBatchItr = Output + BatchIdx * OutputStride;
+
+		for (uniform int OutChannelsIdx = 0; OutChannelsIdx < OutChannelsNum; OutChannelsIdx++)
+		{
+			uniform const float* WeightsItr = Weights + OutChannelsIdx * InChannelsNum * KernelSize * KernelSize;
+			uniform float Bias = Biases[OutChannelsIdx];
+
+			foreach (OutputHeightIdx = 0 ... OutputHeight, OutputWidthIdx = 0 ... OutputWidth)
+			{
+                float Sum = Bias;
+
+                for (uniform int InChannelsIdx = 0; InChannelsIdx < InChannelsNum; InChannelsIdx++)
+                {
+                    uniform const float* WeightsInChannelsItr = WeightsItr + InChannelsIdx * KernelSize * KernelSize;
+                    uniform const float* InChannelsItr = InputBatchItr + InChannelsIdx * InputHeight * InputWidth;
+
+                    for (uniform int KernelHeight = 0; KernelHeight < KernelSize; KernelHeight++)
+                    {
+                        for (uniform int KernelWidth = 0; KernelWidth < KernelSize; KernelWidth++)
+                        {
+                            int HeightIdx = OutputHeightIdx * Stride + KernelHeight - Padding;
+                            int WidthIdx = OutputWidthIdx * Stride + KernelWidth - Padding;
+                            
+                            float Val = 0.0f;
+                            if (HeightIdx >= 0 && HeightIdx < InputHeight && WidthIdx >= 0 && WidthIdx < InputWidth)
+                            {
+								#pragma ignore warning
+                                Val = InChannelsItr[HeightIdx * InputWidth + WidthIdx];
+                            }
+                            Sum += Val * WeightsInChannelsItr[KernelHeight * KernelSize + KernelWidth];
+                        }
+                    }
+                }
+                OutputBatchItr[OutChannelsIdx * OutputHeight * OutputWidth + OutputHeightIdx * OutputWidth + OutputWidthIdx] = Sum;
+			}
+		}
 	}
 }

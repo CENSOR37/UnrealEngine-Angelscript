@@ -4,6 +4,8 @@
 #include "MoverComponent.h"
 #include "MoverModule.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(MovementModifier)
+
 const float MovementModifier_InvalidTime = -UE_BIG_NUMBER;
 
 void FMovementModifierHandle::GenerateHandle()
@@ -37,7 +39,19 @@ void FMovementModifierBase::EndModifier(UMoverComponent* MoverComp, const FMover
 	OnEnd(MoverComp, TimeStep, SyncState, AuxState);
 }
 
-bool FMovementModifierBase::IsFinished(float CurrentSimTimeMs) const
+void FMovementModifierBase::StartModifier_Async(const FMovementModifierParams_Async& Params)
+{
+	check(Params.TimeStep);
+	StartSimTimeMs = Params.TimeStep->BaseSimTimeMs;
+	OnStart_Async(Params);
+}
+
+void FMovementModifierBase::EndModifier_Async(const FMovementModifierParams_Async& Params)
+{
+	OnEnd_Async(Params);
+}
+
+bool FMovementModifierBase::IsFinished(double CurrentSimTimeMs) const
 {
 	const bool bHasStarted = (StartSimTimeMs >= 0.f);
 	const bool bTimeExpired = bHasStarted && (DurationMs > 0.f) && (StartSimTimeMs + DurationMs <= CurrentSimTimeMs);
@@ -121,18 +135,39 @@ void FMovementModifierGroup::CancelModifierFromHandle(const FMovementModifierHan
 		}
 	}
 
-	for (TSharedPtr<FMovementModifierBase> QueuedModifier : QueuedModifiers)
-	{
-		if (HandleToCancel == QueuedModifier->GetHandle())
+	QueuedModifiers.RemoveAll([HandleToCancel](const TSharedPtr<FMovementModifierBase>& Modifier)
 		{
-			QueuedModifier->DurationMs = 0;
+			return (!Modifier.IsValid() || HandleToCancel == Modifier->GetHandle());
+		});
+
+}
+
+void FMovementModifierGroup::CancelModifiersByTag(FGameplayTag Tag, bool bRequiresExactMatch)
+{
+	for (TSharedPtr<FMovementModifierBase> ActiveModifier : ActiveModifiers)
+	{
+		if (ActiveModifier.IsValid() && ActiveModifier->HasGameplayTag(Tag, bRequiresExactMatch))
+		{
+			ActiveModifier->DurationMs = 0;
 		}
 	}
+
+	QueuedModifiers.RemoveAll([Tag, bRequiresExactMatch](const TSharedPtr<FMovementModifierBase>& Modifier)
+		{
+			return (!Modifier.IsValid() || Modifier->HasGameplayTag(Tag, bRequiresExactMatch));
+		});
 }
+
 
 TArray<TSharedPtr<FMovementModifierBase>> FMovementModifierGroup::GenerateActiveModifiers(UMoverComponent* MoverComp, const FMoverTimeStep& TimeStep, const FMoverSyncState& SyncState, const FMoverAuxStateContext& AuxState)
 {
 	FlushModifierArrays(MoverComp, TimeStep, SyncState, AuxState);
+	return ActiveModifiers;
+}
+
+TArray<TSharedPtr<FMovementModifierBase>> FMovementModifierGroup::GenerateActiveModifiers_Async(const FMovementModifierParams_Async& Params)
+{
+	FlushModifierArrays_Async(Params);
 	return ActiveModifiers;
 }
 
@@ -250,6 +285,36 @@ bool FMovementModifierGroup::operator!=(const FMovementModifierGroup& Other) con
 	return !(FMovementModifierGroup::operator==(Other));
 }
 
+
+bool FMovementModifierGroup::HasSameContents(const FMovementModifierGroup& Other) const
+{
+	// Only compare the types of modifiers contained, not the state
+	if (ActiveModifiers.Num() != Other.ActiveModifiers.Num() ||
+		QueuedModifiers.Num() != Other.QueuedModifiers.Num())
+	{
+		return false;
+	}
+
+	for (int32 i = 0; i < ActiveModifiers.Num(); ++i)
+	{
+		if (ActiveModifiers[i]->GetScriptStruct() != Other.ActiveModifiers[i]->GetScriptStruct())
+		{
+			return false;
+		}
+	}
+
+	for (int32 i = 0; i < QueuedModifiers.Num(); ++i)
+	{
+		if (QueuedModifiers[i]->GetScriptStruct() != Other.QueuedModifiers[i]->GetScriptStruct())
+		{
+			return false;
+		}
+	}
+
+	return true;
+}
+
+
 void FMovementModifierGroup::AddStructReferencedObjects(FReferenceCollector& Collector) const
 {
 	for (const TSharedPtr<FMovementModifierBase>& Modifier : ActiveModifiers)
@@ -309,7 +374,7 @@ void FMovementModifierGroup::FlushModifierArrays(UMoverComponent* MoverComp, con
 	// Make any queued moves active
 	for (TSharedPtr<FMovementModifierBase>& QueuedModifier : QueuedModifiers)
 	{
-		bool bModidiferAlreadyActive = false;
+		bool bModifierAlreadyActive = false;
 		for (TSharedPtr<FMovementModifierBase>& ActiveModifier : ActiveModifiers)
 		{
 			// We don't really need to assign the QueuedModifier a start time but it would help if modifiers are compared based off of start time as well
@@ -319,15 +384,67 @@ void FMovementModifierGroup::FlushModifierArrays(UMoverComponent* MoverComp, con
 			if (QueuedModifier->Matches(ActiveModifier.Get()))
 			{
 				ActiveModifier->OverwriteHandleIfInvalid(QueuedModifier->GetHandle());
-				bModidiferAlreadyActive = true;
+				bModifierAlreadyActive = true;
 				break;
 			}
 		}
 
-		if (!bModidiferAlreadyActive)
+		if (!bModifierAlreadyActive)
 		{
 			ActiveModifiers.Add(QueuedModifier);
 			QueuedModifier->StartModifier(MoverComp, TimeStep, SyncState, AuxState);
+		}
+	}
+
+	QueuedModifiers.Empty();
+}
+
+void FMovementModifierGroup::FlushModifierArrays_Async(const FMovementModifierParams_Async& Params)
+{
+	check(Params.TimeStep);
+
+	// Remove any finished moves
+	ActiveModifiers.RemoveAll([Params, this]
+	(const TSharedPtr<FMovementModifierBase>& Modifier)
+		{
+			if (Modifier.IsValid())
+			{
+				if (Modifier->IsFinished(Params.TimeStep->BaseSimTimeMs))
+				{
+					Modifier->EndModifier_Async(Params);
+					return true;
+				}
+			}
+			else
+			{
+				return true;
+			}
+
+			return false;
+		});
+
+	// Make any queued moves active
+	for (TSharedPtr<FMovementModifierBase>& QueuedModifier : QueuedModifiers)
+	{
+		bool bModifierAlreadyActive = false;
+		for (TSharedPtr<FMovementModifierBase>& ActiveModifier : ActiveModifiers)
+		{
+			// We don't really need to assign the QueuedModifier a start time but it would help if modifiers are compared based off of start time as well
+			QueuedModifier->StartSimTimeMs = Params.TimeStep->BaseSimTimeMs;
+
+			// We only want to queue this queued modifier if it wasn't already added from state received from authority. If we already have the modifier just assign it a handle since it's already been activated.
+			if (QueuedModifier->Matches(ActiveModifier.Get()))
+			{
+				ActiveModifier->OverwriteHandleIfInvalid(QueuedModifier->GetHandle());
+				bModifierAlreadyActive = true;
+				break;
+			}
+		}
+
+		if (!bModifierAlreadyActive)
+		{
+			ActiveModifiers.Add(QueuedModifier);
+			QueuedModifier->StartModifier_Async(Params);
 		}
 	}
 
@@ -434,3 +551,31 @@ void FMovementModifierGroup::Reset()
 	ActiveModifiers.Empty();
 }
 
+bool FMovementModifierGroup::ShouldReconcile(const FMovementModifierGroup& Other) const
+{
+	// Only compare the types of modifiers contained, not the state
+	if (ActiveModifiers.Num() != Other.ActiveModifiers.Num() ||
+		QueuedModifiers.Num() != Other.QueuedModifiers.Num())
+	{
+		return true;
+	}
+
+
+	for (int32 i = 0; i < ActiveModifiers.Num(); ++i)
+	{
+		if (ActiveModifiers[i]->GetScriptStruct() != Other.ActiveModifiers[i]->GetScriptStruct())
+		{
+			return true;
+		}
+	}
+
+	for (int32 i = 0; i < QueuedModifiers.Num(); ++i)
+	{
+		if (QueuedModifiers[i]->GetScriptStruct() != Other.QueuedModifiers[i]->GetScriptStruct())
+		{
+			return true;
+		}
+	}
+
+	return false;
+}

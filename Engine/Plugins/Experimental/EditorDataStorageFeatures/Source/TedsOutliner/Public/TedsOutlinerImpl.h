@@ -5,14 +5,38 @@
 #include "Elements/Interfaces/TypedElementDataStorageInterface.h"
 #include "ISceneOutlinerHierarchy.h"
 #include "ISceneOutlinerMode.h"
+#include "Columns/TedsOutlinerColumns.h"
 #include "Elements/Columns/TypedElementHiearchyColumns.h"
+#include "Elements/Framework/TypedElementRowHandleArrayView.h"
 #include "Elements/Interfaces/TypedElementDataStorageUiInterface.h"
+#include "Elements/Framework/TypedElementQueryBuilder.h"
+#include "TedsOutlinerFilter.h"
+
+#define UE_API TEDSOUTLINER_API
 
 namespace UE::Editor::DataStorage
 {
+	namespace QueryStack
+	{
+		class FRowOrderInversionNode;
+		class FRowSortNode;
+		class FRowHandleSortNode;
+		class FRowQueryResultsNode;
+		class IQueryNode;
+		class FRowMonitorNode;
+		class FRowMergeNode;
+		class FRowFilterNode;
+		class IRowNode;
+	}
+
 	class IUiProvider;
 	class ICompatibilityProvider;
 } // namespace UE::Editor::DataStorage
+
+namespace UE::Editor::Outliner
+{
+	class FRowMapNode;
+}
 
 struct FTypedElementWidgetConstructor;
 class SWidget;
@@ -84,16 +108,17 @@ struct FTedsOutlinerParams
 
 	SSceneOutliner* SceneOutliner;
 
-	// The query description that will be used to populate rows in the TEDS-Outliner
-	TAttribute<DataStorage::FQueryDescription> QueryDescription;
-	
-	// TEDS queries that will be used to create filters in this Outliner
-	// TEDS-Outliner TODO: Can we consolidate this with the SceneOutliner API to create filters? Currently has to be separate because FTEDSOutlinerFilter
-	// needs a reference to the mode which is not possible since filters with the Outliner API are added before the mode is init
-	TMap<FName, const DataStorage::FQueryDescription> FilterQueries;
+	// The query description that will be used to populate rows in the TEDS Outliner
+	DataStorage::FQueryDescription QueryDescription;
 
-	// If true, this Outliner will automatically add all TEDS tags and columns as filters
-	bool bUseDefaultTedsFilters;
+	// The query description that will be used to populate the initial columns in the TEDS Outliner
+	DataStorage::FQueryDescription ColumnQueryDescription;
+	
+	// TEDS Filters that utilize QueryDescriptions or QueryFunctions in this TEDS Outliner
+	TArray<FTedsFilterData> Filters;
+
+	// Class types to create filters for in this TEDS Outliner
+	TArray<UClass*> ClassFilters;
 
 	// If true, this Outliner will include a column for row handle
 	bool bShowRowHandleColumn;
@@ -125,89 +150,111 @@ struct FTedsOutlinerParams
 // This class is meant to be a model to hold functionality to create a "table viewer" in TEDS that can be
 // attached to any view/UI.
 // TEDS-Outliner TODO: This class still has a few outliner implementation details leaking in that should be removed
-class TEDSOUTLINER_API FTedsOutlinerImpl : public TSharedFromThis<FTedsOutlinerImpl>
+class FTedsOutlinerImpl : public TSharedFromThis<FTedsOutlinerImpl>
 {
 
 public:
 	// Helper function to create a label widget for a given row
-	static TSharedRef<SWidget> CreateLabelWidget(
+	static UE_API TSharedRef<SWidget> CreateLabelWidget(
 		DataStorage::ICoreProvider& Storage,
 		DataStorage::IUiProvider& StorageUi,
-		ISceneOutliner& Outliner,
-		DataStorage::IUiProvider::FPurposeID LabelWidgetPurpose,
-		DataStorage::RowHandle Row,
+		const DataStorage::IUiProvider::FPurposeID& Purpose,
+		DataStorage::RowHandle TargetRow,
+		ISceneOutlinerTreeItem& TreeItem,
 		const STableRow<FSceneOutlinerTreeItemPtr>& RowItem,
-		bool bIsInteractable = true);
+		bool bInteractable = true);
 
-	FTedsOutlinerImpl(const FTedsOutlinerParams& InParams, ISceneOutlinerMode* InMode);
-	virtual ~FTedsOutlinerImpl();
+	UE_API FTedsOutlinerImpl(const FTedsOutlinerParams& InParams, ISceneOutlinerMode* InMode, bool bInHybridMode);
+	UE_API virtual ~FTedsOutlinerImpl();
 
-	void Init();
+	UE_API void Init();
+	UE_API void OnMonitoredRowsAdded(DataStorage::FRowHandleArrayView InRows);
+	UE_API void OnMonitoredRowsRemoved(DataStorage::FRowHandleArrayView InRows);
 
 	// TEDS construct getters
-	DataStorage::ICoreProvider* GetStorage() const;
-	DataStorage::IUiProvider* GetStorageUI() const;
-	DataStorage::ICompatibilityProvider* GetStorageCompatibility() const;
+	UE_API DataStorage::ICoreProvider* GetStorage() const;
+	UE_API DataStorage::IUiProvider* GetStorageUI() const;
+	UE_API DataStorage::ICompatibilityProvider* GetStorageCompatibility() const;
 
-	TOptional<FName> GetSelectionSetName() const;
+	UE_API TOptional<FName> GetSelectionSetName() const;
 
 	// Delegate fired when the selection in TEDS changes, only if SelectionSetName is set
-	DECLARE_MULTICAST_DELEGATE(FOnTedsOutlinerSelectionChanged)
-	FOnTedsOutlinerSelectionChanged& OnSelectionChanged();
+	UE_API FOnTedsOutlinerSelectionChanged& OnSelectionChanged();
 
 	// Delegate fired when the hierarchy changes due to item addition/removal/move
-	ISceneOutlinerHierarchy::FHierarchyChangedEvent& OnHierarchyChanged();
+	UE_API ISceneOutlinerHierarchy::FHierarchyChangedEvent& OnHierarchyChanged();
 
 	// Delegate to check if a certain outliner item is compatible with this TEDS Outliner Impl - set by the system using FTedsOutlinerImpl
 	DECLARE_DELEGATE_RetVal_OneParam(bool, FIsItemCompatible, const ISceneOutlinerTreeItem&)
-	FIsItemCompatible& IsItemCompatible();
+	UE_API FIsItemCompatible& IsItemCompatible();
 
 	// Update the selection in TEDS to the input rows, only if SelectionSetName is set
-	void SetSelection(const TArray<DataStorage::RowHandle>& InSelectedRows);
+	UE_API void SetSelection(const TArray<DataStorage::RowHandle>& InSelectedRows);
 
 	// Helper function to create a label widget for a given row
-	TSharedRef<SWidget> CreateLabelWidgetForItem(DataStorage::RowHandle InRowHandle, const STableRow<FSceneOutlinerTreeItemPtr>& InRow, bool bIsInteractable = true) const;
+	UE_API TSharedRef<SWidget> CreateLabelWidgetForItem(DataStorage::RowHandle TargetRow, ISceneOutlinerTreeItem& TreeItem, const STableRow<FSceneOutlinerTreeItemPtr>& RowItem, bool bIsInteractable = true) const;
 
 	// Get the hierarchy data associated with this table viewer
-	const TOptional<FTedsOutlinerHierarchyData>& GetHierarchyData();
+	UE_API const TOptional<FTedsOutlinerHierarchyData>& GetHierarchyData();
 	
-	// Add an external query to the Outliner
-	void AddExternalQuery(FName QueryName, const DataStorage::FQueryDescription& InQueryDescription);
-	void RemoveExternalQuery(FName QueryName);
+	// Add an external query description to the Outliner
+	UE_API void AddExternalQuery(const FName& QueryName, const QueryHandle& InQueryHandle);
+	UE_API void RemoveExternalQuery(const FName& QueryName);
 
-	// Append all external queries into the given query
-	void AppendExternalQueries(DataStorage::FQueryDescription& OutQuery);
+	// Append all external queries into the given query description
+	UE_API void AppendExternalQueries(DataStorage::FQueryDescription& OutQuery);
 
-	// TEDS-Outliner TODO: This should live in TEDS long term
-	// Funtion to combine 2 queries (adds to second query to the first)
-	static void AppendQuery(DataStorage::FQueryDescription& Query1, const DataStorage::FQueryDescription& Query2);
+	// Add an external query function to the Outliner
+	UE_API void AddExternalQueryFunction(const FName& QueryName, const TQueryFunction<bool>& InQueryFunction);
+	UE_API void RemoveExternalQueryFunction(const FName& QueryName);
 
+	// Add an external class query function to the Outliner (uses OR) 
+	UE_API void AddClassQueryFunction(const FName& ClassName, const TQueryFunction<bool>& InClassQueryFunction);
+	UE_API void RemoveClassQueryFunction(const FName& ClassName);
+	
 	// Outliner specific functionality
-	void CreateItemsFromQuery(TArray<FSceneOutlinerTreeItemPtr>& OutItems, ISceneOutlinerMode* InMode) const;
-	void CreateChildren(const FSceneOutlinerTreeItemPtr& Item, TArray<FSceneOutlinerTreeItemPtr>& OutChildren) const;
+	UE_API void CreateItemsFromQuery(TArray<FSceneOutlinerTreeItemPtr>& OutItems, ISceneOutlinerMode* InMode);
+	UE_API void CreateChildren(const FSceneOutlinerTreeItemPtr& Item, TArray<FSceneOutlinerTreeItemPtr>& OutChildren) const;
 
 	// Get the parent row for a given row
-	DataStorage::RowHandle GetParentRow(DataStorage::RowHandle InRowHandle);
+	UE_API DataStorage::RowHandle GetParentRow(DataStorage::RowHandle InRowHandle);
 
-	bool ShouldForceShowParentRows();
+	UE_API bool ShouldForceShowParentRows() const;
+
+	// Refresh the primary query node and its filters; use instead of RecompileQueries if the queries have not changed 
+	UE_API void RefreshQueries() const;
 
 	// Recompile all queries used by this table viewer
-	void RecompileQueries();
+	UE_API void RecompileQueries();
 
 	// Unregister all queries used by this table viewer
-	void UnregisterQueries();
+	UE_API void UnregisterQueries();
+	
+	UE_API void Tick();
+
+	// Sorting delegates
+	bool IsSorting() const;
+	void OnSort(FName ColumnName, TSharedPtr<const DataStorage::FColumnSorterInterface> ColumnSorter, EColumnSortMode::Type Direction, 
+		EColumnSortPriority::Type Priority);
+	void SortItems(TArray<FSceneOutlinerTreeItemPtr>& Items, EColumnSortMode::Type Direction) const;
+
+	UE_API DataStorage::RowHandle GetOutlinerRowHandle() const;
 
 protected:
 	
-	void OnItemAdded(DataStorage::RowHandle ItemRowHandle);
-	void OnItemRemoved(DataStorage::RowHandle ItemRowHandle);
-	void ClearSelection() const;
-	void Tick();
+	UE_API void ClearSelection() const;
+	UE_API void PostDataStorageUpdate();
 
-	void CreateFilterQueries();
+	UE_API void CreateFilterQueries();
 
 	// Check if this row can be displayed in this table viewer
-	bool CanDisplayRow(DataStorage::RowHandle ItemRowHandle) const;
+	UE_API bool CanDisplayRow(DataStorage::RowHandle ItemRowHandle) const;
+
+	// Register this Teds Outliner with TEDS
+	UE_API void RegisterTedsOutliner();
+
+	UE_API void ClearColumns() const;
+	UE_API void RegenerateColumns();
 
 protected:
 	// TEDS Storage Constructs
@@ -219,23 +266,59 @@ protected:
 
 	// The purpose to use when generating widgets for row/column pairs through TEDS UI
 	DataStorage::IUiProvider::FPurposeID CellWidgetPurpose;
+	
+	// The purpose to use when generating widgets for headers pairs through TEDS UI
+	DataStorage::IUiProvider::FPurposeID HeaderWidgetPurpose;
 
 	// The purpose to use when generating widgets for the "Item Label" column through TEDS UI
 	DataStorage::IUiProvider::FPurposeID LabelWidgetPurpose;
 	
 	// Initial query provided by user
-	TAttribute<DataStorage::FQueryDescription> InitialQueryDescription;
+	DataStorage::FQueryDescription InitialQueryDescription;
 
-	// External queries that are currently active (e.g Filters)
-	TMap<FName, DataStorage::FQueryDescription> ExternalQueries;
+	// External query descriptions that are currently active (e.g Filters)
+	TMap<FName, TSharedPtr<DataStorage::QueryStack::IQueryNode>> ExternalQueries;
+	
+	// External query functions that are currently active (e.g Filters)
+    TMap<FName, DataStorage::Queries::TQueryFunction<bool>> ExternalQueryFunctions;
+
+	// External query functions used to filter by class, these are the only filters that use OR instead of AND
+	TMap<FName, DataStorage::Queries::TQueryFunction<bool>> ClassFilters;
+
+	// Array to store all filter nodes created from the active query functions
+	TArray<TSharedPtr<DataStorage::QueryStack::FRowFilterNode>> FilterNodes;
+
+	// Array to store all filter nodes created from the active class filters
+	TArray<TSharedPtr<DataStorage::QueryStack::FRowFilterNode>> ClassFilterNodes;
 
 	// Optional Hierarchy Data
 	TOptional<FTedsOutlinerHierarchyData> HierarchyData;
+	// The query stack node responsible for collecting all rows that match the initial query on FullRefresh()
+	TSharedPtr<DataStorage::QueryStack::FRowQueryResultsNode> InitialRowCollectorNode;
+	// The query stack node responsible for collecting all rows that match the composite query on FullRefresh()
+	TSharedPtr<DataStorage::QueryStack::FRowQueryResultsNode> CombinedRowCollectorNode;
 
-	// Querys to track row handle collection, addition and removal
-	DataStorage::QueryHandle RowHandleQuery = DataStorage::InvalidQueryHandle;
-	DataStorage::QueryHandle RowAdditionQuery = DataStorage::InvalidQueryHandle;
-	DataStorage::QueryHandle RowRemovalQuery = DataStorage::InvalidQueryHandle;
+	// The query stack node responsible for combining class filters - utilizes the unique merge approach (OR)
+	TSharedPtr<DataStorage::QueryStack::IRowNode> CombinedClassFilterRowNode;
+
+	// The query stack node responsible for combining all filters and queries as the 'final' node responsible
+	// for getting all desired rows - utilizes the repeating merge approach (AND)
+	TSharedPtr<DataStorage::QueryStack::IRowNode> FinalCombinedRowNode;
+
+	// The query stack node responsible for tracking and row addition/removals that happen in between refreshes
+	TSharedPtr<DataStorage::QueryStack::FRowMonitorNode> RowMonitorNode;
+
+	// A query stack node that keeps a copy of our rows sorted by row handle for faster search/lookup
+	TSharedPtr<DataStorage::QueryStack::FRowHandleSortNode> RowHandleSortNode;
+
+	// A query stack node that keeps a copy of our rows sorted by the actual column the user wants to sort by
+	TSharedPtr<DataStorage::QueryStack::FRowSortNode> RowPrimarySortingNode;
+
+	// Inverts the rows from the query stack when needed by the primary sort.
+	TSharedPtr<DataStorage::QueryStack::FRowOrderInversionNode> RowPrimaryInversionNode;
+
+	// A map of the row handle -> index in the sort node for lookup
+	TSharedPtr<FRowMapNode> RowSortMapNode;
 
 	// Query to get all child rows
 	DataStorage::QueryHandle ChildRowHandleQuery = DataStorage::InvalidQueryHandle;
@@ -277,7 +360,17 @@ protected:
 
 	// Addition and Label Updates are deferred because they access data storage implicitly
 	// Deletion is currently not deferred to work nicely with object lifecycles in some cases - but can be once everything goes through the query stack
-	TSet<DataStorage::RowHandle> RowsPendingAddition;
 	TSet<DataStorage::RowHandle> RowsPendingLabelUpdate;
+
+	// The Row Handle associated with this outliner
+	DataStorage::RowHandle OutlinerRowHandle = DataStorage::InvalidRowHandle;
+
+	// The columns currently being displayed by the Teds Outliner
+	TArray<FName> AddedColumns;
+
+	// Whether this is a hybrid outliner, i.e it is displaying TEDS rows and some non-TEDS items
+	bool bHybridMode;
 };
 } // namsepace UE::Editor::Outliner
+
+#undef UE_API

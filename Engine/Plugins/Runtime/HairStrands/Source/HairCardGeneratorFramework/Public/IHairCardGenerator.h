@@ -5,14 +5,16 @@
 #include "Features/IModularFeature.h"
 #include "Features/IModularFeatures.h" // for RegisterModularFeature()/UnregisterModularFeature()
 
+#define UE_API HAIRCARDGENERATORFRAMEWORK_API
+
 class  UGroomAsset;
 struct FHairGroupsCardsSourceDescription;
 class  UHairCardGenerationSettings;
 
-class HAIRCARDGENERATORFRAMEWORK_API IHairCardGenerator : public IModularFeature
+class IHairCardGenerator : public IModularFeature
 {
 public:
-	static const FName ModularFeatureName; // "HairCardGenerator"
+	static UE_API const FName ModularFeatureName; // "HairCardGenerator"
 
 	virtual bool GenerateHairCardsForLOD(UGroomAsset* Groom, FHairGroupsCardsSourceDescription& CardsDesc) = 0;
 
@@ -21,13 +23,15 @@ public:
 
 namespace HairCardGenerator_Utils
 {
-	FORCEINLINE void RegisterModularHairCardGenerator(IHairCardGenerator* Generator)
+	inline void RegisterModularHairCardGenerator(IHairCardGenerator* Generator)
 	{
 		IModularFeatures::Get().RegisterModularFeature(IHairCardGenerator::ModularFeatureName, Generator);
 	}
 
-	FORCEINLINE void UnregisterModularHairCardGenerator(IHairCardGenerator* Generator)
+	inline void UnregisterModularHairCardGenerator(IHairCardGenerator* Generator)
 	{
 		IModularFeatures::Get().UnregisterModularFeature(IHairCardGenerator::ModularFeatureName, Generator);
 	}
 }
+
+#undef UE_API

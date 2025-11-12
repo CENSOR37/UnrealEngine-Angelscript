@@ -8,6 +8,9 @@
 #include "Animation/AnimPoseSearchProvider.h"
 #include "Animation/AnimRootMotionProvider.h"
 #include "ChooserPropertyAccess.h"
+#include "UObject/FortniteMainBranchObjectVersion.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(AnimGraphNode_ChooserPlayer)
 
 #define LOCTEXT_NAMESPACE "AnimGraphNode_ChooserPlayer"
 
@@ -27,9 +30,34 @@ void UAnimGraphNode_ChooserPlayer::UpdateContextData()
 	}
 }
 
+void UAnimGraphNode_ChooserPlayer::Serialize(FArchive& Ar)
+{
+	// Handle change of default blend type
+	Ar.UsingCustomVersion(FFortniteMainBranchObjectVersion::GUID);
+	if (Ar.IsLoading())
+	{
+		const int32 CustomVersion = Ar.CustomVer(FFortniteMainBranchObjectVersion::GUID);
+		if (CustomVersion < FFortniteMainBranchObjectVersion::ChangeDefaultAlphaBlendType)
+		{
+			// Switch the default back to Linear so old data remains the same
+			// Important: this is done before loading so if data has changed from default it still works
+			Node.DefaultSettings.BlendOption = EAlphaBlendOption::Linear;
+		}
+	}
+	
+	Super::Serialize(Ar);
+}
+
 void UAnimGraphNode_ChooserPlayer::PostPlacedNewNode()
 {
 	Super::PostPlacedNewNode();
+	UpdateContextData();
+}
+
+void UAnimGraphNode_ChooserPlayer::PostPasteNode()
+{
+	Super::PostPasteNode();
+	Node.ChooserContextDefinition.Empty();
 	UpdateContextData();
 }
 
@@ -45,6 +73,12 @@ FText UAnimGraphNode_ChooserPlayer::GetTooltipText() const
 
 FText UAnimGraphNode_ChooserPlayer::GetNodeTitle(ENodeTitleType::Type TitleType) const
 {
+	if (Node.Chooser.IsValid())
+	{
+		FString Name;
+		Node.Chooser.Get<FObjectChooserBase>().GetDebugName(Name);
+		return FText::Format(LOCTEXT("EvaluateChooser2_TitleWithChooser", "Chooser Player: {0}"), {FText::FromString(Name)});
+	}
 	return LOCTEXT("NodeTitle", "Chooser Player");
 }
 

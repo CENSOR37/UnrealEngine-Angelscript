@@ -11,6 +11,11 @@
 #include "ViewportInteractionAssetContainer.h"
 #include "UObject/StrongObjectPtr.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(VIUniformScaleGizmoHandle)
+
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+
+
 UUniformScaleGizmoHandleGroup::UUniformScaleGizmoHandleGroup()
 	: Super(),
 	bUsePivotAsLocation( true )
@@ -106,3 +111,6 @@ void UUniformScaleGizmoHandleGroup::SetUsePivotPointAsLocation( const bool bInUs
 {
 	bUsePivotAsLocation = bInUsePivotAsLocation;
 }
+
+
+PRAGMA_ENABLE_DEPRECATION_WARNINGS

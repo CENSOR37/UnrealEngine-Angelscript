@@ -16,12 +16,25 @@
 #include "Widgets/Layout/SGridPanel.h"
 #include "Widgets/NiagaraDistributionEditorUtilities.h"
 #include "Widgets/SNiagaraColorEditor.h"
+#include "Widgets/SNiagaraDistributionArrayEditor.h"
 #include "Widgets/SNiagaraDistributionCurveEditor.h"
+#include "Widgets/SNiagaraDistributionCompactCurveEditor.h"
+#include "Widgets/SNiagaraDistributionLookupValueWidget.h"
 #include "Widgets/SNiagaraParameterName.h"
 
 #include "Stateless/SNiagaraStatelessExpressionWidget.h"
 
 #define LOCTEXT_NAMESPACE "NiagaraDistributionEditor"
+
+namespace SNiagaraDistributionEditorPrivate
+{
+	static bool GUseCompactEditor = false;
+	static FAutoConsoleVariableRef CVarUseCompactEditor(
+		TEXT("fx.Niagara.UI.Distribution.UseCompactEditor"),
+		GUseCompactEditor,
+		TEXT("When enabled we use the compact editor vs the curve editor.")
+	);
+}
 
 class SNiagaraDistributionModeSelector : public SComboButton
 {
@@ -388,9 +401,11 @@ private:
 					.AllowSpin(true)
 					.bColorAxisLabels(true)
 					.X(this, &SNiagaraDistributionValueEditor::GetValue, 0, ValueIndex)
+					.XDisplayName(this, &SNiagaraDistributionValueEditor::GetChannelDisplayName, 0)
 					.OnXChanged(this, &SNiagaraDistributionValueEditor::ValueChanged, 0, ValueIndex)
 					.OnXCommitted(this, &SNiagaraDistributionValueEditor::ValueCommitted, 0, ValueIndex)
 					.Y(this, &SNiagaraDistributionValueEditor::GetValue, 1, ValueIndex)
+					.YDisplayName(this, &SNiagaraDistributionValueEditor::GetChannelDisplayName, 1)
 					.OnYChanged(this, &SNiagaraDistributionValueEditor::ValueChanged, 1, ValueIndex)
 					.OnYCommitted(this, &SNiagaraDistributionValueEditor::ValueCommitted, 1, ValueIndex)
 					.OnBeginSliderMovement(this, &SNiagaraDistributionValueEditor::BeginValueChange)
@@ -408,12 +423,15 @@ private:
 					.AllowSpin(true)
 					.bColorAxisLabels(true)
 					.X(this, &SNiagaraDistributionValueEditor::GetValue, 0, ValueIndex)
+					.XDisplayName(this, &SNiagaraDistributionValueEditor::GetChannelDisplayName, 0)
 					.OnXChanged(this, &SNiagaraDistributionValueEditor::ValueChanged, 0, ValueIndex)
 					.OnXCommitted(this, &SNiagaraDistributionValueEditor::ValueCommitted, 0, ValueIndex)
 					.Y(this, &SNiagaraDistributionValueEditor::GetValue, 1, ValueIndex)
+					.YDisplayName(this, &SNiagaraDistributionValueEditor::GetChannelDisplayName, 1)
 					.OnYChanged(this, &SNiagaraDistributionValueEditor::ValueChanged, 1, ValueIndex)
 					.OnYCommitted(this, &SNiagaraDistributionValueEditor::ValueCommitted, 1, ValueIndex)
 					.Z(this, &SNiagaraDistributionValueEditor::GetValue, 2, ValueIndex)
+					.ZDisplayName(this, &SNiagaraDistributionValueEditor::GetChannelDisplayName, 2)
 					.OnZChanged(this, &SNiagaraDistributionValueEditor::ValueChanged, 2, ValueIndex)
 					.OnZCommitted(this, &SNiagaraDistributionValueEditor::ValueCommitted, 2, ValueIndex)
 					.OnBeginSliderMovement(this, &SNiagaraDistributionValueEditor::BeginValueChange)
@@ -431,15 +449,19 @@ private:
 					.AllowSpin(true)
 					.bColorAxisLabels(true)
 					.X(this, &SNiagaraDistributionValueEditor::GetValue, 0, ValueIndex)
+					.XDisplayName(this, &SNiagaraDistributionValueEditor::GetChannelDisplayName, 0)
 					.OnXChanged(this, &SNiagaraDistributionValueEditor::ValueChanged, 0, ValueIndex)
 					.OnXCommitted(this, &SNiagaraDistributionValueEditor::ValueCommitted, 0, ValueIndex)
 					.Y(this, &SNiagaraDistributionValueEditor::GetValue, 1, ValueIndex)
+					.YDisplayName(this, &SNiagaraDistributionValueEditor::GetChannelDisplayName, 1)
 					.OnYChanged(this, &SNiagaraDistributionValueEditor::ValueChanged, 1, ValueIndex)
 					.OnYCommitted(this, &SNiagaraDistributionValueEditor::ValueCommitted, 1, ValueIndex)
 					.Z(this, &SNiagaraDistributionValueEditor::GetValue, 2, ValueIndex)
+					.ZDisplayName(this, &SNiagaraDistributionValueEditor::GetChannelDisplayName, 2)
 					.OnZChanged(this, &SNiagaraDistributionValueEditor::ValueChanged, 2, ValueIndex)
 					.OnZCommitted(this, &SNiagaraDistributionValueEditor::ValueCommitted, 2, ValueIndex)
 					.W(this, &SNiagaraDistributionValueEditor::GetValue, 3, ValueIndex)
+					.WDisplayName(this, &SNiagaraDistributionValueEditor::GetChannelDisplayName, 3)
 					.OnWChanged(this, &SNiagaraDistributionValueEditor::ValueChanged, 3, ValueIndex)
 					.OnWCommitted(this, &SNiagaraDistributionValueEditor::ValueCommitted, 3, ValueIndex)
 					.OnBeginSliderMovement(this, &SNiagaraDistributionValueEditor::BeginValueChange)
@@ -487,6 +509,11 @@ private:
 		{
 			DistributionAdapter->SetConstantOrRangeValue(ChannelIndex, ValueIndex, Value);
 		}
+	}
+
+	FText GetChannelDisplayName(int32 ChannelIndex) const
+	{
+		return DistributionAdapter->GetChannelDisplayName(ChannelIndex);
 	}
 
 	FLinearColor GetColorValue(int32 ValueIndex) const
@@ -567,7 +594,16 @@ public:
 		}
 	}
 
+	UE_DEPRECATED(5.6, "Use version taking a TAdderReserverRef")
 	virtual TArray<FRichCurveEditInfoConst> GetCurves() const override { return ConstCurveInfos; }
+	virtual void GetCurves(TAdderReserverRef<FRichCurveEditInfoConst> Curves) const override
+	{
+		for (const FRichCurveEditInfoConst& ConstCurve: ConstCurveInfos)
+		{
+			Curves.Add(ConstCurve);
+		}
+	}
+
 	virtual TArray<FRichCurveEditInfo> GetCurves() override { return CurveInfos; }
 
 	virtual void ModifyOwner() override
@@ -653,7 +689,17 @@ public:
 			SNew(SBox)
 			.Padding(2)
 			[
-				GradientEditor
+				SNew(SVerticalBox)
+				+ SVerticalBox::Slot()
+				.AutoHeight()
+				[
+					GradientEditor
+				]
+				+ SVerticalBox::Slot()
+				.AutoHeight()
+				[
+					SNew(SNiagaraDistributionLookupValueWidget, DistributionAdapter)
+				]
 			]
 		];
 	}
@@ -696,7 +742,11 @@ void  SNiagaraDistributionEditor::OnDistributionModeChanged()
 TSharedRef<SWidget> SNiagaraDistributionEditor::ConstructContentForMode()
 {
 	ENiagaraDistributionEditorMode Mode = DistributionAdapter->GetDistributionMode();
-	if (FNiagaraDistributionEditorUtilities::IsBinding(Mode))
+	if (FNiagaraDistributionEditorUtilities::IsArray(Mode))
+	{
+		return SNew(SNiagaraDistributionArrayEditor, DistributionAdapter.ToSharedRef());
+	}
+	else if (FNiagaraDistributionEditorUtilities::IsBinding(Mode))
 	{
 		return SNew(SNiagaraDistributionBindingEditor, DistributionAdapter.ToSharedRef());
 	}
@@ -711,17 +761,37 @@ TSharedRef<SWidget> SNiagaraDistributionEditor::ConstructContentForMode()
 	else if (FNiagaraDistributionEditorUtilities::IsCurve(Mode))
 	{
 		TSharedRef<SVerticalBox> CurveBox = SNew(SVerticalBox);
-		int32 NumberOfChannels = FNiagaraDistributionEditorUtilities::IsUniform(Mode) ? 1 : DistributionAdapter->GetNumChannels();
-		for (int32 ChannelIndex = 0; ChannelIndex < NumberOfChannels; ChannelIndex++)
+
+		if (SNiagaraDistributionEditorPrivate::GUseCompactEditor)
+		{
+			int32 NumberOfChannels = FNiagaraDistributionEditorUtilities::IsUniform(Mode) ? 1 : DistributionAdapter->GetNumChannels();
+			for (int32 ChannelIndex = 0; ChannelIndex < NumberOfChannels; ChannelIndex++)
+			{
+				CurveBox->AddSlot()
+				.AutoHeight()
+				.Padding(0, 0, 0, 3)
+				[
+					SNew(SNiagaraDistributionCompactCurveEditor, DistributionAdapter.ToSharedRef(), ChannelIndex)
+					.CurveColor(DistributionAdapter->GetChannelColor(ChannelIndex))
+				];
+			}
+		}
+		else
 		{
 			CurveBox->AddSlot()
 			.AutoHeight()
 			.Padding(0, 0, 0, 3)
 			[
-				SNew(SNiagaraDistributionCurveEditor, DistributionAdapter.ToSharedRef(), ChannelIndex)
-				.CurveColor(DistributionAdapter->GetChannelColor(ChannelIndex))
+				SNew(SNiagaraDistributionCurveEditor, DistributionAdapter.ToSharedRef())
 			];
 		}
+
+		CurveBox->AddSlot()
+		.AutoHeight()
+		[
+			SNew(SNiagaraDistributionLookupValueWidget, DistributionAdapter)
+		];
+
 		return CurveBox;
 	}
 	else if (FNiagaraDistributionEditorUtilities::IsGradient(Mode))

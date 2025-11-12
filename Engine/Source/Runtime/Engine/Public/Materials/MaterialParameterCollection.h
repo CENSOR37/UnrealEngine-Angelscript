@@ -79,6 +79,10 @@ class UMaterialParameterCollection : public UObject
 {
 	GENERATED_UCLASS_BODY()
 
+	friend class FMaterialParameterCollectionDetails;
+
+public:
+
 	/** Used by materials using this collection to know when to recompile. */
 	UPROPERTY(duplicatetransient)
 	FGuid StateId;
@@ -133,6 +137,10 @@ class UMaterialParameterCollection : public UObject
 	UFUNCTION(BlueprintCallable, Category="Rendering|Material", meta=(Keywords="GetFloatParameterDefaultValue"))
 	ENGINE_API FLinearColor GetVectorParameterDefaultValue(FName ParameterName, bool& bParameterFound) const;
 	
+	/** Gets the base Material Parameter Collection for this one. Returns nullptr if not set. */
+	UFUNCTION(BlueprintCallable, Category="Rendering|Material")
+	ENGINE_API UMaterialParameterCollection* GetBaseParameterCollection() const;
+
 	//~ Begin UObject Interface.
 #if WITH_EDITOR
 	using Super::PreEditChange;
@@ -146,7 +154,7 @@ class UMaterialParameterCollection : public UObject
 	//~ End UObject Interface.
 
 	/** Finds a parameter name given an Id, returns NAME_None if the parameter was not found. */
-	FName GetParameterName(const FGuid& Id) const;
+	ENGINE_API FName GetParameterName(const FGuid& Id) const;
 
 	/** Finds a parameter id given a name, returns the default guid if the parameter was not found. */
 	ENGINE_API FGuid GetParameterId(FName ParameterName) const;
@@ -182,9 +190,42 @@ class UMaterialParameterCollection : public UObject
 	/** Create an instance for this collection in every world. */
 	ENGINE_API void SetupWorldParameterCollectionInstances();
 
+	ENGINE_API void GetParameterData(TArray<FVector4f>& ParameterData, const TMap<FName, float>* ScalarParameterInstanceOverrides, const TMap<FName, FLinearColor>* VectorParameterInstanceOverrides) const;
+
+	ENGINE_API bool IsInstanceOf(const FGuid& CollectionStateId) const;
+
+#if WITH_EDITOR
+	static ENGINE_API FName GetBaseParameterCollectionMemberName();
+
+	DECLARE_MULTICAST_DELEGATE(FOnCollectionChanged);
+	FOnCollectionChanged& OnCollectionChanged() const
+	{
+		return CollectionChangedDelegate;
+	}
+#endif
+
 private:
 	virtual ENGINE_API void FinishDestroy() override;
 	virtual ENGINE_API bool IsReadyForFinishDestroy() override;
+
+	template<typename FCollectionParameterType>
+	void SanitizeParameters(TArray<FCollectionParameterType> UMaterialParameterCollection::* CollectionParameters);
+
+	bool UpdateOverrides(UMaterialParameterCollection* BaseCollection);
+
+	UPROPERTY(EditAnywhere, Category=Material, AssetRegistrySearchable)
+	TObjectPtr<UMaterialParameterCollection> Base;
+
+	UPROPERTY()
+	FGuid BaseStateId;
+
+	/** Overrides for scalar parameter values. */
+	UPROPERTY()
+	TMap<FGuid, float> ScalarParameterBaseOverrides;
+
+	/** Overrides for vector parameter values. */
+	UPROPERTY()
+	TMap<FGuid, FLinearColor> VectorParameterBaseOverrides;
 
 	/** Flag used to guarantee that the RT is finished using various resources in this UMaterial before cleanup. */
 	FThreadSafeBool ReleasedByRT;
@@ -193,6 +234,11 @@ private:
 	class FMaterialParameterCollectionInstanceResource* DefaultResource;
 
 	TUniquePtr<FShaderParametersMetadata> UniformBufferStruct;
+
+#if WITH_EDITOR
+	/** Delegate for when the collection changes and consummers may need to be updated */
+	mutable FOnCollectionChanged CollectionChangedDelegate;
+#endif
 
 	void CreateBufferStruct();
 

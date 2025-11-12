@@ -7,6 +7,8 @@
 #include "Materials/MaterialInterface.h"
 #include "Misc/Paths.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(MaterialImportHelpers)
+
 UMaterialInterface* UMaterialImportHelpers::FindExistingMaterialFromSearchLocation(const FString& MaterialFullName, const FString& BasePackagePath, EMaterialSearchLocation SearchLocation, FText& OutError)
 {
 	if (SearchLocation == EMaterialSearchLocation::DoNotSearch)
@@ -15,8 +17,7 @@ UMaterialInterface* UMaterialImportHelpers::FindExistingMaterialFromSearchLocati
 	}
 
 	//Search in memory
-	constexpr bool bExactClass = false;
-	UMaterialInterface* FoundMaterial = FindObject<UMaterialInterface>(nullptr, *MaterialFullName, bExactClass);
+	UMaterialInterface* FoundMaterial = FindObject<UMaterialInterface>(nullptr, *MaterialFullName, EFindObjectFlags::None);
 
 	if (FoundMaterial == nullptr)
 	{

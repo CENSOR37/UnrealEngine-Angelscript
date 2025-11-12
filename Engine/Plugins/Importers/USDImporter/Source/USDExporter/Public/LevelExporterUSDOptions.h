@@ -11,10 +11,12 @@
 
 #include "LevelExporterUSDOptions.generated.h"
 
+#define UE_API USDEXPORTER_API
+
 struct FAnalyticsEventAttribute;
 
 USTRUCT(BlueprintType)
-struct USDEXPORTER_API FLevelExporterUSDOptionsInner
+struct FLevelExporterUSDOptionsInner
 {
 	GENERATED_BODY()
 
@@ -46,6 +48,13 @@ struct USDEXPORTER_API FLevelExporterUSDOptionsInner
 	/** Where to place all the generated asset files */
 	UPROPERTY(EditAnywhere, config, BlueprintReadWrite, Category = "Asset options")
 	FDirectoryPath AssetFolder;
+
+	/**
+	 * Export the asset files in a folder structure that mirrors their Unreal project content folder structure.
+	 * Warning: This can produce very long file paths that could cause issues depending on the operating system settings.
+	 */
+	UPROPERTY(EditAnywhere, config, BlueprintReadWrite, Category = "Asset options", AdvancedDisplay)
+	bool bExportToNestedSubFolders = false;
 
 	/** Options to use for all exported assets when appropriate (e.g. static and skeletal meshes, materials, etc.) */
 	UPROPERTY(EditAnywhere, config, BlueprintReadWrite, Category = "Asset options", meta = (ShowOnlyInnerProperties))
@@ -83,8 +92,8 @@ struct USDEXPORTER_API FLevelExporterUSDOptionsInner
 /**
  * Options for exporting levels to USD format.
  */
-UCLASS(Config = Editor, Blueprintable, HideCategories = Hidden)
-class USDEXPORTER_API ULevelExporterUSDOptions : public UObject
+UCLASS(MinimalAPI, Config = Editor, Blueprintable, HideCategories = Hidden)
+class ULevelExporterUSDOptions : public UObject
 {
 	GENERATED_BODY()
 
@@ -129,7 +138,7 @@ public:
 
 private:
 	UFUNCTION()
-	static TArray<FString> GetUsdExtensions();
+	static UE_API TArray<FString> GetUsdExtensions();
 };
 
 namespace UsdUtils
@@ -142,3 +151,5 @@ namespace UsdUtils
 
 	USDEXPORTER_API void HashForLevelExport(const ULevelExporterUSDOptions& Options, FSHA1& HashToUpdate);
 }
+
+#undef UE_API

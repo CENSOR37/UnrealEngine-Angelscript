@@ -7,12 +7,7 @@
 #include "Containers/UnrealString.h"
 #include "GenericPlatform/GenericPlatformInputDeviceMapper.h"
 #include "GenericPlatform/GenericApplicationMessageHandler.h"
-
-THIRD_PARTY_INCLUDES_START
-#include "Microsoft/AllowMicrosoftPlatformTypes.h"
-#include <GameInput.h>
-#include "Microsoft/HideMicrosoftPlatformTypes.h"
-THIRD_PARTY_INCLUDES_END
+#include "GameInputBaseIncludes.h"
 
 namespace UE::GameInput
 {
@@ -47,6 +42,8 @@ namespace UE::GameInput
 	*/
 	GAMEINPUTBASE_API const TArray<FGamepadKeyNames::Type>* SwitchPositionToUnrealName(const GameInputSwitchPosition ButtonMask);
 
+	GAMEINPUTBASE_API const GameInputDeviceInfo* GetDeviceInfo(IGameInputDevice* Device);
+	
 	// Button flags assigned by GameInput
 	enum { GamingInputButtonMask = 0x3FFF };
 

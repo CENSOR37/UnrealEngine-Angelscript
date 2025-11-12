@@ -1,8 +1,10 @@
-﻿// Copyright Epic Games, Inc. All Rights Reserved.
+// Copyright Epic Games, Inc. All Rights Reserved.
 
 #pragma once
 
-#include "NavigationToolItemType.h"
+#include "MVVM/ViewModelTypeID.h"
+
+#define UE_API SEQUENCENAVIGATOR_API
 
 namespace UE::SequenceNavigator
 {
@@ -15,14 +17,18 @@ enum class EItemMarkerVisibility
 };
 ENUM_CLASS_FLAGS(EItemMarkerVisibility)
 
-class IMarkerVisibilityExtension : public INavigationToolItemTypeCastable
+class IMarkerVisibilityExtension
 {
 public:
-	UE_NAVIGATIONTOOL_INHERITS(IMarkerVisibilityExtension, INavigationToolItemTypeCastable)
+	UE_SEQUENCER_DECLARE_VIEW_MODEL_TYPE_ID_API(UE_API, IMarkerVisibilityExtension)
 
-	SEQUENCENAVIGATOR_API virtual EItemMarkerVisibility GetMarkerVisibility() const = 0;
+	virtual ~IMarkerVisibilityExtension() = default;
 
-	SEQUENCENAVIGATOR_API virtual void SetMarkerVisibility(const bool bInVisible) = 0;
+	virtual EItemMarkerVisibility GetMarkerVisibility() const = 0;
+
+	virtual void SetMarkerVisibility(const bool bInVisible) = 0;
 };
 
 } // namespace UE::SequenceNavigator
+
+#undef UE_API

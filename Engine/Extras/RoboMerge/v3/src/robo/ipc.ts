@@ -2,12 +2,13 @@
 
 import { ContextualLogger, isNpmLogLevel, NpmLogLevelCompare, NpmLogLevelValues } from '../common/logger';
 import { getRunningPerforceCommands, PerforceContext } from '../common/perforce';
-import { Trace } from '../new/graph';
+import { Trace } from './graph';
 import { IPCControls, EdgeBotInterface, NodeBotInterface } from './bot-interfaces';
 import { OperationResult } from './branch-interfaces';
 import { GraphBot } from './graphbot';
 import { RoboMerge } from './robo';
 import { roboAnalytics } from './roboanalytics';
+import { RoboArgs } from './roboargs';
 import { Status } from './status';
 import { trackChange } from './trackchange';
 import { getPreview } from './preview'
@@ -55,7 +56,7 @@ export class IPC {
 			case 'setVerbose': return this.setVerbose(!!msg.args![0])
 			case 'setVerbosity': return this.setVerbosity(msg.args![0] as string)
 			case 'getp4tasks': return { ...OPERATION_SUCCESS, data: getRunningPerforceCommands() } 
-			case 'getWorkspaces': return this.getWorkspaces(msg.args![0] as string)
+			case 'getWorkspaces': return this.getWorkspaces(msg.args![0] as string, msg.args![1] as string)
 			case 'getPersistence': return this.getPersistence(msg.args![0] as string)
 			case 'traceRoute': return this.traceRoute(msg.args![0] as Query, msg.args![1])
 			case 'trackChange': return this.trackChange(msg.args![0], msg.args![1])
@@ -86,21 +87,22 @@ export class IPC {
 		}
 	}
 
-	private getBranches() {
+	private async getBranches() {
 		const status = new Status(START_TIME, this.robo.VERSION_STRING, this.ipcLogger)
 		for (let graphBot of this.robo.graphBots.values()) {
 			graphBot.applyStatus(status)
-			for (let branch of graphBot.branchGraph.branches) {
+			await Promise.all(graphBot.branchGraph.branches.map(branch => {
 				if (branch.isMonitored) {
-					status.addBranch(branch)
+					return status.addBranch(branch)
 				}
-			}
+				return undefined
+			}))
 		}
 
 		return { ...OPERATION_SUCCESS, data: status }
 	}
 
-	private getBranch(botname: string, branchname: string) {
+	private async getBranch(botname: string, branchname: string) {
 		const status = new Status(START_TIME, this.robo.VERSION_STRING, this.ipcLogger)
 		botname = botname.toUpperCase()
 		branchname = branchname.toUpperCase()
@@ -110,7 +112,7 @@ export class IPC {
 		if (graphBot) {
 			const branch = graphBot.branchGraph.getBranch(branchname)
 			if (branch) {
-				status.addBranch(branch)
+				await status.addBranch(branch)
 			}
 		}
 
@@ -145,8 +147,8 @@ export class IPC {
 		}
 	}
 
-	private async getWorkspaces(username: string): Promise<OperationReturnType> {
-		const workspaces = await p4util.getWorkspacesForUser(PerforceContext.getServerContext(this.robo.roboMergeLogger), username)
+	private async getWorkspaces(username: string, serverID: string): Promise<OperationReturnType> {
+		const workspaces = await p4util.getWorkspacesForUser(PerforceContext.getServerContext(this.robo.roboMergeLogger, serverID), username)
 		
 		if (!workspaces) {
 			return {
@@ -371,6 +373,14 @@ export class IPC {
 		return { statusCode: 200, message: `${level.toLowerCase()} logging enabled (was: ${previousLevel}).`}
 	}
 
+	private logError(msg: string) {
+		if (RoboArgs.args.runningFunctionalTests) {
+			this.ipcLogger.info(msg)
+		} else {
+			this.ipcLogger.error(msg)
+		}	
+	}
+
 	private async doOperation(botname: string, nodeName: string, operation: string, query: Query, edgeName?: string)
 		: Promise<OperationReturnType> {
 		if (!query.who) {
@@ -557,7 +567,7 @@ export class IPC {
 				}
 			}
 
-			this.ipcLogger.error('Error verifying stomp: ' + stompVerification.message)
+			this.logError('Error verifying stomp: ' + stompVerification.message)
 			return { statusCode: 500, message: stompVerification.message }
 
 		case 'stompchanges':
@@ -576,7 +586,7 @@ export class IPC {
 			if (operationResult.success) {
 				return { statusCode: 200, message: operationResult.message }
 			}
-			this.ipcLogger.error('Error processing stomp: ' + operationResult.message)
+			this.logError('Error processing stomp: ' + operationResult.message)
 			return { statusCode: 500, message: operationResult.message }
 
 		// Requires: cl, target
@@ -604,7 +614,7 @@ export class IPC {
 				}
 			}
 
-			this.ipcLogger.error('Error verifying unlock: ' + unlockVerification.message)
+			this.logError('Error verifying unlock: ' + unlockVerification.message)
 			return { statusCode: 500, message: unlockVerification.message }
 
 		case 'unlockchanges':
@@ -623,7 +633,7 @@ export class IPC {
 			if (operationResult.success) {
 				return { statusCode: 200, message: operationResult.message }
 			}
-			this.ipcLogger.error('Error processing unlock: ' + operationResult.message)
+			this.logError('Error processing unlock: ' + operationResult.message)
 			return { statusCode: 500, message: operationResult.message }
 
 		case 'bypassgatewindow':

@@ -9,6 +9,7 @@
 #include "Chaos/Collision/CollisionVisitor.h"
 #include "Engine/EngineTypes.h"
 #include "Templates/UniquePtr.h"
+#include "Chaos/ChaosDebugNameDefines.h"
 
 namespace Chaos
 {
@@ -146,8 +147,16 @@ namespace ImmediatePhysics_Chaos
 
 		// Additional settings for less commonly adjusted parameters. As in SetSolverSettings,
 		// invalid (negative) values will leave that value unchanged from the default.
-		ENGINE_API void SetMaxNumRollingAverageStepTimes(
-			const int32 MaxNumRollingAverageStepTimes);
+		UE_INTERNAL
+		ENGINE_API void SetMaxNumRollingAverageStepTimes(const int32 MaxNumRollingAverageStepTimes);
+
+		// Sets whether or not to use the minimum step time, which is itself set with a cvar p.Chaos.ImmPhys.MinStepTime
+		UE_INTERNAL
+		ENGINE_API void SetUseMinStepTime(bool bUse);
+
+		// Sets whether or not to use the fixed timestep tolerance for rewinding, which is itself set with a cvar p.Chaos.ImmPhys.FixedStepTolerance
+		UE_INTERNAL
+		ENGINE_API void SetUseFixedStepTolerance(bool bUse);
 
 		/** Explicit debug draw path if the use case needs it to happen at a point outside of the simulation **/
 		ENGINE_API void DebugDraw();
@@ -202,7 +211,7 @@ namespace ImmediatePhysics_Chaos
 		struct FImplementation;
 		TUniquePtr<FImplementation> Implementation;
 
-#if CHAOS_DEBUG_NAME
+#if CHAOS_SOLVER_DEBUG_NAME
 	public:
 		void SetDebugName(const FName& Name)
 		{

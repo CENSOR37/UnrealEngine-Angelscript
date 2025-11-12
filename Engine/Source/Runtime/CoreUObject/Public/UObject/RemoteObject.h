@@ -7,6 +7,7 @@
 #include "UObject/ObjectMacros.h"
 
 class UObject;
+class UClass;
 
 /**
  * Remote objects are unique UObjects that are referenced by a local server instance but their memory is actually owned by (exists on) another server.
@@ -21,12 +22,96 @@ namespace UE::RemoteObject
 	/**
 	* Returns a unique id associated with this (server) process
 	*/
-	COREUOBJECT_API FRemoteServerId GetGlobalServerId();
-
+	UE_DEPRECATED(5.6, "Use FRemoteServerId::GetLocalServerId() instead.")
+	UE_FORCEINLINE_HINT FRemoteServerId GetGlobalServerId()
+	{
+		return FRemoteServerId::GetLocalServerId();
+	}
 }
 
 namespace UE::RemoteObject::Handle
 {
+	struct FPhysicsIslandId
+	{
+		friend struct FRemoteObjectId;
+
+		FRemoteServerId PhysicsServerId;
+
+		//IMPORTANT: LocalIslandIndex = 0 means it's invalid. 
+		uint32 PhysicsLocalIslandId = 0;
+
+		void Reset();
+
+		FPhysicsIslandId() = default;
+
+		FPhysicsIslandId(const FRemoteServerId& PhysicsServerIdIn, const uint32 PhysicsLocalIslandIdIn)
+			: PhysicsServerId(PhysicsServerIdIn), PhysicsLocalIslandId(PhysicsLocalIslandIdIn)
+		{
+		}
+
+		bool operator==(const FPhysicsIslandId& Other) const
+		{
+			return PhysicsServerId == Other.PhysicsServerId && PhysicsLocalIslandId == Other.PhysicsLocalIslandId;
+		}
+
+		bool IsValid() const
+		{
+			return PhysicsServerId.IsValid() && PhysicsLocalIslandId != INDEX_NONE;
+		}
+
+		bool operator<(const FPhysicsIslandId& Other) const
+		{
+			return PhysicsServerId < Other.PhysicsServerId ||
+				(PhysicsServerId == Other.PhysicsServerId && PhysicsLocalIslandId < Other.PhysicsLocalIslandId);
+		}
+
+		bool operator<=(const FPhysicsIslandId& Other) const
+		{
+			return (*this) < Other || (*this) == Other;
+		}
+
+		friend FArchive& operator<<(FArchive& Ar, FPhysicsIslandId& ID)
+		{
+			Ar << ID.PhysicsServerId;
+			Ar << ID.PhysicsLocalIslandId;
+			return Ar;
+		}
+
+		FString ToString() const
+		{
+			return FString::Printf(TEXT("[%s, %d]"), *(PhysicsServerId.ToString()), PhysicsLocalIslandId);
+		}
+	};
+
+	UE_FORCEINLINE_HINT uint32 GetTypeHash(const FPhysicsIslandId& Key)
+	{
+		// Combine hashes of the members
+		return HashCombine(::GetTypeHash(Key.PhysicsServerId.GetIdNumber()), ::GetTypeHash(Key.PhysicsLocalIslandId));
+	}
+
+	/**
+	* Structure that holds a pointer to a native class or to a pathname of a class on disk (Blueprint etc)
+	*/
+	struct FRemoteObjectClass
+	{
+		UPTRINT PathNameOrClass = 0;
+
+		FRemoteObjectClass() = default;
+		COREUOBJECT_API explicit FRemoteObjectClass(UClass* InClass);
+
+		bool IsNative() const
+		{
+			return !(PathNameOrClass & 1);
+		}
+
+		bool IsValid() const
+		{
+			return !!PathNameOrClass;
+		}
+		
+		COREUOBJECT_API UClass* GetClass() const;
+	};
+
 	// Structure that holds basic information about a remote object
 	// This is what FObjectPtr that references a remote object actually points to after the remote object's memory has been claimed by GC
 	struct FRemoteObjectStub
@@ -34,6 +119,7 @@ namespace UE::RemoteObject::Handle
 		FRemoteObjectId Id;
 		FRemoteObjectId OuterId;
 		FName Name;
+		FRemoteObjectClass Class;
 
 		/** SerialNumber this object had on this server */
 		int32 SerialNumber = 0;
@@ -45,9 +131,7 @@ namespace UE::RemoteObject::Handle
 			(note: only valid if the object is Local) */
 		FRemoteServerId OwningServerId;
 
-		/** Server id of the which server the object should be on for physics
-			Default (invalid) means physics ID should not be considered when migrating the object.   */
-		FRemoteServerId PhysicsOverrideServerId;
+		FPhysicsIslandId PhysicsIslandId;
 
 		FRemoteObjectStub() = default;
 		COREUOBJECT_API explicit FRemoteObjectStub(UObject* Object);
@@ -57,6 +141,15 @@ namespace UE::RemoteObject::Handle
 	{
 		Strong = 0,
 		Weak = 1
+	};
+
+	enum class ERemoteObjectGetClassBehavior
+	{
+		/** If the object was never local, then simply return a null class */
+		ReturnNullIfNeverLocal,
+
+		/** If the object was never local, force a migration to enforce a correct return value */
+		MigrateIfNeverLocal,
 	};
 
 	/**
@@ -77,6 +170,11 @@ namespace UE::RemoteObject::Handle
 	
 	COREUOBJECT_API void TouchResidentObject(UObject* Object);
 
+	/**
+	 * Attempts to Get the Class of a given ObjectId without performing a migration.  This will succeed if the ObjectId has ever been local.
+	 * If the RemoteObjectId has never been local, you can decide if a Migration will occur or Null should be returned.
+	 */
+	COREUOBJECT_API UClass* GetClass(FRemoteObjectId ObjectId, ERemoteObjectGetClassBehavior GetClassBehavior);
 
 	/**
 	* Resolves a remote object
@@ -123,16 +221,21 @@ namespace UE::RemoteObject::Handle
 	COREUOBJECT_API void ChangeOwnerServerId(const UObject* Object, FRemoteServerId NewOwnerServerId);
 
 	/**
-	* Get the physics server id where the object should be simulated on
+	* Get PhysicsIslandId of the input object
 	*/
-	COREUOBJECT_API FRemoteServerId GetPhysicsServerId(const UObject* Object);
+	COREUOBJECT_API FPhysicsIslandId GetPhysicsIslandId(const UObject* Object);
 
-	/**
-	* Sets the physics id where the object should go to
-	*/
-	COREUOBJECT_API void ChangePhysicsServerId(const UObject* Object, FRemoteServerId NewPhysicsServerId);
+	COREUOBJECT_API void ChangePhysicsIslandId(const UObject* Object, FPhysicsIslandId NewPhysicsIslandId);
 
 	COREUOBJECT_API void ClearAllPhysicsServerId();
 
-	COREUOBJECT_API void UpdateAllPhysicsServerId(const TMap<uint32, uint32>& PhysicsServerMergingMap);
+	/**
+	* Updates FPhysicsIslandId::PhysicsServerId using the input map. Updating PhysicsServerId only because it is the only data needed for physics migration. (SeeDstmPhysicsMigration.cpp)
+	*/
+	COREUOBJECT_API void UpdateAllPhysicsServerId(const TMap<FPhysicsIslandId, FPhysicsIslandId>& PhysicsServerMergingMap);
+
+	/**
+	* Updates PhysicsLocalIslandId of FPhysicsIslandId using the input map. Usage in DstmPhysicsMigration.cpp for local island computation.
+	*/
+	COREUOBJECT_API void UpdateAllPhysicsLocalIslandId(const TMap<uint32, uint32>& PhysicsIslandMergingMap);
 }

@@ -1,3 +1,4 @@
+// Copyright Epic Games, Inc. All Rights Reserved.
 
 import { Label, Stack, Text } from '@fluentui/react';
 import { observer } from 'mobx-react-lite';
@@ -233,7 +234,7 @@ export const StepSummaryPanel: React.FC<{ jobDetails: JobDetailsV2; stepId: stri
 
    const step = jobDetails.stepById(stepId)!
 
-   const reportData = jobDetails.getReportData(ReportPlacement.Summary, stepId);
+   const reportData = jobDetails.getSummaryReport(stepId);
 
    const spawnedJobs = step.spawnedJobs ?? [];
    const spawnedJobUrl = spawnedJobs.length > 0 ? `/job/${spawnedJobs[0]}` : undefined;

@@ -4,7 +4,7 @@
 
 #include "AssetDefinitionRegistry.h"
 #include "ContentBrowserModule.h"
-#include "ControlRigBlueprint.h"
+#include "ControlRigBlueprintLegacy.h"
 #include "IContentBrowserSingleton.h"
 #include "Subsystems/AssetEditorSubsystem.h"
 #include "UObject/AssetRegistryTagsContext.h"
@@ -63,6 +63,7 @@ void SRigModuleAssetBrowser::RefreshView()
 	
 	// setup filtering
 	AssetPickerConfig.Filter.ClassPaths.Add(UControlRigBlueprint::StaticClass()->GetClassPathName());
+	AssetPickerConfig.Filter.ClassPaths.Add(UControlRigBlueprintGeneratedClass::StaticClass()->GetClassPathName());
 	AssetPickerConfig.InitialAssetViewType = EAssetViewType::Tile;
 	AssetPickerConfig.bAddFilterUI = true;
 	AssetPickerConfig.bShowPathInColumnView = true;
@@ -162,7 +163,8 @@ TSharedPtr<SWidget> SRigModuleAssetBrowser::OnGetAssetContextMenu(const TArray<F
 bool SRigModuleAssetBrowser::OnShouldFilterAsset(const struct FAssetData& AssetData)
 {
 	// is this an control rig blueprint asset?
-	if (!AssetData.IsInstanceOf(UControlRigBlueprint::StaticClass()))
+	if (!AssetData.IsInstanceOf(UControlRigBlueprint::StaticClass())
+		&& !AssetData.IsInstanceOf(UControlRigBlueprintGeneratedClass::StaticClass()))
 	{
 		return true;
 	}
@@ -223,8 +225,8 @@ TSharedRef<SToolTip> SRigModuleAssetBrowser::CreateCustomAssetToolTip(FAssetData
 	// Add asset registry tags to a text list; except skeleton as that is implied in Persona
 	TSharedRef<SVerticalBox> DescriptionBox = SNew(SVerticalBox);
 
-	static const FName AssetVariantPropertyName = GET_MEMBER_NAME_CHECKED(URigVMBlueprint, AssetVariant);
-	const FProperty* AssetVariantProperty = CastField<FProperty>(URigVMBlueprint::StaticClass()->FindPropertyByName(AssetVariantPropertyName));
+	static const FName AssetVariantPropertyName = TEXT("AssetVariant");
+	const FProperty* AssetVariantProperty = CastField<FProperty>(AssetData.GetClass()->FindPropertyByName(AssetVariantPropertyName));
 	const FString VariantStr = AssetData.GetTagValueRef<FString>(AssetVariantPropertyName);
 	if(!VariantStr.IsEmpty())
 	{
@@ -508,8 +510,8 @@ TSharedRef<SToolTip> SRigModuleAssetBrowser::CreateCustomAssetToolTipNewStyle(FA
 	// Add asset registry tags to a text list; except skeleton as that is implied in Persona
 	TMap<FName, FText> TagsAndValuesToShow;
 
-	static const FName AssetVariantPropertyName = GET_MEMBER_NAME_CHECKED(URigVMBlueprint, AssetVariant);
-	const FProperty* AssetVariantProperty = CastField<FProperty>(URigVMBlueprint::StaticClass()->FindPropertyByName(AssetVariantPropertyName));
+	static const FName AssetVariantPropertyName = TEXT("AssetVariant");
+	const FProperty* AssetVariantProperty = CastField<FProperty>(AssetData.GetClass()->FindPropertyByName(AssetVariantPropertyName));
 	const FString VariantStr = AssetData.GetTagValueRef<FString>(AssetVariantPropertyName);
 	if(!VariantStr.IsEmpty())
 	{

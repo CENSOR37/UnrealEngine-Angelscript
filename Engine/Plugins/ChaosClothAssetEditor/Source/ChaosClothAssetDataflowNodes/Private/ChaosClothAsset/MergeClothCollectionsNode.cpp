@@ -5,9 +5,11 @@
 #include "ChaosClothAsset/CollectionClothFacade.h"
 #include "ChaosClothAsset/CollectionClothSelectionFacade.h"
 #include "ChaosClothAsset/ClothDataflowTools.h"
+#include "ChaosClothAsset/ClothEngineTools.h"
 #include "Chaos/CollectionPropertyFacade.h"
 #include "Dataflow/DataflowInputOutput.h"
 #include "Engine/SkeletalMesh.h"
+#include "UObject/SoftObjectPath.h"
 #include "Chaos/CollectionEmbeddedSpringConstraintFacade.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MergeClothCollectionsNode)
@@ -16,7 +18,7 @@
 
 namespace UE::Chaos::ClothAsset::Private
 {
-	static void LogAndToastDifferentWeightMapNames(const FDataflowNode& DataflowNode, const FString& PropertyName, const FString& InWeightMapName, const FString& OutWeightMapName, const FString& WeightMapName)
+	static void LogAndToastDifferentWeightMapNames(const FDataflowNode& DataflowNode, const FName& PropertyName, const FString& InWeightMapName, const FString& OutWeightMapName, const FString& WeightMapName)
 	{
 		using namespace UE::Chaos::ClothAsset;
 
@@ -26,7 +28,7 @@ namespace UE::Chaos::ClothAsset::Private
 			LOCTEXT(
 				"DifferentWeightMapNamesDetails",
 				"Two identical Cloth Collection properties '{0}' are being merged but have different weight map names '{1}' and '{2}'. The weight map named '{3}' will be used in the resulting merge."),
-			FText::FromString(PropertyName),
+			FText::FromName(PropertyName),
 			FText::FromString(OutWeightMapName),
 			FText::FromString(InWeightMapName),
 			FText::FromString(WeightMapName));
@@ -78,7 +80,7 @@ namespace UE::Chaos::ClothAsset::Private
 		bool bAppendedCloth,
 		const FCollectionClothConstFacade& InClothFacade, FCollectionClothFacade& OutClothFacade,
 		const FVector2f& InPropertyBounds, const FVector2f& OutPropertyBounds,
-		const FVector2f& PropertyBounds, const FString& PropertyName,
+		const FVector2f& PropertyBounds, const FName& PropertyName,
 		const FString& InWeightMapName, const FString& OutWeightMapName, TMap<FString,FMergedProperty>& MergedPropertyMaps)
 	{
 		const FMergedProperty MergedProperty = {OutWeightMapName + FString(TEXT("_")) + InWeightMapName,
@@ -92,15 +94,15 @@ namespace UE::Chaos::ClothAsset::Private
 				return MergedPropertyMap.Key;
 			}
 		}
-		FString WeightMapName = PropertyName;
+		FString WeightMapName = PropertyName.ToString();
 		int32 WeightMapCount = 0;
 		
 		// the weight map could already been stored on the out collection and linked to different bounds
 		// coming from the out collection itself or from previous merge with in collection
 		// Since we don't want to break them we need to create a new one on the first available slot
-		while(OutClothFacade.GetWeightMap(FName(WeightMapName)).Num() > 0)
+		while(OutClothFacade.GetWeightMap(PropertyName).Num() > 0)
 		{
-			WeightMapName = PropertyName;
+			WeightMapName = PropertyName.ToString();
 			WeightMapName.AppendInt(++WeightMapCount);
 		}
 		
@@ -197,7 +199,7 @@ namespace UE::Chaos::ClothAsset::Private
 		::Chaos::Softs::FEmbeddedSpringFacade& OutSpringFacade,
 		const FConstraintMergeData& ConstraintMergeData,
 		const FVector2f& InPropertyBounds, const FVector2f& OutPropertyBounds,
-		const FVector2f& PropertyBounds, const FString& PropertyName)
+		const FVector2f& PropertyBounds, const FName& PropertyName)
 	{
 		if (PropertyBounds[0] == PropertyBounds[1])
 		{
@@ -205,30 +207,29 @@ namespace UE::Chaos::ClothAsset::Private
 			return;
 		}
 		using namespace ::Chaos::Softs;
-		const FName PropertyNameName(*PropertyName);
 
 
 		TArrayView<float> WeightMap;
 		TConstArrayView<float> InWeightMap;
-		if (VertexSpringConstraintPropertyNames.Contains(PropertyNameName))
+		if (VertexSpringConstraintPropertyNames.Contains(PropertyName))
 		{
 			FEmbeddedSpringConstraintFacade OutConstraintFacade = OutSpringFacade.GetSpringConstraint(ConstraintMergeData.VertexSpringConstraintIndex);
 			check(ConstraintMergeData.OtherVertexSpringConstraintIndex != INDEX_NONE);
 			FEmbeddedSpringConstraintFacade InConstraintFacade = InSpringFacade.GetSpringConstraintConst(ConstraintMergeData.OtherVertexSpringConstraintIndex);
 
-			if (PropertyNameName == FName(TEXT("VertexSpringExtensionStiffness")))
+			if (PropertyName == FName(TEXT("VertexSpringExtensionStiffness")))
 			{
 				WeightMap = OutConstraintFacade.GetExtensionStiffness();
 				InWeightMap = InConstraintFacade.GetExtensionStiffnessConst();
 			}
-			else if (PropertyNameName == FName(TEXT("VertexSpringCompressionStiffness")))
+			else if (PropertyName == FName(TEXT("VertexSpringCompressionStiffness")))
 			{
 				WeightMap = OutConstraintFacade.GetCompressionStiffness();
 				InWeightMap = InConstraintFacade.GetCompressionStiffnessConst();
 			}
 			else
 			{
-				check(PropertyNameName == FName(TEXT("VertexSpringDamping")));
+				check(PropertyName == FName(TEXT("VertexSpringDamping")));
 				WeightMap = OutConstraintFacade.GetDamping();
 				InWeightMap = InConstraintFacade.GetDampingConst();
 			}
@@ -238,25 +239,25 @@ namespace UE::Chaos::ClothAsset::Private
 			FillWeightMap(WeightMap.Left(OutNumSprings), WeightMap.Left(OutNumSprings), PropertyBounds, OutPropertyBounds);
 			FillWeightMap(WeightMap.Right(InNumSprings), InWeightMap, PropertyBounds, InPropertyBounds);
 		}
-		else if (VertexFaceSpringConstraintPropertyNames.Contains(PropertyNameName))
+		else if (VertexFaceSpringConstraintPropertyNames.Contains(PropertyName))
 		{
 			FEmbeddedSpringConstraintFacade OutConstraintFacade = OutSpringFacade.GetSpringConstraint(ConstraintMergeData.VertexFaceSpringConstraintIndex);
 			check(ConstraintMergeData.OtherVertexFaceSpringConstraintIndex != INDEX_NONE);
 			FEmbeddedSpringConstraintFacade InConstraintFacade = InSpringFacade.GetSpringConstraintConst(ConstraintMergeData.OtherVertexFaceSpringConstraintIndex);
 
-			if (PropertyNameName == FName(TEXT("VertexFaceSpringExtensionStiffness")))
+			if (PropertyName == FName(TEXT("VertexFaceSpringExtensionStiffness")))
 			{
 				WeightMap = OutConstraintFacade.GetExtensionStiffness();
 				InWeightMap = InConstraintFacade.GetExtensionStiffnessConst();
 			}
-			else if (PropertyNameName == FName(TEXT("VertexFaceSpringCompressionStiffness")))
+			else if (PropertyName == FName(TEXT("VertexFaceSpringCompressionStiffness")))
 			{
 				WeightMap = OutConstraintFacade.GetCompressionStiffness();
 				InWeightMap = InConstraintFacade.GetCompressionStiffnessConst();
 			}
 			else
 			{
-				check(PropertyNameName == FName(TEXT("VertexFaceSpringDamping")));
+				check(PropertyName == FName(TEXT("VertexFaceSpringDamping")));
 				WeightMap = OutConstraintFacade.GetDamping();
 				InWeightMap = InConstraintFacade.GetDampingConst();
 			}
@@ -272,19 +273,19 @@ namespace UE::Chaos::ClothAsset::Private
 			check(ConstraintMergeData.OtherFaceSpringConstraintIndex != INDEX_NONE);
 			FEmbeddedSpringConstraintFacade InConstraintFacade = InSpringFacade.GetSpringConstraintConst(ConstraintMergeData.OtherFaceSpringConstraintIndex);
 
-			if (PropertyNameName == FName(TEXT("FaceSpringExtensionStiffness")))
+			if (PropertyName == FName(TEXT("FaceSpringExtensionStiffness")))
 			{
 				WeightMap = OutConstraintFacade.GetExtensionStiffness();
 				InWeightMap = InConstraintFacade.GetExtensionStiffnessConst();
 			}
-			else if (PropertyNameName == FName(TEXT("FaceSpringCompressionStiffness")))
+			else if (PropertyName == FName(TEXT("FaceSpringCompressionStiffness")))
 			{
 				WeightMap = OutConstraintFacade.GetCompressionStiffness();
 				InWeightMap = InConstraintFacade.GetCompressionStiffnessConst();
 			}
 			else
 			{
-				check(PropertyNameName == FName(TEXT("FaceSpringDamping")));
+				check(PropertyName == FName(TEXT("FaceSpringDamping")));
 				WeightMap = OutConstraintFacade.GetDamping();
 				InWeightMap = InConstraintFacade.GetDampingConst();
 			}
@@ -302,7 +303,7 @@ namespace UE::Chaos::ClothAsset::Private
 			  const int32 InKeyIndex,
 			  const int32 OutKeyIndex,
 			  const ::Chaos::Softs::ECollectionPropertyFlags InPropertyFlags,
-			  const FString& PropertyName)
+			  const FName& PropertyName)
 	{
 		PRAGMA_DISABLE_DEPRECATION_WARNINGS
 		// TODO: GetFlags needs to return an ECollectionPropertyFlags, not an uint8, but the uint8 getter needs to be deprecated first
@@ -327,15 +328,18 @@ namespace UE::Chaos::ClothAsset::Private
 			}
 			if(!ensure(OutPropertyFacade.IsIntrinsic(OutKeyIndex) == InPropertyFacade.IsIntrinsic(InKeyIndex)))
 			{
-				UE_LOG(LogChaosClothAssetDataflowNodes, Warning, TEXT("MergeClothCollectionsNode: Mismatch in intrinsic flag onto %s property"), *PropertyName);
+				const FString PropertyNameString = PropertyName.ToString();
+				UE_LOG(LogChaosClothAssetDataflowNodes, Warning, TEXT("MergeClothCollectionsNode: Mismatch in intrinsic flag onto %s property"), *PropertyNameString);
 			}
 			if(!ensure(OutPropertyFacade.IsLegacy(OutKeyIndex) == InPropertyFacade.IsLegacy(InKeyIndex)))
 			{
-				UE_LOG(LogChaosClothAssetDataflowNodes, Warning, TEXT("MergeClothCollectionsNode: Mismatch in legacy flag onto %s property"), *PropertyName);
+				const FString PropertyNameString = PropertyName.ToString();
+				UE_LOG(LogChaosClothAssetDataflowNodes, Warning, TEXT("MergeClothCollectionsNode: Mismatch in legacy flag onto %s property"), *PropertyNameString);
 			}
 			if(!ensure(OutPropertyFacade.IsInterpolable(OutKeyIndex) == InPropertyFacade.IsInterpolable(InKeyIndex)))
 			{
-				UE_LOG(LogChaosClothAssetDataflowNodes, Warning, TEXT("MergeClothCollectionsNode: Mismatch in interpolable flag onto %s property"), *PropertyName);
+				const FString PropertyNameString = PropertyName.ToString();
+				UE_LOG(LogChaosClothAssetDataflowNodes, Warning, TEXT("MergeClothCollectionsNode: Mismatch in interpolable flag onto %s property"), *PropertyNameString);
 			}
 		}
 		return PropertyFlags;
@@ -362,8 +366,8 @@ namespace UE::Chaos::ClothAsset::Private
 			PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 			// Get the matching output key for the given input one 
-			const FString& InPropertyKey = InPropertyFacade.GetKey(InKeyIndex);
-			int32 OutKeyIndex = OutPropertyFacade.GetKeyIndex(InPropertyKey);
+			const FName& InPropertyKey = InPropertyFacade.GetKeyName(InKeyIndex);
+			int32 OutKeyIndex = OutPropertyFacade.GetKeyNameIndex(InPropertyKey);
 
 			// We first check if the output key exists into the output facade
 			bool bOverrideProperty = true;
@@ -382,7 +386,7 @@ namespace UE::Chaos::ClothAsset::Private
 					OutPropertyFacade.SetFlags(OutKeyIndex, PropertyFlags);
 					OutPropertyFacade.SetWeightedFloatValue(OutKeyIndex, PropertyBounds);
 
-					if (IsSpringConstraintProperty(FName(*InPropertyKey)))
+					if (IsSpringConstraintProperty(InPropertyKey))
 					{
 						UpdateSpringConstraintWeights(bAppendedCloth, InSpringFacade, OutSpringFacade, ConstraintMergeData, InPropertyBounds, OutPropertyBounds, PropertyBounds, InPropertyKey);
 					}
@@ -414,125 +418,6 @@ namespace UE::Chaos::ClothAsset::Private
 				OutPropertyFacade.SetStringValue(OutKeyIndex, InPropertyFacade.GetStringValue(InKeyIndex));
 			}
 		}
-	}
-
-	static void RemapBoneIndices(TArrayView<TArray<int32>> BoneIndices, const TArray<int32>& Remap)
-	{
-		for (TArray<int32>& Array : BoneIndices)
-		{
-			for (int32& Index : Array)
-			{
-				if (Index == INDEX_NONE)
-				{
-					continue;
-				}
-				if (ensure(Remap.IsValidIndex(Index)))
-				{
-					Index = Remap[Index];
-				}
-			}
-		}
-
-	}
-
-	static void RemapBones(FCollectionClothFacade& Cloth, const TArray<int32>& Remap, int32 SimVertex3DOffset, int32 RenderVertexOffset)
-	{
-		RemapBoneIndices(Cloth.GetSimBoneIndices().RightChop(SimVertex3DOffset), Remap);
-		RemapBoneIndices(Cloth.GetRenderBoneIndices().RightChop(RenderVertexOffset), Remap);
-	}
-
-	static bool AreSkeletalMeshesCompatible(const FDataflowNode& DataflowNode, FCollectionClothFacade& Cloth1, const FCollectionClothConstFacade& Cloth2, TArray<int32>& OtherBoneRemap)
-	{
-		OtherBoneRemap.Reset();
-
-		/** Disallow merging cloth facades with incompatible ref skeletons. */
-		const FString& SkeletalMeshPathName1 = Cloth1.GetSkeletalMeshPathName();
-		const FString& SkeletalMeshPathName2 = Cloth2.GetSkeletalMeshPathName();
-		if (SkeletalMeshPathName1.IsEmpty() || SkeletalMeshPathName2.IsEmpty() || SkeletalMeshPathName1 == SkeletalMeshPathName2)
-		{
-			return true;
-		}
-
-		static const FText ErrorHeadline = LOCTEXT("IncompatibleSkeletalMeshesHeadline", "Incompatible Skeletal Meshes.");
-		const USkeletalMesh* const SkeletalMesh1 = LoadObject<USkeletalMesh>(nullptr, *SkeletalMeshPathName1, nullptr, LOAD_None, nullptr);
-		const USkeletalMesh* const SkeletalMesh2 = LoadObject<USkeletalMesh>(nullptr, *SkeletalMeshPathName2, nullptr, LOAD_None, nullptr);
-		if (!SkeletalMesh1 || !SkeletalMesh2)
-		{
-			const FText Details = FText::Format(
-				LOCTEXT(
-					"IncompatibleSkeletalMeshesLoadFailureDetails",
-					"Cloth collections failed to merge due to failing to load SkeletalMesh \"{0}\" to check compatibility."),
-				!SkeletalMesh1 ? FText::FromString(SkeletalMeshPathName1) : FText::FromString(SkeletalMeshPathName2));
-
-			FClothDataflowTools::LogAndToastWarning(DataflowNode, ErrorHeadline, Details);
-			return false;
-		}
-
-		const FReferenceSkeleton& RefSkeleton1 = SkeletalMesh1->GetRefSkeleton();
-		const FReferenceSkeleton& RefSkeleton2 = SkeletalMesh2->GetRefSkeleton();
-
-		const FReferenceSkeleton& MergedRefSkeleton = RefSkeleton1.GetNum() >= RefSkeleton2.GetNum() ? RefSkeleton1 : RefSkeleton2;
-		const FReferenceSkeleton& RemapRefSkeleton = RefSkeleton1.GetNum() >= RefSkeleton2.GetNum() ? RefSkeleton2 : RefSkeleton1;
-		const FString& MergedSkeletalMeshPath = RefSkeleton1.GetNum() >= RefSkeleton2.GetNum() ? SkeletalMeshPathName1 : SkeletalMeshPathName2;
-
-		const TArray<FMeshBoneInfo>& RemapBoneInfo = RemapRefSkeleton.GetRefBoneInfo();
-		const TArray<FTransform>& MergedBonePose = MergedRefSkeleton.GetRefBonePose();
-		const TArray<FTransform>& RemapBonePose = RemapRefSkeleton.GetRefBonePose();
-		TArray<int32> RemapIndices;
-		RemapIndices.SetNumUninitialized(RemapRefSkeleton.GetNum());
-		bool bAnyRemap = false;
-		for (int32 BoneIndex = 0; BoneIndex < RemapRefSkeleton.GetNum(); ++BoneIndex)
-		{
-			const int32 MergedBoneIndex = MergedRefSkeleton.FindBoneIndex(RemapBoneInfo[BoneIndex].Name);
-			if(MergedBoneIndex == INDEX_NONE)
-			{
-				const FText Details = FText::Format(
-					LOCTEXT(
-						"IncompatibleSkeletalMeshesRefBoneInfoDetails",
-						"Cloth collections failed to merge due to incompatible Skeletal Meshes, \"{0}\" and \"{1}\". Could not find bone \"{2}\" in \"{3}\"."),
-					FText::FromString(SkeletalMeshPathName1),
-					FText::FromString(SkeletalMeshPathName2),
-					FText::FromName(RemapBoneInfo[BoneIndex].Name),
-					FText::FromString(MergedSkeletalMeshPath));
-
-				FClothDataflowTools::LogAndToastWarning(DataflowNode, ErrorHeadline, Details);
-				return false;
-			}
-			if (!RemapBonePose[BoneIndex].Equals(MergedBonePose[MergedBoneIndex]))
-			{
-				const FText Details = FText::Format(
-					LOCTEXT(
-						"IncompatibleSkeletalMeshesRefBonePoseDetails",
-						"Cloth collections failed to merge due to incompatible Skeletal Meshes, \"{0}\" and \"{1}\". RefBonePoses are mismatched for bone \"{2}\"."),
-					FText::FromString(SkeletalMeshPathName1),
-					FText::FromString(SkeletalMeshPathName2),
-					FText::FromName(RemapBoneInfo[BoneIndex].Name));
-
-				FClothDataflowTools::LogAndToastWarning(DataflowNode, ErrorHeadline, Details);
-				return false;
-			}
-			RemapIndices[BoneIndex] = MergedBoneIndex;
-			if (BoneIndex != MergedBoneIndex)
-			{
-				bAnyRemap = true;
-			}
-		}
-
-		if (bAnyRemap)
-		{
-			if (&RemapRefSkeleton == &RefSkeleton1)
-			{
-				// Remap here since Cloth1 is writable.
-				RemapBones(Cloth1, RemapIndices, 0, 0);
-			}
-			else
-			{
-				OtherBoneRemap = MoveTemp(RemapIndices);
-			}
-		}
-		Cloth1.SetSkeletalMeshPathName(MergedSkeletalMeshPath);
-
-		return true;
 	}
 }
 
@@ -656,10 +541,17 @@ void FChaosClothAssetMergeClothCollectionsNode_v2::Evaluate(UE::Dataflow::FConte
 			bool bAppendedCloth = false;
 			if (OtherClothFacade.IsValid())
 			{
-
-				TArray<int32> OtherBoneRemap;
-				if (Private::AreSkeletalMeshesCompatible(*this, ClothFacade, OtherClothFacade, OtherBoneRemap))
+				FSoftObjectPath RemapSkeletalMeshPath;
+				TArray<int32> ThisBoneRemap, OtherBoneRemap;
+				FText IncompatibleErrorDetails;
+				if(FClothEngineTools::CalculateRemappedBoneIndicesIfCompatible(ClothFacade, OtherClothFacade, RemapSkeletalMeshPath, ThisBoneRemap, OtherBoneRemap, &IncompatibleErrorDetails))
 				{
+					if (!ThisBoneRemap.IsEmpty())
+					{
+						ClothFacade.SetSkeletalMeshSoftObjectPathName(RemapSkeletalMeshPath);
+						FClothEngineTools::RemapBoneIndices(ClothFacade, ThisBoneRemap);
+					}
+
 					if (!GroupNameOffsets.Find(ClothCollectionGroup::SimVertices3D))
 					{
 						GroupNameOffsets.Add(ClothCollectionGroup::SimVertices3D) = ClothCollection->NumElements(ClothCollectionGroup::SimVertices3D);
@@ -675,8 +567,13 @@ void FChaosClothAssetMergeClothCollectionsNode_v2::Evaluate(UE::Dataflow::FConte
 
 					if (!OtherBoneRemap.IsEmpty())
 					{
-						Private::RemapBones(ClothFacade, OtherBoneRemap, GroupNameOffsets[ClothCollectionGroup::SimVertices3D], GroupNameOffsets[ClothCollectionGroup::RenderVertices]);
+						FClothEngineTools::RemapBoneIndices(ClothFacade, OtherBoneRemap, GroupNameOffsets[ClothCollectionGroup::SimVertices3D], GroupNameOffsets[ClothCollectionGroup::RenderVertices]);
 					}
+				}
+				else
+				{
+					static const FText ErrorHeadline = LOCTEXT("IncompatibleSkeletalMeshesHeadline", "Incompatible Skeletal Meshes.");
+					FClothDataflowTools::LogAndToastWarning(*this, ErrorHeadline, IncompatibleErrorDetails);
 				}
 			}
 
@@ -994,9 +891,17 @@ void FChaosClothAssetMergeClothCollectionsNode::Evaluate(UE::Dataflow::FContext&
 			if (OtherClothFacade.IsValid())
 			{
 
-				TArray<int32> OtherBoneRemap;
-				if (Private::AreSkeletalMeshesCompatible(*this, ClothFacade, OtherClothFacade, OtherBoneRemap))
+				FSoftObjectPath RemapSkeletalMeshPath;
+				TArray<int32> ThisBoneRemap, OtherBoneRemap;
+				FText IncompatibleErrorDetails;
+				if (FClothEngineTools::CalculateRemappedBoneIndicesIfCompatible(ClothFacade, OtherClothFacade, RemapSkeletalMeshPath, ThisBoneRemap, OtherBoneRemap, &IncompatibleErrorDetails))
 				{
+					if (!ThisBoneRemap.IsEmpty())
+					{
+						ClothFacade.SetSkeletalMeshSoftObjectPathName(RemapSkeletalMeshPath);
+						FClothEngineTools::RemapBoneIndices(ClothFacade, ThisBoneRemap);
+					}
+
 					if (!GroupNameOffsets.Find(ClothCollectionGroup::SimVertices3D))
 					{
 						GroupNameOffsets.Add(ClothCollectionGroup::SimVertices3D) = ClothCollection->NumElements(ClothCollectionGroup::SimVertices3D);
@@ -1012,8 +917,13 @@ void FChaosClothAssetMergeClothCollectionsNode::Evaluate(UE::Dataflow::FContext&
 
 					if (!OtherBoneRemap.IsEmpty())
 					{
-						Private::RemapBones(ClothFacade, OtherBoneRemap, GroupNameOffsets[ClothCollectionGroup::SimVertices3D], GroupNameOffsets[ClothCollectionGroup::RenderVertices]);
+						FClothEngineTools::RemapBoneIndices(ClothFacade, OtherBoneRemap, GroupNameOffsets[ClothCollectionGroup::SimVertices3D], GroupNameOffsets[ClothCollectionGroup::RenderVertices]);
 					}
+				}
+				else
+				{
+					static const FText ErrorHeadline = LOCTEXT("IncompatibleSkeletalMeshesHeadline", "Incompatible Skeletal Meshes.");
+					FClothDataflowTools::LogAndToastWarning(*this, ErrorHeadline, IncompatibleErrorDetails);
 				}
 			}
 

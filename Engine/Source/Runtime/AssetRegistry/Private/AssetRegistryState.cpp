@@ -3,13 +3,18 @@
 #include "AssetRegistry/AssetRegistryState.h"
 
 #include "Algo/Compare.h"
+#include "AssetRegistry/LinearBlockAllocator.h"
+#include "AssetRegistry/ParallelSort.h"
 #include "Algo/Sort.h"
 #include "Algo/Unique.h"
 #include "AssetRegistry/ARFilter.h"
+#include "AssetRegistry/AssetBundleData.h"
 #include "AssetRegistryArchive.h"
 #include "AssetRegistryImpl.h"
 #include "AssetRegistryPrivate.h"
+#include "Async/ParallelFor.h"
 #include "Blueprint/BlueprintSupport.h"
+#include "Containers/MpscQueue.h"
 #include "DependsNode.h"
 #include "GenericPlatform/GenericPlatformChunkInstall.h"
 #include "Misc/CommandLine.h"
@@ -18,11 +23,14 @@
 #include "Misc/Paths.h"
 #include "Misc/PathViews.h"
 #include "Misc/StringBuilder.h"
+#include "Misc/WildcardString.h"
 #include "NameTableArchive.h"
 #include "AssetRegistry/PackageReader.h"
 #include "Serialization/ArrayReader.h"
 #include "Serialization/LargeMemoryReader.h"
 #include "Serialization/MemoryWriter.h"
+#include "Tasks/Task.h"
+#include "Templates/SharedPointer.h"
 #include "UObject/AssetRegistryTagsContext.h"
 #include "UObject/MetaData.h"
 #include "UObject/NameBatchSerialization.h"
@@ -212,6 +220,43 @@ void FAssetRegistryState::FilterTags(const FAssetDataTagMapSharedView& InTagsAnd
 	}
 }
 
+TSharedPtr<FAssetBundleData> FAssetRegistryState::FilterBundles(const TSharedPtr<FAssetBundleData>& InAssetBundles, const FAssetRegistrySerializationOptions& Options)
+{
+	if (InAssetBundles)
+	{
+		TArray<FAssetBundleEntry> Bundles;
+		Bundles.Reserve(InAssetBundles->Bundles.Num());
+		bool bIsDifferent = false;
+		for (auto It = InAssetBundles->Bundles.CreateConstIterator(); It; ++It)
+		{
+			TStringBuilder<NAME_SIZE> Name;
+			It->BundleName.AppendString(Name);
+			bool bPassesFilters = true;
+			for (const FString& Filter : Options.AssetBundlesDenyList)
+			{
+				if (FWildcardString::IsMatchSubstring(*Filter, Name.GetData(), Name.GetData() + Name.Len(), ESearchCase::IgnoreCase))
+				{
+					bPassesFilters = false;
+					bIsDifferent = true;
+					break;
+				}
+			}
+			if (bPassesFilters)
+			{
+				Bundles.Add(*It);
+			}
+		}
+		if (bIsDifferent)
+		{
+			Bundles.Shrink();
+			TSharedPtr<FAssetBundleData> RetData = MakeShared<FAssetBundleData>();
+			RetData->Bundles = MoveTemp(Bundles);
+			return RetData;
+		}
+	}
+	return InAssetBundles;
+}
+
 void FAssetRegistryState::InitializeFromExistingAndPrune(const FAssetRegistryState & ExistingState,
 	const TSet<FName>& RequiredPackages, const TSet<FName>& RemovePackages,
 	const TSet<int32> ChunksToKeep, const FAssetRegistrySerializationOptions& Options)
@@ -220,13 +265,14 @@ void FAssetRegistryState::InitializeFromExistingAndPrune(const FAssetRegistrySta
 	const bool bIsFilteredByRequiredPackages = RequiredPackages.Num() != 0;
 	const bool bIsFilteredByRemovedPackages = RemovePackages.Num() != 0;
 
-	TSet<FName> RequiredDependNodePackages;
+	TMpscQueue<FName> RequiredDependNodePackagesQueue;
+	TMpscQueue<FAssetData*> NewAssetDatas;
 
 	// Duplicate asset data entries
 	ExistingState.EnumerateAllMutableAssets(
 		[&RequiredPackages, &RemovePackages, &ChunksToKeep, &Options,
 		bIsFilteredByChunkId, bIsFilteredByRequiredPackages, bIsFilteredByRemovedPackages,
-		&RequiredDependNodePackages, this]
+		&RequiredDependNodePackagesQueue, &NewAssetDatas, this]
 		(FAssetData& AssetData)
 	{
 		bool bRemoveAssetData = false;
@@ -259,7 +305,7 @@ void FAssetRegistryState::InitializeFromExistingAndPrune(const FAssetRegistrySta
 		{
 			if (!bRemoveDependencyData)
 			{
-				RequiredDependNodePackages.Add(AssetData.PackageName);
+				RequiredDependNodePackagesQueue.Enqueue(AssetData.PackageName);
 			}
 			return;
 		}
@@ -280,30 +326,66 @@ void FAssetRegistryState::InitializeFromExistingAndPrune(const FAssetRegistrySta
 				AssetData.AssetClassPath, NewTagsAndValues, AssetData.GetChunkIDs(), AssetData.PackageFlags);
 		}
 
-		NewAssetData->TaggedAssetBundles = AssetData.TaggedAssetBundles;
+		NewAssetData->TaggedAssetBundles = FAssetRegistryState::FilterBundles(AssetData.TaggedAssetBundles, Options);
 
 		// Add asset to new state
-		AddAssetData(NewAssetData);
-	});
+		NewAssetDatas.Enqueue(NewAssetData);
+	}, UE::AssetRegistry::EEnumerateAssetsFlags::Parallel | UE::AssetRegistry::EEnumerateAssetsFlags::AllowAll);
+
+	TSet<FName> RequiredDependNodePackages;
+	FName DependNodePackageName;
+	while (RequiredDependNodePackagesQueue.Dequeue(DependNodePackageName))
+	{
+		RequiredDependNodePackages.Add(DependNodePackageName);
+	}
+
+	FAssetData* NewAssetDataToAdd;
+	while (NewAssetDatas.Dequeue(NewAssetDataToAdd))
+	{
+		AddAssetData(NewAssetDataToAdd);
+	}
 
 	// Create package data for all script and required packages
-	for (const TPair<FName, FAssetPackageData*>& Pair : ExistingState.CachedPackageData)
-	{
-		if (Pair.Value)
+	// Do this in a ParallelFor since it requires a call to IsScriptPackage which can be expensive when called 1 million times
+	TArray<bool> ShouldAddAssetPackageData;
+	int32 CachedPackageDataMaxIndex = ExistingState.CachedPackageData.GetMaxIndex();
+	ShouldAddAssetPackageData.SetNumUninitialized(CachedPackageDataMaxIndex);
+	ParallelFor(CachedPackageDataMaxIndex,
+		[&ExistingState, &ShouldAddAssetPackageData, this](int32 Index)
 		{
-			// Only add if also in asset data map, or script package
-			if (CachedAssetsByPackageName.Find(Pair.Key) ||
-				FPackageName::IsScriptPackage(WriteToString<256>(Pair.Key)))
+			FSetElementId Id = FSetElementId::FromInteger(Index);
+			bool bShouldAdd = false;
+			if (ExistingState.CachedPackageData.IsValidId(Id))
 			{
-				FAssetPackageData* NewData = CreateOrGetAssetPackageData(Pair.Key);
-				*NewData = *Pair.Value;
+				const TPair<FName, FAssetPackageData*>& Pair = ExistingState.CachedPackageData.Get(Id);
+				if (Pair.Value)
+				{
+					// Only add if also in asset data map, or script package
+					if (CachedAssetsByPackageName.Find(Pair.Key) ||
+						FPackageName::IsScriptPackage(WriteToString<256>(Pair.Key)))
+					{
+						bShouldAdd = true;
+					}
+				}
 			}
+			ShouldAddAssetPackageData[Index] = bShouldAdd;
+		});
+	for (int32 Index = 0; Index < CachedPackageDataMaxIndex; ++Index)
+	{
+		if (ShouldAddAssetPackageData[Index])
+		{
+			FSetElementId Id = FSetElementId::FromInteger(Index);
+			check(ExistingState.CachedPackageData.IsValidId(Id));
+			const TPair<FName, FAssetPackageData*>& Pair = ExistingState.CachedPackageData.Get(Id);
+			FAssetPackageData* NewData = CreateOrGetAssetPackageData(Pair.Key);
+			*NewData = *Pair.Value;
 		}
 	}
 
-	// Find valid dependency nodes for all script and required packages
-	TSet<FDependsNode*> ValidDependsNodes;
-	ValidDependsNodes.Reserve(ExistingState.CachedDependsNodes.Num());
+	// Find valid dependency nodes for all script and required packages, and create a new
+	// node corresponding to each old node.
+	TMap<FDependsNode*, FDependsNode*> OldNodeToNewNode;
+	OldNodeToNewNode.Reserve(ExistingState.CachedDependsNodes.Num());
 	for (const TPair<FAssetIdentifier, FDependsNode*>& Pair : ExistingState.CachedDependsNodes)
 	{
 		FDependsNode* Node = Pair.Value;
@@ -317,58 +399,84 @@ void FAssetRegistryState::InitializeFromExistingAndPrune(const FAssetRegistrySta
 		else if (Id.IsPackage() &&
 			!CachedAssetsByPackageName.Contains(Id.PackageName) &&
 			!RequiredDependNodePackages.Contains(Id.PackageName) &&
-			!FPackageName::IsScriptPackage(WriteToString<256>(Id.PackageName)))
+			!Node->IsScriptPath())
 		{
 			bRemoveDependsNode = true;
 		}
 
 		if (!bRemoveDependsNode)
 		{
-			ValidDependsNodes.Add(Node);
+			FDependsNode*& ExistingNewNode = OldNodeToNewNode.FindOrAdd(Node);
+			if (!ExistingNewNode)
+			{
+				ExistingNewNode = CreateOrFindDependsNode(Node->GetIdentifier());
+			}
 		}
 	}
 
-	// Duplicate dependency nodes
-	for (FDependsNode* OldNode : ValidDependsNodes)
-	{
-		FDependsNode* NewNode = CreateOrFindDependsNode(OldNode->GetIdentifier());
-		NewNode->Reserve(OldNode);
-	}
-	
-	for (FDependsNode* OldNode : ValidDependsNodes)
-	{
-		FDependsNode* NewNode = CreateOrFindDependsNode(OldNode->GetIdentifier());
-		OldNode->IterateOverDependencies([&, OldNode, NewNode](FDependsNode* InDependency,
-			UE::AssetRegistry::EDependencyCategory InCategory,
-			UE::AssetRegistry::EDependencyProperty InFlags,
-			bool bDuplicate)
+	TMpscQueue<TPair<FDependsNode*, FDependsNode*>> ReferencerPairs;
+
+	int32 OldNodeToNewNodeMaxId = OldNodeToNewNode.GetMaxIndex();
+	ParallelFor(OldNodeToNewNodeMaxId, [&OldNodeToNewNode, &ReferencerPairs](int32 Index)
 		{
-			if (ValidDependsNodes.Contains(InDependency))
+			FSetElementId Id = FSetElementId::FromInteger(Index);
+			if (OldNodeToNewNode.IsValidId(Id))
 			{
-				// Only add link if it's part of the filtered asset set
-				FDependsNode* NewDependency = CreateOrFindDependsNode(InDependency->GetIdentifier());
-				NewNode->SetIsDependencyListSorted(InCategory, false);
-				NewNode->AddDependency(NewDependency, InCategory, InFlags);
-				NewDependency->SetIsReferencersSorted(false);
-				NewDependency->AddReferencer(NewNode);
+				const TPair<FDependsNode*, FDependsNode*>& Pair = OldNodeToNewNode.Get(Id);
+				FDependsNode* OldNode = Pair.Key;
+				FDependsNode* NewNode = Pair.Value;
+				NewNode->Reserve(OldNode);
+				NewNode->SetIsDependencyListSorted(UE::AssetRegistry::EDependencyCategory::All, false);
+				NewNode->SetIsReferencersSorted(false);
+
+				OldNode->IterateOverDependencies([&, OldNode, NewNode](FDependsNode* InDependency,
+					UE::AssetRegistry::EDependencyCategory InCategory,
+					UE::AssetRegistry::EDependencyProperty InFlags,
+					bool bDuplicate)
+					{
+						// Only add link if it's part of the filtered asset set
+						FDependsNode** NewDependency = OldNodeToNewNode.Find(InDependency);
+						if (NewDependency)
+						{
+							NewNode->AddDependency(*NewDependency, InCategory, InFlags);
+							ReferencerPairs.Enqueue(NewNode, *NewDependency);
+						}
+					});
+				NewNode->SetIsScriptDependenciesInitialized(OldNode->IsScriptDependenciesInitialized());
+				NewNode->SetIsDependencyListSorted(UE::AssetRegistry::EDependencyCategory::All, true);
 			}
 		});
-		NewNode->SetIsDependenciesInitialized(true);
+
+	// Add the Referencer link for each dependency link we added
+	TPair<FDependsNode*, FDependsNode*> ReferencerPair;
+	while (ReferencerPairs.Dequeue(ReferencerPair))
+	{
+		ReferencerPair.Value->AddReferencer(ReferencerPair.Key);
 	}
 
 	// Remove any orphaned depends nodes. This will leave cycles in but those might represent useful data
-	TArray<FDependsNode*> AllDependsNodes;
-	CachedDependsNodes.GenerateValueArray(AllDependsNodes);
-	for (FDependsNode* DependsNode : AllDependsNodes)
+	for (TMap<FDependsNode*, FDependsNode*>::TIterator Iter(OldNodeToNewNode); Iter; ++Iter)
 	{
+		FDependsNode* DependsNode = Iter->Value;
 		if (DependsNode->GetConnectionCount() == 0)
 		{
 			RemoveDependsNode(DependsNode->GetIdentifier());
+			Iter.RemoveCurrent();
 		}
 	}
+	OldNodeToNewNodeMaxId = OldNodeToNewNode.GetMaxIndex();
 
-	// Restore the sortedness that we turned off for performance when creating each DependsNode
-	SetDependencyNodeSorting(true, true);
+	// Restore the referencer sortedness that we turned off for performance when creating each DependsNode
+	ParallelFor(OldNodeToNewNodeMaxId, [&OldNodeToNewNode](int32 Index)
+		{
+			FSetElementId Id = FSetElementId::FromInteger(Index);
+			if (OldNodeToNewNode.IsValidId(Id))
+			{
+				const TPair<FDependsNode*, FDependsNode*>& Pair = OldNodeToNewNode.Get(Id);
+				FDependsNode* NewNode = Pair.Value;
+				NewNode->SetIsReferencersSorted(true);
+			}
+		});
 }
 
 void FAssetRegistryState::InitializeFromExisting(const FAssetDataMap& AssetDataMap,
@@ -378,67 +486,160 @@ void FAssetRegistryState::InitializeFromExisting(const FAssetDataMap& AssetDataM
 	EInitializationMode InInitializationMode,
 	FAssetRegistryAppendResult* OutAppendResult)
 {
+	TArray<FAssetData*> ExistingAssetForNewAsset;
+	int32 AssetDataMapMaxIndex = AssetDataMap.GetMaxIndex();
 	if (InInitializationMode == EInitializationMode::Rebuild)
 	{
 		Reset();
 	}
-
-	for (const FAssetData* AssetDataPtr : AssetDataMap)
+	else
 	{
-		if (AssetDataPtr == nullptr)
+		ExistingAssetForNewAsset.SetNum(AssetDataMapMaxIndex);
+		for (int32 Index = 0; Index < AssetDataMapMaxIndex; ++Index)
 		{
-			// don't do anything 
-			continue;
-		}
-		const FAssetData& AssetData = *AssetDataPtr;
-
-		FAssetData* ExistingData = nullptr;
-		if (InInitializationMode != EInitializationMode::Rebuild) // minor optimization to avoid lookup in rebuild mode
-		{
-			if (FAssetData*const* Ptr = CachedAssets.Find(FCachedAssetKey(AssetData)))
+			FAssetData* ExistingAsset = nullptr;
+			FSetElementId SetId = FSetElementId::FromInteger(Index);
+			if (AssetDataMap.IsValidId(SetId))
 			{
-				ExistingData = *Ptr;
+				FAssetData* AssetData = AssetDataMap.Get(SetId);
+				if (FAssetData* const* Ptr = CachedAssets.Find(FCachedAssetKey(AssetData)))
+				{
+					ExistingAsset = *Ptr;
+				}
 			}
-		}
-		if (InInitializationMode == EInitializationMode::OnlyUpdateExisting && ExistingData == nullptr)
-		{
-			continue;
-		}
-		if (InInitializationMode == EInitializationMode::OnlyUpdateNew && ExistingData != nullptr)
-		{
-			continue;
-		}
-
-		// Filter asset registry tags now
-		FAssetDataTagMap LocalTagsAndValues;
-		FAssetRegistryState::FilterTags(AssetData.TagsAndValues, LocalTagsAndValues,
-			Options.CookFilterlistTagsByClass.Find(AssetData.AssetClassPath), Options);
-		
-		if (ExistingData)
-		{
-			FAssetData NewData(AssetData);
-			NewData.TagsAndValues = FAssetDataTagMapSharedView(MoveTemp(LocalTagsAndValues));
-			bool bIsModified = false;
-			UpdateAssetData(ExistingData, MoveTemp(NewData), &bIsModified);
-			if (OutAppendResult && bIsModified)
-			{
-				OutAppendResult->UpdatedAssets.Add(ExistingData);
-			}
-		}
-		else
-		{
-			FAssetData* NewData = new FAssetData(AssetData);
-			NewData->TagsAndValues = FAssetDataTagMapSharedView(MoveTemp(LocalTagsAndValues));
-			AddAssetData(NewData);
-			if (OutAppendResult)
-			{
-				OutAppendResult->AddedAssets.Add(NewData);
-			}
+			ExistingAssetForNewAsset[Index] = ExistingAsset;
 		}
 	}
 
-	TSet<FAssetIdentifier> ScriptPackages;
+	// FStoreBuilder is a serialized tag builder which will allow us to store the asset tags much more efficiently.
+	TArray<TPair<FAssetData*, FixedTagPrivate::FPartialMapHandle>> AssetsToUpdate;
+	FixedTagPrivate::FStoreBuilder Builder(FAssetRegistryWriterOptions(Options).Tags);
 
+	// We accumulate Assets to add to *this in a queue inside the ParallelFor. Construction of each asset is expensive
+	// and we want to work on it on multple threads. But we can't add them to *this simultaneously because we can't append
+	// to our CachedAsset and query accelerator maps in parallel. So we need to add them all in a batch after the
+	// ParallelFor is over. But waiting until after the ParallelFor is over causes cache misses on the ids, so instead
+	// of doing them all in a single batch, we add them in smaller batches as we go. Each worker of the parallelfor
+	// tries to take responsibility for adding the batch under the lock when the batch reaches our desired size, and
+	// the winner of the race is the one that adds the batch to *this.
+	const int32 QueueFlushLength = 100; // Might want to change this to be proportional to platform's Cache size.
+	std::atomic<int32> AssetsToAddNum(0);
+	FCriticalSection FlushQueueLock;
+
+	TMpscQueue<TPair<FAssetData*, FAssetData*>> AssetsToAdd;
+
+	auto FlushQueue = [&AssetsToAdd, this, OutAppendResult, &Builder, &AssetsToUpdate]()
+		{
+			TPair<FAssetData*, FAssetData*> NewAndExisting;
+			while (AssetsToAdd.Dequeue(NewAndExisting))
+			{
+				FAssetData* NewData = NewAndExisting.Key;
+				FAssetData* ExistingData = NewAndExisting.Value;
+				if (ExistingData)
+				{
+					bool bIsModified = false;
+					UpdateAssetData(ExistingData, MoveTemp(*NewData), &bIsModified);
+					if (OutAppendResult && bIsModified)
+					{
+						OutAppendResult->UpdatedAssets.Add(ExistingData);
+					}
+					delete NewData;
+				}
+				else
+				{
+					AddAssetData(NewData);
+					if (OutAppendResult)
+					{
+						OutAppendResult->AddedAssets.Add(NewData);
+					}
+					AssetsToUpdate.Add(TPair<FAssetData*, FixedTagPrivate::FPartialMapHandle>(NewData,
+						Builder.AddTagMap(NewData->TagsAndValues)));
+				}
+			}
+		};
+
+	auto ConditionalAddDuplicatedAssetToQueue =
+		[InInitializationMode, &Options, &AssetsToAdd, &AssetDataMap, &ExistingAssetForNewAsset,
+		&AssetsToAddNum, QueueFlushLength, &FlushQueue, &FlushQueueLock]
+		(int32 Index)
+		{
+			FSetElementId SetId = FSetElementId::FromInteger(Index);
+			if (!AssetDataMap.IsValidId(SetId))
+			{
+				return;
+			}
+			const FAssetData* AssetDataPtr = AssetDataMap.Get(SetId);
+
+			if (AssetDataPtr == nullptr)
+			{
+				return;
+			}
+			const FAssetData& AssetData = *AssetDataPtr;
+
+			FAssetData* ExistingData = nullptr;
+			if (InInitializationMode != EInitializationMode::Rebuild) // minor optimization to avoid lookup in rebuild mode
+			{
+				ExistingData = ExistingAssetForNewAsset[Index];
+			}
+			if (InInitializationMode == EInitializationMode::OnlyUpdateExisting && ExistingData == nullptr)
+			{
+				return;
+			}
+			if (InInitializationMode == EInitializationMode::OnlyUpdateNew && ExistingData != nullptr)
+			{
+				return;
+			}
+
+			if (Options.bFilterAssetDataWithNoTags && AssetData.TagsAndValues.Num() == 0 &&
+				!FPackageName::IsLocalizedPackage(WriteToString<256>(AssetData.PackageName)))
+			{
+				// based on current serialization settings this should be skipped.
+				return;
+			}
+
+			// Filter asset registry tags now
+			FAssetDataTagMap LocalTagsAndValues;
+			FAssetRegistryState::FilterTags(AssetData.TagsAndValues, LocalTagsAndValues,
+				Options.CookFilterlistTagsByClass.Find(AssetData.AssetClassPath), Options);
+
+			// Filter AssetBundles separately, LocalAssetBundles will point to the same TaggedAssetBundles if it is not different
+			TSharedPtr<FAssetBundleData> LocalAssetBundles = FAssetRegistryState::FilterBundles(AssetData.TaggedAssetBundles, Options);
+
+			FAssetData* NewData = new FAssetData(AssetData);
+			NewData->TagsAndValues = FAssetDataTagMapSharedView(MoveTemp(LocalTagsAndValues));
+			NewData->TaggedAssetBundles = MoveTemp(LocalAssetBundles);
+			AssetsToAdd.Enqueue(NewData, ExistingData);
+			int32 OldNum = AssetsToAddNum.fetch_add(1, std::memory_order_relaxed);
+			if (OldNum == QueueFlushLength)
+			{
+				AssetsToAddNum.store(0, std::memory_order_relaxed);
+				// Only the winner of the race that happens to add the element that sets num to QueueFlushLength will
+				// enter this OldNum == QueueFlushLength block, but as the other threads continue adding, it is
+				// possible that another thread will encounter it the next time around after we reset to 0, so to
+				// avoid simultaneous access from all winners of the races, we need to also enter a critical section.
+				if (FlushQueueLock.TryLock())
+				{
+					FlushQueue();
+					FlushQueueLock.Unlock();
+				}
+			}
+		};
+
+	ParallelFor(AssetDataMapMaxIndex,
+		[&AssetDataMap, &ConditionalAddDuplicatedAssetToQueue](int32 Index)
+		{
+			ConditionalAddDuplicatedAssetToQueue(Index);
+		});
+	FlushQueue();
+	// Construct the optimized tag data then set the handle map back to the assets we need to update
+	TRefCountPtr<const FixedTagPrivate::FStore> FixedStore = FixedTagPrivate::InitializeFromBuilder(Builder);
+	for (TPair<FAssetData*, FixedTagPrivate::FPartialMapHandle>& AssetToHandle : AssetsToUpdate)
+	{
+		FixedTagPrivate::FMapHandle FixedMapHandle = AssetToHandle.Value.MakeFullHandle(FixedStore->Index);
+		AssetToHandle.Key->TagsAndValues = FAssetDataTagMapSharedView(FixedMapHandle);
+	}
+
+	TSet<FAssetIdentifier> ScriptPackages;
 	if (InInitializationMode != EInitializationMode::OnlyUpdateExisting)
 	{
 		for (const TPair<FName, FAssetPackageData*>& Pair : AssetPackageDataMap)
@@ -484,9 +685,10 @@ void FAssetRegistryState::InitializeFromExisting(const FAssetDataMap& AssetDataM
 			DependsNodesToAdd = &FilteredDependsNodeMap;
 			for (const TPair<FAssetIdentifier, FDependsNode*>& Pair : DependsNodeMap)
 			{
+				bool bTargetNodeAlreadyExists = false;
 				FDependsNode* SourceNode = Pair.Value;
-				FDependsNode* TargetNode = CreateOrFindDependsNode(Pair.Key);
-				if (!TargetNode->IsDependenciesInitialized())
+				FDependsNode* TargetNode = CreateOrFindDependsNode(Pair.Key, &bTargetNodeAlreadyExists);
+				if (!bTargetNodeAlreadyExists)
 				{
 					FilteredDependsNodeMap.Add(Pair.Key, SourceNode);
 				}
@@ -525,12 +727,13 @@ void FAssetRegistryState::InitializeFromExisting(const FAssetDataMap& AssetDataM
 					TargetDependency->AddReferencer(TargetNode);
 				}
 			});
-			TargetNode->SetIsDependenciesInitialized(true);
+			TargetNode->SetIsScriptDependenciesInitialized(SourceNode->IsScriptDependenciesInitialized());
 		}
 
 		// Restore the sortedness that we turned off for performance when creating each DependsNode
 		SetDependencyNodeSorting(true, true);
 	}
+	Shrink();
 }
 
 void FAssetRegistryState::PruneAssetData(const TSet<FName>& RequiredPackages, const TSet<FName>& RemovePackages,
@@ -561,125 +764,209 @@ void FAssetRegistryState::Prune(const FAssetRegistryPruneOptions& PruneOptions)
 	const bool bIsFilteredByRequiredPackages = RequiredPackages.Num() != 0;
 	const bool bIsFilteredByRemovedPackages = RemovePackages.Num() != 0;
 
-	TSet<FName> RequiredDependNodePackages;
-
-	// Generate list up front as the maps will get cleaned up
 	TArray<FAssetData*> AllAssetData = CachedAssets.Array();
-	TSet<FDependsNode*> RemoveDependsNodes;
+	int32 NumAssetDatas = AllAssetData.Num();
+	int32 NumRemovedAssetDatas = 0;
 
-	TSet<FPrimaryAssetId> KnownPrimaryAssetIds;
-
-	// Remove assets and mark-for-removal any dependencynodes for assets removed due to having no tags
-	for (FAssetData* AssetData : AllAssetData)
-	{
-		bool bRemoveAssetData = false;
-		bool bRemoveDependencyData = true;
-
-		if (bIsFilteredByChunkId &&
-			!AssetData->GetChunkIDs().ContainsByPredicate([&](int32 ChunkId)
-				{
-					return ChunksToKeep.Contains(ChunkId);
-				}))
-		{
-			bRemoveAssetData = true;
-		}
-		else if (bIsFilteredByRequiredPackages && !RequiredPackages.Contains(AssetData->PackageName))
-		{
-			bRemoveAssetData = true;
-		}
-		else if (bIsFilteredByRemovedPackages && RemovePackages.Contains(AssetData->PackageName))
-		{
-			bRemoveAssetData = true;
-		}
-		else if (Options.bFilterAssetDataWithNoTags && AssetData->TagsAndValues.Num() == 0 &&
-			!FPackageName::IsLocalizedPackage(WriteToString<256>(AssetData->PackageName)) &&
-			// TODO: Add a package flag for PKG_CookGenerator and check that here as well.
-			!(AssetData->PackageFlags & PKG_CookGenerated))
-		{
-			bRemoveAssetData = true;
-			bRemoveDependencyData = Options.bFilterDependenciesWithNoTags;
-		}
-
-		if (bRemoveAssetData)
-		{
-			bool bRemovedAssetData, bRemovedPackageData;
-			FName AssetPackageName = AssetData->PackageName;
-			// AssetData might be deleted after this call
-			RemoveAssetData(AssetData, false /* bRemoveDependencyData */, bRemovedAssetData, bRemovedPackageData);
-			if (!bRemoveDependencyData)
-			{
-				RequiredDependNodePackages.Add(AssetPackageName);
-			}
-			else if (bRemovedPackageData)
-			{
-				FDependsNode** RemovedNode = CachedDependsNodes.Find(AssetPackageName);
-				if (RemovedNode)
-				{
-					RemoveDependsNodes.Add(*RemovedNode);
-				}
-			}
-		}
-		else if (PruneOptions.bRemoveDependenciesWithoutPackages)
-		{
-			FPrimaryAssetId PrimaryAssetId = AssetData->GetPrimaryAssetId();
-			if (PrimaryAssetId.IsValid())
-			{
-				KnownPrimaryAssetIds.Add(PrimaryAssetId);
-			}
-		}
-	}
-
+	TArray<int8> KeepAssetDataIndex;
 	TArray<FDependsNode*> AllDependsNodes;
-	CachedDependsNodes.GenerateValueArray(AllDependsNodes);
+	TMap<FDependsNode*, int8> KeepDependsNodes;
 
-	// Mark-for-removal all other dependsnodes that are filtered out by our settings
+	CachedDependsNodes.GenerateValueArray(AllDependsNodes);
+	KeepAssetDataIndex.SetNum(AllAssetData.Num());
+	KeepDependsNodes.Reserve(AllDependsNodes.Num());
 	for (FDependsNode* DependsNode : AllDependsNodes)
 	{
-		const FAssetIdentifier& Id = DependsNode->GetIdentifier();
-		bool bRemoveDependsNode = false;
-		if (RemoveDependsNodes.Contains(DependsNode))
-		{
-			continue;
-		}
+		KeepDependsNodes.Add(DependsNode, 0);
+	}
 
-		if (Options.bFilterSearchableNames && Id.IsValue())
+	ParallelFor(AllAssetData.Num(),
+		[&AllAssetData, &KeepAssetDataIndex, &KeepDependsNodes, &NumRemovedAssetDatas,
+		this, &RequiredPackages, &RemovePackages, &ChunksToKeep, &Options, &PruneOptions,
+		bIsFilteredByChunkId, bIsFilteredByRequiredPackages, bIsFilteredByRemovedPackages
+		]
+		(int32 AssetDataIndex)
 		{
-			bRemoveDependsNode = true;
-		}
-		else if (Id.IsPackage() &&
-			!CachedAssetsByPackageName.Contains(Id.PackageName) &&
-			!RequiredDependNodePackages.Contains(Id.PackageName) &&
-			!FPackageName::IsScriptPackage(WriteToString<256>(Id.PackageName)))
-		{
-			bRemoveDependsNode = true;
-		}
-		else if (PruneOptions.bRemoveDependenciesWithoutPackages)
-		{
-			const FPrimaryAssetId PrimaryAssetId = Id.GetPrimaryAssetId();
-			if (PrimaryAssetId.IsValid() && Id.IsObject())
-			{
-				if (!KnownPrimaryAssetIds.Contains(PrimaryAssetId))
-				{
-					if (!PruneOptions.RemoveDependenciesWithoutPackagesKeepPrimaryAssetTypes.Contains(
-						PrimaryAssetId.PrimaryAssetType))
+			FAssetData* AssetData = AllAssetData[AssetDataIndex];
+			// Remove assets, and remove FDependsNode for removed assets.
+			// Exception: if !bFilterDependenciesWithNoTags, then keep the FDependsNode of Assets that were removed
+			// only due to having no tags.
+			bool bKeepAssetData = true;
+			bool bKeepDependsNode = true;
+
+			if (bIsFilteredByChunkId &&
+				!AssetData->GetChunkIDs().ContainsByPredicate([&ChunksToKeep](int32 ChunkId)
 					{
-						bRemoveDependsNode = true;
+						return ChunksToKeep.Contains(ChunkId);
+					}))
+			{
+				bKeepAssetData = false;
+				bKeepDependsNode = false;
+			}
+			else if (bIsFilteredByRequiredPackages && !RequiredPackages.Contains(AssetData->PackageName))
+			{
+				bKeepAssetData = false;
+				bKeepDependsNode = false;
+			}
+			else if (bIsFilteredByRemovedPackages && RemovePackages.Contains(AssetData->PackageName))
+			{
+				bKeepAssetData = false;
+				bKeepDependsNode = false;
+			}
+			else if (Options.bFilterAssetDataWithNoTags && AssetData->TagsAndValues.Num() == 0 &&
+				!FPackageName::IsLocalizedPackage(WriteToString<256>(AssetData->PackageName)) &&
+				// TODO: Add a package flag for PKG_CookGenerator and check that here as well.
+				!(AssetData->PackageFlags & PKG_CookGenerated))
+			{
+				bKeepAssetData = false;
+				bKeepDependsNode = !Options.bFilterDependenciesWithNoTags;
+			}
+
+			KeepAssetDataIndex[AssetDataIndex] = bKeepAssetData;
+			NumRemovedAssetDatas += bKeepAssetData ? 0 : 1;
+
+			if (bKeepDependsNode)
+			{
+				FDependsNode** DependsNode = CachedDependsNodes.Find(AssetData->PackageName);
+				// Multiple assets can share the same dependsnode; keep the depends node if any of them say to keep it.
+				// We write atomically to prevent a technical datarace from multiple writes to the same variable; it's not
+				// an actual datarace because we always write the same value if we write anything at all.
+				if (DependsNode)
+				{
+					int8& KeepDependsNode = KeepDependsNodes.FindChecked(*DependsNode);
+					FPlatformAtomics::AtomicStore_Relaxed(&KeepDependsNode, 1);
+				}
+
+				FPrimaryAssetId PrimaryAssetId = AssetData->GetPrimaryAssetId();
+				if (PrimaryAssetId.IsValid())
+				{
+					FDependsNode** PrimaryAssetDependsNode = CachedDependsNodes.Find(PrimaryAssetId);
+					if (PrimaryAssetDependsNode)
+					{
+						int8& KeepDependsNode = KeepDependsNodes.FindChecked(*PrimaryAssetDependsNode);
+						FPlatformAtomics::AtomicStore_Relaxed(&KeepDependsNode, 1);
 					}
 				}
 			}
-		}
-		
-		if (bRemoveDependsNode)
+
+		});
+
+	TArray<FAssetData*> RemovedAssetDatas;
+	RemovedAssetDatas.Reserve(NumRemovedAssetDatas);
+	for (int32 AssetDataIndex = 0; AssetDataIndex < NumAssetDatas; ++AssetDataIndex)
+	{
+		if (!KeepAssetDataIndex[AssetDataIndex])
 		{
-			RemoveDependsNodes.Add(DependsNode);
+			RemovedAssetDatas.Add(AllAssetData[AssetDataIndex]);
 		}
 	}
+	TBitArray<> UnusedRemoveAssetData;
+	TBitArray<> UnusedRemovedDependencyData;
+	RemoveAssetDatas(RemovedAssetDatas, false /* bRemoveDependencyData*/, UnusedRemoveAssetData, UnusedRemovedDependencyData);
 
-	// Batch-remove all of the marked-for-removal dependsnodes
-	for (FDependsNode* DependsNode : AllDependsNodes)
+	// Mark-for-removal all other dependsnodes that are filtered out by our settings
+	int32 MaxId = KeepDependsNodes.GetMaxIndex();
+	ParallelFor(MaxId, [&KeepDependsNodes, &Options, &PruneOptions](int32 Index)
+		{
+			FSetElementId SetId = FSetElementId::FromInteger(Index);
+			if (!KeepDependsNodes.IsValidId(SetId))
+			{
+				return;
+			}
+			TPair<FDependsNode*, int8>& KeepPair = KeepDependsNodes.Get(SetId);
+
+			FDependsNode* DependsNode = KeepPair.Key;
+			int8& KeepDependsNode = KeepPair.Value;
+			const FAssetIdentifier& Id = DependsNode->GetIdentifier();
+
+			// bKeepDependsNode is initially the value false if the dependsnode does not correspond to an AssetData
+			// (SearchableName, or it does not exist in AssetDatas) somehow. If it does correspond to an AssetData,
+			// it is true if we decided to keep the package's DependsNode based on whether we kept the AssetData and on
+			// some flags, in the loop above.
+			// Override this initial value with some further type-specific rules for keeping or discarding DependsNode.
+
+			if (Id.IsValue())
+			{
+				// SearchableName; KeepDependsNode is always initially false, set it instead to remove the
+				// SearchableName depends node if and only if we're removing all SearchableName depends nodes.
+				bool bKeepDependsNode = !Options.bFilterSearchableNames;
+				KeepDependsNode = bKeepDependsNode ? 1 : 0;
+			}
+			else if (Id.PrimaryAssetType.IsValid())
+			{
+				const FPrimaryAssetId PrimaryAssetId = Id.GetPrimaryAssetId();
+				if (!PrimaryAssetId.IsValid())
+				{
+					UE_LOG(LogAssetRegistry, Warning, TEXT("FAssetRegistryState::Prune: Unknown type of DependsNode: %s"), *Id.ToString());
+					KeepDependsNode = 0;
+				}
+				else
+				{
+					// PrimaryAsset. bKeepDependsNode is false if it does not have an AssetData, or if we decided to
+					// discard that AssetData above. Override this to additionally keep the asset if we are not
+					// bRemoveDependenciesWithoutPackages or if it is in
+					// RemoveDependenciesWithoutPackagesKeepPrimaryAssetTypes.
+					bool bKeepDependsNode = !PruneOptions.bRemoveDependenciesWithoutPackages ||
+						PruneOptions.RemoveDependenciesWithoutPackagesKeepPrimaryAssetTypes.Contains(
+							PrimaryAssetId.PrimaryAssetType);
+					KeepDependsNode |= bKeepDependsNode ? 1 : 0;
+				}
+			}
+			else if (Id.IsPackage())
+			{
+				// Package. bKeepDependsNode is false if the package does not have an AssetData, or if we decided to
+				// discard above. Override for script packages, which do not have AssetDatas and which we always keep.
+				bool bKeepDependsNode = FPackageName::IsScriptPackage(WriteToString<256>(Id.PackageName));
+				KeepDependsNode |= bKeepDependsNode ? 1 : 0;
+			}
+			else if (!Id.PackageName.IsNone() && !Id.ObjectName.IsNone())
+			{
+				// A DependsNode to an object within a package. Invalid, ignore it.
+				KeepDependsNode = 0;
+			}
+			else
+			{
+				// Invalid depends node with all fields == NAME_None; remove it
+				KeepDependsNode = 0;
+			}
+		});
+
+	ParallelFor(MaxId, [&KeepDependsNodes, &Options, &PruneOptions](int32 Index)
+		{
+			FSetElementId SetId = FSetElementId::FromInteger(Index);
+			if (!KeepDependsNodes.IsValidId(SetId))
+			{
+				return;
+			}
+			TPair<FDependsNode*, int8>& KeepPair = KeepDependsNodes.Get(SetId);
+			if (KeepPair.Value)
+			{
+				FDependsNode* DependsNode = KeepPair.Key;
+				DependsNode->RemoveLinks([&KeepDependsNodes](const FDependsNode* ExistingDependsNode)
+					{
+						return 0 == KeepDependsNodes.FindChecked(ExistingDependsNode);
+					});
+
+				// Mark for remove any orphaned depends nodes.
+				if (DependsNode->GetConnectionCount() == 0)
+				{
+					// We are modifying a value in KeepDependsNodes, which on first consideration might be a problem
+					// because it is being read at the same time by the RemoveLinks call for other DependsNodes in this
+					// ParallelFor. But that data race is not possible, because we're only modifying a value for a
+					// node with connectionCount == 0 after removing links to nodes with keepPair.Value == false,
+					// which means none of the other DependsNode with keepPair.Value == true, which are the only ones
+					// that call RemoveLinks, could encounter it in their RemoveLinks call.
+					KeepPair.Value = 0;
+				}
+			}
+		});
+
+	// Remove all of the marked-for-removal dependsnodes; we have already removed links to them so we don't need to call
+	// the full RemoveDependsNode function.
+	for (TPair<FDependsNode*, int8>& KeepPair : KeepDependsNodes)
 	{
-		check(DependsNode != nullptr);
-		if (RemoveDependsNodes.Contains(DependsNode))
+		FDependsNode* DependsNode = KeepPair.Key;
+		if (0 == KeepPair.Value)
 		{
 			CachedDependsNodes.Remove(DependsNode->GetIdentifier());
 			NumDependsNodes--;
@@ -689,23 +976,6 @@ void FAssetRegistryState::Prune(const FAssetRegistryPruneOptions& PruneOptions)
 			{
 				delete DependsNode;
 			}
-		}
-		else
-		{
-			DependsNode->RemoveLinks([&RemoveDependsNodes](const FDependsNode* ExistingDependsNode)
-				{
-					return RemoveDependsNodes.Contains(ExistingDependsNode);
-				});
-		}
-	}
-
-	// Remove any orphaned depends nodes. This will leave cycles in but those might represent useful data
-	CachedDependsNodes.GenerateValueArray(AllDependsNodes);
-	for (FDependsNode* DependsNode : AllDependsNodes)
-	{
-		if (DependsNode->GetConnectionCount() == 0)
-		{
-			RemoveDependsNode(DependsNode->GetIdentifier());
 		}
 	}
 }
@@ -1250,22 +1520,6 @@ void FilterAssetsByCachedClassesByTag(TArray<const FAssetData*>& InOutResults,
 } // namespace UE::AssetRegistry::Private
 
 bool FAssetRegistryState::EnumerateAssets(const FARCompiledFilter& Filter, const TSet<FName>& PackageNamesToSkip,
-	TFunctionRef<bool(const FAssetData&)> Callback, bool bSkipARFilteredAssets) const
-{
-	const UE::AssetRegistry::EEnumerateAssetsFlags Flags = bSkipARFilteredAssets
-		? UE::AssetRegistry::EEnumerateAssetsFlags::None
-		: UE::AssetRegistry::EEnumerateAssetsFlags::AllowUnfilteredArAssets;
-	return EnumerateAssets(Filter, PackageNamesToSkip, Callback, Flags);
-}
-
-bool FAssetRegistryState::EnumerateAssets(const FARCompiledFilter& Filter, const TSet<FName>& PackageNamesToSkip,
-	TFunctionRef<bool(const FAssetData&)> Callback) const
-{
-	return EnumerateAssets(Filter, PackageNamesToSkip, Callback,
-		UE::AssetRegistry::EEnumerateAssetsFlags::AllowUnfilteredArAssets);
-}
-
-bool FAssetRegistryState::EnumerateAssets(const FARCompiledFilter& Filter, const TSet<FName>& PackageNamesToSkip,
 	TFunctionRef<bool(const FAssetData&)> Callback, UE::AssetRegistry::EEnumerateAssetsFlags InEnumerateFlags) const
 {
 	using namespace UE::AssetRegistry::Private;
@@ -1397,17 +1651,76 @@ bool FAssetRegistryState::EnumerateAssets(const FARCompiledFilter& Filter, const
 		}
 	}
 
-	// Run the remaining non-accelerated filters on every element of AccumulatedResults
-	for (const FAssetData* AssetData : AccumulatedResults)
+	// If AccumulatedResults is still empty at this point, then it means that none of the above accelerated filters were set 
+	// (as they would have early returned), and so we need to run all assets through the non-accelerated filter
+	if (AccumulatedResults.IsEmpty())
 	{
-		if (ShouldSkipAssetData(AssetData))
+		AccumulatedResults.Reserve(CachedAssets.Num());
+		for (const FAssetData* AssetData : CachedAssets)
 		{
-			continue;
+			AccumulatedResults.Add(AssetData);
 		}
-		bool bContinueFiltering = Callback(*AssetData);
-		if (!bContinueFiltering)
+	}
+
+	// Run the remaining non-accelerated filters on every element of AccumulatedResults
+
+#if WITH_ENGINE && WITH_EDITOR
+	// Parallelize the non-accelerated filter. This optimizes large queries coming from e.g. CookByTheBookFinished in the
+	// functions FAssetRegistryGenerator::PreSave and GenerateLocalizationReferences through FAssetRegistryImpl::EnumerateDiskAssets.
+	
+	// Each thread will work on a full cache line to avoid false sharing.
+	constexpr int32 ChecksPerCacheLine = PLATFORM_CACHE_LINE_SIZE / sizeof(bool);
+	if (IsInGameThread() && AccumulatedResults.Num() >= ChecksPerCacheLine)
+	{
+		// Ensure UE::AssetRegistry::FFiltering::ShouldSkipAsset is thread safe.
+		UE::AssetRegistry::FFiltering::InitializeShouldSkipAsset();
+
+		TArray<bool, TAlignedHeapAllocator<PLATFORM_CACHE_LINE_SIZE>> ShouldSkip;
+		ShouldSkip.SetNum(AccumulatedResults.Num());
+		
+		const int32 CacheLineBatches = FMath::DivideAndRoundUp(AccumulatedResults.Num(), ChecksPerCacheLine);
+
+		ParallelFor(CacheLineBatches, [&ShouldSkipAssetData, &AccumulatedResults, &ShouldSkip](int32 CacheLineIndex)
 		{
-			return true;
+			const int32 CacheLineOffset = CacheLineIndex * ChecksPerCacheLine;
+			for (int32 CheckIndex = 0; CheckIndex < ChecksPerCacheLine; ++CheckIndex)
+			{
+				const int32 AccumulatedResultsIndex = CacheLineOffset + CheckIndex;
+				if (AccumulatedResultsIndex < AccumulatedResults.Num())
+				{
+					ShouldSkip[AccumulatedResultsIndex] = ShouldSkipAssetData(AccumulatedResults[AccumulatedResultsIndex]);
+				}
+			}
+		});
+
+		for (int32 Index = 0; Index < AccumulatedResults.Num(); ++Index)
+		{
+			if (ShouldSkip[Index])
+			{
+				continue;
+			}
+			const FAssetData* AssetData = AccumulatedResults[Index];
+			bool bContinueFiltering = Callback(*AssetData);
+			if (!bContinueFiltering)
+			{
+				return true;
+			}
+		}
+	}
+	else
+#endif 
+	{
+		for (const FAssetData* AssetData : AccumulatedResults)
+		{
+			if (ShouldSkipAssetData(AssetData))
+			{
+				continue;
+			}
+			bool bContinueFiltering = Callback(*AssetData);
+			if (!bContinueFiltering)
+			{
+				return true;
+			}
 		}
 	}
 
@@ -1429,36 +1742,82 @@ bool FAssetRegistryState::GetAllAssets(const TSet<FName>& PackageNamesToSkip, TA
 	EnumerateFlags);
 }
 
-bool FAssetRegistryState::EnumerateAllAssets(const TSet<FName>& PackageNamesToSkip,
-	TFunctionRef<bool(const FAssetData&)> Callback, bool bSkipARFilteredAssets) const
-{
-	const UE::AssetRegistry::EEnumerateAssetsFlags EnumerateFlags = bSkipARFilteredAssets
-		? UE::AssetRegistry::EEnumerateAssetsFlags::None
-		: UE::AssetRegistry::EEnumerateAssetsFlags::AllowUnfilteredArAssets;
-	return EnumerateAllAssets(PackageNamesToSkip, Callback, EnumerateFlags);
-}
-
-bool FAssetRegistryState::EnumerateAllAssets(const TSet<FName>& PackageNamesToSkip,
-	TFunctionRef<bool(const FAssetData&)> Callback) const
-{
-	return EnumerateAllAssets(PackageNamesToSkip, Callback,
-		UE::AssetRegistry::EEnumerateAssetsFlags::AllowUnfilteredArAssets);
-}
-
-void FAssetRegistryState::EnumerateAllAssets(TFunctionRef<void(const FAssetData&)> Callback) const
+void FAssetRegistryState::EnumerateAllAssets(TFunctionRef<void(const FAssetData&)> Callback,
+	UE::AssetRegistry::EEnumerateAssetsFlags InEnumerateFlags) const
 {
 	EnumerateAllMutableAssets([&Callback](FAssetData& AssetData)
 		{
 			Callback(AssetData);
-		});
+		}, InEnumerateFlags);
 }
 
-void FAssetRegistryState::EnumerateAllMutableAssets(TFunctionRef<void(FAssetData&)> Callback) const
+void FAssetRegistryState::EnumerateAllMutableAssets(TFunctionRef<void(FAssetData&)> Callback,
+	UE::AssetRegistry::EEnumerateAssetsFlags InEnumerateFlags) const
 {
-	for (FAssetData* AssetData : CachedAssets)
+	using namespace UE::AssetRegistry;
+
+	bool bAllowUnfilteredAssets = EnumHasAnyFlags(InEnumerateFlags, EEnumerateAssetsFlags::AllowUnfilteredArAssets);
+	bool bAllowUnmountedPaths = EnumHasAnyFlags(InEnumerateFlags, EEnumerateAssetsFlags::AllowUnmountedPaths);
+	if (bAllowUnfilteredAssets && bAllowUnmountedPaths)
 	{
-		check(AssetData);
-		Callback(*AssetData);
+		if (EnumHasAnyFlags(InEnumerateFlags, EEnumerateAssetsFlags::Parallel))
+		{
+			int32 MaxId = CachedAssets.GetMaxIndex();
+			ParallelFor(MaxId, [this, &Callback](int32 Index)
+				{
+					FSetElementId Id = FSetElementId::FromInteger(Index);
+					if (CachedAssets.IsValidId(Id))
+					{
+						FAssetData* AssetData = CachedAssets.Get(Id);
+						check(AssetData);
+						Callback(*AssetData);
+					}
+				});
+		}
+		else
+		{
+			for (FAssetData* AssetData : CachedAssets)
+			{
+				check(AssetData);
+				Callback(*AssetData);
+			}
+		}
+	}
+	else
+	{
+		if (EnumHasAnyFlags(InEnumerateFlags, EEnumerateAssetsFlags::Parallel))
+		{
+			int32 MaxId = CachedAssets.GetMaxIndex();
+			ParallelFor(MaxId, [this, &Callback, InEnumerateFlags, bAllowUnfilteredAssets, bAllowUnmountedPaths]
+			(int32 Index)
+				{
+					FSetElementId Id = FSetElementId::FromInteger(Index);
+					if (CachedAssets.IsValidId(Id))
+					{
+						FAssetData* AssetData = CachedAssets.Get(Id);
+						check(AssetData);
+						if ((bAllowUnmountedPaths || !IsPackageUnmountedAndFiltered(AssetData->PackageName))
+							&& (bAllowUnfilteredAssets
+								|| !FFiltering::ShouldSkipAsset(AssetData->AssetClassPath, AssetData->PackageFlags)))
+						{
+							Callback(*AssetData);
+						}
+					}
+				});
+		}
+		else
+		{
+			for (FAssetData* AssetData : CachedAssets)
+			{
+				check(AssetData);
+				if ((bAllowUnmountedPaths || !IsPackageUnmountedAndFiltered(AssetData->PackageName))
+					&& (bAllowUnfilteredAssets
+						|| !FFiltering::ShouldSkipAsset(AssetData->AssetClassPath, AssetData->PackageFlags)))
+				{
+					Callback(*AssetData);
+				}
+			}
+		}
 	}
 }
 
@@ -1468,14 +1827,9 @@ bool FAssetRegistryState::EnumerateAllAssets(const TSet<FName>& PackageNamesToSk
 {
 	using namespace UE::AssetRegistry;
 
-	EnumerateAllMutableAssets([&PackageNamesToSkip, &Callback, InEnumerateFlags, this](const FAssetData& AssetData)
+	EnumerateAllMutableAssets([&PackageNamesToSkip, &Callback, this](const FAssetData& AssetData)
 		{
-			if (!PackageNamesToSkip.Contains(AssetData.PackageName)
-				&& (EnumHasAnyFlags(InEnumerateFlags, EEnumerateAssetsFlags::AllowUnmountedPaths)
-					|| !IsPackageUnmountedAndFiltered(AssetData.PackageName))
-				&& (EnumHasAnyFlags(InEnumerateFlags, EEnumerateAssetsFlags::AllowUnfilteredArAssets)
-					|| !FFiltering::ShouldSkipAsset(AssetData.AssetClassPath,
-						AssetData.PackageFlags)))
+			if (!PackageNamesToSkip.Contains(AssetData.PackageName))
 			{
 				if (!Callback(AssetData))
 				{
@@ -1483,7 +1837,7 @@ bool FAssetRegistryState::EnumerateAllAssets(const TSet<FName>& PackageNamesToSk
 				}
 			}
 			return true; // keep iterating
-		});
+		}, InEnumerateFlags);
 	return true;
 }
 
@@ -1761,6 +2115,117 @@ bool FAssetRegistryState::Serialize(FArchive& Ar, const FAssetRegistrySerializat
 	return Ar.IsSaving() ? Save(Ar, Options) : Load(Ar, FAssetRegistryLoadOptions(Options));
 }
 
+static UTF8CHAR* ToLowerStrNDup(UE::FLinearBlockAllocatorThreadAccessor& Allocator, const UTF8CHAR* Src, int32 Len)
+{
+	if (!Src || Len == 0)
+	{
+		return nullptr;
+	}
+
+	UTF8CHAR* Dest = reinterpret_cast<UTF8CHAR*>(Allocator.Malloc((Len + 1) * sizeof(UTF8CHAR), alignof(UTF8CHAR)));
+	for (int32 N = 0; N < Len; ++N)
+	{
+		Dest[N] = TChar<UTF8CHAR>::ToLower(Src[N]);
+	}
+	Dest[Len] = '\0';
+	return Dest;
+}
+
+TArray<FAssetData*> FAssetRegistryState::GetMutableAssetsSortedByObjectPath()
+{
+	struct FSortData
+	{
+		FAssetData* AssetData;
+		// Components of AssetData.GetSoftObjectPath, separated for faster sorting
+		UTF8CHAR* PackageName;
+		FName AssetName;
+		UTF8CHAR* SubPath;
+	};
+
+	TArray<FSortData> SortDatas;
+	SortDatas.Reserve(CachedAssets.Num());
+	EnumerateAllMutableAssets([&SortDatas](FAssetData& AssetData)
+		{
+			SortDatas.Emplace_GetRef().AssetData = &AssetData;
+		});
+
+	UE::FLinearBlockAllocator SharedAllocator;
+	TArray<UE::FLinearBlockAllocatorThreadAccessor> ThreadAllocators;
+	// Set minbatchsize to avoid wasting memory by having threads allocate a 64K block and then not use most of it
+	constexpr int32 MinSetupBatchSize = 500;
+	int32 CachedAssetsMaxIndex = CachedAssets.GetMaxIndex();
+	ParallelForWithTaskContext(TEXT("GetMutableAssetsSortedByObjectPath"), ThreadAllocators, SortDatas.Num(),
+		MinSetupBatchSize,
+		// ContextConstructor
+		[&SharedAllocator](int32 ThreadIndex, int32 NumThreads) -> UE::FLinearBlockAllocator&
+		{
+			return SharedAllocator;
+		},
+		// Body
+		[this, &SortDatas](UE::FLinearBlockAllocatorThreadAccessor& Allocator, int32 Index)
+		{
+			FSortData& Data = SortDatas[Index];
+			FSoftObjectPath AssetId = Data.AssetData->GetSoftObjectPath();
+
+			TUtf8StringBuilder<1024> PackageName(InPlace, AssetId.GetLongPackageFName());
+			Data.PackageName = ToLowerStrNDup(Allocator, PackageName.GetData(), PackageName.Len());
+			Data.AssetName = AssetId.GetAssetFName();
+			const FUtf8String& SubPath = AssetId.GetSubPathUtf8String();
+			Data.SubPath = ToLowerStrNDup(Allocator, GetData(SubPath), SubPath.Len());
+		}
+	);
+
+	auto CompareSortData = [](const FSortData& A, const FSortData& B)
+		{
+			int32 PackageNameDiff = TCString<UTF8CHAR>::Strcmp(A.PackageName, B.PackageName);
+			if (PackageNameDiff != 0)
+			{
+				return PackageNameDiff < 0;
+			}
+			int32 AssetNameDiff = A.AssetName.Compare(B.AssetName);
+			if (AssetNameDiff != 0)
+			{
+				return AssetNameDiff < 0;
+			}
+			if ((A.SubPath == nullptr) != (B.SubPath == nullptr))
+			{
+				return A.SubPath == nullptr;
+			}
+			if (A.SubPath)
+			{
+				int32 SubPathDiff = TCString<UTF8CHAR>::Strcmp(A.SubPath, B.SubPath);
+				if (SubPathDiff != 0)
+				{
+					return SubPathDiff < 0;
+				}
+			}
+			return false;
+		};
+	Algo::ParallelSort(SortDatas, CompareSortData);
+	// TODO: Temporary validation of ParallelSort, Remove after a few days
+	for (int32 Index = 0; Index < SortDatas.Num() - 1; ++Index)
+	{
+		if (CompareSortData(SortDatas[Index+1], SortDatas[Index]))
+		{
+			UE_LOG(LogAssetRegistry, Warning,
+				TEXT("Algo::ParallelSort failed to sort correctly. Falling back to Algo::Sort.\n")
+				TEXT("Failed at %d: '%s' > '%s'"),
+				Index, *SortDatas[Index].AssetData->GetSoftObjectPath().ToString(),
+				 *SortDatas[Index+1].AssetData->GetSoftObjectPath().ToString());
+			Algo::Sort(SortDatas, CompareSortData);
+			break;
+		}
+	}	
+
+	TArray<FAssetData*> Result;
+	Result.Reserve(SortDatas.Num());
+	for (const FSortData& SortData : SortDatas)
+	{
+		Result.Add(SortData.AssetData);
+	}
+	return Result;
+}
+
 bool FAssetRegistryState::Save(FArchive& OriginalAr, const FAssetRegistrySerializationOptions& Options)
 {
 	SCOPED_BOOT_TIMING("FAssetRegistryState::Save");
@@ -1786,23 +2251,12 @@ bool FAssetRegistryState::Save(FArchive& OriginalAr, const FAssetRegistrySeriali
 
 	// Write asset data first
 	{
-		TArray<TPair<FAssetData*, FSoftObjectPath>> SortedAssetsByObjectPath;
-		SortedAssetsByObjectPath.Reserve(AssetCount);
-		EnumerateAllMutableAssets([&SortedAssetsByObjectPath](FAssetData& AssetData)
-			{
-				SortedAssetsByObjectPath.Add({ &AssetData, AssetData.GetSoftObjectPath() });
-			});
-		Algo::Sort(SortedAssetsByObjectPath, [](const TPair<FAssetData*, FSoftObjectPath>& A,
-			const TPair<FAssetData*, FSoftObjectPath>& B)
-		{
-			return A.Value.LexicalLess(B.Value);
-		});
-
-		for (TPair<FAssetData*, FSoftObjectPath>& Asset : SortedAssetsByObjectPath)
+		TArray<FAssetData*> SortedAssetsByObjectPath = GetMutableAssetsSortedByObjectPath();
+		for (FAssetData* Asset : SortedAssetsByObjectPath)
 		{
 			// Hardcoding FAssetRegistryVersion::LatestVersion here so that branches can get optimized out in
 			// the forceinlined SerializeForCache
-			Asset.Key->SerializeForCache(Ar);
+			Asset->SerializeForCache(Ar);
 		}
 	}
 
@@ -1956,6 +2410,7 @@ bool FAssetRegistryState::Load(FArchive& OriginalAr, const FAssetRegistryLoadOpt
 /* static */ bool FAssetRegistryState::LoadFromDisk(const TCHAR* InPath, const FAssetRegistryLoadOptions& InOptions,
 	FAssetRegistryState& OutState, FAssetRegistryVersion::Type* OutVersion)
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE_STR("FAssetRegistryState::LoadFromDisk");
 	check(InPath);
 
 	TUniquePtr<FArchive> FileReader(IFileManager::Get().CreateFileReader(InPath));
@@ -2008,30 +2463,7 @@ void FAssetRegistryState::Load(Archive&& Ar, const FAssetRegistryHeader& Header,
 
 	SetAssetDatas(PreallocatedAssetDataBuffer, Options);
 
-	if (Version < FAssetRegistryVersion::AddedDependencyFlags)
-	{
-		LoadDependencies_BeforeFlags(Ar, Options.bLoadDependencies, Version);
-	}
-	else
-	{
-		int64 DependencySectionSize;
-		Ar << DependencySectionSize;
-		int64 DependencySectionEnd = Ar.Tell() + DependencySectionSize;
-
-#if ASSET_REGISTRY_ALLOW_DEPENDENCY_SERIALIZATION
-		if (Options.bLoadDependencies)
-		{
-			LoadDependencies(Ar);
-		}
-			
-		if (!Options.bLoadDependencies || Ar.IsError())
-		{
-			Ar.Seek(DependencySectionEnd);
-		}
-#else
-		Ar.Seek(DependencySectionEnd);
-#endif
-	}
+	LoadDependencies(Ar, Options, Version);
 
 	int32 LocalNumPackageData = 0;
 	Ar << LocalNumPackageData;
@@ -2073,7 +2505,44 @@ void FAssetRegistryState::Load(Archive&& Ar, const FAssetRegistryHeader& Header,
 	}
 }
 
-void FAssetRegistryState::LoadDependencies(FArchive& Ar)
+void FAssetRegistryState::LoadDependencies(FArchive& Ar, const FAssetRegistryLoadOptions& Options,
+	FAssetRegistryVersion::Type Version)
+{
+	if (Version < FAssetRegistryVersion::AddedDependencyFlags)
+	{
+		LegacyLoadDependencies_BeforeFlags(Ar, Options.bLoadDependencies, Version);
+	}
+	else
+	{
+		int64 DependencySectionSize;
+		Ar << DependencySectionSize;
+		int64 DependencySectionEnd = Ar.Tell() + DependencySectionSize;
+
+#if ASSET_REGISTRY_ALLOW_DEPENDENCY_SERIALIZATION
+		if (Options.bLoadDependencies)
+		{
+			if (Version == FAssetRegistryVersion::LatestVersion)
+			{
+				LoadDependenciesImpl<true>(Ar, Version);
+			}
+			else
+			{
+				LoadDependenciesImpl<false>(Ar, Version);
+			}
+		}
+
+		if (!Options.bLoadDependencies || Ar.IsError())
+		{
+			Ar.Seek(DependencySectionEnd);
+		}
+#else
+		Ar.Seek(DependencySectionEnd);
+#endif
+	}
+}
+
+template <bool bLatestVersion>
+void FAssetRegistryState::LoadDependenciesImpl(FArchive& Ar, FAssetRegistryVersion::Type Version)
 {
 	int32 LocalNumDependsNodes = 0;
 	Ar << LocalNumDependsNodes;
@@ -2101,12 +2570,12 @@ void FAssetRegistryState::LoadDependencies(FArchive& Ar)
 	for (int32 DependsNodeIndex = 0; DependsNodeIndex < LocalNumDependsNodes; DependsNodeIndex++)
 	{
 		FDependsNode* DependsNode = &PreallocatedDependsNodeDataBuffer[DependsNodeIndex];
-		DependsNode->SerializeLoad(Ar, GetNodeFromSerializeIndex, Scratch);
+		DependsNode->SerializeLoad<bLatestVersion>(Ar, GetNodeFromSerializeIndex, Scratch, Version);
 		CachedDependsNodes.Add(DependsNode->GetIdentifier(), DependsNode);
 	}
 }
 
-void FAssetRegistryState::LoadDependencies_BeforeFlags(FArchive& Ar, bool bSerializeDependencies,
+void FAssetRegistryState::LegacyLoadDependencies_BeforeFlags(FArchive& Ar, bool bSerializeDependencies,
 	FAssetRegistryVersion::Type Version)
 {
 	int32 LocalNumDependsNodes = 0;
@@ -2130,9 +2599,6 @@ void FAssetRegistryState::LoadDependencies_BeforeFlags(FArchive& Ar, bool bSeria
 		return &PreallocatedDependsNodeDataBuffer[Index];
 	};
 
-	uint32 HardBits, SoftBits, HardManageBits, SoftManageBits;
-	FDependsNode::GetPropertySetBits_BeforeFlags(HardBits, SoftBits, HardManageBits, SoftManageBits);
-
 	TArray<FDependsNode*> DependsNodes;
 	for (int32 DependsNodeIndex = 0; DependsNodeIndex < LocalNumDependsNodes; DependsNodeIndex++)
 	{
@@ -2148,8 +2614,8 @@ void FAssetRegistryState::LoadDependencies_BeforeFlags(FArchive& Ar, bool bSeria
 		}
 
 		// Call the DependsNode legacy serialization function
-		DependsNode->SerializeLoad_BeforeFlags(Ar, Version, PreallocatedDependsNodeDataBuffer, LocalNumDependsNodes,
-			bSerializeDependencies, HardBits, SoftBits, HardManageBits, SoftManageBits);
+		DependsNode->LegacySerializeLoad_BeforeFlags(Ar, Version, PreallocatedDependsNodeDataBuffer,
+			LocalNumDependsNodes, bSerializeDependencies);
 
 		// Register the DependsNode with its AssetIdentifier
 		if (bSerializeDependencies)
@@ -2647,6 +3113,8 @@ void FAssetRegistryState::FilterTags(const FAssetRegistrySerializationOptions& O
 			AssetData.TagsAndValues = FAssetDataTagMapSharedView(MoveTemp(LocalTagsAndValues));
 		}
 
+		AssetData.TaggedAssetBundles = FAssetRegistryState::FilterBundles(AssetData.TaggedAssetBundles, Options);
+
 		// Add the AssetData to all its CachedAssetsByTag/CachedClassesByTag keys even if nothing changed, because
 		// we are reconstructing all CachedAssetsByTag.
 		for (auto TagIt = AssetData.TagsAndValues.CreateConstIterator(); TagIt; ++TagIt)
@@ -2713,8 +3181,11 @@ void FAssetRegistryState::SetDependencyNodeSorting(bool bSortDependencies, bool 
 	for (TPair<FAssetIdentifier, FDependsNode*>& Pair : CachedDependsNodes)
 	{
 		FDependsNode* DependsNode = Pair.Value;
+		const bool bOldAllowShrinking = DependsNode->GetAllowShrinking();
+		DependsNode->SetAllowShrinking(true);
 		DependsNode->SetIsDependencyListSorted(UE::AssetRegistry::EDependencyCategory::All, bSortDependencies);
 		DependsNode->SetIsReferencersSorted(bSortReferencers);
+		DependsNode->SetAllowShrinking(bOldAllowShrinking);
 	}
 }
 
@@ -2916,37 +3387,55 @@ bool FAssetRegistryState::UpdateAssetDataPackageFlags(FName PackageName, uint32 
 void FAssetRegistryState::RemoveAssetData(FAssetData* AssetData, bool bRemoveDependencyData,
 	bool& bOutRemovedAssetData, bool& bOutRemovedPackageData)
 {
+	TBitArray<> bOutRemovedAssetDatas(false, 1);
+	TBitArray<> bOutRemovedPackageDatas(false, 1);
+	RemoveAssetDatas({ &AssetData, 1 }, bRemoveDependencyData, bOutRemovedAssetDatas, bOutRemovedPackageDatas);
+	bRemoveDependencyData = bOutRemovedAssetDatas[0];
+	bOutRemovedPackageData = bOutRemovedPackageDatas[0];
+}
+
+void FAssetRegistryState::RemoveAssetDatas(TArrayView<FAssetData*> AssetDatas, bool bRemoveDependencyData,
+	TBitArray<>& bOutRemovedAssetData, TBitArray<>& bOutRemovedPackageData)
+{
+	RemoveAssetDatasImpl(AssetDatas, bRemoveDependencyData, bOutRemovedAssetData, bOutRemovedPackageData);
+}
+
+template <typename BitArrayAllocator>
+void FAssetRegistryState::RemoveAssetDatasImpl(TArrayView<FAssetData*> AssetDatas, bool bRemoveDependencyData,
+	TBitArray<BitArrayAllocator>& bOutRemovedAssetDatas, TBitArray<BitArrayAllocator>& bOutRemovedPackageDatas)
+{
 	using namespace UE::AssetRegistry::Private;
 
-	if (!ensure(AssetData))
-	{
-		bOutRemovedAssetData = false;
-		bOutRemovedPackageData = false;
-		return;
-	}
-	FCachedAssetKey AssetKey(AssetData);
+	bOutRemovedAssetDatas.SetNum(AssetDatas.Num(), false);
+	bOutRemovedPackageDatas.SetNum(AssetDatas.Num(), false);
+
+	TArray<FCachedAssetKey, TInlineAllocator<1>> AssetKeys;
+	AssetKeys.Reserve(AssetDatas.Num());
 #if UE_ASSETREGISTRY_INDIRECT_ASSETDATA_POINTERS
-	FAssetDataPtrIndex AssetIndex = CachedAssets.FindId(AssetKey);
-	if (AssetIndex == AssetDataPtrIndexInvalid)
-	{
-		bOutRemovedAssetData = false;
-		bOutRemovedPackageData = false;
-	}
-	else
+	TArray<FAssetDataPtrIndex, TInlineAllocator<1>> AssetIndices;
+	AssetIndices.Reserve(AssetDatas.Num());
 #endif
+	for (FAssetData* AssetData : AssetDatas)
 	{
-		RemoveAssetData(AssetData, AssetKey, bRemoveDependencyData,
+		FCachedAssetKey& AssetKey = AssetKeys.Emplace_GetRef(AssetData);
+		(void) AssetKey; // Avoid unused variable warnings when not using UE_ASSETREGISTRY_INDIRECT_ASSETDATA_POINTERS
 #if UE_ASSETREGISTRY_INDIRECT_ASSETDATA_POINTERS
-			AssetIndex,
+		AssetIndices.Add(CachedAssets.FindId(AssetKey));
 #endif
-			bOutRemovedAssetData, bOutRemovedPackageData
-		);
 	}
-	if (!bOutRemovedAssetData)
+
+	RemoveAssetDatasImpl(AssetDatas, AssetKeys, bRemoveDependencyData,
+#if UE_ASSETREGISTRY_INDIRECT_ASSETDATA_POINTERS
+		AssetIndices,
+#endif
+		bOutRemovedAssetDatas, bOutRemovedPackageDatas
+	);
+
+	for (TBitArray<>::FConstIterator It(bOutRemovedAssetDatas); It; ++It)
 	{
-		UE_LOG(LogAssetRegistry, Error,
+		UE_CLOG(!It.GetValue(), LogAssetRegistry, Error,
 			TEXT("RemoveAssetData called on AssetData %s that is not present in the AssetRegistry."),
-			*FCachedAssetKey(*AssetData).ToString());
+			*FCachedAssetKey(*AssetDatas[It.GetIndex()]).ToString());
 	}
 }
 
@@ -2985,71 +3474,224 @@ void FAssetRegistryState::RemoveAssetData(FAssetData* AssetData, const FCachedAs
 	bool& bOutRemovedAssetData, bool& bOutRemovedPackageData
 )
 {
+	TBitArray<> bOutRemovedAssetDatas(false, 1);
+	TBitArray<> bOutRemovedPackageDatas(false, 1);
+	RemoveAssetDatasImpl({ &AssetData, 1 }, { &Key, 1 }, bRemoveDependencyData,
+#if UE_ASSETREGISTRY_INDIRECT_ASSETDATA_POINTERS
+		{ &AssetIndex, 1 },
+#endif
+		bOutRemovedAssetDatas, bOutRemovedPackageDatas
+	);
+	bOutRemovedAssetData = bOutRemovedAssetDatas[0];
+	bOutRemovedPackageData = bOutRemovedPackageDatas[0];
+}
+
+template <typename BitArrayAllocator>
+void FAssetRegistryState::RemoveAssetDatasImpl(TArrayView<FAssetData*> AssetDatas, TArrayView<const FCachedAssetKey> Keys, 
+	bool bRemoveDependencyData,
+#if UE_ASSETREGISTRY_INDIRECT_ASSETDATA_POINTERS
+	TArrayView<UE::AssetRegistry::Private::FAssetDataPtrIndex> AssetIndices,
+#endif
+	TBitArray<BitArrayAllocator>& bOutRemovedAssetDatas, TBitArray<BitArrayAllocator>& bOutRemovedPackageDatas
+)
+{
 	using namespace UE::AssetRegistry::Private;
+	using namespace UE::Tasks;
 
-	bOutRemovedAssetData = false;
-	bOutRemovedPackageData = false;
+	auto RemoveFromPackageAssets = 
+		[this, AssetDatas, Keys, bRemoveDependencyData, &bOutRemovedPackageDatas
+#if UE_ASSETREGISTRY_INDIRECT_ASSETDATA_POINTERS
+		,AssetIndices
+#endif
+		]()
+		{
+			TSet<FAssetIdentifier, DefaultKeyFuncs<FAssetIdentifier>, TInlineSetAllocator<1>> PackagesToRemove;
+			PackagesToRemove.Reserve(Keys.Num());
 
-	if (!CachedAssets.Find(Key))
-	{
-		return;
-	}
+			for (int32 Index = 0; Index < Keys.Num(); Index++)
+			{
+				bOutRemovedPackageDatas[Index] = false;
+
+				FAssetData* AssetData = AssetDatas[Index];
 
 #if !UE_ASSETREGISTRY_INDIRECT_ASSETDATA_POINTERS
-	FAssetData* AssetIndex = AssetData;
+				FAssetData* AssetIndex = AssetData;
 
-	TArray<FAssetData*, TInlineAllocator<1>>* OldPackageAssets =
-		CachedAssetsByPackageName.Find(AssetData->PackageName);
-	OldPackageAssets->RemoveSingleSwap(AssetIndex);
-	bool bOldPackageAssetsEmpty = OldPackageAssets->Num() == 0;
-	if (bOldPackageAssetsEmpty)
-	{
-		CachedAssetsByPackageName.Remove(AssetData->PackageName);
-	}
+				TArray<FAssetData*, TInlineAllocator<1>>* OldPackageAssets = CachedAssetsByPackageName.Find(AssetData->PackageName);
+				bool bRemovedAssetFromPackageAssets = OldPackageAssets->RemoveSingleSwap(AssetIndex, EAllowShrinking::No) > 0;
+				bool bOldPackageAssetsEmpty = bRemovedAssetFromPackageAssets && OldPackageAssets->Num() == 0;
+				if (bOldPackageAssetsEmpty)
+				{
+					CachedAssetsByPackageName.Remove(AssetData->PackageName);
+				}
 #else
-	CachedAssetsByPackageName.Remove(AssetData->PackageName, AssetIndex);
-	bool bOldPackageAssetsEmpty = !CachedAssetsByPackageName.Contains(AssetData->PackageName);
+				UE::AssetRegistry::Private::FAssetDataPtrIndex AssetIndex = AssetIndices[Index];
+				bool bRemovedAssetFromPackageAssets = CachedAssetsByPackageName.Remove(AssetData->PackageName, AssetIndex) > 0;
+				bool bOldPackageAssetsEmpty = bRemovedAssetFromPackageAssets && !CachedAssetsByPackageName.Contains(AssetData->PackageName);
 #endif
-	CachedAssetsByPath.Find(AssetData->PackagePath)->RemoveSingleSwap(AssetIndex);
-	CachedAssetsByClass.Find(AssetData->AssetClassPath)->RemoveSingleSwap(AssetIndex);
+				if (bOldPackageAssetsEmpty)
+				{
+					PackagesToRemove.Add(AssetData->PackageName);
+				}
+
+				bOutRemovedPackageDatas[Index] = bOldPackageAssetsEmpty;
+			}
+
+			// Only remove dependencies and package data if there are no other known assets in the package
+			if (bRemoveDependencyData && !PackagesToRemove.IsEmpty())
+			{
+				// We need to update the cached dependencies references cache so that they know we no
+				// longer exist and so don't reference them.
+				if (PackagesToRemove.Num() == 1)
+				{
+					// It's common enough to remove a single package at 
+					// a time we should special case it
+					RemoveDependsNode(*PackagesToRemove.FindArbitraryElement());
+				}
+				else
+				{
+					RemoveDependsNodes(PackagesToRemove);
+				}
+			}
+
+			// Remove the package data as well
+			RemovePackageData(PackagesToRemove);
+		};
+
+	auto RemoveFromOtherAccelerators =
+		[this, AssetDatas, Keys
+#if UE_ASSETREGISTRY_INDIRECT_ASSETDATA_POINTERS
+		, AssetIndices
+#endif
+		]()
+		{
+#if !UE_ASSETREGISTRY_INDIRECT_ASSETDATA_POINTERS
+			TMap<FTopLevelAssetPath, TSet<FAssetData*>> RemovedAssetsForClass;
+#else
+			TMap<FTopLevelAssetPath, TSet<UE::AssetRegistry::Private::FAssetDataPtrIndex>> RemovedAssetsForClass;
+#endif
+
+			for (int32 Index = 0; Index < Keys.Num(); Index++)
+			{
+				FAssetData* AssetData = AssetDatas[Index];
+
+#if !UE_ASSETREGISTRY_INDIRECT_ASSETDATA_POINTERS
+				FAssetData* AssetIndex = AssetData;
+#else
+				UE::AssetRegistry::Private::FAssetDataPtrIndex AssetIndex = AssetIndices[Index];
+#endif
+
+				CachedAssetsByPath.Find(AssetData->PackagePath)->RemoveSingleSwap(AssetIndex);
+				auto& ArrayOfAssetIndex = RemovedAssetsForClass.FindOrAdd(AssetData->AssetClassPath);
+				if (ArrayOfAssetIndex.IsEmpty())
+				{
+					ArrayOfAssetIndex.Reserve(CachedAssetsByClass.Find(AssetData->AssetClassPath)->Num());
+				}
+				ArrayOfAssetIndex.Add(AssetIndex);
 
 #if UE_ASSETREGISTRY_CACHEDASSETSBYTAG
-	for (auto TagIt = AssetData->TagsAndValues.CreateConstIterator(); TagIt; ++TagIt)
-	{
-		CachedAssetsByTag.Find(TagIt.Key())->Remove(AssetIndex);
-	}
+				for (auto TagIt = AssetData->TagsAndValues.CreateConstIterator(); TagIt; ++TagIt)
+				{
+					CachedAssetsByTag.Find(TagIt.Key())->Remove(AssetIndex);
+				}
 #else
-	// For CachedClassesByTag, we do not need to remove the asset's class from the entries
-	// for the old tags. The class is not changed and still has the possibility of containing the tags.
+				// For CachedClassesByTag, we do not need to remove the asset's class from the entries
+				// for the old tags. The class is not changed and still has the possibility of containing the tags.
 #endif
+			}
 
-	// In the UE_ASSETREGISTRY_INDIRECT_ASSETDATA_POINTERS case the other containers hold an index into CachedAssets,
-	// so we can only remove from CachedAssets after removing from all other containers.
-	CachedAssets.Remove(Key);
+			// Remove the FAssetData from their class list. We do this as one operation per class, and with the removed
+			// AssetDatas in a TSet, because the class list is a TArray and it would be expensive to find each removed
+			// AssetData in the TArray and call RemoveSwap on it.
+			for (const auto& ClassPathAndSetOfAssetIndexPair : RemovedAssetsForClass)
+			{
+				const FTopLevelAssetPath& ClassPath = ClassPathAndSetOfAssetIndexPair.Key;
+				const auto& SetOfRemovedAssetIndex = ClassPathAndSetOfAssetIndexPair.Value;
+				CachedAssetsByClass.Find(ClassPath)->RemoveAllSwap([&SetOfRemovedAssetIndex](auto ExistingAssetIndex)
+					{
+						return SetOfRemovedAssetIndex.Contains(ExistingAssetIndex);
+					}, EAllowShrinking::Yes);
+			}
+		};
 
-	// Only remove dependencies and package data if there are no other known assets in the package
-	if (bOldPackageAssetsEmpty)
-	{
-		// We need to update the cached dependencies references cache so that they know we no
-		// longer exist and so don't reference them.
-		if (bRemoveDependencyData)
+	auto RemoveFromCachedAssets =
+		[this, Keys, &bOutRemovedAssetDatas]()
 		{
-			RemoveDependsNode(AssetData->PackageName);
-		}
+			for (int32 Index = 0; Index < Keys.Num(); Index++)
+			{
+				const FCachedAssetKey& Key = Keys[Index];
+				int32 NumRemoved = CachedAssets.Remove(Key);
+				bOutRemovedAssetDatas[Index] = NumRemoved > 0;
+				if (NumRemoved > 0)
+				{
+					NumAssets--;
+				}
+			}
+		};
 
-		// Remove the package data as well
-		RemovePackageData(AssetData->PackageName);
-		bOutRemovedPackageData = true;
+	constexpr int32 MinCountForMultiThreaded = 100;
+	if (Keys.Num() < MinCountForMultiThreaded)
+	{
+		// Avoid the overhead of creating Tasks and just run the lambdas in the current thread
+		RemoveFromPackageAssets();
+		RemoveFromOtherAccelerators();
+		RemoveFromCachedAssets();
+	}
+	else
+	{
+		FTask RemoveFromPackageAssetsTask = Launch(TEXT("RemoveAssetDatasImpl_PackageAssets"),
+			MoveTemp(RemoveFromPackageAssets), ETaskPriority::Default, EExtendedTaskPriority::None);
+		FTask RemoveFromOtherAcceleratorsTask = Launch(TEXT("RemoveAssetDatasImpl_OtherAccelerators"),
+			MoveTemp(RemoveFromOtherAccelerators), ETaskPriority::Default, EExtendedTaskPriority::None);
+		FTask RemoveFromCachedAssetsTask = Launch(TEXT("RemoveAssetDatasImpl_CachedAssets"),
+			MoveTemp(RemoveFromCachedAssets), 
+#if UE_ASSETREGISTRY_INDIRECT_ASSETDATA_POINTERS
+			// In the UE_ASSETREGISTRY_INDIRECT_ASSETDATA_POINTERS case the other containers hold an index into
+			// CachedAssets, so we can only remove from CachedAssets after removing from all other containers.
+			UE::Tasks::Prerequisites(RemoveFromPackageAssetsTask, RemoveFromOtherAcceleratorsTask),
+#endif
+			ETaskPriority::Default, EExtendedTaskPriority::None);
+
+		RemoveFromPackageAssetsTask.Wait();
+		RemoveFromOtherAcceleratorsTask.Wait();
+		RemoveFromCachedAssetsTask.Wait();
 	}
 
-	// if the assets were preallocated in a block, we can't delete them one at a time,
+	// If the assets were preallocated in a block, we can't delete them one at a time,
 	// only the whole chunk in the destructor
 	if (PreallocatedAssetDataBuffers.Num() == 0)
 	{
-		delete AssetData;
+		for (int32 Index = 0; Index < Keys.Num(); Index++)
+		{
+			FAssetData* AssetData = AssetDatas[Index];
+			if (bOutRemovedAssetDatas[Index])
+			{
+				delete AssetData;
+			}
+		}
 	}
-	NumAssets--;
-	bOutRemovedAssetData = true;
+}
+
+void FAssetRegistryState::Shrink()
+{
+	CachedAssets.Shrink();
+
+#if UE_ASSETREGISTRY_INDIRECT_ASSETDATA_POINTERS
+	IndirectAssetDataArrays.Shrink();
+#endif
+
+	CachedAssetsByPackageName.Shrink();
+	ShrinkMultimap(CachedAssetsByPath);
+	ShrinkMultimap(CachedAssetsByClass);
+
+#if UE_ASSETREGISTRY_CACHEDASSETSBYTAG
+	CachedAssetsByTag.Shrink();
+#else
+	CachedClassesByTag.Shrink();
+#endif
+
+	CachedDependsNodes.Shrink();
+	CachedPackageData.Shrink();
 }
 
 FDependsNode* FAssetRegistryState::FindDependsNode(const FAssetIdentifier& Identifier) const
@@ -3065,14 +3707,22 @@ FDependsNode* FAssetRegistryState::FindDependsNode(const FAssetIdentifier& Ident
 	}
 }
 
-FDependsNode* FAssetRegistryState::CreateOrFindDependsNode(const FAssetIdentifier& Identifier)
+FDependsNode* FAssetRegistryState::CreateOrFindDependsNode(const FAssetIdentifier& Identifier, bool* bAlreadyExists)
 {
+	bool bLocalAlreadyExists = true;
 	FDependsNode*& Node = CachedDependsNodes.FindOrAdd(Identifier);
 	if (Node == nullptr)
 	{
+		bLocalAlreadyExists = false;
 		Node = new FDependsNode(Identifier);
 		NumDependsNodes++;
 	}
+
+	if (bAlreadyExists)
+	{
+		*bAlreadyExists = bLocalAlreadyExists;
+	}
+
 	return Node;
 }
 
@@ -3119,6 +3769,100 @@ bool FAssetRegistryState::RemoveDependsNode(const FAssetIdentifier& Identifier)
 	}
 
 	return false;
+}
+
+bool FAssetRegistryState::RemoveDependsNodes(const TSet<FAssetIdentifier>& Identifiers)
+{
+	using namespace UE::Tasks;
+
+	TSet<FDependsNode*> NodesToRemove;
+	NodesToRemove.Reserve(Identifiers.Num());
+
+	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(RemoveDependsNode_UpdateCachedDependsNode);
+		for (FAssetIdentifier Identifier : Identifiers)
+		{
+			FDependsNode** NodePtr = CachedDependsNodes.Find(Identifier);
+			if (NodePtr)
+			{
+				if (FDependsNode* Node = *NodePtr)
+				{
+					NodesToRemove.Add(Node);
+					CachedDependsNodes.Remove(Identifier);
+				}
+			}
+		}
+	}
+
+	TMap<FDependsNode*, TSet<FDependsNode*>> RemovedReferences;
+	FTask PopulateTask = Launch(TEXT("RemoveDependsNode_PopulateSchedule"), [&NodesToRemove, &RemovedReferences]()
+		{
+			for (FDependsNode* Node : NodesToRemove)
+			{
+				TArray<FDependsNode*> ReferencerNodes;
+				Node->GetReferencers(ReferencerNodes);
+
+				// Remove the reference to this node from all referencers
+				for (FDependsNode* ReferencerNode : ReferencerNodes)
+				{
+					// Only update nodes that will live after removal
+					if (!NodesToRemove.Contains(ReferencerNode))
+					{
+						ReferencerNode->RemoveDependency(Node);
+					}
+				}
+			}
+
+			for (FDependsNode* Node : NodesToRemove)
+			{
+				TArray<FDependsNode*> DependencyNodes;
+				Node->GetDependencies(DependencyNodes);
+
+				// Remove the reference to this node from all dependencies
+				for (FDependsNode* DependencyNode : DependencyNodes)
+				{
+					// Only update nodes that will live after removal
+					if (!NodesToRemove.Contains(DependencyNode))
+					{
+						TSet<FDependsNode*>& Nodes = RemovedReferences.FindOrAdd(DependencyNode);
+						Nodes.Add(Node);
+					}
+				}
+			}
+		}, ETaskPriority::Default, EExtendedTaskPriority::None);
+
+	FTask RemoveTask = Launch(TEXT("RemoveDependsNode_RemoveReferencerSchedule"), [&RemovedReferences]()
+		{
+			TArray<FDependsNode*> DependenciesToUpdate;
+			RemovedReferences.GetKeys(DependenciesToUpdate);
+			ParallelFor(TEXT("RemoveDependsNode_RemoveReferencerParallel"), DependenciesToUpdate.Num(), 1, 
+				[&DependenciesToUpdate, &RemovedReferences](int32 Index)
+				{
+					FDependsNode* DependencyNode = DependenciesToUpdate[Index];
+					TSet<FDependsNode*>* Nodes = RemovedReferences.Find(DependencyNode);
+					DependencyNode->RemoveReferencers(*Nodes);
+				}, EParallelForFlags::Unbalanced);
+		}, PopulateTask);
+
+	// If the depends nodes were preallocated in a block, we can't delete 
+	// them one at a time, only the whole chunk in the destructor
+	FTask DeleteTask;
+	if (PreallocatedDependsNodeDataBuffers.Num() == 0)
+	{
+		DeleteTask = Launch(TEXT("RemoveDependsNode_DeleteNodes"), [&NodesToRemove]()
+			{
+				for (FDependsNode* Node : NodesToRemove)
+				{
+					delete Node;
+				}
+			}, PopulateTask); // Only need to wait for populating to be done before deleting nodes
+	}
+	NumDependsNodes -= NodesToRemove.Num();
+
+	RemoveTask.Wait();
+	DeleteTask.Wait();
+
+	return !NodesToRemove.IsEmpty();
 }
 
 void FAssetRegistryState::GetPrimaryAssetsIds(TSet<FPrimaryAssetId>& OutPrimaryAssets) const
@@ -3177,27 +3921,36 @@ FAssetPackageData* FAssetRegistryState::CreateOrGetAssetPackageData(FName Packag
 
 bool FAssetRegistryState::RemovePackageData(FName PackageName)
 {
-	FAssetPackageData** DataPtr = CachedPackageData.Find(PackageName);
+	const TSet<FAssetIdentifier, DefaultKeyFuncs<FAssetIdentifier>, TInlineSetAllocator<1>> PackageNames({ PackageName });
+	return RemovePackageData(PackageNames);
+}
 
-	if (DataPtr != nullptr)
+template<typename SetKeyFuncs, typename SetAllocator>
+bool FAssetRegistryState::RemovePackageData(const TSet<FAssetIdentifier, SetKeyFuncs, SetAllocator>& AssetIdentifiers)
+{
+	bool bRemoved = false;
+	for (const FAssetIdentifier& AssetIdentifier : AssetIdentifiers)
 	{
-		FAssetPackageData* Data = *DataPtr;
-		if (Data != nullptr)
+		FAssetPackageData* Data;
+		if (CachedPackageData.RemoveAndCopyValue(AssetIdentifier.PackageName, Data))
 		{
-			CachedPackageData.Remove(PackageName);
-			NumPackageData--;
-
-			// if the package data was preallocated in a block, we can't delete them one at a time,
-			// only the whole chunk in the destructor
-			if (PreallocatedPackageDataBuffers.Num() == 0)
+			if (Data != nullptr)
 			{
-				delete Data;
-			}
+				NumPackageData--;
 
-			return true;
+				// If the package data was preallocated in a block, we can't delete them one at a time,
+				// only the whole chunk in the destructor
+				if (PreallocatedPackageDataBuffers.Num() == 0)
+				{
+					delete Data;
+				}
+
+				bRemoved = true;
+			}
 		}
 	}
-	return false;
+	
+	return bRemoved;
 }
 
 bool FAssetRegistryState::IsFilterValid(const FARCompiledFilter& Filter)
@@ -3409,6 +4162,7 @@ void PropertiesToString(EDependencyProperty Properties, FStringBuilderBase& Buil
 	if (!!(CategoryFilter & EDependencyCategory::Manage))
 	{
 		AppendPropertyName(EDependencyProperty::Direct, TEXT("Direct"), TEXT("Indirect"));
+		AppendPropertyName(EDependencyProperty::CookRule, TEXT("CookRule"), TEXT("ChunkOnly"));
 	}
 	static_assert((EDependencyProperty::PackageMask
 		| EDependencyProperty::SearchableNameMask

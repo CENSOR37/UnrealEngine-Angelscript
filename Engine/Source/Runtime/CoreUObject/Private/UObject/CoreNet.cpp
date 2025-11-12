@@ -10,6 +10,8 @@
 #include "UObject/RemoteObjectTransfer.h"
 #include "Misc/EngineNetworkCustomVersion.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(CoreNet)
+
 DEFINE_LOG_CATEGORY_STATIC(LogCoreNet, Log, All);
 
 /*-----------------------------------------------------------------------------
@@ -288,6 +290,11 @@ void FClassNetCache::CountBytes(FArchive& Ar) const
 -----------------------------------------------------------------------------*/
 
 UPackageMap::UPackageMap() = default;
+UPackageMap::UPackageMap(const FObjectInitializer& ObjectInitializer)
+	: Super(ObjectInitializer)
+{
+}
+
 UPackageMap::~UPackageMap() = default;
 
 
@@ -356,11 +363,6 @@ bool UPackageMap::StaticSerializeName(FArchive& Ar, FName& InName)
 	}
 	return true;
 }
-
-IMPLEMENT_CORE_INTRINSIC_CLASS(UPackageMap, UObject,
-	{
-	}
-);
 
 void UPackageMap::Serialize(FArchive& Ar)
 {
@@ -686,6 +688,8 @@ const TCHAR* LexToString(const EChannelCloseReason Value)
 		return TEXT("Relevancy");
 	case EChannelCloseReason::TearOff:
 		return TEXT("TearOff");
+	case EChannelCloseReason::Migrated:
+		return TEXT("Migrated");
 	}
 
 	return TEXT("Unknown");

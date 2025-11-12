@@ -63,15 +63,6 @@ public:
 	 */
 	MASSREPRESENTATION_API const FMassISMCSharedData* GetISMCSharedDataForInstancedStaticMesh(const UInstancedStaticMeshComponent* ISMC) const;
 
-	/**
-	 * Removes the visualization data associated with the given ISM component. Note that this is safe to do only when
-	 * there are no entities relying on this data. No entity data patching will take place.
-	 * Note that the function will assert if there's more ISM components associated with given visualization. Also, in 
-	 * that case RemoveVisualDescByIndex will be called under the hood. 
-	 */
-	UE_DEPRECATED(5.4, "RemoveISMComponent has been deprecated in favor of RemoveVisualDescByIndex. Please use that instead.")
-	MASSREPRESENTATION_API void RemoveISMComponent(UInstancedStaticMeshComponent& ISMComponent);
-
 	/** 
 	 * Removes all data associated with a given VisualizationIndex. Note that this is safe to do only if there are no
 	 * entities relying on this index. No entity data patching will take place.
@@ -133,9 +124,10 @@ public:
 	 * @param TemplateActorIndex is the template type of the actor to release in case it was successfully spawned
 	 * @param ActorToRelease is the actual actor to release if any
 	 * @param SpawnRequestHandle [IN/OUT] previously requested spawn, gets invalidated as a result of this call.
+	 * @param bImmediate whether to perform the actor destruction immediately, otherwise it will be queued for processing later
 	 * @return True if actor was released or spawning request was canceled
 	 */
-	MASSREPRESENTATION_API bool ReleaseTemplateActorOrCancelSpawning(const FMassEntityHandle MassAgent, const int16 TemplateActorIndex, AActor* ActorToRelease, FMassActorSpawnRequestHandle& SpawnRequestHandle);
+	MASSREPRESENTATION_API bool ReleaseTemplateActorOrCancelSpawning(const FMassEntityHandle MassAgent, const int16 TemplateActorIndex, AActor* ActorToRelease, FMassActorSpawnRequestHandle& SpawnRequestHandle, bool bImmediate = false);
 
 
 	/**
@@ -168,6 +160,8 @@ protected:
 	MASSREPRESENTATION_API virtual void Deinitialize() override;
 	// USubsystem END
 
+	MASSREPRESENTATION_API bool SpawnVisualizer(TNotNull<UWorld*> World);
+
 	/** Needed for batching the update of static mesh transform */
 	MASSREPRESENTATION_API void OnProcessingPhaseStarted(const float DeltaSeconds, const EMassProcessingPhase Phase) const;
 
@@ -175,7 +169,7 @@ protected:
 	MASSREPRESENTATION_API void OnMassAgentComponentEntityDetaching(const UMassAgentComponent& AgentComponent);
 
 	MASSREPRESENTATION_API bool ReleaseTemplateActorInternal(const int16 TemplateActorIndex, AActor* ActorToRelease, bool bImmediate);
-	MASSREPRESENTATION_API bool CancelSpawningInternal(const int16 TemplateActorIndex, FMassActorSpawnRequestHandle& SpawnRequestHandle);
+	MASSREPRESENTATION_API bool CancelSpawningInternal(const int16 TemplateActorIndex, FMassActorSpawnRequestHandle& SpawnRequestHandle, bool bImmediateActorRelease = false);
 
 	static MASSREPRESENTATION_API void AddReferencedObjects(UObject* InThis, FReferenceCollector& Collector);
 
@@ -227,4 +221,11 @@ protected:
 
 	/** Keeping track of all the mass agent this subsystem is responsible for spawning actors */
 	TMap<FMassEntityHandle, int32> HandledMassAgents;
+
+private:
+	UFUNCTION()
+	MASSREPRESENTATION_API void HandleVisualizerEndPlay(AActor* Actor, const EEndPlayReason::Type EndPlayReason);
+
+	/** Used for default return value from GetMutableInstancedStaticMeshInfos */
+	UE_MT_DECLARE_RW_ACCESS_DETECTOR(InstancedStaticMeshInfosDetector);
 };

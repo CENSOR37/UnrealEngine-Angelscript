@@ -1,4 +1,4 @@
-﻿// Copyright Epic Games, Inc. All Rights Reserved.
+// Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "Retargeter/RetargetOps/StrideWarpingOp.h"
 
@@ -11,6 +11,8 @@
 #include "PrimitiveDrawingUtils.h"
 #include "Engine/EngineTypes.h"
 #endif
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(StrideWarpingOp)
 
 #define LOCTEXT_NAMESPACE "StrideWarpingOp"
 
@@ -66,6 +68,21 @@ bool FIKRetargetStrideWarpingOpSettings::operator==(const FIKRetargetStrideWarpi
 		&& FMath::IsNearlyEqualByULP(WarpForwards, Other.WarpForwards)
 		&& FMath::IsNearlyEqualByULP(SidewaysOffset, Other.SidewaysOffset)
 		&& FMath::IsNearlyEqualByULP(WarpSplay, Other.WarpSplay);
+}
+
+void FIKRetargetStrideWarpingOpSettings::PostLoad(const FIKRigObjectVersion::Type InVersion)
+{
+	FIKRetargetOpSettingsBase::PostLoad(InVersion);
+	
+	if (InVersion < FIKRigObjectVersion::AddedDebugDrawTogglePerOp)
+	{
+		bDebugDraw = bEnableDebugDraw_DEPRECATED;
+	}
+}
+
+bool FIKRetargetStrideWarpingOpSettings::Serialize(FArchive& Ar)
+{
+	return SerializeOpWithVersion(Ar, *this);
 }
 
 bool FIKRetargetStrideWarpingOp::Initialize(
@@ -345,6 +362,14 @@ void FIKRetargetStrideWarpingOp::OnAddedToStack(const UIKRetargeter* InRetargetA
 	RegenerateChainSettings(InParentOp);
 }
 
+void FIKRetargetStrideWarpingOp::OnAssignIKRig(
+	const ERetargetSourceOrTarget SourceOrTarget,
+	const UIKRigDefinition* InIKRig,
+	const FIKRetargetOpBase* InParentOp)
+{
+	RegenerateChainSettings(InParentOp);
+}
+
 FIKRetargetOpSettingsBase* FIKRetargetStrideWarpingOp::GetSettings()
 {
 	return &Settings;
@@ -389,15 +414,11 @@ FCriticalSection FIKRetargetStrideWarpingOp::DebugDataMutex;
 
 void FIKRetargetStrideWarpingOp::DebugDraw(
 	FPrimitiveDrawInterface* InPDI,
+	const FTransform& InSourceTransform,
 	const FTransform& InComponentTransform,
 	const double InComponentScale,
 	const FIKRetargetDebugDrawState& InEditorState) const
 {
-	if (!Settings.bEnableDebugDraw)
-	{
-		return;
-	}
-
 	FScopeLock ScopeLock(&DebugDataMutex);
 	
 	FTransform WarpingFrame = DebugStrideWarpingFrame * InComponentTransform;

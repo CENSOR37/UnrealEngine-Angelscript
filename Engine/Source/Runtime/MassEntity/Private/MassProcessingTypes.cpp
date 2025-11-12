@@ -212,6 +212,18 @@ void FMassRuntimePipeline::AppendProcessors(TArrayView<TObjectPtr<UMassProcessor
 	Processors.Append(InProcessors);
 }
 
+void FMassRuntimePipeline::AppendProcessors(TArray<TObjectPtr<UMassProcessor>>&& InProcessors)
+{
+	if (Processors.Num())
+	{
+		Processors.Append(MoveTemp(InProcessors));
+	}
+	else
+	{
+		Processors = MoveTemp(InProcessors);
+	}
+}
+
 bool FMassRuntimePipeline::AppendUniqueProcessor(UMassProcessor& Processor)
 {
 	const int32 PreviousCount = Processors.Num();
@@ -245,6 +257,23 @@ UMassCompositeProcessor* FMassRuntimePipeline::FindTopLevelGroupByName(FName Gro
 		}
 	}
 	return nullptr;
+}
+
+void FMassRuntimePipeline::SortByExecutionPriority()
+{
+	if (Processors.IsEmpty())
+	{
+		return;
+	}
+
+	Processors.RemoveAllSwap([](const UMassProcessor* Processor)
+	{ 
+		return Processor == nullptr; 
+	});
+	Processors.Sort([](const UMassProcessor& ProcessorA, const UMassProcessor& ProcessorB)
+	{
+		return ProcessorA.GetExecutionPriority() > ProcessorB.GetExecutionPriority();
+	});
 }
 
 uint32 GetTypeHash(const FMassRuntimePipeline& Instance)

@@ -210,7 +210,14 @@ public:
 	/**
 	 * Get the currently active Media Playlist
 	 */
+	UFUNCTION(BlueprintCallable, Category = "Media|MediaPlateComponent")
 	UE_API UMediaPlaylist* GetMediaPlaylist() const;
+
+	/**
+	 * Get the currently active Media Source.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Media|MediaPlateComponent")
+	UE_API UMediaSource* GetSelectedMediaSource() const;
 
 	/**
 	 * @brief Select the external media file (non-UE asset) to be opened.

@@ -457,7 +457,7 @@ void UNiagaraStackFunctionInput::PasteFunctionInput(const UNiagaraClipboardFunct
 		SetClipboardContentViaConversionScript(*ClipboardInput);
 	}
 
-	OnCopyPasteDelegate.ExecuteIfBound();
+	RequestPulse();
 	
 	// For children inputs we are more strict and require name & type match as the user is less intentional about it when pasting
 	if(ClipboardInput->ChildrenInputs.Num() > 0)
@@ -844,36 +844,6 @@ void UNiagaraStackFunctionInput::RefreshChildrenInternal(const TArray<UNiagaraSt
 
 	RefreshFromMetaData(NewIssues);
 	RefreshValues();
-
-	// If we keep around rapid iteration parameters that should go away, it bloats the parameter store.
-	if (RapidIterationParameter.IsValid() && InputValues.Mode != EValueMode::Local)
-	{
-		bool bHasStaleRapidIterationVar = false;
-		for (TWeakObjectPtr<UNiagaraScript> Script : AffectedScripts)
-		{
-			if (Script->RapidIterationParameters.IndexOf(RapidIterationParameter) != INDEX_NONE)
-			{
-				bHasStaleRapidIterationVar = true;
-			}
-		}
-
-		if (bHasStaleRapidIterationVar)
-		{
-			/*
-			NewIssues.Add(FStackIssue(
-				EStackIssueSeverity::Warning,
-				LOCTEXT("InvalidRapidIterationOverrideShort", "Invalid Rapid Iteration override"),
-				LOCTEXT("InvalidRapidIterationOverrideLong", "There is a rapid iteration value left around that could make the UI not match the actual state. Hit 'Fix issue' to clear out the old, bad value."),
-				GetStackEditorDataKey(),
-				false,
-				{ FStackIssueFix(
-					LOCTEXT("ResetRapidIterationInputFix", "Fix stale value"),
-					FStackIssueFixDelegate::CreateLambda([this]() { this->RemoveRapidIterationParametersForAffectedScripts(true); }))
-				}
-			));
-			*/
-		}
-	}
 
 	// we check for local ints acting as enums whether the local value is allowed with the current metadata
 	// it can happen if a module version changes or a module in use is modified to lose options that were in use
@@ -2304,11 +2274,11 @@ void UNiagaraStackFunctionInput::SetLocalValue(TSharedRef<FStructOnScope> InLoca
 	}
 }
 
-void UNiagaraStackFunctionInput::SetDataInterfaceValue(const UNiagaraDataInterface& InDataInterface)
+void UNiagaraStackFunctionInput::SetDataInterfaceValue(TSubclassOf<UNiagaraDataInterface> InDataInterfaceType)
 {
-	checkf(InDataInterface.GetClass() == InputType.GetClass(), TEXT("Can not set an input to an unrelated type."));
+	checkf(InDataInterfaceType->IsChildOf(InputType.GetClass()), TEXT("Can not set an input to an unrelated type."));
 
-	if (InputValues.Mode == EValueMode::Data && InputValues.DataObject->Equals(&InDataInterface))
+	if (InputValues.Mode == EValueMode::Data && InputValues.DataObject->Equals(GetDefault<UNiagaraDataInterface>(InDataInterfaceType)))
 	{
 		// The value matches the current value so noop.
 		return;
@@ -2332,8 +2302,7 @@ void UNiagaraStackFunctionInput::SetDataInterfaceValue(const UNiagaraDataInterfa
 	}
 
 	UNiagaraDataInterface* InputDataInterface = nullptr;
-	FNiagaraStackGraphUtilities::SetDataInterfaceValueForFunctionInput(*OverridePin, InDataInterface.GetClass(), AliasedInputParameterHandle.GetParameterHandleString().ToString(), InputDataInterface);
-
+	FNiagaraStackGraphUtilities::SetDataInterfaceValueForFunctionInput(*OverridePin, InDataInterfaceType, AliasedInputParameterHandle.GetParameterHandleString().ToString(), InputDataInterface);
 }
 
 bool UNiagaraStackFunctionInput::CanReset() const
@@ -2928,7 +2897,7 @@ void UNiagaraStackFunctionInput::ReassignDynamicInputScript(UNiagaraScript* Dyna
 			TArray<UNiagaraStackScriptHierarchyRoot*> DynamicInputRoots;
 			GetUnfilteredChildrenOfType(DynamicInputRoots);
 
-			if (ConversionUtility && DynamicInputRoots.Num() == 0)
+			if (ConversionUtility && DynamicInputRoots.Num() == 1)
 			{
 				FText ConvertMessage;
 				bool bConverted = ConversionUtility->Convert(OldScript, OldClipboardContent, DynamicInputScript, DynamicInputRoots[0], NewClipboardContent, InputValues.DynamicNode.Get(), ConvertMessage);
@@ -3104,7 +3073,7 @@ const UNiagaraClipboardFunctionInput* UNiagaraStackFunctionInput::ToClipboardFun
 	case EValueMode::ObjectAsset:
 	{
 		UNiagaraNodeInput* InputNode = InputValues.ObjectAssetInputNode.Get();
-		UObject* ObjectAsset = InputNode ? InputNode->GetObjectAsset() : nullptr;
+		UObject* ObjectAsset = InputNode ? InputNode->GetObjectAsset().Get() : nullptr;
 		ClipboardInput = UNiagaraClipboardFunctionInput::CreateObjectAssetValue(InOuter, InputName, InputType, bEditConditionValue, ObjectAsset);
 		break;
 	}
@@ -3135,7 +3104,7 @@ const UNiagaraClipboardFunctionInput* UNiagaraStackFunctionInput::ToClipboardFun
 		break;
 	}
 
-	OnCopyPasteDelegate.ExecuteIfBound();
+	RequestPulse();
 
 	if(ClipboardInput)
 	{
@@ -3270,7 +3239,7 @@ bool UNiagaraStackFunctionInput::ShouldDisplayInline() const
 {
 	// we only allow values to show up that are supposed to be visible
 	// we don't allow advanced values to be inlined as they can introduce problems with filtering
-	if(InputMetaData.IsSet() && InputMetaData->bDisplayInOverviewStack && InputValues.Mode == EValueMode::Local && GetShouldPassFilterForVisibleCondition())
+	if(InputMetaData.IsSet() && InputMetaData->bDisplayInOverviewStack && (InputValues.Mode == EValueMode::Local || InputValues.Mode == EValueMode::Dynamic) && GetShouldPassFilterForVisibleCondition())
 	{
 		return true;				
 	}
@@ -3407,6 +3376,12 @@ void UNiagaraStackFunctionInput::OnGraphChanged(const struct FEdGraphEditAction&
 
 void UNiagaraStackFunctionInput::OnRapidIterationParametersChanged()
 {
+	if (IsFinalized())
+	{
+		// This delegate isn't always unbound correctly, especially when dealing with undo, so guard against responding in a finalized entry. 
+		return;
+	}
+
 	bCanResetCache.Reset();
 	bCanResetToBaseCache.Reset();
 	if (ensureMsgf(OwningModuleNode.IsValid() && OwningFunctionCallNode.IsValid(), TEXT("Stack entry with invalid module or function call not cleaned up.")))

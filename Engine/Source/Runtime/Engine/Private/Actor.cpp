@@ -46,12 +46,10 @@
 #include "Engine/AutoDestroySubsystem.h"
 #include "WorldPartition/WorldPartitionRuntimeCellInterface.h"
 #include "AutoRTFM.h"
-#if UE_WITH_IRIS
-#include "Iris/ReplicationSystem/ObjectReplicationBridge.h"
+#include "Net/Iris/ReplicationSystem/EngineReplicationBridge.h"
 #include "Iris/ReplicationSystem/ReplicationSystem.h"
 #include "Iris/ReplicationSystem/Conditionals/ReplicationCondition.h"
 #include "Net/Iris/ReplicationSystem/ReplicationSystemUtil.h"
-#endif // UE_WITH_IRIS
 #include "LevelUtils.h"
 #include "Components/DecalComponent.h"
 #include "Components/LightComponent.h"
@@ -63,6 +61,7 @@
 #include "Engine/SCS_Node.h"
 #include "HAL/LowLevelMemStats.h"
 #include "ProfilingDebugging/AssetMetadataTrace.h"
+#include "Engine/PackageMapClient.h"
 
 #if UE_WITH_REMOTE_OBJECT_HANDLE
 #include "UObject/RemoteExecutor.h"
@@ -71,11 +70,15 @@
 #endif
 
 #if WITH_EDITOR
+#include "Features/IModularFeatures.h"
 #include "FoliageHelper.h"
 #include "LevelInstance/LevelInstanceSubsystem.h"
 #include "LevelInstance/LevelInstanceInterface.h"
 #endif
 
+#include "Elements/Columns/TypedElementMiscColumns.h"
+#include "DataStorage/Features.h"
+#include "Elements/Interfaces/TypedElementDataStorageCompatibilityInterface.h"
 #include "WorldPartition/WorldPartitionLog.h"
 #include "WorldPartition/DataLayer/WorldDataLayers.h"
 #include "WorldPartition/WorldPartitionActorDescUtils.h"
@@ -91,6 +94,8 @@ DEFINE_LOG_CATEGORY(LogActor);
 
 DECLARE_CYCLE_STAT(TEXT("PostActorConstruction"), STAT_PostActorConstruction, STATGROUP_Engine);
 
+CSV_DEFINE_CATEGORY(ActorMigration, UE_WITH_REMOTE_OBJECT_HANDLE);
+
 #if UE_BUILD_SHIPPING
 #define DEBUG_CALLSPACE(Format, ...)
 #else
@@ -101,14 +106,12 @@ DECLARE_CYCLE_STAT(TEXT("PostActorConstruction"), STAT_PostActorConstruction, ST
 
 FMakeNoiseDelegate AActor::MakeNoiseDelegate = FMakeNoiseDelegate::CreateStatic(&AActor::MakeNoiseImpl);
 
-#if UE_WITH_IRIS
-/** Controls if a replicated component should call EndReplication() immediately when updating its replication status. */
-static bool GbCallEndReplicationForActorComponentWhenUpdatingReplicatedComponent = false;
-static FAutoConsoleVariableRef CVarEndReplicationForActorComponentWhenUpdatingReplicatedComponent(
-	TEXT("net.Iris.CallEndReplicationForActorComponentWhenUpdatingReplicatedComponent"),
-	GbCallEndReplicationForActorComponentWhenUpdatingReplicatedComponent,
-	TEXT("If true, replicated ActorComponentrs will call endreplication if they are no longer replicated after a call to UpdateReplicatedComponent."));
-#endif
+/** Controls if a replicated component should call FReplicationSystemUtil::StopReplicatingActorComponent immediately when updating its replication status. */
+static bool GbCallStopReplicationForActorComponentWhenUpdatingReplicatedComponent = false;
+static FAutoConsoleVariableRef CVarStopReplicationForActorComponentWhenUpdatingReplicatedComponent(
+	TEXT("net.Iris.CallStopReplicationForActorComponentWhenUpdatingReplicatedComponent"),
+	GbCallStopReplicationForActorComponentWhenUpdatingReplicatedComponent,
+	TEXT("If true, replicated ActorComponentrs will call stop replication if they are no longer replicated after a call to UpdateReplicatedComponent.."));
 
 /** Selects if actor and actorcomponents will replicate subobjects using the registration list by default. */
 extern bool GDefaultUseSubObjectReplicationList;
@@ -123,7 +126,7 @@ FOnProcessEvent AActor::ProcessEventDelegate;
 #if (CSV_PROFILER_STATS && !UE_BUILD_SHIPPING)
 
 /** Count of total actors created */
-int32 CSVActorTotalCount = 0;
+TSAN_ATOMIC(int32) CSVActorTotalCount = 0;
 /** Map of Actor class names to count */
 TMap<FName, int32> CSVActorClassNameToCountMap;
 /** Critical section to control access to map */
@@ -327,6 +330,8 @@ void AActor::InitializeDefaults()
 	bHasPreRegisteredAllComponents = false;
 	bHasRegisteredAllComponents = false;
 
+	bActorIsPendingPostNetInit = false;
+
 #if WITH_EDITORONLY_DATA
 	LevelInstanceFlags = ELevelInstanceFlags::None;
 	LevelInstanceType = ELevelInstanceType::None;
@@ -371,6 +376,14 @@ void FActorTickFunction::ExecuteTick(float DeltaTime, enum ELevelTick TickType, 
 			FScopeCycleCounterUObject ActorScope(Target);
 			Target->TickActor(DeltaTime*Target->CustomTimeDilation, TickType, *this);
 		}
+
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+		UE_AUTORTFM_OPEN
+		{
+			CachedDiagnosticContext = DiagnosticContext(true);
+			CachedDiagnosticMessage = DiagnosticMessage();
+		};
+#endif
 	}
 }
 
@@ -501,7 +514,7 @@ void AActor::ResetOwnedComponents()
 	OwnedComponents.Reset();
 	ReplicatedComponents.Reset();
 	ReplicatedComponentsInfo.Reset();
-
+	
 	ForEachObjectWithOuter(this, [this](UObject* Child)
 	{
 		UActorComponent* Component = Cast<UActorComponent>(Child);
@@ -1141,12 +1154,6 @@ void AActor::PostLoad()
 	{
 		// Propagate the hidden at editor startup flag to the transient hidden flag
 		bHiddenEdTemporary = bHiddenEd;
-
-		// Check/warning when loading actors in editor. Should never load invalid Actors!
-		if ( !IsValidChecked(this) )
-		{
-			UE_LOG(LogActor, Log,  TEXT("Loaded Actor (%s) with IsValid() == false"), *GetName() );
-		}
 	}
 
 	// Fixup DataLayers
@@ -1256,6 +1263,15 @@ static USceneComponent* FixupNativeActorComponents(AActor* Actor);
 
 void AActor::PostMigrate(const FUObjectMigrationContext& MigrationContext)
 {
+	CSV_CUSTOM_STAT(ActorMigration, Total, 1, ECsvCustomStatOp::Accumulate);
+	CSV_CUSTOM_STAT(ActorMigration, Loan, MigrationContext.MigrationSide == EObjectMigrationSide::Send && MigrationContext.GetObjectMigrationSendType(this) == EObjectMigrationSendType::Loan, ECsvCustomStatOp::Accumulate);
+	CSV_CUSTOM_STAT(ActorMigration, ReturnBorrowed, MigrationContext.MigrationSide == EObjectMigrationSide::Send && MigrationContext.GetObjectMigrationSendType(this) == EObjectMigrationSendType::ReturnBorrowed, ECsvCustomStatOp::Accumulate);
+	CSV_CUSTOM_STAT(ActorMigration, ReassignBorrowed, MigrationContext.MigrationSide == EObjectMigrationSide::Send && MigrationContext.GetObjectMigrationSendType(this) == EObjectMigrationSendType::ReassignBorrowed, ECsvCustomStatOp::Accumulate);
+	CSV_CUSTOM_STAT(ActorMigration, ReassignOwnership, MigrationContext.MigrationSide == EObjectMigrationSide::Send && MigrationContext.GetObjectMigrationSendType(this) == EObjectMigrationSendType::ReassignOwnership, ECsvCustomStatOp::Accumulate);
+	CSV_CUSTOM_STAT(ActorMigration, Borrowed, MigrationContext.MigrationSide == EObjectMigrationSide::Receive && MigrationContext.GetObjectMigrationRecvType(this) == EObjectMigrationRecvType::Borrowed, ECsvCustomStatOp::Accumulate);
+	CSV_CUSTOM_STAT(ActorMigration, ReturnedLoan, MigrationContext.MigrationSide == EObjectMigrationSide::Receive && MigrationContext.GetObjectMigrationRecvType(this) == EObjectMigrationRecvType::ReturnedLoan, ECsvCustomStatOp::Accumulate);
+	CSV_CUSTOM_STAT(ActorMigration, AssignedOwnership, MigrationContext.MigrationSide == EObjectMigrationSide::Receive && MigrationContext.GetObjectMigrationRecvType(this) == EObjectMigrationRecvType::AssignedOwnership, ECsvCustomStatOp::Accumulate);
+
 	// We want to be able to store "annotations" (metadata) about this Actor while we loan it out, so that
 	// when we have the loan returned to us, we can check what has changed...
 	struct FActorLoanedState
@@ -1274,7 +1290,7 @@ void AActor::PostMigrate(const FUObjectMigrationContext& MigrationContext)
 	Super::PostMigrate(MigrationContext);
 
 	// We are using this as a proxy for having ownership until we sort out those mechanics
-	const FRemoteServerId LocalServerId = UE::RemoteObject::GetGlobalServerId();
+	const FRemoteServerId LocalServerId = FRemoteServerId::GetLocalServerId();
 	const bool bHasOwnership = UE::RemoteObject::Handle::IsOwned(this);
 
 	UWorld* const World = GetWorld();
@@ -1287,22 +1303,29 @@ void AActor::PostMigrate(const FUObjectMigrationContext& MigrationContext)
 		UE_LOG(LogActor, Verbose, TEXT("%hs: Send %s (LocalSrvId: %s. DstSrvId: %s. HasOwnership: %d. MigrationType: %s)"), __func__, *GetName(), *LocalServerId.ToString(), *MigrationContext.RemoteServerId.ToString(), bHasOwnership, ToString(MigrationSendType));
 		ensureMsgf(MigrationContext.RemoteServerId != LocalServerId, TEXT("%hs: Sending Object %s from %s to %s but destination is the same as the Local Server Id."), __func__, *GetName(), *LocalServerId.ToString(), *MigrationContext.RemoteServerId.ToString());
 
+		// Remove the actor and it's sub-objects from the network id cache since these objects are now considered remote. It's assumed that the
+		// network id cache will borrow any objects that are not in the cache but are considered remote.
+		//
+		// Loan is an exception because the server is still retaining ownership of this object and can still be dereferenced.
+		if (MigrationSendType != EObjectMigrationSendType::Loan)
+		{
+			GetWorld()->GetNetDriver()->RemoveObjectFromNetworkIdCache(this);
+		}
+
+		// If we're loaning, we're keeping ownership; in all other cases we either don't own, or won't own the object after it's migrated
 		const bool bKeepOwnership = (MigrationSendType == EObjectMigrationSendType::Loan);
 		if (bKeepOwnership)
 		{
 			RemoteObjects_ActorLoanedStates.AddAnnotation(this, { .bActorWasDestroyed = (bool)bActorIsBeingDestroyed, .bTickFunctionsRegistered = (bool)bTickFunctionsRegistered });
 		}
-
-		if (!bKeepOwnership || !bHasOwnership)
+		else 
 		{
 			// Remove the actor from the world on this server as it is about to be migrated to another server.
 			// Migrated actors are unique to the server instance that currently owns their memory and are not replicated to other servers.
 			if (World)
 			{
 				// Notify replication systems that this actor has been destroyed.
-#if UE_WITH_IRIS
-				EndReplication(EEndPlayReason::Destroyed);
-#endif // UE_WITH_IRIS
+				UE::Net::FReplicationSystemUtil::StopReplicatingActor(this, FStopReplicatingActorParams(EEndPlayReason::Destroyed));
 
 				UE::Net::Private::FNetPropertyConditionManager::Get().NotifyObjectDestroyed(this);
 
@@ -1312,7 +1335,7 @@ void AActor::PostMigrate(const FUObjectMigrationContext& MigrationContext)
 					{
 						if (Driver.NetDriver != nullptr && Driver.NetDriver->ShouldReplicateActor(this))
 						{
-							Driver.NetDriver->NotifyActorDestroyed(this);
+							Driver.NetDriver->NotifyActorDestroyed(this, false, EChannelCloseReason::Migrated);
 						}
 					}
 				}
@@ -1353,6 +1376,10 @@ void AActor::PostMigrate(const FUObjectMigrationContext& MigrationContext)
 		{
 			constexpr bool bOnlyAddIfUnique = true;
 			GetLevel()->TryAddActorToList(this, bOnlyAddIfUnique);
+
+			// Add the actor and it's sub-objects to the network id cache since these objects are no longer considered remote and can be derferenced
+			// through the network id cache (e.g. by RPC argument and object deserialization).
+			GetWorld()->GetNetDriver()->AddObjectToNetworkIdCache(this);
 		}
 
 		// If we're being passed ownership, register us with the global systems
@@ -1360,9 +1387,7 @@ void AActor::PostMigrate(const FUObjectMigrationContext& MigrationContext)
 		{
 			ensureMsgf(!bActorIsBeingDestroyed, TEXT("We do not want to be assigned ownership of Actors that have already been destroyed. We do not yet know what to do with it."));
 
-			#if UE_WITH_IRIS
-			BeginReplication();
-			#endif // UE_WITH_IRIS
+			UE::Net::FReplicationSystemUtil::StartReplicatingActor(this);
 
 			// Each component will be in charge of registering itself in its own PostMigrate, but we must register
 			// the Actor (which we'll do be saying it's currently the opposite of the deserialized value, then flipping it)
@@ -1396,7 +1421,6 @@ void AActor::PostMigrate(const FUObjectMigrationContext& MigrationContext)
 				bTickFunctionsRegistered = LoanedState.bTickFunctionsRegistered;
 				RegisterAllActorTickFunctions(!bTickFunctionsRegistered, bRegisterComponents);
 			}
-
 		}
 		else if (MigrationRecvType == EObjectMigrationRecvType::Borrowed)
 		{
@@ -1413,6 +1437,8 @@ void AActor::PostMigrate(const FUObjectMigrationContext& MigrationContext)
 				GetLevel()->TryAddActorToList(this, bOnlyAddIfUnique);
 			}
 		}
+
+		ActorHasBegunPlay = EActorBeginPlayState::HasBegunPlay;
 	}
 }
 
@@ -1671,15 +1697,18 @@ void AActor::RegisterAllActorTickFunctions(bool bRegister, bool bDoComponents)
 
 		if (bAsyncPhysicsTickEnabled)
 		{
-			if (FPhysScene_Chaos* Scene = static_cast<FPhysScene_Chaos*>(GetWorld()->GetPhysicsScene()))
+			if (UWorld* World = GetWorld())
 			{
-				if (bRegister)
+				if (FPhysScene_Chaos* Scene = static_cast<FPhysScene_Chaos*>(World->GetPhysicsScene()))
 				{
-					Scene->RegisterAsyncPhysicsTickActor(this);
-				}
-				else
-				{
-					Scene->UnregisterAsyncPhysicsTickActor(this);
+					if (bRegister)
+					{
+						Scene->RegisterAsyncPhysicsTickActor(this);
+					}
+					else
+					{
+						Scene->UnregisterAsyncPhysicsTickActor(this);
+					}
 				}
 			}
 		}
@@ -2570,9 +2599,7 @@ void AActor::SetOwner(AActor* NewOwner)
 			MarkOwnerRelevantComponentsDirty(this);
 		}
 
-#if UE_WITH_IRIS
 		UpdateOwningNetConnection();
-#endif // UE_WITH_IRIS
 	}
 }
 
@@ -3185,9 +3212,7 @@ void AActor::RouteEndPlay(const EEndPlayReason::Type EndPlayReason)
 			if (UWorld* World = GetWorld())
 			{
 				World->RemoveNetworkActor(this);
-#if UE_WITH_IRIS
-				EndReplication(EndPlayReason);
-#endif
+				UE::Net::FReplicationSystemUtil::StopReplicatingActor(this, FStopReplicatingActorParams(EndPlayReason));
 			}
 		}
 
@@ -3212,10 +3237,8 @@ void AActor::EndPlay(const EEndPlayReason::Type EndPlayReason)
 
 		ActorHasBegunPlay = EActorBeginPlayState::HasNotBegunPlay;
 
-#if UE_WITH_IRIS
 		// This must be called otherwise the ReplicationSystem will keep a reference to the actor forever.
-		EndReplication(EndPlayReason);
-#endif
+		UE::Net::FReplicationSystemUtil::StopReplicatingActor(this, FStopReplicatingActorParams(EndPlayReason));
 
 		// Dispatch the blueprint events
 		ReceiveEndPlay(EndPlayReason);
@@ -3759,7 +3782,6 @@ void AActor::AddOwnedComponent(UActorComponent* Component)
 
 			AddComponentForReplication(Component);
 		}
-		
 
 		if (Component->IsCreatedByConstructionScript())
 		{
@@ -3792,6 +3814,8 @@ void AActor::RemoveOwnedComponent(UActorComponent* Component)
 		{
 			InstanceComponents.RemoveSingleSwap(Component);
 		}
+
+		
 	}
 }
 
@@ -3836,19 +3860,18 @@ void AActor::UpdateReplicatedComponent(UActorComponent* Component)
 		ReplicatedComponentsInfo.Emplace(FReplicatedComponentInfo(Component, NetCondition));
 	}
 
-#if UE_WITH_IRIS
 	if (HasAuthority())
 	{
 		if (NetCondition != COND_Never && HasActorBegunPlay())
 		{
-			// Begin replication and set NetCondition, if component already is replicated the NetCondition will be updated
-			Component->BeginReplication();
+			// Start replication and set NetCondition, if component already is replicated the NetCondition will be updated
+			UE::Net::FReplicationSystemUtil::StartReplicatingActorComponent(this, Component);
 		}
 		else if (bWasRemovedFromReplicatedComponents || NetCondition == COND_Never)
 		{
-			if (GbCallEndReplicationForActorComponentWhenUpdatingReplicatedComponent)
+			if (GbCallStopReplicationForActorComponentWhenUpdatingReplicatedComponent)
 			{
-				Component->EndReplication();
+				UE::Net::FReplicationSystemUtil::StopReplicatingActorComponent(Component);
 			}
 			else
 			{
@@ -3856,7 +3879,6 @@ void AActor::UpdateReplicatedComponent(UActorComponent* Component)
 			}
 		}
 	}
-#endif // UE_WITH_IRIS
 }
 
 void AActor::UpdateAllReplicatedComponents()
@@ -3869,15 +3891,14 @@ void AActor::UpdateAllReplicatedComponents()
 	for (FReplicatedComponentInfo& RepComponentInfo : ReplicatedComponentsInfo)
 	{
 		RepComponentInfo.NetCondition = COND_Never;
-#if UE_WITH_IRIS
 		if (HasAuthority())
 		{
-			// Need to end replication for all components that should no longer replicate
+			// Need to stop replication for all components that should no longer replicate
 			if (RepComponentInfo.Component && !RepComponentInfo.Component->GetIsReplicated())
 			{
-				if (GbCallEndReplicationForActorComponentWhenUpdatingReplicatedComponent)
+				if (GbCallStopReplicationForActorComponentWhenUpdatingReplicatedComponent)
 				{
-					RepComponentInfo.Component->EndReplication();
+					UE::Net::FReplicationSystemUtil::StopReplicatingActorComponent(RepComponentInfo.Component);
 				}
 				else
 				{
@@ -3885,7 +3906,6 @@ void AActor::UpdateAllReplicatedComponents()
 				}
 			}
 		}
-#endif
 	}
 
 	for (UActorComponent* Component : OwnedComponents)
@@ -3906,19 +3926,18 @@ void AActor::UpdateAllReplicatedComponents()
 					Component->ReadyForReplication();
 				}
 
-#if UE_WITH_IRIS
 				if (HasAuthority())
 				{
 					if (NetCondition != COND_Never)
 					{
-						// Begin replication and set NetCondition, if component already is replicated the NetCondition will be updated
-						Component->BeginReplication();
+						// Start replication and set NetCondition, if component already is replicated the NetCondition will be updated
+						UE::Net::FReplicationSystemUtil::StartReplicatingActorComponent(this, Component);
 					}
 					else
 					{
-						if (GbCallEndReplicationForActorComponentWhenUpdatingReplicatedComponent)
+						if (GbCallStopReplicationForActorComponentWhenUpdatingReplicatedComponent)
 						{
-							Component->EndReplication();
+							UE::Net::FReplicationSystemUtil::StopReplicatingActorComponent(Component);
 						}
 						else
 						{
@@ -3926,7 +3945,6 @@ void AActor::UpdateAllReplicatedComponents()
 						}
 					}
 				}
-#endif
 			}
 		}
 	}
@@ -4343,27 +4361,24 @@ void AActor::FinishSpawning(const FTransform& UserTransform, bool bIsDefaultTran
 		// than was passed in during the original SpawnActor call)
 		if (RootComponent && !bIsDefaultTransform)
 		{
-			FTransform const* const OriginalSpawnTransform = GSpawnActorDeferredTransformCache.Find(this);
-			if (OriginalSpawnTransform)
+			FTransform OriginalSpawnTransform(NoInit);
+			const bool bFound = GSpawnActorDeferredTransformCache.RemoveAndCopyValue(this, OriginalSpawnTransform);
+
+			if (bFound && !OriginalSpawnTransform.Equals(UserTransform))
 			{
-				GSpawnActorDeferredTransformCache.Remove(this);
+				UserTransform.GetLocation().DiagnosticCheckNaN(TEXT("AActor::FinishSpawning: UserTransform.GetLocation()"));
+				UserTransform.GetRotation().DiagnosticCheckNaN(TEXT("AActor::FinishSpawning: UserTransform.GetRotation()"));
 
-				if (OriginalSpawnTransform->Equals(UserTransform) == false)
-				{
-					UserTransform.GetLocation().DiagnosticCheckNaN(TEXT("AActor::FinishSpawning: UserTransform.GetLocation()"));
-					UserTransform.GetRotation().DiagnosticCheckNaN(TEXT("AActor::FinishSpawning: UserTransform.GetRotation()"));
-
-					// caller passed a different transform!
-					// undo the original spawn transform to get back to the template transform, so we can recompute a good
-					// final transform that takes into account the template's transform
-					FTransform const TemplateTransform = RootComponent->GetComponentTransform() * OriginalSpawnTransform->Inverse();
-					FinalRootComponentTransform = TemplateTransform * UserTransform;
-				}
+				// caller passed a different transform!
+				// undo the original spawn transform to get back to the template transform, so we can recompute a good
+				// final transform that takes into account the template's transform
+				FTransform const TemplateTransform = RootComponent->GetComponentTransform() * OriginalSpawnTransform.Inverse();
+				FinalRootComponentTransform = TemplateTransform * UserTransform;
 			}
 
-				// should be fast and relatively rare
-				ValidateDeferredTransformCache();
-			}
+			// should be fast and relatively rare
+			ValidateDeferredTransformCache();
+		}
 
 		FinalRootComponentTransform.GetLocation().DiagnosticCheckNaN(TEXT("AActor::FinishSpawning: FinalRootComponentTransform.GetLocation()"));
 		FinalRootComponentTransform.GetRotation().DiagnosticCheckNaN(TEXT("AActor::FinishSpawning: FinalRootComponentTransform.GetRotation()"));
@@ -4531,29 +4546,25 @@ void AActor::SetReplicates(bool bInReplicates)
 						MyWorld->AddNetworkActor(this);
 					}
 
-#if UE_WITH_IRIS
 					if (HasActorBegunPlay())
 					{
 						if (bNewlyReplicates)
 						{
-							BeginReplication();
+							UE::Net::FReplicationSystemUtil::StartReplicatingActor(this);
 						}
 						else
 						{
 							UpdateOwningNetConnection();
 						}
 					}
-#endif // UE_WITH_IRIS
 
 					ForcePropertyCompare();
 				}
 			}
-#if UE_WITH_IRIS
 			else if (HasActorBegunPlay())
 			{
-				EndReplication(EEndPlayReason::RemovedFromWorld);
+				UE::Net::FReplicationSystemUtil::StopReplicatingActor(this, FStopReplicatingActorParams(EEndPlayReason::RemovedFromWorld));
 			}
-#endif
 
 			MARK_PROPERTY_DIRTY_FROM_NAME(AActor, RemoteRole, this);
 		}
@@ -4590,11 +4601,10 @@ void AActor::SetAutonomousProxy(const bool bInAutonomousProxy, const bool bAllow
 			// This is because RemoteRole is special since it will change between connections, so we have to special case
 			ForcePropertyCompare();
 
-#if UE_WITH_IRIS
 			// Update autonomous role condition
 			if (UReplicationSystem* ReplicationSystem = UE::Net::FReplicationSystemUtil::GetReplicationSystem(this))
 			{
-				if (const UObjectReplicationBridge* Bridge = ReplicationSystem->GetReplicationBridgeAs<UObjectReplicationBridge>())
+				if (const UObjectReplicationBridge* Bridge = ReplicationSystem->GetReplicationBridge())
 				{
 					const UE::Net::FNetRefHandle RefHandle = Bridge->GetReplicatedRefHandle(this);
 					if (RefHandle.IsValid())
@@ -4605,7 +4615,6 @@ void AActor::SetAutonomousProxy(const bool bInAutonomousProxy, const bool bAllow
 					}
 				}
 			}
-#endif // UE_WITH_IRIS
 		}
 	}
 	else
@@ -4680,6 +4689,15 @@ EActorUpdateOverlapsMethod AActor::GetUpdateOverlapsMethodDuringLevelStreaming()
 
 void AActor::DispatchBeginPlay(bool bFromLevelStreaming)
 {
+	// If we are spawned from networking, the actor is not ready for begin play until the initial state has been applied.
+	if (bActorIsPendingPostNetInit)
+	{
+		if (UE::Net::FReplicationSystemUtil::GetReplicationSystem(this))
+		{
+			return;
+		}
+	}
+	
 	UWorld* World = (!HasActorBegunPlay() && IsValidChecked(this) ? GetWorld() : nullptr);
 
 	if (World)
@@ -4699,9 +4717,7 @@ void AActor::DispatchBeginPlay(bool bFromLevelStreaming)
 
 		ActorHasBegunPlay = EActorBeginPlayState::BeginningPlay;
 
-#if UE_WITH_IRIS
-		BeginReplication();
-#endif // UE_WITH_IRIS
+		UE::Net::FReplicationSystemUtil::StartReplicatingActor(this);
 
 #if UE_SUPPORT_FOR_ACTOR_TICK_DISABLE
 		if (World->IsActorTickAndUserCallbacksEnabled())
@@ -5999,7 +6015,7 @@ void AActor::IncrementalPreUnregisterComponents()
 	TInlineComponentArray<UActorComponent*> Components;
 	for (UActorComponent* Component : GetComponents())
 	{
-		if (Component->ShouldIncrementalPreUnregister())
+		if (Component && Component->ShouldIncrementalPreUnregister())
 		{
 			Components.Add(Component);
 		}
@@ -6043,14 +6059,17 @@ void AActor::IncrementalPreRegisterComponents()
 	TInlineComponentArray<UActorComponent*> Components;
 	for (UActorComponent* Component : GetComponents())
 	{
-#if WITH_EDITOR
-		// Ignore registered components (can happen if construction script adds component(s), which happens before this)
-		if (!Component->IsRegistered())
-#endif
+		if (Component)
 		{
-			if (Component->ShouldIncrementalPreRegister(World))
+#if WITH_EDITOR
+			// Ignore registered components (can happen if construction script adds component(s), which happens before this)
+			if (!Component->IsRegistered())
+#endif
 			{
-				Components.Add(Component);
+				if (Component->ShouldIncrementalPreRegister(World))
+				{
+					Components.Add(Component);
+				}
 			}
 		}
 	}
@@ -6489,13 +6508,7 @@ float AActor::ActorGetDistanceToCollision(const FVector& Point, ECollisionChanne
 
 void AActor::LifeSpanExpired()
 {
-#if UE_WITH_REMOTE_OBJECT_HANDLE
-	// World Timer Manager is not yet transactional, so let's make this call transactional to make up for it
-	static FName TransactionalWorkName(TEXT("AActor::LifeSpanExpired"));
-	UE::RemoteExecutor::ExecuteTransactional(TransactionalWorkName, [this] { Destroy(); });
-#else
 	Destroy();
-#endif
 }
 
 void AActor::SetLifeSpan( float InLifespan )

@@ -447,11 +447,13 @@ bool FModularRigModel::IsModuleParentedTo(const FRigModuleReference* InChildModu
 TArray<const FRigModuleReference*> FModularRigModel::FindModuleInstancesOfClass(const FString& InModuleClassPath) const
 {
 	TArray<const FRigModuleReference*> Result;
-	ForEachModule([&Result, InModuleClassPath](const FRigModuleReference* Module) -> bool
+	FString ModuleClassPath = InModuleClassPath;
+	ModuleClassPath.RemoveFromEnd(TEXT("_C"));
+	ForEachModule([&Result, &ModuleClassPath](const FRigModuleReference* Module) -> bool
 	{
 		FString PackageName = Module->Class.ToSoftObjectPath().GetAssetPathString();
 		PackageName.RemoveFromEnd(TEXT("_C"));
-		if (PackageName == InModuleClassPath)
+		if (PackageName == ModuleClassPath)
 		{
 			Result.Add(Module);
 		}
@@ -470,23 +472,52 @@ TArray<const FRigModuleReference*> FModularRigModel::FindModuleInstancesOfClass(
 	return FindModuleInstancesOfClass(*InClass.ToString());
 }
 
-void FModularRigModel::ForEachModule(TFunction<bool(const FRigModuleReference*)> PerModule) const
+void FModularRigModel::ForEachModule(TFunction<bool(const FRigModuleReference*)> PerModule, bool bDepthFirst) const
 {
-	TArray<FRigModuleReference*> ModuleInstances = RootModules;
-	for (int32 Index=0; Index < ModuleInstances.Num(); ++Index)
+	if (bDepthFirst)
 	{
-		if (!PerModule(ModuleInstances[Index]))
+		for(const FRigModuleReference* RootModule : RootModules)
 		{
-			break;
+			if (!TraverseModules(RootModule, PerModule))
+			{
+				break;
+			}
 		}
-		ModuleInstances.Append(ModuleInstances[Index]->CachedChildren);
 	}
+	else
+	{
+		TArray<FRigModuleReference*> ModuleInstances = RootModules;
+		for (int32 Index=0; Index < ModuleInstances.Num(); ++Index)
+		{
+			if (!PerModule(ModuleInstances[Index]))
+			{
+				break;
+			}
+			ModuleInstances.Append(ModuleInstances[Index]->CachedChildren);
+		}
+	}
+}
+
+bool FModularRigModel::TraverseModules(const FRigModuleReference* InModuleReference, TFunction<bool(const FRigModuleReference*)> PerModule)
+{
+	if (!PerModule(InModuleReference))
+	{
+		return false;
+	}
+	for (const FRigModuleReference* ChildModule : InModuleReference->CachedChildren)
+	{
+		if (!TraverseModules(ChildModule, PerModule))
+		{
+			return false;
+		}
+	}
+	return true;
 }
 
 TArray<FName> FModularRigModel::SortModuleNames(const TArray<FName>& InModuleNames) const
 {
 	TArray<FName> SortedModuleNames;
-	ForEachModule([InModuleNames, &SortedModuleNames](const FRigModuleReference* Module) -> bool
+	ForEachModule([&InModuleNames, &SortedModuleNames](const FRigModuleReference* Module) -> bool
 	{
 		if(InModuleNames.Contains(Module->GetFName()))
 		{

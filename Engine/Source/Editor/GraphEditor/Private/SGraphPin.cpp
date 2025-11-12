@@ -250,6 +250,15 @@ void SGraphPin::Construct(const FArguments& InArgs, UEdGraphPin* InPin)
 		SNew(SWrapBox)
 		.PreferredSize(150.f);
 
+	TSharedPtr<SWidget> PinDeprecationIndicator;
+	if (InPin->bDeprecated)
+	{
+		static const FName DeprecationWarning("Icons.WarningWithColor");
+		PinDeprecationIndicator = SNew(SImage)
+			.Image(FAppStyle::GetBrush(DeprecationWarning))
+			.ToolTipText(FText::FromString(InPin->DeprecationMessage));
+	}
+
 	if (!bIsInput)
 	{
 		LabelAndValue->AddSlot()
@@ -257,6 +266,15 @@ void SGraphPin::Construct(const FArguments& InArgs, UEdGraphPin* InPin)
 			[
 				PinStatusIndicator
 			];
+
+		if (PinDeprecationIndicator)
+		{
+			LabelAndValue->AddSlot()
+				.VAlign(VAlign_Center)
+				[
+					PinDeprecationIndicator.ToSharedRef()
+				];
+		}
 
 		LabelAndValue->AddSlot()
 			.VAlign(VAlign_Center)
@@ -266,6 +284,15 @@ void SGraphPin::Construct(const FArguments& InArgs, UEdGraphPin* InPin)
 	}
 	else
 	{
+		if (PinDeprecationIndicator)
+		{
+			LabelAndValue->AddSlot()
+				.VAlign(VAlign_Center)
+				[
+					PinDeprecationIndicator.ToSharedRef()
+				];
+		}
+
 		LabelAndValue->AddSlot()
 			.VAlign(VAlign_Center)
 			[
@@ -370,6 +397,8 @@ void SGraphPin::Construct(const FArguments& InArgs, UEdGraphPin* InPin)
 		.Text(this, &SGraphPin::GetTooltipText);
 
 	SetToolTip(TooltipWidget);
+
+	bIsSnappingEnabled = SGraphPanel::IsSnappingEnabled();
 }
 
 TSharedRef<SWidget>	SGraphPin::GetDefaultValueWidget()
@@ -402,6 +431,11 @@ void SGraphPin::SetIsEditable(TAttribute<bool> InIsEditable)
 FReply SGraphPin::OnPinMouseDown( const FGeometry& SenderGeometry, const FPointerEvent& MouseEvent )
 {
 	bIsMovingLinks = false;
+
+	if(IsSnapped())
+	{
+		return FReply::Unhandled();
+	}
 
 	if (MouseEvent.GetEffectingButton() == EKeys::LeftMouseButton && ensure(!bGraphDataInvalid))
 	{
@@ -1168,10 +1202,10 @@ FSlateColor SGraphPin::GetPinColor() const
 		{
 			if (!GetPinObj()->GetOwningNode()->IsNodeEnabled() || GetPinObj()->GetOwningNode()->IsDisplayAsDisabledForced() || !IsEditingEnabled() || GetPinObj()->GetOwningNode()->IsNodeUnrelated())
 			{
-				return Schema->GetPinTypeColor(GraphPin->PinType) * FLinearColor(1.0f, 1.0f, 1.0f, 0.5f);
+				return Schema->GetPinColor(GraphPin) * FLinearColor(1.0f, 1.0f, 1.0f, 0.5f);
 			}
 
-			return Schema->GetPinTypeColor(GraphPin->PinType) * PinColorModifier;
+			return Schema->GetPinColor(GraphPin) * PinColorModifier;
 		}
 	}
 
@@ -1507,6 +1541,104 @@ void SGraphPin::SetCustomPinIcon(const FSlateBrush* InConnectedBrush, const FSla
 bool SGraphPin::HasInteractiveTooltip() const
 {
 	return ValueInspectorTooltip.IsValid();
+}
+
+bool SGraphPin::SnapSGraphNode(TSharedRef<SGraphNode> Node)
+{
+	if(!SnappedDataNodeContainer)
+	{
+		const bool bIsInput = (GetDirection() == EGPD_Input);
+		LabelAndValue->AddSlot()
+			.Padding(bIsInput ? FMargin(5.f, 0.0f, 0.0f, 0.0f) : FMargin(0.0f, 0.0f, 5.f, 0.0f))
+			.VAlign(VAlign_Center)
+			[
+				SAssignNew(SnappedDataNodeContainer, SBox)
+				.Padding(0.0f)
+			];
+	}
+
+	SnappedDataNodeContainer->SetContent(Node);
+	SnappedNode = Node;
+	return true;
+}
+
+void SGraphPin::ClearSnappedSGraphNode()
+{
+	if(SnappedDataNodeContainer) // control flow snaps won't have a valud widget
+	{
+		SnappedDataNodeContainer->SetContent(SNullWidget::NullWidget);
+	}
+	SnappedNode.Reset();
+}
+
+bool SGraphPin::IsSnapped() const
+{
+	if(!bIsSnappingEnabled)
+	{
+		return false;
+	}
+
+	UEdGraphPin* GraphPin = GetPinObj();
+	if(!GraphPin)
+	{
+		return false;
+	}
+	return GraphPin->IsSnapped();
+}
+
+TSharedPtr<SGraphNode> SGraphPin::GetSnappedChildForPosition(const FGeometry& MyGeometry, const FVector2f& Position, FVector2f& OutPositionInNode) const
+{
+	TSet< TSharedRef<SWidget> > ValueWidgets;
+	TSharedPtr<SGraphNode> SnappedNodePinned = SnappedNode.Pin();
+	if(!SnappedNodePinned)
+	{
+		return nullptr;
+	}
+	ValueWidgets.Add(SnappedNodePinned.ToSharedRef());
+	TMap<TSharedRef<SWidget>, FArrangedWidget> Result;
+	FindChildGeometries(MyGeometry, ValueWidgets, Result);
+	if ( Result.Num() > 0 )
+	{
+		FArrangedChildren ArrangedPins(EVisibility::Visible);
+		Result.GenerateValueArray( ArrangedPins.GetInternalArray() );
+		int32 HoveredPinIndex = SWidget::FindChildUnderPosition( ArrangedPins, Position );
+		if ( HoveredPinIndex != INDEX_NONE )
+		{
+			TSharedPtr<SGraphNode> HoveredNode = StaticCastSharedRef<SGraphNode>(
+				ArrangedPins[HoveredPinIndex].Widget);
+			OutPositionInNode = ArrangedPins[HoveredPinIndex].Geometry.AbsoluteToLocal(Position);
+			return HoveredNode->GetSnappedChildForPosition(ArrangedPins[HoveredPinIndex].Geometry, Position, OutPositionInNode);
+		}
+	}
+	return nullptr;
+}
+
+TOptional<FArrangedWidget> SGraphPin::GetArrangedSnappedChildNode(const FGeometry& MyGeometry) const
+{
+	TSharedPtr<SGraphNode> SnappedNodePinned = SnappedNode.Pin();
+	if(!SnappedNodePinned)
+	{
+		return {};
+	}
+	
+	TSet< TSharedRef<SWidget> > ValueWidgets;
+	ValueWidgets.Add(SnappedNodePinned.ToSharedRef());
+	TMap<TSharedRef<SWidget>, FArrangedWidget> Result;
+	FindChildGeometries(MyGeometry, ValueWidgets, Result);
+	if(Result.Num() == 0)
+	{
+		// culled
+		return {};
+	}
+	check(Result.Num() == 1);
+	FArrangedChildren ArrangedChildNodes(EVisibility::Visible);
+	Result.GenerateValueArray( ArrangedChildNodes.GetInternalArray() );
+	return ArrangedChildNodes[0];
+}
+
+TSharedPtr<SGraphNode> SGraphPin::GetSnappedNode() const
+{
+	return SnappedNode.Pin();
 }
 
 bool SGraphPin::GetIsConnectable() const

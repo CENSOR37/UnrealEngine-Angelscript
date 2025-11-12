@@ -5,17 +5,23 @@
 #include "Containers/Utf8String.h"
 #include "CoreMinimal.h"
 #include "UObject/Class.h"
+#include "UObject/ObjectMacros.h"
 #include "UObject/Package.h"
+#include "UObject/ScriptMacros.h"
 #include "VerseVM/VVMVerseClassFlags.h"
+#include "VerseVM/VVMVerseConstraints.h"
 #include "VerseVM/VVMVerseEffectSet.h"
 #if WITH_VERSE_VM || defined(__INTELLISENSE__)
 #include "UObject/GarbageCollection.h"
+#include "VerseVM/VVMRestValue.h"
 #include "VerseVM/VVMWriteBarrier.h"
 #endif
+
 #include "VVMVerseStruct.generated.h"
 
 class UStructCookedMetaData;
 class UVerseClass;
+struct FVniTypeDesc;
 namespace Verse
 {
 struct VClass;
@@ -45,6 +51,28 @@ public:
 		SIZE_T ExplicitSize = 0,
 		SIZE_T ExplicitAlignment = 0);
 	COREUOBJECT_API explicit UVerseStruct(const FObjectInitializer& ObjectInitializer);
+
+#if UE_WITH_CONSTINIT_UOBJECT
+	consteval UVerseStruct(
+		UE::CodeGen::ConstInit::FObjectParams ObjectParams,
+		UE::CodeGen::ConstInit::FUFieldParams UFieldParams,
+		UE::CodeGen::ConstInit::FStructParams StructParams,
+		UE::CodeGen::ConstInit::FScriptStructParams ScriptStructParams,
+		UE::CodeGen::ConstInit::FVerseStructParams InVerseParams)
+		: Super(ObjectParams, UFieldParams, StructParams, ScriptStructParams)
+		, CompiledInQualifiedName(InVerseParams.QualifiedName)
+		, VerseClassFlags(VCLASS_UHTNative)
+		, QualifiedName(ConstEval)
+		, Guid(InVerseParams.GuidA, InVerseParams.GuidB, InVerseParams.GuidC, InVerseParams.GuidD)
+		, IntPropertyConstraints(ConstEval)
+		, DoublePropertyConstraints(ConstEval)
+	{
+	}
+#endif
+#if UE_WITH_CONSTINIT_UOBJECT
+	// CONSTINIT_UOBJECT_TODO: This increases size
+	const UTF8CHAR* CompiledInQualifiedName = nullptr;
+#endif // UE_WITH_CONSTINIT_UOBJECT
 
 	/** EVerseClassFlags */
 	UPROPERTY()
@@ -79,33 +107,47 @@ public:
 	UPROPERTY()
 	EVerseEffectSet ConstructorEffects = EVerseEffectSet::None;
 
-#if WITH_VERSE_VM || defined(__INTELLISENSE__)
-	static COREUOBJECT_API void AddReferencedObjects(UObject* InThis, FReferenceCollector& Collector);
-	COREUOBJECT_API void AssembleReferenceTokenStream(bool bForce = false);
+	UPROPERTY()
+	TMap<TFieldPath<FInt64Property>, FVerseIntConstraints> IntPropertyConstraints;
 
+	UPROPERTY()
+	TMap<TFieldPath<FDoubleProperty>, FVerseDoubleConstraints> DoublePropertyConstraints;
+
+#if WITH_VERSE_VM || defined(__INTELLISENSE__)
 	UPROPERTY()
 	Verse::TWriteBarrier<Verse::VClass> Class;
 
-	Verse::TWriteBarrier<Verse::VShape> Shape;
+	Verse::VRestValue Shape{0};
 
 	/** GC schema if needed, finalized in AssembleReferenceTokenStream */
 	UE::GC::FSchemaOwner ReferenceSchema;
+
+	COREUOBJECT_API void ResetUHTNative();
+	void SetShape(Verse::FAllocationContext Context, Verse::VShape* InShape);
+
+	static COREUOBJECT_API void AddReferencedObjects(UObject* InThis, FReferenceCollector& Collector);
+	COREUOBJECT_API void AssembleReferenceTokenStream(bool bForce = false);
 #endif
 
 	COREUOBJECT_API virtual FString GetAuthoredNameForField(const FField* Field) const override;
 
 	COREUOBJECT_API void InvokeDefaultFactoryFunction(uint8* InStructData) const;
 
+	bool IsNativeBound() const { return (VerseClassFlags & VCLASS_NativeBound) != VCLASS_None; }
 	bool IsUHTNative() const { return (VerseClassFlags & VCLASS_UHTNative) != VCLASS_None; }
+	bool IsTuple() const { return (VerseClassFlags & VCLASS_Tuple) != VCLASS_None; }
+	bool IsParametric() const { return (VerseClassFlags & VCLASS_Parametric) != VCLASS_None; }
 
-	void SetNativeBound()
-	{
-		VerseClassFlags |= VCLASS_NativeBound;
-	}
+	void SetNativeBound() { VerseClassFlags |= VCLASS_NativeBound; }
+
+	const FVniTypeDesc* GetNativeTypeDesc() { return NativeTypeDesc; }
+	void SetNativeTypeDesc(const FVniTypeDesc* InNativeTypeDesc) { NativeTypeDesc = InNativeTypeDesc; }
 
 private:
 #if WITH_EDITORONLY_DATA
 	UPROPERTY()
 	TObjectPtr<UStructCookedMetaData> CachedCookedMetaDataPtr;
 #endif // WITH_EDITORONLY_DATA
+
+	const FVniTypeDesc* NativeTypeDesc{nullptr};
 };

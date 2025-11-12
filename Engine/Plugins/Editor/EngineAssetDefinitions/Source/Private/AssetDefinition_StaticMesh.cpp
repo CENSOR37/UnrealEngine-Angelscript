@@ -9,11 +9,14 @@
 #include "FbxMeshUtils.h"
 #include "Misc/MessageDialog.h"
 #include "StaticMeshCompiler.h"
+#include "StaticMeshResources.h"
 #include "ThumbnailRendering/SceneThumbnailInfo.h"
 #include "ToolMenu.h"
 #include "ToolMenus.h"
 #include "ContentBrowserMenuContexts.h"
 #include "ToolMenuSection.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(AssetDefinition_StaticMesh)
 
 #define LOCTEXT_NAMESPACE "UAssetDefinition_StaticMesh"
 
@@ -101,7 +104,7 @@ namespace MenuExtension_StaticMesh
 
 		for (UStaticMesh* Mesh: Objects)
 		{
-			if (Mesh && Mesh->NaniteSettings.bEnabled != bNaniteEnable)
+			if (Mesh && Mesh->GetNaniteSettings().bEnabled != bNaniteEnable)
 			{
 				Meshes.Add(Mesh);
 			}
@@ -113,7 +116,7 @@ namespace MenuExtension_StaticMesh
 
 		for (UStaticMesh* Mesh : Meshes)
 		{
-			Mesh->NaniteSettings.bEnabled = bNaniteEnable;
+			Mesh->GetNaniteSettings().bEnabled = bNaniteEnable;
 		}
 
 		UStaticMesh::BatchBuild(Meshes);
@@ -361,14 +364,14 @@ namespace MenuExtension_StaticMesh
 		};
 
 		TArray<FLODSettings> LODSettings;
-		LODSettings.AddZeroed(LODCopyMesh->GetNumSourceModels());
-		for (int32 i = 0; i < LODCopyMesh->GetNumSourceModels(); i++)
+		LODSettings.AddZeroed(FMath::Min(LODCopyMesh->GetNumSourceModels(), MAX_STATIC_MESH_LODS));
+		for (int32 i = 0; i < LODSettings.Num(); i++)
 		{
 			LODSettings[i].ReductionSettings = LODCopyMesh->GetSourceModel(i).ReductionSettings;
 			LODSettings[i].ScreenSize = LODCopyMesh->GetSourceModel(i).ScreenSize.Default;
 		}
 
-		const bool bAutoComputeLODScreenSize = LODCopyMesh->bAutoComputeLODScreenSize;
+		const bool bAutoComputeLODScreenSize = LODCopyMesh->GetAutoComputeLODScreenSize();
 		
 		const UContentBrowserAssetContextMenuContext* Context = UContentBrowserAssetContextMenuContext::FindContextWithAssets(InContext);
 
@@ -385,7 +388,7 @@ namespace MenuExtension_StaticMesh
 				SrcModel.ScreenSize.Default = LODSettings[i].ScreenSize;
 			}
 
-			Mesh->bAutoComputeLODScreenSize = bAutoComputeLODScreenSize;
+			Mesh->SetAutoComputeLODScreenSize(bAutoComputeLODScreenSize);
 
 			Mesh->PostEditChange();
 			Mesh->MarkPackageDirty();

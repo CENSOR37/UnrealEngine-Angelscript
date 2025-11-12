@@ -43,6 +43,8 @@
 #include "UObject/UnrealType.h"
 #include "UObject/WeakObjectPtrTemplates.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(K2Node_BreakStruct)
+
 #define LOCTEXT_NAMESPACE "K2Node_BreakStruct"
 
 //////////////////////////////////////////////////////////////////////////
@@ -451,7 +453,7 @@ void UK2Node_BreakStruct::ConvertDeprecatedNode(UEdGraph* Graph, bool bOnlySafeC
 		else
 		{
 			const FString& MetaData = StructType->GetMetaData(FBlueprintMetadata::MD_NativeBreakFunction);
-			BreakNodeFunction = FindObject<UFunction>(nullptr, *MetaData, true);
+			BreakNodeFunction = FindObject<UFunction>(nullptr, *MetaData, EFindObjectFlags::ExactClass);
 			if (BreakNodeFunction)
 			{
 				// Look for the first parameter

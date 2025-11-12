@@ -59,7 +59,7 @@ private:
 
 	void OnPackageSaved(const FString& Filename, UPackage* Pkg, FObjectPostSaveContext ObjectSaveContext)
 	{
-		if (!(ObjectSaveContext.GetSaveFlags() & SAVE_FromAutosave) && !ObjectSaveContext.IsProceduralSave())
+		if (!ObjectSaveContext.IsFromAutoSave() && !ObjectSaveContext.IsProceduralSave())
 		{
 			IncrementCount(Pkg);
 		}
@@ -1086,7 +1086,9 @@ SIZE_T FTransaction::DataSize() const
 	SIZE_T Result=0;
 	for( int32 i=0; i<Records.Num(); i++ )
 	{
-		Result += Records[i].SerializedObject.SerializedData.Num();
+		const FObjectRecord& Record = Records[i];
+		const SIZE_T CustomChangeSize = Record.CustomChange ? Record.CustomChange->GetSize() : 0;
+		Result += Record.SerializedObject.SerializedData.Num() + CustomChangeSize;
 	}
 	return Result;
 }

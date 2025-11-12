@@ -297,6 +297,22 @@ FAutoConsoleVariableRef CVarRDGParallelDestruction(
 int32 GRDGParallelSetup = 1;
 FAutoConsoleVariableRef CVarRDGParallelSetup(
 	TEXT("r.RDG.ParallelSetup"), GRDGParallelSetup,
+	TEXT("RDG will launch setup tasks from AddSetupTask.")
+	TEXT(" 0: setup tasks are executed inline;")
+	TEXT(" 1: setup tasks are launched (default);"),
+	ECVF_RenderThreadSafe);
+
+int32 GRDGParallelCompile = 1;
+FAutoConsoleVariableRef CVarRDGParallelCompile(
+	TEXT("r.RDG.ParallelCompile"), GRDGParallelCompile,
+	TEXT("RDG will launch tasks to compile the RDG graph.")
+	TEXT(" 0: compile tasks are executed inline;")
+	TEXT(" 1: compile tasks are launched (default);"),
+	ECVF_RenderThreadSafe);
+
+int32 GRDGAsyncSetupQueue = 1;
+FAutoConsoleVariableRef CVarRDGAsyncSetupQueue(
+	TEXT("r.RDG.AsyncSetupQueue"), GRDGAsyncSetupQueue,
 	TEXT("RDG will setup passes in parallel when prompted by calls to FRDGBuilder::FlushSetupQueue.")
 	TEXT(" 0: pass setup is done synchronously in AddPass;")
 	TEXT(" 1: pass setup is done asynchronously (default);"),
@@ -387,6 +403,12 @@ FAutoConsoleVariableRef CVarRDGDebugParallelExecute(
 			GRDGParallelExecutePassMax = GRDGParallelExecutePassMaxHistory;
 		}
 	}),
+	ECVF_RenderThreadSafe);
+
+int32 GRDGParallelMobile = 0;
+FAutoConsoleVariableRef CVarRDGParallelMobile(
+	TEXT("r.RDG.ParallelMobile"), GRDGParallelMobile,
+	TEXT("Enable RDG parallel execution on mobile renderer (disabled by default)."),
 	ECVF_RenderThreadSafe);
 
 #endif //!RDG_ENABLE_PARALLEL_TASKS
@@ -582,6 +604,15 @@ void ShutdownRenderGraph()
 	FRDGBuilder::WaitForAsyncDeleteTask();
 }
 
+FORCEINLINE bool IsParallelMobileEnabled()
+{
+#if RDG_ENABLE_PARALLEL_TASKS
+	return (GRDGParallelMobile > 0);
+#else
+	return false;
+#endif
+}
+
 bool IsParallelExecuteEnabled(EShaderPlatform ShaderPlatform)
 {
 	return GRDGParallelExecute > 0
@@ -589,7 +620,7 @@ bool IsParallelExecuteEnabled(EShaderPlatform ShaderPlatform)
 		&& !IsImmediateMode()
 		&& !GRDGDebugFlushGPU
 		&& !GRDGTransitionLog
-		&& !IsMobilePlatform(ShaderPlatform)
+		&& (!IsMobilePlatform(ShaderPlatform) || IsParallelMobileEnabled())
 		&& !IsOpenGLPlatform(ShaderPlatform)
 		&& !IsVulkanMobileSM5Platform(ShaderPlatform)
 		&& GRHISupportsMultithreadedShaderCreation
@@ -607,7 +638,7 @@ bool IsParallelSetupEnabled(EShaderPlatform ShaderPlatform)
 		&& !GRHICommandList.Bypass()
 		&& !IsImmediateMode()
 		&& !GRDGTransitionLog
-		&& !IsMobilePlatform(ShaderPlatform)
+		&& (!IsMobilePlatform(ShaderPlatform) || IsParallelMobileEnabled())
 		&& !IsOpenGLPlatform(ShaderPlatform)
 		&& !IsVulkanMobileSM5Platform(ShaderPlatform)
 		&& GRHISupportsMultithreadedShaderCreation
@@ -628,7 +659,12 @@ FRDGScopeState::FState::FState(bool bInImmediate, bool bInParallelExecute)
 		bool bRDGChannelEnabled = false;
 		IF_RDG_ENABLE_TRACE(bRDGChannelEnabled = UE_TRACE_CHANNELEXPR_IS_ENABLED(RDGChannel));
 
-		if (FRDGBuilder::IsDumpingFrame() || GTriggerGPUProfile)
+		if (FRDGBuilder::IsDumpingFrame()
+			|| GTriggerGPUProfile
+		#if RHI_NEW_GPU_PROFILER
+			|| UE::RHI::GPUProfiler::IsProfiling()
+		#endif
+			)
 		{
 			// We want all possible scope and pass names in a DumpGPU/profilegpu trace.
 			return ERDGScopeMode::AllEventsAndPassNames;
@@ -643,7 +679,7 @@ FRDGScopeState::FState::FState(bool bInImmediate, bool bInParallelExecute)
 		case ERDGScopeMode::TopLevelOnly:
 		case ERDGScopeMode::AllEvents:
 			// Override to a higher level in some cases
-			if (bRDGChannelEnabled != 0)
+			if (bRDGChannelEnabled != 0) //-V547
 			{
 				LocalScopeMode = ERDGScopeMode::AllEventsAndPassNames;
 			}

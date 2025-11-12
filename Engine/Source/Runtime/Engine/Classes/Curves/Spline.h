@@ -4,14 +4,16 @@
 
 #include "CoreMinimal.h"
 #include "Math/InterpCurve.h"
+#include "Splines/SplineInterfaces.h"
 
 #include "Spline.generated.h"
 
 struct FSplinePoint;
 struct FSplineCurves;
 class FLegacySpline;
+class FNewSpline;
 
-struct UE_INTERNAL FSpline;
+struct UE_EXPERIMENTAL(5.7, "New spline APIs are experimental.") FSpline;
 
 /**
  * A general purpose, reflected spline.
@@ -25,12 +27,15 @@ struct FSpline
 	ENGINE_API FSpline();
 	ENGINE_API FSpline(const FSpline& Other);
 	ENGINE_API FSpline& operator=(const FSpline& Other);
+	ENGINE_API FSpline& operator=(const FSplineCurves& Other);
 	ENGINE_API ~FSpline();
-	ENGINE_API static FSpline FromSplineCurves(const FSplineCurves& InSpline);
 	
 	/* Control Point Index Interface */
 	
+	/** Adds point by parameter. The new point is inserted after all points with parameter values less than OR EQUAL to the new point's parameter.
+	 * Nick would like to change this behavior in the future. See UE-250236. */
 	ENGINE_API void AddPoint(const FSplinePoint& InPoint);
+	/** Adds point by index. Provided parameter is ignored. The new point is inserted before all points with parameter values greater than the new point's parameter. */
 	ENGINE_API void InsertPoint(const FSplinePoint& InPoint, int32 Index);
 	ENGINE_API FSplinePoint GetPoint(const int32 Index) const;
 	ENGINE_API void RemovePoint(const int32 Index);
@@ -56,6 +61,9 @@ struct FSpline
 	ENGINE_API float GetParameterAtIndex(int32 Index) const;
 	ENGINE_API float GetParameterAtDistance(float Distance) const;
 	ENGINE_API float GetDistanceAtParameter(float Parameter) const;
+
+	ENGINE_API FQuat GetOrientation(int32 Index) const;
+	ENGINE_API void SetOrientation(int32 Index, const FQuat& InOrientation);
 	
 	/* Parameter Interface */
 
@@ -64,26 +72,29 @@ struct FSpline
 	ENGINE_API FQuat EvaluateRotation(float Param) const;
 	ENGINE_API FVector EvaluateScale(float Param) const;
 
-	/* Attribute Interface */
+	ENGINE_API FQuat GetOrientation(float Param) const;
 	
-	bool SupportsAttributes() const { return false; }
+	/* Attribute Interface */
+
+	// Non-Templated functions
+	bool SupportsAttributes() const { return IsNew(); }
 	ENGINE_API bool HasAttributeChannel(FName AttributeName) const;
-	ENGINE_API int32 NumAttributeValues(FName AttributeName) const;
-	ENGINE_API float GetAttributeParameter(int32 Index, const FName& Name) const;
-	ENGINE_API int32 SetAttributeParameter(int32 Index, float Parameter, const FName& Name);
-	ENGINE_API void RemoveAttributeValue(int32 Index, FName AttributeName);
+	ENGINE_API bool RemoveAttributeChannel(FName AttributeName) const;
 	ENGINE_API TArray<FName> GetFloatPropertyChannels() const;
 	ENGINE_API TArray<FName> GetVectorPropertyChannels() const;
-	
-	template<typename T> ENGINE_API T GetAttributeValue(int32 Index, const FName& Name) const;
-	template<typename T> ENGINE_API void SetAttributeValue(int32 Index, const T& Value, const FName& Name);
-	template<typename T> ENGINE_API bool CreateAttributeChannel(FName AttributeName) const;
-	template<typename T> ENGINE_API int32 AddAttributeValue(float Param, const T& Value, FName AttributeName) const;
-	
-	template<typename T> ENGINE_API T EvaluateAttribute(float Param, FName AttributeName) const;
 
-	ENGINE_API float FindNearest(const FVector& InLocation) const;
-	ENGINE_API float FindNearestOnSegment(const FVector& InLocation, int32 SegmentIndex) const;
+	template <typename AttrType> ENGINE_API float GetAttributeParameter(int32 Index, const FName& Name) const;
+	template <typename AttrType> ENGINE_API int32 SetAttributeParameter(int32 Index, float Parameter, const FName& Name);
+	template <typename AttrType> ENGINE_API int32 NumAttributeValues(FName AttributeName) const;
+	template <typename AttrType> ENGINE_API AttrType GetAttributeValue(int32 Index, const FName& Name) const;
+	template <typename AttrType> ENGINE_API void SetAttributeValue(int32 Index, const AttrType& Value, const FName& Name);
+	template <typename AttrType> ENGINE_API bool CreateAttributeChannel(FName AttributeName) const;
+	template <typename AttrType> ENGINE_API int32 AddAttributeValue(float Param, const AttrType& Value, FName AttributeName) const;
+	template <typename AttrType> ENGINE_API void RemoveAttributeValue(int32 Index, FName AttributeName);
+	template <typename AttrType> ENGINE_API AttrType EvaluateAttribute(float Param, FName AttributeName) const;
+
+	ENGINE_API float FindNearest(const FVector& InLocation, float& OutSquaredDist) const;
+	ENGINE_API float FindNearestOnSegment(const FVector& InLocation, int32 SegmentIndex, float& OutSquaredDist) const;
 	
 	/* Misc Interface */
 	
@@ -93,7 +104,7 @@ struct FSpline
 		return !(*this == Other);
 	}
 	
-	friend ENGINE_API FArchive& operator<<(FArchive& Ar, FSpline& Spline)
+	friend FArchive& operator<<(FArchive& Ar, FSpline& Spline)
 	{
 		Spline.Serialize(Ar);
 		return Ar;
@@ -115,6 +126,9 @@ struct FSpline
 
 	/** Returns total length along this spline */
 	ENGINE_API float GetSplineLength() const;
+
+	/** Returns the total number of segments on this spline. */
+	ENGINE_API int32 GetNumSegments() const;
 	
 	/** Returns the total number of control points on this spline. */
 	ENGINE_API int32 GetNumControlPoints() const;
@@ -127,10 +141,10 @@ struct FSpline
 	
 	/** Reset the scale attribute channel to default values. */
 	ENGINE_API void ResetScale();
-	
-	/** Reset the spline to the default spline (2 points). */
-	ENGINE_API void ResetToDefault();
 
+	ENGINE_API void SetClosedLoop(bool bClosed);
+	ENGINE_API bool IsClosedLoop() const;
+	
 	struct FUpdateSplineParams
 	{
 		bool bClosedLoop = false;
@@ -138,11 +152,16 @@ struct FSpline
 		int32 ReparamStepsPerSegment = 10;
 		bool bLoopPositionOverride = false;
 		float LoopPosition = 0.0f;
-		const FVector Scale3D = FVector(1.0f);
+		FVector Scale3D = FVector(1.0f);
 	};
 	
 	/** Update the spline's internal data according to the passed-in params. */
 	ENGINE_API void UpdateSpline(const FUpdateSplineParams& InParams);
+
+	/** Update the spline's internal data according to the most recently used update params (or default params if never updated). */
+	ENGINE_API void UpdateSpline();
+
+	ENGINE_API TSharedPtr<UE::Geometry::Spline::TSplineInterface<FVector>> GetSplineInterface() const;
 
 private:
 	
@@ -154,24 +173,41 @@ private:
 	// Not ideal, but allows us to automatically populate the proxy
 	// at serialize time when we might otherwise not be able to.
 	friend class USplineComponent;
+	friend struct FPCGSplineStruct;
+	
 #if WITH_EDITOR
 	uint8 PreviousImplementation;
 #endif
 	uint8 CurrentImplementation;
+	
 	uint32 Version;
-	TSharedPtr<FLegacySpline> Data;					// Valid when CurrentImplementation is 1.
+
+	FUpdateSplineParams CachedUpdateSplineParams;
+	
+	// probably better implemented as a TSharedPtr<ISplineInterface> or something
+	struct {													// Invalid when CurrentImplementation is 0 or 3.
+		TSharedPtr<FLegacySpline> LegacyData;					// Valid when CurrentImplementation is 1.
+		TSharedPtr<FNewSpline> NewData;							// Valid when CurrentImplementation is 2.
+	};
 	
 	bool IsEnabled() const { return CurrentImplementation != 0; }
 	bool IsLegacy() const { return CurrentImplementation == 1; }
+	bool IsNew() const { return CurrentImplementation == 2; }
 
 #if WITH_EDITOR
 	bool WasEnabled() const { return PreviousImplementation != 0; }
 	bool WasLegacy() const { return PreviousImplementation == 1; }
+	bool WasNew() const { return PreviousImplementation == 2; }
 
 	/** Called when the implementation is changed at editor time due to a console command. */
 	void OnSplineImplementationChanged();
 	FDelegateHandle OnSplineImplementationChangedHandle;
 #endif
+
+public:
+
+	// True if a given FSpline will actually be implemented when instantiated.
+	static bool IsEnabledStatic();
 };
 
 template<>

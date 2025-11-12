@@ -6,22 +6,23 @@
 #include "ContentBrowserModule.h"
 #include "IContentBrowserSingleton.h"
 #include "Columns/SlateDelegateColumns.h"
+#include "DataStorage/Features.h"
+#include "DataStorage/Queries/Types.h"
 #include "Elements/Columns/TypedElementFolderColumns.h"
-#include "Elements/Columns/TypedElementMiscColumns.h"
-#include "Elements/Common/TypedElementQueryTypes.h"
-#include "Elements/Common/EditorDataStorageFeatures.h"
 #include "Elements/Interfaces/TypedElementDataStorageInterface.h"
 #include "Experimental/ContentBrowserViewExtender.h"
 #include "Modules/ModuleManager.h"
 #include "TedsAlertColumns.h"
 #include "TedsAssetDataColumns.h"
 #include "TedsAssetDataWidgetColumns.h"
+#include "TedsRowArrayNode.h"
 #include "TedsRowViewNode.h"
 #include "Elements/Columns/TypedElementLabelColumns.h"
 #include "Elements/Columns/TypedElementTypeInfoColumns.h"
 #include "Elements/Columns/TypedElementVisibilityColumns.h"
 #include "Elements/Framework/TypedElementQueryBuilder.h"
 #include "Widgets/STedsTableViewer.h"
+#include "Widgets/AssetPreview/STedsAssetPreviewWidget.h"
 #include "Widgets/STedsTileViewer.h"
 #include "Widgets/Views/SListView.h"
 
@@ -121,7 +122,7 @@ namespace UE::Editor::ContentBrowser
 			return;
 		}
 
-		Rows.Empty();
+		RowQueryStack->GetMutableRows().Empty();
 		ContentBrowserItemMap.Empty();
 
 		for(TSharedPtr<FAssetViewItem> Item : *InItemsSource)
@@ -134,8 +135,7 @@ namespace UE::Editor::ContentBrowser
 			AddRow(Item);
 		}
 
-		RowQueryStack->ResetView(FRowHandleArrayView(Rows.GetData(), Rows.Num(),
-			FRowHandleArrayView::EFlags::IsSorted | FRowHandleArrayView::EFlags::IsUnique));
+		RowQueryStack->MarkDirty();
 	}
 
 	void FTedsContentBrowserViewExtender::AddRow(const TSharedPtr<FAssetViewItem>& Item)
@@ -145,6 +145,8 @@ namespace UE::Editor::ContentBrowser
 		if(DataStorage->IsRowAssigned(RowHandle))
 		{
 			ContentBrowserItemMap.Emplace(RowHandle, Item);
+			
+			FRowHandleArray& Rows = RowQueryStack->GetMutableRows();
 			Rows.Add(RowHandle);
 		}
 	}
@@ -173,12 +175,12 @@ namespace UE::Editor::ContentBrowser
 		if (Item->GetItem().Legacy_TryGetAssetData(ItemAssetData))
 		{
 			FMapKey Key = FMapKey(ItemAssetData.GetSoftObjectPath());
-			RowHandle = DataStorage->LookupMappedRow(Key);
+			RowHandle = DataStorage->LookupMappedRow(AssetData::MappingDomain, Key);
 		}
 		else if(Item->GetItem().Legacy_TryGetPackagePath(PackagePath))
 		{
 			FMapKeyView Key = FMapKeyView(PackagePath);
-			RowHandle = DataStorage->LookupMappedRow(Key);
+			RowHandle = DataStorage->LookupMappedRow(AssetData::MappingDomain, Key);
 		}
 
 		return RowHandle;
@@ -228,7 +230,7 @@ namespace UE::Editor::ContentBrowser
 					.CellWidgetPurpose(IUiProvider::FPurposeInfo("ContentBrowser", "RowLabel", NAME_None).GeneratePurposeID())
 					.HeaderWidgetPurpose(IUiProvider::FPurposeInfo("General", "Header", NAME_None).GeneratePurposeID())
 					// Default list of columns to display
-					.Columns({ FNameColumn::StaticStruct(), FTedsAlertColumn::StaticStruct(),
+					.Columns({ FAssetNameColumn::StaticStruct(), FTedsAlertColumn::StaticStruct(),
 						FAssetClassColumn::StaticStruct(), FAssetTag::StaticStruct(), FFolderTag::StaticStruct(), FAssetPathColumn_Experimental::StaticStruct(),
 						FDiskSizeColumn::StaticStruct(), FVirtualPathColumn_Experimental::StaticStruct(),
 						DynamicSkeletalMeshSkeletonColumn, DynamicBlueprintColumn, DynamicSourceTextureColumn,
@@ -236,6 +238,8 @@ namespace UE::Editor::ContentBrowser
 					.ListSelectionMode(ESelectionMode::Multi)
 					.OnSelectionChanged_Lambda([this](RowHandle Row)
 					{
+						UpdateAssetPreviewTargetRow();
+
 						if(TSharedPtr<FAssetViewItem> AssetViewItem = GetAssetViewItemFromRow(Row))
 						{
 							// CB 2.0 TODO: Does the CB use ESelectInfo and we need to propagate it from the table viewer?
@@ -264,7 +268,9 @@ namespace UE::Editor::ContentBrowser
 					.ItemHeight_Lambda([this] () { return GetTileViewItemHeight(); })
 					.OnSelectionChanged_Lambda([this](RowHandle Row)
 					{
-						if(TSharedPtr<FAssetViewItem> AssetViewItem = GetAssetViewItemFromRow(Row))
+						UpdateAssetPreviewTargetRow();
+
+						if (TSharedPtr<FAssetViewItem> AssetViewItem = GetAssetViewItemFromRow(Row))
 						{
 							// CB 2.0 TODO: Does the CB use ESelectInfo and we need to propagate it from the table viewer?
 							OnSelectionChangedDelegate.Execute(AssetViewItem, ESelectInfo::Direct);
@@ -316,6 +322,57 @@ namespace UE::Editor::ContentBrowser
 					return OnItemDoubleClickedDelegate.Execute(AssetViewItem);
 				}
 			});
+		}
+	}
+
+	void FTedsContentBrowserViewExtender::CreateAssetPreview()
+	{
+		AssetPreviewWidget = SNew(STedsAssetPreviewWidget);
+
+		BindAssetPreviewColumns();
+
+		UpdateAssetPreviewTargetRow();
+	}
+
+	void FTedsContentBrowserViewExtender::BindAssetPreviewColumns()
+	{
+		if (!AssetPreviewWidget.IsValid())
+		{
+			return;
+		}
+
+		UE::Editor::DataStorage::RowHandle AssetPreviewRowHandle = AssetPreviewWidget->GetWidgetRowHandle();
+		if (FWidgetContextMenuColumn* ContextMenuColumn = DataStorage->GetColumn<FWidgetContextMenuColumn>(AssetPreviewRowHandle))
+		{
+			ContextMenuColumn->OnContextMenuOpening.BindLambda([this]()
+			{
+				return OnContextMenuOpenedDelegate.Execute();
+			});
+		}
+	}
+
+	void FTedsContentBrowserViewExtender::UpdateAssetPreviewTargetRow() const
+	{
+		if (AssetPreviewWidget.IsValid())
+		{
+			TArray<FTedsRowHandle> SelectedItems;
+			TableViewer->ForEachSelectedRow([this, &SelectedItems](RowHandle InRow)
+			{
+				SelectedItems.Add(FTedsRowHandle(InRow));
+			});
+
+			if (SelectedItems.Num())
+			{
+				AssetPreviewWidget->SetTargetRow(SelectedItems.Last());
+			}
+			else
+			{
+				// Nothing is selected so don't show anything
+				AssetPreviewWidget->SetTargetRow(InvalidRowHandle);
+			}
+
+			// Reconstruct Teds Widgets for the AssetPreview since Purpose and TargetRow may change
+			AssetPreviewWidget->ReconstructTedsWidget();
 		}
 	}
 
@@ -432,8 +489,7 @@ namespace UE::Editor::ContentBrowser
 		using namespace UE::Editor::DataStorage;
 		DataStorage = GetMutableDataStorageFeature<ICoreProvider>(StorageFeatureName);
 		
-		RowQueryStack = MakeShared<QueryStack::FRowViewNode>(FRowHandleArrayView(Rows.GetData(), Rows.Num(),
-			FRowHandleArrayView::EFlags::IsSorted | FRowHandleArrayView::EFlags::IsUnique));
+		RowQueryStack = MakeShared<QueryStack::FRowArrayNode>();
 	}
 
 	TSharedRef<SWidget> FTedsContentBrowserViewExtender::CreateView(TArray<TSharedPtr<FAssetViewItem>>* InItemsSource)
@@ -451,10 +507,25 @@ namespace UE::Editor::ContentBrowser
 		default:
 			CreateListView();
 		}
-		
+
+		CreateAssetPreview();
+
 		RefreshRows(InItemsSource);
-		
-		return TableViewer->AsWidget();
+
+		return SNew(SSplitter)
+			.Orientation(Orient_Horizontal)
+
+			+ SSplitter::Slot()
+			.Resizable(true)
+			[
+				TableViewer->AsWidget()
+			]
+
+			+ SSplitter::Slot()
+			.Resizable(true)
+			[
+				AssetPreviewWidget.ToSharedRef()
+			];
 	}
 	
 	void FTedsContentBrowserViewExtender::OnItemListChanged(TArray<TSharedPtr<FAssetViewItem>>* InItemsSource)

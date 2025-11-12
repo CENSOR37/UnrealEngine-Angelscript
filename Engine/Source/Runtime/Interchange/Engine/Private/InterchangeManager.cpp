@@ -600,9 +600,9 @@ void UE::Interchange::FImportAsyncHelper::SendAnalyticImportEndData()
 	Attribs.Add(FAnalyticsEventAttribute(TEXT("ImportObjectCount"), ImportedObjectCount));
 
 	//Report any warning or error message
-	TMap<FString, int32> WarningMessages;
-	TMap<FString, int32> ErrorMessages;
-	auto CollectResultContainer = [&WarningMessages, &ErrorMessages](const UInterchangeResultsContainer* ResultContainer)
+	TMap<FString, int32> WarningTypes;
+	TMap<FString, int32> ErrorTypes;
+	auto CollectResultContainer = [&WarningTypes, &ErrorTypes](const UInterchangeResultsContainer* ResultContainer)
 	{
 		TArray<UInterchangeResult*> InterchangeResults = ResultContainer->GetResults();
 		
@@ -619,7 +619,7 @@ void UE::Interchange::FImportAsyncHelper::SendAnalyticImportEndData()
 				FString OutWarningAttribValue;
 				if (ExtractNamespace(InterchangeResult->GetText(), OutWarningAttribValue))
 				{
-					int32& Frequency = WarningMessages.FindOrAdd(OutWarningAttribValue);
+					int32& Frequency = WarningTypes.FindOrAdd(OutWarningAttribValue);
 					Frequency++;
 				}
 				else
@@ -633,7 +633,7 @@ void UE::Interchange::FImportAsyncHelper::SendAnalyticImportEndData()
 				FString OutErrorAttribValue;
 				if (ExtractNamespace(InterchangeResult->GetText(), OutErrorAttribValue))
 				{
-					int32& Frequency = ErrorMessages.FindOrAdd(OutErrorAttribValue);
+					int32& Frequency = ErrorTypes.FindOrAdd(OutErrorAttribValue);
 					Frequency++;
 				}
 				else
@@ -657,8 +657,8 @@ void UE::Interchange::FImportAsyncHelper::SendAnalyticImportEndData()
 
 	{
 		using namespace UE::Interchange::Private;
-		Attribs.Add(FAnalyticsEventAttribute(TEXT("WarningMessages"), AnalyticsConvertMapToJsonFragment(WarningMessages)));
-		Attribs.Add(FAnalyticsEventAttribute(TEXT("ErrorMessages"), AnalyticsConvertMapToJsonFragment(ErrorMessages)));
+		Attribs.Add(FAnalyticsEventAttribute(TEXT("WarningTypes"), AnalyticsConvertMapToJsonFragment(WarningTypes)));
+		Attribs.Add(FAnalyticsEventAttribute(TEXT("ErrorTypes"), AnalyticsConvertMapToJsonFragment(ErrorTypes)));
 	}
 
 	FString EventString = TEXT("Interchange.Usage.ImportResult");
@@ -815,6 +815,8 @@ void UE::Interchange::FImportResult::SetInProgress()
 
 void UE::Interchange::FImportResult::SetDone()
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(UE::Interchange::FImportResult::SetDone);
+
 	SetInProgress(); // Make sure we always pass through the InProgress state
 
 	EStatus ExpectedStatus = EStatus::InProgress;
@@ -1126,7 +1128,7 @@ UInterchangeManager& UInterchangeManager::GetInterchangeManager()
 
 			if (InterchangeManager->QueuedPostImportTasksTickerHandle.IsValid())
 			{
-				FTSTicker::GetCoreTicker().RemoveTicker(InterchangeManager->QueuedPostImportTasksTickerHandle);
+				FTSTicker::RemoveTicker(InterchangeManager->QueuedPostImportTasksTickerHandle);
 				InterchangeManager->QueuedPostImportTasksTickerHandle.Reset();
 			}
 
@@ -1435,6 +1437,9 @@ TArray<FString> UInterchangeManager::GetSupportedFormatsForObject(const UObject*
 				case EInterchangeFactoryAssetType::Textures:
 					FileExtensions = GetSupportedAssetTypeFormats(EInterchangeTranslatorAssetType::Textures, TranslatorType, bStrictMatchTranslatorType);
 					break;
+				case EInterchangeFactoryAssetType::Grooms:
+					FileExtensions = GetSupportedAssetTypeFormats(EInterchangeTranslatorAssetType::Grooms, TranslatorType, bStrictMatchTranslatorType);
+					break;
 				case EInterchangeFactoryAssetType::None: //Actor factories return None
 					FileExtensions = GetSupportedFormats(EInterchangeTranslatorType::Actors);
 					break;
@@ -1547,9 +1552,11 @@ void UInterchangeManager::StartQueuedTasks(bool bCancelAllTasks /*= false*/)
 
 		if (Notification.IsValid())
 		{
-			int32 ImportTaskNumber = GetImportTaskCount() + QueueTaskCount;
-			FString ImportTaskNumberStr = TEXT(" (") + FString::FromInt(ImportTaskNumber) + TEXT(")");
-			Notification->SetProgressText(FText::FromString(ImportTaskNumberStr));
+			const int32 ImportTaskNumber = GetImportTaskCount() + QueueTaskCount;
+			Notification->SetProgressText(FText::Format(
+				NSLOCTEXT("Interchange", "Asynchronous_pending_import_tasks", "Importing ({0})"),
+					ImportTaskNumber)
+				);
 		}
 		else
 		{
@@ -1821,6 +1828,13 @@ UInterchangeManager::ImportInternal(const FString& ContentPath, const UInterchan
 	if (!ensure(IsInGameThread()))
 	{
 		UE_LOG(LogInterchangeEngine, Error, TEXT("Cannot import file, the import process can be started only in the game thread."));
+		return TTuple<UE::Interchange::FAssetImportResultRef, UE::Interchange::FSceneImportResultRef>{ MakeShared< UE::Interchange::FImportResult, ESPMode::ThreadSafe >(), MakeShared< UE::Interchange::FImportResult, ESPMode::ThreadSafe >() };
+	}
+
+	// Check on validity of destination content folder on import not reimport
+	if (!ImportAssetParameters.ReimportAsset && !FPackageName::IsValidPath(ContentPath))
+	{
+		UE_LOG(LogInterchangeEngine, Error, TEXT("Destination content path, %s, is not valid."), *ContentPath);
 		return TTuple<UE::Interchange::FAssetImportResultRef, UE::Interchange::FSceneImportResultRef>{ MakeShared< UE::Interchange::FImportResult, ESPMode::ThreadSafe >(), MakeShared< UE::Interchange::FImportResult, ESPMode::ThreadSafe >() };
 	}
 
@@ -2451,7 +2465,6 @@ UInterchangeManager::ImportInternal(const FString& ContentPath, const UInterchan
 		AnalyticsHelper->AddThreadSafe(UsageImportAnalayticsId, FAnalyticsEventAttribute(TEXT("Canceled"), bImportCanceled));
 
 		AsyncHelper->InitCancel();
-		AsyncHelper->CleanUp();
 
 		//if it is a re-import, re-instate the backedup source data:
 		if (UObject* ReimportCandidate = AsyncHelper->TaskData.ReimportObject)
@@ -2483,7 +2496,7 @@ UInterchangeManager::ImportInternal(const FString& ContentPath, const UInterchan
 	QueuedTaskData.TranslatorClass = AsyncTranslator->GetClass();
 
 	//If we cancel or abort the task we want to avoid putting it in the NonParallelTranslatorQueueTasks (the locks will not be release if the task doesn't start)
-	bool bTranslatorIsThreadSafe = AsyncTranslator->IsThreadSafe() || (bImportCanceled || bImportAborted);
+	bool bTranslatorIsThreadSafe = (bImportCanceled || bImportAborted) || AsyncTranslator->IsThreadSafe();
 	if (bTranslatorIsThreadSafe)
 	{
 		QueuedTasks.Enqueue(QueuedTaskData);
@@ -2503,6 +2516,8 @@ UInterchangeManager::ImportInternal(const FString& ContentPath, const UInterchan
 	}
 
 	QueueTaskCount = FMath::Clamp(QueueTaskCount + 1, 0, MAX_int32);
+
+	AsyncHelper->TaskExecuteStarted = FPlatformTime::Seconds();
 
 	StartQueuedTasks();
 
@@ -2725,6 +2740,8 @@ TSharedRef<UE::Interchange::FImportAsyncHelper, ESPMode::ThreadSafe> UInterchang
 
 	AsyncHelper->bRuntimeOrPIE = GetEditorUtilities() ? GetEditorUtilities()->IsRuntimeOrPIE() : false;
 
+	AsyncHelper->TaskExecuteStarted = FPlatformTime::Seconds();
+
 	return AsyncHelper;
 }
 
@@ -2733,12 +2750,18 @@ void UInterchangeManager::ReleaseAsyncHelper(TWeakPtr<UE::Interchange::FImportAs
 	using namespace UE::Interchange;
 
 	check(AsyncHelper.IsValid());
+		
+	// TODO: @vjavdekar : Find a way to run automated tests so that having this enabled
+	// doesn't interrupt them and return early causing some to fail that expect the errors. 
+	const bool bLogWarningsAndErrors = !GIsAutomationTesting;
 	
-	constexpr bool bLogWarningsAndErrors = false;
-
+	double ImportTimeDelta;
+	int32 ResultCount = 0;
 	bool bSucceeded = false;
 	{
 		TSharedPtr<FImportAsyncHelper> AsyncHelperPtr = AsyncHelper.Pin();
+
+		ImportTimeDelta = FPlatformTime::Seconds() - AsyncHelperPtr->TaskExecuteStarted;
 
 		//Free the lock to allow the next import to happen
 		if (AsyncHelperPtr->Translators.IsValidIndex(0))
@@ -2749,10 +2772,11 @@ void UInterchangeManager::ReleaseAsyncHelper(TWeakPtr<UE::Interchange::FImportAs
 			}
 		}
 		
-		auto ForEachResult = [&bSucceeded, bLogWarningsAndErrors](TArray<UInterchangeResult*>&& Results)
+		auto ForEachResult = [&bSucceeded, &ResultCount, bLogWarningsAndErrors](TArray<UInterchangeResult*>&& Results)
 		{
 			if (!bSucceeded || bLogWarningsAndErrors)
 			{
+				ResultCount += Results.Num();
 				for (UInterchangeResult* Result : Results)
 				{
 					if (!Result)
@@ -2769,10 +2793,10 @@ void UInterchangeManager::ReleaseAsyncHelper(TWeakPtr<UE::Interchange::FImportAs
 						switch (Result->GetResultType())
 						{
 						case EInterchangeResultType::Warning:
-							UE_LOG(LogInterchangeEngine, Warning, TEXT("%s"), *Result->ToJson());
+							UE_LOG(LogInterchangeEngine, Warning, TEXT("%s"), *Result->GetMessageLogText().ToString());
 							break;
 						case EInterchangeResultType::Error:
-							UE_LOG(LogInterchangeEngine, Error, TEXT("%s"), *Result->ToJson());
+							UE_LOG(LogInterchangeEngine, Error, TEXT("%s"), *Result->GetMessageLogText().ToString());
 							break;
 						}
 					}
@@ -2794,8 +2818,8 @@ void UInterchangeManager::ReleaseAsyncHelper(TWeakPtr<UE::Interchange::FImportAs
 		}
 	}
 
-	int32 ImportTaskNumber = GetImportTaskCount() + QueueTaskCount;
-	FString ImportTaskNumberStr = TEXT(" (") + FString::FromInt(ImportTaskNumber) + TEXT(")");
+	const int32 ImportTaskNumber = GetImportTaskCount() + QueueTaskCount;
+
 	if (ImportTaskNumber == 0)
 	{
 		SetActiveMode(false);
@@ -2803,16 +2827,27 @@ void UInterchangeManager::ReleaseAsyncHelper(TWeakPtr<UE::Interchange::FImportAs
 		if (Notification.IsValid())
 		{
 			FText TitleText;
+			FText ProgressText = FText::GetEmpty();
 			if (bImportCanceled)
 			{
 				TitleText = NSLOCTEXT("Interchange", "Asynchronous_import_canceled", "Import Canceled");
 				bSucceeded = true; // Mark the "cancelation" as a success so that the notification goes away
-				Notification->SetProgressText(FText::FromString("Operation was canceled by user."));
+				Notification->SetProgressText(NSLOCTEXT("Interchange", "Asynchronous_operation_cancelled", "Operation was cancelled by user."));
 			}
 			else
 			{
-				if(bSucceeded)
+				if (ResultCount == 0)
 				{
+					UE_LOG(LogInterchangeEngine, Warning, TEXT("Import Done but no data imported"));
+					ProgressText = NSLOCTEXT("Interchange", "Asynchronous_import_progress", "No Data Imported");
+					TitleText = NSLOCTEXT("Interchange", "Asynchronous_import_empty_results", "Import Done");
+					bSucceeded = true; // Mark the fact as nothing was imported as a success
+				}
+				else if (bSucceeded)
+				{
+					FString ImportDoneText = TEXT("Import Done in ") + FString::SanitizeFloat(ImportTimeDelta) + TEXT(" seconds.");
+					UE_LOG(LogInterchangeEngine, Display, TEXT("%s"), *ImportDoneText);
+					
 					TitleText = NSLOCTEXT("Interchange", "Asynchronous_import_end", "Import Done");
 				}
 				else
@@ -2820,10 +2855,10 @@ void UInterchangeManager::ReleaseAsyncHelper(TWeakPtr<UE::Interchange::FImportAs
 					TitleText = NSLOCTEXT("Interchange", "Asynchronous_import_failed", "Import Failed");
 				}
 
-				Notification->SetProgressText(FText::FromString("Operation completed."));
+				Notification->SetProgressText(NSLOCTEXT("Interchange", "Asynchronous_operation_completed", "Operation Completed."));
 			}
 									
-			Notification->SetComplete(TitleText, FText::GetEmpty(), bSucceeded);
+			Notification->SetComplete(TitleText, ProgressText, bSucceeded);
 			Notification = nullptr; //This should delete the notification
 		}
 
@@ -2841,7 +2876,7 @@ void UInterchangeManager::ReleaseAsyncHelper(TWeakPtr<UE::Interchange::FImportAs
 	}
 	else if(Notification.IsValid())
 	{
-		Notification->SetProgressText(FText::FromString(ImportTaskNumberStr));
+		Notification->SetProgressText(FText::Format(NSLOCTEXT("Interchange", "Asynchronous_pending_import_tasks", "Importing ({0})"), ImportTaskNumber));
 	}
 
 	//Start some task if there is some waiting
@@ -3110,7 +3145,7 @@ void UInterchangeManager::SetActiveMode(bool IsActive)
 	}
 	else
 	{
-		FTSTicker::GetCoreTicker().RemoveTicker(NotificationTickHandle);
+		FTSTicker::RemoveTicker(NotificationTickHandle);
 		NotificationTickHandle.Reset();
 	}
 }

@@ -1,3 +1,5 @@
+// Copyright Epic Games, Inc. All Rights Reserved.
+
 import { DefaultButton, DetailsHeader, DetailsList, FontIcon, IColumn, IDetailsHeaderStyles, IDetailsListProps, ITag, Pivot, PivotItem, SelectionMode, Spinner, SpinnerSize, Stack, Sticky, StickyPositionType, TagPicker, Text, mergeStyleSets, mergeStyles } from "@fluentui/react";
 import { observer } from "mobx-react-lite";
 import React, { useEffect, useState } from "react";
@@ -10,7 +12,7 @@ import { PollBase } from "../backend/PollBase";
 import { useWindowSize } from "../base/utilities/hooks";
 import { getHordeStyling } from "../styles/Styles";
 import { BreadcrumbItem, Breadcrumbs } from "./Breadcrumbs";
-import { HistoryModal } from "./HistoryModal";
+import { HistoryModal } from "./agents/HistoryModal";
 import { PoolView } from "./PoolView";
 import { TopNav } from "./TopNav";
 
@@ -106,7 +108,7 @@ const stripeStyles = mergeStyleSets({
 
 });
 
-export const StatusBar = (stack: StatusBarStack[], width: number, height: number, basecolor?: string, style?: any): JSX.Element => {
+const StatusBar = (stack: StatusBarStack[], width: number, height: number, basecolor?: string, style?: any): JSX.Element => {
 
    stack = stack.filter(s => s.value > 0);
 
@@ -340,6 +342,12 @@ const PoolList: React.FC = observer(() => {
 
    const filter = handler.filter.toLowerCase();
    const filtered = handler.pools.filter(p => {
+
+      // filter out anonymous pools from display
+      if (!p.name) {
+         return false;
+      }
+
       if (!filter) {
          return true;
       }
@@ -472,7 +480,7 @@ const PoolPicker: React.FC = observer(() => {
    </Stack>
 })
 
-export const PoolPivot: React.FC = () => {
+const PoolPivot: React.FC = () => {
 
    const { hordeClasses, modeColors } = getHordeStyling();
 

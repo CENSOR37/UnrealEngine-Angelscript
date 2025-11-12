@@ -20,6 +20,8 @@
 #include "StructUtils/StructView.h"
 #include "UObject/FortniteReleaseBranchCustomObjectVersion.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(PCGUserParameterGet)
+
 #define LOCTEXT_NAMESPACE "PCGUserParameterGetElement"
 
 namespace PCGUserParameterGet
@@ -48,12 +50,16 @@ namespace PCGUserParameterGet
 	#endif // WITH_EDITOR
 				if (const UPCGUserParametersData* OverrideParametersData = CastChecked<UPCGUserParametersData>(UserParameterData[0].Data, ECastCheckedType::NullAllowed))
 				{
-					Layouts.Emplace(OverrideParametersData->UserParameters);
-
-					const UPCGUserParametersData* UpstreamData = OverrideParametersData->UpstreamData.Get();
+					// Gathering all the user parameter data from upstream, starting with this current level data.
+					const UPCGUserParametersData* UpstreamData = OverrideParametersData;
 					while (UpstreamData)
 					{
-						Layouts.Emplace(UpstreamData->UserParameters);
+						// Make sure to check if the user parameters is valid, as we don't want to have invalid layouts
+						if (UpstreamData->UserParameters.IsValid())
+						{
+							Layouts.Emplace(UpstreamData->UserParameters);
+						}
+
 						UpstreamData = UpstreamData->UpstreamData.Get();
 					}
 				}
@@ -173,7 +179,34 @@ namespace PCGUserParameterGet
 TArray<FPCGPinProperties> UPCGUserParameterGetSettings::OutputPinProperties() const
 {
 	TArray<FPCGPinProperties> PinProperties;
-	PinProperties.Emplace(PropertyName, EPCGDataType::Param);
+	FPCGPinProperties& Pin = PinProperties.Emplace_GetRef(PropertyName, EPCGDataType::Param);
+
+	if (PropertyName != NAME_None)
+	{
+		// Find the property associated with this param
+		const UPCGNode* Node = Cast<UPCGNode>(GetOuter());
+		const UPCGGraph* Graph = Node ? Node->GetGraph() : nullptr;
+		const FInstancedPropertyBag* PropertyBag = Graph ? Graph->GetUserParametersStruct() : nullptr;
+		const FPropertyBagPropertyDesc* PropertyDesc = PropertyBag ? PropertyBag->FindPropertyDescByName(PropertyName) : nullptr;
+		if (PropertyDesc && PropertyDesc->CachedProperty)
+		{
+			// If the property is a container, check its inner
+			const FProperty* Property = PropertyDesc->CachedProperty;
+			if (const FArrayProperty* ArrayProperty = CastField<FArrayProperty>(Property))
+			{
+				Property = ArrayProperty->Inner;
+			}
+			else if (const FSetProperty* SetProperty = CastField<FSetProperty>(Property))
+			{
+				Property = SetProperty->ElementProp;
+			}
+
+			if (Property)
+			{
+				Pin.AllowedTypes.CustomSubtype = static_cast<int32>(PCGAttributeAccessorHelpers::GetMetadataTypeForProperty(Property));
+			}
+		}
+	}
 
 	return PinProperties;
 }
@@ -254,31 +287,37 @@ void UPCGUserParameterGetSettings::ApplyPreconfiguredSettings(const FPCGPreConfi
 
 	const UPCGNode* Node = CastChecked<UPCGNode>(GetOuter());
 	if (UPCGGraph* Graph = Node ? Node->GetGraph() : nullptr)
-    {
-        if (!PCGGraphParameter::Helpers::GenerateUniqueName(Graph, PropertyName))
-        {
-	        UE_LOG(LogPCG, Error, TEXT("Could not create a unique graph parameter with name '%s'. Check if the graph is valid and the name has not reached its maximum."), *PropertyName.ToString());
-	        return;
-        }
-        check(FInstancedPropertyBag::IsPropertyNameValid(PropertyName));
+	{
+		if (!PCGGraphParameter::Helpers::GenerateUniqueName(Graph, PropertyName))
+		{
+			UE_LOG(LogPCG, Error, TEXT("Could not create a unique graph parameter with name '%s'. Check if the graph is valid and the name has not reached its maximum."), *PropertyName.ToString());
+			return;
+		}
+		check(FInstancedPropertyBag::IsPropertyNameValid(PropertyName));
 
-        FPropertyBagPropertyDesc PropertyDesc = PCGPropertyHelpers::CreatePropertyBagDescWithMetadataType(PropertyName, NewType);
-        Graph->AddUserParameters({PropertyDesc});
+		FPropertyBagPropertyDesc PropertyDesc = PCGPropertyHelpers::CreatePropertyBagDescWithMetadataType(PropertyName, NewType);
 
-        if (FInstancedPropertyBag* PropertyBag = Graph->GetMutableUserParametersStruct_Unsafe())
-        {
-	        if (const FPropertyBagPropertyDesc* Desc = PropertyBag->FindPropertyDescByName(PropertyName))
-	        {
-		        PropertyGuid = Desc->ID;
-		        PropertyName = Desc->Name;
-	        }
-	        else
-	        {
-		        ensure(false);
-		        UE_LOG(LogPCG, Error, TEXT("Could not create a unique graph parameter with name '%s'."), *PropertyName.ToString());
-	        }
-        }
-    }
+		const EPropertyBagAlterationResult Result = Graph->AddUserParameters({PropertyDesc});
+		if (Result != EPropertyBagAlterationResult::Success)
+		{
+			PCGGraphParameter::Helpers::LogGraphParamNamingErrors(PropertyName, Result);
+			return;
+		}
+
+		if (FInstancedPropertyBag* PropertyBag = Graph->GetMutableUserParametersStruct_Unsafe())
+		{
+			if (const FPropertyBagPropertyDesc* Desc = PropertyBag->FindPropertyDescByName(PropertyName))
+			{
+				PropertyGuid = Desc->ID;
+				PropertyName = Desc->Name;
+			}
+			else
+			{
+				UE_LOG(LogPCG, Error, TEXT("Could not create a unique graph parameter with name '%s'."), *PropertyName.ToString());
+				ensure(false);
+			}
+		}
+	}
 }
 
 bool UPCGUserParameterGetSettings::ConvertNode(const FPCGPreconfiguredInfo& ConversionInfo)
@@ -536,7 +575,14 @@ bool FPCGUserParameterGetElement::ExecuteInternal(FPCGContext* Context) const
 		}
 	}
 
-	for(int CurrentLayoutIndex = 0; CurrentLayoutIndex < ValidLayouts.Num(); ++CurrentLayoutIndex)
+	if (ValidLayouts.IsEmpty())
+	{
+		// In theory this should never happen, as the PCG graph should always have a user parameter struct, even if it is empty.
+		PCGLog::LogErrorOnGraph(LOCTEXT("NoValidLayout", "Failed to find a valid user parameters to extract from."));
+		return true;
+	}
+
+	for (int CurrentLayoutIndex = 0; CurrentLayoutIndex < ValidLayouts.Num(); ++CurrentLayoutIndex)
 	{
 		const bool bIsLastIteration = (CurrentLayoutIndex == ValidLayouts.Num() - 1);
 		FConstStructView Parameters = ValidLayouts[CurrentLayoutIndex];

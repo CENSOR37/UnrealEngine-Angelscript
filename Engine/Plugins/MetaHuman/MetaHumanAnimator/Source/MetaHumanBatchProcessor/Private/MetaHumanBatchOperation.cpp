@@ -21,6 +21,8 @@
 #include "Framework/Notifications/NotificationManager.h"
 #include "Widgets/Notifications/SNotificationList.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(MetaHumanBatchOperation)
+
 #define LOCTEXT_NAMESPACE "MetaHumanBatchOperation"
 
 bool FMetaHumanBatchOperationContext::IsValid() const
@@ -379,6 +381,7 @@ void UMetaHumanBatchOperation::ExportAnimationSequence(const FMetaHumanBatchOper
 		ExportSettings->bEnableHeadMovement = InContext.bEnableHeadMovement;
 		ExportSettings->TargetSkeletonOrSkeletalMesh = ExportSkeletalMesh ? Cast<UObject>(ExportSkeletalMesh) : Cast<UObject>(ExportSkeleton);
 		ExportSettings->CurveInterpolation = InContext.CurveInterpolation;
+		ExportSettings->bRemoveRedundantKeys = InContext.bRemoveRedundantKeys;
 		ExportSettings->PackagePath = InContext.ExportedAssetNameRule.FolderPath;
 		ExportSettings->AssetName = ExportAssetName;
 
@@ -424,6 +427,7 @@ void UMetaHumanBatchOperation::ExportLevelSequence(const FMetaHumanBatchOperatio
 		ExportSettings->bExportTransformTrack = false;
 		ExportSettings->bEnableMetaHumanHeadMovement = InContext.bEnableHeadMovement;
 		ExportSettings->CurveInterpolation = InContext.CurveInterpolation;
+		ExportSettings->bRemoveRedundantKeys = InContext.bRemoveRedundantKeys;
 
 		ExportSettings->TargetMetaHumanClass = ExportMetaHuman;
 

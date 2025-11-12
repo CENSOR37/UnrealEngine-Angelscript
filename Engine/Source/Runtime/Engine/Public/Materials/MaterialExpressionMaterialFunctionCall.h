@@ -10,7 +10,7 @@
 #include "UObject/ObjectMacros.h"
 #include "Misc/Guid.h"
 #include "MaterialExpressionIO.h"
-#include "MaterialTypes.h"
+#include "Materials/MaterialParameters.h"
 #include "Materials/MaterialExpression.h"
 #include "MaterialExpressionMaterialFunctionCall.generated.h"
 
@@ -130,11 +130,13 @@ class UMaterialExpressionMaterialFunctionCall : public UMaterialExpression
 	ENGINE_API virtual void GetConnectorToolTip(int32 InputIndex, int32 OutputIndex, TArray<FString>& OutToolTip) override;
 	ENGINE_API virtual void GetExpressionToolTip(TArray<FString>& OutToolTip) override;
 	ENGINE_API virtual bool MatchesSearchQuery(const TCHAR* SearchQuery) override;
+	ENGINE_API virtual bool DeepSearchQuery(const TCHAR* SearchQuery, TSharedPtr<FFindInMaterialResult> SearchResult) override;
 	ENGINE_API virtual bool IsResultMaterialAttributes(int32 OutputIndex) override;
 	ENGINE_API virtual bool IsResultSubstrateMaterial(int32 OutputIndex) override;
 	ENGINE_API virtual void GatherSubstrateMaterialInfo(FSubstrateMaterialInfo& SubstrateMaterialInfo, int32 OutputIndex) override;
 	ENGINE_API virtual FSubstrateOperator* SubstrateGenerateMaterialTopologyTree(class FMaterialCompiler* Compiler, class UMaterialExpression* Parent, int32 OutputIndex) override;
 	ENGINE_API virtual EMaterialValueType GetInputValueType(int32 InputIndex) override;
+	ENGINE_API virtual EMaterialValueType GetOutputValueType(int32 OutputIndex) override;
 	//~ End UMaterialExpression Interface
 
 	/** Util to get name of a particular type, optionally with type appended in parenthesis */

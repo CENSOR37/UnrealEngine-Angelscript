@@ -20,11 +20,11 @@ public:
 	{
 	}
 
-	[[nodiscard]] FORCEINLINE operator bool() const
+	[[nodiscard]] UE_FORCEINLINE_HINT operator bool() const
 	{
 		 return (Data & Mask) != 0;
 	}
-	FORCEINLINE void operator=(const bool NewValue)
+	inline void operator=(const bool NewValue)
 	{
 		if(NewValue)
 		{
@@ -55,7 +55,7 @@ public:
 	{
 	}
 
-	[[nodiscard]] FORCEINLINE operator bool() const
+	[[nodiscard]] UE_FORCEINLINE_HINT operator bool() const
 	{
 		 return (Data & Mask) != 0;
 	}
@@ -82,14 +82,14 @@ class TStaticBitArray
 public:
 
 	/** Minimal initialization constructor */
-	[[nodiscard]] FORCEINLINE TStaticBitArray()
+	[[nodiscard]] UE_FORCEINLINE_HINT TStaticBitArray()
 	{
 		Clear_();
 	}
 
 	/** Constructor that allows initializing by assignment from 0 */
 	UE_DEPRECATED(5.4, "Implicitly constructing a TStaticBitArray from 0 has been deprecated - please use the default constructor instead")
-	[[nodiscard]] FORCEINLINE TStaticBitArray(UnspecifiedZeroType)
+	[[nodiscard]] UE_FORCEINLINE_HINT TStaticBitArray(UnspecifiedZeroType)
 	{
 		Clear_();
 	}
@@ -97,7 +97,7 @@ public:
 	/**
 	 * Constructor to initialize to a single bit
 	 */
-	[[nodiscard]] FORCEINLINE TStaticBitArray(bool, uint32 InBitIndex)
+	[[nodiscard]] inline TStaticBitArray(bool, uint32 InBitIndex)
 	{
 		/***********************************************************************
 
@@ -148,7 +148,7 @@ public:
 		}
 	}
 
-	[[nodiscard]] FORCEINLINE bool HasAnyBitsSet() const
+	[[nodiscard]] inline bool HasAnyBitsSet() const
 	{
 		WordType And = 0;
 		for(int32 Index = 0; Index < NumWords; ++Index)
@@ -160,17 +160,17 @@ public:
 	}
 
 	// Explicit conversion to bool
-	[[nodiscard]] FORCEINLINE explicit operator bool() const
+	[[nodiscard]] UE_FORCEINLINE_HINT explicit operator bool() const
 	{
 		return this->HasAnyBitsSet();
 	}
 
 	// Accessors.
-	[[nodiscard]] FORCEINLINE static int32 Num()
+	[[nodiscard]] UE_FORCEINLINE_HINT static int32 Num()
 	{
 		return NumBits;
 	}
-	[[nodiscard]] FORCEINLINE TStaticBitReference<WordType> operator[](int32 Index)
+	[[nodiscard]] inline TStaticBitReference<WordType> operator[](int32 Index)
 	{
 		check(Index>=0 && Index<NumBits);
 		return TStaticBitReference<WordType>(
@@ -178,7 +178,7 @@ public:
 			(WordType)1 << (Index & (NumBitsPerWord - 1))
 			);
 	}
-	[[nodiscard]] FORCEINLINE const TConstStaticBitReference<WordType> operator[](int32 Index) const
+	[[nodiscard]] inline const TConstStaticBitReference<WordType> operator[](int32 Index) const
 	{
 		check(Index>=0 && Index<NumBits);
 		return TConstStaticBitReference<WordType>(
@@ -188,7 +188,7 @@ public:
 	}
 
 	// Modifiers.
-	FORCEINLINE TStaticBitArray& operator|=(const TStaticBitArray& Other)
+	inline TStaticBitArray& operator|=(const TStaticBitArray& Other)
 	{
 		for(int32 Index = 0; Index < NumWords; ++Index)
 		{
@@ -196,7 +196,7 @@ public:
 		}
 		return *this;
 	}
-	FORCEINLINE TStaticBitArray& operator&=(const TStaticBitArray& Other)
+	inline TStaticBitArray& operator&=(const TStaticBitArray& Other)
 	{
 		for(int32 Index = 0; Index < NumWords; ++Index)
 		{
@@ -204,7 +204,7 @@ public:
 		}
 		return *this;
 	}
-	FORCEINLINE TStaticBitArray& operator^=(const TStaticBitArray& Other )
+	inline TStaticBitArray& operator^=(const TStaticBitArray& Other )
 	{
 		for(int32 Index = 0; Index < NumWords; ++Index)
 		{
@@ -212,7 +212,7 @@ public:
 		}
 		return *this;
 	}
-	[[nodiscard]] friend FORCEINLINE TStaticBitArray<NumBits> operator~(const TStaticBitArray<NumBits>& A)
+	[[nodiscard]] friend inline TStaticBitArray<NumBits> operator~(const TStaticBitArray<NumBits>& A)
 	{
 		TStaticBitArray Result;
 		for(int32 Index = 0; Index < NumWords; ++Index)
@@ -222,7 +222,7 @@ public:
 		Result.Trim_();
 		return Result;
 	}
-	[[nodiscard]] friend FORCEINLINE TStaticBitArray<NumBits> operator|(const TStaticBitArray<NumBits>& A, const TStaticBitArray<NumBits>& B)
+	[[nodiscard]] friend inline TStaticBitArray<NumBits> operator|(const TStaticBitArray<NumBits>& A, const TStaticBitArray<NumBits>& B)
 	{
 		// is not calling |= because doing it in here has less LoadHitStores and is therefore faster.
 		TStaticBitArray Results(0);
@@ -237,7 +237,7 @@ public:
 
 		return Results;
 	}
-	[[nodiscard]] friend FORCEINLINE TStaticBitArray<NumBits> operator&(const TStaticBitArray<NumBits>& A, const TStaticBitArray<NumBits>& B)
+	[[nodiscard]] friend inline TStaticBitArray<NumBits> operator&(const TStaticBitArray<NumBits>& A, const TStaticBitArray<NumBits>& B)
 	{
 		// is not calling &= because doing it in here has less LoadHitStores and is therefore faster.
 		TStaticBitArray Results(0);
@@ -252,13 +252,13 @@ public:
 
 		return Results;
 	}
-	[[nodiscard]] friend FORCEINLINE TStaticBitArray<NumBits> operator^(const TStaticBitArray<NumBits>& A, const TStaticBitArray<NumBits>& B)
+	[[nodiscard]] friend inline TStaticBitArray<NumBits> operator^(const TStaticBitArray<NumBits>& A, const TStaticBitArray<NumBits>& B)
 	{
 		TStaticBitArray Results(A);
 		Results ^= B;
 		return Results;
 	}
-	[[nodiscard]] FORCEINLINE bool operator==(const TStaticBitArray<NumBits>& B) const
+	[[nodiscard]] inline bool operator==(const TStaticBitArray<NumBits>& B) const
 	{
 		for(int32 Index = 0; Index < NumWords; ++Index)
 		{
@@ -271,18 +271,18 @@ public:
 	}
 	/** This operator only exists to disambiguate == in statements of the form (flags == 0) */
 	UE_DEPRECATED(5.4, "Comparing a TStaticBitArray to zero has been deprecated - please use !BitArray.HasAnyBitsSet() instead")
-	[[nodiscard]] friend FORCEINLINE bool operator==(const TStaticBitArray<NumBits>& A, UnspecifiedBoolType Value)
+	[[nodiscard]] friend UE_FORCEINLINE_HINT bool operator==(const TStaticBitArray<NumBits>& A, UnspecifiedBoolType Value)
 	{
 		return (UnspecifiedBoolType)A == Value;
 	}
 	/** != simple maps to == */
-	[[nodiscard]] FORCEINLINE bool operator!=(const TStaticBitArray<NumBits>& B) const
+	[[nodiscard]] UE_FORCEINLINE_HINT bool operator!=(const TStaticBitArray<NumBits>& B) const
 	{
 		return !(*this == B);
 	}
 	/** != simple maps to == */
 	UE_DEPRECATED(5.4, "Comparing a TStaticBitArray to zero has been deprecated - please use BitArray.HasAnyBitsSet() instead")
-	[[nodiscard]] friend FORCEINLINE bool operator!=(const TStaticBitArray<NumBits>& A, UnspecifiedBoolType Value)
+	[[nodiscard]] friend UE_FORCEINLINE_HINT bool operator!=(const TStaticBitArray<NumBits>& A, UnspecifiedBoolType Value)
 	{
 		return !(A == Value);
 	}
@@ -404,7 +404,7 @@ private:
 	/**
 	 * Resets the bit array to a 0 value
 	 */
-	FORCEINLINE void Clear_()
+	inline void Clear_()
 	{
 		for(int32 Index = 0; Index < NumWords; ++Index)
 		{

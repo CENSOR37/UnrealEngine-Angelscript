@@ -10,6 +10,8 @@
 #include "SceneInterface.h"
 #include "StaticMeshResources.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(BasicLineSetComponent)
+
 
 struct FBasicLineSetMeshBatchData
 {
@@ -27,7 +29,7 @@ public:
 	template <typename BasicLineSetComponent>
 	FBasicLineSetSceneProxy(BasicLineSetComponent* Component)
 		: FPrimitiveSceneProxy(Component),
-		MaterialRelevance(Component->GetMaterialRelevance(GetScene().GetFeatureLevel())),
+		MaterialRelevance(Component->GetMaterialRelevance(GetScene().GetShaderPlatform())),
 		VertexFactory(GetScene().GetFeatureLevel(), "FLineSetSceneProxy")
 	{
 		const int32 NumLineVertices = Component->NumElements() * 4;

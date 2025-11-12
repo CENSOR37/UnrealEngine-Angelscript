@@ -36,10 +36,6 @@
 #define LOCTEXT_NAMESPACE "DataflowEditorCommands"
 
 const FString FDataflowEditorCommandsImpl::AddWeightMapNodeIdentifier = TEXT("AddWeightMapNode");
-const FString FDataflowEditorCommandsImpl::RebuildSimulationSceneIdentifier = TEXT("RebuildSimulationScene");
-const FString FDataflowEditorCommandsImpl::PauseSimulationSceneIdentifier = TEXT("PauseSimulationScene");
-const FString FDataflowEditorCommandsImpl::StartSimulationSceneIdentifier = TEXT("StartSimulationScene");
-const FString FDataflowEditorCommandsImpl::StepSimulationSceneIdentifier = TEXT("StepSimulationScene");
 
 FDataflowEditorCommandsImpl::FDataflowEditorCommandsImpl()
 	: TBaseCharacterFXEditorCommands<FDataflowEditorCommandsImpl>("DataflowEditor", 
@@ -55,6 +51,12 @@ void FDataflowEditorCommandsImpl::RegisterCommands()
 	
 	UI_COMMAND(EvaluateNode, "Evaluate", "Trigger an evaluation of the selected node.", EUserInterfaceActionType::Button, FInputChord());
 	UI_COMMAND(EvaluateGraph, "Evaluate Dataflow Graph", "Trigger an evaluation of the graph Terminal node.", EUserInterfaceActionType::Button, FInputChord(EKeys::F5));
+	UI_COMMAND(ToggleSimulation, "Simulate Dataflow Scene", "Toggle the simulation of the registered components in the simulation scene.", EUserInterfaceActionType::RadioButton, FInputChord(EKeys::S, EModifierKey::Alt));
+	UI_COMMAND(StartSimulation, "Start Dataflow Simulation", "Start the dataflow simulation", EUserInterfaceActionType::Button, FInputChord());
+	UI_COMMAND(StopSimulation, "Stop Dataflow Simulation", "Stop the dataflow simulation.", EUserInterfaceActionType::Button, FInputChord());
+	UI_COMMAND(PauseSimulation, "Pause Dataflow Simulation", "Pause the dataflow simulation.", EUserInterfaceActionType::Button, FInputChord());
+	UI_COMMAND(StepSimulation, "Step Dataflow Simulation", "Advance one frame in the dataflow simulation.", EUserInterfaceActionType::Button, FInputChord());
+	UI_COMMAND(ResetSimulation, "Reset Dataflow Simulation", "Reset the dataflow simulation.", EUserInterfaceActionType::Button, FInputChord());
 	UI_COMMAND(EvaluateGraphAutomatic, "Automatic Graph Evaluation", "Set the evaluation mode of the graph to Automatic.", EUserInterfaceActionType::RadioButton, FInputChord());
 	UI_COMMAND(EvaluateGraphManual, "Manual Graph Evaluation", "Set the evaluation mode of the graph to Manual.", EUserInterfaceActionType::RadioButton, FInputChord());
 	UI_COMMAND(ClearGraphCache, "Force Graph Re-evaluation", "Force the entire graph to re-evaluate by deleting the evaluation cache and re-evaluating the Terminal node.", EUserInterfaceActionType::Button, FInputChord());
@@ -72,16 +74,11 @@ void FDataflowEditorCommandsImpl::RegisterCommands()
 	UI_COMMAND(ZoomToFitGraph, "ZoomToFitGraph", "Fit the graph in the graph editor viewport.", EUserInterfaceActionType::None, FInputChord(EKeys::F));
 
 	UI_COMMAND(AddWeightMapNode, "Add Weight Map", "Paint weight maps on the mesh", EUserInterfaceActionType::Button, FInputChord());
-	UI_COMMAND(RebuildSimulationScene, "Rebuild Simulation", "Rebuild the simulation scene", EUserInterfaceActionType::Button, FInputChord());
-	UI_COMMAND(PauseSimulationScene, "Pause Simulation", "Pause the simulation scene", EUserInterfaceActionType::Button, FInputChord());
-	UI_COMMAND(StartSimulationScene, "Start Simulation", "Start the simulation scene", EUserInterfaceActionType::Button, FInputChord());
-	UI_COMMAND(StepSimulationScene, "Step Simulation", "Step the simulation scene", EUserInterfaceActionType::Button, FInputChord());
-
 	UI_COMMAND(AddNewVariable, "Variable", "Adds a new variable to this dataflow graph.", EUserInterfaceActionType::Button, FInputChord());
 	UI_COMMAND(AddNewSubGraph, "SubGraph", "Adds a new subgraph to this dataflow graph.", EUserInterfaceActionType::Button, FInputChord());
 	UI_COMMAND(ConvertToBasicSubGraph, "Convert to Basic Subgraph", "Convert the subgraph to a basic one (no loop).", EUserInterfaceActionType::Button, FInputChord());
 	UI_COMMAND(ConvertToForEachSubGraph, "Convert to For Each Subgraph", "Convert the subgraph to be able to iterate through an array.", EUserInterfaceActionType::Button, FInputChord());
-	
+	UI_COMMAND(CollapseToSubGraph, "Collapse to Sub-graph", "Collapse the selection into a subgraph", EUserInterfaceActionType::Button, FInputChord());
 
 	for (const TPair<FName, TUniquePtr<UE::Dataflow::IDataflowConstructionViewMode>>& NameAndMode : UE::Dataflow::FRenderingViewModeFactory::GetInstance().GetViewModes())
 	{
@@ -111,10 +108,10 @@ void FDataflowEditorCommandsImpl::RegisterCommands()
 			this->AsShared(),
 			ToolRegistry.GetToolCommandForNode(NodeName),
 			FName(NodeName.ToString() + "_Tool"),
-			LOCTEXT("DataflowTool", "Dataflow Tool"),					// TODO: Replace placeholder names
-			LOCTEXT("DataflowToolTooltip", "Dataflow Tool Tooltip"),	// TODO: Replace placeholder names
-			FSlateIcon(),
-			EUserInterfaceActionType::Button,
+			ToolRegistry.GetAddNodeButtonText(NodeName),					// TODO: Replace placeholder names
+			FText::Format(LOCTEXT("LaunchDataflowToolTooltip", "Launch a \"{0}\" dataflow tool"), FText::FromString(NodeName.ToString())),
+			ToolRegistry.GetAddNodeButtonIcon(NodeName),
+			EUserInterfaceActionType::RadioButton,
 			FInputChord()
 		);
 
@@ -393,7 +390,7 @@ void FDataflowEditorCommands::OnAssetPropertyValueChanged(TObjectPtr<UDataflowBa
 	}
 }
 
-void FDataflowEditorCommands::OnPropertyValueChanged(UDataflow* OutDataflow, TSharedPtr<UE::Dataflow::FEngineContext>& Context, UE::Dataflow::FTimestamp& OutLastNodeTimestamp, const FPropertyChangedEvent& InPropertyChangedEvent, const TSet<TObjectPtr<UObject> >& SelectedNodes)
+void FDataflowEditorCommands::OnPropertyValueChanged(UDataflow* OutDataflow, TSharedPtr<UE::Dataflow::FEngineContext>& Context, UE::Dataflow::FTimestamp& OutLastNodeTimestamp, const FPropertyChangedEvent& InPropertyChangedEvent, const TSet<TObjectPtr<UDataflowEdNode>>& SelectedNodes)
 {
 	if (InPropertyChangedEvent.ChangeType != EPropertyChangeType::Interactive)
 	{
@@ -401,32 +398,37 @@ void FDataflowEditorCommands::OnPropertyValueChanged(UDataflow* OutDataflow, TSh
 		{
 			OutDataflow->Modify();  // Modify must be called even if SelectedNodes is empty because comment nodes aren't part of the selection set but still have properties
 
-			for (UObject* const SelectedNode : SelectedNodes)
+			for (UDataflowEdNode* const SelectedNode : SelectedNodes)
 			{
-				if (UDataflowEdNode* const Node = Cast<UDataflowEdNode>(SelectedNode))
+				if (TSharedPtr<FDataflowNode> DataflowNode = SelectedNode->GetDataflowNode())
 				{
-					if (TSharedPtr<FDataflowNode> DataflowNode = Node->GetDataflowNode())
+					const FName PropertyName = InPropertyChangedEvent.GetPropertyName();
+
+					// Active state update
+					if (PropertyName == FDataflowNode::GetActivePropertyName())
 					{
-						// Active state update
-						if (InPropertyChangedEvent.GetPropertyName() == FDataflowNode::GetActivePropertyName())
+						// Reflect the active state on the drawing of the node
+						constexpr bool bCheckIsActiveFlagOnly = true;
+						if (DataflowNode->IsActive(bCheckIsActiveFlagOnly) != SelectedNode->IsNodeEnabled())
 						{
-							// Reflect the active state on the drawing of the node
-							constexpr bool bCheckIsActiveFlagOnly = true;
-							if (DataflowNode->IsActive(bCheckIsActiveFlagOnly) != Node->IsNodeEnabled())
-							{
-								Node->SetEnabledState(DataflowNode->IsActive(bCheckIsActiveFlagOnly) ? ENodeEnabledState::Enabled : ENodeEnabledState::Disabled);
-							}
+							SelectedNode->SetEnabledState(DataflowNode->IsActive(bCheckIsActiveFlagOnly) ? ENodeEnabledState::Enabled : ENodeEnabledState::Disabled);
 						}
-						if (DataflowNode->ShouldInvalidateOnPropertyChanged(InPropertyChangedEvent))
-						{
-							// Invalidate the node and reset the editor timestamp
-							DataflowNode->Invalidate();
-							OutLastNodeTimestamp = UE::Dataflow::FTimestamp::Invalid;
-						}
-						if (Context.IsValid())
-						{
-							DataflowNode->OnPropertyChanged(*Context, InPropertyChangedEvent);
-						}
+					}
+					else
+					{
+						// make sure the editable values are up-to-date with the changes
+						SelectedNode->UpdatePinsDefaultValuesFromNode();
+					}
+
+					if (DataflowNode->ShouldInvalidateOnPropertyChanged(InPropertyChangedEvent))
+					{
+						// Invalidate the node and reset the editor timestamp
+						DataflowNode->Invalidate();
+						OutLastNodeTimestamp = UE::Dataflow::FTimestamp::Invalid;
+					}
+					if (Context.IsValid())
+					{
+						DataflowNode->OnPropertyChanged(*Context, InPropertyChangedEvent);
 					}
 				}
 			}
@@ -555,6 +557,10 @@ void FDataflowEditorCommands::OnSelectedNodesChanged(TSharedPtr<IStructureDetail
 				}
 				if (StructData.Num())
 				{
+					for (TSharedPtr<FStructOnScope>& StructOnScope : StructData)
+					{
+						StructOnScope->SetPackage(Graph->GetPackage());
+					}
 					PropertiesEditor->SetStructureProvider(MakeShared<FStructOnScopeStructureDataProvider>(StructData));
 				}
 			}

@@ -73,6 +73,7 @@ void SEditableTextBox::Construct( const FArguments& InArgs )
 					.AllowContextMenu( InArgs._AllowContextMenu )
 					.OnContextMenuOpening( InArgs._OnContextMenuOpening )
 					.ContextMenuExtender( InArgs._ContextMenuExtender )
+					.OnBeginTextEdit(InArgs._OnBeginTextEdit)
 					.OnTextChanged(this, &SEditableTextBox::OnEditableTextChanged)
 					.OnTextCommitted(this, &SEditableTextBox::OnEditableTextCommitted)
 					.MinDesiredWidth( InArgs._MinDesiredWidth )
@@ -102,15 +103,6 @@ void SEditableTextBox::Construct( const FArguments& InArgs )
 			ErrorReporting->AsWidget()
 		];
 	}
-	else
-	{
-		// this also creates a default widget
-		// if we don't create the widget in Construct() 
-		// it will get created in OnEditableTextChanged()
-		// create it now so that the default size of the textbox
-		// won't grow after user use it once
-		SetError(FText::GetEmpty());
-	}
 }
 
 void SEditableTextBox::SetStyle(const FEditableTextBoxStyle* InStyle)
@@ -131,6 +123,7 @@ void SEditableTextBox::SetStyle(const FEditableTextBoxStyle* InStyle)
 	BorderImageReadOnly = &Style->BackgroundImageReadOnly;
 
 	SetTextBlockStyle(&Style->TextStyle);
+	Invalidate(EInvalidateWidgetReason::Layout);
 }
 
 void SEditableTextBox::SetTextBlockStyle(const FTextBlockStyle* InTextStyle)
@@ -158,6 +151,16 @@ void SEditableTextBox::SetError( const FText& InError )
 void SEditableTextBox::SetError( const FString& InError )
 {
 	const bool bHaveError = !InError.IsEmpty();
+	if (!bHaveError)
+	{
+		if (ErrorReporting.IsValid())
+		{
+			ErrorReporting->AsWidget()->SetVisibility(EVisibility::Collapsed);
+			ErrorReporting->SetError(FString());
+		}
+
+		return;
+	}
 
 	if ( !ErrorReporting.IsValid() )
 	{
@@ -172,6 +175,7 @@ void SEditableTextBox::SetError( const FString& InError )
 		ErrorReporting = ErrorTextWidget;
 	}
 
+	ErrorReporting->AsWidget()->SetVisibility(EVisibility::Visible);
 	ErrorReporting->SetError( InError );
 }
 

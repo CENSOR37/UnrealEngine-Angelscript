@@ -25,6 +25,7 @@
 #include "Library/DMXEntityFixturePatch.h"
 #include "Library/DMXEntityFixtureType.h"
 #include "Library/DMXLibrary.h"
+#include "Misc/StringOutputDevice.h"
 #include "ScopedTransaction.h"
 #include "Styling/AppStyle.h"
 #include "TimerManager.h"
@@ -340,7 +341,7 @@ private:
 			}
 		}
 
-		FORCEINLINE const TSharedPtr<FDMXFixturePatchListItem>& GetItem() const { return Item; };
+		const TSharedPtr<FDMXFixturePatchListItem>& GetItem() const { return Item; };
 
 	private:
 		int32 Universe = -1;

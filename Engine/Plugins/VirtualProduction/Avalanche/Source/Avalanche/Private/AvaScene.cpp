@@ -2,10 +2,10 @@
 
 #include "AvaScene.h"
 #include "AvaAssetTags.h"
+#include "AvaAttributeContainer.h"
 #include "AvaCameraSubsystem.h"
 #include "AvaRemoteControlUtils.h"
 #include "AvaSceneSettings.h"
-#include "AvaSceneState.h"
 #include "AvaSceneSubsystem.h"
 #include "AvaSequencePlaybackObject.h"
 #include "AvaSequenceSubsystem.h"
@@ -83,7 +83,13 @@ AAvaScene::AAvaScene()
 {
 	SceneSettings = CreateDefaultSubobject<UAvaSceneSettings>(TEXT("SceneSettings"));
 
-	SceneState = CreateDefaultSubobject<UAvaSceneState>(TEXT("SceneState"));
+	AttributeContainer = CreateDefaultSubobject<UAvaAttributeContainer>(TEXT("SceneState"));
+
+#if WITH_EDITOR
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	SceneState = AttributeContainer;
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+#endif
 
 	RemoteControlPreset = CreateDefaultSubobject<URemoteControlPreset>(TEXT("RemoteControlPreset"));
 
@@ -187,25 +193,45 @@ bool AAvaScene::CreateDirectorInstance(UAvaSequence& InSequence
 
 bool AAvaScene::AddSequence(UAvaSequence* InSequence)
 {
-	if (IsValid(InSequence) && !Animations.Contains(InSequence))
+	return AddSequences(MakeArrayView(&InSequence, 1)) > 0;
+}
+
+uint32 AAvaScene::AddSequences(TConstArrayView<UAvaSequence*> InSequences)
+{
+	uint32 AddedCount = 0;
+
+	for (UAvaSequence* Sequence : InSequences)
 	{
-		Animations.Add(InSequence);
-		ScheduleRebuildSequenceTree();
+		if (Sequence && !Animations.Contains(Sequence))
+		{
+			Animations.Add(Sequence);
+			++AddedCount;
+		}
+	}
+
+	if (AddedCount == 0)
+	{
+		return 0;
+	}
+
+	ScheduleRebuildSequenceTree();
 
 #if WITH_EDITOR
-		if (FEngineAnalytics::IsAvailable())
-		{
-			FEngineAnalytics::GetProvider().RecordEvent(TEXT("Editor.Usage.MotionDesign.Sequence"), TEXT("Action"), TEXT("AddedSequence"));
-		}
-#endif
-
-		return true;
+	if (FEngineAnalytics::IsAvailable())
+	{
+		FEngineAnalytics::GetProvider().RecordEvent(TEXT("Editor.Usage.MotionDesign.Sequence"), TEXT("Action"), TEXT("AddedSequence"));
 	}
-	return false;
+#endif
+	return AddedCount;
 }
 
 void AAvaScene::RemoveSequence(UAvaSequence* InSequence)
 {
+	if (InSequence)
+	{
+		InSequence->Cleanup();
+	}
+
 	Animations.Remove(InSequence);
 	ScheduleRebuildSequenceTree();
 }
@@ -314,18 +340,18 @@ void AAvaScene::PostLoad()
 	Super::PostLoad();
 	RegisterObjects();
 
-	if (SceneState)
+	if (AttributeContainer)
 	{
-		SceneState->Initialize(SceneSettings);
+		AttributeContainer->Initialize(SceneSettings);
 	}
 }
 
 void AAvaScene::PostInitializeComponents()
 {
 	Super::PostInitializeComponents();
-	if (SceneState)
+	if (AttributeContainer)
 	{
-		SceneState->Initialize(SceneSettings);
+		AttributeContainer->Initialize(SceneSettings);
 	}
 }
 

@@ -123,6 +123,24 @@ public:
 	UFUNCTION(BlueprintPure, Category=Camera, meta=(DisplayName="Get Conditional Camera Data"))
 	GAMEPLAYCAMERAS_API FBlueprintCameraEvaluationDataRef GetConditionalResult(ECameraEvaluationDataCondition Condition) const;
 
+	/** Gets the last evaluated orientation of the camera. */
+	UFUNCTION(BlueprintPure, Category=Camera)
+	GAMEPLAYCAMERAS_API FRotator GetEvaluatedCameraRotation() const;
+
+public:
+
+	/** Activates the given camera rig prefab in the base layer. */
+	UFUNCTION(BlueprintCallable, Category="Camera")
+	void ActivatePersistentBaseCameraRig(UCameraRigAsset* CameraRig);
+
+	/** Activates the given camera rig prefab in the global layer. */
+	UFUNCTION(BlueprintCallable, Category="Camera")
+	void ActivatePersistentGlobalCameraRig(UCameraRigAsset* CameraRig);
+
+	/** Activates the given camera rig prefab in the visual layer. */
+	UFUNCTION(BlueprintCallable, Category="Camera")
+	void ActivatePersistentVisualCameraRig(UCameraRigAsset* CameraRig);
+
 public:
 
 	// UActorComponent interface
@@ -162,7 +180,6 @@ protected:
 
 	// UGameplayCameraComponentBase interface.
 	virtual UCameraAsset* GetCameraAsset() PURE_VIRTUAL(UGameplayCameraComponentBase::GetCameraAsset, return nullptr;)
-	virtual bool OnValidateCameraEvaluationContextActivation() { return true; }
 	virtual void OnUpdateCameraEvaluationContext(bool bForceApplyParameterOverrides) {}
 
 	void UpdateCameraEvaluationContext(bool bForceApplyParameterOverrides);
@@ -182,10 +199,11 @@ private:
 
 	bool CanRunCameraSystem() const;
 	void EnsureCameraSystemHost();
-	void TeardownCameraSystemHost();
+
+	void CreateCameraEvaluationContext(APlayerController* PlayerController);
+	void DestroyCameraEvaluationContext();
 
 	void ActivateCameraEvaluationContext(APlayerController* PlayerController, IGameplayCameraSystemHost* Host, EGameplayCameraComponentActivationMode ActivationMode);
-	void TryCreateCameraEvaluationContext(APlayerController* PlayerController);
 	void UpdateOutputCameraComponent();
 	void DeactivateCameraEvaluationContext(bool bImmediately);
 	void CheckPendingDeactivation();
@@ -233,19 +251,26 @@ private:
 private:
 
 	using FGameplayCameraComponentEvaluationContext = UE::Cameras::FGameplayCameraComponentEvaluationContext;
+	using FCameraEvaluationContext = UE::Cameras::FCameraEvaluationContext;
 
+	/** Evaluation context. */
 	TSharedPtr<FGameplayCameraComponentEvaluationContext> EvaluationContext;
 
+	/** The camera system in which to check for running rigs before deactivating our evaluation context. */
+	TWeakPtr<FCameraSystemEvaluator> PendingDeactivateCameraSystemEvaluator;
+
+	/** Whether to force a camera cut next frame. */
 	bool bIsCameraCutNextFrame = false;
 
-	bool bIsDeactivating = false;
+	/** Whether to check for a pending deactivation. */
+	bool bIsPendingDeactivate = false;
 
 #if WITH_EDITOR
 	
+	/** Whether this component is running in an editor world. */
 	bool bIsEditorWorld = false;
 
-	bool bIsFirstActivation = true;
-
+	/** The show flag for camera system debug rendering. */
 	int32 CustomShowFlag = INDEX_NONE;
 
 #endif  // WITH_EDITOR

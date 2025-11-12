@@ -49,6 +49,7 @@ struct VFailureContext : VCell
 	uint32 SuspensionCount{0};
 	bool bFailed{false};
 	bool bExecutedEndFailureContextOpcode{false};
+	FTrail Trail;
 	FTransaction Transaction;
 
 	static VFailureContext& New(FAllocationContext Context, VTask* Task, VFailureContext* Parent, VFrame& Frame, VValue IncomingEffectToken, FOp* FailurePC)
@@ -56,7 +57,7 @@ struct VFailureContext : VCell
 		return *new (Context.AllocateFastCell(sizeof(VFailureContext))) VFailureContext(Context, Task, Parent, Frame, IncomingEffectToken, FailurePC);
 	}
 
-	void FinishedExecuting(FAccessContext Context)
+	void FinishedExecuting(FAllocationContext Context)
 	{
 		Detach(Context);
 	}
@@ -82,7 +83,6 @@ struct VFailureContext : VCell
 		// tree, and needed to maintain that children needed to be aborted before parents, we could
 		// just do a post order traversal to achieve that.)
 		uint32 NumStartedTransactions = 0;
-
 		ForEach([&](VFailureContext& FailureContext) {
 			if (FailureContext.Transaction.bHasStarted)
 			{
@@ -99,6 +99,7 @@ struct VFailureContext : VCell
 		{
 			Context.CurrentTransaction()->Abort(Context);
 		}
+		Trail.Abort(Context);
 	}
 
 	VFailureContext(FAllocationContext Context, VTask* Task, VFailureContext* Parent, VFrame& Frame, VValue IncomingEffectToken, FOp* FailurePC)

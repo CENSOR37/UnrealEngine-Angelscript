@@ -28,10 +28,7 @@ FAndroidMediaPlayerStreamer::FAndroidMediaPlayerStreamer()
 	: JavaMediaPlayer(nullptr)
 	, CurrentPosition(-1)
 {
-	JavaMediaPlayer = MakeShareable(new FJavaAndroidMediaPlayer(false, FAndroidMisc::ShouldUseVulkan(), false));
-	// temp hack for restoring the feature of loading movie
-	extern bool ForceAndroidBitmapRendererLegacy;
-	ForceAndroidBitmapRendererLegacy = true;
+	JavaMediaPlayer = MakeShareable(new FJavaAndroidMediaPlayer(false, FAndroidMisc::ShouldUseVulkan(), false, true));
 	MovieViewport = MakeShareable(new FMovieViewport());
 }
 
@@ -84,7 +81,7 @@ struct FRHICommandUpdateTextureMovieSample final : public FRHICommand<FRHIComman
 	}
 };
 
-bool FAndroidMediaPlayerStreamer::Tick(float DeltaTime)
+bool FAndroidMediaPlayerStreamer::Tick(FRHICommandListBase& RHICmdList, float DeltaTime)
 {
 	// Check the list of textures pending deletion and remove any that are no longer valid
 	for (int32 TextureIndex = 0; TextureIndex < TexturesPendingDeletion.Num();)

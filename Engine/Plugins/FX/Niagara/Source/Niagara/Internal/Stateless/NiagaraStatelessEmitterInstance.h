@@ -39,7 +39,7 @@ namespace NiagaraStateless
 
 		mutable bool											bBindingBufferDirty = true;
 		mutable TArray<uint8>									BindingBufferData;
-		mutable FReadBuffer										BindingBuffer;
+		mutable FByteAddressBuffer								BindingBuffer;
 
 		// Begin: INiagaraComputeDataBufferInterface
 		virtual bool HasTranslucentDataToRender() const override { return false; }
@@ -105,6 +105,7 @@ private:
 	void SetExecutionStateInternal(ENiagaraExecutionState InExecutionState);
 
 public:
+	void EnqueueParticleDataBufferReadback(FNiagaraDataBuffer* DataBuffer, TFunction<void()> OnReadbackComplete) const;
 	void CaptureForDebugging(FNiagaraDataBuffer* DataBuffer) const;
 
 private:

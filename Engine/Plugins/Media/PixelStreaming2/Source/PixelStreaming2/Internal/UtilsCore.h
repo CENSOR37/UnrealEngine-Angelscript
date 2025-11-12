@@ -2,10 +2,7 @@
 
 #pragma once
 
-#include "CoreGlobals.h"
-#include "CoreMinimal.h"
 #include "Framework/Application/SlateApplication.h"
-#include "Misc/App.h"
 #include "Misc/MessageDialog.h"
 
 #if PLATFORM_WINDOWS
@@ -28,7 +25,7 @@ namespace UE::PixelStreaming2
 		}
 	};
 
-	PIXELSTREAMING2_API inline bool IsStreamingSupported()
+	inline bool IsStreamingSupported()
 	{
 		// Pixel Streaming does not make sense without an RHI so we don't run in commandlets without one.
 		if (IsRunningCommandlet() && !IsAllowCommandletRendering())
@@ -39,7 +36,7 @@ namespace UE::PixelStreaming2
 		return true;
 	}
 
-	PIXELSTREAMING2_API inline bool IsPlatformSupported()
+	inline bool IsPlatformSupported()
 	{
 		bool bCompatible = true;
 

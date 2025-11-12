@@ -2,6 +2,7 @@
 
 #include "Dialog/SCustomDialog.h"
 
+#include "Dialog/DialogCommands.h"
 #include "Framework/Application/SlateApplication.h"
 #include "Framework/Docking/TabManager.h"
 #include "Styling/AppStyle.h"
@@ -26,14 +27,32 @@ SCustomDialog::FArguments& SCustomDialog::FArguments::IconBrush(FName InIconBrus
 
 void SCustomDialog::Construct(const FArguments& InArgs)
 {
-	check(InArgs._Buttons.Num() > 0);
-	
 	OnClosed = InArgs._OnClosed;
 	bAutoCloseOnButtonPress = InArgs._AutoCloseOnButtonPress;
-	
+	OnCancelHotkeyPressed = InArgs._OnCancelHotkeyPressed;
+	OnConfirmHotkeyPressed = InArgs._OnConfirmHotkeyPressed;
+	GetWidgetToFocusOnActivate = InArgs._GetWidgetToFocusOnActivate;
+
+	// Build the command list, adding the Cancel and Confirm commands from FDialogCommands
+	CommandList = MakeShareable(new FUICommandList);
+	CommandList->MapAction(FDialogCommands::Get().Cancel,
+		FUIAction(
+			FSimpleDelegate::CreateSP(this, &SCustomDialog::ExecuteCancel),
+			FCanExecuteAction::CreateSP(this, &SCustomDialog::CanExecuteCancel)
+		)
+	);
+	CommandList->MapAction(FDialogCommands::Get().Confirm,
+		FUIAction(
+			FSimpleDelegate::CreateSP(this, &SCustomDialog::ExecuteConfirm),
+			FCanExecuteAction::CreateSP(this, &SCustomDialog::CanExecuteConfirm)
+		)
+	);
+
+	TSharedPtr<SVerticalBox> VerticalBox;
 	SWindow::Construct( SWindow::FArguments(InArgs._WindowArguments)
 		.Title(InArgs._Title)
-		.SizingRule(ESizingRule::Autosized)
+		.ClientSize(InArgs._ClientSize) // If the ClientSize is left at zero, use Autosized
+		.SizingRule(InArgs._ClientSize.IsNearlyZero() ? ESizingRule::Autosized : ESizingRule::UserSized)
 		.SupportsMaximize(false)
 		.SupportsMinimize(false)
 		[
@@ -41,29 +60,82 @@ void SCustomDialog::Construct(const FArguments& InArgs)
 			.Padding(InArgs._RootPadding)
 			.BorderImage(FAppStyle::Get().GetBrush( "ToolPanel.GroupBorder" ))
 			[
-				SNew(SVerticalBox)
+				SAssignNew(VerticalBox, SVerticalBox)
 				+ SVerticalBox::Slot()
 				.FillHeight(1.0f)
 				[
 					CreateContentBox(InArgs)
 				]
-				
-				+ SVerticalBox::Slot()
-				.VAlign(InArgs._VAlignButtonBox)
-				.HAlign(InArgs._HAlignButtonBox)
-				.AutoHeight()
-				.Padding(InArgs._ButtonAreaPadding)
-				[
-					CreateButtonBox(InArgs)
-				]
 			]
 		] );
+
+	// Only create the button box if there are buttons to generate
+	if (InArgs._Buttons.Num() > 0)
+	{
+		VerticalBox->AddSlot()
+			.HAlign(InArgs._HAlignButtonBox)
+			.AutoHeight()
+			.Padding(InArgs._ButtonAreaPadding)
+			[
+				CreateButtonBox(InArgs)
+			];
+	}
 }
 
 int32 SCustomDialog::ShowModal()
 {
 	FSlateApplication::Get().AddModalWindow(StaticCastSharedRef<SWindow>(this->AsShared()), FGlobalTabmanager::Get()->GetRootWindow());
 	return LastPressedButton;
+}
+
+void SCustomDialog::SetOnCancelHotkeyPressed(const FSimpleDelegate& InOnCancelHotkeyPressed)
+{
+	// Don't use in conjunction with an auto-generated Cancel button
+	ensureMsgf(!bGeneratedCancelButton, TEXT("Cannot use both a Cancel function and auto-generated button with the Cancel role"));
+
+	OnCancelHotkeyPressed = InOnCancelHotkeyPressed;
+}
+
+void SCustomDialog::SetOnConfirmHotkeyPressed(const FSimpleDelegate& InOnConfirmHotkeyPressed)
+{
+	// Don't use in conjunction with an auto-generated Confirm button
+	ensureMsgf(!bGeneratedConfirmButton, TEXT("Cannot use both a Confirm function and auto-generated button with the Confirm role"));
+
+	OnConfirmHotkeyPressed = InOnConfirmHotkeyPressed;
+}
+
+void SCustomDialog::SetGetWidgetToFocusOnActivate(const FGetFocusWidget& InGetWidgetToFocusOnActivate)
+{
+	GetWidgetToFocusOnActivate = InGetWidgetToFocusOnActivate;
+}
+
+FReply SCustomDialog::OnKeyDown(const FGeometry& MyGeometry, const FKeyEvent& InKeyEvent)
+{
+	if (CommandList->ProcessCommandBindings(InKeyEvent))
+	{
+		return FReply::Handled();
+	}
+
+	return SWindow::OnKeyDown(MyGeometry, InKeyEvent);
+}
+
+bool SCustomDialog::OnIsActiveChanged(const FWindowActivateEvent& ActivateEvent)
+{
+	// If there's a function to get the focus on activation, use that to set the widget to focus
+	if (GetWidgetToFocusOnActivate.IsBound())
+	{
+		WidgetToFocusOnActivate = GetWidgetToFocusOnActivate.Execute();
+	}
+
+	FWindowActivateEvent ModifiedActivateEvent{ ActivateEvent };
+
+	// If this is a mouse activation, switch to keyboard activation so focus-on-activate logic won't be skipped
+	if (ActivateEvent.GetActivationType() == FWindowActivateEvent::EA_ActivateByMouse)
+	{
+		ModifiedActivateEvent.SetActivationType(FWindowActivateEvent::EA_Activate);
+	}
+
+	return SWindow::OnIsActiveChanged(ModifiedActivateEvent);
 }
 
 void SCustomDialog::Show()
@@ -160,11 +232,12 @@ TSharedRef<SWidget> SCustomDialog::CreateButtonBox(const FArguments& InArgs)
 		const FButtonStyle* ButtonStyle = Button.bIsPrimary ?
 				&FAppStyle::Get().GetWidgetStyle< FButtonStyle >( "PrimaryButton" ) :
 				&FAppStyle::Get().GetWidgetStyle< FButtonStyle >("Button");
-		
+
 		TSharedRef<SButton> ButtonWidget = SNew(SButton)
 			.IsEnabled(Button.ButtonIsEnabled)
 			.ToolTipText(Button.ButtonToolTipText)
-			.OnClicked(FOnClicked::CreateSP(this, &SCustomDialog::OnButtonClicked, Button.OnClicked, ButtonIndex))
+			.OnClicked(FOnClicked::CreateSP(
+				this, &SCustomDialog::OnButtonClicked, Button.OnClicked, ButtonIndex))
 			.ButtonStyle(ButtonStyle)
 			[
 				SNew(STextBlock)
@@ -185,11 +258,31 @@ TSharedRef<SWidget> SCustomDialog::CreateButtonBox(const FArguments& InArgs)
 		
 		const bool bIsLastButton = ButtonIndex == InArgs._Buttons.Num() - 1;
 		if (Button.bShouldFocus
-			|| (bCanFocusLastPrimary && Button.bIsPrimary)
+			|| (bCanFocusLastPrimary && (Button.bIsPrimary || Button.ButtonRole == EButtonRole::Confirm))
 			|| (bIsLastButton && !bFocusedAnyButtonYet))
 		{
 			bFocusedAnyButtonYet = true;
 			SetWidgetToFocusOnActivate(ButtonWidget);
+		}
+
+		// Remember the buttons for later, so we can trigger them via hotkeys
+		if (Button.ButtonRole == EButtonRole::Cancel)
+		{
+			// There should only be one auto-generated button with the Cancel role or a Cancel function
+			ensureMsgf(!bGeneratedCancelButton && !OnCancelHotkeyPressed.IsBound(), TEXT("Only use one Cancel function or Cancel role button."));
+
+			bGeneratedCancelButton = true;
+			OnCancelHotkeyPressed = FSimpleDelegate::CreateSP(
+				this, &SCustomDialog::OnHotkeyPressed, Button.OnClicked, ButtonIndex);
+		}
+		else if (Button.ButtonRole == EButtonRole::Confirm)
+		{
+			// There should only be one auto-generated button with the Confirm role or a Confirm function
+			ensureMsgf(!bGeneratedConfirmButton && !OnConfirmHotkeyPressed.IsBound(), TEXT("Only use one Confirm function or Confirm role button."));
+
+			bGeneratedConfirmButton = true;
+			OnConfirmHotkeyPressed = FSimpleDelegate::CreateSP(
+				this, &SCustomDialog::OnHotkeyPressed, Button.OnClicked, ButtonIndex);
 		}
 	}
 	return ButtonBox;
@@ -197,6 +290,13 @@ TSharedRef<SWidget> SCustomDialog::CreateButtonBox(const FArguments& InArgs)
 
 /** Handle the button being clicked */
 FReply SCustomDialog::OnButtonClicked(FSimpleDelegate OnClicked, int32 ButtonIndex)
+{
+	OnHotkeyPressed(OnClicked, ButtonIndex);
+	return FReply::Handled();
+}
+
+/** Handle the hotkey being pressed */
+void SCustomDialog::OnHotkeyPressed(FSimpleDelegate OnClicked, int32 ButtonIndex)
 {
 	LastPressedButton = ButtonIndex;
 
@@ -206,5 +306,28 @@ FReply SCustomDialog::OnButtonClicked(FSimpleDelegate OnClicked, int32 ButtonInd
 	}
 
 	OnClicked.ExecuteIfBound();
-	return FReply::Handled();
+}
+
+bool SCustomDialog::CanExecuteCancel() const
+{
+	// Return true if Cancel button function is available
+	return OnCancelHotkeyPressed.IsBound();
+}
+
+void SCustomDialog::ExecuteCancel()
+{
+	// Try using the Cancel function
+	OnCancelHotkeyPressed.ExecuteIfBound();
+}
+
+bool SCustomDialog::CanExecuteConfirm() const
+{
+	// Return true if a Confirm button function is available
+	return OnConfirmHotkeyPressed.IsBound();
+}
+
+void SCustomDialog::ExecuteConfirm()
+{
+	// Try using the Confirm function
+	OnConfirmHotkeyPressed.ExecuteIfBound();
 }

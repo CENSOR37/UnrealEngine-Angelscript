@@ -7,6 +7,8 @@
 #include "Chaos/Framework/PhysicsSolverBase.h"
 #include "PBDRigidsSolver.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(ChaosVDRuntimeBlueprintLibrary)
+
 IMPLEMENT_MODULE(FDefaultModuleImpl, ChaosVDBlueprint);
 
 void UChaosVDRuntimeBlueprintLibrary::RecordDebugDrawBox(const UObject* WorldContext, const FBox& InBox, FName Tag, FLinearColor Color)
@@ -27,4 +29,9 @@ void UChaosVDRuntimeBlueprintLibrary::RecordDebugDrawVector(const UObject* World
 void UChaosVDRuntimeBlueprintLibrary::RecordDebugDrawSphere(const UObject* WorldContext, const FVector& InCenter, float Radius, FName Tag, FLinearColor Color)
 {
 	CVD_TRACE_DEBUG_DRAW_SPHERE(InCenter, Radius, Tag, Color.ToFColorSRGB(), WorldContext ? CVD_TRACE_GET_SOLVER_ID_FROM_WORLD(WorldContext->GetWorld()) : INDEX_NONE);
+}
+
+void UChaosVDRuntimeBlueprintLibrary::SetTraceRelevancyVolume(const UObject* WorldContext, const FBox& RelevancyVolume)
+{
+	CVD_SET_RELEVANCY_VOLUME(RelevancyVolume);
 }

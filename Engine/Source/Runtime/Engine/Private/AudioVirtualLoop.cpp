@@ -51,9 +51,17 @@ UE_TRACE_EVENT_BEGIN(Audio, VirtualLoopVirtualize)
 	UE_TRACE_EVENT_FIELD(UE::Trace::WideString, Name)
 UE_TRACE_EVENT_END()
 
+UE_TRACE_EVENT_BEGIN(Audio, VirtualLoopIsVirtualizedPing)
+	UE_TRACE_EVENT_FIELD(uint32, DeviceId)
+	UE_TRACE_EVENT_FIELD(uint64, Timestamp)
+	UE_TRACE_EVENT_FIELD(uint32, PlayOrder)
+	UE_TRACE_EVENT_FIELD(uint64, ComponentId)
+	UE_TRACE_EVENT_FIELD(UE::Trace::WideString, Name)
+UE_TRACE_EVENT_END()
+
 UE_TRACE_EVENT_BEGIN(Audio, VirtualLoopUpdate)
 	UE_TRACE_EVENT_FIELD(uint32, DeviceId)
-	UE_TRACE_EVENT_FIELD(double, Timestamp)
+	UE_TRACE_EVENT_FIELD(uint64, Timestamp)
 	UE_TRACE_EVENT_FIELD(uint32, PlayOrder)
 	UE_TRACE_EVENT_FIELD(float, TimeVirtualized)
 	UE_TRACE_EVENT_FIELD(float, PlaybackTime)
@@ -71,6 +79,7 @@ UE_TRACE_EVENT_END()
 namespace AudioVirtualLoopPrivate
 {
 	static const FLazyName VolumeModulationParameterName("Volume");
+	static const FLazyName PitchModulationParameterName("Pitch");
 }
 
 FAudioVirtualLoop::FAudioVirtualLoop()
@@ -123,6 +132,36 @@ bool FAudioVirtualLoop::Virtualize(const FActiveSound& InActiveSound, FAudioDevi
 	OutVirtualLoop.ActiveSound = ActiveSound;
 	OutVirtualLoop.CalculateUpdateInterval();
 
+	if (InActiveSound.GetVirtualizationMode() == EVirtualizationMode::SeekRestart)
+	{
+		for (const TPair<UPTRINT, FWaveInstance*>& Pair : InActiveSound.GetWaveInstances())
+		{
+			if (const FWaveInstance* WaveInstance = Pair.Value)
+			{
+				FWaveInstanceData NewWaveInstanceData;
+				NewWaveInstanceData.EffectivePitch = WaveInstance->Pitch;
+
+				// Each Wave Instance can have its own assigned sound class, which can modify the pitch while the sound is virtualized.
+				// This has an impact on the effective playback time, so we have to track it for Seek Restart.
+				if (WaveInstance->SoundClass)
+				{
+					NewWaveInstanceData.SoundClass = WaveInstance->SoundClass;
+				}
+			
+				// Same with Pitch modulation
+				const FSoundModulationDestinationSettings& PitchModulationSettings = WaveInstance->GetEffectiveModulationSettings(EModulationDestination::Pitch);
+				if (!PitchModulationSettings.Modulators.IsEmpty())
+				{
+					NewWaveInstanceData.PitchModulationDestination.Init(InAudioDevice.DeviceID, AudioVirtualLoopPrivate::PitchModulationParameterName);
+					NewWaveInstanceData.PitchModulationDestination.UpdateModulators(PitchModulationSettings.Modulators);
+				}
+				
+				OutVirtualLoop.WaveInstanceData.Add(Pair.Key, NewWaveInstanceData);
+				OutVirtualLoop.EffectivePlaybackTimes.Add(Pair.Key, WaveInstance->PlaybackPercent * WaveInstance->WaveData->Duration);
+			}
+		}
+	}
+
 	// Once virtualized, Modulation stops getting updated at the Mixer Source level. Because of this, we need to grab
 	// Modulation data now so that Volume modulation can be used to determine if a sound is loud enough to realize.
 	// It's possible that the ActiveSound contains multiple WaveInstances.
@@ -168,6 +207,11 @@ void FAudioVirtualLoop::CalculateUpdateInterval()
 float FAudioVirtualLoop::GetTimeVirtualized() const
 {
 	return TimeVirtualized;
+}
+
+const TSortedMap<UPTRINT, float>& FAudioVirtualLoop::GetEffectivePlaybackTimes()
+{
+	return EffectivePlaybackTimes;
 }
 
 float FAudioVirtualLoop::GetUpdateInterval() const
@@ -262,6 +306,36 @@ bool FAudioVirtualLoop::Update(float DeltaTime, bool bForceUpdate)
 	ActiveSound->PlaybackTime += DeltaTimePitchCorrected;
 	TimeVirtualized += DeltaTimePitchCorrected;
 
+#if UE_AUDIO_PROFILERTRACE_ENABLED
+	IsVirtualizedPingTimeSec += DeltaTime;
+#endif
+
+	// Update playback time estimates for each wave instance for Seek Restart, factoring in pitch.
+	// This set only has elements if the ActiveSound was set to Seek Restart upon initial virtualization.
+	for (TPair<UPTRINT, float>& Pair : EffectivePlaybackTimes)
+	{
+		FWaveInstanceData& Data = WaveInstanceData[Pair.Key];
+		Data.EffectivePitch = ActiveSound->GetPitch();
+
+		if (USoundClass* SoundClass = Data.SoundClass)
+		{
+			// We must also walk through all the soundclass's parents, just in case
+			while (SoundClass)
+			{
+				Data.EffectivePitch *= SoundClass->Properties.Pitch;
+				SoundClass = SoundClass->ParentClass;
+			}
+		}
+		float PitchModulationValue = 1.0f;
+		if (Data.PitchModulationDestination.IsActive())
+		{
+			Data.PitchModulationDestination.ProcessControl(0.0f);
+			PitchModulationValue = Audio::GetFrequencyMultiplier(Data.PitchModulationDestination.GetValue());
+		}
+		
+		EffectivePlaybackTimes[Pair.Key] += DeltaTime * Data.EffectivePitch * PitchModulationValue;
+	}
+
 	const float UpdateDelta = TimeSinceLastUpdate + DeltaTime;
 	if (bForceUpdate)
 	{
@@ -308,6 +382,19 @@ bool FAudioVirtualLoop::Update(float DeltaTime, bool bForceUpdate)
 			const FTransform& Transform = ActiveSound->Transform;
 			const FVector& Location = Transform.GetLocation();
 			const FRotator Rotator = Transform.GetRotation().Rotator();
+
+			if (IsVirtualizedPingTimeSec >= IsVirtualizedPingWaitTimeSec)
+			{
+				UE_TRACE_LOG(Audio, VirtualLoopIsVirtualizedPing, AudioChannel)
+					<< VirtualLoopIsVirtualizedPing.DeviceId(static_cast<uint32>(AudioDevice->DeviceID))
+					<< VirtualLoopIsVirtualizedPing.Timestamp(FPlatformTime::Cycles64())
+					<< VirtualLoopIsVirtualizedPing.PlayOrder(ActiveSound->GetPlayOrder())
+					<< VirtualLoopIsVirtualizedPing.ComponentId(ActiveSound->GetAudioComponentID())
+					<< VirtualLoopIsVirtualizedPing.Name(Sound ? *Sound->GetPathName() : TEXT("N/A"));
+
+				IsVirtualizedPingTimeSec = 0.0f;
+			}
+
 			UE_TRACE_LOG(Audio, VirtualLoopUpdate, AudioChannel)
 				<< VirtualLoopUpdate.DeviceId(static_cast<uint32>(AudioDevice->DeviceID))
 				<< VirtualLoopUpdate.Timestamp(FPlatformTime::Cycles64())

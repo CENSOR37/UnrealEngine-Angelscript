@@ -9,19 +9,6 @@
 #include "/Engine/Shared/LightSceneData.h"
 #include "/Engine/Shared/SceneDefinitions.h"
 
-// default to using the global Scene uniform buffer binding
-#ifndef USE_EXPLICIT_SCENE_UB_MODULES
-	#define USE_EXPLICIT_SCENE_UB_MODULES 0
-#endif
-
-#if USE_EXPLICIT_SCENE_UB_MODULES
-// Mangle the name into an explicit UB for SceneUB sub-module
-#define SceneUB(FieldName) SceneUbEx##FieldName
-#else
-// Default, global, Scene uniform buffer binding
-#define SceneUB(FieldName) Scene.FieldName
-#endif
-
 #ifndef USE_GLOBAL_GPU_SCENE_DATA
 	#define USE_GLOBAL_GPU_SCENE_DATA 0
 #endif
@@ -122,6 +109,7 @@ struct FPrimitiveSceneData
 	float3		PreSkinnedLocalBoundsMax;
 	uint		NaniteHierarchyOffset;
 	uint		NaniteAssemblyTransformOffset;
+	uint		NaniteAssemblyTransformCount;
 	float3		LocalObjectBoundsMin;
 	float		ObjectBoundsY;
 	float3		LocalObjectBoundsMax;
@@ -142,8 +130,9 @@ struct FPrimitiveSceneData
 	float		PixelProgrammableDistanceSquared;
 	float		MaterialDisplacementFadeOutSize;
 	uint2		MeshPaintTextureDescriptor;
-	uint2		MaterialCacheTextureDescriptor;
+	uint        MaterialCacheDescriptor;
 	float4		CustomPrimitiveData[NUM_CUSTOM_PRIMITIVE_DATA]; // TODO: Move to associated array to shrink primitive data and pack cachelines more effectively
+	float		AnimationMinScreenSize;
 };
 
 float3 UnpackColorRGB24(float PackedColorFloat)
@@ -197,6 +186,7 @@ FPrimitiveSceneData GetPrimitiveDataFromUniformBuffer()
 	PrimitiveData.PreSkinnedLocalBoundsMax			= Primitive.PreSkinnedLocalBoundsMax;
 	PrimitiveData.NaniteHierarchyOffset				= Primitive.NaniteHierarchyOffset;
 	PrimitiveData.NaniteAssemblyTransformOffset		= Primitive.NaniteAssemblyTransformOffset;
+	PrimitiveData.NaniteAssemblyTransformCount		= Primitive.NaniteAssemblyTransformCount;
 	PrimitiveData.LocalObjectBoundsMin				= Primitive.LocalObjectBoundsMin;
 	PrimitiveData.ObjectBoundsY						= Primitive.ObjectBoundsY;
 	PrimitiveData.LocalObjectBoundsMax				= Primitive.LocalObjectBoundsMax;
@@ -220,7 +210,8 @@ FPrimitiveSceneData GetPrimitiveDataFromUniformBuffer()
 	PrimitiveData.PixelProgrammableDistanceSquared	= Primitive.PixelProgrammableDistanceSquared;
 	PrimitiveData.MaterialDisplacementFadeOutSize	= Primitive.MaterialDisplacementFadeOutSize;
 	PrimitiveData.MeshPaintTextureDescriptor		= Primitive.MeshPaintTextureDescriptor;
-	PrimitiveData.MaterialCacheTextureDescriptor	= Primitive.MaterialCacheTextureDescriptor;
+	PrimitiveData.MaterialCacheDescriptor            = Primitive.MaterialCacheDescriptor;
+	PrimitiveData.AnimationMinScreenSize			= Primitive.AnimationMinScreenSize;
 	
 	UNROLL
 	for (uint DataIndex = 0; DataIndex < NUM_CUSTOM_PRIMITIVE_DATA; ++DataIndex)
@@ -260,7 +251,6 @@ struct FInstanceSceneData
 	uint     LastUpdateSceneFrameNumber;
 	uint     NaniteRuntimeResourceID;
 	uint     NaniteHierarchyOffset;
-	uint     NaniteAssemblyTransformOffset;
 	uint     SkinningData;
 	float    RandomID;
 #if ENABLE_PER_INSTANCE_CUSTOM_DATA
@@ -307,7 +297,6 @@ FInstanceSceneData WaveReadLaneAt(FInstanceSceneData In, uint SrcIndex)
 	Result.LastUpdateSceneFrameNumber		= WaveReadLaneAt(In.LastUpdateSceneFrameNumber, SrcIndex);
 	Result.NaniteRuntimeResourceID			= WaveReadLaneAt(In.NaniteRuntimeResourceID, SrcIndex);
 	Result.NaniteHierarchyOffset			= WaveReadLaneAt(In.NaniteHierarchyOffset, SrcIndex);
-	Result.NaniteAssemblyTransformOffset	= WaveReadLaneAt(In.NaniteAssemblyTransformOffset, SrcIndex);
 	Result.SkinningData						= WaveReadLaneAt(In.SkinningData, SrcIndex);
 	Result.RandomID							= WaveReadLaneAt(In.RandomID, SrcIndex);
 #if ENABLE_PER_INSTANCE_CUSTOM_DATA
@@ -381,7 +370,11 @@ FPrimitiveSceneData GetPrimitiveData(uint PrimitiveId)
 	return (FPrimitiveSceneData)0;
 #else
 	FPrimitiveSceneData PrimitiveData = (FPrimitiveSceneData)0;
-	// Note: layout must match FPrimitiveSceneShaderData in C++
+
+	// short-circuit to avoid redundant indirection (as this is always the same value it is no longer stored in the buffer)
+	PrimitiveData.PersistentPrimitiveIndex = PrimitiveId;
+
+	// Note: layout must match FPrimitiveSceneShaderData::Setup in C++
 	// Relying on optimizer to remove unused loads
 	uint PrimitiveIndex = PrimitiveId * PRIMITIVE_SCENE_DATA_STRIDE;
 	
@@ -474,7 +467,7 @@ FPrimitiveSceneData GetPrimitiveData(uint PrimitiveId)
 	PrimitiveData.WireframeColor						= UnpackColorRGB24(LoadPrimitivePrimitiveSceneDataElement(PrimitiveIndex, 30).x);
 	PrimitiveData.PrimitiveColor						= UnpackColorRGB24(LoadPrimitivePrimitiveSceneDataElement(PrimitiveIndex, 30).y);
 	PrimitiveData.PackedNaniteFlags						= asuint(LoadPrimitivePrimitiveSceneDataElement(PrimitiveIndex, 30).z);
-	PrimitiveData.PersistentPrimitiveIndex				= asint(LoadPrimitivePrimitiveSceneDataElement(PrimitiveIndex, 30).w);
+	// 30.w is unused
 	PrimitiveData.InstanceDrawDistanceMinMaxSquared		= LoadPrimitivePrimitiveSceneDataElement(PrimitiveIndex, 31).xy;
 	PrimitiveData.InstanceWPODisableDistanceSquared		= LoadPrimitivePrimitiveSceneDataElement(PrimitiveIndex, 31).z;
 	PrimitiveData.NaniteRayTracingDataOffset			= asuint(LoadPrimitivePrimitiveSceneDataElement(PrimitiveIndex, 31).w);
@@ -484,8 +477,9 @@ FPrimitiveSceneData GetPrimitiveData(uint PrimitiveId)
 	PrimitiveData.MaterialDisplacementFadeOutSize		= LoadPrimitivePrimitiveSceneDataElement(PrimitiveIndex, 32).w;
 	PrimitiveData.MeshPaintTextureDescriptor			= asuint(LoadPrimitivePrimitiveSceneDataElement(PrimitiveIndex, 33).xy);
 	PrimitiveData.NaniteAssemblyTransformOffset			= asuint(LoadPrimitivePrimitiveSceneDataElement(PrimitiveIndex, 33).z);
-	PrimitiveData.MaterialCacheTextureDescriptor			= asuint(LoadPrimitivePrimitiveSceneDataElement(PrimitiveIndex, 34).xy);
-
+	PrimitiveData.NaniteAssemblyTransformCount			= asuint(LoadPrimitivePrimitiveSceneDataElement(PrimitiveIndex, 33).w);
+	PrimitiveData.MaterialCacheDescriptor                = asuint(LoadPrimitivePrimitiveSceneDataElement(PrimitiveIndex, 34).x);
+	PrimitiveData.AnimationMinScreenSize				= LoadPrimitivePrimitiveSceneDataElement(PrimitiveIndex, 34).y;
 	// NOTE: Please make sure GetPrimitiveDataFromUniformBuffer() gets updated as well when adding new members here
 
 	// TODO: Move to associated array (and editor data) to shrink primitive data and better pack cachelines
@@ -1179,7 +1173,6 @@ FInstanceSceneData GetInstanceSceneDataInternal(uint InstanceId, bool bCheckVali
 
 		InstanceData.NaniteRuntimeResourceID		= PrimitiveData.NaniteResourceID;
 		InstanceData.NaniteHierarchyOffset			= PrimitiveData.NaniteHierarchyOffset;
-		InstanceData.NaniteAssemblyTransformOffset	= PrimitiveData.NaniteAssemblyTransformOffset;
 
 		BRANCH
 		if (Offsets.HierarchyOffset != INVALID_INSTANCE_PAYLOAD_OFFSET)

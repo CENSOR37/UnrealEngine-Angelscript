@@ -16,6 +16,11 @@ class USkeletalMesh;
 enum class EMetaHumanImportDNAType : uint8;
 enum class EMetaHumanCharacterTemplateType : uint8;
 
+namespace UE::MetaHuman
+{
+	struct FMergedMeshMapping;
+}
+
 enum class EVertexPositionsAndNormals : uint8
 {
 	PositionOnly, 	// vertex positions only
@@ -26,10 +31,9 @@ enum class EVertexPositionsAndNormals : uint8
 // Helper with utility functions to modify Skeletal Mesh assets
 struct FMetaHumanCharacterSkelMeshUtils
 {
-	UENUM(meta = Bitflags)
 	enum class EUpdateFlags : uint32
 	{
-		None = 0 UMETA(Hidden),
+		None = 0,
 		BaseMesh = 1 << 0,
 		Joints = 1 << 1,
 		SkinWeights = 1 << 2,
@@ -94,15 +98,20 @@ struct FMetaHumanCharacterSkelMeshUtils
 	// Copy from the FDNAUtilities::CheckDNACompatibility in MetaHuman plugin
 	static bool CheckDNACompatibility(IDNAReader* InDnaReaderA, IDNAReader* InDnaReaderB);
 
-	// Function overloads for body & face states to update the vertex positions of LOD0 Import Model in the input Skeletal Mesh
-	// based on the input (evaluated) vertices of the state
+	// Function overloads for body & face states to update the vertex positions of the Import Model in the input Skeletal Mesh
+	// based on the input (evaluated) vertices of the state.
+	//
+	// If a merged head and body mesh is provided, this will also be updated.
 	static void UpdateLODModelVertexPositions(
 		TNotNull<USkeletalMesh*> InSkelMesh,
 		const FMetaHumanRigEvaluatedState& InVerticesAndNormals,
 		const FMetaHumanCharacterIdentity::FState& InState,
 		const FDNAToSkelMeshMap& InDNAToSkelMeshMap,
 		ELodUpdateOption InUpdateOption, 
-		EVertexPositionsAndNormals InVertexUpdateOption);
+		EVertexPositionsAndNormals InVertexUpdateOption,
+		TObjectPtr<USkeletalMesh> InMergedHeadAndBody = nullptr,
+		const UE::MetaHuman::FMergedMeshMapping* InMergedMeshMapping = nullptr,
+		bool bInUpdateMergedMeshNormals = false);
 
 	static void UpdateLODModelVertexPositions(
 		TNotNull<USkeletalMesh*> InSkelMesh,
@@ -110,31 +119,66 @@ struct FMetaHumanCharacterSkelMeshUtils
 		const FMetaHumanCharacterBodyIdentity::FState& InState,
 		const FDNAToSkelMeshMap& InDNAToSkelMeshMap,
 		ELodUpdateOption InUpdateOption, 
-		EVertexPositionsAndNormals InVertexUpdateOption);
+		EVertexPositionsAndNormals InVertexUpdateOption,
+		TObjectPtr<USkeletalMesh> InMergedHeadAndBody = nullptr,
+		const UE::MetaHuman::FMergedMeshMapping* InMergedMeshMapping = nullptr,
+		bool bInUpdateMergedMeshNormals = false);
 
 	static void UpdateBindPoseFromSource(TNotNull<USkeletalMesh*> InSourceSkelMesh,	TNotNull<USkeletalMesh*> InTargetSkelMesh);
 
 	static void PopulateSkelMeshData(TNotNull<USkeletalMesh*> InSkelMesh, TSharedPtr<IDNAReader> InDNAReader, bool bIsFaceMesh);
 
-	static void SetPostProcessAnimBP(TNotNull<USkeletalMesh*> InSkelMesh, FName PackageName);
-
 	static void EnableRecomputeTangents(TNotNull<USkeletalMesh*> InSkelMesh);
 
 	static TArray<FVector3f> GetComponentSpaceJointTranslations(TNotNull<USkeletalMesh*> InSkelMesh);
+
+	/** Get vertices from template static mesh in vertex order of the mesh description */
+	static bool GetStaticMeshVertices(const TNotNull<UStaticMesh*> InTemplateStaticMesh, int32 InLodIndex, TArray<FVector3f>& OutVertices);
+
+	/** Get vertices from template skeletal mesh, using DNAToSkelMeshMap to map vertex order from source model */
+	static bool GetSkeletalMeshVertices(
+		const TNotNull<USkeletalMesh*> InTemplateSkeletalMesh,
+		int32 InLodIndex,
+		const TNotNull<FDNAToSkelMeshMap*> InDNAToSkelMeshMap,
+		int32 InDNAMeshIndex,
+		TArray<FVector3f>& OutVertices);
+
+	/**
+	 * Gets corresponding vertices from template static mesh in the vertex order of the DNA archetype.
+	 * Finds corresponding vertices by matching UVs.
+	 * UV map of template mesh and DNA archetype should match and should have non-overlapping UVs with each part of the mesh its unique UV space.
+	 */
+	static bool GetUVCorrespondingStaticMeshVertices(
+		const TNotNull<UStaticMesh*> InTemplateStaticMesh,
+		int32 InLodIndex,
+		const TSharedPtr<IDNAReader>& InArchetypeDNAReader,
+		int32 InDNAMeshIndex,
+		TArray<FVector3f>& OutVertices);
+
+	/**
+	* Gets corresponding vertices from template skeletal mesh in the vertex order of the DNA archetype.
+	* Finds corresponding vertices by matching UVs.
+	* UV map of template mesh and DNA archetype should match and should have non-overlapping UVs with each part of the mesh its unique UV space.
+	*/
+	static bool GetUVCorrespondingSkeletalMeshVertices(
+		const TNotNull<USkeletalMesh*> InTemplateSkelMesh,
+		int32 InLodIndex,
+		const TNotNull<FDNAToSkelMeshMap*> InDNAToSkelMeshMap,
+		const TSharedPtr<IDNAReader>& InArchetypeDNAReader,
+		int32 InDNAMeshIndex,
+		TArray<FVector3f>& OutVertices);
 
 	/**
 	 * Create a USkeletalMesh asset with provided path using the dna interchange system for a given dna data and name.
 	 * The Skeletal mesh is created of a specified type and corresponding Skeleton is selected
 	 */
-	static USkeletalMesh* GetSkeletalMeshAssetFromDNA(TSharedPtr<IDNAReader>& InDNAReader, const FString& InAssetPath, const FString& InAssetName, const EMetaHumanImportDNAType InImportDNAType);
+	static USkeletalMesh* GetSkeletalMeshAssetFromDNA(const TSharedPtr<IDNAReader>& InDNAReader, const FString& InAssetPath, const FString& InAssetName, const EMetaHumanImportDNAType InImportDNAType);
 
 	static USkeletalMesh* CreateArchetypeSkelMeshFromDNA(const EMetaHumanImportDNAType InImportDNAType, TSharedPtr<IDNAReader>& OutArchetypeDnaReader);
 
 	static UDNAAsset* GetArchetypeDNAAseet(const EMetaHumanImportDNAType InImportDNAType, UObject* InOuter);
 	
 	static FString GetTransientArchetypeMeshAssetName(const EMetaHumanImportDNAType InImportDNAType);
-
-	static FString GetArchetypeDNAPath(const EMetaHumanImportDNAType InImportDNAType);
 
 	static class UPhysicsAsset* GetFaceArchetypePhysicsAsset(EMetaHumanCharacterTemplateType InTemplateType);
 	static class USkeletalMeshLODSettings* GetFaceArchetypeLODSettings(EMetaHumanCharacterTemplateType InTemplateType);

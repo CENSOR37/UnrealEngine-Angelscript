@@ -2,32 +2,6 @@
 #include "WallClockMusicClockDriver.h"
 #include "Harmonix.h"
 
-bool FWallClockMusicClockDriver::CalculateSongPosWithOffset(float MsOffset, ECalibratedMusicTimebase Timebase, FMidiSongPos& OutResult) const
-{
-	check(IsInGameThread());
-	if (!TempoMapMidi.IsValid())
-	{
-		return false;
-	}
-
-	const FSongMaps* Maps = TempoMapMidi->GetSongMaps();
-	switch (Timebase)
-	{
-	case ECalibratedMusicTimebase::AudioRenderTime:
-		OutResult.SetByTime((CurrentSmoothedAudioRenderSongPos.SecondsIncludingCountIn * 1000.0f) + MsOffset, *Maps);
-		break;
-	case ECalibratedMusicTimebase::ExperiencedTime:
-		OutResult.SetByTime((CurrentPlayerExperiencedSongPos.SecondsIncludingCountIn * 1000.0f) + MsOffset, *Maps);
-		break;
-	case ECalibratedMusicTimebase::VideoRenderTime:
-	default:
-		OutResult.SetByTime((CurrentVideoRenderSongPos.SecondsIncludingCountIn * 1000.0f) + MsOffset, *Maps);
-		break;
-	}
-
-	return true;
-}
-
 void FWallClockMusicClockDriver::Disconnect()
 {
 	TempoMapMidi = nullptr;
@@ -41,10 +15,15 @@ bool FWallClockMusicClockDriver::RefreshCurrentSongPos()
 	const ISongMapEvaluator* Maps = GetCurrentSongMapEvaluator();
 	check(Maps);
 
-	CurrentSmoothedAudioRenderSongPos.SetByTime((float)(RunTime * 1000.0), *Maps);
-	CurrentPlayerExperiencedSongPos.SetByTime(CurrentSmoothedAudioRenderSongPos.SecondsIncludingCountIn * 1000.0f - FHarmonixModule::GetMeasuredUserExperienceAndReactionToAudioRenderOffsetMs(), *Maps);
-	CurrentVideoRenderSongPos.SetByTime(CurrentSmoothedAudioRenderSongPos.SecondsIncludingCountIn * 1000.0f - FHarmonixModule::GetMeasuredVideoToAudioRenderOffsetMs(), *Maps);
+	// Set Experienced time here, as this code is running on the GameThread, near the same time as input is processed
+	SetCurrentSongPosByTime(ECalibratedMusicTimebase::ExperiencedTime, (float)(RunTime * 1000.0), *Maps);
+	SetCurrentSongPosByTime(ECalibratedMusicTimebase::RawAudioRenderTime, GetCurrentPlayerExperiencedSongPos().SecondsIncludingCountIn * 1000.0f + FHarmonixModule::GetMeasuredUserExperienceAndReactionToAudioRenderOffsetMs(), *Maps);
+	SetCurrentSongPosByTime(ECalibratedMusicTimebase::VideoRenderTime, GetCurrentRawAudioRenderSongPos().SecondsIncludingCountIn * 1000.0f - FHarmonixModule::GetMeasuredVideoToAudioRenderOffsetMs(), *Maps);
+	SetCurrentSongPos(ECalibratedMusicTimebase::AudioRenderTime, GetCurrentRawAudioRenderSongPos());
+
+	const FMidiSongPos& CurrentSmoothedAudioRenderSongPos = GetCurrentSmoothedAudioRenderSongPos();
 	UpdateMusicPlaybackRate(CurrentSmoothedAudioRenderSongPos.Tempo, CurrentClockAdvanceRate, CurrentSmoothedAudioRenderSongPos.TimeSigNumerator, CurrentSmoothedAudioRenderSongPos.TimeSigDenominator);
+
 	return true;
 }
 

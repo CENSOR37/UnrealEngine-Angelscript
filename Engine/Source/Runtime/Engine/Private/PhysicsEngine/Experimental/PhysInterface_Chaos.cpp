@@ -25,6 +25,7 @@
 #include "PhysicalMaterials/PhysicalMaterialMask.h"
 #include "PhysicalMaterials/PhysicalMaterial.h"
 #include "PhysicsEngine/ConstraintDrives.h"
+#include "PhysicsEngine/PhysicsConstraintComponent.h"
 #include "PhysicsProxy/SingleParticlePhysicsProxy.h"
 #include "PhysicsEngine/ConstraintTypes.h"
 
@@ -198,17 +199,20 @@ void FPhysInterface_Chaos::UpdateMaterialMask(FPhysicsMaterialMaskHandle& InHand
 	Chaos::FPhysicalMaterialManager::Get().UpdateMaterialMask(InHandle);
 }
 
-FPhysScene* FPhysInterface_Chaos::GetCurrentSceneForComponent(UPrimitiveComponent* InComponent)
+FPhysScene* FPhysInterface_Chaos::GetCurrentSceneForComponent(USceneComponent* InComponent)
 {
 	if (!InComponent)
 	{
 		return nullptr;
 	}
 
-	FBodyInstance* BodyInstance = InComponent->GetBodyInstance();
-	if (BodyInstance && BodyInstance->GetPhysicsActorHandle())
+	if (UPrimitiveComponent* PrimComp = Cast<UPrimitiveComponent>(InComponent))
 	{
-		return static_cast<FPhysScene*>(GetCurrentScene(BodyInstance->GetPhysicsActorHandle()));
+		FBodyInstance* BodyInstance = PrimComp->GetBodyInstance();
+		if (BodyInstance && BodyInstance->GetPhysicsActorHandle())
+		{
+			return static_cast<FPhysScene*>(GetCurrentScene(BodyInstance->GetPhysicsActorHandle()));
+		}
 	}
 
 	if (UWorld* ComponentWorld = InComponent->GetWorld())
@@ -1096,7 +1100,7 @@ bool FPhysInterface_Chaos::Sweep_Geom(FHitResult& OutHit, const FBodyInstance* I
 							SetFlags(Hit, EHitFlags::Distance | EHitFlags::Normal | EHitFlags::Position | EHitFlags::FaceIndex);
 
 							FTransform StartTransform(InStart);
-							ConvertQueryImpactHit(OwnerComponentInst->GetWorld(), Hit, OutHit, DeltaMag, QueryFilter, InStart, InEnd, &QueryGeometry, StartTransform, false, false);
+							ConvertQueryImpactHit(OwnerComponentInst->GetWorld(), Hit, OutHit, DeltaMag, QueryFilter, InStart, InEnd, &QueryGeometry, StartTransform, true, false);
 							bSweepHit = true;
 						}
 					}

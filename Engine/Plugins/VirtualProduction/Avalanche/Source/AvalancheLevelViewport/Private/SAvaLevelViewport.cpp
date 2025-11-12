@@ -46,14 +46,10 @@ void SAvaLevelViewport::PrivateRegisterAttributes(struct FSlateAttributeDescript
 SAvaLevelViewport::~SAvaLevelViewport()
 {
 	GetMutableDefault<UAvaViewportSettings>()->OnChange.RemoveAll(this);
-
-	UnregisterPanelExtension();
 }
 
 void SAvaLevelViewport::Construct(const FArguments& InArgs, const FAssetEditorViewportConstructionArgs& InViewportArgs)
 {
-	RegisterPanelExtension();
-
 	ViewportFrameWeak = InArgs._ViewportFrame;
 	VirtualSizeAspectRatio = 0.f;
 	VirtualSizeAspectRatioState = EAvaViewportVirtualSizeAspectRatioState::LockedToCamera;
@@ -116,7 +112,9 @@ void SAvaLevelViewport::BindCommands()
 
 	CommandListRef.MapAction(
 		AvaLevelViewportCommands.ToggleChildActorLock,
-		FExecuteAction::CreateSP(this, &SAvaLevelViewport::ExecuteToggleChildActorLock)
+		FExecuteAction::CreateSP(this, &SAvaLevelViewport::ExecuteToggleChildActorLock),
+		FCanExecuteAction(),
+		FIsActionChecked::CreateSP(this, &SAvaLevelViewport::IsChildActorLockEnabled)
 	);
 
 	CommandListRef.MapAction(
@@ -403,7 +401,7 @@ TSharedPtr<FAvaLevelViewportClient> SAvaLevelViewport::GetAvaLevelViewportClient
 	return nullptr;
 }
 
-TSharedPtr<SAvaLevelViewportGuide> SAvaLevelViewport::AddGuide(EOrientation InOrientation, float InOffsetFraction)
+TSharedPtr<SAvaLevelViewportGuide> SAvaLevelViewport::AddGuide(EOrientation InOrientation, float InOffsetFraction, bool bInSaveGuides)
 {
 	if (!GuideCanvas.IsValid())
 	{
@@ -426,7 +424,10 @@ TSharedPtr<SAvaLevelViewportGuide> SAvaLevelViewport::AddGuide(EOrientation InOr
 
 	Guides.Add(NewGuide);
 
-	SaveGuides();
+	if (bInSaveGuides)
+	{
+		SaveGuides();
+	}
 
 	GuideCanvas->AddSlot()
 		.Position(NewGuide.Get(), &SAvaLevelViewportGuide::GetPosition)
@@ -497,13 +498,15 @@ void SAvaLevelViewport::LoadGuides()
 		return;
 	}
 
+	constexpr bool bSaveGuides = false;
+
 	for (const FAvaViewportGuideInfo& GuideInfo : Data->GuideData)
 	{
-		TSharedPtr<SAvaLevelViewportGuide> NewGuide = AddGuide(GuideInfo.Orientation, GuideInfo.OffsetFraction);
+		TSharedPtr<SAvaLevelViewportGuide> NewGuide = AddGuide(GuideInfo.Orientation, GuideInfo.OffsetFraction, bSaveGuides);
 
 		if (NewGuide.IsValid())
 		{
-			NewGuide->SetState(GuideInfo.State);
+			NewGuide->SetState(GuideInfo.State, bSaveGuides);
 		}
 	}
 }
@@ -910,49 +913,6 @@ void SAvaLevelViewport::SetVirtualSizeAspectRatioState(EAvaViewportVirtualSizeAs
 	FScopedTransaction Transaction(LOCTEXT("SetVirtualSizeAspectRatioState", "Set Custom Virtual Size Aspect Ratio State"));
 	DataSubsystem->ModifyDataSource();
 	Data->VirtualSizeAspectRatioState = InAspectRatioState;
-}
-
-void SAvaLevelViewport::RegisterPanelExtension()
-{
-	UPanelExtensionSubsystem* PanelExtensionSubsystem = GEditor->GetEditorSubsystem<UPanelExtensionSubsystem>();
-
-	if (!PanelExtensionSubsystem)
-	{
-		return;
-	}
-
-	// Use pointer for unique extension factory because there's no way to access this instance from the factory...
-	PanelExtensionFactory.Identifier = FName(*FString::Printf(TEXT("AvaLevelViewportChildActorLockToggle_%p)"), this));
-
-	if (PanelExtensionSubsystem->IsPanelFactoryRegistered(PanelExtensionFactory.Identifier))
-	{
-		return;
-	}
-
-	PanelExtensionFactory.CreateExtensionWidget = FPanelExtensionFactory::FCreateExtensionWidget::CreateSP(this,
-		&SAvaLevelViewport::OnExtendLevelEditorViewportToolbarForChildActorLock);
-
-	PanelExtensionSubsystem->RegisterPanelFactory(
-		TEXT("LevelViewportToolBar.RightExtension"),
-		PanelExtensionFactory
-	);
-}
-
-void SAvaLevelViewport::UnregisterPanelExtension()
-{
-	UPanelExtensionSubsystem* PanelExtensionSubsystem = GEditor->GetEditorSubsystem<UPanelExtensionSubsystem>();
-
-	if (!PanelExtensionSubsystem)
-	{
-		return;
-	}
-
-	if (!PanelExtensionSubsystem->IsPanelFactoryRegistered(PanelExtensionFactory.Identifier))
-	{
-		return;
-	}
-
-	PanelExtensionSubsystem->UnregisterPanelFactory(PanelExtensionFactory.Identifier, TEXT("LevelViewportToolBar.RightExtension"));
 }
 
 ECheckBoxState SAvaLevelViewport::GetTextureOverlayStretchEnabledCheckBoxState() const

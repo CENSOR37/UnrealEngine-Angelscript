@@ -13,7 +13,7 @@
 #include "StateTreeEditorStyle.h"
 #include "StateTreePropertyHelpers.h"
 #include "TextStyleDecorator.h"
-#include "Widgets/SCompactStateTreeView.h"
+#include "Widgets/SCompactTreeEditorView.h"
 #include "Widgets/Text/SRichTextBlock.h"
 
 #define LOCTEXT_NAMESPACE "StateTreeEditor"
@@ -229,7 +229,7 @@ TSharedRef<SWidget> FStateTreeStateLinkDetails::GenerateStatePicker()
 
 	MenuBuilder.BeginSection("States", LOCTEXT("States", "States"));
 
-	TSharedPtr<SCompactStateTreeView> StateView;
+	TSharedPtr<UE::StateTree::SCompactTreeEditorView> StateView;
 	
 	TSharedRef<SWidget> MenuWidget = 
 		SNew(SBox)
@@ -237,7 +237,7 @@ TSharedRef<SWidget> FStateTreeStateLinkDetails::GenerateStatePicker()
 		.MaxDesiredHeight(400.f)
 		.Padding(2)	
 		[
-			SAssignNew(StateView, SCompactStateTreeView)
+			SAssignNew(StateView, UE::StateTree::SCompactTreeEditorView)
 			.StateTreeEditorData(WeakEditorData.Get())
 			.SelectionMode(ESelectionMode::Single)
 			.SelectableStatesOnly(true)

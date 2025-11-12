@@ -2,14 +2,14 @@
 
 #include "MuT/ASTOpMeshClipMorphPlane.h"
 
-#include "MuT/ASTOpMeshAddTags.h"
+#include "MuT/ASTOpMeshAddMetadata.h"
 #include "MuR/ModelPrivate.h"
 #include "MuR/RefCounted.h"
 #include "MuR/Types.h"
 #include "HAL/PlatformMath.h"
 
 
-namespace mu
+namespace UE::Mutable::Private
 {
 
 
@@ -58,7 +58,7 @@ namespace mu
 	}
 
 
-	mu::Ptr<ASTOp> ASTOpMeshClipMorphPlane::Clone(MapChildFuncRef mapChild) const
+	UE::Mutable::Private::Ptr<ASTOp> ASTOpMeshClipMorphPlane::Clone(MapChildFuncRef mapChild) const
 	{
 		Ptr<ASTOpMeshClipMorphPlane> n = new ASTOpMeshClipMorphPlane();
 		n->Source = mapChild(Source.child());
@@ -118,7 +118,7 @@ namespace mu
 	}
 
 
-	mu::Ptr<ASTOp> ASTOpMeshClipMorphPlane::OptimiseSink(const FModelOptimizationOptions&, FOptimizeSinkContext&) const
+	UE::Mutable::Private::Ptr<ASTOp> ASTOpMeshClipMorphPlane::OptimiseSink(const FModelOptimizationOptions&, FOptimizeSinkContext&) const
 	{
 		Ptr<ASTOp> NewOp;
 
@@ -133,18 +133,18 @@ namespace mu
 		switch (SourceType)
 		{
 
-		case EOpType::ME_ADDTAGS:
+		case EOpType::ME_ADDMETADATA:
 		{
-			Ptr<ASTOpMeshAddTags> NewAddTags = mu::Clone<ASTOpMeshAddTags>(Source.child());
+			Ptr<ASTOpMeshAddMetadata> NewAddMetadata = UE::Mutable::Private::Clone<ASTOpMeshAddMetadata>(Source.child());
 
-			if (NewAddTags->Source)
+			if (NewAddMetadata->Source)
 			{
-				Ptr<ASTOpMeshClipMorphPlane> New = mu::Clone<ASTOpMeshClipMorphPlane>(this);
-				New->Source = NewAddTags->Source.child();
-				NewAddTags->Source = New;
+				Ptr<ASTOpMeshClipMorphPlane> New = UE::Mutable::Private::Clone<ASTOpMeshClipMorphPlane>(this);
+				New->Source = NewAddMetadata->Source.child();
+				NewAddMetadata->Source = New;
 			}
 
-			NewOp = NewAddTags;
+			NewOp = NewAddMetadata;
 			break;
 		}
 

@@ -15,6 +15,7 @@
 
 ///////////////////////////////////////////////////////////////////////////////
 // Tree processing functions
+#if ALLOW_SUBSTRATE_TREE
 
 #if SUBSTRATE_COMPILER_SUPPORTS_STRUCT_FORWARD_DECLARATION
 void FSubstrateTree::UpdateSingleBSDFOperatorCoverageTransmittance(
@@ -188,10 +189,10 @@ void FSubstrateTree::UpdateSingleOperatorCoverageTransmittance(int OpIndex)
 		Op.ThroughputAlongV		= OpA.ThroughputAlongV;
 		Op.TransmittanceAlongN	= OpA.TransmittanceAlongN;
 
-		Op.TopDownRefractionLobeStat = SubstrateWeightLobe(OpA.TopDownRefractionLobeStat, Weight);
+		Op.TopDownRefractionLobeStat = SubstrateWeightLobe(OpA.TopDownRefractionLobeStat, Weight);		// This is used for rough refraction and we weight energy and roughness to make sure coverage from weight node can make rough refraction vanish.
 		Op.TopDownRefractionWorldNormal = OpA.TopDownRefractionWorldNormal * Weight;
 
-		Op.BottomUpRefractionLobeStat = SubstrateWeightLobe(OpA.BottomUpRefractionLobeStat, Weight);
+		Op.BottomUpRefractionLobeStat = SubstrateWeightLobe(OpA.BottomUpRefractionLobeStat, Weight);	// This is used for opaue rough refraction, we scale the lobe to make it vanish in order to have a smooth continuous blur behavior.
 
 		// Coverage does not affect rough refraction data
 		Op.OpaqueRoughRefractThicknessCm  = OpA.OpaqueRoughRefractThicknessCm;
@@ -427,4 +428,38 @@ void FSubstrateTree::UpdateAllBSDFWithBottomUpOperatorVisit_Vertical(
 #undef Op
 #undef CurrentBSDF
 
+#else // ALLOW_SUBSTRATE_TREE
 
+#if SUBSTRATE_COMPILER_SUPPORTS_STRUCT_FORWARD_DECLARATION
+void FSubstrateTree::UpdateSingleBSDFOperatorCoverageTransmittance(
+	FSubstratePixelHeader SubstratePixelHeader,
+	int BSDFIndex,
+	FSubstrateIntegrationSettings Settings,
+	float3 V){}
+#else
+void UpdateSingleBSDFOperatorCoverageTransmittance(
+	inout FSubstrateTree InSubstrateTree,
+	FSubstratePixelHeader SubstratePixelHeader,
+	int BSDFIndex,
+	FSubstrateIntegrationSettings Settings,
+	float3 V){}
+#endif
+
+void FSubstrateTree::UpdateSingleOperatorCoverageTransmittance(
+	int OpIndex){}
+
+void FSubstrateTree::UpdateAllBSDFWithBottomUpOperatorVisit_Weight(
+	int BSDFIndex,
+	int OpIndex,
+	int PreviousIsInputA){}
+
+void FSubstrateTree::UpdateAllBSDFWithBottomUpOperatorVisit_Horizontal(
+	int BSDFIndex,
+	int OpIndex,
+	int PreviousIsInputA){}
+
+void FSubstrateTree::UpdateAllBSDFWithBottomUpOperatorVisit_Vertical(
+	int BSDFIndex,
+	int OpIndex,
+	int PreviousIsInputA){}
+#endif // ALLOW_SUBSTRATE_TREE

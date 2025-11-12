@@ -4,8 +4,6 @@
 
 #include "IPixelStreaming2EditorModule.h"
 #include "IPixelStreaming2RTCModule.h"
-#include "PixelStreaming2Servers.h"
-#include "Widgets/SWindow.h"
 
 #include <atomic>
 
@@ -24,7 +22,7 @@ namespace UE::EditorPixelStreaming2
 		virtual void StopStreaming() override;
 
 		virtual void											StartSignalling() override;
-		virtual void											StopSignalling() override;
+		virtual void											StopSignalling(bool bForce) override;
 		virtual TSharedPtr<UE::PixelStreaming2Servers::IServer> GetSignallingServer() override;
 
 		virtual void	SetSignallingDomain(const FString& InSignallingDomain) override;
@@ -39,6 +37,9 @@ namespace UE::EditorPixelStreaming2
 		virtual FString GetSSLCertificatePath() override { return SSLCertificatePath; }
 		virtual void	SetSSLPrivateKeyPath(const FString& Path) override;
 		virtual FString GetSSLPrivateKeyPath() override { return SSLPrivateKeyPath; }
+		/** End IModuleInterface implementation */
+
+		virtual FString GetEditorStreamerID() const { return EditorStreamerID; }
 
 	private:
 		void InitEditorStreaming(IPixelStreaming2RTCModule& Module);
@@ -46,6 +47,7 @@ namespace UE::EditorPixelStreaming2
 		void MaybeResizeEditor(TSharedPtr<SWindow> RootWindow);
 		void DisableCPUThrottlingSetting();
 		void RestoreCPUThrottlingSetting(bool bForce = false);
+		void StopSignallingAfterFrames(uint8 FrameDelay);
 
 #if WITH_EDITOR
 		void OnBeginPIE(bool bIsSimulating);
@@ -73,6 +75,8 @@ namespace UE::EditorPixelStreaming2
 		FString SSLCertificatePath;
 		//
 		FString SSLPrivateKeyPath;
+
+		FString EditorStreamerID;
 
 		// The streamer used by the PixelStreaming2Editor module
 		TSharedPtr<IPixelStreaming2Streamer> EditorStreamer;

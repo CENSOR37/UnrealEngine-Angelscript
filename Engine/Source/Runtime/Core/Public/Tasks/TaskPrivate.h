@@ -168,10 +168,6 @@ namespace UE::Tasks
 				// store debug name, priority and an adaptor for task execution in low-level task. The task body can't be stored as this task
 				// implementation needs to do some accounting before the task is executed (e.g. maintainance of TLS "current task")
 				LowLevelTasks::ETaskFlags LowLevelTaskFlags = LowLevelTasks::ETaskFlags::DefaultFlags;
-				if (Flags == ETaskFlags::DoNotRunInsideBusyWait)
-				{
-					LowLevelTaskFlags &= ~LowLevelTasks::ETaskFlags::AllowBusyWaiting;
-				}
 				LowLevelTask.Init(InDebugName, InPriority,
 					[
 						this,
@@ -389,6 +385,25 @@ public:
 				return Pipe;
 			}
 
+			// Tries to schedule task execution but has additional tracking to ensure a task is not scheduled more than once. 
+			// This method should only be used when scheduling more than once is allowed/practical (e.g. FTaskEvent).
+			// Returns false if the task has been triggered before or has incomplete dependencies (prerequisites or is blocked by a pipe). 
+			// In the latter case, the task will be automatically scheduled when all dependencies are completed.
+			bool Trigger(uint64 TaskSize)
+			{
+				if (TaskTriggered.exchange(true, std::memory_order_relaxed))
+				{
+					// Task is already launched
+					return false;
+				}
+
+				// Now that we know we have triggered the task (it might not yet be launched/running based on dependencies) it's now in the
+				// task system and can outlive external references, so we need to keep it alive by holding an internal reference. 
+				// It will be released when completed.
+				AddRef();
+				return TryLaunch(TaskSize);
+			}
+
 			// Tries to schedule task execution. Returns false if the task has incomplete dependencies (prerequisites or is blocked by a pipe). 
 			// In this case the task will be automatically scheduled when all dependencies are completed.
 			bool TryLaunch(uint64 TaskSize)
@@ -460,30 +475,6 @@ public:
 			// mimics the old tasks (TaskGraph) behaviour on named threads: waiting for a task on a named thread pulls other tasks from this
 			// named thread queue and executes them
 			CORE_API void WaitWithNamedThreadsSupport();
-
-			// waits until the task is completed or waiting timed out, while executing other tasks
-			UE_DEPRECATED(5.5, "Use Wait instead")
-			bool BusyWait(FTimeout Timeout)
-			{
-				return Wait(Timeout);
-			}
-
-			// waits until the task is completed or the condition returns true, while executing other tasks
-			template<typename ConditionType>
-			UE_DEPRECATED(5.5, "This method will be removed.")
-			bool BusyWait(ConditionType&& Condition)
-			{
-				TaskTrace::FWaitingScope WaitingScope(GetTraceId());
-				TRACE_CPUPROFILER_EVENT_SCOPE(Tasks::BusyWait);
-
-				// ignore the result as we still have to make sure the task is completed upon returning from this function call
-				TryRetractAndExecute(FTimeout::Never());
-
-				LowLevelTasks::BusyWaitUntil(
-					[this, Condition = Forward<ConditionType>(Condition)]{ return IsCompleted() || Condition(); }
-				);
-				return IsCompleted();
-			}
 
 			TaskTrace::FId GetTraceId() const
 			{
@@ -579,7 +570,7 @@ public:
 				TaskTrace::Completed(GetTraceId());
 
 				// In case a thread is waiting on us to perform retraction, now is the time to try retraction again.
-				StateChangeEvent.Notify();
+				StateChangeEvent.NotifyWeak();
 			}
 
 			CORE_API void ClearPipe();
@@ -726,6 +717,9 @@ public:
 			FEventCount StateChangeEvent;
 
 			EExtendedTaskPriority ExtendedPriority; // internal priorities, if any
+
+			// Note: Only ever set when the task is launched from Trigger()
+			std::atomic<bool> TaskTriggered = false;
 
 			std::atomic<uint32> ExecutingThreadId = FThread::InvalidThreadId;
 
@@ -922,13 +916,12 @@ protected:
 		};
 
 		inline constexpr int32 SmallTaskSize = 256;
-		inline constexpr int32 LargeTaskAlignment = 16; // Larger than this will result in very wasteful allocations with MallocBinned2/3
 		using FExecutableTaskAllocator = TLockFreeFixedSizeAllocator_TLSCache<SmallTaskSize, PLATFORM_CACHE_LINE_SIZE>;
 		CORE_API extern FExecutableTaskAllocator SmallTaskAllocator;
 
 		// a separate derived class to add "small task" allocation optimization to both base class specializations
 		template<typename TaskBodyType>
-		class TExecutableTask final : public TExecutableTaskBase<TaskBodyType>
+		class alignas(PLATFORM_CACHE_LINE_SIZE) TExecutableTask final : public TExecutableTaskBase<TaskBodyType>
 		{
 		public:
 			TExecutableTask(const TCHAR* InDebugName, TaskBodyType&& TaskBody, ETaskPriority InPriority, EExtendedTaskPriority InExtendedPriority, ETaskFlags Flags)
@@ -951,13 +944,13 @@ protected:
 				else
 				{
 					TASKGRAPH_VERBOSE_EVENT_SCOPE(TExecutableTask::LargeAlloc);
-					return UE::Private::GMalloc->Malloc(sizeof(TExecutableTask), LargeTaskAlignment);
+					return FMemory::Malloc(sizeof(TExecutableTask), alignof(TExecutableTask));
 				}
 			}
 
 			static void operator delete(void* Ptr, size_t Size)
 			{
-				Size <= SmallTaskSize ? SmallTaskAllocator.Free(Ptr) : UE::Private::GMalloc->Free(Ptr);
+				Size <= SmallTaskSize ? SmallTaskAllocator.Free(Ptr) : FMemory::Free(Ptr);
 			}
 		};
 

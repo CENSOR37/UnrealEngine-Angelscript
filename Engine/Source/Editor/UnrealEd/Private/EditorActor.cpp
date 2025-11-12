@@ -77,15 +77,30 @@
 #include "Subsystems/AssetEditorSubsystem.h"
 #include "SceneInterface.h"
 #include "SDeleteReferencedActorDialog.h"
+#include "DataStorage/Features.h"
 #include "Elements/Interfaces/TypedElementDataStorageCompatibilityInterface.h"
-#include "Elements/Common/EditorDataStorageFeatures.h"
-#include "Elements/Common/EditorDataStorageFeatures.h"
 #include "Elements/Columns/TypedElementVisibilityColumns.h"
 #include "Elements/Columns/TypedElementMiscColumns.h"
 
 #define LOCTEXT_NAMESPACE "UnrealEd.EditorActor"
 
 DEFINE_LOG_CATEGORY_STATIC(LogEditorActor, Log, All);
+
+struct FGarbageEliminationScopeGuard
+{
+	bool PreviousValue;
+
+	FGarbageEliminationScopeGuard(bool bNewValue)
+		: PreviousValue(UObjectBaseUtility::IsGarbageEliminationEnabled())
+	{
+		UObjectBaseUtility::SetGarbageEliminationEnabled(bNewValue);
+	}
+
+	~FGarbageEliminationScopeGuard()
+	{
+		UObjectBaseUtility::SetGarbageEliminationEnabled(PreviousValue);
+	}
+};
 
 static int32 RecomputePoly( ABrush* InOwner, FPoly* Poly )
 {
@@ -834,7 +849,10 @@ bool UUnrealEdEngine::DeleteComponents(const TArray<UActorComponent*>& InCompone
 		LevelEditor.BroadcastComponentsEdited();
 
 		// Remove all references to destroyed components once at the end, instead of once for each component destroyed
-		CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS);
+		{
+			FGarbageEliminationScopeGuard Guard(true);
+			CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS);
+		}
 	}
 
 	// Update the editor component selection if possible
@@ -1239,7 +1257,10 @@ bool UUnrealEdEngine::DeleteActors(const TArray<AActor*>& InActorsToDelete, UWor
 	}
 
 	// Remove all references to destroyed actors once at the end, instead of once for each Actor destroyed
-	CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS);
+	{
+		FGarbageEliminationScopeGuard Guard(true);
+		CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS);
+	}
 
 	LegacySyncBatch.Reset();
 	NoteSelectionChange();
@@ -1489,29 +1510,38 @@ void UUnrealEdEngine::edactReplaceClassWithClass(UWorld* InWorld, UClass* SrcCla
 
 static void SetActorVisibility(AActor* Actor, bool bVisible)
 {
-	using namespace UE::Editor::DataStorage;
-
 	// Save the actor to the transaction buffer to support undo/redo, but do
 	// not call Modify, as we do not want to dirty the actor's package and
 	// we're only editing temporary, transient values
 	SaveToTransactionBuffer(Actor, false);
+	Actor->SetIsTemporarilyHiddenInEditor(!bVisible);
+}
 
-	if (const ICompatibilityProvider* DataStoreCompat = GetDataStorageFeature<ICompatibilityProvider>(CompatibilityFeatureName))
+void UUnrealEdEngine::GetChildHierarchyOfSelectedActor(TArray<AActor*>& OutActorArray, AActor* ParentActor, bool bExcludeSelectedChildren, const TOptional<bool>& bIsFindingHidden)
+{
+	// If the ParentActor is a builder brush or doesn't match the find flag (if it is set), then don't
+	// add it to the array or continue searching the hierarchy
+	if ( !FActorEditorUtils::IsABuilderBrush(ParentActor) )
 	{
-		RowHandle Row = DataStoreCompat->FindRowWithCompatibleObject(Actor);
-		if (ICoreProvider* DataStore = GetMutableDataStorageFeature<ICoreProvider>(StorageFeatureName))
+		// If the actor doesn't match the bIsFindingHidden, we still want to search its children in case they match
+		if( !bIsFindingHidden.IsSet() || ParentActor->IsHiddenEd() == bIsFindingHidden.GetValue() )
 		{
-			FVisibleInEditorColumn* VisibilityColumn = DataStore->GetColumn<FVisibleInEditorColumn>(Row);
-			if (VisibilityColumn)
+			OutActorArray.Add( ParentActor );
+		}
+
+		TArray<AActor*> ActorChildren;
+		ParentActor->GetAttachedActors(ActorChildren, false, false);
+		for (AActor* Child : ActorChildren)
+		{
+			if (!bExcludeSelectedChildren || !GEditor->GetSelectedActors()->IsSelected(Child))
 			{
-				VisibilityColumn->bIsVisibleInEditor = bVisible;
+				GetChildHierarchyOfSelectedActor(OutActorArray, Child, bExcludeSelectedChildren, bIsFindingHidden);
 			}
-			DataStore->AddColumn<FTypedElementSyncBackToWorldTag>(Row);
 		}
 	}
 }
 
-void UUnrealEdEngine::edactHideSelected( UWorld* InWorld )
+void UUnrealEdEngine::Internal_HideSelected( UWorld* InWorld, bool bApplyToChildHierarchy )
 {
 	// Assemble a list of actors to hide.
 	TArray<AActor*> ActorsToHide;
@@ -1519,9 +1549,12 @@ void UUnrealEdEngine::edactHideSelected( UWorld* InWorld )
 	{
 		AActor* Actor = static_cast<AActor*>( *It );
 		checkSlow( Actor->IsA(AActor::StaticClass()) );
-		
-		// Don't consider already hidden actors or the builder brush
-		if ( !FActorEditorUtils::IsABuilderBrush(Actor) && !Actor->IsHiddenEd() )
+
+		if ( bApplyToChildHierarchy )
+		{
+			GetChildHierarchyOfSelectedActor(ActorsToHide, Actor, true, false);
+		}
+		else if ( !FActorEditorUtils::IsABuilderBrush(Actor) && !Actor->IsHiddenEd() )
 		{
 			ActorsToHide.Add( Actor );
 		}
@@ -1567,6 +1600,15 @@ void UUnrealEdEngine::edactHideSelected( UWorld* InWorld )
 	RedrawLevelEditingViewports();
 }
 
+void UUnrealEdEngine::edactHideSelected( UWorld* InWorld )
+{
+	Internal_HideSelected(InWorld, false);
+}
+
+void UUnrealEdEngine::edactHideSelectedHierarchy( UWorld* InWorld )
+{
+	Internal_HideSelected(InWorld, true);
+}
 
 void UUnrealEdEngine::edactHideUnselected( UWorld* InWorld )
 {
@@ -1602,6 +1644,90 @@ void UUnrealEdEngine::edactHideUnselected( UWorld* InWorld )
 	RedrawLevelEditingViewports();
 }
 
+void UUnrealEdEngine::Internal_ToggleSelectedVisibility(UWorld* InWorld, bool bApplyToChildHierarchy)
+{
+	// Assemble a list of actors to operate on.
+	TArray<AActor*> ActorsToConsider;
+	bool bTargetVisibility = true;
+
+	for ( FSelectionIterator It( GetSelectedActorIterator() ) ; It ; ++It )
+	{
+		AActor* Actor = static_cast<AActor*>( *It );
+		checkSlow( Actor->IsA(AActor::StaticClass()) );
+
+		if (!FActorEditorUtils::IsABuilderBrush(Actor))
+		{
+			if ( bApplyToChildHierarchy )
+			{
+				GetChildHierarchyOfSelectedActor(ActorsToConsider, Actor, true);
+			}
+			else
+			{
+				ActorsToConsider.Add( Actor );
+			}
+			bTargetVisibility = bTargetVisibility && Actor->IsHiddenEd();
+		}
+	}
+	
+	// Check BSP to confirm their visibility
+	if ( InWorld )
+	{
+		for ( TArray<ULevel*>::TConstIterator LevelIterator = InWorld->GetLevels().CreateConstIterator(); LevelIterator; ++LevelIterator )
+		{
+			UModel& CurLevelModel = *( ( *LevelIterator )->Model );
+			for ( TArray<FBspSurf>::TIterator SurfaceIterator( CurLevelModel.Surfs ); SurfaceIterator; ++SurfaceIterator )
+			{
+				FBspSurf& CurSurface = *SurfaceIterator;
+				if ( ( CurSurface.PolyFlags & PF_Selected ) )
+				{
+					bTargetVisibility = bTargetVisibility && CurSurface.IsHiddenEd();
+				}
+			}
+		}
+	}
+	
+	// Apply the target visibility to the target actors
+	if ( ActorsToConsider.Num() > 0 )
+	{
+		for( int32 ActorIndex = 0 ; ActorIndex < ActorsToConsider.Num() ; ++ActorIndex )
+		{
+			AActor* Actor = ActorsToConsider[ ActorIndex ];
+			if (Actor->IsHiddenEd() != !bTargetVisibility)
+			{
+				SetActorVisibility(Actor, bTargetVisibility);
+			}
+		}
+	}
+	
+	// Apply the target visibility to BSP
+	if ( InWorld )
+	{
+		for ( TArray<ULevel*>::TConstIterator LevelIterator = InWorld->GetLevels().CreateConstIterator(); LevelIterator; ++LevelIterator )
+		{
+			UModel& CurLevelModel = *( ( *LevelIterator )->Model );
+			for ( TArray<FBspSurf>::TIterator SurfaceIterator( CurLevelModel.Surfs ); SurfaceIterator; ++SurfaceIterator )
+			{
+				FBspSurf& CurSurface = *SurfaceIterator;
+				if ( ( CurSurface.PolyFlags & PF_Selected ) )
+				{
+					CurLevelModel.ModifySurf( SurfaceIterator.GetIndex(), false );
+					CurSurface.bHiddenEdTemporary = !bTargetVisibility;
+				}
+			}
+		}
+	}
+	RedrawLevelEditingViewports();
+}
+
+void UUnrealEdEngine::edactToggleSelectedVisibility(UWorld* InWorld)
+{
+	Internal_ToggleSelectedVisibility(InWorld, false);
+}
+
+void UUnrealEdEngine::edactToggleSelectedHierarchyVisibility(UWorld* InWorld)
+{
+	Internal_ToggleSelectedVisibility(InWorld, true);
+}
 
 void UUnrealEdEngine::edactUnHideAll( UWorld* InWorld )
 {
@@ -1635,20 +1761,31 @@ void UUnrealEdEngine::edactUnHideAll( UWorld* InWorld )
 	RedrawLevelEditingViewports();
 }
 
-
-void UUnrealEdEngine::edactHideSelectedStartup( UWorld* InWorld )
+void UUnrealEdEngine::Internal_HideSelectedStartup( UWorld* InWorld, bool bApplyToChildHierarchy )
 {
 	// Fires ULevel::LevelDirtiedEvent when falling out of scope.
 	FScopedLevelDirtied LevelDirtyCallback;
 
-	// Iterate through all of the selected actors
+	TArray<AActor*> ActorsToHideAtStartup;
 	for ( FSelectionIterator It( GetSelectedActorIterator() ) ; It ; ++It )
 	{
 		AActor* Actor = static_cast<AActor*>( *It );
 		checkSlow( Actor->IsA(AActor::StaticClass()) );
 
+		if ( bApplyToChildHierarchy )
+		{
+			GetChildHierarchyOfSelectedActor(ActorsToHideAtStartup, Actor, true);
+		}
+		else if ( !FActorEditorUtils::IsABuilderBrush(Actor) )
+		{
+			ActorsToHideAtStartup.Add( Actor );
+		}
+	}
+
+	for (AActor* Actor : ActorsToHideAtStartup)
+	{
 		// Set the actor to hide at editor startup, if it's not already set that way
-		if ( !FActorEditorUtils::IsABuilderBrush(Actor) && !Actor->IsHiddenEd() && !Actor->IsHiddenEdAtStartup() )
+		if ( !Actor->IsHiddenEdAtStartup() )
 		{
 			Actor->Modify();
 			Actor->bHiddenEd = true;
@@ -1668,7 +1805,7 @@ void UUnrealEdEngine::edactHideSelectedStartup( UWorld* InWorld )
 				
 				// Set the BSP surface to hide at editor startup, if it's not already set that way
 				const bool bSelected = CurSurface.Actor->IsActorOrSelectionParentSelected() || (CurSurface.PolyFlags & PF_Selected);
-				if (bSelected && !CurSurface.IsHiddenEdAtStartup() && !CurSurface.IsHiddenEd())
+				if (bSelected && !CurSurface.IsHiddenEdAtStartup())
 				{
 					CurLevelModel.Modify(false);
 					CurLevelModel.ModifySurf( SurfaceIterator.GetIndex(), false );
@@ -1681,6 +1818,15 @@ void UUnrealEdEngine::edactHideSelectedStartup( UWorld* InWorld )
 	RedrawLevelEditingViewports();
 }
 
+void UUnrealEdEngine::edactHideSelectedStartup( UWorld* InWorld )
+{
+	Internal_HideSelectedStartup(InWorld, false);
+}
+
+void UUnrealEdEngine::edactHideSelectedHierarchyStartup( UWorld* InWorld )
+{
+	Internal_HideSelectedStartup(InWorld, true);
+}
 
 void UUnrealEdEngine::edactUnHideAllStartup( UWorld* InWorld )
 {
@@ -1726,20 +1872,31 @@ void UUnrealEdEngine::edactUnHideAllStartup( UWorld* InWorld )
 	RedrawLevelEditingViewports();
 }
 
-
-void UUnrealEdEngine::edactUnHideSelectedStartup( UWorld* InWorld )
+void UUnrealEdEngine::Internal_UnHideSelectedStartup( UWorld* InWorld, bool bApplyToChildHierarchy )
 {
 	// Fires ULevel::LevelDirtiedEvent when falling out of scope.
 	FScopedLevelDirtied LevelDirtyCallback;
 
-	// Iterate over all selected actors
+	TArray<AActor*> ActorsToShowAtStartup;
 	for ( FSelectionIterator It( GetSelectedActorIterator() ) ; It ; ++It )
 	{
 		AActor* Actor = static_cast<AActor*>( *It );
 		checkSlow( Actor->IsA(AActor::StaticClass()) );
 
-		// Mark the selected actor as showing at editor startup if it was currently set to be hidden
-		if ( !FActorEditorUtils::IsABuilderBrush(Actor) && Actor->IsHiddenEdAtStartup() )
+		if( bApplyToChildHierarchy )
+		{
+			GetChildHierarchyOfSelectedActor(ActorsToShowAtStartup, Actor, true);
+		}
+		else if ( !FActorEditorUtils::IsABuilderBrush(Actor) )
+		{
+			ActorsToShowAtStartup.Add( Actor );
+		}
+	}
+
+	for (AActor* Actor : ActorsToShowAtStartup)
+	{
+		// Set the actor to show at editor startup, if it's not already set that way
+		if ( Actor->IsHiddenEdAtStartup() )
 		{
 			Actor->Modify();
 			Actor->bHiddenEd = false;
@@ -1772,18 +1929,30 @@ void UUnrealEdEngine::edactUnHideSelectedStartup( UWorld* InWorld )
 	RedrawLevelEditingViewports();
 }
 
-
-void UUnrealEdEngine::edactUnhideSelected( UWorld* InWorld )
+void UUnrealEdEngine::edactUnHideSelectedStartup( UWorld* InWorld )
 {
-	// Assemble a list of actors to hide.
+	Internal_UnHideSelectedStartup(InWorld, false);
+}
+
+void UUnrealEdEngine::edactUnHideSelectedHierarchyStartup( UWorld* InWorld )
+{
+	Internal_UnHideSelectedStartup(InWorld, true);
+}
+
+void UUnrealEdEngine::Internal_UnhideSelected(UWorld* InWorld, bool bApplyToChildHierarchy)
+{
+	// Assemble a list of actors to show.
 	TArray<AActor*> ActorsToShow;
 	for ( FSelectionIterator It( GetSelectedActorIterator() ) ; It ; ++It )
 	{
 		AActor* Actor = static_cast<AActor*>( *It );
 		checkSlow( Actor->IsA(AActor::StaticClass()) );
-		
-		// Don't consider already visible actors or the builder brush
-		if ( !FActorEditorUtils::IsABuilderBrush(Actor) && Actor->IsActorOrSelectionParentSelected() && Actor->IsHiddenEd() )
+
+		if( bApplyToChildHierarchy )
+		{
+			GetChildHierarchyOfSelectedActor(ActorsToShow, Actor, true, true);
+		}
+		else if ( !FActorEditorUtils::IsABuilderBrush(Actor) && Actor->IsHiddenEd() )
 		{
 			ActorsToShow.Add( Actor );
 		}
@@ -1821,6 +1990,16 @@ void UUnrealEdEngine::edactUnhideSelected( UWorld* InWorld )
 		}
 	}
 	RedrawLevelEditingViewports();
+}
+
+void UUnrealEdEngine::edactUnhideSelected( UWorld* InWorld )
+{
+	Internal_UnhideSelected(InWorld, false);
+}
+
+void UUnrealEdEngine::edactUnhideSelectedHierarchy( UWorld* InWorld )
+{
+	Internal_UnhideSelected(InWorld, true);
 }
 
 void UUnrealEdEngine::CreateBSPVisibilityMap(UWorld* InWorld, TMap<AActor*, TArray<int32>>& OutBSPMap, bool& bOutAllVisible  )

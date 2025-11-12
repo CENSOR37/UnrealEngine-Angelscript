@@ -3,11 +3,15 @@
 #pragma once
 
 #include "Misc/NotifyHook.h"
+#include "EditorUndoClient.h"
 #include "SMetaHumanCharacterEditorToolView.h"
+#include "Widgets/DeclarativeSyntaxSupport.h"
 
 struct FContentBrowserItem;
 struct FMetaHumanCharacterAssetsSection;
 struct FMetaHumanCharacterAssetViewItem;
+struct FMetaHumanCharacterAssetViewStatus;
+struct FMetaHumanCharacterAssetViewsPanelStatus;
 struct FMetaHumanObserverChanges;
 class FReply;
 class FUICommandList;
@@ -21,7 +25,10 @@ class UMetaHumanCharacterPipelineSpecification;
 class SMetaHumanCharacterEditorWardrobeToolView
 	: public SMetaHumanCharacterEditorToolView
 	, public FNotifyHook
+	, public FSelfRegisteringEditorUndoClient
 {
+	SLATE_DECLARE_WIDGET(SMetaHumanCharacterEditorWardrobeToolView, SMetaHumanCharacterEditorToolView)
+
 public:
 	SLATE_BEGIN_ARGS(SMetaHumanCharacterEditorWardrobeToolView)
 		{}
@@ -30,6 +37,22 @@ public:
 
 	/** Constructs the widget */
 	void Construct(const FArguments& InArgs, UMetaHumanCharacterEditorWardrobeTool* InTool);
+
+	/** Gets the status parameters of the asset views panel. */
+	FMetaHumanCharacterAssetViewsPanelStatus GetAssetViewsPanelStatus() const;
+
+	/** Sets the status of the asset views panel according to the given parameters. */
+	void SetAssetViewsPanelStatus(const FMetaHumanCharacterAssetViewsPanelStatus& Status);
+
+	/** Gets an array with the status parameters of all the asset views in the panel. */
+	TArray<FMetaHumanCharacterAssetViewStatus> GetAssetViewsStatusArray() const;
+
+	/** Sets the status of the asset views in the panel according to the given array. */
+	void SetAssetViewsStatus(const TArray<FMetaHumanCharacterAssetViewStatus>& StatusArray);
+
+	//~ Begin SMetaHumanCharacterEditorToolView interface
+	virtual const FName& GetToolViewNameID() const override;
+	//~ End of SMetaHumanCharacterEditorToolView interface
 
 protected:
 	//~ Begin SMetaHumanCharacterEditorToolView interface
@@ -41,6 +64,11 @@ protected:
 	virtual void NotifyPreChange(FProperty* PropertyAboutToChange) override;
 	virtual void NotifyPostChange(const FPropertyChangedEvent& PropertyChangedEvent, FProperty* PropertyThatChanged) override;
 	//~ End of FNotifyHook interface
+
+	//~ Begin FSelfRegisteringEditorUndoClient interface
+	virtual void PostUndo(bool bSuccess) override;
+	virtual void PostRedo(bool bSuccess) override;
+	//~ End FSelfRegisteringEditorUndoClient interface
 
 private:
 	/** Creates the section widget for showing the Asset Views panel. */
@@ -61,7 +89,10 @@ private:
 	/** Gets the sections array for the wardrobe asset views panel. */
 	TArray<FMetaHumanCharacterAssetsSection> GetWardrobeAssetViewsSections(const UMetaHumanCharacter* InCharacter, const UMetaHumanCharacterPipelineSpecification* InSpec) const;
 
-	/** True is the item asset is compatible to the given section. */
+	/** True if item is considered valid to be applied in the character */
+	bool IsItemValid(TSharedPtr<FMetaHumanCharacterAssetViewItem> Item) const;
+
+	/** True is the item asset is compatible to the given section. Called when new items are dropped into the wardrobe panel */
 	bool IsItemCompatible(TSharedPtr<FMetaHumanCharacterAssetViewItem> Item, const FMetaHumanCharacterAssetsSection& Section) const;
 
 	/** True is the item asset is checked. */

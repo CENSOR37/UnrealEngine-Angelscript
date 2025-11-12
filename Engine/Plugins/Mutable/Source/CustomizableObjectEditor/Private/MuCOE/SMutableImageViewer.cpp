@@ -180,57 +180,61 @@ void SMutableImageViewer::Construct(const FArguments& InArgs)
 		.Padding(4.0f)
 		.AutoHeight()
 		[
-			SNew(SHorizontalBox)
-			+ SHorizontalBox::Slot()
-			.AutoWidth()
-			.VAlign(VAlign_Center)
-			.Padding(FMargin(4.0f, 4.0f, 4.0f, 4.0f))
+			SNew(SVerticalBox)
+			+ SVerticalBox::Slot()
+			.AutoHeight()
 			[
 				SNew(STextBlock)
 				.Text(this, &SMutableImageViewer::GetImageDescriptionLabel)
 			]
-			+ SHorizontalBox::Slot()
-			.AutoWidth()
-			.VAlign(VAlign_Center)
-			.Padding(FMargin(4.0f, 4.0f, 0.0f, 4.0f))
+
+			+ SVerticalBox::Slot()
+			.AutoHeight()
 			[
-				SNew(STextBlock)
-				.Text(LOCTEXT("ShowLOD","Show LOD: "))
-			]
-			+ SHorizontalBox::Slot()
-			.FillWidth(1.0f)
-			.VAlign(VAlign_Center)
-			.Padding(FMargin(0.0f, 4.0f, 4.0f, 4.0f))
-			[
-				SNew(SNumericEntryBox<int32>)
-				.Visibility(this, &SMutableImageViewer::IsLODSelectionVisible)
-				.AllowSpin(true)
-				.MinValue(0)
-				.MaxValue(this, &SMutableImageViewer::GetImageLODMaxValue)
-				.MinSliderValue(0)
-				.MaxSliderValue(this, &SMutableImageViewer::GetImageLODMaxValue)
-				.Value(this, &SMutableImageViewer::GetCurrentImageLOD)
-				.OnValueChanged(this, &SMutableImageViewer::OnCurrentLODChanged)
-			]
-			+ SHorizontalBox::Slot()
-			.AutoWidth()
-			.Padding(FMargin(4.0f, 4.0f, 4.0f, 4.0f))
-			[
-				SNew(SSegmentedControl<EMutableImageChannels>)
-				.Value(this, &SMutableImageViewer::GetImageChannels)
-				.OnValueChanged(this, &SMutableImageViewer::SetImageChannels)
-				+ SSegmentedControl<EMutableImageChannels>::Slot(EMutableImageChannels::RGBA)
-				.Text(FText::FromString(TEXT("RGBA")))
-				+ SSegmentedControl<EMutableImageChannels>::Slot(EMutableImageChannels::RGB)
-				.Text(FText::FromString(TEXT("RGB")))
-				+ SSegmentedControl<EMutableImageChannels>::Slot(EMutableImageChannels::R)
-				.Text(FText::FromString(TEXT("R")))
-				+ SSegmentedControl<EMutableImageChannels>::Slot(EMutableImageChannels::G)
-				.Text(FText::FromString(TEXT("G")))
-				+ SSegmentedControl<EMutableImageChannels>::Slot(EMutableImageChannels::B)
-				.Text(FText::FromString(TEXT("B")))
-				+ SSegmentedControl<EMutableImageChannels>::Slot(EMutableImageChannels::A)
-				.Text(FText::FromString(TEXT("A")))
+				SNew(SHorizontalBox)
+				+ SHorizontalBox::Slot()
+				.AutoWidth()
+				.VAlign(VAlign_Center)
+				.Padding(FMargin(0, 4.0f, 0.0f, 4.0f))
+				[
+					SNew(STextBlock)
+					.Text(LOCTEXT("ShowLOD","Show LOD "))
+				]
+				+ SHorizontalBox::Slot()
+				.FillWidth(1.0f)
+				.VAlign(VAlign_Center)
+				.Padding(FMargin(0.0f, 4.0f, 4.0f, 4.0f))
+				[
+					SNew(SNumericEntryBox<int32>)
+					.Visibility(this, &SMutableImageViewer::IsLODSelectionVisible)
+					.AllowSpin(true)
+					.MinValue(0)
+					.MaxValue(this, &SMutableImageViewer::GetImageLODMaxValue)
+					.MinSliderValue(0)
+					.MaxSliderValue(this, &SMutableImageViewer::GetImageLODMaxValue)
+					.Value(this, &SMutableImageViewer::GetCurrentImageLOD)
+					.OnValueChanged(this, &SMutableImageViewer::OnCurrentLODChanged)
+				]
+				+ SHorizontalBox::Slot()
+				.AutoWidth()
+				.Padding(FMargin(4.0f, 4.0f, 4.0f, 4.0f))
+				[
+					SNew(SSegmentedControl<EMutableImageChannels>)
+					.Value(this, &SMutableImageViewer::GetImageChannels)
+					.OnValueChanged(this, &SMutableImageViewer::SetImageChannels)
+					+ SSegmentedControl<EMutableImageChannels>::Slot(EMutableImageChannels::RGBA)
+					.Text(FText::FromString(TEXT("RGBA")))
+					+ SSegmentedControl<EMutableImageChannels>::Slot(EMutableImageChannels::RGB)
+					.Text(FText::FromString(TEXT("RGB")))
+					+ SSegmentedControl<EMutableImageChannels>::Slot(EMutableImageChannels::R)
+					.Text(FText::FromString(TEXT("R")))
+					+ SSegmentedControl<EMutableImageChannels>::Slot(EMutableImageChannels::G)
+					.Text(FText::FromString(TEXT("G")))
+					+ SSegmentedControl<EMutableImageChannels>::Slot(EMutableImageChannels::B)
+					.Text(FText::FromString(TEXT("B")))
+					+ SSegmentedControl<EMutableImageChannels>::Slot(EMutableImageChannels::A)
+					.Text(FText::FromString(TEXT("A")))
+				]
 			]
 		]
 
@@ -263,16 +267,16 @@ void SMutableImageViewer::Tick(const FGeometry& AllottedGeometry, const double I
 		{
 			// If the image format is not supported in the editor platform (for instance, it is a mobile-specific format)
 			// convert the mutable image to a generic format so that it can be previewed.
-			TSharedPtr<const mu::FImage> ImageToConvert = MutableImage;
+			TSharedPtr<const UE::Mutable::Private::FImage> ImageToConvert = MutableImage;
 
 			// \TODO: This test is a bit weak
-			if (MutableImage->GetFormat() >= mu::EImageFormat::ASTC_4x4_RGB_LDR
+			if (MutableImage->GetFormat() >= UE::Mutable::Private::EImageFormat::ASTC_4x4_RGB_LDR
 				&&
-				MutableImage->GetFormat() <= mu::EImageFormat::ASTC_10x10_RG_LDR)
+				MutableImage->GetFormat() <= UE::Mutable::Private::EImageFormat::ASTC_10x10_RG_LDR)
 			{
-				mu::FImageOperator ImOp = mu::FImageOperator::GetDefault(mu::FImageOperator::FImagePixelFormatFunc());
+				UE::Mutable::Private::FImageOperator ImOp = UE::Mutable::Private::FImageOperator::GetDefault(UE::Mutable::Private::FImageOperator::FImagePixelFormatFunc());
 				int32 Quality = 4;
-				ImageToConvert = ImOp.ImagePixelFormat(Quality, MutableImage.Get(), mu::GetUncompressedFormat(MutableImage->GetFormat()) );
+				ImageToConvert = ImOp.ImagePixelFormat(Quality, MutableImage.Get(), UE::Mutable::Private::GetUncompressedFormat(MutableImage->GetFormat()) );
 			}
 
 			// Should we extract a single channel?
@@ -301,7 +305,7 @@ void SMutableImageViewer::Tick(const FGeometry& AllottedGeometry, const double I
 }
 
 
-void SMutableImageViewer::SetImage(const TSharedPtr<const mu::FImage>& InMutableImage, int32 CurrentLOD)
+void SMutableImageViewer::SetImage(const TSharedPtr<const UE::Mutable::Private::FImage>& InMutableImage, int32 CurrentLOD)
 {
 	MutableImage = InMutableImage;
 	CurrentVisibleLOD = CurrentLOD;
@@ -326,9 +330,9 @@ FText SMutableImageViewer::GetImageDescriptionLabel() const
 		return FText::FromString(TEXT("No image."));
 	}
 
-	mu::EImageFormat Format = MutableImage->GetFormat();
+	UE::Mutable::Private::EImageFormat Format = MutableImage->GetFormat();
 	FString Label = FString::Printf(TEXT("%s - %d x %d - %d LODs"), 
-		StringCast<TCHAR>(mu::TypeInfo::s_imageFormatName[(size_t)Format]).Get(),
+		StringCast<TCHAR>(UE::Mutable::Private::TypeInfo::s_imageFormatName[(size_t)Format]).Get(),
 		MutableImage->GetSizeX(), 
 		MutableImage->GetSizeY(),
 		MutableImage->GetLODCount() );

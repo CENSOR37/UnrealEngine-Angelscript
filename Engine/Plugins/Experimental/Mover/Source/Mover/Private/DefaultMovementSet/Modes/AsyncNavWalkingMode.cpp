@@ -16,8 +16,25 @@
 #include "MoveLibrary/MovementUtils.h"
 #include "DrawDebugHelpers.h"
 #include "NavigationSystem.h"
+#include "AI/Navigation/PathFollowingAgentInterface.h"
+#include "MoveLibrary/NavMovementUtils.h"
+#include "NavMesh/RecastNavMesh.h"
+#include "VisualLogger/VisualLogger.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(AsyncNavWalkingMode)
+
+#if ENABLE_VISUAL_LOG
+static const FName AsyncWalkModeLogCategory = FName("AsyncNavWalkingMode");
+#endif
+
+namespace AsyncWalkingModeCVars
+{
+	float OverrideRaycastInterval = -1.0f;
+	FAutoConsoleVariableRef CVarOverrideNavProjectionInterval(TEXT("Mover.AsyncNav.OverrideRaycastInterval"), OverrideRaycastInterval, TEXT(""));
+
+	bool bUseNavMeshNormal = false;
+	FAutoConsoleVariableRef CVarUseNavMeshNormal(TEXT("Mover.AsyncNav.UseNavMeshNormal"), bUseNavMeshNormal, TEXT(""));
+}
 
 static const FName MoveWithoutNavMeshSubstepName = "MoveWithoutNavMesh";
 
@@ -33,6 +50,8 @@ UAsyncNavWalkingMode::UAsyncNavWalkingMode()
 	, NavDataInterface(nullptr)
 	, bProjectNavMeshOnBothWorldChannels(true)
 {
+	SharedSettingsClasses.Add(UCommonLegacyMovementSettings::StaticClass());
+	
 	GameplayTags.AddTag(Mover_IsOnGround);
 	GameplayTags.AddTag(Mover_IsNavWalking);
 }
@@ -120,7 +139,7 @@ void UAsyncNavWalkingMode::GenerateMove_Implementation(const FMoverTickStartData
 
 	if (TurnGenerator)
 	{
-		OutProposedMove.AngularVelocity = ITurnGeneratorInterface::Execute_GetTurn(TurnGenerator, IntendedOrientation_WorldSpace, StartState, *StartingSyncState, TimeStep, OutProposedMove, SimBlackboard);
+		OutProposedMove.AngularVelocityDegrees = ITurnGeneratorInterface::Execute_GetTurn(TurnGenerator, IntendedOrientation_WorldSpace, StartState, *StartingSyncState, TimeStep, OutProposedMove, SimBlackboard);
 	}
 }
 
@@ -131,6 +150,7 @@ void UAsyncNavWalkingMode::SimulationTick_Implementation(const FSimulationTickPa
 	const UMoverComponent* MoverComp = Cast<UMoverComponent>(GetMoverComponent());
 	if (!MoverComp || !NavMoverComponent.IsValid() || !CommonLegacySettings.IsValid())
 	{
+		OutputState.MovementEndState.bEndedWithNoChanges = true;
 		return;
 	}
 
@@ -153,14 +173,8 @@ void UAsyncNavWalkingMode::SimulationTick_Implementation(const FSimulationTickPa
 	OutputSyncState.MoveDirectionIntent = (ProposedMove.bHasDirIntent ? ProposedMove.DirectionIntent : FVector::ZeroVector);
 
 	const FRotator StartingOrient = StartingSyncState->GetOrientation_WorldSpace();
-	FRotator TargetOrient = StartingOrient;
-
-	// Apply orientation changes (if any)
-	if (!UMovementUtils::IsAngularVelocityZero(ProposedMove.AngularVelocity))
-	{
-		TargetOrient += (ProposedMove.AngularVelocity * DeltaSeconds);
-	}
-
+	
+	const FRotator TargetOrient = UMovementUtils::ApplyAngularVelocityToRotator(StartingOrient, ProposedMove.AngularVelocityDegrees, DeltaSeconds);
 
 	const FVector StartingFeetLocation = NavMoverComponent->GetFeetLocationAt(StartingSyncState->GetLocation_WorldSpace());
 	FVector TargetFeetLocation = StartingFeetLocation + (ProposedMove.LinearVelocity * DeltaSeconds);
@@ -238,23 +252,33 @@ void UAsyncNavWalkingMode::SimulationTick_Implementation(const FSimulationTickPa
 		}
 		
 		// Find the point on the NavMesh
-		bool bHasNavigationData = false;
+		bool bFoundPointOnNavMesh = false;
 
 		if (NavDataInterface.IsValid())
 		{
-			if (bSlideAlongNavMeshEdge && CachedNavLocation.HasNodeRef())
+			const IPathFollowingAgentInterface* PathFollowingAgent = NavMoverComponent->GetPathFollowingAgent();
+			const bool bIsOnNavLink = PathFollowingAgent && PathFollowingAgent->IsFollowingNavLink();
+			
+			if (bSlideAlongNavMeshEdge && !bIsOnNavLink)
 			{
+				FNavLocation StartingNavFloorLocation;
 				bool bHasValidCachedNavLocation = NavDataInterface->IsNodeRefValid(CachedNavLocation.NodeRef);
+
+				// If we don't have a valid CachedNavLocation lets try finding the NavFloor where we're currently at and use that otherwise we can just use our CachedNavLocation
 				if (!bHasValidCachedNavLocation)
 				{
-					bHasValidCachedNavLocation = FindNavFloor(TargetFeetLocation, OUT CachedNavLocation, NavDataInterface.Get());
+					bHasValidCachedNavLocation = FindNavFloor(StartingFeetLocation, OUT StartingNavFloorLocation, NavDataInterface.Get());
+				}
+				else
+				{
+					StartingNavFloorLocation = CachedNavLocation;
 				}
 
 				if (bHasValidCachedNavLocation)
 				{
-					bHasNavigationData = NavDataInterface->FindMoveAlongSurface(CachedNavLocation, TargetFeetLocation, OUT DestNavLocation);
+					bFoundPointOnNavMesh = NavDataInterface->FindMoveAlongSurface(StartingNavFloorLocation, TargetFeetLocation, OUT DestNavLocation);
 
-					if (bHasNavigationData)
+					if (bFoundPointOnNavMesh)
 					{
 						TargetFeetLocation = UMovementUtils::ProjectToGravityFloor(DestNavLocation.Location, UpDirection) + UMovementUtils::GetGravityVerticalComponent(TargetFeetLocation, UpDirection);
 					}
@@ -262,11 +286,11 @@ void UAsyncNavWalkingMode::SimulationTick_Implementation(const FSimulationTickPa
 			}
 			else
 			{
-				bHasNavigationData = FindNavFloor(TargetFeetLocation, OUT DestNavLocation, NavDataInterface.Get());
+				bFoundPointOnNavMesh = FindNavFloor(TargetFeetLocation, OUT DestNavLocation, NavDataInterface.Get());
 			}
 		}
 
-		if (!bHasNavigationData)
+		if (!bFoundPointOnNavMesh)
 		{
 			// Can't find nav mesh at this location, so we need to do something else
 			switch (BehaviorOffNavMesh)
@@ -296,7 +320,7 @@ void UAsyncNavWalkingMode::SimulationTick_Implementation(const FSimulationTickPa
 					break;
 			}
 
-			CaptureFinalState(LocationInProgress, RotationInProgress.Rotator(), MoveRecord, OutputSyncState);
+			CaptureOutputState(*StartingSyncState, LocationInProgress, RotationInProgress.Rotator(), MoveRecord, ProposedMove.AngularVelocityDegrees, OutputSyncState, OutputState);
 			return;
 		}
 
@@ -353,7 +377,7 @@ void UAsyncNavWalkingMode::SimulationTick_Implementation(const FSimulationTickPa
 		MoveRecord.SetDeltaSeconds((Params.TimeStep.StepMs - OutputState.MovementEndState.RemainingMs) * 0.001f);
 	}
 
-	CaptureFinalState(LocationInProgress, RotationInProgress.Rotator(), MoveRecord, OutputSyncState);
+	CaptureOutputState(*StartingSyncState, LocationInProgress, RotationInProgress.Rotator(), MoveRecord, ProposedMove.AngularVelocityDegrees, OutputSyncState, OutputState);
 }
 
 bool UAsyncNavWalkingMode::FindNavFloor(const FVector& TestLocation, FNavLocation& OutNavFloorLocation, const INavigationDataInterface* NavData) const
@@ -438,23 +462,6 @@ void UAsyncNavWalkingMode::FindBestNavMeshLocation(const FVector& TraceStart, co
 	TArray<FHitResult> MultiTraceHits;
 	GetWorld()->LineTraceMultiByChannel(MultiTraceHits, TraceStart, TraceEnd, ECC_WorldStatic, Params, ResponseParams);
 
-	struct FCompareFHitResultNavMeshTrace
-	{
-		explicit FCompareFHitResultNavMeshTrace(const FVector& inSourceLocation) : SourceLocation(inSourceLocation)
-		{
-		}
-
-		FORCEINLINE bool operator()(const FHitResult& A, const FHitResult& B) const
-		{
-			const float ADistSqr = (SourceLocation - A.ImpactPoint).SizeSquared();
-			const float BDistSqr = (SourceLocation - B.ImpactPoint).SizeSquared();
-
-			return (ADistSqr < BDistSqr);
-		}
-
-		const FVector& SourceLocation;
-	};
-
 	struct FRemoveNotBlockingResponseNavMeshTrace
 	{
 		FRemoveNotBlockingResponseNavMeshTrace(bool bInCheckOnlyWorldStatic) : bCheckOnlyWorldStatic(bInCheckOnlyWorldStatic) {}
@@ -483,12 +490,36 @@ void UAsyncNavWalkingMode::FindBestNavMeshLocation(const FVector& TraceStart, co
 	MultiTraceHits.RemoveAllSwap(FRemoveNotBlockingResponseNavMeshTrace(!bProjectNavMeshOnBothWorldChannels), EAllowShrinking::No);
 	if (MultiTraceHits.Num() > 0)
 	{
-		// Sort the hits by the closest to our origin.
-		MultiTraceHits.Sort(FCompareFHitResultNavMeshTrace(TargetNavLocation));
+		FVector UpDirection = GetMoverComponent()->GetUpDirection();
+		MultiTraceHits.Sort([UpDirection](const FHitResult& A, const FHitResult& B)
+		{
+			return A.ImpactPoint.Dot(UpDirection) > B.ImpactPoint.Dot(UpDirection);
+		});
 
 		// Cache the closest hit and treat it as a blocking hit (we used an overlap to get all the world static hits so we could sort them ourselves)
 		OutHitResult = MultiTraceHits[0];
 		OutHitResult.bBlockingHit = true;
+	}
+
+#if ENABLE_VISUAL_LOG
+	const float DebugNormalLength = 50.0f;
+	UE_VLOG_SEGMENT(GetMoverComponent(), AsyncWalkModeLogCategory, Display, TraceStart, TraceEnd, FColor::Green, TEXT(""));
+	for (int i = 0; i < MultiTraceHits.Num(); i++)
+	{
+		UE_VLOG_SPHERE(GetMoverComponent(), "AsyncNavWalkingMode", Display, MultiTraceHits[i].ImpactPoint, i == 0 ? 5.0f : 2.5f, i == 0 ? FColor::Red : FColor::Yellow, TEXT("%i"), i);
+		UE_VLOG_ARROW(GetMoverComponent(), "AsyncNavWalkingMode", Display, MultiTraceHits[i].ImpactPoint, (MultiTraceHits[i].ImpactPoint + DebugNormalLength * MultiTraceHits[i].ImpactNormal), i == 0 ? FColor::Red : FColor::Yellow, TEXT(""));
+	}
+#endif // ENABLE_VISUAL_LOG
+
+	if (AsyncWalkingModeCVars::bUseNavMeshNormal && CachedNavLocation.HasNodeRef() && MultiTraceHits.Num() > 0)
+	{
+		FVector NavMeshNormal;
+		if (NavMovementUtils::CalculateNavMeshNormal(CachedNavLocation, NavMeshNormal, NavDataInterface.Get(), GetMoverComponent()))
+		{
+			OutHitResult.ImpactNormal = NavMeshNormal;
+			OutHitResult.Normal = NavMeshNormal;
+			UE_VLOG_ARROW(GetMoverComponent(), "AsyncNavWalkingMode", Display, OutHitResult.ImpactPoint, (OutHitResult.ImpactPoint + DebugNormalLength * OutHitResult.ImpactNormal), FColor::Magenta, TEXT("NavMeshNormal"));
+		}
 	}
 }
 
@@ -519,6 +550,7 @@ FVector UAsyncNavWalkingMode::ProjectLocationFromNavMesh(float DeltaSeconds, con
 		CachedProjectedNavMeshHitResult.TraceEnd == TraceEnd);
 
 	// Check periodically or if we have no information about our last floor result
+	UE_VLOG_SPHERE(GetMoverComponent(), AsyncWalkModeLogCategory, Display, TargetNavLocation, 5.0f, FColor::Blue, TEXT("TargetNavLocation"));
 	NavMeshProjectionTimer -= DeltaSeconds;
 	if (NavMeshProjectionTimer <= 0.0f || !bHasValidFloorResult)
 	{
@@ -558,12 +590,13 @@ FVector UAsyncNavWalkingMode::ProjectLocationFromNavMesh(float DeltaSeconds, con
 		// Wrap around to maintain same relative offset to tick time changes.
 		// Prevents large framerate spikes from aligning multiple characters to the same frame (if they start staggered, they will now remain staggered).
 		float ModTime = 0.f;
-		if (NavMeshProjectionInterval > UE_SMALL_NUMBER)
+		float Interval = AsyncWalkingModeCVars::OverrideRaycastInterval >= 0.0f ? AsyncWalkingModeCVars::OverrideRaycastInterval : NavMeshProjectionInterval;
+		if (Interval > UE_SMALL_NUMBER)
 		{
-			ModTime = FMath::Fmod(-NavMeshProjectionTimer, NavMeshProjectionInterval);
+			ModTime = FMath::Fmod(-NavMeshProjectionTimer, Interval);
 		}
 
-		NavMeshProjectionTimer = NavMeshProjectionInterval - ModTime;
+		NavMeshProjectionTimer = Interval - ModTime;
 	}
 
 	// Project to last plane we found.
@@ -576,7 +609,8 @@ FVector UAsyncNavWalkingMode::ProjectLocationFromNavMesh(float DeltaSeconds, con
 		}
 		else
 		{
-			const FVector ProjectedPoint = FMath::LinePlaneIntersection(TraceStart, TraceEnd, CachedProjectedNavMeshHitResult.ImpactPoint, CachedProjectedNavMeshHitResult.Normal);
+			const FVector ProjectedPoint = FMath::LinePlaneIntersection(TraceStart, TraceEnd, CachedProjectedNavMeshHitResult.ImpactPoint, CachedProjectedNavMeshHitResult.ImpactNormal);
+			UE_VLOG_SPHERE(GetMoverComponent(), "AsyncNavWalkingMode", Display, ProjectedPoint, 2.5f, FColor::Orange, TEXT("ProjectedPoint"));
 			FVector::FReal ProjectedVertical = ProjectedPoint.Dot(UpDirection);
 
 			// Limit to not be too far above or below NavMesh location
@@ -627,7 +661,7 @@ void UAsyncNavWalkingMode::OnUnregistered()
 	Super::OnUnregistered();
 }
 
-void UAsyncNavWalkingMode::CaptureFinalState(const FVector FinalLocation, const FRotator FinalRotation, const FMovementRecord& Record, FMoverDefaultSyncState& OutputSyncState) const
+void UAsyncNavWalkingMode::CaptureOutputState(const FMoverDefaultSyncState& StartSyncState, const FVector& FinalLocation, const FRotator& FinalRotation, const FMovementRecord& Record, const FVector& AngularVelocityDegrees, FMoverDefaultSyncState& OutputSyncState, FMoverTickEndData& TickEndData) const
 {
 	UMoverBlackboard* SimBlackboard = GetMoverComponent()->GetSimBlackboard_Mutable();
 
@@ -638,6 +672,10 @@ void UAsyncNavWalkingMode::CaptureFinalState(const FVector FinalLocation, const 
 	OutputSyncState.SetTransforms_WorldSpace(FinalLocation,
 		FinalRotation,
 		Record.GetRelevantVelocity(),
+		AngularVelocityDegrees,
 		nullptr);	// no movement base
+
+	TickEndData.MovementEndState.bEndedWithNoChanges = OutputSyncState.IsNearlyEqual(StartSyncState);
 }
+
 

@@ -1,6 +1,9 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "MetaHumanBatchMenuExtensions.h"
+#include "AssetDefinition.h"
+#include "AssetDefinitionRegistry.h"
+#include "AssetTypeActions/AssetDefinition_SoundBase.h"
 #include "ContentBrowserMenuContexts.h"
 #include "IContentBrowserSingleton.h"
 #include "ContentBrowserModule.h"
@@ -185,6 +188,7 @@ namespace MetaHumanBatchMenuExtension
 
 		BatchContext.TargetSkeletonOrSkeletalMesh = ExportAnimSequenceSettings->ExportSettings.TargetSkeletonOrSkeletalMesh;
 		BatchContext.CurveInterpolation = ExportAnimSequenceSettings->ExportSettings.CurveInterpolation;
+		BatchContext.bRemoveRedundantKeys = ExportAnimSequenceSettings->ExportSettings.bRemoveRedundantKeys;
 		BatchContext.bOverrideAssets = ExportAnimSequenceSettings->ExportSettings.bOverwriteAssets;
 
 		// Run batch operation
@@ -221,6 +225,7 @@ namespace MetaHumanBatchMenuExtension
 		}
 
 		BatchContext.CurveInterpolation = ExportLevelSequenceSettings->ExportSettings.CurveInterpolation;
+		BatchContext.bRemoveRedundantKeys = ExportLevelSequenceSettings->ExportSettings.bRemoveRedundantKeys;
 		BatchContext.TargetMetaHuman = ExportLevelSequenceSettings->ExportSettings.TargetMetaHumanClass;
 		BatchContext.bExportCamera  = ExportLevelSequenceSettings->ExportSettings.bExportCamera;
 		BatchContext.bExportAudioTrack = ExportLevelSequenceSettings->ExportSettings.bExportAudioTrack;
@@ -259,6 +264,7 @@ namespace MetaHumanBatchMenuExtension
 		BatchContext.AudioChannelIndex = SpeechToAnimSequenceProcessingSettings->ProcessingSettings.AudioChannelIndex;
 		BatchContext.TargetSkeletonOrSkeletalMesh = SpeechToAnimSequenceProcessingSettings->ExportSettings.TargetSkeletonOrSkeletalMesh;
 		BatchContext.CurveInterpolation = SpeechToAnimSequenceProcessingSettings->ExportSettings.CurveInterpolation;
+		BatchContext.bRemoveRedundantKeys = SpeechToAnimSequenceProcessingSettings->ExportSettings.bRemoveRedundantKeys;
 		BatchContext.bOverrideAssets = SpeechToAnimSequenceProcessingSettings->ExportSettings.bOverwriteAssets;
 		BatchContext.AudioDrivenAnimationSolveOverrides = SpeechToAnimSequenceProcessingSettings->ProcessingSettings.SolveOverrides;
 		BatchContext.AudioDrivenAnimationOutputControls = SpeechToAnimSequenceProcessingSettings->ProcessingSettings.OutputControls;
@@ -302,6 +308,7 @@ namespace MetaHumanBatchMenuExtension
 		BatchContext.bMixAudioChannels = SpeechToLevelSequenceSettings->ProcessingSettings.bMixAudioChannels;
 		BatchContext.AudioChannelIndex = SpeechToLevelSequenceSettings->ProcessingSettings.AudioChannelIndex;
 		BatchContext.CurveInterpolation = SpeechToLevelSequenceSettings->ExportSettings.CurveInterpolation;
+		BatchContext.bRemoveRedundantKeys = SpeechToLevelSequenceSettings->ExportSettings.bRemoveRedundantKeys;
 		BatchContext.TargetMetaHuman = SpeechToLevelSequenceSettings->ExportSettings.TargetMetaHumanClass;
 		BatchContext.bExportCamera  = SpeechToLevelSequenceSettings->ExportSettings.bExportCamera;
 		BatchContext.bExportAudioTrack = SpeechToLevelSequenceSettings->ExportSettings.bExportAudioTrack;
@@ -422,10 +429,10 @@ void FMetaHumanBatchMenuExtensions::AddSoundWaveMenuExtensions()
 {
 	FToolMenuOwnerScoped OwnerScoped(this);
 
-	UToolMenu* Menu = UE::ContentBrowser::ExtendToolMenu_AssetContextMenu(USoundWave::StaticClass());
-
-	FToolMenuSection& Section = Menu->FindOrAddSection("GetAssetActions");
-	Section.AddDynamicEntry(NAME_None, FNewToolMenuSectionDelegate::CreateLambda([this](FToolMenuSection& InSection)
+	const UAssetDefinition* AssetDefinition = UAssetDefinitionRegistry::Get()->GetAssetDefinitionForClass(USoundWave::StaticClass());
+	FToolMenuSection* Section = CastChecked<UAssetDefinition_SoundAssetBase>(AssetDefinition)->FindSoundContextMenuSection("Sound");
+	check(Section);
+	Section->AddDynamicEntry(NAME_None, FNewToolMenuSectionDelegate::CreateLambda([this](FToolMenuSection& InSection)
 	{
 		InSection.AddSubMenu("SoundWave_ProcessMetaHumanPerformanceSubMenu",
 			LOCTEXT("ProcessMetaHumanPerformanceSubMenu", "MetaHuman Performance"),

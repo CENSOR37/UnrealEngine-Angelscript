@@ -15,9 +15,11 @@
 #include "MassObserverManager.generated.h"
 
 
+struct FMassObserverExecutionContext;
 struct FMassEntityManager;
 struct FMassArchetypeEntityCollection;
 class UMassProcessor;
+class UMassObserverProcessor;
 namespace UE::Mass
 {
 	struct FProcessingContext;
@@ -99,7 +101,7 @@ struct FMassObserverManager
 
 	bool HasObserversForComposition(const FMassArchetypeCompositionDescriptor& Composition, const EMassObservedOperation Operation) const
 	{
-		return HasObserversForBitSet(Composition.Fragments, Operation) || HasObserversForBitSet(Composition.Tags, Operation);
+		return HasObserversForBitSet(Composition.GetFragments(), Operation) || HasObserversForBitSet(Composition.GetTags(), Operation);
 	}
 
 	/** @return whether there are observers watching affected elements */
@@ -120,12 +122,12 @@ struct FMassObserverManager
 	/** @return whether there are observers watching affected elements */
 	bool OnPostCompositionAdded(const FMassEntityHandle Entity, const FMassArchetypeCompositionDescriptor& Composition)
 	{
-		return OnCompositionChanged(Entity, Composition, EMassObservedOperation::Add);
+		return OnCompositionChanged(Entity, Composition, EMassObservedOperation::AddElement);
 	}
 	/** @return whether there are observers watching affected elements */
 	bool OnPreCompositionRemoved(const FMassEntityHandle Entity, const FMassArchetypeCompositionDescriptor& Composition)
 	{
-		return OnCompositionChanged(Entity, Composition, EMassObservedOperation::Remove);
+		return OnCompositionChanged(Entity, Composition, EMassObservedOperation::RemoveElement);
 	}
 
 protected:
@@ -140,7 +142,7 @@ protected:
 		UE_NONCOPYABLE(FCollectionRefOrHandle);
 
 		static FMassArchetypeEntityCollection DummyCollection;
-explicit FCollectionRefOrHandle(FMassEntityHandle InEntityHandle)
+		explicit FCollectionRefOrHandle(FMassEntityHandle InEntityHandle)
 			: EntityHandle(InEntityHandle)
 			, EntityCollection(DummyCollection)
 		{	
@@ -186,8 +188,11 @@ public:
 		return OnCompositionChanged(Entity, FMassArchetypeCompositionDescriptor(MoveTemp(BitSet)), Operation, ProcessingContext);
 	}
 
-	MASSENTITY_API void AddObserverInstance(const UScriptStruct& ElementType, const EMassObservedOperation Operation, UMassProcessor& ObserverProcessor);
-	MASSENTITY_API void RemoveObserverInstance(const UScriptStruct& ElementType, const EMassObservedOperation Operation, UMassProcessor& ObserverProcessor);
+	MASSENTITY_API void AddObserverInstance(TNotNull<const UScriptStruct*> ElementType, EMassObservedOperationFlags OperationFlags, TNotNull<UMassProcessor*> ObserverProcessor);
+	MASSENTITY_API void AddObserverInstance(const UScriptStruct& ElementType, EMassObservedOperation Operation, UMassProcessor& ObserverProcessor);
+	MASSENTITY_API void AddObserverInstance(TNotNull<UMassObserverProcessor*> ObserverProcessor);
+	MASSENTITY_API void RemoveObserverInstance(TNotNull<const UScriptStruct*> ElementType, EMassObservedOperationFlags OperationFlags, TNotNull<UMassProcessor*> ObserverProcessor);
+	MASSENTITY_API void RemoveObserverInstance(const UScriptStruct& ElementType, EMassObservedOperation Operation, UMassProcessor& ObserverProcessor);
 
 	MASSENTITY_API void ReleaseCreationHandle(UE::Mass::ObserverManager::FCreationNotificationHandle InCreationNotificationHandle);
 
@@ -204,18 +209,14 @@ protected:
 	friend UE::Mass::ObserverManager::FBufferedCreationNotificationExecutioner;
 
 	static MASSENTITY_API void HandleElementsImpl(UE::Mass::FProcessingContext& ProcessingContext, TConstArrayView<FMassArchetypeEntityCollection> EntityCollections
-		, TArrayView<const UScriptStruct*> ObservedTypes, FMassObserversMap& HandlersContainer);
-
-	static void HandleFragmentsImpl(UE::Mass::FProcessingContext& ProcessingContext, const FMassArchetypeEntityCollection& EntityCollection
-		, TArrayView<const UScriptStruct*> ObservedTypes, FMassObserversMap& HandlersContainer)
-	{
-		HandleElementsImpl(ProcessingContext, {EntityCollection}, ObservedTypes, HandlersContainer);
-	}
+		, FMassObserverExecutionContext&& ObserverContext, FMassObserversMap& HandlersContainer);
 
 	/** Coalesces all the elements observed in all the collections and executes all the observers at once */
-	MASSENTITY_API bool OnCollectionsCreatedImpl(UE::Mass::FProcessingContext& ProcessingContext, TArray<FMassArchetypeEntityCollection>&& EntityCollections);
+	MASSENTITY_API bool OnCollectionsCreatedImpl(UE::Mass::FProcessingContext& ProcessingContext, TConstArrayView<FMassArchetypeEntityCollection> EntityCollections);
 
 	MASSENTITY_API void OnPostFork(EForkProcessRole);
+
+	MASSENTITY_API void OnModulePackagesUnloaded(TConstArrayView<UPackage*> Packages);
 
 	//TSharedRef<FObserverLock> GetOrMakeObserverLock(TConstArrayView<FMassEntityHandle> ReservedEntities, FMassArchetypeEntityCollection&& EntityCollection);
 	MASSENTITY_API TSharedRef<FObserverLock> GetOrMakeObserverLock();
@@ -258,6 +259,8 @@ protected:
 	UPROPERTY()
 	FMassObserversMap TagObservers[(uint8)EMassObservedOperation::MAX];
 
+	FDelegateHandle ModulesUnloadedHandle;
+
 	/** 
 	 * The owning EntityManager. No need for it to be a UPROPERTY since by design we don't support creation of 
 	 * FMassObserverManager outside a FMassEntityManager instance 
@@ -286,7 +289,16 @@ public:
 protected:
 	UE_DEPRECATED(5.6, "Use HandleElementsImpl instead.")
 	MASSENTITY_API void HandleSingleEntityImpl(const UScriptStruct& FragmentType, const FMassArchetypeEntityCollection& EntityCollection, FMassObserversMap& HandlersContainer);
-	
+	UE_DEPRECATED(5.7, "Use the implementation with the FMassObserverExecutionContext parameter")
+	static void HandleElementsImpl(UE::Mass::FProcessingContext& ProcessingContext, TConstArrayView<FMassArchetypeEntityCollection> EntityCollections
+		, TArrayView<const UScriptStruct*> ObservedTypes, FMassObserversMap& HandlersContainer);
+	UE_DEPRECATED(5.7, "Use the HandleElementsImpl implementation with the FMassObserverExecutionContext parameter")
+	static void HandleFragmentsImpl(UE::Mass::FProcessingContext& ProcessingContext, const FMassArchetypeEntityCollection& EntityCollection
+		, TArrayView<const UScriptStruct*> ObservedTypes, FMassObserversMap& HandlersContainer);
+
+	UE_DEPRECATED(5.7, "Rvalue ref implementation is no longer available, it didn't do anything special. Please use the other OnCollectionsCreatedImpl implementation instead.")
+	MASSENTITY_API bool OnCollectionsCreatedImpl(UE::Mass::FProcessingContext& ProcessingContext, TArray<FMassArchetypeEntityCollection>&& EntityCollections);
+
 	friend UE::Mass::ObserverManager::FDeprecationHelper;
 };
 

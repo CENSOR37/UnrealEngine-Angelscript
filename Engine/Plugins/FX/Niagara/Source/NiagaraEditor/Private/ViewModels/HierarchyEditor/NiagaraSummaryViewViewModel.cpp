@@ -20,6 +20,8 @@
 #include "ToolMenu.h"
 #include "Widgets/Text/SInlineEditableTextBlock.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(NiagaraSummaryViewViewModel)
+
 #define LOCTEXT_NAMESPACE "NiagaraSummaryViewHierarchyEditor"
 
 bool GetIsFromBaseEmitter(const FVersionedNiagaraEmitter& Emitter, FHierarchyElementIdentity SummaryItemIdentity)
@@ -71,6 +73,7 @@ void UNiagaraHierarchyEventHandler::Initialize(const FNiagaraEventScriptProperti
 {
 	FHierarchyElementIdentity EventHandlerIdentity;
 	EventHandlerIdentity.Guids.Add(EventHandler.Script->GetUsageId());
+	EventHandlerIdentity.Guids.Add(EventHandler.SourceEmitterID);
 	SetIdentity(EventHandlerIdentity);
 }
 
@@ -184,17 +187,17 @@ FString FNiagaraFunctionViewModel::ToString() const
 	return TEXT("Unknown");
 }
 
-FHierarchyElementViewModel::FCanPerformActionResults FNiagaraFunctionViewModel::IsEditableByUser()
+FHierarchyElementViewModel::FResultWithUserFeedback FNiagaraFunctionViewModel::IsEditableByUser()
 {
 	if(bIsDynamicInput)
 	{
-		FCanPerformActionResults CanEditResults(false);
-		CanEditResults.CanPerformMessage = LOCTEXT("DynamicInputCantBeDragged", "You can not drag entire Dynamic Inputs. Either drag the entire module input, or individual inputs of the Dynamic Input");
+		FResultWithUserFeedback CanEditResults(false);
+		CanEditResults.UserFeedback = LOCTEXT("DynamicInputCantBeDragged", "You can not drag entire Dynamic Inputs. Either drag the entire module input, or individual inputs of the Dynamic Input");
 		return CanEditResults;
 	}
 	
-	FCanPerformActionResults CanEditResults(IsFromBaseEmitter() == false);
-	CanEditResults.CanPerformMessage = CanEditResults.bCanPerform == false ? LOCTEXT("ModuleIsFromBaseEmitter", "This module was added in the parent emitter and can not be edited.") : FText::GetEmpty();
+	FResultWithUserFeedback CanEditResults(IsFromBaseEmitter() == false);
+	CanEditResults.UserFeedback = CanEditResults.bResult == false ? LOCTEXT("ModuleIsFromBaseEmitter", "This module was added in the parent emitter and can not be edited.") : FText::GetEmpty();
 	return CanEditResults;
 }
 
@@ -241,7 +244,7 @@ void FNiagaraFunctionViewModel::RefreshChildrenDataInternal()
 	RefreshChildrenInputs(false);
 }
 
-void FNiagaraFunctionViewModel::RefreshChildrenInputs(bool bClearCache) const
+void FNiagaraFunctionViewModel::RefreshChildrenInputs(bool bClearCache)
 {
 	TWeakObjectPtr<UNiagaraNodeFunctionCall> FunctionNodeWeak = GetFunctionCallNode();
 	if(FunctionNodeWeak.IsValid())
@@ -320,7 +323,7 @@ void FNiagaraFunctionViewModel::RefreshChildrenInputs(bool bClearCache) const
 
 				for(const FNiagaraVariable& Variable : AssignmentNode->GetAssignmentTargets())
 				{
-					const bool bChildExists = GetDataMutable()->GetChildrenMutable().ContainsByPredicate([Variable, bClearCache, this](UHierarchyElement* Candidate)
+					const bool bChildExists = GetData()->GetChildren().ContainsByPredicate([Variable, bClearCache, this](UHierarchyElement* Candidate)
 					{
 						if(UNiagaraHierarchyAssignmentInput* AssignmentInput = Cast<UNiagaraHierarchyAssignmentInput>(Candidate))
 						{
@@ -341,9 +344,9 @@ void FNiagaraFunctionViewModel::RefreshChildrenInputs(bool bClearCache) const
 	}
 }
 
-FHierarchyElementViewModel::FCanPerformActionResults FNiagaraFunctionViewModel::CanDropOnInternal(TSharedPtr<FHierarchyElementViewModel> NiagaraHierarchyItemViewModelBase, EItemDropZone ItemDropZone)
+FHierarchyElementViewModel::FResultWithUserFeedback FNiagaraFunctionViewModel::CanDropOnInternal(TSharedPtr<FHierarchyElementViewModel> NiagaraHierarchyItemViewModelBase, EItemDropZone ItemDropZone)
 {
-	if(IsEditableByUser().bCanPerform == false)
+	if(IsEditableByUser().bResult == false)
 	{
 		return false;
 	}
@@ -351,34 +354,24 @@ FHierarchyElementViewModel::FCanPerformActionResults FNiagaraFunctionViewModel::
 	// we don't allow any items to be added directly onto the module as it's self managing
 	if(ItemDropZone == EItemDropZone::OntoItem)
 	{
-		FCanPerformActionResults Results(false);
-		Results.CanPerformMessage = LOCTEXT("CanDropOnModuleDragMessage", "You can not add any items to a module directly. Please create a category, which can contain arbitrary items.");
+		FResultWithUserFeedback Results(false);
+		Results.UserFeedback = LOCTEXT("CanDropOnModuleDragMessage", "You can not add any items to a module directly. Please create a category, which can contain arbitrary items.");
 		return Results;
 	}
 	
 	return FHierarchyItemViewModel::CanDropOnInternal(NiagaraHierarchyItemViewModelBase, ItemDropZone);
 }
 
-const UHierarchySection* FNiagaraFunctionViewModel::GetSectionInternal() const
-{
-	if(bIsForHierarchy)
-	{
-		return nullptr;
-	}
-
-	return Section.IsValid() ? Section.Get() : nullptr;
-}
-
-FHierarchyElementViewModel::FCanPerformActionResults FNiagaraModuleInputViewModel::CanDropOnInternal(TSharedPtr<FHierarchyElementViewModel> DraggedItem, EItemDropZone ItemDropZone)
+FHierarchyElementViewModel::FResultWithUserFeedback FNiagaraModuleInputViewModel::CanDropOnInternal(TSharedPtr<FHierarchyElementViewModel> DraggedItem, EItemDropZone ItemDropZone)
 {
 	// if the input isn't editable, we don't allow any drops on/above/below the item.
 	// Even though it technically works, the merge process will only re-add the item at the end and not preserve order so there is no point in allowing dropping above/below
-	if(IsEditableByUser().bCanPerform == false)
+	if(IsEditableByUser().bResult == false)
 	{
 		return false;
 	}
 
-	FCanPerformActionResults AllowDrop(false);
+	FResultWithUserFeedback AllowDrop(false);
 	
 	TSharedPtr<FHierarchyElementViewModel> TargetDropItem = AsShared();
 
@@ -395,14 +388,14 @@ FHierarchyElementViewModel::FCanPerformActionResults FNiagaraModuleInputViewMode
 				if(DraggedItem->GetData()->GetChildren().Num() > 0)
 				{
 					FText BaseMessage = LOCTEXT("DroppingInputOnInputWillEmptyChildren", "Input {0} has child inputs. Dropping the input here will remove these children as we only allow nested inputs one level deep.");
-					AllowDrop.CanPerformMessage = FText::FormatOrdered(BaseMessage, DraggedItem->ToStringAsText());
-					AllowDrop.bCanPerform = true;
+					AllowDrop.UserFeedback = FText::FormatOrdered(BaseMessage, DraggedItem->ToStringAsText());
+					AllowDrop.bResult = true;
 				}
 				else
 				{
 					FText BaseMessage = LOCTEXT("DroppingInputOnInputNestedChild", "This will nest input {0} under input {1}");
-					AllowDrop.CanPerformMessage = FText::FormatOrdered(BaseMessage, DraggedItem->ToStringAsText(), TargetDropItem->ToStringAsText());
-					AllowDrop.bCanPerform = true;
+					AllowDrop.UserFeedback = FText::FormatOrdered(BaseMessage, DraggedItem->ToStringAsText(), TargetDropItem->ToStringAsText());
+					AllowDrop.bResult = true;
 				}
 			}
 		}
@@ -411,7 +404,7 @@ FHierarchyElementViewModel::FCanPerformActionResults FNiagaraModuleInputViewMode
 			// if the dragged item is an input, we generally allow above/below, even for nested child inputs
 			if(DraggedItem->GetData()->IsA<UNiagaraHierarchyModuleInput>())
 			{
-				AllowDrop.bCanPerform = true;
+				AllowDrop.bResult = true;
 			}
 			else
 			{
@@ -427,33 +420,12 @@ FHierarchyElementViewModel::FCanPerformActionResults FNiagaraModuleInputViewMode
 	return AllowDrop;
 }
 
-void FNiagaraModuleInputViewModel::OnDroppedOnInternal(TSharedPtr<FHierarchyElementViewModel> DroppedItem, EItemDropZone ItemDropZone)
+void FNiagaraModuleInputViewModel::PostAddFixup()
 {
-	if(ItemDropZone != EItemDropZone::OntoItem)
+	// If our new parent is an input, we empty out our own inputs as we only allow 1 layer of child inputs
+	if(Parent.Pin()->GetData()->IsA<UNiagaraHierarchyModuleInput>())
 	{
-		return FHierarchyItemViewModel::OnDroppedOnInternal(DroppedItem, ItemDropZone);
-	}
-	else
-	{
-		FScopedTransaction Transaction(LOCTEXT("Transaction_AddedChildInput", "Added child input"));
-		HierarchyViewModel->GetHierarchyRoot()->Modify();
-
-		// we empty out the children as technically you can drag a parent input onto another input now. We don't take these child-child inputs with us as we only allow child inputs 1 layer deep
-		if(DroppedItem->IsForHierarchy() == false)
-		{
-			TSharedRef<FHierarchyElementViewModel> AddedItemViewModel = DuplicateToThis(DroppedItem);
-			AddedItemViewModel->GetChildrenMutable().Empty();
-			AddedItemViewModel->SyncViewModelsToData();
-		}
-		else
-		{
-			TSharedRef<FHierarchyElementViewModel> ReparentedViewModel = ReparentToThis(DroppedItem);
-			ReparentedViewModel->GetChildrenMutable().Empty();
-			ReparentedViewModel->SyncViewModelsToData();
-		}
-
-		HierarchyViewModel->RefreshHierarchyView();
-		HierarchyViewModel->RefreshSourceView();
+		GetDataMutable()->GetChildrenMutable().Empty();
 	}
 }
 
@@ -486,7 +458,7 @@ TOptional<FInputData> FNiagaraModuleInputViewModel::GetInputData() const
 	return InputDataCache;
 }
 
-bool FNiagaraModuleInputViewModel::CanHaveChildren() const
+FHierarchyElementViewModel::FResultWithUserFeedback FNiagaraModuleInputViewModel::CanHaveChildren() const
 {
 	// we generally allow children inputs in the source view
 	if(IsForHierarchy() == false)
@@ -494,13 +466,26 @@ bool FNiagaraModuleInputViewModel::CanHaveChildren() const
 		return true;
 	}
 
-	// we allow module inputs to have children inputs one layer deep
-	if(Parent.IsValid() && Parent.Pin()->GetData()->IsA<UNiagaraHierarchyModuleInput>())
-	{
-		return false;
-	}
-
 	return true;
+}
+
+FHierarchyElementViewModel::FResultWithUserFeedback FNiagaraModuleInputViewModel::CanContainInternal(TSubclassOf<UHierarchyElement> InHierarchyElementType)
+{
+	// We support nested inputs up to 1 layer deep
+	if(InHierarchyElementType->IsChildOf<UNiagaraHierarchyModuleInput>())
+	{
+		if(Parent.IsValid() && Parent.Pin()->GetData()->IsA<UNiagaraHierarchyModuleInput>())
+		{
+			FResultWithUserFeedback CanContainResult(false);
+			FText BaseMessage = LOCTEXT("InputOnInputNestedChildTooDeep", "Can't nest new input {0} under input {1}.\nChildren inputs can only have one layer of depth! Add it to the parent input!");
+			CanContainResult.UserFeedback = FText::FormatOrdered(BaseMessage, InHierarchyElementType->GetDisplayNameText(), ToStringAsText());
+			return CanContainResult;
+		}
+				
+		return true;
+	}
+	
+	return false;
 }
 
 FString FNiagaraModuleInputViewModel::ToString() const
@@ -574,17 +559,17 @@ FText FNiagaraModuleInputViewModel::GetSummaryInputNameOverride() const
 	return GetData<UNiagaraHierarchyModuleInput>()->GetDisplayNameOverride();
 }
 
-FHierarchyElementViewModel::FCanPerformActionResults FNiagaraModuleInputViewModel::IsEditableByUser()
+FHierarchyElementViewModel::FResultWithUserFeedback FNiagaraModuleInputViewModel::IsEditableByUser()
 {
-	FCanPerformActionResults CanEditResults(IsFromBaseEmitter() == false);
-	CanEditResults.CanPerformMessage = CanEditResults.bCanPerform == false ? LOCTEXT("ModuleInputIsFromBaseEmitter", "This input was added in the parent emitter and can not be edited.") : FText::GetEmpty();
+	FResultWithUserFeedback CanEditResults(IsFromBaseEmitter() == false);
+	CanEditResults.UserFeedback = CanEditResults.bResult == false ? LOCTEXT("ModuleInputIsFromBaseEmitter", "This input was added in the parent emitter and can not be edited.") : FText::GetEmpty();
 
-	if(bIsForHierarchy && CanEditResults.bCanPerform == true)
+	if(bIsForHierarchy && CanEditResults.bResult == true)
 	{
 		if(Parent.Pin()->GetData()->IsA<UNiagaraHierarchyModule>())
 		{
-			CanEditResults.bCanPerform = false;
-			CanEditResults.CanPerformMessage = LOCTEXT("ModuleCanOnlyBeEditedDirectly", "This input can not be modified as it is inherent part of its parent module. Add this input separately if you want to modify it.");
+			CanEditResults.bResult = false;
+			CanEditResults.UserFeedback = LOCTEXT("ModuleCanOnlyBeEditedDirectly", "This input can not be modified as it is inherent part of its parent module. Add this input separately if you want to modify it.");
 		}
 	}
 	
@@ -710,11 +695,11 @@ TArray<FHierarchyElementIdentity> FNiagaraModuleInputViewModel::GetNativeChildIn
 	return ChildIdentities;
 }
 
-FHierarchyElementViewModel::FCanPerformActionResults FNiagaraAssignmentInputViewModel::CanDropOnInternal(TSharedPtr<FHierarchyElementViewModel> DraggedItem, EItemDropZone ItemDropZone)
+FHierarchyElementViewModel::FResultWithUserFeedback FNiagaraAssignmentInputViewModel::CanDropOnInternal(TSharedPtr<FHierarchyElementViewModel> DraggedItem, EItemDropZone ItemDropZone)
 {
 	// if the input isn't editable, we don't allow any drops on/above/below the item.
 	// Even though it technically works, the merge process will only re-add the item at the end and not preserve order.
-	if(IsEditableByUser().bCanPerform == false)
+	if(IsEditableByUser().bResult == false)
 	{
 		return false;
 	}
@@ -776,17 +761,17 @@ void FNiagaraAssignmentInputViewModel::ClearCache() const
 	SummaryViewModel->ClearFunctionCallNodeCache(GetData()->GetPersistentIdentity().Guids[0]);
 }
 
-FHierarchyElementViewModel::FCanPerformActionResults FNiagaraAssignmentInputViewModel::IsEditableByUser()
+FHierarchyElementViewModel::FResultWithUserFeedback FNiagaraAssignmentInputViewModel::IsEditableByUser()
 {
-	FCanPerformActionResults CanEditResults(IsFromBaseEmitter() == false);
-	CanEditResults.CanPerformMessage = CanEditResults.bCanPerform == false ? LOCTEXT("ModuleInputIsFromBaseEmitter", "This input was added in the parent emitter and can not be edited.") : FText::GetEmpty();
+	FResultWithUserFeedback CanEditResults(IsFromBaseEmitter() == false);
+	CanEditResults.UserFeedback = CanEditResults.bResult == false ? LOCTEXT("ModuleInputIsFromBaseEmitter", "This input was added in the parent emitter and can not be edited.") : FText::GetEmpty();
 
-	if(bIsForHierarchy && CanEditResults.bCanPerform == true)
+	if(bIsForHierarchy && CanEditResults.bResult == true)
 	{
 		if(Parent.Pin()->GetData()->IsA<UNiagaraHierarchyModule>())
 		{
-			CanEditResults.bCanPerform = false;
-			CanEditResults.CanPerformMessage = LOCTEXT("ModuleCanOnlyBeEditedDirectly", "This input can not be modified as it is inherent part of its parent module. Add this input separately if you want to modify it.");
+			CanEditResults.bResult = false;
+			CanEditResults.UserFeedback = LOCTEXT("ModuleCanOnlyBeEditedDirectly", "This input can not be modified as it is inherent part of its parent module. Add this input separately if you want to modify it.");
 		}
 	}
 	
@@ -817,10 +802,10 @@ bool FNiagaraHierarchySummaryCategoryViewModel::IsFromBaseEmitter() const
 	return IsFromBaseEmitterCache.GetValue();
 }
 
-FHierarchyElementViewModel::FCanPerformActionResults FNiagaraHierarchySummaryCategoryViewModel::IsEditableByUser()
+FHierarchyElementViewModel::FResultWithUserFeedback FNiagaraHierarchySummaryCategoryViewModel::IsEditableByUser()
 {
-	FCanPerformActionResults CanEditResults(IsFromBaseEmitter() == false);
-	CanEditResults.CanPerformMessage = CanEditResults.bCanPerform == false ? LOCTEXT("CategoryIsFromBaseEmitter", "This category was added in the parent emitter and can not be edited. You can add new items.") : FText::GetEmpty();
+	FResultWithUserFeedback CanEditResults(IsFromBaseEmitter() == false);
+	CanEditResults.UserFeedback = CanEditResults.bResult == false ? LOCTEXT("CategoryIsFromBaseEmitter", "This category was added in the parent emitter and can not be edited. You can add new items.") : FText::GetEmpty();
 	return CanEditResults;
 }
 
@@ -842,10 +827,10 @@ bool FNiagaraHierarchyPropertyViewModel::DoesExternalDataStillExist(const UHiera
 	return PropertyObjectMap.Contains(GetData()->GetPersistentIdentity().Guids[0]);
 }
 
-FHierarchyElementViewModel::FCanPerformActionResults FNiagaraHierarchyPropertyViewModel::IsEditableByUser()
+FHierarchyElementViewModel::FResultWithUserFeedback FNiagaraHierarchyPropertyViewModel::IsEditableByUser()
 {
-	FCanPerformActionResults CanEditResults(IsFromBaseEmitter() == false);
-	CanEditResults.CanPerformMessage = CanEditResults.bCanPerform == false ? LOCTEXT("ObjectPropertyIsFromBaseEmitter", "This property was added in the parent emitter and can not be edited.") : FText::GetEmpty();
+	FResultWithUserFeedback CanEditResults(IsFromBaseEmitter() == false);
+	CanEditResults.UserFeedback = CanEditResults.bResult == false ? LOCTEXT("ObjectPropertyIsFromBaseEmitter", "This property was added in the parent emitter and can not be edited.") : FText::GetEmpty();
 	return CanEditResults;
 }
 
@@ -903,16 +888,11 @@ void FNiagaraHierarchyRendererViewModel::RefreshChildrenDataInternal()
 	GetDataMutable()->GetChildrenMutable().Append(NewChildren);
 }
 
-FHierarchyElementViewModel::FCanPerformActionResults FNiagaraHierarchyRendererViewModel::IsEditableByUser()
+FHierarchyElementViewModel::FResultWithUserFeedback FNiagaraHierarchyRendererViewModel::IsEditableByUser()
 {
-	FCanPerformActionResults CanEditResults(IsFromBaseEmitter() == false);
-	CanEditResults.CanPerformMessage = CanEditResults.bCanPerform == false ? LOCTEXT("RendererIsFromBaseEmitter", "This renderer was added in the parent emitter and can not be edited.") : FText::GetEmpty();
+	FResultWithUserFeedback CanEditResults(IsFromBaseEmitter() == false);
+	CanEditResults.UserFeedback = CanEditResults.bResult == false ? LOCTEXT("RendererIsFromBaseEmitter", "This renderer was added in the parent emitter and can not be edited.") : FText::GetEmpty();
 	return CanEditResults;
-}
-
-const UHierarchySection* FNiagaraHierarchyRendererViewModel::GetSectionInternal() const
-{
-	return Section.IsValid() ? Section.Get() : nullptr;
 }
 
 FString FNiagaraHierarchyEmitterPropertiesViewModel::ToString() const
@@ -931,16 +911,11 @@ bool FNiagaraHierarchyEmitterPropertiesViewModel::IsFromBaseEmitter() const
 	return IsFromBaseEmitterCache.GetValue();
 }
 
-FHierarchyElementViewModel::FCanPerformActionResults FNiagaraHierarchyEmitterPropertiesViewModel::IsEditableByUser()
+FHierarchyElementViewModel::FResultWithUserFeedback FNiagaraHierarchyEmitterPropertiesViewModel::IsEditableByUser()
 {
-	FCanPerformActionResults CanEditResults(IsFromBaseEmitter() == false);
-	CanEditResults.CanPerformMessage = CanEditResults.bCanPerform == false ? LOCTEXT("EmitterPropertiesIsFromBaseEmitter", "These emitter properties were added in the parent emitter and can not be edited.") : FText::GetEmpty();
+	FResultWithUserFeedback CanEditResults(IsFromBaseEmitter() == false);
+	CanEditResults.UserFeedback = CanEditResults.bResult == false ? LOCTEXT("EmitterPropertiesIsFromBaseEmitter", "These emitter properties were added in the parent emitter and can not be edited.") : FText::GetEmpty();
 	return CanEditResults;
-}
-
-const UHierarchySection* FNiagaraHierarchyEmitterPropertiesViewModel::GetSectionInternal() const
-{
-	return Section.IsValid() ? Section.Get() : nullptr;
 }
 
 FString FNiagaraHierarchyEventHandlerViewModel::ToString() const
@@ -1038,21 +1013,11 @@ void FNiagaraHierarchyEventHandlerViewModel::RefreshChildrenDataInternal()
 	GetDataMutable()->GetChildrenMutable().Append(NewChildren);
 }
 
-FHierarchyElementViewModel::FCanPerformActionResults FNiagaraHierarchyEventHandlerViewModel::IsEditableByUser()
+FHierarchyElementViewModel::FResultWithUserFeedback FNiagaraHierarchyEventHandlerViewModel::IsEditableByUser()
 {
-	FCanPerformActionResults CanEditResults(IsFromBaseEmitter() == false);
-	CanEditResults.CanPerformMessage = CanEditResults.bCanPerform == false ? LOCTEXT("EventHandlerIsFromBaseEmitter", "This event handler was added in the parent emitter and can not be edited.") : FText::GetEmpty();
+	FResultWithUserFeedback CanEditResults(IsFromBaseEmitter() == false);
+	CanEditResults.UserFeedback = CanEditResults.bResult == false ? LOCTEXT("EventHandlerIsFromBaseEmitter", "This event handler was added in the parent emitter and can not be edited.") : FText::GetEmpty();
 	return CanEditResults;
-}
-
-const UHierarchySection* FNiagaraHierarchyEventHandlerViewModel::GetSectionInternal() const
-{
-	if(Section.IsValid())
-	{
-		return Section.Get();
-	}
-
-	return nullptr;
 }
 
 UNiagaraRendererProperties* FNiagaraHierarchyRendererViewModel::GetRendererProperties() const
@@ -1150,10 +1115,10 @@ void FNiagaraHierarchyEventHandlerPropertiesViewModel::RefreshChildrenDataIntern
 	GetDataMutable()->GetChildrenMutable().Append(NewPropertiesChildren);
 }
 
-FHierarchyElementViewModel::FCanPerformActionResults FNiagaraHierarchyEventHandlerPropertiesViewModel::IsEditableByUser()
+FHierarchyElementViewModel::FResultWithUserFeedback FNiagaraHierarchyEventHandlerPropertiesViewModel::IsEditableByUser()
 {
-	FCanPerformActionResults CanEditResults(IsFromBaseEmitter() == false);
-	CanEditResults.CanPerformMessage = CanEditResults.bCanPerform == false ? LOCTEXT("EventHandlerPropertiesIsFromBaseEmitter", "This property item was added in the parent emitter and can not be edited.") : FText::GetEmpty();
+	FResultWithUserFeedback CanEditResults(IsFromBaseEmitter() == false);
+	CanEditResults.UserFeedback = CanEditResults.bResult == false ? LOCTEXT("EventHandlerPropertiesIsFromBaseEmitter", "This property item was added in the parent emitter and can not be edited.") : FText::GetEmpty();
 	return CanEditResults;
 }
 
@@ -1253,16 +1218,11 @@ void FNiagaraHierarchySimStageViewModel::RefreshChildrenDataInternal()
 	GetDataMutable()->GetChildrenMutable().Append(NewChildren);
 }
 
-FHierarchyElementViewModel::FCanPerformActionResults FNiagaraHierarchySimStageViewModel::IsEditableByUser()
+FHierarchyElementViewModel::FResultWithUserFeedback FNiagaraHierarchySimStageViewModel::IsEditableByUser()
 {
-	FCanPerformActionResults CanEditResults(IsFromBaseEmitter() == false);
-	CanEditResults.CanPerformMessage = CanEditResults.bCanPerform == false ? LOCTEXT("SimStageIsFromBaseEmitter", "This simulation stage was added in the parent emitter and can not be edited.") : FText::GetEmpty();
+	FResultWithUserFeedback CanEditResults(IsFromBaseEmitter() == false);
+	CanEditResults.UserFeedback = CanEditResults.bResult == false ? LOCTEXT("SimStageIsFromBaseEmitter", "This simulation stage was added in the parent emitter and can not be edited.") : FText::GetEmpty();
 	return CanEditResults;
-}
-
-const UHierarchySection* FNiagaraHierarchySimStageViewModel::GetSectionInternal() const
-{
-	return Section.IsValid() ? Section.Get() : nullptr;
 }
 
 FString FNiagaraHierarchySimStagePropertiesViewModel::ToString() const
@@ -1339,10 +1299,10 @@ void FNiagaraHierarchySimStagePropertiesViewModel::RefreshChildrenDataInternal()
 	GetDataMutable()->GetChildrenMutable().Append(NewPropertiesChildren);
 }
 
-FHierarchyElementViewModel::FCanPerformActionResults FNiagaraHierarchySimStagePropertiesViewModel::IsEditableByUser()
+FHierarchyElementViewModel::FResultWithUserFeedback FNiagaraHierarchySimStagePropertiesViewModel::IsEditableByUser()
 {
-	FCanPerformActionResults CanEditResults(IsFromBaseEmitter() == false);
-	CanEditResults.CanPerformMessage = CanEditResults.bCanPerform == false ? LOCTEXT("RendererPropertiesIsFromBaseEmitter", "This renderer's properties were added in the parent emitter and can not be edited.") : FText::GetEmpty();
+	FResultWithUserFeedback CanEditResults(IsFromBaseEmitter() == false);
+	CanEditResults.UserFeedback = CanEditResults.bResult == false ? LOCTEXT("RendererPropertiesIsFromBaseEmitter", "This renderer's properties were added in the parent emitter and can not be edited.") : FText::GetEmpty();
 	return CanEditResults;
 }
 
@@ -1421,12 +1381,83 @@ void UNiagaraSummaryViewViewModel::PrepareSourceItems(UHierarchyRoot* SourceRoot
 	TSharedPtr<FNiagaraEmitterViewModel> EmitterViewModel = EmitterViewModelWeak.Pin();
 
 	TArray<UHierarchyElement*> NewItems;
-	TArray<UHierarchySection*> NewSections;
+	TArray<UHierarchySection*> Sections;
 	
 	FunctionCallCache.Empty();
-		
-	// we keep track of all category items (modules etc.) belonging to a certain usage so we can set the sections later 
-	TMap<ENiagaraScriptUsage, TArray<UNiagaraHierarchyModule*>> UsageMap;
+
+	const FName EmitterSpawnSectionName = "Emitter Spawn";
+	const FName EmitterUpdateSectionName = "Emitter Update";
+	const FName ParticleSpawnSectionName = "Particle Spawn";
+	const FName ParticleUpdateSectionName = "Particle Update";
+	const FName EventsSectionName = "Events";
+	const FName SimStagesSectionName = "Sim Stages";
+	const FName RenderersSectionName = "Renderers";
+	
+	TMap<ENiagaraScriptUsage, FName> ScriptUsageSectionNameMap;
+	ScriptUsageSectionNameMap.Add(ENiagaraScriptUsage::EmitterSpawnScript, EmitterSpawnSectionName);
+	ScriptUsageSectionNameMap.Add(ENiagaraScriptUsage::EmitterUpdateScript, EmitterUpdateSectionName);
+	ScriptUsageSectionNameMap.Add(ENiagaraScriptUsage::ParticleSpawnScript, ParticleSpawnSectionName);
+	ScriptUsageSectionNameMap.Add(ENiagaraScriptUsage::ParticleUpdateScript, ParticleUpdateSectionName);
+
+	TMap<FName, FName> ScriptUsageSectionIconMap;
+	ScriptUsageSectionIconMap.Add(ScriptUsageSectionNameMap[ENiagaraScriptUsage::EmitterSpawnScript], "NiagaraEditor.Emitter.SpawnIcon");
+	ScriptUsageSectionIconMap.Add(ScriptUsageSectionNameMap[ENiagaraScriptUsage::EmitterUpdateScript], "NiagaraEditor.Emitter.UpdateIcon");
+	ScriptUsageSectionIconMap.Add(ScriptUsageSectionNameMap[ENiagaraScriptUsage::ParticleSpawnScript], "NiagaraEditor.Particle.SpawnIcon");
+	ScriptUsageSectionIconMap.Add(ScriptUsageSectionNameMap[ENiagaraScriptUsage::ParticleUpdateScript], "NiagaraEditor.Particle.UpdateIcon");
+	ScriptUsageSectionIconMap.Add(EventsSectionName, "NiagaraEditor.EventIcon");
+	ScriptUsageSectionIconMap.Add(SimStagesSectionName, "NiagaraEditor.SimulationStageIcon");
+	ScriptUsageSectionIconMap.Add(RenderersSectionName, "NiagaraEditor.RenderIcon");
+	
+	auto CreateAndInitializeSectionData = [this, SourceRoot, &Sections](FName SectionName) -> UHierarchySection*
+	{
+		UHierarchySection* Section = nullptr;
+
+		auto* FoundHierarchySection = SourceRoot->GetSectionDataMutable().FindByPredicate([SectionName](UHierarchySection* Candidate)
+		{
+			return Candidate->GetSectionName().IsEqual(SectionName);
+		});
+
+		if(FoundHierarchySection == nullptr)
+		{
+			Section = NewObject<UHierarchySection>(SourceRoot, GetSectionDataClass());
+			Section->SetSectionName(SectionName);
+			SourceRoot->GetSectionDataMutable().Add(Section);
+		}
+		else
+		{
+			Section = *FoundHierarchySection;
+		}
+
+		ensure(Section);
+		Sections.Add(Section);
+		return Section;
+	};
+	
+	for(auto& SectionNamePair : ScriptUsageSectionNameMap)
+	{
+		CreateAndInitializeSectionData(SectionNamePair.Value);
+	}
+	
+	CreateAndInitializeSectionData(EventsSectionName);
+	CreateAndInitializeSectionData(SimStagesSectionName);
+	CreateAndInitializeSectionData(RenderersSectionName);
+
+	// We create the view models now
+	SourceRootViewModel->SyncViewModelsToData();
+	
+	TMap<FName, TSharedPtr<FHierarchySectionViewModel>> SectionViewModelMap;
+	TMap<FName, int32> SectionElementCountMap;
+	for(TSharedPtr<FHierarchySectionViewModel> SectionViewModel : SourceRootViewModel->GetSectionViewModels())
+	{
+		SectionViewModelMap.Add(SectionViewModel->GetSectionName(), SectionViewModel);
+	}
+
+	// Now we set their images
+	for(const auto& SectionViewModelMapEntry : SectionViewModelMap)
+	{
+		SectionViewModelMapEntry.Value->SetSectionImage(FNiagaraEditorStyle::Get().GetBrush(ScriptUsageSectionIconMap[SectionViewModelMapEntry.Key]));
+	}
+	
 	// we keep track of renderers & sim stages here for the same reasons
 	TArray<UNiagaraHierarchyRenderer*> HierarchyRenderers;
 	TArray<UNiagaraHierarchySimStage*> HierarchySimStages;
@@ -1446,8 +1477,7 @@ void UNiagaraSummaryViewViewModel::PrepareSourceItems(UHierarchyRoot* SourceRoot
 	NewItems.Add(EmitterProperties);
 	
 	// We create hierarchy modules here. We attempt to maintain as many previous elements as possible in order to maintain UI state
-	TArray<UNiagaraNodeFunctionCall*> ModuleNodes = FNiagaraStackGraphUtilities::GetAllModuleNodes(EmitterViewModel.ToSharedRef());
-	for(UNiagaraNodeFunctionCall* ModuleNode : ModuleNodes)
+	for(UNiagaraNodeFunctionCall* ModuleNode : FNiagaraStackGraphUtilities::GetAllModuleNodes(EmitterViewModel.ToSharedRef()))
 	{
 		// we skip over sim stage modules here as we want to add them to their respective sim stage group items instead
 		if(SimStageModules.Contains(ModuleNode) || EventHandlerModules.Contains(ModuleNode))
@@ -1455,21 +1485,27 @@ void UNiagaraSummaryViewViewModel::PrepareSourceItems(UHierarchyRoot* SourceRoot
 			continue;
 		}
 		
-		UNiagaraHierarchyModule* HierarchyModule = SourceRoot->AddChild<UNiagaraHierarchyModule>();		
-		HierarchyModule->Initialize(*ModuleNode);		
-		
-		NewItems.Add(HierarchyModule);
-		UsageMap.FindOrAdd(FNiagaraStackGraphUtilities::GetOutputNodeUsage(*ModuleNode)).Add(HierarchyModule);
-	}
+		ENiagaraScriptUsage ScriptUsage = FNiagaraStackGraphUtilities::GetOutputNodeUsage(*ModuleNode);
 
-	const TArray<FNiagaraEventScriptProperties> ScriptProperties = EmitterViewModel->GetEmitter().GetEmitterData()->GetEventHandlers();
-	for(const FNiagaraEventScriptProperties& ScriptPropertiesItem : ScriptProperties)
+		UNiagaraHierarchyModule* HierarchyModule = SourceRoot->AddChild<UNiagaraHierarchyModule>();
+		HierarchyModule->Initialize(*ModuleNode);		
+		NewItems.Add(HierarchyModule);
+		
+		if(TSharedPtr<FHierarchySectionViewModel> SectionViewModel = SectionViewModelMap[ScriptUsageSectionNameMap[ScriptUsage]])
+		{
+			FDataHierarchyElementMetaData_SectionAssociation* SectionAssociation = HierarchyModule->FindOrAddMetaDataOfType<FDataHierarchyElementMetaData_SectionAssociation>();
+			SectionAssociation->Section = Cast<UHierarchySection>(SectionViewModel->GetData());
+			SectionElementCountMap.FindOrAdd(SectionViewModel->GetSectionName())++;
+		}
+	}
+	
+	for(const FNiagaraEventScriptProperties& ScriptPropertiesItem : EmitterViewModel->GetEmitter().GetEmitterData()->GetEventHandlers())
 	{
 		UNiagaraHierarchyEventHandler* HierarchyEventHandler = nullptr;
 		FHierarchyElementIdentity EventHandlerIdentity;
 		EventHandlerIdentity.Guids.Add(ScriptPropertiesItem.Script->GetUsageId());
 		EventHandlerIdentity.Guids.Add(ScriptPropertiesItem.SourceEmitterID);
-
+		
 		auto* FoundItem = SourceRoot->GetChildrenMutable().FindByPredicate([EventHandlerIdentity](UHierarchyElement* ItemBase)
 		{
 			return ItemBase->GetPersistentIdentity() == EventHandlerIdentity;
@@ -1487,11 +1523,17 @@ void UNiagaraSummaryViewViewModel::PrepareSourceItems(UHierarchyRoot* SourceRoot
 		
 		NewItems.Add(HierarchyEventHandler);
 		HierarchyEventHandlers.Add(HierarchyEventHandler);
+		
+		if(TSharedPtr<FHierarchySectionViewModel> SectionViewModel = SectionViewModelMap[EventsSectionName])
+		{
+			FDataHierarchyElementMetaData_SectionAssociation* SectionAssociation = HierarchyEventHandler->FindOrAddMetaDataOfType<FDataHierarchyElementMetaData_SectionAssociation>();
+			SectionAssociation->Section = Cast<UHierarchySection>(SectionViewModel->GetData());
+			SectionElementCountMap.FindOrAdd(SectionViewModel->GetSectionName())++;
+		}
 	}
 
 	// We add sim stages here
-	const TArray<UNiagaraSimulationStageBase*>& SimStages = EmitterViewModel->GetEmitter().GetEmitterData()->GetSimulationStages();
-	for(UNiagaraSimulationStageBase* SimStage : SimStages)
+	for(UNiagaraSimulationStageBase* SimStage : EmitterViewModel->GetEmitter().GetEmitterData()->GetSimulationStages())
 	{
 		UNiagaraHierarchySimStage* HierarchySimStage = nullptr;
 		FHierarchyElementIdentity SimStageID;
@@ -1514,11 +1556,17 @@ void UNiagaraSummaryViewViewModel::PrepareSourceItems(UHierarchyRoot* SourceRoot
 		
 		NewItems.Add(HierarchySimStage);
 		HierarchySimStages.Add(HierarchySimStage);
+		
+		if(TSharedPtr<FHierarchySectionViewModel> SectionViewModel = SectionViewModelMap[SimStagesSectionName])
+		{
+			FDataHierarchyElementMetaData_SectionAssociation* SectionAssociation = HierarchySimStage->FindOrAddMetaDataOfType<FDataHierarchyElementMetaData_SectionAssociation>();
+			SectionAssociation->Section = Cast<UHierarchySection>(SectionViewModel->GetData());
+			SectionElementCountMap.FindOrAdd(SectionViewModel->GetSectionName())++;
+		}
 	}
 	
 	// We create hierarchy renderers here
-	const TArray<UNiagaraRendererProperties*>& Renderers = EmitterViewModel->GetEmitter().GetEmitterData()->GetRenderers();
-	for(UNiagaraRendererProperties* RendererProperties : Renderers)
+	for(UNiagaraRendererProperties* RendererProperties : EmitterViewModel->GetEmitter().GetEmitterData()->GetRenderers())
 	{
 		UNiagaraHierarchyRenderer* HierarchyRenderer = nullptr;
 		FHierarchyElementIdentity RendererIdentity;
@@ -1541,248 +1589,27 @@ void UNiagaraSummaryViewViewModel::PrepareSourceItems(UHierarchyRoot* SourceRoot
 		
 		NewItems.Add(HierarchyRenderer);
 		HierarchyRenderers.Add(HierarchyRenderer);
+		
+		if(TSharedPtr<FHierarchySectionViewModel> SectionViewModel = SectionViewModelMap[RenderersSectionName])
+		{
+			FDataHierarchyElementMetaData_SectionAssociation* SectionAssociation = HierarchyRenderer->FindOrAddMetaDataOfType<FDataHierarchyElementMetaData_SectionAssociation>();
+			SectionAssociation->Section = Cast<UHierarchySection>(SectionViewModel->GetData());
+			SectionElementCountMap.FindOrAdd(SectionViewModel->GetSectionName())++;
+		}
 	}
 
-	SourceRoot->GetChildrenMutable().Empty();
-	SourceRoot->GetChildrenMutable().Append(NewItems);
-
-	// we force a sync so we can access the section data for the source items
-	SourceRootViewModel->SyncViewModelsToData();
+	// If any section has no actual elements, we delete it again
+	TArray<TSharedPtr<FHierarchySectionViewModel>> TmpSectionViewModels = SourceRootViewModel->GetSectionViewModels();
+	for(auto It = TmpSectionViewModels.CreateIterator(); It; ++It)
+	{
+		FName SectionName = (*It)->GetSectionName();
+		if(SectionElementCountMap.Contains(SectionName) == false || SectionElementCountMap[SectionName] == 0)
+		{
+			(*It)->Delete();
+		}
+	}
 	
-	// Now we create a section for each usage case that has at least one element and link up the respective sections
-	UHierarchySection* EmitterSpawnSection = nullptr;
-	if(UsageMap.Contains(ENiagaraScriptUsage::EmitterSpawnScript))
-	{
-		FText SectionName = FText::FromString("Emitter Spawn");
-		auto* FoundHierarchySection = SourceRootViewModel->GetDataMutable<UHierarchyRoot>()->GetSectionDataMutable().FindByPredicate([SectionName](UHierarchySection* Candidate)
-		{
-			return Candidate->GetSectionNameAsText().EqualTo(SectionName);
-		});
-		
-		if(FoundHierarchySection == nullptr)
-		{
-			EmitterSpawnSection = SourceRootViewModel->GetDataMutable<UHierarchyRoot>()->AddSection(SectionName);
-		}
-		else
-		{
-			EmitterSpawnSection = *FoundHierarchySection;
-		}
-
-		NewSections.Add(EmitterSpawnSection);
-
-		for(UNiagaraHierarchyModule* Module : UsageMap[ENiagaraScriptUsage::EmitterSpawnScript])
-		{
-			TSharedPtr<FNiagaraFunctionViewModel> ModuleViewModel = StaticCastSharedPtr<FNiagaraFunctionViewModel>(SourceRootViewModel->FindViewModelForChild(Module));
-			ModuleViewModel->SetSection(*EmitterSpawnSection);
-		}
-	}
-
-	UHierarchySection* EmitterUpdateSection = nullptr;
-	if(UsageMap.Contains(ENiagaraScriptUsage::EmitterUpdateScript))
-	{
-		FText SectionName = FText::FromString("Emitter Update");
-		auto* FoundHierarchySection = SourceRootViewModel->GetDataMutable<UHierarchyRoot>()->GetSectionDataMutable().FindByPredicate([SectionName](UHierarchySection* Candidate)
-		{
-			return Candidate->GetSectionNameAsText().EqualTo(SectionName);
-		});
-		
-		if(FoundHierarchySection == nullptr)
-		{
-			EmitterUpdateSection = SourceRootViewModel->GetDataMutable<UHierarchyRoot>()->AddSection(SectionName);
-		}
-		else
-		{
-			EmitterUpdateSection = *FoundHierarchySection;
-		}
-
-		NewSections.Add(EmitterUpdateSection);
-
-		for(UNiagaraHierarchyModule* Module : UsageMap[ENiagaraScriptUsage::EmitterUpdateScript])
-		{
-			TSharedPtr<FNiagaraFunctionViewModel> ModuleViewModel = StaticCastSharedPtr<FNiagaraFunctionViewModel>(SourceRootViewModel->FindViewModelForChild(Module));
-			ModuleViewModel->SetSection(*EmitterUpdateSection);
-		}
-	}
-
-	UHierarchySection* ParticleSpawnSection = nullptr;
-	if(UsageMap.Contains(ENiagaraScriptUsage::ParticleSpawnScript))
-	{
-		FText SectionName = FText::FromString("Particle Spawn");
-		auto* FoundHierarchySection = SourceRootViewModel->GetDataMutable<UHierarchyRoot>()->GetSectionDataMutable().FindByPredicate([SectionName](UHierarchySection* Candidate)
-		{
-			return Candidate->GetSectionNameAsText().EqualTo(SectionName);
-		});
-		
-		if(FoundHierarchySection == nullptr)
-		{
-			ParticleSpawnSection = SourceRootViewModel->GetDataMutable<UHierarchyRoot>()->AddSection(SectionName);
-		}
-		else
-		{
-			ParticleSpawnSection = *FoundHierarchySection;
-		}
-
-		NewSections.Add(ParticleSpawnSection);
-
-		for(UNiagaraHierarchyModule* Module : UsageMap[ENiagaraScriptUsage::ParticleSpawnScript])
-		{
-			TSharedPtr<FNiagaraFunctionViewModel> ModuleViewModel = StaticCastSharedPtr<FNiagaraFunctionViewModel>(SourceRootViewModel->FindViewModelForChild(Module));
-			ModuleViewModel->SetSection(*ParticleSpawnSection);
-		}
-	}
-
-	UHierarchySection* ParticleUpdateSection = nullptr;
-	if(UsageMap.Contains(ENiagaraScriptUsage::ParticleUpdateScript))
-	{
-		FText SectionName = FText::FromString("Particle Update");
-		auto* FoundHierarchySection = SourceRootViewModel->GetDataMutable<UHierarchyRoot>()->GetSectionDataMutable().FindByPredicate([SectionName](UHierarchySection* Candidate)
-		{
-			return Candidate->GetSectionNameAsText().EqualTo(SectionName);
-		});
-		
-		if(FoundHierarchySection == nullptr)
-		{
-			ParticleUpdateSection = SourceRootViewModel->GetDataMutable<UHierarchyRoot>()->AddSection(SectionName);
-		}
-		else
-		{
-			ParticleUpdateSection = *FoundHierarchySection;
-		}
-
-		NewSections.Add(ParticleUpdateSection);
-
-		for(UNiagaraHierarchyModule* Module : UsageMap[ENiagaraScriptUsage::ParticleUpdateScript])
-		{
-			TSharedPtr<FNiagaraFunctionViewModel> ModuleViewModel = StaticCastSharedPtr<FNiagaraFunctionViewModel>(SourceRootViewModel->FindViewModelForChild(Module));
-			ModuleViewModel->SetSection(*ParticleUpdateSection);
-		}
-	}
-
-	UHierarchySection* EventHandlerSection = nullptr;
-	if(HierarchyEventHandlers.Num() > 0)
-	{
-		FText SectionName = FText::FromString("Events");
-		auto* FoundHierarchySection = SourceRootViewModel->GetDataMutable<UHierarchyRoot>()->GetSectionDataMutable().FindByPredicate([SectionName](UHierarchySection* Candidate)
-		{
-			return Candidate->GetSectionNameAsText().EqualTo(SectionName);
-		});
-		
-		if(FoundHierarchySection == nullptr)
-		{
-			EventHandlerSection = SourceRootViewModel->GetDataMutable<UHierarchyRoot>()->AddSection(SectionName);
-		}
-		else
-		{
-			EventHandlerSection = *FoundHierarchySection;
-		}
-
-		NewSections.Add(EventHandlerSection);
-
-		for(UNiagaraHierarchyEventHandler* EventHandler : HierarchyEventHandlers)
-		{
-			TSharedPtr<FNiagaraHierarchyEventHandlerViewModel> EventHandlerViewModel = StaticCastSharedPtr<FNiagaraHierarchyEventHandlerViewModel>(SourceRootViewModel->FindViewModelForChild(EventHandler));
-			EventHandlerViewModel->SetSection(*EventHandlerSection);
-		}
-	}
-
-	UHierarchySection* SimulationStagesSection = nullptr;
-	if(HierarchySimStages.Num() > 0)
-	{
-		FText SectionName = FText::FromString("Sim Stages");
-		auto* FoundHierarchySection = SourceRootViewModel->GetDataMutable<UHierarchyRoot>()->GetSectionDataMutable().FindByPredicate([SectionName](UHierarchySection* Candidate)
-		{
-			return Candidate->GetSectionNameAsText().EqualTo(SectionName);
-		});
-		
-		if(FoundHierarchySection == nullptr)
-		{
-			SimulationStagesSection = SourceRootViewModel->GetDataMutable<UHierarchyRoot>()->AddSection(SectionName);
-		}
-		else
-		{
-			SimulationStagesSection = *FoundHierarchySection;
-		}
-
-		NewSections.Add(SimulationStagesSection);
-
-		for(UNiagaraHierarchySimStage* SimStage : HierarchySimStages)
-		{
-			TSharedPtr<FNiagaraHierarchySimStageViewModel> SimStageViewModel = StaticCastSharedPtr<FNiagaraHierarchySimStageViewModel>(SourceRootViewModel->FindViewModelForChild(SimStage));
-			SimStageViewModel->SetSection(*SimulationStagesSection);
-		}
-	}
-
-	UHierarchySection* RenderersSection = nullptr; 
-	if(HierarchyRenderers.Num() > 0)
-	{
-		FText SectionName = FText::FromString("Renderers");
-		auto* FoundHierarchySection = SourceRootViewModel->GetDataMutable<UHierarchyRoot>()->GetSectionDataMutable().FindByPredicate([SectionName](UHierarchySection* Candidate)
-		{
-			return Candidate->GetSectionNameAsText().EqualTo(SectionName);
-		});
-		
-		if(FoundHierarchySection == nullptr)
-		{
-			RenderersSection = SourceRootViewModel->GetDataMutable<UHierarchyRoot>()->AddSection(SectionName);
-		}
-		else
-		{
-			RenderersSection = *FoundHierarchySection;
-		}
-
-		NewSections.Add(RenderersSection);
-		
-		for(UNiagaraHierarchyRenderer* Renderer : HierarchyRenderers)
-		{
-			TSharedPtr<FNiagaraHierarchyRendererViewModel> RendererViewModel = StaticCastSharedPtr<FNiagaraHierarchyRendererViewModel>(SourceRootViewModel->FindViewModelForChild(Renderer));
-			RendererViewModel->SetSection(*RenderersSection);
-		}
-	}
-
-	// this will implicitly sort the sections as well as get rid of outdated ones
-	SourceRoot->GetSectionDataMutable().Empty();
-	SourceRoot->GetSectionDataMutable().Append(NewSections);
-
-	// force a sync so we have the view models for the sections available
 	SourceRootViewModel->SyncViewModelsToData();
-
-	for(TSharedPtr<FHierarchySectionViewModel> SectionViewModel : SourceRootViewModel->GetSectionViewModels())
-	{
-		if(EmitterSpawnSection != nullptr && SectionViewModel->GetData() == EmitterSpawnSection)
-		{
-			SectionViewModel->SetSectionImage(FNiagaraEditorStyle::Get().GetBrush("NiagaraEditor.Emitter.SpawnIcon"));
-		}
-
-		if(EmitterUpdateSection != nullptr && SectionViewModel->GetData() == EmitterUpdateSection)
-		{
-			SectionViewModel->SetSectionImage(FNiagaraEditorStyle::Get().GetBrush("NiagaraEditor.Emitter.UpdateIcon"));
-		}
-
-		if(ParticleSpawnSection != nullptr && SectionViewModel->GetData() == ParticleSpawnSection)
-		{
-			SectionViewModel->SetSectionImage(FNiagaraEditorStyle::Get().GetBrush("NiagaraEditor.Particle.SpawnIcon"));
-		}
-
-		if(ParticleUpdateSection != nullptr && SectionViewModel->GetData() == ParticleUpdateSection)
-		{
-			SectionViewModel->SetSectionImage(FNiagaraEditorStyle::Get().GetBrush("NiagaraEditor.Particle.UpdateIcon"));
-		}
-
-		if(EventHandlerSection != nullptr && SectionViewModel->GetData() == EventHandlerSection)
-		{
-			SectionViewModel->SetSectionImage(FNiagaraEditorStyle::Get().GetBrush("NiagaraEditor.EventIcon"));
-		}
-
-		if(SimulationStagesSection != nullptr && SectionViewModel->GetData() == SimulationStagesSection)
-		{
-			SectionViewModel->SetSectionImage(FNiagaraEditorStyle::Get().GetBrush("NiagaraEditor.SimulationStageIcon"));
-		}
-
-		if(RenderersSection != nullptr && SectionViewModel->GetData() == RenderersSection)
-		{
-			SectionViewModel->SetSectionImage(FNiagaraEditorStyle::Get().GetBrush("NiagaraEditor.RenderIcon"));
-		}
-	}
 }
 
 void UNiagaraSummaryViewViewModel::SetupCommands()

@@ -13,15 +13,17 @@ D3D12Texture.h: Implementation of D3D12 Texture
 #define GUARDED_TEXTURE_CREATES (PLATFORM_WINDOWS && !(UE_BUILD_SHIPPING || UE_BUILD_TEST || PLATFORM_COMPILER_CLANG))
 
 // @todo don't make global here!
-void SafeCreateTexture2D(FD3D12Device* pDevice, 
+void SafeCreateTexture2D(
+	FD3D12Device* pDevice,
 	FD3D12Adapter* Adapter,
 	const FD3D12ResourceDesc& TextureDesc,
-	const D3D12_CLEAR_VALUE* ClearValue, 
+	const D3D12_CLEAR_VALUE* ClearValue,
 	FD3D12ResourceLocation* OutTexture2D,
 	FD3D12BaseShaderResource* Owner,
 	EPixelFormat Format,
 	ETextureCreateFlags Flags,
-	D3D12_RESOURCE_STATES InitialState,
+	ED3D12Access InInitialD3D12Access,
+	ED3D12Access InDefaultD3D12Access,
 	const TCHAR* Name);
 
 /** D3D12 RHI Texture class */
@@ -69,7 +71,14 @@ public:
 
 	void GetReadBackHeapDesc(D3D12_PLACED_SUBRESOURCE_FOOTPRINT& OutFootprint, uint32 Subresource) const;
 
+	bool HasCreatedRTVsPerSlice() const
+	{
+		return bCreatedRTVsPerSlice;
+	}
+
 	bool HasRenderTargetViews() const							{ return (RenderTargetViews.Num() > 0); }
+	TConstArrayView<TSharedPtr<FD3D12RenderTargetView>> GetRenderTargetViews() const { return TConstArrayView<TSharedPtr<FD3D12RenderTargetView>>(RenderTargetViews); }
+
 	FD3D12ShaderResourceView* GetShaderResourceView() const		{ return ShaderResourceView.Get(); }
 	FD3D12RenderTargetView* GetRenderTargetView(int32 MipIndex, int32 ArraySliceIndex) const;
 	FD3D12DepthStencilView* GetDepthStencilView(FExclusiveDepthStencil AccessType) const { return DepthStencilViews[AccessType.GetIndex()].Get(); }
@@ -79,7 +88,7 @@ public:
 #endif // #if PLATFORM_REQUIRES_TYPELESS_RESOURCE_DISCARD_WORKAROUND
 		
 	// Setup functionality
-	void InitializeTextureData(FRHICommandListBase& RHICmdList, const FRHITextureCreateDesc& CreateDesc, D3D12_RESOURCE_STATES DestinationState);
+	void UploadInitialData(FRHICommandListBase& RHICmdList, FD3D12ResourceLocation&& SourceLocation, ED3D12Access InDestinationD3D12Access);
 	void CreateViews(FD3D12Texture* FirstLinkedObject);
 	void SetCreatedRTVsPerSlice(bool Value, int32 InRTVArraySize)
 	{
@@ -114,11 +123,13 @@ public:
 	{
 		check(!ShaderResourceView);
 
+		const ERHIDescriptorType DescriptorType = RHIDescriptorTypeFromD3D12ViewDesc(SRVDesc);
+
 		FD3D12ShaderResourceView::EFlags Flags = SkipsFastClearFinalize()
 			? FD3D12ShaderResourceView::EFlags::SkipFastClearFinalize
 			: FD3D12ShaderResourceView::EFlags::None;
 
-		ShaderResourceView = MakeShared<FD3D12ShaderResourceView>(GetParentDevice(), FirstLinkedObject ? FirstLinkedObject->ShaderResourceView.Get() : nullptr);
+		ShaderResourceView = MakeShared<FD3D12ShaderResourceView>(GetParentDevice(), FirstLinkedObject ? FirstLinkedObject->ShaderResourceView.Get() : nullptr, DescriptorType);
 		ShaderResourceView->CreateView(this, SRVDesc, Flags);
 	}
 
@@ -262,3 +273,15 @@ namespace FD3D12TextureStats
 	void D3D12TextureAllocated(FD3D12Texture& Texture);
 	void D3D12TextureDeleted(FD3D12Texture& Texture);
 };
+
+namespace UE::D3D12RHI::TextureUtils
+{
+	// Fills in the ClearValue argument based on the ResourceDesc and CreateDesc flags.
+	D3D12_CLEAR_VALUE* FillClearValue(D3D12_CLEAR_VALUE& ClearValue, const FD3D12ResourceDesc& ResourceDesc, const FRHITextureDesc& TextureDesc);
+
+	void ReconcileInitialState(FRHICommandListBase& RHICmdList, FD3D12Texture* Texture, ED3D12Access CurrentD3D12Access, ED3D12Access NeededD3D12Access);
+
+	uint64 CalculateResourceSize(FD3D12Texture* Texture);
+	void CopyBulkData(void* UploadMemory, uint64 UploadMemorySize, FD3D12Texture* Texture, FResourceBulkDataInterface* BulkData);
+	D3D12_PLACED_SUBRESOURCE_FOOTPRINT GetInitializerSubresourceFootprint(FD3D12Texture* Texture, uint32 Subresource, uint32& NumRows);
+}

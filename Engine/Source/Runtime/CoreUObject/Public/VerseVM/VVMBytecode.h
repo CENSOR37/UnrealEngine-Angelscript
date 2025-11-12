@@ -10,6 +10,13 @@
 #include "VVMBytecodeOps.h"
 #include "VVMLocation.h"
 #include "VVMMarkStackVisitor.h"
+#include "VVMVerse.h"
+
+// NOTE: (yiliang.siew) Silence these warnings for now in the cases below.
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wswitch-enum"
+#endif
 
 namespace Verse
 {
@@ -22,6 +29,8 @@ enum class EOpcode : FOpcodeInt
 #define VISIT_OP(Name) Name,
 	VERSE_ENUM_OPS(VISIT_OP)
 #undef VISIT_OP
+	// Not a real opcode, but one to just check the count.
+	OpcodeCount
 };
 
 COREUOBJECT_API const char* ToString(EOpcode Opcode);
@@ -32,9 +41,24 @@ inline bool IsBranch(EOpcode Opcode)
 	{
 		case EOpcode::Jump:
 		case EOpcode::JumpIfInitialized:
-		case EOpcode::JumpIfArchetype:
 		case EOpcode::Switch:
+		case EOpcode::LtFastFail:
+		case EOpcode::LteFastFail:
+		case EOpcode::GtFastFail:
+		case EOpcode::GteFastFail:
+		case EOpcode::EqFastFail:
+		case EOpcode::NeqFastFail:
+		case EOpcode::ArrayIndexFastFail:
+		case EOpcode::TypeCastFastFail:
+		case EOpcode::QueryFastFail:
+		case EOpcode::CreateField:
+		case EOpcode::CreateFieldICValueObjectConstant:
+		case EOpcode::CreateFieldICValueObjectField:
+		case EOpcode::CreateFieldICNativeStruct:
+		case EOpcode::CreateFieldICUObject:
 		case EOpcode::EndTask:
+		case EOpcode::Yield:
+		case EOpcode::BeginDefaultConstructor:
 			return true;
 		default:
 			return false;
@@ -69,11 +93,26 @@ inline bool MightFallThrough(EOpcode Opcode)
 	switch (Opcode)
 	{
 		case EOpcode::Jump:
-		case EOpcode::EndTask:
 		case EOpcode::Switch:
+		case EOpcode::EndTask:
+		case EOpcode::Yield:
 			return false;
 		case EOpcode::JumpIfInitialized:
-		case EOpcode::JumpIfArchetype:
+		case EOpcode::LtFastFail:
+		case EOpcode::LteFastFail:
+		case EOpcode::GtFastFail:
+		case EOpcode::GteFastFail:
+		case EOpcode::EqFastFail:
+		case EOpcode::NeqFastFail:
+		case EOpcode::ArrayIndexFastFail:
+		case EOpcode::TypeCastFastFail:
+		case EOpcode::QueryFastFail:
+		case EOpcode::CreateField:
+		case EOpcode::CreateFieldICValueObjectConstant:
+		case EOpcode::CreateFieldICValueObjectField:
+		case EOpcode::CreateFieldICNativeStruct:
+		case EOpcode::CreateFieldICUObject:
+		case EOpcode::BeginDefaultConstructor:
 			return true;
 		default:
 			break;
@@ -167,6 +206,7 @@ struct FValueOperand
 	{
 		uint32 Index;
 		FRegisterIndex Register;
+		FConstantIndex Constant;
 	};
 
 	static_assert(sizeof(Index) == sizeof(Register));
@@ -189,16 +229,16 @@ struct FValueOperand
 		check(IsConstant());
 	}
 
-	FORCEINLINE bool IsRegister() const { return Index < UNINITIALIZED; }
-	FORCEINLINE bool IsConstant() const { return UNINITIALIZED < Index; }
+	V_FORCEINLINE bool IsRegister() const { return Index < UNINITIALIZED; }
+	V_FORCEINLINE bool IsConstant() const { return UNINITIALIZED < Index; }
 
-	FORCEINLINE FRegisterIndex& AsRegister()
+	V_FORCEINLINE FRegisterIndex& AsRegister()
 	{
 		checkSlow(IsRegister());
 		return Register;
 	}
 
-	FORCEINLINE FConstantIndex AsConstant() const
+	V_FORCEINLINE FConstantIndex AsConstant() const
 	{
 		checkSlow(IsConstant());
 		return FConstantIndex{~Index};
@@ -288,8 +328,8 @@ struct FLabelOffset
 // VProcedure holds a sorted array of non-overlapping unwind edges.
 struct FUnwindEdge
 {
-	int32 Begin;
-	int32 End;
+	int32 Begin; // Exclusive
+	int32 End;   // Inclusive
 	FLabelOffset OnUnwind;
 
 	template <typename TVisitor>
@@ -340,53 +380,24 @@ struct FOpLocation
 
 COREUOBJECT_API const FLocation* GetLocation(FOpLocation* First, FOpLocation* Last, uint32 OpOffset);
 
-// Mapping from register index to name. VProcedures hold an array of such mappings.
-struct FRegisterName
-{
-	FRegisterIndex Index;
-	TWriteBarrier<VUniqueString> Name;
-
-	FRegisterName() = default;
-
-	FRegisterName(FAccessContext InContext, FRegisterIndex InIndex, VUniqueString& InName)
-		: Index(InIndex)
-		, Name(InContext, InName)
-	{
-	}
-
-	template <typename TVisitor>
-	friend void Visit(TVisitor& Visitor, FRegisterName& Value)
-	{
-		Visitor.Visit(Value.Index, TEXT("Index"));
-		Visitor.Visit(Value.Name, TEXT("Name"));
-	}
-};
-
 struct FFailureContextId
 {
-private:
 	uint32 Id;
 
-public:
-	FFailureContextId(uint32 Id)
-		: Id(Id)
+	friend bool operator==(FFailureContextId Left, FFailureContextId Right)
 	{
+		return Left.Id == Right.Id;
 	}
-	bool operator==(const FFailureContextId& Other) const
-	{
-		return Id == Other.Id;
-	}
-	uint32 GetTypeHash() const
+
+	friend uint32 GetTypeHash(FFailureContextId Arg)
 	{
 		using ::GetTypeHash;
-		return GetTypeHash(Id);
+		return GetTypeHash(Arg.Id);
 	}
 };
-
-inline uint32 GetTypeHash(const FFailureContextId& Id)
-{
-	return Id.GetTypeHash();
-}
-
 } // namespace Verse
+
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
 #endif // WITH_VERSE_VM

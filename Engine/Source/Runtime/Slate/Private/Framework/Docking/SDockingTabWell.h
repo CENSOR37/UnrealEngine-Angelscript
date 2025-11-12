@@ -19,9 +19,10 @@ struct FDockingConstants
 {
 	static const FVector2D MaxMinorTabSize;
 	static const FVector2D MaxMajorTabSize;
+	static const float MaxTabSizeNoNameWidth;
+	static const float MaxTabSizeNoNameCantCloseWidth;
 	static const FVector2D SLATE_API GetMaxTabSizeFor( ETabRole TabRole );
 };
-
 
 /**
  * TabWell is a panel that shows dockable tabs.
@@ -128,7 +129,7 @@ private:
 	 * The user is dropping a tab on this TabWell, and the TabWell's geometry is currently MyGeometry.
 	 * @return the index of the slot into which the tab shoudl go.
 	 */
-	int32 ComputeChildDropIndex(const FGeometry& MyGeometry, const TSharedRef<SDockTab>& TabBeingDragged);
+	int32 ComputeChildDropIndex(const FGeometry& MyGeometry, const TSharedRef<SDockTab>& TabBeingDragged) const;
 
 private:
 

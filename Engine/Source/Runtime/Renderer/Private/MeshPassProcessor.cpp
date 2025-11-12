@@ -90,7 +90,6 @@ inline void SetTextureParameter(FRHIBatchedShaderParameters& BatchedParameters, 
 #if PLATFORM_SUPPORTS_BINDLESS_RENDERING
 	if (Parameter.Type == EShaderParameterType::BindlessSRV)
 	{
-		check(Parameter.BufferIndex == 0);
 		BatchedParameters.SetBindlessTexture(Parameter.BaseIndex, TextureRHI);
 	}
 	else
@@ -105,7 +104,6 @@ inline void SetSrvParameter(FRHIBatchedShaderParameters& BatchedParameters, cons
 #if PLATFORM_SUPPORTS_BINDLESS_RENDERING
 	if (Parameter.Type == EShaderParameterType::BindlessSRV)
 	{
-		check(Parameter.BufferIndex == 0);
 		BatchedParameters.SetBindlessResourceView(Parameter.BaseIndex, SrvRHI);
 	}
 	else
@@ -159,7 +157,7 @@ void FReadOnlyMeshDrawSingleShaderBindings::SetShaderBindings(
 	for (int32 UniformBufferIndex = 0; UniformBufferIndex < NumUniformBuffers; UniformBufferIndex++)
 	{
 		FShaderUniformBufferParameterInfo Parameter = UniformBufferParameters[UniformBufferIndex];
-		checkSlow(Parameter.BaseIndex < UE_ARRAY_COUNT(ShaderBindingState.UniformBuffers));
+		check(Parameter.BaseIndex < FShaderBindingState::MAX_UNIFORM_BUFFERS_PER_STAGE);
 		FRHIUniformBuffer* UniformBuffer = UniformBufferBindings[UniformBufferIndex];
 
 		if (UniformBuffer != ShaderBindingState.UniformBuffers[Parameter.BaseIndex])
@@ -370,23 +368,6 @@ FRayTracingLocalShaderBindings* FMeshDrawShaderBindings::SetRayTracingShaderBind
 
 FRayTracingLocalShaderBindings* FMeshDrawShaderBindings::SetRayTracingShaderBindingsForHitGroup(
 	FRayTracingLocalShaderBindingWriter* BindingWriter,
-	uint32 InstanceIndex, 
-	uint32 SegmentIndex,
-	uint32 HitGroupIndexInPipeline,
-	uint32 ShaderSlot) const
-{
-	FRayTracingLocalShaderBindings* Bindings = SetRayTracingShaderBindings(BindingWriter, HitGroupIndexInPipeline, INDEX_NONE, 0, ERayTracingLocalShaderBindingType::Transient);
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	Bindings->InstanceIndex = InstanceIndex;
-	Bindings->ShaderSlot = ShaderSlot;
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
-	Bindings->SegmentIndex = SegmentIndex;
-
-	return Bindings;
-}
-
-FRayTracingLocalShaderBindings* FMeshDrawShaderBindings::SetRayTracingShaderBindingsForHitGroup(
-	FRayTracingLocalShaderBindingWriter* BindingWriter,
 	uint32 RecordIndex,
 	const FRHIRayTracingGeometry* Geometry,
 	uint32 GeometrySegmentIndex,
@@ -398,56 +379,6 @@ FRayTracingLocalShaderBindings* FMeshDrawShaderBindings::SetRayTracingShaderBind
 	Bindings->SegmentIndex = GeometrySegmentIndex;
 
 	return Bindings;
-}
-
-void FMeshDrawShaderBindings::SetRayTracingShaderBindingsForMissShader(
-	FRHICommandList& RHICmdList,
-	FRHIRayTracingScene* Scene,
-	FRayTracingPipelineState* PipelineState,
-	uint32 ShaderIndexInPipeline,
-	uint32 ShaderSlot) const
-{
-	check(ShaderLayouts.Num() == 1);
-
-	FReadOnlyMeshDrawSingleShaderBindings SingleShaderBindings(ShaderLayouts[0], GetData());
-
-	FShaderBindingState BindingState;
-
-	const int32 MaxUniformBuffers = UE_ARRAY_COUNT(BindingState.UniformBuffers);
-
-	FRHIUniformBuffer* const* RESTRICT UniformBufferBindings = SingleShaderBindings.GetUniformBufferStart();
-	const FShaderUniformBufferParameterInfo* RESTRICT UniformBufferParameters = SingleShaderBindings.ParameterMapInfo.UniformBuffers.GetData();
-	const int32 NumUniformBufferParameters = SingleShaderBindings.ParameterMapInfo.UniformBuffers.Num();
-
-	checkf(SingleShaderBindings.ParameterMapInfo.TextureSamplers.Num() == 0, TEXT("Texture sampler parameters are not supported for ray tracing. UniformBuffers must be used for all resource binding."));
-	checkf(SingleShaderBindings.ParameterMapInfo.SRVs.Num() == 0, TEXT("SRV parameters are not supported for ray tracing. UniformBuffers must be used for all resource binding."));
-
-	// Measure parameter memory requirements
-
-	int32 MaxUniformBufferUsed = -1;
-	for (int32 UniformBufferIndex = 0; UniformBufferIndex < NumUniformBufferParameters; UniformBufferIndex++)
-	{
-		FShaderUniformBufferParameterInfo Parameter = UniformBufferParameters[UniformBufferIndex];
-		checkSlow(Parameter.BaseIndex < MaxUniformBuffers);
-		FRHIUniformBuffer* UniformBuffer = UniformBufferBindings[UniformBufferIndex];
-		if (Parameter.BaseIndex < MaxUniformBuffers)
-		{
-			BindingState.UniformBuffers[Parameter.BaseIndex] = UniformBuffer;
-			MaxUniformBufferUsed = FMath::Max((int32)Parameter.BaseIndex, MaxUniformBufferUsed);
-		}
-	}
-
-	checkf(SingleShaderBindings.ParameterMapInfo.TextureSamplers.Num() == 0, TEXT("Texture sampler parameters are not supported for ray tracing. UniformBuffers must be used for all resource binding."));
-	checkf(SingleShaderBindings.ParameterMapInfo.SRVs.Num() == 0, TEXT("SRV parameters are not supported for ray tracing. UniformBuffers must be used for all resource binding."));
-	checkf(SingleShaderBindings.ParameterMapInfo.LooseParameterBuffers.Num() == 0, TEXT("Ray tracing miss shaders may not have loose parameters"));
-
-	uint32 NumUniformBuffersToSet = MaxUniformBufferUsed + 1;
-	const uint32 UserData = 0; // UserData could be used to store material ID or any other kind of per-material constant. This can be retrieved in hit shaders via GetHitGroupUserData().
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	RHICmdList.SetRayTracingMissShader(Scene, ShaderSlot, PipelineState, ShaderIndexInPipeline,
-		NumUniformBuffersToSet, BindingState.UniformBuffers,
-		UserData);
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 }
 
 void FMeshDrawShaderBindings::SetRayTracingShaderBindingsForMissShader(
@@ -907,55 +838,10 @@ void FMeshDrawShaderBindings::CopyFrom(const FMeshDrawShaderBindings& Other)
 	{
 		FPlatformMemory::Memcpy(GetData(), Other.GetData(), Size);
 	}
-
-#if VALIDATE_UNIFORM_BUFFER_LIFETIME
-	uint8* ShaderBindingDataPtr = GetData();
-
-	for (int32 ShaderBindingsIndex = 0; ShaderBindingsIndex < ShaderLayouts.Num(); ShaderBindingsIndex++)
-	{
-		FMeshDrawSingleShaderBindings SingleShaderBindings(ShaderLayouts[ShaderBindingsIndex], ShaderBindingDataPtr);
-		const FRHIUniformBuffer** RESTRICT UniformBufferBindings = SingleShaderBindings.GetUniformBufferStart();
-		const int32 NumUniformBuffers = SingleShaderBindings.ParameterMapInfo.UniformBuffers.Num();
-
-		for (int32 UniformBufferIndex = 0; UniformBufferIndex < NumUniformBuffers; UniformBufferIndex++)
-		{
-			const FRHIUniformBuffer* UniformBuffer = UniformBufferBindings[UniformBufferIndex];
-
-			if (UniformBuffer)
-			{
-				UniformBuffer->NumMeshCommandReferencesForDebugging++;
-			}
-		}
-
-		ShaderBindingDataPtr += ShaderLayouts[ShaderBindingsIndex].GetDataSizeBytes();
-	}
-#endif
 }
 
 void FMeshDrawShaderBindings::Release()
 {
-#if VALIDATE_UNIFORM_BUFFER_LIFETIME
-	uint8* ShaderBindingDataPtr = GetData();
-
-	for (int32 ShaderBindingsIndex = 0; ShaderBindingsIndex < ShaderLayouts.Num(); ShaderBindingsIndex++)
-	{
-		FMeshDrawSingleShaderBindings SingleShaderBindings(ShaderLayouts[ShaderBindingsIndex], ShaderBindingDataPtr);
-		const FRHIUniformBuffer** RESTRICT UniformBufferBindings = SingleShaderBindings.GetUniformBufferStart();
-		const int32 NumUniformBuffers = SingleShaderBindings.ParameterMapInfo.UniformBuffers.Num();
-
-		for (int32 UniformBufferIndex = 0; UniformBufferIndex < NumUniformBuffers; UniformBufferIndex++)
-		{
-			if (const FRHIUniformBuffer* UniformBuffer = UniformBufferBindings[UniformBufferIndex])
-			{
-				const int32 NumMeshCommandReferencesForDebugging = --UniformBuffer->NumMeshCommandReferencesForDebugging;
-				check(NumMeshCommandReferencesForDebugging >= 0);
-			}
-		}
-
-		ShaderBindingDataPtr += ShaderLayouts[ShaderBindingsIndex].GetDataSizeBytes();
-	}
-#endif
-
 	if (Size > sizeof(FData))
 	{
 		delete[] Data.GetHeapData();
@@ -1049,6 +935,12 @@ void FMeshDrawCommand::SetDrawParametersAndFinalize(
 		IndirectArgs.Buffer = BatchElement.IndirectArgsBuffer;
 		IndirectArgs.Offset = BatchElement.IndirectArgsOffset;
 	}
+
+#if MESH_DRAW_COMMAND_STATS
+	// Store the num vertices for the MDC stats - with indirect args they are otherwise lost because not really needed for draw but handy for stat tracking
+	// (can't be retrieved from draw data and indirect args)
+	StatsData.NumVertices = BatchElement.MaxVertexIndex - BatchElement.MinVertexIndex + 1;
+#endif
 
 	Finalize(PipelineId, ShadersForDebugging);
 }
@@ -1350,7 +1242,7 @@ bool FMeshDrawCommand::SubmitDrawBegin(
 		// Try and skip draw if the shaders are not completly loaded yet.
 		if (!MeshPipelineState.BoundShaderState.IsShaderAllLoaded())
 		{
-			UE_LOG(LogRenderer, Log, TEXT("Missing Preload shaders. Material Friendly: %s Material Proxy: %s Static: %s"), *MeshDrawCommand.DebugData.Material->GetFriendlyName(), *MeshDrawCommand.DebugData.MaterialRenderProxy->GetMaterialName(), *MeshDrawCommand.StatsData.CategoryName.ToString());
+			UE_LOG(LogRenderer, Log, TEXT("Missing Preload shaders. Material Friendly: %s Material Proxy: %s Static: %s"), *MeshDrawCommand.DebugData.Material->GetFriendlyName(), *MeshDrawCommand.DebugData.MaterialRenderProxyName, *MeshDrawCommand.StatsData.CategoryName.ToString());
 			MeshPipelineState.BoundShaderState.ForceShaderReload();
 			GraphicsPSOInit.BoundShaderState = MeshPipelineState.BoundShaderState.AsBoundShaderState();
 		}
@@ -1358,10 +1250,10 @@ bool FMeshDrawCommand::SubmitDrawBegin(
 
 #if PSO_PRECACHING_VALIDATE
 #if MESH_DRAW_COMMAND_DEBUG_DATA
-		PSOCollectorStats::CheckFullPipelineStateInCache(GraphicsPSOInit, PSOPrecacheResult, MeshDrawCommand.DebugData.MaterialRenderProxy,
+		PSOCollectorStats::CheckFullPipelineStateInCache(GraphicsPSOInit, PSOPrecacheResult, MeshDrawCommand.DebugData.Material,
 			MeshDrawCommand.DebugData.VertexFactoryType, MeshDrawCommand.DebugData.PrimitiveSceneProxyIfNotUsingStateBuckets, MeshDrawCommand.DebugData.PSOCollectorIndex);		
 #else
-		PSOCollectorStats::CheckFullPipelineStateInCache(GraphicsPSOInit, PSOPrecacheResult, nullptr, nullptr, nullptr, INDEX_NONE);
+		PSOCollectorStats::CheckFullPipelineStateInCache(GraphicsPSOInit, PSOPrecacheResult, (const FMaterial*)nullptr, nullptr, nullptr, INDEX_NONE);
 #endif // MESH_DRAW_COMMAND_DEBUG_DATA
 #endif // PSO_PRECACHING_VALIDATE
 
@@ -1562,7 +1454,7 @@ bool FMeshDrawCommand::SubmitDraw(
 {
 #if WANTS_DRAW_MESH_EVENTS
 	RHI_BREADCRUMB_EVENT_CONDITIONAL_F(RHICmdList, GShowMaterialDrawEvents != 0, "MaterialDrawEvent", "%s %s (%u instances)"
-		, MeshDrawCommand.DebugData.MaterialRenderProxy->GetMaterialName()
+		, MeshDrawCommand.DebugData.MaterialRenderProxyName
 		, MeshDrawCommand.DebugData.ResourceName
 		, MeshDrawCommand.NumInstances * InstanceFactor
 	);
@@ -1602,7 +1494,7 @@ ESubpassHint GetSubpassHint(const FStaticShaderPlatform Platform, bool bIsUsingG
 {
 	ESubpassHint SubpassHint = ESubpassHint::None;
 	
-	if (IsMobilePlatform(Platform))
+	if (IsMobilePlatform(Platform) && MobileAllowFramebufferFetch(Platform))
 	{
 		if (bIsUsingGBuffers)
 		{
@@ -1671,9 +1563,12 @@ uint64 FMeshDrawCommand::GetPipelineStateSortingKey(const FGraphicsPipelineRende
 #if MESH_DRAW_COMMAND_DEBUG_DATA
 void FMeshDrawCommand::SetDebugData(const FPrimitiveSceneProxy* PrimitiveSceneProxy, const FMaterial* Material, const FMaterialRenderProxy* MaterialRenderProxy, const FMeshProcessorShaders& UntypedShaders, const FVertexFactory* VertexFactory, const FMeshBatch& MeshBatch, int32 PSOCollectorIndex)
 {
+	// The following members are potentially invalid when using bucketing (since multiple proxies can share the same MDC, even in the case of materials)
 	DebugData.PrimitiveSceneProxyIfNotUsingStateBuckets = PrimitiveSceneProxy;
+	DebugData.MaterialRenderProxyIfNotUsingStateBuckets = MaterialRenderProxy;
+
 	DebugData.Material = Material;
-	DebugData.MaterialRenderProxy = MaterialRenderProxy;
+	DebugData.MaterialRenderProxyName = MaterialRenderProxy ? MaterialRenderProxy->GetMaterialName() : TEXT(""); 
 	DebugData.VertexShader = UntypedShaders.VertexShader;
 	DebugData.PixelShader = UntypedShaders.PixelShader;
 	DebugData.LODIndex = MeshBatch.LODIndex;
@@ -1701,7 +1596,7 @@ void FMeshDrawCommand::GetStatsData(FVisibleMeshDrawCommandStatsData& OutVisible
 	OutVisibleStatsData.LODIndex = DebugData.LODIndex;
 	OutVisibleStatsData.SegmentIndex = DebugData.SegmentIndex;
 	OutVisibleStatsData.ResourceName = DebugData.ResourceName;
-	OutVisibleStatsData.MaterialName = DebugData.MaterialRenderProxy->GetMaterialName();
+	OutVisibleStatsData.MaterialName = DebugData.MaterialRenderProxyName;
 #endif
 }
 #endif // MESH_DRAW_COMMAND_STATS

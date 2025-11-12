@@ -7,6 +7,8 @@
 #include "Metadata/PCGMetadataCommon.h"
 #include "Metadata/Accessors/IPCGAttributeAccessor.h"
 
+#include "EngineDefines.h"
+
 #if WITH_EDITOR
 class AActor;
 class UPCGData;
@@ -27,6 +29,12 @@ struct FPCGSceneSetupParams
 
 	/** Any UObjects created during scene setup should be tracked here to be kept visible for GC. */
 	TArray<TObjectPtr<UObject>> ManagedResources;
+
+	/** Used when focusing the data viewport to the visualization. */
+	FBoxSphereBounds FocusBounds = FBoxSphereBounds(EForceInit::ForceInit);
+
+	/** Used when focusing the data viewport to the visualization for orthographic views. */
+	float FocusOrthoZoom = DEFAULT_ORTHOZOOM;
 };
 
 using FPCGSetupSceneFunc = TFunction<void(FPCGSceneSetupParams& InOutParams)>;
@@ -118,7 +126,16 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	/** Initiates an async load on any resources this data needs in order to be visualized. */
 	virtual TArray<TSharedPtr<FStreamableHandle>> LoadRequiredResources(const UPCGData* Data) const { return {}; }
 
-	/** Optionally provide a function to setup the data viewport. */
+	UE_DEPRECATED(5.7, "Use the version taking the settings and data.")
 	virtual FPCGSetupSceneFunc GetViewportSetupFunc(const UPCGData* Data) const { return FPCGSetupSceneFunc(); }
+
+	/** Optionally provide a function to setup the data viewport. */
+	virtual FPCGSetupSceneFunc GetViewportSetupFunc(const UPCGSettingsInterface* SettingsInterface, const UPCGData* Data) const
+	{
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+		// For deprecation, call the old virtual by default.
+		return GetViewportSetupFunc(Data);
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	}
 };
 #endif

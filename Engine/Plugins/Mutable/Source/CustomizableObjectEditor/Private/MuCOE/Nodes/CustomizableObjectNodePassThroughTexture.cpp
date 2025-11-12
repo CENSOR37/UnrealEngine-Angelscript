@@ -5,6 +5,8 @@
 #include "MuCO/CustomizableObjectCustomVersion.h"
 #include "MuCOE/EdGraphSchema_CustomizableObject.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(CustomizableObjectNodePassThroughTexture)
+
 #define LOCTEXT_NAMESPACE "CustomizableObjectEditor"
 
 
@@ -37,7 +39,7 @@ void UCustomizableObjectNodePassThroughTexture::BackwardsCompatibleFixup(int32 C
 
 void UCustomizableObjectNodePassThroughTexture::AllocateDefaultPins(UCustomizableObjectNodeRemapPins* RemapPins)
 {
-	UEdGraphPin* PinImagePin = CustomCreatePinSimple(EGPD_Output, UEdGraphSchema_CustomizableObject::PC_PassThroughImage);
+	UEdGraphPin* PinImagePin = CustomCreatePinSimple(EGPD_Output, UEdGraphSchema_CustomizableObject::PC_PassthroughTexture);
 	PinImagePin->bDefaultValueIsIgnored = true;
 }
 
@@ -60,7 +62,7 @@ FText UCustomizableObjectNodePassThroughTexture::GetNodeTitle(ENodeTitleType::Ty
 
 FLinearColor UCustomizableObjectNodePassThroughTexture::GetNodeTitleColor() const
 {
-	return UEdGraphSchema_CustomizableObject::GetPinTypeColor(UEdGraphSchema_CustomizableObject::PC_PassThroughImage);
+	return UEdGraphSchema_CustomizableObject::GetPinTypeColor(UEdGraphSchema_CustomizableObject::PC_PassthroughTexture);
 }
 
 

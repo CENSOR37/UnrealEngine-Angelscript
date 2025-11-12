@@ -3,6 +3,8 @@
 
 #include "Graph/Renderers/MovieGraphImagePassBase.h"
 
+#define UE_API MOVIERENDERPIPELINERENDERPASSES_API
+
 struct FSceneViewStateSystemMemoryMirror;
 
 namespace UE::MovieGraph::Rendering
@@ -14,24 +16,23 @@ namespace UE::MovieGraph::Rendering
 		UE::MovieGraph::DefaultRenderer::FCameraInfo CameraInfo;
 	};
 
-	struct MOVIERENDERPIPELINERENDERPASSES_API FMovieGraphDeferredPass : public FMovieGraphImagePassBase
+	struct FMovieGraphDeferredPass : public FMovieGraphImagePassBase
 	{
 		// FMovieGraphImagePassBase Interface
-		virtual void Setup(TWeakObjectPtr<UMovieGraphDefaultRenderer> InRenderer, TWeakObjectPtr<UMovieGraphImagePassBaseNode> InRenderPassNode, const FMovieGraphRenderPassLayerData& InLayer) override;
-		virtual void Teardown() override;
-		virtual void Render(const FMovieGraphTraversalContext& InFrameTraversalContext, const FMovieGraphTimeStepData& InTimeData) override;
-		virtual void GatherOutputPasses(UMovieGraphEvaluatedConfig* InConfig, TArray<FMovieGraphRenderDataIdentifier>& OutExpectedPasses) const override;
-		virtual void AddReferencedObjects(FReferenceCollector& Collector) override;
-		virtual FName GetBranchName() const override;
-		virtual UMovieGraphImagePassBaseNode* GetParentNode(UMovieGraphEvaluatedConfig* InConfig) const override;
-		bool ShouldDiscardOutput(const TSharedRef<FSceneViewFamilyContext>& InFamily, const UE::MovieGraph::DefaultRenderer::FCameraInfo& InCameraInfo) const override;
-
+		UE_API virtual void Setup(TWeakObjectPtr<UMovieGraphDefaultRenderer> InRenderer, TWeakObjectPtr<UMovieGraphImagePassBaseNode> InRenderPassNode, const FMovieGraphRenderPassLayerData& InLayer) override;
+		UE_API virtual void Teardown() override;
+		UE_API virtual void Render(const FMovieGraphTraversalContext& InFrameTraversalContext, const FMovieGraphTimeStepData& InTimeData) override;
+		UE_API virtual void GatherOutputPasses(UMovieGraphEvaluatedConfig* InConfig, TArray<FMovieGraphRenderDataIdentifier>& OutExpectedPasses) const override;
+		UE_API virtual void AddReferencedObjects(FReferenceCollector& Collector) override;
+		UE_API virtual FName GetBranchName() const override;
+		UE_API virtual UMovieGraphImagePassBaseNode* GetParentNode(UMovieGraphEvaluatedConfig* InConfig) const override;
+		UE_API virtual bool ShouldDiscardOutput(const TSharedRef<FSceneViewFamilyContext>& InFamily, const UE::MovieGraph::DefaultRenderer::FCameraInfo& InCameraInfo) const override;
 		// End FMovieGraphImagePassBase
 			
 	protected:
-		bool HasRenderResourceParametersChanged(const FIntPoint& AccumulatorResolution, const FIntPoint& BackbufferResolution) const;
-		virtual void PostRendererSubmission(const UE::MovieGraph::FMovieGraphSampleState& InSampleState, const UE::MovieGraph::DefaultRenderer::FRenderTargetInitParams& InRenderTargetInitParams, FCanvas& InCanvas, const UE::MovieGraph::DefaultRenderer::FCameraInfo& InCameraInfo) const override;
-		virtual FSceneViewStateInterface* GetSceneViewState(UMovieGraphImagePassBaseNode* ParentNodeThisFrame, int32_t TileX, int32_t TileY);
+		UE_API bool HasRenderResourceParametersChanged(const FIntPoint& AccumulatorResolution, const FIntPoint& BackbufferResolution) const;
+		UE_API virtual void PostRendererSubmission(const UE::MovieGraph::FMovieGraphSampleState& InSampleState, const UE::MovieGraph::DefaultRenderer::FRenderTargetInitParams& InRenderTargetInitParams, FCanvas& InCanvas, const UE::MovieGraph::DefaultRenderer::FCameraInfo& InCameraInfo) const override;
+		UE_API virtual FSceneViewStateInterface* GetSceneViewState(UMovieGraphImagePassBaseNode* ParentNodeThisFrame, int32_t TileX, int32_t TileY);
 
 	protected:
 		FMovieGraphRenderPassLayerData LayerData;
@@ -60,9 +61,14 @@ namespace UE::MovieGraph::Rendering
 		// Did we initialize a auto-exposure sceneview history during setup?
 		bool bHasAutoExposurePass = false;
 
+		/** Whether the main beauty pass should be written to disk. Turn this off if only the PPM passes should be written. */
+		bool bWriteBeautyPassToDisk = true;
+
 		// Track the last Accumulator resolution we used, so that we can detect when it is changed and log that information.
 		FIntPoint PrevAccumulatorResolution;
 		// Track the last backbuffer resolution we used, so that we can detect when it is changed and log that information.
 		FIntPoint PrevBackbufferResolution;
 	}; 
 }
+
+#undef UE_API

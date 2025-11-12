@@ -9,12 +9,17 @@ class UInstancedSkinnedMeshComponent;
 
 struct FInstancedSkinnedMeshSceneProxyDesc : public FSkinnedMeshSceneProxyDesc
 {
+	ENGINE_API static FSkeletalMeshObject* CreateMeshObject(const FInstancedSkinnedMeshSceneProxyDesc& Desc, FSkeletalMeshRenderData* InRenderData, ERHIFeatureLevel::Type InFeatureLevel);
+	ENGINE_API static FPrimitiveSceneProxy* CreateSceneProxy(const FInstancedSkinnedMeshSceneProxyDesc& Desc, bool bHideSkin, bool bShouldNaniteSkin, bool bIsEnabled, int32 MinLODIndex);
+
 	ENGINE_API FInstancedSkinnedMeshSceneProxyDesc(const UInstancedSkinnedMeshComponent* InComponent);
 	FInstancedSkinnedMeshSceneProxyDesc() = default;
 
 	ENGINE_API void InitializeFromInstancedSkinnedMeshComponent(const UInstancedSkinnedMeshComponent* InComponent);
 
 	TSharedPtr<FInstanceDataSceneProxy, ESPMode::ThreadSafe> InstanceDataSceneProxy;
+
+	TObjectPtr<class UTransformProviderData> TransformProvider;
 
 	// Properties
 	float AnimationMinScreenSize = 0.0f;
@@ -26,6 +31,4 @@ struct FInstancedSkinnedMeshSceneProxyDesc : public FSkinnedMeshSceneProxyDesc
 	/** One bit per instance if the instance is selected. */
 	TBitArray<> SelectedInstances;
 #endif
-
-	TArrayView<const struct FAnimBankItem> AnimBankItems;
 };

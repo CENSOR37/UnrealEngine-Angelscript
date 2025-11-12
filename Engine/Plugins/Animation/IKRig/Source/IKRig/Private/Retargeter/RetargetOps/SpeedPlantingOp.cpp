@@ -1,4 +1,4 @@
-﻿// Copyright Epic Games, Inc. All Rights Reserved.
+// Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "Retargeter/RetargetOps/SpeedPlantingOp.h"
 
@@ -7,6 +7,8 @@
 #include "Components/SkeletalMeshComponent.h"
 #include "Animation/AnimNodeBase.h"
 #include "Retargeter/RetargetOps/RunIKRigOp.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(SpeedPlantingOp)
 
 #define LOCTEXT_NAMESPACE "SpeedPlantingOp"
 
@@ -148,6 +150,14 @@ void FIKRetargetSpeedPlantingOp::Run(
 }
 
 void FIKRetargetSpeedPlantingOp::OnAddedToStack(const UIKRetargeter* InRetargetAsset, const FIKRetargetOpBase* InParentOp)
+{
+	RegenerateChainSettings(InParentOp);
+}
+
+void FIKRetargetSpeedPlantingOp::OnAssignIKRig(
+	const ERetargetSourceOrTarget SourceOrTarget,
+	const UIKRigDefinition* InIKRig,
+	const FIKRetargetOpBase* InParentOp)
 {
 	RegenerateChainSettings(InParentOp);
 }

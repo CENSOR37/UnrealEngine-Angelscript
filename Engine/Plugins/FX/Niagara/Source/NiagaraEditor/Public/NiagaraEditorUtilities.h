@@ -14,6 +14,9 @@
 #include "ViewModels/NiagaraSystemViewModel.h"
 #include "DataHierarchyViewModelBase.h"
 
+#define UE_API NIAGARAEDITOR_API
+
+class UNiagaraStackFunctionInput;
 class UNiagaraClipboardContent;
 class UNiagaraNodeInput;
 class UNiagaraNodeOutput;
@@ -61,9 +64,9 @@ struct FRefreshAllScriptsFromExternalChangesArgs
 	UNiagaraParameterDefinitions* OriginatingParameterDefinitions = nullptr;
 };
 
-struct NIAGARAEDITOR_API FNiagaraEditorSharedTexts
+struct FNiagaraEditorSharedTexts
 {
-	static const FText DebugDrawUIActionBaseText;
+	static UE_API const FText DebugDrawUIActionBaseText;
 };
 
 namespace FNiagaraEditorUtilities
@@ -292,11 +295,33 @@ namespace FNiagaraEditorUtilities
 	 * @returns Bool for whether adding the parameter succeeded.
 	 */
 	bool AddParameter(FNiagaraVariable& NewParameterVariable, FNiagaraParameterStore& TargetParameterStore, UObject& ParameterStoreOwner, UNiagaraStackEditorData* StackEditorData);
+
+	struct FVariableAttributeBindingInfo
+	{
+		/** The actual binding that was found during traversal */
+		FNiagaraVariableAttributeBinding* Binding = nullptr;
+		/** The default binding as provided by the CDO. */
+		FNiagaraVariableAttributeBinding* DefaultBinding = nullptr;
+		ENiagaraRendererSourceDataMode SourceDataMode = ENiagaraRendererSourceDataMode::Particles;
+		/** Immediate owning object, used to call Modify() */
+		UObject* Owner = nullptr;
+		/** The owning emitter, if it exists. */
+		FVersionedNiagaraEmitter OwningEmitter;
+	};
+
+	/** Config struct to set what an action should be targeting. Can target the system, all emitters, or a specific emitter.
+	 * If SpecificEmitterGuid is set, bIncludeEmitters should be true also.  */
+	struct FNiagaraActionScopeConfig
+	{
+		FNiagaraActionScopeConfig() = default;
+		FNiagaraActionScopeConfig(FGuid InSpecificEmitterGuid);
+		
+		bool bIncludeSystem = true;
+		bool bIncludeEmitters = true;
+		TOptional<FGuid> SpecificEmitterGuid;
+	};
 	
-	TArray<FNiagaraVariable> GetReferencedUserParametersFromEmitter(TSharedRef<FNiagaraEmitterViewModel> EmitterViewModel);
-	TArray<UNiagaraNodeParameterMapGet*> GetParameterMapGetNodesWithUserParameter(TSharedRef<FNiagaraEmitterViewModel> EmitterViewModel, FNiagaraVariable UserParameter);
-	TArray<FNiagaraUserParameterBinding*> GetUserParameterBindingsForUserParameter(TSharedRef<FNiagaraEmitterViewModel> EmitterViewModel, FNiagaraVariable UserParameter);
-	TArray<TPair<FNiagaraVariableAttributeBinding*, ENiagaraRendererSourceDataMode>> GetVariableAttributeBindingsForParameter(TSharedRef<FNiagaraEmitterViewModel> EmitterViewModel, FNiagaraVariable Parameter);
+	TArray<FVariableAttributeBindingInfo> GetVariableAttributeBindingsForParameter(TSharedRef<FNiagaraSystemViewModel> SystemViewModel, FNiagaraVariable Parameter, const FNiagaraActionScopeConfig& Config);
 
 	NIAGARAEDITOR_API bool AddEmitterContextMenuActions(FMenuBuilder& MenuBuilder, const TSharedPtr<FNiagaraEmitterHandleViewModel>& EmitterHandleViewModel);
 
@@ -418,6 +443,9 @@ namespace FNiagaraEditorUtilities
 
 	bool IsEnumIndexVisible(const UEnum* Enum, int32 Index);
 
+	/** Test to see id the global filter allows this class or not.   Classes that are not allowed can fail validation. */
+	NIAGARAEDITOR_API bool IsClassVisibileInGlobalFilter(UClass* Class);
+
 	void GetScriptMessageStores(UNiagaraScript* InScript, TArray<FNiagaraMessageSourceAndStore>& OutNiagaraMessageStores);
 
 	NIAGARAEDITOR_API bool IsEditorDataInterfaceInstance(const UNiagaraDataInterface* DataInterface);
@@ -429,13 +457,49 @@ namespace FNiagaraEditorUtilities
 	namespace UserParameters
 	{
 		FNiagaraVariable DuplicateUserParameter(FNiagaraVariable ParameterToDuplicate, UNiagaraSystem& System);
+
+		TArray<FNiagaraVariable> GetReferencedUserParametersFromEmitter(TSharedRef<FNiagaraEmitterViewModel> EmitterViewModel);
+		
+		TArray<UNiagaraNodeParameterMapGet*> GetParameterMapGetNodesWithUserParameter(TSharedRef<FNiagaraSystemViewModel> SystemViewModel, FNiagaraVariable UserParameter, const FNiagaraActionScopeConfig& Config);
+
+		struct FUserParameterBindingInfo
+		{
+			FNiagaraUserParameterBinding* Binding = nullptr;
+			UObject* Owner = nullptr;
+		};
+		
+		TArray<FUserParameterBindingInfo> GetUserParameterBindingsForUserParameter(TSharedRef<FNiagaraSystemViewModel> SystemViewModel, FNiagaraVariable UserParameter, const FNiagaraActionScopeConfig& Config);
+		TArray<UNiagaraStackFunctionInput*> GetStackFunctionInputsWithLinkedParameter(TSharedRef<FNiagaraSystemViewModel> SystemViewModel, FNiagaraVariable Parameter, const FNiagaraActionScopeConfig& Config);
+		
 		NIAGARAEDITOR_API TObjectPtr<UNiagaraScriptVariable> GetScriptVariableForUserParameter(const FNiagaraVariable& UserParameter, TSharedPtr<FNiagaraSystemViewModel> SystemViewModel);
 		NIAGARAEDITOR_API TObjectPtr<UNiagaraScriptVariable> GetScriptVariableForUserParameter(const FNiagaraVariable& UserParameter, UNiagaraSystem& System);
 		NIAGARAEDITOR_API const UNiagaraScriptVariable* FindScriptVariableForUserParameter(const FGuid& UserParameterGuid, const UNiagaraSystem& System);
-		void ReplaceUserParameterReferences(TSharedRef<FNiagaraEmitterViewModel> EmitterViewModel, FNiagaraVariable OldUserParameter, FNiagaraVariable NewUserParameter);
+		
+		void ReplaceUserParameterReferences(TSharedRef<FNiagaraSystemViewModel> SystemViewModel, FNiagaraVariable OldUserParameter, FNiagaraVariable NewUserParameter, const FNiagaraActionScopeConfig& Config);
+		void DeleteUserParameterReferences(TSharedRef<FNiagaraSystemViewModel> SystemViewModel, FNiagaraVariable UserParameterToDelete, const FNiagaraActionScopeConfig& Config);
 	}
+
+	namespace Preview
+	{
+		NIAGARAEDITOR_API TOptional<FSoftObjectPath> GetPreviewMovieObjectPath(const FAssetData& AssetData);
+	}
+	
 	namespace Tooltips
 	{
+		struct FCreateTooltipArguments
+		{
+			/** If this is true, PreviewMovieOwner has to be valid as well. If false, will not attempt to create a movie. */
+			bool bTryCreatePreviewMovie = false;
+			TSharedPtr<FNiagaraPreviewMovieViewModel> PreviewMovieOwner;
+		};
+
+		/** An all purpose function to create a tooltip with a text and an optional movie. */
+		NIAGARAEDITOR_API TSharedRef<SToolTip> CreateTooltip(FText Description, TOptional<FSoftObjectPath> PreviewMoviePath = TOptional<FSoftObjectPath>(), const FCreateTooltipArguments& CreateTooltipArguments = FCreateTooltipArguments());
+		/** Creates a tooltip for a niagara action. Supports preview movies. */
+		NIAGARAEDITOR_API TSharedRef<SToolTip> CreateTooltipForNiagaraAction(TSharedRef<FNiagaraMenuAction_Generic> Action, const FCreateTooltipArguments& CreateTooltipArguments = FCreateTooltipArguments());
+		/** Creates a tooltip for a script. Supports preview movies.*/
+		NIAGARAEDITOR_API TSharedRef<SToolTip> CreateTooltipForScript(UNiagaraScript& Script, FGuid VersionGuid = FGuid(), const FCreateTooltipArguments& CreateTooltipArguments = FCreateTooltipArguments());
+		
 		NIAGARAEDITOR_API TSharedRef<SToolTip> CreateStackNoteTooltip(UNiagaraStackNote& StackNote);
 		NIAGARAEDITOR_API FText GetMinimalEmitterCreationTooltip();
 	}
@@ -447,36 +511,6 @@ namespace FNiagaraEditorUtilities
 			TMap<FGuid, TArray<FNiagaraVariableBase>> ValidateScriptVariableIds(UNiagaraScript* Script, FGuid VersionGuid);
 			TMap<FNiagaraVariableBase, FGuid> FixupDuplicateScriptVariableGuids(UNiagaraScript* Script);
 		}
-	}
-
-	namespace AssetBrowser
-	{
-		enum EAssetTagSectionSource
-		{		
-			NiagaraInternal,
-			Project,
-			Other
-		};
-		
-		struct FStructuredAssetTagDefinitionLookupData
-		{
-			UNiagaraAssetTagDefinitions* DefinitionsAsset;
-			TArray<FNiagaraAssetTagDefinition> AssetTagDefinitions;
-			EAssetTagSectionSource Source;
-		};
-
-		
-		/** Returns a fully sorted array of tag definitions. Sorted by [Source.AssetSortOrder.(Optionally)TagNames].
-		 * If not sorted by tag names, the order defined in the asset is used. Sorting by tag names makes sense for flat lists. */
-		TArray<FStructuredAssetTagDefinitionLookupData> GetStructuredSortedAssetTagDefinitions(bool bSortTagsByName = false);
-		/** Same as above, but returns a flat list. If end result is not sorted, the order is [Source.AssetSorderOrder.OriginalTagOrder]. */
-		TArray<FNiagaraAssetTagDefinition> GetFlatSortedAssetTagDefinitions(bool bSortEndResultTagsByName = false);
-
-		const FNiagaraAssetTagDefinition& FindTagDefinitionForReference(const FNiagaraAssetTagDefinitionReference& Reference);
-
-		/* Expects a UNiagaraAssetTagDefinition asset */
-		EAssetTagSectionSource GetAssetTagDefinitionSource(const FAssetData& AssetData);
-		FText GetAssetTagSectionNameFromSource(EAssetTagSectionSource Source);
 	}
 
 	namespace HierarchyEditor
@@ -596,7 +630,7 @@ private:
 		int32 Index;
 	};
 
-	friend FORCEINLINE uint32 GetTypeHash(const FEnumIndexPair& EnumIndexPair)
+	friend inline uint32 GetTypeHash(const FEnumIndexPair& EnumIndexPair)
 	{
 		return HashCombineFast(GetTypeHash(EnumIndexPair.Enum), GetTypeHash(EnumIndexPair.Index));
 	}
@@ -605,3 +639,4 @@ private:
 	static FCriticalSection CacheLock;
 };
 
+#undef UE_API

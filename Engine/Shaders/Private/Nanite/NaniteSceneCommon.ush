@@ -28,14 +28,19 @@ FInstanceSceneData GetInstanceSceneDataUnchecked(inout FVisibleCluster VisibleCl
 	return InstanceData;
 }
 
-FInstanceDynamicData CalculateInstanceDynamicData( FNaniteView NaniteView, FInstanceSceneData InstanceData )
+FInstanceDynamicData CalculateInstanceDynamicData( FNaniteView NaniteView, FInstanceSceneData InstanceData, bool bSetUpForCulling  = false)
 {
-	float4x4 LocalToTranslatedWorld = DFFastToTranslatedWorld(InstanceData.LocalToWorld, NaniteView.PreViewTranslation);
-	float4x4 PrevLocalToTranslatedWorld = DFFastToTranslatedWorld(InstanceData.PrevLocalToWorld, NaniteView.PrevPreViewTranslation);
-
 	FInstanceDynamicData DynamicData;
-	DynamicData.LocalToTranslatedWorld = LocalToTranslatedWorld;
-	DynamicData.PrevLocalToTranslatedWorld = PrevLocalToTranslatedWorld;
+	DynamicData.LocalToTranslatedWorld = DFFastToTranslatedWorld(InstanceData.LocalToWorld, NaniteView.PreViewTranslation);
+	if (bSetUpForCulling)
+	{
+		DynamicData.PrevLocalToTranslatedWorld = DFFastToTranslatedWorld(InstanceData.PrevLocalToWorld, NaniteView.PrevPreViewTranslationHZB);
+	}
+	else
+	{
+		DynamicData.PrevLocalToTranslatedWorld = DFFastToTranslatedWorld(InstanceData.PrevLocalToWorld, NaniteView.PrevPreViewTranslation);
+	}
+
 	DynamicData.bHasMoved = GetSceneData().FrameNumber == InstanceData.LastUpdateSceneFrameNumber;
 
 	return DynamicData;
@@ -61,16 +66,4 @@ float3 GetLocalMaxWPOExtent(FPrimitiveSceneData PrimitiveData, FInstanceSceneDat
 {
 	const bool bHasAlwaysEvalWPOMaterial = (PrimitiveData.Flags & PRIMITIVE_SCENE_DATA_FLAG_HAS_ALWAYS_EVALUATE_WPO_MATERIALS) != 0;
 	return (bEnableWPO || bHasAlwaysEvalWPOMaterial) ? abs(PrimitiveData.MaxWPOExtent * InstanceData.InvNonUniformScale) : (float3)0;
-}
-
-float4x4 LoadNaniteAssemblyTransform(FInstanceSceneData InstanceData, FVisibleCluster VisibleCluster)
-{
-	// This function is currently included by code that can't compile with HLSL 2021, so stub it
-#if COMPILER_SUPPORTS_HLSL2021
-	checkSlow(IsAssemblyPartCluster(VisibleCluster));
-	return LoadNaniteAssemblyTransform(InstanceData.NaniteAssemblyTransformOffset, VisibleCluster.AssemblyTransformIndex);
-#else
-	checkSlow(false);
-	return float4x4(float4(1, 0, 0, 0), float4(0, 1, 0, 0), float4(0, 0, 1, 0), float4(0, 0, 0, 1));
-#endif
 }

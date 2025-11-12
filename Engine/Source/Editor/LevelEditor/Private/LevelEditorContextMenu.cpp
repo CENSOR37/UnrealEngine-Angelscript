@@ -54,6 +54,7 @@
 #include "SLevelEditor.h"
 #include "SLevelViewport.h"
 #include "PropertyEditorModule.h"
+#include "Misc/AxisDisplayInfo.h"
 
 #define LOCTEXT_NAMESPACE "LevelViewportContextMenu"
 
@@ -1069,26 +1070,28 @@ void FLevelEditorContextMenu::BuildGroupMenu(FToolMenuSection& Section, const FS
 void FLevelEditorContextMenuImpl::FillActorVisibilityMenu(UToolMenu* Menu)
 {
 	{
-		FToolMenuSection& Section = Menu->AddSection("VisibilitySelected");
-		// Show 'Show Selected' only if the selection has any hidden actors
-		if ( SelectionInfo.bHaveHidden )
-		{
-			Section.AddMenuEntry(FLevelEditorCommands::Get().ShowSelected);
-		}
+		FToolMenuSection& Section = Menu->AddSection("VisibilitySelected", LOCTEXT("VisibilitySelectedHeader", "Selection"));
+		Section.AddMenuEntry(FLevelEditorCommands::Get().ToggleSelectedVisibility);
 		Section.AddMenuEntry(FLevelEditorCommands::Get().HideSelected);
+		Section.AddMenuEntry(FLevelEditorCommands::Get().ShowSelected);
+		Section.AddMenuEntry(FLevelEditorCommands::Get().ToggleSelectedHierarchyVisibility);
+		Section.AddMenuEntry(FLevelEditorCommands::Get().HideSelectedHierarchy);
+		Section.AddMenuEntry(FLevelEditorCommands::Get().ShowSelectedHierarchy);
 	}
 
 	{
-		FToolMenuSection& Section = Menu->AddSection("VisibilityAll");
+		FToolMenuSection& Section = Menu->AddSection("VisibilityAll", LOCTEXT("VisibilityAllHeader", "World"));
 		Section.AddMenuEntry(FLevelEditorCommands::Get().ShowSelectedOnly);
 		Section.AddMenuEntry(FLevelEditorCommands::Get().ShowAll);
 	}
 
 	{
-		FToolMenuSection& Section = Menu->AddSection("VisibilityStartup");
+		FToolMenuSection& Section = Menu->AddSection("VisibilityStartup", LOCTEXT("VisibilityStartupHeader", "Startup"));
 		Section.AddMenuEntry(FLevelEditorCommands::Get().ShowAllStartup);
 		Section.AddMenuEntry(FLevelEditorCommands::Get().ShowSelectedStartup);
 		Section.AddMenuEntry(FLevelEditorCommands::Get().HideSelectedStartup);
+		Section.AddMenuEntry(FLevelEditorCommands::Get().ShowSelectedHierarchyStartup);
+		Section.AddMenuEntry(FLevelEditorCommands::Get().HideSelectedHierarchyStartup);
 	}
 }
 
@@ -1154,9 +1157,20 @@ void FLevelEditorContextMenuImpl::FillTransformMenu(UToolMenu* Menu)
 		if (LevelEditorContext->CurrentSelection->HasSelectedObjects<AActor>())
 		{
 			FToolMenuSection& Section = Menu->AddSection("MirrorLock");
-			Section.AddMenuEntry(FLevelEditorCommands::Get().MirrorActorX);
-			Section.AddMenuEntry(FLevelEditorCommands::Get().MirrorActorY);
-			Section.AddMenuEntry(FLevelEditorCommands::Get().MirrorActorZ);
+
+			if (AxisDisplayInfo::GetAxisDisplayCoordinateSystem() == EAxisList::LeftUpForward)
+			{
+				Section.AddMenuEntry(FLevelEditorCommands::Get().MirrorActorY);
+				Section.AddMenuEntry(FLevelEditorCommands::Get().MirrorActorZ);
+				Section.AddMenuEntry(FLevelEditorCommands::Get().MirrorActorX);
+			}
+			else
+			{
+				Section.AddMenuEntry(FLevelEditorCommands::Get().MirrorActorX);
+				Section.AddMenuEntry(FLevelEditorCommands::Get().MirrorActorY);
+				Section.AddMenuEntry(FLevelEditorCommands::Get().MirrorActorZ);
+			}
+
 			Section.AddMenuEntry(FLevelEditorCommands::Get().LockActorMovement);
 		}
 	}

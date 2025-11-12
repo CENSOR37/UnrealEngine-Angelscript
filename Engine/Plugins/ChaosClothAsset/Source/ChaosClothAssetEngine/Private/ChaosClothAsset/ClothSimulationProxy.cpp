@@ -4,6 +4,7 @@
 #include "ChaosClothAsset/ClothAsset.h"
 #include "ChaosClothAsset/ClothAssetPrivate.h"
 #include "ChaosClothAsset/ClothComponent.h"
+#include "ChaosClothAsset/ClothSimulationAccessoryMesh.h"
 #include "ChaosClothAsset/ClothSimulationContext.h"
 #include "ChaosClothAsset/ClothSimulationMesh.h"
 #include "ChaosClothAsset/ClothSimulationModel.h"
@@ -48,6 +49,11 @@ namespace UE::Chaos::ClothAsset
 	FAutoConsoleVariableRef CVarEnableAsyncClothInitialization(TEXT("p.ChaosClothAsset.EnableAsyncClothInitialization"), bEnableAsyncClothInitialization, TEXT("Enable asynchronous cloth proxy initialization"));
 	bool bWaitForAsyncClothInitialization = true;
 	FAutoConsoleVariableRef CVarWaitForAsyncClothInitialization(TEXT("p.ChaosClothAsset.WaitForAsyncClothInitialization"), bWaitForAsyncClothInitialization, TEXT("When asynchronous cloth proxy initialization is enabled, wait for initialization to complete to start up cloth simulation. Otherwise, cloth simulation will be disabled until initialization has completed."));
+
+	bool bSimulationDataCheckFinite = true;
+	FAutoConsoleVariableRef CVarSimulationDataCheckFinite(TEXT("p.ChaosClothAsset.SimulationDataCheckFinite"), bSimulationDataCheckFinite, TEXT("Check for nans/infs in cloth simulation data"));
+	bool bSimulationDataResetOnNonFinite = true;
+	FAutoConsoleVariableRef CVarSimulationDataResetOnNonFinite(TEXT("p.ChaosClothAsset.SimulationDataResetOnNonFinite"), bSimulationDataResetOnNonFinite, TEXT("Reset cloth simulation if a nan/inf is detected. Requires p.ChaosClothAsset.SimulationDataCheckFinite"));
 
 	static FAutoConsoleTaskPriority CPrio_ClothSimulationProxyParallelTask(
 		TEXT("TaskGraph.TaskPriorities.ClothSimulationProxyParallelTask"),
@@ -94,7 +100,7 @@ namespace UE::Chaos::ClothAsset
 
 		void DoTask(ENamedThreads::Type CurrentThread, const FGraphEventRef& MyCompletionGraphEvent)
 		{
-			FScopeCycleCounterUObject ContextScope(ClothSimulationProxy.ClothComponent.GetSkinnedAsset());
+			FScopeCycleCounterUObject ContextScope(ClothSimulationProxy.ClothComponentAdapter.GetOwnerComponent().GetSkinnedAsset());
 			SCOPE_CYCLE_COUNTER(STAT_ClothTotalTime);
 			CSV_SCOPED_TIMING_STAT(Animation, Cloth);
 			switch (Type)
@@ -114,10 +120,10 @@ namespace UE::Chaos::ClothAsset
 		EType Type = EType::Tick;
 	};
 
-	FClothSimulationProxy::FClothSimulationProxy(const UChaosClothComponent& InClothComponent)
-		: ClothComponent(InClothComponent)
+	FClothSimulationProxy::FClothSimulationProxy(const IClothComponentAdapter& ClothComponentAdapter)
+		: ClothComponentAdapter(ClothComponentAdapter)
 		, ClothSimulationContext(MakeUnique<FClothSimulationContext>())
-		, CollisionSourcesProxy(MakeUnique<FCollisionSourcesProxy>(InClothComponent.GetCollisionSources()))
+		, CollisionSourcesProxy(MakeUnique<FCollisionSourcesProxy>(ClothComponentAdapter.GetCollisionSources()))
 		, Solver(nullptr)
 		, Visualization(nullptr)
 		, MaxDeltaTime(UPhysicsSettings::Get()->MaxPhysicsDeltaTime)
@@ -164,19 +170,18 @@ namespace UE::Chaos::ClothAsset
 		Cloths.Reset();
 
 		// Create solver config simulation thread object first. Need to know which solver type we're creating.
-		const int32 SolverConfigIndex = Configs.Emplace(MakeUnique<FClothingSimulationConfig>(ClothComponent.GetSolverPropertyCollections()));
+		const int32 SolverConfigIndex = Configs.Emplace(MakeUnique<FClothingSimulationConfig>(ClothComponentAdapter.GetSolverPropertyCollections()));
 
 		// Use new SoftsEvolution, not PBDEvolution.
 		constexpr bool bUseLegacySolver = false;
 		Solver = MakeUnique<::Chaos::FClothingSimulationSolver>(Configs[SolverConfigIndex].Get(), bUseLegacySolver);
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-		Visualization = MakeUnique<::Chaos::FClothVisualization>(Solver.Get());
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
+		Visualization = MakeUnique<::Chaos::FClothVisualizationNoGC>(Solver.Get());
 
 		// Need a valid context to initialize the mesh
 		constexpr bool bIsInitialization = true;
 		constexpr Softs::FSolverReal NoAdvanceDt = 0.f;
-		ClothSimulationContext->Fill(ClothComponent, NoAdvanceDt, MaxDeltaTime, bIsInitialization);
+		ClothSimulationContext->Fill(ClothComponentAdapter, NoAdvanceDt, MaxDeltaTime, bIsInitialization);
 
 		// Setup startup transforms
 		constexpr bool bNeedsReset = true;
@@ -185,44 +190,58 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		Solver->SetLocalSpaceLocation((FVec3)ClothSimulationContext->ComponentTransform.GetLocation(), bNeedsReset);
 		Solver->SetLocalSpaceRotation((FQuat)ClothSimulationContext->ComponentTransform.GetRotation());
 
-		// Create mesh simulation thread object
-		const UChaosClothAssetBase* const Asset = ClothComponent.GetAsset();
-		if (!Asset)
+		// Create mesh simulation thread objects
+		// HardResetSimulation_GameThread expects to find Cloths added in this order, so update it if you change Cloths initialization order here.
+		for (const UChaosClothAssetBase* const Asset : ClothComponentAdapter.GetAssets())
 		{
-			return;
-		}
-		const FReferenceSkeleton* const ReferenceSkeleton = &Asset->GetRefSkeleton();
-		
-		for (int32 ModelIndex = 0; ModelIndex < Asset->GetNumClothSimulationModels(); ++ModelIndex)
-		{
-			const TSharedPtr<const FChaosClothSimulationModel>& ClothSimulationModel = Asset->GetClothSimulationModel(ModelIndex);
+			const int32 NumClothSimulationModels = Asset ? Asset->GetNumClothSimulationModels() : 0;
+			for (int32 ModelIndex = 0; ModelIndex < NumClothSimulationModels; ++ModelIndex)
+			{
+				const int32 SimulationGroupId = ClothComponentAdapter.GetSimulationGroupId(Asset, ModelIndex);
+				if (SimulationGroupId != INDEX_NONE)  // INDEX_NONE means this model shouldn't be added to the simulation
+				{
+					const TSharedPtr<const FChaosClothSimulationModel> ClothSimulationModel = Asset->GetClothSimulationModel(ModelIndex);
 
-			FString DebugName;
+					FString DebugName;
 #if !UE_BUILD_SHIPPING
-			DebugName = ClothComponent.GetOwner() ?
-				FString::Format(TEXT("{0}|{1}"), { ClothComponent.GetOwner()->GetActorNameOrLabel(), ClothComponent.GetName() }) :
-				ClothComponent.GetName();
+					DebugName = ClothComponentAdapter.GetOwnerComponent().GetOwner() ?
+						FString::Format(TEXT("{0}|{1}|{2}|Model[{3}]"),
+							{
+								ClothComponentAdapter.GetOwnerComponent().GetOwner()->GetActorNameOrLabel(),
+								ClothComponentAdapter.GetOwnerComponent().GetName(),
+								Asset->GetName(),
+								ModelIndex
+							}) :
+						FString::Format(TEXT("{0}|{1}|Model[{2}]"),
+							{
+								ClothComponentAdapter.GetOwnerComponent().GetName(),
+								Asset->GetName(),
+								ModelIndex
+							});
 #endif
-			const int32 MeshIndex = Meshes.Emplace(MakeUnique<FClothSimulationMesh>(*ClothSimulationModel, *ClothSimulationContext, Asset->GetCollections(ModelIndex), DebugName));
+					const int32 MeshIndex = Meshes.Emplace(MakeUnique<FClothSimulationMesh>(*ClothSimulationModel, *ClothSimulationContext, Asset->GetCollections(ModelIndex), DebugName));
 
-			// Create collider simulation thread object
-			const int32 ColliderIndex = Colliders.Emplace(MakeUnique<FClothingSimulationCollider>(Asset->GetPhysicsAssetForModel(ModelIndex), ReferenceSkeleton));
-			Colliders[ColliderIndex]->SetCollisionData(&CollisionSourcesProxy->GetCollisionData());
+					// Create collider simulation thread object
+					const int32 ColliderIndex = Colliders.Emplace(MakeUnique<FClothingSimulationCollider>(Asset->GetPhysicsAssetForModel(ModelIndex), &Asset->GetRefSkeleton()));
+					Colliders[ColliderIndex]->SetCollisionData(&CollisionSourcesProxy->GetCollisionData());
 
-			// Create cloth config simulation thread object
-			const int32 ClothConfigIndex = Configs.Emplace(MakeUnique<FClothingSimulationConfig>(ClothComponent.GetPropertyCollections(ModelIndex)));
+					// Create cloth config simulation thread object
+					const int32 ClothConfigIndex = Configs.Emplace(MakeUnique<FClothingSimulationConfig>(ClothComponentAdapter.GetPropertyCollections(Asset, ModelIndex)));
 
-			// Create cloth simulation thread object
-			const int32 ClothIndex = Cloths.Emplace(MakeUnique<FClothingSimulationCloth>(
-				Configs[ClothConfigIndex].Get(),
-				Meshes[MeshIndex].Get(),
-				ColliderIndex != INDEX_NONE ? TArray<FClothingSimulationCollider*>({ Colliders[ColliderIndex].Get() }) : TArray<FClothingSimulationCollider*>(),
-				ModelIndex));
+					// Create cloth simulation thread object
+					const int32 ClothIndex = Cloths.Emplace(MakeUnique<FClothingSimulationCloth>(
+						Configs[ClothConfigIndex].Get(),
+						Meshes[MeshIndex].Get(),
+						ColliderIndex != INDEX_NONE ? TArray<FClothingSimulationCollider*>({ Colliders[ColliderIndex].Get() }) : TArray<FClothingSimulationCollider*>(),
+						SimulationGroupId));
+				}
+			}
 		}
 	}
 
 	void FClothSimulationProxy::ExecuteInitialization()
 	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(ClothSimulationProxy_ExecuteInitialization);
 		LLM_SCOPE_BYNAME(TEXT("Physics/Cloth"));
 		int32 LocalNumCloths = 0;
 		int32 LocalNumKinematicParticles = 0;
@@ -248,7 +267,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		using namespace ::Chaos;
 		if (IsValidRef(ParallelInitializationTask))
 		{
-			TRACE_CPUPROFILER_EVENT_SCOPE(STAT_ClothSimulationProxy_CompleteInitialization);
+			TRACE_CPUPROFILER_EVENT_SCOPE(ClothSimulationProxy_CompleteInitialization);
 			CSV_SCOPED_SET_WAIT_STAT(Cloth);
 
 			FTaskGraphInterface::Get().WaitUntilTaskCompletes(ParallelInitializationTask, ENamedThreads::GameThread);
@@ -267,7 +286,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 		// Set start pose (update the context, then the solver without advancing the simulation)
 		constexpr Softs::FSolverReal NoAdvanceDt = 0.f;
-		ClothSimulationContext->Fill(ClothComponent, NoAdvanceDt, MaxDeltaTime);
+		ClothSimulationContext->Fill(ClothComponentAdapter, NoAdvanceDt, MaxDeltaTime);
 		Solver->Update((Softs::FSolverReal)ClothSimulationContext->DeltaTime);
 		bIsInitialized = true;
 	}
@@ -280,9 +299,84 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		return bIsSimulating;
 	}
 
+	void FClothSimulationProxy::HardResetSimulation_GameThread()
+	{
+		// Reset solver, cloths, and configs, but keep existing meshes
+		using namespace ::Chaos;
+
+		check(IsInGameThread());
+
+		// Need a valid context to initialize startup transforms
+		constexpr bool bIsInitialization = true;
+		constexpr Softs::FSolverReal NoAdvanceDt = 0.f;
+		ClothSimulationContext->Fill(ClothComponentAdapter, NoAdvanceDt, MaxDeltaTime, bIsInitialization);
+
+		// Setup startup transforms
+		constexpr bool bNeedsReset = true;
+		const FReal LocalSpaceScale = 1. / FMath::Max(ClothSimulationContext->SolverGeometryScale, UE_SMALL_NUMBER);
+		Solver->SetLocalSpaceScale(LocalSpaceScale, bNeedsReset);
+		Solver->SetLocalSpaceLocation((FVec3)ClothSimulationContext->ComponentTransform.GetLocation(), bNeedsReset);
+		Solver->SetLocalSpaceRotation((FQuat)ClothSimulationContext->ComponentTransform.GetRotation());
+
+		// Reset stats
+		int32 LocalNumCloths = 0;
+		int32 LocalNumKinematicParticles = 0;
+		int32 LocalNumDynamicParticles = 0;
+
+		// Clear all cloths from the solver
+		Solver->RemoveCloths();
+
+		// Recreate all cloths.
+		// This loop matches the loop in BeginInitialization_GameThread and expects Cloths to have been added in that order (and for the assets to have not changed since last initialization).
+		int32 ClothIndex = 0;
+		for (const UChaosClothAssetBase* const Asset : ClothComponentAdapter.GetAssets())
+		{
+			const int32 NumClothSimulationModels = Asset ? Asset->GetNumClothSimulationModels() : 0;
+			for (int32 ModelIndex = 0; ModelIndex < NumClothSimulationModels; ++ModelIndex)
+			{
+				const int32 SimulationGroupId = ClothComponentAdapter.GetSimulationGroupId(Asset, ModelIndex);
+				if (SimulationGroupId != INDEX_NONE)  // INDEX_NONE means this model shouldn't be added to the simulation
+				{
+					check(Cloths.IsValidIndex(ClothIndex));
+
+					TUniquePtr<FClothingSimulationCloth>& Cloth = Cloths[ClothIndex++];
+					check(SimulationGroupId == Cloth->GetGroupId());
+
+					FClothSimulationMesh* const Mesh = static_cast<FClothSimulationMesh*>(Cloth->GetMesh());
+					TArray<FClothingSimulationCollider*> ClothColliders = Cloth->GetColliders();
+
+					// Update cloth config runtime simulation object
+					FClothingSimulationConfig* const Config = Cloth->GetConfig();
+					Config->Initialize(ClothComponentAdapter.GetPropertyCollections(Asset, ModelIndex));
+
+					// Recreate cloth runtime simulation object
+					Cloth = MakeUnique<FClothingSimulationCloth>(
+						Config,
+						Mesh,
+						MoveTemp(ClothColliders),
+						SimulationGroupId);
+
+					// Re-add cloth to the solver
+					Solver->AddCloth(Cloth.Get());
+
+					// Update stats
+					++LocalNumCloths;
+					LocalNumKinematicParticles += Cloth->GetNumActiveKinematicParticles();
+					LocalNumDynamicParticles += Cloth->GetNumActiveDynamicParticles();
+				}
+			}
+		}
+		check(ClothIndex == Cloths.Num());
+
+		// Update cloth stats
+		NumCloths = LocalNumCloths;
+		NumKinematicParticles = LocalNumKinematicParticles;
+		NumDynamicParticles = LocalNumDynamicParticles;
+	}
+
 	void FClothSimulationProxy::PreProcess_GameThread(float DeltaTime, bool bForceWaitForInitialization)
 	{
-		SCOPE_CYCLE_COUNTER(STAT_ClothSimulationProxy_TickGame);
+		TRACE_CPUPROFILER_EVENT_SCOPE(FClothSimulationProxy_PreProcess_GameThread);
 
 		// Set bIsSimulating to its default value, this will be changed in PreSimulate_GameThread if the simulation ever runs
 		bIsSimulating = false;
@@ -305,6 +399,11 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 		bIsPreProcessed = true;
 
+		if (!ClothComponentAdapter.IsSimulationEnabled())
+		{
+			return;
+		}
+
 		// Fill a new context, note the context is also needed when the simulation is suspended or playing back the cache
 		constexpr bool bIsInitializationFalse = false;
 		PRAGMA_DISABLE_DEPRECATION_WARNINGS
@@ -325,8 +424,6 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 	bool FClothSimulationProxy::PreSimulate_GameThread(float DeltaTime)
 	{
-		SCOPE_CYCLE_COUNTER(STAT_ClothSimulationProxy_TickGame);
-
 		if (!bIsPreProcessed)
 		{
 			return false;
@@ -339,19 +436,14 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 			return false;
 		}
 
-		// Check that the render mesh current LOD isn't just fully skinned
-		const int32 LodIndex = ClothSimulationContext->LodIndex;
-		const UChaosClothAssetBase* const Asset = ClothComponent.GetAsset();
-		if (!Asset ||
-			!Asset->GetResourceForRendering() ||
-			!Asset->GetResourceForRendering()->LODRenderData.IsValidIndex(LodIndex) ||
-			!Asset->GetResourceForRendering()->LODRenderData[LodIndex].HasClothData())
+		// Check that the there's any simulation data for this LOD
+		if (!ClothComponentAdapter.HasAnySimulationMeshData(ClothSimulationContext->LodIndex))
 		{
 			return false;
 		}
 
-		// Check whether there some actual simulation needs to happen
-		bIsSimulating = (DeltaTime > 0.f && !ClothComponent.IsSimulationSuspended() && bIsSolverEnabled);
+		// Check whether some actual simulation needs to happen
+		bIsSimulating = (DeltaTime > 0.f && !ClothComponentAdapter.IsSimulationSuspended() && bIsSolverEnabled);
 		if (!bIsSimulating)
 		{
 			return false;
@@ -361,11 +453,11 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		InitializeConfigs();
 
 		// Update world forces
-		if (UWorld* const World = ClothComponent.GetWorld())
+		if (UWorld* const World = ClothComponentAdapter.GetOwnerComponent().GetWorld())
 		{
 			if (UPhysicsFieldComponent* const PhysicsField = World->PhysicsField)
 			{
-				const FBox BoundingBox = CalculateBounds_AnyThread().GetBox().TransformBy(ClothComponent.GetComponentTransform());
+				const FBox BoundingBox = CalculateBounds_AnyThread().GetBox().TransformBy(ClothComponentAdapter.GetOwnerComponent().GetComponentTransform());
 
 				PhysicsField->FillTransientCommands(false, BoundingBox, Solver->GetTime(), Solver->GetPerSolverField().GetTransientCommands());
 				PhysicsField->FillPersistentCommands(false, BoundingBox, Solver->GetTime(), Solver->GetPerSolverField().GetPersistentCommands());
@@ -395,18 +487,41 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		}
 		if (!bIsSimulating)
 		{
-			// Take care of the LOD switching, as the simulation won't do it
-			UpdateClothLODs();
 
 			// If the simulation is enabled, then it is suspended or reading from cache and the simulation data still needs updating (transforms and LODs)
-			if (ClothComponent.IsSimulationEnabled())
+			if (ClothComponentAdapter.IsSimulationEnabled())
 			{
+				// Take care of the LOD switching, as the simulation won't do it
+				UpdateClothLODs();
 				WriteSimulationData();
 			}
 			else
 			{
 				CurrentSimulationData.Reset();
 			}
+		}
+	}
+
+	void FClothSimulationProxy::ForcePendingReset_GameThread()
+	{
+		// Check for any in-flight work.
+		if (IsValidRef(ParallelInitializationTask))
+		{
+			if (!bWaitForAsyncClothInitialization && !ParallelInitializationTask->IsComplete())
+			{
+				return;
+			}
+			CompleteInitialization_GameThread();
+		}
+
+		check(bIsInitialized);
+
+		CompleteParallelSimulation_GameThread();
+
+		using namespace ::Chaos;
+		for (const TUniquePtr<FClothingSimulationCloth>& Cloth : Cloths)
+		{
+			Cloth->Reset();
 		}
 	}
 
@@ -419,18 +534,14 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 		if (bIsSimulating)
 		{
-			// Start the the cloth simulation thread
 			ParallelTask = TGraphTask<FClothSimulationProxyParallelTask>::CreateTask(nullptr, ENamedThreads::GameThread).ConstructAndDispatchWhenReady(*this);
 
-			// Note: Post simulate and post process will be handled when the parallel task completes
+			return true;  // Note: Post simulate and post process will be handled when the parallel task completes
 		}
-		else
-		{
-			// The post simulate doesn't do much right now, but better still call it for completion in case it one day does
-			PostSimulate_GameThread();
-			// The post process only happens when there isn't any simulation
-			PostProcess_GameThread();
-		}
+
+		PostSimulate_GameThread();
+		PostProcess_GameThread();
+
 		return bIsSimulating;
 	}
 
@@ -461,7 +572,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		const double StartTime = FPlatformTime::Seconds();
 		const float PrevSimulationTime = SimulationTime;  // Copy the atomic to prevent a re-read
 
-		const bool bNeedsReset = (ClothSimulationContext->bReset || PrevSimulationTime == 0.f);  // Reset on the first frame too since the simulation is created in bind pose, and not in start pose
+		const bool bNeedsReset = (bNeedResetClothFromNanCheck || ClothSimulationContext->bReset || PrevSimulationTime == 0.f);  // Reset on the first frame too since the simulation is created in bind pose, and not in start pose
 		const bool bNeedsTeleport = ClothSimulationContext->bTeleport;
 		bIsTeleported = bNeedsTeleport;
 
@@ -484,6 +595,10 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 			if (bNeedsTeleport)
 			{
 				Cloth->Teleport();
+			}
+			if (ClothSimulationContext->bResetRestLengthsWithMorphTarget)
+			{
+				Cloth->ResetRestLengthsWithMorphTarget(ClothSimulationContext->ResetRestLengthsMorphTargetName);
 			}
 		}
 
@@ -516,7 +631,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 			NumDynamicParticles += Cloth->GetNumActiveDynamicParticles();
 			if (FirstActiveClothParticleRangeId == INDEX_NONE && Cloth->GetNumActiveDynamicParticles() > 0)
 			{
-				FirstActiveClothParticleRangeId = Cloth->GetParticleRangeId(Solver.Get ());
+				FirstActiveClothParticleRangeId = Cloth->GetParticleRangeId(Solver.Get());
 			}
 		}
 		if (FirstActiveClothParticleRangeId != INDEX_NONE)
@@ -530,67 +645,75 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 			LastLinearSolveIterations = 0;
 		}
 
+		bNeedResetClothFromNanCheck = false;
+
 		// Visualization
 #if CHAOS_DEBUG_DRAW
-		static const TConsoleVariableData<bool>* const DebugDrawLocalSpaceCVar = IConsoleManager::Get().FindTConsoleVariableDataBool(TEXT("p.ChaosCloth.DebugDrawLocalSpace"));
-		static const TConsoleVariableData<bool>* const DebugDrawBoundsCVar = IConsoleManager::Get().FindTConsoleVariableDataBool(TEXT("p.ChaosCloth.DebugDrawBounds"));
-		static const TConsoleVariableData<bool>* const DebugDrawGravityCVar = IConsoleManager::Get().FindTConsoleVariableDataBool(TEXT("p.ChaosCloth.DebugDrawGravity"));
-		static const TConsoleVariableData<bool>* const DebugDrawPhysMeshWiredCVar = IConsoleManager::Get().FindTConsoleVariableDataBool(TEXT("p.ChaosCloth.DebugDrawPhysMeshWired"));
-		static const TConsoleVariableData<bool>* const DebugDrawAnimMeshWiredCVar = IConsoleManager::Get().FindTConsoleVariableDataBool(TEXT("p.ChaosCloth.DebugDrawAnimMeshWired"));
-		static const TConsoleVariableData<bool>* const DebugDrawPointVelocitiesCVar = IConsoleManager::Get().FindTConsoleVariableDataBool(TEXT("p.ChaosCloth.DebugDrawPointVelocities"));
-		static const TConsoleVariableData<bool>* const DebugDrawAnimNormalsCVar = IConsoleManager::Get().FindTConsoleVariableDataBool(TEXT("p.ChaosCloth.DebugDrawAnimNormals"));
-		static const TConsoleVariableData<bool>* const DebugDrawPointNormalsCVar = IConsoleManager::Get().FindTConsoleVariableDataBool(TEXT("p.ChaosCloth.DebugDrawPointNormals"));
-		static const TConsoleVariableData<bool>* const DebugDrawCollisionCVar = IConsoleManager::Get().FindTConsoleVariableDataBool(TEXT("p.ChaosCloth.DebugDrawCollision"));
-		static const TConsoleVariableData<bool>* const DebugDrawBackstopsCVar = IConsoleManager::Get().FindTConsoleVariableDataBool(TEXT("p.ChaosCloth.DebugDrawBackstops"));
-		static const TConsoleVariableData<bool>* const DebugDrawBackstopDistancesCVar = IConsoleManager::Get().FindTConsoleVariableDataBool(TEXT("p.ChaosCloth.DebugDrawBackstopDistances"));
-		static const TConsoleVariableData<bool>* const DebugDrawMaxDistancesCVar = IConsoleManager::Get().FindTConsoleVariableDataBool(TEXT("p.ChaosCloth.DebugDrawMaxDistances"));
-		static const TConsoleVariableData<bool>* const DebugDrawMaxDistanceValuesCVar = IConsoleManager::Get().FindTConsoleVariableDataBool(TEXT("p.ChaosCloth.DebugDrawMaxDistanceValues"));
-		static const TConsoleVariableData<bool>* const DebugDrawAnimDriveCVar = IConsoleManager::Get().FindTConsoleVariableDataBool(TEXT("p.ChaosCloth.DebugDrawAnimDrive"));
-		static const TConsoleVariableData<bool>* const DebugDrawEdgeConstraintCVar = IConsoleManager::Get().FindTConsoleVariableDataBool(TEXT("p.ChaosCloth.DebugDrawEdgeConstraint"));
-		static const TConsoleVariableData<bool>* const DebugDrawBendingConstraintCVar = IConsoleManager::Get().FindTConsoleVariableDataBool(TEXT("p.ChaosCloth.DebugDrawBendingConstraint"));
-		static const TConsoleVariableData<bool>* const DebugDrawLongRangeConstraintCVar = IConsoleManager::Get().FindTConsoleVariableDataBool(TEXT("p.ChaosCloth.DebugDrawLongRangeConstraint"));
-		static const TConsoleVariableData<bool>* const DebugDrawWindForcesCVar = IConsoleManager::Get().FindTConsoleVariableDataBool(TEXT("p.ChaosCloth.DebugDrawWindForces"));
-		static const TConsoleVariableData<bool>* const DebugDrawSelfCollisionCVar = IConsoleManager::Get().FindTConsoleVariableDataBool(TEXT("p.ChaosCloth.DebugDrawSelfCollision"));
-		static const TConsoleVariableData<bool>* const DebugDrawSelfIntersectionCVar = IConsoleManager::Get().FindTConsoleVariableDataBool(TEXT("p.ChaosCloth.DebugDrawSelfIntersection"));
-		static const TConsoleVariableData<bool>* const DebugDrawParticleIndicesCVar = IConsoleManager::Get().FindTConsoleVariableDataBool(TEXT("p.ChaosCloth.DebugDrawParticleIndices"));
-		static const TConsoleVariableData<bool>* const DebugDrawElementIndicesCVar = IConsoleManager::Get().FindTConsoleVariableDataBool(TEXT("p.ChaosCloth.DebugDrawElementIndices"));
-		static const TConsoleVariableData<bool>* const DebugDrawClothClothConstraintsCVar = IConsoleManager::Get().FindTConsoleVariableDataBool(TEXT("p.ChaosCloth.DebugDrawClothClothConstraints"));
-		static const TConsoleVariableData<bool>* const DebugDrawTeleportResetCVar = IConsoleManager::Get().FindTConsoleVariableDataBool(TEXT("p.ChaosCloth.DebugDrawTeleportReset"));
-		static const TConsoleVariableData<bool>* const DebugDrawExtremlyDeformedEdgesCVar = IConsoleManager::Get().FindTConsoleVariableDataBool(TEXT("p.ChaosCloth.DebugDrawExtremlyDeformedEdges"));
+		const UWorld* const World = ClothComponentAdapter.GetOwnerComponent().GetWorld();
+		if (World && World->WorldType != EWorldType::EditorPreview)  // Avoid drawing any editor preview debug draw inside the PIE window
+		{
+			static const TConsoleVariableData<bool>* const DebugDrawLocalSpaceCVar = IConsoleManager::Get().FindTConsoleVariableDataBool(TEXT("p.ChaosCloth.DebugDrawLocalSpace"));
+			static const TConsoleVariableData<bool>* const DebugDrawBoundsCVar = IConsoleManager::Get().FindTConsoleVariableDataBool(TEXT("p.ChaosCloth.DebugDrawBounds"));
+			static const TConsoleVariableData<bool>* const DebugDrawGravityCVar = IConsoleManager::Get().FindTConsoleVariableDataBool(TEXT("p.ChaosCloth.DebugDrawGravity"));
+			static const TConsoleVariableData<bool>* const DebugDrawPhysMeshWiredCVar = IConsoleManager::Get().FindTConsoleVariableDataBool(TEXT("p.ChaosCloth.DebugDrawPhysMeshWired"));
+			static const TConsoleVariableData<bool>* const DebugDrawAnimMeshWiredCVar = IConsoleManager::Get().FindTConsoleVariableDataBool(TEXT("p.ChaosCloth.DebugDrawAnimMeshWired"));
+			static const TConsoleVariableData<bool>* const DebugDrawPointVelocitiesCVar = IConsoleManager::Get().FindTConsoleVariableDataBool(TEXT("p.ChaosCloth.DebugDrawPointVelocities"));
+			static const TConsoleVariableData<bool>* const DebugDrawAnimNormalsCVar = IConsoleManager::Get().FindTConsoleVariableDataBool(TEXT("p.ChaosCloth.DebugDrawAnimNormals"));
+			static const TConsoleVariableData<bool>* const DebugDrawPointNormalsCVar = IConsoleManager::Get().FindTConsoleVariableDataBool(TEXT("p.ChaosCloth.DebugDrawPointNormals"));
+			static const TConsoleVariableData<bool>* const DebugDrawCollisionCVar = IConsoleManager::Get().FindTConsoleVariableDataBool(TEXT("p.ChaosCloth.DebugDrawCollision"));
+			static const TConsoleVariableData<bool>* const DebugDrawBackstopsCVar = IConsoleManager::Get().FindTConsoleVariableDataBool(TEXT("p.ChaosCloth.DebugDrawBackstops"));
+			static const TConsoleVariableData<bool>* const DebugDrawBackstopDistancesCVar = IConsoleManager::Get().FindTConsoleVariableDataBool(TEXT("p.ChaosCloth.DebugDrawBackstopDistances"));
+			static const TConsoleVariableData<bool>* const DebugDrawMaxDistancesCVar = IConsoleManager::Get().FindTConsoleVariableDataBool(TEXT("p.ChaosCloth.DebugDrawMaxDistances"));
+			static const TConsoleVariableData<bool>* const DebugDrawMaxDistanceValuesCVar = IConsoleManager::Get().FindTConsoleVariableDataBool(TEXT("p.ChaosCloth.DebugDrawMaxDistanceValues"));
+			static const TConsoleVariableData<bool>* const DebugDrawAnimDriveCVar = IConsoleManager::Get().FindTConsoleVariableDataBool(TEXT("p.ChaosCloth.DebugDrawAnimDrive"));
+			static const TConsoleVariableData<bool>* const DebugDrawEdgeConstraintCVar = IConsoleManager::Get().FindTConsoleVariableDataBool(TEXT("p.ChaosCloth.DebugDrawEdgeConstraint"));
+			static const TConsoleVariableData<bool>* const DebugDrawBendingConstraintCVar = IConsoleManager::Get().FindTConsoleVariableDataBool(TEXT("p.ChaosCloth.DebugDrawBendingConstraint"));
+			static const TConsoleVariableData<bool>* const DebugDrawLongRangeConstraintCVar = IConsoleManager::Get().FindTConsoleVariableDataBool(TEXT("p.ChaosCloth.DebugDrawLongRangeConstraint"));
+			static const TConsoleVariableData<bool>* const DebugDrawWindForcesCVar = IConsoleManager::Get().FindTConsoleVariableDataBool(TEXT("p.ChaosCloth.DebugDrawWindForces"));
+			static const TConsoleVariableData<bool>* const DebugDrawWindVelocityCVar = IConsoleManager::Get().FindTConsoleVariableDataBool(TEXT("p.ChaosCloth.DebugDrawWindVelocity"));
+			static const TConsoleVariableData<bool>* const DebugDrawSelfCollisionCVar = IConsoleManager::Get().FindTConsoleVariableDataBool(TEXT("p.ChaosCloth.DebugDrawSelfCollision"));
+			static const TConsoleVariableData<bool>* const DebugDrawSelfIntersectionCVar = IConsoleManager::Get().FindTConsoleVariableDataBool(TEXT("p.ChaosCloth.DebugDrawSelfIntersection"));
+			static const TConsoleVariableData<bool>* const DebugDrawParticleIndicesCVar = IConsoleManager::Get().FindTConsoleVariableDataBool(TEXT("p.ChaosCloth.DebugDrawParticleIndices"));
+			static const TConsoleVariableData<bool>* const DebugDrawElementIndicesCVar = IConsoleManager::Get().FindTConsoleVariableDataBool(TEXT("p.ChaosCloth.DebugDrawElementIndices"));
+			static const TConsoleVariableData<bool>* const DebugDrawClothClothConstraintsCVar = IConsoleManager::Get().FindTConsoleVariableDataBool(TEXT("p.ChaosCloth.DebugDrawClothClothConstraints"));
+			static const TConsoleVariableData<bool>* const DebugDrawTeleportResetCVar = IConsoleManager::Get().FindTConsoleVariableDataBool(TEXT("p.ChaosCloth.DebugDrawTeleportReset"));
+			static const TConsoleVariableData<bool>* const DebugDrawExtremlyDeformedEdgesCVar = IConsoleManager::Get().FindTConsoleVariableDataBool(TEXT("p.ChaosCloth.DebugDrawExtremlyDeformedEdges"));
 
-		if (DebugDrawLocalSpaceCVar && DebugDrawLocalSpaceCVar->GetValueOnAnyThread()) { Visualization->DrawLocalSpace(); }
-		if (DebugDrawBoundsCVar && DebugDrawBoundsCVar->GetValueOnAnyThread()) { Visualization->DrawBounds(); }
-		if (DebugDrawGravityCVar && DebugDrawGravityCVar->GetValueOnAnyThread()) { Visualization->DrawGravity(); }
-		if (DebugDrawPhysMeshWiredCVar && DebugDrawPhysMeshWiredCVar->GetValueOnAnyThread()) { Visualization->DrawPhysMeshWired(); }
-		if (DebugDrawAnimMeshWiredCVar && DebugDrawAnimMeshWiredCVar->GetValueOnAnyThread()) { Visualization->DrawAnimMeshWired(); }
-		if (DebugDrawPointVelocitiesCVar && DebugDrawPointVelocitiesCVar->GetValueOnAnyThread()) { Visualization->DrawPointVelocities(); }
-		if (DebugDrawAnimNormalsCVar && DebugDrawAnimNormalsCVar->GetValueOnAnyThread()) { Visualization->DrawAnimNormals(); }
-		if (DebugDrawPointNormalsCVar && DebugDrawPointNormalsCVar->GetValueOnAnyThread()) { Visualization->DrawPointNormals(); }
-		if (DebugDrawCollisionCVar && DebugDrawCollisionCVar->GetValueOnAnyThread()) { Visualization->DrawCollision(); }
-		if (DebugDrawBackstopsCVar && DebugDrawBackstopsCVar->GetValueOnAnyThread()) { Visualization->DrawBackstops(); }
-		if (DebugDrawBackstopDistancesCVar && DebugDrawBackstopDistancesCVar->GetValueOnAnyThread()) { Visualization->DrawBackstopDistances(); }
-		if (DebugDrawMaxDistancesCVar && DebugDrawMaxDistancesCVar->GetValueOnAnyThread()) { Visualization->DrawMaxDistances(); }
-		if (DebugDrawMaxDistanceValuesCVar && DebugDrawMaxDistanceValuesCVar->GetValueOnAnyThread()) { Visualization->DrawMaxDistanceValues(); }
-		if (DebugDrawAnimDriveCVar && DebugDrawAnimDriveCVar->GetValueOnAnyThread()) { Visualization->DrawAnimDrive(); }
-		if (DebugDrawEdgeConstraintCVar && DebugDrawEdgeConstraintCVar->GetValueOnAnyThread()) { Visualization->DrawEdgeConstraint(); }
-		if (DebugDrawBendingConstraintCVar && DebugDrawBendingConstraintCVar->GetValueOnAnyThread()) { Visualization->DrawBendingConstraint(); }
-		if (DebugDrawLongRangeConstraintCVar && DebugDrawLongRangeConstraintCVar->GetValueOnAnyThread()) { Visualization->DrawLongRangeConstraint(); }
-		if (DebugDrawWindForcesCVar && DebugDrawWindForcesCVar->GetValueOnAnyThread()) { Visualization->DrawWindAndPressureForces(); }
-		if (DebugDrawSelfCollisionCVar && DebugDrawSelfCollisionCVar->GetValueOnAnyThread()) { Visualization->DrawSelfCollision(); }
-		if (DebugDrawSelfIntersectionCVar && DebugDrawSelfIntersectionCVar->GetValueOnAnyThread()) { Visualization->DrawSelfIntersection(); }
-		if (DebugDrawParticleIndicesCVar && DebugDrawParticleIndicesCVar->GetValueOnAnyThread()) { Visualization->DrawParticleIndices(); }
-		if (DebugDrawElementIndicesCVar && DebugDrawElementIndicesCVar->GetValueOnAnyThread()) { Visualization->DrawElementIndices(); }
-		if (DebugDrawClothClothConstraintsCVar && DebugDrawClothClothConstraintsCVar->GetValueOnAnyThread())
-		{
-			Visualization->DrawClothClothConstraints();
-		}
-		if (DebugDrawTeleportResetCVar  && DebugDrawTeleportResetCVar->GetValueOnAnyThread())
-		{
-			Visualization->DrawTeleportReset();
-		}
-		if (DebugDrawExtremlyDeformedEdgesCVar && DebugDrawExtremlyDeformedEdgesCVar->GetValueOnAnyThread())
-		{
-			Visualization->DrawExtremlyDeformedEdges();
+			if (DebugDrawLocalSpaceCVar && DebugDrawLocalSpaceCVar->GetValueOnAnyThread()) { Visualization->DrawLocalSpace(); }
+			if (DebugDrawBoundsCVar && DebugDrawBoundsCVar->GetValueOnAnyThread()) { Visualization->DrawBounds(); }
+			if (DebugDrawGravityCVar && DebugDrawGravityCVar->GetValueOnAnyThread()) { Visualization->DrawGravity(); }
+			if (DebugDrawPhysMeshWiredCVar && DebugDrawPhysMeshWiredCVar->GetValueOnAnyThread()) { Visualization->DrawPhysMeshWired(); }
+			if (DebugDrawAnimMeshWiredCVar && DebugDrawAnimMeshWiredCVar->GetValueOnAnyThread()) { Visualization->DrawAnimMeshWired(); }
+			if (DebugDrawPointVelocitiesCVar && DebugDrawPointVelocitiesCVar->GetValueOnAnyThread()) { Visualization->DrawPointVelocities(); }
+			if (DebugDrawAnimNormalsCVar && DebugDrawAnimNormalsCVar->GetValueOnAnyThread()) { Visualization->DrawAnimNormals(); }
+			if (DebugDrawPointNormalsCVar && DebugDrawPointNormalsCVar->GetValueOnAnyThread()) { Visualization->DrawPointNormals(); }
+			if (DebugDrawCollisionCVar && DebugDrawCollisionCVar->GetValueOnAnyThread()) { Visualization->DrawCollision(); }
+			if (DebugDrawBackstopsCVar && DebugDrawBackstopsCVar->GetValueOnAnyThread()) { Visualization->DrawBackstops(); }
+			if (DebugDrawBackstopDistancesCVar && DebugDrawBackstopDistancesCVar->GetValueOnAnyThread()) { Visualization->DrawBackstopDistances(); }
+			if (DebugDrawMaxDistancesCVar && DebugDrawMaxDistancesCVar->GetValueOnAnyThread()) { Visualization->DrawMaxDistances(); }
+			if (DebugDrawMaxDistanceValuesCVar && DebugDrawMaxDistanceValuesCVar->GetValueOnAnyThread()) { Visualization->DrawMaxDistanceValues(); }
+			if (DebugDrawAnimDriveCVar && DebugDrawAnimDriveCVar->GetValueOnAnyThread()) { Visualization->DrawAnimDrive(); }
+			if (DebugDrawEdgeConstraintCVar && DebugDrawEdgeConstraintCVar->GetValueOnAnyThread()) { Visualization->DrawEdgeConstraint(); }
+			if (DebugDrawBendingConstraintCVar && DebugDrawBendingConstraintCVar->GetValueOnAnyThread()) { Visualization->DrawBendingConstraint(); }
+			if (DebugDrawLongRangeConstraintCVar && DebugDrawLongRangeConstraintCVar->GetValueOnAnyThread()) { Visualization->DrawLongRangeConstraint(); }
+			if (DebugDrawWindForcesCVar && DebugDrawWindForcesCVar->GetValueOnAnyThread()) { Visualization->DrawWindAndPressureForces(); }
+			if (DebugDrawWindVelocityCVar && DebugDrawWindVelocityCVar->GetValueOnAnyThread()) { Visualization->DrawWindVelocity(); }
+			if (DebugDrawSelfCollisionCVar && DebugDrawSelfCollisionCVar->GetValueOnAnyThread()) { Visualization->DrawSelfCollision(); }
+			if (DebugDrawSelfIntersectionCVar && DebugDrawSelfIntersectionCVar->GetValueOnAnyThread()) { Visualization->DrawSelfIntersection(); }
+			if (DebugDrawParticleIndicesCVar && DebugDrawParticleIndicesCVar->GetValueOnAnyThread()) { Visualization->DrawParticleIndices(); }
+			if (DebugDrawElementIndicesCVar && DebugDrawElementIndicesCVar->GetValueOnAnyThread()) { Visualization->DrawElementIndices(); }
+			if (DebugDrawClothClothConstraintsCVar && DebugDrawClothClothConstraintsCVar->GetValueOnAnyThread())
+			{
+				Visualization->DrawClothClothConstraints();
+			}
+			if (DebugDrawTeleportResetCVar && DebugDrawTeleportResetCVar->GetValueOnAnyThread())
+			{
+				Visualization->DrawTeleportReset();
+			}
+			if (DebugDrawExtremlyDeformedEdgesCVar && DebugDrawExtremlyDeformedEdgesCVar->GetValueOnAnyThread())
+			{
+				Visualization->DrawExtremlyDeformedEdges();
+			}
 		}
 #endif  // #if CHAOS_DEBUG_DRAW
 	}
@@ -636,7 +759,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 			const int32 LODIndex = Cloth->GetMesh()->GetLODIndex();
 			if (LODIndex != Cloth->GetLODIndex(Solver.Get()))
 			{
-				if (!ClothComponent.IsSimulationEnabled())
+				if (!ClothComponentAdapter.IsSimulationEnabled())
 				{
 					// Mark the cloth as needing to be reset so it doesn't both proxy-deforming lod transitions.
 					Cloth->Reset();
@@ -659,31 +782,46 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		CSV_SCOPED_TIMING_STAT(Animation, Cloth);
 		TRACE_CPUPROFILER_EVENT_SCOPE(FClothSimulationProxy_WriteSimulationData);
 		SCOPE_CYCLE_COUNTER(STAT_ClothSimulationProxy_WriteSimulationData);
-		SCOPE_CYCLE_COUNTER(STAT_ClothWriteback)
+		SCOPE_CYCLE_COUNTER(STAT_ClothWriteback);
 
-		USkinnedMeshComponent* LeaderPoseComponent = nullptr;
-		if (ClothComponent.LeaderPoseComponent.IsValid())
-		{
-			LeaderPoseComponent = ClothComponent.LeaderPoseComponent.Get();
+		// Check if our bone map is actually valid, if not there is no clothing data to build
+		const USkinnedMeshComponent& OwnerComponent = ClothComponentAdapter.GetOwnerComponent();
+		const USkinnedMeshComponent* const LeaderPoseComponent = OwnerComponent.LeaderPoseComponent.Get();
 
-			// Check if our bone map is actually valid, if not there is no clothing data to build
-			if (!ClothComponent.GetLeaderBoneMap().Num())
-			{
-				CurrentSimulationData.Reset();
-				return;
-			}
-		}
-
-		if (!Cloths.Num())
+		if (LeaderPoseComponent && !OwnerComponent.GetLeaderBoneMap().Num())
 		{
 			CurrentSimulationData.Reset();
 			return;
 		}
 
-		// Reset map when new cloths have appeared
-		if (CurrentSimulationData.Num() != Cloths.Num())
+		// Get the list of used indices and cache the result of the ClothSimulData map find
+		TArray<int32, TInlineAllocator<16>> AssetIndices;
+		AssetIndices.Reserve(Cloths.Num());
+
+		for (const TUniquePtr<FClothingSimulationCloth>& Cloth : Cloths)
+		{
+			if (Cloth &&
+				Cloth->GetMesh() &&
+				Cloth->GetParticleRangeId(Solver.Get()) != INDEX_NONE &&
+				Cloth->GetLODIndex(Solver.Get()) != INDEX_NONE)  // Needs a valid LOD
+			{
+				AssetIndices.AddUnique((int32)Cloth->GetGroupId());
+				// TODO: Asset indices should be taken from the ClothComponentAdapter so multiple ids can be recovered from this group
+			}
+		}
+
+		// Cleanup all past keys (ensures that the cloth vertex factory won't run unnecessarily)
+		if (!AssetIndices.Num())
 		{
 			CurrentSimulationData.Reset();
+			return;
+		}
+		for (TMap<int32, FClothSimulData>::TIterator It = CurrentSimulationData.CreateIterator(); It; ++It)
+		{
+			if (!AssetIndices.Contains(It->Key))
+			{
+				It.RemoveCurrent();
+			}
 		}
 
 		// Get the solver's local space
@@ -691,88 +829,163 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		const FReal LocalSpaceScale = Solver->GetLocalSpaceScale();
 
 		// Retrieve the component's bones transforms
-		const TArray<FTransform>& ComponentSpaceTransforms = LeaderPoseComponent ? LeaderPoseComponent->GetComponentSpaceTransforms() : ClothComponent.GetComponentSpaceTransforms();
+		const TArray<FTransform>& ComponentSpaceTransforms = LeaderPoseComponent ? LeaderPoseComponent->GetComponentSpaceTransforms() : OwnerComponent.GetComponentSpaceTransforms();
 
 		// Set the simulation data for each of the cloths
-		for (const TUniquePtr<FClothingSimulationCloth>& Cloth : Cloths)
+		for (const int32 AssetIndex : AssetIndices)
 		{
-			const int32 AssetIndex = Cloth->GetGroupId();
+			bool bHasCloth = false;
+			int32 ReferenceBoneIndex = INDEX_NONE;
+			FRigidTransform3 ReferenceSpaceTransform;
 
-			if (!Cloth->GetMesh())
+			FClothSimulData* Data = CurrentSimulationData.Find(AssetIndex);
+			if (Data)
 			{
-				CurrentSimulationData.Remove(AssetIndex);  // Ensures that the cloth vertex factory won't run unnecessarily
-				continue;  // Invalid or empty cloth
+				Data->Reset();  // Clear the data to prepare them for the append operations to come
 			}
 
-			// If the LOD has changed while the simulation is suspended, the cloth still needs to be updated with the correct LOD data
-			// This should be handled by calling UpdateClothLODs when not ticking/simulating.
-			const int32 LODIndex = Cloth->GetMesh()->GetLODIndex();
-			ensure(LODIndex == Cloth->GetLODIndex(Solver.Get()));
-
-			if (Cloth->GetParticleRangeId(Solver.Get()) == INDEX_NONE || Cloth->GetLODIndex(Solver.Get()) == INDEX_NONE)
+			for (const TUniquePtr<FClothingSimulationCloth>& Cloth : Cloths)
 			{
-				CurrentSimulationData.Remove(AssetIndex);  // Ensures that the cloth vertex factory won't run unnecessarily
-				continue;  // No valid LOD, there's nothing to write out
+				if (Cloth->GetGroupId() != AssetIndex)
+				{
+					continue;
+				}
+
+				// Get the reference bone index for this cloth
+				const int32 ClothReferenceBoneIndex = LeaderPoseComponent ? OwnerComponent.GetLeaderBoneMap()[Cloth->GetReferenceBoneIndex()] : Cloth->GetReferenceBoneIndex();
+				if (bHasCloth && ClothReferenceBoneIndex != ReferenceBoneIndex)
+				{
+					UE_CLOG(bHasNonMatchingReferenceBones, LogChaosClothAsset, Warning, TEXT("Multiple cloth simulation models are used with different reference bone indices within the same simulation group"),
+						OwnerComponent.GetSkinnedAsset() ? *OwnerComponent.GetSkinnedAsset()->GetName() : *OwnerComponent.GetName());
+					bHasNonMatchingReferenceBones = true;
+					bHasCloth = false;
+					break;
+				}
+
+				if (!bHasCloth)
+				{
+					// Set the ReferenceBoneIndex for this group
+					ReferenceBoneIndex = ClothReferenceBoneIndex;
+
+					// Get the reference bone transform for this cloth
+					if (!ComponentSpaceTransforms.IsValidIndex(ReferenceBoneIndex))
+					{
+						UE_CLOG(!bHasInvalidReferenceBoneTransforms, LogChaosClothAsset, Warning, TEXT("Failed to write back clothing simulation data for component %s as bone transforms are invalid."),
+							OwnerComponent.GetSkinnedAsset() ? *OwnerComponent.GetSkinnedAsset()->GetName() : *OwnerComponent.GetName());
+						bHasInvalidReferenceBoneTransforms = true;
+						CurrentSimulationData.Reset();
+						bHasCloth = false;
+						break;
+					}
+
+					// Get the reference transform used in the current animation pose
+					FTransform ReferenceBoneTransform = ComponentSpaceTransforms[ReferenceBoneIndex];
+					ReferenceBoneTransform *= ClothSimulationContext->ComponentTransform;
+					ReferenceBoneTransform.SetScale3D(FVector(1.0f));  // Scale is already baked in the cloth mesh
+
+					// Set the FClothSimulData common properties for this group
+					if (!Data)
+					{
+						Data = &CurrentSimulationData.Add(AssetIndex);
+					}
+
+					// Set the world space transform to be this cloth's reference bone
+					Data->Transform = ReferenceBoneTransform;
+					Data->ComponentRelativeTransform = ReferenceBoneTransform.GetRelativeTransform(ClothSimulationContext->ComponentTransform);
+
+					// Set the current LOD these data apply to, so that the correct deformer mappings can be applied
+					// Note: If the LOD has changed while the simulation is suspended, the cloth still needs to be updated with the correct LOD data
+					//       This should be handled by calling UpdateClothLODs when not ticking/simulating.
+					const int32 LODIndex = Cloth->GetMesh()->GetLODIndex();
+					ensure(LODIndex == Cloth->GetLODIndex(Solver.Get()));
+					Data->LODIndex = Cloth->GetMesh()->GetOwnerLODIndex(LODIndex);  // The owner component LOD index can be different to the cloth mesh LOD index
+
+					// Retrieve the last reference space transform used for this cloth
+					// Note: This won't necessary match the current bone reference transform when the simulation is paused,
+					//       and still allows for the correct positioning of the sim data while the component is animated.
+					ReferenceSpaceTransform = Cloth->GetReferenceSpaceTransform();
+					ReferenceSpaceTransform.AddToTranslation(-LocalSpaceLocation);
+				}
+
+				// Copy positions and normals
+				Data->Positions.Append(Cloth->GetParticlePositions(Solver.Get()));
+				Data->Normals.Append(Cloth->GetParticleNormals(Solver.Get()));
+
+				check(Data->Positions.Num() == Data->Normals.Num());
+				bHasCloth = true;
 			}
-
-			// Get the reference bone index for this cloth
-			const int32 ReferenceBoneIndex = LeaderPoseComponent ? ClothComponent.GetLeaderBoneMap()[Cloth->GetReferenceBoneIndex()] : Cloth->GetReferenceBoneIndex();
-			if (!ComponentSpaceTransforms.IsValidIndex(ReferenceBoneIndex))
-			{
-				UE_CLOG(!bHasInvalidReferenceBoneTransforms, LogChaosClothAsset, Warning, TEXT("Failed to write back clothing simulation data for component %s as bone transforms are invalid."), *ClothComponent.GetName());
-				bHasInvalidReferenceBoneTransforms = true;
-				CurrentSimulationData.Reset();
-				return;
-			}
-
-			// Get the reference transform used in the current animation pose
-			FTransform ReferenceBoneTransform = ComponentSpaceTransforms[ReferenceBoneIndex];
-			ReferenceBoneTransform *= ClothSimulationContext->ComponentTransform;
-			ReferenceBoneTransform.SetScale3D(FVector(1.0f));  // Scale is already baked in the cloth mesh
-
-			// Set the world space transform to be this cloth's reference bone
-			FClothSimulData& Data = CurrentSimulationData.FindOrAdd(AssetIndex);
-			Data.Transform = ReferenceBoneTransform;
-			Data.ComponentRelativeTransform = ReferenceBoneTransform.GetRelativeTransform(ClothSimulationContext->ComponentTransform);
-
-			// Retrieve the last reference space transform used for this cloth
-			// Note: This won't necessary match the current bone reference transform when the simulation is paused,
-			//       and still allows for the correct positioning of the sim data while the component is animated.
-			FRigidTransform3 ReferenceSpaceTransform = Cloth->GetReferenceSpaceTransform();
-			ReferenceSpaceTransform.AddToTranslation(-LocalSpaceLocation);
-
-			// Copy positions and normals
-			Data.Positions = Cloth->GetParticlePositions(Solver.Get());
-			Data.Normals = Cloth->GetParticleNormals(Solver.Get());
 
 			// Transform into the cloth reference simulation space used at the time of simulation
-			check(Data.Positions.Num() == Data.Normals.Num())
-#if INTEL_ISPC
-			if (bTransformClothSimulData_ISPC_Enabled)
+			bool bSimDataIsFinite = true;
+			if (bHasCloth && Data)
 			{
-				// ISPC is assuming float input here
-				check(sizeof(ispc::FVector3f) == Data.Positions.GetTypeSize());
-				check(sizeof(ispc::FVector3f) == Data.Normals.GetTypeSize());
-
-				ispc::TransformClothSimulData(
-					(ispc::FVector3f*)Data.Positions.GetData(),
-					(ispc::FVector3f*)Data.Normals.GetData(),
-					(ispc::FTransform&)ReferenceSpaceTransform,
-					LocalSpaceScale,
-					Data.Positions.Num());
-			}
-			else
-#endif
-			{
-				for (int32 Index = 0; Index < Data.Positions.Num(); ++Index)
+	#if INTEL_ISPC
+				if (bTransformClothSimulData_ISPC_Enabled)
 				{
-					Data.Positions[Index] = FVec3f(ReferenceSpaceTransform.InverseTransformPosition(LocalSpaceScale * FVec3(Data.Positions[Index])));
-					Data.Normals[Index] = FVec3f(ReferenceSpaceTransform.InverseTransformVector(FVec3(-Data.Normals[Index])));
+					// ISPC is assuming float input here
+					check(sizeof(ispc::FVector3f) == Data->Positions.GetTypeSize());
+					check(sizeof(ispc::FVector3f) == Data->Normals.GetTypeSize());
+
+					if (bSimulationDataCheckFinite)
+					{
+						bSimDataIsFinite = ispc::TransformClothSimulDataAndCheckFinite(
+							(ispc::FVector3f*)Data->Positions.GetData(),
+							(ispc::FVector3f*)Data->Normals.GetData(),
+							(ispc::FTransform&)ReferenceSpaceTransform,
+							LocalSpaceScale,
+							Data->Positions.Num());
+					}
+					else
+					{
+						ispc::TransformClothSimulData(
+							(ispc::FVector3f*)Data->Positions.GetData(),
+							(ispc::FVector3f*)Data->Normals.GetData(),
+							(ispc::FTransform&)ReferenceSpaceTransform,
+							LocalSpaceScale,
+							Data->Positions.Num());
+					}
+				}
+				else
+	#endif
+				{
+					if (bSimulationDataCheckFinite)
+					{
+						auto VectorIsFinite = [](const FSolverVec3& Vector)
+							{
+								return FMath::IsFinite(Vector.X) && FMath::IsFinite(Vector.Y) && FMath::IsFinite(Vector.Z);
+							};
+						for (int32 Index = 0; Index < Data->Positions.Num(); ++Index)
+						{
+							Data->Positions[Index] = FVec3f(ReferenceSpaceTransform.InverseTransformPosition(LocalSpaceScale * FVec3(Data->Positions[Index])));
+							Data->Normals[Index] = FVec3f(ReferenceSpaceTransform.InverseTransformVector(FVec3(-Data->Normals[Index])));
+							bSimDataIsFinite = bSimDataIsFinite && VectorIsFinite(Data->Positions[Index]) && VectorIsFinite(Data->Normals[Index]);
+						}
+					}
+					else
+					{
+						for (int32 Index = 0; Index < Data->Positions.Num(); ++Index)
+						{
+							Data->Positions[Index] = FVec3f(ReferenceSpaceTransform.InverseTransformPosition(LocalSpaceScale * FVec3(Data->Positions[Index])));
+							Data->Normals[Index] = FVec3f(ReferenceSpaceTransform.InverseTransformVector(FVec3(-Data->Normals[Index])));
+						}
+					}
+				}
+			}
+			if (bSimulationDataCheckFinite)
+			{
+				UE_CLOG(!bSimDataIsFinite, LogChaosClothAsset, Warning, TEXT("Failed to write back clothing simulation data for component %s as simulation contains non-finite values."), *OwnerComponent.GetName());
+				ensure(bSimDataIsFinite);
+				if (!bSimDataIsFinite && bSimulationDataResetOnNonFinite)
+				{
+					bNeedResetClothFromNanCheck = true;
 				}
 			}
 
-			// Set the current LOD these data apply to, so that the correct deformer mappings can be applied
-			Data.LODIndex = Cloth->GetMesh()->GetOwnerLODIndex(LODIndex);  // The owner component LOD index can be different to the cloth mesh LOD index
+			// Ensures that the cloth vertex factory won't run unnecessarily
+			if (Data && (!bHasCloth || !bSimDataIsFinite))
+			{
+				CurrentSimulationData.Remove(AssetIndex);
+			}
 		}
 	}
 
@@ -793,9 +1006,9 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	{
 		SCOPE_CYCLE_COUNTER(STAT_ClothSimulationProxy_CalculateBounds);
 
-		check(Solver);
 		if (bIsPreProcessed && (!IsValidRef(ParallelTask) || ParallelTask->IsComplete()))
 		{
+			check(Solver);
 			FBoxSphereBounds Bounds = Solver->CalculateBounds();
 
 			// The component could be moving while the simulation is suspended so getting the bounds
@@ -817,20 +1030,36 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 	void FClothSimulationProxy::InitializeConfigs()
 	{
-		// Replace physics thread's configs with the game thread's configs
-		for (int32 ConfigIndex = 0; ConfigIndex < Configs.Num(); ++ConfigIndex)
+		TRACE_CPUPROFILER_EVENT_SCOPE(FClothSimulationProxy_InitializeConfigs);
+		
+		if (Configs.Num())
 		{
-			const int32 ModelIndex = ConfigIndex - 1;
-			Configs[ConfigIndex]->Initialize(ModelIndex < 0 ?
-				ClothComponent.GetSolverPropertyCollections() :  // Config 0 is the solver config
-				ClothComponent.GetPropertyCollections(ModelIndex));
+			// Replace physics thread's configs with the game thread's configs
+			int32 ConfigIndex = 0;
+			Configs[ConfigIndex++]->Initialize(ClothComponentAdapter.GetSolverPropertyCollections());
+
+			for (const UChaosClothAssetBase* const Asset : ClothComponentAdapter.GetAssets())
+			{
+				if (Asset)
+				{
+					for (int32 ModelIndex = 0; ModelIndex < Asset->GetNumClothSimulationModels(); ++ModelIndex)
+					{
+						const int32 SimulationGroupId = ClothComponentAdapter.GetSimulationGroupId(Asset, ModelIndex);
+						if (SimulationGroupId != INDEX_NONE &&  // INDEX_NONE means this model hasn't been added to the simulation
+							ensure(Configs.IsValidIndex(ConfigIndex)))
+						{
+							Configs[ConfigIndex++]->Initialize(ClothComponentAdapter.GetPropertyCollections(Asset, ModelIndex));
+						}
+					}
+				}
+			}
 		}
 		Solver->SetSolverLOD(ClothSimulationContext->LodIndex);
 	}
 
 	void FClothSimulationProxy::FillSimulationContext(float DeltaTime, bool bIsInitialization)
 	{
-		ClothSimulationContext->Fill(ClothComponent, DeltaTime, MaxDeltaTime, bIsInitialization, CacheData.Get());
+		ClothSimulationContext->Fill(ClothComponentAdapter, DeltaTime, MaxDeltaTime, bIsInitialization, CacheData.Get());
 		CacheData.Reset();
 	}
 

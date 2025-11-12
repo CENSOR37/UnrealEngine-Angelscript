@@ -5,6 +5,8 @@
 #include "MuCO/CustomizableObjectCustomVersion.h"
 #include "MuCOE/EdGraphSchema_CustomizableObject.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(CustomizableObjectNodeTextureColourMap)
+
 class UCustomizableObjectNodeRemapPins;
 
 #define LOCTEXT_NAMESPACE "CustomizableObjectEditor"
@@ -15,19 +17,19 @@ void UCustomizableObjectNodeTextureColourMap::AllocateDefaultPins(UCustomizableO
 	const UEdGraphSchema_CustomizableObject* Schema = GetDefault<UEdGraphSchema_CustomizableObject>();
 
 	FString PinName = TEXT("Texture");
-	UEdGraphPin* OutputPin = CustomCreatePin(EGPD_Output, Schema->PC_Image, FName(*PinName));
+	UEdGraphPin* OutputPin = CustomCreatePin(EGPD_Output, Schema->PC_Texture, FName(*PinName));
 	OutputPin->bDefaultValueIsIgnored = true;
 
 	PinName = TEXT("Base");
-	UEdGraphPin* SourcePin = CustomCreatePin(EGPD_Input, Schema->PC_Image, FName(*PinName));
+	UEdGraphPin* SourcePin = CustomCreatePin(EGPD_Input, Schema->PC_Texture, FName(*PinName));
 	SourcePin->bDefaultValueIsIgnored = true;
 
 	PinName = TEXT("Mask");
-	UEdGraphPin* MaskPin = CustomCreatePin(EGPD_Input, Schema->PC_Image, FName(*PinName));
+	UEdGraphPin* MaskPin = CustomCreatePin(EGPD_Input, Schema->PC_Texture, FName(*PinName));
 	MaskPin->bDefaultValueIsIgnored = true;
 
 	PinName = TEXT("Map");
-	UEdGraphPin* GradientPin = CustomCreatePin(EGPD_Input, Schema->PC_Image, FName(*PinName));
+	UEdGraphPin* GradientPin = CustomCreatePin(EGPD_Input, Schema->PC_Texture, FName(*PinName));
 	GradientPin->bDefaultValueIsIgnored = true;
 }
 
@@ -55,8 +57,7 @@ FText UCustomizableObjectNodeTextureColourMap::GetNodeTitle(ENodeTitleType::Type
 
 FLinearColor UCustomizableObjectNodeTextureColourMap::GetNodeTitleColor() const
 {
-	const UEdGraphSchema_CustomizableObject* Schema = GetDefault<UEdGraphSchema_CustomizableObject>();
-	return Schema->GetPinTypeColor(Schema->PC_Image);
+	return UEdGraphSchema_CustomizableObject::GetPinTypeColor(UEdGraphSchema_CustomizableObject::PC_Texture);
 }
 
 

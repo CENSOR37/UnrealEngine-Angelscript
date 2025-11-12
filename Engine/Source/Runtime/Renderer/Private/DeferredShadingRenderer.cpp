@@ -20,6 +20,7 @@
 #include "PostProcess/PostProcessSubsurface.h"
 #include "PostProcess/PostProcessVisualizeCalibrationMaterial.h"
 #include "PostProcess/TemporalAA.h"
+#include "PostProcess/PostProcessEyeAdaptation.h"
 #include "CompositionLighting/CompositionLighting.h"
 #include "FXSystem.h"
 #include "OneColorShader.h"
@@ -112,6 +113,7 @@
 #include "SceneCulling/SceneCullingRenderer.h"
 #include "Shadows/FirstPersonSelfShadow.h"
 #include "GPUSkinCache.h"
+#include "MaterialCache/MaterialCacheTagProvider.h"
 
 #if !UE_BUILD_SHIPPING
 #include "RenderCaptureInterface.h"
@@ -122,6 +124,48 @@ extern int32 GNanitePickingDomain;
 
 extern DynamicRenderScaling::FBudget GDynamicNaniteScalingPrimary;
 
+static TAutoConsoleVariable<int32> CVarNanitePrimeHZBMode(
+	TEXT("r.Nanite.PrimeHZB"),
+	0,
+	TEXT("If enabled, a separate pass is rendered to prime the HZB before Nanite visbuffer if there is no HZB present.\n")
+	TEXT("   0 == off (default)\n")
+	TEXT("   1 == run if no HZB available.")
+	TEXT("   2 == Force on, mainly for testing / debugging purposes."),
+	ECVF_RenderThreadSafe
+);
+static TAutoConsoleVariable<bool> CVarNanitePrimeHZBOnlyRTFarField(
+	TEXT("r.Nanite.PrimeHZB.DrawOnlyRTFarField"),
+	true,
+	TEXT("If enabled, draw only geometry marked as ray tracing far field in the HZB priming pass."),
+	ECVF_RenderThreadSafe
+);
+
+static TAutoConsoleVariable<int32> CVarNanitePrimeHZBRenderSizeBias(
+	TEXT("r.Nanite.PrimeHZB.RenderSizeBias"),
+	2,
+	TEXT("Log2 scale factor by which to downsize the rendered HZB."),
+	ECVF_RenderThreadSafe
+);
+
+static TAutoConsoleVariable<float> CVarNanitePrimeHZBDepthBias(
+	TEXT("r.Nanite.PrimeHZB.SceneDepthBias"),
+	150.0f,
+	TEXT("Bias in world units by which to shift the HZB depth to avoid self occlusion from coarse representations drawn into the HZB."),
+	ECVF_RenderThreadSafe
+);
+
+static TAutoConsoleVariable<float> CVarNanitePrimeHZBMPPE(
+	TEXT("r.Nanite.PrimeHZB.MaxPixelsPerEdgeMultiplier"),
+	32.0f,
+	TEXT("Max pixel per edge scale factor used to aggressively reduce the rendered geometrical detail."),
+	ECVF_RenderThreadSafe
+);
+static TAutoConsoleVariable<bool> CVarNanitePrimeHZBSampleNonNanite(
+	TEXT("r.Nanite.PrimeHZB.SampleNonNanite"),
+	false,
+	TEXT("Sample the scene depth buffer if available."),
+	ECVF_RenderThreadSafe
+);
 static TAutoConsoleVariable<int32> CVarClearCoatNormal(
 	TEXT("r.ClearCoatNormal"),
 	0,
@@ -155,6 +199,12 @@ static FAutoConsoleVariableRef CVarCaptureNextRenderFrame(
 	TEXT("0 to capture the immideately next frame using e.g. RenderDoc or PIX.\n")
 	TEXT(" > 0: N frames delay\n")
 	TEXT(" < 0: disabled"),
+	ECVF_RenderThreadSafe);
+
+static TAutoConsoleVariable<bool> CVarDebugDrawOnlyRTFarField(
+	TEXT("r.Nanite.Debug.RenderOnlyRayTracingFarField"),
+	false,
+	TEXT("Debug utility to render on the geometry marked as ray tracing far field into the visbuffer."),
 	ECVF_RenderThreadSafe);
 
 #endif
@@ -271,7 +321,11 @@ namespace Nanite
 	extern bool IsStatFilterActive(const FString& FilterName);
 	extern void ListStatFilters(FSceneRenderer* SceneRenderer);
 }
-extern bool ShouldVisualizeLightGrid();
+
+namespace RayTracingDebug
+{
+	extern bool UseInlineHardwareRayTracing(const FSceneViewFamily& ViewFamily);
+}
 
 DECLARE_CYCLE_STAT(TEXT("InitViews Intentional Stall"), STAT_InitViews_Intentional_Stall, STATGROUP_InitViews);
 
@@ -312,6 +366,7 @@ DEFINE_GPU_STAT(CustomRenderPasses);
 DECLARE_GPU_STAT(Substrate);
 
 DECLARE_GPU_STAT_NAMED(NaniteVisBuffer, TEXT("Nanite VisBuffer"));
+DECLARE_GPU_STAT_NAMED(NanitePrimeHZB, TEXT("Nanite PrimeHZB"));
 
 DECLARE_DWORD_COUNTER_STAT(TEXT("BasePass Total Raster Bins"), STAT_NaniteBasePassTotalRasterBins, STATGROUP_Nanite);
 DECLARE_DWORD_COUNTER_STAT(TEXT("BasePass Visible Raster Bins"), STAT_NaniteBasePassVisibleRasterBins, STATGROUP_Nanite);
@@ -387,7 +442,6 @@ const TCHAR* GetDepthPassReason(bool bDitheredLODTransitionsUseStencil, EShaderP
 
 FDeferredShadingSceneRenderer::FDeferredShadingSceneRenderer(const FSceneViewFamily* InViewFamily, FHitProxyConsumer* HitProxyConsumer)
 	: FSceneRenderer(InViewFamily, HitProxyConsumer)
-	, DepthPass(GetDepthPassInfo(Scene))
 	, bAreLightsInLightGrid(false)
 {
 	ViewPipelineStates.SetNum(AllViews.Num());
@@ -582,7 +636,9 @@ BEGIN_SHADER_PARAMETER_STRUCT(FSetRayTracingBindingsPassParams, )
 	SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FSceneUniformParameters, Scene)
 	SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FRayTracingLightGrid, LightGridPacked)
 	SHADER_PARAMETER_STRUCT_REF(FLumenHardwareRayTracingUniformBufferParameters, LumenHardwareRayTracingUniformBuffer)
+END_SHADER_PARAMETER_STRUCT()
 
+BEGIN_SHADER_PARAMETER_STRUCT(FSetRayTracingBindingsInlinePassParams, )
 	RDG_BUFFER_ACCESS(InlineRayTracingBindingDataBuffer, ERHIAccess::CopyDest)
 END_SHADER_PARAMETER_STRUCT()
 
@@ -610,6 +666,9 @@ bool FDeferredShadingSceneRenderer::SetupRayTracingPipelineStatesAndSBT(FRDGBuil
 	// Get the max required local binding data size - SBTs are versioned together so using single initializer for now
 	uint32 MaxLocalBindingDataSize = 0;
 	ERayTracingShaderBindingMode ShaderBindingMode = ERayTracingShaderBindingMode::Disabled;
+
+	bool bMaterialRayTracingSBTRequired = false;
+	bool bLumenRayTracingSBTRequired = false;
 
 	if (GRHISupportsRayTracingShaders)
 	{
@@ -648,15 +707,20 @@ bool FDeferredShadingSceneRenderer::SetupRayTracingPipelineStatesAndSBT(FRDGBuil
 					PrepareRayTracingTranslucency(View, RayGenShaders);
 					PrepareRayTracingVolumetricFogShadows(View, *Scene, RayGenShaders);
 
-					if (DoesPlatformSupportLumenGI(ShaderPlatform) && Lumen::UseHardwareRayTracing(ViewFamily))
+					if (DoesPlatformSupportLumenGI(ShaderPlatform) 
+						&& Lumen::UseHardwareRayTracing(ViewFamily))
 					{
-						PrepareLumenHardwareRayTracingScreenProbeGather(View, RayGenShaders);
-						PrepareLumenHardwareRayTracingShortRangeAO(View, RayGenShaders);
-						PrepareLumenHardwareRayTracingRadianceCache(View, RayGenShaders);
-						PrepareLumenHardwareRayTracingReflections(View, RayGenShaders);
+						if (IsLumenEnabled(View))
+						{
+							PrepareLumenHardwareRayTracingScreenProbeGather(View, RayGenShaders);
+							PrepareLumenHardwareRayTracingShortRangeAO(View, RayGenShaders);
+							PrepareLumenHardwareRayTracingRadianceCache(View, RayGenShaders);
+							PrepareLumenHardwareRayTracingReflections(View, RayGenShaders);
+							PrepareLumenHardwareRayTracingReSTIR(View, RayGenShaders);
+							PrepareLumenHardwareRayTracingVisualize(View, RayGenShaders);
+						}
+
 						PrepareHardwareRayTracingTranslucency(View, RayGenShaders);
-						PrepareLumenHardwareRayTracingReSTIR(View, RayGenShaders);
-						PrepareLumenHardwareRayTracingVisualize(View, RayGenShaders);
 					}
 
 					PrepareMegaLightsHardwareRayTracing(View, *Scene, RayGenShaders);
@@ -678,32 +742,40 @@ bool FDeferredShadingSceneRenderer::SetupRayTracingPipelineStatesAndSBT(FRDGBuil
 			// Need RTPSO
 			EnumAddFlags(ShaderBindingMode, ERayTracingShaderBindingMode::RTPSO);
 
-			// Allocate, or check if the persistent SBT RHI is still valid
-			if (Scene->MaterialRayTracingSBTID == INDEX_NONE)
+			bMaterialRayTracingSBTRequired = true;
+
+			// Allocate persistent SBT RHI if necessary
+			// (only when shader binding layout is enabled which is required to be able to share SBT between views)
+			if (RHIGetStaticShaderBindingLayoutSupport(ShaderPlatform) != ERHIStaticShaderBindingLayoutSupport::Unsupported && Scene->MaterialRayTracingSBTID == INDEX_NONE)
 			{
 				Scene->MaterialRayTracingSBTID = Scene->RayTracingSBT.AllocatePersistentSBTID(GraphBuilder.RHICmdList, ERayTracingShaderBindingMode::RTPSO);
 			}
 		}
-		else if (Scene->MaterialRayTracingSBTID != INDEX_NONE)
+		else
 		{
-			Scene->RayTracingSBT.ReleasePersistentSBT(Scene->MaterialRayTracingSBTID);
-			Scene->MaterialRayTracingSBTID = INDEX_NONE;
+			// release material persistent SBT when not needed
+
+			if (Scene->MaterialRayTracingSBTID != INDEX_NONE)
+			{
+				Scene->RayTracingSBT.ReleasePersistentSBT(Scene->MaterialRayTracingSBTID);
+				Scene->MaterialRayTracingSBTID = INDEX_NONE;
+			}
 		}
 	}
 
-	// Create Lumen hardware ray tracing SBT and material pipeline
+	if (GRHISupportsRayTracingShaders)
 	{
-		ERayTracingShaderBindingMode LumenShaderBindingMode = ERayTracingShaderBindingMode::Disabled;
+		// Create Lumen hardware ray tracing SBT and material pipeline
+
+		TArray<FRHIRayTracingShader*> LumenHardwareRayTracingRayGenShaders;
 
 		if (!bIsPathTracing)
 		{
-			TArray<FRHIRayTracingShader*> LumenHardwareRayTracingRayGenShaders;
-
-			if (GRHISupportsRayTracingShaders)
+			if (DoesPlatformSupportLumenGI(ShaderPlatform) && Lumen::UseHardwareRayTracing(ViewFamily))
 			{
-				if (DoesPlatformSupportLumenGI(ShaderPlatform))
+				for (const FViewInfo& View : Views)
 				{
-					for (const FViewInfo& View : Views)
+					if (IsLumenEnabled(View))
 					{
 						PrepareLumenHardwareRayTracingVisualizeLumenMaterial(View, LumenHardwareRayTracingRayGenShaders);
 						PrepareLumenHardwareRayTracingRadianceCacheLumenMaterial(View, LumenHardwareRayTracingRayGenShaders);
@@ -715,39 +787,42 @@ bool FDeferredShadingSceneRenderer::SetupRayTracingPipelineStatesAndSBT(FRDGBuil
 						PrepareLumenHardwareRayTracingDirectLightingLumenMaterial(View, LumenHardwareRayTracingRayGenShaders);
 					}
 				}
-
-				for (const FViewInfo& View : Views)
-				{
-					PrepareMegaLightsHardwareRayTracingLumenMaterial(View, *Scene, LumenHardwareRayTracingRayGenShaders);
-				}
-
-				DeduplicateRayGenerationShaders(LumenHardwareRayTracingRayGenShaders);
 			}
 
-			if (LumenHardwareRayTracingRayGenShaders.Num())
+			for (const FViewInfo& View : Views)
 			{
-				CreateLumenHardwareRayTracingMaterialPipeline(GraphBuilder, LumenHardwareRayTracingRayGenShaders, MaxLocalBindingDataSize);
-				EnumAddFlags(LumenShaderBindingMode, ERayTracingShaderBindingMode::RTPSO);
+				PrepareMegaLightsHardwareRayTracingLumenMaterial(View, *Scene, LumenHardwareRayTracingRayGenShaders);
 			}
 		}
 
-		if (LumenShaderBindingMode != ERayTracingShaderBindingMode::Disabled)
+		DeduplicateRayGenerationShaders(LumenHardwareRayTracingRayGenShaders);
+
+		if (LumenHardwareRayTracingRayGenShaders.Num())
 		{
-			// Allocate, or check if the persistent SBT RHI is still valid
-			if (Scene->LumenRayTracingSBTID == INDEX_NONE)
+			CreateLumenHardwareRayTracingMaterialPipeline(GraphBuilder, LumenHardwareRayTracingRayGenShaders, MaxLocalBindingDataSize);
+
+			// Need RTPSO
+			EnumAddFlags(ShaderBindingMode, ERayTracingShaderBindingMode::RTPSO);
+
+			bLumenRayTracingSBTRequired = true;
+
+			// Allocate persistent SBT RHI if necessary
+			// (only when shader binding layout is enabled which is required to be able to share SBT between views)
+			if (RHIGetStaticShaderBindingLayoutSupport(ShaderPlatform) != ERHIStaticShaderBindingLayoutSupport::Unsupported && Scene->LumenRayTracingSBTID == INDEX_NONE)
 			{
-				Scene->LumenRayTracingSBTID = Scene->RayTracingSBT.AllocatePersistentSBTID(GraphBuilder.RHICmdList, LumenShaderBindingMode);
+				Scene->LumenRayTracingSBTID = Scene->RayTracingSBT.AllocatePersistentSBTID(GraphBuilder.RHICmdList, ERayTracingShaderBindingMode::RTPSO);
 			}
 		}
-		else if (Scene->LumenRayTracingSBTID != INDEX_NONE)
+		else
 		{
 			// release Lumen persistent SBT when not needed
-			Scene->RayTracingSBT.ReleasePersistentSBT(Scene->LumenRayTracingSBTID);
-			Scene->LumenRayTracingSBTID = INDEX_NONE;
-		}
 
-		// Merge Lumen shader binding mode with the shared shader binding mode
-		EnumAddFlags(ShaderBindingMode, LumenShaderBindingMode);
+			if (Scene->LumenRayTracingSBTID != INDEX_NONE)
+			{
+				Scene->RayTracingSBT.ReleasePersistentSBT(Scene->LumenRayTracingSBTID);
+				Scene->LumenRayTracingSBTID = INDEX_NONE;
+			}
+		}
 	}
 
 	// Check if inline SBT is needed or not			
@@ -766,39 +841,72 @@ bool FDeferredShadingSceneRenderer::SetupRayTracingPipelineStatesAndSBT(FRDGBuil
 		Scene->InlineRayTracingSBTID = INDEX_NONE;
 	}
 
-	FRHIShaderBindingTable* MaterialSBT = nullptr;
-	FRHIShaderBindingTable* LumenSBT = nullptr;
-	FRHIShaderBindingTable* InlineSBT = nullptr;
-
-	FRDGBufferRef InlineBindingDataBuffer = nullptr;
-
 	if (ShaderBindingMode != ERayTracingShaderBindingMode::Disabled)
 	{
 		Scene->RayTracingSBT.CheckPersistentRHI(GraphBuilder.RHICmdList, MaxLocalBindingDataSize);
 
-		MaterialSBT = Scene->MaterialRayTracingSBTID != INDEX_NONE ? Scene->RayTracingSBT.GetPersistentSBT(Scene->MaterialRayTracingSBTID) : nullptr;
-		LumenSBT = Scene->LumenRayTracingSBTID != INDEX_NONE ? Scene->RayTracingSBT.GetPersistentSBT(Scene->LumenRayTracingSBTID) : nullptr;
+		if (RHIGetStaticShaderBindingLayoutSupport(ShaderPlatform) != ERHIStaticShaderBindingLayoutSupport::Unsupported)
+		{
+			// share persistent SBT across all views
+
+			FRHIShaderBindingTable* MaterialSBT = Scene->MaterialRayTracingSBTID != INDEX_NONE ? Scene->RayTracingSBT.GetPersistentSBT(Scene->MaterialRayTracingSBTID) : nullptr;
+			FRHIShaderBindingTable* LumenSBT = Scene->LumenRayTracingSBTID != INDEX_NONE ? Scene->RayTracingSBT.GetPersistentSBT(Scene->LumenRayTracingSBTID) : nullptr;
+
+			bool bFirstViewWithRayTracingPass = true;
+
+			for (int32 ViewIndex = 0; ViewIndex < Views.Num(); ++ViewIndex)
+			{
+				FViewInfo& View = Views[ViewIndex];
+
+				if (View.bHasAnyRayTracingPass)
+				{
+					View.MaterialRayTracingData.ShaderBindingTable = MaterialSBT;
+					View.LumenRayTracingData.ShaderBindingTable = LumenSBT;
+					View.bOwnsShaderBindingTables = bFirstViewWithRayTracingPass;
+
+					bFirstViewWithRayTracingPass = false;
+				}
+			}
+		}
+		else
+		{
+			// need transient SBTs per View
+
+			for (FViewInfo& View : Views)
+			{
+				if (!View.bHasAnyRayTracingPass)
+				{
+					continue;
+				}
+
+				View.bTransientShaderBindingTables = true;
+
+				if (bMaterialRayTracingSBTRequired)
+				{
+					View.MaterialRayTracingData.ShaderBindingTable = Scene->RayTracingSBT.AllocateTransientRHI(GraphBuilder.RHICmdList, ERayTracingShaderBindingMode::RTPSO, ERayTracingHitGroupIndexingMode::Allow, MaxLocalBindingDataSize);
+				}
+
+				if (bLumenRayTracingSBTRequired)
+				{
+					View.LumenRayTracingData.ShaderBindingTable = Scene->RayTracingSBT.AllocateTransientRHI(GraphBuilder.RHICmdList, ERayTracingShaderBindingMode::RTPSO, ERayTracingHitGroupIndexingMode::Allow, MaxLocalBindingDataSize);
+				}
+			}
+		}
 
 		if (Scene->InlineRayTracingSBTID != INDEX_NONE)
 		{
-			InlineSBT = Scene->RayTracingSBT.GetPersistentSBT(Scene->InlineRayTracingSBTID);
-			InlineBindingDataBuffer = Scene->RayTracingSBT.GetPersistentInlineBindingDataBuffer(GraphBuilder, Scene->InlineRayTracingSBTID);
+			// set the same InlineBindingDataBuffer on all views
+			FRDGBufferRef InlineBindingDataBuffer = Scene->RayTracingSBT.GetPersistentInlineBindingDataBuffer(GraphBuilder, Scene->InlineRayTracingSBTID);
+
+			for (FViewInfo& View : Views)
+			{
+				if (View.bHasAnyRayTracingPass)
+				{
+					View.InlineRayTracingBindingDataBuffer = InlineBindingDataBuffer;
+				}
+			}
 		}
 	}
-
-	// Send SBTs to all views since they all share the same ones
-	EnumerateLinkedViews([MaterialSBT, LumenSBT, InlineSBT, InlineBindingDataBuffer] (FViewInfo& View)
-	{
-		if (View.bHasAnyRayTracingPass)
-		{
-			View.MaterialRayTracingData.ShaderBindingTable = MaterialSBT;
-			View.LumenRayTracingData.ShaderBindingTable = LumenSBT;
-			View.InlineRayTracingData.ShaderBindingTable = InlineSBT;
-
-			View.InlineRayTracingBindingDataBuffer = InlineBindingDataBuffer;
-		}
-		return true;
-	});
 
 	return true;
 }
@@ -849,18 +957,16 @@ bool FDeferredShadingSceneRenderer::DispatchRayTracingWorldUpdates(FRDGBuilder& 
 
 	TRACE_CPUPROFILER_EVENT_SCOPE(FDeferredShadingSceneRenderer::DispatchRayTracingWorldUpdates);
 
-	const int32 ReferenceViewIndex = 0;
-	FViewInfo& ReferenceView = Views[ReferenceViewIndex];
+	FRayTracingScene& RayTracingScene = Scene->RayTracingScene;
 
 	{
 		SCOPE_CYCLE_COUNTER(STAT_WaitRayTracingSceneInitTask);
-		ReferenceView.RayTracingSceneInitTask.Wait();
+		RayTracingScene.InitTask.Wait();
+		RayTracingScene.InitTask = {};
 	}
 
 	const bool bRayTracingAsyncBuild = CVarRayTracingAsyncBuild.GetValueOnRenderThread() != 0 && GRHISupportsRayTracingAsyncBuildAccelerationStructure;
 	const ERDGPassFlags ComputePassFlags = bRayTracingAsyncBuild ? ERDGPassFlags::AsyncCompute : ERDGPassFlags::Compute;
-
-	FRayTracingScene& RayTracingScene = Scene->RayTracingScene;
 	if (RayTracingScene.GeometriesToBuild.Num() > 0)
 	{
 		// Force update all the collected geometries (use stack allocator?)
@@ -868,6 +974,8 @@ bool FDeferredShadingSceneRenderer::DispatchRayTracingWorldUpdates(FRDGBuilder& 
 	}
 
 	{
+		Nanite::GRayTracingManager.UpdateStreaming(GraphBuilder, Views, GetSceneUniforms(), GetActiveSceneTexturesConfig().Extent);
+
 		Nanite::GRayTracingManager.ProcessUpdateRequests(GraphBuilder, GetSceneUniforms());
 		const bool bAnyBlasRebuilt = Nanite::GRayTracingManager.ProcessBuildRequests(GraphBuilder);
 		if (bAnyBlasRebuilt)
@@ -887,14 +995,14 @@ bool FDeferredShadingSceneRenderer::DispatchRayTracingWorldUpdates(FRDGBuilder& 
 	RDG_GPU_MASK_SCOPE(GraphBuilder, GRayTracingMultiGpuTLASMask ? GraphBuilder.RHICmdList.GetGPUMask() : FRHIGPUMask::All());
 
 	FRayTracingDynamicGeometryUpdateManager* DynamicGeometryUpdateManager = Scene->GetRayTracingDynamicGeometryUpdateManager();
-	DynamicGeometryUpdateManager->AddDynamicGeometryUpdatePass(GraphBuilder, ComputePassFlags, GetSceneUniformBufferRef(GraphBuilder), RayTracingScene.bTracingFeedbackEnabled, ResourceAccessPipelines, OutDynamicGeometryScratchBuffer);
+	DynamicGeometryUpdateManager->AddDynamicGeometryUpdatePass(GraphBuilder, ComputePassFlags, GetSceneUniformBufferRef(GraphBuilder), RayTracingScene.IsRayTracingFeedbackEnabled(), ResourceAccessPipelines, OutDynamicGeometryScratchBuffer);
 
 	((FRayTracingGeometryManager*)GRayTracingGeometryManager)->ResetVisibleGeometries();
 
 	{
 		RDG_EVENT_SCOPE_STAT(GraphBuilder, RayTracingScene, "RayTracingScene");
 		RDG_GPU_STAT_SCOPE(GraphBuilder, RayTracingScene);
-		RayTracingScene.Create(GraphBuilder, ReferenceView, &Scene->GPUScene, ComputePassFlags);
+		RayTracingScene.Update(GraphBuilder, GetSceneUniforms(), &Scene->GPUScene, ComputePassFlags);
 		RayTracingScene.Build(GraphBuilder, ComputePassFlags | ERDGPassFlags::NeverCull, OutDynamicGeometryScratchBuffer);
 	}
 
@@ -903,7 +1011,7 @@ bool FDeferredShadingSceneRenderer::DispatchRayTracingWorldUpdates(FRDGBuilder& 
 	return true;
 }
 
-void FDeferredShadingSceneRenderer::SetupRayTracingRenderingData(FRDGBuilder& GraphBuilder)
+void FDeferredShadingSceneRenderer::SetupRayTracingRenderingData(FRDGBuilder& GraphBuilder, RayTracing::FGatherInstancesTaskData& RayTracingGatherInstancesTaskData)
 {
 	check(FamilyPipelineState[&FFamilyPipelineState::bRayTracing]);
 
@@ -911,6 +1019,8 @@ void FDeferredShadingSceneRenderer::SetupRayTracingRenderingData(FRDGBuilder& Gr
 
 	// Keep mask the same as what's already set (which will be the view mask) if TLAS updates should be masked to the view
 	RDG_GPU_MASK_SCOPE(GraphBuilder, GRayTracingMultiGpuTLASMask ? GraphBuilder.RHICmdList.GetGPUMask() : FRHIGPUMask::All());
+
+	const bool bIsPathTracing = ViewFamily.EngineShowFlags.PathTracing;
 
 	bool bAnyInlineHardwareRayTracingPassEnabled = false;
 
@@ -922,7 +1032,8 @@ void FDeferredShadingSceneRenderer::SetupRayTracingRenderingData(FRDGBuilder& Gr
 		}
 		
 		if (Lumen::AnyLumenHardwareInlineRayTracingPassEnabled(Scene, View)
-			|| MegaLights::UseInlineHardwareRayTracing(ViewFamily))
+			|| MegaLights::UseInlineHardwareRayTracing(ViewFamily)
+			|| RayTracingDebug::UseInlineHardwareRayTracing(ViewFamily))
 		{
 			bAnyInlineHardwareRayTracingPassEnabled = true;
 		}
@@ -935,152 +1046,166 @@ void FDeferredShadingSceneRenderer::SetupRayTracingRenderingData(FRDGBuilder& Gr
 	{
 		SCOPE_CYCLE_COUNTER(STAT_WaitRayTracingDynamicBindings);
 
-		for (FViewInfo& View : Views)
-		{
-			if (View.AddDynamicRayTracingMeshBatchTaskList.IsEmpty())
-			{
-				continue;
-			}
-
-			// need to wait for dynamic mesh batches tasks to finish before executing SetupRayTracingPipelineStatesAndSBT(...)
-			// since they can request new materials that need to be included in RTPSO 
-			UE::Tasks::Wait(View.AddDynamicRayTracingMeshBatchTaskList);
-		}
+		// need to wait for dynamic mesh batches tasks to finish before executing SetupRayTracingPipelineStatesAndSBT(...)
+		// since they can request new materials that need to be included in RTPSO 
+		RayTracing::WaitForDynamicBindings(RayTracingGatherInstancesTaskData);
 	}
 
 	bool bIsUsingFallbackRTPSO = false;
 	SetupRayTracingPipelineStatesAndSBT(GraphBuilder, bAnyInlineHardwareRayTracingPassEnabled, bIsUsingFallbackRTPSO);
 
-	const int32 ReferenceViewIndex = 0;
-	FViewInfo& ReferenceView = Views[ReferenceViewIndex];
-
 	{
 		SCOPE_CYCLE_COUNTER(STAT_WaitRayTracingVisibleShaderBindingsFinalizeTask);
-		ReferenceView.VisibleRayTracingShaderBindingsFinalizeTask.Wait();
+		RayTracing::FinishGatherVisibleShaderBindings(RayTracingGatherInstancesTaskData);
 	}
 
-	// merge dynamic bindings from all views into ReferenceView visible bindings
-	for (FViewInfo& View : Views)
+	TConstArrayView<FRayTracingShaderBindingData> VisibleRayTracingShaderBindings = RayTracing::GetVisibleShaderBindings(RayTracingGatherInstancesTaskData);
+
+	FRayTracingShaderBindingDataOneFrameArray& DirtyPersistentRayTracingShaderBindings = GraphBuilder.AllocArray<FRayTracingShaderBindingData>();
+
+	bool bRequireBindingsUpdate = false;
+
+	for (const FViewInfo& View : Views)
 	{
-		for (int32 TaskIndex = 0; TaskIndex < View.AddDynamicRayTracingMeshBatchTaskList.Num(); TaskIndex++)
-		{
-			ReferenceView.VisibleRayTracingShaderBindings.Append(*View.DynamicRayTracingShaderBindingsPerTask[TaskIndex]);
-		}
-
-		View.AddDynamicRayTracingMeshBatchTaskList.Empty();
+		bRequireBindingsUpdate |= View.MaterialRayTracingData.ShaderBindingTable || View.LumenRayTracingData.ShaderBindingTable || Scene->InlineRayTracingSBTID != INDEX_NONE;
 	}
-	
-	// Build the dirty persistent shader bindings from the visible shader bindings (SBT version is updated after the PSO and SBTs have been created)
-	// Inline lumen buffer bindings don't use the dirty bindings yet - so don't need to build it here (uses the visible binding set)
-	bool bRequireBindingsUpdate = ReferenceView.MaterialRayTracingData.ShaderBindingTable || ReferenceView.LumenRayTracingData.ShaderBindingTable || ReferenceView.InlineRayTracingData.ShaderBindingTable;
+
 	if (bRequireBindingsUpdate)
 	{
 		// If fallback RTPSO then mark all bindings as dirty because they need to bound again when final RTPSO is ready (Shader identifier could have changed)
-		bool bForceAllDirty = bIsUsingFallbackRTPSO;
-		ReferenceView.DirtyPersistentRayTracingShaderBindings = Scene->RayTracingSBT.GetDirtyBindings(ReferenceView.VisibleRayTracingShaderBindings, bForceAllDirty);
+		const bool bForceAllDirty = bIsUsingFallbackRTPSO;
+
+		// Build the dirty persistent shader bindings from the visible shader bindings (SBT version is updated after the PSO and SBTs have been created)
+		DirtyPersistentRayTracingShaderBindings = Scene->RayTracingSBT.GetDirtyBindings(VisibleRayTracingShaderBindings, bForceAllDirty);
 	}
 
-	// Prepare the local ray tracing shader binding data to update on RHI timeline for Material, Lumen and InlineLumen
-	if (ReferenceView.MaterialRayTracingData.ShaderBindingTable)
-	{
-		SetupMaterialRayTracingHitGroupBindings(GraphBuilder, ReferenceView);
-	}
-	if (ReferenceView.LumenRayTracingData.ShaderBindingTable)
-	{
-		SetupLumenHardwareRayTracingHitGroupBindings(GraphBuilder, ReferenceView);	
-	}
-	if (ReferenceView.InlineRayTracingData.ShaderBindingTable)
-	{		
-		TRACE_CPUPROFILER_EVENT_SCOPE(FDeferredShadingSceneRenderer::SetupInlineHardwareRaytracingHitGroupBindings);
-
-		uint32 ShaderSlotsPerSegment = Scene->RayTracingSBT.GetNumShaderSlotsPerSegment();
-		AddRayTracingLocalShaderBindingWriterTasks(GraphBuilder, ReferenceView.DirtyPersistentRayTracingShaderBindings, ReferenceView.InlineRayTracingData.MaterialBindings, 
-		                                           [ShaderSlotsPerSegment](const FRayTracingShaderBindingData& RTShaderBindingData, FRayTracingLocalShaderBindingWriter* BindingWriter)
-		{
-			const FRayTracingMeshCommand& MeshCommand = *RTShaderBindingData.RayTracingMeshCommand;
-
-			for (uint32 SlotIndex = 0; SlotIndex < ShaderSlotsPerSegment; ++SlotIndex)
-			{
-				FRayTracingLocalShaderBindings& Binding = BindingWriter->AddWithExternalParameters();
-				Binding.RecordIndex = RTShaderBindingData.SBTRecordIndex + SlotIndex;
-				Binding.Geometry = RTShaderBindingData.RayTracingGeometry;
-				Binding.SegmentIndex = MeshCommand.GeometrySegmentIndex;							
-				Binding.BindingType = RTShaderBindingData.BindingType;
-				Binding.UserData = 0;
-			}
-		});
-	}
-	
+	FRDGBufferRef LumenHardwareRayTracingHitDataBuffer = nullptr;
 	if (bAnyInlineHardwareRayTracingPassEnabled)
 	{
-		SetupLumenHardwareRayTracingHitGroupBuffer(GraphBuilder, ReferenceView);
+		// TODO: Could have a persistent HardwareRayTracingHitDataBuffer and update using DirtyPersistentRayTracingShaderBindings
+		// instead of always recreating the buffer using VisibleRayTracingShaderBindings
+		LumenHardwareRayTracingHitDataBuffer = SetupLumenHardwareRayTracingHitGroupBuffer(GraphBuilder, VisibleRayTracingShaderBindings);
 	}
 
-	const bool bIsPathTracing = ViewFamily.EngineShowFlags.PathTracing;
-
-	FSetRayTracingBindingsPassParams* PassParams = GraphBuilder.AllocParameters<FSetRayTracingBindingsPassParams>();
-	PassParams->Scene = GetSceneUniformBufferRef(GraphBuilder);
-	PassParams->LightGridPacked = bIsPathTracing ? nullptr : ReferenceView.RayTracingLightGridUniformBuffer; // accessed by FRayTracingLightingMS // Is this needed for anything?
-	PassParams->LumenHardwareRayTracingUniformBuffer = ReferenceView.LumenHardwareRayTracingUniformBuffer;
-	PassParams->InlineRayTracingBindingDataBuffer = ReferenceView.InlineRayTracingBindingDataBuffer;
-
-	const FRayTracingLightFunctionMap* RayTracingLightFunctionMap = GraphBuilder.Blackboard.Get<FRayTracingLightFunctionMap>();
-	GraphBuilder.AddPass(RDG_EVENT_NAME("SetRayTracingBindings"), PassParams, ERDGPassFlags::Copy | ERDGPassFlags::Compute | ERDGPassFlags::NeverCull,
-		[this, PassParams, bIsPathTracing, &ReferenceView, RayTracingLightFunctionMap](FRDGAsyncTask, FRHICommandList& RHICmdList)
+	for (FViewInfo& View : Views)
 	{
-		TRACE_CPUPROFILER_EVENT_SCOPE(SetRayTracingBindings);
+		View.LumenHardwareRayTracingHitDataBuffer = LumenHardwareRayTracingHitDataBuffer;
 
-		check(ReferenceView.MaterialRayTracingData.PipelineState || ReferenceView.MaterialRayTracingData.MaterialBindings.Num() == 0);
-
-		Scene->RayTracingSBT.FlushAllocationsToClear(RHICmdList);
-
-		if (ReferenceView.MaterialRayTracingData.PipelineState && (ReferenceView.MaterialRayTracingData.MaterialBindings.Num() || ReferenceView.MaterialRayTracingData.CallableBindings.Num()))
+		if (!View.bOwnsShaderBindingTables)
 		{
-			SetRaytracingShaderBindings(RHICmdList, Allocator, ReferenceView.MaterialRayTracingData);
-
-			if (bIsPathTracing)
-			{
-				SetupPathTracingDefaultMissShader(RHICmdList, ReferenceView);
-
-				BindLightFunctionShadersPathTracing(RHICmdList, Scene, RayTracingLightFunctionMap, ReferenceView);
-			}
-			else
-			{
-				SetupRayTracingDefaultMissShader(RHICmdList, ReferenceView);
-				SetupRayTracingLightingMissShader(RHICmdList, ReferenceView);
-
-				BindLightFunctionShaders(RHICmdList, Scene, RayTracingLightFunctionMap, ReferenceView);
-			}
-			
-			RHICmdList.CommitShaderBindingTable(ReferenceView.MaterialRayTracingData.ShaderBindingTable);			
+			continue;
 		}
 
-		if (!bIsPathTracing)
+		// Prepare the local ray tracing shader binding data to update on RHI timeline for Material and Lumen
+		if (View.MaterialRayTracingData.ShaderBindingTable)
 		{
-			if (GRHISupportsRayTracingShaders || GRHISupportsInlineRayTracing)
-			{
-				if (ReferenceView.LumenRayTracingData.PipelineState && ReferenceView.LumenRayTracingData.ShaderBindingTable)
-				{
-					RHICmdList.SetRayTracingMissShader(ReferenceView.LumenRayTracingData.ShaderBindingTable, RAY_TRACING_MISS_SHADER_SLOT_DEFAULT, ReferenceView.LumenRayTracingData.PipelineState, 0 /* MissShaderPipelineIndex */, 0, nullptr, 0);
-				}
-
-				if (ReferenceView.LumenRayTracingData.ShaderBindingTable)
-				{
-					SetRaytracingShaderBindings(RHICmdList, Allocator, ReferenceView.LumenRayTracingData);
-					RHICmdList.CommitShaderBindingTable(ReferenceView.LumenRayTracingData.ShaderBindingTable);
-				}
-
-				if (ReferenceView.InlineRayTracingData.ShaderBindingTable)
-				{
-					check(ReferenceView.InlineRayTracingBindingDataBuffer);
-
-					SetRaytracingShaderBindings(RHICmdList, Allocator, ReferenceView.InlineRayTracingData);
-					
-					RHICmdList.CommitShaderBindingTable(ReferenceView.InlineRayTracingData.ShaderBindingTable, PassParams->InlineRayTracingBindingDataBuffer->GetRHI());
-				}
-			}
+			SetupMaterialRayTracingHitGroupBindings(GraphBuilder, View, View.bTransientShaderBindingTables ? VisibleRayTracingShaderBindings : DirtyPersistentRayTracingShaderBindings);
 		}
-	});
+
+		if (View.LumenRayTracingData.ShaderBindingTable)
+		{
+			SetupLumenHardwareRayTracingHitGroupBindings(GraphBuilder, View, View.bTransientShaderBindingTables ? VisibleRayTracingShaderBindings : DirtyPersistentRayTracingShaderBindings);
+		}
+
+		FSetRayTracingBindingsPassParams* PassParams = GraphBuilder.AllocParameters<FSetRayTracingBindingsPassParams>();
+		PassParams->Scene = GetSceneUniformBufferRef(GraphBuilder);
+		PassParams->LightGridPacked = bIsPathTracing ? nullptr : View.RayTracingLightGridUniformBuffer; // accessed by FRayTracingLightingMS // Is this needed for anything?
+		PassParams->LumenHardwareRayTracingUniformBuffer = View.LumenHardwareRayTracingUniformBuffer;
+
+		const FRayTracingLightFunctionMap* RayTracingLightFunctionMap = GraphBuilder.Blackboard.Get<FRayTracingLightFunctionMap>();
+		GraphBuilder.AddPass(RDG_EVENT_NAME("SetRayTracingBindings"), PassParams, ERDGPassFlags::Copy | ERDGPassFlags::Compute | ERDGPassFlags::NeverCull,
+			[this, PassParams, bIsPathTracing, &View, RayTracingLightFunctionMap](FRDGAsyncTask, FRHICommandList& RHICmdList)
+			{
+				TRACE_CPUPROFILER_EVENT_SCOPE(SetRayTracingBindings);
+
+				check(View.MaterialRayTracingData.PipelineState || View.MaterialRayTracingData.MaterialBindings.Num() == 0);
+
+				if (View.MaterialRayTracingData.PipelineState && (View.MaterialRayTracingData.MaterialBindings.Num() || View.MaterialRayTracingData.CallableBindings.Num()))
+				{
+					SetRayTracingShaderBindings(RHICmdList, Allocator, View.MaterialRayTracingData);
+
+					if (bIsPathTracing)
+					{
+						SetupPathTracingDefaultMissShader(RHICmdList, View);
+
+						BindLightFunctionShadersPathTracing(RHICmdList, Scene, RayTracingLightFunctionMap, View);
+					}
+					else
+					{
+						SetupRayTracingDefaultMissShader(RHICmdList, View);
+						SetupRayTracingLightingMissShader(RHICmdList, View);
+
+						BindLightFunctionShaders(RHICmdList, Scene, RayTracingLightFunctionMap, View);
+					}
+
+					RHICmdList.CommitShaderBindingTable(View.MaterialRayTracingData.ShaderBindingTable);
+				}
+
+				if (!bIsPathTracing)
+				{
+					if (View.LumenRayTracingData.PipelineState && View.LumenRayTracingData.ShaderBindingTable)
+					{
+						RHICmdList.SetRayTracingMissShader(View.LumenRayTracingData.ShaderBindingTable, RAY_TRACING_MISS_SHADER_SLOT_DEFAULT, View.LumenRayTracingData.PipelineState, 0 /* MissShaderPipelineIndex */, 0, nullptr, 0);
+					}
+
+					if (View.LumenRayTracingData.ShaderBindingTable)
+					{
+						SetRayTracingShaderBindings(RHICmdList, Allocator, View.LumenRayTracingData);
+						RHICmdList.CommitShaderBindingTable(View.LumenRayTracingData.ShaderBindingTable);
+					}
+				}
+			});
+	}
+
+	if (!bIsPathTracing && Scene->InlineRayTracingSBTID != INDEX_NONE)
+	{
+		FViewInfo::FRayTracingData InlineRayTracingData;
+		InlineRayTracingData.ShaderBindingTable = Scene->RayTracingSBT.GetPersistentSBT(Scene->InlineRayTracingSBTID);
+
+		// Prepare the local ray tracing shader binding data to update on RHI timeline for Inline SBT
+		{
+			TRACE_CPUPROFILER_EVENT_SCOPE(FDeferredShadingSceneRenderer::SetupInlineHardwareRaytracingHitGroupBindings);
+
+			const uint32 ShaderSlotsPerSegment = Scene->RayTracingSBT.GetNumShaderSlotsPerSegment();
+			AddRayTracingLocalShaderBindingWriterTasks(GraphBuilder, DirtyPersistentRayTracingShaderBindings, InlineRayTracingData.MaterialBindings,
+				[ShaderSlotsPerSegment, &RayTracingMeshCommands = Scene->CachedRayTracingMeshCommands](const FRayTracingShaderBindingData& RTShaderBindingData, FRayTracingLocalShaderBindingWriter* BindingWriter)
+				{
+					const FRayTracingMeshCommand& MeshCommand = RTShaderBindingData.GetRayTracingMeshCommand(RayTracingMeshCommands);
+
+					for (uint32 SlotIndex = 0; SlotIndex < ShaderSlotsPerSegment; ++SlotIndex)
+					{
+						FRayTracingLocalShaderBindings& Binding = BindingWriter->AddWithExternalParameters();
+						Binding.RecordIndex = RTShaderBindingData.SBTRecordIndex + SlotIndex;
+						Binding.Geometry = RTShaderBindingData.RayTracingGeometry;
+						Binding.SegmentIndex = MeshCommand.GeometrySegmentIndex;
+						Binding.BindingType = RTShaderBindingData.BindingType;
+						Binding.UserData = 0;
+					}
+				});
+		}
+
+		{
+			FSetRayTracingBindingsInlinePassParams* PassParams = GraphBuilder.AllocParameters<FSetRayTracingBindingsInlinePassParams>();
+			PassParams->InlineRayTracingBindingDataBuffer = Scene->RayTracingSBT.GetPersistentInlineBindingDataBuffer(GraphBuilder, Scene->InlineRayTracingSBTID);
+
+			GraphBuilder.AddPass(RDG_EVENT_NAME("SetRayTracingBindingsInline"), PassParams, ERDGPassFlags::Copy | ERDGPassFlags::Compute | ERDGPassFlags::NeverCull,
+				[PassParams, &Allocator = Allocator, InlineRayTracingData = MoveTemp(InlineRayTracingData)](FRDGAsyncTask, FRHICommandList& RHICmdList) mutable
+				{
+					TRACE_CPUPROFILER_EVENT_SCOPE(SetRayTracingBindingsInline);
+
+					SetRayTracingShaderBindings(RHICmdList, Allocator, InlineRayTracingData);
+
+					RHICmdList.CommitShaderBindingTable(InlineRayTracingData.ShaderBindingTable, PassParams->InlineRayTracingBindingDataBuffer->GetRHI());
+				});
+		}
+	}
+
+	GraphBuilder.AddPass(RDG_EVENT_NAME("UnlockStaticSBTAllocations"), ERDGPassFlags::NeverCull,
+		[Scene = Scene](FRDGAsyncTask, FRHICommandList& RHICmdList)
+		{
+			Scene->RayTracingSBT.ResetStaticAllocationLock();
+		}
+	);
 }
 
 #endif // RHI_RAYTRACING
@@ -1241,15 +1366,18 @@ void FDeferredShadingSceneRenderer::RenderNanite(FRDGBuilder& GraphBuilder, cons
 
 			bool bVisualizeActive = VisualizationData.IsActive() && ViewFamily.EngineShowFlags.VisualizeNanite;
 			bool bVisualizeOverdraw = false;
+			bool bEnableAssemblyMeta = false;
 			if (bVisualizeActive)
 			{
-				if (VisualizationData.GetActiveModeID() == 0) // Overview
+				const int32 ActiveMode = VisualizationData.GetActiveModeID();
+				if (ActiveMode == 0) // Overview
 				{
 					bVisualizeOverdraw = VisualizationData.GetOverviewModeIDs().Contains(NANITE_VISUALIZE_OVERDRAW);
 				}
 				else
 				{
-					bVisualizeOverdraw = (VisualizationData.GetActiveModeID() == NANITE_VISUALIZE_OVERDRAW);
+					bVisualizeOverdraw = (ActiveMode == NANITE_VISUALIZE_OVERDRAW);
+					bEnableAssemblyMeta = (ActiveMode == NANITE_VISUALIZE_ASSEMBLIES || ActiveMode == NANITE_VISUALIZE_PICKING);
 				}
 			}
 
@@ -1269,7 +1397,8 @@ void FDeferredShadingSceneRenderer::RenderNanite(FRDGBuilder& GraphBuilder, cons
 				nullptr, // ExternalDepthBuffer
 				false, // bCustomPass
 				bVisualizeActive,
-				bVisualizeOverdraw
+				bVisualizeOverdraw,
+				bEnableAssemblyMeta
 			);
 		}
 
@@ -1277,14 +1406,16 @@ void FDeferredShadingSceneRenderer::RenderNanite(FRDGBuilder& GraphBuilder, cons
 		CullingConfig.bTwoPassOcclusion = true;
 		CullingConfig.bUpdateStreaming = true;
 		CullingConfig.bPrimaryContext = true;
-
+#if !UE_BUILD_SHIPPING
+		CullingConfig.bDrawOnlyRayTracingFarField = CVarDebugDrawOnlyRTFarField.GetValueOnRenderThread();
+#endif
 		static FString EmptyFilterName = TEXT(""); // Empty filter represents primary view.
 		CullingConfig.bExtractStats = Nanite::IsStatFilterActive(EmptyFilterName);
 
 		const bool bDrawSceneViewsInOneNanitePass = InViews.Num() > 1 && Nanite::ShouldDrawSceneViewsInOneNanitePass(InViews[0]);
 
 		// creates one or more Nanite views (normally one per view unless drawing multiple views together - e.g. Stereo ISR views)
-		auto CreateNaniteViews = [bDrawSceneViewsInOneNanitePass, &InViews, &PrimaryNaniteViews, &GraphBuilder](const FViewInfo& View, int32 ViewIndex, const FIntPoint& RasterTextureSize, float MaxPixelsPerEdgeMultipler, TArray<FConvexVolume> &OutViewsCullingVolumes) -> Nanite::FPackedViewArray*
+		auto CreateNaniteViews = [bDrawSceneViewsInOneNanitePass, &InViews, &PrimaryNaniteViews, &GraphBuilder](const FViewInfo& View, int32 ViewIndex, const FIntPoint& RasterTextureSize, FIntRect InHZBTestRect, float MaxPixelsPerEdgeMultipler, bool bUseCurrentAsPreviousForHZb, TArray<FConvexVolume> &OutViewsCullingVolumes) -> Nanite::FPackedViewArray*
 		{
 			Nanite::FPackedViewArray::ArrayType OutViews;
 
@@ -1292,7 +1423,7 @@ void FDeferredShadingSceneRenderer::RenderNanite(FRDGBuilder& GraphBuilder, cons
 			// to account for a rare case when the primary view doesn't start from 0, 0 (maybe can happen in splitscreen?)
 			FIntRect HZBTestRect = bDrawSceneViewsInOneNanitePass ?
 				View.PrevViewInfo.ViewRect :
-				FIntRect(0, 0, View.PrevViewInfo.ViewRect.Width(), View.PrevViewInfo.ViewRect.Height());
+				InHZBTestRect;
 
 			Nanite::FPackedView PackedView = Nanite::CreatePackedViewFromViewInfo(
 				View,
@@ -1301,7 +1432,8 @@ void FDeferredShadingSceneRenderer::RenderNanite(FRDGBuilder& GraphBuilder, cons
 				/* StreamingPriorityCategory = */ 3,
 				/* MinBoundsRadius = */ 0.0f,
 				MaxPixelsPerEdgeMultipler,
-				&HZBTestRect
+				&HZBTestRect,
+				bUseCurrentAsPreviousForHZb
 			);
 			OutViewsCullingVolumes.Add(View.ViewFrustum);
 			OutViews.Add(PackedView);
@@ -1373,8 +1505,100 @@ void FDeferredShadingSceneRenderer::RenderNanite(FRDGBuilder& GraphBuilder, cons
 			}
 			MaxPixelsPerEdgeMultipler /= QualityScale;
 
+			TRefCountPtr<IPooledRenderTarget> HZBToUseResource = !bIsEarlyDepthComplete ? View.PrevViewInfo.NaniteHZB : View.PrevViewInfo.HZB;
+
+			FRDGTextureRef HZBToUse = HZBToUseResource.IsValid() ? GraphBuilder.RegisterExternalTexture(HZBToUseResource) : nullptr;
+
+			// We don't support he multi-view render here.
+			const bool bRenderNanitePrimeHZBPass = !bDrawSceneViewsInOneNanitePass
+			 && ((CVarNanitePrimeHZBMode.GetValueOnRenderThread() != 0 && HZBToUse == nullptr) || CVarNanitePrimeHZBMode.GetValueOnRenderThread() == 2);
+
+			FIntRect HZBTestRect = FIntRect(0, 0, View.PrevViewInfo.ViewRect.Width(), View.PrevViewInfo.ViewRect.Height());
+
+			// Draw extra low detail pass to prime the HZB
+			if (bRenderNanitePrimeHZBPass)
+			{
+				RDG_EVENT_SCOPE_STAT(GraphBuilder, NanitePrimeHZB, "Nanite::PrimeHZB");
+				RDG_GPU_STAT_SCOPE(GraphBuilder, NanitePrimeHZB);
+
+				// 1. Figure out the correct down-sampled view rect.
+				uint32 RenderSizeBias = 1u + FMath::Max(0, CVarNanitePrimeHZBRenderSizeBias.GetValueOnRenderThread());
+				FIntPoint HZBRenderSize = FIntPoint(
+					FMath::Max(1, View.ViewRect.Width() >> RenderSizeBias),
+					FMath::Max(1, View.ViewRect.Height() >> RenderSizeBias));
+
+				Nanite::FRasterContext HzbRasterContext = Nanite::InitRasterContext(GraphBuilder, SharedContext, ViewFamily, HZBRenderSize, RasterTextureRect, Nanite::EOutputBufferMode::DepthOnly);
+				Nanite::FConfiguration HzbCullingConfig = { 0 };
+				HzbCullingConfig.bTwoPassOcclusion = false;
+				HzbCullingConfig.bPrimaryContext = false;
+				HzbCullingConfig.bDrawOnlyRayTracingFarField = CVarNanitePrimeHZBOnlyRTFarField.GetValueOnRenderThread();
+
+
+				FIntRect HZBRenderViewRect = FIntRect(0, 0, HZBRenderSize.X, HZBRenderSize.Y);
+				
+				// Set up the HZB test rect for nanite render.
+				HZBTestRect = HZBRenderViewRect * 2;
+
+				Nanite::FPackedViewParams PackedViewParams = Nanite::CreateViewParamsFromViewInfo(
+					View,
+					HZBRenderSize,
+					NANITE_VIEW_FLAG_HZBTEST | NANITE_VIEW_FLAG_NEAR_CLIP,
+					/* StreamingPriorityCategory = */ 3,
+					/* MinBoundsRadius = */ 0.0f,
+					MaxPixelsPerEdgeMultipler * CVarNanitePrimeHZBMPPE.GetValueOnRenderThread(),
+					&HZBRenderViewRect);
+
+				PackedViewParams.ViewRect = HZBRenderViewRect;
+				PackedViewParams.RasterContextSize = HZBRenderSize;
+
+				Nanite::FPackedViewArray* NaniteViewsToRenderHZB = Nanite::FPackedViewArray::Create(GraphBuilder, Nanite::CreatePackedView(PackedViewParams));
+				// TODO: there's really no need for a separate query, it also doesn't really do anything anymore for the broad cases, just grabs all the chunks.
+				TArray<FConvexVolume> ViewsToRenderCullingVolumesHZB;
+				ViewsToRenderCullingVolumesHZB.Add(View.ViewFrustum);
+				FSceneInstanceCullingQuery* SceneInstanceCullQueryHZB = GetSceneExtensionsRenderers().GetRenderer<FSceneCullingRenderer>().CullInstances(GraphBuilder, ViewsToRenderCullingVolumesHZB);
+
+				TUniquePtr< Nanite::IRenderer > NaniteHLODRenderer = Nanite::IRenderer::Create(
+					GraphBuilder,
+					*Scene,
+					View,
+					GetSceneUniforms(),
+					SharedContext,
+					HzbRasterContext,
+					HzbCullingConfig,
+					HZBRenderViewRect,
+					nullptr
+				);
+
+				NaniteHLODRenderer->DrawGeometry(
+					Scene->NaniteRasterPipelines[ENaniteMeshPass::BasePass],
+					nullptr,
+					*NaniteViewsToRenderHZB,
+					SceneInstanceCullQueryHZB
+				);
+
+				FRDGTextureRef FurthestHZBTexture;
+				BuildHZBFurthest(
+					GraphBuilder,
+					(SceneTextures.Depth.Resolve && CVarNanitePrimeHZBSampleNonNanite.GetValueOnRenderThread()) 
+						? SceneTextures.Depth.Resolve
+						: GraphBuilder.RegisterExternalTexture(GSystemTextures.BlackDummy),
+					HzbRasterContext.DepthBuffer,
+					HZBRenderViewRect,
+					FeatureLevel,
+					ShaderPlatform,
+					TEXT("NanitePrimedHZB"),
+					/* OutFurthestHZBTexture = */ &FurthestHZBTexture,
+					BuildHZBDefaultPixelFormat,
+					nullptr,
+					// Configure HZB build to use bias & not rescale the base level.
+					{ View.InvDeviceZToWorldZTransform, CVarNanitePrimeHZBDepthBias.GetValueOnRenderThread(), true });
+
+					HZBToUse = FurthestHZBTexture;
+				
+			}
+
 			TArray<FConvexVolume> ViewsToRenderCullingVolumes;
-			Nanite::FPackedViewArray* NaniteViewsToRender = CreateNaniteViews(View, ViewIndex, RasterTextureSize, MaxPixelsPerEdgeMultipler, ViewsToRenderCullingVolumes);
+			Nanite::FPackedViewArray* NaniteViewsToRender = CreateNaniteViews(View, ViewIndex, RasterTextureSize, HZBTestRect, MaxPixelsPerEdgeMultipler, bRenderNanitePrimeHZBPass, ViewsToRenderCullingVolumes);
 
 			TUniquePtr< Nanite::IRenderer > NaniteRenderer;
 
@@ -1394,10 +1618,10 @@ void FDeferredShadingSceneRenderer::RenderNanite(FRDGBuilder& GraphBuilder, cons
 					RasterContext,
 					CullingConfig,
 					ViewRect,
-					!bIsEarlyDepthComplete ? View.PrevViewInfo.NaniteHZB : View.PrevViewInfo.HZB
+					HZBToUse
 				);
 
-				FSceneInstanceCullingQuery *SceneInstanceCullQuery = GetSceneExtensionsRenderers().GetRenderer<FSceneCullingRenderer>().CullInstances(GraphBuilder, ViewsToRenderCullingVolumes);
+				FSceneInstanceCullingQuery* SceneInstanceCullQuery = GetSceneExtensionsRenderers().GetRenderer<FSceneCullingRenderer>().CullInstances(GraphBuilder, ViewsToRenderCullingVolumes);
 				NaniteRenderer->DrawGeometry(
 					Scene->NaniteRasterPipelines[ENaniteMeshPass::BasePass],
 					RasterResults.VisibilityQuery,
@@ -1435,17 +1659,18 @@ void FDeferredShadingSceneRenderer::RenderNanite(FRDGBuilder& GraphBuilder, cons
 }
 
 #if RHI_RAYTRACING
-extern void RenderRayTracingDebug(FRDGBuilder& GraphBuilder, const FScene& Scene, const FViewInfo& View, FSceneTextures& SceneTextures, FRayTracingPickingFeedback& PickingFeedback);
+extern void RenderRayTracingDebug(
+	FRDGBuilder& GraphBuilder,
+	const FScene& Scene,
+	const FViewInfo& View,
+	FSceneTextures& SceneTextures,
+	TConstArrayView<FRayTracingShaderBindingData> VisibleRayTracingShaderBindings,
+	FRayTracingPickingFeedback& PickingFeedback);
 extern void RayTracingDebugDisplayOnScreenMessages(FScreenMessageWriter& Writer, const FViewInfo& View);
 #endif // RHI_RAYTRACING
 
 void FDeferredShadingSceneRenderer::Render(FRDGBuilder& GraphBuilder, const FSceneRenderUpdateInputs* SceneUpdateInputs)
 {
-	if (!ViewFamily.EngineShowFlags.Rendering)
-	{
-		return;
-	}
-
 	{
 		FRayTracingVisualizationData& RayTracingVisualizationData = GetRayTracingVisualizationData();
 
@@ -1481,9 +1706,27 @@ void FDeferredShadingSceneRenderer::Render(FRDGBuilder& GraphBuilder, const FSce
 
 		GRayTracingGeometryManager->ProcessBuildRequests(GraphBuilder.RHICmdList);
 	}
+
+	FRayTracingShaderBindingTable& RayTracingSBT = Scene->RayTracingSBT;
+	FRayTracingScene& RayTracingScene = Scene->RayTracingScene;
+	RayTracingSBT.ResetMissAndCallableShaders();
+
+	for (FViewInfo& View : Views)
+	{
+		if (IStereoRendering::IsStereoEyeView(View) && IStereoRendering::IsASecondaryView(View))
+		{
+			continue;
+		}
+
+		View.SetRayTracingSceneViewHandle(RayTracingScene.AddView(View.GetViewKey()));
+		RayTracingScene.SetViewParams(View.GetRayTracingSceneViewHandle(), View.ViewMatrices, View.RayTracingCullingParameters);
+	}
 #endif
 
 	FInitViewTaskDatas InitViewTaskDatas = OnRenderBegin(GraphBuilder, SceneUpdateInputs);
+
+	FUpdateExposureCompensationCurveLUTTaskData UpdateExposureCompensationCurveLUTTaskData;
+	BeginUpdateExposureCompensationCurveLUT(Views, &UpdateExposureCompensationCurveLUTTaskData);
 
 	FRDGExternalAccessQueue ExternalAccessQueue;
 	TUniquePtr<FVirtualTextureUpdater> VirtualTextureUpdater;
@@ -1627,39 +1870,53 @@ void FDeferredShadingSceneRenderer::Render(FRDGBuilder& GraphBuilder, const FSce
 #if RHI_RAYTRACING
 		if (FamilyPipelineState[&FFamilyPipelineState::bRayTracing])
 		{
-			const int32 ReferenceViewIndex = 0;
-			FViewInfo& ReferenceView = Views[ReferenceViewIndex];
+			for (FViewInfo& View : Views)
+			{
+				if (View.ViewState != nullptr)
+				{
+					if (View.ViewState->Scene == nullptr)
+					{
+						// link view state to the scene
+						View.ViewState->Scene = Scene;
+						Scene->ViewStates.Add(View.ViewState);
+					}
+				}
+			}
 
-			InitViewTaskDatas.RayTracingGatherInstances = RayTracing::CreateGatherInstancesTaskData(
-				Allocator,
-				*Scene,
-				ReferenceView,
-				ViewFamily,
-				GetViewPipelineState(ReferenceView).DiffuseIndirectMethod,
-				GetViewPipelineState(ReferenceView).ReflectionsMethod);
+			InitViewTaskDatas.RayTracingGatherInstances = RayTracing::CreateGatherInstancesTaskData(Allocator, *Scene, Views.Num());
 
-			RayTracing::BeginGatherInstances(GraphBuilder, *InitViewTaskDatas.RayTracingGatherInstances, InitViewTaskDatas.VisibilityTaskData->GetFrustumCullTask());
+			for (FViewInfo& View : Views)
+			{
+				const FPerViewPipelineState& ViewPipelineState = GetViewPipelineState(View);
+
+				RayTracing::AddView(*InitViewTaskDatas.RayTracingGatherInstances, View, ViewPipelineState.DiffuseIndirectMethod, ViewPipelineState.ReflectionsMethod);
+			}
+
+			RayTracing::BeginGatherInstances(*InitViewTaskDatas.RayTracingGatherInstances, InitViewTaskDatas.VisibilityTaskData->GetFrustumCullTask());
 		}
 #endif
 	}
 
 	UE::SVT::GetStreamingManager().BeginAsyncUpdate(GraphBuilder);
 
-	bool bUpdateNaniteStreaming = false;
 	bool bVisualizeNanite = false;
 	if (bNaniteEnabled)
 	{
-		if (SceneUpdateInputs)
-		{
-			Nanite::GGlobalResources.Update(GraphBuilder);
-			Nanite::GStreamingManager.BeginAsyncUpdate(GraphBuilder);
-			bUpdateNaniteStreaming = true;
-		}
+		Nanite::GGlobalResources.Update(GraphBuilder);
+		Nanite::GStreamingManager.BeginAsyncUpdate(GraphBuilder);
 
 		FNaniteVisualizationData& NaniteVisualization = GetNaniteVisualizationData();
 		if (Views.Num() > 0)
 		{
-			const FName& NaniteViewMode = Views[0].CurrentNaniteVisualizationMode;
+			FName NaniteViewMode = Views[0].CurrentNaniteVisualizationMode;
+			
+			EDebugViewShaderMode DebugViewShaderMode = ViewFamily.GetDebugViewShaderMode();
+			if (DebugViewShaderMode == DVSM_ShadowCasters)
+			{
+				NaniteViewMode = FName("ShadowCasters");
+				ViewFamily.EngineShowFlags.SetVisualizeNanite(true);
+			}
+
 			if (NaniteVisualization.Update(NaniteViewMode))
 			{
 				// When activating the view modes from the command line, automatically enable the VisualizeNanite show flag for convenience.
@@ -1681,8 +1938,7 @@ void FDeferredShadingSceneRenderer::Render(FRDGBuilder& GraphBuilder, const FSce
 	// By default, limit our GPU usage to only GPUs specified in the view masks.
 	RDG_GPU_MASK_SCOPE(GraphBuilder, ViewFamily.EngineShowFlags.PathTracing ? FRHIGPUMask::All() : AllViewsGPUMask);
 	RDG_EVENT_SCOPE(GraphBuilder, "Scene");
-	FString FrameNumDescription = FString::Printf(TEXT("%s Frame: %d"), *ViewFamily.ProfileDescription, GFrameCounterRenderThread);
-	RDG_GPU_STAT_SCOPE_VERBOSE(GraphBuilder, Unaccounted, *FrameNumDescription);
+	RDG_GPU_STAT_SCOPE_VERBOSE(GraphBuilder, Unaccounted, *ViewFamily.ProfileDescription);
 	
 	if (RendererOutput == ERendererOutput::FinalSceneColor)
 	{
@@ -1753,21 +2009,11 @@ void FDeferredShadingSceneRenderer::Render(FRDGBuilder& GraphBuilder, const FSce
 		}
 	}
 
-#if RHI_RAYTRACING
-	const int32 ReferenceViewIndex = 0;
-	FViewInfo& ReferenceView = Views[ReferenceViewIndex];
-	FRayTracingScene& RayTracingScene = Scene->RayTracingScene;
-	FRayTracingShaderBindingTable& RayTracingSBT = Scene->RayTracingSBT;
-#endif
-
 	if (RendererOutput == ERendererOutput::FinalSceneColor)
 	{
-#if RHI_RAYTRACING
 		// Prepare the scene for rendering this frame.
-		RayTracingScene.Reset(IsRayTracingInstanceDebugDataEnabled(ReferenceView)); // Resets the internal arrays, but does not release any resources.
-		
-		RayTracingSBT.ResetMissAndCallableShaders();
 
+#if RHI_RAYTRACING
 		if (ViewFamily.EngineShowFlags.PathTracing)
 		{
 			if (ShouldPrepareRayTracingDecals(*Scene, ViewFamily))
@@ -1803,7 +2049,7 @@ void FDeferredShadingSceneRenderer::Render(FRDGBuilder& GraphBuilder, const FSce
 			if (!ViewFamily.EngineShowFlags.PathTracing)
 			{
 				// get the default lighting miss shader (to implicitly fill in the MissShader library before the RT pipeline is created)
-				GetRayTracingLightingMissShader(ReferenceView.ShaderMap);
+				GetRayTracingLightingMissShader(GetGlobalShaderMap(FeatureLevel));
 				RayTracingSBT.NumMissShaderSlots++;
 			}
 
@@ -1813,11 +2059,11 @@ void FDeferredShadingSceneRenderer::Render(FRDGBuilder& GraphBuilder, const FSce
 				FRayTracingLightFunctionMap RayTracingLightFunctionMap;
 				if (ViewFamily.EngineShowFlags.PathTracing)
 				{
-					RayTracingLightFunctionMap = GatherLightFunctionLightsPathTracing(Scene, ViewFamily.EngineShowFlags, ReferenceView.GetFeatureLevel());
+					RayTracingLightFunctionMap = GatherLightFunctionLightsPathTracing(Scene, ViewFamily.EngineShowFlags, FeatureLevel);
 				}
 				else
 				{
-					RayTracingLightFunctionMap = GatherLightFunctionLights(Scene, ViewFamily.EngineShowFlags, ReferenceView.GetFeatureLevel());
+					RayTracingLightFunctionMap = GatherLightFunctionLights(Scene, ViewFamily.EngineShowFlags, FeatureLevel);
 				}
 				if (!RayTracingLightFunctionMap.IsEmpty())
 				{
@@ -1910,6 +2156,8 @@ void FDeferredShadingSceneRenderer::Render(FRDGBuilder& GraphBuilder, const FSce
 		FVirtualTextureSystem::Get().EndUpdate(GraphBuilder, MoveTemp(VirtualTextureUpdater), FeatureLevel);
 	}
 
+	FMaterialCacheTagProvider::Get().Update(GraphBuilder);
+
 	UE::Tasks::TTask<FSortedLightSetSceneInfo*> GatherAndSortLightsTask;
 
 	if (RendererOutput == ERendererOutput::FinalSceneColor)
@@ -1942,7 +2190,7 @@ void FDeferredShadingSceneRenderer::Render(FRDGBuilder& GraphBuilder, const FSce
 			extern UE::Tasks::FTask GetGatherAndSortLightsPrerequisiteTask(const FDynamicShadowsTaskData* TaskData);
 
 			auto* SortedLightSet = GraphBuilder.AllocObject<FSortedLightSetSceneInfo>();
-			const bool bShadowedLightsInClustered = ShouldUseClusteredDeferredShading()
+			const bool bShadowedLightsInClustered = ShouldUseClusteredDeferredShading(ViewFamily.GetShaderPlatform())
 				&& IsVSMOnePassProjectionEnabled(ViewFamily.EngineShowFlags)
 				&& VirtualShadowMapArray.IsEnabled();
 
@@ -1985,24 +2233,12 @@ void FDeferredShadingSceneRenderer::Render(FRDGBuilder& GraphBuilder, const FSce
 	if (bNaniteEnabled)
 	{
 		// Must happen before any Nanite rendering in the frame
-		if (bUpdateNaniteStreaming)
-		{
-			Nanite::GStreamingManager.EndAsyncUpdate(GraphBuilder);
+		Nanite::GStreamingManager.EndAsyncUpdate(GraphBuilder);
 
-			const TMap<uint32, uint32> ModifiedResources = Nanite::GStreamingManager.GetAndClearModifiedResources();
+		const TMap<uint32, uint32> ModifiedResources = Nanite::GStreamingManager.GetAndClearModifiedResources();
 #if RHI_RAYTRACING
-			if (RendererOutput == ERendererOutput::FinalSceneColor)
-			{
-				Nanite::GRayTracingManager.RequestUpdates(ModifiedResources);
-			}
+		Nanite::GRayTracingManager.RequestUpdates(ModifiedResources);
 #endif
-		}
-	}
-
-	// Render all pending material cache pages
-	if (IsMaterialCacheEnabled(Scene->GetShaderPlatform()))
-	{
-		MaterialCacheRenderPages(GraphBuilder, this);
 	}
 
 	// Virtual texturing isn't needed for depth prepass
@@ -2066,13 +2302,8 @@ void FDeferredShadingSceneRenderer::Render(FRDGBuilder& GraphBuilder, const FSce
 	const bool bHairStrandsEnable = HairStrandsBookmarkParameters.HasInstances() && Views.Num() > 0 && IsHairStrandsEnabled(EHairStrandsShaderType::Strands, Platform);
 	const bool bForceVelocityOutput = bHairStrandsEnable || ShouldRenderDistortion();
 
-	auto RenderPrepassAndVelocity = [&](auto& InViews, auto& InNaniteBasePassVisibility, auto& NaniteRasterResults, auto& PrimaryNaniteViews)
+	auto RenderPrepassAndVelocity = [&](auto& InViews, auto& InNaniteBasePassVisibility, auto& NaniteRasterResults, auto& PrimaryNaniteViews, FSceneTextures& LocalSceneTextures)
 	{
-		if (FGPUSkinCache* GPUSkinCache = Scene->GetGPUSkinCache())
-		{
-			GPUSkinCache->AddAsyncComputeWait(GraphBuilder);
-		}
-
 		FRDGTextureRef FirstStageDepthBuffer = nullptr;
 		{
 			// Both compute approaches run earlier, so skip clearing stencil here, just load existing.
@@ -2081,24 +2312,24 @@ void FDeferredShadingSceneRenderer::Render(FRDGBuilder& GraphBuilder, const FSce
 				: ERenderTargetLoadAction::EClear;
 
 			const ERenderTargetLoadAction DepthLoadAction = ERenderTargetLoadAction::EClear;
-			AddClearDepthStencilPass(GraphBuilder, SceneTextures.Depth.Target, DepthLoadAction, StencilLoadAction);
+			AddClearDepthStencilPass(GraphBuilder, LocalSceneTextures.Depth.Target, DepthLoadAction, StencilLoadAction);
 
 			// Draw the scene pre-pass / early z pass, populating the scene depth buffer and HiZ
 			if (bNeedsPrePass)
 			{
-				RenderPrePass(GraphBuilder, InViews, SceneTextures.Depth.Target, InstanceCullingManager, &FirstStageDepthBuffer);
+				RenderPrePass(GraphBuilder, InViews, LocalSceneTextures.Depth.Target, InstanceCullingManager, &FirstStageDepthBuffer);
 			}
 			else
 			{
 				// We didn't do the prepass, but we still want the HMD mask if there is one
-				RenderPrePassHMD(GraphBuilder, InViews, SceneTextures.Depth.Target);
+				RenderPrePassHMD(GraphBuilder, InViews, LocalSceneTextures.Depth.Target);
 			}
 
 			// special pass for DDM_AllOpaqueNoVelocity, which uses the velocity pass to finish the early depth pass write
 			if (bShouldRenderVelocities && Scene->EarlyZPassMode == DDM_AllOpaqueNoVelocity && RendererOutput == ERendererOutput::FinalSceneColor)
 			{
 				// Render the velocities of movable objects.  Don't bind the velocity render target for custom render passes (it's not used downstream), to avoid needing to clear it again.
-				RenderVelocities(GraphBuilder, InViews, SceneTextures, EVelocityPass::Opaque, bForceVelocityOutput, /*bBindRenderTarget=*/ InViews[0].CustomRenderPass == nullptr);
+				RenderVelocities(GraphBuilder, InViews, LocalSceneTextures, EVelocityPass::Opaque, bForceVelocityOutput, /*bBindRenderTarget=*/ InViews[0].CustomRenderPass == nullptr);
 			}
 		}
 
@@ -2107,24 +2338,24 @@ void FDeferredShadingSceneRenderer::Render(FRDGBuilder& GraphBuilder, const FSce
 
 			if (bNaniteEnabled && InViews.Num() > 0)
 			{
-				RenderNanite(GraphBuilder, InViews, SceneTextures, bIsEarlyDepthComplete, InNaniteBasePassVisibility, NaniteRasterResults, PrimaryNaniteViews, FirstStageDepthBuffer);
+				RenderNanite(GraphBuilder, InViews, LocalSceneTextures, bIsEarlyDepthComplete, InNaniteBasePassVisibility, NaniteRasterResults, PrimaryNaniteViews, FirstStageDepthBuffer);
 			}
 		}
 
 		if (FirstStageDepthBuffer)
 		{
-			SceneTextures.PartialDepth = FirstStageDepthBuffer;
-			AddResolveSceneDepthPass(GraphBuilder, InViews, SceneTextures.PartialDepth);
+			LocalSceneTextures.PartialDepth = FirstStageDepthBuffer;
+			AddResolveSceneDepthPass(GraphBuilder, InViews, LocalSceneTextures.PartialDepth);
 		}
 		else
 		{
 			// Setup default partial depth to be scene depth so that it also works on transparent emitter when partial depth has not been generated.
-			SceneTextures.PartialDepth = SceneTextures.Depth;
+			LocalSceneTextures.PartialDepth = LocalSceneTextures.Depth;
 		}
-		SceneTextures.SetupMode = ESceneTextureSetupMode::SceneDepth;
-		SceneTextures.UniformBuffer = CreateSceneTextureUniformBuffer(GraphBuilder, &SceneTextures, FeatureLevel, SceneTextures.SetupMode);
+		LocalSceneTextures.SetupMode = ESceneTextureSetupMode::SceneDepth;
+		LocalSceneTextures.UniformBuffer = CreateSceneTextureUniformBuffer(GraphBuilder, &LocalSceneTextures, FeatureLevel, LocalSceneTextures.SetupMode);
 
-		AddResolveSceneDepthPass(GraphBuilder, InViews, SceneTextures.Depth);
+		AddResolveSceneDepthPass(GraphBuilder, InViews, LocalSceneTextures.Depth);
 	};
 
 	FDBufferTextures DBufferTextures = CreateDBufferTextures(GraphBuilder, SceneTextures.Config.Extent, ShaderPlatform);
@@ -2139,10 +2370,22 @@ void FDeferredShadingSceneRenderer::Render(FRDGBuilder& GraphBuilder, const FSce
 		RDG_EVENT_SCOPE_STAT(GraphBuilder, CustomRenderPasses, "CustomRenderPasses");
 		RDG_GPU_STAT_SCOPE(GraphBuilder, CustomRenderPasses);
 
+		// If the main view family has MSAA enabled, initialize and use the separate non-MSAA version of the FSceneTextures stored in the first
+		// custom render pass (also used by the other custom render passes).
+		FSceneTextures* CustomRenderPassSceneTextures = &SceneTextures;
+		if (SceneTextures.Config.NumSamples > 1)
+		{
+			FSceneTextures::InitializeViewFamily(GraphBuilder, CustomRenderPassInfos[0].ViewFamily, FamilySize);
+			CustomRenderPassSceneTextures = const_cast<FSceneTextures*>(&CustomRenderPassInfos[0].ViewFamily.GetSceneTextures());
+			
+			// Make sure a separate FSceneTextures structure was allocated in the FSceneRenderer constructor when custom render passes were initialized!
+			check(CustomRenderPassSceneTextures != &SceneTextures);
+		}
+
 		// We want to reset the scene texture uniform buffer to its original state after custom render passes,
 		// so they can't affect downstream rendering.
-		ESceneTextureSetupMode OriginalSceneTextureSetupMode = SceneTextures.SetupMode;
-		TRDGUniformBufferRef<FSceneTextureUniformParameters> OriginalSceneTextureUniformBuffer = SceneTextures.UniformBuffer;
+		ESceneTextureSetupMode OriginalSceneTextureSetupMode = CustomRenderPassSceneTextures->SetupMode;
+		TRDGUniformBufferRef<FSceneTextureUniformParameters> OriginalSceneTextureUniformBuffer = CustomRenderPassSceneTextures->UniformBuffer;
 
 		for (int32 i = 0; i < CustomRenderPassInfos.Num(); ++i)
 		{
@@ -2162,34 +2405,34 @@ void FDeferredShadingSceneRenderer::Render(FRDGBuilder& GraphBuilder, const FSce
 				TArray<Nanite::FRasterResults, TInlineAllocator<2>> NaniteRasterResults;
 				TArray<Nanite::FPackedView, SceneRenderingAllocator> PrimaryNaniteViews;
 				FNaniteBasePassVisibility DummyNaniteBasePassVisibility;
-				RenderPrepassAndVelocity(CustomRenderPassViews, DummyNaniteBasePassVisibility, NaniteRasterResults, PrimaryNaniteViews);
+				RenderPrepassAndVelocity(CustomRenderPassViews, DummyNaniteBasePassVisibility, NaniteRasterResults, PrimaryNaniteViews, *CustomRenderPassSceneTextures);
 
 				const FSingleLayerWaterPrePassResult* SingleLayerWaterPrePassResult = nullptr;
 				if (ShouldRenderSingleLayerWaterDepthPrepass(CustomRenderPassViews))
 				{
-					SingleLayerWaterPrePassResult = RenderSingleLayerWaterDepthPrepass(GraphBuilder, CustomRenderPassViews, SceneTextures, ESingleLayerWaterPrepassLocation::BeforeBasePass, NaniteRasterResults);
+					SingleLayerWaterPrePassResult = RenderSingleLayerWaterDepthPrepass(GraphBuilder, CustomRenderPassViews, *CustomRenderPassSceneTextures, ESingleLayerWaterPrepassLocation::BeforeBasePass, NaniteRasterResults);
 				}
 
 				const FSceneCaptureCustomRenderPassUserData& SceneCaptureUserData = FSceneCaptureCustomRenderPassUserData::Get(CustomRenderPass);
 
 				if (CustomRenderPass->GetRenderMode() == FCustomRenderPassBase::ERenderMode::DepthAndBasePass)
 				{
-					SceneTextures.SetupMode |= ESceneTextureSetupMode::SceneColor;
-					SceneTextures.UniformBuffer = CreateSceneTextureUniformBuffer(GraphBuilder, &SceneTextures, FeatureLevel, SceneTextures.SetupMode);
+					CustomRenderPassSceneTextures->SetupMode |= ESceneTextureSetupMode::SceneColor;
+					CustomRenderPassSceneTextures->UniformBuffer = CreateSceneTextureUniformBuffer(GraphBuilder, CustomRenderPassSceneTextures, FeatureLevel, CustomRenderPassSceneTextures->SetupMode);
 
 					if (bNaniteEnabled)
 					{
 						Nanite::BuildShadingCommands(GraphBuilder, *Scene, ENaniteMeshPass::BasePass, NaniteBasePassShadingCommands, Nanite::EBuildShadingCommandsMode::Custom);
 					}
 
-					RenderBasePass(*this, GraphBuilder, CustomRenderPassViews, SceneTextures, DBufferTextures, BasePassDepthStencilAccess, /*ForwardScreenSpaceShadowMaskTexture=*/nullptr, InstanceCullingManager, bNaniteEnabled, NaniteBasePassShadingCommands, NaniteRasterResults);
+					RenderBasePass(*this, GraphBuilder, CustomRenderPassViews, *CustomRenderPassSceneTextures, DBufferTextures, BasePassDepthStencilAccess, /*ForwardScreenSpaceShadowMaskTexture=*/nullptr, InstanceCullingManager, bNaniteEnabled, NaniteBasePassShadingCommands, NaniteRasterResults);
 
 					if (ShouldRenderSingleLayerWater(CustomRenderPassViews))
 					{
 						// GBuffer code paths in RenderSingleLayerWater don't use the bIsCameraUnderWater flag, so just pass in false.  Normally this is
 						// computed by a render extension, but those aren't run for custom render passes.
 						FSceneWithoutWaterTextures SceneWithoutWaterTextures;
-						RenderSingleLayerWater(GraphBuilder, CustomRenderPassViews, SceneTextures, SingleLayerWaterPrePassResult, /*bShouldRenderVolumetricCloud=*/false, SceneWithoutWaterTextures, LumenFrameTemporaries, /*bIsCameraUnderWater=*/false);
+						RenderSingleLayerWater(GraphBuilder, CustomRenderPassViews, *CustomRenderPassSceneTextures, SingleLayerWaterPrePassResult, /*bShouldRenderVolumetricCloud=*/false, SceneWithoutWaterTextures, LumenFrameTemporaries, /*bIsCameraUnderWater=*/false);
 					}
 
 					FCustomRenderPassBase::ERenderOutput RenderOutput = CustomRenderPass->GetRenderOutput();
@@ -2197,8 +2440,8 @@ void FDeferredShadingSceneRenderer::Render(FRDGBuilder& GraphBuilder, const FSce
 						!SceneCaptureUserData.UserSceneTextureBaseColor.IsNone() || !SceneCaptureUserData.UserSceneTextureNormal.IsNone() || !SceneCaptureUserData.UserSceneTextureSceneColor.IsNone())
 					{
 						// CopySceneCaptureComponentToTarget uses scene texture uniforms
-						SceneTextures.SetupMode |= ESceneTextureSetupMode::GBuffers;
-						SceneTextures.UniformBuffer = CreateSceneTextureUniformBuffer(GraphBuilder, &SceneTextures, FeatureLevel, SceneTextures.SetupMode);
+						CustomRenderPassSceneTextures->SetupMode |= ESceneTextureSetupMode::GBuffers;
+						CustomRenderPassSceneTextures->UniformBuffer = CreateSceneTextureUniformBuffer(GraphBuilder, CustomRenderPassSceneTextures, FeatureLevel, CustomRenderPassSceneTextures->SetupMode);
 					}
 
 					if (CustomRenderPass->IsTranslucentIncluded())
@@ -2217,14 +2460,15 @@ void FDeferredShadingSceneRenderer::Render(FRDGBuilder& GraphBuilder, const FSce
 							View.ReflectionCaptureUniformBuffer = EmptyReflectionCaptureUniformBuffer;
 						}
 
-						RenderTranslucency(*this, GraphBuilder, SceneTextures, TranslucencyLightingVolumeTextures, &TranslucencyResourceMap, CustomRenderPassViews, ETranslucencyView::AboveWater, CustomTranslucencyDimensions, InstanceCullingManager, bStandardTranslucentCanRenderSeparate, TranslucencySharedDepthTexture);
+						RenderTranslucency(*this, GraphBuilder, *CustomRenderPassSceneTextures, TranslucencyLightingVolumeTextures, &TranslucencyResourceMap, CustomRenderPassViews, ETranslucencyView::AboveWater, CustomTranslucencyDimensions, InstanceCullingManager, bStandardTranslucentCanRenderSeparate, TranslucencySharedDepthTexture);
 					}
 				}
 
-				CopySceneCaptureComponentToTarget(GraphBuilder, SceneTextures, CustomRenderPass->GetRenderTargetTexture(), ViewFamily, CustomRenderPassViews);
+				CopySceneCaptureComponentToTarget(GraphBuilder, *CustomRenderPassSceneTextures, CustomRenderPass->GetRenderTargetTexture(), ViewFamily, CustomRenderPassViews);
 
 				if (!SceneCaptureUserData.UserSceneTextureBaseColor.IsNone())
 				{
+					// User Scene Textures are stored to "SceneTextures" for downstream use, not in "CustomRenderPassSceneTextures", only used during Custom Render Pass rendering
 					bool bFirstRender;
 					FRDGTextureRef BaseColorSceneTexture = SceneTextures.FindOrAddUserSceneTexture(GraphBuilder, 0, SceneCaptureUserData.UserSceneTextureBaseColor, SceneCaptureUserData.SceneTextureDivisor, bFirstRender, nullptr, CustomRenderPassViews[0].ViewRect);
 #if !(UE_BUILD_SHIPPING)
@@ -2232,7 +2476,7 @@ void FDeferredShadingSceneRenderer::Render(FRDGBuilder& GraphBuilder, const FSce
 #endif
 
 					CustomRenderPass->OverrideRenderOutput(FCustomRenderPassBase::ERenderOutput::BaseColor);
-					CopySceneCaptureComponentToTarget(GraphBuilder, SceneTextures, BaseColorSceneTexture, ViewFamily, CustomRenderPassViews);
+					CopySceneCaptureComponentToTarget(GraphBuilder, *CustomRenderPassSceneTextures, BaseColorSceneTexture, ViewFamily, CustomRenderPassViews);
 				}
 
 				if (!SceneCaptureUserData.UserSceneTextureNormal.IsNone())
@@ -2244,7 +2488,7 @@ void FDeferredShadingSceneRenderer::Render(FRDGBuilder& GraphBuilder, const FSce
 #endif
 
 					CustomRenderPass->OverrideRenderOutput(FCustomRenderPassBase::ERenderOutput::Normal);
-					CopySceneCaptureComponentToTarget(GraphBuilder, SceneTextures, NormalSceneTexture, ViewFamily, CustomRenderPassViews);
+					CopySceneCaptureComponentToTarget(GraphBuilder, *CustomRenderPassSceneTextures, NormalSceneTexture, ViewFamily, CustomRenderPassViews);
 				}
 
 				if (!SceneCaptureUserData.UserSceneTextureSceneColor.IsNone())
@@ -2256,7 +2500,7 @@ void FDeferredShadingSceneRenderer::Render(FRDGBuilder& GraphBuilder, const FSce
 #endif
 
 					CustomRenderPass->OverrideRenderOutput(FCustomRenderPassBase::ERenderOutput::SceneColorAndAlpha);
-					CopySceneCaptureComponentToTarget(GraphBuilder, SceneTextures, SceneColorSceneTexture, ViewFamily, CustomRenderPassViews);
+					CopySceneCaptureComponentToTarget(GraphBuilder, *CustomRenderPassSceneTextures, SceneColorSceneTexture, ViewFamily, CustomRenderPassViews);
 				}
 
 				CustomRenderPass->PostRender(GraphBuilder);
@@ -2276,14 +2520,14 @@ void FDeferredShadingSceneRenderer::Render(FRDGBuilder& GraphBuilder, const FSce
 			CustomRenderPass->EndPass(GraphBuilder);
 
 			// Restore original scene texture uniforms
-			SceneTextures.SetupMode = OriginalSceneTextureSetupMode;
-			SceneTextures.UniformBuffer = OriginalSceneTextureUniformBuffer;
+			CustomRenderPassSceneTextures->SetupMode = OriginalSceneTextureSetupMode;
+			CustomRenderPassSceneTextures->UniformBuffer = OriginalSceneTextureUniformBuffer;
 		}
 	}
 
 	TArray<Nanite::FRasterResults, TInlineAllocator<2>> NaniteRasterResults;
 	TArray<Nanite::FPackedView, SceneRenderingAllocator> PrimaryNaniteViews;
-	RenderPrepassAndVelocity(Views, NaniteBasePassVisibility, NaniteRasterResults, PrimaryNaniteViews);
+	RenderPrepassAndVelocity(Views, NaniteBasePassVisibility, NaniteRasterResults, PrimaryNaniteViews, SceneTextures);
 
 	// Run Nanite compute commands early in the frame to allow some task overlap on the CPU until the base pass runs.
 	if (bNaniteEnabled && RendererOutput != ERendererOutput::DepthPrepassOnly && !bHasRayTracedOverlay)
@@ -2344,11 +2588,6 @@ void FDeferredShadingSceneRenderer::Render(FRDGBuilder& GraphBuilder, const FSce
 		}
 
 		FroxelRenderer = RenderOcclusionLambda();
-
-		if (bUpdateNaniteStreaming)
-		{
-			Nanite::GStreamingManager.SubmitFrameStreamingRequests(GraphBuilder);
-		}
 
 		CopySceneCaptureComponentToTarget(GraphBuilder, SceneTextures, ViewFamilyTexture, ViewFamilyDepthTexture, ViewFamily, Views);
 	}
@@ -2586,7 +2825,7 @@ void FDeferredShadingSceneRenderer::Render(FRDGBuilder& GraphBuilder, const FSce
 			// Lumen scene lighting requires ray tracing scene to be ready if HWRT shadows are desired
 			if (bNeedToSetupRayTracingRenderingData && Lumen::UseHardwareRayTracedSceneLighting(ViewFamily))
 			{
-				SetupRayTracingRenderingData(GraphBuilder);
+				SetupRayTracingRenderingData(GraphBuilder, *InitViewTaskDatas.RayTracingGatherInstances);
 				bNeedToSetupRayTracingRenderingData = false;
 			}
 #endif
@@ -2654,7 +2893,7 @@ void FDeferredShadingSceneRenderer::Render(FRDGBuilder& GraphBuilder, const FSce
 			}
 		}
 
-		if (bUseGBuffer)
+		if (bRenderDeferredLighting)
 		{
 			// mark GBufferA for saving for next frame if it's needed
 			ExtractNormalsForNextFrameReprojection(GraphBuilder, SceneTextures, Views);
@@ -2713,9 +2952,38 @@ void FDeferredShadingSceneRenderer::Render(FRDGBuilder& GraphBuilder, const FSce
 			RDG_EVENT_SCOPE_STAT(GraphBuilder, Substrate, "Substrate");
 			RDG_GPU_STAT_SCOPE(GraphBuilder, Substrate);
 
-			Substrate::AddSubstrateMaterialClassificationPass(GraphBuilder, SceneTextures, DBufferTextures, Views);
-			Substrate::AddSubstrateDBufferPass(GraphBuilder, SceneTextures, DBufferTextures, Views);
-			Substrate::AddSubstrateSampleMaterialPass(GraphBuilder, Scene, SceneTextures, Views);
+			// Substrate DBufferPass (optional)
+			if (Substrate::IsDBufferPassEnabled(ShaderPlatform))
+			{
+				RDG_CSV_STAT_EXCLUSIVE_SCOPE(GraphBuilder, DeferredShadingSceneRenderer_DBuffer);
+				SCOPE_CYCLE_COUNTER(STAT_FDeferredShadingSceneRenderer_DBuffer);
+				Substrate::AddSubstrateDBufferBasePass(GraphBuilder, Views, SceneTextures, DBufferTextures, InitViewTaskDatas.Decals, InstanceCullingManager, Scene->SubstrateSceneData);
+			}
+
+			// Substrate classifation is done either in a standalone pass (here) or done within the StochasticLightingTileClassificationMark pass
+			const bool bNeedsClassificationPass = !(RequiresStochasticLightingPass() && Substrate::UsesStochasticLightingClassification(ShaderPlatform));
+			if (bNeedsClassificationPass)
+			{
+				Substrate::AddSubstrateMaterialClassificationPass(GraphBuilder, SceneTextures, DBufferTextures, Views);
+			}
+			{
+				Substrate::AddSubstrateDBufferPass(GraphBuilder, SceneTextures, DBufferTextures, Views);
+				Substrate::AddSubstrateSampleMaterialPass(GraphBuilder, Scene, SceneTextures, Views);
+			}
+		}
+
+		FAsyncLumenIndirectLightingOutputs AsyncLumenIndirectLightingOutputs;
+
+		if (!bHasRayTracedOverlay && RequiresStochasticLightingPass())
+		{
+			// Decals may modify GBuffers so they need to be done first. Can decals read velocities and/or custom depth? If so, they need to be rendered earlier too.
+			CompositionLighting.ProcessAfterBasePass(GraphBuilder, InstanceCullingManager, FCompositionLighting::EProcessAfterBasePassMode::OnlyBeforeLightingDecals, Scene->SubstrateSceneData);
+			AsyncLumenIndirectLightingOutputs.bHasDrawnBeforeLightingDecals = true;
+
+			RDG_EVENT_SCOPE_STAT(GraphBuilder, RenderDeferredLighting, "StochasticLighting");
+			RDG_GPU_STAT_SCOPE(GraphBuilder, RenderDeferredLighting);
+
+			StochasticLightingTileClassificationMark(GraphBuilder, LumenFrameTemporaries, SceneTextures);
 		}
 
 		// Copy lighting channels out of stencil before deferred decals which overwrite those values
@@ -2736,9 +3004,9 @@ void FDeferredShadingSceneRenderer::Render(FRDGBuilder& GraphBuilder, const FSce
 			SingleLayerWaterPrePassResult = RenderSingleLayerWaterDepthPrepass(GraphBuilder, Views, SceneTextures, SingleLayerWaterPrepassLocation, NaniteRasterResults);
 		}
 
-		FAsyncLumenIndirectLightingOutputs AsyncLumenIndirectLightingOutputs;
-
 		GraphBuilder.FlushSetupQueue();
+		
+		TSharedPtr<FMegaLightsFrameTemporaries> MegaLightsContext = nullptr;
 
 		// Shadows, lumen and fog after base pass
 		if (!bHasRayTracedOverlay)
@@ -2747,14 +3015,13 @@ void FDeferredShadingSceneRenderer::Render(FRDGBuilder& GraphBuilder, const FSce
 			// When Lumen HWRT is running async we need to wait for ray tracing scene before dispatching the work
 			if (bNeedToSetupRayTracingRenderingData && Lumen::UseAsyncCompute(ViewFamily))
 			{
-				SetupRayTracingRenderingData(GraphBuilder);
+				SetupRayTracingRenderingData(GraphBuilder, *InitViewTaskDatas.RayTracingGatherInstances);
 				bNeedToSetupRayTracingRenderingData = false;
 			}
 #endif // RHI_RAYTRACING
 
 			DispatchAsyncLumenIndirectLightingWork(
 				GraphBuilder,
-				CompositionLighting,
 				SceneTextures,
 				InstanceCullingManager,
 				LumenFrameTemporaries,
@@ -2775,21 +3042,28 @@ void FDeferredShadingSceneRenderer::Render(FRDGBuilder& GraphBuilder, const FSce
 					HalfResolutionDepthCheckerboardMinMaxTexture, QuarterResolutionDepthMinMaxTexture, true, InstanceCullingManager);
 			}
 
+			if (!bShadowMapsRenderedEarly && ShadowSceneRenderer.GetVirtualShadowMapArray().IsEnabled())
+			{
+				FFrontLayerTranslucencyData FrontLayerTranslucencyData = RenderFrontLayerTranslucency(GraphBuilder, Views, SceneTextures, true /*VSM page marking*/);
+				ShadowSceneRenderer.BeginMarkVirtualShadowMapPages(GraphBuilder, SingleLayerWaterPrePassResult, FrontLayerTranslucencyData, FroxelRenderer);
+			}
+
+			// Do MegaLights sampling before VSM pages are marked and rendered so they can be specialized
+			// based on the selected samples.
+			const FSortedLightSetSceneInfo& SortedLightSet = *GatherAndSortLightsTask.GetResult();
+			if (bRenderDeferredLighting && SortedLightSet.MegaLightsLightStart < SortedLightSet.SortedLights.Num())
+			{
+				MegaLightsContext = GenerateMegaLightsSamples(
+					GraphBuilder,
+					SceneTextures,
+					LumenFrameTemporaries,
+					LightingChannelsTexture);
+			}
+
 			// If we haven't already rendered shadow maps, render them now (due to forward shading or r.shadow.ShadowMapsRenderEarly)
 			if (!bShadowMapsRenderedEarly)
 			{
-				// We use this somewhat awkward callback to get this into the right scope & place in the timeline (relying on some syncs which we can probably clean up in the future).
-				auto RenderVirtualShadowMapsFunc = [&](bool bNaniteEnabled)
-				{
-					FFrontLayerTranslucencyData FrontLayerTranslucencyData;
-					if (ShadowSceneRenderer.GetVirtualShadowMapArray().IsEnabled())
-					{
-						FrontLayerTranslucencyData = RenderFrontLayerTranslucency(GraphBuilder, Views, SceneTextures, true /*VSM page marking*/);
-					}
-					ShadowSceneRenderer.RenderVirtualShadowMaps(GraphBuilder, bNaniteEnabled, SingleLayerWaterPrePassResult, FrontLayerTranslucencyData, FroxelRenderer);
-				};
-
-				RenderShadowDepthMaps(GraphBuilder, InitViewTaskDatas.DynamicShadows, InstanceCullingManager, ExternalAccessQueue, RenderVirtualShadowMapsFunc);
+				RenderShadowDepthMaps(GraphBuilder, InitViewTaskDatas.DynamicShadows, InstanceCullingManager, ExternalAccessQueue);
 			}
 			CheckShadowDepthRenderCompleted();
 
@@ -2797,7 +3071,7 @@ void FDeferredShadingSceneRenderer::Render(FRDGBuilder& GraphBuilder, const FSce
 			// Lumen scene lighting requires ray tracing scene to be ready if HWRT shadows are desired
 			if (bNeedToSetupRayTracingRenderingData && Lumen::UseHardwareRayTracedSceneLighting(ViewFamily))
 			{
-				SetupRayTracingRenderingData(GraphBuilder);
+				SetupRayTracingRenderingData(GraphBuilder, *InitViewTaskDatas.RayTracingGatherInstances);
 				bNeedToSetupRayTracingRenderingData = false;
 			}
 #endif // RHI_RAYTRACING
@@ -2806,6 +3080,28 @@ void FDeferredShadingSceneRenderer::Render(FRDGBuilder& GraphBuilder, const FSce
 		ExternalAccessQueue.Submit(GraphBuilder);
 
 		// End shadow and fog after base pass
+
+#if RHI_RAYTRACING
+		if (IsRayTracingEnabled(ViewFamily.GetShaderPlatform()) && GRHISupportsRayTracingShaders)
+		{
+			for (int32 ViewExt = 0; ViewExt < ViewFamily.ViewExtensions.Num(); ++ViewExt)
+			{
+				if (EnumHasAnyFlags(ViewFamily.ViewExtensions[ViewExt]->GetFlags(), ESceneViewExtensionFlags::SubscribesToPostTLASBuild))
+				{
+					if (bNeedToSetupRayTracingRenderingData)
+					{
+						SetupRayTracingRenderingData(GraphBuilder, *InitViewTaskDatas.RayTracingGatherInstances);
+						bNeedToSetupRayTracingRenderingData = false;
+					}
+
+					for (int32 ViewIndex = 0; ViewIndex < ViewFamily.Views.Num(); ++ViewIndex)
+					{
+						ViewFamily.ViewExtensions[ViewExt]->PostTLASBuild_RenderThread(GraphBuilder, Views[ViewIndex]);
+					}
+				}
+			}
+		}
+#endif // RHI_RAYTRACING
 
 		if (bNaniteEnabled)
 		{
@@ -2823,11 +3119,6 @@ void FDeferredShadingSceneRenderer::Render(FRDGBuilder& GraphBuilder, const FSce
 					}
 				}
 			}
-		}
-
-		if (bUpdateNaniteStreaming)
-		{
-			Nanite::GStreamingManager.SubmitFrameStreamingRequests(GraphBuilder);
 		}
 
 		{
@@ -2889,7 +3180,7 @@ void FDeferredShadingSceneRenderer::Render(FRDGBuilder& GraphBuilder, const FSce
 		// If Lumen did not force an earlier ray tracing scene sync, we must wait for it here.
 		if (bNeedToSetupRayTracingRenderingData)
 		{
-			SetupRayTracingRenderingData(GraphBuilder);
+			SetupRayTracingRenderingData(GraphBuilder, *InitViewTaskDatas.RayTracingGatherInstances);
 			bNeedToSetupRayTracingRenderingData = false;
 		}
 #endif // RHI_RAYTRACING
@@ -2958,17 +3249,15 @@ void FDeferredShadingSceneRenderer::Render(FRDGBuilder& GraphBuilder, const FSce
 
 			RenderLights(GraphBuilder, SceneTextures, LightingChannelsTexture, SortedLightSet);
 
-			if (SortedLightSet.MegaLightsLightStart < SortedLightSet.SortedLights.Num())
+			if (MegaLightsContext.IsValid())
 			{
 				RenderMegaLights(
 					GraphBuilder,
+					MegaLightsContext,
 					SceneTextures,
-					LightingChannelsTexture,
-					SortedLightSet);
+					NaniteShadingMask,
+					LightingChannelsTexture);
 			}
-
-			// Copy depth history without water and translucency for ray traced lighting denoising
-			StoreStochasticLightingSceneHistory(GraphBuilder, LumenFrameTemporaries, SceneTextures);
 
 			RenderTranslucencyLightingVolume(GraphBuilder, TranslucencyLightingVolumeTextures, SortedLightSet);
 
@@ -3170,9 +3459,7 @@ void FDeferredShadingSceneRenderer::Render(FRDGBuilder& GraphBuilder, const FSce
 
 			RenderSingleLayerWater(GraphBuilder, Views, SceneTextures, SingleLayerWaterPrePassResult, bShouldRenderVolumetricCloud, SceneWithoutWaterTextures, LumenFrameTemporaries, bIsCameraUnderWater);
 
-			// Replace main depth texture with the output of the SLW depth prepass which contains the scene + water.
-			// Note: Stencil now has all water bits marked with 1. As long as no other passes after this point want to read the depth buffer,
-			// a stencil clear should not be necessary here.
+			// Replace main depth texture with the output of the SLW depth prepass which contains the scene + water. Stencil is cleared to 0.
 			if (SingleLayerWaterPrePassResult)
 			{
 				SceneTextures.Depth = SingleLayerWaterPrePassResult->DepthPrepassTexture;
@@ -3253,6 +3540,7 @@ void FDeferredShadingSceneRenderer::Render(FRDGBuilder& GraphBuilder, const FSce
 
 		// Draw translucency.
 		FRDGTextureMSAA TranslucencySharedDepthTexture;
+		FFrontLayerTranslucencyData FrontLayerTranslucencyData;
 		if (!bHasRayTracedOverlay && TranslucencyViewsToRender != ETranslucencyView::None)
 		{
 			RDG_CSV_STAT_EXCLUSIVE_SCOPE(GraphBuilder, RenderTranslucency);
@@ -3265,7 +3553,7 @@ void FDeferredShadingSceneRenderer::Render(FRDGBuilder& GraphBuilder, const FSce
 			const bool bShouldRenderDistortion = TranslucencyViewsToRender != ETranslucencyView::RayTracing && ShouldRenderDistortion();
 
 			// Lumen/VSM translucent front layer
-			FFrontLayerTranslucencyData FrontLayerTranslucencyData = RenderFrontLayerTranslucency(GraphBuilder, Views, SceneTextures, false /*VSM page marking*/);
+			FrontLayerTranslucencyData = RenderFrontLayerTranslucency(GraphBuilder, Views, SceneTextures, false /*VSM page marking*/);
 
 #if RHI_RAYTRACING
 			if (EnumHasAnyFlags(TranslucencyViewsToRender, ETranslucencyView::RayTracing))
@@ -3328,6 +3616,8 @@ void FDeferredShadingSceneRenderer::Render(FRDGBuilder& GraphBuilder, const FSce
 					// Rebuild scene textures to include newly allocated velocity.
 					SceneTextures.UniformBuffer = CreateSceneTextureUniformBuffer(GraphBuilder, &SceneTextures, FeatureLevel, SceneTextures.SetupMode);
 				}
+
+				RenderVelocities(GraphBuilder, Views, SceneTextures, EVelocityPass::TranslucentClippedDepth, false, /*bBindRenderTarget=*/ false);
 			}
 		}
 		else if (GetHairStrandsComposition() == EHairStrandsCompositionType::AfterTranslucent)
@@ -3367,15 +3657,6 @@ void FDeferredShadingSceneRenderer::Render(FRDGBuilder& GraphBuilder, const FSce
 			ShadingEnergyConservation::Debug(GraphBuilder, View, SceneTextures);
 		}
 
-		if (ViewFamily.EngineShowFlags.VisualizeInstanceOcclusionQueries
-			&& Scene->InstanceCullingOcclusionQueryRenderer)
-		{
-			for (FViewInfo& View : Views)
-			{
-				Scene->InstanceCullingOcclusionQueryRenderer->RenderDebug(GraphBuilder, Scene->GPUScene, View, SceneTextures);
-			}
-		}
-
 		if (!bHasRayTracedOverlay && ViewFamily.EngineShowFlags.LightShafts)
 		{
 			SCOPE_CYCLE_COUNTER(STAT_FDeferredShadingSceneRenderer_RenderLightShaftBloom);
@@ -3407,10 +3688,14 @@ void FDeferredShadingSceneRenderer::Render(FRDGBuilder& GraphBuilder, const FSce
 			}
 			else if (ViewFamily.EngineShowFlags.RayTracingDebug)
 			{
+				// TODO: This will include visible bindings for all views, but we could potentially also provide a way to get visible bindings for a single view
+				// Although that would require running deduplication logic separately for each view in VisibleRayTracingShaderBindingsFinalizeTask
+				TConstArrayView<FRayTracingShaderBindingData> VisibleRayTracingShaderBindings = RayTracing::GetVisibleShaderBindings(*InitViewTaskDatas.RayTracingGatherInstances);
+
 				for (const FViewInfo& View : Views)
 				{
 					FRayTracingPickingFeedback PickingFeedback = {};
-					RenderRayTracingDebug(GraphBuilder, *Scene, View, SceneTextures, PickingFeedback);
+					RenderRayTracingDebug(GraphBuilder, *Scene, View, SceneTextures, VisibleRayTracingShaderBindings, PickingFeedback);
 
 					OnGetOnScreenMessages.AddLambda([this, &View, PickingFeedback](FScreenMessageWriter& ScreenMessageWriter)->void
 						{
@@ -3480,6 +3765,8 @@ void FDeferredShadingSceneRenderer::Render(FRDGBuilder& GraphBuilder, const FSce
 			AddSparseVolumeTextureViewerRenderPass(GraphBuilder, *this, SceneTextures);
 		}
 
+		RenderTranslucencyVolumeVisualization(GraphBuilder, SceneTextures, TranslucencyLightingVolumeTextures);
+
 		// Resolve the scene color for post processing.
 		AddResolveSceneColorPass(GraphBuilder, Views, SceneTextures.Color);
 
@@ -3510,6 +3797,8 @@ void FDeferredShadingSceneRenderer::Render(FRDGBuilder& GraphBuilder, const FSce
 			RDG_GPU_STAT_SCOPE(GraphBuilder, Postprocessing);
 			SCOPED_NAMED_EVENT(PostProcessing, FColor::Emerald);
 
+			FinishUpdateExposureCompensationCurveLUT(GraphBuilder.RHICmdList, &UpdateExposureCompensationCurveLUTTaskData);
+
 			FPostProcessingInputs PostProcessingInputs;
 			PostProcessingInputs.ViewFamilyTexture = ViewFamilyTexture;
 			PostProcessingInputs.ViewFamilyDepthTexture = ViewFamilyDepthTexture;
@@ -3532,7 +3821,7 @@ void FDeferredShadingSceneRenderer::Render(FRDGBuilder& GraphBuilder, const FSce
 					RDG_GPU_MASK_SCOPE(GraphBuilder, View.GPUMask);
 					RDG_EVENT_SCOPE_CONDITIONAL(GraphBuilder, Views.Num() > 1, "View%d", ViewIndex);
 					PostProcessingInputs.TranslucencyViewResourcesMap = FTranslucencyViewResourcesMap(TranslucencyResourceMap, ViewIndex);
-					AddDebugViewPostProcessingPasses(GraphBuilder, View, GetSceneUniforms(), PostProcessingInputs, NaniteResults);
+					AddDebugViewPostProcessingPasses(GraphBuilder, View, ViewIndex, GetSceneUniforms(), PostProcessingInputs, NaniteResults, &VirtualShadowMapArray);
 				}
 			}
 			else
@@ -3567,7 +3856,6 @@ void FDeferredShadingSceneRenderer::Render(FRDGBuilder& GraphBuilder, const FSce
 					else
 					{
 						const FPerViewPipelineState& ViewPipelineState = GetViewPipelineState(View);
-						const bool bAnyLumenActive = ViewPipelineState.DiffuseIndirectMethod == EDiffuseIndirectMethod::Lumen || ViewPipelineState.ReflectionsMethod == EReflectionsMethod::Lumen;
 
 						FScreenPassTexture TSRFlickeringInput;
 						if (ViewIndex < TSRFlickeringInputTextures.Num())
@@ -3575,11 +3863,23 @@ void FDeferredShadingSceneRenderer::Render(FRDGBuilder& GraphBuilder, const FSce
 							TSRFlickeringInput = TSRFlickeringInputTextures[ViewIndex];
 						}
 
+						// If we're using instanced stereo, only the primary view simple element collectors will be populated with elements.
+						// However, since post processing is always rendered per-view, we need to mirror the collectors to any instanced secondary views.
+						if (View.bIsSinglePassStereo && View.StereoPass == EStereoscopicPass::eSSP_SECONDARY)
+						{
+							const FViewInfo& PrimaryView = Views[View.PrimaryViewIndex];
+
+							View.SimpleElementCollector = PrimaryView.SimpleElementCollector;
+							View.EditorSimpleElementCollector = PrimaryView.EditorSimpleElementCollector;
+#if UE_ENABLE_DEBUG_DRAWING
+							View.DebugSimpleElementCollector = PrimaryView.DebugSimpleElementCollector;
+#endif
+						}
+
 						AddPostProcessingPasses(
 							GraphBuilder,
 							View, ViewIndex,
 							GetSceneUniforms(),
-							bAnyLumenActive,
 							ViewPipelineState.DiffuseIndirectMethod,
 							ViewPipelineState.ReflectionsMethod,
 							PostProcessingInputs,
@@ -3601,7 +3901,7 @@ void FDeferredShadingSceneRenderer::Render(FRDGBuilder& GraphBuilder, const FSce
 		}
 
 		// After AddPostProcessingPasses in case of Lumen Visualizations writing to feedback
-		FinishGatheringLumenSurfaceCacheFeedback(GraphBuilder, Views[0], LumenFrameTemporaries);
+		FinishGatheringLumenSurfaceCacheFeedback(GraphBuilder, Views[0], LumenFrameTemporaries, FrontLayerTranslucencyData, SceneTextures);
 
 #if RHI_RAYTRACING
 		RayTracingScene.PostRender(GraphBuilder);
@@ -3614,6 +3914,8 @@ void FDeferredShadingSceneRenderer::Render(FRDGBuilder& GraphBuilder, const FSce
 
 		GEngine->GetPostRenderDelegateEx().Broadcast(GraphBuilder);
 	}
+
+	FinishUpdateExposureCompensationCurveLUT(GraphBuilder.RHICmdList, &UpdateExposureCompensationCurveLUTTaskData);
 	
 	GetSceneExtensionsRenderers().PostRender(GraphBuilder);
 
@@ -3770,7 +4072,7 @@ void FDeferredShadingSceneRenderer::InitializeRayTracingFlags_RenderThread()
 	// We currently don't need a full list of RT lights, only whether there are any RT lights at all.
 	for (const FLightSceneInfoCompact& LightSceneInfoCompact : Scene->Lights)
 	{
-		if (GetLightOcclusionType(LightSceneInfoCompact, ViewFamily) == FLightOcclusionType::Raytraced)
+		if (GetLightOcclusionType(LightSceneInfoCompact, ViewFamily) == ELightOcclusionType::Raytraced)
 		{
 			bRayTracingShadows = true;
 			break;

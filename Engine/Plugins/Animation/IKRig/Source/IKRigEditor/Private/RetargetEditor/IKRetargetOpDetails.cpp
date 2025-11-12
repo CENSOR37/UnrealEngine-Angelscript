@@ -15,6 +15,8 @@
 #include "Retargeter/RetargetOps/SpeedPlantingOp.h"
 #include "RigEditor/IKRigStructViewer.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(IKRetargetOpDetails)
+
 #define LOCTEXT_NAMESPACE "IKRetargetOpDetails"
 
 bool FIKRetargetOpBaseSettingsCustomization::LoadAndValidateStructToCustomize(
@@ -52,18 +54,32 @@ bool FIKRetargetOpBaseSettingsCustomization::LoadAndValidateStructToCustomize(
 	return true;
 }
 
-void FIKRetargetOpBaseSettingsCustomization::AddChildPropertyToGroup(
-	IDetailGroup& InGroup,
-	const TSharedRef<IPropertyHandle>& InParentPropertyHandle,
-	const FName& InChildPropertyName)
+void FIKRetargetOpBaseSettingsCustomization::AddPropertyToGroup(
+	const TSharedRef<IPropertyHandle>& InPropertyHandle,
+	IDetailChildrenBuilder& ChildBuilder)
 {
-	TSharedPtr<IPropertyHandle> PropertyHandle = InParentPropertyHandle->GetChildHandle(InChildPropertyName);
-	if (!ensure(PropertyHandle.IsValid()))
+	// get category from metadata
+	FString CategoryName = InPropertyHandle->GetMetaData(TEXT("Category"));
+	if (CategoryName.IsEmpty())
 	{
+		// if no category specified, add directly to builder
+		ChildBuilder.AddProperty(InPropertyHandle);
 		return;
 	}
-	
-	InGroup.AddPropertyRow(PropertyHandle.ToSharedRef());
+
+	// get the group
+	FName CategoryFName(*CategoryName);
+	if (IDetailGroup* Group = ChildBuilder.GetGroup(CategoryFName))
+	{
+		Group->AddPropertyRow(InPropertyHandle);
+		return;
+	}
+
+	// didn't already exist, so add one
+	FText CategoryText = FText::FromString(CategoryName);
+	IDetailGroup& Group = ChildBuilder.AddGroup(CategoryFName, CategoryText);
+	// add the property to the new group
+	Group.AddPropertyRow(InPropertyHandle);
 }
 
 void FIKRetargetOpBaseSettingsCustomization::AddChildPropertiesToCategoryGroups(
@@ -173,6 +189,23 @@ void FIKRetargetOpBaseSettingsCustomization::AddChildPropertiesInCategory(
 	}
 }
 
+void FIKRetargetOpBaseSettingsCustomization::AddBaseOpProperties(
+	TSharedRef<IPropertyHandle> StructPropertyHandle,
+	IDetailChildrenBuilder& ChildBuilder)
+{
+	UScriptStruct* OpBaseStructType = FIKRetargetOpSettingsBase::StaticStruct();
+
+	for (TFieldIterator<FProperty> It(OpBaseStructType); It; ++It)
+	{
+		FProperty* BaseProp = *It;
+		TSharedPtr<IPropertyHandle> BasePropHandle = StructPropertyHandle->GetChildHandle(BaseProp->GetFName());
+		if (BasePropHandle.IsValid())
+		{
+			AddPropertyToGroup(BasePropHandle.ToSharedRef(), ChildBuilder);
+		}
+	}
+}
+
 void FChainsFKOpCustomization::CustomizeChildren(
 	TSharedRef<IPropertyHandle> StructPropertyHandle,
 	IDetailChildrenBuilder& ChildBuilder,
@@ -237,6 +270,9 @@ void FChainsFKOpCustomization::CustomizeChildren(
 
 	// add the debug properties
 	AddChildPropertiesInCategory(StructPropertyHandle, ChildBuilder, FName("Debug"));
+
+	// add the properties from the base op
+	AddBaseOpProperties(StructPropertyHandle, ChildBuilder);
 }
 
 void FRunIKRigOpCustomization::CustomizeChildren(
@@ -277,6 +313,9 @@ void FRunIKRigOpCustomization::CustomizeChildren(
 
 	// add the debug properties
 	AddChildPropertiesInCategory(StructPropertyHandle, ChildBuilder, FName("Debug"));
+
+	// add the properties from the base op
+	AddBaseOpProperties(StructPropertyHandle, ChildBuilder);
 }
 
 void FIKChainOpCustomization::CustomizeChildren(
@@ -343,6 +382,9 @@ void FIKChainOpCustomization::CustomizeChildren(
 
 	// add the debug properties
 	AddChildPropertiesInCategory(StructPropertyHandle, ChildBuilder, FName("Debug"));
+
+	// add the properties from the base op
+	AddBaseOpProperties(StructPropertyHandle, ChildBuilder);
 }
 
 void FStrideWarpOpCustomization::CustomizeChildren(
@@ -411,6 +453,8 @@ void FStrideWarpOpCustomization::CustomizeChildren(
 	AddChildPropertiesInCategory(StructPropertyHandle, ChildBuilder, FName("Warping"));
 	// add the debug properties
 	AddChildPropertiesInCategory(StructPropertyHandle, ChildBuilder, FName("Debug"));
+	// add the properties from the base op
+	AddBaseOpProperties(StructPropertyHandle, ChildBuilder);
 }
 
 void FSpeedPlantOpCustomization::CustomizeChildren(
@@ -477,6 +521,8 @@ void FSpeedPlantOpCustomization::CustomizeChildren(
 
 	// add speed planting properties
 	AddChildPropertiesInCategory(StructPropertyHandle, ChildBuilder, FName("Speed Planting"));
+	// add the properties from the base op
+	AddBaseOpProperties(StructPropertyHandle, ChildBuilder);
 }
 
 void FPoleVectorOpCustomization::CustomizeChildren(
@@ -539,6 +585,9 @@ void FPoleVectorOpCustomization::CustomizeChildren(
 	[
 		SNew(SIKRetargetChainMapList).InChainMapListConfig(ChainListConfig)
 	];
+
+	// add the properties from the base op
+	AddBaseOpProperties(StructPropertyHandle, ChildBuilder);
 }
 
 void FAdditivePoseOpCustomization::CustomizeChildren(
@@ -592,6 +641,9 @@ void FAdditivePoseOpCustomization::CustomizeChildren(
 	// add the alpha property
 	TSharedPtr<IPropertyHandle> AlphaProperty = StructPropertyHandle->GetChildHandle(GET_MEMBER_NAME_CHECKED(FIKRetargetAdditivePoseOpSettings, Alpha));
 	ChildBuilder.AddProperty(AlphaProperty.ToSharedRef());
+
+	// add the properties from the base op
+	AddBaseOpProperties(StructPropertyHandle, ChildBuilder);
 }
 
 void FAdditivePoseOpCustomization::UpdatePoseNameOptions()
@@ -624,6 +676,140 @@ void FAdditivePoseOpCustomization::UpdatePoseNameOptions()
 	{
 		CurrentPoseOption = PoseNameOptions[0];
 	}
+}
+
+void FStretchChainOpCustomization::CustomizeChildren(
+	TSharedRef<IPropertyHandle> StructPropertyHandle,
+	IDetailChildrenBuilder& ChildBuilder,
+	IPropertyTypeCustomizationUtils& StructCustomizationUtils)
+{
+	if (!LoadAndValidateStructToCustomize(StructPropertyHandle, StructCustomizationUtils))
+	{
+		return;
+	}
+
+	// add the IK Rig asset input field
+	TSharedPtr<IPropertyHandle> IKRigHandle = StructPropertyHandle->GetChildHandle(GET_MEMBER_NAME_CHECKED(FIKRetargetStretchChainOpSettings, IKRigAsset));
+	ChildBuilder.AddProperty(IKRigHandle.ToSharedRef());
+
+	// configure chain map list for the IK op
+	FChainMapListConfig ChainListConfig;
+	ChainListConfig.OpWithChainSettings = OpName;
+	ChainListConfig.OpWithChainMapping = OpName;
+	ChainListConfig.Controller = AssetController;
+	ChainListConfig.bEnableGoalColumn = true;
+	ChainListConfig.bEnableChainMapping = true;
+	ChainListConfig.ChainSettingsGetterFunc = [this](const FName InTargetChainName) -> UObject*
+	{
+		// this lambda fetches the chain settings struct for the given target chain in the given op (by name)
+		auto MemoryProvider = [this, InTargetChainName]() -> uint8*
+		{
+			if (FIKRetargetOpBase* Op = AssetController->GetRetargetOpByName(OpName))
+			{
+				FIKRetargetStretchChainOpSettings* OpSettings = reinterpret_cast<FIKRetargetStretchChainOpSettings*>(Op->GetSettings());
+				for (FRetargetStretchChainSettings& ChainToStretch : OpSettings->ChainsToStretch)
+				{
+					if (ChainToStretch.TargetChainName == InTargetChainName)
+					{
+						return reinterpret_cast<uint8*>(&ChainToStretch);
+					}
+				}
+			}
+			return nullptr;
+		};
+			
+		FIKRigStructToView StructToView;
+		StructToView.Owner = AssetController->GetAsset();
+		StructToView.Type = FRetargetStretchChainSettings::StaticStruct();
+		StructToView.MemoryProvider = MemoryProvider;
+		StructToView.UniqueName = OpName;
+		
+		UStretchChainSettingsWrapper* Wrapper = NewObject<UStretchChainSettingsWrapper>(GetTransientPackage(), NAME_None, RF_Standalone);
+		const FName SettingsPropertyName = GET_MEMBER_NAME_CHECKED(UStretchChainSettingsWrapper, Settings);
+		Wrapper->InitializeWithRetargeter(StructToView, SettingsPropertyName, AssetController);
+		Wrapper->SetPropertyHidden(GET_MEMBER_NAME_CHECKED(FRetargetStretchChainSettings, TargetChainName), true);
+		return Wrapper;
+	};
+
+	// add the chain mapping list
+	FText ChainMapRowName = FText::FromString("Chain Map");
+	ChildBuilder.AddCustomRow(ChainMapRowName)
+	.WholeRowContent()
+	[
+		SNew(SIKRetargetChainMapList).InChainMapListConfig(ChainListConfig)
+	];
+
+	// add the properties from the base op
+	AddBaseOpProperties(StructPropertyHandle, ChildBuilder);
+}
+
+void FFloorConstraintOpCustomization::CustomizeChildren(
+	TSharedRef<IPropertyHandle> StructPropertyHandle,
+	IDetailChildrenBuilder& ChildBuilder,
+	IPropertyTypeCustomizationUtils& StructCustomizationUtils)
+{
+	if (!LoadAndValidateStructToCustomize(StructPropertyHandle, StructCustomizationUtils))
+	{
+		return;
+	}
+	
+	// show only IK chains
+	FChainMapFilterOptions ShowOnlyIKFilter;
+	ShowOnlyIKFilter.bNeverShowChainsWithoutIK = true;
+
+	// configure chain map list for the IK op
+	FChainMapListConfig ChainListConfig;
+	ChainListConfig.OpWithChainSettings = OpName;
+	ChainListConfig.OpWithChainMapping = AssetController->GetParentOpByName(OpName); // use chain mapping from parent
+	ChainListConfig.Controller = AssetController;
+	ChainListConfig.bEnableGoalColumn = true;
+	ChainListConfig.bEnableChainMapping = false;
+	ChainListConfig.Filter = ShowOnlyIKFilter;
+	ChainListConfig.ChainSettingsGetterFunc = [this](const FName InTargetChainName) -> UObject*
+	{
+		// this lambda fetches the chain settings struct for the given target chain in the given op (by name)
+		auto MemoryProvider = [this, InTargetChainName]() -> uint8*
+		{
+			if (FIKRetargetOpBase* Op = AssetController->GetRetargetOpByName(OpName))
+			{
+				FIKRetargetFloorConstraintOpSettings* OpSettings = reinterpret_cast<FIKRetargetFloorConstraintOpSettings*>(Op->GetSettings());
+				for (FFloorConstraintChainSettings& ChainSettings : OpSettings->ChainsToAffect)
+				{
+					if (ChainSettings.TargetChainName == InTargetChainName)
+					{
+						return reinterpret_cast<uint8*>(&ChainSettings);
+					}
+				}
+			}
+			return nullptr;
+		};
+			
+		FIKRigStructToView StructToView;
+		StructToView.Owner = AssetController->GetAsset();
+		StructToView.Type = FFloorConstraintChainSettings::StaticStruct();
+		StructToView.MemoryProvider = MemoryProvider;
+		StructToView.UniqueName = OpName;
+		
+		UFloorConstraintSettingsWrapper* Wrapper = NewObject<UFloorConstraintSettingsWrapper>(GetTransientPackage(), NAME_None, RF_Standalone);
+		const FName SettingsPropertyName = GET_MEMBER_NAME_CHECKED(UFloorConstraintSettingsWrapper, Settings);
+		Wrapper->InitializeWithRetargeter(StructToView, SettingsPropertyName, AssetController);
+		Wrapper->SetPropertyHidden(GET_MEMBER_NAME_CHECKED(FFloorConstraintChainSettings, TargetChainName), true);
+		return Wrapper;
+	};
+
+	// add the chain mapping list
+	FText ChainMapRowName = FText::FromString("Chain Map");
+	ChildBuilder.AddCustomRow(ChainMapRowName)
+	.WholeRowContent()
+	[
+		SNew(SIKRetargetChainMapList).InChainMapListConfig(ChainListConfig)
+	];
+
+	// add op properties
+	AddChildPropertiesInCategory(StructPropertyHandle, ChildBuilder, FName("Floor Constraint Op Settings"));
+	
+	// add the properties from the base op
+	AddBaseOpProperties(StructPropertyHandle, ChildBuilder);
 }
 
 #undef LOCTEXT_NAMESPACE

@@ -7,7 +7,7 @@
 
 #include "NiagaraStatelessModule_DecalAttributes.generated.h"
 
-UCLASS(MinimalAPI, EditInlineNew, Experimental, meta = (DisplayName = "Decal Attributes"))
+UCLASS(MinimalAPI, EditInlineNew, meta = (DisplayName = "Decal Attributes"))
 class UNiagaraStatelessModule_DecalAttributes : public UNiagaraStatelessModule
 {
 	GENERATED_BODY()
@@ -45,6 +45,6 @@ public:
 	virtual bool CanDisableModule() const override { return true; }
 #endif
 #if WITH_EDITORONLY_DATA
-	virtual void GetOutputVariables(TArray<FNiagaraVariableBase>& OutVariables) const override;
+	virtual void GetOutputVariables(TArray<FNiagaraVariableBase>& OutVariables, EVariableFilter Filter) const override;
 #endif
 };

@@ -288,7 +288,7 @@ public:
 	}
 
 	/** Comparison operators */
-	FORCEINLINE bool operator==( const TScriptDelegate& Other ) const
+	inline bool operator==( const TScriptDelegate& Other ) const
 	{
 		WeakPtrType OtherObject;
 		FName OtherFunctionName;
@@ -313,7 +313,7 @@ public:
 		UE_REQUIRES(UE::Core::Private::BackwardCompatibilityCheck<InThreadSafetyMode, OtherThreadSafetyMode>())
 	>
 	/* UE_DEPRECATED(5.3, "Deprecated - remove after TScriptDelegateTraits<FWeakObjectPtr> is removed") */
-	FORCEINLINE bool operator==(const TScriptDelegate<OtherThreadSafetyMode>& Other) const
+	inline bool operator==(const TScriptDelegate<OtherThreadSafetyMode>& Other) const
 	{
 		WeakPtrType OtherObject;
 		FName OtherFunctionName;
@@ -334,7 +334,7 @@ public:
 		return bResult;
 	}
 
-	FORCEINLINE bool operator!=( const TScriptDelegate& Other ) const
+	UE_FORCEINLINE_HINT bool operator!=( const TScriptDelegate& Other ) const
 	{
 		return !operator==(Other);
 	}
@@ -343,7 +343,7 @@ public:
 		UE_REQUIRES(UE::Core::Private::BackwardCompatibilityCheck<InThreadSafetyMode, OtherThreadSafetyMode>())
 	>
 	/* UE_DEPRECATED(5.3, "Deprecated - remove after TScriptDelegateTraits<FWeakObjectPtr> is removed") */
-	FORCEINLINE bool operator!=(const TScriptDelegate<OtherThreadSafetyMode>& Other) const
+	UE_FORCEINLINE_HINT bool operator!=(const TScriptDelegate<OtherThreadSafetyMode>& Other) const
 	{
 		return !operator==(Other);
 	}

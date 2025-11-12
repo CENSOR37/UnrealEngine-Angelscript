@@ -222,7 +222,7 @@ public:
 	virtual FNewPluginMountedEvent& OnPluginEdited() override;
 	virtual FNewPluginMountedEvent& OnPluginUnmounted() override;
 	virtual void MountNewlyCreatedPlugin(const FString& PluginName) override;
-	virtual bool MountExplicitlyLoadedPlugin(const FString& PluginName) override;
+	virtual bool MountExplicitlyLoadedPlugin(const FString& PluginName, ELoadingPhase::Type MaxLoadingPhase = ELoadingPhase::Max) override;
 	virtual bool MountExplicitlyLoadedPlugin_FromFileName(const FString& PluginFileName) override;
 	virtual bool MountExplicitlyLoadedPlugin_FromDescriptor(const FPluginReferenceDescriptor& PluginDescriptor) override;
 	virtual bool MountExplicitlyLoadedPluginLocalizationData(const FString& PluginName, TUniqueFunction<void(bool bLoadedLocalization, const FString& PluginName)>&& Notification = nullptr) override;
@@ -250,6 +250,37 @@ private:
 	/** Searches for all plugins on disk and builds up the array of plugin objects.  Doesn't load any plugins. 
 	    This is called when the plugin manager singleton is first accessed. */
 	void DiscoverAllPlugins();
+	
+	/**
+	 * Helper functions just to split up the massive size of ConfigureEnabledPlugins()
+	 */
+	struct FPluginDiscoveryContext
+	{
+		// Set of all the plugins which have been enabled
+		TMap<FString, FPlugin*> EnabledPlugins;
+
+		// Keep a set of all the plugin names that have been configured. We read configuration data from different places, but only configure a plugin from the first place that it's referenced.
+		TSet<FString> ConfiguredPluginNames;
+
+		// Keep the list of newly available localization targets
+		TArray<FString> AdditionalLocResPaths;
+
+#if UE_BUILD_SHIPPING
+		// const to ensure it to stays empty
+		const TSet<FString> AllowedOptionalDependencies;
+#else
+		// Set of all the plugin names that are allowed to be enabled for a plugin with optional dependencies. Only read in Editor
+		TSet<FString> AllowedOptionalDependencies;
+#endif
+
+	};
+	void FindCompileTimePlugins(FPluginDiscoveryContext& Context);
+	bool FindCommandLinePlugins(FPluginDiscoveryContext& Context);
+	bool FindTargetPlugins(FPluginDiscoveryContext& Context);
+	bool FindProgramPlugins(FPluginDiscoveryContext& Context);
+	void MarkEnabledPlugins(FPluginDiscoveryContext& Context);
+	void ProcessEnabledPlugins(FPluginDiscoveryContext& Context);
+	void MountContentPlugins(FPluginDiscoveryContext& Context);
 
 	/** Reads all the plugin descriptors */
 	static void ReadAllPlugins(FDiscoveredPluginMap& Plugins, const TSet<FString>& ExtraSearchPaths,
@@ -323,7 +354,7 @@ private:
 	bool TryMountExplicitlyLoadedPluginVersion(TSharedRef<FPlugin>* AllPlugins_PluginPtr);
 
 	/** Mounts a plugin that was requested to be mounted from external code (either by MountNewlyCreatedPlugin or MountExplicitlyLoadedPlugin) */
-	void MountPluginFromExternalSource(const TSharedRef<FPlugin>& Plugin);
+	void MountPluginFromExternalSource(const TSharedRef<FPlugin>& Plugin, ELoadingPhase::Type MaxLoadingPhase = ELoadingPhase::Max);
 
 #if WITH_EDITOR
 	void AddToModuleNameToPluginMap(const TSharedRef<FPlugin>& Plugin);

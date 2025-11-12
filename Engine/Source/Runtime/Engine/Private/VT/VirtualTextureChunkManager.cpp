@@ -61,7 +61,7 @@ void FVirtualTextureChunkStreamingManager::CancelForcedResources()
 {
 }
 
-FVTRequestPageResult FVirtualTextureChunkStreamingManager::RequestTile(FRHICommandList& RHICmdList, FUploadingVirtualTexture* VTexture, const FVirtualTextureProducerHandle& ProducerHandle, uint8 LayerMask, uint8 vLevel, uint32 vAddress, EVTRequestPagePriority Priority)
+FVTRequestPageResult FVirtualTextureChunkStreamingManager::RequestTile(FRHICommandListBase& RHICmdList, FUploadingVirtualTexture* VTexture, const FVirtualTextureProducerHandle& ProducerHandle, uint8 LayerMask, uint8 vLevel, uint32 vAddress, EVTRequestPagePriority Priority)
 {
 	SCOPE_CYCLE_COUNTER(STAT_VTP_RequestTile);
 
@@ -69,12 +69,8 @@ FVTRequestPageResult FVirtualTextureChunkStreamingManager::RequestTile(FRHIComma
 	const uint32 TileOffset = VTData->GetTileOffset(vLevel, vAddress, 0);
 	if (TileOffset == ~0u)
 	{
-		static const auto CVar = IConsoleManager::Get().FindTConsoleVariableDataInt(TEXT("r.VT.Verbose"));
-		if (CVar->GetValueOnRenderThread())
-		{
-			UE_LOG(LogConsoleResponse, Display, TEXT("vAddr %i@%i has an invalid tile (-1)."), vAddress, vLevel);
-		}
-
+		UE_LOG(LogConsoleResponse, Verbose, TEXT("vAddr %i@%i has an invalid tile (-1)."), vAddress, vLevel);
+	
 		return EVTRequestPageStatus::Invalid;
 	}
 
@@ -142,7 +138,7 @@ FVTRequestPageResult FVirtualTextureChunkStreamingManager::RequestTile(FRHIComma
 	return FVTRequestPageResult(EVTRequestPageStatus::Pending, TranscodeHandle.PackedData);
 }
 
-IVirtualTextureFinalizer* FVirtualTextureChunkStreamingManager::ProduceTile(FRHICommandList& RHICmdList, uint32 SkipBorderSize, uint8 NumLayers, uint8 LayerMask, uint64 RequestHandle, const FVTProduceTargetLayer* TargetLayers)
+IVirtualTextureFinalizer* FVirtualTextureChunkStreamingManager::ProduceTile(FRHICommandListBase& RHICmdList, uint32 SkipBorderSize, uint8 NumLayers, uint8 LayerMask, uint64 RequestHandle, const FVTProduceTargetLayer* TargetLayers)
 {
 	SCOPE_CYCLE_COUNTER(STAT_VTP_ProduceTile);
 

@@ -5,8 +5,70 @@ from PySide6 import QtWidgets, QtGui, QtCore
 
 from switchboard.config import CONFIG
 from switchboard.switchboard_widgets import FramelessQLineEdit
-from switchboard.devices.device_base import DeviceStatus
+from switchboard.devices.device_base import DeviceStatus, Device
 import switchboard.switchboard_widgets as sb_widgets
+
+
+class DeviceRunningTimeTooltip(QtWidgets.QWidget):
+    ''' Custom tooltip widget that can constantly update its display of the device's running time.
+    
+    It should only apply to devices currently with OPEN status.
+    '''
+    
+    def __init__(self, parent=None):
+        super().__init__(parent, QtCore.Qt.ToolTip | QtCore.Qt.FramelessWindowHint)
+
+        self.setAttribute(QtCore.Qt.WA_ShowWithoutActivating)
+        
+        self.label = QtWidgets.QLabel()
+        self.label.setWordWrap(True)
+        layout = QtWidgets.QVBoxLayout()
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self.label)
+        self.setLayout(layout)
+        
+        # Timer to update the display every second
+
+        self.update_timer = QtCore.QTimer()
+        self.update_timer.timeout.connect(self.update_content)
+        self.update_timer.setInterval(1000)
+        
+        self.device: Optional[Device] = None
+        
+    def show_for_device(self, device, position):
+        '''Show the tooltip for the given device at the given position.
+        '''
+        self.device = device
+        self.update_content()
+        self.move(position)
+        self.show()
+        self.update_timer.start()
+        
+    def hide_tooltip(self):
+        ''' Hide the tooltip and stop updates.
+        '''
+        self.update_timer.stop()
+        self.hide()
+        self.device = None
+        
+    def update_content(self):
+        ''' Update the tooltip content the device's current running time.
+        '''
+
+        if not self.device or self.device.status != DeviceStatus.OPEN:
+            self.hide_tooltip()
+            return
+
+        # Read the device's running time as a string to display in the tooltip            
+        runtime_str = self.device.get_runtime_string()
+
+        if runtime_str:
+            tooltip_text = f"Device has been running for {runtime_str}"
+        else:
+            tooltip_text = "Device has been started"
+        
+        self.label.setText(tooltip_text)
+        self.adjustSize()
 
 
 class DeviceWidgetItem(QtWidgets.QWidget):
@@ -32,6 +94,13 @@ class DeviceAutoJoinMUServerUI(QtCore.QObject):
     def __init__(self, name, parent = None):
         super().__init__(parent)
         self.name = name
+        self._button = None
+
+    def __del__(self):
+        try:
+            CONFIG.MUSERVER_AUTO_JOIN.signal_setting_changed.disconnect(self.disable_enable_based_on_global)
+        except (RuntimeError, TypeError):
+            pass
 
     def is_autojoin_enabled(self):
         return self._button.isChecked()
@@ -96,6 +165,11 @@ class DeviceWidget(QtWidgets.QWidget):
         pixmap = QtGui.QPixmap(":/icons/images/status_blank_disabled.png")
         self.status_icon.setPixmap(pixmap)
         self.status_icon.resize(pixmap.width(), pixmap.height())
+        
+        # Enable mouse tracking for hover events
+        self.status_icon.setMouseTracking(True)
+        self.status_icon.enterEvent = self._on_status_icon_enter
+        self.status_icon.leaveEvent = self._on_status_icon_leave
 
         # Device icon
         self.device_icon = QtWidgets.QLabel()
@@ -160,6 +234,16 @@ class DeviceWidget(QtWidgets.QWidget):
         # Store the control buttons by name ("connect", "open", etc.)
         self.control_buttons: Dict[str, sb_widgets.ControlQPushButton] = {}
 
+        # Runtime tracking
+        self._current_device = None
+        self._runtime_tooltip = DeviceRunningTimeTooltip(self)
+        
+        # Timer for tooltip delay
+        self._tooltip_delay_timer = QtCore.QTimer()
+        self._tooltip_delay_timer.setSingleShot(True)
+        self._tooltip_delay_timer.timeout.connect(self._show_delayed_tooltip)
+        self._pending_tooltip_pos = None
+
         self._add_control_buttons()
 
     def add_widget_to_layout(self, widget):
@@ -193,7 +277,8 @@ class DeviceWidget(QtWidgets.QWidget):
     def on_name_changed(self, text):
         if not self.name_validator:
             return
-        if self.name_validator.validate(text, self.name_line_edit.cursorPosition()) == QtGui.QValidator.Invalid:
+
+        if self.name_validator.validate(text, self.name_line_edit.cursorPosition()) != QtGui.QValidator.State.Acceptable:
             rect = self.name_line_edit.parent().mapToGlobal(self.name_line_edit.geometry().topRight())
             self.help_tool_tip.showText(rect, "Names must be unique")
 
@@ -226,7 +311,54 @@ class DeviceWidget(QtWidgets.QWidget):
     def _add_control_buttons(self):
         pass
 
-    def update_status(self, status, previous_status):
+    def _on_status_icon_enter(self, event):
+        ''' Show custom tooltip when mouse enters status icon.
+        '''
+
+        if self._current_device and self._current_device.status == DeviceStatus.OPEN:
+            # Position tooltip similar to the regular tooltip
+            self._pending_tooltip_pos = QtGui.QCursor.pos() + QtCore.QPoint(10, 10)
+
+            # Start delay timer. Without the timer the tooltip appears too fast and before you center the mouse
+            self._tooltip_delay_timer.start(700)
+        else:
+            # For non-OPEN devices, show the regular tooltip
+            self._show_regular_tooltip()
+
+    def _on_status_icon_leave(self, event):
+        ''' Hide custom tooltip when mouse leaves status icon.
+        '''
+        # Cancel pending tooltip
+        self._tooltip_delay_timer.stop()
+        self._runtime_tooltip.hide_tooltip()
+        
+    def _show_delayed_tooltip(self):
+        ''' Show the custom tooltip after delay.
+        '''
+        if self._current_device and self._current_device.status == DeviceStatus.OPEN and self._pending_tooltip_pos:
+            self._runtime_tooltip.show_for_device(self._current_device, self._pending_tooltip_pos)
+
+    def _show_regular_tooltip(self):
+        ''' Show the appropriate regular tooltip based on device status.
+        '''
+
+        if not self._current_device:
+            return
+            
+        status = self._current_device.status
+        if status >= DeviceStatus.READY:
+            self.status_icon.setToolTip("Ready to start recording")
+        elif status == DeviceStatus.DISCONNECTED:
+            self.status_icon.setToolTip("Disconnected")
+        elif status == DeviceStatus.CONNECTING:
+            self.status_icon.setToolTip("Connecting...")
+        else:
+            self.status_icon.setToolTip("Connected")
+
+    def update_status(self, status, previous_status, device=None):
+        # Store device reference for runtime updates
+        self._current_device = device
+        
         # Status Icon
         if status >= DeviceStatus.READY:
             self.status_icon.setPixmap(QtGui.QPixmap(":/icons/images/status_green.png"))
@@ -242,7 +374,8 @@ class DeviceWidget(QtWidgets.QWidget):
         elif status == DeviceStatus.OPEN:
             pixmap = QtGui.QPixmap(":/icons/images/status_orange.png")
             self.status_icon.setPixmap(pixmap)
-            self.status_icon.setToolTip("Device has been started")
+            # Clear regular tooltip for running devices (custom tooltip will handle this)
+            self.status_icon.setToolTip("")
         else:
             self.status_icon.setPixmap(QtGui.QPixmap(":/icons/images/status_cyan.png"))
             self.status_icon.setToolTip("Connected")
@@ -316,9 +449,11 @@ class AddDeviceDialog(QtWidgets.QDialog):
         self.setWindowTitle(f"Add {self.device_type} Device")
 
         self.name_field = QtWidgets.QLineEdit(self)
+        self.name_field.textChanged.connect(lambda: self.refresh_validity())
 
         self.address_field = QtWidgets.QLineEdit(self)
         self.address_field.setValidator(DeviceWidget.hostname_validator)
+        self.address_field.textChanged.connect(lambda: self.refresh_validity())
 
         self.form_layout = QtWidgets.QFormLayout()
         self.form_layout.addRow("Name", self.name_field)
@@ -327,16 +462,29 @@ class AddDeviceDialog(QtWidgets.QDialog):
         layout = QtWidgets.QVBoxLayout()
         layout.insertLayout(0, self.form_layout)
 
-        button_box = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
-        button_box.accepted.connect(lambda: self.accept())
-        button_box.rejected.connect(lambda: self.reject())
-        layout.addWidget(button_box)
+        self.button_box = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
+        self.ok_btn = self.button_box.button(QtWidgets.QDialogButtonBox.StandardButton.Ok)
+        self.cancel_btn = self.button_box.button(QtWidgets.QDialogButtonBox.StandardButton.Cancel)
+
+        self.button_box.accepted.connect(lambda: self.accept())
+        self.button_box.rejected.connect(lambda: self.reject())
+        layout.addWidget(self.button_box)
 
         self.setLayout(layout)
+        self.refresh_validity()
 
     def add_name_validator(self, validator):
         if self.name_field:
             self.name_field.setValidator(validator)
+
+    def refresh_validity(self):
+        name_valid = self.name_field.hasAcceptableInput()
+        addr_valid = self.address_field.hasAcceptableInput()
+
+        sb_widgets.set_qt_property(self.name_field, 'validation', 'acceptable' if name_valid else 'intermediate')
+        sb_widgets.set_qt_property(self.address_field, 'validation', 'acceptable' if addr_valid else 'intermediate')
+
+        self.ok_btn.setEnabled(name_valid and addr_valid)
 
     def devices_to_add(self):
         return [{"type": self.device_type, "name": self.name_field.text(), "address": self.address_field.text(), "kwargs": {}}]

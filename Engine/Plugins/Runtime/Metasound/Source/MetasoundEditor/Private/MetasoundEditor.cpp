@@ -57,6 +57,7 @@
 #include "MetasoundFrontendDocument.h"
 #include "MetasoundFrontendDocumentBuilder.h"
 #include "MetasoundFrontendNodeTemplateRegistry.h"
+#include "MetasoundFrontendPages.h"
 #include "MetasoundFrontendRegistries.h"
 #include "MetasoundFrontendSearchEngine.h"
 #include "MetasoundFrontendTransform.h"
@@ -110,34 +111,29 @@ namespace Metasound
 		namespace AssetEditorPrivate
 		{
 			static const FText LoadingAssetsFormat = LOCTEXT("MetaSoundScanInProgressNotificationText", "Loading {0} MetaSound Assets...");
+			static bool bEnableLiveAudition = false;
+			FAutoConsoleVariableRef CVarMetaSoundEditorEnableLiveAudition(
+				TEXT("au.MetaSound.Editor.Experimental.EnableLiveAudition"),
+				bEnableLiveAudition,
+				TEXT("If true, enable live audition in MetaSound Editor. This allows immediate audible feedback from all builder actions supported"
+					"by the MetaSound Dynamic Transactor (ex. connecting, disconnecting, creating and removing nodes. Experimental).\n")
+				TEXT("Default: false"),
+				ECVF_Default);
+
 		} // namespace AssetEditorPrivate
-
-		bool IsPreviewingMetaSound(const UObject& InMetaSound)
-		{
-			using namespace Engine;
-			if (const UAudioComponent* PreviewComponent = GEditor->GetPreviewAudioComponent())
-			{
-				if (PreviewComponent->IsPlaying())
-				{
-					if (const USoundBase* Sound = PreviewComponent->Sound)
-					{
-						return Sound->GetUniqueID() == InMetaSound.GetUniqueID();
-					}
-				}
-			}
-
-			return false;
-		}
 
 		bool IsPreviewingPageInputDefault(const FMetaSoundFrontendDocumentBuilder& Builder, const FMetasoundFrontendClassInput& InClassInput, const FGuid& InPageID)
 		{
 			using namespace Engine;
+			using namespace Frontend;
 
 			const UObject& MetaSound = Builder.CastDocumentObjectChecked<const UObject>();
-			if (IsPreviewingMetaSound(MetaSound))
+			if (FGraphBuilder::IsPreviewingMetaSound(MetaSound))
 			{
-				const FGuid TargetPageID = FDocumentBuilderRegistry::GetChecked().ResolveTargetPageID(InClassInput);
-				return TargetPageID == InPageID;
+				if (const FMetasoundFrontendClassInputDefault* InputDefault = FindPreferredPage(InClassInput.GetDefaults(), UMetaSoundSettings::GetPageOrder()))
+				{
+					return InputDefault->PageID == InPageID;
+				}
 			}
 
 			return false;
@@ -146,13 +142,16 @@ namespace Metasound
 		bool IsPreviewingPageGraph(const FMetaSoundFrontendDocumentBuilder& Builder, const FGuid& InPageID)
 		{
 			using namespace Engine;
+			using namespace Frontend;
 
 			const UObject& MetaSound = Builder.CastDocumentObjectChecked<const UObject>();
-			if (IsPreviewingMetaSound(MetaSound))
+			if (FGraphBuilder::IsPreviewingMetaSound(MetaSound))
 			{
 				const FMetasoundFrontendGraphClass& GraphClass = Builder.GetConstDocumentChecked().RootGraph;
-				const FGuid TargetPageID = FDocumentBuilderRegistry::GetChecked().ResolveTargetPageID(GraphClass);
-				return TargetPageID == InPageID;
+				if (const FMetasoundFrontendGraph* GraphPage = FindPreferredPage(GraphClass.GetConstGraphPages(), UMetaSoundSettings::GetPageOrder()))
+				{
+					return GraphPage->PageID == InPageID;
+				}
 			}
 
 			return false;
@@ -541,7 +540,7 @@ namespace Metasound
 					OutConnectability.Connectable = FConnectability::EConnectable::No;
 					OutConnectability.Reason = FConnectability::EReason::IncompatibleDataTypes;
 				}
-				else if (DataType0 == DataType1)
+				else if (IsCastable(DataType0, DataType1))
 				{
 					OutConnectability.Connectable = FConnectability::EConnectable::Yes;
 					OutConnectability.Reason = FConnectability::EReason::None;
@@ -1029,13 +1028,19 @@ namespace Metasound
 					return Builder.IsValid() && Builder->IsPreset();
 				});
 
-				InTabManager->RegisterTabSpawner(TabNamesPrivate::UserPresetWidget, FOnSpawnTab::CreateLambda([this, InUserPresetWidget = UserPresetWidget](const FSpawnTabArgs&)
+				InTabManager->RegisterTabSpawner(TabNamesPrivate::UserPresetWidget, FOnSpawnTab::CreateLambda([this](const FSpawnTabArgs&)
 				{
-					IMetaSoundPresetWidgetInterface::Execute_OnConstructed(InUserPresetWidget.Get(), Builder.Get());
+					// Refresh widget if widget blueprint has been recompiled
+					if (UserPresetWidget->GetClass()->HasAnyClassFlags(EClassFlags::CLASS_NewerVersionExists))
+					{
+						UserPresetWidget = TStrongObjectPtr<UUserWidget>(CreateUserPresetWidget());
+					}
+
+					IMetaSoundPresetWidgetInterface::Execute_OnConstructed(UserPresetWidget.Get(), Builder.Get());
 					return SNew(SDockTab)
 						.Label(LOCTEXT("UserPresetWidgetTitle", "Preset Widget"))
 						[
-							InUserPresetWidget.Get()->TakeWidget()
+							UserPresetWidget.Get()->TakeWidget()
 						];
 				}), CanSpawnTab)
 				.SetDisplayName(LOCTEXT("UserPresetWidgetTab", "Preset Widget"))
@@ -1076,6 +1081,11 @@ namespace Metasound
 			InTabManager->UnregisterTabSpawner(TabNamesPrivate::UserPresetWidget);
 		}
 
+		bool FEditor::IsLiveAuditionEnabled()
+		{
+			return AssetEditorPrivate::bEnableLiveAudition;
+		}
+
 		bool FEditor::IsPlaying() const
 		{
 			if (UObject* MetaSound = GetMetasoundObject())
@@ -1109,6 +1119,14 @@ namespace Metasound
 
 			FLevelEditorModule& LevelEditor = FModuleManager::LoadModuleChecked<FLevelEditorModule>("LevelEditor");
 			LevelEditor.OnMapChanged().RemoveAll(this);
+
+			if (UserPresetWidget.IsValid())
+			{
+				if (UBlueprint* OwningBlueprint = UBlueprint::GetBlueprintFromClass(UserPresetWidget->GetClass()))
+				{
+					OwningBlueprint->OnCompiled().RemoveAll(this);
+				}
+			}
 
 			check(GEditor);
 			GEditor->UnregisterForUndo(this);
@@ -1378,10 +1396,13 @@ namespace Metasound
 			if (Builder.IsValid())
 			{
 				const FMetaSoundFrontendDocumentBuilder& DocBuilder = Builder->GetConstBuilder();
-				const FMetasoundFrontendDocument& Document = DocBuilder.GetConstDocumentChecked();
-				const bool bLastGraph = Document.RootGraph.GetConstGraphPages().Num() == 1;
-				const bool bHasProjectPageValues = !bLastGraph && Document.RootGraph.FindConstGraph(Frontend::DefaultPageID) != nullptr;
-				return Editor::PageEditorEnabled(DocBuilder, bHasProjectPageValues);
+				if (DocBuilder.IsValid())
+				{
+					const FMetasoundFrontendDocument& Document = DocBuilder.GetConstDocumentChecked();
+					const bool bLastGraph = Document.RootGraph.GetConstGraphPages().Num() == 1;
+					const bool bHasProjectPageValues = !bLastGraph && Document.RootGraph.FindConstGraph(Frontend::DefaultPageID) != nullptr;
+					return Editor::PageEditorEnabled(DocBuilder, bHasProjectPageValues);
+				}
 			}
 
 			return false;
@@ -1826,6 +1847,11 @@ namespace Metasound
 					{
 						for (TScriptInterface<IMetaSoundDocumentInterface> ExcludedMetaSound : ExcludedMetaSounds)
 						{
+							if (!ExcludedMetaSound)
+							{
+								continue;
+							}
+
 							// This MetaSound or the referenced MetaSound is excluded 
 							const FMetasoundFrontendGraphClass& ExcludedGraphClass = ExcludedMetaSound->GetConstDocument().RootGraph;
 							const FNodeRegistryKey ExcludedRegistryKey(ExcludedGraphClass);
@@ -1842,6 +1868,11 @@ namespace Metasound
 				// This MetaSound is in the inclusion list 
 				for (TScriptInterface<IMetaSoundDocumentInterface> IncludedMetaSound : IncludedMetaSounds)
 				{
+					if (!IncludedMetaSound)
+					{
+						continue;
+					}
+
 					// This MetaSound or the referenced MetaSound is included 
 					const FMetasoundFrontendGraphClass& IncludedGraphClass = IncludedMetaSound->GetConstDocument().RootGraph;
 					const FNodeRegistryKey IncludedRegistryKey(IncludedGraphClass);
@@ -1859,11 +1890,45 @@ namespace Metasound
 			// Currently only support a single user widget per preset 
 			if (UserWidgets.Num() > 0)
 			{
-				return UserWidgets.Last();
+				UUserWidget* UserWidget = UserWidgets.Last();
+				check(UserWidget);
+
+				// Set recompile refresh delegate 
+				if (UBlueprint* OwningBlueprint = UBlueprint::GetBlueprintFromClass(UserWidget->GetClass()))
+				{
+					OwningBlueprint->OnCompiled().RemoveAll(this);
+					OwningBlueprint->OnCompiled().AddSP(this, &FEditor::OnPresetWidgetBlueprintCompiled);
+				}
+				return UserWidget;
 			}
 			return nullptr;
 		}
 
+		void FEditor::OnPresetWidgetBlueprintCompiled(UBlueprint* Blueprint)
+		{
+			if (!Blueprint || !UserPresetWidget)
+			{
+				return;
+			}
+			if (UBlueprint* PresetWidgetBlueprint = UBlueprint::GetBlueprintFromClass(UserPresetWidget->GetClass()))
+			{
+				if (PresetWidgetBlueprint == Blueprint)
+				{
+					// Regenerate user preset widget
+					TSharedPtr<SDockTab> UserPresetWidgetTab = TabManager->FindExistingLiveTab(TabNamesPrivate::UserPresetWidget);
+					if (UserPresetWidgetTab.IsValid())
+					{
+						UserPresetWidget = TStrongObjectPtr<UUserWidget>(CreateUserPresetWidget());
+						if (UserPresetWidget.IsValid())
+						{
+							IMetaSoundPresetWidgetInterface::Execute_OnConstructed(UserPresetWidget.Get(), Builder.Get());
+							UserPresetWidgetTab->SetContent(UserPresetWidget.Get()->TakeWidget());
+						}
+					}
+				}
+			}
+		}
+		
 		void FEditor::ChangeUserPresetWidgetWorld(UWorld* World, EMapChangeType MapChangeType)
 		{
 			if (MapChangeType == EMapChangeType::TearDownWorld)
@@ -1923,7 +1988,7 @@ namespace Metasound
 					{
 						if (UMetasoundEditorSettings* EditorSettings = GetMutableDefault<UMetasoundEditorSettings>())
 						{
-							EditorSettings->AuditionPlatform = PlatformName;
+							EditorSettings->SetAuditionPlatform(PlatformName);
 							Stop();
 							SyncAuditionState();
 						}
@@ -1932,7 +1997,7 @@ namespace Metasound
 					{
 						if (const UMetasoundEditorSettings* EditorSettings = GetDefault<UMetasoundEditorSettings>())
 						{
-							if (EditorSettings->AuditionPlatform == PlatformName)
+							if (EditorSettings->GetAuditionPlatform() == PlatformName)
 							{
 								return ECheckBoxState::Checked;
 							}
@@ -1949,7 +2014,7 @@ namespace Metasound
 				// Protects against stale setting not showing after platform values are manipulated just for visibility
 				if (const UMetasoundEditorSettings* EditorSettings = GetDefault<UMetasoundEditorSettings>())
 				{
-					AuditionPlatforms.AddUnique(EditorSettings->AuditionPlatform);
+					AuditionPlatforms.AddUnique(EditorSettings->GetAuditionPlatform());
 				}
 
 				for (const FName& PlatformName : AuditionPlatforms)
@@ -1997,7 +2062,7 @@ namespace Metasound
 							{
 								case ECheckBoxState::Checked:
 								{
-									EdSettings->AuditionPageMode = EAuditionPageMode::Focused;
+									EdSettings->SetAuditionPageMode(EAuditionPageMode::Focused);
 									ThisEditor->Stop();
 									ThisEditor->SyncAuditionState();
 									break;
@@ -2007,7 +2072,7 @@ namespace Metasound
 								case ECheckBoxState::Undetermined:
 								default:
 								{
-									EdSettings->AuditionPageMode = EAuditionPageMode::User;
+									EdSettings->SetAuditionPageMode(EAuditionPageMode::User);
 								}
 								break;
 							}
@@ -2017,7 +2082,7 @@ namespace Metasound
 					{
 						if (const UMetasoundEditorSettings* EdSettings = GetDefault<UMetasoundEditorSettings>())
 						{
-							if (EdSettings->AuditionPageMode == EAuditionPageMode::Focused)
+							if (EdSettings->GetAuditionPageMode() == EAuditionPageMode::Focused)
 							{
 								return ECheckBoxState::Checked;
 							}
@@ -2042,9 +2107,9 @@ namespace Metasound
 					{
 						if (UMetasoundEditorSettings* EditorSettings = GetMutableDefault<UMetasoundEditorSettings>())
 						{
-							if (EditorSettings->AuditionPage != AuditionPage)
+							if (EditorSettings->GetAuditionPage() != AuditionPage)
 							{
-								EditorSettings->AuditionPage = AuditionPage;
+								EditorSettings->SetAuditionPage(AuditionPage);
 								if (TSharedPtr<FEditor> ThisEditor = EditorPtr.Pin())
 								{
 									ThisEditor->Stop();
@@ -2058,7 +2123,7 @@ namespace Metasound
 					{
 						if (const UMetasoundEditorSettings* EditorSettings = GetDefault<UMetasoundEditorSettings>())
 						{
-							if (EditorSettings->AuditionPage == AuditionPage)
+							if (EditorSettings->GetAuditionPage() == AuditionPage)
 							{
 								return ECheckBoxState::Checked;
 							}
@@ -2070,7 +2135,7 @@ namespace Metasound
 					{
 						if (const UMetasoundEditorSettings* EdSettings = GetDefault<UMetasoundEditorSettings>())
 						{
-							return EdSettings->AuditionPageMode == EAuditionPageMode::User;
+							return EdSettings->GetAuditionPageMode() == EAuditionPageMode::User;
 						}
 
 						if (const UMetaSoundSettings* Settings = GetDefault<UMetaSoundSettings>())
@@ -2084,24 +2149,24 @@ namespace Metasound
 					{
 						if (const UMetasoundEditorSettings* EditorSettings = GetDefault<UMetasoundEditorSettings>())
 						{
-							if (EditorSettings->AuditionPlatform != UMetasoundEditorSettings::EditorAuditionPlatform)
+							if (EditorSettings->GetAuditionPlatform() != UMetasoundEditorSettings::EditorAuditionPlatform)
 							{
 								if (const UMetaSoundSettings* Settings = GetDefault<UMetaSoundSettings>())
 								{
 									if (const FMetaSoundPageSettings* PageSetting = Settings->FindPageSettings(AuditionPage))
 									{
-										if (!PageSetting->PlatformCanTargetPage(EditorSettings->AuditionPlatform))
+										if (!PageSetting->PlatformCanTargetPage(EditorSettings->GetAuditionPlatform()))
 										{
-											return FText::Format(LOCTEXT("AuditionPageInvalidForPlatformToolTip", "Platform '{0}' does not target page '{1}'. See 'MetaSound' Project Settings"), FText::FromName(EditorSettings->AuditionPlatform), PageText);
+											return FText::Format(LOCTEXT("AuditionPageInvalidForPlatformToolTip", "Platform '{0}' does not target page '{1}'. See 'MetaSound' Project Settings"), FText::FromName(EditorSettings->GetAuditionPlatform()), PageText);
 										}
 									}
 								}
 							}
 
-							const bool bUserAuditionMode = EditorSettings->AuditionPageMode == EAuditionPageMode::User;
+							const bool bUserAuditionMode = EditorSettings->GetAuditionPageMode() == EAuditionPageMode::User;
 							if (bUserAuditionMode)
 							{
-								if (EditorSettings->AuditionPage != AuditionPage)
+								if (EditorSettings->GetAuditionPage() != AuditionPage)
 								{
 									return FText::Format(LOCTEXT("SetAuditionPageToolTip", "Sets the user's editor AuditionPage setting to '{0}'."), PageText);
 								}
@@ -2548,16 +2613,26 @@ namespace Metasound
 				// re-registering to make sure everything is up-to-date.
 				FGraphBuilder::RegisterGraphWithFrontend(*MetaSoundToPlay);
 
-				// Set the send to the audio bus that is used for analyzing the metasound output
-				check(GEditor);
-
 				UpdateRenderInfo(true /* bIsPlaying */);
 				UpdatePageInfo(true);
 
 				if (UMetaSoundSource* Source = Cast<UMetaSoundSource>(GetMetasoundObject()))
 				{
-					if (UAudioComponent* PreviewComp = GEditor->PlayPreviewSound(Source))
+					check(GEditor);
+					if (UAudioComponent* PreviewComp = GEditor->ResetPreviewAudioComponent())
 					{
+						if (Builder.IsValid())
+						{
+							FOnCreateAuditionGeneratorHandleDelegate GeneratorHandleDelegate;
+							CastChecked<UMetaSoundSourceBuilder>(Builder.Get())->Audition(nullptr, PreviewComp, GeneratorHandleDelegate, AssetEditorPrivate::bEnableLiveAudition);
+						}
+
+						if (UserPresetWidget.IsValid() && IsPlaying())
+						{
+							constexpr bool bIsAuditioning = true;
+							IMetaSoundPresetWidgetInterface::Execute_OnAuditionStateChanged(UserPresetWidget.Get(), PreviewComp, bIsAuditioning);
+						}
+
 						SetPreviewID(PreviewComp->GetUniqueID());
 
 						if (UAudioBus* AudioBus = AnalyzerRack->GetAudioBus())
@@ -2583,6 +2658,13 @@ namespace Metasound
 						{
 							UpdatePageInfo(bIsPlaying);
 							GraphConnectionManager = RebuildConnectionManager();
+
+							if (UserPresetWidget.IsValid())
+							{
+								constexpr bool bIsAuditioning = false;
+								IMetaSoundPresetWidgetInterface::Execute_OnAuditionStateChanged(UserPresetWidget.Get(), nullptr, bIsAuditioning);
+							}
+
 							return EActiveTimerReturnType::Stop;
 						}
 					})
@@ -2598,6 +2680,18 @@ namespace Metasound
 			{
 				GetMetaSoundGraphChecked().SetPreviewID(InPreviewID);
 			}
+		}
+
+		UMetasoundEditorGraph* FEditor::GetMetaSoundGraph()
+		{
+			FMetasoundAssetBase* MetaSoundAsset = IMetasoundUObjectRegistry::Get().GetObjectAsAssetBase(GetMetasoundObject());
+			if (MetaSoundAsset)
+			{
+				UEdGraph* Graph = MetaSoundAsset->GetGraph();
+				return Cast<UMetasoundEditorGraph>(Graph);
+			}
+
+			return nullptr;
 		}
 
 		UMetasoundEditorGraph& FEditor::GetMetaSoundGraphChecked()
@@ -2655,9 +2749,9 @@ namespace Metasound
 
 				if (const UMetasoundEditorSettings* EdSettings = GetDefault<UMetasoundEditorSettings>())
 				{
-					if (EdSettings->AuditionPlatform != UMetasoundEditorSettings::EditorAuditionPlatform)
+					if (EdSettings->GetAuditionPlatform() != UMetasoundEditorSettings::EditorAuditionPlatform)
 					{
-						if (!UMetaSoundEditorSubsystem::GetChecked().IsPageAuditionPlatformCookTarget(EdSettings->AuditionPage))
+						if (!UMetaSoundEditorSubsystem::GetChecked().IsPageAuditionPlatformCookTarget(EdSettings->GetAuditionPage()))
 						{
 							GraphStatusDescriptionOverride = LOCTEXT("InvalidAuditionPageWarning",
 								"Selected Audition Page in MetaSound Editor Settings is not a target page for the selected 'Audition Platform'. "
@@ -3755,7 +3849,11 @@ namespace Metasound
 				}
 			}
 
-			FGraphBuilder::RegisterGraphWithFrontend(*MetaSound, true);
+			{
+				Frontend::FMetaSoundAssetRegistrationOptions RegOptions = FGraphBuilder::GetDefaultRegistrationOptions();
+				RegOptions.bForceViewSynchronization = true;
+				FGraphBuilder::RegisterGraphWithFrontend(*MetaSound, MoveTemp(RegOptions));
+			}
 
 			if (GraphMembersMenu.IsValid())
 			{
@@ -3945,7 +4043,11 @@ namespace Metasound
 					checkNoEntry();
 				}
 
-				FGraphBuilder::RegisterGraphWithFrontend(*MetaSound, true);
+				{
+					Frontend::FMetaSoundAssetRegistrationOptions RegOptions = FGraphBuilder::GetDefaultRegistrationOptions();
+					RegOptions.bForceViewSynchronization = true;
+					FGraphBuilder::RegisterGraphWithFrontend(*MetaSound, MoveTemp(RegOptions));
+				}
 			}
 		}
 
@@ -4945,7 +5047,11 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 				return FReply::Unhandled();
 			}
 
-			FGraphBuilder::RegisterGraphWithFrontend(*MetaSound, true);
+			{
+				Frontend::FMetaSoundAssetRegistrationOptions RegOptions = FGraphBuilder::GetDefaultRegistrationOptions();
+				RegOptions.bForceViewSynchronization = true;
+				FGraphBuilder::RegisterGraphWithFrontend(*MetaSound, MoveTemp(RegOptions));
+			}
 
 			if (GraphMembersMenu.IsValid())
 			{
@@ -5011,6 +5117,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		TUniquePtr<FGraphConnectionManager> FEditor::RebuildConnectionManager(UAudioComponent* PreviewComp) const
 		{
 			using namespace Engine;
+			using namespace Frontend;
 
 			if (!PreviewComp || !Builder.IsValid())
 			{
@@ -5023,8 +5130,14 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 				return MakeUnique<FGraphConnectionManager>();
 			}
 
-			const FGuid ResolvedGraphPageID = FDocumentBuilderRegistry::GetChecked().ResolveTargetPageID(Source->GetConstDocument().RootGraph);
-			if (ResolvedGraphPageID != Builder->GetConstBuilder().GetBuildPageID())
+			if (const FMetasoundFrontendGraph* GraphPage = FindPreferredPage(Source->GetConstDocument().RootGraph.GetConstGraphPages(), UMetaSoundSettings::GetPageOrder()))
+			{
+				if (GraphPage->PageID !=  Builder->GetConstBuilder().GetBuildPageID())
+				{
+					return MakeUnique<FGraphConnectionManager>();
+				}
+			}
+			else
 			{
 				return MakeUnique<FGraphConnectionManager>();
 			}
@@ -5041,6 +5154,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		void FEditor::UpdatePageInfo(bool bIsPlaying)
 		{
 			using namespace Engine;
+			using namespace Frontend;
 
 			const UMetaSoundSettings* Settings = GetDefault<UMetaSoundSettings>();
 			check(Settings)
@@ -5055,18 +5169,19 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 				{
 					if (const UMetasoundEditorSettings* EditorSettings = GetDefault<UMetasoundEditorSettings>())
 					{
-						AuditionPageSettings = Settings->FindPageSettings(EditorSettings->AuditionPage);
+						AuditionPageSettings = Settings->FindPageSettings(EditorSettings->GetAuditionPage());
 					}
 
 					const FMetaSoundFrontendDocumentBuilder& DocBuilder = Builder->GetConstBuilder();
 					const FGuid& PageID = DocBuilder.GetBuildPageID();
 					if (bIsPlaying)
 					{
-						const FMetasoundFrontendGraphClass& GraphClass = DocBuilder.GetConstDocumentChecked().RootGraph;
-						const FGuid ResolvePageID = FDocumentBuilderRegistry::GetChecked().ResolveTargetPageID(GraphClass);
-						if (ResolvePageID == PageID)
+						if (const FMetasoundFrontendGraph* Graph= FindPreferredPage(DocBuilder.GetConstDocumentChecked().RootGraph.GetConstGraphPages(), UMetaSoundSettings::GetPageOrder()))
 						{
-							Color = &Style::GetPageExecutingColor();
+							if (Graph->PageID == PageID)
+							{
+								Color = &Style::GetPageExecutingColor();
+							}
 						}
 					}
 					GraphPageSettings = Settings->FindPageSettings(PageID);
@@ -5102,6 +5217,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		{
 			OutDelegates.PageDelegates.OnPageSet.AddSP(this, &FDocumentListener::OnPageSet);
 			OutDelegates.InterfaceDelegates.OnInputDefaultChanged.AddSP(this, &FDocumentListener::OnInputDefaultChanged);
+			OutDelegates.InterfaceDelegates.OnMemberMetadataSet.AddSP(this, &FDocumentListener::OnMemberMetadataSet);
 		}
 
 		void FEditor::FDocumentListener::OnPageSet(const Frontend::FDocumentMutatePageArgs& Args)
@@ -5144,37 +5260,64 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		{
 			if (TSharedPtr<FEditor> ParentPtr = Parent.Pin())
 			{
+				UMetasoundEditorGraph* MetaSoundGraph = ParentPtr->GetMetaSoundGraph();
+				if (!MetaSoundGraph)
+				{
+					return;
+				}
+
 				const FMetaSoundFrontendDocumentBuilder& ConstBuilder = ParentPtr->Builder->GetConstBuilder();
 				const FMetasoundFrontendGraphClass& GraphClass = ConstBuilder.GetConstDocumentChecked().RootGraph;
 				const FMetasoundFrontendGraph& Graph = GraphClass.GetConstDefaultGraph();
 
-				const FMetasoundFrontendClassInput& GraphInput = GraphClass.GetDefaultInterface().Inputs[Index];
-				const FName InputName = GraphInput.Name;
-				UMetasoundEditorGraph& MetaSoundGraph = ParentPtr->GetMetaSoundGraphChecked();
-				UMetasoundEditorGraphInput* EditorGraphInput = MetaSoundGraph.FindInput(InputName);
-				if (EditorGraphInput)
+				const TArray<FMetasoundFrontendClassInput>& GraphInputs = GraphClass.GetDefaultInterface().Inputs;
+				if (GraphInputs.IsValidIndex(Index))
 				{
-					UMetasoundEditorGraphMemberDefaultLiteral* Literal = EditorGraphInput->GetLiteral();
-					if (Literal)
-					{
-						// Synchronize editor literal and update preview instance
-						Literal->Synchronize();
-						if (GEditor && MetaSoundGraph.IsPreviewing())
-						{
-							UAudioComponent* PreviewComponent = GEditor->GetPreviewAudioComponent();
-							check(PreviewComponent);
+					const FMetasoundFrontendClassInput& GraphInput = GraphClass.GetDefaultInterface().Inputs[Index];
+					const FName InputName = GraphInput.Name;
+					UMetasoundEditorGraphInput* EditorGraphInput = MetaSoundGraph->FindInput(InputName);
 
-							if (TScriptInterface<IAudioParameterControllerInterface> ParamInterface = PreviewComponent)
+					// Literal does not need to be updated if the data type doesn't match,
+					// as it should be getting overwritten by the new literal type after this delegate call
+					if (EditorGraphInput && GraphInput.TypeName == EditorGraphInput->GetDataType())
+					{
+						UMetasoundEditorGraphMemberDefaultLiteral* Literal = EditorGraphInput->GetLiteral();
+						if (Literal)
+						{
+							// Synchronize editor literal and update preview instance
+							Literal->Synchronize();
+							if (GEditor && MetaSoundGraph->IsPreviewing())
 							{
-								Literal->UpdatePreviewInstance(InputName, ParamInterface);
+								UAudioComponent* PreviewComponent = GEditor->GetPreviewAudioComponent();
+								check(PreviewComponent);
+
+								if (TScriptInterface<IAudioParameterControllerInterface> ParamInterface = PreviewComponent)
+								{
+									Literal->UpdatePreviewInstance(InputName, ParamInterface);
+								}
 							}
 						}
-						
-						// Mark dirty (needed for when this is being called in response to a change from Builder BP API for example)
-						UObject* MetaSound = ParentPtr->GetMetasoundObject();
-						check(MetaSound);
-						MetaSound->MarkPackageDirty();
 					}
+				}
+			}
+		}
+
+		void FEditor::FDocumentListener::OnMemberMetadataSet(FGuid MemberID)
+		{
+			TRACE_CPUPROFILER_EVENT_SCOPE(Metasound::Editor::FEditor::OnMemberMetadataSet);
+
+			if (TSharedPtr<FEditor> ParentPtr = Parent.Pin())
+			{
+				UMetasoundEditorGraph* MetaSoundGraph = ParentPtr->GetMetaSoundGraph();
+				if (!MetaSoundGraph)
+				{
+					return;
+				}
+
+				UMetasoundEditorGraphMember* Member = MetaSoundGraph->FindMember(MemberID);
+				if (Member)
+				{
+					Member->InitializeLiteral(/*bForceRebind=*/ true);
 				}
 			}
 		}
@@ -5395,7 +5538,11 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 				}
 			}
 
-			FGraphBuilder::RegisterGraphWithFrontend(ParentMetasound, true);
+			{
+				Frontend::FMetaSoundAssetRegistrationOptions RegOptions = FGraphBuilder::GetDefaultRegistrationOptions();
+				RegOptions.bForceViewSynchronization = true;
+				FGraphBuilder::RegisterGraphWithFrontend(ParentMetasound, MoveTemp(RegOptions));
+			}
 		}
 
 		bool FEditor::CanPromoteAllToCommonInputs()
@@ -5505,7 +5652,11 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 				}
 			}
 
-			FGraphBuilder::RegisterGraphWithFrontend(ParentMetasound, true);
+			{
+				Frontend::FMetaSoundAssetRegistrationOptions RegOptions = FGraphBuilder::GetDefaultRegistrationOptions();
+				RegOptions.bForceViewSynchronization = true;
+				FGraphBuilder::RegisterGraphWithFrontend(ParentMetasound, MoveTemp(RegOptions));
+			}
 		}
 	}
 }

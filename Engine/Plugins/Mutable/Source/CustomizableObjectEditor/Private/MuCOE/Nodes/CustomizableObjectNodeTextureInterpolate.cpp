@@ -4,6 +4,8 @@
 
 #include "MuCOE/EdGraphSchema_CustomizableObject.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(CustomizableObjectNodeTextureInterpolate)
+
 class UCustomizableObjectNodeRemapPins;
 
 #define LOCTEXT_NAMESPACE "CustomizableObjectEditor"
@@ -33,7 +35,7 @@ void UCustomizableObjectNodeTextureInterpolate::AllocateDefaultPins(UCustomizabl
 	const UEdGraphSchema_CustomizableObject* Schema = GetDefault<UEdGraphSchema_CustomizableObject>();
 
 	FString PinName = TEXT("Texture");
-	UEdGraphPin* OutputPin = CustomCreatePin(EGPD_Output, Schema->PC_Image, FName(*PinName));
+	UEdGraphPin* OutputPin = CustomCreatePin(EGPD_Output, Schema->PC_Texture, FName(*PinName));
 	OutputPin->bDefaultValueIsIgnored = true;
 	
 	PinName = TEXT("Factor");
@@ -43,7 +45,7 @@ void UCustomizableObjectNodeTextureInterpolate::AllocateDefaultPins(UCustomizabl
 	for ( int LayerIndex = 0; LayerIndex < NumTargets; ++LayerIndex )
 	{
 		PinName = FString::Printf(TEXT("Target %d"), LayerIndex);
-		UEdGraphPin* LayerPin = CustomCreatePin(EGPD_Input, Schema->PC_Image, FName(*PinName));
+		UEdGraphPin* LayerPin = CustomCreatePin(EGPD_Input, Schema->PC_Texture, FName(*PinName));
 		LayerPin->bDefaultValueIsIgnored = true;
 	}
 }
@@ -57,8 +59,7 @@ FText UCustomizableObjectNodeTextureInterpolate::GetNodeTitle(ENodeTitleType::Ty
 
 FLinearColor UCustomizableObjectNodeTextureInterpolate::GetNodeTitleColor() const
 {
-	const UEdGraphSchema_CustomizableObject* Schema = GetDefault<UEdGraphSchema_CustomizableObject>();
-	return Schema->GetPinTypeColor(Schema->PC_Image);
+	return UEdGraphSchema_CustomizableObject::GetPinTypeColor(UEdGraphSchema_CustomizableObject::PC_Texture);
 }
 
 

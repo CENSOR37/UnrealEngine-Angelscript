@@ -12,6 +12,7 @@
 #include "UbaPlatform.h"
 #include "UbaProtocol.h"
 #include "UbaStorageServer.h"
+#include "UbaTrace.h"
 #include "UbaVersion.h"
 
 #if PLATFORM_WINDOWS
@@ -63,10 +64,14 @@ namespace uba
 		logger.Info(TC("  -nomaintenance          Skip all maintenance"));
 		logger.Info(TC("  -crash                  Force a crash (for testing)"));
 		logger.Info(TC("  -nosignalhandler        Will not hook up signal handler"));
+		logger.Info(TC("  -notips                 Disable printing of tips at startup"));
 		logger.Info(TC("  -maxworkers=<number>    Max number of workers used by cache server. Defaults to \"%u\""), DefaultWorkerCount);
 		logger.Info(TC("  -reportinterval=<sec>   How often the service should report status. Defaults to \"%s\""), TimeToText(MsToTime(DefaultReportIntervalSeconds*1000)).str);
+		logger.Info(TC("  -trace                  Create a trace file that is written out when cache service exits"));
 #if PLATFORM_LINUX
 		logger.Info(TC("  -fork                   Will handle segfaults and restart"));
+#elif PLATFORM_WINDOWS
+		logger.Info(TC("  -useIocp[=workerCount]  Enable/Disable iocp for tcp. Defaults to 4 workers is not set"));
 #endif
 		logger.Info(TC(" Example of how to register crypto key to cache server (when -http=80 is provided)"));
 		logger.Info(TC("   curl http://localhost/addcrypto?3f58aa57466db9999213456789123445"));
@@ -127,10 +132,16 @@ namespace uba
 		bool signalHandlerEnabled = true;
 		bool shouldCrash = false;
 		bool requiresCrypto = false;
+		bool writeTrace = false;
+		bool printTips = true;
 		u32 expirationTimeSeconds = DefaultExpiration;
 		u32 maxWorkerCount = DefaultWorkerCount;
 		u32 reportIntervalSeconds = DefaultReportIntervalSeconds;
 		TString configFile;
+		u32 iocpWorkerCount = 0;
+
+		u8 permanentCrypto[16];
+		bool hasPermanentCrypto = false;
 
 		#if PLATFORM_LINUX
 		bool forkProcess = false;
@@ -206,9 +217,22 @@ namespace uba
 			{
 				fullMaintenance = true;
 			}
+			else if (name.Equals(TCV("-crypto")))
+			{
+				if (value.count != 32)
+					return PrintHelp(TC("Invalid number of characters in crypto string. Should be 32"));
+				((u64*)permanentCrypto)[0] = StringToValue(value.data, 16);
+				((u64*)permanentCrypto)[1] = StringToValue(value.data + 16, 16);
+				hasPermanentCrypto = true;
+				requiresCrypto = true;
+			}
 			else if (name.Equals(TCV("-crash")))
 			{
 				shouldCrash = true;
+			}
+			else if (name.Equals(TCV("-trace")))
+			{
+				writeTrace = true;
 			}
 			else if (name.Equals(TCV("-nosignalhandler")))
 			{
@@ -218,6 +242,13 @@ namespace uba
 			else if (name.Equals(TCV("-fork")))
 			{
 				forkProcess = true;
+			}
+			#elif PLATFORM_WINDOWS
+			else if (name.Equals(TCV("-useIocp")))
+			{
+				iocpWorkerCount = 4;
+				if (!value.IsEmpty() && !value.Parse(iocpWorkerCount))
+					return false;
 			}
 			#endif
 			else if (name.Equals(TCV("-maxworkers")))
@@ -233,6 +264,10 @@ namespace uba
 			else if (name.Equals(TCV("-nomaintenance")))
 			{
 				maintenanceEnabled = false;
+			}
+			else if (name.Equals(TCV("-notips")))
+			{
+				printTips = false;
 			}
 			else if (name.Equals(TCV("-nosave")))
 			{
@@ -276,17 +311,21 @@ namespace uba
 		#if UBA_DEBUG
 		dbgStr = TC(" (DEBUG)");
 		#endif
-		logger.Info(TC("UbaCacheService v%s(%u)%s (Workers: %u, Rootdir: \"%s\", StoreCapacity: %s, Expiration: %s)"), Version, CacheNetworkVersion, dbgStr, maxWorkerCount, g_rootDir.data, BytesToText(storageCapacity).str, TimeToText(MsToTime(expirationTimeSeconds)*1000, true).str);
+		logger.Info(TC("UbaCacheService v%s(%u)%s (Workers: %u, Rootdir: \"%s\", Crypto: %s, StoreCapacity: %s, Expiration: %s)"), Version, CacheNetworkVersion, dbgStr, maxWorkerCount,
+			g_rootDir.data, (requiresCrypto ? TC("on") : TC("off")), BytesToText(storageCapacity).str, TimeToText(MsToTime(expirationTimeSeconds)*1000, true).str);
 
-		u64 maintenanceReserveSizeMb = 128;
+		u64 maintenanceReserveSizeMb = 196;
 
 		if (SupportsHugePages())
 		{
 			u64 hugePageCount = GetHugePageCount();
 			u64 recommendedHugePageCount = (maintenanceReserveSizeMb*GetLogicalProcessorCount())/2;
-			if (hugePageCount < recommendedHugePageCount)
-				logger.Info(TC("  Improve maintenance performance by enabling %llu huge pages on system (%llu enabled)"), recommendedHugePageCount, hugePageCount);
+			if (hugePageCount < recommendedHugePageCount && printTips)
+				logger.Info(TC("  TIP: Improve maintenance performance by enabling %llu huge pages on system (%llu enabled)"), recommendedHugePageCount, hugePageCount);
 		}
+
+		if (!NetworkBackendTcp::CheckEnvironment(logger, printTips))
+			return false;
 
 		StringBuffer<512> currentDir;
 		GetCurrentDirectoryW(currentDir);
@@ -429,13 +468,13 @@ namespace uba
 
 		logger.Info(TC(""));
 
+		InitMemory();
+
 		if (signalHandlerEnabled)
 			AddExceptionHandler();
 
 		if (shouldCrash)
 		{
-			void* mem = new u8[1ull*1024*1024*1024];
-			memset(mem, 1, 1ull*1024*1024*1024);
 			#ifndef __clang_analyzer__
 			int* ptr = nullptr;
 			*ptr = 0;
@@ -452,6 +491,7 @@ namespace uba
 		#endif
 
 		NetworkBackendTcpCreateInfo nbtci(logWriter);
+		nbtci.iocpWorkerCount = iocpWorkerCount;
 		nbtci.Apply(config);
 		NetworkBackendTcp networkBackend(nbtci);
 
@@ -460,6 +500,7 @@ namespace uba
 		nsci.workerCount = maxWorkerCount;
 		nsci.logConnections = false; // Let the cache server report instead
 		nsci.receiveTimeoutSeconds = 2*60*60; // Two hours timeout
+		nsci.useMessagePriority = true;
 		bool ctorSuccess = true;
 		NetworkServer networkServer(ctorSuccess, nsci);
 		if (!ctorSuccess)
@@ -473,6 +514,48 @@ namespace uba
 		storageInfo.writeReceivedCasFilesToDisk = true;
 		storageInfo.allowDeleteVerified = true;
 		StorageServer storageServer(storageInfo);
+
+		Trace trace(logger.m_writer);
+		Thread traceThread;
+		Event traceLoop;
+
+		if (writeTrace)
+		{
+			u64 traceReserveSize = 128ull*1024*1024;
+			trace.StartWrite(nullptr, traceReserveSize);
+			trace.SessionAdded(0, 0, TCV("CacheServer"), {});
+			trace.ProcessAdded(0, 0, TCV("Running"), {});
+			networkServer.SetWorkTracker(&trace);
+			traceLoop.Create(true);
+			traceThread.Start([&]()
+				{
+					while (!traceLoop.IsSet(500))
+					{
+						trace.SessionUpdate(0, networkServer.GetConnectionCount(), networkServer.GetTotalSentBytes(), networkServer.GetTotalRecvBytes(), 0, 0, 0, 0);
+					}
+					return 0;
+				}, TC("UbaCaTrc"));
+		}
+		auto endTrace = MakeGuard([&]()
+			{
+				if (!writeTrace)
+					return;
+				traceLoop.Set();
+				traceThread.Wait();
+				networkServer.SetWorkTracker(nullptr);
+				trace.ProcessExited(0, 0);
+				trace.WriteSessionSummary([&](Logger& logger)
+					{
+						storageServer.PrintSummary(logger);
+						networkServer.PrintSummary(logger);
+						KernelStats::GetGlobal().Print(logger, true);
+						PrintContentionSummary(logger);
+					});
+				StringBuffer<> traceFile(g_rootDir.data);
+				traceFile.EnsureEndsWithSlash().Append(TCV("UbaCacheServer.uba"));
+				trace.StopWrite(traceFile.data);
+			});
+
 
 		bool wasTerminated = false;
 		if (!storageServer.LoadCasTable(true, true, &wasTerminated))
@@ -493,6 +576,13 @@ namespace uba
 		if (maintenanceEnabled)
 			if (!cacheServer.RunMaintenance(true, allowSave, ShouldExit))
 				return false;
+
+
+		if (hasPermanentCrypto)
+		{
+			logger.Info(TC("Adding permanent crypto. crypto now required"));
+			networkServer.RegisterCryptoKey(permanentCrypto, ~0llu, 0);
+		}
 
 		HttpServer httpServer(logWriter, networkBackend);
 

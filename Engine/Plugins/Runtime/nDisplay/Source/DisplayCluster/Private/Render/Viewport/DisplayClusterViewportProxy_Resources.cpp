@@ -52,11 +52,57 @@ static FAutoConsoleVariableRef CVarDisplayClusterRenderTileBorder(
 	ECVF_RenderThreadSafe
 );
 
+/** Specifies the blending algorithm for tile edges. */
+enum class EDisplayClusterRenderTileEdgeBlendMode : uint8
+{
+	/** No blending is applied to tile edges. */
+	None = 0,
+
+	/** Linear fade between tiles — fast but can appear harsh. */
+	Linear = 1,
+
+	/** Smooth (non-linear) fade for softer transitions between tiles. */
+	Smooth = 2
+};
+
+/** CVar that specifies the blending algorithm for tile edges. */
+int32 GDisplayClusterRenderTileEdgeBlendMode = 2;
+static FAutoConsoleVariableRef CVarDisplayClusterRenderTileBlendMode(
+	TEXT("nDisplay.render.tile.BlendMode"),
+	GDisplayClusterRenderTileEdgeBlendMode,
+	TEXT("Tile blend mode (default = 2).\n")
+	TEXT(" 0 - none (Disable tile blending).\n")
+	TEXT(" 1 - linear.\n")
+	TEXT(" 2 - smooth (non-linear, s-shape).\n"),
+	ECVF_Default
+);
+
 ///////////////////////////////////////////////////////////////////////////////////////
 namespace UE::DisplayCluster::ViewportProxy
 {
 	// The viewport override has the maximum depth. This protects against a link cycle
 	static const int32 DisplayClusterViewportProxyResourcesOverrideRecursionDepthMax = 4;
+
+	/**
+	 * Get current tile blending mode.
+	 * Falls back to EDisplayClusterRenderTileEdgeBlendMode::None if the value is not a valid mode.
+	 */
+	static inline EDisplayClusterRenderTileEdgeBlendMode GetTileEdgeBlendMode()
+	{
+		switch (GDisplayClusterRenderTileEdgeBlendMode)
+		{
+		case static_cast<int32>(EDisplayClusterRenderTileEdgeBlendMode::Linear):
+			return EDisplayClusterRenderTileEdgeBlendMode::Linear;
+
+		case static_cast<int32>(EDisplayClusterRenderTileEdgeBlendMode::Smooth):
+			return EDisplayClusterRenderTileEdgeBlendMode::Smooth;
+
+		default:
+			break;
+		}
+
+		return EDisplayClusterRenderTileEdgeBlendMode::None;
+	}
 };
 
 void FDisplayClusterViewportProxy::FillTextureWithColor_RenderThread(FRHICommandListImmediate& RHICmdList, FRHITexture* InRenderTargetTexture, const FLinearColor& InColor)
@@ -274,10 +320,81 @@ bool FDisplayClusterViewportProxy::ImplResolveResources_RenderThread(FRHICommand
 }
 
 void FDisplayClusterViewportProxy::ImplResolveTileResource_RenderThread(FRHICommandListImmediate& RHICmdList, FDisplayClusterViewportProxy const* InDestViewportProxy) const
-	{
+{
 	check(InDestViewportProxy);
 
 	using namespace UE::DisplayCluster::ViewportProxy;
+
+	// When AdaptResolution is disabled, the input RTT texture may be smaller than the output rect.
+	// Use separate fields to store the input and output rect dimensions in this case.
+	// 
+	// Note: The AdaptResolution option in overscan settings controls whether the RTT size 
+	// is increased to match the overscan size. If disabled, only the inner rectangle 
+	// matching the original viewport size is used as the input.
+
+	// Get tile position ans size
+	const FIntPoint InTilePos = RenderSettings.TileSettings.GetPos();
+	const FIntPoint InTileSize = RenderSettings.TileSettings.GetSize();
+
+	// Get actual tile edge blending mode
+	const EDisplayClusterRenderTileEdgeBlendMode TileEdgeBlendMode = GetTileEdgeBlendMode();
+
+	// Since we are blending into the destination viewport, 
+	// we should use its settings for blending.
+	const FDisplayClusterViewport_OverscanSettings& DestOverscanSettings = InDestViewportProxy->GetRenderSettings_RenderThread().TileSettings.GetOverscanSettings();
+
+	// Check if we can apply tile edge blending for dest viewport
+	bool bApplyTileEdgeBlend = DestOverscanSettings.bApplyTileEdgeBlend
+		&& TileEdgeBlendMode != EDisplayClusterRenderTileEdgeBlendMode::None;
+	
+	// If so, get input and output margins.
+	FIntMarginSet InputRectEdgeBlendMargins;
+	FIntMarginSet OutputRectEdgeBlendMargins;
+	if (bApplyTileEdgeBlend)
+	{
+		// Clamp to 0%..100%: [0..1]
+		const float OverscanPercentage = FMath::Clamp(DestOverscanSettings.TileEdgeBlendPercentage, 0.0f, 1.0f);
+
+		// Use percentage of overscan
+		InputRectEdgeBlendMargins = (FMarginSet(static_cast<FIntMarginSet>(OverscanRuntimeSettings.OverscanPixels)) * OverscanPercentage).GetCeilToInt();
+		OutputRectEdgeBlendMargins = (FMarginSet(static_cast<FIntMarginSet>(OverscanRuntimeSettings.BaseOverscanPixels)) * OverscanPercentage).GetCeilToInt();
+
+		// Per-tile adjustments: Optimize overscan values for edge tiles.
+		{
+			using EMarginSide = UE::Math::EMarginSetSideIndex;
+			auto OptimizeSize = [&](const EMarginSide InSideIndex)
+				{
+					InputRectEdgeBlendMargins[InSideIndex] = 0;
+					OutputRectEdgeBlendMargins[InSideIndex] = 0;
+				};
+
+			if (InTilePos.X == 0)
+			{
+				OptimizeSize(EMarginSide::Left);
+			}
+			if (InTilePos.Y == 0)
+			{
+				OptimizeSize(EMarginSide::Top);
+			}
+			if (InTilePos.X == (InTileSize.X - 1))
+			{
+				OptimizeSize(EMarginSide::Right);
+			}
+			if (InTilePos.Y == (InTileSize.Y - 1))
+			{
+				OptimizeSize(EMarginSide::Bottom);
+			}
+		}
+
+		// check if margins not empty
+		if (InputRectEdgeBlendMargins.IsZero() || OutputRectEdgeBlendMargins.IsZero())
+		{
+			// clear margins and avoid edge blending
+			InputRectEdgeBlendMargins = 0;
+			OutputRectEdgeBlendMargins = 0;
+			bApplyTileEdgeBlend = false;
+		}
+	}
 
 	const TArray<FDisplayClusterViewport_Context>& DestContexts = InDestViewportProxy->GetContexts_RenderThread();
 	const TArray<FDisplayClusterViewport_Context>& SrcContexts = Contexts;
@@ -302,54 +419,108 @@ void FDisplayClusterViewportProxy::ImplResolveTileResource_RenderThread(FRHIComm
 
 				Output.Rect = SrcContexts[ContextNum].TileDestRect;
 
+				// By default, we just copy part of the tile texture into dest.
+				EDisplayClusterShaderTextureUtilsFlags Flags = EDisplayClusterShaderTextureUtilsFlags::None;
+
 				if (GDisplayClusterRenderTileBorder > 0)
 				{
 					// The maximum border is 1/4 of the minimum side of the rectangle.
 					const int32 MaxBorderSize = FMath::Min(Input.Rect.Size().GetMin(), Output.Rect.Size().GetMin()) / 4;
 					const int32 TileBorderSize = FMath::Min(GDisplayClusterRenderTileBorder, MaxBorderSize);
 
-					// Shows borders for internal areas only
-					FIntRect SubRect(FIntPoint::ZeroValue, FIntPoint::ZeroValue);
-					if (RenderSettings.TileSettings.GetPos().X > 0)
+					FIntMarginSet InputBorderMargins = 0;
+					if (InTilePos.X > 0)
 					{
-						SubRect.Min.X = TileBorderSize;
+						InputBorderMargins.Left = TileBorderSize;
 					}
-					if (RenderSettings.TileSettings.GetPos().Y > 0)
+					if (InTilePos.Y > 0)
 					{
-						SubRect.Min.Y = TileBorderSize;
+						InputBorderMargins.Top = TileBorderSize;
 					}
-					if ((RenderSettings.TileSettings.GetPos().X + 1) < RenderSettings.TileSettings.GetSize().X)
+					if ((InTilePos.X + 1) < InTileSize.X)
 					{
-						SubRect.Max.X = TileBorderSize;
+						InputBorderMargins.Right = TileBorderSize;
 					}
-					if ((RenderSettings.TileSettings.GetPos().Y + 1) < RenderSettings.TileSettings.GetSize().Y)
+					if ((InTilePos.Y + 1) < InTileSize.Y)
 					{
-						SubRect.Max.Y = TileBorderSize;
+						InputBorderMargins.Bottom = TileBorderSize;
 					}
+
+					// Scale border margins from input rect space to output rect space.
+					// Falls back to (1,1) if input size is zero (avoid division by zero).
+					const FVector2D Scale =
+						(Input.Rect.Size().GetMin() > 0)
+						? FVector2D(Output.Rect.Size()) / Input.Rect.Size()
+						: FVector2D(1.f, 1.f);
+
+					const FIntMarginSet OutputBorderMargins = (FMarginSet(InputBorderMargins) * Scale).GetRoundToInt();
 
 					// Set rect smaller to show gaps between tiles:
-					Input.Rect.Min.X += SubRect.Min.X;
-					Input.Rect.Min.Y += SubRect.Min.Y;
-					Input.Rect.Max.X -= SubRect.Min.X + SubRect.Max.X;
-					Input.Rect.Max.Y -= SubRect.Min.Y + SubRect.Max.Y;
+					InputBorderMargins.ApplyClampedInsetToRect(Input.Rect);
+					OutputBorderMargins.ApplyClampedInsetToRect(Output.Rect);
+				}
+				// When we don't need to show tile borders, we can blend them together
+				else if (bApplyTileEdgeBlend)
+				{
+					// Configure rendering flags that define how tile edge blending is applied
+					switch (TileEdgeBlendMode)
+					{
+					case EDisplayClusterRenderTileEdgeBlendMode::Smooth:
+						// Enables smooth (cubic Hermite) alpha feathering(fade - out) on all sides of the rectangle.
+						// When set, alpha transitions smoothly from opaque to transparent along each edge using a smoothstep(S - curve) function.
+						Flags |= EDisplayClusterShaderTextureUtilsFlags::EnableSmoothAlphaFeather;
+						break;
 
-					Output.Rect.Min.X += SubRect.Min.X;
-					Output.Rect.Min.Y += SubRect.Min.Y;
-					Output.Rect.Max.X -= SubRect.Min.X + SubRect.Max.X;
-					Output.Rect.Max.Y -= SubRect.Min.Y + SubRect.Max.Y;
+					case EDisplayClusterRenderTileEdgeBlendMode::Linear:
+						// Applies a linear alpha fade(feathering) to all edges of the rectangle.
+						Flags |= EDisplayClusterShaderTextureUtilsFlags::EnableLinearAlphaFeather;
+						break;
+
+					default:
+						check(false); // This case indicates an invalid value and should not occur if bApplyTileEdgeBlend was validated beforehand.
+						break;
+					};
+
+					// Add margins to input and output rects
+					InputRectEdgeBlendMargins.ApplyExpandToRect(Input.Rect);
+					OutputRectEdgeBlendMargins.ApplyExpandToRect(Output.Rect);
 				}
 
 				// Copy texture region
 				TextureUtils->ResolveTextureContext(
-					EDisplayClusterShaderTextureUtilsFlags::DisableResampleShader,
+					{ Flags,  InputRectEdgeBlendMargins * 2},
 					Input, Output);
 			});
 }
 
 void FDisplayClusterViewportProxy::CleanupResources_RenderThread(FRHICommandListImmediate& RHICmdList) const
 {
-	// Since the RTT is reused through frames, in case we need to show a black border between viewport tiles, we must fill the original viewport with this colour.
-	if (GDisplayClusterRenderTileBorder > 0 && RenderSettings.TileSettings.GetType() == EDisplayClusterViewportTileType::Source)
+	bool bShouldCleanupRTT = false;
+
+	/**
+	 * Tile viewport rules:
+	 * The [EDisplayClusterViewportTileType::Source] tile viewport represents the destination surface where all tiles
+	 * are composed and blended together into the final frame.
+	 */
+	if (RenderSettings.TileSettings.GetType() == EDisplayClusterViewportTileType::Source)
+	{
+		if (GDisplayClusterRenderTileBorder > 0)
+		{
+			// Since the RTT is reused through frames, in case we need to show a black border between viewport tiles,
+			// we must fill the original viewport with this colour.
+			bShouldCleanupRTT = true;
+		}
+
+		// Check if this viewport applies blending between tiles.
+		if (RenderSettings.TileSettings.GetOverscanSettings().bApplyTileEdgeBlend)
+		{
+			// Blending assumes the underlying surface is black.
+			// Tiles are composited on top of each other across multiple render passes.
+			bShouldCleanupRTT = true;
+		}
+	}
+
+	if(bShouldCleanupRTT)
 	{
 		TArray<FRHITexture*> RenderTargets;
 		if (GetResources_RenderThread(EDisplayClusterViewportResourceType::InternalRenderTargetEntireRectResource, RenderTargets))

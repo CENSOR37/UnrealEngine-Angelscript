@@ -56,8 +56,20 @@
 #include "Rendering/SkeletalMeshHalfEdgeBufferAccessor.h"
 #include "SkinnedMeshComponentHelper.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(SkinnedMeshComponent)
+
 DEFINE_LOG_CATEGORY_STATIC(LogSkinnedMeshComp, Log, All);
 #define LOCTEXT_NAMESPACE "SkinnedMeshComponent"
+
+#if !UE_BUILD_SHIPPING
+int32 GSkeletalMeshForceLOD = -1;
+FAutoConsoleVariableRef CVarSkeletalMeshForceLOD(
+	TEXT("r.SkeletalMeshForceLOD"),
+	GSkeletalMeshForceLOD,
+	TEXT("Forces LOD"),
+	ECVF_Default
+	);
+#endif
 
 int32 GSkeletalMeshLODBias = 0;
 FAutoConsoleVariableRef CVarSkeletalMeshLODBias(
@@ -600,8 +612,8 @@ FPrimitiveSceneProxy* USkinnedMeshComponent::CreateSceneProxy()
 		{
 			if (MeshObject->IsNaniteMesh())
 			{
-				const FSkeletalMeshObjectNanite* NaniteMeshObject = static_cast<const FSkeletalMeshObjectNanite*>(MeshObject);
-				Result = ::new Nanite::FSkinnedSceneProxy(NaniteMeshObject->GetMaterials(), this, SkelMeshRenderData);
+				check(MeshObject->GetNaniteMaterials());
+				Result = ::new Nanite::FSkinnedSceneProxy(*MeshObject->GetNaniteMaterials(), this, SkelMeshRenderData);
 			}
 			else
 			{
@@ -1066,7 +1078,7 @@ void USkinnedMeshComponent::CreateRenderState_Concurrent(FRegisterComponentConte
 		if (GetSkinnedAsset() && FApp::CanEverRender() && ShouldComponentAddToScene())
 		{
 			FSkinnedMeshStaticState Ss;
-			Ss.SetMaterialRelevance(GetMaterialRelevance(ERHIFeatureLevel::SM6).Raw);
+			Ss.SetMaterialRelevance(GetMaterialRelevance(GetFeatureLevelShaderPlatform_Checked(ERHIFeatureLevel::SM6)).Raw);
 			FSkinnedMeshDynamicState Ds;
 			Ds.SetTransform(GetOrCreateTransformHandle());
 			Ds.SetSkinnedAsset(GetSkinnedAsset());
@@ -1468,6 +1480,14 @@ void USkinnedMeshComponent::PostEditChangeProperty(FPropertyChangedEvent& Proper
 			MeshDeformerInstanceSettings = ActiveMeshDeformer ? ActiveMeshDeformer->CreateSettingsInstance(this) : nullptr;
 		}
 	}
+
+	if (PropertyChangedEvent.ChangeType == EPropertyChangeType::Unspecified)
+	{
+		// NOTE: From 5.8, this call has been simplified and moved to PostEditUndo in USkinnedMeshComponent.
+		// If the PropertyChangedEvent is not a specified change, it may have originated from a transaction such as undo or MU. 
+		// Therefore, make sure that any socket attachments are up to date.
+		UpdateCachedSocketAttachmentFlag();
+	}
 }
 
 EDataValidationResult USkinnedMeshComponent::IsDataValid(class FDataValidationContext& Context) const
@@ -1712,19 +1732,16 @@ void USkinnedMeshComponent::UpdateFollowerComponent()
 // this has to be skeletalmesh material. You can't have more than what SkeletalMesh materials have
 int32 USkinnedMeshComponent::GetNumMaterials() const
 {
-	if (GetSkinnedAsset() && !GetSkinnedAsset()->IsCompiling())
+	if (GetSkinnedAsset())
 	{
 		return GetSkinnedAsset()->GetMaterials().Num();
 	}
+
 	return 0;
 }
 
 void USkinnedMeshComponent::GetPrimitiveStats(FPrimitiveStats& PrimitiveStats) const
 {
-	if (!IsRegistered() || IsCompiling())
-	{
-		return;
-	}
 	const TIndirectArray<FSkeletalMeshLODRenderData>& LODRenderData = GetSkeletalMeshRenderData()->LODRenderData;
 	const TArray<FSkeletalMaterial>& Materials = GetSkinnedAsset()->GetMaterials();
 	PrimitiveStats.LODStats.Reserve(LODRenderData.Num());
@@ -1757,7 +1774,7 @@ UMaterialInterface* USkinnedMeshComponent::GetMaterial(int32 MaterialIndex) cons
 
 int32 USkinnedMeshComponent::GetMaterialIndex(FName MaterialSlotName) const
 {
-	if (GetSkinnedAsset() && !GetSkinnedAsset()->IsCompiling())
+	if (GetSkinnedAsset())
 	{
 		const TArray<FSkeletalMaterial>& SkeletalMeshMaterials = GetSkinnedAsset()->GetMaterials();
 		for (int32 MaterialIndex = 0; MaterialIndex < SkeletalMeshMaterials.Num(); ++MaterialIndex)
@@ -1775,7 +1792,7 @@ int32 USkinnedMeshComponent::GetMaterialIndex(FName MaterialSlotName) const
 TArray<FName> USkinnedMeshComponent::GetMaterialSlotNames() const
 {
 	TArray<FName> MaterialNames;
-	if (GetSkinnedAsset() && !GetSkinnedAsset()->IsCompiling())
+	if (GetSkinnedAsset())
 	{
 		const TArray<FSkeletalMaterial>& SkeletalMeshMaterials = GetSkinnedAsset()->GetMaterials();
 		for (int32 MaterialIndex = 0; MaterialIndex < SkeletalMeshMaterials.Num(); ++MaterialIndex)
@@ -2329,7 +2346,7 @@ bool USkinnedMeshComponent::GetTwistAndSwingAngleOfDeltaRotationFromRefPose(FNam
 
 bool USkinnedMeshComponent::IsSkinCacheAllowed(int32 LodIdx) const
 {
-	if (!GEnableGPUSkinCache)
+	if (!GEnableGPUSkinCache || !GetScene() || !GetScene()->GetGPUSkinCache())
 	{
 		return false;
 	}
@@ -2376,6 +2393,26 @@ bool USkinnedMeshComponent::IsSkinCacheAllowed(int32 LodIdx) const
 		SkinCacheUsage[LodIdx] == ESkinCacheUsage::Enabled;
 
 	return bComponentEnabled;
+}
+
+bool USkinnedMeshComponent::HasMeshDeformer() const
+{
+	return GetActiveMeshDeformers().Deformers.Num() > 0;
+}
+
+bool USkinnedMeshComponent::HasMeshDeformer(int32 LodIdx) const
+{
+	if (!HasMeshDeformer())
+	{
+		return false;
+	}
+
+	const FMeshDeformerSet& Set = GetActiveMeshDeformers();
+	if (!Set.DeformerIndexForLOD.IsValidIndex(LodIdx))
+	{
+		return false;
+	}
+	return Set.DeformerIndexForLOD[LodIdx] != INDEX_NONE;
 }
 
 void USkinnedMeshComponent::GetBoneNames(TArray<FName>& BoneNames)
@@ -4204,7 +4241,12 @@ void USkinnedMeshComponent::SetForcedLOD(int32 InNewForcedLOD)
 int32 USkinnedMeshComponent::GetForcedLOD() const
 {
 PRAGMA_DISABLE_DEPRECATION_WARNINGS
+#if !UE_BUILD_SHIPPING
+	return GSkeletalMeshForceLOD < 0 ? ForcedLodModel : GSkeletalMeshForceLOD + 1; // Add 1 to CVar because requires the return value is 1-based for legacy reasons.
+#else
 	return ForcedLodModel;
+#endif
+
 PRAGMA_ENABLE_DEPRECATION_WARNINGS
 }
 
@@ -5250,12 +5292,15 @@ TArray<FName> USkinnedMeshComponent::GetCurrentSkinWeightProfileLayerNames() con
 		ProfileStack = FSkinWeightProfileStack{CurrentSkinWeightProfileLayers};
 	}
 
+	TArray<FName> ProfileNames;
+	ProfileNames.SetNum(FSkinWeightProfileStack::MaxLayerCount);
+	
 	if (USkinnedAsset* Asset = GetSkinnedAsset())
 	{
 		if (Asset->IsCompiling())
 		{
-			//Return an array with name none entry
-			return { NAME_None };
+			//Return an array with name none entries for all layers
+			return ProfileNames;
 		}
 
 		if (const FSkinWeightProfilesData* ProfileData = Asset->GetSkinWeightProfilesData(GetPredictedLODLevel()))
@@ -5267,8 +5312,6 @@ TArray<FName> USkinnedMeshComponent::GetCurrentSkinWeightProfileLayerNames() con
 		}
 	}
 
-	TArray<FName> ProfileNames;
-	ProfileNames.SetNum(FSkinWeightProfileStack::MaxLayerCount);
 	for (int32 LayerIndex = 0; LayerIndex < FSkinWeightProfileStack::MaxLayerCount; ++LayerIndex)
 	{
 		ProfileNames[LayerIndex] = ProfileStack[LayerIndex];

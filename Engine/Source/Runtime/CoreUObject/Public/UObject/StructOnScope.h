@@ -325,7 +325,7 @@ public:
 			Ar << StructPath;
 			if (!StructPath.IsEmpty())
 			{
-				UScriptStruct* ScriptStructPtr = FindObject<UScriptStruct>(nullptr, *StructPath, false);
+				UScriptStruct* ScriptStructPtr = FindObject<UScriptStruct>(nullptr, *StructPath, EFindObjectFlags::None);
 				if (ScriptStructPtr == nullptr || !ScriptStructPtr->IsChildOf(TBaseStructure<T>::Get()))
 				{
 					Ar.SetError();
@@ -370,7 +370,7 @@ private:
  * @return A TStructOnScope<T> which holds a struct to a newly-constructed U with the specified Args.
  */
 template <typename T, typename U = T, typename... TArgs>
-FORCEINLINE TStructOnScope<T> MakeStructOnScope(TArgs&&... Args)
+inline TStructOnScope<T> MakeStructOnScope(TArgs&&... Args)
 {
 	TStructOnScope<T> Struct;
 	Struct.template InitializeAs<U>(Forward<TArgs>(Args)...);

@@ -2,7 +2,6 @@
 
 #pragma once
 
-#include "CoreTypes.h"
 #include "IPixelStreaming2AudioConsumer.h"
 #include "Templates/PointerVariants.h"
 #include "UObject/Interface.h"
@@ -19,7 +18,7 @@ class UPixelStreaming2AudioSink : public UInterface
  * An "Audio Sink" is an object that receives audio from a singular peer. From here, you can add multiple consumers to
  * output the received audio.
  */
-class PIXELSTREAMING2CORE_API IPixelStreaming2AudioSink
+class IPixelStreaming2AudioSink
 {
 	GENERATED_BODY()
 

@@ -13,18 +13,17 @@
 #include "Logging/StructuredLog.h"
 #include "Misc/CommandLine.h"
 #include "Misc/ConfigCacheIni.h"
+#include "OnDemandHttpClient.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 #include "Serialization/MemoryReader.h"
 #include "Statistics.h"
 #include "Tasks/Task.h"
 
-#if !UE_BUILD_SHIPPING
-#include "Internationalization/Regex.h"
-#endif // !UE_BUILD_SHIPPING
-
 namespace UE::IoStore
 {
+
+extern int32 GIaxHttpVersion;
 
 static int32 GDistributedEndpointTimeout = 30;
 static FAutoConsoleVariableRef CVar_DistributedEndpointTimeout(
@@ -37,12 +36,6 @@ static FDistributionEndpoints::EResult ParseResponse(FIoBuffer, TArray<FString>&
 
 FDistributionEndpoints::EResult FDistributionEndpoints::ResolveEndpoints(const FString& DistributionUrl, TArray<FString>& OutServiceUrls)
 {
-	FEventRef Event;
-	return ResolveEndpoints(DistributionUrl, OutServiceUrls, *Event.Get());
-}
-
-FDistributionEndpoints::EResult FDistributionEndpoints::ResolveEndpoints(const FString& DistributionUrl, TArray<FString>& OutServiceUrls, FEvent& Event)
-{
 	using namespace HTTP;
 
 	TRACE_CPUPROFILER_EVENT_SCOPE(FDistributionEndpoints::ResolveEndpoints);
@@ -54,9 +47,10 @@ FDistributionEndpoints::EResult FDistributionEndpoints::ResolveEndpoints(const F
 	auto OnRequestStatus = [
 		&bHasResponse,
 		&OutServiceUrls,
-		&Event,
 		&Result,
-		Dest=FIoBuffer()
+		bIsChunkedTransfer = false,
+		Dest=FIoBuffer(),
+		Chunk = FIoBuffer()
 		] (const FTicketStatus& Status) mutable
 	{
 		if (Status.GetId() == FTicketStatus::EId::Error)
@@ -73,9 +67,15 @@ FDistributionEndpoints::EResult FDistributionEndpoints::ResolveEndpoints(const F
 
 		if (Status.GetId() == FTicketStatus::EId::Content)
 		{
+			if (bIsChunkedTransfer && Chunk.DataSize() != 0)
+			{
+				Dest = JoinIoBuffers(Dest, Chunk);
+				return;
+			}
+
 			bHasResponse = true;
 			Result = ParseResponse(Dest, OutServiceUrls);
-			Event.Trigger();
+
 			return;
 		}
 
@@ -86,7 +86,8 @@ FDistributionEndpoints::EResult FDistributionEndpoints::ResolveEndpoints(const F
 			return;
 		}
 
-		Response.SetDestination(&Dest);
+		bIsChunkedTransfer = Response.GetContentLength() == -1;
+		Response.SetDestination(bIsChunkedTransfer == false ? &Dest : &Chunk);
 	};
 
 	auto AnsiUrl = StringCast<ANSICHAR>(*DistributionUrl, DistributionUrl.Len());
@@ -97,35 +98,20 @@ FDistributionEndpoints::EResult FDistributionEndpoints::ResolveEndpoints(const F
 		Loop.SetFailTimeout(GDistributedEndpointTimeout * 1000);
 	}
 
-	FEventLoop::FRequestParams RequestParams = { .bAllowChunked = false };
+	FEventLoop::FRequestParams RequestParams = {
+		.bAllowChunked = true,
+		.HttpVersion = (GIaxHttpVersion == 2) ? EHttpVersion::Two : EHttpVersion::One,
+	};
+	if (RequestParams.HttpVersion == EHttpVersion::Two)
+	{
+		RequestParams.VerifyCert = FCertRoots::Default();
+	}
 	FRequest Request = Loop.Get(AnsiUrl, &RequestParams);
-	Request.Header("Accept", "application/json");
+	Request.Header("accept", "application/json");
 	Loop.Send(MoveTemp(Request), OnRequestStatus);
 
 	while (Loop.Tick(-1))
 		;
-
-#if !UE_BUILD_SHIPPING
-	if (FParse::Param(FCommandLine::Get(), TEXT("Ias.SkipDevCDNs")))
-	{
-		FString ConfigRegex;
-		GConfig->GetString(TEXT("Ias"), TEXT("DevelopmentCDNPattern"), ConfigRegex, GEngineIni);
-
-		if(!ConfigRegex.IsEmpty())
-		{
-			FRegexPattern Pattern(ConfigRegex);
-
-			const int32 OriginaNum = OutServiceUrls.Num();
-			OutServiceUrls.SetNum(Algo::StableRemoveIf(OutServiceUrls, [&Pattern](const FString& Entry)
-			{
-				FRegexMatcher Regex = FRegexMatcher(Pattern, Entry);
-				return Regex.FindNext();
-			}));
-
-			UE_LOG(LogIas, Log, TEXT("Removed %d development CDNs from the distributed endpoint list"), OriginaNum - OutServiceUrls.Num());
-		}
-	}
-#endif //!UE_BUILD_SHIPPING
 
 	UE_CLOG(Result == EResult::Success, LogIas, Log, TEXT("Successfully resolved distributed endpoint '%s' %d urls found"), *DistributionUrl, OutServiceUrls.Num());
 	UE_CLOG(Result != EResult::Success, LogIas, Log, TEXT("Failed to resolve distributed endpoint '%s'"), *DistributionUrl);

@@ -38,7 +38,7 @@
 #include "UObject/NameTypes.h"
 #include "UObject/UnrealNames.h"
 #include "Widgets/Images/SImage.h"
-#include "Widgets/Input/SComboButton.h"
+#include "Widgets/Input/SButton.h"
 #include "Widgets/Notifications/SNotificationList.h"
 #include "Widgets/SBoxPanel.h"
 #include "Widgets/SOverlay.h"
@@ -52,124 +52,70 @@ struct FSlateBrush;
 #define LOCTEXT_NAMESPACE "EditorPerformance"
 
 
-TSharedRef<FUICommandList> FEditorPerformanceStatusBarMenuCommands::ActionList(new FUICommandList());
-
-FEditorPerformanceStatusBarMenuCommands::FEditorPerformanceStatusBarMenuCommands()
-	: TCommands<FEditorPerformanceStatusBarMenuCommands>
-	(
-		"EditorPerformanceSettings",
-		LOCTEXT("Editor Performance", "Editor Performance"),
-		"LevelEditor",
-		FAppStyle::GetAppStyleSetName()
-		)
-{}
-
-void FEditorPerformanceStatusBarMenuCommands::RegisterCommands()
-{
-	UI_COMMAND(ChangeSettings, "Change Performance Settings", "Opens the Editor Performance Settings.", EUserInterfaceActionType::Button, FInputChord());
-	UI_COMMAND(ViewPerformanceReport, "View Performance Report", "Opens the Editor Performance Report panel.", EUserInterfaceActionType::Button, FInputChord());
-
-	ActionList->MapAction(
-		ChangeSettings,
-		FExecuteAction::CreateStatic(&FEditorPerformanceStatusBarMenuCommands::ChangeSettings_Clicked)
-	);
-
-	ActionList->MapAction(
-		ViewPerformanceReport,
-		FExecuteAction::CreateStatic(&FEditorPerformanceStatusBarMenuCommands::ViewPerformanceReport_Clicked)
-	);
-} 
-
-void FEditorPerformanceStatusBarMenuCommands::ChangeSettings_Clicked()
-{
-	FModuleManager::LoadModuleChecked<ISettingsModule>("Settings").ShowViewer("Editor", "General", "EditorPerformanceSettings");
-}
-
-void FEditorPerformanceStatusBarMenuCommands::ViewPerformanceReport_Clicked()
+FReply SEditorPerformanceStatusBarWidget::ViewPerformanceReport_Clicked()
 {
 	FModuleManager::LoadModuleChecked<FEditorPerformanceModule>("EditorPerformance").ShowPerformanceReportTab();
-}
 
-TSharedRef<SWidget> SEditorPerformanceStatusBarWidget::CreateStatusBarMenu()
-{
-	UToolMenu* Menu = UToolMenus::Get()->RegisterMenu("StatusBar.ToolBar.EditorPerformance", NAME_None, EMultiBoxType::Menu, false);
-
-	{
-		FToolMenuSection& Section = Menu->AddSection("PerformanceSettingsSection", LOCTEXT("PerformanceSettingsSection", "Settings"));
-
-		Section.AddMenuEntry(
-			FEditorPerformanceStatusBarMenuCommands::Get().ChangeSettings,
-			TAttribute<FText>(),
-			TAttribute<FText>(),
-			FSlateIcon(FAppStyle::GetAppStyleSetName(), "EditorPerformance.Settings")
-		);
-	}
-
-	{
-		FToolMenuSection& Section = Menu->AddSection("PerformanceReportSection", LOCTEXT("PerformanceReportSection", "Panels"));
-
-		Section.AddMenuEntry(
-			FEditorPerformanceStatusBarMenuCommands::Get().ViewPerformanceReport,
-			TAttribute<FText>(),
-			TAttribute<FText>(),
-			FSlateIcon(FAppStyle::GetAppStyleSetName(), "EditorPerformance.Report.Panel")
-		);
-	}
-
-	return UToolMenus::Get()->GenerateWidget("StatusBar.ToolBar.EditorPerformance", FToolMenuContext(FEditorPerformanceStatusBarMenuCommands::ActionList));
+	return FReply::Handled();
 }
 
 void SEditorPerformanceStatusBarWidget::Construct(const FArguments& InArgs)
 {
 	this->ChildSlot
 		[
-			SNew(SComboButton)
-			.ContentPadding(FMargin(6.0f, 0.0f))
-			.MenuPlacement(MenuPlacement_AboveAnchor)
-			.ComboButtonStyle(&FAppStyle::Get().GetWidgetStyle<FComboButtonStyle>("SimpleComboButton"))
-			.ButtonContent()
+			SNew(SButton)
+			.ButtonStyle(&FAppStyle::Get().GetWidgetStyle<FButtonStyle>("StatusBar.StatusBarButton"))
+			.Content()
 			[
-
-				SNew(SHorizontalBox)
-				+ SHorizontalBox::Slot()
-				.AutoWidth()
-				.VAlign(VAlign_Center)
-				.Padding(0, 0, 3, 0)
+				SNew(SBox)
+				.HAlign(HAlign_Fill)
+				.Padding(6.f, 0.f)
 				[
-					SNew(SOverlay)
-					+ SOverlay::Slot()
-					.HAlign(HAlign_Center)
-					.VAlign(VAlign_Top)
-				[
-					SNew(SImage)
-					.ColorAndOpacity_Lambda([this] { return GetStatusIconColor(); })
-					.Image_Lambda([this] { return GetStatusIcon(); })
-					.ToolTipText_Lambda([this] { return GetStatusToolTipText(); })
+					SNew(SHorizontalBox)
+					+SHorizontalBox::Slot()
+					.AutoWidth()
+					.VAlign(VAlign_Center)
+					.Padding(0.f, 0.f, 3.f, 0.f)
+					[
+						SNew(SOverlay)
+						+SOverlay::Slot()
+						.HAlign(HAlign_Center)
+						.VAlign(VAlign_Center)
+						[
+							SNew(SImage)
+							.ColorAndOpacity(FSlateColor::UseForeground())
+							.Image_Lambda([this] { return GetStatusIcon(); })
+							.ToolTipText_Lambda([this] { return GetStatusToolTipText(); })
+						]
+						+ SOverlay::Slot()
+						.HAlign(HAlign_Center)
+						.VAlign(VAlign_Center)
+						[
+							SNew(SImage)
+							.ColorAndOpacity(FSlateColor::UseForeground())
+							.Image_Lambda([this] { return GetStatusBadgeIcon(); })
+						]
+					]
+					+SHorizontalBox::Slot()
+					.FillWidth(1.f)
+					.VAlign(VAlign_Center)
+					[
+						SNew(STextBlock)
+						.Text(LOCTEXT("Diagnostics", "Diagnostics"))
+					]
 				]
 			]
-
-			+ SHorizontalBox::Slot()
-				.AutoWidth()
-				.VAlign(VAlign_Center)
-				.Padding(0, 0, 10, 0)
-				[
-					SNew(STextBlock)
-					.Text_Lambda([this] { return GetTitleText(); })
-					.ToolTipText_Lambda([this] { return GetStatusToolTipText(); })
-				]
-	]
-	.OnGetMenuContent(FOnGetContent::CreateRaw(this, &SEditorPerformanceStatusBarWidget::CreateStatusBarMenu))
+			.OnClicked(FOnClicked::CreateStatic(&SEditorPerformanceStatusBarWidget::ViewPerformanceReport_Clicked))
 		];
 
-	RegisterActiveTimer(5.0f, FWidgetActiveTimerDelegate::CreateSP(this, &SEditorPerformanceStatusBarWidget::UpdateState));
-
-
+	FEditorPerformanceModule& EditorPerfModule = FModuleManager::LoadModuleChecked<FEditorPerformanceModule>("EditorPerformance");
+	EditorPerfModule.GetOnPerformanceStateChanged().AddSP(this, &SEditorPerformanceStatusBarWidget::UpdateState);
 }
 
-EActiveTimerReturnType SEditorPerformanceStatusBarWidget::UpdateState(double InCurrentTime, float InDeltaTime)
+void SEditorPerformanceStatusBarWidget::UpdateState()
 {
 	EditorPerformanceState = EEditorPerformanceState::Good;
-	EditorPerformanceStateMessage = LOCTEXT("EditorPerfMesssageGood", "Good");
+	EditorPerformanceStateMessage = LOCTEXT("ToolTipMessageGood", "Nothing to report.");
 
 	FEditorPerformanceModule& EditorPerfModule = FModuleManager::LoadModuleChecked<FEditorPerformanceModule>("EditorPerformance");
 
@@ -177,7 +123,7 @@ EActiveTimerReturnType SEditorPerformanceStatusBarWidget::UpdateState(double InC
 
 	WarningCount = 0;
 
-	EditorPerfModule.UpdateKPIs(InDeltaTime);
+	FText NotificationTitle;
 
 	// Check for KPIs that have exceeded their value
 	for (FKPIValues::TConstIterator It(EditorPerfModule.GetKPIRegistry().GetKPIValues()); It; ++It)
@@ -186,21 +132,34 @@ EActiveTimerReturnType SEditorPerformanceStatusBarWidget::UpdateState(double InC
 
 		if (KPIValue.GetState() == FKPIValue::Bad)
 		{
-			// Currently exceeding the threshold	
-			EditorPerformanceState = EEditorPerformanceState::Warnings;
-
 			if (EditorPerformanceSettings)
 			{
-				if (EditorPerformanceSettings->NotificationList.Find(KPIValue.Path) != INDEX_NONE && AcknowledgedNotifications.Find(KPIValue.Path) == INDEX_NONE && CurrentNotificationName.IsNone())
+				if (EditorPerformanceSettings->NotifyList.Find(KPIValue.Path) != INDEX_NONE)
 				{
-					CurrentNotificationMessage = FText::FromString(*FString::Printf(TEXT("%s - %s was %s but should be %s than %s"),
-						*KPIValue.Category.ToString(),
-						*KPIValue.Name.ToString(),
-						*FKPIValue::GetValueAsString(KPIValue.CurrentValue, KPIValue.DisplayType),
-						*FKPIValue::GetComparisonAsPrettyString(KPIValue.Compare),
-						*FKPIValue::GetValueAsString(KPIValue.ThresholdValue, KPIValue.DisplayType)));
+					// Turn into a warning state if the user wants to be notified	
+					EditorPerformanceState = EEditorPerformanceState::Warnings;
 
-					CurrentNotificationName = KPIValue.Path;
+					if (AcknowledgedNotifications.Find(KPIValue.Path) == INDEX_NONE && CurrentNotificationName.IsNone())
+					{
+						NotificationTitle = KPIValue.DisplayName;
+
+						FKPIHint Hint;
+						if (EditorPerfModule.GetKPIRegistry().GetKPIHint(KPIValue.Id, Hint))
+						{
+							CurrentNotificationMessage = Hint.Message;
+						}
+						else
+						{
+							CurrentNotificationMessage = FText::FromString(*FString::Printf(TEXT("%s - %s was %s but should be %s %s"),
+								*KPIValue.Category.ToString(),
+								*KPIValue.Name.ToString(),
+								*FKPIValue::GetValueAsString(KPIValue.CurrentValue, KPIValue.DisplayType, KPIValue.CustomDisplayValueGetter),
+								*FKPIValue::GetComparisonAsPrettyString(KPIValue.Compare),
+								*FKPIValue::GetValueAsString(KPIValue.ThresholdValue.GetValue(), KPIValue.DisplayType, KPIValue.CustomDisplayValueGetter)));
+						}
+
+						CurrentNotificationName = KPIValue.Path;
+					}
 				}
 			}
 
@@ -211,76 +170,107 @@ EActiveTimerReturnType SEditorPerformanceStatusBarWidget::UpdateState(double InC
 			// No longer exceeding threshold, so no need to acknowledge the last time it was raised to the user
 			// There may be subsequent times that this same KPI is exceeded this session so we may want to alert the user again
 			AcknowledgedNotifications.Remove(KPIValue.Path);
+
+			if (CurrentNotificationName == KPIValue.Path)
+			{
+				CurrentNotificationName = FName();
+			}
 		}
 	}
 
 	if (WarningCount > 0)
 	{
-		if (WarningCount == 1)
-		{
-			EditorPerformanceStateMessage = FText::FromString(*FString::Printf(TEXT("There Is 1 Warning.\n\nView Performance Report For Details.")));
-		}
-		else
-		{
-			EditorPerformanceStateMessage = FText::FromString(*FString::Printf(TEXT("There Are %d Warnings.\n\nView Performance Report For Details."), WarningCount));
-		}
+		EditorPerformanceStateMessage = LOCTEXT("ToolTipWarning", "Warning. View report for details.");
 	}
 
-	if (EditorPerformanceSettings && EditorPerformanceSettings->bEnableNotifications)
-	{
-		if (CurrentNotificationName.IsNone() == false)
-		{	
-			if (NotificationItem.IsValid() == false || NotificationItem->GetCompletionState() == SNotificationItem::CS_None)
-			{
-				FNotificationInfo Info(LOCTEXT("NotificationTitle", "Editor Performance Warning"));
+	if (CurrentNotificationName.IsNone() == false && EditorPerformanceSettings && EditorPerformanceSettings->bEnableNotifications)
+	{	
+		if (NotificationItem.IsValid() == false || NotificationItem->GetCompletionState() == SNotificationItem::CS_None)
+		{
+			FNotificationInfo Info(FText::Format(LOCTEXT("NotificationTitle", "{0} Warning"), NotificationTitle));
 
-				Info.SubText= CurrentNotificationMessage;
-				Info.bUseSuccessFailIcons = true;
-				Info.bFireAndForget = false;
-				Info.bUseThrobber = true;
-				Info.FadeOutDuration = 1.0f;
-				Info.ExpireDuration = 0.0f;
+			Info.SubText = CurrentNotificationMessage;
+			Info.bUseSuccessFailIcons = true;
+			Info.bFireAndForget = false;
+			Info.bUseThrobber = true;
+			Info.FadeOutDuration = 1.0f;
+			Info.ExpireDuration = 0.0f;
 
-				// No existing notification or the existing one has finished
-				TPromise<TWeakPtr<SNotificationItem>> AcknowledgeNotificationPromise;
+			// No existing notification or the existing one has finished
+			TPromise<TWeakPtr<SNotificationItem>> AcknowledgeNotificationPromise;
 
-				Info.ButtonDetails.Add(FNotificationButtonInfo(LOCTEXT("AcknowledgeNotificationButton", "Dismiss"), FText(), FSimpleDelegate::CreateLambda([NotificationFuture = AcknowledgeNotificationPromise.GetFuture().Share(),this]()
+			Info.ButtonDetails.Add(FNotificationButtonInfo(LOCTEXT("AcknowledgeNotificationButton", "Dismiss"), FText(), FSimpleDelegate::CreateLambda([NotificationFuture = AcknowledgeNotificationPromise.GetFuture().Share(),this]()
+				{
+					// User has acknowledged this warning
+					TWeakPtr<SNotificationItem> NotificationPtr = NotificationFuture.Get();
+					if (TSharedPtr<SNotificationItem> Notification = NotificationPtr.Pin())
 					{
-						// User has acknowledged this warning
-						TWeakPtr<SNotificationItem> NotificationPtr = NotificationFuture.Get();
-						if (TSharedPtr<SNotificationItem> Notification = NotificationPtr.Pin())
+						Notification->SetCompletionState(SNotificationItem::CS_None);
+						Notification->ExpireAndFadeout();
+					}
+
+					AcknowledgedNotifications.Add(CurrentNotificationName);
+					CurrentNotificationName = FName();
+
+				}), SNotificationItem::ECompletionState::CS_Fail));
+
+			// Add a "Don't show this again" option
+			Info.CheckBoxState = TAttribute<ECheckBoxState>::CreateLambda([CurrentNotificationName=this->CurrentNotificationName]()
+				{
+					if (CurrentNotificationName.IsNone() == false)
+					{
+						if (const UEditorPerformanceSettings* EditorPerformanceSettings = GetDefault<UEditorPerformanceSettings>())
 						{
-							Notification->SetCompletionState(SNotificationItem::CS_None);
-							Notification->ExpireAndFadeout();
+							return EditorPerformanceSettings->NotifyList.Contains(CurrentNotificationName) ? ECheckBoxState::Unchecked : ECheckBoxState::Checked;
+						}
+					}
+
+					return ECheckBoxState::Unchecked;
+				});
+			Info.CheckBoxStateChanged = FOnCheckStateChanged::CreateLambda([CurrentNotificationName=this->CurrentNotificationName](ECheckBoxState NewState)
+				{
+					if (CurrentNotificationName.IsNone())
+					{
+						return;
+					}
+
+					if (UEditorPerformanceSettings* EditorPerformanceSettings = GetMutableDefault<UEditorPerformanceSettings>())
+					{
+						switch (NewState)
+						{
+							case ECheckBoxState::Checked:
+								EditorPerformanceSettings->NotifyList.Remove(CurrentNotificationName);
+								break;
+							case ECheckBoxState::Unchecked:
+								EditorPerformanceSettings->NotifyList.AddUnique(CurrentNotificationName);
+								break;
+							default:
+								break;
 						}
 
-						AcknowledgedNotifications.Add(CurrentNotificationName);
-						CurrentNotificationName = FName();
+						EditorPerformanceSettings->PostEditChange();
+						EditorPerformanceSettings->SaveConfig();
+					}
+				});
+			Info.CheckBoxText = LOCTEXT("DontShowThisAgainCheckBoxMessage", "Don't show this again");
 
-					}), SNotificationItem::ECompletionState::CS_Fail));
 
-				// Create the notification item
-				NotificationItem = FSlateNotificationManager::Get().AddNotification(Info);
+			// Create the notification item
+			NotificationItem = FSlateNotificationManager::Get().AddNotification(Info);
 
-				if (NotificationItem.IsValid())
-				{
-					AcknowledgeNotificationPromise.SetValue(NotificationItem);
-					NotificationItem->SetCompletionState(SNotificationItem::CS_Fail);
-				}
+			if (NotificationItem.IsValid())
+			{
+				AcknowledgeNotificationPromise.SetValue(NotificationItem);
+				NotificationItem->SetCompletionState(SNotificationItem::CS_Fail);
 			}
 		}
 	}
-	else
+	// No longer any warnings so kill any existing notifications
+	else if (NotificationItem.IsValid())
 	{
-		// No longer any warnings so kill any existing notifications
-		if (NotificationItem.IsValid())
-		{
-			NotificationItem->SetCompletionState(SNotificationItem::CS_None);
-			NotificationItem->ExpireAndFadeout();
-		}
+		NotificationItem->SetCompletionState(SNotificationItem::CS_None);
+		NotificationItem->ExpireAndFadeout();
 	}
-
-	return EActiveTimerReturnType::Continue;
 }
 
 const FSlateBrush* SEditorPerformanceStatusBarWidget::GetStatusIcon() const
@@ -290,46 +280,36 @@ const FSlateBrush* SEditorPerformanceStatusBarWidget::GetStatusIcon() const
 		default:
 		case EEditorPerformanceState::Good:
 		{
-			return FAppStyle::Get().GetBrush("EditorPerformance.Notification.Good");
+			return FAppStyle::Get().GetBrush("EditorDiagnostics.StatusBar.Icon");
 		}
 
 		case EEditorPerformanceState::Warnings:
 		{
-			return FAppStyle::Get().GetBrush("EditorPerformance.Notification.Warning");
+			return FAppStyle::Get().GetBrush("EditorDiagnostics.StatusBar.BadgeBG");
 		}
 	}
 }
 
-const FSlateColor SEditorPerformanceStatusBarWidget::GetStatusIconColor() const
+const FSlateBrush* SEditorPerformanceStatusBarWidget::GetStatusBadgeIcon() const
 {
 	switch (EditorPerformanceState)
 	{
 		default:
 		case EEditorPerformanceState::Good:
 		{
-			return FLinearColor::White; 
+			return FAppStyle::Get().GetBrush("NoBrush");
 		}
 
 		case EEditorPerformanceState::Warnings:
 		{
-			return FLinearColor::White;
+			return FAppStyle::Get().GetBrush("EditorDiagnostics.StatusBar.WarningBadge");
 		}
 	}
 }
 
 FText SEditorPerformanceStatusBarWidget::GetStatusToolTipText() const
 {
-	return EditorPerformanceStateMessage;
-}
-
-FText SEditorPerformanceStatusBarWidget::GetTitleText() const
-{
-	return LOCTEXT("EditorPerformanceToolBarName", "Performance");
-}
-
-FText SEditorPerformanceStatusBarWidget::GetTitleToolTipText() const
-{
-	return GetTitleText();
+	return FText::Format(LOCTEXT("ToolTipFormat", "Editor Diagnostics: {0}"), EditorPerformanceStateMessage);
 }
 
 #undef LOCTEXT_NAMESPACE

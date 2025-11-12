@@ -17,6 +17,7 @@
 #include "Iris/ReplicationSystem/ReplicationSystem.h"
 
 #include "Net/Core/Misc/ResizableCircularQueue.h"
+#include "Misc/Optional.h"
 
 namespace UE::Net
 {
@@ -99,16 +100,19 @@ public:
 		uint32 MaxReplicatedObjectCount = 0;
 		uint32 InitialNetObjectListCount = 0;
 		uint32 NetObjectListGrowCount = 0;
+		bool bUseRemoteObjectReferences = false;
+		bool bAllowParallelTasks = false;
+		TOptional<bool> bAllowMinimalUpdateIfNoConnections;
 	};
 
 	enum EDelaySetup { DelaySetup=0 };
 
 public:
-	FReplicationSystemTestNode(bool bIsServer, const TCHAR* Name);
+	FReplicationSystemTestNode(bool bIsServer, const TCHAR* Name, const FReplicationSystemTestNode::FReplicationSystemParamsOverride* ParamsOverride = nullptr);
 	explicit FReplicationSystemTestNode(FReplicationSystemTestNode::EDelaySetup);
 	virtual ~FReplicationSystemTestNode();
 
-	void Setup(bool bIsServer, const TCHAR* Name, FReplicationSystemTestNode::FReplicationSystemParamsOverride* ParamsOverride=nullptr);
+	void Setup(bool bIsServer, const TCHAR* Name, const FReplicationSystemTestNode::FReplicationSystemParamsOverride* ParamsOverride=nullptr);
 
 	template<typename T>
 	T* CreateObject()
@@ -127,7 +131,23 @@ public:
 	}
 
 	template<typename T>
-	T* CreateSubObject(FNetRefHandle OwnerHandle, FNetRefHandle InsertRelativeToSubObjectHandle = FNetRefHandle::GetInvalid(), UReplicationBridge::ESubObjectInsertionOrder InsertionOrder = UReplicationBridge::ESubObjectInsertionOrder::None)
+	T* CreateObjectWithParams(const UObjectReplicationBridge::FRootObjectReplicationParams& Params)
+	{
+		T* CreatedObject = NewObject<T>();
+		if (Cast<UReplicatedTestObject>(CreatedObject))
+		{
+			CreatedObjects.Add(TStrongObjectPtr<UObject>(CreatedObject));
+
+			// Add it to the bridge for replication
+			ReplicationBridge->BeginReplication(CreatedObject, Params);
+	
+			return CreatedObject;
+		}
+		return nullptr;
+	}
+
+	template<typename T>
+	T* CreateSubObject(FNetRefHandle OwnerHandle, FNetRefHandle InsertRelativeToSubObjectHandle = FNetRefHandle::GetInvalid(), UE::Net::ESubObjectInsertionOrder InsertionOrder = UE::Net::ESubObjectInsertionOrder::None)
 	{
 		T* CreatedObject = NewObject<T>();
 		if (Cast<UReplicatedTestObject>(CreatedObject))
@@ -222,7 +242,7 @@ public:
 class FReplicationSystemTestServer : public FReplicationSystemTestNode
 {
 public:
-	explicit FReplicationSystemTestServer(const TCHAR* Name);
+	explicit FReplicationSystemTestServer(const TCHAR* Name, const FReplicationSystemTestNode::FReplicationSystemParamsOverride* ParamsOverride = nullptr);
 	explicit FReplicationSystemTestServer(FReplicationSystemTestNode::EDelaySetup Delay) : FReplicationSystemTestNode(Delay) {}
 
 	// Send data and deliver to the client if bDeliver is true
@@ -260,6 +280,7 @@ protected:
 	FNetTokenDataStoreTestUtil NetTokenDataStoreUtil;
 	FReplicationSystemTestServer* Server;
 	TArray<FReplicationSystemTestClient*> Clients;
+	FReplicationSystemTestNode::FReplicationSystemParamsOverride ServerParamsOverride;
 };
 
 }

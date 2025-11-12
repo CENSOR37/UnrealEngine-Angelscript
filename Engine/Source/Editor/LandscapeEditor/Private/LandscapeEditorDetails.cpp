@@ -126,7 +126,7 @@ void FLandscapeEditorDetails::CustomizeDetails(IDetailLayoutBuilder& DetailBuild
 			];
 	}
 		
-	// Only continue cuztomization if we are in NewLandscape mode or if editing is not disabled
+	// Only continue customization if we are in NewLandscape mode or if editing is not disabled
 	if (bDisabledEditing && LandscapeEdMode->CurrentTool->GetToolName() != FName("NewLandscape"))
 	{
 		return;
@@ -202,16 +202,16 @@ void FLandscapeEditorDetails::CustomizeDetails(IDetailLayoutBuilder& DetailBuild
 	Customization_AlphaBrush = MakeShareable(new FLandscapeEditorDetailCustomization_AlphaBrush);
 	Customization_AlphaBrush->CustomizeDetails(DetailBuilder);
 
-	// Hide Layers/LayersBrushStack when New Landscape tab is active
-	if (LandscapeEdMode->CanHaveLandscapeLayersContent() && LandscapeEdMode->CurrentTool->GetToolName() != FName("NewLandscape"))
+	// Hide BlueprintTool/Layers/LayersBrushStack when New Landscape tab is active
+	if (LandscapeEdMode->CurrentTool->GetToolName() != FName("NewLandscape"))
 	{
 		// Blueprint tool
 		Customization_Blueprint = MakeShareable(new FLandscapeEditorDetailCustomization_Blueprint);
 		Customization_Blueprint->CustomizeDetails(DetailBuilder);
 
 		// Layers
-		Customization_Layers = MakeShareable(new FLandscapeEditorDetailCustomization_Layers);
-		Customization_Layers->CustomizeDetails(DetailBuilder);
+		Customization_EditLayersStack = MakeShareable(new FLandscapeEditorDetailCustomization_EditLayersStack);
+		Customization_EditLayersStack->CustomizeDetails(DetailBuilder);
 
 		// Brush Stack
 		Customization_LayersBrushStack = MakeShareable(new FLandscapeEditorDetailCustomization_LayersBrushStack);
@@ -223,61 +223,10 @@ void FLandscapeEditorDetails::CustomizeDetails(IDetailLayoutBuilder& DetailBuild
 	Customization_TargetLayers->CustomizeDetails(DetailBuilder);
 }
 
-FText FLandscapeEditorDetails::GetLocalizedName(FString Name)
-{
-#define LANDSCAPE_TOOL_LOCTEXT(KEY, SOURCE) { TEXT(KEY), LOCTEXT(KEY, SOURCE) }
-	static const TSortedMap<FString, FText, FDefaultAllocator, FLocKeySortedMapLess> ToolNames = {
-		LANDSCAPE_TOOL_LOCTEXT("ToolSet_NewLandscape", "New Landscape"),
-		LANDSCAPE_TOOL_LOCTEXT("ToolSet_ResizeLandscape", "Change Component Size"),
-		LANDSCAPE_TOOL_LOCTEXT("ToolSet_Sculpt", "Sculpt"),
-		LANDSCAPE_TOOL_LOCTEXT("ToolSet_Erase", "Erase"),
-		LANDSCAPE_TOOL_LOCTEXT("ToolSet_Paint", "Paint"),
-		LANDSCAPE_TOOL_LOCTEXT("ToolSet_Smooth", "Smooth"),
-		LANDSCAPE_TOOL_LOCTEXT("ToolSet_Flatten", "Flatten"),
-		LANDSCAPE_TOOL_LOCTEXT("ToolSet_Ramp", "Ramp"),
-		LANDSCAPE_TOOL_LOCTEXT("ToolSet_Erosion", "Erosion"),
-		LANDSCAPE_TOOL_LOCTEXT("ToolSet_HydraErosion", "HydroErosion"),
-		LANDSCAPE_TOOL_LOCTEXT("ToolSet_Noise", "Noise"),
-		LANDSCAPE_TOOL_LOCTEXT("ToolSet_Retopologize", "Retopologize"),
-		LANDSCAPE_TOOL_LOCTEXT("ToolSet_Visibility", "Visibility"),
-		LANDSCAPE_TOOL_LOCTEXT("ToolSet_BlueprintBrush", "Blueprint Brushes"),
-
-		LANDSCAPE_TOOL_LOCTEXT("ToolSet_Select", "Selection"),
-		LANDSCAPE_TOOL_LOCTEXT("ToolSet_AddComponent", "Add"),
-		LANDSCAPE_TOOL_LOCTEXT("ToolSet_DeleteComponent", "Delete"),
-		LANDSCAPE_TOOL_LOCTEXT("ToolSet_MoveToLevel", "Move to Level"),
-
-		LANDSCAPE_TOOL_LOCTEXT("ToolSet_Mask", "Selection"),
-		LANDSCAPE_TOOL_LOCTEXT("ToolSet_CopyPaste", "Copy/Paste"),
-		LANDSCAPE_TOOL_LOCTEXT("ToolSet_Mirror", "Mirror"),
-
-		LANDSCAPE_TOOL_LOCTEXT("ToolSet_Splines", "Edit Splines"),
-
-		LANDSCAPE_TOOL_LOCTEXT("BrushSet_Circle", "Circle"),
-		LANDSCAPE_TOOL_LOCTEXT("BrushSet_Alpha", "Alpha"),
-		LANDSCAPE_TOOL_LOCTEXT("BrushSet_Pattern", "Pattern"),
-		LANDSCAPE_TOOL_LOCTEXT("BrushSet_Component", "Component"),
-		LANDSCAPE_TOOL_LOCTEXT("BrushSet_Gizmo", "Gizmo"),
-		LANDSCAPE_TOOL_LOCTEXT("BrushSet_Dummy", "NoBrush"),
-		LANDSCAPE_TOOL_LOCTEXT("BrushSet_Splines", "Splines"),
-
-		LANDSCAPE_TOOL_LOCTEXT("Circle_Smooth", "Smooth"),
-		LANDSCAPE_TOOL_LOCTEXT("Circle_Linear", "Linear"),
-		LANDSCAPE_TOOL_LOCTEXT("Circle_Spherical", "Spherical"),
-		LANDSCAPE_TOOL_LOCTEXT("Circle_Tip", "Tip"),
-		LANDSCAPE_TOOL_LOCTEXT("Circle_Dummy", "NoBrush"),
-	};
-#undef LANDSCAPE_TOOL_LOCTEXT
-	
-	FText Result = ToolNames.FindRef(Name);
-	ensure(!Result.IsEmpty());
-	return Result;
-}
-
 EVisibility FLandscapeEditorDetails::GetTargetLandscapeSelectorVisibility()
 {
 	FEdModeLandscape* LandscapeEdMode = GetEditorMode();
-	if (LandscapeEdMode && LandscapeEdMode->GetLandscapeList().Num() > 1)
+	if (LandscapeEdMode && (LandscapeEdMode->GetLandscapeList().Num() > 1) && !IsToolActive("NewLandscape"))
 	{
 		return EVisibility::Visible;
 	}
@@ -326,14 +275,24 @@ TSharedRef<SWidget> FLandscapeEditorDetails::GetTargetLandscapeMenu()
 	{
 		FMenuBuilder MenuBuilder(true, NULL);
 
+		TArray<ULandscapeInfo*> LandscapeInfoList;
+
 		const TArray<FLandscapeListInfo>& LandscapeList = LandscapeEdMode->GetLandscapeList();
 		for (auto It = LandscapeList.CreateConstIterator(); It; It++)
 		{
 			if (ALandscape* LandscapeActor = It->Info->LandscapeActor.Get())
 			{
-				FUIAction Action = FUIAction(FExecuteAction::CreateStatic(&FLandscapeEditorDetails::OnChangeTargetLandscape, MakeWeakObjectPtr(It->Info)));
-				MenuBuilder.AddMenuEntry(GetLandscapeDisplayName(LandscapeActor), FText(), FSlateIcon(), Action);
+				LandscapeInfoList.Add(It->Info);
 			}
+		}
+
+		// Sort landscapes alphabetically : 
+		LandscapeInfoList.Sort([](const ULandscapeInfo& InLHS, const ULandscapeInfo& InRHS) { return GetLandscapeDisplayName(InLHS.LandscapeActor.Get()).ToString().Compare(GetLandscapeDisplayName(InRHS.LandscapeActor.Get()).ToString()) < 0;});
+
+		for (ULandscapeInfo* LandscapeInfo : LandscapeInfoList)
+		{
+			FUIAction Action = FUIAction(FExecuteAction::CreateStatic(&FLandscapeEditorDetails::OnChangeTargetLandscape, MakeWeakObjectPtr(LandscapeInfo)));
+			MenuBuilder.AddMenuEntry(GetLandscapeDisplayName(LandscapeInfo->LandscapeActor.Get()), FText(), FSlateIcon(), Action);
 		}
 
 		return MenuBuilder.MakeWidget();
@@ -351,59 +310,6 @@ void FLandscapeEditorDetails::OnChangeTargetLandscape(TWeakObjectPtr<ULandscapeI
 	}
 }
 
-FText FLandscapeEditorDetails::GetCurrentToolName() const
-{
-	FEdModeLandscape* LandscapeEdMode = GetEditorMode();
-	if (LandscapeEdMode != NULL && LandscapeEdMode->CurrentTool != NULL)
-	{
-		const TCHAR* CurrentToolName = LandscapeEdMode->CurrentTool->GetToolName();
-		return GetLocalizedName(FString("ToolSet_") + CurrentToolName);
-	}
-
-	return LOCTEXT("Unknown", "Unknown");
-}
-
-FSlateIcon FLandscapeEditorDetails::GetCurrentToolIcon() const
-{
-	FEdModeLandscape* LandscapeEdMode = GetEditorMode();
-	if (LandscapeEdMode != NULL && LandscapeEdMode->CurrentTool != NULL)
-	{
-		const TCHAR* CurrentToolName = LandscapeEdMode->CurrentTool->GetToolName();
-		return FLandscapeEditorCommands::Get().NameToCommandMap.FindChecked(*(FString("Tool_") + CurrentToolName))->GetIcon();
-	}
-
-	return FSlateIcon(FAppStyle::GetAppStyleSetName(), "Default");
-}
-
-bool FLandscapeEditorDetails::GetToolSelectorIsVisible() const
-{
-	FEdModeLandscape* LandscapeEdMode = GetEditorMode();
-	if (LandscapeEdMode && LandscapeEdMode->CurrentTool)
-	{
-		if (!LandscapeEdMode->CanEditCurrentTarget())
-		{
-			return false;
-		}
-
-		if (!IsToolActive("NewLandscape") || LandscapeEdMode->GetLandscapeList().Num() > 0)
-		{
-			return true;
-		}
-	}
-
-	return false;
-}
-
-EVisibility FLandscapeEditorDetails::GetToolSelectorVisibility() const
-{
-	if (GetToolSelectorIsVisible())
-	{
-		return EVisibility::Visible;
-	}
-	return EVisibility::Collapsed;
-}
-
-
 FName FLandscapeEditorDetails::GetCurrentBrushFName() const
 {
 	FEdModeLandscape* LandscapeEdMode = GetEditorMode();
@@ -413,35 +319,6 @@ FName FLandscapeEditorDetails::GetCurrentBrushFName() const
 	}
 
 	return NAME_None;
-}
-
-
-FText FLandscapeEditorDetails::GetCurrentBrushName() const
-{
-	FEdModeLandscape* LandscapeEdMode = GetEditorMode();
-	if (LandscapeEdMode != NULL && LandscapeEdMode->CurrentBrush != NULL)
-	{
-		const FName CurrentBrushSetName = LandscapeEdMode->LandscapeBrushSets[LandscapeEdMode->CurrentBrushSetIndex].BrushSetName;
-		return GetLocalizedName(CurrentBrushSetName.ToString());
-	}
-
-	return LOCTEXT("Unknown", "Unknown");
-}
-
-FSlateIcon FLandscapeEditorDetails::GetCurrentBrushIcon() const
-{
-	FEdModeLandscape* LandscapeEdMode = GetEditorMode();
-	if (LandscapeEdMode != NULL && LandscapeEdMode->CurrentBrush != NULL)
-	{
-		const FName CurrentBrushSetName = LandscapeEdMode->LandscapeBrushSets[LandscapeEdMode->CurrentBrushSetIndex].BrushSetName;
-		TSharedPtr<FUICommandInfo> Command = FLandscapeEditorCommands::Get().NameToCommandMap.FindRef(CurrentBrushSetName);
-		if (Command.IsValid())
-		{
-			return Command->GetIcon();
-		}
-	}
-
-	return FSlateIcon(FAppStyle::GetAppStyleSetName(), "Default");
 }
 
 bool FLandscapeEditorDetails::GetBrushSelectorIsVisible() const
@@ -472,34 +349,6 @@ FName FLandscapeEditorDetails::GetCurrentBrushFalloffFName() const
 	}
 
 	return NAME_None;
-}
-
-FText FLandscapeEditorDetails::GetCurrentBrushFalloffName() const
-{
-	FEdModeLandscape* LandscapeEdMode = GetEditorMode();
-	if (LandscapeEdMode != NULL && LandscapeEdMode->CurrentBrush != NULL && GetBrushFalloffSelectorIsVisible())
-	{
-		const TCHAR* CurrentBrushName = LandscapeEdMode->CurrentBrush->GetBrushName();
-		return GetLocalizedName(CurrentBrushName);
-	}
-
-	return LOCTEXT("Unknown", "Unknown");
-}
-
-FSlateIcon FLandscapeEditorDetails::GetCurrentBrushFalloffIcon() const
-{
-	FEdModeLandscape* LandscapeEdMode = GetEditorMode();
-	if (LandscapeEdMode != NULL && LandscapeEdMode->CurrentBrush != NULL)
-	{
-		const FName CurrentBrushName = LandscapeEdMode->CurrentBrush->GetBrushName();
-		TSharedPtr<FUICommandInfo> Command = FLandscapeEditorCommands::Get().NameToCommandMap.FindRef(CurrentBrushName);
-		if (Command.IsValid())
-		{
-			return Command->GetIcon();
-		}
-	}
-
-	return FSlateIcon(FAppStyle::GetAppStyleSetName(), "Default");
 }
 
 void FLandscapeEditorDetails::SetBrushCommand(FName InBrush)

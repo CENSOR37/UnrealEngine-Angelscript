@@ -15,6 +15,7 @@
 #include "Serialization/DuplicatedDataWriter.h"
 #include "Misc/PackageAccessTrackingOps.h"
 #include "Misc/PackageName.h"
+#include "Async/UniqueLock.h"
 #include "UObject/ObjectResource.h"
 #include "UObject/GCObject.h"
 #include "UObject/LinkerLoad.h"
@@ -541,9 +542,10 @@ struct FPreloadMembersHelper
 			if (!CurrentObject->HasAnyFlags(RF_LoadCompleted))
 			{
 				check(!GEventDrivenLoaderEnabled || !EVENT_DRIVEN_ASYNC_LOAD_ACTIVE_AT_RUNTIME);
-				CurrentObject->SetFlags(RF_NeedLoad);
 				if (FLinkerLoad* Linker = CurrentObject->GetLinker())
 				{
+					UE::TUniqueLock LinkerLock(Linker->Mutex);
+					CurrentObject->SetFlags(RF_NeedLoad);
 					Linker->Preload(CurrentObject);
 					PreloadMembers(CurrentObject);
 				}
@@ -583,9 +585,10 @@ struct FPreloadMembersHelper
 		if (InObject && !InObject->HasAnyFlags(RF_LoadCompleted))
 		{
 			check(!GEventDrivenLoaderEnabled || !EVENT_DRIVEN_ASYNC_LOAD_ACTIVE_AT_RUNTIME);
-			InObject->SetFlags(RF_NeedLoad);
 			if (FLinkerLoad* Linker = InObject->GetLinker())
 			{
+				UE::TUniqueLock LinkerLock(Linker->Mutex);
+				InObject->SetFlags(RF_NeedLoad);
 				Linker->Preload(InObject);
 			}
 		}
@@ -1487,6 +1490,7 @@ UPackage* LoadPackageInternal(UPackage* InOuter, const FPackagePath& PackagePath
 void FLinkerLoad::ResolveDeferredDependencies(UStruct* LoadStruct)
 {
 #if USE_CIRCULAR_DEPENDENCY_LOAD_DEFERRING
+	UE::TUniqueLock ScopeLock(Mutex);
 	//--------------------------------------
 	// Phase 2: Resolve Dependency Stubs
 	//--------------------------------------
@@ -2604,7 +2608,7 @@ UObject* FLinkerLoad::FindImportFast(UClass* ImportClass, UObject* ImportOuter, 
 	UObject* Result = nullptr;
 	if (!bFindObjectbyName)
 	{
-		Result = StaticFindObjectFast(ImportClass, ImportOuter, Name, false/*ExactClass*/);
+		Result = StaticFindObjectFast(ImportClass, ImportOuter, Name, EFindObjectFlags::None);
 	}
 	else
 	{

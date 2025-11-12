@@ -85,7 +85,7 @@ namespace UnrealBuildTool
 		public string? WorkingDir = null;
 
 		/// <summary>
-		/// Will build all files that directly include any of the files provided in -SingleFile
+		/// Will build all files that directly include any of the files provided in -SingleFile, not including generated code
 		/// </summary>
 		[CommandLine("-SingleFileBuildDependents")]
 		public bool bSingleFileBuildDependents;
@@ -610,7 +610,7 @@ namespace UnrealBuildTool
 
 			// Register any found descriptors for telemetry, using the first as the primary target
 			TelemetryService.Get().SetPrimaryTargetDetails(TargetDescriptors.FirstOrDefault());
-			TargetDescriptors.ForEach(x => TelemetryService.Get().AddEndpointsFromConfig(x.ProjectFile?.Directory));
+			TargetDescriptors.ForEach(x => TelemetryService.Get().AddEndpointsFromConfig(x.ProjectFile?.Directory, Logger));
 		}
 
 		/// <summary>

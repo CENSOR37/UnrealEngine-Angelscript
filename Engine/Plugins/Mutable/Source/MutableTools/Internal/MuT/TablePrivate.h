@@ -6,7 +6,7 @@
 #include "MuR/MutableMath.h"
 
 
-namespace mu
+namespace UE::Mutable::Private
 {
 	MUTABLE_DEFINE_ENUM_SERIALISABLE(ETableColumnType)
 
@@ -22,6 +22,7 @@ namespace mu
 	struct FTableValue
 	{
 		// TODO: Union
+		int32 Int;
 		float Scalar;
 		FVector4f Color;
 		Ptr<TResourceProxy<FImage>> ProxyImage;

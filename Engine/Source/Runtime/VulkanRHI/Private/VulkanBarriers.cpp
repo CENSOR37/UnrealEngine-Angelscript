@@ -659,7 +659,7 @@ void FVulkanDynamicRHI::RHICreateTransition(FRHITransition* Transition, const FR
 
 	if ((SrcPipelines != DstPipelines) && !EnumHasAnyFlags(CreateInfo.Flags, ERHITransitionCreateFlags::NoFence))
 	{
-		Data->Semaphore = new VulkanRHI::FSemaphore(*Device);
+		Data->Semaphore = new FVulkanSemaphore(*Device);
 	}
 
 	// If we're staying on the same queue, use split barriers if they are permitted and supported
@@ -869,7 +869,9 @@ void ConvertTransitionToBarriers(FVulkanCommandListContext& Context, const FVulk
 			GetVkStageAndAccessFlags(ResourceState.AccessAfter, UnderlyingType, UsageFlags, bIsDepthStencil, bSupportsReadOnlyOptimal, DstStageMask, DstAccessFlags, DstLayout, false);
 
 			// If not compute, remove vertex pipeline bits as only compute updates vertex buffers
-			if (!(SrcStageMask & VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT))
+			// EXCEPT the special case for SRVGraphicsNonPixel where Vertex needs to be preserved
+			const bool bKeepVertex = Texture && EnumHasAnyFlags(ResourceState.AccessAfter, ERHIAccess::SRVGraphicsNonPixel) && !EnumHasAnyFlags(ResourceState.AccessAfter, ERHIAccess::SRVGraphicsPixel);
+			if (!bKeepVertex && !VKHasAllFlags(SrcStageMask, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT))
 			{
 				DstStageMask &= ~(VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_GEOMETRY_SHADER_BIT);
 			}
@@ -1594,6 +1596,10 @@ void FVulkanCommandListContext::RHIBeginTransitions(TArrayView<const FRHITransit
 {
 	if (Device.SupportsParallelRendering())
 	{
+#if VULKAN_ENABLE_AGGRESSIVE_STATS
+		SCOPE_CYCLE_COUNTER(STAT_VulkanBarrierTime);
+#endif
+
 		constexpr bool bIsBeginTransition = true;
 
 		ProcessTransitionSync2(*this, Transitions, bIsBeginTransition);
@@ -1610,12 +1616,19 @@ void FVulkanCommandListContext::RHIBeginTransitions(TArrayView<const FRHITransit
 
 void FVulkanCommandListContext::RHIEndTransitions(TArrayView<const FRHITransition*> Transitions)
 {
+#if VULKAN_ENABLE_AGGRESSIVE_STATS
+	SCOPE_CYCLE_COUNTER(STAT_VulkanBarrierTime);
+#endif
+
 	if (Device.SupportsParallelRendering())
 	{
 		constexpr bool bIsBeginTransition = false;
 
 		// Wait on semaphores before the acquire barriers
 		ProcessCrossQueueSemaphores(*this, Transitions, bIsBeginTransition);
+
+		// Update reserved resource memory mapping
+		HandleReservedResourceCommits(Transitions);
 
 		ProcessTransitionSync2(*this, Transitions, bIsBeginTransition);
 	}

@@ -32,8 +32,9 @@ struct FSkinnedMeshSceneProxyDesc : public FPrimitiveSceneProxyDesc
 	ENGINE_API void GetPreSkinnedLocalBounds(FBoxSphereBounds& OutBounds) const;
 	ENGINE_API UMaterialInterface* GetMaterial(int32 MaterialIndex) const;
 	ENGINE_API int32 GetBoneIndex( FName BoneName ) const;
-
+	UE_DEPRECATED(5.7, "Please use GetMaterialRelevance with EShaderPlatform argument and not ERHIFeatureLevel::Type")
 	ENGINE_API FMaterialRelevance GetMaterialRelevance(ERHIFeatureLevel::Type InFeatureLevel) const;
+	ENGINE_API FMaterialRelevance GetMaterialRelevance(EShaderPlatform InShaderPlatform) const;
 	ENGINE_API float GetOverlayMaterialMaxDrawDistance() const;
 	ENGINE_API UMaterialInterface* GetOverlayMaterial() const;
 	void GetMaterialSlotsOverlayMaterial(TArray<TObjectPtr<UMaterialInterface>>& OutMaterialSlotsOverlayMaterial) const { OutMaterialSlotsOverlayMaterial = MaterialSlotsOverlayMaterial; }
@@ -77,6 +78,7 @@ struct FSkinnedMeshSceneProxyDesc : public FPrimitiveSceneProxyDesc
 	/* SkeletalMesh Archetype Data Begin */
 	FVector ComponentScale = FVector::OneVector;
 	float StreamingDistanceMultiplier = 1.0f;
+	float NanitePixelProgrammableDistance = 0.0f;
 	float CapsuleIndirectShadowMinVisibility = 0.0f;
 	float OverlayMaterialMaxDrawDistance = 0.0f;
 
@@ -92,6 +94,7 @@ struct FSkinnedMeshSceneProxyDesc : public FPrimitiveSceneProxyDesc
 	uint8 bClothPainting : 1 = false;
 #endif
 	uint32 bSortTriangles :1 = false;
+	uint8 bAllowAlwaysVisible : 1 = false;
 
 	/* SkeletalMesh Archetype Data End */
 
@@ -117,22 +120,21 @@ struct FSkinnedMeshSceneProxyDynamicData
 	ENGINE_API FSkinnedMeshSceneProxyDynamicData();
 	ENGINE_API bool IsValidExternalMorphSetLODIndex(uint32 InLODIndex) const;
 	ENGINE_API const FExternalMorphSets& GetExternalMorphSets(uint32 InLODIndex) const;
-	ENGINE_API bool IsSkinCacheAllowed(int32 LodIdx, const USkinnedAsset* InSkinnedAsset) const;
 	ENGINE_API int32 GetMeshDeformerMaxLOD() const;
 	ENGINE_API UMeshDeformerInstance* GetMeshDeformerInstanceForLOD(int32 LODIndex) const;
 
 	const FName& GetFName() const { return Name; }
-	
+
 	const IClothSimulationDataProvider* GetClothSimulationDataProvider() const { return ClothSimulDataProvider; }
 	const TArrayView<const FTransform>& GetComponentSpaceTransforms() const { return ComponentSpaceTransforms; }
 	const TArrayView<const FTransform>& GetPreviousComponentTransformsArray() const { return PreviousComponentSpaceTransforms; }
 	const TArrayView<const uint8>& GetBoneVisibilityStates() const { return BoneVisibilityStates; }
 	const TArrayView<const uint8>& GetPreviousBoneVisibilityStates() const { return PreviousBoneVisibilityStates; }
-	
+
 	FTransform GetComponentTransform() const { return ComponentWorldTransform; }
 	const TSharedPtr<FSkelMeshRefPoseOverride>& GetRefPoseOverride() const { return RefPoseOverride; }
 	const TArrayView<const int32>& GetLeaderBoneMap() const { return LeaderBoneMap; }
-	
+
 	uint32 GetBoneTransformRevisionNumber() const { return CurrentBoneTransformRevisionNumber; }
 	uint32 GetPreviousBoneTransformRevisionNumber() const { return PreviousBoneTransformRevisionNumber; }
 	uint32 GetCurrentBoneTransformFrame() const { return CurrentBoneTransformFrame; }
@@ -163,4 +165,10 @@ struct FSkinnedMeshSceneProxyDynamicData
 	uint8 bHasLeaderPoseComponent : 1 = false;
 	uint8 bHasMeshDeformerInstance : 1 = false;
 	uint8 bRenderStateRecreating : 1 = false;
+	uint8 bDrawInGame : 1 = true;
+	uint8 bCastsHiddenShadow : 1 = false;
+	uint8 bAffectIndirectLightingWhileHidden : 1 = false;
+
+	UE_DEPRECATED(5.7, "IsSkinCacheAllowed is deprecated")
+	ENGINE_API bool IsSkinCacheAllowed(int32 LodIdx, const USkinnedAsset* InSkinnedAsset) const;
 };

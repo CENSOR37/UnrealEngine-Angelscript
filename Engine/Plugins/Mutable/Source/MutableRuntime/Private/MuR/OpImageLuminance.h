@@ -4,10 +4,9 @@
 
 #include "MuR/ImagePrivate.h"
 #include "MuR/Platform.h"
+#include "MuR/ParallelExecutionUtils.h"
 
-#include "Async/ParallelFor.h"
-
-namespace mu
+namespace UE::Mutable::Private
 {
 
 	inline void ImageLuminance(FImage* DestImage, const FImage* AImage)
@@ -20,7 +19,10 @@ namespace mu
 		const int32 NumBatches = DestImage->DataStorage.GetNumBatches(NumBatchElems, 1); 
 		check(NumBatches == AImage->DataStorage.GetNumBatches(NumBatchElems, BytesPerElem)); 
 
-        auto ProcessBatch = [DestImage, AImage, NumBatchElems, BytesPerElem](int32 BatchId)
+		ParallelExecutionUtils::InvokeBatchParallelFor(NumBatches,
+        [
+            DestImage, AImage, NumBatchElems, BytesPerElem
+        ](int32 BatchId)
         {
 			TArrayView<uint8> DestView = DestImage->DataStorage.GetBatch(BatchId, NumBatchElems, 1);
 			TArrayView<const uint8> AView = AImage->DataStorage.GetBatch(BatchId, NumBatchElems, BytesPerElem);
@@ -66,16 +68,7 @@ namespace mu
                 check(false);
                 break;
             }
-        };
-
-        if (NumBatches == 1)
-        {
-            ProcessBatch(0);
-        }
-        else
-        {
-            ParallelFor(NumBatches, ProcessBatch);
-        }
+        });
 	}
 
 }

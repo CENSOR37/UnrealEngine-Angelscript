@@ -7,7 +7,7 @@
 #pragma once
 
 // Update this GUID to invalidate shader recompilation for only Vulkan shaders
-#pragma message("UESHADERMETADATA_VERSION 3A87C7A8-C46C-467E-ACA3-B808491C3B15")
+#pragma message("UESHADERMETADATA_VERSION ABC4AA8D-98C2-48FA-9403-341F12D67621")
 
 #define COMPILER_SUPPORTS_ULONG_TYPES 1
 #define COMPILER_SUPPORTS_UINT64_IMAGE_ATOMICS (1 && COMPILER_SUPPORTS_ULONG_TYPES)
@@ -38,9 +38,14 @@ void ImageInterlockedAddUInt64(RWTexture2D<UlongType> Dest, uint2 Coord, UlongTy
 {
 	InterlockedAdd(Dest[Coord], Value);
 }
+
+void ImageInterlockedOrUInt64(RWTexture2D<UlongType> Dest, uint2 Coord, UlongType Value)
+{
+	InterlockedOr(Dest[Coord], Value);
+}
 #endif
 
-#if PLATFORM_SUPPORTS_BINDLESS
+#if UE_BINDLESS_ENABLED
 	// While we use descriptor indexing, declare unbounded resource arrays
 	#define VULKAN_HEAP_NAME_INNER(Prefix, Type) Prefix##Type
 	#define VULKAN_HEAP_NAME(Prefix, Type) VULKAN_HEAP_NAME_INNER(Prefix, Type)
@@ -54,29 +59,13 @@ void ImageInterlockedAddUInt64(RWTexture2D<UlongType> Dest, uint2 Coord, UlongTy
 		#define VULKAN_HEAP_ACCESS(BindlessIndex) BindlessIndex
 	#endif
 
-	#define UB_RESOURCE_MEMBER_SRV(Type, UBName, Name) \
-		typedef Type SafeType##UBName##_##Name; \
-		SafeType##UBName##_##Name VULKAN_SRV_HEAP(SafeType##UBName##_##Name)[]; \
-		Type GetBindlessResource##UBName##_##Name() { \
-			return VULKAN_SRV_HEAP(SafeType##UBName##_##Name)[VULKAN_HEAP_ACCESS(UB_CB_PREFIXED_MEMBER_ACCESS(UBName, BindlessSRV_, Name))]; \
-		} \
-		static const Type UBName##_##Name = GetBindlessResource##UBName##_##Name();
+	#define UE_BINDLESS_SRV_HEAP_DECL(Type) Type VULKAN_SRV_HEAP(Type)[];
+	#define UE_BINDLESS_UAV_HEAP_DECL(Type) Type VULKAN_UAV_HEAP(Type)[];
+	#define UE_BINDLESS_SAMPLER_HEAP_DECL(Type) Type VULKAN_SAMPLER_HEAP(Type)[];
 
-	#define UB_RESOURCE_MEMBER_UAV(Type, UBName, Name) \
-		typedef Type SafeType##UBName##_##Name; \
-		SafeType##UBName##_##Name VULKAN_UAV_HEAP(SafeType##UBName##_##Name)[]; \
-		Type GetBindlessResource##UBName##_##Name() { \
-			return VULKAN_UAV_HEAP(SafeType##UBName##_##Name)[VULKAN_HEAP_ACCESS(UB_CB_PREFIXED_MEMBER_ACCESS(UBName, BindlessUAV_, Name))]; \
-		} \
-		static const Type UBName##_##Name = GetBindlessResource##UBName##_##Name();
-
-	#define UB_RESOURCE_MEMBER_SAMPLER(Type, UBName, Name) \
-		typedef Type SafeType##UBName##_##Name; \
-		SafeType##UBName##_##Name VULKAN_SAMPLER_HEAP(SafeType##UBName##_##Name)[]; \
-		Type GetBindlessSampler##UBName##_##Name() { \
-			return VULKAN_SAMPLER_HEAP(SafeType##UBName##_##Name)[VULKAN_HEAP_ACCESS(UB_CB_PREFIXED_MEMBER_ACCESS(UBName, BindlessSampler_, Name))]; \
-		} \
-		static const Type UBName##_##Name = GetBindlessSampler##UBName##_##Name();
+	#define GetSRVFromHeap(Type, Index) VULKAN_SRV_HEAP(Type)[VULKAN_HEAP_ACCESS(Index)]
+	#define GetUAVFromHeap(Type, Index) VULKAN_UAV_HEAP(Type)[VULKAN_HEAP_ACCESS(Index)]
+	#define GetSamplerFromHeap(Type, Index) VULKAN_SAMPLER_HEAP(Type)[VULKAN_HEAP_ACCESS(Index)]
 #endif
 
 #if VULKAN_SUPPORTS_SUBGROUP_SIZE_CONTROL
@@ -88,7 +77,7 @@ void ImageInterlockedAddUInt64(RWTexture2D<UlongType> Dest, uint2 Coord, UlongTy
 	#define WAVESIZE(N) VULKAN_WAVESIZE(N)
 #endif
 
-#if PLATFORM_SUPPORTS_BINDLESS && (RAYCALLABLESHADER || RAYHITGROUPSHADER || RAYGENSHADER || RAYMISSSHADER)
+#if UE_BINDLESS_ENABLED && (RAYCALLABLESHADER || RAYHITGROUPSHADER || RAYGENSHADER || RAYMISSSHADER)
 	#define OVERRIDE_RAY_TRACING_HIT_GROUP_SYSTEM_RESOURCES 1
 	#include "/Engine/Shared/RayTracingBuiltInResources.h"
 
@@ -149,15 +138,15 @@ void ImageInterlockedAddUInt64(RWTexture2D<UlongType> Dest, uint2 Coord, UlongTy
 // Must match GetGlobalSamplerType() in SpirVShaderCompiler.inl
 // and EGlobalSamplerType in VulkanShaderResources.h
 
-#if PLATFORM_SUPPORTS_BINDLESS
+#if UE_BINDLESS_ENABLED
 	typedef SamplerState SafeTypeGlobalSamplers;
 	SafeTypeGlobalSamplers VULKAN_SAMPLER_HEAP(GlobalSamplers)[];
-	static const SamplerState VulkanGlobalPointClampedSampler     = VULKAN_SAMPLER_HEAP(GlobalSamplers)[1];
-	static const SamplerState VulkanGlobalPointWrappedSampler     = VULKAN_SAMPLER_HEAP(GlobalSamplers)[2];
-	static const SamplerState VulkanGlobalBilinearClampedSampler  = VULKAN_SAMPLER_HEAP(GlobalSamplers)[3];
-	static const SamplerState VulkanGlobalBilinearWrappedSampler  = VULKAN_SAMPLER_HEAP(GlobalSamplers)[4];
-	static const SamplerState VulkanGlobalTrilinearClampedSampler = VULKAN_SAMPLER_HEAP(GlobalSamplers)[5];
-	static const SamplerState VulkanGlobalTrilinearWrappedSampler = VULKAN_SAMPLER_HEAP(GlobalSamplers)[6];
+	static const SamplerState VulkanGlobalPointClampedSampler     = VULKAN_SAMPLER_HEAP(GlobalSamplers)[0];
+	static const SamplerState VulkanGlobalPointWrappedSampler     = VULKAN_SAMPLER_HEAP(GlobalSamplers)[1];
+	static const SamplerState VulkanGlobalBilinearClampedSampler  = VULKAN_SAMPLER_HEAP(GlobalSamplers)[2];
+	static const SamplerState VulkanGlobalBilinearWrappedSampler  = VULKAN_SAMPLER_HEAP(GlobalSamplers)[3];
+	static const SamplerState VulkanGlobalTrilinearClampedSampler = VULKAN_SAMPLER_HEAP(GlobalSamplers)[4];
+	static const SamplerState VulkanGlobalTrilinearWrappedSampler = VULKAN_SAMPLER_HEAP(GlobalSamplers)[5];
 #else
 	SamplerState VulkanGlobalPointWrappedSampler;
 	SamplerState VulkanGlobalPointClampedSampler;
@@ -168,3 +157,13 @@ void ImageInterlockedAddUInt64(RWTexture2D<UlongType> Dest, uint2 Coord, UlongTy
 #endif
 
 #define GetGlobalSampler(Filter, WrapMode) VulkanGlobal##Filter##WrapMode##Sampler
+
+
+#if UE_BINDLESS_ENABLED && RAYGENSHADER
+// Push constants are currently only used for ray tracing's static UBs (Scene, View, NaniteRayTracing, LumenHardwareRayTracing)
+struct FVulkanPushConstants
+{
+	uint StaticUniformBufferBindings[8];  // keep in sync with FRHIShaderBindingLayout::MaxUniformBufferEntries
+};
+[[vk::push_constant]] ConstantBuffer<FVulkanPushConstants> VulkanPushConstants;
+#endif

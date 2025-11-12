@@ -22,23 +22,25 @@ class FNiagaraStatelessEmitterDataBuildContext
 public:
 	UE_NONCOPYABLE(FNiagaraStatelessEmitterDataBuildContext);
 
-	FNiagaraStatelessEmitterDataBuildContext(FNiagaraDataSetCompiledData& InParticleDataSet, FNiagaraParameterStore& InRendererBindings, TArray<TPair<int32, FInstancedStruct>>& InExpressions, TArray<uint8>& InBuiltData, TArray<float>& InStaticFloatData, NiagaraStateless::FParticleSimulationExecData* InParticleExecData)
+	FNiagaraStatelessEmitterDataBuildContext(FNiagaraDataSetCompiledData& InParticleDataSet, FNiagaraParameterStore& InRendererBindings, TArray<TPair<int32, FInstancedStruct>>& InExpressions, TArray<uint8>& InBuiltData, TArray<uint8>& InStaticDataBuffer, NiagaraStateless::FParticleSimulationExecData* InParticleExecData)
 		: ParticleDataSet(InParticleDataSet)
 		, RendererBindings(InRendererBindings)
 		, Expressions(InExpressions)
 		, BuiltData(InBuiltData)
-		, StaticFloatData(InStaticFloatData)
+		, StaticDataBuffer(InStaticDataBuffer)
 		, ParticleExecData(InParticleExecData)
 	{
 	}
 
 	void PreModuleBuild(int32 InShaderParameterOffset);
 
-	uint32 AddStaticData(TConstArrayView<float> FloatData) const;
-	uint32 AddStaticData(TConstArrayView<FVector2f> FloatData) const;
-	uint32 AddStaticData(TConstArrayView<FVector3f> FloatData) const;
-	uint32 AddStaticData(TConstArrayView<FVector4f> FloatData) const;
-	uint32 AddStaticData(TConstArrayView<FLinearColor> FloatData) const;
+	uint32 AddStaticData(TConstArrayView<uint32> StaticData) const;
+	uint32 AddStaticData(TConstArrayView<int32> StaticData) const;
+	uint32 AddStaticData(TConstArrayView<float> StaticData) const;
+	uint32 AddStaticData(TConstArrayView<FVector2f> StaticData) const;
+	uint32 AddStaticData(TConstArrayView<FVector3f> StaticData) const;
+	uint32 AddStaticData(TConstArrayView<FVector4f> StaticData) const;
+	uint32 AddStaticData(TConstArrayView<FLinearColor> StaticData) const;
 
 	template<typename T>
 	T* AllocateBuiltData() const
@@ -74,65 +76,114 @@ private:
 	// The returned value is INDEX_NONE is the variables is index otherwise the offset in DWORDs
 	int32 AddExpression(const FInstancedStruct& Expression) const;
 
-public:
-	// Adds an distribution into the LUT if enabled
+private:
 	template<typename TType>
-	FNiagaraStatelessBuiltDistributionType AddDistribution(ENiagaraDistributionMode Mode, TConstArrayView<TType> Values, const FVector2f& TimeRange) const
+	FNiagaraStatelessBuiltDistributionType InternalAddDistribution(ENiagaraDistributionMode Mode, TConstArrayView<TType> Values, const FVector2f& TimeRange, const uint8 LookupValueMode, TType DefaultValue) const
+	{
+		using namespace NiagaraStateless;
+		
+		if (Values.Num() == 0)
+		{
+			Values = MakeArrayView(&DefaultValue, 1);
+		}
+
+		FNiagaraStatelessBuiltDistributionType BuiltDistribution = FNiagaraStatelessBuiltDistribution::GetDefault();
+
+		FNiagaraStatelessBuiltDistribution::SetBufferReadMode(BuiltDistribution, true);
+		FNiagaraStatelessBuiltDistribution::SetInterpolationMode(BuiltDistribution, true);
+		FNiagaraStatelessBuiltDistribution::SetAddressMode(BuiltDistribution, true);
+
+		// Uniform random controls if we should interpolate per channel or not
+		// ColorGradient is here as we would not want to interpolate between keys differently per chnanel like the other Uniform types
+		const bool bUniformRandom = 
+			Mode == ENiagaraDistributionMode::UniformConstant ||
+			Mode == ENiagaraDistributionMode::UniformRange ||
+			Mode == ENiagaraDistributionMode::UniformCurve ||
+			Mode == ENiagaraDistributionMode::ColorGradient;
+
+		const bool bIsRandom = 
+			Mode == ENiagaraDistributionMode::UniformRange ||
+			Mode == ENiagaraDistributionMode::NonUniformRange;
+
+		switch (Mode)
+		{
+			case ENiagaraDistributionMode::UniformConstant:
+				Values = MakeArrayView(Values.GetData(), 1);
+				break;
+
+			case ENiagaraDistributionMode::UniformRange:
+				check(Values.Num() >= 2);
+				Values = MakeArrayView(Values.GetData(), 2);
+				break;
+
+			case ENiagaraDistributionMode::Array:
+			case ENiagaraDistributionMode::Binding:
+			case ENiagaraDistributionMode::Expression:
+				checkNoEntry();
+				break;
+
+			default:
+				break;
+		}
+
+		FNiagaraStatelessBuiltDistribution::SetUniformRandom(BuiltDistribution, bUniformRandom);
+		FNiagaraStatelessBuiltDistribution::SetLookupValueMode(BuiltDistribution, bIsRandom ? uint8(ENiagaraDistributionLookupValueMode::Random) : LookupValueMode);
+
+		FNiagaraStatelessBuiltDistribution::SetLookupParameters(BuiltDistribution, AddStaticData(Values), Values.Num(), TimeRange.X, TimeRange.Y);
+		return BuiltDistribution;
+	}
+
+	template<typename TType>
+	FNiagaraStatelessBuiltDistributionType InternalAddDistribution(uint32 DataOffset, uint32 NumEntries, TType DefaultValue, bool bDataIsStaticBuffer) const
 	{
 		using namespace NiagaraStateless;
 
 		FNiagaraStatelessBuiltDistributionType BuiltDistribution = FNiagaraStatelessBuiltDistribution::GetDefault();
-		if (Values.Num() > 0)
-		{
-			switch (Mode)
-			{
-				case ENiagaraDistributionMode::Binding:				checkNoEntry(); break;
-				case ENiagaraDistributionMode::Expression:			checkNoEntry(); break;
-				case ENiagaraDistributionMode::UniformConstant:		FNiagaraStatelessBuiltDistribution::SetIsRandom(BuiltDistribution); FNiagaraStatelessBuiltDistribution::SetIsUniform(BuiltDistribution); break;
-				case ENiagaraDistributionMode::NonUniformConstant:	FNiagaraStatelessBuiltDistribution::SetIsRandom(BuiltDistribution); break;
-				case ENiagaraDistributionMode::UniformRange:		FNiagaraStatelessBuiltDistribution::SetIsRandom(BuiltDistribution); FNiagaraStatelessBuiltDistribution::SetIsUniform(BuiltDistribution); break;
-				case ENiagaraDistributionMode::NonUniformRange:		FNiagaraStatelessBuiltDistribution::SetIsRandom(BuiltDistribution); break;
-				case ENiagaraDistributionMode::UniformCurve:		FNiagaraStatelessBuiltDistribution::SetIsUniform(BuiltDistribution); break;
-				case ENiagaraDistributionMode::NonUniformCurve:		break;
-				case ENiagaraDistributionMode::ColorGradient:		break;
-				default:											checkNoEntry(); break;
-			}
+		FNiagaraStatelessBuiltDistribution::SetInterpolationMode(BuiltDistribution, false);
+		FNiagaraStatelessBuiltDistribution::SetAddressMode(BuiltDistribution, true);
+		FNiagaraStatelessBuiltDistribution::SetUniformRandom(BuiltDistribution, true);
+		FNiagaraStatelessBuiltDistribution::SetLookupValueMode(BuiltDistribution, 0);
 
-			FNiagaraStatelessBuiltDistribution::SetLookupParameters(BuiltDistribution, AddStaticData(Values), Values.Num(), TimeRange);
+		if ( DataOffset == INDEX_NONE || NumEntries == 0 )
+		{
+			FNiagaraStatelessBuiltDistribution::SetBufferReadMode(BuiltDistribution, true);
+			FNiagaraStatelessBuiltDistribution::SetLookupParameters(BuiltDistribution, AddStaticData(MakeArrayView(&DefaultValue, 1)), 1);
+		}
+		else
+		{
+			FNiagaraStatelessBuiltDistribution::SetBufferReadMode(BuiltDistribution, bDataIsStaticBuffer);
+			FNiagaraStatelessBuiltDistribution::SetLookupParameters(BuiltDistribution, DataOffset, NumEntries);
 		}
 		return BuiltDistribution;
 	}
 
+public:
 	// Adds a distribution into the LUT if enabled and returns the packed information to send to the shader
 	template<typename TDistribution>
 	FNiagaraStatelessBuiltDistributionType AddDistribution(const TDistribution& Distribution) const
 	{
-		FNiagaraStatelessBuiltDistributionType BuiltDistribution = FNiagaraStatelessBuiltDistribution::GetDefault();
-		if (Distribution.Mode == ENiagaraDistributionMode::Binding)
+		if (Distribution.Mode == ENiagaraDistributionMode::Array)
 		{
-			//-OPT: If the expression is constant should we pack into the static values data rather than going into the parameter store?
-			const int32 ParameterOffset = AddRendererBinding(Distribution.ParameterBinding);
-			if (ParameterOffset >= 0)
-			{
-				FNiagaraStatelessBuiltDistribution::SetIsBinding(BuiltDistribution);
-				FNiagaraStatelessBuiltDistribution::SetLookupParameters(BuiltDistribution, ParameterOffset);
-			}
+			FNiagaraStatelessBuiltDistributionType BuiltDistribution = InternalAddDistribution(AddStaticData(Distribution.Values), Distribution.Values.Num(), TDistribution::GetDefaultValue(), true);
+
+			FNiagaraStatelessBuiltDistribution::SetInterpolationMode(BuiltDistribution, Distribution.GetInterpolationMode() == ENiagaraDistributionInterpolationMode::Linear);
+			FNiagaraStatelessBuiltDistribution::SetAddressMode(BuiltDistribution, Distribution.GetAddressMode() == ENiagaraDistributionAddressMode::Clamp);
+			FNiagaraStatelessBuiltDistribution::SetUniformRandom(BuiltDistribution, true);
+
+			const uint8 LookupValueMode = Distribution.GetLookupValueMode();
+			FNiagaraStatelessBuiltDistribution::SetLookupValueMode(BuiltDistribution, LookupValueMode);
+			FNiagaraStatelessBuiltDistribution::SetTimeScaleBias(BuiltDistribution, Distribution.ValuesTimeRange.X, Distribution.ValuesTimeRange.Y);
+			return BuiltDistribution;
+		}
+		else if (Distribution.Mode == ENiagaraDistributionMode::Binding)
+		{
+			return InternalAddDistribution(AddRendererBinding(Distribution.ParameterBinding), 1, TDistribution::GetDefaultValue(), false);
 		}
 		else if (Distribution.Mode == ENiagaraDistributionMode::Expression)
 		{
-			//-OPT: If the expression is constant should we pack into the static values data rather than going into the parameter store?
-			const int32 ParameterOffset = AddExpression(Distribution.ParameterExpression);
-			if (ParameterOffset >= 0)
-			{
-				FNiagaraStatelessBuiltDistribution::SetIsBinding(BuiltDistribution);
-				FNiagaraStatelessBuiltDistribution::SetLookupParameters(BuiltDistribution, ParameterOffset);
-			}
+			return InternalAddDistribution(AddExpression(Distribution.ParameterExpression), 1, TDistribution::GetDefaultValue(), false);
 		}
-		else
-		{
-			BuiltDistribution = AddDistribution(Distribution.Mode, MakeArrayView(Distribution.Values), Distribution.ValuesTimeRange);
-		}
-		return BuiltDistribution;
+		return InternalAddDistribution(Distribution.Mode, MakeArrayView(Distribution.Values), Distribution.ValuesTimeRange, Distribution.GetLookupValueMode(), TDistribution::GetDefaultValue());
 	}
 
 	// Adds a distribution and forces it to generate as a curve for lookup
@@ -142,14 +193,13 @@ public:
 		FNiagaraStatelessBuiltDistributionType BuiltDistribution = FNiagaraStatelessBuiltDistribution::GetDefault();
 		if (ensure((Distribution.IsCurve() || Distribution.IsGradient()) && Distribution.Values.Num() > 1))
 		{
-			FNiagaraStatelessBuiltDistribution::SetLookupParameters(BuiltDistribution, AddStaticData(Distribution.Values), Distribution.Values.Num(), Distribution.ValuesTimeRange);
+			return InternalAddDistribution<TType>(Distribution.Mode, MakeArrayView(Distribution.Values), Distribution.ValuesTimeRange, Distribution.GetLookupValueMode(), DefaultValue);
 		}
 		else
 		{
 			const TType DefaultValues[] = {DefaultValue , DefaultValue};
-			FNiagaraStatelessBuiltDistribution::SetLookupParameters(BuiltDistribution, AddStaticData(DefaultValues));
+			return InternalAddDistribution(ENiagaraDistributionMode::NonUniformCurve, MakeArrayView(DefaultValues), Distribution.ValuesTimeRange, Distribution.GetLookupValueMode(), DefaultValue);
 		}
-		return BuiltDistribution;
 	}
 
 	template<typename TRange, typename TDistribution, typename TDefaultValue>
@@ -182,18 +232,19 @@ public:
 	FNiagaraStatelessRangeVector2 ConvertDistributionToRange(const FNiagaraDistributionRangeVector2& Distribution, const FVector2f& DefaultValue) const { return ConvertDistributionToRangeHelper<FNiagaraStatelessRangeVector2>(Distribution, DefaultValue); }
 	FNiagaraStatelessRangeVector3 ConvertDistributionToRange(const FNiagaraDistributionRangeVector3& Distribution, const FVector3f& DefaultValue) const { return ConvertDistributionToRangeHelper<FNiagaraStatelessRangeVector3>(Distribution, DefaultValue); }
 	FNiagaraStatelessRangeColor   ConvertDistributionToRange(const FNiagaraDistributionRangeColor& Distribution, const FLinearColor& DefaultValue) const { return ConvertDistributionToRangeHelper<FNiagaraStatelessRangeColor>(Distribution, DefaultValue); }
+	FNiagaraStatelessRangeRotator ConvertDistributionToRange(const FNiagaraDistributionRangeRotator& Distribution, const FRotator3f& DefaultValue) const { return ConvertDistributionToRangeHelper<FNiagaraStatelessRangeRotator>(Distribution, DefaultValue); }
 	FNiagaraStatelessRangeInt     ConvertDistributionToRange(const FNiagaraDistributionRangeInt& Distribution, int32 DefaultValue) const { return ConvertDistributionToRangeHelper<FNiagaraStatelessRangeInt>(Distribution, DefaultValue); }
 
-	void AddParticleSimulationExecSimulate(TFunction<void(const NiagaraStateless::FParticleSimulationContext&)> Func) const;
+	NIAGARA_API void AddParticleSimulationExecSimulate(TFunction<void(const NiagaraStateless::FParticleSimulationContext&)> Func) const;
 
-	int32 FindParticleVariableIndex(const FNiagaraVariableBase& Variable) const;
+	NIAGARA_API int32 FindParticleVariableIndex(const FNiagaraVariableBase& Variable) const;
 
 private:
 	FNiagaraDataSetCompiledData&					ParticleDataSet;
 	FNiagaraParameterStore&							RendererBindings;
 	TArray<TPair<int32, FInstancedStruct>>&			Expressions;
 	TArray<uint8>&									BuiltData;
-	TArray<float>&									StaticFloatData;
+	TArray<uint8>&									StaticDataBuffer;
 	NiagaraStateless::FParticleSimulationExecData*	ParticleExecData = nullptr;
 
 	int32											ModuleBuiltDataOffset = 0;

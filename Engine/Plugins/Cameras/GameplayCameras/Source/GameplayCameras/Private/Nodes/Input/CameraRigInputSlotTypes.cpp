@@ -4,6 +4,8 @@
 
 #include "Math/NumericLimits.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(CameraRigInputSlotTypes)
+
 double FCameraParameterClamping::ClampValue(double Value) const
 {
 	if (bClampMin && Value < MinValue)
@@ -25,11 +27,12 @@ void FCameraParameterClamping::GetEffectiveClamping(double& OutMinValue, double&
 
 double FCameraParameterNormalization::NormalizeValue(double Value) const
 {
-	if (bNormalize && MaxValue > 0)
+	if (bNormalize)
 	{
-		while (Value > MaxValue)
+		Value = FMath::Fmod(Value, MaxValue);
+		if (Value < 0.0)
 		{
-			Value -= MaxValue;
+			Value += MaxValue;
 		}
 	}
 	return Value;

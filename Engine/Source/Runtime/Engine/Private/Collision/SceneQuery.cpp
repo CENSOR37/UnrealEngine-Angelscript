@@ -33,6 +33,18 @@ float DebugLineLifetime = 2.f;
 
 CSV_DEFINE_CATEGORY(SceneQuery, false);
 
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+thread_local bool bIgnoreQueryHandler = false;
+#endif
+
+bool GetIgnoreQueryHandler()
+{
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+return bIgnoreQueryHandler;
+#endif
+return false;
+}
+
 enum class ESingleMultiOrTest : uint8
 {
 	Single,
@@ -515,7 +527,8 @@ bool TSceneCastCommonImpWithRetryRequest(const UWorld* World, typename Traits::O
 	{
 		// Create filter data used to filter collisions 
 		CA_SUPPRESS(6326);
-		FCollisionFilterData Filter = CreateQueryFilterData(TraceChannel, Params.bTraceComplex, ResponseParams.CollisionResponse, Params, ObjectParams, Traits::SingleMultiOrTest == ESingleMultiOrTest::Multi);
+		const Chaos::Filter::FQueryFilterData QueryFilterData = CreateChaosQueryFilterData(TraceChannel, Params.bTraceComplex, ResponseParams.CollisionResponse, Params, ObjectParams, Traits::SingleMultiOrTest == ESingleMultiOrTest::Multi);
+		FCollisionFilterData Filter = Chaos::Filter::FQueryFilterBuilder::GetLegacyQueryFilter(QueryFilterData);
 		
 		CA_SUPPRESS(6326);
 		FCollisionQueryFilterCallback QueryCallback(Params, Traits::GeometryQuery == ESweepOrRay::Sweep);
@@ -880,7 +893,7 @@ bool TSceneCastCommon(const UWorld* World, OutHitsType& OutHits, const GeomInput
 	else
 	{
 		UPhysicsQueryHandler* QueryHandler = World->PhysicsQueryHandler;
-		if (QueryHandler == nullptr)
+		if (GetIgnoreQueryHandler() || QueryHandler == nullptr)
 		{
 			return TraceCommonImp<SweepOrRay, SingleMultiOrTest>(ThreadContext, World, OutHits, GeomInputs, Start, End, TraceChannel, Params, ResponseParams, ObjectParams, AccelContainer);
 		}
@@ -1101,7 +1114,8 @@ bool GeomOverlapMultiImp(const UWorld* World, const FPhysicsGeometry& Geom, cons
 		CVD_TRACE_SCOPED_SCENE_QUERY_HELPER(World, &Geom, GeomPose, FVector::ZeroVector, TraceChannel, Params, ResponseParams, ObjectParams, EChaosVDSceneQueryType::Overlap, (InfoType == EQueryInfo::GatherAll) ? EChaosVDSceneQueryMode::Multi : EChaosVDSceneQueryMode::Test, bIsRetryQuery);
 
 		// Create filter data used to filter collisions
-		FCollisionFilterData Filter = CreateQueryFilterData(TraceChannel, Params.bTraceComplex, ResponseParams.CollisionResponse, Params, ObjectParams, InfoType != EQueryInfo::IsAnything);
+		const Chaos::Filter::FQueryFilterData QueryFilterData = CreateChaosQueryFilterData(TraceChannel, Params.bTraceComplex, ResponseParams.CollisionResponse, Params, ObjectParams, InfoType != EQueryInfo::IsAnything);
+		FCollisionFilterData Filter = Chaos::Filter::FQueryFilterBuilder::GetLegacyQueryFilter(QueryFilterData);
 		FCollisionQueryFilterCallback QueryCallback(Params, false);
 		QueryCallback.bIgnoreTouches |= (InfoType == EQueryInfo::IsBlocking); // pre-filter to ignore touches and only get blocking hits, if that's what we're after.
 		QueryCallback.bIsOverlapQuery = true;
@@ -1306,7 +1320,7 @@ bool GeomOverlapMultiHelper(const UWorld* World, const GeomType& InGeom, const F
 	else
 	{
 		UPhysicsQueryHandler* QueryHandler = World->PhysicsQueryHandler;
-		if (QueryHandler == nullptr)
+		if (GetIgnoreQueryHandler() || QueryHandler == nullptr)
 		{
 			return GeomOverlapMultiHelper<InfoType>(ThreadContext, World, InGeom, GeomPose, OutOverlaps, TraceChannel, Params, ResponseParams, ObjectParams, AccelContainer);
 		}
@@ -1613,4 +1627,17 @@ namespace Chaos::Private
 	{
 		return SweepCommon<ESingleMultiOrTest::Multi>(ThreadContext, World, SweepData, CommonData, OutHits);
 	}
+
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+	FScopedIgnoreQueryHandler::FScopedIgnoreQueryHandler(bool bIgnore)
+	{
+		bOldState = bIgnoreQueryHandler;
+		bIgnoreQueryHandler = bIgnore;
+	}
+
+	FScopedIgnoreQueryHandler::~FScopedIgnoreQueryHandler()
+	{
+		bIgnoreQueryHandler = bOldState;
+	}
+#endif
 }

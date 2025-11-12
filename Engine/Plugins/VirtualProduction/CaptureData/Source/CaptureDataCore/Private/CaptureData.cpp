@@ -18,6 +18,7 @@
 #include "Engine/StaticMesh.h"
 #include "Misc/TransactionObjectEvent.h"
 #include "Sound/SoundWave.h"
+#include "LensFile.h"
 #include "ImgMediaSource.h"
 #include "MediaTexture.h"
 #include "Algo/AllOf.h"
@@ -751,6 +752,31 @@ void UFootageCaptureData::PostLoad()
 		USoundWaveTimecodeUtils::SetTimecodeInfo(AudioTimecode_DEPRECATED, AudioTimecodeRate_DEPRECATED, SoundWave);
 		bAudioTimecodePresent_DEPRECATED = false;
 		ObjectsToMarkDirty.Enqueue(SoundWave);
+	}
+
+	// Add the CameraId metadata tag to LensFiles if not already set
+	for (TObjectPtr<UCameraCalibration> CalibrationAsset : CameraCalibrations)
+	{
+		if (IsValid(CalibrationAsset))
+		{
+			for (FExtendedLensFile& Calibration : CalibrationAsset->CameraCalibrations)
+			{
+				ULensFile* LensFile = Calibration.LensFile;
+				if (IsValid(LensFile))
+				{
+					if (UPackage* AssetPackage = LensFile->GetPackage())
+					{
+#if WITH_METADATA
+						if (AssetPackage && !AssetPackage->GetMetaData().HasValue(LensFile, TEXT("CameraId")))
+						{
+							AssetPackage->GetMetaData().SetValue(LensFile, TEXT("CameraId"), *Calibration.Name);
+							ObjectsToMarkDirty.Enqueue(LensFile);
+						}
+#endif
+					}
+				}
+			}
+		}
 	}
 
 #if WITH_EDITOR

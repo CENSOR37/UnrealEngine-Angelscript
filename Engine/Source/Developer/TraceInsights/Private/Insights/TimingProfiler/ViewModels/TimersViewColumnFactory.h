@@ -20,10 +20,12 @@ namespace UE::Insights::TimingProfiler
 struct FTimersViewColumns
 {
 	static const FName NameColumnID;
+	static const FName IdColumnID;
 	static const FName MetaGroupNameColumnID;
 	static const FName TypeColumnID;
 	static const FName InstanceCountColumnID;
 	static const FName ChildInstanceCountColumnID;
+	static const FName AverageInstanceCountColumnID;
 
 	// Inclusive Time columns
 	static const FName TotalInclusiveTimeColumnID;
@@ -100,10 +102,12 @@ public:
 	static void CreateTimerTreeViewColumns(TArray<TSharedRef<FTableColumn>>& Columns);
 
 	static TSharedRef<FTableColumn> CreateNameColumn();
+	static TSharedRef<FTableColumn> CreateIdColumn();
 	static TSharedRef<FTableColumn> CreateMetaGroupNameColumn();
 	static TSharedRef<FTableColumn> CreateTypeColumn();
 	static TSharedRef<FTableColumn> CreateInstanceCountColumn();
 	static TSharedRef<FTableColumn> CreateChildInstanceCountColumn();
+	static TSharedRef<FTableColumn> CreateAverageInstanceCountColumn();
 
 	static TSharedRef<FTableColumn> CreateTotalInclusiveTimeColumn();
 	static TSharedRef<FTableColumn> CreateMaxInclusiveTimeColumn();

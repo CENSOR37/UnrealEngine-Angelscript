@@ -7,6 +7,7 @@
 #include "DetailTreeNode.h"
 #include "Widgets/Layout/LinkableScrollBar.h"
 #include "InstanceDataObjectFixupDetailCustomization.h"
+#include "Misc/StringOutputDevice.h"
 #include "Modules/ModuleManager.h"
 #include "Editor.h"
 #include "Editor/PropertyEditor/Private/PropertyNode.h"
@@ -14,7 +15,7 @@
 #include "UObject/PropertyBagRepository.h"
 #include "UObject/PropertyStateTracking.h"
 
-#include "Elements/Common/EditorDataStorageFeatures.h"
+#include "DataStorage/Features.h"
 #include "Elements/Interfaces/TypedElementDataStorageInterface.h"
 #include "Elements/Interfaces/TypedElementDataStorageCompatibilityInterface.h"
 #include "Serialization/ObjectReader.h"
@@ -24,6 +25,8 @@
 #include "UObject/OverridableManager.h"
 #include "UObject/TextProperty.h"
 #include "UObject/UObjectThreadContext.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(InstanceDataObjectFixupPanel)
 
 #define LOCTEXT_NAMESPACE "InstanceDataObjectFixupPanel"
 
@@ -841,7 +844,7 @@ void FInstanceDataObjectFixupPanel::RedirectProperty(const FPropertyPath& From, 
 		if (SourceProperty->SameType(DestinationProperty))
 		{
 			SourceProperty->CopyCompleteValue(Destination, Source);
-			FOverridableManager::Get().GetOverriddenProperties(Instance)->SetOverriddenPropertyOperation(EOverriddenPropertyOperation::Modified, nullptr, DestinationProperty);
+			FOverridableManager::Get().GetOverriddenProperties(Instance)->RestoreOverriddenPropertyOperation(EOverriddenPropertyOperation::Modified, nullptr, DestinationProperty);
 		}
 		else
 		{

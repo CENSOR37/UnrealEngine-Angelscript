@@ -7,6 +7,8 @@
 #include "ToolMenus.h"
 #include "Modules/ModuleManager.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(StateTreeEditorUILayer)
+
 FStateTreeEditorModeUILayer::FStateTreeEditorModeUILayer(const IToolkitHost* InToolkitHost) : FAssetEditorModeUILayer(InToolkitHost)
 {
 }
@@ -50,14 +52,14 @@ TSharedPtr<FWorkspaceItem> FStateTreeEditorModeUILayer::GetModeMenuCategory() co
 
 void UStateTreeEditorUISubsystem::Initialize(FSubsystemCollectionBase& Collection)
 {
-	FStateTreeEditorModule& LevelEditorModule = FModuleManager::LoadModuleChecked<FStateTreeEditorModule>("StateTreeEditorModule");
-	LevelEditorModule.OnRegisterLayoutExtensions().AddUObject(this, &UStateTreeEditorUISubsystem::RegisterLayoutExtensions);
+	FStateTreeEditorModule& StateTreeEditorModule = FModuleManager::LoadModuleChecked<FStateTreeEditorModule>("StateTreeEditorModule");
+	StateTreeEditorModule.OnRegisterLayoutExtensions().AddUObject(this, &UStateTreeEditorUISubsystem::RegisterLayoutExtensions);
 }
 
 void UStateTreeEditorUISubsystem::Deinitialize()
 {
-	FStateTreeEditorModule& LevelEditorModule = FModuleManager::LoadModuleChecked<FStateTreeEditorModule>("StateTreeEditorModule");
-	LevelEditorModule.OnRegisterLayoutExtensions().RemoveAll(this);
+	FStateTreeEditorModule& StateTreeEditorModule = FModuleManager::LoadModuleChecked<FStateTreeEditorModule>("StateTreeEditorModule");
+	StateTreeEditorModule.OnRegisterLayoutExtensions().RemoveAll(this);
 }
 
 void UStateTreeEditorUISubsystem::RegisterLayoutExtensions(FLayoutExtender& Extender)

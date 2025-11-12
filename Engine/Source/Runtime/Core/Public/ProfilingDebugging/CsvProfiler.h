@@ -16,12 +16,12 @@
 #include "Containers/UnrealString.h"
 #include "CoreTypes.h"
 #include "Delegates/Delegate.h"
-#include "HAL/CriticalSection.h"
 #include "HAL/PlatformCrt.h"
 #include "HAL/PreprocessorHelpers.h"
 #include "HAL/ThreadSafeCounter.h"
 #include "Misc/EnumClassFlags.h"
 #include "Misc/Guid.h"
+#include "Misc/TransactionallySafeCriticalSection.h"
 #include "ProfilingDebugging/CsvProfilerConfig.h"
 #include "ProfilingDebugging/CsvProfilerTrace.h"
 #include "ProfilingDebugging/MiscTrace.h"
@@ -407,7 +407,7 @@ public:
 	static CORE_API int32 GetCategoryIndex(const FString& Name);
 
 	template <typename FmtType, typename... Types>
-	FORCEINLINE static void RecordEventf(int32 CategoryIndex, const FmtType& Fmt, Types... Args)
+	inline static void RecordEventf(int32 CategoryIndex, const FmtType& Fmt, Types... Args)
 	{
 		UE_AUTORTFM_OPEN
 		{
@@ -558,7 +558,7 @@ private:
 	TMap<FString, FString> MetadataMap;
 	TMap<FString, FString> NonPersistentMetadataMap;
 	TQueue<TMap<FString, FString>> MetadataQueue;
-	FCriticalSection MetadataCS;
+	FTransactionallySafeCriticalSection MetadataCS;
 
 	class FCsvStreamWriter* CsvWriter;
 

@@ -53,7 +53,6 @@ static TAutoConsoleVariable<bool> CVarGasFixClientSideMontageBlendOutTime(TEXT("
 static TAutoConsoleVariable<bool> CVarUpdateMontageSectionIdToPlay(TEXT("AbilitySystem.UpdateMontageSectionIdToPlay"), true, TEXT("During tick, update the section ID that replicated montages should use"));
 static TAutoConsoleVariable<bool> CVarReplicateMontageNextSectionId(TEXT("AbilitySystem.ReplicateMontageNextSectionId"), true, TEXT("Apply the replicated next section Id to montages when skipping position replication"));
 static TAutoConsoleVariable<bool> CVarEnsureAbilitiesEndGracefully(TEXT("AbilitySystem.EnsureAbilitiesEndGracefully"), true, TEXT("When shutting down (during ClearAllAbilities) we should check if all GameplayAbilities gracefully ended. This should be disabled if you have NonInstanced abilities that are designed for multiple concurrent executions."));
-static TAutoConsoleVariable<bool> CVarReplicateCancelDuringOnRemove(TEXT("AbilitySystem.ReplicateCancelOnRemove"), false, TEXT("When an ability is removed and not yet ended, assume it's cancelled and replicate to ensure the other side receives that before instance destruction. If false, you may miss EndAbility if the Actor is destroyed."));
 
 void UAbilitySystemComponent::InitializeComponent()
 {
@@ -632,14 +631,9 @@ void UAbilitySystemComponent::OnRemoveAbility(FGameplayAbilitySpec& Spec)
 		{
 			if (Instance->IsActive())
 			{
-				// End the ability but don't replicate it, OnRemoveAbility gets replicated
-				bool bReplicateEndAbility = false;
+				// ReplicateEndAbility if the GA itself isn't replicated.
+				bool bReplicateEndAbility = Instance->GetReplicationPolicy() == EGameplayAbilityReplicationPolicy::ReplicateNo;
 				bool bWasCancelled = false;
-				if (CVarReplicateCancelDuringOnRemove.GetValueOnGameThread())
-				{
-					bReplicateEndAbility = true;
-					bWasCancelled = true;
-				}
 				Instance->EndAbility(Instance->CurrentSpecHandle, Instance->CurrentActorInfo, Instance->CurrentActivationInfo, bReplicateEndAbility, bWasCancelled);
 			}
 			else
@@ -1335,14 +1329,14 @@ void UAbilitySystemComponent::CancelAbilitySpec(FGameplayAbilitySpec& Spec, UGam
 		{
 			if (InstanceAbility && Ignore != InstanceAbility)
 			{
-				InstanceAbility->CancelAbility(Spec.Handle, ActorInfo, InstanceAbility->GetCurrentActivationInfoRef(), true);
+				InstanceAbility->CancelAbility(Spec.Handle, ActorInfo, InstanceAbility->GetCurrentActivationInfoRef(), !bDestroyActiveStateInitiated);
 			}
 		}
 	}
 	else
 	{
 		// Try to cancel the non instanced, this may not necessarily work
-		Spec.Ability->CancelAbility(Spec.Handle, ActorInfo, FGameplayAbilityActivationInfo(), true);
+		Spec.Ability->CancelAbility(Spec.Handle, ActorInfo, FGameplayAbilityActivationInfo(), !bDestroyActiveStateInitiated);
 	}
 	MarkAbilitySpecDirty(Spec);
 }
@@ -2474,7 +2468,7 @@ bool UAbilitySystemComponent::TriggerAbilityFromGameplayEvent(FGameplayAbilitySp
 	}
 
 	const UGameplayAbility* InstancedAbility = Spec->GetPrimaryInstance();
-	const UGameplayAbility* Ability = InstancedAbility ? InstancedAbility : Spec->Ability;
+	const UGameplayAbility* Ability = InstancedAbility ? InstancedAbility : Spec->Ability.Get();
 	if (!ensure(Ability))
 	{
 		return false;
@@ -3293,7 +3287,7 @@ void UAbilitySystemComponent::OnRep_ReplicatedAnimMontage()
 		if(ConstRepAnimMontageInfo.Animation)
 		{
 			// New Montage to play
-			UAnimSequenceBase* LocalAnimation = LocalAnimMontageInfo.AnimMontage && LocalAnimMontageInfo.AnimMontage->IsDynamicMontage() ? LocalAnimMontageInfo.AnimMontage->GetFirstAnimReference() : LocalAnimMontageInfo.AnimMontage;
+			UAnimSequenceBase* LocalAnimation = LocalAnimMontageInfo.AnimMontage && LocalAnimMontageInfo.AnimMontage->IsDynamicMontage() ? LocalAnimMontageInfo.AnimMontage->GetFirstAnimReference() : LocalAnimMontageInfo.AnimMontage.Get();
 			if ((LocalAnimation != ConstRepAnimMontageInfo.Animation) ||
 			    (LocalAnimMontageInfo.PlayInstanceId != ConstRepAnimMontageInfo.PlayInstanceId))
 			{
@@ -3521,7 +3515,7 @@ void UAbilitySystemComponent::CurrentMontageJumpToSection(FName SectionName)
 		// If we are NOT the authority, then let the server handling jumping the montage.
 		if (!IsOwnerActorAuthoritative())
 		{	
-			UAnimSequenceBase* Animation = LocalAnimMontageInfo.AnimMontage->IsDynamicMontage() ? LocalAnimMontageInfo.AnimMontage->GetFirstAnimReference() : LocalAnimMontageInfo.AnimMontage;
+			UAnimSequenceBase* Animation = LocalAnimMontageInfo.AnimMontage->IsDynamicMontage() ? LocalAnimMontageInfo.AnimMontage->GetFirstAnimReference() : LocalAnimMontageInfo.AnimMontage.Get();
 			ServerCurrentMontageJumpToSectionName(Animation, SectionName);
 		}
 	}
@@ -3543,7 +3537,7 @@ void UAbilitySystemComponent::CurrentMontageSetNextSectionName(FName FromSection
 		else
 		{
 			float CurrentPosition = AnimInstance->Montage_GetPosition(LocalAnimMontageInfo.AnimMontage);
-			UAnimSequenceBase* Animation = LocalAnimMontageInfo.AnimMontage->IsDynamicMontage() ? LocalAnimMontageInfo.AnimMontage->GetFirstAnimReference() : LocalAnimMontageInfo.AnimMontage;
+			UAnimSequenceBase* Animation = LocalAnimMontageInfo.AnimMontage->IsDynamicMontage() ? LocalAnimMontageInfo.AnimMontage->GetFirstAnimReference() : LocalAnimMontageInfo.AnimMontage.Get();
 			ServerCurrentMontageSetNextSectionName(Animation, CurrentPosition, FromSectionName, ToSectionName);
 		}
 	}
@@ -3564,8 +3558,8 @@ void UAbilitySystemComponent::CurrentMontageSetPlayRate(float InPlayRate)
 		}
 		else
 		{
-			UAnimSequenceBase* Animation = LocalAnimMontageInfo.AnimMontage->IsDynamicMontage() ? LocalAnimMontageInfo.AnimMontage->GetFirstAnimReference() : LocalAnimMontageInfo.AnimMontage;
-			ServerCurrentMontageSetPlayRate(LocalAnimMontageInfo.AnimMontage, InPlayRate);
+			UAnimSequenceBase* Animation = LocalAnimMontageInfo.AnimMontage->IsDynamicMontage() ? LocalAnimMontageInfo.AnimMontage->GetFirstAnimReference() : LocalAnimMontageInfo.AnimMontage.Get();
+			ServerCurrentMontageSetPlayRate(Animation, InPlayRate);
 		}
 	}
 }
@@ -3580,7 +3574,7 @@ void UAbilitySystemComponent::ServerCurrentMontageSetNextSectionName_Implementat
 	UAnimInstance* AnimInstance = AbilityActorInfo.IsValid() ? AbilityActorInfo->GetAnimInstance() : nullptr;
 	if (AnimInstance && LocalAnimMontageInfo.AnimMontage)
 	{
-		UAnimSequenceBase* CurrentAnimation = LocalAnimMontageInfo.AnimMontage->IsDynamicMontage() ? LocalAnimMontageInfo.AnimMontage->GetFirstAnimReference() : LocalAnimMontageInfo.AnimMontage;
+		UAnimSequenceBase* CurrentAnimation = LocalAnimMontageInfo.AnimMontage->IsDynamicMontage() ? LocalAnimMontageInfo.AnimMontage->GetFirstAnimReference() : LocalAnimMontageInfo.AnimMontage.Get();
 		if (ClientAnimation == CurrentAnimation)
 		{
 			UAnimMontage* CurrentAnimMontage = LocalAnimMontageInfo.AnimMontage;
@@ -3620,7 +3614,7 @@ void UAbilitySystemComponent::ServerCurrentMontageJumpToSectionName_Implementati
 	UAnimInstance* AnimInstance = AbilityActorInfo.IsValid() ? AbilityActorInfo->GetAnimInstance() : nullptr;
 	if (AnimInstance && LocalAnimMontageInfo.AnimMontage)
 	{
-		UAnimSequenceBase* CurrentAnimation = LocalAnimMontageInfo.AnimMontage->IsDynamicMontage() ? LocalAnimMontageInfo.AnimMontage->GetFirstAnimReference() : LocalAnimMontageInfo.AnimMontage;
+		UAnimSequenceBase* CurrentAnimation = LocalAnimMontageInfo.AnimMontage->IsDynamicMontage() ? LocalAnimMontageInfo.AnimMontage->GetFirstAnimReference() : LocalAnimMontageInfo.AnimMontage.Get();
 		if (ClientAnimation == CurrentAnimation)
 		{
 			UAnimMontage* CurrentAnimMontage = LocalAnimMontageInfo.AnimMontage;
@@ -3660,7 +3654,7 @@ void UAbilitySystemComponent::ServerCurrentMontageSetPlayRate_Implementation(UAn
 	UAnimInstance* AnimInstance = AbilityActorInfo.IsValid() ? AbilityActorInfo->GetAnimInstance() : nullptr;
 	if (AnimInstance && LocalAnimMontageInfo.AnimMontage)
 	{
-		UAnimSequenceBase* CurrentAnimation = LocalAnimMontageInfo.AnimMontage->IsDynamicMontage() ? LocalAnimMontageInfo.AnimMontage->GetFirstAnimReference() : LocalAnimMontageInfo.AnimMontage;
+		UAnimSequenceBase* CurrentAnimation = LocalAnimMontageInfo.AnimMontage->IsDynamicMontage() ? LocalAnimMontageInfo.AnimMontage->GetFirstAnimReference() : LocalAnimMontageInfo.AnimMontage.Get();
 		if (ClientAnimation == CurrentAnimation)
 		{
 			UAnimMontage* CurrentAnimMontage = LocalAnimMontageInfo.AnimMontage;

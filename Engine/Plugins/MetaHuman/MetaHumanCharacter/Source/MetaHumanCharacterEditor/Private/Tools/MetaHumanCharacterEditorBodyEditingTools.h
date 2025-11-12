@@ -46,8 +46,11 @@ protected:
 	/** Storage for the last preview material set */
 	TOptional<EMetaHumanCharacterSkinPreviewMaterial> SavedPreviewMaterial;
 
+	/** Storage for the last preview material set */
+	TOptional<EMetaHumanClothingVisibilityState> SavedClothingVisibilityState;
+
 	/** Helper to update the visibility of the input character if needed */
-	void UpdateClothVisibility(TNotNull<UMetaHumanCharacter*> InMetaHumanCharacter, EMetaHumanClothingVisibilityState InVisibilityState, bool bUpdateMaterialHiddenFaces = true);
+	void UpdateClothVisibility(TNotNull<UMetaHumanCharacter*> InMetaHumanCharacter, bool bStartBodyModeling, bool bUpdateMaterialHiddenFaces = true);
 };
 
 UCLASS(Abstract)
@@ -100,8 +103,13 @@ public:
 	void OnBodyStateChanged();
 	void UpdateMeasurements();
 
-	UPROPERTY()
+	/** Show debug lines for active measurements in viewport */
+	UPROPERTY(EditAnywhere, Category = "Parametric Body")
 	bool bShowMeasurements = true;
+
+	/** Scale the measurement ranges by height to help stay within realistic model proportions */
+	UPROPERTY(EditAnywhere, Category = "Parametric Body")
+	bool bScaleRangesByHeight = true;
 
 	TArray<FMetaHumanCharacterBodyConstraintItemPtr> BodyConstraintItems;
 	TArray<TArray<FVector>> ActiveContours;
@@ -153,7 +161,7 @@ public:
 	void OnBodyStateChanged();
 	void ResetBody();
 
-	/** Scale of vertex and joint delta represented by the body model */
+	/** Scale of vertex and joint delta not represented by the body model */
 	UPROPERTY(EditAnywhere, Category = "Body Parameters", meta = (UIMin = "0.0", UIMax = "1.0", ClampMin = "0.0", ClampMax = "1.0"))
 	float GlobalDelta = 1.0f;
 
@@ -183,6 +191,8 @@ public:
 
 	UPROPERTY()
 	TObjectPtr<UMetaHumanCharacterEditorBodyParameterProperties> BodyParameterProperties;
+
+	bool bNeedsFullUpdate = false;
 };
 
 
@@ -218,7 +228,7 @@ public:
 	void PerformParametricFit() const;
 
 	/** Blend shape, skeleton, or both */
-	UPROPERTY(EditAnywhere, Category = "BlendTool")
+	UPROPERTY(EditAnywhere, DisplayName = "Blend Type", Category = "BlendTool")
 	EBodyBlendOptions BlendOptions = EBodyBlendOptions::Both;
 };
 

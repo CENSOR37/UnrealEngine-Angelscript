@@ -1,15 +1,16 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
-import { _setTimeout } from './helper';
+import { matchPrefix, _setTimeout } from './helper';
 import { ContextualLogger } from './logger';
 import { Change, ClientSpec, PerforceContext, Workspace } from './perforce';
 
 
 export function makeRegexFromPerforcePath(path: string) {
+	path = path.replace('%%1', '*')
 	path = path.replace(/[/\-\\^$*+?.()|[\]{}]/g, '\\$&') // re.escape
-	path = path.replace('\\*', '[^/]*')
+	path = path.replace('\\*', '[^\/]*')
 	path = path.replace('\\.\\.\\.', '.*')
-	return new RegExp(path)
+	return new RegExp(`^${path}$`)
 }
 
 const USER_WORKSPACE_EXCLUDE_PATTERNS: (RegExp | string)[] = [
@@ -87,16 +88,6 @@ export async function cleanWorkspace(logger: ContextualLogger, p4: PerforceConte
 export async function getWorkspacesForUser(p4: PerforceContext, user: string) {
 	return (await p4.find_workspaces(user))
 		.filter(ws => !USER_WORKSPACE_EXCLUDE_PATTERNS.some(entry => ws.client.match(entry)))
-}
-
-function matchPrefix(a: string, b: string) {
-	const len = Math.min(a.length, b.length)
-	for (let i = 0; i < len; ++i) {
-		if (a.charAt(i) !== b.charAt(i)) {
-			return i
-		}
-	}
-	return len
 }
 
 export async function chooseBestWorkspaceForUser(p4: PerforceContext, user: string, stream?: string) {

@@ -406,6 +406,9 @@ public:
 	/** The playback time of the wave instance. Updated from active sound. */
 	float PlaybackTime;
 
+	/** The linear percentage of the Wave which has been played based on its duration. Updated from Mixer Source. */
+	float PlaybackPercent;
+	
 	/** The output reverb send level to use for tje wave instance. */
 	float ReverbSendLevel;
 
@@ -558,7 +561,7 @@ public:
 
 	ENGINE_API virtual ~FSoundBuffer();
 
-	ENGINE_API virtual int32 GetSize() PURE_VIRTUAL(FSoundBuffer::GetSize,return 0;);
+	virtual int32 GetSize() PURE_VIRTUAL(FSoundBuffer::GetSize,return 0;);
 
 	/**
 	 * Describe the buffer (platform can override to add to the description, but should call the base class version)

@@ -177,5 +177,20 @@ UE5_RELEASE_VERSION(WorldPartitionAddStandaloneHLODSupport, 55)
 // Fixed the missing bounds for cloth assets that don't have them serialized
 UE5_RELEASE_VERSION(RecalculateClothAssetSerializedBounds, 56)
 
+// Composite plugin now uses its own derived scene capture components
+UE5_RELEASE_VERSION(CompositePluginDerivedSceneCaptures, 57)
+
+// Add option to output attributes on the PCG Duplicate Cross Section node on the Data domain
+UE5_RELEASE_VERSION(ExtraOutputAttributesOnDataDomainPCG, 58)
+
+// Media Profile: Changed storage of capture cameras list from lazy to soft pointers
+UE5_RELEASE_VERSION(MediaProfilePluginCaptureCameraSoftPtr, 59)
+
+// Reparameterize Spline in SplineComponent based on SplineCurves parameterization
+UE5_RELEASE_VERSION(SplineComponentReparameterizeOnLoad, 60)
+
+// Add solver and fabric property support to the schema based Cloth USD importer
+UE5_RELEASE_VERSION(AddSimulationPropertySupportToClothUSDImportNodeV2, 61)
+
 // -----<new versions can be added above this line>-------------------------------------------------
 #undef UE5_RELEASE_VERSION

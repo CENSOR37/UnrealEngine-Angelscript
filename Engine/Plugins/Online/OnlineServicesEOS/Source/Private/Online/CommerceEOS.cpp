@@ -60,7 +60,7 @@ TOnlineAsyncOpHandle<FCommerceQueryOffers> FCommerceEOS::QueryOffers(FCommerceQu
 		Op->Then([this](TOnlineAsyncOp<FCommerceQueryOffers>& Op)
 		{
 			const FCommerceQueryOffers::Params& Params = Op.GetParams();
-			if (!Services.Get<FAuthEOS>()->IsLoggedIn(Params.LocalAccountId))
+			if (!Services.Get<IAuth>()->IsLoggedIn(Params.LocalAccountId))
 			{
 				Op.SetError(Errors::NotLoggedIn());
 				return;
@@ -154,7 +154,7 @@ TOnlineAsyncOpHandle<FCommerceQueryOffersById> FCommerceEOS::QueryOffersById(FCo
 
 TOnlineResult<FCommerceGetOffers> FCommerceEOS::GetOffers(FCommerceGetOffers::Params&& Params)
 {
-	if (!Services.Get<FAuthEOS>()->IsLoggedIn(Params.LocalAccountId))
+	if (!Services.Get<IAuth>()->IsLoggedIn(Params.LocalAccountId))
 	{
 		return TOnlineResult<FCommerceGetOffers>(Errors::NotLoggedIn());
 	}
@@ -168,7 +168,7 @@ TOnlineResult<FCommerceGetOffers> FCommerceEOS::GetOffers(FCommerceGetOffers::Pa
 
 TOnlineResult<FCommerceGetOffersById> FCommerceEOS::GetOffersById(FCommerceGetOffersById::Params&& Params)
 {
-	if (!Services.Get<FAuthEOS>()->IsLoggedIn(Params.LocalAccountId))
+	if (!Services.Get<IAuth>()->IsLoggedIn(Params.LocalAccountId))
 	{
 		return TOnlineResult<FCommerceGetOffersById>(Errors::NotLoggedIn());
 	}
@@ -200,7 +200,7 @@ TOnlineAsyncOpHandle<FCommerceCheckout> FCommerceEOS::Checkout(FCommerceCheckout
 	Op->Then([this](TOnlineAsyncOp<FCommerceCheckout>& Op, TPromise<const EOS_Ecom_CheckoutCallbackInfo*>&& Promise)
 	{
 		const FCommerceCheckout::Params& Params = Op.GetParams();
-		if (!Services.Get<FAuthEOS>()->IsLoggedIn(Params.LocalAccountId))
+		if (!Services.Get<IAuth>()->IsLoggedIn(Params.LocalAccountId))
 		{
 			Op.SetError(Errors::NotLoggedIn());
 			Promise.SetValue(nullptr);
@@ -280,7 +280,7 @@ TOnlineAsyncOpHandle<FCommerceQueryTransactionEntitlements> FCommerceEOS::QueryT
 		Op->Then([this](TOnlineAsyncOp<FCommerceQueryTransactionEntitlements>& Op)
 		{
 			const FCommerceQueryTransactionEntitlements::Params& Params = Op.GetParams();
-			if (!Services.Get<FAuthEOS>()->IsLoggedIn(Params.LocalAccountId))
+			if (!Services.Get<IAuth>()->IsLoggedIn(Params.LocalAccountId))
 			{
 				Op.SetError(Errors::NotLoggedIn());
 				return;
@@ -355,7 +355,7 @@ TOnlineAsyncOpHandle<FCommerceQueryEntitlements> FCommerceEOS::QueryEntitlements
 		Op->Then([this](TOnlineAsyncOp<FCommerceQueryEntitlements>& Op)
 		{
 			const FCommerceQueryEntitlements::Params& Params = Op.GetParams();
-			if (!Services.Get<FAuthEOS>()->IsLoggedIn(Params.LocalAccountId))
+			if (!Services.Get<IAuth>()->IsLoggedIn(Params.LocalAccountId))
 			{
 				Op.SetError(Errors::NotLoggedIn());
 				return;
@@ -396,6 +396,8 @@ TOnlineAsyncOpHandle<FCommerceQueryEntitlements> FCommerceEOS::QueryEntitlements
 			TArray<FEntitlement>& Entitlements = CachedEntitlements.FindOrAdd(Op.GetParams().LocalAccountId, TArray<FEntitlement>());
 			Entitlements.Reset(Count);
 
+			UE_LOG(LogOnlineServices, VeryVerbose, TEXT("Entitlements Count: %d"), Count);
+
 			EOS_Ecom_CopyEntitlementByIndexOptions CopyOptions = { };
 			CopyOptions.ApiVersion = 1;
 			UE_EOS_CHECK_API_MISMATCH(EOS_ECOM_COPYENTITLEMENTBYINDEX_API_LATEST, 1);
@@ -404,6 +406,8 @@ TOnlineAsyncOpHandle<FCommerceQueryEntitlements> FCommerceEOS::QueryEntitlements
 			for (uint32 Index = 0; Index < Count; Index++)
 			{
 				CopyOptions.EntitlementIndex = Index;
+
+				UE_LOG(LogOnlineServices, VeryVerbose, TEXT("	Entitlement %d:"), Index);
 
 				EOS_Ecom_Entitlement* EosEntitlement = nullptr;
 				EOS_EResult CopyResult = EOS_Ecom_CopyEntitlementByIndex(EcomHandle, &CopyOptions, &EosEntitlement);
@@ -417,7 +421,68 @@ TOnlineAsyncOpHandle<FCommerceQueryEntitlements> FCommerceEOS::QueryEntitlements
 				FEntitlement& Entitlement = Entitlements.Emplace_GetRef();
 				EOSEntitlementToOssEntitlement(Entitlement, EosEntitlement);
 
+				UE_LOG(LogOnlineServices, VeryVerbose, TEXT("		Entitlement Id: %s"), *Entitlement.EntitlementId);
+				UE_LOG(LogOnlineServices, VeryVerbose, TEXT("		Product Id: %s"), *Entitlement.ProductId);
+
 				EOS_Ecom_Entitlement_Release(EosEntitlement);
+			}
+		})
+		.Then([this](TOnlineAsyncOp<FCommerceQueryEntitlements>& Op, TPromise<const EOS_Ecom_QueryOwnershipBySandboxIdsCallbackInfo*>&& Promise)
+		{
+			const FCommerceQueryEntitlements::Params& Params = Op.GetParams();
+
+			EOS_Ecom_QueryOwnershipBySandboxIdsOptions Options = {};
+			Options.ApiVersion = 1;
+			UE_EOS_CHECK_API_MISMATCH(EOS_ECOM_QUERYOWNERSHIPBYSANDBOXIDSOPTIONS_API_LATEST, 1);
+			Options.LocalUserId = GetEpicAccountIdChecked(Params.LocalAccountId);
+			Options.SandboxIdsCount = 1;
+
+			if (IEOSSDKManager* Manager = IEOSSDKManager::Get())
+			{
+				const FString& PlatformConfigName = StaticCast<FOnlineServicesEpicCommon*>(&Services)->GetEOSPlatformHandle()->GetConfigName();
+				if (const FEOSSDKPlatformConfig* Config = Manager->GetPlatformConfig(PlatformConfigName))
+				{
+					const FTCHARToUTF8& Converter = FTCHARToUTF8(*Config->SandboxId);
+					const char* SandboxId = Converter.Get();
+					Options.SandboxIds = &SandboxId;
+				}
+			}
+			
+			EOS_Async(EOS_Ecom_QueryOwnershipBySandboxIds, EcomHandle, Options, MoveTemp(Promise));
+		})
+		.Then([this](TOnlineAsyncOp<FCommerceQueryEntitlements>& Op, const EOS_Ecom_QueryOwnershipBySandboxIdsCallbackInfo* Data)
+		{
+			const EOS_EResult Result = Data->ResultCode;
+			if (Result != EOS_EResult::EOS_Success)
+			{
+				UE_LOG(LogOnlineServices, Error, TEXT("EOS_Ecom_QueryOwnership: failed with error (%s)"), *LexToString(Data->ResultCode));
+				Op.SetError(Errors::FromEOSResult(Result));
+				return;
+			}
+
+			const FCommerceQueryEntitlements::Params& Params = Op.GetParams();
+			
+			TArray<FEntitlement>& Entitlements = CachedEntitlements.FindOrAdd(Params.LocalAccountId, TArray<FEntitlement>());
+			
+			UE_LOG(LogOnlineServices, VeryVerbose, TEXT("Sandbox Id Ownership Count: %d"), Data->SandboxIdItemOwnershipsCount);
+
+			for (const EOS_Ecom_SandboxIdItemOwnership& SandboxOwnershipEntry : TArrayView<const EOS_Ecom_SandboxIdItemOwnership>(Data->SandboxIdItemOwnerships, Data->SandboxIdItemOwnershipsCount))
+			{
+				UE_LOG(LogOnlineServices, VeryVerbose, TEXT("	Sandbox Id: %hs"), SandboxOwnershipEntry.SandboxId);
+				UE_LOG(LogOnlineServices, VeryVerbose, TEXT("	Ownership Count: %d"), SandboxOwnershipEntry.OwnedCatalogItemIdsCount);
+
+				for (uint32_t CatalogItemIndex = 0; CatalogItemIndex < SandboxOwnershipEntry.OwnedCatalogItemIdsCount; CatalogItemIndex++)
+				{
+					const EOS_Ecom_CatalogItemId& CatalogItemId = SandboxOwnershipEntry.OwnedCatalogItemIds[CatalogItemIndex];
+
+					FEntitlement& Entitlement = Entitlements.Emplace_GetRef();
+					Entitlement.bRedeemed = true;
+					Entitlement.ProductId = FString(CatalogItemId);
+					Entitlement.Quantity = 1;
+
+					UE_LOG(LogOnlineServices, VeryVerbose, TEXT("		Catalog Item %d"), CatalogItemIndex);
+					UE_LOG(LogOnlineServices, VeryVerbose, TEXT("			Catalog Item Id: %hs"), CatalogItemId);
+				}
 			}
 
 			Op.SetResult({});
@@ -430,7 +495,7 @@ TOnlineAsyncOpHandle<FCommerceQueryEntitlements> FCommerceEOS::QueryEntitlements
 
 TOnlineResult<FCommerceGetEntitlements> FCommerceEOS::GetEntitlements(FCommerceGetEntitlements::Params&& Params)
 {
-	if (!Services.Get<FAuthEOS>()->IsLoggedIn(Params.LocalAccountId))
+	if (!Services.Get<IAuth>()->IsLoggedIn(Params.LocalAccountId))
 	{
 		return TOnlineResult<FCommerceGetEntitlements>(Errors::NotLoggedIn());
 	}
@@ -449,7 +514,7 @@ TOnlineAsyncOpHandle<FCommerceRedeemEntitlement> FCommerceEOS::RedeemEntitlement
 	Op->Then([this](TOnlineAsyncOp<FCommerceRedeemEntitlement>& Op, TPromise<const EOS_Ecom_RedeemEntitlementsCallbackInfo*>&& Promise)
 	{
 		const FCommerceRedeemEntitlement::Params& Params = Op.GetParams();
-		if (!Services.Get<FAuthEOS>()->IsLoggedIn(Params.LocalAccountId))
+		if (!Services.Get<IAuth>()->IsLoggedIn(Params.LocalAccountId))
 		{
 			Op.SetError(Errors::NotLoggedIn());
 			Promise.SetValue(nullptr);
@@ -504,7 +569,7 @@ TOnlineAsyncOpHandle<FCommerceRetrieveS2SToken> FCommerceEOS::RetrieveS2SToken(F
 		Op->Then([this](TOnlineAsyncOp<FCommerceRetrieveS2SToken>& Op)
 		{
 			const FCommerceRetrieveS2SToken::Params& Params = Op.GetParams();
-			if (!Services.Get<FAuthEOS>()->IsLoggedIn(Params.LocalAccountId))
+			if (!Services.Get<IAuth>()->IsLoggedIn(Params.LocalAccountId))
 			{
 				Op.SetError(Errors::NotLoggedIn());
 				return;

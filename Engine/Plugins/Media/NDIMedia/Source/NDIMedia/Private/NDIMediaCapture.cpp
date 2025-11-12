@@ -23,10 +23,13 @@ public:
 		
 		if (NDILib != nullptr)
 		{
-			NDIlib_send_create_t SendDesc;
-
-			SendDesc.p_ndi_name = TCHAR_TO_UTF8(*InMediaOutput.SourceName);
-			SendDesc.p_groups = (!InMediaOutput.GroupName.IsEmpty()) ? TCHAR_TO_UTF8(*InMediaOutput.GroupName) : nullptr;
+			NDIlib_send_create_t SendDesc{};
+			
+			FTCHARToUTF8 InNDIName(*InMediaOutput.SourceName);
+			FTCHARToUTF8 InGroup(*InMediaOutput.GroupName);
+			
+			SendDesc.p_ndi_name = InNDIName.Get();
+			SendDesc.p_groups = (!InMediaOutput.GroupName.IsEmpty()) ? InGroup.Get() : nullptr;
 
 			// Don't clock audio, normally, if audio and video is
 			SendDesc.clock_audio = false;
@@ -319,7 +322,17 @@ inline int64_t ConvertToNDITimeCode(const FTimecode& InTimecode, const FFrameRat
 void UNDIMediaCapture::OnFrameCaptured_RenderingThread(const FCaptureBaseData& InBaseData, TSharedPtr<FMediaCaptureUserData, ESPMode::ThreadSafe> InUserData, void* InBuffer, int32 Width, int32 Height, int32 BytesPerRow)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(UNDIMediaCapture::OnFrameCaptured_RenderingThread);
+	OnFrameCapturedImpl(InBaseData, InBuffer, Width, Height, BytesPerRow);
+}
 
+void UNDIMediaCapture::OnFrameCaptured_AnyThread(const FCaptureBaseData& InBaseData, TSharedPtr<FMediaCaptureUserData, ESPMode::ThreadSafe> InUserData,  const FMediaCaptureResourceData& InResourceData)
+{
+	TRACE_CPUPROFILER_EVENT_SCOPE(UNDIMediaCapture::OnFrameCaptured_AnyThread);
+	OnFrameCapturedImpl(InBaseData, InResourceData.Buffer, InResourceData.Width, InResourceData.Height, InResourceData.BytesPerRow);
+}
+
+void UNDIMediaCapture::OnFrameCapturedImpl(const FCaptureBaseData& InBaseData, void* InBuffer, int32 Width, int32 Height, int32 BytesPerRow)
+{
 	FScopeLock ScopeLock(&CaptureInstanceCriticalSection);
 
 	if (CaptureInstance && CaptureInstance->Sender)
@@ -435,6 +448,18 @@ void UNDIMediaCapture::StopCaptureImpl(bool /*bAllowPendingFrameToBeProcess*/)
 
 	delete CaptureInstance;
 	CaptureInstance = nullptr;
+}
+
+bool UNDIMediaCapture::SupportsAnyThreadCapture() const
+{
+#if PLATFORM_MAC
+	// On Mac, Media Capture must capture cpu frames on the render thread.
+	// This is because MediaCapture Lock_Unsafe uses RHIMapStagingSurface
+	// which needs to run on the rendering thread with Metal.
+	return false;
+#else  // PLATFORM_MAC
+	return true;
+#endif // PLATFORM_MAC
 }
 
 bool UNDIMediaCapture::StartNewCapture()

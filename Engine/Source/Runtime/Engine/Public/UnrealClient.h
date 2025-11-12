@@ -209,8 +209,10 @@ struct FScreenshotRequest
 	 * @param InFilename			The filename to use
 	 * @param bInShowUI				Whether or not to show Slate UI
 	 * @param bAddFilenameSuffix	Whether an auto-generated unique suffix should be added to the supplied filename
+	 * @param bHdrScreenshot		If true, the screenshot is saved as .exr rather than .png
+	 * @param InViewRect			If non-empty, within the viewport extent, and bInShowUI=false, only this view rect will be included in the screenshot
 	 */
-	static ENGINE_API void RequestScreenshot(const FString& InFilename, bool bInShowUI, bool bAddFilenameSuffix, bool bHdrScreenshot=false);
+	static ENGINE_API void RequestScreenshot(const FString& InFilename, bool bInShowUI, bool bAddFilenameSuffix, bool bHdrScreenshot = false, const FIntRect& InViewRect = FIntRect());
 
 	/**
 	 * Resets a screenshot request
@@ -231,6 +233,11 @@ struct FScreenshotRequest
 	 * @return True if UI should be shown in the screenshot
 	 */
 	static bool ShouldShowUI() { return bShowUI; }
+
+	/**
+	 * @return The view rect for the next screenshot
+	 */
+	static FIntRect GetViewRect() { return ViewRect; }
 
 	/**
 	 * Creates a new screenshot filename from the passed in filename template
@@ -266,6 +273,7 @@ private:
 	static ENGINE_API bool bShowUI;
 	static ENGINE_API TArray<FColor> HighresScreenshotMaskColorArray;
 	static ENGINE_API FIntPoint HighresScreenshotMaskExtents;
+	static ENGINE_API FIntRect ViewRect;
 };
 
 // @param bAutoType true: automatically choose GB/MB/KB/... false: always use MB for easier comparisons
@@ -282,7 +290,9 @@ struct FStatUnitData
 	float GPUFrameTime[MAX_NUM_GPUS];
 	float GPUClockFraction[MAX_NUM_GPUS];
 	float GPUUsageFraction[MAX_NUM_GPUS];
+	uint64 GPUMemoryUsage[MAX_NUM_GPUS];
 	float GPUExternalUsageFraction[MAX_NUM_GPUS];
+	uint64 GPUExternalMemoryUsage[MAX_NUM_GPUS];
 	float FrameTime;
 	float RHITTime;
 	float InputLatencyTime;
@@ -295,7 +305,9 @@ struct FStatUnitData
 	float RawGPUFrameTime[MAX_NUM_GPUS];
 	float RawGPUClockFraction[MAX_NUM_GPUS];
 	float RawGPUUsageFraction[MAX_NUM_GPUS];
+	uint64 RawGPUMemoryUsage[MAX_NUM_GPUS];
 	float RawGPUExternalUsageFraction[MAX_NUM_GPUS];
+	uint64 RawGPUExternalMemoryUsage[MAX_NUM_GPUS];
 	float RawFrameTime;
 	float RawRHITTime;
 	float RawInputLatencyTime;

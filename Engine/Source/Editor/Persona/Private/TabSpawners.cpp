@@ -157,13 +157,13 @@ FMorphTargetTabSummoner::FMorphTargetTabSummoner(TSharedPtr<class FAssetEditorTo
 	: FWorkflowTabFactory(FPersonaTabs::MorphTargetsID, InHostingApp)
 	, ViewerWidget(InViewerWidget)
 {
-	TabLabel = LOCTEXT("MorphTargetTabTitle", "Morph Target Previewer");
+	TabLabel = LOCTEXT("MorphTargetTabTitle", "Morph Targets");
 	TabIcon = FSlateIcon(FAppStyle::GetAppStyleSetName(), "Persona.Tabs.MorphTargetPreviewer");
 
 	EnableTabPadding();
 	bIsSingleton = true;
 
-	ViewMenuDescription = LOCTEXT("MorphTargetTabView", "Morph Target Previewer");
+	ViewMenuDescription = LOCTEXT("MorphTargetTabView", "Morph Targets");
 	ViewMenuTooltip = LOCTEXT("MorphTargetTabView_ToolTip", "Shows the morph target viewer");
 }
 
@@ -685,6 +685,12 @@ FAdvancedPreviewSceneTabSummoner::FAdvancedPreviewSceneTabSummoner(TSharedPtr<cl
 	ViewMenuTooltip = LOCTEXT("AdvancedPreviewScene_ToolTip", "Shows the advanced preview scene settings");
 }
 
+FAdvancedPreviewSceneTabSummoner::FAdvancedPreviewSceneTabSummoner(TSharedPtr<class FAssetEditorToolkit> InHostingApp, const TSharedRef<IPersonaPreviewScene>& InPreviewScene, const FPersonaAdvancedPreviewSceneTabSettings& InDetailCustomizationSettings)
+	: FAdvancedPreviewSceneTabSummoner(InHostingApp, InPreviewScene)
+{
+	DetailCustomizationSettings = InDetailCustomizationSettings;
+}
+
 TSharedRef<class IDetailCustomization> FAdvancedPreviewSceneTabSummoner::CustomizePreviewSceneDescription()
 {
 	TSharedRef<IPersonaPreviewScene> PreviewSceneRef = PreviewScene.Pin().ToSharedRef();
@@ -694,7 +700,7 @@ TSharedRef<class IDetailCustomization> FAdvancedPreviewSceneTabSummoner::Customi
 	{
 		SkeletonName = FAssetData(&EditableSkeleton->GetSkeleton()).GetExportTextName();
 	}
-	return MakeShareable(new FPreviewSceneDescriptionCustomization(SkeletonName, PreviewSceneRef->GetPersonaToolkit()));
+	return MakeShareable(new FPreviewSceneDescriptionCustomization(SkeletonName, PreviewSceneRef->GetPersonaToolkit(), DetailCustomizationSettings));
 }
 
 TSharedRef<class IPropertyTypeCustomization> FAdvancedPreviewSceneTabSummoner::CustomizePreviewMeshCollectionEntry()

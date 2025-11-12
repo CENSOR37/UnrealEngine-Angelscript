@@ -21,19 +21,32 @@ public class FBX : ModuleRules
 
 		if ( Target.Platform == UnrealTargetPlatform.Win64 )
 		{
-			string FBxLibPath = FBXSDKDir + "lib/vs2017/";
-			string FBxDllPath = FBXDLLDir + "Win64/libfbxsdk.dll";
+			string FBxLibPath, FBxDllPath, FBxDllDependencyPath;
+			if (Target.Architecture == UnrealArch.Arm64)
+			{
+				FBxLibPath = FBXSDKDir + "lib/vs2019/";
+				FBxDllPath = FBXDLLDir + "Win64/arm64/libfbxsdk.dll";
+				FBxLibPath += "arm64/release/";
+				FBxDllDependencyPath ="$(TargetOutputDir)/arm64/libfbxsdk.dll";
+			}
+			else
+			{
+				FBxLibPath = FBXSDKDir + "lib/vs2017/";
+				FBxDllPath = FBXDLLDir + "Win64/libfbxsdk.dll";
+				FBxLibPath += "x64/release/";
+				FBxDllDependencyPath = "$(TargetOutputDir)/libfbxsdk.dll";
+			}
 
-			FBxLibPath += "x64/release/";
-
-			if (Target.LinkType != TargetLinkType.Monolithic)
+			// libxml2-md.lib currently has a 'main' symbol which causes issues when compiling monolithic console applications with clang
+			// TODO: reevalulate this clang hack if the FBX library is updated
+			if (Target.LinkType != TargetLinkType.Monolithic || (Target.WindowsPlatform.Compiler.IsClang() && Target.bIsBuildingConsoleApplication))
 			{
 				PublicAdditionalLibraries.Add(FBxLibPath + "libfbxsdk.lib");
 
 				// We are using DLL versions of the FBX libraries
 				PublicDefinitions.Add("FBXSDK_SHARED");
 
-				RuntimeDependencies.Add("$(TargetOutputDir)/libfbxsdk.dll", FBxDllPath);
+				RuntimeDependencies.Add(FBxDllDependencyPath, FBxDllPath);
 			}
 			else
 			{

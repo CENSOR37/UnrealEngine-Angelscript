@@ -2,10 +2,13 @@
 
 #include "PoseSearch/PoseSearchAssetSamplerLibrary.h"
 #include "Animation/AnimInstance.h"
+#include "Components/SkeletalMeshComponent.h"
 #include "DrawDebugHelpers.h"
 #include "Engine/SkinnedAsset.h"
 #include "PoseSearch/PoseSearchDefines.h"
 #include "PoseSearch/PoseSearchMirrorDataCache.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(PoseSearchAssetSamplerLibrary)
 
 FPoseSearchAssetSamplerPose UPoseSearchAssetSamplerLibrary::SamplePose(const UAnimInstance* AnimInstance, const FPoseSearchAssetSamplerInput Input)
 {

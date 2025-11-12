@@ -6,17 +6,21 @@
 #include "Framework/Commands/Commands.h"
 #include "Editor/RigVMEditorStyle.h"
 
+class FMenuBuilder;
+
 class FRigVMEditorCommands : public TCommands<FRigVMEditorCommands>
 {
 public:
 	FRigVMEditorCommands() : TCommands<FRigVMEditorCommands>
 	(
-		"RigVMBlueprint",
-		NSLOCTEXT("Contexts", "RigVM", "RigVM Blueprint"),
+		"RigVMAsset",
+		NSLOCTEXT("Contexts", "RigVM", "RigVM Asset"),
 		NAME_None, // "MainFrame" // @todo Fix this crash
 		FRigVMEditorStyle::Get().GetStyleSetName() // Icon Style Set
 	)
 	{}
+
+	static TSharedPtr<const FRigVMEditorCommands> GetSharedPtr();
 
 	/** Compile the blueprint */
 	TSharedPtr<FUICommandInfo> Compile;
@@ -26,6 +30,7 @@ public:
 	TSharedPtr<FUICommandInfo> JumpToErrorNode;
 
 	/** Edit global options */
+	TSharedPtr<FUICommandInfo> ToggleFadeUnrelated;
 	TSharedPtr<FUICommandInfo> EditGlobalOptions;
 	TSharedPtr<FUICommandInfo> EditClassDefaults;
 	
@@ -41,30 +46,6 @@ public:
 	/** Toggle between this and the last event queue */
 	TSharedPtr< FUICommandInfo > ToggleEventQueue;
 
-	/** Toggle between Release and Debug execution mode */
-	TSharedPtr< FUICommandInfo > ToggleExecutionMode;
-
-	/** Compile and run the optimized rig, ignoring any debug data */
-	TSharedPtr< FUICommandInfo > ReleaseMode;
-
-	/** Compile and run the unoptimized rig, ignoring any debug data */
-	TSharedPtr< FUICommandInfo > DebugMode;
-	
-	/** Resume the execution of the graph when halted at a breakpoint */
-	TSharedPtr< FUICommandInfo > ResumeExecution;
-
-	/** Focuses on the node currently being debugged */
-	TSharedPtr< FUICommandInfo > ShowCurrentStatement;
-
-	/** Steps to the next node in the execution graph (at the same graph level) when halted at a breakpoint */
-	TSharedPtr< FUICommandInfo > StepOver;
-
-	/** Steps into the collapsed/function node, when halted at a breakpoint */
-	TSharedPtr< FUICommandInfo > StepInto;
-
-	/** Steps out of the collapsed/function node, when halted at a breakpoint */
-	TSharedPtr< FUICommandInfo > StepOut;
-
 	/** Frames the selected nodes */
 	TSharedPtr< FUICommandInfo > FrameSelection;
 
@@ -77,8 +58,29 @@ public:
 	/** Swap Asset References */
 	TSharedPtr< FUICommandInfo > SwapAssetReferences;
 
+	/** Toggle heatmap profiling for the graph */
+	TSharedPtr<FUICommandInfo> ToggleProfiling;
+
+	/** Toggle the preview here state of the selected node */
+	TSharedPtr< FUICommandInfo > TogglePreviewHere;
+
+	/** Step to next node during preview */
+	TSharedPtr< FUICommandInfo > PreviewHereStepForward;
+
+	/** Find references for non-functions and variables */
+	TSharedPtr< FUICommandInfo > FindReferences;
+
+	/** Find local references for functions and variables by name */
+	TSharedPtr< FUICommandInfo > FindReferencesByNameLocal;
+
+	/** Find member references for functions and variables by name */
+	TSharedPtr< FUICommandInfo > FindReferencesByNameGlobal;
+
 	/**
 	 * Initialize commands
 	 */
 	virtual void RegisterCommands() override;
+
+	/** Build "Find References" submenu when a context allows for it */
+	static void BuildFindReferencesMenu(FMenuBuilder& MenuBuilder);
 };

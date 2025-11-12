@@ -80,16 +80,6 @@ class UInputSettings
 	uint8 bFilterInputByPlatformUser:1;
 
 	/**
-	 * If true, then the input device subsystem will be allowed to Initalize when the engine boots.
-	 * NOTE: For this setting to take effect, and editor restart is required.
-	 * 
-	 * @see UInputDeviceSubsystem
-	 */
-	UE_DEPRECATED(5.5, "bEnableInputDeviceSubsystem is deprecated, ths input device subsystem will now always be created.")
-	UPROPERTY(config, meta = (DeprecatedProperty, DeprecationMessage = "bEnableInputDeviceSubsystem is deprecated, ths input device subsystem will now always be created."))
-	uint8 bEnableInputDeviceSubsystem:1;
-
-	/**
 	 * If true, then the Player Controller will have it's Pressed Keys flushed when the input mode is changed
 	 * to Game and UI mode or the game viewport loses focus. The default behavior is true.
 	 * 
@@ -103,7 +93,8 @@ class UInputSettings
 	 * Should components that are dynamically added via the 'AddComponent' function at runtime have input delegates bound to them?
 	 * @see AActor::FinishAddComponent
 	 */
-	UPROPERTY(config, EditAnywhere, Category = "Input")
+	UE_DEPRECATED(5.7, "bEnableDynamicComponentInputBinding is deprecated.")
+	UPROPERTY(config, meta = (DeprecatedProperty, DeprecationMessage = "bEnableDynamicComponentInputBinding is deprecated, it will be treated as always being true."))
 	uint8 bEnableDynamicComponentInputBinding:1;
 	
 	/** Should the touch input interface be shown always, or only when the platform has a touch screen? */
@@ -121,6 +112,12 @@ class UInputSettings
 	/** If enabled, virtual keyboards will have autocorrect enabled. Currently only supported on mobile devices. */
 	UPROPERTY(config, EditAnywhere, Category = "Virtual Keyboard (Mobile)")
 	uint8 bUseAutocorrect:1;
+	
+	/**
+	 * If true, then any input action or axis mappings which are marked as deprecated will throw a warning.
+	 */
+	UPROPERTY(config, EditAnywhere, Category="Bindings")
+	uint8 bEnabledLegacyMappingDeprecationWarnings : 1;
 
 	/** 
 	 * Disables autocorrect for these operating systems, even if autocorrect is enabled. Use the format "[platform] [osversion]"
@@ -166,9 +163,21 @@ private:
 	UPROPERTY(config, EditAnywhere, Category="Bindings")
 	TArray<struct FInputAxisKeyMapping> AxisMappings;
 
+	/**
+	 * List of FNames, where each name is either an Action or Axis mapping, which are marked as deprecated.
+	 * 
+	 * Deprecated action and axis mappings will trigger Blueprint compilation warnings and log warnings when bound
+	 * to in C++ code.
+	 */
+	UPROPERTY(config, VisibleAnywhere, Category="Bindings")
+	TSet<FName> DeprecatedActionAndAxisNames;
+
 	/** List of Speech Mappings */
+	UE_DEPRECATED(5.7, "SpeechMappings are deprecated. These were only used by a now deprecated platform.")
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	UPROPERTY(config, EditAnywhere, Category = "Bindings")
 	TArray<struct FInputActionSpeechMapping> SpeechMappings;
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 	/** Default class type for player input object. May be overridden by player controller. */
 	UPROPERTY(config, EditAnywhere, NoClear, Category = DefaultClasses)
@@ -247,6 +256,9 @@ public:
 	UFUNCTION(BlueprintCallable, Category = Settings)
 	ENGINE_API void GetActionNames(TArray<FName>& ActionNames) const;
 
+	ENGINE_API bool IsActionMappingDeprecated(const FName ActionName) const;
+	ENGINE_API void SetActionMappingDeprecated(const FName ActionName, const bool bIsDeprecated);
+
 	/** Populate a list of all defined axis names */
 	UFUNCTION(BlueprintCallable, Category = Settings)
 	ENGINE_API void GetAxisNames(TArray<FName>& AxisNames) const;
@@ -269,14 +281,20 @@ public:
 	ENGINE_API const TArray <FInputActionKeyMapping>& GetActionMappings() const;
 	/** Ask for all the axis mappings */
 	ENGINE_API const TArray <FInputAxisKeyMapping>& GetAxisMappings() const;
+
 	/** Ask for all the speech mappings */
+	UE_DEPRECATED(5.7, "Speech Mappings are deprecated. These were only used by a now deprecated platform.")
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	ENGINE_API const TArray <FInputActionSpeechMapping>& GetSpeechMappings() const;
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 	/** Finds unique action name based on existing action names */
 	ENGINE_API bool DoesActionExist(const FName InActionName);
 	/** Finds unique axis name based on existing action names */
 	ENGINE_API bool DoesAxisExist(const FName InAxisName);
+	
 	/** Finds unique speech name based on existing speech names */
+	UE_DEPRECATED(5.7, "Speech Mappings are deprecated. These were only used by a now deprecated platform.")
 	ENGINE_API bool DoesSpeechExist(const FName InSpeechName);
 
 

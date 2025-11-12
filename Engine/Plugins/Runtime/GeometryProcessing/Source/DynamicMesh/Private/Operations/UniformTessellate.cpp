@@ -838,11 +838,11 @@ namespace UniformTessellateLocals
 		*/
 		virtual int GetElementIDOnEdge(const int EdgeID, const int TriangleID, const int VertexOffset) const override
 		{	
+			checkSlow(EdgeID >= 0 && VertexOffset >= 0 && VertexOffset < TessellationNum);
 			const bool bIsSeam = SeamEdges[EdgeID];
 			const FIndex2i EdgeTri = InMesh->GetEdgeT(EdgeID);
 			const int SeamIdx = EdgeTri.A == TriangleID ? 0 : 1;
 
-			checkSlow(EdgeID >= 0 && VertexOffset >= 0 && VertexOffset < TessellationNum);
 			const int NormalOffset = bIsSeam ? 2*VertexOffset + SeamIdx : VertexOffset;
 			return InElementCount + EdgeToElementOffset[EdgeID] + NormalOffset; 
 		}
@@ -1875,6 +1875,22 @@ namespace UniformTessellateLocals
 				SkinAttribute->SetName(AttributeInfo.Value.Get()->GetName());
 				
 				OutAttributes->AttachSkinWeightsAttribute(AttributeInfo.Key, SkinAttribute);
+			}
+
+			for (const TTuple<FName, TUniquePtr<FDynamicMeshMorphTargetAttribute>>& AttributeInfo : InAttributes->GetMorphTargetAttributes())
+			{
+				TUniquePtr<FVertexAttributeGenerator<float, 3>> Generator;
+				Generator = FVertexAttributeGenerator<float, 3>::CreateFromVertexAttribute(InMesh, TessellationNum, Progress, bUseParallel, AttributeInfo.Value.Get());
+				if (Generator->Generate() == false)
+				{
+					return false;
+				}
+
+				FDynamicMeshMorphTargetAttribute* MorphTargetAttribute = new FDynamicMeshMorphTargetAttribute(OutMesh);			
+				Generator->CopyToAttribute(MorphTargetAttribute);
+				MorphTargetAttribute->SetName(AttributeInfo.Value.Get()->GetName());
+				
+				OutAttributes->AttachMorphTargetAttribute(AttributeInfo.Key, MorphTargetAttribute);
 			}
 
 			if (InAttributes->NumWeightLayers() > 0)

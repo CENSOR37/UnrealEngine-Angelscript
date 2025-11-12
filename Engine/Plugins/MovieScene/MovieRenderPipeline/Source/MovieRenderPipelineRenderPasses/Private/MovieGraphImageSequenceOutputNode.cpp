@@ -2,6 +2,7 @@
 
 #include "MovieGraphImageSequenceOutputNode.h"
 
+#include "Graph/Nodes/MovieGraphBurnInNode.h"
 #include "Graph/Nodes/MovieGraphGlobalOutputSettingNode.h"
 #include "Graph/Nodes/MovieGraphRenderLayerNode.h"
 #include "Graph/MovieGraphDataTypes.h"
@@ -11,14 +12,94 @@
 #include "Graph/MovieGraphFilenameResolveParams.h"
 #include "Graph/MovieGraphBlueprintLibrary.h"
 #include "Graph/MovieRenderGraphEditorSettings.h"
+#include "MoviePipelineTelemetry.h"
 #include "MoviePipelineUtils.h"
 #include "MoviePipelineImageSequenceOutput.h" // for FAsyncImageQuantization
+#include "MoviePipelineEXROutput.h"
 #include "MovieRenderPipelineCoreModule.h"
 
 #include "Modules/ModuleManager.h"
 #include "ImageWriteQueue.h"
 #include "Misc/Paths.h"
 #include "Async/TaskGraphInterfaces.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(MovieGraphImageSequenceOutputNode)
+
+#define INJECT_BURN_IN_NODE(OUTPUT_NAME)																		\
+	if (bEnableBurnIn)																							\
+	{																											\
+		UMovieGraphOutputBurnInNode* BurnInNode = NewObject<UMovieGraphOutputBurnInNode>(InEvaluatedConfig);	\
+		BurnInNode->bOverride_OutputName = true;																\
+		BurnInNode->bOverride_FileNameFormat = true;															\
+		BurnInNode->bOverride_OutputRestriction = true;															\
+		BurnInNode->bOverride_bCompositeOntoFinalImage = true;													\
+		BurnInNode->bOverride_BurnInClass = true;																\
+		BurnInNode->OutputName = OUTPUT_NAME;																	\
+		BurnInNode->FileNameFormat = BurnInFileNameFormat;														\
+		BurnInNode->OutputRestriction = FSoftClassPath(GetClass());												\
+		BurnInNode->bCompositeOntoFinalImage = bCompositeOntoFinalImage;										\
+		BurnInNode->BurnInClass = BurnInClass;																	\
+																												\
+		OutInjectedNodes.Add(BurnInNode);																		\
+	}																											\
+
+#define INJECT_BURN_IN_MULTILAYER_NODE(OUTPUT_NAME)																\
+	if (bEnableBurnIn)																							\
+	{																											\
+		UMovieGraphOutputBurnInNode* BurnInNode = NewObject<UMovieGraphOutputBurnInNode>(InEvaluatedConfig);	\
+		BurnInNode->bOverride_OutputName = true;																\
+		BurnInNode->bOverride_FileNameFormat = true;															\
+		BurnInNode->bOverride_OutputRestriction = true;															\
+		BurnInNode->bOverride_bCompositeOntoFinalImage = true;													\
+		BurnInNode->bOverride_BurnInClass = true;																\
+		BurnInNode->bOverride_LayerNameFormat = true;															\
+		BurnInNode->OutputName = OUTPUT_NAME;																	\
+		BurnInNode->FileNameFormat = BurnInFileNameFormat;														\
+		BurnInNode->OutputRestriction = FSoftClassPath(GetClass());												\
+		BurnInNode->bCompositeOntoFinalImage = false;															\
+		BurnInNode->BurnInClass = BurnInClass;																	\
+		BurnInNode->LayerNameFormat = BurnInLayerNameFormat;													\
+																												\
+		OutInjectedNodes.Add(BurnInNode);																		\
+	}																											\
+
+namespace UE::MovieGraph
+{
+	void UpdateMetadataLayerNamesToMatchExrLayerNames(const FMovieGraphRenderDataIdentifier& InIdentifier, const FString& LayerName, TMap<FString, FStringFormatArg>& InOutMetadata)
+	{
+		// We rename the metadata in the file when we write it to disk, because there's no other way to know what metadata goes with the actual layer name in the exr,
+		// and we don't want to require complex string manipulation in pipeline tools, so we rename `unreal/<layerName>/<rendererName>/<cameraName>/foo` to just
+		// `unreal/layerData/<exrLayerName>/foo`, where exrLayerName comes from this function that decided if the current layer is either "rgba" or something more complex.
+		TMap<FString, FStringFormatArg> NewMetadataNames;
+		TArray<FString> OldMetadataKeys;
+
+		const FString MetadataPrefixForLayer = UE::MoviePipeline::GetMetadataPrefixPath(InIdentifier);
+
+		for (const TPair<FString, FStringFormatArg>& KVP : InOutMetadata)
+		{
+			if (KVP.Key.StartsWith(MetadataPrefixForLayer))
+			{
+				const FString NewMetadataPrefix = FString::Printf(TEXT("unreal/layerData/%s"), LayerName.IsEmpty() ? TEXT("rgba") : *LayerName);
+				const FString OldMetadataPostfix = KVP.Key.RightChop(MetadataPrefixForLayer.Len());
+				const FString NewKey = NewMetadataPrefix + OldMetadataPostfix;
+
+				NewMetadataNames.Add(NewKey, KVP.Value);
+
+				// We want to remove the old keys to prevent confusion
+				OldMetadataKeys.Add(KVP.Key);
+			}
+		}
+
+		// Remove the old keys from the map
+		for (const FString& OldKey : OldMetadataKeys)
+		{
+			InOutMetadata.Remove(OldKey);
+		}
+
+		// Add the renamed ones
+		InOutMetadata.Append(NewMetadataNames);
+	}
+}
 
 UMovieGraphImageSequenceOutputNode::UMovieGraphImageSequenceOutputNode()
 {
@@ -40,8 +121,7 @@ FString UMovieGraphImageSequenceOutputNode::CreateFileName(
 	UE::MovieGraph::FMovieGraphOutputMergerFrame* InRawFrameData,
 	const UMovieGraphImageSequenceOutputNode* InParentNode,
 	const UMovieGraphPipeline* InPipeline,
-	const TPair<FMovieGraphRenderDataIdentifier,
-	TUniquePtr<FImagePixelData>>& InRenderData,
+	const TPair<FMovieGraphRenderDataIdentifier, TUniquePtr<FImagePixelData>>& InRenderData,
 	const EImageFormat InImageFormat,
 	FMovieGraphResolveArgs& OutMergedFormatArgs,
 	FString& OutFrameTemplatedFileName) const
@@ -61,11 +141,16 @@ FString UMovieGraphImageSequenceOutputNode::CreateFileName(
 		return FString();
 	}
 
+	const UE::MovieGraph::FMovieGraphSampleState* Payload = InRenderData.Value->GetPayload<UE::MovieGraph::FMovieGraphSampleState>();
+
+	// The file name format usually comes from the output node directly, but the payload has a chance to override it.
+	const FString FinalFileNameFormat = !Payload->FilenameFormatOverride.IsEmpty() ? Payload->FilenameFormatOverride : InParentNode->FileNameFormat;
+
 	// Generate one string that puts the directory combined with the filename format.
-	FString FileNameFormatString = OutputSettingNode->OutputDirectory.Path / InParentNode->FileNameFormat;
+	FString FileNameFormatString = OutputSettingNode->OutputDirectory.Path / FinalFileNameFormat;
 
 	// Insert tokens like {layer_name} as appropriate to make sure outputs don't clash with each other.
-	DisambiguateFilename(FileNameFormatString, InRawFrameData, InParentNode->GetFName(), InRenderData);
+	DisambiguateFilename(FileNameFormatString, InRawFrameData, InParentNode, InRenderData);
 
 	// Previous method is preserved for output frame number validation.
 	constexpr bool bIncludeRenderPass = false;
@@ -76,8 +161,6 @@ FString UMovieGraphImageSequenceOutputNode::CreateFileName(
 	// Map the .ext to be specific to our output data.
 	TMap<FString, FString> AdditionalFormatArgs;
 	AdditionalFormatArgs.Add(TEXT("ext"), Extension);
-
-	UE::MovieGraph::FMovieGraphSampleState* Payload = InRenderData.Value->GetPayload<UE::MovieGraph::FMovieGraphSampleState>();
 
 	FMovieGraphFilenameResolveParams Params = FMovieGraphFilenameResolveParams::MakeResolveParams(
 		InRenderData.Key,
@@ -128,6 +211,10 @@ FString UMovieGraphImageSequenceOutputNode::GetFrameTemplatedFileName(
 
 void UMovieGraphImageSequenceOutputNode::OnReceiveImageDataImpl(UMovieGraphPipeline* InPipeline, UE::MovieGraph::FMovieGraphOutputMergerFrame* InRawFrameData, const TSet<FMovieGraphRenderDataIdentifier>& InMask)
 {
+	// ------------------------
+	// This method is called on the CDO!
+	// ------------------------
+
 	check(InRawFrameData);
 
 	TArray<TPair<FMovieGraphRenderDataIdentifier, TUniquePtr<FImagePixelData>>> CompositedPasses = GetCompositedPasses(InRawFrameData);
@@ -144,9 +231,20 @@ void UMovieGraphImageSequenceOutputNode::OnReceiveImageDataImpl(UMovieGraphPipel
 	// other with dependencies, but I'm not sure that's going to scale to the potentialy high data volume going wide MRQ will eventually
 	// need.
 
-	// The base ImageSequenceOutputNode doesn't support any multilayer formats, so we write out each render pass separately.
+	// Do a first pass to determine which layers/payloads should actually be written by this output node. This needs to be done upfront so we can
+	// provide a list of payloads output to this node to the filename disambiguation logic.
+	TMap<const UMovieGraphFileOutputNode*, TArray<UE::MovieGraph::FMovieGraphSampleState*>> PayloadsToWrite;
 	for (TPair<FMovieGraphRenderDataIdentifier, TUniquePtr<FImagePixelData>>& RenderData : InRawFrameData->ImageOutputData)
 	{
+		checkf(RenderData.Value.IsValid(), TEXT("Unexpected empty image data: incorrectly moved or its production failed?"));
+		UE::MovieGraph::FMovieGraphSampleState* Payload = RenderData.Value->GetPayload<UE::MovieGraph::FMovieGraphSampleState>();
+
+		// This payload may have opted out of being written by this output type.
+		if (!Payload->OutputTypeRestrictions.IsEmpty() && !Payload->OutputTypeRestrictions.Contains(FSoftClassPath(GetClass())))
+		{
+			continue;
+		}
+		
 		// If this pass is composited, skip it for now
 		if (CompositedPasses.ContainsByPredicate([&RenderData](const TPair<FMovieGraphRenderDataIdentifier, TUniquePtr<FImagePixelData>>& CompositedPass)
 			{
@@ -161,29 +259,54 @@ void UMovieGraphImageSequenceOutputNode::OnReceiveImageDataImpl(UMovieGraphPipel
 		{
 			continue;
 		}
+		
+		constexpr bool bIncludeCDOs = false;
+        constexpr bool bExactMatch = true;
+        const UMovieGraphImageSequenceOutputNode* ParentNode = Cast<UMovieGraphImageSequenceOutputNode>(
+        	InRawFrameData->EvaluatedConfig->GetSettingForBranch(GetClass(), RenderData.Key.RootBranchName, bIncludeCDOs, bExactMatch));
+        checkf(ParentNode, TEXT("Image sequence output should not exist without a parent node in the graph."));
 
-		checkf(RenderData.Value.IsValid(), TEXT("Unexpected empty image data: incorrectly moved or its production failed?"));
+		PayloadsToWrite.FindOrAdd(ParentNode).Add(Payload);
+	}
+	
+	// NodeInstanceToPayloads needs to be populated before the loop below; it's used in filename disambiguation
+	InRawFrameData->NodeInstanceToPayloads.Append(PayloadsToWrite);
 
-		// ToDo: Certain images may require transparency, at which point
-		// we write out a .png instead of a .jpeg.
-		EImageFormat PreferredOutputFormat = OutputFormat;
-
+	// The base ImageSequenceOutputNode doesn't support any multilayer formats, so we write out each render pass separately.
+	for (TPair<FMovieGraphRenderDataIdentifier, TUniquePtr<FImagePixelData>>& RenderData : InRawFrameData->ImageOutputData)
+	{
 		constexpr bool bIncludeCDOs = false;
 		constexpr bool bExactMatch = true;
 		const UMovieGraphImageSequenceOutputNode* ParentNode = Cast<UMovieGraphImageSequenceOutputNode>(
 			InRawFrameData->EvaluatedConfig->GetSettingForBranch(GetClass(), RenderData.Key.RootBranchName, bIncludeCDOs, bExactMatch));
-		checkf(ParentNode, TEXT("Image sequence output should not exist without a parent node in the graph."));
+		if (!IsValid(ParentNode))
+		{
+			continue;
+		}
+
+		TArray<UE::MovieGraph::FMovieGraphSampleState*>* EligiblePayloads = PayloadsToWrite.Find(ParentNode);
+		if (!EligiblePayloads)
+		{
+			continue;
+		}
+
+		// Only write payloads that have been vetted by the prior loop and placed in NodeInstanceToPayloads.
+		UE::MovieGraph::FMovieGraphSampleState* Payload = RenderData.Value->GetPayload<UE::MovieGraph::FMovieGraphSampleState>();
+		if (!EligiblePayloads->Contains(Payload))
+		{
+			continue;
+		}
 		
 		FMovieGraphResolveArgs FinalResolvedKVPs;
 		FString FrameTemplatedFileName;
-		FString FileName = CreateFileName(InRawFrameData, ParentNode, InPipeline, RenderData, PreferredOutputFormat, FinalResolvedKVPs, FrameTemplatedFileName);
+		FString FileName = CreateFileName(InRawFrameData, ParentNode, InPipeline, RenderData, OutputFormat, FinalResolvedKVPs, FrameTemplatedFileName);
 		if (!ensureMsgf(!FileName.IsEmpty(), TEXT("Unexpected empty file name, skipping frame.")))
 		{
 			continue;
 		}
 
 		TUniquePtr<FImageWriteTask> TileImageTask = MakeUnique<FImageWriteTask>();
-		TileImageTask->Format = PreferredOutputFormat;
+		TileImageTask->Format = OutputFormat;
 		TileImageTask->CompressionQuality = 100;
 		TileImageTask->Filename = FileName;
 
@@ -196,8 +319,6 @@ void UMovieGraphImageSequenceOutputNode::OnReceiveImageDataImpl(UMovieGraphPipel
 		{
 			TileImageTask->PixelData = RenderData.Value->MoveImageDataToNew();
 		}
-
-		UE::MovieGraph::FMovieGraphSampleState* Payload = RenderData.Value->GetPayload<UE::MovieGraph::FMovieGraphSampleState>();
 
 		// If the overscan isn't cropped from the final image, offset any composites to the top-left of the original frustum
 		FIntPoint CompositeOffset = FIntPoint::ZeroValue;
@@ -256,6 +377,14 @@ void UMovieGraphImageSequenceOutputNode::OnReceiveImageDataImpl(UMovieGraphPipel
 			{
 				continue;
 			}
+			
+			UE::MovieGraph::FMovieGraphSampleState* CompositePayload = CompositedPass.Value->GetPayload<UE::MovieGraph::FMovieGraphSampleState>();
+
+			// This composite may have opted out of being written by this output type.
+			if (!CompositePayload->OutputTypeRestrictions.IsEmpty() && !CompositePayload->OutputTypeRestrictions.Contains(FSoftClassPath(GetClass())))
+			{
+				continue;
+			}
 
 			// There could be multiple renders within this branch using the composited pass, so we have to copy the image data
 			switch (PixelType)
@@ -286,7 +415,7 @@ void UMovieGraphImageSequenceOutputNode::OnReceiveImageDataImpl(UMovieGraphPipel
 	}
 }
 
-
+#if WITH_UNREALEXR
 TUniquePtr<FEXRImageWriteTask> UMovieGraphImageSequenceOutputNode_EXR::CreateImageWriteTask(FString InFileName, EEXRCompressionFormat InCompression, bool bMultiPart) const
 {
 	// Ensure our OpenExrRTTI module gets loaded.
@@ -381,15 +510,29 @@ void UMovieGraphImageSequenceOutputNode_EXR::UpdateTaskPerLayer(
 
 	InOutImageTask.Layers.Add(MoveTemp(InImageData));
 }
+#endif // WITH_UNREALEXR
 
+#if WITH_UNREALEXR
 void UMovieGraphImageSequenceOutputNode_EXR::OnReceiveImageDataImpl(UMovieGraphPipeline* InPipeline, UE::MovieGraph::FMovieGraphOutputMergerFrame* InRawFrameData, const TSet<FMovieGraphRenderDataIdentifier>& InMask)
 {
 	check(InRawFrameData);
 
 	TArray<TPair<FMovieGraphRenderDataIdentifier, TUniquePtr<FImagePixelData>>> CompositedPasses = GetCompositedPasses(InRawFrameData);
 
+	// Do a first pass to determine which layers/payloads should actually be written by this output node. This needs to be done upfront so we can
+	// provide a list of payloads output by this node to the filename disambiguation logic.
+	TMap<const UMovieGraphFileOutputNode*, TArray<UE::MovieGraph::FMovieGraphSampleState*>> PayloadsToWrite;
 	for (TPair<FMovieGraphRenderDataIdentifier, TUniquePtr<FImagePixelData>>& RenderData : InRawFrameData->ImageOutputData)
 	{
+		checkf(RenderData.Value.IsValid(), TEXT("Unexpected empty image data: incorrectly moved or its production failed?"));
+		UE::MovieGraph::FMovieGraphSampleState* Payload = RenderData.Value->GetPayload<UE::MovieGraph::FMovieGraphSampleState>();
+
+		// This payload may have opted out of being written by this output type.
+		if (!Payload->OutputTypeRestrictions.IsEmpty() && !Payload->OutputTypeRestrictions.Contains(FSoftClassPath(GetClass())))
+		{
+			continue;
+		}
+		
 		// If this pass is composited, skip it for now
 		if (CompositedPasses.ContainsByPredicate([&RenderData](const TPair<FMovieGraphRenderDataIdentifier, TUniquePtr<FImagePixelData>>& CompositedPass)
 			{
@@ -404,14 +547,42 @@ void UMovieGraphImageSequenceOutputNode_EXR::OnReceiveImageDataImpl(UMovieGraphP
 		{
 			continue;
 		}
+		
+		constexpr bool bIncludeCDOs = false;
+        constexpr bool bExactMatch = true;
+        const UMovieGraphImageSequenceOutputNode* ParentNode = Cast<UMovieGraphImageSequenceOutputNode>(
+        	InRawFrameData->EvaluatedConfig->GetSettingForBranch(GetClass(), RenderData.Key.RootBranchName, bIncludeCDOs, bExactMatch));
+        checkf(ParentNode, TEXT("Image sequence output should not exist without a parent node in the graph."));
 
-		checkf(RenderData.Value.IsValid(), TEXT("Unexpected empty image data: incorrectly moved or its production failed?"));
+		PayloadsToWrite.FindOrAdd(ParentNode).Add(Payload);
+	}
 
+	// NodeInstanceToPayloads needs to be populated before the loop below; it's used in filename disambiguation
+	InRawFrameData->NodeInstanceToPayloads.Append(PayloadsToWrite);
+
+	for (TPair<FMovieGraphRenderDataIdentifier, TUniquePtr<FImagePixelData>>& RenderData : InRawFrameData->ImageOutputData)
+	{
 		constexpr bool bIncludeCDOs = false;
 		constexpr bool bExactMatch = true;
 		const UMovieGraphImageSequenceOutputNode_EXR* ParentNode = InRawFrameData->EvaluatedConfig->GetSettingForBranch<UMovieGraphImageSequenceOutputNode_EXR>(
 			RenderData.Key.RootBranchName, bIncludeCDOs, bExactMatch);
-		checkf(ParentNode, TEXT("Single-layer EXR should not exist without a parent node in the graph."));
+		if (!IsValid(ParentNode))
+		{
+			continue;
+		}
+
+		TArray<UE::MovieGraph::FMovieGraphSampleState*>* EligiblePayloads = PayloadsToWrite.Find(ParentNode);
+		if (!EligiblePayloads)
+		{
+			continue;
+		}
+
+		// Only write payloads that have been vetted by the prior loop and placed in NodeInstanceToPayloads.
+		UE::MovieGraph::FMovieGraphSampleState* Payload = RenderData.Value->GetPayload<UE::MovieGraph::FMovieGraphSampleState>();
+		if (!EligiblePayloads->Contains(Payload))
+		{
+			continue;
+		}
 
 		FMovieGraphResolveArgs ResolvedFormatArgs;
 		FString FrameTemplatedFileName;
@@ -421,9 +592,10 @@ void UMovieGraphImageSequenceOutputNode_EXR::OnReceiveImageDataImpl(UMovieGraphP
 			continue;
 		}
 
-		UE::MovieGraph::FMovieGraphSampleState* Payload = RenderData.Value->GetPayload<UE::MovieGraph::FMovieGraphSampleState>();
+		// The pass may be need to be written out with lossless compression (eg, Object ID forces this on).
+		const EEXRCompressionFormat CompressionType = Payload->bForceLosslessCompression ? ParentNode->LosslessCompression : ParentNode->Compression;
 		
-		TUniquePtr<FEXRImageWriteTask> ImageWriteTask = CreateImageWriteTask(FileName, ParentNode->Compression);
+		TUniquePtr<FEXRImageWriteTask> ImageWriteTask = CreateImageWriteTask(FileName, CompressionType);
 		
 		PrepareTaskGlobalMetadata(*ImageWriteTask, InRawFrameData, ResolvedFormatArgs.FileMetadata);
 
@@ -460,6 +632,14 @@ void UMovieGraphImageSequenceOutputNode_EXR::OnReceiveImageDataImpl(UMovieGraphP
 			{
 				continue;
 			}
+
+			UE::MovieGraph::FMovieGraphSampleState* CompositePayload = CompositedPass.Value->GetPayload<UE::MovieGraph::FMovieGraphSampleState>();
+
+			// This composite may have opted out of being written by this output type.
+			if (!CompositePayload->OutputTypeRestrictions.IsEmpty() && !CompositePayload->OutputTypeRestrictions.Contains(FSoftClassPath(GetClass())))
+			{
+				continue;
+			}
 			
 			// This composited pass will only composite on top of renders w/ the same branch and camera
 			if (CompositedPass.Key.IsBranchAndCameraEqual(RenderData.Key))
@@ -482,6 +662,10 @@ void UMovieGraphImageSequenceOutputNode_EXR::OnReceiveImageDataImpl(UMovieGraphP
 			}
 		}
 
+
+		// Rename the per-layer metadata to match the EXR layer names to make fetching metadata simple string lookups.
+		UE::MovieGraph::UpdateMetadataLayerNamesToMatchExrLayerNames(RenderData.Key, TEXT(""), ImageWriteTask->FileMetadata);
+
 		UE::MovieGraph::FMovieGraphOutputFutureData OutputFutureData;
 		OutputFutureData.Shot = InPipeline->GetActiveShotList()[Payload->TraversalContext.ShotIndex];
 		OutputFutureData.FilePath = FileName;
@@ -495,10 +679,27 @@ void UMovieGraphImageSequenceOutputNode_EXR::OnReceiveImageDataImpl(UMovieGraphP
 		InPipeline->AddOutputFuture(MoveTemp(Future), OutputFutureData);
 	}
 }
+#endif // WITH_UNREALEXR
 
+void UMovieGraphImageSequenceOutputNode_EXR::InjectNodesPostEvaluation(const FName& InBranchName, UMovieGraphEvaluatedConfig* InEvaluatedConfig, TArray<UMovieGraphSettingNode*>& OutInjectedNodes)
+{
+	INJECT_BURN_IN_NODE(TEXT("EXR"))
+}
 
+void UMovieGraphImageSequenceOutputNode_EXR::UpdateTelemetry(FMoviePipelineShotRenderTelemetry* InTelemetry) const
+{
+	InTelemetry->bUsesEXR = true;
+}
+
+#if WITH_UNREALEXR
 void UMovieGraphImageSequenceOutputNode_MultiLayerEXR::OnReceiveImageDataImpl(UMovieGraphPipeline* InPipeline, UE::MovieGraph::FMovieGraphOutputMergerFrame* InRawFrameData, const TSet<FMovieGraphRenderDataIdentifier>& InMask)
 {
+	auto GetPayloadCompressionType = [](
+		const UE::MovieGraph::FMovieGraphSampleState* InPayload, const UMovieGraphImageSequenceOutputNode_MultiLayerEXR* InParentNode) -> EEXRCompressionFormat
+	{
+		return InPayload->bForceLosslessCompression ? InParentNode->LosslessCompression : InParentNode->Compression;
+	};
+	
 	check(InRawFrameData);
 
 	constexpr bool bIncludeCDOs = false;
@@ -518,7 +719,33 @@ void UMovieGraphImageSequenceOutputNode_MultiLayerEXR::OnReceiveImageDataImpl(UM
 		const FString& Filename = RenderConfigForFilename.Key;
 		FEXROutputConfigForFilename& RenderConfig = RenderConfigForFilename.Value;
 		
-		TUniquePtr<FEXRImageWriteTask> MultiLayerImageTask = CreateImageWriteTask(Filename, ParentNode->Compression, ParentNode->bMultipart);
+		// If all layers are not using the same compression type, force multipart on.
+		bool bUseMultipart = ParentNode->bMultipart;
+		if (!bUseMultipart)
+		{
+			EEXRCompressionFormat LastCompressionType = EEXRCompressionFormat::Max;
+			
+			for (const FMovieGraphRenderDataIdentifier& RenderID : RenderConfig.RenderIDs)
+			{
+				const TUniquePtr<FImagePixelData>& ImageData = InRawFrameData->ImageOutputData[RenderID];
+				checkf(ImageData.IsValid(), TEXT("Unexpected empty image data: incorrectly moved or its production failed?"));
+
+				const UE::MovieGraph::FMovieGraphSampleState* Payload = ImageData->GetPayload<UE::MovieGraph::FMovieGraphSampleState>();
+				const EEXRCompressionFormat CompressionType = GetPayloadCompressionType(Payload, ParentNode);
+				if (LastCompressionType == EEXRCompressionFormat::Max)
+				{
+					LastCompressionType = CompressionType;
+				}
+				else if (CompressionType != LastCompressionType)
+				{
+					MRG_LOG_ONCE_PER_RENDER(ForceMultiPart, LogMovieRenderPipeline, Warning, TEXT("An EXR is being generated that containins layers with differing compression types (can happen especially when generating Object IDs or using PPMs). Forcing EXR multipart ON."));
+					bUseMultipart = true;
+					break;
+				}
+			}
+		}
+		
+		TUniquePtr<FEXRImageWriteTask> MultiLayerImageTask = CreateImageWriteTask(Filename, ParentNode->Compression, bUseMultipart);
 		PrepareTaskGlobalMetadata(*MultiLayerImageTask, InRawFrameData, RenderConfig.ResolveArgs.FileMetadata);
 
 		// Keep track of the lowest render layer index found among the layers that are included. This will be used as the index provided to the output
@@ -536,9 +763,23 @@ void UMovieGraphImageSequenceOutputNode_MultiLayerEXR::OnReceiveImageDataImpl(UM
 			checkf(ImageData.IsValid(), TEXT("Unexpected empty image data: incorrectly moved or its production failed?"));
 
 			const UE::MovieGraph::FMovieGraphSampleState* Payload = ImageData->GetPayload<UE::MovieGraph::FMovieGraphSampleState>();
+
+			// This payload may have opted out of being written by this output type.
+			if (!Payload->OutputTypeRestrictions.IsEmpty() && !Payload->OutputTypeRestrictions.Contains(FSoftClassPath(GetClass())))
+			{
+				continue;
+			}
+			
 			ShotIndex = Payload->TraversalContext.ShotIndex;
 
 			LowestRenderLayerIndex = FMath::Min(LowestRenderLayerIndex, Payload->RenderLayerIndex);
+
+			// If using multipart, specify the compression type for each layer.
+			if (bUseMultipart)
+			{
+				const EEXRCompressionFormat LayerCompressionType = GetPayloadCompressionType(Payload, ParentNode);
+				MultiLayerImageTask->CompressionByLayer.Add(LayerCompressionType);
+			}
 
 			// The first layer that doesn't have an explicitly-specified name will have an empty layer name in the EXR -- this is the "primary"/RGBA
 			// layer. Otherwise, the layer name will be procedurally generated if the payload didn't specify a layer name override. Having a "primary"
@@ -624,7 +865,10 @@ void UMovieGraphImageSequenceOutputNode_MultiLayerEXR::OnReceiveImageDataImpl(UM
 			// Ensure the write task uses the maximum resolution of all the layers being written
 			MultiLayerImageTask->Width = RenderConfig.MaximumResolution.X;
 			MultiLayerImageTask->Height = RenderConfig.MaximumResolution.Y;
-			
+
+			// Rename the per-layer metadata to match the EXR layer names to make fetching metadata simple string lookups.
+			UE::MovieGraph::UpdateMetadataLayerNamesToMatchExrLayerNames(RenderID, LayerName, MultiLayerImageTask->FileMetadata);
+
 			LayerIndex++;
 		}
 
@@ -638,6 +882,17 @@ void UMovieGraphImageSequenceOutputNode_MultiLayerEXR::OnReceiveImageDataImpl(UM
 
 		InPipeline->AddOutputFuture(ImageWriteQueue->Enqueue(MoveTemp(MultiLayerImageTask)), OutputFutureData);
 	}
+}
+#endif // WITH_UNREALEXR
+
+void UMovieGraphImageSequenceOutputNode_MultiLayerEXR::InjectNodesPostEvaluation(const FName& InBranchName, UMovieGraphEvaluatedConfig* InEvaluatedConfig, TArray<UMovieGraphSettingNode*>& OutInjectedNodes)
+{
+	INJECT_BURN_IN_MULTILAYER_NODE(TEXT("MULTI_EXR"))
+}
+
+void UMovieGraphImageSequenceOutputNode_MultiLayerEXR::UpdateTelemetry(FMoviePipelineShotRenderTelemetry* InTelemetry) const
+{
+	InTelemetry->bUsesMultiEXR = true;
 }
 
 void UMovieGraphImageSequenceOutputNode_MultiLayerEXR::GetFilenameToEXROutputConfigMappings(
@@ -752,4 +1007,34 @@ FString UMovieGraphImageSequenceOutputNode_MultiLayerEXR::ResolveOutputFilename(
 	}
 
 	return FinalFilePath;
+}
+
+void UMovieGraphImageSequenceOutputNode_BMP::InjectNodesPostEvaluation(const FName& InBranchName, UMovieGraphEvaluatedConfig* InEvaluatedConfig, TArray<UMovieGraphSettingNode*>& OutInjectedNodes)
+{
+	INJECT_BURN_IN_NODE(TEXT("BMP"))
+}
+
+void UMovieGraphImageSequenceOutputNode_BMP::UpdateTelemetry(FMoviePipelineShotRenderTelemetry* InTelemetry) const
+{
+	InTelemetry->bUsesBMP = true;
+}
+
+void UMovieGraphImageSequenceOutputNode_JPG::InjectNodesPostEvaluation(const FName& InBranchName, UMovieGraphEvaluatedConfig* InEvaluatedConfig, TArray<UMovieGraphSettingNode*>& OutInjectedNodes)
+{
+	INJECT_BURN_IN_NODE(TEXT("JPG"))
+}
+
+void UMovieGraphImageSequenceOutputNode_JPG::UpdateTelemetry(FMoviePipelineShotRenderTelemetry* InTelemetry) const
+{
+	InTelemetry->bUsesJPG = true;
+}
+
+void UMovieGraphImageSequenceOutputNode_PNG::InjectNodesPostEvaluation(const FName& InBranchName, UMovieGraphEvaluatedConfig* InEvaluatedConfig, TArray<UMovieGraphSettingNode*>& OutInjectedNodes)
+{
+	INJECT_BURN_IN_NODE(TEXT("PNG"))
+}
+
+void UMovieGraphImageSequenceOutputNode_PNG::UpdateTelemetry(FMoviePipelineShotRenderTelemetry* InTelemetry) const
+{
+	InTelemetry->bUsesPNG = true;
 }

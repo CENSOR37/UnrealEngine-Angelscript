@@ -18,8 +18,8 @@ class UFont;
 /**
  * Asset container for VREditor.
  */
-UCLASS()
-class VREDITOR_API UVREditorAssetContainer : public UDataAsset
+UCLASS(MinimalAPI)
+class UE_DEPRECATED(5.7, "VR Editor mode is deprecated; use the XR Creative Framework plugin instead.") UVREditorAssetContainer : public UDataAsset
 {
 	GENERATED_BODY()
 

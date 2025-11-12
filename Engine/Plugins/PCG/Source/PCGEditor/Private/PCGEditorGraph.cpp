@@ -3,7 +3,6 @@
 #include "PCGEditorGraph.h"
 
 #include "PCGEdge.h"
-#include "PCGEditorGraphSchemaActions.h"
 #include "PCGEditorModule.h"
 #include "PCGGraph.h"
 #include "PCGPin.h"
@@ -15,8 +14,11 @@
 #include "Nodes/PCGEditorGraphNodeInput.h"
 #include "Nodes/PCGEditorGraphNodeOutput.h"
 #include "Nodes/PCGEditorGraphNodeReroute.h"
+#include "Schema/PCGEditorGraphSchemaActions.h"
 
 #include "EdGraph/EdGraphPin.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(PCGEditorGraph)
 
 namespace PCGEditorGraphUtils
 {
@@ -83,30 +85,26 @@ void UPCGEditorGraph::ReconstructGraph()
 	TMap<UPCGNode*, UPCGEditorGraphNodeBase*> NodeLookup;
 	constexpr bool bSelectNewNode = false;
 
-	// Create input and output nodes directly.
+	auto ConstructNode = [this, &NodeLookup]<typename NodeType>(UPCGNode* PCGNode, TSubclassOf<NodeType> NodeClass = NodeType::StaticClass())
 	{
-		UPCGNode* InputNode = PCGGraph->GetInputNode();
-		check(InputNode);
-		FGraphNodeCreator<UPCGEditorGraphNodeInput> InputNodeCreator(*this);
-		UPCGEditorGraphNodeInput* InputGraphNode = InputNodeCreator.CreateNode(bSelectNewNode);
-		InputGraphNode->Construct(InputNode);
-		InputNodeCreator.Finalize();
-		NodeLookup.Add(InputNode, InputGraphNode);
-	}
+		check(PCGNode && NodeClass);
+		if (!PCGNode->IsHidden())
+		{
+			FGraphNodeCreator<NodeType> NodeCreator(*this);
+			NodeType* GraphNode = NodeCreator.CreateNode(bSelectNewNode, NodeClass);
+			GraphNode->Construct(PCGNode);
+			NodeCreator.Finalize();
+			NodeLookup.Add(PCGNode, GraphNode);
+		}
+	};
 
-	{
-		UPCGNode* OutputNode = PCGGraph->GetOutputNode();
-		check(OutputNode);
-		FGraphNodeCreator<UPCGEditorGraphNodeOutput> OutputNodeCreator(*this);
-		UPCGEditorGraphNodeOutput* OutputGraphNode = OutputNodeCreator.CreateNode(bSelectNewNode);
-		OutputGraphNode->Construct(OutputNode);
-		OutputNodeCreator.Finalize();
-		NodeLookup.Add(OutputNode, OutputGraphNode);
-	}
+	// Create input and output nodes directly.
+	ConstructNode.operator()<UPCGEditorGraphNodeInput>(PCGGraph->GetInputNode());
+	ConstructNode.operator()<UPCGEditorGraphNodeOutput>(PCGGraph->GetOutputNode());
 
 	for (UPCGNode* PCGNode : PCGGraph->GetNodes())
 	{
-		if (!IsValid(PCGNode))
+		if (!IsValid(PCGNode) || PCGNode->IsHidden())
 		{
 			continue;
 		}
@@ -118,13 +116,7 @@ void UPCGEditorGraph::ReconstructGraph()
 				? GetGraphNodeClassFromPCGSettings(PCGSettings)
 				: TSubclassOf<UPCGEditorGraphNodeBase>(UPCGEditorGraphNode::StaticClass());
 
-		FGraphNodeCreator<UPCGEditorGraphNodeBase> NodeCreator(*this);
-		check(PCGNode && PCGGraphNodeClass);
-		// No need to select, since its reconstruction.
-		UPCGEditorGraphNodeBase* GraphNode = NodeCreator.CreateNode(bSelectNewNode, PCGGraphNodeClass);
-		GraphNode->Construct(PCGNode);
-		NodeCreator.Finalize();
-		NodeLookup.Add(PCGNode, GraphNode);
+		ConstructNode(PCGNode, PCGGraphNodeClass);
 	}
 
 	for (const auto& NodeLookupIt : NodeLookup)
@@ -213,15 +205,15 @@ void UPCGEditorGraph::ReplicateExtraNodes() const
 	}
 }
 
-void UPCGEditorGraph::UpdateVisualizations(UPCGComponent* PCGComponentBeingInspected, const FPCGStack* PCGStackBeingInspected)
+void UPCGEditorGraph::UpdateVisualizations(IPCGGraphExecutionSource* PCGSourceBeingInspected, const FPCGStack* PCGStackBeingInspected)
 {
 	for (UEdGraphNode* EditorNode : Nodes)
 	{
 		if (UPCGEditorGraphNodeBase* PCGEditorNode = Cast<UPCGEditorGraphNodeBase>(EditorNode))
 		{
 			EPCGChangeType ChangeType = EPCGChangeType::None;
-			ChangeType |= PCGEditorNode->UpdateStructuralVisualization(PCGComponentBeingInspected, PCGStackBeingInspected);
-			ChangeType |= PCGEditorNode->UpdateGPUVisualization(PCGComponentBeingInspected, PCGStackBeingInspected);
+			ChangeType |= PCGEditorNode->UpdateStructuralVisualization(PCGSourceBeingInspected, PCGStackBeingInspected);
+			ChangeType |= PCGEditorNode->UpdateGPUVisualization(PCGSourceBeingInspected, PCGStackBeingInspected);
 
 			if (ChangeType != EPCGChangeType::None)
 			{

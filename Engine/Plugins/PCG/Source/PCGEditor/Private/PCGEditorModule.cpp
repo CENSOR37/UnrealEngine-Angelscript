@@ -4,18 +4,24 @@
 
 #include "PCGComponent.h"
 #include "PCGEngineSettings.h"
+#include "PCGGraphExecutionStateInterface.h"
 #include "PCGModule.h"
 #include "PCGParamData.h"
 #include "PCGSubsystem.h"
 #include "PCGVolumeFactory.h"
 #include "Data/PCGCollisionShapeData.h"
 #include "Data/PCGCollisionWrapperData.h"
+#include "Data/PCGDynamicMeshData.h"
 #include "Data/PCGLandscapeData.h"
+#include "Data/PCGPolygon2DData.h"
+#include "Data/PCGPolygon2DInteriorData.h"
 #include "Data/PCGPrimitiveData.h"
+#include "Data/PCGRenderTargetData.h"
 #include "Data/PCGSpatialData.h"
 #include "Data/PCGSplineData.h"
 #include "Data/PCGStaticMeshResourceData.h"
 #include "Data/PCGTextureData.h"
+#include "Data/PCGVirtualTextureData.h"
 #include "Data/PCGVolumeData.h"
 #include "Grid/PCGPartitionActor.h"
 #include "WorldPartitionBuilder/PCGWorldPartitionBuilder.h"
@@ -27,25 +33,29 @@
 #include "PCGEditorSettings.h"
 #include "PCGEditorStyle.h"
 #include "PCGEditorUtils.h"
-#include "PCGHLSLSyntaxTokenizer.h"
 #include "DataVisualizations/PCGBaseTextureDataVisualization.h"
 #include "DataVisualizations/PCGLandscapeDataVisualization.h"
 #include "DataVisualizations/PCGParamDataVisualization.h"
+#include "DataVisualizations/PCGPolygon2DDataVisualization.h"
 #include "DataVisualizations/PCGSpatialDataVisualization.h"
 #include "DataVisualizations/PCGSplineDataVisualization.h"
 #include "DataVisualizations/PCGStaticMeshDataVisualization.h"
 #include "DataVisualizations/PCGVolumeDataVisualization.h"
+#include "Details/EnumSelectorDetails.h"
 #include "Details/PCGAttributePropertySelectorDetails.h"
 #include "Details/PCGBlueprintSettingsDetails.h"
 #include "Details/PCGComponentDetails.h"
 #include "Details/PCGComputeSourceDetails.h"
 #include "Details/PCGCustomHLSLSettingsDetails.h"
+#include "Details/PCGDataTypeIdentifierDetails.h"
 #include "Details/PCGEditableUserParameterDetails.h"
 #include "Details/PCGGraphDetails.h"
 #include "Details/PCGGraphInstanceDetails.h"
 #include "Details/PCGInstancedPropertyBagOverrideDetails.h"
 #include "Details/PCGVolumeDetails.h"
+#include "Details/PCGInteractiveToolSettingsDetails.h"
 #include "Nodes/PCGEditorGraphNodeFactory.h"
+#include "Schema/PCGEditorGraphSchema.h"
 
 #include "ContentBrowserMenuContexts.h"
 #include "ContentBrowserModule.h"
@@ -60,14 +70,25 @@
 #include "PropertyEditorModule.h"
 #include "ScopedTransaction.h"
 #include "ToolMenus.h"
-#include "Details/EnumSelectorDetails.h"
+#include "Details/PCGRaycastFilterRuleCollectionDetails.h"
 #include "Editor/SceneOutliner/Public/ISceneOutliner.h"
+#include "EditorMode/PCGEdMode.h"
+#include "EditorMode/Tools/PCGInteractiveToolSettings.h"
 #include "Framework/MultiBox/MultiBoxBuilder.h"
 #include "Framework/Notifications/NotificationManager.h"
 #include "UObject/ObjectSaveContext.h"
 #include "Widgets/SPCGNodeSourceTextBox.h"
 
 #define LOCTEXT_NAMESPACE "FPCGEditorModule"
+
+namespace PCGEditorGraphSwitches
+{
+	TAutoConsoleVariable<bool> CVarEnableColorsOnParamPins{
+		TEXT("pcg.Editor.EnableColorsOnParamPins"),
+		true,
+		TEXT("Enable coloring of param pins based on their underlying types.")
+	};
+}
 
 namespace PCGEditorModule
 {
@@ -79,6 +100,7 @@ void FPCGEditorModule::StartupModule()
 	RegisterDetailsCustomizations();
 	RegisterSettings();
 	RegisterPCGDataVisualizations();
+	RegisterPinColorAndIcons();
 
 	UToolMenus::RegisterStartupCallback(FSimpleMulticastDelegate::FDelegate::CreateRaw(this, &FPCGEditorModule::RegisterMenuExtensions));
 
@@ -86,6 +108,8 @@ void FPCGEditorModule::StartupModule()
 	FPCGEditorCommands::Register();
 	FPCGEditorSpawnNodeCommands::Register();
 	FPCGNodeSourceEditorTextBoxCommands::Register();
+
+	UPCGEditorMode::RegisterEditorMode();
 
 	GraphNodeFactory = MakeShareable(new FPCGEditorGraphNodeFactory());
 	FEdGraphUtilities::RegisterVisualNodeFactory(GraphNodeFactory);
@@ -109,16 +133,23 @@ void FPCGEditorModule::StartupModule()
 		/*bExternalProcess*/true);
 
 	IPCGEditorModule::SetEditorModule(this);
+
+	// Register onto the PreExit, because we need the class/struct to be still valid to remove them from the mapping
+	FCoreDelegates::OnPreExit.AddRaw(this, &FPCGEditorModule::OnPreExit);
 }
 
 void FPCGEditorModule::ShutdownModule()
 {
+	FCoreDelegates::OnPreExit.RemoveAll(this);
+
 	IPCGEditorModule::SetEditorModule(nullptr);
 
 	UnregisterPCGDataVisualizations();
 	UnregisterSettings();
 	UnregisterDetailsCustomizations();
 	UnregisterMenuExtensions();
+
+	UPCGEditorMode::UnregisterEditorMode();
 
 	FPCGNodeSourceEditorTextBoxCommands::Unregister();
 	FPCGEditorSpawnNodeCommands::Unregister();
@@ -195,6 +226,11 @@ void FPCGEditorModule::OnEditorModeIDChanged(const FEditorModeID& EditorModeID, 
 	}
 }
 
+void FPCGEditorModule::OnPreExit()
+{
+	UnregisterPinColorAndIcons();
+}
+
 void FPCGEditorModule::OnSceneMaterialsModified()
 {
 	if (!GetDefault<UPCGEditorProjectSettings>()->bAutoRefreshGPUStaticMeshSpawners)
@@ -262,11 +298,6 @@ bool FPCGEditorModule::CanSelectPartitionActors() const
 	return GetDefault<UPCGEditorSettings>()->bCanSelectPartitionActors;
 }
 
-TSharedPtr<ISyntaxTokenizer> FPCGEditorModule::CreateHLSLSyntaxTokenizer(const FPCGSyntaxTokenizerParams& InParams) const
-{
-	return MakeShared<FPCGHLSLSyntaxTokenizer>(InParams);
-}
-
 void FPCGEditorModule::RegisterOnEditorModeChange()
 {
 	// Have a callback that catches changes in the Editor modes, to catch when we exit the landscape edit mode.
@@ -288,6 +319,7 @@ void FPCGEditorModule::RegisterDetailsCustomizations()
 	PropertyEditor.RegisterCustomClassLayout("PCGUserParameterGetSettings", FOnGetDetailCustomizationInstance::CreateStatic(&FPCGEditableUserParameterDetails::MakeInstance));
 	PropertyEditor.RegisterCustomClassLayout("PCGCustomHLSLSettings", FOnGetDetailCustomizationInstance::CreateStatic(&FPCGCustomHLSLSettingsDetails::MakeInstance));
 	PropertyEditor.RegisterCustomClassLayout("PCGComputeSource", FOnGetDetailCustomizationInstance::CreateStatic(&FPCGComputeSourceDetails::MakeInstance));
+	PropertyEditor.RegisterCustomClassLayout("PCGInteractiveToolSettings", FOnGetDetailCustomizationInstance::CreateStatic(&FPCGInteractiveToolSettingsDetails::MakeInstance));
 
 	PropertyEditor.RegisterCustomPropertyTypeLayout("PCGAttributePropertySelector", FOnGetPropertyTypeCustomizationInstance::CreateStatic(&FPCGAttributePropertySelectorDetails::MakeInstance));
 	PropertyEditor.RegisterCustomPropertyTypeLayout("PCGAttributePropertyInputSelector", FOnGetPropertyTypeCustomizationInstance::CreateStatic(&FPCGAttributePropertySelectorDetails::MakeInstance));
@@ -295,7 +327,9 @@ void FPCGEditorModule::RegisterDetailsCustomizations()
 	PropertyEditor.RegisterCustomPropertyTypeLayout("PCGAttributePropertyOutputNoSourceSelector", FOnGetPropertyTypeCustomizationInstance::CreateStatic(&FPCGAttributePropertySelectorDetails::MakeInstance));
 	PropertyEditor.RegisterCustomPropertyTypeLayout("PCGOverrideInstancedPropertyBag", FOnGetPropertyTypeCustomizationInstance::CreateStatic(&FPCGOverrideInstancedPropertyBagDetails::MakeInstance));
 	PropertyEditor.RegisterCustomPropertyTypeLayout("EnumSelector", FOnGetPropertyTypeCustomizationInstance::CreateStatic(&FEnumSelectorDetails::MakeInstance));
-
+	PropertyEditor.RegisterCustomPropertyTypeLayout("PCGDataTypeIdentifier", FOnGetPropertyTypeCustomizationInstance::CreateStatic(&FPCGDataTypeIdentifierDetails::MakeInstance));
+	PropertyEditor.RegisterCustomPropertyTypeLayout("PCGRaycastFilterRuleCollection", FOnGetPropertyTypeCustomizationInstance::CreateStatic(&FPCGRaycastFilterRuleCollectionDetails::MakeInstance));
+	
 	PropertyEditor.NotifyCustomizationModuleChanged();
 }
 
@@ -303,17 +337,24 @@ void FPCGEditorModule::UnregisterDetailsCustomizations()
 {
 	if (FPropertyEditorModule* PropertyModule = FModuleManager::GetModulePtr<FPropertyEditorModule>("PropertyEditor"))
 	{
-		PropertyModule->UnregisterCustomClassLayout("PCGBlueprintSettings");
-		PropertyModule->UnregisterCustomClassLayout("PCGComponent");
-		PropertyModule->UnregisterCustomClassLayout("PCGGraph");
-		PropertyModule->UnregisterCustomClassLayout("PCGGraphInstance");
+		PropertyModule->UnregisterCustomClassLayout("PCGInteractiveToolSettings");
+		PropertyModule->UnregisterCustomClassLayout("PCGComputeSource");
+		PropertyModule->UnregisterCustomClassLayout("PCGCustomHLSLSettings");
+		PropertyModule->UnregisterCustomClassLayout("PCGUserParameterGetSettings");
 		PropertyModule->UnregisterCustomClassLayout("PCGVolume");
+		PropertyModule->UnregisterCustomClassLayout("PCGGraphInstance");
+		PropertyModule->UnregisterCustomClassLayout("PCGGraph");
+		PropertyModule->UnregisterCustomClassLayout("PCGComponent");
+		PropertyModule->UnregisterCustomClassLayout("PCGBlueprintSettings");
 
-		PropertyModule->UnregisterCustomPropertyTypeLayout("PCGAttributePropertySelector");
-		PropertyModule->UnregisterCustomPropertyTypeLayout("PCGAttributePropertyInputSelector");
-		PropertyModule->UnregisterCustomPropertyTypeLayout("PCGAttributePropertyOutputSelector");
-		PropertyModule->UnregisterCustomPropertyTypeLayout("PCGAttributePropertyOutputNoSourceSelector");
+		PropertyModule->UnregisterCustomPropertyTypeLayout("PCGRaycastFilterRuleCollection");
+		PropertyModule->UnregisterCustomPropertyTypeLayout("PCGDataTypeIdentifier");
+		PropertyModule->UnregisterCustomPropertyTypeLayout("EnumSelector");
 		PropertyModule->UnregisterCustomPropertyTypeLayout("PCGOverrideInstancedPropertyBag");
+		PropertyModule->UnregisterCustomPropertyTypeLayout("PCGAttributePropertyOutputNoSourceSelector");
+		PropertyModule->UnregisterCustomPropertyTypeLayout("PCGAttributePropertyOutputSelector");
+		PropertyModule->UnregisterCustomPropertyTypeLayout("PCGAttributePropertyInputSelector");
+		PropertyModule->UnregisterCustomPropertyTypeLayout("PCGAttributePropertySelector");
 
 		PropertyModule->NotifyCustomizationModuleChanged();
 	}
@@ -807,11 +848,135 @@ void FPCGEditorModule::RegisterPCGDataVisualizations()
 	DataVisRegistry.InternalRegistry.Add(UPCGLandscapeData::StaticClass(), MakeUnique<const IPCGLandscapeDataVisualization>());
 	DataVisRegistry.InternalRegistry.Add(UPCGStaticMeshResourceData::StaticClass(), MakeUnique<const IPCGStaticMeshDataVisualization>());
 	DataVisRegistry.InternalRegistry.Add(UPCGBaseTextureData::StaticClass(), MakeUnique<const FPCGBaseTextureDataVisualization>());
+	DataVisRegistry.InternalRegistry.Add(UPCGPolygon2DData::StaticClass(), MakeUnique<const FPCGPolygon2DDataVisualization>());
+	DataVisRegistry.InternalRegistry.Add(UPCGPolygon2DInteriorSurfaceData::StaticClass(), MakeUnique<const FPCGPolygon2DDataVisualization>());
 }
 
 void FPCGEditorModule::UnregisterPCGDataVisualizations()
 {
 	FPCGModule::GetMutablePCGDataVisualizationRegistry().InternalRegistry.Empty();
+}
+
+void FPCGEditorModule::RegisterPinColorAndIcons()
+{
+	FPCGDataTypeRegistry& InRegistry = FPCGModule::GetMutableDataTypeRegistry();
+
+	// Pin Colors
+	InRegistry.RegisterPinColorFunction(FPCGDataTypeInfoParam::AsId(), [](const FPCGDataTypeIdentifier& InType)
+	{
+		if (PCGEditorGraphSwitches::CVarEnableColorsOnParamPins.GetValueOnAnyThread())
+		{
+			return GetDefault<UPCGEditorGraphSchema>()->GetMetadataTypeColor(static_cast<EPCGMetadataTypes>(InType.CustomSubtype));
+		}
+		else
+		{
+			return GetDefault<UPCGEditorSettings>()->ParamDataPinColor;
+		}
+	});
+
+	InRegistry.RegisterPinColorFunction(FPCGDataTypeInfoPoint::AsId(), [](const FPCGDataTypeIdentifier&) { return GetDefault<UPCGEditorSettings>()->PointDataPinColor; });
+	InRegistry.RegisterPinColorFunction(FPCGDataTypeInfoConcrete::AsId(), [](const FPCGDataTypeIdentifier&) { return GetDefault<UPCGEditorSettings>()->ConcreteDataPinColor; });
+	InRegistry.RegisterPinColorFunction(FPCGDataTypeInfoPolygon2D::AsId(), [](const FPCGDataTypeIdentifier&) { return GetDefault<UPCGEditorSettings>()->Polygon2DDataPinColor; });
+	InRegistry.RegisterPinColorFunction(FPCGDataTypeInfoPolyline::AsId(), [](const FPCGDataTypeIdentifier&) { return GetDefault<UPCGEditorSettings>()->PolyLineDataPinColor; });
+	InRegistry.RegisterPinColorFunction(FPCGDataTypeInfoLandscape::AsId(), [](const FPCGDataTypeIdentifier&) { return GetDefault<UPCGEditorSettings>()->LandscapeDataPinColor; });
+	InRegistry.RegisterPinColorFunction(FPCGDataTypeInfoBaseTexture2D::AsId(), [](const FPCGDataTypeIdentifier&) { return GetDefault<UPCGEditorSettings>()->BaseTextureDataPinColor; });
+	InRegistry.RegisterPinColorFunction(FPCGDataTypeInfoTexture2D::AsId(), [](const FPCGDataTypeIdentifier&) { return GetDefault<UPCGEditorSettings>()->TextureDataPinColor; });
+	InRegistry.RegisterPinColorFunction(FPCGDataTypeInfoRenderTarget2D::AsId(), [](const FPCGDataTypeIdentifier&) { return GetDefault<UPCGEditorSettings>()->RenderTargetDataPinColor; });
+	InRegistry.RegisterPinColorFunction(FPCGDataTypeInfoVirtualTexture::AsId(), [](const FPCGDataTypeIdentifier&) { return GetDefault<UPCGEditorSettings>()->VirtualTextureDataPinColor; });
+	InRegistry.RegisterPinColorFunction(FPCGDataTypeInfoSurface::AsId(), [](const FPCGDataTypeIdentifier&) { return GetDefault<UPCGEditorSettings>()->SurfaceDataPinColor; });
+	InRegistry.RegisterPinColorFunction(FPCGDataTypeInfoVolume::AsId(), [](const FPCGDataTypeIdentifier&) { return GetDefault<UPCGEditorSettings>()->VolumeDataPinColor; });
+	InRegistry.RegisterPinColorFunction(FPCGDataTypeInfoPrimitive::AsId(), [](const FPCGDataTypeIdentifier&) { return GetDefault<UPCGEditorSettings>()->PrimitiveDataPinColor; });
+	InRegistry.RegisterPinColorFunction(FPCGDataTypeInfoDynamicMesh::AsId(), [](const FPCGDataTypeIdentifier&) { return GetDefault<UPCGEditorSettings>()->DynamicMeshPinColor; });
+	InRegistry.RegisterPinColorFunction(FPCGDataTypeInfoSpatial::AsId(), [](const FPCGDataTypeIdentifier&) { return GetDefault<UPCGEditorSettings>()->SpatialDataPinColor; });
+	InRegistry.RegisterPinColorFunction(FPCGDataTypeInfoStaticMeshResource::AsId(), [](const FPCGDataTypeIdentifier&) { return GetDefault<UPCGEditorSettings>()->StaticMeshResourcePinColor; });
+	InRegistry.RegisterPinColorFunction(FPCGDataTypeInfoOther::AsId(), [](const FPCGDataTypeIdentifier&) { return GetDefault<UPCGEditorSettings>()->UnknownDataPinColor; });
+	InRegistry.RegisterPinColorFunction(FPCGDataTypeInfo::AsId(), [](const FPCGDataTypeIdentifier&) { return GetDefault<UPCGEditorSettings>()->DefaultPinColor; });
+
+	// PinIcons. Just have catch all as most of it will be the same icons.
+	InRegistry.RegisterPinIconsFunction(FPCGDataTypeInfo::AsId(), [](const FPCGDataTypeIdentifier& InId, const FPCGPinProperties& InProperties, const bool bIsInput) -> TTuple<const FSlateBrush*, const FSlateBrush*>
+	{
+		const bool bIsMultiData = InProperties.bAllowMultipleData;
+		const bool bIsMultiConnections = InProperties.AllowsMultipleConnections();
+
+		FName ConnectedBrushName = NAME_None;
+		FName DisconnectedBrushName = NAME_None;
+
+		if (InId.IsSameType(FPCGDataTypeInfoParam::AsId()))
+		{
+			ConnectedBrushName = bIsInput ? PCGEditorStyleConstants::Pin_Param_IN_C : PCGEditorStyleConstants::Pin_Param_OUT_C;
+			DisconnectedBrushName = bIsInput ? PCGEditorStyleConstants::Pin_Param_IN_DC : PCGEditorStyleConstants::Pin_Param_OUT_DC;
+		}
+		else if (InId.IsSameType(FPCGDataTypeInfoSpatial::AsId()))
+		{
+			ConnectedBrushName = bIsInput ? PCGEditorStyleConstants::Pin_Composite_IN_C : PCGEditorStyleConstants::Pin_Composite_OUT_C;
+			DisconnectedBrushName = bIsInput ? PCGEditorStyleConstants::Pin_Composite_IN_DC : PCGEditorStyleConstants::Pin_Composite_OUT_DC;
+		}
+		else if (InProperties.Usage == EPCGPinUsage::DependencyOnly)
+		{
+			ConnectedBrushName = PCGEditorStyleConstants::Pin_Graph_Dependency_C;
+			DisconnectedBrushName = PCGEditorStyleConstants::Pin_Graph_Dependency_DC;
+		}
+		else
+		{
+			// Node outputs are always single collection (SC).
+			static const FName* PinBrushes[] =
+			{
+				&PCGEditorStyleConstants::Pin_SD_SC_IN_C,
+				&PCGEditorStyleConstants::Pin_SD_SC_IN_DC,
+				&PCGEditorStyleConstants::Pin_SD_MC_IN_C,
+				&PCGEditorStyleConstants::Pin_SD_MC_IN_DC,
+				&PCGEditorStyleConstants::Pin_MD_SC_IN_C,
+				&PCGEditorStyleConstants::Pin_MD_SC_IN_DC,
+				&PCGEditorStyleConstants::Pin_MD_MC_IN_C,
+				&PCGEditorStyleConstants::Pin_MD_MC_IN_DC,
+				&PCGEditorStyleConstants::Pin_SD_SC_OUT_C,
+				&PCGEditorStyleConstants::Pin_SD_SC_OUT_DC,
+				&PCGEditorStyleConstants::Pin_SD_SC_OUT_C,
+				&PCGEditorStyleConstants::Pin_SD_SC_OUT_DC,
+				&PCGEditorStyleConstants::Pin_MD_SC_OUT_C,
+				&PCGEditorStyleConstants::Pin_MD_SC_OUT_DC,
+				&PCGEditorStyleConstants::Pin_MD_SC_OUT_C,
+				&PCGEditorStyleConstants::Pin_MD_SC_OUT_DC
+			};
+
+			const int32 ConnectedIndex = (bIsInput ? 0 : 8) + (bIsMultiData ? 4 : 0) + (bIsMultiConnections ? 2 : 0);
+			const int32 DisconnectedIndex = ConnectedIndex + 1;
+
+			ConnectedBrushName = *PinBrushes[ConnectedIndex];
+			DisconnectedBrushName = *PinBrushes[DisconnectedIndex];
+		}
+
+		const FPCGEditorStyle& EditorStyle = FPCGEditorStyle::Get();
+
+		return {EditorStyle.GetBrush(ConnectedBrushName), EditorStyle.GetBrush(DisconnectedBrushName)};
+	});
+}
+
+void FPCGEditorModule::UnregisterPinColorAndIcons()
+{
+	FPCGDataTypeRegistry& InRegistry = FPCGModule::GetMutableDataTypeRegistry();
+	
+	InRegistry.UnregisterPinColorFunction(FPCGDataTypeInfo::AsId());
+	InRegistry.UnregisterPinColorFunction(FPCGDataTypeInfoOther::AsId());
+	InRegistry.UnregisterPinColorFunction(FPCGDataTypeInfoStaticMeshResource::AsId());
+	InRegistry.UnregisterPinColorFunction(FPCGDataTypeInfoSpatial::AsId());
+	InRegistry.UnregisterPinColorFunction(FPCGDataTypeInfoDynamicMesh::AsId());
+	InRegistry.UnregisterPinColorFunction(FPCGDataTypeInfoPrimitive::AsId());
+	InRegistry.UnregisterPinColorFunction(FPCGDataTypeInfoVolume::AsId());
+	InRegistry.UnregisterPinColorFunction(FPCGDataTypeInfoSurface::AsId());
+	InRegistry.UnregisterPinColorFunction(FPCGDataTypeInfoVirtualTexture::AsId());
+	InRegistry.UnregisterPinColorFunction(FPCGDataTypeInfoRenderTarget2D::AsId());
+	InRegistry.UnregisterPinColorFunction(FPCGDataTypeInfoTexture2D::AsId());
+	InRegistry.UnregisterPinColorFunction(FPCGDataTypeInfoBaseTexture2D::AsId());
+	InRegistry.UnregisterPinColorFunction(FPCGDataTypeInfoLandscape::AsId());
+	InRegistry.UnregisterPinColorFunction(FPCGDataTypeInfoPolyline::AsId());
+	InRegistry.UnregisterPinColorFunction(FPCGDataTypeInfoPolygon2D::AsId());
+	InRegistry.UnregisterPinColorFunction(FPCGDataTypeInfoConcrete::AsId());
+	InRegistry.UnregisterPinColorFunction(FPCGDataTypeInfoPoint::AsId());
+	InRegistry.UnregisterPinColorFunction(FPCGDataTypeInfoParam::AsId());
+
+	// PinIcons. Just have catch all as most of it will be the same icons.
+	InRegistry.UnregisterPinIconsFunction(FPCGDataTypeInfo::AsId());
 }
 
 void FPCGEditorModule::OnScheduleGraph(const FPCGStackContext& StackContext)
@@ -823,17 +988,17 @@ void FPCGEditorModule::OnScheduleGraph(const FPCGStackContext& StackContext)
 		GetNodeVisualLogsMutable().ClearLogs(Stack);
 	}
 	
-	UPCGComponent* RootComponent = nullptr;
+	IPCGGraphExecutionSource* RootSource = nullptr;
 
-	// Flush out all stacks that begin from the component / top graph as the existing dynamic
+	// Flush out all stacks that begin from the source / top graph as the existing dynamic
 	// stacks may not be occur during the next execution.
 	if (const FPCGStack* BaseStack = StackContext.GetStack(0))
 	{
-		RootComponent = const_cast<UPCGComponent*>(BaseStack->GetRootComponent());
+		RootSource = const_cast<IPCGGraphExecutionSource*>(BaseStack->GetRootSource());
 
 		if (BaseStack->IsCurrentFrameInRootGraph())
 		{
-			ClearExecutionMetadata(RootComponent);
+			ClearExecutionMetadata(RootSource);
 		}
 	}
 
@@ -841,8 +1006,6 @@ void FPCGEditorModule::OnScheduleGraph(const FPCGStackContext& StackContext)
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(UPCGSubsystem::OnScheduleGraph::RecordExecutedStacks);
 		FWriteScopeLock Lock(ExecutedStacksLock);
-
-		TSoftObjectPtr<UPCGComponent> RootComponentSoftPtr(RootComponent);
 
 		for (const FPCGStack& ExecutedStack : StackContext.GetStacks())
 		{
@@ -853,9 +1016,9 @@ void FPCGEditorModule::OnScheduleGraph(const FPCGStackContext& StackContext)
 			// Push to the set
 			ExecutedStacks.Add(SharedStack, &bIsAlreadyInSet);
 
-			if (!bIsAlreadyInSet && RootComponent)
+			if (!bIsAlreadyInSet && RootSource)
 			{
-				ExecutedStacksPerComponent.FindOrAdd(RootComponentSoftPtr).Add(SharedStack);
+				ExecutedStacksPerSource.FindOrAdd(RootSource).Add(SharedStack);
 			}
 		}
 	}
@@ -875,32 +1038,32 @@ void FPCGEditorModule::OnGraphPreSave(UPCGGraph* Graph, FObjectPreSaveContext Ob
 	}
 }
 
-void FPCGEditorModule::ClearExecutionMetadata(UPCGComponent* InComponent)
+void FPCGEditorModule::ClearExecutionMetadata(IPCGGraphExecutionSource* InSource)
 {
-	if (InComponent)
+	if (InSource)
 	{
-		ClearExecutedStacks(InComponent);
-		InComponent->GetExecutionState().GetInspection().ClearInspectionData();
+		ClearExecutedStacks(InSource);
+		InSource->GetExecutionState().GetInspection().ClearInspectionData();
 
-		GetNodeVisualLogsMutable().ClearLogs(InComponent);
+		GetNodeVisualLogsMutable().ClearLogs(InSource);
 	}
 }
 
-void FPCGEditorModule::ClearExecutedStacks(const UPCGComponent* InRootComponent)
+void FPCGEditorModule::ClearExecutedStacks(const IPCGGraphExecutionSource* InRootSource)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(FPCGEditorModule::ClearExecutedStacksWithComponent);
-	if (InRootComponent)
+	if (InRootSource)
 	{
 		FWriteScopeLock Lock(ExecutedStacksLock);
 
-		if (TSet<FPCGStackSharedPtr>* AllStackForComponent = ExecutedStacksPerComponent.Find(InRootComponent))
+		if (TSet<FPCGStackSharedPtr>* AllStackForComponent = ExecutedStacksPerSource.Find(InRootSource))
 		{
 			for (const FPCGStackSharedPtr& Stack : *AllStackForComponent)
 			{
 				ExecutedStacks.Remove(Stack);
 			}
 
-			ExecutedStacksPerComponent.Remove(InRootComponent);
+			ExecutedStacksPerSource.Remove(InRootSource);
 		}
 	}
 }
@@ -923,7 +1086,7 @@ void FPCGEditorModule::ClearExecutedStacks(const UPCGGraph* InContainingGraph)
 		{
 			ExecutedStacks.Remove(StackPtr);
 
-			if (TSet<FPCGStackSharedPtr>* StacksForComponent = ExecutedStacksPerComponent.Find(StackPtr->GetRootComponent()))
+			if (TSet<FPCGStackSharedPtr>* StacksForComponent = ExecutedStacksPerSource.Find(StackPtr->GetRootSource()))
 			{
 				StacksForComponent->Remove(StackPtr);
 			}
@@ -937,7 +1100,7 @@ TArray<FPCGStackSharedPtr> FPCGEditorModule::GetExecutedStacksPtrs(const FPCGSta
 	TArray<FPCGStackSharedPtr> MatchingStacks;
 
 	FReadScopeLock Lock(ExecutedStacksLock);
-	TSet<FPCGStackSharedPtr>* StacksToTest = ExecutedStacksPerComponent.Find(BeginningWithStack.GetRootComponent());
+	TSet<FPCGStackSharedPtr>* StacksToTest = ExecutedStacksPerSource.Find(BeginningWithStack.GetRootSource());
 
 	// Stack doesn't have a root component (unlikely), we'll check everything then
 	if (!StacksToTest)
@@ -956,7 +1119,7 @@ TArray<FPCGStackSharedPtr> FPCGEditorModule::GetExecutedStacksPtrs(const FPCGSta
 	return MatchingStacks;
 }
 
-TArray<FPCGStackSharedPtr> FPCGEditorModule::GetExecutedStacksPtrs(const UPCGComponent* InComponent, const UPCGGraph* InSubgraph, bool bOnlyWithSubgraphAsCurrentFrame)
+TArray<FPCGStackSharedPtr> FPCGEditorModule::GetExecutedStacksPtrs(const IPCGGraphExecutionSource* InSource, const UPCGGraph* InSubgraph, bool bOnlyWithSubgraphAsCurrentFrame)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(FPCGEditorModule::GetExecutedStacksPtrs);
 	TArray<FPCGStackSharedPtr> MatchingStacks;
@@ -965,9 +1128,9 @@ TArray<FPCGStackSharedPtr> FPCGEditorModule::GetExecutedStacksPtrs(const UPCGCom
 	TSet<FPCGStackSharedPtr>* ComponentSet = nullptr;
 	TSet<FPCGStackSharedPtr>* GraphSet = nullptr;
 
-	if (InComponent)
+	if (InSource)
 	{
-		ComponentSet = ExecutedStacksPerComponent.Find(InComponent);
+		ComponentSet = ExecutedStacksPerSource.Find(InSource);
 	}
 
 	if (!ComponentSet)

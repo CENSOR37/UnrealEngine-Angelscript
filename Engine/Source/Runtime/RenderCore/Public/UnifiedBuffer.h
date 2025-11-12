@@ -169,7 +169,7 @@ public:
 	/**
 	 * Get pointer to an element data area, given the index of the element (not the destination scatter offset).
 	 */
-	FORCEINLINE void* GetRef(uint32 ElementIndex)
+	inline void* GetRef(uint32 ElementIndex)
 	{
 		checkSlow(ScatterData != nullptr);
 		checkSlow(UploadData != nullptr);
@@ -267,6 +267,12 @@ public:
 		return Result;
 	}
 
+	template <typename T>
+	TArrayView<T> Add_GetRef(uint32 Index, uint32 Num = 1)
+	{
+		return MakeArrayView(reinterpret_cast<T*>(Add_GetRef(Index, Num)), Num);
+	}
+
 	void* Set_GetRef(uint32 ElementIndex, uint32 ElementScatterOffset, uint32 Num = 1)
 	{
 		checkSlow(ElementIndex + Num <= MaxScatters);
@@ -280,10 +286,16 @@ public:
 		return UploadData + ElementIndex * NumBytesPerElement;
 	}
 
+	template <typename T>
+	TArrayView<T> Set_GetRef(uint32 Index, uint32 ElementScatterOffset, uint32 Num = 1)
+	{
+		return MakeArrayView(reinterpret_cast<T*>(Set_GetRef(Index, ElementScatterOffset, Num)), Num);
+	}
+
 	/**
 	 * Get pointer to an element data area, given the index of the element (not the destination scatter offset).
 	 */
-	FORCEINLINE void* GetRef(uint32 ElementIndex)
+	inline void* GetRef(uint32 ElementIndex)
 	{
 		checkSlow(ScatterData != nullptr);
 		checkSlow(UploadData != nullptr);

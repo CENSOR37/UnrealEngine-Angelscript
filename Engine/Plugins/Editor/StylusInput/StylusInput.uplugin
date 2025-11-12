@@ -22,8 +22,27 @@
 			"LoadingPhase" : "Default"
 		},
 		{
-			"Name": "StylusInputDebugWidget",
-			"Type": "Editor"
+			"Name" : "StylusInputDebugWidget",
+			"Type" : "EditorNoCommandlet",
+			"LoadingPhase" : "PostEngineInit"
+		},
+		{
+			"Name" : "StylusInputMac",
+			"Type" : "EditorNoCommandlet",
+			"PlatformAllowList": ["Mac"],
+			"LoadingPhase" : "PostDefault"
+		},
+		{
+			"Name" : "StylusInputRealTimeStylus",
+			"Type" : "EditorNoCommandlet",
+			"PlatformAllowList": ["Win64"],
+			"LoadingPhase" : "PostDefault"
+		},
+		{
+			"Name" : "StylusInputWintab",
+			"Type" : "EditorNoCommandlet",
+			"PlatformAllowList": ["Win64"],
+			"LoadingPhase" : "PostDefault"
 		}
 	]
 }

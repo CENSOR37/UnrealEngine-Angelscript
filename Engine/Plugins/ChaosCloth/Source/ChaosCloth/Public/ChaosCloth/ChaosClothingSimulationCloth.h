@@ -1,6 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 #pragma once
 
+#include "Chaos/CollectionPropertyFacade.h"
 #include "Chaos/Transform.h"
 #include "Chaos/TriangleMesh.h"
 #include "Chaos/AABB.h"
@@ -52,6 +53,11 @@ namespace Chaos
 
 		void Reset() { bNeedsReset = true; }
 		void Teleport() { bNeedsTeleport = true; }
+		void ResetRestLengthsWithMorphTarget(const FString& MorphTargetName) 
+		{
+			bResetRestLengthsFromMorphTarget = true; 
+			ResetRestLengthsMorphTargetName = MorphTargetName; 
+		}
 		// ---- End of the animatable property setters ----
 
 		// ---- Node property getters/setters
@@ -75,8 +81,17 @@ namespace Chaos
 		CHAOSCLOTH_API TConstArrayView<Softs::FSolverVec3> GetOldAnimationPositions(const FClothingSimulationSolver* Solver) const;
 		// Return the solver's input normals for this cloth source current LOD, not thread safe, call must be done right after the solver update.
 		CHAOSCLOTH_API TConstArrayView<Softs::FSolverVec3> GetAnimationNormals(const FClothingSimulationSolver* Solver) const;
-		// Return the solver's input normals for this cloth source current LOD, not thread safe, call must be done right after the solver update.
+		// Return the solver's input velocities for this cloth source current LOD, not thread safe, call must be done right after the solver update.
 		CHAOSCLOTH_API TConstArrayView<Softs::FSolverVec3> GetAnimationVelocities(const FClothingSimulationSolver* Solver) const;
+		CHAOSCLOTH_API bool AccessoryMeshExists(const FClothingSimulationSolver* Solver, const FName& AccessoryMeshName) const;
+		// Return the solver's input positions for this cloth source current LOD, not thread safe, call must be done right after the solver update.
+		CHAOSCLOTH_API TConstArrayView<Softs::FSolverVec3> GetAccessoryMeshPositions(const FClothingSimulationSolver* Solver, const FName& AccessoryMeshName) const;
+		// Return the solver's input positions for this cloth source current LOD, not thread safe, call must be done right after the solver update.
+		CHAOSCLOTH_API TConstArrayView<Softs::FSolverVec3> GetOldAccessoryMeshPositions(const FClothingSimulationSolver* Solver, const FName& AccessoryMeshName) const;
+		// Return the solver's input normals for this cloth source current LOD, not thread safe, call must be done right after the solver update.
+		CHAOSCLOTH_API TConstArrayView<Softs::FSolverVec3> GetAccessoryMeshNormals(const FClothingSimulationSolver* Solver, const FName& AccessoryMeshName) const;
+		// Return the solver's input velocities for this cloth source current LOD, not thread safe, call must be done right after the solver update.
+		CHAOSCLOTH_API TConstArrayView<Softs::FSolverVec3> GetAccessoryMeshVelocities(const FClothingSimulationSolver* Solver, const FName& AccessoryMeshName) const;
 		// Return the solver's positions for this cloth current LOD, not thread safe, call must be done right after the solver update.
 		CHAOSCLOTH_API TConstArrayView<Softs::FSolverVec3> GetParticlePositions(const FClothingSimulationSolver* Solver) const;
 		// Return the solver's velocities for this cloth current LOD, not thread safe, call must be done right after the solver update.
@@ -101,13 +116,26 @@ namespace Chaos
 		// Return the weight map of the specified name if available on the current LOD, or an empty array view otherwise.
 		CHAOSCLOTH_API TConstArrayView<FRealSingle> GetWeightMapByName(const FClothingSimulationSolver* Solver, const FString& Name) const;
 		// Return the weight map of the specified property name if it exists and is available on the current LOD, or an empty array view otherwise.
-		CHAOSCLOTH_API TConstArrayView<FRealSingle> GetWeightMapByProperty(const FClothingSimulationSolver* Solver, const FString& Property) const;
+		CHAOSCLOTH_API TConstArrayView<FRealSingle> GetWeightMapByProperty(const FClothingSimulationSolver* Solver, const FName& Property) const;
+		template<typename StringType UE_REQUIRES(Chaos::Softs::TIsStringAndNameConvertibleType<StringType>::Value)>
+		UE_DEPRECATED(5.7, "Use FName property version of this method instead")
+		TConstArrayView<FRealSingle> GetWeightMapByProperty(const FClothingSimulationSolver* Solver, const StringType Property) const
+		{
+			return GetWeightMapByProperty(Solver, FName(Property));
+		}
 		// Return list of weight map names available across all LODs
 		CHAOSCLOTH_API TSet<FString> GetAllWeightMapNames() const;
 		// Return the face int map of the specified name if available on the current LOD, or an empty array view otherwise.
 		CHAOSCLOTH_API TConstArrayView<int32> GetFaceIntMapByName(const FClothingSimulationSolver* Solver, const FString& Name) const;
 		// Return the face int map of the specified property name if it exists and is available on the current LOD, or an empty array view otherwise.
-		CHAOSCLOTH_API TConstArrayView<int32> GetFaceIntMapByProperty(const FClothingSimulationSolver* Solver, const FString& Property) const;
+		CHAOSCLOTH_API TConstArrayView<int32> GetFaceIntMapByProperty(const FClothingSimulationSolver* Solver, const FName& Property) const;
+		template<typename StringType UE_REQUIRES(Chaos::Softs::TIsStringAndNameConvertibleType<StringType>::Value)>
+		UE_DEPRECATED(5.7, "Use FName property version of this method instead")
+		TConstArrayView<int32> GetFaceIntMapByProperty(const FClothingSimulationSolver* Solver, const StringType Property) const
+		{
+			return GetFaceIntMapByProperty(Solver, FName(Property));
+		}
+		CHAOSCLOTH_API FString GetPropertyString(const FClothingSimulationSolver* Solver, const FName& Name) const;
 		// Return the current LOD tethers.
 		CHAOSCLOTH_API const TArray<TConstArrayView<TTuple<int32, int32, float>>>& GetTethers(const FClothingSimulationSolver* Solver) const;
 		// Return the reference bone index for this cloth.
@@ -117,6 +145,7 @@ namespace Chaos
 		CHAOSCLOTH_API int32 GetCurrentMorphTargetIndex(const FClothingSimulationSolver* Solver) const;
 		CHAOSCLOTH_API FRealSingle GetCurrentMorphTargetWeight(const FClothingSimulationSolver* Solver) const;
 		CHAOSCLOTH_API TSet<FString> GetAllMorphTargetNames() const;
+		CHAOSCLOTH_API TSet<FName> GetAllAccessoryMeshNames() const;
 #if CHAOS_DEBUG_DRAW
 		FRealSingle GetTimeSinceLastTeleport() const { return TimeSinceLastTeleport; }
 		FRealSingle GetTimeSinceLastReset() const { return TimeSinceLastReset; }
@@ -132,7 +161,41 @@ namespace Chaos
 		CHAOSCLOTH_API void PostUpdate(FClothingSimulationSolver* Solver);
 
 		CHAOSCLOTH_API void UpdateFromCache(const FClothingSimulationCacheData& CacheData);
+
+		CHAOSCLOTH_API void ApplyPreSimulationTransforms(FClothingSimulationSolver* Solver, const Softs::FSolverVec3& DeltaLocalSpaceLocation, const Softs::FSolverRigidTransform3& GroupSpaceTransform, const Softs::FSolverReal DeltaTime);
+		CHAOSCLOTH_API void PreSubstep(FClothingSimulationSolver* Solver, const Softs::FSolverReal InterpolationAlpha);
 		// ---- End of the Solver interface ----
+
+
+		UE_CHAOS_DECLARE_INDEXLESS_PROPERTYCOLLECTION_NAME(UseGeodesicTethers, bool);
+		UE_CHAOS_DECLARE_INDEXLESS_PROPERTYCOLLECTION_NAME(MassMode, int32);
+		UE_CHAOS_DECLARE_INDEXLESS_PROPERTYCOLLECTION_NAME(MinPerParticleMass, float);
+		UE_CHAOS_DECLARE_INDEXLESS_PROPERTYCOLLECTION_NAME(MassValue, float);
+
+		UE_CHAOS_DECLARE_INDEXLESS_PROPERTYCOLLECTION_NAME(UseGravityOverride, bool);
+		UE_CHAOS_DECLARE_INDEXLESS_PROPERTYCOLLECTION_NAME(GravityOverride, FVector3f);
+		UE_CHAOS_DECLARE_INDEXLESS_PROPERTYCOLLECTION_NAME(GravityScale, float);
+
+		UE_CHAOS_DECLARE_INDEXLESS_PROPERTYCOLLECTION_NAME(VelocityScaleSpace, int32);
+		UE_CHAOS_DECLARE_INDEXLESS_PROPERTYCOLLECTION_NAME(LinearVelocityScale, FVector3f);
+		UE_CHAOS_DECLARE_INDEXLESS_PROPERTYCOLLECTION_NAME(AngularVelocityScale, float);
+		UE_CHAOS_DECLARE_INDEXLESS_PROPERTYCOLLECTION_NAME(MaxVelocityScale, float);
+		UE_CHAOS_DECLARE_INDEXLESS_PROPERTYCOLLECTION_NAME(MaxLinearVelocity, FVector3f);
+		UE_CHAOS_DECLARE_INDEXLESS_PROPERTYCOLLECTION_NAME(MaxLinearAcceleration, FVector3f);
+		UE_CHAOS_DECLARE_INDEXLESS_PROPERTYCOLLECTION_NAME(MaxAngularVelocity, float);
+		UE_CHAOS_DECLARE_INDEXLESS_PROPERTYCOLLECTION_NAME(MaxAngularAcceleration, float);
+		UE_CHAOS_DECLARE_INDEXLESS_PROPERTYCOLLECTION_NAME(FictitiousAngularScale, float);
+
+		UE_CHAOS_DECLARE_INDEXLESS_PROPERTYCOLLECTION_NAME(UsePointBasedWindModel, bool);
+
+		UE_CHAOS_DECLARE_INDEXLESS_PROPERTYCOLLECTION_NAME(DampingCoefficient, float);
+		UE_CHAOS_DECLARE_INDEXLESS_PROPERTYCOLLECTION_NAME(LocalDampingCoefficient, float);
+
+		UE_CHAOS_DECLARE_INDEXLESS_PROPERTYCOLLECTION_NAME(CollisionThickness, float);
+		UE_CHAOS_DECLARE_INDEXLESS_PROPERTYCOLLECTION_NAME(FrictionCoefficient, float);
+		UE_CHAOS_DECLARE_INDEXLESS_PROPERTYCOLLECTION_NAME(UseCCD, bool);
+
+		UE_CHAOS_DECLARE_INDEXLESS_PROPERTYCOLLECTION_NAME(KinematicVertices3D, bool); // Selection set name string property; bool value is not actually used.
 
 	private:
 		CHAOSCLOTH_API int32 GetNumParticles(int32 InLODIndex) const;
@@ -155,6 +218,10 @@ namespace Chaos
 		int32 LODIndexOverride = 0;
 		bool bNeedsReset = false;
 		bool bNeedsTeleport = false;
+
+		/** Reset restlengths from morph target. */
+		bool bResetRestLengthsFromMorphTarget = false;
+		FString ResetRestLengthsMorphTargetName;
 
 #if CHAOS_DEBUG_DRAW
 		FRealSingle TimeSinceLastTeleport = 0.f;

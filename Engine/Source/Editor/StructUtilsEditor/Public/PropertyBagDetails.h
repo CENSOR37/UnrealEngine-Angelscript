@@ -7,6 +7,8 @@
 #include "StructUtils/PropertyBag.h"
 #include "PropertyBagDetails.generated.h"
 
+#define UE_API STRUCTUTILSEDITOR_API
+
 class FReply;
 enum class ESelectorType : uint8;
 struct FEdGraphSchemaAction;
@@ -41,12 +43,13 @@ enum class EPropertyBagChildRowFeatures : uint64
 	// Insert new drop general features above this line.
 
 	/** Menu Options (for drop-down menu or other future menus (right click) */
-	Menu_TypeSelector = 1ULL << 17, // Adds the type selector pill widget to the drop-down.
-	Menu_Rename       = 1ULL << 18, // Renaming the property from the drop-down menu. Requires property renaming enabled.
-	Menu_Delete       = 1ULL << 19, // Deleting the property from the drop-down menu.
-	Menu_Categories   = 1ULL << 20, // Create new/remove from categories
+	Menu_TypeSelector       = 1ULL << 17, // Adds the type selector pill widget to the drop-down.
+	Menu_Rename             = 1ULL << 18, // Renaming the property from the drop-down menu. Requires property renaming enabled.
+	Menu_Delete             = 1ULL << 19, // Deleting the property from the drop-down menu.
+	Menu_Categories         = 1ULL << 20, // Create new/remove from categories.
+	Menu_MetadataSpecifiers = 1ULL << 21, // Common metadata specifier options.
 
-	AllMenuOptions = Menu_TypeSelector | Menu_Rename | Menu_Delete | Menu_Categories,
+	AllMenuOptions = Menu_TypeSelector | Menu_Rename | Menu_Delete | Menu_Categories | Menu_MetadataSpecifiers,
 
 	// Insert new menu features above this line.
 	Deprecated = 1ULL << 63, // To allow for deprecating older features.
@@ -56,7 +59,7 @@ enum class EPropertyBagChildRowFeatures : uint64
 	// Renaming and deleting enabled, with type selection happening in the drop-down menu.
 	Core     = Renaming | Deletion | DropDownMenuButton | Menu_TypeSelector | Menu_Rename | Menu_Delete,
 	// Also enables the compact type selector icon, drag and drop, and categories support.
-	Extended = Core | DragAndDrop | CompactTypeSelector | Categories | Menu_Categories,
+	Extended = Core | DragAndDrop | CompactTypeSelector | Categories | Menu_Categories | Menu_MetadataSpecifiers,
 	// All options.
 	All      = AllGeneralOptions | AllMenuOptions,
 	// The default version includes deprecated UI features to support previous behavior.
@@ -76,7 +79,7 @@ namespace UE::StructUtils
 /**
  * Type customization for FInstancedPropertyBag.
  */
-class STRUCTUTILSEDITOR_API FPropertyBagDetails : public IPropertyTypeCustomization
+class FPropertyBagDetails : public IPropertyTypeCustomization
 {
 public:
 	// Required for deprecated variable 'bFixedLayout'. TODO: Remove when removing 5.6 deprecations.
@@ -87,18 +90,18 @@ public:
 	FPropertyBagDetails(FPropertyBagDetails&& Other) noexcept = delete;
 	FPropertyBagDetails& operator=(const FPropertyBagDetails& Other) = delete;
 	FPropertyBagDetails& operator=(FPropertyBagDetails&& Other) noexcept = delete;
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	UE_API PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 	/** Makes a new instance of this detail layout class for a specific detail view requesting it */
 	static TSharedRef<IPropertyTypeCustomization> MakeInstance();
 
 	/** Creates add property widget. */
-	static TSharedPtr<SWidget> MakeAddPropertyWidget(TSharedPtr<IPropertyHandle> InStructProperty, TSharedPtr<IPropertyUtilities> InPropUtils, EPropertyBagPropertyType DefaultType = EPropertyBagPropertyType::Bool, FSlateColor IconColor = FSlateColor::UseForeground());
+	static UE_API TSharedPtr<SWidget> MakeAddPropertyWidget(TSharedPtr<IPropertyHandle> InStructProperty, TSharedPtr<IPropertyUtilities> InPropUtils, EPropertyBagPropertyType DefaultType = EPropertyBagPropertyType::Bool, FSlateColor IconColor = FSlateColor::UseForeground());
 
 protected:
 	/** IPropertyTypeCustomization interface */
-	virtual void CustomizeHeader(TSharedRef<IPropertyHandle> StructPropertyHandle, FDetailWidgetRow& HeaderRow, IPropertyTypeCustomizationUtils& StructCustomizationUtils) override;
-	virtual void CustomizeChildren(TSharedRef<IPropertyHandle> StructPropertyHandle, IDetailChildrenBuilder& StructBuilder, IPropertyTypeCustomizationUtils& StructCustomizationUtils) override;
+	UE_API virtual void CustomizeHeader(TSharedRef<IPropertyHandle> StructPropertyHandle, FDetailWidgetRow& HeaderRow, IPropertyTypeCustomizationUtils& StructCustomizationUtils) override;
+	UE_API virtual void CustomizeChildren(TSharedRef<IPropertyHandle> StructPropertyHandle, IDetailChildrenBuilder& StructBuilder, IPropertyTypeCustomizationUtils& StructCustomizationUtils) override;
 
 private:
 	/** Handle to the struct property being edited */
@@ -120,7 +123,7 @@ private:
  * Use FPropertyBagDetails::MakeAddPropertyWidget() to create the add property widget.
  * OnChildRowAdded() is called right after each property is added, which allows the property row to be customizable.
  */
-class STRUCTUTILSEDITOR_API FPropertyBagInstanceDataDetails : public FInstancedStructDataDetails
+class FPropertyBagInstanceDataDetails : public FInstancedStructDataDetails
 {
 public:
 	struct FConstructParams
@@ -131,8 +134,8 @@ public:
 		EPropertyBagChildRowFeatures ChildRowFeatures = EPropertyBagChildRowFeatures::Default;
 	};
 
-	explicit FPropertyBagInstanceDataDetails(const FConstructParams& ConstructParams);
-	FPropertyBagInstanceDataDetails(TSharedPtr<IPropertyHandle> InStructProperty, const TSharedPtr<IPropertyUtilities>& InPropUtils, bool bInFixedLayout, bool bInAllowContainers = true);
+	UE_API explicit FPropertyBagInstanceDataDetails(const FConstructParams& ConstructParams);
+	UE_API FPropertyBagInstanceDataDetails(TSharedPtr<IPropertyHandle> InStructProperty, const TSharedPtr<IPropertyUtilities>& InPropUtils, bool bInFixedLayout, bool bInAllowContainers = true);
 
 	// Required for deprecated variable 'bFixedLayout' and 'bAllowArrays'. TODO: Remove when removing 5.6 deprecations.
 	PRAGMA_DISABLE_DEPRECATION_WARNINGS
@@ -141,10 +144,10 @@ public:
 	FPropertyBagInstanceDataDetails(FPropertyBagInstanceDataDetails&& Other) noexcept = delete;
 	FPropertyBagInstanceDataDetails& operator=(const FPropertyBagInstanceDataDetails& Other) = delete;
 	FPropertyBagInstanceDataDetails& operator=(FPropertyBagInstanceDataDetails&& Other) noexcept = delete;
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	UE_API PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 	virtual void OnGroupRowAdded(IDetailGroup& GroupRow, int32 Level, const FString& Category) const override;
-	virtual void OnChildRowAdded(IDetailPropertyRow& ChildRow) override;
+	UE_API virtual void OnChildRowAdded(IDetailPropertyRow& ChildRow) override;
 	
 	/** Enum describing if a property is overridden, or undetermined (e.g. multiselection) */
 	enum class EPropertyOverrideState
@@ -209,20 +212,20 @@ public:
 	}
 
 	/** @return true if property of specified child property is overridden. */
-	virtual EPropertyOverrideState IsPropertyOverridden(TSharedPtr<IPropertyHandle> ChildPropertyHandle) const;
+	UE_API virtual EPropertyOverrideState IsPropertyOverridden(TSharedPtr<IPropertyHandle> ChildPropertyHandle) const;
 
 	/** Called to set the override state of specified child property. */
-	virtual void SetPropertyOverride(TSharedPtr<IPropertyHandle> ChildPropertyHandle, const bool bIsOverridden);
+	UE_API virtual void SetPropertyOverride(TSharedPtr<IPropertyHandle> ChildPropertyHandle, const bool bIsOverridden);
 
 	/** @return true if the child property has default value. */
-	virtual bool IsDefaultValue(TSharedPtr<IPropertyHandle> ChildPropertyHandle) const;
+	UE_API virtual bool IsDefaultValue(TSharedPtr<IPropertyHandle> ChildPropertyHandle) const;
 
 	/** Called to reset the child property to default value. */
-	virtual void ResetToDefault(TSharedPtr<IPropertyHandle> ChildPropertyHandle);
+	UE_API virtual void ResetToDefault(TSharedPtr<IPropertyHandle> ChildPropertyHandle);
 
 protected:
 	UE_DEPRECATED(5.6, "Replaced by 'CreatePropertyDetailsWidget' to allow for more customizable drop-down menu location and content.")
-	TSharedRef<SWidget> OnPropertyNameContent(TSharedPtr<IPropertyHandle> ChildPropertyHandle, TSharedPtr<SInlineEditableTextBlock> InlineWidget) const;
+	UE_API TSharedRef<SWidget> OnPropertyNameContent(TSharedPtr<IPropertyHandle> ChildPropertyHandle, TSharedPtr<SInlineEditableTextBlock> InlineWidget) const;
 
 	TSharedPtr<IPropertyHandle> BagStructProperty;
 	TSharedPtr<IPropertyUtilities> PropUtils;
@@ -239,10 +242,12 @@ protected:
 /**
  * Specific property bag schema to allow customizing the requirements (e.g. supported containers).
  */
-UCLASS()
-class STRUCTUTILSEDITOR_API UPropertyBagSchema : public UEdGraphSchema_K2
+UCLASS(MinimalAPI)
+class UPropertyBagSchema : public UEdGraphSchema_K2
 {
 	GENERATED_BODY()
 public:
-	virtual bool SupportsPinTypeContainer(TWeakPtr<const FEdGraphSchemaAction> SchemaAction, const FEdGraphPinType& PinType, const EPinContainerType& ContainerType) const override;
+	UE_API virtual bool SupportsPinTypeContainer(TWeakPtr<const FEdGraphSchemaAction> SchemaAction, const FEdGraphPinType& PinType, const EPinContainerType& ContainerType) const override;
 };
+
+#undef UE_API

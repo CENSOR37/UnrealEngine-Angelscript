@@ -10,6 +10,7 @@
 #include "EntitySystem/MovieSceneEntityManager.h"
 #include "EntitySystem/MovieSceneEntitySystemLinker.h"
 #include "EntitySystem/MovieScenePropertyBinding.h"
+#include "Templates/Greater.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(BuiltInComponentTypes)
 
@@ -324,6 +325,7 @@ FBuiltInComponentTypes::FBuiltInComponentTypes()
 	ComponentRegistry->NewComponentType(&DoubleChannel[8],        TEXT("Double Channel 8"));
 	ComponentRegistry->NewComponentType(&WeightChannel,           TEXT("Weight Channel"));
 	ComponentRegistry->NewComponentType(&StringChannel,           TEXT("String Channel"));
+	ComponentRegistry->NewComponentType(&TextChannel,             TEXT("Text Channel"));
 	ComponentRegistry->NewComponentType(&ObjectPathChannel,       TEXT("Object Path Channel"));
 
 	ComponentRegistry->NewComponentType(&CachedInterpolation[0],   TEXT("Cached Interpolation [0]"));
@@ -353,6 +355,7 @@ FBuiltInComponentTypes::FBuiltInComponentTypes()
 	ComponentRegistry->NewComponentType(&CustomPropertyIndex,   TEXT("Custom Property Index"));			// Not EComponentTypeFlags::Preserved because the system property manager will always ensure that the component is added to the correct entity
 	ComponentRegistry->NewComponentType(&FastPropertyOffset,    TEXT("Fast Property Offset"));			// Not EComponentTypeFlags::Preserved because the system property manager will always ensure that the component is added to the correct entity
 	ComponentRegistry->NewComponentType(&SlowProperty,          TEXT("Slow Property Binding"));			// Not EComponentTypeFlags::Preserved because the system property manager will always ensure that the component is added to the correct entity
+	ComponentRegistry->NewComponentType(&VariantPropertyTypeIndex,TEXT("Variant Property Type Index"));
 	ComponentRegistry->NewComponentType(&BoolResult,            TEXT("Bool Result"));
 	ComponentRegistry->NewComponentType(&ByteResult,            TEXT("Byte Result"));
 	ComponentRegistry->NewComponentType(&IntegerResult,         TEXT("Integer Result"));
@@ -366,6 +369,7 @@ FBuiltInComponentTypes::FBuiltInComponentTypes()
 	ComponentRegistry->NewComponentType(&DoubleResult[7],       TEXT("Double Result 7"));
 	ComponentRegistry->NewComponentType(&DoubleResult[8],       TEXT("Double Result 8"));
 	ComponentRegistry->NewComponentType(&StringResult,          TEXT("String Result"));
+	ComponentRegistry->NewComponentType(&TextResult,            TEXT("Text Result"));
 	ComponentRegistry->NewComponentType(&ObjectResult,          TEXT("Object Result"));
 
 	ComponentRegistry->NewComponentType(&BaseByte,			    TEXT("Base Byte"));
@@ -610,6 +614,15 @@ FBuiltInComponentTypes::FBuiltInComponentTypes()
 
 		ComponentRegistry->Factories.DefineMutuallyInclusiveComponent(StringChannel, EvalTime);
 		ComponentRegistry->Factories.DefineMutuallyInclusiveComponent(StringChannel, StringResult);
+	}
+
+	// Text channel relationships
+	{
+		ComponentRegistry->Factories.DuplicateChildComponent(TextChannel);
+		ComponentRegistry->Factories.DuplicateChildComponent(TextResult);
+
+		ComponentRegistry->Factories.DefineMutuallyInclusiveComponent(TextChannel, EvalTime);
+		ComponentRegistry->Factories.DefineMutuallyInclusiveComponent(TextChannel, TextResult);
 	}
 
 	// Object path channel relationships

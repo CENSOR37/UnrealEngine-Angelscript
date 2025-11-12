@@ -2,12 +2,15 @@
 
 #include "ChaosCloth/SkeletalMeshComponentCacheAdapter.h"
 #include "ChaosCloth/ChaosClothingCacheSchema.h"
+#include "ChaosCloth/ChaosClothingSimulationFactory.h"
+#include "ChaosCloth/ChaosClothPrivate.h"
 #include "Chaos/ParticleHandle.h"
 #include "Chaos/ChaosCache.h"
 #include "Chaos/CacheManagerActor.h"
 #include "ChaosCloth/ChaosClothingSimulation.h"
 #include "ChaosCloth/ChaosClothingSimulationSolver.h"
 #include "Components/SkeletalMeshComponent.h"
+#include "ClothingSimulationInstance.h"
 
 namespace Chaos
 {
@@ -73,9 +76,26 @@ namespace Chaos
 		{
 			if( USkeletalMeshComponent* MeshComp = CastChecked<USkeletalMeshComponent>(InComponent) )
 			{
-				if(MeshComp->GetClothingSimulation())
+				if (MeshComp->GetClothingSimulationInstances().Num() > 1)
 				{
-					return StaticCast<FClothingSimulation*>(MeshComp->GetClothingSimulation())->Solver.Get();
+					static bool bErroredOnce = false;
+					UE_CLOG(!bErroredOnce, LogChaosCloth, Error,
+						TEXT("SkeletalMeshComponent [%s] has more than one clothing simulation running, but cloth caching can only deal with a single one."), *MeshComp->GetName());
+					bErroredOnce = true;
+				}
+
+				for (FClothingSimulationInstance& ClothingSimulationInstance : MeshComp->GetClothingSimulationInstances())
+				{
+					if (ClothingSimulationInstance.GetClothingSimulation() && ClothingSimulationInstance.GetClothingSimulationFactory())
+					{
+						// TODO: Manage multiple solvers and solver types as to process all instances
+						if (ClothingSimulationInstance.GetClothingSimulationFactory()->GetClass() == UChaosClothingSimulationFactory::StaticClass())
+						{
+PRAGMA_DISABLE_DEPRECATION_WARNINGS  // UE_DEPRECATED(5.7, "Use IClothingSimulationInterface instead.")
+							return StaticCast<FClothingSimulation*>(ClothingSimulationInstance.GetClothingSimulation())->Solver.Get();
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+						}
+					}
 				}
 			}
 		}

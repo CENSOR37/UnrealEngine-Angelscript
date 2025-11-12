@@ -40,9 +40,10 @@ FD3D12Timing::FD3D12Timing(FD3D12Queue& Queue)
 #endif
 {}
 
-FD3D12Queue::FD3D12Queue(FD3D12Device* Device, ED3D12QueueType QueueType)
+FD3D12Queue::FD3D12Queue(FD3D12Device* Device, ED3D12QueueType QueueType, int32 QueueIndex)
 	: Device(Device)
 	, QueueType(QueueType)
+	, QueueIndex(QueueIndex)
 	, Fence(this)
 	, BarrierTimestamps(Device, QueueType, D3D12_QUERY_TYPE_TIMESTAMP)
 	, bSupportsTileMapping(FD3D12DynamicRHI::GetD3DRHI()->QueueSupportsTileMapping(QueueType))
@@ -129,9 +130,9 @@ FD3D12Device::FD3D12Device(FRHIGPUMask InGPUMask, FD3D12Adapter* InAdapter)
 		OfflineDescriptorManagers.Emplace(this, (ERHIDescriptorHeapType)HeapType);
 	}
 
-	for (uint32 QueueType = 0; QueueType < (uint32)ED3D12QueueType::Count; ++QueueType)
+	for (uint32 QueueIndex = 0; QueueIndex < (uint32)ED3D12QueueType::Count; ++QueueIndex)
 	{
-		Queues.Emplace(this, (ED3D12QueueType)QueueType);
+		Queues.Emplace(this, (ED3D12QueueType)QueueIndex, QueueIndex);
 	}
 
 	// Some hardware is not capable of running tile mapping operations on all queue types.
@@ -375,28 +376,26 @@ void FD3D12Device::SetupAfterDeviceCreation()
 
 	check(GOnlineDescriptorHeapSize <= GGlobalResourceDescriptorHeapSize);
 
-	bool bFullyBindlessResources = false;
-	bool bFullyBindlessSamplers = false;
+	bool bFullyBindless = false;
 
 #if PLATFORM_SUPPORTS_BINDLESS_RENDERING
 	BindlessDescriptorManager.Init();
 
-	bFullyBindlessResources = BindlessDescriptorManager.AreResourcesFullyBindless();
-	bFullyBindlessSamplers = BindlessDescriptorManager.AreSamplersFullyBindless();
+	bFullyBindless = IsBindlessFullyEnabled(BindlessDescriptorManager.GetConfiguration());
 #endif
 
-	DescriptorHeapManager.Init(bFullyBindlessResources ? 0 : GGlobalResourceDescriptorHeapSize, bFullyBindlessSamplers ? 0 : GGlobalSamplerDescriptorHeapSize);
+	DescriptorHeapManager.Init(bFullyBindless ? 0 : GGlobalResourceDescriptorHeapSize, bFullyBindless ? 0 : GGlobalSamplerDescriptorHeapSize);
 
-	if (!bFullyBindlessSamplers)
+	if (!bFullyBindless)
 	{
 		GlobalSamplerHeap.Init(GGlobalSamplerHeapSize);
 	}
 
 	{
-		const uint32 HeapSize = bFullyBindlessResources ? GBindlessOnlineDescriptorHeapSize : GOnlineDescriptorHeapSize;
-		const uint32 BlockSize = bFullyBindlessResources ? GBindlessOnlineDescriptorHeapBlockSize : GOnlineDescriptorHeapBlockSize;
+		const uint32 HeapSize = bFullyBindless ? GBindlessOnlineDescriptorHeapSize : GOnlineDescriptorHeapSize;
+		const uint32 BlockSize = bFullyBindless ? GBindlessOnlineDescriptorHeapBlockSize : GOnlineDescriptorHeapBlockSize;
 
-		OnlineDescriptorManager.Init(HeapSize, BlockSize, bFullyBindlessResources);
+		OnlineDescriptorManager.Init(HeapSize, BlockSize, bFullyBindless);
 	}
 
 	// Make sure we create the default views before the first command context
@@ -425,8 +424,7 @@ void FD3D12Device::SetupAfterDeviceCreation()
 			256,
 			CreateDesc,
 			ED3D12ResourceStateMode::MultiState,
-			D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT
-		);
+			ED3D12Access::IndirectArgs);
 	}
 #endif // D3D12_RHI_RAYTRACING
 
@@ -441,8 +439,20 @@ void FD3D12Device::SetupAfterDeviceCreation()
 	}
 }
 
+void FD3D12Queue::CleanupResources()
+{
+	ObjectPool.Contexts.CleanupResources();
+	ObjectPool.Allocators.CleanupResources();
+	ObjectPool.Lists.CleanupResources();
+}
+
 void FD3D12Device::CleanupResources()
 {
+	for (FD3D12Queue& Queue : Queues)
+	{
+		Queue.CleanupResources();
+	}
+
 	for (FD3D12OfflineDescriptorManager& Manager : OfflineDescriptorManagers)
 	{
 		Manager.CleanupResources();
@@ -564,7 +574,7 @@ void FD3D12Device::BlockUntilIdle()
 
 	for (uint32 QueueTypeIndex = 0; QueueTypeIndex < (uint32)ED3D12QueueType::Count; ++QueueTypeIndex)
 	{
-		FD3D12SyncPointRef SyncPoint = FD3D12SyncPoint::Create(ED3D12SyncPointType::GPUAndCPU);
+		FD3D12SyncPointRef SyncPoint = FD3D12SyncPoint::Create(ED3D12SyncPointType::GPUAndCPU, TEXT("BlockUntilGPUIdle"));
 
 		FD3D12Payload* Payload = new FD3D12Payload(GetQueue((ED3D12QueueType)QueueTypeIndex));
 		Payload->SyncPointsToSignal.Add(SyncPoint);

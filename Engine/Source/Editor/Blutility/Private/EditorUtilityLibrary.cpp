@@ -19,6 +19,8 @@
 #include "Templates/SubclassOf.h"
 #include "WidgetBlueprint.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(EditorUtilityLibrary)
+
 #define LOCTEXT_NAMESPACE "BlutilityLevelEditorExtensions"
 
 UEditorUtilityBlueprintAsyncActionBase::UEditorUtilityBlueprintAsyncActionBase(const FObjectInitializer& ObjectInitializer)
@@ -302,7 +304,7 @@ void UEditorUtilityLibrary::RenameAsset(UObject* Asset, const FString& NewName)
 AActor* UEditorUtilityLibrary::GetActorReference(FString PathToActor)
 {
 #if WITH_EDITOR
-	return Cast<AActor>(StaticFindObject(AActor::StaticClass(), GEditor->GetEditorWorldContext().World(), *PathToActor, false));
+	return Cast<AActor>(StaticFindObject(AActor::StaticClass(), GEditor->GetEditorWorldContext().World(), *PathToActor, EFindObjectFlags::None));
 #else
 	return nullptr;
 #endif //WITH_EDITOR

@@ -83,7 +83,7 @@ namespace Gauntlet
 				}
 				else
 				{
-					if(ArtifactProcessedHashes.Contains(ArtifactHash))
+					if (ArtifactProcessedHashes.Contains(ArtifactHash))
 					{
 						// already processed
 						return true;
@@ -141,11 +141,11 @@ namespace Gauntlet
 
 			public void AttachDependencyReport(object InReport, string Key = null)
 			{
-				if(ExtraReports == null)
+				if (ExtraReports == null)
 				{
 					ExtraReports = new Dictionary<string, object>();
 				}
-				if(InReport is BaseHordeReport InHordeReport)
+				if (InReport is BaseHordeReport InHordeReport)
 				{
 					Key = InHordeReport.GetTestDataKey(Key);
 				}
@@ -169,7 +169,7 @@ namespace Gauntlet
 			/// <returns></returns>
 			public virtual string GetTestDataKey(string BaseKey = null)
 			{
-				if(BaseKey == null)
+				if (BaseKey == null)
 				{
 					return Type;
 				}
@@ -518,8 +518,8 @@ namespace Gauntlet
 					// copy artifacts
 					foreach (Artifact TestArtifact in OutputTestResultDetailed.Artifacts)
 					{
-						
-						string[] ArtifactPaths= { TestArtifact.Files.Difference, TestArtifact.Files.Approved, TestArtifact.Files.Unapproved };
+
+						string[] ArtifactPaths = { TestArtifact.Files.Difference, TestArtifact.Files.Approved, TestArtifact.Files.Unapproved };
 						foreach (string ArtifactPath in ArtifactPaths)
 						{
 							if (!string.IsNullOrEmpty(ArtifactPath) && AttachArtifact(Path.Combine(ReportPath, ArtifactPath), ArtifactPath)) { ArtifactsCount++; }
@@ -555,6 +555,7 @@ namespace Gauntlet
 			public class TestResult
 			{
 				public string Name { get; set; }
+				public List<string> Tags { get; set; }
 				public string TestUID { get; set; }
 				public string Suite { get; set; }
 				public TestStateType State { get; set; }
@@ -567,9 +568,10 @@ namespace Gauntlet
 				// not part of json output
 				public List<TestEvent> Events;
 				public SortedSet<string> ErrorHashes;
-				public TestResult(string InName, string InSuite, TestStateType InState, List<string> InDevices, string InDateTime)
+				public TestResult(string InName, List<string> InTags, string InSuite, TestStateType InState, List<string> InDevices, string InDateTime)
 				{
 					Name = InName;
+					Tags = InTags;
 					TestUID = GenerateHash(Name);
 					Suite = InSuite;
 					State = InState;
@@ -632,9 +634,9 @@ namespace Gauntlet
 					Tests = new Dictionary<string, TestResult>();
 					TestResultsTestDataUID = Guid.NewGuid().ToString();
 				}
-				public TestResult NewTestResult(string InName, string InSuite, TestStateType InState, List<string> InDevices, string InDateTime)
+				public TestResult NewTestResult(string InName, List<string> InTags, string InSuite, TestStateType InState, List<string> InDevices, string InDateTime)
 				{
-					TestResult NewItem = new TestResult(InName, InSuite, InState, InDevices, InDateTime);
+					TestResult NewItem = new TestResult(InName, InTags, InSuite, InState, InDevices, InDateTime);
 					Tests[NewItem.TestUID] = NewItem;
 					return NewItem;
 				}
@@ -723,7 +725,7 @@ namespace Gauntlet
 			}
 			public class TestResultData
 			{
- 				public List<TestEvent> Events
+				public List<TestEvent> Events
 				{
 					get { return Result.Events; }
 					set { Result.Events = value; }
@@ -811,9 +813,9 @@ namespace Gauntlet
 			/// <param name="InSuite"></param>
 			/// <param name="InDevices"></param>
 			/// <param name="InDateTime"></param>
-			public void SetTest(string InName, string InSuite, List<string> InDevices, string InDateTime = null)
+			public void SetTest(string InName, List<string> InTags, string InSuite, List<string> InDevices, string InDateTime = null)
 			{
-				TestResult Test = TestSessionInfo.NewTestResult(InName, InSuite, TestStateType.Unknown, InDevices, InDateTime);
+				TestResult Test = TestSessionInfo.NewTestResult(InName, InTags, InSuite, TestStateType.Unknown, InDevices, InDateTime);
 				CurrentTestUID = Test.TestUID;
 				// Index the test result data.
 				TestResults[Test.TestUID] = new TestResultData(Test);
@@ -861,7 +863,7 @@ namespace Gauntlet
 			{
 				TestResult CurrentTest = GetCurrentTest();
 				TestEvent Event = CurrentTest.NewEvent(InDateTime, InType, InMessage, InTag, InContext);
-				if(InType == EventType.Error)
+				if (InType == EventType.Error)
 				{
 					IndexTestError(Event.Hash, CurrentTest.TestUID, InMessage, InTag);
 				}
@@ -959,7 +961,7 @@ namespace Gauntlet
 							// Special case: when UE Test DateTime is set this way, it means the value was 0 or null before getting converted to json.
 							TestDateTime = null;
 						}
-						OutTestPassResults.SetTest(InTestResult.FullTestPath, InSuite, InTestResult.DeviceInstance, InTestResult.DateTime);
+						OutTestPassResults.SetTest(InTestResult.FullTestPath, InTestResult.Tags, InSuite, InTestResult.DeviceInstance, InTestResult.DateTime);
 						foreach (UnrealAutomationEntry InTestEntry in InTestResult.Entries)
 						{
 							string Tag = "entry";
@@ -996,7 +998,7 @@ namespace Gauntlet
 								string ArtifactFilePath = IntArtifactEntry.Files.GetValueOrDefault("difference");
 								if (!IsInfo && !string.IsNullOrEmpty(ArtifactFilePath))
 								{
-									if(!OutTestPassResults.AddArtifactToLastEvent(
+									if (!OutTestPassResults.AddArtifactToLastEvent(
 										"difference",
 										Path.Combine(InReportPath, ArtifactFilePath),
 										ArtifactFilePath
@@ -1008,7 +1010,7 @@ namespace Gauntlet
 								ArtifactFilePath = IntArtifactEntry.Files.GetValueOrDefault("approved");
 								if (!IsInfo && !string.IsNullOrEmpty(ArtifactFilePath))
 								{
-									if(!OutTestPassResults.AddArtifactToLastEvent(
+									if (!OutTestPassResults.AddArtifactToLastEvent(
 										"approved",
 										Path.Combine(InReportPath, ArtifactFilePath),
 										ArtifactFilePath
@@ -1021,7 +1023,7 @@ namespace Gauntlet
 								if (!string.IsNullOrEmpty(ArtifactFilePath))
 								{
 									string AbsoluteLocation = Path.Combine(InReportPath, ArtifactFilePath);
-									if(!OutTestPassResults.AddArtifactToLastEvent(
+									if (!OutTestPassResults.AddArtifactToLastEvent(
 										"unapproved",
 										AbsoluteLocation,
 										ArtifactFilePath
@@ -1047,7 +1049,7 @@ namespace Gauntlet
 											foreach (string JsonFile in JsonMetadataFiles)
 											{
 												string JsonArtifactName = RelativeLocation + "/" + Path.GetFileName(JsonFile);
-												if(!OutTestPassResults.AddArtifactToLastEvent("json metadata", JsonFile, JsonArtifactName))
+												if (!OutTestPassResults.AddArtifactToLastEvent("json metadata", JsonFile, JsonArtifactName))
 												{
 													FailedToAttached.Add(JsonArtifactName);
 												}
@@ -1055,9 +1057,9 @@ namespace Gauntlet
 										}
 									}
 								}
-								if(FailedToAttached.Count() > 0)
+								if (FailedToAttached.Count() > 0)
 								{
-									foreach(var Item in FailedToAttached)
+									foreach (var Item in FailedToAttached)
 									{
 										OutTestPassResults.AddEvent(EventType.Warning, string.Format("Failed to attached Artifact {0}.", Item));
 									}
@@ -1228,7 +1230,7 @@ namespace Gauntlet
 			public AutomatedTestSessionData(string InKey, string InName = null) : base()
 			{
 				Key = InKey;
-				Data = new TestSession(string.IsNullOrEmpty(InName)? InKey : InName, this);
+				Data = new TestSession(string.IsNullOrEmpty(InName) ? InKey : InName, this);
 				CurrentPhase = null;
 			}
 
@@ -1310,7 +1312,10 @@ namespace Gauntlet
 					tags = null;
 					errorFingerprint = null;
 					eventStream = new TestEventStream(session?.report, this);
-					AttachToSession(InSession);
+					if (InSession != null)
+					{
+						AttachToSession(InSession);
+					}
 				}
 
 				/// <summary>
@@ -1322,6 +1327,17 @@ namespace Gauntlet
 				{
 					dateTime = StartTime.ToString("s", CultureInfo.InvariantCulture);
 					timeElapseSec = TimeElapse;
+				}
+
+				/// <summary>
+				/// Set the outcome of the phase, it will udpate the test session phase counts
+				/// </summary>
+				/// <param name="OutCome"></param>
+				public void SetOutcome(TestPhaseOutcome OutCome)
+				{
+					UpdatePhasesCount(PhaseCount.Out);
+					outcome = OutCome;
+					UpdatePhasesCount();
 				}
 
 				/// <summary>
@@ -1498,6 +1514,15 @@ namespace Gauntlet
 				return Data.devices.GetValueOrDefault(Key);
 			}
 
+			/// <summary>
+			/// Return all the devices associated with the report
+			/// </summary>
+			/// <returns></returns>
+			public virtual List<TestDevice> GetDevices()
+			{
+				return Data.devices.Values.ToList();
+			}
+
 			public override bool AttachDeviceLog(string InstanceName, string LogPath, string LogName)
 			{
 				if (AttachArtifact(LogPath, LogName))
@@ -1506,7 +1531,7 @@ namespace Gauntlet
 					if (Device != null)
 					{
 						string LogPathForHorde = Path.GetRelativePath(Globals.UnrealRootDir, Path.Combine(OutputArtifactPath, LogName));
-						Device.appInstanceLogPath = FileUtils.ConvertPathToUri(LogPathForHorde);
+						Device.appInstanceLogPath = FileUtils.ConvertPathToUnix(LogPathForHorde);
 						return true;
 					}
 				}
@@ -1547,7 +1572,7 @@ namespace Gauntlet
 				TestPhase Phase = GetPhase(Key);
 				if (Phase == null)
 				{
-					throw new AutomationException("Could not find Phase '{0}'", Key); 
+					throw new AutomationException("Could not find Phase '{0}'", Key);
 				}
 				CurrentPhase = Phase;
 			}
@@ -1652,6 +1677,7 @@ namespace Gauntlet
 					stream.Add(Event);
 					switch (Event.Level)
 					{
+						case Logging.LogLevel.Critical:
 						case Logging.LogLevel.Error:
 							phase.errorFingerprint = (phase.errorFingerprint ?? "") + GenerateHash(Event.Message);
 							break;
@@ -1694,7 +1720,7 @@ namespace Gauntlet
 						MessageTemplate.ParsePropertyValues(Format, Args, Properties);
 						Message = MessageTemplate.Render(Format, Properties);
 					}
-					Logging.EventId EventId = Level == Logging.LogLevel.Critical? KnownLogEvents.Gauntlet_FatalEvent : KnownLogEvents.Gauntlet_TestEvent;
+					Logging.EventId EventId = Level == Logging.LogLevel.Critical ? KnownLogEvents.Gauntlet_FatalEvent : KnownLogEvents.Gauntlet_TestEvent;
 					LogEvent Event = new LogEvent(Time, Level, EventId, Message, Format, Properties, null);
 					AddEvent(Event);
 				}
@@ -1760,6 +1786,24 @@ namespace Gauntlet
 						Params.Add(string.Join("\n", Event.Callstack));
 					}
 					AddEvent(Event.Time, Level, Message, Args: Params.ToArray());
+				}
+
+				/// <summary>
+				/// Add URL link
+				/// </summary>
+				/// <param name="Time"></param>
+				/// <param name="Level"></param>
+				/// <param name="Name"></param>
+				/// <param name="URL"></param>
+				public virtual void AddURLLink(DateTime Time, Logging.LogLevel Level, string Name, string URL)
+				{
+					string Token = TestLogValueTypes.url.ToLower();
+					var Properties = new Dictionary<string, object>() { { Token, TestLogValue.CreateURLLink(Name, URL) } };
+					string Format = $"{{{Token}}}";
+					string LogMessage = MessageTemplate.Render(Format, Properties);
+					LogEvent Event = new LogEvent(Time, Level, KnownLogEvents.Gauntlet_TestEvent, LogMessage, Format, Properties, null);
+
+					AddEvent(Event);
 				}
 
 				/// <summary>
@@ -1855,10 +1899,9 @@ namespace Gauntlet
 				if (AttachArtifact(FilePath, Name))
 				{
 					FilePath = Path.Combine(OutputArtifactPath, Name ?? Path.GetFileName(FilePath));
-					FilePath = FileUtils.ConvertPathToUri(Path.GetRelativePath(Globals.UnrealRootDir, FilePath));
+					FilePath = FileUtils.ConvertPathToUnix(Path.GetRelativePath(Globals.UnrealRootDir, FilePath));
 					return true;
 				}
-				FilePath = null;
 				return false;
 			}
 
@@ -1873,6 +1916,7 @@ namespace Gauntlet
 				if (!AttachArtifact(ref FilePath, Name))
 				{
 					AddWarning("Failed to attached Artifact {FilePath}.", Path.GetRelativePath(Globals.UnrealRootDir, FilePath));
+					FilePath = null;
 					return false;
 				}
 				return true;
@@ -1883,6 +1927,10 @@ namespace Gauntlet
 				// Log entry
 				public static readonly Utf8String Type = new Utf8String("$type");
 				public static readonly Utf8String Text = new Utf8String("$text");
+				// Generic artifacts
+				public static readonly string artifacts = "Artifacts";
+				// Embedded HTML
+				public static readonly string embeddedHtml = "Embedded HTML";
 				// Image compare
 				public static readonly string imageCompare = "Image Compare";
 				public static readonly string unapproved = "unapproved";
@@ -1891,6 +1939,9 @@ namespace Gauntlet
 				public static readonly string approvedMetadata = "approved_metadata";
 				public static readonly string difference = "difference";
 				public static readonly string differenceReport = "difference_report";
+				// URL link
+				public static readonly string url = "URL";
+
 			}
 
 			/// <summary>
@@ -1912,6 +1963,14 @@ namespace Gauntlet
 				public override string ToString()
 				{
 					return Text;
+				}
+
+				/// <summary>
+				/// Utility function to create log value for URL link
+				/// </summary>
+				public static TestLogValue CreateURLLink(string Text, string URL)
+				{
+					return new TestLogValue(TestLogValueTypes.url, Text, new Dictionary<Utf8String, object>() { { new Utf8String("href"), URL } });
 				}
 			}
 
@@ -1966,6 +2025,9 @@ namespace Gauntlet
 					Files = new(InFiles);
 					RootPath = InRootPath;
 				}
+
+				public ArtifactFiles(string InName, Dictionary<string, string> InFiles, string InRootPath)
+					: this(TestLogValueTypes.artifacts, InName, InFiles, InRootPath) { }
 
 				private bool AttachFileTo(ref string FilePath, AutomatedTestSessionData Report)
 				{
@@ -2022,24 +2084,33 @@ namespace Gauntlet
 			/// </summary>
 			public class ImageComparisonFiles : ArtifactFiles, ILogArtifact
 			{
-				public ImageComparisonFiles(string InName, Dictionary<string, string> InFiles, string InRootPath) : base(TestLogValueTypes.imageCompare, InName, InFiles, InRootPath)
+				public ImageComparisonFiles(string InName, Dictionary<string, string> InFiles, string InRootPath, bool AddMetadataFiles = false) : base(TestLogValueTypes.imageCompare, InName, InFiles, InRootPath)
 				{
 					string FilePath = Files.GetValueOrDefault(TestLogValueTypes.unapproved);
-					if (!string.IsNullOrEmpty(FilePath))
+					if (AddMetadataFiles && !string.IsNullOrEmpty(FilePath))
 					{
 						Files.Add(TestLogValueTypes.unapprovedMetadata, Path.ChangeExtension(FilePath, ".json"));
 					}
 					FilePath = Files.GetValueOrDefault(TestLogValueTypes.approved);
-					if (!string.IsNullOrEmpty(FilePath))
+					if (AddMetadataFiles && !string.IsNullOrEmpty(FilePath))
 					{
 						Files.Add(TestLogValueTypes.approvedMetadata, Path.ChangeExtension(FilePath, ".json"));
 					}
 					FilePath = Files.GetValueOrDefault(TestLogValueTypes.difference);
-					if (!string.IsNullOrEmpty(FilePath))
+					if (AddMetadataFiles && !string.IsNullOrEmpty(FilePath))
 					{
 						Files.Add(TestLogValueTypes.differenceReport, Path.Combine(Path.GetDirectoryName(FilePath), "Report.json"));
 					}
 				}
+			}
+
+			/// <summary>
+			/// Utility object to attached Embedded HTML file and generate related event properties
+			/// </summary>
+			public class EmbeddedHTMLFile : ArtifactFiles, ILogArtifact
+			{
+				public EmbeddedHTMLFile(string InName, string InFile, string InRootPath)
+					: base(TestLogValueTypes.embeddedHtml, InName, new Dictionary<string, string>() { { "path", InFile } }, InRootPath) { }
 			}
 
 			private static Logging.LogLevel EventTypeToLogLevel(EventType Type)
@@ -2189,7 +2260,10 @@ namespace Gauntlet
 						try
 						{
 							File.WriteAllText(OutputFilePath, JsonSerializer.Serialize(Stream.GetEvents(), GetDefaultJsonOptions()));
-							AttachArtifact(ref OutputFilePath, FileName);
+							if(!AttachArtifact(ref OutputFilePath, FileName))
+							{
+								OutputFilePath = null;
+							}
 						}
 						catch (Exception Ex)
 						{
@@ -2252,12 +2326,17 @@ namespace Gauntlet
 					foreach (UnrealAutomatedTestResult InTestResult in InTestPassResults.Tests)
 					{
 						TestPhase Phase = AddPhase(InTestResult.FullTestPath);
+						if (InTestResult.Tags.Count > 0)
+						{
+							Phase.AddTags(InTestResult.Tags);
+						}
 						Phase.deviceKeys = InTestResult.DeviceInstance.ToHashSet();
 						string TestDateTime = InTestResult.DateTime;
 						DateTime PhaseTime = ConvertUETimeStringToDateTime(TestDateTime);
 						Phase.SetTiming(PhaseTime, InTestResult.Duration);
 						Phase.SetOutcome(InTestResult.State);
 						TestEventStream Stream = Phase.GetStream();
+						bool hasCriticalFailure = false;
 						foreach (UnrealAutomationEntry InTestEntry in InTestResult.Entries)
 						{
 							string Artifact = InTestEntry.Event.Artifact;
@@ -2272,7 +2351,7 @@ namespace Gauntlet
 									string EntryName = ArtifactEntry.Name;
 									if (ArtifactEntry.Type == "Comparison")
 									{
-										ImageComparisonFiles ComparisonFiles = new ImageComparisonFiles(EntryName, ArtifactEntry.Files, InReportPath);
+										ImageComparisonFiles ComparisonFiles = new ImageComparisonFiles(EntryName, ArtifactEntry.Files, InReportPath, true);
 										string Format = InTestEntry.Event.Message.Replace(EntryName, $"{{{ComparisonFiles.Token}}}");
 										Stream.AddImageComparison(EventTime, LogLevel, Format, ComparisonFiles);
 
@@ -2287,6 +2366,11 @@ namespace Gauntlet
 								}
 							}
 							Stream.AddEvent(InTestEntry.AsLogEvent());
+							hasCriticalFailure = hasCriticalFailure || InTestEntry.Event.IsCriticalFailure;
+						}
+						if (hasCriticalFailure)
+						{
+							Phase.SetOutcome(TestPhaseOutcome.Interrupted);
 						}
 					}
 				}

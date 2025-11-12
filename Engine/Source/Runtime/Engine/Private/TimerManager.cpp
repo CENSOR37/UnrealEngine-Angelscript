@@ -9,6 +9,7 @@
 #include "Engine/GameInstance.h"
 #include "Logging/LogScopedCategoryAndVerbosityOverride.h"
 #include "Misc/CoreDelegates.h"
+#include "Misc/StringOutputDevice.h"
 #include "ProfilingDebugging/CsvProfiler.h"
 #include "Stats/StatsTrace.h"
 #include "UnrealEngine.h"
@@ -342,21 +343,38 @@ void FTimerUnifiedDelegate::Execute() const
 	case FTimerDelegateVariant::IndexOfType<FTimerDelegate>():
 		{
 			const FTimerDelegate& FuncDelegate = VariantDelegate.Get<FTimerDelegate>();
-			if (FuncDelegate.IsBound())
+
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+			const FName WorkName{ TEXT("TimerManager::Execute FTimerDelegate") };
+			UE::RemoteExecutor::ExecuteTransactional(WorkName, [&FuncDelegate]()
 			{
-				FScopeCycleCounterUObject Context(FuncDelegate.GetUObject());
-				FuncDelegate.Execute();
-			}
+#endif
+				if (FuncDelegate.IsBound())
+				{
+					FScopeCycleCounterUObject Context(FuncDelegate.GetUObject());
+					FuncDelegate.Execute();
+				}
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+			});
+#endif
 			break;
 		}
 	case FTimerDelegateVariant::IndexOfType<FTimerDynamicDelegate>():
 		{
 			const FTimerDynamicDelegate& FuncDynDelegate = VariantDelegate.Get<FTimerDynamicDelegate>();
-			if (FuncDynDelegate.IsBound())
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+			const FName WorkName { TEXT("TimerManager::Execute FTimerDynamicDelegate") };
+			UE::RemoteExecutor::ExecuteTransactional(WorkName, [&FuncDynDelegate]()
 			{
-				// stat scope is handled by UObject::ProcessEvent for the UFunction.
-				FuncDynDelegate.ProcessDelegate<UObject>(nullptr);
-			}
+#endif
+				if (FuncDynDelegate.IsBound())
+				{
+					// stat scope is handled by UObject::ProcessEvent for the UFunction.
+					FuncDynDelegate.ProcessDelegate<UObject>(nullptr);
+				}
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+			});
+#endif
 			break;
 		}
 	case FTimerDelegateVariant::IndexOfType<FTimerFunction>():
@@ -584,6 +602,10 @@ void FTimerManager::InternalSetTimer(FTimerHandle& InOutHandle, FTimerUnifiedDel
 
 	// not currently threadsafe
 	check(IsInGameThread());
+
+#if UE_WITH_REMOTE_OBJECT_HANDLE && UE_AUTORTFM
+	ensureAlwaysMsgf(!InDelegate.VariantDelegate.IsType<FTimerFunction>(), TEXT("Non-UObject Delegates (TFunctions) are not safe with DSTM. Use FTimerDelegate::CreateUObject and don't capture raw pointers."));
+#endif
 
 	if (FindTimer(InOutHandle))
 	{

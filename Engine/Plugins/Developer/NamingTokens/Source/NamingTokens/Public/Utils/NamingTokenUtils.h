@@ -28,17 +28,25 @@ namespace UE::NamingTokens::Utils
 	
 	/**
 	 * Return the namespace from a token key, or an empty string.
-	 * @param InTokenKey The token key shouldn't have any additional formatting beyond the namespace, eg "namespace.token"
+	 * @param InTokenKey The token key shouldn't have any additional formatting beyond the namespace, eg "namespace:token"
 	 * @return The namespace, or an empty string.
 	 */
 	NAMINGTOKENS_API FString GetNamespaceFromTokenKey(const FString& InTokenKey);
 	
 	/**
 	 * Remove the namespace from the given token key.
-	 * @param InTokenKey The token key shouldn't have any additional formatting beyond the namespace, eg "namespace.token"
+	 * @param InTokenKey The token key shouldn't have any additional formatting beyond the namespace, eg "namespace:token"
 	 * @return The token key without the namespace, or the InTokenKey if there was no namespace.
 	 */
 	NAMINGTOKENS_API FString RemoveNamespaceFromTokenKey(const FString& InTokenKey);
+
+	/**
+	 * Combine the namespace and token key using the delimiter.
+	 * @param InNamespace The namespace. If empty no combination is performed.
+	 * @param InTokenKey The token key.
+	 * @return The combined key.
+	 */
+	NAMINGTOKENS_API FString CombineNamespaceAndTokenKey(const FString& InNamespace, const FString& InTokenKey);
 
 	/** Validates a name used for a token key or namespace. */
 	NAMINGTOKENS_API bool ValidateName(const FString& InName, FText& OutErrorMessage);

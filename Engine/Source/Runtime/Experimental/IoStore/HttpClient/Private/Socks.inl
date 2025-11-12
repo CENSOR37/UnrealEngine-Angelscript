@@ -5,8 +5,6 @@
 namespace UE::IoStore::HTTP
 {
 
-// {{{1 socks ..................................................................
-
 #if !UE_BUILD_SHIPPING
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -182,7 +180,5 @@ static FOutcome MaybeConnectSocks(FSocket& Socket, uint32 IpAddress, uint32 Port
 	return FOutcome::Error("Unsupported socks version");
 #endif // UE_BUILD_SHIPPING
 }
-
-// }}}
 
 } // namespace UE::IoStore::HTTP

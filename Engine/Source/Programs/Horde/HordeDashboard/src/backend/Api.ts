@@ -223,6 +223,13 @@ export type JobsTabColumnData = GetJobsTabColumnResponse
 export type TimingInfo = GetTimingInfoResponse
 export type StepTimingInfo = GetStepTimingInfoResponse
 export type SubscriptionData = GetSubscriptionResponse
+export type ArtifactData = GetArtifactResponse;
+
+export type JobLabel = {
+    stateResponse: GetLabelStateResponse;
+    timing?: GetLabelTimingInfoResponse;
+    default: boolean;
+}
 
 export type IssueData = GetIssueResponse & {
 	events?: GetLogEventResponse[];
@@ -282,6 +289,7 @@ export type LogLineData = {
 export type JobStreamQuery = {
 	filter?: string;
 	template?: string[];
+	t?: string[];
 	preflightStartedByUserId?: string,
 	includePreflight?: boolean,
 	maxCreateTime?: string;
@@ -1145,6 +1153,9 @@ export type CreateJobRequest = {
 	/** Whether to update issues based on the outcome of this job */
 	updateIssues?: boolean;
 
+	/** Whether to run the job as the scheduler*/
+	runAsScheduler?: boolean;
+
 	/** Nodes for the new job */
 	groups?: CreateGroupRequest[];
 
@@ -1581,6 +1592,8 @@ export interface GetJobStepRefResponse {
 
 	/**Outcome of the step, once complete. */
 	outcome?: JobStepOutcome;
+
+	jobStartTime: Date | string;
 
 	/**Time at which the step started. */
 	startTime: Date | string;
@@ -2569,9 +2582,11 @@ export type GetChangeSummaryResponse = {
 	/**  The description text */
 	description: string;
 
+	/** The submit date of the changelist */
+	dateUtc: Date | string;
+
 	/**  Information about the change author */
 	authorInfo: GetThinUserInfoResponse;
-
 
 }
 
@@ -3652,6 +3667,9 @@ export type CreateDeviceRequest = {
 
 	/**  The vendor model id of the device */
 	modelId?: string;
+
+	/** List of metadata tags on the device */
+	tags?: string[];
 }
 
 export type CreateDeviceResponse = {
@@ -3705,6 +3723,9 @@ export type GetDeviceResponse = {
 
 	/** Any notes provided for the device */
 	notes?: string;
+
+	/** List of metadata tags on the device */
+	tags?: string[];
 
 	/** The UTC time when a device problem was reported */
 	problemTime?: Date | string;
@@ -3773,6 +3794,9 @@ export type UpdateDeviceRequest = {
 
 	/** Markdown notes */
 	notes?: string;
+
+	/** List of metadata tags on the device */
+	tags?: string[];
 }
 
 

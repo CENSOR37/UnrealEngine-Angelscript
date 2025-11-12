@@ -27,6 +27,8 @@
 #include "UObject/WeakObjectPtr.h"
 #include "UObject/WeakObjectPtrTemplates.h"
 
+#include "CoreNet.generated.h"
+
 class FArchive;
 class FName;
 class FNetTraceCollector;
@@ -48,11 +50,9 @@ namespace UE::Net
 {
 	struct FNetResult;
 
-#if UE_WITH_IRIS
 	class FReplicationFragment;
 	struct FReplicationStateDescriptor;
 	typedef FReplicationFragment* (*CreateAndRegisterReplicationFragmentFunc)(UObject* Owner, const FReplicationStateDescriptor* Descriptor, FFragmentRegistrationContext& Context);
-#endif
 	
 	class FNetTokenExportContext;
 	class FNetTokenResolveContext;
@@ -186,9 +186,11 @@ private:
 //
 // Maps objects and names to and from indices for network communication.
 //
+UCLASS(Transient, Abstract, MinimalAPI, Config=Engine)
 class UPackageMap : public UObject
 {
-	DECLARE_CASTED_CLASS_INTRINSIC_WITH_API(UPackageMap, UObject, CLASS_Transient | CLASS_Abstract | 0, TEXT("/Script/CoreUObject"), CASTCLASS_None, COREUOBJECT_API);
+	GENERATED_BODY()
+public:
 
 	virtual bool		WriteObject( FArchive & Ar, UObject* InOuter, FNetworkGUID NetGUID, FString ObjName ) { return false; }
 
@@ -240,6 +242,7 @@ class UPackageMap : public UObject
 	virtual const UE::Net::FNetTokenResolveContext* GetNetTokenResolveContext() const { return nullptr; }
 
 	COREUOBJECT_API UPackageMap();
+	COREUOBJECT_API UPackageMap(const FObjectInitializer& ObjectInitializer);
 	COREUOBJECT_API virtual ~UPackageMap();
 
 protected:
@@ -297,27 +300,25 @@ class FLifetimeProperty
 {
 public:
 
-	uint16 RepIndex;
-	ELifetimeCondition Condition;
-	ELifetimeRepNotifyCondition RepNotifyCondition;
-	bool bIsPushBased;
-#if UE_WITH_IRIS
-	UE::Net::CreateAndRegisterReplicationFragmentFunc CreateAndRegisterReplicationFragmentFunction = nullptr;
-#endif
+	/** The FProperty's RepIndex this struct is representing */
+	uint16 RepIndex = 0;
 
-	FLifetimeProperty()
-		: RepIndex(0)
-		, Condition(COND_None)
-		, RepNotifyCondition(REPNOTIFY_OnChanged)
-		, bIsPushBased(false)
-	{
-	}
+	/** The replication condition assigned to this property. Default is 'None' which means no conditions are needed. */
+	ELifetimeCondition Condition = COND_None;
+
+	/** The RepNotify behavior of the property. Only useful if CPF_RepNotify is set on the property.  */
+	ELifetimeRepNotifyCondition RepNotifyCondition = REPNOTIFY_OnChanged;
+
+	/** Is this property using push model suggestions to help the RepSystem tell when it's really dirty. */
+	bool bIsPushBased = false;
+
+	/** Iris only: optional functor that will be used  to create and register a ReplicationFragment for the property */
+	UE::Net::CreateAndRegisterReplicationFragmentFunc CreateAndRegisterReplicationFragmentFunction = nullptr;
+
+	FLifetimeProperty() = default;
 
 	FLifetimeProperty(int32 InRepIndex)
 		: RepIndex((uint16)InRepIndex)
-		, Condition(COND_None)
-		, RepNotifyCondition(REPNOTIFY_OnChanged)
-		, bIsPushBased(false)
 	{
 		check(InRepIndex <= 65535);
 	}
@@ -339,9 +340,7 @@ public:
 			check(Condition == Other.Condition);
 			check(RepNotifyCondition == Other.RepNotifyCondition);
 			check(bIsPushBased == Other.bIsPushBased);
-#if UE_WITH_IRIS
 			check(CreateAndRegisterReplicationFragmentFunction == Other.CreateAndRegisterReplicationFragmentFunction);
-#endif
 			return true;
 		}
 
@@ -451,7 +450,7 @@ inline FNetTraceCollector* GetTraceCollector(const FNetBitWriter& BitWriter) { r
 inline void SetTraceCollector(FNetBitWriter& BitWriter, FNetTraceCollector* Collector) {}
 #endif
 
-bool FORCEINLINE NetworkGuidSetsAreSame( const TSet< FNetworkGUID >& A, const TSet< FNetworkGUID >& B )
+bool inline NetworkGuidSetsAreSame( const TSet< FNetworkGUID >& A, const TSet< FNetworkGUID >& B )
 {
 	if ( A.Num() != B.Num() )
 	{

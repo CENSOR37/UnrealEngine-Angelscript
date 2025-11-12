@@ -69,7 +69,7 @@ namespace HordeServer
 		private readonly Dictionary<PoolId, PoolConfig> _poolLookup = new Dictionary<PoolId, PoolConfig>();
 
 		/// <inheritdoc/>
-		public Task PostLoadAsync(PluginConfigOptions configOptions)
+		public void PostLoad(PluginConfigOptions configOptions)
 		{
 			Acl = configOptions.ParentAcl;
 			VersionEnum = configOptions.Version;
@@ -87,8 +87,6 @@ namespace HordeServer
 				_poolLookup.Add(pool.Id, pool);
 			}
 			ConfigObject.MergeDefaults<string, PoolConfig>(Pools.Select(x => (x.Id.ToString(), x.Base?.ToString(), x)));
-
-			return Task.CompletedTask;
 		}
 
 		/// <summary>
@@ -234,6 +232,35 @@ namespace HordeServer
 		[CbField("cid")]
 		public string? ComputeId { get; set; }
 	}
+	
+	/// <summary>
+	/// Configuration settings for Unreal Build Accelerator (UBA) for a compute cluster
+	/// Contains cache server connectivity and other UBA-related settings.
+	/// Ensure all cache related fields are non-null to activate use of cache.
+	/// </summary>
+	public class UbaComputeClusterConfig
+	{
+		/// <summary>
+		/// Host and port for connecting to the UBA cache server (host:port format)
+		/// As specified with `-port=[PORT]` to UBA cache process.
+		/// Serves all cache requests and must be accessible to both agents and initiators running UBA / Unreal Build Tool.
+		/// </summary>
+		public string? CacheEndpoint { get; set; }
+		
+		/// <summary>
+		/// Host and port for HTTP management of UBA cache server (host:port format)
+		/// As specified with `-http=[PORT]` to UBA cache process.
+		/// This port is used by Horde to manage the UBA cache, such as adding new cache session keys for initiators
+		/// For improved security, only allow Horde server to access this port
+		/// </summary>
+		public string? CacheHttpEndpoint { get; set; }
+		
+		/// <summary>
+		/// AES encryption key used for secure Horde-to-cache-server communication
+		/// As specified with `-httpcrypto=[KEY]` to UBA cache process.
+		/// </summary>
+		public string? CacheHttpCrypto { get; set; }
+	}
 
 	/// <summary>
 	/// Profile for executing compute requests
@@ -270,6 +297,11 @@ namespace HordeServer
 		/// Access control list
 		/// </summary>
 		public AclConfig Acl { get; set; } = new AclConfig();
+		
+		/// <summary>
+		/// Configuration settings for Unreal Build Accelerator (UBA) for a compute cluster
+		/// </summary>
+		public UbaComputeClusterConfig? Uba { get; set; }
 
 		/// <summary>
 		/// Callback post loading this config file

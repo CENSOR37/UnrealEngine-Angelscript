@@ -24,7 +24,7 @@ using HordeServer.Artifacts;
 using HordeServer.Jobs.Graphs;
 using HordeServer.Jobs.TestData;
 using HordeServer.Logs;
-using HordeServer.Perforce;
+using HordeServer.VersionControl.Perforce;
 using HordeServer.Server;
 using HordeServer.Streams;
 using HordeServer.Tasks;
@@ -404,6 +404,11 @@ namespace HordeServer.Jobs
 				response.EnvVars.Add("UE_HORDE_TEMPLATEID", job.TemplateId.ToString());
 				response.EnvVars.Add("UE_HORDE_TEMPLATENAME", templateName);
 				response.EnvVars.Add("UE_HORDE_STEPNAME", node.Name);
+
+				foreach (StreamTag tag in streamConfig.StreamTags)
+				{
+					response.EnvVars.Add($"UE_HORDE_STREAMTAG_{tag.Name.ToUpperInvariant()}", tag.Enabled.ToString());
+				}
 
 				if (job.Environment != null)
 				{

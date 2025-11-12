@@ -94,7 +94,7 @@ public:
 	bool GameThreadGetDMXSignalFromRemoteUniverse(FDMXSignalSharedPtr& OutDMXSignal, int32 RemoteUniverseID, bool bEvenIfNotLoopbackToEngine = false);
 
 	/** Returns true if receive DMX is disabled */
-	FORCEINLINE bool IsReceiveDMXEnabled() const { return bReceiveDMXEnabled; }
+	bool IsReceiveDMXEnabled() const { return bReceiveDMXEnabled; }
 
 	/** 
 	 * Injects a dmx signal into the game thread. 
@@ -146,6 +146,9 @@ private:
 
 	/** Mutex access for the RawListeners array */
 	FCriticalSection AccessRawListenersMutex;
+
+	/** True while registration is pending */
+	bool bPendingRegistration = false;
 
 	/** True if the port is registered with it its protocol */
 	TAtomic<bool> bRegistered = false;

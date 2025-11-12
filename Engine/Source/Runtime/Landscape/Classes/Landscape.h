@@ -133,8 +133,6 @@ struct FLandscapeLayerBrush
 	virtual ~FLandscapeLayerBrush() = default;
 
 #if WITH_EDITOR
-	UTextureRenderTarget2D* RenderLayer(const FLandscapeBrushParameters& InParameters);
-
 	LANDSCAPE_API ALandscapeBlueprintBrushBase* GetBrush() const;
 	bool AffectsHeightmap() const;
 	bool AffectsWeightmapLayer(const FName& InWeightmapLayerName) const;
@@ -142,7 +140,6 @@ struct FLandscapeLayerBrush
 	void SetOwner(ALandscape* InOwner);
 
 	//~ Begin UE::Landscape::EditLayers::IEditLayerRendererProvider implementation
-	LANDSCAPE_EDIT_LAYERS_BATCHED_MERGE_EXPERIMENTAL
 	LANDSCAPE_API virtual TArray<UE::Landscape::EditLayers::FEditLayerRendererState> GetEditLayerRendererStates(const UE::Landscape::EditLayers::FMergeContext* InMergeContext) override;
 	//~ End UE::Landscape::EditLayers::IEditLayerRendererProvider implementation
 #endif // WITH_EDITOR
@@ -179,7 +176,6 @@ struct FLandscapeLayer
 
 #if WITH_EDITOR
 	//~ Begin UE::Landscape::EditLayers::IEditLayerRendererProvider implementation
-	LANDSCAPE_EDIT_LAYERS_BATCHED_MERGE_EXPERIMENTAL
 	LANDSCAPE_API virtual TArray<UE::Landscape::EditLayers::FEditLayerRendererState> GetEditLayerRendererStates(const UE::Landscape::EditLayers::FMergeContext* InMergeContext) override;
 	//~ End UE::Landscape::EditLayers::IEditLayerRendererProvider implementation
 #endif // WITH_EDITOR
@@ -215,7 +211,8 @@ public:
 	TObjectPtr<ULandscapeEditLayerBase> EditLayer;
 };
 
-enum class ELandscapeEditLayersMergeMode : uint8
+
+enum class UE_DEPRECATED(5.7, "Edit layers are now fully processed via BatchedMerge") ELandscapeEditLayersMergeMode : uint8
 {
 	GlobalMerge = 0,
 	LocalMerge, 
@@ -244,6 +241,35 @@ struct FOnLandscapeEditLayersMergedParams
 	FIntPoint RenderAreaResolution = FIntPoint(ForceInit);
 
 	bool bIsHeightmapMerge = false;
+};
+
+struct FLandscapeEditLayerRenderCommonParams
+{
+	// Region to render, in Landscape coordinates
+	FIntRect Bounds;
+
+	// Which edit layers to include.  Order matches ALandscape::GetEditLayers().
+	TBitArray<> ActiveEditLayers;
+
+	bool bRenderBrushes = true;
+};
+
+// Parameters to describe a subset of a landscape heightmap to render.  Can select a subset of edit layers and a subregion of the landscape coordinates.
+struct FLandscapeEditLayerRenderHeightParams : public FLandscapeEditLayerRenderCommonParams
+{
+	// Provide either a cpu buffer or render target to receive the data.  Buffer should be allocated large enough to receive the samples in Bounds.
+	TArrayView<uint16> CpuResult;
+	UTextureRenderTarget2D* RTResult = nullptr;
+};
+
+// Parameters to describe a subset of a landscape weightmaps to render.  Can select a subset of edit layers and a subregion of the landscape coordinates, for a list of weightmaps.
+struct FLandscapeEditLayerRenderWeightParams : public FLandscapeEditLayerRenderCommonParams
+{
+	TArrayView<FName> WeightmapNames;
+
+	// Provide either a cpu buffer or render target to receive the data.  Buffer should be allocated large enough to receive the samples in Bounds.
+	TArrayView<uint8> CpuResult;
+	UTextureRenderTarget2D* RTResult = nullptr;
 };
 
 UCLASS(MinimalAPI, showcategories=(Display, Movement, Collision, Lighting, LOD, Input), hidecategories=(Mobility))
@@ -299,8 +325,6 @@ public:
 #endif // WITH_EDITOR
 
 	virtual void PostLoad() override;
-	virtual void BeginDestroy() override;
-	virtual void FinishDestroy() override;
 	//~ End UObject Interface
 
 	/** Computes & returns bounds containing all currently loaded landscape proxies (if any) or this landscape's bounds otherwise */
@@ -367,7 +391,9 @@ public:
 	void RegisterLandscapeEdMode(ILandscapeEdModeInterface* InLandscapeEdMode) { LandscapeEdMode = InLandscapeEdMode; }
 	void UnregisterLandscapeEdMode() { LandscapeEdMode = nullptr; }
 	bool HasLandscapeEdMode() const { return LandscapeEdMode != nullptr; }
+	UE_DEPRECATED(5.7, "Non-edit layer landscapes are deprecated, all landscapes use the edit layer system now.")
 	LANDSCAPE_API virtual bool HasLayersContent() const override;
+	UE_DEPRECATED(5.7, "Non-edit layer landscapes are deprecated, all landscapes use the edit layer system now.")
 	LANDSCAPE_API virtual void UpdateCachedHasLayersContent(bool bInCheckComponentDataIntegrity) override;
 	LANDSCAPE_API void RequestSplineLayerUpdate();
 	LANDSCAPE_API void RequestLayersInitialization(bool bInRequestContentUpdate = true, bool bInForceLayerResourceReset = true);
@@ -384,18 +410,20 @@ public:
 	* @return the index of the newly-created layer
 	*/
 	LANDSCAPE_API int32 CreateLayer(FName InName = NAME_None, const TSubclassOf<ULandscapeEditLayerBase>& InEditLayerClass = TSubclassOf<ULandscapeEditLayerBase>(), bool bInIgnoreLayerCountLimit = false);
-
-	/** 
-	* Creates a new edit layer by copying all the settings from the layer passed in parameter
-	* @Param InLayer edit layer to copy from
-	* @return the index of the newly-created layer
-	*/
-	UE_DEPRECATED(5.5, "Use DuplicateLayerAndMoveBrushes")
-	LANDSCAPE_API int32 CreateLayerFrom(const FLandscapeLayer& InLayer);
 	LANDSCAPE_API void CreateDefaultLayer();
 
 	LANDSCAPE_API void CopyOldDataToDefaultLayer();
-	LANDSCAPE_API void CopyOldDataToDefaultLayer(ALandscapeProxy* Proxy);
+	LANDSCAPE_API void CopyOldDataToDefaultLayer(ALandscapeProxy* InProxy);
+
+	/**
+	 * Copies edit layer data from each of the InProxy's landscape components to the given edit layer. Overwrites existing data in the destination edit layer
+	 * @param InProxy is the Proxy to copy Landscape Component data from
+	 * @param InSourceEditLayerGuid is the source edit layer Guid. When valid, copies data from the given edit layer. If invalid, copies each components final merged data
+	 * @param InDestEditLayerGuid is the destination edit layer Guid. When valid, must represent a ULandscapeEditLayerPersistent on the ALandscape. If invalid, the default edit layer is used
+	 * @param bInUseObsoleteLayerData When true, uses obsolete or duplicated final layer data stored during initial registration. Landscape components only duplicate final data when they have >= 1 obsolete layer on load
+	 */
+	LANDSCAPE_API void CopyDataToEditLayer(ALandscapeProxy* InProxy, const FGuid& InSourceEditLayerGuid = FGuid(), const FGuid& InDestEditLayerGuid = FGuid(), bool bInUseObsoleteLayerData = false);
+
 	LANDSCAPE_API void AddLayersToProxy(ALandscapeProxy* InProxy);
 	LANDSCAPE_API FIntPoint ComputeComponentCounts() const;
 	LANDSCAPE_API bool IsLayerNameUnique(const FName& InName) const;
@@ -445,17 +473,6 @@ public:
 	LANDSCAPE_API uint8 GetLayerCount() const;
 	UE_DEPRECATED(5.6, "Use GetLayersConst")
 	TArrayView<const FLandscapeLayer> GetLayers() const { return MakeArrayView(LandscapeEditLayers); }
-	UE_DEPRECATED(5.5, "This has moved to private (GetLayerInternal), use the appropriate setters to mutate the edit layer")
-	FLandscapeLayer* GetLayer(int32 InLayerIndex) { return nullptr; }
-	UE_DEPRECATED(5.5, "Use GetLayerConst")
-	LANDSCAPE_API const FLandscapeLayer* GetLayer(int32 InLayerIndex) const;
-	UE_DEPRECATED(5.5, "Use GetLayerConst")
-	LANDSCAPE_API const FLandscapeLayer* GetLayer(const FGuid& InLayerGuid) const;
-	UE_DEPRECATED(5.5, "Use GetLayerConst")
-	LANDSCAPE_API const FLandscapeLayer* GetLayer(const FName& InLayerName) const;
-
-	UE_DEPRECATED(5.5, "Use ForEachLayerConst")
-	LANDSCAPE_API void ForEachLayer(TFunctionRef<void(FLandscapeLayer&)> Fn);
 	
 	/**
 	 * Runs the given function on each edit layer, with the possibility of early exit
@@ -472,29 +489,33 @@ public:
 	LANDSCAPE_API void GetUsedPaintLayers(const FGuid& InLayerGuid, TArray<ULandscapeLayerInfoObject*>& OutUsedLayerInfos) const;
 	LANDSCAPE_API void ClearPaintLayer(int32 InLayerIndex, ULandscapeLayerInfoObject* InLayerInfo);
 	LANDSCAPE_API void ClearPaintLayer(const FGuid& InLayerGuid, ULandscapeLayerInfoObject* InLayerInfo);
+
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	UE_DEPRECATED(5.7, "ELandscapeClearMode is deprecated, use ClearEditLayer with ELandscapeToolTargetType instead.")
 	LANDSCAPE_API void ClearLayer(int32 InLayerIndex, TSet<TObjectPtr<ULandscapeComponent>>* InComponents = nullptr, ELandscapeClearMode InClearMode = ELandscapeClearMode::Clear_All);
+	UE_DEPRECATED(5.7, "ELandscapeClearMode is deprecated, use ClearEditLayer with ELandscapeToolTargetType instead.")
 	LANDSCAPE_API void ClearLayer(const FGuid& InLayerGuid, TSet<TObjectPtr<ULandscapeComponent>>* InComponents = nullptr, ELandscapeClearMode InClearMode = ELandscapeClearMode::Clear_All, bool bMarkPackageDirty = true);
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
+	LANDSCAPE_API void ClearEditLayer(int32 InLayerIndex, TSet<TObjectPtr<ULandscapeComponent>>* InComponents = nullptr, ELandscapeToolTargetTypeFlags InClearMode = ELandscapeToolTargetTypeFlags::All);
+	LANDSCAPE_API void ClearEditLayer(const FGuid& InLayerGuid, TSet<TObjectPtr<ULandscapeComponent>>* InComponents = nullptr, ELandscapeToolTargetTypeFlags InClearMode = ELandscapeToolTargetTypeFlags::All, bool bMarkPackageDirty = true);
+	
 	LANDSCAPE_API bool DeleteLayer(int32 InLayerIndex);
 	LANDSCAPE_API void CollapseLayer(int32 InLayerIndex);
+	UE_DEPRECATED(5.7, "Non-edit layer landscapes are deprecated. Use CollapseAllEditLayers to flatten data to the base edit layer.")
 	LANDSCAPE_API void DeleteLayers();
+	LANDSCAPE_API void CollapseAllEditLayers();
 	LANDSCAPE_API void SetEditingLayer(const FGuid& InLayerGuid = FGuid());
 	LANDSCAPE_API void SetGrassUpdateEnabled(bool bInGrassUpdateEnabled);
 	LANDSCAPE_API const FGuid& GetEditingLayer() const;
 	LANDSCAPE_API bool IsMaxLayersReached() const;
 	LANDSCAPE_API void ShowOnlySelectedLayer(int32 InLayerIndex);
 	LANDSCAPE_API void ShowAllLayers();
+	UE_DEPRECATED(5.7, "Use UpdateLandscapeSplines without bInUpdateOnlySelected. Edit layer landscapes update all splines regardless of selection state")
 	LANDSCAPE_API void UpdateLandscapeSplines(const FGuid& InLayerGuid = FGuid(), bool bInUpdateOnlySelected = false, bool bInForceUpdateAllCompoments = false);
+	LANDSCAPE_API void UpdateAllLandscapeSplines(const FGuid& InLayerGuid = FGuid(), bool bInForceUpdateAllCompoments = false);
 	LANDSCAPE_API void SetSelectedEditLayerIndex(const int32 InEditLayerIndex);
 	LANDSCAPE_API const int32 GetSelectedEditLayerIndex() const;
-
-	UE_DEPRECATED(5.5, "Use CreateLayer with a ULandscapeEditLayerSplines instead")
-	LANDSCAPE_API void SetLandscapeSplinesReservedLayer(int32 InLayerIndex);
-	UE_DEPRECATED(5.5, "Use FindLayerOfType(ULandscapeEditLayerSplines::StaticClass()) instead")
-	LANDSCAPE_API struct FLandscapeLayer* GetLandscapeSplinesReservedLayer();
-	UE_DEPRECATED(5.5, "Use FindLayerOfType(ULandscapeEditLayerSplines::StaticClass()) instead")
-	LANDSCAPE_API const struct FLandscapeLayer* GetLandscapeSplinesReservedLayer() const;
-	UE_DEPRECATED(5.5, "Use FindLayerOfType(ULandscapeEditLayerSplines::StaticClass()).Guid == GetEditingLayer() instead")
-	LANDSCAPE_API bool IsEditingLayerReservedForSplines() const;
 
 	UE_DEPRECATED(5.6, "Use ULandscapeEditLayerSplines GetWeightmapLayerAllocationBlend().Find instead")
 	LANDSCAPE_API bool IsLayerBlendSubstractive(int32 InLayerIndex, const TWeakObjectPtr<ULandscapeLayerInfoObject>& InLayerInfoObj) const;
@@ -512,14 +533,21 @@ public:
 	LANDSCAPE_API class ALandscapeBlueprintBrushBase* GetBrushForLayer(int32 InLayerIndex, int32 BrushIndex) const;
 	LANDSCAPE_API TArray<class ALandscapeBlueprintBrushBase*> GetBrushesForLayer(int32 InLayerIndex) const;
 	LANDSCAPE_API void OnBlueprintBrushChanged();
-	LANDSCAPE_API void OnLayerInfoSplineFalloffModulationChanged(ULandscapeLayerInfoObject* InLayerInfo);
+	LANDSCAPE_API void OnLayerInfoSplineFalloffModulationChanged(const ULandscapeLayerInfoObject* InLayerInfo);
 	LANDSCAPE_API void OnPreSave();
 
-	void ReleaseLayersRenderingResource();
 	void ClearDirtyData(ULandscapeComponent* InLandscapeComponent);
 	
+	LANDSCAPE_API void ConvertNonEditLayerLandscape();
+	UE_DEPRECATED(5.7, "Non-edit layer landscapes are deprecated. Use ConvertNonEditLayerLandscape to convert to non-edit layer landscapes to edit layer based landscapes.")
 	LANDSCAPE_API void ToggleCanHaveLayersContent();
-	LANDSCAPE_API void ForceUpdateLayersContent(bool bIntermediateRender = false);
+	LANDSCAPE_API void ForceUpdateLayersContent();
+	UE_DEPRECATED(5.7, "Intermediate renders are a thing of the past. You should now use SelectiveRenderEditLayersHeightmaps/SelectiveRenderEditLayersWeightmaps to render the landscape edit layers in an \"intermediate\" state")
+	LANDSCAPE_API void ForceUpdateLayersContent(bool bIntermediateRender);
+
+	LANDSCAPE_API bool SelectiveRenderEditLayersHeightmaps(const FLandscapeEditLayerRenderHeightParams& InSelectiveRenderParams);
+	LANDSCAPE_API bool SelectiveRenderEditLayersWeightmaps(const FLandscapeEditLayerRenderWeightParams& InSelectiveRenderParams);
+
 	void FlushLayerContentThisFrame();
 
 	UFUNCTION(BlueprintCallable, Category = "Landscape")
@@ -534,6 +562,7 @@ public:
 	LANDSCAPE_API void SetUseGeneratedLandscapeSplineMeshesActors(bool bInEnabled);
 	LANDSCAPE_API bool GetUseGeneratedLandscapeSplineMeshesActors() const;
 	LANDSCAPE_API bool PrepareTextureResources(bool bInWaitForStreaming);
+	bool PrepareTextureResourcesLimited(bool bInWaitForStreaming);
 
 	bool GetVisibilityLayerAllocationIndex() const { return 0; }
 	
@@ -553,12 +582,7 @@ private:
 	void OnLayerCreatedInternal(ULandscapeEditLayerBase* EditLayer);
 	ULandscapeEditLayerBase* GetEditLayerInternal(int32 InLayerIndex);
 
-	bool SupportsEditLayersLocalMerge();
-
-	ELandscapeEditLayersMergeMode GetEditLayersMergeMode();
-	bool CreateLayersRenderingResource(bool bInForceLayerResourceReset);
-	void PrepareEditLayersLocalMergeResources();
-	void UpdateLayersContent(bool bInWaitForStreaming = false, bool bInSkipMonitorLandscapeEdModeChanges = false, bool bIntermediateRender = false, bool bFlushRender = false);
+	void UpdateLayersContent(bool bInWaitForStreaming, bool bInSkipMonitorLandscapeEdModeChanges, bool bFlushRender);
 	bool CanUpdateLayersContent() const;
 	void MonitorShaderCompilation();
 	void MonitorLandscapeEdModeChanges();
@@ -566,24 +590,23 @@ private:
 	//~ Begin UE::Landscape::EditLayers::IEditLayerRendererProvider implementation
 	virtual TArray<UE::Landscape::EditLayers::FEditLayerRendererState> GetEditLayerRendererStates(const UE::Landscape::EditLayers::FMergeContext* InMergeContext) override;
 	//~ End UE::Landscape::EditLayers::IEditLayerRendererProvider implementation
+	TArray<UE::Landscape::EditLayers::FEditLayerRendererState> GetEditLayerRendererStatesEnableOverride(const UE::Landscape::EditLayers::FMergeContext* InMergeContext, const TBitArray<>& InLayerEnableOverride);
 
 	UE::Landscape::EditLayers::FMergeRenderContext PrepareEditLayersMergeRenderContext(const UE::Landscape::EditLayers::FMergeContext& InMergeContext, const UE::Landscape::EditLayers::FMergeRenderParams& InParams);
 
-	FLandscapeBrushParameters BuildLandscapeBrushParameters(bool bInIsHeightmapMerge, const FIntRect& InRenderAreaExtents, UTextureRenderTarget2D* InRenderTarget, FName InWeightmapLayerName = NAME_None);
-
 	int32 RegenerateLayersHeightmaps(const FUpdateLayersContentContext& InUpdateLayersContentContext);
-	int32 PerformLayersHeightmapsLocalMerge(const FUpdateLayersContentContext& InUpdateLayersContentContext, const FEditLayersHeightmapMergeParams& InMergeParams);
-	int32 PerformLayersHeightmapsGlobalMerge(const FUpdateLayersContentContext& InUpdateLayersContentContext, const FEditLayersHeightmapMergeParams& InMergeParams);
 	int32 PerformLayersHeightmapsBatchedMerge(const FUpdateLayersContentContext& InUpdateLayersContentContext, const FEditLayersHeightmapMergeParams& InMergeParams);
-	void ResolveLayersHeightmapTexture(const FTextureToComponentHelper& MapHelper, const TSet<UTexture2D*>& HeightmapsToResolve, bool bIntermediateRender, TArray<FLandscapeEditLayerComponentReadbackResult>& InOutComponentReadbackResults);
+	void ResolveLayersHeightmapTexture(const FTextureToComponentHelper& MapHelper, const TSet<UTexture2D*>& HeightmapsToResolve, TArray<FLandscapeEditLayerComponentReadbackResult>& InOutComponentReadbackResults);
+
+	bool PerformSelectiveRenderEditLayersHeightmapsCPU(const FUpdateLayersContentContext& InUpdateLayersContentContext, const FLandscapeEditLayerRenderHeightParams& InSelectiveRenderParams);
+	bool PerformSelectiveRenderEditLayersHeightmapsRT(const FUpdateLayersContentContext& InUpdateLayersContentContext, const FLandscapeEditLayerRenderHeightParams& InSelectiveRenderParams);
 
 	int32 RegenerateLayersWeightmaps(FUpdateLayersContentContext& InUpdateLayersContentContext);
-	int32 PerformLayersWeightmapsLocalMerge(FUpdateLayersContentContext& InUpdateLayersContentContext, const FEditLayersWeightmapMergeParams& InMergeParams);
-	int32 PerformLayersWeightmapsGlobalMerge(FUpdateLayersContentContext& InUpdateLayersContentContext, const FEditLayersWeightmapMergeParams& InMergeParams);
 	int32 PerformLayersWeightmapsBatchedMerge(FUpdateLayersContentContext& InUpdateLayersContentContext, const FEditLayersWeightmapMergeParams& InMergeParams);
-	void ResolveLayersWeightmapTexture(const FTextureToComponentHelper& MapHelper, const TSet<UTexture2D*>& WeightmapsToResolve, bool bIntermediateRender, TArray<FLandscapeEditLayerComponentReadbackResult>& InOutComponentReadbackResults);
+	bool PerformSelectiveRenderEditLayersWeightmapsCPU(FUpdateLayersContentContext& InUpdateLayersContentContext, const FLandscapeEditLayerRenderWeightParams& InSelectiveRenderParams);
+	void ResolveLayersWeightmapTexture(const FTextureToComponentHelper& MapHelper, const TSet<UTexture2D*>& WeightmapsToResolve, TArray<FLandscapeEditLayerComponentReadbackResult>& InOutComponentReadbackResults);
 
-	bool ResolveLayersTexture(FTextureToComponentHelper const& MapHelper, FLandscapeEditLayerReadback* InCPUReadBack, UTexture2D* InOutputTexture, bool bIntermediateRender,
+	bool ResolveLayersTexture(FTextureToComponentHelper const& MapHelper, FLandscapeEditLayerReadback* InCPUReadBack, UTexture2D* InOutputTexture,
 		TArray<FLandscapeEditLayerComponentReadbackResult>& InOutComponentReadbackResults, bool bIsWeightmap);
 
 	static bool IsUpdateFlagEnabledForModes(ELandscapeComponentUpdateFlag InFlag, uint32 InUpdateModes);
@@ -594,51 +617,15 @@ private:
 
 	bool PrepareLayersTextureResources(bool bInWaitForStreaming);
 	bool PrepareLayersTextureResources(const TArray<FLandscapeLayer>& InLayers, bool bInWaitForStreaming);
-	bool PrepareLayersResources(ERHIFeatureLevel::Type InFeatureLevel, bool bInWaitForStreaming);
+	bool PrepareLayersResources(EShaderPlatform InShaderPlatform, bool bInWaitForStreaming);
 	void InvalidateRVTForTextures(const TSet<UTexture2D*>& InTextures);
-	void PrepareLayersHeightmapsLocalMergeRenderThreadData(const FUpdateLayersContentContext& InUpdateLayersContentContext, const FEditLayersHeightmapMergeParams& InMergeParams, EditLayersHeightmapLocalMerge_RenderThread::FMergeInfo& OutRenderThreadData);
-	void PrepareLayersWeightmapsLocalMergeRenderThreadData(const FUpdateLayersContentContext& InUpdateLayersContentContext, const FEditLayersWeightmapMergeParams& InMergeParams, EditLayersWeightmapLocalMerge_RenderThread::FMergeInfo& OutRenderThreadData);
 
 	void UpdateLayersMaterialInstances(const TArray<ULandscapeComponent*>& InLandscapeComponents);
 
-	void PrepareComponentDataToExtractMaterialLayersCS(const TArray<ULandscapeComponent*>& InLandscapeComponents, const ULandscapeEditLayerBase* InEditLayer, int32 InCurrentWeightmapToProcessIndex, const FIntPoint& InLandscapeBase, class FLandscapeTexture2DResource* InOutTextureData,
-														  TArray<struct FLandscapeLayerWeightmapExtractMaterialLayersComponentData>& OutComponentData, TMap<ULandscapeLayerInfoObject*, int32>& OutLayerInfoObjects);
-	void PrepareComponentDataToPackMaterialLayersCS(int32 InCurrentWeightmapToProcessIndex, const FIntPoint& InLandscapeBase, const TArray<ULandscapeComponent*>& InAllLandscapeComponents, TArray<UTexture2D*>& InOutProcessedWeightmaps,
-													TArray<FLandscapeEditLayerReadback*>& OutProcessedCPUReadBacks, TArray<struct FLandscapeLayerWeightmapPackMaterialLayersComponentData>& OutComponentData);
 	void ReallocateLayersWeightmaps(FUpdateLayersContentContext& InUpdateLayersContentContext, const TArray<ULandscapeLayerInfoObject*>& InBrushRequiredAllocations, 
 		const TMap<ULandscapeComponent*, TArray<ULandscapeLayerInfoObject*>>* InPerComponentAllocations, TSet<ULandscapeComponent*>* InRestrictTextureSharingToComponents);
-	void InitializeLayersWeightmapResources();
-	bool GenerateZeroAllocationPerComponents(const TArray<ALandscapeProxy*>& InAllLandscape, const TMap<ULandscapeLayerInfoObject*, bool>& InWeightmapLayersBlendSubstractive);
-
-	void GenerateLayersRenderQuad(const FIntPoint& InVertexPosition, float InVertexSize, const FVector2D& InUVStart, const FVector2D& InUVSize, TArray<struct FLandscapeLayersTriangle>& OutTriangles) const;
-	void GenerateLayersRenderQuadsAtlas(const FIntPoint& InSectionBase, const FVector2D& InScaleBias, float InSubSectionSizeQuad, const FIntPoint& InReadSize, const FIntPoint& InWriteSize, TArray<struct FLandscapeLayersTriangle>& OutTriangles) const;
-	void GenerateLayersRenderQuadsAtlasToNonAtlas(const FIntPoint& InSectionBase, const FVector2D& InScaleBias, float InSubSectionSizeQuad, const FIntPoint& InReadSize, const FIntPoint& InWriteSize, TArray<struct FLandscapeLayersTriangle>& OutTriangles) const;
-	void GenerateLayersRenderQuadsNonAtlas(const FIntPoint& InSectionBase, const FVector2D& InScaleBias, float InSubSectionSizeQuad, const FIntPoint& InReadSize, const FIntPoint& InWriteSize, TArray<struct FLandscapeLayersTriangle>& OutTriangles) const;
-	void GenerateLayersRenderQuadsNonAtlasToAtlas(const FIntPoint& InSectionBase, const FVector2D& InScaleBias, float InSubSectionSizeQuad, const FIntPoint& InReadSize, const FIntPoint& InWriteSize, TArray<struct FLandscapeLayersTriangle>& OutTriangles) const;
-	void GenerateLayersRenderQuadsMip(const FIntPoint& InSectionBase, const FVector2D& InScaleBias, float InSubSectionSizeQuad, const FIntPoint& InReadSize, const FIntPoint& InWriteSize, uint8 InCurrentMip, TArray<FLandscapeLayersTriangle>& OutTriangles) const;
-
-	void ClearLayersWeightmapTextureResource(const FString& InDebugName, FTextureRenderTargetResource* InTextureResourceToClear) const;
-	void DrawHeightmapComponentsToRenderTarget(const FString& InDebugName, const TArray<ULandscapeComponent*>& InComponentsToDraw, const FIntPoint& InLandscapeBase, UTexture* InHeightmapRTRead, UTextureRenderTarget2D* InOptionalHeightmapRTRead2, UTextureRenderTarget2D* InHeightmapRTWrite, ERTDrawingType InDrawType,
-											   bool InClearRTWrite, struct FLandscapeLayersHeightmapShaderParameters& InShaderParams, uint8 InMipRender = 0) const;
-
-	void DrawWeightmapComponentsToRenderTarget(const FString& InDebugName, const TArray<FIntPoint>& InSectionBaseList, const FVector2f& InScaleBias, TArray<FVector2f>* InScaleBiasPerSection, UTexture* InWeightmapRTRead, UTextureRenderTarget2D* InOptionalWeightmapRTRead2, UTextureRenderTarget2D* InWeightmapRTWrite, ERTDrawingType InDrawType,
-												bool InClearRTWrite, struct FLandscapeLayersWeightmapShaderParameters& InShaderParams, uint8 InMipRender) const;
-
-	void DrawWeightmapComponentsToRenderTarget(const FString& InDebugName, const TArray<ULandscapeComponent*>& InComponentsToDraw, const FIntPoint& InLandscapeBase, UTexture* InWeightmapRTRead, UTextureRenderTarget2D* InOptionalWeightmapRTRead2, UTextureRenderTarget2D* InWeightmapRTWrite, ERTDrawingType InDrawType,
-												bool InClearRTWrite, struct FLandscapeLayersWeightmapShaderParameters& InShaderParams, uint8 InMipRender) const;
-
-	void DrawHeightmapComponentsToRenderTargetMips(const TArray<ULandscapeComponent*>& InComponentsToDraw, const FIntPoint& InLandscapeBase, UTexture* InReadHeightmap, bool InClearRTWrite, struct FLandscapeLayersHeightmapShaderParameters& InShaderParams) const;
-	void DrawWeightmapComponentToRenderTargetMips(const TArray<FVector2f>& InTexturePositionsToDraw, UTexture* InReadWeightmap, bool InClearRTWrite, struct FLandscapeLayersWeightmapShaderParameters& InShaderParams) const;
-
-	void CopyTexturePS(const FString& InSourceDebugName, FTextureResource* InSourceResource, const FString& InDestDebugName, FTextureResource* InDestResource) const;
-
 	void InitializeLayers();
 	
-	void PrintLayersDebugRT(const FString& InContext, UTextureRenderTarget2D* InDebugRT, uint8 InMipRender = 0, bool InOutputHeight = true, bool InOutputNormals = false) const;
-	void PrintLayersDebugTextureResource(const FString& InContext, FTextureResource* InTextureResource, uint8 InMipRender = 0, bool InOutputHeight = true, bool InOutputNormals = false) const;
-	void PrintLayersDebugHeightData(const FString& InContext, const TArray<FColor>& InHeightmapData, const FIntPoint& InDataSize, uint8 InMipRender, bool InOutputNormals = false) const;
-	void PrintLayersDebugWeightData(const FString& InContext, const TArray<FColor>& InWeightmapData, const FIntPoint& InDataSize, uint8 InMipRender) const;
-
 	void UpdateWeightDirtyData(ULandscapeComponent* InLandscapeComponent, UTexture2D const* InWeightmap, FColor const* InOldData, FColor const* InNewData, uint8 InChannel);
 	void OnDirtyWeightmap(FTextureToComponentHelper const& MapHelper, UTexture2D const* InWeightmap, FColor const* InOldData, FColor const* InNewData, int32 InMipLevel, uint8 ChangedChannelsMask);
 	void UpdateHeightDirtyData(ULandscapeComponent* InLandscapeComponent, UTexture2D const* InHeightmap, FColor const* InOldData, FColor const* InNewData);
@@ -664,8 +651,9 @@ public:
 	UPROPERTY()
 	bool bIncludeGridSizeInNameForLandscapeActors = false;
 
-	UPROPERTY(EditAnywhere, Category=Landscape)
-	bool bCanHaveLayersContent = false;
+	UE_DEPRECATED(5.7, "Non-edit layer landscapes are deprecated, all landscapes use the edit layer system now.")
+	UPROPERTY()
+	bool bCanHaveLayersContent_DEPRECATED = false;
 
 	/*
 	 * If true, WorldPartitionLandscapeSplineMeshesBuilder is responsible of generating partitioned actors of type ALandscapeSplineMeshesActor that will contain all landscape spline/controlpoints static meshes. 
@@ -682,7 +670,7 @@ public:
 	FOnEditLayersMergedDelegate::RegistrationType& OnEditLayersMerged() const { return OnEditLayersMergedDelegate; }
 
 	/** Target Landscape Layer for Landscape Splines */
-	UE_DEPRECATED(5.5, "This has been refactored into the generic ULandscapeEditLayerBase system. Please check for the presence of a ULandscapeEditLayerSplines layer instead")
+	UE_DEPRECATED(all, "This has been refactored into the generic ULandscapeEditLayerBase system. Please check for the presence of a ULandscapeEditLayerSplines layer instead")
 	UPROPERTY()
 	FGuid LandscapeSplinesTargetLayerGuid_DEPRECATED;
 	
@@ -691,8 +679,8 @@ public:
 	FGuid EditingLayer;
 
 	/** Current Selected Edit Layer of this landscape. Used by landscape editor mode to track the current selection */
-	UPROPERTY(Transient)
-	int32 SelectedEditLayerIndex = INDEX_NONE;
+	UPROPERTY(Transient, DuplicateTransient)
+	int32 SelectedEditLayerIndex = 0;
 
 	/** Used to temporarily disable Grass Update in Editor */
 	bool bGrassUpdateEnabled;
@@ -703,15 +691,17 @@ public:
 	UPROPERTY(Transient, DuplicateTransient, TextExportTransient, NonPIEDuplicateTransient)
 	bool bWarnedGlobalMergeDimensionsExceeded = false;
 
-	UE_DEPRECATED(5.5, "This property has moved to private. Use the public accessors instead")
+	UE_DEPRECATED(all, "This property has moved to private. Use the public accessors instead")
 	UPROPERTY()
 	TArray<FLandscapeLayer> LandscapeLayers_DEPRECATED;
 
+	UE_DEPRECATED(5.7, "Edit layers are now fully processed via BatchedMerge")
 	UPROPERTY(Transient)
-	TArray<TObjectPtr<UTextureRenderTarget2D>> HeightmapRTList;
+	TArray<TObjectPtr<UTextureRenderTarget2D>> HeightmapRTList_DEPRECATED;
 
+	UE_DEPRECATED(5.7, "Edit layers are now fully processed via BatchedMerge")
 	UPROPERTY(Transient)
-	TArray<TObjectPtr<UTextureRenderTarget2D>> WeightmapRTList;
+	TArray<TObjectPtr<UTextureRenderTarget2D>> WeightmapRTList_DEPRECATED;
 
 	/** List of textures that are not fully streamed in yet (updated every frame to track textures that have finished streaming in) */
 	UPROPERTY(Transient, DuplicateTransient, TextExportTransient)	
@@ -752,14 +742,9 @@ private:
 
 	FLandscapeEdModeInfo LandscapeEdModeInfo;
 
+	// TODO [jonathan.bard] : remove : this isn't really used anymore
 	UPROPERTY(Transient)
-	bool bLandscapeLayersAreInitialized;
-
-	UPROPERTY(Transient)
-	bool bLandscapeLayersForceResourceReset;
-
-	UPROPERTY(Transient)
-	bool bLandscapeLayersAreUsingLocalMerge;
+	bool bLandscapeLayersAreInitialized; 
 
 	UPROPERTY(Transient)
 	bool WasCompilingShaders;
@@ -771,8 +756,6 @@ private:
 	bool bSplineLayerUpdateRequested;
 
 	bool bWarnedLayerMergeResolution = false;
-
-	ELandscapeEditLayersMergeMode CurrentEditLayersMergeMode = ELandscapeEditLayersMergeMode::GlobalMerge;
 
 	struct FWaitingForResourcesNotificationHelper
 	{
@@ -790,24 +773,13 @@ private:
 	FWaitingForResourcesNotificationHelper WaitingForTexturesNotificationHelper;
 	FWaitingForResourcesNotificationHelper WaitingForEditLayerResourcesNotificationHelper;
 
-	TSharedPtr<FLandscapeNotification> InvalidShadingModelNotification;
-
-	// Represent all the resolved paint layer, from all layers blended together (size of the landscape x material layer count)
-	class FLandscapeTexture2DArrayResource* CombinedLayersWeightmapAllMaterialLayersResource;
-	
-	// Represent all the resolved paint layer, from the current layer only (size of the landscape x material layer count)
-	class FLandscapeTexture2DArrayResource* CurrentLayersWeightmapAllMaterialLayersResource;	
-	
-	// Used in extracting the material layers data from layer weightmaps (size of the landscape)
-	class FLandscapeTexture2DResource* WeightmapScratchExtractLayerTextureResource;	
-	
-	// Used in packing the material layer data contained into CombinedLayersWeightmapAllMaterialLayersResource to be set again for each component weightmap (size of the landscape)
-	class FLandscapeTexture2DResource* WeightmapScratchPackLayerTextureResource;
-
 	uint32 LastFlushedLayerUpdateFrame = 0;
+	uint32 LastPrepareTextureResourcesCalled = 0;
+	bool bLastPrepareTextureResourcesResult = false;
+	bool bHasWarnedAboutInvalidShadingModel = false;
 
 	// Counter to detect re-entrance
-	uint32 InLayerUpdateCount = 0;
+	uint32 LayerUpdateCount = 0;
 #endif
 };
 

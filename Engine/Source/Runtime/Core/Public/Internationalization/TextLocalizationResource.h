@@ -35,6 +35,9 @@ public:
 	/** Name of all cultures with compiled LocRes files for the localization target (@note may be empty for older LocMeta files). */
 	TArray<FString> CompiledCultures;
 
+	/** True if this LocMeta was generated from UGC localization data (@see UserGeneratedContentLocalization) */
+	bool bIsUGC = false;
+
 	/** Load the given LocMeta file into this resource. */
 	CORE_API bool LoadFromFile(const FString& FilePath);
 
@@ -74,13 +77,13 @@ public:
 	FEntriesTable Entries;
 
 	/** Utility to produce a hash for a string (as used by SourceStringHash) */
-	static FORCEINLINE uint32 HashString(const TCHAR* InStr, const uint32 InBaseHash = 0)
+	static UE_FORCEINLINE_HINT uint32 HashString(const TCHAR* InStr, const uint32 InBaseHash = 0)
 	{
 		return FCrc::StrCrc32<TCHAR>(InStr, InBaseHash);
 	}
 
 	/** Utility to produce a hash for a string (as used by SourceStringHash) */
-	static FORCEINLINE uint32 HashString(const FString& InStr, const uint32 InBaseHash = 0)
+	static UE_FORCEINLINE_HINT uint32 HashString(const FString& InStr, const uint32 InBaseHash = 0)
 	{
 		return FCrc::StrCrc32<TCHAR>(*InStr, InBaseHash);
 	}

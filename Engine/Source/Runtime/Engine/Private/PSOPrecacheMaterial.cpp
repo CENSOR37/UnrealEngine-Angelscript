@@ -188,10 +188,8 @@ public:
 	FMaterialPSOPrecacheRequestID PrecachePSOs(const FMaterialPSOPrecacheParams& Params, EPSOPrecachePriority Priority, FGraphEventArray& OutGraphEvents)
 	{
 		LLM_SCOPE(ELLMTag::PSO);
-#if LLM_ALLOW_ASSETS_TAGS
 		LLM_TAGSET_SCOPE_CLEAR(ELLMTagSet::Assets);
 		LLM_TAGSET_SCOPE_CLEAR(ELLMTagSet::AssetClasses);
-#endif // LLM_ALLOW_ASSETS_TAGS
 		UE_TRACE_METADATA_CLEAR_SCOPE();
 		FMaterialPSOPrecacheRequestID RequestID = INDEX_NONE;		
 
@@ -359,10 +357,8 @@ public:
 	void MarkCollectionComplete(const FMaterialPSOPrecacheParams& Params, const FPSOPrecacheDataArray& PrecacheData, const FPSOPrecacheRequestResultArray& PrecacheRequestResults, uint32 RequestLifecycleID)
 	{
 		LLM_SCOPE(ELLMTag::PSO);
-#if LLM_ALLOW_ASSETS_TAGS
 		LLM_TAGSET_SCOPE_CLEAR(ELLMTagSet::Assets);
 		LLM_TAGSET_SCOPE_CLEAR(ELLMTagSet::AssetClasses);
-#endif // LLM_ALLOW_ASSETS_TAGS
 		UE_TRACE_METADATA_CLEAR_SCOPE();
 		FRWScopeLock WriteLock(RWLock, SLT_Write);
 		
@@ -399,10 +395,8 @@ public:
 	void ReleasePrecacheData(FMaterialPSOPrecacheRequestID MaterialPSORequestID)
 	{
 		LLM_SCOPE(ELLMTag::PSO);
-#if LLM_ALLOW_ASSETS_TAGS
 		LLM_TAGSET_SCOPE_CLEAR(ELLMTagSet::Assets);
 		LLM_TAGSET_SCOPE_CLEAR(ELLMTagSet::AssetClasses);
-#endif // LLM_ALLOW_ASSETS_TAGS
 		UE_TRACE_METADATA_CLEAR_SCOPE();
 		check(MaterialPSORequestID != INDEX_NONE);
 
@@ -417,10 +411,8 @@ public:
 	void BoostPriority(EPSOPrecachePriority NewPri, FMaterialPSOPrecacheRequestID MaterialPSORequestID)
 	{
 		LLM_SCOPE(ELLMTag::PSO);
-#if LLM_ALLOW_ASSETS_TAGS
 		LLM_TAGSET_SCOPE_CLEAR(ELLMTagSet::Assets);
 		LLM_TAGSET_SCOPE_CLEAR(ELLMTagSet::AssetClasses);
-#endif // LLM_ALLOW_ASSETS_TAGS
 		UE_TRACE_METADATA_CLEAR_SCOPE();
 		check(MaterialPSORequestID != INDEX_NONE);
 
@@ -454,10 +446,8 @@ public:
 	void ClearMaterialPSORequests()
 	{
 		LLM_SCOPE(ELLMTag::PSO);
-#if LLM_ALLOW_ASSETS_TAGS
 		LLM_TAGSET_SCOPE_CLEAR(ELLMTagSet::Assets);
 		LLM_TAGSET_SCOPE_CLEAR(ELLMTagSet::AssetClasses);
-#endif // LLM_ALLOW_ASSETS_TAGS
 		UE_TRACE_METADATA_CLEAR_SCOPE();
 		check(IsInGameThread());
 
@@ -578,7 +568,10 @@ private:
 		FPrecacheData* FindResult = MaterialPSORequestData.Find(Params);
 		if (FindResult && RequestLifecycleID == LifecycleID)
 		{
-			verify(!CheckCompilingPSOs(*FindResult, false /*bBoostPriority*/));
+			verifyf(!CheckCompilingPSOs(*FindResult, false /*bBoostPriority*/),
+				TEXT("CheckCompilingPSOs should not be active: EState=%d, ActivePSOPrecacheRequests.Num()=%d"),
+				(int32)FindResult->State,
+				FindResult->ActivePSOPrecacheRequests.Num());
 		}
 	}
 
@@ -594,10 +587,8 @@ FMaterialPSORequestManager GMaterialPSORequestManager;
 void FMaterialPSOPrecacheCollectionTask::DoTask(ENamedThreads::Type CurrentThread, const FGraphEventRef& MyCompletionGraphEvent)
 {
 	LLM_SCOPE(ELLMTag::PSO);
-#if LLM_ALLOW_ASSETS_TAGS
 	LLM_TAGSET_SCOPE_CLEAR(ELLMTagSet::Assets);
 	LLM_TAGSET_SCOPE_CLEAR(ELLMTagSet::AssetClasses);
-#endif // LLM_ALLOW_ASSETS_TAGS
 	UE_TRACE_METADATA_CLEAR_SCOPE();
 	TRACE_CPUPROFILER_EVENT_SCOPE(FMaterialPSOPrecacheCollectionTask);
 
@@ -608,7 +599,7 @@ void FMaterialPSOPrecacheCollectionTask::DoTask(ENamedThreads::Type CurrentThrea
 	// Make sure task is still relevant
 	if (RequestLifecycleID != GMaterialPSORequestManager.GetLifecycleID())
 	{
-		CollectionGraphEvent->DispatchSubsequents();
+		CollectionGraphEvent->Unlock();
 		MaterialInterface->Reset();
 		return;
 	}
@@ -637,20 +628,18 @@ void FMaterialPSOPrecacheCollectionTask::DoTask(ENamedThreads::Type CurrentThrea
 		for (FPSOPrecacheRequestResult& Result : PrecacheResults)
 		{
 			check(Result.IsValid());
-			CollectionGraphEvent->DontCompleteUntil(Result.AsyncCompileEvent);
+			CollectionGraphEvent->AddPrerequisites(Result.AsyncCompileEvent);
 		}
 	}
-	
-	CollectionGraphEvent->DispatchSubsequents();
+
+	CollectionGraphEvent->Unlock();
 }
 
 void FShaderMapPreloadTask::DoTask(ENamedThreads::Type CurrentThread, const FGraphEventRef& MyCompletionGraphEvent)
 {
 	LLM_SCOPE(ELLMTag::PSO);
-#if LLM_ALLOW_ASSETS_TAGS
 	LLM_TAGSET_SCOPE_CLEAR(ELLMTagSet::Assets);
 	LLM_TAGSET_SCOPE_CLEAR(ELLMTagSet::AssetClasses);
-#endif // LLM_ALLOW_ASSETS_TAGS
 	UE_TRACE_METADATA_CLEAR_SCOPE();
 	TRACE_CPUPROFILER_EVENT_SCOPE(FShaderMapPreloadTask);
 
@@ -660,22 +649,17 @@ void FShaderMapPreloadTask::DoTask(ENamedThreads::Type CurrentThread, const FGra
 	{
 		FGraphEventArray OutCompletionEvents;
 		MaterialShaderMap->GetResource()->PreloadShaderMap(OutCompletionEvents);
-		for (FGraphEventRef Event : OutCompletionEvents)
-		{
-			ShaderPreloadEvents->DontCompleteUntil(Event);
-		}
+		ShaderPreloadEvents->AddPrerequisites(OutCompletionEvents);
 	}
 
-	ShaderPreloadEvents->DispatchSubsequents();
+	ShaderPreloadEvents->Unlock();
 }
 
 void FShaderPreloadCollectionTask::DoTask(ENamedThreads::Type CurrentThread, const FGraphEventRef& MyCompletionGraphEvent)
 {
 	LLM_SCOPE(ELLMTag::PSO);
-#if LLM_ALLOW_ASSETS_TAGS
 	LLM_TAGSET_SCOPE_CLEAR(ELLMTagSet::Assets);
 	LLM_TAGSET_SCOPE_CLEAR(ELLMTagSet::AssetClasses);
-#endif // LLM_ALLOW_ASSETS_TAGS
 	UE_TRACE_METADATA_CLEAR_SCOPE();
 	TRACE_CPUPROFILER_EVENT_SCOPE(FShaderPreloadCollectionTask);
 
@@ -712,13 +696,10 @@ void FShaderPreloadCollectionTask::DoTask(ENamedThreads::Type CurrentThread, con
 		// preloaded yet.
 		FGraphEventArray OutCompletionEvents;
 		Shader.GetResource()->PreloadShader(Shader->GetResourceIndex(), OutCompletionEvents);
-		for (FGraphEventRef Event : OutCompletionEvents)
-		{
-			ShaderPreloadEvents->DontCompleteUntil(Event);
-		}
+		ShaderPreloadEvents->AddPrerequisites(OutCompletionEvents);
 	}
-	
-	ShaderPreloadEvents->DispatchSubsequents();
+
+	ShaderPreloadEvents->Unlock();
 }
 
 void PrecacheMaterialPSOs(const FMaterialInterfacePSOPrecacheParamsList& PSOPrecacheParamsList, TArray<FMaterialPSOPrecacheRequestID>& OutMaterialPSOPrecacheRequestIDs, FGraphEventArray& OutGraphEvents)

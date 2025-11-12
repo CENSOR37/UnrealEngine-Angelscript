@@ -3,8 +3,8 @@
 import { DefaultButton, FontIcon, HoverCard, HoverCardType, IContextualMenuProps, Pivot, PivotItem, PrimaryButton, Spinner, SpinnerSize, Stack, Text, TextField, mergeStyleSets } from '@fluentui/react';
 import { action, makeObservable, observable } from 'mobx';
 import { observer } from 'mobx-react-lite';
-import React, { useState } from 'react';
-import { Link, Navigate, useNavigate, useParams } from 'react-router-dom';
+import React, { useEffect, useState } from 'react';
+import { Link, Navigate, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import backend, { useBackend } from '../backend';
 import { GetJobsTabResponse, GetLabelStateResponse, GetStreamTabResponse, GetTemplateRefResponse, JobData, JobsTabData, LabelOutcome, LabelState, ProjectData, TabStyle } from '../backend/Api';
 import dashboard, { StatusColor } from '../backend/Dashboard';
@@ -14,7 +14,7 @@ import { useWindowSize } from '../base/utilities/hooks';
 import { getHordeStyling } from '../styles/Styles';
 import { getHordeTheme } from '../styles/theme';
 import { BreadcrumbItem, Breadcrumbs } from './Breadcrumbs';
-import { useQuery } from './JobDetailCommon';
+import { useQuery } from "horde/base/utilities/hooks";
 import { JobSearchSimpleModal } from './JobSearchSimple';
 import { JobView } from './JobView';
 import { JobViewAll } from './JobViewAll';
@@ -23,41 +23,6 @@ import { NewBuild } from './NewBuild';
 import { StreamSummary } from './StreamSummary';
 import { TopNav } from './TopNav';
 import { NewBuildV2 } from './build/NewBuildV2';
-
-export const SummaryPage: React.FC = () => {
-
-   return (<Stack tokens={{ padding: 16 }} ><Text variant="mediumPlus">{`Summary Page`}</Text></Stack>);
-};
-
-export const GridView: React.FC = () => {
-
-   return (<Stack tokens={{ padding: 16 }} ><Text variant="mediumPlus">{`Grid View`}</Text></Stack>);
-};
-
-
-export const customClasses = mergeStyleSets({
-   filterBar: {
-      selectors: {
-         '.ms-Button': {
-            paddingLeft: 16,
-            paddingRight: 16,
-            minWidth: 80,
-            height: 32,
-            borderRadius: 2
-         },
-         '.ms-Button-label': {
-            fontFamily: "Horde Open Sans SemiBold !important"
-         }
-      }
-   },
-   raised: {
-      backgroundColor: "#ffffff",
-      boxShadow: "0 0 0 0 rgba(0,0,0,0.132), 0 0 0.9px 0 rgba(0,0,0,0.108)",
-      padding: "25px 12px 25px 30px",
-      margin: 0
-   }
-
-});
 
 type StreamIncemental = {
    streamId: string;
@@ -343,7 +308,10 @@ const StreamViewInner: React.FC = observer(() => {
    const [showOthersPreflights, setShowOthersPreflights] = useState<boolean | undefined>(dashboard.showPreflights);
 
    const [shown, setShown] = useState(query.get("newbuild") ? true : false);
-   const [findJobsShown, setFindJobsShown] = useState(false);
+   const [searchParams] = useSearchParams();
+   const location = useLocation();
+   const searchInURL: boolean = searchParams.has("search");
+   const [findJobsShown, setFindJobsShown] = useState(searchInURL);
 
    const { projectStore } = useBackend();
 
@@ -353,6 +321,12 @@ const StreamViewInner: React.FC = observer(() => {
 
    const stream = projectStore.streamById(streamId);
    const project = stream?.project;
+
+   // Respond to search param even when navigating between search queries within the same route
+   // One consequence being pressing the browser's back button can sometimes close the search modal depending on search state
+   useEffect(() => {
+      setFindJobsShown(searchParams.has("search"));
+   }, [location.search])
 
    //let newBuildVersion: string = query.get("newbuildversion") ? query.get("newbuildversion") : "2";
    const newBuildVersion: string = "2"
@@ -478,7 +452,6 @@ const StreamViewInner: React.FC = observer(() => {
    const vw = Math.max(document.documentElement.clientWidth, window.innerWidth || 0);
 
    const newBuildTab = queryTab?.toLowerCase() === "summary" ? "all" : queryTab;
-   const isSwarmTab = queryTab?.toLowerCase() === "swarm" || queryTab?.toLowerCase() === "presubmit";
    let isIncrementalTab = currentTab?.style === TabStyle.Compact;
 
    const windowWidth = windowSize.width;
@@ -512,7 +485,7 @@ const StreamViewInner: React.FC = observer(() => {
                }
             }
          }} />}
-         {findJobsShown && <JobSearchSimpleModal onClose={() => { setFindJobsShown(false) }} streamIdIn={stream.id} jobTab={currentTab} />}
+         {findJobsShown && <JobSearchSimpleModal onClose={() => { setFindJobsShown(false) }} streamIdIn={stream.id} jobTab={currentTab} autoloadIn={searchInURL} />}
          <Stack horizontal style={{ backgroundColor: hordeTheme.horde.neutralBackground }}>
             <div key={`windowsize_streamview_${windowSize.width}_${windowSize.height}`} style={{ width: (vw / 2 - (1440 / 2)) - 12, flexShrink: 0, backgroundColor: modeColors.background }} />
             <Stack tokens={{ childrenGap: 0 }} styles={{ root: { width: "100%" } }}>
@@ -536,13 +509,13 @@ const StreamViewInner: React.FC = observer(() => {
                      <Stack grow />
                      <Stack horizontal verticalAlign="center" horizontalAlign={"end"} tokens={{ childrenGap: 8 }}>
                         <Stack horizontal tokens={{ childrenGap: 18 }}>
-                           {!isSwarmTab && <DefaultButton
+                           <DefaultButton
                               styles={{ root: { fontFamily: "Horde Open Sans SemiBold !important" } }}
                               text="Search"
                               split={!isSummary}
                               menuProps={!isSummary ? findJobsItems : undefined}
                               onClick={() => setFindJobsShown(true)}
-                           />}
+                           />
                            <PrimaryButton
                               styles={{ root: { fontFamily: "Horde Open Sans SemiBold !important" } }}
                               onClick={() => { setShown(true); }}>

@@ -363,9 +363,9 @@ public:
 	virtual void SetEditRenderType() override { GLandscapeEditRenderMode = ELandscapeEditRenderMode::None | (GLandscapeEditRenderMode & ELandscapeEditRenderMode::BitMaskForMask); }
 	virtual bool SupportsMask() override { return false; }
 
-	virtual ELandscapeToolTargetTypeMask::Type GetSupportedTargetTypes() override
+	virtual ELandscapeToolTargetTypeFlags GetSupportedTargetTypes() override
 	{
-		return ELandscapeToolTargetTypeMask::Visibility;
+		return ELandscapeToolTargetTypeFlags::Visibility;
 	}
 };
 
@@ -543,16 +543,11 @@ class FLandscapeToolStrokeAddComponent : public FLandscapeToolStrokeBase
 public:
 	FLandscapeToolStrokeAddComponent(FEdModeLandscape* InEdMode, FEditorViewportClient* InViewportClient, const FLandscapeToolTarget& InTarget)
 		: Super(InEdMode, InViewportClient, InTarget)
-		, HeightCache(InTarget)
-		, XYOffsetCache(InTarget)
 	{
 	}
 
 	virtual ~FLandscapeToolStrokeAddComponent()
 	{
-		// We flush here so here ~FXYOffsetmapAccessor can safely lock the heightmap data to update bounds
-		HeightCache.Flush();
-		XYOffsetCache.Flush();
 	}
 
 	virtual void Apply(FEditorViewportClient* ViewportClient, FLandscapeBrush* Brush, const ULandscapeEditorObject* UISettings, const TArray<FLandscapeToolInteractorPosition>& InteractorPositions)
@@ -578,22 +573,48 @@ public:
 			int32 ComponentIndexX1, ComponentIndexY1, ComponentIndexX2, ComponentIndexY2;
 			ALandscape::CalcComponentIndicesNoOverlap(X1, Y1, X2, Y2, LandscapeInfo->ComponentSizeQuads, ComponentIndexX1, ComponentIndexY1, ComponentIndexX2, ComponentIndexY2);
 
-			// expand the area by one vertex in each direction to ensure normals are calculated correctly
+			// expand the area by one vertex in each direction to capture the height of the corner vertices these components will attach to
 			X1 -= 1;
 			Y1 -= 1;
 			X2 += 1;
 			Y2 += 1;
 
-			TArray<uint16> Data;
-			TArray<FVector> XYOffsetData;
-			HeightCache.CacheData(X1, Y1, X2, Y2);
-			XYOffsetCache.CacheData(X1, Y1, X2, Y2);
-			HeightCache.GetCachedData(X1, Y1, X2, Y2, Data);
-			bool bHasXYOffset = XYOffsetCache.GetCachedData(X1, Y1, X2, Y2, XYOffsetData);
-
 			UWorld* World = ViewportClient->GetScene()->GetWorld();
 			
-			TArray<ALandscapeProxy*> ModifiedProxies;
+			ALandscape* Landscape = LandscapeInfo->LandscapeActor.Get();
+			check(Landscape != nullptr);
+
+			TMap<FGuid, TArray<uint16>> PersistentEditLayerData;
+			// Copy the persistent edit layer data using FLandscapeHeightCache on the region. That will extrapolate the data for the missing components : 
+			for (const ULandscapeEditLayerBase* LandscapeEditLayer : Landscape->GetEditLayersConst())
+			{
+				check(LandscapeEditLayer != nullptr);
+				if (!LandscapeEditLayer->NeedsPersistentTextures())
+				{
+					continue;
+				}
+
+				TArray<uint16>& Data = PersistentEditLayerData.FindOrAdd(LandscapeEditLayer->GetGuid());
+
+				// No need to copy the persistent textures if they are not manually edited (e.g. fully procedural layers with persistent textures : e.g. the splines layer) :
+				//  those will have a heightmap created and initialized via AddDefaultLayerData but we won't copy any data into it :
+				if (LandscapeEditLayer->SupportsEditingTools())
+				{
+					Data.AddZeroed((1 + X2 - X1) * (1 + Y2 - Y1));
+					// Use FLandscapeEditDataInterface to cache / interpolate the existing edit layer's height data, that allows to use SetShouldDirtyPackage(false)
+					FLandscapeEditDataInterface LandscapeEdit(LandscapeInfo, LandscapeEditLayer->GetGuid(), /*bInUploadTextureChangesToGPU = */false);
+					// Ideally, we wouldn't even need to use FLandscapeEditDataInterface to simply cache the data, since that is intended to mutate the data 
+					//  but it's the class that allows extrapolating the data for missing components... At least, we can force it not to dirty the package when doing so : 
+					LandscapeEdit.SetShouldDirtyPackage(false);
+
+					int32 TempX1 = X1; // GetHeightData overwrites its input min/max x/y
+					int32 TempX2 = X2;
+					int32 TempY1 = Y1;
+					int32 TempY2 = Y2;
+					LandscapeEdit.GetHeightData(TempX1, TempY1, TempX2, TempY2, Data.GetData(), /*Stride = */0);
+				}
+			}
+
 			TArray<ULandscapeComponent*> NewComponents;
 			LandscapeInfo->Modify();
 			ULandscapeSubsystem* LandscapeSubsystem = World->GetSubsystem<ULandscapeSubsystem>();
@@ -618,137 +639,71 @@ public:
 								LandscapeProxy->SubsectionSizeQuads
 							);
 
-							TArray<FColor> HeightData;
-							const int32 ComponentVerts = (LandscapeComponent->SubsectionSizeQuads + 1) * LandscapeComponent->NumSubsections;
-							HeightData.Empty(FMath::Square(ComponentVerts));
-							HeightData.AddZeroed(FMath::Square(ComponentVerts));
-							LandscapeComponent->InitHeightmapData(HeightData, true);
-							LandscapeComponent->UpdateMaterialInstances();
-
+							// Let the component be known to the ULandscapeInfo. This needs to be done before restoring the edit layers data via FLandscapeHeightCache 
 							LandscapeInfo->XYtoComponentMap.Add(FIntPoint(ComponentIndexX, ComponentIndexY), LandscapeComponent);
 							LandscapeInfo->XYtoAddCollisionMap.Remove(FIntPoint(ComponentIndexX, ComponentIndexY));
 
-							ModifiedProxies.AddUnique(LandscapeProxy);
+							// First create the component's final heightmap, it's needed for AddDefaultLayerData... 
+							TArray<FColor> HeightData;
+							const int32 ComponentVerts = (LandscapeComponent->SubsectionSizeQuads + 1) * LandscapeComponent->NumSubsections;
+							HeightData.AddZeroed(FMath::Square(ComponentVerts));
+							LandscapeComponent->InitHeightmapData(HeightData, /*bUpdateCollision = */false);
+
+							// For each layer that needs some persistent height data
+							for (TPair<FGuid, TArray<uint16>> LayerDataPair : PersistentEditLayerData)
+							{
+								const FGuid& LayerGuid = LayerDataPair.Key;
+								TMap<UTexture2D*, UTexture2D*> CreatedTextures;
+								LandscapeComponent->AddDefaultLayerData(LayerGuid, { LandscapeComponent }, CreatedTextures);
+
+								TArray<uint16>& CachedExtrapolatedData = LayerDataPair.Value;
+								if (!CachedExtrapolatedData.IsEmpty())
+								{
+									// Finally, copy our (previously extrapolated) edit layer data onto this new component :
+									FScopedSetLandscapeEditingLayer LayerScope(Landscape, LayerGuid);
+									// We have cached the data for the entire X1, Y1, X2, Y2 region, which is larger than this new component's area so we need
+									//  to extract the component's data into another array : 
+									TArray<uint16> ComponentExtrapolatedCachedData;
+									{
+										const int32 SrcDataStride = X2 - X1 + 1;
+										const int32 DstDataStride = ComponentVerts;
+										ComponentExtrapolatedCachedData.AddZeroed(FMath::Square(ComponentVerts));
+										uint16* DstDataPtr = ComponentExtrapolatedCachedData.GetData();
+										for (int32 Y = ComponentBase.Y; Y < ComponentBase.Y + ComponentVerts; ++Y)
+										{
+											const FIntPoint SrcDataOffset(ComponentBase.X - X1, Y - Y1);
+											check((SrcDataOffset.X >= 0) && (SrcDataOffset.Y >= 0));
+											uint16* SrcDataPtr = CachedExtrapolatedData.GetData() + SrcDataOffset.X + SrcDataOffset.Y * SrcDataStride;
+											check(SrcDataPtr + DstDataStride < SrcDataPtr + SrcDataStride);
+											FMemory::Memcpy(DstDataPtr, SrcDataPtr, DstDataStride * sizeof(uint16));
+											DstDataPtr += DstDataStride;
+										}
+									}
+
+									FLandscapeEditDataInterface LandscapeEdit(LandscapeInfo, LayerGuid);
+									LandscapeEdit.SetHeightData(ComponentBase.X, ComponentBase.Y, ComponentBase.X + ComponentVerts - 1, ComponentBase.Y + ComponentVerts - 1, ComponentExtrapolatedCachedData.GetData(), /*InStride = */0, /*InCalcNormals = */false);
+								}
+							}
+
+							LandscapeComponent->UpdateMaterialInstances();
+							// We need to update the bounds before registering the component, otherwise, the transform verification that are done on register will fail
+							LandscapeComponent->UpdateCachedBounds();
+							LandscapeComponent->UpdateBounds();
+							LandscapeComponent->RegisterComponent();
+							// The collisions will be generated after the edit layers merge readback has been done but we still to create the new collision component here
+							//  so that it's part of the transaction and can be automatically deleted upon undo. UpdateCollisionData handles that :
+							LandscapeComponent->UpdateCollisionData();
 						}
 					}
 				}
 			}
 
-			// Need to register to use general height/xyoffset data update
-			for (int32 Idx = 0; Idx < NewComponents.Num(); Idx++)
-			{
-				NewComponents[Idx]->RegisterComponent();
-			}
-
-			if (bHasXYOffset)
-			{
-				XYOffsetCache.SetCachedData(X1, Y1, X2, Y2, XYOffsetData);
-			}
-			XYOffsetCache.Flush();
-
-			HeightCache.SetCachedData(X1, Y1, X2, Y2, Data);
-			HeightCache.Flush();
-
-			ALandscape* Landscape = LandscapeInfo->LandscapeActor.Get();
-
-			bool bHasLandscapeLayersContent = Landscape && Landscape->HasLayersContent();
-
-			if (bHasLandscapeLayersContent)
-			{
-				check(Landscape != nullptr); // Landscape actor is required if layer system is enabled
-
-				Landscape->RequestLayersInitialization();
-			}
-
-			for (ULandscapeComponent* NewComponent : NewComponents)
-			{
-				if (bHasLandscapeLayersContent)
-				{
-					TArray<ULandscapeComponent*> ComponentsUsingHeightmap;
-					ComponentsUsingHeightmap.Add(NewComponent);
-
-					for (const ULandscapeEditLayerBase* EditLayer : Landscape->GetEditLayersConst())
-					{
-						// Since we do not share heightmap when adding new component, we will provide the required array, but they will only be used for 1 component
-						TMap<UTexture2D*, UTexture2D*> CreatedHeightmapTextures;
-						NewComponent->AddDefaultLayerData(EditLayer->GetGuid(), ComponentsUsingHeightmap, CreatedHeightmapTextures);
-					}
-				}
-
-				// Update Collision
-				NewComponent->UpdateCachedBounds();
-				NewComponent->UpdateBounds();
-				NewComponent->MarkRenderStateDirty();
-
-				if (!bHasLandscapeLayersContent)
-				{
-					ULandscapeHeightfieldCollisionComponent* CollisionComp = NewComponent->GetCollisionComponent();
-					if (CollisionComp && !bHasXYOffset)
-					{
-						CollisionComp->MarkRenderStateDirty();
-						CollisionComp->RecreateCollision();
-					}
-				}
-			}
-
-			// Add/update "add collision" around the newly added components
-			if (!bHasLandscapeLayersContent)
-			{
-				// Top row
-				int32 ComponentIndexY = ComponentIndexY1 - 1;
-				for (int32 ComponentIndexX = ComponentIndexX1 - 1; ComponentIndexX <= ComponentIndexX2 + 1; ++ComponentIndexX)
-				{
-					if (!LandscapeInfo->XYtoComponentMap.FindRef(FIntPoint(ComponentIndexX, ComponentIndexY)))
-					{
-						LandscapeInfo->UpdateAddCollision(FIntPoint(ComponentIndexX, ComponentIndexY));
-					}
-				}
-
-				// Sides
-				for (ComponentIndexY = ComponentIndexY1; ComponentIndexY <= ComponentIndexY2; ++ComponentIndexY)
-				{
-					// Left
-					int32 ComponentIndexX = ComponentIndexX1 - 1;
-					if (!LandscapeInfo->XYtoComponentMap.FindRef(FIntPoint(ComponentIndexX, ComponentIndexY)))
-					{
-						LandscapeInfo->UpdateAddCollision(FIntPoint(ComponentIndexX, ComponentIndexY));
-					}
-
-					// Right
-					ComponentIndexX = ComponentIndexX1 + 1;
-					if (!LandscapeInfo->XYtoComponentMap.FindRef(FIntPoint(ComponentIndexX, ComponentIndexY)))
-					{
-						LandscapeInfo->UpdateAddCollision(FIntPoint(ComponentIndexX, ComponentIndexY));
-					}
-				}
-
-				// Bottom row
-				ComponentIndexY = ComponentIndexY2 + 1;
-				for (int32 ComponentIndexX = ComponentIndexX1 - 1; ComponentIndexX <= ComponentIndexX2 + 1; ++ComponentIndexX)
-				{
-					if (!LandscapeInfo->XYtoComponentMap.FindRef(FIntPoint(ComponentIndexX, ComponentIndexY)))
-					{
-						LandscapeInfo->UpdateAddCollision(FIntPoint(ComponentIndexX, ComponentIndexY));
-					}
-				}
-			}
-
-			for (ALandscapeProxy* ModifiedProxy : ModifiedProxies)
-			{
-				// Make sure the proxy has an appropriate value for bHasLayersContent after this component creation : 
-				ModifiedProxy->UpdateCachedHasLayersContent();
-			}
-
-			if (Landscape)
-			{
-				GEngine->BroadcastOnActorMoved(Landscape);
-			}
+			// We need to invalidate the splines in case there's one that interacts with one of the newly added components : 
+			Landscape->RequestSplineLayerUpdate();
+			Landscape->RequestLayersInitialization();
+			GEngine->BroadcastOnActorMoved(Landscape);
 		}
 	}
-
-protected:
-	FLandscapeHeightCache HeightCache;
-	FLandscapeXYOffsetCache<true> XYOffsetCache;
 };
 
 class FLandscapeToolAddComponent : public FLandscapeToolBase<FLandscapeToolStrokeAddComponent>
@@ -811,13 +766,11 @@ public:
 		{
 			const FColor LineColor = CanToolBeActivated() ? FColor(0, 255, 128) : FColor(255, 0, 64);
 
-			PDI->DrawLine(AddCollision->Corners[0], AddCollision->Corners[3], LineColor, SDPG_Foreground);
 			PDI->DrawLine(AddCollision->Corners[3], AddCollision->Corners[1], LineColor, SDPG_Foreground);
 			PDI->DrawLine(AddCollision->Corners[1], AddCollision->Corners[0], LineColor, SDPG_Foreground);
 
 			PDI->DrawLine(AddCollision->Corners[0], AddCollision->Corners[2], LineColor, SDPG_Foreground);
 			PDI->DrawLine(AddCollision->Corners[2], AddCollision->Corners[3], LineColor, SDPG_Foreground);
-			PDI->DrawLine(AddCollision->Corners[3], AddCollision->Corners[0], LineColor, SDPG_Foreground);
 		}
 	}
 
@@ -1020,7 +973,7 @@ public:
 		TRACE_CPUPROFILER_EVENT_SCOPE(FLandscapeToolStrokeCopy_Apply);
 
 		//ULandscapeInfo* LandscapeInfo = EdMode->CurrentToolTarget.LandscapeInfo;
-		ALandscapeGizmoActiveActor* Gizmo = EdMode->CurrentGizmoActor.Get();
+		ALandscapeGizmoActiveActor* Gizmo = EdMode->UISettings->CurrentGizmoActor.Get();
 		if (LandscapeInfo && Gizmo && Gizmo->GizmoTexture && Gizmo->GetRootComponent())
 		{
 			Gizmo->TargetLandscapeInfo = LandscapeInfo;
@@ -1327,9 +1280,9 @@ public:
 		GLandscapeEditRenderMode |= (this->EdMode && this->EdMode->CurrentToolTarget.LandscapeInfo.IsValid() && this->EdMode->CurrentToolTarget.LandscapeInfo->SelectedRegion.Num()) ? ELandscapeEditRenderMode::SelectRegion : ELandscapeEditRenderMode::SelectComponent;
 	}
 
-	virtual ELandscapeToolTargetTypeMask::Type GetSupportedTargetTypes() override
+	virtual ELandscapeToolTargetTypeFlags GetSupportedTargetTypes() override
 	{
-		return ELandscapeToolTargetTypeMask::FromType(ToolTarget::TargetType);
+		return UE::Landscape::GetLandscapeToolTargetTypeAsFlags(ToolTarget::TargetType);
 	}
 
 	virtual bool BeginTool(FEditorViewportClient* ViewportClient, const FLandscapeToolTarget& InTarget, const FVector& InHitLocation) override
@@ -1377,7 +1330,7 @@ public:
 		TRACE_CPUPROFILER_EVENT_SCOPE(FLandscapeToolStrokePaste_Apply);
 
 		//ULandscapeInfo* LandscapeInfo = EdMode->CurrentToolTarget.LandscapeInfo;
-		ALandscapeGizmoActiveActor* Gizmo = EdMode->CurrentGizmoActor.Get();
+		ALandscapeGizmoActiveActor* Gizmo = EdMode->UISettings->CurrentGizmoActor.Get();
 		// Cache and copy in Gizmo's region...
 		if (LandscapeInfo && Gizmo && Gizmo->GetRootComponent())
 		{
@@ -1393,7 +1346,7 @@ public:
 				int32 LayerInfoIndex = LandscapeInfo->GetLayerInfoIndex(LayerInfo);
 				if (LayerInfoIndex == INDEX_NONE)
 				{
-					LayerInfoIndex = LandscapeInfo->GetLayerInfoIndex(LayerInfo->LayerName);
+					LayerInfoIndex = LandscapeInfo->GetLayerInfoIndex(LayerInfo->GetLayerName());
 					if (LayerInfoIndex != INDEX_NONE)
 					{
 						FLandscapeInfoLayerSettings& LayerSettings = LandscapeInfo->Layers[LayerInfoIndex];
@@ -1658,9 +1611,9 @@ public:
 		bUseGizmoRegion = InbUseGizmoRegion;
 	}
 
-	virtual ELandscapeToolTargetTypeMask::Type GetSupportedTargetTypes() override
+	virtual ELandscapeToolTargetTypeFlags GetSupportedTargetTypes() override
 	{
-		return ELandscapeToolTargetTypeMask::FromType(ToolTarget::TargetType);
+		return UE::Landscape::GetLandscapeToolTargetTypeAsFlags(ToolTarget::TargetType);
 	}
 
 	virtual ELandscapeLayerUpdateMode GetBeginToolContentUpdateFlag() const override { return ELandscapeLayerUpdateMode::Update_All_Editing; }
@@ -1731,7 +1684,7 @@ public:
 	virtual void EnterTool() override
 	{
 		// Make sure gizmo actor is selected
-		ALandscapeGizmoActiveActor* Gizmo = this->EdMode->CurrentGizmoActor.Get();
+		ALandscapeGizmoActiveActor* Gizmo = this->EdMode->UISettings->CurrentGizmoActor.Get();
 		if (Gizmo)
 		{
 			Gizmo->bFollowTerrainHeight = false;
@@ -1742,7 +1695,7 @@ public:
 
 	virtual void ExitTool() override
 	{
-		if (ALandscapeGizmoActiveActor* Gizmo = this->EdMode->CurrentGizmoActor.Get())
+		if (ALandscapeGizmoActiveActor* Gizmo = this->EdMode->UISettings->CurrentGizmoActor.Get())
 		{
 			Gizmo->bFollowTerrainHeight = true;
 		}
@@ -1774,10 +1727,10 @@ void FEdModeLandscape::CopyDataToGizmo()
 	{
 		CopyPasteTool->Copy();
 	}
-	if (CurrentGizmoActor.IsValid())
+	if (UISettings->CurrentGizmoActor.IsValid())
 	{
 		GEditor->SelectNone(false, true);
-		GEditor->SelectActor(CurrentGizmoActor.Get(), true, true, true);
+		GEditor->SelectActor(UISettings->CurrentGizmoActor.Get(), true, true, true);
 	}
 }
 
@@ -1788,10 +1741,10 @@ void FEdModeLandscape::PasteDataFromGizmo()
 	{
 		CopyPasteTool->Paste();
 	}
-	if (CurrentGizmoActor.IsValid())
+	if (UISettings->CurrentGizmoActor.IsValid())
 	{
 		GEditor->SelectNone(false, true);
-		GEditor->SelectActor(CurrentGizmoActor.Get(), true, true, true);
+		GEditor->SelectActor(UISettings->CurrentGizmoActor.Get(), true, true, true);
 	}
 }
 
@@ -2408,9 +2361,9 @@ public:
 		
 		if (EdMode->UISettings->ImportType != ELandscapeImportTransformType::Resample)
 		{
-			if (ALandscapeGizmoActiveActor* GizmoActor = EdMode->CurrentGizmoActor.Get())
+			if (ALandscapeGizmoActiveActor* GizmoActor = EdMode->UISettings->CurrentGizmoActor.Get())
 			{
-				return EdMode->CurrentGizmoActor->GetActorLocation();
+				return EdMode->UISettings->CurrentGizmoActor->GetActorLocation();
 			}	
 		}
 		return MinLocation;
@@ -2443,7 +2396,7 @@ public:
 				FVector LocalPosition(EdMode->UISettings->ImportLandscape_GizmoLocalPosition.X, EdMode->UISettings->ImportLandscape_GizmoLocalPosition.Y, 0.0f);
 				FVector GizmoPosition = LandscapeInfo->GetLandscapeProxy()->LandscapeActorToWorld().TransformPosition(LocalPosition);
 				
-				if (ALandscapeGizmoActiveActor* GizmoActor = EdMode->CurrentGizmoActor.Get())
+				if (ALandscapeGizmoActiveActor* GizmoActor = EdMode->UISettings->CurrentGizmoActor.Get())
 				{
 					GizmoActor->SetActorLocation(GizmoPosition);
 				}
@@ -2480,7 +2433,7 @@ public:
 			// Resample Gizmo can't move
 			if (EdMode && EdMode->UISettings->ImportType != ELandscapeImportTransformType::Resample)
 			{
-				if (ALandscapeGizmoActiveActor* GizmoActor = EdMode->CurrentGizmoActor.Get())
+				if (ALandscapeGizmoActiveActor* GizmoActor = EdMode->UISettings->CurrentGizmoActor.Get())
 				{
 					GEditor->ApplyDeltaToActor(
 						GizmoActor,

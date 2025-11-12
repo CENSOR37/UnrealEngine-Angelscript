@@ -28,9 +28,9 @@
 #include "MassRepresentationSubsystem.h"
 #include "Math/NumericLimits.h"
 
-#if UE_WITH_IRIS
 #include "Net/Iris/ReplicationSystem/ReplicationSystemUtil.h"
-#endif
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(InstancedActorsManager)
 
 DECLARE_DWORD_ACCUMULATOR_STAT(TEXT("Detailed Instance Count"), STAT_DetailedInstanceCount, STATGROUP_InstancedActorsRendering);
 DECLARE_DWORD_ACCUMULATOR_STAT(TEXT("Medium Instance Count"), STAT_MediumInstanceCount, STATGROUP_InstancedActorsRendering);
@@ -219,10 +219,9 @@ AInstancedActorsManager::AInstancedActorsManager()
 	// @todo need default implementation of GUID and set it here via SetSavedActorGUID
 }
 
-#if UE_WITH_IRIS
-void AInstancedActorsManager::BeginReplication()
+void AInstancedActorsManager::OnReplicationStartedForIris(const FOnReplicationStartedParams& Params)
 {
-	Super::BeginReplication();
+	Super::OnReplicationStartedForIris(Params);
 
 	// This actor is configured to use spatial prioritization in Iris. If it's too far from
 	// a player's position it will replicate to their client less frequently. This becomes a 
@@ -235,7 +234,6 @@ void AInstancedActorsManager::BeginReplication()
 	// replicated at the maximum configured frequency.
 	UE::Net::FReplicationSystemUtil::SetStaticPriority(this, 1.0f);
 }
-#endif
 
 void AInstancedActorsManager::BeginPlay()
 {
@@ -288,7 +286,7 @@ void AInstancedActorsManager::OnAddedToSubsystem(UInstancedActorsSubsystem& InIn
 	if (IsValid(InstancedActorSubsystem) && (InstancedActorSubsystem != &InInstancedActorSubsystem))
 	{
 		// we need to unregister from the previous subsystem first
-		DespawnAllEntities();
+		DespawnAllEntities(/*bIsSwitchingSubsystems*/ true);
 		// and let registered modifiers go
 		RemoveAllModifierVolumes();
 		
@@ -379,6 +377,9 @@ void AInstancedActorsManager::InitializeModifyAndSpawnEntities()
 		check(InstanceData);
 		InstanceData->ApplyInstanceDeltas();
 	}
+
+	// Run virtual callback to let inheritors know that we've initialized/modified/spawned entities
+	OnInitializeModifyAndSpawnEntities();
 }
 
 void AInstancedActorsManager::EndPlay(const EEndPlayReason::Type EndPlayReason)
@@ -907,7 +908,7 @@ void AInstancedActorsManager::RuntimeRemoveAllInstances()
 	}
 }
 
-void AInstancedActorsManager::DespawnAllEntities()
+void AInstancedActorsManager::DespawnAllEntities(bool bIsSwitchingSubsystems /*= false*/)
 {
 	// DespawnEntities for all PerActorClassInstanceData
 	if (HasSpawnedEntities())
@@ -915,7 +916,7 @@ void AInstancedActorsManager::DespawnAllEntities()
 		for (TObjectPtr<UInstancedActorsData> InstanceData : PerActorClassInstanceData)
 		{
 			// Reconstruct instance data from Mass then destroy all Mass entities
-			InstanceData->DespawnEntities();
+			InstanceData->DespawnEntities(bIsSwitchingSubsystems);
 		}
 		bHasSpawnedEntities = false;
 	}

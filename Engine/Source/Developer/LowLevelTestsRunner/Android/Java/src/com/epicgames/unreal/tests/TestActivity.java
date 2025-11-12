@@ -12,15 +12,18 @@ import java.io.IOException;
 import java.util.Arrays;
 import java.util.ArrayList;
 
+import androidx.core.app.ActivityCompat;
+
 import android.content.pm.PackageManager;
+import android.Manifest.permission;
 
 public class TestActivity extends Activity {
 	private int testsReturnCode = -1;
-	
+
 	public TestActivity() {
 	}
 
-	public String readCmdLineFrom(String path) {
+	private String readCmdLineFrom(String path) {
 		try {
 			File cmdLineFile = new File(path);
 			FileInputStream cmdLineInputStream = new FileInputStream(cmdLineFile);
@@ -56,7 +59,9 @@ public class TestActivity extends Activity {
 		{
 			String[] PackageNameParts = PackageName.split("\\.");
 			String PackageNameLastPart = PackageNameParts[PackageNameParts.length - 1];
-			String cmdLinePath = "/sdcard/UnrealGame/" + PackageNameLastPart + "/UECommandLine.txt";
+
+			String GamePath = getExternalFilesDir(null).getAbsolutePath() + "/UnrealGame/" + PackageNameLastPart;
+			String cmdLinePath = GamePath + "/UECommandLine.txt";
 
 			String TestCommandLine = readCmdLineFrom(cmdLinePath);
 			String AbsolutePath = getFilesDir().getAbsolutePath() + "/";

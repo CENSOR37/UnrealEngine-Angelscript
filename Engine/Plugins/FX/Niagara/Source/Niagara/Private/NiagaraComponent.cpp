@@ -34,6 +34,12 @@
 #include "PrimitiveUniformShaderParametersBuilder.h"
 #include "NiagaraActor.h"
 
+#if WITH_EDITOR
+#include "INiagaraEditorOnlyDataUtlities.h"
+#include "NiagaraModule.h"
+#include "Modules/ModuleManager.h"
+#endif
+
 #include UE_INLINE_GENERATED_CPP_BY_NAME(NiagaraComponent)
 
 DECLARE_CYCLE_STAT(TEXT("Sceneproxy create (GT)"), STAT_NiagaraCreateSceneProxy, STATGROUP_Niagara);
@@ -48,164 +54,182 @@ DEFINE_LOG_CATEGORY(LogNiagara);
 
 DEFINE_RENDER_COMMAND_PIPE(NiagaraDynamicData, ERenderCommandPipeFlags::None);
 
-static bool GNiagaraParallelGDME = true;
-static FAutoConsoleVariableRef CVarNiagaraParallelGDME(
-	TEXT("fx.Niagara.ParallelGDME"),
-	GNiagaraParallelGDME,
-	TEXT("Allow Niagara to run parallel in GDME."),
-	ECVF_Default
-);
+namespace NiagaraComponentPrivate
+{
+	static bool GParallelGDMEEnabled = true;
+	static FAutoConsoleVariableRef CVarNiagaraParallelGDME(
+		TEXT("fx.Niagara.ParallelGDME"),
+		GParallelGDMEEnabled,
+		TEXT("Allow Niagara to run parallel in GDME."),
+		ECVF_Default
+	);
 
-static int GNiagaraSoloTickEarly = 1;
-static FAutoConsoleVariableRef CVarNiagaraSoloTickEarly(
-	TEXT("fx.Niagara.Solo.TickEarly"),
-	GNiagaraSoloTickEarly,
-	TEXT("When enabled will tick kin the first available tick group."),
-	ECVF_Default
-);
+	static bool GbComponentsEnabled = true;
+	static FAutoConsoleVariableRef CVarNiagaraComponentsEnabled(
+		TEXT("fx.NiagaraComponentsEnabled"),
+		GbComponentsEnabled,
+		TEXT("If false Niagara particle components will not be activated."),
+		ECVF_Default
+	);
 
-static int GNiagaraSoloAllowAsyncWorkToEndOfFrame = 1;
-static FAutoConsoleVariableRef CVarNiagaraSoloAllowAsyncWorkToEndOfFrame(
-	TEXT("fx.Niagara.Solo.AllowAsyncWorkToEndOfFrame"),
-	GNiagaraSoloAllowAsyncWorkToEndOfFrame,
-	TEXT("Allow async work to continue until the end of the frame for solo Niagara instances, if false it will complete within the tick group it started in."),
-	ECVF_Default
-);
+	static int32 GWarnNullAsset = 0;
+	static FAutoConsoleVariableRef CVarNiagaraComponentWarnNullAsset(
+		TEXT("fx.Niagara.ComponentWarnNullAsset"),
+		GWarnNullAsset,
+		TEXT("When enabled we will warn if a NiagaraComponent is activate with a null asset.  This is sometimes useful for tracking down components that can be removed."),
+		ECVF_Default
+	);
 
-static bool GNiagaraAllowDesiredAgeAsync = true;
-static FAutoConsoleVariableRef CVarNiagaraAllowDesiredAgeAsync(
-	TEXT("fx.Niagara.AllowDesiredAgeAsync"),
-	GNiagaraAllowDesiredAgeAsync,
-	TEXT("When enabled Desired Age / Desired Age No Seek tick modes will be allows to run async if we single tick in a frame, multi tick will still run on the game thread."),
-	ECVF_Default
-);
+	static int32 GWarnAsleepCullReaction = 1;
+	static FAutoConsoleVariableRef CVarNiagaraComponentWarnAsleepCullReaction(
+		TEXT("fx.Niagara.ComponentWarnAsleepCullReaction"),
+		GWarnAsleepCullReaction,
+		TEXT("When enabled we will warn if a NiagaraComponent completes naturally but has Asleep mode set for cullreaction."),
+		ECVF_Default
+	);
 
-static bool GbNiagaraComponentsEnabled = true;
-static FAutoConsoleVariableRef CVarNiagaraComponentsEnabled(
-	TEXT("fx.NiagaraComponentsEnabled"),
-	GbNiagaraComponentsEnabled,
-	TEXT("If false Niagara particle components will not be activated."),
-	ECVF_Default
-);
+	static int GForceWaitForCompilationOnActivate = 0;
+	static FAutoConsoleVariableRef CVarNiagaraForceWaitForCompilationOnActivate(
+		TEXT("fx.Niagara.ForceWaitForCompilationOnActivate"),
+		GForceWaitForCompilationOnActivate,
+		TEXT("When a component is activated it will stall waiting for any pending shader compilation."),
+		ECVF_Default
+	);
 
-static int32 GNiagaraComponentWarnNullAsset = 0;
-static FAutoConsoleVariableRef CVarNiagaraComponentWarnNullAsset(
-	TEXT("fx.Niagara.ComponentWarnNullAsset"),
-	GNiagaraComponentWarnNullAsset,
-	TEXT("When enabled we will warn if a NiagaraComponent is activate with a null asset.  This is sometimes useful for tracking down components that can be removed."),
-	ECVF_Default
-);
+	static bool GBoostPSOPrecacheHighest = false;
+	static FAutoConsoleVariableRef CVarNiagaraComponentBoostPSOPrecacheHighest(
+		TEXT("r.PSOPrecache.NiagaraComponentPSOPrecachePriority"),
+		GBoostPSOPrecacheHighest,
+		TEXT("Niagara component PSO precache priority level.\n")
+		TEXT(" 0. Niagara component's PSO precache requests are set to high priority (default)\n")
+		TEXT(" 1. Niagara component's PSO precache requests are set to highest priority"),
+		ECVF_Default
+	);
 
-static int32 GNiagaraComponentWarnAsleepCullReaction = 1;
-static FAutoConsoleVariableRef CVarNiagaraComponentWarnAsleepCullReaction(
-	TEXT("fx.Niagara.ComponentWarnAsleepCullReaction"),
-	GNiagaraComponentWarnAsleepCullReaction,
-	TEXT("When enabled we will warn if a NiagaraComponent completes naturally but has Asleep mode set for cullreaction."),
-	ECVF_Default
-);
-
-static int32 GNiagaraUseFastSetUserParametersToDefaultValues = 1;
-static FAutoConsoleVariableRef CVarNiagaraUseFastSetUserParametersToDefaultValues(
-	TEXT("fx.Niagara.UseFastSetUserParametersToDefaultValues"),
-	GNiagaraUseFastSetUserParametersToDefaultValues,
-	TEXT("When a component is activated we will check the surpession list."),
-	ECVF_Default
-);
-
-static int GNiagaraForceWaitForCompilationOnActivate = 0;
-static FAutoConsoleVariableRef CVarNiagaraForceWaitForCompilationOnActivate(
-	TEXT("fx.Niagara.ForceWaitForCompilationOnActivate"),
-	GNiagaraForceWaitForCompilationOnActivate,
-	TEXT("When a component is activated it will stall waiting for any pending shader compilation."),
-	ECVF_Default
-);
-
-static bool GNiagaraComponentBoostPSOPrecacheHighest = false;
-static FAutoConsoleVariableRef CVarNiagaraComponentBoostPSOPrecacheHighest(
-	TEXT("r.PSOPrecache.NiagaraComponentPSOPrecachePriority"),
-	GNiagaraComponentBoostPSOPrecacheHighest,
-	TEXT("Niagara component PSO precache priority level.\n")
-	TEXT(" 0. Niagara component's PSO precache requests are set to high priority (default)\n")
-	TEXT(" 1. Niagara component's PSO precache requests are set to highest priority"),
-	ECVF_Default
-);
-
-FAutoConsoleCommandWithWorldAndArgs DumpNiagaraComponentsCommand(
-	TEXT("fx.Niagara.DumpComponents"),
-	TEXT("Dump Information about all Niagara Components"),
-	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda(
-		[](const TArray<FString>& Args, UWorld* World)
-		{
-			const bool bFullDump = Args.Contains(TEXT("full"));
-			const bool bAllWorlds = (World == nullptr) || Args.Contains(TEXT("allworlds"));
-			const FString SystemFilter = 
-				[&]() -> FString
-				{
-					static const FString FilterPrefix(TEXT("filter="));
-					for ( const FString& Arg : Args )
-					{
-						if ( Arg.StartsWith(FilterPrefix) )
-						{
-							return Arg.Mid(FilterPrefix.Len());
-						}
-					}
-					return FString();
-				}();
-
-			UE_LOG(LogNiagara, Log, TEXT("=========================== Begin Niagara Dump ==========================="));
-			for (TObjectIterator<UNiagaraComponent> It; It; ++It)
+	static int GCanPreventScalabilityCullingOnPlayerFX = 1;
+	static FAutoConsoleVariableRef CVarNiagaraCanPreventScalabilityCullingOnPlayerFX(
+		TEXT("fx.Niagara.Scalability.CanPreventCullingOnPlayerFX"),
+		GCanPreventScalabilityCullingOnPlayerFX,
+		TEXT("When enabled Niagara can optionally prevent scalability culling on FX linked to the player."),
+		FConsoleVariableDelegate::CreateLambda([](IConsoleVariable* CVar)
 			{
-				UNiagaraComponent* Component = *It;
-				if ( !IsValid(Component) )
-				{
-					continue;
-				}
+				FNiagaraWorldManager::OnRefreshOwnerAllowsScalability();
+			}),
+		ECVF_Default
+	);
 
-				// Filter by world
-				if (!bAllWorlds && (Component->GetWorld() != World) )
-				{
-					continue;
-				}
+	FAutoConsoleCommandWithWorldAndArgs DumpNiagaraComponentsCommand(
+		TEXT("fx.Niagara.DumpComponents"),
+		TEXT("Dump Information about all Niagara Components"),
+		FConsoleCommandWithWorldAndArgsDelegate::CreateLambda(
+			[](const TArray<FString>& Args, UWorld* World)
+			{
+				const bool bFullDump = Args.Contains(TEXT("full"));
+				const bool bAllWorlds = (World == nullptr) || Args.Contains(TEXT("allworlds"));
+				const FString SystemFilter = 
+					[&]() -> FString
+					{
+						static const FString FilterPrefix(TEXT("filter="));
+						for ( const FString& Arg : Args )
+						{
+							if ( Arg.StartsWith(FilterPrefix) )
+							{
+								return Arg.Mid(FilterPrefix.Len());
+							}
+						}
+						return FString();
+					}();
 
-				// Filter by asset name, we allow null assets to continue so we can identify components who are attached but have no valid asset associated with them
-				UNiagaraSystem* NiagaraSystem = Component->GetAsset();
-				if ( !SystemFilter.IsEmpty() )
+				UE_LOG(LogNiagara, Log, TEXT("=========================== Begin Niagara Dump ==========================="));
+				for (TObjectIterator<UNiagaraComponent> It; It; ++It)
 				{
-					if (!NiagaraSystem || !NiagaraSystem->GetName().Contains(SystemFilter) )
+					UNiagaraComponent* Component = *It;
+					if ( !IsValid(Component) )
 					{
 						continue;
 					}
-				}
 
-				if (Component->PoolingMethod == ENCPoolMethod::FreeInPool)
-				{
-					UE_LOG(LogNiagara, Log, TEXT("Component '%s' Asset '%s' Free In Component Pool"), *GetNameSafe(Component), *GetNameSafe(NiagaraSystem));
-				}
-				else
-				{
-					UE_LOG(LogNiagara, Log, TEXT("Component '%s' Asset '%s' Actor '%s' is %s"), *GetNameSafe(Component), *GetNameSafe(NiagaraSystem), *GetNameSafe(Component->GetTypedOuter<AActor>()), Component->IsActive() ? TEXT("Active") : TEXT("Inactive"));
-					if (FNiagaraSystemInstanceControllerPtr SystemInstanceController = Component->GetSystemInstanceController())
+					// Filter by world
+					if (!bAllWorlds && (Component->GetWorld() != World) )
 					{
-						SystemInstanceController->DebugDump(bFullDump);
+						continue;
+					}
+
+					// Filter by asset name, we allow null assets to continue so we can identify components who are attached but have no valid asset associated with them
+					UNiagaraSystem* NiagaraSystem = Component->GetAsset();
+					if ( !SystemFilter.IsEmpty() )
+					{
+						if (!NiagaraSystem || !NiagaraSystem->GetName().Contains(SystemFilter) )
+						{
+							continue;
+						}
+					}
+
+					if (Component->PoolingMethod == ENCPoolMethod::FreeInPool)
+					{
+						UE_LOG(LogNiagara, Log, TEXT("Component '%s' Asset '%s' Free In Component Pool"), *GetNameSafe(Component), *GetNameSafe(NiagaraSystem));
+					}
+					else
+					{
+						UE_LOG(LogNiagara, Log, TEXT("Component '%s' Asset '%s' Actor '%s' is %s"), *GetNameSafe(Component), *GetNameSafe(NiagaraSystem), *GetNameSafe(Component->GetTypedOuter<AActor>()), Component->IsActive() ? TEXT("Active") : TEXT("Inactive"));
+						if (FNiagaraSystemInstanceControllerPtr SystemInstanceController = Component->GetSystemInstanceController())
+						{
+							SystemInstanceController->DebugDump(bFullDump);
+						}
 					}
 				}
+				UE_LOG(LogNiagara, Log, TEXT("=========================== End Niagara Dump ==========================="));
 			}
-			UE_LOG(LogNiagara, Log, TEXT("=========================== End Niagara Dump ==========================="));
-		}
-	)
-);
+		)
+	);
 
-static int GNiagaraCanPreventScalabilityCullingOnPlayerFX = 1;
-static FAutoConsoleVariableRef CVarNiagaraCanPreventScalabilityCullingOnPlayerFX(
-	TEXT("fx.Niagara.Scalability.CanPreventCullingOnPlayerFX"),
-	GNiagaraCanPreventScalabilityCullingOnPlayerFX,
-	TEXT("When enabled Niagara can optionally prevent scalability culling on FX linked to the player."),
-	FConsoleVariableDelegate::CreateLambda([](IConsoleVariable* CVar)
+	static void ForEachComponentInWorld(const TArray<FString>& InArgs, UWorld* World, TFunction<void(UNiagaraComponent*)> Callback)
 	{
-		FNiagaraWorldManager::OnRefreshOwnerAllowsScalability();
-	}),
-	ECVF_Default
-);
+		const FString Command = FString::Join(InArgs, TEXT(" "));
+
+		FString SystemFilter;
+		FParse::Value(*Command, TEXT("filter="), SystemFilter);
+
+		for (TObjectIterator<UNiagaraComponent> It; It; ++It)
+		{
+			UNiagaraComponent* Component = *It;
+			if (!IsValid(Component) || Component->GetWorld() != World || !Component->IsActive() || !Component->GetAsset())
+			{
+				continue;
+			}
+
+			UNiagaraSystem* NiagaraSystem = Component->GetAsset();
+			if (!SystemFilter.IsEmpty() && !NiagaraSystem->GetName().MatchesWildcard(SystemFilter))
+			{
+				continue;
+			}
+
+			Callback(Component);
+		}
+	}
+
+	FAutoConsoleCommandWithWorldAndArgs ReinitializeActiveCommand(
+		TEXT("fx.Niagara.Component.ReinitializeActive"),
+		TEXT("Iterates all activate components and reinitializes them."),
+		FConsoleCommandWithWorldAndArgsDelegate::CreateLambda(
+			[](const TArray<FString>& InArgs, UWorld* World)
+			{
+				ForEachComponentInWorld(InArgs, World, [](UNiagaraComponent* Component) { Component->ReinitializeSystem(); });
+			}
+		)
+	);
+
+	FAutoConsoleCommandWithWorldAndArgs DeactivateActiveCommand(
+		TEXT("fx.Niagara.Component.DeactivateActive"),
+		TEXT("Iterates all activate components and deactivates them."),
+		FConsoleCommandWithWorldAndArgsDelegate::CreateLambda(
+			[](const TArray<FString>& InArgs, UWorld* World)
+			{
+				ForEachComponentInWorld(InArgs, World, [](UNiagaraComponent* Component) { Component->DeactivateImmediate(); });
+			}
+		)
+	);
+}
 
 bool FitsIntoFloat(FVector InValue)
 {
@@ -241,7 +265,7 @@ FNiagaraSceneProxy::FNiagaraSceneProxy(const FNiagaraSceneProxyDesc& Desc)
 	bHasDeformableMesh = false;
 
 	// Optionally enable GDME for Niagara, any caveats are covered below
-	bSupportsParallelGDME = GNiagaraParallelGDME;
+	bSupportsParallelGDME = NiagaraComponentPrivate::GParallelGDMEEnabled;
 
 	// Both GDME and GDRTI call methods such as InitializeVertexBuffersResources(...)
 	// which means GDME and GDRTI can't be called in parallel.
@@ -411,6 +435,14 @@ TUniformBuffer<FPrimitiveUniformShaderParameters>* FNiagaraSceneProxy::GetCustom
 	TUniformBuffer<FPrimitiveUniformShaderParameters>*& CustomUBRef = CustomUniformBuffers.FindOrAdd(KeyHash);
 	if (CustomUBRef == nullptr)
 	{
+#if RHI_RAYTRACING
+		const bool bHasRayTracingRepresentation = IsRayTracingEnabled()
+			? HasRayTracingRepresentation() && IsVisibleInRayTracing()  
+			: HasDistanceFieldRepresentation();
+#else
+		const bool bHasRayTracingRepresentation = HasDistanceFieldRepresentation();
+#endif
+
 		FPrimitiveUniformShaderParametersBuilder UBBuilder = FPrimitiveUniformShaderParametersBuilder()
 			.Defaults()
 				.LocalToWorld(GetLocalToWorld())
@@ -432,7 +464,7 @@ TUniformBuffer<FPrimitiveUniformShaderParameters>* FNiagaraSceneProxy::GetCustom
 				.CastContactShadow(CastsContactShadow())
 				.CastShadow(CastsDynamicShadow())
 				.Holdout(Holdout())
-				.HasDistanceFieldRepresentation(HasDistanceFieldRepresentation())
+				.HasRayTracingRepresentation(bHasRayTracingRepresentation)
 				.HasCapsuleRepresentation(HasDynamicIndirectShadowCasterRepresentation())
 				.UseVolumetricLightmap(bHasPrecomputedVolumetricLightmap)
 				.UseSingleSampleShadowFromStationaryLights(UseSingleSampleShadowFromStationaryLights())
@@ -630,8 +662,8 @@ UNiagaraComponent::UNiagaraComponent(const FObjectInitializer& ObjectInitializer
 	OverrideParameters.SetOwner(this);
 
 	PrimaryComponentTick.bCanEverTick = true;
-	PrimaryComponentTick.TickGroup = GNiagaraSoloTickEarly ? TG_PrePhysics : TG_DuringPhysics;
-	PrimaryComponentTick.EndTickGroup = GNiagaraSoloAllowAsyncWorkToEndOfFrame ? TG_LastDemotable : ETickingGroup(PrimaryComponentTick.TickGroup);
+	PrimaryComponentTick.TickGroup = TG_PrePhysics;
+	PrimaryComponentTick.EndTickGroup = TG_LastDemotable;
 	PrimaryComponentTick.bStartWithTickEnabled = false;
 	PrimaryComponentTick.bAllowTickOnDedicatedServer = false;
 	PrimaryComponentTick.SetTickFunctionEnable(false);
@@ -948,7 +980,8 @@ void UNiagaraComponent::TickComponent(float DeltaSeconds, enum ELevelTick TickTy
 		else if(AgeUpdateMode == ENiagaraAgeUpdateMode::DesiredAge)
 		{
 			float AgeDiff = FMath::Max(DesiredAge, 0.0f) - SystemInstanceController->GetAge();
-			int32 TicksToProcess = 0;
+			bIsSeeking = false;
+
 			if (FMath::Abs(AgeDiff) >= UE_KINDA_SMALL_NUMBER)
 			{
 				if (AgeDiff < 0.0f)
@@ -959,17 +992,17 @@ void UNiagaraComponent::TickComponent(float DeltaSeconds, enum ELevelTick TickTy
 
 				if (SystemInstanceController->GetSoloSystemSimulation().IsValid())
 				{
-					FGraphEventRef CompletionEvent = (GNiagaraAllowDesiredAgeAsync && ThisTickFunction && ThisTickFunction->IsCompletionHandleValid()) ? ThisTickFunction->GetCompletionHandle() : nullptr;
+					FGraphEventRef CompletionEvent = (ThisTickFunction && ThisTickFunction->IsCompletionHandleValid()) ? ThisTickFunction->GetCompletionHandle() : nullptr;
 
 					const bool bFixedTickDelta = Asset->HasFixedTickDelta();
 					const float TickDelta = bFixedTickDelta ? Asset->GetFixedTickDeltaTime() : SeekDelta;
 					if (bLockDesiredAgeDeltaTimeToSeekDelta || AgeDiff > TickDelta)
 					{
 						// If we're locking the delta time to the seek delta, or we need to seek more than a frame, tick the simulation by the seek delta.
-						TicksToProcess = FMath::FloorToInt(AgeDiff / TickDelta);
+						const int32 TicksToProcess = FMath::FloorToInt(AgeDiff / TickDelta);
 						CompletionEvent = TicksToProcess == 1 ? CompletionEvent : nullptr;
 
-						SystemInstanceController->MultiTick(TicksToProcess, TickDelta, MaxSimTime, CompletionEvent);
+						bIsSeeking = SystemInstanceController->MultiTick(TicksToProcess, TickDelta, MaxSimTime, CompletionEvent);
 					}
 					else
 					{
@@ -981,15 +1014,10 @@ void UNiagaraComponent::TickComponent(float DeltaSeconds, enum ELevelTick TickTy
 					}
 				}
 			}
-
-			if (TicksToProcess == 0)
-			{
-				bIsSeeking = false;
-			}
 		}
 		else if (AgeUpdateMode == ENiagaraAgeUpdateMode::DesiredAgeNoSeek)
 		{
-			FGraphEventRef CompletionEvent = (GNiagaraAllowDesiredAgeAsync && ThisTickFunction && ThisTickFunction->IsCompletionHandleValid()) ? ThisTickFunction->GetCompletionHandle() : nullptr;
+			FGraphEventRef CompletionEvent = (ThisTickFunction && ThisTickFunction->IsCompletionHandleValid()) ? ThisTickFunction->GetCompletionHandle() : nullptr;
 
 			int32 MaxForwardFrames = 5; // HACK - for some reason sequencer jumps forwards by multiple frames on pause, so this is being added to allow for FX to stay alive when being controlled by sequencer in the editor.  This should be lowered once that issue is fixed.
 			float AgeDiff = DesiredAge - LastHandledDesiredAge;
@@ -1248,7 +1276,7 @@ void UNiagaraComponent::ActivateInternal(bool bReset /* = false */, bool bIsScal
 		CurrLocalBounds.Init();
 	}
 
-	if (!GbNiagaraComponentsEnabled)
+	if (!NiagaraComponentPrivate::GbComponentsEnabled)
 	{
 		UnregisterWithScalabilityManager();
 		OnSystemComplete(true);
@@ -1261,7 +1289,7 @@ void UNiagaraComponent::ActivateInternal(bool bReset /* = false */, bool bIsScal
 	if (Asset == nullptr)
 	{
 		DestroyInstance();
-		if (GNiagaraComponentWarnNullAsset && !HasAnyFlags(RF_DefaultSubObject | RF_ArchetypeObject | RF_ClassDefaultObject))
+		if (NiagaraComponentPrivate::GWarnNullAsset && !HasAnyFlags(RF_DefaultSubObject | RF_ArchetypeObject | RF_ClassDefaultObject))
 		{
 			UE_LOG(LogNiagara, Warning, TEXT("Failed to activate Niagara Component due to missing or invalid asset! (%s)"), *GetFullName());
 		}
@@ -1302,7 +1330,7 @@ void UNiagaraComponent::ActivateInternal(bool bReset /* = false */, bool bIsScal
 	// In case we're not yet ready to run due to compilation requests, go ahead and keep polling there..
 	if (Asset->HasOutstandingCompilationRequests(true))
 	{
-		if (bWaitForCompilationOnActivate || GNiagaraForceWaitForCompilationOnActivate || GIsAutomationTesting)
+		if (bWaitForCompilationOnActivate || NiagaraComponentPrivate::GForceWaitForCompilationOnActivate || GIsAutomationTesting)
 		{
 			Asset->WaitForCompilationComplete(true);
 		}
@@ -1423,8 +1451,6 @@ void UNiagaraComponent::ActivateInternal(bool bReset /* = false */, bool bIsScal
 
 	DestroyCullProxy();
 
-	Asset->AsyncOptimizeAllScripts();
-
 	// We can't call 'Super::Activate(bReset);' as this will enable the component tick
 	if (bReset || ShouldActivate() == true)
 	{
@@ -1477,8 +1503,8 @@ void UNiagaraComponent::ActivateInternal(bool bReset /* = false */, bool bIsScal
 		else if (SystemInstanceController->IsSolo())
 		{
 			const ETickingGroup SoloTickGroup = SystemInstanceController->CalculateTickGroup();
-			PrimaryComponentTick.TickGroup = FMath::Max(GNiagaraSoloTickEarly ? TG_PrePhysics : TG_DuringPhysics, SoloTickGroup);
-			PrimaryComponentTick.EndTickGroup = GNiagaraSoloAllowAsyncWorkToEndOfFrame ? TG_LastDemotable : ETickingGroup(PrimaryComponentTick.TickGroup);
+			PrimaryComponentTick.TickGroup = FMath::Max(TG_PrePhysics, SoloTickGroup);
+			PrimaryComponentTick.EndTickGroup = TG_LastDemotable;
 
 			// Solo instances require the component tick to be enabled
 			ScopedComponentTickEnabled.bTickEnabled = true;
@@ -1776,7 +1802,14 @@ void UNiagaraComponent::OnSystemComplete(bool bExternalCompletion)
 		DestroyCullProxy();
 
 		//UE_LOG(LogNiagara, Log, TEXT("OnSystemFinished.Broadcast(this);: { %p -  %p - %s"), this, SystemInstance.Get(), *Asset->GetName());
-		OnSystemFinished.Broadcast(this);
+#if WITH_EDITOR
+		// When in the editor do not invoke the system finished delegate if we are reconstrucing blueprint instances as they can have side effects.
+		// For example the finished delegate could destroy the actor, attach / remove components / etc
+		if (!GIsReconstructingBlueprintInstances)
+#endif
+		{
+			OnSystemFinished.Broadcast(this);
+		}
 		//UE_LOG(LogNiagara, Log, TEXT("OnSystemFinished.Broadcast(this);: } %p - %s"), SystemInstance.Get(), *Asset->GetName());
 
 		if (PoolingMethod == ENCPoolMethod::AutoRelease)//Don't release back to the pool if we're completing due to scalability culling.
@@ -1825,7 +1858,7 @@ void UNiagaraComponent::OnSystemComplete(bool bExternalCompletion)
 					//Only trigger warning if we're not being deactivated/completed from the outside and this is a natural completion by the system itself.
 					if (EffectType->CullReaction == ENiagaraCullReaction::DeactivateImmediateResume || EffectType->CullReaction == ENiagaraCullReaction::DeactivateResume)
 					{
-						if (GNiagaraComponentWarnAsleepCullReaction == 1 && GetAsset())
+						if (NiagaraComponentPrivate::GWarnAsleepCullReaction == 1 && GetAsset())
 						{
 							//If we're completing naturally, i.e. we're a burst/non-looping system then we shouldn't be using a mode reactivates the effect.
 							UE_LOG(LogNiagara, Warning, TEXT("Niagara Effect has completed naturally but has an effect type with the \"Asleep\" cull reaction. If an effect like this is culled before it can complete then it could leak into the scalability manager and be reactivated incorrectly. Please verify this is using the correct EffectType.\nComponent:%s\nSystem:%s")
@@ -1885,9 +1918,8 @@ void UNiagaraComponent::DestroyInstanceNotComponent()
 
 void UNiagaraComponent::OnPooledReuse(UWorld* NewWorld)
 {
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	check(IsThisNotNull(this, "UNiagaraComponent::OnPooledReuse") && IsValidChecked(this));
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	check(IsValidChecked(this));
+
 	SetUserParametersToDefaultValues();
 
 	//Need to reset the component's visibility in case it's returned to the pool while marked invisible.
@@ -1918,6 +1950,17 @@ void UNiagaraComponent::OnPooledReuse(UWorld* NewWorld)
 		SystemInstanceController->OnPooledReuse(*NewWorld);
 		SystemInstanceController->SetLastRenderTime(GetLastRenderTime());
 	}
+}
+
+bool UNiagaraComponent::IsActiveForUpdateContext() const
+{
+	return
+		// If we are activate and the execution state is also active (anything else means we were winding down / disabled)
+		(IsActive() && GetRequestedExecutionState() == ENiagaraExecutionState::Active) ||
+		// We were waiting on compilation / DDC request to come back
+		(bAwaitingActivationDueToNotReady && PrimaryComponentTick.IsTickFunctionEnabled()) || 
+		// We are registered with scalabilty, in which case allow it to take control
+		IsRegisteredWithScalabilityManager();
 }
 
 void UNiagaraComponent::OnRegister()
@@ -2389,7 +2432,7 @@ FPrimitiveSceneProxy* UNiagaraComponent::CreateSceneProxy()
 			PrecacheAssetPSOs(Asset);
 		}
 
-		EPSOPrecachePriority PSOPrecachePriority = GNiagaraComponentBoostPSOPrecacheHighest ? EPSOPrecachePriority::Highest : EPSOPrecachePriority::High;
+		EPSOPrecachePriority PSOPrecachePriority = NiagaraComponentPrivate::GBoostPSOPrecacheHighest ? EPSOPrecachePriority::Highest : EPSOPrecachePriority::High;
 		if (CheckPSOPrecachingAndBoostPriority(PSOPrecachePriority) && GetPSOPrecacheProxyCreationStrategy() != EPSOPrecacheProxyCreationStrategy::AlwaysCreate)
 		{
 			UE_LOG(LogNiagara, Verbose, TEXT("Skipping CreateSceneProxy for UNiagaraComponent %s (UNiagaraSystem PSOs are still compiling)"), *GetFullName());
@@ -2468,7 +2511,7 @@ bool UNiagaraComponent::ResolveOwnerAllowsScalability(bool bRegister)
 {
 	bOwnerAllowsScalabiltiy = true;
 	
-	if(GNiagaraCanPreventScalabilityCullingOnPlayerFX && Asset && Asset->AllowScalabilityForLocalPlayerFX() == false)
+	if(NiagaraComponentPrivate::GCanPreventScalabilityCullingOnPlayerFX && Asset && Asset->AllowScalabilityForLocalPlayerFX() == false)
 	{
 		bOwnerAllowsScalabiltiy = IsLocalPlayerEffect() == false;
 	}	
@@ -2898,6 +2941,85 @@ void UNiagaraComponent::SetVariableTextureRenderTarget(FName InVariableName, UTe
 #endif
 }
 
+bool UNiagaraComponent::GetVariableBool(FName InVariableName, bool& bIsValid) const
+{
+	const FNiagaraVariableBase Variable(FNiagaraTypeDefinition::GetBoolDef(), InVariableName);
+	TOptional<FNiagaraBool> Value = OverrideParameters.GetParameterOptionalValue<FNiagaraBool>(Variable);
+	bIsValid = Value.IsSet();
+	return Value.Get(FNiagaraBool::False).GetValue();
+}
+
+int32 UNiagaraComponent::GetVariableInt(FName InVariableName, bool& bIsValid) const
+{
+	const FNiagaraVariableBase Variable(FNiagaraTypeDefinition::GetIntDef(), InVariableName);
+	TOptional<int32> Value = OverrideParameters.GetParameterOptionalValue<int32>(Variable);
+	bIsValid = Value.IsSet();
+	return Value.Get(0);
+}
+
+float UNiagaraComponent::GetVariableFloat(FName InVariableName, bool& bIsValid) const
+{
+	const FNiagaraVariableBase Variable(FNiagaraTypeDefinition::GetFloatDef(), InVariableName);
+	TOptional<float> Value = OverrideParameters.GetParameterOptionalValue<float>(Variable);
+	bIsValid = Value.IsSet();
+	return Value.Get(0.0f);
+}
+
+FVector2D UNiagaraComponent::GetVariableVec2(FName InVariableName, bool& bIsValid) const
+{
+	const FNiagaraVariableBase Variable(FNiagaraTypeDefinition::GetVec2Def(), InVariableName);
+	TOptional<FVector2f> Value = OverrideParameters.GetParameterOptionalValue<FVector2f>(Variable);
+	bIsValid = Value.IsSet();
+	return FVector2D(Value.Get(FVector2f::ZeroVector));
+}
+
+FVector UNiagaraComponent::GetVariableVec3(FName InVariableName, bool& bIsValid) const
+{
+	const FNiagaraVariableBase Variable(FNiagaraTypeDefinition::GetVec3Def(), InVariableName);
+	TOptional<FVector3f> Value = OverrideParameters.GetParameterOptionalValue<FVector3f>(Variable);
+	bIsValid = Value.IsSet();
+	return FVector(Value.Get(FVector3f::ZeroVector));
+}
+
+FVector4 UNiagaraComponent::GetVariableVec4(FName InVariableName, bool& bIsValid) const
+{
+	const FNiagaraVariableBase Variable(FNiagaraTypeDefinition::GetVec4Def(), InVariableName);
+	TOptional<FVector4f> Value = OverrideParameters.GetParameterOptionalValue<FVector4f>(Variable);
+	bIsValid = Value.IsSet();
+	return FVector4(Value.Get(FVector4f::Zero()));
+}
+
+FVector UNiagaraComponent::GetVariablePosition(FName InVariableName, bool& bIsValid) const
+{
+	const FVector* Position = OverrideParameters.GetPositionParameterValue(InVariableName);
+	bIsValid = Position != nullptr;
+	return Position ? *Position : FVector::ZeroVector;
+}
+
+FLinearColor UNiagaraComponent::GetVariableColor(FName InVariableName, bool& bIsValid) const
+{
+	const FNiagaraVariableBase Variable(FNiagaraTypeDefinition::GetColorDef(), InVariableName);
+	TOptional<FLinearColor> Value = OverrideParameters.GetParameterOptionalValue<FLinearColor>(Variable);
+	bIsValid = Value.IsSet();
+	return Value.Get(FLinearColor::White);
+}
+
+FQuat UNiagaraComponent::GetVariableQuat(FName InVariableName, bool& bIsValid) const
+{
+	const FNiagaraVariableBase Variable(FNiagaraTypeDefinition::GetQuatDef(), InVariableName);
+	TOptional<FQuat4f> Value = OverrideParameters.GetParameterOptionalValue<FQuat4f>(Variable);
+	bIsValid = Value.IsSet();
+	return FQuat(Value.Get(FQuat4f::Identity));
+}
+
+FMatrix UNiagaraComponent::GetVariableMatrix(FName InVariableName, bool& bIsValid) const
+{
+	const FNiagaraVariableBase Variable(FNiagaraTypeDefinition::GetMatrix4Def(), InVariableName);
+	TOptional<FMatrix44f> Value = OverrideParameters.GetParameterOptionalValue<FMatrix44f>(Variable);
+	bIsValid = Value.IsSet();
+	return FMatrix(Value.Get(FMatrix44f::Identity));
+}
+
 void FixInvalidUserParameters(FNiagaraUserRedirectionParameterStore& ParameterStore)
 {
 	static const FString UserPrefix = FNiagaraConstants::UserNamespace.ToString() + TEXT(".");
@@ -2993,10 +3115,14 @@ void UNiagaraComponent::Serialize(FStructuredArchive::FRecord Record)
 
 		// Check the the event handler here as well as in post load since post load isn't always called due to how components are managed when spawning
 		// actors with templates.
-		if (Asset != nullptr && AssetExposedParametersChangedHandle.IsValid() == false)
+		// When called from the loader, we know postload is going to be called, so avoid race conditions on the delegate by avoiding registering to it while in the loader.
+		if (!IsInAsyncLoadingThread() && !IsInParallelLoadingThread())
 		{
-			AssetExposedParametersChangedHandle = Asset->GetExposedParameters().AddOnChangedHandler(
-				FNiagaraParameterStore::FOnChanged::FDelegate::CreateUObject(this, &UNiagaraComponent::AssetExposedParametersChanged));
+			if (Asset != nullptr && AssetExposedParametersChangedHandle.IsValid() == false)
+			{
+				AssetExposedParametersChangedHandle = Asset->GetExposedParameters().AddOnChangedHandler(
+					FNiagaraParameterStore::FOnChanged::FDelegate::CreateUObject(this, &UNiagaraComponent::AssetExposedParametersChanged));
+			}
 		}
 	}
 #endif
@@ -3222,6 +3348,7 @@ void UNiagaraComponent::PostEditChangeProperty(FPropertyChangedEvent& PropertyCh
 		PropertyName = PropertyChangedEvent.Property->GetFName();
 	}
 
+	bool bNeedsReinitialize = true;
 	if (PropertyName == GET_MEMBER_NAME_CHECKED(UNiagaraComponent, Asset))
 	{
 		SynchronizeWithSourceSystem();
@@ -3234,14 +3361,23 @@ void UNiagaraComponent::PostEditChangeProperty(FPropertyChangedEvent& PropertyCh
 	else if(PropertyName == GET_MEMBER_NAME_CHECKED(UNiagaraComponent, OverrideParameters))
 	{
 		SynchronizeWithSourceSystem();
+
+		INiagaraModule& NiagaraModule = FModuleManager::GetModuleChecked<INiagaraModule>("Niagara");
+		bNeedsReinitialize = NiagaraModule.GetEditorOnlyDataUtilities().GetResetSimulationOnParameterChange();
 	}
 	else if (PropertyName == GET_MEMBER_NAME_CHECKED(UNiagaraComponent, TemplateParameterOverrides) ||
 		PropertyName == GET_MEMBER_NAME_CHECKED(UNiagaraComponent, InstanceParameterOverrides))
 	{
 		ApplyOverridesToParameterStore();
+
+		INiagaraModule& NiagaraModule = FModuleManager::GetModuleChecked<INiagaraModule>("Niagara");
+		bNeedsReinitialize = NiagaraModule.GetEditorOnlyDataUtilities().GetResetSimulationOnParameterChange();
 	}
 	
-	ReinitializeSystem();
+	if (bNeedsReinitialize)
+	{
+		ReinitializeSystem();
+	}
 	
 	Super::PostEditChangeProperty(PropertyChangedEvent);
 }
@@ -3262,56 +3398,48 @@ void UNiagaraComponent::SetUserParametersToDefaultValues()
 		return;
 	}
 
-	if (GNiagaraUseFastSetUserParametersToDefaultValues)
+	const FNiagaraUserRedirectionParameterStore& SourceUserParameterStore = Asset->GetExposedParameters();
+	TArrayView<const FNiagaraVariableWithOffset> DestParameters = OverrideParameters.ReadParameterVariables();
+
+	TArray<FNiagaraVariableBase, TInlineAllocator<8>> ParametersToRemove;
+	bool bInterfacesChanged = false;
+
+	for (int32 i=0; i < DestParameters.Num(); ++i)
 	{
-		const FNiagaraUserRedirectionParameterStore& SourceUserParameterStore = Asset->GetExposedParameters();
-		TArrayView<const FNiagaraVariableWithOffset> DestParameters = OverrideParameters.ReadParameterVariables();
-
-		TArray<FNiagaraVariableBase, TInlineAllocator<8>> ParametersToRemove;
-		bool bInterfacesChanged = false;
-
-		for (int32 i=0; i < DestParameters.Num(); ++i)
+		const FNiagaraVariableWithOffset& DestParameter = DestParameters[i];
+		const int32 DestIndex = DestParameter.Offset;
+		const int32 SourceIndex = SourceUserParameterStore.IndexOf(DestParameter);
+		if (SourceIndex != INDEX_NONE)
 		{
-			const FNiagaraVariableWithOffset& DestParameter = DestParameters[i];
-			const int32 DestIndex = DestParameter.Offset;
-			const int32 SourceIndex = SourceUserParameterStore.IndexOf(DestParameter);
-			if (SourceIndex != INDEX_NONE)
+			if (DestParameter.IsDataInterface())
 			{
-				if (DestParameter.IsDataInterface())
-				{
-					check(OverrideParameters.GetDataInterface(DestIndex) != nullptr);
-					SourceUserParameterStore.GetDataInterface(SourceIndex)->CopyTo(OverrideParameters.GetDataInterface(DestIndex));
-					bInterfacesChanged = true;
-				}
-				else if (DestParameter.IsUObject())
-				{
-					OverrideParameters.SetUObject(SourceUserParameterStore.GetUObject(SourceIndex), DestIndex);
-				}
-				else
-				{
-					OverrideParameters.SetParameterData(SourceUserParameterStore.GetParameterData(SourceIndex, DestParameter.GetType()), DestIndex, DestParameter.GetSizeInBytes());
-				}
+				check(OverrideParameters.GetDataInterface(DestIndex) != nullptr);
+				SourceUserParameterStore.GetDataInterface(SourceIndex)->CopyTo(OverrideParameters.GetDataInterface(DestIndex));
+				bInterfacesChanged = true;
+			}
+			else if (DestParameter.IsUObject())
+			{
+				OverrideParameters.SetUObject(SourceUserParameterStore.GetUObject(SourceIndex), DestIndex);
 			}
 			else
 			{
-				ParametersToRemove.Add(DestParameter);
+				OverrideParameters.SetParameterData(SourceUserParameterStore.GetParameterData(SourceIndex, DestParameter.GetType()), DestIndex, DestParameter.GetSizeInBytes());
 			}
 		}
-
-		for (const FNiagaraVariableBase& ParameterToRemove : ParametersToRemove)
+		else
 		{
-			OverrideParameters.RemoveParameter(ParameterToRemove);
-		}
-
-		if (bInterfacesChanged)
-		{
-			OverrideParameters.OnInterfaceChange();
+			ParametersToRemove.Add(DestParameter);
 		}
 	}
-	else
+
+	for (const FNiagaraVariableBase& ParameterToRemove : ParametersToRemove)
 	{
-		OverrideParameters.Empty(false);
-		CopyParametersFromAsset();
+		OverrideParameters.RemoveParameter(ParameterToRemove);
+	}
+
+	if (bInterfacesChanged)
+	{
+		OverrideParameters.OnInterfaceChange();
 	}
 
 	OverrideParameters.Rebind();
@@ -3376,9 +3504,11 @@ void UNiagaraComponent::EnsureOverrideParametersConsistent() const
 			if (Key.IsDataInterface())
 			{
 				const UNiagaraDataInterface* ActualDI = OverrideParameters.GetDataInterface(Key);
-				if (ActualDI != nullptr)
+				const UNiagaraDataInterface* VariantDI = OverrideValue.GetDataInterface();
+				if (ActualDI != nullptr && VariantDI != nullptr)
 				{
-					ensureAlways(OverrideValue.GetDataInterface()->Equals(ActualDI));
+					// Null DIs are logged elsewhere so we don't need to raise the issue here also
+					ensureAlways(VariantDI->Equals(ActualDI));
 				}
 			}
 			else if (Key.IsUObject())
@@ -3632,14 +3762,17 @@ void UNiagaraComponent::SynchronizeWithSourceSystem()
 #if WITH_EDITORONLY_DATA
 		OverrideParameters.Empty();
 		EditorOverridesValue_DEPRECATED.Empty();
-		
+		CacheAndClearEditorParameterOverrides();
+
 		OnSynchronizedWithAssetParametersDelegate.Broadcast();
 #endif
 		return;
 	}
 
 #if WITH_EDITOR
+	CacheAndClearEditorParameterOverrides();
 	CopyParametersFromAsset();
+	CopyCachedEditorParameterOverrides();
 	ApplyOverridesToParameterStore();
 #endif
 
@@ -3737,11 +3870,11 @@ void UNiagaraComponent::FixInvalidUserParameterOverrideData()
 			UNiagaraDataInterface* DataInterface = OverrideParameters.GetDataInterface(ExistingVar);
 			if (DataInterface == nullptr)
 			{
-				UE_LOG(LogNiagara, Log, TEXT("ParameterStore has null data interface '%s' for variable '%s', making a default."), *ExistingVar.GetType().GetClass()->GetName(), *ExistingVar.GetName().ToString());
+				UE_LOG(LogNiagara, Log, TEXT("ParameterStore has null data interface '%s' for variable '%s' asset '%s', making a default."), *ExistingVar.GetType().GetClass()->GetName(), *ExistingVar.GetName().ToString(), *GetNameSafe(Asset));
 			}
 			else if (DataInterface->GetClass() != ExistingVar.GetType().GetClass())
 			{
-				UE_LOG(LogNiagara, Log, TEXT("ParameterStore has invalid type '%s' data interface '%s' for variable '%s', making a default."), *DataInterface->GetClass()->GetName(), *ExistingVar.GetType().GetClass()->GetName(), *ExistingVar.GetName().ToString());
+				UE_LOG(LogNiagara, Log, TEXT("ParameterStore has invalid type '%s' data interface '%s' for variable '%s' asset '%s', making a default."), *DataInterface->GetClass()->GetName(), *ExistingVar.GetType().GetClass()->GetName(), *ExistingVar.GetName().ToString(), *GetNameSafe(Asset));
 				DataInterface = nullptr;
 			}
 
@@ -3938,11 +4071,70 @@ FNiagaraVariant UNiagaraComponent::GetCurrentParameterValue(const FNiagaraVariab
 	return FNiagaraVariant(DataValue);
 }
 
+void UNiagaraComponent::CacheAndClearEditorParameterOverrides()
+{
+	auto CacheOverrides = [](const TMap<FNiagaraVariableBase, FNiagaraVariant>& SourceOverrides, TMap<FNiagaraVariableBase, FNiagaraVariant>& CacheOverrides)
+	{
+		for (const TPair<FNiagaraVariableBase, FNiagaraVariant>& SourcePair : SourceOverrides)
+		{
+			CacheOverrides.FindOrAdd(SourcePair.Key) = SourcePair.Value;
+		}
+	};
+	if (IsTemplate())
+	{
+		CacheOverrides(TemplateParameterOverrides, TemplateParameterOverridesCache);
+		TemplateParameterOverrides.Empty();
+	}
+	else
+	{
+		CacheOverrides(InstanceParameterOverrides, InstanceParameterOverridesCache);
+		InstanceParameterOverrides.Empty();
+	}
+}
+
+void UNiagaraComponent::CopyCachedEditorParameterOverrides()
+{
+	auto UpdateOverridesFromCache = [](const TArrayView<const FNiagaraVariableWithOffset>& OverrideParameterVariables, const TMap<FNiagaraVariableBase, FNiagaraVariant>& CacheOverrides, TMap<FNiagaraVariableBase, FNiagaraVariant>& TargetOverrides)
+	{
+		for (const FNiagaraVariableWithOffset& OverrideParameterVariable : OverrideParameterVariables)
+		{
+			const FNiagaraVariant* CachedOverrideValue = CacheOverrides.Find(OverrideParameterVariable);
+			if (CachedOverrideValue != nullptr)
+			{
+				if (TargetOverrides.Contains(OverrideParameterVariable) == false)
+				{
+					TargetOverrides.Add(OverrideParameterVariable, *CachedOverrideValue);
+				}
+			}
+		}
+	};
+	TArrayView<const FNiagaraVariableWithOffset> OverrideParameterVariables = OverrideParameters.ReadParameterVariables();
+	if (IsTemplate())
+	{
+		UpdateOverridesFromCache(OverrideParameterVariables, TemplateParameterOverridesCache, TemplateParameterOverrides);
+	}
+	else
+	{
+		UpdateOverridesFromCache(OverrideParameterVariables, InstanceParameterOverridesCache, InstanceParameterOverrides);
+	}
+}
+
 void UNiagaraComponent::SetOverrideParameterStoreValue(const FNiagaraVariableBase& InKey, const FNiagaraVariant& InValue)
 {
 	if (InKey.IsDataInterface())
 	{
 		UNiagaraDataInterface* OriginalDI = InValue.GetDataInterface();
+		if (OriginalDI == nullptr)
+		{
+			// There is an edge case where the data interface inside FNiagaraVariant has been garbage collected, it's unclear on a consistent repro right now.
+			// Rather than crashing make a default and log a warning for investigation (see UE-314893).
+			UClass* DataInterfaceClass = InKey.GetType().GetClass();
+			check(DataInterfaceClass);
+			UE_LOG(LogNiagara, Log, TEXT("SetOverrideParameterStoreValue has null data interface '%s' for variable '%s' asset '%s', making a default."), *DataInterfaceClass->GetName(), *InKey.GetName().ToString(), *GetNameSafe(Asset));
+
+			const EObjectFlags DataInterfaceObjectFlags = UNiagaraDataInterface::BuildObjectFlagsForOwner(this, RF_Transactional);
+			OriginalDI = NewObject<UNiagaraDataInterface>(this, DataInterfaceClass, NAME_None, DataInterfaceObjectFlags);
+		}
 		UNiagaraDataInterface* DuplicatedDI = DuplicateObject(OriginalDI, this);
 		OverrideParameters.SetDataInterface(DuplicatedDI, InKey);
 		DuplicatedDI->SetUsedWithCPUScript(OriginalDI->IsUsedWithCPUScript());
@@ -4015,10 +4207,12 @@ void UNiagaraComponent::RemoveParameterOverride(const FNiagaraVariableBase& InKe
 	if (!IsTemplate())
 	{
 		InstanceParameterOverrides.Remove(UserVariable);
+		InstanceParameterOverridesCache.Remove(UserVariable);
 	}
 	else
 	{
 		TemplateParameterOverrides.Remove(UserVariable);
+		TemplateParameterOverridesCache.Remove(UserVariable);
 
 		// we are an archetype, but check if we have an archetype and inherit the value from there
 		const UNiagaraComponent* Archetype = Cast<UNiagaraComponent>(GetArchetype());
@@ -4130,7 +4324,7 @@ void UNiagaraComponent::SetPreviewLODDistance(bool bInEnablePreviewLODDistance, 
 	{
 		if (bEnablePreviewLODDistance)
 		{
-			SystemInstanceController->SetLODDistance(PreviewLODDistance, InPreviewLODDistance, true);
+			SystemInstanceController->SetLODDistance(PreviewLODDistance, InPreviewMaxDistance, true);
 		}
 		else
 		{

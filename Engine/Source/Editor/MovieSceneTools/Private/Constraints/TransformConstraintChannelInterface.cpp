@@ -61,8 +61,18 @@ bool ITransformConstraintChannelInterface::CanAddKey(const FMovieSceneConstraint
 	const TArrayView<const FFrameNumber> Times = ChannelData.GetTimes();
 	if (Times.IsEmpty())
 	{
-		ActiveValue = true;
+		ActiveValue = !InActiveChannel.IsInfinite();
 		return true;
+	}
+
+	if (const TOptional<bool> OptDefault = InActiveChannel.GetDefault())
+	{
+		const TArrayView<const bool> Values = ChannelData.GetValues();
+		if (InTime < Times[0] && !Values[0])
+		{
+			ActiveValue = OptDefault && *OptDefault;
+			return true;
+		}
 	}
 	
 	InActiveChannel.Evaluate(InTime, ActiveValue);
@@ -71,30 +81,38 @@ bool ITransformConstraintChannelInterface::CanAddKey(const FMovieSceneConstraint
 	return true;
 }
 
-void ITransformConstraintChannelInterface::CleanDuplicates(FMovieSceneConstraintChannel& InOutActiveChannel,
-	const FFrameNumber& InTime, const bool InValueToClean, TArray<FFrameNumber>& OutTimesRemoved)
+void ITransformConstraintChannelInterface::CleanDuplicates(FMovieSceneConstraintChannel& InOutActiveChannel, TArray<FFrameNumber>& OutTimesRemoved)
 {
 	TMovieSceneChannelData<bool> ChannelData = InOutActiveChannel.GetData();
 	const TArrayView<const FFrameNumber> Times = ChannelData.GetTimes();
-	if (Times.IsEmpty())
+	const TArrayView<const bool> ActiveValues = ChannelData.GetValues();
+
+	const int32 NumTimes = Times.Num();
+	if (NumTimes == 0 || ActiveValues.Num() != NumTimes)
 	{
 		return;
 	}
-	
-	const int32 Index = Times.Find(InTime);
-	const int32 NextTimeIndex = Algo::UpperBound(Times, InTime);
-	
-	if (NextTimeIndex != Index && Times.IsValidIndex(NextTimeIndex))
-	{
-		bool NextValue = false;
-		InOutActiveChannel.Evaluate(Times[NextTimeIndex], NextValue);
-		if (NextValue == InValueToClean)
-		{
-			OutTimesRemoved.Add(Times[NextTimeIndex]);
 
-			//same value so delete
-			ChannelData.RemoveKey(NextTimeIndex);
+	if (NumTimes > 1)
+	{
+		for (int32 Index = NumTimes-1; Index >= 1; --Index)
+		{
+			// no need to keep consecutive values if they are similar
+			if (ActiveValues[Index] == ActiveValues[Index-1])
+			{
+				OutTimesRemoved.Add(Times[Index]);
+				ChannelData.RemoveKey(Index);
+			}
 		}
+	}
+
+	// no need to keep single inactive key
+	const TOptional<bool> OptDefault = InOutActiveChannel.GetDefault();
+	const bool bIsDefaultTrue = OptDefault && *OptDefault;
+	if (!ActiveValues[0] && !bIsDefaultTrue)
+	{
+		OutTimesRemoved.Add(Times[0]);
+		ChannelData.RemoveKey(0);
 	}
 }
 
@@ -177,12 +195,11 @@ void ITransformConstraintChannelInterface::UnregisterConstraints(IMovieSceneCons
 		return;
 	}
 
-	FConstraintsManagerController& Controller = FConstraintsManagerController::Get(InWorld);
 	for (const FConstraintAndActiveChannel& ConstraintAndActiveChannel : Constraints)
 	{
 		if (UTickableConstraint* Constraint = ConstraintAndActiveChannel.GetConstraint())
 		{
-			Controller.UnregisterConstraint(Constraint);
+			FConstraintsManagerController::Get(InWorld).UnregisterConstraint(Constraint);
 		}
 	}		
 }

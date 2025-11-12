@@ -10,6 +10,12 @@
 #include "OnlineSubsystemUtils.h"
 #include "Engine/LocalPlayer.h"
 
+#include "Online/OnlineServices.h"
+#include "Online/PresenceOSSAdapter.h"
+#include "OnlineFramework/CommonAccount.h"
+#include "OnlineFramework/CommonAccountUtils.h"
+#include "OnlineFramework/CommonConfig.h"
+
 #include UE_INLINE_GENERATED_CPP_BY_NAME(SocialToolkit)
 
 #if WITH_EDITOR
@@ -279,6 +285,34 @@ const FOnlineUserPresence* USocialToolkit::GetPresenceInfo(ESocialSubsystem Subs
 	return nullptr;
 }
 
+const UE::Online::TOnlineResult<UE::Online::FGetCachedPresence> USocialToolkit::GetPresenceInfoV2(ESocialSubsystem SubsystemType) const
+{
+	using namespace UE::Online;
+	using namespace UE::OnlineFramework;
+
+	TOnlineResult<FGetCachedPresence> Result(Errors::NotFound());
+
+	FCommonConfig CommonConfig(this);
+	if (IOnlineServicesPtr OnlineServices = CommonConfig.GetServices(USocialManager::GetPresenceFrameworkInstance()))
+	{
+		FUniqueNetIdRepl LocalUserNetId = GetLocalUserNetId(SubsystemType);
+		if(LocalUserNetId.IsValid())
+		{
+			if (const FCommonAccountPtr LocalUserCommonAccountPtr = GetCommonAccountFromV1(CommonConfig, LocalUserNetId->AsShared(), GetFirstFrameworkInstanceName(LocalUserNetId)))
+			{
+				FAccountId LocalUserAccountId = LocalUserCommonAccountPtr->GetId(USocialManager::GetPresenceFrameworkInstance());
+
+				if (IPresencePtr Presence = OnlineServices->GetPresenceInterface())
+				{
+					Result = Presence->GetCachedPresence({ LocalUserAccountId, LocalUserAccountId });
+				}
+			}
+		}
+	}
+
+	return Result;
+}
+
 void USocialToolkit::SetLocalUserOnlineState(EOnlinePresenceState::Type OnlineState)
 {
 	if (IOnlineSubsystem* PrimaryOss = GetSocialOss(ESocialSubsystem::Primary))
@@ -287,13 +321,42 @@ void USocialToolkit::SetLocalUserOnlineState(EOnlinePresenceState::Type OnlineSt
 		 FUniqueNetIdRepl LocalUserId = GetLocalUserNetId(ESocialSubsystem::Primary);
 		 if (PresenceInterface.IsValid() && LocalUserId.IsValid())
 		 {
-			 TSharedPtr<FOnlineUserPresence> CurrentPresence;
-			 PresenceInterface->GetCachedPresence(*LocalUserId, CurrentPresence);
-
 			 FOnlinePresenceSetPresenceParameters NewStatus;
 			 NewStatus.State = OnlineState;
 			 PresenceInterface->SetPresence(*LocalUserId, MoveTemp(NewStatus));
 		 }
+	}
+}
+
+void USocialToolkit::SetLocalUserOnlineStateV2(UE::Online::EUserPresenceStatus OnlineState)
+{
+	using namespace UE::Online;
+	using namespace UE::OnlineFramework;
+	
+	FCommonConfig CommonConfig(this);
+	if (IOnlineServicesPtr OnlineServices = CommonConfig.GetServices(USocialManager::GetPresenceFrameworkInstance()))
+	{
+		FUniqueNetIdRepl LocalUserNetId = GetLocalUserNetId(ESocialSubsystem::Primary);
+		if(LocalUserNetId.IsValid())
+		{
+			if (const FCommonAccountPtr LocalUserCommonAccountPtr = GetCommonAccountFromV1(CommonConfig, LocalUserNetId->AsShared(), GetFirstFrameworkInstanceName(LocalUserNetId)))
+			{
+				if(FAccountId LocalUserAccountId = LocalUserCommonAccountPtr->GetId(USocialManager::GetPresenceFrameworkInstance()))
+				{
+					if (IPresencePtr Presence = OnlineServices->GetPresenceInterface())
+					{
+						FPartialUpdatePresence::Params::FMutations Mutations;
+						Mutations.Status = OnlineState;
+
+						FPartialUpdatePresence::Params Params = { LocalUserAccountId, Mutations };
+
+						UE_LOG(LogParty, Verbose, TEXT("Updating rich presence with OnlineServices"));
+
+						Presence->PartialUpdatePresence(MoveTemp(Params));
+					}
+				}
+			}
+		}
 	}
 }
 
@@ -325,20 +388,6 @@ USocialManager& USocialToolkit::GetSocialManager() const
 	USocialManager* OuterSocialManager = GetTypedOuter<USocialManager>();
 	check(OuterSocialManager);
 	return *OuterSocialManager;
-}
-
-ULocalPlayer& USocialToolkit::GetOwningLocalPlayer() const
-{
-	// This is deprecated as it is unsafe.
-	// LocalPlayerOwner is a TWeakObjectPtr and may return nullptr when the local player logs out. Please use the pointer version.
-	if (ULocalPlayer* LocalPlayer = GetOwningLocalPlayerPtr())
-	{
-		return *LocalPlayer;
-	}
-	else
-	{
-		return *NewObject<ULocalPlayer>();
-	}
 }
 
 ULocalPlayer* USocialToolkit::GetOwningLocalPlayerPtr() const
@@ -621,7 +670,8 @@ void USocialToolkit::OnOwnerLoggedIn()
 			{
 				FriendsInterface->AddOnFriendRemovedDelegate_Handle(FOnFriendRemovedDelegate::CreateUObject(this, &USocialToolkit::HandleFriendRemoved, SubsystemType));
 				FriendsInterface->AddOnDeleteFriendCompleteDelegate_Handle(LocalUserNum, FOnDeleteFriendCompleteDelegate::CreateUObject(this, &USocialToolkit::HandleDeleteFriendComplete, SubsystemType));
-
+				FriendsInterface->AddOnFriendsChangeDelegate_Handle(LocalUserNum, FOnFriendsChangeDelegate::CreateUObject(this, &USocialToolkit::HandleFriendsChanged, SubsystemType));
+ 
 				FriendsInterface->AddOnInviteReceivedDelegate_Handle(FOnInviteReceivedDelegate::CreateUObject(this, &USocialToolkit::HandleFriendInviteReceived, SubsystemType));
 				FriendsInterface->AddOnInviteAcceptedDelegate_Handle(FOnInviteAcceptedDelegate::CreateUObject(this, &USocialToolkit::HandleFriendInviteAccepted, SubsystemType));
 				FriendsInterface->AddOnInviteRejectedDelegate_Handle(FOnInviteRejectedDelegate::CreateUObject(this, &USocialToolkit::HandleFriendInviteRejected, SubsystemType));
@@ -629,6 +679,7 @@ void USocialToolkit::OnOwnerLoggedIn()
 
 				FriendsInterface->AddOnBlockedPlayerCompleteDelegate_Handle(LocalUserNum, FOnBlockedPlayerCompleteDelegate::CreateUObject(this, &USocialToolkit::HandleBlockPlayerComplete, SubsystemType));
 				FriendsInterface->AddOnUnblockedPlayerCompleteDelegate_Handle(LocalUserNum, FOnUnblockedPlayerCompleteDelegate::CreateUObject(this, &USocialToolkit::HandleUnblockPlayerComplete, SubsystemType));
+				FriendsInterface->AddOnBlockListChangeDelegate_Handle(LocalUserNum, FOnBlockListChangeDelegate::CreateUObject(this, &USocialToolkit::HandleBlockListChanged, SubsystemType));
 
 				FriendsInterface->AddOnRecentPlayersAddedDelegate_Handle(FOnRecentPlayersAddedDelegate::CreateUObject(this, &USocialToolkit::HandleRecentPlayersAdded, SubsystemType));
 			}
@@ -641,9 +692,24 @@ void USocialToolkit::OnOwnerLoggedIn()
 				PartyInterface->AddOnPartyRequestToJoinRemovedDelegate_Handle(FOnPartyRequestToJoinRemovedDelegate::CreateUObject(this, &USocialToolkit::HandlePartyRequestToJoinRemoved));
 			}
 
-			if (IOnlinePresencePtr PresenceInterface = OSS->GetPresenceInterface())
+			if (USocialManager::ShouldReadPresenceFromOnlineServices())
 			{
-				PresenceInterface->AddOnPresenceReceivedDelegate_Handle(FOnPresenceReceivedDelegate::CreateUObject(this, &USocialToolkit::HandlePresenceReceived, SubsystemType));
+				UE::OnlineFramework::FCommonConfig CommonConfig(this);
+				if (UE::Online::IOnlineServicesPtr OnlineServices = CommonConfig.GetServices(USocialManager::GetPresenceFrameworkInstance()))
+				{
+					if (UE::Online::IPresencePtr Presence = OnlineServices->GetPresenceInterface())
+					{
+						UE::Online::FOnlineEventDelegateHandle OnPresenceUpdatedHandle = Presence->OnPresenceUpdated().Add(this, &USocialToolkit::HandleServicesPresenceUpdated, SubsystemType);
+						OnPresenceUpdatedHandles.Emplace(SubsystemType, MoveTemp(OnPresenceUpdatedHandle));
+					}
+				}
+			}
+			else
+			{
+				if (IOnlinePresencePtr PresenceInterface = OSS->GetPresenceInterface())
+				{
+					PresenceInterface->AddOnPresenceReceivedDelegate_Handle(FOnPresenceReceivedDelegate::CreateUObject(this, &USocialToolkit::HandlePresenceReceived, SubsystemType));
+				}
 			}
 		}
 	}
@@ -686,6 +752,7 @@ void USocialToolkit::OnOwnerLoggedOut()
 
 				FriendsInterface->ClearOnBlockedPlayerCompleteDelegates(LocalUserNum, this);
 				FriendsInterface->ClearOnUnblockedPlayerCompleteDelegates(LocalUserNum, this);
+				FriendsInterface->ClearOnBlockListChangeDelegates(LocalUserNum, this);
 
 				FriendsInterface->ClearOnRecentPlayersAddedDelegates(this);
 
@@ -706,6 +773,11 @@ void USocialToolkit::OnOwnerLoggedOut()
 			if (PresenceInterface.IsValid())
 			{
 				PresenceInterface->ClearOnPresenceReceivedDelegates(this);
+			}
+
+			if (UE::Online::FOnlineEventDelegateHandle* Handle = OnPresenceUpdatedHandles.Find(SubsystemType))
+			{
+				Handle->Unbind();
 			}
 		}
 	}
@@ -851,7 +923,9 @@ void USocialToolkit::HandleQueryBlockedPlayersComplete(const FUniqueNetId& UserI
 
 			TArray<TSharedRef<FOnlineBlockedPlayer>> BlockedPlayers;
 			FriendsInterface->GetBlockedPlayers(UserId, BlockedPlayers);
-			ProcessUserList(BlockedPlayers, SubsystemType, OnUserBlocked());
+
+			ProcessOSSBlockedPlayers(SubsystemType, BlockedPlayers);
+
 			OnQueryBlockedPlayersSuccess(SubsystemType, BlockedPlayers);
 		}
 		else
@@ -919,6 +993,42 @@ void USocialToolkit::HandleMapExternalIdComplete(ESocialSubsystem SubsystemType,
 			}
 			//@todo DanH: Since we're relying on the primary UserInfo as the authority here, platform ID-based queued actions always execute post-init. Revisit this #future
 			/*, bExecutePostInit*/);
+	}
+}
+
+void USocialToolkit::HandleServicesPresenceUpdated(const UE::Online::FPresenceUpdated& Event, ESocialSubsystem SubsystemType)
+{
+	using namespace UE::Online;
+	using namespace UE::OnlineFramework;
+
+	TSharedRef<const FUserPresence> UpdatedPresence = Event.UpdatedPresence;
+
+	FCommonConfig CommonConfig(this);
+	
+	if (FCommonAccountPtr CommonAccountPtr = GetCommonAccountFromV2(CommonConfig, UpdatedPresence->AccountId, USocialManager::GetPresenceFrameworkInstance()))
+	{
+		// We need a services instance with an Auth adapter to make this conversion
+		if (FUniqueNetIdPtr UserId = GetV1FromCommonAccount(CommonAccountPtr.ToSharedRef(), USocialManager::GetPresenceFrameworkAdapterInstance()))
+		{
+			QUICK_SCOPE_CYCLE_COUNTER(STAT_USocialToolkit_HandlePresenceReceived);
+			if (USocialUser* UpdatedUser = FindUser(UserId.ToSharedRef()))
+			{
+				UpdatedUser->NotifyPresenceChanged(SubsystemType);
+
+				if (UpdatedUser->IsFriend())
+				{
+					QueueUserDependentActionInternal(UserId.ToSharedRef(), ESocialSubsystem::Primary,
+						[this, UpdatedPresence](USocialUser& SocialUser)
+						{
+							OnFriendPresenceDidChangeV2(SocialUser, UpdatedPresence, ESocialSubsystem::Primary);
+						});
+				}
+			}
+			else if (SubsystemType == ESocialSubsystem::Platform)
+			{
+				UE_LOG(LogParty, Error, TEXT("Platform presence received for UserId [%s], but existing SocialUser could not be found."), *UserId->ToDebugString());
+			}
+		}
 	}
 }
 
@@ -1060,7 +1170,15 @@ void USocialToolkit::HandleFriendRemoved(const FUniqueNetId& LocalUserId, const 
 		}
 	}
 }
+void USocialToolkit::HandleFriendsChanged(ESocialSubsystem SubsystemType)
+{
+	UE_LOG(LogParty, Log, TEXT("SocialToolkit [%d] quietly refreshing Friend list due to an external requery of the friends list."), GetLocalUserNum());
 
+	TArray<TSharedRef<FOnlineFriend>> FriendsList;
+	IOnlineFriendsPtr FriendsInterface = Online::GetFriendsInterfaceChecked(GetWorld(), USocialManager::GetSocialOssName(SubsystemType));
+	FriendsInterface->GetFriendsList(GetLocalUserNum(), FriendListToQuery, FriendsList);
+	ProcessUserList(FriendsList, SubsystemType, OnFriendshipEstablished());
+}
 void USocialToolkit::HandleDeleteFriendComplete(int32 InLocalUserNum, bool bWasSuccessful, const FUniqueNetId& DeletedFriendId, const FString& ListName, const FString& ErrorStr, ESocialSubsystem SubsystemType)
 {
 	if (bWasSuccessful && InLocalUserNum == GetLocalUserNum())
@@ -1184,6 +1302,50 @@ void USocialToolkit::HandleUnblockPlayerComplete(int32 LocalUserNum, bool bWasSu
 	OnUnblockPlayerComplete(LocalUserNum, bWasSuccessful, UnblockedPlayerId, ListName, ErrorStr, SubsystemType);
 }
 
+void USocialToolkit::HandleBlockListChanged(int32 LocalUserNum, const FString& ListName, ESocialSubsystem SubsystemType)
+{
+	if (LocalUserNum == GetLocalUserNum())
+	{
+		UE_LOG(LogParty, Log, TEXT("SocialToolkit [%d] Subsystem=[%s] Blocklist changed"), GetLocalUserNum(), ToString(SubsystemType));
+
+		TArray<TSharedRef<FOnlineBlockedPlayer>> BlockedPlayers;
+		IOnlineFriendsPtr FriendsInterface = Online::GetFriendsInterfaceChecked(GetWorld(), USocialManager::GetSocialOssName(SubsystemType));
+		FriendsInterface->GetBlockedPlayers(*GetLocalUserNetId(SubsystemType), BlockedPlayers);
+
+		ProcessOSSBlockedPlayers(SubsystemType, BlockedPlayers);
+	}
+}
+
+void USocialToolkit::ProcessOSSBlockedPlayers(ESocialSubsystem SubsystemType, const TArray<TSharedRef<FOnlineBlockedPlayer>>& InBlockedPlayers)
+{
+	TSet<FUniqueNetIdRepl> InBlockedPlayerNetIds;
+	Algo::Transform(InBlockedPlayers, InBlockedPlayerNetIds, [](const TSharedRef<FOnlineBlockedPlayer>& BlockedPlayer) { return BlockedPlayer->GetUserId(); });
+
+	TSet<FUniqueNetIdRepl>& CurrentBlockedUserNetIds = BlockedUsers.FindOrAdd(SubsystemType);
+	TSet<FUniqueNetIdRepl> UnblockedNetIds = CurrentBlockedUserNetIds.Difference(InBlockedPlayerNetIds);
+
+	UE_LOG(LogParty, Log, TEXT("SocialToolkit [%d] Subsystem=[%s] BlockedPlayers=[%s] UnblockedPlayers=[%s]"),
+		GetLocalUserNum(),
+		LexToString(SubsystemType),
+		*FString::JoinBy(InBlockedPlayerNetIds, TEXT(","), &FUniqueNetIdRepl::ToDebugString),
+		*FString::JoinBy(UnblockedNetIds, TEXT(","), &FUniqueNetIdRepl::ToDebugString));
+
+	CurrentBlockedUserNetIds = MoveTemp(InBlockedPlayerNetIds);
+
+	for (const FUniqueNetIdRepl& UnblockedNetId : UnblockedNetIds)
+	{
+		if (TWeakObjectPtr<USocialUser>* WeakUnblockedUser = UsersBySubsystemIds.Find(UnblockedNetId))
+		{
+			if (USocialUser* UnblockedUser = WeakUnblockedUser->Get())
+			{
+				UnblockedUser->NotifyUserUnblocked(SubsystemType);
+			}
+		}
+	}
+
+	ProcessUserList(InBlockedPlayers, SubsystemType, OnUserBlocked());
+}
+
 //@todo DanH recent players: Where is the line for this between backend and game to update this stuff? #required
 //		Seems like I should just be able to get an event for OnRecentPlayersAdded or even a full OnRecentPlayersListRefreshed from IOnlineFriends
 void USocialToolkit::HandlePartyMemberExited(const FUniqueNetId& LocalUserId, const FOnlinePartyId& PartyId, const FUniqueNetId& MemberId, const EMemberExitedReason Reason)
@@ -1275,7 +1437,7 @@ void USocialToolkit::Debug_OnStartRandomizeUserPresence(uint8 NumRandomUser, flo
 {
 	if (Debug_PresenceTickerHandle.IsValid())
 	{
-		FTSTicker::GetCoreTicker().RemoveTicker(Debug_PresenceTickerHandle);
+		FTSTicker::RemoveTicker(Debug_PresenceTickerHandle);
 		Debug_PresenceTickerHandle.Reset();
 	}
 
@@ -1291,7 +1453,7 @@ void USocialToolkit::Debug_OnStopRandomizeUserPresence(bool bClearGeneratedPrese
 	bDebug_IsRandomlyChangingUserPresence = false;
 	if (Debug_PresenceTickerHandle.IsValid())
 	{
-		FTSTicker::GetCoreTicker().RemoveTicker(Debug_PresenceTickerHandle);
+		FTSTicker::RemoveTicker(Debug_PresenceTickerHandle);
 		Debug_PresenceTickerHandle.Reset();
 	}
 

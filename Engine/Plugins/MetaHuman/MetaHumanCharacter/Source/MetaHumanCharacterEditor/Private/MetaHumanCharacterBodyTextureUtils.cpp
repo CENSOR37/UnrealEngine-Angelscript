@@ -5,6 +5,8 @@
 #include "MetaHumanCharacterTextureSynthesis.h"
 #include "MetaHumanFaceTextureSynthesizer.h"
 #include "MetaHumanCharacterEditorModule.h"
+#include "MetaHumanCharacterEditorSettings.h"
+#include "MetaHumanGeometryRemoval.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Engine/Texture2D.h"
 #include "GenericPlatform/GenericPlatformMath.h"
@@ -26,18 +28,50 @@ namespace UE::MetaHuman
 
 	static TObjectPtr<UTexture2D> GetBodyTexture(EBodyTextureType InTextureType, int32 InSkinToneIndex, int32 InSurfaceMapId)
 	{
+		const UMetaHumanCharacterEditorSettings* Settings = GetDefault<UMetaHumanCharacterEditorSettings>();
+
 		FString TexturePath;
 		switch (InTextureType)
 		{
 		case EBodyTextureType::Body_Basecolor:
-			TexturePath = FString::Printf(TEXT("/Script/Engine.Texture2D'/" UE_PLUGIN_NAME "/Optional/BodyTextures/T_Skin_V%d_Body_BC.T_Skin_V%d_Body_BC'"), InSkinToneIndex, InSkinToneIndex);
+		{
+			if (Settings->ShouldUseVirtualTextures())
+			{
+				TexturePath = FString::Printf(TEXT("/Script/Engine.Texture2D'/" UE_PLUGIN_NAME "/Optional/BodyTextures/T_Skin_V%d_Body_BC_VT.T_Skin_V%d_Body_BC_VT'"), InSkinToneIndex, InSkinToneIndex);
+			}
+			else
+			{
+				TexturePath = FString::Printf(TEXT("/Script/Engine.Texture2D'/" UE_PLUGIN_NAME "/Optional/BodyTextures/T_Skin_V%d_Body_BC.T_Skin_V%d_Body_BC'"), InSkinToneIndex, InSkinToneIndex);
+			}
+			
 			break;
+		}
 		case EBodyTextureType::Body_Normal:
-			TexturePath = FString::Printf(TEXT("/Script/Engine.Texture2D'/" UE_PLUGIN_NAME "/Optional/BodyTextures/SurfaceDetail/T_Chr%04d_Body_N.T_Chr%04d_Body_N'"), InSurfaceMapId, InSurfaceMapId);
+		{
+			if (Settings->ShouldUseVirtualTextures())
+			{
+				TexturePath = FString::Printf(TEXT("/Script/Engine.Texture2D'/" UE_PLUGIN_NAME "/Optional/BodyTextures/SurfaceDetail/T_Chr%04d_Body_N_VT.T_Chr%04d_Body_N_VT'"), InSurfaceMapId, InSurfaceMapId);
+			}
+			else
+			{
+				TexturePath = FString::Printf(TEXT("/Script/Engine.Texture2D'/" UE_PLUGIN_NAME "/Optional/BodyTextures/SurfaceDetail/T_Chr%04d_Body_N.T_Chr%04d_Body_N'"), InSurfaceMapId, InSurfaceMapId);
+			}
+
 			break;
+		}
 		case EBodyTextureType::Body_Cavity:
-			TexturePath =FString::Printf(TEXT("/Script/Engine.Texture2D'/" UE_PLUGIN_NAME "/Optional/BodyTextures/SurfaceDetail/T_Chr%04d_Body_Ca.T_Chr%04d_Body_Ca'"), InSurfaceMapId, InSurfaceMapId);
+		{
+			if (Settings->ShouldUseVirtualTextures())
+			{
+				TexturePath = FString::Printf(TEXT("/Script/Engine.Texture2D'/" UE_PLUGIN_NAME "/Optional/BodyTextures/SurfaceDetail/T_Chr%04d_Body_Ca_VT.T_Chr%04d_Body_Ca_VT'"), InSurfaceMapId, InSurfaceMapId);
+			}
+			else
+			{
+				TexturePath = FString::Printf(TEXT("/Script/Engine.Texture2D'/" UE_PLUGIN_NAME "/Optional/BodyTextures/SurfaceDetail/T_Chr%04d_Body_Ca.T_Chr%04d_Body_Ca'"), InSurfaceMapId, InSurfaceMapId);
+			}
+			
 			break;
+		}
 		case EBodyTextureType::Body_Underwear_Basecolor:
 			TexturePath = FString(TEXT("/Script/Engine.Texture2D'/" UE_PLUGIN_NAME "/Textures/Shared/1K/T_Chr0000_Body_Underwear_BC.T_Chr0000_Body_Underwear_BC'"));
 			break;
@@ -121,16 +155,19 @@ namespace UE::MetaHuman
 		Texture->CompressionSettings = TextureTypeToCompressionSettings[static_cast<int32>(InTextureType)];
 		Texture->AlphaCoverageThresholds.W = 1.0f;
 
+		Texture->SetModernSettingsForNewOrChangedTexture();
+
 		// Set texture to the "Character" texture group (rather than the default "World")
 		Texture->LODGroup = TextureTypeToTextureGroup[static_cast<int32>(InTextureType)];
 
-		if (InTextureType == EBodyTextureType::Body_Underwear_Basecolor || InTextureType == EBodyTextureType::Chest_Underwear_Basecolor)
+		Texture->SRGB = InTextureType == EBodyTextureType::Body_Underwear_Basecolor || InTextureType == EBodyTextureType::Chest_Underwear_Basecolor;
+
+		if (InTextureType == EBodyTextureType::Body_Basecolor ||
+			InTextureType == EBodyTextureType::Body_Normal ||
+			InTextureType == EBodyTextureType::Body_Cavity)
 		{
-			Texture->SRGB = true;
-		}
-		else
-		{
-			Texture->SRGB = false;
+			const UMetaHumanCharacterEditorSettings* Settings = GetDefault<UMetaHumanCharacterEditorSettings>();
+			Texture->VirtualTextureStreaming = Settings->ShouldUseVirtualTextures();
 		}
 	}
 } // namespace UE::MetaHuman
@@ -279,7 +316,7 @@ void FMetaHumanCharacterBodyTextureUtils::GetSkinToneAndUpdateMaterials(const FM
 		const EBodyTextureType TextureType = BodyTexturePair.Key;
 		const TObjectPtr<UTexture2D> Texture = BodyTexturePair.Value;
 
-		const FName TextureParameterName = FMetaHumanCharacterSkinMaterials::GetBodyTextureParameterName(TextureType);
+		const FName TextureParameterName = FMetaHumanCharacterSkinMaterials::GetBodyTextureParameterName(TextureType, Texture->VirtualTextureStreaming);
 
 		// Update body and face materials - underwear mask is set on both 
 		if (TextureType <= EBodyTextureType::Body_Underwear_Mask)
@@ -297,15 +334,18 @@ void FMetaHumanCharacterBodyTextureUtils::GetSkinToneAndUpdateMaterials(const FM
 	}
 }
 
-void FMetaHumanCharacterBodyTextureUtils::SetMaterialHiddenFacesTexture(TNotNull<UMaterialInstanceDynamic*> InBodyMID, const TObjectPtr<class UTexture2D>& InHiddenFacesTexture)
+void FMetaHumanCharacterBodyTextureUtils::SetMaterialHiddenFacesTexture(TNotNull<UMaterialInstanceDynamic*> InBodyMID, const UE::MetaHuman::GeometryRemoval::FHiddenFaceMapTexture& InHiddenFacesTexture)
 {
-	InBodyMID->SetTextureParameterValue(TEXT("HideMaskShirt"), InHiddenFacesTexture);
+	InBodyMID->SetTextureParameterValue(TEXT("HideMaskTexture"), InHiddenFacesTexture.Texture);
+	InBodyMID->SetScalarParameterValue(TEXT("HideMaskMaxCullValue"), InHiddenFacesTexture.Settings.MaxCullValue);
+	InBodyMID->SetScalarParameterValue(TEXT("HideMaskMinKeepValue"), InHiddenFacesTexture.Settings.MinKeepValue);
+	InBodyMID->SetScalarParameterValue(TEXT("HideMaskMaxShrinkDistance"), InHiddenFacesTexture.Settings.MaxShrinkDistance);
 }
 
 void FMetaHumanCharacterBodyTextureUtils::SetMaterialHiddenFacesTextureNoOp(TNotNull<UMaterialInstanceDynamic*> InBodyMID)
 {
 	TObjectPtr<UTexture2D> NoOpTexture = LoadObject<UTexture2D>(nullptr, TEXT("/Script/Engine.Texture2D'/" UE_PLUGIN_NAME "/Lookdev_UHM/Common/Textures/Placeholders/T_Flat_White_C.T_Flat_White_C'"));
-	InBodyMID->SetTextureParameterValue(TEXT("HideMaskShirt"), NoOpTexture);
+	InBodyMID->SetTextureParameterValue(TEXT("HideMaskTexture"), NoOpTexture);
 }
 
 UTexture2D* FMetaHumanCharacterBodyTextureUtils::CreateBodyTextureFromSource(EBodyTextureType InTextureType, FImageView InTextureImage)
@@ -334,8 +374,6 @@ UTexture2D* FMetaHumanCharacterBodyTextureUtils::CreateBodyTextureFromSource(EBo
 		Texture->Source.Init(InTextureImage);
 		
 		UE::MetaHuman::SetBodyTextureProperties(InTextureType, Texture);
-		// TODO: Revisit mips generation, storing mips creates issues with textures in the MHC asset editor
-		Texture->MipGenSettings = TMGS_NoMipmaps;
 
 		Texture->UpdateResource();
 		Texture->PostEditChange();

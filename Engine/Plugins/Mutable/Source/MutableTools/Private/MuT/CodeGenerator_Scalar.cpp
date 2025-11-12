@@ -17,6 +17,7 @@
 #include "MuT/ASTOpScalarCurve.h"
 #include "MuT/ASTOpScalarArithmetic.h"
 #include "MuT/ASTOpConstantScalar.h"
+#include "MuT/ASTOpMaterialBreak.h"
 #include "MuT/ASTOpSwitch.h"
 #include "MuT/CodeGenerator.h"
 #include "MuT/CodeGenerator_FirstPass.h"
@@ -29,6 +30,7 @@
 #include "MuT/NodeScalarConstant.h"
 #include "MuT/NodeScalarCurve.h"
 #include "MuT/NodeScalarEnumParameter.h"
+#include "MuT/NodeScalarMaterialBreak.h"
 #include "MuT/NodeScalarParameter.h"
 #include "MuT/NodeScalarSwitch.h"
 #include "MuT/NodeScalarTable.h"
@@ -37,7 +39,7 @@
 #include "MuT/TablePrivate.h"
 
 
-namespace mu
+namespace UE::Mutable::Private
 {
 
 	void CodeGenerator::GenerateScalar(FScalarGenerationResult& result, const FGenericGenerationOptions& Options, const Ptr<const NodeScalar>& Untyped)
@@ -53,7 +55,7 @@ namespace mu
 		Key.Node = Untyped;
 		Key.Options = Options;
 		{
-			UE::TUniqueLock Lock(GeneratedStrings.Mutex);
+			UE::TUniqueLock Lock(GeneratedScalars.Mutex);
 			FGeneratedScalarsMap::ValueType* Found = GeneratedScalars.Map.Find(Key);
 			if (Found)
 			{
@@ -102,6 +104,11 @@ namespace mu
 		{
 			const NodeScalarTable* Table = static_cast<const NodeScalarTable*>(Untyped.get());
 			GenerateScalar_Table(result, Options, Table);
+		}
+		else if (Untyped->GetType() == NodeScalarMaterialBreak::GetStaticType())
+		{
+			const NodeScalarMaterialBreak* Table = static_cast<const NodeScalarMaterialBreak*>(Untyped.get());
+			GenerateScalar_MaterialBreak(result, Options, Table);
 		}
 		else
 		{
@@ -422,7 +429,26 @@ namespace mu
 	}
 
 
-	mu::Ptr<ASTOp> CodeGenerator::GenerateMissingScalarCode(const TCHAR* strWhere, float value, const void* errorContext)
+	void CodeGenerator::GenerateScalar_MaterialBreak(FScalarGenerationResult& Result, const FGenericGenerationOptions& Options, const Ptr<const NodeScalarMaterialBreak>& Node)
+	{
+		Ptr<ASTOpMaterialBreak> MaterialOp = new ASTOpMaterialBreak();
+
+		// Set the parameter name that this break node will generate
+		MaterialOp->ParameterName = Node->ParameterName;
+
+		// Generate Material Source
+		FMaterialGenerationOptions MaterialSourceOptions;
+		FMaterialGenerationResult MaterialSourceResult;
+
+		GenerateMaterial(MaterialSourceOptions, MaterialSourceResult, Node->MaterialSource);
+		MaterialOp->Material = MaterialSourceResult.op;
+		MaterialOp->Type = EOpType::SC_MATERIAL_BREAK;
+
+		Result.op = MaterialOp;
+	}
+
+
+	UE::Mutable::Private::Ptr<ASTOp> CodeGenerator::GenerateMissingScalarCode(const TCHAR* strWhere, float value, const void* errorContext)
 	{
 		// Log a warning
 		FString Msg = FString::Printf(TEXT("Required connection not found: %s"), strWhere );

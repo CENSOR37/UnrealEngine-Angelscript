@@ -615,6 +615,10 @@ void FLevelEditorActionCallbacks::PreviewJson_Clicked(FName PlatformName, FName 
 					FPreviewPlatformInfo PreviewFeatureLevelInfo = GetPreviewFeatureLevelInfo();
 					GEditor->SetPreviewPlatform(PreviewFeatureLevelInfo, false);
 				}
+				else
+				{
+					UE_LOG(LevelEditorActions, Warning, TEXT("JsonFile %s did not match any MatchProfile"), *JsonFile);
+				}
 			}
 		}
 	}
@@ -762,7 +766,8 @@ void FLevelEditorActionCallbacks::AttachToSocketSelection(const FName SocketName
 void FLevelEditorActionCallbacks::SetMaterialQualityLevel( EMaterialQualityLevel::Type NewQualityLevel )
 {
 	static IConsoleVariable* MaterialQualityLevelVar = IConsoleManager::Get().FindConsoleVariable(TEXT("r.MaterialQualityLevel"));
-	MaterialQualityLevelVar->Set(NewQualityLevel, ECVF_SetByScalability);
+	EConsoleVariableFlags MaxPriority = GEditor && GEditor->IsFeatureLevelPreviewActive() ? ECVF_SetByPreview: ECVF_SetByScalability;
+	MaterialQualityLevelVar->ReplaceCurrentPriorityAndTag(NewQualityLevel, MaxPriority);
 
 	GUnrealEd->OnSceneMaterialsModified();
 
@@ -2201,6 +2206,37 @@ void FLevelEditorActionCallbacks::OnSelectComponentOwnerActor()
 bool FLevelEditorActionCallbacks::CanSelectComponentOwnerActor()
 {
 	return GEditor->GetSelectedComponentCount() > 0;
+}
+
+bool FLevelEditorActionCallbacks::CanHideSelectedActors()
+{
+	for ( FSelectionIterator It( GEditor->GetSelectedActorIterator() ) ; It ; ++It )
+	{
+		AActor* Actor = static_cast<AActor*>( *It );
+		if (!Actor->IsHiddenEd())
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+bool FLevelEditorActionCallbacks::CanShowSelectedActors()
+{
+	for ( FSelectionIterator It( GEditor->GetSelectedActorIterator() ) ; It ; ++It )
+	{
+		AActor* Actor = static_cast<AActor*>( *It );
+		if (Actor->IsHiddenEd())
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+bool FLevelEditorActionCallbacks::CanToggleSelectedActorsVisibility()
+{
+	return GEditor->GetSelectedActorCount() > 0;
 }
 
 void FLevelEditorActionCallbacks::OnSelectOwningHLODCluster()
@@ -4065,7 +4101,7 @@ FLevelEditorCommands::FLevelEditorCommands()
 UE_DISABLE_OPTIMIZATION_SHIP
 void FLevelEditorCommands::RegisterCommands()
 {
-	UI_COMMAND( BrowseDocumentation, "Level Editor Documentation", "Details on how to use the Level Editor", EUserInterfaceActionType::Button, FInputChord( EKeys::F1 ) );
+	UI_COMMAND( BrowseDocumentation, "Level Editor Documentation", "Details on how to use the Level Editor", EUserInterfaceActionType::Button, FInputChord( EModifierKey::Shift, EKeys::F1 ) );
 	UI_COMMAND( BrowseViewportControls, "Viewport Controls", "Ways to move around in the 3D viewport", EUserInterfaceActionType::Button, FInputChord() );
 	UI_COMMAND( NewLevel, "New Level...", "Create a new level, or choose a level template to start from.", EUserInterfaceActionType::Button, FInputChord( EModifierKey::Control, EKeys::N ) );
 	UI_COMMAND( Save, "Save Current Level", "Saves the current level to disk", EUserInterfaceActionType::Button, FInputChord(EModifierKey::Control, EKeys::S) );
@@ -4140,7 +4176,7 @@ void FLevelEditorCommands::RegisterCommands()
 	UI_COMMAND( BuildMinimap, "Build World Partition Editor Minimap", "Builds the minimap for the current world", EUserInterfaceActionType::Button, FInputChord() );
 	UI_COMMAND( BuildLandscapeSplineMeshes, "Build Landscape Spline Meshes", "Builds landscape spline meshes for the current world", EUserInterfaceActionType::Button, FInputChord());
 	UI_COMMAND( BuildTextureStreamingOnly, "Build Texture Streaming", "Build texture streaming data", EUserInterfaceActionType::Button, FInputChord() );
-	UI_COMMAND( BuildVirtualTextureOnly, "Build Streaming Virtual Textures", "Build runtime virtual texture low mips streaming data", EUserInterfaceActionType::Button, FInputChord());
+	UI_COMMAND( BuildVirtualTextureOnly, "Build Streaming Runtime Virtual Textures", "Build runtime virtual texture low mips streaming data", EUserInterfaceActionType::Button, FInputChord());
 	UI_COMMAND( BuildAllLandscape, "Build Landscape", "Build all data related to landscape (grass maps, physical material, Nanite, dirty height and weight maps)", EUserInterfaceActionType::Button, FInputChord());
 
 	UI_COMMAND( LightingQuality_Production, "Production", "Sets precomputed lighting quality to highest possible quality (slowest computation time.)", EUserInterfaceActionType::RadioButton, FInputChord() );
@@ -4222,9 +4258,9 @@ void FLevelEditorCommands::RegisterCommands()
 		.UserInterfaceType(EUserInterfaceActionType::Button) \
 		.DefaultChord(FInputChord());
 
-	AXIS_UI_COMMAND(MirrorActorX, EAxisList::Forward)
 	AXIS_UI_COMMAND(MirrorActorY, EAxisList::Left)
 	AXIS_UI_COMMAND(MirrorActorZ, EAxisList::Up)
+	AXIS_UI_COMMAND(MirrorActorX, EAxisList::Forward)
 	#undef AXIS_UI_COMMAND
 
 	UI_COMMAND( LockActorMovement, "Lock Actor Movement", "Locks the actor so it cannot be moved", EUserInterfaceActionType::ToggleButton, FInputChord() );
@@ -4273,11 +4309,17 @@ void FLevelEditorCommands::RegisterCommands()
 	UI_COMMAND( ShowAll, "Show All Actors", "Shows all actors", EUserInterfaceActionType::Button, FInputChord( EModifierKey::Control, EKeys::H ) );
 #endif
 	UI_COMMAND( ShowSelectedOnly, "Show Only Selected", "Shows only the selected actors", EUserInterfaceActionType::Button, FInputChord() );
-	UI_COMMAND( ShowSelected, "Show Selected", "Shows the selected actors", EUserInterfaceActionType::Button, FInputChord( EModifierKey::Shift, EKeys::H ) );
-	UI_COMMAND( HideSelected, "Hide Selected", "Hides the selected actors", EUserInterfaceActionType::Button, FInputChord( EKeys::H ) );
+	UI_COMMAND( ShowSelected, "Show Selected", "Shows the selected actors", EUserInterfaceActionType::Button, FInputChord() );
+	UI_COMMAND( HideSelected, "Hide Selected", "Hides the selected actors", EUserInterfaceActionType::Button, FInputChord() );
+	UI_COMMAND( ToggleSelectedVisibility, "Toggle Selected Visibility", "Hides or shows the selected actors", EUserInterfaceActionType::Button, FInputChord() );
+	UI_COMMAND( ShowSelectedHierarchy, "Show Selected Hierarchy", "Shows the selected actors and their children", EUserInterfaceActionType::Button, FInputChord( EModifierKey::Shift, EKeys::H ) );
+	UI_COMMAND( HideSelectedHierarchy, "Hide Selected Hierarchy", "Hides the selected actors and their children", EUserInterfaceActionType::Button, FInputChord() );
+	UI_COMMAND( ToggleSelectedHierarchyVisibility, "Toggle Selected Hierarchy Visibility", "Hides or shows the selected actors and their children", EUserInterfaceActionType::Button, FInputChord( EKeys::H ) );
 	UI_COMMAND( ShowAllStartup, "Show All At Startup", "Shows all actors at startup", EUserInterfaceActionType::Button, FInputChord() );
 	UI_COMMAND( ShowSelectedStartup, "Show Selected At Startup", "Shows selected actors at startup", EUserInterfaceActionType::Button, FInputChord() );
 	UI_COMMAND( HideSelectedStartup, "Hide Selected At Startup", "Hide selected actors at startup", EUserInterfaceActionType::Button, FInputChord() );
+	UI_COMMAND( ShowSelectedHierarchyStartup, "Show Selected Hierarchy At Startup", "Shows selected actors and their current children at startup", EUserInterfaceActionType::Button, FInputChord() );
+	UI_COMMAND( HideSelectedHierarchyStartup, "Hide Selected Hierarchy At Startup", "Hide selected actors and their current children at startup", EUserInterfaceActionType::Button, FInputChord() );
 	UI_COMMAND( CycleNavigationDataDrawn, "Cycle Navigation Data Drawn", "Cycles through navigation data (navmeshes for example) to draw one at a time", EUserInterfaceActionType::Button, FInputChord( EModifierKey::Alt, EKeys::N ) );
 
 	UI_COMMAND( SelectNone, "Unselect All", "Unselects all actors", EUserInterfaceActionType::Button, FInputChord( EKeys::Escape ) ) ;
@@ -4357,7 +4399,7 @@ void FLevelEditorCommands::RegisterCommands()
 	UI_COMMAND( CreateBlankBlueprintClass, "New Empty Blueprint Class...", "Create a new Blueprint Class", EUserInterfaceActionType::Button, FInputChord() );
 	UI_COMMAND( ConvertSelectionToBlueprint, "Convert Selection to Blueprint Class...", "Replace all of the selected actors with a new Blueprint Class", EUserInterfaceActionType::Button, FInputChord() );
 
-	UI_COMMAND( ShowTransformWidget, "Show Transform Widget", "Toggles the visibility of the transform widgets", EUserInterfaceActionType::ToggleButton, FInputChord() );
+	UI_COMMAND( ShowTransformWidget, "Show Transform Gizmo", "Toggles the visibility of the transform widgets", EUserInterfaceActionType::ToggleButton, FInputChord() );
 	UI_COMMAND( AllowTranslucentSelection, "Allow Translucent Selection", "Allows translucent objects to be selected", EUserInterfaceActionType::ToggleButton, FInputChord(EKeys::T) );
 	UI_COMMAND( AllowGroupSelection, "Allow Group Selection", "Allows actor groups to be selected", EUserInterfaceActionType::ToggleButton, FInputChord(EModifierKey::Control|EModifierKey::Shift, EKeys::G) );
 	UI_COMMAND( StrictBoxSelect, "Strict Box Selection", "When enabled an object must be entirely encompassed by the selection box when marquee box selecting", EUserInterfaceActionType::ToggleButton, FInputChord() );
@@ -4443,8 +4485,7 @@ void FLevelEditorCommands::RegisterCommands()
 				}
 				else
 				{
-					FriendlyNameBuilder.AppendLine(FDataDrivenShaderPlatformInfo::GetFriendlyName(ShaderPlatform));
-					FPlatformMisc::LowLevelOutputDebugStringf(TEXT("MENU friendly name %s\n"), *FriendlyNameBuilder.ToText().ToString());
+					FriendlyNameBuilder.AppendLine(FDataDrivenShaderPlatformInfo::GetFriendlyName(ShaderPlatform, Item.DeviceProfileName));
 				}
 			}
 		}
@@ -4478,7 +4519,6 @@ void FLevelEditorCommands::RegisterCommands()
 		if (PlatformEngineIni && PlatformEngineIni->GetString(TEXT("DeviceProfileManager"), TEXT("PreviewDeviceProfileSelectionModule"), DeviceProfileSelectionModule, GEngineIni))
 		{
 			EShaderPlatform ShaderPlatform = FDataDrivenShaderPlatformInfo::GetShaderPlatformFromName(Item.ShaderPlatformToPreview);
-			FText PlatformFriendlyName = FDataDrivenShaderPlatformInfo::GetFriendlyName(ShaderPlatform);
 
 			TArray<PreviewPlatformCommand>* PlatformToPreviewJsonPlatformOverridesValue = PlatformToPreviewJsonPlatformOverrides.Find(Item.PlatformName);
 			if (!PlatformToPreviewJsonPlatformOverridesValue)

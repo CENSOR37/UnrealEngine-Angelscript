@@ -47,8 +47,9 @@
 
 #include "StaticMeshSceneProxyDesc.h"
 #include "StaticMeshComponentHelper.h"
+#include "MaterialCache/MaterialCache.h"
+#include "MaterialCache/MaterialCacheVirtualTexture.h"
 #include "Rendering/NaniteResourcesHelper.h"
-#include "MaterialCache/MaterialCacheVirtualTextureDescriptor.h"
 
 #if WITH_EDITOR
 #include "Rendering/StaticLightingSystemInterface.h"
@@ -150,7 +151,10 @@ static FAutoConsoleCommand GToggleForceDefaultMaterialCmd(
 static TAutoConsoleVariable<int32> CVarRayTracingStaticMeshes(
 	TEXT("r.RayTracing.Geometry.StaticMeshes"),
 	1,
-	TEXT("Include static meshes in ray tracing effects (default = 1 (static meshes enabled in ray tracing))"));
+	TEXT("Defines if static meshes are added to the ray tracing scene.\n")
+	TEXT(" 0: raytracing cached MDCs for static mesh are not created.\n")
+	TEXT(" 1: raytracing cached MDCs for static mesh are created and instances are added to the RayTracing scene (default).\n")
+	TEXT(" 2: static meshes are runtime culled from the RayTracing scene, but keeps the cached state for fast toggling."));
 
 static TAutoConsoleVariable<int32> CVarRayTracingStaticMeshesWPO(
 	TEXT("r.RayTracing.Geometry.StaticMeshes.WPO"),
@@ -193,13 +197,14 @@ static TAutoConsoleVariable<float> CVarRayTracingStaticMeshesWPOCullingRadius(
 	12000.0f, // 120 m
 	TEXT("Do not evaluate world position offset for static meshes outside of this radius in ray tracing effects (default = 12000 (120m))"));
 
-void FStaticMeshSceneProxy::GetRayTracingWPOConfig(bool& bOutHasRayTracingRepresentation, bool& bOutDynamicRayTracingGeometry)
+
+void GetStaticMeshRayTracingWPOConfig(bool& bOutHasRayTracingRepresentation, bool& bOutDynamicRayTracingGeometry)
 {
 	bOutHasRayTracingRepresentation = CVarRayTracingStaticMeshesWPO.GetValueOnAnyThread() != 0;
 	bOutDynamicRayTracingGeometry = CVarRayTracingStaticMeshesWPO.GetValueOnAnyThread() == 1;
 }
 
-bool FStaticMeshSceneProxy::ShouldEvaluateWPOInRayTracing(FVector ViewCenter, const FBoxSphereBounds& Bounds)
+bool ShouldStaticMeshEvaluateWPOInRayTracing(FVector ViewCenter, const FBoxSphereBounds& Bounds)
 {
 	if (CVarRayTracingStaticMeshesWPOCulling.GetValueOnRenderThread() > 0)
 	{
@@ -229,7 +234,7 @@ FStaticMeshSceneProxy::FStaticMeshSceneProxy(const FStaticMeshSceneProxyDesc& In
 	, ForcedLodModel(InProxyDesc.ForcedLodModel)
 	, bCastShadow(InProxyDesc.CastShadow)
 	, bReverseCulling(InProxyDesc.bReverseCulling)
-	, MaterialRelevance(InProxyDesc.GetMaterialRelevance(GetScene().GetFeatureLevel()))
+	, MaterialRelevance(InProxyDesc.GetMaterialRelevance(GetScene().GetShaderPlatform()))
 	, WPODisableDistance(InProxyDesc.WorldPositionOffsetDisableDistance)
 #if WITH_EDITORONLY_DATA
 	, StreamingDistanceMultiplier(FMath::Max(0.0f, InProxyDesc.StreamingDistanceMultiplier))
@@ -275,6 +280,7 @@ FStaticMeshSceneProxy::FStaticMeshSceneProxy(const FStaticMeshSceneProxyDesc& In
 	bEvaluateWorldPositionOffset = InProxyDesc.bEvaluateWorldPositionOffset;
 
 	const auto FeatureLevel = GetScene().GetFeatureLevel();
+	const EShaderPlatform ShaderPlatform = GetScene().GetShaderPlatform();
 
 	const int32 SMCurrentMinLOD = InProxyDesc.GetStaticMesh()->GetMinLODIdx();
 	int32 EffectiveMinLOD = InProxyDesc.bOverrideMinLOD ? InProxyDesc.MinLOD : SMCurrentMinLOD;
@@ -303,7 +309,7 @@ FStaticMeshSceneProxy::FStaticMeshSceneProxy(const FStaticMeshSceneProxyDesc& In
 
 	// Find the first LOD with any vertices (ie that haven't been stripped)
 	int FirstAvailableLOD = 0;
-	for (; FirstAvailableLOD < RenderData->LODResources.Num(); FirstAvailableLOD++)
+	for (; FirstAvailableLOD < RenderData->LODResources.Num()-1; FirstAvailableLOD++)
 	{
 		if (RenderData->LODResources[FirstAvailableLOD].GetNumVertices() > 0)
 		{
@@ -313,7 +319,7 @@ FStaticMeshSceneProxy::FStaticMeshSceneProxy(const FStaticMeshSceneProxyDesc& In
 
 	if (bForceDefaultMaterial || GForceDefaultMaterial)
 	{
-		MaterialRelevance |= UMaterial::GetDefaultMaterial(MD_Surface)->GetRelevance(FeatureLevel);
+		MaterialRelevance |= UMaterial::GetDefaultMaterial(MD_Surface)->GetRelevance(ShaderPlatform);
 	}
 
 	check(FirstAvailableLOD < RenderData->LODResources.Num())
@@ -349,7 +355,7 @@ FStaticMeshSceneProxy::FStaticMeshSceneProxy(const FStaticMeshSceneProxyDesc& In
 			bAnySectionCastsShadows |= RenderData->LODResources[LODIndex].Sections[SectionIndex].bCastShadow;
 			if (SectionInfo.Material == UMaterial::GetDefaultMaterial(MD_Surface))
 			{
-				MaterialRelevance |= UMaterial::GetDefaultMaterial(MD_Surface)->GetRelevance(FeatureLevel);
+				MaterialRelevance |= UMaterial::GetDefaultMaterial(MD_Surface)->GetRelevance(ShaderPlatform);
 			}
 
 			MaxWPOExtent = FMath::Max(MaxWPOExtent, SectionInfo.Material->GetMaxWorldPositionOffsetDisplacement());
@@ -367,7 +373,14 @@ FStaticMeshSceneProxy::FStaticMeshSceneProxy(const FStaticMeshSceneProxyDesc& In
 #if RHI_RAYTRACING
 	bSupportRayTracing = IsRayTracingAllowed() && InProxyDesc.GetStaticMesh()->bSupportRayTracing;
 	bHasRayTracingRepresentation = false;
+	bDynamicRayTracingInstances = false;
 	bDynamicRayTracingGeometry = false;
+	bCreateDynamicRayTracingGeometries = true;
+
+	if (bSupportRayTracing && !ensureMsgf(RenderData->RayTracingProxy, TEXT("StaticMesh [%s] missing RayTracingProxy."), StaticMesh ? *StaticMesh->GetName() : TEXT("None")))
+	{
+		bSupportRayTracing = false;
+	}
 
 	if (bSupportRayTracing)
 	{
@@ -456,7 +469,7 @@ FStaticMeshSceneProxy::FStaticMeshSceneProxy(const FStaticMeshSceneProxyDesc& In
 	}
 
 	bOpaqueOrMasked = MaterialRelevance.bOpaque;
-	bSupportsMaterialCache = MaterialRelevance.bSupportsMaterialCache;
+	bSupportsMaterialCache = MaterialRelevance.bSamplesMaterialCache;
 	
 	if (!MaterialRelevance.bUsesSingleLayerWaterMaterial)
 	{
@@ -465,8 +478,14 @@ FStaticMeshSceneProxy::FStaticMeshSceneProxy(const FStaticMeshSceneProxyDesc& In
 
 	MeshPaintTextureResource = InProxyDesc.GetMeshPaintTextureResource();
 	MeshPaintTextureCoordinateIndex = InProxyDesc.MeshPaintTextureCoordinateIndex;
-	
-	MaterialCacheTextureResource = InProxyDesc.GetMaterialCacheTextureResource();
+
+	if (InProxyDesc.ShouldCreateMaterialCacheProxy())
+	{
+		for (UMaterialCacheVirtualTexture* MaterialCacheTexture : InProxyDesc.MaterialCacheTextures)
+		{
+			MaterialCacheRenderProxies.Emplace(MaterialCacheTexture->CreateRenderProxy(InProxyDesc.MaterialCacheTextureCoordinateIndex));
+		}
+	}
 }
 
 void FStaticMeshSceneProxy::SetEvaluateWorldPositionOffsetInRayTracing(FRHICommandListBase& RHICmdList, bool bEvaluate)
@@ -477,7 +496,7 @@ void FStaticMeshSceneProxy::SetEvaluateWorldPositionOffsetInRayTracing(FRHIComma
 		return;
 	}
 
-	const bool bWantsRayTracingWPO = bEvaluate && MaterialRelevance.bUsesWorldPositionOffset;
+	const bool bWantsRayTracingWPO = bEvaluateWorldPositionOffset && MaterialRelevance.bUsesWorldPositionOffset && bEvaluate;
 
 	bool bNewDynamicRayTracingGeometry;
 	if (bWantsRayTracingWPO)
@@ -507,11 +526,6 @@ void FStaticMeshSceneProxy::SetEvaluateWorldPositionOffsetInRayTracing(FRHIComma
 		bDynamicRayTracingGeometry = bNewDynamicRayTracingGeometry;
 	}
 
-	if (GetPrimitiveSceneInfo())
-	{
-		GetPrimitiveSceneInfo()->bIsRayTracingStaticRelevant = IsRayTracingStaticRelevant();
-	}
-
 	GetScene().UpdateCachedRayTracingState(this);
 #endif
 }
@@ -530,7 +544,7 @@ bool FStaticMeshSceneProxy::GetInstanceWorldPositionOffsetDisableDistance(float&
 
 void FStaticMeshSceneProxy::GetStreamableRenderAssetInfo(const FBoxSphereBounds& InPrimitiveBounds, TArray<FStreamingRenderAssetPrimitiveInfo>& OutStreamableRenderAssets) const
 {
-	FStreamingTextureLevelContext LevelContext(EMaterialQualityLevel::Num);
+	FStreamingTextureLevelContext LevelContext(GetCurrentMaterialQualityLevelChecked());
 	LevelContext.SetForceNoUseBuiltData(true);
 	
 	for (const FLODInfo& LOD : LODs)
@@ -889,8 +903,24 @@ bool FStaticMeshSceneProxy::GetRayTracingMeshElement(int32 LODIndex, int32 Batch
 }
 
 #if RHI_RAYTRACING
+
+void FStaticMeshSceneProxy::GetRayTracingWPOConfig(bool& bOutHasRayTracingRepresentation, bool& bOutDynamicRayTracingGeometry) const
+{
+	GetStaticMeshRayTracingWPOConfig(bOutHasRayTracingRepresentation, bOutDynamicRayTracingGeometry);
+}
+
+bool FStaticMeshSceneProxy::ShouldEvaluateWPOInRayTracing(FVector ViewCenter) const
+{
+	return ShouldStaticMeshEvaluateWPOInRayTracing(ViewCenter, GetBounds());
+}
+
 void FStaticMeshSceneProxy::CreateDynamicRayTracingGeometries(FRHICommandListBase& RHICmdList)
 {
+	if (!bCreateDynamicRayTracingGeometries)
+	{
+		return;
+	}
+
 	check(bDynamicRayTracingGeometry);
 	check(DynamicRayTracingGeometries.IsEmpty());
 
@@ -916,6 +946,11 @@ void FStaticMeshSceneProxy::CreateDynamicRayTracingGeometries(FRHICommandListBas
 
 void FStaticMeshSceneProxy::ReleaseDynamicRayTracingGeometries()
 {
+	if (!bCreateDynamicRayTracingGeometries)
+	{
+		return;
+	}
+
 	checkf(DynamicRayTracingGeometries.IsEmpty() || bDynamicRayTracingGeometry, TEXT("Proxy shouldn't have DynamicRayTracingGeometries since bDynamicRayTracingGeometry is false."));
 
 	for (auto& Geometry : DynamicRayTracingGeometries)
@@ -925,7 +960,8 @@ void FStaticMeshSceneProxy::ReleaseDynamicRayTracingGeometries()
 
 	DynamicRayTracingGeometries.Empty();
 }
-#endif
+
+#endif // RHI_RAYTRACING
 
 void FStaticMeshSceneProxy::CreateRenderThreadResources(FRHICommandListBase& RHICmdList)
 {
@@ -947,8 +983,6 @@ void FStaticMeshSceneProxy::CreateRenderThreadResources(FRHICommandListBase& RHI
 #endif
 
 	MeshPaintTextureDescriptor = MeshPaintVirtualTexture::GetTextureDescriptor(MeshPaintTextureResource, MeshPaintTextureCoordinateIndex);
-
-	MaterialCacheTextureDescriptor = PackMaterialCacheTextureDescriptor(MaterialCacheTextureResource);
 }
 
 void FStaticMeshSceneProxy::DestroyRenderThreadResources()
@@ -1671,8 +1705,6 @@ void FStaticMeshSceneProxy::GetDynamicMeshElements(const TArray<const FSceneView
 
 			if (IsShown(View) && (VisibilityMap & (1 << ViewIndex)))
 			{
-				FFrozenSceneViewMatricesGuard FrozenMatricesGuard(*const_cast<FSceneView*>(Views[ViewIndex]));
-
 				FLODMask LODMask = GetLODMask(View);
 
 				for (int32 LODIndex = 0; LODIndex < RenderData->LODResources.Num(); LODIndex++)
@@ -1732,6 +1764,11 @@ void FStaticMeshSceneProxy::GetDynamicMeshElements(const TArray<const FSceneView
 	#if WITH_EDITOR
 									if (GIsEditor)
 									{
+										if (EngineShowFlags.FrontBackFace)
+										{
+											MeshElement.bDisableBackfaceCulling = true;
+										}
+
 										const FLODInfo::FSectionInfo& Section = LODs[LODIndex].Sections[SectionIndex];
 
 										bSectionIsSelected = Section.bSelected || (bIsWireframeView && bProxyIsSelected);
@@ -1774,6 +1811,16 @@ void FStaticMeshSceneProxy::GetDynamicMeshElements(const TArray<const FSceneView
 											}
 										}
 
+										// Only draw the selection outline for selected items which only write to runtime virtual texture.
+										if (bProxyIsSelected && DrawInRuntimeVirtualTextureOnly(ViewFamily.EngineShowFlags.Editor))
+										{
+											if (FColoredMaterialRenderProxy* DebugMaterialProxy = new FColoredMaterialRenderProxy(GEngine->EmissiveMeshMaterial->GetRenderProxy(), FColor::Transparent))
+											{
+												Collector.RegisterOneFrameMaterialProxy(DebugMaterialProxy);
+												MeshElement.MaterialRenderProxy = DebugMaterialProxy;
+												bDebugMaterialRenderProxySet = true;
+											}
+										}
 	#endif // WITH_EDITOR
 										// Override the mesh's material with our material that draws vertex color
 										if (!bDebugMaterialRenderProxySet && bProxyIsSelected && EngineShowFlags.VertexColors && AllowDebugViewmodes())
@@ -1989,6 +2036,63 @@ TArray<FRayTracingGeometry*> FStaticMeshSceneProxy::GetStaticRayTracingGeometrie
 	return {};
 }
 
+ERayTracingPrimitiveFlags FStaticMeshSceneProxy::GetCachedRayTracingInstance(FRayTracingInstance& OutRayTracingInstance)
+{
+	const ERayTracingPrimitiveFlags Flags = FPrimitiveSceneProxy::GetCachedRayTracingInstance(OutRayTracingInstance);
+
+	// the following flags cause ray tracing mesh command caching to be disabled
+	static const ERayTracingPrimitiveFlags DisableCacheMeshCommandsFlags = ERayTracingPrimitiveFlags::Dynamic
+		| ERayTracingPrimitiveFlags::Exclude
+		| ERayTracingPrimitiveFlags::Skip
+		| ERayTracingPrimitiveFlags::UnsupportedProxyType;
+
+	if (!EnumHasAnyFlags(Flags, DisableCacheMeshCommandsFlags))
+	{
+		const int32 NumBatches = GetNumMeshBatches();
+		const ESceneDepthPriorityGroup PrimitiveDPG = GetStaticDepthPriorityGroup();
+
+		const FStaticMeshRayTracingProxyLODArray& RayTracingLODs = RenderData->RayTracingProxy->LODs;
+		const int32 NumLODs = RayTracingLODs.Num();
+		const int32 RayTracingMinLOD = RenderData->RayTracingProxy->bUsingRenderingLODs ? ClampedMinLOD : 0;
+
+		for (int32 LODIndex = RayTracingMinLOD; LODIndex < NumLODs; ++LODIndex)
+		{
+			const FStaticMeshRayTracingProxyLOD& RayTracingLOD = RayTracingLODs[LODIndex];
+
+			for (int32 BatchIndex = 0; BatchIndex < NumBatches; BatchIndex++)
+			{
+				for (int32 SectionIndex = 0; SectionIndex < RayTracingLOD.Sections->Num(); SectionIndex++)
+				{
+					FMeshBatch MeshBatch;
+
+					bool bResult;
+					if (RenderData->RayTracingProxy->bUsingRenderingLODs)
+					{
+						// when using rendering LODs we can reuse the main GetMeshElement(...)
+						bResult = GetMeshElement(LODIndex, BatchIndex, SectionIndex, PrimitiveDPG, false, false, MeshBatch);
+					}
+					else
+					{
+						// otherwise initialize MeshBatch using ray tracing proxy VB/IB/Section data
+						bResult = GetRayTracingMeshElement(LODIndex, BatchIndex, SectionIndex, PrimitiveDPG, MeshBatch);
+					}
+
+					if (bResult)
+					{
+						MeshBatch.ReverseCulling = bReverseCulling; // overwrite what came from GetMeshElement as DXR only needs the user driven flag, not the flipping implied by the transform
+						MeshBatch.SegmentIndex = SectionIndex;
+						MeshBatch.MeshIdInPrimitive = SectionIndex;
+
+						OutRayTracingInstance.Materials.Add(MeshBatch);
+					}
+				}
+			}
+		}
+	}
+
+	return Flags;
+}
+
 RayTracing::FGeometryGroupHandle FStaticMeshSceneProxy::GetRayTracingGeometryGroupHandle() const
 {
 	check(IsInRenderingThread() || IsInParallelRenderingThread());
@@ -2023,30 +2127,62 @@ void FStaticMeshSceneProxy::GetDynamicRayTracingInstances(FRayTracingInstanceCol
 
 	checkf(!DynamicRayTracingGeometries.IsEmpty(), TEXT("Proxy should have entries in DynamicRayTracingGeometries when using the GetDynamicRayTracingInstances() code path."));
 
+	TConstArrayView<const FSceneView*> Views = Collector.GetViews();
+	const uint32 VisibilityMap = Collector.GetVisibilityMap();
+
+	// RT geometry will be generated based on first active view and then reused for all other views
+	// TODO: Expose a way for developers to control whether to reuse RT geometry or create one per-view
+	const int32 FirstActiveViewIndex = FMath::CountTrailingZeros(VisibilityMap);
+	checkf(Views.IsValidIndex(FirstActiveViewIndex), TEXT("There should be at least one active view when calling GetDynamicRayTracingInstances(...)."));
+
 	const ESceneDepthPriorityGroup PrimitiveDPG = GetStaticDepthPriorityGroup();
 
-	const FVector ViewCenter = Collector.GetReferenceView()->ViewMatrices.GetViewOrigin();
-	bool bEvaluateWPO = ShouldEvaluateWPOInRayTracing(ViewCenter, GetBounds());
-
 	FStaticMeshRayTracingProxyLODArray& RayTracingLODs = RenderData->RayTracingProxy->LODs;
-
 	const int32 NumLODs = RayTracingLODs.Num();
 
-	const int32 RayTracingMinLOD = RenderData->RayTracingProxy->bUsingRenderingLODs ? FMath::Max(GetLOD(Collector.GetReferenceView()), (int32)GetCurrentFirstLODIdx_RenderThread()) : 0;
+	bool bEvaluateWPO = false;
+
+	int32 RayTracingMinLOD = RenderData->RayTracingProxy->bUsingRenderingLODs ? NumLODs - 1 : 0;
+
+	for (int32 ViewIndex = 0; ViewIndex < Views.Num(); ViewIndex++)
+	{
+		if ((VisibilityMap & (1 << ViewIndex)) == 0)
+		{
+			continue;
+		}
+
+		const FSceneView* View = Views[ViewIndex];
+
+		const FVector ViewCenter = View->ViewMatrices.GetViewOrigin();
+		bEvaluateWPO |= ShouldEvaluateWPOInRayTracing(ViewCenter);
+
+		if (RenderData->RayTracingProxy->bUsingRenderingLODs)
+		{
+			// we use same LOD for all views
+			RayTracingMinLOD = FMath::Min(RayTracingMinLOD, GetLOD(View));
+		}
+	}
+
+	if (RenderData->RayTracingProxy->bUsingRenderingLODs)
+	{
+		// when using rendering LODs also need to limit based on currently loaded LOD
+		RayTracingMinLOD = FMath::Max(RayTracingMinLOD, (int32)GetCurrentFirstLODIdx_RenderThread());
+	}
 
 	int32 LODIndex = RayTracingMinLOD;
 
 	if (bEvaluateWPO && !RenderData->RayTracingProxy->bUsingRenderingLODs)
 	{
 		// when using WPO, need to mark the geometry group as referenced since VB/IB need to be streamed-in 
+		// TODO: Support streaming only buffers when using dynamic geometry
 		Collector.AddReferencedGeometryGroupForDynamicUpdate(RenderData->RayTracingGeometryGroupHandle);
 
 		// select first LOD with valid VB/IB
 		for (; LODIndex < NumLODs; LODIndex++)
 		{
-			FStaticMeshRayTracingProxyLOD& CurrentRayTracingLOD = RayTracingLODs[LODIndex];
+			const FStaticMeshRayTracingProxyLOD& CurrentRayTracingLOD = RayTracingLODs[LODIndex];
 
-			if (CurrentRayTracingLOD.AreBuffersStreamedIn())
+			if (CurrentRayTracingLOD.bBuffersInlined || CurrentRayTracingLOD.AreBuffersStreamedIn())
 			{
 				break;
 			}
@@ -2089,7 +2225,7 @@ void FStaticMeshSceneProxy::GetDynamicRayTracingInstances(FRayTracingInstanceCol
 		return;
 	}
 
-	FStaticMeshRayTracingProxyLOD& RayTracingLOD = RayTracingLODs[LODIndex];
+	const FStaticMeshRayTracingProxyLOD& RayTracingLOD = RayTracingLODs[LODIndex];
 
 	if (RayTracingLOD.VertexBuffers->StaticMeshVertexBuffer.GetNumVertices() <= 0)
 	{
@@ -2179,6 +2315,7 @@ void FStaticMeshSceneProxy::GetDynamicRayTracingInstances(FRayTracingInstanceCol
 			FRWBuffer* VertexBuffer = nullptr;
 
 			Collector.AddRayTracingGeometryUpdate(
+				FirstActiveViewIndex,
 				FRayTracingDynamicGeometryUpdateParams
 				{
 					CachedRayTracingMaterials, // TODO: this copy can be avoided if FRayTracingDynamicGeometryUpdateParams supported array views
@@ -2199,7 +2336,15 @@ void FStaticMeshSceneProxy::GetDynamicRayTracingInstances(FRayTracingInstanceCol
 			CachedRayTracingMaterials.Num(), 
 			LODIndex);
 
-		Collector.AddRayTracingInstance(MoveTemp(RayTracingInstance));
+		for (int32 ViewIndex = 0; ViewIndex < Views.Num(); ViewIndex++)
+		{
+			if ((VisibilityMap & (1 << ViewIndex)) == 0)
+			{
+				continue;
+			}
+
+			Collector.AddRayTracingInstance(ViewIndex, RayTracingInstance);
+		}
 	}
 }
 #endif
@@ -2255,6 +2400,7 @@ FPrimitiveViewRelevance FStaticMeshSceneProxy::GetViewRelevance(const FSceneView
 #if WITH_EDITOR
 		(IsSelected() && View->Family->EngineShowFlags.VertexColors) ||
 		(IsSelected() && View->Family->EngineShowFlags.PhysicalMaterialMasks) ||
+		(IsSelected() && DrawInRuntimeVirtualTextureOnly(View->Family->EngineShowFlags.Editor)) ||
 #endif
 #if STATICMESH_ENABLE_DEBUG_RENDERING
 		bDrawMeshCollisionIfComplex ||
@@ -2299,7 +2445,7 @@ FPrimitiveViewRelevance FStaticMeshSceneProxy::GetViewRelevance(const FSceneView
 		Result.bOpaque = true;
 	}
 
-	Result.bVelocityRelevance = DrawsVelocity() && Result.bOpaque && Result.bRenderInMainPass;
+	Result.bVelocityRelevance = (VelocityIncludeStationaryPrimitives(View->GetShaderPlatform()) || DrawsVelocity()) && Result.bOpaque && Result.bRenderInMainPass;
 
 	return Result;
 }
@@ -2377,6 +2523,7 @@ FStaticMeshSceneProxy::FLODInfo::FLODInfo(const FStaticMeshSceneProxyDesc& InPro
 	, bUsesMeshModifyingMaterials(false)
 {
 	const auto FeatureLevel =  InProxyDesc.Scene->GetFeatureLevel();
+	const EShaderPlatform ShaderPlatform = InProxyDesc.Scene->GetShaderPlatform();
 
 	FStaticMeshRenderData* MeshRenderData = InProxyDesc.GetStaticMesh()->GetRenderData();
 	FStaticMeshLODResources& LODModel = MeshRenderData->LODResources[LODIndex];
@@ -2550,7 +2697,7 @@ FStaticMeshSceneProxy::FLODInfo::FLODInfo(const FStaticMeshSceneProxyDesc& InPro
 		Sections.Add(SectionInfo);
 
 		// Flag the entire LOD if any material modifies its mesh
-		FMaterialResource const* MaterialResource = const_cast<UMaterialInterface const*>(SectionInfo.Material)->GetMaterial_Concurrent()->GetMaterialResource(FeatureLevel);
+		FMaterialResource const* MaterialResource = const_cast<UMaterialInterface const*>(SectionInfo.Material)->GetMaterial_Concurrent()->GetMaterialResource(ShaderPlatform);
 		if(MaterialResource)
 		{
 			if (IsInAnyRenderingThread())
@@ -2744,113 +2891,9 @@ FLODMask FStaticMeshSceneProxy::GetLODMask(const FSceneView* View) const
 	return Result;
 }
 
-UMaterialInterface* FStaticMeshSceneProxyDesc::GetMaterial(int32 MaterialIndex, bool bDoingNaniteMaterialAudit, bool bIgnoreNaniteOverrideMaterials) const
-{
-	return FStaticMeshComponentHelper::GetMaterial(*this, MaterialIndex, bDoingNaniteMaterialAudit, bIgnoreNaniteOverrideMaterials);
-}
-
 bool UStaticMeshComponent::ShouldCreateNaniteProxy(Nanite::FMaterialAudit* OutNaniteMaterials) const
 {
 	return Nanite::FNaniteResourcesHelper::ShouldCreateNaniteProxy(*this, OutNaniteMaterials);
-}
-
-bool FStaticMeshSceneProxyDesc::ShouldCreateNaniteProxy(Nanite::FMaterialAudit* OutNaniteMaterials /*= nullptr*/) const
-{
-	return Nanite::FNaniteResourcesHelper::ShouldCreateNaniteProxy(*this, OutNaniteMaterials);
-}
-
-FTextureResource* FStaticMeshSceneProxyDesc::GetMeshPaintTextureResource() const
-{
-	if (MeshPaintTexture && MeshPaintTexture->IsCurrentlyVirtualTextured())
-	{
-		return MeshPaintTexture->GetResource();
-	}
-	return nullptr;
-}
-
-FTextureResource* FStaticMeshSceneProxyDesc::GetMaterialCacheTextureResource() const
-{
-	if (MaterialCacheTexture && MaterialCacheTexture->IsCurrentlyVirtualTextured())
-	{
-		return MaterialCacheTexture->GetResource();
-	}
-	
-	return nullptr;
-}
-
-FStaticMeshSceneProxyDesc::FStaticMeshSceneProxyDesc(const UStaticMeshComponent* InComponent)
-	: FStaticMeshSceneProxyDesc()
-{	
-	InitializeFromStaticMeshComponent(InComponent);
-}
-
-void FStaticMeshSceneProxyDesc::InitializeFromStaticMeshComponent(const UStaticMeshComponent* InComponent)
-{
-	InitializeFromPrimitiveComponent(InComponent);	
-
-	StaticMesh = InComponent->GetStaticMesh();
-	OverrideMaterials = const_cast<UStaticMeshComponent*>(InComponent)->OverrideMaterials;	
-	OverlayMaterial = InComponent->GetOverlayMaterial();
-	OverlayMaterialMaxDrawDistance = InComponent->GetOverlayMaterialMaxDrawDistance();
-	InComponent->GetMaterialSlotsOverlayMaterial(MaterialSlotsOverlayMaterial);
-
-	ForcedLodModel = InComponent->ForcedLodModel ;
-	MinLOD = InComponent->MinLOD ;
-	WorldPositionOffsetDisableDistance = InComponent->WorldPositionOffsetDisableDistance ;
-	NanitePixelProgrammableDistance = InComponent->NanitePixelProgrammableDistance;
-	bReverseCulling = InComponent->bReverseCulling ;
-	bEvaluateWorldPositionOffset = InComponent->bEvaluateWorldPositionOffset ;
-	bOverrideMinLOD = InComponent->bOverrideMinLOD ;
-	bCastDistanceFieldIndirectShadow = InComponent->bCastDistanceFieldIndirectShadow ;
-	bOverrideDistanceFieldSelfShadowBias = InComponent->bOverrideDistanceFieldSelfShadowBias ;
-	bEvaluateWorldPositionOffsetInRayTracing = InComponent->bEvaluateWorldPositionOffsetInRayTracing ;	
-	bSortTriangles = InComponent->bSortTriangles ;
-#if WITH_EDITOR
-	bDisplayNaniteFallbackMesh = InComponent->bDisplayNaniteFallbackMesh ;
-#endif
-	bDisallowNanite = InComponent->bDisallowNanite ;
-	bForceDisableNanite = InComponent->bForceDisableNanite ;
-	bForceNaniteForMasked = InComponent->bForceNaniteForMasked ;
-	DistanceFieldSelfShadowBias = InComponent->DistanceFieldSelfShadowBias ;
-	DistanceFieldIndirectShadowMinVisibility = InComponent->DistanceFieldIndirectShadowMinVisibility ;
-	StaticLightMapResolution = InComponent->GetStaticLightMapResolution();
-	LightmapType = InComponent->GetLightmapType();
-
-#if WITH_EDITORONLY_DATA
-	StreamingDistanceMultiplier = InComponent->StreamingDistanceMultiplier;
-	MaterialStreamingRelativeBoxes = const_cast<UStaticMeshComponent*>(InComponent)->MaterialStreamingRelativeBoxes;
-	SectionIndexPreview = InComponent->SectionIndexPreview;
-	MaterialIndexPreview = InComponent->MaterialIndexPreview;
-	SelectedEditorMaterial = InComponent->SelectedEditorMaterial;
-	SelectedEditorSection = InComponent->SelectedEditorSection;
-
-	TextureStreamingTransformScale = InComponent->GetTextureStreamingTransformScale();	
-#endif
-
-	NaniteResources = InComponent->GetNaniteResources();
-	BodySetup = const_cast<UStaticMeshComponent*>(InComponent)->GetBodySetup();
-
-#if STATICMESH_ENABLE_DEBUG_RENDERING
-	const bool bHasCollisionState = BodySetup && !BodySetup->bNeverNeedsCookedCollisionData;
-	bDrawMeshCollisionIfComplex = InComponent->bDrawMeshCollisionIfComplex && bHasCollisionState;
-	bDrawMeshCollisionIfSimple = InComponent->bDrawMeshCollisionIfSimple && bHasCollisionState;
-#endif
-
-	LODData = const_cast<UStaticMeshComponent*>(InComponent)->LODData;
-
-	WireframeColor = InComponent->GetWireframeColor();
-	LODParentPrimitive = InComponent->GetLODParentPrimitive();	
-
-	if (GetScene())
-	{
-		SetMaterialRelevance(InComponent->GetMaterialRelevance(GetScene()->GetFeatureLevel()));
-	}
-	SetCollisionResponseToChannels(InComponent->GetCollisionResponseToChannels());
-
-	MeshPaintTexture = InComponent->MeshPaintTextureOverride ? InComponent->MeshPaintTextureOverride.Get() : InComponent->GetMeshPaintTexture();
-	MeshPaintTextureCoordinateIndex = InComponent->GetMeshPaintTextureCoordinateIndex();
-
-	MaterialCacheTexture = InComponent->MaterialCacheTexture;
 }
 
 FPrimitiveSceneProxy* UStaticMeshComponent::CreateStaticMeshSceneProxy(Nanite::FMaterialAudit& NaniteMaterials, bool bCreateNanite)

@@ -672,6 +672,7 @@ URemoteControlPreset::URemoteControlPreset()
 	: Layout(FRemoteControlPresetLayout{ this })
 	, PresetId(FGuid::NewGuid())
 	, RebindingManager(MakePimpl<FRemoteControlPresetRebindingManager>())
+	, NewControllerCategory(FString())
 {
 	Registry = CreateDefaultSubobject<URemoteControlExposeRegistry>(FName("ExposeRegistry"));
 	Signatures = CreateDefaultSubobject<URCSignatureRegistry>(TEXT("Signatures"));
@@ -725,6 +726,8 @@ void URemoteControlPreset::PostLoad()
 	RemoveUnusedBindings();
 
 	PropertyIdRegistry->Initialize();
+
+	UpdateEntityUsage();
 }
 
 void URemoteControlPreset::PostDuplicate(bool bDuplicateForPIE)
@@ -914,6 +917,16 @@ URCVirtualPropertyInContainer* URemoteControlPreset::AddController(TSubclassOf<U
 	}
 	
 	return NewController;
+}
+
+bool URemoteControlPreset::HasController(const URCVirtualPropertyBase* InController) const
+{
+	if (!ensure(ControllerContainer))
+	{
+		return false;
+	}
+
+	return ControllerContainer->HasVirtualProperty(InController);
 }
 
 bool URemoteControlPreset::RemoveController(const FName& InPropertyName)
@@ -2816,6 +2829,66 @@ void URemoteControlPreset::FRCPropertyWatcher::SetLastFrameValue(const FRCFieldR
 	LastFrameValue.SetNumUninitialized(ResolvedData.Field->GetSize());
 	ResolvedData.Field->InitializeValue(LastFrameValue.GetData());
 	ResolvedData.Field->CopyCompleteValue(LastFrameValue.GetData(), NewValueAddress);
+}
+
+void URemoteControlPreset::UpdateEntityUsage()
+{
+	TMap<FGuid, TSet<UObject*>> EntityToBehavior;
+
+	if (ControllerContainer)
+	{
+		for (URCVirtualPropertyBase* VirtualProperty : ControllerContainer->VirtualProperties)
+		{
+			VirtualProperty->UpdateEntityUsage(this, EntityToBehavior);
+		}
+	}
+
+	BoundEntityIds.Empty(EntityToBehavior.Num());
+
+	for (const TPair<FGuid, TSet<UObject*>>& EntityPair : EntityToBehavior)
+	{
+		BoundEntityIds.Add(EntityPair.Key, EntityPair.Value.Num());
+	}
+}
+
+bool URemoteControlPreset::IsEntityBound(const FGuid& InEntityGuid) const
+{
+	if (InEntityGuid.IsValid())
+	{
+		return BoundEntityIds.FindRef(InEntityGuid) > 0;
+	}
+
+	return false;
+}
+
+int32 URemoteControlPreset::GetEntityBoundCount(const FGuid& InEntityGuid) const
+{
+	if (InEntityGuid.IsValid())
+	{
+		return BoundEntityIds.FindRef(InEntityGuid);
+	}
+
+	return 0;
+}
+
+int32 URemoteControlPreset::GetNextControllerDisplayIndex() const
+{
+	int32 HighestDisplayIndex = INDEX_NONE;
+
+	if (ControllerContainer)
+	{
+		for (const FRCVirtualPropertyCategory& Category : ControllerContainer->Categories)
+		{
+			HighestDisplayIndex = FMath::Max(HighestDisplayIndex, Category.DisplayIndex);
+		}
+
+		for (URCVirtualPropertyBase* Controller : ControllerContainer->VirtualProperties)
+		{
+			HighestDisplayIndex = FMath::Max(HighestDisplayIndex, Controller->DisplayIndex);
+		}
+	}
+
+	return HighestDisplayIndex + 1;
 }
 
 #undef LOCTEXT_NAMESPACE /* RemoteControlPreset */ 

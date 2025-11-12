@@ -97,6 +97,8 @@ public:
 
 		/** The stream to read the motion blur data from. */
 		FVertexStreamComponent MotionBlurDataComponent;
+		
+		bool bIsDummyData = false;
 	};
 
 	static ENGINE_API void ModifyCompilationEnvironment(const FVertexFactoryShaderPermutationParameters& Parameters, FShaderCompilerEnvironment& OutEnvironment);
@@ -124,9 +126,15 @@ public:
 
 	ENGINE_API virtual void InitRHI(FRHICommandListBase& RHICmdList) override;
 
+	static ENGINE_API void GetPSOPrecacheVertexFetchElements(EVertexInputStreamType VertexInputStreamType, FVertexDeclarationElementList& OutElements);
+	static ENGINE_API void GetVertexElements(ERHIFeatureLevel::Type FeatureLevel, EVertexInputStreamType InputStreamType, FDataType& StreamComponentData, FVertexDeclarationElementList& OutElements);
+
 	friend FGeometryCacheVertexFactoryShaderParameters;
 	
 protected:
+
+	static void GetVertexElements(ERHIFeatureLevel::Type FeatureLevel, EVertexInputStreamType InputStreamType, FDataType& StreamComponentData, FVertexDeclarationElementList& OutElements, FVertexStreamList& InOutStreams, int32& OutPositionStreamIndex, int32& OutMotionBlurDataStreamIndex);
+
 	// Vertex buffer required for creating the Vertex Declaration
 	FVertexBuffer VBAlias;
 

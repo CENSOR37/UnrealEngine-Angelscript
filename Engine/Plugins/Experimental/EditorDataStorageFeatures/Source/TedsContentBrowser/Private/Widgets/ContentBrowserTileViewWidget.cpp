@@ -24,6 +24,8 @@
 #include "Widgets/SBoxPanel.h"
 #include "Widgets/Text/SInlineEditableTextBlock.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(ContentBrowserTileViewWidget)
+
 #define LOCTEXT_NAMESPACE "ContentBrowserTileViewWidget"
 
 namespace Purpose
@@ -191,7 +193,7 @@ TSharedPtr<SWidget> FContentBrowserTileViewWidgetConstructor::CreateWidget(UE::E
 									SNew(STextBlock)
 									.ColorAndOpacity(FStyleColors::White)
 									.OverflowPolicy(ETextOverflowPolicy::Ellipsis)
-									.Text(RowBinder.BindData(&FNameColumn::Name, [] (FName InName)
+									.Text(RowBinder.BindData(&FAssetNameColumn::Name, [] (FName InName)
 									{
 										return FText::FromString(TedsAssetDataHelper::RemoveSlashFromStart(InName.ToString()));
 									}))
@@ -219,7 +221,7 @@ TSharedPtr<SWidget> FContentBrowserTileViewWidgetConstructor::CreateWidget(UE::E
 									[
 										SNew(SInlineEditableTextBlock)
 											.Font(GetThumbnailFont())
-											.Text(RowBinder.BindData(&FNameColumn::Name, [] (FName InName)
+											.Text(RowBinder.BindData(&FAssetNameColumn::Name, [] (FName InName)
 											{
 												return FText::FromString(TedsAssetDataHelper::RemoveSlashFromStart(InName.ToString()));
 											}))
@@ -502,8 +504,7 @@ TSharedPtr<SWidget> FContentBrowserTileViewWidgetConstructor::CreateThumbnailWid
 		OutThumbnailWidgetConstructorPtr = TSharedPtr<FTypedElementWidgetConstructor>(Constructor.Release());
 		return false;
 	};
-
-	TArray<TWeakObjectPtr<const UScriptStruct>> ThumbnailColumns = GetThumbnailColumns();
+	
 	UE::Editor::DataStorage::FMetaData ThumbnailMeta;
 	ThumbnailMeta.AddOrSetMutableData(TedsAssetDataHelper::MetaDataNames::GetThumbnailStatusMetaDataName(), true);
 	ThumbnailMeta.AddOrSetMutableData(TedsAssetDataHelper::MetaDataNames::GetThumbnailFadeInMetaDataName(), true);
@@ -518,8 +519,18 @@ TSharedPtr<SWidget> FContentBrowserTileViewWidgetConstructor::CreateThumbnailWid
 	}
 	const FGenericMetaDataView ThumbnailMetaView = FGenericMetaDataView(ThumbnailMeta);
 
-	const RowHandle DefaultPurposeRowHandle = InTedsTileViewCommonArguments.DataStorageUi->FindPurpose(InTedsTileViewCommonArguments.DataStorageUi->GetGeneralWidgetPurposeID());
-	InTedsTileViewCommonArguments.DataStorageUi->CreateWidgetConstructors(DefaultPurposeRowHandle, IUiProvider::EMatchApproach::ExactMatch, ThumbnailColumns, ThumbnailMetaView, AssignThumbnailWidgetToColumn);
+	// List all columns on the row so the thumbnail widget can be override based on longest match on the current row
+	TArray<TWeakObjectPtr<const UScriptStruct>> ThumbnailColumns;
+	InTedsTileViewCommonArguments.DataStorage->ListColumns(InTedsTileViewCommonArguments.TargetRow, [&ThumbnailColumns](const UScriptStruct& ColumnType)
+		{
+			ThumbnailColumns.Emplace(&ColumnType);
+			return true;
+		});
+	const IUiProvider::FPurposeID ThumbnailPurposeID = IUiProvider::FPurposeInfo("ContentBrowser", "Thumbnail", NAME_None).GeneratePurposeID();
+	const RowHandle ThumbnailPurposeRowHandle = InTedsTileViewCommonArguments.DataStorageUi->FindPurpose(ThumbnailPurposeID);
+	
+	InTedsTileViewCommonArguments.DataStorageUi->CreateWidgetConstructors(ThumbnailPurposeRowHandle, IUiProvider::EMatchApproach::LongestMatch,
+		ThumbnailColumns, ThumbnailMetaView, AssignThumbnailWidgetToColumn);
 
 	TSharedPtr<SWidget> ThumbnailWidget = SNullWidget::NullWidget;
 	if (OutThumbnailWidgetConstructorPtr)
@@ -605,12 +616,6 @@ TSharedPtr<SWidget> FContentBrowserTileViewWidgetConstructor::CreateItemTypeWidg
 		}
 	}
 	return ItemTypeWidget;
-}
-
-TArray<TWeakObjectPtr<const UScriptStruct>> FContentBrowserTileViewWidgetConstructor::GetThumbnailColumns() const
-{
-	static TArray<TWeakObjectPtr<const UScriptStruct>> ThumbnailColumns({ TWeakObjectPtr(FAssetTag::StaticStruct()), TWeakObjectPtr(FFolderTag::StaticStruct()) });
-	return ThumbnailColumns;
 }
 
 TArray<TWeakObjectPtr<const UScriptStruct>> FContentBrowserTileViewWidgetConstructor::GetItemTypeColumns() const

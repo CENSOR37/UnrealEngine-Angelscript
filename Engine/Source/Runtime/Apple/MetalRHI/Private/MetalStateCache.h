@@ -44,11 +44,14 @@ struct FMetalDescriptorHeap;
 class FMetalStateCache
 {
 public:
-	FMetalStateCache(FMetalDevice& Device, bool const bInImmediate);
+	FMetalStateCache(FMetalDevice& Device);
 	~FMetalStateCache();
 	
 	/** Reset cached state for reuse */
 	void Reset();
+	
+	/** Reset bindings between encoders */
+	void ResetBindings();
 
 	void SetScissorRect(bool const bEnable, MTL::ScissorRect const& Rect);
 	void SetBlendFactor(FLinearColor const& InBlendFactor);
@@ -104,7 +107,7 @@ public:
 	 * @param Index The index to modify.
 	 * @param BLAS The resources indirectly used by the bound buffer.
 	 */
-	void SetShaderBuffer(EMetalShaderStages const Frequency, MTL::AccelerationStructure* AccelerationStructure, NS::UInteger const Index, TArray<TTuple<MTL::Resource*, MTL::ResourceUsage>> BLAS);
+	void SetShaderBuffer(EMetalShaderStages const Frequency, FMetalAccelerationStructure* AccelerationStructure, NS::UInteger const Index, TArray<TTuple<MTL::Resource*, MTL::ResourceUsage>> BLAS);
 #endif
 
 #if METAL_USE_METAL_SHADER_CONVERTER
@@ -114,8 +117,6 @@ public:
     void IRMakeUAVResident(EMetalShaderStages const Frequency, FMetalUnorderedAccessView* UAV);
     void IRMakeTextureResident(EMetalShaderStages const Frequency, MTL::Texture* Texture);
     
-    void IRForwardBindlessParameters(EMetalShaderStages const Frequency, TConstArrayView<FRHIShaderParameterResource> InBindlessParameters);
-
     void IRBindUniformBuffer(EMetalShaderStages const Frequency, int32 Index, FMetalUniformBuffer* UB);
     void IRBindPackedUniforms(EMetalShaderStages const Frequency, int32 Index, uint8 const* Bytes, const uint32 Size, FMetalBufferPtr& Buffer);
 
@@ -191,8 +192,6 @@ public:
 	void SetRenderPipelineState(FMetalCommandEncoder& CommandEncoder);
     void SetComputePipelineState(FMetalCommandEncoder& CommandEncoder);
 	void FlushVisibilityResults(FMetalCommandEncoder& CommandEncoder);
-
-	void DiscardRenderTargets(bool Depth, bool Stencil, uint32 ColorBitMask);
 	
 	void ReleaseDescriptor(MTL::RenderPassDescriptor* Desc);
 	void ClearPreviousComputeState();
@@ -203,9 +202,8 @@ public:
 		OverriddenDescriptorHeap = InHeap;
 	}
 	
-private:
 	void ConditionalUpdateBackBuffer(FMetalSurface& Surface);
-	
+private:
 	void SetDepthStencilState(FMetalDepthStencilState* InDepthStencilState);
 	void SetRasterizerState(FMetalRasterizerState* InRasterizerState);
 	
@@ -216,7 +214,7 @@ private:
 	void SetScissorRect(uint32 Index, bool const bEnable, MTL::ScissorRect const& Rect);
     
     void Validate();
-    bool ValidateFunctionBindings(FMetalShaderPipeline* Pipeline, EMetalShaderFrequency Frequency);
+    bool ValidateFunctionBindings(FMetalShaderPipeline* Pipeline, EMetalShaderFrequency Frequency, uint8 SideTableIndex);
 
 private:
 
@@ -230,7 +228,7 @@ private:
 		/** The bound buffers or nullptr. */
 		FMetalBufferPtr Buffer = nullptr;
 		/** Optional bytes buffer used instead of an FMetalBuffer */
-		FMetalBufferData* Bytes;
+		FMetalBufferData* Bytes = nullptr;
 		/** The bound buffer offsets or 0. */
         NS::UInteger Offset;
 		/** The bound buffer lengths or 0. */
@@ -241,7 +239,7 @@ private:
 		MTL::ResourceUsage Usage;
 #if METAL_RHI_RAYTRACING
 		/** The bound acceleration structure or nullptr. */
-		MTL::AccelerationStructure* AccelerationStructure;
+		FMetalAccelerationStructure* AccelerationStructure = nullptr;
 #endif // METAL_RHI_RAYTRACING
 		/** The resources referenced by this binding (e.g. BLAS referenced by a TLAS) */
 		TArray<TTuple<MTL::Resource*, MTL::ResourceUsage>> ReferencedResources;
@@ -282,6 +280,8 @@ private:
 	};
     
 private:
+	void InternalResetStageBindings();
+	
 	FMetalDevice& Device;
 	
 	FMetalShaderParameterCache ShaderParameters[EMetalShaderStages::Num];
@@ -353,7 +353,6 @@ private:
 	bool bIsRenderTargetActive;
 	bool bHasValidRenderTarget;
 	bool bHasValidColorTarget;
-    bool bImmediate;
 	bool bIsParallelContext = false;
 };
 

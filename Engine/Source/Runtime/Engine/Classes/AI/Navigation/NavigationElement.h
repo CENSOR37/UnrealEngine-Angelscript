@@ -3,6 +3,8 @@
 #pragma once
 
 #include "HAL/Platform.h"
+#include "Math/Box.h"
+#include "Math/Transform.h"
 #include "UObject/WeakObjectPtr.h"
 
 class INavRelevantInterface;
@@ -50,6 +52,9 @@ struct FNavigationElementHandle
 
 	/** @return true if the handle has been properly assigned. */
 	inline bool IsValid() const;
+
+	/** Invalidates the current handle so further calls to IsValid will return false. */
+	inline void Invalidate();
 
 	/** Hash function to use TSet/TMap */
 	inline friend uint32 GetTypeHash(const FNavigationElementHandle& Handle);
@@ -362,6 +367,11 @@ FNavigationElementHandle::operator bool() const
 bool FNavigationElementHandle::IsValid() const
 {
 	return *this != Invalid;
+}
+
+void FNavigationElementHandle::Invalidate()
+{
+	*this = Invalid;
 }
 
 

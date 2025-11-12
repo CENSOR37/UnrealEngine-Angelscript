@@ -37,7 +37,7 @@ FSourceControlFileStatusMonitor::FSourceControlFileStatusMonitor()
 
 FSourceControlFileStatusMonitor::~FSourceControlFileStatusMonitor()
 {
-	FTSTicker::GetCoreTicker().RemoveTicker(TickerHandle);
+	FTSTicker::RemoveTicker(TickerHandle);
 }
 
 TSharedPtr<FSourceControlFileStatusMonitor::FSourceControlFileStatus> FSourceControlFileStatusMonitor::FindFileStatus(const FString& AbsPathname) const
@@ -297,7 +297,7 @@ bool FSourceControlFileStatusMonitor::Tick(float DeltaTime)
 		});
 	}
 
-	RequestedStatusFiles.Reserve(MaxFileNumPerRequestPolicy);
+	RequestedStatusFiles.Reserve(RequestedStatusFiles.Num() + NewFiles.Num() + RefreshedFiles.Num());
 	while (RequestedStatusFiles.Num() < MaxFileNumPerRequestPolicy)
 	{
 		if (NewFiles.Num() > 0)
@@ -324,7 +324,6 @@ bool FSourceControlFileStatusMonitor::Tick(float DeltaTime)
 		LastSourceControlCheckSecs = NowSecs;
 
 		TSharedRef<FUpdateStatus> UpdateStatusRequest = ISourceControlOperation::Create<FUpdateStatus>();
-		UpdateStatusRequest->SetForceUpdate(true);
 
 		ISourceControlModule::Get().GetProvider().Execute(UpdateStatusRequest, RequestedStatusFiles, EConcurrency::Asynchronous,
 			FSourceControlOperationComplete::CreateSP(this, &FSourceControlFileStatusMonitor::OnSourceControlStatusUpdate));

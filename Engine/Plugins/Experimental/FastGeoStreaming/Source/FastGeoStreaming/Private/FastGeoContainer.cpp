@@ -178,8 +178,8 @@ void UFastGeoContainer::Register()
 		InitializeDynamicProperties(true);
 #endif
 		UWorldPartition* WorldPartition = FWorldPartitionHelpers::GetWorldPartition(this);
-		const bool bApplyWorldTransform = WorldPartition->HasInstanceTransform();
-		const FTransform& Transform = WorldPartition->GetInstanceTransform();
+		const bool bApplyWorldTransform = WorldPartition && WorldPartition->HasInstanceTransform();
+		const FTransform& Transform = WorldPartition ? WorldPartition->GetInstanceTransform() : FTransform::Identity;
 		ForEachComponentCluster([bApplyWorldTransform , &Transform, this](FFastGeoComponentCluster& ComponentCluster)
 		{
 			ComponentCluster.OnRegister();
@@ -529,7 +529,6 @@ bool UFastGeoContainer::IsReadyForFinishDestroy()
 	return bResult;
 }
 
-#if WITH_EDITOR
 void UFastGeoContainer::AddComponentCluster(FFastGeoComponentCluster* ComponentCluster)
 {
 	FFastGeoComponentCluster* NewComponentCluster;
@@ -545,6 +544,7 @@ void UFastGeoContainer::AddComponentCluster(FFastGeoComponentCluster* ComponentC
 	}
 }
 
+#if WITH_EDITOR
 void UFastGeoContainer::CreateEditorProxyObjects()
 {
 	ForEachComponentCluster([this](FFastGeoComponentCluster& ComponentCluster)
@@ -571,6 +571,7 @@ void UFastGeoContainer::PreSave(FObjectPreSaveContext ObjectSaveContext)
 		ComponentCluster.PreSave(ObjectSaveContext);
 	});
 }
+#endif
 
 class FFastGeoGatherFastGeoContainerAssetRefsArchive : public FArchive
 {
@@ -636,19 +637,26 @@ void UFastGeoContainer::CollectAssetReferences()
 	Assets = FFastGeoGatherFastGeoContainerAssetRefsArchive(*this).GetUniqueAssets().Array();
 }
 
-void UFastGeoContainer::OnCreated()
+void UFastGeoContainer::OnCreated(bool bCollectReferences)
 {
-	// Initialize component clusters & components dynamic properties
-	InitializeDynamicProperties(GetLevel()->GetWorld()->IsGameWorld());
+	const bool bIsGameWorld = GetWorld()->IsGameWorld();
 
+	// Initialize component clusters & components dynamic properties
+	InitializeDynamicProperties(bIsGameWorld);
+
+#if WITH_EDITOR
 	// In editor, we need a UObject representation of the components for some operations
 	CreateEditorProxyObjects();
-
-	// Collect references in order to avoid garbage collection of objects that may now be unreferenced
-	// The fast geo container will hold onto those objects if necessary.
-	CollectAssetReferences();
-}
 #endif
+
+	// Always collect references outside of game worlds.
+	if (bCollectReferences || !bIsGameWorld)
+	{
+		// Collect references in order to avoid garbage collection of objects that may now be unreferenced
+		// The fast geo container will hold onto those objects if necessary.
+		CollectAssetReferences();
+	}
+}
 
 void UFastGeoContainer::Serialize(FArchive& Ar)
 {
@@ -737,28 +745,38 @@ void UFastGeoContainer::OnCreatePhysicsStateBegin_GameThread()
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(UFastGeoContainer::OnCreatePhysicsStateBegin_GameThread);
 
-	PendingCreate.PhysicsState.ComponentsToProcess = &CollisionComponents;
-	check(PendingCreate.PhysicsState.TotalNumProcessed == 0);
+	if (!CollisionComponents.IsEmpty())
+	{
+		check(FPhysScene::SupportsAsyncPhysicsStateCreation());
 
-	UWorld* World = GetWorld();
-	check(World);
-	FPhysScene* PhysScene = World->GetPhysicsScene();
-	check(PhysScene);
-	PhysScene->PushAsyncCreatePhysicsStateJob(this);
+		PendingCreate.PhysicsState.ComponentsToProcess = &CollisionComponents;
+		check(PendingCreate.PhysicsState.TotalNumProcessed == 0);
+
+		UWorld* World = GetWorld();
+		check(World);
+		FPhysScene* PhysScene = World->GetPhysicsScene();
+		check(PhysScene);
+		PhysScene->PushAsyncCreatePhysicsStateJob(this);
+	}
 }
 
 void UFastGeoContainer::OnDestroyPhysicsStateBegin_GameThread()
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(UFastGeoContainer::OnDestroyPhysicsStateBegin_GameThread);
 
-	PendingDestroy.PhysicsState.ComponentsToProcess = &CollisionComponents;
-	check(PendingDestroy.PhysicsState.TotalNumProcessed == 0);
+	if (!CollisionComponents.IsEmpty())
+	{
+		check(FPhysScene::SupportsAsyncPhysicsStateDestruction());
 
-	UWorld* World = GetWorld();
-	check(World);
-	FPhysScene* PhysScene = World->GetPhysicsScene();
-	check(PhysScene);
-	verify(PhysScene->PushAsyncDestroyPhysicsStateJob(this));
+		PendingDestroy.PhysicsState.ComponentsToProcess = &CollisionComponents;
+		check(PendingDestroy.PhysicsState.TotalNumProcessed == 0);
+
+		UWorld* World = GetWorld();
+		check(World);
+		FPhysScene* PhysScene = World->GetPhysicsScene();
+		check(PhysScene);
+		verify(PhysScene->PushAsyncDestroyPhysicsStateJob(this));
+	}
 }
 
 bool UFastGeoContainer::AllowsAsyncPhysicsStateCreation() const
@@ -783,14 +801,19 @@ UObject* UFastGeoContainer::GetAsyncPhysicsStateObject() const
 	return const_cast<UFastGeoContainer*>(this);
 }
 
+void UFastGeoContainer::OnAsyncCreatePhysicsStateBegin_GameThread()
+{
+	check(PhysicsStateCreation == EPhysicsStateCreation::NotCreated);
+	check(PendingCreate.PhysicsState.ComponentsToProcess);
+	check(PendingCreate.PhysicsState.ComponentsToProcess->Num());
+	PhysicsStateCreation = EPhysicsStateCreation::Creating;
+}
+
 bool UFastGeoContainer::OnAsyncCreatePhysicsState(const UE::FTimeout& Timeout)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(UFastGeoContainer::OnAsyncCreatePhysicsState);
-	check((PhysicsStateCreation == EPhysicsStateCreation::NotCreated) || 
-		  ((PhysicsStateCreation == EPhysicsStateCreation::Creating) && (PendingCreate.PhysicsState.TotalNumProcessed > 0) && !PendingCreate.PhysicsState.IsCompleted()));
-	PhysicsStateCreation = EPhysicsStateCreation::Creating;
-
-	check(PendingCreate.PhysicsState.ComponentsToProcess);
+	check((PhysicsStateCreation == EPhysicsStateCreation::Creating) && !PendingCreate.PhysicsState.IsCompleted());
+	
 	for (int Index = PendingCreate.PhysicsState.TotalNumProcessed; Index < PendingCreate.PhysicsState.ComponentsToProcess->Num(); ++Index)
 	{
 		FFastGeoComponent* Component = (*PendingCreate.PhysicsState.ComponentsToProcess)[Index];
@@ -824,6 +847,8 @@ void UFastGeoContainer::OnAsyncDestroyPhysicsStateBegin_GameThread()
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(UFastGeoContainer::OnAsyncDestroyPhysicsStateBegin_GameThread);
 	check(PhysicsStateCreation == EPhysicsStateCreation::Created);
+	check(PendingDestroy.PhysicsState.ComponentsToProcess);
+	check(PendingDestroy.PhysicsState.ComponentsToProcess->Num());
 	PhysicsStateCreation = EPhysicsStateCreation::Destroying;
 
 	for (FFastGeoComponent* Component : CollisionComponents)
@@ -836,8 +861,6 @@ bool UFastGeoContainer::OnAsyncDestroyPhysicsState(const UE::FTimeout& Timeout)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(UFastGeoContainer::OnAsyncDestroyPhysicsState);
 
-	//for (FFastGeoComponent* Component : CollisionComponents)
-	check(PendingDestroy.PhysicsState.ComponentsToProcess);
 	for (int Index = PendingDestroy.PhysicsState.TotalNumProcessed; Index < PendingDestroy.PhysicsState.ComponentsToProcess->Num(); ++Index)
 	{
 		FFastGeoComponent* Component = (*PendingDestroy.PhysicsState.ComponentsToProcess)[Index];

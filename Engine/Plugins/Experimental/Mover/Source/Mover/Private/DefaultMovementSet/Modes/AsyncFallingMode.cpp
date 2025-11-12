@@ -181,13 +181,7 @@ void UAsyncFallingMode::SimulationTick_Implementation(const FSimulationTickParam
 
 	// Use the orientation intent directly. If no intent is provided, use last frame's orientation. Note that we are assuming rotation changes can't fail. 
 	const FRotator StartingOrient = StartingSyncState->GetOrientation_WorldSpace();
-	FRotator TargetOrient = StartingOrient;
-
-	// Apply orientation changes (if any)
-	if (!UMovementUtils::IsAngularVelocityZero(ProposedMove.AngularVelocity))
-	{
-		TargetOrient += (ProposedMove.AngularVelocity * DeltaSeconds);
-	}
+	const FRotator TargetOrient = UMovementUtils::ApplyAngularVelocityToRotator(StartingOrient, ProposedMove.AngularVelocityDegrees, DeltaSeconds);
 
 	const FVector StartingFallingVelocity = StartingSyncState->GetVelocity_WorldSpace();
 
@@ -229,11 +223,11 @@ void UAsyncFallingMode::SimulationTick_Implementation(const FSimulationTickParam
 
 		// Check for hitting a landing surface
 		if (UAirMovementUtils::IsValidLandingSpot(Params.MovingComps, LocationInProgress,
-				SweepHit, CommonLegacySettings->FloorSweepDistance, CommonLegacySettings->MaxWalkSlopeCosine, OUT LandingFloor))
+				SweepHit, CommonLegacySettings->FloorSweepDistance, CommonLegacySettings->MaxWalkSlopeCosine, CommonLegacySettings->bUseFlatBaseForFloorChecks, LandingFloor))
 		{
 			// Adjust height to float slightly above walkable floor
-			LocationInProgress = UGroundMovementUtils::TestMoveToAdjustToFloor(Params.MovingComps, LocationInProgress, RotationInProgress, CommonLegacySettings->MaxWalkSlopeCosine, IN OUT LandingFloor, IN OUT MoveRecord);
-			CaptureFinalState(LocationInProgress, RotationInProgress.Rotator(), LandingFloor, DeltaSeconds, DeltaSeconds * PctTimeApplied, OutputSyncState, OutputState, IN OUT MoveRecord);
+			LocationInProgress = UGroundMovementUtils::TestMoveToKeepMinHeightAboveFloor(Params.MovingComps, LocationInProgress, RotationInProgress, CommonLegacySettings->MaxWalkSlopeCosine, IN OUT LandingFloor, IN OUT MoveRecord);
+			CaptureFinalState(StartingSyncState, LocationInProgress, RotationInProgress.Rotator(), LandingFloor, DeltaSeconds, DeltaSeconds * PctTimeApplied, ProposedMove.AngularVelocityDegrees, OutputSyncState, OutputState, IN OUT MoveRecord);
 			return;
 		}
 
@@ -247,7 +241,7 @@ void UAsyncFallingMode::SimulationTick_Implementation(const FSimulationTickParam
 		// We didn't land on a walkable surface, so let's try to slide along it
 		const float PctOfTimeUsedForSliding = UAirMovementUtils::TestFallingMoveAlongHitSurface(
 			Params.MovingComps, TargetLocation-StartLocation, LocationInProgress, TargetRotation, 
-			/*bHandleImpact=*/true, CommonLegacySettings->FloorSweepDistance, CommonLegacySettings->MaxWalkSlopeCosine,
+			/*bHandleImpact=*/true, CommonLegacySettings->FloorSweepDistance, CommonLegacySettings->MaxWalkSlopeCosine, CommonLegacySettings->bUseFlatBaseForFloorChecks,
 			IN OUT SweepHit, OUT LandingFloor, IN OUT MoveRecord);
 
 		if (PctOfTimeUsedForSliding > 0.f)
@@ -261,7 +255,7 @@ void UAsyncFallingMode::SimulationTick_Implementation(const FSimulationTickParam
 		if (LandingFloor.IsWalkableFloor())
 		{
 			// Adjust height to float slightly above walkable floor
-			LocationInProgress = UGroundMovementUtils::TestMoveToAdjustToFloor(Params.MovingComps, LocationInProgress, RotationInProgress, CommonLegacySettings->MaxWalkSlopeCosine, IN OUT LandingFloor, IN OUT MoveRecord);
+			LocationInProgress = UGroundMovementUtils::TestMoveToKeepMinHeightAboveFloor(Params.MovingComps, LocationInProgress, RotationInProgress, CommonLegacySettings->MaxWalkSlopeCosine, IN OUT LandingFloor, IN OUT MoveRecord);
 		}
 	}
 	else
@@ -270,7 +264,7 @@ void UAsyncFallingMode::SimulationTick_Implementation(const FSimulationTickParam
 		PctTimeApplied = 1.f;
 	}
 	
-	CaptureFinalState(LocationInProgress, RotationInProgress.Rotator(), LandingFloor, DeltaSeconds, DeltaSeconds* PctTimeApplied, OutputSyncState, OutputState, MoveRecord);
+	CaptureFinalState(StartingSyncState, LocationInProgress, RotationInProgress.Rotator(), LandingFloor, DeltaSeconds, DeltaSeconds* PctTimeApplied,ProposedMove.AngularVelocityDegrees, OutputSyncState, OutputState, MoveRecord);
 }
 
 
@@ -333,7 +327,7 @@ void UAsyncFallingMode::ProcessLanded(const FFloorCheckResult& FloorResult, FVec
 	}
 }
 
-void UAsyncFallingMode::CaptureFinalState(const FVector FinalLocation, const FRotator FinalRotation, const FFloorCheckResult& FloorResult, float DeltaSeconds, float DeltaSecondsUsed, FMoverDefaultSyncState& OutputSyncState, FMoverTickEndData& TickEndData, FMovementRecord& Record) const
+void UAsyncFallingMode::CaptureFinalState(const FMoverDefaultSyncState* StartSyncState, const FVector FinalLocation, const FRotator FinalRotation, const FFloorCheckResult& FloorResult, float DeltaSeconds, float DeltaSecondsUsed, const FVector& AngularVelocityDegrees, FMoverDefaultSyncState& OutputSyncState, FMoverTickEndData& TickEndData, FMovementRecord& Record) const
 {
 	UMoverBlackboard* SimBlackboard = GetMoverComponent()->GetSimBlackboard_Mutable();
 
@@ -352,7 +346,8 @@ void UAsyncFallingMode::CaptureFinalState(const FVector FinalLocation, const FRo
 	
 	Record.SetDeltaSeconds( DeltaSecondsUsed );
 	
-	FVector EffectiveVelocity = Record.GetRelevantVelocity();
+	// If we didn't use any time lets just pass along velocity so we don't lose it when we go into the next mode with refunded time
+	FVector EffectiveVelocity = DeltaSecondsUsed <= UE_SMALL_NUMBER ? StartSyncState->GetVelocity_WorldSpace() : Record.GetRelevantVelocity();
 
 	FRelativeBaseInfo MovementBaseInfo;
 	ProcessLanded(FloorResult, EffectiveVelocity, MovementBaseInfo, TickEndData);
@@ -364,6 +359,7 @@ void UAsyncFallingMode::CaptureFinalState(const FVector FinalLocation, const FRo
 		OutputSyncState.SetTransforms_WorldSpace( FinalLocation,
 												  FinalRotation,
 												  EffectiveVelocity,
+												  AngularVelocityDegrees,
 												  MovementBaseInfo.MovementBase.Get(), MovementBaseInfo.BoneName);
 	}
 	else
@@ -371,6 +367,7 @@ void UAsyncFallingMode::CaptureFinalState(const FVector FinalLocation, const FRo
 		OutputSyncState.SetTransforms_WorldSpace( FinalLocation,
 												  FinalRotation,
 												  EffectiveVelocity,
+												  AngularVelocityDegrees,
 												  nullptr); // no movement base
 	}
 }

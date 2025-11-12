@@ -8,6 +8,8 @@
 #include "MuCOE/Nodes/CustomizableObjectNodeTunnel.h"
 #include "Subsystems/AssetEditorSubsystem.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(CustomizableObjectNodeMacroInstance)
+
 #define LOCTEXT_NAMESPACE "CustomizableObjectNodeMacroInstance"
 
 
@@ -85,12 +87,6 @@ FLinearColor UCustomizableObjectNodeMacroInstance::GetNodeTitleColor() const
 }
 
 
-bool UCustomizableObjectNodeMacroInstance::GetCanRenameNode() const
-{
-	return false;
-}
-
-
 bool UCustomizableObjectNodeMacroInstance::CanUserDeleteNode() const
 {
 	return true;
@@ -158,12 +154,6 @@ void UCustomizableObjectNodeMacroInstance::PostEditChangeProperty(FPropertyChang
 		ParentMacro = nullptr;
 		ReconstructNode();
 	}
-}
-
-
-bool UCustomizableObjectNodeMacroInstance::CreateStaticStringPinWidget() const
-{
-	return false;
 }
 
 

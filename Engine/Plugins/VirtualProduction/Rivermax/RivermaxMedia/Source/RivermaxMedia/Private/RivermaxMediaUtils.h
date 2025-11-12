@@ -49,11 +49,24 @@ namespace UE::RivermaxMediaUtils::Private
 	UE::RivermaxCore::EFrameLockingMode MediaOutputFrameLockingToRivermax(ERivermaxFrameLockingMode InFrameLockingMode);
 	FSourceBufferDesc GetBufferDescription(const FIntPoint& Resolution, ERivermaxMediaSourcePixelFormat InPixelFormat);
 
+	/**
+	 * Computes the dispatch group count for a 2110 buffer conversion compute shader.
+	 *
+	 * Each group in the shader is declared as [numthreads(512,1,1)], which means
+	 * 512 threads are launched per group. In the future we should consider using multi dimensional 
+	 * dispatch group count with a smaller group size.
+	 * NumberOfElements - The total number of elements (e.g. pixels or items) that need to be processed.
+	 * 
+	 * Returns FIntVector giving the number of groups to dispatch in each dimension. 
+	 * It needs to reflect DISPATCH_GROUP_COUNT in RivermaxShaders.usf.
+	 */
+	FIntVector GetComputeShaderGroupCount(uint32 NumberOfElements);
+
 	/** Gets a resolution aligned to a pixel group specified for the provided video format as per 2110-20 requirements. */
 	FIntPoint GetAlignedResolution(const UE::RivermaxCore::FVideoFormatInfo& InFormatInfo, const FIntPoint& ResolutionToAlign);
 
 	/** 
-	* Convert a set of streaming option to its SDP description. Currently only support video type. 
+	* Convert a set of streaming option to its SDP description.
 	* Returns true if SDP could successfully be created from rivermax options.
 	*/
 	bool StreamOptionsToSDPDescription(const UE::RivermaxCore::FRivermaxOutputOptions& Options, TArray<char>& OutSDPDescription);

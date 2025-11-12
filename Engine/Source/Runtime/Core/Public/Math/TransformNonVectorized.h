@@ -58,7 +58,7 @@ public:
 	CORE_API static const TTransform<T> Identity;
 
 #if ENABLE_NAN_DIAGNOSTIC
-	FORCEINLINE void DiagnosticCheckNaN_Scale3D() const
+	inline void DiagnosticCheckNaN_Scale3D() const
 	{
 		if (Scale3D.ContainsNaN())
 		{
@@ -67,7 +67,7 @@ public:
 		}
 	}
 
-	FORCEINLINE void DiagnosticCheckNaN_Translate() const
+	inline void DiagnosticCheckNaN_Translate() const
 	{
 		if (Translation.ContainsNaN())
 		{
@@ -76,7 +76,7 @@ public:
 		}
 	}
 
-	FORCEINLINE void DiagnosticCheckNaN_Rotate() const
+	inline void DiagnosticCheckNaN_Rotate() const
 	{
 		if (Rotation.ContainsNaN())
 		{
@@ -85,14 +85,14 @@ public:
 		}
 	}
 
-	FORCEINLINE void DiagnosticCheckNaN_All() const
+	inline void DiagnosticCheckNaN_All() const
 	{
 		DiagnosticCheckNaN_Scale3D();
 		DiagnosticCheckNaN_Rotate();
 		DiagnosticCheckNaN_Translate();
 	}
 
-	FORCEINLINE void DiagnosticCheck_IsValid() const
+	inline void DiagnosticCheck_IsValid() const
 	{
 		DiagnosticCheckNaN_All();
 		if (!IsValid())
@@ -102,15 +102,15 @@ public:
 
 	}
 #else
-	FORCEINLINE void DiagnosticCheckNaN_Translate() const {}
-	FORCEINLINE void DiagnosticCheckNaN_Rotate() const {}
-	FORCEINLINE void DiagnosticCheckNaN_Scale3D() const {}
-	FORCEINLINE void DiagnosticCheckNaN_All() const {}
-	FORCEINLINE void DiagnosticCheck_IsValid() const {}
+	UE_FORCEINLINE_HINT void DiagnosticCheckNaN_Translate() const {}
+	UE_FORCEINLINE_HINT void DiagnosticCheckNaN_Rotate() const {}
+	UE_FORCEINLINE_HINT void DiagnosticCheckNaN_Scale3D() const {}
+	UE_FORCEINLINE_HINT void DiagnosticCheckNaN_All() const {}
+	UE_FORCEINLINE_HINT void DiagnosticCheck_IsValid() const {}
 #endif
 
 	/** Default constructor. */
-	[[nodiscard]] FORCEINLINE TTransform()
+	[[nodiscard]] inline TTransform()
 		: Rotation(0.f, 0.f, 0.f, 1.f)
 		, Translation(0.f)
 		, Scale3D(TVector<T>::OneVector)
@@ -122,7 +122,7 @@ public:
 	*
 	* @param InTranslation The value to use for the translation component
 	*/
-	[[nodiscard]] FORCEINLINE explicit TTransform(const TVector<T>& InTranslation)
+	[[nodiscard]] inline explicit TTransform(const TVector<T>& InTranslation)
 		: Rotation(TQuat<T>::Identity),
 		Translation(InTranslation),
 		Scale3D(TVector<T>::OneVector)
@@ -133,7 +133,7 @@ public:
 	/**
 	* Constructor with leaving uninitialized memory
 	*/
-	[[nodiscard]] FORCEINLINE explicit TTransform(ENoInit)
+	[[nodiscard]] inline explicit TTransform(ENoInit)
 	{
 		// Note: This can be used to track down initialization issues with bone transform arrays; but it will
 		// cause issues with transient fields such as RootMotionDelta that get initialized to 0 by default
@@ -152,7 +152,7 @@ public:
 	*
 	* @param InRotation The value to use for rotation component
 	*/
-	[[nodiscard]] FORCEINLINE explicit TTransform(const TQuat<T>& InRotation)
+	[[nodiscard]] inline explicit TTransform(const TQuat<T>& InRotation)
 		: Rotation(InRotation),
 		Translation(TVector<T>::ZeroVector),
 		Scale3D(TVector<T>::OneVector)
@@ -165,7 +165,7 @@ public:
 	*
 	* @param InRotation The value to use for rotation component  (after being converted to a quaternion)
 	*/
-	[[nodiscard]] FORCEINLINE explicit TTransform(const TRotator<T>& InRotation)
+	[[nodiscard]] inline explicit TTransform(const TRotator<T>& InRotation)
 		: Rotation(InRotation),
 		Translation(TVector<T>::ZeroVector),
 		Scale3D(TVector<T>::OneVector)
@@ -180,7 +180,7 @@ public:
 	* @param InTranslation The value to use for the translation component
 	* @param InScale3D The value to use for the scale component
 	*/
-	[[nodiscard]] FORCEINLINE TTransform(const TQuat<T>& InRotation, const TVector<T>& InTranslation, const TVector<T>& InScale3D = TVector<T>::OneVector)
+	[[nodiscard]] inline TTransform(const TQuat<T>& InRotation, const TVector<T>& InTranslation, const TVector<T>& InScale3D = TVector<T>::OneVector)
 		: Rotation(InRotation),
 		Translation(InTranslation),
 		Scale3D(InScale3D)
@@ -195,7 +195,7 @@ public:
 	* @param InTranslation The value to use for the translation component
 	* @param InScale3D The value to use for the scale component
 	*/
-	[[nodiscard]] FORCEINLINE TTransform(const TRotator<T>& InRotation, const TVector<T>& InTranslation, const TVector<T>& InScale3D = TVector<T>::OneVector)
+	[[nodiscard]] inline TTransform(const TRotator<T>& InRotation, const TVector<T>& InTranslation, const TVector<T>& InScale3D = TVector<T>::OneVector)
 		: Rotation(InRotation),
 		Translation(InTranslation),
 		Scale3D(InScale3D)
@@ -206,14 +206,14 @@ public:
 	/**
 	* Constructor for converting a Matrix (including scale) into a TTransform<T>.
 	*/
-	[[nodiscard]] FORCEINLINE explicit TTransform(const TMatrix<T>& InMatrix)
+	[[nodiscard]] inline explicit TTransform(const TMatrix<T>& InMatrix)
 	{
 		SetFromMatrix(InMatrix);
 		DiagnosticCheckNaN_All();
 	}
 
 	/** Constructor that takes basis axes and translation */
-	[[nodiscard]] FORCEINLINE TTransform(const TVector<T>& InX, const TVector<T>& InY, const TVector<T>& InZ, const TVector<T>& InTranslation)
+	[[nodiscard]] inline TTransform(const TVector<T>& InX, const TVector<T>& InY, const TVector<T>& InZ, const TVector<T>& InTranslation)
 	{
 		SetFromMatrix(TMatrix<T>(InX, InY, InZ, InTranslation));
 		DiagnosticCheckNaN_All();
@@ -238,7 +238,7 @@ public:
 	/**
 	* Convert this Transform to a transformation matrix with scaling.
 	*/
-	[[nodiscard]] FORCEINLINE TMatrix<T> ToMatrixWithScale() const
+	[[nodiscard]] inline TMatrix<T> ToMatrixWithScale() const
 	{
 		TMatrix<T> OutMatrix;
 
@@ -295,7 +295,7 @@ public:
 	/**
 	* Convert this Transform to matrix with scaling and compute the inverse of that.
 	*/
-	[[nodiscard]] FORCEINLINE TMatrix<T> ToInverseMatrixWithScale() const
+	[[nodiscard]] UE_FORCEINLINE_HINT TMatrix<T> ToInverseMatrixWithScale() const
 	{
 		// todo: optimize
 		return ToMatrixWithScale().Inverse();
@@ -304,7 +304,7 @@ public:
 	/**
 	* Convert this Transform to inverse.
 	*/
-	[[nodiscard]] FORCEINLINE TTransform<T> Inverse() const
+	[[nodiscard]] inline TTransform<T> Inverse() const
 	{
 		TQuat<T>   InvRotation = Rotation.Inverse();
 		// this used to cause NaN if Scale contained 0 
@@ -317,7 +317,7 @@ public:
 	/**
 	* Convert this Transform to a transformation matrix, ignoring its scaling
 	*/
-	[[nodiscard]] FORCEINLINE TMatrix<T> ToMatrixNoScale() const
+	[[nodiscard]] inline TMatrix<T> ToMatrixNoScale() const
 	{
 		TMatrix<T> OutMatrix;
 
@@ -372,7 +372,7 @@ public:
 	}
 
 	/** Set this transform to the weighted blend of the supplied two transforms. */
-	FORCEINLINE void Blend(const TTransform<T>& Atom1, const TTransform<T>& Atom2, float Alpha)
+	inline void Blend(const TTransform<T>& Atom1, const TTransform<T>& Atom2, float Alpha)
 	{
 #if !(UE_BUILD_SHIPPING || UE_BUILD_TEST) && WITH_EDITORONLY_DATA
 		// Check that all bone atoms coming from animation are normalized
@@ -402,7 +402,7 @@ public:
 	}
 
 	/** Set this Transform to the weighted blend of it and the supplied Transform. */
-	FORCEINLINE void BlendWith(const TTransform<T>& OtherAtom, float Alpha)
+	inline void BlendWith(const TTransform<T>& OtherAtom, float Alpha)
 	{
 #if !(UE_BUILD_SHIPPING || UE_BUILD_TEST) && WITH_EDITORONLY_DATA
 		// Check that all bone atoms coming from animation are normalized
@@ -435,12 +435,12 @@ public:
 	* Use only within blends!!
 	* Rotation part is NOT normalized!!
 	*/
-	[[nodiscard]] FORCEINLINE TTransform<T> operator+(const TTransform<T>& Atom) const
+	[[nodiscard]] UE_FORCEINLINE_HINT TTransform<T> operator+(const TTransform<T>& Atom) const
 	{
 		return TTransform(Rotation + Atom.Rotation, Translation + Atom.Translation, Scale3D + Atom.Scale3D);
 	}
 
-	FORCEINLINE TTransform<T>& operator+=(const TTransform<T>& Atom)
+	inline TTransform<T>& operator+=(const TTransform<T>& Atom)
 	{
 		Translation += Atom.Translation;
 
@@ -454,12 +454,12 @@ public:
 		return *this;
 	}
 
-	[[nodiscard]] FORCEINLINE TTransform<T> operator*(T Mult) const
+	[[nodiscard]] UE_FORCEINLINE_HINT TTransform<T> operator*(T Mult) const
 	{
 		return TTransform(Rotation * Mult, Translation * Mult, Scale3D * Mult);
 	}
 
-	FORCEINLINE TTransform<T>& operator*=(T Mult)
+	inline TTransform<T>& operator*=(T Mult)
 	{
 		Translation *= Mult;
 		Rotation.X *= Mult;
@@ -478,7 +478,7 @@ public:
 	* @param  Other other transform by which to multiply.
 	* @return new transform: this * Other
 	*/
-	[[nodiscard]] FORCEINLINE TTransform<T> operator*(const TTransform<T>& Other) const;
+	[[nodiscard]] inline TTransform<T> operator*(const TTransform<T>& Other) const;
 
 
 	/**
@@ -487,7 +487,7 @@ public:
 	*
 	* @param  Other other transform by which to multiply.
 	*/
-	FORCEINLINE void operator*=(const TTransform<T>& Other);
+	UE_FORCEINLINE_HINT void operator*=(const TTransform<T>& Other);
 
 	/**
 	* Return a transform that is the result of this multiplied by another transform (made only from a rotation).
@@ -496,7 +496,7 @@ public:
 	* @param  Other other quaternion rotation by which to multiply.
 	* @return new transform: this * TTransform(Other)
 	*/
-	[[nodiscard]] FORCEINLINE TTransform<T> operator*(const TQuat<T>& Other) const;
+	[[nodiscard]] inline TTransform<T> operator*(const TQuat<T>& Other) const;
 
 	/**
 	* Sets this transform to the result of this multiplied by another transform (made only from a rotation).
@@ -504,14 +504,14 @@ public:
 	*
 	* @param  Other other quaternion rotation by which to multiply.
 	*/
-	FORCEINLINE void operator*=(const TQuat<T>& Other);
+	inline void operator*=(const TQuat<T>& Other);
 
-	[[nodiscard]] FORCEINLINE static bool AnyHasNegativeScale(const TVector<T>& InScale3D, const TVector<T>& InOtherScale3D);
-	FORCEINLINE void ScaleTranslation(const TVector<T>& InScale3D);
-	FORCEINLINE void ScaleTranslation(const FReal& Scale);
-	FORCEINLINE void RemoveScaling(FReal Tolerance = UE_SMALL_NUMBER);
-	[[nodiscard]] FORCEINLINE T GetMaximumAxisScale() const;
-	[[nodiscard]] FORCEINLINE T GetMinimumAxisScale() const;
+	[[nodiscard]] inline static bool AnyHasNegativeScale(const TVector<T>& InScale3D, const TVector<T>& InOtherScale3D);
+	inline void ScaleTranslation(const TVector<T>& InScale3D);
+	inline void ScaleTranslation(const FReal& Scale);
+	inline void RemoveScaling(FReal Tolerance = UE_SMALL_NUMBER);
+	[[nodiscard]] inline T GetMaximumAxisScale() const;
+	[[nodiscard]] inline T GetMinimumAxisScale() const;
 
 	// Inverse does not work well with VQS format(in particular non-uniform), so removing it, but made two below functions to be used instead. 
 
@@ -530,62 +530,62 @@ public:
 	*/
 	CORE_API void SetToRelativeTransform(const TTransform<T>& ParentTransform);
 
-	[[nodiscard]] FORCEINLINE TVector4<T> TransformFVector4(const TVector4<T>& V) const;
-	[[nodiscard]] FORCEINLINE TVector4<T> TransformFVector4NoScale(const TVector4<T>& V) const;
-	[[nodiscard]] FORCEINLINE TVector<T> TransformPosition(const TVector<T>& V) const;
-	[[nodiscard]] FORCEINLINE TVector<T> TransformPositionNoScale(const TVector<T>& V) const;
+	[[nodiscard]] inline TVector4<T> TransformFVector4(const TVector4<T>& V) const;
+	[[nodiscard]] inline TVector4<T> TransformFVector4NoScale(const TVector4<T>& V) const;
+	[[nodiscard]] UE_FORCEINLINE_HINT TVector<T> TransformPosition(const TVector<T>& V) const;
+	[[nodiscard]] inline TVector<T> TransformPositionNoScale(const TVector<T>& V) const;
 
 	/** Inverts the transform and then transforms V - correctly handles scaling in this transform. */
-	[[nodiscard]] FORCEINLINE TVector<T> InverseTransformPosition(const TVector<T> &V) const;
-	[[nodiscard]] FORCEINLINE TVector<T> InverseTransformPositionNoScale(const TVector<T> &V) const;
-	[[nodiscard]] FORCEINLINE TVector<T> TransformVector(const TVector<T>& V) const;
-	[[nodiscard]] FORCEINLINE TVector<T> TransformVectorNoScale(const TVector<T>& V) const;
+	[[nodiscard]] inline TVector<T> InverseTransformPosition(const TVector<T> &V) const;
+	[[nodiscard]] inline TVector<T> InverseTransformPositionNoScale(const TVector<T> &V) const;
+	[[nodiscard]] UE_FORCEINLINE_HINT TVector<T> TransformVector(const TVector<T>& V) const;
+	[[nodiscard]] inline TVector<T> TransformVectorNoScale(const TVector<T>& V) const;
 
 	/**
 	*	Transform a direction vector by the inverse of this transform - will not take into account translation part.
 	*	If you want to transform a surface normal (or plane) and correctly account for non-uniform scaling you should use TransformByUsingAdjointT with adjoint of matrix inverse.
 	*/
-	[[nodiscard]] FORCEINLINE TVector<T> InverseTransformVector(const TVector<T> &V) const;
-	[[nodiscard]] FORCEINLINE TVector<T> InverseTransformVectorNoScale(const TVector<T> &V) const;
+	[[nodiscard]] inline TVector<T> InverseTransformVector(const TVector<T> &V) const;
+	[[nodiscard]] inline TVector<T> InverseTransformVectorNoScale(const TVector<T> &V) const;
 
 	/**
 	 * Transform a rotation.
 	 * For example if this is a LocalToWorld transform, TransformRotation(Q) would transform Q from local to world space.
 	 */
-	[[nodiscard]] FORCEINLINE TQuat<T> TransformRotation(const TQuat<T>& Q) const;
+	[[nodiscard]] UE_FORCEINLINE_HINT TQuat<T> TransformRotation(const TQuat<T>& Q) const;
 	
 	/**
 	* Inverse transform a rotation.
 	* For example if this is a LocalToWorld transform, InverseTransformRotation(Q) would transform Q from world to local space.
 	*/
-	[[nodiscard]] FORCEINLINE TQuat<T> InverseTransformRotation(const TQuat<T>& Q) const;
+	[[nodiscard]] UE_FORCEINLINE_HINT TQuat<T> InverseTransformRotation(const TQuat<T>& Q) const;
 
-	[[nodiscard]] FORCEINLINE TTransform<T> GetScaled(T Scale) const;
-	[[nodiscard]] FORCEINLINE TTransform<T> GetScaled(TVector<T> Scale) const;
-	[[nodiscard]] FORCEINLINE TVector<T> GetScaledAxis(EAxis::Type InAxis) const;
-	[[nodiscard]] FORCEINLINE TVector<T> GetUnitAxis(EAxis::Type InAxis) const;
-	[[nodiscard]] FORCEINLINE void Mirror(EAxis::Type MirrorAxis, EAxis::Type FlipAxis);
-	[[nodiscard]] FORCEINLINE static TVector<T> GetSafeScaleReciprocal(const TVector<T>& InScale, FReal Tolerance = UE_SMALL_NUMBER);
+	[[nodiscard]] inline TTransform<T> GetScaled(T Scale) const;
+	[[nodiscard]] inline TTransform<T> GetScaled(TVector<T> Scale) const;
+	[[nodiscard]] inline TVector<T> GetScaledAxis(EAxis::Type InAxis) const;
+	[[nodiscard]] inline TVector<T> GetUnitAxis(EAxis::Type InAxis) const;
+	[[nodiscard]] inline void Mirror(EAxis::Type MirrorAxis, EAxis::Type FlipAxis);
+	[[nodiscard]] inline static TVector<T> GetSafeScaleReciprocal(const TVector<T>& InScale, FReal Tolerance = UE_SMALL_NUMBER);
 
 	// temp function for easy conversion
-	[[nodiscard]] FORCEINLINE TVector<T> GetLocation() const
+	[[nodiscard]] UE_FORCEINLINE_HINT TVector<T> GetLocation() const
 	{
 		return GetTranslation();
 	}
 
-	[[nodiscard]] FORCEINLINE TRotator<T> Rotator() const
+	[[nodiscard]] UE_FORCEINLINE_HINT TRotator<T> Rotator() const
 	{
 		return Rotation.Rotator();
 	}
 
 	/** Calculate the determinant of this transformation */
-	[[nodiscard]] FORCEINLINE FReal GetDeterminant() const
+	[[nodiscard]] UE_FORCEINLINE_HINT FReal GetDeterminant() const
 	{
 		return (float)(Scale3D.X * Scale3D.Y * Scale3D.Z);
 	}
 
 	/** Set the translation of this transformation */
-	FORCEINLINE void SetLocation(const TVector<T>& Origin)
+	inline void SetLocation(const TVector<T>& Origin)
 	{
 		Translation = Origin;
 		DiagnosticCheckNaN_Translate();
@@ -662,17 +662,17 @@ public:
 
 private:
 
-	FORCEINLINE bool Private_RotationEquals(const TQuat<T>& InRotation, const FReal Tolerance = UE_KINDA_SMALL_NUMBER) const
+	UE_FORCEINLINE_HINT bool Private_RotationEquals(const TQuat<T>& InRotation, const FReal Tolerance = UE_KINDA_SMALL_NUMBER) const
 	{
 		return Rotation.Equals(InRotation, Tolerance);
 	}
 
-	FORCEINLINE bool Private_TranslationEquals(const TVector<T>& InTranslation, const FReal Tolerance = UE_KINDA_SMALL_NUMBER) const
+	UE_FORCEINLINE_HINT bool Private_TranslationEquals(const TVector<T>& InTranslation, const FReal Tolerance = UE_KINDA_SMALL_NUMBER) const
 	{
 		return Translation.Equals(InTranslation, Tolerance);
 	}
 
-	FORCEINLINE bool Private_Scale3DEquals(const TVector<T>& InScale3D, const FReal Tolerance = UE_KINDA_SMALL_NUMBER) const
+	UE_FORCEINLINE_HINT bool Private_Scale3DEquals(const TVector<T>& InScale3D, const FReal Tolerance = UE_KINDA_SMALL_NUMBER) const
 	{
 		return Scale3D.Equals(InScale3D, Tolerance);
 	}
@@ -680,19 +680,19 @@ private:
 public:
 
 	// Test if A's rotation equals B's rotation, within a tolerance. Preferred over "A.GetRotation().Equals(B.GetRotation())" because it is faster on some platforms.
-	[[nodiscard]] FORCEINLINE static bool AreRotationsEqual(const TTransform<T>& A, const TTransform<T>& B, FReal Tolerance = UE_KINDA_SMALL_NUMBER)
+	[[nodiscard]] UE_FORCEINLINE_HINT static bool AreRotationsEqual(const TTransform<T>& A, const TTransform<T>& B, FReal Tolerance = UE_KINDA_SMALL_NUMBER)
 	{
 		return A.Private_RotationEquals(B.Rotation, Tolerance);
 	}
 
 	// Test if A's translation equals B's translation, within a tolerance. Preferred over "A.GetTranslation().Equals(B.GetTranslation())" because it is faster on some platforms.
-	[[nodiscard]] FORCEINLINE static bool AreTranslationsEqual(const TTransform<T>& A, const TTransform<T>& B, FReal Tolerance = UE_KINDA_SMALL_NUMBER)
+	[[nodiscard]] UE_FORCEINLINE_HINT static bool AreTranslationsEqual(const TTransform<T>& A, const TTransform<T>& B, FReal Tolerance = UE_KINDA_SMALL_NUMBER)
 	{
 		return A.Private_TranslationEquals(B.Translation, Tolerance);
 	}
 
 	// Test if A's scale equals B's scale, within a tolerance. Preferred over "A.GetScale3D().Equals(B.GetScale3D())" because it is faster on some platforms.
-	[[nodiscard]] FORCEINLINE static bool AreScale3DsEqual(const TTransform<T>& A, const TTransform<T>& B, FReal Tolerance = UE_KINDA_SMALL_NUMBER)
+	[[nodiscard]] UE_FORCEINLINE_HINT static bool AreScale3DsEqual(const TTransform<T>& A, const TTransform<T>& B, FReal Tolerance = UE_KINDA_SMALL_NUMBER)
 	{
 		return A.Private_Scale3DEquals(B.Scale3D, Tolerance);
 	}
@@ -700,37 +700,37 @@ public:
 
 
 	// Test if this Transform's rotation equals another's rotation, within a tolerance. Preferred over "GetRotation().Equals(Other.GetRotation())" because it is faster on some platforms.
-	[[nodiscard]] FORCEINLINE bool RotationEquals(const TTransform<T>& Other, FReal Tolerance = UE_KINDA_SMALL_NUMBER) const
+	[[nodiscard]] UE_FORCEINLINE_HINT bool RotationEquals(const TTransform<T>& Other, FReal Tolerance = UE_KINDA_SMALL_NUMBER) const
 	{
 		return AreRotationsEqual(*this, Other, Tolerance);
 	}
 
 	// Test if this Transform's translation equals another's translation, within a tolerance. Preferred over "GetTranslation().Equals(Other.GetTranslation())" because it is faster on some platforms.
-	[[nodiscard]] FORCEINLINE bool TranslationEquals(const TTransform<T>& Other, FReal Tolerance = UE_KINDA_SMALL_NUMBER) const
+	[[nodiscard]] UE_FORCEINLINE_HINT bool TranslationEquals(const TTransform<T>& Other, FReal Tolerance = UE_KINDA_SMALL_NUMBER) const
 	{
 		return AreTranslationsEqual(*this, Other, Tolerance);
 	}
 
 	// Test if this Transform's scale equals another's scale, within a tolerance. Preferred over "GetScale3D().Equals(Other.GetScale3D())" because it is faster on some platforms.
-	[[nodiscard]] FORCEINLINE bool Scale3DEquals(const TTransform<T>& Other, FReal Tolerance = UE_KINDA_SMALL_NUMBER) const
+	[[nodiscard]] UE_FORCEINLINE_HINT bool Scale3DEquals(const TTransform<T>& Other, FReal Tolerance = UE_KINDA_SMALL_NUMBER) const
 	{
 		return AreScale3DsEqual(*this, Other, Tolerance);
 	}
 
 	// Test if all components of the transforms are equal, within a tolerance.
-	[[nodiscard]] FORCEINLINE bool Equals(const TTransform<T>& Other, FReal Tolerance = UE_KINDA_SMALL_NUMBER) const
+	[[nodiscard]] UE_FORCEINLINE_HINT bool Equals(const TTransform<T>& Other, FReal Tolerance = UE_KINDA_SMALL_NUMBER) const
 	{
 		return Private_TranslationEquals(Other.Translation, Tolerance) && Private_RotationEquals(Other.Rotation, Tolerance) && Private_Scale3DEquals(Other.Scale3D, Tolerance);
 	}
 
 	// Test if all components of the transform property are equal.
-	[[nodiscard]] FORCEINLINE bool Identical(const TTransform<T>* Other, uint32 PortFlags) const
+	[[nodiscard]] UE_FORCEINLINE_HINT bool Identical(const TTransform<T>* Other, uint32 PortFlags) const
 	{
 		return Equals(*Other, 0.f);
 	}
 
 	// Test if rotation and translation components of the transforms are equal, within a tolerance.
-	[[nodiscard]] FORCEINLINE bool EqualsNoScale(const TTransform<T>& Other, FReal Tolerance = UE_KINDA_SMALL_NUMBER) const
+	[[nodiscard]] UE_FORCEINLINE_HINT bool EqualsNoScale(const TTransform<T>& Other, FReal Tolerance = UE_KINDA_SMALL_NUMBER) const
 	{
 		return Private_TranslationEquals(Other.Translation, Tolerance) && Private_RotationEquals(Other.Rotation, Tolerance);
 	}
@@ -744,7 +744,7 @@ public:
 	* @param  A Transform A.
 	* @param  B Transform B.
 	*/
-	FORCEINLINE static void Multiply(TTransform<T>* OutTransform, const TTransform<T>* A, const TTransform<T>* B);
+	UE_FORCEINLINE_HINT static void Multiply(TTransform<T>* OutTransform, const TTransform<T>* A, const TTransform<T>* B);
 
 	/**
 	* Sets the components
@@ -752,7 +752,7 @@ public:
 	* @param InTranslation The new value for the Translation component
 	* @param InScale3D The new value for the Scale3D component
 	*/
-	FORCEINLINE void SetComponents(const TQuat<T>& InRotation, const TVector<T>& InTranslation, const TVector<T>& InScale3D)
+	inline void SetComponents(const TQuat<T>& InRotation, const TVector<T>& InTranslation, const TVector<T>& InScale3D)
 	{
 		Rotation = InRotation;
 		Translation = InTranslation;
@@ -767,7 +767,7 @@ public:
 	*   Translation = (0,0,0)
 	*   Scale3D = (1,1,1)
 	*/
-	FORCEINLINE void SetIdentity()
+	inline void SetIdentity()
 	{
 		Rotation = TQuat<T>::Identity;
 		Translation = TVector<T>::ZeroVector;
@@ -780,7 +780,7 @@ public:
 	*   Translation = (0,0,0)
 	*   Scale3D = (0,0,0)
 	*/
-	FORCEINLINE void SetIdentityZeroScale()
+	inline void SetIdentityZeroScale()
 	{
 		Rotation = TQuat<T>::Identity;
 		Translation = TVector<T>::ZeroVector;
@@ -791,7 +791,7 @@ public:
 	* Scales the Scale3D component by a new factor
 	* @param Scale3DMultiplier The value to multiply Scale3D with
 	*/
-	FORCEINLINE void MultiplyScale3D(const TVector<T>& Scale3DMultiplier)
+	inline void MultiplyScale3D(const TVector<T>& Scale3DMultiplier)
 	{
 		Scale3D *= Scale3DMultiplier;
 		DiagnosticCheckNaN_Scale3D();
@@ -801,14 +801,14 @@ public:
 	* Sets the translation component
 	* @param NewTranslation The new value for the translation component
 	*/
-	FORCEINLINE void SetTranslation(const TVector<T>& NewTranslation)
+	inline void SetTranslation(const TVector<T>& NewTranslation)
 	{
 		Translation = NewTranslation;
 		DiagnosticCheckNaN_Translate();
 	}
 
 	/** Copy translation from another TTransform<T>. */
-	FORCEINLINE void CopyTranslation(const TTransform<T>& Other)
+	UE_FORCEINLINE_HINT void CopyTranslation(const TTransform<T>& Other)
 	{
 		Translation = Other.Translation;
 	}
@@ -817,7 +817,7 @@ public:
 	* Concatenates another rotation to this transformation
 	* @param DeltaRotation The rotation to concatenate in the following fashion: Rotation = Rotation * DeltaRotation
 	*/
-	FORCEINLINE void ConcatenateRotation(const TQuat<T>& DeltaRotation)
+	inline void ConcatenateRotation(const TQuat<T>& DeltaRotation)
 	{
 		Rotation = Rotation * DeltaRotation;
 		DiagnosticCheckNaN_Rotate();
@@ -827,7 +827,7 @@ public:
 	* Adjusts the translation component of this transformation
 	* @param DeltaTranslation The translation to add in the following fashion: Translation += DeltaTranslation
 	*/
-	FORCEINLINE void AddToTranslation(const TVector<T>& DeltaTranslation)
+	inline void AddToTranslation(const TVector<T>& DeltaTranslation)
 	{
 		Translation += DeltaTranslation;
 		DiagnosticCheckNaN_Translate();
@@ -837,7 +837,7 @@ public:
 	* Add the translations from two TTransform<T>s and return the result.
 	* @return A.Translation + B.Translation
 	*/
-	[[nodiscard]] FORCEINLINE static TVector<T> AddTranslations(const TTransform<T>& A, const TTransform<T>& B)
+	[[nodiscard]] UE_FORCEINLINE_HINT static TVector<T> AddTranslations(const TTransform<T>& A, const TTransform<T>& B)
 	{
 		return A.Translation + B.Translation;
 	}
@@ -846,7 +846,7 @@ public:
 	* Subtract translations from two TTransform<T>s and return the difference.
 	* @return A.Translation - B.Translation.
 	*/
-	[[nodiscard]] FORCEINLINE static TVector<T> SubtractTranslations(const TTransform<T>& A, const TTransform<T>& B)
+	[[nodiscard]] UE_FORCEINLINE_HINT static TVector<T> SubtractTranslations(const TTransform<T>& A, const TTransform<T>& B)
 	{
 		return A.Translation - B.Translation;
 	}
@@ -855,14 +855,14 @@ public:
 	* Sets the rotation component
 	* @param NewRotation The new value for the rotation component
 	*/
-	FORCEINLINE void SetRotation(const TQuat<T>& NewRotation)
+	inline void SetRotation(const TQuat<T>& NewRotation)
 	{
 		Rotation = NewRotation;
 		DiagnosticCheckNaN_Rotate();
 	}
 
 	/** Copy rotation from another TTransform<T>. */
-	FORCEINLINE void CopyRotation(const TTransform<T>& Other)
+	UE_FORCEINLINE_HINT void CopyRotation(const TTransform<T>& Other)
 	{
 		Rotation = Other.Rotation;
 	}
@@ -871,14 +871,14 @@ public:
 	* Sets the Scale3D component
 	* @param NewScale3D The new value for the Scale3D component
 	*/
-	FORCEINLINE void SetScale3D(const TVector<T>& NewScale3D)
+	inline void SetScale3D(const TVector<T>& NewScale3D)
 	{
 		Scale3D = NewScale3D;
 		DiagnosticCheckNaN_Scale3D();
 	}
 
 	/** Copy scale from another TTransform<T>. */
-	FORCEINLINE void CopyScale3D(const TTransform<T>& Other)
+	UE_FORCEINLINE_HINT void CopyScale3D(const TTransform<T>& Other)
 	{
 		Scale3D = Other.Scale3D;
 	}
@@ -888,7 +888,7 @@ public:
 	* @param NewTranslation The new value for the translation component
 	* @param NewScale3D The new value for the Scale3D component
 	*/
-	FORCEINLINE void SetTranslationAndScale3D(const TVector<T>& NewTranslation, const TVector<T>& NewScale3D)
+	inline void SetTranslationAndScale3D(const TVector<T>& NewTranslation, const TVector<T>& NewScale3D)
 	{
 		Translation = NewTranslation;
 		Scale3D = NewScale3D;
@@ -932,7 +932,7 @@ public:
 	*
 	* @param SourceAtom The other transform to accumulate into this one
 	*/
-	FORCEINLINE void Accumulate(const TTransform<T>& SourceAtom)
+	inline void Accumulate(const TTransform<T>& SourceAtom)
 	{
 		Rotation = SourceAtom.Rotation * Rotation;
 		Translation += SourceAtom.Translation;
@@ -955,7 +955,7 @@ public:
 	* @param Atom The other transform to accumulate into this one
 	* @param BlendWeight The weight to multiply Atom by before it is accumulated.
 	*/
-	FORCEINLINE void Accumulate(const TTransform<T>& Atom, FReal BlendWeight/* default param doesn't work since vectorized version takes ref param */)
+	inline void Accumulate(const TTransform<T>& Atom, FReal BlendWeight/* default param doesn't work since vectorized version takes ref param */)
 	{
 		TTransform<T> SourceAtom(Atom * BlendWeight);
 
@@ -976,7 +976,7 @@ public:
 	* @param DeltaAtom The other transform to accumulate into this one
 	* @param Weight The weight to multiply DeltaAtom by before it is accumulated.
 	*/
-	FORCEINLINE void AccumulateWithShortestRotation(const TTransform<T>& DeltaAtom, FReal BlendWeight/* default param doesn't work since vectorized version takes ref param */)
+	inline void AccumulateWithShortestRotation(const TTransform<T>& DeltaAtom, FReal BlendWeight/* default param doesn't work since vectorized version takes ref param */)
 	{
 		TTransform<T> Atom(DeltaAtom * BlendWeight);
 
@@ -1020,7 +1020,7 @@ public:
 	* @param Atom The other transform to accumulate into this one
 	* @param BlendWeight The weight to multiply Atom by before it is accumulated.
 	*/
-	FORCEINLINE void AccumulateWithAdditiveScale(const TTransform<T>& Atom, T BlendWeight/* default param doesn't work since vectorized version takes ref param */)
+	inline void AccumulateWithAdditiveScale(const TTransform<T>& Atom, T BlendWeight/* default param doesn't work since vectorized version takes ref param */)
 	{
 		const TVector<T> DefaultScale(TVector<T>::OneVector);
 
@@ -1042,7 +1042,7 @@ public:
 	* @param SourceAtom2 The ending point source atom (used 100% if Alpha is 1)
 	* @param Alpha The blending weight between SourceAtom1 and SourceAtom2
 	*/
-	FORCEINLINE void LerpTranslationScale3D(const TTransform<T>& SourceAtom1, const TTransform<T>& SourceAtom2, ScalarRegister Alpha)
+	inline void LerpTranslationScale3D(const TTransform<T>& SourceAtom1, const TTransform<T>& SourceAtom2, ScalarRegister Alpha)
 	{
 		Translation = FMath::Lerp(SourceAtom1.Translation, SourceAtom2.Translation, Alpha);
 		Scale3D = FMath::Lerp(SourceAtom1.Scale3D, SourceAtom2.Scale3D, Alpha);
@@ -1054,7 +1054,7 @@ public:
 	/**
 	* Normalize the rotation component of this transformation
 	*/
-	FORCEINLINE void NormalizeRotation()
+	inline void NormalizeRotation()
 	{
 		Rotation.Normalize();
 		DiagnosticCheckNaN_Rotate();
@@ -1065,7 +1065,7 @@ public:
 	*
 	* @return true if the rotation component is normalized, and false otherwise.
 	*/
-	[[nodiscard]] FORCEINLINE bool IsRotationNormalized() const
+	[[nodiscard]] UE_FORCEINLINE_HINT bool IsRotationNormalized() const
 	{
 		return Rotation.IsNormalized();
 	}
@@ -1082,7 +1082,7 @@ public:
 	* @param SourceAtom The target transformation (used when BlendWeight = 1); this is modified during the process
 	* @param BlendWeight The blend weight between Identity and SourceAtom
 	*/
-	FORCEINLINE static void BlendFromIdentityAndAccumulate(TTransform<T>& FinalAtom, const TTransform<T>& SourceAtom, float BlendWeight)
+	inline static void BlendFromIdentityAndAccumulate(TTransform<T>& FinalAtom, const TTransform<T>& SourceAtom, float BlendWeight)
 	{
 		const TTransform<T> AdditiveIdentity(TQuat<T>::Identity, TVector<T>::ZeroVector, TVector<T>::ZeroVector);
 		const TVector<T> DefaultScale(TVector<T>::OneVector);
@@ -1106,7 +1106,7 @@ public:
 	*
 	* @return The rotation component
 	*/
-	[[nodiscard]] FORCEINLINE TQuat<T> GetRotation() const
+	[[nodiscard]] inline TQuat<T> GetRotation() const
 	{
 		DiagnosticCheckNaN_Rotate();
 		return Rotation;
@@ -1117,7 +1117,7 @@ public:
 	*
 	* @return The translation component
 	*/
-	[[nodiscard]] FORCEINLINE TVector<T> GetTranslation() const
+	[[nodiscard]] inline TVector<T> GetTranslation() const
 	{
 		DiagnosticCheckNaN_Translate();
 		return Translation;
@@ -1128,7 +1128,7 @@ public:
 	*
 	* @return The Scale3D component
 	*/
-	[[nodiscard]] FORCEINLINE TVector<T> GetScale3D() const
+	[[nodiscard]] inline TVector<T> GetScale3D() const
 	{
 		DiagnosticCheckNaN_Scale3D();
 		return Scale3D;
@@ -1139,7 +1139,7 @@ public:
 	*
 	* @param SrcBA The transform to copy rotation and Scale3D from
 	*/
-	FORCEINLINE void CopyRotationPart(const TTransform<T>& SrcBA)
+	inline void CopyRotationPart(const TTransform<T>& SrcBA)
 	{
 		Rotation = SrcBA.Rotation;
 		Scale3D = SrcBA.Scale3D;
@@ -1153,7 +1153,7 @@ public:
 	*
 	* @param SrcBA The transform to copy translation and Scale3D from
 	*/
-	FORCEINLINE void CopyTranslationAndScale3D(const TTransform<T>& SrcBA)
+	inline void CopyTranslationAndScale3D(const TTransform<T>& SrcBA)
 	{
 		Translation = SrcBA.Translation;
 		Scale3D = SrcBA.Scale3D;
@@ -1196,7 +1196,7 @@ private:
 	* @param  A Transform A.
 	* @param  B Transform B.
 	*/
-	FORCEINLINE static void MultiplyUsingMatrixWithScale(TTransform<T>* OutTransform, const TTransform<T>* A, const TTransform<T>* B);
+	UE_FORCEINLINE_HINT static void MultiplyUsingMatrixWithScale(TTransform<T>* OutTransform, const TTransform<T>* A, const TTransform<T>* B);
 	/**
 	* Create a new transform from multiplications of given to matrices (AMatrix*BMatrix) using desired scale
 	* This is used by MultiplyUsingMatrixWithScale and GetRelativeTransformUsingMatrixWithScale
@@ -1207,7 +1207,7 @@ private:
 	* @param	DesiredScale - there is no check on if the magnitude is correct here. It assumes that is correct.
 	* @param	OutTransform the constructed transform
 	*/
-	FORCEINLINE static void ConstructTransformFromMatrixWithDesiredScale(const TMatrix<T>& AMatrix, const TMatrix<T>& BMatrix, const TVector<T>& DesiredScale, TTransform<T>& OutTransform);
+	UE_FORCEINLINE_HINT static void ConstructTransformFromMatrixWithDesiredScale(const TMatrix<T>& AMatrix, const TMatrix<T>& BMatrix, const TVector<T>& DesiredScale, TTransform<T>& OutTransform);
 	/**
 	* Create a new transform: OutTransform = Base * Relative(-1) using the matrix while keeping the scale that's given by Base and Relative
 	* Please note that this operation is a lot more expensive than normal GetRelativeTrnasform
@@ -1232,7 +1232,7 @@ template<> CORE_API const FTransform3f FTransform3f::Identity;
 template<> CORE_API const FTransform3d FTransform3d::Identity;
 #endif
 template<typename T>
-FORCEINLINE bool TTransform<T>::AnyHasNegativeScale(const TVector<T>& InScale3D, const  TVector<T>& InOtherScale3D) 
+inline bool TTransform<T>::AnyHasNegativeScale(const TVector<T>& InScale3D, const  TVector<T>& InOtherScale3D) 
 {
 	return  (InScale3D.X < 0.f || InScale3D.Y < 0.f || InScale3D.Z < 0.f 
 			|| InOtherScale3D.X < 0.f || InOtherScale3D.Y < 0.f || InOtherScale3D.Z < 0.f );
@@ -1240,7 +1240,7 @@ FORCEINLINE bool TTransform<T>::AnyHasNegativeScale(const TVector<T>& InScale3D,
 
 /** Scale the translation part of the Transform by the supplied vector. */
 template<typename T>
-FORCEINLINE void TTransform<T>::ScaleTranslation(const TVector<T>& InScale3D)
+inline void TTransform<T>::ScaleTranslation(const TVector<T>& InScale3D)
 {
 	Translation *= InScale3D;
 
@@ -1249,7 +1249,7 @@ FORCEINLINE void TTransform<T>::ScaleTranslation(const TVector<T>& InScale3D)
 
 
 template<typename T>
-FORCEINLINE void TTransform<T>::ScaleTranslation(const FReal& Scale)
+inline void TTransform<T>::ScaleTranslation(const FReal& Scale)
 {
 	Translation *= Scale;
 
@@ -1259,7 +1259,7 @@ FORCEINLINE void TTransform<T>::ScaleTranslation(const FReal& Scale)
 
 // this function is from matrix, and all it does is to normalize rotation portion
 template<typename T>
-FORCEINLINE void TTransform<T>::RemoveScaling(T Tolerance/*=SMALL_NUMBER*/)
+inline void TTransform<T>::RemoveScaling(T Tolerance/*=SMALL_NUMBER*/)
 {
 	Scale3D = TVector<T>(1, 1, 1);
 	Rotation.Normalize();
@@ -1269,7 +1269,7 @@ FORCEINLINE void TTransform<T>::RemoveScaling(T Tolerance/*=SMALL_NUMBER*/)
 }
 
 template<typename T>
-FORCEINLINE void TTransform<T>::MultiplyUsingMatrixWithScale(TTransform<T>* OutTransform, const TTransform<T>* A, const TTransform<T>* B)
+UE_FORCEINLINE_HINT void TTransform<T>::MultiplyUsingMatrixWithScale(TTransform<T>* OutTransform, const TTransform<T>* A, const TTransform<T>* B)
 {
 	// the goal of using M is to get the correct orientation
 	// but for translation, we still need scale
@@ -1277,7 +1277,7 @@ FORCEINLINE void TTransform<T>::MultiplyUsingMatrixWithScale(TTransform<T>* OutT
 }
 
 template<typename T>
-FORCEINLINE void TTransform<T>::ConstructTransformFromMatrixWithDesiredScale(const TMatrix<T>& AMatrix, const TMatrix<T>& BMatrix, const TVector<T>& DesiredScale, TTransform<T>& OutTransform)
+inline void TTransform<T>::ConstructTransformFromMatrixWithDesiredScale(const TMatrix<T>& AMatrix, const TMatrix<T>& BMatrix, const TVector<T>& DesiredScale, TTransform<T>& OutTransform)
 {
 	// the goal of using M is to get the correct orientation
 	// but for translation, we still need scale
@@ -1308,7 +1308,7 @@ FORCEINLINE void TTransform<T>::ConstructTransformFromMatrixWithDesiredScale(con
 
 /** Returns Multiplied Transform of 2 TTransform<T>s **/
 template<typename T>
-FORCEINLINE void TTransform<T>::Multiply(TTransform<T>* OutTransform, const TTransform<T>* A, const TTransform<T>* B)
+inline void TTransform<T>::Multiply(TTransform<T>* OutTransform, const TTransform<T>* A, const TTransform<T>* B)
 {
 	A->DiagnosticCheckNaN_All();
 	B->DiagnosticCheckNaN_All();
@@ -1350,7 +1350,7 @@ FORCEINLINE void TTransform<T>::Multiply(TTransform<T>* OutTransform, const TTra
 * Apply Scale to this transform
 */
 template<typename T>
-FORCEINLINE TTransform<T> TTransform<T>::GetScaled(T InScale) const
+inline TTransform<T> TTransform<T>::GetScaled(T InScale) const
 {
 	TTransform<T> A(*this);
 	A.Scale3D *= InScale;
@@ -1365,7 +1365,7 @@ FORCEINLINE TTransform<T> TTransform<T>::GetScaled(T InScale) const
 * Apply Scale to this transform
 */
 template<typename T>
-FORCEINLINE TTransform<T> TTransform<T>::GetScaled(TVector<T> InScale) const
+inline TTransform<T> TTransform<T>::GetScaled(TVector<T> InScale) const
 {
 	TTransform<T> A(*this);
 	A.Scale3D *= InScale;
@@ -1378,7 +1378,7 @@ FORCEINLINE TTransform<T> TTransform<T>::GetScaled(TVector<T> InScale) const
 
 /** Transform homogenous TVector4<T>, ignoring the scaling part of this transform **/
 template<typename T>
-FORCEINLINE TVector4<T> TTransform<T>::TransformFVector4NoScale(const TVector4<T>& V) const
+inline TVector4<T> TTransform<T>::TransformFVector4NoScale(const TVector4<T>& V) const
 {
 	DiagnosticCheckNaN_All();
 
@@ -1399,7 +1399,7 @@ FORCEINLINE TVector4<T> TTransform<T>::TransformFVector4NoScale(const TVector4<T
 
 /** Transform TVector4<T> **/
 template<typename T>
-FORCEINLINE TVector4<T> TTransform<T>::TransformFVector4(const TVector4<T>& V) const
+inline TVector4<T> TTransform<T>::TransformFVector4(const TVector4<T>& V) const
 {
 	DiagnosticCheckNaN_All();
 
@@ -1420,7 +1420,7 @@ FORCEINLINE TVector4<T> TTransform<T>::TransformFVector4(const TVector4<T>& V) c
 
 
 template<typename T>
-FORCEINLINE TVector<T> TTransform<T>::TransformPosition(const TVector<T>& V) const
+inline TVector<T> TTransform<T>::TransformPosition(const TVector<T>& V) const
 {
 	DiagnosticCheckNaN_All();
 	return Rotation.RotateVector(Scale3D*V) + Translation;
@@ -1428,7 +1428,7 @@ FORCEINLINE TVector<T> TTransform<T>::TransformPosition(const TVector<T>& V) con
 
 
 template<typename T>
-FORCEINLINE TVector<T> TTransform<T>::TransformPositionNoScale(const TVector<T>& V) const
+inline TVector<T> TTransform<T>::TransformPositionNoScale(const TVector<T>& V) const
 {
 	DiagnosticCheckNaN_All();
 	return Rotation.RotateVector(V) + Translation;
@@ -1436,7 +1436,7 @@ FORCEINLINE TVector<T> TTransform<T>::TransformPositionNoScale(const TVector<T>&
 
 
 template<typename T>
-FORCEINLINE TVector<T> TTransform<T>::TransformVector(const TVector<T>& V) const
+inline TVector<T> TTransform<T>::TransformVector(const TVector<T>& V) const
 {
 	DiagnosticCheckNaN_All();
 	return Rotation.RotateVector(Scale3D*V);
@@ -1444,7 +1444,7 @@ FORCEINLINE TVector<T> TTransform<T>::TransformVector(const TVector<T>& V) const
 
 
 template<typename T>
-FORCEINLINE TVector<T> TTransform<T>::TransformVectorNoScale(const TVector<T>& V) const
+inline TVector<T> TTransform<T>::TransformVectorNoScale(const TVector<T>& V) const
 {
 	DiagnosticCheckNaN_All();
 	return Rotation.RotateVector(V);
@@ -1453,7 +1453,7 @@ FORCEINLINE TVector<T> TTransform<T>::TransformVectorNoScale(const TVector<T>& V
 
 // do backward operation when inverse, translation -> rotation -> scale
 template<typename T>
-FORCEINLINE TVector<T> TTransform<T>::InverseTransformPosition(const TVector<T> &V) const
+inline TVector<T> TTransform<T>::InverseTransformPosition(const TVector<T> &V) const
 {
 	DiagnosticCheckNaN_All();
 	return (Rotation.UnrotateVector(V - Translation)) * GetSafeScaleReciprocal(Scale3D);
@@ -1462,7 +1462,7 @@ FORCEINLINE TVector<T> TTransform<T>::InverseTransformPosition(const TVector<T> 
 
 // do backward operation when inverse, translation -> rotation
 template<typename T>
-FORCEINLINE TVector<T> TTransform<T>::InverseTransformPositionNoScale(const TVector<T> &V) const
+inline TVector<T> TTransform<T>::InverseTransformPositionNoScale(const TVector<T> &V) const
 {
 	DiagnosticCheckNaN_All();
 	return (Rotation.UnrotateVector(V - Translation));
@@ -1471,7 +1471,7 @@ FORCEINLINE TVector<T> TTransform<T>::InverseTransformPositionNoScale(const TVec
 
 // do backward operation when inverse, translation -> rotation -> scale
 template<typename T>
-FORCEINLINE TVector<T> TTransform<T>::InverseTransformVector(const TVector<T> &V) const
+inline TVector<T> TTransform<T>::InverseTransformVector(const TVector<T> &V) const
 {
 	DiagnosticCheckNaN_All();
 	return (Rotation.UnrotateVector(V)) * GetSafeScaleReciprocal(Scale3D);
@@ -1480,26 +1480,26 @@ FORCEINLINE TVector<T> TTransform<T>::InverseTransformVector(const TVector<T> &V
 
 // do backward operation when inverse, translation -> rotation
 template<typename T>
-FORCEINLINE TVector<T> TTransform<T>::InverseTransformVectorNoScale(const TVector<T> &V) const
+inline TVector<T> TTransform<T>::InverseTransformVectorNoScale(const TVector<T> &V) const
 {
 	DiagnosticCheckNaN_All();
 	return (Rotation.UnrotateVector(V));
 }
 
 template<typename T>
-FORCEINLINE TQuat<T> TTransform<T>::TransformRotation(const TQuat<T>& Q) const
+UE_FORCEINLINE_HINT TQuat<T> TTransform<T>::TransformRotation(const TQuat<T>& Q) const
 {
 	return GetRotation() * Q;
 }
 
 template<typename T>
-FORCEINLINE TQuat<T> TTransform<T>::InverseTransformRotation(const TQuat<T>& Q) const
+UE_FORCEINLINE_HINT TQuat<T> TTransform<T>::InverseTransformRotation(const TQuat<T>& Q) const
 {
 	return GetRotation().Inverse() * Q;
 }
 
 template<typename T>
-FORCEINLINE TTransform<T> TTransform<T>::operator*(const TTransform<T>& Other) const
+inline TTransform<T> TTransform<T>::operator*(const TTransform<T>& Other) const
 {
 	TTransform<T> Output;
 	Multiply(&Output, this, &Other);
@@ -1508,14 +1508,14 @@ FORCEINLINE TTransform<T> TTransform<T>::operator*(const TTransform<T>& Other) c
 
 
 template<typename T>
-FORCEINLINE void TTransform<T>::operator*=(const TTransform<T>& Other)
+UE_FORCEINLINE_HINT void TTransform<T>::operator*=(const TTransform<T>& Other)
 {
 	Multiply(this, this, &Other);
 }
 
 
 template<typename T>
-FORCEINLINE TTransform<T> TTransform<T>::operator*(const TQuat<T>& Other) const
+inline TTransform<T> TTransform<T>::operator*(const TQuat<T>& Other) const
 {
 	TTransform<T> Output, OtherTransform(Other, TVector<T>::ZeroVector, TVector<T>::OneVector);
 	Multiply(&Output, this, &OtherTransform);
@@ -1524,7 +1524,7 @@ FORCEINLINE TTransform<T> TTransform<T>::operator*(const TQuat<T>& Other) const
 
 
 template<typename T>
-FORCEINLINE void TTransform<T>::operator*=(const TQuat<T>& Other)
+inline void TTransform<T>::operator*=(const TQuat<T>& Other)
 {
 	TTransform<T> OtherTransform(Other, TVector<T>::ZeroVector, TVector<T>::OneVector);
 	Multiply(this, this, &OtherTransform);
@@ -1533,7 +1533,7 @@ FORCEINLINE void TTransform<T>::operator*=(const TQuat<T>& Other)
 
 // x = 0, y = 1, z = 2
 template<typename T>
-FORCEINLINE TVector<T> TTransform<T>::GetScaledAxis(EAxis::Type InAxis) const
+inline TVector<T> TTransform<T>::GetScaledAxis(EAxis::Type InAxis) const
 {
 	if (InAxis == EAxis::X)
 	{
@@ -1550,7 +1550,7 @@ FORCEINLINE TVector<T> TTransform<T>::GetScaledAxis(EAxis::Type InAxis) const
 
 // x = 0, y = 1, z = 2
 template<typename T>
-FORCEINLINE TVector<T> TTransform<T>::GetUnitAxis(EAxis::Type InAxis) const
+inline TVector<T> TTransform<T>::GetUnitAxis(EAxis::Type InAxis) const
 {
 	if (InAxis == EAxis::X)
 	{
@@ -1566,7 +1566,7 @@ FORCEINLINE TVector<T> TTransform<T>::GetUnitAxis(EAxis::Type InAxis) const
 
 
 template<typename T>
-FORCEINLINE void TTransform<T>::Mirror(EAxis::Type MirrorAxis, EAxis::Type FlipAxis)
+inline void TTransform<T>::Mirror(EAxis::Type MirrorAxis, EAxis::Type FlipAxis)
 {
 	// We do convert to Matrix for mirroring. 
 	TMatrix<T> M = ToMatrixWithScale();
@@ -1600,7 +1600,7 @@ inline T TTransform<T>::GetMinimumAxisScale() const
 // also returning BIG_NUMBER causes sequential NaN issues by multiplying 
 // so we hardcode as 0
 template<typename T>
-FORCEINLINE TVector<T> TTransform<T>::GetSafeScaleReciprocal(const TVector<T>& InScale, T Tolerance)
+inline TVector<T> TTransform<T>::GetSafeScaleReciprocal(const TVector<T>& InScale, T Tolerance)
 {
 	TVector<T> SafeReciprocalScale;
 	if (FMath::Abs(InScale.X) <= Tolerance)

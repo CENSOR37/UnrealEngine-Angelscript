@@ -195,6 +195,14 @@ namespace EEnvQueryRunMode
 }
 
 UENUM()
+enum class EEnvQueryResultNormalizationOption : uint8
+{
+	Default,
+	Normalized,
+	Unaltered
+};
+
+UENUM()
 namespace EEnvQueryParam
 {
 	enum Type : int
@@ -485,8 +493,8 @@ struct FEnvQueryItem
 	/** has this item been discarded? */
 	uint32 bIsDiscarded:1;
 
-	FORCEINLINE bool IsValid() const { return DataOffset >= 0 && !bIsDiscarded; }
-	FORCEINLINE void Discard() { bIsDiscarded = true; }
+	inline bool IsValid() const { return DataOffset >= 0 && !bIsDiscarded; }
+	inline void Discard() { bIsDiscarded = true; }
 
 	bool operator<(const FEnvQueryItem& Other) const
 	{
@@ -537,7 +545,7 @@ public:
 	/** instance owner. Mind that it doesn't have to be the query's "Querier". This is just the object that is responsible for this query instance. */
 	TWeakObjectPtr<UObject> Owner;
 
-	FORCEINLINE float GetItemScore(int32 Index) const { return Items.IsValidIndex(Index) ? Items[Index].Score : 0.0f; }
+	inline float GetItemScore(int32 Index) const { return Items.IsValidIndex(Index) ? Items[Index].Score : 0.0f; }
 
 	/** item accessors for basic types */
 	AIMODULE_API AActor* GetItemAsActor(int32 Index) const;
@@ -566,19 +574,19 @@ public:
 	FEnvQueryResult() : ItemType(NULL), Status(EEnvQueryStatus::Processing), OptionIndex(0), QueryID(0) {}
 	FEnvQueryResult(const EEnvQueryStatus::Type& InStatus) : ItemType(NULL), Status(InStatus), OptionIndex(0), QueryID(0) {}
 
-	FORCEINLINE bool IsFinished() const { return Status != EEnvQueryStatus::Processing; }
-	FORCEINLINE bool IsAborted() const { return Status == EEnvQueryStatus::Aborted; }
-	FORCEINLINE bool IsSuccessful() const { return Status == EEnvQueryStatus::Success; }
-	FORCEINLINE void MarkAsMissingParam() { Status = EEnvQueryStatus::MissingParam; }
-	FORCEINLINE void MarkAsAborted() { Status = EEnvQueryStatus::Aborted; }
-	FORCEINLINE void MarkAsFailed() { Status = EEnvQueryStatus::Failed; }
-	FORCEINLINE void MarkAsFinishedWithoutIssues() { Status = EEnvQueryStatus::Success; }
-	FORCEINLINE void MarkAsOwnerLost() { Status = EEnvQueryStatus::OwnerLost; }
+	inline bool IsFinished() const { return Status != EEnvQueryStatus::Processing; }
+	inline bool IsAborted() const { return Status == EEnvQueryStatus::Aborted; }
+	inline bool IsSuccessful() const { return Status == EEnvQueryStatus::Success; }
+	inline void MarkAsMissingParam() { Status = EEnvQueryStatus::MissingParam; }
+	inline void MarkAsAborted() { Status = EEnvQueryStatus::Aborted; }
+	inline void MarkAsFailed() { Status = EEnvQueryStatus::Failed; }
+	inline void MarkAsFinishedWithoutIssues() { Status = EEnvQueryStatus::Success; }
+	inline void MarkAsOwnerLost() { Status = EEnvQueryStatus::OwnerLost; }
 
-	FORCEINLINE EEnvQueryStatus::Type GetRawStatus() const { return Status; }
+	inline EEnvQueryStatus::Type GetRawStatus() const { return Status; }
 
 	UE_DEPRECATED(5.0, "FEnvQueryResult::IsSuccsessful is deprecated. Use FEnvQueryResult::IsSuccessful instead.")
-	FORCEINLINE bool IsSuccsessful() const { return IsSuccessful(); }
+	inline bool IsSuccsessful() const { return IsSuccessful(); }
 };
 
 
@@ -619,7 +627,7 @@ struct FEnvQueryItemDetails
 #endif
 	}
 
-	FORCEINLINE uint32 GetAllocatedSize() const
+	inline uint32 GetAllocatedSize() const
 	{
 		return sizeof(*this) +
 #if USE_EQS_DEBUGGER
@@ -629,9 +637,13 @@ struct FEnvQueryItemDetails
 	}
 };
 
+USTRUCT()
 struct FEnvQueryContextData
 {
+	GENERATED_BODY()
+
 	/** type of context values */
+	UPROPERTY(Transient)
 	TSubclassOf<UEnvQueryItemType> ValueType;
 
 	/** number of stored values */
@@ -644,27 +656,36 @@ struct FEnvQueryContextData
 		: NumValues(0)
 	{}
 
-	FORCEINLINE uint32 GetAllocatedSize() const { return sizeof(*this) + RawData.GetAllocatedSize(); }
+	inline uint32 GetAllocatedSize() const { return sizeof(*this) + RawData.GetAllocatedSize(); }
 };
 
+USTRUCT()
 struct FEnvQueryOptionInstance
 {
-	/** generator object, raw pointer can be used safely because it will be always referenced by EnvQueryManager */
-	UEnvQueryGenerator* Generator;
+	GENERATED_BODY()
 
-	/** test objects, raw pointer can be used safely because it will be always referenced by EnvQueryManager */
-	TArray<UEnvQueryTest*> Tests;
+	/** generator object */
+	UPROPERTY(transient)
+	TObjectPtr<UEnvQueryGenerator> Generator;
+
+	/** test objects */
+	UPROPERTY(transient)
+	TArray<TObjectPtr<UEnvQueryTest>> Tests;
 
 	/** index of option in source asset */
 	int32 SourceOptionIndex;
 
 	/** type of generated items */
+	UPROPERTY(transient)
 	TSubclassOf<UEnvQueryItemType> ItemType;
 
 	/** if set, items will be shuffled after tests */
 	uint32 bHasNavLocations : 1;
 
-	FORCEINLINE uint32 GetAllocatedSize() const { return sizeof(*this) + Tests.GetAllocatedSize(); }
+	uint32 GetAllocatedSize() const
+	{
+		return sizeof(*this) + Tests.GetAllocatedSize();
+	}
 };
 
 #if NO_LOGGING
@@ -755,8 +776,23 @@ public:
 	static AIMODULE_API FText DescribeContext(TSubclassOf<UEnvQueryContext> ContextClass);
 };
 
+USTRUCT()
+struct FEnvQueryInstanceContextCacheItem
+{
+	GENERATED_BODY()
+
+	UPROPERTY(transient)
+	TObjectPtr<UClass> Class;
+
+	UPROPERTY(transient)
+	FEnvQueryContextData ContextData;
+};
+
+USTRUCT()
 struct FEnvQueryInstance : public FEnvQueryResult
 {
+	GENERATED_BODY()
+
 	typedef float FNamedParamValueType;
 
 	/** short name of query template - friendly name for debugging */
@@ -766,7 +802,8 @@ struct FEnvQueryInstance : public FEnvQueryResult
 	FName UniqueName;
 
 	/** world owning this query instance */
-	UWorld* World;
+	UPROPERTY(transient)
+	TObjectPtr<UWorld> World;
 
 	/** observer's delegate */
 	FQueryFinishedSignature FinishDelegate;
@@ -775,9 +812,11 @@ struct FEnvQueryInstance : public FEnvQueryResult
 	TMap<FName, FNamedParamValueType> NamedParams;
 
 	/** contexts in use */
-	TMap<UClass*, FEnvQueryContextData> ContextCache;
+	UPROPERTY(transient)
+	TArray<FEnvQueryInstanceContextCacheItem> ContextCache;
 
 	/** list of options */
+	UPROPERTY(transient)
 	TArray<FEnvQueryOptionInstance> Options;
 
 	/** currently processed test (-1 = generator) */
@@ -834,10 +873,12 @@ struct FEnvQueryInstance : public FEnvQueryResult
 	EEnvQueryRunMode::Type Mode;
 
 	/** item type's CDO for location tests */
-	UEnvQueryItemType_VectorBase* ItemTypeVectorCDO;
+	UPROPERTY(transient)
+	TObjectPtr<UEnvQueryItemType_VectorBase> ItemTypeVectorCDO;
 
 	/** item type's CDO for actor tests */
-	UEnvQueryItemType_ActorBase* ItemTypeActorCDO;
+	UPROPERTY(transient)
+	TObjectPtr<UEnvQueryItemType_ActorBase> ItemTypeActorCDO;
 
 	AIMODULE_API FEnvQueryInstance();
 	AIMODULE_API FEnvQueryInstance(const FEnvQueryInstance& Other);
@@ -953,13 +994,13 @@ public:
 	AIMODULE_API void StripRedundantData();
 
 #if STATS
-	FORCEINLINE void IncStats()
+	inline void IncStats()
 	{
 		INC_MEMORY_STAT_BY(STAT_AI_EQS_InstanceMemory, GetAllocatedSize());
 		INC_DWORD_STAT_BY(STAT_AI_EQS_NumItems, Items.Num());
 	}
 
-	FORCEINLINE void DecStats()
+	inline void DecStats()
 	{
 		DEC_MEMORY_STAT_BY(STAT_AI_EQS_InstanceMemory, GetAllocatedSize()); 
 		DEC_DWORD_STAT_BY(STAT_AI_EQS_NumItems, Items.Num());
@@ -968,10 +1009,10 @@ public:
 	AIMODULE_API uint32 GetAllocatedSize() const;
 	AIMODULE_API uint32 GetContextAllocatedSize() const;
 #else
-	FORCEINLINE uint32 GetAllocatedSize() const { return 0; }
-	FORCEINLINE uint32 GetContextAllocatedSize() const { return 0; }
-	FORCEINLINE void IncStats() {}
-	FORCEINLINE void DecStats() {}
+	inline uint32 GetAllocatedSize() const { return 0; }
+	inline uint32 GetContextAllocatedSize() const { return 0; }
+	inline void IncStats() {}
+	inline void DecStats() {}
 #endif // STATS
 
 #if !NO_LOGGING
@@ -1029,7 +1070,7 @@ public:
 			return CurrentItem;
 		}
 
-		FORCEINLINE explicit operator bool() const
+		inline explicit operator bool() const
 		{
 			return CurrentItem < Instance.Items.Num();
 		}
@@ -1178,7 +1219,7 @@ public:
 			return *this;
 		}
 
-		FORCEINLINE explicit operator bool() const
+		inline explicit operator bool() const
 		{
 			return CurrentItem < Instance.Items.Num() && !Instance.bFoundSingleResult && (Deadline < 0 || FPlatformTime::Seconds() < Deadline);
 		}
@@ -1217,7 +1258,7 @@ public:
 		AIMODULE_API void HandleFailedTestResult();
 		AIMODULE_API void StoreTestResult();
 
-		FORCEINLINE void SetScoreInternal(float Score)
+		inline void SetScoreInternal(float Score)
 		{
 			switch (CachedScoreOp)
 			{
@@ -1245,7 +1286,7 @@ public:
 			}
 		}
 
-		FORCEINLINE void CheckItemPassed()
+		inline void CheckItemPassed()
 		{
 			if (!bForced)
 			{

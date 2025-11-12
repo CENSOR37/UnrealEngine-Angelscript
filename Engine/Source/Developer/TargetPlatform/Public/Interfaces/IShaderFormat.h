@@ -14,6 +14,7 @@ class FSharedBuffer;
 struct FShaderCompilerEnvironment;
 struct FShaderCompilerInput;
 struct FShaderCompilerOutput;
+struct FShaderDebugDataContext;
 
 /**
  * IShaderFormat, shader pre-compilation abstraction
@@ -62,19 +63,6 @@ public:
 	*/
 	virtual bool SupportsShaderArchives() const { return false; }
 	
-	UE_DEPRECATED(5.5, "Use version accepting a TArray of FSharedBuffer code buffers.")
-	virtual bool CreateShaderArchive(FString const& LibraryName,
-		FName ShaderFormatAndShaderPlatformName,
-		const FString& WorkingDirectory,
-		const FString& OutputDir,
-		const FString& DebugOutputDir,
-		const FSerializedShaderArchive& SerializedShaders,
-		const TArray<TArray<uint8>>& ShaderCode,
-		TArray<FString>* OutputFiles) const
-	{ 
-		return false; 
-	}
-
 	/**
      * Create a format specific archive for precompiled shader code.
      *
@@ -181,6 +169,12 @@ public:
 		const FShaderPreprocessOutput& PreprocessOutput) const { return false; }
 
 	/**
+	* For shader formats which support secondary compilation, this can optionally return a name that is appended to diagnostic messages
+	* to distinguish errors in the secondary compile from the primary.
+	*/
+	virtual FStringView GetSecondaryCompileName() const { return TEXTVIEW(""); }
+
+	/**
 	 * Virtual function that can be implemented by backends which require secondary compilation to specify a unique "key" identifier
 	 * for the packing scheme (for validation in the runtime at load). see RequiresSecondaryCompile and the overloads of 
 	 * CompilePreprocessedShader for additional details.
@@ -199,7 +193,8 @@ public:
 	virtual void OutputDebugData(
 		const FShaderCompilerInput& Input,
 		const FShaderPreprocessOutput& PreprocessOutput,
-		const FShaderCompilerOutput& Output) const {};
+		const FShaderCompilerOutput& Output,
+		FShaderDebugDataContext& Ctx) const {};
 
 	/*
 	 * Implement to output debug info for the case where a secondary preprocessed shader was created. As with the dual-output version
@@ -212,10 +207,11 @@ public:
 		const FShaderPreprocessOutput& PreprocessOutput,
 		const FShaderPreprocessOutput& SecondaryPreprocessOutput,
 		const FShaderCompilerOutput& Output,
-		const FShaderCompilerOutput& SecondaryOutput) const {};
+		const FShaderCompilerOutput& SecondaryOutput,
+		FShaderDebugDataContext& Ctx) const {};
 
 	/* Implement to output a minimal set of debug info based solely on the compile input. This is invoked when preprocessing fails. */
-	virtual void OutputDebugDataMinimal(const FShaderCompilerInput& Input) const {};
+	virtual void OutputDebugDataMinimal(const FShaderCompilerInput& Input, FShaderDebugDataContext& Ctx) const {};
 
 public:
 	/** Virtual destructor. */

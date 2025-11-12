@@ -13,8 +13,8 @@ LandscapeDataAccess.h: Classes for the editor to access to Landscape data
 #define LANDSCAPE_ZSCALE		(1.0f/128.0f)
 #define LANDSCAPE_INV_ZSCALE	128.0f
 
-#define LANDSCAPE_XYOFFSET_SCALE	(1.0f/256.f)
-#define LANDSCAPE_INV_XYOFFSET_SCALE	256.f
+#define LANDSCAPE_XYOFFSET_SCALE UE_DEPRECATED_MACRO(5.7, "RetopologizeTool/XYOffset deprecated with the removal of non-edit layer landscapes") (1.0f/256.f)
+#define LANDSCAPE_INV_XYOFFSET_SCALE UE_DEPRECATED_MACRO(5.7, "RetopologizeTool/XYOffset deprecated with the removal of non-edit layer landscapes") 256.f
 
 #define LANDSCAPE_VISIBILITY_THRESHOLD (2.0f/3.0f)
 
@@ -93,7 +93,7 @@ public:
 		check(MipLevel < Texture->Source.GetNumMips());
 
 		TArray<FLockedMipDataInfo>* MipInfo = LockedMipInfoMap.Find(Texture);
-		if( MipInfo == NULL )
+		if( MipInfo == nullptr )
 		{
 			MipInfo = &LockedMipInfoMap.Add(Texture, TArray<FLockedMipDataInfo>() );
 			for (int32 i = 0; i < Texture->Source.GetNumMips(); ++i)
@@ -139,9 +139,6 @@ struct FLandscapeComponentDataInterfaceBase
 	// Accessors
 	void VertexIndexToXY(int32 VertexIndex, int32& OutX, int32& OutY) const
 	{
-//#if LANDSCAPE_VALIDATE_DATA_ACCESS
-//		check(MipLevel == 0);
-//#endif
 		OutX = VertexIndex % ComponentSizeVerts;
 		OutY = VertexIndex / ComponentSizeVerts;
 	}
@@ -149,9 +146,6 @@ struct FLandscapeComponentDataInterfaceBase
 	// Accessors
 	void QuadIndexToXY(int32 QuadIndex, int32& OutX, int32& OutY) const
 	{
-//#if LANDSCAPE_VALIDATE_DATA_ACCESS
-//		check(MipLevel == 0);
-//#endif
 		OutX = QuadIndex % (ComponentSizeVerts-1);
 		OutY = QuadIndex / (ComponentSizeVerts-1);
 	}
@@ -285,19 +279,9 @@ struct FLandscapeComponentDataInterface : public FLandscapeComponentDataInterfac
 		return HeightMipData;
 	}
 
-	FColor* GetRawXYOffsetData() const
-	{
-		return XYOffsetMipData;
-	}
-
 	void SetRawHeightData(FColor* NewHeightData)
 	{
 		HeightMipData = NewHeightData;
-	}
-
-	void SetRawXYOffsetData(FColor* NewXYOffsetData)
-	{
-		XYOffsetMipData = NewXYOffsetData;
 	}
 
 	LANDSCAPE_API int32 GetHeightmapSizeX(int32 MipIndex) const;
@@ -311,6 +295,7 @@ struct FLandscapeComponentDataInterface : public FLandscapeComponentDataInterfac
 	FColor* GetHeightData(int32 LocalX, int32 LocalY) const
 	{
 #if LANDSCAPE_VALIDATE_DATA_ACCESS
+		checkSlow(IsInParallelGameThread() || IsInGameThread());
 		check(Component);
 		check(HeightMipData);
 		check(LocalX >=0 && LocalY >=0 && LocalX < ComponentSizeVerts && LocalY < ComponentSizeVerts);
@@ -322,6 +307,7 @@ struct FLandscapeComponentDataInterface : public FLandscapeComponentDataInterfac
 		return &HeightMipData[TexelX + HeightmapComponentOffsetX + (TexelY + HeightmapComponentOffsetY) * HeightmapStride];
 	}
 
+	UE_DEPRECATED(5.7, "RetopologizeTool/XYOffset deprecated with the removal of non-edit layer landscapes")
 	LANDSCAPE_API FColor* GetXYOffsetData(int32 LocalX, int32 LocalY) const;
 
 	uint16 GetHeight( int32 LocalX, int32 LocalY ) const
@@ -345,27 +331,6 @@ struct FLandscapeComponentDataInterface : public FLandscapeComponentDataInterfac
 	float GetLocalHeight(int32 VertexIndex) const
 	{
 		return LandscapeDataAccess::GetLocalHeight(GetHeight(VertexIndex));
-	}
-
-	void GetXYOffset( int32 X, int32 Y, float& XOffset, float& YOffset ) const
-	{
-		if (XYOffsetMipData)
-		{
-			FColor* Texel = GetXYOffsetData(X, Y);
-			XOffset = ((float)((Texel->R << 8) + Texel->G) - 32768.f) * LANDSCAPE_XYOFFSET_SCALE;
-			YOffset = ((float)((Texel->B << 8) + Texel->A) - 32768.f) * LANDSCAPE_XYOFFSET_SCALE;
-		}
-		else
-		{
-			XOffset = YOffset = 0.f;
-		}
-	}
-
-	void GetXYOffset( int32 VertexIndex, float& XOffset, float& YOffset ) const
-	{
-		int32 X, Y;
-		VertexIndexToXY( VertexIndex, X, Y );
-		GetXYOffset( X, Y, XOffset, YOffset );
 	}
 
 	LANDSCAPE_API FVector GetLocalVertex(int32 LocalX, int32 LocalY) const;
@@ -423,13 +388,9 @@ struct FLandscapeComponentDataInterface : public FLandscapeComponentDataInterfac
 
 private:
 	FLandscapeDataInterface DataInterface;
-	ULandscapeComponent* Component;
-	bool bWorkOnEditingLayer;
-
-private:
-	FColor* HeightMipData;
-	FColor* XYOffsetMipData;
-	
+	ULandscapeComponent* Component = nullptr;
+	bool bWorkOnEditingLayer = false;
+	FColor* HeightMipData = nullptr;
 };
 
 // Helper functions

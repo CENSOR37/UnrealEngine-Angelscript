@@ -25,6 +25,7 @@ class FMaterialUpdateContext;
 class UMaterialInterface;
 class UMaterialExpression;
 struct FFunctionExpressionOutput;
+class UMaterialParameterCollection;
 
 /** Usage set on a material function determines feature compatibility and validation. */
 UENUM()
@@ -53,7 +54,7 @@ public:
 /**
  * A Material Function is a collection of material expressions that can be reused in different materials
  */
-UCLASS(abstract, hidecategories=object, MinimalAPI)
+UCLASS(BlueprintType, abstract, hidecategories=object, MinimalAPI)
 class UMaterialFunctionInterface : public UObject
 {
 	GENERATED_BODY()
@@ -129,7 +130,7 @@ public:
 
 #if WITH_EDITORONLY_DATA
 	/** @return true if this function is dependent on the passed in function, directly or indirectly. */
-	ENGINE_API virtual bool IsDependent(UMaterialFunctionInterface* OtherFunction)
+	virtual bool IsDependent(UMaterialFunctionInterface* OtherFunction)
 		PURE_VIRTUAL(UMaterialFunctionInterface::IsDependent,return false;);
 
 	/**
@@ -139,11 +140,11 @@ public:
 	 *
 	 * @return true if all dependent functions were visited, false if the Predicate did break iteration
 	 */
-	ENGINE_API virtual bool IterateDependentFunctions(TFunctionRef<bool(UMaterialFunctionInterface*)> Predicate) const
+	virtual bool IterateDependentFunctions(TFunctionRef<bool(UMaterialFunctionInterface*)> Predicate) const
 		PURE_VIRTUAL(UMaterialFunctionInterface::IterateDependentFunctions,return false;);
 
 	/** Returns an array of the functions that this function is dependent on, directly or indirectly. */
-	ENGINE_API virtual void GetDependentFunctions(TArray<UMaterialFunctionInterface*>& DependentFunctions) const
+	virtual void GetDependentFunctions(TArray<UMaterialFunctionInterface*>& DependentFunctions) const
 		PURE_VIRTUAL(UMaterialFunctionInterface::GetDependentFunctions,);
 
 	/** Returns If returns an empty string, use the default class name for the material function. Otherwise, the string will be the name shown when the function is exposed to users in the material graph as a node, or from the contextual menu when searching for nodes. */
@@ -151,7 +152,7 @@ public:
 #endif // WITH_EDITORONLY_DATA
 
 #if WITH_EDITOR
-	ENGINE_API virtual UMaterialInterface* GetPreviewMaterial()
+	virtual UMaterialInterface* GetPreviewMaterial()
 		PURE_VIRTUAL(UMaterialFunctionInterface::GetPreviewMaterial,return nullptr;);
 
 	virtual void UpdateInputOutputTypes()
@@ -164,10 +165,10 @@ public:
 
 #if WITH_EDITORONLY_DATA
 	UPROPERTY(AssetRegistrySearchable)
-	uint32 CombinedInputTypes;
+	uint64 CombinedInputTypes;
 
 	UPROPERTY(AssetRegistrySearchable)
-	uint32 CombinedOutputTypes;
+	uint64 CombinedOutputTypes;
 
 	/** Information for thumbnail rendering */
 	UPROPERTY(VisibleAnywhere, Instanced, Category = Thumbnail)
@@ -338,6 +339,7 @@ public:
 	ENGINE_API bool OverrideNamedSparseVolumeTextureParameter(const FHashedMaterialParameterInfo& ParameterInfo, class USparseVolumeTexture*& OutValue);
 	ENGINE_API bool OverrideNamedFontParameter(const FHashedMaterialParameterInfo& ParameterInfo, class UFont*& OutFontValue, int32& OutFontPage);
 	ENGINE_API bool OverrideNamedStaticSwitchParameter(const FHashedMaterialParameterInfo& ParameterInfo, bool& OutValue, FGuid& OutExpressionGuid);
+	ENGINE_API bool OverrideNamedParameterCollectionParameter(const FHashedMaterialParameterInfo& ParameterInfo, class UMaterialParameterCollection*& OutValue);
 	ENGINE_API bool OverrideNamedStaticComponentMaskParameter(const FHashedMaterialParameterInfo& ParameterInfo, bool& OutR, bool& OutG, bool& OutB, bool& OutA, FGuid& OutExpressionGuid);
 
 	virtual bool IsUsingNewHLSLGenerator() const { return false; }

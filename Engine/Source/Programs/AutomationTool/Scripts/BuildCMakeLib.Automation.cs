@@ -17,6 +17,7 @@ using System.Runtime.InteropServices;
 // This could be improved by loading the configuration (per lib, and per lib+platform) for each lib, either from a .cs or an .ini and aligning those values with the Build.cs.
 // Additionally this is adapted from the BuildPhysX automation script, so some of this could be aligned there as well.
 [Help("Builds a third party library using the CMake build system.")]
+[Help("TargetLibRoot", "Override the path to the library's root dir.")]
 [Help("TargetLib", "Specify the target library to build.")]
 [Help("TargetLibVersion", "Specify the target library version to build.")]
 [Help("TargetLibSourcePath", "Override the path to source, if external to the engine. (eg. -TargetLibSourcePath=path). Default is empty.")]
@@ -40,6 +41,7 @@ public sealed class BuildCMakeLib : BuildCommand
 	{
 		public string Name = "";
 		public string Version = "";
+		public string RootDir = "";
 		public string SourcePath = "";
 		public string BinOutputPath = "";
 		public string LibOutputPath = "";
@@ -100,11 +102,19 @@ public sealed class BuildCMakeLib : BuildCommand
 
 		private DirectoryReference GetTargetLibRootDirectory(TargetLib TargetLib)
 		{
+			if (!string.IsNullOrEmpty(TargetLib.RootDir))
+			{
+				return new DirectoryReference(TargetLib.RootDir);
+			}
 			return DirectoryReference.Combine(PlatformEngineRoot, "Source", "ThirdParty", TargetLib.Name, TargetLib.Version);
 		}
 
 		private DirectoryReference GetTargetLibBaseRootDirectory(TargetLib TargetLib)
 		{
+			if (!string.IsNullOrEmpty(TargetLib.RootDir))
+			{
+				return new DirectoryReference(TargetLib.RootDir);
+			}
 			return DirectoryReference.Combine(Unreal.RootDirectory, "Engine", "Source", "ThirdParty", TargetLib.Name, TargetLib.Version);
 		}
 
@@ -432,7 +442,10 @@ public sealed class BuildCMakeLib : BuildCommand
 
 		public override string CMakeGeneratorName => "Ninja";
 
-		public override string MakeCommand => FileReference.Combine(Unreal.RootDirectory, "Engine", "Extras", "ThirdPartyNotUE", "ninja-build", "ninja.exe").FullName;
+		public override string MakeCommand =>
+			BuildHostPlatform.Current.Platform.IsInGroup(UnrealPlatformGroup.Microsoft)
+			? FileReference.Combine(Unreal.RootDirectory, "Engine", "Extras", "ThirdPartyNotUE", "ninja-build", "ninja.exe").FullName
+			: "ninja";		
 	}
 
 	public abstract class VSTargetPlatform : TargetPlatform
@@ -467,6 +480,7 @@ public sealed class BuildCMakeLib : BuildCommand
 
 		TargetLib.Name = ParseParamValue("TargetLib", "");
 		TargetLib.Version = ParseParamValue("TargetLibVersion", "");
+		TargetLib.RootDir = ParseParamValue("TargetRootDir", "");
 		TargetLib.SourcePath = ParseParamValue("TargetLibSourcePath", "");
 		TargetLib.BinOutputPath = ParseParamValue("BinOutputPath", "Binaries");
 		TargetLib.LibOutputPath = ParseParamValue("LibOutputPath", "");
@@ -820,6 +834,15 @@ class MakefileTargetPlatform_Win64 : BuildCMakeLib.MakefileTargetPlatform
 	public override bool IsPlatformExtension => false;
 }
 
+class NinjaBuildTargetPlatform_Win64 : BuildCMakeLib.NinjaBuildTargetPlatform
+{
+	public override string PlatformOrGroupName => nameof(UnrealTargetPlatform.Win64);
+	public override string DebugDatabaseExtension => "pdb";
+	public override string DynamicLibraryExtension => "dll";
+	public override string StaticLibraryExtension => "lib";
+	public override bool IsPlatformExtension => false;
+}
+
 class NMakeTargetPlatform_Unix : BuildCMakeLib.NMakeTargetPlatform
 {
 	public override string PlatformOrGroupName => nameof(UnrealPlatformGroup.Unix);
@@ -850,6 +873,21 @@ class MakefileTargetPlatform_Unix : BuildCMakeLib.MakefileTargetPlatform
 	}
 }
 
+class NinjaBuildTargetPlatform_Unix : BuildCMakeLib.NinjaBuildTargetPlatform
+{
+	public override string PlatformOrGroupName => nameof(UnrealPlatformGroup.Unix);
+	public override string StaticLibraryExtension => "a";
+	public override string VariantDirectory => Architecture;
+	public override bool IsPlatformExtension => false;
+
+	private readonly string Architecture;
+
+	public NinjaBuildTargetPlatform_Unix(string Architecture)
+	{
+		this.Architecture = Architecture;
+	}
+}
+
 class NMakeTargetPlatform_Linux : NMakeTargetPlatform_Unix
 {
 	public override string PlatformOrGroupName => nameof(UnrealTargetPlatform.Linux);
@@ -870,6 +908,16 @@ class MakefileTargetPlatform_Linux : MakefileTargetPlatform_Unix
 	}
 }
 
+class NinjaBuildTargetPlatform_Linux : NinjaBuildTargetPlatform_Unix
+{
+	public override string PlatformOrGroupName => nameof(UnrealTargetPlatform.Linux);
+
+	public NinjaBuildTargetPlatform_Linux(string Architecture)
+		: base(Architecture)
+	{
+	}
+}
+
 class MakefileTargetPlatform_LinuxArm64 : MakefileTargetPlatform_Unix
 {
 	public override string PlatformOrGroupName => nameof(UnrealTargetPlatform.LinuxArm64);
@@ -880,11 +928,34 @@ class MakefileTargetPlatform_LinuxArm64 : MakefileTargetPlatform_Unix
 	}
 }
 
+class NinjaBuildTargetPlatform_LinuxArm64 : NinjaBuildTargetPlatform_Unix
+{
+	public override string PlatformOrGroupName => nameof(UnrealTargetPlatform.LinuxArm64);
+
+	public NinjaBuildTargetPlatform_LinuxArm64(string Architecture)
+		: base(Architecture)
+	{
+	}
+}
+
 class XcodeTargetPlatform_Mac : BuildCMakeLib.XcodeTargetPlatform
 {
 	public override string PlatformOrGroupName => nameof(UnrealTargetPlatform.Mac);
 	public override string StaticLibraryExtension => "a";
 	public override bool IsPlatformExtension => false;
+
+	private readonly string Architecture;
+
+	public XcodeTargetPlatform_Mac(string Architecture)
+	{
+		this.Architecture = Architecture;
+	}
+
+	public override string GetCMakeSetupArguments(BuildCMakeLib.TargetLib TargetLib, string TargetConfiguration)
+	{
+		return base.GetCMakeSetupArguments(TargetLib, TargetConfiguration)
+			+ string.Format(" -DCMAKE_OSX_ARCHITECTURES={0}", Architecture);
+	}
 }
 
 class MakefileTargetPlatform_Mac : BuildCMakeLib.MakefileTargetPlatform
@@ -897,6 +968,27 @@ class MakefileTargetPlatform_Mac : BuildCMakeLib.MakefileTargetPlatform
 	private readonly string Architecture;
 
 	public MakefileTargetPlatform_Mac(string Architecture)
+	{
+		this.Architecture = Architecture;
+	}
+
+	public override string GetCMakeSetupArguments(BuildCMakeLib.TargetLib TargetLib, string TargetConfiguration)
+	{
+		return base.GetCMakeSetupArguments(TargetLib, TargetConfiguration)
+			+ string.Format(" -DCMAKE_OSX_ARCHITECTURES={0}", Architecture);
+	}
+}
+
+class NinjaBuildTargetPlatform_Mac : BuildCMakeLib.NinjaBuildTargetPlatform
+{
+	public override string PlatformOrGroupName => nameof(UnrealTargetPlatform.Mac);
+	public override string StaticLibraryExtension => "a";
+	public override string VariantDirectory => Architecture;
+	public override bool IsPlatformExtension => false;
+
+	private readonly string Architecture;
+
+	public NinjaBuildTargetPlatform_Mac(string Architecture)
 	{
 		this.Architecture = Architecture;
 	}
@@ -960,6 +1052,43 @@ public class MakefileTargetPlatform_IOS : BuildCMakeLib.MakefileTargetPlatform
 
 }
 
+public class NinjaBuildTargetPlatform_IOS : BuildCMakeLib.NinjaBuildTargetPlatform
+{
+	public override string PlatformOrGroupName => nameof(UnrealTargetPlatform.IOS);
+	public override string StaticLibraryExtension => "a";
+	public override string VariantDirectory => Architecture;
+	public override bool IsPlatformExtension => false;
+	protected virtual string CMakeSystemName => "iOS";
+	protected virtual string SdkName => Architecture == "x86_64" || Architecture == "iossimulator" ? "iphonesimulator" : "iphoneos";
+	protected virtual string ClangArchitecture => Architecture.Contains("x86_64") ? "x86_64" : "arm64";
+
+	protected readonly string Architecture;
+
+	public NinjaBuildTargetPlatform_IOS(string Architecture)
+	{
+		this.Architecture = Architecture;
+	}
+
+	public override string GetCMakeSetupArguments(BuildCMakeLib.TargetLib TargetLib, string TargetConfiguration)
+	{
+		return base.GetCMakeSetupArguments(TargetLib, TargetConfiguration)
+			+ $" -DCMAKE_SYSTEM_NAME={CMakeSystemName}"
+			+ $" -DCMAKE_OSX_ARCHITECTURES={ClangArchitecture}"
+			+ $" -DCMAKE_OSX_SYSROOT={GetSysRoot()}";
+	}
+
+	private string GetSysRoot()
+	{
+		IProcessResult Result = Run("xcrun", string.Format("-sdk {0} --show-sdk-path", SdkName));
+		string SysRoot = (Result.Output ?? "").Trim();
+		if (Result.ExitCode != 0 || !DirectoryExists(SysRoot))
+		{
+			throw new AutomationException("Failed to locate {3} SDK \"{0}\":{1}{2}", SdkName, Environment.NewLine, SysRoot, CMakeSystemName);
+		}
+		return SysRoot;
+	}
+}
+
 class XcodeTargetPlatform_TVOS : XcodeTargetPlatform_IOS
 {
 	public override string PlatformOrGroupName => nameof(UnrealTargetPlatform.TVOS);
@@ -975,7 +1104,17 @@ class MakefileTargetPlatform_TVOS : MakefileTargetPlatform_IOS
 	public MakefileTargetPlatform_TVOS(string Architecture) : base(Architecture)
 	{
 	}
+}
 
+class NinjaBuildTargetPlatform_TVOS : NinjaBuildTargetPlatform_IOS
+{
+	public override string PlatformOrGroupName => nameof(UnrealTargetPlatform.TVOS);
+	protected override string CMakeSystemName => "tvOS";
+	protected override string SdkName => Architecture == "x86_64" || Architecture == "tvossimulator" || Architecture == "iossimulator" ? "appletvsimulator" : "appletvos";
+
+	public NinjaBuildTargetPlatform_TVOS(string Architecture) : base(Architecture)
+	{
+	}
 }
 
 class NMakeTargetPlatform_Android : BuildCMakeLib.NMakeTargetPlatform
@@ -1003,6 +1142,21 @@ class MakefileTargetPlatform_Android : BuildCMakeLib.MakefileTargetPlatform
 	private readonly string Architecture;
 
 	public MakefileTargetPlatform_Android(string Architecture)
+	{
+		this.Architecture = Architecture;
+	}
+}
+
+class NinjaBuildTargetPlatform_Android : BuildCMakeLib.NinjaBuildTargetPlatform
+{
+	public override string PlatformOrGroupName => nameof(UnrealTargetPlatform.Android);
+	public override string StaticLibraryExtension => "a";
+	public override string VariantDirectory => Architecture;
+	public override bool IsPlatformExtension => false;
+
+	private readonly string Architecture;
+
+	public NinjaBuildTargetPlatform_Android(string Architecture)
 	{
 		this.Architecture = Architecture;
 	}

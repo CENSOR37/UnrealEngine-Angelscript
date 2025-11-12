@@ -43,6 +43,13 @@ static FAutoConsoleVariableRef CVarNiagaraTranslatorSilenceFailIfNotSet(
 	ECVF_Default
 );
 
+int32 GbNiagaraEnableTraversalCache = 1;
+static FAutoConsoleVariableRef CVarEnableTraversalCache(
+	TEXT("fx.Niagara.EnableTraversalCache"),
+	GbNiagaraEnableTraversalCache,
+	TEXT("If > 0 the new traversal cache will be used to speed up utilities like GetStackFunctionInputs.\n"),
+	ECVF_Default);
+
 #if WITH_EDITOR
 	FNiagaraCompilationQueue* FNiagaraCompilationQueue::Singleton = nullptr;
 #endif
@@ -64,8 +71,10 @@ FNiagaraShaderScript::FNiagaraShaderScript()
 FNiagaraShaderScript::~FNiagaraShaderScript()
 {
 #if WITH_EDITOR
-	check(IsInGameThread());
-	CancelCompilation();
+	if (OutstandingCompileShaderMapIds.Num() > 0)
+	{
+		CancelCompilation();
+	}
 #endif
 }
 
@@ -623,9 +632,6 @@ bool FNiagaraShaderScript::CacheShaders(const FNiagaraShaderMapId& ShaderMapId, 
 	if (GameThreadShaderMap && GameThreadShaderMap->TryToAddToExistingCompilationTask(this))
 	{
 		//FNiagaraShaderMap::ShaderMapsBeingCompiled.Find(GameThreadShaderMap);
-#if DEBUG_INFINITESHADERCOMPILE
-		UE_LOG(LogTemp, Display, TEXT("Found existing compiling shader for Niagara script %s, linking to other GameThreadShaderMap 0x%08X%08X"), *GetFriendlyName(), (int)((int64)(GameThreadShaderMap.GetReference()) >> 32), (int)((int64)(GameThreadShaderMap.GetReference())));
-#endif
 		OutstandingCompileShaderMapIds.AddUnique(GameThreadShaderMap->GetCompilingId());
 		UE_LOG(LogShaders, Log, TEXT("CacheShaders AddUniqueExisting %p %d"), this, GameThreadShaderMap->GetCompilingId());
 

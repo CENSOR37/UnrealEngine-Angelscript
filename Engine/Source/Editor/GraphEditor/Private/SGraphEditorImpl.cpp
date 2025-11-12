@@ -635,6 +635,7 @@ void SGraphEditorImpl::Construct( const FArguments& InArgs )
 	OnNavigateHistoryBack = InArgs._OnNavigateHistoryBack;
 	OnNavigateHistoryForward = InArgs._OnNavigateHistoryForward;
 	OnNodeSpawnedByKeymap = InArgs._GraphEvents.OnNodeSpawnedByKeymap;
+	OnTickDelegate = InArgs._OnTick;
 
 	NumNodesAddedSinceLastPointerPosition = 0;
 
@@ -754,6 +755,7 @@ void SGraphEditorImpl::Construct( const FArguments& InArgs )
 			//.OnUpdateGraphPanel( this, &SGraphEditorImpl::GraphEd_OnPanelUpdated )
 			.OnDisallowedPinConnection( InArgs._GraphEvents.OnDisallowedPinConnection )
 			.ShowGraphStateOverlay(InArgs._ShowGraphStateOverlay)
+			.AllowConnectionSlicing(InArgs._AllowConnectionSlicing)
 			.OnDoubleClicked(InArgs._GraphEvents.OnDoubleClicked)
 			.OnMouseButtonDown(InArgs._GraphEvents.OnMouseButtonDown)
 		    .OnNodeSingleClicked(InArgs._GraphEvents.OnNodeSingleClicked)
@@ -898,6 +900,11 @@ void SGraphEditorImpl::Tick( const FGeometry& AllottedGeometry, const double InC
 		{
 			FocusLockedEditorHere();
 		}
+	}
+
+	if (OnTickDelegate.IsBound())
+	{
+		OnTickDelegate.Execute(AllottedGeometry, InCurrentTime, InDeltaTime);
 	}
 }
 
@@ -1182,7 +1189,7 @@ void SGraphEditorImpl::RegisterContextMenu(const UEdGraphSchema* Schema, FToolMe
 							const UMaterialGraphNode_Root* RootNode = Cast<UMaterialGraphNode_Root>(ContextObject->Node);
 
 							TSharedRef<SButton> SubstrateConvertButton = SNew(SButton)
-								.Text(LOCTEXT("SubstrateConvertButtonLabel", "\x26A0 Convert To Substrate \x26A0"))
+								.Text(LOCTEXT("SubstrateConvertButtonLabel", "\u26A0 Convert To Substrate \u26A0"))
 								.ToolTipText(LOCTEXT("SubstrateConvertButtonToolTip", "Convert the root node to a Substrate graph. This material will then use Substrate more advanced features and topology processes.\nTo go back to the previous Non-Substrate material, you can use CTRL+Z or you will need to manually relink the graph."))
 								.ButtonStyle(FAppStyle::Get(), "Button")
 								.OnClicked_Lambda([RootNode]()
@@ -1937,6 +1944,11 @@ UEdGraphNode* SGraphEditorImpl::GetSingleSelectedNode() const
 SGraphPanel* SGraphEditorImpl::GetGraphPanel() const
 {
 	return GraphPanel.Get();
+}
+
+void SGraphEditorImpl::SetOnTick(FOnGraphEditorTickDelegate InOnTickDelegate)
+{
+	OnTickDelegate = InOnTickDelegate;
 }
 
 /////////////////////////////////////////////////////

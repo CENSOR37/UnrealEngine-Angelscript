@@ -34,11 +34,7 @@
 	],
 	"Plugins": [
 		{
-			"Name": "ProceduralMeshComponent",
-			"Enabled": true
-		},
-		{
-			"Name": "GeometryCollectionPlugin",
+			"Name": "EnhancedInput",
 			"Enabled": true
 		}
 	]

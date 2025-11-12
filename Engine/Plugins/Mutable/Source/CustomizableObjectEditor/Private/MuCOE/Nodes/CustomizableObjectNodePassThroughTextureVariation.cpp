@@ -5,13 +5,15 @@
 #include "MuCO/CustomizableObjectCustomVersion.h"
 #include "MuCOE/EdGraphSchema_CustomizableObject.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(CustomizableObjectNodePassThroughTextureVariation)
+
 #define LOCTEXT_NAMESPACE "CustomizableObjectEditor"
 
 
 // UCustomizableObjectNodeVariation interface
 FName UCustomizableObjectNodePassThroughTextureVariation::GetCategory() const
 {
-	return UEdGraphSchema_CustomizableObject::PC_PassThroughImage;
+	return UEdGraphSchema_CustomizableObject::PC_PassthroughTexture;
 }
 
 

@@ -1,7 +1,6 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "/Engine/Private/Common.ush"
-#include "/Engine/Private/DeferredShadingCommon.ush"
 
 #if defined(SHADER_DEBUGSUBSTRATETREE_PS) || defined(SHADER_DEBUGSUBSTRATETREE_CS)
 #define SUBSTRATE_INLINE_SHADING 1
@@ -13,6 +12,7 @@
 #define SUBSTRATE_SSS_MATERIAL_OVERRIDE 0
 #define SUBSTRATE_SSS_TRANSMISSION 0				// Disable for now, as the SSS profile texture need to be bound
 #define SUBSTRATE_COMPLEXSPECIALPATH 1				// Allow to read data from complex special path
+#include "/Engine/Private/DeferredShadingCommon.ush"
 #include "/Engine/Private/Substrate/SubstrateEvaluation.ush"
 #include "/Engine/Private/Substrate/SubstrateTile.ush"
 #include "/Engine/Shared/SubstrateVisualizeDefinitions.h"
@@ -27,7 +27,7 @@
 uint bOverrideCursorPosition;
 int2 GetCursorPosition()
 {
-	const int2 OverrideCursorPosition = (View.ViewSizeAndInvSize.xy + View.ViewRectMin.xy) / 2;
+	const int2 OverrideCursorPosition = int2((View.ViewSizeAndInvSize.xy + View.ViewRectMin.xy) / 2.0f);
 	return bOverrideCursorPosition > 0 ? OverrideCursorPosition : View.CursorPosition;	
 }
 
@@ -49,20 +49,11 @@ float3 GetWorldPositionFromPixelPos(uint2 PixelPos)
 [numthreads(1, 1, 1)]
 void MaterialPrintInfoCS(uint3 DispatchThreadId : SV_DispatchThreadID)
 {
-	const uint2 PixelPos = (float2(GetCursorPosition()) * View.ViewResolutionFraction);
+	const uint2 PixelPos = uint2(float2(GetCursorPosition()) * View.ViewResolutionFraction);
 	const float3 WorldPosition = GetWorldPositionFromPixelPos(PixelPos);
 	const float3 V = -GetCameraVectorFromTranslatedWorldPosition(WorldPosition);
 
 	FShaderPrintContext Context = InitShaderPrintContext(true, uint2(50, 50));
-
-#if SUBTRATE_GBUFFER_FORMAT==0
-
-	SerializeNullPixelDebugDataEntry();
-
-	Context = InitShaderPrintContext(true, uint2(50, 25));
-	Print(Context, TEXT("Blendable GBuffer does not support pixel inspection yet."), FontOrange);
-
-#else
 
 	// Print pixel material properties. Simple print for simple compilers such as dx11/fxc which cannot handle loop...
 #if SUBSTRATE_MAX_CLOSURE_COUNT!= 8
@@ -78,12 +69,7 @@ void MaterialPrintInfoCS(uint3 DispatchThreadId : SV_DispatchThreadID)
 	SubstratePrintMaterialProperties(Context, PixelPos, WorldPosition, V, 7);
 
 	// Serialise out to buffer for print.
-	// Temporarely disable data serialization on PSSL due to internal shader compilation 
-	#if !COMPILER_PSSL
 	SerializeSubstratePixelDebugDataEntry(PixelPos, PrimaryView.FrameNumber);
-	#endif
-
-#endif
 
 	// Print pixel footprint
 	const float3 WorldPositionX = GetWorldPositionFromPixelPos(PixelPos + uint2(1, 0));
@@ -147,7 +133,7 @@ void VisualizeMaterialPS(
 	const float3 V = -GetCameraVectorFromTranslatedWorldPosition(WorldPosition);
 
 
-#if SUBTRATE_GBUFFER_FORMAT==1
+#if SUBSTRATE_GBUFFER_FORMAT==1
 	FSubstrateAddressing SubstrateAddressing = GetSubstratePixelDataByteOffset(PixelPosDynRes, uint2(View.BufferSizeAndInvSize.xy), Substrate.MaxBytesPerPixel);
 	FSubstratePixelHeader Header = UnpackSubstrateHeaderIn(Substrate.MaterialTextureArray, SubstrateAddressing, Substrate.TopLayerTexture);
 #endif
@@ -158,7 +144,7 @@ void VisualizeMaterialPS(
 	{
 		// BSDF count
 		const float MaxClosureCount = SUBSTRATE_MAX_CLOSURE_COUNT;
-#if SUBTRATE_GBUFFER_FORMAT==1
+#if SUBSTRATE_GBUFFER_FORMAT==1
 		if (Header.ClosureCount > 0)
 		{
 			const float BSDFCost = saturate(float(Header.ClosureCount) / MaxClosureCount);
@@ -182,7 +168,7 @@ void VisualizeMaterialPS(
 	else if (ViewMode == 3)
 	{
 		uint MaterialBytePerPixel = 0;
-#if SUBTRATE_GBUFFER_FORMAT==1
+#if SUBSTRATE_GBUFFER_FORMAT==1
 		Substrate_for (uint ClosureIndex = 0, ClosureIndex < Header.ClosureCount, ++ClosureIndex)
 		{
 			// Unpack BSDF data
@@ -710,11 +696,13 @@ void EvaluateLighting(
 		const bool bEnableSpecular = ReflectionStruct.SkyLightParameters.y > 0.0f;
 		FSubstrateEnvLightResult SubstrateEnvLight = SubstrateEvaluateForEnvLight(SubstrateBSDFContext, bEnableSpecular, Settings);
 
+		FSubstrateIrradianceAndOcclusion SubstrateIrradianceAndOcclusion = SubstrateGetIrradianceAndAO(SubstratePixelHeader);
+
 		float3 DiffuseLighting = 0.0;
 		float3 SpecularLighting = 0.0;
 		SubstrateEnvLightingCommon(
 			SubstrateEnvLight,
-			SubstratePixelHeader,
+			SubstrateIrradianceAndOcclusion,
 			SubstrateBSDFContext,
 			BSDF,
 			N,	//in float3 BentNormal,

@@ -18,12 +18,18 @@ namespace EpicGames.UBA
 	public interface ICacheClient : IBaseInterface
 	{
 		/// <summary>
-		/// Connect to cache client
+		/// Connect to cache server
 		/// </summary>
 		/// <param name="host">Cache server address</param>
 		/// <param name="port">Cache server port</param>
+		/// <param name="desiredConnectionCount">Number of tcp connections we want</param>
 		/// <returns>True if successful</returns>
-		public abstract bool Connect(string host, int port);
+		public abstract bool Connect(string host, int port, int desiredConnectionCount = 1);
+
+		/// <summary>
+		/// Disconnect from cache server
+		/// </summary>
+		public abstract void Disconnect();
 
 		/// <summary>
 		/// Register path with string that will be hashed. All files under this path will be ignored and instead refer to this path hash
@@ -36,13 +42,13 @@ namespace EpicGames.UBA
 		/// Write to cache
 		/// </summary>
 		/// <param name="bucket">Bucket to store cache entry</param>
-		/// <param name="process">Process</param>
+		/// <param name="processHandle">Process</param>
 		/// <param name="inputs">Input files</param>
 		/// <param name="inputsSize">Input files size</param>
 		/// <param name="outputs">Output files</param>
 		/// <param name="outputsSize">Output files size</param>
 		/// <returns>True if successful</returns>
-		public abstract bool WriteToCache(uint bucket, IProcess process, byte[] inputs, uint inputsSize, byte[] outputs, uint outputsSize);
+		public abstract bool WriteToCache(uint bucket, nint processHandle, byte[] inputs, uint inputsSize, byte[] outputs, uint outputsSize);
 
 		/// <summary>
 		/// Fetch from cache

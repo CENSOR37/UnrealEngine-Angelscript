@@ -150,7 +150,7 @@ VValue VValueObject::MeltImpl(FAllocationContext Context)
 	return VValue(NewObject);
 }
 
-FOpResult VValueObject::FreezeImpl(FAllocationContext Context)
+FOpResult VValueObject::FreezeImpl(FAllocationContext Context, VTask* Task, FOp* AwaitPC)
 {
 	V_DIE_UNLESS(IsStruct());
 
@@ -164,9 +164,15 @@ FOpResult VValueObject::FreezeImpl(FAllocationContext Context)
 
 	VRestValue* Data = GetFieldData(*EmergentType.CppClassInfo);
 	VRestValue* TargetData = NewObject.GetFieldData(*EmergentType.CppClassInfo);
-	for (uint64 I = 0; I < NumIndexedFields; ++I)
+	for (uint64 I = 0; I != NumIndexedFields; ++I)
 	{
-		FOpResult Result = VValue::Freeze(Context, Data[I].Get(Context));
+		VValue FieldValue = UnwrapTransparentRef(
+			Context,
+			Data[I].Get(Context),
+			Task,
+			AwaitPC,
+			[&](VValue FieldValue) { Data[I].Set(Context, FieldValue); });
+		FOpResult Result = VValue::Freeze(Context, FieldValue, Task, AwaitPC);
 		V_DIE_UNLESS(Result.IsReturn()); // Verse objects should always contain valid data.
 		TargetData[I].Set(Context, Result.Value);
 	}
@@ -228,11 +234,9 @@ void VValueObject::SerializeImpl(FAllocationContext Context, FStructuredArchiveV
 		Entries.Reserve(Fields.Num());
 		for (TPair<TWriteBarrier<VUniqueString>, TWriteBarrier<VValue>>& Field : Fields)
 		{
-			Entries.Add(VArchetype::VEntry::Field(Context, *Field.Key, false, false, false, VValue()));
+			Entries.Add(VArchetype::VEntry::ObjectField(Context, *Field.Key));
 		}
-		VArchetype& Archetype = VArchetype::New(Context, Entries);
-		Archetype.Class.Set(Context, *Class);
-		Archetype.NextArchetype.Set(Context, Class->GetArchetype());
+		VArchetype& Archetype = VArchetype::New(Context, VValue(), Entries);
 
 		VEmergentType& EmergentType = Class->GetOrCreateEmergentTypeForVObject(Context, &StaticCppClassInfo, Archetype);
 		SetEmergentType(Context, &EmergentType);
@@ -242,7 +246,7 @@ void VValueObject::SerializeImpl(FAllocationContext Context, FStructuredArchiveV
 		}
 		for (TPair<TWriteBarrier<VUniqueString>, TWriteBarrier<VValue>>& Field : Fields)
 		{
-			bool bCreated = CreateField(*Field.Key);
+			bool bCreated = CreateField(Context, *Field.Key);
 			V_DIE_UNLESS(bCreated);
 			Verse::FOpResult Result = SetField(Context, *Field.Key, Field.Value.Get());
 			V_DIE_UNLESS(Result.IsReturn());

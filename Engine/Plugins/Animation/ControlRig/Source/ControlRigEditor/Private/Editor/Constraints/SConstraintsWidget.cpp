@@ -3,6 +3,7 @@
 #include "SConstraintsWidget.h"
 
 #include "ActorPickerMode.h"
+#include "ConstraintCreationOptions.h"
 #include "Constraints/MovieSceneConstraintChannelHelper.h"
 #include "ConstraintsActor.h"
 #include "ControlRigEditorStyle.h"
@@ -13,6 +14,7 @@
 #include "LevelEditor.h"
 #include "SSocketChooser.h"
 #include "Modules/ModuleManager.h"
+#include "Misc/ScopeExit.h"
 #include "Widgets/Input/SButton.h"
 #include "Framework/MultiBox/MultiBoxBuilder.h"
 #include "PropertyEditorModule.h"
@@ -21,10 +23,13 @@
 #include "ScopedTransaction.h"
 #include "ISequencer.h"
 #include "ConstraintsManager.h"
+#include "ControlRigGizmoActor.h"
 #include "Styling/SlateIconFinder.h"
 #include "Widgets/Input/NumericTypeInterface.h"
 #include "FrameNumberDetailsCustomization.h"
+#include "SActionButton.h"
 #include "SAssetDropTarget.h"
+#include "SControlRigDismissDependencyDialog.h"
 #include "Sequencer/ControlRigParameterTrackEditor.h"
 #include "Sequencer/EditModeAnimationUtil.h"
 #include "Transform/TransformConstraint.h"
@@ -58,25 +63,15 @@ const TMap< UClass*, ETransformConstraintType >& FConstraintInfo::GetConstraintT
 	return ConstraintToType;
 }
 
-const TArray< UTickableTransformConstraint* >& FConstraintInfo::GetMutableDefaults()
+const TArray< UTickableTransformConstraint* >& FConstraintInfo::GetConfigurableConstraints()
 {
-	static TArray< UTickableTransformConstraint* > MutableDefaults({
-		GetMutableDefault<UTickableTranslationConstraint>(),
-		GetMutableDefault<UTickableRotationConstraint>(),
-		GetMutableDefault<UTickableScaleConstraint>(),
-		GetMutableDefault<UTickableParentConstraint>(),
-		GetMutableDefault<UTickableLookAtConstraint>()});
-	return MutableDefaults;
-}
-
-const TArray< TFunction<UTickableTransformConstraint*()> >& FConstraintInfo::GetConfigurableConstraints()
-{
-	static TArray< TFunction<UTickableTransformConstraint*()> > ConfigurableConstraints({
-		[](){ return NewObject<UTickableTranslationConstraint>(GetTransientPackage(), NAME_None, RF_Transactional, GetMutableDefault<UTickableTranslationConstraint>(), true); },
-		[](){ return NewObject<UTickableRotationConstraint>(GetTransientPackage(), NAME_None, RF_Transactional, GetMutableDefault<UTickableRotationConstraint>(), true); },
-		[](){ return NewObject<UTickableScaleConstraint>(GetTransientPackage(), NAME_None, RF_Transactional, GetMutableDefault<UTickableScaleConstraint>(), true); },
-		[](){ return NewObject<UTickableParentConstraint>(GetTransientPackage(), NAME_None, RF_Transactional, GetMutableDefault<UTickableParentConstraint>(), true); },
-		[](){ return NewObject<UTickableLookAtConstraint>(GetTransientPackage(), NAME_None, RF_Transactional, GetMutableDefault<UTickableLookAtConstraint>(), true); },
+	using namespace UE::TransformConstraintUtil;
+	static TArray< UTickableTransformConstraint* > ConfigurableConstraints({
+		GetConfig(UTickableTranslationConstraint::StaticClass()),
+		GetConfig(UTickableRotationConstraint::StaticClass()),
+		GetConfig(UTickableScaleConstraint::StaticClass()),
+		GetConfig(UTickableParentConstraint::StaticClass()),
+		GetConfig(UTickableLookAtConstraint::StaticClass()),
 	});
 	return ConfigurableConstraints;
 }
@@ -101,24 +96,13 @@ int8 FConstraintInfo::GetType(UClass* InClass)
 	return -1;
 }
 
-UTickableTransformConstraint* FConstraintInfo::GetMutable(ETransformConstraintType InType)
-{
-	static const UEnum* ETransformConstraintTypeEnum = StaticEnum<ETransformConstraintType>();
-	const uint8 ConstraintType = static_cast<uint8>(InType);
-	if (ETransformConstraintTypeEnum->IsValidEnumValue(ConstraintType))
-	{
-		return GetMutableDefaults()[ConstraintType];
-	}
-	return nullptr;
-}
-
 UTickableTransformConstraint* FConstraintInfo::GetConfigurable(ETransformConstraintType InType)
 {
 	static const UEnum* ETransformConstraintTypeEnum = StaticEnum<ETransformConstraintType>();
 	const uint8 ConstraintType = static_cast<uint8>(InType);
 	if (ETransformConstraintTypeEnum->IsValidEnumValue(ConstraintType))
 	{
-		return GetConfigurableConstraints()[ConstraintType]();
+		return GetConfigurableConstraints()[ConstraintType];
 	}
 	return nullptr;
 }
@@ -269,9 +253,24 @@ namespace UE::Private
 		{
 			if (Child != InParent.Object)
 			{
+
 				FScopedTransaction Transaction(LOCTEXT("CreateConstraintKey", "Create Constraint Key"));
-				UTickableTransformConstraint* Constraint =
-					UE::TransformConstraintUtil::CreateAndAddFromObjects(World, Parent, InParent.Socket, Child, NAME_None, InConstraintType, true, bUseDefault);
+
+				TUniquePtr<FControlRigDismissDependencyDialogGuard> DependencyDialogGuard;
+				TFunction<void()> ValidDependency;
+				const AControlRigShapeActor* ChildActor = Cast<AControlRigShapeActor>(Child);
+				if (const UControlRig* ControlRig = ChildActor ? ChildActor->ControlRig.Get() : nullptr)
+				{
+					// enable the dependency dialog when creating a constraint for children that are control rig controls
+					DependencyDialogGuard = MakeUnique<FControlRigDismissDependencyDialogGuard>(ControlRig->GetHierarchy());
+					ValidDependency = [&DependencyDialogGuard]()
+					{
+						DependencyDialogGuard.Reset();
+					};
+				}
+				
+				UTickableTransformConstraint* Constraint = TransformConstraintUtil::CreateAndAddFromObjects(
+					World, Parent, InParent.Socket, Child, NAME_None, InConstraintType, true, bUseDefault, ValidDependency);
 
 				if (Constraint)
 				{
@@ -279,16 +278,13 @@ namespace UE::Private
 
 					if (WeakSequencer.IsValid())
 					{
-						if (bUseDefault)
-						{
-							Constraint->Evaluate();
-						}
-						FControlRigParameterTrackEditor::AddConstraintToSequencer(WeakSequencer.Pin(), Constraint);
+						const UConstraintCreationOptions* Options = bUseDefault ? GetDefault<UConstraintCreationOptions>() : nullptr;
+						FControlRigParameterTrackEditor::AddConstraintToSequencer(WeakSequencer.Pin(), Constraint, Options);
 					}
 					else
 					{
 						FConstraintsManagerController& Controller = FConstraintsManagerController::Get(World);
-						Controller.StaticConstraintCreated(World, Constraint);
+						Controller.StaticConstraintCreated(Constraint);
 					}		
 				}
 			}
@@ -431,12 +427,17 @@ TSharedRef<SWidget> SConstraintMenuEntry::GenerateConstraintDefaultWidget()
 		DetailsViewArgs.bShowOptions = false;
 		DetailsViewArgs.bShowModifiedPropertiesOption = false;
 		DetailsViewArgs.ColumnWidth = 0.45f;
-		DetailsViewArgs.NotifyHook = this;
+		DetailsViewArgs.bAllowMultipleTopLevelObjects = true;
 	}
 	
 	TSharedRef<IDetailsView> DetailsView = FModuleManager::GetModuleChecked<FPropertyEditorModule>("PropertyEditor").CreateDetailView(DetailsViewArgs);
 
 	ConfigurableConstraint = FConstraintInfo::GetConfigurable(ConstraintType);
+
+	if (!ensure(ConfigurableConstraint))
+	{
+		return SNullWidget::NullWidget;
+	}
 	
 	// manage properties visibility
 	const bool bIsLookAtConstraint = ConfigurableConstraint->GetClass() == UTickableLookAtConstraint::StaticClass();
@@ -444,7 +445,7 @@ TSharedRef<SWidget> SConstraintMenuEntry::GenerateConstraintDefaultWidget()
 		[bIsLookAtConstraint](const FPropertyAndParent& InPropertyAndParent)
 		{
 			const FName PropertyName = InPropertyAndParent.Property.GetFName();
-			
+		
 			// hide active property
 			static const FName ActivePropName = GET_MEMBER_NAME_CHECKED(UTickableTransformConstraint, Active);
 			if (PropertyName == ActivePropName)
@@ -463,11 +464,23 @@ TSharedRef<SWidget> SConstraintMenuEntry::GenerateConstraintDefaultWidget()
 				}
 			}
 
+			static const FName SequencerOptionsPropName = GET_MEMBER_NAME_CHECKED(UConstraintCreationOptions, SequencerOptions);
+			if (PropertyName == SequencerOptionsPropName)
+			{
+				TWeakPtr<ISequencer> WeakSequencer = UE::Private::GetSequencerChecked();
+				return UE::Private::GetSequencerChecked().IsValid();
+			}
+			
 			return true;
 		});
 	DetailsView->SetIsPropertyVisibleDelegate(PropertyVisibility);
-		
-	DetailsView->SetObject(ConfigurableConstraint);
+
+	TArray<UObject*> Objects(
+	{
+		ConfigurableConstraint,
+		GetMutableDefault<UConstraintCreationOptions>()
+	});
+	DetailsView->SetObjects(Objects);
 
 	return SNew(SBorder)
 		.Visibility(EVisibility::Visible)
@@ -479,7 +492,11 @@ TSharedRef<SWidget> SConstraintMenuEntry::GenerateConstraintDefaultWidget()
 			.AutoHeight()
 			.VAlign( VAlign_Center )
 			[
-				DetailsView
+				SNew(SBox)
+				.WidthOverride(350.f) // Make all the menus have a consistent size & prevent details from being too narrow to read the property texts. 
+				[
+					DetailsView
+				]
 			]
 			
 			+ SVerticalBox::Slot()
@@ -530,67 +547,27 @@ FReply SConstraintMenuEntry::OnDragDetected(const FGeometry& MyGeometry, const F
 	return FReply::Handled();
 }
 
-void SConstraintMenuEntry::NotifyPostChange(const FPropertyChangedEvent& InPropertyChangedEvent, FProperty* InPropertyThatChanged)
-{
-	if (!InPropertyThatChanged || InPropertyChangedEvent.ChangeType != EPropertyChangeType::ValueSet)
-	{
-		return;
-	}
-
-	UTickableTransformConstraint* MutableConstraint = FConstraintInfo::GetMutable(ConstraintType);
-	if (!IsValid(ConfigurableConstraint) || !IsValid(MutableConstraint))
-	{
-		return;
-	}
-
-	const UClass* ConstraintClass = MutableConstraint->GetClass();
-	
-	if (const FProperty* CDOProperty = ConstraintClass->FindPropertyByName(InPropertyChangedEvent.GetPropertyName()))
-	{
-		// copy the property
-		CDOProperty->CopyCompleteValue_InContainer(MutableConstraint, ConfigurableConstraint.Get());
-	}
-	else if (InPropertyChangedEvent.MemberProperty)
-	{
-		// copy the member property instead
-		if (const FProperty* CDOMemberProperty = ConstraintClass->FindPropertyByName(InPropertyChangedEvent.GetMemberPropertyName()))
-		{
-			CDOMemberProperty->CopyCompleteValue_InContainer(MutableConstraint, ConfigurableConstraint.Get());
-		}
-	}
-}
-
 FReply SConstraintMenuEntry::CreateFromSelectionOrPicker(const bool bUseDefault) const
 {
-	struct FCreationArgs
-	{
-		FOnConstraintCreated CreationDelegate;
-		ETransformConstraintType ConstraintType = ETransformConstraintType::Parent;
-		FConstrainable Parent;
-	};
-
-	FCreationArgs Args;
-	Args.CreationDelegate = OnConstraintCreated;
-	Args.ConstraintType = ConstraintType;
-	Args.Parent = OnGetParent.IsBound() ? OnGetParent.Execute() : FConstrainable();
-		
-	// hide the creation menu
-	FSlateApplication::Get().DismissAllMenus();
+	// We need to hide the creation menu. This destroys the menu that is keeping this SConstraintMenuEntry alive.
+	// So close only at the end because we're still accessing members in this call (undefined behaviour).
+	ON_SCOPE_EXIT { 	FSlateApplication::Get().DismissAllMenus(); };
 	
 	// use the selected parent if any
-	if (Args.Parent.Object.IsValid())
+	const FConstrainable Parent = OnGetParent.IsBound() ? OnGetParent.Execute() : FConstrainable();
+	if (Parent.Object.IsValid())
 	{
 		const TArray<AActor*> Children = UE::Private::GetCurrentSelection();
-		const bool bCreated = UE::Private::CreateConstraint(Children, Args.Parent, Args.ConstraintType, bUseDefault);
+		const bool bCreated = UE::Private::CreateConstraint(Children, Parent, ConstraintType, bUseDefault);
 		if (!bCreated)
 		{
 			return FReply::Unhandled();
 		}
 
 		// update list
-		if (Args.CreationDelegate.IsBound())
+		if (OnConstraintCreated.IsBound())
 		{
-			Args.CreationDelegate.Execute();
+			OnConstraintCreated.Execute();
 		}
 
 		return FReply::Handled();
@@ -1021,32 +998,61 @@ void SEditableConstraintItem::Construct(
 
 FBaseConstraintListWidget::~FBaseConstraintListWidget()
 {
-	UnregisterSelectionChanged();
+	UnregisterNotifications();
 }
 
-void FBaseConstraintListWidget::RegisterSelectionChanged()
+void FBaseConstraintListWidget::RegisterNotifications()
 {
-	FLevelEditorModule& LevelEditor = FModuleManager::GetModuleChecked<FLevelEditorModule>("LevelEditor");
-	FLevelEditorModule::FActorSelectionChangedEvent& ActorSelectionChangedEvent = LevelEditor.OnActorSelectionChanged();
-
-	// unregister previous one
-	if (OnSelectionChangedHandle.IsValid())
-	{
-		ActorSelectionChangedEvent.Remove(OnSelectionChangedHandle);
-		OnSelectionChangedHandle.Reset();
-	}
-
-	// register
-	OnSelectionChangedHandle = ActorSelectionChangedEvent.AddRaw(this, &FBaseConstraintListWidget::OnActorSelectionChanged);
-}
-
-void FBaseConstraintListWidget::UnregisterSelectionChanged()
-{
-	if (OnSelectionChangedHandle.IsValid())
+	// selection changed
 	{
 		FLevelEditorModule& LevelEditor = FModuleManager::GetModuleChecked<FLevelEditorModule>("LevelEditor");
-		LevelEditor.OnActorSelectionChanged().Remove(OnSelectionChangedHandle);
+		FLevelEditorModule::FActorSelectionChangedEvent& ActorSelectionChangedEvent = LevelEditor.OnActorSelectionChanged();
+
+		// unregister previous one
+		if (OnSelectionChangedHandle.IsValid())
+		{
+			ActorSelectionChangedEvent.Remove(OnSelectionChangedHandle);
+			OnSelectionChangedHandle.Reset();
+		}
+		
+		// register
+		OnSelectionChangedHandle = ActorSelectionChangedEvent.AddRaw(this, &FBaseConstraintListWidget::OnActorSelectionChanged);
+	}
+	
+	// constraints controller updated
+ 	{
+		if (ConstraintsNotificationHandle.IsValid())
+		{
+			FConstraintsManagerController::GetNotifyDelegate().Remove(ConstraintsNotificationHandle);
+			ConstraintsNotificationHandle.Reset();
+		}
+		
+		ConstraintsNotificationHandle =
+			FConstraintsManagerController::GetNotifyDelegate().AddLambda([this](EConstraintsManagerNotifyType InNotifyType, UObject* InObject)
+		{
+			if (InNotifyType == EConstraintsManagerNotifyType::GraphUpdated)
+			{
+				InvalidateConstraintList();
+			}
+		});
+	}
+}
+
+void FBaseConstraintListWidget::UnregisterNotifications()
+{
+	if (OnSelectionChangedHandle.IsValid())
+	{
+		if (FLevelEditorModule* LevelEditor = FModuleManager::GetModulePtr<FLevelEditorModule>("LevelEditor"))
+		{
+			LevelEditor->OnActorSelectionChanged().Remove(OnSelectionChangedHandle);
+		}
 		OnSelectionChangedHandle.Reset();
+	}
+	
+	if (ConstraintsNotificationHandle.IsValid())
+	{
+		FConstraintsManagerController::GetNotifyDelegate().Remove(ConstraintsNotificationHandle);
+		ConstraintsNotificationHandle.Reset();
 	}
 }
 
@@ -1217,11 +1223,14 @@ int32 FBaseConstraintListWidget::RefreshConstraintList()
 	const UEnum* ETransformConstraintTypeEnum = StaticEnum<ETransformConstraintType>();
 	for (const TWeakObjectPtr<UTickableConstraint>& Constraint : Constraints)
 	{
-		const int8 Type = FConstraintInfo::GetType(Constraint->GetClass());
-		if (ETransformConstraintTypeEnum->IsValidEnumValue(Type))
+		if (Constraint.IsValid())
 		{
-			const ETransformConstraintType ConstraintType = static_cast<ETransformConstraintType>(Type);
-			ListItems.Emplace(FEditableConstraintItem::Make(Constraint.Get(), ConstraintType));
+			const int8 Type = FConstraintInfo::GetType(Constraint->GetClass());
+			if (ETransformConstraintTypeEnum->IsValidEnumValue(Type))
+			{
+				const ETransformConstraintType ConstraintType = static_cast<ETransformConstraintType>(Type);
+				ListItems.Emplace(FEditableConstraintItem::Make(Constraint.Get(), ConstraintType));
+			}
 		}
 	}
 
@@ -1269,7 +1278,7 @@ void SConstraintsEditionWidget::Construct(const FArguments& InArgs)
 	
 	WeakSequencer = GetSequencerChecked();
 
-	auto GetParentWidget = [this]()
+	auto GetParentWidget = [this, &InArgs]()
 	{
 		TSharedRef<SSplitter> Splitter = SNew(SSplitter)
 		.Style(FAppStyle::Get(), "DetailsView.Splitter")
@@ -1280,16 +1289,30 @@ void SConstraintsEditionWidget::Construct(const FArguments& InArgs)
 		+ SSplitter::Slot()
 		.Value(0.4f)
 		[
-			SNew(SHorizontalBox)
-			.Clipping(EWidgetClipping::OnDemand)
-			+ SHorizontalBox::Slot()
-			.VAlign(VAlign_Center)
-			.HAlign(HAlign_Left)
-			.Padding(20.0f, 0.0f, 0.0f, 0.0f)
+			SNew(SVerticalBox)
+
+			+SVerticalBox::Slot()
+			.Padding(4.0f, 2.0f)
+			.AutoHeight()
 			[
-				SNew(STextBlock)
-				.Font(FAppStyle::Get().GetFontStyle("PropertyWindow.NormalFont"))
-				.Text(LOCTEXT("PreSelectedParent_Label", "Pre Selected Parent"))
+				InArgs._LeftSplitterContent.Widget
+			]
+
+			+SVerticalBox::Slot()
+			.Padding(4.0f, 2.0f)
+			.AutoHeight()
+			[
+				SNew(SHorizontalBox)
+				.Clipping(EWidgetClipping::OnDemand)
+				+ SHorizontalBox::Slot()
+				.VAlign(VAlign_Center)
+				.HAlign(HAlign_Left)
+				.Padding(20.0f, 0.0f, 0.0f, 0.0f)
+				[
+					SNew(STextBlock)
+					.Font(FAppStyle::Get().GetFontStyle("PropertyWindow.NormalFont"))
+					.Text(LOCTEXT("PreSelectedParent_Label", "Pre Selected Parent"))
+				]
 			]
 		]
 
@@ -1297,39 +1320,52 @@ void SConstraintsEditionWidget::Construct(const FArguments& InArgs)
 		+ SSplitter::Slot()
 		.Value(0.6f)
 		[
-			SNew(SAssetDropTarget)
-			.bSupportsMultiDrop(true)
-			.OnAreAssetsAcceptableForDrop_Lambda([](TArrayView<FAssetData> InAssets)
-			{
-				const bool bHasAnyNotConstrainable = InAssets.ContainsByPredicate([](const FAssetData& Data)
-				{
-					return !IsActorConstrainable(Cast<AActor>(Data.GetAsset()));	
-				});
-				return !bHasAnyNotConstrainable;
-			})
-			.OnAssetsDropped_Lambda( [this](const FDragDropEvent&, TArrayView<FAssetData> InAssets)
-			{
-				UpdateParent(InAssets.IsEmpty() ? nullptr : Cast<AActor>(InAssets[0].GetAsset()));
-			})
+			SNew(SVerticalBox)
+
+			+SVerticalBox::Slot()
+			.Padding(4.0f, 2.0f)
+			.AutoHeight()
 			[
-				SNew(SHorizontalBox)
-											
-				// actor chooser widget
-				+ SHorizontalBox::Slot()
-				.Padding(FMargin(4.0f,2.0f))
-				.HAlign(HAlign_Right)
+				InArgs._MiddleSplitterContent.Widget
+			]
+
+			+SVerticalBox::Slot()
+			.Padding(4.0f, 2.0f)
+			.AutoHeight()
+			[
+				SNew(SAssetDropTarget)
+				.bSupportsMultiDrop(true)
+				.OnAreAssetsAcceptableForDrop_Lambda([](TArrayView<FAssetData> InAssets)
+				{
+					const bool bHasAnyNotConstrainable = InAssets.ContainsByPredicate([](const FAssetData& Data)
+					{
+						return !IsActorConstrainable(Cast<AActor>(Data.GetAsset()));	
+					});
+					return !bHasAnyNotConstrainable;
+				})
+				.OnAssetsDropped_Lambda( [this](const FDragDropEvent&, TArrayView<FAssetData> InAssets)
+				{
+					UpdateParent(InAssets.IsEmpty() ? nullptr : Cast<AActor>(InAssets[0].GetAsset()));
+				})
 				[
-					GetActorChooserWidget().ToSharedRef()
-				]
-			
-				// use selected widget
-				+ SHorizontalBox::Slot()
-				.AutoWidth()
-				[
-					SNew(SBox)
-					.Padding(FMargin(4.0f,0.0f))
+					SNew(SHorizontalBox)
+												
+					// actor chooser widget
+					+ SHorizontalBox::Slot()
+					.HAlign(HAlign_Left)
 					[
-						GetUseSelectedActorWidget()
+						GetActorChooserWidget().ToSharedRef()
+					]
+				
+					// use selected widget
+					+ SHorizontalBox::Slot()
+					.AutoWidth()
+					[
+						SNew(SBox)
+						.Padding(FMargin(4.0f,0.0f))
+						[
+							GetUseSelectedActorWidget()
+						]
 					]
 				]
 			]
@@ -1342,36 +1378,50 @@ void SConstraintsEditionWidget::Construct(const FArguments& InArgs)
 		.MinSize(26.f)
 		.Resizable(false)
 		[
-			SNew(SBorder)
-			.BorderImage(FAppStyle::Get().GetBrush("DetailsView.CategoryMiddle"))
-			.BorderBackgroundColor(FAppStyle::Get().GetSlateColor("Colors.Panel"))
-			.HAlign(HAlign_Center)
-			.VAlign(VAlign_Center)
+			SNew(SVerticalBox)
+
+			+SVerticalBox::Slot()
+			.Padding(4.0f, 2.0f)
+			.AutoHeight()
 			[
-				SNew(SBox)
+				InArgs._RightSplitterContent.Widget
+			]
+
+			+SVerticalBox::Slot()
+			.Padding(4.0f, 2.0f)
+			.AutoHeight()
+			[
+				SNew(SBorder)
+				.BorderImage(FAppStyle::Get().GetBrush("DetailsView.CategoryMiddle"))
+				.BorderBackgroundColor(FAppStyle::Get().GetSlateColor("Colors.Panel"))
 				.HAlign(HAlign_Center)
 				.VAlign(VAlign_Center)
-				.WidthOverride(22.0f)
-				.HeightOverride(22.0f)
-				.ToolTipText(LOCTEXT("ResetParent_Tooltip", "Reset parent."))
 				[
-					SNew(SButton)
-					.ButtonStyle( FAppStyle::Get(), "SimpleButton" )
-					.OnClicked_Lambda([this]()
-					{
-						ResetParent();
-						return FReply::Handled();
-					})
-					.Visibility_Lambda([this]()
-					{
-						return IsParentValid() ? EVisibility::Visible : EVisibility::Hidden;
-					})
-					.ContentPadding(0.0f)
-					.IsFocusable(false)
-					[ 
-						SNew( SImage )
-						.Image(FAppStyle::GetBrush("PropertyWindow.DiffersFromDefault"))
-						.ColorAndOpacity( FSlateColor::UseForeground() )
+					SNew(SBox)
+					.HAlign(HAlign_Center)
+					.VAlign(VAlign_Center)
+					.WidthOverride(22.0f)
+					.HeightOverride(22.0f)
+					.ToolTipText(LOCTEXT("ResetParent_Tooltip", "Reset parent."))
+					[
+						SNew(SButton)
+						.ButtonStyle( FAppStyle::Get(), "SimpleButton" )
+						.OnClicked_Lambda([this]()
+						{
+							ResetParent();
+							return FReply::Handled();
+						})
+						.Visibility_Lambda([this]()
+						{
+							return IsParentValid() ? EVisibility::Visible : EVisibility::Hidden;
+						})
+						.ContentPadding(0.0f)
+						.IsFocusable(false)
+						[ 
+							SNew( SImage )
+							.Image(FAppStyle::GetBrush("PropertyWindow.DiffersFromDefault"))
+							.ColorAndOpacity( FSlateColor::UseForeground() )
+						]
 					]
 				]
 			]
@@ -1418,9 +1468,15 @@ void SConstraintsEditionWidget::Construct(const FArguments& InArgs)
 		];
 	};
 
-	auto GetBakingWidget = [this]()
+	auto GetBakingWidget = [this, &InArgs]()
 	{
 		return SNew(SHorizontalBox)
+
+		+SHorizontalBox::Slot()
+		.AutoWidth()
+		[
+			InArgs._LeftButtonArea.Widget
+		]
 		
 		+ SHorizontalBox::Slot()
 		.FillWidth(1.f)
@@ -1435,14 +1491,10 @@ void SConstraintsEditionWidget::Construct(const FArguments& InArgs)
 		.HAlign(HAlign_Right)
 		.Padding(1.f)
 		[
-			SNew(SButton)
-			.ButtonStyle(FAppStyle::Get(), "FlatButton.Default")
+			SNew(SActionButton)
 			.Text(LOCTEXT("BakeButton", "Bake..."))
 			.OnClicked(this, &SConstraintsEditionWidget::OnBakeClicked)
-			.IsEnabled_Lambda([this]()
-			{
-				return (ListItems.Num() > 0);
-			})
+			.IsEnabled_Lambda([this]() { return ListItems.Num() > 0; })
 			.ToolTipText(LOCTEXT("BakeConstraintButtonToolTip", "Bake selected constraints"))
 		];
 	};
@@ -1489,7 +1541,7 @@ void SConstraintsEditionWidget::Construct(const FArguments& InArgs)
 	];
 
 	RefreshConstraintList();
-	RegisterSelectionChanged();
+	RegisterNotifications();
 }
 
 bool SConstraintsEditionWidget::SequencerTimeChanged() 
@@ -1535,7 +1587,11 @@ TSharedRef<SWidget> SConstraintsEditionWidget::OnGetParentMenuContent()
 		GetActorChooserWidget()->SetIsOpen(false);
 	});
 
-	FSimpleDelegate UseSelectedDelegate = FSimpleDelegate::CreateLambda([]{ });
+	FSimpleDelegate UseSelectedDelegate = FSimpleDelegate::CreateLambda([this]
+	{
+		const TArray<AActor*> Actors = UE::Private::GetCurrentSelection();
+		UpdateParent(Actors.IsEmpty() ? nullptr : Actors[0]);
+	});
 	
 	return PropertyCustomizationHelpers::MakeActorPickerWithMenu(
 		ConstrainableParent.Actor.Get(),
@@ -1822,7 +1878,7 @@ TSharedPtr<SWidget> SConstraintsEditionWidget::CreateContextMenu()
 		DetailsViewArgs.bUpdatesFromSelection = false;
 		DetailsViewArgs.bShowOptions = false;
 		DetailsViewArgs.bShowModifiedPropertiesOption = false;
-		DetailsViewArgs.ColumnWidth = 0.45f;
+		DetailsViewArgs.ColumnWidth = 0.35f;
 	}
 	
 	TSharedRef<IDetailsView> DetailsView = FModuleManager::GetModuleChecked<FPropertyEditorModule>("PropertyEditor").CreateDetailView(DetailsViewArgs);
@@ -1832,8 +1888,14 @@ TSharedPtr<SWidget> SConstraintsEditionWidget::CreateContextMenu()
 	FIsPropertyVisible PropertyVisibility = FIsPropertyVisible::CreateLambda(
 		[bIsLookAtConstraint](const FPropertyAndParent& InPropertyAndParent)
 		{
+			const FName PropertyName = InPropertyAndParent.Property.GetFName();
+				
 			if (!bIsLookAtConstraint)
 			{
+				if (PropertyName == GET_MEMBER_NAME_CHECKED(UTickableTransformConstraint, bUseCurrentOffset))
+				{
+					return false;
+				}
 				return true;
 			}
 
@@ -1841,7 +1903,6 @@ TSharedPtr<SWidget> SConstraintsEditionWidget::CreateContextMenu()
 			static const FName MaintainOffsetPropName = GET_MEMBER_NAME_CHECKED(UTickableTransformConstraint, bMaintainOffset);
 			static const FName DynamicOffsetPropName = GET_MEMBER_NAME_CHECKED(UTickableTransformConstraint, bDynamicOffset);
 						
-			const FName PropertyName = InPropertyAndParent.Property.GetFName();
 			if (PropertyName == MaintainOffsetPropName || PropertyName == DynamicOffsetPropName)
 			{
 				return false;
@@ -1886,12 +1947,14 @@ TSharedPtr<SWidget> SConstraintsEditionWidget::CreateContextMenu()
 	// constraint details
 	MenuBuilder.BeginSection("EditConstraint", LOCTEXT("EditConstraintHeader", "Edit Constraint"));
 	{
-		// this spacer is used to set a minimum size to the details builder so that the menu won't shrink when
-		// collapsing the transform offset for instance
-		static const FVector2D MinimumDetailsSize(300.0f, 0.0f);
-		MenuBuilder.AddWidget(SNew(SSpacer).Size(MinimumDetailsSize), FText::GetEmpty(), false, false);
-		
-		MenuBuilder.AddWidget(DetailsView, FText::GetEmpty(), true);
+		MenuBuilder.AddWidget(
+			// Summary: This makes sure the menu anchor position is realigned when you open the menu near the edge of your screen, so the menu does
+			// not spill over to the next screen.
+			// Slate calls Prepass and then uses the widget's desired size. However, the details view always defers until next tick to compute it.
+			// The width override forces a desired size.
+			SNew(SBox).WidthOverride(480.f) [ DetailsView ],
+			FText::GetEmpty(), true
+			);
 	}
 	MenuBuilder.EndSection();
 
@@ -1908,18 +1971,15 @@ TSharedPtr<SWidget> SConstraintsEditionWidget::CreateContextMenu()
 			FText::Format(LOCTEXT("BakeConstraintDoItTooltip", "Bake {0} transforms."), ConstraintLabel),
 			FSlateIcon(),
 			FUIAction(FExecuteAction::CreateLambda([this, Constraint, World]()
+			{
+				const TSharedPtr<ISequencer>& Sequencer = WeakSequencer.IsValid() ? WeakSequencer.Pin() : nullptr;
+				UTickableTransformConstraint* TransformConstraint = Cast<UTickableTransformConstraint>(Constraint);
+				if (TransformConstraint && Sequencer)
 				{
-					if (UTickableTransformConstraint* TransformConstraint = Cast<UTickableTransformConstraint>(Constraint))
-					{
-						if (!WeakSequencer.IsValid())
-						{
-							return;
-						}
-						FScopedTransaction Transaction(LOCTEXT("BakeConstraint", "Bake Constraint"));
-						FConstraintBaker::Bake(World, TransformConstraint, WeakSequencer.Pin(), TOptional< FBakingAnimationKeySettings>(), TOptional<TArray<FFrameNumber>>());
-
-					}
-				})),
+					FScopedTransaction Transaction(LOCTEXT("BakeConstraint", "Bake Constraint"));
+					FConstraintBaker::Bake(World, TransformConstraint, WeakSequencer.Pin(), TOptional< FBakingAnimationKeySettings>(), TOptional<TArray<FFrameNumber>>());
+				}
+			})),
 			NAME_None,
 			EUserInterfaceActionType::Button);
 		}
@@ -2118,7 +2178,7 @@ void SConstraintBakeWidget::Construct(const FArguments& InArgs)
 		]
 	];
 	RefreshConstraintList();
-	RegisterSelectionChanged();
+	RegisterNotifications();
 }
 
 TSharedRef<ITableRow> SConstraintBakeWidget::OnGenerateWidgetForItem(

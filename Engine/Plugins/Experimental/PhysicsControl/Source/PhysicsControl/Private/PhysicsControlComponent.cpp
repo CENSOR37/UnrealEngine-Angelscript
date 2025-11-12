@@ -23,6 +23,8 @@
 
 #include "PrimitiveDrawingUtils.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(PhysicsControlComponent)
+
 DECLARE_CYCLE_STAT(TEXT("PhysicsControl UpdateTargetCaches"), STAT_PhysicsControl_UpdateTargetCaches, STATGROUP_Anim);
 DECLARE_CYCLE_STAT(TEXT("PhysicsControl UpdateControls"), STAT_PhysicsControl_UpdateControls, STATGROUP_Anim);
 
@@ -101,8 +103,15 @@ void UPhysicsControlComponent::UpdateControls(float DeltaTime)
 		FPhysicsControlRecord& Record = RecordPair.Value;
 		if (!Record.ConstraintInstance)
 		{
-			Record.InitConstraint(this, ControlName);
+			Record.InitConstraint(this, ControlName, bWarnAboutInvalidNames);
 		}
+		else if (bAttemptToRecreateDisabledControls && !Record.ConstraintInstance->GetPhysicsScene())
+		{
+			// If bodies have been removed from the simulation, then the constraint is removed too,
+			// so attempt to quietly reinitialize the constraint.
+			Record.InitConstraint(this, ControlName, false);
+		}
+
 		ApplyControl(Record);
 	}
 
@@ -328,7 +337,8 @@ TArray<FName> UPhysicsControlComponent::CreateControlsFromSkeletalMeshAndConstra
 				FPhysicsControlData ControlData;
 				// This is to match the skeletal mesh component velocity drive, which does not use the
 				// target animation velocity.
-				ControlData.SkeletalAnimationVelocityMultiplier = 0;
+				ControlData.AngularTargetVelocityMultiplier = 0;
+				ControlData.LinearTargetVelocityMultiplier = 0;
 				FConstraintProfileProperties ProfileProperties;
 				if (!SkeletalMeshComponent->GetConstraintProfilePropertiesOrDefault(
 					ProfileProperties, ChildBoneName, ConstraintProfile))
@@ -441,7 +451,8 @@ TArray<FName> UPhysicsControlComponent::CreateControlsFromSkeletalMeshAndConstra
 		FPhysicsControlData ControlData;
 		// This is to match the skeletal mesh component velocity drive, which does not use the
 		// target animation velocity.
-		ControlData.SkeletalAnimationVelocityMultiplier = 0;
+		ControlData.AngularTargetVelocityMultiplier = 0;
+		ControlData.LinearTargetVelocityMultiplier = 0;
 		FConstraintProfileProperties ProfileProperties;
 		if (!SkeletalMeshComponent->GetConstraintProfilePropertiesOrDefault(
 			ProfileProperties, ChildBoneName, ConstraintProfile))
@@ -615,7 +626,8 @@ TMap<FName, FPhysicsControlNames> UPhysicsControlComponent::CreateControlsFromLi
 			FPhysicsControlData ControlData;
 			// This is to match the skeletal mesh component velocity drive, which does not use the
 			// target animation velocity.
-			ControlData.SkeletalAnimationVelocityMultiplier = 0;
+			ControlData.AngularTargetVelocityMultiplier = 0;
+			ControlData.LinearTargetVelocityMultiplier = 0;
 
 			FConstraintProfileProperties ProfileProperties;
 			if (!SkeletalMeshComponent->GetConstraintProfilePropertiesOrDefault(
@@ -653,106 +665,125 @@ TMap<FName, FPhysicsControlNames> UPhysicsControlComponent::CreateControlsFromLi
 //======================================================================================================================
 void UPhysicsControlComponent::DestroyAllControlsAndBodyModifiers()
 {
-	DestroyControlsInSet(TEXT("All"));
-	DestroyBodyModifiersInSet(TEXT("All"));
+	DestroyControl(TEXT("All"), true, true);
+	DestroyBodyModifier(TEXT("All"), true, true);
 }
 
 //======================================================================================================================
-bool UPhysicsControlComponent::DestroyControl(const FName Name)
+void UPhysicsControlComponent::DestroyControl(const FName Name, const bool bApplyToControlsWithName, const bool bApplyToSetsWithName)
 {
-	return DestroyControl(Name, EDestroyBehavior::RemoveRecord);
+	if (bApplyToControlsWithName)
+	{
+		DestroyControl(Name, EDestroyBehavior::RemoveRecord);
+	}
+	if (bApplyToSetsWithName)
+	{
+		DestroyControlsInSet(Name);
+	}
 }
 
 //======================================================================================================================
-void UPhysicsControlComponent::DestroyControls(const TArray<FName>& Names)
+void UPhysicsControlComponent::DestroyControls(const TArray<FName>& Names, const bool bApplyToControlsWithName, const bool bApplyToSetsWithName)
 {
 	for (FName Name : Names)
 	{
-		DestroyControl(Name, EDestroyBehavior::RemoveRecord);
+		DestroyControl(Name, bApplyToControlsWithName, bApplyToSetsWithName);
 	}
 }
 
 //======================================================================================================================
 void UPhysicsControlComponent::DestroyControlsInSet(const FName SetName)
 {
-	// Make a copy as the set will be being modified during 
 	TArray<FName> Names = GetControlNamesInSet(SetName);
-	DestroyControls(Names);
+	DestroyControls(Names, true, false);
 }
 
 //======================================================================================================================
-bool UPhysicsControlComponent::SetControlEnabled(const FName Name, const bool bEnable)
+void UPhysicsControlComponent::SetControlEnabled(
+	const FName Name, const bool bEnable, const bool bApplyToControlsWithName, const bool bApplyToSetsWithName)
 {
-	FPhysicsControlRecord* Record = FindControlRecord(Name);
-	if (Record)
+	if (bApplyToControlsWithName)
 	{
-		Record->PhysicsControl.ControlData.bEnabled = bEnable;
-		return true;
+		FPhysicsControlRecord* Record = FindControlRecord(Name);
+		if (Record)
+		{
+			Record->PhysicsControl.ControlData.bEnabled = bEnable;
+		}
+		else if (bWarnAboutInvalidNames)
+		{
+			UE_LOG(LogPhysicsControl, Warning,
+				TEXT("SetControlEnabled - invalid name %s"), *Name.ToString());
+		}
 	}
-	if (bWarnAboutInvalidNames)
+	if (bApplyToSetsWithName)
 	{
-		UE_LOG(LogPhysicsControl, Warning,
-			TEXT("SetControlEnabled - invalid name %s"), *Name.ToString());
+		SetControlsInSetEnabled(Name, bEnable);
 	}
-	return false;
 }
 
 //======================================================================================================================
-void UPhysicsControlComponent::SetControlsEnabled(const TArray<FName>& Names, const bool bEnable)
+void UPhysicsControlComponent::SetControlsEnabled(
+	const TArray<FName>& Names, const bool bEnable, const bool bApplyToControlsWithName, const bool bApplyToSetsWithName)
 {
 	for (FName Name : Names)
 	{
-		SetControlEnabled(Name, bEnable);
+		SetControlEnabled(Name, bEnable, bApplyToControlsWithName, bApplyToSetsWithName);
 	}
 }
 
 //======================================================================================================================
 void UPhysicsControlComponent::SetControlsInSetEnabled(FName SetName, bool bEnable)
 {
-	SetControlsEnabled(GetControlNamesInSet(SetName), bEnable);
+	SetControlsEnabled(GetControlNamesInSet(SetName), bEnable, true, false);
 }
 
 //======================================================================================================================
-bool UPhysicsControlComponent::SetControlParent(
+void UPhysicsControlComponent::SetControlParent(
 	const FName          Name,
 	UPrimitiveComponent* ParentComponent,
-	const FName          ParentBoneName)
+	const FName          ParentBoneName,
+	const bool           bApplyToControlsWithName, 
+	const bool           bApplyToSetsWithName)
 {
-	FPhysicsControlRecord* Record = FindControlRecord(Name);
-	if (Record)
-	{
-		if (USkeletalMeshComponent* SkeletalMeshComponent = 
-			Cast<USkeletalMeshComponent>(Record->ParentComponent.Get()))
-		{
-			RemoveSkeletalMeshReferenceForCaching(SkeletalMeshComponent);
-		}
 
-		if (USkeletalMeshComponent* SkeletalMeshComponent = Cast<USkeletalMeshComponent>(ParentComponent))
-		{
-			AddSkeletalMeshReferenceForCaching(SkeletalMeshComponent);
-		}
-
-		Record->ParentComponent = ParentComponent;
-		Record->PhysicsControl.ParentBoneName = ParentBoneName;
-		return Record->InitConstraint(this, Name);
-	}
-	if (bWarnAboutInvalidNames)
+	if (bApplyToControlsWithName)
 	{
-		UE_LOG(LogPhysicsControl, Warning,
-			TEXT("SetControlParent - invalid name %s"), *Name.ToString());
+		FPhysicsControlRecord* Record = FindControlRecord(Name);
+		if (Record)
+		{
+			if (USkeletalMeshComponent* SkeletalMeshComponent = 
+				Cast<USkeletalMeshComponent>(Record->ParentComponent.Get()))
+			{
+				RemoveSkeletalMeshReferenceForCaching(SkeletalMeshComponent);
+			}
+
+			if (USkeletalMeshComponent* SkeletalMeshComponent = Cast<USkeletalMeshComponent>(ParentComponent))
+			{
+				AddSkeletalMeshReferenceForCaching(SkeletalMeshComponent);
+			}
+
+			Record->ParentComponent = ParentComponent;
+			Record->PhysicsControl.ParentBoneName = ParentBoneName;
+			Record->InitConstraint(this, Name, bWarnAboutInvalidNames);
+		}
 	}
-	return false;
+	if (bApplyToSetsWithName)
+	{
+		SetControlParentsInSet(Name, ParentComponent, ParentBoneName);
+	}
 }
 
 //======================================================================================================================
 void UPhysicsControlComponent::SetControlParents(
 	const TArray<FName>& Names,
 	UPrimitiveComponent* ParentComponent,
-	const FName          ParentBoneName)
+	const FName          ParentBoneName,
+	const bool           bApplyToControlsWithName,
+	const bool           bApplyToSetsWithName)
 {
 	for (FName Name : Names)
 	{
-		SetControlParent(Name, ParentComponent, ParentBoneName);
+		SetControlParent(Name, ParentComponent, ParentBoneName, bApplyToControlsWithName, bApplyToSetsWithName);
 	}
 }
 
@@ -762,37 +793,41 @@ void UPhysicsControlComponent::SetControlParentsInSet(
 	UPrimitiveComponent* ParentComponent,
 	const FName          ParentBoneName)
 {
-	SetControlParents(GetControlNamesInSet(SetName), ParentComponent, ParentBoneName);
+	SetControlParents(GetControlNamesInSet(SetName), ParentComponent, ParentBoneName, true, false);
 }
 
 //======================================================================================================================
 // Note - some params passed by value to allow them to be unconnected and enable inline BP editing
-bool UPhysicsControlComponent::SetControlData(
+void UPhysicsControlComponent::SetControlData(
 	const FName               Name, 
-	const FPhysicsControlData ControlData)
+	const FPhysicsControlData ControlData,
+	const bool                bApplyToControlsWithName,
+	const bool                bApplyToSetsWithName)
 {
-	FPhysicsControlRecord* Record = FindControlRecord(Name);
-	if (Record)
+	if (bApplyToControlsWithName)
 	{
-		Record->PhysicsControl.ControlData = ControlData;
-		return true;
+		FPhysicsControlRecord* Record = FindControlRecord(Name);
+		if (Record)
+		{
+			Record->PhysicsControl.ControlData = ControlData;
+		}
 	}
-	if (bWarnAboutInvalidNames)
+	if (bApplyToSetsWithName)
 	{
-		UE_LOG(LogPhysicsControl, Warning,
-			TEXT("SetControlData - invalid name %s"), *Name.ToString());
+		SetControlDatasInSet(Name, ControlData);
 	}
-	return false;
 }
 
 //======================================================================================================================
 void UPhysicsControlComponent::SetControlDatas(
 	const TArray<FName>&      Names, 
-	const FPhysicsControlData ControlData)
+	const FPhysicsControlData ControlData,
+	const bool                bApplyToControlsWithName,
+	const bool                bApplyToSetsWithName)
 {
 	for (FName Name : Names)
 	{
-		SetControlData(Name, ControlData);
+		SetControlData(Name, ControlData, bApplyToControlsWithName, bApplyToSetsWithName);
 	}
 }
 
@@ -801,37 +836,41 @@ void UPhysicsControlComponent::SetControlDatasInSet(
 	const FName               SetName,
 	const FPhysicsControlData ControlData)
 {
-	SetControlDatas(GetControlNamesInSet(SetName), ControlData);
+	SetControlDatas(GetControlNamesInSet(SetName), ControlData, true, false);
 }
 
 //======================================================================================================================
 // Note - some params passed by value to allow them to be unconnected and enable inline BP editing
-bool UPhysicsControlComponent::SetControlSparseData(
+void UPhysicsControlComponent::SetControlSparseData(
 	const FName                     Name, 
-	const FPhysicsControlSparseData ControlData)
+	const FPhysicsControlSparseData ControlData,
+	const bool                      bApplyToControlsWithName,
+	const bool                      bApplyToSetsWithName)
 {
-	FPhysicsControlRecord* Record = FindControlRecord(Name);
-	if (Record)
+	if (bApplyToControlsWithName)
 	{
-		Record->PhysicsControl.ControlData.UpdateFromSparseData(ControlData);
-		return true;
+		FPhysicsControlRecord* Record = FindControlRecord(Name);
+		if (Record)
+		{
+			Record->PhysicsControl.ControlData.UpdateFromSparseData(ControlData);
+		}
 	}
-	if (bWarnAboutInvalidNames)
+	if (bApplyToSetsWithName)
 	{
-		UE_LOG(LogPhysicsControl, Warning,
-			TEXT("SetControlData - invalid name %s"), *Name.ToString());
+		SetControlSparseDatasInSet(Name, ControlData);
 	}
-	return false;
 }
 
 //======================================================================================================================
 void UPhysicsControlComponent::SetControlSparseDatas(
 	const TArray<FName>&            Names, 
-	const FPhysicsControlSparseData ControlData)
+	const FPhysicsControlSparseData ControlData,
+	const bool                      bApplyToControlsWithName,
+	const bool                      bApplyToSetsWithName)
 {
 	for (FName Name : Names)
 	{
-		SetControlSparseData(Name, ControlData);
+		SetControlSparseData(Name, ControlData, bApplyToControlsWithName, bApplyToSetsWithName);
 	}
 }
 
@@ -840,43 +879,47 @@ void UPhysicsControlComponent::SetControlSparseDatasInSet(
 	const FName                     SetName,
 	const FPhysicsControlSparseData ControlData)
 {
-	SetControlSparseDatas(GetControlNamesInSet(SetName), ControlData);
+	SetControlSparseDatas(GetControlNamesInSet(SetName), ControlData, true, false);
 }
 
 //======================================================================================================================
 // Note - some params passed by value to allow them to be unconnected and enable inline BP editing
-bool UPhysicsControlComponent::SetControlMultiplier(
+void UPhysicsControlComponent::SetControlMultiplier(
 	const FName                      Name, 
 	const FPhysicsControlMultiplier  ControlMultiplier, 
-	const bool                       bEnableControl)
+	const bool                       bEnableControl,
+	const bool                       bApplyToControlsWithName,
+	const bool                       bApplyToSetsWithName)
 {
-	FPhysicsControlRecord* Record = FindControlRecord(Name);
-	if (Record)
+	if (bApplyToControlsWithName)
 	{
-		Record->PhysicsControl.ControlMultiplier = ControlMultiplier;
-		if (bEnableControl)
+		FPhysicsControlRecord* Record = FindControlRecord(Name);
+		if (Record)
 		{
-			Record->PhysicsControl.ControlData.bEnabled = true;
+			Record->PhysicsControl.ControlMultiplier = ControlMultiplier;
+			if (bEnableControl)
+			{
+				Record->PhysicsControl.ControlData.bEnabled = true;
+			}
 		}
-		return true;
 	}
-	if (bWarnAboutInvalidNames)
+	if (bApplyToSetsWithName)
 	{
-		UE_LOG(LogPhysicsControl, Warning,
-			TEXT("SetControlMultiplier - invalid name %s"), *Name.ToString());
+		SetControlMultipliersInSet(Name, ControlMultiplier, bEnableControl);
 	}
-	return false;
 }
 
 //======================================================================================================================
 void UPhysicsControlComponent::SetControlMultipliers(
 	const TArray<FName>&             Names,
 	const FPhysicsControlMultiplier  ControlMultiplier, 
-	const bool                       bEnableControl)
+	const bool                       bEnableControl,
+	const bool                       bApplyToControlsWithName,
+	const bool                       bApplyToSetsWithName)
 {
 	for (FName Name : Names)
 	{
-		SetControlMultiplier(Name, ControlMultiplier, bEnableControl);
+		SetControlMultiplier(Name, ControlMultiplier, bEnableControl, bApplyToControlsWithName, bApplyToSetsWithName);
 	}
 }
 
@@ -886,43 +929,47 @@ void UPhysicsControlComponent::SetControlMultipliersInSet(
 	const FPhysicsControlMultiplier  ControlMultiplier, 
 	const bool                       bEnableControl)
 {
-	SetControlMultipliers(GetControlNamesInSet(SetName), ControlMultiplier, bEnableControl);
+	SetControlMultipliers(GetControlNamesInSet(SetName), ControlMultiplier, bEnableControl, true, false);
 }
 
 //======================================================================================================================
 // Note - some params passed by value to allow them to be unconnected and enable inline BP editing
-bool UPhysicsControlComponent::SetControlSparseMultiplier(
+void UPhysicsControlComponent::SetControlSparseMultiplier(
 	const FName                            Name,
 	const FPhysicsControlSparseMultiplier  ControlMultiplier,
-	const bool                             bEnableControl)
+	const bool                             bEnableControl,
+	const bool                             bApplyToControlsWithName,
+	const bool                             bApplyToSetsWithName)
 {
-	FPhysicsControlRecord* Record = FindControlRecord(Name);
-	if (Record)
+	if (bApplyToControlsWithName)
 	{
-		Record->PhysicsControl.ControlMultiplier.UpdateFromSparseData(ControlMultiplier);
-		if (bEnableControl)
+		FPhysicsControlRecord* Record = FindControlRecord(Name);
+		if (Record)
 		{
-			Record->PhysicsControl.ControlData.bEnabled = true;
+			Record->PhysicsControl.ControlMultiplier.UpdateFromSparseData(ControlMultiplier);
+			if (bEnableControl)
+			{
+				Record->PhysicsControl.ControlData.bEnabled = true;
+			}
 		}
-		return true;
 	}
-	if (bWarnAboutInvalidNames)
+	if (bApplyToSetsWithName)
 	{
-		UE_LOG(LogPhysicsControl, Warning,
-			TEXT("SetControlSparseMultiplier - invalid name %s"), *Name.ToString());
+		SetControlSparseMultipliersInSet(Name, ControlMultiplier, bEnableControl);
 	}
-	return false;
 }
 
 //======================================================================================================================
 void UPhysicsControlComponent::SetControlSparseMultipliers(
 	const TArray<FName>&                  Names,
 	const FPhysicsControlSparseMultiplier ControlMultiplier,
-	const bool                            bEnableControl)
+	const bool                            bEnableControl,
+	const bool                            bApplyToControlsWithName,
+	const bool                            bApplyToSetsWithName)
 {
 	for (FName Name : Names)
 	{
-		SetControlSparseMultiplier(Name, ControlMultiplier, bEnableControl);
+		SetControlSparseMultiplier(Name, ControlMultiplier, bEnableControl, bApplyToControlsWithName, bApplyToSetsWithName);
 	}
 }
 
@@ -932,67 +979,79 @@ void UPhysicsControlComponent::SetControlSparseMultipliersInSet(
 	const FPhysicsControlSparseMultiplier ControlMultiplier,
 	const bool                            bEnableControl)
 {
-	SetControlSparseMultipliers(GetControlNamesInSet(SetName), ControlMultiplier, bEnableControl);
+	SetControlSparseMultipliers(GetControlNamesInSet(SetName), ControlMultiplier, bEnableControl, true, false);
 }
 
 //======================================================================================================================
-bool UPhysicsControlComponent::SetControlLinearData(
+void UPhysicsControlComponent::SetControlLinearData(
 	const FName Name, 
 	const float Strength, 
 	const float DampingRatio, 
 	const float ExtraDamping, 
 	const float MaxForce, 
-	const bool  bEnableControl)
+	const bool  bEnableControl,
+	const bool  bApplyToControlsWithName,
+	const bool  bApplyToSetsWithName)
 {
-	FPhysicsControlRecord* Record = FindControlRecord(Name);
-	if (Record)
+	if (bApplyToControlsWithName)
 	{
-		Record->PhysicsControl.ControlData.LinearStrength = Strength;
-		Record->PhysicsControl.ControlData.LinearDampingRatio = DampingRatio;
-		Record->PhysicsControl.ControlData.LinearExtraDamping = ExtraDamping;
-		Record->PhysicsControl.ControlData.MaxForce = MaxForce;
-		if (bEnableControl)
+		FPhysicsControlRecord* Record = FindControlRecord(Name);
+		if (Record)
 		{
-			Record->PhysicsControl.ControlData.bEnabled = true;
+			Record->PhysicsControl.ControlData.LinearStrength = Strength;
+			Record->PhysicsControl.ControlData.LinearDampingRatio = DampingRatio;
+			Record->PhysicsControl.ControlData.LinearExtraDamping = ExtraDamping;
+			Record->PhysicsControl.ControlData.MaxForce = MaxForce;
+			if (bEnableControl)
+			{
+				Record->PhysicsControl.ControlData.bEnabled = true;
+			}
 		}
-		return true;
 	}
-	if (bWarnAboutInvalidNames)
+	if (bApplyToSetsWithName)
 	{
-		UE_LOG(LogPhysicsControl, Warning,
-			TEXT("SetControlLinearData - invalid name %s"), *Name.ToString());
+		TArray<FName> Names = GetControlNamesInSet(Name);
+		for (FName ControlName : Names)
+		{
+			SetControlLinearData(ControlName, Strength, DampingRatio, ExtraDamping, MaxForce, bEnableControl, true, false);
+		}
 	}
-	return false;
 }
 
 //======================================================================================================================
-bool UPhysicsControlComponent::SetControlAngularData(
+void UPhysicsControlComponent::SetControlAngularData(
 	const FName Name, 
 	const float Strength, 
 	const float DampingRatio, 
 	const float ExtraDamping, 
 	const float MaxTorque, 
-	const bool  bEnableControl)
+	const bool  bEnableControl,
+	const bool  bApplyToControlsWithName,
+	const bool  bApplyToSetsWithName)
 {
-	FPhysicsControlRecord* Record = FindControlRecord(Name);
-	if (Record)
+	if (bApplyToControlsWithName)
 	{
-		Record->PhysicsControl.ControlData.AngularStrength = Strength;
-		Record->PhysicsControl.ControlData.AngularDampingRatio = DampingRatio;
-		Record->PhysicsControl.ControlData.AngularExtraDamping = ExtraDamping;
-		Record->PhysicsControl.ControlData.MaxTorque = MaxTorque;
-		if (bEnableControl)
+		FPhysicsControlRecord* Record = FindControlRecord(Name);
+		if (Record)
 		{
-			Record->PhysicsControl.ControlData.bEnabled = true;
+			Record->PhysicsControl.ControlData.AngularStrength = Strength;
+			Record->PhysicsControl.ControlData.AngularDampingRatio = DampingRatio;
+			Record->PhysicsControl.ControlData.AngularExtraDamping = ExtraDamping;
+			Record->PhysicsControl.ControlData.MaxTorque = MaxTorque;
+			if (bEnableControl)
+			{
+				Record->PhysicsControl.ControlData.bEnabled = true;
+			}
 		}
-		return true;
 	}
-	if (bWarnAboutInvalidNames)
+	if (bApplyToSetsWithName)
 	{
-		UE_LOG(LogPhysicsControl, Warning,
-			TEXT("SetControlAngularData - invalid name %s"), *Name.ToString());
+		TArray<FName> Names = GetControlNamesInSet(Name);
+		for (FName ControlName : Names)
+		{
+			SetControlAngularData(ControlName, Strength, DampingRatio, ExtraDamping, MaxTorque, bEnableControl, true, false);
+		}
 	}
-	return false;
 }
 
 //======================================================================================================================
@@ -1032,38 +1091,42 @@ bool UPhysicsControlComponent::ResetControlPoint(const FName Name)
 }
 
 //======================================================================================================================
-bool UPhysicsControlComponent::SetControlTarget(
+void UPhysicsControlComponent::SetControlTarget(
 	const FName                 Name, 
 	const FPhysicsControlTarget ControlTarget, 
-	const bool                  bEnableControl)
+	const bool                  bEnableControl,
+	const bool                  bApplyToControlsWithName,
+	const bool                  bApplyToSetsWithName)
 {
-	FPhysicsControlRecord* Record = FindControlRecord(Name);
-	if (Record)
+	if (bApplyToControlsWithName)
 	{
-		Record->ControlTarget = ControlTarget;
-		if (bEnableControl)
+		FPhysicsControlRecord* Record = FindControlRecord(Name);
+		if (Record)
 		{
-			Record->PhysicsControl.ControlData.bEnabled = true;
+			Record->ControlTarget = ControlTarget;
+			if (bEnableControl)
+			{
+				Record->PhysicsControl.ControlData.bEnabled = true;
+			}
 		}
-		return true;
 	}
-	if (bWarnAboutInvalidNames)
+	if (bApplyToSetsWithName)
 	{
-		UE_LOG(LogPhysicsControl, Warning,
-			TEXT("SetControlTarget - invalid name %s"), *Name.ToString());
+		SetControlTargetsInSet(Name, ControlTarget, bEnableControl);
 	}
-	return false;
 }
 
 //======================================================================================================================
 void UPhysicsControlComponent::SetControlTargets(
 	const TArray<FName>&        Names, 
 	const FPhysicsControlTarget ControlTarget, 
-	const bool                  bEnableControl)
+	const bool                  bEnableControl,
+	const bool                  bApplyToControlsWithName,
+	const bool                  bApplyToSetsWithName)
 {
 	for (FName Name : Names)
 	{
-		SetControlTarget(Name, ControlTarget, bEnableControl);
+		SetControlTarget(Name, ControlTarget, bEnableControl, bApplyToControlsWithName, bApplyToSetsWithName);
 	}
 }
 
@@ -1073,33 +1136,36 @@ void UPhysicsControlComponent::SetControlTargetsInSet(
 	const FPhysicsControlTarget ControlTarget, 
 	const bool                  bEnableControl)
 {
-	SetControlTargets(GetControlNamesInSet(SetName), ControlTarget, bEnableControl);
+	SetControlTargets(GetControlNamesInSet(SetName), ControlTarget, bEnableControl, true, false);
 }
 
 //======================================================================================================================
-bool UPhysicsControlComponent::SetControlTargetPositionAndOrientation(
+void UPhysicsControlComponent::SetControlTargetPositionAndOrientation(
 	const FName    Name, 
 	const FVector  Position, 
 	const FRotator Orientation, 
 	const float    VelocityDeltaTime, 
 	const bool     bEnableControl, 
-	const bool     bApplyControlPointToTarget)
+	const bool     bApplyControlPointToTarget,
+	const bool     bApplyToControlsWithName,
+	const bool     bApplyToSetsWithName)
 {
-	FPhysicsControlRecord* Record = FindControlRecord(Name);
-	if (Record)
+	if (bApplyToControlsWithName)
 	{
-		SetControlTargetPosition(
-			Name, Position, VelocityDeltaTime, bEnableControl, bApplyControlPointToTarget);
-		SetControlTargetOrientation(
-			Name, Orientation, VelocityDeltaTime, bEnableControl, bApplyControlPointToTarget);
-		return true;
+		FPhysicsControlRecord* Record = FindControlRecord(Name);
+		if (Record)
+		{
+			SetControlTargetPosition(
+				Name, Position, VelocityDeltaTime, bEnableControl, bApplyControlPointToTarget);
+			SetControlTargetOrientation(
+				Name, Orientation, VelocityDeltaTime, bEnableControl, bApplyControlPointToTarget);
+		}
 	}
-	if (bWarnAboutInvalidNames)
+	if (bApplyToSetsWithName)
 	{
-		UE_LOG(LogPhysicsControl, Warning,
-			TEXT("SetControlTargetPositionAndOrientation - invalid name %s"), *Name.ToString());
+		SetControlTargetPositionsAndOrientationsInSet(
+			Name, Position, Orientation, VelocityDeltaTime, bEnableControl, bApplyControlPointToTarget);
 	}
-	return false;
 }
 
 //======================================================================================================================
@@ -1109,12 +1175,15 @@ void UPhysicsControlComponent::SetControlTargetPositionsAndOrientations(
 	const FRotator       Orientation,
 	const float          VelocityDeltaTime,
 	const bool           bEnableControl,
-	const bool           bApplyControlPointToTarget)
+	const bool           bApplyControlPointToTarget,
+	const bool           bApplyToControlsWithName,
+	const bool           bApplyToSetsWithName)
 {
 	for (FName Name : Names)
 	{
 		SetControlTargetPositionAndOrientation(
-			Name, Position, Orientation, VelocityDeltaTime, bEnableControl, bApplyControlPointToTarget);
+			Name, Position, Orientation, VelocityDeltaTime, bEnableControl, bApplyControlPointToTarget,
+			bApplyToControlsWithName, bApplyToSetsWithName);
 	}
 }
 
@@ -1128,43 +1197,45 @@ void UPhysicsControlComponent::SetControlTargetPositionsAndOrientationsInSet(
 	const bool           bApplyControlPointToTarget)
 {
 	SetControlTargetPositionsAndOrientations(GetControlNamesInSet(SetName), 
-		Position, Orientation, VelocityDeltaTime, bEnableControl, bApplyControlPointToTarget);
+		Position, Orientation, VelocityDeltaTime, bEnableControl, bApplyControlPointToTarget, true, false);
 }
 
 //======================================================================================================================
-bool UPhysicsControlComponent::SetControlTargetPosition(
+void UPhysicsControlComponent::SetControlTargetPosition(
 	const FName   Name, 
 	const FVector Position, 
 	const float   VelocityDeltaTime, 
 	const bool    bEnableControl, 
-	const bool    bApplyControlPointToTarget)
+	const bool    bApplyControlPointToTarget,
+	const bool    bApplyToControlsWithName, 
+	const bool    bApplyToSetsWithName)
 {
-	FPhysicsControlRecord* Record = FindControlRecord(Name);
-	if (Record)
+	if (bApplyToControlsWithName)
 	{
-		if (VelocityDeltaTime != 0)
+		FPhysicsControlRecord* Record = FindControlRecord(Name);
+		if (Record)
 		{
-			Record->ControlTarget.TargetVelocity =
-				(Position - Record->ControlTarget.TargetPosition) / VelocityDeltaTime;
+			if (VelocityDeltaTime != 0)
+			{
+				Record->ControlTarget.TargetVelocity =
+					(Position - Record->ControlTarget.TargetPosition) / VelocityDeltaTime;
+			}
+			else
+			{
+				Record->ControlTarget.TargetVelocity = FVector::ZeroVector;
+			}
+			Record->ControlTarget.TargetPosition = Position;
+			Record->ControlTarget.bApplyControlPointToTarget = bApplyControlPointToTarget;
+			if (bEnableControl)
+			{
+				Record->PhysicsControl.ControlData.bEnabled = true;
+			}
 		}
-		else
-		{
-			Record->ControlTarget.TargetVelocity = FVector::ZeroVector;
-		}
-		Record->ControlTarget.TargetPosition = Position;
-		Record->ControlTarget.bApplyControlPointToTarget = bApplyControlPointToTarget;
-		if (bEnableControl)
-		{
-			Record->PhysicsControl.ControlData.bEnabled = true;
-		}
-		return true;
 	}
-	if (bWarnAboutInvalidNames)
+	if (bApplyToSetsWithName)
 	{
-		UE_LOG(LogPhysicsControl, Warning,
-			TEXT("SetControlTargetPosition - invalid name %s"), *Name.ToString());
+		SetControlTargetPositionsInSet(Name, Position, VelocityDeltaTime, bEnableControl, bApplyControlPointToTarget);
 	}
-	return false;
 }
 
 //======================================================================================================================
@@ -1173,12 +1244,15 @@ void UPhysicsControlComponent::SetControlTargetPositions(
 	const FVector        Position,
 	const float          VelocityDeltaTime,
 	const bool           bEnableControl,
-	const bool           bApplyControlPointToTarget)
+	const bool           bApplyControlPointToTarget,
+	const bool           bApplyToControlsWithName,
+	const bool           bApplyToSetsWithName)
 {
 	for (FName Name : Names)
 	{
 		SetControlTargetPosition(
-			Name, Position, VelocityDeltaTime, bEnableControl, bApplyControlPointToTarget);
+			Name, Position, VelocityDeltaTime, bEnableControl, bApplyControlPointToTarget,
+			bApplyToControlsWithName, bApplyToSetsWithName);
 	}
 }
 
@@ -1191,47 +1265,50 @@ void UPhysicsControlComponent::SetControlTargetPositionsInSet(
 	const bool    bApplyControlPointToTarget)
 {
 	SetControlTargetPositions(GetControlNamesInSet(SetName),
-		Position, VelocityDeltaTime, bEnableControl, bApplyControlPointToTarget);
+		Position, VelocityDeltaTime, bEnableControl, bApplyControlPointToTarget, true, false);
 }
 
 //======================================================================================================================
-bool UPhysicsControlComponent::SetControlTargetOrientation(
+void UPhysicsControlComponent::SetControlTargetOrientation(
 	const FName    Name, 
 	const FRotator Orientation, 
 	const float    AngularVelocityDeltaTime, 
 	const bool     bEnableControl, 
-	const bool     bApplyControlPointToTarget)
+	const bool     bApplyControlPointToTarget,
+	const bool     bApplyToControlsWithName,
+	const bool     bApplyToSetsWithName)
 {
-	FPhysicsControlRecord* Record = FindControlRecord(Name);
-	if (Record)
+	if (bApplyToControlsWithName)
 	{
-		if (AngularVelocityDeltaTime != 0)
+		FPhysicsControlRecord* Record = FindControlRecord(Name);
+		if (Record)
 		{
-			const FQuat OldQ = Record->ControlTarget.TargetOrientation.Quaternion();
-			const FQuat OrientationQ = Orientation.Quaternion();
-			// Note that quats multiply in the opposite order to TMs
-			const FQuat DeltaQ = (OrientationQ * OldQ.Inverse()).GetShortestArcWith(FQuat::Identity);
-			Record->ControlTarget.TargetAngularVelocity =
-				DeltaQ.ToRotationVector() / (UE_TWO_PI * AngularVelocityDeltaTime);
+			if (AngularVelocityDeltaTime != 0)
+			{
+				const FQuat OldQ = Record->ControlTarget.TargetOrientation.Quaternion();
+				const FQuat OrientationQ = Orientation.Quaternion();
+				// Note that quats multiply in the opposite order to TMs
+				const FQuat DeltaQ = (OrientationQ * OldQ.Inverse()).GetShortestArcWith(FQuat::Identity);
+				Record->ControlTarget.TargetAngularVelocity =
+					DeltaQ.ToRotationVector() / (UE_TWO_PI * AngularVelocityDeltaTime);
+			}
+			else
+			{
+				Record->ControlTarget.TargetAngularVelocity = FVector::ZeroVector;
+			}
+			Record->ControlTarget.TargetOrientation = Orientation;
+			Record->ControlTarget.bApplyControlPointToTarget = bApplyControlPointToTarget;
+			if (bEnableControl)
+			{
+				Record->PhysicsControl.ControlData.bEnabled = true;
+			}
 		}
-		else
-		{
-			Record->ControlTarget.TargetAngularVelocity = FVector::ZeroVector;
-		}
-		Record->ControlTarget.TargetOrientation = Orientation;
-		Record->ControlTarget.bApplyControlPointToTarget = bApplyControlPointToTarget;
-		if (bEnableControl)
-		{
-			Record->PhysicsControl.ControlData.bEnabled = true;
-		}
-		return true;
 	}
-	if (bWarnAboutInvalidNames)
+	if (bApplyToSetsWithName)
 	{
-		UE_LOG(LogPhysicsControl, Warning,
-			TEXT("SetControlTargetOrientation - invalid name %s"), *Name.ToString());
+		SetControlTargetOrientationsInSet(
+			Name, Orientation, AngularVelocityDeltaTime, bEnableControl, bApplyControlPointToTarget);
 	}
-	return false;
 }
 
 //======================================================================================================================
@@ -1240,12 +1317,15 @@ void UPhysicsControlComponent::SetControlTargetOrientations(
 	const FRotator Orientation,
 	const float    AngularVelocityDeltaTime,
 	const bool     bEnableControl,
-	const bool     bApplyControlPointToTarget)
+	const bool     bApplyControlPointToTarget,
+	const bool     bApplyToControlsWithName,
+	const bool     bApplyToSetsWithName)
 {
 	for (FName Name : Names)
 	{
 		SetControlTargetOrientation(
-			Name, Orientation, AngularVelocityDeltaTime, bEnableControl, bApplyControlPointToTarget);
+			Name, Orientation, AngularVelocityDeltaTime, bEnableControl, bApplyControlPointToTarget,
+			bApplyToControlsWithName, bApplyToSetsWithName);
 	}
 }
 
@@ -1258,7 +1338,7 @@ void UPhysicsControlComponent::SetControlTargetOrientationsInSet(
 	const bool     bApplyControlPointToTarget)
 {
 	SetControlTargetOrientations(GetControlNamesInSet(SetName),
-		Orientation, AngularVelocityDeltaTime, bEnableControl, bApplyControlPointToTarget);
+		Orientation, AngularVelocityDeltaTime, bEnableControl, bApplyControlPointToTarget, true, false);
 }
 
 //======================================================================================================================
@@ -1388,35 +1468,45 @@ bool UPhysicsControlComponent::SetControlTargetPoses(
 }
 
 //======================================================================================================================
-bool UPhysicsControlComponent::SetControlUseSkeletalAnimation(
+void UPhysicsControlComponent::SetControlUseSkeletalAnimation(
 	const FName Name,
 	const bool  bUseSkeletalAnimation,
-	const float SkeletalAnimationVelocityMultiplier)
+	const float AngularTargetVelocityMultiplier,
+	const float LinearTargetVelocityMultiplier,
+	const bool  bApplyToControlsWithName,
+	const bool  bApplyToSetsWithName)
 {
-	FPhysicsControl* PhysicsControl = FindControl(Name);
-	if (PhysicsControl)
+	if (bApplyToControlsWithName)
 	{
-		PhysicsControl->ControlData.bUseSkeletalAnimation = bUseSkeletalAnimation;
-		PhysicsControl->ControlData.SkeletalAnimationVelocityMultiplier = SkeletalAnimationVelocityMultiplier;
-		return true;
+		FPhysicsControl* PhysicsControl = FindControl(Name);
+		if (PhysicsControl)
+		{
+			PhysicsControl->ControlData.bUseSkeletalAnimation = bUseSkeletalAnimation;
+			PhysicsControl->ControlData.AngularTargetVelocityMultiplier = AngularTargetVelocityMultiplier;
+			PhysicsControl->ControlData.LinearTargetVelocityMultiplier = LinearTargetVelocityMultiplier;
+		}
 	}
-	if (bWarnAboutInvalidNames)
+	if (bApplyToSetsWithName)
 	{
-		UE_LOG(LogPhysicsControl, Warning,
-			TEXT("SetControlUseSkeletalAnimation - invalid name %s"), *Name.ToString());
+		SetControlsInSetUseSkeletalAnimation(
+			Name, bUseSkeletalAnimation, AngularTargetVelocityMultiplier, LinearTargetVelocityMultiplier);
 	}
-	return false;
 }
 
 //======================================================================================================================
 void UPhysicsControlComponent::SetControlsUseSkeletalAnimation(
 	const TArray<FName>& Names,
 	const bool           bUseSkeletalAnimation,
-	const float          SkeletalAnimationVelocityMultiplier)
+	const float          AngularTargetVelocityMultiplier,
+	const float          LinearTargetVelocityMultiplier,
+	const bool           bApplyToControlsWithName,
+	const bool           bApplyToSetsWithName)
 {
 	for (FName Name : Names)
 	{
-		SetControlUseSkeletalAnimation(Name, bUseSkeletalAnimation, SkeletalAnimationVelocityMultiplier);
+		SetControlUseSkeletalAnimation(
+			Name, bUseSkeletalAnimation, AngularTargetVelocityMultiplier, LinearTargetVelocityMultiplier,
+			bApplyToControlsWithName, bApplyToSetsWithName);
 	}
 }
 
@@ -1424,42 +1514,52 @@ void UPhysicsControlComponent::SetControlsUseSkeletalAnimation(
 void UPhysicsControlComponent::SetControlsInSetUseSkeletalAnimation(
 	const FName SetName,
 	const bool  bUseSkeletalAnimation,
-	const float SkeletalAnimationVelocityMultiplier)
+	const float AngularTargetVelocityMultiplier,
+	const float LinearTargetVelocityMultiplier)
 {
 	SetControlsUseSkeletalAnimation(
-		GetControlNamesInSet(SetName), bUseSkeletalAnimation, SkeletalAnimationVelocityMultiplier);
+		GetControlNamesInSet(SetName), bUseSkeletalAnimation, AngularTargetVelocityMultiplier, 
+		LinearTargetVelocityMultiplier, true, false);
 }
 
 //======================================================================================================================
-bool UPhysicsControlComponent::SetControlDisableCollision(const FName Name, const bool bDisableCollision)
+void UPhysicsControlComponent::SetControlDisableCollision(
+	const FName   Name, 
+	const bool    bDisableCollision,
+	const bool    bApplyToControlsWithName,
+	const bool    bApplyToSetsWithName)
 {
-	FPhysicsControl* PhysicsControl = FindControl(Name);
-	if (PhysicsControl)
+	if (bApplyToControlsWithName)
 	{
-		PhysicsControl->ControlData.bDisableCollision = bDisableCollision;
-		return true;
+		FPhysicsControl* PhysicsControl = FindControl(Name);
+		if (PhysicsControl)
+		{
+			PhysicsControl->ControlData.bDisableCollision = bDisableCollision;
+		}
 	}
-	if (bWarnAboutInvalidNames)
+	if (bApplyToSetsWithName)
 	{
-		UE_LOG(LogPhysicsControl, Warning,
-			TEXT("SetControlDisableCollision - invalid name %s"), *Name.ToString());
+		SetControlsInSetDisableCollision(Name, bDisableCollision);
 	}
-	return false;
 }
 
 //======================================================================================================================
-void UPhysicsControlComponent::SetControlsDisableCollision(const TArray<FName>& Names, const bool bDisableCollision)
+void UPhysicsControlComponent::SetControlsDisableCollision(
+	const TArray<FName>& Names, 
+	const bool           bDisableCollision,
+	const bool           bApplyToControlsWithName,
+	const bool           bApplyToSetsWithName)
 {
 	for (FName Name : Names)
 	{
-		SetControlDisableCollision(Name, bDisableCollision);
+		SetControlDisableCollision(Name, bDisableCollision, bApplyToControlsWithName, bApplyToSetsWithName);
 	}
 }
 
 //======================================================================================================================
 void UPhysicsControlComponent::SetControlsInSetDisableCollision(const FName SetName, const bool bDisableCollision)
 {
-	SetControlsDisableCollision(GetControlNamesInSet(SetName), bDisableCollision);
+	SetControlsDisableCollision(GetControlNamesInSet(SetName), bDisableCollision, true, false);
 }
 
 //======================================================================================================================
@@ -1660,17 +1760,26 @@ TMap<FName, FPhysicsControlNames> UPhysicsControlComponent::CreateBodyModifiersF
 }
 
 //======================================================================================================================
-bool UPhysicsControlComponent::DestroyBodyModifier(const FName Name)
+void UPhysicsControlComponent::DestroyBodyModifier(
+	const FName Name, const bool bApplyToModifiersWithName, const bool bApplyToSetsWithName)
 {
-	return DestroyBodyModifier(Name, EDestroyBehavior::RemoveRecord);
+	if (bApplyToModifiersWithName)
+	{
+		DestroyBodyModifier(Name, EDestroyBehavior::RemoveRecord);
+	}
+	if (bApplyToSetsWithName)
+	{
+		DestroyBodyModifiersInSet(Name);
+	}
 }
 
 //======================================================================================================================
-void UPhysicsControlComponent::DestroyBodyModifiers(const TArray<FName>& Names)
+void UPhysicsControlComponent::DestroyBodyModifiers(
+	const TArray<FName>& Names, const bool bApplyToModifiersWithName, const bool bApplyToSetsWithName)
 {
 	for (FName Name : Names)
 	{
-		DestroyBodyModifier(Name, EDestroyBehavior::RemoveRecord);
+		DestroyBodyModifier(Name, bApplyToModifiersWithName, bApplyToSetsWithName);
 	}
 }
 
@@ -1678,37 +1787,41 @@ void UPhysicsControlComponent::DestroyBodyModifiers(const TArray<FName>& Names)
 void UPhysicsControlComponent::DestroyBodyModifiersInSet(const FName SetName)
 {
 	TArray<FName> Names = GetBodyModifierNamesInSet(SetName);
-	DestroyBodyModifiers(Names);
+	DestroyBodyModifiers(Names, true, false);
 }
 
 //======================================================================================================================
 // Note - some params passed by value to allow them to be unconnected and enable inline BP editing
-bool UPhysicsControlComponent::SetBodyModifierData(
+void UPhysicsControlComponent::SetBodyModifierData(
 	const FName                       Name,
-	const FPhysicsControlModifierData ModifierData)
+	const FPhysicsControlModifierData ModifierData, 
+	const bool                        bApplyToModifiersWithName, 
+	const bool                        bApplyToSetsWithName)
 {
-	FPhysicsBodyModifierRecord* Record = FindBodyModifierRecord(Name);
-	if (Record)
+	if (bApplyToModifiersWithName)
 	{
-		Record->BodyModifier.ModifierData = ModifierData;
-		return true;
+		FPhysicsBodyModifierRecord* Record = FindBodyModifierRecord(Name);
+		if (Record)
+		{
+			Record->BodyModifier.ModifierData = ModifierData;
+		}
 	}
-	if (bWarnAboutInvalidNames)
+	if (bApplyToSetsWithName)
 	{
-		UE_LOG(LogPhysicsControl, Warning,
-			TEXT("SetBodyModifierData - invalid name %s"), *Name.ToString());
+		SetBodyModifierDatasInSet(Name, ModifierData);
 	}
-	return false;
 }
 
 //======================================================================================================================
 void UPhysicsControlComponent::SetBodyModifierDatas(
 	const TArray<FName>&              Names,
-	const FPhysicsControlModifierData ModifierData)
+	const FPhysicsControlModifierData ModifierData,
+	const bool                        bApplyToModifiersWithName,
+	const bool                        bApplyToSetsWithName)
 {
 	for (FName Name : Names)
 	{
-		SetBodyModifierData(Name, ModifierData);
+		SetBodyModifierData(Name, ModifierData, bApplyToModifiersWithName, bApplyToSetsWithName);
 	}
 }
 
@@ -1717,37 +1830,41 @@ void UPhysicsControlComponent::SetBodyModifierDatasInSet(
 	const FName                       SetName,
 	const FPhysicsControlModifierData ModifierData)
 {
-	SetBodyModifierDatas(GetControlNamesInSet(SetName), ModifierData);
+	SetBodyModifierDatas(GetBodyModifierNamesInSet(SetName), ModifierData, true, false);
 }
 
 //======================================================================================================================
 // Note - some params passed by value to allow them to be unconnected and enable inline BP editing
-bool UPhysicsControlComponent::SetBodyModifierSparseData(
+void UPhysicsControlComponent::SetBodyModifierSparseData(
 	const FName                             Name,
-	const FPhysicsControlModifierSparseData ModifierData)
+	const FPhysicsControlModifierSparseData ModifierData,
+	const bool                              bApplyToModifiersWithName,
+	const bool                              bApplyToSetsWithName)
 {
-	FPhysicsBodyModifierRecord* Record = FindBodyModifierRecord(Name);
-	if (Record)
+	if (bApplyToModifiersWithName)
 	{
-		Record->BodyModifier.ModifierData.UpdateFromSparseData(ModifierData);
-		return true;
+		FPhysicsBodyModifierRecord* Record = FindBodyModifierRecord(Name);
+		if (Record)
+		{
+			Record->BodyModifier.ModifierData.UpdateFromSparseData(ModifierData);
+		}
 	}
-	if (bWarnAboutInvalidNames)
+	if (bApplyToSetsWithName)
 	{
-		UE_LOG(LogPhysicsControl, Warning,
-			TEXT("SetBodyModifierData - invalid name %s"), *Name.ToString());
+		SetBodyModifierSparseDatasInSet(Name, ModifierData);
 	}
-	return false;
 }
 
 //======================================================================================================================
 void UPhysicsControlComponent::SetBodyModifierSparseDatas(
 	const TArray<FName>&                    Names,
-	const FPhysicsControlModifierSparseData ModifierData)
+	const FPhysicsControlModifierSparseData ModifierData,
+	const bool                              bApplyToModifiersWithName,
+	const bool                              bApplyToSetsWithName)
 {
 	for (FName Name : Names)
 	{
-		SetBodyModifierSparseData(Name, ModifierData);
+		SetBodyModifierSparseData(Name, ModifierData, bApplyToModifiersWithName, bApplyToSetsWithName);
 	}
 }
 
@@ -1756,9 +1873,8 @@ void UPhysicsControlComponent::SetBodyModifierSparseDatasInSet(
 	const FName                             SetName,
 	const FPhysicsControlModifierSparseData ModifierData)
 {
-	SetBodyModifierSparseDatas(GetControlNamesInSet(SetName), ModifierData);
+	SetBodyModifierSparseDatas(GetBodyModifierNamesInSet(SetName), ModifierData, true, false);
 }
-
 
 //======================================================================================================================
 bool UPhysicsControlComponent::SetBodyModifierKinematicTarget(
@@ -1770,8 +1886,8 @@ bool UPhysicsControlComponent::SetBodyModifierKinematicTarget(
 	FPhysicsBodyModifierRecord* Record = FindBodyModifierRecord(Name);
 	if (Record)
 	{
-		Record->KinematicTargetPosition = KinematicTargetPosition;
-		Record->KinematicTargetOrientation = KinematicTargetOrienation.Quaternion();
+		Record->KinematicTarget.Translation = KinematicTargetPosition;
+		Record->KinematicTarget.Rotation = KinematicTargetOrienation.Quaternion();
 		if (bMakeKinematic)
 		{
 			Record->BodyModifier.ModifierData.MovementType = EPhysicsMovementType::Kinematic;
@@ -1787,32 +1903,36 @@ bool UPhysicsControlComponent::SetBodyModifierKinematicTarget(
 }
 
 //======================================================================================================================
-bool UPhysicsControlComponent::SetBodyModifierMovementType(
+void UPhysicsControlComponent::SetBodyModifierMovementType(
 	const FName                Name,
-	const EPhysicsMovementType MovementType)
+	const EPhysicsMovementType MovementType,
+	const bool                 bApplyToModifiersWithName,
+	const bool                 bApplyToSetsWithName)
 {
-	FPhysicsBodyModifierRecord* Record = FindBodyModifierRecord(Name);
-	if (Record)
+	if (bApplyToModifiersWithName)
 	{
-		Record->BodyModifier.ModifierData.MovementType = MovementType;
-		return true;
+		FPhysicsBodyModifierRecord* Record = FindBodyModifierRecord(Name);
+		if (Record)
+		{
+			Record->BodyModifier.ModifierData.MovementType = MovementType;
+		}
 	}
-	if (bWarnAboutInvalidNames)
+	if (bApplyToSetsWithName)
 	{
-		UE_LOG(LogPhysicsControl, Warning,
-			TEXT("SetBodyModifierMovementType - invalid name %s"), *Name.ToString());
+		SetBodyModifiersInSetMovementType(Name, MovementType);
 	}
-	return false;
 }
 
 //======================================================================================================================
 void UPhysicsControlComponent::SetBodyModifiersMovementType(
 	const TArray<FName>&       Names,
-	const EPhysicsMovementType MovementType)
+	const EPhysicsMovementType MovementType,
+	const bool                 bApplyToModifiersWithName,
+	const bool                 bApplyToSetsWithName)
 {
 	for (FName Name : Names)
 	{
-		SetBodyModifierMovementType(Name, MovementType);
+		SetBodyModifierMovementType(Name, MovementType, bApplyToModifiersWithName, bApplyToSetsWithName);
 	}
 }
 
@@ -1821,36 +1941,40 @@ void UPhysicsControlComponent::SetBodyModifiersInSetMovementType(
 	const FName                SetName,
 	const EPhysicsMovementType MovementType)
 {
-	SetBodyModifiersMovementType(GetBodyModifierNamesInSet(SetName), MovementType);
+	SetBodyModifiersMovementType(GetBodyModifierNamesInSet(SetName), MovementType, true, false);
 }
 
 //======================================================================================================================
-bool UPhysicsControlComponent::SetBodyModifierCollisionType(
+void UPhysicsControlComponent::SetBodyModifierCollisionType(
 	const FName                   Name,
-	const ECollisionEnabled::Type CollisionType)
+	const ECollisionEnabled::Type CollisionType,
+	const bool                    bApplyToModifiersWithName,
+	const bool                    bApplyToSetsWithName)
 {
-	FPhysicsBodyModifierRecord* Record = FindBodyModifierRecord(Name);
-	if (Record)
+	if (bApplyToModifiersWithName)
 	{
-		Record->BodyModifier.ModifierData.CollisionType = CollisionType;
-		return true;
+		FPhysicsBodyModifierRecord* Record = FindBodyModifierRecord(Name);
+		if (Record)
+		{
+			Record->BodyModifier.ModifierData.CollisionType = CollisionType;
+		}
 	}
-	if (bWarnAboutInvalidNames)
+	if (bApplyToSetsWithName)
 	{
-		UE_LOG(LogPhysicsControl, Warning,
-			TEXT("SetBodyModifierCollisionType - invalid name %s"), *Name.ToString());
+		SetBodyModifiersInSetCollisionType(Name, CollisionType);
 	}
-	return false;
 }
 
 //======================================================================================================================
 void UPhysicsControlComponent::SetBodyModifiersCollisionType(
 	const TArray<FName>&          Names,
-	const ECollisionEnabled::Type CollisionType)
+	const ECollisionEnabled::Type CollisionType,
+	const bool                    bApplyToModifiersWithName,
+	const bool                    bApplyToSetsWithName)
 {
 	for (FName Name : Names)
 	{
-		SetBodyModifierCollisionType(Name, CollisionType);
+		SetBodyModifierCollisionType(Name, CollisionType, bApplyToModifiersWithName, bApplyToSetsWithName);
 	}
 }
 
@@ -1859,36 +1983,40 @@ void UPhysicsControlComponent::SetBodyModifiersInSetCollisionType(
 	const FName                   SetName,
 	const ECollisionEnabled::Type CollisionType)
 {
-	SetBodyModifiersCollisionType(GetBodyModifierNamesInSet(SetName), CollisionType);
+	SetBodyModifiersCollisionType(GetBodyModifierNamesInSet(SetName), CollisionType, true, false);
 }
 
 //======================================================================================================================
-bool UPhysicsControlComponent::SetBodyModifierGravityMultiplier(
+void UPhysicsControlComponent::SetBodyModifierGravityMultiplier(
 	const FName Name,
-	const float GravityMultiplier)
+	const float GravityMultiplier,
+	const bool  bApplyToModifiersWithName,
+	const bool  bApplyToSetsWithName)
 {
-	FPhysicsBodyModifierRecord* Record = FindBodyModifierRecord(Name);
-	if (Record)
+	if (bApplyToModifiersWithName)
 	{
-		Record->BodyModifier.ModifierData.GravityMultiplier = GravityMultiplier;
-		return true;
+		FPhysicsBodyModifierRecord* Record = FindBodyModifierRecord(Name);
+		if (Record)
+		{
+			Record->BodyModifier.ModifierData.GravityMultiplier = GravityMultiplier;
+		}
 	}
-	if (bWarnAboutInvalidNames)
+	if (bApplyToSetsWithName)
 	{
-		UE_LOG(LogPhysicsControl, Warning,
-			TEXT("SetBodyModifierGravityMultiplier - invalid name %s"), *Name.ToString());
+		SetBodyModifiersInSetGravityMultiplier(Name, GravityMultiplier);
 	}
-	return false;
 }
 
 //======================================================================================================================
 void UPhysicsControlComponent::SetBodyModifiersGravityMultiplier(
 	const TArray<FName>& Names,
-	const float          GravityMultiplier)
+	const float          GravityMultiplier,
+	const bool           bApplyToModifiersWithName,
+	const bool           bApplyToSetsWithName)
 {
 	for (FName Name : Names)
 	{
-		SetBodyModifierGravityMultiplier(Name, GravityMultiplier);
+		SetBodyModifierGravityMultiplier(Name, GravityMultiplier, bApplyToModifiersWithName, bApplyToSetsWithName);
 	}
 }
 
@@ -1897,36 +2025,40 @@ void UPhysicsControlComponent::SetBodyModifiersInSetGravityMultiplier(
 	const FName SetName,
 	const float GravityMultiplier)
 {
-	SetBodyModifiersGravityMultiplier(GetBodyModifierNamesInSet(SetName), GravityMultiplier);
+	SetBodyModifiersGravityMultiplier(GetBodyModifierNamesInSet(SetName), GravityMultiplier, true, false);
 }
 
 //======================================================================================================================
-bool UPhysicsControlComponent::SetBodyModifierPhysicsBlendWeight(
+void UPhysicsControlComponent::SetBodyModifierPhysicsBlendWeight(
 	const FName Name,
-	const float PhysicsBlendWeight)
+	const float PhysicsBlendWeight,
+	const bool  bApplyToModifiersWithName,
+	const bool  bApplyToSetsWithName)
 {
-	FPhysicsBodyModifierRecord* Record = FindBodyModifierRecord(Name);
-	if (Record)
+	if (bApplyToModifiersWithName)
 	{
-		Record->BodyModifier.ModifierData.PhysicsBlendWeight = PhysicsBlendWeight;
-		return true;
+		FPhysicsBodyModifierRecord* Record = FindBodyModifierRecord(Name);
+		if (Record)
+		{
+			Record->BodyModifier.ModifierData.PhysicsBlendWeight = PhysicsBlendWeight;
+		}
 	}
-	if (bWarnAboutInvalidNames)
+	if (bApplyToSetsWithName)
 	{
-		UE_LOG(LogPhysicsControl, Warning,
-			TEXT("SetBodyModifierPhysicsBlendWeight - invalid name %s"), *Name.ToString());
+		SetBodyModifiersInSetPhysicsBlendWeight(Name, PhysicsBlendWeight);
 	}
-	return false;
 }
 
 //======================================================================================================================
 void UPhysicsControlComponent::SetBodyModifiersPhysicsBlendWeight(
 	const TArray<FName>& Names,
-	const float          PhysicsBlendWeight)
+	const float          PhysicsBlendWeight,
+	const bool           bApplyToModifiersWithName,
+	const bool           bApplyToSetsWithName)
 {
 	for (FName Name : Names)
 	{
-		SetBodyModifierPhysicsBlendWeight(Name, PhysicsBlendWeight);
+		SetBodyModifierPhysicsBlendWeight(Name, PhysicsBlendWeight, bApplyToModifiersWithName, bApplyToSetsWithName);
 	}
 }
 
@@ -1935,74 +2067,83 @@ void UPhysicsControlComponent::SetBodyModifiersInSetPhysicsBlendWeight(
 	const FName SetName,
 	const float PhysicsBlendWeight)
 {
-	SetBodyModifiersPhysicsBlendWeight(GetBodyModifierNamesInSet(SetName), PhysicsBlendWeight);
+	SetBodyModifiersPhysicsBlendWeight(GetBodyModifierNamesInSet(SetName), PhysicsBlendWeight, true, false);
 }
 
 //======================================================================================================================
-bool UPhysicsControlComponent::SetBodyModifierUseSkeletalAnimation(
-	const FName Name,
-	const bool  bUseSkeletalAnimation)
+void UPhysicsControlComponent::SetBodyModifierKinematicTargetSpace(
+	const FName                               Name,
+	const EPhysicsControlKinematicTargetSpace KinematicTargetSpace,
+	const bool                                bApplyToModifiersWithName,
+	const bool                                bApplyToSetsWithName)
 {
-	FPhysicsBodyModifierRecord* Record = FindBodyModifierRecord(Name);
-	if (Record)
+	if (bApplyToModifiersWithName)
 	{
-		Record->BodyModifier.ModifierData.bUseSkeletalAnimation = bUseSkeletalAnimation;
-		return true;
+		FPhysicsBodyModifierRecord* Record = FindBodyModifierRecord(Name);
+		if (Record)
+		{
+			Record->BodyModifier.ModifierData.KinematicTargetSpace = KinematicTargetSpace;
+		}
 	}
-	if (bWarnAboutInvalidNames)
+	if (bApplyToSetsWithName)
 	{
-		UE_LOG(LogPhysicsControl, Warning,
-			TEXT("SetBodyModifierUseSkeletalAnimation - invalid name %s"), *Name.ToString());
+		SetBodyModifiersInSetKinematicTargetSpace(Name, KinematicTargetSpace);
 	}
-	return false;
 }
 
 //======================================================================================================================
-void UPhysicsControlComponent::SetBodyModifiersUseSkeletalAnimation(
-	const TArray<FName>& Names,
-	const bool           bUseSkeletalAnimation)
+void UPhysicsControlComponent::SetBodyModifiersKinematicTargetSpace(
+	const TArray<FName>&                      Names,
+	const EPhysicsControlKinematicTargetSpace KinematicTargetSpace,
+	const bool                                bApplyToModifiersWithName,
+	const bool                                bApplyToSetsWithName)
 {
 	for (FName Name : Names)
 	{
-		SetBodyModifierUseSkeletalAnimation(Name, bUseSkeletalAnimation);
+		SetBodyModifierKinematicTargetSpace(Name, KinematicTargetSpace, bApplyToModifiersWithName, bApplyToSetsWithName);
 	}
 }
 
 //======================================================================================================================
-void UPhysicsControlComponent::SetBodyModifiersInSetUseSkeletalAnimation(
-	const FName SetName,
-	const bool  bUseSkeletalAnimation)
+void UPhysicsControlComponent::SetBodyModifiersInSetKinematicTargetSpace(
+	const FName                               SetName,
+	const EPhysicsControlKinematicTargetSpace KinematicTargetSpace)
 {
-	SetBodyModifiersUseSkeletalAnimation(GetBodyModifierNamesInSet(SetName), bUseSkeletalAnimation);
+	SetBodyModifiersKinematicTargetSpace(GetBodyModifierNamesInSet(SetName), KinematicTargetSpace, true, false);
 }
 
 //======================================================================================================================
-bool UPhysicsControlComponent::SetBodyModifierUpdateKinematicFromSimulation(
+void UPhysicsControlComponent::SetBodyModifierUpdateKinematicFromSimulation(
 	const FName Name,
-	const bool  bUpdateKinematicFromSimulation)
+	const bool  bUpdateKinematicFromSimulation,
+	const bool  bApplyToModifiersWithName,
+	const bool  bApplyToSetsWithName)
 {
-	FPhysicsBodyModifierRecord* Record = FindBodyModifierRecord(Name);
-	if (Record)
+	if (bApplyToModifiersWithName)
 	{
-		Record->BodyModifier.ModifierData.bUpdateKinematicFromSimulation = bUpdateKinematicFromSimulation;
-		return true;
+		FPhysicsBodyModifierRecord* Record = FindBodyModifierRecord(Name);
+		if (Record)
+		{
+			Record->BodyModifier.ModifierData.bUpdateKinematicFromSimulation = bUpdateKinematicFromSimulation;
+		}
 	}
-	if (bWarnAboutInvalidNames)
+	if (bApplyToSetsWithName)
 	{
-		UE_LOG(LogPhysicsControl, Warning,
-			TEXT("SetBodyModifierUpdateKinematicFromSimulation - invalid name %s"), *Name.ToString());
+		SetBodyModifiersInSetUpdateKinematicFromSimulation(Name, bUpdateKinematicFromSimulation);
 	}
-	return false;
 }
 
 //======================================================================================================================
 void UPhysicsControlComponent::SetBodyModifiersUpdateKinematicFromSimulation(
 	const TArray<FName>& Names,
-	const bool           bUpdateKinematicFromSimulation)
+	const bool           bUpdateKinematicFromSimulation,
+	const bool           bApplyToModifiersWithName,
+	const bool           bApplyToSetsWithName)
 {
 	for (FName Name : Names)
 	{
-		SetBodyModifierUpdateKinematicFromSimulation(Name, bUpdateKinematicFromSimulation);
+		SetBodyModifierUpdateKinematicFromSimulation(
+			Name, bUpdateKinematicFromSimulation, bApplyToModifiersWithName, bApplyToSetsWithName);
 	}
 }
 
@@ -2011,7 +2152,8 @@ void UPhysicsControlComponent::SetBodyModifiersInSetUpdateKinematicFromSimulatio
 	const FName SetName,
 	const bool  bUpdateKinematicFromSimulation)
 {
-	SetBodyModifiersUpdateKinematicFromSimulation(GetBodyModifierNamesInSet(SetName), bUpdateKinematicFromSimulation);
+	SetBodyModifiersUpdateKinematicFromSimulation(
+		GetBodyModifierNamesInSet(SetName), bUpdateKinematicFromSimulation, true, false);
 }
 
 //======================================================================================================================
@@ -2143,7 +2285,8 @@ bool UPhysicsControlComponent::CreateControlsAndBodyModifiersFromPhysicsControlA
 }
 
 //======================================================================================================================
-bool UPhysicsControlComponent::InvokeControlProfile(FName ProfileName)
+bool UPhysicsControlComponent::InvokeControlProfile(
+	const FName ProfileName, const FName ControlSetMask, const FName BodyModifierSetMask)
 {
 	if (!PhysicsControlAsset.IsValid())
 	{
@@ -2168,31 +2311,43 @@ bool UPhysicsControlComponent::InvokeControlProfile(FName ProfileName)
 		return false;
 	}
 
-	ApplyControlAndModifierUpdates(*ControlAndModifierUpdates);
+	ApplyControlAndModifierUpdates(*ControlAndModifierUpdates, ControlSetMask, BodyModifierSetMask);
 
 	return true;
 }
 
 //======================================================================================================================
 void UPhysicsControlComponent::ApplyControlAndModifierUpdates(
-	const FPhysicsControlControlAndModifierUpdates& ControlAndModifierUpdates)
+	const FPhysicsControlControlAndModifierUpdates& ControlAndModifierUpdates,
+	const FName                                     ControlSetMask, 
+	const FName                                     BodyModifierSetMask)
 {
+	// Danny TODO Note that when we check the masks, we have to do an O(N) check, because the names
+	// are stored in an array. Would it be better to have them in a map, or at least sorted? Also
+	// note that the default empty name will not incur the search cost (i.e. leaving the name blank
+	// is better than saying "All").
+	const TArray<FName>& ControlsInMask = GetControlNamesInSet(ControlSetMask);
+	const TArray<FName>& BodyModifiersInMask = GetBodyModifierNamesInSet(BodyModifierSetMask);
+
 	for (const FPhysicsControlNamedControlParameters& ControlParameters : ControlAndModifierUpdates.ControlUpdates)
 	{
 		TArray<FName> Names = ExpandName(ControlParameters.Name, NameRecords.ControlSets);
 		for (FName Name : Names)
 		{
-			const FPhysicsControlSparseData& ControlData = ControlParameters.Data;
-			if (FPhysicsControlRecord* ControlRecord = ControlRecords.Find(Name))
+			if (ControlsInMask.IsEmpty() || ControlsInMask.FindByKey(Name))
 			{
-				ControlRecord->PhysicsControl.ControlData.UpdateFromSparseData(ControlData);
-			}
-			else
-			{
-				if (bWarnAboutInvalidNames)
+				const FPhysicsControlSparseData& ControlData = ControlParameters.Data;
+				if (FPhysicsControlRecord* ControlRecord = ControlRecords.Find(Name))
 				{
-					UE_LOG(LogPhysicsControl, Warning,
-						TEXT("ApplyControlAndModifierUpdates: Failed to find control with name %s"), *Name.ToString());
+					ControlRecord->PhysicsControl.ControlData.UpdateFromSparseData(ControlData);
+				}
+				else
+				{
+					if (bWarnAboutInvalidNames)
+					{
+						UE_LOG(LogPhysicsControl, Warning,
+							TEXT("ApplyControlAndModifierUpdates: Failed to find control with name %s"), *Name.ToString());
+					}
 				}
 			}
 		}
@@ -2204,17 +2359,20 @@ void UPhysicsControlComponent::ApplyControlAndModifierUpdates(
 		TArray<FName> Names = ExpandName(ControlMultiplierParameters.Name, NameRecords.ControlSets);
 		for (FName Name : Names)
 		{
-			const FPhysicsControlSparseMultiplier& Multiplier = ControlMultiplierParameters.Data;
-			if (FPhysicsControlRecord* ControlRecord = ControlRecords.Find(Name))
+			if (ControlsInMask.IsEmpty() || ControlsInMask.FindByKey(Name))
 			{
-				ControlRecord->PhysicsControl.ControlMultiplier.UpdateFromSparseData(Multiplier);
-			}
-			else
-			{
-				if (bWarnAboutInvalidNames)
+				const FPhysicsControlSparseMultiplier& Multiplier = ControlMultiplierParameters.Data;
+				if (FPhysicsControlRecord* ControlRecord = ControlRecords.Find(Name))
 				{
-					UE_LOG(LogPhysicsControl, Warning,
-						TEXT("ApplyControlAndModifierUpdates: Failed to find control with name %s"), *Name.ToString());
+					ControlRecord->PhysicsControl.ControlMultiplier.UpdateFromSparseData(Multiplier);
+				}
+				else
+				{
+					if (bWarnAboutInvalidNames)
+					{
+						UE_LOG(LogPhysicsControl, Warning,
+							TEXT("ApplyControlAndModifierUpdates: Failed to find control with name %s"), *Name.ToString());
+					}
 				}
 			}
 		}
@@ -2225,15 +2383,18 @@ void UPhysicsControlComponent::ApplyControlAndModifierUpdates(
 		TArray<FName> Names = ExpandName(ModifierParameters.Name, NameRecords.BodyModifierSets);
 		for (FName Name : Names)
 		{
-			const FPhysicsControlModifierSparseData& ModifierData = ModifierParameters.Data;
-			if (FPhysicsBodyModifierRecord* Record = BodyModifierRecords.Find(Name))
+			if (BodyModifiersInMask.IsEmpty() || BodyModifiersInMask.FindByKey(Name))
 			{
-				Record->BodyModifier.ModifierData.UpdateFromSparseData(ModifierData);
-			}
-			else
-			{
-				UE_LOG(LogPhysicsControl, Warning,
-					TEXT("InvokeControlProfile: Failed to find modifier with name %s"), *Name.ToString());
+				const FPhysicsControlModifierSparseData& ModifierData = ModifierParameters.Data;
+				if (FPhysicsBodyModifierRecord* Record = BodyModifierRecords.Find(Name))
+				{
+					Record->BodyModifier.ModifierData.UpdateFromSparseData(ModifierData);
+				}
+				else
+				{
+					UE_LOG(LogPhysicsControl, Warning,
+						TEXT("ApplyControlAndModifierUpdates: Failed to find modifier with name %s"), *Name.ToString());
+				}
 			}
 		}
 	}
@@ -2515,39 +2676,43 @@ void UPhysicsControlComponent::SetCachedBoneVelocitiesToZero()
 }
 
 //======================================================================================================================
-bool UPhysicsControlComponent::ResetBodyModifierToCachedBoneTransform(
+void UPhysicsControlComponent::ResetBodyModifierToCachedBoneTransform(
 	const FName                        Name,
-	const EResetToCachedTargetBehavior Behavior)
+	const EResetToCachedTargetBehavior Behavior,
+	const bool                         bApplyToModifiersWithName,
+	const bool                         bApplyToSetsWithName)
 {
-	FPhysicsBodyModifierRecord* Record = FindBodyModifierRecord(Name);
-	if (Record)
+	if (bApplyToModifiersWithName)
 	{
-		if (Behavior == EResetToCachedTargetBehavior::ResetImmediately)
+		FPhysicsBodyModifierRecord* Record = FindBodyModifierRecord(Name);
+		if (Record)
 		{
-			ResetToCachedTarget(*Record);
+			if (Behavior == EResetToCachedTargetBehavior::ResetImmediately)
+			{
+				ResetToCachedTarget(*Record);
+			}
+			else
+			{
+				Record->bResetToCachedTarget = true;
+			}
 		}
-		else
-		{
-			Record->bResetToCachedTarget = true;
-		}
-		return true;
 	}
-	if (bWarnAboutInvalidNames)
+	if (bApplyToSetsWithName)
 	{
-		UE_LOG(LogPhysicsControl, Warning,
-			TEXT("ResetBodyModifierToCachedBoneTransform - invalid name %s"), *Name.ToString());
+		ResetBodyModifiersInSetToCachedBoneTransforms(Name, Behavior);
 	}
-	return false;
 }
 
 //======================================================================================================================
 void UPhysicsControlComponent::ResetBodyModifiersToCachedBoneTransforms(
 	const TArray<FName>&               Names,
-	const EResetToCachedTargetBehavior Behavior)
+	const EResetToCachedTargetBehavior Behavior,
+	const bool                         bApplyToModifiersWithName,
+	const bool                         bApplyToSetsWithName)
 {
 	for (FName Name : Names)
 	{
-		ResetBodyModifierToCachedBoneTransform(Name, Behavior);
+		ResetBodyModifierToCachedBoneTransform(Name, Behavior, bApplyToModifiersWithName, bApplyToSetsWithName);
 	}
 }
 
@@ -2556,7 +2721,7 @@ void UPhysicsControlComponent::ResetBodyModifiersInSetToCachedBoneTransforms(
 	const FName                        SetName,
 	const EResetToCachedTargetBehavior Behavior)
 {
-	ResetBodyModifiersToCachedBoneTransforms(GetBodyModifierNamesInSet(SetName), Behavior);
+	ResetBodyModifiersToCachedBoneTransforms(GetBodyModifierNamesInSet(SetName), Behavior, true, false);
 }
 
 //======================================================================================================================

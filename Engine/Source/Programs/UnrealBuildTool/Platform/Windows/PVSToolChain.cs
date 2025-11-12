@@ -2,12 +2,14 @@
 
 using EpicGames.Core;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Newtonsoft.Json;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
@@ -446,13 +448,16 @@ namespace UnrealBuildTool
 				.OrderBy(x => x.Positions.FirstOrDefault()?.File)
 				.ThenBy(x => x.Positions.FirstOrDefault()?.Lines.FirstOrDefault());
 
-			// Create the combined output file, and print the diagnostics to the log
-			foreach (PVSErrorInfo errorInfo in filteredErrors)
+			using (LogEventParser parser = new(logger))
 			{
-				string file = errorInfo.Positions.FirstOrDefault()?.File ?? Unreal.EngineDirectory.FullName;
-				int lineNumber = errorInfo.Positions.FirstOrDefault()?.Lines.FirstOrDefault() ?? 1;
-				LogValue logValue = new(LogValueType.SourceFile, file, new Dictionary<Utf8String, object?> { [LogEventPropertyName.File] = file });
-				logger.LogWarning(KnownLogEvents.Compiler, "{Path}({LineNumber}): warning {WarningCode}: {WarningMessage}", logValue, lineNumber, errorInfo.Code, errorInfo.Message);
+				parser.AddMatchersFromAssembly(Assembly.GetExecutingAssembly());
+				// Create the combined output file, and print the diagnostics to the log
+				foreach (PVSErrorInfo errorInfo in filteredErrors)
+				{
+					string file = errorInfo.Positions.FirstOrDefault()?.File ?? Unreal.EngineDirectory.FullName;
+					int lineNumber = errorInfo.Positions.FirstOrDefault()?.Lines.FirstOrDefault() ?? 1;
+					parser.WriteLine($"{file}({lineNumber}): warning {errorInfo.Code}: {errorInfo.Message}");
+				}
 			}
 
 			PVSErrorInfo? renewError = allErrors.FirstOrDefault(x => x.Code.Equals("Renew", StringComparison.Ordinal));
@@ -541,7 +546,7 @@ namespace UnrealBuildTool
 		static readonly Version _minAnalyzerVersion = new Version("7.30");
 		static readonly Version _analysisPathsSkipVersion = new Version("7.34");
 
-		const string OutputFileExtension = ".PVS-Studio.log";
+		static string OutputFileExtension = ".PVS-Studio.log";
 
 		public PVSToolChain(ReadOnlyTargetRules Target, VCToolChain InInnerToolchain, ILogger Logger)
 			: base(Logger)
@@ -579,12 +584,6 @@ namespace UnrealBuildTool
 				if (Settings.ModeFlags == 0)
 				{
 					throw new BuildException("All PVS-Studio analysis modes are disabled.");
-				}
-
-				if (!String.IsNullOrEmpty(ApplicationSettings.UserName) && !String.IsNullOrEmpty(ApplicationSettings.SerialNumber))
-				{
-					LicenseFile = FileReference.Combine(Unreal.EngineDirectory, "Intermediate", "PVS", "PVS-Studio.lic");
-					Utils.WriteFileIfChanged(LicenseFile, String.Format("{0}\n{1}\n", ApplicationSettings.UserName, ApplicationSettings.SerialNumber), Logger);
 				}
 			}
 			else
@@ -694,20 +693,17 @@ namespace UnrealBuildTool
 			}
 		}
 
-		public static readonly VersionNumber CLVerWithCPP20Support = new(14, 23);
-
 		const string CPP_20 = "c++20";
-		const string CPP_17 = "c++17";
-		const string CPP_14 = "c++14";
+		const string CPP_23 = "c++23";
 
 		public static string GetLangStandForCfgFile(CppStandardVersion cppStandard, VersionNumber compilerVersion)
 		{
 			return cppStandard switch
 			{
-				CppStandardVersion.Cpp17 => CPP_17,
 				CppStandardVersion.Cpp20 => CPP_20,
-				CppStandardVersion.Latest => VersionNumber.Compare(compilerVersion, CLVerWithCPP20Support) >= 0 ? CPP_20 : CPP_17,
-				_ => CPP_14,
+				CppStandardVersion.Cpp23 => CPP_23,
+				CppStandardVersion.Latest => CPP_23,
+				_ => CPP_20,
 			};
 		}
 
@@ -875,6 +871,7 @@ namespace UnrealBuildTool
 
 			analyzeAction.CommandArguments = String.Join(' ', arguments);
 
+			analyzeAction.PrerequisiteItems.UnionWith(preprocessAction.AdditionalPrerequisiteItems);
 			analyzeAction.PrerequisiteItems.Add(sourceFileItem);
 			analyzeAction.PrerequisiteItems.Add(configFileItem);
 			analyzeAction.PrerequisiteItems.Add(preprocessedFileItem);
@@ -885,7 +882,7 @@ namespace UnrealBuildTool
 			analyzeAction.bCanExecuteRemotelyWithXGE = false;
 
 			analyzeAction.RootPaths = compileEnvironment.RootPaths;
-			analyzeAction.CacheBucket = GetCacheBucket(Target, null);
+			analyzeAction.CacheBucket = GetCacheBucket(Target, compileEnvironment);
 			analyzeAction.ArtifactMode = ArtifactMode.Enabled;
 
 			result.ObjectFiles.AddRange(analyzeAction.ProducedItems);
@@ -983,6 +980,7 @@ namespace UnrealBuildTool
 			finalizeAction.CommandDescription = "Process PVS-Studio Results";
 			finalizeAction.PrerequisiteItems.Add(inputFileListItem);
 			finalizeAction.PrerequisiteItems.Add(ignoredFileListItem);
+			finalizeAction.PrerequisiteItems.Add(rootPathsItem);
 			finalizeAction.PrerequisiteItems.UnionWith(makefile.OutputItems);
 			finalizeAction.PrerequisiteItems.UnionWith(compileSourceFiles);
 			finalizeAction.ProducedItems.Add(FileItem.GetItemByFileReference(outputFile));
@@ -990,6 +988,46 @@ namespace UnrealBuildTool
 			finalizeAction.DeleteItems.UnionWith(finalizeAction.ProducedItems);
 
 			makefile.OutputItems.AddRange(finalizeAction.ProducedItems);
+		}
+
+		public static IExternalAction? SingleFileFinalizeOutput(IExternalAction finalizeAction, IEnumerable<IExternalAction> prereqActions)
+		{
+			Match match = Regex.Match(finalizeAction.CommandArguments, @"-Input=""(.*?)"" -Output=""(.*?)"" -Ignored=""(.*?)"" -RootPaths=""(.*?)"" -PrintLevel=(\d+)");
+			if (match.Success)
+			{
+				FileItem input = FileItem.GetItemByPath(match.Groups[1].Value);
+				FileItem output = FileItem.GetItemByPath(match.Groups[2].Value);
+				FileItem ignored = FileItem.GetItemByPath(match.Groups[3].Value);
+				FileItem rootPaths = FileItem.GetItemByPath(match.Groups[4].Value);
+				int printLevel = int.Parse(match.Groups[5].Value);
+
+				FileItem newInput = FileItem.GetItemByFileReference(input.Location.ChangeExtension($".single{input.Location.GetExtension()}"));
+				FileItem newOutput = FileItem.GetItemByFileReference(output.Location.ChangeExtension($".single{output.Location.GetExtension()}"));
+
+				string[] inputFileLines = FileReference.ReadAllLines(input.Location);
+				IEnumerable<FileItem> inputFiles = inputFileLines.Select(x => x.Trim()).Where(x => x.Length > 0).Select(FileItem.GetItemByPath);
+				IEnumerable<FileItem> newInputFiles = inputFiles.Intersect(prereqActions.SelectMany(x => x.ProducedItems).Where(x => x.Location.HasExtension(OutputFileExtension)));
+
+				Utils.WriteFileIfChanged(newInput, newInputFiles.Select(x => x.FullName), NullLogger.Instance);
+
+				string arguments = $"-Input=\"{newInput.Location}\" -Output=\"{newOutput.Location}\" -Ignored=\"{ignored.Location}\" -RootPaths=\"{rootPaths.Location}\" -PrintLevel={printLevel}";
+				Action singleFinalizeAction = new(finalizeAction);
+				singleFinalizeAction.CommandDescription = "Process PVS-Studio Single File Results";
+				singleFinalizeAction.CommandArguments = $"{singleFinalizeAction.CommandArguments[..singleFinalizeAction.CommandArguments.IndexOf("-Input=")]}{arguments}";
+				singleFinalizeAction.PrerequisiteItems.Clear();
+				singleFinalizeAction.PrerequisiteItems.Add(newInput);
+				singleFinalizeAction.PrerequisiteItems.Add(ignored);
+				singleFinalizeAction.PrerequisiteItems.Add(rootPaths);
+				singleFinalizeAction.PrerequisiteItems.UnionWith(newInputFiles);
+				singleFinalizeAction.ProducedItems.Clear();
+				singleFinalizeAction.ProducedItems.Add(newOutput);
+				singleFinalizeAction.ProducedItems.Add(FileItem.GetItemByPath(newOutput.FullName + "_does_not_exist")); // Force the gather step to always execute
+				singleFinalizeAction.DeleteItems.Clear();
+				singleFinalizeAction.DeleteItems.UnionWith(singleFinalizeAction.ProducedItems);
+
+				return singleFinalizeAction;
+			}
+			return null;
 		}
 
 		public override List<string> GetISPCCompileTargets(UnrealTargetPlatform Platform, UnrealArch Arch) => InnerToolChain.GetISPCCompileTargets(Platform, Arch);

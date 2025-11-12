@@ -2,11 +2,24 @@
 
 #include "GameFeaturesProjectPolicies.h"
 #include "GameFeaturesSubsystemSettings.h"
+#include "GameFeatureData.h"
 #include "Interfaces/IPluginManager.h"
 #include "Misc/Paths.h"
 #include "Engine/Engine.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(GameFeaturesProjectPolicies)
+
+namespace UE::GameFeatures
+{
+	static TAutoConsoleVariable<bool> CVarForceAsyncLoad(TEXT("GameFeaturePlugin.ForceAsyncLoad"),
+		false,
+		TEXT("Enable to force use of async loading even if normally not allowed"));
+
+	const TAutoConsoleVariable<bool>& GetCVarForceAsyncLoad()
+	{
+		return CVarForceAsyncLoad;
+	}
+}
 
 void UDefaultGameFeaturesProjectPolicies::InitGameFeatureManager()
 {
@@ -145,4 +158,19 @@ void UGameFeaturesProjectPolicies::ExplicitLoadGameFeaturePlugin(const FString& 
 	{
 		UGameFeaturesSubsystem::Get().LoadGameFeaturePlugin(PluginURL, CompleteDelegate);
 	}
+}
+
+bool UGameFeaturesProjectPolicies::AllowAsyncLoad(FStringView /*PluginURL*/) const
+{
+	return !IsRunningCommandlet() || UE::GameFeatures::CVarForceAsyncLoad.GetValueOnGameThread();
+}
+
+FString UGameFeaturesProjectPolicies::GetInstallBundleName(FStringView PluginName, bool bEvenIfDoesntExist /*= false*/)
+{
+	return UGameFeatureData::GetInstallBundleName(PluginName, bEvenIfDoesntExist);
+}
+
+FString UGameFeaturesProjectPolicies::GetOptionalInstallBundleName(FStringView PluginName, bool bEvenIfDoesntExist /*= false*/)
+{
+	return UGameFeatureData::GetOptionalInstallBundleName(PluginName, bEvenIfDoesntExist);
 }

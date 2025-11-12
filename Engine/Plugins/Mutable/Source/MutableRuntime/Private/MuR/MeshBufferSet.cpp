@@ -11,7 +11,16 @@
 #include "MuR/SerialisationPrivate.h"
 
 
-namespace mu
+namespace UE::Mutable::Private::MemoryCounters
+{
+	std::atomic<SSIZE_T>& FMeshMemoryCounter::Get()
+	{
+		static std::atomic<SSIZE_T> Counter{0};
+		return Counter;
+	}
+}
+
+namespace UE::Mutable::Private
 {
 	MUTABLE_IMPLEMENT_POD_SERIALISABLE(FMeshBufferChannel);
 	MUTABLE_IMPLEMENT_POD_VECTOR_SERIALISABLE(FMeshBufferChannel);

@@ -34,10 +34,19 @@
 #include "FractureEngineClustering.h"
 #include "FractureEngineSelection.h"
 #include "FractureEngineUtility.h"
+#include "Dataflow/DataflowAnyTypeRegistry.h"
 #include "DynamicMesh/DynamicMesh3.h"
+#include "DynamicMesh/MeshTransforms.h"
 #include "UDynamicMesh.h"
 
+#if WITH_EDITOR
+#include "Editor.h"		// For GEditor
+#include "Subsystems/AssetEditorSubsystem.h"
+#endif
+
 #include UE_INLINE_GENERATED_CPP_BY_NAME(GeometryCollectionMeshNodes)
+
+DEFINE_LOG_CATEGORY_STATIC(LogGeometryCollectionMeshNodes, Warning, All);
 
 namespace UE::Dataflow
 {
@@ -50,6 +59,7 @@ namespace UE::Dataflow
 		DATAFLOW_NODE_REGISTER_CREATION_FACTORY(FMeshToCollectionDataflowNode);
 		DATAFLOW_NODE_REGISTER_CREATION_FACTORY(FCollectionToMeshDataflowNode);
 		DATAFLOW_NODE_REGISTER_CREATION_FACTORY(FStaticMeshToMeshDataflowNode);
+		DATAFLOW_NODE_REGISTER_CREATION_FACTORY(FGetMeshBoundingBoxDataflowNode);
 		DATAFLOW_NODE_REGISTER_CREATION_FACTORY(FMeshAppendDataflowNode);
 		DATAFLOW_NODE_REGISTER_CREATION_FACTORY(FDataflowMeshAppendDataflowNode);
 		DATAFLOW_NODE_REGISTER_CREATION_FACTORY(FMakeDataflowMeshDataflowNode);
@@ -62,6 +72,12 @@ namespace UE::Dataflow
 		DATAFLOW_NODE_REGISTER_CREATION_FACTORY(FApplyMeshProcessorToGeometryCollectionDataflowNode);
 		DATAFLOW_NODE_REGISTER_CREATION_FACTORY(FCollectionSelectionToMeshesDataflowNode);
 		DATAFLOW_NODE_REGISTER_CREATION_FACTORY(FAppendMeshesToCollectionDataflowNode);
+
+		UE_DATAFLOW_REGISTER_AUTOCONVERT(TObjectPtr<UStaticMesh>, TObjectPtr<UDynamicMesh>, FStaticMeshToMeshDataflowNode);
+		UE_DATAFLOW_REGISTER_AUTOCONVERT(FManagedArrayCollection, TObjectPtr<UDynamicMesh>, FCollectionToMeshDataflowNode);
+		UE_DATAFLOW_REGISTER_AUTOCONVERT(TObjectPtr<UDynamicMesh>, FManagedArrayCollection, FMeshToCollectionDataflowNode);
+		UE_DATAFLOW_REGISTER_AUTOCONVERT(TObjectPtr<UDynamicMesh>, FBox, FGetMeshBoundingBoxDataflowNode);
+		UE_DATAFLOW_REGISTER_AUTOCONVERT(FBox, TObjectPtr<UDynamicMesh>, FBoxToMeshDataflowNode);
 	}
 }
 
@@ -226,52 +242,57 @@ void FMeshToCollectionDataflowNode::Evaluate(UE::Dataflow::FContext& Context, co
 
 void FCollectionToMeshDataflowNode::Evaluate(UE::Dataflow::FContext& Context, const FDataflowOutput* Out) const
 {
-#if WITH_EDITORONLY_DATA
-	if (Out->IsA<TObjectPtr<UDynamicMesh>>(&Mesh))
+	if (Out->IsA(&Mesh))
 	{
-		const FManagedArrayCollection& InCollection = GetValue<FManagedArrayCollection>(Context, &Collection);
-		
-		if (InCollection.NumElements(FGeometryCollection::TransformGroup) > 0)
+		TObjectPtr<UDynamicMesh> NewMesh = NewObject<UDynamicMesh>();
+		FDataflowTransformSelection InTransformSelection = GetValue(Context, &TransformSelection);
+
+		//
+		// If not connected select everything by default
+		//
+		if (!IsConnected(&TransformSelection))
 		{
-			if (TUniquePtr<FGeometryCollection> GeomCollection = TUniquePtr<FGeometryCollection>(InCollection.NewCopy<FGeometryCollection>()))
+			const FManagedArrayCollection& InCollection = GetValue(Context, &Collection);
+
+			InTransformSelection.InitializeFromCollection(InCollection, true);
+		}
+
+		if (InTransformSelection.AnySelected())
+		{
+			const FManagedArrayCollection& InCollection = GetValue(Context, &Collection);
+
+			TArray<int32> TransformSelectionArray = InTransformSelection.AsArray();
+
+			GeometryCollection::Facades::FCollectionTransformSelectionFacade SelectionFacade(InCollection);
+			Chaos::Facades::FCollectionHierarchyFacade HierarchyFacade(InCollection);
+			TArray<int32> LeafSelectionArray = TransformSelectionArray;
+			SelectionFacade.ConvertSelectionToRigidNodes(LeafSelectionArray);
+
+			UE::Geometry::FGeometryCollectionToDynamicMeshes CollectionToMeshes;
+			UE::Geometry::FGeometryCollectionToDynamicMeshes::FToMeshOptions ToMeshOptions;
+			ToMeshOptions.bWeldVertices = bWeldVertices;
+			ToMeshOptions.bSaveIsolatedVertices = bPreserveIsolatedVertices;
+			if (CollectionToMeshes.InitFromTransformSelection(InCollection, LeafSelectionArray, ToMeshOptions)
+				&& !CollectionToMeshes.Meshes.IsEmpty())
 			{
-				const TManagedArray<FTransform3f>& BoneTransforms = InCollection.GetAttribute<FTransform3f>("Transform", FGeometryCollection::TransformGroup);
-
-				TArray<int32> TransformIndices;
-				TransformIndices.AddUninitialized(BoneTransforms.Num());
-
-				int32 Idx = 0;
-				for (int32& TransformIdx : TransformIndices)
-				{
-					TransformIdx = Idx++;
-				}
-
-				FMeshDescription MeshDescription;
-				FStaticMeshAttributes Attributes(MeshDescription);
-				Attributes.Register();
-
-				FTransform TransformOut;
-
-				ConvertToMeshDescription(MeshDescription, TransformOut, bCenterPivot, *GeomCollection, BoneTransforms, TransformIndices);
-
-				TObjectPtr<UDynamicMesh> NewMesh = NewObject<UDynamicMesh>();
-				NewMesh->Reset();
-
-				UE::Geometry::FDynamicMesh3& DynMesh = NewMesh->GetMeshRef();
-				{
-					FMeshDescriptionToDynamicMesh ConverterToDynamicMesh;
-					ConverterToDynamicMesh.Convert(&MeshDescription, DynMesh);
-				}
-
-				SetValue(Context, NewMesh, &Mesh);
-
-				return;
+				NewMesh->EditMesh([this, &CollectionToMeshes](UE::Geometry::FDynamicMesh3& CombinedMesh)
+					{
+						CombinedMesh = MoveTemp(*CollectionToMeshes.Meshes[0].Mesh);
+						for (int32 MeshIdx = 1; MeshIdx < CollectionToMeshes.Meshes.Num(); ++MeshIdx)
+						{
+							CombinedMesh.AppendWithOffsets(*CollectionToMeshes.Meshes[MeshIdx].Mesh);
+						}
+						if (bCenterPivot)
+						{
+							MeshTransforms::Translate(CombinedMesh, -CombinedMesh.GetBounds().Center());
+						}
+					}
+				);
 			}
 		}
 
-		SetValue(Context, TObjectPtr<UDynamicMesh>(NewObject<UDynamicMesh>()), &Mesh);
+		SetValue(Context, NewMesh, &Mesh);
 	}
-#endif
 }
 
 
@@ -337,7 +358,41 @@ void FStaticMeshToMeshDataflowNode::Evaluate(UE::Dataflow::FContext& Context, co
 #endif
 }
 
+///////////////////////////////////////////////////////////////////////////////////////
 
+FGetMeshBoundingBoxDataflowNode::FGetMeshBoundingBoxDataflowNode(const UE::Dataflow::FNodeParameters& InParam, FGuid InGuid) 
+	: FDataflowNode(InParam, InGuid)
+{
+	RegisterInputConnection(&Mesh);
+
+	RegisterOutputConnection(&BoundingBox);
+	RegisterOutputConnection(&Center);
+	RegisterOutputConnection(&Dimensions);
+}
+
+void FGetMeshBoundingBoxDataflowNode::Evaluate(UE::Dataflow::FContext& Context, const FDataflowOutput* Out) const
+{
+	if (Out->IsA(&BoundingBox) || Out->IsA(&Center) || Out->IsA(&Dimensions))
+	{
+		FBox OutBoundingBox(ForceInit);
+
+		if (const TObjectPtr<const UDynamicMesh> InMesh = GetValue(Context, &Mesh))
+		{
+			if (InMesh->GetMeshPtr())
+			{
+				const UE::Geometry::FAxisAlignedBox3d LocalBounds = InMesh->GetMeshPtr()->GetBounds();
+				OutBoundingBox.Min = LocalBounds.Min;
+				OutBoundingBox.Max = LocalBounds.Max;
+			}
+		}
+
+		SetValue(Context, OutBoundingBox, &BoundingBox);
+		SetValue(Context, OutBoundingBox.GetCenter(), &Center);
+		SetValue(Context, OutBoundingBox.GetSize(), &Dimensions);
+	}
+}
+
+///////////////////////////////////////////////////////////////////////////////////////
 void FMeshAppendDataflowNode::Evaluate(UE::Dataflow::FContext& Context, const FDataflowOutput* Out) const
 {
 	if (Out->IsA<TObjectPtr<UDynamicMesh>>(&Mesh))
@@ -735,20 +790,33 @@ void FGetMeshDataDataflowNode::Evaluate(UE::Dataflow::FContext& Context, const F
 	}
 }
 
+/////////////////////////////////////////////////////////////////////////////////////////////////////////////
+
+void FMeshProcessorDataflowNodeBase::PostSerialize(const FArchive& Ar)
+{
+	Super::PostSerialize(Ar);
+	if (Ar.IsLoading())
+	{
+		TeardownBlueprintEvent();
+		SetupBlueprintEvent();
+	}
+}
+
 void FMeshProcessorDataflowNodeBase::OnPropertyChanged(UE::Dataflow::FContext& Context, const FPropertyChangedEvent& PropertyChangedEvent)
 {
 	if (PropertyChangedEvent.ChangeType == EPropertyChangeType::ValueSet 
 		&& PropertyChangedEvent.GetPropertyName() == GET_MEMBER_NAME_CHECKED(FMeshProcessorDataflowNodeBase, MeshProcessor))
 	{
+		TeardownBlueprintEvent();
 		if (MeshProcessor)
 		{
 			MeshProcessorInstance = NewObject<UDynamicMeshProcessorBlueprint>(OwningObject, MeshProcessor, NAME_None, RF_Transactional);
-			TeardownBlueprintEvent();
 			SetupBlueprintEvent();
 		}
 		else
 		{
 			MeshProcessorInstance = nullptr;
+			RefreshConnectionsFromBlueprint();
 		}
 	}
 }
@@ -766,10 +834,12 @@ void FMeshProcessorDataflowNodeBase::SetupBlueprintEvent()
 			}
 			BlueprintChangeDelegateHandle = Blueprint->OnChanged().AddLambda([this](UBlueprint* BP)
 			{
+				RefreshConnectionsFromBlueprint();
 				Invalidate();
 			});
 		}
 	}
+	RefreshConnectionsFromBlueprint();
 #endif
 }
 
@@ -787,6 +857,109 @@ void FMeshProcessorDataflowNodeBase::TeardownBlueprintEvent()
 #endif
 }
 
+void FMeshProcessorDataflowNodeBase::RefreshConnectionsFromBlueprint()
+{
+#if WITH_EDITOR
+	PropertyBag.Reset();
+	if (MeshProcessor)
+	{
+		if (UBlueprint* Blueprint = Cast<UBlueprint>(MeshProcessor->ClassGeneratedBy))
+		{
+			if (Blueprint->GeneratedClass != nullptr)
+			{
+				for (TFieldIterator<FProperty> PropertyIt(Blueprint->GeneratedClass, EFieldIteratorFlags::IncludeSuper); PropertyIt; ++PropertyIt)
+				{
+					FProperty* Property = *PropertyIt;
+					if (!Property->HasAnyPropertyFlags(CPF_Parm) && Property->HasAllPropertyFlags(CPF_BlueprintVisible))
+					{
+						PropertyBag.AddProperty(Property->GetFName(), Property, false);
+					}
+				}
+			}
+		}
+	}
+	// Make sure the node is up to date with the serialized data
+	DynamicConnections.Refresh();
+#endif
+}
+
+void FMeshProcessorDataflowNodeBase::ApplyParametersToBlueprintInstance(UE::Dataflow::FContext& Context) const
+{
+#if WITH_EDITOR
+	if (UBlueprint* Blueprint = Cast<UBlueprint>(MeshProcessor->ClassGeneratedBy))
+	{
+		if (Blueprint->GeneratedClass != nullptr && MeshProcessorInstance && PropertyBag.GetPropertyBagStruct())
+		{
+			TConstArrayView<FPropertyBagPropertyDesc> Descs = PropertyBag.GetPropertyBagStruct()->GetPropertyDescs();
+			for (const FPropertyBagPropertyDesc& Desc : Descs)
+			{
+				if (FProperty* BPProperty = Blueprint->GeneratedClass->FindPropertyByName(Desc.Name))
+				{
+					if (BPProperty->GetClass() == Desc.CachedProperty->GetClass())
+					{
+						if (const FDataflowInput* Input = FindInput(Desc.Name))
+						{
+							// only send the data is the input is connected, other wise keep what was there before 
+							if (const FDataflowOutput* Output = Input->GetConnection())
+							{
+								Input->PullValue(Context);
+								if (Desc.ValueType == EPropertyBagPropertyType::Double)
+								{
+									// Special case : the internal storage type for Float BP variable is Double
+									// so we need to pass a pointer on a double but reading a float from Dataflow (Same applies for array type)
+									if (Desc.ContainerTypes.GetFirstContainerType() == EPropertyBagContainerType::Array)
+									{
+										const TArray<float> CacheValue = Context.GetData<TArray<float>>(Output->CacheKey(), Output->GetProperty(), {});
+										TArray<double> DoubleArrayValue;
+										Algo::Copy(CacheValue, DoubleArrayValue);
+										void* TargetAddress = BPProperty->ContainerPtrToValuePtr<void>(MeshProcessorInstance);
+										BPProperty->CopyCompleteValue(TargetAddress, &DoubleArrayValue);
+									}
+									else
+									{
+										const float CachedValue = Context.GetData<float>(Output->CacheKey(), Output->GetProperty(), 0.0f);
+										const double DoubleValue{ CachedValue };
+										void* TargetAddress = BPProperty->ContainerPtrToValuePtr<void>(MeshProcessorInstance);
+										BPProperty->CopyCompleteValue(TargetAddress, &DoubleValue);
+									}
+								}
+								else if (const void* CachedValueAddress = Context.GetUntypedData(Output->CacheKey(), nullptr))
+								{
+									void* TargetAddress = BPProperty->ContainerPtrToValuePtr<void>(MeshProcessorInstance);
+									BPProperty->CopyCompleteValue(TargetAddress, CachedValueAddress);
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+#else
+	UE_LOG(LogGeometryCollectionMeshNodes, Error, TEXT("FMeshProcessorDataflowNodeBase - trying to execute a mesh processing node ( running a Geometry script ) in a non-editor build - connected input parameters won't be passed to the script"));
+#endif
+}
+
+#if WITH_EDITOR
+void FMeshProcessorDataflowNodeBase::OnDoubleClicked() const
+{
+	if (!MeshProcessor)
+	{
+		return;
+	}
+	if (UAssetEditorSubsystem* AssetEditorSubsystem = GEditor->GetEditorSubsystem<UAssetEditorSubsystem>())
+	{
+		if (UBlueprint* Blueprint = Cast<UBlueprint>(MeshProcessor->ClassGeneratedBy))
+		{
+			AssetEditorSubsystem->OpenEditorForAssets({ Blueprint });
+		}
+	}
+}
+#endif
+
+
+///////////////////////////////////////////////////////////////////////////////////////////////////////////
+
 void FApplyMeshProcessorToMeshDataflowNode::Evaluate(UE::Dataflow::FContext& Context, const FDataflowOutput* Out) const
 {
 	if (Out->IsA<TObjectPtr<UDynamicMesh>>(&Mesh))
@@ -802,6 +975,8 @@ void FApplyMeshProcessorToMeshDataflowNode::Evaluate(UE::Dataflow::FContext& Con
 			// Creating a new mesh object from InMesh
 			TObjectPtr<UDynamicMesh> NewMesh = NewObject<UDynamicMesh>();
 			NewMesh->SetMesh(InMesh->GetMeshRef());
+
+			ApplyParametersToBlueprintInstance(Context);
 
 			bool bFailed = false;
 			MeshProcessorInstance->ProcessDynamicMesh(NewMesh, bFailed);
@@ -840,7 +1015,7 @@ void FApplyMeshProcessorToGeometryCollectionDataflowNode::Evaluate(UE::Dataflow:
 			const TArray<int32>& SelectionArr = TransformSelectionFacade.SelectAll();
 
 			FDataflowTransformSelection NewTransformSelection;
-			NewTransformSelection.Initialize(InCollection.NumElements(FGeometryCollection::TransformGroup), false);
+			NewTransformSelection.InitializeFromCollection(InCollection, false);
 			NewTransformSelection.SetFromArray(SelectionArr);
 
 			InTransformSelection = NewTransformSelection;
@@ -864,6 +1039,8 @@ void FApplyMeshProcessorToGeometryCollectionDataflowNode::Evaluate(UE::Dataflow:
 				for (UE::Geometry::FGeometryCollectionToDynamicMeshes::FMeshInfo& MeshInfo : CollectionToMeshes.Meshes)
 				{
 					NewMesh->SetMesh(MoveTemp(*MeshInfo.Mesh));
+
+					ApplyParametersToBlueprintInstance(Context);
 
 					bool bFailed = false;
 					MeshProcessorInstance->ProcessDynamicMesh(NewMesh, bFailed);
@@ -954,7 +1131,7 @@ void FAppendMeshesToCollectionDataflowNode::Evaluate(UE::Dataflow::FContext& Con
 			}
 			if (bModifiedCollection)
 			{
-				NewSelection.Initialize(GeomCollection->Transform.Num(), false);
+				NewSelection.InitializeFromCollection(*GeomCollection, false);
 				for (int32 Idx = FirstNewTransformIndex; Idx < NewSelection.Num(); ++Idx)
 				{
 					NewSelection.SetSelected(Idx);
@@ -992,7 +1169,7 @@ void FCollectionSelectionToMeshesDataflowNode::Evaluate(UE::Dataflow::FContext& 
 		{
 			const FManagedArrayCollection& InCollection = GetValue(Context, &Collection);
 
-			InTransformSelection.Initialize(InCollection.NumElements(FGeometryCollection::TransformGroup), true);
+			InTransformSelection.InitializeFromCollection(InCollection, true);
 		}
 
 		if (InTransformSelection.AnySelected())

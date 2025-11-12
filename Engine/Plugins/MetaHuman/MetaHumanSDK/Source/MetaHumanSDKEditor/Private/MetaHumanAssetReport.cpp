@@ -4,8 +4,11 @@
 
 #include "MetaHumanSDKEditor.h"
 
+#include "Misc/UObjectToken.h"
 #include "JsonObjectConverter.h"
 #include "Logging/StructuredLog.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(MetaHumanAssetReport)
 
 #define LOCTEXT_NAMESPACE "MetaHumanAssetReport"
 
@@ -25,7 +28,10 @@ void UMetaHumanAssetReport::AddVerbose(const FMetaHumanAssetReportItem& Message)
 void UMetaHumanAssetReport::AddInfo(const FMetaHumanAssetReportItem& Message)
 {
 	Infos.Add(Message);
-	UE_LOGFMT(LogMetaHumanSDK, Display, "{Message}", Message.Message.ToString());
+	if (!bSilent)
+	{
+		UE_LOGFMT(LogMetaHumanSDK, Display, "{Message}", Message.Message.ToString());
+	}
 }
 
 void UMetaHumanAssetReport::AddWarning(const FMetaHumanAssetReportItem& Message)
@@ -37,14 +43,20 @@ void UMetaHumanAssetReport::AddWarning(const FMetaHumanAssetReportItem& Message)
 	else
 	{
 		Warnings.Add(Message);
-		UE_LOGFMT(LogMetaHumanSDK, Warning, "{Message}", Message.Message.ToString());
+		if (!bSilent)
+		{
+			UE_LOGFMT(LogMetaHumanSDK, Warning, "{Message}", Message.Message.ToString());
+		}
 	}
 }
 
 void UMetaHumanAssetReport::AddError(const FMetaHumanAssetReportItem& Message)
 {
 	Errors.Add(Message);
-	UE_LOGFMT(LogMetaHumanSDK, Error, "{Message}", Message.Message.ToString());
+	if (!bSilent)
+	{
+		UE_LOGFMT(LogMetaHumanSDK, Error, "{Message}", Message.Message.ToString());
+	}
 }
 
 FString FormatAsHTML(const FMetaHumanAssetReportItem& Item)
@@ -179,6 +191,45 @@ FText UMetaHumanAssetReport::GenerateRichTextReport() const
 	return RichTextReport.ToText();
 }
 
+TArray<TSharedRef<FTokenizedMessage>> UMetaHumanAssetReport::GenerateTokenizedMessageReport() const
+{
+	TArray<TSharedRef<FTokenizedMessage>> TokenizedMessages;
+
+	auto AddTokenizedMessage = [&TokenizedMessages](EMessageSeverity::Type Severity, const FMetaHumanAssetReportItem& ReportItem)
+	{
+		TSharedRef<FTokenizedMessage> Message = TokenizedMessages.Add_GetRef(FTokenizedMessage::Create(Severity));
+
+		if (IsValid(ReportItem.ProjectItem))
+		{
+			Message->AddToken(FUObjectToken::Create(ReportItem.ProjectItem));
+		}
+		
+		Message->AddText(ReportItem.Message);
+
+		if (!ReportItem.SourceItem.IsEmpty())
+		{
+			Message->AddText(FText::FromString(ReportItem.SourceItem));
+		}
+	};
+
+	for (const FMetaHumanAssetReportItem& ReportItem : Infos)
+	{
+		AddTokenizedMessage(EMessageSeverity::Info, ReportItem);
+	}
+
+	for (const FMetaHumanAssetReportItem& ReportItem : Errors)
+	{
+		AddTokenizedMessage(EMessageSeverity::Error, ReportItem);
+	}
+
+	for (const FMetaHumanAssetReportItem& ReportItem : Warnings)
+	{
+		AddTokenizedMessage(EMessageSeverity::Warning, ReportItem);
+	}
+
+	return TokenizedMessages;
+}
+
 FString UMetaHumanAssetReport::GenerateJsonReport() const
 {
 	FString JsonReport;
@@ -230,9 +281,15 @@ void UMetaHumanAssetReport::SetWarningsAsErrors(const bool Value)
 {
 	bWarningsAsErrors = Value;
 }
+
 void UMetaHumanAssetReport::SetVerbose(const bool Value)
 {
 	bVerbose = Value;
+}
+
+void UMetaHumanAssetReport::SetSilent(const bool Value)
+{
+	bSilent = Value;
 }
 
 #undef LOCTEXT_NAMESPACE

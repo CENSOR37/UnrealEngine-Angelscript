@@ -51,11 +51,11 @@ void FStudioTelemetry::SetRecordEventCallback(OnRecordEventCallback Callback )
 }
 
 
-void FStudioTelemetry::StartSession()
+bool FStudioTelemetry::StartSession()
 {
 	if (IsSessionRunning())
 	{
-		return;
+		return true;
 	}
 
 	// Load the configuration
@@ -64,7 +64,7 @@ void FStudioTelemetry::StartSession()
 	if (Config.bSendTelemetry == false)
 	{
 		// We did not wish to send any telemetry events
-		return;
+		return false;
 	}
 
 	FScopeLock ScopeLock(&CriticalSection);
@@ -191,7 +191,11 @@ void FStudioTelemetry::StartSession()
 		OnStartSession.Broadcast();
 
 		UE_LOG(LogStudioTelemetry, Log, TEXT("Started StudioTelemetry Session"));
+
+		return true;
 	}
+
+	return false;
 }
 
 void FStudioTelemetry::EndSession()
@@ -202,10 +206,6 @@ void FStudioTelemetry::EndSession()
 
 		OnEndSession.Broadcast();
 
-		TArray<FAnalyticsEventAttribute> Attributes;
-		Attributes.Emplace(TEXT("SchemaVersion"), 1);
-		AnalyticsProvider->RecordEvent(TEXT("StudioTelemetry.SessionEnd"), Attributes);
-
 		// End session for the tracer and the provider
 		if (AnalyticsTracer.IsValid())
 		{
@@ -215,8 +215,12 @@ void FStudioTelemetry::EndSession()
 
 		if (AnalyticsProvider.IsValid())
 		{
-			AnalyticsProvider->EndSession();
+			TArray<FAnalyticsEventAttribute> Attributes;
+			Attributes.Emplace(TEXT("SchemaVersion"), 1);
+			AnalyticsProvider->RecordEvent(TEXT("StudioTelemetry.SessionEnd"), Attributes);
+
 			AnalyticsProvider->FlushEvents();
+			AnalyticsProvider->EndSession();
 			AnalyticsProvider.Reset();
 		}
 
@@ -226,7 +230,7 @@ void FStudioTelemetry::EndSession()
 
 bool FStudioTelemetry::IsSessionRunning() const
 {
-	return AnalyticsProvider.IsValid();
+	return AnalyticsProvider.IsValid() && AnalyticsProvider->HasValidProviders();
 }
 
 void FStudioTelemetry::LoadConfiguration()

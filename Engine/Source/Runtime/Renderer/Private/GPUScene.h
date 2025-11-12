@@ -60,7 +60,7 @@ BEGIN_SHADER_PARAMETER_STRUCT(FGPUSceneResourceParameters, RENDERER_API)
 	SHADER_PARAMETER_RDG_BUFFER_SRV(ByteAddressBuffer, GPUSceneLightData)
 END_SHADER_PARAMETER_STRUCT()
 
-//Non-RDG paramters, untracked, use with care (or preferably, don't)
+//Non-RDG parameters, untracked, use with care (or preferably, don't)
 BEGIN_SHADER_PARAMETER_STRUCT(FGPUSceneResourceParametersRHI, RENDERER_API)
 	SHADER_PARAMETER_STRUCT_INCLUDE(FGPUSceneCommonParameters, CommonParameters)
 	SHADER_PARAMETER_SRV(StructuredBuffer<float4>, GPUSceneInstanceSceneData)
@@ -286,6 +286,7 @@ public:
 	int32 GetNumPrimitives() const { return DynamicPrimitivesOffset; }
 	int32 GetMaxLightId() const { return NumGPULights; }
 	int32 GetNumLightmapDataItems() const { return LightmapDataAllocator.GetMaxSize(); }
+	FGPUSceneDynamicContext* GetCurrentDynamicContext() const { return CurrentDynamicContext; }
 	/**
 	 * Returns the highest instance ID that is represented in the GPU scene (which may be lower than the host allocated IDs due to various limits)
 	 * Never larger than MAX_INSTANCE_ID, see Engine\Shaders\Shared\SceneDefinitions.h
@@ -364,7 +365,7 @@ private:
 	/**
 	 * Fills in the FGPUSceneWriterParameters to use for read/write access to the GPU Scene.
 	 */
-	TRDGUniformBufferRef<FGPUSceneWriterUniformParameters> GetWriteParameters(FRDGBuilder& GraphBuilder, FGPUSceneWriterParameters* LegacyParameters = nullptr);
+	TRDGUniformBufferRef<FGPUSceneWriterUniformParameters> GetWriteParameters(FRDGBuilder& GraphBuilder, FGPUSceneWriterParameters* LegacyParameters = nullptr, bool bSkipBarriers = true);
 
 	// set to true if the requested (cvar) tile size is >0, otherwise the tile size is re-derived from the instance count
 	bool bUseTiledInstanceDataLayout = true;
@@ -457,6 +458,10 @@ private:
 	uint32 SceneFrameNumber = 0xFFFFFFFF;
 
 	int32 DynamicPrimitivesOffset = 0;
+	
+	int32 PrevDynamicPrimitivesMaxSize = 0;
+	int32 PrevDynamicPrimitivePayloadMaxSize = 0;
+	int32 PrevDynamicPrimitiveInstanceMaxSize = 0;
 
 	bool bIsEnabled = false;
 	bool bInBeginEndBlock = false;
@@ -500,8 +505,9 @@ private:
 	uint32 MaxInstancesDuringPrevUpdate = 0;
 	bool bLoggedLightOverflow = false;
 	int32 MaxLightsDuringPrevUpdate = 0;
+	bool bLoggedPayloadBufferOverflow = false;
 #endif // UE_BUILD_SHIPPING
-
+	uint64 InstancePayloadDataSizeReserveUnclamped = 0;
 };
 
 class FGPUSceneScopeBeginEndHelper

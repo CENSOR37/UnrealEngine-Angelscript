@@ -89,7 +89,9 @@ TSharedRef<SWidget> FThumbnailSection::GenerateSectionWidget()
 				.ShadowOffset(FVector2D(1,1))
 				.OnTextCommitted(this, &FThumbnailSection::HandleThumbnailTextBlockTextCommitted)
 				.IsReadOnly(!CanRename())
-				.Visibility(this, &FThumbnailSection::GetRenameVisibility)
+				.Visibility(EVisibility::Hidden) // Starts hidden and is made visible when renaming is invoked
+				.OnEnterEditingMode(this, &FThumbnailSection::OnEnterEditingMode)
+				.OnExitEditingMode(this, &FThumbnailSection::OnExitEditingMode)
 		];
 }
 
@@ -102,13 +104,27 @@ EVisibility FThumbnailSection::GetRenameVisibility() const
 	return EVisibility::Hidden;
 }
 
+void FThumbnailSection::OnEnterEditingMode()
+{
+	if (NameWidget.IsValid())
+	{
+		NameWidget->SetVisibility(EVisibility::Visible);
+	}
+}
+
+void FThumbnailSection::OnExitEditingMode()
+{
+	if (NameWidget.IsValid())
+	{
+		NameWidget->SetVisibility(EVisibility::Hidden);
+	}
+}
+
 void FThumbnailSection::EnterRename()
 {
 	if (NameWidget.IsValid())
 	{
-		NameWidget->SetReadOnly(false);
 		NameWidget->EnterEditingMode();
-		NameWidget->SetReadOnly(!CanRename());
 	}
 }
 
@@ -287,7 +303,9 @@ int32 FThumbnailSection::OnPaintSection( FSequencerSectionPainter& InPainter ) c
 			FSlateLayoutTransform(ThumbnailScale, FVector2D(PositionX-HorizontalCropOffset, PositionY))
 		);
 
+PRAGMA_DISABLE_DEPRECATION_WARNINGS // TODO: XR Creative Framework relevant?
 		if (IVREditorModule::Get().IsVREditorModeActive())
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		{
 			// In VR editor every widget is in the world and gamma corrected by the scene renderer.  Thumbnails will have already been gamma
 			// corrected and so they need to be reversed

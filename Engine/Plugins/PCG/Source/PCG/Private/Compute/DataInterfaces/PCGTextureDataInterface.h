@@ -2,7 +2,7 @@
 
 #pragma once
 
-#include "Compute/PCGDataForGPU.h"
+#include "Compute/PCGDataDescription.h"
 #include "Compute/DataInterfaces/PCGComputeDataInterface.h"
 #include "Data/PCGTextureData.h"
 
@@ -30,6 +30,7 @@ struct FPCGTextureBindingInfo
 	explicit FPCGTextureBindingInfo(const UPCGBaseTextureData* InTextureData);
 	FPCGTextureBindingInfo(const FPCGDataDesc& InDataDesc, const FTransform& InTransform);
 	bool operator==(const FPCGTextureBindingInfo& Other) const;
+	bool IsValid() const;
 
 	EPCGTextureResourceType ResourceType = EPCGTextureResourceType::TextureObject;
 	FTextureRHIRef Texture = nullptr;
@@ -135,7 +136,7 @@ protected:
 
 	// For export
 	EPCGExportMode ExportMode = EPCGExportMode::NoExport;
-	FPCGDataCollectionDesc PinDesc;
+	TSharedPtr<const FPCGDataCollectionDesc> PinDesc = nullptr;
 	FName OutputPinLabel;
 	FName OutputPinLabelAlias;
 

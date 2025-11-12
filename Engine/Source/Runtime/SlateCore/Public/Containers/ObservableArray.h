@@ -2,6 +2,7 @@
 
 #pragma once
 
+#include "Concepts/Integral.h"
 #include "Containers/Array.h"
 #include "Containers/ArrayView.h"
 #include "Delegates/Delegate.h"
@@ -310,7 +311,7 @@ public:
 		return 1;
 	}
 	UE_ALLOWSHRINKING_BOOL_DEPRECATED("RemoveSingle")
-	FORCEINLINE SizeType RemoveSingle(const ElementType& Item, bool bAllowShrinking)
+	inline SizeType RemoveSingle(const ElementType& Item, bool bAllowShrinking)
 	{
 		return RemoveSingle(Item, bAllowShrinking ? EAllowShrinking::Yes : EAllowShrinking::No);
 	}
@@ -326,7 +327,7 @@ public:
 		return 1;
 	}
 	UE_ALLOWSHRINKING_BOOL_DEPRECATED("RemoveSingleSwap")
-	FORCEINLINE SizeType RemoveSingleSwap(const ElementType& Item, bool bAllowShrinking)
+	inline SizeType RemoveSingleSwap(const ElementType& Item, bool bAllowShrinking)
 	{
 		return RemoveSingleSwap(Item, bAllowShrinking ? EAllowShrinking::Yes : EAllowShrinking::No);
 	}
@@ -340,10 +341,7 @@ public:
 		Array.RemoveAt(Index, AllowShrinking);
 		ArrayChangedDelegate.Broadcast(ObservableArrayChangedArgsType::MakeRemoveAction({ &RemovedElement, 1 }, Index));
 	}
-	template <
-		typename CountType
-		UE_REQUIRES(std::is_integral_v<CountType>)
-	>
+	template <UE::CIntegral CountType>
 	void RemoveAt(SizeType Index, CountType NumToRemove, EAllowShrinking AllowShrinking = EAllowShrinking::Default)
 	{
 		static_assert(!std::is_same_v<CountType, bool>, "TObservableArray::RemoveAt: unexpected bool passed as the Count argument");
@@ -373,7 +371,7 @@ public:
 		}
 	}
 	UE_ALLOWSHRINKING_BOOL_DEPRECATED("RemoveAt")
-	FORCEINLINE void RemoveAt(SizeType Index, SizeType NumToRemove, bool bAllowShrinking)
+	inline void RemoveAt(SizeType Index, SizeType NumToRemove, bool bAllowShrinking)
 	{
 		RemoveAt(Index, NumToRemove, bAllowShrinking ? EAllowShrinking::Yes : EAllowShrinking::No);
 	}
@@ -388,10 +386,7 @@ public:
 		Array.RemoveAtSwap(Index, AllowShrinking);
 		ArrayChangedDelegate.Broadcast(ObservableArrayChangedArgsType::MakeRemoveSwapAction({ &RemovedElement, 1 }, Index, PreviousNum - SwapAmount));
 	}
-	template <
-		typename CountType
-		UE_REQUIRES(std::is_integral_v<CountType>)
-	>
+	template <UE::CIntegral CountType>
 	void RemoveAtSwap(SizeType Index, CountType NumToRemove, EAllowShrinking AllowShrinking = EAllowShrinking::Default)
 	{
 		static_assert(!std::is_same_v<CountType, bool>, "TObservableArray::RemoveAtSwap: unexpected bool passed as the Count argument");
@@ -424,7 +419,7 @@ public:
 		}
 	}
 	UE_ALLOWSHRINKING_BOOL_DEPRECATED("RemoveAtSwap")
-	FORCEINLINE void RemoveAtSwap(SizeType Index, SizeType NumToRemove, bool bAllowShrinking)
+	inline void RemoveAtSwap(SizeType Index, SizeType NumToRemove, bool bAllowShrinking)
 	{
 		RemoveAtSwap(Index, NumToRemove, bAllowShrinking ? EAllowShrinking::Yes : EAllowShrinking::No);
 	}

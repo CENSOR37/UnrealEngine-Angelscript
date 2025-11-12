@@ -35,6 +35,12 @@ FDisplayClusterMediaCaptureBase::FDisplayClusterMediaCaptureBase(
 	, SyncPolicy(InSyncPolicy)
 {
 	checkSlow(InMediaOutput);
+
+	// Here we expect to receive
+	// {0, 0}, if no capture size requested
+	// {X > 0, Y > 0}, if explicit capture size is specified
+	CustomResolution = InMediaOutput->GetRequestedSize();
+
 	MediaOutput = DuplicateObject(InMediaOutput, GetTransientPackage());
 	checkSlow(MediaOutput);
 
@@ -105,6 +111,10 @@ bool FDisplayClusterMediaCaptureBase::StartCapture()
 			bWasCaptureStarted = StartMediaCapture();
 			return bWasCaptureStarted;
 		}
+		else
+		{
+			UE_LOG(LogDisplayClusterMedia, Warning, TEXT("Failed to create MediaCapture '%s' from MediaOutput"), *GetMediaId());
+		}
 	}
 
 	return false;
@@ -129,10 +139,17 @@ void FDisplayClusterMediaCaptureBase::StopCapture()
 
 void FDisplayClusterMediaCaptureBase::ExportMediaData_RenderThread(FRDGBuilder& GraphBuilder, const FMediaOutputTextureInfo& TextureInfo)
 {
+	// Check if MediaCapture is available
+	if (!MediaCapture)
+	{
+		UE_LOG(LogDisplayClusterMedia, Verbose, TEXT("MediaCapture '%s' is null, unable to export on RT frame %llu"), *GetMediaId(), GFrameCounterRenderThread);
+		return;
+	}
+
 	// Check if request data is valid
 	if (!IsValidRequestData(TextureInfo))
 	{
-		UE_LOG(LogDisplayClusterMedia, Warning, TEXT("MediaCapture '%s': no capture performed on RT frame %lu"), *GetMediaId(), GFrameCounterRenderThread);
+		UE_LOG(LogDisplayClusterMedia, Warning, TEXT("MediaCapture '%s': no capture performed on RT frame %llu"), *GetMediaId(), GFrameCounterRenderThread);
 		return;
 	}
 
@@ -144,7 +161,7 @@ void FDisplayClusterMediaCaptureBase::ExportMediaData_RenderThread(FRDGBuilder& 
 
 		LastSrcRegionSize = FIntSize(SrcRegionSize);
 
-		UE_LOG(LogDisplayClusterMedia, VeryVerbose, TEXT("MediaCapture '%s': Requested texture export [size=%dx%d, rect=%dx%d, format=%u] on RT frame '%lu'..."),
+		UE_LOG(LogDisplayClusterMedia, VeryVerbose, TEXT("MediaCapture '%s': Requested texture export [size=%dx%d, rect=%dx%d, format=%u] on RT frame '%llu'..."),
 			*GetMediaId(), SrcTextureSize.X, SrcTextureSize.Y, SrcRegionSize.X, SrcRegionSize.Y, (uint32)TextureInfo.Texture->Desc.Format, GFrameCounterRenderThread);
 	}
 
@@ -165,7 +182,7 @@ void FDisplayClusterMediaCaptureBase::ExportMediaData_RenderThread(FRDGBuilder& 
 		FDisplayClusterShaderParameters_MediaPQ Parameters{ TextureInfo.Texture, TextureInfo.Region, TexturePQ, { {0, 0}, TexturePQ->Desc.Extent } };
 		IDisplayClusterShaders::Get().AddLinearToPQPass(GraphBuilder, Parameters);
 
-		UE_LOG(LogDisplayClusterMedia, VeryVerbose, TEXT("MediaCapture '%s': PQ exporting TexSize[%s], TexRect[%s], TexFormat[%u] on RT frame '%lu'..."),
+		UE_LOG(LogDisplayClusterMedia, VeryVerbose, TEXT("MediaCapture '%s': PQ exporting TexSize[%s], TexRect[%s], TexFormat[%u] on RT frame '%llu'..."),
 			*GetMediaId(),
 			*Parameters.OutputTexture->Desc.Extent.ToString(),
 			*Parameters.OutputRect.ToString(),
@@ -177,7 +194,7 @@ void FDisplayClusterMediaCaptureBase::ExportMediaData_RenderThread(FRDGBuilder& 
 	}
 	else
 	{
-		UE_LOG(LogDisplayClusterMedia, VeryVerbose, TEXT("MediaCapture '%s': Direct exporting TexSize[%s], TexRect[%s], TexFormat[%u] on RT frame '%lu'..."),
+		UE_LOG(LogDisplayClusterMedia, VeryVerbose, TEXT("MediaCapture '%s': Direct exporting TexSize[%s], TexRect[%s], TexFormat[%u] on RT frame '%llu'..."),
 			*GetMediaId(),
 			*TextureInfo.Texture->Desc.Extent.ToString(),
 			*TextureInfo.Region.ToString(),
@@ -199,7 +216,7 @@ bool FDisplayClusterMediaCaptureBase::IsValidRequestData(const FMediaOutputTextu
 	// Check if source texture is valid
 	if (!TextureInfo.Texture)
 	{
-		UE_LOG(LogDisplayClusterMedia, Warning, TEXT("MediaCapture '%s': invalid source texture on RT frame %lu"), *GetMediaId(), GFrameCounterRenderThread);
+		UE_LOG(LogDisplayClusterMedia, Warning, TEXT("MediaCapture '%s': invalid source texture on RT frame %llu"), *GetMediaId(), GFrameCounterRenderThread);
 		return false;
 	}
 
@@ -215,7 +232,7 @@ bool FDisplayClusterMediaCaptureBase::IsValidRequestData(const FMediaOutputTextu
 
 	if (!bCorrectRegion)
 	{
-		UE_LOG(LogDisplayClusterMedia, Warning, TEXT("MediaCapture '%s': invalid source region on RT frame %lu"), *GetMediaId(), GFrameCounterRenderThread);
+		UE_LOG(LogDisplayClusterMedia, Warning, TEXT("MediaCapture '%s': invalid source region on RT frame %llu"), *GetMediaId(), GFrameCounterRenderThread);
 		return false;
 	}
 
@@ -235,6 +252,9 @@ void FDisplayClusterMediaCaptureBase::OnPostClusterTick()
 		{
 			const FIntPoint LastSrcRegionIntPoint = LastSrcRegionSize.load().ToIntPoint();
 			const FIntPoint DesiredSize = MediaCapture->GetDesiredSize();
+			const bool bHasExportedAlready = (LastSrcRegionIntPoint != FIntPoint::ZeroValue);
+			const bool bDesiredSizeMatchesLastRegion = (DesiredSize == LastSrcRegionIntPoint);
+			const bool bDesiredSizeMatchesCustomRegion = (CustomResolution.X > 0 && CustomResolution.Y > 0 && DesiredSize == CustomResolution);
 
 			// We don't restart if we haven't exported any textures yet (indicated by zero size LastSrcRegion)
 			// to avoid constant media restarts since in such case media is set to use GetCaptureSize() != (0.0).
@@ -243,7 +263,7 @@ void FDisplayClusterMediaCaptureBase::OnPostClusterTick()
 			// This is preferred to setting LastSrcRegion to GetCaptureSize() because that would not reflect the actual
 			// last captured size.
 
-			if ((DesiredSize != LastSrcRegionIntPoint) && (LastSrcRegionIntPoint != FIntPoint(0,0)))
+			if (bHasExportedAlready && !(bDesiredSizeMatchesLastRegion || bDesiredSizeMatchesCustomRegion))
 			{
 				UE_LOG(LogDisplayClusterMedia, Log, TEXT("Stopping MediaCapture '%s' because its DesiredSize (%d, %d) doesn't match the captured texture size (%d, %d)"), 
 					*GetMediaId(), DesiredSize.X, DesiredSize.Y, LastSrcRegionIntPoint.X, LastSrcRegionIntPoint.Y);
@@ -294,6 +314,14 @@ bool FDisplayClusterMediaCaptureBase::StartMediaCapture()
 	MediaCaptureOptions.bAutoRestartOnSourceSizeChange = false; // true won't work due to MediaCapture auto-changing crop mode to custom when capture region is specified.
 	MediaCaptureOptions.bSkipFrameWhenRunningExpensiveTasks = false;
 	MediaCaptureOptions.OverrunAction = EMediaCaptureOverrunAction::Flush;
+
+	// When custom resolution is required, we should always scale the output to the required size
+	if (CustomResolution.X > 0 && CustomResolution.Y > 0)
+	{
+		Descriptor.ResourceSize = CustomResolution;
+		MediaCaptureOptions.Crop = EMediaCaptureCroppingType::None;
+		MediaCaptureOptions.ResizeMethod = EMediaCaptureResizeMethod::ResizeInRenderPass;
+	}
 
 	const bool bCaptureStarted = MediaCapture->CaptureRHITexture(Descriptor, MediaCaptureOptions);
 

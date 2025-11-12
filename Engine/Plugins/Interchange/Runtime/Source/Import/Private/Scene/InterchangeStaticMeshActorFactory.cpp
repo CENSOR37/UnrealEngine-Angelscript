@@ -41,7 +41,6 @@ UObject* UInterchangeStaticMeshActorFactory::ProcessActor(AActor& SpawnedActor, 
 			}
 		}
 
-
 		if (bHasGeometricTransform)
 		{
 			UStaticMeshComponent* GeometricTransformMeshComponent = nullptr;
@@ -71,19 +70,7 @@ UObject* UInterchangeStaticMeshActorFactory::ProcessActor(AActor& SpawnedActor, 
 
 				if (const UInterchangeFactoryBaseNode* MeshNode = ActorHelper::FindAssetInstanceFactoryNode(&NodeContainer, &FactoryNode))
 				{
-					FSoftObjectPath ReferenceObject;
-					MeshNode->GetCustomReferenceObject(ReferenceObject);
-					if (UStaticMesh* StaticMesh = Cast<UStaticMesh>(ReferenceObject.TryLoad()))
-					{
-						if (StaticMesh != GeometricTransformMeshComponent->GetStaticMesh())
-						{
-							GeometricTransformMeshComponent->SetStaticMesh(StaticMesh);
-						}
-						if (MeshActorFactoryNode)
-						{
-							UE::Interchange::ActorHelper::ApplySlotMaterialDependencies(NodeContainer, *MeshActorFactoryNode, *GeometricTransformMeshComponent);
-						}
-					}
+					ApplyStaticMeshToComponent(MeshNode, GeometricTransformMeshComponent, NodeContainer, MeshActorFactoryNode);
 				}
 
 				GeometricTransformMeshComponent->SetupAttachment(StaticMeshComponent);
@@ -103,19 +90,7 @@ UObject* UInterchangeStaticMeshActorFactory::ProcessActor(AActor& SpawnedActor, 
 		{
 			StaticMeshComponent->UnregisterComponent();
 
-			FSoftObjectPath ReferenceObject;
-			MeshNode->GetCustomReferenceObject(ReferenceObject);
-			if (UStaticMesh* StaticMesh = Cast<UStaticMesh>(ReferenceObject.TryLoad()))
-			{
-				if (StaticMesh != StaticMeshComponent->GetStaticMesh())
-				{
-					StaticMeshComponent->SetStaticMesh(StaticMesh);
-				}
-				if (MeshActorFactoryNode)
-				{
-					UE::Interchange::ActorHelper::ApplySlotMaterialDependencies(NodeContainer, *MeshActorFactoryNode, *StaticMeshComponent);
-				}
-			}
+			ApplyStaticMeshToComponent(MeshNode, StaticMeshComponent, NodeContainer, MeshActorFactoryNode);
 
 			StaticMeshComponent->RegisterComponent();
 		}
@@ -141,15 +116,17 @@ void UInterchangeStaticMeshActorFactory::SetupObject_GameThread(const FSetupObje
 			const UInterchangeStaticMeshFactoryNode* StaticMeshFactoryNode = TargetNodeUids.IsEmpty() ? nullptr : Cast<UInterchangeStaticMeshFactoryNode>(Arguments.NodeContainer->GetFactoryNode(TargetNodeUids[0]));
 			if (StaticMeshFactoryNode)
 			{
-				FSoftObjectPath ReferenceObject;
-				StaticMeshFactoryNode->GetCustomReferenceObject(ReferenceObject);
-				if (UStaticMesh* StaticMesh = Cast<UStaticMesh>(ReferenceObject.TryLoad()))
-				{
-					StaticMeshComponent->SetStaticMesh(StaticMesh);
+				UInterchangeMeshActorFactoryNode* ActorFactoryNode = Cast<UInterchangeMeshActorFactoryNode>(Arguments.FactoryNode);
 
-					if (const UInterchangeMeshActorFactoryNode* MeshActorFactoryNode = Cast<UInterchangeMeshActorFactoryNode>(Arguments.FactoryNode))
+				ApplyStaticMeshToComponent(StaticMeshFactoryNode, StaticMeshComponent, *Arguments.NodeContainer, ActorFactoryNode);
+
+				FString SubstituteUID;
+				if (!StaticMeshComponent->GetStaticMesh() && StaticMeshFactoryNode->GetCustomSubstituteUID(SubstituteUID))
+				{
+					StaticMeshFactoryNode = Cast<UInterchangeStaticMeshFactoryNode>(Arguments.NodeContainer->GetFactoryNode(SubstituteUID));
+					if (StaticMeshFactoryNode)
 					{
-						UE::Interchange::ActorHelper::ApplySlotMaterialDependencies(*Arguments.NodeContainer, *MeshActorFactoryNode, *StaticMeshComponent);
+						ApplyStaticMeshToComponent(StaticMeshFactoryNode, StaticMeshComponent, *Arguments.NodeContainer, ActorFactoryNode);
 					}
 				}
 			}
@@ -195,3 +172,26 @@ void UInterchangeStaticMeshActorFactory::ExecuteResetObjectProperties(const UInt
 	}
 }
 
+void UInterchangeStaticMeshActorFactory::ApplyStaticMeshToComponent(const UInterchangeFactoryBaseNode* MeshNode, UStaticMeshComponent* StaticMeshComponent, const UInterchangeBaseNodeContainer& NodeContainer, const UInterchangeMeshActorFactoryNode* MeshFactoryNode)
+{
+	FSoftObjectPath ReferenceObject;
+	MeshNode->GetCustomReferenceObject(ReferenceObject);
+	
+	if (UStaticMesh* StaticMesh = Cast<UStaticMesh>(ReferenceObject.TryLoad()))
+	{
+		if (StaticMesh != StaticMeshComponent->GetStaticMesh())
+		{
+			StaticMeshComponent->SetStaticMesh(StaticMesh);
+		}
+
+		// UE-306557: At this point, bounds might not be calculated yet but the navigation system will try to add it to the Octree, causing an Empty Bounds warning.
+		// To avoid this warning, we manually calculate the bounds here.
+		StaticMesh->CalculateExtendedBounds();
+
+		// Apply the materials from the mesh node to the static mesh component
+		if (MeshFactoryNode)
+		{
+			UE::Interchange::ActorHelper::ApplySlotMaterialDependencies(NodeContainer, *MeshFactoryNode, *StaticMeshComponent);
+		}
+	}
+}

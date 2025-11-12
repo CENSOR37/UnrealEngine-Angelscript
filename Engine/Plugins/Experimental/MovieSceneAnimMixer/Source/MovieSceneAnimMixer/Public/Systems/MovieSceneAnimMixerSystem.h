@@ -15,12 +15,9 @@
 
 struct FAnimNextEvaluationTask;
 
-namespace UE
+namespace UE::UAF
 {
-	namespace AnimNext
-	{
-		struct FEvaluationProgram;
-	}
+	struct FEvaluationProgram;
 }
 
 struct FMovieSceneAnimMixer;
@@ -43,7 +40,7 @@ struct FMovieSceneAnimMixerEntry
 	UE::MovieScene::FInstanceHandle InstanceHandle;
 
 
-	FORCEINLINE bool operator<(const FMovieSceneAnimMixerEntry& RHS) const
+	inline bool operator<(const FMovieSceneAnimMixerEntry& RHS) const
 	{
 		if (Priority == RHS.Priority)
 		{
@@ -84,7 +81,7 @@ struct FMovieSceneAnimMixer
 {
 	UE::MovieScene::FMovieSceneEntityID MixerEntityID;
 	TArray<TWeakPtr<FMovieSceneAnimMixerEntry>> WeakEntries;
-	TSharedPtr<UE::AnimNext::FEvaluationProgram> EvaluationProgram;
+	TSharedPtr<UE::UAF::FEvaluationProgram> EvaluationProgram;
 	TWeakPtr<FMovieSceneMixerRootMotionComponentData> WeakRootMotion;
 
 	bool bNeedsResort = false;
@@ -111,7 +108,7 @@ struct FMovieSceneAccumulateAbsoluteBlendTask : public FAnimNextEvaluationTask
 	static FMovieSceneAccumulateAbsoluteBlendTask Make(float ScaleFactor);
 
 	// Task entry point
-	virtual void Execute(UE::AnimNext::FEvaluationVM& VM) const override;
+	virtual void Execute(UE::UAF::FEvaluationVM& VM) const override;
 
 	// The scale factor to apply to the keyframe
 	UPROPERTY()
@@ -128,7 +125,7 @@ struct FAnimNextBlendTwoKeyframesPreserveRootMotionTask : public FAnimNextBlendT
 	static FAnimNextBlendTwoKeyframesPreserveRootMotionTask Make(float InterpolationAlpha);
 
 	// Task entry point
-	virtual void Execute(UE::AnimNext::FEvaluationVM& VM) const override;
+	virtual void Execute(UE::UAF::FEvaluationVM& VM) const override;
 };
 
 
@@ -150,15 +147,22 @@ public:
 
 	static TInstancedStruct<FMovieSceneMixedAnimationTarget> ResolveAnimationTarget(FObjectKey ObjectKey, const TInstancedStruct<FMovieSceneMixedAnimationTarget>& InTarget);
 
-	TSharedPtr<FMovieSceneMixerRootMotionComponentData> FindRootMotion(FMovieSceneAnimMixerKey InMixerKey) const;
-	void AssignRootMotion(FMovieSceneAnimMixerKey InMixerKey, TSharedPtr<FMovieSceneMixerRootMotionComponentData> RootMotion);
+	TSharedPtr<FMovieSceneMixerRootMotionComponentData> FindRootMotion(FObjectKey InObject) const;
+	void AssignRootMotion(FObjectKey InObjectKey, TSharedPtr<FMovieSceneMixerRootMotionComponentData> RootMotion);
 
+	void PreInitializeAllRootMotion();
 	void InitializeAllRootMotion();
 
 private:
 
 	// Map of animation mixers
 	TMap<FMovieSceneAnimMixerKey, TSharedPtr<FMovieSceneAnimMixer>> Mixers;
+
+	// Map of Root Motion data for each object
+	TMap<FObjectKey, TWeakPtr<FMovieSceneMixerRootMotionComponentData>> RootMotionByObject;
+
+	// Map from actor to all the root motions that may contribute to the actor's transform
+	TMultiMap<FObjectKey, TWeakPtr<FMovieSceneMixerRootMotionComponentData>> ActorToRootMotion;
 
 	virtual void OnLink() override;
 	virtual bool IsRelevantImpl(UMovieSceneEntitySystemLinker* InLinker) const override;

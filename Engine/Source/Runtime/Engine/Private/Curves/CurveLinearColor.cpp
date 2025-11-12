@@ -70,82 +70,28 @@ UCurveLinearColor::UCurveLinearColor(const FObjectInitializer& ObjectInitializer
 
 FLinearColor UCurveLinearColor::GetLinearColorValue( float InTime ) const
 {
-	// Logic copied from .\Engine\Source\Developer\TextureCompressor\Private\TextureCompressorModule.cpp
-	const FLinearColor OriginalColor = GetUnadjustedLinearColorValue(InTime);
-
-	// Only clamp value if the color is RGB < 1
-	const bool bShouldClampValue = (OriginalColor.R <= 1.0f && OriginalColor.G <= 1.0f && OriginalColor.B <= 1.0f);
-
-	// Convert to HSV
-	FLinearColor HSVColor = OriginalColor.LinearRGBToHSV();
-	float& PixelHue = HSVColor.R;
-	float& PixelSaturation = HSVColor.G;
-	float& PixelValue = HSVColor.B;
-
-	// Apply brightness adjustment
-	PixelValue *= AdjustBrightness;
-
-	// Apply brightness power adjustment
-	if (!FMath::IsNearlyEqual(AdjustBrightnessCurve, 1.0f, (float)UE_KINDA_SMALL_NUMBER) && AdjustBrightnessCurve != 0.0f)
-	{
-		// Raise HSV.V to the specified power
-		PixelValue = FMath::Pow(PixelValue, AdjustBrightnessCurve);
-	}
-
-	// Apply "vibrancy" adjustment
-	if (!FMath::IsNearlyZero(AdjustVibrance, (float)UE_KINDA_SMALL_NUMBER))
-	{
-		const float SatRaisePow = 5.0f;
-		const float InvSatRaised = FMath::Pow(1.0f - PixelSaturation, SatRaisePow);
-
-		const float ClampedVibrance = FMath::Clamp(AdjustVibrance, 0.0f, 1.0f);
-		const float HalfVibrance = ClampedVibrance * 0.5f;
-
-		const float SatProduct = HalfVibrance * InvSatRaised;
-
-		PixelSaturation += SatProduct;
-	}
-
-	// Apply saturation adjustment
-	PixelSaturation *= AdjustSaturation;
-
-	// Apply hue adjustment
-	PixelHue += AdjustHue;
-
-	// Clamp HSV values
-	{
-		PixelHue = FMath::Fmod(PixelHue, 360.0f);
-		if (PixelHue < 0.0f)
-		{
-			// Keep the hue value positive as HSVToLinearRGB prefers that
-			PixelHue += 360.0f;
-		}
-		PixelSaturation = FMath::Clamp(PixelSaturation, 0.0f, 1.0f);
-
-		if (bShouldClampValue)
-		{
-			PixelValue = FMath::Clamp(PixelValue, 0.0f, 1.0f);
-		}
-	}
-
-	// Convert back to a linear color
-	FLinearColor LinearColor = HSVColor.HSVToLinearRGB();
-
-	// Remap the alpha channel
-	LinearColor.A = FMath::Lerp(AdjustMinAlpha, AdjustMaxAlpha, OriginalColor.A);
-	return LinearColor;
+	return GetAdjustedColorValue(InTime, false);
 }
-
 
 FLinearColor UCurveLinearColor::GetClampedLinearColorValue(float InTime) const
 {
-	// Logic copied from .\Engine\Source\Developer\TextureCompressor\Private\TextureCompressorModule.cpp
+	return GetAdjustedColorValue(InTime, true);
+}
+
+FLinearColor UCurveLinearColor::GetAdjustedColorValue(float InTime, bool bClampOver1Always) const
+{
+	// Logic copied from .\Engine\Source\Developer\TextureCompressor\Private\TextureCompressorModule.cpp , from AdjustColorsOld
+	//  @todo : see fixes in AdjustColorsNew
 	const FLinearColor OriginalColor = GetUnadjustedLinearColorValue(InTime);
+	
+	// note RGB can be negative or > 1.0 here
 
-	// Always clamp value
-	const bool bShouldClampValue = true;
+	// if bClampOver1Always , always clamp to stay in[ 0,1]
+	// else, Only clamp value if the color is input RGB <= 1 (fuzzy)
+	const bool bShouldClampValue = bClampOver1Always || 
+		( FMath::Max3(OriginalColor.R,OriginalColor.G,OriginalColor.B) < 1.0f+UE_KINDA_SMALL_NUMBER );
 
-	// Convert to HSV
+	// Convert to HSV (note RGB can be out of [0,1] range expected by HSV here)
 	FLinearColor HSVColor = OriginalColor.LinearRGBToHSV();
 	float& PixelHue = HSVColor.R;
 	float& PixelSaturation = HSVColor.G;
@@ -182,19 +128,10 @@ FLinearColor UCurveLinearColor::GetClampedLinearColorValue(float InTime) const
 	PixelHue += AdjustHue;
 
 	// Clamp HSV values
+	// HSVToLinearRGB now does the needed clamps, except for Value
+	if (bShouldClampValue)
 	{
-		PixelHue = FMath::Fmod(PixelHue, 360.0f);
-		if (PixelHue < 0.0f)
-		{
-			// Keep the hue value positive as HSVToLinearRGB prefers that
-			PixelHue += 360.0f;
-		}
-		PixelSaturation = FMath::Clamp(PixelSaturation, 0.0f, 1.0f);
-
-		if (bShouldClampValue)
-		{
-			PixelValue = FMath::Clamp(PixelValue, 0.0f, 1.0f);
-		}
+		PixelValue = FMath::Clamp(PixelValue, 0.0f, 1.0f);
 	}
 
 	// Convert back to a linear color
@@ -222,6 +159,8 @@ FLinearColor UCurveLinearColor::GetUnadjustedLinearColorValue(float InTime) cons
 	{
 		Result.A = FloatCurves[3].Eval(InTime);
 	}
+	
+	// Result outside [0,1] intentionally allowed here
 
 	return Result;
 }
@@ -239,6 +178,14 @@ TArray<FRichCurveEditInfoConst> UCurveLinearColor::GetCurves() const
 	Curves.Add(FRichCurveEditInfoConst(&FloatCurves[2], BlueCurveName));
 	Curves.Add(FRichCurveEditInfoConst(&FloatCurves[3], AlphaCurveName));
 	return Curves;
+}
+
+void UCurveLinearColor::GetCurves(TAdderReserverRef<FRichCurveEditInfoConst> Curves) const 
+{
+	Curves.Add(FRichCurveEditInfoConst(&FloatCurves[0], RedCurveName));
+	Curves.Add(FRichCurveEditInfoConst(&FloatCurves[1], GreenCurveName));
+	Curves.Add(FRichCurveEditInfoConst(&FloatCurves[2], BlueCurveName));
+	Curves.Add(FRichCurveEditInfoConst(&FloatCurves[3], AlphaCurveName));
 }
 
 TArray<FRichCurveEditInfo> UCurveLinearColor::GetCurves()
@@ -268,26 +215,24 @@ bool UCurveLinearColor::IsValidCurve( FRichCurveEditInfo CurveInfo )
 
 void UCurveLinearColor::PostEditChangeProperty(struct FPropertyChangedEvent& PropertyChangedEvent)
 {
-	if (PropertyChangedEvent.ChangeType != EPropertyChangeType::Interactive)
-	{
-		PRAGMA_DISABLE_DEPRECATION_WARNINGS
-		OnUpdateGradient.Broadcast(this);
-		PRAGMA_ENABLE_DEPRECATION_WARNINGS
-	}
 	Super::PostEditChangeProperty(PropertyChangedEvent);
 }
 
 void UCurveLinearColor::DrawThumbnail(FCanvas* Canvas, FVector2D StartXY, FVector2D SizeXY)
 {
+	// this draws the curve into the thumbnail texture
+	//	typically start == {0,0} and size == {256,256}
+	// this updates continuously when your mouse hovers over the thumbnail
 	FCanvasTileItem DrawItem(StartXY, FVector2D(1.f, SizeXY.Y), FLinearColor::Black);
 
 	// Render the gradient
 	float Width = SizeXY.X;
+	check( Width > 1.f );
 	for (float x = 0.f; x < Width; ++x)
 	{
 		DrawItem.Position.X = StartXY.X + x;
 
-		FLinearColor Color = GetLinearColorValue(x / Width);
+		FLinearColor Color = GetLinearColorValue(x * (1.f / (Width-1)) );
 
 		DrawItem.SetColor(Color);
 		DrawItem.Draw(Canvas);
@@ -295,39 +240,28 @@ void UCurveLinearColor::DrawThumbnail(FCanvas* Canvas, FVector2D StartXY, FVecto
 }
 
 
-void UCurveLinearColor::PushToSourceData(TArray<FFloat16Color> &SrcData, int32 StartXY, FVector2D SizeXY)
+void UCurveLinearColor::PushToSourceData(TArrayView<FFloat16Color> &SrcData, int32 Start, int32 Width)
 {
-	int32 Start = StartXY;
-	for (uint32 y = 0; y < SizeXY.Y; y++)
+	check( Width > 1 );
+	for (int32 x = 0; x < Width; x++)
 	{
-		// Create base mip for the texture we created.
-		for (uint32 x = 0; x < SizeXY.X; x++)
-		{
-			SrcData[Start + x + y*SizeXY.X] = GetLinearColorValue(x / SizeXY.X);
-		}
+		SrcData[Start + x] = GetLinearColorValue(x * (1.f / (Width-1)) );
 	}
 }
 
-void UCurveLinearColor::PushUnadjustedToSourceData(TArray<FFloat16Color>& SrcData, int32 StartXY, FVector2D SizeXY)
+void UCurveLinearColor::PushUnadjustedToSourceData(TArrayView<FFloat16Color>& SrcData, int32 Start, int32 Width)
 {
-	int32 Start = StartXY;
-	for (uint32 y = 0; y < SizeXY.Y; y++)
+	check( Width > 1 );
+	for (int32 x = 0; x < Width; x++)
 	{
-		// Create base mip for the texture we created.
-		for (uint32 x = 0; x < SizeXY.X; x++)
-		{
-			SrcData[Start + x + y * SizeXY.X] = GetUnadjustedLinearColorValue(x / SizeXY.X);
-		}
+		SrcData[Start + x] = GetUnadjustedLinearColorValue(x * (1.f / (Width-1)) );
 	}
 }
 
 void UCurveLinearColor::OnCurveChanged(const TArray<FRichCurveEditInfo>& ChangedCurveEditInfos)
 {
+	// this triggers OnUpdateCurve delegate, which goes to UCurveLinearColorAtlas::OnCurveUpdated to redraw the atlas texture 
 	Super::OnCurveChanged(ChangedCurveEditInfos);
-
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	OnUpdateGradient.Broadcast(this);
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 }
 #endif
 

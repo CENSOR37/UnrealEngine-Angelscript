@@ -31,7 +31,7 @@ FDataflowEngineSceneProxy::FDataflowEngineSceneProxy(UDataflowComponent* Compone
 	, DataflowComponent(Component)
 	, ConstantData(Component->GetRenderingCollection().NewCopy())
 	, RenderMaterial(UMaterial::GetDefaultMaterial(MD_Surface))
-	, MaterialRelevance(Component->GetMaterialRelevance(GetScene().GetFeatureLevel()))
+	, MaterialRelevance(Component->GetMaterialRelevance(GetScene().GetShaderPlatform()))
 	, VertexFactory(GetScene().GetFeatureLevel(), "FDataflowEngineMeshVertexFactory")
 	, BoxVertexFactory(GetScene().GetFeatureLevel(), "FDataflowEngineBoxInstanceVertexFactory")
 {
@@ -176,6 +176,7 @@ void FDataflowEngineSceneProxy::CreateMeshRenderThreadResources(FRHICommandListB
 				MeshBatchData.FirstTriangleIndex = Facade.GetIndicesStart()[i] * 3;
 				MeshBatchData.NumTriangles = Facade.GetIndicesCount()[i];
 				MeshBatchData.GeomIndex = i;
+				MeshBatchData.MeshTransform = Facade.GetGeometryTransform()[i];
 			}
 		}
 
@@ -263,8 +264,10 @@ void FDataflowEngineSceneProxy::GetMeshDynamicMeshElements(int32 ViewIndex, FMes
 
 	for (const FDataflowTriangleSetMeshBatchData& MeshBatchData : MeshBatchDatas)
 	{
+		const FMatrix BatchTransform = GetLocalToWorld() * MeshBatchData.MeshTransform.ToMatrixWithScale();
+
 		FDynamicPrimitiveUniformBuffer& DynamicPrimitiveUniformBuffer = Collector.AllocateOneFrameResource<FDynamicPrimitiveUniformBuffer>();
-		DynamicPrimitiveUniformBuffer.Set(Collector.GetRHICommandList(), GetLocalToWorld(), GetLocalToWorld(), GetBounds(), GetLocalBounds(), true, false, AlwaysHasVelocity());
+		DynamicPrimitiveUniformBuffer.Set(Collector.GetRHICommandList(), BatchTransform, BatchTransform, GetBounds(), GetLocalBounds(), true, false, AlwaysHasVelocity());
 
 		FMeshBatch& Mesh = Collector.AllocateMesh();
 		Mesh.bWireframe = false;

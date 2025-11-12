@@ -934,7 +934,8 @@ TIoStatusOr<FIoContainerHeader> FFileIoStoreReader::ReadContainerHeader(bool bRe
 		ContainerHeader = FIoContainerHeader();
 	}
 
-	if (bReadSoftRefs && ContainerHeader.SoftPackageReferencesSerialInfo.Size > 0)
+	// todo, ensure here if the container didn't include softreferences and we want to load them, the size check isn't really sufficent
+	if (bReadSoftRefs)
 	{
 		if (ContainerHeader.SoftPackageReferencesSerialInfo.Offset < 0)
 		{
@@ -1982,13 +1983,17 @@ TIoStatusOr<FIoMappedRegion> FFileIoStore::OpenMapped(const FIoChunkId& ChunkId,
 			int32 BlockIndex = int32(ResolvedOffset / ContainerFile->CompressionBlockSize);
 			const FIoStoreTocCompressedBlockEntry& CompressionBlockEntry = ContainerFile->CompressionBlocks[BlockIndex];
 			const int64 BlockOffset = (int64)CompressionBlockEntry.GetOffset();
-			check(BlockOffset > 0 && IsAligned(BlockOffset, FPlatformProperties::GetMemoryMappingAlignment()));
-
+			// This is not required as mapped file region implementation ensure we map an aligned
+			// pointer/size, handling arbitrary offset/size.
+			// check(BlockOffset > 0 && IsAligned(BlockOffset, FPlatformProperties::GetMemoryMappingAlignment()));
 			IMappedFileHandle* MappedFileHandle = Reader->GetMappedContainerFileHandle(BlockOffset);
 			IMappedFileRegion* MappedFileRegion = MappedFileHandle->MapRegion(BlockOffset + Options.GetOffset(), ResolvedSize);
 			if (MappedFileRegion != nullptr)
 			{
-				check(IsAligned(MappedFileRegion->GetMappedPtr(), FPlatformMemory::GetStats().PageSize));
+				// MappedPtr could be inside of the page, depending on the offset. This
+				// is actually fine, unless client code cares about MappedPtr alignment, which is
+				// public API.
+				// check(IsAligned(MappedFileRegion->GetMappedPtr(), FPlatformMemory::GetStats().PageSize));
 				return FIoMappedRegion{ MappedFileHandle, MappedFileRegion };
 			}
 			else

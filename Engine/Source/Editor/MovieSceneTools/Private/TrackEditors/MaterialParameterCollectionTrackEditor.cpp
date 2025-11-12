@@ -166,7 +166,6 @@ void FMaterialParameterCollectionTrackEditor::AddTrackToSequence(const FAssetDat
 
 	Track->AddSection(*NewSection);
 	Track->MPC = MPC;
-	Track->SetDisplayName(FText::FromString(MPC->GetName()));
 
 	if (GetSequencer().IsValid())
 	{
@@ -222,7 +221,6 @@ TSharedPtr<SWidget> FMaterialParameterCollectionTrackEditor::BuildOutlinerEditCo
 
 		FScopedTransaction Transaction(LOCTEXT("SetAssetTransaction", "Assign Material Parameter Collection"));
 		MPCTrack->Modify();
-		MPCTrack->SetDisplayName(MPC ? FText::FromString(MPC->GetName()) : FText::GetEmpty());
 		MPCTrack->MPC = MPC;
 	};
 
@@ -329,7 +327,7 @@ void FMaterialParameterCollectionTrackEditor::AddScalarParameter(UMovieSceneMate
 
 	const FScopedTransaction Transaction(LOCTEXT("AddScalarParameter", "Add scalar parameter"));
 	Track->Modify();
-	Track->AddScalarParameterKey(Parameter.ParameterName, KeyTime, RowIndex, Value);
+	Track->AddScalarParameterKey(Parameter.ParameterName, KeyTime, RowIndex, Value, GetSequencer()->GetKeyInterpolation());
 	GetSequencer()->NotifyMovieSceneDataChanged(EMovieSceneDataChangeType::MovieSceneStructureItemAdded);
 }
 
@@ -354,7 +352,7 @@ void FMaterialParameterCollectionTrackEditor::AddVectorParameter(UMovieSceneMate
 
 	const FScopedTransaction Transaction(LOCTEXT("AddVectorParameter", "Add vector parameter"));
 	Track->Modify();
-	Track->AddColorParameterKey(Parameter.ParameterName, KeyTime, RowIndex, Value);
+	Track->AddColorParameterKey(Parameter.ParameterName, KeyTime, RowIndex, Value, GetSequencer()->GetKeyInterpolation());
 	GetSequencer()->NotifyMovieSceneDataChanged(EMovieSceneDataChangeType::MovieSceneStructureItemAdded);
 }
 

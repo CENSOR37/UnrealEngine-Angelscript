@@ -6,19 +6,19 @@
 
 #if WITH_EDITORONLY_DATA
 
-#include "UObject/PropertyStateTracking.h" // Temporary...
-
 #define UE_API COREUOBJECT_API
 
 class FFieldVariant;
 class FProperty;
 class FStructuredArchiveRecord;
+class FArchive;
 class UClass;
 class UObject;
 class UStruct;
 
 namespace UE { class FPropertyPathNameTree; }
 namespace UE { class FUnknownEnumNames; }
+namespace UE::Serialization::Private { class FImportTypeHierarchy; }
 
 namespace UE
 {
@@ -32,9 +32,13 @@ UE_API bool IsInstanceDataObjectSupportEnabledForGC(const UClass* Class);
 /** Query if uninitialized alert UI is enabled **/
 UE_API bool IsUninitializedAlertUIEnabled();
 /** Query if InstanceDataObjects should be saved instead of instances. */
-UE_API bool IsInstanceDataObjectImpersonationEnabledOnSave();
+UE_API bool IsInstanceDataObjectImpersonationEnabledOnSave(const UObject* Object);
 /** Query if InstanceDataObjects should be constructed using an archetype chain. */
 UE_API bool IsInstanceDataObjectArchetypeChainEnabled();
+/** Query if InstanceDataObjects should impose placeholder objects for missing types. */
+UE_API bool IsInstanceDataObjectPlaceholderObjectSupportEnabled();
+/** Query if InstanceDataObjects of subobjects should be outered to the parent object's IDO */
+UE_API bool IsInstanceDataObjectOuterChainEnabled();
 
 UE_API bool StructContainsLooseProperties(const UStruct* Struct);
 UE_API bool StructIsInstanceDataObjectStruct(const UStruct* Struct);
@@ -42,16 +46,18 @@ UE_API bool StructIsInstanceDataObjectStruct(const UStruct* Struct);
 UE_API bool IsPropertyLoose(const FProperty* Property);
 
 /** Query if placeholder support is enabled for a specific import class type. */
-bool CanCreatePropertyBagPlaceholderTypeForImportClass(const UClass* ImportType);
+bool CanCreatePropertyBagPlaceholderTypeForImportClass(const UClass* ClassKind, const UE::Serialization::Private::FImportTypeHierarchy* ImportTypeHierarchy);
+/** Query if placeholder support is enabled for a specific type. */
+bool CanCreatePropertyBagPlaceholderForType(const UClass* ClassKind, const UStruct* Type);
 
 /** Helper to check if a class is an IDO class. */
 UE_API bool IsClassOfInstanceDataObjectClass(const UStruct* Class);
 
+/** When Archetype chains are enabled, find or construct an object of a matching InstanceDataObjectClass with the data in InstanceArchetype */
+UE_API UObject* GetTemplateForInstanceDataObject(const UObject* Instance, const UObject* InstanceArchetype, const UClass* InstanceDataObjectClass);
+
 /** Generate a UClass that contains the union of the properties of PropertyTree and OwnerClass. */
 UClass* CreateInstanceDataObjectClass(const FPropertyPathNameTree* PropertyTree, const FUnknownEnumNames* EnumNames, UClass* OwnerClass, UObject* Outer);
-
-/** Copy whether each property was set by serialization from one IDO to another. */
-void CopyPropertyValueSerializedData(const FFieldVariant& OldField, void* OldDataPtr, const FFieldVariant& NewField, void* NewDataPtr);
 
 /** Returns whether the object is an IDO. */
 UE_API bool IsInstanceDataObject(const UObject* Object);
@@ -83,6 +89,11 @@ UE_API UObject* CreateInstanceDataObject(UObject* Owner, FArchive& Ar, int64 Sta
 
 /** Returns the IDO for the object if it has one, otherwise returns the object. */
 UE_API UObject* ResolveInstanceDataObject(UObject* Object);
+
+namespace Private
+{
+	UE_API bool TryCreateIDOForConstructedObject(UObject* Object, bool bCreateIDOsForSubObjects = true);
+} // Private
 
 } // UE
 

@@ -37,10 +37,16 @@
 
 #include "AssetToolsModule.h"
 #include "ContentBrowserMenuContexts.h"
+#include "HairStrandsFactory.h"
 #include "ToolMenus.h"
 #include "Dataflow/DataflowEditor.h"
+#include "Dataflow/DataflowEditorToolkit.h"
+#include "Dataflow/DataflowSimulationScene.h"
+#include "Dialog/SMessageDialog.h"
 
 #include "ThumbnailRendering/SceneThumbnailInfo.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(GroomActions)
 
 #define LOCTEXT_NAMESPACE "AssetTypeActions"
 
@@ -61,6 +67,47 @@ EAssetCommandResult UAssetDefinition_GroomAsset::OpenAssets(const FAssetOpenArgs
 	{
 		if (GroomAsset != nullptr)
 		{
+			if(!GroomAsset->GetOnCreateGroomDataflow().IsBound())
+			{
+				GroomAsset->GetOnCreateGroomDataflow().AddLambda(
+					[](UGroomAsset* GroomAsset)
+					{
+						if (UE::Groom::BuildGroomDataflowAsset(GroomAsset))
+						{
+							if (UAssetEditorSubsystem* AssetEditorSubsystem = GEditor->GetEditorSubsystem<UAssetEditorSubsystem>())
+							{
+								// note : we cannot use CloseAllEditorsForAsset for the Dataflow Editor , the persona based editor seem to have an issue with calling this
+								// and will crash if because of an order of destruction issue with the toolkit. the path to solve it is unclear and may be risky
+								// As an alternative let's not reload the dataflow editor and leverage the in place dataflow asset change feature that already exists
+								bool bDataflowEditorAlreadyOpened = false;
+
+								TArray<IAssetEditorInstance*> EditorInstances = AssetEditorSubsystem->FindEditorsForAssetAndSubObjects(GroomAsset);
+								for (IAssetEditorInstance* EditorInstance : EditorInstances)
+								{
+									if (EditorInstance->GetEditorName() != "DataflowEditor")
+									{
+										EditorInstance->CloseWindow(EAssetEditorCloseReason::CloseAllEditorsForAsset);
+									}
+									else if (!bDataflowEditorAlreadyOpened && EditorInstance->GetEditorName() == "DataflowEditor")
+									{
+										if (FDataflowEditorToolkit* DataflowEditorToolkit = static_cast<FDataflowEditorToolkit*>(EditorInstance))
+										{
+											DataflowEditorToolkit->OnDataflowAssetChanged();
+										}
+										bDataflowEditorAlreadyOpened = true;
+									}
+									AssetEditorSubsystem->OnAssetEditorRequestClose().Broadcast(GroomAsset, EAssetEditorCloseReason::CloseAllEditorsForAsset);
+								}
+
+								if (!bDataflowEditorAlreadyOpened)
+								{
+									// Open a new editor to be able to edit the groom asset with dataflow
+									AssetEditorSubsystem->OpenEditorForAsset(GroomAsset);
+								}
+							}
+						}
+					} );
+			}
 			if(!GroomAsset->GetDataflowSettings().GetDataflowAsset())
 			{
 				TSharedRef<FGroomCustomAssetEditorToolkit> NewCustomAssetEditor(new FGroomCustomAssetEditorToolkit());
@@ -80,6 +127,27 @@ EAssetCommandResult UAssetDefinition_GroomAsset::OpenAssets(const FAssetOpenArgs
 				
 				GroomAsset->GetDataflowSettings().GetDataflowAsset()->Material = HairMaterial;
 				AssetEditor->Initialize({ GroomAsset}, ActorClass);
+
+				auto ResetDataflowSimulation = [GroomAsset]()
+				{
+					if (UAssetEditorSubsystem* AssetEditorSubsystem = GEditor->GetEditorSubsystem<UAssetEditorSubsystem>())
+					{
+						TArray<IAssetEditorInstance*> EditorInstances = AssetEditorSubsystem->FindEditorsForAssetAndSubObjects(GroomAsset);
+						for (IAssetEditorInstance* EditorInstance : EditorInstances)
+						{
+							if (EditorInstance->GetEditorName() == "DataflowEditor")
+							{
+								if (FDataflowEditorToolkit* DataflowEditorToolkit = static_cast<FDataflowEditorToolkit*>(EditorInstance))
+								{
+									DataflowEditorToolkit->ResetDataflowSimulation();
+								}
+							}
+						}
+					}
+				};
+
+				GroomAsset->GetOnGroomAssetResourcesChanged().AddLambda(ResetDataflowSimulation);
+				GroomAsset->GetOnGroomAssetChanged().AddLambda(ResetDataflowSimulation);
 			}
 		}
 	}
@@ -518,6 +586,76 @@ void ExecuteCreateStrandsTextures(const FToolMenuContext& InContext)
 	}
 }
 
+	
+////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+// Dataflow Asset
+
+bool CanCreateDataflowAsset(const FToolMenuContext& InContext)
+{
+	const UContentBrowserAssetContextMenuContext* CBContext = UContentBrowserAssetContextMenuContext::FindContextWithAssets(InContext);
+	for (const FAssetData& SelectedAsset : CBContext->SelectedAssets)
+	{
+		if (SelectedAsset.IsValid())
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+void ExecuteCreateDataflowAsset(const FToolMenuContext& InContext)
+{
+	FString GroomDataflowTemplate;
+	auto OnButtonClicked = [&GroomDataflowTemplate](FString TemplatePath)
+		{
+			GroomDataflowTemplate = TemplatePath;
+		};
+
+	TArray<SMessageDialog::FButton> Buttons = UE::Groom::BuildGroomDataflowTemplateButtons(OnButtonClicked);
+	
+	// Select the template
+	TSharedRef<SMessageDialog> SelectTemplateMessageDialog = SNew(SMessageDialog)
+		.Title(FText(LOCTEXT("SelectTemplateTitle", "Select a Groom Dataflow Template")))
+		.Message(LOCTEXT("SelectTemplateMessage", "Select a template for this groom asset:"))
+		.Buttons(Buttons);
+
+	// result will be set in GroomDataflowTemplate
+	SelectTemplateMessageDialog->ShowModal();
+	UDataflow* const Template = GroomDataflowTemplate.IsEmpty() ? nullptr : LoadObject<UDataflow>(nullptr, *GroomDataflowTemplate);
+	
+	const UContentBrowserAssetContextMenuContext* CBContext = UContentBrowserAssetContextMenuContext::FindContextWithAssets(InContext);
+	for (UGroomAsset* GroomAsset : CBContext->LoadSelectedObjects<UGroomAsset>())
+	{
+		if (GroomAsset && GroomAsset->IsValid())
+		{
+			// Create a new Dataflow asset
+			const FString DataflowPath = FPackageName::GetLongPackagePath(GroomAsset->GetOutermost()->GetName());
+			const FString GroomAssetName = GroomAsset->GetName();
+			FString DataflowName = FString(TEXT("DF_")) + (GroomAssetName.StartsWith(TEXT("GA_")) ? GroomAssetName.RightChop(3) : GroomAssetName);
+			FString DataflowPackageName = FPaths::Combine(DataflowPath, DataflowName);
+			if (FindPackage(nullptr, *DataflowPackageName))
+			{
+				// If a Dataflow asset already exists with this name, make a unique name from it to avoid clobbering it
+				DataflowPackageName = MakeUniqueObjectName(nullptr, UPackage::StaticClass(), FName(DataflowPackageName)).ToString();
+				DataflowName = FPaths::GetBaseFilename(DataflowPackageName);
+			}
+			UPackage* const DataflowPackage = CreatePackage(*DataflowPackageName);
+
+			// Load the dataflow template into the groom asset
+			
+			if (UDataflow* const Dataflow = Template ? DuplicateObject(Template, DataflowPackage, FName(DataflowName)) : nullptr)
+			{
+				Dataflow->MarkPackageDirty();
+
+				// Notify the asset registry
+				FAssetRegistryModule::AssetCreated(Dataflow);
+
+				// Set the Dataflow to the groom asset
+				GroomAsset->GetDataflowSettings().SetDataflowAsset(Dataflow);
+			}
+		}
+	}
+}
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 // Actions registration
@@ -532,7 +670,7 @@ static FDelayedAutoRegisterHelper DelayedAutoRegister(EDelayedRegisterRunPhase::
 		Section.AddDynamicEntry(NAME_None, FNewToolMenuSectionDelegate::CreateLambda([](FToolMenuSection& InSection)
 		{
 			{
-				const TAttribute<FText> Label = LOCTEXT("RebuildGroom", "Rebuild");
+				const TAttribute<FText> Label = LOCTEXT("RebuildGroomAsset", "Rebuild Groom Asset");
 				const TAttribute<FText> ToolTip = LOCTEXT("RebuildGroomTooltip", "Rebuild the groom with new build settings");
 				const FSlateIcon Icon = FSlateIcon(FAppStyle::GetAppStyleSetName(), "ContentBrowser.AssetActions");
 
@@ -543,7 +681,7 @@ static FDelayedAutoRegisterHelper DelayedAutoRegister(EDelayedRegisterRunPhase::
 			}
 
 			{
-				const TAttribute<FText> Label = LOCTEXT("CreateBindingAsset", "Create Binding");
+				const TAttribute<FText> Label = LOCTEXT("CreateBindingAsset", "Create Binding Asset");
 				const TAttribute<FText> ToolTip = LOCTEXT("CreateBindingAssetTooltip", "Create a binding asset between a skeletal mesh and a groom asset");
 				const FSlateIcon Icon = FSlateIcon(FAppStyle::GetAppStyleSetName(), "ContentBrowser.AssetActions");
 
@@ -573,6 +711,17 @@ static FDelayedAutoRegisterHelper DelayedAutoRegister(EDelayedRegisterRunPhase::
 				UIAction.ExecuteAction = FToolMenuExecuteAction::CreateStatic(&ExecuteCreateStrandsTextures);
 				UIAction.CanExecuteAction = FToolMenuCanExecuteAction::CreateStatic(&CanCreateStrandsTextures);
 				InSection.AddMenuEntry("GroomAsset_CreateStrandsTextures", Label, ToolTip, Icon, UIAction);
+			}
+
+			{
+				const TAttribute<FText> Label = LOCTEXT("CreateDataflowAsset", "Create Dataflow Asset");
+				const TAttribute<FText> ToolTip = LOCTEXT("CreateDataflowAssetooltip", "Create a dataflow asset from a list of templates");
+				const FSlateIcon Icon = FSlateIcon(FAppStyle::GetAppStyleSetName(), "ContentBrowser.AssetActions");
+
+				FToolUIAction UIAction;
+				UIAction.ExecuteAction = FToolMenuExecuteAction::CreateStatic(&ExecuteCreateDataflowAsset);
+				UIAction.CanExecuteAction = FToolMenuCanExecuteAction::CreateStatic(&CanCreateDataflowAsset);
+				InSection.AddMenuEntry("GroomAsset_CreateDataflowAsset", Label, ToolTip, Icon, UIAction);					
 			}
 		}));
 	}));

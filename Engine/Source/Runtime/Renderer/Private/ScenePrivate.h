@@ -8,6 +8,7 @@
 
 // Dependencies.
 
+#include "Containers/SparseSet.h"
 #include "Misc/Guid.h"
 #include "Math/RandomStream.h"
 #include "Templates/PimplPtr.h"
@@ -43,7 +44,6 @@
 #include "RayTracing/RayTracingShaderBindingTable.h"
 #endif
 #include "Nanite/Nanite.h"
-#include "LightGrid.h"
 #include "Lumen/LumenViewState.h"
 #include "MegaLights/MegaLightsViewState.h"
 #include "StochasticLighting/StochasticLightingViewState.h"
@@ -64,6 +64,7 @@
 #include "SceneExtensions.h"
 #include "HeterogeneousVolumes/HeterogeneousVolumes.h"
 #include "ScenePrimitiveUpdates.h"
+#include "RenderTransform.h"
 
 /** Factor by which to grow occlusion tests **/
 #define OCCLUSION_SLOP (1.0f)
@@ -100,6 +101,7 @@ class FSparseVolumeTextureViewerSceneProxy;
 class FExponentialHeightFogSceneInfo;
 class FStaticMeshBatch;
 enum class EVTInvalidatePriority : uint8;
+enum class ERayTracingProxyType : uint8;
 namespace DiaphragmDOF
 {
 	class FDOFViewState;
@@ -873,18 +875,6 @@ private:
 		/** Get the last frame average scene luminance (used for exposure compensation curve) */
 		float GetLastAverageSceneLuminance() const { return LastAverageSceneLuminance; }
 
-		UE_DEPRECATED(5.2, "Use GetCurrentBuffer() instead.")
-		const TRefCountPtr<IPooledRenderTarget>& GetCurrentTexture() const
-		{
-			return GetTexture(CurrentBufferIndex);
-		}
-
-		UE_DEPRECATED(5.2, "Use GetCurrentBuffer() instead.")
-		const TRefCountPtr<IPooledRenderTarget>& GetCurrentTexture(FRDGBuilder& GraphBuilder)
-		{
-			return GetOrCreateTexture(GraphBuilder, CurrentBufferIndex);
-		}
-
 		const TRefCountPtr<FRDGPooledBuffer>& GetCurrentBuffer() const
 		{
 			return GetBuffer(CurrentBufferIndex);
@@ -936,6 +926,16 @@ private:
 		uint32 ReadbackBuffersNumPending = 0;
 
 	} EyeAdaptationManager;
+
+	struct {
+		FTextureRHIRef Texture;
+		UCurveFloat* Curve = nullptr;
+#if WITH_EDITORONLY_DATA
+		UCurveFloat* Curve_GameThread = nullptr;
+		FDelegateHandle CurveUpdateDelegateHandle;
+		uint32 Version = 0;
+#endif
+	} ExposureCompensationCurveLUT;
 
 	FSubstrateViewDebugData SubstrateViewDebugData;
 
@@ -1001,8 +1001,6 @@ public:
 	// Burley Subsurface scattering variance texture from the last frame.
 	TRefCountPtr<IPooledRenderTarget> SubsurfaceScatteringQualityHistoryRT;
 
-	FLightGridViewState LightGrid;
-
 	FLumenViewState Lumen;
 	FMegaLightsViewState MegaLights;
 
@@ -1019,9 +1017,14 @@ public:
 	TRDGUniformBufferRef<FAdaptiveVolumetricShadowMapUniformBufferParameters> AdaptiveVolumetricCameraMapUniformBuffer = nullptr;
 	TMap<int32, TRDGUniformBufferRef<FAdaptiveVolumetricShadowMapUniformBufferParameters>> AdaptiveVolumetricShadowMapUniformBufferMap;
 
+	TMap<int32, TRDGUniformBufferRef<FBeerShadowMapUniformBufferParameters>> BeerShadowMapUniformBufferMap;
+
 	// Map from Light ID in GPU Scene to index in the View's ForwardLightData array
 	// This is stored in ViewState so we can access previous frame mapping
 	TMap<int32, int32> LightSceneIdToForwardLightIndex;
+
+	// Similar to LightSceneIdToForwardLightIndex but for simple lights
+	TMap<FSimpleLightId, int32> SimpleLightIdToForwardLightIndex;
 
 	// Pre-computed filter in spectral (i.e. FFT) domain along with data to determine if we need to up date it
 	struct {
@@ -1096,7 +1099,7 @@ public:
 
 	virtual void SetLandscapeRayTracingStates(TPimplPtr<FLandscapeRayTracingStateList>&& InLandscapeRayTracingStates) final { LandscapeRayTracingStates = MoveTemp(InLandscapeRayTracingStates); }
 	virtual FLandscapeRayTracingStateList* GetLandscapeRayTracingStates() const final { return LandscapeRayTracingStates.Get(); }
-#endif
+#endif // RHI_RAYTRACING
 
 	TUniquePtr<FForwardLightingViewResources> ForwardLightingResources;
 
@@ -1282,25 +1285,6 @@ public:
 	 */
 	bool IsShadowOccluded(FSceneViewState::FProjectedShadowKey ShadowKey, int32 NumBufferedFrames) const;
 
-	UE_DEPRECATED(5.2, "Use GetCurrentEyeAdaptationBuffer() instead.")
-	IPooledRenderTarget* GetCurrentEyeAdaptationTexture() const override final
-	{
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-		IPooledRenderTarget* Texture = EyeAdaptationManager.GetCurrentTexture().GetReference();
-		check(bValidEyeAdaptationTexture && Texture);
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
-		return Texture;
-	}
-
-	UE_DEPRECATED(5.2, "Use GetCurrentEyeAdaptationTexture() instead.")
-	IPooledRenderTarget* GetCurrentEyeAdaptationTexture(FRDGBuilder& GraphBuilder)
-	{
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-		bValidEyeAdaptationTexture = true;
-		return EyeAdaptationManager.GetCurrentTexture(GraphBuilder).GetReference();
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
-	}
-
 	FRDGPooledBuffer* GetCurrentEyeAdaptationBuffer() const override final
 	{
 		FRDGPooledBuffer* Buffer = EyeAdaptationManager.GetCurrentBuffer().GetReference();
@@ -1349,6 +1333,15 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	{
 		return EyeAdaptationManager.GetLastAverageSceneLuminance();
 	}
+
+	FRHITexture* GetExposureCompensationCurveLUT() const
+	{
+		return ExposureCompensationCurveLUT.Texture;
+	}
+
+	virtual void SetExposureCompensationCurve(UCurveFloat* NewCurve) override;
+
+	void UpdateExposureCompensationCurveLUT(FRHICommandList& RHICmdList, UCurveFloat* Curve);
 
 	bool HasValidTonemappingLUT() const
 	{
@@ -1876,7 +1869,6 @@ private:
 class FPrimitiveAndInstance
 {
 public:
-
 	FPrimitiveAndInstance(const FMatrix& InLocalToWorld, const FBox& InWorldBounds, FPrimitiveSceneInfo* InPrimitive, int32 InInstanceIndex)
 	: Primitive(InPrimitive)
 	, InstanceIndex(InInstanceIndex)
@@ -1889,7 +1881,7 @@ public:
 	FVector Origin;
 	FVector3f TransformRows[3];
 
-	FBox3f WorldBoundsRelativeToOrigin;
+	FRenderBounds WorldBoundsRelativeToOrigin;
 
 	int32 InstanceIndex;
 
@@ -1900,7 +1892,7 @@ public:
 		TransformRows[2] = FVector3f((float)InLocalToWorld.M[2][0], (float)InLocalToWorld.M[2][1], (float)InLocalToWorld.M[2][2]);
 		Origin = FVector(InLocalToWorld.M[3][0], InLocalToWorld.M[3][1], InLocalToWorld.M[3][2]);
 
-		WorldBoundsRelativeToOrigin = (FBox3f)(InWorldBounds.ShiftBy(-Origin));
+		WorldBoundsRelativeToOrigin = InWorldBounds.ShiftBy(-Origin);
 	}
 
 	FORCEINLINE FMatrix GetLocalToWorld() const
@@ -1927,7 +1919,7 @@ public:
 
 	FORCEINLINE FBox GetWorldBounds() const
 	{
-		FBox WorldBoundsRelativeToOriginDoublePrecision = (FBox)WorldBoundsRelativeToOrigin;
+		FBox WorldBoundsRelativeToOriginDoublePrecision = WorldBoundsRelativeToOrigin.ToBox();
 		return WorldBoundsRelativeToOriginDoublePrecision.ShiftBy(Origin);
 	}
 };
@@ -2166,7 +2158,7 @@ public:
 	TArray<int32> IndicesToUpdateInObjectBuffers;
 	TSet<int32> IndicesToUpdateInObjectBuffersSet;
 
-	TSet<FDistanceFieldAssetState, TFDistanceFieldAssetStateFuncs> AssetStateArray;
+	TSparseSet<FDistanceFieldAssetState, TFDistanceFieldAssetStateFuncs> AssetStateArray;
 	TRefCountPtr<FRDGPooledBuffer> AssetDataBuffer;
 	FRDGScatterUploadBuffer AssetDataUploadBuffer;
 
@@ -2528,7 +2520,7 @@ class FSceneVelocityData
 public:
 
 	/**
-	 * Must be called once per frame, even when there are multiple BeginDrawingViewports.
+	 * Must be called once per frame, even when there are multiple EndDrawingViewports.
 	 */
 	void StartFrame(FScene* Scene);
 
@@ -2827,6 +2819,7 @@ ENUM_CLASS_FLAGS(ELightDirtyFlags);
 
 enum class ELightUpdateId : uint32 
 {
+	Invalidate,
 	Transform,
 	Color,
 	MAX
@@ -2834,6 +2827,8 @@ enum class ELightUpdateId : uint32
 
 using FSceneLightInfoUpdates = TSceneUpdateCommandQueue<FLightSceneInfo, ELightDirtyFlags, ELightUpdateId>;
 using FUpdateLightCommand = FSceneLightInfoUpdates::FUpdateCommand;
+
+using FUpdateLightInvalidateGPUState = FSceneLightInfoUpdates::TPayloadBase<ELightUpdateId::Invalidate, ELightDirtyFlags::None>;
 
 struct FUpdateLightTransformParameters : public FSceneLightInfoUpdates::TPayloadBase<ELightUpdateId::Transform, ELightDirtyFlags::None>
 {
@@ -2907,12 +2902,8 @@ public:
 	FCachedPassMeshDrawList CachedDrawLists[EMeshPass::Num];
 
 #if RHI_RAYTRACING
-	FCachedRayTracingMeshCommandStorage CachedRayTracingMeshCommands;
-
 	/** Force a refresh of all cached ray tracing data in the scene (when path tracing mode changes or coarse mesh streaming for example). */
-	void RefreshRayTracingMeshCommandCache();
-	
-	void RefreshRayTracingInstances();
+	void RefreshCachedRayTracingData();
 #endif
 
 	/** Nanite shading material commands. These are stored on the scene as they are computed at FPrimitiveSceneInfo::AddToScene time. */
@@ -2936,10 +2927,11 @@ public:
 		FVector AttachmentRootPosition;
 	};
 
-	/** DoDeferredRenderUpdates_Concurrent can be called not only inside SendAllEndOfFrameUpdates so we should be able to enqueue commands also in immediate mode. */
-	bool bPrimitivesUpdateBatching = false;
-	std::atomic_int32_t PrimitiveUpdateIndex = 0;
-	TArray<FPrimitiveUpdateParams> PrimitivesUpdates;
+	struct FPrimitiveTransformUpdater : public IPrimitiveTransformUpdater
+	{
+		std::atomic_int32_t Index = 0;
+		TArray<FPrimitiveUpdateParams> Params;
+	};
 
 	/**
 	 * The following arrays are densely packed primitive data needed by various
@@ -2973,6 +2965,22 @@ public:
 #if RHI_RAYTRACING
 	/** Packed array of ray tracing primitive caching flags*/
 	TArray<ERayTracingPrimitiveFlags> PrimitiveRayTracingFlags;
+	/** Packed array of primitive ray tracing data - fits in 8 bytes */
+	struct FPrimitiveRayTracingData
+	{
+		bool bDrawInGame : 1;
+		bool bRayTracingFarField : 1;
+		bool bCastHiddenShadow : 1;
+		bool bAffectIndirectLightingWhileHidden : 1;
+		bool bIsVisibleInSceneCaptures : 1;
+		bool bIsVisibleInSceneCapturesOnly : 1;
+		bool bUsesLightingChannels : 1;
+		bool bCachedRaytracingDataDirty : 1 = true;
+		ERayTracingProxyType ProxyGeometryType;
+		Nanite::CoarseMeshStreamingHandle CoarseMeshStreamingHandle;
+		RayTracing::FGeometryGroupHandle RayTracingGeometryGroupHandle;
+	};
+	TArray<FPrimitiveRayTracingData> PrimitiveRayTracingDatas;
 	/** Packed array of ray tracing primitive group id hash indices. */
 	TArray<Experimental::FHashElementId> PrimitiveRayTracingGroupIds;
 	/** Aggregate bounds for all primitives which share a ray tracing group id. */
@@ -3175,6 +3183,8 @@ public:
 	/** Persistently-allocated ray tracing scene data. */
 	FRayTracingScene RayTracingScene;
 	FRayTracingScene HeterogeneousVolumesRayTracingScene;
+
+	FRayTracingMeshCommandStorage CachedRayTracingMeshCommands;
 	
 	// Last valid RTPSO is saved, so it could be used as fallback in future frames if background PSO compilation is enabled.
 	// This RTPSO can be used only if the only difference from previous PSO is the material hit shaders.
@@ -3219,6 +3229,9 @@ public:
 
 	/** The sky/atmosphere components of the scene. */
 	FSkyAtmosphereRenderSceneInfo* SkyAtmosphere;
+
+	/** A value representing the state of the SkyAtmosphere to know if we need to update some psecific LUTs */
+	uint32 CachedTransmittanceAndMultiScatteringLUTsVersion;
 
 	/** Used to track the order that skylights were enabled in. */
 	TArray<FSkyAtmosphereSceneProxy*> SkyAtmosphereStack;
@@ -3422,6 +3435,7 @@ public:
 	virtual void GetPrimitiveUniformShaderParameters_RenderThread(const FPrimitiveSceneInfo* PrimitiveSceneInfo, bool& bHasPrecomputedVolumetricLightmap, FMatrix& PreviousLocalToWorld, int32& SingleCaptureIndex, bool& bOutputVelocity) const override;
 	virtual void UpdateLightTransform(ULightComponent* Light) override;
 	virtual void UpdateLightColorAndBrightness(ULightComponent* Light) override;
+	virtual void UpdateLightProxy(ULightComponent* Light, TFunction<void(FLightSceneProxy*)>&& Func) override;
 	virtual void AddExponentialHeightFog(uint64 Id, const FExponentialHeightFogDynamicState& State) override;
 	virtual void RemoveExponentialHeightFog(uint64 Id) override;
 	virtual bool HasAnyExponentialHeightFog() const override;
@@ -3440,6 +3454,15 @@ public:
 	virtual void RemoveSkyAtmosphere(FSkyAtmosphereSceneProxy* SkyAtmosphereSceneProxy) override;
 	virtual FSkyAtmosphereRenderSceneInfo* GetSkyAtmosphereSceneInfo() override { return SkyAtmosphere; }
 	virtual const FSkyAtmosphereRenderSceneInfo* GetSkyAtmosphereSceneInfo() const override { return SkyAtmosphere; }
+
+	inline uint32 GetCachedTransmittanceAndMultiScatteringLUTsVersion() const
+	{
+		return CachedTransmittanceAndMultiScatteringLUTsVersion;
+	}
+	inline void SetCachedTransmittanceAndMultiScatteringLUTsVersion(uint32 NewTransmittanceAndMultiScatteringLUTsVersion)
+	{
+		CachedTransmittanceAndMultiScatteringLUTsVersion = NewTransmittanceAndMultiScatteringLUTsVersion;
+	}
 
 	virtual void AddSparseVolumeTextureViewer(FSparseVolumeTextureViewerSceneProxy* SVTV) override;
 	virtual void RemoveSparseVolumeTextureViewer(FSparseVolumeTextureViewerSceneProxy* SVTV) override;
@@ -3503,6 +3526,7 @@ public:
 			return FindLumenSceneData(View.State ? ((const FSceneViewState*)View.State)->GetShareOriginViewKey() : 0, View.GPUMask.GetFirstIndex());
 		}
 	}
+
 	virtual void AddPrimitive(FPrimitiveSceneDesc* Primitive) override;
 	virtual void RemovePrimitive(FPrimitiveSceneDesc* Primitive) override;
 	virtual void ReleasePrimitive(FPrimitiveSceneDesc* Primitive) override;
@@ -3792,6 +3816,8 @@ public:
 		return GPUSkinCacheTask;
 	}
 
+	void AddGPUSkinCacheAsyncComputeWait(FRDGBuilder& GraphBuilder) const;
+
 	void WaitForCacheMeshDrawCommandsTask()
 	{
 		CSV_SCOPED_SET_WAIT_STAT(CacheMeshDrawCommands);
@@ -3887,8 +3913,6 @@ public:
 protected:
 
 private:
-	void UpdatePrimitiveInstancesFromCompute(FPrimitiveSceneInfo* PrimitiveSceneInfo, FGPUSceneWriteDelegate&& DataWriterGPU);
-
 	template<class T> 	
 	void BatchAddPrimitivesInternal(TArrayView<T*> InPrimitives);
 
@@ -3901,8 +3925,8 @@ private:
 	template<class T> 	
 	void UpdatePrimitiveTransformInternal(T* Primitive);
 
-	virtual void StartUpdatePrimitiveTransform(int32 NumPrimitives) override;
-	virtual void FinishUpdatePrimitiveTransform() override;
+	[[nodiscard]] virtual IPrimitiveTransformUpdater* CreatePrimitiveTransformUpdater(int32 MaxPrimitives) override;
+	virtual void UpdatePrimitiveTransforms(IPrimitiveTransformUpdater* PrimitiveTransformUpdater) override;
 	
 	void RemoveViewLumenSceneData_RenderThread(FSceneViewStateInterface* ViewState);
 	void RemoveViewState_RenderThread(FSceneViewStateInterface*);
@@ -3989,6 +4013,9 @@ private:
 
 	template <typename UpdatePayloadType>
 	void UpdateLightInternal(FLightSceneProxy* LightSceneProxy, UpdatePayloadType &&InUpdatePayload);
+
+	template <typename UpdatePayloadType>
+	void UpdateLightInternal_RenderThread(FLightSceneProxy* LightSceneProxy, UpdatePayloadType&& InUpdatePayload);
 
 	/**
 	 * Update tracked scene state for cached CSM shadows

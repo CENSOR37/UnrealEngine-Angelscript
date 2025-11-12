@@ -14,6 +14,8 @@
 //  UMassApplyForceProcessor
 //----------------------------------------------------------------------//
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(MassMovementProcessors)
+
 UMassApplyForceProcessor::UMassApplyForceProcessor()
 	: EntityQuery(*this)
 {
@@ -27,6 +29,8 @@ void UMassApplyForceProcessor::ConfigureQueries(const TSharedRef<FMassEntityMana
 	EntityQuery.AddRequirement<FMassDesiredMovementFragment>(EMassFragmentAccess::ReadWrite);
 	EntityQuery.AddRequirement<FMassForceFragment>(EMassFragmentAccess::ReadWrite);
 	EntityQuery.AddTagRequirement<FMassOffLODTag>(EMassFragmentPresence::None);
+
+	EntityQuery.AddConstSharedRequirement<FMassMovementParameters>(EMassFragmentPresence::All);
 }
 
 void UMassApplyForceProcessor::Execute(FMassEntityManager& EntityManager, FMassExecutionContext& Context)
@@ -39,13 +43,16 @@ void UMassApplyForceProcessor::Execute(FMassEntityManager& EntityManager, FMassE
 		const TArrayView<FMassForceFragment> ForceList = Context.GetMutableFragmentView<FMassForceFragment>();
 		const TArrayView<FMassDesiredMovementFragment> MovementList = Context.GetMutableFragmentView<FMassDesiredMovementFragment>();
 
+		const FMassMovementParameters& MovementParams = Context.GetConstSharedFragment<FMassMovementParameters>();
+
 		for (FMassExecutionContext::FEntityIterator EntityIt = Context.CreateEntityIterator(); EntityIt; ++EntityIt)
 		{
 			FMassForceFragment& Force = ForceList[EntityIt];
 			FMassDesiredMovementFragment& DesiredMovement = MovementList[EntityIt];
 
 			// Update desired velocity from steering forces.
-			DesiredMovement.DesiredVelocity += Force.Value * DeltaTime;
+			const FVector DesiredVelocity  = DesiredMovement.DesiredVelocity + (Force.Value * DeltaTime);
+			DesiredMovement.DesiredVelocity = DesiredVelocity.GetClampedToMaxSize(MovementParams.MaxSpeed);
 
 			// Reset to zero after force is applied. Processors accumulate forces into the force fragment
 			Force.Value = FVector::ZeroVector;
@@ -59,6 +66,9 @@ void UMassApplyForceProcessor::Execute(FMassEntityManager& EntityManager, FMassE
 
 UMassApplyMovementProcessor::UMassApplyMovementProcessor()
 	: EntityQuery(*this)
+#if WITH_MASSGAMEPLAY_DEBUG
+	, DebugEntityQuery(*this)
+#endif
 {
 	ExecutionFlags = (int32)EProcessorExecutionFlags::AllNetModes;
 	ExecutionOrder.ExecuteInGroup = UE::Mass::ProcessorGroupNames::Movement;
@@ -72,6 +82,11 @@ void UMassApplyMovementProcessor::ConfigureQueries(const TSharedRef<FMassEntityM
 	EntityQuery.AddRequirement<FMassDesiredMovementFragment>(EMassFragmentAccess::ReadOnly);
 	EntityQuery.AddTagRequirement<FMassOffLODTag>(EMassFragmentPresence::None);
 	EntityQuery.AddTagRequirement<FMassCodeDrivenMovementTag>(EMassFragmentPresence::All);
+
+#if WITH_MASSGAMEPLAY_DEBUG
+	// We have a separate processor because we want the debug entity query to run always, regardless of the FMassCodeDrivenMovementTag 
+	DebugEntityQuery.AddRequirement<FMassVelocityFragment>(EMassFragmentAccess::ReadWrite);
+#endif
 }
 
 void UMassApplyMovementProcessor::Execute(FMassEntityManager& EntityManager,
@@ -102,15 +117,26 @@ void UMassApplyMovementProcessor::Execute(FMassEntityManager& EntityManager,
 			{
 				Velocity.Value = FVector::ZeroVector;
 			}
-
-			// Keep as "expected value" for next frame.
-			Velocity.DebugPreviousValue = Velocity.Value;
 #endif // WITH_MASSGAMEPLAY_DEBUG
 
 			FVector CurrentLocation = CurrentTransform.GetLocation();
 			CurrentLocation += Velocity.Value * DeltaTime;
 			CurrentTransform.SetTranslation(CurrentLocation);
-
 		}
 	});
+
+#if WITH_MASSGAMEPLAY_DEBUG
+	DebugEntityQuery.ForEachEntityChunk(Context, [this, DeltaTime](FMassExecutionContext& Context)
+	{
+		const TArrayView<FMassVelocityFragment> VelocityList = Context.GetMutableFragmentView<FMassVelocityFragment>();
+
+		for (FMassExecutionContext::FEntityIterator EntityIt = Context.CreateEntityIterator(); EntityIt; ++EntityIt)
+		{
+			FMassVelocityFragment& Velocity = VelocityList[EntityIt];
+
+			// Keep as "expected value" for next frame.
+			Velocity.DebugPreviousValue = Velocity.Value;
+		}
+	});
+#endif // WITH_MASSGAMEPLAY_DEBUG
 }

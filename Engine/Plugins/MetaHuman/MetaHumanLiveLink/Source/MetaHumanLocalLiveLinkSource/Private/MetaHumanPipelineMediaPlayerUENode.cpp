@@ -8,6 +8,10 @@
 
 #include "MediaPlayerFacade.h"
 #include "MediaBundle.h"
+#include "Modules/ModuleManager.h"
+#include "IMediaModule.h"
+#include "IMediaPlayerFactory.h"
+#include "FileMediaSource.h"
 
 namespace UE::MetaHuman::Pipeline
 {
@@ -52,6 +56,8 @@ bool FMediaPlayerUENode::Start(const TSharedPtr<FPipelineData>& InPipelineData)
 	AudioBufferSampleRate = -1;
 	AudioBufferNumChannels = -1;
 	AudioBufferDataSizePerFrame = -1;
+	AudioFrameNumber = -1;
+	AudioFrameStartTime = -1;
 
 	bool bVideoReady = !VideoPlayer;
 	bool bAudioReady = !AudioPlayer;
@@ -124,7 +130,8 @@ bool FMediaPlayerUENode::Start(const TSharedPtr<FPipelineData>& InPipelineData)
 				return false;
 			}
 
-			bIsFirstFrame = true;
+			bIsFirstVideoFrame = true;
+			bIsFirstAudioFrame = true;
 
 			return true;
 		}
@@ -154,7 +161,7 @@ bool FMediaPlayerUENode::Process(const TSharedPtr<FPipelineData>& InPipelineData
 
 	TSharedPtr<IMediaTextureSample> VideoSample;
 	TSharedPtr<IMediaAudioSample> AudioSample;
-	bool bDroppedFrame = false;
+	int32 NumDroppedFrames = 0;
 
 	{
 		MHA_CPUPROFILER_EVENT_SCOPE_STR("Get Frame");
@@ -166,7 +173,7 @@ bool FMediaPlayerUENode::Process(const TSharedPtr<FPipelineData>& InPipelineData
 				return false;
 			}
 
-			if (bIsFirstFrame && FPlatformTime::Seconds() > Start + SampleTimeout) // Only timeout on first frame - sample are not delivered if game thread is blocked
+			if (bIsFirstVideoFrame && bIsFirstAudioFrame && FPlatformTime::Seconds() > Start + SampleTimeout) // Only timeout on first frame - sample are not delivered if game thread is blocked
 			{
 				if (VideoPlayer && !VideoSample)
 				{
@@ -184,7 +191,7 @@ bool FMediaPlayerUENode::Process(const TSharedPtr<FPipelineData>& InPipelineData
 
 			if (VideoPlayer && VideoFrames->Dequeue(VideoSample) && VideoSample.IsValid())
 			{
-				if (bIsFirstFrame)
+				if (bIsFirstVideoFrame)
 				{
 					const float Rate = VideoPlayer->GetVideoTrackFrameRate(VideoTrack, VideoTrackFormat);
 
@@ -203,6 +210,8 @@ bool FMediaPlayerUENode::Process(const TSharedPtr<FPipelineData>& InPipelineData
 					}
 
 					FrameRate = FFrameRate(Numerator, Denominator);
+
+					bIsFirstVideoFrame = false;
 				}
 
 				if (bAllowFrameDropping)
@@ -211,7 +220,7 @@ bool FMediaPlayerUENode::Process(const TSharedPtr<FPipelineData>& InPipelineData
 					while (VideoFrames->Dequeue(LatestVideoSample) && LatestVideoSample.IsValid())
 					{
 						VideoSample = LatestVideoSample;
-						bDroppedFrame = true;
+						NumDroppedFrames++;
 					}
 				}
 			}
@@ -230,9 +239,25 @@ bool FMediaPlayerUENode::Process(const TSharedPtr<FPipelineData>& InPipelineData
 				// Maybe this should be a configurable parameter? but ideally I'd like to get away from using
 				// it altogether and instead get the "low latency" issues fixed and run at 100Hz.
 
-				if (bIsFirstFrame)
+				if (bIsFirstAudioFrame)
 				{
 					FrameRate = FFrameRate(50, 1);
+
+					AudioFrameNumber = 0;
+					AudioFrameStartTime = FPlatformTime::Seconds();
+
+					bIsFirstAudioFrame = false;
+				}
+
+				if (bAllowFrameDropping)
+				{
+					TSharedPtr<IMediaAudioSample> LatestAudioSample;
+					while (AudioFrames->Dequeue(LatestAudioSample) && LatestAudioSample.IsValid())
+					{
+						AudioSample = LatestAudioSample;
+						NumDroppedFrames++;
+						AudioBuffer.Reset();
+					}
 				}
 
 				if (AudioBufferDataSizePerFrame < 0)
@@ -256,16 +281,30 @@ bool FMediaPlayerUENode::Process(const TSharedPtr<FPipelineData>& InPipelineData
 				}
 			}
 
-			if ((!VideoPlayer || VideoSample) && (!AudioPlayer || (AudioBufferDataSizePerFrame > 0 && AudioBuffer.Num() >= AudioBufferDataSizePerFrame)))
+			if (VideoSample)
 			{
 				break;
+			}
+			
+			if (AudioBufferDataSizePerFrame > 0 && AudioBuffer.Num() >= AudioBufferDataSizePerFrame)
+			{
+				// Need to feed audio samples out at a steady rate. Data arrive from the mic as 40 or 50ms samples.
+				// We feed data out as 20ms samples (50Hz). Without rate limiting how those smaller
+				// samples are fed out you would get two 20ms samples in very quick succession for 
+				// every 40/50ms sample received from the mic. There is variability in when the 40/50ms samples
+				// are received. We apply as small buffer of 1.5 frames to help even this out. That number
+				// was found experimentally as the best balance of smoothness and added latency.
+				if (FPlatformTime::Seconds() > AudioFrameStartTime + ((AudioFrameNumber + 1.5) / 50.0))
+				{
+					AudioFrameNumber++;
+
+					break;
+				}
 			}
 
 			FPlatformProcess::Sleep(SampleWaitTime);
 		}
 	}
-
-	bIsFirstFrame = false;
 
 	FUEImageDataType Image;
 	FAudioDataType Audio;
@@ -320,7 +359,7 @@ bool FMediaPlayerUENode::Process(const TSharedPtr<FPipelineData>& InPipelineData
 	InPipelineData->SetData<FAudioDataType>(Pins[1], MoveTemp(Audio));
 	InPipelineData->SetData<FQualifiedFrameTime>(Pins[2], ImageSampleTime);
 	InPipelineData->SetData<FQualifiedFrameTime>(Pins[3], AudioSampleTime);
-	InPipelineData->SetData<bool>(Pins[4], bDroppedFrame);
+	InPipelineData->SetData<int32>(Pins[4], NumDroppedFrames);
 	InPipelineData->SetData<int32>(Pins[5], static_cast<uint8>(ImageSampleTimeSource));
 	InPipelineData->SetData<int32>(Pins[6], static_cast<uint8>(AudioSampleTimeSource));
 
@@ -365,6 +404,22 @@ bool FMediaPlayerUENode::Play(const FString& InVideoURL, int32 InVideoTrack, int
 			if (!VideoPlayer)
 			{
 				return false;
+			}
+			
+			if (Bundle->MediaSource && Bundle->MediaSource.IsA(UFileMediaSource::StaticClass()))
+			{
+				// Only WmfMedia backend is supported - other backends deliver the texture sample in GPU memory not the main memory we need
+				IMediaPlayerFactory* MediaFactory = FModuleManager::LoadModuleChecked<IMediaModule>("Media").GetPlayerFactory("WmfMedia");
+
+				if (MediaFactory)
+				{
+					VideoPlayer->GetPlayerFacade()->DesiredPlayerName = MediaFactory->GetPlayerName();
+				}
+				else
+				{
+					UE_LOG(LogMetaHumanLocalLiveLinkSubject, Warning, TEXT("WmfMedia not found"));
+					return false;
+				}
 			}
 		}
 		else
@@ -424,12 +479,12 @@ bool FMediaPlayerUENode::Close()
 	// Must be done in game thread
 	check(IsInGameThread());
 
-	if (VideoPlayer && VideoPlayer->IsPlaying()) // IsPlaying prevents crash when closing down on editor exit
+	if (VideoPlayer)
 	{
 		VideoPlayer->Close();
 	}
 
-	if (AudioPlayer && AudioPlayer->IsPlaying()) // IsPlaying prevents crash when closing down on editor exit
+	if (AudioPlayer)
 	{
 		AudioPlayer->Close();
 	}

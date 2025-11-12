@@ -497,7 +497,7 @@ void SMoviePipelineQueuePanel::OnSelectionChanged(const TArray<UMoviePipelineExe
 	{
 		Jobs.Append(InSelectedJobs);
 	}
-	
+
 	JobDetailsPanelWidget->SetObjects(Jobs);
 	NumSelectedJobs = InSelectedJobs.Num();
 }

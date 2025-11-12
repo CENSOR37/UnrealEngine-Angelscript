@@ -24,6 +24,11 @@
 #include "VREditorAssetContainer.h"
 #include "VRModeSettings.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(VREditorAvatarActor)
+
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+
+
 namespace VREd
 {
 	static FAutoConsoleVariable GridMovementTolerance( TEXT( "VREd.GridMovementTolerance" ), 0.1f, TEXT( "Tolerance for movement when the grid must disappear" ) );
@@ -481,3 +486,6 @@ void AVREditorAvatarActor::TickManually( const float DeltaTime )
 		}
 	}
 }
+
+
+PRAGMA_ENABLE_DEPRECATION_WARNINGS

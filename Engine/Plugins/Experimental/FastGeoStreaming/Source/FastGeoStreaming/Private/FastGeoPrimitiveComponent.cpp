@@ -61,6 +61,40 @@ FFastGeoPrimitiveComponent::FFastGeoPrimitiveComponent(int32 InComponentIndex, F
 	: Super(InComponentIndex, InType)
 	, LocalBounds(ForceInit)
 	, WorldBounds(ForceInit)
+	, Lock(MakeUnique<FRWLock>())
+{
+}
+
+FFastGeoPrimitiveComponent::FFastGeoPrimitiveComponent(const FFastGeoPrimitiveComponent& Other)
+	: FFastGeoComponent(Other)
+	, LocalTransform(Other.LocalTransform)
+	, WorldTransform(Other.WorldTransform)
+	, LocalBounds(Other.LocalBounds)
+	, WorldBounds(Other.WorldBounds)
+	, bIsVisible(Other.bIsVisible)
+	, bStaticWhenNotMoveable(Other.bStaticWhenNotMoveable)
+	, bFillCollisionUnderneathForNavmesh(Other.bFillCollisionUnderneathForNavmesh)
+	, bRasterizeAsFilledConvexVolume(Other.bRasterizeAsFilledConvexVolume)
+	, bCanEverAffectNavigation(Other.bCanEverAffectNavigation)
+	, CustomPrimitiveData(Other.CustomPrimitiveData)
+	, DetailMode(Other.DetailMode)
+	, bHasCustomNavigableGeometry(Other.bHasCustomNavigableGeometry)
+	, BodyInstance(Other.BodyInstance)
+	, RuntimeVirtualTextures(Other.RuntimeVirtualTextures)
+	, BodyInstanceOwner()
+	, PrimitiveSceneData()
+	, AsyncTermBodyPayload()
+	, ProxyState(EProxyCreationState::None)
+	, bRenderStateDirty(false)
+#if !WITH_EDITOR && UE_WITH_PSO_PRECACHING
+	, MaterialPSOPrecacheRequestIDs()
+	, LatestPSOPrecacheJobSetCompleted(0)
+	, LatestPSOPrecacheJobSet(0)
+	, bPSOPrecacheCalled(false)
+	, bPSOPrecacheRequired(false)
+	, PSOPrecacheRequestPriority(EPSOPrecachePriority::Medium)
+#endif
+	, Lock(MakeUnique<FRWLock>())
 {
 }
 
@@ -288,7 +322,7 @@ void FFastGeoPrimitiveComponent::InitializeSceneProxyDescDynamicProperties()
 	static FName NAME_FastGeoPrimitiveComponent(TEXT("FastGeoPrimitiveComponent"));
 	SceneProxyDesc.MeshDrawCommandStatsCategory = NAME_FastGeoPrimitiveComponent;
 #endif
-	check(SceneProxyDesc.bIsInstancedStaticMesh == this->IsA<FFastGeoInstancedStaticMeshComponent>());
+	check(SceneProxyDesc.bIsInstancedStaticMesh == (this->IsA<FFastGeoInstancedStaticMeshComponent>() || this->IsA<FFastGeoProceduralISMComponent>()));
 	UpdateVisibility();
 }
 
@@ -312,7 +346,7 @@ FPrimitiveSceneDesc FFastGeoPrimitiveComponent::BuildSceneDesc()
 
 void FFastGeoPrimitiveComponent::CreateRenderState(FRegisterComponentContext* Context)
 {
-	FWriteScopeLock WriteLock(Lock.Get());
+	FWriteScopeLock WriteLock(*Lock.Get());
 	ProxyState = EProxyCreationState::Creating;
 	bRenderStateDirty = false;
 
@@ -375,7 +409,7 @@ void FFastGeoPrimitiveComponent::FFastGeoDestroyRenderStateContext::DestroyProxy
 
 void FFastGeoPrimitiveComponent::DestroyRenderState(FFastGeoDestroyRenderStateContext* Context)
 {
-	FWriteScopeLock WriteLock(Lock.Get());
+	FWriteScopeLock WriteLock(*Lock.Get());
 	if (GetSceneProxy())
 	{
 		check(ProxyState == EProxyCreationState::Created);
@@ -664,7 +698,7 @@ void FFastGeoPrimitiveComponent::SetupPrecachePSOParams(FPSOPrecacheParams& Para
 	GetUsedMaterials(UsedMaterials);
 	for (const UMaterialInterface* MaterialInterface : UsedMaterials)
 	{
-		if (MaterialInterface && MaterialInterface->IsUsingWorldPositionOffset_Concurrent(GMaxRHIFeatureLevel))
+		if (MaterialInterface && MaterialInterface->IsUsingWorldPositionOffset_Concurrent(GMaxRHIShaderPlatform))
 		{
 			Params.bAnyMaterialHasWorldPositionOffset = true;
 			break;
@@ -823,9 +857,15 @@ ECollisionResponse FFastGeoPrimitiveComponent::GetCollisionResponseToChannel(ECo
 	return BodyInstance.GetResponseToChannel(Channel);
 }
 
+// Deprecated in 5.7
 FPrimitiveMaterialPropertyDescriptor FFastGeoPrimitiveComponent::GetUsedMaterialPropertyDesc(ERHIFeatureLevel::Type FeatureLevel) const
 {
-	return FPrimitiveComponentHelper::GetUsedMaterialPropertyDesc(*this, FeatureLevel);
+	return GetUsedMaterialPropertyDesc(GetFeatureLevelShaderPlatform_Checked(FeatureLevel));
+}
+
+FPrimitiveMaterialPropertyDescriptor FFastGeoPrimitiveComponent::GetUsedMaterialPropertyDesc(EShaderPlatform InShaderPlatform) const
+{
+	return FPrimitiveComponentHelper::GetUsedMaterialPropertyDesc(*this, InShaderPlatform);
 }
 
 const FName FFastGeoPhysicsBodyInstanceOwner::NAME_FastGeoPhysicsBodyInstanceOwner = TEXT("FastGeoPhysicsBodyInstanceOwner");

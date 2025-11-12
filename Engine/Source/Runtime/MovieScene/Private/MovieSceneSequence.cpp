@@ -263,14 +263,15 @@ void UMovieSceneSequence::OptimizeForCook()
 	}
 
 	// Go through object bindings.
-	for (int32 ObjectBindingIndex = 0; ObjectBindingIndex < MovieScene->GetBindings().Num(); )
+	const TArray<FMovieSceneBinding>& Bindings = ((const UMovieScene*)MovieScene)->GetBindings();
+	for (int32 ObjectBindingIndex = 0; ObjectBindingIndex < Bindings.Num(); )
 	{
 		bool bRemoveObject = false;
 
 		// First, see if we need to remove the object.
-		for (int32 TrackIndex = 0; TrackIndex < MovieScene->GetBindings()[ObjectBindingIndex].GetTracks().Num(); ++TrackIndex)
+		for (int32 TrackIndex = 0; TrackIndex < Bindings[ObjectBindingIndex].GetTracks().Num(); ++TrackIndex)
 		{
-			UMovieSceneTrack* Track = MovieScene->GetBindings()[ObjectBindingIndex].GetTracks()[TrackIndex];
+			UMovieSceneTrack* Track = Bindings[ObjectBindingIndex].GetTracks()[TrackIndex];
 			if (Track && Track->GetCookOptimizationFlags() == ECookOptimizationFlags::RemoveObject)
 			{
 				bRemoveObject = true;
@@ -279,9 +280,9 @@ void UMovieSceneSequence::OptimizeForCook()
 		}
 
 		// Then, remove any appropriate tracks, or all tracks if we decided to remove the object altogether.
-		for (int32 TrackIndex = 0; TrackIndex < MovieScene->GetBindings()[ObjectBindingIndex].GetTracks().Num(); )
+		for (int32 TrackIndex = 0; TrackIndex < Bindings[ObjectBindingIndex].GetTracks().Num(); )
 		{
-			UMovieSceneTrack* Track = MovieScene->GetBindings()[ObjectBindingIndex].GetTracks()[TrackIndex];
+			UMovieSceneTrack* Track = Bindings[ObjectBindingIndex].GetTracks()[TrackIndex];
 			if (Track && (Track->GetCookOptimizationFlags() == ECookOptimizationFlags::RemoveTrack || bRemoveObject))
 			{
 				Track->RemoveForCook();
@@ -294,9 +295,9 @@ void UMovieSceneSequence::OptimizeForCook()
 
 		// Go through the tracks again and look at sections.
 		// Once again, we recurse into sub-sequences if needed (see previous comment).
-		for (int32 TrackIndex = 0; TrackIndex < MovieScene->GetBindings()[ObjectBindingIndex].GetTracks().Num(); ++TrackIndex)
+		for (int32 TrackIndex = 0; TrackIndex < Bindings[ObjectBindingIndex].GetTracks().Num(); ++TrackIndex)
 		{
-			UMovieSceneTrack* Track = MovieScene->GetBindings()[ObjectBindingIndex].GetTracks()[TrackIndex];
+			UMovieSceneTrack* Track = Bindings[ObjectBindingIndex].GetTracks()[TrackIndex];
 			if (Track)
 			{
 				for (int32 SectionIndex = 0; SectionIndex < Track->GetAllSections().Num(); )
@@ -323,8 +324,9 @@ void UMovieSceneSequence::OptimizeForCook()
 		
 		if (bRemoveObject)
 		{
-			UE_LOG(LogMovieScene, Display, TEXT("Removing muted object: %s from: %s"), *MovieScene->GetBindings()[ObjectBindingIndex].GetName(), *GetPathName());
-			FGuid GuidToRemove = MovieScene->GetBindings()[ObjectBindingIndex].GetObjectGuid();
+			FGuid GuidToRemove = Bindings[ObjectBindingIndex].GetObjectGuid();
+			FText ObjectDisplayName = MovieScene->GetObjectDisplayName(GuidToRemove);
+			UE_LOG(LogMovieScene, Display, TEXT("Removing muted object: %s from: %s"), *ObjectDisplayName.ToString(), *GetPathName());
 			MovieScene->RemoveSpawnable(GuidToRemove);
 			MovieScene->RemovePossessable(GuidToRemove);
 		}
@@ -388,10 +390,14 @@ FMovieSceneObjectBindingID UMovieSceneSequence::FindBindingByTag(FName InBinding
 
 const TArray<FMovieSceneObjectBindingID>& UMovieSceneSequence::FindBindingsByTag(FName InBindingName) const
 {
-	const FMovieSceneObjectBindingIDs* BindingIDs = GetMovieScene()->AllTaggedBindings().Find(InBindingName);
-	if (BindingIDs)
+	const UMovieScene* MovieScene = GetMovieScene();
+	if (MovieScene)
 	{
-		return BindingIDs->IDs;
+		const FMovieSceneObjectBindingIDs* BindingIDs = MovieScene->AllTaggedBindings().Find(InBindingName);
+		if (BindingIDs)
+		{
+			return BindingIDs->IDs;
+		}
 	}
 
 	static TArray<FMovieSceneObjectBindingID> EmptyBindings;
@@ -432,3 +438,12 @@ bool UMovieSceneSequence::IsFilterSupported(const FString& InFilterName) const
 }
 
 #endif
+
+bool UMovieSceneSequence::IsSubSequenceCompatible(const UMovieSceneSequence& SubSequence) const
+{
+	if (IsCompatibleSubSequence(SubSequence))
+	{
+		return SubSequence.IsCompatibleAsSubSequence(*this);
+	}
+	return false;
+}

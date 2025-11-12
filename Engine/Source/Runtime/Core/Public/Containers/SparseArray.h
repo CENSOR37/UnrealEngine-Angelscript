@@ -17,7 +17,8 @@
 #include "Serialization/MemoryImageWriter.h"
 #include "Containers/UnrealString.h"
 #include "Misc/IntrusiveUnsetOptionalState.h"
-
+#include "Traits/IsTriviallyRelocatable.h"
+#include <initializer_list>
 
 #if UE_BUILD_SHIPPING || UE_BUILD_TEST
 	#define TSPARSEARRAY_RANGED_FOR_CHECKS 0
@@ -59,49 +60,37 @@ union TSparseArrayElementOrFreeListLink
 
 DECLARE_TEMPLATE_INTRINSIC_TYPE_LAYOUT(template<typename ElementType>, TSparseArrayElementOrFreeListLink<ElementType>);
 
-template <typename AllocatorType, typename InDerivedType = void>
-class TScriptSparseArray;
-
-/**
- * A dynamically sized array where element indices aren't necessarily contiguous.  Memory is allocated for all 
- * elements in the array's index range, so it doesn't save memory; but it does allow O(1) element removal that 
- * doesn't invalidate the indices of subsequent elements.  It uses TArray to store the elements, and a TBitArray
- * to store whether each element index is allocated (for fast iteration over allocated elements).
- *
- **/
-template<typename InElementType,typename Allocator /*= FDefaultSparseArrayAllocator */>
-class TSparseArray
+template<size_t SizeOfElementType, size_t AlignOfElementType, typename Allocator>
+class TSparseArrayBase
 {
-	using ElementType = InElementType;
-
-	template <typename, typename>
-	friend class TScriptSparseArray;
-
-public:
-	/** Destructor. */
-	~TSparseArray()
-	{
-		// Destruct the elements in the array.
-		Empty();
-	}
-
-	/////////////////////////////////////////////////////
-	// Start - intrusive TOptional<TSparseArray> state //
-	/////////////////////////////////////////////////////
-	constexpr static bool bHasIntrusiveUnsetOptionalState = true;
-	using IntrusiveUnsetOptionalStateType = TSparseArray;
-
-	[[nodiscard]] explicit TSparseArray(FIntrusiveUnsetOptionalState Tag)
+protected:
+	[[nodiscard]] explicit TSparseArrayBase(FIntrusiveUnsetOptionalState Tag)
 		: Data(Tag)
 	{
 	}
-	[[nodiscard]] bool operator==(FIntrusiveUnsetOptionalState Tag) const
+
+	/** Default constructor. */
+	[[nodiscard]] constexpr TSparseArrayBase()
+		: FirstFreeIndex(-1)
+		, NumFreeIndices(0)
 	{
-		return Data == Tag;
 	}
-	///////////////////////////////////////////////////
-	// End - intrusive TOptional<TSparseArray> state //
-	///////////////////////////////////////////////////
+
+	/** Explicitly consteval constructor. */
+	[[nodiscard]] explicit consteval TSparseArrayBase(EConstEval)
+		: Data(ConstEval)
+		, AllocationFlags(ConstEval)
+		, FirstFreeIndex(-1)
+		, NumFreeIndices(0)
+	{
+	}
+
+	/** Copy constructor. */
+	[[nodiscard]] TSparseArrayBase(const TSparseArrayBase& InCopy)
+		: FirstFreeIndex(-1)
+		, NumFreeIndices(0)
+	{
+	}
 
 	/** Marks an index as allocated, and returns information about the allocation. */
 	FSparseArrayAllocationInfo AllocateIndex(int32 Index)
@@ -151,22 +140,6 @@ public:
 		return AllocateIndex(Index);
 	}
 
-	/** Adds an element to the array. */
-	int32 Add(const ElementType& Element)
-	{
-		FSparseArrayAllocationInfo Allocation = AddUninitialized();
-		new(Allocation) ElementType(Element);
-		return Allocation.Index;
-	}
-
-	/** Adds an element to the array. */
-	int32 Add(ElementType&& Element)
-	{
-		FSparseArrayAllocationInfo Allocation = AddUninitialized();
-		new(Allocation) ElementType(MoveTemp(Element));
-		return Allocation.Index;
-	}
-
 	FSparseArrayAllocationInfo AddUninitializedAtLowestFreeIndex(int32& LowestFreeIndexSearchStart)
 	{
 		FElementOrFreeListLink* DataPtr;
@@ -214,154 +187,6 @@ public:
 		return Result;
 	}
 
-	/** 
-	 * Add an element at the lowest free index, instead of the last freed index. 
-	 * This requires a search which can be accelerated with LowestFreeIndexSearchStart.
-	 */
-	UE_DEPRECATED(4.26, "AddAtLowestFreeIndex API is deprecated; please use EmplaceAtLowestFreeIndex instead.")
-	int32 AddAtLowestFreeIndex(const ElementType& Element, int32& LowestFreeIndexSearchStart)
-	{
-		FSparseArrayAllocationInfo Allocation = AddUninitializedAtLowestFreeIndex(LowestFreeIndexSearchStart);
-		new(Allocation) ElementType(Element);
-		return Allocation.Index;
-	}
-
-	/**
-	 * Constructs a new item at the last freed index of the array.
-	 *
-	 * @param Args	The arguments to forward to the constructor of the new item.
-	 * @return		Index to the new item
-	 */
-	template <typename... ArgsType>
-	FORCEINLINE int32 Emplace(ArgsType&&... Args)
-	{
-		FSparseArrayAllocationInfo Allocation = AddUninitialized();
-		new(Allocation) ElementType(Forward<ArgsType>(Args)...);
-		return Allocation.Index;
-	}
-
-	/**
-	 * Constructs a new item at the lowest free index of the array.
-	 * This requires a search which can be accelerated with LowestFreeIndexSearchStart.
-	 *
-	 * @param LowestFreeIndexSearchStart	Where to start the search for a free index.
-	 * @param Args							The arguments to forward to the constructor of the new item.
-	 * @return								Index to the new item
-	 */
-	template <typename... ArgsType>
-	FORCEINLINE int32 EmplaceAtLowestFreeIndex(int32& LowestFreeIndexSearchStart, ArgsType&&... Args)
-	{
-		FSparseArrayAllocationInfo Allocation = AddUninitializedAtLowestFreeIndex(LowestFreeIndexSearchStart);
-		new(Allocation) ElementType(Forward<ArgsType>(Args)...);
-		return Allocation.Index;
-	}
-
-	/**
-	 * Constructs a new item at a given index of the array.
-	 *
-	 * @param Index							Index at which the new allocation will be done
-	 * @param Args							The arguments to forward to the constructor of the new item.
-	 * @return								Index to the new item
-	 */
-	template <typename... ArgsType>
-	FORCEINLINE int32 EmplaceAt(int32 Index, ArgsType&&... Args)
-	{
-		FSparseArrayAllocationInfo Allocation;
-		if(!AllocationFlags.IsValidIndex(Index) || !AllocationFlags[Index])
-		{
-			Allocation = InsertUninitialized(Index);
-		}
-		else
-		{
-			Allocation.Index = Index;
-			Allocation.Pointer = &((FElementOrFreeListLink*)Data.GetData())[Allocation.Index].ElementData;
-		}
-
-		new(Allocation) ElementType(Forward<ArgsType>(Args)...);
-		return Allocation.Index;
-	}
-
-	/**
-	 * Allocates space for an element in the array at a given index.  The element is not initialized, and you must use the corresponding placement new operator
-	 * to construct the element in the allocated memory.
-	 */
-	FSparseArrayAllocationInfo InsertUninitialized(int32 Index)
-	{
-		FElementOrFreeListLink* DataPtr;
-
-		// Enlarge the array to include the given index.
-		if(Index >= Data.Num())
-		{
-			Data.AddUninitialized(Index + 1 - Data.Num());
-
-			// Defer getting the data pointer until after a possible reallocation
-			DataPtr = (FElementOrFreeListLink*)Data.GetData();
-
-			while(AllocationFlags.Num() < Data.Num())
-			{
-				const int32 FreeIndex = AllocationFlags.Num();
-				DataPtr[FreeIndex].PrevFreeIndex = -1;
-				DataPtr[FreeIndex].NextFreeIndex = FirstFreeIndex;
-				if(NumFreeIndices)
-				{
-					DataPtr[FirstFreeIndex].PrevFreeIndex = FreeIndex;
-				}
-				FirstFreeIndex = FreeIndex;
-				verify(AllocationFlags.Add(false) == FreeIndex);
-				++NumFreeIndices;
-			};
-		}
-		else
-		{
-			DataPtr = (FElementOrFreeListLink*)Data.GetData();
-		}
-
-		// Verify that the specified index is free.
-		check(!AllocationFlags[Index]);
-
-		// Remove the index from the list of free elements.
-		--NumFreeIndices;
-		const int32 PrevFreeIndex = DataPtr[Index].PrevFreeIndex;
-		const int32 NextFreeIndex = DataPtr[Index].NextFreeIndex;
-		if(PrevFreeIndex != -1)
-		{
-			DataPtr[PrevFreeIndex].NextFreeIndex = NextFreeIndex;
-		}
-		else
-		{
-			FirstFreeIndex = NextFreeIndex;
-		}
-		if(NextFreeIndex != -1)
-		{
-			DataPtr[NextFreeIndex].PrevFreeIndex = PrevFreeIndex;
-		}
-
-		return AllocateIndex(Index);
-	}
-
-	/**
-	 * Inserts an element to the array.
-	 */
-	void Insert(int32 Index,typename TTypeTraits<ElementType>::ConstInitType Element)
-	{
-		new(InsertUninitialized(Index)) ElementType(Element);
-	}
-
-	/** Removes Count elements from the array, starting from Index. */
-	void RemoveAt(int32 Index,int32 Count = 1)
-	{
-		if constexpr (!std::is_trivially_destructible_v<ElementType>)
-		{
-			FElementOrFreeListLink* DataPtr = (FElementOrFreeListLink*)Data.GetData();
-			for (int32 It = Index, ItCount = Count; ItCount; ++It, --ItCount)
-			{
-				((ElementType&)DataPtr[It].ElementData).~ElementType();
-			}
-		}
-
-		RemoveAtUninitialized(Index, Count);
-	}
-
 	/** Removes Count elements from the array, starting from Index, without destructing them. */
 	void RemoveAtUninitialized(int32 Index,int32 Count = 1)
 	{
@@ -387,56 +212,13 @@ public:
 	}
 
 	/**
-	 * Removes all elements from the array, potentially leaving space allocated for an expected number of elements about to be added.
-	 * @param ExpectedNumElements - The expected number of elements about to be added.
-	 */
-	void Empty(int32 ExpectedNumElements = 0)
-	{
-		// Destruct the allocated elements.
-		if constexpr (!std::is_trivially_destructible_v<ElementType>)
-		{
-			for (TIterator It(*this); It; ++It)
-			{
-				ElementType& Element = *It;
-				Element.~ElementType();
-			}
-		}
-
-		// Free the allocated elements.
-		Data.Empty(ExpectedNumElements);
-		FirstFreeIndex = -1;
-		NumFreeIndices = 0;
-		AllocationFlags.Empty(ExpectedNumElements);
-	}
-
-	/** Empties the array, but keep its allocated memory as slack. */
-	void Reset()
-	{
-		// Destruct the allocated elements.
-		if constexpr (!std::is_trivially_destructible_v<ElementType>)
-		{
-			for (TIterator It(*this); It; ++It)
-			{
-				ElementType& Element = *It;
-				Element.~ElementType();
-			}
-		}
-
-		// Free the allocated elements.
-		Data.Reset();
-		FirstFreeIndex = -1;
-		NumFreeIndices = 0;
-		AllocationFlags.Reset();
-	}
-
-	/**
 	 * Preallocates enough memory to contain the specified number of elements.
 	 *
 	 * @param	ExpectedNumElements		the total number of elements that the array will have
 	 */
 	void Reserve(int32 ExpectedNumElements)
 	{
-		if ( ExpectedNumElements > Data.Num() )
+		if (ExpectedNumElements > Data.Num())
 		{
 			const int32 ElementsToAdd = ExpectedNumElements - Data.Num();
 
@@ -447,9 +229,9 @@ public:
 			FElementOrFreeListLink* DataPtr = (FElementOrFreeListLink*)Data.GetData();
 
 			// now mark the new elements as free
-			for ( int32 FreeIndex = ExpectedNumElements - 1; FreeIndex >= ElementIndex; --FreeIndex )
+			for (int32 FreeIndex = ExpectedNumElements - 1; FreeIndex >= ElementIndex; --FreeIndex)
 			{
-				if(NumFreeIndices)
+				if (NumFreeIndices)
 				{
 					DataPtr[FirstFreeIndex].PrevFreeIndex = FreeIndex;
 				}
@@ -477,25 +259,25 @@ public:
 		int32 MaxAllocatedIndex = AllocationFlags.FindLast(true);
 
 		const int32 FirstIndexToRemove = MaxAllocatedIndex + 1;
-		if(FirstIndexToRemove < Data.Num())
+		if (FirstIndexToRemove < Data.Num())
 		{
-			if(NumFreeIndices > 0)
+			if (NumFreeIndices > 0)
 			{
 				FElementOrFreeListLink* DataPtr = (FElementOrFreeListLink*)Data.GetData();
 
 				// Look for elements in the free list that are in the memory to be freed.
 				int32 FreeIndex = FirstFreeIndex;
-				while(FreeIndex != INDEX_NONE)
+				while (FreeIndex != INDEX_NONE)
 				{
-					if(FreeIndex >= FirstIndexToRemove)
+					if (FreeIndex >= FirstIndexToRemove)
 					{
 						const int32 PrevFreeIndex = DataPtr[FreeIndex].PrevFreeIndex;
 						const int32 NextFreeIndex = DataPtr[FreeIndex].NextFreeIndex;
-						if(NextFreeIndex != -1)
+						if (NextFreeIndex != -1)
 						{
 							DataPtr[NextFreeIndex].PrevFreeIndex = PrevFreeIndex;
 						}
-						if(PrevFreeIndex != -1)
+						if (PrevFreeIndex != -1)
 						{
 							DataPtr[PrevFreeIndex].NextFreeIndex = NextFreeIndex;
 						}
@@ -516,11 +298,113 @@ public:
 
 			// Truncate unallocated elements at the end of the data array.
 			Data.RemoveAt(FirstIndexToRemove, Data.Num() - FirstIndexToRemove, EAllowShrinking::No);
-			AllocationFlags.RemoveAt(FirstIndexToRemove,AllocationFlags.Num() - FirstIndexToRemove);
+			AllocationFlags.RemoveAt(FirstIndexToRemove, AllocationFlags.Num() - FirstIndexToRemove);
 		}
 
 		// Shrink the data array.
 		Data.Shrink();
+	}
+
+	/**
+	* Sort the free element list so that subsequent allocations will occur in the lowest available
+	* position resulting in tighter packing without moving any existing items. This also means
+	* that assigned indices no longer depend on the order in which old items were removed, making
+	* it easier to use the container when determinism is required (without a container reset).
+	*
+	* E.g., call SortFreeList() each frame to make the container assign the same indices when we
+	* perform the following operations:
+	*	Frame1: Add(A) -> [0]; Add(B) -> [1]; Remove(A); Remove(B); (Free list is now {[1],[0],...})
+	*	Frame2: Add(A) -> [1]; Add(B) -> [0]; Remove(A); Remove(B); (Free list is now {[0],[1],...})
+	*
+	* NOTE: This is operation is currently O(N) with N = GetMaxIndex(). This could be improved for
+	* large mostly-full arrays if necessary.
+	*/
+	void SortFreeList()
+	{
+		FElementOrFreeListLink* DataPtr = (FElementOrFreeListLink*)Data.GetData();
+		int32 CurrentHeadIndex = INDEX_NONE;
+		int32 NumFreeIndicesProcessed = 0;
+
+		// Reverse iteration to build the list from low to high indices
+		for (int32 Index = Data.Num() - 1; NumFreeIndicesProcessed < NumFreeIndices; --Index)
+		{
+			// If we have an unused element, add it to the free list
+			if (!IsValidIndex(Index))
+			{
+				DataPtr[Index].PrevFreeIndex = INDEX_NONE;
+				DataPtr[Index].NextFreeIndex = INDEX_NONE;
+
+				if (CurrentHeadIndex != INDEX_NONE)
+				{
+					DataPtr[CurrentHeadIndex].PrevFreeIndex = Index;
+					DataPtr[Index].NextFreeIndex = CurrentHeadIndex;
+				}
+
+				CurrentHeadIndex = Index;
+				++NumFreeIndicesProcessed;
+			}
+		}
+
+		// Set up the new head
+		FirstFreeIndex = CurrentHeadIndex;
+	}
+
+	/**
+	 * Allocates space for an element in the array at a given index.  The element is not initialized, and you must use the corresponding placement new operator
+	 * to construct the element in the allocated memory.
+	 */
+	FSparseArrayAllocationInfo InsertUninitialized(int32 Index)
+	{
+		FElementOrFreeListLink* DataPtr;
+
+		// Enlarge the array to include the given index.
+		if (Index >= Data.Num())
+		{
+			Data.AddUninitialized(Index + 1 - Data.Num());
+
+			// Defer getting the data pointer until after a possible reallocation
+			DataPtr = (FElementOrFreeListLink*)Data.GetData();
+
+			while (AllocationFlags.Num() < Data.Num())
+			{
+				const int32 FreeIndex = AllocationFlags.Num();
+				DataPtr[FreeIndex].PrevFreeIndex = -1;
+				DataPtr[FreeIndex].NextFreeIndex = FirstFreeIndex;
+				if (NumFreeIndices)
+				{
+					DataPtr[FirstFreeIndex].PrevFreeIndex = FreeIndex;
+				}
+				FirstFreeIndex = FreeIndex;
+				verify(AllocationFlags.Add(false) == FreeIndex);
+				++NumFreeIndices;
+			};
+		}
+		else
+		{
+			DataPtr = (FElementOrFreeListLink*)Data.GetData();
+		}
+
+		// Verify that the specified index is free.
+		check(!AllocationFlags[Index]);
+
+		// Remove the index from the list of free elements.
+		--NumFreeIndices;
+		const int32 PrevFreeIndex = DataPtr[Index].PrevFreeIndex;
+		const int32 NextFreeIndex = DataPtr[Index].NextFreeIndex;
+		if (PrevFreeIndex != -1)
+		{
+			DataPtr[PrevFreeIndex].NextFreeIndex = NextFreeIndex;
+		}
+		else
+		{
+			FirstFreeIndex = NextFreeIndex;
+		}
+		if (NextFreeIndex != -1)
+		{
+			DataPtr[NextFreeIndex].PrevFreeIndex = PrevFreeIndex;
+		}
+
+		return AllocateIndex(Index);
 	}
 
 	/** Compacts the allocated elements into a contiguous index range. */
@@ -572,6 +456,247 @@ public:
 
 		return bResult;
 	}
+
+	[[nodiscard]] int32 GetMaxIndex() const
+	{
+		return Data.Num();
+	}
+
+	[[nodiscard]] bool IsEmpty() const
+	{
+		return Data.Num() == NumFreeIndices;
+	}
+
+	[[nodiscard]] int32 Num() const
+	{
+		return Data.Num() - NumFreeIndices;
+	}
+
+	/** @return The number of elements the array can hold before reallocation. */
+	[[nodiscard]] int32 Max() const
+	{
+		return Data.Max();
+	}
+
+	[[nodiscard]] bool IsValidIndex(int32 Index) const
+	{
+		return AllocationFlags.IsValidIndex(Index) && AllocationFlags[Index];
+	}
+
+	[[nodiscard]] bool IsAllocated(int32 Index) const
+	{
+		return AllocationFlags[Index];
+	}
+
+	/**
+	 * The element type stored is only indirectly related to the element type requested, to avoid instantiating TArray redundantly for
+	 * compatible types.
+	 */
+	typedef TSparseArrayElementOrFreeListLink<
+		TAlignedBytes<SizeOfElementType, AlignOfElementType>
+		> FElementOrFreeListLink;
+
+	typedef TArray<FElementOrFreeListLink, typename Allocator::ElementAllocator> DataType;
+	DataType Data;
+
+	typedef TBitArray<typename Allocator::BitArrayAllocator> AllocationBitArrayType;
+	AllocationBitArrayType AllocationFlags;
+
+	/** The index of an unallocated element in the array that currently contains the head of the linked list of free elements. */
+	int32 FirstFreeIndex = -1;
+
+	/** The number of elements in the free list. */
+	int32 NumFreeIndices = 0;
+};
+
+template <typename AllocatorType, typename InDerivedType = void>
+class TScriptSparseArray;
+
+/**
+ * A dynamically sized array where element indices aren't necessarily contiguous.  Memory is allocated for all
+ * elements in the array's index range, so it doesn't save memory; but it does allow O(1) element removal that
+ * doesn't invalidate the indices of subsequent elements.  It uses TArray to store the elements, and a TBitArray
+ * to store whether each element index is allocated (for fast iteration over allocated elements).
+ *
+ **/
+template<typename InElementType, typename Allocator /*= FDefaultSparseArrayAllocator */>
+class TSparseArray : public TSparseArrayBase<sizeof(InElementType), alignof(InElementType), Allocator>
+{
+	using SuperType = TSparseArrayBase<sizeof(InElementType), alignof(InElementType), Allocator>;
+	using ElementType = InElementType;
+
+	template <typename, typename>
+	friend class TScriptSparseArray;
+
+public:
+	/** Destructor. */
+	~TSparseArray()
+	{
+		UE_STATIC_ASSERT_WARN(TIsTriviallyRelocatable_V<InElementType>, "TArray can only be used with trivially relocatable types");
+
+		// Destruct the elements in the array.
+		Empty();
+	}
+
+	/////////////////////////////////////////////////////
+	// Start - intrusive TOptional<TSparseArray> state //
+	/////////////////////////////////////////////////////
+	constexpr static bool bHasIntrusiveUnsetOptionalState = true;
+	using IntrusiveUnsetOptionalStateType = TSparseArray;
+
+	[[nodiscard]] explicit TSparseArray(FIntrusiveUnsetOptionalState Tag)
+		: SuperType(Tag)
+	{
+	}
+
+	[[nodiscard]] bool operator==(FIntrusiveUnsetOptionalState Tag) const
+	{
+		return Data == Tag;
+	}
+	///////////////////////////////////////////////////
+	// End - intrusive TOptional<TSparseArray> state //
+	///////////////////////////////////////////////////
+
+	using SuperType::AllocateIndex;
+	using SuperType::AddUninitialized;
+
+	/** Adds an element to the array. */
+	int32 Add(const ElementType& Element)
+	{
+		FSparseArrayAllocationInfo Allocation = AddUninitialized();
+		new(Allocation) ElementType(Element);
+		return Allocation.Index;
+	}
+
+	/** Adds an element to the array. */
+	int32 Add(ElementType&& Element)
+	{
+		FSparseArrayAllocationInfo Allocation = AddUninitialized();
+		new(Allocation) ElementType(MoveTemp(Element));
+		return Allocation.Index;
+	}
+
+	using SuperType::AddUninitializedAtLowestFreeIndex;
+
+	/**
+	 * Constructs a new item at the last freed index of the array.
+	 *
+	 * @param Args	The arguments to forward to the constructor of the new item.
+	 * @return		Index to the new item
+	 */
+	template <typename... ArgsType>
+	inline int32 Emplace(ArgsType&&... Args)
+	{
+		FSparseArrayAllocationInfo Allocation = AddUninitialized();
+		new(Allocation) ElementType(Forward<ArgsType>(Args)...);
+		return Allocation.Index;
+	}
+
+	/**
+	 * Constructs a new item at the lowest free index of the array.
+	 * This requires a search which can be accelerated with LowestFreeIndexSearchStart.
+	 *
+	 * @param LowestFreeIndexSearchStart	Where to start the search for a free index.
+	 * @param Args							The arguments to forward to the constructor of the new item.
+	 * @return								Index to the new item
+	 */
+	template <typename... ArgsType>
+	inline int32 EmplaceAtLowestFreeIndex(int32& LowestFreeIndexSearchStart, ArgsType&&... Args)
+	{
+		FSparseArrayAllocationInfo Allocation = AddUninitializedAtLowestFreeIndex(LowestFreeIndexSearchStart);
+		new(Allocation) ElementType(Forward<ArgsType>(Args)...);
+		return Allocation.Index;
+	}
+
+	/**
+	 * Constructs a new item at a given index of the array.
+	 *
+	 * @param Index							Index at which the new allocation will be done
+	 * @param Args							The arguments to forward to the constructor of the new item.
+	 * @return								Index to the new item
+	 */
+	template <typename... ArgsType>
+	inline int32 EmplaceAt(int32 Index, ArgsType&&... Args)
+	{
+		FSparseArrayAllocationInfo Allocation;
+		if(!AllocationFlags.IsValidIndex(Index) || !AllocationFlags[Index])
+		{
+			Allocation = InsertUninitialized(Index);
+		}
+		else
+		{
+			FElementOrFreeListLink* Elem = (FElementOrFreeListLink*)Data.GetData() + Index;
+			((ElementType&)Elem->ElementData).~ElementType();
+
+			Allocation.Index = Index;
+			Allocation.Pointer = &Elem->ElementData;
+		}
+
+		new(Allocation) ElementType(Forward<ArgsType>(Args)...);
+		return Allocation.Index;
+	}
+
+	using SuperType::InsertUninitialized;
+
+	/**
+	 * Inserts an element to the array.
+	 */
+	void Insert(int32 Index,typename TTypeTraits<ElementType>::ConstInitType Element)
+	{
+		new(InsertUninitialized(Index)) ElementType(Element);
+	}
+
+	/** Removes Count elements from the array, starting from Index. */
+	void RemoveAt(int32 Index,int32 Count = 1)
+	{
+		if constexpr (!std::is_trivially_destructible_v<ElementType>)
+		{
+			DestroyElements(Index, Count);
+		}
+
+		RemoveAtUninitialized(Index, Count);
+	}
+
+	using SuperType::RemoveAtUninitialized;
+
+	/**
+	 * Removes all elements from the array, potentially leaving space allocated for an expected number of elements about to be added.
+	 * @param ExpectedNumElements - The expected number of elements about to be added.
+	 */
+	void Empty(int32 ExpectedNumElements = 0)
+	{
+		// Destruct the allocated elements.
+		if constexpr (!std::is_trivially_destructible_v<ElementType>)
+		{
+			DestroyElements();
+		}
+
+		// Free the allocated elements.
+		Data.Empty(ExpectedNumElements);
+		FirstFreeIndex = -1;
+		NumFreeIndices = 0;
+		AllocationFlags.Empty(ExpectedNumElements);
+	}
+
+	/** Empties the array, but keep its allocated memory as slack. */
+	void Reset()
+	{
+		// Destruct the allocated elements.
+		if constexpr (!std::is_trivially_destructible_v<ElementType>)
+		{
+			DestroyElements();
+		}
+
+		// Free the allocated elements.
+		Data.Reset();
+		FirstFreeIndex = -1;
+		NumFreeIndices = 0;
+		AllocationFlags.Reset();
+	}
+
+	using SuperType::Reserve;
+	using SuperType::Shrink;
+	using SuperType::Compact;
 
 	/** Compacts the allocated elements into a contiguous index range. Does not change the iteration order of the elements. */
 	/** Returns true if any elements were relocated, false otherwise. */
@@ -636,50 +761,8 @@ public:
 		StableSort(TLess< ElementType >());
 	}
 
-	/**
-	* Sort the free element list so that subsequent allocations will occur in the lowest available 
-	* position resulting in tighter packing without moving any existing items. This also means 
-	* that assigned indices no longer depend on the order in which old items were removed, making
-	* it easier to use the container when determinism is required (without a container reset).
-	* 
-	* E.g., call SortFreeList() each frame to make the container assign the same indices when we 
-	* perform the following operations:
-	*	Frame1: Add(A) -> [0]; Add(B) -> [1]; Remove(A); Remove(B); (Free list is now {[1],[0],...})
-	*	Frame2: Add(A) -> [1]; Add(B) -> [0]; Remove(A); Remove(B); (Free list is now {[0],[1],...})
-	* 
-	* NOTE: This is operation is currently O(N) with N = GetMaxIndex(). This could be improved for
-	* large mostly-full arrays if necessary.
-	*/
-	void SortFreeList()
-	{
-		FElementOrFreeListLink* DataPtr = (FElementOrFreeListLink*)Data.GetData();
-		int32 CurrentHeadIndex = INDEX_NONE;
-		int32 NumFreeIndicesProcessed = 0;
+	using SuperType::SortFreeList;
 
-		// Reverse iteration to build the list from low to high indices
-		for (int32 Index = Data.Num() - 1; NumFreeIndicesProcessed < NumFreeIndices; --Index)
-		{
-			// If we have an unused element, add it to the free list
-			if (!IsValidIndex(Index))
-			{
-				DataPtr[Index].PrevFreeIndex = INDEX_NONE;
-				DataPtr[Index].NextFreeIndex = INDEX_NONE;
-
-				if (CurrentHeadIndex != INDEX_NONE)
-				{
-					DataPtr[CurrentHeadIndex].PrevFreeIndex = Index;
-					DataPtr[Index].NextFreeIndex = CurrentHeadIndex;
-				}
-
-				CurrentHeadIndex = Index;
-				++NumFreeIndicesProcessed;
-			}
-		}
-
-		// Set up the new head
-		FirstFreeIndex = CurrentHeadIndex;
-	}
-	
 	/**
 	 * Finds an item by predicate.
 	 *
@@ -717,8 +800,8 @@ public:
 		return AllocationFlags.Find(true);
 	}
 
-	/** 
-	 * Helper function to return the amount of memory allocated by this container 
+	/**
+	 * Helper function to return the amount of memory allocated by this container
 	 * Only returns the size of allocations made directly by the container, not the elements themselves.
 	 * @return number of bytes allocated by this container
 	 */
@@ -745,22 +828,22 @@ public:
 	 */
 	[[nodiscard]] bool operator==(const TSparseArray& B) const
 	{
-		if(GetMaxIndex() != B.GetMaxIndex())
+		if (GetMaxIndex() != B.GetMaxIndex())
 		{
 			return false;
 		}
 
-		for(int32 ElementIndex = 0;ElementIndex < GetMaxIndex();ElementIndex++)
+		for (int32 ElementIndex = 0; ElementIndex < GetMaxIndex(); ElementIndex++)
 		{
 			const bool bIsAllocatedA = IsAllocated(ElementIndex);
 			const bool bIsAllocatedB = B.IsAllocated(ElementIndex);
-			if(bIsAllocatedA != bIsAllocatedB)
+			if (bIsAllocatedA != bIsAllocatedB)
 			{
 				return false;
 			}
-			else if(bIsAllocatedA)
+			else if (bIsAllocatedA)
 			{
-				if((*this)[ElementIndex] != B[ElementIndex])
+				if ((*this)[ElementIndex] != B[ElementIndex])
 				{
 					return false;
 				}
@@ -780,9 +863,10 @@ public:
 	}
 
 	/** Default constructor. */
-	[[nodiscard]] TSparseArray()
-		: FirstFreeIndex(-1)
-		, NumFreeIndices(0)
+	[[nodiscard]] constexpr TSparseArray() = default;
+
+	[[nodiscard]] explicit consteval TSparseArray(EConstEval)
+		: SuperType(ConstEval)
 	{
 	}
 
@@ -794,10 +878,16 @@ public:
 
 	/** Copy constructor. */
 	[[nodiscard]] TSparseArray(const TSparseArray& InCopy)
-		: FirstFreeIndex(-1)
-		, NumFreeIndices(0)
+		: SuperType(InCopy)
 	{
 		*this = InCopy;
+	}
+
+	/** Initializer list constructor. */
+	[[nodiscard]] TSparseArray(std::initializer_list<ElementType> InList)
+		: SuperType()
+	{
+		*this = InList;
 	}
 
 	/** Move assignment operator. */
@@ -860,17 +950,26 @@ public:
 		return *this;
 	}
 
+	/** Initializer list assignment operator. */
+	TSparseArray& operator=(std::initializer_list<ElementType> InList)
+	{
+		this->Reset();
+		this->Reserve((uint32)InList.size());
+		for (const ElementType& Element : InList)
+		{
+			Add(Element);
+		}
+		return *this;
+	}
+
 private:
 	template <typename SparseArrayType>
-	FORCEINLINE static void Move(SparseArrayType& ToArray, SparseArrayType& FromArray)
+	inline static void Move(SparseArrayType& ToArray, SparseArrayType& FromArray)
 	{
 		// Destruct the allocated elements.
 		if constexpr (!std::is_trivially_destructible_v<ElementType>)
 		{
-			for (ElementType& Element : ToArray)
-			{
-				DestructItem(&Element);
-			}
+			ToArray.DestroyElements();
 		}
 
 		ToArray.Data            = (DataType&&)FromArray.Data;
@@ -880,6 +979,24 @@ private:
 		ToArray.NumFreeIndices = FromArray.NumFreeIndices;
 		FromArray.FirstFreeIndex = -1;
 		FromArray.NumFreeIndices = 0;
+	}
+
+	FORCEINLINE void DestroyElements()
+	{
+		DestroyElements(0, Data.Num());
+	}
+
+	FORCENOINLINE void DestroyElements(int32 Index, int32 Count)
+	{
+		const int32 EndIndex = Index + Count;
+		FElementOrFreeListLink* DataPtr = (FElementOrFreeListLink*)Data.GetData();
+		for (int32 i = Index; i < EndIndex; ++i)
+		{
+			if (IsValidIndex(i))
+			{
+				((ElementType&)DataPtr[i].ElementData).~ElementType();
+			}
+		}
 	}
 
 public:
@@ -903,26 +1020,12 @@ public:
 		checkSlow(Index >= 0 && Index < Data.Num() && Index < AllocationFlags.Num() && AllocationFlags[Index]);
 		return Index;
 	}
-	[[nodiscard]] bool IsValidIndex(int32 Index) const
-	{
-		return AllocationFlags.IsValidIndex(Index) && AllocationFlags[Index];
-	}
-	[[nodiscard]] bool IsAllocated(int32 Index) const
-	{
-		return AllocationFlags[Index];
-	}
-	[[nodiscard]] int32 GetMaxIndex() const
-	{
-		return Data.Num();
-	}
-	[[nodiscard]] bool IsEmpty() const
-	{
-		return Data.Num() == NumFreeIndices;
-	}
-	[[nodiscard]] int32 Num() const
-	{
-		return Data.Num() - NumFreeIndices;
-	}
+	using SuperType::IsValidIndex;
+	using SuperType::IsAllocated;
+	using SuperType::GetMaxIndex;
+	using SuperType::IsEmpty;
+	using SuperType::Num;
+	using SuperType::Max;
 
 	/**
 	 * Checks that the specified address is not part of an element within the container.  Used for implementations
@@ -930,7 +1033,7 @@ public:
 	 *
 	 * @param Addr The address to check.
 	 */
-	FORCEINLINE void CheckAddress(const ElementType* Addr) const
+	UE_FORCEINLINE_HINT void CheckAddress(const ElementType* Addr) const
 	{
 		Data.CheckAddress(Addr);
 	}
@@ -955,48 +1058,48 @@ private:
 		{
 		}
 
-		FORCEINLINE TBaseIterator& operator++()
+		inline TBaseIterator& operator++()
 		{
 			// Iterate to the next set allocation flag.
 			++BitArrayIt;
 			return *this;
 		}
 
-		[[nodiscard]] FORCEINLINE int32 GetIndex() const
+		[[nodiscard]] UE_FORCEINLINE_HINT int32 GetIndex() const
 		{
 			return BitArrayIt.GetIndex();
 		}
 
-		[[nodiscard]] FORCEINLINE bool operator==(const TBaseIterator& Rhs) const
+		[[nodiscard]] UE_FORCEINLINE_HINT bool operator==(const TBaseIterator& Rhs) const
 		{
 			return BitArrayIt == Rhs.BitArrayIt && &Array == &Rhs.Array;
 		}
-		[[nodiscard]] FORCEINLINE bool operator!=(const TBaseIterator& Rhs) const
+		[[nodiscard]] UE_FORCEINLINE_HINT bool operator!=(const TBaseIterator& Rhs) const
 		{
 			return BitArrayIt != Rhs.BitArrayIt || &Array != &Rhs.Array;
 		}
 
 		/** conversion to "bool" returning true if the iterator is valid. */
-		[[nodiscard]] FORCEINLINE explicit operator bool() const
+		[[nodiscard]] UE_FORCEINLINE_HINT explicit operator bool() const
 		{
 			return !!BitArrayIt;
 		}
 
 		/** inverse of the "bool" operator */
-		[[nodiscard]] FORCEINLINE bool operator !() const 
+		[[nodiscard]] UE_FORCEINLINE_HINT bool operator !() const
 		{
 			return !(bool)*this;
 		}
 
-		[[nodiscard]] FORCEINLINE ItElementType& operator*() const
+		[[nodiscard]] UE_FORCEINLINE_HINT ItElementType& operator*() const
 		{
 			return Array[GetIndex()];
 		}
-		[[nodiscard]] FORCEINLINE ItElementType* operator->() const
+		[[nodiscard]] UE_FORCEINLINE_HINT ItElementType* operator->() const
 		{
 			return &Array[GetIndex()];
 		}
-		[[nodiscard]] FORCEINLINE const FRelativeBitReference& GetRelativeBitReference() const
+		[[nodiscard]] UE_FORCEINLINE_HINT const FRelativeBitReference& GetRelativeBitReference() const
 		{
 			return BitArrayIt;
 		}
@@ -1054,7 +1157,7 @@ public:
 			{
 			}
 
-			[[nodiscard]] FORCEINLINE bool operator!=(const TRangedForIterator& Rhs) const
+			[[nodiscard]] inline bool operator!=(const TRangedForIterator& Rhs) const
 			{
 				// We only need to do the check in this operator, because no other operator will be
 				// called until after this one returns.
@@ -1077,7 +1180,7 @@ public:
 			{
 			}
 
-			[[nodiscard]] FORCEINLINE bool operator!=(const TRangedForConstIterator& Rhs) const
+			[[nodiscard]] inline bool operator!=(const TRangedForConstIterator& Rhs) const
 			{
 				// We only need to do the check in this operator, because no other operator will be
 				// called until after this one returns.
@@ -1112,10 +1215,10 @@ public:
 	 * DO NOT USE DIRECTLY
 	 * STL-like iterators to enable range-based for loop support.
 	 */
-	[[nodiscard]] FORCEINLINE TRangedForIterator      begin()       { return TRangedForIterator     (*this, TConstSetBitIterator<typename Allocator::BitArrayAllocator>(AllocationFlags)); }
-	[[nodiscard]] FORCEINLINE TRangedForConstIterator begin() const { return TRangedForConstIterator(*this, TConstSetBitIterator<typename Allocator::BitArrayAllocator>(AllocationFlags)); }
-	[[nodiscard]] FORCEINLINE TRangedForIterator      end  ()       { return TRangedForIterator     (*this, TConstSetBitIterator<typename Allocator::BitArrayAllocator>(AllocationFlags, AllocationFlags.Num())); }
-	[[nodiscard]] FORCEINLINE TRangedForConstIterator end  () const { return TRangedForConstIterator(*this, TConstSetBitIterator<typename Allocator::BitArrayAllocator>(AllocationFlags, AllocationFlags.Num())); }
+	[[nodiscard]] UE_FORCEINLINE_HINT TRangedForIterator      begin()       { return TRangedForIterator     (*this, TConstSetBitIterator<typename Allocator::BitArrayAllocator>(AllocationFlags)); }
+	[[nodiscard]] UE_FORCEINLINE_HINT TRangedForConstIterator begin() const { return TRangedForConstIterator(*this, TConstSetBitIterator<typename Allocator::BitArrayAllocator>(AllocationFlags)); }
+	[[nodiscard]] UE_FORCEINLINE_HINT TRangedForIterator      end  ()       { return TRangedForIterator     (*this, TConstSetBitIterator<typename Allocator::BitArrayAllocator>(AllocationFlags, AllocationFlags.Num())); }
+	[[nodiscard]] UE_FORCEINLINE_HINT TRangedForConstIterator end  () const { return TRangedForConstIterator(*this, TConstSetBitIterator<typename Allocator::BitArrayAllocator>(AllocationFlags, AllocationFlags.Num())); }
 
 public:
 	/** An iterator which only iterates over the elements of the array which correspond to set bits in a separate bit array. */
@@ -1128,37 +1231,37 @@ public:
 			BitArrayIt(InArray.AllocationFlags,InBitArray)
 		{
 		}
-		FORCEINLINE TConstSubsetIterator& operator++()
+		inline TConstSubsetIterator& operator++()
 		{
 			// Iterate to the next element which is both allocated and has its bit set in the other bit array.
 			++BitArrayIt;
 			return *this;
 		}
-		[[nodiscard]] FORCEINLINE int32 GetIndex() const
+		[[nodiscard]] UE_FORCEINLINE_HINT int32 GetIndex() const
 		{
 			return BitArrayIt.GetIndex();
 		}
-		
+
 		/** conversion to "bool" returning true if the iterator is valid. */
-		[[nodiscard]] FORCEINLINE explicit operator bool() const
-		{ 
-			return !!BitArrayIt; 
+		[[nodiscard]] UE_FORCEINLINE_HINT explicit operator bool() const
+		{
+			return !!BitArrayIt;
 		}
 		/** inverse of the "bool" operator */
-		[[nodiscard]] FORCEINLINE bool operator !() const 
+		[[nodiscard]] UE_FORCEINLINE_HINT bool operator !() const
 		{
 			return !(bool)*this;
 		}
 
-		[[nodiscard]] FORCEINLINE const ElementType& operator*() const
+		[[nodiscard]] UE_FORCEINLINE_HINT const ElementType& operator*() const
 		{
 			return Array[GetIndex()];
 		}
-		[[nodiscard]] FORCEINLINE const ElementType* operator->() const
+		[[nodiscard]] UE_FORCEINLINE_HINT const ElementType* operator->() const
 		{
 			return &Array[GetIndex()];
 		}
-		[[nodiscard]] FORCEINLINE const FRelativeBitReference& GetRelativeBitReference() const
+		[[nodiscard]] UE_FORCEINLINE_HINT const FRelativeBitReference& GetRelativeBitReference() const
 		{
 			return BitArrayIt;
 		}
@@ -1189,13 +1292,7 @@ public:
 
 private:
 
-	/**
-	 * The element type stored is only indirectly related to the element type requested, to avoid instantiating TArray redundantly for
-	 * compatible types.
-	 */
-	typedef TSparseArrayElementOrFreeListLink<
-		TAlignedBytes<sizeof(ElementType), alignof(ElementType)>
-		> FElementOrFreeListLink;
+	using FElementOrFreeListLink = typename SuperType::FElementOrFreeListLink;
 
 	/** Extracts the element value from the array's element structure and passes it to the user provided comparison class. */
 	template <typename PREDICATE_CLASS>
@@ -1215,17 +1312,13 @@ private:
 		}
 	};
 
-	typedef TArray<FElementOrFreeListLink,typename Allocator::ElementAllocator> DataType;
-	DataType Data;
+	using typename SuperType::DataType;
+	using typename SuperType::AllocationBitArrayType;
 
-	typedef TBitArray<typename Allocator::BitArrayAllocator> AllocationBitArrayType;
-	AllocationBitArrayType AllocationFlags;
-
-	/** The index of an unallocated element in the array that currently contains the head of the linked list of free elements. */
-	int32 FirstFreeIndex = -1;
-
-	/** The number of elements in the free list. */
-	int32 NumFreeIndices = 0;
+	using SuperType::Data;
+	using SuperType::AllocationFlags;
+	using SuperType::FirstFreeIndex;
+	using SuperType::NumFreeIndices;
 
 public:
 	void WriteMemoryImage(FMemoryImageWriter& Writer) const
@@ -1373,7 +1466,7 @@ class TScriptSparseArray
 	using DerivedType = std::conditional_t<std::is_void_v<InDerivedType>, TScriptSparseArray, InDerivedType>;
 
 public:
-	[[nodiscard]] static FScriptSparseArrayLayout GetScriptLayout(int32 ElementSize, int32 ElementAlignment)
+	[[nodiscard]] static constexpr FScriptSparseArrayLayout GetScriptLayout(int32 ElementSize, int32 ElementAlignment)
 	{
 		FScriptSparseArrayLayout Result;
 		Result.Alignment     = FMath::Max(ElementAlignment, (int32)alignof(FFreeListLink));
@@ -1426,11 +1519,18 @@ public:
 		return Data.Num() - NumFreeIndices;
 	}
 
+	/** @return The number of elements the array can hold before reallocation. */
+	[[nodiscard]] int32 Max() const
+	{
+		return Data.Max();
+	}
+
 	[[nodiscard]] int32 NumUnchecked() const
 	{
 		return Data.NumUnchecked() - NumFreeIndices;
 	}
 
+	/** @return The non-inclusive maximum index of elements in the sparse array. */
 	[[nodiscard]] int32 GetMaxIndex() const
 	{
 		return Data.Num();
@@ -1568,7 +1668,7 @@ private:
 	};
 
 	/** Accessor for the element or free list data. */
-	FORCEINLINE FFreeListLink* GetFreeListLink(int32 Index, const FScriptSparseArrayLayout& Layout)
+	UE_FORCEINLINE_HINT FFreeListLink* GetFreeListLink(int32 Index, const FScriptSparseArrayLayout& Layout)
 	{
 		return (FFreeListLink*)GetData(Index, Layout);
 	}
@@ -1655,6 +1755,11 @@ void operator<<(FStructuredArchive::FSlot Slot, TSparseArray<ElementType, Alloca
 
 		for (int32 Index = 0; Index < NumElements; ++Index)
 		{
+			if (Slot.GetUnderlyingArchive().IsCriticalError())
+			{
+				return;
+			}
+
 			FStructuredArchive::FSlot ElementSlot = Array.EnterElement();
 			ElementSlot << *::new(InArray.AddUninitialized())ElementType;
 		}

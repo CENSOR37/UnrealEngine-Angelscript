@@ -364,12 +364,19 @@ namespace AutomationTool
 			}
 
 			// If the -project flag is given, pass useful information into the graph
-			FileReference? projectFile = ParseProjectParam();
+			ParseProjectIdParams(out FileReference? projectFile, out string? projectName,
+				out DirectoryReference? projectDir);
 			if (projectFile != null)
 			{
-				defaultProperties["ProjectName"] = projectFile.GetFileNameWithoutExtension();
 				defaultProperties["ProjectFile"] = projectFile.FullName;
-				defaultProperties["ProjectDir"] = projectFile.Directory.FullName;
+			}
+			if (projectName != null)
+			{
+				defaultProperties["ProjectName"] = projectName;
+			}
+			if (projectDir != null)
+			{ 
+				defaultProperties["ProjectDir"] = projectDir.FullName;
 			}
 
 			// Add any additional custom arguments from the command line (of the form -Set:X=Y)
@@ -706,6 +713,46 @@ namespace AutomationTool
 					else
 					{
 						Logger.LogError("{Arg0}({Arg1}): error: {Arg2}", diagnostic.File, diagnostic.Line, diagnostic.Message);
+					}
+				}
+				if (diagnostics.Any(x => x.Level == LogLevel.Error))
+				{
+					return ExitCode.Error_Unknown;
+				}
+			}
+			else if (singleNode != null || listOnly)
+			{
+				List<BgDiagnosticDef> diagnostics = [];
+				foreach (BgDiagnosticDef diagnostic in graph.GetAllDiagnostics())
+				{
+					if (diagnostic.ReportOnExecution)
+					{
+						if (singleNode != null && diagnostic.ReportOnNodes.Length > 0)
+						{
+							if (diagnostic.ReportOnNodes.Contains(singleNode.Name, StringComparer.OrdinalIgnoreCase))
+							{
+								diagnostics.Add(diagnostic);
+							}
+						}
+						else
+						{
+							diagnostics.Add(diagnostic);
+						}
+					}
+				}
+				foreach (BgDiagnosticDef diagnostic in diagnostics)
+				{
+					if (diagnostic.Level == LogLevel.Information)
+					{
+						Logger.LogInformation("{File}({LineNumber}): {Message}", diagnostic.File, diagnostic.Line, diagnostic.Message);
+					}
+					else if (diagnostic.Level == LogLevel.Warning)
+					{
+						Logger.LogWarning("{File}({LineNumber}): warning: {Message}", diagnostic.File, diagnostic.Line, diagnostic.Message);
+					}
+					else
+					{
+						Logger.LogError("{File}({LineNumber}): error: {Message}", diagnostic.File, diagnostic.Line, diagnostic.Message);
 					}
 				}
 				if (diagnostics.Any(x => x.Level == LogLevel.Error))

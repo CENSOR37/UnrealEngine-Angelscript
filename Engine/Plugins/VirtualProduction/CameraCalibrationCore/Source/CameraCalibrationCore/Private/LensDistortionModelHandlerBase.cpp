@@ -8,6 +8,8 @@
 #include "Kismet/KismetRenderingLibrary.h"
 #include "MaterialShared.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(LensDistortionModelHandlerBase)
+
 bool FLensDistortionState::operator==(const FLensDistortionState& Other) const
 {
 	return ((DistortionInfo.Parameters == Other.DistortionInfo.Parameters)
@@ -23,6 +25,12 @@ ULensDistortionModelHandlerBase::ULensDistortionModelHandlerBase()
 		GetMutableDefault<UCameraCalibrationSettings>()->OnDisplacementMapResolutionChanged().AddUObject(this, &ULensDistortionModelHandlerBase::CreateDisplacementMaps);
 #endif // WITH_EDITOR
 	}
+}
+
+EDistortionRenderingMode ULensDistortionModelHandlerBase::GetPreferredRenderingMode() const
+{
+	// By default, reverse distorting models prefer PPM for accuracy, forward distorting models prefer SVE
+	return IsForwardDistorting() ? EDistortionRenderingMode::SceneViewExtension : EDistortionRenderingMode::PostProcessMaterial;
 }
 
 bool ULensDistortionModelHandlerBase::IsModelSupported(const TSubclassOf<ULensModel>& ModelToSupport) const
@@ -279,8 +287,9 @@ bool ULensDistortionModelHandlerBase::DrawDistortionDisplacementMap(UTextureRend
 
 bool ULensDistortionModelHandlerBase::IsDisplacementMapMaterialReady(UMaterialInstanceDynamic* MID)
 {
-	ERHIFeatureLevel::Type FeatureLevel = GetWorld() ? (ERHIFeatureLevel::Type)GetWorld()->GetFeatureLevel() : GMaxRHIFeatureLevel;
-	if (FMaterialResource* MaterialResource = MID->GetMaterialResource(FeatureLevel))
+	EShaderPlatform ShaderPlatform = GetWorld() ? GetFeatureLevelShaderPlatform_Checked(GetWorld()->GetFeatureLevel()) : GMaxRHIShaderPlatform;
+
+	if (FMaterialResource* MaterialResource = MID->GetMaterialResource(ShaderPlatform))
 	{
 		if (MaterialResource->IsGameThreadShaderMapComplete())
 		{

@@ -16,6 +16,7 @@
 #include "MuCO/CustomizableObjectSystem.h"
 #include "MuCO/UnrealConversionUtils.h"
 #include "MuCO/MutableMeshBufferUtils.h"
+#include "MuCO/UnrealToMutableTextureConversionUtils.h"
 #include "MuCOE/CustomizableObjectCompiler.h"
 #include "MuCOE/CustomizableObjectLayout.h"
 #include "MuCOE/GenerateMutableSource/GenerateMutableSourceFloat.h"
@@ -35,7 +36,7 @@
 #include "MuCOE/Nodes/CustomizableObjectNodeMeshReshapeCommon.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeMeshSwitch.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeMeshVariation.h"
-#include "MuCOE/Nodes/CustomizableObjectNodeMeshParameter.h"
+#include "MuCOE/Nodes/CustomizableObjectNodeSkeletalMeshParameter.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeSkeletalMesh.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeStaticMesh.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeStaticString.h"
@@ -52,93 +53,172 @@
 #include "MuT/NodeMeshParameter.h"
 #include "MuR/Types.h"
 #include "MuR/OpMeshFormat.h"
+#include "MuR/ConvertData.h"
 #include "PhysicsEngine/PhysicsAsset.h"
 #include "PhysicsEngine/SkeletalBodySetup.h"
 #include "Engine/SkinnedAssetCommon.h"
+#include "Engine/SkeletalMeshSocket.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "Hash/CityHash.h"
+#include "PackedNormal.h"
 
 #define LOCTEXT_NAMESPACE "CustomizableObjectEditor"
 
-
-void SetSurfaceFormat(FMutableCompilationContext& Context,
-	mu::FMeshBufferSet& OutVertexBufferFormat,
-	mu::FMeshBufferSet& OutIndexBufferFormat,
-	const FMutableGraphMeshGenerationData& MeshData)
+struct FMutableConvertSkeletalMeshContext
 {
+	int32 NumBaseBuffers = 0;
+
+	// Skeleton
+	bool bShouldRemoveBonesInfluences = false;
+	TArray<FBoneIndexType> BoneMap;
+	TArray<FBoneIndexType> RemappedBoneMapIndices;
+
+	// Skinning
+	int32 SourceNumBoneInfluences = 0;
+	UE::Mutable::Private::EMeshBufferFormat SourceSkinWeightFormat;
+	int32 NumBoneInfluences = 0;
+
+	// Bake Morph
+	TArray<FVector3f> MorphDeltaPosition;
+	TArray<FVector3f> MorphDeltaNormal;
+};
+
+void SetBuffersFormat(FMutableCompilationContext& Context,
+	FMutableConvertSkeletalMeshContext& MeshContext,
+	const USkeletalMesh& SourceMesh,
+	const FSkeletalMeshModel& SourceImportedModel,
+	int32 LODIndex,
+	int32 SectionIndex,
+	EMutableMeshConversionFlags Flags,
+	UE::Mutable::Private::FMesh& MutableMesh)
+{
+	if (!SourceImportedModel.LODModels.IsValidIndex(LODIndex)
+		|| !SourceImportedModel.LODModels[LODIndex].Sections.IsValidIndex(SectionIndex))
+	{
+		return;
+	}
+
+	const bool bIgnoreSkinning = EnumHasAnyFlags(Flags, EMutableMeshConversionFlags::IgnoreSkinning);
+	const bool bIgnorePhysics = EnumHasAnyFlags(Flags, EMutableMeshConversionFlags::IgnorePhysics);
+	const bool bIgnoreMorphs = EnumHasAnyFlags(Flags, EMutableMeshConversionFlags::IgnoreMorphs);
+	const bool bIgnoreTexCoords = EnumHasAnyFlags(Flags, EMutableMeshConversionFlags::IgnoreTexCoords);
+
+	const FSkeletalMeshLODModel& LODModel = SourceImportedModel.LODModels[LODIndex];
+	const FSkelMeshSection& MeshSection = LODModel.Sections[SectionIndex];
+
+	check(bIgnoreSkinning || MutableMesh.Skeleton);
+	const int32 MaxBoneWeightTypeSizeBytes = Context.Options.b16BitBoneWeightsEnabled ? 2 : 1;
+	const int32 MaxBoneIndexTypeSizeBytes = MeshSection.BoneMap.Num() > 256 ? 2 : 1;
+	const int32 MaxNumBonesPerVertex = MeshSection.GetMaxBoneInfluences();
+	MeshContext.SourceNumBoneInfluences = MaxNumBonesPerVertex;
+
 	// Limit skinning weights if necessary
 	// \todo: make it more flexible to support 3 or 5 or 1 weight, since there is support for this in 4.25
-	const int32 MutableBonesPerVertex = FGPUBaseSkinVertexFactory::UseUnlimitedBoneInfluences(MeshData.MaxNumBonesPerVertex, Context.Options.TargetPlatform) &&
-		MeshData.MaxNumBonesPerVertex < (int32)Context.Options.CustomizableObjectNumBoneInfluences ?
-		MeshData.MaxNumBonesPerVertex :
-		(int32)Context.Options.CustomizableObjectNumBoneInfluences;
+	int32 MutableBonesPerVertex = 0;
+	if (FGPUBaseSkinVertexFactory::GetUnlimitedBoneInfluences(Context.Options.TargetPlatform))
+	{
+		MutableBonesPerVertex = FMath::Min(MaxNumBonesPerVertex, EXTRA_BONE_INFLUENCES);
+	}
+	else
+	{
+		MutableBonesPerVertex = FMath::Min(MaxNumBonesPerVertex, (int32)Context.Options.CustomizableObjectNumBoneInfluences);
+	}
 
 	ensure(MutableBonesPerVertex <= MAX_TOTAL_INFLUENCES);
 
-	if (MutableBonesPerVertex != MeshData.MaxNumBonesPerVertex)
+	if (MutableBonesPerVertex != MaxNumBonesPerVertex)
 	{
-		UE_LOG(LogMutable, Verbose, TEXT("In object [%s] Mesh bone number adjusted from %d to %d."), *Context.Object->GetFullName(), MeshData.MaxNumBonesPerVertex, MutableBonesPerVertex);
+		UE_LOG(LogMutable, Verbose, TEXT("In object [%s] Mesh bone number adjusted from %d to %d."), *Context.Object->GetFullName(), MaxNumBonesPerVertex, MutableBonesPerVertex);
 	}
+	
+	const bool bHasTexCoords = !bIgnoreTexCoords;
+	const bool bHasSkinWeights = !bIgnoreSkinning && MutableBonesPerVertex > 0;
+	const bool bHasVertexColors = SourceMesh.GetHasVertexColors();
+	const bool bHasRealTimeMorphs = !bIgnoreMorphs && Context.Options.bRealTimeMorphTargetsEnabled && SourceMesh.GetMorphTargets().Num();
+	const bool bHasClothing = !bIgnoreSkinning && Context.Options.bClothingEnabled;
+	const bool bHasSkinWeightProfiles = !bIgnoreSkinning && Context.Options.bSkinWeightProfilesEnabled && LODModel.SkinWeightProfiles.Num();
 
-	int MutableBufferCount = MUTABLE_VERTEXBUFFER_TEXCOORDS + 1;
-	if (MeshData.bHasVertexColors)
+	int32 MutableBufferCount = 2; // Position & Tangents
+
+	if (bHasTexCoords)
 	{
 		++MutableBufferCount;
 	}
 
-	if (MeshData.MaxNumBonesPerVertex > 0 && MeshData.MaxBoneIndexTypeSizeBytes > 0)
+	if (bHasVertexColors)
 	{
 		++MutableBufferCount;
 	}
 
-	if (MeshData.bHasRealTimeMorphs)
+	if (bHasSkinWeights)
+	{
+		++MutableBufferCount;
+	}
+
+	MeshContext.NumBaseBuffers = MutableBufferCount;
+
+	if (bHasRealTimeMorphs)
 	{
 		MutableBufferCount += 2;
 	}
 
-	if (MeshData.bHasClothing)
+	if (bHasClothing)
 	{
 		MutableBufferCount += 2;
 	}
 
-	MutableBufferCount += MeshData.SkinWeightProfilesSemanticIndices.Num();
+	if (bHasSkinWeightProfiles)
+	{
+		MutableBufferCount += LODModel.SkinWeightProfiles.Num();
+	}
 
-	OutVertexBufferFormat.SetBufferCount(MutableBufferCount);
+	UE::Mutable::Private::FMeshBufferSet& VertexBuffers = MutableMesh.GetVertexBuffers();
+	VertexBuffers.SetBufferCount(MutableBufferCount);
 
 	int32 CurrentVertexBuffer = 0;
 
 	// Vertex buffer
-	MutableMeshBufferUtils::SetupVertexPositionsBuffer(CurrentVertexBuffer, OutVertexBufferFormat);
+	MutableMeshBufferUtils::SetupVertexPositionsBuffer(CurrentVertexBuffer, VertexBuffers);
+	check(!VertexBuffers.Buffers[CurrentVertexBuffer].HasPadding());
 	++CurrentVertexBuffer;
 
 	// Tangent buffer
-	MutableMeshBufferUtils::SetupTangentBuffer(CurrentVertexBuffer, OutVertexBufferFormat);
+	MutableMeshBufferUtils::SetupTangentBuffer(CurrentVertexBuffer, VertexBuffers);
+	check(!VertexBuffers.Buffers[CurrentVertexBuffer].HasPadding());
 	++CurrentVertexBuffer;
 
 	// Texture coords buffer
-	bool bHighPrecision = true;
-	MutableMeshBufferUtils::SetupTexCoordinatesBuffer(CurrentVertexBuffer, MeshData.NumTexCoordChannels, bHighPrecision, OutVertexBufferFormat);
-	++CurrentVertexBuffer;
+	if (bHasTexCoords)
+	{
+		bool bHighPrecision = true;
+		MutableMeshBufferUtils::SetupTexCoordinatesBuffer(CurrentVertexBuffer, LODModel.NumTexCoords, bHighPrecision, VertexBuffers);
+		check(!VertexBuffers.Buffers[CurrentVertexBuffer].HasPadding());
+		++CurrentVertexBuffer;
+	}
 
 	// Skin buffer
-	if (MeshData.MaxNumBonesPerVertex > 0 && MeshData.MaxBoneIndexTypeSizeBytes > 0)
+	if (bHasSkinWeights)
 	{
-		const int32 MaxBoneWeightTypeSizeBytes = Context.Options.b16BitBoneWeightsEnabled ? 2 : 1;
-		MutableMeshBufferUtils::SetupSkinBuffer(CurrentVertexBuffer, MeshData.MaxBoneIndexTypeSizeBytes, MaxBoneWeightTypeSizeBytes, MutableBonesPerVertex, OutVertexBufferFormat);
+		MutableMeshBufferUtils::SetupSkinBuffer(CurrentVertexBuffer, MaxBoneIndexTypeSizeBytes, MaxBoneWeightTypeSizeBytes, MutableBonesPerVertex, VertexBuffers);
+		check(!VertexBuffers.Buffers[CurrentVertexBuffer].HasPadding());
 		++CurrentVertexBuffer;
 	}
+
 
 	// Colour buffer
-	if (MeshData.bHasVertexColors)
+	if (bHasVertexColors)
 	{
-		MutableMeshBufferUtils::SetupVertexColorBuffer(CurrentVertexBuffer, OutVertexBufferFormat);
+		MutableMeshBufferUtils::SetupVertexColorBuffer(CurrentVertexBuffer, VertexBuffers);
+		check(!VertexBuffers.Buffers[CurrentVertexBuffer].HasPadding());
 		++CurrentVertexBuffer;
 	}
 
+	// Optional buffers that might be removed when converting the mesh
+
 	// MorphTarget vertex tracking info buffers
-	if (MeshData.bHasRealTimeMorphs)
+	if (bHasRealTimeMorphs)
 	{
-		using namespace mu;
+		using namespace UE::Mutable::Private;
 		{
 			const int32 ElementSize = sizeof(uint32);
 			constexpr int32 ChannelCount = 1;
@@ -148,7 +228,8 @@ void SetSurfaceFormat(FMutableCompilationContext& Context,
 			const int32 Components[ChannelCount] = { 1 };
 			const int32 Offsets[ChannelCount] = { 0 };
 
-			OutVertexBufferFormat.SetBuffer(CurrentVertexBuffer, ElementSize, ChannelCount, Semantics, SemanticIndices, Formats, Components, Offsets);
+			VertexBuffers.SetBuffer(CurrentVertexBuffer, ElementSize, ChannelCount, Semantics, SemanticIndices, Formats, Components, Offsets);
+			check(!VertexBuffers.Buffers[CurrentVertexBuffer].HasPadding());
 			++CurrentVertexBuffer;
 		}
 
@@ -161,16 +242,17 @@ void SetSurfaceFormat(FMutableCompilationContext& Context,
 			const int32 Components[ChannelCount] = { 1 };
 			const int32 Offsets[ChannelCount] = { 0 };
 
-			OutVertexBufferFormat.SetBuffer(CurrentVertexBuffer, ElementSize, ChannelCount, Semantics, SemanticIndices, Formats, Components, Offsets);
+			VertexBuffers.SetBuffer(CurrentVertexBuffer, ElementSize, ChannelCount, Semantics, SemanticIndices, Formats, Components, Offsets);
+			check(!VertexBuffers.Buffers[CurrentVertexBuffer].HasPadding());
 			++CurrentVertexBuffer;
 		}
 	}
 
 	//Clothing Data Buffer.
-	if (MeshData.bHasClothing)
+	if (bHasClothing)
 	{
 		{
-			using namespace mu;
+			using namespace UE::Mutable::Private;
 			const int32 ElementSize = sizeof(int32);
 			constexpr int32 ChannelCount = 1;
 			const EMeshBufferSemantic Semantics[ChannelCount] = { EMeshBufferSemantic::Other };
@@ -179,12 +261,13 @@ void SetSurfaceFormat(FMutableCompilationContext& Context,
 			const int32 Components[ChannelCount] = { 1 };
 			const int32 Offsets[ChannelCount] = { 0 };
 
-			OutVertexBufferFormat.SetBuffer(CurrentVertexBuffer, ElementSize, ChannelCount, Semantics, SemanticIndices, Formats, Components, Offsets);
+			VertexBuffers.SetBuffer(CurrentVertexBuffer, ElementSize, ChannelCount, Semantics, SemanticIndices, Formats, Components, Offsets);
+			check(!VertexBuffers.Buffers[CurrentVertexBuffer].HasPadding());
 			++CurrentVertexBuffer;
 		}
 
 		{
-			using namespace mu;
+			using namespace UE::Mutable::Private;
 			const int32 ElementSize = sizeof(uint32);
 			constexpr int32 ChannelCount = 1;
 			const EMeshBufferSemantic Semantics[ChannelCount] = { EMeshBufferSemantic::Other };
@@ -193,98 +276,87 @@ void SetSurfaceFormat(FMutableCompilationContext& Context,
 			const int32 Components[ChannelCount] = { 1 };
 			const int32 Offsets[ChannelCount] = { 0 };
 
-			OutVertexBufferFormat.SetBuffer(CurrentVertexBuffer, ElementSize, ChannelCount, Semantics, SemanticIndices, Formats, Components, Offsets);
+			VertexBuffers.SetBuffer(CurrentVertexBuffer, ElementSize, ChannelCount, Semantics, SemanticIndices, Formats, Components, Offsets);
+			check(!VertexBuffers.Buffers[CurrentVertexBuffer].HasPadding());
 			++CurrentVertexBuffer;
 		}
 	}
 
-	for (int32 ProfileSemanticIndex : MeshData.SkinWeightProfilesSemanticIndices)
+	if (bHasSkinWeightProfiles)
 	{
-		MutableMeshBufferUtils::SetupSkinWeightProfileBuffer(CurrentVertexBuffer, MeshData.MaxBoneIndexTypeSizeBytes, 1, MutableBonesPerVertex, ProfileSemanticIndex, OutVertexBufferFormat);
-		++CurrentVertexBuffer;
+		for (const TPair<FName, FImportedSkinWeightProfileData>& Profile : LODModel.SkinWeightProfiles)
+		{
+			const uint32 ProfileId = static_cast<int32>(Context.GetSkinWeightProfileIdUnique(Profile.Key));
+			MutableMeshBufferUtils::SetupSkinWeightProfileBuffer(CurrentVertexBuffer, MaxBoneIndexTypeSizeBytes, MaxBoneWeightTypeSizeBytes, MutableBonesPerVertex, ProfileId, VertexBuffers);
+			++CurrentVertexBuffer;
+		}
 	}
 
 	// Index buffer
-	MutableMeshBufferUtils::SetupIndexBuffer(OutIndexBufferFormat);
+	MutableMeshBufferUtils::SetupIndexBuffer(MutableMesh.GetIndexBuffers());
 }
 
 
-void GetLODAndSectionForAutomaticLODs(const FMutableGraphGenerationContext& Context, const UCustomizableObjectNode& Node, const USkeletalMesh& SkeletalMesh,
-	const int32 LODIndexConnected, const int32 SectionIndexConnected, int32& OutLODIndex, int32& OutSectionIndex, const bool bOnlyConnectedLOD)
+void GetLODAndSectionForAutomaticLODs(const FMutableCompilationContext& Context, const FMutableSourceMeshData& Source, const USkeletalMesh& SkeletalMesh, int32& OutLODIndex, int32& OutSectionIndex)
 {
-	OutLODIndex = LODIndexConnected;
-	OutSectionIndex = SectionIndexConnected;
+	OutLODIndex = Source.BaseLODIndex;
+	OutSectionIndex = Source.BaseSectionIndex;
 	
-	if (Context.CurrentAutoLODStrategy != ECustomizableObjectAutomaticLODStrategy::AutomaticFromMesh ||
-		bOnlyConnectedLOD)
+	if (Source.bOnlyConnectedLOD || Source.LODOffset == 0)
 	{
 		return;
 	}
 	
-	// When processing pins of the current LOD, indices will remain the same.
-	if (Context.CurrentLOD == Context.FromLOD)
-	{
-		return;
-	}
-
 	const FSkeletalMeshModel* ImportedModel = SkeletalMesh.GetImportedModel();
 	if (!ImportedModel)
 	{
 		return;
 	}
 
-	if (!ImportedModel->LODModels.IsValidIndex(LODIndexConnected) ||
-		!ImportedModel->LODModels[LODIndexConnected].Sections.IsValidIndex(SectionIndexConnected))
+	if (!ImportedModel->LODModels.IsValidIndex(Source.BaseLODIndex) ||
+		!ImportedModel->LODModels[Source.BaseLODIndex].Sections.IsValidIndex(Source.BaseSectionIndex))
 	{
 		return;
 	}
 	
-	const FSkelMeshSection& FromSection = ImportedModel->LODModels[LODIndexConnected].Sections[SectionIndexConnected];
-	const TArray<int32>& FromMaterialMap = SkeletalMesh.GetLODInfo(LODIndexConnected)->LODMaterialMap;
+	const FSkelMeshSection& FromSection = ImportedModel->LODModels[Source.BaseLODIndex].Sections[Source.BaseSectionIndex];
+	const TArray<int32>& FromMaterialMap = SkeletalMesh.GetLODInfo(Source.BaseLODIndex)->LODMaterialMap;
 	
 	// Material Index of the connected pin
-	const int32 SearchLODMaterialIndex = FromMaterialMap.IsValidIndex(SectionIndexConnected) && SkeletalMesh.GetMaterials().IsValidIndex(FromMaterialMap[SectionIndexConnected]) ?
-		FromMaterialMap[SectionIndexConnected] : 
+	const int32 SearchLODMaterialIndex = FromMaterialMap.IsValidIndex(Source.BaseSectionIndex) && SkeletalMesh.GetMaterials().IsValidIndex(FromMaterialMap[Source.BaseSectionIndex]) ?
+		FromMaterialMap[Source.BaseSectionIndex] :
 		FromSection.MaterialIndex;
 
-	const int32 CompilingLODIndex = LODIndexConnected + (Context.CurrentLOD - Context.FromLOD);
-	if (!ImportedModel->LODModels.IsValidIndex(CompilingLODIndex))
-	{
-		OutLODIndex = -1;
-		OutSectionIndex = -1;
-		return;
-	}
 
-	const FSkeletalMeshLODModel& LODModel = ImportedModel->LODModels[CompilingLODIndex];
-	const TArray<int32>& MaterialMap = SkeletalMesh.GetLODInfo(CompilingLODIndex)->LODMaterialMap;
+	const int32 CompilingLODIndex = Source.BaseLODIndex + Source.LODOffset;
+	OutLODIndex = INDEX_NONE;
+	OutSectionIndex = INDEX_NONE;
 
-	bool bFound = false;
-	for (int32 SectionIndex = 0; SectionIndex < LODModel.Sections.Num(); ++SectionIndex)
+	if (ImportedModel->LODModels.IsValidIndex(CompilingLODIndex))
 	{
-		const int32 MaterialIndex =  MaterialMap.IsValidIndex(SectionIndex) && SkeletalMesh.GetMaterials().IsValidIndex(MaterialMap[SectionIndex]) ?
-			MaterialMap[SectionIndex] :
-			LODModel.Sections[SectionIndex].MaterialIndex; // MaterialMap overrides the MaterialIndex in the section
-			
-		if (MaterialIndex == SearchLODMaterialIndex &&
-			!LODModel.Sections[SectionIndex].bDisabled)
+		const FSkeletalMeshLODModel& LODModel = ImportedModel->LODModels[CompilingLODIndex];
+		const TArray<int32>& MaterialMap = SkeletalMesh.GetLODInfo(CompilingLODIndex)->LODMaterialMap;
+
+		for (int32 SectionIndex = 0; SectionIndex < LODModel.Sections.Num(); ++SectionIndex)
 		{
-			if (!bFound)
+			const int32 MaterialIndex = MaterialMap.IsValidIndex(SectionIndex) && SkeletalMesh.GetMaterials().IsValidIndex(MaterialMap[SectionIndex]) ?
+				MaterialMap[SectionIndex] :
+				LODModel.Sections[SectionIndex].MaterialIndex; // MaterialMap overrides the MaterialIndex in the section
+
+			if (MaterialIndex == SearchLODMaterialIndex &&
+				!LODModel.Sections[SectionIndex].bDisabled)
 			{
-				OutLODIndex = CompilingLODIndex;
-				OutSectionIndex = SectionIndex;
-				bFound = true;
-			}
-			else
-			{
-				Context.Log(FText::Format(LOCTEXT("MeshMultipleMaterialIndex", "Mesh {0} contains multiple sections with the same Material Index"), FText::FromString(SkeletalMesh.GetName())), &Node);
+				if (OutLODIndex == INDEX_NONE && OutSectionIndex == INDEX_NONE)
+				{
+					OutLODIndex = CompilingLODIndex;
+					OutSectionIndex = SectionIndex;
+				}
+				else 
+				{
+					Context.Log(FText::Format(LOCTEXT("MeshMultipleMaterialIndex", "Mesh {0} contains multiple sections with the same Material Index"), FText::FromString(SkeletalMesh.GetName())), Source.MessageContext);
+				}
 			}
 		}
-	}
-
-	if (!bFound)
-	{
-		OutLODIndex = -1;
-		OutSectionIndex = -1;
 	}
 }
 
@@ -308,8 +380,7 @@ void BuildRemappedBonesArray(const FMutableComponentInfo& InComponentInfo, TObje
 	const int32 NumLODInfos = InSkeletalMesh->GetLODNum();
 
 	// Helper to know which bones have been removed
-	TArray<bool> RemovedBones;
-	RemovedBones.SetNumZeroed(NumBones);
+	TBitArray<> RemovedBones(false, NumBones);
 
 	for (const FBoneIndexType& RequiredBoneIndex : InRequiredBones)
 	{
@@ -348,7 +419,7 @@ void BuildRemappedBonesArray(const FMutableComponentInfo& InComponentInfo, TObje
 					[&BoneInfo](const FBoneReference& BoneReference) { return BoneReference.BoneName == BoneInfo.Name; });
 				
 				bBoneRemoved = BoneToRemove != nullptr;
-				RemovedBones[RequiredBoneIndex] = RemovedBones[RequiredBoneIndex] || bBoneRemoved;
+				RemovedBones[RequiredBoneIndex] |= bBoneRemoved;
 			}
 
 			// Fix up FinalBoneIndex if it has been removed. Root can't be removed
@@ -361,7 +432,7 @@ void BuildRemappedBonesArray(const FMutableComponentInfo& InComponentInfo, TObje
 }
 
 
-void TransferRemovedBonesInfluences(FBoneIndexType* InfluenceBones, uint16* InfluenceWeights, const int32 InfluenceCount, const TArray<FBoneIndexType>& RemappedBoneMapIndices)
+void RemoveBoneInfluences(uint16* InfluenceBones, uint16* InfluenceWeights, const int32 InfluenceCount, const TArray<FBoneIndexType>& RemappedBoneMapIndices)
 {
 	const int32 BoneMapBoneCount = RemappedBoneMapIndices.Num();
 
@@ -398,88 +469,135 @@ void TransferRemovedBonesInfluences(FBoneIndexType* InfluenceBones, uint16* Infl
 }
 
 
-void NormalizeWeights(FBoneIndexType* InfluenceBones, uint16* InfluenceWeights, const int32 InfluenceCount, const int32 MutableInfluenceCount,
-	int32* MutableMaxOrderedWeighsIndices, const int32 MaxSectionBoneMapIndex, const int32 MaxBoneWeight)
+void NormalizeWeights(uint16* InfluenceBones, uint16* InfluenceWeights, const int32 InfluenceCount, const int32 MutableInfluenceCount, const int32 MaxBoneWeight)
 {
-	// First get the indices of the 4 heaviest influences
-	for (int32 i = 0; i < MutableInfluenceCount; ++i)
-	{
-		int32 CurrentMaxWeight = -1;
+	uint16 MaxOrderedBones[MAX_TOTAL_INFLUENCES];
+	uint16 MaxOrderedWeights[MAX_TOTAL_INFLUENCES];
 
-		for (int32 j = 0; j < InfluenceCount; ++j)
-		{
-			bool bIndexAlreadyUsed = false;
-
-			for (int32 k = 0; k < i; ++k)
-			{
-				if (MutableMaxOrderedWeighsIndices[k] == j)
-				{
-					bIndexAlreadyUsed = true;
-					break;
-				}
-				else if (MutableMaxOrderedWeighsIndices[k] < 0)
-				{
-					break;
-				}
-			}
-
-			if (!bIndexAlreadyUsed && InfluenceWeights[j] > CurrentMaxWeight
-				&& InfluenceBones[j] < MaxSectionBoneMapIndex)
-			{
-				MutableMaxOrderedWeighsIndices[i] = j;
-				CurrentMaxWeight = InfluenceWeights[j];
-			}
-		}
-	}
-
-	// Copy 4 heaviest influences to 4 first indices
-	for (int32 i = 0; i < MutableInfluenceCount; ++i)
-	{
-		if (i < InfluenceCount)
-		{
-			InfluenceWeights[i] = InfluenceWeights[MutableMaxOrderedWeighsIndices[i]];
-			InfluenceBones[i] = InfluenceBones[MutableMaxOrderedWeighsIndices[i]];
-		}
-		else
-		{
-			InfluenceWeights[i] = 0;
-			InfluenceBones[i] = 0;
-		}
-	}
-
-	// Actually renormalize the first 4 influences
 	int32 TotalWeight = 0;
+	int32 UsedMask = 0;
 
-	for (int32 j = 0; j < MutableInfluenceCount; ++j)
+	// First sort the indices of the influences. Heaviest influences first
+	for (int8 i = 0; i < MutableInfluenceCount; ++i)
 	{
-		TotalWeight += InfluenceWeights[j];
+		uint16 CurrentMaxWeight = 0;
+		int8 CurrentMaxIndex = 0;
+		
+		for (int8 j = 0; j < InfluenceCount; ++j)
+		{
+			if ((UsedMask & (1 << j)) == 0
+				&& InfluenceWeights[j] > CurrentMaxWeight)
+			{
+				CurrentMaxWeight = InfluenceWeights[j];
+				CurrentMaxIndex = j;
+			}
+		}
+
+		UsedMask |= (1 << CurrentMaxIndex);
+		MaxOrderedBones[i] = InfluenceBones[CurrentMaxIndex];
+		MaxOrderedWeights[i] = CurrentMaxWeight;
+		TotalWeight += CurrentMaxWeight;
 	}
 
+	// Copy bone influences
+	FMemory::Memcpy(&InfluenceBones[0], &MaxOrderedBones[0], MutableInfluenceCount);
+
+	// Renormalize and copy weights
 	if (TotalWeight > 0)
 	{
 		int32 AssignedWeight = 0;
-
-		for (int32 j = 1; j < MAX_TOTAL_INFLUENCES; ++j)
+		for (int32 j = 1; j < MutableInfluenceCount; ++j)
 		{
-			if (j < MutableInfluenceCount)
-			{
-				float Aux = InfluenceWeights[j];
-				int32 Res = FMath::RoundToInt(Aux / TotalWeight * MaxBoneWeight);
-				AssignedWeight += Res;
-				InfluenceWeights[j] = Res;
-			}
-			else
-			{
-				InfluenceWeights[j] = 0;
-			}
+			int32 Res = MaxOrderedWeights[j] * MaxBoneWeight / TotalWeight;
+			AssignedWeight += Res;
+			InfluenceWeights[j] = Res;
 		}
 
 		InfluenceWeights[0] = MaxBoneWeight - AssignedWeight;
+		
+		for (int32 j = 1; j < MutableInfluenceCount; ++j)
+		{
+			if (InfluenceWeights[j] == 0)
+			{
+				FMemory::Memzero(&InfluenceWeights[j], (MutableInfluenceCount - j) * sizeof(uint16));
+				break;
+			}
+		}
 	}
 	else
 	{
-		FMemory::Memzero(InfluenceWeights, MutableInfluenceCount*sizeof(InfluenceWeights[0]));
+		FMemory::Memzero(InfluenceWeights, MutableInfluenceCount * sizeof(InfluenceWeights[0]));
 		InfluenceWeights[0] = MaxBoneWeight;
+	}
+}
+
+void ConvertVertexSkinningData(uint16* InfluenceBones, const UE::Mutable::Private::EMeshBufferFormat DestBonesFormat
+	, uint16* InfluenceWeights, const UE::Mutable::Private::EMeshBufferFormat DestWeightsFormat, const int32 DestNumInfluences
+	, const int32 MaxWeight, const FMutableConvertSkeletalMeshContext& MeshContext)
+{
+	bool bNormalize = DestNumInfluences != MeshContext.SourceNumBoneInfluences;
+
+	if (MeshContext.bShouldRemoveBonesInfluences)
+	{
+		RemoveBoneInfluences(InfluenceBones, InfluenceWeights, MeshContext.SourceNumBoneInfluences, MeshContext.RemappedBoneMapIndices);
+		bNormalize = true;
+	}
+
+	if (DestWeightsFormat != MeshContext.SourceSkinWeightFormat)
+	{
+		uint16* DestWeightData = InfluenceWeights;
+		if (DestWeightsFormat == UE::Mutable::Private::EMeshBufferFormat::NUInt8
+			&& MeshContext.SourceSkinWeightFormat == UE::Mutable::Private::EMeshBufferFormat::NUInt16)
+		{
+			for (int32 Index = 0; Index < MeshContext.SourceNumBoneInfluences; ++Index)
+			{
+				*DestWeightData /= (MAX_uint16 / MAX_uint8);
+				++DestWeightData;
+			}
+			bNormalize = true;
+		}
+		else if (DestWeightsFormat == UE::Mutable::Private::EMeshBufferFormat::NUInt16
+			&& MeshContext.SourceSkinWeightFormat == UE::Mutable::Private::EMeshBufferFormat::NUInt8)
+		{
+			for (int32 Index = 0; Index < MeshContext.SourceNumBoneInfluences; ++Index)
+			{
+				*DestWeightData *= (MAX_uint16 / MAX_uint8);
+				++DestWeightData;
+			}
+		}
+		else
+		{
+			check(false);
+		}
+	}
+
+	if (bNormalize)
+	{
+		NormalizeWeights(InfluenceBones, InfluenceWeights, MeshContext.SourceNumBoneInfluences, DestNumInfluences, MaxWeight);
+	}
+
+	// Remove Padding
+	if (DestBonesFormat == UE::Mutable::Private::EMeshBufferFormat::UInt8)
+	{
+		uint8* DestBoneData = reinterpret_cast<uint8*>(InfluenceBones);
+		for (int32 Index = 0; Index < DestNumInfluences; ++Index)
+		{
+			*DestBoneData = uint8(*InfluenceBones);
+			++DestBoneData;
+			++InfluenceBones;
+		}
+	}
+
+	// RemovePadding
+	if (DestWeightsFormat == UE::Mutable::Private::EMeshBufferFormat::NUInt8)
+	{
+		uint8* DestWeightData = reinterpret_cast<uint8*>(InfluenceWeights);
+		for (int32 Index = 0; Index < DestNumInfluences; ++Index)
+		{
+			*DestWeightData = uint8(*InfluenceWeights);
+			++DestWeightData;
+			++InfluenceWeights;
+		}
 	}
 }
 
@@ -545,14 +663,14 @@ bool IsSkeletalMeshCompatibleWithRefSkeleton(FMutableComponentInfo& ComponentInf
 	return true;
 }
 
-void SetAndPropagatePoseBoneUsage(mu::FMesh& MutableMesh, int32 PoseIndex, mu::EBoneUsageFlags Usage)
+void SetAndPropagatePoseBoneUsage(UE::Mutable::Private::FMesh& MutableMesh, int32 PoseIndex, UE::Mutable::Private::EBoneUsageFlags Usage)
 {
 	if (!MutableMesh.GetSkeleton())
 	{
 		return;
 	}
 
-	const mu::FSkeleton& MutableSkeleton = *MutableMesh.GetSkeleton();
+	const UE::Mutable::Private::FSkeleton& MutableSkeleton = *MutableMesh.GetSkeleton();
 
 	if (!MutableMesh.BonePoses.IsValidIndex(PoseIndex))
 	{
@@ -589,7 +707,18 @@ TArray<TTuple<UPhysicsAsset*, int32>> GetPhysicsAssetsFromAnimInstance(const TSo
 		return Result;
 	}
 
-	UClass* AnimInstanceClass = MutablePrivate::LoadClass(AnimInstance);
+	// TODO: Get Physics Asset using AssetRegistry
+	UClass* AnimInstanceClass = nullptr;
+	if (IsInGameThread())
+	{
+		AnimInstanceClass = UE::Mutable::Private::LoadClass(AnimInstance);
+	}
+	else
+	{
+		AnimInstanceClass = AnimInstance.Get();
+		check(AnimInstanceClass);
+	}
+
 	UAnimBlueprintGeneratedClass* AnimClass = Cast<UAnimBlueprintGeneratedClass>(AnimInstanceClass);
 
 	if (AnimClass)
@@ -633,7 +762,7 @@ TArray<TTuple<UPhysicsAsset*, int32>> GetPhysicsAssetsFromAnimInstance(FMutableG
 	return Result;
 }
 
-TArray<uint8> MakePhysicsAssetBodySetupRelevancyMap(const FMutableCompilationContext& Context, UPhysicsAsset* Asset, const TSharedPtr<mu::FMesh>& Mesh)
+TArray<uint8> MakePhysicsAssetBodySetupRelevancyMap(const FMutableCompilationContext& Context, UPhysicsAsset* Asset, const TSharedPtr<UE::Mutable::Private::FMesh>& Mesh)
 {
 	const int32 BodySetupsNum = Asset->SkeletalBodySetups.Num();
 
@@ -647,14 +776,14 @@ TArray<uint8> MakePhysicsAssetBodySetupRelevancyMap(const FMutableCompilationCon
 
 	for (int32 BodyIndex = 0; BodyIndex < BodySetupsNum; ++BodyIndex)
 	{
-		mu::FBoneName Bone; 
+		UE::Mutable::Private::FBoneName Bone; 
 		RelevancyMap[BodyIndex] = Context.FindBone(Asset->SkeletalBodySetups[BodyIndex]->BoneName, Bone);
 	}
 
 	return RelevancyMap;
 }
 
-TSharedPtr<mu::FPhysicsBody> MakePhysicsBodyFromAsset(FMutableCompilationContext& Context, UPhysicsAsset* Asset, const TArray<uint8>& BodySetupRelevancyMap)
+TSharedPtr<UE::Mutable::Private::FPhysicsBody> MakePhysicsBodyFromAsset(FMutableCompilationContext& Context, UPhysicsAsset* Asset, const TArray<uint8>& BodySetupRelevancyMap)
 {
 	check(Asset);
 	check(Asset->SkeletalBodySetups.Num() == BodySetupRelevancyMap.Num());
@@ -664,7 +793,7 @@ TSharedPtr<mu::FPhysicsBody> MakePhysicsBodyFromAsset(FMutableCompilationContext
 	
 	const int32 NumRelevantSetups = Algo::CountIf(BodySetupRelevancyMap, [](uint8 V) { return V; });
 
-	TSharedPtr<mu::FPhysicsBody> PhysicsBody = MakeShared<mu::FPhysicsBody>();
+	TSharedPtr<UE::Mutable::Private::FPhysicsBody> PhysicsBody = MakeShared<UE::Mutable::Private::FPhysicsBody>();
 	
 	PhysicsBody->SetBodyCount(NumRelevantSetups);
 
@@ -687,7 +816,7 @@ TSharedPtr<mu::FPhysicsBody> MakePhysicsBodyFromAsset(FMutableCompilationContext
 
 		TObjectPtr<USkeletalBodySetup>& BodySetup = SkeletalBodySetups[SourceBodyIndex++];
 
-		const mu::FBoneName& BodyBoneId = Context.GetBoneUnique(BodySetup->BoneName);
+		const UE::Mutable::Private::FBoneName& BodyBoneId = Context.GetBoneUnique(BodySetup->BoneName);
 		PhysicsBody->SetBodyBoneId(B, BodyBoneId);
 		
 		const int32 NumSpheres = BodySetup->AggGeom.SphereElems.Num();
@@ -781,161 +910,385 @@ TSharedPtr<mu::FPhysicsBody> MakePhysicsBodyFromAsset(FMutableCompilationContext
 }
 
 
-namespace MutablePrivate
+namespace UE::Mutable::Private
 {
-
-	/** Copy mesh data from a single source buffer into a set of destination buffers assuming the format and components is the same. */
-	void CopyBufferClearingPadding(UE::Tasks::FTaskEvent CompletionEvent, mu::FMeshBufferSet& BufferSet, const mu::FMeshBufferSet& SourceBufferFormat, const void* InSourceData)
+	UE::Tasks::FTask ConvertSkeletalMeshDefaultBuffers(TSharedPtr<UE::Mutable::Private::FMesh> MutableMesh, const FSkeletalMeshLODModel& LODModel, const FSkelMeshSection& MeshSection, TSharedPtr<FMutableConvertSkeletalMeshContext>& MeshContext)
 	{
-		MUTABLE_CPUPROFILER_SCOPE(CopyBufferClearingPadding);
+		TArrayView<const FSoftSkinVertex> Vertices(MeshSection.SoftVertices);
 
-		for (int32 BufferIndex = 0; BufferIndex < BufferSet.GetBufferCount(); ++BufferIndex)
+		const int32 NumVertices = Vertices.Num();
+		check(Vertices.Num() == MutableMesh->GetVertexCount());
+		if (NumVertices == 0)
 		{
-			CompletionEvent.AddPrerequisites(
-				UE::Tasks::Launch(TEXT("BufferConversion"),
-				[BufferIndex, &BufferSet, &SourceBufferFormat, InSourceData]()
-				{
-						int32 ElementCount = BufferSet.ElementCount;
-						int32 ChannelCount = BufferSet.Buffers[BufferIndex].Channels.Num();
-						int32 ElementSize = BufferSet.Buffers[BufferIndex].ElementSize;
-
-						check(SourceBufferFormat.Buffers.Num() == 1);
-						const mu::FMeshBuffer& SourceBuffer = SourceBufferFormat.Buffers[0];
-
-						uint8* TargetData = BufferSet.GetBufferData(BufferIndex);
-						TArray<const uint8*, TInlineAllocator<8>> SourceDataPerChannel;
-						SourceDataPerChannel.SetNumUninitialized(ChannelCount);
-						for (int32 ChannelIndex = 0; ChannelIndex < ChannelCount; ++ChannelIndex)
-						{
-							const mu::FMeshBufferChannel& DestinationChannel = BufferSet.Buffers[BufferIndex].Channels[ChannelIndex];
-
-							int32 SourceBufferIndex = -1;
-							int32 SourceChannelIndex = -1;
-							SourceBufferFormat.FindChannel(DestinationChannel.Semantic, DestinationChannel.SemanticIndex, &SourceBufferIndex, &SourceChannelIndex);
-							check(SourceBufferIndex == 0 && SourceChannelIndex >= 0);
-
-							const mu::FMeshBufferChannel& SourceChannel = SourceBuffer.Channels[SourceChannelIndex];
-							check(SourceChannel.Format == DestinationChannel.Format);
-							check(SourceChannel.ComponentCount == DestinationChannel.ComponentCount);
-
-							SourceDataPerChannel[ChannelIndex] = reinterpret_cast<const uint8*>(InSourceData) + SourceChannel.Offset;
-						}
-
-						for (int32 Element = 0; Element < ElementCount; ++Element)
-						{
-							int32 CurrentOffset = 0;
-							for (int32 ChannelIndex = 0; ChannelIndex < ChannelCount; ++ChannelIndex)
-							{
-								const mu::FMeshBufferChannel& Channel = BufferSet.Buffers[BufferIndex].Channels[ChannelIndex];
-
-								int32 ChannelOffset = Channel.Offset;
-
-								int32 PreviousPadding = ChannelOffset - CurrentOffset;
-								if (PreviousPadding > 0)
-								{
-									FMemory::Memzero(TargetData, PreviousPadding);
-									TargetData += PreviousPadding;
-									CurrentOffset += PreviousPadding;
-								}
-
-								int32 ChannelSize = Channel.ComponentCount * GetMeshFormatData(Channel.Format).SizeInBytes;
-								FMemory::Memcpy(TargetData, SourceDataPerChannel[ChannelIndex], ChannelSize);
-								TargetData += ChannelSize;
-								SourceDataPerChannel[ChannelIndex] += SourceBuffer.ElementSize;
-								CurrentOffset += ChannelSize;
-							}
-
-							// Padding at the end?
-							int32 FinalPadding = ElementSize - CurrentOffset;
-							if (FinalPadding > 0)
-							{
-								FMemory::Memzero(TargetData, FinalPadding);
-								TargetData += FinalPadding;
-							}
-						}
-					})
-			);
+			return UE::Tasks::MakeCompletedTask<void>();
 		}
+
+		TArray<UE::Tasks::FTask> Prerequisites;
+
+		// Vertices
+		const int32 NumVertexBuffers = MutableMesh->GetVertexBuffers().GetBufferCount();
+		for (int32 BufferIndex = 0; BufferIndex < MeshContext->NumBaseBuffers; ++BufferIndex)
+		{
+			Prerequisites.Add(
+				UE::Tasks::Launch(TEXT("BufferConversion"),
+					[BufferIndex, MutableMesh, MeshContext, Vertices, NumVertices]()
+					{
+						const FMutableConvertSkeletalMeshContext& MeshContextRef = *MeshContext.Get();
+
+						UE::Mutable::Private::FMeshBuffer& VertexBuffer = MutableMesh->GetVertexBuffers().Buffers[BufferIndex];
+						uint8* DestData = VertexBuffer.Data.GetData();
+						const int32 DestDataSize = VertexBuffer.ElementSize;
+
+						const int32 NumChannels = VertexBuffer.Channels.Num();
+						if (VertexBuffer.Channels[0].Semantic == UE::Mutable::Private::EMeshBufferSemantic::Position)
+						{
+							MUTABLE_CPUPROFILER_SCOPE(ConvertBuffers_Position);
+
+							check(NumChannels == 1);
+
+							FVector3f* DestPosition = reinterpret_cast<FVector3f*>(VertexBuffer.Data.GetData());
+							if (MeshContext->MorphDeltaPosition.IsEmpty())
+							{
+								for (const FSoftSkinVertex& Vertex : Vertices)
+								{
+									*DestPosition = Vertex.Position;
+									++DestPosition;
+								}
+							}
+							else
+							{
+								check(MeshContext->MorphDeltaPosition.Num() == NumVertices);
+
+								const FVector3f* MorphDeltaPosition = MeshContext->MorphDeltaPosition.GetData();
+								for (const FSoftSkinVertex& Vertex : Vertices)
+								{
+									*DestPosition = Vertex.Position + *MorphDeltaPosition;
+									++DestPosition;
+									++MorphDeltaPosition;
+								}
+							}
+						}
+						else if (NumChannels == 2
+							&& VertexBuffer.Channels[0].Semantic == UE::Mutable::Private::EMeshBufferSemantic::Tangent
+							&& VertexBuffer.Channels[1].Semantic == UE::Mutable::Private::EMeshBufferSemantic::Normal)
+						{
+							MUTABLE_CPUPROFILER_SCOPE(ConvertBuffers_Tangent);
+
+							// TODO: ParallelFor x2
+							const int32 NumComponents = VertexBuffer.Channels[0].ComponentCount;
+							check(VertexBuffer.Channels[1].ComponentCount == NumComponents);
+
+							const UE::Mutable::Private::EMeshBufferFormat TangentFormat = VertexBuffer.Channels[0].Format;
+							const UE::Mutable::Private::EMeshBufferFormat NormalFormat = VertexBuffer.Channels[1].Format;
+
+							const int32 TangentDataSize = UE::Mutable::Private::GetMeshFormatData(TangentFormat).SizeInBytes * NumComponents;
+							const int32 NormalDataSize = UE::Mutable::Private::GetMeshFormatData(NormalFormat).SizeInBytes * NumComponents;
+							check(TangentDataSize == NormalDataSize && TangentDataSize == sizeof(FPackedNormal));
+
+							FPackedNormal* TypedDestData = reinterpret_cast<FPackedNormal*>(DestData);
+
+							if (MeshContext->MorphDeltaNormal.IsEmpty())
+							{
+								for (const FSoftSkinVertex& Vertex : Vertices)
+								{
+									// Tangent
+									*TypedDestData = Vertex.TangentX;
+									(*TypedDestData).Vector.W = 0;
+									++TypedDestData;
+
+									// Normal
+									*TypedDestData = Vertex.TangentZ;
+									FMatrix44f Mat(Vertex.TangentX, Vertex.TangentY, FVector3f(Vertex.TangentZ), FVector3f(0, 0, 0));
+									(*TypedDestData).Vector.W = Mat.RotDeterminant() < 0 ? -128 : 127;
+									++TypedDestData;
+								}
+							}
+							else
+							{
+								check(MeshContext->MorphDeltaNormal.Num() == NumVertices);
+
+								FVector3f* MorphDeltaNormal = MeshContext->MorphDeltaNormal.GetData();
+								for (const FSoftSkinVertex& Vertex : Vertices)
+								{
+									// Tangent
+									*TypedDestData = Vertex.TangentX;
+									(*TypedDestData).Vector.W = 0;
+									++TypedDestData;
+
+									// Normal
+									*MorphDeltaNormal += Vertex.TangentZ;
+									*TypedDestData = *MorphDeltaNormal;
+
+									FMatrix44f Mat(Vertex.TangentX, Vertex.TangentY, *MorphDeltaNormal, FVector3f(0, 0, 0));
+									(*TypedDestData).Vector.W = Mat.RotDeterminant() < 0 ? -128 : 127;
+									++TypedDestData;
+									++MorphDeltaNormal;
+								}
+							}
+						}
+						else if (NumChannels == 2
+							&& VertexBuffer.Channels[0].Semantic == UE::Mutable::Private::EMeshBufferSemantic::BoneIndices
+							&& VertexBuffer.Channels[1].Semantic == UE::Mutable::Private::EMeshBufferSemantic::BoneWeights)
+						{
+							MUTABLE_CPUPROFILER_SCOPE(ConvertBuffers_Skin);
+							// TODO: ParallelFor x4
+							const int32 MaxSectionBoneInfluences = MeshContextRef.SourceNumBoneInfluences;
+							const int32 NumBoneInfluences = VertexBuffer.Channels[0].ComponentCount;
+
+							const UE::Mutable::Private::EMeshBufferFormat BoneIndicesFormat = VertexBuffer.Channels[0].Format;
+							const UE::Mutable::Private::EMeshBufferFormat BoneWeightFormat = VertexBuffer.Channels[1].Format;
+
+							const int32 BoneIndicesSizeBytes = UE::Mutable::Private::GetMeshFormatData(BoneIndicesFormat).SizeInBytes * NumBoneInfluences;
+							const int32 BoneWeightsSizeBytes = UE::Mutable::Private::GetMeshFormatData(BoneWeightFormat).SizeInBytes * NumBoneInfluences;
+
+							const uint16 MaxBoneWeightValue = BoneWeightFormat == UE::Mutable::Private::EMeshBufferFormat::NUInt16 ? MAX_uint16 : MAX_uint8;
+
+							uint16 InfluenceBones[MAX_TOTAL_INFLUENCES];
+							uint16 InfluenceWeights[MAX_TOTAL_INFLUENCES];
+
+							for (const FSoftSkinVertex& Vertex : Vertices)
+							{
+								FMemory::Memcpy(&InfluenceBones[0], &Vertex.InfluenceBones[0], sizeof(uint16) * MaxSectionBoneInfluences);
+								FMemory::Memcpy(&InfluenceWeights[0], &Vertex.InfluenceWeights[0], sizeof(uint16) * MaxSectionBoneInfluences);
+
+								ConvertVertexSkinningData(&InfluenceBones[0], BoneIndicesFormat,
+									&InfluenceWeights[0], BoneWeightFormat, NumBoneInfluences, MaxBoneWeightValue, MeshContextRef);
+
+								// Final copy
+								FMemory::Memcpy(DestData, &InfluenceBones[0], BoneIndicesSizeBytes);
+								DestData += BoneIndicesSizeBytes;
+								FMemory::Memcpy(DestData, &InfluenceWeights[0], BoneWeightsSizeBytes);
+								DestData += BoneWeightsSizeBytes;
+							}
+						}
+						else if (VertexBuffer.Channels[0].Semantic == UE::Mutable::Private::EMeshBufferSemantic::TexCoords)
+						{
+							MUTABLE_CPUPROFILER_SCOPE(ConvertBuffers_TexCoords);
+
+							constexpr size_t SoftSkinVertexUVsElemSize = sizeof(TDecay<decltype(DeclVal<FSoftSkinVertex>().UVs[0])>::Type);
+
+							if (DestDataSize == SoftSkinVertexUVsElemSize * NumChannels)
+							{
+								for (const FSoftSkinVertex& Vertex : Vertices)
+								{
+									FMemory::Memcpy(DestData, &Vertex.UVs[0], DestDataSize);
+									DestData += DestDataSize;
+								}
+							}
+							else
+							{
+								const UE::Mutable::Private::EMeshBufferFormat DestFormat = VertexBuffer.Channels[0].Format;
+								const int32 DataTypeSize = UE::Mutable::Private::GetMeshFormatData(DestFormat).SizeInBytes;
+
+								for (const FSoftSkinVertex& Vertex : Vertices)
+								{
+									for (int32 TexCoordIndex = 0; TexCoordIndex < NumChannels; ++TexCoordIndex)
+									{
+										UE::Mutable::Private::ConvertData(0, DestData, DestFormat, &Vertex.UVs[TexCoordIndex].X, UE::Mutable::Private::EMeshBufferFormat::Float32);
+										DestData += DataTypeSize;
+										UE::Mutable::Private::ConvertData(0, DestData, DestFormat, &Vertex.UVs[TexCoordIndex].Y, UE::Mutable::Private::EMeshBufferFormat::Float32);
+										DestData += DataTypeSize;
+									}
+								}
+							}
+						}
+						else if (VertexBuffer.Channels[0].Semantic == UE::Mutable::Private::EMeshBufferSemantic::Color)
+						{
+							MUTABLE_CPUPROFILER_SCOPE(ConvertBuffers_Color);
+
+							check(NumChannels == 1);
+							check(VertexBuffer.Channels[0].ComponentCount == 4);
+							check(VertexBuffer.Channels[0].Format == UE::Mutable::Private::EMeshBufferFormat::NUInt8);
+
+							uint32* TypedDestData = reinterpret_cast<uint32*>(DestData);
+							for (const FSoftSkinVertex& Vertex : Vertices)
+							{
+								*TypedDestData = Vertex.Color.DWColor();
+								++TypedDestData;
+							}
+						}
+						else
+						{
+							unimplemented();
+						}
+					}
+					));
+		}
+
+		// Indices
+		Prerequisites.Add(
+			UE::Tasks::Launch(TEXT("Convert Indices"),
+				[&MeshSection, MutableMesh, &LODModel]()
+				{
+					MUTABLE_CPUPROFILER_SCOPE(ConvertBuffers_Indices);
+
+					const uint32 VertexStart = MeshSection.BaseVertexIndex;
+					const uint32 VertexCount = MeshSection.NumVertices;
+					const uint32 IndexStart = MeshSection.BaseIndex;
+					const uint32 IndexCount = MeshSection.NumTriangles * 3;
+					MutableMesh->GetIndexBuffers().SetElementCount(IndexCount);
+
+					check(LODModel.IndexBuffer.IsValidIndex(IndexStart) && LODModel.IndexBuffer.IsValidIndex(IndexStart + IndexCount - 1));
+					const uint32* IndexDataPtr = &LODModel.IndexBuffer[IndexStart];
+
+					uint32* pDest = reinterpret_cast<uint32*>(MutableMesh->GetIndexBuffers().GetBufferData(0));
+
+					// 32-bit to 32-bit
+					uint32 VertexIndex = 0;
+					for (uint32 Index = 0; Index < IndexCount; ++Index)
+					{
+						VertexIndex = *IndexDataPtr - VertexStart;
+						if (VertexIndex < VertexCount)
+						{
+							*pDest = VertexIndex;
+						}
+						else
+						{
+							// Malformed mesh?
+							ensure(false);
+							*pDest = 0;
+						}
+						++pDest;
+						++IndexDataPtr;
+					}
+				}));
+
+		return UE::Tasks::Launch(TEXT("ConvertSkeletalMeshBuffers Completed"),
+			[]() {}, Prerequisites, LowLevelTasks::ETaskPriority::Inherit);
 	}
 
 }
 
 
-TSharedPtr<mu::FMesh> ConvertSkeletalMeshToMutable(
-	const FMutableSourceMeshData& Source,
-	FMutableCompilationContext& Context,
-	const FString& MorphName
-)
+UE::Tasks::FTask ConvertSkeletalMeshToMutable(TSharedRef<FMeshConversionContext> MeshConversionContext)
 {
+	check(IsInGameThread());
+
+	const FMutableSourceMeshData& Source = MeshConversionContext->Source;
+	FMutableCompilationContext& Context = *MeshConversionContext->CompilationContext;
+	const FString& MorphName = MeshConversionContext->MorphName;
+
 	const FString MeshName = Source.Mesh.GetLongPackageName().ToLower();
 	const uint32 MeshId = CityHash32(reinterpret_cast<const char*>(*MeshName), MeshName.Len() * sizeof(FString::ElementType));
 
-	const USkeletalMesh* SkeletalMesh = Cast<USkeletalMesh>( MutablePrivate::LoadObject(Source.Mesh) );
+	const USkeletalMesh* SkeletalMesh = Cast<USkeletalMesh>(Source.Mesh.Get());
 	check(SkeletalMesh);
+
 	const FSkeletalMeshModel* ImportedModel = SkeletalMesh->GetImportedModel();
 	if (!ImportedModel)
 	{
 		const FString Msg = FString::Printf(TEXT("The SkeletalMesh [%s] doesn't have an imported resource."), *MeshName);
 		Context.Log(FText::FromString(Msg), Source.MessageContext);
-		return nullptr;
+		return UE::Tasks::MakeCompletedTask<void>();
 	}
 
-	if (!ImportedModel->LODModels.IsValidIndex(Source.LODIndex))
+	// Data tables may allow missing data. Don't throw warnings of missing LODs or sections.
+	const bool bIgnoreMissingData = Source.TableReferenceSkeletalMesh || Context.Object->GetPrivate()->bDisableTableMissingDataWarning;
+
+	// If we are using automatic LODs and not generating the base LOD generate a mesh even if empty.
+	const bool bMeshMustExist = Source.LODOffset == 0;
+
+	// Find the correct LOD and Section indices when using automatic LODs 
+	int32 LODIndex = INDEX_NONE;
+	int32 SectionIndex = INDEX_NONE;
+	GetLODAndSectionForAutomaticLODs(Context, Source, *SkeletalMesh, LODIndex, SectionIndex);
+
+	if (!ImportedModel->LODModels.IsValidIndex(LODIndex))
 	{
-		if (!Source.bMeshMustExist)
+		if (!bMeshMustExist)
 		{
-			return MakeShared<mu::FMesh>(); // Return empty mesh to preserve the layouts
+			MeshConversionContext->Result = MakeShared<UE::Mutable::Private::FMesh>(); // Return empty mesh to preserve the layouts
+			return UE::Tasks::MakeCompletedTask<void>();
 		}
 		else
 		{
-			const FString Msg = FString::Printf(
-				TEXT("The SkeletalMesh [%s] doesn't have the expected number of LODs [need %d, has %d]. Changed after reimporting?"),
-				*MeshName,
-				Source.LODIndex + 1,
-				ImportedModel->LODModels.Num());
-			Context.Log(FText::FromString(Msg), Source.MessageContext);
-
-			return nullptr;
+			if (!bIgnoreMissingData)
+			{
+				const FString Msg = FString::Printf(
+					TEXT("The SkeletalMesh [%s] doesn't have the expected number of LODs [need %d, has %d]. Changed after reimporting?"),
+					*MeshName,
+					LODIndex + 1,
+					ImportedModel->LODModels.Num());
+				Context.Log(FText::FromString(Msg), Source.MessageContext);
+			}
+			return UE::Tasks::MakeCompletedTask<void>();
 		}
 	}
 
-	const FSkeletalMeshLODModel& LODModel = ImportedModel->LODModels[Source.LODIndex];
-	if (!LODModel.Sections.IsValidIndex(Source.SectionIndex))
+
+	const FSkeletalMeshLODModel& LODModel = ImportedModel->LODModels[LODIndex];
+	if (!LODModel.Sections.IsValidIndex(SectionIndex))
 	{
-		if (!Source.bMeshMustExist)
+		if (!bMeshMustExist)
 		{
-			return MakeShared<mu::FMesh>(); // Return empty mesh to preserve the layouts
+			MeshConversionContext->Result = MakeShared<UE::Mutable::Private::FMesh>(); // Return empty mesh to preserve the layouts
+			return UE::Tasks::MakeCompletedTask<void>();
 		}
 		else
 		{
-			const FString Msg = FString::Printf(
-				TEXT("The SkeletalMesh [%s] doesn't have the expected structure. Maybe the number of LODs [need %d, has %d] or Materials [need %d, has %d] has changed after reimporting?"),
-				*SkeletalMesh->GetName(),
-				Source.LODIndex + 1,
-				ImportedModel->LODModels.Num(),
-				Source.SectionIndex + 1,
-				LODModel.Sections.Num());
-			Context.Log(FText::FromString(Msg), Source.MessageContext);
-			return nullptr;
+			if (!bIgnoreMissingData)
+			{
+				const FString Msg = FString::Printf(
+					TEXT("The SkeletalMesh [%s] doesn't have the expected structure. Maybe the number of LODs [need %d, has %d] or Materials [need %d, has %d] has changed after reimporting?"),
+					*SkeletalMesh->GetName(),
+					LODIndex + 1,
+					ImportedModel->LODModels.Num(),
+					SectionIndex + 1,
+					LODModel.Sections.Num());
+				Context.Log(FText::FromString(Msg), Source.MessageContext);
+			}
+			return UE::Tasks::MakeCompletedTask<void>();
 		}
 	}
 
-	const FSkelMeshSection& MeshSection = LODModel.Sections[Source.SectionIndex];
+	const FSkelMeshSection& MeshSection = LODModel.Sections[SectionIndex];
 
 	// Get the mesh generation flags to use
 	const EMutableMeshConversionFlags CurrentFlags = Source.Flags;
 	const bool bIgnoreSkinning = EnumHasAnyFlags(CurrentFlags, EMutableMeshConversionFlags::IgnoreSkinning);
 	const bool bIgnorePhysics = EnumHasAnyFlags(CurrentFlags, EMutableMeshConversionFlags::IgnorePhysics);
 	const bool bIgnoreMorphs = EnumHasAnyFlags(CurrentFlags, EMutableMeshConversionFlags::IgnoreMorphs);
+	const bool bIgnoreAUD = EnumHasAnyFlags(CurrentFlags, EMutableMeshConversionFlags::IgnoreAUD);
+	const bool bIgnoreTexCoords = EnumHasAnyFlags(CurrentFlags, EMutableMeshConversionFlags::IgnoreTexCoords);
 	const bool bDoNotCreateMeshMetadata = EnumHasAnyFlags(CurrentFlags, EMutableMeshConversionFlags::DoNotCreateMeshMetadata);
 
-	TSharedPtr<mu::FMesh> MutableMesh = MakeShared<mu::FMesh>();
+	TSharedPtr<UE::Mutable::Private::FMesh> MutableMesh = MakeShared<UE::Mutable::Private::FMesh>();
+	TSharedPtr<FMutableConvertSkeletalMeshContext> MeshContext = MakeShared<FMutableConvertSkeletalMeshContext>();
+
+	if (UCustomizableObjectSystem::GetInstance()->IsMutableAnimInfoDebuggingEnabled())
+	{
+		FString MeshTag = FString("__MeshPath:") + Source.Mesh->GetPathName();;
+		AddTagToMutableMeshUnique(*MutableMesh, MeshTag);
+	}
+
+	if (!bIgnoreAUD && Context.Object->GetPrivate()->IsAssetUserDataMergeEnabled())
+	{
+		if (const TArray<UAssetUserData*>* AssetUserDataArray = SkeletalMesh->GetAssetUserDataArray())
+		{
+			for (UAssetUserData* AssetUserData : *AssetUserDataArray)
+			{
+				if (!AssetUserData)
+				{
+					continue;
+				}
+
+				const int32 ResourceIndex = Context.AddStreamedResource(*AssetUserData);
+				if (ResourceIndex >= 0)
+				{
+					FCustomizableObjectStreameableResourceId ResourceId;
+					ResourceId.Id = (uint32)ResourceIndex;
+					ResourceId.Type = static_cast<uint8>(FCustomizableObjectStreameableResourceId::EType::AssetUserData);
+
+					MutableMesh->AddStreamedResource(BitCast<uint64>(ResourceId));
+				}
+			}
+		}
+	}
 
 	bool bBoneMapModified = false;
 	TArray<FBoneIndexType> BoneMap;
-	TArray<FBoneIndexType> RemappedBoneMapIndices;
 
-	// Check if the Skeleton is valid and build the mu::Skeleton
+	// Check if the Skeleton is valid and build the UE::Mutable::Private::Skeleton
 	if (!bIgnoreSkinning)
 	{
 		const USkeleton* Skeleton = SkeletalMesh->GetSkeleton();
@@ -943,7 +1296,7 @@ TSharedPtr<mu::FMesh> ConvertSkeletalMeshToMutable(
 		{
 			FString Msg = FString::Printf(TEXT("No skeleton provided when converting SkeletalMesh [%s]."), *MeshName);
 			Context.Log(FText::FromString(Msg), Source.MessageContext);
-			return nullptr;
+			return UE::Tasks::MakeCompletedTask<void>();
 		}
 
 		FMutableComponentInfo* MutComponentInfo = Context.GetComponentInfo(Source.Component);
@@ -966,7 +1319,7 @@ TSharedPtr<mu::FMesh> ConvertSkeletalMeshToMutable(
 				{
 					Context.Log(FText::FromString(ErrorMessage), Source.MessageContext, EMessageSeverity::Warning);
 				}
-				return nullptr;
+				return UE::Tasks::MakeCompletedTask<void>();
 			}
 
 			// Add the RefSkeleton ID to the mesh.
@@ -1007,7 +1360,7 @@ TSharedPtr<mu::FMesh> ConvertSkeletalMeshToMutable(
 					*Skeleton->GetName(), *MeshName);
 				Context.Log(FText::FromString(Msg), Source.MessageContext);
 
-				return nullptr;
+				return UE::Tasks::MakeCompletedTask<void>();
 			}
 		}
 
@@ -1015,7 +1368,7 @@ TSharedPtr<mu::FMesh> ConvertSkeletalMeshToMutable(
 
 		// Remove bones and build an array to remap indices of the BoneMap
 		TArray<FBoneIndexType> RemappedBones;
-		BuildRemappedBonesArray(*MutComponentInfo, SkeletalMesh, Source.LODIndex, SourceRequiredBones, RemappedBones);
+		BuildRemappedBonesArray(*MutComponentInfo, SkeletalMesh, LODIndex, SourceRequiredBones, RemappedBones);
 
 		// Build RequiredBones array
 		TArray<FBoneIndexType> RequiredBones;
@@ -1037,13 +1390,14 @@ TSharedPtr<mu::FMesh> ConvertSkeletalMeshToMutable(
 			const FBoneIndexType FinalBoneIndex = BoneMapBoneIndex < NumRemappedBones ? RemappedBones[BoneMapBoneIndex] : 0;
 
 			const int32 BoneMapIndex = BoneMap.AddUnique(FinalBoneIndex);
-			RemappedBoneMapIndices.Add(BoneMapIndex);
+			MeshContext->RemappedBoneMapIndices.Add(BoneMapIndex);
 
 			bBoneMapModified = bBoneMapModified || SourceBoneMap[BoneIndex] != FinalBoneIndex;
 		}
+		MeshContext->bShouldRemoveBonesInfluences = bBoneMapModified;
 
 		// Create the skeleton, poses, and BoneMap for this mesh
-		TSharedPtr<mu::FSkeleton> MutableSkeleton = MakeShared<mu::FSkeleton>();
+		TSharedPtr<UE::Mutable::Private::FSkeleton> MutableSkeleton = MakeShared<UE::Mutable::Private::FSkeleton>();
 		MutableMesh->SetSkeleton(MutableSkeleton);
 
 		const int32 NumRequiredBones = RequiredBones.Num();
@@ -1051,7 +1405,7 @@ TSharedPtr<mu::FMesh> ConvertSkeletalMeshToMutable(
 		MutableSkeleton->SetBoneCount(NumRequiredBones);
 
 		// MutableBoneMap will not keep an index to the Skeleton, but to the BoneName
-		TArray<mu::FBoneName> MutableBoneMap;
+		TArray<UE::Mutable::Private::FBoneName> MutableBoneMap;
 		MutableBoneMap.SetNum(BoneMap.Num());
 
 		TArray<FMatrix> ComposedRefPoseMatrices;
@@ -1066,7 +1420,7 @@ TSharedPtr<mu::FMesh> ConvertSkeletalMeshToMutable(
 			const int32 ParentBoneIndex = RequiredBones.Find(BoneInfo.ParentIndex);
 
 			// Set bone hierarchy
-			const mu::FBoneName& BoneName = Context.GetBoneUnique(BoneInfo.Name);
+			const UE::Mutable::Private::FBoneName& BoneName = Context.GetBoneUnique(BoneInfo.Name);
 
 			MutableSkeleton->SetBoneName(BoneIndex, BoneName);
 			MutableSkeleton->SetBoneParent(BoneIndex, ParentBoneIndex);
@@ -1094,9 +1448,9 @@ TSharedPtr<mu::FMesh> ConvertSkeletalMeshToMutable(
 			FTransform3f BoneTransform;
 			BoneTransform.SetFromMatrix(FMatrix44f(ComposedRefPoseMatrices[BoneIndex]));
 
-			mu::EBoneUsageFlags BoneUsageFlags = mu::EBoneUsageFlags::None;
-			EnumAddFlags(BoneUsageFlags, BoneMapIndex != INDEX_NONE ? mu::EBoneUsageFlags::Skinning : mu::EBoneUsageFlags::None);
-			EnumAddFlags(BoneUsageFlags, ParentBoneIndex == INDEX_NONE ? mu::EBoneUsageFlags::Root : mu::EBoneUsageFlags::None);
+			UE::Mutable::Private::EBoneUsageFlags BoneUsageFlags = UE::Mutable::Private::EBoneUsageFlags::None;
+			EnumAddFlags(BoneUsageFlags, BoneMapIndex != INDEX_NONE ? UE::Mutable::Private::EBoneUsageFlags::Skinning : UE::Mutable::Private::EBoneUsageFlags::None);
+			EnumAddFlags(BoneUsageFlags, ParentBoneIndex == INDEX_NONE ? UE::Mutable::Private::EBoneUsageFlags::Root : UE::Mutable::Private::EBoneUsageFlags::None);
 
 			MutableMesh->SetBonePose(BoneIndex, BoneName, BoneTransform, BoneUsageFlags);
 		}
@@ -1104,326 +1458,97 @@ TSharedPtr<mu::FMesh> ConvertSkeletalMeshToMutable(
 		MutableMesh->SetBoneMap(MutableBoneMap);
 	}
 
+	if (!bIgnoreSkinning)
+	{
+		constexpr uint32 InvalidResourceId = 0;
+
+		TArray<uint8> SocketData;
+
+		for (int32 SocketIndex = 0; SocketIndex < SkeletalMesh->NumSockets(); ++SocketIndex)
+		{
+			USkeletalMeshSocket* Socket = SkeletalMesh->GetSocketByIndex(SocketIndex);
+
+			FMutableRefSocket MutableSocket;
+			MutableSocket.SocketName = Socket->SocketName;
+			MutableSocket.BoneName = Socket->BoneName;
+			MutableSocket.RelativeLocation = Socket->RelativeLocation;
+			MutableSocket.RelativeRotation = Socket->RelativeRotation;
+			MutableSocket.RelativeScale = Socket->RelativeScale;
+			MutableSocket.bForceAlwaysAnimated = Socket->bForceAlwaysAnimated;
+			MutableSocket.Priority = Source.SocketPriority;
+	
+
+			SocketData.SetNum(0, EAllowShrinking::No);
+			FMemoryWriter MemoryWriter(SocketData);
+			MemoryWriter << MutableSocket;
+
+			uint32 SocketDataHash = CityHash32(reinterpret_cast<const char*>(SocketData.GetData()), SocketData.Num());
+			const FMutableRefSocket* FoundData = Context.Sockets.Find(SocketDataHash);
+
+			// NOTE: This way of unique hash generation guarantees all valid values can be used but given its 
+			// sequential nature a cascade of changes can occur if new meshes are added. Not many hash collisions 
+			// are expected so it should not be problematic.
+			if (FoundData && *FoundData != MutableSocket)
+			{
+				uint32 NumTries = 0;
+				for (; NumTries < TNumericLimits<uint32>::Max(); ++NumTries)
+				{
+					SocketDataHash++;
+
+					if (SocketDataHash == InvalidResourceId)
+					{
+						continue;
+					}
+
+					FoundData = Context.Sockets.Find(SocketDataHash);
+
+					if (!FoundData || *FoundData == MutableSocket)
+					{
+						break;
+					}
+				}
+
+				if (NumTries == TNumericLimits<uint32>::Max())
+				{
+					UE_LOG(LogMutable, Warning, TEXT("Maximum number of mesh sockets reached, some meshes may not work as expected."));
+					SocketDataHash = InvalidResourceId;
+				}
+				
+			}
+
+			if (SocketDataHash != InvalidResourceId)
+			{
+				Context.Sockets.Add(SocketDataHash, MutableSocket);
+
+				FCustomizableObjectStreameableResourceId StreamedMorphResource;
+				StreamedMorphResource.Id = SocketDataHash;
+				StreamedMorphResource.Type = static_cast<uint8>(FCustomizableObjectStreameableResourceId::EType::Socket);
+
+				MutableMesh->AddStreamedResource(BitCast<uint64>(StreamedMorphResource));
+			}
+		}
+	}
+
+	// Set Mutable Mesh's final buffer formats
+	SetBuffersFormat(Context, *MeshContext.Get(), *SkeletalMesh, *ImportedModel, LODIndex, SectionIndex, Source.Flags, *MutableMesh.Get());
+
 	// Vertices
-	TArray<FSoftSkinVertex> Vertices;
-	LODModel.GetVertices(Vertices);
-	int32 VertexStart = MeshSection.GetVertexBufferIndex();
-	int32 VertexCount = MeshSection.GetNumVertices();
+	const FSkelMeshSection& Section = LODModel.Sections[SectionIndex];
+	TArrayView<const FSoftSkinVertex> Vertices(Section.SoftVertices);
 
+	const uint32 VertexCount = MeshSection.GetNumVertices();
 	MutableMesh->GetVertexBuffers().SetElementCount(VertexCount);
-
-	MutableMesh->GetVertexBuffers().SetBufferCount(2);
 
 	const int32 MaxSectionInfluences = MeshSection.MaxBoneInfluences;
 	const bool bUseUnlimitedInfluences = FGPUBaseSkinVertexFactory::UseUnlimitedBoneInfluences(MaxSectionInfluences, Context.Options.TargetPlatform);
 
-	// Create a mutable vertex buffer definition that matches the unreal soft vertex format.
-	mu::FMeshBufferSet UnrealSourceVertexFormat;
-	{
-		using namespace mu;
-		const int32 ElementSize = sizeof(FSoftSkinVertex);
-		const int32 ChannelCount = 11;
-		const EMeshBufferSemantic Semantics[ChannelCount] = { EMeshBufferSemantic::Position, EMeshBufferSemantic::Tangent, EMeshBufferSemantic::Binormal, EMeshBufferSemantic::Normal, EMeshBufferSemantic::TexCoords, EMeshBufferSemantic::TexCoords, EMeshBufferSemantic::TexCoords, EMeshBufferSemantic::TexCoords, EMeshBufferSemantic::Color, EMeshBufferSemantic::BoneIndices, EMeshBufferSemantic::BoneWeights };
-		const int32 SemanticIndices[ChannelCount] = { 0, 0, 0, 0, 0, 1, 2, 3, 0, 0, 0 };
+	int32 NextBufferIndex = MeshContext->NumBaseBuffers;
 
-		// TODO: Remove BoneWeightFormat after merge
-		EMeshBufferFormat BoneWeightFormat = sizeof(TDecay<decltype(DeclVal<FSoftSkinVertex>().InfluenceWeights[0])>::Type) == 1 ? EMeshBufferFormat::NUInt8 : EMeshBufferFormat::NUInt16;
-		const EMeshBufferFormat Formats[ChannelCount] = { EMeshBufferFormat::Float32, EMeshBufferFormat::Float32, EMeshBufferFormat::Float32, EMeshBufferFormat::Float32, EMeshBufferFormat::Float32, EMeshBufferFormat::Float32, EMeshBufferFormat::Float32, EMeshBufferFormat::Float32, EMeshBufferFormat::NUInt8, EMeshBufferFormat::UInt16, BoneWeightFormat };
+	// RealTimeMorphs and Clothing buffers might be removed if unused. Convert them before launching the tasks to convert non-optional buffers.
 
-		int32 Components[ChannelCount] = { 3, 3, 3, 4, 2, 2, 2, 2, 4, 4, 4 };
-		if (Context.Options.CustomizableObjectNumBoneInfluences != ECustomizableObjectNumBoneInfluences::Four &&
-			MaxSectionInfluences > 4)
-		{
-			int32 NewBoneInfluencesNum = (int32)Context.Options.CustomizableObjectNumBoneInfluences;
-
-			if (bUseUnlimitedInfluences &&
-				MaxSectionInfluences < NewBoneInfluencesNum)
-			{
-				Components[9] = MaxSectionInfluences;
-				Components[10] = MaxSectionInfluences;
-			}
-			else
-			{
-				Components[9] = NewBoneInfluencesNum;
-				Components[10] = NewBoneInfluencesNum;
-			}
-		}
-
-		constexpr size_t SoftSkinVertexUVsElemSize = sizeof(TDecay<decltype(DeclVal<FSoftSkinVertex>().UVs[0])>::Type);
-		const int32 Offsets[ChannelCount] =
-		{
-			STRUCT_OFFSET(FSoftSkinVertex, Position),
-			STRUCT_OFFSET(FSoftSkinVertex, TangentX),
-			STRUCT_OFFSET(FSoftSkinVertex, TangentY),
-			STRUCT_OFFSET(FSoftSkinVertex, TangentZ),
-			STRUCT_OFFSET(FSoftSkinVertex, UVs) + 0 * SoftSkinVertexUVsElemSize,
-			STRUCT_OFFSET(FSoftSkinVertex, UVs) + 1 * SoftSkinVertexUVsElemSize,
-			STRUCT_OFFSET(FSoftSkinVertex, UVs) + 2 * SoftSkinVertexUVsElemSize,
-			STRUCT_OFFSET(FSoftSkinVertex, UVs) + 3 * SoftSkinVertexUVsElemSize,
-			STRUCT_OFFSET(FSoftSkinVertex, Color),
-			STRUCT_OFFSET(FSoftSkinVertex, InfluenceBones),
-			STRUCT_OFFSET(FSoftSkinVertex, InfluenceWeights),
-		};
-
-		UnrealSourceVertexFormat.SetBufferCount(1);
-		UnrealSourceVertexFormat.SetBuffer(0, ElementSize, ChannelCount, Semantics, SemanticIndices, Formats, Components, Offsets);
-	}
-
-	// Create the mutable mesh with the same data without padding and separating the UVs, also add skinning only optionally.
-	{
-		using namespace mu;
-
-		// Base channels
-		{
-			const int32 ChannelCount = 5;
-			const EMeshBufferSemantic Semantics[ChannelCount] = { EMeshBufferSemantic::Position, EMeshBufferSemantic::Tangent, EMeshBufferSemantic::Binormal, EMeshBufferSemantic::Normal, EMeshBufferSemantic::Color };
-			const int32 SemanticIndices[ChannelCount] = { 0, 0, 0, 0, 0 };
-			const EMeshBufferFormat Formats[ChannelCount] = { EMeshBufferFormat::Float32, EMeshBufferFormat::Float32, EMeshBufferFormat::Float32, EMeshBufferFormat::Float32, EMeshBufferFormat::NUInt8 };
-			int32 Components[ChannelCount] = { 3, 3, 3, 4, 4 };
-			const int32 Offsets[ChannelCount] =
-			{
-				0,
-				sizeof(float) * 3,
-				sizeof(float) * 6,
-				sizeof(float) * 9,
-				sizeof(float) * 13,
-			};
-			const int32 ElementSize = sizeof(float) * 13 + 4;
-
-			MutableMesh->GetVertexBuffers().SetBuffer(0, ElementSize, ChannelCount, Semantics, SemanticIndices, Formats, Components, Offsets);
-			check(!MutableMesh->VertexBuffers.Buffers[0].HasPadding());
-		}
-
-		// Texture coordinates
-		{
-			const int32 ElementSize = 4 * 2 * sizeof(float);
-			const int32 ChannelCount = 4;
-			const EMeshBufferSemantic Semantics[ChannelCount] = { EMeshBufferSemantic::TexCoords, EMeshBufferSemantic::TexCoords, EMeshBufferSemantic::TexCoords, EMeshBufferSemantic::TexCoords };
-			const int32 SemanticIndices[ChannelCount] = { 0, 1, 2, 3 };
-			const EMeshBufferFormat Formats[ChannelCount] = { EMeshBufferFormat::Float32, EMeshBufferFormat::Float32, EMeshBufferFormat::Float32, EMeshBufferFormat::Float32 };
-			int32 Components[ChannelCount] = { 2, 2, 2, 2 };
-			const int32 Offsets[ChannelCount] =
-			{
-				0,
-				sizeof(float) * 2,
-				sizeof(float) * 4,
-				sizeof(float) * 6,
-			};
-
-			MutableMesh->GetVertexBuffers().SetBuffer(1, ElementSize, ChannelCount, Semantics, SemanticIndices, Formats, Components, Offsets);
-			check(!MutableMesh->VertexBuffers.Buffers[1].HasPadding());
-		}
-	}
-
-	if (!bIgnoreSkinning)
-	{
-		MutableMesh->GetVertexBuffers().SetBufferCount(3);
-
-		// Skinning buffer
-		using namespace mu;
-		const int32 ChannelCount = 2;
-		const EMeshBufferSemantic Semantics[ChannelCount] = { EMeshBufferSemantic::BoneIndices, EMeshBufferSemantic::BoneWeights };
-		const int32 SemanticIndices[ChannelCount] = { 0, 0 };
-
-		// TODO: Remove BoneWeightFormat after merge
-		EMeshBufferFormat BoneWeightFormat = sizeof(TDecay<decltype(DeclVal<FSoftSkinVertex>().InfluenceWeights[0])>::Type) == 1 ? EMeshBufferFormat::NUInt8 : EMeshBufferFormat::NUInt16;
-		const EMeshBufferFormat Formats[ChannelCount] = { EMeshBufferFormat::UInt16, BoneWeightFormat };
-
-		int32 Components[ChannelCount] = { 4, 4 };
-		if (Context.Options.CustomizableObjectNumBoneInfluences != ECustomizableObjectNumBoneInfluences::Four &&
-			MaxSectionInfluences > 4)
-		{
-			int32 NewBoneInfluencesNum = (int32)Context.Options.CustomizableObjectNumBoneInfluences;
-
-			if (bUseUnlimitedInfluences &&
-				MaxSectionInfluences < NewBoneInfluencesNum)
-			{
-				Components[0] = MaxSectionInfluences;
-				Components[1] = MaxSectionInfluences;
-			}
-			else
-			{
-				Components[0] = NewBoneInfluencesNum;
-				Components[1] = NewBoneInfluencesNum;
-			}
-		}
-
-		constexpr size_t SoftSkinVertexUVsElemSize = sizeof(TDecay<decltype(DeclVal<FSoftSkinVertex>().UVs[0])>::Type);
-		const int32 Offsets[ChannelCount] =
-		{
-			0,
-			Components[0] * sizeof(uint16),
-		};
-
-		int32 ElementSize = Components[0] * sizeof(uint16) + Components[1] * ((BoneWeightFormat == EMeshBufferFormat::NUInt8) ? 1 : 2);
-
-		MutableMesh->GetVertexBuffers().SetBuffer(2, ElementSize, ChannelCount, Semantics, SemanticIndices, Formats, Components, Offsets);
-
-		// Fix bone weights if required (uint8 -> uint16)
-		if (BoneWeightFormat == EMeshBufferFormat::NUInt16 && Vertices.IsValidIndex(VertexStart))
-		{
-			FSoftSkinVertex FirstVertex = Vertices[VertexStart];
-
-			uint16 TotalWeight = 0;
-			for (int32 InfluenceIndex = 0; InfluenceIndex < MaxSectionInfluences; ++InfluenceIndex)
-			{
-				TotalWeight += FirstVertex.InfluenceWeights[InfluenceIndex];
-			}
-
-			if (TotalWeight <= 255)
-			{
-				for (int32 VertexIndex = VertexStart; VertexIndex < VertexStart + VertexCount && VertexIndex < Vertices.Num(); ++VertexIndex)
-				{
-					FSoftSkinVertex& Vertex = Vertices[VertexIndex];
-					for (int32 InfluenceIndex = 0; InfluenceIndex < MaxSectionInfluences; ++InfluenceIndex)
-					{
-						Vertex.InfluenceBones[InfluenceIndex] = Vertex.InfluenceBones[InfluenceIndex] * (65535 / 255);
-					}
-				}
-			}
-		}
-
-		const int32 MaxSectionBoneMapIndex = BoneMap.Num();
-
-		for (int32 VertexIndex = VertexStart; VertexIndex < VertexStart + VertexCount && VertexIndex < Vertices.Num(); ++VertexIndex)
-		{
-			FSoftSkinVertex& Vertex = Vertices[VertexIndex];
-
-			// Transfer removed bones influences to parent bones
-			if (bBoneMapModified)
-			{
-				TransferRemovedBonesInfluences(&Vertex.InfluenceBones[0], &Vertex.InfluenceWeights[0], MaxSectionInfluences, RemappedBoneMapIndices);
-			}
-
-			if (Context.Options.CustomizableObjectNumBoneInfluences == ECustomizableObjectNumBoneInfluences::Four)
-			{
-				// Normalize weights
-				const int32 MaxMutableWeights = 4;
-				int32 MaxOrderedWeighsIndices[MaxMutableWeights] = { -1, -1, -1, -1 };
-
-				const int32 MaxBoneWeightValue = BoneWeightFormat == EMeshBufferFormat::NUInt16 ? 65535 : 255;
-				NormalizeWeights(&Vertex.InfluenceBones[0], &Vertex.InfluenceWeights[0], MaxSectionInfluences, MaxMutableWeights,
-					&MaxOrderedWeighsIndices[0], MaxSectionBoneMapIndex, MaxBoneWeightValue);
-			}
-			else if (Context.Options.CustomizableObjectNumBoneInfluences == ECustomizableObjectNumBoneInfluences::Eight)
-			{
-				if (!bUseUnlimitedInfluences &&
-					MaxSectionInfluences < EXTRA_BONE_INFLUENCES) // EXTRA_BONE_INFLUENCES is ECustomizableObjectNumBoneInfluences::Eight
-				{
-					FMemory::Memzero(&Vertex.InfluenceWeights[MaxSectionInfluences], EXTRA_BONE_INFLUENCES - MaxSectionInfluences);
-				}
-			}
-			else if (Context.Options.CustomizableObjectNumBoneInfluences == ECustomizableObjectNumBoneInfluences::Twelve)
-			{
-				if (!bUseUnlimitedInfluences &&
-					MaxSectionInfluences < MAX_TOTAL_INFLUENCES) // MAX_TOTAL_INFLUENCES is ECustomizableObjectNumBoneInfluences::Twelve
-				{
-					FMemory::Memzero(&Vertex.InfluenceWeights[MaxSectionInfluences], MAX_TOTAL_INFLUENCES - MaxSectionInfluences);
-				}
-			}
-		}
-
-	}
-
-	const FSoftSkinVertex* SourceVertexData = Vertices.GetData() + VertexStart;
-
-	// Apply the morph if necessary
-	TUniquePtr<FSoftSkinVertex[]> MorphedVertexData;
-	if (!bIgnoreMorphs && !MorphName.IsEmpty())
-	{
-		UMorphTarget* MorphTarget = SkeletalMesh->FindMorphTarget(*MorphName);
-		if (MorphTarget && MorphTarget->GetMorphLODModels().IsValidIndex(Source.LODIndex))
-		{
-			// Make a copy of the original vertex data since we will modify it.
-			MorphedVertexData = MakeUnique<FSoftSkinVertex[]>(VertexCount);
-			FMemory::Memcpy(MorphedVertexData.Get(), SourceVertexData, VertexCount*sizeof(FSoftSkinVertex));
-
-			// Bake the morph in the copy of the source vertex data
-			int32 MaterialVertexStart = SkeletalMesh->GetImportedModel()->LODModels[Source.LODIndex].Sections[Source.SectionIndex].GetVertexBufferIndex();
-
-			const FMorphTargetLODModel& MorphLODModel = MorphTarget->GetMorphLODModels()[Source.LODIndex];
-			for (const FMorphTargetDelta& MorphDelta : MorphLODModel.Vertices)
-			{
-				const int32 VertexIndex = MorphDelta.SourceIdx - MaterialVertexStart;
-				if (VertexIndex >= 0 && VertexIndex < VertexCount)
-				{
-					FVector3f& Position = MorphedVertexData[VertexIndex].Position;
-					Position += MorphDelta.PositionDelta;
-
-					FVector4f& Normal = MorphedVertexData[VertexIndex].TangentZ;
-					Normal += FVector4f(MorphDelta.TangentZDelta, 0.0f);
-				}
-			}
-
-			SourceVertexData = MorphedVertexData.Get();
-		}
-	}
-
-	UE::Tasks::FTaskEvent CompletionEvent(TEXT("MeshConversionCompletion"));
-
-	MutablePrivate::CopyBufferClearingPadding(CompletionEvent, MutableMesh->GetVertexBuffers(), UnrealSourceVertexFormat, SourceVertexData);
-
-	// Indices
-	CompletionEvent.AddPrerequisites(
-		UE::Tasks::Launch(TEXT("BufferConversion"),
-			[&MeshSection, MutableMesh, &LODModel, VertexStart, VertexCount]()
-			{
-				const uint32 IndexStart = MeshSection.BaseIndex;
-				const uint32 IndexCount = MeshSection.NumTriangles * 3;
-				MutableMesh->GetIndexBuffers().SetBufferCount(1);
-				MutableMesh->GetIndexBuffers().SetElementCount(IndexCount);
-
-				using namespace mu;
-
-				check(LODModel.IndexBuffer.IsValidIndex(IndexStart) && LODModel.IndexBuffer.IsValidIndex(IndexStart + IndexCount - 1));
-				const uint32* IndexDataPtr = &LODModel.IndexBuffer[IndexStart];
-
-				const int32 FinalElementSize = sizeof(uint32);
-				const int32 ChannelCount = 1;
-				const EMeshBufferSemantic Semantics[ChannelCount] = { EMeshBufferSemantic::VertexIndex };
-				const int32 SemanticIndices[ChannelCount] = { 0 };
-				// We force 32 bit indices, since merging meshes may create vertex buffers bigger than the initial mesh
-				// and for now the mutable runtime doesn't handle it.
-				// \TODO: go back to 16-bit indices when possible.
-				EMeshBufferFormat Formats[ChannelCount] = { EMeshBufferFormat::UInt32 };
-				const int32 Components[ChannelCount] = { 1 };
-				const int32 Offsets[ChannelCount] = { 0 };
-
-				MutableMesh->GetIndexBuffers().SetBuffer(0, FinalElementSize, ChannelCount, Semantics, SemanticIndices, Formats, Components, Offsets);
-
-				uint32* pDest = reinterpret_cast<uint32*>(MutableMesh->GetIndexBuffers().GetBufferData(0));
-
-				// 32-bit to 32-bit
-				uint32 VertexIndex = 0;
-				for (uint32 Index = 0; Index < IndexCount; ++Index)
-				{
-					VertexIndex = *IndexDataPtr - VertexStart;
-					if (VertexIndex < (uint32)VertexCount)
-					{
-						*pDest = VertexIndex;
-					}
-					else
-					{
-						// Malformed mesh?
-						ensure(false);
-						*pDest = 0;
-					}
-					++pDest;
-					++IndexDataPtr;
-				}
-			}
-		)
-	);
-
-	// TODO: For now we have to wait here because code belows touches the vertex buffers.
-	// Restructure so that this doesn't happen.
-	CompletionEvent.Trigger();
-	CompletionEvent.Wait();
-
+	// RealTimeMorphs
 	uint32 MorphUniqueHash = 0;
-	
-	int32 NextBufferIndex = MutableMesh->VertexBuffers.Buffers.Num();
-	if (!bIgnoreMorphs && Context.Options.bRealTimeMorphTargetsEnabled)
+	if (!bIgnoreMorphs && Context.Options.bRealTimeMorphTargetsEnabled && SkeletalMesh->GetMorphTargets().Num())
 	{
 
 		// This call involves resolving every TObjectPtr<UMorphTarget> to a UMorphTarget*, so
@@ -1461,11 +1586,13 @@ TSharedPtr<mu::FMesh> ConvertSkeletalMeshToMutable(
 				}
 				else
 				{
+					const USkeletalMesh* TableReferenceSkeletalMesh = Cast<USkeletalMesh>(Source.TableReferenceSkeletalMesh.Get());
+					check(TableReferenceSkeletalMesh);
+
 					for (const UMorphTarget* MorphTarget : SkeletalMeshMorphTargets)
 					{
-						check(MorphTarget);
-
-						if (MutablePrivate::LoadObject(Source.TableReferenceSkeletalMesh)->FindMorphTarget(MorphTarget->GetFName()))
+						check(MorphTarget && TableReferenceSkeletalMesh);
+						if (TableReferenceSkeletalMesh->FindMorphTarget(MorphTarget->GetFName()))
 						{
 							MorphTargetsNames.Add(MorphTarget->GetFName());
 						}
@@ -1525,36 +1652,22 @@ TSharedPtr<mu::FMesh> ConvertSkeletalMeshToMutable(
 		{
 			MUTABLE_CPUPROFILER_SCOPE(RealTimeMorphTargetProcessing);
 
-			MutableMesh->GetVertexBuffers().SetBufferCount(NextBufferIndex + 2);
-			// MorphTarget vertex block offset.
-			{
-				using namespace mu;
-				const int32 ElementSize = sizeof(uint32);
-				const int32 ChannelCount = 1;
-				const EMeshBufferSemantic Semantics[ChannelCount] = { EMeshBufferSemantic::Other };
-				const int32 SemanticIndices[ChannelCount] = { 0 };
-				const EMeshBufferFormat Formats[ChannelCount] = { EMeshBufferFormat::UInt32 };
-				int32 Components[ChannelCount] = { 1 };
-				const int32 Offsets[ChannelCount] = { 0 };
+			using namespace UE::Mutable::Private;
+			check(MutableMesh->GetVertexBuffers().GetBufferCount() >= NextBufferIndex + 2);
 
-				MutableMesh->GetVertexBuffers().SetBuffer(NextBufferIndex, ElementSize, ChannelCount, Semantics, SemanticIndices, Formats, Components, Offsets, mu::EMemoryInitPolicy::Zeroed);
-			}
+			// MorphTarget block offset buffer
+			check(MutableMesh->GetVertexBuffers().Buffers[NextBufferIndex].Channels.Num() == 1);
+			check(MutableMesh->GetVertexBuffers().Buffers[NextBufferIndex].Channels[0].Semantic == EMeshBufferSemantic::Other);
+			check(MutableMesh->GetVertexBuffers().Buffers[NextBufferIndex].Channels[0].SemanticIndex == 0);
+			check(MutableMesh->GetVertexBuffers().Buffers[NextBufferIndex].Channels[0].Format == EMeshBufferFormat::UInt32);
 
 			// MorphTarget vertex morph count.
 
 			// MorphTarget vertex block id.
-			{
-				using namespace mu;
-				const int32 ElementSize = sizeof(uint32);
-				const int32 ChannelCount = 1;
-				const EMeshBufferSemantic Semantics[ChannelCount] = { EMeshBufferSemantic::Other };
-				const int32 SemanticIndices[ChannelCount] = { 1 };
-				const EMeshBufferFormat Formats[ChannelCount] = { EMeshBufferFormat::UInt32 };
-				int32 Components[ChannelCount] = { 1 };
-				const int32 Offsets[ChannelCount] = { 0 };
-
-				MutableMesh->GetVertexBuffers().SetBuffer(NextBufferIndex + 1, ElementSize, ChannelCount, Semantics, SemanticIndices, Formats, Components, Offsets, mu::EMemoryInitPolicy::Zeroed);
-			}
+			check(MutableMesh->GetVertexBuffers().Buffers[NextBufferIndex + 1].Channels.Num() == 1);
+			check(MutableMesh->GetVertexBuffers().Buffers[NextBufferIndex + 1].Channels[0].Semantic == EMeshBufferSemantic::Other);
+			check(MutableMesh->GetVertexBuffers().Buffers[NextBufferIndex + 1].Channels[0].SemanticIndex == 1);
+			check(MutableMesh->GetVertexBuffers().Buffers[NextBufferIndex + 1].Channels[0].Format == EMeshBufferFormat::UInt32);
 
 			// Setup MorphTarget reconstruction data.
 			TArrayView<uint32> VertexMorphsOffsetAndCountBufferView(reinterpret_cast<uint32*>(
@@ -1581,7 +1694,7 @@ TSharedPtr<mu::FMesh> ConvertSkeletalMeshToMutable(
 			NameResolutionMap.Reserve(32);
 
 			TArray<FMorphTargetVertexData> MorphsUsed;
-			for (int32 VertexIdx = VertexStart; VertexIdx < VertexStart + VertexCount && VertexIdx < Vertices.Num(); ++VertexIdx)
+			for (uint32 VertexIdx = 0; VertexIdx < VertexCount; ++VertexIdx)
 			{
 				MorphsUsed.Reset(UsedMorphTargets.Num());
 
@@ -1594,15 +1707,15 @@ TSharedPtr<mu::FMesh> ConvertSkeletalMeshToMutable(
 
 					const TArray<FMorphTargetLODModel>& MorphLODModels = MorphTarget->GetMorphLODModels();
 
-					if (Source.LODIndex >= MorphLODModels.Num() || !MorphLODModels[Source.LODIndex].SectionIndices.Contains(Source.SectionIndex))
+					if (LODIndex >= MorphLODModels.Num() || !MorphLODModels[LODIndex].SectionIndices.Contains(SectionIndex))
 					{
 						continue;
 					}
 
 					// The vertices should be sorted by SourceIdx
-					check(MorphLODModels[Source.LODIndex].Vertices.Num() < 2 || MorphLODModels[Source.LODIndex].Vertices[0].SourceIdx < MorphLODModels[Source.LODIndex].Vertices.Last().SourceIdx);
+					check(MorphLODModels[LODIndex].Vertices.Num() < 2 || MorphLODModels[LODIndex].Vertices[0].SourceIdx < MorphLODModels[LODIndex].Vertices.Last().SourceIdx);
 
-					const int32 VertexFoundIndex = Algo::BinarySearchBy(MorphLODModels[Source.LODIndex].Vertices, (uint32)VertexIdx,
+					const int32 VertexFoundIndex = Algo::BinarySearchBy(MorphLODModels[LODIndex].Vertices, (uint32)VertexIdx + MeshSection.BaseVertexIndex,
 						[](const FMorphTargetDelta& Element) { return Element.SourceIdx; });
 
 					if (VertexFoundIndex == INDEX_NONE)
@@ -1610,7 +1723,7 @@ TSharedPtr<mu::FMesh> ConvertSkeletalMeshToMutable(
 						continue;
 					}
 
-					const FMorphTargetDelta& VertexFound = MorphLODModels[Source.LODIndex].Vertices[VertexFoundIndex];
+					const FMorphTargetDelta& VertexFound = MorphLODModels[LODIndex].Vertices[VertexFoundIndex];
 					const FName MorphTargetName = MorphTarget->GetFName();
 
 					int32 MorphTargetNameIndex = NameResolutionMap.Find(MorphTargetName);
@@ -1633,7 +1746,7 @@ TSharedPtr<mu::FMesh> ConvertSkeletalMeshToMutable(
 
 					uint32 EncodedVertexOffsetAndCount =
 						(uint32(MorphsMeshData.Num()) & ((1 << Log2MaxNumVerts) - 1)) | (uint32(MorphsUsed.Num()) << Log2MaxNumVerts);
-					VertexMorphsOffsetAndCountBufferView[VertexIdx - VertexStart] = EncodedVertexOffsetAndCount;
+					VertexMorphsOffsetAndCountBufferView[VertexIdx] = EncodedVertexOffsetAndCount;
 
 					MorphsMeshData.Append(MorphsUsed);
 				}
@@ -1698,15 +1811,15 @@ TSharedPtr<mu::FMesh> ConvertSkeletalMeshToMutable(
 				if (MorphUniqueHash != InvalidResourceId)
 				{
 					// Add the data block reference to the mesh vertices.
-					for (int32 VertexIdx = VertexStart; VertexIdx < VertexStart + VertexCount && VertexIdx < Vertices.Num(); ++VertexIdx)
+					for (uint32 VertexIdx = 0; VertexIdx < VertexCount; ++VertexIdx)
 					{
 						// Keep as invalid the vertices with no morphs, this way we can check if a vertex has morphs looking at either
 						// count and offset (Notice that if count is 0 then offset must be 0 as well) or the hash.
 						// This is useful because those two buffers are iterated in different phases when reconstructing the data back after
 						// mesh generation, but we need to know if a vertex has morphs in both phases. 
-						if (VertexMorphsOffsetAndCountBufferView[VertexIdx - VertexStart] != 0)
+						if (VertexMorphsOffsetAndCountBufferView[VertexIdx] != 0)
 						{
-							VertexMorphsResourceIdBufferView[VertexIdx - VertexStart] = MorphUniqueHash;
+							VertexMorphsResourceIdBufferView[VertexIdx] = MorphUniqueHash;
 						}
 					}
 
@@ -1732,12 +1845,15 @@ TSharedPtr<mu::FMesh> ConvertSkeletalMeshToMutable(
 
 			NextBufferIndex += 2;
 		}
+		else
+		{
+			MutableMesh->GetVertexBuffers().RemoveBuffer(NextBufferIndex + 1);
+			MutableMesh->GetVertexBuffers().RemoveBuffer(NextBufferIndex);
+		}
 	}
 
-
+	// Clothing
 	uint32 ClothingUniqueHash = 0;
-	
-	// Clothing vertex info.
 	if (!bIgnoreSkinning && Context.Options.bClothingEnabled)
 	{
 		// Create new asset or find an already created one if the section has clothing assets.
@@ -1747,7 +1863,7 @@ TSharedPtr<mu::FMesh> ConvertSkeletalMeshToMutable(
 
 		Invoke([&](int32& OutClothingAssetIndex, int32& OutPhysicsAssetIndex) -> void
 			{
-				const UClothingAssetBase* ClothingAssetBase = SkeletalMesh->GetSectionClothingAsset(Source.LODIndex, Source.SectionIndex);
+				const UClothingAssetBase* ClothingAssetBase = SkeletalMesh->GetSectionClothingAsset(LODIndex, SectionIndex);
 
 				if (!ClothingAssetBase)
 				{
@@ -1872,32 +1988,19 @@ TSharedPtr<mu::FMesh> ConvertSkeletalMeshToMutable(
 
 		if (ClothingAssetIndex != INDEX_NONE && !MeshSection.ClothMappingDataLODs.IsEmpty())
 		{
-			MutableMesh->GetVertexBuffers().SetBufferCount(NextBufferIndex + 2);
-			{
-				using namespace mu;
-				const int32 ElementSize = sizeof(int32);
-				const int32 ChannelCount = 1;
-				const EMeshBufferSemantic Semantics[ChannelCount] = { EMeshBufferSemantic::Other };
-				const int32 SemanticIndices[ChannelCount] = { 2 };
-				const EMeshBufferFormat Formats[ChannelCount] = { EMeshBufferFormat::Int32 };
-				int32 Components[ChannelCount] = { 1 };
-				const int32 Offsets[ChannelCount] = { 0 };
+			using namespace UE::Mutable::Private;
+			check(MutableMesh->GetVertexBuffers().GetBufferCount() >= NextBufferIndex + 2);
 
-				MutableMesh->GetVertexBuffers().SetBuffer(NextBufferIndex, ElementSize, ChannelCount, Semantics, SemanticIndices, Formats, Components, Offsets, mu::EMemoryInitPolicy::Zeroed);
-			}
+			// Clothing buffers already initialized by the SetBuffer
+			check(MutableMesh->GetVertexBuffers().Buffers[NextBufferIndex].Channels.Num() == 1);
+			check(MutableMesh->GetVertexBuffers().Buffers[NextBufferIndex].Channels[0].Semantic == EMeshBufferSemantic::Other);
+			check(MutableMesh->GetVertexBuffers().Buffers[NextBufferIndex].Channels[0].SemanticIndex == 2);
+			check(MutableMesh->GetVertexBuffers().Buffers[NextBufferIndex].Channels[0].Format == EMeshBufferFormat::Int32);
 
-			{
-				using namespace mu;
-				const int32 ElementSize = sizeof(uint32);
-				const int32 ChannelCount = 1;
-				const EMeshBufferSemantic Semantics[ChannelCount] = { EMeshBufferSemantic::Other };
-				const int32 SemanticIndices[ChannelCount] = { 3 };
-				const EMeshBufferFormat Formats[ChannelCount] = { EMeshBufferFormat::UInt32 };
-				int32 Components[ChannelCount] = { 1 };
-				const int32 Offsets[ChannelCount] = { 0 };
-
-				MutableMesh->GetVertexBuffers().SetBuffer(NextBufferIndex + 1, ElementSize, ChannelCount, Semantics, SemanticIndices, Formats, Components, Offsets, mu::EMemoryInitPolicy::Zeroed);
-			}
+			check(MutableMesh->GetVertexBuffers().Buffers[NextBufferIndex + 1].Channels.Num() == 1);
+			check(MutableMesh->GetVertexBuffers().Buffers[NextBufferIndex + 1].Channels[0].Semantic == EMeshBufferSemantic::Other);
+			check(MutableMesh->GetVertexBuffers().Buffers[NextBufferIndex + 1].Channels[0].SemanticIndex == 3);
+			check(MutableMesh->GetVertexBuffers().Buffers[NextBufferIndex + 1].Channels[0].Format == EMeshBufferFormat::UInt32);
 
 			TArrayView<int32> ClothSectionIndexView(reinterpret_cast<int32*>(
 				MutableMesh->GetVertexBuffers().GetBufferData(NextBufferIndex)), VertexCount);
@@ -1946,7 +2049,7 @@ TSharedPtr<mu::FMesh> ConvertSkeletalMeshToMutable(
 			const FCustomizableObjectClothingAssetData& ClothingAssetData = Context.ClothingAssetsData[ClothingAssetIndex];
 
 			ClothingMeshData.ClothingAssetIndex = ClothingAssetIndex;
-			ClothingMeshData.ClothingAssetLOD = ClothingAssetData.LodMap[Source.LODIndex];
+			ClothingMeshData.ClothingAssetLOD = ClothingAssetData.LodMap[LODIndex];
 			ClothingMeshData.PhysicsAssetIndex = PhysicsAssetIndex;
 			ClothingMeshData.Data.Reserve(NumClothMappingDataVerts * ClothDataStride);
 
@@ -2053,28 +2156,64 @@ TSharedPtr<mu::FMesh> ConvertSkeletalMeshToMutable(
 
 			NextBufferIndex += 2;
 		}
-
+		else
+		{
+			MutableMesh->VertexBuffers.RemoveBuffer(NextBufferIndex + 1);
+			MutableMesh->VertexBuffers.RemoveBuffer(NextBufferIndex);
+		}
 	}
 
+	if (!bIgnoreSkinning)
+	{
+		if (MeshSection.NumVertices > 0)
+		{
+			const FSoftSkinVertex& FirstVertex = Vertices[0];
+
+			uint16 TotalWeight = 0;
+			for (int32 InfluenceIndex = 0; InfluenceIndex < MaxSectionInfluences; ++InfluenceIndex)
+			{
+				TotalWeight += FirstVertex.InfluenceWeights[InfluenceIndex];
+			}
+
+			MeshContext->SourceSkinWeightFormat = TotalWeight > MAX_uint8 ? UE::Mutable::Private::EMeshBufferFormat::NUInt16 : UE::Mutable::Private::EMeshBufferFormat::NUInt8;
+		}
+	}
+
+	// Copy embedded Morph Data
+	if (!bIgnoreMorphs && !MorphName.IsEmpty())
+	{
+		UMorphTarget* MorphTarget = SkeletalMesh->FindMorphTarget(*MorphName);
+		if (MorphTarget && MorphTarget->GetMorphLODModels().IsValidIndex(LODIndex))
+		{
+			const int32 MorphVertexStart = SkeletalMesh->GetImportedModel()->LODModels[LODIndex].Sections[SectionIndex].GetVertexBufferIndex();
+
+			MeshContext->MorphDeltaPosition.SetNumZeroed(MeshSection.NumVertices);
+			MeshContext->MorphDeltaNormal.SetNumZeroed(MeshSection.NumVertices);
+
+			TArrayView<FVector3f> DeltaPosition(MeshContext->MorphDeltaPosition);
+			TArrayView<FVector3f> DeltaNormal(MeshContext->MorphDeltaNormal);
+
+			const FMorphTargetLODModel& MorphLODModel = MorphTarget->GetMorphLODModels()[LODIndex];
+			for (const FMorphTargetDelta& MorphDelta : MorphLODModel.Vertices)
+			{
+				const int32 VertexIndex = MorphDelta.SourceIdx - MorphVertexStart;
+				if (VertexIndex >= 0 && (uint32)VertexIndex < VertexCount)
+				{
+					DeltaPosition[VertexIndex] = MorphDelta.PositionDelta;
+					DeltaNormal[VertexIndex] = MorphDelta.TangentZDelta;
+				}
+			}
+		}
+	}
+
+	UE::Tasks::FTask ConvertSkeletalMeshBuffersTask = UE::Mutable::Private::ConvertSkeletalMeshDefaultBuffers(MutableMesh, LODModel, MeshSection, MeshContext);
 
 	// SkinWeightProfiles vertex info.
 	if (!bIgnoreSkinning && Context.Options.bSkinWeightProfilesEnabled)
 	{
-		using namespace mu;
-
-		// TODO: Remove BoneWeightFormat after merge
-		const int32 BoneWeightTypeSizeBytes = sizeof(TDecay<decltype(DeclVal<FRawSkinWeight>().InfluenceWeights[0])>::Type);
-		EMeshBufferFormat BoneWeightFormat = BoneWeightTypeSizeBytes == 1 ? EMeshBufferFormat::NUInt8 : EMeshBufferFormat::NUInt16;
-
-		// Limit skinning weights if necessary
-		const int32 MutableBonesPerVertex = bUseUnlimitedInfluences ?
-			MaxSectionInfluences :
-			(int32)Context.Options.CustomizableObjectNumBoneInfluences;
-		const int32 BoneIndicesSize = MutableBonesPerVertex * sizeof(FBoneIndexType);
-		const int32 BoneWeightsSize = MutableBonesPerVertex * BoneWeightTypeSizeBytes;
-		const int32 SkinWeightProfileVertexSize = sizeof(int32) + BoneIndicesSize + BoneWeightsSize;
-
-		const int32 MaxSectionBoneMapIndex = MeshSection.BoneMap.Num();
+		const FMutableConvertSkeletalMeshContext& MeshContextRef = *MeshContext.Get();
+		const int32 SourceDataSizeBytes = sizeof(uint16) * MeshContextRef.SourceNumBoneInfluences;
+		static_assert(sizeof(FBoneIndexType) == sizeof(uint16));
 
 		const TArray<FSkinWeightProfileInfo>& SkinWeightProfilesInfo = SkeletalMesh->GetSkinWeightProfiles();
 		for (const FSkinWeightProfileInfo& Profile : SkinWeightProfilesInfo)
@@ -2085,60 +2224,8 @@ TSharedPtr<mu::FMesh> ConvertSkeletalMeshToMutable(
 				continue;
 			}
 
-			check(Vertices.Num() == ImportedProfileData->SkinWeights.Num());
+			const uint32 ProfileId = static_cast<int32>(Context.GetSkinWeightProfileIdUnique(Profile.Name));
 
-			TArray<uint8> MutSkinWeights;
-			MutSkinWeights.SetNumZeroed(VertexCount * SkinWeightProfileVertexSize);
-			uint8* MutSkinWeightData = MutSkinWeights.GetData();
-
-			for (int32 VertexIndex = VertexStart; VertexIndex < VertexStart + VertexCount; ++VertexIndex)
-			{
-				FRawSkinWeight SkinWeight = ImportedProfileData->SkinWeights[VertexIndex];
-
-				if (bBoneMapModified)
-				{
-					TransferRemovedBonesInfluences(&SkinWeight.InfluenceBones[0], &SkinWeight.InfluenceWeights[0], MaxSectionInfluences, RemappedBoneMapIndices);
-				}
-
-				if (Context.Options.CustomizableObjectNumBoneInfluences == ECustomizableObjectNumBoneInfluences::Four)
-				{
-					// Normalize weights
-					const int32 MaxMutableWeights = 4;
-					int32 MaxOrderedWeighsIndices[MaxMutableWeights] = { -1, -1, -1, -1 };
-
-					const int32 MaxBoneWeightValue = BoneWeightFormat == EMeshBufferFormat::NUInt16 ? 65535 : 255;
-					NormalizeWeights(&SkinWeight.InfluenceBones[0], &SkinWeight.InfluenceWeights[0], MaxSectionInfluences, MaxMutableWeights,
-						&MaxOrderedWeighsIndices[0], MaxSectionBoneMapIndex, MaxBoneWeightValue);
-				}
-				else if (MaxSectionInfluences < MutableBonesPerVertex)
-				{
-					FMemory::Memzero(&SkinWeight.InfluenceWeights[MaxSectionInfluences], MutableBonesPerVertex - MaxSectionInfluences);
-				}
-
-				if (FMemory::Memcmp(&Vertices[VertexIndex].InfluenceBones[0], &SkinWeight.InfluenceBones[0], BoneIndicesSize) == 0
-					&&
-					FMemory::Memcmp(&Vertices[VertexIndex].InfluenceWeights[0], &SkinWeight.InfluenceWeights[0], BoneWeightsSize) == 0)
-				{
-					MutSkinWeightData += SkinWeightProfileVertexSize;
-					continue;
-				}
-
-				int32 SkinWeightVertexHash = 0;
-				for (int32 InfluenceIndex = 0; InfluenceIndex < MutableBonesPerVertex; ++InfluenceIndex)
-				{
-					SkinWeightVertexHash = HashCombine(SkinWeightVertexHash, SkinWeight.InfluenceBones[InfluenceIndex]);
-					SkinWeightVertexHash = HashCombine(SkinWeightVertexHash, SkinWeight.InfluenceWeights[InfluenceIndex]);
-				}
-
-				FMemory::Memcpy(MutSkinWeightData, &SkinWeightVertexHash, sizeof(int32));
-				MutSkinWeightData += sizeof(int32);
-				FMemory::Memcpy(MutSkinWeightData, &SkinWeight.InfluenceBones[0], BoneIndicesSize);
-				MutSkinWeightData += BoneIndicesSize;
-				FMemory::Memcpy(MutSkinWeightData, &SkinWeight.InfluenceWeights[0], BoneWeightsSize);
-				MutSkinWeightData += BoneWeightsSize;
-			}
-
-			const uint32 ProfileId = Context.GetSkinWeightProfileIdUnique(Profile.Name);
 			const int32 ProfileIndex = Context.SkinWeightProfilesInfo.AddUnique({ Profile.Name, ProfileId, false, 0 });
 			FMutableSkinWeightProfileInfo& MutSkinWeightProfileInfo = Context.SkinWeightProfilesInfo[ProfileIndex];
 
@@ -2146,20 +2233,81 @@ TSharedPtr<mu::FMesh> ConvertSkeletalMeshToMutable(
 			MutSkinWeightProfileInfo.DefaultProfile = MutSkinWeightProfileInfo.DefaultProfile || Profile.DefaultProfile.GetValueForPlatform(PlatformName);
 			MutSkinWeightProfileInfo.DefaultProfileFromLODIndex = FMath::Min(MutSkinWeightProfileInfo.DefaultProfileFromLODIndex, Profile.DefaultProfileFromLODIndex.GetValueForPlatform(PlatformName));
 
-			// Set up SkinWeightPRofile BufferData
-			const int32 ElementSize = sizeof(int32) + sizeof(FBoneIndexType) + BoneWeightTypeSizeBytes;
-			const int32 ChannelCount = 3;
-			const EMeshBufferSemantic Semantics[ChannelCount] = { EMeshBufferSemantic::AltSkinWeight, EMeshBufferSemantic::BoneIndices, EMeshBufferSemantic::BoneWeights };
-			const int32 SemanticIndices[ChannelCount] = { static_cast<int32>(ProfileId), static_cast<int32>(ProfileId), static_cast<int32>(ProfileId) };
-			const EMeshBufferFormat Formats[ChannelCount] = { EMeshBufferFormat::Int32, EMeshBufferFormat::UInt16, BoneWeightFormat };
-			const int32 Components[ChannelCount] = { 1, MutableBonesPerVertex, MutableBonesPerVertex };
-			const int32 Offsets[ChannelCount] = { 0, sizeof(int32), sizeof(int32) + BoneIndicesSize };
+			int32 BufferIndex = INDEX_NONE;
+			int32 ChannelIndex = INDEX_NONE;
+			MutableMesh->GetVertexBuffers().FindChannel(UE::Mutable::Private::EMeshBufferSemantic::AltSkinWeight, ProfileId, &BufferIndex, &ChannelIndex);
 
-			MutableMesh->GetVertexBuffers().SetBufferCount(NextBufferIndex + 1);
-			MutableMesh->GetVertexBuffers().SetBuffer(NextBufferIndex, ElementSize, ChannelCount, Semantics, SemanticIndices, Formats, Components, Offsets);
-			FMemory::Memcpy(MutableMesh->GetVertexBuffers().GetBufferData(NextBufferIndex), MutSkinWeights.GetData(), VertexCount * SkinWeightProfileVertexSize);
-			++NextBufferIndex;
+			if (BufferIndex == INDEX_NONE)
+			{
+				check(false);
+				continue;
+			}
+
+			UE::Mutable::Private::FMeshBuffer& VertexBuffer = MutableMesh->GetVertexBuffers().Buffers[BufferIndex];
+			uint8* DestData = VertexBuffer.Data.GetData();
+			const int32 DestDataSize = VertexBuffer.ElementSize;
+
+			if (ImportedProfileData->SkinWeights.Num() != LODModel.NumVertices)
+			{
+				UE_LOG(LogMutable, Display, TEXT("Invalid data found in SkeletalMesh [%s] when converting SkinWeightProfiles. Regenerate and save the SkeletalMesh."), *SkeletalMesh->GetName());
+				
+				FMemory::Memset(DestData, 0, DestDataSize * VertexCount);
+				continue;
+			}
+
+			const int32 NumChannels = VertexBuffer.Channels.Num();
+			check(NumChannels == 3);
+
+			const int32 MaxSectionBoneInfluences = MeshContextRef.SourceNumBoneInfluences;
+			const int32 NumBoneInfluences = VertexBuffer.Channels[1].ComponentCount;
+
+			const UE::Mutable::Private::EMeshBufferFormat BoneIndicesFormat = VertexBuffer.Channels[1].Format;
+			const UE::Mutable::Private::EMeshBufferFormat BoneWeightFormat = VertexBuffer.Channels[2].Format;
+
+			const int32 BoneIndicesSizeBytes = UE::Mutable::Private::GetMeshFormatData(BoneIndicesFormat).SizeInBytes * NumBoneInfluences;
+			const int32 BoneWeightsSizeBytes = UE::Mutable::Private::GetMeshFormatData(BoneWeightFormat).SizeInBytes * NumBoneInfluences;
+
+			const uint16 MaxBoneWeightValue = BoneWeightFormat == UE::Mutable::Private::EMeshBufferFormat::NUInt16 ? MAX_uint16 : MAX_uint8;
+
+			uint16 InfluenceBones[MAX_TOTAL_INFLUENCES];
+			uint16 InfluenceWeights[MAX_TOTAL_INFLUENCES];
+
+			for (uint32 VertexIndex = 0; VertexIndex < VertexCount; ++VertexIndex)
+			{
+				const FRawSkinWeight& SkinWeight = ImportedProfileData->SkinWeights[VertexIndex + MeshSection.BaseVertexIndex];
+
+				if (FMemory::Memcmp(&Vertices[VertexIndex].InfluenceBones[0], &SkinWeight.InfluenceBones[0], SourceDataSizeBytes) == 0
+					&&
+					FMemory::Memcmp(&Vertices[VertexIndex].InfluenceWeights[0], &SkinWeight.InfluenceWeights[0], SourceDataSizeBytes) == 0)
+				{
+					FMemory::Memset(DestData, 0, DestDataSize);
+					DestData += DestDataSize;
+					continue;
+				}
+
+				FMemory::Memcpy(&InfluenceBones[0], &SkinWeight.InfluenceBones[0], SourceDataSizeBytes);
+				FMemory::Memcpy(&InfluenceWeights[0], &SkinWeight.InfluenceWeights[0], SourceDataSizeBytes);
+
+				ConvertVertexSkinningData(&InfluenceBones[0], BoneIndicesFormat,
+					&InfluenceWeights[0], BoneWeightFormat, NumBoneInfluences, MaxBoneWeightValue, MeshContextRef);
+
+				int32 SkinWeightVertexHash = 0;
+				for (int32 InfluenceIndex = 0; InfluenceIndex < NumBoneInfluences; ++InfluenceIndex)
+				{
+					SkinWeightVertexHash = HashCombine(SkinWeightVertexHash, InfluenceBones[InfluenceIndex]);
+					SkinWeightVertexHash = HashCombine(SkinWeightVertexHash, InfluenceWeights[InfluenceIndex]);
+				}
+
+				FMemory::Memcpy(DestData, &SkinWeightVertexHash, sizeof(int32));
+				DestData += sizeof(int32);
+				FMemory::Memcpy(DestData, &InfluenceBones[0], BoneIndicesSizeBytes);
+				DestData += BoneIndicesSizeBytes;
+				FMemory::Memcpy(DestData, &InfluenceWeights[0], BoneWeightsSizeBytes);
+				DestData += BoneWeightsSizeBytes;
+			}
 		}
+
+		NextBufferIndex += LODModel.SkinWeightProfiles.Num();
 	}
 
 
@@ -2182,7 +2330,7 @@ TSharedPtr<mu::FMesh> ConvertSkeletalMeshToMutable(
 				continue;
 			}
 
-			const mu::FBoneName& BoneName = Context.GetBoneUnique(BodySetup->BoneName);
+			const UE::Mutable::Private::FBoneName& BoneName = Context.GetBoneUnique(BodySetup->BoneName);
 			const int32 BonePoseIndex = MutableMesh->FindBonePose(BoneName);
 
 			if (BonePoseIndex == INDEX_NONE)
@@ -2192,7 +2340,7 @@ TSharedPtr<mu::FMesh> ConvertSkeletalMeshToMutable(
 
 			RelevantBodySetups.Add(BodySetup);
 			DiscardedBodySetups[BodySetupIndex] = 0;
-			EnumAddFlags(MutableMesh->BonePoses[BonePoseIndex].BoneUsageFlags, mu::EBoneUsageFlags::Physics);
+			EnumAddFlags(MutableMesh->BonePoses[BonePoseIndex].BoneUsageFlags, UE::Mutable::Private::EBoneUsageFlags::Physics);
 		}
 
 		const int32 NumDiscardedSetups = Algo::CountIf(DiscardedBodySetups, [](const uint8& V) { return V; });
@@ -2226,7 +2374,7 @@ TSharedPtr<mu::FMesh> ConvertSkeletalMeshToMutable(
 			Context.Log(FText::FromString(PhysicsSetupsRemovedMsg), Source.MessageContext, EMessageSeverity::Warning);
 		}
 
-		TSharedPtr<mu::FPhysicsBody> PhysicsBody = MakeShared<mu::FPhysicsBody>();
+		TSharedPtr<UE::Mutable::Private::FPhysicsBody> PhysicsBody = MakeShared<UE::Mutable::Private::FPhysicsBody>();
 
 		const int32 NumBodySetups = RelevantBodySetups.Num();
 		PhysicsBody->SetBodyCount(NumBodySetups);
@@ -2245,7 +2393,7 @@ TSharedPtr<mu::FMesh> ConvertSkeletalMeshToMutable(
 		{
 			TObjectPtr<USkeletalBodySetup>& BodySetup = RelevantBodySetups[B];
 
-			const mu::FBoneName& BoneId = Context.GetBoneUnique(BodySetup->BoneName);
+			const UE::Mutable::Private::FBoneName& BoneId = Context.GetBoneUnique(BodySetup->BoneName);
 			PhysicsBody->SetBodyBoneId(B, BoneId);
 
 			const int32 NumSpheres = BodySetup->AggGeom.SphereElems.Num();
@@ -2353,10 +2501,10 @@ TSharedPtr<mu::FMesh> ConvertSkeletalMeshToMutable(
 	// Set Bone Parenting usages. This has to be done after all primary usages are set.
 	for (int32 I = MutableMesh->GetBonePoseCount() - 1; I >= 0; --I)
 	{
-		mu::FMesh::FBonePose& BonePose = MutableMesh->BonePoses[I];
+		UE::Mutable::Private::FMesh::FBonePose& BonePose = MutableMesh->BonePoses[I];
 
-		constexpr mu::EBoneUsageFlags FlagsToPropagate =
-			mu::EBoneUsageFlags::Skinning | mu::EBoneUsageFlags::Physics | mu::EBoneUsageFlags::Deform;
+		constexpr UE::Mutable::Private::EBoneUsageFlags FlagsToPropagate =
+			UE::Mutable::Private::EBoneUsageFlags::Skinning | UE::Mutable::Private::EBoneUsageFlags::Physics | UE::Mutable::Private::EBoneUsageFlags::Deform;
 		if (EnumHasAnyFlags(BonePose.BoneUsageFlags, FlagsToPropagate))
 		{
 			const int32 Index = MutableMesh->GetSkeleton()->FindBone(BonePose.BoneId);
@@ -2373,13 +2521,13 @@ TSharedPtr<mu::FMesh> ConvertSkeletalMeshToMutable(
 				continue;
 			}
 
-			const mu::EBoneUsageFlags ParentPropagationFlags =
-				(EnumHasAnyFlags(BonePose.BoneUsageFlags, mu::EBoneUsageFlags::Skinning)
-					? mu::EBoneUsageFlags::SkinningParent : mu::EBoneUsageFlags::None) |
-				(EnumHasAnyFlags(BonePose.BoneUsageFlags, mu::EBoneUsageFlags::Physics)
-					? mu::EBoneUsageFlags::PhysicsParent : mu::EBoneUsageFlags::None) |
-				(EnumHasAnyFlags(BonePose.BoneUsageFlags, mu::EBoneUsageFlags::Deform)
-					? mu::EBoneUsageFlags::DeformParent : mu::EBoneUsageFlags::None);
+			const UE::Mutable::Private::EBoneUsageFlags ParentPropagationFlags =
+				(EnumHasAnyFlags(BonePose.BoneUsageFlags, UE::Mutable::Private::EBoneUsageFlags::Skinning)
+					? UE::Mutable::Private::EBoneUsageFlags::SkinningParent : UE::Mutable::Private::EBoneUsageFlags::None) |
+				(EnumHasAnyFlags(BonePose.BoneUsageFlags, UE::Mutable::Private::EBoneUsageFlags::Physics)
+					? UE::Mutable::Private::EBoneUsageFlags::PhysicsParent : UE::Mutable::Private::EBoneUsageFlags::None) |
+				(EnumHasAnyFlags(BonePose.BoneUsageFlags, UE::Mutable::Private::EBoneUsageFlags::Deform)
+					? UE::Mutable::Private::EBoneUsageFlags::DeformParent : UE::Mutable::Private::EBoneUsageFlags::None);
 
 			SetAndPropagatePoseBoneUsage(*MutableMesh, ParentIndex, ParentPropagationFlags);
 		}
@@ -2406,7 +2554,7 @@ TSharedPtr<mu::FMesh> ConvertSkeletalMeshToMutable(
 
 			const int32 PhysicsAssetId = Context.AnimBpOverridePhysicsAssetsInfo.AddUnique(Info);
 
-			TSharedPtr<mu::FPhysicsBody> MutableBody = MakePhysicsBodyFromAsset(Context,
+			TSharedPtr<UE::Mutable::Private::FPhysicsBody> MutableBody = MakePhysicsBodyFromAsset(Context,
 				PropertyAsset,
 				MakePhysicsAssetBodySetupRelevancyMap(Context, PropertyAsset, MutableMesh));
 			MutableBody->CustomId = PhysicsAssetId;
@@ -2414,6 +2562,19 @@ TSharedPtr<mu::FMesh> ConvertSkeletalMeshToMutable(
 			MutableMesh->AddAdditionalPhysicsBody(MutableBody);
 		}
 	}
+
+
+	// Ensure Surface Data
+	UE::Mutable::Private::FMeshSurface& MeshSurface = MutableMesh->Surfaces.Emplace_GetRef();
+	MeshSurface.BoneMapCount = MutableMesh->BoneMap.Num();
+
+	MeshSurface.SubMeshes.Emplace(
+		UE::Mutable::Private::FSurfaceSubMesh
+		{
+			0, MeshSection.NumVertices,
+			0, (int32)MeshSection.NumTriangles * 3,
+			0
+		});
 
 	if (!bDoNotCreateMeshMetadata)
 	{
@@ -2446,81 +2607,22 @@ TSharedPtr<mu::FMesh> ConvertSkeletalMeshToMutable(
 			UE_LOG(LogMutable, Error, TEXT("Maximum number of meshes reached."));
 		}
 
-		// Ensure Surface Data
-		mu::FMeshSurface& MeshSurface = MutableMesh->Surfaces.Emplace_GetRef();
 
-		MeshSurface.SubMeshes.Emplace(
-			mu::FSurfaceSubMesh
-			{
-				0, MutableMesh->VertexBuffers.GetElementCount(),
-				0, MutableMesh->IndexBuffers.GetElementCount(),
-				MeshMetadataUniqueHash
-			});
+		MeshSurface.SubMeshes.Last().ExternalId = MeshMetadataUniqueHash;
 
-		MeshSurface.BoneMapCount = MutableMesh->BoneMap.Num();
 	}
 
+	MeshConversionContext->Result = MutableMesh;
 
-	// Convert to the expected mesh format
-	// TODO: generate directly in this format.
-	{
-		FMutableGraphMeshGenerationData MeshData;
-
-		if (Context.Options.bSkinWeightProfilesEnabled && Source.LODIndex >= 0)
-		{
-			if (ImportedModel && ImportedModel->LODModels.IsValidIndex(Source.LODIndex))
-			{
-				for (const auto& SkinWeightProfile : ImportedModel->LODModels[Source.LODIndex].SkinWeightProfiles)
-				{
-					const int32 ProfileId = static_cast<int32>(Context.GetSkinWeightProfileIdUnique(SkinWeightProfile.Key));
-					MeshData.SkinWeightProfilesSemanticIndices.AddUnique(ProfileId);
-				}
-			}
-		}
-
-		if (ImportedModel->LODModels.IsValidIndex(Source.LODIndex) &&
-			ImportedModel->LODModels[Source.LODIndex].Sections.IsValidIndex(Source.SectionIndex))
-		{
-			MeshData.bHasVertexColors = SkeletalMesh->GetHasVertexColors();
-			MeshData.NumTexCoordChannels = ImportedModel->LODModels[Source.LODIndex].NumTexCoords;
-			MeshData.MaxBoneIndexTypeSizeBytes = ImportedModel->LODModels[Source.LODIndex].RequiredBones.Num() > 256 ? 2 : 1;
-			MeshData.MaxNumBonesPerVertex = ImportedModel->LODModels[Source.LODIndex].GetMaxBoneInfluences();
-			MeshData.bHasRealTimeMorphs = Context.Options.bRealTimeMorphTargetsEnabled && SkeletalMesh->GetMorphTargets().Num();
-			MeshData.bHasClothing = Context.Options.bClothingEnabled && ImportedModel->LODModels[Source.LODIndex].HasClothData();
-		}
-
-		TSharedPtr<mu::FMesh> ForcedFormat = MakeShared<mu::FMesh>();
-		SetSurfaceFormat(Context, ForcedFormat->GetVertexBuffers(), ForcedFormat->GetIndexBuffers(), MeshData);
-
-		TSharedPtr<mu::FMesh> FormattedMesh = MakeShared<mu::FMesh>();
-		bool bOutSuccess = false;
-		constexpr bool bKeepSystemBuffers = true;
-		constexpr bool bFormatVertices = true;
-		constexpr bool bFormatIndices = true;
-		constexpr bool bIgnoreMissingChannels = true;
-		mu::MeshFormat(FormattedMesh.Get(), MutableMesh.Get(), ForcedFormat.Get(),
-			bKeepSystemBuffers,
-			bFormatVertices,
-			bFormatIndices,
-			bIgnoreMissingChannels,
-			bOutSuccess);
-
-		mu::MeshOptimizeBuffers(FormattedMesh.Get());
-
-		check(bOutSuccess);
-
-		MutableMesh = FormattedMesh;
-	}
-
-	return MutableMesh;
+	return ConvertSkeletalMeshBuffersTask;
 }
 
 
-TSharedPtr<mu::FMesh> ConvertSkeletalMeshToMutable(
+TSharedPtr<UE::Mutable::Private::FMesh> ConvertSkeletalMeshToMutable(
 	FMutableSourceMeshData& Source,
-	bool bMeshMustExist, int32 LODIndex, int32 SectionIndex,
+	int32 LODIndex, int32 SectionIndex,
 	FMutableGraphGenerationContext& GenerationContext, 
-	const UCustomizableObjectNode* CurrentNode, 
+	const UCustomizableObjectNode* CurrentNode,
 	bool bForceImmediateConversion)
 {
 	MUTABLE_CPUPROFILER_SCOPE(ConvertSkeletalMeshToMutable);
@@ -2531,12 +2633,13 @@ TSharedPtr<mu::FMesh> ConvertSkeletalMeshToMutable(
 	}
 
 	// Prepare the data that is needed for the core mesh conversion.
-	Source.bMeshMustExist = bMeshMustExist;
-	Source.LODIndex = LODIndex;
-	Source.SectionIndex = SectionIndex;
+	Source.BaseLODIndex= LODIndex;
+	Source.BaseSectionIndex = SectionIndex;
+	Source.LODOffset = GenerationContext.CurrentLOD - GenerationContext.FromLOD;
 	Source.Flags = GenerationContext.MeshGenerationFlags.Last();
 	Source.MessageContext = CurrentNode;
 	Source.Component = GenerationContext.CurrentMeshComponent;
+	Source.SocketPriority = GenerationContext.SocketPriorityStack.Last();
 
 	// Prepare source data for realtime morph targets
 	const UCustomizableObjectNodeSkeletalMesh* NodeTypedSkMesh = Cast<UCustomizableObjectNodeSkeletalMesh>(CurrentNode);
@@ -2549,78 +2652,7 @@ TSharedPtr<mu::FMesh> ConvertSkeletalMeshToMutable(
 		}
 	}
 
-	// Add additional participating objects
-	{
-		const FName LongPackageFName = Source.Mesh.GetLongPackageFName();
-
-		FAssetRegistryModule& AssetRegistryModule = FModuleManager::LoadModuleChecked<FAssetRegistryModule>("AssetRegistry");
-		TArray<FAssetData> Assets;
-		{
-			TArray<FName> PackageDependencies;
-			AssetRegistryModule.Get().GetDependencies(LongPackageFName, PackageDependencies);
-
-			FARFilter Filter;
-			for (const FName& PackageName : PackageDependencies)
-			{
-				if (!PackageName.ToString().StartsWith(TEXT("/TempAutosave")))
-				{
-					Filter.PackageNames.Add(PackageName);
-				}
-			}
-			AssetRegistryModule.Get().GetAssets(Filter, Assets);
-		}
-
-		// Add the skeleton dependency
-		const bool bIgnoreSkeleton = EnumHasAnyFlags(Source.Flags, EMutableMeshConversionFlags::IgnoreSkinning);
-		if (!bIgnoreSkeleton)
-		{
-			bool bSkeletonFound = false;
-			for (const FAssetData& Dep : Assets)
-			{
-				const UClass* AssetClass = Dep.GetClass(EResolveClass::Yes);
-				if (AssetClass == USkeleton::StaticClass())
-				{
-					bSkeletonFound = true;
-				}
-			}
-
-			if (!bSkeletonFound)
-			{
-				FString Msg = FString::Printf(TEXT("No skeleton provided when converting SkeletalMesh [%s]."), *LongPackageFName.ToString());
-				GenerationContext.Log(FText::FromString(Msg), Source.MessageContext);
-				return nullptr;
-			}
-		}
-
-		// Add clothing asset participating objects
-		if (GenerationContext.CompilationContext.Options.bClothingEnabled)
-		{
-			for (const FAssetData& Dep : Assets)
-			{
-				const UClass* AssetClass = Dep.GetClass(EResolveClass::Yes);
-				if (AssetClass->ImplementsInterface(UClothingAssetCommon::StaticClass()))
-				{
-					TArray<FAssetData> ClothAssets;
-					{
-						TArray<FName> ClothPackageDependencies;
-						AssetRegistryModule.Get().GetDependencies(LongPackageFName, ClothPackageDependencies);
-
-						FARFilter ClothFilter;
-						for (const FName& PackageName : ClothPackageDependencies)
-						{
-							if (!PackageName.ToString().StartsWith(TEXT("/TempAutosave")))
-							{
-								ClothFilter.PackageNames.Add(PackageName);
-							}
-						}
-						AssetRegistryModule.Get().GetAssets(ClothFilter, ClothAssets);
-					}
-				}
-			}
-		}
-	}
-
-	TSharedPtr<mu::FMesh> MutableMesh;
+	TSharedPtr<UE::Mutable::Private::FMesh> MutableMesh;
 	if (!bForceImmediateConversion)
 	{
 		MutableMesh = GenerateMeshConstant(Source, GenerationContext);
@@ -2628,14 +2660,26 @@ TSharedPtr<mu::FMesh> ConvertSkeletalMeshToMutable(
 	else
 	{
 		// At some point this shouldn't happen anymore because all mesh conversion could be moved to the core compilation stage.
-		FString NoMorph;
-		MutableMesh = ConvertSkeletalMeshToMutable(Source, GenerationContext.CompilationContext, NoMorph);
+
+		TSharedRef<FMeshConversionContext> MeshConversionContext = MakeShared<FMeshConversionContext>();
+		MeshConversionContext->Source = Source;
+		//MeshConversionContext->MorphName = FString(); No Morph
+		MeshConversionContext->CompilationContext = GenerationContext.CompilationContext;
+
+		MeshConversionContext->ReferencedObjects.Emplace(TStrongObjectPtr<UObject>(UE::Mutable::Private::LoadObject(Source.Mesh)));
+		MeshConversionContext->ReferencedObjects.Emplace(TStrongObjectPtr<UObject>(UE::Mutable::Private::LoadObject(Source.TableReferenceSkeletalMesh)));
+		MeshConversionContext->ReferencedObjects.Emplace(TStrongObjectPtr<UObject>(UE::Mutable::Private::LoadClass(Source.AnimInstance)));
+
+		UE::Tasks::FTask MeshConversionTask = ConvertSkeletalMeshToMutable(MeshConversionContext);
+		MeshConversionTask.Wait();
+
+		MutableMesh = MeshConversionContext->Result;
 	}
 
 	return MutableMesh;
 }
 
-TSharedPtr<mu::FMesh> ConvertStaticMeshToMutable(const UStaticMesh* StaticMesh, int32 LODIndex, int32 SectionIndex, FMutableGraphGenerationContext& GenerationContext, const UCustomizableObjectNode* CurrentNode)
+TSharedPtr<UE::Mutable::Private::FMesh> ConvertStaticMeshToMutable(const UStaticMesh* StaticMesh, int32 LODIndex, int32 SectionIndex, FMutableGraphGenerationContext& GenerationContext, const UCustomizableObjectNode* CurrentNode)
 {
 	if (!StaticMesh->GetRenderData() ||
 		!StaticMesh->GetRenderData()->LODResources.IsValidIndex(LODIndex) ||
@@ -2646,7 +2690,7 @@ TSharedPtr<mu::FMesh> ConvertStaticMeshToMutable(const UStaticMesh* StaticMesh, 
 		return nullptr;
 	}
 
-	TSharedPtr<mu::FMesh> MutableMesh = MakeShared<mu::FMesh>();
+	TSharedPtr<UE::Mutable::Private::FMesh> MutableMesh = MakeShared<UE::Mutable::Private::FMesh>();
 
 	// Vertices
 	int32 VertexStart = StaticMesh->GetRenderData()->LODResources[LODIndex].Sections[SectionIndex].MinVertexIndex;
@@ -2654,7 +2698,7 @@ TSharedPtr<mu::FMesh> ConvertStaticMeshToMutable(const UStaticMesh* StaticMesh, 
 
 	MutableMesh->GetVertexBuffers().SetElementCount(VertexCount);
 	{
-		using namespace mu;
+		using namespace UE::Mutable::Private;
 
 		MutableMesh->GetVertexBuffers().SetBufferCount(5);
 
@@ -2779,7 +2823,7 @@ TSharedPtr<mu::FMesh> ConvertStaticMeshToMutable(const UStaticMesh* StaticMesh, 
 		MutableMesh->GetIndexBuffers().SetBufferCount(1);
 		MutableMesh->GetIndexBuffers().SetElementCount(IndexCount);
 
-		using namespace mu;
+		using namespace UE::Mutable::Private;
 		const int ElementSize = 2;
 		const int ChannelCount = 1;
 		const EMeshBufferSemantic Semantics[ChannelCount] = { EMeshBufferSemantic::VertexIndex };
@@ -2823,27 +2867,20 @@ TSharedPtr<mu::FMesh> ConvertStaticMeshToMutable(const UStaticMesh* StaticMesh, 
 
 // Convert a Mesh constant to a mutable format. UniqueTags are the tags that make this Mesh unique that cannot be merged in the cache 
 // with the exact same Mesh with other tags
-TSharedPtr<mu::FMesh> GenerateMutableSkeletalMesh(FMutableSourceMeshData& Source, int32 LODIndexConnected, int32 SectionIndexConnected,
-									  int32 LODIndex, int32 SectionIndex, const FString& UniqueTags, FMutableGraphGenerationContext & GenerationContext, 
-									  const UCustomizableObjectNode* CurrentNode)
+TSharedPtr<UE::Mutable::Private::FMesh> GenerateMutableSkeletalMesh(FMutableSourceMeshData& Source, int32 LODIndexConnected, int32 SectionIndexConnected,
+										const FString& UniqueTags, FMutableGraphGenerationContext & GenerationContext, 
+										const UCustomizableObjectNode* CurrentNode,
+										const bool bOnlyConnectedLOD)
 {
 	// Get the mesh generation flags to use
 	EMutableMeshConversionFlags CurrentFlags = GenerationContext.MeshGenerationFlags.Last();
 
-	FMutableGraphGenerationContext::FGeneratedMeshData::FKey Key = { Source.Mesh, LODIndex, GenerationContext.CurrentLOD, SectionIndex, CurrentFlags, UniqueTags, CurrentNode };
-	TSharedPtr<mu::FMesh> MutableMesh = GenerationContext.FindGeneratedMesh(Key);
+	FMutableGraphGenerationContext::FGeneratedMeshData::FKey Key = { Source.Mesh, LODIndexConnected, GenerationContext.CurrentLOD, SectionIndexConnected, CurrentFlags, UniqueTags, CurrentNode };
+	TSharedPtr<UE::Mutable::Private::FMesh> MutableMesh = GenerationContext.FindGeneratedMesh(Key);
 	if (MutableMesh)
 	{
 		return MutableMesh;
 	}
-
-	// If we are using automatic LODs and not generating the base LOD (the connected one) is not an error.
-	bool bMeshMustExist =
-		// Are we using automatic LODs?
-		GenerationContext.CurrentAutoLODStrategy != ECustomizableObjectAutomaticLODStrategy::AutomaticFromMesh
-		||
-		// Are we generating the base LOD?
-		((LODIndex == LODIndexConnected) && (SectionIndex == SectionIndexConnected));
 
 	// At some point we will want all meshes to be references at compile-time. For now, just create the actual pass-through meshes.
 	if (Source.bIsPassthrough)
@@ -2852,7 +2889,8 @@ TSharedPtr<mu::FMesh> GenerateMutableSkeletalMesh(FMutableSourceMeshData& Source
 	}
 	else
 	{
-		MutableMesh = ConvertSkeletalMeshToMutable(Source, bMeshMustExist, LODIndex, SectionIndex, GenerationContext, CurrentNode);
+		Source.bOnlyConnectedLOD = bOnlyConnectedLOD;
+		MutableMesh = ConvertSkeletalMeshToMutable(Source, LODIndexConnected, SectionIndexConnected, GenerationContext, CurrentNode);
 	}
 
 	if (MutableMesh)
@@ -2866,7 +2904,7 @@ TSharedPtr<mu::FMesh> GenerateMutableSkeletalMesh(FMutableSourceMeshData& Source
 
 // Convert a Mesh constant to a mutable format. UniqueTags are the tags that make this Mesh unique that cannot be merged in the cache 
 // with the exact same Mesh with other tags
-TSharedPtr<mu::FMesh> GenerateMutableStaticMesh(TSoftObjectPtr<UStreamableRenderAsset> Mesh, const TSoftClassPtr<UAnimInstance>& AnimInstance,
+TSharedPtr<UE::Mutable::Private::FMesh> GenerateMutableStaticMesh(TSoftObjectPtr<UStreamableRenderAsset> Mesh, const TSoftClassPtr<UAnimInstance>& AnimInstance,
 	int32 LODIndex, int32 SectionIndex, const FString& UniqueTags, FMutableGraphGenerationContext& GenerationContext,
 	const UCustomizableObjectNode* CurrentNode, USkeletalMesh* TableReferenceSkeletalMesh, bool bIsPassthrough)
 {
@@ -2874,7 +2912,7 @@ TSharedPtr<mu::FMesh> GenerateMutableStaticMesh(TSoftObjectPtr<UStreamableRender
 	EMutableMeshConversionFlags CurrentFlags = GenerationContext.MeshGenerationFlags.Last();
 
 	FMutableGraphGenerationContext::FGeneratedMeshData::FKey Key = { Mesh, LODIndex, GenerationContext.CurrentLOD, SectionIndex, CurrentFlags, UniqueTags, CurrentNode };
-	TSharedPtr<mu::FMesh> MutableMesh = GenerationContext.FindGeneratedMesh(Key);
+	TSharedPtr<UE::Mutable::Private::FMesh> MutableMesh = GenerationContext.FindGeneratedMesh(Key);
 	if (MutableMesh)
 	{
 		return MutableMesh;
@@ -2882,7 +2920,7 @@ TSharedPtr<mu::FMesh> GenerateMutableStaticMesh(TSoftObjectPtr<UStreamableRender
 
 	// When we want to defer the mesh conversion to the core compilation stage, but it is not supported for static meshes yet.
 	// Meanwhile:
-	UObject* LoadedMesh = MutablePrivate::LoadObject(Mesh);
+	UObject* LoadedMesh = UE::Mutable::Private::LoadObject(Mesh);
 	if (const UStaticMesh* StaticMesh = Cast<UStaticMesh>(LoadedMesh))
 	{
 		MutableMesh = ConvertStaticMeshToMutable(StaticMesh, LODIndex, SectionIndex, GenerationContext, CurrentNode);
@@ -2901,7 +2939,7 @@ TSharedPtr<mu::FMesh> GenerateMutableStaticMesh(TSoftObjectPtr<UStreamableRender
 }
 
 
-TSharedPtr<mu::FMesh> BuildMorphedMutableMesh(const UEdGraphPin* BaseSourcePin, const FString& MorphTargetName, FMutableGraphGenerationContext& GenerationContext, const bool bOnlyConnectedLOD, const FName& RowName)
+TSharedPtr<UE::Mutable::Private::FMesh> BuildMorphedMutableMesh(const UEdGraphPin* BaseSourcePin, const FString& MorphTargetName, FMutableGraphGenerationContext& GenerationContext, const bool bOnlyConnectedLOD, const FName& RowName)
 {
 	check(BaseSourcePin);
 
@@ -2911,43 +2949,47 @@ TSharedPtr<mu::FMesh> BuildMorphedMutableMesh(const UEdGraphPin* BaseSourcePin, 
 		return nullptr;
 	}
 
-	int32 LODIndexConnected = -1; // LOD which the pin is connected to
-	int32 SectionIndexConnected = -1;
-
-	int32 LODIndex = -1; // Initialization required to remove uninitialized warning.
-	int32 SectionIndex = -1;
+	int32 BaseLODIndex = -1; // LOD which the pin is connected to
+	int32 BaseSectionIndex = -1;
 
 	USkeletalMesh* SkeletalMesh = nullptr;
 	UCustomizableObjectNode* Node = Cast<UCustomizableObjectNode>(BaseSourcePin->GetOwningNode());
 
-	if (const UCustomizableObjectNodeSkeletalMesh* TypedNodeSkeletalMesh = Cast<UCustomizableObjectNodeSkeletalMesh>(Node))
+	if (Cast<UCustomizableObjectNodeSkeletalMeshParameter>(Node))
 	{
-		int32 LayoutIndex;
-		TypedNodeSkeletalMesh->GetPinSection(*BaseSourcePin, LODIndexConnected, SectionIndexConnected, LayoutIndex);
-		SkeletalMesh = MutablePrivate::LoadObject(TypedNodeSkeletalMesh->SkeletalMesh);
+		// Do not generate the morphed mesh. Deltas will be included in the Mesh Parameter.
 	}
 
+	else if (const ICustomizableObjectNodeMeshInterface* TypedNodeSkeletalMesh = Cast<ICustomizableObjectNodeMeshInterface>(Node))
+	{
+		TypedNodeSkeletalMesh->GetPinSection(*BaseSourcePin, BaseLODIndex, BaseSectionIndex);
+		SkeletalMesh = Cast<USkeletalMesh>(UE::Mutable::Private::LoadObject(TypedNodeSkeletalMesh->GetMesh()));
+	}
+	
 	else if (const UCustomizableObjectNodeTable* TypedNodeTable = Cast<UCustomizableObjectNodeTable>(Node))
 	{
 		UDataTable* DataTable = GetDataTable(TypedNodeTable, GenerationContext);
 
 		if (DataTable)
 		{
-			TypedNodeTable->GetPinLODAndSection(BaseSourcePin, LODIndexConnected, SectionIndexConnected);
+			TypedNodeTable->GetPinLODAndSection(BaseSourcePin, BaseLODIndex, BaseSectionIndex);
 			SkeletalMesh = Cast<USkeletalMesh>(GenerationContext.LoadObject(TypedNodeTable->GetSkeletalMeshAt(BaseSourcePin, DataTable, RowName)));
 		}
 	}
 	
-	TSharedPtr<mu::FMesh> MorphedSourceMesh;
+	else
+	{
+		unimplemented();	
+	}
+
+	TSharedPtr<UE::Mutable::Private::FMesh> MorphedSourceMesh;
 
 	if (SkeletalMesh)
 	{
-		GetLODAndSectionForAutomaticLODs(GenerationContext, *Node, *SkeletalMesh, LODIndexConnected, SectionIndexConnected, LODIndex, SectionIndex, bOnlyConnectedLOD);
 		// Get the base mesh
 		FMutableSourceMeshData Source;
 		Source.Mesh = SkeletalMesh;
-		TSharedPtr<mu::FMesh> BaseSourceMesh = GenerateMutableSkeletalMesh(Source, LODIndexConnected, SectionIndexConnected,
-			LODIndex, SectionIndex, FString(), GenerationContext, Node);
+		TSharedPtr<UE::Mutable::Private::FMesh> BaseSourceMesh = GenerateMutableSkeletalMesh(Source, BaseLODIndex, BaseSectionIndex, FString(), GenerationContext, Node, bOnlyConnectedLOD);
 
 		if (BaseSourceMesh)
 		{
@@ -2963,9 +3005,9 @@ TSharedPtr<mu::FMesh> BuildMorphedMutableMesh(const UEdGraphPin* BaseSourcePin, 
 }
 
 
-mu::Ptr<mu::NodeScalar> GenerateMorphFactor(const UCustomizableObjectNode* Node, const UEdGraphPin& FactorPin, FMutableGraphGenerationContext& GenerationContext)
+UE::Mutable::Private::Ptr<UE::Mutable::Private::NodeScalar> GenerateMorphFactor(const UCustomizableObjectNode* Node, const UEdGraphPin& FactorPin, FMutableGraphGenerationContext& GenerationContext)
 {
-	mu::Ptr<mu::NodeScalar> FactorNode;
+	UE::Mutable::Private::Ptr<UE::Mutable::Private::NodeScalar> FactorNode;
 
 	if (const UEdGraphPin* ConnectedPin = FollowInputPin(FactorPin))
 	{
@@ -3036,6 +3078,10 @@ TArray<TTuple<USkeletalMesh*, TSoftClassPtr<UAnimInstance>>> GetSkeletalMeshesIn
 		{
 			SkeletalMeshesInfo.Emplace(SkeletalMeshNode->SkeletalMesh.Get(), SkeletalMeshNode->AnimInstance);
 		}
+	}
+	else if (const UCustomizableObjectNodeSkeletalMeshParameter* SkeletalMeshParameterNode = Cast<UCustomizableObjectNodeSkeletalMeshParameter>(SkeletalMeshOrTableNode))
+	{
+		// Nothing
 	}
 	else if (const UCustomizableObjectNodeTable* TableNode = Cast<UCustomizableObjectNodeTable>(SkeletalMeshOrTableNode))
 	{
@@ -3247,7 +3293,7 @@ bool GetAndValidateReshapePhysicsToDeform(
 	{
 		TArray<PhysicsInfoType> PhysicsAssetsInfo;
 
-		const bool bAnimBpOverridePhysicsManipulationEnabled = GenerationContext.CompilationContext.Options.bAnimBpPhysicsManipulationEnabled;
+		const bool bAnimBpOverridePhysicsManipulationEnabled = GenerationContext.CompilationContext->Options.bAnimBpPhysicsManipulationEnabled;
 		for (const MeshInfoType& Mesh : SkeletalMeshesInfo)
 		{
 			const USkeletalMesh* SkeletalMesh = Mesh.Get<USkeletalMesh*>();
@@ -3460,10 +3506,10 @@ bool GetAndValidateReshapePhysicsToDeform(
 }
 
 
-mu::NodeMeshPtr GenerateMorphMesh(const UEdGraphPin* Pin,
+UE::Mutable::Private::NodeMeshPtr GenerateMorphMesh(const UEdGraphPin* Pin,
 	TArray<FMorphNodeData> TypedNodeMorphs,
 	int32 MorphIndex,
-	mu::Ptr<mu::NodeMesh> SourceNode,
+	UE::Mutable::Private::Ptr<UE::Mutable::Private::NodeMesh> SourceNode,
 	FMutableGraphGenerationContext & GenerationContext,
 	const bool bOnlyConnectedLOD,
 	const FString& TableColumnName = "")
@@ -3478,10 +3524,11 @@ mu::NodeMeshPtr GenerateMorphMesh(const UEdGraphPin* Pin,
 	const UCustomizableObjectNode* MorphNode = TypedNodeMorphs[MorphIndex].OwningNode;
 	check(MorphNode);
 	
-	mu::Ptr<mu::NodeMeshMorph> Result = new mu::NodeMeshMorph();
+	UE::Mutable::Private::Ptr<UE::Mutable::Private::NodeMeshMorph> Result = new UE::Mutable::Private::NodeMeshMorph();
 	
 	// Factor
 	//GenerateMorphFactor(MorphNode, , GenerationContext, Result);
+	Result->Name = FName(TypedNodeMorphs[MorphIndex].MorphTargetName);
 	Result->Factor = TypedNodeMorphs[MorphIndex].FactorNode;
 
 	// Base
@@ -3491,21 +3538,21 @@ mu::NodeMeshPtr GenerateMorphMesh(const UEdGraphPin* Pin,
 	}
 	else
 	{
-		mu::NodeMeshPtr NextMorph = GenerateMorphMesh(Pin, TypedNodeMorphs, MorphIndex + 1, SourceNode, GenerationContext, bOnlyConnectedLOD, TableColumnName); // TODO FutureGMT change to a for. This recursion can be problematic with the production cache
+		UE::Mutable::Private::NodeMeshPtr NextMorph = GenerateMorphMesh(Pin, TypedNodeMorphs, MorphIndex + 1, SourceNode, GenerationContext, bOnlyConnectedLOD, TableColumnName); // TODO FutureGMT change to a for. This recursion can be problematic with the production cache
 		Result->Base = NextMorph;
 	}
 	
 	// Target
-	mu::NodeMeshPtr BaseSourceMesh = SourceNode;
+	UE::Mutable::Private::NodeMeshPtr BaseSourceMesh = SourceNode;
 
-	TSharedPtr<mu::FMesh> MorphedSourceMesh;
+	TSharedPtr<UE::Mutable::Private::FMesh> MorphedSourceMesh;
 
 	bool bSuccess = false;
 	
 	if (const UCustomizableObjectNodeTable* TypedNodeTable = Cast<UCustomizableObjectNodeTable>(Pin->GetOwningNode()))
 	{
-		TObjectPtr<UDataTable> Table = MutablePrivate::LoadObject(TypedNodeTable->Table);
-		TObjectPtr<UScriptStruct> Structure = MutablePrivate::LoadObject(TypedNodeTable->Structure);
+		TObjectPtr<UDataTable> Table = UE::Mutable::Private::LoadObject(TypedNodeTable->Table);
+		TObjectPtr<UScriptStruct> Structure = UE::Mutable::Private::LoadObject(TypedNodeTable->Structure);
 		const FString TableName = Table ? GetNameSafe(Table).ToLower() : GetNameSafe(Structure).ToLower();
 		const uint32 TableId = CityHash32(reinterpret_cast<const char*>(*TableName), TableName.Len() * sizeof(FString::ElementType));
 
@@ -3518,7 +3565,7 @@ mu::NodeMeshPtr GenerateMorphMesh(const UEdGraphPin* Pin,
 
 		// Should exist
 		FGeneratedMutableDataTableKey MutableTableKey(DataTable->GetName(), TypedNodeTable->VersionColumn, TypedNodeTable->CompilationFilterOptions);
-		mu::Ptr<mu::FTable> GeneratedTable = GenerationContext.GeneratedTables[MutableTableKey].GeneratedTable;
+		UE::Mutable::Private::Ptr<UE::Mutable::Private::FTable> GeneratedTable = GenerationContext.GeneratedTables[MutableTableKey].GeneratedTable;
 		check(GeneratedTable);
 
 		FString ColumnName = TableColumnName + TypedNodeMorphs[MorphIndex].MorphTargetName;
@@ -3533,10 +3580,10 @@ mu::NodeMeshPtr GenerateMorphMesh(const UEdGraphPin* Pin,
 
 			if (ColumnIndex == INDEX_NONE)
 			{
-				ColumnIndex = GeneratedTable->AddColumn(ColumnName, mu::ETableColumnType::Mesh);
+				ColumnIndex = GeneratedTable->AddColumn(ColumnName, UE::Mutable::Private::ETableColumnType::Mesh);
 			}
 
-			TSharedPtr<mu::FMesh> MorphedSourceTableMesh = BuildMorphedMutableMesh(Pin, TypedNodeMorphs[MorphIndex].MorphTargetName, GenerationContext, bOnlyConnectedLOD, RowName);
+			TSharedPtr<UE::Mutable::Private::FMesh> MorphedSourceTableMesh = BuildMorphedMutableMesh(Pin, TypedNodeMorphs[MorphIndex].MorphTargetName, GenerationContext, bOnlyConnectedLOD, RowName);
 			GeneratedTable->SetCell(ColumnIndex, RowId, MorphedSourceTableMesh);
 		}
 
@@ -3544,7 +3591,7 @@ mu::NodeMeshPtr GenerateMorphMesh(const UEdGraphPin* Pin,
 		{
 			bSuccess = true;
 
-			mu::Ptr<mu::NodeMeshTable> MorphedSourceMeshNodeTable = new mu::NodeMeshTable;
+			UE::Mutable::Private::Ptr<UE::Mutable::Private::NodeMeshTable> MorphedSourceMeshNodeTable = new UE::Mutable::Private::NodeMeshTable;
 			MorphedSourceMeshNodeTable->Table = GeneratedTable;
 			MorphedSourceMeshNodeTable->ColumnName = ColumnName;
 			MorphedSourceMeshNodeTable->ParameterName = TypedNodeTable->ParameterName;
@@ -3552,7 +3599,7 @@ mu::NodeMeshPtr GenerateMorphMesh(const UEdGraphPin* Pin,
 			MorphedSourceMeshNodeTable->SourceDataDescriptor.SourceId = TableId;
 			MorphedSourceMeshNodeTable->SourceDataDescriptor.OptionalMaxLODSize = 0;
 
-			mu::Ptr<mu::NodeMeshMakeMorph> Morph = new mu::NodeMeshMakeMorph;
+			UE::Mutable::Private::Ptr<UE::Mutable::Private::NodeMeshMakeMorph> Morph = new UE::Mutable::Private::NodeMeshMakeMorph;
 			Morph->Base = BaseSourceMesh;
 			Morph->Target = MorphedSourceMeshNodeTable;
 			Morph->bOnlyPositionAndNormal = true;
@@ -3564,16 +3611,15 @@ mu::NodeMeshPtr GenerateMorphMesh(const UEdGraphPin* Pin,
 	else
 	{
 		MorphedSourceMesh = BuildMorphedMutableMesh(Pin, TypedNodeMorphs[MorphIndex].MorphTargetName, GenerationContext, bOnlyConnectedLOD);
+		bSuccess = true;
 
 		if (MorphedSourceMesh)
 		{
-			bSuccess = true;
-
-			mu::Ptr<mu::NodeMeshConstant> MorphedSourceMeshNode = new mu::NodeMeshConstant;
+			UE::Mutable::Private::Ptr<UE::Mutable::Private::NodeMeshConstant> MorphedSourceMeshNode = new UE::Mutable::Private::NodeMeshConstant;
 			MorphedSourceMeshNode->Value = MorphedSourceMesh;
 			MorphedSourceMeshNode->SetMessageContext(MorphNode);
 
-			mu::Ptr<mu::NodeMeshMakeMorph> Morph = new mu::NodeMeshMakeMorph;
+			UE::Mutable::Private::Ptr<UE::Mutable::Private::NodeMeshMakeMorph> Morph = new UE::Mutable::Private::NodeMeshMakeMorph;
 			Morph->Base = BaseSourceMesh;
 			Morph->Target = MorphedSourceMeshNode;
 			Morph->bOnlyPositionAndNormal = true;
@@ -3602,7 +3648,7 @@ mu::NodeMeshPtr GenerateMorphMesh(const UEdGraphPin* Pin,
 
 						for (const FName BoneName : BonesToDeform)
 						{
-							Result->BonesToDeform.Add(GenerationContext.CompilationContext.GetBoneUnique(BoneName));
+							Result->BonesToDeform.Add(GenerationContext.CompilationContext->GetBoneUnique(BoneName));
 						}
 					}
 
@@ -3618,7 +3664,7 @@ mu::NodeMeshPtr GenerateMorphMesh(const UEdGraphPin* Pin,
 	
 						for (const FName& PhysicsBoneName : PhysicsToDeform)
 						{
-							Result->PhysicsToDeform.Add(GenerationContext.CompilationContext.GetBoneUnique(PhysicsBoneName));
+							Result->PhysicsToDeform.Add(GenerationContext.CompilationContext->GetBoneUnique(PhysicsBoneName));
 						}
 					}
 						
@@ -3663,7 +3709,7 @@ TArray<FMorphNodeData> GenerateMeshMorphStackDefinition(const UEdGraphPin* Pin, 
 			if (MorphPin->LinkedTo.Num() && MorphTargetNames.Contains(MorphPinName))
 			{
 				// Generate Factor
-				mu::Ptr<mu::NodeScalar> FactorNode = GenerateMorphFactor(Node, *MorphPin, GenerationContext);
+				UE::Mutable::Private::Ptr<UE::Mutable::Private::NodeScalar> FactorNode = GenerateMorphFactor(Node, *MorphPin, GenerationContext);
 
 				OutMorphData.Add({ Node, MorphPinName, FactorNode, MeshPin});
 			}
@@ -3727,7 +3773,7 @@ TArray<FMorphNodeData> GenerateMeshMorphStackDefinition(const UEdGraphPin* Pin, 
 }
 
 
-mu::Ptr<mu::NodeMesh> GenerateMutableSourceMesh(const UEdGraphPin* Pin,
+UE::Mutable::Private::Ptr<UE::Mutable::Private::NodeMesh> GenerateMutableSourceMesh(const UEdGraphPin* Pin,
 	FMutableGraphGenerationContext& GenerationContext,
 	const FMutableSourceMeshData& BaseMeshData,
 	const bool bLinkedToExtendMaterial,
@@ -3745,7 +3791,7 @@ mu::Ptr<mu::NodeMesh> GenerateMutableSourceMesh(const UEdGraphPin* Pin,
 	const FGeneratedKey Key(reinterpret_cast<void*>(&GenerateMutableSourceMesh), *Pin , *Node, GenerationContext, true, bOnlyConnectedLOD);
 	if (const FGeneratedData* Generated = GenerationContext.Generated.Find(Key))
 	{
-		return static_cast<mu::NodeMesh*>(Generated->Node.get());
+		return static_cast<UE::Mutable::Private::NodeMesh*>(Generated->Node.get());
 	}
 	
 	if (Node->IsNodeOutDatedAndNeedsRefresh())
@@ -3758,198 +3804,123 @@ mu::Ptr<mu::NodeMesh> GenerateMutableSourceMesh(const UEdGraphPin* Pin,
 	bool bCacheNode = true;
 
 	//SkeletalMesh Result
-	mu::Ptr<mu::NodeMesh> Result;
+	UE::Mutable::Private::Ptr<UE::Mutable::Private::NodeMesh> Result;
 
 	//SkeletalMesh + Morphs Result
-	mu::Ptr<mu::NodeMesh> MorphResult;
+	UE::Mutable::Private::Ptr<UE::Mutable::Private::NodeMesh> MorphResult;
 	
 	if (const UCustomizableObjectNodeSkeletalMesh* TypedNodeSkel = Cast<UCustomizableObjectNodeSkeletalMesh>(Node))
 	{
-		mu::Ptr<mu::NodeMeshConstant> MeshNode = new mu::NodeMeshConstant();
+		MUTABLE_CPUPROFILER_SCOPE(GenerateMutableSourceMesh_SkeletalMesh);
+		UE::Mutable::Private::Ptr<UE::Mutable::Private::NodeMeshConstant> MeshNode = new UE::Mutable::Private::NodeMeshConstant();
 		Result = MeshNode;
 
-		if (TypedNodeSkel->SkeletalMesh.IsNull())
+		if (!TypedNodeSkel->SkeletalMesh.IsNull())
 		{
-			GenerationContext.Log(LOCTEXT("MissingSkeletalMesh", "No Skeletal Mesh set in the SkeletalMesh node."), Node);
-		}
-		else
-		{
-			// TODO: Avoid loading the mesh here.
-			USkeletalMesh* SkeletalMesh = GenerationContext.LoadObject(TypedNodeSkel->SkeletalMesh);
+			int32 BaseLODIndex = -1; // LOD which the pin is connected to
+			int32 BaseSectionIndex = -1;
+			TypedNodeSkel->GetPinSection(*Pin, BaseLODIndex, BaseSectionIndex);
 
-			if (SkeletalMesh)
+			// First process the mesh tags that are going to make the mesh unique and affect whether it's repeated in 
+			// the mesh cache or not
+			FString MeshUniqueTags;
+			FString AnimBPAssetTag;
+
+			if (!TypedNodeSkel->AnimInstance.IsNull())
 			{
-				int32 LODIndexConnected = -1; // LOD which the pin is connected to
-				int32 SectionIndexConnected = -1;
+				FName SlotIndex = TypedNodeSkel->AnimBlueprintSlotName;
+				const int32 AnimInstanceIndex = GenerationContext.AnimBPAssets.AddUnique(TypedNodeSkel->AnimInstance);
 
-				int32 LODIndex = -1;
-				int32 SectionIndex = -1;
+				AnimBPAssetTag = GenerateAnimationInstanceTag(AnimInstanceIndex, SlotIndex);
+				MeshUniqueTags += AnimBPAssetTag;
+			}
 
-				{
-					int32 LayoutIndex;
-					TypedNodeSkel->GetPinSection(*Pin, LODIndexConnected, SectionIndexConnected, LayoutIndex);
-				}
+			TArray<FString> ArrayAnimBPTags;
 
+			for (const FGameplayTag& GamePlayTag : TypedNodeSkel->AnimationGameplayTags)
+			{
+				const FString AnimBPTag = GenerateGameplayTag(GamePlayTag.ToString());
+				ArrayAnimBPTags.Add(AnimBPTag);
+				MeshUniqueTags += AnimBPTag;
+			}
 
-				GetLODAndSectionForAutomaticLODs(GenerationContext, *Node, *SkeletalMesh, LODIndexConnected, SectionIndexConnected, LODIndex, SectionIndex, bOnlyConnectedLOD);
+			FMutableSourceMeshData Source = BaseMeshData;
+			Source.Mesh = TypedNodeSkel->SkeletalMesh;
+			Source.AnimInstance = TypedNodeSkel->AnimInstance;
+			TSharedPtr<UE::Mutable::Private::FMesh> MutableMesh = GenerateMutableSkeletalMesh(Source, BaseLODIndex, BaseSectionIndex, MeshUniqueTags, GenerationContext, TypedNodeSkel, bOnlyConnectedLOD);
 
-				// First process the mesh tags that are going to make the mesh unique and affect whether it's repeated in 
-				// the mesh cache or not
-				FString MeshUniqueTags;
-				FString AnimBPAssetTag;
+			if (MutableMesh)
+			{
+				MeshNode->Value = MutableMesh;
 
 				if (!TypedNodeSkel->AnimInstance.IsNull())
 				{
-					FName SlotIndex = TypedNodeSkel->AnimBlueprintSlotName;
-					const int32 AnimInstanceIndex = GenerationContext.AnimBPAssets.AddUnique(TypedNodeSkel->AnimInstance);
-
-					AnimBPAssetTag = GenerateAnimationInstanceTag(AnimInstanceIndex, SlotIndex);
-					MeshUniqueTags += AnimBPAssetTag;
+					AddTagToMutableMeshUnique(*MutableMesh, AnimBPAssetTag);
 				}
 
-				TArray<FString> ArrayAnimBPTags;
-
-				for (const FGameplayTag& GamePlayTag : TypedNodeSkel->AnimationGameplayTags)
+				for (const FString& GamePlayTag : ArrayAnimBPTags)
 				{
-					const FString AnimBPTag = GenerateGameplayTag(GamePlayTag.ToString());
-					ArrayAnimBPTags.Add(AnimBPTag);
-					MeshUniqueTags += AnimBPTag;
-				}
-
-				TArray<FCustomizableObjectStreameableResourceId> StreamedResources;
-
-				if (GenerationContext.CompilationContext.Object->GetPrivate()->IsAssetUserDataMergeEnabled())
-				{
-					const TArray<UAssetUserData*>* AssetUserDataArray = SkeletalMesh->GetAssetUserDataArray();
-
-					if (AssetUserDataArray)
-					{
-						for (UAssetUserData* AssetUserData : *AssetUserDataArray)
-						{
-							if (!AssetUserData)
-							{
-								continue;
-							}
-
-							const int32 ResourceIndex = GenerationContext.AddStreamedResource(*AssetUserData);
-							if (ResourceIndex >= 0)
-							{
-								FCustomizableObjectStreameableResourceId ResourceId;
-								ResourceId.Id = (uint32)ResourceIndex;
-								ResourceId.Type = static_cast<uint8>(FCustomizableObjectStreameableResourceId::EType::AssetUserData);
-
-								StreamedResources.Add(ResourceId);
-							}
-
-							MeshUniqueTags += AssetUserData->GetPathName();
-						}
-					}
-				}
-
-				FSkeletalMeshModel* ImportedModel = SkeletalMesh->GetImportedModel();
-
-				FMutableSourceMeshData Source = BaseMeshData;
-				Source.Mesh = SkeletalMesh;
-				Source.AnimInstance = TypedNodeSkel->AnimInstance;
-
-				TSharedPtr<mu::FMesh> MutableMesh = GenerateMutableSkeletalMesh(Source, LODIndexConnected, SectionIndexConnected,
-					LODIndex, SectionIndex, MeshUniqueTags, GenerationContext, TypedNodeSkel);
-				if (MutableMesh)
-				{
-					MeshNode->Value = MutableMesh;
-
-					if (!TypedNodeSkel->AnimInstance.IsNull())
-					{
-						AddTagToMutableMeshUnique(*MutableMesh, AnimBPAssetTag);
-					}
-
-					for (const FString& GamePlayTag : ArrayAnimBPTags)
-					{
-						AddTagToMutableMeshUnique(*MutableMesh, GamePlayTag);
-					}
-
-					for (FCustomizableObjectStreameableResourceId ResourceId : StreamedResources)
-					{
-						MutableMesh->AddStreamedResource(BitCast<uint64>(ResourceId));
-					}
-
-					AddSocketTagsToMesh(SkeletalMesh, MutableMesh, GenerationContext);
-
-					if (UCustomizableObjectSystem::GetInstance()->IsMutableAnimInfoDebuggingEnabled())
-					{
-						FString MeshPath;
-						SkeletalMesh->GetOuter()->GetPathName(nullptr, MeshPath);
-						FString MeshTag = FString("__MeshPath:") + MeshPath;
-						AddTagToMutableMeshUnique(*MutableMesh, MeshTag);
-					}
-				}
-
-				// Layouts
-				{
-					// When using Automatic From Mesh all LODs share the same base layout, hence we use LODIndexConnected (as the base layout) instead of the LODIndex.
-					const int32 LODIndexLayout = GenerationContext.CurrentAutoLODStrategy == ECustomizableObjectAutomaticLODStrategy::AutomaticFromMesh ?
-						LODIndexConnected :
-						LODIndex;
-					const int32 SectionIndexLayout = GenerationContext.CurrentAutoLODStrategy == ECustomizableObjectAutomaticLODStrategy::AutomaticFromMesh ?
-						SectionIndexConnected :
-						SectionIndex;
-
-					int32 NumLayouts = 0;
-					if (ImportedModel && ImportedModel->LODModels.IsValidIndex(LODIndexLayout))
-					{
-						NumLayouts = ImportedModel->LODModels[LODIndexLayout].NumTexCoords;
-					}
-					MeshNode->Layouts.SetNum(NumLayouts);
-
-					const FLayoutGenerationFlags& LayoutFlags = GenerationContext.LayoutGenerationFlags.Last();
-
-					const TArray<UCustomizableObjectLayout*>& Layouts = TypedNodeSkel->GetLayouts(*Pin);
-					for (int32 LayoutIndex = 0; LayoutIndex < NumLayouts; ++LayoutIndex)
-					{
-						if (!LayoutFlags.TexturePinModes.IsValidIndex(LayoutIndex) ||
-							LayoutFlags.TexturePinModes[LayoutIndex] != EPinMode::Mutable)
-						{
-							MeshNode->Layouts[LayoutIndex] = CreateDefaultLayout();
-
-							// Keep packing strategy if possible, Overlay can be valid with EPinMode == Passthrough	
-							if (Layouts.IsValidIndex(LayoutIndex) && Layouts[LayoutIndex])
-							{
-								MeshNode->Layouts[LayoutIndex]->Strategy = ConvertLayoutStrategy(Layouts[LayoutIndex]->PackingStrategy);
-							}
-
-							// Ignore layout
-							continue;
-						}
-
-						const UCustomizableObjectLayout* Layout = Layouts.IsValidIndex(LayoutIndex) ? Layouts[LayoutIndex] : nullptr;
-						if (ensure(Layout))
-						{
-							bool bWasEmpty = false;
-							mu::Ptr<mu::NodeLayout> LayoutNode = CreateMutableLayoutNode(GenerationContext, Layout, bLinkedToExtendMaterial, bWasEmpty); // TODO PERE: Figure out
-							LayoutNode->SetMessageContext(Node);
-
-							MeshNode->Layouts[LayoutIndex] = LayoutNode;
-						}
-					}
-				}
-
-
-				const FString MeshName = TypedNodeSkel->SkeletalMesh.GetLongPackageName().ToLower();
-				MeshNode->SourceDataDescriptor.SourceId = CityHash32(reinterpret_cast<const char*>(*MeshName), MeshName.Len() * sizeof(FString::ElementType));
-				MeshNode->SourceDataDescriptor.OptionalMaxLODSize = 0;
-
-				// Applying Mesh Morph Nodes
-				if (GenerationContext.MeshMorphStack.Num())
-				{
-					MorphResult = GenerateMorphMesh(Pin, GenerationContext.MeshMorphStack, 0, Result, GenerationContext, bOnlyConnectedLOD);
+					AddTagToMutableMeshUnique(*MutableMesh, GamePlayTag);
 				}
 			}
-			else
+
+			// Layouts
+			// 
+			// Generate Layouts when using manual LODs or when processing the base Automatic LOD (the other automatic LODs will use the base layouts).
+			const bool bGenerateLayouts = GenerationContext.CurrentAutoLODStrategy != ECustomizableObjectAutomaticLODStrategy::AutomaticFromMesh
+				|| (GenerationContext.CurrentLOD == GenerationContext.FromLOD || GenerationContext.CurrentLOD <= GenerationContext.FirstLODAvailable[GenerationContext.CurrentMeshComponent]);
+
+			if(bGenerateLayouts)
 			{
-				FText Path = TypedNodeSkel->SkeletalMesh.GetLongPackageFName().IsNone() ? FText::FromString("Unknown") : FText::FromName(TypedNodeSkel->SkeletalMesh.GetLongPackageFName());
-				FText Msg = FText::Format(LOCTEXT("SkeletalMeshNotLoaded", "Failed to load the skeletal mesh set in the node.[Asset path: {0}]"), Path);
-				GenerationContext.Log(Msg, Node);
+				const FLayoutGenerationFlags& LayoutFlags = GenerationContext.LayoutGenerationFlags.Last();
+
+				const TArray<UCustomizableObjectLayout*>& Layouts = TypedNodeSkel->GetLayouts(*Pin);
+				const int32 NumLayouts = Layouts.Num();
+
+				MeshNode->Layouts.SetNum(NumLayouts);
+
+				for (int32 LayoutIndex = 0; LayoutIndex < NumLayouts; ++LayoutIndex)
+				{
+					if (!LayoutFlags.TexturePinModes.IsValidIndex(LayoutIndex) ||
+						LayoutFlags.TexturePinModes[LayoutIndex] != EPinMode::Mutable)
+					{
+						MeshNode->Layouts[LayoutIndex] = CreateDefaultLayout();
+
+						if (Layouts.IsValidIndex(LayoutIndex) && Layouts[LayoutIndex])
+						{
+							// Keep packing strategy if possible, Overlay can be valid with EPinMode == Passthrough	
+							MeshNode->Layouts[LayoutIndex]->Strategy = ConvertLayoutStrategy(Layouts[LayoutIndex]->PackingStrategy);
+							MeshNode->Layouts[LayoutIndex]->TexCoordsIndex = Layouts[LayoutIndex]->GetUVChannel();
+						}
+
+						// Ignore layout
+						continue;
+					}
+
+					const UCustomizableObjectLayout* Layout = Layouts.IsValidIndex(LayoutIndex) ? Layouts[LayoutIndex] : nullptr;
+					if (ensure(Layout))
+					{
+						UE::Mutable::Private::Ptr<UE::Mutable::Private::NodeLayout> LayoutNode = CreateMutableLayoutNode(Layout, bLinkedToExtendMaterial); // TODO PERE: Figure out
+						LayoutNode->SetMessageContext(Node);
+
+						MeshNode->Layouts[LayoutIndex] = LayoutNode;
+					}
+				}
 			}
+
+			const FString MeshName = TypedNodeSkel->SkeletalMesh.GetLongPackageName().ToLower();
+			MeshNode->SourceDataDescriptor.SourceId = CityHash32(reinterpret_cast<const char*>(*MeshName), MeshName.Len() * sizeof(FString::ElementType));
+			MeshNode->SourceDataDescriptor.OptionalMaxLODSize = 0;
+
+			// Applying Mesh Morph Nodes
+			if (GenerationContext.MeshMorphStack.Num())
+			{
+				MorphResult = GenerateMorphMesh(Pin, GenerationContext.MeshMorphStack, 0, Result, GenerationContext, bOnlyConnectedLOD);
+			}
+		}
+		else
+		{
+			GenerationContext.Log(LOCTEXT("NodeSkeletalMeshEmpty", "Node SkeletalMesh without a mesh assigned."), Node);
 		}
 	}
 
@@ -3970,7 +3941,7 @@ mu::Ptr<mu::NodeMesh> GenerateMutableSourceMesh(const UEdGraphPin* Pin,
 			return {};
 		}
 
-		mu::Ptr<mu::NodeMeshConstant> MeshNode = new mu::NodeMeshConstant();
+		UE::Mutable::Private::Ptr<UE::Mutable::Private::NodeMeshConstant> MeshNode = new UE::Mutable::Private::NodeMeshConstant();
 		Result = MeshNode;
 
 		if (TypedNodeStatic->StaticMesh)
@@ -3999,7 +3970,7 @@ mu::Ptr<mu::NodeMesh> GenerateMutableSourceMesh(const UEdGraphPin* Pin,
 			check(TypedNodeStatic->LODs.IsValidIndex(LODIndex) && SectionIndex < TypedNodeStatic->LODs[LODIndex].Materials.Num());
 
 			constexpr bool bIsPassthrough = false;
-			TSharedPtr<mu::FMesh> MutableMesh = GenerateMutableStaticMesh(TypedNodeStatic->StaticMesh, TSoftClassPtr<UAnimInstance>(), LODIndex, SectionIndex,
+			TSharedPtr<UE::Mutable::Private::FMesh> MutableMesh = GenerateMutableStaticMesh(TypedNodeStatic->StaticMesh, TSoftClassPtr<UAnimInstance>(), LODIndex, SectionIndex,
 														  FString(), GenerationContext, TypedNodeStatic, nullptr, bIsPassthrough);
 			if (MutableMesh)
 			{
@@ -4008,23 +3979,16 @@ mu::Ptr<mu::NodeMesh> GenerateMutableSourceMesh(const UEdGraphPin* Pin,
 				// Layouts
 				MeshNode->Layouts.SetNum(1);
 
-				mu::Ptr<mu::NodeLayout> LayoutNode;
+				UE::Mutable::Private::Ptr<UE::Mutable::Private::NodeLayout> LayoutNode;
 
 				const TArray<UCustomizableObjectLayout*>& Layouts = TypedNodeStatic->GetLayouts(*Pin);
 				const UCustomizableObjectLayout* Layout = Layouts.IsValidIndex(0) ? Layouts[0] : nullptr;
 				
 				if (Layout)
 				{
-					bool bWasEmpty = false;
-					LayoutNode = CreateMutableLayoutNode(GenerationContext, Layout, false, bWasEmpty);
-					/*if (bWasEmpty)
-					{
-						FString msg = "Layout without any block found. A grid sized block will be used instead.";
-						GenerationContext.Log(FText::FromString(msg), Node, EMessageSeverity::Warning);
-					}*/
+					LayoutNode = CreateMutableLayoutNode(Layout, false);
 				}
-
-				if (!LayoutNode)
+				else
 				{
 					LayoutNode = CreateDefaultLayout();
 				}
@@ -4046,6 +4010,8 @@ mu::Ptr<mu::NodeMesh> GenerateMutableSourceMesh(const UEdGraphPin* Pin,
 
 	else if (UCustomizableObjectNodeMeshMorph* TypedNodeMorph = Cast<UCustomizableObjectNodeMeshMorph>(Node))
 	{
+		MUTABLE_CPUPROFILER_SCOPE(GenerateMutableSourceMesh_MeshMorph);
+
 		if (const UEdGraphPin* ConnectedPin = FollowInputPin(*TypedNodeMorph->MeshPin()))
 		{
 			FString MorphTargetName = TypedNodeMorph->MorphTargetName;
@@ -4069,7 +4035,7 @@ mu::Ptr<mu::NodeMesh> GenerateMutableSourceMesh(const UEdGraphPin* Pin,
 			}
 
 			// Factor
-			mu::Ptr<mu::NodeScalar> FactorNode = GenerateMorphFactor(Node, *TypedNodeMorph->FactorPin(), GenerationContext);
+			UE::Mutable::Private::Ptr<UE::Mutable::Private::NodeScalar> FactorNode = GenerateMorphFactor(Node, *TypedNodeMorph->FactorPin(), GenerationContext);
 
 			// Mesh Morph Stack Management
 			FMorphNodeData NewMorphData = { TypedNodeMorph, MorphTargetName, FactorNode, TypedNodeMorph->MeshPin() };
@@ -4079,13 +4045,15 @@ mu::Ptr<mu::NodeMesh> GenerateMutableSourceMesh(const UEdGraphPin* Pin,
 		}
 		else
 		{
-			mu::Ptr<mu::NodeMeshMorph> MeshNode = new mu::NodeMeshMorph();
+			UE::Mutable::Private::Ptr<UE::Mutable::Private::NodeMeshMorph> MeshNode = new UE::Mutable::Private::NodeMeshMorph();
 			Result = MeshNode;
 		}
 	}
 
 	else if (const UCustomizableObjectNodeMeshMorphStackApplication* TypedNodeMeshMorphStackApp = Cast< UCustomizableObjectNodeMeshMorphStackApplication >(Node))
 	{
+		MUTABLE_CPUPROFILER_SCOPE(GenerateMutableSourceMesh_MeshMorphStack);
+
 		Result = nullptr;
 
 		if (const UEdGraphPin* ConnectedPin = FollowInputPin(*TypedNodeMeshMorphStackApp->GetStackPin()))
@@ -4126,7 +4094,7 @@ mu::Ptr<mu::NodeMesh> GenerateMutableSourceMesh(const UEdGraphPin* Pin,
 			// Check Switch Parameter arity preconditions.
 			if (const UEdGraphPin* EnumPin = FollowInputPin(*SwitchParameter))
 			{
-				mu::Ptr<mu::NodeScalar> SwitchParam = GenerateMutableSourceFloat(EnumPin, GenerationContext);
+				UE::Mutable::Private::Ptr<UE::Mutable::Private::NodeScalar> SwitchParam = GenerateMutableSourceFloat(EnumPin, GenerationContext);
 
 				// Switch Param not generated
 				if (!SwitchParam)
@@ -4141,7 +4109,7 @@ mu::Ptr<mu::NodeMesh> GenerateMutableSourceMesh(const UEdGraphPin* Pin,
 					return Result;
 				}
 
-				if (SwitchParam->GetType() != mu::NodeScalarEnumParameter::GetStaticType())
+				if (SwitchParam->GetType() != UE::Mutable::Private::NodeScalarEnumParameter::GetStaticType())
 				{
 					const FText Message = LOCTEXT("WrongSwitchParamType", "Switch parameter of incorrect type.");
 					GenerationContext.Log(Message, Node);
@@ -4151,14 +4119,14 @@ mu::Ptr<mu::NodeMesh> GenerateMutableSourceMesh(const UEdGraphPin* Pin,
 
 				const int32 NumSwitchOptions = TypedNodeMeshSwitch->GetNumElements();
 
-				mu::NodeScalarEnumParameter* EnumParameter = static_cast<mu::NodeScalarEnumParameter*>(SwitchParam.get());
+				UE::Mutable::Private::NodeScalarEnumParameter* EnumParameter = static_cast<UE::Mutable::Private::NodeScalarEnumParameter*>(SwitchParam.get());
 				if (NumSwitchOptions != EnumParameter->Options.Num())
 				{
 					const FText Message = LOCTEXT("MismatchedSwitch", "Switch enum and switch node have different number of options. Please refresh the switch node to make sure the outcomes are labeled properly.");
 					GenerationContext.Log(Message, Node);
 				}
 
-				mu::Ptr<mu::NodeMeshSwitch> SwitchNode = new mu::NodeMeshSwitch;
+				UE::Mutable::Private::Ptr<UE::Mutable::Private::NodeMeshSwitch> SwitchNode = new UE::Mutable::Private::NodeMeshSwitch;
 				SwitchNode->Parameter = SwitchParam;
 				SwitchNode->Options.SetNum(NumSwitchOptions);
 
@@ -4184,12 +4152,12 @@ mu::Ptr<mu::NodeMesh> GenerateMutableSourceMesh(const UEdGraphPin* Pin,
 
 	else if (const UCustomizableObjectNodeMeshVariation* TypedNodeMeshVar = Cast<const UCustomizableObjectNodeMeshVariation>(Node))
 	{
-		mu::Ptr<mu::NodeMeshVariation> MeshNode = new mu::NodeMeshVariation();
+		UE::Mutable::Private::Ptr<UE::Mutable::Private::NodeMeshVariation> MeshNode = new UE::Mutable::Private::NodeMeshVariation();
 		Result = MeshNode;
 
 		if (const UEdGraphPin* ConnectedPin = FollowInputPin(*TypedNodeMeshVar->DefaultPin()))
 		{
-			mu::NodeMeshPtr ChildNode = GenerateMutableSourceMesh(ConnectedPin, GenerationContext, BaseMeshData, false, bOnlyConnectedLOD);
+			UE::Mutable::Private::NodeMeshPtr ChildNode = GenerateMutableSourceMesh(ConnectedPin, GenerationContext, BaseMeshData, false, bOnlyConnectedLOD);
 			if (ChildNode)
 			{
 				MeshNode->DefaultMesh = ChildNode;
@@ -4214,7 +4182,7 @@ mu::Ptr<mu::NodeMesh> GenerateMutableSourceMesh(const UEdGraphPin* Pin,
 
 			if (const UEdGraphPin* ConnectedPin = FollowInputPin(*VariationPin))
 			{
-				mu::NodeMeshPtr ChildNode = GenerateMutableSourceMesh(ConnectedPin, GenerationContext, BaseMeshData, false, bOnlyConnectedLOD);
+				UE::Mutable::Private::NodeMeshPtr ChildNode = GenerateMutableSourceMesh(ConnectedPin, GenerationContext, BaseMeshData, false, bOnlyConnectedLOD);
 				MeshNode->Variations[VariationIndex].Mesh = ChildNode;
 			}
 		}
@@ -4222,12 +4190,13 @@ mu::Ptr<mu::NodeMesh> GenerateMutableSourceMesh(const UEdGraphPin* Pin,
 
 	else if (const UCustomizableObjectNodeMeshReshape* TypedNodeReshape = Cast<const UCustomizableObjectNodeMeshReshape>(Node))
 	{
-		mu::Ptr<mu::NodeMeshReshape> MeshNode = new mu::NodeMeshReshape();
+		MUTABLE_CPUPROFILER_SCOPE(GenerateMutableSourceMesh_Reshape);
+		UE::Mutable::Private::Ptr<UE::Mutable::Private::NodeMeshReshape> MeshNode = new UE::Mutable::Private::NodeMeshReshape();
 		Result = MeshNode;
 
 		if (const UEdGraphPin* ConnectedPin = FollowInputPin(*TypedNodeReshape->BaseMeshPin()))
 		{
-			mu::Ptr<mu::NodeMesh> ChildNode = GenerateMutableSourceMesh(ConnectedPin, GenerationContext, BaseMeshData, false, bOnlyConnectedLOD);
+			UE::Mutable::Private::Ptr<UE::Mutable::Private::NodeMesh> ChildNode = GenerateMutableSourceMesh(ConnectedPin, GenerationContext, BaseMeshData, false, bOnlyConnectedLOD);
 			if (ChildNode)
 			{
 				MeshNode->BaseMesh = ChildNode;
@@ -4285,14 +4254,14 @@ mu::Ptr<mu::NodeMesh> GenerateMutableSourceMesh(const UEdGraphPin* Pin,
 				}
 			}
 
-			auto ConvertColorUsage = [](EMeshReshapeVertexColorChannelUsage Usage) -> mu::EVertexColorUsage
+			auto ConvertColorUsage = [](EMeshReshapeVertexColorChannelUsage Usage) -> UE::Mutable::Private::EVertexColorUsage
 			{
 				switch (Usage)
 				{
-				case EMeshReshapeVertexColorChannelUsage::None:			  return mu::EVertexColorUsage::None;
-				case EMeshReshapeVertexColorChannelUsage::RigidClusterId: return mu::EVertexColorUsage::ReshapeClusterId;
-				case EMeshReshapeVertexColorChannelUsage::MaskWeight:     return mu::EVertexColorUsage::ReshapeMaskWeight;
-				default: check(false); return mu::EVertexColorUsage::None;
+				case EMeshReshapeVertexColorChannelUsage::None:			  return UE::Mutable::Private::EVertexColorUsage::None;
+				case EMeshReshapeVertexColorChannelUsage::RigidClusterId: return UE::Mutable::Private::EVertexColorUsage::ReshapeClusterId;
+				case EMeshReshapeVertexColorChannelUsage::MaskWeight:     return UE::Mutable::Private::EVertexColorUsage::ReshapeMaskWeight;
+				default: check(false); return UE::Mutable::Private::EVertexColorUsage::None;
 				};
 			};
 
@@ -4317,7 +4286,7 @@ mu::Ptr<mu::NodeMesh> GenerateMutableSourceMesh(const UEdGraphPin* Pin,
 				
 				for (const FName& BoneName : BonesToDeform)
 				{
-					MeshNode->BonesToDeform.Add(GenerationContext.CompilationContext.GetBoneUnique(BoneName));
+					MeshNode->BonesToDeform.Add(GenerationContext.CompilationContext->GetBoneUnique(BoneName));
 				}
 			}
 
@@ -4332,7 +4301,7 @@ mu::Ptr<mu::NodeMesh> GenerateMutableSourceMesh(const UEdGraphPin* Pin,
 
 				for (const FName& PhysicsBoneName : PhysicsToDeform)
 				{
-					MeshNode->PhysicsToDeform.Add(GenerationContext.CompilationContext.GetBoneUnique(PhysicsBoneName));
+					MeshNode->PhysicsToDeform.Add(GenerationContext.CompilationContext->GetBoneUnique(PhysicsBoneName));
 				}	
 			}
 			
@@ -4345,13 +4314,15 @@ mu::Ptr<mu::NodeMesh> GenerateMutableSourceMesh(const UEdGraphPin* Pin,
 		const EMutableMeshConversionFlags ShapeFlags = 
 				EMutableMeshConversionFlags::IgnoreSkinning |
 				EMutableMeshConversionFlags::IgnorePhysics |
-			EMutableMeshConversionFlags::DoNotCreateMeshMetadata;
+				EMutableMeshConversionFlags::IgnoreTexCoords |
+				EMutableMeshConversionFlags::IgnoreAUD |
+				EMutableMeshConversionFlags::DoNotCreateMeshMetadata;
 
 		GenerationContext.MeshGenerationFlags.Push( ShapeFlags );
 			
 		if (const UEdGraphPin* ConnectedPin = FollowInputPin(*TypedNodeReshape->BaseShapePin()))
 		{
-			mu::Ptr<mu::NodeMesh> ChildNode = GenerateMutableSourceMesh(ConnectedPin, GenerationContext, BaseMeshData, false, true);
+			UE::Mutable::Private::Ptr<UE::Mutable::Private::NodeMesh> ChildNode = GenerateMutableSourceMesh(ConnectedPin, GenerationContext, BaseMeshData, false, true);
 	
 			if (ChildNode)
 			{
@@ -4365,7 +4336,7 @@ mu::Ptr<mu::NodeMesh> GenerateMutableSourceMesh(const UEdGraphPin* Pin,
 
 		if (const UEdGraphPin* ConnectedPin = FollowInputPin(*TypedNodeReshape->TargetShapePin()))
 		{
-			mu::Ptr<mu::NodeMesh> ChildNode = GenerateMutableSourceMesh(ConnectedPin, GenerationContext, BaseMeshData, false, true);
+			UE::Mutable::Private::Ptr<UE::Mutable::Private::NodeMesh> ChildNode = GenerateMutableSourceMesh(ConnectedPin, GenerationContext, BaseMeshData, false, true);
 			
 			if (ChildNode)
 			{
@@ -4384,7 +4355,7 @@ mu::Ptr<mu::NodeMesh> GenerateMutableSourceMesh(const UEdGraphPin* Pin,
 	{
 		if (const UEdGraphPin* InputMeshPin = FollowInputPin(*TypedNode->GetInputMeshPin()))
 		{
-			mu::Ptr<mu::NodeMesh> InputMeshNode = GenerateMutableSourceMesh(InputMeshPin, GenerationContext, BaseMeshData, false, bOnlyConnectedLOD);
+			UE::Mutable::Private::Ptr<UE::Mutable::Private::NodeMesh> InputMeshNode = GenerateMutableSourceMesh(InputMeshPin, GenerationContext, BaseMeshData, false, bOnlyConnectedLOD);
 
 			if (GenerationContext.GetCurrentComponentInfo()->RefSkeletalMesh)
 			{
@@ -4393,7 +4364,7 @@ mu::Ptr<mu::NodeMesh> GenerateMutableSourceMesh(const UEdGraphPin* Pin,
 					TArray<FName> ArrayBoneName;
 					TArray<FTransform> ArrayTransform;
 					UCustomizableObjectNodeAnimationPose::StaticRetrievePoseInformation(TypedNode->PoseAsset, GenerationContext.GetCurrentComponentInfo()->RefSkeletalMesh.Get(), ArrayBoneName, ArrayTransform);
-					mu::Ptr<mu::NodeMeshApplyPose> NodeMeshApplyPose = CreateNodeMeshApplyPose(GenerationContext, InputMeshNode, ArrayBoneName, ArrayTransform);
+					UE::Mutable::Private::Ptr<UE::Mutable::Private::NodeMeshApplyPose> NodeMeshApplyPose = CreateNodeMeshApplyPose(GenerationContext, InputMeshNode, ArrayBoneName, ArrayTransform);
 
 					if (NodeMeshApplyPose)
 					{
@@ -4409,8 +4380,8 @@ mu::Ptr<mu::NodeMesh> GenerateMutableSourceMesh(const UEdGraphPin* Pin,
 				}
 				else if (const UEdGraphPin* TablePosePin = FollowInputPin(*TypedNode->GetTablePosePin()))
 				{
-					mu::Ptr<mu::NodeMeshApplyPose> NodeMeshApplyPose = new mu::NodeMeshApplyPose();
-					mu::Ptr<mu::NodeMesh> MeshTableNode = GenerateMutableSourceMesh(TablePosePin, GenerationContext, BaseMeshData, false, bOnlyConnectedLOD);
+					UE::Mutable::Private::Ptr<UE::Mutable::Private::NodeMeshApplyPose> NodeMeshApplyPose = new UE::Mutable::Private::NodeMeshApplyPose();
+					UE::Mutable::Private::Ptr<UE::Mutable::Private::NodeMesh> MeshTableNode = GenerateMutableSourceMesh(TablePosePin, GenerationContext, BaseMeshData, false, bOnlyConnectedLOD);
 
 					NodeMeshApplyPose->Base = InputMeshNode;
 					NodeMeshApplyPose->Pose = MeshTableNode;
@@ -4434,12 +4405,14 @@ mu::Ptr<mu::NodeMesh> GenerateMutableSourceMesh(const UEdGraphPin* Pin,
 
 	else if (const UCustomizableObjectNodeTable* TypedNodeTable = Cast<UCustomizableObjectNodeTable>(Node))
 	{
-		TObjectPtr<UDataTable> Table = MutablePrivate::LoadObject(TypedNodeTable->Table);
-		TObjectPtr<UScriptStruct> Structure = MutablePrivate::LoadObject(TypedNodeTable->Structure);
+		MUTABLE_CPUPROFILER_SCOPE(GenerateMutableSourceMesh_NodeTable);
+
+		TObjectPtr<UDataTable> Table = UE::Mutable::Private::LoadObject(TypedNodeTable->Table);
+		TObjectPtr<UScriptStruct> Structure = UE::Mutable::Private::LoadObject(TypedNodeTable->Structure);
 		const FString TableName = Table ? GetNameSafe(Table).ToLower() : GetNameSafe(Structure).ToLower();
 		const uint32 TableId = CityHash32(reinterpret_cast<const char*>(*TableName), TableName.Len() * sizeof(FString::ElementType));
 
-		mu::Ptr<mu::NodeMeshConstant> EmptyNode = new mu::NodeMeshConstant();
+		UE::Mutable::Private::Ptr<UE::Mutable::Private::NodeMeshConstant> EmptyNode = new UE::Mutable::Private::NodeMeshConstant();
 		Result = EmptyNode;
 		bool bSuccess = true;
 
@@ -4476,17 +4449,15 @@ mu::Ptr<mu::NodeMesh> GenerateMutableSourceMesh(const UEdGraphPin* Pin,
 			if (bSuccess)
 			{
 				// Generating a new data table if not exists
-				mu::Ptr<mu::FTable> GeneratedTable = nullptr;
+				UE::Mutable::Private::Ptr<UE::Mutable::Private::FTable> GeneratedTable = nullptr;
 				GeneratedTable = GenerateMutableSourceTable(DataTable, TypedNodeTable, GenerationContext);
 
 				if (GeneratedTable)
 				{
-					mu::Ptr<mu::NodeMeshTable> MeshTableNode = new mu::NodeMeshTable();
+					UE::Mutable::Private::Ptr<UE::Mutable::Private::NodeMeshTable> MeshTableNode = new UE::Mutable::Private::NodeMeshTable();
 					
-					int32 LODIndexConnected = -1; // LOD which the pin is connected to
-					int32 SectionIndexConnected = -1;
-					int32 LODIndex = 0;
-					int32 SectionIndex = 0;
+					int32 BaseLODIndex = INDEX_NONE; // LOD which the pin is connected to
+					int32 BaseSectionIndex = INDEX_NONE;
 
 					// Getting the mutable table mesh column name
 					FString MutableColumnName = ColumnName;
@@ -4494,23 +4465,38 @@ mu::Ptr<mu::NodeMesh> GenerateMutableSourceMesh(const UEdGraphPin* Pin,
 					if (Pin->PinType.PinCategory == Schema->PC_Mesh)
 					{
 						// LOD and sections are relevant for Skeletal and Static meshes but not for Pose Assets
-						TypedNodeTable->GetPinLODAndSection(Pin, LODIndexConnected, SectionIndexConnected);
+						TypedNodeTable->GetPinLODAndSection(Pin, BaseLODIndex, BaseSectionIndex);
 
 						if (DefaultSkeletalMesh)
 						{
-							GetLODAndSectionForAutomaticLODs(GenerationContext, *Node, *DefaultSkeletalMesh, LODIndexConnected, SectionIndexConnected, LODIndex, SectionIndex, bOnlyConnectedLOD);
+							int32 LODIndex = 0;
+							int32 SectionIndex = 0;
+
+							FMutableSourceMeshData Source;
+							Source.BaseLODIndex = BaseLODIndex;
+							Source.BaseSectionIndex = BaseSectionIndex;
+							Source.LODOffset = GenerationContext.CurrentLOD - GenerationContext.FromLOD;
+							Source.MessageContext = Node;
+							Source.bOnlyConnectedLOD = bOnlyConnectedLOD;
+							GetLODAndSectionForAutomaticLODs(*GenerationContext.CompilationContext, Source, *DefaultSkeletalMesh, LODIndex, SectionIndex);
+
 							MutableColumnName = TypedNodeTable->GenerateSkeletalMeshMutableColumName(ColumnName, LODIndex, SectionIndex);
 						}
 						else
 						{
-							MutableColumnName = TypedNodeTable->GenerateStaticMeshMutableColumName(ColumnName, SectionIndexConnected);
+							MutableColumnName = TypedNodeTable->GenerateStaticMeshMutableColumName(ColumnName, BaseSectionIndex);
 						}
 					}
 					
 					// Generating a new FMesh column if not exists
 					if (GeneratedTable->FindColumn(MutableColumnName) == INDEX_NONE)
 					{
-						bSuccess = GenerateTableColumn(TypedNodeTable, Pin, GeneratedTable, ColumnName, Property, BaseMeshData, LODIndexConnected, SectionIndexConnected, LODIndex, SectionIndex, bOnlyConnectedLOD, GenerationContext);
+						FMutableSourceMeshData Source = BaseMeshData;
+						Source.BaseLODIndex = BaseLODIndex;
+						Source.BaseSectionIndex = BaseSectionIndex;
+						Source.LODOffset = GenerationContext.CurrentLOD - GenerationContext.FromLOD;
+						Source.bOnlyConnectedLOD = bOnlyConnectedLOD; // True?
+						bSuccess = GenerateTableColumn(TypedNodeTable, Pin, GeneratedTable, ColumnName, Property, Source, GenerationContext);
 
 						if (!bSuccess)
 						{
@@ -4534,15 +4520,23 @@ mu::Ptr<mu::NodeMesh> GenerateMutableSourceMesh(const UEdGraphPin* Pin,
 						// Pose Assets do not need this part of the code
 						if (Pin->PinType.PinCategory == Schema->PC_Mesh)
 						{
-							TArray<UCustomizableObjectLayout*> Layouts = TypedNodeTable->GetLayouts(Pin);
-							MeshTableNode->Layouts.SetNum(Layouts.Num());
+							const FLayoutGenerationFlags& LayoutFlags = GenerationContext.LayoutGenerationFlags.Last();
 
-							if (Layouts.Num())
+							// Layouts
+							// 
+							// Generate Layouts when using manual LODs or when processing the base Automatic LOD (the other automatic LODs will use the base layouts).
+							const bool bGenerateLayouts = GenerationContext.CurrentAutoLODStrategy != ECustomizableObjectAutomaticLODStrategy::AutomaticFromMesh
+								|| (GenerationContext.CurrentLOD == GenerationContext.FromLOD || GenerationContext.CurrentLOD <= GenerationContext.FirstLODAvailable[GenerationContext.CurrentMeshComponent]);
+
+							if (bGenerateLayouts)
 							{
+
+								TArray<UCustomizableObjectLayout*> Layouts = TypedNodeTable->GetLayouts(Pin);
+								const int32 NumLayouts = Layouts.Num();
+
 								// Generating node Layouts
-								const FLayoutGenerationFlags& LayoutFlags = GenerationContext.LayoutGenerationFlags.Last();
-								
-								for (int32 LayoutIndex = 0; LayoutIndex < Layouts.Num(); ++LayoutIndex)
+								MeshTableNode->Layouts.SetNum(NumLayouts);
+								for (int32 LayoutIndex = 0; LayoutIndex < NumLayouts; ++LayoutIndex)
 								{
 									if (!LayoutFlags.TexturePinModes.IsValidIndex(LayoutIndex) ||
 										LayoutFlags.TexturePinModes[LayoutIndex] != EPinMode::Mutable)
@@ -4553,21 +4547,16 @@ mu::Ptr<mu::NodeMesh> GenerateMutableSourceMesh(const UEdGraphPin* Pin,
 										if (Layouts[LayoutIndex])
 										{
 											MeshTableNode->Layouts[LayoutIndex]->Strategy = ConvertLayoutStrategy(Layouts[LayoutIndex]->PackingStrategy);
+											MeshTableNode->Layouts[LayoutIndex]->TexCoordsIndex = Layouts[LayoutIndex]->GetUVChannel();
 										}
 
 										// Ignore layouts
 										continue;
 									}
 
-									bool bWasEmpty = false;
 									// In tables, mimic the legacy behaviour and ignore all layout warnings beyond LOD 0.
 									bool bIgnoreLayoutWarnings = true;
-									mu::Ptr<mu::NodeLayout> LayoutNode = CreateMutableLayoutNode(GenerationContext, Layouts[LayoutIndex], bIgnoreLayoutWarnings, bWasEmpty);
-									if (bWasEmpty)
-									{
-										FString msg = "Mesh Column [" + MutableColumnName + "] Layout doesn't has any block. A grid sized block will be used instead.";
-										GenerationContext.Log(FText::FromString(msg), Node, EMessageSeverity::Warning);
-									}
+									UE::Mutable::Private::Ptr<UE::Mutable::Private::NodeLayout> LayoutNode = CreateMutableLayoutNode(Layouts[LayoutIndex], bIgnoreLayoutWarnings);
 
 									MeshTableNode->Layouts[LayoutIndex] = LayoutNode;
 								}
@@ -4594,37 +4583,39 @@ mu::Ptr<mu::NodeMesh> GenerateMutableSourceMesh(const UEdGraphPin* Pin,
 		}
 	}
 
-	else if (const UCustomizableObjectNodeMeshParameter* TypedNodeParam = Cast<UCustomizableObjectNodeMeshParameter>(Node))
+	else if (const UCustomizableObjectNodeSkeletalMeshParameter* TypedNodeParam = Cast<UCustomizableObjectNodeSkeletalMeshParameter>(Node))
 	{
-		mu::Ptr<mu::NodeMeshParameter> ParameterNode = new mu::NodeMeshParameter();
+		UE::Mutable::Private::Ptr<UE::Mutable::Private::NodeMeshParameter> ParameterNode = new UE::Mutable::Private::NodeMeshParameter();
 
-		ParameterNode->Name = TypedNodeParam->ParameterName;
+		ParameterNode->Name = TypedNodeParam->GetParameterName();
 		ParameterNode->UID = GenerationContext.GetNodeIdUnique(Node).ToString();
 
 		if (TypedNodeParam->DefaultValue)
 		{
-			ParameterNode->DefaultValue = FName(TypedNodeParam->DefaultValue->GetPathName());
+			GenerationContext.SkeletalMeshParameterDefaultValues.Add(FName(TypedNodeParam->GetParameterName()), UE::Mutable::Private::LoadObject(TypedNodeParam->DefaultValue));
 		}
 
-		const int32 LODIndex = 0;
-		int32 SectionIndex = 0;
-		TypedNodeParam->GetPinSection(*Pin, SectionIndex);
-		ParameterNode->SectionIndex = SectionIndex;
+		int32 BaseLODIndex = 0;
+		int32 BaseSectionIndex = 0;
 
-		GenerationContext.ParameterUIDataMap.Add(TypedNodeParam->ParameterName, FMutableParameterData(
+		{
+			TypedNodeParam->GetPinSection(*Pin, BaseLODIndex, BaseSectionIndex);
+			ParameterNode->LODIndex = BaseLODIndex;
+			ParameterNode->SectionIndex = BaseSectionIndex;
+			ParameterNode->bAutomaticLODs = GenerationContext.CurrentAutoLODStrategy == ECustomizableObjectAutomaticLODStrategy::AutomaticFromMesh;
+		}
+		
+		GenerationContext.ParameterUIDataMap.Add(TypedNodeParam->GetParameterName(), FMutableParameterData(
 			TypedNodeParam->ParamUIMetadata,
 			EMutableParameterType::Texture));
 
 		// Layouts
 		{
-			const int32 LODIndexLayout = LODIndex;
-			const int32 SectionIndexLayout = SectionIndex;
-
-
 			const FLayoutGenerationFlags& LayoutFlags = GenerationContext.LayoutGenerationFlags.Last();
 
 			const TArray<UCustomizableObjectLayout*>& Layouts = TypedNodeParam->GetLayouts(*Pin);
-			int32 NumLayouts = Layouts.Num();
+			const int32 NumLayouts = Layouts.Num();
+
 			ParameterNode->Layouts.SetNum(NumLayouts);
 			for (int32 LayoutIndex = 0; LayoutIndex < NumLayouts; ++LayoutIndex)
 			{
@@ -4633,10 +4624,11 @@ mu::Ptr<mu::NodeMesh> GenerateMutableSourceMesh(const UEdGraphPin* Pin,
 				{
 					ParameterNode->Layouts[LayoutIndex] = CreateDefaultLayout();
 
-					// Keep packing strategy if possible, Overlay can be valid with EPinMode == Passthrough	
 					if (Layouts.IsValidIndex(LayoutIndex) && Layouts[LayoutIndex])
 					{
+						// Keep packing strategy if possible, Overlay can be valid with EPinMode == Passthrough	
 						ParameterNode->Layouts[LayoutIndex]->Strategy = ConvertLayoutStrategy(Layouts[LayoutIndex]->PackingStrategy);
+						ParameterNode->Layouts[LayoutIndex]->TexCoordsIndex = Layouts[LayoutIndex]->GetUVChannel();
 					}
 
 					// Ignore layout
@@ -4646,21 +4638,45 @@ mu::Ptr<mu::NodeMesh> GenerateMutableSourceMesh(const UEdGraphPin* Pin,
 				const UCustomizableObjectLayout* Layout = Layouts.IsValidIndex(LayoutIndex) ? Layouts[LayoutIndex] : nullptr;
 				if (ensure(Layout))
 				{
-					bool bWasEmpty = false;
-					mu::Ptr<mu::NodeLayout> LayoutNode = CreateMutableLayoutNode(GenerationContext, Layout, bLinkedToExtendMaterial, bWasEmpty);
+					
+					UE::Mutable::Private::Ptr<UE::Mutable::Private::NodeLayout> LayoutNode = CreateMutableLayoutNode(Layout, bLinkedToExtendMaterial);
 					LayoutNode->SetMessageContext(Node);
 
 					ParameterNode->Layouts[LayoutIndex] = LayoutNode;
 				}
+			}
+
+			TSoftObjectPtr<UStreamableRenderAsset> LayoutMesh = TypedNodeParam->GetMesh();
+			if (!LayoutMesh.IsNull())
+			{
+				const EMutableMeshConversionFlags ModifiersMeshFlags =
+					EMutableMeshConversionFlags::IgnoreSkinning |
+					EMutableMeshConversionFlags::IgnorePhysics |
+					EMutableMeshConversionFlags::IgnoreMorphs |
+					EMutableMeshConversionFlags::IgnoreAUD |
+					EMutableMeshConversionFlags::DoNotCreateMeshMetadata;
+				GenerationContext.MeshGenerationFlags.Push(ModifiersMeshFlags);
+
+				// Get the base mesh
+				FMutableSourceMeshData Source;
+				Source.Mesh = LayoutMesh;
+				ParameterNode->ReferenceMesh = ConvertSkeletalMeshToMutable(Source, BaseLODIndex, BaseSectionIndex, GenerationContext, Node);
+
+				GenerationContext.MeshGenerationFlags.Pop();
 			}
 		}
 
 		// For constants we also have:
 		// animbp instance?
 		// gameplay tags?
-		// morphs?
 
 		Result = ParameterNode;
+
+		// Applying Mesh Morph Node
+		if (GenerationContext.MeshMorphStack.Num())
+		{
+			Result = GenerateMorphMesh(Pin, GenerationContext.MeshMorphStack, 0, Result, GenerationContext, bOnlyConnectedLOD);
+		}
 	}
 
 	else if (const UCustomizableObjectNodeMacroInstance* TypedNodeMacro = Cast<UCustomizableObjectNodeMacroInstance>(Node))

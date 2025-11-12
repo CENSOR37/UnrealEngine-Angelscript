@@ -4,6 +4,8 @@
 
 #include "CoreMinimal.h"
 
+#include "Internationalization/Text.h"
+#include "Misc/Guid.h"
 #include "StructUtils/PropertyBag.h"
 
 #include "RCVirtualPropertyContainer.generated.h"
@@ -12,6 +14,24 @@ class URCVirtualPropertyInContainer;
 class URCVirtualPropertyBase;
 class URemoteControlPreset;
 class FStructOnScope;
+
+/** 
+ * Describes a category into which properties can be placed.
+ */
+USTRUCT()
+struct FRCVirtualPropertyCategory
+{
+	GENERATED_BODY()
+
+	UPROPERTY()
+	FGuid Id = FGuid();
+	
+	UPROPERTY()
+	FText Name = FText::GetEmpty();
+
+	UPROPERTY()
+	int32 DisplayIndex = INDEX_NONE;
+};
 
 /**
  * Container for more then one Virtual Property
@@ -73,6 +93,10 @@ public:
 	 */
 	virtual URCVirtualPropertyInContainer* DuplicateVirtualProperty(URCVirtualPropertyInContainer* InVirtualProperty);
 
+	/**
+	 * Returns whether this container contains the given property.
+	 */
+	bool HasVirtualProperty(const URCVirtualPropertyBase* InVirtualProperty) const;
 
 	/**
 	 * Removes a property from the container by name if it exists.
@@ -198,6 +222,9 @@ public:
 
 	/** Delegate that notifies changes to the virtual property container*/
 	FOnVirtualPropertyContainerModified OnVirtualPropertyContainerModifiedDelegate;
+
+	UPROPERTY()
+	TArray<FRCVirtualPropertyCategory> Categories;
 
 private:
 	/** Map of Controller Name to GUID. */

@@ -40,15 +40,17 @@ FString UE::NamingTokens::Utils::CreateFormattedToken(const FNamingTokenData& In
 
 FString UE::NamingTokens::Utils::GetNamespaceDelimiter()
 {
-	return TEXT(":");
+	static const FString Delimiter(TEXT(":"));
+
+	return Delimiter;
 }
 
 TArray<FString> UE::NamingTokens::Utils::GetTokenKeysFromString(const FString& InTokenString)
 {
-	TSet<FString, FLocKeySetFuncs> Tokens;
+	static const FString PatternString = Private::GetTokenPatternString();
+	static const FRegexPattern Pattern(PatternString);
 
-	const FString PatternString = Private::GetTokenPatternString();
-	const FRegexPattern Pattern(PatternString);
+	TSet<FString, FLocKeySetFuncs> Tokens;
 	FRegexMatcher Matcher(Pattern, InTokenString);
 
 	while (Matcher.FindNext())
@@ -62,8 +64,9 @@ TArray<FString> UE::NamingTokens::Utils::GetTokenKeysFromString(const FString& I
 
 bool UE::NamingTokens::Utils::IsTokenInString(const FString& InTokenKey, const FString& InTokenString)
 {
-	const FString PatternString = Private::GetTokenPatternString();
-	const FRegexPattern Pattern(PatternString);
+	static const FString PatternString = Private::GetTokenPatternString();
+	static const FRegexPattern Pattern(PatternString);
+
 	FRegexMatcher Matcher(Pattern, InTokenString);
 
 	while (Matcher.FindNext())
@@ -96,6 +99,16 @@ FString UE::NamingTokens::Utils::RemoveNamespaceFromTokenKey(const FString& InTo
 		Result = RightPart;
 	}
 	return Result;
+}
+
+FString UE::NamingTokens::Utils::CombineNamespaceAndTokenKey(const FString& InNamespace, const FString& InTokenKey)
+{
+	if (InNamespace.IsEmpty())
+	{
+		return InTokenKey;
+	}
+	
+	return FString::Printf(TEXT("%s%s%s"), *InNamespace, *GetNamespaceDelimiter(), *InTokenKey);
 }
 
 bool UE::NamingTokens::Utils::ValidateName(const FString& InName, FText& OutErrorMessage)

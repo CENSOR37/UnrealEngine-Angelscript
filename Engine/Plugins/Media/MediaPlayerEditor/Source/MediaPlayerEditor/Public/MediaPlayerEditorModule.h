@@ -14,7 +14,7 @@ class UMediaPlayer;
 /**
  * Interface for MediaPlayer Playback Scrubber Widget
  */
-class MEDIAPLAYEREDITOR_API IMediaPlayerSlider : public SCompoundWidget
+class IMediaPlayerSlider : public SCompoundWidget
 {
 public:
 	/** Set the Scrubber Slider Handle Color */
@@ -25,12 +25,28 @@ public:
 
 	/** Set the Scrubber Slider Visibility, when the player is inactive */
 	virtual void SetVisibleWhenInactive(EVisibility InVisibility) = 0;
+
+	/** When scrubbing of the created slider occurs, this enum is used in FScrubEvent to inform subscribers about the slider state. */
+	enum class EScrubEventType : uint8
+	{
+		/** Scrubbing has started. */
+		Begin,
+		/** Scrubbing is ongoing and the position of the scrub has changed. */
+		Update,
+		/** Scrubbing has stopped. */
+		End
+	};
+
+	DECLARE_MULTICAST_DELEGATE_ThreeParams(FScrubEvent, EScrubEventType /* Event type */, TConstArrayView<UMediaPlayer*> /* Media Players */, float /* Slider/Scrub Value */)
+
+	/** Event subscribers can use to detect scrubbing. */
+	virtual FScrubEvent::RegistrationType& GetScrubEvent() = 0;
 };
 
 /**
 * Interface for the MediaPlayerEditor module.
 */
-class MEDIAPLAYEREDITOR_API IMediaPlayerEditorModule
+class IMediaPlayerEditorModule
 	: public IModuleInterface
 {
 public:

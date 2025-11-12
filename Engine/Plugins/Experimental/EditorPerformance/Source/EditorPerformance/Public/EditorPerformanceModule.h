@@ -3,12 +3,15 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Delegates/Delegate.h"
 #include "Engine/EngineTypes.h"
 #include "Modules/ModuleInterface.h"
 #include "Modules/ModuleManager.h"
 #include "Templates/SharedPointer.h"
 #include "Templates/UniquePtr.h"
 #include "KPIValue.h"
+
+#define UE_API EDITORPERFORMANCE_API
 
 class FSpawnTabArgs;
 class SDockTab;
@@ -19,7 +22,7 @@ struct FTimerHandle;
 /**
  * The module holding all of the UI related pieces for EditorPerformance
  */
-class EDITORPERFORMANCE_API FEditorPerformanceModule : public IModuleInterface
+class FEditorPerformanceModule : public IModuleInterface
 {
 public:
 
@@ -36,29 +39,30 @@ public:
 	/**
 	 * Called right after the module DLL has been loaded and the module object has been created
 	 */
-	virtual void StartupModule() override;
+	UE_API virtual void StartupModule() override;
 
 	/**
 	 * Called before the module is unloaded, right before the module object is destroyed.
 	 */
-	virtual void ShutdownModule() override;
+	UE_API virtual void ShutdownModule() override;
 
-	TSharedRef<SWidget>	CreateStatusBarWidget();
-	void ShowPerformanceReportTab();
+	UE_API TSharedRef<SWidget>	CreateStatusBarWidget();
+	UE_API void ShowPerformanceReportTab();
 
-	void UpdateKPIs(float DeltaTime);
+	UE_API void UpdateKPIs(float DeltaTime);
 
-	const FKPIRegistry& GetKPIRegistry() const;
-	const FString& GetKPIProfileName() const;
+	UE_API const FKPIRegistry& GetKPIRegistry() const;
+	UE_API const FString& GetKPIProfileName() const;
 
-	bool RecordInsightsSnaphshot(const FKPIValue& Value);
-	bool RecordTelemetryEvent(const FKPIValue& Value);
-	bool IsHotLocalCacheCase() const;
-	FEditorPerformanceModule::EEditorState GetEditorState() const;
+	UE_API bool RecordInsightsSnaphshot(const FKPIValue& Value);
+	UE_API bool RecordTelemetryEvent(const FKPIValue& Value);
+	UE_API bool IsHotLocalCacheCase() const;
+	UE_API FEditorPerformanceModule::EEditorState GetEditorState() const;
+
+	DECLARE_EVENT(FEditorPerformanceModule, FPerformanceStateChangedEvent);
+	UE_API FPerformanceStateChangedEvent& GetOnPerformanceStateChanged() { return OnPerformanceStateChanged; }
 
 private:
-
-	TSharedPtr<SWidget> CreatePerformanceReportDialog();
 	TSharedRef<SDockTab> CreatePerformanceReportTab(const FSpawnTabArgs& Args);	
 	TWeakPtr<SDockTab> PerformanceReportTab;
 
@@ -71,9 +75,16 @@ private:
 	void HeartBeatCallback();
 	void HitchSamplerCallback();
 
+	void DebugForceKPIIntoBadStateIfNeeded();
+
+	FText GetMemoryPressureDisplayValue(const float) const;
+
 	FKPIRegistry					KPIRegistry;
 	TMap<FString,FKPIProfile>		KPIProfiles;
 	FString							KPIProfileName=TEXT("Default");
+
+	FPerformanceStateChangedEvent	OnPerformanceStateChanged;
+
 	FDateTime						LoadMapStartTime;
 	FDateTime						PIEStartTime;
 	FDateTime						PIEEndTime;
@@ -118,9 +129,9 @@ private:
 	FGuid							TotalDDCEfficiencyKPI;
 	FGuid							LocalDDCEfficiencyKPI;
 	FGuid							VirtualAssetEfficiencyKPI;
-	FGuid							CoreCountKPI;
-	FGuid							TotalMemoryKPI;
 	FGuid							AvailableMemoryKPI;
+	FGuid							MemoryPressureKPI;
 };
 
 
+#undef UE_API

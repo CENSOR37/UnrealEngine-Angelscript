@@ -33,6 +33,7 @@
 #include "PLCrashReporter.h"
 #include "Apple/PreAppleSystemHeaders.h"
 #include <dlfcn.h>
+#include <AppKit/AppKit.h>
 #include <IOKit/IOKitLib.h>
 #include <IOKit/kext/KextManager.h>
 #include <IOKit/network/IOEthernetInterface.h>
@@ -638,22 +639,8 @@ void FMacPlatformMisc::PlatformTearDown()
 		
 		[GMacAppInfo.StdErrPipe release];
 	}
+	FPlatformProcess::CeaseBeingFirstInstance();
 }
-
-void FMacPlatformMisc::SetEnvironmentVar(const TCHAR* InVariableName, const TCHAR* Value)
-{
-	FString VariableName = InVariableName;
-	VariableName.ReplaceInline(TEXT("-"), TEXT("_"));
-	if (Value == NULL || Value[0] == TEXT('\0'))
-	{
-		unsetenv(TCHAR_TO_ANSI(*VariableName));
-	}
-	else
-	{
-		setenv(TCHAR_TO_ANSI(*VariableName), TCHAR_TO_ANSI(Value), 1);
-	}
-}
-
 
 TArray<uint8> FMacPlatformMisc::GetMacAddress()
 {
@@ -719,12 +706,11 @@ void FMacPlatformMisc::RequestExit( bool Force, const TCHAR* CallSite)
 	UE_LOG(LogMac, Log,  TEXT("FPlatformMisc::RequestExit(%i, %s)"), Force,
 		CallSite ? CallSite : TEXT("<NoCallSiteInfo>"));
 
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	FCoreDelegates::ApplicationWillTerminateDelegate.Broadcast();
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
-
-	FCoreDelegates::GetApplicationWillTerminateDelegate().Broadcast();
-
+	if (!UE::IsGCLocked())
+	{
+		FCoreDelegates::GetApplicationWillTerminateDelegate().Broadcast();
+	}
+	
 	notify_cancel(GMacAppInfo.PowerSourceNotification);
 	GMacAppInfo.PowerSourceNotification = 0;
 	
@@ -1455,9 +1441,35 @@ FString FMacPlatformMisc::GetPrimaryGPUBrand()
 	return PrimaryGPU;
 	}
 
-FGPUDriverInfo FMacPlatformMisc::GetGPUDriverInfo(const FString& DeviceDescription)
+FGPUDriverInfo FMacPlatformMisc::GetGPUDriverInfo(const FString& DeviceDescription, bool bVerbose)
 {
 	SCOPED_AUTORELEASE_POOL;
+	
+	if (bVerbose)
+	{
+		// Also report monitor information here, for lack of a better place.
+		UE_LOG(LogMac, Log, TEXT("Attached monitors:"));
+		int NumMonitors = 0;
+		
+		for (NSScreen* Screen in NSScreen.screens)
+		{
+			NSDictionary* ScreenDescription = Screen.deviceDescription;
+			CGSize PointSize = Screen.frame.size;
+			NSSize PixelSize = [[ScreenDescription objectForKey:NSDeviceSize] sizeValue];
+			NSRect WorkArea = Screen.visibleFrame;
+			NSNumber* Scale = ScreenDescription[NSDeviceResolution];
+			
+			UE_LOG(LogMac, Log, TEXT("Screen: %s, Resolution: %.0fx%.0f, Points: %.0fx%.0f, WorkArea: (%.0f, %.0f) -> (%.0f, %.0f), Scale: %.2f")
+				   , Screen.localizedName ? *FString((__bridge CFStringRef)Screen.localizedName) : TEXT("(Unnamed)")
+				   , PixelSize.width, PixelSize.height
+				   , PointSize.width, PointSize.height
+				   , WorkArea.origin.x, WorkArea.origin.y, WorkArea.origin.x + WorkArea.size.width, WorkArea.origin.y + WorkArea.size.height
+				   , Screen.backingScaleFactor);
+			NumMonitors++;
+		}
+		
+		UE_LOG(LogMac, Log, TEXT("Found %d attached monitors."), NumMonitors);
+	}
 
 	FGPUDriverInfo Info;
 	TArray<FString> NameComponents;
@@ -1806,24 +1818,29 @@ bool FMacPlatformMisc::IsRunningOnBattery()
 	return GMacAppInfo.RunningOnBattery;
 }
 
-int32 FMacPlatformMisc::MacOSXVersionCompare(uint8 Major, uint8 Minor, uint8 Revision)
+int32 FMacPlatformMisc::VersionCompare(const NSOperatingSystemVersion& VersionA, const NSOperatingSystemVersion& VersionB)
 {
-	uint8 TargetValues[3] = {Major, Minor, Revision};
-	NSInteger ComponentValues[3] = {GMacAppInfo.OSXVersion.majorVersion, GMacAppInfo.OSXVersion.minorVersion, GMacAppInfo.OSXVersion.patchVersion};
-	
-	for(uint32 i = 0; i < 3; i++)
+	NSInteger ValuesA[3] = { VersionA.majorVersion, VersionA.minorVersion, VersionA.patchVersion };
+	NSInteger ValuesB[3] = { VersionB.majorVersion, VersionB.minorVersion, VersionB.patchVersion };
+
+	for (uint32 i = 0; i < 3; i++)
 	{
-		if(ComponentValues[i] < TargetValues[i])
+		if (ValuesA[i] < ValuesB[i])
 		{
 			return -1;
 		}
-		else if(ComponentValues[i] > TargetValues[i])
+		else if (ValuesA[i] > ValuesB[i])
 		{
 			return 1;
 		}
 	}
-	
+
 	return 0;
+}
+
+int32 FMacPlatformMisc::MacOSXVersionCompare(uint8 Major, uint8 Minor, uint8 Revision)
+{
+	return VersionCompare(GMacAppInfo.OSXVersion, {Major, Minor, Revision});
 }
 
 FString FMacPlatformMisc::GetOperatingSystemId()
@@ -1851,22 +1868,7 @@ FString FMacPlatformMisc::GetXcodePath()
 
 int32 FMacPlatformMisc::XCodeVersionCompare(uint8 Major, uint8 Minor, uint8 Revision)
 {
-	uint8 TargetValues[3] = {Major, Minor, Revision};
-	NSInteger ComponentValues[3] = {GMacAppInfo.XcodeVersion.majorVersion, GMacAppInfo.XcodeVersion.minorVersion, GMacAppInfo.XcodeVersion.patchVersion};
-	
-	for(uint32 i = 0; i < 3; i++)
-	{
-		if(ComponentValues[i] < TargetValues[i])
-		{
-			return -1;
-		}
-		else if(ComponentValues[i] > TargetValues[i])
-		{
-			return 1;
-		}
-	}
-	
-	return 0;
+	return VersionCompare(GMacAppInfo.XcodeVersion, {Major, Minor, Revision});
 }
 
 bool FMacPlatformMisc::IsSupportedXcodeVersionInstalled()
@@ -2140,8 +2142,19 @@ void FMacPlatformMisc::SetCrashHandler(void (* CrashHandler)(const FGenericCrash
 	SCOPED_AUTORELEASE_POOL;
 	
 	GCrashHandlerPointer = CrashHandler;
+	
+	bool bEnableCustomSignalHandling = true;
+	// For packaged games, only use custom signal handling when CRC is opt-in. Otherwise let macOS process crash without UE interference
+#if !WITH_EDITOR
+	FString ReportClient = FPaths::ConvertRelativePathToFull(FPlatformProcess::GenerateApplicationPath(TEXT("CrashReportClient"), EBuildConfiguration::Development));
+	char CrashReportClient[PATH_MAX+1];
+	FCStringAnsi::Strncpy(CrashReportClient, TCHAR_TO_UTF8(*ReportClient), PATH_MAX + 1);
+	struct stat Stat;
+	stat(CrashReportClient, &Stat);
+	bEnableCustomSignalHandling = (S_ISREG(Stat.st_mode)) && ((Stat.st_mode & S_IXUSR) != 0);	// CRC exists and executable
+#endif
 
-	if (!FMacApplicationInfo::CrashReporter && !GCrashMalloc)
+	if (bEnableCustomSignalHandling && !FMacApplicationInfo::CrashReporter && !GCrashMalloc)
 	{
 		FPlatformProcess::UserHomeDir(); // This may be called from the crash handler, so we call it here to initialize it early.
 										 // This way the crash handler will use a cached string and we will limit allocations and avoid creating an autorelease pool.
@@ -2235,10 +2248,13 @@ void FMacCrashContext::GenerateInfoInFolder(char const* const InfoFolder) const
 	{
 		char FilePath[PATH_MAX] = {};
 		
+		// generate additional files from providers.
+		DumpAdditionalContext(*FString(CrashInfoFolder));
+		
 		// generate "minidump" (Apple crash log format)
 		FCStringAnsi::Strncpy(FilePath, CrashInfoFolder, PATH_MAX);
 		FCStringAnsi::StrncatTruncateDest(FilePath, PATH_MAX, "/minidump.dmp");
-		CopyMinidump(FilePath, GMacAppInfo.PLCrashReportPath);
+		ConvertMinidump(FilePath, GMacAppInfo.PLCrashReportPath);
 		
 		// generate "info.txt" custom data for our server
 		FCStringAnsi::Strncpy(FilePath, CrashInfoFolder, PATH_MAX);

@@ -28,8 +28,13 @@ struct FRWBuffer;
 class FGPUSkinCacheEntry;
 class FMeshDeformerGeometry;
 class FRayTracingGeometry;
+class FSkinningSceneExtensionProxy;
 class FRHICommandList;
 class FRDGBuilder;
+namespace Nanite
+{
+	struct FMaterialAudit;
+}
 
 namespace UE::SkeletalRender::Settings
 {
@@ -142,6 +147,11 @@ public:
 	 */
 	virtual bool IsNaniteMesh() const { return false; }
 
+	/**
+	 * Returns a valid object if IsNaniteMesh() == true
+	 */
+	virtual const Nanite::FMaterialAudit* GetNaniteMaterials() const { return nullptr; }
+
 	/** 
 	 *	Get the array of component-space bone transforms. May include transforms that are inherited by follower components.
 	 *	Not safe to hold this point between frames, because it exists in dynamic data passed from main thread.
@@ -152,30 +162,34 @@ public:
 	 *	Get the array of refpose->local matrices
 	 *	Not safe to hold this reference between frames, because it exists in dynamic data passed from main thread.
 	 */
-	virtual const TArray<FMatrix44f>& GetReferenceToLocalMatrices() const = 0;
+	virtual TConstArrayView<FMatrix44f> GetReferenceToLocalMatrices() const = 0;
 
 	/**
 	 *	Get the array of previous refpose->local matrices
 	 *	Not safe to hold this reference between frames, because it exists in dynamic data passed from main thread.
 	 */
-	virtual const TArray<FMatrix44f>& GetPrevReferenceToLocalMatrices() const
+	virtual TConstArrayView<FMatrix44f> GetPrevReferenceToLocalMatrices() const
 	{
 		// Not implemented
 		checkNoEntry();
 		return GetReferenceToLocalMatrices();
 	}
 
+	UE_DEPRECATED(5.7, "Use GetReferenceToLocalMatrices instead")
 	virtual const TArray<FMatrix3x4>* GetCurrentBoneTransforms() const
 	{
 		checkNoEntry();
 		return nullptr;
 	}
 
+	UE_DEPRECATED(5.7, "Use GetPrevReferenceToLocalMatrices instead")
 	virtual const TArray<FMatrix3x4>* GetPreviousBoneTransforms() const
 	{
 		checkNoEntry();
 		return nullptr;
 	}
+
+	virtual FSkinningSceneExtensionProxy* CreateSceneExtensionProxy(const USkinnedAsset* InSkinnedAsset, bool bAllowScaling);
 
 	/**
 	 * If we are caching geometry deformation through skin-cache/mesh-deformers or other, then this returns the currently cached geoemtry.
@@ -241,7 +255,7 @@ public:
 	 * List of sections to be rendered based on instance weight usage. Full swap of weights will render with its own sections.
 	 * @return Sections to iterate over for rendering
 	 */
-	const TArray<FSkelMeshRenderSection>& GetRenderSections(int32 InLODIndex) const;
+	ENGINE_API const TArray<FSkelMeshRenderSection>& GetRenderSections(int32 InLODIndex) const;
 
 	/**
 	 * Update the hidden material section flags for an LOD entry
@@ -267,12 +281,12 @@ public:
 	/**
 	 * Return the ID of the component to which the skeletal mesh object belongs to.
 	 */
-	FORCEINLINE uint32 GetComponentId() const { return ComponentId; }
+	inline uint32 GetComponentId() const { return ComponentId; }
 
-	FORCEINLINE TStatId GetStatId() const { return StatId; }
+	inline TStatId GetStatId() const { return StatId; }
 
 	/** Get the skeletal mesh resource for which this mesh object was created. */
-	FORCEINLINE FSkeletalMeshRenderData& GetSkeletalMeshRenderData() const { return *SkeletalMeshRenderData; }
+	inline FSkeletalMeshRenderData& GetSkeletalMeshRenderData() const { return *SkeletalMeshRenderData; }
 
 	FColor GetSkinCacheVisualizationDebugColor(const FName& GPUSkinCacheVisualizationMode, uint32 SectionIndex) const;
 
@@ -403,6 +417,9 @@ public:
 
 	/** Get the weight buffer for specific LOD index. Only needed for GPU skin cache */
 	virtual const FSkinWeightVertexBuffer* GetSkinWeightVertexBuffer(int32 LODIndex) const { return nullptr; }
+
+	/** Get the offset in the dynamic mesh bounds buffer for the current LOD. Only needed for GPU skin cache. */
+	virtual int32 GetDynamicBoundsStartOffset(int32 LODIndex) const { return -1; }
 
 protected:
 	/** The skeletal mesh resource with which to render. */

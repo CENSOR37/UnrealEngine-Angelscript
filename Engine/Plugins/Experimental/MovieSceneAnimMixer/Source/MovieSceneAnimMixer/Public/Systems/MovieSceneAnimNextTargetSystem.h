@@ -13,7 +13,7 @@
 
 struct FAnimNextEvaluationTask;
 
-struct FMovieSceneAnimMixerEvaluationModifier : public UE::AnimNext::IEvaluationModifier
+struct FMovieSceneAnimMixerEvaluationModifier : public UE::UAF::IEvaluationModifier
 {
 	FMovieSceneAnimMixerEvaluationModifier(TSharedPtr<FAnimNextEvaluationTask> InTaskToInject)
 		: TaskToInject(InTaskToInject)
@@ -21,9 +21,9 @@ struct FMovieSceneAnimMixerEvaluationModifier : public UE::AnimNext::IEvaluation
 	}
 
 	// IEvaluationModifier interface
-	virtual void PreEvaluate(UE::AnimNext::FEvaluateTraversalContext& Context) const override {}
+	virtual void PreEvaluate(UE::UAF::FEvaluateTraversalContext& Context) const override {}
 
-	virtual void PostEvaluate(UE::AnimNext::FEvaluateTraversalContext& Context) const override;
+	virtual void PostEvaluate(UE::UAF::FEvaluateTraversalContext& Context) const override;
 
 	TSharedPtr<FAnimNextEvaluationTask> TaskToInject = nullptr;
 
@@ -37,22 +37,29 @@ struct MOVIESCENEANIMMIXER_API FMovieSceneAnimNextInjectionTarget : public FMovi
 {
 	GENERATED_BODY() 
 
-	// Site name to use for injection. If empty will use the default one found for the actor.
-	// TODO: Custom UI that finds injection sites from modules.
-	UPROPERTY(EditAnywhere, Category="Animation")
-	FName InjectionSiteName;
+	UPROPERTY()
+	FName InjectionSiteName_DEPRECATED;
 
-	FORCEINLINE friend uint32 GetTypeHash(const FMovieSceneAnimNextInjectionTarget& Target)
+	// Site to use for injection. If empty will use the default one found for the actor.
+	UPROPERTY(EditAnywhere, Category="Animation", meta = (AllowedType = "FAnimNextAnimGraph"))
+	FAnimNextVariableReference InjectionSite;
+
+	inline friend uint32 GetTypeHash(const FMovieSceneAnimNextInjectionTarget& Target)
 	{
-		return HashCombine(GetTypeHash(FMovieSceneAnimNextInjectionTarget::StaticStruct()), GetTypeHash(Target.InjectionSiteName));
+		return HashCombine(GetTypeHash(FMovieSceneAnimNextInjectionTarget::StaticStruct()), GetTypeHash(Target.InjectionSite));
 	}
+
+#if WITH_EDITORONLY_DATA
+	bool Serialize(FArchive& Ar);
+	void PostSerialize(const FArchive& Ar);
+#endif
 };
 
 struct FMovieSceneAnimNextTargetData
 {
 	TWeakObjectPtr<UAnimNextComponent> AnimNextComponent = nullptr;
-	UE::AnimNext::FInjectionSite InjectionSite;
-	UE::AnimNext::FInjectionRequestPtr InjectionRequestHandle = nullptr;
+	UE::UAF::FInjectionSite InjectionSite;
+	UE::UAF::FInjectionRequestPtr InjectionRequestHandle = nullptr;
 	TSharedPtr<FMovieSceneAnimMixerEvaluationModifier> Modifier = nullptr;
 };
 

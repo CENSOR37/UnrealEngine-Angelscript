@@ -101,7 +101,9 @@ public:
 	//~ End  UObject Interface
 
 	//~ Begin FCurveOwnerInterface Interface.
+	UE_DEPRECATED(5.6, "Use version taking a TAdderReserverRef")
 	virtual TArray<FRichCurveEditInfoConst> GetCurves() const override;
+	virtual void GetCurves(TAdderReserverRef<FRichCurveEditInfoConst> Curves) const override;
 	virtual TArray<FRichCurveEditInfo> GetCurves() override;
 	virtual void ModifyOwner() override;
 	virtual void MakeTransactional() override;
@@ -318,7 +320,7 @@ struct FCurveTableRowHandle
 	ENGINE_API void PostSerialize(const FArchive& Ar);
 
 	/** Used so we can have a TMap of this struct */
-	FORCEINLINE friend uint32 GetTypeHash(const FCurveTableRowHandle& Handle)
+	inline friend uint32 GetTypeHash(const FCurveTableRowHandle& Handle)
 	{
 		return HashCombine(GetTypeHash(Handle.RowName), PointerHash(Handle.CurveTable));
 	}

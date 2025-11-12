@@ -4,6 +4,8 @@
 #include "Stateless/NiagaraStatelessParticleSimContext.h"
 #include "NiagaraCustomVersion.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(NiagaraStatelessModule_InitialMeshOrientation)
+
 namespace NSMInitialMeshOrientationPrivate
 {
 	struct FModuleBuiltData
@@ -121,7 +123,12 @@ void UNiagaraStatelessModule_InitialMeshOrientation::SetShaderParameters(const F
 }
 
 #if WITH_EDITORONLY_DATA
-void UNiagaraStatelessModule_InitialMeshOrientation::GetOutputVariables(TArray<FNiagaraVariableBase>& OutVariables) const
+const TCHAR* UNiagaraStatelessModule_InitialMeshOrientation::GetShaderTemplatePath() const
+{
+	return TEXT("/Plugin/FX/Niagara/Private/Stateless/Modules/NiagaraStatelessModule_InitialMeshOrientation.ush");
+}
+
+void UNiagaraStatelessModule_InitialMeshOrientation::GetOutputVariables(TArray<FNiagaraVariableBase>& OutVariables, EVariableFilter Filter) const
 {
 	const FNiagaraStatelessGlobals& StatelessGlobals = FNiagaraStatelessGlobals::Get();
 	OutVariables.AddUnique(StatelessGlobals.MeshOrientationVariable);

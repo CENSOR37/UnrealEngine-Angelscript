@@ -36,8 +36,8 @@ struct FStructureDetailsViewArgs;
 
 enum class EChaosVDLoadRecordedDataMode : uint8;
 
-UCLASS()
-class CHAOSVD_API UChaosVDMainToolbarMenuContext : public UObject
+UCLASS(MinimalAPI)
+class UChaosVDMainToolbarMenuContext : public UObject
 {
 	GENERATED_BODY()
 
@@ -98,8 +98,8 @@ public:
 	};
 	// END ITOOLKITHOST Interface
 
-	TSharedPtr<FComponentVisualizer> FindComponentVisualizer(UClass* ClassPtr);
-	TSharedPtr<FComponentVisualizer> FindComponentVisualizer(FName ClassName);
+	CHAOSVD_API TSharedPtr<FComponentVisualizer> FindComponentVisualizer(UClass* ClassPtr);
+	CHAOSVD_API TSharedPtr<FComponentVisualizer> FindComponentVisualizer(FName ClassName);
 
 	TConstArrayView<TSharedPtr<FComponentVisualizer>> GetAllComponentVisualizers()
 	{
@@ -107,6 +107,8 @@ public:
 	}
 	
 	bool ConnectToLiveSession(int32 SessionID, const FString& InSessionAddress, EChaosVDLoadRecordedDataMode LoadingMode) const;
+	bool ConnectToLiveSession_Direct(EChaosVDLoadRecordedDataMode LoadingMode) const;
+	bool ConnectToLiveSession_Relay(FGuid RemoteSessionID, EChaosVDLoadRecordedDataMode LoadingMode) const;
 
 	/**
 	 * Evaluates a filename to determine if it is a supported filetype
@@ -156,7 +158,15 @@ public:
 
 	const TSharedPtr<FChaosVDIndependentDetailsPanelManager>& GetIndependentDetailsPanelManager();
 
+	virtual void Tick(const FGeometry& AllottedGeometry, const double InCurrentTime, const float InDeltaTime) override;
+
 private:
+
+	TSharedPtr<SNotificationItem> CreateProcessingTraceDataNotification();
+
+	void UpdateTraceProcessingNotificationUpdate();
+	void ShowTraceDataProcessingNotification();
+	void HideTraceDataProcessingNotification();
 
 	void HandlePersistLayout(const TSharedRef<FTabManager::FLayout>& InLayoutToSave);
 
@@ -195,6 +205,8 @@ private:
 
 	bool ShouldDisableCPUThrottling() const;
 
+	TSharedPtr<SNotificationItem> ActiveProcessingTraceDataNotification;
+
 	bool bCanTabManagerPersistLayout = true;
 	
 	TArray<TWeakPtr<IDetailsView>> CustomizedDetailsPanels;
@@ -229,7 +241,7 @@ private:
 	/** Commandlist used for any UI actions that need to be processed globally regardless on which specific widget we are in */
 	TSharedPtr<FUICommandList> GlobalCommandList;
 
-	static inline const FName MainToolBarName = FName("ChaosVD.MainToolBar");
+	static const FName MainToolBarName;
 };
 
 template <typename TabType>

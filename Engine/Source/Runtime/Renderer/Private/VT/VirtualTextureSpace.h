@@ -75,6 +75,9 @@ public:
 	inline uint32 Release() { check(NumRefs > 0u); return --NumRefs; }
 	inline uint32 GetRefCount() const { return NumRefs; }
 
+	inline void SetReleasedFrame(uint32 InReleasedFrame) { ReleasedFrame = InReleasedFrame; }
+	inline uint32 GetReleasedFrame() const { return ReleasedFrame; }
+
 	uint32 GetSizeInBytes() const;
 
 	uint32 AllocateVirtualTexture(FAllocatedVirtualTexture* VirtualTexture);
@@ -90,6 +93,11 @@ public:
 	FRHITextureReference* GetPageTableIndirectionTexture() const
 	{
 		return PageTableIndirection.TextureReferenceRHI.GetReference();
+	}
+
+	TRefCountPtr<IPooledRenderTarget> GetPageTableIndirectionRenderTarget() const
+	{
+		return PageTableIndirection.RenderTarget;
 	}
 
 	void				QueueUpdate( uint8 Layer, uint8 vLogSize, uint32 vAddress, uint8 vLevel, const FPhysicalTileLocation& pTileLocation);
@@ -128,16 +136,14 @@ private:
 
 	TArray<FPageTableUpdate> PageTableUpdates[VIRTUALTEXTURE_SPACE_MAXLAYERS];
 
-	FBufferRHIRef UpdateBuffer;
-	FShaderResourceViewRHIRef UpdateBufferSRV;
+	uint32 NumRefs = 0;
+	uint32 ReleasedFrame = 0;
 
-	uint32 NumRefs;
-
-	uint8 ID;
-	uint32 CachedPageTableWidth;
-	uint32 CachedPageTableHeight;
-	uint32 CachedNumPageTableLevels;
-	bool bNeedToAllocatePageTable;
-	bool bNeedToAllocatePageTableIndirection;
-	bool bForceEntireUpdate;
+	uint8 ID = 0;
+	uint32 CachedPageTableWidth = 0;
+	uint32 CachedPageTableHeight = 0;
+	uint32 CachedNumPageTableLevels = 0;
+	bool bNeedToAllocatePageTable = false;
+	bool bNeedToAllocatePageTableIndirection = false;
+	bool bForceEntireUpdate = false;
 };

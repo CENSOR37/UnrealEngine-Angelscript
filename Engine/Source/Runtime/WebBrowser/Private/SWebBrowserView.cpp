@@ -1,6 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "SWebBrowserView.h"
+#include "Async/Async.h"
 #include "Misc/CommandLine.h"
 #include "Misc/ConfigCacheIni.h"
 #include "Containers/Ticker.h"
@@ -15,12 +16,12 @@
 
 #if PLATFORM_ANDROID && USE_ANDROID_JNI
 #	include "Android/AndroidWebBrowserWindow.h"
-#elif PLATFORM_IOS
-#	include "IOS/IOSPlatformWebBrowser.h"
-#elif PLATFORM_SPECIFIC_WEB_BROWSER
-#	include COMPILED_PLATFORM_HEADER(PlatformWebBrowser.h)
 #elif WITH_CEF3
 #	include "CEF/CEFWebBrowserWindow.h"
+#elif PLATFORM_IOS || PLATFORM_MAC
+#	include "Apple/ApplePlatformWebBrowser.h"
+#elif PLATFORM_SPECIFIC_WEB_BROWSER
+#	include COMPILED_PLATFORM_HEADER(PlatformWebBrowser.h)
 #else
 #	define DUMMY_WEB_BROWSER 1
 #endif
@@ -227,7 +228,7 @@ void SWebBrowserView::Construct(const FArguments& InArgs, const TSharedPtr<IWebB
 		}
 
 		BrowserViewport = MakeShareable(new FWebBrowserViewport(BrowserWindow));
-#if WITH_CEF3
+#if WITH_CEF3 || PLATFORM_APPLE
 		BrowserWidget->SetViewportInterface(BrowserViewport.ToSharedRef());
 #endif
 		// If we could not obtain the parent window during widget construction, we'll defer and keep trying.
@@ -250,11 +251,12 @@ int32 SWebBrowserView::OnPaint(const FPaintArgs& Args, const FGeometry& Allotted
 	int32 Layer = SCompoundWidget::OnPaint(Args, AllottedGeometry, MyCullingRect, OutDrawElements, LayerId, InWidgetStyle, bParentEnabled);
 	
 	// Cache a reference to our parent window, if we didn't already reference it.
-	if (!SlateParentWindowPtr.IsValid())
-	{
-		SWindow* ParentWindow = OutDrawElements.GetPaintWindow();
+	SWindow* ParentWindow = OutDrawElements.GetPaintWindow();
 
-		TSharedRef<SWindow> SlateParentWindowRef = StaticCastSharedRef<SWindow>(ParentWindow->AsShared());
+	TSharedRef<SWindow> SlateParentWindowRef = StaticCastSharedRef<SWindow>(ParentWindow->AsShared());
+	
+	if (!SlateParentWindowPtr.IsValid() || SlateParentWindowPtr != SlateParentWindowRef)
+	{
 		SlateParentWindowPtr = SlateParentWindowRef;
 		if (BrowserWindow.IsValid())
 		{
@@ -495,7 +497,11 @@ void SWebBrowserView::HandleTitleChanged( FString NewTitle )
 void SWebBrowserView::HandleUrlChanged( FString NewUrl )
 {
 	AddressBarUrl = FText::FromString(NewUrl);
-	OnUrlChanged.ExecuteIfBound(AddressBarUrl);
+	
+	AsyncTask(ENamedThreads::Type::GameThread, [this] 
+    {
+		OnUrlChanged.ExecuteIfBound(AddressBarUrl);
+	});
 }
 
 void SWebBrowserView::CloseBrowser()
@@ -506,6 +512,11 @@ void SWebBrowserView::CloseBrowser()
 void SWebBrowserView::ShowFloatingCloseButton(bool bShow, bool bDraggable)
 {
 	BrowserWindow->ShowFloatingCloseButton(bShow, bDraggable);
+}
+
+TSharedPtr<IWebBrowserWindow> SWebBrowserView::GetBrowserWindow() const
+{
+	return BrowserWindow;
 }
 
 void SWebBrowserView::HandleToolTip(FString ToolTipText)

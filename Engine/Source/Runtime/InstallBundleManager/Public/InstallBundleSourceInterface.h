@@ -7,6 +7,7 @@
 
 class IInstallBundleSource;
 class IAnalyticsProviderET;
+struct FInstallBundleReport;
 
 DECLARE_DELEGATE_TwoParams(FInstallBundleSourceInitDelegate, TSharedRef<IInstallBundleSource> /*Source*/, FInstallBundleSourceAsyncInitInfo /*InitInfo*/);
 
@@ -17,6 +18,11 @@ DECLARE_DELEGATE_TwoParams(FInstallBundleLostRelevanceForSourceDelegate, TShared
 DECLARE_DELEGATE_TwoParams(FInstallBundleCompleteDelegate, TSharedRef<IInstallBundleSource> /*Source*/, FInstallBundleSourceUpdateContentResultInfo /*Result*/);
 DECLARE_DELEGATE_TwoParams(FInstallBundlePausedDelegate, TSharedRef<IInstallBundleSource> /*Source*/, FInstallBundleSourcePauseInfo /*PauseInfo*/);
 DECLARE_DELEGATE_TwoParams(FInstallBundleRemovedDelegate, TSharedRef<IInstallBundleSource> /*Source*/, FInstallBundleSourceReleaseContentResultInfo /*Result*/);
+
+DECLARE_DELEGATE_OneParam(FInstallBundleReportingDelegate, const FInstallBundleReport&);
+
+DECLARE_DELEGATE_FourParams(FInstallBundleRequestStartedDelegate, const FName& /*BundleName*/, const FString& /*ManifestName*/, const FString& /*ManifestPath*/, const FString& /*ManifestVersion*/);
+DECLARE_DELEGATE_TwoParams(FInstallBundleRequestCompletedDelegate, const FName& /*BundleName*/, const FBundleRequestCompleteInfo& /*AnalyticInfo*/);
 
 DECLARE_DELEGATE_TwoParams(FInstallBundleSourceContentPatchResultDelegate, TSharedRef<IInstallBundleSource> /*Source*/, bool /*bContentPatchRequired*/);
 
@@ -83,6 +89,7 @@ public:
 		FInstallBundlePausedDelegate PausedCallback;
 		FInstallBundleCompleteDelegate CompleteCallback;
 		TSharedPtr<InstallBundleUtil::FContentRequestSharedContext> RequestSharedContext;
+		void* StatsCookie = nullptr;
 	};
 
 	// Updates content on disk if necessary
@@ -146,6 +153,13 @@ public:
 #if !UE_BUILD_SHIPPING
 	virtual void GetDebugText(TArray<FString>& Output) {}
 #endif
+
+	virtual bool SupportsReportingDelegate() const { return false; }
+	virtual void SetReportingDelegate(FInstallBundleReportingDelegate Delegate) {}
+	
+	virtual bool SupportsBundleRequestEventDelegates() const { return false; }
+	virtual void SetBundleRequestStartedDelegate(FInstallBundleRequestStartedDelegate Delegate) {}
+	virtual void SetBundleRequestCompletedDelegate(FInstallBundleRequestCompletedDelegate Delegate) {}
 
 private:
 	TArray<FBuildInstallerStat> EmptyStats;

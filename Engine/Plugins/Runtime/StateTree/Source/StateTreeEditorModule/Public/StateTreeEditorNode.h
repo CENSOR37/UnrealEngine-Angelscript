@@ -5,6 +5,8 @@
 #include "StateTreeNodeBase.h"
 #include "StateTreeEditorNode.generated.h"
 
+#define UE_API STATETREEEDITORMODULE_API
+
 UENUM()
 enum class EStateTreeNodeType : uint8
 {
@@ -20,7 +22,7 @@ enum class EStateTreeNodeType : uint8
  * Base for Evaluator, Task and Condition nodes.
  */
 USTRUCT()
-struct STATETREEEDITORMODULE_API FStateTreeEditorNode
+struct FStateTreeEditorNode
 {
 	GENERATED_BODY()
 
@@ -29,6 +31,8 @@ struct STATETREEEDITORMODULE_API FStateTreeEditorNode
 		Node.Reset();
 		Instance.Reset();
 		InstanceObject = nullptr;
+		ExecutionRuntimeData.Reset();
+		ExecutionRuntimeDataObject = nullptr;
 		ID = FGuid();
 	}
 
@@ -37,7 +41,25 @@ struct STATETREEEDITORMODULE_API FStateTreeEditorNode
 	 * If the node has a specified name, used that, or else of return the display name of the node.
 	 * @return name of the node.
 	 */
-	FName GetName() const;
+	UE_API FName GetName() const;
+
+	/**
+	 * Get DataView for the node template.
+	 * @return DataView for the node template
+	 */
+	TStructView<FStateTreeNodeBase> GetNode() const
+	{
+		return TStructView<FStateTreeNodeBase>(Node.GetScriptStruct(), const_cast<uint8*>(Node.GetMemory()));
+	}
+
+	/**
+	 * Get ID for the node template, which is different from the ID for the Instance.
+	 * @return ID for the node template
+	 */
+	FGuid GetNodeID() const
+	{
+		return FGuid::Combine(ID, FGuid::NewDeterministicGuid(TEXT("Node Struct")));
+	}
 
 	FStateTreeDataView GetInstance() const
 	{
@@ -49,6 +71,16 @@ struct STATETREEEDITORMODULE_API FStateTreeEditorNode
 		return InstanceObject ? FStateTreeDataView(InstanceObject) : FStateTreeDataView(Instance);
 	}
 
+	FStateTreeDataView GetExecutionRuntimeData() const
+	{
+		return ExecutionRuntimeDataObject ? FStateTreeDataView(ExecutionRuntimeDataObject) : FStateTreeDataView(const_cast<FInstancedStruct&>(ExecutionRuntimeData));
+	}
+
+	FStateTreeDataView GetExecutionRuntimeData()
+	{
+		return ExecutionRuntimeDataObject ? FStateTreeDataView(ExecutionRuntimeDataObject) : FStateTreeDataView(ExecutionRuntimeData);
+	}
+
 	UPROPERTY(EditDefaultsOnly, Category = Node)
 	FInstancedStruct Node;
 
@@ -57,7 +89,14 @@ struct STATETREEEDITORMODULE_API FStateTreeEditorNode
 
 	UPROPERTY(EditDefaultsOnly, Instanced, Category = Node)
 	TObjectPtr<UObject> InstanceObject = nullptr;
-	
+
+	UPROPERTY(EditDefaultsOnly, Category = Node)
+	FInstancedStruct ExecutionRuntimeData;
+
+	UPROPERTY(EditDefaultsOnly, Instanced, Category = Node)
+	TObjectPtr<UObject> ExecutionRuntimeDataObject = nullptr;
+
+	/** ID for the node instance. */
 	UPROPERTY(EditDefaultsOnly, Category = Node)
 	FGuid ID;
 
@@ -66,29 +105,15 @@ struct STATETREEEDITORMODULE_API FStateTreeEditorNode
 
 	UPROPERTY(EditDefaultsOnly, Category = Node)
 	EStateTreeExpressionOperand ExpressionOperand = EStateTreeExpressionOperand::And;
-
-#if WITH_EDITOR
-	UE_DEPRECATED(5.5, "Use ExpressionIndent instead.")
-	uint8 ConditionIndent = 0;
-
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	UE_DEPRECATED(5.5, "Use ExpressionOperand instead.")
-	EStateTreeConditionOperand ConditionOperand = EStateTreeConditionOperand::And;
-
-	FStateTreeEditorNode() = default;
-	FStateTreeEditorNode(const FStateTreeEditorNode&) = default;
-	FStateTreeEditorNode(FStateTreeEditorNode&&) = default;
-	FStateTreeEditorNode& operator=(const FStateTreeEditorNode&) = default;
-	FStateTreeEditorNode& operator=(FStateTreeEditorNode&&) = default;
-	~FStateTreeEditorNode() = default;
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
-#endif //WITH_EDITOR
 };
 
 template <typename T>
 struct TStateTreeEditorNode : public FStateTreeEditorNode
 {
 	using NodeType = T;
-	FORCEINLINE T& GetNode() { return Node.template GetMutable<T>(); }
-	FORCEINLINE typename T::FInstanceDataType& GetInstanceData() { return Instance.template GetMutable<typename T::FInstanceDataType>(); }
+	inline T& GetNode() { return Node.template GetMutable<T>(); }
+	inline typename T::FInstanceDataType& GetInstanceData() { return Instance.template GetMutable<typename T::FInstanceDataType>(); }
+	inline typename T::FExecutionRuntimeDataType& GetExecutionRuntimeData() { return ExecutionRuntimeData.template GetMutable<typename T::FExecutionRuntimeDataType>(); }
 };
+
+#undef UE_API

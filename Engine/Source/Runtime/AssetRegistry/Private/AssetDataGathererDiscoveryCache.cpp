@@ -27,7 +27,7 @@ FArchive& operator<<(FArchive& Ar, FFileJournalFileHandle& H)
 
 namespace AssetDataGathererConstants
 {
-const FGuid DiscoveryCacheVersion(TEXT("4F4C364CC08C47B9BF18278136E1CB6E"));
+const FGuid DiscoveryCacheVersion(0x18A13604, 0x1BC44658, 0x97F7E0F0, 0x47A84CA2);
 }
 
 namespace UE::AssetDataGather::Private
@@ -196,6 +196,19 @@ void FAssetDataDiscoveryCache::LoadAndUpdateCache()
 			VolumeInfo.JournalId = VolumeInfo.JournalIdOnDisk;
 			VolumeInfo.NextJournalEntryToScan = VolumeInfo.NextJournalEntryOnDisk;
 			VolumeInfo.Dirs.Empty();
+
+#if WITH_EDITOR
+			// Rename the discovery cache so it may remain on disk for inspection
+			FString CachePath = GetCacheFileName();
+			FStringView CacheDir, CacheFileName, CacheExtension;
+			FPathViews::Split(CachePath, CacheDir, CacheFileName, CacheExtension);
+			FString NewCacheFileName = FString::Printf(TEXT("%.*s-%s.%.*s"), CacheFileName.Len(), CacheFileName.GetData(), *FDateTime::Now().ToString(), CacheExtension.Len(), CacheExtension.GetData());
+			FString NewCachePath = FPaths::Combine(CacheDir, NewCacheFileName);
+			if (!IFileManager::Get().Move(*NewCachePath, *CachePath, true /*Replace*/, true /*EvenIfReadOnly*/))
+			{
+				UE_LOG(LogAssetRegistry, Warning, TEXT("Failed creating a copy of %s at %s"), *CachePath, *NewCachePath);
+			}
+#endif
 		}
 		else
 		{
@@ -207,6 +220,13 @@ void FAssetDataDiscoveryCache::LoadAndUpdateCache()
 					// We cannot remove the DirData yet because we will need it to get the list of its child
 					// directories that exist in the tree, at the point when we rescan it
 					DirData->bCacheValid = false;
+					// For modified directories, also clear their JournalHandle; the directory might have been
+					// marked modified because its JournalHandle changed, so we need to recalculate it.
+					// For directories under the top-level directory we recalculate it automatically when we
+					// rescan their parent directory (which we do because parent directories of changed directories
+					// are also marked modified) but for top-level directories we never recalculate their JournalHandle
+					// unless it has been set to invalid.
+					DirData->JournalHandle = FileJournalFileHandleInvalid;
 				}
 			}
 		}
@@ -246,6 +266,7 @@ bool FAssetDataDiscoveryCache::TryReadCacheFile()
 	FSharedBuffer RawBuffer;
 	bool bCacheValid = true;
 	bool bCacheCorrupt = false;
+	bool bCacheVersionMismatch = false;
 	FString Filename = GetCacheFileName();
 	{
 		TUniquePtr<FArchive> CompressedFileArchive(IFileManager::Get().CreateFileReader(*Filename));
@@ -275,7 +296,7 @@ bool FAssetDataDiscoveryCache::TryReadCacheFile()
 	if (bCacheValid)
 	{
 		FMemoryReaderView Ar(RawBuffer.GetView());
-		SerializeReadCacheFile(Ar);
+		SerializeReadCacheFile(Ar, bCacheVersionMismatch);
 		if (Ar.IsError())
 		{
 			bCacheValid = false;
@@ -285,7 +306,13 @@ bool FAssetDataDiscoveryCache::TryReadCacheFile()
 
 	if (!bCacheValid)
 	{
-		if (bCacheCorrupt)
+		if (bCacheVersionMismatch)
+		{
+			UE_LOG(LogAssetRegistry, Display,
+				TEXT("Version mismatch for AssetDiscovery cache %s. AssetRegistry discovery of files will be uncached."),
+				*Filename);
+		}
+		else if (bCacheCorrupt)
 		{
 			UE_LOG(LogAssetRegistry, Warning,
 				TEXT("Corrupt AssetDiscovery cache %s. AssetRegistry discovery of files will be uncached."),
@@ -308,11 +335,12 @@ bool FAssetDataDiscoveryCache::TryReadCacheFile()
 	return true;
 }
 
-void FAssetDataDiscoveryCache::SerializeReadCacheFile(FArchive& Ar)
+void FAssetDataDiscoveryCache::SerializeReadCacheFile(FArchive& Ar, bool& bOutCacheVersionMismatch)
 {
 	FGuid Version;
 	Ar << Version;
-	if (Version != AssetDataGathererConstants::DiscoveryCacheVersion)
+	bOutCacheVersionMismatch = Version != AssetDataGathererConstants::DiscoveryCacheVersion;
+	if (bOutCacheVersionMismatch)
 	{
 		Ar.SetError();
 		return;
@@ -587,6 +615,7 @@ void FCachedVolumeInfo::InitializePlatformData()
 		if (NextJournalEntryToScan == FileJournalEntryHandleInvalid)
 		{
 			JournalId = JournalIdOnDisk;
+			check(!bJournalAvailable || NextJournalEntryOnDisk != FileJournalEntryHandleInvalid);
 			NextJournalEntryToScan = NextJournalEntryOnDisk;
 		}
 	}
@@ -656,6 +685,7 @@ FArchive& operator<<(FArchive& Ar, FCachedDirScanFile& Data)
 {
 	Ar << Data.RelPath;
 	Ar << Data.ModificationTime;
+	Ar << Data.bIsReadOnly;
 	return Ar;
 }
 

@@ -18,18 +18,6 @@ USTRUCT()
 struct FGroomSolverSettings
 {
 	GENERATED_BODY()
-	
-	/** Number of temporal sub-steps */
-	UPROPERTY(EditAnywhere, Category = "Timing")
-	int32 NumSubSteps = 2;
-
-	/** Number of iterations for the constraint solver */
-	UPROPERTY(EditAnywhere, Category = "Timing")
-	int32 NumSolverIterations = 5;
-
-	/** Frame rate for the simulation to run */
-	UPROPERTY(EditAnywhere, Category = "Timing")
-	float SimulationFrameRate = 30;
 
 	/** Maximum LOD distance (if distance between the component and the views is higher that this threshold, no simulation)*/
 	UPROPERTY(EditAnywhere, Category = "LODs", meta = (ClampMin = "0", UIMin = "0"))
@@ -38,6 +26,10 @@ struct FGroomSolverSettings
 	/** Minimum LOD distance (if distance between the component and the views is lower that this threshold, no simulation)*/
 	UPROPERTY(EditAnywhere, Category = "LODs", meta = (ClampMin = "0", UIMin = "0"))
 	float MinLODDistance = 100;
+
+	/** Maximum number of points the solver is going to simulate */
+	UPROPERTY(EditAnywhere, Category = "LODs")
+	float MaxPointsCount = 100000;
 
 	/** List of dynamic curves */
 	TArray<int32> CurveDynamicIndices;
@@ -57,7 +49,10 @@ struct FGroomSolverSettings
 
 /** Dataflow groom solver proxy used in dataflow simulation */ 
 USTRUCT(BlueprintType)
-struct FDataflowGroomSolverProxy : public FDataflowPhysicsSolverProxy, public Chaos::FPhysicsSolverEvents
+struct FDataflowGroomSolverProxy : public FDataflowPhysicsSolverProxy
+#if CPP
+	, public Chaos::FPhysicsSolverEvents
+#endif
 {
 	GENERATED_USTRUCT_BODY()
 
@@ -140,16 +135,31 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Groom")
 	UE_API void AddGroomComponent(UGroomComponent* GroomComponent);
 	
-	/** Add a groom component to the solver */
+	/** Remove a groom component to the solver */
 	UFUNCTION(BlueprintCallable, Category = "Groom")
 	UE_API void RemoveGroomComponent(UGroomComponent* GroomComponent);
 
-	/** Reset the groom physics components */
+	/** Reset the solver groom components */
     UFUNCTION(BlueprintCallable, Category = "Groom")
     UE_API void ResetGroomComponents();
 
-	/** Reset the groom physics components */
+	/** Add a collision component to the solver */
+	UFUNCTION(BlueprintCallable, Category = "Groom")
+	UE_API void AddCollisionComponent(UMeshComponent* CollisionComponent, const int32 LODIndex);
+
+	/** Remove a collision component to the solver */
+	UFUNCTION(BlueprintCallable, Category = "Groom")
+	UE_API void RemoveCollisionComponent(UMeshComponent* CollisionComponent);
+
+	/** Reset the solver collision components */
+	UFUNCTION(BlueprintCallable, Category = "Groom")
+	UE_API void ResetCollisionComponents();
+
+	/** Get the solver groom components */
 	const TSet< TObjectPtr<UGroomComponent> >& GetGroomComponents() const {return GroomComponents;}
+
+	/** Get the solver collision components */
+	const TMap< TObjectPtr<UMeshComponent>, int32 >& GetCollisionComponents() const {return CollisionComponents;}
 
 	/* Change the MeshDeformer solver that is used for this Component. */
 	UFUNCTION(BlueprintCallable, Category = "Groom")
@@ -192,6 +202,10 @@ private :
 
 	/** Groom solver proxy to be used in dataflow */
 	FDataflowGroomSolverProxy GroomSolverProxy;
+
+	/** List of collision components registered to the solver */
+	UPROPERTY(VisibleAnywhere, Category = "Groom")
+	TMap< TObjectPtr<UMeshComponent>, int32 > CollisionComponents;
 };
 
 #undef UE_API 

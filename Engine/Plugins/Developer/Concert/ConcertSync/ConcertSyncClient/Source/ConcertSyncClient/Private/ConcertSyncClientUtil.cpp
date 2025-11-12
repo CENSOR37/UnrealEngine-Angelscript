@@ -268,7 +268,7 @@ FGetObjectResult GetObject(const FConcertObjectId& InObjectId, const FName InNew
 	// different mechanism for that would be needed here.
 	if (UObject* ExistingObjectOuter = FSoftObjectPath(ObjectOuterPathToFind).ResolveObject())
 	{
-		UObject* ExistingObject = StaticFindObject(ObjectClass, ExistingObjectOuter, *ObjectNameToFind.ToString(), /*bExactClass*/true);
+		UObject* ExistingObject = StaticFindObject(ObjectClass, ExistingObjectOuter, *ObjectNameToFind.ToString(), EFindObjectFlags::ExactClass);
 		if (!ExistingObject)
 		{
 			// Find the existing object through the outer and potentially load if not loaded
@@ -300,7 +300,7 @@ FGetObjectResult GetObject(const FConcertObjectId& InObjectId, const FName InNew
 				}
 
 				// Find the new object (in case something already created it)
-				if (UObject* NewObject = StaticFindObject(ObjectClass, NewObjectOuter ? NewObjectOuter : ExistingObjectOuter, *ObjectNameToCreate.ToString(), /*bExactClass*/true))
+				if (UObject* NewObject = StaticFindObject(ObjectClass, NewObjectOuter ? NewObjectOuter : ExistingObjectOuter, *ObjectNameToCreate.ToString(), EFindObjectFlags::ExactClass))
 				{
 					UE_LOG(LogConcert, Warning, TEXT("Attempted to rename '%s' over '%s'. Re-using the found object instead of performing the rename!"), *ExistingObject->GetPathName(), *NewObject->GetPathName());
 					UpdatePendingKillState(ExistingObject, /*bIsPendingKill*/true);
@@ -338,7 +338,7 @@ FGetObjectResult GetObject(const FConcertObjectId& InObjectId, const FName InNew
 	if (NewObjectOuter)
 	{
 		// Find the new object (in case something already created it)
-		if (UObject* NewObject = StaticFindObject(ObjectClass, NewObjectOuter, *ObjectNameToCreate.ToString(), /*bExactClass*/true))
+		if (UObject* NewObject = StaticFindObject(ObjectClass, NewObjectOuter, *ObjectNameToCreate.ToString(), EFindObjectFlags::ExactClass))
 		{
 			// Update the object flags
 			NewObject->SetFlags((EObjectFlags)InObjectId.ObjectPersistentFlags);
@@ -372,11 +372,11 @@ FGetObjectResult GetObject(const FConcertObjectId& InObjectId, const FName InNew
 			{
 				if (SourceObject)
 				{
-					bFactoryHandledCreation = Factory->DuplicateObject(ObjectResult.Obj, SourceObject, NewObjectOuter, ObjectClass, *ObjectNameToCreate.ToString(), (EObjectFlags)InObjectId.ObjectPersistentFlags);
+					bFactoryHandledCreation = Factory->DuplicateObject(ObjectResult.Obj, SourceObject, NewObjectOuter, ObjectClass, ObjectNameToCreate, (EObjectFlags)InObjectId.ObjectPersistentFlags);
 				}
 				else
 				{
-					bFactoryHandledCreation = Factory->CreateObject(ObjectResult.Obj, NewObjectOuter, ObjectClass, *ObjectNameToCreate.ToString(), (EObjectFlags)InObjectId.ObjectPersistentFlags);
+					bFactoryHandledCreation = Factory->CreateObject(ObjectResult.Obj, NewObjectOuter, ObjectClass, ObjectNameToCreate, (EObjectFlags)InObjectId.ObjectPersistentFlags);
 				}
 			}
 			if (!bFactoryHandledCreation)
@@ -456,7 +456,7 @@ FGetObjectResult GetObject(const FConcertObjectId& InObjectId, const FName InNew
 				{
 					if (SourceObject)
 					{
-						ObjectResult.Obj = DuplicateObject<UObject>(SourceObject, NewObjectOuter, *ObjectNameToCreate.ToString());
+						ObjectResult.Obj = DuplicateObject<UObject>(SourceObject, NewObjectOuter, ObjectNameToCreate);
 						if (ObjectResult.Obj)
 						{
 							ObjectResult.Obj->SetFlags((EObjectFlags)InObjectId.ObjectPersistentFlags);
@@ -464,7 +464,7 @@ FGetObjectResult GetObject(const FConcertObjectId& InObjectId, const FName InNew
 					}
 					else
 					{
-						ObjectResult.Obj = NewObject<UObject>(NewObjectOuter, ObjectClass, *ObjectNameToCreate.ToString(), (EObjectFlags)InObjectId.ObjectPersistentFlags);
+						ObjectResult.Obj = NewObject<UObject>(NewObjectOuter, ObjectClass, ObjectNameToCreate, (EObjectFlags)InObjectId.ObjectPersistentFlags);
 					}
 
 					if (UActorComponent* NewComponent = Cast<UActorComponent>(ObjectResult.Obj))
@@ -544,7 +544,6 @@ void SerializeObject(FConcertLocalIdentifierTable* InLocalIdentifierTable, const
 	ObjectWriter.SerializeObject(InObject, InProperties);
 }
 
-
 void FlushPackageLoading(const FName InPackageName)
 {
 	FlushPackageLoading(InPackageName.ToString());
@@ -552,6 +551,11 @@ void FlushPackageLoading(const FName InPackageName)
 
 void FlushPackageLoading(const FString& InPackageName, bool bForceBulkDataLoad)
 {
+	if (IsEngineExitRequested())
+	{
+		return;
+	}
+
 	UPackage* ExistingPackage = FindPackage(nullptr, *InPackageName);
 	if (ExistingPackage)
 	{
@@ -746,11 +750,20 @@ void PurgePackages(TArrayView<const FName> InPackageNames)
 			ExistingPackage->SetDirtyFlag(false);
 
 			CollectObjectToPurge(ExistingPackage);
-			ForEachObjectWithPackage(ExistingPackage, [&CollectObjectToPurge](UObject* InObject)
+
+			// It's unsafe to call CollectObjectToPurge in ForEachObjectWithPackage lambda.
+			// CollectObjectToPurge invokes global callbacks (e.g. closing asset editor), which may cause a NewObject call.
+			// NewObject calls are illegal while iterating through the global UObject hash map.
+			TArray<UObject*> ObjectsInPackage;
+			ForEachObjectWithPackage(ExistingPackage, [&ObjectsInPackage](UObject* InObject)
 			{
-				CollectObjectToPurge(InObject);
+				ObjectsInPackage.Add(InObject);
 				return true;
 			});
+			for (UObject* Subobject : ObjectsInPackage)
+			{
+				CollectObjectToPurge(Subobject);
+			}
 
 			bEditedMapPurged |= EditedMapPackage == ExistingPackage;
 		}

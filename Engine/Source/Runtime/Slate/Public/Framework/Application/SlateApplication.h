@@ -319,7 +319,7 @@ public:
 	static FSlateApplication& Get()
 	{
 		check( CurrentApplication.IsValid() );
-		check( IsInGameThread() || IsInSlateThread() || IsInAsyncLoadingThread() );
+		check( IsInGameThread() || IsInSlateThread() || IsInAsyncLoadingThread() || IsInParallelLoadingThread() );
 		return *CurrentApplication;
 	}
 
@@ -1062,19 +1062,19 @@ public:
 	SLATE_API bool TakeHDRScreenshot(const TSharedRef<SWidget>& Widget, const FIntRect& InnerWidgetArea, TArray<FLinearColor>& OutColorData, FIntVector& OutSize);
 
 	/** Gets the user at the given index, null if the user does not exist. */
-	FORCEINLINE TSharedPtr<const FSlateUser> GetUser(int32 UserIndex) const
+	inline TSharedPtr<const FSlateUser> GetUser(int32 UserIndex) const
 	{
 		return Users.IsValidIndex(UserIndex) ? Users[UserIndex] : nullptr;
 	}
-	FORCEINLINE TSharedPtr<FSlateUser> GetUser(int32 UserIndex)
+	inline TSharedPtr<FSlateUser> GetUser(int32 UserIndex)
 	{
 		return Users.IsValidIndex(UserIndex) ? Users[UserIndex] : nullptr;
 	}
 	SLATE_API TSharedPtr<FSlateUser> GetUser(FPlatformUserId PlatformUser);
-	FORCEINLINE TSharedPtr<const FSlateUser> GetUser(const FInputEvent& InputEvent) const { return GetUser(InputEvent.GetUserIndex()); }
-	FORCEINLINE TSharedPtr<FSlateUser> GetUser(const FInputEvent& InputEvent) { return GetUser(InputEvent.GetUserIndex()); }
+	inline TSharedPtr<const FSlateUser> GetUser(const FInputEvent& InputEvent) const { return GetUser(InputEvent.GetUserIndex()); }
+	inline TSharedPtr<FSlateUser> GetUser(const FInputEvent& InputEvent) { return GetUser(InputEvent.GetUserIndex()); }
 	
-	FORCEINLINE TSharedPtr<FSlateUser> GetUserFromControllerId(int32 ControllerId)
+	inline TSharedPtr<FSlateUser> GetUserFromControllerId(int32 ControllerId)
 	{
 		TOptional<int32> UserIndex = GetUserIndexForController(ControllerId);
 		if (UserIndex.IsSet())
@@ -1083,7 +1083,7 @@ public:
 		}
 		return nullptr;
 	}
-	FORCEINLINE TSharedPtr<const FSlateUser> GetUserFromControllerId(int32 ControllerId) const
+	inline TSharedPtr<const FSlateUser> GetUserFromControllerId(int32 ControllerId) const
 	{
 		TOptional<int32> UserIndex = GetUserIndexForController(ControllerId);
 		if (UserIndex.IsSet())
@@ -1098,13 +1098,13 @@ public:
 	SLATE_API TSharedPtr<const FSlateUser> GetUserFromPlatformUser(FPlatformUserId PlatformUser) const;
 
 	/** Get the standard 'default' user (there's always guaranteed to be at least one). */
-	FORCEINLINE TSharedPtr<const FSlateUser> GetCursorUser() const
+	inline TSharedPtr<const FSlateUser> GetCursorUser() const
 	{
 		TSharedPtr<const FSlateUser> SlateUser = GetUser(CursorUserIndex);
 		check(SlateUser.IsValid());
 		return SlateUser;
 	}
-	FORCEINLINE TSharedPtr<FSlateUser> GetCursorUser()
+	inline TSharedPtr<FSlateUser> GetCursorUser()
 	{
 		TSharedPtr<FSlateUser> SlateUser = GetUser(CursorUserIndex);
 		check(SlateUser.IsValid());
@@ -1130,7 +1130,7 @@ public:
 	 * Gets time step in seconds if a fixed delta time is wanted.
 	 * @return Time step in seconds for fixed delta time.
 	 */
-	FORCEINLINE static double GetFixedDeltaTime()
+	inline static double GetFixedDeltaTime()
 	{
 		return FixedDeltaTime;
 	}
@@ -1175,7 +1175,7 @@ protected:
 	 */
 	SLATE_API TSharedRef<FSlateUser> GetOrCreateUser(FInputDeviceId DeviceId);
 	
-	FORCEINLINE TSharedRef<FSlateUser> GetOrCreateUser(const FInputEvent& InputEvent) { return GetOrCreateUser(InputEvent.GetUserIndex()); }
+	inline TSharedRef<FSlateUser> GetOrCreateUser(const FInputEvent& InputEvent) { return GetOrCreateUser(InputEvent.GetUserIndex()); }
 
 	friend class FEventRouter;
 
@@ -1485,6 +1485,9 @@ public:
 
 	/** @return the deadzone size squared for dragging in screen pixels (aka virtual desktop pixels) */
 	SLATE_API float GetDragTriggerDistanceSquared() const;
+	
+	/** @return Whether we disable the last drag on a new drag enter event to prevent double drag conflicts. */
+	SLATE_API bool IsLastDragOnDragEnterDisabled() const;
 
 	/** @return true if the difference between the ScreenSpaceOrigin and the ScreenSpacePosition is larger than the trigger distance for dragging in Slate. */
 	SLATE_API bool HasTraveledFarEnoughToTriggerDrag(const FPointerEvent& PointerEvent, const UE::Slate::FDeprecateVector2DParameter ScreenSpaceOrigin) const;
@@ -1492,6 +1495,9 @@ public:
 
 	/** Set the size of the deadzone for dragging in screen pixels */
 	SLATE_API void SetDragTriggerDistance( float ScreenPixels );
+	
+	/** Toggle disabling last drag on a new drag enter event to prevent double drag conflicts. */
+	SLATE_API void ToggleDisableLastDragOnDragEnter( bool bInDisableLastDragOnDragEnter );
 
 
 	/**
@@ -1813,8 +1819,9 @@ public:
 	 * @param InUserIndex The user that is doing the navigation
 	 * @param NavigationDestination The navigation destination widget
 	 * @param NavigationSource The source type of the navigation
+	 * @param NavigationType The type of the navigation transition.
 	 */
-	SLATE_API void NavigateToWidget(const uint32 UserIndex, const TSharedPtr<SWidget>& NavigationDestination, ENavigationSource NavigationSource = ENavigationSource::FocusedWidget);
+	SLATE_API void NavigateToWidget(const uint32 UserIndex, const TSharedPtr<SWidget>& NavigationDestination, ENavigationSource NavigationSource = ENavigationSource::FocusedWidget, EUINavigation NavigationType = EUINavigation::Invalid);
 
 	/**
 	 * Attempts to navigate directly to the widget currently under the given user's cursor
@@ -1847,6 +1854,11 @@ public:
 	* This will first try and get the window that owns the widget (if provided), before falling back to using the MainFrame window.
 	*/
 	SLATE_API const void* FindBestParentWindowHandleForDialogs(const TSharedPtr<SWidget>& InWidget, const ESlateParentWindowSearchMethod InParentWindowSearchMethod = ESlateParentWindowSearchMethod::ActiveWindow);
+
+	/**
+	* @return Returns the current Id of the application drawing phase. The value returned can be used for == and != operations only.
+	*/
+	SLATE_API uint32 GetCurrentDrawId() const;
 
 public:
 #if WITH_EDITORONLY_DATA
@@ -1936,6 +1948,9 @@ private:
 
 	/** The hit-test radius of the cursor. Default value is 0. */
 	float CursorRadius;
+
+	/** The current DrawId. Value changes whenever we do a new pass*/
+	uint32 DrawId;
 
 	/**
 	 * All users currently registered with Slate.
@@ -2160,6 +2175,9 @@ private:
 	
 	/** Are we ticking the SlateApplication. */
 	bool bIsTicking = false;
+	
+	/** Are we disabling the last drag on a new drag enter event to prevent double drag conflicts?  */
+	bool bDisableLastDragOnDragEnter = false;
 
 	/** Platform mouse movement event count. */
 	uint64 PlatformMouseMovementEvents = 0;

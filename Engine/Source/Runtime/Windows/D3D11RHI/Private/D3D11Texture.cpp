@@ -23,6 +23,7 @@
 #include "RHICoreStats.h"
 #include "RHICoreTexture.h"
 #include "RHIUtilities.h"
+#include "RHICoreTextureInitializer.h"
 #include "RHITextureUtils.h"
 
 int64 FD3D11GlobalStats::GDedicatedVideoMemory = 0;
@@ -608,6 +609,13 @@ void FD3D11DynamicRHI::FinalizeCreateTexture2DInternal(FD3D11Texture* Texture, T
 		SafeCreateTexture2D(Direct3DDevice, Format, &Desc, pSubresourceData, TextureResource.GetInitReference(), *DebugName);
 	}
 
+#if RHI_USE_RESOURCE_DEBUG_NAME
+	if (Texture->GetName() != NAME_None)
+	{
+		SetD3D11ObjectName(TextureResource, DebugName);
+	}
+#endif
+
 	TArray<TRefCountPtr<ID3D11RenderTargetView>> RenderTargetViews;
 	bool bCreatedRTVPerSlice = false;
 
@@ -721,6 +729,13 @@ void FD3D11DynamicRHI::FinalizeCreateTexture3DInternal(FD3D11Texture* Texture, T
 	TRefCountPtr<ID3D11Texture3D> TextureResource;
 	SafeCreateTexture3D(Direct3DDevice, TextureDesc.Format, &Desc, pSubresourceData, TextureResource.GetInitReference(), *DebugName);
 
+#if RHI_USE_RESOURCE_DEBUG_NAME
+	if (Texture->GetName() != NAME_None)
+	{
+		SetD3D11ObjectName(TextureResource, DebugName);
+	}
+#endif
+
 	// Create a shader resource view for the texture.
 	TRefCountPtr<ID3D11ShaderResourceView> ShaderResourceView;
 
@@ -817,21 +832,46 @@ FD3D11Texture* FD3D11DynamicRHI::CreateTextureInternal(const FRHITextureCreateDe
 	return FinalizeCreateTextureInternal(Texture, CreateDesc, InitialData);
 }
 
-FTextureRHIRef FD3D11DynamicRHI::RHICreateTexture(FRHICommandListBase&, const FRHITextureCreateDesc& CreateDesc)
+FRHITextureInitializer FD3D11DynamicRHI::RHICreateTextureInitializer(FRHICommandListBase& RHICmdList, const FRHITextureCreateDesc& CreateDesc)
 {
-	TConstArrayView<uint8> InitialData;
-	if (CreateDesc.BulkData)
+	LLM_SCOPE_DYNAMIC_STAT_OBJECTPATH_FNAME(CreateDesc.OwnerName, ELLMTagSet::Assets);
+	LLM_SCOPE_DYNAMIC_STAT_OBJECTPATH_FNAME(CreateDesc.GetTraceClassName(), ELLMTagSet::AssetClasses);
+	UE_TRACE_METADATA_SCOPE_ASSET_FNAME(CreateDesc.DebugName, CreateDesc.GetTraceClassName(), CreateDesc.OwnerName);
+
+	if (CreateDesc.InitAction == ERHITextureInitAction::Default)
 	{
-		InitialData = CreateDesc.BulkData->GetBulkDataView<uint8>();
+		return UE::RHICore::FDefaultTextureInitializer(RHICmdList, CreateTextureInternal(CreateDesc, {}));
 	}
 
-	FD3D11Texture* Texture = CreateTextureInternal(CreateDesc, InitialData);
-	if (CreateDesc.BulkData)
+	if (CreateDesc.InitAction == ERHITextureInitAction::BulkData)
 	{
+		check(CreateDesc.BulkData);
+
+		FD3D11Texture* Texture = CreateTextureInternal(CreateDesc, CreateDesc.BulkData->GetBulkDataView<uint8>());
+
+		// Discard the bulk data's contents.
 		CreateDesc.BulkData->Discard();
+
+		return UE::RHICore::FDefaultTextureInitializer(RHICmdList, Texture);
 	}
 
-	return Texture;
+	if (CreateDesc.InitAction == ERHITextureInitAction::Initializer)
+	{
+		FD3D11Texture* Texture = BeginCreateTextureInternal(CreateDesc);
+
+		const uint64 UploadMemorySize = UE::RHITextureUtils::CalculateTextureSize(CreateDesc);
+		void* UploadMemory = FMemory::Malloc(UploadMemorySize, 16);
+
+		return UE::RHICore::FDefaultLayoutTextureInitializer(RHICmdList, Texture, UploadMemory, UploadMemorySize,
+			[this, Texture = TRefCountPtr<FD3D11Texture>(Texture), UploadMemory = UE::RHICore::FInitializerScopedMemory(UploadMemory), UploadMemorySize](FRHICommandListBase& RHICmdList) mutable
+			{
+				TConstArrayView<uint8> InitialData(reinterpret_cast<const uint8*>(UploadMemory.Pointer), UploadMemorySize);
+
+				return TRefCountPtr<FRHITexture>(FinalizeCreateTextureInternal(Texture, Texture->GetDesc(), InitialData));
+			});
+	}
+
+	return UE::RHICore::HandleUnknownTextureInitializerInitAction(RHICmdList, CreateDesc);
 }
 
 FTextureRHIRef FD3D11DynamicRHI::RHIAsyncCreateTexture2D(uint32 SizeX, uint32 SizeY, uint8 Format, uint32 NumMips, ETextureCreateFlags Flags, ERHIAccess InResourceState, void** InitialMipData, uint32 NumInitialMips, const TCHAR* DebugName, FGraphEventRef& OutCompletionEvent)
@@ -1277,23 +1317,12 @@ void FD3D11DynamicRHI::RHIEndUpdateTexture3D(FRHICommandListBase& RHICmdList, FU
 	UpdateData.Data = nullptr;
 }
 
-/*-----------------------------------------------------------------------------
-	Cubemap texture support.
------------------------------------------------------------------------------*/
-
 void FD3D11DynamicRHI::RHIBindDebugLabelName(FRHICommandListBase& RHICmdList, FRHITexture* TextureRHI, const TCHAR* Name)
 {
-	FD3D11Texture* Texture = ResourceCast(TextureRHI);
-
-	//todo: require names at texture creation time.
-	FName DebugName(Name);
-	Texture->SetName(DebugName);
 #if RHI_USE_RESOURCE_DEBUG_NAME
-	ID3D11Resource* ResourceD3D = Texture->GetResource();
-	if (ResourceD3D != nullptr)
-	{
-		ResourceD3D->SetPrivateData(WKPDID_D3DDebugObjectName, FCString::Strlen(Name) + 1, TCHAR_TO_ANSI(Name));
-	}
+	TextureRHI->SetName(Name);
+
+	SetD3D11ResourceName(ResourceCast(TextureRHI), Name);
 #endif
 }
 

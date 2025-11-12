@@ -3,14 +3,8 @@
 #include "D3D12RHIPrivate.h"
 #include "ClearReplacementShaders.h"
 
-// -----------------------------------------------------------------------------------------------------
-//
-//                                      FD3D12UnorderedAccessView                                       
-//
-// -----------------------------------------------------------------------------------------------------
-
-FD3D12UnorderedAccessView::FD3D12UnorderedAccessView(FD3D12Device* InDevice, FD3D12UnorderedAccessView* FirstLinkedObject)
-	: TD3D12View(InDevice, ED3D12ViewType::UnorderedAccess, ERHIDescriptorHeapType::Standard, FirstLinkedObject)
+FD3D12UnorderedAccessView::FD3D12UnorderedAccessView(FD3D12Device* InDevice, FD3D12UnorderedAccessView* FirstLinkedObject, ERHIDescriptorType InDescriptorType)
+	: TD3D12View(InDevice, InDescriptorType, ERHIDescriptorHeapType::Standard, FirstLinkedObject)
 {
 }
 
@@ -48,9 +42,9 @@ void FD3D12UnorderedAccessView::UpdateResourceInfo(const FResourceInfo& InResour
 		Device->GetParentAdapter()->CreateBuffer(
 			CD3DX12_HEAP_PROPERTIES(D3D12_HEAP_TYPE_DEFAULT, Node.GetNative(), Node.GetNative())
 			, Node
-			, D3D12_RESOURCE_STATE_UNORDERED_ACCESS
+			, ED3D12Access::UAVMask
 			, ED3D12ResourceStateMode::MultiState
-			, D3D12_RESOURCE_STATE_UNORDERED_ACCESS
+			, ED3D12Access::UAVMask
 			, 4
 			, CounterResource.GetInitReference()
 			, TEXT("Counter")
@@ -84,20 +78,35 @@ void FD3D12UnorderedAccessView::ResourceRenamed(FD3D12ContextArray const& Contex
 
 void FD3D12UnorderedAccessView::UpdateDescriptor()
 {
-	ID3D12Resource* Resource = ResourceInfo.Resource->GetUAVAccessResource()
-		? ResourceInfo.Resource->GetUAVAccessResource()
-		: ResourceInfo.Resource->GetResource();
+	ID3D12Resource* Resource = ResourceInfo.Resource->GetResource();
 
 	ID3D12Resource* Counter = CounterResource
 		? CounterResource->GetResource()
 		: nullptr;
 
-	GetParentDevice()->GetDevice()->CreateUnorderedAccessView(
-		Resource, 
-		Counter, 
-		&D3DViewDesc,
-		OfflineCpuHandle
-	);
+#if !D3D12RHI_SUPPORTS_UNCOMPRESSED_UAV
+	const D3D12_RESOURCE_DESC* AliasResourceDesc =
+		ResourceInfo.Resource->GetUAVAccessResourceDesc();
+
+	if (AliasResourceDesc)
+	{
+		GetParentDevice()->CreateUnorderedAccessViewAlias(
+			Resource,
+			Counter,
+			*AliasResourceDesc,
+			D3DViewDesc,
+			OfflineCpuHandle);
+	}
+	else
+#endif
+	{
+		GetParentDevice()->GetDevice()->CreateUnorderedAccessView(
+			Resource, 
+			Counter, 
+			&D3DViewDesc,
+			OfflineCpuHandle
+		);
+	}
 
 	OfflineCpuHandle.IncrementVersion();
 }
@@ -241,10 +250,9 @@ void FD3D12UnorderedAccessView_RHI::UpdateView(FD3D12ContextArray const& Context
 
 FD3D12UnorderedAccessView_RHI::FD3D12UnorderedAccessView_RHI(FD3D12Device* InDevice, FRHIViewableResource* InResource, FRHIViewDesc const& InViewDesc, FD3D12UnorderedAccessView_RHI* FirstLinkedObject)
 	: FRHIUnorderedAccessView(InResource, InViewDesc)
-	, FD3D12UnorderedAccessView(InDevice, FirstLinkedObject)
-{}
-
-
+	, FD3D12UnorderedAccessView(InDevice, FirstLinkedObject, RHIDescriptorTypeFromViewDesc(InViewDesc))
+{
+}
 
 // -----------------------------------------------------------------------------------------------------
 //
@@ -358,15 +366,28 @@ void FD3D12CommandContext::ClearUAV(TRHICommandList_RecursiveHazardous<FD3D12Com
 					R32UAVDesc.Buffer.NumElements = UAVDesc.Buffer.NumElements * DwordsPerElement;
 				}
 
+				Context.OpenIfNotAlready();
+
+				// The DescriptorType argument specifies which descriptor heap to allocate the view's descriptor from.
+				// If we won't actually need the descriptor (ie bindless is disabled), we can signal to not allocate it in the first place by specifying an Invalid descriptor type.
+				ERHIDescriptorType DescriptorType = ERHIDescriptorType::Invalid;
+#if PLATFORM_SUPPORTS_BINDLESS_RENDERING
+				if (Context.StateCache.GetDescriptorCache()->IsUsingBindlessHeap())
+				{
+					DescriptorType = ERHIDescriptorType::BufferUAV;
+				}
+#endif
+
 				// Scoped view will free the offline CPU handle once we return
-				FD3D12UnorderedAccessView UAV(ParentDevice, nullptr);			// Always single GPU object, so FirstLinkedObject is nullptr
+				// Always single GPU object, so FirstLinkedObject is nullptr
+				FD3D12UnorderedAccessView UAV(ParentDevice, nullptr, DescriptorType);
 				UAV.CreateView(UnorderedAccessView->GetResourceLocation(), R32UAVDesc, FD3D12UnorderedAccessView::EFlags::None);
 
 				FD3D12OfflineDescriptor OfflineHandle = UAV.GetOfflineCpuHandle();
 				D3D12_GPU_DESCRIPTOR_HANDLE GPUHandle{};
 
 #if PLATFORM_SUPPORTS_BINDLESS_RENDERING
-				if (Context.StateCache.GetDescriptorCache()->IsActiveViewHeapBindless())
+				if (Context.StateCache.GetDescriptorCache()->IsUsingBindlessHeap())
 				{
 					check(UAV.GetBindlessHandle().IsValid());
 
@@ -375,6 +396,9 @@ void FD3D12CommandContext::ClearUAV(TRHICommandList_RecursiveHazardous<FD3D12Com
 					Context.GetBindlessState().RefreshDescriptorHeap();
 
 					Context.FlushPendingDescriptorUpdates();
+
+					// Make sure a descriptor heap is actually bound. This will noop if they were bound previously.
+					Context.StateCache.GetDescriptorCache()->SetDescriptorHeaps(ED3D12SetDescriptorHeapsFlags::Bindless);
 
 					FD3D12DescriptorHeap* BindlessHeap = Context.GetBindlessResourcesHeap();
 					UE::D3D12Descriptors::CopyDescriptor(ParentDevice, BindlessHeap, UAV.GetBindlessHandle(), OfflineHandle);
@@ -388,6 +412,9 @@ void FD3D12CommandContext::ClearUAV(TRHICommandList_RecursiveHazardous<FD3D12Com
 					{
 						Context.StateCache.GetDescriptorCache()->GetCurrentViewHeap()->RollOver();
 					}
+
+					// Make sure a descriptor heap is actually bound. This will noop if they were bound previously.
+					Context.StateCache.GetDescriptorCache()->SetDescriptorHeaps(ED3D12SetDescriptorHeapsFlags::None);
 
 					uint32 ReservedSlot = Context.StateCache.GetDescriptorCache()->GetCurrentViewHeap()->ReserveSlots(1);
 					D3D12_CPU_DESCRIPTOR_HANDLE DestSlot = Context.StateCache.GetDescriptorCache()->GetCurrentViewHeap()->GetCPUSlotHandle(ReservedSlot);

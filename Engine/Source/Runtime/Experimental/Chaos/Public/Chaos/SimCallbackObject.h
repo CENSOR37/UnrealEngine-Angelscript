@@ -1,7 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 #pragma once
 
-#include "Containers/SpscQueue.h"
+#include "Containers/TransactionallySafeSpscQueue.h"
 #include "Chaos/Defines.h"
 #include "Chaos/SimCallbackInput.h"
 #include "Chaos/CollisionResolutionTypes.h"
@@ -26,7 +26,7 @@ class FSingleParticlePhysicsProxy;
 
 namespace Utilities
 {
-	CHAOS_API FReal GetSolverPhysicsResultsTime(FPhysicsSolverBase*);
+	CHAOS_API FReal GetSolverPhysicsResultsTime(const FPhysicsSolverBase*);
 }
 
 enum class ESimCallbackOptions : uint16
@@ -426,18 +426,20 @@ private:
 class FSimCallbackCommandObject : public ISimCallbackObject
 {
 public:
-	FSimCallbackCommandObject(TUniqueFunction<void()>&& InFunc)
+	FSimCallbackCommandObject(TUniqueFunction<void()>&& InFunc, int32 Step = INDEX_NONE)
 		: Func(MoveTemp(InFunc))
 		, Func2(nullptr)
 		, bFuncHasTimeParameters(false)
+		, ExecuteOnStep(Step)
 	{
 		ensureMsgf(Func, TEXT("Created a sim callback object with an unbound function. This command will not be executed."));
 	}
 
-	FSimCallbackCommandObject(TUniqueFunction<void(FReal DeltaTime, FReal SimTime)>&& InFunc)
+	FSimCallbackCommandObject(TUniqueFunction<void(FReal DeltaTime, FReal SimTime)>&& InFunc, int32 Step = INDEX_NONE)
 		: Func(nullptr)
 		, Func2(MoveTemp(InFunc))
 		, bFuncHasTimeParameters(true)
+		, ExecuteOnStep(Step)
 	{
 		ensureMsgf(Func2, TEXT("Created a sim callback object with an unbound function. This command will not be executed."));
 	}
@@ -452,6 +454,21 @@ public:
 	{
 		const static FLazyName StaticName("FSimCallbackCommandObject");
 		return StaticName;
+	}
+
+	const bool ShouldExecute(const int32 Step, const bool bIsResim) const
+	{
+		return bIsResim ? ExecuteOnStep == Step : ExecuteOnStep <= Step;
+	}
+
+	const bool ShouldDelay(const int32 Step, const bool bIsResim) const
+	{
+		return !bIsResim && ExecuteOnStep > Step;
+	}
+
+	const int32 GetExecuteOnStep() const
+	{
+		return ExecuteOnStep;
 	}
 
 private:
@@ -493,6 +510,7 @@ private:
 	TUniqueFunction<void(FReal deltaTime, FReal SimTime)> Func2;
 
 	bool bFuncHasTimeParameters;
+	int32 ExecuteOnStep;
 
 	friend struct FSimCallbackInput;
 };
@@ -538,8 +556,8 @@ public:
 	}
 
 	/**
-	* Gets the output data produced in order up to and including SimTime. Typical usage is:
-	* while(auto Output = PopOutputData_External(ExternalTime)) { //process output }
+	* Gets the output data produced in order up to and including ResultsTime. Typical usage is:
+	* while(auto Output = PopOutputData_External()) { //process output }
 	*/
 	TSimCallbackOutputHandle<TOutputType> PopOutputData_External()
 	{
@@ -572,7 +590,11 @@ public:
 	*/
 	TSimCallbackOutputHandle<TOutputType> PopFutureOutputData_External()
 	{
-		OutputQueue.Dequeue(CurrentOutput_External);
+		if (!CurrentOutput_External)
+		{
+			OutputQueue.Dequeue(CurrentOutput_External);
+		}
+		
 		TOutputType* Output = CurrentOutput_External;
 		CurrentOutput_External = nullptr;
 		return TSimCallbackOutputHandle<TOutputType>(Output, this);
@@ -582,7 +604,7 @@ public:
 	* Check if the output queue is empty of data
 	* Can be used while iterating the queue through PopOutputData_External and PopFutureOutputData_External to check if the current data is the last data.
 	*/
-	bool IsOutputQueueEmpty_External()
+	bool IsOutputQueueEmpty_External() const
 	{
 		return OutputQueue.IsEmpty();
 	}
@@ -611,7 +633,7 @@ private:
 	}
 
 	template <typename T>
-	T* NewDataHelper(TArray<TUniquePtr<T>>& Backing, TSpscQueue<T*>& Queue)
+	T* NewDataHelper(TArray<TUniquePtr<T>>& Backing, TTransactionallySafeSpscQueue<T*>& Queue)
 	{
 		T* Result;
 		if (!Queue.Dequeue(Result))
@@ -645,12 +667,12 @@ private:
 		OutputQueue.Enqueue(static_cast<TOutputType*>(BaseOutput));
 	}
 
-	TSpscQueue<TInputType*> InputPool;
+	TTransactionallySafeSpscQueue<TInputType*> InputPool;
 	TArray<TUniquePtr<TInputType>> InputBacking;
 
-	TSpscQueue<TOutputType*> OutputPool;
+	TTransactionallySafeSpscQueue<TOutputType*> OutputPool;
 	TArray<TUniquePtr<TOutputType>> OutputBacking;
-	TSpscQueue<TOutputType*> OutputQueue;	//holds the outputs in order
+	TTransactionallySafeSpscQueue<TOutputType*> OutputQueue;	//holds the outputs in order
 
 	TOutputType* CurrentOutput_External;	//the earliest output we can consume
 };

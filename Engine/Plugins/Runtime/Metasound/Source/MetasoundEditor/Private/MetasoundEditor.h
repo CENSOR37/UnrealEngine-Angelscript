@@ -98,7 +98,6 @@ class UMetasoundPagesView : public UMetasoundEditorViewBase
 
 namespace Metasound::Editor
 {
-	bool IsPreviewingMetaSound(const UObject& InMetaSound);
 	bool IsPreviewingPageInputDefault(const FMetaSoundFrontendDocumentBuilder& Builder, const FMetasoundFrontendClassInput& InClassInput, const FGuid& InPageID);
 	bool IsPreviewingPageGraph(const FMetaSoundFrontendDocumentBuilder& Builder, const FGuid& InPageID);
 	bool PageEditorEnabled(const FMetaSoundFrontendDocumentBuilder& Builder, bool bHasProjectPageValues, bool bPresetCanEditPageValues = false);
@@ -170,6 +169,9 @@ namespace Metasound::Editor
 
 		virtual void Play() override;
 		virtual void Stop() override;
+
+		/** Returns whether or not live audition is enabled for previewing */
+		static bool IsLiveAuditionEnabled();
 
 		virtual bool IsPlaying() const override;
 
@@ -280,6 +282,7 @@ namespace Metasound::Editor
 		FGraphAppearanceInfo GetGraphAppearance() const;
 
 		UMetasoundEditorGraph& GetMetaSoundGraphChecked();
+		UMetasoundEditorGraph* GetMetaSoundGraph();
 
 		FText GetGraphStatusDescription() const;
 		const FSlateIcon& GetPlayIcon() const;
@@ -455,6 +458,9 @@ namespace Metasound::Editor
 			Based on UEditorUtilityWidgetBlueprint::ChangeTabWorld */
 		void ChangeUserPresetWidgetWorld(UWorld* World, EMapChangeType MapChangeType);
 
+		/** Reload preset widget tab on associated widget blueprint recompile */
+		void OnPresetWidgetBlueprintCompiled(UBlueprint* Blueprint);
+
 		/** Builds the toolbar widget for the Metasound editor */
 		void ExtendToolbarInternal();
 
@@ -621,6 +627,7 @@ namespace Metasound::Editor
 			virtual void OnBuilderReloaded(Frontend::FDocumentModifyDelegates& OutDelegates) override;
 			void OnPageSet(const Frontend::FDocumentMutatePageArgs& Args);
 			void OnInputDefaultChanged(int32 Index);
+			void OnMemberMetadataSet(FGuid MemberID);
 		};
 
 		TSharedPtr<FDocumentListener> DocListener;

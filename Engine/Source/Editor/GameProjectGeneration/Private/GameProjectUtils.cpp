@@ -16,6 +16,7 @@
 #include "Misc/ScopedSlowTask.h"
 #include "Misc/App.h"
 #include "Misc/EngineVersion.h"
+#include "Misc/StringOutputDevice.h"
 #include "Widgets/DeclarativeSyntaxSupport.h"
 #include "Widgets/SWindow.h"
 #include "Framework/Application/SlateApplication.h"
@@ -76,6 +77,7 @@
 #include "Blueprint/BlueprintSupport.h"
 #include "Settings/ProjectPackagingSettings.h"
 #include "Async/ParallelFor.h"
+#include "Dialog/SCustomDialog.h"
 
 #if WITH_LIVE_CODING
 #include "ILiveCodingModule.h"
@@ -190,6 +192,22 @@ namespace
 			TEXT("/Script/Engine.RendererSettings"),
 			TEXT("r.RayTracing.RayTracingProxies.ProjectEnabled"),
 			TEXT("True"),
+			false /* ShouldReplaceExistingValue */);
+	}
+
+	/** Get the configuration values for enabling Substrate by default. */
+	void AddSubstrateConfigValues(const FProjectInformation& InProjectInfo, TArray<FTemplateConfigValue>& ConfigValues)
+	{
+		ConfigValues.Emplace(TEXT("DefaultEngine.ini"),
+			TEXT("/Script/Engine.RendererSettings"),
+			TEXT("r.Substrate"),
+			TEXT("True"),
+			false /* ShouldReplaceExistingValue */);
+
+		ConfigValues.Emplace(TEXT("DefaultEngine.ini"),
+			TEXT("/Script/Engine.RendererSettings"),
+			TEXT("r.Substrate.ProjectGBufferFormat"),
+			TEXT("0"),
 			false /* ShouldReplaceExistingValue */);
 	}
 
@@ -1119,12 +1137,10 @@ void GameProjectUtils::OpenAddToProjectDialog(const FAddToProjectConfig& Config,
 		WindowTitle = InDomain == EClassDomain::Native ? LOCTEXT("AddCodeWindowHeader_Native", "Add C++ Class") : LOCTEXT("AddCodeWindowHeader_Blueprint", "Add Blueprint Class");
 	}
 
-	TSharedRef<SWindow> AddCodeWindow =
-		SNew(SWindow)
+	TSharedRef<SCustomDialog> AddCodeWindow =
+		SNew(SCustomDialog)
 		.Title( WindowTitle )
-		.ClientSize( WindowSize )
-		.SizingRule( ESizingRule::FixedSize )
-		.SupportsMinimize(false) .SupportsMaximize(false);
+		.ClientSize( WindowSize );
 
 	TSharedRef<SNewClassDialog> NewClassDialog =
 		SNew(SNewClassDialog)
@@ -1140,6 +1156,9 @@ void GameProjectUtils::OpenAddToProjectDialog(const FAddToProjectConfig& Config,
 		.SyncContentBrowserToNewClass(Config._SyncContentBrowserToNewClass);
 
 	AddCodeWindow->SetContent( NewClassDialog );
+	AddCodeWindow->SetOnCancelHotkeyPressed(FExecuteAction::CreateSP(NewClassDialog, &SNewClassDialog::CancelClicked));
+	AddCodeWindow->SetOnConfirmHotkeyPressed(FExecuteAction::CreateSP(NewClassDialog, &SNewClassDialog::OnConfirmHotkeyPressed));
+	AddCodeWindow->SetWidgetToFocusOnActivate(NewClassDialog->GetWidgetToFocusOnActivate());
 
 	TSharedPtr<SWindow> ParentWindow = Config._ParentWindow;
 	if (!ParentWindow.IsValid())
@@ -1850,6 +1869,7 @@ TOptional<FGuid> GameProjectUtils::CreateProjectFromTemplate(const FProjectInfor
 
 	AddLumenConfigValues(InProjectInfo, ConfigValuesToSet, /* do not disable static lighting, as some templates need it */ false);
 	AddRaytracingConfigValues(InProjectInfo, ConfigValuesToSet);
+	AddSubstrateConfigValues(InProjectInfo, ConfigValuesToSet);
 	AddNewProjectDefaultShadowConfigValues(InProjectInfo, ConfigValuesToSet);
 	AddPostProcessingConfigValues(InProjectInfo, ConfigValuesToSet);
 	AddWorldPartitionConfigValues(InProjectInfo, ConfigValuesToSet);
@@ -2168,6 +2188,7 @@ bool GameProjectUtils::GenerateConfigFiles(const FProjectInformation& InProjectI
 		AddNewProjectDefaultShadowConfigValues(InProjectInfo, ConfigValuesToSet);
 		AddPostProcessingConfigValues(InProjectInfo, ConfigValuesToSet);
 		AddRaytracingConfigValues(InProjectInfo, ConfigValuesToSet);
+		AddSubstrateConfigValues(InProjectInfo, ConfigValuesToSet);
 		AddWorldPartitionConfigValues(InProjectInfo, ConfigValuesToSet);
 		AddUserInterfaceEngineConfigValues(InProjectInfo, ConfigValuesToSet);
 
@@ -2982,7 +3003,7 @@ bool GameProjectUtils::UpdateAdditionalPluginDirectory(const FString& InDir, con
 
 const TCHAR* GameProjectUtils::GetDefaultBuildSettingsVersion()
 {
-	return TEXT("BuildSettingsVersion.V5");
+	return TEXT("BuildSettingsVersion.V6");
 }
 
 bool GameProjectUtils::ReadTemplateFile(const FString& TemplateFileName, FString& OutFileContents, FText& OutFailReason)

@@ -19,10 +19,11 @@ namespace uba
 		virtual bool WaitForExit(u32 millisecondsTimeout) { UBA_ASSERT(false); return false; }
 		virtual u64 GetTotalProcessorTime() const { UBA_ASSERT(false); return 0; }
 		virtual u64 GetTotalWallTime() const { UBA_ASSERT(false); return 0; }
+		virtual u64 GetPeakMemory() const { UBA_ASSERT(false); return 0; }
 		virtual const Vector<ProcessLogLine>& GetLogLines() const = 0;
 		virtual const Vector<u8>& GetTrackedInputs() const = 0;
 		virtual const Vector<u8>& GetTrackedOutputs() const = 0;
-		virtual void Cancel(bool terminate) { UBA_ASSERT(false); }
+		virtual bool Cancel() { UBA_ASSERT(false); return false; }
 		virtual bool IsCalledFromThis() const { return false; }
 		virtual const tchar* GetExecutingHost() const { UBA_ASSERT(false); return nullptr; }
 		virtual bool IsRemote() const { UBA_ASSERT(false); return false; }
@@ -50,10 +51,11 @@ namespace uba
 		virtual bool WaitForExit(u32 millisecondsTimeout) override;
 		virtual u64 GetTotalProcessorTime() const override;
 		virtual u64 GetTotalWallTime() const override;
+		virtual u64 GetPeakMemory() const override;
 		virtual const Vector<ProcessLogLine>& GetLogLines() const override { return m_logLines; }
 		virtual const Vector<u8>& GetTrackedInputs() const override { return m_trackedInputs; }
 		virtual const Vector<u8>& GetTrackedOutputs() const override { return m_trackedOutputs; }
-		virtual void Cancel(bool terminate) override;
+		virtual bool Cancel() override;
 		virtual bool IsCalledFromThis() const override;
 		virtual const tchar* GetExecutingHost() const override { return TC(""); }
 		virtual bool IsRemote() const override { return false; }
@@ -120,7 +122,6 @@ namespace uba
 		Event m_readEvent;
 	#else
 		Futex m_comMemoryLock;
-		Atomic<bool> m_cancelled;
 		SharedEvent& m_cancelEvent;
 		SharedEvent& m_writeEvent;
 		SharedEvent& m_readEvent;
@@ -148,12 +149,14 @@ namespace uba
 
 		u32 m_nativeProcessId = 0;
 		u32 m_nativeProcessExitCode = ~0u;
+		u64 m_nativeProcessCreationTime = 0;
 		u32 m_exitCode = ~0u;
 		u32 m_messageCount = 0;
+		Atomic<bool> m_cancelAllowed = true;
+		Atomic<bool> m_cancelled;
 		Atomic<bool> m_hasExited;
 		MessageType m_firstMessageError = MessageType_None;
 		bool m_runningRemote = false;
-		bool m_echoOn = true;
 		bool m_gotExitMessage = false;
 		bool m_parentReportedExit = false;
 		bool m_detourEnabled = true;
@@ -173,8 +176,12 @@ namespace uba
 		ProcessStats m_processStats;
 		KernelStats m_kernelStats;
 
+		struct UsedFileMapping
+		{
+			bool closeAfterWritten;
+		};
 		Futex m_usedFileMappingsLock;
-		UnorderedSet<StringKey> m_usedFileMappings;
+		UnorderedMap<StringKey, UsedFileMapping> m_usedFileMappings;
 
 		Thread m_messageThread;
 

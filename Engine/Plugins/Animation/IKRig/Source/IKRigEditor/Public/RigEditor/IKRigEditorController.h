@@ -10,6 +10,8 @@
 
 #include "IKRigEditorController.generated.h"
 
+#define UE_API IKRIGEDITOR_API
+
 class SIKRigAssetBrowser;
 class SIKRigOutputLog;
 class UIKRigAnimInstance;
@@ -22,6 +24,7 @@ class FIKRigTreeElement;
 class UAnimInstance;
 class UDebugSkelMeshComponent;
 class UIKRigStructViewer;
+class UIKRigStructWrapperBase;
 struct FIKRigProcessor;
 
 enum EIKRigSelectionType : int8
@@ -31,8 +34,8 @@ enum EIKRigSelectionType : int8
 	RetargetChains,
 };
 
-UCLASS(config = Engine, hidecategories = UObject)
-class IKRIGEDITOR_API UIKRigBoneDetails : public UObject
+UCLASS(MinimalAPI, config = Engine, hidecategories = UObject)
+class UIKRigBoneDetails : public UObject
 {
 	GENERATED_BODY()
 
@@ -61,11 +64,11 @@ public:
 
 #if WITH_EDITOR
 
-	TOptional<FTransform> GetTransform(EIKRigTransformType::Type TransformType) const;
-	bool IsComponentRelative(ESlateTransformComponent::Type Component, EIKRigTransformType::Type TransformType) const;
-	void OnComponentRelativeChanged(ESlateTransformComponent::Type Component, bool bIsRelative, EIKRigTransformType::Type TransformType);
-	void OnCopyToClipboard(ESlateTransformComponent::Type Component, EIKRigTransformType::Type TransformType) const;
-	void OnPasteFromClipboard(ESlateTransformComponent::Type Component, EIKRigTransformType::Type TransformType);
+	UE_API TOptional<FTransform> GetTransform(EIKRigTransformType::Type TransformType) const;
+	UE_API bool IsComponentRelative(ESlateTransformComponent::Type Component, EIKRigTransformType::Type TransformType) const;
+	UE_API void OnComponentRelativeChanged(ESlateTransformComponent::Type Component, bool bIsRelative, EIKRigTransformType::Type TransformType);
+	UE_API void OnCopyToClipboard(ESlateTransformComponent::Type Component, EIKRigTransformType::Type TransformType) const;
+	UE_API void OnPasteFromClipboard(ESlateTransformComponent::Type Component, EIKRigTransformType::Type TransformType);
 
 	template <typename DataType>
 	void GetContentFromData(const DataType& InData, FString& Content) const
@@ -77,8 +80,8 @@ public:
 	
 private:
 	
-	static bool CurrentTransformRelative[3];
-	static bool ReferenceTransformRelative[3];
+	static UE_API bool CurrentTransformRelative[3];
+	static UE_API bool ReferenceTransformRelative[3];
 };
 
 enum class EChainSide
@@ -171,20 +174,20 @@ public:
 	
 	// show single transform of bone in details view 
 	void ShowDetailsForBone(const FName BoneName) const;
-	// show single BONE settings in details view 
-	void ShowDetailsForBoneSettings(const FName& BoneName, int32 SolverIndex) const;
-	// show single GOAL settings in details view 
-	void ShowDetailsForGoal(const FName& GoalName) const;
-	// show single EFFECTOR settings in details view 
-	void ShowDetailsForGoalSettings(const FName GoalName, const int32 SolverIndex) const;
-	// show single SOLVER settings in details view 
-	void ShowDetailsForSolver(const int32 SolverIndex) const;
+	// show BONE settings in details view 
+	void ShowDetailsForBoneSettings(const TArray<TSharedPtr<FIKRigTreeElement>>& InItems) const;
+	// show GOAL settings in details view 
+	void ShowDetailsForGoals(const TArray<FName>& GoalName) const;
+	// show EFFECTOR settings in details view 
+	void ShowDetailsForGoalSettings(const TArray<TSharedPtr<FIKRigTreeElement>>& InItems) const;
+	// show SOLVER settings in details view 
+	void ShowDetailsForSolvers(const TArray<int32>& InSolverIndices) const;
 	// show nothing in details view 
 	void ShowAssetDetails() const;
-	// show selected items in details view 
+	// show details for items 
 	void ShowDetailsForElements(const TArray<TSharedPtr<FIKRigTreeElement>>& InItems) const;
-	// show the currently configured StructViewer object in the details tab
-	void ShowStructViewerInDetailsView(UIKRigStructViewer* StructViewer) const;
+	// show the currently configured IKRigStructWrapper objects in the details tab
+	void ShowStructWrappersInDetailsView(TArray<UIKRigStructWrapperBase*> InStructWrappers) const;
 	// callback when detail is edited 
 	void OnFinishedChangingDetails(const FPropertyChangedEvent& PropertyChangedEvent) const;
 	// returns true if the supplied UObject is being shown in the details panel
@@ -212,14 +215,12 @@ public:
 	void PlayAnimationAsset(UAnimationAsset* AssetToPlay);
 	
 	// all modifications to the data model should go through this controller
-	UPROPERTY(transient)
 	TObjectPtr<UIKRigController> AssetController;
 
 	// viewport skeletal mesh 
 	UDebugSkelMeshComponent* SkelMeshComponent;
 
 	// viewport anim instance 
-	UPROPERTY(transient, NonTransactional)
 	TObjectPtr<UIKRigAnimInstance> AnimInstance;
 
 	// the persona toolkit 
@@ -251,6 +252,10 @@ public:
 	
 private:
 
+	TArray<TSharedPtr<FIKRigTreeElement>> FilterByFirstItemType(
+		const TArray<TSharedPtr<FIKRigTreeElement>>& InItems,
+		TFunctionRef<TSubclassOf<UObject>(const TSharedPtr<FIKRigTreeElement>&)> GetTypeOfItem) const;
+
 	// asset properties tab 
 	TSharedPtr<IDetailsView> DetailsView;
 
@@ -274,7 +279,6 @@ private:
 
 	EIKRigSelectionType LastSelectedType;
 
-	UPROPERTY()
 	TObjectPtr<UIKRigBoneDetails> BoneDetails;
 
 	// remove delegate when closing editor 
@@ -289,3 +293,5 @@ struct FIKRigSolverTypeAndName
 	FText NiceName;
 	UScriptStruct* SolverType;
 };
+
+#undef UE_API

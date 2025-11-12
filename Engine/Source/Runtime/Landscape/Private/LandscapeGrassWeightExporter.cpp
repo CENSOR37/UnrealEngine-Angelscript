@@ -394,6 +394,7 @@ IPSOCollector* CreateLandscapeGrassWeightPSOCollector(ERHIFeatureLevel::Type Fea
 	return new FLandscapeGrassWeightMeshProcessor(nullptr, FeatureLevel, nullptr, nullptr);
 }
 FRegisterPSOCollectorCreateFunction RegisterLandscapeGrassWeightPSOCollector(&CreateLandscapeGrassWeightPSOCollector, EShadingPath::Deferred, LandscapeGrassWeightMeshPassName);
+FRegisterPSOCollectorCreateFunction RegisterMobileLandscapeGrassWeightPSOCollector(&CreateLandscapeGrassWeightPSOCollector, EShadingPath::Mobile, LandscapeGrassWeightMeshPassName);
 
 FLandscapeGrassWeightExporter_RenderThread::FLandscapeGrassWeightExporter_RenderThread(const TArray<int32>& InHeightMips, bool bInReadbackToCPU)
 	: HeightMips(InHeightMips)
@@ -401,22 +402,27 @@ FLandscapeGrassWeightExporter_RenderThread::FLandscapeGrassWeightExporter_Render
 	if (bInReadbackToCPU)
 	{
 		// even when doing a synchronous readback, we use the async readback structure
-		AsyncReadbackPtr = new FLandscapeAsyncTextureReadback();
+		GameThreadAsyncReadbackPtr = new FLandscapeAsyncTextureReadback();
 	}
 }
 
 FLandscapeGrassWeightExporter_RenderThread::~FLandscapeGrassWeightExporter_RenderThread()
 {
-	if (AsyncReadbackPtr != nullptr)
+	if (GameThreadAsyncReadbackPtr != nullptr)
 	{
-		AsyncReadbackPtr->QueueDeletionFromGameThread();
-		AsyncReadbackPtr = nullptr;
+		GameThreadAsyncReadbackPtr->QueueDeletionFromGameThread();
+		GameThreadAsyncReadbackPtr = nullptr;
 	}
 }
 
-void FLandscapeGrassWeightExporter_RenderThread::RenderLandscapeComponentToTexture_RenderThread(FRHICommandListImmediate& RHICmdList)
+DECLARE_GPU_STAT(LandscapeGrassMaps);
+
+void FLandscapeGrassWeightExporter_RenderThread::RenderLandscapeComponentToTexture_RenderThread(FRHICommandListImmediate& RHICmdList, FLandscapeAsyncTextureReadback* AsyncReadbackPtr)
 {
 	FRDGBuilder GraphBuilder(RHICmdList);
+
+	RHI_BREADCRUMB_EVENT_STAT(RHICmdList, LandscapeGrassMaps, "LandscapeGrassMaps");
+	SCOPED_GPU_STAT(RHICmdList, LandscapeGrassMaps);
 
 	FRDGTextureDesc TextureDesc = FRDGTextureDesc::Create2D(
 		TargetSize,
@@ -428,10 +434,8 @@ void FLandscapeGrassWeightExporter_RenderThread::RenderLandscapeComponentToTextu
 
 	RenderLandscapeComponentToTexture_RenderThread(GraphBuilder, OutputTexture);
 
-	if (AsyncReadbackPtr != nullptr)
-	{
-		AsyncReadbackPtr->StartReadback_RenderThread(GraphBuilder, OutputTexture);
-	}
+	check(AsyncReadbackPtr != nullptr);
+	AsyncReadbackPtr->StartReadback_RenderThread(GraphBuilder, OutputTexture);
 
 	GraphBuilder.Execute();
 }
@@ -519,7 +523,7 @@ FLandscapeGrassWeightExporter::FLandscapeGrassWeightExporter(ALandscapeProxy* In
 	// Then compute FComponentInfo's ViewOffset with the knowledge of the total render target size : 
 	for (FComponentInfo& ComponentInfo : ComponentInfos)
 	{
-		FIntPoint ComponentOffset = (ComponentInfo.Component->GetSectionBase() - LandscapeProxy->LandscapeSectionOffset);
+		FIntPoint ComponentOffset = (ComponentInfo.Component->GetSectionBase() - LandscapeProxy->GetSectionBase());
 		FVector2D ViewOffset(-ComponentOffset.X, ComponentOffset.Y);
 		ViewOffset.X += ComponentInfo.PixelOffsetX;
 		ViewOffset /= (FVector2D(TargetSize) * 0.5f);
@@ -556,9 +560,9 @@ FLandscapeGrassWeightExporter::FLandscapeGrassWeightExporter(ALandscapeProxy* In
 		// render
 		FLandscapeGrassWeightExporter_RenderThread* Exporter = this;
 		ENQUEUE_RENDER_COMMAND(FDrawSceneCommand)(
-			[Exporter](FRHICommandListImmediate& RHICmdList)
+			[Exporter, AsyncReadbackPtr = GameThreadAsyncReadbackPtr](FRHICommandListImmediate& RHICmdList)
 			{
-				Exporter->RenderLandscapeComponentToTexture_RenderThread(RHICmdList);
+				Exporter->RenderLandscapeComponentToTexture_RenderThread(RHICmdList, AsyncReadbackPtr);
 				RHICmdList.ImmediateFlush(EImmediateFlushType::FlushRHIThreadFlushResources);
 			});
 	}
@@ -566,14 +570,14 @@ FLandscapeGrassWeightExporter::FLandscapeGrassWeightExporter(ALandscapeProxy* In
 
 bool FLandscapeGrassWeightExporter::CheckAndUpdateAsyncReadback(bool& bOutRenderCommandsQueued, const bool bInForceFinish)
 {
-	check(AsyncReadbackPtr != nullptr);
-	return AsyncReadbackPtr->CheckAndUpdate(bOutRenderCommandsQueued, bInForceFinish);
+	check(GameThreadAsyncReadbackPtr != nullptr);
+	return GameThreadAsyncReadbackPtr->CheckAndUpdate(bOutRenderCommandsQueued, bInForceFinish);
 }
 
 bool FLandscapeGrassWeightExporter::IsAsyncReadbackComplete()
 {
-	check(AsyncReadbackPtr != nullptr);
-	return AsyncReadbackPtr->IsComplete();
+	check(GameThreadAsyncReadbackPtr != nullptr);
+	return GameThreadAsyncReadbackPtr->IsComplete();
 }
 
 struct FByteBuffer2DView : public IBuffer2DView<uint8>
@@ -677,25 +681,24 @@ struct FHeightBuffer2DView : IBuffer2DView<uint16>
 
 void FLandscapeGrassWeightExporter::FreeAsyncReadback()
 {
-	check(AsyncReadbackPtr != nullptr);
-	AsyncReadbackPtr->QueueDeletionFromGameThread();
-	AsyncReadbackPtr = nullptr;
+	check(GameThreadAsyncReadbackPtr != nullptr);
+	GameThreadAsyncReadbackPtr->QueueDeletionFromGameThread();
+	GameThreadAsyncReadbackPtr = nullptr;
 }
 
 void FLandscapeGrassWeightExporter::CancelAndSelfDestruct()
 {
-	check(AsyncReadbackPtr != nullptr);
+	check(GameThreadAsyncReadbackPtr != nullptr);
 
 	// Cancel the readback, and queue destruction on the render thread
-	AsyncReadbackPtr->CancelAndSelfDestruct();
-	AsyncReadbackPtr = nullptr;
+	GameThreadAsyncReadbackPtr->CancelAndSelfDestruct();
+	GameThreadAsyncReadbackPtr = nullptr;
 
 	// Queue destruction of FLandscapeGrassWeightExporter, also on the render thread
 	FLandscapeGrassWeightExporter* Exporter = this;
 	ENQUEUE_RENDER_COMMAND(FCancelAndDestructCommand)(
 		[Exporter](FRHICommandListImmediate& RHICmdList)
 		{
-			check(Exporter->AsyncReadbackPtr == nullptr);
 			delete Exporter;
 		});
 }
@@ -706,11 +709,11 @@ TMap<ULandscapeComponent*, TUniquePtr<FLandscapeComponentGrassData>, TInlineSetA
 	TMap<ULandscapeComponent*, TUniquePtr<FLandscapeComponentGrassData>, TInlineSetAllocator<1>> Results;
 	TArray<FColor> Samples;
 
-	check(AsyncReadbackPtr != nullptr);
+	check(GameThreadAsyncReadbackPtr != nullptr);
 
 	{
 		FIntPoint Size;
-		Samples = AsyncReadbackPtr->TakeResults(&Size);
+		Samples = GameThreadAsyncReadbackPtr->TakeResults(&Size);
 		if (bFreeAsyncReadback)
 		{
 			FreeAsyncReadback();

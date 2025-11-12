@@ -10,6 +10,10 @@
 #include "Misc/Attribute.h"
 #include "Modules/ModuleInterface.h"
 #include "IWorkspaceOutlinerItemDetails.h"
+#include "IWorkspacePicker.h"
+#include "WorkspaceViewportController.h"
+
+#define UE_API WORKSPACEEDITOR_API
 
 class SWidget;
 class UEdGraph;
@@ -18,11 +22,13 @@ class FTabManager;
 class FWorkflowAllowedTabSet;
 class IDetailCustomization;
 class FLayoutExtender;
+class FAdvancedPreviewScene;
 
 struct FSlateBrush;
 struct FTopLevelAssetPath;
 struct FWorkspaceDocumentState;
 struct FRegisterCustomClassLayoutParams;
+
 
 namespace UE::Workspace
 {
@@ -42,13 +48,13 @@ namespace WorkspaceTabs
 	WORKSPACEEDITOR_API extern const FName BottomRightDocumentArea;
 }
 
-struct WORKSPACEEDITOR_API FWorkspaceDocument
+struct FWorkspaceDocument
 {
 	FWorkspaceOutlinerItemExport Export;
 	UObject* Object = nullptr;
 	
 	FWorkspaceDocument() = default;
-	FWorkspaceDocument(const FWorkspaceOutlinerItemExport& InExport, UObject* InObject);
+	UE_API FWorkspaceDocument(const FWorkspaceOutlinerItemExport& InExport, UObject* InObject);
 
 	bool operator==(const FWorkspaceDocument& InOther) const
 	{
@@ -56,16 +62,20 @@ struct WORKSPACEEDITOR_API FWorkspaceDocument
 		return Object == InOther.Object && GetTypeHash(Export) == GetTypeHash(InOther.Export);
 	}
 
-	UObject* GetObject() const { check(Object); return Object; }
+	UObject* GetObject() const { return Object; }
+
 	template<class ObjectClass>
-	ObjectClass* GetTypedObject() const { return CastChecked<ObjectClass>(Object); }
+	ObjectClass* GetTypedObject() const { return Cast<ObjectClass>(Object); }
+
+	template<class ObjectClass>
+	ObjectClass* GetTypedObjectChecked() const { return CastChecked<ObjectClass>(Object); }
 };
 
 // Context passed to workspace editor delegates
-struct WORKSPACEEDITOR_API FWorkspaceEditorContext
+struct FWorkspaceEditorContext
 {
-	FWorkspaceEditorContext(const TSharedRef<IWorkspaceEditor>& InWorkspaceEditor, const FWorkspaceDocument& InDocument);
-	FWorkspaceEditorContext(const TSharedRef<IWorkspaceEditor>& InWorkspaceEditor, UObject* InObject, const FWorkspaceOutlinerItemExport& InExport);
+	UE_API FWorkspaceEditorContext(const TSharedRef<IWorkspaceEditor>& InWorkspaceEditor, const FWorkspaceDocument& InDocument);
+	UE_API FWorkspaceEditorContext(const TSharedRef<IWorkspaceEditor>& InWorkspaceEditor, UObject* InObject, const FWorkspaceOutlinerItemExport& InExport);
 	FWorkspaceEditorContext() = delete;
 
 	// The current workspace editor
@@ -88,7 +98,7 @@ struct FWorkspaceBreadcrumb : TSharedFromThis<FWorkspaceBreadcrumb>
 	FOnSaveBreadcrumb OnSave;
 };
 
-using FOnRedirectWorkspaceContext = TDelegate<UObject*(UObject*)>;
+using FOnRedirectWorkspaceContext = TDelegate<UObject*(const FWorkspaceDocument&)>;
 
 using FOnMakeDocumentWidget = TDelegate<TSharedRef<SWidget>(const FWorkspaceEditorContext&)>;
 
@@ -111,12 +121,12 @@ struct FObjectDocumentArgs
 {
 	FObjectDocumentArgs() = default;
 
-	FObjectDocumentArgs(FOnMakeDocumentWidget InOnMakeDocumentWidget, FName InSpawnLocation = WorkspaceTabs::TopMiddleDocumentArea)
+	FObjectDocumentArgs(const FOnMakeDocumentWidget& InOnMakeDocumentWidget, FName InSpawnLocation = WorkspaceTabs::TopMiddleDocumentArea)
 		: OnMakeDocumentWidget(InOnMakeDocumentWidget)
 		, SpawnLocation(InSpawnLocation)
 	{}
 
-	FObjectDocumentArgs(FOnRedirectWorkspaceContext InOnRedirectWorkspaceContext)
+	FObjectDocumentArgs(const FOnRedirectWorkspaceContext& InOnRedirectWorkspaceContext)
 		: OnRedirectWorkspaceContext(InOnRedirectWorkspaceContext)
 	{}
 	
@@ -144,7 +154,7 @@ struct FObjectDocumentArgs
 	// Delegate called to get the bread crumb trail for this document tab
 	FOnGetDocumentBreadcrumbTrail OnGetDocumentBreadcrumbTrail;
 
-	// EditorMode ID to be associated with this asset, will be used to try and activate matching editor mode when this asset is focussed
+	// EditorMode ID to be associated with this asset, will be used to try and activate matching editor mode when this asset is focused
 	FEditorModeID DocumentEditorMode = NAME_None;
 };
 
@@ -177,6 +187,8 @@ using FOnGetWorkspaceDetailCustomizationInstance = TDelegate<TSharedRef<IDetailC
 
 using FOnNodeDoubleClicked = TDelegate<void(const FWorkspaceEditorContext&, const UEdGraphNode* InNode)>;
 
+using FOnGraphDocumentCreated = TDelegate<void(const FWorkspaceEditorContext&, TSharedPtr<SWidget> InGraphWidget)>;
+
 // Arguments used to make document widgets for graphs
 struct FGraphDocumentWidgetArgs
 {
@@ -208,6 +220,11 @@ struct FGraphDocumentWidgetArgs
 	FOnGraphSelectionChanged OnGraphSelectionChanged;
 
 	FOnNodeDoubleClicked OnNodeDoubleClicked;
+
+	FOnGraphDocumentCreated OnGraphDocumentCreated;
+
+	FOnCanPerformActionOnSelectedNodes OnCanOpenInNewTab;
+	FOnPerformActionOnSelectedNodes OnOpenInNewTab;
 };
 
 // Enum describing how to open a workspace
@@ -261,6 +278,17 @@ public:
 	// Event to allow extending the FToolMenuContext
 	DECLARE_EVENT_TwoParams(IWorkspaceEditorModule, FOnExtendToolMenuContext, TSharedPtr<IWorkspaceEditor>, FToolMenuContext&);
 	virtual FOnExtendToolMenuContext& OnExtendToolMenuContext() = 0;
+
+	virtual TSharedPtr<IWorkspacePicker> CreateWorkspacePicker(const IWorkspacePicker::FConfig& Config) const = 0;
+
+	// Register a viewport controller factory for a given asset class
+	// * Viewport controllers are created per viewport
+	virtual void RegisterViewportControllerFactory(const UClass* InClass, const FWorkspaceViewportControllerFactory InControllerFactory) = 0;
+
+	// Unregister the viewport controller factory for a given asset class
+	virtual void UnregisterViewportControllerFactory(const UClass* InClass) = 0;
 };
 
 }
+
+#undef UE_API

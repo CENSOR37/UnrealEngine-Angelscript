@@ -57,6 +57,9 @@ public:
 		return true;
 	}
 
+	ENGINE_API void SetLightFunctionMaterial_GameThread(const ULightComponent* Component);
+	ENGINE_API void SetTransmission_GameThread(const ULightComponent* Component);
+
 	ENGINE_API virtual FSphere GetBoundingSphere() const;
 
 	/** @return radius of the light */
@@ -191,6 +194,7 @@ public:
 	inline const FLinearColor& GetColor() const { return Color; }
 	inline float GetIndirectLightingScale() const { return IndirectLightingScale; }
 	inline float GetVolumetricScatteringIntensity() const { return VolumetricScatteringIntensity; }
+	inline float GetRayEndBias() const { return RayEndBias; }
 	inline float GetShadowResolutionScale() const { return ShadowResolutionScale; }
 	inline FGuid GetLightGuid() const { return LightGuid; }
 	inline float GetShadowSharpen() const { return ShadowSharpen; }
@@ -247,7 +251,7 @@ public:
 #endif 
 
 	inline FName GetLevelName() const { return LevelName; }
-	FORCEINLINE TStatId GetStatId() const
+	inline TStatId GetStatId() const
 	{
 		return StatId;
 	}
@@ -340,6 +344,9 @@ protected:
 
 	/** Scales this light's intensity for volumetric scattering. */
 	float VolumetricScatteringIntensity;
+
+	/** Bias applied to end of shadow rays (-1 if global value should be used) */
+	float RayEndBias;
 
 	float ShadowResolutionScale;
 

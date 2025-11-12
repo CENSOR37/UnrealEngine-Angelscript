@@ -6,6 +6,7 @@
 #include "Framework/Commands/Commands.h"
 #include "Framework/Commands/UICommandList.h"
 #include "Framework/MultiBox/MultiBoxBuilder.h"
+#include "GenericPlatform/GenericPlatformTime.h"
 #include "HAL/PlatformApplicationMisc.h"
 #include "HAL/PlatformFileManager.h"
 #include "ISourceCodeAccessModule.h"
@@ -14,6 +15,8 @@
 #include "Modules/ModuleManager.h"
 #include "SlateOptMacros.h"
 #include "Styling/AppStyle.h"
+#include "Styling/StyleColors.h"
+#include "Widgets/Colors/SColorPicker.h"
 #include "Widgets/Images/SImage.h"
 #include "Widgets/Input/SCheckBox.h"
 #include "Widgets/Input/SSearchBox.h"
@@ -24,8 +27,10 @@
 #include "Widgets/Views/STableViewBase.h"
 
 // TraceServices
+#include "Common/ProviderLock.h"
 #include "TraceServices/Model/Threads.h"
 #include "TraceServices/Model/TimingProfiler.h"
+#include "TraceServices/Model/StackSamples.h"
 
 // TraceInsightsCore
 #include "InsightsCore/Common/Stopwatch.h"
@@ -39,6 +44,8 @@
 #include "Insights/InsightsStyle.h"
 #include "Insights/Log.h"
 #include "Insights/Table/ViewModels/TableCommands.h"
+#include "Insights/TimingProfiler/GraphTracks/TimingGraphSeries.h"
+#include "Insights/TimingProfiler/GraphTracks/TimingGraphTrack.h"
 #include "Insights/TimingProfiler/TimingProfilerManager.h"
 #include "Insights/TimingProfiler/Tracks/GpuTimingTrack.h"
 #include "Insights/TimingProfiler/Tracks/VerseTimingTrack.h"
@@ -51,7 +58,6 @@
 #include "Insights/TimingProfiler/Widgets/STimerTableRow.h"
 #include "Insights/TimingProfiler/Widgets/STimingProfilerWindow.h"
 #include "Insights/TimingProfilerCommon.h"
-#include "Insights/ViewModels/TimingGraphTrack.h"
 #include "Insights/Widgets/STimingView.h"
 
 #include <limits>
@@ -133,6 +139,42 @@ public:
 			EUserInterfaceActionType::Button,
 			FInputChord());
 
+		UI_COMMAND(Command_GenerateNewColor,
+			"Generate New Color",
+			"Generates a new random color for the selected timers.",
+			EUserInterfaceActionType::Button,
+			FInputChord());
+
+		UI_COMMAND(Command_EditColor,
+			"Edit Color...",
+			"Changes color for the selected timers.",
+			EUserInterfaceActionType::Button,
+			FInputChord());
+
+		UI_COMMAND(Command_FindFirstInstance,
+			"First Instance",
+			"Navigates to and selects the first timing event instance for the selected timer.",
+			EUserInterfaceActionType::Button,
+			FInputChord());
+
+		UI_COMMAND(Command_FindPreviousInstance,
+			"Previous Instance",
+			"Navigates to and selects the previous timing event instance for the selected timer.",
+			EUserInterfaceActionType::Button,
+			FInputChord());
+
+		UI_COMMAND(Command_FindNextInstance,
+			"Next Instance",
+			"Navigates to and selects the next timing event instance for the selected timer.",
+			EUserInterfaceActionType::Button,
+			FInputChord());
+
+		UI_COMMAND(Command_FindLastInstance,
+			"Last Instance",
+			"Navigates to and selects the last timing event instance for the selected timer.",
+			EUserInterfaceActionType::Button,
+			FInputChord());
+
 		UI_COMMAND(Command_FindMaxInstance,
 			"Maximum Duration Instance",
 			"Navigates to and selects the timing event instance with the maximum duration, for the selected timer.",
@@ -142,6 +184,30 @@ public:
 		UI_COMMAND(Command_FindMinInstance,
 			"Minimum Duration Instance",
 			"Navigates to and selects the timing event instance with the minimum duration, for the selected timer.",
+			EUserInterfaceActionType::Button,
+			FInputChord());
+
+		UI_COMMAND(Command_FindFirstInstanceInSelection,
+			"First Instance in Selection",
+			"Navigates to and selects the first timing event instance for the selected timer, in the selected time range.",
+			EUserInterfaceActionType::Button,
+			FInputChord());
+
+		UI_COMMAND(Command_FindPreviousInstanceInSelection,
+			"Previous Instance in Selection",
+			"Navigates to and selects the previous timing event instance for the selected timer, in the selected time range.",
+			EUserInterfaceActionType::Button,
+			FInputChord());
+
+		UI_COMMAND(Command_FindNextInstanceInSelection,
+			"Next Instance in Selection",
+			"Navigates to and selects the next timing event instance for the selected timer, in the selected time range.",
+			EUserInterfaceActionType::Button,
+			FInputChord());
+
+		UI_COMMAND(Command_FindLastInstanceInSelection,
+			"Last Instance in Selection",
+			"Navigates to and selects the last timing event instance for the selected timer, in the selected time range.",
 			EUserInterfaceActionType::Button,
 			FInputChord());
 
@@ -167,8 +233,18 @@ public:
 	TSharedPtr<FUICommandInfo> Command_ExportThreads;
 	TSharedPtr<FUICommandInfo> Command_ExportTimers;
 	TSharedPtr<FUICommandInfo> Command_OpenSource;
+	TSharedPtr<FUICommandInfo> Command_GenerateNewColor;
+	TSharedPtr<FUICommandInfo> Command_EditColor;
+	TSharedPtr<FUICommandInfo> Command_FindFirstInstance;
+	TSharedPtr<FUICommandInfo> Command_FindPreviousInstance;
+	TSharedPtr<FUICommandInfo> Command_FindNextInstance;
+	TSharedPtr<FUICommandInfo> Command_FindLastInstance;
 	TSharedPtr<FUICommandInfo> Command_FindMaxInstance;
 	TSharedPtr<FUICommandInfo> Command_FindMinInstance;
+	TSharedPtr<FUICommandInfo> Command_FindFirstInstanceInSelection;
+	TSharedPtr<FUICommandInfo> Command_FindPreviousInstanceInSelection;
+	TSharedPtr<FUICommandInfo> Command_FindNextInstanceInSelection;
+	TSharedPtr<FUICommandInfo> Command_FindLastInstanceInSelection;
 	TSharedPtr<FUICommandInfo> Command_FindMaxInstanceInSelection;
 	TSharedPtr<FUICommandInfo> Command_FindMinInstanceInSelection;
 };
@@ -219,10 +295,20 @@ void STimersView::InitCommandList()
 	CommandList->MapAction(FTimersViewCommands::Get().Command_ExportThreads, FExecuteAction::CreateSP(this, &STimersView::ContextMenu_ExportThreads_Execute), FCanExecuteAction::CreateSP(this, &STimersView::ContextMenu_ExportThreads_CanExecute));
 	CommandList->MapAction(FTimersViewCommands::Get().Command_ExportTimers, FExecuteAction::CreateSP(this, &STimersView::ContextMenu_ExportTimers_Execute), FCanExecuteAction::CreateSP(this, &STimersView::ContextMenu_ExportTimers_CanExecute));
 	CommandList->MapAction(FTimersViewCommands::Get().Command_OpenSource, FExecuteAction::CreateSP(this, &STimersView::ContextMenu_OpenSource_Execute), FCanExecuteAction::CreateSP(this, &STimersView::ContextMenu_OpenSource_CanExecute));
-	CommandList->MapAction(FTimersViewCommands::Get().Command_FindMaxInstance, FExecuteAction::CreateSP(this, &STimersView::ContextMenu_FindInstance_Execute, true), FCanExecuteAction::CreateSP(this, &STimersView::ContextMenu_FindInstance_CanExecute));
-	CommandList->MapAction(FTimersViewCommands::Get().Command_FindMinInstance, FExecuteAction::CreateSP(this, &STimersView::ContextMenu_FindInstance_Execute, false), FCanExecuteAction::CreateSP(this, &STimersView::ContextMenu_FindInstance_CanExecute));
-	CommandList->MapAction(FTimersViewCommands::Get().Command_FindMaxInstanceInSelection, FExecuteAction::CreateSP(this, &STimersView::ContextMenu_FindInstanceInSelection_Execute, true), FCanExecuteAction::CreateSP(this, &STimersView::ContextMenu_FindInstanceInSelection_CanExecute));
-	CommandList->MapAction(FTimersViewCommands::Get().Command_FindMinInstanceInSelection, FExecuteAction::CreateSP(this, &STimersView::ContextMenu_FindInstanceInSelection_Execute, false), FCanExecuteAction::CreateSP(this, &STimersView::ContextMenu_FindInstanceInSelection_CanExecute));
+	CommandList->MapAction(FTimersViewCommands::Get().Command_GenerateNewColor, FExecuteAction::CreateSP(this, &STimersView::ContextMenu_GenerateNewColor_Execute), FCanExecuteAction::CreateSP(this, &STimersView::ContextMenu_GenerateNewColor_CanExecute));
+	CommandList->MapAction(FTimersViewCommands::Get().Command_EditColor, FExecuteAction::CreateSP(this, &STimersView::ContextMenu_EditColor_Execute), FCanExecuteAction::CreateSP(this, &STimersView::ContextMenu_EditColor_CanExecute));
+	CommandList->MapAction(FTimersViewCommands::Get().Command_FindFirstInstance, FExecuteAction::CreateSP(this, &STimersView::ContextMenu_FindInstance_Execute, ESelectEventType::First), FCanExecuteAction::CreateSP(this, &STimersView::ContextMenu_FindInstance_CanExecute));
+	CommandList->MapAction(FTimersViewCommands::Get().Command_FindPreviousInstance, FExecuteAction::CreateSP(this, &STimersView::ContextMenu_FindInstance_Execute, ESelectEventType::Previous), FCanExecuteAction::CreateSP(this, &STimersView::ContextMenu_FindInstance_CanExecute));
+	CommandList->MapAction(FTimersViewCommands::Get().Command_FindNextInstance, FExecuteAction::CreateSP(this, &STimersView::ContextMenu_FindInstance_Execute, ESelectEventType::Next), FCanExecuteAction::CreateSP(this, &STimersView::ContextMenu_FindInstance_CanExecute));
+	CommandList->MapAction(FTimersViewCommands::Get().Command_FindLastInstance, FExecuteAction::CreateSP(this, &STimersView::ContextMenu_FindInstance_Execute, ESelectEventType::Last), FCanExecuteAction::CreateSP(this, &STimersView::ContextMenu_FindInstance_CanExecute));
+	CommandList->MapAction(FTimersViewCommands::Get().Command_FindMaxInstance, FExecuteAction::CreateSP(this, &STimersView::ContextMenu_FindInstance_Execute, ESelectEventType::Max), FCanExecuteAction::CreateSP(this, &STimersView::ContextMenu_FindInstance_CanExecute));
+	CommandList->MapAction(FTimersViewCommands::Get().Command_FindMinInstance, FExecuteAction::CreateSP(this, &STimersView::ContextMenu_FindInstance_Execute, ESelectEventType::Min), FCanExecuteAction::CreateSP(this, &STimersView::ContextMenu_FindInstance_CanExecute));
+	CommandList->MapAction(FTimersViewCommands::Get().Command_FindFirstInstanceInSelection, FExecuteAction::CreateSP(this, &STimersView::ContextMenu_FindInstanceInSelection_Execute, ESelectEventType::First), FCanExecuteAction::CreateSP(this, &STimersView::ContextMenu_FindInstanceInSelection_CanExecute));
+	CommandList->MapAction(FTimersViewCommands::Get().Command_FindPreviousInstanceInSelection, FExecuteAction::CreateSP(this, &STimersView::ContextMenu_FindInstanceInSelection_Execute, ESelectEventType::Previous), FCanExecuteAction::CreateSP(this, &STimersView::ContextMenu_FindInstanceInSelection_CanExecute));
+	CommandList->MapAction(FTimersViewCommands::Get().Command_FindNextInstanceInSelection, FExecuteAction::CreateSP(this, &STimersView::ContextMenu_FindInstanceInSelection_Execute, ESelectEventType::Next), FCanExecuteAction::CreateSP(this, &STimersView::ContextMenu_FindInstanceInSelection_CanExecute));
+	CommandList->MapAction(FTimersViewCommands::Get().Command_FindLastInstanceInSelection, FExecuteAction::CreateSP(this, &STimersView::ContextMenu_FindInstanceInSelection_Execute, ESelectEventType::Last), FCanExecuteAction::CreateSP(this, &STimersView::ContextMenu_FindInstanceInSelection_CanExecute));
+	CommandList->MapAction(FTimersViewCommands::Get().Command_FindMaxInstanceInSelection, FExecuteAction::CreateSP(this, &STimersView::ContextMenu_FindInstanceInSelection_Execute, ESelectEventType::Max), FCanExecuteAction::CreateSP(this, &STimersView::ContextMenu_FindInstanceInSelection_CanExecute));
+	CommandList->MapAction(FTimersViewCommands::Get().Command_FindMinInstanceInSelection, FExecuteAction::CreateSP(this, &STimersView::ContextMenu_FindInstanceInSelection_Execute, ESelectEventType::Min), FCanExecuteAction::CreateSP(this, &STimersView::ContextMenu_FindInstanceInSelection_CanExecute));
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -264,7 +350,7 @@ void STimersView::Construct(const FArguments& InArgs)
 					.ToolTipText(LOCTEXT("FilterSearchHint", "Type here to search timer or group."))
 				]
 
-				// Filter by type (GPU)
+				// Filter by type (GPU Scope)
 				+ SHorizontalBox::Slot()
 				.Padding(4.0f, 0.0f, 4.0f, 0.0f)
 				.AutoWidth()
@@ -273,24 +359,31 @@ void STimersView::Construct(const FArguments& InArgs)
 					GetToggleButtonForTimerType(ETimerNodeType::GpuScope)
 				]
 
-#if UE_EXPERIMENTAL_VERSE_INSIGHTS_ENABLED
-				// Filter by type (Verse)
+				// Filter by type (Verse Sampling)
 				+ SHorizontalBox::Slot()
 				.Padding(4.0f, 0.0f, 4.0f, 0.0f)
 				.AutoWidth()
 				.VAlign(VAlign_Center)
 				[
-					GetToggleButtonForTimerType(ETimerNodeType::VerseScope)
+					GetToggleButtonForTimerType(ETimerNodeType::VerseSampling)
 				]
-#endif
 
-				// Filter by type (CPU)
+				// Filter by type (CPU Scope)
 				+ SHorizontalBox::Slot()
 				.Padding(4.0f, 0.0f, 4.0f, 0.0f)
 				.AutoWidth()
 				.VAlign(VAlign_Center)
 				[
 					GetToggleButtonForTimerType(ETimerNodeType::CpuScope)
+				]
+
+				// Filter by type (CPU Sampling)
+				+ SHorizontalBox::Slot()
+				.Padding(4.0f, 0.0f, 4.0f, 0.0f)
+				.AutoWidth()
+				.VAlign(VAlign_Center)
+				[
+					GetToggleButtonForTimerType(ETimerNodeType::CpuSampling)
 				]
 
 				// Filter out timers with zero instance count
@@ -490,6 +583,19 @@ void STimersView::Construct(const FArguments& InArgs)
 
 	// Update the Session (i.e. when analysis session was already started).
 	InsightsManager_OnSessionChanged();
+
+	if (Session.IsValid())
+	{
+		TraceServices::IAnalysisSession& EditableSession = *const_cast<TraceServices::IAnalysisSession*>(Session.Get());
+		TraceServices::IEditableTimingProfilerProvider* TimingProfilerProvider = TraceServices::EditTimingProfilerProvider(EditableSession);
+		if (TimingProfilerProvider)
+		{
+			TraceServices::FAnalysisSessionEditScope SessionEditScope(EditableSession);
+
+			FInsightsSettings& Settings = FInsightsManager::Get()->GetSettings();
+			TimingProfilerProvider->SetRatioOfThreadsToUse(Settings.GetThreadRatio());
+		}
+	}
 }
 END_SLATE_FUNCTION_BUILD_OPTIMIZATION
 
@@ -624,6 +730,8 @@ TSharedPtr<SWidget> STimersView::TreeView_GetMenuContent()
 			{
 				bIsValidSource = SelectedNode->GetSourceFileAndLine(File, Line);
 			}
+			FString UsablePath;
+			const bool bPathExists = FInsightsManager::Get()->GetSourceFilePathHelper().GetUsableFilePath(File, UsablePath);
 
 			FText ItemLabel;
 			FText ItemToolTip;
@@ -635,7 +743,7 @@ TSharedPtr<SWidget> STimersView::TreeView_GetMenuContent()
 				{
 					ItemToolTip = FText::Format(LOCTEXT("ContextMenu_OpenSource_Desc1", "Opens the source file of the selected timer in {0}.\n{1} ({2})"),
 						SourceCodeAccessor.GetNameText(),
-						FText::FromString(File),
+						FText::FromString(UsablePath),
 						FText::AsNumber(Line, &FNumberFormattingOptions::DefaultNoGrouping()));
 				}
 				else
@@ -650,7 +758,7 @@ TSharedPtr<SWidget> STimersView::TreeView_GetMenuContent()
 				if (bIsValidSource)
 				{
 					ItemToolTip = FText::Format(LOCTEXT("ContextMenu_OpenSourceNA_Desc1", "{0} ({1})\nSource Code Accessor is not available."),
-						FText::FromString(File),
+						FText::FromString(UsablePath),
 						FText::AsNumber(Line, &FNumberFormattingOptions::DefaultNoGrouping()));
 				}
 				else
@@ -666,11 +774,38 @@ TSharedPtr<SWidget> STimersView::TreeView_GetMenuContent()
 				ItemToolTip,
 				FSlateIcon(SourceCodeAccessor.GetStyleSet(), SourceCodeAccessor.GetOpenIconName()));
 		}
+
+		MenuBuilder.AddMenuEntry
+		(
+			FTimersViewCommands::Get().Command_GenerateNewColor,
+			NAME_None,
+			TAttribute<FText>(),
+			TAttribute<FText>(),
+			FSlateIcon(FAppStyle::Get().GetStyleSetName(), "Icons.Refresh")
+		);
+
+		MenuBuilder.AddMenuEntry
+		(
+			FTimersViewCommands::Get().Command_EditColor,
+			NAME_None,
+			TAttribute<FText>(),
+			TAttribute<FText>(),
+			FSlateIcon(FAppStyle::Get().GetStyleSetName(), "Icons.EyeDropper")
+		);
 	}
 	MenuBuilder.EndSection();
 
 	MenuBuilder.BeginSection("Misc", LOCTEXT("ContextMenu_Section_Misc", "Miscellaneous"));
 	{
+		MenuBuilder.AddSubMenu
+		(
+			LOCTEXT("ContextMenu_Settings_SubMenu", "Settings"),
+			LOCTEXT("ContextMenu_Settings_SubMenu_Desc", "Options to adjust timer-related settings."),
+			FNewMenuDelegate::CreateSP(this, &STimersView::TreeView_BuildSettingsMenu),
+			false,
+			FSlateIcon(FAppStyle::Get().GetStyleSetName(), "Icons.Toolbar.Settings")
+		);
+
 		MenuBuilder.AddMenuEntry
 		(
 			FTimersViewCommands::Get().Command_CopyToClipboard,
@@ -1073,6 +1208,42 @@ void STimersView::TreeView_FindMenu(FMenuBuilder& MenuBuilder)
 
 	MenuBuilder.AddMenuEntry
 	(
+		FTimersViewCommands::Get().Command_FindFirstInstance,
+		NAME_None,
+		TAttribute<FText>(),
+		TAttribute<FText>(),
+		FSlateIcon(FInsightsStyle::Get().GetStyleSetName(), "Icons.FindFirst")
+	);
+
+	MenuBuilder.AddMenuEntry
+	(
+		FTimersViewCommands::Get().Command_FindPreviousInstance,
+		NAME_None,
+		TAttribute<FText>(),
+		TAttribute<FText>(),
+		FSlateIcon(FInsightsStyle::Get().GetStyleSetName(), "Icons.FindPrevious")
+	);
+
+	MenuBuilder.AddMenuEntry
+	(
+		FTimersViewCommands::Get().Command_FindNextInstance,
+		NAME_None,
+		TAttribute<FText>(),
+		TAttribute<FText>(),
+		FSlateIcon(FInsightsStyle::Get().GetStyleSetName(), "Icons.FindNext")
+	);
+
+	MenuBuilder.AddMenuEntry
+	(
+		FTimersViewCommands::Get().Command_FindLastInstance,
+		NAME_None,
+		TAttribute<FText>(),
+		TAttribute<FText>(),
+		FSlateIcon(FInsightsStyle::Get().GetStyleSetName(), "Icons.FindLast")
+	);
+
+	MenuBuilder.AddMenuEntry
+	(
 		FTimersViewCommands::Get().Command_FindMaxInstance,
 		NAME_None,
 		TAttribute<FText>(),
@@ -1093,6 +1264,42 @@ void STimersView::TreeView_FindMenu(FMenuBuilder& MenuBuilder)
 
 	MenuBuilder.AddMenuEntry
 	(
+		FTimersViewCommands::Get().Command_FindFirstInstanceInSelection,
+		NAME_None,
+		TAttribute<FText>(),
+		TAttribute<FText>(),
+		FSlateIcon(FInsightsStyle::Get().GetStyleSetName(), "Icons.FindFirst")
+	);
+
+	MenuBuilder.AddMenuEntry
+	(
+		FTimersViewCommands::Get().Command_FindPreviousInstanceInSelection,
+		NAME_None,
+		TAttribute<FText>(),
+		TAttribute<FText>(),
+		FSlateIcon(FInsightsStyle::Get().GetStyleSetName(), "Icons.FindPrevious")
+	);
+
+	MenuBuilder.AddMenuEntry
+	(
+		FTimersViewCommands::Get().Command_FindNextInstanceInSelection,
+		NAME_None,
+		TAttribute<FText>(),
+		TAttribute<FText>(),
+		FSlateIcon(FInsightsStyle::Get().GetStyleSetName(), "Icons.FindNext")
+	);
+
+	MenuBuilder.AddMenuEntry
+	(
+		FTimersViewCommands::Get().Command_FindLastInstanceInSelection,
+		NAME_None,
+		TAttribute<FText>(),
+		TAttribute<FText>(),
+		FSlateIcon(FInsightsStyle::Get().GetStyleSetName(), "Icons.FindLast")
+	);
+
+	MenuBuilder.AddMenuEntry
+	(
 		FTimersViewCommands::Get().Command_FindMaxInstanceInSelection,
 		NAME_None,
 		TAttribute<FText>(),
@@ -1108,6 +1315,49 @@ void STimersView::TreeView_FindMenu(FMenuBuilder& MenuBuilder)
 		TAttribute<FText>(),
 		FSlateIcon(FAppStyle::Get().GetStyleSetName(), "Icons.FindMinInstance")
 	);
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+void STimersView::TreeView_BuildSettingsMenu(FMenuBuilder& MenuBuilder)
+{
+	MenuBuilder.SetSearchable(false);
+
+	MenuBuilder.BeginSection("Settings");
+	{
+		MenuBuilder.AddEditableText
+		(
+			LOCTEXT("ThreadsAggregation", "Number of Threads"),
+			LOCTEXT("ThreadsAggregation_Tooltip",
+				"Number of threads being used for Aggregation.\n"
+				"Using higher values may cause systems to freeze.\n"
+				"This value is persistent to the UnrealInsightsSettings.ini file."),
+			FSlateIcon(),
+			TAttribute<FText>::Create(TAttribute<FText>::FGetter::CreateRaw(this, &STimersView::GetThreadRatio)),
+			FOnTextCommitted::CreateLambda([this](const FText& NewValue, ETextCommit::Type)
+			{
+				double Ratio = FCString::Atof(*NewValue.ToString());
+				OnThreadRatioCommited(Ratio);
+			})
+		);
+
+		FUIAction Action_SetSourceFilesSearchPath
+		(
+			FExecuteAction::CreateSP(this, &STimersView::SetSourceFileSearchPaths_Execute),
+			FCanExecuteAction::CreateLambda([]() { return true; })
+		);
+
+		MenuBuilder.AddMenuEntry
+		(
+			LOCTEXT("SetSourceFilesSearchPath_Fmt", "Source File Path"),
+			TAttribute<FText>::CreateSP(this, &STimersView::SetSourceFileSearchPaths_GetTooltip),
+			FSlateIcon(),
+			Action_SetSourceFilesSearchPath,
+			NAME_None,
+			EUserInterfaceActionType::Button
+		);
+	}
+	MenuBuilder.EndSection();
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -1411,9 +1661,7 @@ void STimersView::ApplyFiltering()
 		GroupPtr->ResetAggregatedStats();
 
 		constexpr double NanTimeValue = std::numeric_limits<double>::quiet_NaN();
-		AggregatedStats.AverageInclusiveTime = NanTimeValue;
 		AggregatedStats.MedianInclusiveTime = NanTimeValue;
-		AggregatedStats.AverageExclusiveTime = NanTimeValue;
 		AggregatedStats.MedianExclusiveTime = NanTimeValue;
 
 		const TArray<FBaseTreeNodePtr>& GroupChildren = GroupPtr->GetFilteredChildren();
@@ -1426,6 +1674,9 @@ void STimersView::ApplyFiltering()
 			if (NodeAggregatedStats.InstanceCount > 0)
 			{
 				AggregatedStats.InstanceCount += NodeAggregatedStats.InstanceCount;
+				AggregatedStats.AverageInstanceCount += NodeAggregatedStats.AverageInstanceCount;
+				AggregatedStats.AverageInclusiveTime += NodeAggregatedStats.AverageInclusiveTime;
+				AggregatedStats.AverageExclusiveTime += NodeAggregatedStats.AverageExclusiveTime;
 				AggregatedStats.TotalInclusiveTime += NodeAggregatedStats.TotalInclusiveTime;
 				AggregatedStats.MinInclusiveTime = FMath::Min(AggregatedStats.MinInclusiveTime, NodeAggregatedStats.MinInclusiveTime);
 				AggregatedStats.MaxInclusiveTime = FMath::Max(AggregatedStats.MaxInclusiveTime, NodeAggregatedStats.MaxInclusiveTime);
@@ -1460,6 +1711,11 @@ void STimersView::HandleItemToStringArray(const FTimerNodePtr& FTimerNodePtr, TA
 TSharedRef<SWidget> STimersView::GetToggleButtonForTimerType(const ETimerNodeType NodeType)
 {
 	return SNew(SCheckBox)
+		.Visibility_Lambda([this, NodeType]()
+			{
+				return static_cast<uint32>(NodeType) < static_cast<uint32>(ETimerNodeType::InvalidOrMax) &&
+					bTimerTypeIsEnabled[static_cast<uint32>(NodeType)] ? EVisibility::Visible : EVisibility::Collapsed;
+			})
 		.Style(FAppStyle::Get(), "ToggleButtonCheckbox")
 		.Padding(FMargin(4.0f, 2.0f, 4.0f, 2.0f))
 		.HAlign(HAlign_Center)
@@ -1680,6 +1936,56 @@ void STimersView::SearchBox_OnTextChanged(const FText& InFilterText)
 	TextFilter->SetRawFilterText(InFilterText);
 	SearchBox->SetError(TextFilter->GetFilterErrorText());
 	ApplyFiltering();
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+// Aggregation Performance
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+double STimersView::GetMinimumThreadRatio() const
+{
+	return 1.0f / (double)GThreadPool->GetNumThreads();
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+FText STimersView::GetThreadRatio() const
+{
+	if (Session.IsValid())
+	{
+		const TraceServices::ITimingProfilerProvider* TimingProfilerProvider = TraceServices::ReadTimingProfilerProvider(*Session.Get());
+		if (TimingProfilerProvider)
+		{
+			TraceServices::FAnalysisSessionReadScope SessionReadScope(*Session.Get());
+
+			return FText::AsNumber((int)(TimingProfilerProvider->GetRatioOfThreadsToUse() * GThreadPool->GetNumThreads()));
+		}
+	}
+	return FText::AsNumber((int)(0.75 * GThreadPool->GetNumThreads()));
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+void STimersView::OnThreadRatioCommited(double InNewValue)
+{
+	double ClampedNewValue = FMath::Clamp(
+		InNewValue / GThreadPool->GetNumThreads(),
+		GetMinimumThreadRatio(),
+		1.0);
+
+	if (Session.IsValid())
+	{
+		TraceServices::IAnalysisSession& EditableSession = *const_cast<TraceServices::IAnalysisSession*>(Session.Get());
+		TraceServices::IEditableTimingProfilerProvider* TimingProfilerProvider = TraceServices::EditTimingProfilerProvider(EditableSession);
+		if (TimingProfilerProvider)
+		{
+			TraceServices::FAnalysisSessionEditScope SessionEditScope(EditableSession);
+			TimingProfilerProvider->SetRatioOfThreadsToUse(ClampedNewValue);
+		}
+	}
+
+	FInsightsSettings& Settings = FInsightsManager::Get()->GetSettings();
+	Settings.SetAndSaveThreadRatio(ClampedNewValue);
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -2441,6 +2747,42 @@ void STimersView::Tick(const FGeometry& AllottedGeometry, const double InCurrent
 	}
 
 	Aggregator->Tick(Session, InCurrentTime, InDeltaTime, [this]() { FinishAggregation(); });
+
+	if (Session.IsValid())
+	{
+		if (const TraceServices::ITimingProfilerProvider* TimingProfilerProvider = TraceServices::ReadTimingProfilerProvider(*Session.Get()))
+		{
+			TraceServices::FAnalysisSessionReadScope SessionReadScope(*Session.Get());
+
+			bTimerTypeIsEnabled[static_cast<int>(ETimerNodeType::GpuScope)] = TimingProfilerProvider->HasGpuTiming();
+			bTimerTypeIsEnabled[static_cast<int>(ETimerNodeType::VerseSampling)] = TimingProfilerProvider->HasVerseTiming();
+			bTimerTypeIsEnabled[static_cast<int>(ETimerNodeType::CpuScope)] = TimingProfilerProvider->HasCpuTiming();
+		}
+		else
+		{
+			bTimerTypeIsEnabled[static_cast<int>(ETimerNodeType::GpuScope)] = false;
+			bTimerTypeIsEnabled[static_cast<int>(ETimerNodeType::VerseSampling)] = false;
+			bTimerTypeIsEnabled[static_cast<int>(ETimerNodeType::CpuScope)] = false;
+		}
+
+		if (const TraceServices::IStackSamplesProvider* StackSamplesProvider = TraceServices::ReadStackSamplesProvider(*Session.Get()))
+		{
+			TraceServices::FProviderReadScopeLock _(*StackSamplesProvider);
+
+			bTimerTypeIsEnabled[static_cast<int>(ETimerNodeType::CpuSampling)] = (StackSamplesProvider->GetTimelineCount() > 0);
+		}
+		else
+		{
+			bTimerTypeIsEnabled[static_cast<int>(ETimerNodeType::CpuSampling)] = false;
+		}
+	}
+	else
+	{
+		bTimerTypeIsEnabled[static_cast<int>(ETimerNodeType::GpuScope)] = false;
+		bTimerTypeIsEnabled[static_cast<int>(ETimerNodeType::VerseSampling)] = false;
+		bTimerTypeIsEnabled[static_cast<int>(ETimerNodeType::CpuScope)] = false;
+		bTimerTypeIsEnabled[static_cast<int>(ETimerNodeType::CpuSampling)] = false;
+	}
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -2483,9 +2825,12 @@ void STimersView::RebuildTree(bool bResync)
 			{
 				const TraceServices::FTimingProfilerTimer& Timer = *(TimerReader->GetTimer(TimerIndex));
 				ensure(Timer.Id == TimerIndex);
-				const ETimerNodeType Type = Timer.IsGpuTimer ?	 ETimerNodeType::GpuScope :
-											Timer.IsVerseTimer ? ETimerNodeType::VerseScope :
-																 ETimerNodeType::CpuScope;
+				const ETimerNodeType Type =
+					Timer.Type == TraceServices::ETimingProfilerTimerType::GpuScope ? ETimerNodeType::GpuScope :
+					Timer.Type == TraceServices::ETimingProfilerTimerType::VerseSampling ? ETimerNodeType::VerseSampling :
+					Timer.Type == TraceServices::ETimingProfilerTimerType::CpuScope ? ETimerNodeType::CpuScope :
+					Timer.Type == TraceServices::ETimingProfilerTimerType::CpuSampling ? ETimerNodeType::CpuSampling :
+					ETimerNodeType::InvalidOrMax;
 				FTimerNodePtr TimerNodePtr = MakeShared<FTimerNode>(Timer.Id, Timer.Name, Type, false);
 				TimerNodePtr->SetDefaultSortOrder(TimerIndex + 1);
 
@@ -2493,6 +2838,13 @@ void STimersView::RebuildTree(bool bResync)
 					(FrameTrack.IsValid() && FrameTrack->HasAnySeriesForTimer(Timer.Id)) ||
 					(GraphTrack.IsValid() && GraphTrack->HasAnySeriesForTimer(Timer.Id));
 				TimerNodePtr->SetAddedToGraphsFlag(bIsTimerAddedToGraphs);
+
+				FLinearColor ColorOverride;
+				TSharedPtr<STimingProfilerWindow> ProfilerWindow = FTimingProfilerManager::Get()->GetProfilerWindow();
+				if (ProfilerWindow.IsValid() && ProfilerWindow->GetTimerColor(Timer.Id, ColorOverride))
+				{
+					TimerNodePtr->SetColor(ColorOverride);
+				}
 
 				TimerNodes.Add(TimerNodePtr);
 			}
@@ -3391,16 +3743,150 @@ void STimersView::OpenSourceFileInIDE(FTimerNodePtr InNode) const
 		return;
 	}
 
+	FString Path;
 	ISourceCodeAccessModule& SourceCodeAccessModule = FModuleManager::LoadModuleChecked<ISourceCodeAccessModule>("SourceCodeAccess");
-	if (FPaths::FileExists(File))
+	if (FInsightsManager::Get()->GetSourceFilePathHelper().GetUsableFilePath(File, Path))
 	{
 		ISourceCodeAccessor& SourceCodeAccessor = SourceCodeAccessModule.GetAccessor();
-		SourceCodeAccessor.OpenFileAtLine(File, Line);
+		SourceCodeAccessor.OpenFileAtLine(Path, Line);
 	}
 	else
 	{
-		SourceCodeAccessModule.OnOpenFileFailed().Broadcast(File);
+		SourceCodeAccessModule.OnOpenFileFailed().Broadcast(Path);
 	}
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+// Generate and Edit Colors
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+bool STimersView::ContextMenu_GenerateNewColor_CanExecute() const
+{
+	return AreSelectedTimerNodesValid();
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+void STimersView::ContextMenu_GenerateNewColor_Execute() const
+{
+	const TArray<FTimerNodePtr> SelectedNodes = TreeView->GetSelectedItems();
+	for (const FTimerNodePtr& SelectedNode : SelectedNodes)
+	{
+		if (SelectedNode->Is<FTimerNode>())
+		{
+			FTimerNode& TimerNode = SelectedNode->As<FTimerNode>();
+			SetRandomColorToNode(TimerNode);
+		}
+	}
+};
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+void STimersView::SetColorToNode(FTimerNode& TimerNode, FLinearColor CustomColor) const
+{
+	TimerNode.SetColor(CustomColor);
+	if (FTimingProfilerManager::Get().IsValid())
+	{
+		TSharedPtr<STimingProfilerWindow> ProfilerWindow = FTimingProfilerManager::Get()->GetProfilerWindow();
+		if (ProfilerWindow.IsValid())
+		{
+			ProfilerWindow->SetTimerColor(TimerNode.GetTimerId(), CustomColor);
+		}
+	}
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+void STimersView::SetRandomColorToNode(FTimerNode& TimerNode) const
+{
+	uint64 Time = FPlatformTime::Cycles64();
+	uint32 Hash = (Time & 0xFFFFFFFF) ^ (Time >> 32);
+	Hash = ((Hash << 5) + Hash) * 0xfb23618f;
+
+	const uint8 H = Hash & 0xFF;
+	const uint8 S = 128 + ((Hash >> 8) & 0x7F);
+	const uint8 V = 128 + ((Hash >> 16) & 0x7F);
+	FLinearColor CustomColor = FLinearColor::MakeFromHSV8(H, S, V);
+	CustomColor.A = 1.0f;
+
+	TimerNode.SetColor(CustomColor);
+	if (FTimingProfilerManager::Get().IsValid())
+	{
+		TSharedPtr<STimingProfilerWindow> ProfilerWindow = FTimingProfilerManager::Get()->GetProfilerWindow();
+		if (ProfilerWindow.IsValid())
+		{
+			ProfilerWindow->SetTimerColor(TimerNode.GetTimerId(), CustomColor);
+		}
+	}
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+bool STimersView::ContextMenu_EditColor_CanExecute() const
+{
+	return AreSelectedTimerNodesValid();
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+void STimersView::ContextMenu_EditColor_Execute()
+{
+	EditableColorValue = FLinearColor(0.5f, 0.5f, 0.5f, 1.0f);
+	const TArray<FTimerNodePtr> SelectedNodes = TreeView->GetSelectedItems();
+	for (const FTimerNodePtr& SelectedNode : SelectedNodes)
+	{
+		if (SelectedNode->Is<FTimerNode>())
+		{
+			FTimerNode& TimerNode = SelectedNode->As<FTimerNode>();
+			EditableColorValue = TimerNode.GetColor();
+			break;
+		}
+	}
+
+	FColorPickerArgs PickerArgs;
+	{
+		PickerArgs.bUseAlpha = true;
+		PickerArgs.bOnlyRefreshOnMouseUp = false;
+		PickerArgs.bOnlyRefreshOnOk = false;
+		PickerArgs.bExpandAdvancedSection = false;
+		PickerArgs.OnColorCommitted = FOnLinearColorValueChanged::CreateSP(this, &STimersView::SetEditableColor);
+		PickerArgs.OnColorPickerCancelled = FOnColorPickerCancelled::CreateSP(this, &STimersView::ColorPickerCancelled);
+		PickerArgs.InitialColor = EditableColorValue;
+		PickerArgs.ParentWidget = SharedThis(this);
+	}
+
+	OpenColorPicker(PickerArgs);
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+FLinearColor STimersView::GetEditableColor() const
+{
+	return EditableColorValue;
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+void STimersView::SetEditableColor(FLinearColor NewColor)
+{
+	EditableColorValue = NewColor;
+
+	const TArray<FTimerNodePtr> SelectedNodes = TreeView->GetSelectedItems();
+	for (const FTimerNodePtr& SelectedNode : SelectedNodes)
+	{
+		if (SelectedNode->Is<FTimerNode>())
+		{
+			FTimerNode& TimerNode = SelectedNode->As<FTimerNode>();
+			SetColorToNode(TimerNode, EditableColorValue);
+		}
+	}
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+void STimersView::ColorPickerCancelled(FLinearColor OriginalColor)
+{
+	SetEditableColor(OriginalColor);
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -3415,7 +3901,7 @@ bool STimersView::ContextMenu_FindInstance_CanExecute() const
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
-void STimersView::ContextMenu_FindInstance_Execute(bool bFindMax) const
+void STimersView::ContextMenu_FindInstance_Execute(ESelectEventType EventType) const
 {
 	FTimerNodePtr SelectedNode = GetSingleSelectedTimerNode();
 	if (!SelectedNode.IsValid())
@@ -3429,8 +3915,7 @@ void STimersView::ContextMenu_FindInstance_Execute(bool bFindMax) const
 		return;
 	}
 
-	ESelectEventType Type = bFindMax ? ESelectEventType::Max : ESelectEventType::Min;
-	TimingView->SelectEventInstance(SelectedNode->GetTimerId(), Type, false);
+	TimingView->SelectEventInstance(SelectedNode->GetTimerId(), EventType, false);
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -3454,7 +3939,7 @@ bool STimersView::ContextMenu_FindInstanceInSelection_CanExecute() const
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
-void STimersView::ContextMenu_FindInstanceInSelection_Execute(bool bFindMax) const
+void STimersView::ContextMenu_FindInstanceInSelection_Execute(ESelectEventType EventType) const
 {
 	FTimerNodePtr SelectedNode = GetSingleSelectedTimerNode();
 	if (!SelectedNode.IsValid() || SelectedNode->GetType() == ETimerNodeType::Group)
@@ -3468,8 +3953,7 @@ void STimersView::ContextMenu_FindInstanceInSelection_Execute(bool bFindMax) con
 		return;
 	}
 
-	ESelectEventType Type = bFindMax ? ESelectEventType::Max : ESelectEventType::Min;
-	TimingView->SelectEventInstance(SelectedNode->GetTimerId(), Type, true);
+	TimingView->SelectEventInstance(SelectedNode->GetTimerId(), EventType, true);
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -3519,9 +4003,10 @@ void STimersView::SaveSettings()
 
 	Settings.SetTimersViewMode(static_cast<int32>(ModeFrameType));
 	Settings.SetTimersViewGroupingMode(static_cast<int32>(GroupingMode));
-	Settings.SetTimersViewShowGpuEvents(static_cast<int32>(bTimerTypeIsVisible[static_cast<int32>(ETimerNodeType::GpuScope)]));
-	Settings.SetTimersViewShowVerseEvents(static_cast<int32>(bTimerTypeIsVisible[static_cast<int32>(ETimerNodeType::VerseScope)]));
-	Settings.SetTimersViewShowCpuEvents(static_cast<int32>(bTimerTypeIsVisible[static_cast<int32>(ETimerNodeType::CpuScope)]));
+	Settings.SetTimersViewShowGpuTimers(static_cast<int32>(bTimerTypeIsVisible[static_cast<int32>(ETimerNodeType::GpuScope)]));
+	Settings.SetTimersViewShowVerseSamplingTimers(static_cast<int32>(bTimerTypeIsVisible[static_cast<int32>(ETimerNodeType::VerseSampling)]));
+	Settings.SetTimersViewShowCpuTimers(static_cast<int32>(bTimerTypeIsVisible[static_cast<int32>(ETimerNodeType::CpuScope)]));
+	Settings.SetTimersViewShowCpuSamplingTimers(static_cast<int32>(bTimerTypeIsVisible[static_cast<int32>(ETimerNodeType::CpuSampling)]));
 	Settings.SetTimersViewShowZeroCountTimers(!bFilterOutZeroCountTimers);
 
 	Settings.SaveToConfig();
@@ -3575,9 +4060,10 @@ void STimersView::LoadSettings()
 
 	ModeFrameType = static_cast<ETraceFrameType>(Settings.GetTimersViewMode());
 	GroupingMode = static_cast<ETimerGroupingMode>(Settings.GetTimersViewGroupingMode());
-	bTimerTypeIsVisible[static_cast<int32>(ETimerNodeType::GpuScope)] = Settings.GetTimersViewShowGpuEvents();
-	bTimerTypeIsVisible[static_cast<int32>(ETimerNodeType::VerseScope)] = Settings.GetTimersViewShowVerseEvents();
-	bTimerTypeIsVisible[static_cast<int32>(ETimerNodeType::CpuScope)] = Settings.GetTimersViewShowCpuEvents();
+	bTimerTypeIsVisible[static_cast<int32>(ETimerNodeType::GpuScope)] = Settings.GetTimersViewShowGpuTimers();
+	bTimerTypeIsVisible[static_cast<int32>(ETimerNodeType::VerseSampling)] = Settings.GetTimersViewShowVerseSamplingTimers();
+	bTimerTypeIsVisible[static_cast<int32>(ETimerNodeType::CpuScope)] = Settings.GetTimersViewShowCpuTimers();
+	bTimerTypeIsVisible[static_cast<int32>(ETimerNodeType::CpuSampling)] = Settings.GetTimersViewShowCpuSamplingTimers();
 	bFilterOutZeroCountTimers = !Settings.GetTimersViewShowZeroCountTimers();
 
 	LoadVisibleColumnsSettings();
@@ -3620,6 +4106,54 @@ TSharedPtr<STimingView> STimersView::GetTimingView() const
 FReply STimersView::OnKeyDown(const FGeometry& MyGeometry, const FKeyEvent& InKeyEvent)
 {
 	return CommandList->ProcessCommandBindings(InKeyEvent) == true ? FReply::Handled() : FReply::Unhandled();
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+bool STimersView::AreSelectedTimerNodesValid() const
+{
+	const TArray<FTimerNodePtr> SelectedNodes = TreeView->GetSelectedItems();
+	for (const FTimerNodePtr& SelectedNode : SelectedNodes)
+	{
+		if (!SelectedNode.IsValid())
+		{
+			return false;
+		}
+	}
+	return true;
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+FText STimersView::SetSourceFileSearchPaths_GetTooltip() const
+{
+	const FString& CurrentPath = FInsightsManager::Get()->GetSourceFilePathHelper().GetLocalRootDirectoryPath();
+	return FText::Format(LOCTEXT("CurrentPathFmt", "Current path: {0}"), CurrentPath.Len() > 0 ? FText::FromString(CurrentPath) : LOCTEXT("None", "None"));
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+void STimersView::SetSourceFileSearchPaths_Execute()
+{
+	if (IDesktopPlatform* DesktopPlatform = FDesktopPlatformModule::Get())
+	{
+		bool bHasSelected = false;
+		FString SelectedPath;
+		const FString& CurrentPath = FInsightsManager::Get()->GetSourceFilePathHelper().GetLocalRootDirectoryPath();
+		const FString Title = LOCTEXT("SetSourceFileSeachPaths", "Select repository root folder...").ToString();
+
+		bHasSelected = DesktopPlatform->OpenDirectoryDialog(
+			FSlateApplication::Get().FindBestParentWindowHandleForDialogs(AsShared()),
+			Title,
+			CurrentPath,
+			SelectedPath
+		);
+
+		if (bHasSelected)
+		{
+			FInsightsManager::Get()->GetSourceFilePathHelper().SetUserDefinedPath(SelectedPath);
+		}
+	}
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////

@@ -4,74 +4,176 @@
 #if WITH_VERSE_VM || defined(__INTELLISENSE__)
 
 #include "VerseVM/Inline/VVMNativeStructInline.h"
+#include "VerseVM/Inline/VVMShapeInline.h"
 #include "VerseVM/Inline/VVMVerseClassInline.h"
 #include "VerseVM/VVMNativeConstructorWrapper.h"
 #include "VerseVM/VVMUniqueString.h"
 
 namespace Verse
 {
-inline void VNativeConstructorWrapper::MarkFieldAsInitialized(FAllocationContext Context, VUniqueString& FieldName)
+
+inline bool VNativeConstructorWrapper::CreateFieldCached(FAllocationContext Context, FCreateFieldCacheCase Cache)
 {
-	// We use `GlobalFalse` here to mean "initialized" since `VMap` requires that the value cannot be an uninitialized `VValue`.
-	FieldsInitialized->Add(Context, FieldName, GlobalFalse());
-
-	/*
-	  For the case of a native Verse class that has default values:
-	  ```
-	  c := class { X:int = 5 }
-	  O := c{ X := 10}
-	  ```
-
-	  If this is a native object, the object might already have a value for the field `X`, because
-	  during archetype instantiation, the `UVerseClass` CDO created will get the `5` default value in the entry for its shape,
-	  and the object created from the CDO will thus get that `5` value in its data. When we attempt to unify `10` with
-	  `X` after that, it would fail since the object already has that value.
-
-	  We don't want to modify the CDO since that should have its default values for other purposes (e.g. in-editor `@editable`s),
-	  so here we just reset the value in the object to a placeholder, so that the unify instruction right after will work.
-	 */
-	if (VNativeStruct* NativeStruct = WrappedObject().DynamicCast<VNativeStruct>())
+	bool bNewField = EmergentTypeOffset != Cache.NextEmergentTypeOffset;
+	switch (Cache.Kind)
 	{
-		VEmergentType* EmergentType = NativeStruct->GetEmergentType();
-		if (VShape* Shape = EmergentType->Shape.Get())
+		case FCreateFieldCacheCase::EKind::NativeStruct:
 		{
-			const VShape::VEntry* Field = Shape->GetField(FieldName);
-			if (Field->Type == EFieldType::FVerseProperty)
+			VNativeStruct& NativeStruct = WrappedObject().template StaticCast<VNativeStruct>();
+			VShape* Shape = NativeStruct.GetEmergentType()->Shape.Get();
+			const VShape::VEntry& Field = Shape->GetField(Cache.FieldIndex);
+			if (bNewField)
 			{
-				Field->UProperty->ContainerPtrToValuePtr<VRestValue>(NativeStruct->GetData(*EmergentType->CppClassInfo))->Reset(0);
+				SetEmergentType(Context, FHeap::EmergentTypeOffsetToPtr(Cache.NextEmergentTypeOffset));
+				if (Field.IsProperty())
+				{
+					void* Data = NativeStruct.GetData(*NativeStruct.GetEmergentType()->CppClassInfo);
+					Field.UProperty->InitializeValue_InContainer(Data);
+					if (Field.Type == EFieldType::FVerseProperty)
+					{
+						Field.UProperty->ContainerPtrToValuePtr<VRestValue>(Data)->Reset(0);
+					}
+				}
 			}
+			break;
 		}
-		else
+		case FCreateFieldCacheCase::EKind::UObject:
 		{
-			V_DIE("Cannot initialize a field of an imported struct");
+			UObject* UEObject = WrappedObject().ExtractUObject();
+			UVerseClass* VerseClass = Cast<UVerseClass>(UEObject->GetClass());
+			VShape& Shape = VerseClass->Shape.Get(Context).StaticCast<VShape>();
+			const VShape::VEntry& Field = Shape.GetField(Cache.FieldIndex);
+			if (bNewField)
+			{
+				SetEmergentType(Context, FHeap::EmergentTypeOffsetToPtr(Cache.NextEmergentTypeOffset));
+				if (Field.IsProperty())
+				{
+					Field.UProperty->InitializeValue_InContainer(UEObject);
+					if (Field.Type == EFieldType::FVerseProperty)
+					{
+						Field.UProperty->ContainerPtrToValuePtr<VRestValue>(UEObject)->Reset(0);
+					}
+				}
+			}
+			break;
+		}
+	}
+	return bNewField;
+}
+
+inline bool VNativeConstructorWrapper::CreateField(FAllocationContext Context, VUniqueString& FieldName, FCreateFieldCacheCase* OutCacheCase)
+{
+	if (VNativeStruct* NativeStruct = WrappedObject().template DynamicCast<VNativeStruct>())
+	{
+		if (VShape* Shape = NativeStruct->GetEmergentType()->Shape.Get())
+		{
+			FSetElementId FieldIndex = Shape->Fields.FindId({Context, FieldName});
+			const VShape::VEntry& Field = Shape->Fields.Get(FieldIndex).Value;
+			if (Field.IsProperty() || Field.IsAccessor())
+			{
+				if (IsFieldCreated(FieldIndex.AsInteger()))
+				{
+					if (OutCacheCase)
+					{
+						OutCacheCase->Kind = FCreateFieldCacheCase::EKind::NativeStruct;
+						OutCacheCase->FieldIndex = FieldIndex.AsInteger();
+						OutCacheCase->NextEmergentTypeOffset = FHeap::EmergentTypePtrToOffset(GetEmergentType());
+					}
+					return false;
+				}
+				VEmergentType* NewType = GetEmergentType()->MarkFieldAsCreated(Context, FieldIndex.AsInteger());
+				SetEmergentType(Context, NewType);
+				if (OutCacheCase)
+				{
+					OutCacheCase->Kind = FCreateFieldCacheCase::EKind::NativeStruct;
+					OutCacheCase->FieldIndex = FieldIndex.AsInteger();
+					OutCacheCase->NextEmergentTypeOffset = FHeap::EmergentTypePtrToOffset(NewType);
+				}
+
+				if (Field.IsProperty())
+				{
+					void* Data = NativeStruct->GetData(*NativeStruct->GetEmergentType()->CppClassInfo);
+					Field.UProperty->InitializeValue_InContainer(Data);
+					if (Field.Type == EFieldType::FVerseProperty)
+					{
+						Field.UProperty->ContainerPtrToValuePtr<VRestValue>(Data)->Reset(0);
+					}
+				}
+				return true;
+			}
 		}
 	}
 	else if (UObject* UEObject = WrappedObject().ExtractUObject(); UEObject)
 	{
 		if (UVerseClass* VerseClass = Cast<UVerseClass>(UEObject->GetClass()))
 		{
-			const VShape::VEntry* Field = VerseClass->Shape.Get()->GetField(FieldName);
-			if (Field->Type == EFieldType::FVerseProperty)
+			VShape& Shape = VerseClass->Shape.Get(Context).StaticCast<VShape>();
+			FSetElementId FieldIndex = Shape.Fields.FindId({Context, FieldName});
+			const VShape::VEntry& Field = Shape.Fields.Get(FieldIndex).Value;
+			if (Field.IsProperty() || Field.IsAccessor())
 			{
-				Field->UProperty->ContainerPtrToValuePtr<VRestValue>(UEObject)->Reset(0);
+				if (IsFieldCreated(FieldIndex.AsInteger()))
+				{
+					if (OutCacheCase)
+					{
+						OutCacheCase->Kind = FCreateFieldCacheCase::EKind::UObject;
+						OutCacheCase->FieldIndex = FieldIndex.AsInteger();
+						OutCacheCase->NextEmergentTypeOffset = FHeap::EmergentTypePtrToOffset(GetEmergentType());
+					}
+					return false;
+				}
+				VEmergentType* NewType = GetEmergentType()->MarkFieldAsCreated(Context, FieldIndex.AsInteger());
+				SetEmergentType(Context, NewType);
+				if (OutCacheCase)
+				{
+					OutCacheCase->Kind = FCreateFieldCacheCase::EKind::UObject;
+					OutCacheCase->FieldIndex = FieldIndex.AsInteger();
+					OutCacheCase->NextEmergentTypeOffset = FHeap::EmergentTypePtrToOffset(NewType);
+				}
+
+				if (Field.IsProperty())
+				{
+					Field.UProperty->InitializeValue_InContainer(UEObject);
+					if (Field.Type == EFieldType::FVerseProperty)
+					{
+						Field.UProperty->ContainerPtrToValuePtr<VRestValue>(UEObject)->Reset(0);
+					}
+				}
+				return true;
 			}
 		}
-		else
-		{
-			V_DIE("Cannot initialize a field of an imported class");
-		}
 	}
+	V_DIE("Could not create field for imported class/struct!");
+	return false;
 }
 
-inline bool VNativeConstructorWrapper::CreateField(FAllocationContext Context, VUniqueString& FieldName)
+inline int32 VNativeConstructorWrapper::GetFieldIndex(FAllocationContext Context, VUniqueString& FieldName)
 {
-	VValue Entry = FieldsInitialized->Find(Context, FieldName);
-	if (Entry.IsUninitialized())
+	if (VNativeStruct* NativeStruct = WrappedObject().DynamicCast<VNativeStruct>())
 	{
-		MarkFieldAsInitialized(Context, FieldName);
-		return true;
+		VEmergentType* EmergentType = NativeStruct->GetEmergentType();
+		if (VShape* Shape = EmergentType->Shape.Get())
+		{
+			const VShape::VEntry* Field = Shape->GetField(FieldName);
+			if (Field->IsProperty() || Field->IsAccessor())
+			{
+				return Shape->GetFieldIndex(Context, FieldName);
+			}
+		}
 	}
-	return false;
+	else if (UObject* UEObject = WrappedObject().ExtractUObject(); UEObject)
+	{
+		if (UVerseClass* VerseClass = Cast<UVerseClass>(UEObject->GetClass()))
+		{
+			VShape& Shape = VerseClass->Shape.Get(Context).StaticCast<VShape>();
+			const VShape::VEntry* Field = Shape.GetField(FieldName);
+			if (Field->IsProperty() || Field->IsAccessor())
+			{
+				return Shape.GetFieldIndex(Context, FieldName);
+			}
+		}
+	}
+	return -1;
 }
 
 inline VValue VNativeConstructorWrapper::WrappedObject() const

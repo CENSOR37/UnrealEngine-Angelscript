@@ -27,6 +27,8 @@ namespace Chaos
 	class IResimCacheBase;
 	class FEvolutionResimCache;
 
+	CHAOS_API extern int32 AccelerationStructureUseDynamicTree;
+
 	namespace CVars
 	{
 		CHAOS_API extern FRealSingle HackMaxAngularVelocity;
@@ -76,6 +78,12 @@ namespace Chaos
 			const TArray<ISimCallbackObject*>* InCollisionModifiers = nullptr,
 			bool InIsSingleThreaded = false);
 		CHAOS_API ~FPBDRigidsEvolutionGBF();
+
+		virtual void SetName(const FString& InName)
+		{ 
+			FPBDRigidsEvolutionBase::SetName(InName);
+			CollisionConstraints.SetName(EvolutionName);
+		}
 
 		void SetPreIntegrateCallback(const FPBDRigidsEvolutionCallback& Cb)
 		{
@@ -188,7 +196,7 @@ namespace Chaos
 		CHAOS_API void ApplyParticleTransformCorrectionDelta(FGeometryParticleHandle* InParticle, const FVec3& InPosDelta, const FVec3& InRotDelta, const bool bApplyToConnectedBodies, const bool bInRecalculateFrictionOnConnectedBodies = true, const TArray<FParticleID>& ExcludeConnections = TArray<FParticleID>());
 
 		/*
-		 * [EXPERIMENTAL] Similar to SetParticleTransformCorrectionDelta, but supplied an absolute transform to jump to. This is used for snaps.
+		 * [EXPERIMENTAL] Similar to ApplyParticleTransformCorrectionDelta, but supplied an absolute transform to jump to. This is used for snaps.
 		 */
 		CHAOS_API void ApplyParticleTransformCorrection(FGeometryParticleHandle* InParticle, const FVec3& InPos, const FRotation3& InRot, const bool bApplyToConnectedBodies, const bool bInRecalculateFrictionOnConnectedBodies = true, const TArray<FParticleID>& ExcludeConnections = TArray<FParticleID>());
 
@@ -207,6 +215,15 @@ namespace Chaos
 		 */
 		CHAOS_API void SetParticleVelocities(FGeometryParticleHandle* InParticle, const FVec3& InV, const FVec3f& InW);
 
+		/**
+		 * User has changed particle dynamics
+		 */
+		CHAOS_API void SetParticleDynamics(FPBDRigidParticleHandle* Rigid, const FParticleDynamics& Dynamics);
+
+		/**
+		 * User has changed particle mass properties
+		 */
+		CHAOS_API void SetParticleMassProps(FPBDRigidParticleHandle* Rigid, const FParticleMassProps& MassProperties);
 
 		/**
 		 * Reload the particles cache for all particles where appropriate
@@ -246,6 +263,16 @@ namespace Chaos
 
 		FSpatialAccelerationBroadPhase& GetBroadPhase() { return BroadPhase; }
 
+		// Create a joint constraint connecting two particles
+		CHAOS_API FPBDJointConstraintHandle* CreateJointConstraint(const FParticlePair& InParticlePair, const FPBDJointSettings& InJointSettings);
+
+		// Destroy a joint constraint
+		CHAOS_API void DestroyJointConstraint(FPBDJointConstraintHandle* InJointHandle);
+
+		// Change the settings of a joint constraint.
+		// NOTE: May recreate the joint which would change the handle pointer. (Currently only when changing linear/non-linear solver type)
+		CHAOS_API FPBDJointConstraintHandle* SetJointConstraintSettings(FPBDJointConstraintHandle* InJointHandle, const FPBDJointSettings& InJointSettings);
+
 		CHAOS_API void TransferJointConstraintCollisions();
 
 		// Resets VSmooth value to something plausible based on external forces to prevent object from going back to sleep if it was just impulsed.
@@ -273,6 +300,9 @@ namespace Chaos
 		UE_DEPRECATED(5.4, "Use Integrate(Dt)")
 		void Integrate(const TParticleView& InParticles, FReal Dt) { Integrate(Dt); }
 
+		// Internal used only
+		UE_INTERNAL virtual void WaitIntegrationComplete() override;
+
 	protected:
 
 		CHAOS_API void AdvanceOneTimeStepImpl(const FReal Dt, const FSubStepInfo& SubStepInfo);
@@ -294,6 +324,9 @@ namespace Chaos
 		}
 
 		void UpdateCollisionSolverType();
+
+		template <typename LambdaType>
+		void DispatchKinematicTargetsTasks(int32 DispatchBatchIndex, int32 NumParticles, FReal Dt, FReal StepFraction, bool IsLastStep, LambdaType ReturnHandle);
 
 		FRigidClustering Clustering;
 
@@ -322,6 +355,9 @@ namespace Chaos
 		FCCDManager CCDManager;
 
 		bool bIsDeterministic;
+
+		// Used to track whether we have applied the latest Inertia Conditioning Cvars
+		int32 InertiaConditioningEpoch;
 
 #if CHAOS_EVOLUTION_COLLISION_TESTMODE
 		void TestModeResetCollisions();

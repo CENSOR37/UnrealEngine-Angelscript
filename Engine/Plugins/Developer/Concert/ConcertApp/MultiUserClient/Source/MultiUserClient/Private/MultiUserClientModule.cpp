@@ -752,6 +752,10 @@ public:
 				ConcertClient->DisconnectSession();
 			}
 		}
+		else if (ConcertClient->IsAutoConnecting())
+		{
+			ConcertClient->StopAutoConnect();
+		}
 
 		return true; // The client is disconnected.
 	}
@@ -932,7 +936,18 @@ private:
 
 	void GetPreConnectionTasks(const IConcertClient& InClient, TArray<TUniquePtr<IConcertClientConnectionTask>>& OutTasks)
 	{
-		OutTasks.Emplace(MakeUnique<FConcertClientConnectionSourceControlValidationTask>(InClient.GetConfiguration()));
+		const TCHAR* CommandLine = FCommandLine::Get();
+		bool bSkipSCChecks = FParse::Param(CommandLine, TEXT("-CONCERTSKIPSOURCECONTROLCHECKS"));
+		FParse::Bool(CommandLine, TEXT("-CONCERTSKIPSOURCECONTROLCHECKS="), bSkipSCChecks);
+
+		if (!bSkipSCChecks)
+		{
+			OutTasks.Emplace(MakeUnique<FConcertClientConnectionSourceControlValidationTask>(InClient.GetConfiguration()));
+		}
+		else
+		{
+			UE_LOG(LogConcert, Display, TEXT("Source control validation task was bypassed."));
+		}
 		OutTasks.Emplace(MakeUnique<FConcertClientConnectionDirtyPackagesValidationTask>(InClient.GetConfiguration()));
 	}
 
@@ -1181,9 +1196,15 @@ private:
 
 	void ShutdownConcertServer() override
 	{
-		FString ServerPath = GetConfiguredMultiUserServerExePathname();
-		ServerPath = FPaths::ConvertRelativePathToFull(ServerPath);
-		FPaths::NormalizeDirectoryName(ServerPath); // Need to have all slashes the same side.
+		auto GetCleanPath = [](EConcertServerType Type) -> FString
+		{
+			FString ServerPath = GetMultiUserServerExePathname(Type);
+			ServerPath = FPaths::ConvertRelativePathToFull(ServerPath);
+			FPaths::NormalizeDirectoryName(ServerPath);
+			return ServerPath;
+		};
+		const FString ConsoleServerPath = GetCleanPath(EConcertServerType::Console);
+		const FString SlateServerPath = GetCleanPath(EConcertServerType::Slate);
 
 		FPlatformProcess::FProcEnumerator ProcIter;
 		while (ProcIter.MoveNext())
@@ -1191,7 +1212,7 @@ private:
 			FPlatformProcess::FProcEnumInfo ProcInfo = ProcIter.GetCurrent();
 			FString Candidate = ProcInfo.GetFullPath();
 			FPaths::NormalizeDirectoryName(Candidate);
-			if (Candidate == ServerPath)
+			if (Candidate == ConsoleServerPath || Candidate == SlateServerPath)
 			{
 				MultiUserClientUtil::KillProcess(ProcInfo.GetPID());
 				// Continue -> Will close all servers instances.

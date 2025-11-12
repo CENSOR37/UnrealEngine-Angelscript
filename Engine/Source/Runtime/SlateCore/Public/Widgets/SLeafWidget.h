@@ -12,6 +12,12 @@ class FArrangedChildren;
 class FPaintArgs;
 class FSlateWindowElementList;
 
+template <>
+struct TWidgetTypeTraits<class SLeafWidget>
+{
+	static constexpr bool SupportsInvalidation() { return true; }
+};
+
 /**
  * Implements a leaf widget.
  *

@@ -189,6 +189,11 @@ void CExprEnumLiteral::VisitImmediates(SAstVisitor& Visitor) const
     Visitor.VisitImmediate("Enumerator", _Enumerator->AsCode());
 }
 
+const CDefinition* CExprEnumLiteral::IdentifierDefinition() const
+{
+    return _Enumerator->_EnclosingScope.ScopeAsDefinition();
+}
+
 //=======================================================================================
 // CExprDefinition Methods
 //=======================================================================================
@@ -310,7 +315,7 @@ CInterface const* CExprInterfaceType::GetInterface(const CSemanticProgram& Progr
 //=======================================================================================
 
 //---------------------------------------------------------------------------------------
-CExprIdentifierData::CExprIdentifierData(const CSemanticProgram& Program, const CDataDefinition& DataDefinition, TSPtr<CExpressionBase>&& Context, TSPtr<CExpressionBase>&& Qualifier )
+CExprIdentifierData::CExprIdentifierData(const CSemanticProgram& Program, const CDataDefinition& DataDefinition, TSPtr<CExpressionBase> Context, TSPtr<CExpressionBase>&& Qualifier )
     : CExprIdentifierBase(Move(Context), Move(Qualifier))
     , _DataDefinition(DataDefinition)
 {
@@ -325,26 +330,18 @@ const CTypeBase* CExprIdentifierData::GetResultType(const CSemanticProgram& Prog
     // wrapped in a reference if it has a context and the 
     // context is a reference type
 
-    if (Context())
+    if (!Context())
     {
-        const CTypeBase* ContextType = Context()->GetResultType(Program);
-        if (const CReferenceType* ReferenceType = ContextType->GetNormalType().AsNullable<CReferenceType>())
-        {
-            // Only allow forming a reference to a data member of a pure struct.
-            const CTypeBase* ReferenceValueType = ReferenceType->PositiveValueType();
-            if (const CClass* Class = ReferenceValueType->GetNormalType().AsNullable<CClass>())
-            {
-                if(Class->IsStruct() && Class->_ConstructorEffects == EffectSets::Computes)
-                {
-                    return &const_cast<CSemanticProgram&>(Program).GetOrCreateReferenceType(
-                        _DataDefinition._NegativeType,
-                        DataDefinitionPositiveValueType);
-                }
-            }
-        }
+        return DataDefinitionPositiveValueType;
     }
-
-    return DataDefinitionPositiveValueType;
+    const CTypeBase* ContextType = Context()->GetResultType(Program);
+    if (!ContextType->GetNormalType().IsA<CReferenceType>())
+    {
+        return DataDefinitionPositiveValueType;
+    }
+    return &const_cast<CSemanticProgram&>(Program).GetOrCreateReferenceType(
+        _DataDefinition._NegativeType,
+        DataDefinitionPositiveValueType);
 }
 
 
@@ -395,6 +392,7 @@ CExprIdentifierFunction::CExprIdentifierFunction(
     TArray<SInstantiatedTypeVariable> InstTypeVariables,
     const CTypeBase* ResultType,
     const CTypeBase* ConstructorNegativeReturnType,
+    const CCaptureScope* ConstructorCaptureScope,
     TSPtr<CExpressionBase>&& Context,
     TSPtr<CExpressionBase>&& Qualifier,
     bool bSuperQualified)
@@ -402,6 +400,7 @@ CExprIdentifierFunction::CExprIdentifierFunction(
     , _Function(Function)
     , _InstantiatedTypeVariables(Move(InstTypeVariables))
     , _ConstructorNegativeReturnType(ConstructorNegativeReturnType)
+    , _ConstructorCaptureScope(ConstructorCaptureScope)
     , _bSuperQualified(bSuperQualified)
 {
     if (ResultType)
@@ -698,6 +697,13 @@ const CExpressionBase*  CExprMapTypeFormer::FindFirstAsyncSubExpr(const CSemanti
 //=======================================================================================
 
 //---------------------------------------------------------------------------------------
+CUTF8String CExprSubtype::GetErrorDesc() const
+{
+    CUTF8String Result = GetConstraintTypeAsCString(_SubtypeConstraint, true);
+
+    return Result + "(..)";
+}
+
 const CTypeType& CExprSubtype::GetSubtypeType() const
 {
     ULANG_ASSERTF(_TypeType, "GetSubtypeType called on unanalyzed expression");
@@ -856,21 +862,33 @@ const CTypeBase* CExprPointerToReference::GetResultType(const CSemanticProgram& 
 {
     const CTypeBase* Result = Program.GetDefaultUnknownType();
 
-    if (Operand())
+    if (!Operand())
     {
-        const CTypeBase* OperandResultType = Operand()->GetResultType(Program);
-
-        if (const CPointerType* OperandPointerType = OperandResultType ? OperandResultType->GetNormalType().AsNullable<CPointerType>() : nullptr)
-        {
-            Result = &const_cast<CSemanticProgram&>(Program).GetOrCreateReferenceType(
-                OperandPointerType->NegativeValueType(),
-                OperandPointerType->PositiveValueType());
-        }
+        return Result;
     }
-
-    return Result;
+    const CTypeBase* OperandResultType = Operand()->GetResultType(Program);
+    if (!OperandResultType)
+    {
+        return Result;
+    }
+    const CPointerType* OperandPointerType = OperandResultType->GetNormalType().AsNullable<CPointerType>();
+    if (!OperandPointerType)
+    {
+        return Result;
+    }
+    const CTypeBase* NegativeValueType;
+    if (_bWritable)
+    {
+        NegativeValueType = OperandPointerType->NegativeValueType();
+    }
+    else
+    {
+        NegativeValueType = &Program._falseType;
+    }
+    return &const_cast<CSemanticProgram&>(Program).GetOrCreateReferenceType(
+        NegativeValueType,
+        OperandPointerType->PositiveValueType());
 }
-
 
 //=======================================================================================
 // CExprSet Methods
@@ -884,7 +902,11 @@ bool CExprSet::operator==(const CExpressionBase& Other) const
         return false;
     }
     const CExprSet& OtherSet = static_cast<const CExprSet&>(Other);
-    if (IsSubExprEqual(Operand(), OtherSet.Operand()))
+    if (_bIsLive != OtherSet._bIsLive)
+    {
+        return false;
+    }
+    if (!IsSubExprEqual(Operand(), OtherSet.Operand()))
     {
         return false;
     }
@@ -909,6 +931,11 @@ bool CExprNewPointer::operator==(const CExpressionBase& Other) const
         return false;
     }
 
+    if (_LiveScope != OtherNewPointer._LiveScope)
+    {
+        return false;
+    }
+
     if (_Value != OtherNewPointer._Value)
     {
         return false;
@@ -922,7 +949,7 @@ bool CExprNewPointer::operator==(const CExpressionBase& Other) const
 //=======================================================================================
 
 //---------------------------------------------------------------------------------------
-CExprReferenceToValue::CExprReferenceToValue(TSPtr<CExpressionBase>&& Operand)
+CExprReferenceToValue::CExprReferenceToValue(TSPtr<CExpressionBase> Operand)
     : CExprUnaryOp(Move(Operand))
 {}
 
@@ -1253,17 +1280,25 @@ bool CIrForBody::operator==(const CExpressionBase& Other) const
 //=======================================================================================
 
 //---------------------------------------------------------------------------------------
-CExprArchetypeInstantiation::CExprArchetypeInstantiation(TSRef<CExpressionBase>&& ClassAst, CExprMacroCall::CClause&& BodyAst, const CTypeBase* ResultType)
+CExprArchetypeInstantiation::CExprArchetypeInstantiation(TSRef<CExpressionBase>&& ClassAst, CExprMacroCall::CClause&& BodyAst, const CTypeBase* ResultType, const bool bIsDynamicConcreteType)
 : CExpressionBase(ResultType)
 , _ClassAst(Move(ClassAst))
 , _BodyAst(Move(BodyAst))
+, _bIsDynamicConcreteType(bIsDynamicConcreteType)
 {
-    ULANG_ASSERTF(ResultType->GetNormalType().IsA<CClass>(), "Expected result type to be a class");
+    ULANG_ASSERTF(ResultType->GetNormalType().IsA<CClass>() || ResultType->GetNormalType().IsA<CInterface>(), "Expected result type to be a class or interface");
 }
 
-const CClass* CExprArchetypeInstantiation::GetClass(const CSemanticProgram& Program) const
+const CNominalType* CExprArchetypeInstantiation::GetClassOrInterface(const CSemanticProgram& Program) const
 {
-    return &GetResultType(Program)->GetNormalType().AsChecked<CClass>();
+    const CTypeBase* ResultType = GetResultType(Program);
+
+    if (const CInterface* ResultInterface = ResultType->GetNormalType().AsNullable<CInterface>())
+    {
+        return ResultInterface;
+    }
+
+    return &ResultType->GetNormalType().AsChecked<CClass>();
 }
 
 bool CExprArchetypeInstantiation::operator==(const CExpressionBase& Other) const
@@ -1466,7 +1501,7 @@ CExprInterfaceDefinition::CExprInterfaceDefinition(CInterface& Interface, TArray
         ULANG_ASSERTF(_Interface.GetAstNode() == nullptr, "Expected reciprocal pairing with AST node");
         _Interface.SetAstNode(this);
     }
-    SetResultType(&Interface.GetProgram().GetOrCreateTypeType(Interface._NegativeInterface, &Interface, ERequiresCastable::No));
+    SetResultType(&Interface.GetProgram().GetOrCreateTypeType(Interface._NegativeInterface, &Interface));
 }
 
 //---------------------------------------------------------------------------------------
@@ -1513,7 +1548,7 @@ CExprClassDefinition::CExprClassDefinition(CClass& Class, TArray<TSRef<CExpressi
         ULANG_ASSERTF(_Class._Definition->GetAstNode() == nullptr, "Expected reciprocal pairing with AST node");
         _Class._Definition->SetAstNode(this);
     }
-    SetResultType(&Class.GetProgram().GetOrCreateTypeType(Class._NegativeClass, &Class, ERequiresCastable::No));
+    SetResultType(&Class.GetProgram().GetOrCreateTypeType(Class._NegativeClass, &Class));
 }
 
 //---------------------------------------------------------------------------------------
@@ -1822,7 +1857,31 @@ bool CExprVar::operator==(const CExpressionBase& Other) const
         return false;
     }
     const CExprVar& OtherVar = static_cast<const CExprVar&>(Other);
-    if (IsSubExprEqual(Operand(), OtherVar.Operand()))
+    if (_bIsLive != OtherVar._bIsLive)
+    {
+        return false;
+    }
+    if (!IsSubExprEqual(Operand(), OtherVar.Operand()))
+    {
+        return false;
+    }
+    return true;
+}
+
+
+//=======================================================================================
+// CExprLive Methods
+//=======================================================================================
+
+//---------------------------------------------------------------------------------------
+bool CExprLive::operator==(const CExpressionBase& Other) const
+{
+    if (Other.GetNodeType() != EAstNodeType::Definition_Live)
+    {
+        return false;
+    }
+    const CExprLive& OtherVar = static_cast<const CExprLive&>(Other);
+    if (!IsSubExprEqual(Operand(), OtherVar.Operand()))
     {
         return false;
     }
@@ -1909,8 +1968,18 @@ EPackageRole CAstCompilationUnit::GetRole() const
 
 bool CAstCompilationUnit::IsAllowNative() const
 {
-    ULANG_ASSERT(_Packages.Num() == 1); // Semantic analyzer should enforce this
-    return _Packages[0]->_bAllowNative;
+#if ULANG_DO_CHECK
+    if (_Packages.Num() > 1)
+    {
+        // Validate assumption that all packages with mutual dependencies must be non-native
+        for (int32_t Index = 0; Index < _Packages.Num(); ++Index)
+        {
+            ULANG_ASSERTF(!_Packages[Index]->_bAllowNative, "Cicular dependencies with a native package are not supported. Native package found: %s", _Packages[Index]->_Name.AsCString());
+        }
+    }
+#endif
+
+    return _Packages.Num() == 1 && _Packages[0]->_bAllowNative;
 }
 
 //=======================================================================================
@@ -1978,6 +2047,46 @@ bool HasImplicitClassSelf(const CExprIdentifierData* Expr)
 bool IsClassMemberAccess(const CExprIdentifierData* Expr)
 {
     return Expr && (Expr->Context() || HasImplicitClassSelf(Expr));
+}
+
+const CExprInvocation* AsSubscriptCall(const CExpressionBase* Expr, const CSemanticProgram& Program)
+{
+    if (auto Invocation = AsNullable<CExprInvocation>(Expr))
+    {
+        if (auto Callee = AsNullable<CExprIdentifierFunction>(Invocation->GetCallee()))
+        {
+            if (Callee->_Function.GetName() == Program._IntrinsicSymbols._OpNameCall
+                && Callee->_Function._Signature.NumParams() == 2)
+            {
+                auto& ReferenceValueType =
+                    Callee->_Function._Signature.GetParamType(0)->GetNormalType().GetReferenceValueType()->GetNormalType();
+                if (ReferenceValueType.IsA<CArrayType>() || ReferenceValueType.IsA<CMapType>())
+                {
+                    return Invocation;
+                }
+            }
+        }
+    }
+
+    return nullptr;
+}
+
+const CExpressionBase* RemoveSubscripts(const CExpressionBase* Expr, const CSemanticProgram& Program)
+{
+    const CExpressionBase* It = Expr;
+    while (true)
+    {
+        const CExprInvocation* Call = AsSubscriptCall(It, Program);
+        if (!Call)
+        {
+            break;
+        }
+
+        auto Args = AsNullable<CExprMakeTuple>(Call->GetArgument());
+        ULANG_ASSERT(Args && !Args->IsEmpty());
+        It = Args->GetSubExprs()[0];
+    }
+    return It;
 }
 
 }  // namespace uLang

@@ -56,8 +56,14 @@ void SaveMatrixAsNpy(std::ostream& out, const Eigen::Matrix<T, R, C, MatrixOrder
 template <class T, int R, int C, int MatrixOrder>
 void SaveMatrixAsNpy(const std::string& filename, const Eigen::Matrix<T, R, C, MatrixOrder>& matrix)
 {
-    std::ofstream out(filename, std::ios::binary);
-    SaveMatrixAsNpy(out, matrix);
+    constexpr size_t kFileIoBufferSize = 256 * 1024;
+    std::vector<char> buffer(kFileIoBufferSize);
+    {
+        std::ofstream out(filename, std::ios::binary);
+        out.rdbuf()->pubsetbuf(buffer.data(), buffer.size());
+        SaveMatrixAsNpy(out, matrix);
+        out.close();
+    }
 }
 
 void LoadNPYRawHeader(const std::vector<char>& htxt, NPYHeader& header);

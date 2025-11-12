@@ -5,6 +5,8 @@
 #include "Widgets/SCompoundWidget.h"
 #include "Framework/SlateDelegates.h"
 
+#define UE_API SEQUENCERCORE_API
+
 class SMenuAnchor;
 
 namespace UE::Sequencer
@@ -12,15 +14,23 @@ namespace UE::Sequencer
 
 class IOutlinerExtension;
 
-class SEQUENCERCORE_API SOutlinerColumnButton : public SCompoundWidget
+class SOutlinerColumnButton : public SCompoundWidget
 {
 public:
 
-	SLATE_BEGIN_ARGS(SOutlinerColumnButton) : _IsFocusable(false) {}
+	SLATE_BEGIN_ARGS(SOutlinerColumnButton) 
+		: _Image(nullptr)
+		, _UncheckedImage(nullptr)
+ 		, _IsFocusable(false)
+		{}
 
 		SLATE_ATTRIBUTE(const FSlateBrush*, Image)
 
+		SLATE_ATTRIBUTE(const FSlateBrush*, UncheckedImage)
+
 		SLATE_ATTRIBUTE(bool, IsRowHovered)
+
+		SLATE_ATTRIBUTE(bool, IsChecked)
 
 		SLATE_ARGUMENT(bool, IsFocusable)
 
@@ -30,18 +40,25 @@ public:
 
 	SLATE_END_ARGS()
 
-	void Construct(const FArguments& InArgs);
+	UE_API void Construct(const FArguments& InArgs);
 
 private:
 
-	FSlateColor GetColorAndOpacity() const;
+	UE_API FSlateColor GetColorAndOpacity() const;
 
-	FReply ToggleMenu();
+	UE_API const FSlateBrush* GetImage() const;
+
+	UE_API FReply ToggleMenu();
 
 private:
 
 	TSharedPtr<SMenuAnchor> MenuAnchor;
 	TAttribute<bool> IsRowHovered;
+	TAttribute<bool> IsChecked;
+	TAttribute<const FSlateBrush*> Image;
+	TAttribute<const FSlateBrush*> UncheckedImage;
 };
 
 } // namespace UE::Sequencer
+
+#undef UE_API

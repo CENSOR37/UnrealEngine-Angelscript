@@ -8,9 +8,12 @@
 #endif // UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_5
 #include "Misc/Guid.h"
 #include "UObject/Class.h"
-#include "UObject/WeakObjectPtr.h"
+#include "UObject/ObjectMacros.h"
+#include "UObject/ScriptMacros.h"
 #include "UObject/StructOnScope.h"
+#include "UObject/WeakObjectPtr.h"
 #include "Templates/SubclassOf.h"
+
 #include "UserDefinedStruct.generated.h"
 
 class UUserDefinedStruct;
@@ -108,7 +111,7 @@ public:
 
 	// UObject interface.
 	COREUOBJECT_API virtual void Serialize(FStructuredArchive::FRecord Record) override;
-	COREUOBJECT_API virtual void SerializeTaggedProperties(FStructuredArchive::FSlot Slot, uint8* Data, UStruct* DefaultsStruct, uint8* Defaults, const UObject* BreakRecursionIfFullyLoad = nullptr) const override;
+	COREUOBJECT_API virtual void SerializeTaggedProperties(FStructuredArchive::FSlot Slot, uint8* Data, const UStruct* DefaultsStruct, const uint8* Defaults, const UObject* BreakRecursionIfFullyLoad = nullptr) const override;
 	COREUOBJECT_API virtual FString GetAuthoredNameForField(const FField* Field) const override;
 	// End of UObject interface.
 
@@ -138,7 +141,7 @@ public:
 	COREUOBJECT_API void UpdateStructFlags();
 
 #if WITH_EDITORONLY_DATA
-	FORCEINLINE FOnStructChanged& OnStructChanged() { return ChangedEvent; }
+	UE_FORCEINLINE_HINT FOnStructChanged& OnStructChanged() { return ChangedEvent; }
 public:
 	FOnStructChanged ChangedEvent;
 

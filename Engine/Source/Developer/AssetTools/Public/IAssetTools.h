@@ -23,6 +23,7 @@ class IAssetTools;
 class IAssetTypeActions;
 class IClassTypeActions;
 class ILocalizedAssetTools;
+class IPlugin;
 class UFactory;
 class UAssetImportTask;
 class UAdvancedCopyCustomization;
@@ -274,6 +275,11 @@ class UAssetTools : public UInterface
 	GENERATED_UINTERFACE_BODY()
 };
 
+DECLARE_DYNAMIC_DELEGATE_TwoParams(FAssetCreateCompleteDynamic, UFactory*, Factory, UObject*, NewObject);
+DECLARE_DYNAMIC_DELEGATE_OneParam(FAssetCreateCancelledDynamic, UFactory*, Factory);
+DECLARE_DELEGATE_TwoParams(FAssetCreateComplete, UFactory* /* Factory */, UObject* /* NewObject */);
+DECLARE_DELEGATE_OneParam(FAssetCreateCancelled, UFactory* /* Factory */);
+
 class IAssetTools
 {
 	GENERATED_IINTERFACE_BODY()
@@ -342,6 +348,34 @@ public:
 	virtual UObject* CreateAsset(const FString& AssetName, const FString& PackagePath, UClass* AssetClass, UFactory* Factory, FName CallingContext = NAME_None) = 0;
 
 	/**
+	 * Creates an asset with the specified name, path, and factory asynchronously
+	 *
+	 * @param AssetName the name of the new asset
+	 * @param PackagePath the package that will contain the new asset
+	 * @param AssetClass the class of the new asset
+	 * @param Factory the factory that will build the new asset
+	 * @param OnComplete called when the factory has successfully created the asset
+	 * @param OnCancelled called if the asynchronous method is cancelled
+	 * @param CallingContext optional name of the module or method calling CreateAsset() - this is passed to the factory
+	 * @return the new asset or NULL if it fails
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Editor Scripting | Asset Tools")
+	virtual bool CreateAssetAsync(const FString& AssetName, const FString& PackagePath, UClass* AssetClass, UFactory* Factory, FAssetCreateCompleteDynamic OnComplete, FAssetCreateCancelledDynamic OnCancelled, FName CallingContext = NAME_None)
+	{
+		return CreateAssetAsync(
+			AssetName, 
+			PackagePath, 
+			AssetClass, 
+			Factory,
+			FAssetCreateComplete::CreateLambda([OnComplete](UFactory* Factory, UObject* NewObject) { OnComplete.ExecuteIfBound(Factory, NewObject); }),
+			FAssetCreateCancelled::CreateLambda([OnCancelled](UFactory* Factory) { OnCancelled.ExecuteIfBound(Factory); }),
+			CallingContext
+		);
+	}
+
+	virtual bool CreateAssetAsync(const FString& AssetName, const FString& PackagePath, UClass* AssetClass, UFactory* Factory, FAssetCreateComplete OnComplete = FAssetCreateComplete(), FAssetCreateCancelled OnCancelled = FAssetCreateCancelled(), FName CallingContext = NAME_None) = 0;
+
+	/**
 	 * Creates one or more assets using the source objects as the basis for the next type.  This is a common enough operation
 	 * it needed a utility.  In the case that you only have a single SourceObject, we'll lean on the content browser
 	 * to create the asset and focus you to it so you can rename it inline.  However in the case that multiple assets
@@ -371,6 +405,32 @@ public:
 
 	/** Opens an asset picker dialog and creates an asset with the path chosen in the dialog */
 	virtual UObject* CreateAssetWithDialog(UClass* AssetClass, UFactory* Factory, FName CallingContext = NAME_None) = 0;
+
+	/**
+	 * Opens an async dialog to create an asset.
+	 * @returns true if the process was started successfully.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Editor Scripting | Asset Tools")
+	virtual bool CreateAssetWithDialogAsync(const FString& AssetName, const FString& PackagePath, UClass* AssetClass, UFactory* Factory, FAssetCreateCompleteDynamic OnComplete, FAssetCreateCancelledDynamic OnCancelled, FName CallingContext = NAME_None)
+	{
+		return CreateAssetWithDialogAsync(
+			AssetName, 
+			PackagePath, 
+			AssetClass, 
+			Factory,
+			FAssetCreateComplete::CreateLambda([OnComplete](UFactory* Factory, UObject* NewObject) { OnComplete.ExecuteIfBound(Factory, NewObject); }),
+			FAssetCreateCancelled::CreateLambda([OnCancelled](UFactory* Factory) { OnCancelled.ExecuteIfBound(Factory); }),
+			CallingContext
+		);
+	}
+
+	virtual bool CreateAssetWithDialogAsync(const FString& AssetName, const FString& PackagePath, UClass* AssetClass, UFactory* Factory, FAssetCreateComplete OnComplete = FAssetCreateComplete(), FAssetCreateCancelled OnCancelled = FAssetCreateCancelled(), FName CallingContext = NAME_None) = 0;
+
+	/**
+	 * Opens an async dialog to create an asset.
+	 * @returns true if the process was started successfully.
+	 */
+	virtual bool CreateAssetWithDialogAsync(UClass* AssetClass, UFactory* Factory, FAssetCreateComplete OnComplete = FAssetCreateComplete(), FAssetCreateCancelled OnCancelled = FAssetCreateCancelled(), FName CallingContext = NAME_None) = 0;
 
 	/** Opens an asset picker dialog and creates an asset with the specified name and path. Uses OriginalObject as the duplication source. */
 	UFUNCTION(BlueprintCallable, Category = "Editor Scripting | Asset Tools")
@@ -676,6 +736,87 @@ public:
 
 	/** Delegate to control whether we are showing content Verse paths or not */
 	UE_INTERNAL virtual UE::AssetTools::FShowingContentVersePath& GetOnShowingContentVersePath() = 0;
+
+	/**
+	 * Return the path to display to the user in editor UI for the given plugin.
+	 * Attempts to convert the folder to a Verse path if ShowingContentVersePath is true.
+	 */
+	UE_INTERNAL virtual const FString& GetUserFacingPluginName(const IPlugin& Plugin) const = 0;
+
+	/**
+	 * Return the path to display to the user in editor UI for the given plugin.
+	 * Attempts to convert the folder to a Verse path if ShowingContentVersePath is true.
+	 */
+	UE_INTERNAL virtual FString GetUserFacingPluginName(FStringView PluginName) const = 0;
+
+	/**
+	 * Return the path to display to the user in editor UI for the given package path.
+	 * Attempts to convert the folder to a Verse path if ShowingContentVersePath is true.
+	 */
+	UE_INTERNAL virtual FString GetUserFacingLongPackagePath(FStringView LongPackagePath) const = 0;
+
+	/**
+	 * Return the path to display to the user in editor UI for the given long package name.
+	 * Attempts to convert the primary asset in the package to a Verse path if ShowingContentVersePath is true.
+	 */
+	UE_INTERNAL virtual FString GetUserFacingLongPackageName(FName PackageName) const = 0;
+
+	/**
+	 * Return the paths to display to the user in editor UI for the given long package names.
+	 * Attempts to convert the primary asset in each package to a Verse path if ShowingContentVersePath is true.
+	 * @note The array return value is guaranteed to have the same size as PackageNames.
+	 */
+	UE_INTERNAL virtual TArray<FString> GetUserFacingLongPackageNames(TConstArrayView<FName> PackageNames) const = 0;
+
+	/**
+	* Return the path to display to the user in editor UI for the given soft object path.
+	* Attempts to convert the object path to a Verse path if ShowingContentVersePath is true.
+	*/
+	UE_INTERNAL virtual FString GetUserFacingObjectPath(const FSoftObjectPath& ObjectPath) const = 0;
+
+	/**
+	 * Return the paths to display to the user in editor UI for the given soft object paths.
+	 * Attempts to convert each object path to a Verse path if ShowingContentVersePath is true.
+	 * @note The array return value is guaranteed to have the same size as ObjectPaths.
+	 */
+	UE_INTERNAL virtual TArray<FString> GetUserFacingObjectPaths(TConstArrayView<FSoftObjectPath> ObjectPaths) const = 0;
+
+	/**
+	 * Return the path to display to the user in editor UI for the given package.
+	 * Attempts to convert the primary asset in the package to a Verse path if ShowingContentVersePath is true.
+	 */
+	UE_INTERNAL virtual FString GetUserFacingLongPackageName(const UPackage& Package) const = 0;
+
+	/**
+	 * Return the paths to display to the user in editor UI for the given packages.
+	 * Attempts to convert the primary asset in each package to a Verse path if ShowingContentVersePath is true.
+	 * @note The array return value is guaranteed to have the same size as Packages.
+	 */
+	UE_INTERNAL virtual TArray<FString> GetUserFacingLongPackageNames(TConstArrayView<const UPackage*> Packages) const = 0;
+
+	/**
+	 * Return the full name to display to the user in editor UI for the given object.
+	 * Attempts to convert the object path portion of the full name to a Verse path if ShowingContentVersePath is true.
+	 */
+	UE_INTERNAL virtual FString GetUserFacingFullName(const UObject& Object) const = 0;
+
+	/**
+	 * Return the path to display to the user in editor UI for the given asset data.
+	 * Attempts to convert the object path to a Verse path if ShowingContentVersePath is true.
+	 */
+	UE_INTERNAL virtual FString GetUserFacingPathName(const UObject& Object) const = 0;
+
+	/**
+	 * Return the full name to display to the user in editor UI for the given object.
+	 * Attempts to convert the asset path portion of the full name to a Verse path if ShowingContentVersePath is true.
+	 */
+	UE_INTERNAL virtual FString GetUserFacingFullName(const FAssetData& AssetData) const = 0;
+
+	/**
+	 * Return the path to display to the user in editor UI for the given asset data.
+	 * Attempts to convert the asset path to a Verse path if ShowingContentVersePath is true.
+	 */
+	UE_INTERNAL virtual FString GetUserFacingPathName(const FAssetData& AssetData) const = 0;
 
 	/** Returns true if all in list pass writable folder filter */
 	virtual bool AllPassWritableFolderFilter(const TArray<FString>& InPaths) const = 0;

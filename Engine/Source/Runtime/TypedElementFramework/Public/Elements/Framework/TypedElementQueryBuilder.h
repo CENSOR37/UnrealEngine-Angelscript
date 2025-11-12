@@ -2,7 +2,7 @@
 
 #pragma once
 
-#include "Elements/Common/TypedElementCommonTypes.h"
+#include "DataStorage/CommonTypes.h"
 #include "Elements/Interfaces/TypedElementDataStorageInterface.h"
 #include "Templates/SubclassOf.h"
 #include "UObject/WeakObjectPtrTemplates.h"
@@ -433,6 +433,7 @@ namespace UE::Editor::DataStorage::Queries
 		TYPEDELEMENTFRAMEWORK_API FQueryDescription&& Compile();
 		TYPEDELEMENTFRAMEWORK_API FSimpleQuery Where();
 		TYPEDELEMENTFRAMEWORK_API FDependency DependsOn();
+		TYPEDELEMENTFRAMEWORK_API Select& AccessesHierarchy(const FName& HierarchyName);
 
 	private:
 		FQueryDescription Query;
@@ -455,6 +456,10 @@ namespace UE::Editor::DataStorage::Queries
 	DirectQueryCallback CreateDirectQueryCallbackBinding(Function&& Callback);
 	template<typename Function>
 	SubqueryCallback CreateSubqueryCallbackBinding(Function&& Callback);
+
+	// Merge the two input queries by copying the source query into the destination query. If the merge is not possible the original data will be
+	// preserved and an optional error message can be requested
+	TYPEDELEMENTFRAMEWORK_API bool MergeQueries(FQueryDescription& Destination, const FQueryDescription& Source, FText* OutErrorMessage = nullptr);
 
 } // namespace UE::Editor::DataStorage::Queries
 

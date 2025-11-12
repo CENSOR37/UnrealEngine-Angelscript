@@ -23,7 +23,7 @@
 #define UE_ALLOW_INVALID_URL_DEBUGGING !UE_BUILD_SHIPPING
 
 // TODO - Maybe do LexToString/LexFromString (dupe code in UnrealEngine.cpp ThreadPriorityToString)
-static const TCHAR* LexToString(EThreadPriority Priority)
+const TCHAR* LexToString(EThreadPriority Priority)
 {
 	switch (Priority)
 	{
@@ -48,10 +48,37 @@ static const TCHAR* LexToString(EThreadPriority Priority)
 	};
 }
 
+#if UE_ALLOW_HTTP_PAUSE
+
+void FConsoleCommandUnregister::operator()(IConsoleCommand* ConsoleCommandPtr) const
+{
+	IConsoleManager::Get().UnregisterConsoleObject(ConsoleCommandPtr);
+};
+
+#endif // UE_ALLOW_HTTP_PAUSE
+
 namespace UE::IoStore
 {
 
 ///////////////////////////////////////////////////////////////////////////////
+
+DECLARE_MULTICAST_DELEGATE(FOnRecreateHttpClient);
+FOnRecreateHttpClient OnRecreateHttpClient;
+
+ENUM_CLASS_FLAGS(EHttpRequestTypeFilter);
+
+void OnHttpClientCVarChanged(IConsoleVariable* CVar)
+{
+	if (ensure(CVar != nullptr))
+	{
+		const FString CVarName = IConsoleManager::Get().FindConsoleObjectName(CVar);
+		UE_LOGFMT(LogIas, Log, "Existing http client config invalidated as cvar '{CvarName}' has changed", CVarName);
+
+		OnRecreateHttpClient.Broadcast();
+	}
+}
+///////////////////////////////////////////////////////////////////////////////
+
 int32 GIasHttpHealthCheckWaitTime = 3000;
 static FAutoConsoleVariableRef CVar_IasHttpHealthCheckWaitTime(
 	TEXT("ias.HttpHealthCheckWaitTime"),
@@ -67,39 +94,66 @@ FAutoConsoleVariableRef CVarOnDemandBackendThreadPriority(
 	TEXT("Note that this is switchable at runtime"),
 	ECVF_Default);
 
+int32 GIaxHttpVersion = 1;
+static FAutoConsoleVariableRef CVar_IaxHttpVersion(
+	TEXT("iax.HttpVersion"),
+	GIaxHttpVersion,
+	TEXT("Protocol version to use, either '1' or '2'")
+);
+
 int32 GIasHttpConnectionCount = 4;
 static FAutoConsoleVariableRef CVar_IasHttpConnectionCount(
 	TEXT("ias.HttpConnectionCount"),
 	GIasHttpConnectionCount,
-	TEXT("Number of open HTTP connections to the on demand endpoint(s).")
+	TEXT("Number of open HTTP connections to the on demand endpoint(s)."),
+	FConsoleVariableDelegate::CreateStatic(&OnHttpClientCVarChanged)
+);
+
+int32 GIaxHttpMaxInflight = 1;
+static FAutoConsoleVariableRef CVar_IaxHttpMaxInflight(
+	TEXT("iax.HttpMaxInflight"),
+	GIaxHttpMaxInflight,
+	TEXT("Number of requests to issue at once per connection")
 );
 
 int32 GIasHttpRecvBufKiB = -1;
 static FAutoConsoleVariableRef CVar_GIasHttpRecvBufKiB(
 	TEXT("ias.HttpRecvBufKiB"),
 	GIasHttpRecvBufKiB,
-	TEXT("Recv buffer size")
+	TEXT("Recv buffer size"),
+	FConsoleVariableDelegate::CreateStatic(&OnHttpClientCVarChanged)
+);
+
+int32 GIasHttpSendBufKiB = -1;
+static FAutoConsoleVariableRef CVar_GIasHttpSendBufKiB(
+	TEXT("ias.HttpSendBufKiB"),
+	GIasHttpSendBufKiB,
+	TEXT("Send buffer size"),
+	FConsoleVariableDelegate::CreateStatic(&OnHttpClientCVarChanged)
 );
 
 int32 GIasHttpRetryCount = -1;
 static FAutoConsoleVariableRef CVar_IasHttpRetryCount(
 	TEXT("ias.HttpRetryCount"),
 	GIasHttpRetryCount,
-	TEXT("Number of times that a request should be retried before being considered failed. A negative value will use the default behaviour, which is one retry per host url provided.")
+	TEXT("Number of times that a request should be retried before being considered failed. A negative value will use the default behaviour, which is one retry per host url provided."),
+	FConsoleVariableDelegate::CreateStatic(&OnHttpClientCVarChanged)
 );
 
 int32 GIasHttpFailTimeOutMs = 4 * 1000;
 static FAutoConsoleVariableRef CVar_IasHttpFailTimeOutMs(
 	TEXT("ias.HttpFailTimeOutMs"),
 	GIasHttpFailTimeOutMs,
-	TEXT("Fail infinite network waits that take longer than this (in ms, a value of zero will use the default)")
+	TEXT("Fail infinite network waits that take longer than this (in ms, a value of zero will use the default)"),
+	FConsoleVariableDelegate::CreateStatic(&OnHttpClientCVarChanged)
 );
 
-bool GIasHttpAllowChunkedXfer = false;
+bool GIasHttpAllowChunkedXfer = true;
 static FAutoConsoleVariableRef CVar_IasHttpAllowChunkedXfer(
 	TEXT("ias.HttpAllowChunkedXfer"),
 	GIasHttpAllowChunkedXfer,
-	TEXT("Enable/disable IAS' support for chunked transfer encoding")
+	TEXT("Enable/disable IAS' support for chunked transfer encoding"),
+	FConsoleVariableDelegate::CreateStatic(&OnHttpClientCVarChanged)
 );
 
 int32 GIasHttpConcurrentRequests = 8;
@@ -121,6 +175,13 @@ static FAutoConsoleVariableRef CVar_GIasHttpPollTimeoutMs(
 	TEXT("ias.HttpPollTimeoutMs"),
 	GIasHttpPollTimeoutMs,
 	TEXT("Http tick poll timeout in milliseconds")
+);
+
+bool GIaxHttpEnableInflightCancellation = true;
+static FAutoConsoleVariableRef CVar_IaxHttpEnableInflightCancellation(
+	TEXT("iax.HttpEnableInflightCancellation"),
+	GIaxHttpEnableInflightCancellation,
+	TEXT("When enabled the system will attempt to cancel inflight http requests")
 );
 
 #if UE_ALLOW_INVALID_URL_DEBUGGING
@@ -178,6 +239,7 @@ struct FHttpRequest
 	}
 
 	FHttpRequest* NextRequest = nullptr;
+	FMultiEndpointHttpClient::FHttpTicketId HttpTicketId = 0;
 	FOnDemandHttpThread::FCompletionCallback CompletionCallback;
 	FOnDemandChunkInfo ChunkInfo;
 	FIoOffsetAndLength ChunkRange;
@@ -203,10 +265,56 @@ FOnDemandHttpThread::FOnDemandHttpThread()
 
 	Thread.Reset(FForkProcessHelper::CreateForkableThread(this, TEXT("IoStoreOnDemand.Http"), StackSize, ThreadPriority, ThreadAffinityMask, CreateFlags, bAllowPreFork));
 #endif
+
+	OnRecreateHttpClientHandle = OnRecreateHttpClient.AddLambda([this]()
+	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(FOnDemandHttpThread::OnRecreateHttpClient);
+
+		UE::TUniqueLock _(RecreateMutex);
+		bRecreateHttpClient = true;
+		TickThreadEvent->Trigger();
+	});
+
+	OnHostGroupDisconnectedHandle = FHostGroupManager::Get().OnHostGroupDisconncted().AddLambda([this]()
+	{
+		TickThreadEvent->Trigger();
+	});
+
+#if UE_ALLOW_HTTP_PAUSE
+	PauseCommand = FConsoleCommandPtr(IConsoleManager::Get().RegisterConsoleCommand(
+		TEXT("iax.HttpPause"),
+		TEXT("Pause all http requests. Passing in 'IAD' or 'IAS' as an arg to only pause requests of that type"),
+		FConsoleCommandWithArgsAndOutputDeviceDelegate::CreateLambda([this](const TArray<FString>& Args, FOutputDevice& Ar) -> void
+			{
+				OnPauseCommand(/*bShouldPause*/ true, Args, Ar);
+			}),
+		ECVF_Default));
+
+	UnpauseCommand = FConsoleCommandPtr(IConsoleManager::Get().RegisterConsoleCommand(
+		TEXT("iax.HttpUnpause"),
+		TEXT("Unpause all http requests. Passing in 'IAD' or 'IAS' as an arg to only unpause requests of that type"),
+		FConsoleCommandWithArgsAndOutputDeviceDelegate::CreateLambda([this](const TArray<FString>& Args, FOutputDevice& Ar) -> void
+			{
+				OnPauseCommand(/*bShouldPause*/ false, Args, Ar);
+			}),
+		ECVF_Default));
+#endif // UE_ALLOW_HTTP_PAUSE
 }
 
 FOnDemandHttpThread::~FOnDemandHttpThread()
 {
+	if (OnHostGroupDisconnectedHandle.IsValid())
+	{
+		FHostGroupManager::Get().OnHostGroupDisconncted().Remove(OnHostGroupDisconnectedHandle);
+		OnHostGroupDisconnectedHandle.Reset();
+	}
+
+	if (OnRecreateHttpClientHandle.IsValid())
+	{
+		OnRecreateHttpClient.Remove(OnRecreateHttpClientHandle);
+		OnRecreateHttpClientHandle.Reset();
+	}
+
 	Thread.Reset();
 
 	// TODO: Not 100% sure this is still needed?
@@ -231,7 +339,15 @@ FOnDemandHttpThread::FRequestHandle FOnDemandHttpThread::IssueRequest(FOnDemandC
 
 	FOnDemandIoBackendStats::Get()->OnHttpEnqueue(Request->Type);
 
+#if UE_ALLOW_HTTP_PAUSE
+	if (!PauseRequest(Request))
+	{
+		HttpRequests.EnqueueByPriority(Request);
+	}
+#else
 	HttpRequests.EnqueueByPriority(Request);
+#endif // UE_ALLOW_HTTP_PAUSE
+
 #if UE_IOSTORE_ONDEMAND_NO_HTTP_THREAD 
 	// When threading is disabled the completion callback has already been triggered and the handle is destroyed before returned to the caller.
 	Tick();
@@ -250,11 +366,18 @@ void FOnDemandHttpThread::ReprioritizeRequest(FRequestHandle Request, int32 NewP
 	}
 }
 
-void FOnDemandHttpThread::CancelRequest(FRequestHandle Request)
+void FOnDemandHttpThread::CancelRequest(FRequestHandle RequestHandle)
 {
-	if (Request != 0)
+	if (RequestHandle != 0)
 	{
-		static_cast<FHttpRequest*>(Request)->bCancelled = true;
+		FHttpRequest* Request = static_cast<FHttpRequest*>(RequestHandle);
+		
+		Request->bCancelled = true;
+
+		if (GIaxHttpEnableInflightCancellation)
+		{
+			HttpClient->CancelRequest(Request->HttpTicketId);
+		}
 	}
 }
 
@@ -315,6 +438,29 @@ void FOnDemandHttpThread::Tick()
 
 void FOnDemandHttpThread::TickRequests()
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(FOnDemandHttpThread::TickRequests);
+
+	if (bRecreateHttpClient)
+	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(FOnDemandHttpThread::RecreateHttpClient);
+		UE::TUniqueLock _(RecreateMutex);
+
+		// Keep the old client at first in case we fail to create the new one so that we can restore it
+		TUniquePtr<FMultiEndpointHttpClient> OldHttpClient = MoveTemp(HttpClient);
+		if (TryCreateHttpClient())
+		{
+			OldHttpClient.Reset();
+			UE_LOGFMT(LogIas, Display, "FOnDemandHttpThread: Successfully created a new http client for use");
+		}
+		else
+		{
+			HttpClient = MoveTemp(OldHttpClient);
+			UE_LOGFMT(LogIas, Warning, "FOnDemandHttpThread: Failed to create a new http client, the existing client will continue to be used");
+		}
+
+		bRecreateHttpClient = false;
+	}
+
 	// We can't limit cvars so add a hard coded cap to prevent concurrent requests from getting out of hand.
 	const int32 MaxConcurrentRequests = FMath::Min(GIasHttpConcurrentRequests, 32);
 
@@ -330,6 +476,13 @@ void FOnDemandHttpThread::TickRequests()
 				FHttpRequest* HttpRequest = NextHttpRequest;
 				NextHttpRequest = HttpRequest->NextRequest;
 				HttpRequest->NextRequest = nullptr;
+
+#if UE_ALLOW_HTTP_PAUSE
+				if (PauseRequest(HttpRequest))
+				{
+					continue;
+				}
+#endif // UE_ALLOW_HTTP_PAUSE
 
 				FOnDemandIoBackendStats::Get()->OnHttpDequeue(HttpRequest->Type);
 
@@ -367,29 +520,36 @@ void FOnDemandHttpThread::TickRequests()
 					}
 #endif // UE_ALLOW_INVALID_URL_DEBUGGING
 
-					HttpClient->Get(HttpRequest->HostGroup().GetUnderlyingHostGroup(), ChunkUrl, HttpRequest->ChunkRange,
+					FOnDemandIoBackendStats::Get()->OnHttpRequestStarted();
+
+					HttpRequest->HttpTicketId = HttpClient->Get(HttpRequest->HostGroup().GetUnderlyingHostGroup(), ChunkUrl, HttpRequest->ChunkRange,
 						[this, HttpRequest, &NumConcurrentRequests]
 						(FMultiEndpointHttpClientResponse&& HttpResponse)
 						{
 							TRACE_CPUPROFILER_EVENT_SCOPE(FOnDemandHttpThread::RequestCallback);
 
 							NumConcurrentRequests--;
+							FOnDemandIoBackendStats::Get()->OnHttpRequestCompleted();
 
 							if (HttpResponse.RetryCount > 0)
 							{
 								FOnDemandIoBackendStats::Get()->OnHttpRetry(HttpRequest->Type);
 							}
 
-							FOnDemandIoBackendStats::Get()->OnHttpCdnCacheReply(HttpRequest->Type, HttpResponse.CDNCacheStatus);
-
 							if (HttpResponse.IsOk())
 							{
 								HttpRequest->HostGroup().OnSuccessfulResponse();
 
+								FOnDemandIoBackendStats::Get()->OnHttpCdnCacheReply(HttpRequest->Type, HttpResponse.CDNCacheStatus);
 								FOnDemandIoBackendStats::Get()->OnHttpGet(HttpRequest->Type, HttpResponse.Body.DataSize(), HttpResponse.DurationMilliseconds);
 
 								HttpRequest->OnRequestCompleted(HttpResponse.StatusCode, HttpResponse.Reason, MoveTemp(HttpResponse.Body));
-								DestroyRequest(HttpRequest);
+							}
+							else if (HttpResponse.IsCanceled())
+							{
+								FOnDemandIoBackendStats::Get()->OnHttpCancel(HttpRequest->Type);
+
+								HttpRequest->OnRequestCompleted(HttpResponse.StatusCode, HttpResponse.Reason, MoveTemp(HttpResponse.Body));
 							}
 							else
 							{
@@ -402,8 +562,9 @@ void FOnDemandHttpThread::TickRequests()
 								}
 
 								HttpRequest->OnRequestCompleted(HttpResponse.StatusCode, HttpResponse.Reason, FIoBuffer());
-								DestroyRequest(HttpRequest);
 							}
+
+							DestroyRequest(HttpRequest);
 						});
 				}
 			}
@@ -417,7 +578,7 @@ void FOnDemandHttpThread::TickRequests()
 				}
 			}
 
-			if (!NextHttpRequest)
+			if (!NextHttpRequest && !bRecreateHttpClient)
 			{
 				NextHttpRequest = HttpRequests.Dequeue(MaxConcurrentRequests - NumConcurrentRequests);
 			}
@@ -428,7 +589,7 @@ void FOnDemandHttpThread::TickRequests()
 			TRACE_CPUPROFILER_EVENT_SCOPE(FOnDemandHttpThread::TickHttp);
 			while (HttpClient->Tick(GIasHttpPollTimeoutMs, GIasHttpRateLimitKiBPerSecond))
 			{
-				if (!NextHttpRequest)
+				if (!NextHttpRequest && !bRecreateHttpClient)
 				{
 					NextHttpRequest = HttpRequests.Dequeue(MaxConcurrentRequests - NumConcurrentRequests);
 				}
@@ -444,6 +605,10 @@ void FOnDemandHttpThread::TickRequests()
 
 void FOnDemandHttpThread::DrainHttpRequests()
 {
+#if UE_ALLOW_HTTP_PAUSE
+	OnTogglePause(false, EHttpRequestTypeFilter::All);
+#endif // UE_ALLOW_HTTP_PAUSE
+
 	FHttpRequest* Iterator = HttpRequests.Dequeue();
 	while (Iterator != nullptr)
 	{
@@ -463,6 +628,7 @@ bool FOnDemandHttpThread::TryCreateHttpClient()
 		{
 			.MaxConnectionCount = GIasHttpConnectionCount,
 			.ReceiveBufferSize = GIasHttpRecvBufKiB >= 0 ? GIasHttpRecvBufKiB << 10 : -1,
+			.SendBufferSize = GIasHttpSendBufKiB >= 0 ? GIasHttpSendBufKiB << 10 : -1,
 			.MaxRetryCount = GIasHttpRetryCount,
 			.TimeoutMs = GIasHttpFailTimeOutMs,
 			.Redirects = EHttpRedirects::Disabled,
@@ -500,6 +666,111 @@ void FOnDemandHttpThread::DestroyRequest(FHttpRequest* Request)
 	UE::TUniqueLock _(AllocatorMutex);
 	RequestAllocator.Destroy(Request);
 }
+
+#if UE_ALLOW_HTTP_PAUSE
+
+bool FOnDemandHttpThread::PauseRequest(FHttpRequest* Request)
+{
+	UE::TUniqueLock _(PausedMutex);
+
+	if (IsPaused(Request->Type))
+	{
+		HttpPausedRequests.Enqueue(Request);
+		return true;
+	}
+	else
+	{
+		return false;
+	}
+}
+
+void FOnDemandHttpThread::OnPauseCommand(bool bShouldPause, const TArray<FString>& Args, FOutputDevice& Ar)
+{
+	if (Args.Num() > 1)
+	{
+#if !NO_LOGGING
+		Ar.Log(LogIas.GetCategoryName(), ELogVerbosity::Error, TEXT("Too many args for command, either 0 (all) or 1 (IAD/IAS) expected"));
+#endif // !NO_LOGGING
+		return;
+	}
+
+	EHttpRequestTypeFilter Filter = EHttpRequestTypeFilter::All;
+
+	if (!Args.IsEmpty())
+	{
+		if (Args[0] == TEXT("IAD"))
+		{
+			Filter = EHttpRequestTypeFilter::Installed;
+		}
+		else if (Args[0] == TEXT("IAS"))
+		{
+			Filter = EHttpRequestTypeFilter::Streaming;
+		}
+		else
+		{
+#if !NO_LOGGING
+			Ar.Log(LogIas.GetCategoryName(), ELogVerbosity::Error, TEXT("Invalid arg for command, expecting 'IAD' or 'IAS'"));
+#endif // !NO_LOGGING
+			return;
+		}
+	}
+
+	OnTogglePause(bShouldPause, Filter);
+}
+
+void FOnDemandHttpThread::OnTogglePause(bool bPause, EHttpRequestTypeFilter Filter)
+{
+	UE::TUniqueLock _(PausedMutex);
+	
+	if (bPause)
+	{
+		EnumAddFlags(PauseFilter, Filter);
+
+
+	}
+	else
+	{
+		EnumRemoveFlags(PauseFilter, Filter);
+
+		FHttpRequest* PendingRequests = HttpPausedRequests.Dequeue();
+		while (PendingRequests != nullptr)
+		{
+			FHttpRequest* RequestToQueue = PendingRequests;
+			PendingRequests = PendingRequests->NextRequest;
+
+			RequestToQueue->NextRequest = nullptr;
+
+			if (IsPaused(RequestToQueue->Type))
+			{
+				HttpPausedRequests.Enqueue(RequestToQueue);
+			}
+			else
+			{
+				HttpRequests.EnqueueByPriority(RequestToQueue);
+			}
+		}
+
+		TickThreadEvent->Trigger();
+	}
+}
+
+bool FOnDemandHttpThread::IsPaused(EHttpRequestType RequestType) const
+{
+	switch (RequestType)
+	{
+		case EHttpRequestType::Installed:
+			return EnumHasAnyFlags(PauseFilter, EHttpRequestTypeFilter::Installed);
+		case EHttpRequestType::Streaming:
+			return EnumHasAnyFlags(PauseFilter, EHttpRequestTypeFilter::Streaming);
+		default:
+		{
+			checkNoEntry();
+			return false;
+		}
+	}
+}
+
+#endif // UE_ALLOW_HTTP_PAUSE
 
 } //namespace UE::IoStore
 

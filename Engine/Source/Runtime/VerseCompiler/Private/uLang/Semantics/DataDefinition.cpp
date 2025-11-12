@@ -27,6 +27,34 @@ CExprDefinition* CDataDefinition::GetIrNode(bool bForce) const
     return static_cast<CExprDefinition*>(CDefinition::GetIrNode(bForce));
 }
 
+// Only callable Phase > Deferred_Attributes
+bool CDataDefinition::IsNativeRepresentation() const
+{
+    if (IsNative())
+    {
+        return true;
+    }
+
+    if (HasPredictsAttribute())
+    {
+        // A data member with <predicts> and non-class type uses a native representation.
+        const CClassDefinition* MaybeClass = SemanticTypeUtils::RemovePointer(GetType(), ETypePolarity::Positive)->GetNormalType().AsNullable<CClassDefinition>();
+        if (!MaybeClass)
+        {
+            return true;
+        }
+    }
+
+    CSemanticProgram& Program = _EnclosingScope.GetProgram();
+    uLang::CClassDefinition* ReplicatedClass = Program._replicated.Get();
+    if (ReplicatedClass && HasAttributeClass(ReplicatedClass, Program))
+    {
+        return true;
+    }
+
+    return false;
+}
+
 CUTF8String CDataDefinition::GetScopePath(uLang::UTF8Char SeparatorChar, CScope::EPathMode Mode) const
 {
     CUTF8String EnclosingScopePath = _EnclosingScope.GetScopePath(SeparatorChar, Mode);
@@ -79,12 +107,6 @@ bool CDataDefinition::CanHaveCustomAccessors() const
     return IsVar()
         && _EnclosingScope.GetLogicalScope().GetKind() == Cases<uLang::CScope::EKind::Class, uLang::CScope::EKind::Interface>
         && GetType()->GetNormalType().AsChecked<uLang::CPointerType>().NegativeValueType()->CanBeCustomAccessorDataType();
-}
-
-bool CDataDefinition::HasCustomAccessors() const
-{
-	const uLang::CDataDefinition* OverriddenDefinition = GetOverriddenDefinition();
-	return !!(OverriddenDefinition ? OverriddenDefinition : this)->_OptionalAccessors;
 }
 
 bool CDataDefinition::HasPredictsAttribute() const

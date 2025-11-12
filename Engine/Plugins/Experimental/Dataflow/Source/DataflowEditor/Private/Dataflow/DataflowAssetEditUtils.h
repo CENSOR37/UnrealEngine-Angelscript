@@ -12,6 +12,7 @@ struct FEdGraphPinType;
 struct FDataflowNode;
 struct FInstancedPropertyBag;
 struct FPropertyBagPropertyDesc;
+class IAssetReferenceFilter;
 class UDataflow;
 class UDataflowEdNode;
 class UEdGraph;
@@ -33,6 +34,8 @@ namespace UE::Dataflow
 		* Test if a dataflow sub-object ( Node, subgraph ... ) name is unique 
 		*/
 		static bool IsUniqueDataflowSubObjectName(UDataflow* DataflowAsset, FName Name);
+
+		static TSharedPtr<IAssetReferenceFilter> MakeAssetReferenceFilter(const UEdGraph* Graph);
 
 		/////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 		//
@@ -109,6 +112,12 @@ namespace UE::Dataflow
 		* If BaseName already exists, use it to generate a unique name by adding an increment to it in the form of BaseName_##
 		*/
 		static FName AddNewVariable(UDataflow* DataflowAsset, FName BaseName = DefaultNewVariableBaseName);
+
+		/**
+		* Add a new Dataflow asset variable from a property bag description template 
+		* If BaseName already exists, use it to generate a unique name by adding an increment to it in the form of BaseName_##
+		*/
+		static FName AddNewVariable(UDataflow* DataflowAsset, FName BaseName, const FPropertyBagPropertyDesc& TemplateDesc);
 
 		/**
 		* Remove a Dataflow asset variable

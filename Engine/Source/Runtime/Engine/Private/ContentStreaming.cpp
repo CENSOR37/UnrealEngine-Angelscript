@@ -142,11 +142,6 @@ void TrackRenderAssetInit()
 	}
 }
 
-void TrackTextureInit()
-{
-	TrackRenderAssetInit();
-}
-
 /**
  * Adds a (partial) texture/mesh name to track in the streaming system and updates the .ini setting.
  *
@@ -171,11 +166,6 @@ bool TrackRenderAsset( const FString& AssetName )
 		return true;
 	}
 	return false;
-}
-
-bool TrackTexture(const FString& TextureName)
-{
-	return TrackRenderAsset(TextureName);
 }
 
 /**
@@ -209,11 +199,6 @@ bool UntrackRenderAsset( const FString& AssetName )
 	return false;
 }
 
-bool UntrackTexture(const FString& TextureName)
-{
-	return UntrackRenderAsset(TextureName);
-}
-
 /**
  * Lists all currently tracked texture/mesh names in the specified log.
  *
@@ -229,11 +214,6 @@ void ListTrackedRenderAssets( FOutputDevice& Ar, int32 NumAssets )
 		Ar.Log( TrackedAssetName );
 	}
 	Ar.Logf( TEXT("%d render assets are being tracked."), NumAssets );
-}
-
-void ListTrackedTextures(FOutputDevice& Ar, int32 NumTextures)
-{
-	ListTrackedRenderAssets(Ar, NumTextures);
 }
 
 /**
@@ -325,41 +305,21 @@ bool TrackRenderAssetEvent(FStreamingRenderAsset* StreamingRenderAsset, UStreama
 	return false;
 }
 
-bool TrackTextureEvent(FStreamingRenderAsset* StreamingTexture, UStreamableRenderAsset* Texture, bool bForceMipLevelsToBeResident, const FRenderAssetStreamingManager* Manager)
-{
-	return TrackRenderAssetEvent(StreamingTexture, Texture, bForceMipLevelsToBeResident, Manager);
-}
 #else
 bool TrackRenderAsset(const FString& AssetName)
 {
 	return false;
 }
-bool TrackTexture( const FString& TextureName )
-{
-	return TrackRenderAsset(TextureName);
-}
 bool UntrackRenderAsset(const FString& AssetName)
 {
 	return false;
 }
-bool UntrackTexture( const FString& TextureName )
-{
-	return UntrackRenderAsset(TextureName);
-}
 void ListTrackedRenderAssets(FOutputDevice& Ar, int32 NumAssets)
 {
-}
-void ListTrackedTextures( FOutputDevice& Ar, int32 NumTextures )
-{
-	ListTrackedRenderAssets(Ar, NumTextures);
 }
 bool TrackRenderAssetEvent(FStreamingRenderAsset* StreamingRenderAsset, UStreamableRenderAsset* RenderAsset, bool bForceMipLevelsToBeResident, const FRenderAssetStreamingManager* Manager)
 {
 	return false;
-}
-bool TrackTextureEvent( FStreamingRenderAsset* StreamingTexture, UStreamableRenderAsset* Texture, bool bForceMipLevelsToBeResident, const FRenderAssetStreamingManager* Manager )
-{
-	return TrackRenderAssetEvent(StreamingTexture, Texture, bForceMipLevelsToBeResident, Manager);
 }
 #endif
 
@@ -374,10 +334,8 @@ FStreamingManagerCollection& IStreamingManager::Get()
 	if (StreamingManagerCollection == nullptr)
 	{
 		LLM_SCOPE(ELLMTag::StreamingManager);
-#if LLM_ALLOW_ASSETS_TAGS
 		LLM_TAGSET_SCOPE_CLEAR(ELLMTagSet::Assets);
 		LLM_TAGSET_SCOPE_CLEAR(ELLMTagSet::AssetClasses);
-#endif // LLM_ALLOW_ASSETS_TAGS
 		UE_TRACE_METADATA_CLEAR_SCOPE();
 		// Since this is a lazily created static global variable we create it
 		// in the open.
@@ -1489,6 +1447,11 @@ FAudioChunkHandle::FAudioChunkHandle(const uint8* InData, uint32 NumBytes, const
 		{
 			CorrespondingWaveGuid = SoundWaveData->GetGUID();
 		}
+	}
+
+	if (IsValid())
+	{
+		IStreamingManager::Get().GetAudioStreamingManager().AddReferenceToChunk(*this);
 	}
 }
 

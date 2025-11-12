@@ -2,7 +2,7 @@
 
 #pragma once
 
-#include "Elements/Common/TypedElementHandles.h"
+#include "DataStorage/Handles.h"
 #include "Elements/Interfaces/TypedElementDataStorageInterface.h"
 #include "UObject/ObjectMacros.h"
 #include "UObject/WeakObjectPtrTemplates.h"
@@ -85,6 +85,37 @@ struct FTypedElementWorldColumn final : public FEditorDataStorageColumn
 };
 
 /**
+* Tag to identify a row with a UWorld. If there's a FTypedElementUObjectColumn, the stored object will be
+ * a UWorld if this tag is present.
+ */
+USTRUCT(meta = (DisplayName = "World Tag"))
+struct FEditorDataStorageWorldTag final : public FEditorDataStorageTag
+{
+	GENERATED_BODY()
+};
+
+/**
+ * Column that stores a reference to a level.
+ */
+USTRUCT(meta = (DisplayName = "Level"))
+struct FTypedElementLevelColumn final : public FEditorDataStorageColumn
+{
+	GENERATED_BODY()
+
+	TWeakObjectPtr<ULevel> Level;
+};
+
+/**
+* Tag to identify a row with a ULevel. If there's a FTypedElementUObjectColumn, the stored object will be
+ * a ULevel if this tag is present.
+ */
+USTRUCT(meta = (DisplayName = "World Tag"))
+struct FEditorDataStorageLevelTag final : public FEditorDataStorageTag
+{
+	GENERATED_BODY()
+};
+
+/**
  * Tag to signal that a row represents a property bag "placeholder-typed" object reference.
  * This object has an unknown base type and will generally be associated with a "property
  * bag" containing any serialized data that was loaded for it as a set of "loose" properties.
@@ -117,3 +148,23 @@ struct FTypedElementPropertyBagPlaceholderTypeInfoColumn final : public FEditorD
 
 	TWeakObjectPtr<const UStruct> InferredBaseType;
 };
+
+/**
+ * Column containing the ID Name of the UObject.
+ */
+USTRUCT(meta = (DisplayName = "Name"))
+struct FEditorDataStorageUObjectIdNameColumn final : public FEditorDataStorageColumn
+{
+	GENERATED_BODY()
+
+	UPROPERTY(meta = (Searchable, Sortable))
+	FName IdName;
+};
+
+namespace UE::Editor::DataStorage
+{
+	using FUObjectIdNameColumn = FEditorDataStorageUObjectIdNameColumn;
+	using FLevelColumn = FTypedElementLevelColumn;
+	using FLevelTag = FEditorDataStorageLevelTag;
+	using FWorldTag = FEditorDataStorageWorldTag;
+}  // namespace UE::Editor::DataStorage

@@ -12,6 +12,7 @@
 #include "Insights/IUnrealInsightsModule.h"
 #include "Insights/TimingProfiler/TimingProfilerCommands.h"
 #include "Insights/TimingProfiler/ViewModels/TimerNode.h"
+#include "Insights/ViewModels/LogFilter.h"
 
 namespace UE::Insights
 {
@@ -92,6 +93,8 @@ public:
 		return ProfilerWindowWeakPtr.Pin();
 	}
 
+	const TSharedRef<FLogFilter>& GetLogFilter() const { return Filter; }
+
 	////////////////////////////////////////////////////////////////////////////////////////////////////
 	// Getters and setters used by Toggle Commands.
 
@@ -129,6 +132,11 @@ public:
 	const bool IsLogViewVisible() const { return bIsLogViewVisible; }
 	void SetLogViewVisible(const bool bIsVisible) { bIsLogViewVisible = bIsVisible; }
 	void ShowHideLogView(const bool bIsVisible);
+
+	/** @return true, if the Modules view is visible */
+	const bool IsModulesViewVisible() const { return bIsModulesViewVisible; }
+	void SetModulesViewVisible(const bool bIsVisible) { bIsModulesViewVisible = bIsVisible; }
+	void ShowHideModulesView(const bool bIsVisible);
 
 	////////////////////////////////////////////////////////////////////////////////////////////////////
 
@@ -210,6 +218,9 @@ private:
 	/** A weak pointer to the Timing Insights window. */
 	TWeakPtr<STimingProfilerWindow> ProfilerWindowWeakPtr;
 
+	/** A reference to the log filter state. */
+	TSharedRef<FLogFilter> Filter;
+
 	/** If the Frames Track is visible or hidden. */
 	bool bIsFramesTrackVisible;
 
@@ -231,6 +242,9 @@ private:
 	/** If the Log View is visible or hidden. */
 	bool bIsLogViewVisible;
 
+	/** If the Modules View is visible or hidden. */
+	bool bIsModulesViewVisible;
+
 	//////////////////////////////////////////////////
 
 	double SelectionStartTime;
@@ -249,6 +263,9 @@ private:
 
 	/** A shared pointer to the global instance of the Timing Profiler manager. */
 	static TSharedPtr<FTimingProfilerManager> Instance;
+
+	/** If the tab is registered in the tab manager. */
+	bool bIsTabRegistered = false;
 };
 
 } // namespace UE::Insights::TimingProfiler

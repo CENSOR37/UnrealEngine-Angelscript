@@ -107,6 +107,8 @@ union FNetTraceBunchInfo
 	uint64 Value;
 };
 
+static_assert(sizeof(FNetTraceBunchInfo) == sizeof(uint64), "Unexpected size of FNetTraceBunchInfo.");
+
 struct FNetTracePacketContentEvent
 {
 	union
@@ -186,7 +188,7 @@ struct FNetTrace
 	/** Sets the runtime trace verbosity level, Verbosity == 0 means that it is disabled */
 	NETCORE_API static void SetTraceVerbosity(uint32 Verbosity);
 
-	static void OnTraceStarted(FTraceAuxiliary::EConnectionType TraceType, const FString& TraceDestination);
+	static void OnTraceConnected();
 
 	static void OnTraceStopped(FTraceAuxiliary::EConnectionType TraceType, const FString& TraceDestination);
 

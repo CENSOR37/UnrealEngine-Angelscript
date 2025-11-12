@@ -383,22 +383,6 @@ public:
 		return RHI->RHICreateComputePipelineState(Initializer);
 	}
 
-	virtual FGraphicsPipelineStateRHIRef RHICreateGraphicsPipelineState(const FGraphicsPipelineStateInitializer& Initializer, FRHIPipelineBinaryLibrary* PipelineBinary) override final
-	{
-		ValidatePipeline(Initializer);
-		FGraphicsPipelineStateRHIRef PSO = RHI->RHICreateGraphicsPipelineState(Initializer);
-		if (PSO.IsValid())
-		{
-			PSO->DSMode = Initializer.DepthStencilState->ActualDSMode;
-		}
-		return PSO;
-	}
-
-	virtual TRefCountPtr<FRHIComputePipelineState> RHICreateComputePipelineState(const FComputePipelineStateInitializer& Initializer, FRHIPipelineBinaryLibrary* PipelineBinary) override final
-	{
-		return RHI->RHICreateComputePipelineState(Initializer, PipelineBinary);
-	}
-
 	/**
 	* Creates a uniform buffer.  The contents of the uniform buffer are provided in a parameter, and are immutable.
 	* CAUTION: Even though this is marked as threadsafe, it is only valid to call from the render thread or the RHI thread. Thus is need not be threadsafe on platforms that do not support or aren't using an RHIThread
@@ -434,26 +418,9 @@ public:
 		});
 	}
 
-	struct FRHIValidationBufferInitializer : public FRHIBufferInitializer
-	{
-		FRHIValidationBufferInitializer(const FRHIBufferCreateDesc& CreateDesc, FRHIBufferInitializer&& InOther)
-			: FRHIBufferInitializer(MoveTemp(InOther))
-		{
-			FFinalizeCallback OriginalFinalizeCallback = MoveTemp(FinalizeCallback);
-			FinalizeCallback = [OriginalFinalizeCallback = MoveTemp(OriginalFinalizeCallback), InitialState = CreateDesc.InitialState](FRHICommandListBase& RHICmdList)
-				{
-					FBufferRHIRef Buffer = OriginalFinalizeCallback(RHICmdList);
-
-					Buffer->InitBarrierTracking(InitialState, Buffer->GetName());
-
-					return Buffer;
-				};
-		}
-	};
-
 	[[nodiscard]] virtual FRHIBufferInitializer RHICreateBufferInitializer(FRHICommandListBase& RHICmdList, const FRHIBufferCreateDesc& CreateDesc) final override
 	{
-		return FRHIValidationBufferInitializer(CreateDesc, RHI->RHICreateBufferInitializer(RHICmdList, CreateDesc));
+		return RHI->RHICreateBufferInitializer(RHICmdList, CreateDesc);
 	}
 
 	// FlushType: Flush RHI Thread
@@ -489,9 +456,17 @@ public:
 	virtual FShaderResourceViewRHIRef RHICreateShaderResourceView(class FRHICommandListBase& RHICmdList, FRHIViewableResource* Resource, FRHIViewDesc const& ViewDesc) override final;
 	virtual FUnorderedAccessViewRHIRef RHICreateUnorderedAccessView(class FRHICommandListBase& RHICmdList, FRHIViewableResource* Resource, FRHIViewDesc const& ViewDesc) override final;
 
-	virtual FRHIResourceCollectionRef RHICreateResourceCollection(FRHICommandListBase& RHICmdList, TConstArrayView<FRHIResourceCollectionMember> InMembers)
+	virtual FRHIResourceCollectionRef RHICreateResourceCollection(FRHICommandListBase& RHICmdList, TConstArrayView<FRHIResourceCollectionMember> InMembers) override final
 	{
 		return RHI->RHICreateResourceCollection(RHICmdList, InMembers);
+	}
+
+	virtual void RHIUpdateResourceCollection(FRHICommandListBase& RHICmdList, FRHIResourceCollection* InResourceCollection, uint32 InStartIndex, TConstArrayView<FRHIResourceCollectionMember> InMemberUpdates) override final
+	{
+		RHI_VALIDATION_CHECK(InStartIndex < static_cast<uint32>(InResourceCollection->GetMembers().Num()) && InStartIndex + InMemberUpdates.Num() <= static_cast<uint32>(InResourceCollection->GetMembers().Num()),
+			*FString::Printf(TEXT("ResourceCollection update range of [%d, %d) is invalid for a ResourceCollection of size '%d'"), InStartIndex, InStartIndex + InMemberUpdates.Num(), InResourceCollection->GetMembers().Num()));
+
+		RHI->RHIUpdateResourceCollection(RHICmdList, InResourceCollection, InStartIndex, InMemberUpdates);
 	}
 
 	virtual FRHICalcTextureSizeResult RHICalcTexturePlatformSize(FRHITextureDesc const& Desc, uint32 FirstMipIndex) override final
@@ -529,16 +504,30 @@ public:
 		return RHI->RHIGetTextureMemoryVisualizeData(TextureData, SizeX, SizeY, Pitch, PixelSize);
 	}
 
-	/**
-	* Creates an RHI texture resource.
-	*/
-	virtual FTextureRHIRef RHICreateTexture(FRHICommandListBase& RHICmdList, const FRHITextureCreateDesc& CreateDesc) override final
+	struct FRHIValidationTextureInitializer : public FRHITextureInitializer
+	{
+		FRHIValidationTextureInitializer(const FRHITextureCreateDesc& CreateDesc, FRHITextureInitializer&& InOther)
+			: FRHITextureInitializer(MoveTemp(InOther))
+		{
+			FFinalizeCallback OriginalFinalizeCallback = MoveTemp(FinalizeCallback);
+			FinalizeCallback = [OriginalFinalizeCallback = MoveTemp(OriginalFinalizeCallback)](FRHICommandListBase& RHICmdList)
+				{
+					FTextureRHIRef Texture = OriginalFinalizeCallback(RHICmdList);
+					ensure(Texture->IsBarrierTrackingInitialized());
+					return Texture;
+				};
+
+			// ue-todo: custom GetSubresourceCallback?
+		}
+	};
+
+	[[nodiscard]]
+	virtual FRHITextureInitializer RHICreateTextureInitializer(FRHICommandListBase& RHICmdList, const FRHITextureCreateDesc& CreateDesc) override final
 	{
 		CreateDesc.CheckValidity();
-		FTextureRHIRef Texture = RHI->RHICreateTexture(RHICmdList, CreateDesc);
-		ensure(Texture->IsBarrierTrackingInitialized());
-		return Texture;
+		return FRHIValidationTextureInitializer(CreateDesc, RHI->RHICreateTextureInitializer(RHICmdList, CreateDesc));
 	}
+
 
 	/**
 	* Thread-safe function that can be used to create a texture outside of the
@@ -761,6 +750,11 @@ public:
 		return RHI->RHIGetHTilePlatformConfig(DepthWidth, DepthHeight);
 	}
 
+	virtual uint32 RHIGetHTilePlatformConfig(const FRHITextureDesc& DepthDesc) const override final
+	{
+		return RHI->RHIGetHTilePlatformConfig(DepthDesc);
+	}
+
 	virtual void RHIAliasTextureResources(FTextureRHIRef& DestTexture, FTextureRHIRef& SourceTexture) override final
 	{
 		// Source and target need to be valid objects.
@@ -783,9 +777,9 @@ public:
 
 	// Only relevant with an RHI thread, this advances the backbuffer for the purpose of GetViewportBackBuffer
 	// FlushType: Thread safe
-	virtual void RHIAdvanceFrameForGetViewportBackBuffer(FRHIViewport* Viewport) override final
+	virtual void RHIAdvanceFrameForGetViewportBackBuffer(FRHIViewport* Viewport, bool bPresent) override final
 	{
-		RHI->RHIAdvanceFrameForGetViewportBackBuffer(Viewport);
+		RHI->RHIAdvanceFrameForGetViewportBackBuffer(Viewport, bPresent);
 	}
 
 	virtual void RHIAcquireThreadOwnership() override final
@@ -1078,9 +1072,8 @@ public:
 
 	virtual FRayTracingSceneRHIRef RHICreateRayTracingScene(FRayTracingSceneInitializer Initializer) override final
 	{
-		FName DebugName = Initializer.DebugName;
 		FRayTracingSceneRHIRef Result = RHI->RHICreateRayTracingScene(MoveTemp(Initializer));
-		Result->InitBarrierTracking(ERHIAccess::BVHWrite, *DebugName.ToString()); // BVHs are always created in BVHWrite state
+		Result->InitBarrierTracking(ERHIAccess::BVHWrite, *Initializer.DebugName.ToString()); // BVHs are always created in BVHWrite state
 		return Result;
 	}
 
@@ -1102,6 +1095,11 @@ public:
 	virtual FRayTracingAccelerationStructureSize RHICalcRayTracingGeometrySize(const FRayTracingGeometryInitializer& Initializer) override final
 	{
 		return RHI->RHICalcRayTracingGeometrySize(Initializer);
+	}
+
+	virtual FRayTracingClusterOperationSize RHICalcRayTracingClusterOperationSize(const FRayTracingClusterOperationInitializer& Initializer) override final
+	{
+		return RHI->RHICalcRayTracingClusterOperationSize(Initializer);
 	}
 
 	virtual FRayTracingAccelerationStructureOfflineMetadata RHIGetRayTracingGeometryOfflineMetadata(const FRayTracingGeometryOfflineDataHeader& OfflineDataHeader)

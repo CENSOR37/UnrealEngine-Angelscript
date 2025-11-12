@@ -17,16 +17,16 @@
 template<typename NumericType>
 struct TParametricTypeInterface : TDefaultNumericTypeInterface<NumericType>
 {
-	TParametricTypeInterface(NumericType InMinValue, NumericType InMaxValue, float InSliderDistance)
+	TParametricTypeInterface(TAttribute<NumericType> InMinValue, TAttribute<NumericType> InMaxValue, float InSliderDistance)
 		: MinValue(InMinValue), MaxValue(InMaxValue), SliderDistance(InSliderDistance)
 	{
 	}
-	
+
 	/** Convert the type to/from a string */
 	virtual FString ToString(const NumericType& SliderValue) const override
 	{
 		float Fraction = SliderValue / SliderDistance;
-		NumericType OutValue = Fraction * (MaxValue - MinValue) + MinValue;
+		NumericType OutValue = Fraction * (MaxValue.Get() - MinValue.Get()) + MinValue.Get();
 		return TDefaultNumericTypeInterface<NumericType>::ToString(OutValue);
 	}
 
@@ -35,14 +35,14 @@ struct TParametricTypeInterface : TDefaultNumericTypeInterface<NumericType>
 		TOptional<NumericType> Result = TDefaultNumericTypeInterface<NumericType>::FromString(InString, InExistingValue);
 		if (Result.IsSet())
 		{
-			float Fraction = FMath::GetRangePct(FVector2f(MinValue, MaxValue), Result.GetValue());
+			float Fraction = FMath::GetRangePct(FVector2f(MinValue.Get(), MaxValue.Get()), Result.GetValue());
 			Result = static_cast<NumericType>(Fraction * SliderDistance);
 		}
 		return Result;
 	}
 
-	NumericType MinValue;
-	NumericType MaxValue;
+	TAttribute<NumericType> MinValue;
+	TAttribute<NumericType> MaxValue;
 	float SliderDistance = 100.f;
 };
 
@@ -53,8 +53,8 @@ void SMetaHumanCharacterEditorParametricSpinBox<NumericType>::Construct(const FA
 	OnValueChanged = InArgs._OnValueChanged;
 	OnGetDisplayValue = InArgs._OnGetDisplayValue;
 
-	MinValue = InArgs._MinValue.Get().GetValue();
-	MaxValue = InArgs._MaxValue.Get().GetValue();
+	MinValue = InArgs._MinValue;
+	MaxValue = InArgs._MaxValue;
 
 	InterfaceAttr = MakeShared<TParametricTypeInterface<NumericType>>(MinValue, MaxValue, SliderDistance);
 
@@ -65,11 +65,11 @@ void SMetaHumanCharacterEditorParametricSpinBox<NumericType>::Construct(const FA
 		.Font(InArgs._Font)
 		.Value(this, &SMetaHumanCharacterEditorParametricSpinBox::GetSliderValue)
 		.OnValueChanged(this, &SMetaHumanCharacterEditorParametricSpinBox::OnSliderValueChanged, false)
+		.OnValueCommitted(this, &SMetaHumanCharacterEditorParametricSpinBox::OnSliderValueCommitted)
 		.MaxFractionalDigits(2)
 		.MaxValue(SliderMaxValue)
 		.MinValue(SliderMinValue)
 		.OnBeginSliderMovement(InArgs._OnBeginSliderMovement)
-		.OnEndSliderMovement(this, &SMetaHumanCharacterEditorParametricSpinBox::OnSliderValueChanged, true)
 		.OnGetDisplayValue(this, &SMetaHumanCharacterEditorParametricSpinBox::GetDisplayText)
 		.ToolTipText(InArgs._ToolTip)
 		.TypeInterface(InterfaceAttr)
@@ -80,8 +80,8 @@ void SMetaHumanCharacterEditorParametricSpinBox<NumericType>::Construct(const FA
 template<typename NumericType>
 float SMetaHumanCharacterEditorParametricSpinBox<NumericType>::GetSliderValue() const
 {
-	float Fraction = FMath::GetRangePct(FVector2f(MinValue, MaxValue), ValueAttribute.Get());
-	return Fraction * SliderDistance;
+	float Fraction = FMath::GetRangePct(FVector2f(MinValue.Get(), MaxValue.Get()), ValueAttribute.Get());
+	return FMath::Clamp(Fraction * SliderDistance, SliderMinValue, SliderMaxValue);
 }
 
 template<typename NumericType>
@@ -91,9 +91,15 @@ void SMetaHumanCharacterEditorParametricSpinBox<NumericType>::OnSliderValueChang
 	if (FMath::Abs(NewValue- PrevValue) > UE_KINDA_SMALL_NUMBER || bCommit)
 	{
 		float Fraction = NewValue / SliderDistance;
-		NumericType OutValue = Fraction * (MaxValue - MinValue) + MinValue;
+		NumericType OutValue = Fraction * (MaxValue.Get() - MinValue.Get()) + MinValue.Get();
 		OnValueChanged.ExecuteIfBound(OutValue, bCommit);
-	}	
+	}
+}
+
+template<typename NumericType>
+void SMetaHumanCharacterEditorParametricSpinBox<NumericType>::OnSliderValueCommitted(float NewValue, ETextCommit::Type CommitType) const
+{
+	OnSliderValueChanged(NewValue, true);
 }
 
 template<typename NumericType>
@@ -106,7 +112,7 @@ template<typename NumericType>
 TOptional<FText> SMetaHumanCharacterEditorParametricSpinBox<NumericType>::GetDisplayText(float Value) const
 {
 	float Fraction = Value / SliderDistance;
-	NumericType OutValue = Fraction * (MaxValue - MinValue) + MinValue;
+	NumericType OutValue = Fraction * (MaxValue.Get() - MinValue.Get()) + MinValue.Get();
 
 	if (OnGetDisplayValue.IsBound())
 	{
@@ -137,7 +143,7 @@ void SMetaHumanCharacterEditorParametricConstraintView::Construct(const FArgumen
 			.Padding(10.f, 0.f)
 			[
 				SNew(STextBlock)
-				.Text(FText::FromName(ConstraintName))
+				.Text(InArgs._Label)
 				.Font(FAppStyle::GetFontStyle(TEXT("PropertyWindow.NormalFont")))
 				.OverflowPolicy(ETextOverflowPolicy::Ellipsis)
 			]
@@ -149,16 +155,16 @@ void SMetaHumanCharacterEditorParametricConstraintView::Construct(const FArgumen
 			.Padding(3.f, 0.f)
 			[
 				SNew(SMetaHumanCharacterEditorParametricSpinBox<float>)
-					.Font(FAppStyle::GetFontStyle(TEXT("PropertyWindow.NormalFont")))
-					.MinValue(InArgs._MinValue)
-					.MaxValue(InArgs._MaxValue)
-					.SpinBoxStyle(&FCoreStyle::Get().GetWidgetStyle<FSpinBoxStyle>("SpinBox"))
-					.Value(this, &SMetaHumanCharacterEditorParametricConstraintView::GetParametricValue)
-					.OnBeginSliderMovement(this, &SMetaHumanCharacterEditorParametricConstraintView::OnBeginConstraintEditing)
-					.OnValueChanged(this, &SMetaHumanCharacterEditorParametricConstraintView::OnConstraintTargetChanged)
-					.OnEndSliderMovement(this, &SMetaHumanCharacterEditorParametricConstraintView::OnConstraintTargetChanged)
-					.OnGetDisplayValue(this, &SMetaHumanCharacterEditorParametricConstraintView::GetDisplayText)
-					.IsEnabled(InArgs._IsEnabled)
+				.Font(FAppStyle::GetFontStyle(TEXT("PropertyWindow.NormalFont")))
+				.MinValue(InArgs._MinValue)
+				.MaxValue(InArgs._MaxValue)
+				.SpinBoxStyle(&FCoreStyle::Get().GetWidgetStyle<FSpinBoxStyle>("SpinBox"))
+				.Value(this, &SMetaHumanCharacterEditorParametricConstraintView::GetParametricValue)
+				.OnBeginSliderMovement(this, &SMetaHumanCharacterEditorParametricConstraintView::OnBeginConstraintEditing)
+				.OnValueChanged(this, &SMetaHumanCharacterEditorParametricConstraintView::OnConstraintTargetChanged)
+				.OnEndSliderMovement(this, &SMetaHumanCharacterEditorParametricConstraintView::OnConstraintTargetChanged)
+				.OnGetDisplayValue(this, &SMetaHumanCharacterEditorParametricConstraintView::GetDisplayText)
+				.IsEnabled(InArgs._IsEnabled)
 			]
 		
 			+ SHorizontalBox::Slot()
@@ -267,6 +273,138 @@ void SMetaHumanCharacterEditorParametricConstraintsPanel::Construct(const FArgum
 	];
 }
 
+static FText GetLabelForConstraintName(const FName& ConstraintName)
+{
+	FText LabelText;
+	if (ConstraintName == "Masculine/Feminine")
+	{
+		LabelText = LOCTEXT("Masculine/FeminineLabelText", "Masculine/Feminine");
+	}
+	else if (ConstraintName == "Muscularity")
+	{
+		LabelText = LOCTEXT("MuscularityLabelText", "Muscularity");
+	}
+	else if (ConstraintName == "Fat")
+	{
+		LabelText = LOCTEXT("FatLabelText", "Fat");
+	}
+	else if (ConstraintName == "Height")
+	{
+		LabelText = LOCTEXT("HeightLabelText", "Height");
+	}
+	else if (ConstraintName == "Across Shoulder")
+	{
+		LabelText = LOCTEXT("AcrossShoulderLabelText", "Across Shoulder");
+	}
+	else if (ConstraintName == "Shoulder to Apex")
+	{
+		LabelText = LOCTEXT("ShoulderToApexLabelText", "Shoulder to Apex");
+	}
+	else if (ConstraintName == "Front Interscye Length")
+	{
+		LabelText = LOCTEXT("FrontInterscyeLengthLabelText", "Front Interscye Length");
+	}
+	else if (ConstraintName == "Chest")
+	{
+		LabelText = LOCTEXT("ChestLabelText", "Chest");
+	}
+	else if (ConstraintName == "Bust")
+	{
+		LabelText = LOCTEXT("BustLabelText", "Bust");
+	}
+	else if (ConstraintName == "Bust Span")
+	{
+		LabelText = LOCTEXT("BustSpanLabelText", "Bust Span");
+	}
+	else if (ConstraintName == "Underbust")
+	{
+		LabelText = LOCTEXT("UnderbustLabelText", "Underbust");
+	}
+	else if (ConstraintName == "Neck to Waist")
+	{
+		LabelText = LOCTEXT("NeckToWaistLabelText", "Neck to Waist");
+	}
+	else if (ConstraintName == "Waist")
+	{
+		LabelText = LOCTEXT("WaistLabelText", "Waist");
+	}
+	else if (ConstraintName == "High Hip")
+	{
+		LabelText = LOCTEXT("HighHipLabelText", "High Hip");
+	}
+	else if (ConstraintName == "Hip")
+	{
+		LabelText = LOCTEXT("HipLabelText", "Hip");
+	}
+	else if (ConstraintName == "Neck")
+	{
+		LabelText = LOCTEXT("NeckLabelText", "Neck");
+	}
+	else if (ConstraintName == "Neck Base")
+	{
+		LabelText = LOCTEXT("NeckBaseLabelText", "Neck Base");
+	}
+	else if (ConstraintName == "Neck Length")
+	{
+		LabelText = LOCTEXT("NeckLengthLabelText", "Neck Length");
+	}
+	else if (ConstraintName == "Upper Arm Length")
+	{
+		LabelText = LOCTEXT("UpperArmLengthLabelText", "Upper Arm Length");
+	}
+	else if (ConstraintName == "Lower Arm Length")
+	{
+		LabelText = LOCTEXT("LowerArmLengthLabelText", "Lower Arm Length");
+	}
+	else if (ConstraintName == "Forearm")
+	{
+		LabelText = LOCTEXT("ForearmLabelText", "Forearm");
+	}
+	else if (ConstraintName == "Bicep")
+	{
+		LabelText = LOCTEXT("BicepLabelText", "Bicep");
+	}
+	else if (ConstraintName == "Elbow")
+	{
+		LabelText = LOCTEXT("ElbowLabelText", "Elbow");
+	}
+	else if (ConstraintName == "Wrist")
+	{
+		LabelText = LOCTEXT("WristLabelText", "Wrist");
+	}
+	else if (ConstraintName == "Inseam")
+	{
+		LabelText = LOCTEXT("InseamLabelText", "Inseam");
+	}
+	else if (ConstraintName == "Thigh")
+	{
+		LabelText = LOCTEXT("ThighLabelText", "Thigh");
+	}
+	else if (ConstraintName == "Knee")
+	{
+		LabelText = LOCTEXT("KneeLabelText", "Knee");
+	}
+	else if (ConstraintName == "Calf")
+	{
+		LabelText = LOCTEXT("CalfLabelText", "Calf");
+	}
+	else if (ConstraintName == "Shoulder Height")
+	{
+		LabelText = LOCTEXT("ShoulderHeightLabelText", "Shoulder Height");
+	}
+	else if (ConstraintName == "Rise")
+	{
+		LabelText = LOCTEXT("RiseLabelText", "Rise");
+	}
+	else
+	{
+		// Default to constraint name
+		LabelText = FText::FromName(ConstraintName);
+	}
+
+	return LabelText;
+}
+
 static FText GetToolTipForConstraintName(const FName& ConstraintName)
 {
 	FText ToolTipText;
@@ -294,9 +432,9 @@ static FText GetToolTipForConstraintName(const FName& ConstraintName)
 	{
 		ToolTipText = LOCTEXT("ShoulderToApexToolTipText", "Specify shoulder to apex (cm). Effects chest shaping.");
 	}
-	else if (ConstraintName == "Front Interscye")
+	else if (ConstraintName == "Front Interscye Length")
 	{
-		ToolTipText = LOCTEXT("FrontInterscyeToolTipText", "Specify front interscye width (cm). When used in conjunction with Across Shoulders, can help define chest shaping.");
+		ToolTipText = LOCTEXT("FrontInterscyeLengthToolTipText", "Specify front interscye width (cm). When used in conjunction with Across Shoulders, can help define chest shaping.");
 	}
 	else if (ConstraintName == "Bust " || ConstraintName == "Chest")
 	{
@@ -419,7 +557,6 @@ public:
 		ConstraintItem = InArgs._ConstraintItem;
 		OnBeginConstraintEditingDelegate = InArgs._OnBeginConstraintEditing;
 		OnConstraintsChangedDelegate = InArgs._OnConstraintsChanged;
-
 		
 		if (ConstraintItem.IsValid())
 		{
@@ -430,34 +567,41 @@ public:
 			.Content()
 			[
 				SNew(SMetaHumanCharacterEditorParametricConstraintView)
-					.ConstraintName(ConstraintItem->Name)
-					.ToolTip(GetToolTipForConstraintName(ConstraintItem->Name))
-					.PinVisibility(InArgs._PinVisibility)
-					.IsEnabled(InArgs._IsEnabled)
-					.MinValue(ConstraintItem->MinMeasurement)
-					.MaxValue(ConstraintItem->MaxMeasurement)
-					.TargetMeasurement_Lambda([this]()
-					{
-						return ConstraintItem->TargetMeasurement;
-					})
-					.OnBeginConstraintEditing_Lambda([this]()
-					{
-						OnBeginConstraintEditingDelegate.ExecuteIfBound();
-					})
-					.OnParametricConstraintChanged_Lambda([this](float NewValue, bool bIsPinned, bool bCommit)
-					{
-						ConstraintItem->TargetMeasurement = NewValue;
-						ConstraintItem->bIsActive = bIsPinned;
-						OnConstraintsChangedDelegate.ExecuteIfBound(bCommit);
-					})
-					.ActualMeasurement_Lambda([this]()
-					{
-						return ConstraintItem->ActualMeasurement;
-					})
-					.IsPinned_Lambda([this]()
-					{
-						return ConstraintItem->bIsActive;
-					})
+				.ConstraintName(ConstraintItem->Name)
+				.Label(GetLabelForConstraintName(ConstraintItem->Name))
+				.ToolTip(GetToolTipForConstraintName(ConstraintItem->Name))
+				.PinVisibility(InArgs._PinVisibility)
+				.IsEnabled(InArgs._IsEnabled)
+				.MinValue_Lambda([this]()
+				{
+					return ConstraintItem->MinMeasurement;
+				})
+				.MaxValue_Lambda([this]()
+				{
+					return ConstraintItem->MaxMeasurement;
+				})
+				.TargetMeasurement_Lambda([this]()
+				{
+					return ConstraintItem->TargetMeasurement;
+				})
+				.OnBeginConstraintEditing_Lambda([this]()
+				{
+					OnBeginConstraintEditingDelegate.ExecuteIfBound();
+				})
+				.OnParametricConstraintChanged_Lambda([this](float NewValue, bool bIsPinned, bool bCommit)
+				{
+					ConstraintItem->TargetMeasurement = NewValue;
+					ConstraintItem->bIsActive = bIsPinned;
+					OnConstraintsChangedDelegate.ExecuteIfBound(bCommit);
+				})
+				.ActualMeasurement_Lambda([this]()
+				{
+					return ConstraintItem->ActualMeasurement;
+				})
+				.IsPinned_Lambda([this]()
+				{
+					return ConstraintItem->bIsActive;
+				})
 			], InOwnerTableView);
 		}
 	}
@@ -541,4 +685,5 @@ ECheckBoxState SMetaHumanCharacterEditorParametricConstraintsPanel::GetGroupPinC
 
 	return GroupPinState;
 }
+
 #undef LOCTEXT_NAMESPACE

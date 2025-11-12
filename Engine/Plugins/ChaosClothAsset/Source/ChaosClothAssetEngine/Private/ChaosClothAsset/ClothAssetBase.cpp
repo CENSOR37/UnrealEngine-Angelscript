@@ -4,10 +4,12 @@
 #if WITH_EDITORONLY_DATA
 #include "Animation/AnimationAsset.h"
 #endif
+#include "ChaosClothAsset/ClothAssetSKMClothingAsset.h"
 #include "ChaosClothAsset/ClothAssetPrivate.h"
 #include "ChaosClothAsset/ClothComponent.h"
 #include "ChaosClothAsset/ClothSimulationModel.h"
 #include "ChaosClothAsset/SkeletalMeshConverterClassProvider.h"
+#include "Components/SkeletalMeshComponent.h"
 #include "Engine/Engine.h"
 #include "Engine/SkeletalMesh.h"
 #include "Engine/SkinnedAssetAsyncCompileUtils.h"
@@ -17,6 +19,9 @@
 #endif
 #include "Rendering/SkeletalMeshRenderData.h"
 #include "UObject/FortniteMainBranchObjectVersion.h"
+#include "ClothingSimulationFactory.h"
+#include "ClothingSimulationInstance.h"
+#include "ClothingSimulationInteractor.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(ClothAssetBase)
 namespace UE::Chaos::ClothAsset::Private
@@ -112,6 +117,8 @@ TObjectPtr<UDataflowBaseContent> UChaosClothAssetBase::CreateDataflowContent()
 
 	WriteDataflowContent(SkeletalContent);
 
+	SkeletalContent->OnContentDataChanged.AddUObject(this, &UChaosClothAssetBase::UpdateSimulationActor);
+
 	return SkeletalContent;
 }
 
@@ -137,6 +144,21 @@ void UChaosClothAssetBase::ReadDataflowContent(const TObjectPtr<UDataflowBaseCon
 		PreviewSceneAnimation = SkeletalContent->GetAnimationAsset();
 		PreviewSceneSkeletalMesh = SkeletalContent->GetSkeletalMesh();
 #endif
+	}
+}
+
+void UChaosClothAssetBase::UpdateSimulationActor(TObjectPtr<AActor>& SimulationActor) const 
+{
+	TInlineComponentArray<UChaosClothComponent*> ChaosClothComponents(SimulationActor);
+	for(UChaosClothComponent* ClothComponent : ChaosClothComponents)
+	{
+		if(ClothComponent->GetAsset() == this)
+		{
+#if WITH_EDITOR
+			// Update the config properties on the component from the asset.
+			ClothComponent->UpdateConfigProperties();
+#endif
+		}
 	}
 }
 
@@ -443,8 +465,7 @@ void UChaosClothAssetBase::InitResources()
 
 	if (SkeletalMeshRenderData.IsValid())
 	{
-		TArray<UMorphTarget*> DummyMorphTargets;  // Not even used by InitResources() at the moment
-		SkeletalMeshRenderData->InitResources(GetHasVertexColors(), DummyMorphTargets, this);
+		SkeletalMeshRenderData->InitResources(GetHasVertexColors(), this);
 	}
 }
 
@@ -581,17 +602,114 @@ bool UChaosClothAssetBase::ExportToSkeletalMesh(USkeletalMesh& SkeletalMesh) con
 }
 #endif  // #if WITH_EDITOR
 
-void UChaosClothAssetBase::ReregisterComponents()
+void UChaosClothAssetBase::OnPropertyChanged() const
 {
-	// Recreate the simulation proxies with the updated physics asset
+	// Update cloth components properties
 	for (TObjectIterator<UChaosClothComponent> ObjectIterator; ObjectIterator; ++ObjectIterator)
 	{
 		if (UChaosClothComponent* const Component = *ObjectIterator)
 		{
 			if (Component->GetAsset() == this)
 			{
-				const FComponentReregisterContext Context(Component);  // Context goes out of scope, causing the Component to be re-registered
+				Component->UpdateConfigProperties();
 			}
 		}
 	}
+	// Update skeletal mesh components properties
+	for (TObjectIterator<USkeletalMeshComponent> ObjectIterator; ObjectIterator; ++ObjectIterator)
+	{
+		if (USkeletalMeshComponent* const Component = *ObjectIterator)
+		{
+			if (Component->GetSkeletalMeshAsset())
+			{
+				for (const TObjectPtr<UClothingAssetBase>& ClothingAsset : Component->GetSkeletalMeshAsset()->GetMeshClothingAssets())
+				{
+					if (const UChaosClothAssetSKMClothingAsset* const ClothAssetSKMClothingAsset = Cast<UChaosClothAssetSKMClothingAsset>(ClothingAsset))
+					{
+						if (ClothAssetSKMClothingAsset->GetAsset() == this)
+						{
+							for (const FClothingSimulationInstance& ClothingSimulationInstance : Component->GetClothingSimulationInstances())
+							{
+								if (ClothingSimulationInstance.GetClothingSimulationFactory() &&
+									ClothingSimulationInstance.GetClothingSimulationFactory()->SupportsAsset(ClothAssetSKMClothingAsset))
+								{
+									if (UClothingSimulationInteractor* const ClothingSimulationInteractor = ClothingSimulationInstance.GetClothingSimulationInteractor())
+									{
+										ClothingSimulationInteractor->ClothConfigUpdated();
+									}
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
+void UChaosClothAssetBase::OnAssetChanged(const bool bReregisterComponents) const
+{
+	// Context will go out of scope, causing the components to be re-registered, but only when bReregisterComponents is true
+	const FMultiComponentReregisterContext MultiComponentReregisterContext(bReregisterComponents ? GetDependentComponents() : TArray<UActorComponent*>());
+
+#if WITH_EDITOR
+	for (TObjectIterator<UChaosClothAssetSKMClothingAsset> ObjectIterator; ObjectIterator; ++ObjectIterator)
+	{
+		if (UChaosClothAssetSKMClothingAsset* const ClothingAsset = *ObjectIterator)
+		{
+			if (ClothingAsset->GetAsset() == this)
+			{
+				constexpr bool bReregisterComponentsFromclothingAsset = false;  // Reregistration is done at function scope instead
+				ClothingAsset->OnAssetChanged(bReregisterComponentsFromclothingAsset);
+			}
+		}
+	}
+#endif
+}
+
+void UChaosClothAssetBase::ReregisterComponents() const
+{
+	// Context goes out of scope, causing the components to be re-registered
+	FMultiComponentReregisterContext MultiComponentReregisterContext(GetDependentComponents());
+}
+
+TArray<UActorComponent*> UChaosClothAssetBase::GetDependentComponents() const
+{
+	TArray<UActorComponent*> DependentComponents;
+
+	// Find cloth components
+	for (TObjectIterator<UChaosClothComponent> ObjectIterator; ObjectIterator; ++ObjectIterator)
+	{
+		if (UChaosClothComponent* const Component = *ObjectIterator)
+		{
+			if (Component->GetAsset() == this)
+			{
+				DependentComponents.Emplace(Component);
+			}
+		}
+	}
+	// Find skeletal mesh components
+	for (TObjectIterator<UChaosClothAssetSKMClothingAsset> ObjectIterator; ObjectIterator; ++ObjectIterator)
+	{
+		if (UChaosClothAssetSKMClothingAsset* const ClothingAsset = *ObjectIterator)
+		{
+			if (ClothingAsset->GetAsset() == this)
+			{
+				if (USkeletalMesh* const OwnerMesh = Cast<USkeletalMesh>(ClothingAsset->GetOuter()))
+				{
+					for (TObjectIterator<USkeletalMeshComponent> It; It; ++It)
+					{
+						if (USkeletalMeshComponent* const Component = *It)
+						{
+							if (Component->GetSkeletalMeshAsset() == OwnerMesh)
+							{
+								DependentComponents.AddUnique(Component);  // Using AddUnique here since multiple SKMClothingAssets can have the same owner asset
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	return DependentComponents;
 }

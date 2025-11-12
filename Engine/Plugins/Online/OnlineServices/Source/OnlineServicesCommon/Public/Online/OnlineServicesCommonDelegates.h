@@ -5,12 +5,14 @@
 #include "Delegates/Delegate.h"
 #include "Online/OnlineError.h"
 
+#define UE_API ONLINESERVICESCOMMON_API
+
 namespace UE::Online {
 
 class FOnlineServicesCommon;
 
 // Notification params of OnOnlineAsyncOpCompletedV2 delegate
-struct ONLINESERVICESCOMMON_API FOnOnlineAsyncOpCompletedParams
+struct FOnOnlineAsyncOpCompletedParams
 {
 	/**
 	 * FOnOnlineAsyncOpCompletedParams ctor
@@ -18,7 +20,7 @@ struct ONLINESERVICESCOMMON_API FOnOnlineAsyncOpCompletedParams
 	 * @param OnlineServicesCommon the OnlineServices instance
 	 * @param OnlineError the result of completed operation
 	 */
-	FOnOnlineAsyncOpCompletedParams(FOnlineServicesCommon& InOnlineServicesCommon, const TOptional<FOnlineError>& InOnlineError);
+	UE_API FOnOnlineAsyncOpCompletedParams(FOnlineServicesCommon& InOnlineServicesCommon, const TOptional<FOnlineError>& InOnlineError);
 
 	// The name of completed operation
 	FString OpName;
@@ -40,6 +42,9 @@ struct ONLINESERVICESCOMMON_API FOnOnlineAsyncOpCompletedParams
  * @param Params the struct FOnOnlineAsyncOpCompletedParams which contains related info
  */
 DECLARE_MULTICAST_DELEGATE_OneParam(FOnOnlineAsyncOpCompletedV2, const FOnOnlineAsyncOpCompletedParams& Params);
+UE_DEPRECATED(5.7, "OnOnlineAsyncOpCompletedV2 has been deprecated, use OnAsyncOpCompleted instead")
 extern ONLINESERVICESCOMMON_API FOnOnlineAsyncOpCompletedV2 OnOnlineAsyncOpCompletedV2;
 
 /* UE::Online */ }
+
+#undef UE_API

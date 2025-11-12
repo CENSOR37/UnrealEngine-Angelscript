@@ -3,6 +3,7 @@
 #pragma once
 
 #include "ILiveLinkClient.h"
+#include "Containers/Set.h"
 
 #define UE_API LIVELINK_API
 
@@ -28,6 +29,20 @@ struct FLiveLinkSubjectTimeSyncData
 	FFrameRate SampleFrameRate;
 };
 
+/** Describes what triggered the LiveLinkClient Tick. */
+enum class ELiveLinkTickType
+{
+	Default, // Default tick path, used in UE. 
+	Scheduled, // Scheduled tick that's triggered by the LiveLinkHub ticker.
+	Triggered  // Tick triggered by frame data being received outside of the Game Thread.
+};
+
+namespace UE::LiveLink::Private
+{
+	/** Name token  used to register to all subject updates. */
+	static const FName ALL_SUBJECTS_DELEGATE_TOKEN = "__Internal_AllSubjects_Update";
+}
+
 class FLiveLinkClient : public ILiveLinkClient
 {
 public:
@@ -37,7 +52,9 @@ public:
 	//~ Constructor that allow providing a custom delegate for ticking LiveLink.  
 	UE_API FLiveLinkClient(FSimpleMulticastDelegate& InTickingDelegate);
 	UE_API FLiveLinkClient(FTSSimpleMulticastDelegate& InTickingDelegate);
-	
+
+	DECLARE_TS_MULTICAST_DELEGATE_OneParam(FLiveLinkTickDelegate, ELiveLinkTickType)
+	UE_API FLiveLinkClient(FLiveLinkTickDelegate& InTickingDelegate);
 
 	UE_API virtual ~FLiveLinkClient();
 
@@ -71,6 +88,7 @@ public:
 	UE_API virtual void ClearAllSubjectsFrames_AnyThread() override;
 	UE_API virtual TSubclassOf<ULiveLinkRole> GetSubjectRole_AnyThread(const FLiveLinkSubjectKey& SubjectKey) const override;
 	UE_API virtual TSubclassOf<ULiveLinkRole> GetSubjectRole_AnyThread(FLiveLinkSubjectName SubjectName) const override;
+	UE_API virtual TSubclassOf<ULiveLinkRole> GetSubjectTranslatedRole_AnyThread(const FLiveLinkSubjectKey& SubjectKey) const override;
 	UE_API virtual bool DoesSubjectSupportsRole_AnyThread(const FLiveLinkSubjectKey& SubjectKey, TSubclassOf<ULiveLinkRole> SupportedRole) const override;
 	UE_API virtual bool DoesSubjectSupportsRole_AnyThread(FLiveLinkSubjectName SubjectName, TSubclassOf<ULiveLinkRole> SupportedRole) const override;
 
@@ -114,6 +132,8 @@ public:
 	UE_API virtual FOnLiveLinkSubjectChangedDelegate& OnLiveLinkSubjectAdded() override;
 	UE_API virtual FOnLiveLinkSubjectChangedDelegate& OnLiveLinkSubjectRemoved() override;
 	UE_API virtual FOnLiveLinkSubjectStateChanged& OnLiveLinkSubjectStateChanged() override;
+	UE_API virtual FOnLiveLinkSubjectEnabledDelegate& OnLiveLinkSubjectEnabledChanged() override;
+	
 #if WITH_EDITOR
 	UE_API virtual FOnLiveLinkSubjectEvaluated& OnLiveLinkSubjectEvaluated() override;
 #endif
@@ -143,7 +163,7 @@ public:
 
 
 	/** The tick callback to update the pending work and clear the subject's snapshot*/
-	UE_API void Tick();
+	UE_API void Tick(ELiveLinkTickType TickType = ELiveLinkTickType::Default);
 
 	/** Remove all sources from the live link client */
 	UE_API void RemoveAllSources();
@@ -206,7 +226,7 @@ private:
 	void Initialize();
 
 	/** Remove old sources & subject,  */
-	void DoPendingWork();
+	void DoPendingWork(TSet<FLiveLinkSubjectKey>& OutUpdatedSubjects);
 
 	/** Update the added sources */
 	void UpdateSources();
@@ -214,10 +234,14 @@ private:
 	/**
 	 * Build subject data so that during the rest of the tick it can be read without
 	 * thread locking or mem copying
+	 * @return Subjects that were updated by this method.
 	 */
-	void BuildThisTicksSubjectSnapshot();
+	TSet<FLiveLinkSubjectKey> BuildThisTicksSubjectSnapshot(const TSet<FLiveLinkSubjectKey>& ReceivedSubjects);
 
-	/** Cache the game thread values to be reused on any thread */
+
+	/** Rebroadcast live (if using evaluated data) and virtual subjects. */
+	void RebroadcastSubjects(const TSet<FLiveLinkSubjectKey>& UpdatedSubjects);
+
 	void CacheValues();
 
 	void PushSubjectStaticData_Internal(FPendingSubjectStatic&& SubjectStaticData);
@@ -227,18 +251,24 @@ private:
 	void Shutdown();
 
 	/** Process virtual subject for rebroadcast purpose */
-	void HandleSubjectRebroadcast(ILiveLinkSubject* InSubject, const FLiveLinkFrameDataStruct& InFrameData);
+	bool HandleSubjectRebroadcast(ILiveLinkSubject* InSubject, const FLiveLinkFrameDataStruct& InFrameData);
 	/**
 	 * Rebroadcast evaluated livelink data.
 	 * @note Calling this method will not apply preprocessors and translators since it's meant to be used to transmit evaluated data. 
 	 */
-	void HandleSubjectRebroadcast(ILiveLinkSubject* InSubject, FLiveLinkSubjectFrameData&& SubjectFrameData);
+	bool HandleSubjectRebroadcast(ILiveLinkSubject* InSubject, FLiveLinkSubjectFrameData&& SubjectFrameData);
 
 	/** Called when a subject is removed. Used to remove rebroadcasted subjects */
 	void OnSubjectRemovedCallback(FLiveLinkSubjectKey InSubjectKey);
 
 	/** Removes a subject from the rebroadcast provider and resets it if there are no more subjects */
 	void RemoveRebroadcastedSubject(FLiveLinkSubjectKey InSubjectKey);
+
+	/** Iterate over every live subject. */
+	void ForEachLiveSubject(TFunctionRef<void(class FLiveLinkSubject*, struct FLiveLinkCollectionSourceItem&, struct FLiveLinkCollectionSubjectItem&)> VisitorFunc);
+
+	/** Iterate over every virtual subject. */
+	void ForEachVirtualSubject(TFunctionRef<void(class ULiveLinkVirtualSubject*, struct FLiveLinkCollectionSourceItem&, struct FLiveLinkCollectionSubjectItem&)> VisitorFunc);
 
 protected:
 	/** Broadcast out to the SubjectFrameAddedHandles a frame data update. */
@@ -297,8 +327,6 @@ private:
 	FString RebroadcastLiveLinkProviderName;
 	TSet<FLiveLinkSubjectKey> RebroadcastedSubjects;
 
-	/** Name token  used to register to all subject updates. */
-	const FName ALL_SUBJECTS_DELEGATE_TOKEN = "__Internal_AllSubjects_Update";
 
 	/** Whether to Preprocess frames before rebroadcasting them. */
 	bool bPreProcessRebroadcastFrames = false;

@@ -1,9 +1,12 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "OnlineStoreEOS.h"
+#include "EOSSettings.h"
+#include "IEOSSDKManager.h"
 
 #if WITH_EOS_SDK
 
+#include "IEOSSDKManager.h"
 #include "OnlineSubsystemEOS.h"
 #include "OnlineSubsystemEOSPrivate.h"
 #include "UserManagerEOS.h"
@@ -288,7 +291,7 @@ void FOnlineStoreEOS::Checkout(const FUniqueNetId& UserId, const FPurchaseChecko
 
 void FOnlineStoreEOS::FinalizePurchase(const FUniqueNetId& UserId, const FString& ReceiptId)
 {
-	UE_LOG_ONLINE(Error, TEXT("FinalizePurchase: Not supported. Did you mean FinalizeReceiptValidationInfo?"));
+	UE_LOG_ONLINE(Verbose, TEXT("FinalizePurchase: Not supported. Did you mean FinalizeReceiptValidationInfo?"));
 }
 
 void FOnlineStoreEOS::RedeemCode(const FUniqueNetId& UserId, const FRedeemCodeRequest& RedeemCodeRequest, const FOnPurchaseRedeemCodeComplete& Delegate)
@@ -298,6 +301,7 @@ void FOnlineStoreEOS::RedeemCode(const FUniqueNetId& UserId, const FRedeemCodeRe
 }
 
 typedef TEOSCallback<EOS_Ecom_OnQueryEntitlementsCallback, EOS_Ecom_QueryEntitlementsCallbackInfo, FOnlineStoreEOS> FQueryReceiptsCallback;
+typedef TEOSCallback<EOS_Ecom_OnQueryOwnershipBySandboxIdsCallback, EOS_Ecom_QueryOwnershipBySandboxIdsCallbackInfo, FOnlineStoreEOS> FQueryOwnershipBySandboxIdsCallback;
 
 void FOnlineStoreEOS::QueryReceipts(const FUniqueNetId& UserId, bool bRestoreReceipts, const FOnQueryReceiptsComplete& Delegate)
 {
@@ -311,6 +315,8 @@ void FOnlineStoreEOS::QueryReceipts(const FUniqueNetId& UserId, bool bRestoreRec
 	}
 
 	CachedReceipts.Reset();
+
+	// First we'll call QueryEntitlements to query ownership for individual products
 
 	EOS_Ecom_QueryEntitlementsOptions Options = { };
 	Options.ApiVersion = 3;
@@ -367,7 +373,85 @@ void FOnlineStoreEOS::QueryReceipts(const FUniqueNetId& UserId, bool bRestoreRec
 			EOS_Ecom_Entitlement_Release(Receipt);
 		}
 
-		OnComplete.ExecuteIfBound(ONLINE_ERROR(EOnlineErrorResult::Success));
+		// After QueryEntitlements is done, we call QueryOwnership to query ownership granted by other services like season passes, any benefits of which would not have been returned by QueryEntitlements
+
+		// Retrieve the SandboxId from config
+		FString SandboxIdString;
+		const FEOSSettings& EOSSettings = UEOSSettings::GetSettings();
+		if (EOSSettings.bUseNamedPlatformConfig)
+		{
+			const FEOSSDKPlatformConfig* const PlatformConfig = EOSSubsystem->EOSSDKManager->GetPlatformConfig(EOSSettings.PlatformConfigName);
+			if (!PlatformConfig)
+			{
+				UE_LOG_ONLINE(Warning, TEXT("QueryReceipts - GetPlatformConfig failed - EOS_Ecom_QueryOwnershipBySandboxIds not called"));
+				OnComplete.ExecuteIfBound(ONLINE_ERROR(EOnlineErrorResult::Unknown));
+				return;
+			}
+			SandboxIdString = PlatformConfig->SandboxId; 
+		}
+		else
+		{
+			FEOSArtifactSettings ArtifactSettings;
+			if (!UEOSSettings::GetSelectedArtifactSettings(ArtifactSettings))
+			{
+				UE_LOG_ONLINE(Warning, TEXT("QueryReceipts - GetSelectedArtifactSettings failed - EOS_Ecom_QueryOwnershipBySandboxIds not called"));
+				OnComplete.ExecuteIfBound(ONLINE_ERROR(EOnlineErrorResult::Unknown));
+				return;
+			}
+			SandboxIdString = ArtifactSettings.SandboxId;
+		}
+
+		if (SandboxIdString.IsEmpty())
+		{
+			UE_LOG_ONLINE(Warning, TEXT("QueryReceipts - Empty SandboxId - EOS_Ecom_QueryOwnershipBySandboxIds not called"));
+			OnComplete.ExecuteIfBound(ONLINE_ERROR(EOnlineErrorResult::Unknown));
+			return;
+		}
+
+		EOS_Ecom_QueryOwnershipBySandboxIdsOptions Options = {};
+		Options.ApiVersion = 1;
+		UE_EOS_CHECK_API_MISMATCH(EOS_ECOM_QUERYOWNERSHIPBYSANDBOXIDSOPTIONS_API_LATEST, 1);
+		Options.LocalUserId = Data->LocalUserId;
+		Options.SandboxIdsCount = 1;
+		const auto SandboxIdUtf8 = StringCast<UTF8CHAR>(*SandboxIdString);
+		const char* SandboxId = (const char*)SandboxIdUtf8.Get();
+		Options.SandboxIds = &SandboxId;
+
+		FQueryOwnershipBySandboxIdsCallback* CallbackObj = new FQueryOwnershipBySandboxIdsCallback(FOnlineStoreEOSWeakPtr(AsShared()));
+		CallbackObj->CallbackLambda = [this, OnComplete = FOnQueryReceiptsComplete(OnComplete)](const EOS_Ecom_QueryOwnershipBySandboxIdsCallbackInfo* Data)
+		{
+			const EOS_EResult Result = Data->ResultCode;
+			if (Result != EOS_EResult::EOS_Success)
+			{
+				UE_LOG_ONLINE(Error, TEXT("EOS_Ecom_QueryOwnership: failed with error (%s)"), *LexToString(Data->ResultCode));
+				OnComplete.ExecuteIfBound(ONLINE_ERROR(EOnlineErrorResult::Unknown));
+				return;
+			}
+			
+			UE_LOG_ONLINE(VeryVerbose, TEXT("Sandbox Id Ownership Count: %d"), Data->SandboxIdItemOwnershipsCount);
+
+			for (const EOS_Ecom_SandboxIdItemOwnership& SandboxOwnershipEntry : TArrayView<const EOS_Ecom_SandboxIdItemOwnership>(Data->SandboxIdItemOwnerships, Data->SandboxIdItemOwnershipsCount))
+			{
+				UE_LOG_ONLINE(VeryVerbose, TEXT("	Sandbox Id: %hs"), SandboxOwnershipEntry.SandboxId);
+				UE_LOG_ONLINE(VeryVerbose, TEXT("	Ownership Count: %d"), SandboxOwnershipEntry.OwnedCatalogItemIdsCount);
+
+				for (uint32_t CatalogItemIndex = 0; CatalogItemIndex < SandboxOwnershipEntry.OwnedCatalogItemIdsCount; CatalogItemIndex++)
+				{
+					const EOS_Ecom_CatalogItemId& CatalogItemId = SandboxOwnershipEntry.OwnedCatalogItemIds[CatalogItemIndex];
+
+					FPurchaseReceipt& PurchaseReceipt = CachedReceipts.Emplace_GetRef();
+					PurchaseReceipt.TransactionState = EPurchaseTransactionState::Purchased;
+					PurchaseReceipt.TransactionId = FString(CatalogItemId);
+
+					UE_LOG_ONLINE(VeryVerbose, TEXT("		Catalog Item %d"), CatalogItemIndex);
+					UE_LOG_ONLINE(VeryVerbose, TEXT("			Catalog Item Id: %hs"), CatalogItemId);
+				}
+			}
+			
+			OnComplete.ExecuteIfBound(ONLINE_ERROR(EOnlineErrorResult::Success));
+		};
+
+		EOS_Ecom_QueryOwnershipBySandboxIds(EOSSubsystem->EcomHandle, &Options, CallbackObj, CallbackObj->GetCallbackPtr());
 	};
 	EOS_Ecom_QueryEntitlements(EOSSubsystem->EcomHandle, &Options, CallbackObj, CallbackObj->GetCallbackPtr());
 }

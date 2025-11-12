@@ -68,7 +68,7 @@ public:
 	CONTENTBROWSER_API bool GetIncludeCollectionNames() const;
 
 	/** Delegate to bind for when the effective text filter changes so filtering can be re-run. */
-	CONTENTBROWSER_API FSimpleMulticastDelegate& OnChanged() { return ChangedEvent; }
+	FSimpleMulticastDelegate& OnChanged() { return ChangedEvent; }
 
 private:
 	/** Handles an on collection container created event */
@@ -170,6 +170,7 @@ public:
 	 * many such checks 
      */
 	bool PassesFilter(FAssetFilterType InItem);
+	bool PassesFilter(FAssetFilterType InItem, FStringView InItemVersePath);
 
 	/** Test the given value against the strings extracted from the current item */
 	virtual bool TestBasicStringExpression(
@@ -202,18 +203,27 @@ private:
     
 	// State for PassesFilter
 
+	bool bIsFile = false;
+
 	/** Pointer to the asset we're currently filtering */
 	FAssetFilterTypePtr AssetPtr;
     
     /** Shared buffer for text keys to search */
     FString TextBuffer;
 
+	/** Recyclable text filter string so reduce allocations  */
+	mutable FTextFilterString TextFilterString;
+
 	/** Display name of the current asset */
 	FStringView AssetDisplayName;
 	/** Full path of the current asset */
 	FStringView AssetFullPath;
+	/** Virtual path of the current asset */
+	FStringView AssetVirtualPath;
 	/** The export text name of the current asset */
 	FStringView AssetExportTextPath;
+	/** Verse path of the current asset */
+	FStringView AssetVersePath;
 
 	/** Names of the collections that the current asset is in */
 	TArray<FName> AssetCollectionNames;
@@ -243,7 +253,7 @@ public:
 	 * @return true If this handler provided an answer for whether the item matches. bOutIsMatch may be true or false in this case.
 	 * @return false If this handler did not decide whether this item was filtered, and other handlers or the built-in implementation should continue.
 	 */
-	CONTENTBROWSER_API virtual bool HandleTextFilterValue(const FContentBrowserItem& InContentBrowserItem,
+	virtual bool HandleTextFilterValue(const FContentBrowserItem& InContentBrowserItem,
 		const FTextFilterString& InValue,
 		const ETextFilterTextComparisonMode InTextComparisonMode,
 		bool& bOutIsMatch) = 0;
@@ -260,7 +270,7 @@ public:
 	 * @return true If this handler provided an answer for whether the item matches. bOutIsMatch may be true or false in this case.
 	 * @return false If this handler did not decide whether this item was filtered, and other handlers or the built-in implementation should continue.
 	 */
-	CONTENTBROWSER_API virtual bool HandleTextFilterKeyValue(const FContentBrowserItem& InContentBrowserItem,
+	virtual bool HandleTextFilterKeyValue(const FContentBrowserItem& InContentBrowserItem,
 		const FName& InKey,
 		const FTextFilterString& InValue,
 		const ETextFilterComparisonOperation InComparisonOperation,

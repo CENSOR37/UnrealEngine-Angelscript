@@ -70,6 +70,10 @@ private:
 
 public:
 	[[nodiscard]] UE_STRING_CLASS() = default;
+	[[nodiscard]] explicit consteval UE_STRING_CLASS(EConstEval) 
+		: Data(ConstEval)
+	{
+	}
 	[[nodiscard]] UE_STRING_CLASS(UE_STRING_CLASS&&) = default;
 	[[nodiscard]] UE_STRING_CLASS(const UE_STRING_CLASS&) = default;
 	UE_STRING_CLASS& operator=(UE_STRING_CLASS&&) = default;
@@ -81,7 +85,7 @@ public:
 	 * @param Other the other string to create a new copy from
 	 * @param ExtraSlack number of extra characters to add to the end of the other string in this string
 	 */
-	[[nodiscard]] FORCEINLINE UE_STRING_CLASS(const UE_STRING_CLASS& Other, int32 ExtraSlack)
+	[[nodiscard]] UE_FORCEINLINE_HINT UE_STRING_CLASS(const UE_STRING_CLASS& Other, int32 ExtraSlack)
 		: Data(Other.Data, ExtraSlack + ((Other.Data.Num() || !ExtraSlack) ? 0 : 1)) // Add 1 if the source string array is empty and we want some slack, because we'll need to include a null terminator which is currently missing
 	{
 	}
@@ -92,7 +96,7 @@ public:
 	 * @param Other the other string to create a new copy from
 	 * @param ExtraSlack number of extra characters to add to the end of the other string in this string
 	 */
-	[[nodiscard]] FORCEINLINE UE_STRING_CLASS(UE_STRING_CLASS&& Other, int32 ExtraSlack)
+	[[nodiscard]] UE_FORCEINLINE_HINT UE_STRING_CLASS(UE_STRING_CLASS&& Other, int32 ExtraSlack)
 		: Data(MoveTemp(Other.Data), ExtraSlack + ((Other.Data.Num() || !ExtraSlack) ? 0 : 1)) // Add 1 if the source string array is empty and we want some slack, because we'll need to include a null terminator which is currently missing
 	{
 	}
@@ -148,7 +152,7 @@ public:
 			!std::is_base_of_v<UE_STRING_CLASS, std::decay_t<CharRangeType>>
 		)
 	>
-	[[nodiscard]] FORCEINLINE explicit UE_STRING_CLASS(CharRangeType&& Str)
+	[[nodiscard]] UE_FORCEINLINE_HINT explicit UE_STRING_CLASS(CharRangeType&& Str)
 	{
 		*this = UE_STRING_CLASS::ConstructFromPtrSize(GetData(Forward<CharRangeType>(Str)), GetNum(Str));
 	}
@@ -174,7 +178,7 @@ public:
 public:
 
 #if PLATFORM_APPLE && UE_STRING_CHARTYPE_IS_TCHAR
-	[[nodiscard]] FORCEINLINE UE_STRING_CLASS(const CFStringRef In)
+	[[nodiscard]] inline UE_STRING_CLASS(const CFStringRef In)
 	{
 		uint32_t StringLength = In ? CFStringGetLength(In) : 0;
 
@@ -212,7 +216,7 @@ public:
 		: Data(Tag)
 	{
 	}
-	[[nodiscard]] bool operator==(FIntrusiveUnsetOptionalState Tag) const
+	[[nodiscard]] bool UEOpEquals(FIntrusiveUnsetOptionalState Tag) const
 	{
 		return Data == Tag;
 	}
@@ -222,7 +226,7 @@ public:
 
 #if defined(__OBJC__) && UE_STRING_CHARTYPE_IS_TCHAR
 	/** Convert Objective-C NSString* to string class */
-	[[nodiscard]] FORCEINLINE UE_STRING_CLASS(const NSString* In) : UE_STRING_CLASS((__bridge CFStringRef)In)
+	[[nodiscard]] UE_FORCEINLINE_HINT UE_STRING_CLASS(const NSString* In) : UE_STRING_CLASS((__bridge CFStringRef)In)
 	{
 	}
 #endif
@@ -238,7 +242,7 @@ public:
 			std::is_same_v<ElementType, CharRangeElementType>
 		)
 	>
-	FORCEINLINE UE_STRING_CLASS& operator=(CharRangeType&& Range)
+	inline UE_STRING_CLASS& operator=(CharRangeType&& Range)
 	{
 		AssignRange(GetData(Range), GetNum(Range));
 		return *this;
@@ -254,7 +258,7 @@ public:
 	 * @param Index into string
 	 * @return Character at Index
 	 */
-	[[nodiscard]] FORCEINLINE ElementType& operator[](int32 Index) UE_LIFETIMEBOUND
+	[[nodiscard]] inline ElementType& operator[](int32 Index) UE_LIFETIMEBOUND
 	{
 		checkf(IsValidIndex(Index), TEXT("String index out of bounds: Index %i from a string with a length of %i"), Index, Len());
 		return Data.GetData()[Index];
@@ -266,7 +270,7 @@ public:
 	 * @param Index into string
 	 * @return const Character at Index
 	 */
-	[[nodiscard]] FORCEINLINE const ElementType& operator[](int32 Index) const UE_LIFETIMEBOUND
+	[[nodiscard]] inline const ElementType& operator[](int32 Index) const UE_LIFETIMEBOUND
 	{
 		checkf(IsValidIndex(Index), TEXT("String index out of bounds: Index %i from a string with a length of %i"), Index, Len());
 		return Data.GetData()[Index];
@@ -279,13 +283,13 @@ public:
 	typedef DataType::TConstIterator TConstIterator;
 
 	/** Creates an iterator for the characters in this string */
-	[[nodiscard]] FORCEINLINE TIterator CreateIterator()
+	[[nodiscard]] UE_FORCEINLINE_HINT TIterator CreateIterator()
 	{
 		return Data.CreateIterator();
 	}
 
 	/** Creates a const iterator for the characters in this string */
-	[[nodiscard]] FORCEINLINE TConstIterator CreateConstIterator() const
+	[[nodiscard]] UE_FORCEINLINE_HINT TConstIterator CreateConstIterator() const
 	{
 		return Data.CreateConstIterator();
 	}
@@ -294,16 +298,16 @@ public:
 	 * DO NOT USE DIRECTLY
 	 * STL-like iterators to enable range-based for loop support.
 	 */
-	[[nodiscard]] FORCEINLINE DataType::RangedForIteratorType             begin ()       { auto Result = Data.begin();                                return Result; }
-	[[nodiscard]] FORCEINLINE DataType::RangedForConstIteratorType        begin () const { auto Result = Data.begin();                                return Result; }
-	[[nodiscard]] FORCEINLINE DataType::RangedForIteratorType             end   ()       { auto Result = Data.end();    if (Data.Num()) { --Result; } return Result; }
-	[[nodiscard]] FORCEINLINE DataType::RangedForConstIteratorType        end   () const { auto Result = Data.end();    if (Data.Num()) { --Result; } return Result; }
-	[[nodiscard]] FORCEINLINE DataType::RangedForReverseIteratorType      rbegin()       { auto Result = Data.rbegin(); if (Data.Num()) { ++Result; } return Result; }
-	[[nodiscard]] FORCEINLINE DataType::RangedForConstReverseIteratorType rbegin() const { auto Result = Data.rbegin(); if (Data.Num()) { ++Result; } return Result; }
-	[[nodiscard]] FORCEINLINE DataType::RangedForReverseIteratorType      rend  ()       { auto Result = Data.rend();                                 return Result; }
-	[[nodiscard]] FORCEINLINE DataType::RangedForConstReverseIteratorType rend  () const { auto Result = Data.rend();                                 return Result; }
+	[[nodiscard]] UE_FORCEINLINE_HINT DataType::RangedForIteratorType             begin ()       { auto Result = Data.begin();                                return Result; }
+	[[nodiscard]] UE_FORCEINLINE_HINT DataType::RangedForConstIteratorType        begin () const { auto Result = Data.begin();                                return Result; }
+	[[nodiscard]] UE_FORCEINLINE_HINT DataType::RangedForIteratorType             end   ()       { auto Result = Data.end();    if (Data.Num()) { --Result; } return Result; }
+	[[nodiscard]] UE_FORCEINLINE_HINT DataType::RangedForConstIteratorType        end   () const { auto Result = Data.end();    if (Data.Num()) { --Result; } return Result; }
+	[[nodiscard]] UE_FORCEINLINE_HINT DataType::RangedForReverseIteratorType      rbegin()       { auto Result = Data.rbegin(); if (Data.Num()) { ++Result; } return Result; }
+	[[nodiscard]] UE_FORCEINLINE_HINT DataType::RangedForConstReverseIteratorType rbegin() const { auto Result = Data.rbegin(); if (Data.Num()) { ++Result; } return Result; }
+	[[nodiscard]] UE_FORCEINLINE_HINT DataType::RangedForReverseIteratorType      rend  ()       { auto Result = Data.rend();                                 return Result; }
+	[[nodiscard]] UE_FORCEINLINE_HINT DataType::RangedForConstReverseIteratorType rend  () const { auto Result = Data.rend();                                 return Result; }
 
-	[[nodiscard]] FORCEINLINE SIZE_T GetAllocatedSize() const
+	[[nodiscard]] UE_FORCEINLINE_HINT SIZE_T GetAllocatedSize() const
 	{
 		return Data.GetAllocatedSize();
 	}
@@ -311,7 +315,7 @@ public:
 	/**
 	 * Run slow checks on this string
 	 */
-	FORCEINLINE void CheckInvariants() const
+	inline void CheckInvariants() const
 	{
 		int32 Num = Data.Num();
 		checkSlow(Num >= 0);
@@ -332,7 +336,7 @@ public:
 	 *
 	 * @return true if this string is empty, otherwise return false.
 	 */
-	[[nodiscard]] FORCEINLINE bool IsEmpty() const
+	[[nodiscard]] UE_FORCEINLINE_HINT bool IsEmpty() const
 	{
 		return Data.Num() <= 1;
 	}
@@ -356,7 +360,7 @@ public:
 	 *
 	 * @returns True if index is valid. False otherwise.
 	 */
-	[[nodiscard]] FORCEINLINE bool IsValidIndex(int32 Index) const
+	[[nodiscard]] UE_FORCEINLINE_HINT bool IsValidIndex(int32 Index) const
 	{
 		return Index >= 0 && Index < Len();
 	}
@@ -366,7 +370,7 @@ public:
 	 *
 	 * @Return Pointer to Array of ElementType if Num, otherwise the empty string
 	 */
-	[[nodiscard]] FORCEINLINE const ElementType* operator*() const UE_LIFETIMEBOUND
+	[[nodiscard]] UE_FORCEINLINE_HINT const ElementType* operator*() const UE_LIFETIMEBOUND
 	{
 		return Data.Num() ? Data.GetData() : CHARTEXT(ElementType, "");
 	}
@@ -377,13 +381,13 @@ public:
 	 * @warning: Operations on the TArray<*CHAR> can be unsafe, such as adding
 	 *		non-terminating 0's or removing the terminating zero.
 	 */
-	[[nodiscard]] FORCEINLINE DataType& GetCharArray() UE_LIFETIMEBOUND
+	[[nodiscard]] UE_FORCEINLINE_HINT DataType& GetCharArray() UE_LIFETIMEBOUND
 	{
 		return Data;
 	}
 
 	/** Get string as const array of TCHARS */
-	[[nodiscard]] FORCEINLINE const DataType& GetCharArray() const UE_LIFETIMEBOUND
+	[[nodiscard]] UE_FORCEINLINE_HINT const DataType& GetCharArray() const UE_LIFETIMEBOUND
 	{
 		return Data;
 	}
@@ -410,7 +414,7 @@ public:
 
 	/** Append a string and return a reference to this */
 	template<class CharType>
-	FORCEINLINE UE_STRING_CLASS& Append(const CharType* Str, int32 Count)
+	inline UE_STRING_CLASS& Append(const CharType* Str, int32 Count)
 	{
 		AppendChars(Str, Count);
 		return *this;
@@ -424,7 +428,7 @@ public:
 	 * Oddly MSVC ranks a const T* overload over T&& for T[N] while clang picks T&&.
 	 */
 	template<class CharType>
-	FORCEINLINE UE_STRING_CLASS& Append(/* no const! */ CharType* Str)
+	inline UE_STRING_CLASS& Append(/* no const! */ CharType* Str)
 	{
 		checkSlow(Str);
 		AppendChars(Str, TCString<std::remove_const_t<CharType>>::Strlen(Str));
@@ -437,7 +441,7 @@ public:
 		typename CharRangeElementType = TElementType_T<CharRangeType>
 		UE_REQUIRES(TIsContiguousContainer<CharRangeType>::Value && TIsCharType_V<CharRangeElementType>)
 	>
-	FORCEINLINE UE_STRING_CLASS& Append(CharRangeType&& Str)
+	inline UE_STRING_CLASS& Append(CharRangeType&& Str)
 	{
 		AppendChars(GetData(Str), GetNum(Str));
 		return *this;
@@ -448,7 +452,7 @@ public:
 
 	/** Append a string and return a reference to this */
 	template <typename StrType>
-	FORCEINLINE auto operator+=(StrType&& Str) -> decltype(Append(Forward<StrType>(Str)))
+	UE_FORCEINLINE_HINT auto operator+=(StrType&& Str) -> decltype(Append(Forward<StrType>(Str)))
 	{
 		return Append(Forward<StrType>(Str));
 	}
@@ -458,7 +462,7 @@ public:
 		typename AppendedCharType
 		UE_REQUIRES(TIsCharType_V<AppendedCharType>)
 	>
-	FORCEINLINE UE_STRING_CLASS& operator+=(AppendedCharType Char)
+	inline UE_STRING_CLASS& operator+=(AppendedCharType Char)
 	{
 		if constexpr (TIsCharEncodingSimplyConvertibleTo_V<AppendedCharType, ElementType>)
 		{
@@ -491,7 +495,7 @@ public:
 	 */
 	CORE_API void RemoveAt(int32 Index, int32 Count, EAllowShrinking AllowShrinking = EAllowShrinking::Default);
 	UE_ALLOWSHRINKING_BOOL_DEPRECATED("RemoveAt")
-	FORCEINLINE void RemoveAt(int32 Index, int32 Count, bool bAllowShrinking)
+	UE_FORCEINLINE_HINT void RemoveAt(int32 Index, int32 Count, bool bAllowShrinking)
 	{
 		RemoveAt(Index, Count, bAllowShrinking ? EAllowShrinking::Yes : EAllowShrinking::No);
 	}
@@ -629,7 +633,7 @@ public:
 		typename CharType
 		UE_REQUIRES(TIsCharType_V<CharType>)
 	>
-	[[nodiscard]] FORCEINLINE friend UE_STRING_CLASS operator+(const UE_STRING_CLASS& Lhs, CharType Rhs)
+	[[nodiscard]] inline friend UE_STRING_CLASS operator+(const UE_STRING_CLASS& Lhs, CharType Rhs)
 	{
 		Lhs.CheckInvariants();
 
@@ -651,7 +655,7 @@ public:
 		typename CharType
 		UE_REQUIRES(TIsCharType_V<CharType>)
 	>
-	[[nodiscard]] FORCEINLINE friend UE_STRING_CLASS operator+(UE_STRING_CLASS&& Lhs, CharType Rhs)
+	[[nodiscard]] inline friend UE_STRING_CLASS operator+(UE_STRING_CLASS&& Lhs, CharType Rhs)
 	{
 		Lhs.CheckInvariants();
 
@@ -676,14 +680,14 @@ private:
 	[[nodiscard]] static CORE_API UE_STRING_CLASS ConcatRF(const ElementType* Lhs, int32 LhsLen, UE_STRING_CLASS&& Rhs);
 
 public:
-	[[nodiscard]] FORCEINLINE friend UE_STRING_CLASS operator+(const UE_STRING_CLASS& Lhs, const UE_STRING_CLASS& Rhs)	{ return ConcatFF(Lhs, Rhs); }
-	[[nodiscard]] FORCEINLINE friend UE_STRING_CLASS operator+(UE_STRING_CLASS&& Lhs, const UE_STRING_CLASS& Rhs)		{ return ConcatFF(MoveTemp(Lhs), Rhs); }
-	[[nodiscard]] FORCEINLINE friend UE_STRING_CLASS operator+(const UE_STRING_CLASS& Lhs, UE_STRING_CLASS&& Rhs)		{ return ConcatFF(Lhs,MoveTemp(Rhs)); }
-	[[nodiscard]] FORCEINLINE friend UE_STRING_CLASS operator+(UE_STRING_CLASS&& Lhs, UE_STRING_CLASS&& Rhs)				{ return ConcatFF(MoveTemp(Lhs), MoveTemp(Rhs)); }
-	[[nodiscard]] FORCEINLINE friend UE_STRING_CLASS operator+(const ElementType* Lhs, const UE_STRING_CLASS& Rhs)		{ return ConcatCF(Lhs, Rhs); }
-	[[nodiscard]] FORCEINLINE friend UE_STRING_CLASS operator+(const ElementType* Lhs, UE_STRING_CLASS&& Rhs)			{ return ConcatCF(Lhs, MoveTemp(Rhs)); }
-	[[nodiscard]] FORCEINLINE friend UE_STRING_CLASS operator+(const UE_STRING_CLASS& Lhs, const ElementType* Rhs)		{ return ConcatFC(Lhs, Rhs); }
-	[[nodiscard]] FORCEINLINE friend UE_STRING_CLASS operator+(UE_STRING_CLASS&& Lhs, const ElementType* Rhs)			{ return ConcatFC(MoveTemp(Lhs), Rhs); }
+	[[nodiscard]] UE_FORCEINLINE_HINT friend UE_STRING_CLASS operator+(const UE_STRING_CLASS& Lhs, const UE_STRING_CLASS& Rhs)	{ return ConcatFF(Lhs, Rhs); }
+	[[nodiscard]] UE_FORCEINLINE_HINT friend UE_STRING_CLASS operator+(UE_STRING_CLASS&& Lhs, const UE_STRING_CLASS& Rhs)		{ return ConcatFF(MoveTemp(Lhs), Rhs); }
+	[[nodiscard]] UE_FORCEINLINE_HINT friend UE_STRING_CLASS operator+(const UE_STRING_CLASS& Lhs, UE_STRING_CLASS&& Rhs)		{ return ConcatFF(Lhs,MoveTemp(Rhs)); }
+	[[nodiscard]] UE_FORCEINLINE_HINT friend UE_STRING_CLASS operator+(UE_STRING_CLASS&& Lhs, UE_STRING_CLASS&& Rhs)				{ return ConcatFF(MoveTemp(Lhs), MoveTemp(Rhs)); }
+	[[nodiscard]] UE_FORCEINLINE_HINT friend UE_STRING_CLASS operator+(const ElementType* Lhs, const UE_STRING_CLASS& Rhs)		{ return ConcatCF(Lhs, Rhs); }
+	[[nodiscard]] UE_FORCEINLINE_HINT friend UE_STRING_CLASS operator+(const ElementType* Lhs, UE_STRING_CLASS&& Rhs)			{ return ConcatCF(Lhs, MoveTemp(Rhs)); }
+	[[nodiscard]] UE_FORCEINLINE_HINT friend UE_STRING_CLASS operator+(const UE_STRING_CLASS& Lhs, const ElementType* Rhs)		{ return ConcatFC(Lhs, Rhs); }
+	[[nodiscard]] UE_FORCEINLINE_HINT friend UE_STRING_CLASS operator+(UE_STRING_CLASS&& Lhs, const ElementType* Rhs)			{ return ConcatFC(MoveTemp(Lhs), Rhs); }
 
 	template <
 		typename CharRangeType,
@@ -695,7 +699,7 @@ public:
 			!std::is_base_of_v<UE_STRING_CLASS, std::decay_t<CharRangeType>>
 		)
 	>
-	[[nodiscard]] FORCEINLINE friend UE_STRING_CLASS operator+(CharRangeType&& Lhs, const UE_STRING_CLASS& Rhs)
+	[[nodiscard]] UE_FORCEINLINE_HINT friend UE_STRING_CLASS operator+(CharRangeType&& Lhs, const UE_STRING_CLASS& Rhs)
 	{
 		return ConcatRF(GetData(Lhs), GetNum(Lhs), Rhs);
 	}
@@ -709,7 +713,7 @@ public:
 			!std::is_base_of_v<UE_STRING_CLASS, std::decay_t<CharRangeType>>
 		)
 	>
-	[[nodiscard]] FORCEINLINE friend UE_STRING_CLASS operator+(CharRangeType&& Lhs, UE_STRING_CLASS&& Rhs)
+	[[nodiscard]] UE_FORCEINLINE_HINT friend UE_STRING_CLASS operator+(CharRangeType&& Lhs, UE_STRING_CLASS&& Rhs)
 	{
 		return ConcatRF(GetData(Lhs), GetNum(Lhs), MoveTemp(Rhs));
 	}
@@ -723,7 +727,7 @@ public:
 			!std::is_base_of_v<UE_STRING_CLASS, std::decay_t<CharRangeType>>
 		)
 	>
-	[[nodiscard]] FORCEINLINE friend UE_STRING_CLASS operator+(const UE_STRING_CLASS& Lhs, CharRangeType&& Rhs)
+	[[nodiscard]] UE_FORCEINLINE_HINT friend UE_STRING_CLASS operator+(const UE_STRING_CLASS& Lhs, CharRangeType&& Rhs)
 	{
 		return ConcatFR(Lhs, GetData(Rhs), GetNum(Rhs));
 	}
@@ -737,7 +741,7 @@ public:
 			!std::is_base_of_v<UE_STRING_CLASS, std::decay_t<CharRangeType>>
 		)
 	>
-	[[nodiscard]] FORCEINLINE friend UE_STRING_CLASS operator+(UE_STRING_CLASS&& Lhs, CharRangeType&& Rhs)
+	[[nodiscard]] UE_FORCEINLINE_HINT friend UE_STRING_CLASS operator+(UE_STRING_CLASS&& Lhs, CharRangeType&& Rhs)
 	{
 		return ConcatFR(MoveTemp(Lhs), GetData(Rhs), GetNum(Rhs));
 	}
@@ -748,7 +752,7 @@ public:
 	 * @param Str path array of characters to be concatenated onto the end of this
 	 * @return reference to path
 	 */
-	FORCEINLINE UE_STRING_CLASS& operator/=(const ElementType* Str)
+	inline UE_STRING_CLASS& operator/=(const ElementType* Str)
 	{
 		checkSlow(Str);
 
@@ -771,7 +775,7 @@ public:
 			std::is_same_v<ElementType, CharRangeElementType>
 		)
 	>
-	FORCEINLINE UE_STRING_CLASS& operator/=(CharRangeType&& Str)
+	inline UE_STRING_CLASS& operator/=(CharRangeType&& Str)
 	{
 		PathAppend(GetData(Str), GetNum(Str));
 		return *this;
@@ -787,7 +791,7 @@ public:
 		typename CharType
 		UE_REQUIRES(TIsCharType_V<CharType>)
 	>
-	FORCEINLINE UE_STRING_CLASS& operator/=(const CharType* Str)
+	inline UE_STRING_CLASS& operator/=(const CharType* Str)
 	{
 		UE_STRING_CLASS Temp = Str;
 		PathAppend(GetData(Temp), GetNum(Temp));
@@ -801,7 +805,7 @@ public:
 	 * @param Rhs Path to concatenate.
 	 * @return The new concatenated path
 	 */
-	[[nodiscard]] FORCEINLINE friend UE_STRING_CLASS operator/(const UE_STRING_CLASS& Lhs, const ElementType* Rhs)
+	[[nodiscard]] inline friend UE_STRING_CLASS operator/(const UE_STRING_CLASS& Lhs, const ElementType* Rhs)
 	{
 		checkSlow(Rhs);
 
@@ -819,7 +823,7 @@ public:
 	 * @param Rhs Path to concatenate.
 	 * @return The new concatenated path
 	 */
-	[[nodiscard]] FORCEINLINE friend UE_STRING_CLASS operator/(UE_STRING_CLASS&& Lhs, const ElementType* Rhs)
+	[[nodiscard]] inline friend UE_STRING_CLASS operator/(UE_STRING_CLASS&& Lhs, const ElementType* Rhs)
 	{
 		checkSlow(Rhs);
 
@@ -837,7 +841,7 @@ public:
 	 * @param Rhs Path to concatenate.
 	 * @return The new concatenated path
 	 */
-	[[nodiscard]] FORCEINLINE friend UE_STRING_CLASS operator/(const UE_STRING_CLASS& Lhs, const UE_STRING_CLASS& Rhs)
+	[[nodiscard]] inline friend UE_STRING_CLASS operator/(const UE_STRING_CLASS& Lhs, const UE_STRING_CLASS& Rhs)
 	{
 		int32 StrLength = Rhs.Len();
 
@@ -853,7 +857,7 @@ public:
 	 * @param Rhs Path to concatenate.
 	 * @return The new concatenated path
 	 */
-	[[nodiscard]] FORCEINLINE friend UE_STRING_CLASS operator/(UE_STRING_CLASS&& Lhs, const UE_STRING_CLASS& Rhs)
+	[[nodiscard]] inline friend UE_STRING_CLASS operator/(UE_STRING_CLASS&& Lhs, const UE_STRING_CLASS& Rhs)
 	{
 		int32 StrLength = Rhs.Len();
 
@@ -869,7 +873,7 @@ public:
 	 * @param Rhs Path to concatenate.
 	 * @return new string of the path
 	 */
-	[[nodiscard]] FORCEINLINE friend UE_STRING_CLASS operator/(const ElementType* Lhs, const UE_STRING_CLASS& Rhs)
+	[[nodiscard]] inline friend UE_STRING_CLASS operator/(const ElementType* Lhs, const UE_STRING_CLASS& Rhs)
 	{
 		int32 StrLength = Rhs.Len();
 
@@ -879,47 +883,6 @@ public:
 	}
 
 	/**
-	 * Lexicographically test whether the left string is <= the right string
-	 *
-	 * @param Lhs String to compare against.
-	 * @param Rhs String to compare against.
-	 * @return true if the left string is lexicographically <= the right string, otherwise false
-	 * @note case insensitive
-	 */
-	[[nodiscard]] FORCEINLINE friend bool operator<=(const UE_STRING_CLASS& Lhs, const UE_STRING_CLASS& Rhs)
-	{
-		return FPlatformString::Stricmp(*Lhs, *Rhs) <= 0;
-	}
-
-	/**
-	 * Lexicographically test whether the left string is <= the right string
-	 *
-	 * @param Lhs String to compare against.
-	 * @param Rhs String to compare against.
-	 * @return true if the left string is lexicographically <= the right string, otherwise false
-	 * @note case insensitive
-	 */
-	template <typename CharType>
-	[[nodiscard]] FORCEINLINE friend bool operator<=(const UE_STRING_CLASS& Lhs, const CharType* Rhs)
-	{
-		return FPlatformString::Stricmp(*Lhs, Rhs) <= 0;
-	}
-
-	/**
-	 * Lexicographically test whether the left string is <= the right string
-	 *
-	 * @param Lhs String to compare against.
-	 * @param Rhs String to compare against.
-	 * @return true if the left string is lexicographically <= the right string, otherwise false
-	 * @note case insensitive
-	 */
-	template <typename CharType>
-	[[nodiscard]] FORCEINLINE friend bool operator<=(const CharType* Lhs, const UE_STRING_CLASS& Rhs)
-	{
-		return FPlatformString::Stricmp(Lhs, *Rhs) <= 0;
-	}
-
-	/**
 	 * Lexicographically test whether the left string is < the right string
 	 *
 	 * @param Lhs String to compare against.
@@ -927,9 +890,9 @@ public:
 	 * @return true if the left string is lexicographically < the right string, otherwise false
 	 * @note case insensitive
 	 */
-	[[nodiscard]] FORCEINLINE friend bool operator<(const UE_STRING_CLASS& Lhs, const UE_STRING_CLASS& Rhs)
+	[[nodiscard]] UE_FORCEINLINE_HINT bool UEOpLessThan(const UE_STRING_CLASS& Rhs) const
 	{
-		return FPlatformString::Stricmp(*Lhs, *Rhs) < 0;
+		return FPlatformString::Stricmp(**this, *Rhs) < 0;
 	}
 
 	/**
@@ -941,77 +904,9 @@ public:
 	 * @note case insensitive
 	 */
 	template <typename CharType>
-	[[nodiscard]] FORCEINLINE friend bool operator<(const UE_STRING_CLASS& Lhs, const CharType* Rhs)
+	[[nodiscard]] UE_FORCEINLINE_HINT bool UEOpLessThan(const CharType* Rhs) const
 	{
-		return FPlatformString::Stricmp(*Lhs, Rhs) < 0;
-	}
-
-	/**
-	 * Lexicographically test whether the left string is < the right string
-	 *
-	 * @param Lhs String to compare against.
-	 * @param Rhs String to compare against.
-	 * @return true if the left string is lexicographically < the right string, otherwise false
-	 * @note case insensitive
-	 */
-	template <typename CharType>
-	[[nodiscard]] FORCEINLINE friend bool operator<(const CharType* Lhs, const UE_STRING_CLASS& Rhs)
-	{
-		return FPlatformString::Stricmp(Lhs, *Rhs) < 0;
-	}
-
-	/**
-	 * Lexicographically test whether the left string is >= the right string
-	 *
-	 * @param Lhs String to compare against.
-	 * @param Rhs String to compare against.
-	 * @return true if the left string is lexicographically >= the right string, otherwise false
-	 * @note case insensitive
-	 */
-	[[nodiscard]] FORCEINLINE friend bool operator>=(const UE_STRING_CLASS& Lhs, const UE_STRING_CLASS& Rhs)
-	{
-		return FPlatformString::Stricmp(*Lhs, *Rhs) >= 0;
-	}
-
-	/**
-	 * Lexicographically test whether the left string is >= the right string
-	 *
-	 * @param Lhs String to compare against.
-	 * @param Rhs String to compare against.
-	 * @return true if the left string is lexicographically >= the right string, otherwise false
-	 * @note case insensitive
-	 */
-	template <typename CharType>
-	[[nodiscard]] FORCEINLINE friend bool operator>=(const UE_STRING_CLASS& Lhs, const CharType* Rhs)
-	{
-		return FPlatformString::Stricmp(*Lhs, Rhs) >= 0;
-	}
-
-	/**
-	 * Lexicographically test whether the left string is >= the right string
-	 *
-	 * @param Lhs String to compare against.
-	 * @param Rhs String to compare against.
-	 * @return true if the left string is lexicographically >= the right string, otherwise false
-	 * @note case insensitive
-	 */
-	template <typename CharType>
-	[[nodiscard]] FORCEINLINE friend bool operator>=(const CharType* Lhs, const UE_STRING_CLASS& Rhs)
-	{
-		return FPlatformString::Stricmp(Lhs, *Rhs) >= 0;
-	}
-
-	/**
-	 * Lexicographically test whether the left string is > the right string
-	 *
-	 * @param Lhs String to compare against.
-	 * @param Rhs String to compare against.
-	 * @return true if the left string is lexicographically > the right string, otherwise false
-	 * @note case insensitive
-	 */
-	[[nodiscard]] FORCEINLINE friend bool operator>(const UE_STRING_CLASS& Lhs, const UE_STRING_CLASS& Rhs)
-	{
-		return FPlatformString::Stricmp(*Lhs, *Rhs) > 0;
+		return FPlatformString::Stricmp(**this, Rhs) < 0;
 	}
 
 	/**
@@ -1023,23 +918,9 @@ public:
 	 * @note case insensitive
 	 */
 	template <typename CharType>
-	[[nodiscard]] FORCEINLINE friend bool operator>(const UE_STRING_CLASS& Lhs, const CharType* Rhs)
+	[[nodiscard]] UE_FORCEINLINE_HINT bool UEOpGreaterThan(const CharType* Rhs) const
 	{
-		return FPlatformString::Stricmp(*Lhs, Rhs) > 0;
-	}
-
-	/**
-	 * Lexicographically test whether the left string is > the right string
-	 *
-	 * @param Lhs String to compare against.
-	 * @param Rhs String to compare against.
-	 * @return true if the left string is lexicographically > the right string, otherwise false
-	 * @note case insensitive
-	 */
-	template <typename CharType>
-	[[nodiscard]] FORCEINLINE friend bool operator>(const CharType* Lhs, const UE_STRING_CLASS& Rhs)
-	{
-		return FPlatformString::Stricmp(Lhs, *Rhs) > 0;
+		return FPlatformString::Stricmp(**this, Rhs) > 0;
 	}
 
 	/**
@@ -1050,7 +931,7 @@ public:
 	 * @return true if the left string is lexicographically == the right string, otherwise false
 	 * @note case insensitive
 	 */
-	[[nodiscard]] FORCEINLINE bool operator==(const UE_STRING_CLASS& Rhs) const
+	[[nodiscard]] UE_FORCEINLINE_HINT bool UEOpEquals(const UE_STRING_CLASS& Rhs) const
 	{
 		return Equals(Rhs, ESearchCase::IgnoreCase);
 	}
@@ -1064,155 +945,100 @@ public:
 	 * @note case insensitive
 	 */
 	template <typename CharType>
-	[[nodiscard]] FORCEINLINE bool operator==(const CharType* Rhs) const
+	[[nodiscard]] UE_FORCEINLINE_HINT bool UEOpEquals(const CharType* Rhs) const
 	{
 		return FPlatformString::Stricmp(**this, Rhs) == 0;
 	}
 
-	/**
-	 * Lexicographically test whether the left string is == the right string
-	 *
-	 * @param Lhs String to compare against.
-	 * @param Rhs String to compare against.
-	 * @return true if the left string is lexicographically == the right string, otherwise false
-	 * @note case insensitive
-	 */
-	template <typename CharType>
-	[[nodiscard]] FORCEINLINE friend bool operator==(const CharType* Lhs, const UE_STRING_CLASS& Rhs)
-	{
-		return FPlatformString::Stricmp(Lhs, *Rhs) == 0;
-	}
-
-	/**
-	 * Lexicographically test whether the left string is != the right string
-	 *
-	 * @param Lhs String to compare against.
-	 * @param Rhs String to compare against.
-	 * @return true if the left string is lexicographically != the right string, otherwise false
-	 * @note case insensitive
-	 */
-	[[nodiscard]] FORCEINLINE bool operator!=(const UE_STRING_CLASS& Rhs) const
-	{
-		return !Equals(Rhs, ESearchCase::IgnoreCase);
-	}
-
-	/**
-	 * Lexicographically test whether the left string is != the right string
-	 *
-	 * @param Lhs String to compare against.
-	 * @param Rhs String to compare against.
-	 * @return true if the left string is lexicographically != the right string, otherwise false
-	 * @note case insensitive
-	 */
-	template <typename CharType>
-	[[nodiscard]] FORCEINLINE bool operator!=(const CharType* Rhs) const
-	{
-		return FPlatformString::Stricmp(**this, Rhs) != 0;
-	}
-
-	/**
-	 * Lexicographically test whether the left string is != the right string
-	 *
-	 * @param Lhs String to compare against.
-	 * @param Rhs String to compare against.
-	 * @return true if the left string is lexicographically != the right string, otherwise false
-	 * @note case insensitive
-	 */
-	template <typename CharType>
-	[[nodiscard]] FORCEINLINE friend bool operator!=(const CharType* Lhs, const UE_STRING_CLASS& Rhs)
-	{
-		return FPlatformString::Stricmp(Lhs, *Rhs) != 0;
-	}
-
 	/** Get the length of the string, excluding terminating character */
-	[[nodiscard]] FORCEINLINE int32 Len() const
+	[[nodiscard]] UE_FORCEINLINE_HINT int32 Len() const
 	{
 		return Data.Num() ? Data.Num() - 1 : 0;
 	}
 
 	/** @returns Number of bytes used for characters, excluding the null-terminator and slack */
-	[[nodiscard]] FORCEINLINE SIZE_T NumBytesWithoutNull() const
+	[[nodiscard]] UE_FORCEINLINE_HINT SIZE_T NumBytesWithoutNull() const
 	{
 		return static_cast<SIZE_T>(Len()) * sizeof(ElementType);
 	}
 
 	/** @returns Number of bytes used for characters, including the null-terminator but excluding slack */
-	[[nodiscard]] FORCEINLINE SIZE_T NumBytesWithNull() const
+	[[nodiscard]] UE_FORCEINLINE_HINT SIZE_T NumBytesWithNull() const
 	{
 		return (static_cast<SIZE_T>(Len()) + 1) * sizeof(ElementType);
 	}
 
 	/** Returns the left most given number of characters */
-	[[nodiscard]] FORCEINLINE UE_STRING_CLASS Left(int32 Count) const &
+	[[nodiscard]] UE_FORCEINLINE_HINT UE_STRING_CLASS Left(int32 Count) const &
 	{
 		return UE_STRING_CLASS::ConstructFromPtrSize(**this, FMath::Clamp(Count, 0, Len()));
 	}
 
-	[[nodiscard]] FORCEINLINE UE_STRING_CLASS Left(int32 Count) &&
+	[[nodiscard]] inline UE_STRING_CLASS Left(int32 Count) &&
 	{
 		LeftInline(Count, EAllowShrinking::No);
 		return MoveTemp(*this);
 	}
 
 	/** Modifies the string such that it is now the left most given number of characters */
-	FORCEINLINE void LeftInline(int32 Count, EAllowShrinking AllowShrinking = EAllowShrinking::Default)
+	inline void LeftInline(int32 Count, EAllowShrinking AllowShrinking = EAllowShrinking::Default)
 	{
 		const int32 Length = Len();
 		Count = FMath::Clamp(Count, 0, Length);
 		RemoveAt(Count, Length-Count, AllowShrinking);
 	}
 	UE_ALLOWSHRINKING_BOOL_DEPRECATED("LeftInline")
-	FORCEINLINE void LeftInline(int32 Count, bool bAllowShrinking)
+	UE_FORCEINLINE_HINT void LeftInline(int32 Count, bool bAllowShrinking)
 	{
 		LeftInline(Count, bAllowShrinking ? EAllowShrinking::Yes : EAllowShrinking::No);
 	}
 
 	/** Returns the left most characters from the string chopping the given number of characters from the end */
-	[[nodiscard]] FORCEINLINE UE_STRING_CLASS LeftChop(int32 Count) const &
+	[[nodiscard]] inline UE_STRING_CLASS LeftChop(int32 Count) const &
 	{
 		const int32 Length = Len();
 		return UE_STRING_CLASS::ConstructFromPtrSize(**this, FMath::Clamp(Length - Count, 0, Length));
 	}
 
-	[[nodiscard]] FORCEINLINE UE_STRING_CLASS LeftChop(int32 Count) &&
+	[[nodiscard]] inline UE_STRING_CLASS LeftChop(int32 Count) &&
 	{
 		LeftChopInline(Count, EAllowShrinking::No);
 		return MoveTemp(*this);
 	}
 
 	/** Modifies the string such that it is now the left most characters chopping the given number of characters from the end */
-	FORCEINLINE void LeftChopInline(int32 Count, EAllowShrinking AllowShrinking = EAllowShrinking::Default)
+	inline void LeftChopInline(int32 Count, EAllowShrinking AllowShrinking = EAllowShrinking::Default)
 	{
 		const int32 Length = Len();
 		RemoveAt(FMath::Clamp(Length-Count, 0, Length), Count, AllowShrinking);
 	}
 	UE_ALLOWSHRINKING_BOOL_DEPRECATED("LeftChopInline")
-	FORCEINLINE void LeftChopInline(int32 Count, bool bAllowShrinking)
+	UE_FORCEINLINE_HINT void LeftChopInline(int32 Count, bool bAllowShrinking)
 	{
 		LeftChopInline(Count, bAllowShrinking ? EAllowShrinking::Yes : EAllowShrinking::No);
 	}
 
 	/** Returns the string to the right of the specified location, counting back from the right (end of the word). */
-	[[nodiscard]] FORCEINLINE UE_STRING_CLASS Right(int32 Count) const &
+	[[nodiscard]] inline UE_STRING_CLASS Right(int32 Count) const &
 	{
 		const int32 Length = Len();
 		return UE_STRING_CLASS(**this + Length - FMath::Clamp(Count, 0, Length));
 	}
 
-	[[nodiscard]] FORCEINLINE UE_STRING_CLASS Right(int32 Count) &&
+	[[nodiscard]] inline UE_STRING_CLASS Right(int32 Count) &&
 	{
 		RightInline(Count, EAllowShrinking::No);
 		return MoveTemp(*this);
 	}
 
 	/** Modifies the string such that it is now the right most given number of characters */
-	FORCEINLINE void RightInline(int32 Count, EAllowShrinking AllowShrinking = EAllowShrinking::Default)
+	inline void RightInline(int32 Count, EAllowShrinking AllowShrinking = EAllowShrinking::Default)
 	{
 		const int32 Length = Len();
 		RemoveAt(0, Length-FMath::Clamp(Count,0,Length), AllowShrinking);
 	}
 	UE_ALLOWSHRINKING_BOOL_DEPRECATED("RightInline")
-	FORCEINLINE void RightInline(int32 Count, bool bAllowShrinking)
+	UE_FORCEINLINE_HINT void RightInline(int32 Count, bool bAllowShrinking)
 	{
 		RightInline(Count, bAllowShrinking ? EAllowShrinking::Yes : EAllowShrinking::No);
 	}
@@ -1220,19 +1046,19 @@ public:
 	/** Returns the string to the right of the specified location, counting forward from the left (from the beginning of the word). */
 	[[nodiscard]] CORE_API UE_STRING_CLASS RightChop(int32 Count) const &;
 
-	[[nodiscard]] FORCEINLINE UE_STRING_CLASS RightChop(int32 Count) &&
+	[[nodiscard]] inline UE_STRING_CLASS RightChop(int32 Count) &&
 	{
 		RightChopInline(Count, EAllowShrinking::No);
 		return MoveTemp(*this);
 	}
 
 	/** Modifies the string such that it is now the string to the right of the specified location, counting forward from the left (from the beginning of the word). */
-	FORCEINLINE void RightChopInline(int32 Count, EAllowShrinking AllowShrinking = EAllowShrinking::Default)
+	UE_FORCEINLINE_HINT void RightChopInline(int32 Count, EAllowShrinking AllowShrinking = EAllowShrinking::Default)
 	{
 		RemoveAt(0, Count, AllowShrinking);
 	}
 	UE_ALLOWSHRINKING_BOOL_DEPRECATED("RightChopInline")
-	FORCEINLINE void RightChopInline(int32 Count, bool bAllowShrinking)
+	UE_FORCEINLINE_HINT void RightChopInline(int32 Count, bool bAllowShrinking)
 	{
 		RightChopInline(Count, bAllowShrinking ? EAllowShrinking::Yes : EAllowShrinking::No);
 	}
@@ -1242,11 +1068,11 @@ public:
 	[[nodiscard]] CORE_API UE_STRING_CLASS Mid(int32 Start, int32 Count) &&;
 
 	/** Returns the substring from Start position to the end */
-	[[nodiscard]] FORCEINLINE UE_STRING_CLASS Mid(int32 Start) const & { return RightChop(Start); }
-	[[nodiscard]] FORCEINLINE UE_STRING_CLASS Mid(int32 Start) && { return ((UE_STRING_CLASS&&)*this).RightChop(Start); }
+	[[nodiscard]] UE_FORCEINLINE_HINT UE_STRING_CLASS Mid(int32 Start) const & { return RightChop(Start); }
+	[[nodiscard]] UE_FORCEINLINE_HINT UE_STRING_CLASS Mid(int32 Start) && { return ((UE_STRING_CLASS&&)*this).RightChop(Start); }
 
 	/** Modifies the string such that it is now the substring from Start position for Count characters. */
-	FORCEINLINE void MidInline(int32 Start, int32 Count = MAX_int32, EAllowShrinking AllowShrinking = EAllowShrinking::Default)
+	inline void MidInline(int32 Start, int32 Count = MAX_int32, EAllowShrinking AllowShrinking = EAllowShrinking::Default)
 	{
 		if (Count != MAX_int32 && int64(Start) + Count < MAX_int32)
 		{
@@ -1255,7 +1081,7 @@ public:
 		RightChopInline(Start, AllowShrinking);
 	}
 	UE_ALLOWSHRINKING_BOOL_DEPRECATED("MidInline")
-	FORCEINLINE void MidInline(int32 Start, int32 Count, bool bAllowShrinking)
+	UE_FORCEINLINE_HINT void MidInline(int32 Start, int32 Count, bool bAllowShrinking)
 	{
 		MidInline(Start, Count, bAllowShrinking ? EAllowShrinking::Yes : EAllowShrinking::No);
 	}
@@ -1380,7 +1206,7 @@ public:
 			!std::is_base_of_v<UE_STRING_CLASS, std::decay_t<CharRangeType>>
 		)
 	>
-	[[nodiscard]] FORCEINLINE bool Contains(CharRangeType&& SubStr, ESearchCase::Type SearchCase = ESearchCase::IgnoreCase,
+	[[nodiscard]] inline bool Contains(CharRangeType&& SubStr, ESearchCase::Type SearchCase = ESearchCase::IgnoreCase,
 		ESearchDir::Type SearchDir = ESearchDir::FromStart) const
 	{
 		static_assert(std::is_same_v<CharRangeElementType, ElementType>, "Expected a range of characters");
@@ -1395,7 +1221,7 @@ public:
 	 * @param SearchDir			Indicates whether the search starts at the beginning or at the end (defaults to ESearchDir::FromStart)
 	 * @return					Returns whether the string contains the substring. If the substring is empty, returns true.
 	 **/
-	[[nodiscard]] FORCEINLINE bool Contains(const ElementType* SubStr, ESearchCase::Type SearchCase = ESearchCase::IgnoreCase,
+	[[nodiscard]] UE_FORCEINLINE_HINT bool Contains(const ElementType* SubStr, ESearchCase::Type SearchCase = ESearchCase::IgnoreCase,
 		ESearchDir::Type SearchDir = ESearchDir::FromStart) const
 	{
 		return Find(SubStr, SearchCase, SearchDir) != INDEX_NONE;
@@ -1409,7 +1235,7 @@ public:
 	 * @param SearchDir			Indicates whether the search starts at the beginning or at the end (defaults to ESearchDir::FromStart)
 	 * @return					Returns whether the string contains the substring. If the substring is empty, returns true.
 	 **/
-	[[nodiscard]] FORCEINLINE bool Contains(const UE_STRING_CLASS& SubStr, ESearchCase::Type SearchCase = ESearchCase::IgnoreCase,
+	[[nodiscard]] UE_FORCEINLINE_HINT bool Contains(const UE_STRING_CLASS& SubStr, ESearchCase::Type SearchCase = ESearchCase::IgnoreCase,
 							  ESearchDir::Type SearchDir = ESearchDir::FromStart) const
 	{
 		return Find(*SubStr, SearchCase, SearchDir) != INDEX_NONE;
@@ -1424,7 +1250,7 @@ public:
 	 * @param SearchDir			Indicates whether the search starts at the beginning or at the end (defaults to ESearchDir::FromStart)
 	 * @return					Returns whether the string contains the substring. If the substring is empty, returns true.
 	 **/
-	[[nodiscard]] FORCEINLINE bool Contains(const ElementType* SubStr, int32 SubStrLen,
+	[[nodiscard]] UE_FORCEINLINE_HINT bool Contains(const ElementType* SubStr, int32 SubStrLen,
 		ESearchCase::Type SearchCase = ESearchCase::IgnoreCase, ESearchDir::Type SearchDir = ESearchDir::FromStart) const
 	{
 		return Find(SubStr, SubStrLen, SearchCase, SearchDir) != INDEX_NONE;
@@ -1437,7 +1263,7 @@ public:
 	 * @param OutIndex out the position the character was found at, INDEX_NONE if return is false
 	 * @return true if character was found in this string, otherwise false
 	 */
-	FORCEINLINE bool FindChar(ElementType InChar, int32& OutIndex) const
+	UE_FORCEINLINE_HINT bool FindChar(ElementType InChar, int32& OutIndex) const
 	{
 		return Data.Find(InChar, OutIndex);
 	}
@@ -1449,7 +1275,7 @@ public:
 	 * @param OutIndex out the position the character was found at, INDEX_NONE if return is false
 	 * @return true if character was found in this string, otherwise false
 	 */
-	FORCEINLINE bool FindLastChar(ElementType InChar, int32& OutIndex) const
+	UE_FORCEINLINE_HINT bool FindLastChar(ElementType InChar, int32& OutIndex) const
 	{
 		return Data.FindLast(InChar, OutIndex);
 	}
@@ -1463,7 +1289,7 @@ public:
 	 * @return Index of the found character, INDEX_NONE otherwise.
 	 */
 	template <typename Predicate>
-	FORCEINLINE int32 FindLastCharByPredicate(Predicate Pred, int32 Count) const
+	inline int32 FindLastCharByPredicate(Predicate Pred, int32 Count) const
 	{
 		check(Count >= 0 && Count <= this->Len());
 		return Data.FindLastByPredicate(Pred, Count);
@@ -1477,7 +1303,7 @@ public:
 	 * @return Index of the found character, INDEX_NONE otherwise.
 	 */
 	template <typename Predicate>
-	FORCEINLINE int32 FindLastCharByPredicate(Predicate Pred) const
+	UE_FORCEINLINE_HINT int32 FindLastCharByPredicate(Predicate Pred) const
 	{
 		return Data.FindLastByPredicate(Pred, this->Len());
 	}
@@ -1489,7 +1315,7 @@ public:
 	 * @param SearchCase 	Whether or not the comparison should ignore case
 	 * @return true if this string is lexicographically equivalent to the other, otherwise false
 	 */
-	[[nodiscard]] FORCEINLINE bool Equals(const UE_STRING_CLASS& Other, ESearchCase::Type SearchCase = ESearchCase::CaseSensitive) const
+	[[nodiscard]] inline bool Equals(const UE_STRING_CLASS& Other, ESearchCase::Type SearchCase = ESearchCase::CaseSensitive) const
 	{
 		int32 Num = Data.Num();
 		int32 OtherNum = Other.Data.Num();
@@ -1521,7 +1347,7 @@ public:
 	 * @param SearchCase 	Whether or not the comparison should ignore case
 	 * @return 0 if equal, negative if less than, positive if greater than
 	 */
-	[[nodiscard]] FORCEINLINE int32 Compare(const UE_STRING_CLASS& Other, ESearchCase::Type SearchCase = ESearchCase::CaseSensitive) const
+	[[nodiscard]] inline int32 Compare(const UE_STRING_CLASS& Other, ESearchCase::Type SearchCase = ESearchCase::CaseSensitive) const
 	{
 		if (SearchCase == ESearchCase::CaseSensitive)
 		{
@@ -2210,7 +2036,7 @@ public:
 
 
 	/** Converts an integer to a string. */
-	[[nodiscard]] static FORCEINLINE UE_STRING_CLASS FromInt(int32 Num)
+	[[nodiscard]] static inline UE_STRING_CLASS FromInt(int32 Num)
 	{
 		UE_STRING_CLASS Ret;
 		Ret.AppendInt(Num); 
@@ -2341,13 +2167,13 @@ public:
 		return Result;
 	}
 
-	FORCEINLINE void CountBytes(FArchive& Ar) const
+	UE_FORCEINLINE_HINT void CountBytes(FArchive& Ar) const
 	{
 		Data.CountBytes(Ar);
 	}
 
 	/** Case insensitive string hash function. */
-	[[nodiscard]] friend FORCEINLINE uint32 GetTypeHash(const UE_STRING_CLASS& S)
+	[[nodiscard]] friend UE_FORCEINLINE_HINT uint32 GetTypeHash(const UE_STRING_CLASS& S)
 	{
 		// This must match the GetTypeHash behavior of FStringView
 		return FCrc::Strihash_DEPRECATED(S.Len(), *S);
@@ -2365,7 +2191,7 @@ template<> struct TIsZeroConstructType<UE_STRING_CLASS> { enum { Value = true };
 template<>
 struct TNameOf<UE_STRING_CLASS>
 {
-	[[nodiscard]] FORCEINLINE static TCHAR const* GetName()
+	[[nodiscard]] UE_FORCEINLINE_HINT static TCHAR const* GetName()
 	{
 		return TEXT(PREPROCESSOR_TO_STRING(UE_STRING_CLASS));
 	}
@@ -2431,14 +2257,57 @@ inline void LexFromString(double& OutValue, 			const UE_STRING_CHARTYPE* Buffer)
 inline void LexFromString(bool& OutValue, 				const UE_STRING_CHARTYPE* Buffer)	{	OutValue = TCString<UE_STRING_CHARTYPE>::ToBool(Buffer);	}
 inline void LexFromString(UE_STRING_CLASS& OutValue,	const UE_STRING_CHARTYPE* Buffer)	{	OutValue = Buffer;						}
 
+/** Parse a string into this type, returning whether it was successful */
+/** Specialization for arithmetic types */
+template <UE::CArithmetic T>
+bool LexTryParseString(T& OutValue, const UE_STRING_CHARTYPE* Buffer)
+{
+	if (Buffer[0] == '\0')
+	{
+		OutValue = 0;
+		return false;
+	}
+
+	LexFromString(OutValue, Buffer);
+	if (OutValue == 0 && FMath::IsFinite((float)OutValue)) //@TODO:FLOATPRECISION: ? huh ?
+	{
+		bool bSawZero = false;
+		UE_STRING_CHARTYPE C = *Buffer;
+		while (C != CHARTEXT(UE_STRING_CHARTYPE, '\0') && (C == CHARTEXT(UE_STRING_CHARTYPE, '+') || C == CHARTEXT(UE_STRING_CHARTYPE, '-') || TChar<UE_STRING_CHARTYPE>::IsWhitespace(C)))
+		{
+			C = *(++Buffer);
+		}
+
+		while (C != CHARTEXT(UE_STRING_CHARTYPE, '\0') && !TChar<UE_STRING_CHARTYPE>::IsWhitespace(C) && (std::is_floating_point_v<T> || C != CHARTEXT(UE_STRING_CHARTYPE, '.')))
+		{
+			bSawZero = bSawZero || (C == CHARTEXT(UE_STRING_CHARTYPE, '0'));
+			if (!bSawZero && C != CHARTEXT(UE_STRING_CHARTYPE, '.'))
+			{
+				return false;
+			}
+
+			C = *(++Buffer);
+		}
+		return bSawZero;
+	}
+
+	return true;
+}
+
+/** Try and parse a bool - always returns true */
+inline bool LexTryParseString(bool& OutValue, const UE_STRING_CHARTYPE* Buffer)
+{
+	LexFromString(OutValue, Buffer);
+	return true;
+}
 template <typename StringType = FString>
-[[nodiscard]] FORCEINLINE StringType LexToString(UE_STRING_CLASS&& Str)
+[[nodiscard]] UE_FORCEINLINE_HINT StringType LexToString(UE_STRING_CLASS&& Str)
 {
 	return MoveTemp(Str);
 }
 
 template <typename StringType = FString>
-[[nodiscard]] FORCEINLINE StringType LexToString(const UE_STRING_CLASS& Str)
+[[nodiscard]] UE_FORCEINLINE_HINT StringType LexToString(const UE_STRING_CLASS& Str)
 {
 	return Str;
 }
@@ -2454,7 +2323,7 @@ template <typename StringType = FString>
  *     Logf(TEXT("Value: %s"), ToCStr(LexToString(Val)));
  * }
  */
-[[nodiscard]] FORCEINLINE const UE_STRING_CLASS::ElementType* ToCStr(const UE_STRING_CLASS& Str)
+[[nodiscard]] UE_FORCEINLINE_HINT const UE_STRING_CLASS::ElementType* ToCStr(const UE_STRING_CLASS& Str)
 {
 	return *Str;
 }

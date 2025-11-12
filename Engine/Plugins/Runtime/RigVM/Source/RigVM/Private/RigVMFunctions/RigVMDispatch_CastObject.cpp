@@ -1,35 +1,36 @@
-﻿// Copyright Epic Games, Inc. All Rights Reserved.
+// Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "RigVMFunctions/RigVMDispatch_CastObject.h"
 #include "RigVMCore/RigVMRegistry.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(RigVMDispatch_CastObject)
+
 #define LOCTEXT_NAMESPACE "RigVMDispatch_CastObject"
 
-const TArray<FRigVMTemplateArgumentInfo>& FRigVMDispatch_CastObject::GetArgumentInfos() const
+const TArray<FRigVMTemplateArgumentInfo>& FRigVMDispatch_CastObject::GetArgumentInfos(FRigVMRegistryHandle& InRegistry) const
 {
-	static TArray<FRigVMTemplateArgumentInfo> OutInfos;
-	if (OutInfos.IsEmpty())
+	if (CachedArgumentInfos.IsEmpty())
 	{
 		static const TArray<FRigVMTemplateArgument::ETypeCategory> ElementCategories =
 		{
 			FRigVMTemplateArgument::ETypeCategory_SingleObjectValue
 		};
 		
-		static TArray<FRigVMTemplateArgumentInfo> Infos;
+		TArray<FRigVMTemplateArgumentInfo> Infos;
 		Infos.Emplace(ValueName, ERigVMPinDirection::Input, ElementCategories);
 		Infos.Emplace(ResultName, ERigVMPinDirection::Output, INDEX_NONE);
 		
-		OutInfos = BuildArgumentListFromPrimaryArgument(Infos, ValueName);
+		CachedArgumentInfos = BuildArgumentListFromPrimaryArgument(Infos, ValueName, InRegistry);
 	}
 
-	return OutInfos;
+	return CachedArgumentInfos;
 }
 
-bool FRigVMDispatch_CastObject::GetPermutationsFromArgumentType(const FName& InArgumentName, const TRigVMTypeIndex& InTypeIndex, TArray<FRigVMTemplateTypeMap, TInlineAllocator<1>>& OutPermutations) const
+bool FRigVMDispatch_CastObject::GetPermutationsFromArgumentType(const FName& InArgumentName, const TRigVMTypeIndex& InTypeIndex, TArray<FRigVMTemplateTypeMap, TInlineAllocator<1>>& OutPermutations, FRigVMRegistryHandle& InRegistry) const
 {
 	if (InArgumentName == ValueName)
 	{
-		const TArray<TRigVMTypeIndex>& ObjectTypes = FRigVMRegistry_NoLock::GetForRead().GetTypesForCategory_NoLock(FRigVMTemplateArgument::ETypeCategory_SingleObjectValue);
+		const TArray<TRigVMTypeIndex>& ObjectTypes = InRegistry->GetTypesForCategory_NoLock(FRigVMTemplateArgument::ETypeCategory_SingleObjectValue);
 		for (const TRigVMTypeIndex& Type : ObjectTypes)
 		{
 			OutPermutations.Add(
@@ -41,7 +42,7 @@ bool FRigVMDispatch_CastObject::GetPermutationsFromArgumentType(const FName& InA
 	}
 	else if (InArgumentName == ResultName)
 	{
-		const TArray<TRigVMTypeIndex>& ObjectTypes = FRigVMRegistry_NoLock::GetForRead().GetTypesForCategory_NoLock(FRigVMTemplateArgument::ETypeCategory_SingleObjectValue);
+		const TArray<TRigVMTypeIndex>& ObjectTypes = InRegistry->GetTypesForCategory_NoLock(FRigVMTemplateArgument::ETypeCategory_SingleObjectValue);
 		for (const TRigVMTypeIndex& Type : ObjectTypes)
 		{
 			OutPermutations.Add(
@@ -105,13 +106,13 @@ FText FRigVMDispatch_CastObject::GetNodeTooltip(const FRigVMTemplateTypeMap& InT
 
 void FRigVMDispatch_CastObject::Execute(FRigVMExtendedExecuteContext& InContext, FRigVMMemoryHandleArray Handles, FRigVMPredicateBranchArray RigVMBranches)
 {
-	UObject** ValueObjectPtr = (UObject**)Handles[0].GetData();
-	UObject** ResultObjectPtr = (UObject**)Handles[1].GetData();
-	const FObjectPropertyBase* ValueObjectProperty = CastFieldChecked<FObjectPropertyBase>(Handles[0].GetProperty());
+	UObject** ValueObjectPtr = (UObject**)Handles[0].GetInputData();
+	UObject** ResultObjectPtr = (UObject**)Handles[1].GetOutputData();
+	const FObjectPropertyBase* ValueObjectProperty = CastFieldChecked<FObjectPropertyBase>(Handles[0].GetResolvedProperty());
 	const FObjectPropertyBase* ResultObjectProperty = CastFieldChecked<FObjectPropertyBase>(Handles[1].GetProperty());
 	if(ValueObjectPtr && ResultObjectPtr && ValueObjectProperty && ResultObjectProperty)
 	{
-		if(ResultObjectProperty->GetClass()->IsChildOf(ValueObjectProperty->GetClass()))
+		if(*ValueObjectPtr && (*ValueObjectPtr)->GetClass()->IsChildOf(ResultObjectProperty->PropertyClass))
 		{
 			*ResultObjectPtr = *ValueObjectPtr;
 		}

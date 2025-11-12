@@ -3,6 +3,7 @@
 #pragma once
 
 #include "Engine/DeveloperSettings.h"
+#include "Styling/SlateTypes.h"
 #include "Templates/SubclassOf.h"
 
 #include "PCGEditorSettings.generated.h"
@@ -21,14 +22,14 @@ enum class EPCGEditorDoubleClickAction : uint8
 	JumpToSourceFile UMETA(DisplayName = "View Source File (C++)")
 };
 
-UCLASS(config=Editor, meta=(DisplayName="PCG"))
-class PCGEDITOR_API UPCGEditorProjectSettings : public UDeveloperSettings
+UCLASS(MinimalAPI, config=Editor, meta=(DisplayName="PCG"))
+class UPCGEditorProjectSettings : public UDeveloperSettings
 {
 	GENERATED_BODY()
 
 public:
-	UPCGEditorProjectSettings(const FObjectInitializer& ObjectInitializer);
-		
+	PCGEDITOR_API UPCGEditorProjectSettings(const FObjectInitializer& ObjectInitializer);
+
 	/** Default Builder Settings to use when running the PCGWorldPartitionBuilder */
 	UPROPERTY(EditAnywhere, config, Category = Builder)
 	TSoftObjectPtr<UPCGBuilderSettings> DefaultBuilderSetting;
@@ -41,16 +42,44 @@ public:
 	bool bAutoRefreshGPUStaticMeshSpawners = true;
 };
 
-UCLASS(config=EditorPerProjectUserSettings)
-class PCGEDITOR_API UPCGEditorSettings : public UObject
+USTRUCT()
+struct FPCGEditorAttributeListViewSettings
+{
+	GENERATED_BODY()
+
+	/** Overflow policy for column headers in the Attribute List View. */
+	UPROPERTY(EditAnywhere, Config, Category = "Attribute List View")
+	ETextOverflowPolicy ColumnNameOverflowPolicy = ETextOverflowPolicy::Ellipsis;
+
+	/** Overflow policy for non-string types in the Attribute List View. */
+	UPROPERTY(EditAnywhere, Config, Category = "Attribute List View")
+	ETextOverflowPolicy GeneralOverflowPolicy = ETextOverflowPolicy::Ellipsis;
+
+	/** Overflow policy for 'FString' in the Attribute List View. */
+	UPROPERTY(EditAnywhere, Config, Category = "Attribute List View")
+	ETextOverflowPolicy StringOverflowPolicy = ETextOverflowPolicy::Ellipsis;
+
+	/** Overflow policy for 'FName' in the Attribute List View. */
+	UPROPERTY(EditAnywhere, Config, Category = "Attribute List View")
+	ETextOverflowPolicy NameOverflowPolicy = ETextOverflowPolicy::Ellipsis;
+
+	/** Overflow policy for 'FSoftObjectPath' and 'FSoftClassPath', which are HyperLinked in the Attribute List View. */
+	UPROPERTY(EditAnywhere, Config, Category = "Attribute List View")
+	ETextOverflowPolicy HyperLinkOverflowPolicy = ETextOverflowPolicy::MiddleEllipsis;
+};
+
+UCLASS(MinimalAPI, config=EditorPerProjectUserSettings)
+class UPCGEditorSettings : public UObject
 {
 	GENERATED_BODY()
 
 public:
-	UPCGEditorSettings(const FObjectInitializer& ObjectInitializer);
+	PCGEDITOR_API UPCGEditorSettings(const FObjectInitializer& ObjectInitializer);
 
-	FLinearColor GetColor(UPCGSettings* InSettings) const;
-	FLinearColor GetPinColor(const FEdGraphPinType& InPinType) const;
+	PCGEDITOR_API FLinearColor GetColor(UPCGSettings* InSettings) const;
+
+	UE_DEPRECATED(5.7, "Not used anymore, Pin Colors are queried from the PCG Data Type Registry.")
+	PCGEDITOR_API FLinearColor GetPinColor(const FEdGraphPinType& InPinType) const;
 
 	/** Default node color */
 	UPROPERTY(EditAnywhere, config, Category = Node, meta = (HideAlphaChannel))
@@ -152,6 +181,10 @@ public:
 	UPROPERTY(EditAnywhere, config, Category = Node, meta = (HideAlphaChannel))
 	FLinearColor PolyLineDataPinColor;
 
+	/** Color used for data pins of type Polygon2D */
+	UPROPERTY(EditAnywhere, config, Category = Node, meta = (HideAlphaChannel))
+	FLinearColor Polygon2DDataPinColor;
+
 	/** Color used for data pins of type Surface */
 	UPROPERTY(EditAnywhere, config, Category = Node, meta = (HideAlphaChannel))
 	FLinearColor SurfaceDataPinColor;
@@ -237,7 +270,7 @@ public:
 	bool bDisableCPUThrottlingDuringGraphExecution = false;
 
 	/** Controls whether the "Pause PCG" button will be display in the editor menu */
-	UPROPERTY(EditAnywhere, config, Category = "Editor Performance", meta = (DisplayName = "Show PCG pause button in the editor (requires restart)"))
+	UPROPERTY(EditAnywhere, config, Category = "Editor Performance", meta = (DisplayName = "Show PCG pause button in the editor", ConfigRestartRequired = true))
 	bool bShowPauseButton = false;
 
 	/** Controls whether PCG tasks will be cancelled when unpausing PCG, which might result in dirty/stale content, but will not require significant time. */
@@ -279,6 +312,14 @@ public:
 	/** Display node 'Determinism' actions on the right click context menu. */
 	UPROPERTY(EditAnywhere, config, Category = "Graph UI")
 	bool bShowNodeDeterminismActionsRightClickContext = true;
+
+	/** Attribute List View user configurations. */
+	UPROPERTY(EditAnywhere, Config, Category = "Attribute List View", meta = (ShowOnlyInnerProperties))
+	FPCGEditorAttributeListViewSettings AttributeListViewSettings;
+
+	/** When inspection updates the viewport will re-focus to the data. */
+	UPROPERTY(EditAnywhere, config, Category = "Viewport")
+	bool bAutoFocusViewport = true;
 
 	// Begin deprecated properties
 	UE_DEPRECATED(5.6, "bEnableNavigateToNativeNodes has been replaced by NodeDoubleClickAction.")

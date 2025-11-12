@@ -1,9 +1,5 @@
 // Copyright Epic Games, Inc. All Rights Reserved..
 
-/*=============================================================================
-	VulkanRHIPrivate.h: Private Vulkan RHI definitions.
-=============================================================================*/
-
 #pragma once
 
 // Dependencies
@@ -123,242 +119,6 @@ static constexpr int32 GetNumStagesForBindPoint(VkPipelineBindPoint BindPoint)
 	return 0;
 }
 
-class FVulkanRenderTargetLayout
-{
-public:
-	FVulkanRenderTargetLayout(const FGraphicsPipelineStateInitializer& Initializer);
-	FVulkanRenderTargetLayout(FVulkanDevice& InDevice, const FRHISetRenderTargetsInfo& RTInfo);
-	FVulkanRenderTargetLayout(FVulkanDevice& InDevice, const FRHIRenderPassInfo& RPInfo, VkImageLayout CurrentDepthLayout, VkImageLayout CurrentStencilLayout);
-
-	inline uint32 GetRenderPassCompatibleHash() const
-	{
-		check(bCalculatedHash);
-		return RenderPassCompatibleHash;
-	}
-	inline uint32 GetRenderPassFullHash() const
-	{
-		check(bCalculatedHash);
-		return RenderPassFullHash;
-	}
-	inline const VkOffset2D& GetOffset2D() const { return Offset.Offset2D; }
-	inline const VkOffset3D& GetOffset3D() const { return Offset.Offset3D; }
-	inline const VkExtent2D& GetExtent2D() const { return Extent.Extent2D; }
-	inline const VkExtent3D& GetExtent3D() const { return Extent.Extent3D; }
-	inline const VkAttachmentDescription* GetAttachmentDescriptions() const { return Desc; }
-	inline uint32 GetNumColorAttachments() const { return NumColorAttachments; }
-	inline bool GetHasDepthStencil() const { return bHasDepthStencil != 0; }
-	inline bool GetHasResolveAttachments() const { return bHasResolveAttachments != 0; }
-	inline bool GetHasDepthStencilResolve() const { return bHasDepthStencilResolve != 0; }
-	inline bool GetHasFragmentDensityAttachment() const { return bHasFragmentDensityAttachment != 0; }
-	inline uint32 GetNumAttachmentDescriptions() const { return NumAttachmentDescriptions; }
-	inline uint32 GetNumSamples() const { return NumSamples; }
-	inline uint32 GetNumUsedClearValues() const { return NumUsedClearValues; }
-	inline bool GetIsMultiView() const { return MultiViewCount != 0; }
-	inline uint32 GetMultiViewCount() const { return MultiViewCount; }
-
-
-	inline const VkAttachmentReference* GetColorAttachmentReferences() const { return NumColorAttachments > 0 ? ColorReferences : nullptr; }
-	inline const VkAttachmentReference* GetResolveAttachmentReferences() const { return bHasResolveAttachments ? ResolveReferences : nullptr; }
-	inline const VkAttachmentReference* GetDepthAttachmentReference() const { return bHasDepthStencil ? &DepthReference : nullptr; }
-	inline const VkAttachmentReferenceStencilLayout* GetStencilAttachmentReference() const { return bHasDepthStencil ? &StencilReference : nullptr; }
-	inline const VkAttachmentReference* GetDepthStencilResolveAttachmentReference() const { return bHasDepthStencilResolve ? &DepthStencilResolveReference : nullptr; }
-	inline const VkAttachmentReference* GetFragmentDensityAttachmentReference() const { return bHasFragmentDensityAttachment ? &FragmentDensityReference : nullptr; }
-
-	inline const VkAttachmentDescriptionStencilLayout* GetStencilDesc() const { return bHasDepthStencil ? &StencilDesc : nullptr; }
-
-	inline const ESubpassHint GetSubpassHint() const { return SubpassHint; }
-
-protected:
-	VkImageLayout GetVRSImageLayout() const;
-
-protected:
-	VkAttachmentReference ColorReferences[MaxSimultaneousRenderTargets];
-	VkAttachmentReference DepthReference;
-	VkAttachmentReferenceStencilLayout StencilReference;
-	VkAttachmentReference FragmentDensityReference;
-	VkAttachmentReference ResolveReferences[MaxSimultaneousRenderTargets];
-	VkAttachmentReference DepthStencilResolveReference;
-
-	// Depth goes in the "+1" slot, Depth resolve goes in the "+2 slot", and the Shading Rate texture goes in the "+3" slot.
-	VkAttachmentDescription Desc[MaxSimultaneousRenderTargets * 2 + 3];
-	VkAttachmentDescriptionStencilLayout StencilDesc;
-
-	uint8 NumAttachmentDescriptions;
-	uint8 NumColorAttachments;
-	uint8 NumInputAttachments = 0;
-	uint8 bHasDepthStencil;
-	uint8 bHasResolveAttachments;
-	uint8 bHasDepthStencilResolve;
-	uint8 bHasFragmentDensityAttachment;
-	uint8 NumSamples;
-	uint8 NumUsedClearValues;
-	ESubpassHint SubpassHint = ESubpassHint::None;
-	uint8 MultiViewCount;
-
-	// Hash for a compatible RenderPass
-	uint32 RenderPassCompatibleHash = 0;
-	// Hash for the render pass including the load/store operations
-	uint32 RenderPassFullHash = 0;
-
-	union
-	{
-		VkOffset3D Offset3D;
-		VkOffset2D Offset2D;
-	} Offset;
-
-	union
-	{
-		VkExtent3D	Extent3D;
-		VkExtent2D	Extent2D;
-	} Extent;
-
-	inline void ResetAttachments()
-	{
-		FMemory::Memzero(ColorReferences);
-		FMemory::Memzero(DepthReference);
-		FMemory::Memzero(FragmentDensityReference);
-		FMemory::Memzero(ResolveReferences);
-		FMemory::Memzero(DepthStencilResolveReference);
-		FMemory::Memzero(Desc);
-		FMemory::Memzero(Offset);
-		FMemory::Memzero(Extent);
-
-		ZeroVulkanStruct(StencilReference, VK_STRUCTURE_TYPE_ATTACHMENT_REFERENCE_STENCIL_LAYOUT);
-		ZeroVulkanStruct(StencilDesc, VK_STRUCTURE_TYPE_ATTACHMENT_DESCRIPTION_STENCIL_LAYOUT);
-	}
-
-	FVulkanRenderTargetLayout()
-	{
-		NumAttachmentDescriptions = 0;
-		NumColorAttachments = 0;
-		bHasDepthStencil = 0;
-		bHasResolveAttachments = 0;
-		bHasDepthStencilResolve = 0;
-		bHasFragmentDensityAttachment = 0;
-		NumSamples = 0;
-		NumUsedClearValues = 0;
-		MultiViewCount = 0;
-
-		ResetAttachments();
-	}
-
-	bool bCalculatedHash = false;
-
-	friend class FVulkanPipelineStateCacheManager;
-	friend struct FGfxPipelineDesc;
-};
-
-class FVulkanFramebuffer
-{
-public:
-	FVulkanFramebuffer(FVulkanDevice& Device, const FRHISetRenderTargetsInfo& InRTInfo, const FVulkanRenderTargetLayout& RTLayout, const FVulkanRenderPass& RenderPass);
-	~FVulkanFramebuffer();
-
-	bool Matches(const FRHISetRenderTargetsInfo& RTInfo) const;
-
-	uint32 GetNumColorAttachments() const
-	{
-		return NumColorAttachments;
-	}
-
-	void Destroy(FVulkanDevice& Device);
-
-	VkFramebuffer GetHandle()
-	{
-		return Framebuffer;
-	}
-
-	const FVulkanView::FTextureView& GetPartialDepthTextureView() const
-	{
-		check(PartialDepthTextureView);
-		return PartialDepthTextureView->GetTextureView();
-	}
-
-	TIndirectArray<FVulkanView> OwnedTextureViews;
-	TArray<FVulkanView const*> AttachmentTextureViews;
-
-	// Copy from the Depth render target partial view
-	FVulkanView const* PartialDepthTextureView = nullptr;
-
-	bool ContainsRenderTarget(FRHITexture* Texture) const
-	{
-		ensure(Texture);
-		FVulkanTexture* VulkanTexture = ResourceCast(Texture);
-		return ContainsRenderTarget(VulkanTexture->Image);
-	}
-
-	bool ContainsRenderTarget(VkImage Image) const
-	{
-		ensure(Image != VK_NULL_HANDLE);
-		for (uint32 Index = 0; Index < NumColorAttachments; ++Index)
-		{
-			if (ColorRenderTargetImages[Index] == Image)
-			{
-				return true;
-			}
-		}
-
-		return (DepthStencilRenderTargetImage == Image);
-	}
-
-	VkRect2D GetRenderArea() const
-	{
-		return RenderArea;
-	}
-
-private:
-	VkFramebuffer Framebuffer;
-	VkRect2D RenderArea;
-
-	// Unadjusted number of color render targets as in FRHISetRenderTargetsInfo 
-	uint32 NumColorRenderTargets;
-
-	// Save image off for comparison, in case it gets aliased.
-	uint32 NumColorAttachments;
-	VkImage ColorRenderTargetImages[MaxSimultaneousRenderTargets];
-	VkImage ColorResolveTargetImages[MaxSimultaneousRenderTargets];
-	VkImage DepthStencilRenderTargetImage;
-	VkImage DepthStencilResolveRenderTargetImage;
-	VkImage FragmentDensityImage;
-
-	// Predefined set of barriers, when executes ensuring all writes are finished
-	TArray<VkImageMemoryBarrier> WriteBarriers;
-
-	friend class FVulkanCommandListContext;
-};
-
-class FVulkanRenderPass
-{
-public:
-	inline const FVulkanRenderTargetLayout& GetLayout() const
-	{
-		return Layout;
-	}
-
-	inline VkRenderPass GetHandle() const
-	{
-		return RenderPass;
-	}
-
-	inline uint32 GetNumUsedClearValues() const
-	{
-		return NumUsedClearValues;
-	}
-
-private:
-	friend class FVulkanRenderPassManager;
-	friend class FVulkanPipelineStateCacheManager;
-
-	FVulkanRenderPass(FVulkanDevice& Device, const FVulkanRenderTargetLayout& RTLayout);
-	~FVulkanRenderPass();
-
-private:
-	FVulkanRenderTargetLayout	Layout;
-	VkRenderPass				RenderPass;
-	uint32						NumUsedClearValues;
-	FVulkanDevice&				Device;
-};
-
 union UNvidiaDriverVersion
 {
 	struct
@@ -382,7 +142,7 @@ union UNvidiaDriverVersion
 void VulkanSetImageLayout(FVulkanCommandBuffer* CmdBuffer, VkImage Image, VkImageLayout OldLayout, VkImageLayout NewLayout, const VkImageSubresourceRange& SubresourceRange);
 
 
-
+// Regular pipeline creation stats
 DECLARE_STATS_GROUP(TEXT("Vulkan PSO"), STATGROUP_VulkanPSO, STATCAT_Advanced);
 DECLARE_DWORD_ACCUMULATOR_STAT_EXTERN(TEXT("PSO LRU Elements"), STAT_VulkanNumPSOLRU, STATGROUP_VulkanPSO, );
 DECLARE_DWORD_ACCUMULATOR_STAT_EXTERN(TEXT("PSO LRU Size"), STAT_VulkanNumPSOLRUSize, STATGROUP_VulkanPSO, );
@@ -397,9 +157,20 @@ DECLARE_CYCLE_STAT_EXTERN(TEXT("PSO Creation time"), STAT_VulkanPSOCreationTime,
 DECLARE_CYCLE_STAT_EXTERN(TEXT("PSO Vulkan Creation time"), STAT_VulkanPSOVulkanCreationTime, STATGROUP_VulkanPSO, );
 
 
-// Stats
+// Graphic pipeline library stats
+DECLARE_STATS_GROUP(TEXT("Vulkan Graphic Pipeline Libraries"), STATGROUP_VulkanGraphicPipelineLibs, STATCAT_Advanced);
+DECLARE_DWORD_ACCUMULATOR_STAT_EXTERN(TEXT("Regular PSO Compile Count"), STAT_VulkanRegPSOCompileCount, STATGROUP_VulkanGraphicPipelineLibs, );
+DECLARE_DWORD_ACCUMULATOR_STAT_EXTERN(TEXT("Library PSO Compile Count"), STAT_VulkanLibPSOCompileCount, STATGROUP_VulkanGraphicPipelineLibs, );
+DECLARE_DWORD_ACCUMULATOR_STAT_EXTERN(TEXT("Num VertexInput Libraries"), STAT_VulkanNumVertexInputLibs, STATGROUP_VulkanGraphicPipelineLibs, );
+DECLARE_DWORD_ACCUMULATOR_STAT_EXTERN(TEXT("Num VS Libraries"), STAT_VulkanNumVSLibs, STATGROUP_VulkanGraphicPipelineLibs, );
+DECLARE_DWORD_ACCUMULATOR_STAT_EXTERN(TEXT("Num MS Libraries"), STAT_VulkanNumMSLibs, STATGROUP_VulkanGraphicPipelineLibs, );
+DECLARE_DWORD_ACCUMULATOR_STAT_EXTERN(TEXT("Num PS Libraries"), STAT_VulkanNumPSLibs, STATGROUP_VulkanGraphicPipelineLibs, );
+DECLARE_DWORD_ACCUMULATOR_STAT_EXTERN(TEXT("Num FragmentOutputState Libraries"), STAT_VulkanNumFragOutputStateLibs, STATGROUP_VulkanGraphicPipelineLibs, );
+DECLARE_DWORD_ACCUMULATOR_STAT_EXTERN(TEXT("Num Shader Modules"), STAT_VulkanNumShaderModule, STATGROUP_VulkanGraphicPipelineLibs, );
+
+
+// General Stats
 DECLARE_STATS_GROUP(TEXT("Vulkan RHI"), STATGROUP_VulkanRHI, STATCAT_Advanced);
-//DECLARE_STATS_GROUP(TEXT("Vulkan RHI Verbose"), STATGROUP_VulkanRHIVERBOSE, STATCAT_Advanced);
 DECLARE_CYCLE_STAT_EXTERN(TEXT("Draw call time"), STAT_VulkanDrawCallTime, STATGROUP_VulkanRHI, );
 DECLARE_CYCLE_STAT_EXTERN(TEXT("Dispatch call time"), STAT_VulkanDispatchCallTime, STATGROUP_VulkanRHI, );
 DECLARE_CYCLE_STAT_EXTERN(TEXT("Draw call prep time"), STAT_VulkanDrawCallPrepareTime, STATGROUP_VulkanRHI, );
@@ -414,16 +185,8 @@ DECLARE_DWORD_ACCUMULATOR_STAT_EXTERN(TEXT("Num Frame Buffers"), STAT_VulkanNumF
 DECLARE_DWORD_ACCUMULATOR_STAT_EXTERN(TEXT("Num Buffer Views"), STAT_VulkanNumBufferViews, STATGROUP_VulkanRHI, );
 DECLARE_DWORD_ACCUMULATOR_STAT_EXTERN(TEXT("Num Image Views"), STAT_VulkanNumImageViews, STATGROUP_VulkanRHI, );
 DECLARE_DWORD_ACCUMULATOR_STAT_EXTERN(TEXT("Num Physical Mem Allocations"), STAT_VulkanNumPhysicalMemAllocations, STATGROUP_VulkanRHI, );
-DECLARE_MEMORY_STAT_EXTERN(TEXT("Frame Temp Memory"), STAT_VulkanTempFrameAllocationBuffer, STATGROUP_VulkanRHI, );
-DECLARE_DWORD_COUNTER_STAT_EXTERN(TEXT("Dynamic VB Size"), STAT_VulkanDynamicVBSize, STATGROUP_VulkanRHI, );
-DECLARE_DWORD_COUNTER_STAT_EXTERN(TEXT("Dynamic IB Size"), STAT_VulkanDynamicIBSize, STATGROUP_VulkanRHI, );
-DECLARE_CYCLE_STAT_EXTERN(TEXT("Dynamic VB Lock/Unlock time"), STAT_VulkanDynamicVBLockTime, STATGROUP_VulkanRHI, );
-DECLARE_CYCLE_STAT_EXTERN(TEXT("Dynamic IB Lock/Unlock time"), STAT_VulkanDynamicIBLockTime, STATGROUP_VulkanRHI, );
-DECLARE_CYCLE_STAT_EXTERN(TEXT("DrawPrim UP Prep Time"), STAT_VulkanUPPrepTime, STATGROUP_VulkanRHI, );
 DECLARE_CYCLE_STAT_EXTERN(TEXT("Uniform Buffer Creation Time"), STAT_VulkanUniformBufferCreateTime, STATGROUP_VulkanRHI, );
-DECLARE_CYCLE_STAT_EXTERN(TEXT("Apply DS Uniform Buffers"), STAT_VulkanApplyDSUniformBuffers, STATGROUP_VulkanRHI, );
 DECLARE_CYCLE_STAT_EXTERN(TEXT("Apply Packed Uniform Buffers"), STAT_VulkanApplyPackedUniformBuffers, STATGROUP_VulkanRHI, );
-DECLARE_CYCLE_STAT_EXTERN(TEXT("Barrier Time"), STAT_VulkanBarrierTime, STATGROUP_VulkanRHI, );
 DECLARE_CYCLE_STAT_EXTERN(TEXT("SRV Update Time"), STAT_VulkanSRVUpdateTime, STATGROUP_VulkanRHI, );
 DECLARE_CYCLE_STAT_EXTERN(TEXT("UAV Update Time"), STAT_VulkanUAVUpdateTime, STATGROUP_VulkanRHI, );
 DECLARE_CYCLE_STAT_EXTERN(TEXT("Deletion Queue"), STAT_VulkanDeletionQueue, STATGROUP_VulkanRHI, );
@@ -431,9 +194,7 @@ DECLARE_CYCLE_STAT_EXTERN(TEXT("Queue Submit"), STAT_VulkanQueueSubmit, STATGROU
 DECLARE_CYCLE_STAT_EXTERN(TEXT("Queue Present"), STAT_VulkanQueuePresent, STATGROUP_VulkanRHI, );
 DECLARE_DWORD_ACCUMULATOR_STAT_EXTERN(TEXT("Num Queries"), STAT_VulkanNumQueries, STATGROUP_VulkanRHI, );
 DECLARE_DWORD_ACCUMULATOR_STAT_EXTERN(TEXT("Num Query Pools"), STAT_VulkanNumQueryPools, STATGROUP_VulkanRHI, );
-DECLARE_CYCLE_STAT_EXTERN(TEXT("Wait For Query"), STAT_VulkanWaitQuery, STATGROUP_VulkanRHI, );
 DECLARE_CYCLE_STAT_EXTERN(TEXT("Wait For Fence"), STAT_VulkanWaitFence, STATGROUP_VulkanRHI, );
-DECLARE_CYCLE_STAT_EXTERN(TEXT("Reset Queries"), STAT_VulkanResetQuery, STATGROUP_VulkanRHI, );
 DECLARE_CYCLE_STAT_EXTERN(TEXT("Wait For Swapchain"), STAT_VulkanWaitSwapchain, STATGROUP_VulkanRHI, );
 DECLARE_CYCLE_STAT_EXTERN(TEXT("Acquire Backbuffer"), STAT_VulkanAcquireBackBuffer, STATGROUP_VulkanRHI, );
 DECLARE_CYCLE_STAT_EXTERN(TEXT("Staging Buffer Mgmt"), STAT_VulkanStagingBuffer, STATGROUP_VulkanRHI, );
@@ -442,6 +203,7 @@ DECLARE_DWORD_ACCUMULATOR_STAT_EXTERN(TEXT("Num Created DescSet Pools"), STAT_Vu
 DECLARE_CYCLE_STAT_EXTERN(TEXT("UpdateUniformBuffers"), STAT_VulkanUpdateUniformBuffers, STATGROUP_VulkanRHI, );
 DECLARE_CYCLE_STAT_EXTERN(TEXT("UpdateUniformBuffersRename"), STAT_VulkanUpdateUniformBuffersRename, STATGROUP_VulkanRHI, );
 #if VULKAN_ENABLE_AGGRESSIVE_STATS
+DECLARE_CYCLE_STAT_EXTERN(TEXT("Barrier Time"), STAT_VulkanBarrierTime, STATGROUP_VulkanRHI, );
 DECLARE_CYCLE_STAT_EXTERN(TEXT("Update DescriptorSets"), STAT_VulkanUpdateDescriptorSets, STATGROUP_VulkanRHI, );
 DECLARE_DWORD_COUNTER_STAT_EXTERN(TEXT("Num Desc Sets Updated"), STAT_VulkanNumDescSets, STATGROUP_VulkanRHI, );
 DECLARE_DWORD_COUNTER_STAT_EXTERN(TEXT("Num WriteDescriptors Cmd"), STAT_VulkanNumUpdateDescriptors, STATGROUP_VulkanRHI, );

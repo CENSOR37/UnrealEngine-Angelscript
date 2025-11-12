@@ -1,6 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #if WITH_VERSE_VM || defined(__INTELLISENSE__)
+
 #include "VerseVM/VVMNativeStruct.h"
 #include "Templates/TypeCompatibleBytes.h"
 #include "Templates/TypeHash.h"
@@ -11,22 +12,36 @@
 #include "VerseVM/Inline/VVMShapeInline.h"
 #include "VerseVM/VVMCppClassInfo.h"
 #include "VerseVM/VVMEmergentTypeCreator.h"
+#include "VerseVM/VVMRef.h"
 #include "VerseVM/VVMValue.h"
 
 namespace Verse
 {
 DEFINE_DERIVED_VCPPCLASSINFO(VNativeStruct);
+TGlobalTrivialEmergentTypePtr<&VNativeStruct::StaticCppClassInfo> VNativeStruct::GlobalTrivialEmergentType;
 
 template <typename TVisitor>
 void VNativeStruct::VisitReferencesImpl(TVisitor& Visitor)
 {
 	const VEmergentType* EmergentType = GetEmergentType();
 
+	// During serialization, EmergentType->Type is null and the body is uninitialized.
+	if (!EmergentType->Type)
+	{
+		return;
+	}
+
 	// If this struct can contain references, queue it for a later visit by the UE ARO
 	const VClass& Class = EmergentType->Type->StaticCast<VClass>();
 	if (Class.IsNativeStructWithObjectReferences())
 	{
 		Visitor.MarkNativeStructAsReachable(this);
+	}
+
+	// Imported types do not have shapes.
+	if (!EmergentType->Shape)
+	{
+		return;
 	}
 
 	// Visit the portion of this struct that is known to Verse
@@ -53,21 +68,13 @@ void VNativeStruct::VisitReferencesImpl(TVisitor& Visitor)
 VNativeStruct& VNativeStruct::Duplicate(FAllocationContext Context)
 {
 	VEmergentType* EmergentType = GetEmergentType();
-	UScriptStruct::ICppStructOps* CppStructOps = GetUScriptStruct(*EmergentType)->GetCppStructOps();
-	const bool bPlainOldData = CppStructOps->IsPlainOldData();
-	VNativeStruct& NewObject = VNativeStruct::NewUninitialized(Context, *EmergentType, !bPlainOldData);
+	UScriptStruct* ScriptStruct = GetUScriptStruct(*EmergentType);
+	VNativeStruct& NewObject = VNativeStruct::NewUninitialized(Context, *EmergentType);
 	void* Data = GetData(*EmergentType->CppClassInfo);
 	void* NewData = NewObject.GetData(*EmergentType->CppClassInfo);
 
-	if (bPlainOldData)
-	{
-		memcpy(NewData, Data, CppStructOps->GetSize());
-	}
-	else
-	{
-		// TODO: AutoRTFM::Close and propagate any errors.
-		CppStructOps->Copy(NewData, Data, 1);
-	}
+	// TODO: AutoRTFM::Close and propagate any errors.
+	ScriptStruct->CopyScriptStruct(NewData, Data);
 
 	return NewObject;
 }
@@ -82,13 +89,12 @@ ECompares VNativeStruct::EqualImpl(FAllocationContext Context, VCell* Other, con
 	}
 
 	// Trust the C++ equality operator to do the right thing
-	UScriptStruct::ICppStructOps* CppStructOps = GetUScriptStruct(*EmergentType)->GetCppStructOps();
-	V_DIE_UNLESS(CppStructOps->HasIdentical());
+	// TODO: This is wrong for non-native fields.
+	UScriptStruct* ScriptStruct = GetUScriptStruct(*EmergentType);
 	VNativeStruct& OtherStruct = Other->StaticCast<VNativeStruct>();
 
 	// TODO: AutoRTFM::Close and propagate any errors.
-	bool bResult = false;
-	CppStructOps->Identical(GetData(*EmergentType->CppClassInfo), OtherStruct.GetData(*EmergentType->CppClassInfo), PPF_None, bResult);
+	bool bResult = ScriptStruct->CompareScriptStruct(GetData(*EmergentType->CppClassInfo), OtherStruct.GetData(*EmergentType->CppClassInfo), PPF_None);
 	return bResult ? ECompares::Eq : ECompares::Neq;
 }
 
@@ -96,11 +102,34 @@ ECompares VNativeStruct::EqualImpl(FAllocationContext Context, VCell* Other, con
 uint32 VNativeStruct::GetTypeHashImpl()
 {
 	VEmergentType* EmergentType = GetEmergentType();
-	UScriptStruct::ICppStructOps* CppStructOps = GetUScriptStruct(*EmergentType)->GetCppStructOps();
-	V_DIE_UNLESS(CppStructOps->HasGetTypeHash());
+	UScriptStruct* ScriptStruct = GetUScriptStruct(*EmergentType);
 
 	// TODO: AutoRTFM::Close and propagate any errors.
-	return CppStructOps->GetStructTypeHash(GetData(*EmergentType->CppClassInfo));
+	if (UScriptStruct::ICppStructOps* CppStructOps = ScriptStruct->GetCppStructOps())
+	{
+		return CppStructOps->GetStructTypeHash(GetData(*EmergentType->CppClassInfo));
+	}
+	else
+	{
+		void* Data = GetData(*EmergentType->CppClassInfo);
+		uint32 Result = 0;
+		for (auto It = EmergentType->Shape->CreateFieldsIterator(); It; ++It)
+		{
+			switch (It->Value.Type)
+			{
+				case EFieldType::FProperty:
+				case EFieldType::FVerseProperty:
+					Result = ::HashCombineFast(It->Value.UProperty->GetValueTypeHash(It->Value.UProperty->ContainerPtrToValuePtr<void>(Data)));
+					break;
+				case EFieldType::Offset:
+				case EFieldType::FPropertyVar:
+				case EFieldType::Constant:
+					VERSE_UNREACHABLE();
+					break;
+			}
+		}
+		return Result;
+	}
 }
 
 VValue VNativeStruct::MeltImpl(FAllocationContext Context)
@@ -143,7 +172,7 @@ VValue VNativeStruct::MeltImpl(FAllocationContext Context)
 	return VValue(NewObject);
 }
 
-FOpResult VNativeStruct::FreezeImpl(FAllocationContext Context)
+FOpResult VNativeStruct::FreezeImpl(FAllocationContext Context, VTask* Task, FOp* AwaitPC)
 {
 	// First make a native copy, then run the freeze process on top of that
 	VNativeStruct& NewObject = Duplicate(Context);
@@ -164,9 +193,20 @@ FOpResult VNativeStruct::FreezeImpl(FAllocationContext Context)
 					break;
 				case EFieldType::FVerseProperty:
 				{
-					FOpResult FreezeResult = VValue::Freeze(Context, It->Value.UProperty->ContainerPtrToValuePtr<VRestValue>(Data)->Get(Context));
-					V_DIE_UNLESS(FreezeResult.IsReturn()); // Verse properties should always contain valid data.
-					It->Value.UProperty->ContainerPtrToValuePtr<VRestValue>(NewData)->Set(Context, FreezeResult.Value);
+					VRestValue* FieldRestValue = It->Value.UProperty->ContainerPtrToValuePtr<VRestValue>(Data);
+					VValue FieldValue = UnwrapTransparentRef(
+						Context,
+						FieldRestValue->Get(Context),
+						Task,
+						AwaitPC,
+						[&](VValue FieldValue) { FieldRestValue->Set(Context, FieldValue); });
+					FOpResult FrozenValue = VValue::Freeze(
+						Context,
+						FieldValue,
+						Task,
+						AwaitPC);
+					V_DIE_UNLESS(FrozenValue.IsReturn()); // Verse properties should always contain valid data.
+					It->Value.UProperty->ContainerPtrToValuePtr<VRestValue>(NewData)->Set(Context, FrozenValue.Value);
 					break;
 				}
 				case EFieldType::Offset:
@@ -181,5 +221,44 @@ FOpResult VNativeStruct::FreezeImpl(FAllocationContext Context)
 	V_RETURN(NewObject);
 }
 
+void VNativeStruct::SerializeLayout(FAllocationContext Context, VNativeStruct*& This, FStructuredArchiveVisitor& Visitor)
+{
+	uint32 Size = 0;
+	bool bHasDestructor = false;
+	if (!Visitor.IsLoading())
+	{
+		VEmergentType* EmergentType = This->GetEmergentType();
+		UScriptStruct* ScriptStruct = GetUScriptStruct(*EmergentType);
+		Size = ScriptStruct->GetStructureSize();
+		bHasDestructor = (ScriptStruct->StructFlags & STRUCT_NoDestructor) == 0;
+	}
+
+	Visitor.Visit(Size, TEXT("Size"));
+	Visitor.Visit(bHasDestructor, TEXT("HasDestructor"));
+	if (Visitor.IsLoading())
+	{
+		This = new (AllocateCell(Context, Size, bHasDestructor)) VNativeStruct(Context);
+	}
+}
+
+void VNativeStruct::SerializeImpl(FAllocationContext Context, FStructuredArchiveVisitor& Visitor)
+{
+	VClass* Class = nullptr;
+	if (!Visitor.IsLoading())
+	{
+		VEmergentType* EmergentType = GetEmergentType();
+		Class = &EmergentType->Type->StaticCast<VClass>();
+	}
+
+	Visitor.Visit(reinterpret_cast<VCell*&>(Class), TEXT("Class"));
+	Class->GetUETypeChecked<UScriptStruct>()->SerializeItem(Visitor.Slot(TEXT("Fields")), GetStruct(), nullptr);
+	if (Visitor.IsLoading())
+	{
+		VEmergentType& EmergentType = Class->GetOrCreateEmergentTypeForNativeStruct(Context);
+		SetEmergentType(Context, &EmergentType);
+	}
+}
+
 } // namespace Verse
+
 #endif // WITH_VERSE_VM || defined(__INTELLISENSE__)

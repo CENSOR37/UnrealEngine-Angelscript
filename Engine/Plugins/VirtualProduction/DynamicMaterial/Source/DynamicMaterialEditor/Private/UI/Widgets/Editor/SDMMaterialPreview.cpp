@@ -30,6 +30,8 @@
 #include "UnrealEdGlobals.h"
 #include "Widgets/SNullWidget.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(SDMMaterialPreview)
+
 #define LOCTEXT_NAMESPACE "SDMMaterialPreview"
 
 void SDMMaterialPreview::PrivateRegisterAttributes(FSlateAttributeDescriptor::FInitializer&)
@@ -122,7 +124,16 @@ void SDMMaterialPreview::Construct(const FArguments& InArgs, const TSharedRef<SD
 	}
 }
 
-TSharedPtr<SWidget> SDMMaterialPreview::MakeViewportToolbar()
+void SDMMaterialPreview::PopulateViewportOverlays(TSharedRef<SOverlay> Overlay)
+{
+	Overlay->AddSlot()
+		.VAlign(VAlign_Top)
+		[
+			MakeViewportToolbarOverlay()
+		];
+}
+
+TSharedRef<SWidget> SDMMaterialPreview::MakeViewportToolbarOverlay()
 {
 	if (!bShowMenu)
 	{

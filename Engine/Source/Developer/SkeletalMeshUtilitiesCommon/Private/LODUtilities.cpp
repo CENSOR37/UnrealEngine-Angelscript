@@ -420,7 +420,7 @@ void FLODUtilities::RemoveLOD(FSkeletalMeshUpdateContext& UpdateContext, int32 D
 		}
 
 		SkelMeshModel->LODModels.RemoveAt(DesiredLOD);
-		SkeletalMesh->RemoveLODInfo(DesiredLOD);
+		SkeletalMesh->RemoveSourceModel(DesiredLOD);
 		RefreshLODChange(SkeletalMesh);
 
 		// Adjust the force LOD to point on the same one, if we are forcing a LOD greater then the one we delete, we want to continue pointing on it
@@ -1723,21 +1723,12 @@ void FLODUtilities::SimplifySkeletalMeshLOD(
 			SkeletalMeshResource->InlineReductionCacheDatas[DesiredLOD].SetCacheGeometryInfo(SrcModel);
 
 			InlineReductionDataParameter.InlineOriginalSrcMorphTargetData.Empty(SkeletalMesh->GetMorphTargets().Num());
-			for (UMorphTarget* MorphTarget : SkeletalMesh->GetMorphTargets())
+			for (const UMorphTarget* MorphTarget : SkeletalMesh->GetMorphTargets())
 			{
-				if (!MorphTarget->HasDataForLOD(DesiredLOD))
-				{
-					continue;
-				}
+				// Iterate each original morph target source index to fill the NewMorphTargetDeltas array with the TargetMatchData.
+				// If there's no morph data for the LOD, the returned array view is empty, and so nothing happens.
 				TArray<FMorphTargetDelta>& MorphDeltasArray = InlineReductionDataParameter.InlineOriginalSrcMorphTargetData.FindOrAdd(MorphTarget->GetFullName());
-				const FMorphTargetLODModel& BaseMorphModel = MorphTarget->GetMorphLODModels()[DesiredLOD];
-				//Iterate each original morph target source index to fill the NewMorphTargetDeltas array with the TargetMatchData.
-				int32 NumDeltas = 0;
-				const FMorphTargetDelta* BaseDeltaArray = MorphTarget->GetMorphTargetDelta(DesiredLOD, NumDeltas);
-				for (int32 DeltaIndex = 0; DeltaIndex < NumDeltas; DeltaIndex++)
-				{
-					MorphDeltasArray.Add(BaseDeltaArray[DeltaIndex]);
-				}
+				MorphDeltasArray.Append(MorphTarget->GetMorphTargetDeltas(DesiredLOD));
 			}
 
 			// Copy the original SkeletalMesh LODModel
@@ -1757,7 +1748,8 @@ void FLODUtilities::SimplifySkeletalMeshLOD(
 
 			if (DesiredLOD == 0)
 			{
-				SkeletalMesh->GetLODInfo(DesiredLOD)->SourceImportFilename = SkeletalMesh->GetAssetImportData()->GetFirstFilename();
+				const UAssetImportData* AssetImportData = SkeletalMesh->GetAssetImportData();
+				SkeletalMesh->GetLODInfo(DesiredLOD)->SourceImportFilename = AssetImportData ? AssetImportData->GetFirstFilename() : FString();
 			}
 		}
 	}
@@ -3490,29 +3482,38 @@ void FLODUtilities::BuildMorphTargets(USkeletalMesh* SkeletalMesh, const FMeshDe
 
 void FLODUtilities::UnbindClothingAndBackup(USkeletalMesh* SkeletalMesh, TArray<ClothingAssetUtils::FClothingAssetMeshBinding>& ClothingBindings)
 {
-	for (int32 LODIndex = 0; LODIndex < SkeletalMesh->GetImportedModel()->LODModels.Num(); ++LODIndex)
+	ClothingBindings.Reset();
+
+	if (ClothingAssetUtils::HasAnyMeshClothingAssetBindings(SkeletalMesh))  // Don't run the PostEditChange unless strictly necessary
 	{
-		TArray<ClothingAssetUtils::FClothingAssetMeshBinding> LODBindings;
-		UnbindClothingAndBackup(SkeletalMesh, LODBindings, LODIndex);
-		ClothingBindings.Append(LODBindings);
+		FScopedSkeletalMeshPostEditChange SkeletalMeshPostEditChange(SkeletalMesh);
+
+		for (int32 LODIndex = 0; LODIndex < SkeletalMesh->GetImportedModel()->LODModels.Num(); ++LODIndex)
+		{
+			TArray<ClothingAssetUtils::FClothingAssetMeshBinding> LODBindings;
+			UnbindClothingAndBackup(SkeletalMesh, LODBindings, LODIndex);
+			ClothingBindings.Append(LODBindings);
+		}
 	}
 }
 
 void FLODUtilities::UnbindClothingAndBackup(USkeletalMesh* SkeletalMesh, TArray<ClothingAssetUtils::FClothingAssetMeshBinding>& ClothingBindings, const int32 LODIndex)
 {
-	if (!SkeletalMesh->GetImportedModel()->LODModels.IsValidIndex(LODIndex))
+	if (!ClothingAssetUtils::HasAnyLodMeshClothingAssetBindings(SkeletalMesh, LODIndex))  // Early exit to avoid the FScopedSkeletalMeshPostEditChange whenever possible
 	{
 		return;
 	}
-	FSkeletalMeshLODModel& LODModel = SkeletalMesh->GetImportedModel()->LODModels[LODIndex];
-	//Store the clothBinding
+	// Guard the unbinding with a scoped PostEditChange
+	FScopedSkeletalMeshPostEditChange SkeletalMeshPostEditChange(SkeletalMesh);
+	// Store the clothBinding
 	ClothingAssetUtils::GetAllLodMeshClothingAssetBindings(SkeletalMesh, ClothingBindings, LODIndex);
-	//Unbind the Cloth for this LOD before we reduce it, we will put back the cloth after the reduction, if it still match the sections
+	// Unbind the Cloth for this LOD before we reduce it, we will put back the cloth after the reduction, if it still match the sections
+	FSkeletalMeshLODModel& LODModel = SkeletalMesh->GetImportedModel()->LODModels[LODIndex];
 	for (ClothingAssetUtils::FClothingAssetMeshBinding& Binding : ClothingBindings)
 	{
 		if (Binding.LODIndex == LODIndex)
 		{
-			//Use the UserSectionsData original section index, this will ensure we remap correctly the cloth if the reduction has change the number of sections
+			// Use the UserSectionsData original section index, this will ensure we remap correctly the cloth if the reduction has change the number of sections
 			int32 OriginalDataSectionIndex = LODModel.Sections[Binding.SectionIndex].OriginalDataSectionIndex;
 			if (Binding.Asset)
 			{
@@ -3520,16 +3521,27 @@ void FLODUtilities::UnbindClothingAndBackup(USkeletalMesh* SkeletalMesh, TArray<
 				Binding.SectionIndex = OriginalDataSectionIndex;
 			}
 			
-			FSkelMeshSourceSectionUserData& SectionUserData = LODModel.UserSectionsData.FindChecked(OriginalDataSectionIndex);
-			SectionUserData.ClothingData.AssetGuid = FGuid();
-			SectionUserData.ClothingData.AssetLodIndex = INDEX_NONE;
-			SectionUserData.CorrespondClothAssetIndex = INDEX_NONE;
+			if (FSkelMeshSourceSectionUserData* const SectionUserData = LODModel.UserSectionsData.Find(OriginalDataSectionIndex);
+				ensureMsgf(SectionUserData, TEXT("A FScopedSkeletalMeshPostEditChange guard must be used to ensure that the model isn't getting rebuilt while this function is called.")))
+			{
+				SectionUserData->ClothingData.AssetGuid = FGuid();
+				SectionUserData->ClothingData.AssetLodIndex = INDEX_NONE;
+				SectionUserData->CorrespondClothAssetIndex = INDEX_NONE;
+			}
 		}
 	}
 }
 
 void FLODUtilities::RestoreClothingFromBackup(USkeletalMesh* SkeletalMesh, TArray<ClothingAssetUtils::FClothingAssetMeshBinding>& ClothingBindings)
 {
+	if (!SkeletalMesh ||
+		!SkeletalMesh->GetImportedModel() ||
+		!ClothingBindings.Num())  // Early exit to avoid the FScopedSkeletalMeshPostEditChange whenever possible
+	{
+		return;
+	}
+	// Guard the binding with a scoped PostEditChange
+	FScopedSkeletalMeshPostEditChange SkeletalMeshPostEditChange(SkeletalMesh);
 	for (int32 LODIndex = 0; LODIndex < SkeletalMesh->GetImportedModel()->LODModels.Num(); ++LODIndex)
 	{
 		RestoreClothingFromBackup(SkeletalMesh, ClothingBindings, LODIndex);
@@ -3538,10 +3550,16 @@ void FLODUtilities::RestoreClothingFromBackup(USkeletalMesh* SkeletalMesh, TArra
 
 void FLODUtilities::RestoreClothingFromBackup(USkeletalMesh* SkeletalMesh, TArray<ClothingAssetUtils::FClothingAssetMeshBinding>& ClothingBindings, const int32 LODIndex)
 {
-	if (!SkeletalMesh->GetImportedModel()->LODModels.IsValidIndex(LODIndex))
+	if (!SkeletalMesh ||
+		!SkeletalMesh->GetImportedModel() ||
+		!SkeletalMesh->GetImportedModel()->LODModels.IsValidIndex(LODIndex) ||
+		!ClothingBindings.Num())  // Early exit to avoid the FScopedSkeletalMeshPostEditChange whenever possible
 	{
 		return;
 	}
+	// Guard the binding with a scoped PostEditChange
+	FScopedSkeletalMeshPostEditChange SkeletalMeshPostEditChange(SkeletalMesh);
+
 	FSkeletalMeshLODModel& LODModel = SkeletalMesh->GetImportedModel()->LODModels[LODIndex];
 	for (ClothingAssetUtils::FClothingAssetMeshBinding& Binding : ClothingBindings)
 	{
@@ -3555,10 +3573,13 @@ void FLODUtilities::RestoreClothingFromBackup(USkeletalMesh* SkeletalMesh, TArra
 			{
 				if (Binding.Asset->BindToSkeletalMesh(SkeletalMesh, Binding.LODIndex, SectionIndex, Binding.AssetInternalLodIndex))
 				{
-					//If successfull set back the section user data
-					FSkelMeshSourceSectionUserData& SectionUserData = LODModel.UserSectionsData.FindChecked(Binding.SectionIndex);
-					SectionUserData.CorrespondClothAssetIndex = LODModel.Sections[SectionIndex].CorrespondClothAssetIndex;
-					SectionUserData.ClothingData = LODModel.Sections[SectionIndex].ClothingData;
+					// If successfull set back the section user data
+					if (FSkelMeshSourceSectionUserData* const SectionUserData = LODModel.UserSectionsData.Find(Binding.SectionIndex);
+						ensureMsgf(SectionUserData, TEXT("A FScopedSkeletalMeshPostEditChange guard must be used to ensure that the model isn't getting rebuilt while this function is called.")))
+					{
+						SectionUserData->CorrespondClothAssetIndex = LODModel.Sections[SectionIndex].CorrespondClothAssetIndex;
+						SectionUserData->ClothingData = LODModel.Sections[SectionIndex].ClothingData;
+					}
 				}
 			}
 			break;
@@ -4539,29 +4560,7 @@ bool FLODUtilities::StripLODGeometry(USkeletalMesh* SkeletalMesh, const int32 LO
 
 		const TArray< uint32 >& SoftVertexIndexToImportDataPointIndex = LODModel.GetRawPointIndices();
 
-		TMap<uint64, TArray<int32>> OptimizedFaceFinder;
-		
-		auto GetMatchFaceIndex = [&OptimizedFaceFinder, &ImportedData](const int32 FaceVertexA, const int32 FaceVertexB, int32 FaceVertexC)->int32
-		{
-			uint64 Key = (uint64)FaceVertexA | ((uint64)FaceVertexB >> 32) | (((uint64)FaceVertexC & 0xFFFF) >> 48);
-			TArray<int32>& FaceIndices = OptimizedFaceFinder.FindChecked(Key);
-			for (int32 PossibleFaceIndex = 0; PossibleFaceIndex < FaceIndices.Num(); ++PossibleFaceIndex)
-			{
-				int32 FaceIndex = FaceIndices[PossibleFaceIndex];
-				const SkeletalMeshImportData::FTriangle& Face = ImportedData.Faces[FaceIndex];
-				if (FaceVertexA == ImportedData.Wedges[Face.WedgeIndex[0]].VertexIndex)
-				{
-					if (FaceVertexB == ImportedData.Wedges[Face.WedgeIndex[1]].VertexIndex)
-					{
-						if (FaceVertexC == ImportedData.Wedges[Face.WedgeIndex[2]].VertexIndex)
-						{
-							return FaceIndex;
-						}
-					}
-				}
-			}
-			return INDEX_NONE;
-		};
+		TMap<FInt32Vector3, int32> OptimizedFaceFinder;
 
 		for (int32 FaceIndex = 0; FaceIndex < ImportedData.Faces.Num(); ++FaceIndex)
 		{
@@ -4569,9 +4568,8 @@ bool FLODUtilities::StripLODGeometry(USkeletalMesh* SkeletalMesh, const int32 LO
 			int32 FaceVertexA = ImportedData.Wedges[Face.WedgeIndex[0]].VertexIndex;
 			int32 FaceVertexB = ImportedData.Wedges[Face.WedgeIndex[1]].VertexIndex;
 			int32 FaceVertexC = ImportedData.Wedges[Face.WedgeIndex[2]].VertexIndex;
-			uint64 Key = (uint64)FaceVertexA | ((uint64)FaceVertexB >> 32) | (((uint64)FaceVertexC & 0xFFFF) >> 48);
-			TArray<int32>& FaceIndices = OptimizedFaceFinder.FindOrAdd(Key);
-			FaceIndices.Add(FaceIndex);
+
+			OptimizedFaceFinder.Add(FInt32Vector3(FaceVertexA, FaceVertexB, FaceVertexC), FaceIndex);
 		}
 
 		int32 RemovedFaceCount = 0;
@@ -4605,14 +4603,11 @@ bool FLODUtilities::StripLODGeometry(USkeletalMesh* SkeletalMesh, const int32 LO
 					int32 ImportedPointIndexA = SoftVertexIndexToImportDataPointIndex[VertexIndexA];
 					int32 ImportedPointIndexB = SoftVertexIndexToImportDataPointIndex[VertexIndexB];
 					int32 ImportedPointIndexC = SoftVertexIndexToImportDataPointIndex[VertexIndexC];
-					int32 FaceIndex = GetMatchFaceIndex(ImportedPointIndexA, ImportedPointIndexB, ImportedPointIndexC);
-					if (FaceIndex != INDEX_NONE)
+					int32 FaceIndex = OptimizedFaceFinder.FindChecked(FInt32Vector3(ImportedPointIndexA, ImportedPointIndexB, ImportedPointIndexC));
+					if (!FaceToRemove[FaceIndex])
 					{
-						if (!FaceToRemove[FaceIndex])
-						{
-							FaceToRemove[FaceIndex] = true;
-							RemovedFaceCount++;
-						}
+						FaceToRemove[FaceIndex] = true;
+						RemovedFaceCount++;
 					}
 				}
 				else
@@ -4697,3 +4692,4 @@ bool FLODUtilities::StripLODGeometry(USkeletalMesh* SkeletalMesh, const int32 LO
 #undef LOCTEXT_NAMESPACE // "LODUtilities"
 
 #endif //WITH_EDITOR
+

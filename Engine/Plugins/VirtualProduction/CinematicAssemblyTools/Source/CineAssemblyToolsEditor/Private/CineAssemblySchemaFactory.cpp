@@ -2,12 +2,15 @@
 
 #include "CineAssemblySchemaFactory.h"
 
+#include "AssetRegistry/AssetRegistryModule.h"
+#include "AssetViewUtils.h"
 #include "AssetToolsModule.h"
 #include "CineAssemblySchema.h"
 #include "CineAssemblyToolsAnalytics.h"
 #include "ContentBrowserModule.h"
 #include "Framework/Application/SlateApplication.h"
 #include "IContentBrowserSingleton.h"
+#include "Interfaces/IMainFrameModule.h"
 #include "Modules/ModuleManager.h"
 #include "UI/CineAssembly/SCineAssemblySchemaWindow.h"
 
@@ -40,7 +43,18 @@ bool UCineAssemblySchemaFactory::ConfigureProperties()
 		.SupportsMinimize(false);
 
 	NewSchemaWindow->SetContent(SchemaWidget);
-	FSlateApplication::Get().AddWindow(NewSchemaWindow);
+
+	const IMainFrameModule& MainFrameModule = FModuleManager::LoadModuleChecked<IMainFrameModule>(TEXT("MainFrame"));
+	const TSharedPtr<SWindow> ParentWindow = MainFrameModule.GetParentWindow();
+
+	if (ParentWindow.IsValid())
+	{
+		FSlateApplication::Get().AddWindowAsNativeChild(NewSchemaWindow, ParentWindow.ToSharedRef());
+	}
+	else
+	{
+		FSlateApplication::Get().AddWindow(NewSchemaWindow);
+	}
 
 	return false;
 }
@@ -66,6 +80,14 @@ void UCineAssemblySchemaFactory::CreateConfiguredSchema(UCineAssemblySchema* Con
 	}
 
 	const FString DesiredPackageName = CreateAssetPath / ConfiguredSchema->SchemaName;
+
+	// Ensure the package name length does not exceed the maximum cook path length as this may cause issues later on.
+	FText OutErrorMessage;
+	if (!AssetViewUtils::IsValidPackageForCooking(DesiredPackageName, OutErrorMessage))
+	{
+		return;
+	}
+
 	const FString DesiredSuffix = TEXT("");
 
 	IAssetTools& AssetTools = FModuleManager::GetModuleChecked<FAssetToolsModule>("AssetTools").Get();
@@ -73,6 +95,12 @@ void UCineAssemblySchemaFactory::CreateConfiguredSchema(UCineAssemblySchema* Con
 	FString UniquePackageName;
 	FString UniqueAssetName;
 	AssetTools.CreateUniqueAssetName(DesiredPackageName, DesiredSuffix, UniquePackageName, UniqueAssetName);
+
+	// Double check again now that we may have created a new unique name
+	if (!AssetViewUtils::IsValidPackageForCooking(UniquePackageName, OutErrorMessage))
+	{
+		return;
+	}
 
 	// The input schema object was created in the transient package while its properties were configured.
 	// Now, we can create a real package for it, rename it, and update its object flags.
@@ -84,6 +112,12 @@ void UCineAssemblySchemaFactory::CreateConfiguredSchema(UCineAssemblySchema* Con
 	ConfiguredSchema->ClearFlags(RF_Transient);
 
 	UE::CineAssemblyToolsAnalytics::RecordEvent_CreateAssemblySchema();
+
+	// Notify the asset registry about the new schema
+	FAssetRegistryModule::AssetCreated(ConfiguredSchema);
+
+	// Mark the package dirty
+	Package->MarkPackageDirty();
 
 	// Refresh the content browser to make any new assets and folders are immediately visible
 	IContentBrowserSingleton& ContentBrowser = FModuleManager::LoadModuleChecked<FContentBrowserModule>("ContentBrowser").Get();

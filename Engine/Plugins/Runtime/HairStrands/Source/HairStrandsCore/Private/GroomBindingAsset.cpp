@@ -37,6 +37,12 @@ LLM_DECLARE_TAG(Groom);
 static int32 GHairStrandsDelayBindingDataRelease = 1;
 static FAutoConsoleVariableRef CVarHairStrandsDelayBindingDataRelease(TEXT("r.HairStrands.Binding.DelayBindingDataRelease"), GHairStrandsDelayBindingDataRelease, TEXT("Delay groom binding data release (Experimental)"));
 
+static TAutoConsoleVariable<int32> CVarMemoryForGroomBindingAssetCompile(
+	TEXT("Memory.MemoryForGroomBindingAssetCompile"),
+	512,
+	TEXT("Memory in MiB set aside for a GroomBindingAsset compile job\n"),
+	ECVF_Default);
+
 /////////////////////////////////////////////////////////////////////////////////////////
 
 bool IsHairStrandsDDCLogEnable();
@@ -264,6 +270,14 @@ void UGroomBindingAsset::Serialize(FArchive& Ar)
 
 	Super::Serialize(Ar);
 	Ar.UsingCustomVersion(FAnimObjectVersion::GUID);
+
+	// Early out if hair strands are disabled
+	const bool bIsHairEnabled = IsGroomEnabled();
+	if (!bIsHairEnabled)
+	{
+		return;
+	}
+
 #if WITH_EDITOR
 	// When using editor:
 	// * The header are loaded in CacheDerivedData(), and the data are streamed from DDC
@@ -540,6 +554,13 @@ void UGroomBindingAsset::PostLoad()
 	LLM_SCOPE_BYTAG(Groom);
 
 	Super::PostLoad();
+
+	// Early out if hair strands are disabled
+	const bool bIsHairEnabled = IsGroomEnabled();
+	if (!bIsHairEnabled)
+	{
+		return;
+	}
 
 	// Compute a hash of the Groom asset fullname for finding unique groom during LOD selection/streaming
 	AssetNameHash = GetAssetNameHash(GetFullName());
@@ -1106,8 +1127,11 @@ void UGroomBindingAsset::BeginCacheDerivedDatas(
 		FQueuedThreadPool* ThreadPool = FGroomBindingCompilingManager::Get().GetThreadPool();
 		EQueuedWorkPriority BasePriority = FGroomBindingCompilingManager::Get().GetBasePriority(this);
 		check(AsyncTask == nullptr);
+
+		int64 RequiredMemory = 1024 * 1024 * CVarMemoryForGroomBindingAssetCompile.GetValueOnAnyThread();
+
 		AsyncTask = MakeUnique<FGroomBindingAsyncBuildTask>(this, MoveTemp(Context));
-		AsyncTask->StartBackgroundTask(ThreadPool, BasePriority, EQueuedWorkFlags::DoNotRunInsideBusyWait);
+		AsyncTask->StartBackgroundTask(ThreadPool, BasePriority, EQueuedWorkFlags::DoNotRunInsideBusyWait, RequiredMemory, TEXT("GroomBindingAsset"));
 		FGroomBindingCompilingManager::Get().AddGroomBindings({ this });
 	}
 	else
@@ -1548,6 +1572,13 @@ static UGroomBindingAsset::FCachedCookedPlatformData* FindCachedCookedPlatformDa
 
 void UGroomBindingAsset::BeginCacheForCookedPlatformData(const ITargetPlatform* TargetPlatform)
 {
+	// Early out if hair strands are disabled
+	const bool bIsHairEnabled = IsGroomEnabled();
+	if (!bIsHairEnabled)
+	{
+		return;
+	}
+
 	// Finish any async compilation of the editor target before building other platforms
 	if (IsCompiling())
 	{
@@ -1702,7 +1733,6 @@ FName UGroomBindingAsset::GetAssetPathName(int32 LODIndex)
 	}
 
 #define DEFINE_GROOMBINDING_MEMBER_GETTER(Type, Access, Name, GetConst, SetConst)\
-	UFUNCTION(BlueprintGetter)\
 	GetConst Type Access UGroomBindingAsset::Get##Name() const\
 	{\
 		WaitUntilAsyncPropertyReleased(EGroomBindingAsyncProperties::Name, EGroomBindingAsyncPropertyLockType::ReadOnly); \
@@ -1712,7 +1742,6 @@ FName UGroomBindingAsset::GetAssetPathName(int32 LODIndex)
 	}
 
 #define DEFINE_GROOMBINDING_MEMBER_SETTER(Type, Access, Name, GetConst, SetConst)\
-	UFUNCTION(BlueprintSetter)\
 	void UGroomBindingAsset::Set##Name(SetConst Type Access In##Name)\
 	{\
 		WaitUntilAsyncPropertyReleased(EGroomBindingAsyncProperties::Name, EGroomBindingAsyncPropertyLockType::WriteOnly); \

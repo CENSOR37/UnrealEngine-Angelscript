@@ -35,6 +35,15 @@ FPrimitiveUniformShaderParametersBuilder& FPrimitiveUniformShaderParametersBuild
 	return *this;
 }
 
+FPrimitiveUniformShaderParametersBuilder& FPrimitiveUniformShaderParametersBuilder::NaniteAssemblyInfo(uint32 TransformOffset, uint32 TransformCount)
+{
+	check(TransformCount < NANITE_HIERARCHY_MAX_ASSEMBLY_TRANSFORMS);
+	Parameters.NaniteAssemblyTransformOffset = TransformOffset;
+	Parameters.NaniteAssemblyTransformCount = TransformCount;
+
+	return *this;
+}
+
 void FSinglePrimitiveStructured::InitRHI(FRHICommandListBase& RHICmdList)
 {
 	SCOPED_LOADTIMER(FSinglePrimitiveStructuredBuffer_InitRHI);
@@ -46,7 +55,7 @@ void FSinglePrimitiveStructured::InitRHI(FRHICommandListBase& RHICmdList)
 			.SetFlags(ETextureCreateFlags::ShaderResource | ETextureCreateFlags::UAV)
 			.SetClassName(ClassName);
 
-		PrimitiveSceneDataTextureRHI = RHICreateTexture(Desc);
+		PrimitiveSceneDataTextureRHI = RHICmdList.CreateTexture(Desc);
 		PrimitiveSceneDataTextureSRV = RHICmdList.CreateShaderResourceView(PrimitiveSceneDataTextureRHI, FRHIViewDesc::CreateTextureSRV().SetDimensionFromTexture(PrimitiveSceneDataTextureRHI));
 	}
 
@@ -159,7 +168,7 @@ void FPrimitiveSceneShaderData::Setup(const FPrimitiveUniformShaderParameters& P
 		PrimitiveUniformShaderParameters.WireframeAndPrimitiveColor.X, 
 		PrimitiveUniformShaderParameters.WireframeAndPrimitiveColor.Y, 
 		PrimitiveUniformShaderParameters.PackedNaniteFlags, 
-		uint32(PrimitiveUniformShaderParameters.PersistentPrimitiveIndex));
+		0u /*unused*/ );
 
 	Store4(OutData, 31, 
 		PrimitiveUniformShaderParameters.InstanceDrawDistanceMinMaxSquared.X, 
@@ -177,13 +186,14 @@ void FPrimitiveSceneShaderData::Setup(const FPrimitiveUniformShaderParameters& P
 		PrimitiveUniformShaderParameters.MeshPaintTextureDescriptor.X,
 		PrimitiveUniformShaderParameters.MeshPaintTextureDescriptor.Y,
 		PrimitiveUniformShaderParameters.NaniteAssemblyTransformOffset,
-		0u);
+		PrimitiveUniformShaderParameters.NaniteAssemblyTransformCount);
 
 	Store4(OutData, 34,
-		PrimitiveUniformShaderParameters.MaterialCacheTextureDescriptor.X,
-		PrimitiveUniformShaderParameters.MaterialCacheTextureDescriptor.Y,
-		0u,
-		0u);
+		PrimitiveUniformShaderParameters.MaterialCacheDescriptor,
+		// Note: AnimationMinScreenSize could be packed to fewer bits as it needs to represent values in the range 0-1, and special case -1.
+		PrimitiveUniformShaderParameters.AnimationMinScreenSize,
+		0u /*unused*/,
+		0u /*unused*/);
 
 	// Set all the custom primitive data float4. This matches the loop in SceneData.ush
 	const int32 CustomPrimitiveDataStartIndex = 35;

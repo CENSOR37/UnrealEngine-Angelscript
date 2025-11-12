@@ -102,7 +102,15 @@ bool FDerivedDataGeometryCollectionRenderDataCooker::Build(TArray<uint8>& OutDat
 	{
 		Chaos::FErrorReporter ErrorReporter(GeometryCollection.GetName());
 
-		TUniquePtr<FGeometryCollectionRenderData> RenderData = FGeometryCollectionRenderData::Create(*Collection, GeometryCollection.EnableNanite, GeometryCollection.bEnableNaniteFallback, GeometryCollection.bUseFullPrecisionUVs, GeometryCollection.bConvertVertexColorsToSRGB);
+		FGeometryCollectionRenderData::FCreateDesc CreateDesc = {
+			.bEnableNanite = GeometryCollection.EnableNanite,
+			.bEnableNaniteFallback = GeometryCollection.bEnableNaniteFallback,
+			.bUseFullPrecisionUVs = GeometryCollection.bUseFullPrecisionUVs, 
+			.bConvertVertexColorsToSRGB = GeometryCollection.bConvertVertexColorsToSRGB,
+			.NaniteMinimumResidencyInKB = GeometryCollection.NaniteMinimumResidencyInKB
+		};
+
+		TUniquePtr<FGeometryCollectionRenderData> RenderData = FGeometryCollectionRenderData::Create(*Collection, CreateDesc);
 		RenderData->Serialize(ChaosAr, GeometryCollection);
 
 		if (false && ErrorReporter.EncounteredAnyErrors())
@@ -122,10 +130,10 @@ bool FDerivedDataGeometryCollectionRenderDataCooker::Build(TArray<uint8>& OutDat
 	return false;
 }
 
+const TCHAR* FDerivedDataGeometryCollectionRenderDataCooker::VersionString = TEXT("2087D33DBF524754A1F8FD20DCB7BEAB");
+
 const TCHAR* FDerivedDataGeometryCollectionRenderDataCooker::GetVersionString() const
 {
-	const TCHAR* VersionString = TEXT("EADF0CE05C96495E8621D418077E9C02");
-
 	static FString CachedNaniteVersionString;
 	if (CachedNaniteVersionString.IsEmpty())
 	{

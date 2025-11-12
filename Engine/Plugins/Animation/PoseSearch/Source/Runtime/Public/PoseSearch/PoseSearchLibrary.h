@@ -17,13 +17,19 @@
 
 #define UE_API POSESEARCH_API
 
+struct FAnimationUpdateContext;
+struct FAnimNode_PoseSearchHistoryCollector_Base;
+
 namespace UE::PoseSearch
 {
 	struct FSearchContext;
+
+	// Experimental, this feature might be removed without warning, not for production use
+	UE_API FRole GetCommonDefaultRole(const TConstArrayView<TObjectPtr<const UPoseSearchDatabase>> Databases);
+	// Experimental, this feature might be removed without warning, not for production use
+	UE_API float CalculateWantedPlayRate(const FSearchResult& SearchResult, const FSearchContext& SearchContext, const FFloatInterval& PlayRate, float TrajectorySpeedMultiplier, const FPoseSearchEvent& EventToSearch);
 } // namespace UE::PoseSearch
 
-struct FAnimationUpdateContext;
-struct FAnimNode_PoseSearchHistoryCollector_Base;
 
 UENUM(BlueprintType)
 enum class EPoseSearchInterruptMode : uint8
@@ -81,7 +87,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	UPROPERTY(Transient)
 	FPoseSearchBlueprintResult SearchResult;
 
-	// Time since the last pose jump
+	// Time since the last pose jump (real time in seconds, not a normalized time)
 	float ElapsedPoseSearchTime = 0.f;
 
 	UE_DEPRECATED(5.6, "Use SearchResult.WantedPlayRate instead")
@@ -92,6 +98,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	UE_DEPRECATED(5.6, "Derive this value via 'CurrentSearchResult.IsValid() && !CurrentSearchResult.bIsContinuingPoseSearch' if needed")
 	bool bJumpedToPose = false;
 
+	UE_DEPRECATED(5.7, "this property has been moved into the pose history. Use IPoseHistory::GetPoseIndicesHistory to access it")
 	UE::PoseSearch::FPoseIndicesHistory PoseIndicesHistory;
 };
 
@@ -119,25 +126,33 @@ struct FPoseSearchContinuingProperties
 	GENERATED_BODY()
 
 	// Currently playing animation
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category=State)
+	UPROPERTY(Transient, EditAnywhere, BlueprintReadWrite, Category=State)
 	TObjectPtr<const UObject> PlayingAsset = nullptr;
 
 	// Currently playing animation accumulated time
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category=State)
+	UPROPERTY(Transient, EditAnywhere, BlueprintReadWrite, Category=State)
 	float PlayingAssetAccumulatedTime = 0.f;
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category=State)
+	UPROPERTY(Transient, EditAnywhere, BlueprintReadWrite, Category=State)
 	bool bIsPlayingAssetMirrored = false;
 
 	// PlayingAsset associated BlendParameters (if PlayingAsset is a UBlendSpace)
-	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category=State)
+	UPROPERTY(Transient, VisibleAnywhere, BlueprintReadOnly, Category=State)
 	FVector PlayingAssetBlendParameters = FVector::ZeroVector;
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category=State)
+	UPROPERTY(Transient, EditAnywhere, BlueprintReadWrite, Category=State)
 	EPoseSearchInterruptMode InterruptMode = EPoseSearchInterruptMode::DoNotInterrupt;
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category=State)
+	UPROPERTY(Transient, EditAnywhere, BlueprintReadWrite, Category=State)
 	bool bIsContinuingInteraction = false;
+
+	// database where the PlayingAsset was originally from
+	// (optional property, used to provide an additional database to search for the continuing pose associated to PlayingAsset)
+	UPROPERTY(Transient, EditAnywhere, BlueprintReadWrite, Category=State)
+	TObjectPtr<const UPoseSearchDatabase> PlayingAssetDatabase = nullptr;
+
+	// Experimental, this feature might be removed without warning, not for production use
+	UE_API void InitFrom(const FPoseSearchBlueprintResult& SearchResult, EPoseSearchInterruptMode InInterruptMode);
 };
 
 UCLASS(MinimalAPI)
@@ -147,12 +162,21 @@ class UPoseSearchLibrary : public UBlueprintFunctionLibrary
 
 #if UE_POSE_SEARCH_TRACE_ENABLED
 
+	// deprecate in favor of TraceMotionMatching using FSearchResults once we settle on FSearchResults API signatures
 	static void TraceMotionMatching(
 		UE::PoseSearch::FSearchContext& SearchContext,
 		const UE::PoseSearch::FSearchResult& SearchResult,
 		float ElapsedPoseSearchTime,
 		float DeltaTime,
 		bool bSearch,
+		float WantedPlayRate,
+		EPoseSearchInterruptMode InterruptMode);
+
+	// Experimental, this feature might be removed without warning, not for production use
+	static void TraceMotionMatching(
+		UE::PoseSearch::FSearchContext& SearchContext,
+		const UE::PoseSearch::FSearchResults& SearchResults,
+		float ElapsedPoseSearchTime,
 		float WantedPlayRate,
 		EPoseSearchInterruptMode InterruptMode);
 
@@ -180,20 +204,6 @@ class UPoseSearchLibrary : public UBlueprintFunctionLibrary
 		TraceMotionMatching(SearchContext, CurrentState.CurrentSearchResult, CurrentState.ElapsedPoseSearchTime, DeltaTime, bSearch, CurrentState.WantedPlayRate, EPoseSearchInterruptMode::DoNotInterrupt);
 		PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	}
-	
-	UE_DEPRECATED(5.5, "Use TraceMotionMatching with different signature instead.")
-	static void TraceMotionMatching(
-		UE::PoseSearch::FSearchContext& SearchContext,
-		const UE::PoseSearch::FSearchResult& CurrentResult,
-		float ElapsedPoseSearchTime,
-		const FTransform& RootMotionTransformDelta,
-		float DeltaTime,
-		bool bSearch,
-		float RecordingTime)
-	{
-		TraceMotionMatching(SearchContext, CurrentResult, ElapsedPoseSearchTime, DeltaTime, bSearch, 1.f, EPoseSearchInterruptMode::DoNotInterrupt);
-	}
-
 #endif // UE_POSE_SEARCH_TRACE_ENABLED
 
 public:
@@ -214,6 +224,7 @@ public:
 	* @param bDebugDrawQuery				Input draw the composed query if valid
 	* @param bDebugDrawCurResult			Input draw the current result if valid
 	*/
+	UE_DEPRECATED(5.7, "Use MotionMatch API instead")
 	static UE_API void UpdateMotionMatchingState(
 		FChooserEvaluationContext* AnimContext,
 		const UE::PoseSearch::IPoseHistory* PoseHistory,
@@ -230,7 +241,7 @@ public:
 		bool bDebugDrawCurResult = false,
 		const FPoseSearchEvent& EventToSearch = FPoseSearchEvent());
 	
-	UE_DEPRECATED(5.6, "Use other UpdateMotionMatchingState signatures instead")
+	UE_DEPRECATED(5.6, "Use MotionMatch API instead")
 	static UE_API void UpdateMotionMatchingState(
 		const UObject* AnimContext,
 		const UE::PoseSearch::IPoseHistory* PoseHistory,
@@ -247,7 +258,7 @@ public:
 		bool bDebugDrawCurResult = false,
 		const FPoseSearchEvent& EventToSearch = FPoseSearchEvent());
 	
-	UE_DEPRECATED(5.6, "Use other UpdateMotionMatchingState signatures instead")
+	UE_DEPRECATED(5.6, "Use MotionMatch API instead")
 	static UE_API void UpdateMotionMatchingState(
 		const FAnimationUpdateContext& Context,
 		const TArray<TObjectPtr<const UPoseSearchDatabase>>& Databases,
@@ -270,6 +281,7 @@ public:
 	* @param AnimInstance					Input animation instance
 	* @param AssetsToSearch					Input assets to search (UPoseSearchDatabase or any animation asset containing UAnimNotifyState_PoseSearchBranchIn)
 	* @param PoseHistoryName				Input tag of the associated PoseSearchHistoryCollector node in the anim graph
+	* @param ContinuingProperties			Input struct specyfying the currently playing animation to be able to bias the search in selecting the continuing pose
 	* @param Future							Input future properties to match (animation / start time / time offset)
 	* @param SelectedAnimation				Output selected animation from the Database asset
 	* @param Result							Output FPoseSearchBlueprintResult with the search result
@@ -293,6 +305,7 @@ public:
 		const FPoseSearchFutureProperties& Future,
 		FPoseSearchBlueprintResult& Result);
 
+	// deprecate in favor of MotionMatch with the FSearchResults parameter once we settle on FSearchResults API signatures
 	static UE_API UE::PoseSearch::FSearchResult MotionMatch(
 		const TArrayView<const UObject*> AnimContexts,
 		const TArrayView<const UE::PoseSearch::FRole> Roles,
@@ -301,45 +314,57 @@ public:
 		const FPoseSearchContinuingProperties& ContinuingProperties,
 		const FPoseSearchFutureProperties& Future,
 		const FPoseSearchEvent& EventToSearch);
-	
+
 	// Experimental, this feature might be removed without warning, not for production use
-	static UE_API UE::PoseSearch::FSearchResult MotionMatch(
+	static UE_API void MotionMatch(
+		const TArrayView<const UObject*> AnimContexts,
+		const TArrayView<const UE::PoseSearch::FRole> Roles,
+		const TArrayView<const UE::PoseSearch::IPoseHistory*> PoseHistories, 
+		const TArrayView<const UObject*> AssetsToSearch,
+		const FPoseSearchContinuingProperties& ContinuingProperties,
+		const FPoseSearchFutureProperties& Future,
+		const FPoseSearchEvent& EventToSearch,
+		UE::PoseSearch::FSearchResults& SearchResults);
+
+	// Experimental, this feature might be removed without warning, not for production use
+	static UE_API void MotionMatch(
 		const TArrayView<FChooserEvaluationContext> Contexts,
 		const TArrayView<const UE::PoseSearch::FRole> Roles,
 		const TArrayView<const UE::PoseSearch::IPoseHistory*> PoseHistories, 
 		const TArrayView<const UObject*> AssetsToSearch,
 		const FPoseSearchContinuingProperties& ContinuingProperties,
 		const FPoseSearchFutureProperties& Future,
-		const FPoseSearchEvent& EventToSearch);
+		const FPoseSearchEvent& EventToSearch,
+		UE::PoseSearch::FSearchResults& SearchResults);
 			
 	// Experimental, this feature might be removed without warning, not for production use
-	static UE_API UE::PoseSearch::FSearchResult MotionMatch(
+	static UE_API void MotionMatch(
 		const TArrayView<FChooserEvaluationContext> Contexts,
 		const TArrayView<const UE::PoseSearch::FRole> Roles,
 		const TArrayView<const UE::PoseSearch::IPoseHistory*> PoseHistories,
 		const TArrayView<const UObject*> AssetsToSearch,
 		const FPoseSearchContinuingProperties& ContinuingProperties,
 		const float DesiredPermutationTimeOffset,
-		const FPoseSearchEvent& EventToSearch);
+		const FPoseSearchEvent& EventToSearch,
+		UE::PoseSearch::FSearchResults& SearchResults);
 
 	// Experimental, this feature might be removed without warning, not for production use
-	static UE_API UE::PoseSearch::FSearchResult MotionMatch(
+	static UE_API void MotionMatch(
 		const TArrayView<const UObject*> AnimContexts,
 		const TArrayView<const UE::PoseSearch::FRole> Roles,
 		const TArrayView<const UE::PoseSearch::IPoseHistory*> PoseHistories,
 		const TArrayView<const UObject*> AssetsToSearch,
 		const FPoseSearchContinuingProperties& ContinuingProperties,
 		const float DesiredPermutationTimeOffset,
-		const FPoseSearchEvent& EventToSearch);
+		const FPoseSearchEvent& EventToSearch,
+		UE::PoseSearch::FSearchResults& SearchResults);
 
-	UE_DEPRECATED(5.5, "Use other MotionMatch signatures instead")
-	static UE_API UE::PoseSearch::FSearchResult MotionMatch(
-		const TArrayView<UAnimInstance*> AnimInstances,
-		const TArrayView<const UE::PoseSearch::FRole> Roles,
-		const TArrayView<const UE::PoseSearch::IPoseHistory*> PoseHistories, 
+	// Experimental, this feature might be removed without warning, not for production use
+	static UE_API void MotionMatch(
+		UE::PoseSearch::FSearchContext& SearchContext,
 		const TArrayView<const UObject*> AssetsToSearch,
 		const FPoseSearchContinuingProperties& ContinuingProperties,
-		const FPoseSearchFutureProperties& Future);
+		UE::PoseSearch::FSearchResults& SearchResults);
 
 	static UE_API const FAnimNode_PoseSearchHistoryCollector_Base* FindPoseHistoryNode(
 		const FName PoseHistoryName,

@@ -1,16 +1,18 @@
-﻿// Copyright Epic Games, Inc. All Rights Reserved.
+// Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "Filters/Filters/NavigationToolFilterBase.h"
 #include "Filters/INavigationToolFilterBar.h"
 #include "Filters/ISequencerFilterBar.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(NavigationToolFilterBase)
+
 namespace UE::SequenceNavigator
 {
 
-using namespace UE::Sequencer;
+using namespace Sequencer;
 
 FNavigationToolFilter::FNavigationToolFilter(INavigationToolFilterBar& InOutFilterInterface, TSharedPtr<FFilterCategory>&& InCategory)
-	: FSequencerFilterBase<FNavigationToolItemPtr>(InOutFilterInterface, MoveTemp(InCategory))
+	: FSequencerFilterBase<FNavigationToolViewModelPtr>(InOutFilterInterface, MoveTemp(InCategory))
 {
 }
 

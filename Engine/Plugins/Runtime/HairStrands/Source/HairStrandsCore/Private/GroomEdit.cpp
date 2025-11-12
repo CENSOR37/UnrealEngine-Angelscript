@@ -215,24 +215,31 @@ void ConvertFromGroomAsset(UGroomAsset* InGroom, FEditableGroom* OutGroom, const
 	FEditableGroom& Out = *OutGroom;
 
 	FHairDescriptionGroups HairDescriptionGroups;
-	FGroomBuilder::BuildHairDescriptionGroups(In.GetHairDescription(), HairDescriptionGroups, bAllowAddEndControlPoint);
+	FGroomBuilder::BuildHairDescriptionGroups(In.LoadHairDescription(EHairDescriptionType::Source), HairDescriptionGroups, bAllowAddEndControlPoint);
 
 	const uint32 GroupCount = In.GetNumHairGroups();
-	Out.Groups.SetNum(GroupCount);
+	if(GroupCount == HairDescriptionGroups.HairGroups.Num() && GroupCount == In.GetHairGroupsInterpolation().Num())
+	{ 
+		Out.Groups.SetNum(GroupCount);
 
-	for (uint32 GroupIndex = 0; GroupIndex < GroupCount; ++GroupIndex)
+		for (uint32 GroupIndex = 0; GroupIndex < GroupCount; ++GroupIndex)
+		{
+			FHairGroupInfo GroupInfo;
+			FHairStrandsDatas StrandsData;
+			FHairStrandsDatas GuidesData;
+			FGroomBuilder::BuildData(HairDescriptionGroups.HairGroups[GroupIndex], In.GetHairGroupsInterpolation()[GroupIndex], GroupInfo, StrandsData, GuidesData, bAllowCurveReordering, bApplyDecimation);
+
+			Out.Groups[GroupIndex].GroupIndex = GroupIndex;
+			Out.Groups[GroupIndex].GroupID = GroupInfo.GroupID;
+			Out.Groups[GroupIndex].GroupName = GroupInfo.GroupName;
+			HairStrandsDataToEditableHairGuides(GuidesData, Out.Groups[GroupIndex].Guides);
+
+			HairStrandsDataToEditableHairStrands(StrandsData, Out.Groups[GroupIndex].Strands);
+		}
+	}
+	else
 	{
-		FHairGroupInfo GroupInfo;
-		FHairStrandsDatas StrandsData;
-		FHairStrandsDatas GuidesData;
-		FGroomBuilder::BuildData(HairDescriptionGroups.HairGroups[GroupIndex], In.GetHairGroupsInterpolation()[GroupIndex], GroupInfo, StrandsData, GuidesData, bAllowCurveReordering, bApplyDecimation);
-
-		Out.Groups[GroupIndex].GroupIndex = GroupIndex;
-		Out.Groups[GroupIndex].GroupID = GroupInfo.GroupID;
-		Out.Groups[GroupIndex].GroupName = GroupInfo.GroupName;
-		HairStrandsDataToEditableHairGuides(GuidesData, Out.Groups[GroupIndex].Guides);
-
-		HairStrandsDataToEditableHairStrands(StrandsData, Out.Groups[GroupIndex].Strands);
+		Out.Groups.Reset();
 	}
 #endif
 }
@@ -286,7 +293,7 @@ void ConvertToGroomAsset(UGroomAsset* OutGroom, const FEditableGroom* InGroom, u
 	// Commit & build data for the groom asset
 	// Internally, this will derived the build data, recreate resources, and 
 	// recreate all components using this groom assets
-	OutGroom->CommitHairDescription(MoveTemp(HairDescription), UGroomAsset::EHairDescriptionType::Source);
+	OutGroom->CommitHairDescription(MoveTemp(HairDescription), EHairDescriptionType::Edit);
 	OutGroom->CacheDerivedDatas();
 	OutGroom->OnGroomAssetChanged.Broadcast();
 #endif

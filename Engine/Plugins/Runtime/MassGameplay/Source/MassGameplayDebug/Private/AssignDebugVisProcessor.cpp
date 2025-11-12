@@ -9,13 +9,15 @@
 //----------------------------------------------------------------------//
 // UAssignDebugVisProcessor
 //----------------------------------------------------------------------//
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(AssignDebugVisProcessor)
 UAssignDebugVisProcessor::UAssignDebugVisProcessor()
 	: EntityQuery(*this)
 {
 	bAutoRegisterWithProcessingPhases = false;
 	bRequiresGameThreadExecution = true; // due to UMassDebuggerSubsystem
 	ObservedType = FSimDebugVisFragment::StaticStruct();
-	Operation = EMassObservedOperation::Add;
+	ObservedOperations = EMassObservedOperationFlags::Add;
 }
 
 void UAssignDebugVisProcessor::ConfigureQueries(const TSharedRef<FMassEntityManager>& EntityManager)

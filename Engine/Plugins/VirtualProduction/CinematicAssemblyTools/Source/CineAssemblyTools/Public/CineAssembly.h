@@ -25,9 +25,16 @@ public:
 
 	friend class SCineAssemblyConfigWindow;
 
+	//~ Begin UMovieSceneSequence Interface
+	CINEASSEMBLYTOOLS_API virtual bool IsCompatibleAsSubSequence(const UMovieSceneSequence& ParentSequence) const override;
+	//~ End UMovieSceneSequence Interface
+
 	//~ Begin ULevelSquence Interface
 	CINEASSEMBLYTOOLS_API virtual void Initialize() override;
 	//~ End ULevelSquence Interface
+
+	/** Given a ULevelSequence as a template, initialize this assembly from it. */
+	CINEASSEMBLYTOOLS_API void InitializeFromTemplate(ULevelSequence* Template);
 
 	//~ Begin UObject Interface
 	virtual void GetAssetRegistryTags(FAssetRegistryTagsContext Context) const override;
@@ -93,13 +100,42 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Cine Assembly Tools")
 	CINEASSEMBLYTOOLS_API void SetParentAssembly(TSoftObjectPtr<UCineAssembly> InParent);
 
+#if WITH_EDITOR
+	/** Gets the author of this assembly */
+	UFUNCTION(BlueprintCallable, Category = "Cine Assembly Tools")
+	CINEASSEMBLYTOOLS_API FString GetAuthor() const;
+
+	/** Set the author of this assembly */
+	UFUNCTION(BlueprintCallable, Category = "Cine Assembly Tools")
+	CINEASSEMBLYTOOLS_API void SetAuthor(const FString& InAuthor);
+
+	/** Gets the created date-time of this assembly as a localtime formatted string. */
+	UFUNCTION(BlueprintCallable, Category = "Cine Assembly Tools")
+	CINEASSEMBLYTOOLS_API FString GetCreatedString() const;
+
+	/** Gets the date this assembly was created as a YYYY-MM-DD string. */
+	UFUNCTION(BlueprintCallable, Category = "Cine Assembly Tools")
+	CINEASSEMBLYTOOLS_API FString GetDateCreatedString() const;
+
+	/** Gets the 24-hour time of day this assembly was created as a HH:MM:SS string. */
+	UFUNCTION(BlueprintCallable, Category = "Cine Assembly Tools")
+	CINEASSEMBLYTOOLS_API FString GetTimeCreatedString() const;
+#endif // WITH_EDITOR
+
 	/** Get all of the metadata for this assembly as a formatted JSON string */
 	UFUNCTION(BlueprintPure, Category = "Cine Assembly Tools")
 	CINEASSEMBLYTOOLS_API FString GetFullMetadataString() const;
 
+	/** Get all of the metadata keys for this assembly */
+	CINEASSEMBLYTOOLS_API TArray<FString> GetMetadataKeys() const;
+
 	/** Add a string as metadata to this assembly */
 	UFUNCTION(BlueprintCallable, Category = "Cine Assembly Tools")
 	CINEASSEMBLYTOOLS_API void SetMetadataAsString(FString InKey, FString InValue);
+
+	/** Add a tokenized string as metadata to this assembly */
+	UFUNCTION(BlueprintCallable, Category = "Cine Assembly Tools")
+	CINEASSEMBLYTOOLS_API void SetMetadataAsTokenString(FString InKey, FTemplateString InValue);
 
 	/** Add a boolean as metadata to this assembly */
 	UFUNCTION(BlueprintCallable, Category = "Cine Assembly Tools")
@@ -117,6 +153,10 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Cine Assembly Tools", meta = (ReturnDisplayName = "FoundKey"))
 	CINEASSEMBLYTOOLS_API bool GetMetadataAsString(FString InKey, FString& OutValue) const;
 
+	/** Get the metadata value for the input key as a token string (if it exists) */
+	UFUNCTION(BlueprintPure, Category = "Cine Assembly Tools", meta = (ReturnDisplayName = "FoundKey"))
+	CINEASSEMBLYTOOLS_API bool GetMetadataAsTokenString(FString InKey, FTemplateString& OutValue) const;
+
 	/** Get the metadata value for the input key as a boolean (if it exists) */
 	UFUNCTION(BlueprintPure, Category = "Cine Assembly Tools", meta = (ReturnDisplayName = "FoundKey"))
 	CINEASSEMBLYTOOLS_API bool GetMetadataAsBool(FString InKey, bool& OutValue) const;
@@ -132,12 +172,18 @@ public:
 	/** Adds a new metadata key to the list of supported naming tokens for assemblies */
 	CINEASSEMBLYTOOLS_API void AddMetadataNamingToken(const FString& InKey);
 
+	/** Returns the asset path and its root folder (which might be different if the schema defines a default assembly path) */
+	CINEASSEMBLYTOOLS_API void GetAssetPathAndRootFolder(FString& OutAssetPath, FString& OutRootFolder);
+
 private:
 	/** Sets the base schema for this assembly and re-initializes the metadata inherited from the schema */
 	CINEASSEMBLYTOOLS_API void ChangeSchema(UCineAssemblySchema* InSchema);
 
 	/** Update the underlying json object whenever keys/values in the instance metadata map are added/removed/modified */
 	void UpdateInstanceMetadata();
+
+	/** Get the created FDateTime in local time. If no metadata found, returns an unset optional. */
+	TOptional<FDateTime> TryGetCreatedAsLocalTime() const;
 
 public:
 	/** The assembly name, which supports tokens */
@@ -179,6 +225,10 @@ public:
 	/** Array of Subsequence Sections created based on the schema */
 	UPROPERTY()
 	TArray<TObjectPtr<UMovieSceneSubSection>> SubAssemblies;
+
+	/** Mark this CineAssembly as Data-Only. When Data-Only, opening a CineAssembly opens only it's details. */
+	UPROPERTY(AssetRegistrySearchable, BlueprintReadWrite, EditAnywhere, Category="Default", AdvancedDisplay, meta=(DisplayName="Data-Only"))
+	bool bIsDataOnly = false;
 
 	/** The asset registry tag that contains the assembly type information */
 	static CINEASSEMBLYTOOLS_API const FName AssetRegistryTag_AssemblyType;

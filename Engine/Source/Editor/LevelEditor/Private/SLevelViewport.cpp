@@ -41,7 +41,6 @@
 #include "UnrealEdMisc.h"
 #include "UnrealEdGlobals.h"
 #include "LevelEditor.h"
-#include "SLevelViewportToolBar.h"
 #include "LevelViewportActions.h"
 #include "LevelEditorActions.h"
 #include "SceneView.h"
@@ -104,6 +103,7 @@
 #include "LevelViewportLayout.h"
 #include "EditorViewportTabContent.h"
 #include "EditorViewportCommands.h"
+#include "Viewports/SDepthBar.h"
 #include "FunctionalUIScreenshotTest.h"
 #include "GPUSkinCache.h"
 #include "GPUSkinCacheVisualizationMenuCommands.h"
@@ -111,6 +111,7 @@
 #include "ShowFlagMenuCommands.h"
 #include "SkeletalRenderPublic.h"
 #include "ViewportToolBarContext.h"
+#include "Elements/Interfaces/TypedElementObjectInterface.h"
 #include "Subsystems/PanelExtensionSubsystem.h"
 #include "ViewportToolbar/LevelEditorSubmenus.h"
 #include "ViewportToolbar/LevelViewportContext.h"
@@ -229,7 +230,6 @@ SLevelViewport::SLevelViewport()
 	: HighResScreenshotDialog( nullptr )
 	, ViewTransitionType( EViewTransition::None )
 	, bViewTransitionAnimPending( false )
-	, DeviceProfile("Default")
 	, bPIEHasFocus(false)
 	, bPIEContainsFocus(false)
 	, UserAllowThrottlingValue(0)
@@ -243,7 +243,9 @@ SLevelViewport::~SLevelViewport()
 	{
 		ActorPreview.bIsPinned = false;
 	}
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	const bool bPreviewInDesktopViewport = !IVREditorModule::Get().IsVREditorModeActive();
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	PreviewActors( TArray< AActor* >(), bPreviewInDesktopViewport);
 
 	FLevelViewportCommands::NewStatCommandDelegate.RemoveAll(this);
@@ -386,17 +388,9 @@ void SLevelViewport::ConstructViewportOverlayContent()
 
 	// Add widget to show viewport warnings from the ActionableMessageSubsystem.
 	{
-		TAttribute<FMargin> Padding = TAttribute<FMargin>::CreateLambda(
-			[]()
-			{
-				const float TopPadding = UE::UnrealEd::ShowOldViewportToolbars() ? 37.0f : 8.0f;
-				return FMargin(0.f, TopPadding, 10.f, 0.f);
-			}
-		);
-
 		// clang-format off
 		ViewportOverlay->AddSlot(SlotIndex)
-		.Padding(Padding)
+		.Padding(FMargin(0.f, 8.f, 10.f, 0.f))
 		.VAlign(VAlign_Top)
 		.HAlign(HAlign_Right)
 		[
@@ -407,12 +401,7 @@ void SLevelViewport::ConstructViewportOverlayContent()
 				.Visibility_Lambda(
 					[this]()
 					{
-						if (!IsViewportToolbarVisible())
-						{
-							return EVisibility::Collapsed;
-						}
-						
-						if (GetToolBarVisibility() == EVisibility::Collapsed)
+						if (GetToolBarVisibility() != EVisibility::Visible)
 						{
 							return EVisibility::Collapsed;
 						}
@@ -440,7 +429,7 @@ void SLevelViewport::ConstructViewportOverlayContent()
 	auto GetCombinedVisibility = [this]()
 	{
 		if (GetCurrentScreenPercentageVisibility() == EVisibility::Collapsed &&
-			GetCurrentFeatureLevelPreviewTextVisibility() == EVisibility::Collapsed &&
+			GetCurrentShaderPlatformPreviewTextVisibility() == EVisibility::Collapsed &&
 			GetSelectedActorsCurrentLevelTextVisibility() == EVisibility::Collapsed &&
 			!IsActorEditorContextVisible())
 		{
@@ -495,7 +484,7 @@ void SLevelViewport::ConstructViewportOverlayContent()
 				.AutoHeight()
 				.Padding(2.0f, 1.0f, 2.0f, 1.0f)
 				[
-					BuildFeatureLevelWidget()
+					BuildShaderPlatformWidget()
 				]
 				+ SVerticalBox::Slot()
 				.AutoHeight()
@@ -679,9 +668,6 @@ void SLevelViewport::ConstructLevelEditorViewportClient(FLevelEditorViewportInst
 	LevelViewportClient->InitializeViewportInteraction();
 
 	bShowEditorToolbar = ViewportInstanceSettings.bShowFullToolbar;
-
-	// Always set to true initially
-	bShowToolbarAndControls = true; 
 
 	if (FPlatformMisc::IsRemoteSession())
 	{
@@ -934,6 +920,10 @@ bool SLevelViewport::HandleDragObjects(const FGeometry& MyGeometry, const FDragD
 	{
 		bValidDrag = true;
 	}
+	else if (Operation->IsOfType<FExternalDragOperation>() && StaticCastSharedPtr<FExternalDragOperation>(Operation)->HasText())
+	{
+		bValidDrag = true;
+	}
 	else
 	{
 		GetAssetsFromDrag(DragDropEvent, SelectedAssetDatas);
@@ -1099,9 +1089,9 @@ bool SLevelViewport::HandlePlaceDraggedObjects(const FGeometry& MyGeometry, cons
 			const FAssetData& AssetData = DroppedAssetDatas[AssetIdx];
 
 			UObject* Asset = AssetData.GetAsset();
-			if ( Asset != nullptr )
+			if (Asset != nullptr)
 			{
-				DroppedObjects.Add( Asset );
+				DroppedObjects.Add(Asset);
 			}
 			else
 			{
@@ -1147,6 +1137,9 @@ bool SLevelViewport::HandlePlaceDraggedObjects(const FGeometry& MyGeometry, cons
 		bool bDropSuccessful = false;
 
 		// Make sure the drop preview is destroyed
+		// Note that this can run gc, better hold onto our objects!
+		TArray<TStrongObjectPtr<UObject>> DroppedObjectsLocked;
+		Algo::Transform(DroppedObjects, DroppedObjectsLocked, [](UObject* Obj){ return TStrongObjectPtr<UObject>(Obj); }); // Transform to accomodate explicit ctor
 		LevelViewportClient->DestroyDropPreviewElements();
 
 		if( !bShowDropContextMenu || !bCreateDropPreview )
@@ -1310,7 +1303,7 @@ void SLevelViewport::Tick( const FGeometry& AllottedGeometry, const double InCur
 	if(IsPlayInEditorViewportActive() && bPIEHasFocus != ActiveViewport->HasMouseCapture())
 	{
 		bPIEHasFocus = ActiveViewport->HasMouseCapture();
-		if (!bPIEHasFocus || !UE::UnrealEd::ShowNewViewportToolbars())
+		if (!bPIEHasFocus)
 		{
 			PIEOverlayAnim = FCurveSequence(0.0f, SLevelViewportPIEAnimation::MouseControlLabelFadeout, ECurveEaseFunction::CubicInOut);
 			PIEOverlayAnim.Play(this->AsShared());
@@ -1328,7 +1321,9 @@ void SLevelViewport::Tick( const FGeometry& AllottedGeometry, const double InCur
 
 	if (bNeedToUpdatePreviews)
 	{
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 		const bool bPreviewInDesktopViewport = !IVREditorModule::Get().IsVREditorModeActive();
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		if (GetDefault<ULevelEditorViewportSettings>()->bPreviewSelectedCameras && GCurrentLevelEditingViewportClient == LevelViewportClient.Get())
 		{
 			PreviewSelectedCameraActors(bPreviewInDesktopViewport);
@@ -2185,8 +2180,13 @@ EVisibility SLevelViewport::OnGetViewportContentVisibility() const
 
 EVisibility SLevelViewport::GetToolBarVisibility() const
 {
-	// Do not show the toolbar if this viewport has a play in editor session, or we're in the VR Editor
-	return ( IsPlayInEditorViewportActive() || GEngine->IsStereoscopic3D( ActiveViewport.Get() ) ) ? EVisibility::Collapsed : OnGetViewportContentVisibility();
+	if (GEngine->IsStereoscopic3D(ActiveViewport.Get()))
+	{
+		// Never show the toolbar in VR
+		return EVisibility::Collapsed;
+	}
+
+	return IsViewportToolbarVisible() ? EVisibility::Visible : EVisibility::Collapsed;
 }
 
 EVisibility SLevelViewport::GetMaximizeToggleVisibility() const
@@ -2207,7 +2207,7 @@ EVisibility SLevelViewport::GetMaximizeToggleVisibility() const
 EVisibility SLevelViewport::GetCloseImmersiveButtonVisibility() const
 {
 	// Do not show the Immersive toggle button when not in immersive mode
-	return (IsImmersive() && bShowToolbarAndControls) ? EVisibility::Visible : EVisibility::Collapsed;
+	return IsImmersive() ? EVisibility::Visible : EVisibility::Collapsed;
 }
 
 EVisibility SLevelViewport::GetTransformToolbarVisibility() const
@@ -2246,208 +2246,178 @@ TSharedRef<FEditorViewportClient> SLevelViewport::MakeEditorViewportClient()
 	return LevelViewportClient.ToSharedRef();
 }
 
-TSharedPtr<SWidget> SLevelViewport::MakeViewportToolbar()
+FName SLevelViewport::RegisterViewportToolbar() const
 {
-	const TSharedRef<SLevelViewportToolBar> OldViewportToolbar =
-		SAssignNew(LevelViewportToolBar, SLevelViewportToolBar)
-			.Viewport(SharedThis(this))
-			.Visibility_Lambda(
-				[this]() -> EVisibility
-				{
-					return GetToolBarVisibility();
-				}
-			)
-			.IsEnabled(FSlateApplication::Get().GetNormalExecutionAttribute());
+	const FName ViewportToolbarName = "LevelEditor.ViewportToolbar";
+	
+	if (!UToolMenus::Get()->IsMenuRegistered(ViewportToolbarName))
+	{
+		UToolMenu* const ViewportToolbarMenu = UToolMenus::Get()->RegisterMenu(
+			ViewportToolbarName, NAME_None /* parent */, EMultiBoxType::SlimHorizontalToolBar
+		);
 
-	return
-		// clang-format off
-		SNew(SVerticalBox)
-		.Visibility( EVisibility::SelfHitTestInvisible )
-		+SVerticalBox::Slot()
-		.AutoHeight()
-		.Padding(0, 1.0f, 0, 0)
-		.VAlign(VAlign_Top)
-		[
-			OldViewportToolbar
-		]
-		+SVerticalBox::Slot()
-		.VAlign(VAlign_Top)
-		.HAlign(HAlign_Left)
-		[
-			SNew(SActorPilotViewportToolbar)
-			.Viewport( SharedThis( this ) )
-			.Visibility(this, &SLevelViewport::GetLockedIconVisibility)
-		];
-	// clang-format on
+		ViewportToolbarMenu->StyleName = "ViewportToolbar";
+		ViewportToolbarMenu->bSeparateSections = false;
+
+		// Add the left-aligned part of the viewport toolbar.
+		{
+			FToolMenuSection& LeftSection = ViewportToolbarMenu->AddSection("Left");
+
+			LeftSection.AddEntry(UE::UnrealEd::CreateTransformsSubmenu());
+			UE::LevelEditor::ExtendTransformSubmenu("LevelEditor.ViewportToolbar.Transform");
+
+			LeftSection.AddEntry(UE::UnrealEd::CreateSnappingSubmenu());
+			UE::LevelEditor::ExtendSnappingSubmenu("LevelEditor.ViewportToolbar.Snapping");
+		}
+
+		// Add the right-aligned part of the viewport toolbar.
+		{
+			FToolMenuSection& RightSection = ViewportToolbarMenu->AddSection("Right");
+			RightSection.Alignment = EToolMenuSectionAlign::Last;
+
+			// Add the "Camera" submenu.
+			{
+				// This matches the name used in SLevelViewportToolBar::GenerateCameraMenu for
+				// the old level editor viewport toolbar camera menu.
+				const FName ParentSubmenuName = "LevelEditor.LevelViewportToolBar.Camera";
+
+				// Create our parent menu.
+				if (!UToolMenus::Get()->IsMenuRegistered(ParentSubmenuName))
+				{
+					UToolMenus::Get()->RegisterMenu(ParentSubmenuName);
+				}
+
+				// Build the menu name our Camera menu will be using so we can extend it and set
+				// the old viewport toolbar camera menu as our parent.
+				const FName SubmenuName = UToolMenus::JoinMenuPaths(ViewportToolbarName, "Camera");
+
+				// Register our submenu explicitly so we can set the old viewport toolbar's camera menu as our parent.
+				UToolMenus::Get()->RegisterMenu(SubmenuName, ParentSubmenuName);
+
+				// Extending using both Level Editor specific and UnrealEd generic entries
+				RightSection.AddEntry(UE::LevelEditor::CreateToolbarCameraSubmenu());
+				UE::LevelEditor::ExtendCameraSubmenu(SubmenuName);
+			}
+
+			// Add the "View Modes" sub menu.
+			{
+				// Stay backward-compatible with the old viewport toolbar.
+				{
+					// Create our grandparent menu.
+					if (!UToolMenus::Get()->IsMenuRegistered("UnrealEd.ViewportToolbar.View"))
+					{
+						UToolMenus::Get()->RegisterMenu("UnrealEd.ViewportToolbar.View");
+					}
+
+					// Create our parent menu.
+					if (!UToolMenus::Get()->IsMenuRegistered("LevelEditor.LevelViewportToolbar.View"))
+					{
+						UToolMenus::Get()->RegisterMenu(
+							"LevelEditor.LevelViewportToolbar.View", "UnrealEd.ViewportToolbar.View"
+						);
+					}
+
+					// Create our menu.
+					UToolMenus::Get()->RegisterMenu(
+						"LevelEditor.ViewportToolbar.ViewModes", "LevelEditor.LevelViewportToolbar.View"
+					);
+				}
+
+				// Add the level editor specific entries.
+				UE::LevelEditor::ExtendViewModesSubmenu("LevelEditor.ViewportToolbar.ViewModes");
+
+				// Create and add the submenu entry to make the menu we just created and extended appear in the
+				// viewport toolbar itself.
+				RightSection.AddEntry(UE::UnrealEd::CreateViewModesSubmenu());
+			}
+
+			// Add the "Show" submenu.
+			{
+				// Stay backward-compatible with the old viewport toolbar.
+				{
+					if (!UToolMenus::Get()->IsMenuRegistered("LevelEditor.LevelViewportToolbar.Show"))
+					{
+						UToolMenus::Get()->RegisterMenu("LevelEditor.LevelViewportToolbar.Show");
+					}
+					UToolMenus::Get()->RegisterMenu(
+						"LevelEditor.ViewportToolbar.Show", "LevelEditor.LevelViewportToolbar.Show"
+					);
+				}
+
+				RightSection.AddEntry(UE::LevelEditor::CreateShowSubmenu());
+			}
+
+			RightSection.AddEntry(UE::LevelEditor::CreatePerformanceAndScalabilitySubmenu());
+			RightSection.AddEntry(UE::LevelEditor::CreateSettingsSubmenu());
+		}
+
+		// Sections added for compatibility with old toolbar transform menu extensions
+		{
+			// Existing code might add entries via FToolBarBuilder Extenders,
+			// These extenders are based off of toolbar section & extension names.
+			// The following sections names are used in STransformViewportToolBar::MakeTransformToolBar(...),
+			// This allows legacy extensions to be added directly to the toolbar.
+
+			ViewportToolbarMenu->AddSection("Transform").Alignment = EToolMenuSectionAlign::Last;
+			ViewportToolbarMenu->AddSection("LocationGridSnap").Alignment = EToolMenuSectionAlign::Last;
+			ViewportToolbarMenu->AddSection("RotationGridSnap").Alignment = EToolMenuSectionAlign::Last;
+			ViewportToolbarMenu->AddSection("Layer2DSnap").Alignment = EToolMenuSectionAlign::Last;
+			ViewportToolbarMenu->AddSection("ScaleGridSnap").Alignment = EToolMenuSectionAlign::Last;
+			ViewportToolbarMenu->AddSection("CameraSpeed").Alignment = EToolMenuSectionAlign::Last;
+			
+			// TODO: Remove these once the deprecation period is complete
+			FToolMenuSection& FallbackSection = ViewportToolbarMenu->AddSection("Fallback");
+			FallbackSection.Alignment = EToolMenuSectionAlign::Last;
+			
+			FallbackSection.AddDynamicEntry("FallbackExtensionPanels", FNewToolMenuSectionDelegate::CreateLambda([](FToolMenuSection& Section)
+			{
+				ULegacyLevelViewportToolbarContext* Context = Section.FindContext<ULegacyLevelViewportToolbarContext>();
+				if (!Context || !Context->LevelViewport.IsValid() || !Context->LevelViewportToolBarWidget.IsValid())
+				{
+					return;
+				}
+				
+				UViewportToolBarContext* ExtensionContext = NewObject<UViewportToolBarContext>();
+				ExtensionContext->Viewport = Context->LevelViewport;
+				PRAGMA_DISABLE_DEPRECATION_WARNINGS
+				ExtensionContext->ViewportToolBar = Context->LevelViewportToolBarWidget;
+				PRAGMA_ENABLE_DEPRECATION_WARNINGS
+				
+				auto MakeExtensionPanel = [ExtensionContext, &Section](FName ExtensionId)
+				{
+					FToolMenuEntry& Entry = Section.AddEntry(FToolMenuEntry::InitWidget(
+						ExtensionId,
+						SNew(SExtensionPanel)
+							.ExtensionPanelID(ExtensionId)
+							.ExtensionContext(ExtensionContext),
+						FText::GetEmpty(),
+						true, false, true
+					));
+					
+					Entry.ToolBarData.ResizeParams.VisibleInOverflow = false;
+				};
+				
+				MakeExtensionPanel("LevelViewportToolBar.LeftExtension");
+				MakeExtensionPanel("LevelViewportToolBar.MiddleExtension");
+				MakeExtensionPanel("LevelViewportToolBar.RightExtension");
+				MakeExtensionPanel("LevelViewportToolBar.RightmostExtension");
+			}));
+		}
+		
+		{
+			// The viewport sizing entries should _always_ be the last section.
+			// Doing otherwise breaks the customized behavior of the overflow menu.
+			FToolMenuSection& SizingSection = ViewportToolbarMenu->AddSection("ViewportSizing");
+			SizingSection.Alignment = EToolMenuSectionAlign::Last;
+			SizingSection.AddEntry(UE::LevelEditor::CreateViewportSizingSubmenu());
+		}
+	}
+	
+	return ViewportToolbarName;	
 }
 
 TSharedPtr<SWidget> SLevelViewport::BuildViewportToolbar()
 {
-	const FName ViewportToolbarName = "LevelEditor.ViewportToolbar";
-
-	// Register the viewport toolbar if another viewport hasn't already (it's shared).
-	{
-		if (!UToolMenus::Get()->IsMenuRegistered(ViewportToolbarName))
-		{
-			UToolMenu* const ViewportToolbarMenu = UToolMenus::Get()->RegisterMenu(
-				ViewportToolbarName, NAME_None /* parent */, EMultiBoxType::SlimHorizontalToolBar
-			);
-
-			ViewportToolbarMenu->StyleName = "ViewportToolbar";
-			ViewportToolbarMenu->bSeparateSections = false;
-
-			// Add the left-aligned part of the viewport toolbar.
-			{
-				FToolMenuSection& LeftSection = ViewportToolbarMenu->AddSection("Left");
-
-				LeftSection.AddEntry(UE::UnrealEd::CreateTransformsSubmenu());
-				UE::LevelEditor::ExtendTransformSubmenu("LevelEditor.ViewportToolbar.Transform");
-
-				LeftSection.AddEntry(UE::UnrealEd::CreateSnappingSubmenu());
-				UE::LevelEditor::ExtendSnappingSubmenu("LevelEditor.ViewportToolbar.Snapping");
-			}
-
-			// Add the right-aligned part of the viewport toolbar.
-			{
-				FToolMenuSection& RightSection = ViewportToolbarMenu->AddSection("Right");
-				RightSection.Alignment = EToolMenuSectionAlign::Last;
-
-				// Add the "Camera" submenu.
-				{
-					// This matches the name used in SLevelViewportToolBar::GenerateCameraMenu for
-					// the old level editor viewport toolbar camera menu.
-					const FName ParentSubmenuName = "LevelEditor.LevelViewportToolBar.Camera";
-
-					// Create our parent menu.
-					if (!UToolMenus::Get()->IsMenuRegistered(ParentSubmenuName))
-					{
-						UToolMenus::Get()->RegisterMenu(ParentSubmenuName);
-					}
-
-					// Build the menu name our Camera menu will be using so we can extend it and set
-					// the old viewport toolbar camera menu as our parent.
-					const FName SubmenuName = UToolMenus::JoinMenuPaths(ViewportToolbarName, "Camera");
-
-					// Register our submenu explicitly so we can set the old viewport toolbar's camera menu as our parent.
-					UToolMenus::Get()->RegisterMenu(SubmenuName, ParentSubmenuName);
-
-					// Extending using both Level Editor specific and UnrealEd generic entries
-					RightSection.AddEntry(UE::LevelEditor::CreateToolbarCameraSubmenu());
-					UE::LevelEditor::ExtendCameraSubmenu(SubmenuName);
-				}
-
-				// Add the "View Modes" sub menu.
-				{
-					// Stay backward-compatible with the old viewport toolbar.
-					{
-						// Create our grandparent menu.
-						if (!UToolMenus::Get()->IsMenuRegistered("UnrealEd.ViewportToolbar.View"))
-						{
-							UToolMenus::Get()->RegisterMenu("UnrealEd.ViewportToolbar.View");
-						}
-
-						// Create our parent menu.
-						if (!UToolMenus::Get()->IsMenuRegistered("LevelEditor.LevelViewportToolbar.View"))
-						{
-							UToolMenus::Get()->RegisterMenu(
-								"LevelEditor.LevelViewportToolbar.View", "UnrealEd.ViewportToolbar.View"
-							);
-						}
-
-						// Create our menu.
-						UToolMenus::Get()->RegisterMenu(
-							"LevelEditor.ViewportToolbar.ViewModes", "LevelEditor.LevelViewportToolbar.View"
-						);
-					}
-
-					// Add the level editor specific entries.
-					UE::LevelEditor::ExtendViewModesSubmenu("LevelEditor.ViewportToolbar.ViewModes");
-
-					// Create and add the submenu entry to make the menu we just created and extended appear in the
-					// viewport toolbar itself.
-					RightSection.AddEntry(UE::UnrealEd::CreateViewModesSubmenu());
-				}
-
-				// Add the "Show" submenu.
-				{
-					// Stay backward-compatible with the old viewport toolbar.
-					{
-						if (!UToolMenus::Get()->IsMenuRegistered("LevelEditor.LevelViewportToolbar.Show"))
-						{
-							UToolMenus::Get()->RegisterMenu("LevelEditor.LevelViewportToolbar.Show");
-						}
-						UToolMenus::Get()->RegisterMenu(
-							"LevelEditor.ViewportToolbar.Show", "LevelEditor.LevelViewportToolbar.Show"
-						);
-					}
-
-					RightSection.AddEntry(UE::LevelEditor::CreateShowSubmenu());
-				}
-
-				RightSection.AddEntry(UE::LevelEditor::CreatePerformanceAndScalabilitySubmenu());
-				RightSection.AddEntry(UE::LevelEditor::CreateSettingsSubmenu());
-			}
-
-			// Sections added for compatibility with old toolbar transform menu extensions
-			{
-				// Existing code might add entries via FToolBarBuilder Extenders,
-				// These extenders are based off of toolbar section & extension names.
-				// The following sections names are used in STransformViewportToolBar::MakeTransformToolBar(...),
-				// This allows legacy extensions to be added directly to the toolbar.
-
-				ViewportToolbarMenu->AddSection("Transform").Alignment = EToolMenuSectionAlign::Last;
-				ViewportToolbarMenu->AddSection("LocationGridSnap").Alignment = EToolMenuSectionAlign::Last;
-				ViewportToolbarMenu->AddSection("RotationGridSnap").Alignment = EToolMenuSectionAlign::Last;
-				ViewportToolbarMenu->AddSection("Layer2DSnap").Alignment = EToolMenuSectionAlign::Last;
-				ViewportToolbarMenu->AddSection("ScaleGridSnap").Alignment = EToolMenuSectionAlign::Last;
-				ViewportToolbarMenu->AddSection("CameraSpeed").Alignment = EToolMenuSectionAlign::Last;
-				
-				FToolMenuSection& FallbackSection = ViewportToolbarMenu->AddSection("Fallback");
-				FallbackSection.Alignment = EToolMenuSectionAlign::Last;
-				
-				FallbackSection.AddDynamicEntry("FallbackExtensionPanels", FNewToolMenuSectionDelegate::CreateLambda([](FToolMenuSection& Section)
-				{
-					ULegacyLevelViewportToolbarContext* Context = Section.FindContext<ULegacyLevelViewportToolbarContext>();
-					if (!Context || !Context->LevelViewport.IsValid() || !Context->LevelViewportToolBarWidget.IsValid())
-					{
-						return;
-					}
-					
-					UViewportToolBarContext* ExtensionContext = NewObject<UViewportToolBarContext>();
-					ExtensionContext->Viewport = Context->LevelViewport;
-					ExtensionContext->ViewportToolBar = Context->LevelViewportToolBarWidget;
-					
-					auto MakeExtensionPanel = [ExtensionContext, &Section](FName ExtensionId)
-					{
-						FToolMenuEntry& Entry = Section.AddEntry(FToolMenuEntry::InitWidget(
-							ExtensionId,
-							SNew(SExtensionPanel)
-								.ExtensionPanelID(ExtensionId)
-								.ExtensionContext(ExtensionContext),
-							FText::GetEmpty(),
-							true, false, true
-						));
-						
-						Entry.ToolBarData.ResizeParams.VisibleInOverflow = false;
-					};
-					
-					MakeExtensionPanel("LevelViewportToolBar.LeftExtension");
-					MakeExtensionPanel("LevelViewportToolBar.MiddleExtension");
-					MakeExtensionPanel("LevelViewportToolBar.RightExtension");
-					MakeExtensionPanel("LevelViewportToolBar.RightmostExtension");
-				}));
-			}
-			
-			{
-				// The viewport sizing entries should _always_ be the last section.
-				// Doing otherwise breaks the customized behavior of the overflow menu.
-				FToolMenuSection& SizingSection = ViewportToolbarMenu->AddSection("ViewportSizing");
-				SizingSection.Alignment = EToolMenuSectionAlign::Last;
-				SizingSection.AddEntry(UE::LevelEditor::CreateViewportSizingSubmenu());
-			}
-		}
-	}
-
 	FToolMenuContext ViewportToolbarContext;
 	{
 		ViewportToolbarContext.AppendCommandList(GetCommandList());
@@ -2491,8 +2461,10 @@ TSharedPtr<SWidget> SLevelViewport::BuildViewportToolbar()
 
 			// Stay backward-compatible with legacy toolbar menu extenders
 			{
+				PRAGMA_DISABLE_DEPRECATION_WARNINGS
 				TSharedPtr<FExtender> OldToolbarExtenders =
 					LevelEditorModule.GetToolBarExtensibilityManager()->GetAllExtenders();
+				PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 				if (OldToolbarExtenders.IsValid())
 				{
@@ -2516,14 +2488,14 @@ TSharedPtr<SWidget> SLevelViewport::BuildViewportToolbar()
 		}
 		
 		// Support legacy SExtensionPanel extensions
-		if (LevelViewportToolBar)
-		{
-			// Provide a non-null toolbar widget so that legacy extensions with bad null handling don't crash
-			ULegacyLevelViewportToolbarContext* const LegacyContext = NewObject<ULegacyLevelViewportToolbarContext>();
-			LegacyContext->LevelViewport = SharedThis(this);
-			LegacyContext->LevelViewportToolBarWidget = LevelViewportToolBar;
-			ViewportToolbarContext.AddObject(LegacyContext);
-		}
+		PRAGMA_DISABLE_DEPRECATION_WARNINGS
+		LevelViewportToolBar = SNew(SLevelViewportToolBar);
+		// Provide a non-null toolbar widget so that legacy extensions with bad null handling don't crash
+		ULegacyLevelViewportToolbarContext* const LegacyContext = NewObject<ULegacyLevelViewportToolbarContext>();
+		LegacyContext->LevelViewport = SharedThis(this);
+		LegacyContext->LevelViewportToolBarWidget = LevelViewportToolBar;
+		ViewportToolbarContext.AddObject(LegacyContext);
+		PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 		ExtendToolbarContext(ViewportToolbarContext);
 	}
@@ -2531,18 +2503,10 @@ TSharedPtr<SWidget> SLevelViewport::BuildViewportToolbar()
 	// clang-format off
 	return SNew(SWidgetSwitcher)
 	.WidgetIndex(this, &SLevelViewport::GetViewportToolbarIndex)
-	.Visibility_Lambda([this]
-	{
-		// TODO: Move this to GetToolBarVisibility() once the old toolbar is deprecated
-		if (GEngine->IsStereoscopic3D(ActiveViewport.Get()))
-		{
-			return EVisibility::Collapsed;
-		}
-		return IsViewportToolbarVisible() ? EVisibility::Visible : EVisibility::Collapsed;
-	})
+	.Visibility(this, &SLevelViewport::GetToolBarVisibility)
 	+ SWidgetSwitcher::Slot()
 	[
-		UToolMenus::Get()->GenerateWidget(ViewportToolbarName, ViewportToolbarContext)
+		UToolMenus::Get()->GenerateWidget(RegisterViewportToolbar(), ViewportToolbarContext)
 	]
 	+ SWidgetSwitcher::Slot()
 	[
@@ -2568,19 +2532,17 @@ TSharedRef<SWidget> SLevelViewport::BuildPIEViewportToolbar()
 				"DynamicPIEDetachHint",
 				FNewToolMenuSectionDelegate::CreateLambda([](FToolMenuSection& Section)
 				{
-					ULevelViewportContext* Context = Section.FindContext<ULevelViewportContext>();
-					if (!Context)
+					TSharedPtr<SLevelViewport> Viewport = ULevelViewportContext::GetLevelViewport(Section);
+					if (!Viewport)
 					{
 						return;
 					}
-					
-					TSharedPtr<SLevelViewport> Viewport = Context->LevelViewport.Pin();
 					
 					Section.AddEntry(FToolMenuEntry::InitWidget(
 						"PIEDetachHint",
 						SNew(SBox)
 						.Padding(FMargin(8.f, 0.f, 0.f, 0.f))
-						.Visibility_Lambda([WeakViewport = Context->LevelViewport]
+						.Visibility_Lambda([WeakViewport = Viewport.ToWeakPtr()]
 						{
 							const ULevelEditorPlaySettings* EditorPlayInSettings = GetDefault<ULevelEditorPlaySettings>();
 							if (!EditorPlayInSettings->ShowMouseControlLabel)
@@ -3529,12 +3491,7 @@ bool SLevelViewport::CanToggleMaximizeMode() const
 	return (ParentLayoutPinned.IsValid() && ParentLayoutPinned->IsMaximizeSupported() && !ParentLayoutPinned->IsTransitioning());
 }
 
-void  SLevelViewport::OnToggleMaximizeMode()
-{
-	OnToggleMaximize();
-}
-
-FReply SLevelViewport::OnToggleMaximize()
+void SLevelViewport::OnToggleMaximizeMode()
 {
 	TSharedPtr<FLevelViewportLayout> ParentLayoutPinned = ParentLayout.Pin();
 	if (ParentLayoutPinned.IsValid() && ParentLayoutPinned->IsMaximizeSupported())
@@ -3564,6 +3521,11 @@ FReply SLevelViewport::OnToggleMaximize()
 			ParentLayout.Pin()->RequestMaximizeViewport( ViewportName, bWantMaximize, bWantImmersive, bAllowAnimation );
 		}
 	}
+}
+
+FReply SLevelViewport::OnToggleMaximize()
+{
+	OnToggleMaximizeMode();
 	return FReply::Handled();
 }
 
@@ -3590,15 +3552,6 @@ void SLevelViewport::MakeImmersive( const bool bWantImmersive, const bool bAllow
 		if (!ViewportName.IsNone())
 		{
 			ParentLayout.Pin()->RequestMaximizeViewport( ViewportName, bWantMaximize, bWantImmersive, bAllowAnimation );
-		}
-		
-		if (bWantImmersive && LevelViewportClient->IsVisualizeCalibrationMaterialEnabled()) 
-		{
-			bShowToolbarAndControls = false;
-		}
-		else
-		{
-			bShowToolbarAndControls = true;
 		}
 	}
 }
@@ -3653,6 +3606,55 @@ void SLevelViewport::OnElementSelectionChanged(const UTypedElementSelectionSet* 
 	// Request preview update. It's possible that the actor currently selected has forbidden default preview.
 	// However, we need to show the preview widget when some of its child components selected.
 	bNeedToUpdatePreviews = true;
+	
+	if (!DepthBar)
+	{
+		return;
+	}
+	
+	DepthBar->ClearDepthIndicators();
+	FTypedElementListConstRef ElementList = SelectionSet->GetElementList();
+	for (int32 Index = 0; Index < ElementList->Num(); ++Index)
+	{
+		FTypedElementHandle Handle = ElementList->GetElementHandleAt(Index);
+		
+		if (TTypedElement<ITypedElementWorldInterface> WorldElement = ElementList->GetElement<ITypedElementWorldInterface>(Handle))
+		{
+			TAttribute<FBoxSphereBounds> Bounds = TAttribute<FBoxSphereBounds>::CreateLambda([SelectionSet, Handle]
+			{
+				FBoxSphereBounds Bounds(ForceInit);
+				if (TTypedElement<ITypedElementWorldInterface> WorldElement = SelectionSet->GetElementList()->GetElement<ITypedElementWorldInterface>(Handle))
+				{
+					WorldElement.GetBounds(Bounds);
+				}
+				
+				return Bounds;
+			});
+				
+			TAttribute<FText> DisplayName;
+				
+			if (TTypedElement<ITypedElementObjectInterface> ObjectElement = ElementList->GetElement<ITypedElementObjectInterface>(Handle))
+			{
+				if (AActor* Actor = ObjectElement.GetObjectAs<AActor>())
+				{
+					DisplayName.BindWeakLambda(Actor, [Actor]
+					{
+						return FText::FromString(Actor->GetActorNameOrLabel());
+					});
+				}
+			}
+				
+			DepthBar->AddDepthIndicatorSlot()
+			.Bounds(Bounds)
+			.HAlign(HAlign_Center)
+			[
+				SNew(SImage)
+				.Image(FAppStyle::Get().GetBrush("EditorViewport.DepthBar.SelectionHighlight"))
+				.ToolTipText(DisplayName)
+				.DesiredSizeOverride(FVector2d(8, 4))
+			];
+		}
+	}
 }
 
 void SLevelViewport::PreviewSelectedCameraActors(const bool bPreviewInDesktopViewport)
@@ -3832,8 +3834,10 @@ void SActorPreview::Construct( const FArguments& InArgs )
 	EVisibility BorderVisibility = (InArgs._IsInteractive ? EVisibility::SelfHitTestInvisible : EVisibility::HitTestInvisible);
 	
 	//We draw certain buttons depending on whether we're in editor or VR mode
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	EVisibility VRVisibility = IVREditorModule::Get().IsVREditorModeActive() ? EVisibility::Visible : EVisibility::Hidden;
 	EVisibility EditorVisibility = IVREditorModule::Get().IsVREditorModeActive() ? EVisibility::Hidden : EVisibility::Visible;
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 	this->ChildSlot
 	[
@@ -4509,7 +4513,9 @@ void SLevelViewport::PreviewActors( const TArray< AActor* >& InActorsToPreview, 
 			IVREditorModule& VREditorModule = IVREditorModule::Get();
 			if (!bPreviewInDesktopViewport)
 			{
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 				VREditorModule.UpdateActorPreview( NewActorPreview.PreviewWidget.ToSharedRef(), ActorPreviews.Num()-1, CurActor);
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 			}
 			else
 			{
@@ -4580,10 +4586,12 @@ void SLevelViewport::ToggleActorPreviewIsPanelDetached(TWeakObjectPtr<AActor> Pr
 				{
 					ActorPreview.ToggleIsPanelDetached();
 					IVREditorModule& VREditorModule = IVREditorModule::Get();
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 					//Disable current actor preview
 					VREditorModule.UpdateActorPreview(SNullWidget::NullWidget, ActorPreviews.Num() - 1, PreviewActor.Get(), !ActorPreview.bIsPanelDetached);
 					//Enable new current preview (the old one was detached or attached, the new one is the opposite
 					VREditorModule.UpdateActorPreview(ActorPreview.PreviewWidget.ToSharedRef(), ActorPreviews.Num() - 1, PreviewActor.Get(), ActorPreview.bIsPanelDetached);
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 				}
 			}
 		}
@@ -4662,7 +4670,10 @@ void SLevelViewport::UpdateActorPreviewViewports()
 
 void SLevelViewport::OnPreviewSelectedCamerasChange()
 {
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	const bool bPreviewInDesktopViewport = !IVREditorModule::Get().IsVREditorModeActive();
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
 	// Check to see if previewing selected cameras is enabled and if we're the active level viewport client.
 	if (GetDefault<ULevelEditorViewportSettings>()->bPreviewSelectedCameras && GCurrentLevelEditingViewportClient == LevelViewportClient.Get())
 	{
@@ -4673,21 +4684,6 @@ void SLevelViewport::OnPreviewSelectedCamerasChange()
 		// We're either not the active viewport client or preview selected cameras option is disabled, so remove any existing previewed actors
 		PreviewActors(TArray<AActor*>(), bPreviewInDesktopViewport);
 	}
-}
-
-void SLevelViewport::SetDeviceProfileString( const FString& ProfileName )
-{
-	DeviceProfile = ProfileName;
-}
-
-bool SLevelViewport::IsDeviceProfileStringSet( FString ProfileName ) const
-{
-	return DeviceProfile == ProfileName;
-}
-
-FString SLevelViewport::GetDeviceProfileString( ) const
-{
-	return DeviceProfile;
 }
 
 FText SLevelViewport::GetCurrentScreenPercentageText() const
@@ -4786,13 +4782,6 @@ EVisibility SLevelViewport::GetCurrentScreenPercentageVisibility() const
 		GetLevelViewportClient().GetPreviewScreenPercentage() > 100;
 
 	return Visible ? EVisibility::Visible : EVisibility::Collapsed;
-}
-
-EVisibility SLevelViewport::GetViewportControlsVisibility() const
-{
-	// Do not show the controls if this viewport has a play in editor session
-	// or is not the current viewport
-	return (&GetLevelViewportClient() == GCurrentLevelEditingViewportClient && !IsPlayInEditorViewportActive() && bShowToolbarAndControls) ? OnGetViewportContentVisibility() : EVisibility::Collapsed;
 }
 
 void SLevelViewport::OnSetViewportConfiguration(FName ConfigurationName)
@@ -4968,13 +4957,6 @@ void SLevelViewport::StartPlayInEditorSession(UGameViewportClient* InPlayClient,
 	}
 
 	bPIEHasFocus = ActiveViewport->HasMouseCapture();
-
-	if(EditorPlayInSettings->ShowMouseControlLabel && !GEngine->IsStereoscopic3D( ActiveViewport.Get() ) && !UE::UnrealEd::ShowNewViewportToolbars())
-	{
-		ELabelAnchorMode AnchorMode = EditorPlayInSettings->MouseControlLabelPosition.GetValue();
-
-		ShowMouseCaptureLabel(AnchorMode);
-	}
 
 	GEngine->BroadcastLevelActorListChanged();
 
@@ -5265,13 +5247,6 @@ void SLevelViewport::SwapViewportsForPlayInEditor()
 	// Put the mouse control label up again.
 	ULevelEditorPlaySettings const* EditorPlayInSettings = GetDefault<ULevelEditorPlaySettings>();
 	check(EditorPlayInSettings);
-	
-	if(EditorPlayInSettings->ShowMouseControlLabel && !GEngine->IsStereoscopic3D( ActiveViewport.Get() ) && !UE::UnrealEd::ShowNewViewportToolbars())
-	{
-		ELabelAnchorMode AnchorMode = EditorPlayInSettings->MouseControlLabelPosition.GetValue();
-		
-		ShowMouseCaptureLabel(AnchorMode);
-	}
 
 	// Swap between the active and inactive viewport
 	TSharedPtr<FSceneViewport> TempViewport = ActiveViewport;
@@ -5334,11 +5309,6 @@ void SLevelViewport::OnSimulateSessionFinished()
 
 	// Make sure the viewport's hit proxies are invalidated.  If not done, clicking in the viewport could select a pie world actor
 	ActiveViewport->InvalidateHitProxy();
-}
-
-EVisibility SLevelViewport::GetLockedIconVisibility() const
-{
-	return IsAnyActorLocked() && UE::UnrealEd::ShowOldViewportToolbars() ? EVisibility::Visible : EVisibility::Collapsed;
 }
 
 FText SLevelViewport::GetLockedIconToolTip() const
@@ -5482,7 +5452,9 @@ void SLevelViewport::RemoveActorPreview( int32 PreviewIndex, AActor* Actor, cons
 	{
 		if (ActorPreviews.IsValidIndex(PreviewIndex))
 		{
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 			VREditorModule.UpdateActorPreview(SNullWidget::NullWidget, PreviewIndex, Actor, ActorPreviews[PreviewIndex].bIsPanelDetached);
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		}
 	}
 	else
@@ -5563,16 +5535,6 @@ void SLevelViewport::OnFloatingButtonClicked()
 {
 	// if one of the viewports floating buttons has been clicked, update the global viewport ptr
 	LevelViewportClient->SetLastKeyViewport();
-}
-
-EVisibility  SLevelViewport::GetToolbarVisibility() const
-{
-	return GetOptionsMenuVisibility();
-}
-
-EVisibility SLevelViewport::GetOptionsMenuVisibility() const
-{
-	return bShowToolbarAndControls ? EVisibility::Visible : EVisibility::Collapsed;
 }
 
 void SLevelViewport::RemoveAllPreviews(const bool bRemoveFromDesktopViewport /**= true*/)

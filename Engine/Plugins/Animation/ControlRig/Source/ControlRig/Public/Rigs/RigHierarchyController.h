@@ -24,6 +24,7 @@ public:
 	, bSuspendAllNotifications(false)
 	, bSuspendSelectionNotifications(false)
 	, bSuspendPythonPrinting(false)
+	, bSuspendParentCycleCheck(false)
 	, CurrentInstructionIndex(INDEX_NONE)
 	{}
 
@@ -346,18 +347,6 @@ public:
 	 */
 	UFUNCTION(BlueprintCallable, Category = URigHierarchyController)
 	UE_API FRigComponentKey AddComponent(UScriptStruct* InComponentStruct, FName InName, FRigElementKey InElement, FString InContent = TEXT(""), bool bSetupUndo = false, bool bPrintPythonCommand = false);
-
-	/**
-	 * Adds a component to the hierarchy top level of the hierarchy
-	 * @param InComponentStruct The script struct of the component to add
-	 * @param InName The suggested name of the new component.
-	 * @param InContent The (optional) serialized text default for the component
-	 * @param bSetupUndo If set to true the stack will record the change for undo / redo
-	 * @param bPrintPythonCommand If set to true a python command equivalent to this call will be printed out
-	 * @return The name of the newly created component
-	 */
-	UFUNCTION(BlueprintCallable, Category = URigHierarchyController)
-	UE_API FRigComponentKey AddTopLevelComponent(UScriptStruct* InComponentStruct, FName InName, FString InContent = TEXT(""), bool bSetupUndo = false, bool bPrintPythonCommand = false);
 
 	/**
      * Removes a component from the hierarchy
@@ -1118,6 +1107,17 @@ private:
 
 	UE_API void UpdateComponentsOnHierarchyKeyChange(const TArray<TPair<FRigHierarchyKey, FRigHierarchyKey>>& InKeyMap, bool bSetupUndoRedo);
 
+	/**
+	 * Adds a newly created transform element to the hierarchy
+	 * @param InNewElement The new transform element previously created.
+	 * @param InParent The (optional) parent of the new transform element (this can be null).
+	 * @param InInitialTransform The initial transform for the new element - either in local or global space, based on bTransformInGlobal.
+	 * @param bTransformInGlobal Set this to true if the Transform passed is expressed in global space, false for local space.
+ 	 * @param bMaintainGlobalTransform If set to true the child will stay in the same place spatially, otherwise it will maintain it's local transform (and potential move).
+	 * @param InName The original desired name.
+	 */
+	UE_API void AddTransformElementInternal(FRigTransformElement* InNewElement, FRigBaseElement* InParent, const FTransform& InInitialTransform, const bool bTransformInGlobal, const bool bMaintainGlobalTransform, const FName InName);
+	
 	/** 
 	 * If set to true all notifications coming from this hierarchy will be suspended
 	 */
@@ -1132,6 +1132,12 @@ private:
 	* If set to true all python printing can be disabled.  
 	*/
 	bool bSuspendPythonPrinting;
+
+	/**
+	 * If set to true parent cycle checking will be only deployed for elements
+	 * that already have children. This is an optimization used in a few cases only.
+	 */
+	bool bSuspendParentCycleCheck;
 
 	/**
 	 * If set the controller will mark new items as procedural and created at the current instruction

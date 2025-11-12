@@ -3,6 +3,7 @@
 #include "PoseSearch/PoseSearchTrajectoryLibrary.h"
 #include "PoseSearch/PoseSearchTrajectoryPredictor.h"
 #include "Animation/AnimInstanceProxy.h"
+#include "Animation/AnimInstance.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Engine/Engine.h"
 #include "GameFramework/Character.h"
@@ -10,6 +11,8 @@
 #include "PoseSearch/PoseSearchDefines.h"
 #include "Kismet/KismetMathLibrary.h"
 #include "Animation/TrajectoryTypes.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(PoseSearchTrajectoryLibrary)
 
 bool FPoseSearchTrajectoryData::UpdateData(
 	float DeltaTime,
@@ -92,7 +95,7 @@ bool FPoseSearchTrajectoryData::UpdateData(
 		
 	if (TrajectoryDataDerived.bOrientRotationToMovement)
 	{
-		TrajectoryDataDerived.Facing = MeshComp->GetComponentRotation().Quaternion();
+		TrajectoryDataDerived.Facing = MeshComp->GetComponentTransform().GetRotation();
 	}
 	else
 	{
@@ -177,21 +180,6 @@ PRAGMA_DISABLE_DEPRECATION_WARNINGS
 // Deprecated
 void UPoseSearchTrajectoryLibrary::InitTrajectorySamples(
 	FPoseSearchQueryTrajectory& Trajectory,
-	const FPoseSearchTrajectoryData& TrajectoryData,
-	const FPoseSearchTrajectoryData::FDerived& TrajectoryDataDerived,
-	const FPoseSearchTrajectoryData::FSampling& TrajectoryDataSampling,
-	float DeltaTime)
-{
-	InitTrajectorySamples(
-		Trajectory,
-		TrajectoryDataDerived.Position, TrajectoryDataDerived.Facing,
-		TrajectoryDataSampling, 
-		DeltaTime );
-}
-
-// Deprecated
-void UPoseSearchTrajectoryLibrary::InitTrajectorySamples(
-	FPoseSearchQueryTrajectory& Trajectory,
 	const FPoseSearchTrajectoryData& TrajectoryData,	// Unused parameter
 	FVector DefaultPosition, FQuat DefaultFacing,
 	const FPoseSearchTrajectoryData::FSampling& TrajectoryDataSampling,
@@ -255,6 +243,18 @@ PRAGMA_DISABLE_DEPRECATION_WARNINGS
 
 // Deprecated
 void UPoseSearchTrajectoryLibrary::UpdateHistory_TransformHistory(
+	FTransformTrajectory& Trajectory,
+	FVector CurrentPosition,
+	FVector CurrentVelocity,
+	const FPoseSearchTrajectoryData::FSampling& TrajectoryDataSampling,
+	float DeltaTime,
+	float CurrentTime)
+{
+	UpdateHistory_TransformHistory(Trajectory, CurrentPosition, CurrentVelocity, TrajectoryDataSampling, DeltaTime);
+}
+
+// Deprecated
+void UPoseSearchTrajectoryLibrary::UpdateHistory_TransformHistory(
 	FPoseSearchQueryTrajectory& Trajectory,
 	const FPoseSearchTrajectoryData& TrajectoryData,	// Unused parameter
 	FVector CurrentPosition,
@@ -283,21 +283,35 @@ void UPoseSearchTrajectoryLibrary::UpdateHistory_TransformHistory(
 	Trajectory = TransformTrajectory;
 }
 
+// Deprecated
+void UPoseSearchTrajectoryLibrary::UpdatePrediction_SimulateCharacterMovement(
+	FPoseSearchQueryTrajectory& Trajectory,
+	const FPoseSearchTrajectoryData& TrajectoryData,
+	const FPoseSearchTrajectoryData::FDerived& TrajectoryDataDerived,
+	const FPoseSearchTrajectoryData::FSampling& TrajectoryDataSampling,
+	float DeltaTime)
+{
+	FTransformTrajectory TransformTrajectory = Trajectory;
+	UpdatePrediction_SimulateCharacterMovement(TransformTrajectory, TrajectoryData, TrajectoryDataDerived, TrajectoryDataSampling, DeltaTime);
+	Trajectory = TransformTrajectory;
+}
+
 PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 void UPoseSearchTrajectoryLibrary::UpdateHistory_TransformHistory(FTransformTrajectory& Trajectory,
                                                                   FVector CurrentPosition,
                                                                   FVector CurrentVelocity,
                                                                   const FPoseSearchTrajectoryData::FSampling& TrajectoryDataSampling,
-                                                                  float DeltaTime,
-                                                                  float CurrentTime)
+                                                                  float DeltaTime)
 {
 	const int32 NumHistorySamples = TrajectoryDataSampling.NumHistorySamples;
 	if (NumHistorySamples > 0)
 	{
 		const float SecondsPerHistorySample = TrajectoryDataSampling.SecondsPerHistorySample;
 
-		check(NumHistorySamples <= Trajectory.Samples.Num());
+		// Trajectory should include room for history + current + future
+		// So num history samples needs to be less than the total number
+		check(NumHistorySamples < Trajectory.Samples.Num());
 
 		// Trajectory.Samples[NumHistorySamples] is last frame position! (assuming this is called every frame)
 		const FVector CurrentTranslationFromMover = CurrentVelocity * DeltaTime;
@@ -315,9 +329,9 @@ void UPoseSearchTrajectoryLibrary::UpdateHistory_TransformHistory(FTransformTraj
 			}
 
 			// Adding a new history record
-			// Note we add current frame at delta time in the future since t = 0 should be the previous frame
-			Trajectory.Samples[NumHistorySamples - 1].TimeInSeconds = CurrentTime;
-			Trajectory.Samples[NumHistorySamples - 1].Position = CurrentPosition;
+			// Copy over the last frame's current transform (stored at i == NumHistorySamples) into a sample at t = 0
+			Trajectory.Samples[NumHistorySamples - 1].TimeInSeconds = 0.0f;
+			Trajectory.Samples[NumHistorySamples - 1].Position = Trajectory.Samples[NumHistorySamples].Position;
 			Trajectory.Samples[NumHistorySamples - 1].Facing = Trajectory.Samples[NumHistorySamples].Facing;
 		}
 		else
@@ -334,18 +348,17 @@ void UPoseSearchTrajectoryLibrary::UpdateHistory_TransformHistory(FTransformTraj
 }
 
 void UPoseSearchTrajectoryLibrary::UpdateHistory_WorldSpace(FTransformTrajectory& Trajectory,
-                                                            FVector CurrentPosition,
-                                                            FQuat CurrentRotation,
                                                             const FPoseSearchTrajectoryData::FSampling& TrajectoryDataSampling,
-                                                            float DeltaTime,
-                                                            float CurrentTime)
+                                                            float DeltaTime)
 {
 	const int32 NumHistorySamples = TrajectoryDataSampling.NumHistorySamples;
 	if (NumHistorySamples > 0)
 	{
 		const float SecondsPerHistorySample = TrajectoryDataSampling.SecondsPerHistorySample;
 
-		check(NumHistorySamples <= Trajectory.Samples.Num());
+		// Trajectory should include room for history + current + future
+		// So num history samples needs to be less than the total number
+		check(NumHistorySamples < Trajectory.Samples.Num());
 
 		// Shift history Samples when it's time to record a new one.
 		if (SecondsPerHistorySample <= 0.f || FMath::Abs(Trajectory.Samples[NumHistorySamples - 1].TimeInSeconds) >= SecondsPerHistorySample)
@@ -358,10 +371,10 @@ void UPoseSearchTrajectoryLibrary::UpdateHistory_WorldSpace(FTransformTrajectory
 			}
 
 			// Adding a new history record
-			// Note we add current frame at delta time in the future since t = 0 should be the previous frame
-			Trajectory.Samples[NumHistorySamples - 1].TimeInSeconds = CurrentTime;
-			Trajectory.Samples[NumHistorySamples - 1].Position = CurrentPosition;
-			Trajectory.Samples[NumHistorySamples - 1].Facing = CurrentRotation;
+			// Copy over the last frame's current transform (stored at i == NumHistorySamples) into a sample at t = 0
+			Trajectory.Samples[NumHistorySamples - 1].TimeInSeconds = 0.0f;
+			Trajectory.Samples[NumHistorySamples - 1].Position = Trajectory.Samples[NumHistorySamples].Position;
+			Trajectory.Samples[NumHistorySamples - 1].Facing = Trajectory.Samples[NumHistorySamples].Facing;
 		}
 		else
 		{
@@ -392,28 +405,11 @@ FVector UPoseSearchTrajectoryLibrary::RemapVectorMagnitudeWithCurve(
 	return Vector;
 }
 
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-
-// Deprecated
-void UPoseSearchTrajectoryLibrary::UpdatePrediction_SimulateCharacterMovement(
-	FPoseSearchQueryTrajectory& Trajectory,
-	const FPoseSearchTrajectoryData& TrajectoryData,
-	const FPoseSearchTrajectoryData::FDerived& TrajectoryDataDerived,
-	const FPoseSearchTrajectoryData::FSampling& TrajectoryDataSampling,
-	float DeltaTime)
-{
-	FTransformTrajectory TransformTrajectory = Trajectory;
-	UpdatePrediction_SimulateCharacterMovement(TransformTrajectory, TrajectoryData, TrajectoryDataDerived, TrajectoryDataSampling, DeltaTime);
-	Trajectory = TransformTrajectory;
-}
-
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
-
 void UPoseSearchTrajectoryLibrary::UpdatePrediction_SimulateCharacterMovement(FTransformTrajectory& Trajectory,
 	const FPoseSearchTrajectoryData& TrajectoryData, const FPoseSearchTrajectoryData::FDerived& TrajectoryDataDerived,
 	const FPoseSearchTrajectoryData::FSampling& TrajectoryDataSampling, float DeltaTime)
 {
-		FVector CurrentPositionWS = TrajectoryDataDerived.Position;
+	FVector CurrentPositionWS = TrajectoryDataDerived.Position;
 	FVector CurrentVelocityWS = RemapVectorMagnitudeWithCurve(TrajectoryDataDerived.Velocity, TrajectoryData.bUseSpeedRemappingCurve, TrajectoryData.SpeedRemappingCurve);
 	FVector CurrentAccelerationWS = RemapVectorMagnitudeWithCurve(TrajectoryDataDerived.Acceleration, TrajectoryData.bUseAccelerationRemappingCurve, TrajectoryData.AccelerationRemappingCurve);
 
@@ -635,9 +631,16 @@ void UPoseSearchTrajectoryLibrary::PoseSearchGenerateTransformTrajectoryWithPred
 	InitTrajectorySamples(InOutTrajectory, CurrentPosition, CurrentFacing, TrajectoryDataSampling, InDeltaTime);
 	UpdateHistory_TransformHistory(InOutTrajectory, CurrentPosition, CurrentVelocity, TrajectoryDataSampling, InDeltaTime);
 
+	// Set the current position at i == NumHistoryCount at t == delta time
+	// Remember: t == 0 is the previous position, t == delta time is the current frame's position
+	// assuming we call this method after the movement component has updated to a new position
+	InOutTrajectory.Samples[InTrajectoryHistoryCount].TimeInSeconds = InDeltaTime;
+	InOutTrajectory.Samples[InTrajectoryHistoryCount].Position = CurrentPosition;
+	InOutTrajectory.Samples[InTrajectoryHistoryCount].Facing = CurrentFacing;
+
 	if (InPredictor != nullptr)
 	{
-		InPredictor->Predict(InOutTrajectory, InTrajectoryPredictionCount + 1, InPredictionSamplingInterval, InTrajectoryHistoryCount);
+		InPredictor->Predict(InOutTrajectory, InTrajectoryPredictionCount, InPredictionSamplingInterval, InTrajectoryHistoryCount);
 	}
 
 	//InOutDesiredControllerYawLastUpdate = TrajectoryDataState.DesiredControllerYawLastUpdate;

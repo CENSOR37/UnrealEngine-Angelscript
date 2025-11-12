@@ -7,13 +7,9 @@
 
 namespace UE::PixelStreaming2
 {
-	TSharedPtr<FEpicRtcVideoCapturer> FEpicRtcVideoCapturer::Create(TSharedPtr<FVideoProducer> InVideoProducer)
+	TSharedPtr<FEpicRtcVideoCapturer> FEpicRtcVideoCapturer::Create(bool bInIsSRGB)
 	{
-		TSharedPtr<FEpicRtcVideoCapturer> VideoCapturer = TSharedPtr<FEpicRtcVideoCapturer>(new FEpicRtcVideoCapturer(InVideoProducer));
-		if (InVideoProducer)
-		{
-			VideoCapturer->FramePushedHandle = InVideoProducer->OnFramePushed.AddSP(VideoCapturer.ToSharedRef(), &FEpicRtcVideoCapturer::OnFrame);
-		}
+		TSharedPtr<FEpicRtcVideoCapturer> VideoCapturer = TSharedPtr<FEpicRtcVideoCapturer>(new FEpicRtcVideoCapturer(bInIsSRGB));
 
 		if (UPixelStreaming2PluginSettings::FDelegates* Delegates = UPixelStreaming2PluginSettings::Delegates())
 		{
@@ -24,14 +20,14 @@ namespace UE::PixelStreaming2
 		return VideoCapturer;
 	}
 
-	FEpicRtcVideoCapturer::FEpicRtcVideoCapturer(TSharedPtr<FVideoProducer> VideoProducer)
-		: FVideoCapturer(VideoProducer)
+	FEpicRtcVideoCapturer::FEpicRtcVideoCapturer(bool bIsSRGB)
+		: FVideoCapturer(bIsSRGB)
 	{
 		CreateFrameCapturer();
 	}
 
 	TRefCountPtr<EpicRtcVideoBufferInterface> FEpicRtcVideoCapturer::GetFrameBuffer()
 	{
-		return new FEpicRtcVideoBufferMultiFormatLayered(FrameCapturer);
+		return new FEpicRtcVideoBufferMultiFormatLayered(FrameCapturer, { LastFrameWidth, LastFrameHeight });
 	}
 } // namespace UE::PixelStreaming2

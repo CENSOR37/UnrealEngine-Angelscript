@@ -13,6 +13,8 @@
 #include "Misc/DataValidation.h"
 #endif
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(PhysicsLaunchCheck)
+
 UPhysicsLaunchCheck::UPhysicsLaunchCheck(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
 {
@@ -49,7 +51,7 @@ void UPhysicsLaunchCheck::Trigger_Implementation(const FSimulationTickParams& Pa
 			ApplyVelocityEffect->bAdditiveVelocity = LaunchInputs->Mode == EMoverLaunchVelocityMode::Additive;
 			ApplyVelocityEffect->VelocityToApply = LaunchInputs->LaunchVelocity;
 			ApplyVelocityEffect->ForceMovementMode = TransitionToMode;
-			MoverComp->QueueInstantMovementEffect(ApplyVelocityEffect);
+			MoverComp->QueueInstantMovementEffect_Internal(Params.TimeStep, ApplyVelocityEffect);
 		}
 	}
 }

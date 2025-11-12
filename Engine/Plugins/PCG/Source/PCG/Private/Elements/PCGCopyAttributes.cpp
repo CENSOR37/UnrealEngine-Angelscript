@@ -13,6 +13,8 @@
 #include "Helpers/PCGMetadataHelpers.h"
 
 // Keep loctext namespace to its previous value to avoid to redo loc for this.
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(PCGCopyAttributes)
 #define LOCTEXT_NAMESPACE "PCGMetadataElement"
 
 
@@ -118,17 +120,6 @@ void UPCGCopyAttributesSettings::ApplyDeprecationBeforeUpdatePins(UPCGNode* InOu
 
 	InOutNode->RenameInputPin(PCGPinConstants::DefaultInputLabel, PCGCopyPointsConstants::TargetPointsLabel, /*bInBroadcastUpdate=*/false);
 	InOutNode->RenameInputPin(TEXT("Attribute"), PCGCopyPointsConstants::SourcePointsLabel, /*bInBroadcastUpdate=*/false);
-}
-
-EPCGDataType UPCGCopyAttributesSettings::GetCurrentPinTypes(const UPCGPin* InPin) const
-{
-	if (!InPin || !InPin->IsOutputPin())
-	{
-		return Super::GetCurrentPinTypes(InPin);
-	}
-
-	EPCGDataType OutputType = GetTypeUnionOfIncidentEdges(PCGCopyPointsConstants::TargetPointsLabel);
-	return OutputType != EPCGDataType::None ? OutputType : EPCGDataType::Any;
 }
 
 TArray<FText> UPCGCopyAttributesSettings::GetNodeTitleAliases() const

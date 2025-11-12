@@ -26,11 +26,13 @@ public class IoStoreUtilities : ModuleRules
 			"RSA",
 			"SandboxFile",
 			"Sockets",
+			"StudioTelemetry",
 			"Zen",
 		});
 
 		PublicIncludePathModuleNames.AddRange(new string[] {
 			"Zen",
+			"CoreUObject",
 		});
 	}
 }

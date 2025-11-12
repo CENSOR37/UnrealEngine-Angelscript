@@ -62,6 +62,12 @@ FPreviewSceneDescriptionCustomization::FPreviewSceneDescriptionCustomization(con
 	}
 }
 
+FPreviewSceneDescriptionCustomization::FPreviewSceneDescriptionCustomization(const FString& InSkeletonName, const TSharedRef<class IPersonaToolkit>& InPersonaToolkit, const FPersonaAdvancedPreviewSceneTabSettings& InDetailCustomizationSettings)
+	: FPreviewSceneDescriptionCustomization(InSkeletonName, InPersonaToolkit)
+{
+	DetailCustomizationSettings = InDetailCustomizationSettings;
+}
+
 FPreviewSceneDescriptionCustomization::~FPreviewSceneDescriptionCustomization()
 {
 	if (FactoryToUse)
@@ -130,7 +136,7 @@ void FPreviewSceneDescriptionCustomization::CustomizeDetails(IDetailLayoutBuilde
 				return !GetMutableDefault<UPersonaOptions>()->IsAllowedClass(ControllerEntry->Class);
 			});
 
-		IDetailCategoryBuilder& AnimCategory = DetailBuilder.EditCategory("Animation");
+		IDetailCategoryBuilder& AnimCategory = DetailBuilder.EditCategory("Animation", LOCTEXT("AnimationLabel", "Animation"));
 		AnimCategory.AddCustomRow(PreviewControllerProperty->GetPropertyDisplayName())
 		.NameContent()
 		[
@@ -199,7 +205,7 @@ void FPreviewSceneDescriptionCustomization::CustomizeDetails(IDetailLayoutBuilde
 
 		const bool bCanUseDifferentSkeleton = PersonaToolkit.Pin()->CanPreviewMeshUseDifferentSkeleton();
 
-		DetailBuilder.EditCategory("Mesh")
+		DetailBuilder.EditCategory("Mesh", LOCTEXT("MeshLabel", "Mesh"))
 		.AddProperty(SkeletalMeshProperty)
 		.CustomWidget()
 		.OverrideResetToDefault(FResetToDefaultOverride::Create(
@@ -276,7 +282,7 @@ void FPreviewSceneDescriptionCustomization::CustomizeDetails(IDetailLayoutBuilde
 	
 	if (PersonaToolkit.Pin()->GetContext() == UAnimBlueprint::StaticClass()->GetFName())
 	{
-		DetailBuilder.EditCategory("Animation Blueprint")
+		DetailBuilder.EditCategory("Animation Blueprint", LOCTEXT("AnimationBlueprintLabel", "Animation Blueprint"))
 		.AddProperty(PreviewAnimationBlueprintProperty)
 		.CustomWidget()
 		.NameContent()
@@ -352,43 +358,6 @@ void FPreviewSceneDescriptionCustomization::CustomizeDetails(IDetailLayoutBuilde
 	}
 
 	//
-	// Physics section...
-	//
-#if CHAOS_SIMULATION_DETAIL_VIEW_FACTORY_SELECTOR
-	// Physics settings
-	ClothSimulationFactoryList.Reset();
-	const TArray<IClothingSimulationFactoryClassProvider*> ClassProviders = IModularFeatures::Get().GetModularFeatureImplementations<IClothingSimulationFactoryClassProvider>(IClothingSimulationFactoryClassProvider::FeatureName);
-	for (const auto& ClassProvider : ClassProviders)
-	{
-		// Populate cloth factory list
-		ClothSimulationFactoryList.Add(MakeShared<TSubclassOf<class UClothingSimulationFactory>>(ClassProvider->GetClothingSimulationFactoryClass()));
-	}
-
-	DetailBuilder.EditCategory("Physics")
-	.AddCustomRow(LOCTEXT("PhysicsClothingSimulationFactory", "Clothing Simulation Factory Option"))
-	.RowTag("PhysicsClothingSimulationFactory")
-	.NameContent()
-	[
-		SNew(STextBlock)
-		.Font(IDetailLayoutBuilder::GetDetailFont())
-		.Text(LOCTEXT("PhysicsClothingSimulationFactory_Text", "Clothing Simulation Factory"))
-		.ToolTipText(LOCTEXT("PhysicsClothingSimulationFactory_ToolTip", "Select the cloth simulation used to preview the scene."))
-	]
-	.ValueContent()
-	.MinDesiredWidth(200.0f)
-	[
-		SNew(SComboBox<TSharedPtr<TSubclassOf<class UClothingSimulationFactory>>>)
-		.OptionsSource(&ClothSimulationFactoryList)
-		.OnGenerateWidget(this, &FPreviewSceneDescriptionCustomization::MakeClothingSimulationFactoryWidget)
-		.OnSelectionChanged(this, &FPreviewSceneDescriptionCustomization::OnClothingSimulationFactorySelectionChanged)
-		[
-			SNew(STextBlock)
-			.Text(this, &FPreviewSceneDescriptionCustomization::GetCurrentClothingSimulationFactoryText)
-		]
-	];
-#endif  // #if CHAOS_SIMULATION_DETAIL_VIEW_FACTORY_SELECTOR
-
-	//
 	// Additional Meshes section...
 	//
 	{
@@ -400,7 +369,7 @@ void FPreviewSceneDescriptionCustomization::CustomizeDetails(IDetailLayoutBuilde
 		TArray<UFactory*> FactoriesToUse({ FactoryToUse });
 
 		// bAllowPreviewMeshCollectionsToSelectFromDifferentSkeletons option
-		DetailBuilder.EditCategory("Additional Meshes")
+		DetailBuilder.EditCategory("Additional Meshes", LOCTEXT("AdditionalMeshesLabel", "Additional Meshes"))
 		.AddCustomRow(LOCTEXT("AdditionalMeshOption", "Additional Mesh Selection Option"))
 		.NameContent()
 		[
@@ -417,7 +386,7 @@ void FPreviewSceneDescriptionCustomization::CustomizeDetails(IDetailLayoutBuilde
 		];
 	
 		// bAllowPreviewMeshCollectionsToSelectFromDifferentSkeletons option
-		DetailBuilder.EditCategory("Additional Meshes")
+		DetailBuilder.EditCategory("Additional Meshes", LOCTEXT("AdditionalMeshesLabel", "Additional Meshes"))
 		.AddCustomRow(LOCTEXT("AdditionalMeshOption_AnimBP", "Additional Mesh Anim Selection Option"))
 		.NameContent()
 		[
@@ -438,7 +407,7 @@ void FPreviewSceneDescriptionCustomization::CustomizeDetails(IDetailLayoutBuilde
 			FResetToDefaultHandler::CreateSP(this, &FPreviewSceneDescriptionCustomization::OnResetToBaseClicked)
 		);
 
-		DetailBuilder.EditCategory("Additional Meshes")
+		DetailBuilder.EditCategory("Additional Meshes", LOCTEXT("AdditionalMeshesLabel", "Additional Meshes"))
 		.AddProperty(AdditionalMeshesProperty)
 		.CustomWidget()
 		.OverrideResetToDefault(ResetToDefaultOverride)
@@ -490,7 +459,7 @@ void FPreviewSceneDescriptionCustomization::CustomizeDetails(IDetailLayoutBuilde
 			TArray<UObject*> Objects;
 			Objects.Add(AdditionalMeshesAsset.GetAsset());
 
-			IDetailPropertyRow* PropertyRow = DetailBuilder.EditCategory("Additional Meshes")
+			IDetailPropertyRow* PropertyRow = DetailBuilder.EditCategory("Additional Meshes", LOCTEXT("AdditionalMeshesLabel", "Additional Meshes"))
 			.AddExternalObjectProperty(Objects, "SkeletalMeshes");
 
 			if (PropertyRow)
@@ -498,6 +467,31 @@ void FPreviewSceneDescriptionCustomization::CustomizeDetails(IDetailLayoutBuilde
 				PropertyRow->ShouldAutoExpand(true);
 			}
 		}
+	}
+
+	if (DetailCustomizationSettings.bHideMeshCategory)
+	{
+		DetailBuilder.HideCategory("Mesh");
+	}
+
+	if (DetailCustomizationSettings.bHideAdditionalMeshesCategory)
+	{
+		DetailBuilder.HideCategory("Additional Meshes");
+	}
+
+	if (DetailCustomizationSettings.bHideAnimationCategory)
+	{
+		DetailBuilder.HideCategory("Animation");
+	}
+
+	if (DetailCustomizationSettings.bHidePhysicsCategory)
+	{
+		DetailBuilder.HideCategory("Physics");
+	}
+
+	if (DetailCustomizationSettings.bHideAnimationBlueprintCategory)
+	{
+		DetailBuilder.HideCategory("Animation Blueprint");
 	}
 }
 
@@ -826,39 +820,4 @@ void FPreviewMeshCollectionEntryCustomization::HandleMeshesArrayChanged(TSharedP
 	}
 }
 
-#if CHAOS_SIMULATION_DETAIL_VIEW_FACTORY_SELECTOR
-TSharedRef<SWidget> FPreviewSceneDescriptionCustomization::MakeClothingSimulationFactoryWidget(TSharedPtr<TSubclassOf<class UClothingSimulationFactory>> Item) const
-{
-	return SNew(STextBlock)
-		.Text(*Item ? FText::FromName((*Item)->GetFName()) : LOCTEXT("PhysicsClothingSimulationFactory_NoneSelected", "None"))
-		.Font(IDetailLayoutBuilder::GetDetailFont());
-}
-
-void FPreviewSceneDescriptionCustomization::OnClothingSimulationFactorySelectionChanged(TSharedPtr<TSubclassOf<class UClothingSimulationFactory>> Item, ESelectInfo::Type SelectInfo) const
-{
-	// Set new factory to the preview mesh component:
-	if (const TSharedPtr<IPersonaToolkit> PersonaToolkitPin = PersonaToolkit.Pin())
-	{
-		if (UDebugSkelMeshComponent* const DebugSkelMeshComponent = PersonaToolkitPin->GetPreviewMeshComponent())
-		{
-			DebugSkelMeshComponent->UnregisterComponent();
-			DebugSkelMeshComponent->ClothingSimulationFactory = *Item;
-			DebugSkelMeshComponent->RegisterComponent();
-		}
-	}
-}
-
-FText FPreviewSceneDescriptionCustomization::GetCurrentClothingSimulationFactoryText() const
-{
-	TSubclassOf<class UClothingSimulationFactory> Item;
-	if (const TSharedPtr<IPersonaToolkit> PersonaToolkitPin = PersonaToolkit.Pin())
-	{
-		if (const UDebugSkelMeshComponent* const DebugSkelMeshComponent = PersonaToolkitPin->GetPreviewMeshComponent())
-		{
-			Item = DebugSkelMeshComponent->ClothingSimulationFactory;
-		}
-	}
-	return *Item ? FText::FromName((*Item)->GetFName()) : LOCTEXT("PhysicsClothingSimulationFactory_NoneSelected", "None");
-}
-#endif  // #if CHAOS_SIMULATION_DETAIL_VIEW_FACTORY_SELECTOR
 #undef LOCTEXT_NAMESPACE

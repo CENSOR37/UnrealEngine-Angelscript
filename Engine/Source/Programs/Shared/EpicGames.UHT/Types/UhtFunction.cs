@@ -6,6 +6,7 @@ using System.Linq;
 using System.Text;
 using System.Text.Json.Serialization;
 using EpicGames.Core;
+using EpicGames.UHT.Exporters.CodeGen;
 using EpicGames.UHT.Parsers;
 using EpicGames.UHT.Tables;
 using EpicGames.UHT.Tokenizer;
@@ -146,6 +147,11 @@ namespace EpicGames.UHT.Types
 		/// True if the function is marked as rtfm_always_open
 		/// </summary>
 		VerseRTFMAlwaysOpen = 1 << 23,
+
+		/// <summary>
+		/// True if the function is an extension method
+		/// </summary>
+		VerseExtensionMethod = 1 << 24,
 	}
 
 	/// <summary>
@@ -260,6 +266,12 @@ namespace EpicGames.UHT.Types
 		public UhtFunctionType FunctionType { get; set; } = UhtFunctionType.Function;
 
 		/// <summary>
+		/// Super struct type for inheritance, i.e. functions do not inherit properties from their Super
+		/// </summary>
+		[JsonIgnore]
+		public override UhtStruct? InheritanceSuperStruct => null;
+
+		/// <summary>
 		/// The line number for the macro.
 		/// </summary>
 		public int MacroLineNumber { get; set; } = 1;
@@ -280,9 +292,30 @@ namespace EpicGames.UHT.Types
 		[JsonConverter(typeof(UhtNullableTypeSourceNameJsonConverter<UhtFunction>))]
 		public UhtFunction? SuperFunction => (UhtFunction?)Super;
 
+		/// <summary>
+		/// After functions are fully resolved, points to the next function in the owning struct in each define scope.
+		/// </summary>
+		public UhtDefineScopeLink<UhtFunction>? NextFunction { get; set; }
+
 		/// <inheritdoc/>
 		[JsonIgnore]
-		public override UhtEngineType EngineType => FunctionFlags.HasAnyFlags(EFunctionFlags.Delegate) ? UhtEngineType.Delegate : UhtEngineType.Function;
+		public override UhtEngineType EngineType
+		{
+			get
+			{
+				switch (FunctionType)
+				{
+					case UhtFunctionType.Function:
+						return UhtEngineType.Function;
+					case UhtFunctionType.Delegate:
+						return UhtEngineType.Delegate;
+					case UhtFunctionType.SparseDelegate:
+						return UhtEngineType.SparseDelegate;
+					default:
+						throw new UhtIceException("Invalid function type");
+				}
+			}
+		}
 
 		/// <inheritdoc/>
 		public override string EngineClassName
@@ -292,11 +325,33 @@ namespace EpicGames.UHT.Types
 				switch (FunctionType)
 				{
 					case UhtFunctionType.Function:
-						return "Function";
+						return IsVerseField ? "VerseFunction" : "Function";
 					case UhtFunctionType.Delegate:
 						return "DelegateFunction";
 					case UhtFunctionType.SparseDelegate:
 						return "SparseDelegateFunction";
+					default:
+						throw new UhtIceException("Invalid function type");
+				}
+			}
+		}
+
+		/// <inheritdoc/>
+		public override string EngineLinkClassName => "Function";
+
+		/// <inheritdoc/>
+		public override UhtClass? EngineClass
+		{
+			get
+			{
+				switch (FunctionType)
+				{
+					case UhtFunctionType.Function:
+						return IsVerseField ? Session.UVerseFunction : Session.UFunction;
+					case UhtFunctionType.Delegate:
+						return Session.UDelegateFunction;
+					case UhtFunctionType.SparseDelegate:
+						return Session.USparseDelegateFunction;
 					default:
 						throw new UhtIceException("Invalid function type");
 				}
@@ -406,9 +461,10 @@ namespace EpicGames.UHT.Types
 		/// Construct a new instance of a function
 		/// </summary>
 		/// <param name="headerFile">Header being parsed</param>
+		/// <param name="namespaceObj">Namespace where the field was defined</param>
 		/// <param name="outer">The parent object</param>
 		/// <param name="lineNumber">The line number where the function is defined</param>
-		public UhtFunction(UhtHeaderFile headerFile, UhtType outer, int lineNumber) : base(headerFile, outer, lineNumber)
+		public UhtFunction(UhtHeaderFile headerFile, UhtNamespace namespaceObj, UhtType outer, int lineNumber) : base(headerFile, namespaceObj, outer, lineNumber)
 		{
 		}
 
@@ -434,17 +490,21 @@ namespace EpicGames.UHT.Types
 		}
 
 		/// <inheritdoc/>
-		protected override void AppendVersePathPart(StringBuilder builder, UhtVerseFullNameMode mode)
+		public override void AppendVerseScopeAndName(StringBuilder builder, UhtVerseNameMode mode)
 		{
 			// suspends methods don't get the path part added to the name
 			if (!FunctionExportFlags.HasAnyFlags(UhtFunctionExportFlags.VerseSuspends))
 			{
-				base.AppendVersePathPart(builder, mode);
+				base.AppendVerseScopeAndName(builder, mode);
+			}
+			else
+			{
+				AppendVerseName(builder, mode);
 			}
 		}
 
 		/// <inheritdoc/>
-		protected override void AppendVerseName(StringBuilder builder, UhtVerseFullNameMode mode)
+		protected override void AppendVerseName(StringBuilder builder, UhtVerseNameMode mode)
 		{
 			UhtProperty? returnProperty = ReturnProperty;
 			ReadOnlyMemory<UhtType> parameterProperties = ParameterProperties;
@@ -468,6 +528,10 @@ namespace EpicGames.UHT.Types
 							builder.Append(',');
 						}
 						builder.Append(':').AppendPropertyVerseMangledType(property);
+						if (property.DefaultValueTokens != null || property.PropertyExportFlags.HasAnyFlags(UhtPropertyExportFlags.VerseDefaultValue))
+						{
+							builder.Append(" = ...");
+						}
 						isFirst = false;
 						if (!needsWhereClause)
 						{
@@ -503,6 +567,9 @@ namespace EpicGames.UHT.Types
 		{
 			bool results = base.ResolveSelf(phase);
 
+			// If true, we need to echo the default values into the meta data
+			bool storeCppDefaultValueInMetaData = FunctionFlags.HasAnyFlags(EFunctionFlags.BlueprintCallable | EFunctionFlags.Exec);
+
 			switch (phase)
 			{
 				case UhtResolvePhase.Bases:
@@ -518,35 +585,38 @@ namespace EpicGames.UHT.Types
 
 				case UhtResolvePhase.Properties:
 					UhtPropertyParser.ResolveChildren(this, GetPropertyParseOptions(false));
-					foreach (UhtProperty property in Properties)
+					if (storeCppDefaultValueInMetaData)
 					{
-						if (property.DefaultValueTokens != null)
+						foreach (UhtProperty property in Properties)
 						{
-							string key = "CPP_Default_" + property.EngineName;
-							if (!MetaData.ContainsKey(key))
+							if (property.DefaultValueTokens != null)
 							{
-								bool parsed = false;
-								try
+								string key = "CPP_Default_" + property.EngineName;
+								if (!MetaData.ContainsKey(key))
 								{
-									// All tokens MUST be consumed from the reader
-									StringBuilder builder = new();
-									using UhtTokenReplayReaderBorrower borrowedReader = new(property, HeaderFile.Data.Memory, property.DefaultValueTokens.ToArray(), UhtTokenType.EndOfDefault);
-									parsed = property.SanitizeDefaultValue(borrowedReader.Reader, builder) && borrowedReader.Reader.IsEOF;
-									if (parsed)
+									bool parsed = false;
+									try
 									{
-										MetaData.Add(key, builder.ToString());
+										// All tokens MUST be consumed from the reader
+										StringBuilder builder = new();
+										using UhtTokenReplayReaderBorrower borrowedReader = new(property, HeaderFile.Data.Memory, property.DefaultValueTokens.ToArray(), UhtTokenType.EndOfDefault);
+										parsed = property.SanitizeDefaultValue(borrowedReader.Reader, builder) && borrowedReader.Reader.IsEOF;
+										if (parsed)
+										{
+											MetaData.Add(key, builder.ToString());
+										}
 									}
-								}
-								catch (Exception)
-								{
-									// Ignore the exception for now
-								}
+									catch (Exception)
+									{
+										// Ignore the exception for now
+									}
 
-								if (!parsed)
-								{
-									StringView defaultValueText = new(HeaderFile.Data, property.DefaultValueTokens.First().InputStartPos,
-										property.DefaultValueTokens.Last().InputEndPos - property.DefaultValueTokens.First().InputStartPos);
-									property.LogError($"C++ Default parameter not parsed: {property.SourceName} '{defaultValueText}'");
+									if (!parsed)
+									{
+										StringView defaultValueText = new(HeaderFile.Data, property.DefaultValueTokens.First().InputStartPos,
+											property.DefaultValueTokens.Last().InputEndPos - property.DefaultValueTokens.First().InputStartPos);
+										property.LogError($"C++ Default parameter not parsed: {property.SourceName} '{defaultValueText}'");
+									}
 								}
 							}
 						}
@@ -864,7 +934,7 @@ namespace EpicGames.UHT.Types
 							this.LogError($"Verse function '{SourceName}' must either be marked as NativeCallable or VerseCallable");
 						}
 
-						if (VersePath == SourceName)
+						if (GetVerseScopeAndName(UhtVerseNameMode.Default) == SourceName)
 						{
 							this.LogError($"Verse function '{SourceName}' has the same name as the Verse generated name.  Change the source name and then specify the name in the UFUNCTION attributes");
 						}
@@ -1230,13 +1300,30 @@ namespace EpicGames.UHT.Types
 			{
 				collector.AddExportType(this);
 				collector.AddSingleton(this);
-				collector.AddDeclaration(this, true);
-				collector.AddCrossModuleReference(this, true);
-				collector.AddCrossModuleReference(Package, true);
+				collector.AddDeclaration(this, UhtSingletonType.Registered);
+				collector.AddCrossModuleReference(this, UhtSingletonType.Registered);
+				collector.AddCrossModuleReference(Package, UhtSingletonType.Registered);
 			}
 			foreach (UhtType child in Children)
 			{
 				child.CollectReferences(collector);
+			}
+
+			switch (FunctionType)
+			{
+				case UhtFunctionType.Function:
+					collector.AddCrossModuleReference(Session.UFunction, UhtSingletonType.ConstInit);
+					collector.AddCrossModuleReference(this, UhtSingletonType.ConstInit);
+					collector.AddCrossModuleReference(Package, UhtSingletonType.ConstInit);
+					break;
+				case UhtFunctionType.Delegate:
+					collector.AddCrossModuleReference(Session.UDelegateFunction, UhtSingletonType.ConstInit);
+					break;
+				case UhtFunctionType.SparseDelegate:
+					collector.AddCrossModuleReference(Session.USparseDelegateFunction, UhtSingletonType.ConstInit);
+					break;
+				default:
+					break;
 			}
 		}
 

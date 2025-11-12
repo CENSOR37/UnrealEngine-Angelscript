@@ -12,10 +12,11 @@
 #include "IElectraDecoderFeaturesAndOptions.h"
 #include "IElectraDecoder.h"
 #include "IElectraDecoderOutputVideo.h"
-#include "IElectraDecoderResourceDelegate.h"
 #include "ElectraDecodersUtils.h"
 #include "Utils/ElectraBitstreamProcessorDefault.h"
-#include COMPILED_PLATFORM_HEADER(ElectraDecoderGPUBufferHelpers.h)
+
+#include "ElectraDecodersPlatformResources.h"
+#include COMPILED_PLATFORM_HEADER(ElectraTextureSampleGPUBufferHelper.h)
 
 #include "hap.h"
 
@@ -28,15 +29,6 @@
 /*********************************************************************************************************************/
 
 class FVideoDecoderHAPElectra;
-
-
-class FDecoderDefaultVideoOutputFormatHAPElectra : public IElectraDecoderDefaultVideoOutputFormat
-{
-public:
-	virtual ~FDecoderDefaultVideoOutputFormatHAPElectra()
-	{ }
-
-};
 
 
 class FVideoDecoderOutputHAPElectra : public IElectraDecoderVideoOutput, public IElectraDecoderVideoOutputImageBuffers
@@ -112,10 +104,6 @@ public:
 		}
 		return nullptr;
 	}
-	IElectraDecoderVideoOutputTransferHandle* GetTransferHandle() const override
-	{
-		return nullptr;
-	}
 	IElectraDecoderVideoOutput::EImageCopyResult CopyPlatformImage(IElectraDecoderVideoOutputCopyResources* InCopyResources) const override
 	{
 		return IElectraDecoderVideoOutput::EImageCopyResult::NotSupported;
@@ -130,7 +118,7 @@ public:
 	{
 		return NumBuffers;
 	}
-	TSharedPtr<TArray<uint8>, ESPMode::ThreadSafe> GetBufferDataByIndex(int32 InBufferIndex) const override
+	TSharedPtr<TArray64<uint8>, ESPMode::ThreadSafe> GetBufferDataByIndex(int32 InBufferIndex) const override
 	{
 		if (InBufferIndex == 0)
 		{
@@ -173,7 +161,7 @@ public:
 		return false;
 	}
 
-	EElectraDecoderPlatformPixelFormat GetBufferFormatByIndex(int32 InBufferIndex) const override
+	EPixelFormat GetBufferFormatByIndex(int32 InBufferIndex) const override
 	{
 		if (InBufferIndex == 0)
 		{
@@ -183,9 +171,9 @@ public:
 		{
 			return Buffer[Buffer_Alpha].BufferFormat;
 		}
-	return EElectraDecoderPlatformPixelFormat::INVALID;
+		return EPixelFormat::PF_Unknown;
 	}
-	EElectraDecoderPlatformPixelEncoding GetBufferEncodingByIndex(int32 InBufferIndex) const override
+	EElectraTextureSamplePixelEncoding GetBufferEncodingByIndex(int32 InBufferIndex) const override
 	{
 		if (InBufferIndex == 0)
 		{
@@ -195,7 +183,7 @@ public:
 		{
 			return Buffer[Buffer_Alpha].BufferEncoding;
 		}
-		return EElectraDecoderPlatformPixelEncoding::Native;
+		return EElectraTextureSamplePixelEncoding::Native;
 	}
 	int32 GetBufferPitchByIndex(int32 InBufferIndex) const override
 	{
@@ -228,24 +216,26 @@ public:
 	uint32 Codec4CC = 0;
 	int32 NumBuffers = 0;
 
-	enum {
+	enum 
+	{
 		Buffer_Color = 0,
 		Buffer_Alpha,
-
 		Buffer_Max
 	};
 
-	struct FBufferInfo {
-		TSharedPtr<TArray<uint8>, ESPMode::ThreadSafe> Buffer;
-		EElectraDecoderPlatformPixelFormat BufferFormat;
-		EElectraDecoderPlatformPixelEncoding BufferEncoding;
+	struct FBufferInfo
+	{
+		TSharedPtr<TArray64<uint8>, ESPMode::ThreadSafe> Buffer;
+		EPixelFormat BufferFormat;
+		EElectraTextureSamplePixelEncoding BufferEncoding;
 		int32 Pitch = 0;
 #if ELECTRA_MEDIAGPUBUFFER_DX12
 		FElectraMediaDecoderOutputBufferPool_DX12::FOutputData GPUBuffer;
 #endif
-	} Buffer[Buffer_Max];
+	};
+	FBufferInfo Buffer[Buffer_Max];
 #if ELECTRA_MEDIAGPUBUFFER_DX12
-	TSharedPtr<IElectraDecoderResourceDelegateBase::IAsyncConsecutiveTaskSync> Buffer_TaskSync;
+	TSharedPtr<FElectraDecodersPlatformResources::FAsyncConsecutiveTaskSync, ESPMode::ThreadSafe> Buffer_TaskSync;
 #endif
 };
 
@@ -259,7 +249,7 @@ public:
 		OutOptions.Emplace(IElectraDecoderFeature::IsAdaptive, FVariant(true));
 	}
 
-	FVideoDecoderHAPElectra(const TMap<FString, FVariant>& InOptions, TSharedPtr<IElectraDecoderResourceDelegate, ESPMode::ThreadSafe> InResourceDelegate);
+	FVideoDecoderHAPElectra(const TMap<FString, FVariant>& InOptions);
 
 	virtual ~FVideoDecoderHAPElectra();
 
@@ -275,8 +265,6 @@ public:
 	void Close() override;
 	IElectraDecoder::ECSDCompatibility IsCompatibleWith(const TMap<FString, FVariant>& CSDAndAdditionalOptions) override;
 	bool ResetToCleanStart() override;
-
-	TSharedPtr<IElectraDecoderDefaultOutputFormat, ESPMode::ThreadSafe> GetDefaultOutputFormatFromCSD(const TMap<FString, FVariant>& CSDAndAdditionalOptions) override;
 
 	EDecoderError DecodeAccessUnit(const FInputAccessUnit& InInputAccessUnit, const TMap<FString, FVariant>& InAdditionalOptions) override;
 	EDecoderError SendEndOfData() override;
@@ -321,18 +309,19 @@ private:
 	TSharedPtr<FVideoDecoderOutputHAPElectra, ESPMode::ThreadSafe> CurrentOutput;
 	bool bFlushPending = false;
 
-	TWeakPtr<IElectraDecoderResourceDelegate, ESPMode::ThreadSafe> ResourceDelegate;
-
 	uint32 MaxOutputBuffers;
 	struct FBufferInstanceInfo
 	{
 		uint32 AllocSize = 0;
 		uint32 AllocBlockSize = 0;
 #if ELECTRA_MEDIAGPUBUFFER_DX12
-		mutable TSharedPtr<FElectraMediaDecoderOutputBufferPool_DX12> D3D12ResourcePool;
+		mutable TSharedPtr<FElectraMediaDecoderOutputBufferPool_DX12, ESPMode::ThreadSafe> D3D12ResourcePool;
 #endif
-	} InstanceBufferData[FVideoDecoderOutputHAPElectra::Buffer_Max];
-	mutable TSharedPtr<IElectraDecoderResourceDelegateBase::IAsyncConsecutiveTaskSync> TaskSync;
+	};
+	FBufferInstanceInfo InstanceBufferData[FVideoDecoderOutputHAPElectra::Buffer_Max];
+#if ELECTRA_MEDIAGPUBUFFER_DX12
+	mutable TSharedPtr<FElectraDecodersPlatformResources::FAsyncConsecutiveTaskSync, ESPMode::ThreadSafe> TaskSync;
+#endif
 };
 
 
@@ -408,9 +397,9 @@ public:
 		FVideoDecoderHAPElectra::GetConfigurationOptions(OutOptions);
 	}
 
-	TSharedPtr<IElectraDecoder, ESPMode::ThreadSafe> CreateDecoderForFormat(const FString& InCodecFormat, const TMap<FString, FVariant>& InOptions, TSharedPtr<IElectraDecoderResourceDelegate, ESPMode::ThreadSafe> InResourceDelegate) override
+	TSharedPtr<IElectraDecoder, ESPMode::ThreadSafe> CreateDecoderForFormat(const FString& InCodecFormat, const TMap<FString, FVariant>& InOptions) override
 	{
-		return MakeShared<FVideoDecoderHAPElectra, ESPMode::ThreadSafe>(InOptions, InResourceDelegate);
+		return MakeShared<FVideoDecoderHAPElectra, ESPMode::ThreadSafe>(InOptions);
 	}
 
 	static TSharedPtr<FHAPVideoDecoderElectraFactory, ESPMode::ThreadSafe> Self;
@@ -446,10 +435,8 @@ void FElectraMediaHAPDecoder::Shutdown()
 /*********************************************************************************************************************/
 /*********************************************************************************************************************/
 
-FVideoDecoderHAPElectra::FVideoDecoderHAPElectra(const TMap<FString, FVariant>& InOptions, TSharedPtr<IElectraDecoderResourceDelegate, ESPMode::ThreadSafe> InResourceDelegate)
+FVideoDecoderHAPElectra::FVideoDecoderHAPElectra(const TMap<FString, FVariant>& InOptions)
 {
-	ResourceDelegate = InResourceDelegate;
-
 	DisplayWidth = (int32)ElectraDecodersUtil::GetVariantValueSafeI64(InOptions, TEXT("width"), 0);
 	DisplayHeight = (int32)ElectraDecodersUtil::GetVariantValueSafeI64(InOptions, TEXT("height"), 0);
 	// All HAP formats have 4x4 pixel blocks.
@@ -538,40 +525,45 @@ bool FVideoDecoderHAPElectra::ResetToCleanStart()
 	return true;
 }
 
-TSharedPtr<IElectraDecoderDefaultOutputFormat, ESPMode::ThreadSafe> FVideoDecoderHAPElectra::GetDefaultOutputFormatFromCSD(const TMap<FString, FVariant>& CSDAndAdditionalOptions)
-{
-	return nullptr;
-}
-
-static bool ConvertHapTextureFormat(HapTextureFormat HapFmt, EElectraDecoderPlatformPixelFormat& Format, EElectraDecoderPlatformPixelEncoding& Encoding)
+static bool ConvertHapTextureFormat(HapTextureFormat HapFmt, EPixelFormat& Format, EElectraTextureSamplePixelEncoding& Encoding)
 {
 	switch (HapFmt)
 	{
 		case HapTextureFormat_RGB_DXT1:
-			Format = EElectraDecoderPlatformPixelFormat::DXT1;
-			Encoding = EElectraDecoderPlatformPixelEncoding::Native;
+		{
+			Format = EPixelFormat::PF_DXT1;
+			Encoding = EElectraTextureSamplePixelEncoding::Native;
 			break;
+		}
 		case HapTextureFormat_RGBA_DXT5:
-			Format = EElectraDecoderPlatformPixelFormat::DXT5;
-			Encoding = EElectraDecoderPlatformPixelEncoding::Native;
+		{
+			Format = EPixelFormat::PF_DXT5;
+			Encoding = EElectraTextureSamplePixelEncoding::Native;
 			break;
+		}
 		case HapTextureFormat_YCoCg_DXT5:
-			Format = EElectraDecoderPlatformPixelFormat::DXT5;
-			Encoding = EElectraDecoderPlatformPixelEncoding::YCoCg;
+		{
+			Format = EPixelFormat::PF_DXT5;
+			Encoding = EElectraTextureSamplePixelEncoding::YCoCg;
 			break;
+		}
 		case HapTextureFormat_A_RGTC1:
-			Format = EElectraDecoderPlatformPixelFormat::BC4;
-			Encoding = EElectraDecoderPlatformPixelEncoding::Native;
+		{
+			Format = EPixelFormat::PF_BC4;
+			Encoding = EElectraTextureSamplePixelEncoding::Native;
 			break;
+		}
 		case HapTextureFormat_RGBA_BPTC_UNORM:
 		case HapTextureFormat_RGB_BPTC_UNSIGNED_FLOAT:
 		case HapTextureFormat_RGB_BPTC_SIGNED_FLOAT:
 		default:
-			Format = EElectraDecoderPlatformPixelFormat::INVALID;
-			Encoding = EElectraDecoderPlatformPixelEncoding::Native;
+		{
+			Format = EPixelFormat::PF_Unknown;
+			Encoding = EElectraTextureSamplePixelEncoding::Native;
 			break;
+		}
 	}
-	return Format != EElectraDecoderPlatformPixelFormat::INVALID;
+	return Format != EPixelFormat::PF_Unknown;
 }
 
 static uint32 GetImageBufferPitch(HapTextureFormat HapFmt, uint32 Width)
@@ -643,12 +635,8 @@ IElectraDecoder::EDecoderError FVideoDecoderHAPElectra::DecodeAccessUnit(const F
 		int32 PlatformDeviceVersion = 0;
 		bool bUseGPUBuffers = false;
 #if ELECTRA_MEDIAGPUBUFFER_DX12
-		auto PinnedResourceDelegate = ResourceDelegate.Pin();
-		if (PinnedResourceDelegate.IsValid())
-		{
-			PinnedResourceDelegate->GetD3DDevice(&PlatformDevice, &PlatformDeviceVersion);
-			bUseGPUBuffers = (PlatformDevice && PlatformDeviceVersion >= 12000);
-		}
+		FElectraDecodersPlatformResources::GetD3DDeviceAndVersion(&PlatformDevice, &PlatformDeviceVersion);
+		bUseGPUBuffers = (PlatformDevice && PlatformDeviceVersion >= 12000);
 #endif
 
 		TSharedPtr<FVideoDecoderOutputHAPElectra, ESPMode::ThreadSafe> NewOutput = MakeShared<FVideoDecoderOutputHAPElectra>();
@@ -677,7 +665,7 @@ IElectraDecoder::EDecoderError FVideoDecoderHAPElectra::DecodeAccessUnit(const F
 		{
 			auto& BufferInfo = NewOutput->Buffer[BufIdx];
 
-			uint8* BufferAddr;
+			uint8* BufferAddr = nullptr;
 			uint32 BufferPitch = 0;
 			uint32 ResourcePitch = 0;
 			uint32 BlockSizeX = InstanceBufferData[BufIdx].AllocBlockSize ? 4 : 1;
@@ -689,6 +677,8 @@ IElectraDecoder::EDecoderError FVideoDecoderHAPElectra::DecodeAccessUnit(const F
 			if (bUseGPUBuffers)
 			{
 				TRefCountPtr D3D12Device(static_cast<ID3D12Device*>(PlatformDevice));
+				HRESULT HResult;
+				FString HResultMsg;
 
 				// Create the resource pool as needed...
 				if (!InstanceBufferData[BufIdx].D3D12ResourcePool.IsValid())
@@ -700,31 +690,37 @@ IElectraDecoder::EDecoderError FVideoDecoderHAPElectra::DecodeAccessUnit(const F
 				// Create a tasksync instance so we can have our own async jobs run in consecutive order
 				if (!TaskSync.IsValid())
 				{
-					TaskSync = PinnedResourceDelegate->CreateAsyncConsecutiveTaskSync();
+					TaskSync = FElectraDecodersPlatformResources::CreateAsyncConsecutiveTaskSync();
 				}
 
-				InstanceBufferData[BufIdx].D3D12ResourcePool->AllocateOutputDataAsBuffer(BufferInfo.GPUBuffer, ResourcePitch);
-
-				// Make the decoder write to a cached, temp buffer (otherwise performance is quite bad)
-				TempBuffer = MakeShared<TArray<uint8>, ESPMode::ThreadSafe>();
-				if (!TempBuffer.IsValid())
+				if (InstanceBufferData[BufIdx].D3D12ResourcePool->AllocateOutputDataAsBuffer(HResult, HResultMsg, BufferInfo.GPUBuffer, ResourcePitch))
 				{
-					PostError(Result, TEXT("Could not allocate HAP decoder output buffer"), ERRCODE_INTERNAL_FAILED_TO_DECODE_INPUT);
+					// Make the decoder write to a cached, temp buffer (otherwise performance is quite bad)
+					TempBuffer = MakeShared<TArray<uint8>, ESPMode::ThreadSafe>();
+					if (!TempBuffer.IsValid())
+					{
+						PostError(Result, TEXT("Could not allocate HAP decoder output buffer"), ERRCODE_INTERNAL_FAILED_TO_DECODE_INPUT);
+						return IElectraDecoder::EDecoderError::Error;
+					}
+					TempBuffer->AddUninitialized(InstanceBufferData[BufIdx].AllocSize);
+					BufferAddr = TempBuffer->GetData();
+					if (BufferAddr == nullptr)
+					{
+						PostError(Result, TEXT("Could not allocate HAP decoder output buffer"), ERRCODE_INTERNAL_FAILED_TO_DECODE_INPUT);
+						return IElectraDecoder::EDecoderError::Error;
+					}
+					BufferPitch = (DecodedWidth / BlockSizeX) * BlockBytes;
+				}
+				else
+				{
+					PostError(Result, FString::Printf(TEXT("Could not allocate D3D12 buffer (%s)"), *HResultMsg), ERRCODE_INTERNAL_FAILED_TO_DECODE_INPUT);
 					return IElectraDecoder::EDecoderError::Error;
 				}
-				TempBuffer->AddUninitialized(InstanceBufferData[BufIdx].AllocSize);
-				BufferAddr = TempBuffer->GetData();
-				if (BufferAddr == nullptr)
-				{
-					PostError(Result, TEXT("Could not allocate HAP decoder output buffer"), ERRCODE_INTERNAL_FAILED_TO_DECODE_INPUT);
-					return IElectraDecoder::EDecoderError::Error;
-				}
-				BufferPitch = (DecodedWidth / BlockSizeX) * BlockBytes;
 			}
 			else
 #endif
 			{
-				BufferInfo.Buffer = MakeShared<TArray<uint8>, ESPMode::ThreadSafe>();
+				BufferInfo.Buffer = MakeShared<TArray64<uint8>, ESPMode::ThreadSafe>();
 				BufferInfo.Buffer->AddUninitialized(InstanceBufferData[BufIdx].AllocSize);
 				BufferAddr = BufferInfo.Buffer->GetData();
 				if (BufferAddr == nullptr)
@@ -745,7 +741,7 @@ IElectraDecoder::EDecoderError FVideoDecoderHAPElectra::DecodeAccessUnit(const F
 			{
 				if (Result == HapResult_No_Error)
 				{
-					if (PinnedResourceDelegate->RunCodeAsync([BufferResource = BufferInfo.GPUBuffer.Resource, BufferFence = BufferInfo.GPUBuffer.Fence, BufferFenceValue = BufferInfo.GPUBuffer.FenceValue, ResourcePitch, BufferAddr, BufferPitch, DecodedPitch = DecodedHeight / BlockSizeY, TempBuffer]()
+					if (FElectraDecodersPlatformResources::RunCodeAsync([BufferResource = BufferInfo.GPUBuffer.Resource, BufferFence = BufferInfo.GPUBuffer.Fence, BufferFenceValue = BufferInfo.GPUBuffer.FenceValue, ResourcePitch, BufferAddr, BufferPitch, DecodedPitch = DecodedHeight / BlockSizeY, TempBuffer]()
 						{
 							uint8* DX12BufferAddr;
 							HRESULT Res = BufferResource->Map(0, nullptr, (void**)&DX12BufferAddr);
@@ -756,7 +752,7 @@ IElectraDecoder::EDecoderError FVideoDecoderHAPElectra::DecodeAccessUnit(const F
 							BufferResource->Unmap(0, nullptr);
 
 							BufferFence->Signal(BufferFenceValue);
-						}, TaskSync.Get()))
+						}, TaskSync))
 					{
 						// note: we share one task sync for all buffers -> this will lead any external task to be executed after ALL tasks we trigger have been done (aka: after the "last" buffer is ready)
 						NewOutput->Buffer_TaskSync = TaskSync;

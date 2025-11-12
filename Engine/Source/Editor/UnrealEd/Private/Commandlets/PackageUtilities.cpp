@@ -252,7 +252,7 @@ bool NormalizePackageNames( TArray<FString> PackageNames, TArray<FString>& Packa
 			{
 				PackageName = PackagePathNames[PackageIndex];
 			}
-			UPackage* ExistingPackage = FindObject<UPackage>(NULL, *PackageName, true);
+			UPackage* ExistingPackage = FindObject<UPackage>(NULL, *PackageName, EFindObjectFlags::ExactClass);
 			if ( ExistingPackage != NULL )
 			{
 				// skip resetting loaders on default materials since they are expected to be post-loaded at that point
@@ -788,7 +788,7 @@ int32 ULoadPackageCommandlet::Main( const FString& Params )
 		FString PackageName = PackagePath.GetPackageName();
 		if (!PackageName.IsEmpty())
 		{
-			UPackage* Package = FindObject<UPackage>(nullptr, *PackageName, true);
+			UPackage* Package = FindObject<UPackage>(nullptr, *PackageName, EFindObjectFlags::ExactClass);
 			if (Package != NULL && !bLoadAllPackages)
 			{
 				ResetLoaders(Package);
@@ -1601,7 +1601,7 @@ int32 UPkgInfoCommandlet::Main( const FString& Params )
 			FString PackageName;
 			if (FPackageName::TryConvertFilenameToLongPackageName(Filename, PackageName))
 			{
-				UPackage* ExistingPackage = FindObject<UPackage>(nullptr, *PackageName, true);
+				UPackage* ExistingPackage = FindObject<UPackage>(nullptr, *PackageName, EFindObjectFlags::ExactClass);
 				if (ExistingPackage != nullptr)
 				{
 					ResetLoaders(ExistingPackage);
@@ -1877,10 +1877,7 @@ struct CompressAnimationsFunctor
 				continue;
 			}
 
-			if (Skeleton->HasAnyFlags(RF_NeedLoad))
-			{
-				Skeleton->GetLinker()->Preload(Skeleton);
-			}
+			Skeleton->ConditionalPreload();
 
 			float HighestRatio = 0.f;
 #if 0 // @todoanim: not sure why we need this here

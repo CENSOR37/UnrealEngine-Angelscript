@@ -4,6 +4,8 @@
 #include "UObject/GarbageCollectionSchema.h"
 #include "UObject/UnrealType.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(GarbageCollectionTesting)
+
 /*
 	TODO additional features for a future changeset:
 	- gc.GenerateReachabilityStressData should have extra arg
@@ -84,8 +86,3 @@ void UnlinkReachabilityStressData(TArray<UObjectReachabilityStressData*>& Data)
 		RootData->RemoveFromRoot();
 	}
 }
-
-IMPLEMENT_CORE_INTRINSIC_CLASS(UObjectReachabilityStressData, UObject,
-	{
-		UE::GC::DeclareIntrinsicMembers(Class, { UE_GC_MEMBER(UObjectReachabilityStressData, Children) });
-	});

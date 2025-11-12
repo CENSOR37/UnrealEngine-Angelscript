@@ -39,7 +39,7 @@ struct FWindowsPlatformTLS
 	 *
 	 * @return The thread identifier.
 	 */
-	static FORCEINLINE uint32 GetCurrentThreadId(void)
+	static UE_FORCEINLINE_HINT uint32 GetCurrentThreadId(void)
 	{
 		return Windows::GetCurrentThreadId();
 	}
@@ -52,7 +52,7 @@ struct FWindowsPlatformTLS
 #if WITH_EDITOR
 	CORE_API static uint32 AllocTlsSlot();
 #else
-	FORCEINLINE static uint32 AllocTlsSlot()
+	UE_FORCEINLINE_HINT static uint32 AllocTlsSlot()
 	{
 		return Windows::TlsAlloc();
 }
@@ -67,7 +67,7 @@ struct FWindowsPlatformTLS
 #if WITH_EDITOR
 	CORE_API static void FreeTlsSlot(uint32 SlotIndex);
 #else
-	FORCEINLINE static void FreeTlsSlot(uint32 SlotIndex)
+	UE_FORCEINLINE_HINT static void FreeTlsSlot(uint32 SlotIndex)
 	{
 		Windows::TlsFree(SlotIndex);
 	}
@@ -79,7 +79,7 @@ struct FWindowsPlatformTLS
 	 * @param SlotIndex the TLS index to store it in.
 	 * @param Value the value to store in the slot.
 	 */
-	static FORCEINLINE void SetTlsValue(uint32 SlotIndex, void* Value)
+	static inline void SetTlsValue(uint32 SlotIndex, void* Value)
 	{
 #if WITH_EDITOR
 		using namespace WindowsPlatformTLS_Private;
@@ -103,7 +103,7 @@ struct FWindowsPlatformTLS
 	 * @param SlotIndex The index of the slot to read.
 	 * @return The value stored in the slot.
 	 */
-	static FORCEINLINE void* GetTlsValue(uint32 SlotIndex)
+	static inline void* GetTlsValue(uint32 SlotIndex)
 	{
 #if WITH_EDITOR
 		using namespace WindowsPlatformTLS_Private;

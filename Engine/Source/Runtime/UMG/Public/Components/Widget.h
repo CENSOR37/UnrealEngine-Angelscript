@@ -42,6 +42,7 @@ class UPanelSlot;
 class UPropertyBinding;
 class UUserWidget;
 struct FDynamicPropertyPath;
+struct FNavigationMethod;
 enum class ECheckBoxState : uint8;
 
 namespace UMWidget
@@ -396,6 +397,11 @@ protected:
 	bool bWidgetStateInitialized : 1;
 
 public:
+	/** True if the SWidget should be Wrapped in a Component */
+	UPROPERTY(Transient)
+	uint8 bWrappedByComponent : 1;
+
+public:
 #if WITH_EDITORONLY_DATA
 	/** Stores the design time flag setting if the widget is hidden inside the designer */
 	UPROPERTY()
@@ -744,6 +750,12 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Widget")
 	UMG_API void SetNavigationRuleCustomBoundary(EUINavigation Direction, FCustomWidgetNavigationDelegate InCustomDelegate);
 
+	/**
+	 *	Sets the widget navigation method for this widget hierarchy. This can only be called on widgets that are in a widget tree. 
+	 *	@param NavigationMethodStruct. Must be the StaticStruct of type FNavigationMethod
+	 */
+	UMG_API void SetNavigationMethod(const TInstancedStruct<FNavigationMethod>& NavigationMethod);
+
 	/** Gets the parent widget */
 	UFUNCTION(BlueprintCallable, Category="Widget")
 	UMG_API class UPanelWidget* GetParent() const;
@@ -833,8 +845,12 @@ private:
 
 public:
 
-	/** Gets the last created widget does not recreate the gc container for the widget if one is needed. */
+	/** Gets the last created widget from RebuildWidget does not recreate the gc container for the widget if one is needed. */
 	UMG_API TSharedPtr<SWidget> GetCachedWidget() const;
+
+	/** Gets the last created widget from RebuildDesignWidget does not recreate the gc container for the widget if one is needed. */
+	UMG_API TSharedPtr<SWidget> GetCachedWrappedWidget() const;
+
 
 	/** Gets the last created widget does not recreate the gc container for the widget if one is needed. */
 	UMG_API bool IsConstructed() const;
@@ -922,7 +938,7 @@ public:
 
 #if WITH_EDITOR
 	/** Returns if the widget is currently being displayed in the designer, it may want to display different data. */
-	FORCEINLINE bool IsDesignTime() const
+	inline bool IsDesignTime() const
 	{
 		return HasAnyDesignerFlags(EWidgetDesignFlags::Designing);
 	}
@@ -931,18 +947,18 @@ public:
 	UMG_API virtual void SetDesignerFlags(EWidgetDesignFlags NewFlags);
 
 	/** Gets the designer flags currently set on the widget. */
-	FORCEINLINE EWidgetDesignFlags GetDesignerFlags() const
+	inline EWidgetDesignFlags GetDesignerFlags() const
 	{
 		return static_cast<EWidgetDesignFlags>(DesignerFlags);
 	}
 
 	/** Tests if any of the flags exist on this widget. */
-	FORCEINLINE bool HasAnyDesignerFlags(EWidgetDesignFlags FlagsToCheck) const
+	inline bool HasAnyDesignerFlags(EWidgetDesignFlags FlagsToCheck) const
 	{
 		return EnumHasAnyFlags(GetDesignerFlags(), FlagsToCheck);
 	}
 	
-	FORCEINLINE bool IsPreviewTime() const 
+	inline bool IsPreviewTime() const 
 	{
 		return HasAnyDesignerFlags(EWidgetDesignFlags::Previewing);
 	}
@@ -972,8 +988,8 @@ public:
 	/** Mark this object as modified, also mark the slot as modified. */
 	UMG_API virtual bool Modify(bool bAlwaysMarkDirty = true) override;
 #else
-	FORCEINLINE bool IsDesignTime() const { return false; }
-	FORCEINLINE bool IsPreviewTime() const { return false; }
+	inline bool IsDesignTime() const { return false; }
+	inline bool IsPreviewTime() const { return false; }
 #endif
 	
 	/**
@@ -1011,18 +1027,18 @@ public:
 	UMG_API virtual void PreSave(FObjectPreSaveContext ObjectSaveContext) override;
 	//~ End UObject
 
-	FORCEINLINE bool CanSafelyRouteEvent()
+	inline bool CanSafelyRouteEvent()
 	{
 		return !IsDesignTime() && CanSafelyRouteCall();
 	}
 
-	FORCEINLINE bool CanSafelyRoutePaint()
+	inline bool CanSafelyRoutePaint()
 	{
 		return CanSafelyRouteCall();
 	}
 
 protected:
-	FORCEINLINE bool CanSafelyRouteCall() { return !(GIntraFrameDebuggingGameThread || IsUnreachable() || FUObjectThreadContext::Get().IsRoutingPostLoad); }
+	inline bool CanSafelyRouteCall() { return !(GIntraFrameDebuggingGameThread || IsUnreachable() || FUObjectThreadContext::Get().IsRoutingPostLoad); }
 
 public:
 
@@ -1170,6 +1186,9 @@ protected:
 	/** The underlying SWidget. */
 	TWeakPtr<SWidget> MyWidget;
 
+	/** The underlying SWidget for the Component wrapper widget. */
+	TWeakPtr<SWidget> ComponentWrapperWidget;
+	
 	/** The underlying SWidget contained in a SObjectWidget */
 	TWeakPtr<SObjectWidget> MyGCWidget;
 
@@ -1213,7 +1232,7 @@ private:
 	bool bRoutedSynchronizeProperties;
 
 #else
-	FORCEINLINE void VerifySynchronizeProperties() { }
+	inline void VerifySynchronizeProperties() { }
 #endif
 
 private:

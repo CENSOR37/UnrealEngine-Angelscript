@@ -122,7 +122,7 @@ namespace Gauntlet
 
 			if (AppConfig == null)
 			{
-				Log.Warning("{Platform} expects an non-null AppConfig value to reliably determine which artifact path to clear! Skipping clean", Platform);
+				Log.Info("{Platform} expects an non-null AppConfig value to reliably determine which artifact path to clear! Skipping clean of build's saved folder", Platform);
 				return;
 			}
 
@@ -438,7 +438,9 @@ namespace Gauntlet
 				// -abslog makes sure Unreal dynamically update the log window when using -log
 				if (!CommandUtils.IsBuildMachine && (!string.IsNullOrEmpty(LogFile) || AppConfig.CommandLine.Contains("-log")))
 				{
-					string LogFolder = string.IsNullOrEmpty(LogFile) ? Path.Combine(Device.LocalCachePath, "Logs") : Path.GetDirectoryName(LogFile);
+					string LogFolder = string.IsNullOrEmpty(LogFile) ?
+						(string.IsNullOrEmpty(UserDir) ? Path.Combine(Device.LocalCachePath, "Logs") : Path.Combine(UserDir, "Saved", "Logs")) :
+						Path.GetDirectoryName(LogFile);
 
 					if (!Directory.Exists(LogFolder))
 					{

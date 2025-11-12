@@ -52,7 +52,7 @@ struct FMaterialsWithDirtyUsageFlags
 	 * Determine if this annotation is the default
 	 * @return true is this is a default annotation
 	 */
-	FORCEINLINE bool IsDefault()
+	inline bool IsDefault()
 	{
 		return MaterialFlagsThatHaveChanged == DefaultAnnotation.MaterialFlagsThatHaveChanged;
 	}
@@ -729,9 +729,6 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = Usage)
 	uint8 bUsedWithGeometryCache : 1;
 	
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = Usage)
-	uint8 bUsedWithMaterialCache : 1;
-
 	/** 
 	 * Indicates that the material and its instances can be used with static lighting
 	 * This will result in the shaders required to support static lighting being compiled which will increase shader compile time and memory usage.
@@ -778,7 +775,7 @@ public:
 	 * Indicates that the material do not use the material physically based refraction (e.g. IOR from reflectivity F0), but overrides it for artistic purposes.
 	 */
 	 UPROPERTY()
-	uint8 bRootNodeOverridesDefaultDistortion : 1;
+	uint8 bRootNodeOverridesDefaultDistortion_DEPRECATED : 1;
 
 	/** 
 	 * Indicates that the material and its instances can be used with clothing
@@ -821,6 +818,13 @@ public:
 	 */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = Usage)
 	uint32 bUsedWithNanite : 1;
+
+	/**
+	 * Indicates that the material and its instances can be used with Nanite voxel meshes.
+	 * This will result in the shaders required to support Nanite voxels being compiled which will increase shader compile time and memory usage.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = Usage)
+	uint8 bUsedWithVoxels : 1;
 
 	/** 
 	 * Indicates that the material and its instances with volumetric cloud. Without that flag, it can only be used on volumetric fog.
@@ -1114,7 +1118,7 @@ public:
 	UPROPERTY(EditAnywhere, Category=Refraction)
 	TEnumAsByte<ERefractionMode> RefractionMethod;
 
-	/** Controls whether refraction takes into account the material surface coverage, or not. */
+	/** Controls whether refraction takes into account the material surface coverage, or not. This is only for when substrate FrontMaterial is plugged in, not legacy root node material for the sake of compatibility. */
 	UPROPERTY(EditAnywhere, Category=Refraction)
 	TEnumAsByte<ERefractionCoverageMode> RefractionCoverageMode;
 
@@ -1202,6 +1206,9 @@ private:
 	/** Flag used to guarantee that the RT is finished using various resources in this UMaterial before cleanup. */
 	FThreadSafeBool ReleasedByRT;
 
+	/** This instance is caching uniform expressions (the render thread hasn't canceled its creation). */
+	mutable bool bCachingUniformExpressions = false;
+
 #if WITH_EDITORONLY_DATA
 	UPROPERTY()
 	bool bSavedCachedExpressionData_DEPRECATED;
@@ -1233,15 +1240,16 @@ public:
 	ENGINE_API virtual UPhysicalMaterialMask* GetPhysicalMaterialMask() const override;
 	ENGINE_API virtual UPhysicalMaterial* GetPhysicalMaterialFromMap(int32 Index) const override;
 	ENGINE_API virtual UMaterialInterface* GetNaniteOverride(TMicRecursionGuard RecursionGuard = TMicRecursionGuard()) const override;
-	ENGINE_API virtual void GetUsedTextures(TArray<UTexture*>& OutTextures, EMaterialQualityLevel::Type QualityLevel, bool bAllQualityLevels, ERHIFeatureLevel::Type FeatureLevel, bool bAllFeatureLevels) const override;
-	ENGINE_API virtual void GetUsedTexturesAndIndices(TArray<UTexture*>& OutTextures, TArray< TArray<int32> >& OutIndices, EMaterialQualityLevel::Type QualityLevel, ERHIFeatureLevel::Type FeatureLevel) const override;
+	ENGINE_API virtual void GetUsedTextures(TArray<UTexture*>& OutTextures, TOptional<EMaterialQualityLevel::Type> InSpecificQualityLevel = TOptional<EMaterialQualityLevel::Type>(), TOptional<EShaderPlatform> InSpecificShaderPlatform = TOptional<EShaderPlatform>()) const override;
+	ENGINE_API virtual void GetUsedTexturesAndIndices(TArray<UTexture*>& OutTextures, TArray< TArray<int32> >& OutIndices, EMaterialQualityLevel::Type QualityLevel, EShaderPlatform InShaderPlatform) const override;
 	ENGINE_API virtual void OverrideTexture(const UTexture* InTextureToOverride, UTexture* OverrideTexture, ERHIFeatureLevel::Type InFeatureLevel) override;
-	ENGINE_API virtual void OverrideNumericParameterDefault(EMaterialParameterType Type, const FHashedMaterialParameterInfo& ParameterInfo, const UE::Shader::FValue& Value, bool bOverride, ERHIFeatureLevel::Type FeatureLevel) override;
+	ENGINE_API virtual void SetNumericParameterDefault(EMaterialParameterType Type, const FHashedMaterialParameterInfo& ParameterInfo, const UE::Shader::FValue& Value, EShaderPlatform InShaderPlatform) override;
+	ENGINE_API virtual void ClearNumericParameterDefault(EMaterialParameterType Type, const FHashedMaterialParameterInfo& ParameterInfo, EShaderPlatform InShaderPlatform) override;
 	ENGINE_API virtual bool CheckMaterialUsage(const EMaterialUsage Usage) override;
 	ENGINE_API virtual bool CheckMaterialUsage_Concurrent(const EMaterialUsage Usage) const override;
 	ENGINE_API virtual FMaterialResource* AllocateResource();
-	ENGINE_API virtual FMaterialResource* GetMaterialResource(ERHIFeatureLevel::Type InFeatureLevel, EMaterialQualityLevel::Type QualityLevel = EMaterialQualityLevel::Num) override;
-	ENGINE_API virtual const FMaterialResource* GetMaterialResource(ERHIFeatureLevel::Type InFeatureLevel, EMaterialQualityLevel::Type QualityLevel = EMaterialQualityLevel::Num) const override;
+	ENGINE_API virtual FMaterialResource* GetMaterialResource(EShaderPlatform InShaderPlatform, EMaterialQualityLevel::Type QualityLevel = EMaterialQualityLevel::Num) override;
+	ENGINE_API virtual const FMaterialResource* GetMaterialResource(EShaderPlatform InShaderPlatform, EMaterialQualityLevel::Type QualityLevel = EMaterialQualityLevel::Num) const override;
 	ENGINE_API virtual bool GetMaterialLayers(FMaterialLayersFunctions& OutLayers, TMicRecursionGuard RecursionGuard = TMicRecursionGuard()) const override;
 	ENGINE_API virtual bool UpdateLightmassTextureTracking() override;
 #if WITH_EDITOR
@@ -1270,6 +1278,7 @@ public:
 	ENGINE_API virtual bool IsPostProcessMaterial() const;
 	ENGINE_API bool IsPostProcessMaterialOutputingAlpha() const;
 	ENGINE_API virtual USubsurfaceProfile* GetSubsurfaceProfile_Internal() const override;
+	ENGINE_API virtual USubsurfaceProfile* GetSubsurfaceProfileRoot_Internal() const override;
 	ENGINE_API virtual uint32 NumSubsurfaceProfileRoot_Internal() const override;
 	ENGINE_API virtual USubsurfaceProfile* GetSubsurfaceProfileRoot_Internal(uint32 Index) const override;
 	ENGINE_API virtual USubsurfaceProfile* GetSubsurfaceProfileOverride_Internal() const override;
@@ -1292,6 +1301,8 @@ public:
 	ENGINE_API virtual bool HasSubstrateRoughnessTracking() const override;
 	ENGINE_API virtual bool IsCompatibleWithLumenCardSharing() const override;
 
+	ENGINE_API bool IsMobileSeparateTranslucencyEnabled() const;
+
 	ENGINE_API virtual FGraphEventArray PrecachePSOs(const FPSOPrecacheVertexFactoryDataList& VertexFactoryDataList, const FPSOPrecacheParams& PreCacheParams, EPSOPrecachePriority Priority, TArray<FMaterialPSOPrecacheRequestID>& OutMaterialPSORequestIDs) override;
 
 	ENGINE_API void SetShadingModel(EMaterialShadingModel NewModel);
@@ -1302,8 +1313,6 @@ public:
 #if WITH_EDITORONLY_DATA
 	/** Return true if the material support shading model override */
 	ENGINE_API bool SupportsShadingModelOverride() const;
-
-	ENGINE_API virtual void SyncLayersRuntimeGraphCache(FMaterialLayersFunctions* OverrideLayers) override;
 #endif
 
 #if WITH_EDITOR
@@ -1393,8 +1402,11 @@ public:
 	/** Checks to see if the Usage flag has an annotation marking it as needing to be saved */
 	ENGINE_API bool IsUsageFlagDirty(EMaterialUsage Usage);
 	
-	/** Useful to customize rendering if that case (e.g. hide the object) */
+	UE_DEPRECATED(5.7, "Please use IsCompilingOrHadCompileError with EShaderPlatform argument and not ERHIFeatureLevel::Type")
 	ENGINE_API bool IsCompilingOrHadCompileError(ERHIFeatureLevel::Type InFeatureLevel);
+
+	/** Useful to customize rendering if that case (e.g. hide the object) */
+	ENGINE_API bool IsCompilingOrHadCompileError(EShaderPlatform InShaderPlatform);
 
 #if WITH_EDITORONLY_DATA
 	ENGINE_API TConstArrayView<TObjectPtr<UMaterialExpression>> GetExpressions() const;
@@ -1418,6 +1430,9 @@ public:
 	ENGINE_API bool SetStaticSwitchParameterValueEditorOnly(FName ParameterName, bool OutValue, FGuid OutExpressionGuid);
 #endif // WITH_EDITOR
 
+	/** Tracking of in-flight uniform expression cache update operations for the DefaultMaterialInstance, for thread safety destroying the resource. */
+	void StartCacheUniformExpressions() const;
+	void FinishCacheUniformExpressions() const;
 
 #if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
 	/**
@@ -2069,12 +2084,6 @@ private:
 #if WITH_EDITORONLY_DATA
 	UPROPERTY()
 	TArray<TObjectPtr<class UMaterialExpressionComment>> EditorComments_DEPRECATED;
-
-	// UPROPERTY()
-	// TObjectPtr<class UMaterialExpression> ExpressionExecBegin_DEPRECATED; // maxtodo
-	
-	// UPROPERTY()
-	// TObjectPtr<class UMaterialExpression> ExpressionExecEnd_DEPRECATED; // // maxtodo
 
 	UPROPERTY()
 	TArray<TObjectPtr<class UMaterialExpression>> Expressions_DEPRECATED;

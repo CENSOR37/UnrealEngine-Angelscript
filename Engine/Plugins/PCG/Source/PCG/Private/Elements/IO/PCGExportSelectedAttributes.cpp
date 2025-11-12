@@ -4,23 +4,27 @@
 
 #include "Data/PCGBasePointData.h"
 #include "Data/PCGSplineData.h"
+#include "Helpers/IO/PCGJsonHelpers.h"
 #include "Metadata/PCGMetadata.h"
 #include "Metadata/PCGMetadataAttributeTraits.h"
 #include "Metadata/Accessors/PCGAttributeAccessorHelpers.h"
 #include "Utils/PCGLogErrors.h"
 
 #include "DesktopPlatformModule.h"
+#include "IDesktopPlatform.h"
+#include "Data/PCGSplineStruct.h"
 #include "HAL/FileManager.h"
 #include "HAL/FileManagerGeneric.h"
+#include "Misc/FileHelper.h"
+#include "Serialization/JsonSerializer.h"
+#include "Serialization/JsonWriter.h"
+#include "Helpers/IO/PCGIOHelpers.h"
 
 #if WITH_EDITOR
 #include "IContentBrowserSingleton.h"
 #endif // WITH_EDITOR
-#include "IDesktopPlatform.h"
-#include "Data/PCGSplineStruct.h"
-#include "Misc/FileHelper.h"
-#include "Serialization/JsonSerializer.h"
-#include "Serialization/JsonWriter.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(PCGExportSelectedAttributes)
 
 #define LOCTEXT_NAMESPACE "PCGExportSelectedAttributesElement"
 
@@ -37,24 +41,6 @@ namespace PCGExportSelectedAttributes
 	namespace Constants
 	{
 		static constexpr int32 DefaultInlineSourceCount = 16;
-
-		struct FCustomExportVersion
-		{
-			enum Type
-			{
-				InitialVersion = 0,
-
-				// New versions can be added above this line
-				VersionPlusOne,
-				LatestVersion = VersionPlusOne - 1
-			};
-
-			static FName GetFriendlyName() { return FName(TEXT("Initial Version")); }
-			const static FGuid GUID;
-		};
-
-		const FGuid FCustomExportVersion::GUID = FGuid(0x04E74488, 0x4BAC8717, 0xBBB18694, 0x39F8F3CE);
-		FCustomVersionRegistration GRegisterPCGExportSelectedAttributesCustomVersion(FCustomExportVersion::GUID, FCustomExportVersion::LatestVersion, TEXT("PCGExportSelectedAttributes"));
 	}
 
 	namespace Helpers
@@ -97,27 +83,6 @@ namespace PCGExportSelectedAttributes
 			}
 		}
 
-		template <typename T>
-		bool GetAttributeValues(const FAccessorData& Data, TArray<T>& OutValues, EPCGAttributeAccessorFlags Flags, const FPCGContext* Context)
-		{
-			if constexpr (std::is_trivially_copyable_v<T>)
-			{
-				OutValues.SetNumUninitialized(Data.Keys->GetNum());
-			}
-			else
-			{
-				OutValues.SetNum(Data.Keys->GetNum());
-			}
-
-			if (!Data.Accessor->GetRange<T>(OutValues, 0, *Data.Keys, Flags))
-			{
-				PCGLog::Metadata::LogFailToGetAttributeError(Data.Selector, Context);
-				return false;
-			}
-
-			return true;
-		}
-
 		namespace String
 		{
 			FString MergeFileName(const FString& Path, const FString& File, const FString& Ext)
@@ -133,78 +98,6 @@ namespace PCGExportSelectedAttributes
 			void ToPrecisionString(const double Value, const int32 Precision, FString& OutString)
 			{
 				OutString = FString::SanitizeFloat(Value, Precision);
-			}
-		}
-
-		namespace Json
-		{
-			TSharedPtr<FJsonObject> CreateJsonHeaderObject(const bool bAddCustomDataVersion = false, const int32 CustomDataVersion = 0)
-			{
-				TSharedPtr<FJsonObject> JsonHeaderObject = MakeShared<FJsonObject>();
-				JsonHeaderObject->SetNumberField(LOCTEXT("JsonFieldExportVersionNumber", "Export Version").ToString(), Constants::FCustomExportVersion::LatestVersion);
-
-				if (bAddCustomDataVersion)
-				{
-					JsonHeaderObject->SetNumberField(LOCTEXT("JsonFieldCustomVersionNumber", "Custom Data Version").ToString(), CustomDataVersion);
-				}
-
-				return JsonHeaderObject;
-			}
-
-			TSharedPtr<FJsonValueArray> ToJsonArray(const TConstArrayView<double> ArrayView)
-			{
-				TArray<TSharedPtr<FJsonValue>> JsonArray;
-				for (double Value : ArrayView)
-				{
-					JsonArray.Emplace(MakeShared<FJsonValueNumber>(Value));
-				}
-
-				return MakeShared<FJsonValueArray>(JsonArray);
-			}
-
-			// The order matters here in the JsonObject construction.
-			template <typename T>
-			TSharedPtr<FJsonValue> ConvertFloatingPointTypeToJson(const T& Value)
-			{
-				using U = std::remove_cv_t<T>;
-				static_assert(PCG::Private::MetadataTraits<U>::IsFloatingPoint, "Helper is only designed to break floating point compound components.");
-
-				if constexpr (std::is_same_v<U, float> || std::is_same_v<U, double>)
-				{
-					return MakeShared<FJsonValueNumber>(Value);
-				}
-				else if constexpr (std::is_same_v<U, FVector2D>)
-				{
-					return ToJsonArray({Value.X, Value.Y});
-				}
-				else if constexpr (std::is_same_v<U, FVector>)
-				{
-					return ToJsonArray({Value.X, Value.Y, Value.Z});
-				}
-				else if constexpr (std::is_same_v<U, FVector4> || std::is_same_v<U, FQuat>)
-				{
-					return ToJsonArray({Value.X, Value.Y, Value.Z, Value.W});
-				}
-				else if constexpr (std::is_same_v<U, FTransform>)
-				{
-					TSharedPtr<FJsonObject> JsonTransformObject = MakeShared<FJsonObject>();
-					JsonTransformObject->SetArrayField(
-						LOCTEXT("JsonFieldTranslation", "Translation").ToString(),
-						ConvertFloatingPointTypeToJson(Value.GetTranslation())->AsArray());
-					JsonTransformObject->SetArrayField(
-						LOCTEXT("JsonFieldRotation", "Rotation").ToString(),
-						ConvertFloatingPointTypeToJson(Value.GetRotation())->AsArray());
-					JsonTransformObject->SetArrayField(
-						LOCTEXT("JsonFieldScale", "Scale").ToString(),
-						ConvertFloatingPointTypeToJson(Value.GetScale3D())->AsArray());
-
-					return MakeShared<FJsonValueObject>(JsonTransformObject);
-				}
-				else //if constexpr (std::is_same_v<U, FRotator>)
-				{
-					static_assert(std::is_same_v<U, FRotator>, "Unsupported type");
-					return ToJsonArray({Value.Pitch, Value.Yaw, Value.Roll});
-				}
 			}
 		}
 	}
@@ -293,6 +186,7 @@ bool FPCGExportSelectedAttributesElement::ExecuteInternal(FPCGContext* Context) 
 	FArchive* Archive = nullptr;
 	TSharedPtr<FJsonObject> RootJsonObject = nullptr;
 
+	using namespace PCG::IO::Constants::Attribute;
 	// Initialize the serialization object needed.
 	if (Settings->Format == EPCGExportAttributesFormat::Binary)
 	{
@@ -305,7 +199,6 @@ bool FPCGExportSelectedAttributesElement::ExecuteInternal(FPCGContext* Context) 
 		}
 
 		// Set up the custom export version
-		using namespace Constants;
 		Archive->SetCustomVersion(FCustomExportVersion::GUID, FCustomExportVersion::LatestVersion, FCustomExportVersion::GetFriendlyName());
 
 		// Set up the user's custom data version
@@ -320,7 +213,8 @@ bool FPCGExportSelectedAttributesElement::ExecuteInternal(FPCGContext* Context) 
 		RootJsonObject = MakeShared<FJsonObject>();
 
 		// Set up the Json header to include custom versions
-		TSharedPtr<FJsonObject> JsonHeaderObject = Helpers::Json::CreateJsonHeaderObject(Settings->bAddCustomDataVersion, Settings->CustomVersion);
+		TSharedPtr<FJsonObject> JsonHeaderObject = MakeShared<FJsonObject>();
+		PCG::IO::Json::Helpers::AppendHeader(JsonHeaderObject, FCustomExportVersion::LatestVersion, Settings->bAddCustomDataVersion ? Settings->CustomVersion : -1);
 		RootJsonObject->SetObjectField(LOCTEXT("JsonHeaderField", "Header").ToString(), std::move(JsonHeaderObject));
 	}
 
@@ -395,7 +289,7 @@ bool FPCGExportSelectedAttributesElement::ExecuteInternal(FPCGContext* Context) 
 			PCGMetadataAttribute::CallbackWithRightType(Data.Accessor->GetUnderlyingType(), [Archive, &Data, Context]<typename T>(const T&)
 			{
 				TArray<T> Values;
-				if (Helpers::GetAttributeValues(Data, Values, EPCGAttributeAccessorFlags::StrictType, Context))
+				if (PCGAttributeAccessorHelpers::ExtractAllValues(Data.Accessor.Get(), Data.Keys.Get(), Values, EPCGAttributeAccessorFlags::StrictType))
 				{
 					*Archive << Values;
 				}
@@ -421,24 +315,24 @@ bool FPCGExportSelectedAttributesElement::ExecuteInternal(FPCGContext* Context) 
 
 			TArray<TSharedPtr<FJsonValue>>& SourceJsonValues = AllSourceJsonValues[SourceIndex].Get<1>();
 
-			PCGMetadataAttribute::CallbackWithRightType(Data.Accessor->GetUnderlyingType(), [&Data, &SourceJsonValues, Context]<typename T>(const T&)
+			PCGMetadataAttribute::CallbackWithRightType(Data.Accessor->GetUnderlyingType(), [&Data, &SourceJsonValues]<typename T>(const T&)
 			{
-				// For floating point values and containers (FVector, FRotator, FTransform, etc), use the Json numerical to maintain precision.
+				// For floating point values and containers (FVector, FRotator, FTransform, etc.), use the Json numerical to maintain precision.
 				if constexpr (PCG::Private::MetadataTraits<T>::IsFloatingPoint)
 				{
 					TArray<T> Values;
-					Helpers::GetAttributeValues(Data, Values, EPCGAttributeAccessorFlags::StrictType, Context);
+					PCGAttributeAccessorHelpers::ExtractAllValues(Data.Accessor.Get(), Data.Keys.Get(), Values, EPCGAttributeAccessorFlags::StrictType);
 
 					SourceJsonValues.Reserve(Values.Num());
 					Algo::Transform(Values, SourceJsonValues, [&Data](const T& Value)
 					{
-						return Helpers::Json::ConvertFloatingPointTypeToJson(Value);
+						return PCG::IO::Json::Helpers::ConvertFloatingPointType(Value);
 					});
 				}
 				else // For everything else, automatically broadcast it to string
 				{
 					TArray<FString> Values;
-					Helpers::GetAttributeValues(Data, Values, EPCGAttributeAccessorFlags::AllowBroadcast, Context);
+					PCGAttributeAccessorHelpers::ExtractAllValues(Data.Accessor.Get(), Data.Keys.Get(), Values, EPCGAttributeAccessorFlags::AllowBroadcast);
 
 					SourceJsonValues.Reserve(Values.Num());
 					Algo::Transform(Values, SourceJsonValues, [](const FString& Value)

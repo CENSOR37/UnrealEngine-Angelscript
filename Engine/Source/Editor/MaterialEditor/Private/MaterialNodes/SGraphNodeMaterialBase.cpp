@@ -302,7 +302,7 @@ void FPreviewElement::Draw_RenderThread(FRDGBuilder& GraphBuilder, const FDrawPa
 
 void SGraphNodeMaterialBase::Construct(const FArguments& InArgs, UMaterialGraphNode* InNode)
 {
-	this->TitleBorderMargin = FMargin(10.f, 5.f, 50.f, 3.f);
+	this->TitleBorderMargin = FMargin(10.f, 5.f, 10.f, 3.f);
 	this->GraphNode = InNode;
 	this->MaterialNode = InNode;
 
@@ -522,7 +522,7 @@ void SGraphNodeMaterialBase::CreateBelowPinControls(TSharedPtr<SVerticalBox> Mai
 			{		
 				if (UMaterial* MaterialForStats = SubstrateExpression->Material)
 				{
-					if (const FMaterialResource* MaterialResource = MaterialForStats->GetMaterialResource(GMaxRHIFeatureLevel))
+					if (const FMaterialResource* MaterialResource = MaterialForStats->GetMaterialResource(GMaxRHIShaderPlatform))
 					{
 						if (FMaterialShaderMap* ShaderMap = MaterialResource->GetGameThreadShaderMap())
 						{
@@ -548,55 +548,52 @@ void SGraphNodeMaterialBase::CreateBelowPinControls(TSharedPtr<SVerticalBox> Mai
 	}
 }
 
-void SGraphNodeMaterialBase::SetDefaultTitleAreaWidget(TSharedRef<SOverlay> DefaultTitleAreaWidget)
+TSharedRef<SWidget> SGraphNodeMaterialBase::CreateTitleRightWidget()
 {
-	if (!MaterialNode->MaterialExpression->bHidePreviewWindow)
+	if (MaterialNode->MaterialExpression->bHidePreviewWindow)
 	{
-		DefaultTitleAreaWidget->AddSlot()
-		.HAlign(HAlign_Right)
-		.VAlign(VAlign_Top)
-		.Padding(FMargin(5))
+		return SNullWidget::NullWidget;
+	}
+
+	return SNew(SHorizontalBox)
+	+ SHorizontalBox::Slot()
+	.AutoWidth()
+	[
+		SNew(SButton)
+		.ButtonStyle(FAppStyle::Get(), "HoverHintOnly")
+		.OnClicked(this, &SGraphNodeMaterialBase::OnTogglePreviewClicked)
+		.Cursor(EMouseCursor::Default)
 		[
 			SNew(SHorizontalBox)
-			+ SHorizontalBox::Slot()
-			.AutoWidth()
+			+SHorizontalBox::Slot()
+			.VAlign(VAlign_Center)
+			.HAlign(HAlign_Center)
 			[
-				SNew(SButton)
-				.ButtonStyle(FAppStyle::Get(), "HoverHintOnly")
-				.OnClicked(this, &SGraphNodeMaterialBase::OnTogglePreviewClicked)
-				.Cursor(EMouseCursor::Default)
-				[
-					SNew(SHorizontalBox)
-					+SHorizontalBox::Slot()
-					.VAlign(VAlign_Center)
-					.HAlign(HAlign_Center)
-					[
-						SNew(SImage)
-						.Image(FAppStyle::GetBrush(TEXT("Icons.Preview")))
-					]
-				]
+				SNew(SImage)
+				.ColorAndOpacity(FSlateColor::UseForeground())
+				.Image(FAppStyle::GetBrush(TEXT("Icons.Preview")))
 			]
-			+ SHorizontalBox::Slot()
-			.AutoWidth()
+		]
+	]
+	+ SHorizontalBox::Slot()
+	.AutoWidth()
+	[
+		SNew(SCheckBox)
+		.OnCheckStateChanged( this, &SGraphNodeMaterialBase::OnExpressionPreviewChanged )
+		.IsChecked( IsExpressionPreviewChecked() )
+		.Cursor(EMouseCursor::Default)
+		.Style(FAppStyle::Get(), "Graph.Node.AdvancedView")
+		[
+			SNew(SHorizontalBox)
+			+SHorizontalBox::Slot()
+			.VAlign(VAlign_Center)
+			.HAlign(HAlign_Center)
 			[
-				SNew(SCheckBox)
-				.OnCheckStateChanged( this, &SGraphNodeMaterialBase::OnExpressionPreviewChanged )
-				.IsChecked( IsExpressionPreviewChecked() )
-				.Cursor(EMouseCursor::Default)
-				.Style(FAppStyle::Get(), "Graph.Node.AdvancedView")
-				[
-					SNew(SHorizontalBox)
-					+SHorizontalBox::Slot()
-					.VAlign(VAlign_Center)
-					.HAlign(HAlign_Center)
-					[
-						SNew(SImage)
-						.Image(GetExpressionPreviewArrow())
-					]
-				]
+				SNew(SImage)
+				.Image(GetExpressionPreviewArrow())
 			]
-		];
-	}
+		]
+	];
 }
 
 TSharedRef<SWidget> SGraphNodeMaterialBase::CreateNodeContentArea()
@@ -637,8 +634,7 @@ TSharedRef<SWidget> SGraphNodeMaterialBase::CreatePreviewWidget()
 {
 	PreviewViewport.Reset();
 
-	// if this node should currently show a preview
-	if (!MaterialNode->MaterialExpression->bHidePreviewWindow && !MaterialNode->MaterialExpression->bCollapsed)
+	if (MaterialNode->MaterialExpression->ShouldShowPreview())
 	{
 		const float ExpressionPreviewSize = 106.0f;
 		const float CentralPadding = 5.0f;
@@ -694,9 +690,7 @@ FText SGraphNodeMaterialBase::ExpressionPreviewOverlayText() const
 
 EVisibility SGraphNodeMaterialBase::ExpressionPreviewVisibility() const
 {
-	UMaterialExpression* MaterialExpression = MaterialNode->MaterialExpression;
-	const bool bShowPreview = !MaterialExpression->bHidePreviewWindow && !MaterialExpression->bCollapsed;
-	return bShowPreview ? EVisibility::Visible : EVisibility::Collapsed;
+	return MaterialNode->MaterialExpression->ShouldShowPreview() ? EVisibility::Visible : EVisibility::Collapsed;
 }
 
 FReply SGraphNodeMaterialBase::OnTogglePreviewClicked()

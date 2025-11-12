@@ -20,6 +20,8 @@
 #include "Tracks/IMovieSceneTransformOrigin.h"
 #include "Tracks/MovieSceneSubTrack.h"
 
+#define LOCTEXT_NAMESPACE "FSubTrackEditorMode"
+
 FName FSubTrackEditorMode::ModeName("EditMode.SubTrackEditMode");
 
 FSubTrackEditorMode::FSubTrackEditorMode()
@@ -49,12 +51,21 @@ bool FSubTrackEditorMode::InputDelta(FEditorViewportClient* InViewportClient, FV
 	const bool bCtrlDown = InViewport->KeyState(EKeys::LeftControl) || InViewport->KeyState(EKeys::RightControl);
 	const bool bShiftDown = InViewport->KeyState(EKeys::LeftShift) || InViewport->KeyState(EKeys::RightShift);
 	const bool bAltDown = InViewport->KeyState(EKeys::LeftAlt) || InViewport->KeyState(EKeys::RightAlt);
-	const bool bMouseButtonDown = InViewport->KeyState(EKeys::LeftMouseButton);
+	const bool bLeftMouseButtonDown = InViewport->KeyState(EKeys::LeftMouseButton);
+	const bool bMiddleMouseButtonDown = InViewport->KeyState(EKeys::MiddleMouseButton);
+	const bool bRightMouseButtonDown = InViewport->KeyState(EKeys::RightMouseButton);
 	const bool bAnyModifiers = bAltDown || bCtrlDown || bShiftDown;
 	
 	const EAxisList::Type CurrentAxis = InViewportClient->GetCurrentWidgetAxis();
 
-	if(bMouseButtonDown && !bAnyModifiers && CurrentAxis != EAxisList::None)
+	const bool bIndirectManipulate = (bMiddleMouseButtonDown || bRightMouseButtonDown) && CurrentAxis != EAxisList::None;
+	const bool bAxisManipulate = bCtrlDown && bLeftMouseButtonDown && CurrentAxis != EAxisList::None;
+	const bool bDoManipulate = 
+		(bLeftMouseButtonDown && !bAnyModifiers && CurrentAxis != EAxisList::None) ||
+		bIndirectManipulate ||
+		bAxisManipulate;
+
+	if(bDoManipulate)
 	{
 		const FTransform TransformOriginFocusedSequence = GetTransformOriginForSequence(GetFocusedSequenceID());
 
@@ -113,6 +124,7 @@ bool FSubTrackEditorMode::HandleBeginTransform()
 		{
 			PreviewLocation = GetAverageLocationOfBindingsInSubSection(SubSection);
 		}
+		GEditor->BeginTransaction(LOCTEXT("EditSubseqeunceTransformOriginTransaction", "Edit Subsequence Transform Origin"));
 		return true;
 	}
 
@@ -127,6 +139,7 @@ bool FSubTrackEditorMode::HandleEndTransform()
 		// Only reset the preview rotation. Resetting the preview location here could interfere with multiple rotation edits in a row.
 		// The location would otherwise change after the user let go of the mouse, and would have to move it to the new location to continue rotating.
 		PreviewCoordinateSpaceRotation.Reset();
+		GEditor->EndTransaction();
 		return true;
 	}
 
@@ -539,3 +552,5 @@ UMovieSceneSubSection* FSubTrackEditorMode::GetSectionToEdit() const
 
 	return nullptr;
 }
+
+#undef LOCTEXT_NAMESPACE

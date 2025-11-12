@@ -40,6 +40,7 @@ protected:
 		TArray<uint8> Data;
 		FQualifiedFrameTime Time;
 		ETimeSource TimeSource = ETimeSource::NotSet;
+		int32 NumDropped = 0;
 	};
 
 	void AddVideoSample(FVideoSample&& InVideoSample);
@@ -58,7 +59,6 @@ private:
 
 	FString MonitorImageHistory;
 	TArray<int32> SolverStates;
-	int32 DroppedFrames = 0;
 
 	TSharedPtr<UE::MetaHuman::Pipeline::FNeutralFrameNode> NeutralFrame;
 	TSharedPtr<UE::MetaHuman::Pipeline::FVideoSourceNode> VideoSource;

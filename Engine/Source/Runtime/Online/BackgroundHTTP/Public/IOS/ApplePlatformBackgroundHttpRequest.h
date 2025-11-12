@@ -18,11 +18,6 @@ public:
 	virtual void PauseRequest() override;
 	virtual void ResumeRequest() override;
 
-	//Used to provide some extra debug information over normal GetRequestID()
-	//Returns string in format of X.Y where X is the underlying Task Identifier if set and Y is what was set in the SetRequestID() call if this reqeust has associated with a task.
-	//Returns the same as GetRequestID() if no task has been associated yet.
-	UE_DEPRECATED(5.5, "Method deprecated") const FString& GetRequestDebugID() const;
-
 #if !UE_BUILD_SHIPPING
 	virtual void GetDebugText(TArray<FString>& Output) override;
 #endif
@@ -44,6 +39,8 @@ private:
 	uint64 DownloadId;
 
 	uint64 LastReportedDownloadedBytes = 0;
+	
+	int MetricsWaitCounter = -1;
 };
 
 typedef TSharedPtr<class FApplePlatformBackgroundHttpRequest, ESPMode::ThreadSafe> FAppleBackgroundHttpRequestPtr;

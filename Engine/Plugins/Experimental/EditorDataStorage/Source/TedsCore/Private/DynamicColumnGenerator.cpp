@@ -4,11 +4,13 @@
 
 #include "AssetDefinitionDefault.h"
 #include "TypedElementDataStorageSharedColumn.h"
-#include "Elements/Common/TypedElementCommonTypes.h"
+#include "DataStorage/CommonTypes.h"
 #include "Elements/Framework/TypedElementColumnUtils.h"
 #include "Kismet2/ReloadUtilities.h"
 #include "Queries/TypedElementExtendedQueryStore.h"
 #include "UObject/MetaData.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(DynamicColumnGenerator)
 
 namespace UE::Editor::DataStorage
 {

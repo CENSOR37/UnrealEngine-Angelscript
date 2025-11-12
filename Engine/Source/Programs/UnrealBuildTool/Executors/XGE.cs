@@ -529,7 +529,7 @@ namespace UnrealBuildTool
 						ToolElement.SetAttribute("VCCompiler", "true");
 					}
 				}
-				if (Action.bIsGCCCompiler)
+				if (Action.bIsClangCompiler)
 				{
 					ToolElement.SetAttribute("AutoReserveMemory", "*.gch");
 				}
@@ -781,7 +781,7 @@ namespace UnrealBuildTool
 				// Run through the standard XGE executor
 				bool result = ExecuteTaskFile(TaskFilePath, EventHandlerWrapper, NumActions, Logger);
 
-				telemetryEvent = new TelemetryExecutorEvent(Name, startTimeUTC, result, NumActions, -1, -1, 0, 0, DateTime.UtcNow);
+				telemetryEvent = new TelemetryExecutorEvent(Name, startTimeUTC, result, NumActions, -1, -1, 0, 0, DateTime.UtcNow, 0, 0);
 
 				return result;
 			}

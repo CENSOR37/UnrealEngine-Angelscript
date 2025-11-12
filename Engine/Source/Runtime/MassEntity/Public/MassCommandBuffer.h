@@ -6,10 +6,14 @@
 #if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_6
 #include "MassEntityManager.h"
 #endif // UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_6
-#include "Misc/MTAccessDetector.h"
+#include "Misc/MTTransactionallySafeAccessDetector.h"
+#include "Misc/TransactionallySafeCriticalSection.h"
 #include "MassEntityUtils.h"
+#include "MassDebuggerBreakpoints.h"
 #include "MassCommands.h"
-
+// required for UE::Mass::Deprecation
+#include <type_traits>
+#include "Concepts/ConvertibleTo.h"
 
 struct FMassEntityManager;
 
@@ -20,9 +24,79 @@ struct FMassEntityManager;
 checkf(IsFlushing() == false, TEXT("Trying to push commands is not supported while the given buffer is being flushed")); \
 checkf(OwnerThreadId == FPlatformTLS::GetCurrentThreadId(), TEXT("Commands can be pushed only in the same thread where the command buffer was created."))
 
+// The following is a temporary construct to help users update their code after FMassBatchedCommand::Execute deprecation
+// @todo remove by 5.9
+namespace UE::Mass::Deprecation
+{
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	template <typename TCommand>
+	constexpr bool IsExecuteOverridden()
+	{
+	    using TResolved = decltype(&TCommand::Execute);
+	    using TBase = decltype(&FMassBatchedCommand::Execute);
+	    return !std::is_same_v<TResolved, TBase>;
+	}
+
+	template <typename TCommand>
+	requires std::is_base_of_v<FMassBatchedCommand, TCommand>
+	struct TOverridesExecute : std::bool_constant<IsExecuteOverridden<TCommand>()>
+	{
+	};
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+}
+
+#define ASSERT_EXECUTE_DEPRECATION(CommandType) \
+		static_assert(!UE::Mass::Deprecation::TOverridesExecute<CommandType>::value, "Mass Commands: CONST Execute function is deprecated in 5.7 and will be removed by 5.9. Use Run instead.");
+
+namespace UE::Mass::Debug
+{
+
+	template<typename TCommand, typename... Args>
+	concept HasCheckBreakpoints =
+		requires(Args&&... args) {
+			{ TCommand::CheckBreakpoints(Forward<Args>(args)...) }
+			-> CConvertibleTo<bool>;
+	};
+
+	template<typename TCommand, typename... Args>
+	concept HasCheckBreakpointsWithEntity =
+		requires(const FMassEntityHandle Entity, Args&&... args) {
+			{ TCommand::CheckBreakpoints(Entity, Forward<Args>(args)...) }
+			-> CConvertibleTo<bool>;
+	};
+
+	template<typename TCommand, typename... TArgs>
+	void CallCheckBreakpoints(TArgs&&... InArgs)
+	{
+#if WITH_MASSENTITY_DEBUG
+		if constexpr (HasCheckBreakpoints<TCommand, TArgs...>)
+		{
+			if (TCommand::CheckBreakpoints(Forward<TArgs>(InArgs)...))
+			{
+				UE::Mass::Debug::FBreakpoint::DebugBreak();
+			}
+		}
+#endif //WITH_MASSENTITY_DEBUG
+	}
+
+	template<typename TCommand, typename... TArgs >
+	void CallCheckBreakpointsByInstance(TArgs&&... InArgs)
+	{
+#if WITH_MASSENTITY_DEBUG
+		if constexpr (HasCheckBreakpointsWithEntity<TCommand, TArgs...>)
+		{
+			if (TCommand::CheckBreakpointsByInstance(Forward<TArgs>(InArgs)...))
+			{
+				UE::Mass::Debug::FBreakpoint::DebugBreak();
+			}
+		}
+#endif //WITH_MASSENTITY_DEBUG
+	}
+} // namespace UE::Mass::Debug
+
+
 struct FMassCommandBuffer
 {
-public:
 	MASSENTITY_API FMassCommandBuffer();
 	MASSENTITY_API ~FMassCommandBuffer();
 
@@ -31,6 +105,7 @@ public:
 	void PushCommand(const FMassEntityHandle Entity, TArgs&&... InArgs)
 	{
 		COMMAND_PUSHING_CHECK();
+		UE::Mass::Debug::CallCheckBreakpointsByInstance<TCommand<TArgs...>>(Entity, Forward<TArgs>(InArgs)...);
 
 		LLM_SCOPE_BYNAME(TEXT("Mass/PushCommand"));
 		TCommand<TArgs...>& Instance = CreateOrAddCommand<TCommand<TArgs...>>();
@@ -42,6 +117,7 @@ public:
 	void PushCommand(TArgs&&... InArgs)
 	{
 		COMMAND_PUSHING_CHECK();
+		UE::Mass::Debug::CallCheckBreakpointsByInstance<TCommand>(Forward<TArgs>(InArgs)...);
 
 		LLM_SCOPE_BYNAME(TEXT("Mass/PushCommand"));
 		TCommand& Instance = CreateOrAddCommand<TCommand>();
@@ -54,6 +130,7 @@ public:
 	void PushCommand(const FMassEntityHandle Entity)
 	{
 		COMMAND_PUSHING_CHECK();
+		UE::Mass::Debug::CallCheckBreakpoints<TCommand>(Entity);
 
 		LLM_SCOPE_BYNAME(TEXT("Mass/PushCommand"));
 		CreateOrAddCommand<TCommand>().Add(Entity);
@@ -64,37 +141,58 @@ public:
 	void PushCommand(TConstArrayView<FMassEntityHandle> Entities)
 	{
 		COMMAND_PUSHING_CHECK();
+		UE::Mass::Debug::CallCheckBreakpoints<TCommand>(Entities);
 
 		LLM_SCOPE_BYNAME(TEXT("Mass/PushCommand"));
 		CreateOrAddCommand<TCommand>().Add(Entities);
 		++ActiveCommandsCounter;
 	}
 
+	/**
+	 * Ordinary PushCommand calls try to reuse existing command instances (as stored in CommandInstances)
+	 * based on their type.
+	 * This command lets callers add a manually configured command instance, that 
+	 * might not be distinguishable from other commands based solely on its type.
+	 * For example, when you implement a command type that has member properties that 
+	 * control how the given command works or what exactly it does.
+	 */
+	void PushUniqueCommand(TUniquePtr<FMassBatchedCommand>&& CommandInstance)
+	{
+		COMMAND_PUSHING_CHECK();
+
+		LLM_SCOPE_BYNAME(TEXT("Mass/PushCommand"));
+		UE::TScopeLock Lock(AppendingCommandsCS);
+		UE_MT_SCOPED_WRITE_ACCESS(PendingBatchCommandsDetector);
+		AppendedCommandInstances.Add(MoveTemp(CommandInstance));
+
+		++ActiveCommandsCounter;
+	}
+
 	template<typename T>
 	void AddFragment(FMassEntityHandle Entity)
 	{
-		static_assert(UE::Mass::CFragment<T>, "Given struct type is not a valid fragment type.");
+		static_assert(UE::Mass::CFragment<T>, MASS_INVALID_FRAGMENT_MSG);
 		PushCommand<FMassCommandAddFragmentsInternal<EMassCommandCheckTime::CompileTimeCheck, T>>(Entity);
 	}
 
 	template<typename T>
 	void AddFragment_RuntimeCheck(FMassEntityHandle Entity)
 	{
-		checkf(UE::Mass::IsA<FMassFragment>(T::StaticStruct()), TEXT("Given struct type is not a valid fragment type."));
+		checkf(UE::Mass::IsA<FMassFragment>(T::StaticStruct()), TEXT(MASS_INVALID_FRAGMENT_MSG_F), *T::StaticStruct()->GetName());
 		PushCommand<FMassCommandAddFragmentsInternal<EMassCommandCheckTime::RuntimeCheck, T>>(Entity);
 	}
 
 	template<typename T>
 	void RemoveFragment(FMassEntityHandle Entity)
 	{
-		static_assert(UE::Mass::CFragment<T>, "Given struct type is not a valid fragment type.");
+		static_assert(UE::Mass::CFragment<T>, MASS_INVALID_FRAGMENT_MSG);
 		PushCommand<FMassCommandRemoveFragmentsInternal<EMassCommandCheckTime::CompileTimeCheck, T>>(Entity);
 	}
 
 	template<typename T>
 	void RemoveFragment_RuntimeCheck(FMassEntityHandle Entity)
 	{
-		checkf(UE::Mass::IsA<FMassFragment>(T::StaticStruct()), TEXT("Given struct type is not a valid fragment type."));
+		checkf(UE::Mass::IsA<FMassFragment>(T::StaticStruct()), TEXT(MASS_INVALID_FRAGMENT_MSG_F), *T::StaticStruct()->GetName());
 		PushCommand<FMassCommandRemoveFragmentsInternal<EMassCommandCheckTime::RuntimeCheck, T>>(Entity);
 	}
 
@@ -104,6 +202,13 @@ public:
 	{
 		static_assert(UE::Mass::CTag<T>, "Given struct type is not a valid tag type.");
 		PushCommand<FMassCommandAddTagsInternal<EMassCommandCheckTime::CompileTimeCheck, T>>(Entity);
+	}
+
+	template<typename T>
+	void AddTag(TConstArrayView<FMassEntityHandle> Entities)
+	{
+		static_assert(UE::Mass::CTag<T>, "Given struct type is not a valid tag type.");
+		PushCommand<FMassCommandAddTagsInternal<EMassCommandCheckTime::CompileTimeCheck, T>>(Entities);
 	}
 
 	template<typename T>
@@ -119,6 +224,13 @@ public:
 	{
 		static_assert(UE::Mass::CTag<T>, "Given struct type is not a valid tag type.");
 		PushCommand<FMassCommandRemoveTagsInternal<EMassCommandCheckTime::CompileTimeCheck, T>>(Entity);
+	}
+
+	template<typename T>
+	void RemoveTag(TConstArrayView<FMassEntityHandle> Entities)
+	{
+		static_assert(UE::Mass::CTag<T>, "Given struct type is not a valid tag type.");
+		PushCommand<FMassCommandRemoveTagsInternal<EMassCommandCheckTime::CompileTimeCheck, T>>(Entities);
 	}
 
 	template<typename T>
@@ -155,6 +267,11 @@ public:
 		PushCommand<FMassCommandDestroyEntities>(InEntitiesToDestroy);
 	}
 
+	void DestroyEntities(TArray<FMassEntityHandle>&& InEntitiesToDestroy)
+	{
+		PushCommand<FMassCommandDestroyEntities>(MoveTemp(InEntitiesToDestroy));
+	}
+
 	MASSENTITY_API SIZE_T GetAllocatedSize() const;
 
 	/** 
@@ -182,14 +299,29 @@ public:
 		CleanUp();
 	}
 
+	bool IsInOwnerThread() const
+	{
+		return OwnerThreadId == FPlatformTLS::GetCurrentThreadId();
+	}
+
+	/**
+	 * Updates the OwnerThreadId which indicates that the given command buffer instance is being
+	 * used in a different thread now. Use this with extreme caution, it's not a tool to be used
+	 * every time we get "Commands can be pushed only in the same thread where the command buffer was created."
+	 * error. It's meant to be used when there's a possibility the code owning the buffer has been
+	 * moved to another thread (like in ParallelFor).
+	 */
+	void ForceUpdateCurrentThreadID();
+
 private:
 	friend FMassEntityManager;
-
-	void ForceUpdateCurrentThreadID();
 
 	template<typename T>
 	T& CreateOrAddCommand()
 	{
+		ASSERT_EXECUTE_DEPRECATION(T);
+
+		static_assert(!UE::Mass::Command::TCommandTraits<T>::RequiresUniqueHandling, "This command type needs to be added via PushUniqueCommand");
 		const int32 Index = FMassBatchedCommand::GetCommandIndex<T>();
 
 		if (CommandInstances.IsValidIndex(Index) == false)
@@ -212,9 +344,9 @@ private:
 	bool Flush(FMassEntityManager& EntityManager);
 	MASSENTITY_API void CleanUp();
 
-	FCriticalSection AppendingCommandsCS;
+	FTransactionallySafeCriticalSection AppendingCommandsCS;
 
-	UE_MT_DECLARE_RW_ACCESS_DETECTOR(PendingBatchCommandsDetector);
+	UE_MT_DECLARE_TS_RW_ACCESS_DETECTOR(PendingBatchCommandsDetector);
 	/** 
 	 * Commands created for this specific command buffer. All commands in the array are unique (by type) and reusable 
 	 * with subsequent PushCommand calls

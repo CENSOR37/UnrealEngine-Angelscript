@@ -143,7 +143,8 @@ FD3D11Texture* FD3D11Viewport::GetSwapChainSurface(FD3D11DynamicRHI* D3DRHI, EPi
 	TRefCountPtr<ID3D11RenderTargetView> BackBufferRenderTargetViewRight; // right eye RTV
 	
 	// dx11.1 active stereoscopy initialization
-	if (D3DRHI->IsQuadBufferStereoEnabled())
+	bool const bQuadBufferStereo = D3DRHI->IsQuadBufferStereoEnabled();
+	if (bQuadBufferStereo)
 	{
 		// left
 		CD3D11_RENDER_TARGET_VIEW_DESC RTVDescCD3D11_left(D3D11_RTV_DIMENSION_TEXTURE2DARRAY, DXGI_FORMAT_R10G10B10A2_UNORM, 0, 0, 1);
@@ -169,7 +170,7 @@ FD3D11Texture* FD3D11Viewport::GetSwapChainSurface(FD3D11DynamicRHI* D3DRHI, EPi
 	RenderTargetViews.Add(BackBufferRenderTargetView);
 
 	// add right eye render target view
-	if (D3DRHI->IsQuadBufferStereoEnabled())
+	if (bQuadBufferStereo)
 	{
 		RenderTargetViews.Add(BackBufferRenderTargetViewRight);
 	}
@@ -184,7 +185,11 @@ FD3D11Texture* FD3D11Viewport::GetSwapChainSurface(FD3D11DynamicRHI* D3DRHI, EPi
 	VERIFYD3D11RESULT_EX(D3DRHI->GetDevice()->CreateShaderResourceView(BackBufferResource,&SRVDesc,BackBufferShaderResourceView.GetInitReference()), D3DRHI->GetDevice());
 
 	const FRHITextureCreateDesc CreateDesc =
-		FRHITextureCreateDesc::Create2D(TEXT("FD3D11Viewport::GetSwapChainSurface"), TextureDesc.Width, TextureDesc.Height, PixelFormat)
+		FRHITextureCreateDesc::Create(TEXT("FD3D11Viewport::GetSwapChainSurface"),
+			bQuadBufferStereo ? ETextureDimension::Texture2DArray : ETextureDimension::Texture2D)
+		.SetArraySize(bQuadBufferStereo ? 2 : 1)
+		.SetExtent(FIntPoint(TextureDesc.Width, TextureDesc.Height))
+		.SetFormat(PixelFormat)
 		.SetFlags(ETextureCreateFlags::RenderTargetable)
 		.DetermineInititialState();
 
@@ -192,7 +197,7 @@ FD3D11Texture* FD3D11Viewport::GetSwapChainSurface(FD3D11DynamicRHI* D3DRHI, EPi
 		CreateDesc,
 		BackBufferResource,
 		BackBufferShaderResourceView,
-		1,
+		bQuadBufferStereo ? 2 : 1,
 		false,
 		RenderTargetViews,
 		{}
@@ -411,6 +416,7 @@ bool FD3D11Viewport::PresentChecked(IRHICommandContext& RHICmdContext, int32 Syn
 
 			{
 				FRenderThreadIdleScope IdleScope(ERenderThreadIdleTypes::WaitingForGPUPresent);
+				TRACE_CPUPROFILER_EVENT_SCOPE(D3D11_Present);
 				Result = SwapChain->Present(SyncInterval, Flags);
 			}
 
@@ -747,42 +753,12 @@ void FD3D11DynamicRHI::RHITick( float DeltaTime )
  *	Viewport functions.
  *=============================================================================*/
 
-void FD3D11DynamicRHI::RHIBeginDrawingViewport(FRHIViewport* ViewportRHI, FRHITexture* RenderTarget)
-{
-	FD3D11Viewport* Viewport = ResourceCast(ViewportRHI);
-
-	SCOPE_CYCLE_COUNTER(STAT_D3D11PresentTime);
-
-	check(!DrawingViewport);
-	DrawingViewport = Viewport;
-
-	// Set the render target and viewport.
-	if( RenderTarget == NULL )
-	{
-		RenderTarget = Viewport->GetBackBuffer();
-	}
-	FRHIRenderTargetView View(RenderTarget, ERenderTargetLoadAction::ELoad);
-	SetRenderTargets(1,&View,nullptr);
-
-	// Set an initially disabled scissor rect.
-	RHISetScissorRect(false,0,0,0,0);
-
-	FRHICustomPresent* CustomPresent = Viewport->GetCustomPresent();
-	if (CustomPresent)
-	{
-		CustomPresent->BeginDrawing();
-	}
-}
-
 void FD3D11DynamicRHI::RHIEndDrawingViewport(FRHIViewport* ViewportRHI,bool bPresent,bool bLockToVsync)
 {
 	++PresentCounter;
 	FD3D11Viewport* Viewport = ResourceCast(ViewportRHI);
 
 	SCOPE_CYCLE_COUNTER(STAT_D3D11PresentTime);
-
-	check(DrawingViewport.GetReference() == Viewport);
-	DrawingViewport = NULL;
 
 	// Clear references the device might have to resources.
 	CurrentDepthTexture = NULL;
@@ -851,7 +827,7 @@ void FD3D11DynamicRHI::RHIEndDrawingViewport(FRHIViewport* ViewportRHI,bool bPre
 	}
 }
 
-void FD3D11DynamicRHI::RHIAdvanceFrameForGetViewportBackBuffer(FRHIViewport* Viewport)
+void FD3D11DynamicRHI::RHIAdvanceFrameForGetViewportBackBuffer(FRHIViewport* Viewport, bool bPresent)
 {
 }
 

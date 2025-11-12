@@ -70,9 +70,6 @@ void OverrideWithDefaultMaterialForShadowDepth(
 	ERHIFeatureLevel::Type InFeatureLevel
 	);
 
-void InitMobileShadowProjectionOutputs(FRHICommandListImmediate& RHICmdList, const FIntPoint& Extent, const bool bRequireMultiView);
-void ReleaseMobileShadowProjectionOutputs();
-
 enum EShadowDepthRenderMode
 {
 	/** The render mode used by regular shadows */
@@ -438,8 +435,8 @@ public:
 
 	EShadowMeshSelection MeshSelectionMask = EShadowMeshSelection::All;
 
-	int32 VirtualShadowMapId = INDEX_NONE;
 	TSharedPtr<FVirtualShadowMapPerLightCacheEntry> VirtualShadowMapPerLightCacheEntry;
+	TSharedPtr<FVirtualShadowMapClipmap> VirtualShadowMapClipmap;
 
 	/** View projection matrices for each cubemap face, used by one pass point light shadows. */
 	TArray<FMatrix> OnePassShadowViewProjectionMatrices;
@@ -469,8 +466,12 @@ public:
 	/** Index of the subject primitive for per object shadows. */
 	int32 SubjectPrimitiveComponentIndex = -1;
 
+	int32 ExplicitNaniteInstanceChunkStartOffset = INDEX_NONE;
+	int32 ExplicitNaniteInstanceChunkEndOffset = INDEX_NONE;
+	int32 ExplicitNaniteInstanceLastChunkSize = 0;
+
 	TArray<int32, TInlineAllocator<6> > ViewIds;
-	TSharedPtr<FVirtualShadowMapClipmap> VirtualShadowMapClipmap;
+	
 public:
 
 	// default constructor
@@ -559,7 +560,9 @@ public:
 	/** Renders shadow maps for translucent primitives. */
 	void RenderTranslucencyDepths(FRDGBuilder& GraphBuilder, class FSceneRenderer* SceneRenderer, const FRenderTargetBindingSlots& RenderTargets, FInstanceCullingManager& InstanceCullingManager);
 
-	static bool HasShadowStencilCulling(FStaticShaderPlatform ShaderPlatform);
+	static bool SupportsShadowStencilCulling(FStaticShaderPlatform ShaderPlatform);
+
+	bool UseShadowStencilCulling(const FViewInfo& View) const;
 
 	static FRHIBlendState* GetBlendStateForProjection(
 		int32 ShadowMapChannel,
@@ -804,7 +807,7 @@ public:
 		return ::GetShadowMeshPassType(GetShadowDepthType());
 	}
 
-	bool HasVirtualShadowMap() const { return VirtualShadowMapId != INDEX_NONE || VirtualShadowMapClipmap.IsValid(); }
+	bool HasVirtualShadowMap() const { return VirtualShadowMapPerLightCacheEntry.IsValid(); }
 
 	FParallelMeshDrawCommandPass& GetShadowDepthPass() { return ShadowDepthPass; }
 
@@ -1258,7 +1261,7 @@ public:
 	static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters)
 	{
 		return IsFeatureLevelSupported(Parameters.Platform, ERHIFeatureLevel::SM5)
-			|| (bUseTransmission == 0 && SubPixelShadow == 0 && MobileUsesShadowMaskTexture(Parameters.Platform));
+			|| (bUseTransmission == 0 && SubPixelShadow == 0); // Mobile uses only those
 	}
 
 	/**

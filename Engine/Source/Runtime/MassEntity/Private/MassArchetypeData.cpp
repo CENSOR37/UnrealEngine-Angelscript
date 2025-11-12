@@ -5,8 +5,9 @@
 #include "MassExecutionContext.h"
 #include "MassEntitySettings.h"
 #include "MassDebugger.h"
-#include "Misc/StringBuilder.h"
 #include "MassRequirements.h"
+#include "Misc/StringBuilder.h"
+#include "Misc/StringOutputDevice.h"
 
 DECLARE_CYCLE_STAT(TEXT("Mass Archetype BatchAdd"), STAT_Mass_ArchetypeBatchAdd, STATGROUP_Mass);
 
@@ -15,15 +16,15 @@ namespace UE::Mass
 	namespace Private
 	{
 		constexpr int32 UninitializedInt32 = -1;
-		constexpr int32 MinChunkMemorySize = 1024;
-		constexpr int32 MaxChunkMemorySize = 512 * 1024;
+		constexpr uint32 MinChunkMemorySize = 1024;
+		constexpr uint32 MaxChunkMemorySize = 512 * 1024;
 	}
 
-	int32 SanitizeChunkMemorySize(const int32 InChunkMemorySize, const bool bLogMismatch)
+	uint32 SanitizeChunkMemorySize(const uint32 InChunkMemorySize, const bool bLogMismatch)
 	{
-		const int32 SanitizedSize = FMath::Clamp(InChunkMemorySize, Private::MinChunkMemorySize, Private::MaxChunkMemorySize);
+		const uint32 SanitizedSize = FMath::Clamp(InChunkMemorySize, Private::MinChunkMemorySize, Private::MaxChunkMemorySize);
 		UE_CLOG(bLogMismatch && SanitizedSize != InChunkMemorySize, LogMass, Warning
-			, TEXT("ChunkMemorySize sanitization resulted in changing value. Old: %d, modified: %d")
+			, TEXT("ChunkMemorySize sanitization resulted in changing value. Old: %u, modified: %u")
 			, InChunkMemorySize, SanitizedSize);
 		return SanitizedSize;
 	}
@@ -53,7 +54,7 @@ void FMassArchetypeData::ForEachFragmentType(TFunction< void(const UScriptStruct
 
 bool FMassArchetypeData::HasFragmentType(const UScriptStruct* FragmentType) const
 {
-	return (FragmentType && CompositionDescriptor.Fragments.Contains(*FragmentType));
+	return (FragmentType && CompositionDescriptor.GetFragments().Contains(*FragmentType));
 }
 
 void FMassArchetypeData::Initialize(const FMassEntityManager& EntityManager, const FMassArchetypeCompositionDescriptor& InCompositionDescriptor, const uint32 ArchetypeDataVersion)
@@ -68,16 +69,16 @@ void FMassArchetypeData::Initialize(const FMassEntityManager& EntityManager, con
 	}
 
 	CreatedArchetypeDataVersion = ArchetypeDataVersion;
-	CompositionDescriptor.Fragments = InCompositionDescriptor.Fragments;
+	CompositionDescriptor.SetFragments(InCompositionDescriptor.GetFragments());
 	ConfigureFragments(EntityManager);
 
 	// Tags
-	CompositionDescriptor.Tags = InCompositionDescriptor.Tags;
+	CompositionDescriptor.SetTags(InCompositionDescriptor.GetTags());
 
 	// Chunk fragments
-	CompositionDescriptor.ChunkFragments = InCompositionDescriptor.ChunkFragments;
+	CompositionDescriptor.SetChunkFragments(InCompositionDescriptor.GetChunkFragments());
 	TArray<const UScriptStruct*, TInlineAllocator<16>> ChunkFragmentList;
-	CompositionDescriptor.ChunkFragments.ExportTypes(ChunkFragmentList);
+	CompositionDescriptor.GetChunkFragments().ExportTypes(ChunkFragmentList);
 	ChunkFragmentList.Sort(FScriptStructSortOperator());
 	for (const UScriptStruct* ChunkFragmentType : ChunkFragmentList)
 	{
@@ -86,8 +87,8 @@ void FMassArchetypeData::Initialize(const FMassEntityManager& EntityManager, con
 	}
 
 	// Share fragments
-	CompositionDescriptor.SharedFragments = InCompositionDescriptor.SharedFragments;
-	CompositionDescriptor.ConstSharedFragments = InCompositionDescriptor.ConstSharedFragments;
+	CompositionDescriptor.SetSharedFragments(InCompositionDescriptor.GetSharedFragments());
+	CompositionDescriptor.SetConstSharedFragments(InCompositionDescriptor.GetConstSharedFragments());
 
 	EntityListOffsetWithinChunk = 0;
 
@@ -105,7 +106,7 @@ void FMassArchetypeData::InitializeWithSimilar(const FMassEntityManager& EntityM
 
 	// note that we're calling this function rarely, so we can be a little bit inefficient here.
 	CompositionDescriptor = MoveTemp(NewComposition);
-	if (CompositionDescriptor.Fragments != BaseArchetype.GetCompositionDescriptor().Fragments)
+	if (CompositionDescriptor.GetFragments() != BaseArchetype.GetCompositionDescriptor().GetFragments())
 	{
 		ConfigureFragments(EntityManager);
 	}
@@ -130,7 +131,7 @@ void FMassArchetypeData::InitializeWithSimilar(const FMassEntityManager& EntityM
 void FMassArchetypeData::ConfigureFragments(const FMassEntityManager& EntityManager)
 {
 	TArray<const UScriptStruct*, TInlineAllocator<16>> SortedFragmentList;
-	CompositionDescriptor.Fragments.ExportTypes(SortedFragmentList);
+	CompositionDescriptor.GetFragments().ExportTypes(SortedFragmentList);
 
 	SortedFragmentList.Sort(FScriptStructSortOperator());
 
@@ -159,9 +160,10 @@ void FMassArchetypeData::ConfigureFragments(const FMassEntityManager& EntityMana
 		FragmentIndexMap.Add(FragmentType, FragmentIndex);
 	}
 
-	TotalBytesPerEntity = FragmentSizeTallyBytes;
+	checkf(FragmentSizeTallyBytes < TNumericLimits<uint32>::Max(), TEXT("Single entity's size exceeds 2^32. This is not supported."));
+	TotalBytesPerEntity = static_cast<uint32>(FragmentSizeTallyBytes);
 	const SIZE_T ChunkAvailableSize = GetChunkAllocSize() - AlignmentPadding;
-	check(TotalBytesPerEntity <= ChunkAvailableSize);
+	checkf(TotalBytesPerEntity <= ChunkAvailableSize, TEXT("Single entity's size is larger than max chunk size - no entities will be created."));
 
 	NumEntitiesPerChunk = static_cast<int32>(ChunkAvailableSize / TotalBytesPerEntity);
 
@@ -194,7 +196,7 @@ void FMassArchetypeData::AddEntity(FMassEntityHandle Entity, const FMassArchetyp
 int32 FMassArchetypeData::AddEntityInternal(FMassEntityHandle Entity, const FMassArchetypeSharedFragmentValues& SharedFragmentValues)
 {
 	checkf(SharedFragmentValues.IsSorted(), TEXT("Expecting shared fragment values to be previously sorted"));
-	checkf(SharedFragmentValues.HasExactFragmentTypesMatch(CompositionDescriptor.SharedFragments, CompositionDescriptor.ConstSharedFragments)
+	checkf(SharedFragmentValues.HasExactFragmentTypesMatch(CompositionDescriptor.GetSharedFragments(), CompositionDescriptor.GetConstSharedFragments())
 		, TEXT("Expecting values for every specified shared fragment in the archetype and only those"))
 
 	int32 IndexWithinChunk = 0;
@@ -368,7 +370,7 @@ void FMassArchetypeData::BatchDestroyEntityChunks(FMassArchetypeEntityCollection
 
 bool FMassArchetypeData::HasFragmentDataForEntity(const UScriptStruct* FragmentType, int32 EntityIndex) const
 {
-	return (FragmentType && CompositionDescriptor.Fragments.Contains(*FragmentType));
+	return (FragmentType && CompositionDescriptor.GetFragments().Contains(*FragmentType));
 }
 
 void* FMassArchetypeData::GetFragmentDataForEntityChecked(const UScriptStruct* FragmentType, int32 EntityIndex) const
@@ -444,18 +446,27 @@ void FMassArchetypeData::SetFragmentData(FMassArchetypeEntityCollection::FConstE
 	check(FragmentSource.IsValid());
 	const UScriptStruct* FragmentType = FragmentSource.GetScriptStruct();
 	check(FragmentType);
-	const int32 FragmentIndex = FragmentIndexMap.FindChecked(FragmentType);
-	const int32 FragmentTypeSize = FragmentType->GetStructureSize();
-	const uint8* FragmentSourceMemory = FragmentSource.GetMemory();
-	check(FragmentSourceMemory);
-	
-	for (FMassArchetypeChunkIterator ChunkIterator(EntityRangeContainer); ChunkIterator; ++ChunkIterator)
+	const int32* FragmentIndex = FragmentIndexMap.Find(FragmentType);
+	if (LIKELY(FragmentIndex))
 	{
-		uint8* FragmentMemory = (uint8*)FragmentConfigs[FragmentIndex].GetFragmentData(Chunks[ChunkIterator->ChunkIndex].GetRawMemory(), ChunkIterator->SubchunkStart);
-		for (int i = ChunkIterator->Length; i; --i, FragmentMemory += FragmentTypeSize)
+		const int32 FragmentTypeSize = FragmentType->GetStructureSize();
+		const uint8* FragmentSourceMemory = FragmentSource.GetMemory();
+		check(FragmentSourceMemory);
+	
+		for (FMassArchetypeChunkIterator ChunkIterator(EntityRangeContainer); ChunkIterator; ++ChunkIterator)
 		{
-			FragmentType->CopyScriptStruct(FragmentMemory, FragmentSourceMemory);
+			uint8* FragmentMemory = (uint8*)FragmentConfigs[*FragmentIndex].GetFragmentData(Chunks[ChunkIterator->ChunkIndex].GetRawMemory(), ChunkIterator->SubchunkStart);
+			for (int i = ChunkIterator->Length; i; --i, FragmentMemory += FragmentTypeSize)
+			{
+				FragmentType->CopyScriptStruct(FragmentMemory, FragmentSourceMemory);
+			}
 		}
+	}
+	else
+	{
+		UE_LOG(LogMass, Warning
+			, TEXT("Attempting to set value of fragment of type %s, while it's not part of the archetype's composition")
+			, *FragmentType->GetName());
 	}
 }
 
@@ -494,7 +505,7 @@ void FMassArchetypeData::ExecuteFunction(FMassExecutionContext& RunContext, cons
 	RunContext.DebugSetColor(DebugColor);
 #endif // WITH_MASSENTITY_DEBUG
 
-	uint32 PrevSharedFragmentValuesHash = UINT32_MAX;
+	uint32 PrevSharedFragmentValuesHash = TNumericLimits<uint32>::Max();
 	for (FMassArchetypeChunkIterator ChunkIterator(EntityRangeContainer); ChunkIterator; ++ChunkIterator)
 	{
 		FMassArchetypeChunk& Chunk = Chunks[ChunkIterator->ChunkIndex];
@@ -524,7 +535,7 @@ void FMassArchetypeData::ExecuteFunction(FMassExecutionContext& RunContext, cons
 	}
 }
 
-void FMassArchetypeData::ExecuteFunction(FMassExecutionContext& RunContext, const FMassExecuteFunction& Function, const FMassQueryRequirementIndicesMapping& RequirementMapping, const FMassChunkConditionFunction& ChunkCondition)
+void FMassArchetypeData::ExecuteFunction(FMassExecutionContext& RunContext, const FMassExecuteFunction& Function, const FMassQueryRequirementIndicesMapping& RequirementMapping, const FMassChunkConditionFunction& ChunkCondition, UE::Mass::FExecutionLimiter* ExecutionLimiter)
 {
 	if (GetNumEntities() == 0)
 	{
@@ -536,10 +547,24 @@ void FMassArchetypeData::ExecuteFunction(FMassExecutionContext& RunContext, cons
 	RunContext.DebugSetColor(DebugColor);
 #endif // WITH_MASSENTITY_DEBUG
 
-	uint32 PrevSharedFragmentValuesHash = UINT32_MAX;
-	for (FMassArchetypeChunk& Chunk : Chunks)
+	int32 ChunkIndex = 0;
+	int32 EntityCountRemaining = TNumericLimits<int32>::Max();
+	int32 MaxChunkIndex = Chunks.Num();
+
+	if (ExecutionLimiter)
 	{
-		if (Chunk.GetNumInstances())
+		ChunkIndex = FMath::Max(ExecutionLimiter->ChunkIndex, 0);
+		EntityCountRemaining = ExecutionLimiter->EntityCountRemaining;
+		MaxChunkIndex = FMath::Min(MaxChunkIndex, ExecutionLimiter->MaxChunkIndex);
+	}
+
+	uint32 PrevSharedFragmentValuesHash = TNumericLimits<uint32>::Max();
+	for (; ChunkIndex < MaxChunkIndex && EntityCountRemaining > 0; ChunkIndex++)
+	{
+		FMassArchetypeChunk& Chunk = Chunks[ChunkIndex];
+		const int32 EntityCount = Chunk.GetNumInstances();
+
+		if (EntityCount)
 		{
 			const uint32 SharedFragmentValuesHash = GetTypeHash(Chunk.GetSharedFragmentValues());
 			if (PrevSharedFragmentValuesHash != SharedFragmentValuesHash)
@@ -556,8 +581,17 @@ void FMassArchetypeData::ExecuteFunction(FMassExecutionContext& RunContext, cons
 			{
 				BindEntityRequirements(RunContext, RequirementMapping.EntityFragments, Chunk, 0, Chunk.GetNumInstances());
 				Function(RunContext);
+
+				EntityCountRemaining -= EntityCount;
 			}
 		}
+	}
+
+	if (ExecutionLimiter)
+	{
+		// set the limiter to continue on the next chunk if this archetype has unprocessed chunks
+		ExecutionLimiter->ChunkIndex = ++ChunkIndex;
+		ExecutionLimiter->EntityCountRemaining = EntityCountRemaining;
 	}
 }
 
@@ -952,11 +986,11 @@ FString FMassArchetypeData::DebugGetDescription() const
 		OutDescription += TEXT("\n");
 	}
 	OutDescription += TEXT("Chunk fragments: ");
-	CompositionDescriptor.ChunkFragments.DebugGetStringDesc(OutDescription);
+	CompositionDescriptor.GetChunkFragments().DebugGetStringDesc(OutDescription);
 	OutDescription += TEXT("\nTags: ");
-	CompositionDescriptor.Tags.DebugGetStringDesc(OutDescription);
+	CompositionDescriptor.GetTags().DebugGetStringDesc(OutDescription);
 	OutDescription += TEXT("\nFragments: ");
-	CompositionDescriptor.Fragments.DebugGetStringDesc(OutDescription);
+	CompositionDescriptor.GetFragments().DebugGetStringDesc(OutDescription);
 	
 	return static_cast<FString>(OutDescription);
 #else
@@ -990,7 +1024,7 @@ void FMassArchetypeData::DebugPrintArchetype(FOutputDevice& Ar)
 	Ar.Logf(ELogVerbosity::Log, TEXT("Name: %s"), *GetCombinedDebugNamesAsString());
 
 	FStringOutputDevice TagsDescription;
-	CompositionDescriptor.Tags.DebugGetStringDesc(TagsDescription);
+	CompositionDescriptor.GetTags().DebugGetStringDesc(TagsDescription);
 	Ar.Logf(ELogVerbosity::Log, TEXT("Tags: %s"), *TagsDescription);
 	Ar.Logf(ELogVerbosity::Log, TEXT("Fragments: %s"), *DebugGetDescription());
 	Ar.Logf(ELogVerbosity::Log, TEXT("\tChunks: %d x %llu KB = %llu KB total"), Chunks.Num(), GetChunkAllocSize() / 1024, (GetChunkAllocSize()*Chunks.Num()) / 1024);
@@ -1030,7 +1064,7 @@ void FMassArchetypeData::DebugPrintArchetype(FOutputDevice& Ar)
 		Ar.Logf(ELogVerbosity::Log, TEXT("\tEntity Occupancy: %.1f%%"),
 			CurrentEntityCapacity > 0 ? ((static_cast<float>(EntityMap.Num()) * 100.0f) / static_cast<float>(CurrentEntityCapacity)) : 0.f);
 	}
-	Ar.Logf(ELogVerbosity::Log, TEXT("\tBytes / Entity  : %zu"), TotalBytesPerEntity);
+	Ar.Logf(ELogVerbosity::Log, TEXT("\tBytes / Entity  : %u"), TotalBytesPerEntity);
 	Ar.Logf(ELogVerbosity::Log, TEXT("\tEntities / Chunk: %d"), NumEntitiesPerChunk);
 
 	Ar.Logf(ELogVerbosity::Log, TEXT("\tOffset 0x%04X: Entity[] (%llu bytes each)"), EntityListOffsetWithinChunk, sizeof(FMassEntityHandle));
@@ -1113,8 +1147,8 @@ void FMassArchetypeData::BatchAddEntities(TConstArrayView<FMassEntityHandle> Ent
 {
 	SCOPE_CYCLE_COUNTER(STAT_Mass_ArchetypeBatchAdd);
 
-	testableCheckfReturn(SharedFragmentValues.HasExactSharedFragmentTypesMatch(GetCompositionDescriptor().SharedFragments), return, TEXT("%hs parameter SharedFragmentValues doesn't match archetype's composition"), __FUNCTION__);
-	testableCheckfReturn(SharedFragmentValues.HasExactConstSharedFragmentTypesMatch(GetCompositionDescriptor().ConstSharedFragments), return, TEXT("%hs parameter ConstSharedFragmentValues doesn't match archetype's composition"), __FUNCTION__);
+	testableCheckfReturn(SharedFragmentValues.HasExactSharedFragmentTypesMatch(GetCompositionDescriptor().GetSharedFragments()), return, TEXT("%hs parameter SharedFragmentValues doesn't match archetype's composition"), __FUNCTION__);
+	testableCheckfReturn(SharedFragmentValues.HasExactConstSharedFragmentTypesMatch(GetCompositionDescriptor().GetConstSharedFragments()), return, TEXT("%hs parameter ConstSharedFragmentValues doesn't match archetype's composition"), __FUNCTION__);
 
 	FMassArchetypeEntityCollection::FArchetypeEntityRange ResultSubchunk;
 	ResultSubchunk.ChunkIndex = 0;
@@ -1153,7 +1187,7 @@ void FMassArchetypeData::BatchMoveEntitiesToAnotherArchetype(const FMassArchetyp
 			FMassSharedFragmentBitSet NewSharedFragmentsBitset = GetSharedFragmentBitSet();
 			NewSharedFragmentsBitset -= *SharedFragmentToRemoveBitSet;
 			NewSharedFragmentsBitset += SharedFragmentValuesToAdd->GetSharedFragmentBitSet();
-			bIsValidArchetype = NewArchetype.GetCompositionDescriptor().SharedFragments == NewSharedFragmentsBitset;
+			bIsValidArchetype = NewArchetype.GetCompositionDescriptor().GetSharedFragments() == NewSharedFragmentsBitset;
 		}
 
 		if (bIsValidArchetype && ConstSharedFragmentToRemoveBitSet)
@@ -1161,7 +1195,7 @@ void FMassArchetypeData::BatchMoveEntitiesToAnotherArchetype(const FMassArchetyp
 			FMassConstSharedFragmentBitSet NewConstSharedFragmentsBitset = GetConstSharedFragmentBitSet();
 			NewConstSharedFragmentsBitset -= *ConstSharedFragmentToRemoveBitSet;
 			NewConstSharedFragmentsBitset += SharedFragmentValuesToAdd->GetConstSharedFragmentBitSet();
-			bIsValidArchetype = NewArchetype.GetCompositionDescriptor().ConstSharedFragments == NewConstSharedFragmentsBitset;
+			bIsValidArchetype = NewArchetype.GetCompositionDescriptor().GetConstSharedFragments() == NewConstSharedFragmentsBitset;
 		}
 
 		testableCheckfReturn(bIsValidArchetype, return, TEXT("%hs parameter SharedFragmentValues doesn't match archetype's composition"), __FUNCTION__);
@@ -1193,13 +1227,13 @@ void FMassArchetypeData::BatchMoveEntitiesToAnotherArchetype(const FMassArchetyp
 		ResultSubChunk.ChunkIndex = 0;
 		ResultSubChunk.Length = 0;
 		int32 NumberMoved = 0;
-		const bool ChangeSharedFragments = SharedFragmentValuesToAdd || SharedFragmentToRemoveBitSet;
+		const bool bChangeSharedFragments = SharedFragmentValuesToAdd || SharedFragmentToRemoveBitSet || ConstSharedFragmentToRemoveBitSet;
 
 		do
 		{
 			const int32 IndexWithinChunk = EntityRange.SubchunkStart + NumberMoved;
 
-			if (ChangeSharedFragments == false)
+			if (bChangeSharedFragments == false)
 			{
 				ResultSubChunk = NewArchetype.PrepareNextEntitiesSpanInternal(MakeArrayView(DyingEntityPtr + NumberMoved, RangeLength - NumberMoved)
 					, Chunk.GetSharedFragmentValues(), ResultSubChunk.ChunkIndex);
@@ -1271,7 +1305,7 @@ void FMassArchetypeData::BatchMoveEntitiesToAnotherArchetype(const FMassArchetyp
 FMassArchetypeEntityCollection::FArchetypeEntityRange FMassArchetypeData::PrepareNextEntitiesSpanInternal(TConstArrayView<FMassEntityHandle> Entities, const FMassArchetypeSharedFragmentValues& SharedFragmentValues, int32 StartingChunk)
 {
 	checkf(SharedFragmentValues.IsSorted(), TEXT("Expecting shared fragment values to be previously sorted"));
-	checkf(SharedFragmentValues.HasExactFragmentTypesMatch(CompositionDescriptor.SharedFragments, CompositionDescriptor.ConstSharedFragments)
+	checkf(SharedFragmentValues.HasExactFragmentTypesMatch(CompositionDescriptor.GetSharedFragments(), CompositionDescriptor.GetConstSharedFragments())
 		, TEXT("Expecting values for every specified shared fragment in the archetype and only those"))
 
 	int32 StartIndexWithinChunk = INDEX_NONE;

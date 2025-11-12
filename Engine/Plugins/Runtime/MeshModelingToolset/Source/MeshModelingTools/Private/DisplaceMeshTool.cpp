@@ -252,7 +252,7 @@ namespace DisplaceMeshToolLocals{
 				if (UVOverlay->IsSeamVertex(VID)) 
 				{
 					// If the vertex is on a UV seam edge then average out offsets for all elements sharing the vertex
-					TArray<int> TrianglesOut;
+					FDynamicMesh3::FLocalIntArray TrianglesOut;
 					Mesh.GetVtxTriangles(VID, TrianglesOut);
 
 					for (const int TID : TrianglesOut) 
@@ -1475,20 +1475,25 @@ void UDisplaceMeshTool::StartComputation()
 		SubdivideTask = new FAsyncTaskExecuterWithAbort<TModelingOpTask<FDynamicMeshOperator>>(Subdivider->MakeNewOperator());
 		SubdivideTask->StartBackgroundTask();
 		bNeedsSubdivided = false;
-		DynamicMeshComponent->SetOverrideRenderMaterial(ToolSetupUtil::GetDefaultWorkingMaterial(GetToolManager()));
 	}
 	if (bNeedsDisplaced && DisplaceTask)
 	{
 		DisplaceTask->CancelAndDelete();
 		DisplaceTask = nullptr;
-		DynamicMeshComponent->SetOverrideRenderMaterial(ToolSetupUtil::GetDefaultWorkingMaterial(GetToolManager()));
 	}
+	ComputationStartTime = FPlatformTime::Seconds();
 	AdvanceComputation();
 }
 
 void UDisplaceMeshTool::AdvanceComputation()
 {
 	using namespace DisplaceMeshToolLocals;
+
+	const float ElapsedTime = (float)(FPlatformTime::Seconds() - ComputationStartTime);
+	if (ElapsedTime > 0.75f && DisplaceTask && !DisplaceTask->IsDone())
+	{
+		DynamicMeshComponent->SetOverrideRenderMaterial(ToolSetupUtil::GetDefaultWorkingMaterial(GetToolManager()));
+	}
 
 	if (SubdivideTask && SubdivideTask->IsDone())
 	{

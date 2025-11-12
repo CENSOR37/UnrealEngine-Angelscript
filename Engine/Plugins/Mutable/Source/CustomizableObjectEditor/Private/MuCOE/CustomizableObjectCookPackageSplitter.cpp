@@ -16,8 +16,8 @@ namespace
 UModelResources* FindModelResources(UCustomizableObject& Object)
 {
 	// All platforms should have the same resources
-	const TMap<FString, MutablePrivate::FMutableCachedPlatformData>& CachePlatforms = Object.GetPrivate()->CachedPlatformsData;
-	for (const TPair<FString, MutablePrivate::FMutableCachedPlatformData>& PlatformData : CachePlatforms)
+	const TMap<FString, UE::Mutable::Private::FMutableCachedPlatformData>& CachePlatforms = Object.GetPrivate()->CachedPlatformsData;
+	for (const TPair<FString, UE::Mutable::Private::FMutableCachedPlatformData>& PlatformData : CachePlatforms)
 	{
 		if (PlatformData.Value.ModelResources)
 		{
@@ -85,7 +85,7 @@ EMoveContainerError MoveContainerToNewOuter(
 	
 	OutContainer = nullptr;
 
-	UCustomizableObjectResourceDataContainer* Container = MutablePrivate::LoadObject(StreamedResourceData->GetPath());
+	UCustomizableObjectResourceDataContainer* Container = UE::Mutable::Private::LoadObject(StreamedResourceData->GetPath());
 	if (!Container)
 	{
 		return EMoveContainerError::FailedToLoadContainer;
@@ -168,7 +168,7 @@ bool FCustomizableObjectCookPackageSplitter::ShouldSplit(UObject* SplitData)
 	return false;
 }
 
-TArray<ICookPackageSplitter::FGeneratedPackage> FCustomizableObjectCookPackageSplitter::GetGenerateList(
+ICookPackageSplitter::FGenerationManifest FCustomizableObjectCookPackageSplitter::ReportGenerationManifest(
 	const UPackage* OwnerPackage,
 	const UObject* OwnerObject)
 {
@@ -181,18 +181,18 @@ TArray<ICookPackageSplitter::FGeneratedPackage> FCustomizableObjectCookPackageSp
 	const UModelResources* ModelResources = FindModelResources(*Object);
 	check(ModelResources);
 
-	TArray<ICookPackageSplitter::FGeneratedPackage> Result;
+	ICookPackageSplitter::FGenerationManifest Result;
 
 	// Generate a new package for each streamed Resource Data
 	for (const FCustomizableObjectStreamedResourceData& StreamedData : ModelResources->StreamedResourceData)
 	{
-		GenerateNewPackage(StreamedData, OwnerPackage, OwnerObject, Result);
+		GenerateNewPackage(StreamedData, OwnerPackage, OwnerObject, Result.GeneratedPackages);
 	}
 
 	// Generate a new package for each streamed Extension Data
 	for (const FCustomizableObjectStreamedResourceData& StreamedData : ModelResources->StreamedExtensionData)
 	{
-		GenerateNewPackage(StreamedData, OwnerPackage, OwnerObject, Result);
+		GenerateNewPackage(StreamedData, OwnerPackage, OwnerObject, Result.GeneratedPackages);
 	}
 
 	return Result;
@@ -279,8 +279,8 @@ bool FCustomizableObjectCookPackageSplitter::PreSaveGeneratorPackage(FPopulateCo
 	}
 
 	// All platforms should have the same resources
-	const TMap<FString, MutablePrivate::FMutableCachedPlatformData>& CachePlatforms = Object->GetPrivate()->CachedPlatformsData;
-	for (const TPair<FString, MutablePrivate::FMutableCachedPlatformData>& PlatformData : CachePlatforms)
+	const TMap<FString, UE::Mutable::Private::FMutableCachedPlatformData>& CachePlatforms = Object->GetPrivate()->CachedPlatformsData;
+	for (const TPair<FString, UE::Mutable::Private::FMutableCachedPlatformData>& PlatformData : CachePlatforms)
 	{
 		if (PlatformData.Value.ModelResources)
 		{
@@ -384,7 +384,7 @@ bool FCustomizableObjectCookPackageSplitter::PopulateGeneratedPackage(FPopulateC
 
 	// [TEMP] Loading a package referencing the CO before PostSaveGeneratedPackage is called causes a name collision.
 	// Duplicate the object with the new outer instead of moving it until it is fixed.
-	UObject* Container = MutablePrivate::LoadObject(ResourceData->GetPath());
+	UObject* Container = UE::Mutable::Private::LoadObject(ResourceData->GetPath());
 	EMoveContainerError Error = Container ? EMoveContainerError::None : EMoveContainerError::FailedToLoadContainer;
 	if (Container)
 	{

@@ -111,6 +111,16 @@ void UMoviePipelineGameOverrideSetting::ApplyCVarSettings(const bool bOverrideVa
 		MOVIEPIPELINE_STORE_AND_OVERRIDE_CVAR_FLOAT(PreviousViewDistanceScale, TEXT("r.ViewDistanceScale"), ViewDistanceScale, bOverrideValues);
 	}
 
+	if (bOverrideGrassCullDistanceScale)
+	{
+		MOVIEPIPELINE_STORE_AND_OVERRIDE_CVAR_FLOAT(PreviousGrassCullDistanceScale, TEXT("grass.CullDistanceScale"), GrassCullDistanceScale, bOverrideValues);
+	}
+
+	if (bOverrideGrassDensityScale)
+	{
+		MOVIEPIPELINE_STORE_AND_OVERRIDE_CVAR_FLOAT(PreviousGrassDensityScale, TEXT("grass.densityScale"), GrassDensityScale, bOverrideValues);
+	}
+
 	if (bDisableGPUTimeout)
 	{
 		// This CVAR only exists if the D3D12RHI module is loaded
@@ -157,6 +167,10 @@ void UMoviePipelineGameOverrideSetting::ApplyCVarSettings(const bool bOverrideVa
 
 	// Cloth's time step smoothing messes up the change in number of simulation substeps that fixes the cloth simulation behavior when using Temporal Samples.
 	MOVIEPIPELINE_STORE_AND_OVERRIDE_CVAR_INT(PreviousChaosClothUseTimeStepSmoothing, TEXT("p.ChaosCloth.UseTimeStepSmoothing"), 0, bOverrideValues);
+
+	// Slate throttling can cause the world to not tick, leading to hitching/pausing in the rendered frames. Notifications/toast popping up can trigger
+	// throttling, so force-disable it during a render.
+	MOVIEPIPELINE_STORE_AND_OVERRIDE_CVAR_INT(PreviousAllowSlateThrottling, TEXT("Slate.bAllowThrottling"), 0, bOverrideValues);
 
 	// Water skips water info texture when the world's game viewport rendering is disabled so we need to prevent this from happening.
 	MOVIEPIPELINE_STORE_AND_OVERRIDE_CVAR_INT_IF_EXIST(PreviousSkipWaterInfoTextureRenderWhenWorldRenderingDisabled, TEXT("r.Water.SkipWaterInfoTextureRenderWhenWorldRenderingDisabled"), 0, bOverrideValues);
@@ -243,6 +257,16 @@ void UMoviePipelineGameOverrideSetting::BuildNewProcessCommandLineArgsImpl(TArra
 		InOutDeviceProfileCvars.AddUnique(FString::Printf(TEXT("r.ViewDistanceScale=%d"), ViewDistanceScale));
 	}
 
+	if (bOverrideGrassCullDistanceScale)
+	{
+		InOutDeviceProfileCvars.AddUnique(FString::Printf(TEXT("grass.CullDistanceScale=%f"), GrassCullDistanceScale));
+	}
+
+	if (bOverrideGrassDensityScale)
+	{
+		InOutDeviceProfileCvars.AddUnique(FString::Printf(TEXT("grass.densityScale=%f"), GrassDensityScale));
+	}
+
 	if (bDisableGPUTimeout)
 	{
 		InOutDeviceProfileCvars.AddUnique(TEXT("r.D3D12.GPUTimeout=0"));
@@ -273,6 +297,7 @@ void UMoviePipelineGameOverrideSetting::BuildNewProcessCommandLineArgsImpl(TArra
 	InOutDeviceProfileCvars.AddUnique(FString::Printf(TEXT("r.SkipRedundantTransformUpdate=%d"), 0));
 	InOutDeviceProfileCvars.AddUnique(FString::Printf(TEXT("p.ChaosCloth.UseTimeStepSmoothing=%d"), 0));
 	InOutDeviceProfileCvars.AddUnique(FString::Printf(TEXT("r.Water.SkipWaterInfoTextureRenderWhenWorldRenderingDisabled=%d"), 0));
+	InOutDeviceProfileCvars.AddUnique(FString::Printf(TEXT("Slate.bAllowThrottling=%d"), 0));
 
 	if (CVarMoviePipelineVTNaniteAutoLOD.GetValueOnGameThread())
 	{

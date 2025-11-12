@@ -4,6 +4,8 @@
 #include "FxMat/MaterialManager.h"
 #include "Transform/Mask/T_ShapeMask.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(TG_Expression_Shape)
+
 void UTG_Expression_Shape::Evaluate(FTG_EvaluationContext* InContext)
 {
 	Super::Evaluate(InContext);
@@ -41,7 +43,7 @@ bool UTG_Expression_Shape::CanEditChange(const FProperty* InProperty) const
 	// the CanEditChange function also checks down the PropertyChain,
 	// checking direct ownership fixes an issue here where deeper in the hierarchy,
 	// FTG_TextureDescriptor::Height was also being affected because of the logic for TG_Expression_Shape::Height below 
-	if (!bEditCondition || this->GetClass() != InProperty->GetOwnerClass())
+	if (!bEditCondition && (this->GetClass() != InProperty->GetOwnerClass()))
 	{
 		return bEditCondition;
 	}

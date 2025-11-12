@@ -80,6 +80,13 @@ namespace UE::RHICore::Nvidia::Aftermath
 		ECVF_ReadOnly
 	);
 
+	static TAutoConsoleVariable<int32> CVarAftermath_ShaderErrorReporting(
+		TEXT("r.GPUCrashDebugging.Aftermath.ShaderErrorReporting"),
+		0,
+		TEXT("Enable shader error reporting for Aftermath dumps"),
+		ECVF_ReadOnly
+	);
+
 	static TAutoConsoleVariable<int32> CVarAftermath_TrackAll(
 		TEXT("r.GPUCrashDebugging.Aftermath.TrackAll"),
 		0,
@@ -132,13 +139,12 @@ namespace UE::RHICore::Nvidia::Aftermath
 	static void* DllHandle = nullptr;
 	static bool bEnabled = false;
 	static uint32 Flags = 0;
-	static FResolveMarkerFunc GResolveMarkerFunc;
 	static FAssociateShadersFunc GLateShaderAssociateFunc;
 
 	struct FShaderDebugInfo
 	{
-		FString HashName;
 		FString DebugName;
+		ShaderBinaryUtilities::FShaderDebugData DebugData;
 	};
 	
 	struct FShaderRegistration
@@ -212,12 +218,6 @@ namespace UE::RHICore::Nvidia::Aftermath
 		GLateShaderAssociateFunc = MoveTemp(ShaderAssociateFunc);
 	}
 
-	RHICORE_API void InitializeBeforeDeviceCreation(FResolveMarkerFunc ResolveMarkerFunc)
-	{
-		GResolveMarkerFunc = MoveTemp(ResolveMarkerFunc);
-		InitializeBeforeDeviceCreation(NV_AFTERMATH_USE_BREADCRUMB_PTRS || GResolveMarkerFunc.IsSet());
-	}
-
 	RHICORE_API void InitializeBeforeDeviceCreation(bool bResolveMarkers)
 	{
 		LoadAftermathDLL();
@@ -230,16 +230,16 @@ namespace UE::RHICore::Nvidia::Aftermath
 			| GFSDK_Aftermath_FeatureFlags_EnableResourceTracking
 			| GFSDK_Aftermath_FeatureFlags_CallStackCapturing
 			| GFSDK_Aftermath_FeatureFlags_GenerateShaderDebugInfo
-			// @todo - GFSDK_Aftermath_FeatureFlags_EnableShaderErrorReporting is disabled to prevent TDRs until Nvidia fixes this
-			//| GFSDK_Aftermath_FeatureFlags_EnableShaderErrorReporting
+			| GFSDK_Aftermath_FeatureFlags_EnableShaderErrorReporting
 			;
 
 		Flags = GFSDK_Aftermath_FeatureFlags_Minimum;
-		Flags |= (FParse::Param(FCommandLine::Get(), TEXT("nvaftermathmarkers"            )) || (CVarAftermath_Markers            ->GetInt())) ? GFSDK_Aftermath_FeatureFlags_EnableMarkers           : 0;
-		Flags |= (FParse::Param(FCommandLine::Get(), TEXT("nvaftermathresources"          )) || (CVarAftermath_Resources          ->GetInt())) ? GFSDK_Aftermath_FeatureFlags_EnableResourceTracking  : 0;
-		Flags |= (FParse::Param(FCommandLine::Get(), TEXT("nvaftermathcallstack"          )) || (CVarAftermath_Callstack          ->GetInt())) ? GFSDK_Aftermath_FeatureFlags_CallStackCapturing      : 0;
-		Flags |= (FParse::Param(FCommandLine::Get(), TEXT("nvAftermathDumpShaderDebugInfo")) || (CVarAftermath_DumpShaderDebugInfo->GetInt())) ? GFSDK_Aftermath_FeatureFlags_GenerateShaderDebugInfo : 0;
-		Flags |= (FParse::Param(FCommandLine::Get(), TEXT("nvaftermathall"                )) || (CVarAftermath_TrackAll           ->GetInt())) ? AllFlags                                             : 0;
+		Flags |= (FParse::Param(FCommandLine::Get(), TEXT("nvaftermathmarkers"             ))  || (CVarAftermath_Markers             ->GetInt())) ? GFSDK_Aftermath_FeatureFlags_EnableMarkers              : 0;
+		Flags |= (FParse::Param(FCommandLine::Get(), TEXT("nvaftermathresources"           ))  || (CVarAftermath_Resources           ->GetInt())) ? GFSDK_Aftermath_FeatureFlags_EnableResourceTracking     : 0;
+		Flags |= (FParse::Param(FCommandLine::Get(), TEXT("nvaftermathcallstack"           ))  || (CVarAftermath_Callstack           ->GetInt())) ? GFSDK_Aftermath_FeatureFlags_CallStackCapturing         : 0;
+		Flags |= (FParse::Param(FCommandLine::Get(), TEXT("nvAftermathDumpShaderDebugInfo" ))  || (CVarAftermath_DumpShaderDebugInfo ->GetInt())) ? GFSDK_Aftermath_FeatureFlags_GenerateShaderDebugInfo    : 0;
+		Flags |= (FParse::Param(FCommandLine::Get(), TEXT("nvAftermathShaderErrorReporting"))  || (CVarAftermath_ShaderErrorReporting->GetInt())) ? GFSDK_Aftermath_FeatureFlags_EnableShaderErrorReporting : 0;
+		Flags |= (FParse::Param(FCommandLine::Get(), TEXT("nvaftermathall"                 ))  || (CVarAftermath_TrackAll            ->GetInt())) ? AllFlags                                                : 0;
 
 		GFSDK_Aftermath_Result Result = GFSDK_Aftermath_EnableGpuCrashDumps(
 			GFSDK_Aftermath_Version_API,
@@ -328,7 +328,7 @@ namespace UE::RHICore::Nvidia::Aftermath
 		}
 
 		// Report binary hash separately, may not be the same
-		CrashResult.OutputLog += FString::Printf(TEXT("\n\t\t\tBinary Hash = %llu"), BinaryHash.hash);
+		CrashResult.OutputLog += FString::Printf(TEXT("\n\t\t\tAftermath Binary Hash = %llu"), BinaryHash.hash);
 
 		FShaderDebugInfo* Candidate = ShaderRegistration.ShaderBinaryToDebugHash.Find(BinaryHash.hash);
 		if (!Candidate)
@@ -337,14 +337,24 @@ namespace UE::RHICore::Nvidia::Aftermath
 			return;
 		}
 
-		if (!Candidate->HashName.IsEmpty())
-		{
-			CrashResult.OutputLog += FString::Printf(TEXT("\n\t\t\tHash = %s"), *Candidate->HashName);
-		}
-
 		if (!Candidate->DebugName.IsEmpty())
 		{
 			CrashResult.OutputLog += FString::Printf(TEXT("\n\t\t\tDebugName = '%s'"), *Candidate->DebugName);
+		}
+
+		if (!Candidate->DebugData.FunctionName.IsEmpty())
+		{
+			CrashResult.OutputLog += FString::Printf(TEXT("\n\t\t\tFunction = %s"), *Candidate->DebugData.FunctionName);
+		}
+
+		if (!Candidate->DebugData.PDBName.IsEmpty())
+		{
+			CrashResult.OutputLog += FString::Printf(TEXT("\n\t\t\tShader PDB = %s"), *Candidate->DebugData.PDBName);
+		}
+
+		if (!Candidate->DebugData.Hash.IsEmpty())
+		{
+			CrashResult.OutputLog += FString::Printf(TEXT("\n\t\t\tShader Hash = %s"), *Candidate->DebugData.Hash);
 		}
 	}
 
@@ -448,7 +458,7 @@ namespace UE::RHICore::Nvidia::Aftermath
 			}
 			
 			CrashResult.OutputLog += FString::Printf(TEXT("\n\t\t\tType = %s"), ShaderType);
-			CrashResult.OutputLog += FString::Printf(TEXT("\n\t\t\tHash = %llu"), Shader.shaderHash);
+			CrashResult.OutputLog += FString::Printf(TEXT("\n\t\t\tAftermath Hash = %llu"), Shader.shaderHash);
 
 			AppendGpuCrashShaderBinaryInfo(Decoder, Shader, CrashResult);
 		}
@@ -848,37 +858,29 @@ namespace UE::RHICore::Nvidia::Aftermath
 
 	static void GFSDK_AFTERMATH_CALL Callback_ResolveMarker(const void* MarkerData, const uint32_t MarkerDataSize, void* UserData, void** ResolvedMarkerData, uint32_t* ResolvedMarkerDataSize)
 	{
-		if (GResolveMarkerFunc)
+	#if WITH_RHI_BREADCRUMBS
+		FRHIBreadcrumbNode const* Breadcrumb = static_cast<FRHIBreadcrumbNode const*>(MarkerData);
+		if (Breadcrumb == FRHIBreadcrumbNode::Sentinel)
 		{
-			// Some RHIs override the handling of Aftermath markers
-			GResolveMarkerFunc(MarkerData, MarkerDataSize, UserData, ResolvedMarkerData, ResolvedMarkerDataSize);
+			*ResolvedMarkerData = const_cast<TCHAR*>(RootNodeName);
+			*ResolvedMarkerDataSize = sizeof(RootNodeName);
 		}
 		else
 		{
-		#if WITH_RHI_BREADCRUMBS
-			FRHIBreadcrumbNode const* Breadcrumb = static_cast<FRHIBreadcrumbNode const*>(MarkerData);
-			if (Breadcrumb == FRHIBreadcrumbNode::Sentinel)
-			{
-				*ResolvedMarkerData = const_cast<TCHAR*>(RootNodeName);
-				*ResolvedMarkerDataSize = sizeof(RootNodeName);
-			}
-			else
-			{
-				// Allocate space to hold the name of this breadcrumb.
-				// The memory must remain valid until Aftermath calls the GpuCrashDump callback.
-				FRHIBreadcrumb::FBuffer* Buffer = new FRHIBreadcrumb::FBuffer;
-				NameStorage.Add(Buffer);
+			// Allocate space to hold the name of this breadcrumb.
+			// The memory must remain valid until Aftermath calls the GpuCrashDump callback.
+			FRHIBreadcrumb::FBuffer* Buffer = new FRHIBreadcrumb::FBuffer;
+			NameStorage.Add(Buffer);
 
-				TCHAR const* NameStr = Breadcrumb->GetTCHAR(*Buffer);
+			TCHAR const* NameStr = Breadcrumb->GetTCHAR(*Buffer);
 
-				*ResolvedMarkerData = const_cast<TCHAR*>(NameStr);
-				*ResolvedMarkerDataSize = (FCString::Strlen(NameStr) + 1) * sizeof(TCHAR); // Include null terminator
-			}
-		#else
-			*ResolvedMarkerData = const_cast<TCHAR*>(BreadcrumbsDisabledStr);
-			*ResolvedMarkerDataSize = (FCString::Strlen(BreadcrumbsDisabledStr) + 1) * sizeof(TCHAR); // Include null terminator
-		#endif
+			*ResolvedMarkerData = const_cast<TCHAR*>(NameStr);
+			*ResolvedMarkerDataSize = (FCString::Strlen(NameStr) + 1) * sizeof(TCHAR); // Include null terminator
 		}
+	#else
+		*ResolvedMarkerData = const_cast<TCHAR*>(BreadcrumbsDisabledStr);
+		*ResolvedMarkerDataSize = (FCString::Strlen(BreadcrumbsDisabledStr) + 1) * sizeof(TCHAR); // Include null terminator
+	#endif
 	}
 
 	void Callback_ShaderDebugInfo(const void* ShaderDebugInfo, const uint32 ShaderDebugInfoSize, void* UserData)
@@ -934,7 +936,7 @@ namespace UE::RHICore::Nvidia::Aftermath
 			}
 			case 'CBXD': // DXBC container header
 			{
-				ShaderBinaryUtilities::GetShaderBinaryDebugHashDXBC(ShaderBinary, ByteSize, DebugInfo.HashName);
+				ShaderBinaryUtilities::GetShaderBinaryDebugHashDXBC(ShaderBinary, ByteSize, DebugInfo.DebugData);
 					
 #ifdef __d3d12_h__
 				D3D12_SHADER_BYTECODE ByteCode;

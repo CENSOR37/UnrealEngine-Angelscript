@@ -264,6 +264,7 @@ void FNiagaraSystemUserParameterBuilder::GenerateRowForUserParameterInternal(IDe
 			.DisplayBrowse(true)
 			.DisplayThumbnail(true)
 			.NewAssetFactories(TArray<UFactory*>())
+			.OwnerAssetDataArray({ FAssetData(SystemAsset) })
 		];
 
 		AddCustomMenuActionsForParameter(DetailWidgetRow, UserParameter);
@@ -329,16 +330,18 @@ FReply FNiagaraSystemUserParameterBuilder::SummonHierarchyEditor() const
 
 void FNiagaraSystemUserParameterBuilder::DeleteParameter(FNiagaraVariable UserParameter)
 {
+	// We re-add the User namespace if necessary
+	if(!UserParameter.IsInNameSpace(FNiagaraConstants::UserNamespace))
+	{
+		UserParameter.SetNamespacedName(FNiagaraConstants::UserNamespaceString, UserParameter.GetName());
+	}
+	
 	FScopedTransaction Transaction(LOCTEXT("DeleteParameterTransaction", "Deleted user parameter"));
 	System->Modify();
 	
-	if(System->GetExposedParameters().IndexOf(UserParameter) != INDEX_NONE)
-	{
-		System->GetExposedParameters().RemoveParameter(UserParameter);		
-	}
-
 	Cast<UNiagaraSystemEditorData>(System->GetEditorData())->UserParameterHierarchy->Modify();
-	System->HandleVariableRemoved(UserParameter, true);
+
+	SystemViewModel.Pin()->DeleteParameter(UserParameter);
 
 	UserParamToWidgetMap.Empty();
 	
@@ -746,6 +749,7 @@ FText FNiagaraSystemUserParameterBuilder::GetParameterAccessLevelTooltip(FNiagar
 {
 	if (VerseReflectionUtilities)
 	{
+		UserParameter.RemoveRootNamespace(FNiagaraConstants::UserNamespaceString);
 		TOptional<FText> ErrorText = VerseReflectionUtilities->IsValidVariable(UserParameter);
 		if (ErrorText.IsSet())
 		{
@@ -754,7 +758,7 @@ FText FNiagaraSystemUserParameterBuilder::GetParameterAccessLevelTooltip(FNiagar
 	}
 
 	const UEnum* Enum = StaticEnum<ENiagaraParameterAccessLevel>();
-	return Enum ? Enum->GetToolTipTextByIndex((int32)GetParameterAccessLevel(UserParameter)) : FText();
+	return Enum ? Enum->GetToolTipTextByIndex(static_cast<int32>(GetParameterAccessLevel(UserParameter))) : FText();
 }
 
 bool FNiagaraSystemUserParameterBuilder::CanExposeParameterToVerse(FNiagaraVariable UserParameter) const

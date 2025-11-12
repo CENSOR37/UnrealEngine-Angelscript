@@ -60,6 +60,8 @@ public:
 
 	void SetLocalAddress(const FInternetAddrEOS& InLocalAddress);
 
+	void SetSocketName(const FString& InSocketName);
+
 	bool Close(const FInternetAddrEOS& RemoteAddress);
 
 	bool WasClosed(const FInternetAddrEOS& RemoteAddress)
@@ -83,6 +85,9 @@ private:
 
 	/** Our local address; session/port will be invalid when not bound */
 	FInternetAddrEOS LocalAddress;
+	
+	/** Name of the NetDriver that will use the socket */
+	FString SocketName;
 
 	/** Are we currently listening? */
 	bool bIsListening;
@@ -101,5 +106,8 @@ private:
 
 	/** Default packet reliability type used in EOS_P2P_SendPacketOptions */
 	EOS_EPacketReliability PacketReliability = EOS_EPacketReliability::EOS_PR_UnreliableUnordered;
+
+	/** Delegate fired when the EOS SDK network status changes */
+	FDelegateHandle NetworkStatusChangedDelegateHandle;
 #endif
 };

@@ -11,15 +11,17 @@
 #include "Framework/Application/SlateApplication.h"
 #include "GenericPlatform/GenericPlatformOutputDevices.h"
 #include "HAL/PlatformProcess.h"
-#include "ISettingsModule.h"
 #include "ILiveLinkHubMessagingModule.h"
 #include "ILiveLinkModule.h"
+#include "ISettingsModule.h"
 #include "LiveLinkEditorSettings.h"
 #include "LiveLinkHubClient.h"
 #include "LiveLinkHubCommands.h"
+#include "LiveLinkHubCrashRecovery.h"
 #include "LiveLinkHubCreatorAppMode.h"
-#include "LiveLinkHubModule.h"
+#include "LiveLinkHubPlaybackAppMode.h"
 #include "LiveLinkHubMessageBusSourceSettings.h"
+#include "LiveLinkHubModule.h"
 #include "LiveLinkHubSubjectSettings.h"
 #include "LiveLinkHubTicker.h"
 #include "LiveLinkProviderImpl.h"
@@ -30,6 +32,7 @@
 #include "Recording/LiveLinkHubPlaybackController.h"
 #include "Recording/LiveLinkHubRecordingController.h"
 #include "Recording/LiveLinkHubRecordingListController.h"
+#include "Session/LiveLinkHubAutosaveHandler.h"
 #include "Session/LiveLinkHubSessionManager.h"
 #include "Settings/LiveLinkHubSettings.h"
 #include "Settings/LiveLinkHubTimeAndSyncSettings.h"
@@ -37,6 +40,11 @@
 #include "UI/Window/LiveLinkHubWindowController.h"
 
 #define LOCTEXT_NAMESPACE "LiveLinkHub"
+
+static TAutoConsoleVariable<bool> CVarLiveLinkHubEnableTriggeredTick(
+	TEXT("LiveLinkHub.EnableTriggeredTick"), false,
+	TEXT("Whether to allow LiveLinkHub's LiveLink client to tick whenever it receives new data. (Experimental)"),
+	ECVF_RenderThreadSafe);
 
 namespace LiveLinkHubInternalUtils
 {
@@ -113,16 +121,10 @@ void FLiveLinkHub::Initialize(FLiveLinkHubTicker& Ticker)
 	SessionManager = MakeShared<FLiveLinkHubSessionManager>();
 
 	LiveLinkProvider = MakeShared<FLiveLinkHubProvider>(SessionManager.ToSharedRef(), LiveLinkHubInternalUtils::GetProviderName(InstanceId));
+	AutosaveHandler = MakeShared<FLiveLinkHubAutosaveHandler>();
 
 	FModuleManager::Get().LoadModule("Settings");
 	FModuleManager::Get().LoadModule("StatusBar");
-
-	if (LiveLinkHubInternalUtils::IsDistributedBuild())
-	{
-		IAssetRegistry& AssetRegistry = FModuleManager::LoadModuleChecked<FAssetRegistryModule>(AssetRegistryConstants::ModuleName).Get();
-		const FString FilePath = FPaths::Combine(FPlatformProcess::UserSettingsDir(), *FApp::GetEpicProductIdentifier(), TEXT("LiveLinkHub"), TEXT("Content"));
-		AssetRegistry.ScanPathsSynchronous({ FilePath }, /*bForceRescan=*/ true);
-	}
 
 	CommandExecutor = MakeUnique<FConsoleCommandExecutor>();
 	IModularFeatures::Get().RegisterModularFeature(IConsoleCommandExecutor::ModularFeatureName(), CommandExecutor.Get());
@@ -150,6 +152,7 @@ void FLiveLinkHub::Initialize(FLiveLinkHubTicker& Ticker)
 	MessagingModule->SetHostTopologyMode(GetTopologyMode());
 
 	FCoreDelegates::OnPostEngineInit.AddRaw(this, &FLiveLinkHub::InitializePostEngineInit);
+	FCoreDelegates::OnPreExit.AddRaw(this, &FLiveLinkHub::OnEnginePreExit);
 }
 
 void FLiveLinkHub::InitializePostEngineInit()
@@ -172,6 +175,7 @@ void FLiveLinkHub::InitializePostEngineInit()
 	// Note: Registering modes *must* happen after the layout was restored, since RestoreLayout will initiate the asset editor. 
 	// Otherwise, the mode tabs will get registered with the global tab manager instead of the host app's tab manager.
 	AddLiveLinkHubApplicationMode("CreatorMode", MakeShared<FLiveLinkHubCreatorAppMode>(SharedThis<FLiveLinkHubApplicationBase>(this)));
+	AddLiveLinkHubApplicationMode("PlaybackMode", MakeShared<FLiveLinkHubPlaybackAppMode>(SharedThis<FLiveLinkHubApplicationBase>(this)));
 
 	for (ILiveLinkHubApplicationModeFactory* Factory : IModularFeatures::Get().GetModularFeatureImplementations<ILiveLinkHubApplicationModeFactory>(ILiveLinkHubApplicationModeFactory::ModularFeatureName))
 	{
@@ -186,6 +190,11 @@ void FLiveLinkHub::InitializePostEngineInit()
 	LiveLinkHubClient->OnStaticDataReceived_AnyThread().AddSP(this, &FLiveLinkHub::OnStaticDataReceived_AnyThread);
 	LiveLinkHubClient->OnFrameDataReceived_AnyThread().AddSP(this, &FLiveLinkHub::OnFrameDataReceived_AnyThread);
 	LiveLinkHubClient->OnSubjectMarkedPendingKill_AnyThread().AddSP(this, &FLiveLinkHub::OnSubjectMarkedPendingKill_AnyThread);
+
+	FDelegateHandle Handle1;
+	FDelegateHandle Handle2;
+	FLiveLinkSubjectKey GlobalKey = FLiveLinkSubjectKey{ FGuid(), FLiveLinkSubjectName{ UE::LiveLink::Private::ALL_SUBJECTS_DELEGATE_TOKEN }};
+	LiveLinkHubClient->RegisterForFrameDataReceived(GlobalKey, FOnLiveLinkSubjectStaticDataReceived::FDelegate(), FOnLiveLinkSubjectFrameDataReceived::FDelegate::CreateSP(this, &FLiveLinkHub::OnLiveLinkFrameDataReceived), Handle1, Handle2);
 
 	RegisterLiveLinkHubSettings();
 
@@ -208,6 +217,11 @@ void FLiveLinkHub::InitializePostEngineInit()
 
 	GIsRunning = true;
 
+	if (GetDefault<ULiveLinkHubSettings>()->bEnableCrashRecovery)
+	{
+		CrashRecoveryHandler = MakePimpl<FLiveLinkHubCrashRecovery>();
+	}
+
 	FString SessionPath;
 	if (FParse::Value(FCommandLine::Get(), TEXT("SessionPath="), SessionPath) && SessionPath.Len())
 	{
@@ -216,6 +230,23 @@ void FLiveLinkHub::InitializePostEngineInit()
 	else if (!GetDefault<ULiveLinkHubSettings>()->StartupConfig.FilePath.IsEmpty())
 	{ 
 		SessionManager->RestoreSession(GetDefault<ULiveLinkHubSettings>()->StartupConfig.FilePath);
+	}
+
+	// Close the playback tab when starting the app in case LLH was closed with the tab opened.
+	if (TSharedPtr<SDockTab> PlaybackTab = FLiveLinkHub::Get()->GetTabManager()->FindExistingLiveTab(UE::LiveLinkHub::PlaybackTabId))
+	{
+		PlaybackTab->RequestCloseTab();
+	}
+}
+
+void FLiveLinkHub::OnEnginePreExit()
+{
+	if (PlaybackController)
+	{
+		if (ULiveLinkUAssetRecording* Recording = Cast<ULiveLinkUAssetRecording>(PlaybackController->GetRecording().Get()))
+		{
+			Recording->UnloadRecordingData();
+		}
 	}
 }
 
@@ -234,6 +265,8 @@ FLiveLinkHub::~FLiveLinkHub()
 	LiveLinkHubClient->OnStaticDataReceived_AnyThread().RemoveAll(this);
 
 	IModularFeatures::Get().UnregisterModularFeature(ILiveLinkClient::ModularFeatureName, LiveLinkHubClient.Get());
+
+	FCoreDelegates::OnPreExit.RemoveAll(this);
 }
 
 bool FLiveLinkHub::IsInPlayback() const
@@ -244,10 +277,6 @@ bool FLiveLinkHub::IsInPlayback() const
 bool FLiveLinkHub::IsRecording() const
 {
 	return RecordingController->IsRecording();
-}
-void FLiveLinkHub::Tick()
-{
-	LiveLinkHubClient->Tick();
 }
 
 TSharedRef<SWindow> FLiveLinkHub::GetRootWindow() const
@@ -268,6 +297,11 @@ TSharedPtr<FLiveLinkHubClientsController> FLiveLinkHub::GetClientsController() c
 TSharedPtr<ILiveLinkHubSessionManager> FLiveLinkHub::GetSessionManager() const
 {
 	return SessionManager;
+}
+
+TSharedPtr<FLiveLinkHubAutosaveHandler> FLiveLinkHub::GetAutosaveHandler() const
+{
+	return AutosaveHandler;
 }
 
 TSharedPtr<FLiveLinkHubRecordingController> FLiveLinkHub::GetRecordingController() const
@@ -361,13 +395,21 @@ bool FLiveLinkHub::CanSetTopologyMode() const
 	return !OverrideTopologyMode.IsSet();
 }
 
+void FLiveLinkHub::UpgradeAndSaveRecording(ULiveLinkUAssetRecording* InRecording)
+{
+	GetPlaybackController()->OnPlaybackReady().AddSP(this, &FLiveLinkHub::OnPlaybackReadyForUpgrade);
+	GetPlaybackController()->PreparePlayback(InRecording);
+}
+
 void FLiveLinkHub::MapToolkitCommands()
 {
 	const FLiveLinkHubCommands& Commands = FLiveLinkHubCommands::Get();
 	TSharedPtr<FUICommandList> CommandList = GetToolkitCommands();
 
-	CommandList->MapAction(Commands.NewConfig, FExecuteAction::CreateSP(this, &FLiveLinkHub::NewConfig));
-	CommandList->MapAction(Commands.OpenConfig, FExecuteAction::CreateSP(this, &FLiveLinkHub::OpenConfig));
+	CommandList->MapAction(Commands.NewConfig, FExecuteAction::CreateSP(this, &FLiveLinkHub::NewConfig),
+		FCanExecuteAction::CreateSP(this, &FLiveLinkHub::CanCreateOrOpenConfig));
+	CommandList->MapAction(Commands.OpenConfig, FExecuteAction::CreateSP(this, &FLiveLinkHub::OpenConfig),
+		FCanExecuteAction::CreateSP(this, &FLiveLinkHub::CanCreateOrOpenConfig));
 	CommandList->MapAction(Commands.SaveConfigAs, FExecuteAction::CreateSP(this, &FLiveLinkHub::SaveConfigAs));
 	CommandList->MapAction(Commands.SaveConfig, FExecuteAction::CreateSP(this, &FLiveLinkHub::SaveConfig),
 		FCanExecuteAction::CreateSP(this, &FLiveLinkHub::CanSaveConfig));
@@ -396,6 +438,15 @@ void FLiveLinkHub::OnStaticDataReceived_AnyThread(const FLiveLinkSubjectKey& InS
 		RecordingController->RecordStaticData(InSubjectKey, InRole, InStaticDataStruct);
 	}
 }
+
+void FLiveLinkHub::OnLiveLinkFrameDataReceived(const FLiveLinkFrameDataStruct&) const
+{
+	if (CVarLiveLinkHubEnableTriggeredTick.GetValueOnAnyThread())
+	{
+		OnFrameReceivedDelegate.ExecuteIfBound();
+	}
+}
+
 
 void FLiveLinkHub::OnFrameDataReceived_AnyThread(const FLiveLinkSubjectKey& InSubjectKey, const FLiveLinkFrameDataStruct& InFrameDataStruct) const
 {
@@ -442,6 +493,11 @@ void FLiveLinkHub::OpenConfig()
 	SessionManager->RestoreSession();
 }
 
+bool FLiveLinkHub::CanCreateOrOpenConfig() const
+{
+	return !PlaybackController->IsInPlayback();
+}
+
 void FLiveLinkHub::OpenLogsFolder()
 {
 	const FString AbsoluteFilePath = FPaths::ConvertRelativePathToFull(FGenericPlatformOutputDevices::GetAbsoluteLogFilename());
@@ -465,7 +521,6 @@ void FLiveLinkHub::OpenAboutMenu()
 
 	FSlateApplication::Get().AddWindow(AboutWindow.ToSharedRef());
 }
-
 
 void FLiveLinkHub::OnModularFeatureRegistered(const FName& Type, IModularFeature* ModularFeature)
 {
@@ -500,6 +555,39 @@ void FLiveLinkHub::OnSubjectOutboundNameModified(const FLiveLinkSubjectKey& Subj
 
 	// Then clear the old static data entry in the provider.
 	LiveLinkProvider->RemoveSubject(*PreviousOutboundName);
+}
+
+void FLiveLinkHub::OnPlaybackReadyForUpgrade()
+{
+	if (!PlaybackController || !RecordingController || !PlaybackController->GetRecording())
+	{
+		return;
+	}
+
+	PlaybackController->OnPlaybackReady().RemoveAll(this);
+
+	// Get the save path before starting the long task.
+	const FString DefaultName = PlaybackController->GetRecording()->GetName() + TEXT("_copy");
+	FString RecordingPath;
+	if (!RecordingController->OpenSaveAsPrompt(RecordingPath, DefaultName))
+	{
+		PlaybackController->EjectAndUnload();
+		return;
+	}
+		
+	ULiveLinkUAssetRecording* CurrentRecording = CastChecked<ULiveLinkUAssetRecording>(PlaybackController->GetRecording().Get());
+		
+	TWeakObjectPtr<ULiveLinkUAssetRecording> CurrentRecordingWeakPtr(CurrentRecording);
+	CurrentRecording->GetOnRecordingFullyLoaded().BindLambda([this, CurrentRecordingWeakPtr, RecordingPath]()
+	{
+		const TStrongObjectPtr<ULiveLinkUAssetRecording> CurrentRecordingPin = CurrentRecordingWeakPtr.Pin();
+		if (CurrentRecordingPin.IsValid() && RecordingController)
+		{
+			RecordingController->RecordFromExistingAndSave(CurrentRecordingPin.Get(), RecordingPath);
+		}
+	});
+
+	CurrentRecording->LoadEntireRecordingForUpgrade();
 }
 
 void FLiveLinkHub::RegisterLiveLinkHubSettings()

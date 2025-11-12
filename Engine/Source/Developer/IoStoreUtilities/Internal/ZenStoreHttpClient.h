@@ -22,6 +22,7 @@ class FCbPackage;
 class FCbObject;
 
 namespace UE {
+	class IHttpRequest;
 namespace Zen {
 	struct FZenHttpRequestPool;
 	class FZenHttpRequest;
@@ -71,17 +72,13 @@ public:
 	UE_API TIoStatusOr<FIoBuffer> ReadOpLogAttachment(FStringView Id);
 
 #if UE_WITH_ZEN
-	const TCHAR* GetHostName() const { return ZenService.GetInstance().GetHostName(); }
-	uint16 GetPort() const { return ZenService.GetInstance().GetPort(); }
 	const UE::Zen::FZenServiceInstance& GetZenServiceInstance() const { return ZenService.GetInstance(); }
 	UE::Zen::FZenServiceInstance& GetZenServiceInstance() { return ZenService.GetInstance(); }
-#else // Default to localhost:8558 for platforms where Zen wouldn't be supported yet
-	const TCHAR* GetHostName() const { return TEXT("localhost"); }
-	uint16 GetPort() const { return 8558; }
 #endif
 
 	UE_API TFuture<TIoStatusOr<FCbObject>> GetProjectInfo();
 	UE_API TFuture<TIoStatusOr<FCbObject>> GetOplog(bool bTrimByReferencedset = true);
+	UE_API TFuture<TArray<TIoStatusOr<FCbObject>>> GetOplogEntries(FStringView TargetProject, FStringView TargetOplog, TArray<FString> EntryKeys);
 	UE_API TFuture<TIoStatusOr<FCbObject>> GetFiles();
 	UE_API TFuture<TIoStatusOr<FCbObject>> GetChunkInfos();
 
@@ -97,6 +94,7 @@ private:
 	UE_API void RpcAsync(FAnsiStringView Uri, FCbObject RpcRequestObject, TUniqueFunction<void(const FCbPackage& Response)>&& ResponseCallback);
 	UE_API bool Delete(Zen::FZenHttpRequest& Request, FStringView Uri);
 	UE_API bool ShouldRecoverAndRetry(Zen::FZenHttpRequest& Request);
+	void SetRequestUri(class IHttpRequest& Request, FAnsiStringView Path);
 
 	template<bool bAsync, typename T>
 	void ReadChunks_Internal(TConstArrayView<T> Requests, TUniqueFunction<void(const T& Id, TIoStatusOr<FIoBuffer> Result)>&& ChunkCallback);

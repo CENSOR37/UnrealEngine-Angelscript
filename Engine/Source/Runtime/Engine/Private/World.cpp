@@ -85,6 +85,7 @@
 #include "Streaming/StreamingWorldSubsystemInterface.h"
 #include "Components/UnregisterComponentContext.h"
 #include "Misc/ScopeRWLock.h"
+#include "Chaos/ChaosDebugNameDefines.h"
 
 #if WITH_EDITOR
 	#include "DerivedDataCacheInterface.h"
@@ -134,10 +135,8 @@
 #include "ProfilingDebugging/CountersTrace.h"
 #include "Streaming/AsyncRegisterLevelContext.h"
 
-#if UE_WITH_IRIS
 #include "Iris/ReplicationSystem/ReplicationSystem.h"
 #include "Net/Iris/ReplicationSystem/EngineReplicationBridge.h"
-#endif // UE_WITH_IRIS
 
 #include "ChaosSolversModule.h"
 #include "HAL/LowLevelMemStats.h"
@@ -157,6 +156,68 @@ CSV_DEFINE_CATEGORY(LevelStreamingDetail, false);
 TRACE_DECLARE_INT_COUNTER(NumStreamingLevelsToConsider, TEXT("LevelStreamingProfiling/NumStreamingLevelsToConsider"));
 
 #define LOCTEXT_NAMESPACE "World"
+
+#if WITH_EDITOR
+static FAutoConsoleCommand CheckExternalActorsConsistency(
+	TEXT("World.CheckExternalActorsConsistency"),
+	TEXT("Make sure worlds that don't use one file per actors don't have external actors."),
+	FConsoleCommandWithArgsDelegate::CreateLambda([](const TArray<FString>& Args)
+	{
+		IAssetRegistry& AssetRegistry = FModuleManager::LoadModuleChecked<FAssetRegistryModule>(TEXT("AssetRegistry")).Get();
+		AssetRegistry.WaitForCompletion();
+
+		TArray<FAssetData> WorldAssets;
+		{
+			FARFilter Filter;
+			Filter.bIncludeOnlyOnDiskAssets = true;
+			Filter.ClassPaths.Add(FTopLevelAssetPath(UWorld::StaticClass()));
+			Filter.bRecursiveClasses = true;
+
+			IAssetRegistry::GetChecked().GetAssets(Filter, WorldAssets);
+		}
+
+		TArray<TPair<FName, uint32>> InconsistentWorlds;
+
+		int32 Percentage = 0;
+		int32 WorldAssetIndex = 0;
+		for (const FAssetData& WorldAsset : WorldAssets)
+		{
+			if (!ULevel::GetIsLevelUsingExternalActorsFromAsset(WorldAsset))
+			{
+				FARFilter Filter;
+				Filter.bIncludeOnlyOnDiskAssets = true;
+				Filter.PackagePaths.Add(*ULevel::GetExternalActorsPath(WorldAsset.PackageName.ToString()));
+				Filter.bRecursivePaths = true;
+	
+				TArray<FAssetData> ActorAssets;
+				IAssetRegistry::GetChecked().GetAssets(Filter, ActorAssets);
+
+				if (!ActorAssets.IsEmpty())
+				{
+					InconsistentWorlds.Add({ WorldAsset.PackageName, ActorAssets.Num()});
+				}
+			}
+
+			const int32 CurrentPercentage = (++WorldAssetIndex * 100) / WorldAssets.Num();
+			if (Percentage != CurrentPercentage)
+			{
+				Percentage = CurrentPercentage;
+				UE_LOG(LogWorld, Log, TEXT("Processing world packages (%02d%%)"), Percentage);
+			}
+		}
+
+		if (InconsistentWorlds.Num())
+		{
+			UE_LOG(LogWorld, Warning, TEXT("Found %d inconsistent worlds:"), InconsistentWorlds.Num());
+
+			for (TPair<FName, uint32> InconsistentWorld : InconsistentWorlds)
+			{
+				UE_LOG(LogWorld, Warning, TEXT("\t %s (%d)"), *InconsistentWorld.Key.ToString(), InconsistentWorld.Value);
+			}
+		}
+	})
+);
+#endif //  WITH_EDITOR
 
 static int32 GMaximumMakingVisibleLevels = 1;
 static FAutoConsoleVariableRef CVarMaximumMakingVisibleLevels(
@@ -197,6 +258,13 @@ static bool bCreateStaticLevelCollection = false;
 FAutoConsoleVariableRef CVarCreateStaticLevelCollection(TEXT("s.World.CreateStaticLevelCollection"), bCreateStaticLevelCollection,
 	TEXT("When set, create a separate level collection for static streaming levels that will not be duplicated by DuplicateRequestedLevels.\n")
 	TEXT("If this is 0, static streaming levels will be part of the main DynamicSourceLevels collection."));
+
+static bool GShouldInitWorldReleaseScene = true;
+FAutoConsoleVariableRef CVarShouldInitWorldReleaseScene(
+	TEXT("s.World.ShouldInitWorldReleaseScene"), 
+	GShouldInitWorldReleaseScene,
+	TEXT("Set to false to revert to earlier behavior (causes leaking Scene and associated resources in certain situations)."),
+	ECVF_Default);
 
 // This cvar activates detection of incorrectly unregistered components after a world is cleaned-up.
 // This is important since components left as registered/renderstatecreated after their world is cleaned up will 
@@ -267,6 +335,25 @@ namespace UE::Private::World
 				UE_LOG(LogNet, Warning, TEXT("Connection %s received an invalid client handshake id."), *Connection->GetName());
 			}
 		}
+	}
+
+	int32 GetLocalPlayerIdentifier(FURL& InUrl)
+	{
+		if (const TCHAR* LocalPlayerIdStr = InUrl.GetOption(TEXT("LocalPlayerId="), nullptr))
+		{
+			TCHAR* EndStr = nullptr;
+			uint32 LocalPlayerId = FCString::Strtoi(LocalPlayerIdStr, &EndStr, 10);
+			if (LocalPlayerIdStr != EndStr)
+			{
+				return LocalPlayerId;
+			}
+			else
+			{
+				UE_LOG(LogNet, Warning, TEXT("Invalid local player id."));
+			}
+		}
+
+		return 0;
 	}
 }
 
@@ -706,6 +793,7 @@ FWorldDelegates::FOnSeamlessTravelTransition FWorldDelegates::OnSeamlessTravelTr
 FWorldDelegates::FOnNetDriverCreated FWorldDelegates::OnNetDriverCreated;
 FWorldDelegates::FOnCopyWorldData FWorldDelegates::OnCopyWorldData;
 FWorldDelegates::FGameInstanceEvent FWorldDelegates::OnStartGameInstance;
+FWorldDelegates::FGameInstanceWorldChangedEvent FWorldDelegates::OnGameInstanceWorldChanged;
 
 UWorld::FOnWorldInitializedActors FWorldDelegates::OnWorldInitializedActors;
 
@@ -1352,7 +1440,7 @@ void UWorld::PostDuplicate(bool bDuplicateForPIE)
 									{
 										if (UMaterialInstance* MaterialInstance = Cast<UMaterialInstance>(Material))
 										{
-											MaterialInstance->ValidateTextureOverrides(FeatureLevel);
+											MaterialInstance->ValidateTextureOverrides(GetFeatureLevelShaderPlatform_Checked(FeatureLevel));
 										}
 									}
 								}
@@ -1464,7 +1552,7 @@ void UWorld::FinishDestroy()
 
 		if (FXSystem)
 		{
-			FFXSystemInterface::Destroy( FXSystem );
+			FFXSystemInterface::MarkPendingKill( FXSystem );
 			FXSystem = NULL;
 		}
 
@@ -1721,7 +1809,7 @@ void UWorld::PostSaveRoot( FObjectPostSaveRootContext ObjectSaveContext )
 		}
 	}
 
-	if (!ObjectSaveContext.IsProceduralSave() && !(ObjectSaveContext.GetSaveFlags() & SAVE_FromAutosave))
+	if (!ObjectSaveContext.IsProceduralSave() && !ObjectSaveContext.IsFromAutoSave())
 	{
 		// Once saved, OriginalWorldName must match World's name
 		OriginalWorldName = GetFName();
@@ -1757,6 +1845,8 @@ void UWorld::SetupParameterCollectionInstances()
 
 void UWorld::AddParameterCollectionInstance(UMaterialParameterCollection* Collection, bool bUpdateScene)
 {
+	check(Collection);
+
 	QUICK_SCOPE_CYCLE_COUNTER(STAT_World_AddParameterCollectionInstance);
 
 	int32 ExistingIndex = INDEX_NONE;
@@ -1776,6 +1866,11 @@ void UWorld::AddParameterCollectionInstance(UMaterialParameterCollection* Collec
 
 UMaterialParameterCollectionInstance* UWorld::GetParameterCollectionInstance(const UMaterialParameterCollection* Collection) const
 {
+	if (!Collection)
+	{
+		return nullptr;
+	}
+
 	for (int32 InstanceIndex = 0; InstanceIndex < ParameterCollectionInstances.Num(); InstanceIndex++)
 	{
 		if (ParameterCollectionInstances[InstanceIndex]->GetCollection() == Collection)
@@ -2248,6 +2343,12 @@ void UWorld::InitWorld(const InitializationValues IVS)
 		return;
 	}
 
+	// This condition has to match the path that leads to GetRendererModule().AllocateScene below as that clobbers the Scene pointer
+	// However, we must call this before starting to create subsystem uobjects and such.
+	if (IVS.bInitializeScenes && GShouldInitWorldReleaseScene)
+	{
+		ReleaseScene();
+	}
 	// Reset flags in case of world reuse
 	bIsLevelStreamingFrozen = false;
 	bShouldForceUnloadStreamingLevels = false;
@@ -2731,6 +2832,8 @@ void UWorld::ShrinkLevel()
 
 void UWorld::ClearWorldComponents()
 {
+	TGuardValue<bool> IsBeingCleanedUp(bIsBeingCleanedUp, true);
+	
 	for( int32 LevelIndex=0; LevelIndex<Levels.Num(); LevelIndex++ )
 	{
 		ULevel* Level = Levels[LevelIndex];
@@ -2817,7 +2920,8 @@ void UWorld::UpdateWorldComponents(bool bRerunConstructionScripts, bool bCurrent
 		}
 	}
 
-	SubsystemCollection.ForEachSubsystem([this](UWorldSubsystem* WorldSubsystem){
+	SubsystemCollection.ForEachSubsystem([this](UWorldSubsystem* WorldSubsystem)
+	{
 		WorldSubsystem->OnWorldComponentsUpdated(*this);
 	});
 
@@ -3535,7 +3639,7 @@ void UWorld::AddToWorld(ULevel* Level, const FTransform& LevelTransform, bool bC
 	if( bExecuteNextStep && !bIsLevelMakingVisible && !IsLevelMakingInvisible(Level) )
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(AddToWorld_CurrentLevelPendingInvisibility);
-		TRACE_BEGIN_REGION(*WriteToString<256>(TEXT("AddToWorld: "), Level->GetOutermost()->GetName()));
+		TRACE_BEGIN_REGION(*WriteToString<256>(TEXT("AddToWorld: "), Level->GetOutermost()->GetName()), TEXT("LevelStreaming"));
 
 		Level->OwningWorld = this;
 
@@ -3985,7 +4089,7 @@ void UWorld::RemoveFromWorld(ULevel* Level, bool bAllowIncrementalRemoval, const
 			{
 				if (!Timeout.IsExpired())
 				{
-					TRACE_BEGIN_REGION(*WriteToString<256>(TEXT("RemoveFromWorld: "), Level->GetPackage()->GetName()));
+					TRACE_BEGIN_REGION(*WriteToString<256>(TEXT("RemoveFromWorld: "), Level->GetPackage()->GetName()), TEXT("LevelStreaming"));
 
 					// Mark level as being in process of being made invisible. 
 					// This will prevent this level from being unloaded or made visible in the meantime
@@ -4671,7 +4775,22 @@ void UWorld::InternalUpdateStreamingState()
 
 	// Update streaming levels state using streaming volumes.
 	// Issues level streaming load/unload requests based on local players being inside/outside level streaming volumes.
-	ProcessLevelStreamingVolumes();
+
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+	// Only process transactionally if the world has begun play. This allows time for the transactional infrastructure to be set up.
+	if (HasBegunPlay())
+	{
+		static FName TransactionalWorkName(TEXT("UWorld::InternalUpdateStreamingState"));
+		UE::RemoteExecutor::ExecuteTransactional(TransactionalWorkName,[this]()
+		{
+			ProcessLevelStreamingVolumes();
+		});
+	}
+	else
+#endif
+	{
+		ProcessLevelStreamingVolumes();
+	}
 
 	// Update WorldComposition required streaming levels
 	if (WorldComposition)
@@ -4709,6 +4828,27 @@ bool UWorld::CanAddLoadedLevelToWorld(ULevel* Level) const
 	}
 
 	return true;
+}
+
+void UWorld::SpawnAndSetNoPawnPlayerController(UNetConnection* Connection, uint8 NetPlayerIndex, int32 LocalPlayerIdentifier)
+{
+	FActorSpawnParameters SpawnInfo;
+	SpawnInfo.ObjectFlags |= RF_Transient;
+	SpawnInfo.bDeferConstruction = true;
+
+	Connection->PlayerController = GetWorld()->SpawnActor<APlayerController>(ANoPawnPlayerController::StaticClass(), FVector(), FRotator(), SpawnInfo);
+	Connection->PlayerController->NetPlayerIndex = NetPlayerIndex;
+	Connection->PlayerController->NetConnection = Connection;
+	Connection->PlayerController->FinishSpawning(FTransform());
+
+	Connection->PlayerController->SetRole(ROLE_Authority);
+	Connection->PlayerController->SetReplicates(true);
+	Connection->PlayerController->SetAutonomousProxy(true);
+	Connection->PlayerController->SetClientHandshakeId(Connection->GetClientHandshakeId());
+	Connection->PlayerController->SetLocalPlayerConnectionIdentifier(LocalPlayerIdentifier);
+
+	Connection->OwningActor = Connection->PlayerController;
+	Connection->SetClientLoginState(EClientLoginState::ReceivedJoin);
 }
 
 PRAGMA_DISABLE_DEPRECATION_WARNINGS
@@ -4809,6 +4949,8 @@ void UWorld::UpdateLevelStreaming(const TOptional<const UE::FTimeout>& ExternalT
 	{
 		return;
 	}
+
+	FinishAsyncSendAllEndOfFrameUpdates();
 
 	GAdaptiveAddToWorld.SetEnabled(GAdaptiveAddToWorldEnabled == 1);
 
@@ -5180,6 +5322,12 @@ void UWorld::FlushLevelStreaming(EFlushLevelStreamingType FlushType)
 		// the flush type, we'll need to do at least one additional loop to be certain all processing is complete
 		bLevelsPendingVisibility = ((LastStreamingType != FlushLevelStreamingType) || IsVisibilityRequestPending());
 	}
+
+	// Notify World Subsystems of the flush
+	SubsystemCollection.ForEachSubsystemWithInterface<UStreamingWorldSubsystemInterface>([](UWorldSubsystem* WorldSubsystem)
+	{
+		CastChecked<IStreamingWorldSubsystemInterface>(WorldSubsystem)->OnFlushStreaming();
+	});
 	
 	check(!IsVisibilityRequestPending());
 
@@ -5905,8 +6053,10 @@ void UWorld::BeginPlay()
 	FAssetCompilingManager::Get().ProcessAsyncTasks();
 #endif
 
-	SubsystemCollection.ForEachSubsystem([this](UWorldSubsystem* WorldSubsystem){
+	SubsystemCollection.ForEachSubsystem([this](UWorldSubsystem* WorldSubsystem)
+	{
 		WorldSubsystem->OnWorldBeginPlay(*this);
+		WorldSubsystem->EnsureHasCalledBeginPlay();
 	});
 
 	AGameModeBase* const GameMode = GetAuthGameMode();
@@ -5945,6 +6095,11 @@ bool UWorld::EndPlay(EEndPlayReason::Type EndPlayReason)
 	{
 		ActorIt->RouteEndPlay(EndPlayReason);
 	}
+
+	SubsystemCollection.ForEachSubsystem([this](UWorldSubsystem* WorldSubsystem)
+	{
+		WorldSubsystem->OnWorldEndPlay(*this);
+	});
 
 	SetBegunPlay(false);
 
@@ -6010,6 +6165,17 @@ void ValidateComponentsRegistration(UWorld* World)
 
 	ensureMsgf(Errors.Len() == 0, TEXT("Found components to be incorrectly unregistered: \n%s"), Errors.GetData());
 #endif
+}
+
+void UWorld::ReleaseScene()
+{
+	if (Scene)
+	{
+		Scene->Release();
+		IRendererModule& RendererModule = GetRendererModule();
+		RendererModule.RemoveScene(Scene);
+		Scene = nullptr;
+	}
 }
 
 void UWorld::CleanupWorldInternal(bool bSessionEnded, bool bCleanupResources, bool bWorldChanged)
@@ -6193,6 +6359,14 @@ void UWorld::CleanupWorldInternal(bool bSessionEnded, bool bCleanupResources, bo
 
 	PSCPool.Cleanup(this);
 
+	if (bCleanupResources)
+	{
+		SubsystemCollection.ForEachSubsystem([](UWorldSubsystem* WorldSubsystem)
+		{
+			WorldSubsystem->PreDeinitialize();
+		});
+	}
+
 	FWorldDelegates::OnPostWorldCleanup.Broadcast(this, bSessionEnded, bCleanupResources);
 
 	if (bCleanupResources)
@@ -6202,7 +6376,7 @@ void UWorld::CleanupWorldInternal(bool bSessionEnded, bool bCleanupResources, bo
 
 	if(FXSystem && bWorldChanged)
 	{
-		FFXSystemInterface::Destroy( FXSystem );
+		FFXSystemInterface::MarkPendingKill( FXSystem );
 		Scene->SetFXSystem(NULL);
 		FXSystem = NULL;
 	}
@@ -6520,16 +6694,16 @@ bool UWorld::AreActorsInitialized() const
 
 void UWorld::CreatePhysicsScene(const AWorldSettings* Settings)
 {
-#if CHAOS_DEBUG_NAME
+#if CHAOS_SOLVER_DEBUG_NAME
 	TStringBuilder<128> PhysicsSceneNameBuilder;
- 	PhysicsSceneNameBuilder.Appendf(TEXT("%s | World Type [%s]"), IsNetMode(NM_DedicatedServer) ? TEXT("Server Physics") : TEXT("Client Physics"), LexToString(WorldType));
+ 	PhysicsSceneNameBuilder.Appendf(TEXT("%s | %s | World Type [%s]"), IsNetMode(NM_DedicatedServer) ? TEXT("Server") : TEXT("Client"), *GetMapName(), LexToString(WorldType));
  
 	#if UE_WITH_REMOTE_OBJECT_HANDLE
- 		PhysicsSceneNameBuilder.Appendf(TEXT(" | Remote Server ID [%u]"), UE::RemoteObject::GetGlobalServerId().GetIdNumber()); 
+ 		PhysicsSceneNameBuilder.Appendf(TEXT(" | Remote Server ID [%s]"), *FRemoteServerId::GetLocalServerId().ToString());
 	#endif
 
 	const FName PhysicsName = FName(PhysicsSceneNameBuilder);
- 
+
 	FPhysScene* NewScene = new FPhysScene(nullptr, PhysicsName);
 #else
 	FPhysScene* NewScene = new FPhysScene(nullptr);
@@ -6564,7 +6738,7 @@ APhysicsVolume* UWorld::InternalGetDefaultPhysicsVolume() const
 	{
 		// Try WorldSettings first
 		AWorldSettings* WorldSettings = GetWorldSettings(/*bCheckStreamingPesistent=*/ false, /*bChecked=*/ false);
-		UClass* DefaultPhysicsVolumeClass = (WorldSettings ? WorldSettings->DefaultPhysicsVolumeClass : nullptr);
+		UClass* DefaultPhysicsVolumeClass = (WorldSettings ? *WorldSettings->DefaultPhysicsVolumeClass : nullptr);
 
 		// Fallback on DefaultPhysicsVolume static
 		if (DefaultPhysicsVolumeClass == nullptr)
@@ -6949,6 +7123,26 @@ void UWorld::NotifyControlMessage(UNetConnection* Connection, uint8 MessageType,
 #endif
 		switch (MessageType)
 		{
+			case NMT_CloseChildConnection:
+			{
+				int32 NetPlayerIndexToClose;
+				if (FNetControlMessage<NMT_CloseChildConnection>::Receive(Bunch, NetPlayerIndexToClose))
+				{
+					UE_LOG(LogNet, Log, TEXT("Received NMT_CloseChildConnection with NetPlayerIndex %d on the client"), NetPlayerIndexToClose);
+
+					if (UChildConnection* ChildConnection = Connection->GetChildConnectionWithNetPlayerIndex(NetPlayerIndexToClose))
+					{		
+						// The client shouldn't destroy actors as it will be done by the server.
+						ChildConnection->CloseAndRemoveChild(UE::Net::ECloseChildFlags::None);
+					}
+					else
+					{
+						UE_LOG(LogNet, Warning, TEXT("Unable to find a child connection matching NetPlayerIndex %d"), NetPlayerIndexToClose);
+					}
+				}
+				break;
+			}
+
 			case NMT_Failure:
 			{
 				// our connection attempt failed for some reason, for example a synchronization mismatch (bad GUID, etc) or because the server rejected our join attempt (too many players, etc)
@@ -7024,6 +7218,25 @@ void UWorld::NotifyControlMessage(UNetConnection* Connection, uint8 MessageType,
 		
 		switch (MessageType)
 		{
+			case NMT_CloseChildConnection:
+			{
+				int32 NetPlayerIndexToClose;
+				if (FNetControlMessage<NMT_CloseChildConnection>::Receive(Bunch, NetPlayerIndexToClose))
+				{
+					UE_LOG(LogNet, Log, TEXT("Received NMT_CloseChildConnection with NetPlayerIndex %d on the server"), NetPlayerIndexToClose);
+
+					if (UChildConnection* ChildConnection = Connection->GetChildConnectionWithNetPlayerIndex(NetPlayerIndexToClose))
+					{		
+						ChildConnection->CloseAndRemoveChild(UE::Net::ECloseChildFlags::DestroyActors);
+					}
+					else
+					{
+						UE_LOG(LogNet, Warning, TEXT("Unable to find a child connection matching NetPlayerIndex %d"), NetPlayerIndexToClose);
+					}
+				}
+				break;
+			}
+
 			case NMT_Hello:
 			{
 				uint8 IsLittleEndian = 0;
@@ -7366,20 +7579,7 @@ void UWorld::NotifyControlMessage(UNetConnection* Connection, uint8 MessageType,
 
 					UE::Private::World::ParseAndSetClientHandshakeId(InURL, Connection);
 
-					FActorSpawnParameters SpawnInfo;
-					SpawnInfo.ObjectFlags |= RF_Transient;
-					SpawnInfo.bDeferConstruction = true;
-					
-					Connection->PlayerController = GetWorld()->SpawnActor<APlayerController>(ANoPawnPlayerController::StaticClass(), FVector(), FRotator(), SpawnInfo);
-					Connection->PlayerController->SetRole(ROLE_Authority);
-					Connection->PlayerController->SetReplicates(true);
-					Connection->PlayerController->SetAutonomousProxy(true);
-					Connection->PlayerController->FinishSpawning(FTransform());
-					Connection->PlayerController->NetPlayerIndex = 0;
-					Connection->PlayerController->NetConnection = Connection;
-					Connection->PlayerController->SetClientHandshakeId(Connection->GetClientHandshakeId());
-
-					Connection->OwningActor = Connection->PlayerController;
+					SpawnAndSetNoPawnPlayerController(Connection, 0, 0);
 
 #if WITH_EDITORONLY_DATA
 					check(CurrentLevel);
@@ -7420,22 +7620,16 @@ void UWorld::NotifyControlMessage(UNetConnection* Connection, uint8 MessageType,
 						FActorSpawnParameters SpawnInfo;
 						SpawnInfo.ObjectFlags |= RF_Transient;
 						SpawnInfo.bDeferConstruction = true;
-					
-						UChildConnection* ChildConnection = NetDriver->CreateChild(Connection);
+
+						int32 NetPlayerIndex = 0;
+						UChildConnection* ChildConnection = Connection->CreateChild(&NetPlayerIndex);
 						ChildConnection->PlayerId = UniqueIdRepl;
 						
 						UE::Private::World::ParseAndSetClientHandshakeId(InURL, ChildConnection);
+						
+						const int32 LocalPlayerIdentifier = UE::Private::World::GetLocalPlayerIdentifier(InURL);
 
-						ChildConnection->PlayerController = GetWorld()->SpawnActor<APlayerController>(ANoPawnPlayerController::StaticClass(), FVector(), FRotator(), SpawnInfo);
-						ChildConnection->PlayerController->SetRole(ROLE_Authority);
-						ChildConnection->PlayerController->SetReplicates(true);
-						ChildConnection->PlayerController->SetAutonomousProxy(true);
-						ChildConnection->PlayerController->FinishSpawning(FTransform());
-						ChildConnection->PlayerController->NetPlayerIndex = Connection->Children.Num();
-						ChildConnection->PlayerController->NetConnection = ChildConnection;
-						ChildConnection->PlayerController->SetClientHandshakeId(ChildConnection->GetClientHandshakeId());
-
-						ChildConnection->OwningActor = ChildConnection->PlayerController;
+						SpawnAndSetNoPawnPlayerController(ChildConnection, NetPlayerIndex, LocalPlayerIdentifier);
 
 #if WITH_EDITORONLY_DATA
 						check(CurrentLevel);
@@ -7555,7 +7749,8 @@ void UWorld::PreLoginCompleteSplit(const FString& ErrorMsg, TWeakObjectPtr<UNetC
 	ULevel* CurrentLevel = PersistentLevel;
 #endif
 
-	UChildConnection* ChildConn = NetDriver->CreateChild(Connection);
+	int32 NetPlayerIndex = 0;
+	UChildConnection* ChildConn = Connection->CreateChild(&NetPlayerIndex);
 	ChildConn->PlayerId = SplitRequestUniqueIdRepl;
 	ChildConn->SetPlayerOnlinePlatformName(Connection->GetPlayerOnlinePlatformName());
 	ChildConn->RequestURL = SplitRequestURL;
@@ -7566,9 +7761,11 @@ void UWorld::PreLoginCompleteSplit(const FString& ErrorMsg, TWeakObjectPtr<UNetC
 
 	UE::Private::World::ParseAndSetClientHandshakeId(JoinSplitURL, ChildConn);
 
+	const int32 LocalPlayerIdentifier = UE::Private::World::GetLocalPlayerIdentifier(JoinSplitURL);
+
 	UE_LOG(LogNet, Log, TEXT("JOINSPLIT: Join request: URL=%s"), *JoinSplitURL.ToString());
 	FString SpawnErrorMsg;
-	APlayerController* PC = SpawnPlayActor(ChildConn, ROLE_AutonomousProxy, JoinSplitURL, ChildConn->PlayerId, SpawnErrorMsg, uint8(Connection->Children.Num()));
+	APlayerController* PC = SpawnPlayActor(ChildConn, ROLE_AutonomousProxy, JoinSplitURL, ChildConn->PlayerId, SpawnErrorMsg, NetPlayerIndex, LocalPlayerIdentifier);
 	if (PC == NULL)
 	{
 		// Failed to connect.
@@ -8553,11 +8750,7 @@ UWorld* FSeamlessTravelHandler::Tick()
 				if (AGameModeBase* GameMode = LoadedWorld->GetAuthGameMode())
 				{
 					const EReplicationSystem LoadedGameModeRepSystem = GameMode->GetGameNetDriverReplicationSystem();
-#if UE_WITH_IRIS
 					const EReplicationSystem IrisCmdlineRepSystem = UE::Net::GetUseIrisReplicationCmdlineValue();
-#else
-					const EReplicationSystem IrisCmdlineRepSystem = EReplicationSystem::Default;
-#endif
 
 					const bool bIsNetDriverCompatible = LoadedGameModeRepSystem == EReplicationSystem::Default || 
 														IrisCmdlineRepSystem != EReplicationSystem::Default ||
@@ -8972,17 +9165,13 @@ bool UWorld::IsPlayInMobilePreview() const
 {
 #if WITH_EDITOR
 	if (FPIEPreviewDeviceModule::IsRequestingPreviewDevice()
-		|| FParse::Param(FCommandLine::Get(), TEXT("featureleveles31")))
+		|| FParse::Param(FCommandLine::Get(), TEXT("featureleveles31"))
+		|| FDataDrivenShaderPlatformInfo::GetIsPreviewPlatform(Scene ? Scene->GetShaderPlatform(): GMaxRHIShaderPlatform))
 	{
 		return true;
 	}
 #endif // WITH_EDITOR
-	return FParse::Param(FCommandLine::Get(), TEXT("simmobile")) && !IsPlayInVulkanPreview();
-}
-
-bool UWorld::IsPlayInVulkanPreview() const
-{
-	return FParse::Param(FCommandLine::Get(), TEXT("vulkan"));
+	return FParse::Param(FCommandLine::Get(), TEXT("simmobile"));
 }
 
 bool UWorld::IsGameWorld() const
@@ -9812,20 +10001,19 @@ void UWorld::RecreateScene(ERHIFeatureLevel::Type InFeatureLevel, bool bBroadcas
 		if (FXSystem)
 		{
 			bCreateFXSystem = true;
-			FFXSystemInterface::Destroy(FXSystem);
+			FFXSystemInterface::MarkPendingKill(FXSystem);
 			FXSystem = nullptr;
 			Scene->SetFXSystem(nullptr);
 		}
 
-		Scene->Release();
-		IRendererModule& RendererModule = GetRendererModule();
-		RendererModule.RemoveScene(Scene);
+		ReleaseScene();
 
 		if (bBroadcastChange)
 		{
 			FRenderResource::ChangeFeatureLevel(InFeatureLevel);
 		}
 
+		IRendererModule& RendererModule = GetRendererModule();
 		RendererModule.AllocateScene(this, bRequiresHitProxies, bCreateFXSystem, InFeatureLevel);
 
 		for (ULevel* Level : Levels)
@@ -10074,6 +10262,27 @@ FPrimaryAssetId UWorld::GetPrimaryAssetId() const
 	return FPrimaryAssetId();
 }
 
+static bool PostProcessVolumeLess(const FPostProcessVolumeProperties& PropertiesA, const FPostProcessVolumeProperties& PropertiesB, double SizeB)
+{
+	if (PropertiesA.Priority != PropertiesB.Priority)
+	{
+		return PropertiesA.Priority < PropertiesB.Priority;
+	}
+	if (PropertiesA.bIsUnbound != PropertiesB.bIsUnbound)
+	{
+		// Unbounded volumes sort first.
+		return PropertiesA.bIsUnbound;
+	}
+	if (PropertiesA.Size != SizeB)
+	{
+		// Larger sizes sort first.
+		return PropertiesA.Size > SizeB;
+	}
+
+	// Finally, sort by guid.
+	return PropertiesA.VolumeGuid < PropertiesB.VolumeGuid;
+}
+
 void UWorld::InsertPostProcessVolume(IInterface_PostProcessVolume* InVolume)
 {
 	const int32 NumVolumes = PostProcessVolumes.Num();
@@ -10083,31 +10292,43 @@ void UWorld::InsertPostProcessVolume(IInterface_PostProcessVolume* InVolume)
 	for (; InsertIndex < NumVolumes; InsertIndex++)
 	{
 		IInterface_PostProcessVolume* CurrentVolume = PostProcessVolumes[InsertIndex];
+		if (CurrentVolume == InVolume)
+		{
+			return;
+		}
+
 		FPostProcessVolumeProperties CurrentProperties = CurrentVolume->GetProperties();
 
-		if (TargetProperties.Priority < CurrentProperties.Priority)
+		if (PostProcessVolumeLess(TargetProperties, CurrentProperties, PostProcessVolumeCachedSizes[InsertIndex]))
 		{
 			break;
 		}
-		else if (TargetProperties.Priority > CurrentProperties.Priority)
-		{
-			continue;
-		}
-		if (TargetProperties.bIsUnbound && !CurrentProperties.bIsUnbound)
-		{
-			break;
-		}
-		if (CurrentVolume == InVolume)
+	}
+
+	// Check the remainder of the array to see if InVolume is already present.  The caller may have changed TargetProperties.Size
+	// from what was originally cached, making the "Size > CurrentCachedSize" comparison inconsistent, meaning the existing item will not
+	// have been reached in the loop.
+	for (int32 Index = InsertIndex + 1; Index < NumVolumes; Index++)
+	{
+		if (PostProcessVolumes[Index] == InVolume)
 		{
 			return;
 		}
 	}
 	PostProcessVolumes.Insert(InVolume, InsertIndex);
+	PostProcessVolumeCachedSizes.Insert(TargetProperties.Size, InsertIndex);
 }
 
-void UWorld::RemovePostProcessVolume(IInterface_PostProcessVolume* InVolume)
+bool UWorld::RemovePostProcessVolume(IInterface_PostProcessVolume* InVolume)
 {
-	PostProcessVolumes.RemoveSingle(InVolume);
+	int32 RemoveIndex;
+	if (PostProcessVolumes.Find(InVolume, RemoveIndex))
+	{
+		PostProcessVolumes.RemoveAt(RemoveIndex);
+		PostProcessVolumeCachedSizes.RemoveAt(RemoveIndex);
+		return true;
+	}
+	return false;
 }
 
 void UWorld::InitializeSubsystems()
@@ -10120,8 +10341,10 @@ void UWorld::PostInitializeSubsystems()
 {
 	check(bIsWorldInitialized);
 
-	SubsystemCollection.ForEachSubsystem([](UWorldSubsystem* WorldSubsystem){
+	SubsystemCollection.ForEachSubsystem([](UWorldSubsystem* WorldSubsystem)
+	{
 		WorldSubsystem->PostInitialize();
+		WorldSubsystem->EnsureHasCalledPostInitialize();
 	});
 }
 

@@ -81,6 +81,21 @@ void UMetaHumanCharacterEditorMode::SetCharacter(TNotNull<UMetaHumanCharacter*> 
 	OnRiggingStateChanged();
 }
 
+void UMetaHumanCharacterEditorMode::RestartCurrentlyActiveTool()
+{
+	if (UInteractiveToolManager* ToolManager = GetToolManager())
+	{
+		if (ToolManager->HasActiveTool(EToolSide::Left))
+		{
+			const FString ActiveToolName = ToolManager->GetActiveToolName(EToolSide::Left);
+
+			ToolManager->DeactivateTool(EToolSide::Left, EToolShutdownType::Completed);
+			ToolManager->SelectActiveToolType(EToolSide::Left, ActiveToolName);
+			ToolManager->ActivateTool(EToolSide::Left);
+		}
+	}
+}
+
 void UMetaHumanCharacterEditorMode::OnRiggingStateChanged()
 {
 	UMetaHumanCharacterEditorSubsystem* MetaHumanCharacterSubsystem = UMetaHumanCharacterEditorSubsystem::Get();
@@ -105,22 +120,6 @@ void UMetaHumanCharacterEditorMode::OnRiggingStateChanged()
 
 			}
 		}
-
-		if (State == EMetaHumanCharacterRigState::Rigged)
-		{
-			// Enable animation
-			MetaHumanCharacterSubsystem->EnableSkeletalPostProcessing(Character);
-			MetaHumanCharacterSubsystem->EnableAnimation(Character);
-		}
-		else if (State != EMetaHumanCharacterRigState::Rigged)
-		{
-			// Disable animation
-			MetaHumanCharacterSubsystem->DisableAnimation(Character);
-			MetaHumanCharacterSubsystem->DisableSkeletalPostProcessing(Character);
-		}
-
-		// Forward the event to the editor subsystem.
-		MetaHumanCharacterSubsystem->OnRiggingStateChanged.Broadcast(Character, State);
 	}
 
 }

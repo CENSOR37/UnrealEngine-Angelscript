@@ -35,6 +35,9 @@ struct FSetProfileRequest
 	/** Weak skeletal mesh for which the skin weight profile is to be loaded */
 	TWeakObjectPtr<USkeletalMesh> WeakSkeletalMesh;
 
+	/** Tells how much LODs need to be streamed in so that we can continue processing the request. If INDEX_NONE then no waiting is required */
+	int32 ExpectedResidentLODs = INDEX_NONE;
+
 	friend bool operator==(const FSetProfileRequest& A, const FSetProfileRequest& B)
 	{
 		return A.ProfileStack == B.ProfileStack && A.WeakSkeletalMesh == B.WeakSkeletalMesh && A.IdentifyingObject == B.IdentifyingObject;
@@ -58,7 +61,7 @@ public:
 
 	}
 
-	FORCEINLINE TStatId GetStatId() const
+	inline TStatId GetStatId() const
 	{
 		RETURN_QUICK_DECLARE_CYCLE_STAT(FSkinWeightProfileManagerAsyncTask, STATGROUP_TaskGraphTasks);
 	}
@@ -117,12 +120,16 @@ public:
 	void DoTick(float DeltaTime, ENamedThreads::Type CurrentThread, const FGraphEventRef& MyCompletionGraphEvent);
 protected:	
 	void CleanupRequest(const FSetProfileRequest& Request);
+	bool ShouldIgnoreLOD(const FSkinWeightProfilesData& SkinWeightProfilesData, const USkeletalMesh& SkeletalMesh, int32 NumResidentLODsRequired) const;
+	bool ShouldSkipTick() const;
+	int32 ConvertLODIndexToCount(const USkeletalMesh& SkeletalMesh, int32 Index) const;
 protected:
 	TArray<FSetProfileRequest, TInlineAllocator<4>> CanceledRequest;
 	TArray<FSetProfileRequest> PendingSetProfileRequests;
 	TMap<TWeakObjectPtr<USkeletalMesh>, int32> PendingMeshes;
 	FSkinWeightProfileManagerTickFunction TickFunction;
 	int32 LastGamethreadProfileIndex;
+	bool WaitingForStreaming = false;
 
 	TWeakObjectPtr<UWorld> WeakWorld;
 

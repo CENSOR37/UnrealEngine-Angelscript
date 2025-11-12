@@ -17,7 +17,7 @@
 #endif
 
 #if WITH_SMARTOBJECT_MT_INSTANCE_LOCK
-#include "HAL/CriticalSection.h"
+#include "Misc/TransactionallySafeCriticalSection.h"
 #endif
 
 #include "SmartObjectSubsystem.generated.h"
@@ -147,7 +147,7 @@ struct FSmartObjectSlotEntranceLocationRequest
 
 	/** Filter to use for the validation. If not set and UserActor is valid, the filter is queried via USmartObjectUserComponent. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "SmartObject")
-	TSubclassOf<USmartObjectSlotValidationFilter> ValidationFilter = nullptr;
+	TSubclassOf<USmartObjectSlotValidationFilter> ValidationFilter;
 
 	/** Navigation data to use for the navigation queries. If not set and UserActor is valid, the navigation data is queried via INavAgentInterface. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "SmartObject")
@@ -238,7 +238,7 @@ struct FSmartObjectSlotEntranceLocationResult
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "SmartObject")
 	FRotator Rotation = FRotator::ZeroRotator;
 	
-	/** Node reference in navigation data (if requested with bMustBeNavigable). */
+	/** Node reference in navigation data (if requested with bProjectNavigationLocation). */
 	NavNodeRef NodeRef = INVALID_NAVNODEREF;
 
 	/** Gameplay tag associated with the entrance. */
@@ -1619,7 +1619,7 @@ protected:
 
 #if WITH_SMARTOBJECT_MT_INSTANCE_LOCK
 	/** Critical section used to protect read/write operations on a smart object instance and its slots */
-	mutable FCriticalSection RuntimeInstanceLock;
+	mutable FTransactionallySafeCriticalSection RuntimeInstanceLock;
 #endif // WITH_SMARTOBJECT_MT_INSTANCE_LOCK
 
 	uint32 NextFreeUserID = 1;

@@ -49,7 +49,7 @@
 static const TCHAR* GLightSpriteAssetName = TEXT("/Engine/EditorResources/LightIcons/S_LightError.S_LightError");
 #endif
 
-void FStaticShadowDepthMap::InitRHI(FRHICommandListBase&)
+void FStaticShadowDepthMap::InitRHI(FRHICommandListBase& RHICmdList)
 {
 	if (FApp::CanEverRender() && Data && Data->ShadowMapSizeX > 0 && Data->ShadowMapSizeY > 0 && GMaxRHIFeatureLevel >= ERHIFeatureLevel::SM5)
 	{
@@ -58,10 +58,10 @@ void FStaticShadowDepthMap::InitRHI(FRHICommandListBase&)
 			FRHITextureCreateDesc::Create2D(TEXT("FStaticShadowDepthMap"), Data->ShadowMapSizeX, Data->ShadowMapSizeY, PF_R16F)
 			.SetClassName(ClassName);
 
-		TextureRHI = RHICreateTexture(Desc);
+		TextureRHI = RHICmdList.CreateTexture(Desc);
 
 		uint32 DestStride = 0;
-		uint8* TextureData = (uint8*)RHILockTexture2D(TextureRHI, 0, RLM_WriteOnly, DestStride, false);
+		uint8* TextureData = (uint8*)RHICmdList.GetAsImmediate().LockTexture2D(TextureRHI, 0, RLM_WriteOnly, DestStride, false);
 		uint32 RowSize = Data->ShadowMapSizeX * GPixelFormats[PF_R16F].BlockBytes;
 
 		for (int32 Y = 0; Y < Data->ShadowMapSizeY; Y++)
@@ -69,7 +69,7 @@ void FStaticShadowDepthMap::InitRHI(FRHICommandListBase&)
 			FMemory::Memcpy(TextureData + DestStride * Y, ((uint8*)Data->DepthSamples.GetData()) + RowSize * Y, RowSize);
 		}
 
-		RHIUnlockTexture2D(TextureRHI, 0, false);
+		RHICmdList.GetAsImmediate().UnlockTexture2D(TextureRHI, 0, false);
 	}
 }
 
@@ -467,6 +467,8 @@ ULightComponent::ULightComponent(const FObjectInitializer& ObjectInitializer)
 	ContactShadowNonCastingIntensity = 0.0f;
 	bAllowMegaLights = true;
 	MegaLightsShadowMethod = EMegaLightsShadowMethod::Default;
+	bOverrideRayEndBias = false;
+	RayEndBias = 0.0f;
 	bUseIESBrightness = false;
 	IESBrightnessScale = 1.0f;
 	IESTexture = NULL;
@@ -973,6 +975,18 @@ void ULightComponent::DestroyRenderState_Concurrent()
 	bAddedToSceneVisible = false;
 }
 
+void ULightComponent::UpdateProxy(FUpdateLightProxyCallback&& Func)
+{
+	if (SceneProxy)
+	{
+		UWorld* World = GetWorld();
+		if (World && World->Scene)
+		{
+			World->Scene->UpdateLightProxy(this, MoveTemp(Func));
+		}
+	}
+}
+
 #if WITH_EDITOR
 bool ULightComponent::GetMaterialPropertyPath(int32 ElementIndex, UObject*& OutOwner, FString& OutPropertyPath, FProperty*& OutProperty)
 {
@@ -1112,7 +1126,10 @@ void ULightComponent::SetLightFunctionMaterial(UMaterialInterface* NewLightFunct
 		StashedLightFunctionMaterial = nullptr;
 #endif
 		LightFunctionMaterial = NewLightFunctionMaterial;
-		MarkRenderStateDirty();
+		if (SceneProxy)
+		{
+			SceneProxy->SetLightFunctionMaterial_GameThread(this);
+		}
 	}
 }
 
@@ -1163,17 +1180,19 @@ void ULightComponent::SetAffectTranslucentLighting(bool bNewValue)
 		MarkRenderStateDirty();
 	}
 }
+
 void ULightComponent::SetTransmission(bool bNewValue)
 {
 	if (AreDynamicDataChangesAllowed()
 		&& bTransmission != bNewValue)
 	{
 		bTransmission = bNewValue;
-		MarkRenderStateDirty();
+		if (SceneProxy)
+		{
+			SceneProxy->SetTransmission_GameThread(this);
+		}
 	}
 }
-
-
 
 void ULightComponent::SetEnableLightShaftBloom(bool bNewValue)
 {
@@ -1329,6 +1348,29 @@ void ULightComponent::SetUseRayTracedDistanceFieldShadows(bool bNewValue)
 		bNewValue != bUseRayTracedDistanceFieldShadows)
 	{
 		bUseRayTracedDistanceFieldShadows = bNewValue;
+		MarkRenderStateDirty();
+	}
+}
+
+void ULightComponent::SetMaxDrawDistance(float NewValue)
+{
+	// Negative max draw distance has no meaning. We only process positive distances in the lighting code anyway. Clamping here to avoid marking render state dirty in case of negative input value.
+	const float ClampedNewValue = FMath::Max(NewValue, 0.0f);
+
+	if (AreDynamicDataChangesAllowed() &&
+		ClampedNewValue != MaxDrawDistance)
+	{
+		MaxDrawDistance = ClampedNewValue;
+		MarkRenderStateDirty();
+	}
+}
+
+void ULightComponent::SetMaxDistanceFadeRange(float NewValue)
+{
+	if (AreDynamicDataChangesAllowed() &&
+		NewValue != MaxDistanceFadeRange)
+	{
+		MaxDistanceFadeRange = NewValue;
 		MarkRenderStateDirty();
 	}
 }

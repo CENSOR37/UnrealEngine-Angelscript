@@ -6,6 +6,10 @@
 #include "ViewportWorldInteraction.h"
 #include "Editor.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(MouseCursorInteractor)
+
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+
 
 UMouseCursorInteractor::UMouseCursorInteractor()
 	: UViewportInteractor()
@@ -88,3 +92,5 @@ bool UMouseCursorInteractor::AllowLaserSmoothing() const
 	return false;
 }
 
+
+PRAGMA_ENABLE_DEPRECATION_WARNINGS

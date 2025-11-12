@@ -41,6 +41,9 @@ struct FMovieSceneStitchAnimComponentData
 	UPROPERTY()
 	EMovieSceneRootMotionSpace TargetTransformSpace = EMovieSceneRootMotionSpace::AnimationSpace;
 
+	UPROPERTY()
+	bool bAuthoritativeRootMotion = true;
+
 	double MapTimeToSectionSeconds(FFrameTime InPosition, FFrameRate InFrameRate) const;
 };
 
@@ -52,7 +55,7 @@ struct FMovieSceneStitchAnimEvaluationTask : public FAnimNextEvaluationTask
 	DECLARE_ANIM_EVALUATION_TASK(FMovieSceneStitchAnimEvaluationTask)
 
 	// Task entry point
-	virtual void Execute(UE::AnimNext::FEvaluationVM& VM) const override;
+	virtual void Execute(UE::UAF::FEvaluationVM& VM) const override;
 
 	UPROPERTY(Transient)
 	FMovieSceneStitchAnimComponentData StitchData;
@@ -90,10 +93,10 @@ struct FMovieSceneStitchAnimEvaluationTask : public FAnimNextEvaluationTask
 	mutable float MatchedAssetTime = 0.f;
 
 	UPROPERTY(Transient)
-	mutable float MatchedAssetPlayRate = 1.f;
+	FTransform MeshToActorTransform = FTransform::Identity;
 
 	UPROPERTY(Transient)
-	FTransform MeshToActorTransform = FTransform::Identity;
+	mutable float MatchedAssetActualIntervalTime = 0.f;
 };
 
 
@@ -138,6 +141,9 @@ public:
 	UPROPERTY(EditAnywhere, Category = "Stitch")
 	EMovieSceneRootMotionSpace TargetTransformSpace = EMovieSceneRootMotionSpace::AnimationSpace;
 
+	UPROPERTY(EditAnywhere, Category = "Stitch")
+	bool bAuthoritativeRootMotion = true;
+
 	//~ UMovieSceneSection interface
 	virtual EMovieSceneChannelProxyType CacheChannelProxy() override;
 	virtual UObject* GetSourceObject() const override;
@@ -147,11 +153,18 @@ public:
 		return 0;
 	}
 
+	virtual FColor GetMixerSectionTint() const override
+	{
+		return MixerTintOverride;
+	}
+
 protected:
 
 	virtual float GetTotalWeightValue(FFrameTime InTime) const override;
 
 	/** ~IMovieSceneEntityProvider interface */
 	virtual void ImportEntityImpl(UMovieSceneEntitySystemLinker* EntityLinker, const FEntityImportParams& InParams, FImportedEntity* OutImportedEntity) override;
+
+	FColor MixerTintOverride = FColor(20, 70, 120, 200);
 
 };

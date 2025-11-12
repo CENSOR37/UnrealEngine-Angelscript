@@ -4,8 +4,8 @@
 
 #include "Algo/AnyOf.h"
 #include "Algo/Transform.h"
-#include "HAL/IConsoleManager.h"
 #include "MetasoundFrontendDocumentAccessPtr.h"
+#include "MetasoundFrontendDocumentVersioning.h"
 #include "MetasoundFrontendInputController.h"
 #include "MetasoundFrontendInvalidController.h"
 #include "MetasoundFrontendOutputController.h"
@@ -14,14 +14,6 @@
 #include "MetasoundTrace.h"
 
 #define LOCTEXT_NAMESPACE "MetasoundFrontendNodeController"
-
-static int32 MetaSoundAutoUpdateNativeClassesOfEqualVersionCVar = 1;
-FAutoConsoleVariableRef CVarMetaSoundAutoUpdateNativeClass(
-	TEXT("au.MetaSound.AutoUpdate.NativeClassesOfEqualVersion"),
-	MetaSoundAutoUpdateNativeClassesOfEqualVersionCVar,
-	TEXT("If true, node references to native classes that share a version number will attempt to auto-update if the interface is different, which results in slower graph load times.\n")
-	TEXT("0: Don't auto-update native classes of the same version with interface discrepancies, !0: Auto-update native classes of the same version with interface discrepancies (default)"),
-	ECVF_Default);
 
 namespace Metasound
 {
@@ -755,7 +747,6 @@ namespace Metasound
 
 		FNodeHandle FBaseNodeController::ReplaceWithVersion(const FMetasoundFrontendVersionNumber& InNewVersion, TArray<FVertexNameAndType>* OutDisconnectedInputs, TArray<FVertexNameAndType>* OutDisconnectedOutputs)
 		{
-			// TODO: Need to deal with node configuration and class interface override here. 
 			const FMetasoundFrontendClassMetadata Metadata = GetClassMetadata();
 
 			// Lookup new version in node registry
@@ -1079,7 +1070,17 @@ namespace Metasound
 			OutNodeConfigurationUpdates.ExistingConfig = GetNodeConfiguration();
 			OutNodeConfigurationUpdates.ExistingClassInterfaceOverride = GetClassInterfaceOverride();
 
-			OutNodeConfigurationUpdates.RegisteredConfig = Registry->CreateFrontendNodeConfiguration(FNodeRegistryKey(InRegisteredClass.Metadata));
+			if (InRegisteredClass.Metadata.GetType() == EMetasoundFrontendClassType::Template)
+			{
+				if (const INodeTemplate* Template = INodeTemplateRegistry::Get().FindTemplate(FNodeRegistryKey(InRegisteredClass.Metadata)))
+				{
+					OutNodeConfigurationUpdates.RegisteredConfig = Template->CreateFrontendTemplateNodeConfiguration();
+				}
+			}
+			else
+			{
+				OutNodeConfigurationUpdates.RegisteredConfig = Registry->CreateFrontendNodeConfiguration(FNodeRegistryKey(InRegisteredClass.Metadata));
+			}
 
 			// Determine which node config will be used to create the class interface override;
 			const bool bWillReplaceNodeConfig = ShouldReplaceExistingNodeConfig(OutNodeConfigurationUpdates.RegisteredConfig, OutNodeConfigurationUpdates.ExistingConfig);
@@ -1123,6 +1124,7 @@ namespace Metasound
 			return InRegisteredClass.GetDefaultInterface();
 		}
 
+#if WITH_EDITORONLY_DATA
 		void FBaseNodeController::DiffClassInterfaces(const FMetasoundFrontendClassInterface& InOriginalInterface, const FMetasoundFrontendClassInterface& InNewInterface, FClassInterfaceUpdates& OutClassInterfaceUpdates) const
 		{
 			Algo::Transform(InNewInterface.Inputs, OutClassInterfaceUpdates.AddedInputs, [](const FMetasoundFrontendClassInput& Input) { return &Input; });
@@ -1225,14 +1227,11 @@ namespace Metasound
 		{
 			METASOUND_TRACE_CPUPROFILER_EVENT_SCOPE(BaseNodeController::CanAutoUpdate);
 
+#if WITH_EDITORONLY_DATA
 			OutInterfaceUpdates = { };
 
 			const FMetasoundFrontendClassMetadata& NodeClassMetadata = GetClassMetadata();
 			const IMetaSoundAssetManager& AssetManager = IMetaSoundAssetManager::GetChecked();
-			if (AssetManager.IsAssetClass(NodeClassMetadata) && (!AssetManager.CanAutoUpdate(NodeClassMetadata.GetClassName())))
-			{
-				return false;
-			}
 
 			FMetasoundFrontendClass RegistryClass;
 			if (!ISearchEngine::Get().FindClassWithHighestMinorVersion( NodeClassMetadata.GetClassName().ToNodeClassName(), NodeClassMetadata.GetVersion().Major, RegistryClass))
@@ -1250,34 +1249,40 @@ namespace Metasound
 			// to ensure a change wasn't created that didn't contain a version change.
 			if (RegistryClass.Metadata.GetVersion() == NodeClassMetadata.GetVersion())
 			{
-				// TODO: Merge these paths.  Shouldn't use different logic to
-				// define changes in native vs asset class definitions. Need to
-				// hash a changeID from natively defined node classes in order to
-				// merge branches.
-				
-				const bool bIsAssetClass = AssetManager.IsAssetClass(RegistryClass.Metadata);
-				if (bIsAssetClass)
+				if (Frontend::ChangeIDComparisonEnabledInAutoUpdate())
 				{
-					if (RegistryClass.Metadata.GetChangeID() == NodeClassMetadata.GetChangeID())
+					// WIP: Merging these paths.  Should no longer require using different
+					// logic to determine changes in native vs asset class definitions.
+					// Its less performant to ignore ChangeIDs, but auto-update is no longer
+					// called at runtime and the editor now avoids running on mass numbers of
+					// assets at once due to the utilization of AssetTag data for querying class info.
+					const bool bIsAssetClass = AssetManager.IsAssetClass(RegistryClass.Metadata);
+					if (bIsAssetClass)
 					{
-						const FGuid& NodeClassInterfaceChangeID = GetClassInterface().GetChangeID();
-						if (RegistryClass.GetDefaultInterface().GetChangeID() == NodeClassInterfaceChangeID)
+						if (RegistryClass.Metadata.GetChangeID() == NodeClassMetadata.GetChangeID())
+						{
+							const FGuid& NodeClassInterfaceChangeID = GetClassInterface().GetChangeID();
+							if (RegistryClass.GetDefaultInterface().GetChangeID() == NodeClassInterfaceChangeID)
+							{
+								return false;
+							}
+						}
+					}
+					else
+					{
+						if (!MetaSoundAutoUpdateNativeClassesOfEqualVersionCVar)
 						{
 							return false;
 						}
 					}
 				}
-				else
-				{
-					if (!MetaSoundAutoUpdateNativeClassesOfEqualVersionCVar)
-					{
-						return false;
-					}
-				}
 
 				constexpr bool bUseHighestMinorVersion = true;
 				constexpr bool bForceRegenerateClassInterfaceOverride = true;
+
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 				DiffAgainstRegistryInterface(OutInterfaceUpdates, bUseHighestMinorVersion, bForceRegenerateClassInterfaceOverride);
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 				return OutInterfaceUpdates.ContainsChanges();
 			}
@@ -1287,9 +1292,17 @@ namespace Metasound
 			// contains no changes).
 			constexpr bool bUseHighestMinorVersion = true;
 			constexpr bool bForceRegenerateClassInterfaceOverride = true;
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 			DiffAgainstRegistryInterface(OutInterfaceUpdates, bUseHighestMinorVersion, bForceRegenerateClassInterfaceOverride);
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 			return true;
+
+#else // !WITH_EDITORONLY_DATA
+			return false; // Auto-Update is now never permitted in builds without non-editoronly data
+#endif // !WITH_EDITORONLY_DATA
+
 		}
+#endif // WITH_EDITORONLY_DATA
 
 		FDocumentAccess FBaseNodeController::ShareAccess()
 		{

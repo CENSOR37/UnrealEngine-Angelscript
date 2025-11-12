@@ -8,6 +8,7 @@
 #include "PCGParamData.h"
 #include "PCGPin.h"
 #include "PCGSettings.h"
+#include "Compute/Data/PCGProxyForGPUData.h"
 #include "Data/PCGBasePointData.h"
 #include "Data/PCGSpatialData.h"
 #include "Data/PCGUnionData.h"
@@ -20,6 +21,11 @@
 
 //#define PCG_DATA_USAGE_LOGGING
 
+static TAutoConsoleVariable<bool> CVarPCGFullDataCrcInCommandlets(
+	TEXT("pcg.FullDataCrcInCommandlets"),
+	true,
+	TEXT("Always compute full data Crcs in Commandlets (to improve reusability)."));
+
 UPCGData::UPCGData(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
 {
@@ -31,8 +37,12 @@ UPCGData::UPCGData(const FObjectInitializer& ObjectInitializer)
 
 FPCGCrc UPCGData::GetOrComputeCrc(bool bFullDataCrc) const
 {
+#if WITH_EDITOR
+	const bool bComputeFullDataCrc = (bFullDataCrc || (CVarPCGFullDataCrcInCommandlets.GetValueOnAnyThread() && IsRunningCommandlet())) && SupportsFullDataCrc();
+#else
 	const bool bComputeFullDataCrc = bFullDataCrc && SupportsFullDataCrc();
-	
+#endif
+
 	// If we already valid Crc and it is a full data crc or we aren't being requested one, return the current Crc
 	if (Crc.IsValid() && (bIsFullDataCrc || !bComputeFullDataCrc))
 	{
@@ -398,23 +408,26 @@ TArray<FPCGTaggedData> FPCGDataCollection::GetAllSettings() const
 
 TArray<FPCGTaggedData> FPCGDataCollection::GetAllParams() const
 {
-	return TaggedData.FilterByPredicate([](const FPCGTaggedData& Data) {
-		return Cast<UPCGParamData>(Data.Data) != nullptr;
+	return TaggedData.FilterByPredicate([](const FPCGTaggedData& Data)
+	{
+		return Cast<UPCGParamData>(Data.Data) || (Data.Data && Data.Data->GetUnderlyingDataType() == EPCGDataType::Param);
 	});
 }
 
 TArray<FPCGTaggedData> FPCGDataCollection::GetParamsByPin(const FName& InPinLabel) const
 {
-	return TaggedData.FilterByPredicate([&InPinLabel](const FPCGTaggedData& Data) {
-		return Data.Pin == InPinLabel && Cast<UPCGParamData>(Data.Data);
-		});
+	return TaggedData.FilterByPredicate([&InPinLabel](const FPCGTaggedData& Data)
+	{
+		return Data.Pin == InPinLabel && (Cast<UPCGParamData>(Data.Data) || (Data.Data && Data.Data->GetUnderlyingDataType() == EPCGDataType::Param));
+	});
 }
 
 TArray<FPCGTaggedData> FPCGDataCollection::GetTaggedParams(const FString& InTag) const
 {
-	return TaggedData.FilterByPredicate([&InTag](const FPCGTaggedData& Data) {
-		return Data.Tags.Contains(InTag) && Cast<UPCGParamData>(Data.Data) != nullptr;
-		});
+	return TaggedData.FilterByPredicate([&InTag](const FPCGTaggedData& Data)
+	{
+		return Data.Tags.Contains(InTag) && (Cast<UPCGParamData>(Data.Data) || (Data.Data && Data.Data->GetUnderlyingDataType() == EPCGDataType::Param));
+	});
 }
 
 UPCGParamData* FPCGDataCollection::GetParamsWithDeprecation(const UPCGNode* Node) const

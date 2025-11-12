@@ -55,6 +55,46 @@ UMusicClockComponent* UMusicClockComponent::CreateWallClockDrivenMusicClock(UObj
 	return NewClock;
 }
 
+UMusicClockComponent* UMusicClockComponent::CreateMusicClockWithSettings(UObject* WorldContextObject, TInstancedStruct<FMusicClockSettingsBase> MusicClockSettings, bool Start)
+{
+	UMusicClockComponent* NewClock = NewObject<UMusicClockComponent>(WorldContextObject);
+	if (!NewClock->GetOwner())
+	{
+		UE_LOG(LogMusicClock, Warning, TEXT("Can't create a music clock in a non-actor context!"));
+		return nullptr;
+	}
+	NewClock->RegisterComponent();
+	
+	if (const FMetasoundMusicClockSettings* MetasoundClockSettings = MusicClockSettings.GetPtr<FMetasoundMusicClockSettings>())
+	{
+		NewClock->DriveMethod = EMusicClockDriveMethod::MetaSound;
+		NewClock->DefaultTempo = MetasoundClockSettings->DefaultTempo;
+		NewClock->DefaultTimeSignatureNum = MetasoundClockSettings->DefaultTimeSigNumerator;
+		NewClock->DefaultTimeSignatureDenom = MetasoundClockSettings->DefaultTimeSigDenominator;
+		NewClock->MetasoundOutputName = MetasoundClockSettings->MetasoundOutputName;
+		NewClock->ConnectToMetasoundOnAudioComponent(MetasoundClockSettings->AudioComponent);
+	}
+	else if (const FWallClockMusicClockSettings* WallClockSettings = MusicClockSettings.GetPtr<FWallClockMusicClockSettings>())
+	{
+		NewClock->DriveMethod = EMusicClockDriveMethod::WallClock;
+		NewClock->DefaultTempo = WallClockSettings->DefaultTempo;
+		NewClock->DefaultTimeSignatureNum = WallClockSettings->DefaultTimeSigNumerator;
+		NewClock->DefaultTimeSignatureDenom = WallClockSettings->DefaultTimeSigDenominator;
+		NewClock->ConnectToWallClockForMidi(WallClockSettings->TempoMap);
+	}
+	else
+	{
+		NewClock->ConnectToCustomClockWithSettings(MusicClockSettings);
+	}
+	
+	if (Start)
+	{
+		NewClock->Start();
+	}
+	return NewClock;
+}
+
+
 bool UMusicClockComponent::ConnectToMetasoundOnAudioComponent(UAudioComponent* InAudioComponent)
 {
 	DriveMethod = EMusicClockDriveMethod::MetaSound;
@@ -67,6 +107,13 @@ void UMusicClockComponent::ConnectToWallClockForMidi(UMidiFile* InTempoMap)
 	DriveMethod = EMusicClockDriveMethod::WallClock;
 	TempoMap = InTempoMap;
 	ConnectToWallClock();
+}
+
+void UMusicClockComponent::ConnectToCustomClockWithSettings(TInstancedStruct<FMusicClockSettingsBase> InMusicClockSettings)
+{
+	DriveMethod = EMusicClockDriveMethod::Custom;
+	MusicClockSettings = InMusicClockSettings;
+	ConnectToCustomClock();
 }
 
 void UMusicClockComponent::SetDefaultTempo(float TempoBpm)
@@ -88,17 +135,6 @@ void UMusicClockComponent::SetDefaultTimeSignatureDenom(int Denom)
 	DefaultTimeSignatureDenom = Denom;
 }
 
-void UMusicClockComponent::CalculateBarAndBeatDurations(float Tempo, float AdvanceRate, int32 TimeSigNum, int32 TimeSigDenom, float& OutBarDuration, float& OutBeatDuration)
-{
-	OutBeatDuration = 0.0f;
-	OutBarDuration = 0.0f;
-	if (Tempo > 0.0f && AdvanceRate > 0.0f && TimeSigNum > 0 && TimeSigDenom)
-	{
-		OutBeatDuration = (60.0f / Tempo) / AdvanceRate;
-		OutBarDuration = ((TimeSigNum * OutBeatDuration) / (TimeSigDenom / 4.0f)) / AdvanceRate;
-	}
-}
-
 void UMusicClockComponent::EnsureClockIsValidForGameFrameFromSubsystem()
 {
 	if (ClockDriver)
@@ -109,13 +145,23 @@ void UMusicClockComponent::EnsureClockIsValidForGameFrameFromSubsystem()
 
 void UMusicClockComponent::CreateClockDriver()
 {
-	if (DriveMethod == EMusicClockDriveMethod::WallClock || !::IsValid(MetasoundsAudioComponent))
+	if (DriveMethod == EMusicClockDriveMethod::WallClock)
 	{
 		ConnectToWallClock();
 	}
-	else
+	else if (DriveMethod == EMusicClockDriveMethod::MetaSound)
 	{
 		ConnectToMetasound();
+	}
+	else if (DriveMethod == EMusicClockDriveMethod::Custom)
+	{
+		ConnectToCustomClock();
+	}
+
+	if (!ClockDriver)
+	{
+		UE_LOG(LogMusicClock, Error, TEXT("Failed to create clock driver as configured for component '%s', falling back to wall clock"), *GetNameSafe(this));
+		ConnectToWallClock();
 	}
 }
 
@@ -127,7 +173,13 @@ bool UMusicClockComponent::ConnectToMetasound()
 		return false;
 	}
 	DisconnectFromClockDriver();
-	TSharedPtr<FMetasoundMusicClockDriver> MetasoundClockDriver = MakeShared<FMetasoundMusicClockDriver>(this, DefaultTempo, DefaultTimeSignatureNum, DefaultTimeSignatureDenom);
+	FMetasoundMusicClockSettings MetasoundClockSettings;
+	MetasoundClockSettings.AudioComponent = MetasoundsAudioComponent;
+	MetasoundClockSettings.MetasoundOutputName = MetasoundOutputName;
+	MetasoundClockSettings.DefaultTempo = DefaultTempo;
+	MetasoundClockSettings.DefaultTimeSigNumerator = DefaultTimeSignatureNum;
+	MetasoundClockSettings.DefaultTimeSigDenominator = DefaultTimeSignatureDenom;
+	TSharedPtr<FMetasoundMusicClockDriver> MetasoundClockDriver = MakeShared<FMetasoundMusicClockDriver>(this, MetasoundClockSettings);
 	bool Connected = MetasoundClockDriver->ConnectToAudioComponentsMetasound(
 		MetasoundsAudioComponent,
 		MetasoundOutputName,
@@ -147,7 +199,36 @@ void UMusicClockComponent::ConnectToWallClock()
 	// we don't 'check' that the driver mode is wall clock here because if the driver mode is metasound and we can't 
 	// connect for some reason we will fall back to this clock driver!
 	DisconnectFromClockDriver();
-	ClockDriver = MakeShared<FWallClockMusicClockDriver>(this, TempoMap, DefaultTempo, DefaultTimeSignatureNum, DefaultTimeSignatureDenom);
+	FWallClockMusicClockSettings WallClockSettings;
+	WallClockSettings.TempoMap = TempoMap;
+	WallClockSettings.DefaultTempo = DefaultTempo;
+	WallClockSettings.DefaultTimeSigNumerator = DefaultTimeSignatureNum;
+	WallClockSettings.DefaultTimeSigDenominator = DefaultTimeSignatureDenom;
+	ClockDriver = MakeShared<FWallClockMusicClockDriver>(this, WallClockSettings);
+	if (IsActive())
+	{
+		ClockDriver->Start();
+	}
+}
+
+void UMusicClockComponent::ConnectToCustomClock()
+{
+	check(DriveMethod == EMusicClockDriveMethod::Custom);
+	DisconnectFromClockDriver();
+	const FMusicClockSettingsBase* Settings = MusicClockSettings.GetPtr<FMusicClockSettingsBase>();
+	if (!Settings)
+	{
+		UE_LOG(LogMusicClock, Error, TEXT("Invalid settings for custom clock driver on component '%s'"), *GetNameSafe(this));
+		return;
+	}
+
+	ClockDriver = Settings->MakeInstance(this);
+	if (!ClockDriver)
+	{
+		UE_LOG(LogMusicClock, Error, TEXT("Failed to create custom clock driver on component '%s'"), *GetNameSafe(this));
+		return;
+	}
+
 	if (IsActive())
 	{
 		ClockDriver->Start();
@@ -166,7 +247,7 @@ void UMusicClockComponent::DisconnectFromClockDriver()
 FMidiSongPos UMusicClockComponent::CalculateSongPosWithOffset(float MsOffset, ECalibratedMusicTimebase Timebase) const
 {
 	FMidiSongPos Result;
-	if (ClockDriver != nullptr)
+	if (ClockDriver)
 	{
 		if (ClockDriver->CalculateSongPosWithOffset(MsOffset, Timebase, Result))
 		{
@@ -182,7 +263,7 @@ FMidiSongPos UMusicClockComponent::CalculateSongPosWithOffset(float MsOffset, EC
 const FMidiSongPos& UMusicClockComponent::GetRawUnsmoothedAudioRenderPos() const
 {
 	static const FMidiSongPos PosZero;
-	return ClockDriver ? ClockDriver->CurrentRawAudioRenderSongPos : PosZero;
+	return ClockDriver ? ClockDriver->GetCurrentRawAudioRenderSongPos() : PosZero;
 }
 
 void UMusicClockComponent::Activate(bool bReset)
@@ -222,11 +303,15 @@ void UMusicClockComponent::Activate(bool bReset)
 	{
 		CreateClockDriver();
 	}
-	ClockDriver->Start();
-	LastBroadcastBeat = -1;
-	LastBroadcastBar  = -1;
-	UMidiClockUpdateSubsystem::TrackMusicClockComponent(this);
-	PlayStateEvent.Broadcast(EMusicClockState::Running);
+
+	if (ensure(ClockDriver))
+	{
+		ClockDriver->Start();
+		LastBroadcastBeat = -1;
+		LastBroadcastBar = -1;
+		UMidiClockUpdateSubsystem::TrackMusicClockComponent(this);
+		PlayStateEvent.Broadcast(EMusicClockState::Running);
+	}
 }
 
 void UMusicClockComponent::Deactivate()
@@ -328,6 +413,15 @@ float UMusicClockComponent::GetCurrentTempo() const
 	return 0.0f;
 }
 
+float UMusicClockComponent::GetCurrentBeatsPerMinute() const
+{
+	if (ClockDriver)
+	{
+		return ClockDriver->GetBeatsPerMinute();
+	}
+	return 0.0f;
+}
+
 void UMusicClockComponent::GetCurrentTimeSignature(int& OutNumerator, int& OutDenominator) const
 {
 	OutNumerator = 0;
@@ -339,20 +433,38 @@ void UMusicClockComponent::GetCurrentTimeSignature(int& OutNumerator, int& OutDe
 	}
 }
 
-float UMusicClockComponent::GetCurrentBarDurationSeconds() const
+float UMusicClockComponent::GetCurrentBarsPerSecond() const
 {
 	if (ClockDriver)
 	{
-		return ClockDriver->CurrentBarDurationSec;
+		return ClockDriver->CurrentBarsPerSecond;
 	}
 	return 0;
 }
 
-float UMusicClockComponent::GetCurrentBeatDurationSeconds() const
+float UMusicClockComponent::GetCurrentSecondsPerBar() const
 {
 	if (ClockDriver)
 	{
-		return ClockDriver->CurrentBeatDurationSec;
+		return (ClockDriver->CurrentBarsPerSecond != 0) ? (1.0f / ClockDriver->CurrentBarsPerSecond) : 0;
+	}
+	return 0;
+}
+
+float UMusicClockComponent::GetCurrentBeatsPerSecond() const
+{
+	if (ClockDriver)
+	{
+		return ClockDriver->CurrentBeatsPerSecond;
+	}
+	return 0;
+}
+
+float UMusicClockComponent::GetCurrentSecondsPerBeat() const
+{
+	if (ClockDriver)
+	{
+		return (ClockDriver->CurrentBeatsPerSecond != 0) ? (1.0f / ClockDriver->CurrentBeatsPerSecond) : 0;
 	}
 	return 0;
 }
@@ -500,34 +612,12 @@ float UMusicClockComponent::GetDistanceToClosestBar(ECalibratedMusicTimebase Tim
 
 float UMusicClockComponent::GetDeltaBar(ECalibratedMusicTimebase Timebase) const
 {
-	if (ClockDriver)
-	{
-		switch (Timebase)
-		{
-		case ECalibratedMusicTimebase::RawAudioRenderTime: return ClockDriver->RawAudioRenderDeltaBarF;
-		case ECalibratedMusicTimebase::AudioRenderTime:    return ClockDriver->AudioRenderDeltaBarF;
-		case ECalibratedMusicTimebase::ExperiencedTime:	   return ClockDriver->PlayerExperienceDeltaBarF;
-		case ECalibratedMusicTimebase::VideoRenderTime:
-		default:                                           return ClockDriver->VideoRenderDeltaBarF;
-		}
-	}
-	return 0.0f;
+	return ClockDriver ? ClockDriver->GetDeltaBarF(Timebase) : 0.0f;
 }
 
 float UMusicClockComponent::GetDeltaBeat(ECalibratedMusicTimebase Timebase) const
 {
-	if (ClockDriver)
-	{
-		switch (Timebase)
-		{
-		case ECalibratedMusicTimebase::RawAudioRenderTime: return ClockDriver->RawAudioRenderDeltaBeatF;
-		case ECalibratedMusicTimebase::AudioRenderTime:    return ClockDriver->AudioRenderDeltaBeatF;
-		case ECalibratedMusicTimebase::ExperiencedTime:	   return ClockDriver->PlayerExperienceDeltaBeatF;
-		case ECalibratedMusicTimebase::VideoRenderTime:
-		default:                                           return ClockDriver->VideoRenderDeltaBeatF;
-		}
-	}
-	return 0.0f;
+	return ClockDriver ? ClockDriver->GetDeltaBeatF(Timebase) : 0.0f;
 }
 
 const TArray<FSongSection>& UMusicClockComponent::GetSongSections() const
@@ -806,7 +896,18 @@ const FMidiSongPos& UMusicClockComponent::GetPreviousSongPosInternal(ECalibrated
 	return PosZero;
 }
 
-FMusicalTime UMusicClockComponent::GetMusicalTime() const
+float UMusicClockComponent::GetPositionSeconds() const
+{
+	if (!ClockDriver)
+	{
+		return 0.0f;
+	}
+
+	const FMidiSongPos& SongPos = ClockDriver->GetCurrentSongPos(ECalibratedMusicTimebase::VideoRenderTime);
+	return SongPos.SecondsIncludingCountIn;
+}
+
+FMusicalTime UMusicClockComponent::GetPositionMusicalTime() const
 {
 	FMusicalTime Result;
 	if (!ClockDriver)
@@ -827,7 +928,7 @@ FMusicalTime UMusicClockComponent::GetMusicalTime() const
 	return Result;
 }
 
-int32 UMusicClockComponent::GetAbsoluteTickPosition() const
+int32 UMusicClockComponent::GetPositionAbsoluteTick() const
 {
 	// Note: Since this is an override of a function in the music environment system we need to
 	// be sure we are using its standard ticks per quarter note units.
@@ -837,13 +938,13 @@ int32 UMusicClockComponent::GetAbsoluteTickPosition() const
 }
 
 
-FMusicalTime UMusicClockComponent::GetMusicalTimeWithSourceSpaceOffset(const FMusicalTime& Offset) const
+FMusicalTime UMusicClockComponent::GetPositionMusicalTime(const FMusicalTime& SourceSpaceOffset) const
 {
 	FMusicalTime Result;
 	const ISongMapEvaluator& MapEvaluator = GetSongMaps();
 	float CurrentTick = MapEvaluator.FractionalBarIncludingCountInToTick(GetCurrentSongPosInternal(ECalibratedMusicTimebase::VideoRenderTime).BarsIncludingCountIn);
 	
-	float OffsetTick = MapEvaluator.FractionalBarIncludingCountInToTick(static_cast<float>(Offset.FractionalBar()));
+	float OffsetTick = MapEvaluator.FractionalBarIncludingCountInToTick(static_cast<float>(SourceSpaceOffset.FractionalBar()));
 	float AdjustedTick = CurrentTick - OffsetTick;
 
 	const FTimeSignature* TimeSignature = MapEvaluator.GetTimeSignatureAtTick(FMath::FloorToInt32(AdjustedTick));
@@ -855,13 +956,13 @@ FMusicalTime UMusicClockComponent::GetMusicalTimeWithSourceSpaceOffset(const FMu
 	return Result;
 }
 
-int32 UMusicClockComponent::GetAbsoluteTickPositionWithSourceSpaceOffset(const FMusicalTime& Offset) const
+int32 UMusicClockComponent::GetPositionAbsoluteTick(const FMusicalTime& SourceSpaceOffset) const
 {
 	// Note: Since this is an override of a function in the music environment system we need to
 	// be sure we are using its standard ticks per quarter note units.
 	const ISongMapEvaluator& MapEvaluator = GetSongMaps();
 	float CurrentTick = MapEvaluator.FractionalBarIncludingCountInToTick(GetCurrentSongPosInternal(ECalibratedMusicTimebase::VideoRenderTime).BarsIncludingCountIn);
-	float OffsetTick = MapEvaluator.FractionalBarIncludingCountInToTick(static_cast<float>(Offset.FractionalBar()));
+	float OffsetTick = MapEvaluator.FractionalBarIncludingCountInToTick(static_cast<float>(SourceSpaceOffset.FractionalBar()));
 	float AdjustedTick = CurrentTick - OffsetTick;
 	return FMath::FloorToInt32((AdjustedTick / static_cast<float>(MapEvaluator.GetTicksPerQuarterNote())) * static_cast<float>(MusicalTime::TicksPerQuarterNote));
 }

@@ -24,6 +24,8 @@
 // TraceInsights
 #include "Insights/InsightsStyle.h"
 #include "Insights/Table/ViewModels/TableCommands.h"
+#include "Insights/TimingProfiler/GraphTracks/TimingGraphSeries.h"
+#include "Insights/TimingProfiler/GraphTracks/TimingGraphTrack.h"
 #include "Insights/TimingProfiler/TimingProfilerManager.h"
 #include "Insights/TimingProfiler/ViewModels/TimerButterflyAggregator.h"
 #include "Insights/TimingProfiler/ViewModels/TimersViewColumnFactory.h"
@@ -31,7 +33,6 @@
 #include "Insights/TimingProfiler/Widgets/STimersViewTooltip.h"
 #include "Insights/TimingProfiler/Widgets/STimerTableRow.h"
 #include "Insights/TimingProfiler/Widgets/STimingProfilerWindow.h"
-#include "Insights/ViewModels/TimingGraphTrack.h"
 #include "Insights/Widgets/STimingView.h"
 
 #define LOCTEXT_NAMESPACE "UE::Insights::TimingProfiler::STimerTreeView"
@@ -391,6 +392,8 @@ TSharedPtr<SWidget> STimerTreeView::TreeView_GetMenuContent()
 			{
 				bIsValidSource = SelectedNode->GetSourceFileAndLine(File, Line);
 			}
+			FString UsablePath;
+			const bool bPathExists = FInsightsManager::Get()->GetSourceFilePathHelper().GetUsableFilePath(File, UsablePath);
 
 			FText ItemLabel;
 			FText ItemToolTip;
@@ -402,7 +405,7 @@ TSharedPtr<SWidget> STimerTreeView::TreeView_GetMenuContent()
 				{
 					ItemToolTip = FText::Format(LOCTEXT("ContextMenu_OpenSource_Desc1", "Opens the source file of the selected timer in {0}.\n{1} ({2})"),
 						SourceCodeAccessor.GetNameText(),
-						FText::FromString(File),
+						FText::FromString(UsablePath),
 						FText::AsNumber(Line, &FNumberFormattingOptions::DefaultNoGrouping()));
 				}
 				else
@@ -417,7 +420,7 @@ TSharedPtr<SWidget> STimerTreeView::TreeView_GetMenuContent()
 				if (bIsValidSource)
 				{
 					ItemToolTip = FText::Format(LOCTEXT("ContextMenu_OpenSourceNA_Desc1", "{0} ({1})\nSource Code Accessor is not available."),
-						FText::FromString(File),
+						FText::FromString(UsablePath),
 						FText::AsNumber(Line, &FNumberFormattingOptions::DefaultNoGrouping()));
 				}
 				else
@@ -1523,13 +1526,23 @@ FTimerNodePtr STimerTreeView::CreateTimerNodeRec(const TraceServices::FTimingPro
 		return nullptr;
 	}
 
-	const ETimerNodeType Type = Node.Timer->IsGpuTimer ?   ETimerNodeType::GpuScope :
-								Node.Timer->IsVerseTimer ? ETimerNodeType::VerseScope :
-														   ETimerNodeType::CpuScope;
-	FTimerNodePtr TimerNodePtr = MakeShared<FTimerNode>(Node.Timer->Id, Node.Timer->Name, Type, true);
+	const ETimerNodeType Type =
+		Node.Timer->Type == TraceServices::ETimingProfilerTimerType::GpuScope ? ETimerNodeType::GpuScope :
+		Node.Timer->Type == TraceServices::ETimingProfilerTimerType::VerseSampling ? ETimerNodeType::VerseSampling :
+		Node.Timer->Type == TraceServices::ETimingProfilerTimerType::CpuScope ? ETimerNodeType::CpuScope :
+		Node.Timer->Type == TraceServices::ETimingProfilerTimerType::CpuSampling ? ETimerNodeType::CpuSampling :
+		ETimerNodeType::InvalidOrMax;
 
 	TSharedPtr<STimingProfilerWindow> ProfilerWindow = FTimingProfilerManager::Get()->GetProfilerWindow();
 	const bool bIsTimerAddedToGraphs = ProfilerWindow.IsValid() ? ProfilerWindow->IsTimerAddedToGraphs(Node.Timer->Id) : false;
+	FTimerNodePtr TimerNodePtr = MakeShared<FTimerNode>(Node.Timer->Id, Node.Timer->Name, Type, true);
+	FLinearColor ColorOverride;
+
+	if (ProfilerWindow.IsValid() && ProfilerWindow->GetTimerColor(Node.Timer->Id, ColorOverride))
+	{
+		TimerNodePtr->SetColor(ColorOverride);
+	}
+
 	TimerNodePtr->SetAddedToGraphsFlag(bIsTimerAddedToGraphs);
 
 	TraceServices::FTimingProfilerAggregatedStats AggregatedStats;
@@ -1906,15 +1919,17 @@ void STimerTreeView::OpenSourceFileInIDE(FTimerNodePtr InNode) const
 		return;
 	}
 
+	FString UsablePath;
+	const bool bPathExists = FInsightsManager::Get()->GetSourceFilePathHelper().GetUsableFilePath(File, UsablePath);
 	ISourceCodeAccessModule& SourceCodeAccessModule = FModuleManager::LoadModuleChecked<ISourceCodeAccessModule>("SourceCodeAccess");
-	if (FPaths::FileExists(File))
+	if (bPathExists)
 	{
 		ISourceCodeAccessor& SourceCodeAccessor = SourceCodeAccessModule.GetAccessor();
-		SourceCodeAccessor.OpenFileAtLine(File, Line);
+		SourceCodeAccessor.OpenFileAtLine(UsablePath, Line);
 	}
 	else
 	{
-		SourceCodeAccessModule.OnOpenFileFailed().Broadcast(File);
+		SourceCodeAccessModule.OnOpenFileFailed().Broadcast(UsablePath);
 	}
 }
 

@@ -15,11 +15,10 @@ struct VValue;
 
 enum class EValueStringFormat
 {
-	Verse,              // Verse syntax
+	VerseSyntax,        // Verse syntax
 	Diagnostic,         // For Verse's ToDiagnostic function
 	Cells,              // Low-level VM cell information
 	CellsWithAddresses, // Low-level VM cell information with addresses (non-deterministic).
-	JSON                // JSON syntax
 };
 
 constexpr bool IsCellFormat(EValueStringFormat Format)

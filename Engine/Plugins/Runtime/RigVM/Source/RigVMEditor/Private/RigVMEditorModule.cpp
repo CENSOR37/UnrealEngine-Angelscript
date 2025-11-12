@@ -43,6 +43,7 @@
 #include "Editor/RigVMEditorTools.h"
 #include "Editor/RigVMVariantDetailCustomization.h"
 #include "UObject/UObjectIterator.h"
+#include "Toolkits/ToolkitManager.h"
 #include "ToolMenus.h"
 #include "Widgets/SRigVMSwapFunctionsWidget.h"
 #include "Widgets/SRigVMBulkEditDialog.h"
@@ -55,6 +56,8 @@ IMPLEMENT_MODULE(FRigVMEditorModule, RigVMEditor)
 
 TAutoConsoleVariable<bool> CVarRigVMUseNewEditor(TEXT("RigVM.UseNewEditor"), 0, TEXT("Use editor which does not inherit from BlueprintEditor."));
 TAutoConsoleVariable<bool> CVarRigVMUseDualEditor(TEXT("RigVM.UseDualEditor"), 0, TEXT("Use both legacy and new editor for A/B comparison."));
+
+UE::RigVMEditor::FRigVMEditorOnRequestFindNodeReferencesDelegate FRigVMEditorModule::OnRequestFindNodeReferences;
 
 FRigVMEditorModule& FRigVMEditorModule::Get()
 {
@@ -75,8 +78,8 @@ void FRigVMEditorModule::StartupModule()
 		FEdGraphUtilities::RegisterVisualNodeFactory(EdGraphPanelNodeFactory);
 		FEdGraphUtilities::RegisterVisualPinFactory(EdGraphPanelPinFactory);
 
-		ReconstructAllNodesDelegateHandle = FBlueprintEditorUtils::OnReconstructAllNodesEvent.AddStatic(&FRigVMBlueprintUtils::HandleReconstructAllNodes);
-		RefreshAllNodesDelegateHandle = FBlueprintEditorUtils::OnRefreshAllNodesEvent.AddStatic(&FRigVMBlueprintUtils::HandleRefreshAllNodes);
+		ReconstructAllNodesDelegateHandle = FBlueprintEditorUtils::OnReconstructAllNodesEvent.AddStatic(&FRigVMBlueprintUtils::HandleReconstructAllBlueprintNodes);
+		RefreshAllNodesDelegateHandle = FBlueprintEditorUtils::OnRefreshAllNodesEvent.AddStatic(&FRigVMBlueprintUtils::HandleRefreshAllBlueprintNodes);
 
 #if WITH_RIGVMLEGACYEDITOR
 		// Register Blueprint editor variable customization
@@ -107,7 +110,7 @@ void FRigVMEditorModule::StartupModule()
 						}
 
 						const FAssetData& SelectedAssetData = SelectedAssets[0];
-						if (!SelectedAssetData.IsInstanceOf<URigVMBlueprint>())
+						if (!SelectedAssetData.GetClass()->ImplementsInterface(URigVMAssetInterface::StaticClass()))
 						{
 							// We aren't dealing with a RigVMBlueprint derived type
 							return;
@@ -135,9 +138,9 @@ void FRigVMEditorModule::StartupModule()
 									FPaths::Split(PackageName, PathName, ObjectName, Extension);
 
 									UObject* DuplicateAsset = AssetToolsModule.Get().DuplicateAsset(ObjectName, PathName, SelectedObject);
-									if (URigVMBlueprint* DuplicateBlueprint = Cast<URigVMBlueprint>(DuplicateAsset))
+									if (IRigVMAssetInterface* DuplicateBlueprint = Cast<IRigVMAssetInterface>(DuplicateAsset))
 									{
-										DuplicateBlueprint->AssetVariant = Cast<URigVMBlueprint>(SelectedObject)->AssetVariant;
+										DuplicateBlueprint->GetAssetVariant() = Cast<IRigVMAssetInterface>(SelectedObject)->GetAssetVariant();
 									}
 								}));
 						}
@@ -155,9 +158,8 @@ void FRigVMEditorModule::StartupModuleCommon()
 	MenuExtensibilityManager = MakeShareable(new FExtensibilityManager);
     ToolBarExtensibilityManager = MakeShareable(new FExtensibilityManager);
 
-	const UClass* BlueprintClass = GetRigVMBlueprintClass();
-	const URigVMBlueprint* BlueprintCDO = GetRigVMBlueprintCDO();
-	const UClass* EdGraphSchemaClass = BlueprintCDO->GetRigVMEdGraphSchemaClass();
+	const UClass* BlueprintClass = GetRigVMAssetClass();
+	const UClass* EdGraphSchemaClass = GetRigVMEdGraphSchemaClass();
 	const URigVMEdGraphSchema* SchemaCDO = CastChecked<URigVMEdGraphSchema>(EdGraphSchemaClass->GetDefaultObject());
 #if WITH_RIGVMLEGACYEDITOR
 	FBlueprintEditorModule& BlueprintEditorModule = FModuleManager::LoadModuleChecked<FBlueprintEditorModule>("Kismet");
@@ -203,8 +205,7 @@ void FRigVMEditorModule::ShutdownModuleCommon()
 {
 	if (!IsEngineExitRequested())
 	{
-		const URigVMBlueprint* BlueprintCDO = GetRigVMBlueprintCDO();
-		const UClass* EdGraphSchemaClass = BlueprintCDO->GetRigVMEdGraphSchemaClass();
+		const UClass* EdGraphSchemaClass = GetRigVMEdGraphSchemaClass();
 		const URigVMEdGraphSchema* SchemaCDO = CastChecked<URigVMEdGraphSchema>(EdGraphSchemaClass->GetDefaultObject());
 #if WITH_RIGVMLEGACYEDITOR
 		FBlueprintEditorModule& BlueprintEditorModule = FModuleManager::LoadModuleChecked<FBlueprintEditorModule>("Kismet");
@@ -216,22 +217,20 @@ void FRigVMEditorModule::ShutdownModuleCommon()
 	FKismetEditorUtilities::UnregisterAutoBlueprintNodeCreation(this);
 }
 
-UClass* FRigVMEditorModule::GetRigVMBlueprintClass() const
-{
-	return URigVMBlueprint::StaticClass();
-}
-
-const URigVMBlueprint* FRigVMEditorModule::GetRigVMBlueprintCDO() const
-{
-	const UClass* RigVMBlueprintClass = GetRigVMBlueprintClass();
-	return CastChecked<URigVMBlueprint>(RigVMBlueprintClass->GetDefaultObject());
-}
-
-void FRigVMEditorModule::GetTypeActions(URigVMBlueprint* RigVMBlueprint, FBlueprintActionDatabaseRegistrar& ActionRegistrar)
+void FRigVMEditorModule::GetTypeActions(FRigVMAssetInterfacePtr RigVMBlueprint, FBlueprintActionDatabaseRegistrar& ActionRegistrar)
 {
 	// Only register actions for ourselves
-	UClass* BlueprintClass = GetRigVMBlueprintClass();
-	if(RigVMBlueprint->GetClass() != BlueprintClass)
+	UClass* InClass = RigVMBlueprint.GetObject()->GetClass();
+	UClass* BlueprintClass = GetRigVMAssetClass();
+
+	if (BlueprintClass->GetDefaultObject()->IsA<UInterface>())
+	{
+		if (!InClass->ImplementsInterface(BlueprintClass))
+		{
+			return;
+		}
+	}
+	else if(InClass != BlueprintClass)
 	{
 		return;
 	}
@@ -242,7 +241,7 @@ void FRigVMEditorModule::GetTypeActions(URigVMBlueprint* RigVMBlueprint, FBluepr
 	// actions might have to be updated (or deleted) if their object-key is  
 	// mutated (or removed)... here we use the class (so if the class 
 	// type disappears, then the action should go with it)
-	UClass* ActionKey = RigVMBlueprint->GetClass();
+	UClass* ActionKey = RigVMBlueprint->GetObject()->GetClass();
 	// to keep from needlessly instantiating a UBlueprintNodeSpawner, first   
 	// check to make sure that the registrar is looking for actions of this type
 	// (could be regenerating actions for a specific asset, and therefore the 
@@ -254,8 +253,6 @@ void FRigVMEditorModule::GetTypeActions(URigVMBlueprint* RigVMBlueprint, FBluepr
 
 	FRigVMRegistry& Registry = FRigVMRegistry::Get();
 	Registry.RefreshEngineTypes();
-
-	const URigVMBlueprint* BlueprintCDO = GetRigVMBlueprintCDO();
 
 	for (const FRigVMTemplate& Template : Registry.GetTemplates())
 	{
@@ -277,7 +274,7 @@ void FRigVMEditorModule::GetTypeActions(URigVMBlueprint* RigVMBlueprint, FBluepr
 			continue;
 		}
 
-		if(!Template.SupportsExecuteContextStruct(BlueprintCDO->GetRigVMExecuteContextStruct()))
+		if(!Template.SupportsExecuteContextStruct(GetRigVMExecuteContextStruct()))
 		{
 			continue;
 		}
@@ -286,15 +283,15 @@ void FRigVMEditorModule::GetTypeActions(URigVMBlueprint* RigVMBlueprint, FBluepr
 		FText MenuDesc = FText::FromName(Template.GetName());
 		FText ToolTip = Template.GetTooltipText();
 
-		URigVMEdGraphNodeSpawner* NodeSpawner = URigVMEdGraphTemplateNodeSpawner::CreateFromNotation(Template.GetNotation(), MenuDesc, NodeCategory, ToolTip);
-		check(NodeSpawner != nullptr);
+		TSharedRef<URigVMEdGraphTemplateNodeSpawner> NodeSpawner = MakeShared<URigVMEdGraphTemplateNodeSpawner>(Template.GetNotation(), MenuDesc, NodeCategory, ToolTip);
 		NodeSpawner->SetRelatedBlueprintClass(BlueprintClass);
-		ActionRegistrar.AddBlueprintAction(ActionKey, NodeSpawner);
+		URigVMEdGraphNodeBlueprintSpawner* BlueprintSpawner = URigVMEdGraphNodeBlueprintSpawner::CreateFromRigVMSpawner(NodeSpawner);
+		ActionRegistrar.AddBlueprintAction(ActionKey, BlueprintSpawner);
 	};
 
 	for (const FRigVMDispatchFactory* Factory : Registry.GetFactories())
 	{
-		if(!Factory->SupportsExecuteContextStruct(BlueprintCDO->GetRigVMExecuteContextStruct()))
+		if(!Factory->SupportsExecuteContextStruct(GetRigVMExecuteContextStruct()))
 		{
 			continue;
 		}
@@ -309,10 +306,10 @@ void FRigVMEditorModule::GetTypeActions(URigVMBlueprint* RigVMBlueprint, FBluepr
 		FText MenuDesc = FText::FromString(Factory->GetNodeTitle(FRigVMTemplateTypeMap()));
 		FText ToolTip = Factory->GetNodeTooltip(FRigVMTemplateTypeMap());
 
-		URigVMEdGraphNodeSpawner* NodeSpawner = URigVMEdGraphTemplateNodeSpawner::CreateFromNotation(Template->GetNotation(), MenuDesc, NodeCategory, ToolTip);
-		check(NodeSpawner != nullptr);
+		TSharedRef<URigVMEdGraphTemplateNodeSpawner> NodeSpawner = MakeShared<URigVMEdGraphTemplateNodeSpawner>(Template->GetNotation(), MenuDesc, NodeCategory, ToolTip);
 		NodeSpawner->SetRelatedBlueprintClass(BlueprintClass);
-		ActionRegistrar.AddBlueprintAction(ActionKey, NodeSpawner);
+		URigVMEdGraphNodeBlueprintSpawner* BlueprintSpawner = URigVMEdGraphNodeBlueprintSpawner::CreateFromRigVMSpawner(NodeSpawner);
+		ActionRegistrar.AddBlueprintAction(ActionKey, BlueprintSpawner);
 	};
 
 	// Add all rig units
@@ -324,7 +321,7 @@ void FRigVMEditorModule::GetTypeActions(URigVMBlueprint* RigVMBlueprint, FBluepr
 			continue;
 		}
 
-		if(!Function.SupportsExecuteContextStruct(BlueprintCDO->GetRigVMExecuteContextStruct()))
+		if(!Function.SupportsExecuteContextStruct(GetRigVMExecuteContextStruct()))
 		{
 			continue;
 		}
@@ -358,10 +355,10 @@ void FRigVMEditorModule::GetTypeActions(URigVMBlueprint* RigVMBlueprint, FBluepr
 		FText MenuDesc = FText::FromString(DisplayNameMetadata + MenuDescSuffixMetadata);
 		FText ToolTip = Struct->GetToolTipText();
 
-		URigVMEdGraphNodeSpawner* NodeSpawner = URigVMEdGraphUnitNodeSpawner::CreateFromStruct(Struct, Function.GetMethodName(), MenuDesc, NodeCategory, ToolTip);
-		check(NodeSpawner != nullptr);
+		TSharedRef<URigVMEdGraphUnitNodeSpawner> NodeSpawner = MakeShared<URigVMEdGraphUnitNodeSpawner>(Struct, Function.GetMethodName(), MenuDesc, NodeCategory, ToolTip);
 		NodeSpawner->SetRelatedBlueprintClass(BlueprintClass);
-		ActionRegistrar.AddBlueprintAction(ActionKey, NodeSpawner);
+		URigVMEdGraphNodeBlueprintSpawner* BlueprintSpawner = URigVMEdGraphNodeBlueprintSpawner::CreateFromRigVMSpawner(NodeSpawner);
+		ActionRegistrar.AddBlueprintAction(ActionKey, BlueprintSpawner);
 	};
 
 	for (TObjectIterator<UEnum> EnumIt; EnumIt; ++EnumIt)
@@ -387,10 +384,10 @@ void FRigVMEditorModule::GetTypeActions(URigVMBlueprint* RigVMBlueprint, FBluepr
 		FText MenuDesc = FText::FromString(FString::Printf(TEXT("Enum %s"), *EnumToConsider->GetName()));
 		FText ToolTip = MenuDesc;
 
-		URigVMEdGraphNodeSpawner* NodeSpawner = URigVMEdGraphEnumNodeSpawner::CreateForEnum(EnumToConsider, MenuDesc, NodeCategory, ToolTip);
-		check(NodeSpawner != nullptr);
+		TSharedRef<URigVMEdGraphEnumNodeSpawner> NodeSpawner = MakeShared<URigVMEdGraphEnumNodeSpawner>(EnumToConsider, MenuDesc, NodeCategory, ToolTip);
 		NodeSpawner->SetRelatedBlueprintClass(BlueprintClass);
-		ActionRegistrar.AddBlueprintAction(ActionKey, NodeSpawner);
+		URigVMEdGraphNodeBlueprintSpawner* BlueprintSpawner = URigVMEdGraphNodeBlueprintSpawner::CreateFromRigVMSpawner(NodeSpawner);
+		ActionRegistrar.AddBlueprintAction(ActionKey, BlueprintSpawner);
 	}
 
 	FArrayProperty* PublicGraphFunctionsProperty = CastField<FArrayProperty>(URigVMBlueprint::StaticClass()->FindPropertyByName(TEXT("PublicGraphFunctions")));
@@ -421,8 +418,8 @@ void FRigVMEditorModule::GetTypeActions(URigVMBlueprint* RigVMBlueprint, FBluepr
 				}
 			}
 		};
-		AddClassToFilter(BlueprintCDO->GetClass());
-		AddClassToFilter(BlueprintCDO->GetRigVMBlueprintGeneratedClassPrototype());
+		AddClassToFilter(RigVMBlueprint->GetObject()->GetClass());
+		AddClassToFilter(RigVMBlueprint->GetRigVMGeneratedClassPrototype());
 
 		AssetRegistryModule.Get().GetAssets(ControlRigAssetFilter, ControlRigAssetDatas);
 
@@ -446,9 +443,9 @@ void FRigVMEditorModule::GetTypeActions(URigVMBlueprint* RigVMBlueprint, FBluepr
 			if (ControlRigAssetData.IsAssetLoaded())
 			{
 				UObject* AssetObject = ControlRigAssetData.GetAsset();
-				if (URigVMBlueprint* Blueprint = Cast<URigVMBlueprint>(AssetObject))
+				if (IRigVMAssetInterface* Asset = Cast<IRigVMAssetInterface>(AssetObject))
 				{
-					PublicFunctions = Blueprint->PublicGraphFunctions;
+					PublicFunctions = Asset->GetPublicGraphFunctions();
 				}
 				else if(URigVMBlueprintGeneratedClass* GeneratedClass = Cast<URigVMBlueprintGeneratedClass>(AssetObject))
 				{
@@ -490,10 +487,10 @@ void FRigVMEditorModule::GetTypeActions(URigVMBlueprint* RigVMBlueprint, FBluepr
 					PublicFunctionsProperty->ImportText_Direct(*PublicFunctionsString, &OldPublicFunctions, nullptr, EPropertyPortFlags::PPF_None);
 					for(const FRigVMOldPublicFunctionData& PublicFunction : OldPublicFunctions)
 					{
-						URigVMEdGraphNodeSpawner* NodeSpawner = URigVMEdGraphFunctionRefNodeSpawner::CreateFromAssetData(ControlRigAssetData, PublicFunction);
-						check(NodeSpawner != nullptr);
+						TSharedRef<URigVMEdGraphFunctionRefNodeSpawner> NodeSpawner = MakeShared<URigVMEdGraphFunctionRefNodeSpawner>(ControlRigAssetData, PublicFunction);
 						NodeSpawner->SetRelatedBlueprintClass(BlueprintClass);
-						ActionRegistrar.AddBlueprintAction(ActionKey, NodeSpawner);
+						URigVMEdGraphNodeBlueprintSpawner* BlueprintSpawner = URigVMEdGraphNodeBlueprintSpawner::CreateFromRigVMSpawner(NodeSpawner);
+						ActionRegistrar.AddBlueprintAction(ActionKey, BlueprintSpawner);
 					}
 				}
 
@@ -518,45 +515,49 @@ void FRigVMEditorModule::GetTypeActions(URigVMBlueprint* RigVMBlueprint, FBluepr
 			{
 				if (PublicFunction.LibraryPointer.IsValid())
 				{
-					URigVMEdGraphNodeSpawner* NodeSpawner = URigVMEdGraphFunctionRefNodeSpawner::CreateFromAssetData(ControlRigAssetData, PublicFunction);
-					check(NodeSpawner != nullptr);
+					TSharedPtr<URigVMEdGraphFunctionRefNodeSpawner> NodeSpawner = MakeShared<URigVMEdGraphFunctionRefNodeSpawner>(ControlRigAssetData, PublicFunction);
 					NodeSpawner->SetRelatedBlueprintClass(BlueprintClass);
-					ActionRegistrar.AddBlueprintAction(ActionKey, NodeSpawner);
+					URigVMEdGraphNodeBlueprintSpawner* BlueprintSpawner = URigVMEdGraphNodeBlueprintSpawner::CreateFromRigVMSpawner(NodeSpawner);
+					ActionRegistrar.AddBlueprintAction(ActionKey, BlueprintSpawner);
 				}
 			}
 		}
 	}
 }
 
-void FRigVMEditorModule::GetInstanceActions(URigVMBlueprint* RigVMBlueprint, FBlueprintActionDatabaseRegistrar& ActionRegistrar)
+void FRigVMEditorModule::GetInstanceActions(FRigVMAssetInterfacePtr RigVMBlueprint, FBlueprintActionDatabaseRegistrar& ActionRegistrar)
 {
 	// Only register actions for ourselves
-	UClass* BlueprintClass = GetRigVMBlueprintClass();
-	if(RigVMBlueprint->GetClass() != BlueprintClass)
+	UClass* BlueprintClass = GetRigVMAssetClass();
+	if(RigVMBlueprint->GetObject()->GetClass() != BlueprintClass)
 	{
 		return;
 	}
 
-	if (URigVMBlueprintGeneratedClass* GeneratedClass = RigVMBlueprint->GetRigVMBlueprintGeneratedClass())
+	if (UClass* GeneratedClass = RigVMBlueprint->GetRigVMGeneratedClass())
 	{
-		if (URigVMHost* CDO = Cast<URigVMHost>(GeneratedClass->GetDefaultObject()))
+		if (!ActionRegistrar.IsOpenForRegistration(GeneratedClass))
 		{
-			static const FText NodeCategory = LOCTEXT("Variables", "Variables");
+			return;
+		}
+		static const FText NodeCategory = LOCTEXT("Variables", "Variables");
 
-			TArray<FRigVMExternalVariable> ExternalVariables = CDO->GetExternalVariables();
-			for (const FRigVMExternalVariable& ExternalVariable : ExternalVariables)
-			{
-				FText MenuDesc = FText::FromName(ExternalVariable.Name);
-				FText ToolTip = FText::FromString(FString::Printf(TEXT("Get the value of variable %s"), *ExternalVariable.Name.ToString()));
-				URigVMEdGraphNodeSpawner* GetNodeSpawner = URigVMEdGraphVariableNodeSpawner::CreateFromExternalVariable(RigVMBlueprint, ExternalVariable, true, MenuDesc, NodeCategory, ToolTip);
-				GetNodeSpawner->SetRelatedBlueprintClass(BlueprintClass);
-				ActionRegistrar.AddBlueprintAction(GeneratedClass, GetNodeSpawner);
+		TArray<FRigVMGraphVariableDescription> Variables = RigVMBlueprint->GetAssetVariables();
+		for (const FRigVMGraphVariableDescription& Variable : Variables)
+		{
+			const FRigVMExternalVariable ExternalVariable = Variable.ToExternalVariable();
+			FText MenuDesc = FText::FromName(ExternalVariable.Name);
+			FText ToolTip = FText::FromString(FString::Printf(TEXT("Get the value of variable %s"), *ExternalVariable.Name.ToString()));
+			TSharedPtr<URigVMEdGraphVariableNodeSpawner> GetNodeSpawner = MakeShared<URigVMEdGraphVariableNodeSpawner>(RigVMBlueprint, ExternalVariable, true, MenuDesc, NodeCategory, ToolTip);
+			GetNodeSpawner->SetRelatedBlueprintClass(BlueprintClass);
+			URigVMEdGraphNodeBlueprintSpawner* BlueprintGetSpawner = URigVMEdGraphNodeBlueprintSpawner::CreateFromRigVMSpawner(GetNodeSpawner);
+			ActionRegistrar.AddBlueprintAction(GeneratedClass, BlueprintGetSpawner);
 
-				ToolTip = FText::FromString(FString::Printf(TEXT("Set the value of variable %s"), *ExternalVariable.Name.ToString()));
-				URigVMEdGraphNodeSpawner* SetNodeSpawner = URigVMEdGraphVariableNodeSpawner::CreateFromExternalVariable(RigVMBlueprint, ExternalVariable, false, MenuDesc, NodeCategory, ToolTip);
-				SetNodeSpawner->SetRelatedBlueprintClass(BlueprintClass);
-				ActionRegistrar.AddBlueprintAction(GeneratedClass, SetNodeSpawner);
-			}
+			ToolTip = FText::FromString(FString::Printf(TEXT("Set the value of variable %s"), *ExternalVariable.Name.ToString()));
+			TSharedPtr<URigVMEdGraphVariableNodeSpawner> SetNodeSpawner = MakeShared<URigVMEdGraphVariableNodeSpawner>(RigVMBlueprint, ExternalVariable, false, MenuDesc, NodeCategory, ToolTip);
+			SetNodeSpawner->SetRelatedBlueprintClass(BlueprintClass);
+			URigVMEdGraphNodeBlueprintSpawner* BlueprintSetSpawner = URigVMEdGraphNodeBlueprintSpawner::CreateFromRigVMSpawner(SetNodeSpawner);
+			ActionRegistrar.AddBlueprintAction(GeneratedClass, BlueprintSetSpawner);
 		}
 
 		if (URigVMFunctionLibrary* LocalFunctionLibrary = RigVMBlueprint->GetLocalFunctionLibrary())
@@ -566,7 +567,7 @@ void FRigVMEditorModule::GetInstanceActions(URigVMBlueprint* RigVMBlueprint, FBl
 			for (URigVMLibraryNode* Function : Functions)
 			{
 				// Avoid adding functions that are already added by the GetTypeActions functions (public functions that are already saved into the blueprint tag)
-				if (RigVMBlueprint->PublicGraphFunctions.ContainsByPredicate([LocalLibrarySoftPath, Function](const FRigVMGraphFunctionHeader& Header) -> bool
+				if (RigVMBlueprint->GetPublicGraphFunctions().ContainsByPredicate([LocalLibrarySoftPath, Function](const FRigVMGraphFunctionHeader& Header) -> bool
 				{
 					return FRigVMGraphFunctionIdentifier(LocalLibrarySoftPath, Function->GetPathName()) == Header.LibraryPointer;
 				}))
@@ -574,27 +575,29 @@ void FRigVMEditorModule::GetInstanceActions(URigVMBlueprint* RigVMBlueprint, FBl
 					continue;
 				}
 				
-				URigVMEdGraphNodeSpawner* NodeSpawner = URigVMEdGraphFunctionRefNodeSpawner::CreateFromFunction(Function);
-				check(NodeSpawner != nullptr);
+				TSharedPtr<URigVMEdGraphFunctionRefNodeSpawner> NodeSpawner = MakeShared<URigVMEdGraphFunctionRefNodeSpawner>(Function);
 				NodeSpawner->SetRelatedBlueprintClass(BlueprintClass);
-				ActionRegistrar.AddBlueprintAction(GeneratedClass, NodeSpawner);
+				URigVMEdGraphNodeBlueprintSpawner* BlueprintSpawner = URigVMEdGraphNodeBlueprintSpawner::CreateFromRigVMSpawner(NodeSpawner);
+				ActionRegistrar.AddBlueprintAction(GeneratedClass, BlueprintSpawner);
 			}
 
-			static const FText NodeCategory = LOCTEXT("LocalVariables", "Local Variables");
+			static const FText LocalNodeCategory = LOCTEXT("LocalVariables", "Local Variables");
 			for (URigVMLibraryNode* Function : Functions)
 			{
 				for (const FRigVMGraphVariableDescription& LocalVariable : Function->GetContainedGraph()->GetLocalVariables())
 				{
 					FText MenuDesc = FText::FromName(LocalVariable.Name);
 					FText ToolTip = FText::FromString(FString::Printf(TEXT("Get the value of variable %s"), *LocalVariable.Name.ToString()));
-					URigVMEdGraphNodeSpawner* GetNodeSpawner = URigVMEdGraphVariableNodeSpawner::CreateFromLocalVariable(RigVMBlueprint, Function->GetContainedGraph(), LocalVariable, true, MenuDesc, NodeCategory, ToolTip);
+					TSharedPtr<URigVMEdGraphVariableNodeSpawner> GetNodeSpawner = MakeShared<URigVMEdGraphVariableNodeSpawner>(RigVMBlueprint, Function->GetContainedGraph(), LocalVariable, true, MenuDesc, LocalNodeCategory, ToolTip);
 					GetNodeSpawner->SetRelatedBlueprintClass(BlueprintClass);
-					ActionRegistrar.AddBlueprintAction(GeneratedClass, GetNodeSpawner);
+					URigVMEdGraphNodeBlueprintSpawner* BlueprintGetSpawner = URigVMEdGraphNodeBlueprintSpawner::CreateFromRigVMSpawner(GetNodeSpawner);
+					ActionRegistrar.AddBlueprintAction(GeneratedClass, BlueprintGetSpawner);
 
 					ToolTip = FText::FromString(FString::Printf(TEXT("Set the value of variable %s"), *LocalVariable.Name.ToString()));
-					URigVMEdGraphNodeSpawner* SetNodeSpawner = URigVMEdGraphVariableNodeSpawner::CreateFromLocalVariable(RigVMBlueprint, Function->GetContainedGraph(), LocalVariable, false, MenuDesc, NodeCategory, ToolTip);
+					TSharedPtr<URigVMEdGraphVariableNodeSpawner> SetNodeSpawner = MakeShared<URigVMEdGraphVariableNodeSpawner>(RigVMBlueprint, Function->GetContainedGraph(), LocalVariable, false, MenuDesc, LocalNodeCategory, ToolTip);
 					SetNodeSpawner->SetRelatedBlueprintClass(BlueprintClass);
-					ActionRegistrar.AddBlueprintAction(GeneratedClass, SetNodeSpawner);
+					URigVMEdGraphNodeBlueprintSpawner* BlueprintSetSpawner = URigVMEdGraphNodeBlueprintSpawner::CreateFromRigVMSpawner(SetNodeSpawner);
+					ActionRegistrar.AddBlueprintAction(GeneratedClass, BlueprintSetSpawner);
 				}
 			}
 		}
@@ -603,14 +606,15 @@ void FRigVMEditorModule::GetInstanceActions(URigVMBlueprint* RigVMBlueprint, FBl
 		{
 			if (Graph->GetEntryNode())
 			{
-				static const FText NodeCategory = LOCTEXT("InputArguments", "Input Arguments");
+				static const FText InputNodeCategory = LOCTEXT("InputArguments", "Input Arguments");
 				for (const FRigVMGraphVariableDescription& InputArgument : Graph->GetInputArguments())
 				{
 					FText MenuDesc = FText::FromName(InputArgument.Name);
 					FText ToolTip = FText::FromString(FString::Printf(TEXT("Get the value of input %s"), *InputArgument.Name.ToString()));
-					URigVMEdGraphNodeSpawner* NodeSpawner = URigVMEdGraphVariableNodeSpawner::CreateFromLocalVariable(RigVMBlueprint, Graph, InputArgument, true, MenuDesc, NodeCategory, ToolTip);
+					TSharedPtr<URigVMEdGraphVariableNodeSpawner> NodeSpawner = MakeShared<URigVMEdGraphVariableNodeSpawner>(RigVMBlueprint, Graph, InputArgument, true, MenuDesc, InputNodeCategory, ToolTip);
 					NodeSpawner->SetRelatedBlueprintClass(BlueprintClass);
-					ActionRegistrar.AddBlueprintAction(GeneratedClass, NodeSpawner);
+					URigVMEdGraphNodeBlueprintSpawner* BlueprintSpawner = URigVMEdGraphNodeBlueprintSpawner::CreateFromRigVMSpawner(NodeSpawner);
+					ActionRegistrar.AddBlueprintAction(GeneratedClass, BlueprintSpawner);
 				}			
 			}
 		}
@@ -618,7 +622,7 @@ void FRigVMEditorModule::GetInstanceActions(URigVMBlueprint* RigVMBlueprint, FBl
 		const TArray<FName> EntryNames = RigVMBlueprint->GetRigVMClient()->GetEntryNames();
 		if(!EntryNames.IsEmpty())
 		{
-			static const FText NodeCategory = LOCTEXT("Events", "Events");
+			static const FText EventNodeCategory = LOCTEXT("Events", "Events");
 			for (const FName& EntryName : EntryNames)
 			{
 				static constexpr TCHAR EventStr[] = TEXT("Event");
@@ -626,27 +630,29 @@ void FRigVMEditorModule::GetInstanceActions(URigVMBlueprint* RigVMBlueprint, FBl
 				FString Suffix = EntryName.ToString().EndsWith(EventStr) ? FString() : EventSuffix;
 				FText MenuDesc = FText::FromString(FString::Printf(TEXT("Run %s%s"), *EntryName.ToString(), *Suffix));
 				FText ToolTip = FText::FromString(FString::Printf(TEXT("Runs the %s%s"), *EntryName.ToString(), *Suffix));
-				URigVMEdGraphNodeSpawner* NodeSpawner = URigVMEdGraphInvokeEntryNodeSpawner::CreateForEntry(RigVMBlueprint, EntryName, MenuDesc, NodeCategory, ToolTip);
+				TSharedPtr<URigVMEdGraphInvokeEntryNodeSpawner> NodeSpawner = MakeShared<URigVMEdGraphInvokeEntryNodeSpawner>(RigVMBlueprint, EntryName, MenuDesc, EventNodeCategory, ToolTip);
 				NodeSpawner->SetRelatedBlueprintClass(BlueprintClass);
-				ActionRegistrar.AddBlueprintAction(GeneratedClass, NodeSpawner);
+				URigVMEdGraphNodeBlueprintSpawner* BlueprintSpawner = URigVMEdGraphNodeBlueprintSpawner::CreateFromRigVMSpawner(NodeSpawner);
+				ActionRegistrar.AddBlueprintAction(GeneratedClass, BlueprintSpawner);
 			}
 		}
 	}
 }
 
-void FRigVMEditorModule::GetNodeContextMenuActions(IRigVMClientHost* RigVMClientHost, const URigVMEdGraphNode* EdGraphNode, URigVMNode* ModelNode, UToolMenu* Menu) const
+void FRigVMEditorModule::GetNodeContextMenuActions(TScriptInterface<IRigVMClientHost> RigVMClientHost, const URigVMEdGraphNode* EdGraphNode, URigVMNode* ModelNode, UToolMenu* Menu) const
 {
 	// Only register menu actions for ourselves if we are a blueprint
-	if(URigVMBlueprint* RigVMBlueprint = Cast<URigVMBlueprint>(RigVMClientHost))
+	if(FRigVMAssetInterfacePtr RigVMBlueprint = RigVMClientHost.GetObject())
 	{
-		UClass* BPClass = RigVMBlueprint->GetClass();
-		UClass* BaseClass = GetRigVMBlueprintClass();
-		if(BPClass != GetRigVMBlueprintClass() && !BPClass->IsChildOf(BaseClass))
+		UClass* BPClass = RigVMBlueprint->GetObject()->GetClass();
+		UClass* BaseClass = GetRigVMAssetClass();
+		if(BPClass != GetRigVMAssetClass() && !BPClass->IsChildOf(BaseClass))
 		{
 			return;
 		}
 	}
 
+	GetNodeActionsContextMenuActions(RigVMClientHost, EdGraphNode, ModelNode, Menu);
 	GetNodeWorkflowContextMenuActions(RigVMClientHost, EdGraphNode, ModelNode, Menu);
 	GetNodeEventsContextMenuActions(RigVMClientHost, EdGraphNode, ModelNode, Menu);
 	GetNodeDefaultValueContextMenuActions(RigVMClientHost, EdGraphNode, ModelNode, Menu);
@@ -660,7 +666,130 @@ void FRigVMEditorModule::GetNodeContextMenuActions(IRigVMClientHost* RigVMClient
 	GetNodeDisplayContextMenuActions(RigVMClientHost, EdGraphNode, ModelNode, Menu);
 }
 
-void FRigVMEditorModule::GetNodeWorkflowContextMenuActions(IRigVMClientHost* RigVMClientHost, const URigVMEdGraphNode* EdGraphNode, URigVMNode* ModelNode, UToolMenu* Menu) const
+void FRigVMEditorModule::GetNodeActionsContextMenuActions(TScriptInterface<IRigVMClientHost> RigVMClientHost, const URigVMEdGraphNode* EdGraphNode, URigVMNode* ModelNode, UToolMenu* Menu) const
+{
+	const TScriptInterface<IRigVMAssetInterface> RigVMAsset = RigVMClientHost.GetObject();
+	if (!EdGraphNode || 
+		!ModelNode || 
+		!Menu || 
+		!RigVMAsset)
+	{
+		return;
+	}
+
+	const TWeakInterfacePtr<IRigVMAssetInterface> WeakRigVMAsset = RigVMAsset;
+	const TWeakObjectPtr<URigVMNode> WeakModelNode = ModelNode;
+	const TWeakObjectPtr<const URigVMEdGraphNode> WeakEdGraphNode = EdGraphNode;
+
+	const TSharedRef<FUICommandList> FindNodeFreferencesCommandList = MakeShared<FUICommandList>();
+
+	FindNodeFreferencesCommandList->MapAction(
+		FRigVMEditorCommands::Get().FindReferences,
+		FExecuteAction::CreateLambda(
+			[WeakRigVMAsset, WeakEdGraphNode]()
+			{
+				constexpr bool bSearchInAllBlueprints = false;
+
+				const UE::RigVMEditor::FRigVMEditorFindNodeReferencesParams FindNodeReferencesParams(
+					WeakRigVMAsset,
+					WeakEdGraphNode,
+					bSearchInAllBlueprints
+				);
+
+				OnRequestFindNodeReferences.Broadcast(FindNodeReferencesParams);
+			})
+	);
+
+	FindNodeFreferencesCommandList->MapAction(
+		FRigVMEditorCommands::Get().FindReferencesByNameLocal,
+		FExecuteAction::CreateLambda(
+			[WeakRigVMAsset, WeakEdGraphNode]()
+			{
+				constexpr bool bSearchInAllBlueprints = false;
+
+				const UE::RigVMEditor::FRigVMEditorFindNodeReferencesParams FindNodeReferencesParams(
+					WeakRigVMAsset,
+					WeakEdGraphNode,
+					bSearchInAllBlueprints
+				);
+
+				OnRequestFindNodeReferences.Broadcast(FindNodeReferencesParams);
+			})
+	);
+
+
+	FindNodeFreferencesCommandList->MapAction(
+		FRigVMEditorCommands::Get().FindReferencesByNameGlobal,
+		FExecuteAction::CreateLambda(
+			[WeakRigVMAsset, WeakEdGraphNode]()
+			{
+				constexpr bool bSearchInAllBlueprints = true;
+
+				const UE::RigVMEditor::FRigVMEditorFindNodeReferencesParams FindNodeReferencesParams(
+					WeakRigVMAsset,
+					WeakEdGraphNode,
+					bSearchInAllBlueprints
+				);
+
+				OnRequestFindNodeReferences.Broadcast(FindNodeReferencesParams);
+			})
+	);
+
+	// This section displays actions that are to be found under 'Node Actions' in other blueprint editors as well
+	FToolMenuSection& NodeActionsSection = Menu->AddSection(
+		"RigVMEditorContextMenuNodeActions",
+		LOCTEXT("NodeActionsHeader", "Node Actions"));
+
+	const bool bShowSubMenu = [EdGraphNode]()
+		{
+			if (const URigVMNode* Node = EdGraphNode->GetModelNode())
+			{
+				return
+					Node->IsA(URigVMVariableNode::StaticClass()) ||
+					Node->IsA(URigVMUnitNode::StaticClass()) ||
+					Node->IsA(URigVMFunctionReferenceNode::StaticClass());
+			}
+
+			return false;
+		}();
+
+	const FText FindReferencesLabel = LOCTEXT("FindReferencesLabel", "Find References");
+	const FText FindReferencesTooltip = LOCTEXT("FindReferencesTooltip", "Options for finding references to class members");
+
+	if (bShowSubMenu)
+	{
+		NodeActionsSection.AddSubMenu(
+			"FindReferenceSubMenu",
+			FindReferencesLabel,
+			FindReferencesTooltip,
+			FNewToolMenuDelegate::CreateLambda([FindNodeFreferencesCommandList](UToolMenu* InMenu)
+				{
+					if (InMenu)
+					{
+						FToolMenuSection& FindReferencesSection = InMenu->AddSection(
+							"FindReferencesSection",
+							FText::GetEmpty());
+
+						FindReferencesSection.AddMenuEntry(FRigVMEditorCommands::Get().FindReferencesByNameLocal)
+							.SetCommandList(FindNodeFreferencesCommandList);
+
+						FindReferencesSection.AddMenuEntry(FRigVMEditorCommands::Get().FindReferencesByNameGlobal)
+							.SetCommandList(FindNodeFreferencesCommandList);
+					}
+				})
+		);		
+	}
+	else
+	{
+		NodeActionsSection.AddMenuEntry(
+			FRigVMEditorCommands::Get().FindReferences,
+			FindReferencesLabel,
+			FindReferencesTooltip)
+			.SetCommandList(FindNodeFreferencesCommandList);
+	}
+}
+
+void FRigVMEditorModule::GetNodeWorkflowContextMenuActions(TScriptInterface<IRigVMClientHost> RigVMClientHost, const URigVMEdGraphNode* EdGraphNode, URigVMNode* ModelNode, UToolMenu* Menu) const
 {
 	const TArray<FRigVMUserWorkflow> Workflows = ModelNode->GetSupportedWorkflows(ERigVMUserWorkflowType::NodeContext, ModelNode);
 	if(!Workflows.IsEmpty())
@@ -694,9 +823,9 @@ void FRigVMEditorModule::GetNodeWorkflowContextMenuActions(IRigVMClientHost* Rig
 	}
 }
 
-void FRigVMEditorModule::GetNodeEventsContextMenuActions(IRigVMClientHost* RigVMClientHost, const URigVMEdGraphNode* EdGraphNode, URigVMNode* ModelNode, UToolMenu* Menu) const
+void FRigVMEditorModule::GetNodeEventsContextMenuActions(TScriptInterface<IRigVMClientHost> RigVMClientHost, const URigVMEdGraphNode* EdGraphNode, URigVMNode* ModelNode, UToolMenu* Menu) const
 {
-	URigVMBlueprint* RigVMBlueprint = Cast<URigVMBlueprint>(RigVMClientHost);
+	FRigVMAssetInterfacePtr RigVMBlueprint = RigVMClientHost.GetObject();
 	if(RigVMBlueprint && ModelNode->IsEvent())
 	{
 		const FName& EventName = ModelNode->GetEventName();
@@ -750,7 +879,7 @@ void FRigVMEditorModule::GetNodeEventsContextMenuActions(IRigVMClientHost* RigVM
 	}
 }
 
-void FRigVMEditorModule::GetNodeDefaultValueContextMenuActions(IRigVMClientHost* RigVMClientHost, const URigVMEdGraphNode* EdGraphNode, URigVMNode* ModelNode, UToolMenu* Menu) const
+void FRigVMEditorModule::GetNodeDefaultValueContextMenuActions(TScriptInterface<IRigVMClientHost> RigVMClientHost, const URigVMEdGraphNode* EdGraphNode, URigVMNode* ModelNode, UToolMenu* Menu) const
 {
 	if(!CVarRigVMEnablePinOverrides.GetValueOnAnyThread())
 	{
@@ -841,7 +970,7 @@ void FRigVMEditorModule::GetNodeDefaultValueContextMenuActions(IRigVMClientHost*
 	);
 }
 
-void FRigVMEditorModule::GetNodeConversionContextMenuActions(IRigVMClientHost* RigVMClientHost, const URigVMEdGraphNode* EdGraphNode, URigVMNode* ModelNode, UToolMenu* Menu) const
+void FRigVMEditorModule::GetNodeConversionContextMenuActions(TScriptInterface<IRigVMClientHost> RigVMClientHost, const URigVMEdGraphNode* EdGraphNode, URigVMNode* ModelNode, UToolMenu* Menu) const
 {
 	if(URigVMDispatchNode* DispatchNode = Cast<URigVMDispatchNode>(ModelNode))
 	{
@@ -886,79 +1015,65 @@ void FRigVMEditorModule::GetNodeConversionContextMenuActions(IRigVMClientHost* R
 	}
 }
 
-void FRigVMEditorModule::GetNodeDebugContextMenuActions(IRigVMClientHost* RigVMClientHost, const URigVMEdGraphNode* EdGraphNode, URigVMNode* ModelNode, UToolMenu* Menu) const
+void FRigVMEditorModule::GetNodeDebugContextMenuActions(TScriptInterface<IRigVMClientHost> RigVMClientHost, const URigVMEdGraphNode* EdGraphNode, URigVMNode* ModelNode, UToolMenu* Menu) const
 {
-	URigVMBlueprint* RigVMBlueprint = Cast<URigVMBlueprint>(RigVMClientHost);
-	if(RigVMBlueprint)
+	if(FRigVMAssetInterfacePtr RigVMAsset = RigVMClientHost.GetObject())
 	{
 		FToolMenuSection& DebugSection = Menu->AddSection("RigVMEditorContextMenuDebug", LOCTEXT("DebugHeader", "Debug"));
-		bool bNoneHasBreakpoint = true;
+		bool bAnyNodeIsEarlyExit = false;
 
 		const URigVMGraph* Model = ModelNode->GetGraph();
-		URigVMController* Controller = RigVMBlueprint->GetController(Model);
 
-		TArray<URigVMNode*> SelectedNodes;
-		TArray<FName> SelectedNodeNames = Model->GetSelectNodes();
-		SelectedNodeNames.AddUnique(ModelNode->GetFName());
-
-		for (FName SelectedNodeName : SelectedNodeNames)
-		{
-			if (URigVMNode* FoundNode = Model->FindNodeByName(SelectedNodeName))
+		TSharedPtr<FUICommandList> PreviewHereCommandList = MakeShared<FUICommandList>();
+		
+		PreviewHereCommandList->MapAction(
+			FRigVMEditorCommands::Get().TogglePreviewHere,
+			FExecuteAction::CreateLambda([RigVMAsset, Model]()
 			{
-				SelectedNodes.Add(FoundNode);
-				if (FoundNode->HasBreakpoint())
+				if (const FRigVMClient* Client = RigVMAsset->GetRigVMClient())
 				{
-					bNoneHasBreakpoint = false;
+					RigVMAsset->TogglePreviewHere(Model);
 				}
-			}
-		}
-	
-		if (bNoneHasBreakpoint)
+			}),
+			FCanExecuteAction()
+		);
+
+		PreviewHereCommandList->MapAction(
+			FRigVMEditorCommands::Get().PreviewHereStepForward,
+			FExecuteAction::CreateLambda([RigVMAsset]()
+			{
+				RigVMAsset->PreviewHereStepForward();
+			}),
+			FCanExecuteAction::CreateLambda([RigVMAsset]() -> bool
+			{
+				return RigVMAsset->CanPreviewHereStepForward();
+			})
+		);
+		
+		if (ModelNode->HasEarlyExitMarker())
 		{
 			DebugSection.AddMenuEntry(
-			"Add Breakpoint",
-			LOCTEXT("AddBreakpoint", "Add Breakpoint"),
-			LOCTEXT("AddBreakpoint_Tooltip", "Adds a breakpoint to the graph at this node"),
-			FSlateIcon(),
-			FUIAction(FExecuteAction::CreateLambda([Controller, SelectedNodes, RigVMBlueprint]()
-			{
-				for (URigVMNode* SelectedNode : SelectedNodes)
-				{
-					if (RigVMBlueprint->AddBreakpoint(SelectedNode))
-					{
-						SelectedNode->SetHasBreakpoint(true);
-					}
-				}
-			})));
+				FRigVMEditorCommands::Get().TogglePreviewHere,
+				LOCTEXT("StopPreviewHere", "Stop Preview"),
+				LOCTEXT("StopPreviewHere_Tooltip", "Stops the preview of this node and run the full graph")
+			).SetCommandList(PreviewHereCommandList);
+			
+			DebugSection.AddMenuEntry(FRigVMEditorCommands::Get().PreviewHereStepForward).SetCommandList(PreviewHereCommandList);
 		}
 		else
-		{						
+		{
 			DebugSection.AddMenuEntry(
-			"Remove Breakpoint",
-			LOCTEXT("RemoveBreakpoint", "Remove Breakpoint"),
-			LOCTEXT("RemoveBreakpoint_Tooltip", "Removes a breakpoint to the graph at this node"),
-			FSlateIcon(),
-			FUIAction(FExecuteAction::CreateLambda([Controller, SelectedNodes, RigVMBlueprint]()
-			{
-				for (URigVMNode* SelectedNode : SelectedNodes)
-				{
-					if (SelectedNode->HasBreakpoint())
-					{
-						if (RigVMBlueprint->RemoveBreakpoint(SelectedNode))
-						{
-							SelectedNode->SetHasBreakpoint(false);
-						}
-					}
-				}                            
-			})));
+				FRigVMEditorCommands::Get().TogglePreviewHere,
+				LOCTEXT("PreviewHere", "Preview Here"),
+				LOCTEXT("PreviewHere_Tooltip", "Run the graph up to this node")
+			).SetCommandList(PreviewHereCommandList);
 		}
 	}
 }
 
-void FRigVMEditorModule::GetNodeVariablesContextMenuActions(IRigVMClientHost* RigVMClientHost, const URigVMEdGraphNode* EdGraphNode, URigVMNode* ModelNode, UToolMenu* Menu) const
+void FRigVMEditorModule::GetNodeVariablesContextMenuActions(TScriptInterface<IRigVMClientHost> RigVMClientHost, const URigVMEdGraphNode* EdGraphNode, URigVMNode* ModelNode, UToolMenu* Menu) const
 {
-	URigVMBlueprint* RigVMBlueprint = Cast<URigVMBlueprint>(RigVMClientHost);
-	if (RigVMBlueprint)
+	if (FRigVMAssetInterfacePtr RigVMBlueprint = RigVMClientHost.GetObject())
 	{
 		const URigVMGraph* Model = ModelNode->GetGraph();
 		URigVMController* Controller = RigVMBlueprint->GetController(Model);
@@ -996,11 +1111,11 @@ void FRigVMEditorModule::GetNodeVariablesContextMenuActions(IRigVMClientHost* Ri
 							if(!ExternalVariables.IsEmpty())
 							{
 								FScopedTransaction Transaction(LOCTEXT("MakeVariablesFromFunctionReferenceNode", "Create required variables"));
-								RigVMBlueprint->Modify();
+								RigVMBlueprint->GetObject()->Modify();
 
 								if (URigVMLibraryNode* LibraryNode = FunctionReferenceNode->LoadReferencedNode())
 								{
-									URigVMBlueprint* ReferencedBlueprint = LibraryNode->GetTypedOuter<URigVMBlueprint>();
+									FRigVMAssetInterfacePtr ReferencedBlueprint = IRigVMAssetInterface::GetInterfaceOuter(LibraryNode);
 								   // ReferencedBlueprint != RigVMBlueprint - since only FunctionReferenceNodes from other assets have the potential to be unmapped
                             
 								   for(const FRigVMExternalVariable& ExternalVariable : ExternalVariables)
@@ -1008,9 +1123,9 @@ void FRigVMEditorModule::GetNodeVariablesContextMenuActions(IRigVMClientHost* Ri
 									   FString DefaultValue;
 									   if(ReferencedBlueprint)
 									   {
-										   for(const FBPVariableDescription& NewVariable : ReferencedBlueprint->NewVariables)
+										   for(const FRigVMGraphVariableDescription& NewVariable : ReferencedBlueprint->GetAssetVariables())
 										   {
-											   if(NewVariable.VarName == ExternalVariable.Name)
+											   if(NewVariable.Name == ExternalVariable.Name)
 											   {
 												   DefaultValue = NewVariable.DefaultValue;
 												   break;
@@ -1026,7 +1141,7 @@ void FRigVMEditorModule::GetNodeVariablesContextMenuActions(IRigVMClientHost* Ri
 								   }
 								}
 
-								FBlueprintEditorUtils::MarkBlueprintAsModified(RigVMBlueprint);
+								RigVMBlueprint->MarkAssetAsModified();
 							}
                         
 						})
@@ -1037,7 +1152,7 @@ void FRigVMEditorModule::GetNodeVariablesContextMenuActions(IRigVMClientHost* Ri
 	}
 }
 
-void FRigVMEditorModule::GetNodeTemplatesContextMenuActions(IRigVMClientHost* RigVMClientHost, const URigVMEdGraphNode* EdGraphNode, URigVMNode* ModelNode, UToolMenu* Menu) const
+void FRigVMEditorModule::GetNodeTemplatesContextMenuActions(TScriptInterface<IRigVMClientHost> RigVMClientHost, const URigVMEdGraphNode* EdGraphNode, URigVMNode* ModelNode, UToolMenu* Menu) const
 {
 	if (URigVMTemplateNode* TemplateNode = Cast<URigVMTemplateNode>(EdGraphNode->GetModelNode()))
 	{
@@ -1061,13 +1176,36 @@ void FRigVMEditorModule::GetNodeTemplatesContextMenuActions(IRigVMClientHost* Ri
 	}
 }
 
-void FRigVMEditorModule::GetNodeOrganizationContextMenuActions(IRigVMClientHost* RigVMClientHost, const URigVMEdGraphNode* EdGraphNode, URigVMNode* ModelNode, UToolMenu* Menu) const
+void FRigVMEditorModule::GetNodeOrganizationContextMenuActions(TScriptInterface<IRigVMClientHost> RigVMClientHost, const URigVMEdGraphNode* EdGraphNode, URigVMNode* ModelNode, UToolMenu* Menu) const
 {
-	URigVMBlueprint* RigVMBlueprint = Cast<URigVMBlueprint>(RigVMClientHost);
-	const URigVMGraph* Model = ModelNode->GetGraph();
+	FRigVMAssetInterfacePtr RigVMBlueprint = RigVMClientHost.GetObject();
+	URigVMGraph* Model = ModelNode->GetGraph();
 	URigVMController* Controller = RigVMClientHost->GetRigVMClient()->GetController(Model);
 
+	FToolMenuSection& NavigationSection = Menu->AddSection("RigVMEditorContextMenuNavigation", LOCTEXT("NavigationHeader", "Navigation"));
 	FToolMenuSection& OrganizationSection = Menu->AddSection("RigVMEditorContextMenuOrganization", LOCTEXT("OrganizationHeader", "Organization"));
+
+	check(EdGraphNode);
+	check(ModelNode);
+
+	if (URigVMLibraryNode* LibraryNode = Cast<URigVMLibraryNode>(ModelNode))
+	{
+		NavigationSection.AddMenuEntry(FGraphEditorCommands::Get().OpenInNewTab);
+	}
+
+	if(ModelNode->SupportsRenaming())
+	{
+		OrganizationSection.AddMenuEntry(
+			"Rename",
+			LOCTEXT("RenameNode", "Rename Node"),
+			LOCTEXT("RenameNode_Tooltip", "Constant nodes can be renamed"),
+			FSlateIcon(),
+			FUIAction(FExecuteAction::CreateLambda([EdGraphNode]() {
+				const_cast<URigVMEdGraphNode*>(EdGraphNode)->RequestRename();
+			})
+		));
+	}
+	
 	OrganizationSection.AddMenuEntry(
 		"Collapse Nodes",
 		LOCTEXT("CollapseNodes", "Collapse Nodes"),
@@ -1105,7 +1243,38 @@ void FRigVMEditorModule::GetNodeOrganizationContextMenuActions(IRigVMClientHost*
 		})
 	));
 
-	if (URigVMCollapseNode* CollapseNode = Cast<URigVMCollapseNode>(EdGraphNode->GetModelNode()))
+	if (Model->AreSectionsEnabled() && !Model->GetSectionsMatchingTheSelection().IsEmpty())
+	{
+		OrganizationSection.AddMenuEntry(
+			"Collapse to Function (All Matches)",
+			LOCTEXT("CollapseNodesToFunctionAllMatches", "Collapse to Function (All Matches)"),
+			LOCTEXT("CollapseNodesToFunctionAllMatches_Tooltip", "Turns the selected nodes into a new Function while refactoring all matches"),
+			FSlateIcon(),
+			FUIAction(FExecuteAction::CreateLambda([Model, Controller]() {
+				// todo: this is doing the same thing as collapse to function right now
+				TArray<FName> Nodes = Model->GetSelectNodes();
+				Controller->OpenUndoBracket(TEXT("Collapse to Function"));
+				URigVMCollapseNode* CollapseNode = Controller->CollapseNodes(Nodes, TEXT("New Function"), true, true);
+				if(CollapseNode)
+				{
+					if (Controller->PromoteCollapseNodeToFunctionReferenceNode(CollapseNode->GetFName(), true, true).IsNone())
+					{
+						Controller->CancelUndoBracket();
+					}
+					else
+					{
+						Controller->CloseUndoBracket();
+					}
+				}
+				else
+				{
+					Controller->CancelUndoBracket();
+				}
+			})
+		));
+	}
+
+	if (URigVMCollapseNode* CollapseNode = Cast<URigVMCollapseNode>(ModelNode))
 	{
 		OrganizationSection.AddMenuEntry(
 			"Promote To Function",
@@ -1118,9 +1287,47 @@ void FRigVMEditorModule::GetNodeOrganizationContextMenuActions(IRigVMClientHost*
 		));
 	}
 
+	if (URigVMFunctionInterfaceNode* FunctionInterfaceNode = Cast<URigVMFunctionInterfaceNode>(ModelNode))
+	{
+		TArray<FName> PinsToRemove;
+		for (const URigVMPin* Pin : FunctionInterfaceNode->GetPins())
+		{
+			if (!FunctionInterfaceNode->IsInterfacePinUsed(Pin->GetFName()))
+			{
+				if (FunctionInterfaceNode->IsA<URigVMFunctionEntryNode>() && Pin->GetDirection() == ERigVMPinDirection::Output)
+				{
+					PinsToRemove.Add(Pin->GetFName());
+				}
+				else if (FunctionInterfaceNode->IsA<URigVMFunctionReturnNode>() && Pin->GetDirection() == ERigVMPinDirection::Input)
+				{
+					PinsToRemove.Add(Pin->GetFName());
+				}
+			}
+		}
+
+		OrganizationSection.AddMenuEntry(
+			"RemoveUnusedExposedPins",
+			LOCTEXT("RemoveUnusedExposedPins", "Remove unused pins"),
+				LOCTEXT("RemoveUnusedExposedPins_Tooltip", "Removes all unused exposed pins from this node"),
+			FSlateIcon(),
+			FUIAction(FExecuteAction::CreateLambda([Controller, PinsToRemove]() {
+				Controller->OpenUndoBracket(TEXT("Remove Unused Exposed Pins"));
+				for (const FName& ExposedPinName : PinsToRemove)
+				{
+					Controller->RemoveExposedPin(ExposedPinName);
+				}
+				Controller->CloseUndoBracket();
+			}),
+			FCanExecuteAction::CreateLambda([PinsToRemove]()
+			{
+				return !PinsToRemove.IsEmpty();
+			})
+		));
+	}
+
 	if(RigVMBlueprint)
 	{
-		if (URigVMFunctionReferenceNode* FunctionReferenceNode = Cast<URigVMFunctionReferenceNode>(EdGraphNode->GetModelNode()))
+		if (URigVMFunctionReferenceNode* FunctionReferenceNode = Cast<URigVMFunctionReferenceNode>(ModelNode))
 		{
 			TSoftObjectPtr<URigVMFunctionReferenceNode> RefPtr(FunctionReferenceNode);
 			if(RefPtr.GetLongPackageName() != FunctionReferenceNode->GetReferencedFunctionHeader().LibraryPointer.GetNodeSoftPath().GetLongPackageName())
@@ -1137,7 +1344,7 @@ void FRigVMEditorModule::GetNodeOrganizationContextMenuActions(IRigVMClientHost*
 			}
 		}
 
-		if (URigVMFunctionReferenceNode* FunctionRefNode = Cast<URigVMFunctionReferenceNode>(EdGraphNode->GetModelNode()))
+		if (URigVMFunctionReferenceNode* FunctionRefNode = Cast<URigVMFunctionReferenceNode>(ModelNode))
 		{
 			OrganizationSection.AddMenuEntry(
 				"Promote To Collapse Node",
@@ -1151,15 +1358,30 @@ void FRigVMEditorModule::GetNodeOrganizationContextMenuActions(IRigVMClientHost*
 		}
 	}
 
-	if (URigVMLibraryNode* LibraryNode = Cast<URigVMLibraryNode>(EdGraphNode->GetModelNode()))
+	if (URigVMLibraryNode* LibraryNode = Cast<URigVMLibraryNode>(ModelNode))
 	{
 		OrganizationSection.AddMenuEntry(
 			"Expand Node",
 			LOCTEXT("ExpandNode", "Expand Node"),
 			LOCTEXT("ExpandNode_Tooltip", "Expands the contents of the node into this graph"),
 			FSlateIcon(),
-			FUIAction(FExecuteAction::CreateLambda([Controller, LibraryNode]() {
+			FUIAction(FExecuteAction::CreateLambda([Controller, LibraryNode, RigVMBlueprint]() {
 				Controller->OpenUndoBracket(TEXT("Expand node"));
+
+				URigVMFunctionLibrary* FunctionLibrary = LibraryNode->GetGraph()->GetDefaultFunctionLibrary();
+				TGuardValue<FRigVMController_RequestLocalizeFunctionDelegate> RequestLocalizeDelegateGuard(
+					Controller->RequestLocalizeFunctionDelegate,
+					FRigVMController_RequestLocalizeFunctionDelegate::CreateLambda([RigVMBlueprint, FunctionLibrary](FRigVMGraphFunctionIdentifier& InFunctionToLocalize)
+						{
+							if (RigVMBlueprint)
+							{
+								RigVMBlueprint->BroadcastRequestLocalizeFunctionDialog(InFunctionToLocalize, true);
+							}
+							const URigVMLibraryNode* LocalizedFunctionNode = FunctionLibrary->FindPreviouslyLocalizedFunction(InFunctionToLocalize);
+							return LocalizedFunctionNode != nullptr;
+						})
+				);
+
 				TArray<URigVMNode*> ExpandedNodes = Controller->ExpandLibraryNode(LibraryNode->GetFName(), true, true);
 				if (ExpandedNodes.Num() > 0)
 				{
@@ -1174,6 +1396,56 @@ void FRigVMEditorModule::GetNodeOrganizationContextMenuActions(IRigVMClientHost*
 			})
 		));
 	}
+
+	if (!Model->AreSectionsEnabled())
+	{
+		OrganizationSection.AddMenuEntry(
+			"Highlight Occurrences",
+			LOCTEXT("HighlightOccurrences", "Highlight Occurrences"),
+			LOCTEXT("HighlightOccurrences_Tooltip", "Highlights all occurrences of the selected section in this graph"),
+			FSlateIcon(),
+			FUIAction(FExecuteAction::CreateLambda([Model]() {
+				Model->UpdateSections(true /* force */);
+			})
+		));
+	}
+
+	OrganizationSection.AddMenuEntry(
+		"Select Occurrences",
+		LOCTEXT("SelectOccurrences", "Select Occurrences"),
+		LOCTEXT("SelectOccurrences_Tooltip", "Selects all occurrences of the selected sections in this graph"),
+		FSlateIcon(),
+		FUIAction(FExecuteAction::CreateLambda([Model, Controller]() {
+
+			const TArray<FName>& SelectedNodes = Model->GetSelectNodes();
+			if (SelectedNodes.IsEmpty())
+			{
+				return;
+			}
+
+			const TArray<FRigVMGraphSection> SelectedSections = FRigVMGraphSection::GetSectionsFromSelection(Model);
+			TArray<FRigVMGraphSection> AllSections = SelectedSections;
+
+			TArray<URigVMNode*> AvailableNodes = Model->GetNodes();
+			AvailableNodes.RemoveAll([SelectedNodes]( const URigVMNode* Node) -> bool
+			{
+				return SelectedNodes.Contains(Node->GetFName());
+			});
+
+			for (const FRigVMGraphSection& SelectedSection : SelectedSections)
+			{
+				AllSections.Append(SelectedSection.FindMatches(AvailableNodes));
+			}
+
+			TArray<FName> SimilarNodes;
+			for (const FRigVMGraphSection& Section : AllSections)
+			{
+				SimilarNodes.Append(Section.Nodes);
+			}
+
+			Controller->SetNodeSelection(SimilarNodes, true);
+		})
+	));
 
 	OrganizationSection.AddSubMenu("Alignment", LOCTEXT("AlignmentHeader", "Alignment"), FText(), FNewToolMenuDelegate::CreateLambda([](UToolMenu* AlignmentMenu)
 	{
@@ -1196,7 +1468,7 @@ void FRigVMEditorModule::GetNodeOrganizationContextMenuActions(IRigVMClientHost*
 	}));
 }
 
-void FRigVMEditorModule::GetNodeVariantContextMenuActions(IRigVMClientHost* RigVMClientHost, const URigVMEdGraphNode* EdGraphNode, URigVMNode* ModelNode, UToolMenu* Menu) const
+void FRigVMEditorModule::GetNodeVariantContextMenuActions(TScriptInterface<IRigVMClientHost> RigVMClientHost, const URigVMEdGraphNode* EdGraphNode, URigVMNode* ModelNode, UToolMenu* Menu) const
 {
 	const URigVMGraph* Model = ModelNode->GetGraph();
 	URigVMController* Controller = RigVMClientHost->GetRigVMClient()->GetController(Model);
@@ -1223,7 +1495,7 @@ void FRigVMEditorModule::GetNodeVariantContextMenuActions(IRigVMClientHost* RigV
 			VariantSection.AddMenuEntry(
 				"Upgrade Nodes",
 				LOCTEXT("UpgradeNodes", "Upgrade Nodes"),
-				LOCTEXT("UpgradeNodes_Tooltip", "Upgrades deprecated nodes to their current implementation"),
+				LOCTEXT("UpgradeNodes_Tooltip", "Upgrades selected outdated nodes to their current implementation"),
 				FSlateIcon(),
 				FUIAction(FExecuteAction::CreateLambda([Model, Controller]() {
 					TArray<FName> Nodes = Model->GetSelectNodes();
@@ -1284,7 +1556,7 @@ void FRigVMEditorModule::GetNodeVariantContextMenuActions(IRigVMClientHost* RigV
 	}
 }
 
-void FRigVMEditorModule::GetNodeTestContextMenuActions(IRigVMClientHost* RigVMClientHost, const URigVMEdGraphNode* EdGraphNode, URigVMNode* ModelNode, UToolMenu* Menu) const
+void FRigVMEditorModule::GetNodeTestContextMenuActions(TScriptInterface<IRigVMClientHost> RigVMClientHost, const URigVMEdGraphNode* EdGraphNode, URigVMNode* ModelNode, UToolMenu* Menu) const
 {
 	// this struct is only available in EngineTest for now
 	static const FString TraitObjectPath = TEXT("/Script/EngineTestEditor.EngineTestRigVM_SimpleTrait");
@@ -1314,9 +1586,9 @@ void FRigVMEditorModule::GetNodeTestContextMenuActions(IRigVMClientHost* RigVMCl
 	);
 }
 
-void FRigVMEditorModule::GetNodeDisplayContextMenuActions(IRigVMClientHost* RigVMClientHost, const URigVMEdGraphNode* EdGraphNode, URigVMNode* ModelNode, UToolMenu* Menu) const
+void FRigVMEditorModule::GetNodeDisplayContextMenuActions(TScriptInterface<IRigVMClientHost> RigVMClientHost, const URigVMEdGraphNode* EdGraphNode, URigVMNode* ModelNode, UToolMenu* Menu) const
 {
-	URigVMBlueprint* Blueprint = Cast<URigVMBlueprint>(RigVMClientHost);
+	FRigVMAssetInterfacePtr Blueprint = RigVMClientHost.GetObject();
 	if(Blueprint == nullptr)
 	{
 		return;
@@ -1332,15 +1604,13 @@ void FRigVMEditorModule::GetNodeDisplayContextMenuActions(IRigVMClientHost* RigV
 		FUIAction(FExecuteAction::CreateLambda([Blueprint]()
 		{
 			FScopedTransaction Transaction(LOCTEXT("ToggleProfiler", "Toggle Profiler"));
-			Blueprint->Modify();
-			Blueprint->VMRuntimeSettings.bEnableProfiling = !Blueprint->VMRuntimeSettings.bEnableProfiling;
-			Blueprint->PropagateRuntimeSettingsFromBPToInstances();
-			Blueprint->RequestAutoVMRecompilation();
+			Blueprint.GetObject()->Modify();
+			Blueprint->SetProfilingEnabled(!Blueprint->GetVMRuntimeSettings().bEnableProfiling);
 		}),
 		FCanExecuteAction(),
 		FGetActionCheckState::CreateLambda([Blueprint]() -> ECheckBoxState
 		{
-			return Blueprint->VMRuntimeSettings.bEnableProfiling ? ECheckBoxState::Checked : ECheckBoxState::Unchecked;
+			return Blueprint->GetVMRuntimeSettings().bEnableProfiling ? ECheckBoxState::Checked : ECheckBoxState::Unchecked;
 		})),
 		EUserInterfaceActionType::ToggleButton
 	);
@@ -1353,15 +1623,15 @@ void FRigVMEditorModule::GetNodeDisplayContextMenuActions(IRigVMClientHost* RigV
 		FUIAction(FExecuteAction::CreateLambda([Blueprint]()
 		{
 			FScopedTransaction Transaction(LOCTEXT("ToggleTagDisplayMode", "Toggle Tag Display Mode"));
-			Blueprint->Modify();
+			Blueprint->GetObject()->Modify();
 
-			if(Blueprint->RigGraphDisplaySettings.TagDisplayMode == ERigVMTagDisplayMode::All)
+			if(Blueprint->GetRigGraphDisplaySettings().TagDisplayMode == ERigVMTagDisplayMode::All)
 			{
-				Blueprint->RigGraphDisplaySettings.TagDisplayMode = ERigVMTagDisplayMode::DeprecationOnly;
+				Blueprint->GetRigGraphDisplaySettings().TagDisplayMode = ERigVMTagDisplayMode::DeprecationOnly;
 			}
 			else
 			{
-				Blueprint->RigGraphDisplaySettings.TagDisplayMode = ERigVMTagDisplayMode::All;
+				Blueprint->GetRigGraphDisplaySettings().TagDisplayMode = ERigVMTagDisplayMode::All;
 			}
 
 			// this causes all nodes to refresh
@@ -1370,14 +1640,15 @@ void FRigVMEditorModule::GetNodeDisplayContextMenuActions(IRigVMClientHost* RigV
 		FCanExecuteAction(),
 		FGetActionCheckState::CreateLambda([Blueprint]() -> ECheckBoxState
 		{
-			return Blueprint->RigGraphDisplaySettings.TagDisplayMode == ERigVMTagDisplayMode::All ? ECheckBoxState::Checked : ECheckBoxState::Unchecked;
+			return Blueprint->GetRigGraphDisplaySettings().TagDisplayMode == ERigVMTagDisplayMode::All ? ECheckBoxState::Checked : ECheckBoxState::Unchecked;
 		})),
 		EUserInterfaceActionType::ToggleButton
 	);
 }
 
-void FRigVMEditorModule::GetPinContextMenuActions(IRigVMClientHost* RigVMClientHost, const UEdGraphPin* EdGraphPin, URigVMPin* ModelPin, UToolMenu* Menu) const
+void FRigVMEditorModule::GetPinContextMenuActions(TScriptInterface<IRigVMClientHost> RigVMClientHost, const UEdGraphPin* EdGraphPin, URigVMPin* ModelPin, UToolMenu* Menu) const
 {
+	GetExposedPinContextMenuActions(RigVMClientHost, EdGraphPin, ModelPin, Menu);
 	GetPinWorkflowContextMenuActions(RigVMClientHost, EdGraphPin, ModelPin, Menu);
 	GetPinDebugContextMenuActions(RigVMClientHost, EdGraphPin, ModelPin, Menu);
 	GetPinArrayContextMenuActions(RigVMClientHost, EdGraphPin, ModelPin, Menu);
@@ -1389,7 +1660,33 @@ void FRigVMEditorModule::GetPinContextMenuActions(IRigVMClientHost* RigVMClientH
 	GetPinInjectedNodesContextMenuActions(RigVMClientHost, EdGraphPin, ModelPin, Menu);
 }
 
-void FRigVMEditorModule::GetPinWorkflowContextMenuActions(IRigVMClientHost* RigVMClientHost, const UEdGraphPin* EdGraphPin, URigVMPin* ModelPin, UToolMenu* Menu) const
+void FRigVMEditorModule::GetExposedPinContextMenuActions(TScriptInterface<IRigVMClientHost> RigVMClientHost, const UEdGraphPin* EdGraphPin, URigVMPin* ModelPin, UToolMenu* Menu) const
+{
+	if (!ModelPin->IsRootPin() || !ModelPin->GetNode()->IsA<URigVMFunctionInterfaceNode>())
+	{
+		return;
+	}
+
+	URigVMController* Controller = RigVMClientHost->GetRigVMClient()->GetController(ModelPin->GetGraph());
+	if (Controller == nullptr)
+	{
+		return;
+	}
+
+	FToolMenuSection& Section = Menu->AddSection("RigVMEditorContextMenuExposedPin", LOCTEXT("ExposedPinHeader", "Exposed Pin"));
+
+	Section.AddMenuEntry(
+		"RemoveExposedPin",
+		LOCTEXT("RemoveExposedPin", "Remove Pin"),
+		LOCTEXT("RemoveExposedPin_Tooltip", "Removes the exposed pin from the node"),
+		FSlateIcon(),
+		FUIAction(FExecuteAction::CreateLambda([Controller, ModelPin]() {
+			Controller->RemoveExposedPin(ModelPin->GetFName());
+		})
+	));
+}
+
+void FRigVMEditorModule::GetPinWorkflowContextMenuActions(TScriptInterface<IRigVMClientHost> RigVMClientHost, const UEdGraphPin* EdGraphPin, URigVMPin* ModelPin, UToolMenu* Menu) const
 {
 	const TArray<FRigVMUserWorkflow> Workflows = ModelPin->GetNode()->GetSupportedWorkflows(ERigVMUserWorkflowType::PinContext, ModelPin);
 	if(!Workflows.IsEmpty())
@@ -1424,10 +1721,9 @@ void FRigVMEditorModule::GetPinWorkflowContextMenuActions(IRigVMClientHost* RigV
 	}
 }
 
-void FRigVMEditorModule::GetPinDebugContextMenuActions(IRigVMClientHost* RigVMClientHost, const UEdGraphPin* EdGraphPin, URigVMPin* ModelPin, UToolMenu* Menu) const
+void FRigVMEditorModule::GetPinDebugContextMenuActions(TScriptInterface<IRigVMClientHost> RigVMClientHost, const UEdGraphPin* EdGraphPin, URigVMPin* ModelPin, UToolMenu* Menu) const
 {
-	URigVMBlueprint* RigVMBlueprint = Cast<URigVMBlueprint>(RigVMClientHost);
-	if (RigVMBlueprint)
+	if (FRigVMAssetInterfacePtr RigVMBlueprint = RigVMClientHost.GetObject())
 	{
 		const bool bIsEditablePin = !ModelPin->IsExecuteContext() && !ModelPin->IsWildCard();
 
@@ -1437,7 +1733,7 @@ void FRigVMEditorModule::GetPinDebugContextMenuActions(IRigVMClientHost* RigVMCl
 			{
 				// Add the watch pin / unwatch pin menu items
 				FToolMenuSection& Section = Menu->AddSection("RigVMEditorContextMenuWatches", LOCTEXT("WatchesHeader", "Watches"));
-				if (FKismetDebugUtilities::IsPinBeingWatched(RigVMBlueprint, EdGraphPin))
+				if (RigVMBlueprint->IsPinBeingWatched(EdGraphPin))
 				{
 					Section.AddMenuEntry(FGraphEditorCommands::Get().StopWatchingPin);
 				}
@@ -1450,7 +1746,7 @@ void FRigVMEditorModule::GetPinDebugContextMenuActions(IRigVMClientHost* RigVMCl
 	}
 }
 
-void FRigVMEditorModule::GetPinArrayContextMenuActions(IRigVMClientHost* RigVMClientHost, const UEdGraphPin* EdGraphPin, URigVMPin* ModelPin, UToolMenu* Menu) const
+void FRigVMEditorModule::GetPinArrayContextMenuActions(TScriptInterface<IRigVMClientHost> RigVMClientHost, const UEdGraphPin* EdGraphPin, URigVMPin* ModelPin, UToolMenu* Menu) const
 {
 	URigVMController* Controller = RigVMClientHost->GetRigVMClient()->GetController(ModelPin->GetGraph());
 	if (ModelPin->IsArray() && !ModelPin->IsExecuteContext())
@@ -1491,9 +1787,9 @@ void FRigVMEditorModule::GetPinArrayContextMenuActions(IRigVMClientHost* RigVMCl
 	}
 }
 
-void FRigVMEditorModule::GetPinAggregateContextMenuActions(IRigVMClientHost* RigVMClient, const UEdGraphPin* EdGraphPin, URigVMPin* ModelPin, UToolMenu* Menu) const
+void FRigVMEditorModule::GetPinAggregateContextMenuActions(TScriptInterface<IRigVMClientHost> RigVMClientHost, const UEdGraphPin* EdGraphPin, URigVMPin* ModelPin, UToolMenu* Menu) const
 {
-	URigVMController* Controller = RigVMClient->GetRigVMClient()->GetController(ModelPin->GetGraph());
+	URigVMController* Controller = RigVMClientHost->GetRigVMClient()->GetController(ModelPin->GetGraph());
 	if (Cast<URigVMAggregateNode>(ModelPin->GetNode()))
 	{
 		FToolMenuSection& Section = Menu->AddSection("RigVMEditorContextMenuAggregatePin", LOCTEXT("AggregatePin", "Aggregates"));
@@ -1509,7 +1805,7 @@ void FRigVMEditorModule::GetPinAggregateContextMenuActions(IRigVMClientHost* Rig
 	}
 }
 
-void FRigVMEditorModule::GetPinTemplateContextMenuActions(IRigVMClientHost* RigVMClientHost, const UEdGraphPin* EdGraphPin, URigVMPin* ModelPin, UToolMenu* Menu) const
+void FRigVMEditorModule::GetPinTemplateContextMenuActions(TScriptInterface<IRigVMClientHost> RigVMClientHost, const UEdGraphPin* EdGraphPin, URigVMPin* ModelPin, UToolMenu* Menu) const
 {
 	if (URigVMTemplateNode* TemplateNode = Cast<URigVMTemplateNode>(ModelPin->GetNode()))
 	{
@@ -1559,7 +1855,7 @@ void FRigVMEditorModule::GetPinTemplateContextMenuActions(IRigVMClientHost* RigV
 	}
 }
 
-void FRigVMEditorModule::GetPinConversionContextMenuActions(IRigVMClientHost* RigVMClientHost, const UEdGraphPin* EdGraphPin, URigVMPin* ModelPin, UToolMenu* Menu) const
+void FRigVMEditorModule::GetPinConversionContextMenuActions(TScriptInterface<IRigVMClientHost> RigVMClientHost, const UEdGraphPin* EdGraphPin, URigVMPin* ModelPin, UToolMenu* Menu) const
 {
 	if (URigVMRerouteNode* RerouteNode = Cast<URigVMRerouteNode>(ModelPin->GetNode()))
 	{
@@ -1617,9 +1913,9 @@ void FRigVMEditorModule::GetPinConversionContextMenuActions(IRigVMClientHost* Ri
 	}
 }
 
-void FRigVMEditorModule::GetPinVariableContextMenuActions(IRigVMClientHost* RigVMClientHost, const UEdGraphPin* EdGraphPin, URigVMPin* ModelPin, UToolMenu* Menu) const
+void FRigVMEditorModule::GetPinVariableContextMenuActions(TScriptInterface<IRigVMClientHost> RigVMClientHost, const UEdGraphPin* EdGraphPin, URigVMPin* ModelPin, UToolMenu* Menu) const
 {
-	if(URigVMBlueprint* RigVMBlueprint = Cast<URigVMBlueprint>(RigVMClientHost))
+	if(FRigVMAssetInterfacePtr RigVMBlueprint = RigVMClientHost.GetObject())
 	{
 		const bool bIsEditablePin = !ModelPin->IsExecuteContext() && !ModelPin->IsWildCard();
 
@@ -1678,7 +1974,7 @@ void FRigVMEditorModule::GetPinVariableContextMenuActions(IRigVMClientHost* RigV
 
 					TSharedRef<SRigVMGraphVariableBinding> VariableBindingWidget =
 						SNew(SRigVMGraphVariableBinding)
-						.Blueprint(RigVMBlueprint)
+						.Asset(RigVMBlueprint)
 						.ModelPins({ModelPin})
 						.CanRemoveBinding(false);
 
@@ -1689,7 +1985,7 @@ void FRigVMEditorModule::GetPinVariableContextMenuActions(IRigVMClientHost* RigV
 	}
 }
 
-void FRigVMEditorModule::GetPinResetDefaultContextMenuActions(IRigVMClientHost* RigVMClientHost, const UEdGraphPin* EdGraphPin, URigVMPin* ModelPin, UToolMenu* Menu) const
+void FRigVMEditorModule::GetPinResetDefaultContextMenuActions(TScriptInterface<IRigVMClientHost> RigVMClientHost, const UEdGraphPin* EdGraphPin, URigVMPin* ModelPin, UToolMenu* Menu) const
 {
 	if (Cast<URigVMUnitNode>(ModelPin->GetNode()) != nullptr || 
 		Cast<URigVMDispatchNode>(ModelPin->GetNode()) != nullptr || 
@@ -1728,7 +2024,7 @@ void FRigVMEditorModule::GetPinResetDefaultContextMenuActions(IRigVMClientHost* 
 	}
 }
 
-void FRigVMEditorModule::GetPinInjectedNodesContextMenuActions(IRigVMClientHost* RigVMClientHost, const UEdGraphPin* EdGraphPin, URigVMPin* ModelPin, UToolMenu* Menu) const
+void FRigVMEditorModule::GetPinInjectedNodesContextMenuActions(TScriptInterface<IRigVMClientHost> RigVMClientHost, const UEdGraphPin* EdGraphPin, URigVMPin* ModelPin, UToolMenu* Menu) const
 {
 	if (ModelPin->GetRootPin() == ModelPin && (
 	Cast<URigVMUnitNode>(ModelPin->GetNode()) != nullptr ||
@@ -2001,11 +2297,20 @@ void FRigVMEditorModule::GetContextMenuActions(const URigVMEdGraphSchema* Schema
 		{
 			if(const UEdGraph* Graph = Context->Graph)
 			{
-				if(IRigVMClientHost* RigVMClientHost = Graph->GetImplementingOuter<IRigVMClientHost>())
+				// Can't get the UObject with GetImplementingOuter, which I need to create a TScriptInterface<IRigVMClientHost>
+				UObject* Outer = Graph->GetOuter();
+				while (Outer && !Outer->Implements<URigVMClientHost>())
 				{
-					if (URigVMPin* ModelPin = RigVMClientHost->GetRigVMClient()->GetModel(Graph)->FindPin(InGraphPin->GetName()))
+					Outer = Outer->GetOuter();
+				}
+				if (Outer)
+				{
+					if(TScriptInterface<IRigVMClientHost> RigVMClientHost = Outer)
 					{
-						GetPinContextMenuActions(RigVMClientHost, InGraphPin, ModelPin, Menu);
+						if (URigVMPin* ModelPin = RigVMClientHost->GetRigVMClient()->GetModel(Graph)->FindPin(InGraphPin->GetName()))
+						{
+							GetPinContextMenuActions(RigVMClientHost, InGraphPin, ModelPin, Menu);
+						}
 					}
 				}
 			}
@@ -2014,11 +2319,20 @@ void FRigVMEditorModule::GetContextMenuActions(const URigVMEdGraphSchema* Schema
 		{
 			if (const UEdGraph* Graph = Context->Graph)
 			{
-				if (IRigVMClientHost* RigVMClientHost = Graph->GetImplementingOuter<IRigVMClientHost>())
+				// Can't get the UObject with GetImplementingOuter, which I need to create a TScriptInterface<IRigVMClientHost>
+				UObject* Outer = Graph->GetOuter();
+				while (Outer && !Outer->Implements<URigVMClientHost>())
 				{
-					if(URigVMNode* ModelNode = EdGraphNode->GetModelNode())
+					Outer = Outer->GetOuter();
+				}
+				if (Outer)
+				{
+					if (TScriptInterface<IRigVMClientHost> RigVMClientHost = Outer)
 					{
-						GetNodeContextMenuActions(RigVMClientHost, EdGraphNode, ModelNode, Menu);
+						if(URigVMNode* ModelNode = EdGraphNode->GetModelNode())
+						{
+							GetNodeContextMenuActions(RigVMClientHost, EdGraphNode, ModelNode, Menu);
+						}
 					}
 				}
 			}
@@ -2099,7 +2413,7 @@ void FRigVMEditorModule::PostChange(const UUserDefinedStruct* Changed, FStructur
 		return;
 	}
 
-	TArray<URigVMBlueprint*> BlueprintsToRefresh;
+	TArray<FRigVMAssetInterfacePtr> BlueprintsToRefresh;
 	TArray<UEdGraph*> EdGraphsToRefresh;
 
 	for (TObjectIterator<URigVMPin> It(RF_Transient | RF_ClassDefaultObject, /** bIncludeDerivedClasses */ true, /** InternalExcludeFlags */ EInternalObjectFlags::Garbage); It; ++It)
@@ -2108,7 +2422,7 @@ void FRigVMEditorModule::PostChange(const UUserDefinedStruct* Changed, FStructur
 		// GetCPPTypeObject also makes sure the pin's type information is update to date
 		if (Pin && Pin->GetCPPTypeObject() == Changed)
 		{
-			if (URigVMBlueprint* RigVMBlueprint = Pin->GetTypedOuter<URigVMBlueprint>())
+			if (FRigVMAssetInterfacePtr RigVMBlueprint = IRigVMAssetInterface::GetInterfaceOuter(Pin))
 			{
 				BlueprintsToRefresh.AddUnique(RigVMBlueprint);
 				
@@ -2117,7 +2431,7 @@ void FRigVMEditorModule::PostChange(const UUserDefinedStruct* Changed, FStructur
 				if (Pin->GetGraph() == RigVMBlueprint->GetLocalFunctionLibrary())
 				{
 					TArray< TSoftObjectPtr<URigVMFunctionReferenceNode> > References;
-					References = RigVMBlueprint->RigVMClient.GetOrCreateFunctionLibrary(false)->GetReferencesForFunction(Pin->GetNode()->GetFName());
+					References = RigVMBlueprint->GetRigVMClient()->GetOrCreateFunctionLibrary(false)->GetReferencesForFunction(Pin->GetNode()->GetFName());
 					
 					for (const TSoftObjectPtr<URigVMFunctionReferenceNode>& Reference : References)
 					{
@@ -2127,7 +2441,7 @@ void FRigVMEditorModule::PostChange(const UUserDefinedStruct* Changed, FStructur
 							continue;
 						}
 						
-						if (URigVMBlueprint* FunctionUserBlueprint = RefNode->GetTypedOuter<URigVMBlueprint>())
+						if (FRigVMAssetInterfacePtr FunctionUserBlueprint = IRigVMAssetInterface::GetInterfaceOuter(RefNode))
 						{
 							BlueprintsToRefresh.AddUnique(FunctionUserBlueprint);
 						}
@@ -2142,7 +2456,7 @@ void FRigVMEditorModule::PostChange(const UUserDefinedStruct* Changed, FStructur
 		}
 	}
 
-	for (URigVMBlueprint* RigVMBlueprint : BlueprintsToRefresh)
+	for (FRigVMAssetInterfacePtr RigVMBlueprint : BlueprintsToRefresh)
 	{
 		RigVMBlueprint->OnRigVMRegistryChanged();
 		(void)RigVMBlueprint->MarkPackageDirty();
@@ -2154,12 +2468,11 @@ void FRigVMEditorModule::PostChange(const UUserDefinedStruct* Changed, FStructur
 		Graph->NotifyGraphChanged();
 	}
 
-	for (URigVMBlueprint* RigVMBlueprint : BlueprintsToRefresh)
+	for (FRigVMAssetInterfacePtr RigVMBlueprint : BlueprintsToRefresh)
 	{
 		// this should make sure variables in BP are updated with the latest struct object
 		// otherwise RigVMCompiler validation would complain about variable type - pin type mismatch
-		FCompilerResultsLog	ResultsLog;
-		FKismetEditorUtilities::CompileBlueprint(RigVMBlueprint, EBlueprintCompileOptions::None, &ResultsLog);
+		FCompilerResultsLog	ResultsLog = RigVMBlueprint->CompileBlueprint();
 		
 		// BP compiler always initialize the new CDO by copying from the old CDO,
 		// however, in case that a BP variable type has changed, the data old CDO would be invalid because
@@ -2169,19 +2482,22 @@ void FRigVMEditorModule::PostChange(const UUserDefinedStruct* Changed, FStructur
 		// so to simplify things, here we just reset all rigs upon error
 		if (ResultsLog.NumErrors > 0)
 		{
-			URigVMBlueprintGeneratedClass* RigClass = RigVMBlueprint->GetRigVMBlueprintGeneratedClass();
-			URigVMHost* CDO = Cast<URigVMHost>(RigClass->GetDefaultObject(true /* create if needed */));
-			if (CDO->GetVM() != nullptr)
+			if (URigVM* VM = RigVMBlueprint->GetVM(false))
 			{
-				CDO->GetVM()->Reset(CDO->GetRigVMExtendedExecuteContext());
-			}
-			TArray<UObject*> ArchetypeInstances;
-			CDO->GetArchetypeInstances(ArchetypeInstances);
-			for (UObject* Instance : ArchetypeInstances)
-			{
-				if (URigVMHost* InstanceHost = Cast<URigVMHost>(Instance))
+				if (FRigVMExtendedExecuteContext* Context = RigVMBlueprint->GetRigVMExtendedExecuteContext())
 				{
-					InstanceHost->GetVM()->Reset(InstanceHost->GetRigVMExtendedExecuteContext());
+					VM->Reset(*Context);
+				}
+			}
+			TArray<UObject*> Instances = RigVMBlueprint->GetArchetypeInstances(true, true);
+			for (UObject* Instance : Instances)
+			{
+				if (URigVMHost* RigVMHost = Cast<URigVMHost>(Instance))
+				{
+					if (RigVMHost->GetVM())
+					{
+						RigVMHost->GetVM()->Reset(RigVMHost->GetRigVMExtendedExecuteContext());
+					}
 				}
 			}
 		}
@@ -2193,17 +2509,17 @@ TArray<FRigVMEditorModule::FRigVMEditorToolbarExtender>& FRigVMEditorModule::Get
 	return RigVMEditorToolbarExtenders;
 }
 
-void FRigVMEditorModule::CreateRootGraphIfRequired(URigVMBlueprint* InBlueprint) const
+void FRigVMEditorModule::CreateRootGraphIfRequired(FRigVMAssetInterfacePtr InBlueprint) const
 {
 	if(InBlueprint == nullptr)
 	{
 		return;
 	}
 
-	const URigVMBlueprint* BlueprintCDO = GetRigVMBlueprintCDO();
-	UClass* EdGraphClass = BlueprintCDO->GetRigVMEdGraphClass();
+	
+	UClass* EdGraphClass = InBlueprint->GetRigVMClientHost()->GetRigVMEdGraphClass();
 
-	for(const UEdGraph* EdGraph : InBlueprint->UbergraphPages)
+	for(const UEdGraph* EdGraph : InBlueprint->GetUberGraphs())
 	{
 		if(EdGraph->IsA(EdGraphClass))
 		{
@@ -2211,20 +2527,21 @@ void FRigVMEditorModule::CreateRootGraphIfRequired(URigVMBlueprint* InBlueprint)
 		}
 	}
 
-	UClass* EdGraphSchemaClass = BlueprintCDO->GetRigVMEdGraphSchemaClass();
+	UClass* EdGraphSchemaClass = InBlueprint->GetRigVMClientHost()->GetRigVMEdGraphSchemaClass();
 	const URigVMEdGraphSchema* SchemaCDO = CastChecked<URigVMEdGraphSchema>(EdGraphSchemaClass->GetDefaultObject());
 	
 	// add an initial graph for us to work in
-	UEdGraph* ControlRigGraph = FBlueprintEditorUtils::CreateNewGraph(InBlueprint, SchemaCDO->GetRootGraphName(), EdGraphClass, EdGraphSchemaClass);
+	
+	URigVMEdGraph* ControlRigGraph = FRigVMBlueprintUtils::CreateNewGraph(InBlueprint->GetObject(), SchemaCDO->GetRootGraphName(), EdGraphClass, EdGraphSchemaClass);
 	ControlRigGraph->bAllowDeletion = false;
-	FBlueprintEditorUtils::AddUbergraphPage(InBlueprint, ControlRigGraph);
-	InBlueprint->LastEditedDocuments.AddUnique(ControlRigGraph);
+	InBlueprint->AddUbergraphPage(ControlRigGraph);
+	InBlueprint->GetLastEditedDocuments().AddUnique(ControlRigGraph);
 	InBlueprint->PostLoad();
 }
 
 void FRigVMEditorModule::HandleNewBlueprintCreated(UBlueprint* InBlueprint)
 {
-	CreateRootGraphIfRequired(Cast<URigVMBlueprint>(InBlueprint));
+	CreateRootGraphIfRequired(FRigVMAssetInterfacePtr(InBlueprint));
 }
 
 bool FRigVMEditorModule::ShowWorkflowOptionsDialog(URigVMUserWorkflowOptions* InOptions) const
@@ -2260,7 +2577,12 @@ FConnectionDrawingPolicy* FRigVMEditorModule::CreateConnectionDrawingPolicy(int3
 
 bool FRigVMEditorModule::IsRigVMEditorModuleBase() const
 {
-	return GetRigVMBlueprintClass() == URigVMBlueprint::StaticClass();
+	UClass* Class = GetRigVMAssetClass();
+	if (Class == URigVMAssetInterface::StaticClass() || Class->ImplementsInterface(URigVMAssetInterface::StaticClass()))
+	{
+		return true;
+	}
+	return false;
 }
 
 #undef LOCTEXT_NAMESPACE

@@ -60,12 +60,72 @@ namespace UE::RemoteObject::Serialization
 
 	public:
 
+		FRemoteObjectConstructionOverrides() = default;
 		explicit FRemoteObjectConstructionOverrides(const TArray<FRemoteObjectHeader>& InObjectHeaders);
 
 		/**
 		* Finds object construction overrides for an object that will be constricted with the specified Name and Outer
 		*/
 		const FRemoteObjectConstructionParams* Find(FName InName, UObject* InOuter) const;
+	};
+
+	/**
+	* Singleton that stores the current stack of remote object construction overrides. 
+	* This singleton can be used to access construction overrides when constructing remote objects when they're being deserialized from a remote server
+	* or (in the future) when constructing objects from loaded packages with remote object ids baked in.
+	* Note that atm this is a game-thread only object.
+	*/
+	class FRemoteObjectConstructionOverridesStack final
+	{
+		TArray<const FRemoteObjectConstructionOverrides*> Stack;
+
+	public:
+
+		FRemoteObjectConstructionOverridesStack() = default;
+		~FRemoteObjectConstructionOverridesStack();
+
+		COREUOBJECT_API static FRemoteObjectConstructionOverridesStack& Get();
+
+		void Push(const FRemoteObjectConstructionOverrides& InOverrides)
+		{
+			Stack.Push(&InOverrides);
+		}
+		void Pop()
+		{
+			Stack.Pop(EAllowShrinking::No);
+		}
+		bool IsEmpty() const
+		{
+			return !Stack.Num();
+		}
+		COREUOBJECT_API const FRemoteObjectConstructionParams* Find(FName InName, UObject* InOuter) const;
+	};
+
+	/**
+	* Pushes remote object construction overrides onto the FRemoteObjectConstructionOverridesStack on construction and pops them on destruction. 
+	*/
+	class FRemoteObjectConstructionOverridesScope final
+	{
+		FRemoteObjectConstructionOverridesStack& Stack;
+		FRemoteObjectConstructionOverrides* Overrides = nullptr;
+
+	public:
+		explicit FRemoteObjectConstructionOverridesScope(FRemoteObjectConstructionOverrides* InOverrides)
+			: Stack(FRemoteObjectConstructionOverridesStack::Get())
+			, Overrides(InOverrides)
+		{
+			if (Overrides)
+			{
+				Stack.Push(*Overrides);
+			}
+		}
+		~FRemoteObjectConstructionOverridesScope()
+		{
+			if (Overrides)
+			{
+				Stack.Pop();
+			}
+		}
 	};
 
 	/**

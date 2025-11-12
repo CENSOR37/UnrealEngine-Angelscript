@@ -19,6 +19,7 @@ using EpicGames.Horde.Storage;
 using EpicGames.Serialization;
 using Jupiter.Controllers;
 using Jupiter.Implementation;
+using Jupiter.Implementation.Blob;
 using Jupiter.Implementation.Objects;
 using Jupiter.Implementation.Replication;
 using Jupiter.Tests.Functional;
@@ -306,11 +307,11 @@ namespace Jupiter.FunctionalTests.References
 			requestContent.Headers.Add(CommonHeaders.HashHeaderName, objectHash.ToString());
 
 			HttpResponseMessage result = await _httpClient!.PutAsync(new Uri($"api/v1/refs/{TestNamespace}/bucket/{key}", UriKind.Relative), requestContent);
-			result.EnsureSuccessStatusCode();
+			await result.EnsureSuccessStatusCodeWithMessageAsync();
 
 			{
 				HttpResponseMessage getResponse = await _httpClient.GetAsync(new Uri($"api/v1/refs/{TestNamespace}/bucket/{key}.raw", UriKind.Relative));
-				getResponse.EnsureSuccessStatusCode();
+				await getResponse.EnsureSuccessStatusCodeWithMessageAsync();
 				await using MemoryStream ms = new MemoryStream();
 				await getResponse.Content.CopyToAsync(ms);
 
@@ -326,7 +327,7 @@ namespace Jupiter.FunctionalTests.References
 				BlobId attachment;
 				{
 					HttpResponseMessage getResponse = await _httpClient.GetAsync(new Uri($"api/v1/refs/{TestNamespace}/bucket/{key}.uecb", UriKind.Relative));
-					getResponse.EnsureSuccessStatusCode();
+					await getResponse.EnsureSuccessStatusCodeWithMessageAsync();
 					await using MemoryStream ms = new MemoryStream();
 					await getResponse.Content.CopyToAsync(ms);
 
@@ -343,7 +344,7 @@ namespace Jupiter.FunctionalTests.References
 
 				{
 					HttpResponseMessage getAttachment = await _httpClient.GetAsync(new Uri($"api/v1/blobs/{TestNamespace}/{attachment}", UriKind.Relative));
-					getAttachment.EnsureSuccessStatusCode();
+					await getAttachment.EnsureSuccessStatusCodeWithMessageAsync();
 					await using MemoryStream ms = new MemoryStream();
 					await getAttachment.Content.CopyToAsync(ms);
 					byte[] roundTrippedBuffer = ms.ToArray();
@@ -356,7 +357,7 @@ namespace Jupiter.FunctionalTests.References
 
 			{
 				HttpResponseMessage getResponse = await _httpClient.GetAsync(new Uri($"api/v1/refs/{TestNamespace}/bucket/{key}.json", UriKind.Relative));
-				getResponse.EnsureSuccessStatusCode();
+				await getResponse.EnsureSuccessStatusCodeWithMessageAsync();
 				await using MemoryStream ms = new MemoryStream();
 				await getResponse.Content.CopyToAsync(ms);
 
@@ -372,7 +373,7 @@ namespace Jupiter.FunctionalTests.References
 				using HttpRequestMessage request = new(HttpMethod.Get, new Uri($"api/v1/refs/{TestNamespace}/bucket/{key}", UriKind.Relative));
 				request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue(MediaTypeNames.Application.Json));
 				HttpResponseMessage getResponse = await _httpClient.SendAsync(request);
-				getResponse.EnsureSuccessStatusCode();
+				await getResponse.EnsureSuccessStatusCodeWithMessageAsync();
 				Assert.AreEqual(MediaTypeNames.Application.Json, getResponse.Content.Headers.ContentType?.MediaType);
 
 				await using MemoryStream ms = new MemoryStream();
@@ -390,7 +391,7 @@ namespace Jupiter.FunctionalTests.References
 				using HttpRequestMessage request = new(HttpMethod.Get, new Uri($"api/v1/refs/{TestNamespace}/bucket/{key}", UriKind.Relative));
 				request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue(CustomMediaTypeNames.JupiterInlinedPayload));
 				HttpResponseMessage getResponse = await _httpClient.SendAsync(request);
-				getResponse.EnsureSuccessStatusCode();
+				await getResponse.EnsureSuccessStatusCodeWithMessageAsync();
 				Assert.AreEqual(CustomMediaTypeNames.JupiterInlinedPayload, getResponse.Content.Headers.ContentType?.MediaType);
 
 				await using MemoryStream ms = new MemoryStream();
@@ -416,11 +417,11 @@ namespace Jupiter.FunctionalTests.References
 			requestContent.Headers.Add(CommonHeaders.HashHeaderName, objectHash.ToString());
 
 			HttpResponseMessage result = await _httpClient!.PutAsync(new Uri($"api/v1/refs/{TestNamespace}/bucket/{key}", UriKind.Relative), requestContent);
-			result.EnsureSuccessStatusCode();
+			await result.EnsureSuccessStatusCodeWithMessageAsync();
 
 			{
 				HttpResponseMessage getResponse = await _httpClient.GetAsync(new Uri($"api/v1/refs/{TestNamespace}/bucket/{key}.raw", UriKind.Relative));
-				getResponse.EnsureSuccessStatusCode();
+				await getResponse.EnsureSuccessStatusCodeWithMessageAsync();
 				await using MemoryStream ms = new MemoryStream();
 				await getResponse.Content.CopyToAsync(ms);
 
@@ -436,7 +437,7 @@ namespace Jupiter.FunctionalTests.References
 				BlobId attachment;
 				{
 					HttpResponseMessage getResponse = await _httpClient.GetAsync(new Uri($"api/v1/refs/{TestNamespace}/bucket/{key}.uecb", UriKind.Relative));
-					getResponse.EnsureSuccessStatusCode();
+					await getResponse.EnsureSuccessStatusCodeWithMessageAsync();
 					await using MemoryStream ms = new MemoryStream();
 					await getResponse.Content.CopyToAsync(ms);
 
@@ -453,7 +454,7 @@ namespace Jupiter.FunctionalTests.References
 
 				{
 					HttpResponseMessage getAttachment = await _httpClient.GetAsync(new Uri($"api/v1/refs/{TestNamespace}/bucket/{key}/blobs/{attachment}", UriKind.Relative));
-					getAttachment.EnsureSuccessStatusCode();
+					await getAttachment.EnsureSuccessStatusCodeWithMessageAsync();
 					await using MemoryStream ms = new MemoryStream();
 					await getAttachment.Content.CopyToAsync(ms);
 					byte[] roundTrippedBuffer = ms.ToArray();
@@ -466,7 +467,7 @@ namespace Jupiter.FunctionalTests.References
 
 			{
 				HttpResponseMessage getResponse = await _httpClient.GetAsync(new Uri($"api/v1/refs/{TestNamespace}/bucket/{key}.json", UriKind.Relative));
-				getResponse.EnsureSuccessStatusCode();
+				await getResponse.EnsureSuccessStatusCodeWithMessageAsync();
 				await using MemoryStream ms = new MemoryStream();
 				await getResponse.Content.CopyToAsync(ms);
 
@@ -482,7 +483,7 @@ namespace Jupiter.FunctionalTests.References
 				using HttpRequestMessage request = new(HttpMethod.Get, new Uri($"api/v1/refs/{TestNamespace}/bucket/{key}", UriKind.Relative));
 				request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue(MediaTypeNames.Application.Json));
 				HttpResponseMessage getResponse = await _httpClient.SendAsync(request);
-				getResponse.EnsureSuccessStatusCode();
+				await getResponse.EnsureSuccessStatusCodeWithMessageAsync();
 				Assert.AreEqual(MediaTypeNames.Application.Json, getResponse.Content.Headers.ContentType?.MediaType);
 
 				await using MemoryStream ms = new MemoryStream();
@@ -500,7 +501,7 @@ namespace Jupiter.FunctionalTests.References
 				using HttpRequestMessage request = new(HttpMethod.Get, new Uri($"api/v1/refs/{TestNamespace}/bucket/{key}", UriKind.Relative));
 				request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue(CustomMediaTypeNames.JupiterInlinedPayload));
 				HttpResponseMessage getResponse = await _httpClient.SendAsync(request);
-				getResponse.EnsureSuccessStatusCode();
+				await getResponse.EnsureSuccessStatusCodeWithMessageAsync();
 				Assert.AreEqual(CustomMediaTypeNames.JupiterInlinedPayload, getResponse.Content.Headers.ContentType?.MediaType);
 
 				await using MemoryStream ms = new MemoryStream();
@@ -536,7 +537,7 @@ namespace Jupiter.FunctionalTests.References
 				using ByteArrayContent content = new(texturePayload);
 				content.Headers.ContentType = new MediaTypeHeaderValue(CustomMediaTypeNames.UnrealCompressedBuffer);
 				HttpResponseMessage result = await _httpClient!.PutAsync(new Uri($"api/v1/refs/{TestNamespace}/{testBucket}/{refName}/blobs/{uncompressedPayloadIdentifier}", UriKind.Relative), content);
-				result.EnsureSuccessStatusCode();
+				await result.EnsureSuccessStatusCodeWithMessageAsync();
 
 				BlobUploadResponse? response = await result.Content.ReadFromJsonAsync<BlobUploadResponse>();
 				Assert.IsNotNull(response);
@@ -551,12 +552,12 @@ namespace Jupiter.FunctionalTests.References
 				requestContent.Headers.Add(CommonHeaders.HashHeaderName, objectHash.ToString());
 
 				HttpResponseMessage result = await _httpClient!.PutAsync(new Uri($"api/v1/refs/{TestNamespace}/{testBucket}/{refName}", UriKind.Relative), requestContent);
-				result.EnsureSuccessStatusCode();
+				await result.EnsureSuccessStatusCodeWithMessageAsync();
 			}
 
 			{
 				HttpResponseMessage result = await _httpClient!.GetAsync(new Uri($"api/v1/refs/{TestNamespace}/{testBucket}/{refName}/blobs/{uncompressedPayloadIdentifier}", UriKind.Relative));
-				result.EnsureSuccessStatusCode();
+				await result.EnsureSuccessStatusCodeWithMessageAsync();
 				Assert.AreEqual(CustomMediaTypeNames.UnrealCompressedBuffer, result.Content.Headers.ContentType!.MediaType);
 
 				byte[] blobContent = await result.Content.ReadAsByteArrayAsync();
@@ -566,7 +567,7 @@ namespace Jupiter.FunctionalTests.References
 			{
 				// verify the compressed blob can be retrieved in the blob store
 				HttpResponseMessage result = await _httpClient!.GetAsync(new Uri($"api/v1/refs/{TestNamespace}/{testBucket}/{refName}/blobs/{compressedPayloadIdentifier}", UriKind.Relative));
-				result.EnsureSuccessStatusCode();
+				await result.EnsureSuccessStatusCodeWithMessageAsync();
 				Assert.AreEqual(MediaTypeNames.Application.Octet, result.Content.Headers.ContentType!.MediaType);
 
 				byte[] blobContent = await result.Content.ReadAsByteArrayAsync();
@@ -591,7 +592,7 @@ namespace Jupiter.FunctionalTests.References
 			requestContent.Headers.Add(CommonHeaders.HashHeaderName, objectHash.ToString());
 
 			using HttpResponseMessage result = await _httpClient!.PutAsync(new Uri($"api/v1/refs/{TestNamespace}/bucket/{key}.uecb", UriKind.Relative), requestContent);
-			result.EnsureSuccessStatusCode();
+			await result.EnsureSuccessStatusCodeWithMessageAsync();
 
 			{
 				Assert.AreEqual(CustomMediaTypeNames.UnrealCompactBinary, result!.Content.Headers.ContentType!.MediaType);
@@ -619,7 +620,7 @@ namespace Jupiter.FunctionalTests.References
 
 			{
 				HttpResponseMessage getResponse = await _httpClient.GetAsync(new Uri($"api/v1/refs/{TestNamespace}/bucket/{key}.raw", UriKind.Relative));
-				getResponse.EnsureSuccessStatusCode();
+				await getResponse.EnsureSuccessStatusCodeWithMessageAsync();
 				await using MemoryStream ms = new MemoryStream();
 				await getResponse.Content.CopyToAsync(ms);
 
@@ -631,7 +632,7 @@ namespace Jupiter.FunctionalTests.References
 
 			{
 				HttpResponseMessage getResponse = await _httpClient.GetAsync(new Uri($"api/v1/refs/{TestNamespace}/bucket/{key}.uecb", UriKind.Relative));
-				getResponse.EnsureSuccessStatusCode();
+				await getResponse.EnsureSuccessStatusCodeWithMessageAsync();
 				await using MemoryStream ms = new MemoryStream();
 				await getResponse.Content.CopyToAsync(ms);
 
@@ -647,7 +648,7 @@ namespace Jupiter.FunctionalTests.References
 
 			{
 				HttpResponseMessage getResponse = await _httpClient.GetAsync(new Uri($"api/v1/refs/{TestNamespace}/bucket/{key}.json", UriKind.Relative));
-				getResponse.EnsureSuccessStatusCode();
+				await getResponse.EnsureSuccessStatusCodeWithMessageAsync();
 				await using MemoryStream ms = new MemoryStream();
 				await getResponse.Content.CopyToAsync(ms);
 
@@ -677,7 +678,7 @@ namespace Jupiter.FunctionalTests.References
 			requestContent.Headers.Add(CommonHeaders.HashHeaderName, objectHash.ToString());
 
 			HttpResponseMessage result = await _httpClient!.PutAsync(new Uri($"api/v1/refs/{TestNamespace}/bucket/{key}.uecb", UriKind.Relative), requestContent);
-			result.EnsureSuccessStatusCode();
+			await result.EnsureSuccessStatusCodeWithMessageAsync();
 
 			{
 				Assert.AreEqual(CustomMediaTypeNames.UnrealCompactBinary, result!.Content.Headers.ContentType!.MediaType);
@@ -705,7 +706,7 @@ namespace Jupiter.FunctionalTests.References
 
 			{
 				HttpResponseMessage getResponse = await _httpClient.GetAsync(new Uri($"api/v1/refs/{TestNamespace}/bucket/{key}.json?fields=name", UriKind.Relative));
-				getResponse.EnsureSuccessStatusCode();
+				await getResponse.EnsureSuccessStatusCodeWithMessageAsync();
 				await using MemoryStream ms = new MemoryStream();
 				await getResponse.Content.CopyToAsync(ms);
 
@@ -734,7 +735,7 @@ namespace Jupiter.FunctionalTests.References
 			requestContent.Headers.Add(CommonHeaders.HashHeaderName, objectHash.ToString());
 
 			HttpResponseMessage result = await _httpClient!.PutAsync(new Uri($"api/v1/refs/{TestNamespace}/bucket/{key}.uecb", UriKind.Relative), requestContent);
-			result.EnsureSuccessStatusCode();
+			await result.EnsureSuccessStatusCodeWithMessageAsync();
 
 			CbObject cb = new CbObject(await result.Content.ReadAsByteArrayAsync());
 			CbArray needsField = cb["needs"].AsArray();
@@ -767,7 +768,7 @@ namespace Jupiter.FunctionalTests.References
 				requestContent.Headers.Add(CommonHeaders.HashHeaderName, parentObjectHash.ToString());
 
 				HttpResponseMessage result = await _httpClient!.PutAsync(new Uri($"api/v1/refs/{TestNamespace}/bucket/{key}.uecb", UriKind.Relative), requestContent);
-				result.EnsureSuccessStatusCode();
+				await result.EnsureSuccessStatusCodeWithMessageAsync();
 
 				Assert.AreEqual(CustomMediaTypeNames.UnrealCompactBinary, result!.Content.Headers.ContentType!.MediaType);
 				// check that one blobs is missing
@@ -793,7 +794,7 @@ namespace Jupiter.FunctionalTests.References
 				request.Content = requestContent;
 
 				HttpResponseMessage result = await _httpClient!.SendAsync(request);
-				result.EnsureSuccessStatusCode();
+				await result.EnsureSuccessStatusCodeWithMessageAsync();
 
 				Assert.AreEqual(CustomMediaTypeNames.UnrealCompactBinary, result!.Content.Headers.ContentType!.MediaType);
 				// check that one blobs is missing
@@ -813,7 +814,7 @@ namespace Jupiter.FunctionalTests.References
 				requestContent.Headers.Add(CommonHeaders.HashHeaderName, parentObjectHash.ToString());
 
 				HttpResponseMessage result = await _httpClient!.PutAsync(new Uri($"api/v1/refs/{TestNamespace}/bucket/{key}.uecb", UriKind.Relative), requestContent);
-				result.EnsureSuccessStatusCode();
+				await result.EnsureSuccessStatusCodeWithMessageAsync();
 
 				Assert.AreEqual(result!.Content.Headers.ContentType!.MediaType, CustomMediaTypeNames.UnrealCompactBinary);
 				// check that one blobs is missing
@@ -839,7 +840,7 @@ namespace Jupiter.FunctionalTests.References
 
 			{
 				HttpResponseMessage getResponse = await _httpClient.GetAsync(new Uri($"api/v1/refs/{TestNamespace}/bucket/{key}.raw", UriKind.Relative));
-				getResponse.EnsureSuccessStatusCode();
+				await getResponse.EnsureSuccessStatusCodeWithMessageAsync();
 				await using MemoryStream ms = new MemoryStream();
 				await getResponse.Content.CopyToAsync(ms);
 
@@ -851,7 +852,7 @@ namespace Jupiter.FunctionalTests.References
 
 			{
 				HttpResponseMessage getResponse = await _httpClient.GetAsync(new Uri($"api/v1/refs/{TestNamespace}/bucket/{key}.uecb", UriKind.Relative));
-				getResponse.EnsureSuccessStatusCode();
+				await getResponse.EnsureSuccessStatusCodeWithMessageAsync();
 				await using MemoryStream ms = new MemoryStream();
 				await getResponse.Content.CopyToAsync(ms);
 
@@ -867,7 +868,7 @@ namespace Jupiter.FunctionalTests.References
 
 			{
 				HttpResponseMessage getResponse = await _httpClient.GetAsync(new Uri($"api/v1/refs/{TestNamespace}/bucket/{key}.json", UriKind.Relative));
-				getResponse.EnsureSuccessStatusCode();
+				await getResponse.EnsureSuccessStatusCodeWithMessageAsync();
 				await using MemoryStream ms = new MemoryStream();
 				await getResponse.Content.CopyToAsync(ms);
 
@@ -881,7 +882,7 @@ namespace Jupiter.FunctionalTests.References
 
 			{
 				HttpResponseMessage getResponse = await _httpClient.GetAsync(new Uri($"api/v1/objects/{TestNamespace}/{childObjectHash}", UriKind.Relative));
-				getResponse.EnsureSuccessStatusCode();
+				await getResponse.EnsureSuccessStatusCodeWithMessageAsync();
 				await using MemoryStream ms = new MemoryStream();
 				await getResponse.Content.CopyToAsync(ms);
 
@@ -905,13 +906,13 @@ namespace Jupiter.FunctionalTests.References
 
 			{
 				HttpResponseMessage result = await _httpClient!.PutAsync(new Uri($"api/v1/refs/{TestNamespace}/bucket/{key}", UriKind.Relative), requestContent);
-				result.EnsureSuccessStatusCode();
+				await result.EnsureSuccessStatusCodeWithMessageAsync();
 			}
 
 			{
 				using HttpRequestMessage message = new(HttpMethod.Head, new Uri($"api/v1/refs/{TestNamespace}/bucket/{key}", UriKind.Relative));
 				HttpResponseMessage result = await _httpClient!.SendAsync(message);
-				result.EnsureSuccessStatusCode();
+				await result.EnsureSuccessStatusCodeWithMessageAsync();
 			}
 
 			{
@@ -936,7 +937,7 @@ namespace Jupiter.FunctionalTests.References
 
 			{
 				HttpResponseMessage result = await _httpClient!.PutAsync(new Uri($"api/v1/refs/{TestNamespace}/{bucket}/{existingObject}", UriKind.Relative), requestContent);
-				result.EnsureSuccessStatusCode();
+				await result.EnsureSuccessStatusCodeWithMessageAsync();
 			}
 
 			RefId missingObject = RefId.FromName("missingObjectMultiple");
@@ -945,7 +946,7 @@ namespace Jupiter.FunctionalTests.References
 
 			{
 				HttpResponseMessage result = await _httpClient!.GetAsync(new Uri($"api/v1/refs/{TestNamespace}/exists" + queryString, UriKind.Relative));
-				result.EnsureSuccessStatusCode();
+				await result.EnsureSuccessStatusCodeWithMessageAsync();
 				ExistCheckMultipleRefsResponse? response = await result.Content.ReadFromJsonAsync<ExistCheckMultipleRefsResponse>();
 
 				Assert.IsNotNull(response);
@@ -994,7 +995,7 @@ namespace Jupiter.FunctionalTests.References
 			requestContent.Headers.Add(CommonHeaders.HashHeaderName, objectHash.ToString());
 
 			HttpResponseMessage result = await _httpClient!.PutAsync(new Uri($"api/v1/refs/{TestNamespace}/bucket/{key}.uecb", UriKind.Relative), requestContent);
-			result.EnsureSuccessStatusCode();
+			await result.EnsureSuccessStatusCodeWithMessageAsync();
 
 			// check the response
 			{
@@ -1024,7 +1025,7 @@ namespace Jupiter.FunctionalTests.References
 			// verify attachments
 			{
 				HttpResponseMessage getResponse = await _httpClient.GetAsync(new Uri($"api/v1/refs/{TestNamespace}/bucket/{key}.raw", UriKind.Relative));
-				getResponse.EnsureSuccessStatusCode();
+				await getResponse.EnsureSuccessStatusCodeWithMessageAsync();
 				await using MemoryStream ms = new MemoryStream();
 				await getResponse.Content.CopyToAsync(ms);
 
@@ -1039,7 +1040,7 @@ namespace Jupiter.FunctionalTests.References
 				BlobId objectAttachment;
 				{
 					HttpResponseMessage getResponse = await _httpClient.GetAsync(new Uri($"api/v1/refs/{TestNamespace}/bucket/{key}.uecb", UriKind.Relative));
-					getResponse.EnsureSuccessStatusCode();
+					await getResponse.EnsureSuccessStatusCodeWithMessageAsync();
 					await using MemoryStream ms = new MemoryStream();
 					await getResponse.Content.CopyToAsync(ms);
 
@@ -1058,7 +1059,7 @@ namespace Jupiter.FunctionalTests.References
 
 				{
 					HttpResponseMessage getAttachment = await _httpClient.GetAsync(new Uri($"api/v1/blobs/{TestNamespace}/{blobAttachment}", UriKind.Relative));
-					getAttachment.EnsureSuccessStatusCode();
+					await getAttachment.EnsureSuccessStatusCodeWithMessageAsync();
 					await using MemoryStream ms = new MemoryStream();
 					await getAttachment.Content.CopyToAsync(ms);
 					byte[] roundTrippedBuffer = ms.ToArray();
@@ -1071,7 +1072,7 @@ namespace Jupiter.FunctionalTests.References
 				BlobId attachedBlobIdentifier;
 				{
 					HttpResponseMessage getAttachment = await _httpClient.GetAsync(new Uri($"api/v1/blobs/{TestNamespace}/{objectAttachment}", UriKind.Relative));
-					getAttachment.EnsureSuccessStatusCode();
+					await getAttachment.EnsureSuccessStatusCodeWithMessageAsync();
 					await using MemoryStream ms = new MemoryStream();
 					await getAttachment.Content.CopyToAsync(ms);
 					byte[] roundTrippedBuffer = ms.ToArray();
@@ -1087,7 +1088,7 @@ namespace Jupiter.FunctionalTests.References
 
 				{
 					HttpResponseMessage getAttachment = await _httpClient.GetAsync(new Uri($"api/v1/blobs/{TestNamespace}/{attachedBlobIdentifier}", UriKind.Relative));
-					getAttachment.EnsureSuccessStatusCode();
+					await getAttachment.EnsureSuccessStatusCodeWithMessageAsync();
 					await using MemoryStream ms = new MemoryStream();
 					await getAttachment.Content.CopyToAsync(ms);
 					byte[] roundTrippedBuffer = ms.ToArray();
@@ -1101,7 +1102,7 @@ namespace Jupiter.FunctionalTests.References
 			// check json representation
 			{
 				HttpResponseMessage getResponse = await _httpClient.GetAsync(new Uri($"api/v1/refs/{TestNamespace}/bucket/{key}.json", UriKind.Relative));
-				getResponse.EnsureSuccessStatusCode();
+				await getResponse.EnsureSuccessStatusCodeWithMessageAsync();
 				await using MemoryStream ms = new MemoryStream();
 				await getResponse.Content.CopyToAsync(ms);
 
@@ -1153,7 +1154,7 @@ namespace Jupiter.FunctionalTests.References
 				requestContent.Headers.Add(CommonHeaders.HashHeaderName, objectHash.ToString());
 
 				HttpResponseMessage result = await _httpClient!.PutAsync(new Uri($"api/v1/refs/{TestNamespace}/bucket/{key}.uecb", UriKind.Relative), requestContent);
-				result.EnsureSuccessStatusCode();
+				await result.EnsureSuccessStatusCodeWithMessageAsync();
 
 				{
 					Assert.AreEqual(result!.Content.Headers.ContentType!.MediaType, CustomMediaTypeNames.UnrealCompactBinary);
@@ -1175,7 +1176,7 @@ namespace Jupiter.FunctionalTests.References
 				requestContent.Headers.Add(CommonHeaders.HashHeaderName, objectHash.ToString());
 
 				HttpResponseMessage result = await _httpClient!.PutAsync(new Uri($"api/v1/refs/{TestNamespace}/bucket/{key}.json", UriKind.Relative), requestContent);
-				result.EnsureSuccessStatusCode();
+				await result.EnsureSuccessStatusCodeWithMessageAsync();
 
 				{
 					Assert.AreEqual(result!.Content.Headers.ContentType!.MediaType, MediaTypeNames.Application.Json);
@@ -1208,7 +1209,7 @@ namespace Jupiter.FunctionalTests.References
 			BlobId blobHash = BlobId.FromBlob(blobData);
 			ContentId contentId = new ContentId("0000000000000000000000AA0000000000000000");
 
-			await contentIdStore.PutAsync(TestNamespace, contentId, blobHash, blobData.Length);
+			await contentIdStore.PutAsync(TestNamespace, contentId, new BlobId[] {blobHash}, blobData.Length);
 
 			CbWriter writer = new CbWriter();
 			writer.BeginObject();
@@ -1226,7 +1227,7 @@ namespace Jupiter.FunctionalTests.References
 				requestContent.Headers.Add(CommonHeaders.HashHeaderName, objectHash.ToString());
 
 				HttpResponseMessage result = await _httpClient!.PutAsync(new Uri($"api/v1/refs/{TestNamespace}/bucket/{key}.uecb", UriKind.Relative), requestContent);
-				result.EnsureSuccessStatusCode();
+				await result.EnsureSuccessStatusCodeWithMessageAsync();
 
 				{
 					Assert.AreEqual(result!.Content.Headers.ContentType!.MediaType, CustomMediaTypeNames.UnrealCompactBinary);
@@ -1250,7 +1251,7 @@ namespace Jupiter.FunctionalTests.References
 				requestContent.Headers.Add(CommonHeaders.HashHeaderName, objectHash.ToString());
 
 				HttpResponseMessage result = await _httpClient!.PutAsync(new Uri($"api/v1/refs/{TestNamespace}/bucket/{key}.json", UriKind.Relative), requestContent);
-				result.EnsureSuccessStatusCode();
+				await result.EnsureSuccessStatusCodeWithMessageAsync();
 
 				{
 					Assert.AreEqual(result!.Content.Headers.ContentType!.MediaType, MediaTypeNames.Application.Json);
@@ -1298,7 +1299,7 @@ namespace Jupiter.FunctionalTests.References
 				requestContent.Headers.Add(CommonHeaders.HashHeaderName, objectHash.ToString());
 
 				HttpResponseMessage result = await _httpClient!.PutAsync(new Uri($"api/v1/refs/{TestNamespace}/bucket/{key}.uecb", UriKind.Relative), requestContent);
-				result.EnsureSuccessStatusCode();
+				await result.EnsureSuccessStatusCodeWithMessageAsync();
 
 				{
 					Assert.AreEqual(result!.Content.Headers.ContentType!.MediaType, CustomMediaTypeNames.UnrealCompactBinary);
@@ -1355,7 +1356,7 @@ namespace Jupiter.FunctionalTests.References
 				requestContent.Headers.Add(CommonHeaders.HashHeaderName, objectHash.ToString());
 
 				HttpResponseMessage result = await _httpClient!.PutAsync(new Uri($"api/v1/refs/{TestNamespace}/bucket/{key}.uecb", UriKind.Relative), requestContent);
-				result.EnsureSuccessStatusCode();
+				await result.EnsureSuccessStatusCodeWithMessageAsync();
 
 				{
 					Assert.AreEqual(result!.Content.Headers.ContentType!.MediaType, CustomMediaTypeNames.UnrealCompactBinary);
@@ -1392,7 +1393,7 @@ namespace Jupiter.FunctionalTests.References
 				using HttpContent requestContent = new ByteArrayContent(Array.Empty<byte>());
 
 				HttpResponseMessage result = await _httpClient!.PostAsync(new Uri($"api/v1/refs/{TestNamespace}/bucket/{key}/finalize/{objectHash}.uecb", UriKind.Relative), requestContent);
-				result.EnsureSuccessStatusCode();
+				await result.EnsureSuccessStatusCodeWithMessageAsync();
 
 				{
 					Assert.AreEqual(result!.Content.Headers.ContentType!.MediaType, CustomMediaTypeNames.UnrealCompactBinary);
@@ -1457,7 +1458,7 @@ namespace Jupiter.FunctionalTests.References
 				requestContent.Headers.Add(CommonHeaders.AllowOverwrite, "true");
 
 				HttpResponseMessage result = await _httpClient!.PutAsync(new Uri($"api/v1/refs/{TestNamespaceNoOverwrite}/bucket/{key}.uecb", UriKind.Relative), requestContent);
-				result.EnsureSuccessStatusCode();
+				await result.EnsureSuccessStatusCodeWithMessageAsync();
 
 				{
 					Assert.AreEqual(result!.Content.Headers.ContentType!.MediaType, CustomMediaTypeNames.UnrealCompactBinary);
@@ -1484,7 +1485,7 @@ namespace Jupiter.FunctionalTests.References
 				using HttpContent requestContent = new ByteArrayContent(Array.Empty<byte>());
 
 				HttpResponseMessage result = await _httpClient!.PostAsync(new Uri($"api/v1/refs/{TestNamespaceNoOverwrite}/bucket/{key}/finalize/{objectHash}.uecb", UriKind.Relative), requestContent);
-				result.EnsureSuccessStatusCode();
+				await result.EnsureSuccessStatusCodeWithMessageAsync();
 
 				{
 					Assert.AreEqual(result!.Content.Headers.ContentType!.MediaType, CustomMediaTypeNames.UnrealCompactBinary);
@@ -1552,7 +1553,7 @@ namespace Jupiter.FunctionalTests.References
 				requestContent.Headers.ContentType = new MediaTypeHeaderValue(CustomMediaTypeNames.UnrealCompressedBuffer);
 
 				HttpResponseMessage result = await _httpClient!.PutAsync(new Uri($"api/v1/compressed-blobs/{TestNamespace}/{uncompressedHash}", UriKind.Relative), requestContent);
-				result.EnsureSuccessStatusCode();
+				await result.EnsureSuccessStatusCodeWithMessageAsync();
 			}
 
 			{
@@ -1562,7 +1563,7 @@ namespace Jupiter.FunctionalTests.References
 				requestContent.Headers.Add(CommonHeaders.HashHeaderName, cbObjectHash.ToString());
 
 				HttpResponseMessage result = await _httpClient!.PutAsync(new Uri($"api/v1/refs/{TestNamespace}/bucket/{key}.uecb", UriKind.Relative), requestContent);
-				result.EnsureSuccessStatusCode();
+				await result.EnsureSuccessStatusCodeWithMessageAsync();
 
 				{
 					Assert.AreEqual(CustomMediaTypeNames.UnrealCompactBinary, result!.Content.Headers.ContentType!.MediaType);
@@ -1580,7 +1581,7 @@ namespace Jupiter.FunctionalTests.References
 			{
 				// verify we can fetch the blob properly
 				HttpResponseMessage getResponse = await _httpClient.GetAsync(new Uri($"api/v1/refs/{TestNamespace}/bucket/{key}.uecb", UriKind.Relative));
-				getResponse.EnsureSuccessStatusCode();
+				await getResponse.EnsureSuccessStatusCodeWithMessageAsync();
 				await using MemoryStream ms = new MemoryStream();
 				await getResponse.Content.CopyToAsync(ms);
 
@@ -1594,13 +1595,13 @@ namespace Jupiter.FunctionalTests.References
 				// verify that head checks find the object
 				using HttpRequestMessage headRequest = new HttpRequestMessage(HttpMethod.Head, new Uri($"api/v1/refs/{TestNamespace}/bucket/{key}", UriKind.Relative));
 				HttpResponseMessage getResponse = await _httpClient.SendAsync(headRequest);
-				getResponse.EnsureSuccessStatusCode();
+				await getResponse.EnsureSuccessStatusCodeWithMessageAsync();
 			}
 
 			{
 				// verify that the exists check doesnt find any issue
 				HttpResponseMessage existsResponse = await _httpClient.GetAsync(new Uri($"api/v1/refs/{TestNamespace}/exists?names=bucket.{key}", UriKind.Relative));
-				existsResponse.EnsureSuccessStatusCode();
+				await existsResponse.EnsureSuccessStatusCodeWithMessageAsync();
 
 				ExistCheckMultipleRefsResponse? response = await existsResponse.Content.ReadFromJsonAsync<ExistCheckMultipleRefsResponse>();
 				Assert.IsNotNull(response);
@@ -1615,7 +1616,7 @@ namespace Jupiter.FunctionalTests.References
 			{
 				// the compact binary object still exists, so this returns a success (trying to resolve the attachment will fail)
 				HttpResponseMessage getResponse = await _httpClient.GetAsync(new Uri($"api/v1/refs/{TestNamespace}/bucket/{key}.uecb", UriKind.Relative));
-				getResponse.EnsureSuccessStatusCode();
+				await getResponse.EnsureSuccessStatusCodeWithMessageAsync();
 			}
 
 			{
@@ -1628,7 +1629,7 @@ namespace Jupiter.FunctionalTests.References
 			{
 				// verify that the exists check correctly returns a missing blob
 				HttpResponseMessage existsResponse = await _httpClient.GetAsync(new Uri($"api/v1/refs/{TestNamespace}/exists?names=bucket.{key}", UriKind.Relative));
-				existsResponse.EnsureSuccessStatusCode();
+				await existsResponse.EnsureSuccessStatusCodeWithMessageAsync();
 
 				ExistCheckMultipleRefsResponse? response = await existsResponse.Content.ReadFromJsonAsync<ExistCheckMultipleRefsResponse>();
 				Assert.IsNotNull(response);
@@ -1656,7 +1657,7 @@ namespace Jupiter.FunctionalTests.References
 				requestContent.Headers.ContentType = new MediaTypeHeaderValue(CustomMediaTypeNames.UnrealCompactBinary);
 
 				HttpResponseMessage result = await _httpClient!.PutAsync(new Uri($"api/v1/objects/{TestNamespace}/{cbAttachmentHash}", UriKind.Relative), requestContent);
-				result.EnsureSuccessStatusCode();
+				await result.EnsureSuccessStatusCodeWithMessageAsync();
 			}
 
 			{
@@ -1666,7 +1667,7 @@ namespace Jupiter.FunctionalTests.References
 				requestContent.Headers.Add(CommonHeaders.HashHeaderName, cbObjectHash.ToString());
 
 				HttpResponseMessage result = await _httpClient!.PutAsync(new Uri($"api/v1/refs/{TestNamespace}/bucket/{key}.uecb", UriKind.Relative), requestContent);
-				result.EnsureSuccessStatusCode();
+				await result.EnsureSuccessStatusCodeWithMessageAsync();
 
 				{
 					Assert.AreEqual(CustomMediaTypeNames.UnrealCompactBinary, result!.Content.Headers.ContentType!.MediaType);
@@ -1684,7 +1685,7 @@ namespace Jupiter.FunctionalTests.References
 			{
 				// verify we can fetch the blob properly
 				HttpResponseMessage getResponse = await _httpClient.GetAsync(new Uri($"api/v1/refs/{TestNamespace}/bucket/{key}.uecb", UriKind.Relative));
-				getResponse.EnsureSuccessStatusCode();
+				await getResponse.EnsureSuccessStatusCodeWithMessageAsync();
 				await using MemoryStream ms = new MemoryStream();
 				await getResponse.Content.CopyToAsync(ms);
 
@@ -1698,13 +1699,13 @@ namespace Jupiter.FunctionalTests.References
 				// verify that head checks find the object
 				using HttpRequestMessage headRequest = new HttpRequestMessage(HttpMethod.Head, new Uri($"api/v1/refs/{TestNamespace}/bucket/{key}", UriKind.Relative));
 				HttpResponseMessage getResponse = await _httpClient.SendAsync(headRequest);
-				getResponse.EnsureSuccessStatusCode();
+				await getResponse.EnsureSuccessStatusCodeWithMessageAsync();
 			}
 
 			{
 				// verify that the exists check doesnt find any issue
 				HttpResponseMessage existsResponse = await _httpClient.GetAsync(new Uri($"api/v1/refs/{TestNamespace}/exists?names=bucket.{key}", UriKind.Relative));
-				existsResponse.EnsureSuccessStatusCode();
+				await existsResponse.EnsureSuccessStatusCodeWithMessageAsync();
 
 				ExistCheckMultipleRefsResponse? response = await existsResponse.Content.ReadFromJsonAsync<ExistCheckMultipleRefsResponse>();
 				Assert.IsNotNull(response);
@@ -1719,7 +1720,7 @@ namespace Jupiter.FunctionalTests.References
 			{
 				// the compact binary object still exists, so this returns a success (trying to resolve the attachment will fail)
 				HttpResponseMessage getResponse = await _httpClient.GetAsync(new Uri($"api/v1/refs/{TestNamespace}/bucket/{key}.uecb", UriKind.Relative));
-				getResponse.EnsureSuccessStatusCode();
+				await getResponse.EnsureSuccessStatusCodeWithMessageAsync();
 			}
 
 			{
@@ -1732,7 +1733,7 @@ namespace Jupiter.FunctionalTests.References
 			{
 				// verify that the exists check correctly returns a missing blob
 				HttpResponseMessage existsResponse = await _httpClient.GetAsync(new Uri($"api/v1/refs/{TestNamespace}/exists?names=bucket.{key}", UriKind.Relative));
-				existsResponse.EnsureSuccessStatusCode();
+				await existsResponse.EnsureSuccessStatusCodeWithMessageAsync();
 
 				ExistCheckMultipleRefsResponse? response = await existsResponse.Content.ReadFromJsonAsync<ExistCheckMultipleRefsResponse>();
 				Assert.IsNotNull(response);
@@ -1755,7 +1756,7 @@ namespace Jupiter.FunctionalTests.References
 			requestContent.Headers.Add(CommonHeaders.HashHeaderName, blobHash.ToString());
 
 			HttpResponseMessage result = await _httpClient!.PutAsync(new Uri($"api/v1/refs/{TestNamespace}/bucket/{key}.uecb", UriKind.Relative), requestContent);
-			result.EnsureSuccessStatusCode();
+			await result.EnsureSuccessStatusCodeWithMessageAsync();
 
 			{
 				Assert.AreEqual(CustomMediaTypeNames.UnrealCompactBinary, result!.Content.Headers.ContentType!.MediaType);
@@ -1772,7 +1773,7 @@ namespace Jupiter.FunctionalTests.References
 			{
 				// verify we can fetch the blob properly
 				HttpResponseMessage getResponse = await _httpClient.GetAsync(new Uri($"api/v1/refs/{TestNamespace}/bucket/{key}.raw", UriKind.Relative));
-				getResponse.EnsureSuccessStatusCode();
+				await getResponse.EnsureSuccessStatusCodeWithMessageAsync();
 				await using MemoryStream ms = new MemoryStream();
 				await getResponse.Content.CopyToAsync(ms);
 
@@ -1786,13 +1787,13 @@ namespace Jupiter.FunctionalTests.References
 				// verify that head checks find the object
 				using HttpRequestMessage headRequest = new HttpRequestMessage(HttpMethod.Head, new Uri($"api/v1/refs/{TestNamespace}/bucket/{key}", UriKind.Relative));
 				HttpResponseMessage getResponse = await _httpClient.SendAsync(headRequest);
-				getResponse.EnsureSuccessStatusCode();
+				await getResponse.EnsureSuccessStatusCodeWithMessageAsync();
 			}
 
 			{
 				// verify that the exists check doesnt find any issue
 				HttpResponseMessage existsResponse = await _httpClient.GetAsync(new Uri($"api/v1/refs/{TestNamespace}/exists?names=bucket.{key}", UriKind.Relative));
-				existsResponse.EnsureSuccessStatusCode();
+				await existsResponse.EnsureSuccessStatusCodeWithMessageAsync();
 
 				ExistCheckMultipleRefsResponse? response = await existsResponse.Content.ReadFromJsonAsync<ExistCheckMultipleRefsResponse>();
 				Assert.IsNotNull(response);
@@ -1807,13 +1808,13 @@ namespace Jupiter.FunctionalTests.References
 			{
 				// the compact binary object still exists, so this returns a success (trying to resolve the attachment will fail)
 				HttpResponseMessage getResponse = await _httpClient.GetAsync(new Uri($"api/v1/refs/{TestNamespace}/bucket/{key}.uecb", UriKind.Relative));
-				getResponse.EnsureSuccessStatusCode();
+				await getResponse.EnsureSuccessStatusCodeWithMessageAsync();
 			}
 
 			{
 				// the compact binary object still exists, so this returns a success (trying to resolve the attachment will fail)
 				HttpResponseMessage getResponse = await _httpClient.GetAsync(new Uri($"api/v1/refs/{TestNamespace}/bucket/{key}.json", UriKind.Relative));
-				getResponse.EnsureSuccessStatusCode();
+				await getResponse.EnsureSuccessStatusCodeWithMessageAsync();
 			}
 
 			{
@@ -1837,7 +1838,7 @@ namespace Jupiter.FunctionalTests.References
 			{
 				// verify that the exists check correctly returns a missing blob
 				HttpResponseMessage existsResponse = await _httpClient.GetAsync(new Uri($"api/v1/refs/{TestNamespace}/exists?names=bucket.{key}", UriKind.Relative));
-				existsResponse.EnsureSuccessStatusCode();
+				await existsResponse.EnsureSuccessStatusCodeWithMessageAsync();
 
 				ExistCheckMultipleRefsResponse? response = await existsResponse.Content.ReadFromJsonAsync<ExistCheckMultipleRefsResponse>();
 				Assert.IsNotNull(response);
@@ -1864,7 +1865,7 @@ namespace Jupiter.FunctionalTests.References
 				RefId key = RefId.FromName("object0");
 
 				HttpResponseMessage result = await _httpClient!.PutAsync(new Uri($"api/v1/refs/{ns}/enumerationBucket/{key}", UriKind.Relative), requestContent);
-				result.EnsureSuccessStatusCode();
+				await result.EnsureSuccessStatusCodeWithMessageAsync();
 			}
 
 			{
@@ -1879,13 +1880,13 @@ namespace Jupiter.FunctionalTests.References
 				RefId key = RefId.FromName("object1");
 
 				HttpResponseMessage result = await _httpClient!.PutAsync(new Uri($"api/v1/refs/{ns}/enumerationBucket/{key}", UriKind.Relative), requestContent);
-				result.EnsureSuccessStatusCode();
+				await result.EnsureSuccessStatusCodeWithMessageAsync();
 			}
 
 			{
 				// verify we can fetch the enumeration properly
 				HttpResponseMessage response = await _httpClient!.GetAsync(new Uri($"api/v1/refs/{ns}/enumerationBucket", UriKind.Relative));
-				response.EnsureSuccessStatusCode();
+				await response.EnsureSuccessStatusCodeWithMessageAsync();
 				EnumerateBucketResponse? enumerateResponse = await response.Content.ReadFromJsonAsync<EnumerateBucketResponse>();
 
 				Assert.IsNotNull(enumerateResponse);
@@ -1895,7 +1896,7 @@ namespace Jupiter.FunctionalTests.References
 			{
 				// verify we can fetch the enumeration properly a second time (were it should be cached)
 				HttpResponseMessage response = await _httpClient!.GetAsync(new Uri($"api/v1/refs/{ns}/enumerationBucket", UriKind.Relative));
-				response.EnsureSuccessStatusCode();
+				await response.EnsureSuccessStatusCodeWithMessageAsync();
 				EnumerateBucketResponse? enumerateResponse = await response.Content.ReadFromJsonAsync<EnumerateBucketResponse>();
 
 				Assert.IsNotNull(enumerateResponse);
@@ -1918,19 +1919,30 @@ namespace Jupiter.FunctionalTests.References
 			// submit the object
 			{
 				HttpResponseMessage result = await _httpClient!.PutAsync(new Uri($"api/v1/refs/{TestNamespace}/bucket/{key}", UriKind.Relative), requestContent);
-				result.EnsureSuccessStatusCode();
+				await result.EnsureSuccessStatusCodeWithMessageAsync();
+			}
+
+			IReferencesStore refStore = _server!.Services.GetService<IReferencesStore>()!;
+			RefRecord refRecord = await refStore.GetAsync(TestNamespace, new BucketId("bucket"), key, IReferencesStore.FieldFlags.None, IReferencesStore.OperationFlags.None);
+			BlobId inlinedObjectId = refRecord.BlobIdentifier;
+
+			IBlobIndex index = _server!.Services.GetService<IBlobIndex>()!;
+			// verify that references are being tracked
+			{
+				List<BaseBlobReference> blobRefs = await index.GetBlobReferencesAsync(TestNamespace, inlinedObjectId).ToListAsync();
+				Assert.AreEqual(1, blobRefs.Count);
 			}
 
 			// verify it is present
 			{
 				HttpResponseMessage result = await _httpClient!.GetAsync(new Uri($"api/v1/refs/{TestNamespace}/bucket/{key}.raw", UriKind.Relative));
-				result.EnsureSuccessStatusCode();
+				await result.EnsureSuccessStatusCodeWithMessageAsync();
 			}
 
 			// delete the object
 			{
 				HttpResponseMessage result = await _httpClient!.DeleteAsync(new Uri($"api/v1/refs/{TestNamespace}/bucket/{key}", UriKind.Relative));
-				result.EnsureSuccessStatusCode();
+				await result.EnsureSuccessStatusCodeWithMessageAsync();
 			}
 
 			// ensure the object is not present anymore
@@ -1942,7 +1954,13 @@ namespace Jupiter.FunctionalTests.References
 			// delete the object again which doesn't exist anymore, but we do not return that in the api (as it causes us to need to do extra work for some backends)
 			{
 				HttpResponseMessage result = await _httpClient!.DeleteAsync(new Uri($"api/v1/refs/{TestNamespace}/bucket/{key}", UriKind.Relative));
-				result.EnsureSuccessStatusCode();
+				await result.EnsureSuccessStatusCodeWithMessageAsync();
+			}
+
+			// verify that the reference tracking have been cleaned up
+			{
+				List<BaseBlobReference> blobRefs = await index.GetBlobReferencesAsync(TestNamespace, inlinedObjectId).ToListAsync();
+				Assert.AreEqual(0, blobRefs.Count);
 			}
 		}
 
@@ -1964,36 +1982,36 @@ namespace Jupiter.FunctionalTests.References
 			// submit the object into multiple buckets
 			{
 				HttpResponseMessage result = await _httpClient!.PutAsync(new Uri($"api/v1/refs/{TestNamespace}/{BucketToDelete}/{key}", UriKind.Relative), requestContent);
-				result.EnsureSuccessStatusCode();
+				await result.EnsureSuccessStatusCodeWithMessageAsync();
 			}
 
 			{
 				HttpResponseMessage result = await _httpClient!.PutAsync(new Uri($"api/v1/refs/{TestNamespace}/bucket/{key}", UriKind.Relative), requestContent);
-				result.EnsureSuccessStatusCode();
+				await result.EnsureSuccessStatusCodeWithMessageAsync();
 			}
 
 			// verify it is present
 			{
 				HttpResponseMessage result = await _httpClient!.GetAsync(new Uri($"api/v1/refs/{TestNamespace}/bucket/{key}.raw", UriKind.Relative));
-				result.EnsureSuccessStatusCode();
+				await result.EnsureSuccessStatusCodeWithMessageAsync();
 			}
 
 			// verify it is present
 			{
 				HttpResponseMessage result = await _httpClient!.GetAsync(new Uri($"api/v1/refs/{TestNamespace}/{BucketToDelete}/{key}.raw", UriKind.Relative));
-				result.EnsureSuccessStatusCode();
+				await result.EnsureSuccessStatusCodeWithMessageAsync();
 			}
 
 			// delete the bucket
 			{
 				HttpResponseMessage result = await _httpClient!.DeleteAsync(new Uri($"api/v1/refs/{TestNamespace}/{BucketToDelete}", UriKind.Relative));
-				result.EnsureSuccessStatusCode();
+				await result.EnsureSuccessStatusCodeWithMessageAsync();
 			}
 
 			// ensure the object is present in not deleted bucket
 			{
 				HttpResponseMessage result = await _httpClient!.GetAsync(new Uri($"api/v1/refs/{TestNamespace}/bucket/{key}.raw", UriKind.Relative));
-				result.EnsureSuccessStatusCode();
+				await result.EnsureSuccessStatusCodeWithMessageAsync();
 			}
 
 			// ensure the object is not present anymore
@@ -2018,36 +2036,36 @@ namespace Jupiter.FunctionalTests.References
 			// submit the object into multiple namespaces
 			{
 				HttpResponseMessage result = await _httpClient!.PutAsync(new Uri($"api/v1/refs/{TestNamespace}/bucket/{key}", UriKind.Relative), requestContent);
-				result.EnsureSuccessStatusCode();
+				await result.EnsureSuccessStatusCodeWithMessageAsync();
 			}
 
 			{
 				HttpResponseMessage result = await _httpClient!.PutAsync(new Uri($"api/v1/refs/{NamespaceToBeDeleted}/bucket/{key}", UriKind.Relative), requestContent);
-				result.EnsureSuccessStatusCode();
+				await result.EnsureSuccessStatusCodeWithMessageAsync();
 			}
 
 			// verify it is present
 			{
 				HttpResponseMessage result = await _httpClient!.GetAsync(new Uri($"api/v1/refs/{TestNamespace}/bucket/{key}.raw", UriKind.Relative));
-				result.EnsureSuccessStatusCode();
+				await result.EnsureSuccessStatusCodeWithMessageAsync();
 			}
 
 			// verify it is present
 			{
 				HttpResponseMessage result = await _httpClient!.GetAsync(new Uri($"api/v1/refs/{NamespaceToBeDeleted}/bucket/{key}.raw", UriKind.Relative));
-				result.EnsureSuccessStatusCode();
+				await result.EnsureSuccessStatusCodeWithMessageAsync();
 			}
 
 			// delete the namespace
 			{
 				HttpResponseMessage result = await _httpClient!.DeleteAsync(new Uri($"api/v1/refs/{NamespaceToBeDeleted}", UriKind.Relative));
-				result.EnsureSuccessStatusCode();
+				await result.EnsureSuccessStatusCodeWithMessageAsync();
 			}
 
 			// ensure the object is present in not deleted namespace
 			{
 				HttpResponseMessage result = await _httpClient!.GetAsync(new Uri($"api/v1/refs/{TestNamespace}/bucket/{key}.raw", UriKind.Relative));
-				result.EnsureSuccessStatusCode();
+				await result.EnsureSuccessStatusCodeWithMessageAsync();
 			}
 
 			// ensure the object is not present anymore
@@ -2059,7 +2077,7 @@ namespace Jupiter.FunctionalTests.References
 			// make sure the namespace is not considered a valid namespace anymore
 			{
 				HttpResponseMessage result = await _httpClient!.GetAsync(new Uri($"api/v1/refs", UriKind.Relative));
-				result.EnsureSuccessStatusCode();
+				await result.EnsureSuccessStatusCodeWithMessageAsync();
 				Assert.AreEqual(result!.Content.Headers.ContentType!.MediaType, MediaTypeNames.Application.Json);
 				GetNamespacesResponse? response = await result.Content.ReadFromJsonAsync<GetNamespacesResponse>();
 				Assert.IsNotNull(response);
@@ -2082,12 +2100,12 @@ namespace Jupiter.FunctionalTests.References
 			// submit a object to make sure a namespace is created
 			{
 				HttpResponseMessage result = await _httpClient!.PutAsync(new Uri($"api/v1/refs/{TestNamespace}/bucket/{key}", UriKind.Relative), requestContent);
-				result.EnsureSuccessStatusCode();
+				await result.EnsureSuccessStatusCodeWithMessageAsync();
 			}
 
 			{
 				HttpResponseMessage result = await _httpClient!.GetAsync(new Uri($"api/v1/refs", UriKind.Relative));
-				result.EnsureSuccessStatusCode();
+				await result.EnsureSuccessStatusCodeWithMessageAsync();
 				Assert.AreEqual(result!.Content.Headers.ContentType!.MediaType, MediaTypeNames.Application.Json);
 				GetNamespacesResponse? response = await result.Content.ReadFromJsonAsync<GetNamespacesResponse>();
 				Assert.IsNotNull(response);
@@ -2159,7 +2177,7 @@ namespace Jupiter.FunctionalTests.References
 				requestContent.Headers.ContentType = new MediaTypeHeaderValue(CustomMediaTypeNames.UnrealCompactBinary);
 
 				HttpResponseMessage result = await _httpClient!.PostAsync(new Uri($"api/v1/refs/{TestNamespace}", UriKind.Relative), requestContent);
-				result.EnsureSuccessStatusCode();
+				await result.EnsureSuccessStatusCodeWithMessageAsync();
 
 				await using MemoryStream ms = new MemoryStream();
 				await result.Content.CopyToAsync(ms);
@@ -2199,7 +2217,7 @@ namespace Jupiter.FunctionalTests.References
 				requestContent.Headers.Add(CommonHeaders.HashHeaderName, blobHash.ToString());
 
 				HttpResponseMessage result = await _httpClient!.PutAsync(new Uri($"api/v1/refs/{TestNamespace}/{bucket}/{newBlobObjectKey}.uecb", UriKind.Relative), requestContent);
-				result.EnsureSuccessStatusCode();
+				await result.EnsureSuccessStatusCodeWithMessageAsync();
 				byte[] content = await result.Content.ReadAsByteArrayAsync();
 				PutObjectResponse? response = CbSerializer.Deserialize<PutObjectResponse?>(content);
 				Assert.IsNotNull(response);
@@ -2218,7 +2236,7 @@ namespace Jupiter.FunctionalTests.References
 				requestContent.Headers.Add(CommonHeaders.HashHeaderName, blobHash.ToString());
 
 				HttpResponseMessage result = await _httpClient!.PutAsync(new Uri($"api/v1/blobs/{TestNamespace}/{blobHash}", UriKind.Relative), requestContent);
-				result.EnsureSuccessStatusCode();
+				await result.EnsureSuccessStatusCodeWithMessageAsync();
 			}
 
 			byte[] blobContentsMissing = Encoding.ASCII.GetBytes("This contents will not be submitted");
@@ -2233,7 +2251,7 @@ namespace Jupiter.FunctionalTests.References
 				requestContent.Headers.Add(CommonHeaders.HashHeaderName, blobHash.ToString());
 
 				HttpResponseMessage result = await _httpClient!.PutAsync(new Uri($"api/v1/blobs/{TestNamespace}/{blobHash}", UriKind.Relative), requestContent);
-				result.EnsureSuccessStatusCode();
+				await result.EnsureSuccessStatusCodeWithMessageAsync();
 			}
 
 			{
@@ -2245,9 +2263,9 @@ namespace Jupiter.FunctionalTests.References
 				requestContent.Headers.Add(CommonHeaders.HashHeaderName, blobHash.ToString());
 
 				HttpResponseMessage result = await _httpClient!.PutAsync(new Uri($"api/v1/refs/{TestNamespace}/{bucket}/{newReferenceObjectKey}.uecb", UriKind.Relative), requestContent);
-				result.EnsureSuccessStatusCode();
+				await result.EnsureSuccessStatusCodeWithMessageAsync();
 
-				result.EnsureSuccessStatusCode();
+				await result.EnsureSuccessStatusCodeWithMessageAsync();
 				byte[] content = await result.Content.ReadAsByteArrayAsync();
 				PutObjectResponse response = CbSerializer.Deserialize<PutObjectResponse>(content);
 				Assert.IsTrue(response.Needs.Length == 0);
@@ -2300,7 +2318,7 @@ namespace Jupiter.FunctionalTests.References
 				requestContent.Headers.ContentType = new MediaTypeHeaderValue(CustomMediaTypeNames.UnrealCompactBinary);
 
 				HttpResponseMessage result = await _httpClient!.PostAsync(new Uri($"api/v1/refs/{TestNamespace}", UriKind.Relative), requestContent);
-				result.EnsureSuccessStatusCode();
+				await result.EnsureSuccessStatusCodeWithMessageAsync();
 
 				await using MemoryStream ms = new MemoryStream();
 				await result.Content.CopyToAsync(ms);
@@ -2343,7 +2361,7 @@ namespace Jupiter.FunctionalTests.References
 				requestContent.Headers.Add(CommonHeaders.HashHeaderName, blobHash.ToString());
 
 				HttpResponseMessage result = await _httpClient!.PutAsync(new Uri($"api/v1/refs/{TestNamespace}/{bucket}/{newBlobObjectKey}.uecb", UriKind.Relative), requestContent);
-				result.EnsureSuccessStatusCode();
+				await result.EnsureSuccessStatusCodeWithMessageAsync();
 				byte[] content = await result.Content.ReadAsByteArrayAsync();
 				PutObjectResponse? response = CbSerializer.Deserialize<PutObjectResponse?>(content);
 				Assert.IsNotNull(response);
@@ -2362,7 +2380,7 @@ namespace Jupiter.FunctionalTests.References
 				requestContent.Headers.Add(CommonHeaders.HashHeaderName, blobHash.ToString());
 
 				HttpResponseMessage result = await _httpClient!.PutAsync(new Uri($"api/v1/blobs/{TestNamespace}/{blobHash}", UriKind.Relative), requestContent);
-				result.EnsureSuccessStatusCode();
+				await result.EnsureSuccessStatusCodeWithMessageAsync();
 			}
 
 			{
@@ -2374,7 +2392,7 @@ namespace Jupiter.FunctionalTests.References
 				requestContent.Headers.Add(CommonHeaders.HashHeaderName, blobHash.ToString());
 
 				HttpResponseMessage result = await _httpClient!.PutAsync(new Uri($"api/v1/refs/{TestNamespace}/{bucket}/{newReferenceObjectKey}.uecb", UriKind.Relative), requestContent);
-				result.EnsureSuccessStatusCode();
+				await result.EnsureSuccessStatusCodeWithMessageAsync();
 				byte[] content = await result.Content.ReadAsByteArrayAsync();
 				PutObjectResponse response = CbSerializer.Deserialize<PutObjectResponse>(content);
 				Assert.IsTrue(response.Needs.Length == 0);
@@ -2417,7 +2435,7 @@ namespace Jupiter.FunctionalTests.References
 				requestContent.Headers.ContentType = new MediaTypeHeaderValue(CustomMediaTypeNames.UnrealCompactBinary);
 
 				HttpResponseMessage result = await _httpClient!.PostAsync(new Uri($"api/v1/refs/{TestNamespace}", UriKind.Relative), requestContent);
-				result.EnsureSuccessStatusCode();
+				await result.EnsureSuccessStatusCodeWithMessageAsync();
 
 				await using MemoryStream ms = new MemoryStream();
 				await result.Content.CopyToAsync(ms);
@@ -2492,7 +2510,7 @@ namespace Jupiter.FunctionalTests.References
 				requestContent.Headers.ContentType = new MediaTypeHeaderValue(CustomMediaTypeNames.UnrealCompactBinary);
 
 				HttpResponseMessage result = await _httpClient!.PostAsync(new Uri($"api/v1/refs/{TestNamespace}", UriKind.Relative), requestContent);
-				result.EnsureSuccessStatusCode();
+				await result.EnsureSuccessStatusCodeWithMessageAsync();
 
 				await using MemoryStream ms = new MemoryStream();
 				await result.Content.CopyToAsync(ms);
@@ -2537,7 +2555,7 @@ namespace Jupiter.FunctionalTests.References
 				requestContent.Headers.Add(CommonHeaders.HashHeaderName, blobHash.ToString());
 
 				HttpResponseMessage result = await _httpClient!.PutAsync(new Uri($"api/v1/refs/{TestNamespace}/{bucket}/{getObjectKey}.uecb", UriKind.Relative), requestContent);
-				result.EnsureSuccessStatusCode();
+				await result.EnsureSuccessStatusCodeWithMessageAsync();
 				byte[] content = await result.Content.ReadAsByteArrayAsync();
 				PutObjectResponse? response = CbSerializer.Deserialize<PutObjectResponse?>(content);
 				Assert.IsNotNull(response);
@@ -2602,7 +2620,7 @@ namespace Jupiter.FunctionalTests.References
 				requestContent.Headers.ContentType = new MediaTypeHeaderValue(CustomMediaTypeNames.UnrealCompactBinary);
 
 				HttpResponseMessage result = await _httpClient!.PostAsync(new Uri($"api/v1/refs/{TestNamespace}", UriKind.Relative), requestContent);
-				result.EnsureSuccessStatusCode();
+				await result.EnsureSuccessStatusCodeWithMessageAsync();
 
 				await using MemoryStream ms = new MemoryStream();
 				await result.Content.CopyToAsync(ms);

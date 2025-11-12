@@ -5,7 +5,7 @@
 #include "Item/MetaHumanGroomPipeline.h"
 #include "Item/MetaHumanSkeletalMeshPipeline.h"
 #include "Item/MetaHumanOutfitPipeline.h"
-#include "MetaHumanCharacter.h"
+#include "MetaHumanCharacterGeneratedAssets.h"
 #include "MetaHumanCollectionPipeline.h"
 
 #include "ChaosOutfitAsset/OutfitAsset.h"
@@ -20,24 +20,6 @@ class AActor;
 class ITargetPlatform;
 class UMetaHumanCharacterInstance;
 class UMetaHumanCharacterPalette;
-
-USTRUCT(BlueprintType)
-struct FMetaHumanMeshPartOutput
-{
-	GENERATED_BODY()
-
-public:
-	UPROPERTY(VisibleAnywhere, BlueprintReadWrite, Category = "Build")
-	TObjectPtr<class USkeletalMesh> Mesh;
-
-	// TODO: For now these additional materials are not used.
-	// They're here as an example of additional data that may go alongside a mesh.
-	UPROPERTY(VisibleAnywhere, BlueprintReadWrite, Category = "Build")
-	TArray<TObjectPtr<class UMaterialInterface>> OverrideMaterials;
-	
-	UPROPERTY(VisibleAnywhere, BlueprintReadWrite, Category = "Build")
-	TArray<TObjectPtr<class UMaterialInterface>> BakedMaterials;
-};
 
 USTRUCT()
 struct FMetaHumanCharacterPartOutput
@@ -122,4 +104,21 @@ private:
 	/** Default item pipeline per asset type. Used if wardrobe item doesn't have a pipeline specified */
 	UPROPERTY(EditAnywhere, Category = "Pipeline")
 	TMap<TSoftClassPtr<UObject>, TSubclassOf<UMetaHumanItemPipeline>> DefaultAssetPipelines;
+};
+
+/**
+ * Pipeline functionality extender.
+ * Extenders can e.g. be registered from external plugins, modifying the blueprint after the base pipeline
+ * depending on if the plugin is enabled or not.
+ */
+class IMetaHumanCharacterPipelineExtender : public IModularFeature
+{
+public:
+	virtual ~IMetaHumanCharacterPipelineExtender() = default;
+	static inline const FName FeatureName = TEXT("MetaHumanCharacterPipelineExtender");
+
+	virtual TSubclassOf<AActor> GetOverwriteBlueprint(EMetaHumanQualityLevel QualityLevel, FName AnimationSystemName) const { return {}; }
+
+	/** Additional modifications called after the base pipeline blueprint modification. */
+	virtual void ModifyBlueprint(TNotNull<UBlueprint*> InBlueprint) {}
 };

@@ -47,7 +47,7 @@ void UChooserTable::PostLoad()
 	CachedPreviousOutputObjectType = OutputObjectType;
 	CachedPreviousResultType = ResultType;
 
-	if (Version != 1)
+	if (Version < 1)
 	{
 		if (ParentTable)
 		{
@@ -63,20 +63,28 @@ void UChooserTable::PostLoad()
 			}
 		}
 
-		if(RootChooser == nullptr && NestedChoosers.IsEmpty())
+		if(RootChooser == nullptr && NestedObjects.IsEmpty())
 		{
-			// data upgrade for root tables: add elements to NestedTables list
+			// data upgrade for root tables: add elements to NestedObjects list
 			TArray<UObject*> ChildObjects;
 			GetObjectsWithOuter(GetPackage(), ChildObjects, true);
 			for(UObject* ChildObject : ChildObjects)
 			{
 				if(UChooserTable* Chooser = Cast<UChooserTable>(ChildObject))
 				{
-					NestedChoosers.Add(Chooser);
+					NestedObjects.Add(Chooser);
 				}
 			}
 		}
-		Version = 1;
+		Version = 2;
+	}
+	if (Version < 2)
+	{
+		for(UChooserTable* NestedChooser : NestedChoosers)
+		{
+			NestedObjects.Add(NestedChooser);
+		}
+		Version = 2;
 	}
 #endif
 
@@ -458,12 +466,48 @@ FObjectChooserBase::EIteratorStatus UChooserTable::EvaluateChooser(FChooserEvalu
 			Indices1.Push({i, 0});
 		}
 	}
-	FChooserIndexArray* IndicesOut = &Indices1;
-	FChooserIndexArray* IndicesIn = &Indices2;
 
+	// calculating the necessary scratch area size and allocating it on the stack
+	static constexpr int32 ScratchAreaAlignment = 16;
+	int32 TotalScratchAreaSize = 0;
 	for (const FInstancedStruct& ColumnData : Chooser->ColumnsStructs)
 	{
 		const FChooserColumnBase& Column = ColumnData.Get<FChooserColumnBase>();
+		TotalScratchAreaSize += Align(Column.GetScratchAreaSize(), ScratchAreaAlignment);
+	}
+	TArrayView<uint8> ScratchArea((uint8*)FMemory_Alloca_Aligned(TotalScratchAreaSize * sizeof(uint8), ScratchAreaAlignment), TotalScratchAreaSize);
+	auto DeinitializeScratchAreas = [Chooser, ScratchArea, TotalScratchAreaSize]()
+		{
+			if (TotalScratchAreaSize > 0)
+			{
+				// deinitializing all the ScratchArea(s)
+				int32 ScratchAreaStart = 0;
+				for (const FInstancedStruct& ColumnData : Chooser->ColumnsStructs)
+				{
+					const FChooserColumnBase& Column = ColumnData.Get<FChooserColumnBase>();
+					const int32 ColumnScratchAreaSize = Column.GetScratchAreaSize();
+
+					// @todo: maybe initialize ScratchArea only for column that has filters and are not bDisabled
+					TArrayView<uint8> ColumnScratchArea = ScratchArea.Slice(ScratchAreaStart, ColumnScratchAreaSize);
+					Column.DeinitializeScratchArea(ColumnScratchArea);
+					ScratchAreaStart += Align(ColumnScratchAreaSize, ScratchAreaAlignment);
+				}
+			}
+		};
+
+	FChooserIndexArray* IndicesOut = &Indices1;
+	FChooserIndexArray* IndicesIn = &Indices2;
+
+	int32 ScratchAreaStart = 0;
+	for (const FInstancedStruct& ColumnData : Chooser->ColumnsStructs)
+	{
+		const FChooserColumnBase& Column = ColumnData.Get<FChooserColumnBase>();
+		const int32 ColumnScratchAreaSize = Column.GetScratchAreaSize();
+
+		// @todo: maybe initialize ScratchArea only for column that has filters and are not bDisabled
+		TArrayView<uint8> ColumnScratchArea = ScratchArea.Slice(ScratchAreaStart, ColumnScratchAreaSize);
+		Column.InitializeScratchArea(ColumnScratchArea);
+		ScratchAreaStart += Align(ColumnScratchAreaSize, ScratchAreaAlignment);
 
 #if WITH_EDITORONLY_DATA
 		if (Column.bDisabled)
@@ -476,7 +520,7 @@ FObjectChooserBase::EIteratorStatus UChooserTable::EvaluateChooser(FChooserEvalu
 		{
 			Swap(IndicesIn, IndicesOut);
 			IndicesOut->SetNum(0);
-			Column.Filter(Context, *IndicesIn, *IndicesOut);
+			Column.Filter(Context, *IndicesIn, *IndicesOut, ColumnScratchArea);
 			
 			if (IndicesIn->HasCosts() || Column.HasCosts())
 			{
@@ -484,6 +528,7 @@ FObjectChooserBase::EIteratorStatus UChooserTable::EvaluateChooser(FChooserEvalu
 			}
 		}
 	}
+	check(ScratchAreaStart == TotalScratchAreaSize);
 
 	//	No need to score with only one valid option
 	if (IndicesOut->Num() > 1 && IndicesOut->HasCosts())
@@ -504,9 +549,15 @@ FObjectChooserBase::EIteratorStatus UChooserTable::EvaluateChooser(FChooserEvalu
 			{
 				bSetOutputs = true;
 				// trigger all output columns
+			
+				ScratchAreaStart = 0;
 				for (const FInstancedStruct& ColumnData : Chooser->ColumnsStructs)
 				{
 					const FChooserColumnBase& Column = ColumnData.Get<FChooserColumnBase>();
+					const int32 ColumnScratchAreaSize = Column.GetScratchAreaSize();
+
+					TArrayView<uint8> ColumnScratchArea = ScratchArea.Slice(ScratchAreaStart, ColumnScratchAreaSize);
+					ScratchAreaStart += Align(ColumnScratchAreaSize, ScratchAreaAlignment);
 
 					#if WITH_EDITORONLY_DATA
 					if (Column.bDisabled)
@@ -515,8 +566,10 @@ FObjectChooserBase::EIteratorStatus UChooserTable::EvaluateChooser(FChooserEvalu
 					}
 					#endif
 					
-					Column.SetOutputs(Context, SelectedIndexData.Index);
+					Column.SetOutputs(Context, SelectedIndexData.Index, ColumnScratchArea);
 				}
+				check(ScratchAreaStart == TotalScratchAreaSize);
+
 				#if WITH_EDITOR
 				if (Context.DebuggingInfo.bCurrentDebugTarget)
 				{
@@ -527,6 +580,7 @@ FObjectChooserBase::EIteratorStatus UChooserTable::EvaluateChooser(FChooserEvalu
 			}
 			if (Status == FObjectChooserBase::EIteratorStatus::Stop)
 			{
+				DeinitializeScratchAreas();
 				return FObjectChooserBase::EIteratorStatus::Stop;
 			}
 		}
@@ -552,23 +606,39 @@ FObjectChooserBase::EIteratorStatus UChooserTable::EvaluateChooser(FChooserEvalu
 			{
 				bSetOutputs = true;
 				// trigger all output columns to set their default output value
+				ScratchAreaStart = 0;
 				for (const FInstancedStruct& ColumnData : Chooser->ColumnsStructs)
 				{
 					const FChooserColumnBase& Column = ColumnData.Get<FChooserColumnBase>();
-					Column.SetOutputs(Context, ChooserColumn_SpecialIndex_Fallback);
+					const int32 ColumnScratchAreaSize = Column.GetScratchAreaSize();
+
+					TArrayView<uint8> ColumnScratchArea = ScratchArea.Slice(ScratchAreaStart, ColumnScratchAreaSize);
+					ScratchAreaStart += Align(ColumnScratchAreaSize, ScratchAreaAlignment);
+					Column.SetOutputs(Context, ChooserColumn_SpecialIndex_Fallback, ColumnScratchArea);
 				}
+				check(ScratchAreaStart == TotalScratchAreaSize);
 			}
 			if (Status == FObjectChooserBase::EIteratorStatus::Stop)
 			{
+				DeinitializeScratchAreas();
 				return FObjectChooserBase::EIteratorStatus::Stop;
 			}
 		}
 	}
+
+	DeinitializeScratchAreas();
+
 	// If this is a nested chooser make sure the parent also sets the output values from the row that contained this chooser
 	return bSetOutputs ? FObjectChooserBase::EIteratorStatus::ContinueWithOutputs : FObjectChooserBase::EIteratorStatus::Continue;
 }
 
 FObjectChooserBase::EIteratorStatus UChooserTable::IterateChooser(const UChooserTable* Chooser, FObjectChooserBase::FObjectChooserIteratorCallback Callback)
+{
+	FChooserEvaluationContext Context;
+	return IterateChooser(Context, Chooser, Callback);
+}
+
+FObjectChooserBase::EIteratorStatus UChooserTable::IterateChooser(FChooserEvaluationContext& Context, const UChooserTable* Chooser, FObjectChooserBase::FObjectChooserIteratorCallback Callback)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(IterateChooser);
 
@@ -604,7 +674,22 @@ FObjectChooserBase::EIteratorStatus UChooserTable::IterateChooser(const UChooser
 		if (ResultsArray->IsValidIndex(SelectedIndexData.Index))
 		{
 			const FObjectChooserBase& SelectedResult = (*ResultsArray)[SelectedIndexData.Index].Get<FObjectChooserBase>();
-			FObjectChooserBase::EIteratorStatus Status = SelectedResult.IterateObjects(Callback);
+
+			for (const FInstancedStruct& ColumnData : Chooser->ColumnsStructs)
+			{
+				const FChooserColumnBase& Column = ColumnData.Get<FChooserColumnBase>();
+
+				#if WITH_EDITORONLY_DATA
+				if (Column.bDisabled)
+				{
+					continue;
+				}
+				#endif
+				
+				Column.SetOutputs(Context, SelectedIndexData.Index);
+			}
+
+			FObjectChooserBase::EIteratorStatus Status = SelectedResult.IterateObjects(Context, Callback);
 			if (Status == FObjectChooserBase::EIteratorStatus::Stop)
 			{
 				return FObjectChooserBase::EIteratorStatus::Stop;
@@ -615,7 +700,13 @@ FObjectChooserBase::EIteratorStatus UChooserTable::IterateChooser(const UChooser
 	if (Chooser->FallbackResult.IsValid())
 	{
 		const FObjectChooserBase& SelectedResult = Chooser->FallbackResult.Get<FObjectChooserBase>();
-		return SelectedResult.IterateObjects(Callback);
+		for (const FInstancedStruct& ColumnData : Chooser->ColumnsStructs)
+		{
+			const FChooserColumnBase& Column = ColumnData.Get<FChooserColumnBase>();
+			Column.SetOutputs(Context, ChooserColumn_SpecialIndex_Fallback);
+		}
+
+		return SelectedResult.IterateObjects(Context, Callback);
 	}
 
 	return FObjectChooserBase::EIteratorStatus::Continue;
@@ -653,9 +744,9 @@ FObjectChooserBase::EIteratorStatus FEvaluateChooser::ChooseMulti(FChooserEvalua
 	return UChooserTable::EvaluateChooser(Context, Chooser, Callback);
 }
 
-FObjectChooserBase::EIteratorStatus FEvaluateChooser::IterateObjects(FObjectChooserIteratorCallback Callback) const
+FObjectChooserBase::EIteratorStatus FEvaluateChooser::IterateObjects(FChooserEvaluationContext& Context, FObjectChooserIteratorCallback Callback) const
 {
-	return UChooserTable::IterateChooser(Chooser, Callback);
+	return UChooserTable::IterateChooser(Context, Chooser, Callback);
 }
 
 void FEvaluateChooser::GetDebugName(FString& OutDebugName) const
@@ -702,9 +793,9 @@ FObjectChooserBase::EIteratorStatus FNestedChooser::ChooseMulti(FChooserEvaluati
 	return UChooserTable::EvaluateChooser(Context, Chooser, Callback);
 }
 
-FObjectChooserBase::EIteratorStatus FNestedChooser::IterateObjects(FObjectChooserIteratorCallback Callback) const
+FObjectChooserBase::EIteratorStatus FNestedChooser::IterateObjects(FChooserEvaluationContext& Context, FObjectChooserIteratorCallback Callback) const
 {
-	return UChooserTable::IterateChooser(Chooser, Callback);
+	return UChooserTable::IterateChooser(Context, Chooser, Callback);
 }
 
 void FNestedChooser::GetDebugName(FString& OutDebugName) const
@@ -731,17 +822,22 @@ static FAutoConsoleCommand CCmdTestCookChoosers(
 
 void UChooserTable::AddNestedChooser(UChooserTable* Chooser)
 {
-	FName NewChooserName = Chooser->GetFName();
-	FString NewChooserPlainName = NewChooserName.GetPlainNameString();
+	AddNestedObject(Chooser);
+}
+
+void UChooserTable::AddNestedObject(UObject* Object)
+{
+	FName NewObjectName = Object->GetFName();
+	FString NewChooserPlainName = NewObjectName.GetPlainNameString();
 	bool bNameConflict = false;
-	int MaxNumber = NewChooserName.GetNumber();
-	for(UChooserTable* NestedChooserIterator : NestedChoosers)
+	int MaxNumber = NewObjectName.GetNumber();
+	for(UObject* NestedObjectIterator : NestedObjects)
 	{
-		FName NestedChooserName = NestedChooserIterator->GetFName();
-		if (NestedChooserName.GetPlainNameString() == NewChooserPlainName)
+		FName NestedObjectName = NestedObjectIterator->GetFName();
+		if (NestedObjectName.GetPlainNameString() == NewChooserPlainName)
 		{
-			MaxNumber = FMath::Max(MaxNumber, NestedChooserName.GetNumber());
-			if(NestedChooserName.GetNumber() == NewChooserName.GetNumber())
+			MaxNumber = FMath::Max(MaxNumber, NestedObjectName.GetNumber());
+			if(NestedObjectName.GetNumber() == NewObjectName.GetNumber())
 			{
 				bNameConflict = true;
 			}
@@ -749,18 +845,23 @@ void UChooserTable::AddNestedChooser(UChooserTable* Chooser)
 	}
 	if (bNameConflict)
 	{
-		NewChooserName.SetNumber(MaxNumber + 1);
-		Chooser->Rename(*NewChooserName.ToString());
+		NewObjectName.SetNumber(MaxNumber + 1);
+		Object->Rename(*NewObjectName.ToString());
 	}
 	
-	NestedChoosers.Add(Chooser);
-	NestedChoosersChanged.Broadcast();
+	NestedObjects.Add(Object);
+	NestedObjectsChanged.Broadcast();
 }
 
 void UChooserTable::RemoveNestedChooser(UChooserTable* Chooser)
 {
-	NestedChoosers.Remove(Chooser);
-	NestedChoosersChanged.Broadcast();
+	RemoveNestedObject(Chooser);
+}
+
+void UChooserTable::RemoveNestedObject(UObject* Object)
+{
+	NestedObjects.Remove(Object);
+	NestedObjectsChanged.Broadcast();
 }
 
 #endif

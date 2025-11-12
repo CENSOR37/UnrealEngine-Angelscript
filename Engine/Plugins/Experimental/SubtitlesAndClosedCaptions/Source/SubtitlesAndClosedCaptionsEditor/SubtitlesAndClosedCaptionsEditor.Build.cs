@@ -13,8 +13,11 @@ namespace UnrealBuildTool.Rules
 				new string[]
 				{
 					"AssetTools",
+					"Blutility",
 					"LevelSequence",
 					"MovieScene",
+					"MovieSceneTools",
+					"Overlay",
 					"Sequencer",
 					"SequencerCore",
 					"Slate",

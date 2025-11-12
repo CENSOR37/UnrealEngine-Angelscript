@@ -1,6 +1,8 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
+using System.Diagnostics.CodeAnalysis;
 using EpicGames.Core;
+using EpicGames.UHT.Utils;
 
 namespace EpicGames.UHT.Types
 {
@@ -24,6 +26,13 @@ namespace EpicGames.UHT.Types
 			ValueProperty = value;
 			PropertyCaps = (PropertyCaps & ~(UhtPropertyCaps.CanBeInstanced | UhtPropertyCaps.CanHaveConfig)) |
 				(ValueProperty.PropertyCaps & (UhtPropertyCaps.CanBeInstanced | UhtPropertyCaps.CanHaveConfig));
+		}
+
+		/// <inheritdoc/>
+		public override void CollectReferencesInternal(IUhtReferenceCollector collector, bool addForwardDeclarations, bool isTemplateProperty)
+		{
+			base.CollectReferencesInternal(collector, addForwardDeclarations, isTemplateProperty);
+			ValueProperty.CollectReferencesInternal(collector, addForwardDeclarations, true);
 		}
 
 		/// <inheritdoc/>
@@ -81,9 +90,9 @@ namespace EpicGames.UHT.Types
 		}
 
 		///<inheritdoc/>
-		public override bool ContainsEditorOnlyProperties()
+		public override bool IsAllowedInOptionalClass([NotNullWhen(false)] out string? propPath)
 		{
-			return ValueProperty.ContainsEditorOnlyProperties();
+			return ValueProperty.IsAllowedInOptionalClass(out propPath);
 		}
 	}
 }

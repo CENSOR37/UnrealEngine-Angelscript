@@ -20,18 +20,19 @@ class UPoseSearchFeatureChannel_Position;
 namespace UE::PoseSearch
 {
 	
+typedef TSet<const UObject*, DefaultKeyFuncs<const UObject*>, TInlineSetAllocator<8, TMemStackSetAllocator<>>> FStackAssetSet;
 
 // Utils functions
-const FTransform& GetContextTransform(const UObject* AnimContext);
-const USkeleton* GetContextSkeleton(const UObject* AnimContext);
-const USkeleton* GetContextSkeleton(FChooserEvaluationContext& AnimContext);
-const AActor* GetContextOwningActor(const UObject* AnimContext);
-FVector GetContextLocation(const UObject* AnimContext);
+const FTransform& GetContextTransform(const UObject* AnimContext, bool bCheckIsInGameThread = true);
+const USkeleton* GetContextSkeleton(const UObject* AnimContext, bool bCheckIsInGameThread = true);
+const USkeleton* GetContextSkeleton(FChooserEvaluationContext& AnimContext, bool bCheckIsInGameThread = true);
+const AActor* GetContextOwningActor(const UObject* AnimContext, bool bCheckIsInGameThread = true);
+FVector GetContextLocation(const UObject* AnimContext, bool bCheckIsInGameThread = true);
 
 // Experimental, this feature might be removed without warning, not for production use
-const USkeletalMeshComponent* GetContextSkeletalMeshComponent(const UObject* AnimContext);
+const USkeletalMeshComponent* GetContextSkeletalMeshComponent(const UObject* AnimContext, bool bCheckIsInGameThread = true);
 // Experimental, this feature might be removed without warning, not for production use
-const FBoneContainer GetBoneContainer(const UObject* AnimContext);
+const FBoneContainer GetBoneContainer(const UObject* AnimContext, bool bCheckIsInGameThread = true);
 
 struct FPoseIndicesHistory;
 struct IPoseHistory;
@@ -79,7 +80,15 @@ struct FDebugDrawParams
 	UE_API FDebugDrawParams(TArrayView<const USkinnedMeshComponent*> InMeshes, TConstArrayView<const IPoseHistory*> InPoseHistories, const FRoleToIndex& InRoleToIndex, const UPoseSearchDatabase* InDatabase, EDebugDrawFlags InFlags = EDebugDrawFlags::None);
 	UE_API PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	FDebugDrawParams(TConstArrayView<FChooserEvaluationContext*> InAnimContexts, TConstArrayView<const IPoseHistory*> InPoseHistories, const FRoleToIndex& InRoleToIndex, const UPoseSearchDatabase* InDatabase);
-	
+	FDebugDrawParams() = default;
+
+	UE_API FDebugDrawParams(const FDebugDrawParams& Other);
+	UE_API FDebugDrawParams(FDebugDrawParams&& Other);
+	UE_API FDebugDrawParams& operator=(const FDebugDrawParams& Other);
+	UE_API FDebugDrawParams& operator=(FDebugDrawParams&& Other);
+
+	UE_API void Init(TConstArrayView<FChooserEvaluationContext*> InAnimContexts, TConstArrayView<const IPoseHistory*> InPoseHistories, const FRoleToIndex& InRoleToIndex, const UPoseSearchDatabase* InDatabase);
+
 	UE_API const FSearchIndex* GetSearchIndex() const;
 	UE_API const UPoseSearchSchema* GetSchema() const;
 
@@ -104,12 +113,12 @@ struct FDebugDrawParams
 private:
 	bool CanDraw() const;
 
-	const TConstArrayView<FChooserEvaluationContext*> AnimContexts;
-	const TConstArrayView<const IPoseHistory*> PoseHistories;
+	TConstArrayView<FChooserEvaluationContext*> AnimContexts;
+	TConstArrayView<const IPoseHistory*> PoseHistories;
 
 	// NoTe: mapping Role to the index of the associated asset that this FDebugDrawParams is drawing.
 	// NOT the index of the UPoseSearchSchema::Skeletons! Use UPoseSearchSchema::GetRoledSkeleton API to resolve that Role to FPoseSearchRoledSkeleton 
-	const FRoleToIndex RoleToIndex;
+	FRoleToIndex RoleToIndex;
 
 	const UPoseSearchDatabase* Database = nullptr;
 	TAlignedArray<float> DynamicWeightsSqrtBuffer;
@@ -134,6 +143,22 @@ private:
 	const UPoseSearchSchema* Schema;
 };
 
+// Experimental, this feature might be removed without warning, not for production use
+struct FCachedPCAQuery
+{
+public:
+	explicit FCachedPCAQuery(const UPoseSearchDatabase* InDatabase);
+	const UPoseSearchDatabase* GetDatabase() const { return Database; }
+	TArrayView<float> EditValues() { return Values; }
+	TConstArrayView<float> GetValues() const { return Values; }
+
+private:
+	TStackAlignedArray<float> Values;
+	
+	// no need for a TWeakObjectPtr since it doesn't persist across multiple frames (same lifespan as FSearchContext)
+	const UPoseSearchDatabase* Database;
+};
+
 // CachedChannels uses hashed unique identifiers to determine channels that can share feature vector data during the building of the query
 struct FCachedChannel
 {
@@ -150,10 +175,13 @@ struct FSearchContext
 	UE_API FSearchContext(float InDesiredPermutationTimeOffset = 0.f, const FPoseIndicesHistory* InPoseIndicesHistory = nullptr,
 		const FSearchResult& InCurrentResult = FSearchResult(), const FFloatInterval& InPoseJumpThresholdTime = FFloatInterval(0.f, 0.f), bool bInUseCachedChannelData = false);
 
+	UE_DEPRECATED(5.7, "Use other signaure instead")
 	UE_API FSearchContext(float InDesiredPermutationTimeOffset, const FPoseIndicesHistory* InPoseIndicesHistory,
 		const FSearchResult& InCurrentResult, const FFloatInterval& InPoseJumpThresholdTime, const FPoseSearchEvent& InEventToSearch);
 
-	// deleting copies and moves since members could reference other members (e.g.: CurrentResultPoseVector could point to CurrentResultPoseVectorData, so it'll require proper copies and movers implementations)
+	UE_API FSearchContext(float InDesiredPermutationTimeOffset, const FFloatInterval& InPoseJumpThresholdTime, const FPoseSearchEvent& InEventToSearch);
+
+	// deleting copies and moves since members could reference other members (e.g.: ContinuingPoseValues could point to ContinuingPoseValuesData, so it'll require proper copies and movers implementations)
 	FSearchContext(const FSearchContext& Other) = delete;
 	FSearchContext(FSearchContext&& Other) = delete;
 	FSearchContext& operator=(const FSearchContext& Other) = delete;
@@ -165,41 +193,65 @@ struct FSearchContext
 	// If the curve is not found, assume value of 0, which is consistent with curve behavior in the animation update.
 	UE_API float GetSampleCurveValue(float SampleTimeOffset, const FName& CurveName, const FRole& SampleRole);
 
-	// Returns the rotation of the bone Schema.BoneReferences[SchemaSampleBoneIdx] at an offset time of SampleTimeOffset relative to the
-	// transform of the bone Schema.BoneReferences[SchemaOriginBoneIdx] at an offset time of time OriginTimeOffset 
+	// Returns the rotation of the bone with index Schema.BoneReferences[SchemaSampleBoneIdx] at an offset time of SampleTimeOffset relative to the
+	// transform of the bone with index Schema.BoneReferences[SchemaOriginBoneIdx] at an offset time of time OriginTimeOffset 
 	// Times will be processed by GetPermutationTimeOffsets(PermutationTimeType, ...)
 	UE_API FQuat GetSampleRotation(float SampleTimeOffset, float OriginTimeOffset, int8 SchemaSampleBoneIdx, int8 SchemaOriginBoneIdx, const FRole& SampleRole, const FRole& OriginRole, EPermutationTimeType PermutationTimeType = EPermutationTimeType::UseSampleTime, const FQuat* SampleBoneRotationWorldOverride = nullptr);
 	
-	// Returns the position of the bone Schema.BoneReferences[SchemaSampleBoneIdx] at an offset time of SampleTimeOffset relative to the
-	// transform of the bone Schema.BoneReferences[SchemaOriginBoneIdx] at an offset time of time OriginTimeOffset 
+	// Returns the displacement of the bone with index Schema.BoneReferences[SchemaSampleBoneIdx] at an offset time of SampleTimeOffset relative to the
+	// position of the bone with index Schema.BoneReferences[SchemaOriginBoneIdx] at an offset time of OriginTimeOffset in root bone space
 	// Times will be processed by GetPermutationTimeOffsets(PermutationTimeType, ...)
 	UE_API FVector GetSamplePosition(float SampleTimeOffset, float OriginTimeOffset, int8 SchemaSampleBoneIdx, int8 SchemaOriginBoneIdx, const FRole& SampleRole, const FRole& OriginRole, EPermutationTimeType PermutationTimeType = EPermutationTimeType::UseSampleTime, const FVector* SampleBonePositionWorldOverride = nullptr);
 	
-	// Returns the delta velocity of the velocity of the bone Schema.BoneReferences[SchemaSampleBoneIdx] at an offset time of SampleTimeOffset minus
-	// the velocity of the bone Schema.BoneReferences[SchemaOriginBoneIdx] at an offset time of time OriginTimeOffset 
+	// Returns the delta velocity of the velocity of the bone with index Schema.BoneReferences[SchemaSampleBoneIdx] at an offset time of SampleTimeOffset minus
+	// the velocity of the bone with index Schema.BoneReferences[SchemaOriginBoneIdx] at an offset time of OriginTimeOffset 
 	// Times will be processed by GetPermutationTimeOffsets(PermutationTimeType, ...)
 	// if bUseCharacterSpaceVelocities is true, velocities will be computed in root bone space, rather than world space
 	UE_API FVector GetSampleVelocity(float SampleTimeOffset, float OriginTimeOffset, int8 SchemaSampleBoneIdx, int8 SchemaOriginBoneIdx, const FRole& SampleRole, const FRole& OriginRole, bool bUseCharacterSpaceVelocities = true, EPermutationTimeType PermutationTimeType = EPermutationTimeType::UseSampleTime, const FVector* SampleBoneVelocityWorldOverride = nullptr);
 
+	UE_DEPRECATED(5.7, "No longer necessary API")
 	UE_API void ResetCurrentBestCost();
+
+	UE_DEPRECATED(5.7, "No longer necessary API")
 	UE_API void UpdateCurrentBestCost(const FPoseSearchCost& PoseSearchCost);
-	float GetCurrentBestTotalCost() const { return CurrentBestTotalCost; }
 
-	UE_API TConstArrayView<float> GetOrBuildQuery(const UPoseSearchSchema* Schema);
+	UE_DEPRECATED(5.7, "No longer necessary API. Use the FSearchResult::PoseCost from UPoseSearchDatabase::Search if a search cost is needed")
+	float GetCurrentBestTotalCost() const { return MAX_FLT; }
+
 	UE_API TConstArrayView<float> GetCachedQuery(const UPoseSearchSchema* Schema) const;
+	UE_API TConstArrayView<float> GetOrBuildQuery(const UPoseSearchSchema* Schema);
+	// Experimental, this feature might be removed without warning, not for production use
+	UE_API TConstArrayView<float> GetOrBuildPCAQuery(const UPoseSearchDatabase* Database);
 
+	UE_DEPRECATED(5.7, "compare Database against GetContinuingPoseSearchResult().Database instead (the internal replacement IsContinuingPoseDatabase is not going to be dll exported)")
 	UE_API bool IsCurrentResultFromDatabase(const UPoseSearchDatabase* Database) const;
-	UE_API bool CanUseCurrentResult() const;
-
-	TConstArrayView<float> GetCurrentResultPoseVector() const { return CurrentResultPoseVector; }
-
-	UE_API void UpdateCurrentResultPoseVector();
-	const FSearchResult& GetCurrentResult() const { return CurrentResult; }
-	const FFloatInterval& GetPoseJumpThresholdTime() const { return PoseJumpThresholdTime; }
-	const FPoseIndicesHistory* GetPoseIndicesHistory() const { return PoseIndicesHistory; }
+	bool IsContinuingPoseDatabase(const UPoseSearchDatabase* Database) const;
 	
+	UE_DEPRECATED(5.7, "Use CanUseContinuingPoseValues instead")
+	UE_API bool CanUseCurrentResult() const;
+	UE_API bool CanUseContinuingPoseValues() const;
+
+	UE_DEPRECATED(5.7, "Use GetContinuingPoseValues")
+	TConstArrayView<float> GetCurrentResultPoseVector() const { return ContinuingPoseValues; }
+	TConstArrayView<float> GetContinuingPoseValues() const { return ContinuingPoseValues; }
+
+	UE_DEPRECATED(5.7, "Use UpdateContinuingPoseSearchResult to update the continuing pose search result AND values - previously referenced as 'CurrentResultPoseVector' ")
+	UE_API void UpdateCurrentResultPoseVector();
+	UE_API void UpdateContinuingPoseSearchResult(const FSearchResult& InContinuingPoseSearchResult, const FDatabasePoseIdx& InContinuingPoseValuesDatabasePoseIdx);
+	
+	UE_DEPRECATED(5.7, "Use GetContinuingPoseSearchResult")
+	const FSearchResult& GetCurrentResult() const { return ContinuingPoseSearchResult; }
+	const FSearchResult& GetContinuingPoseSearchResult() const { return ContinuingPoseSearchResult; }
+
+	const FFloatInterval& GetPoseJumpThresholdTime() const { return PoseJumpThresholdTime; }
+	
+	UE_DEPRECATED(5.7, "use GetPoseHistory(Role)->GetPoseIndicesHistory() with the appropriate Role instead")
+	const FPoseIndicesHistory* GetPoseIndicesHistory() const;
+	
+	UE_DEPRECATED(5.7, "ArePoseHistoriesValid is no longer necessary, since PoseHistories MUST be valid since it contains necessary information for MM to function like trajectory, historical poses, etc")
 	UE_API bool ArePoseHistoriesValid() const;
-	const TArray<const IPoseHistory*, TInlineAllocator<PreallocatedRolesNum, TMemStackAllocator<>>>& GetPoseHistories() const { return PoseHistories; }
+
+	TConstArrayView<const IPoseHistory*> GetPoseHistories() const { return PoseHistories; }
 	UE_API const IPoseHistory* GetPoseHistory(const FRole& Role) const;
 
 	float GetDesiredPermutationTimeOffset() const { return DesiredPermutationTimeOffset; }
@@ -237,8 +289,60 @@ struct FSearchContext
 
 	const FRoleToIndex& GetRoleToIndex() const { return RoleToIndex; }
 
-	void SetAssetsToConsider(TConstArrayView<const UObject*> InAssetsToConsider) { AssetsToConsider = InAssetsToConsider; }
-	TConstArrayView<const UObject*> GetAssetsToConsider() const { return AssetsToConsider; }
+	UE_DEPRECATED(5.7, "Use SetAssetsToConsiderSet instead")
+	void SetAssetsToConsider(TConstArrayView<const UObject*> InAssetsToConsider)
+	{
+		// you cannot call GetAssetsToConsiderSet / SetAssetsToConsiderSet with GetAssetsToConsider / SetAssetsToConsider
+		check(AssetsToConsider == nullptr);
+		PRAGMA_DISABLE_DEPRECATION_WARNINGS
+		AssetsToConsider_DEPRECATED = InAssetsToConsider;
+		PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	}
+
+	UE_DEPRECATED(5.7, "Use GetAssetsToConsiderSet instead")
+	TConstArrayView<const UObject*> GetAssetsToConsider() const
+	{
+		// you cannot call GetAssetsToConsiderSet / SetAssetsToConsiderSet with GetAssetsToConsider / SetAssetsToConsider
+		check(AssetsToConsider == nullptr);
+		PRAGMA_DISABLE_DEPRECATION_WARNINGS
+		return AssetsToConsider_DEPRECATED;
+		PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	}
+
+	UE_DEPRECATED(5.7, "Unnecessary once deprecated GetAssetsToConsiderSet / SetAssetsToConsiderSet have been removed")
+	const TArray<const UObject*>& GetInternalDeprecatedAssetsToConsider() const
+	{
+		PRAGMA_DISABLE_DEPRECATION_WARNINGS
+		return AssetsToConsider_DEPRECATED;
+		PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	}
+
+	UE_DEPRECATED(5.7, "Unnecessary once deprecated GetAssetsToConsiderSet / SetAssetsToConsiderSet have been removed")
+	void SetInternalDeprecatedAssetsToConsider(TArray<const UObject*>& InAssetsToConsider)
+	{
+		PRAGMA_DISABLE_DEPRECATION_WARNINGS
+		AssetsToConsider_DEPRECATED = InAssetsToConsider;
+		PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	}
+
+	void SetAssetsToConsiderSet(const FStackAssetSet* InAssetsToConsider)
+	{
+		PRAGMA_DISABLE_DEPRECATION_WARNINGS
+		// you cannot call GetAssetsToConsiderSet / SetAssetsToConsiderSet with GetAssetsToConsider / SetAssetsToConsider
+		check(AssetsToConsider_DEPRECATED.IsEmpty());
+		PRAGMA_ENABLE_DEPRECATION_WARNINGS
+		AssetsToConsider = InAssetsToConsider;
+	}
+
+	const FStackAssetSet* GetAssetsToConsiderSet() const
+	{
+		PRAGMA_DISABLE_DEPRECATION_WARNINGS
+		// you cannot call GetAssetsToConsiderSet / SetAssetsToConsiderSet with GetAssetsToConsider / SetAssetsToConsider
+		check(AssetsToConsider_DEPRECATED.IsEmpty());
+		PRAGMA_ENABLE_DEPRECATION_WARNINGS
+		return AssetsToConsider;
+	}
+
 	// Experimental, this feature might be removed without warning, not for production use
 	const FPoseSearchEvent& GetEventToSearch() const { return EventToSearch; }
 	
@@ -265,38 +369,56 @@ struct FSearchContext
 	void SetIsContinuingInteraction(bool bInIsContinuingInteraction) { bIsContinuingInteraction = bInIsContinuingInteraction; }
 
 private:
-	UE_API float GetSampleCurveValueInternal(float SampleTime, const FName& CurveName, const FRole& SampleRole);
-	UE_API FVector GetSamplePositionInternal(float SampleTime, float OriginTime, int8 SchemaSampleBoneIdx, int8 SchemaOriginBoneIdx, const FRole& SampleRole, const FRole& OriginRole, const FVector* SampleBonePositionWorldOverride = nullptr);
-	UE_API FQuat GetSampleRotationInternal(float SampleTime, float OriginTime, int8 SchemaSampleBoneIdx, int8 SchemaOriginBoneIdx, const FRole& SampleRole, const FRole& OriginRole, const FQuat* SampleBoneRotationWorldOverride = nullptr);
-	UE_API FTransform GetWorldRootBoneTransformAtTime(float SampleTime, const FRole& SampleRole) const;
+	float GetSampleCurveValueInternal(float SampleTime, const FName& CurveName, const FRole& SampleRole);
+	FVector GetSamplePositionInternal(float SampleTime, float OriginTime, int8 SchemaSampleBoneIdx, int8 SchemaOriginBoneIdx, const FRole& SampleRole, const FRole& OriginRole, const FVector* SampleBonePositionWorldOverride = nullptr);
+	FQuat GetSampleRotationInternal(float SampleTime, float OriginTime, int8 SchemaSampleBoneIdx, int8 SchemaOriginBoneIdx, const FRole& SampleRole, const FRole& OriginRole, const FQuat* SampleBoneRotationWorldOverride = nullptr);
+	FTransform GetWorldRootBoneTransformAtTime(float SampleTime, const FRole& SampleRole) const;
+	void UpdateContinuingPoseValues();
 	
 	TArray<FChooserEvaluationContext*, TInlineAllocator<PreallocatedRolesNum, TMemStackAllocator<>>> AnimContexts;
 	TArray<const IPoseHistory*, TInlineAllocator<PreallocatedRolesNum, TMemStackAllocator<>>> PoseHistories;
 	FRoleToIndex RoleToIndex;
 	
 	// if AssetsToConsider is not empty, we'll search only for poses from UObject(s) that are in the AssetsToConsider
-	TConstArrayView<const UObject*> AssetsToConsider;
+	const FStackAssetSet* AssetsToConsider = nullptr;
+	
+	UE_DEPRECATED(5.7, "Unnecessary once deprecated GetAssetsToConsiderSet / SetAssetsToConsiderSet have been removed")
+	TArray<const UObject*> AssetsToConsider_DEPRECATED;
+	
 	const FPoseSearchEvent EventToSearch;
 
 	const float DesiredPermutationTimeOffset = 0.f;
-	const FPoseIndicesHistory* PoseIndicesHistory = nullptr;
-	const FSearchResult& CurrentResult;
+	
+	// search result used to extract the continuing pose properties, except for gathering the continuing pose values, where we use ContinuingPoseValuesDatabasePoseIdx.
+	// More details in ContinuingPoseValuesDatabasePoseIdx comments
+	FSearchResult ContinuingPoseSearchResult;
+
+	// database - pose index pair used to extract the continuing pose vector properties (values)
+	// the reason it can differ from the ContinuingPoseSearchResult (database - pose index pair) is because we build and cache a query only using a schema, 
+	// NOT a database (for performance reasons), BUT we want to be able to calculate the continuing pose from different databases sharing the same animation assets AND same schema,
+	// and evaluate the continuing pose feature data across both of them. When this happens, the query gets created using the FIRST database pose value that could slightly differs, 
+	// because of quantization of time, numerical errors, not common normalization sets, etc, BUT we still want to keep this logic consistent to the fact we created 
+	// the query and cached it for the common schema, NOT per database, so we need to "lie" to the system by providing a ContinuingPoseSearchResult to gather continuing 
+	// pose properties such as pose index, database etc, and rely on "ContinuingPoseValuesDatabasePoseIdx" to gather the continuing pose feature values vector (ContinuingPoseValues),
+	// used in the channels as cached version of the data that could have been caluclated from the pose history
+	FDatabasePoseIdx ContinuingPoseValuesDatabasePoseIdx;
+
 	const FFloatInterval PoseJumpThresholdTime;
 	bool bUseCachedChannelData = false;
 
-	TConstArrayView<float> CurrentResultPoseVector;
-
-	TStackAlignedArray<float> CurrentResultPoseVectorData;
+	// if ContinuingPoseValuesDatabasePoseIdx is valid, this array view references the continuing pose values (feature vector data) 
+	TConstArrayView<float> ContinuingPoseValues;
+	// buffer optionally used in case the continuing pose needed to be reconstructed. ContinuingPoseValues will reference it
+	TStackAlignedArray<float> ContinuingPoseValuesData;
 
 	// transforms cached in world space
 	TMap<uint32, FTransform, TInlineSetAllocator<64, TMemStackSetAllocator<>>> CachedTransforms;
 
 	TArray<FCachedQuery, TInlineAllocator<PreallocatedCachedQueriesNum, TMemStackAllocator<>>> CachedQueries;
+	TArray<FCachedPCAQuery, TInlineAllocator<PreallocatedCachedQueriesNum, TMemStackAllocator<>>> CachedPCAQueries;
 
 	// mapping channel unique identifier (hash) to FCachedChannel
 	TMap<uint32, FCachedChannel, TInlineSetAllocator<PreallocatedCachedChannelDataNum, TMemStackSetAllocator<>>> CachedChannels;
-
-	float CurrentBestTotalCost = MAX_flt;
 
 	// @todo: add FPoseSearchContinuingProperties here and reconstuct the continuing pose FSearchResult for the previous frame from it
 	// Experimental, this feature might be removed without warning, not for production use
@@ -308,108 +430,61 @@ private:
 
 #if UE_POSE_SEARCH_TRACE_ENABLED
 
-	struct FPoseCandidateIdCost
-	{
-		int32 PoseIdx = 0;
-		FPoseSearchCost Cost;
-		bool operator<(const FPoseCandidateIdCost& Other) const { return Other.Cost < Cost; } // Reverse compare because BestCandidates is a max heap
-	};
-	
 public:
 
-	struct FPoseCandidate : public FPoseCandidateIdCost
+	struct FPoseCandidate
 	{
+		FPoseCandidate(int32 InPoseIdx = 0, FPoseSearchCost InCost = FPoseSearchCost(), EPoseCandidateFlags InPoseCandidateFlags = EPoseCandidateFlags::None)
+			: PoseIdx(InPoseIdx)
+			, Cost(InCost)
+			, PoseCandidateFlags(InPoseCandidateFlags)
+		{
+		}
+
+		int32 PoseIdx = 0;
+		FPoseSearchCost Cost;
 		EPoseCandidateFlags PoseCandidateFlags = EPoseCandidateFlags::None;
 	};
 
-	void Track(const UPoseSearchDatabase* Database, int32 PoseIdx = INDEX_NONE, EPoseCandidateFlags PoseCandidateFlags = EPoseCandidateFlags::None, const FPoseSearchCost& Cost = FPoseSearchCost())
-	{
-		check(Database);
-
-		FBestPoseCandidates& BestPoseCandidates = BestPoseCandidatesMap.FindOrAdd(Database);
-		if (PoseIdx != INDEX_NONE)
-		{
-			BestPoseCandidates.Add(PoseIdx, PoseCandidateFlags, Cost);
-		}
-	}
-
 	struct FBestPoseCandidates
 	{
-		FBestPoseCandidates()
-		{
-			// preallocating memory to avoid multiple reallocations / rehashing
-			PoseCandidateHeap.Reserve(MaxNumberOfCollectedPoseCandidatesPerDatabase);
-			PoseIdxToFlags.Empty(MaxNumberOfCollectedPoseCandidatesPerDatabase);
-		}
+		UE_API FBestPoseCandidates();
+		UE_API void Add(int32 PoseIdx, EPoseCandidateFlags PoseCandidateFlags, const FPoseSearchCost& Cost);
+		UE_API bool IterateOverBestPoseCandidates(const TFunctionRef<bool(const FPoseCandidate& PoseCandidate)> IterateOverBestPoseCandidatesFunction) const;
 
-		void Add(int32 PoseIdx, EPoseCandidateFlags PoseCandidateFlags, const FPoseSearchCost& Cost)
-		{
-			check(PoseIdx >= 0);
-			if (EPoseCandidateFlags* PoseIdxPoseCandidateFlags = PoseIdxToFlags.Find(PoseIdx))
-			{
-				*PoseIdxPoseCandidateFlags |= PoseCandidateFlags;
-			}
-			else if (PoseCandidateHeap.Num() < MaxNumberOfCollectedPoseCandidatesPerDatabase || Cost < PoseCandidateHeap.HeapTop().Cost)
-			{
-				bool bPoppedContinuingPoseCandidate = false;
-				FPoseCandidate ContinuingPoseCandidate;
-				while (PoseCandidateHeap.Num() >= MaxNumberOfCollectedPoseCandidatesPerDatabase)
-				{
-					FPoseCandidate PoppedPoseCandidate;
-					Pop(PoppedPoseCandidate);
-
-					if (EnumHasAnyFlags(PoppedPoseCandidate.PoseCandidateFlags, EPoseCandidateFlags::Valid_ContinuingPose))
-					{
-						// we can only have one continuing pose candidate
-						check(!bPoppedContinuingPoseCandidate);
-						ContinuingPoseCandidate = PoppedPoseCandidate;
-						bPoppedContinuingPoseCandidate = true;
-					}					
-				}
-
-				if (bPoppedContinuingPoseCandidate)
-				{
-					// if we popped the continuing pose candidate, we make some space for it and push it back
-					FPoseCandidate PoppedPoseCandidate;
-					Pop(PoppedPoseCandidate);
-					PoseCandidateHeap.HeapPush(ContinuingPoseCandidate);
-					PoseIdxToFlags.Add(ContinuingPoseCandidate.PoseIdx, ContinuingPoseCandidate.PoseCandidateFlags);
-				}
-
-				FPoseCandidate PoseCandidate;
-				PoseCandidate.PoseIdx = PoseIdx;
-				PoseCandidate.Cost = Cost;
-				PoseCandidateHeap.HeapPush(PoseCandidate);
-				PoseIdxToFlags.Add(PoseIdx, PoseCandidateFlags);
-			}
-		}
-
-		int32 Num() const
-		{
-			return PoseCandidateHeap.Num();
-		}
-
-		FPoseCandidate GetUnsortedCandidate(int32 Index) const
-		{
-			FPoseCandidate PoseCandidate;
-			const FPoseCandidateIdCost& PoseCandidateIdCost = PoseCandidateHeap[Index];
-			PoseCandidate.PoseIdx = PoseCandidateIdCost.PoseIdx;
-			PoseCandidate.Cost = PoseCandidateIdCost.Cost;
-			PoseCandidate.PoseCandidateFlags = PoseIdxToFlags[PoseCandidateIdCost.PoseIdx];
-			return PoseCandidate;
-		}
-
+		UE_DEPRECATED(5.7, "Use IterateOverBestPoseCandidates to iterate over FBestPoseCandidates instead")
+		UE_API int32 Num() const;
+		UE_DEPRECATED(5.7, "Use IterateOverBestPoseCandidates to iterate over FBestPoseCandidates instead")
+		UE_API FPoseCandidate GetUnsortedCandidate(int32 Index) const;
+		
 	private:
-		void Pop(FPoseCandidate& OutItem)
-		{
-			PoseCandidateHeap.HeapPop(OutItem, EAllowShrinking::No);
-			OutItem.PoseCandidateFlags = PoseIdxToFlags.FindAndRemoveChecked(OutItem.PoseIdx);
-		}
 
-		TArray<FPoseCandidateIdCost> PoseCandidateHeap;
-		TMap<int32, EPoseCandidateFlags> PoseIdxToFlags;
+		struct FPoseCandidateHeapCompare
+		{
+			bool operator()(const FPoseCandidate& A, const FPoseCandidate& B) const
+			{
+				// using > to create a max heap where TransientPoseCandidates.HeapTop().Cost is the greatest Cost (to behave like the std::priority_queue)
+				return A.Cost > B.Cost;
+			}
+		};
+
+		// max heap of Valid_Pose(s). It could contains duplicate poses, that we filter out in IterateOverBestPoseCandidates!
+		TArray<FPoseCandidate> TransientPoseCandidates;
+
+		struct FPoseCandidatePoseIdxKeyFunc : BaseKeyFuncs<FPoseCandidate, FPoseCandidate, false>
+		{
+			static KeyInitType GetSetKey(ElementInitType& Element) { return Element; }
+			static bool Matches(KeyInitType A, KeyInitType B) { return A.PoseIdx == B.PoseIdx; }
+			static uint32 GetKeyHash(KeyInitType Key) { return GetTypeHash(Key.PoseIdx); }
+		};
+
+		// set of Valid_ContinuingPose(s) and Valid_CurrentPose(s). the set contains unique poses with the lowest cost and an union of their EPoseCandidateFlags
+		TSet<FPoseCandidate, FPoseCandidatePoseIdxKeyFunc> PermanentPoseCandidates;
 	};
 	
+	UE_API void Track(const UPoseSearchDatabase* Database, int32 PoseIdx = INDEX_NONE, EPoseCandidateFlags PoseCandidateFlags = EPoseCandidateFlags::None, const FPoseSearchCost& Cost = FPoseSearchCost());
+	UE_API void Track(const UPoseSearchDatabase* Database, int32 PoseIdx, EPoseCandidateFlags PoseCandidateFlags, TConstArrayView<float> DynamicWeightsSqrt, float ContinuingPoseCostAddend, float ContinuingInteractionCostAddend);
+
 	const TMap<const UPoseSearchDatabase*, FBestPoseCandidates>& GetBestPoseCandidatesMap() const
 	{
 		return BestPoseCandidatesMap;

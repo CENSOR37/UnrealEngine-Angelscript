@@ -11,6 +11,10 @@
 #include "MoverTypes.h"
 #include "MoverLog.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(RootMotionAttributeLayeredMove)
+
+UE_DEFINE_GAMEPLAY_TAG_COMMENT(Mover_AnimRootMotion_MeshAttribute, "Mover.AnimRootMotion.MeshAttribute", "Signifies an association with root motion that comes via a skeletal mesh attribute");
+
 
 #if !UE_BUILD_SHIPPING
 FAutoConsoleVariable CVarLogRootMotionAttrSteps(
@@ -157,14 +161,22 @@ bool FLayeredMove_RootMotionAttribute::GenerateMove(const FMoverTickStartData& S
 		}
 
 		// Convert the transform into linear and angular velocities
-		OutProposedMove.LinearVelocity  = WorldSpaceRootMotion.GetTranslation() * (1.f / DeltaSeconds);
-		OutProposedMove.AngularVelocity = WorldSpaceRootMotion.GetRotation().Rotator() * (1.f / DeltaSeconds);
+		if (DeltaSeconds > UE_SMALL_NUMBER)
+		{
+			OutProposedMove.LinearVelocity  = WorldSpaceRootMotion.GetTranslation() * (1.f / DeltaSeconds);
+			OutProposedMove.AngularVelocityDegrees = FMath::RadiansToDegrees(WorldSpaceRootMotion.GetRotation().ToRotationVector()  / DeltaSeconds);			
+		}
+		else
+		{
+			OutProposedMove.LinearVelocity = FVector::ZeroVector;
+			OutProposedMove.AngularVelocityDegrees = FVector::ZeroVector;
+		}
 
 #if !UE_BUILD_SHIPPING
 		UE_CLOG(CVarLogRootMotionAttrSteps->GetBool(), LogMover, Log, TEXT("RootMotionAttr. SimF %i (dt %.3f) => LocalT: %s (WST: %s)  XY Speed: %.6f Z: %.6f   AngV: %s"),
 			TimeStep.ServerFrame, DeltaSeconds,
 			*LocalRootMotion.GetTranslation().ToString(), *WorldSpaceRootMotion.GetTranslation().ToString(),
-			OutProposedMove.LinearVelocity.Size2D(), OutProposedMove.LinearVelocity.Z, *OutProposedMove.AngularVelocity.ToCompactString());
+			OutProposedMove.LinearVelocity.Size2D(), OutProposedMove.LinearVelocity.Z, *OutProposedMove.AngularVelocityDegrees.ToCompactString());
 
 		if (ExcessiveLinearVelocitySquaredThreshold > 0.f && ExcessiveLinearVelocitySquaredThreshold < OutProposedMove.LinearVelocity.SquaredLength())
 		{
@@ -180,6 +192,14 @@ bool FLayeredMove_RootMotionAttribute::GenerateMove(const FMoverTickStartData& S
 	}
 
 	return false;
+}
+
+bool FLayeredMove_RootMotionAttribute::HasGameplayTag(FGameplayTag TagToFind, bool bExactMatch) const
+{
+	static const FGameplayTag MeshAttributeTag = Mover_AnimRootMotion_MeshAttribute.GetTag();
+	const bool bFoundMatch = bExactMatch ? MeshAttributeTag.MatchesTagExact(TagToFind) : MeshAttributeTag.MatchesTag(TagToFind);
+
+	return bFoundMatch || Super::HasGameplayTag(TagToFind, bExactMatch);
 }
 
 FLayeredMoveBase* FLayeredMove_RootMotionAttribute::Clone() const

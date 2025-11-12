@@ -210,12 +210,17 @@ void SStateTreeView::BindCommands()
 	CommandList->MapAction(
 		Commands.PasteStatesAsSiblings,
 		FExecuteAction::CreateSP(this, &SStateTreeView::HandlePasteStatesAsSiblings),
-		FCanExecuteAction::CreateSP(this, &SStateTreeView::CanPaste));
+		FCanExecuteAction::CreateSP(this, &SStateTreeView::CanPasteStates));
 
 	CommandList->MapAction(
 		Commands.PasteStatesAsChildren,
 		FExecuteAction::CreateSP(this, &SStateTreeView::HandlePasteStatesAsChildren),
-		FCanExecuteAction::CreateSP(this, &SStateTreeView::CanPaste));
+		FCanExecuteAction::CreateSP(this, &SStateTreeView::CanPasteStates));
+
+	CommandList->MapAction(
+		Commands.PasteNodesToSelectedStates,
+		FExecuteAction::CreateSP(this, &SStateTreeView::HandlePasteNodesToState),
+		FCanExecuteAction::CreateSP(this, &SStateTreeView::CanPasteNodesToSelectedStates));
 
 	CommandList->MapAction(
 		Commands.DuplicateStates,
@@ -268,16 +273,19 @@ void SStateTreeView::BindCommands()
 				StateTreeViewModel->HandleEnableStateBreakpoint(EStateTreeBreakpointType::OnEnter);
 			}
 		}),
-		FCanExecuteAction(),
+		FCanExecuteAction::CreateSPLambda(this, [this]
+		{
+			return (StateTreeViewModel)
+				&& (StateTreeViewModel->CanAddStateBreakpoint(EStateTreeBreakpointType::OnEnter)
+					|| StateTreeViewModel->CanRemoveStateBreakpoint(EStateTreeBreakpointType::OnEnter));
+		}),
 		FGetActionCheckState::CreateSPLambda(this, [this]
 		{
 			return StateTreeViewModel ? StateTreeViewModel->GetStateBreakpointCheckState(EStateTreeBreakpointType::OnEnter) : ECheckBoxState::Unchecked;
 		}),
 		FIsActionButtonVisible::CreateSPLambda(this, [this]
 		{
-			return (StateTreeViewModel)
-				&& (StateTreeViewModel->CanAddStateBreakpoint(EStateTreeBreakpointType::OnEnter)
-					|| StateTreeViewModel->CanRemoveStateBreakpoint(EStateTreeBreakpointType::OnEnter));
+			return StateTreeViewModel.IsValid();
 		}));
 
 	CommandList->MapAction(
@@ -289,16 +297,19 @@ void SStateTreeView::BindCommands()
 				StateTreeViewModel->HandleEnableStateBreakpoint(EStateTreeBreakpointType::OnExit);
 			}
 		}),
-		FCanExecuteAction(),
+		FCanExecuteAction::CreateSPLambda(this, [this]
+		{
+			return (StateTreeViewModel)
+				&& (StateTreeViewModel->CanAddStateBreakpoint(EStateTreeBreakpointType::OnExit)
+					|| StateTreeViewModel->CanRemoveStateBreakpoint(EStateTreeBreakpointType::OnExit));
+		}),
 		FGetActionCheckState::CreateSPLambda(this, [this]
 		{
 			return StateTreeViewModel ? StateTreeViewModel->GetStateBreakpointCheckState(EStateTreeBreakpointType::OnExit) : ECheckBoxState::Unchecked;
 		}),
 		FIsActionButtonVisible::CreateSPLambda(this, [this]
 		{
-			return (StateTreeViewModel)
-				&& (StateTreeViewModel->CanAddStateBreakpoint(EStateTreeBreakpointType::OnExit)
-					|| StateTreeViewModel->CanRemoveStateBreakpoint(EStateTreeBreakpointType::OnExit));
+			return StateTreeViewModel.IsValid();
 		}));
 #endif // WITH_STATETREE_TRACE_DEBUGGER
 }
@@ -308,7 +319,7 @@ bool SStateTreeView::HasSelection() const
 	return StateTreeViewModel && StateTreeViewModel->HasSelection();
 }
 
-bool SStateTreeView::CanPaste() const
+bool SStateTreeView::CanPasteStates() const
 {
 	return StateTreeViewModel
 			&& StateTreeViewModel->HasSelection()
@@ -327,6 +338,11 @@ bool SStateTreeView::CanDisableStates() const
 	return StateTreeViewModel
 			&& StateTreeViewModel->HasSelection()
 			&& StateTreeViewModel->CanDisableStates();
+}
+
+bool SStateTreeView::CanPasteNodesToSelectedStates() const
+{
+	return StateTreeViewModel && StateTreeViewModel->HasSelection() && StateTreeViewModel->CanPasteNodesToSelectedStates();
 }
 
 FReply SStateTreeView::OnKeyDown(const FGeometry& MyGeometry, const FKeyEvent& InKeyEvent)
@@ -626,6 +642,7 @@ TSharedPtr<SWidget> SStateTreeView::HandleContextMenuOpening()
 		{
 			MenuBuilder.AddMenuEntry(FStateTreeEditorCommands::Get().PasteStatesAsSiblings);
 			MenuBuilder.AddMenuEntry(FStateTreeEditorCommands::Get().PasteStatesAsChildren);
+			MenuBuilder.AddMenuEntry(FStateTreeEditorCommands::Get().PasteNodesToSelectedStates);
 		}),
 		/*bInOpenSubMenuOnClick =*/false,
 		FSlateIcon(FAppStyle::GetAppStyleSetName(), "GenericCommands.Paste")
@@ -749,6 +766,14 @@ void SStateTreeView::HandleDuplicateSelectedStates()
 	if (StateTreeViewModel)
 	{
 		StateTreeViewModel->DuplicateSelectedStates();
+	}
+}
+
+void SStateTreeView::HandlePasteNodesToState()
+{
+	if (StateTreeViewModel)
+	{
+		StateTreeViewModel->PasteNodesToSelectedStates();
 	}
 }
 

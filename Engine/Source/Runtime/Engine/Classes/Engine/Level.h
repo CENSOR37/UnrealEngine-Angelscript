@@ -717,8 +717,8 @@ public:
 	UPROPERTY()
 	FLinearColor LevelColor;
 
-	std::atomic<uint64> FixupOverrideVertexColorsTimeMS;
-	std::atomic<uint32> FixupOverrideVertexColorsCount;
+	std::atomic<uint64> FixupOverrideVertexColorsTimeMS = 0;
+	std::atomic<uint32> FixupOverrideVertexColorsCount = 0;
 
 	UPROPERTY(transient)
 	bool bPromptWhenAddingToLevelBeforeCheckout;
@@ -767,6 +767,9 @@ public:
 
 	ENGINE_API static bool GetIsStreamingDisabledFromAsset(const FAssetData& Asset);	
 	ENGINE_API static bool GetIsStreamingDisabledFromPackage(FName LevelPackage);
+
+	ENGINE_API static bool GetIsLevelCookedFromAsset(const FAssetData& Asset);
+	ENGINE_API static bool GetIsLevelCookedFromPackage(FName LevelPackage);
 
 	UE_DEPRECATED(5.3, "GetPartitionedLevelCanBeUsedByLevelInstanceFromAsset is deprecated.")
 	static bool GetPartitionedLevelCanBeUsedByLevelInstanceFromAsset(const FAssetData& Asset) { return true; }
@@ -991,11 +994,6 @@ public:
 	 * @param bUnloadFromEditor Whether to also remove RF_Standalone flags in the editor on level-specific subassets so that they can be garbage collected
 	 */
 	ENGINE_API void CleanupLevel(bool bCleanupResources = true, bool bUnloadFromEditor = true);
-
-	/**
-	 * Cleans all references from and to this level that may be preventing it from being Garbage Collected
-	 */
-	ENGINE_API void CleanupReferences();
 
 	/**
 	 * Clears all components of actors associated with this level (aka in Actors array) and 
@@ -1679,7 +1677,7 @@ private:
  * Macro for wrapping Delegates in TScopedCallback
  */
  #define DECLARE_SCOPED_DELEGATE( CallbackName, TriggerFunc )						\
-	class ENGINE_API FScoped##CallbackName##Impl										\
+	class FScoped##CallbackName##Impl												\
 	{																				\
 	public:																			\
 		static void FireCallback() { TriggerFunc; }									\

@@ -33,6 +33,7 @@ using System.Diagnostics.Metrics;
 using System.Net.Http;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
 using System.Threading;
 using Jupiter.Implementation.Blob;
 using Jupiter.Implementation.Builds;
@@ -293,14 +294,15 @@ namespace Jupiter.Controllers
 			}
 
 			// inject the build parts into the object
+			// we know the object fields will all have the same type so make it a uniform object to please compact binary validation
+			newObjectWriter.BeginUniformObject("parts", CbFieldType.ObjectId | CbFieldType.HasFieldName);
 			await foreach ((string partName, CbObjectId partId) in _buildStore.GetBuildPartsAsync(ns, bucket, buildId))
 			{
-				newObjectWriter.BeginObject("parts");
-				newObjectWriter.WriteObjectId(partName, partId);
-				newObjectWriter.EndObject();
-			}
 
-			newObjectWriter.EndObject();
+				newObjectWriter.WriteObjectId(partName, partId);
+			}
+			newObjectWriter.EndObject(); // parts
+			newObjectWriter.EndObject(); // root
 			CbObject newObject = newObjectWriter.ToObject();
 			
 			string responseType = _formatResolver.GetResponseType(Request, format, CustomMediaTypeNames.UnrealCompactBinary);
@@ -345,13 +347,17 @@ namespace Jupiter.Controllers
 			DateTime startTime = DateTime.Now;
 			TimeSpan maxTimeToSpend = TimeSpan.FromMilliseconds(searchRequest.Options.MaxTimeMs);
 			bool includeTTL = searchRequest.Options.IncludeTTL;
+			bool includePartial = searchRequest.Options.IncludePartial;
 			bool partialResult = false;
 			TimeSpan timeSpent = TimeSpan.Zero;
+
+			LogAuditEntry(HttpMethod.Post, nameof(SearchBuildAsync), ns, bucket, null, null);
+
 			await foreach (BuildMetadata build in _buildStore.ListBuildsAsync(ns, bucket, includeTTL))
 			{
-				if (!build.IsFinalized)
+				if (!build.IsFinalized && !includePartial)
 				{
-					// we ignore non-finalized builds
+					// we ignore non-finalized builds unless explicitly asked to include them
 					continue;
 				}
 				count++;
@@ -380,7 +386,7 @@ namespace Jupiter.Controllers
 				foreach (ISearchOp op in searchOps)
 				{
 					CbObject o = build.Metadata;
-					if (!op.Matches(o, _logger))
+					if (!op.Matches(build.BuildId, o, _logger))
 					{
 						match = false;
 						break;
@@ -402,16 +408,166 @@ namespace Jupiter.Controllers
 			Tracer.CurrentSpan.SetAttribute("countOfMatches", foundResults.Count);
 			_diagnosticContext.Set("MatchCount", foundResults.Count);
 
-			LogAuditEntry(HttpMethod.Post, nameof(SearchBuildAsync), ns, bucket, null, null);
-
 			return Ok(new SearchResult(foundResults, partialResult));
 		}
 
 		
-		[HttpPost("{ns}/{bucket}/copyBuild")]
+		[HttpPost("{ns}/search")]
 		[RequiredContentType(CustomMediaTypeNames.UnrealCompactBinary, MediaTypeNames.Application.Json)]
 		[ProducesDefaultResponseType]
-		public async Task<IActionResult> CopyBuildAsync(NamespaceId ns, BucketId bucket, [FromBody] CopyBuildRequest request)
+		public async Task<IActionResult> SearchBucketsAsync(NamespaceId ns, [FromBody] SearchBucketsRequest searchBucketRequest)
+		{
+			List<BucketId> bucketsToSearch = new List<BucketId>();
+
+			Regex regex;
+			try
+			{
+#pragma warning disable CA3012 // regex has a timeout so is okay to read from the body
+				regex = new Regex(searchBucketRequest.BucketRegex, RegexOptions.None, TimeSpan.FromSeconds(5));
+#pragma warning restore CA3012
+			}
+			catch (RegexParseException e)
+			{
+				return BadRequest($"Invalid regular expression for bucket filtering: {searchBucketRequest.BucketRegex}. Parse error was: {e.Error}");
+			}
+
+			bool lackedAccessToAtLeastOneBucket = false;
+			foreach (BucketId bucket in await _refService.GetBucketsAsync(ns, HttpContext.RequestAborted).ToArrayAsync(HttpContext.RequestAborted))
+			{
+				if (!regex.IsMatch(bucket.ToString()))
+				{
+					// does not match the filter
+					continue;
+				}
+				// verify we have access to the bucket
+				ActionResult? accessResult = await _requestHelper.HasAccessToScopeAsync(User, Request, new AccessScope(ns, bucket), new[] { JupiterAclAction.EnumerateBucket });
+				if (accessResult == null)
+				{
+					bucketsToSearch.Add(bucket);
+				}
+				else
+				{
+					lackedAccessToAtLeastOneBucket = true;
+				}
+			}
+
+			// if we found no matching buckets that we had access to we raise a 403
+			if (bucketsToSearch.Count == 0 && lackedAccessToAtLeastOneBucket)
+			{
+				return new ForbidResult();
+			}
+
+			// no buckets matched
+			if (bucketsToSearch.Count == 0)
+			{
+				// it's not an error to search were nothing matches, but it could be useful to know that it was due to the regular expression
+				return Ok(new SearchMultipleBucketsResult());
+			}
+
+			SearchRequest searchRequest = searchBucketRequest;
+			List<ISearchOp> searchOps = searchRequest.ToSearchOps();
+
+			int countConsidered = 0;
+			bool checkForMaxTime = searchRequest.Options.MaxTimeMs != 0u;
+			DateTime startTime = DateTime.Now;
+			TimeSpan maxTimeToSpend = TimeSpan.FromMilliseconds(searchRequest.Options.MaxTimeMs);
+			bool includeTTL = searchRequest.Options.IncludeTTL;
+			bool includePartial = searchRequest.Options.IncludePartial;
+			bool partialResult = false;
+			TimeSpan timeSpent = TimeSpan.Zero;
+			bool timedOut = false;
+
+			SortedList<CbObjectId, BuildMetadata> foundResults = new (new CbObjectIdReverseComparer());
+
+			using CancellationTokenSource cancellationTokenSource = new CancellationTokenSource();
+			try
+			{
+				await Parallel.ForEachAsync(bucketsToSearch, cancellationTokenSource.Token, async (bucket, token) =>
+				{
+					LogAuditEntry(HttpMethod.Post, nameof(SearchBuildAsync), ns, bucket, null, null);
+				
+					await foreach (BuildMetadata build in _buildStore.ListBuildsAsync(ns, bucket, includeTTL).WithCancellation(token))
+					{
+						if (!build.IsFinalized && !includePartial)
+						{
+							// we ignore non-finalized builds unless explicitly asked to include them
+							continue;
+						}
+
+						if (token.IsCancellationRequested)
+						{
+							partialResult = true;
+							break;
+						}
+						int count = Interlocked.Increment(ref countConsidered);
+
+						if (count >= searchRequest.Options.Max)
+						{
+							// we have considered all the builds we are allowed to consider
+							partialResult = true;
+							await cancellationTokenSource.CancelAsync();
+							break;
+						}
+
+						timeSpent = DateTime.Now - startTime;
+						if (checkForMaxTime && timeSpent > maxTimeToSpend)
+						{
+							// spent all the time we were given for this query
+							timedOut = true;
+							partialResult = true;
+							await cancellationTokenSource.CancelAsync();
+							break;
+						}
+
+						bool match = true;
+						foreach (ISearchOp op in searchOps)
+						{
+							CbObject o = build.Metadata;
+							if (!op.Matches(build.BuildId, o, _logger))
+							{
+								match = false;
+								break;
+							}
+						}
+
+						if (match)
+						{
+							lock (foundResults)
+							{
+								foundResults.Add(build.BuildId, build);
+							}
+						}
+					}
+				});
+			}
+			catch (TaskCanceledException)
+			{
+				// cancellation is not an issue so we can suppress this
+				partialResult = true;
+			}
+			// Collect the results that was newest that match our limits and search
+			List<BuildMetadata> foundResultsInBuckets = foundResults.Values.Skip(searchRequest.Options.Skip).Take(searchRequest.Options.Limit).ToList();
+
+			int countOfMatches = foundResultsInBuckets.Count;
+			Tracer.CurrentSpan.SetAttribute("countOfMatches", countOfMatches);
+			_diagnosticContext.Set("MatchCount", countOfMatches);
+
+			if (timedOut)
+			{
+				OkObjectResult result = Ok(new SearchMultipleBucketsResult(foundResultsInBuckets, true));
+				result.StatusCode = (int)HttpStatusCode.RequestTimeout;
+				return result;
+			}
+
+			_logger.LogDebug("Search completed in {Namespace} for Buckets {@Buckets} request: {@SearchRequest} Results: {CountOfResults} Considered: {CountOfBuildsConsidered} took {Duration}", ns, bucketsToSearch, searchRequest, countOfMatches, countConsidered, timeSpent);
+
+			return Ok(new SearchMultipleBucketsResult(foundResultsInBuckets, partialResult));
+		}
+		
+		[HttpPost("{ns}/{bucket}/{buildId}/copyBuild")]
+		[RequiredContentType(CustomMediaTypeNames.UnrealCompactBinary, MediaTypeNames.Application.Json)]
+		[ProducesDefaultResponseType]
+		public async Task<IActionResult> CopyBuildAsync(NamespaceId ns, BucketId bucket, CbObjectId buildId, [FromBody] CopyBuildRequest request)
 		{
 			ActionResult? accessResult = await _requestHelper.HasAccessToScopeAsync(User, Request, new AccessScope(ns, bucket), new[] { JupiterAclAction.ReadObject });
 			if (accessResult != null)
@@ -419,14 +575,15 @@ namespace Jupiter.Controllers
 				return accessResult;
 			}
 
-			BucketId targetBucket = request.BucketId;
-			ActionResult? accessResultTarget = await _requestHelper.HasAccessToScopeAsync(User, Request, new AccessScope(ns, targetBucket), new[] { JupiterAclAction.WriteObject });
+			NamespaceId targetNamespace = request.NewNamespace ?? ns;
+			BucketId targetBucket = request.NewBucket;
+			ActionResult? accessResultTarget = await _requestHelper.HasAccessToScopeAsync(User, Request, new AccessScope(targetNamespace, targetBucket), new[] { JupiterAclAction.WriteObject });
 			if (accessResultTarget != null)
 			{
 				return accessResultTarget;
 			}
 
-			BuildRecord? build = await _buildStore.GetBuildAsync(ns, bucket, request.BuildId);
+			BuildRecord? build = await _buildStore.GetBuildAsync(ns, bucket, buildId);
 			if (build == null)
 			{
 				return NotFound($"Build \"{build}\" in bucket {bucket} and namespace {ns}");
@@ -445,12 +602,12 @@ namespace Jupiter.Controllers
 			if (!string.IsNullOrEmpty(request.NewProject))
 			{
 				cbWriter.WriteString("project", request.NewProject);
-				fieldsToNotCopy.Add("branch");
+				fieldsToNotCopy.Add("project");
 			}
 			if (!string.IsNullOrEmpty(request.NewPlatform))
 			{
-				cbWriter.WriteString("branch", request.NewPlatform);
-				fieldsToNotCopy.Add("branch");
+				cbWriter.WriteString("platform", request.NewPlatform);
+				fieldsToNotCopy.Add("platform");
 			}
 
 			foreach (CbField field in originalBuildObject)
@@ -465,29 +622,92 @@ namespace Jupiter.Controllers
 			cbWriter.EndObject();
 
 			CbObject newBuildObject = cbWriter.ToObject();
-			BlobId newBuildObjectHash = BlobId.FromBlob(newBuildObject.GetView().ToArray());
 			uint ttl = (uint)_namespacePolicyResolver.GetPoliciesForNs(ns).DefaultTTL.TotalSeconds;
 			CbObjectId newBuildId = CbObjectId.NewObjectId();
-			await _buildStore.PutBuildAsync(ns, targetBucket, newBuildId, newBuildObject, ttl);
+			await _buildStore.PutBuildAsync(targetNamespace, targetBucket, newBuildId, newBuildObject, ttl);
 
 			BlockContext newBlockContext = BlockContext.FromObject(newBuildObject);
 
-			await foreach ((string partName, CbObjectId partId)  in _buildStore.GetBuildPartsAsync(ns, bucket, request.BuildId))
+			await foreach ((string partName, CbObjectId partId)  in _buildStore.GetBuildPartsAsync(ns, bucket, buildId))
 			{
-				(RefRecord refRecord, BlobContents? contents)  = await _refService.GetAsync(ns, bucket, RefId.FromName($"{request.BuildId}/{partId}"));
+				(RefRecord refRecord, BlobContents? contents)  = await _refService.GetAsync(ns, bucket, RefId.FromName($"{buildId}/{partId}"));
 				if (contents == null)
 				{
-					throw new Exception("Large blob contents not support when copying build");
+					// large blob that is not inlined, needs to be copied
+					await _blobStore.CopyBlobAsync(ns, targetNamespace, refRecord.BlobIdentifier, bucket);
+					contents = await _blobStore.GetObjectAsync(targetNamespace, refRecord.BlobIdentifier);
 				}
 
 				CbObject payloadObject = new CbObject(await contents.Stream.ReadAllBytesAsync());
-				await _buildStore.PutBuildPartAsync(ns, targetBucket, newBuildId, partId, partName, ttl);
+				BlobId payloadHash = refRecord.BlobIdentifier;
 
-				List<ContentHash> missingHashes = await PutBuildPartRefAsync(ns, targetBucket, newBuildId, partId, newBlockContext, newBuildObject, newBuildObjectHash);
+				ConcurrentDictionary<ContentHash, List<BlobId>> contentIdToBlobs = new ConcurrentDictionary<ContentHash, List<BlobId>>();
 
-				if (missingHashes.Count > 0)
 				{
-					throw new Exception("Hashes missing when copying build, this should not be possible.");
+					// check all attachments for content ids and blocks and copy them
+					IContentIdStore contentIdStore = HttpContext.RequestServices.GetService<IContentIdStore>()!;
+
+					using TelemetrySpan scope = _tracer.StartActiveSpan("copy.attachments").SetAttribute("operation.name", "copy.attachments");
+
+					await foreach (Attachment attachment in _referenceResolver.GetAttachmentsAsync(ns, payloadObject, CancellationToken.None))
+					{
+						BlobId blobId = BlobId.FromIoHash(attachment.AsIoHash());
+
+						// by default the raw hash is also the expected blob
+						List<BlobId> referencedBlobs = new() { blobId };
+						if (attachment is ContentIdAttachment contentIdAttachment)
+						{
+							// we are remapping the blobs so the raw hash is not valid
+							referencedBlobs.Clear();
+
+							IAsyncEnumerable<ContentIdMapping> mappings = contentIdStore.GetContentIdMappingsAsync(ns, contentIdAttachment.Identifier, CancellationToken.None);
+							await foreach (ContentIdMapping mapping in mappings)
+							{
+								// copy the content id
+								await contentIdStore.PutAsync(targetNamespace, contentIdAttachment.Identifier, mapping.ReferencedBlobs, mapping.Weight);
+
+								referencedBlobs.AddRange(mapping.ReferencedBlobs);
+							}
+						}
+
+						BlobId? blockMetadata = await _blockStore.GetBlockMetadataAsync(ns, blobId);
+						if (blockMetadata != null)
+						{
+							await _blobStore.CopyBlobAsync(ns, targetNamespace, blockMetadata, bucket);
+							await _blockStore.PutBlockMetadataAsync(targetNamespace, blobId, blockMetadata);
+						}
+
+						contentIdToBlobs[blobId] = referencedBlobs;
+					}
+				}
+				
+				await _buildStore.PutBuildPartAsync(targetNamespace, targetBucket, newBuildId, partId, partName, ttl);
+
+				List<ContentHash> missingHashes = new List<ContentHash>();
+				const int RetryAttempts = 3;
+				for (int i = 0; i < RetryAttempts; i++)
+				{
+					missingHashes = await PutBuildPartRefAsync(targetNamespace, targetBucket, newBuildId, partId, newBlockContext, payloadObject, payloadHash);
+					if (missingHashes.Count != 0)
+					{
+						using TelemetrySpan scope = _tracer.StartActiveSpan("copy.blobs").SetAttribute("operation.name", "copy.blobs");
+
+						// copy missing blobs and try to finalize again
+						foreach (ContentHash missingHash in missingHashes)
+						{
+							if (contentIdToBlobs.TryGetValue(missingHash, out List<BlobId>? blobs))
+							{
+								foreach (BlobId blobId in blobs)
+								{
+									await _blobStore.CopyBlobAsync(ns, targetNamespace, blobId, bucket);
+								}
+							}
+						}
+					}
+				}
+				if (missingHashes.Count != 0)
+				{
+					throw new Exception($"Hashes missing when copying build after {RetryAttempts} attempts.");
 				}
 			}
 			return Ok(new CopyBuildResponse {BuildId = newBuildId});
@@ -700,7 +920,7 @@ namespace Jupiter.Controllers
 		{
 			RefId refId = RefId.FromName($"{buildId}/{partId}");
 			{
-				using TelemetrySpan scope = _tracer.StartActiveSpan("ref.put").SetAttribute("operation.name", "ref.put");
+				using TelemetrySpan scope = _tracer.StartActiveSpan("ref.put").SetAttribute("operation.name", "ref.put").SetAttribute("resource.name", refId.ToString());
 
 				ConcurrentBag<Task<BlobId?>> addBlockToContextTasks = new ConcurrentBag<Task<BlobId?>>();
 				void OnBlobFound(BlobId blobId)
@@ -836,6 +1056,71 @@ namespace Jupiter.Controllers
 				// this is a valid block because it has metadata submitted
 				await _blockStore.AddBlockToContextAsync(ns, blockContext, metadataBlobId);
 			});
+		}
+
+		[HttpGet("{ns}/{bucket}/{buildId}/parts/{partId}/fileList")]
+		[ProducesDefaultResponseType]
+		public async Task<IActionResult> GetBuildPartFileListAsync(NamespaceId ns, BucketId bucket, CbObjectId buildId, CbObjectId partId)
+		{
+			ActionResult? accessResult = await _requestHelper.HasAccessToScopeAsync(User, Request, new AccessScope(ns, bucket), new[] { JupiterAclAction.ReadObject });
+			if (accessResult != null)
+			{
+				return accessResult;
+			}
+
+			Tracer.CurrentSpan.SetAttribute("bucket", bucket.ToString());
+			Tracer.CurrentSpan.SetAttribute("namespace", ns.ToString());
+
+			try
+			{
+				await foreach ((string _, CbObjectId foundPartId) in _buildStore.GetBuildPartsAsync(ns, bucket, buildId))
+				{
+					if (!CbObjectId.Equals(foundPartId, partId))
+					{
+						continue;
+					}
+
+					(RefRecord refRecord, BlobContents? contents)  = await _refService.GetAsync(ns, bucket, RefId.FromName($"{buildId}/{partId}"));
+					if (contents == null)
+					{
+						// large blob that was not inlined, fetch its content
+						contents = await _blobStore.GetObjectAsync(ns, refRecord.BlobIdentifier);
+					}
+
+					await using BlobContents blobContents = contents;
+					CbObject payloadObject = new CbObject(await blobContents.Stream.ReadAllBytesAsync());
+
+					ulong totalSize = payloadObject["totalSize"].AsUInt64();
+					CbObject files = payloadObject["files"].AsObject();
+					string[] paths = files["paths"].AsArray().Select(field => field.AsString()).ToArray();
+					IoHash[] hashes = files["rawhashes"].AsArray().Select(field => field.AsHash()).ToArray();
+					ulong[] rawSizes = files["rawsizes"].AsArray().Select(field => field.AsUInt64()).ToArray();
+					uint[] attr = files["attributes"].AsArray().Select(field => field.AsUInt32()).ToArray();
+					uint[] mode = files["mode"].AsArray().Select(field => field.AsUInt32()).ToArray();
+
+					FileList fileList = new FileList
+					{
+						TotalSize = totalSize,
+						Paths = paths,
+						RawHashes = hashes,
+						RawSizes = rawSizes,
+						Attributes = attr,
+						Modes = mode
+					};
+
+					return Ok(fileList);
+				}
+			}
+			catch (RefNotFoundException e)
+			{
+				return NotFound(e.Message);
+			}
+			catch (BlobNotFoundException e)
+			{
+				return NotFound(e.Message);
+			}
+
+			return NotFound();
 		}
 
 		
@@ -1006,6 +1291,10 @@ namespace Jupiter.Controllers
 			catch (ClientSendSlowException e)
 			{
 				return Problem(e.Message, null, (int)HttpStatusCode.RequestTimeout);
+			}
+			catch (TaskCanceledException)
+			{
+				return StatusCode(StatusCodes.Status408RequestTimeout, "Request cancelled");
 			}
 		}
 
@@ -1536,6 +1825,25 @@ namespace Jupiter.Controllers
 		}
 	}
 
+	public class FileList
+	{
+		[CbField("totalSize")]
+		public ulong TotalSize { get;set; }
+
+		[CbField("paths")] 
+		public string[] Paths { get; set; } = Array.Empty<string>();
+
+		[CbField("rawHashes")]
+		public IoHash[] RawHashes { get; set; } = Array.Empty<IoHash>();
+
+		[CbField("rawSizes")]
+		public ulong[] RawSizes { get;set; } = Array.Empty<ulong>();
+		[CbField("attributes")]
+		public uint[] Attributes { get; set; } = Array.Empty<uint>();
+		[CbField("modes")]
+		public uint[] Modes { get; set; } = Array.Empty<uint>();
+	}
+
 	public class BuildsSettings
 	{
 		public bool EnableAuditLog { get; set; }
@@ -1655,11 +1963,11 @@ namespace Jupiter.Controllers
 
 	public class CopyBuildRequest
 	{
-		[CbField("buildId")]
-		public CbObjectId BuildId { get; set; }
-
 		[CbField("bucketId")]
-		public BucketId BucketId { get; set; }
+		public BucketId NewBucket { get; set; }
+
+		[CbField("newNamespace")] 
+		public NamespaceId? NewNamespace { get; set; } = null;
 
 		[CbField("newBranch")]
 		public string? NewBranch { get; set; }
@@ -1680,6 +1988,9 @@ namespace Jupiter.Controllers
 		public uint? TTL { get; set; }
 		[CbField("metadata")]
 		public CbObject Metadata { get; set; } = null!;
+
+		[CbField("isFinalized")]
+		public bool IsFinalized { get; set; } = true;
 	}
 	
 	public class SearchResult
@@ -1702,7 +2013,7 @@ namespace Jupiter.Controllers
 		public SearchResult(List<BuildMetadata> foundResults, bool partialResult)
 		{
 			PartialResult = partialResult;
-			Results = foundResults.Select(b => new BuildSearchResult {BuildId = b.BuildId, Metadata = b.Metadata, TTL = b.Ttl}).ToList();
+			Results = foundResults.Select(b => new BuildSearchResult {BuildId = b.BuildId, Metadata = b.Metadata, TTL = b.Ttl, IsFinalized = b.IsFinalized}).ToList();
 		}
 	}
 
@@ -1715,13 +2026,18 @@ namespace Jupiter.Controllers
 		public int Skip { get; set; } = 0;
 
 		[CbField("max")]
-		public int Max { get; set; } = 2000;
+		public int Max { get; set; } = 5000;
 
 		[CbField("maxTimeMS")]
 		public uint MaxTimeMs { get; set; } = Debugger.IsAttached ? 0u : 120_000; // default to 2 minutes max per search unless debugging in which case we disable it
 
 		[CbField("includeTTL")]
 		public bool IncludeTTL { get; set; } = false;
+
+		
+		// a custom option to include builds that are not finalized, e.g. they are only partially uploaded
+		[CbField("includePartial")]
+		public bool IncludePartial { get; set; } = false;
 	}
 
 	public class SearchRequest
@@ -1748,7 +2064,6 @@ namespace Jupiter.Controllers
 				foreach (JsonProperty prop in jsonElement.EnumerateObject())
 				{
 					ops.AddRange(SearchOpHelpers.Parse(prop));
-
 				}
 			}
 
@@ -1761,6 +2076,50 @@ namespace Jupiter.Controllers
 			}
 
 			return ops;
+		}
+	}
+	public class SearchBucketsRequest : SearchRequest
+	{
+		[CbField("bucketRegex")]
+		public string BucketRegex { get; set; } = ".*"; // find all buckets if no regex has been specified
+	}
+
+	public class BuildSearchResultBucket
+	{
+		[CbField("buildId")]
+		public CbObjectId BuildId { get; set; }
+
+		[CbField("bucketId")]
+		public BucketId BucketId { get; set; }
+
+		[CbField("ttl")]
+		public uint? TTL { get; set; }
+
+		[CbField("metadata")]
+		public CbObject Metadata { get; set; } = null!;
+	}
+
+	public class SearchMultipleBucketsResult
+	{
+#pragma warning disable CA2227
+		[CbField("results")]
+		[CbConverter(typeof(CbUniformObjectListConverter<BuildSearchResultBucket>))]
+		public List<BuildSearchResultBucket> Results { get; set; }
+#pragma warning restore CA2227
+
+		[CbField("partialResult")]
+		public bool PartialResult { get; set; }
+
+		public SearchMultipleBucketsResult()
+		{
+			Results = new List<BuildSearchResultBucket>();
+			PartialResult = false;
+		}
+
+		public SearchMultipleBucketsResult(List<BuildMetadata> foundResults, bool partialResult)
+		{
+			PartialResult = partialResult;
+			Results = foundResults.Select(b => new BuildSearchResultBucket {BuildId = b.BuildId, BucketId = b.Bucket, Metadata = b.Metadata, TTL = b.Ttl}).ToList();
 		}
 	}
 }

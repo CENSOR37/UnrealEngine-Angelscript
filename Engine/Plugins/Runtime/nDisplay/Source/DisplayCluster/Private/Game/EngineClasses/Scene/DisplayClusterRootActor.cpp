@@ -326,7 +326,7 @@ bool ADisplayClusterRootActor::IsPrimaryRootActorForPIE() const
 {
 #if WITH_EDITOR
 	// A preview node must be selected in DCRA so that it can be used in PIE mode
-	if (PreviewNodeId == DisplayClusterConfigurationStrings::gui::preview::PreviewNodeAll || PreviewNodeId == DisplayClusterConfigurationStrings::gui::preview::PreviewNodeNone)
+	if (PreviewNodeId == DisplayClusterConfigurationStrings::gui::preview::PreviewNodeNone)
 	{
 		return false;
 	}
@@ -361,16 +361,30 @@ bool ADisplayClusterRootActor::IsRunningDisplayCluster() const
 
 const FDisplayClusterConfigurationICVFX_StageSettings& ADisplayClusterRootActor::GetStageSettings() const
 {
-	check(CurrentConfigData);
-
-	return CurrentConfigData->StageSettings;
+	// [TEMPORARY FIX]
+	// There are various ways we can get to this function while still having an uninitialized 'CurrentConfigData'.
+	// Some of them have already been fixed, while others are still unclear how to reproduce.
+	// UE-297696, UE-218690, UE-222703
+	// Normally, CurrentConfigData should never be nullptr. As a quick work around, we always return
+	// some default settings to avoid nullptr crash. Debug builds will keep reporting the issue.
+	checkSlow(CurrentConfigData);
+	ensureMsgf(IsValid(CurrentConfigData), TEXT("Found invalid DCRA configuration"));
+	static const FDisplayClusterConfigurationICVFX_StageSettings DummyStageSettings;
+	return IsValid(CurrentConfigData) ? CurrentConfigData->StageSettings : DummyStageSettings;
 }
 
 const FDisplayClusterConfigurationRenderFrame& ADisplayClusterRootActor::GetRenderFrameSettings() const 
-{ 
-	check(CurrentConfigData);
-
-	return CurrentConfigData->RenderFrameSettings;
+{
+	// [TEMPORARY FIX]
+	// There are various ways we can get to this function while still having an uninitialized 'CurrentConfigData'.
+	// Some of them have already been fixed, while others are still unclear how to reproduce.
+	// UE-297696, UE-218690, UE-222703
+	// Normally, CurrentConfigData should never be nullptr. As a quick work around, we always return
+	// some default settings to avoid nullptr crash. Debug builds will keep reporting the issue.
+	checkSlow(CurrentConfigData);
+	ensureMsgf(IsValid(CurrentConfigData), TEXT("Found invalid DCRA configuration"));
+	static const FDisplayClusterConfigurationRenderFrame DummyRenderFrameSettings;
+	return IsValid(CurrentConfigData) ? CurrentConfigData->RenderFrameSettings : DummyRenderFrameSettings;
 }
 
 void ADisplayClusterRootActor::InitializeFromConfig(UDisplayClusterConfigurationData* ConfigData)
@@ -1192,20 +1206,20 @@ void ADisplayClusterRootActor::Tick(float DeltaSeconds)
 	Super::Tick(DeltaSeconds);
 }
 
-void ADisplayClusterRootActor::TickPreviewRenderer()
+bool ADisplayClusterRootActor::PreparePreviewRendererSettings(FDisplayClusterViewport_PreviewSettings& OutPreviewSettings) const
 {
 	const bool bIsPrimaryRootActor = IsPrimaryRootActor();
 	const bool bIsRunningDisplayCluster = IsRunningDisplayCluster();
 
 	// Get preview settings from the this actor current source
 	// as they may already be configured externally, so just get the preview settings from the current source
-	FDisplayClusterViewport_PreviewSettings NewPreviewSettings = GetPreviewSettings();
+	OutPreviewSettings = GetPreviewSettings();
 
 	const bool bIsRunningPIE = IsRunningPIE();
 	const bool bIsRunningGame = IsRunningGame();
 
 	// RootActor can have a preview in the scene
-	bool bEnablePreviewInScene = NewPreviewSettings.bPreviewEnable;
+	bool bEnablePreviewInScene = OutPreviewSettings.bPreviewEnable;
 	bool bPreviewInGame = false;
 
 	if (bIsRunningPIE)
@@ -1215,11 +1229,14 @@ void ADisplayClusterRootActor::TickPreviewRenderer()
 		if (IsPrimaryRootActorForPIE())
 		{
 			bEnablePreviewInScene = false;
+
+			// Disable frustum rendering in PIE
+			OutPreviewSettings.bPreviewICVFXFrustums = false;
 		}
 		else
 		{
 			// When running in a game or PIE, a special flag is required to show a preview for PIE/Standalone/Package
-			bEnablePreviewInScene = NewPreviewSettings.bPreviewEnable && NewPreviewSettings.bPreviewInGameEnable;
+			bEnablePreviewInScene = OutPreviewSettings.bPreviewEnable && OutPreviewSettings.bPreviewInGameEnable;
 		}
 	}
 	else if (bIsRunningGame || bIsRunningDisplayCluster)
@@ -1235,17 +1252,9 @@ void ADisplayClusterRootActor::TickPreviewRenderer()
 		else
 		{
 			// When running in a game or PIE, a special flag is required to show a preview for PIE/Standalone/Package
-			bEnablePreviewInScene = NewPreviewSettings.bPreviewEnable && NewPreviewSettings.bPreviewInGameEnable;
+			bEnablePreviewInScene = OutPreviewSettings.bPreviewEnable && OutPreviewSettings.bPreviewInGameEnable;
 		}
 	}
-
-#if WITH_EDITOR
-	if (bMoviePipelineRenderPass)
-	{
-		// Disable preview rendering for RootActor used in MRQ
-		bEnablePreviewInScene = false;
-	}
-#endif
 
 	if (GetGameInstance() && GetGameInstance()->IsDedicatedServerInstance())
 	{
@@ -1253,32 +1262,57 @@ void ADisplayClusterRootActor::TickPreviewRenderer()
 		bEnablePreviewInScene = false;
 	}
 
-	if (bPreviewInGame && !NewPreviewSettings.bPreviewInGameRenderFrustum)
+	if (bPreviewInGame && !OutPreviewSettings.bPreviewInGameRenderFrustum)
 	{
 		// Disable frustum preview rendering in game
-		NewPreviewSettings.bPreviewICVFXFrustums = false;
+		OutPreviewSettings.bPreviewICVFXFrustums = false;
 	}
 
 	if (!bEnablePreviewInScene)
 	{
 		// Disable preview rendering
-		NewPreviewSettings.bPreviewEnable = false;
+		OutPreviewSettings.bPreviewEnable = false;
 	}
 
 	// To use the `HoldoutComposite` plugin, a post-process is required
-	if (!NewPreviewSettings.bPreviewEnablePostProcess)
+	if (!OutPreviewSettings.bPreviewEnablePostProcess)
 	{
-		NewPreviewSettings.bPreviewEnableHoldoutComposite = false;
+		OutPreviewSettings.bPreviewEnableHoldoutComposite = false;
 	}
 
 	// The HoldoutComposite plugin requires special project settings.
-	if (NewPreviewSettings.bPreviewEnableHoldoutComposite
-	&& !UCompositeCoreSubsystem::IsProjectSettingsValid())
+	if (OutPreviewSettings.bPreviewEnableHoldoutComposite
+		&& !UCompositeCoreSubsystem::IsProjectSettingsValid())
 	{
-		NewPreviewSettings.bPreviewEnableHoldoutComposite = false;
+		OutPreviewSettings.bPreviewEnableHoldoutComposite = false;
 
 		// In this particular case, also disable the postprocess.
-		NewPreviewSettings.bPreviewEnablePostProcess = false;
+		OutPreviewSettings.bPreviewEnablePostProcess = false;
+	}
+
+	return bEnablePreviewInScene;
+}
+
+void ADisplayClusterRootActor::TickPreviewRenderer()
+{
+	FDisplayClusterViewport_PreviewSettings NewPreviewSettings;
+	bool bEnablePreviewInScene = PreparePreviewRendererSettings(NewPreviewSettings);
+
+	if (IDisplayClusterViewportManager* ViewportManager = bEnablePreviewInScene ? GetOrCreateViewportManager() : GetViewportManager())
+	{
+		// Disable preview rendering if this DCRA is under an exclusive lock.
+		if (ViewportManager->GetConfiguration().IsExclusiveLocked())
+		{
+			// Disable preview in scene
+			NewPreviewSettings.bPreviewEnable = false;
+			bEnablePreviewInScene = false;
+		}
+
+		// Update preview settings to new
+		ViewportManager->GetConfiguration().SetPreviewSettings(NewPreviewSettings);
+
+		// Stop preview rendering
+		ViewportManager->GetViewportManagerPreview().UpdateEntireClusterPreviewRender(bEnablePreviewInScene);
 	}
 
 #if WITH_EDITOR
@@ -1289,16 +1323,6 @@ void ADisplayClusterRootActor::TickPreviewRenderer()
 		StageIsosphereComponent->SetVisibility(bShowStageIsosphere);
 	}
 #endif
-
-	// Update entire cluster preview rendering
-	if (IDisplayClusterViewportManager* ViewportManager = bEnablePreviewInScene ? GetOrCreateViewportManager() : GetViewportManager())
-	{
-		// Update preview settings to new
-		ViewportManager->GetConfiguration().SetPreviewSettings(NewPreviewSettings);
-
-		// Stop preview rendering
-		ViewportManager->GetViewportManagerPreview().UpdateEntireClusterPreviewRender(bEnablePreviewInScene);
-	}
 
 	// Update RootActor visibility for game
 	SetActorHiddenInGame(!bEnablePreviewInScene);

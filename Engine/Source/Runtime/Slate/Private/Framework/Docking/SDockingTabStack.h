@@ -83,6 +83,9 @@ public:
 	SLATE_API bool IsTabPinnedInSidebar(const TSharedRef<SDockTab>& InTab);
 	SLATE_API void SetTabPinnedInSidebar(const TSharedRef<SDockTab>& InTab, bool bPinnedInSidebar);
 
+	SLATE_API bool IsTabLocked(const TSharedRef<const SDockTab>& InTab) const;
+	SLATE_API void SetTabLocked(const TSharedRef<const SDockTab>& InTab, TOptional<bool> bInLocked);
+
 	/** @return true if the specified tab can be moved to a sidebar */
 	SLATE_API bool CanMoveTabToSideBar(TSharedRef<SDockTab> Tab) const;
 
@@ -242,7 +245,7 @@ private:
 
 	/** Show the stuff needed to unhide the tab well? */
 	SLATE_API EVisibility GetUnhideButtonVisibility() const;
-	
+
 	/** Show/Hide the tab well; do it smoothly with an animation */
 	SLATE_API void ToggleTabWellVisibility();
 

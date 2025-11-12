@@ -10,11 +10,13 @@
 #include "UObject/Object.h"
 #include "UObject/ObjectMacros.h"
 #include "UObject/UObjectGlobals.h"
+#include "ClothingSimulationInterface.h"
 
 #include "ClothingSimulationInteractor.generated.h"
 
+#define UE_API CLOTHINGSYSTEMRUNTIMEINTERFACE_API
+
 class FName;
-class IClothingSimulation;
 class IClothingSimulationContext;
 class UClothingAssetBase;
 struct FFrame;
@@ -32,7 +34,20 @@ class UClothingInteractor : public UObject
 protected:
 	friend class UClothingSimulationInteractor;
 
+	virtual void Sync(IClothingSimulationInterface* Simulation)
+	{
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+		if (Simulation && Simulation->DynamicCastToIClothingSimulation())
+		{
+			Sync(Simulation->DynamicCastToIClothingSimulation());
+		}
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	}
+
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	UE_DEPRECATED(5.7, "Use IClothingSimulationInterface instead.")
 	virtual void Sync(IClothingSimulation* Simulation) {}
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 protected:
 	int32 ClothingId = -1;  // Clothing Asset slot as passed to the CreateActor function
@@ -51,61 +66,65 @@ class UClothingSimulationInteractor : public UObject
 	GENERATED_BODY()
 
 public:
-	/** Create a cloth specific interactor. */
-	CLOTHINGSYSTEMRUNTIMEINTERFACE_API void CreateClothingInteractor(const UClothingAssetBase* ClothingAsset, int32 ClothingId);
+	/** Create a cloth specific interactor. Override either this method or the simpler CreateClothingInteractor method. */
+	UE_API virtual void CreateClothingInteractor(const UClothingAssetBase* ClothingAsset, int32 ClothingId);
 
 	/** Destroy all interactors. */
-	CLOTHINGSYSTEMRUNTIMEINTERFACE_API void DestroyClothingInteractors();
+	UE_API void DestroyClothingInteractors();
 
 	// Basic interface that clothing simulations are required to support
 
 	/**
-	 * Sync the interactor to the provided context for the clothing simulation to use
-	 * on its next update. This will be called at a time that is guaranteed to
-	 * never overlap with the running simulation. The simulation will have to be
-	 * written in a way to pick up these changes on the next update.
+	 * Sync the interactor with the clothing simulation to use any changes made on the next simulate.
+	 * This will be called at a time that is guaranteed to never overlap with the running simulation.
+	 * The simulation will have to be written in a way to pick up these changes on the next update.
 	 * Any inherited class must call this function to also Sync the ClothingInteractors.
 	 */
-	CLOTHINGSYSTEMRUNTIMEINTERFACE_API virtual void Sync(IClothingSimulation* Simulation, IClothingSimulationContext* Context);
+	UE_API virtual void Sync(IClothingSimulationInterface* Simulation, const IClothingSimulationContext* Context);
+
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	UE_DEPRECATED(5.7, "Use IClothingSimulationInterface instead.")
+	UE_API virtual void Sync(IClothingSimulation* Simulation, IClothingSimulationContext* Context);
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 	/** Called to update collision status without restarting the simulation. */
 	UFUNCTION(BlueprintCallable, Category=ClothingSimulation)
-	CLOTHINGSYSTEMRUNTIMEINTERFACE_API virtual void PhysicsAssetUpdated()
+	virtual void PhysicsAssetUpdated()
 	PURE_VIRTUAL(UClothingSimulationInteractor::PhysicsAssetUpdated, );
 
 	/** Called to update the cloth config without restarting the simulation. */
 	UFUNCTION(BlueprintCallable, Category=ClothingSimulation)
-	CLOTHINGSYSTEMRUNTIMEINTERFACE_API virtual void ClothConfigUpdated()
+	virtual void ClothConfigUpdated()
 	PURE_VIRTUAL(UClothingSimulationInteractor::ClothConfigUpdated, );
 
 	/** Set the stiffness of the spring force for the animation drive. */
 	UFUNCTION(BlueprintCallable, Category = ClothingSimulation)
-	CLOTHINGSYSTEMRUNTIMEINTERFACE_API virtual void SetAnimDriveSpringStiffness(float InStiffness)
+	virtual void SetAnimDriveSpringStiffness(float InStiffness)
 	PURE_VIRTUAL(UClothingSimulationInteractor::SetAnimDriveSpringStiffness, );
 
 	/** Set a new gravity override and enable the override. */
 	UFUNCTION(BlueprintCallable, Category = ClothingSimulation)
-	CLOTHINGSYSTEMRUNTIMEINTERFACE_API virtual void EnableGravityOverride(const FVector& InVector)
+	virtual void EnableGravityOverride(const FVector& InVector)
 	PURE_VIRTUAL(UClothingSimulationInteractor::EnableGravityOverride, );
 
 	/** Disable any currently set gravity override. */
 	UFUNCTION(BlueprintCallable, Category = ClothingSimulation)
-	CLOTHINGSYSTEMRUNTIMEINTERFACE_API virtual void DisableGravityOverride()
+	virtual void DisableGravityOverride()
 	PURE_VIRTUAL(UClothingSimulationInteractor::DisableGravityOverride, );
 
 	/** Set the number of time dependent solver iterations. */
 	UFUNCTION(BlueprintCallable, Category = ClothingSimulation)
-	CLOTHINGSYSTEMRUNTIMEINTERFACE_API virtual void SetNumIterations(int32 NumIterations = 1)
+	virtual void SetNumIterations(int32 NumIterations = 1)
 	PURE_VIRTUAL(UClothingSimulationInteractor::SetNumIterations, );
 
 	/** Set the maximum number of solver iterations. */
 	UFUNCTION(BlueprintCallable, Category = ClothingSimulation)
-	CLOTHINGSYSTEMRUNTIMEINTERFACE_API virtual void SetMaxNumIterations(int32 MaxNumIterations = 10)
+	virtual void SetMaxNumIterations(int32 MaxNumIterations = 10)
 	PURE_VIRTUAL(UClothingSimulationInteractor::SetMaxNumIterations, );
 
 	/** Set the number of substeps or subdivisions. */
 	UFUNCTION(BlueprintCallable, Category = ClothingSimulation, Meta = (Keywords = "Subdivisions"))
-	CLOTHINGSYSTEMRUNTIMEINTERFACE_API virtual void SetNumSubsteps(int32 NumSubsteps = 1)
+	virtual void SetNumSubsteps(int32 NumSubsteps = 1)
 	PURE_VIRTUAL(UClothingSimulationInteractor::SetNumSubsteps, );
 
 	// Base clothing simulations interface
@@ -142,15 +161,24 @@ public:
 
 	/**Return a cloth interactor for this simulation. */
 	UFUNCTION(BlueprintCallable, Category = ClothingSimulation)
-	CLOTHINGSYSTEMRUNTIMEINTERFACE_API UClothingInteractor* GetClothingInteractor(const FString& ClothingAssetName) const;
+	UE_API UClothingInteractor* GetClothingInteractor(const FName ClothingAssetName) const;
+
+	UE_DEPRECATED(5.7, "Use FName version instead.")
+	UClothingInteractor* GetClothingInteractor(const FString& ClothingAssetName) const
+	{
+		return GetClothingInteractor(FName(ClothingAssetName));
+	}
 
 	/** Cloth interactors currently created. */
 	UPROPERTY()
 	TMap<FName, TObjectPtr<UClothingInteractor>> ClothingInteractors;
 
 protected:
-	CLOTHINGSYSTEMRUNTIMEINTERFACE_API virtual UClothingInteractor* CreateClothingInteractor()
-	PURE_VIRTUAL(UClothingSimulationInteractor::CreateClothingInteractor, return nullptr;);
+	/** Create a clothing interactor. This method is called by the public CreateClothingInteractor() default implementation. */
+	virtual UClothingInteractor* CreateClothingInteractor()
+	{
+		return nullptr;
+	}
 
 private:
 	// Simulation infos updated during the sync
@@ -161,3 +189,5 @@ private:
 	int32 LastNumSubsteps = 0;
 	float LastSimulationTime = 0.f;
 };
+
+#undef UE_API

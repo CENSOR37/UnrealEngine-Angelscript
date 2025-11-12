@@ -1,5 +1,7 @@
 # Copyright Epic Games, Inc. All Rights Reserved.
 
+from __future__ import annotations
+
 import json
 import os
 import socket
@@ -152,6 +154,11 @@ class AddnDisplayDialog(AddDeviceDialog):
         # populate the config combobox with the items last populated.
         self.recall_config_itemDatas()
 
+    #@override
+    def refresh_validity(self):
+        # Bypass base class validation for fields we don't use
+        pass
+
     def on_cmbLaunchAs_currentIndexChanged(self, state):
         ''' Called when the user changes the state of the LaunchAs dropdown
         It updates the editability of the packaged game path selection accordingly.
@@ -188,7 +195,10 @@ class AddnDisplayDialog(AddDeviceDialog):
 
         self.cbConfigs.clear()
 
-        project = SBCache().query_or_create_project(CONFIG.UPROJECT_PATH.get_value())
+        project = SBCache().query_project(CONFIG.UPROJECT_PATH.get_value())
+        if project is None:
+            return
+
         assets = SBCache().query_assets_by_classname(project=project, classnames=DeviceUnreal.NDISPLAY_CLASS_NAMES)
 
         for asset in assets:
@@ -434,6 +444,12 @@ class DevicenDisplay(DeviceUnreal):
         'sound': BoolSetting(
             attr_name="sound",
             nice_name="Sound",
+            value=False,
+            category="UE Settings",
+        ),
+        'mcp': BoolSetting(
+            attr_name="mcp",
+            nice_name="MCP Subsystem",
             value=False,
             category="UE Settings",
         ),
@@ -1036,6 +1052,12 @@ class DevicenDisplay(DeviceUnreal):
             if not DevicenDisplay.csettings['sound'].get_value(self.name)
             else "")
 
+        # MCP Subsystem
+        no_mcp = (
+            "-nomcp"
+            if not DevicenDisplay.csettings['mcp'].get_value(self.name)
+            else "")
+
         # Loading Screen
         no_loading_screen = (
             "-NoLoadingScreen"
@@ -1068,7 +1090,9 @@ class DevicenDisplay(DeviceUnreal):
             "GameViewportClientClassName="
             "/Script/DisplayCluster.DisplayClusterViewportClient"
             ",[/Script/Engine.UserInterfaceSettings]:"
-            "bAllowHighDPIInGameMode=True")
+            "bAllowHighDPIInGameMode=True"
+            ",[/Script/Engine.UserInterfaceSettings]:"
+            "bAllowHighDpiWhenUnattended=True")
 
         ini_game = (
             "-ini:Game:"
@@ -1166,6 +1190,7 @@ class DevicenDisplay(DeviceUnreal):
             f'{use_all_cores}',           # -useallavailablecores
             f'{no_texture_streaming}',    # -notexturestreaming
             f'{no_sound}',                # -nosound
+            f'{no_mcp}',                  # -nomcp
             f'{no_loading_screen}',       # -NoLoadingScreen
             f'{no_python}',               # -DisablePython
             f'-dc_node={self.name}',      # name of this node in the nDisplay cluster
@@ -1250,7 +1275,7 @@ class DevicenDisplay(DeviceUnreal):
         mu_server = switchboard_application.get_multi_user_server_instance()
         args.extend([
             f'-CONCERTSERVER="{mu_server.configured_server_name()}"',
-            f'-CONCERTSESSION="{SETTINGS.MUSERVER_SESSION_NAME}"',
+            f'-CONCERTSESSION="{CONFIG.MUSERVER_SESSION_NAME.get_value()}"',
             f'-CONCERTDISPLAYNAME="{self.name}"',
             '-CONCERTISHEADLESS',
         ])
@@ -1995,6 +2020,91 @@ class DevicenDisplay(DeviceUnreal):
                 device.device_qt_handler.signal_device_closing.emit(device)
         except Exception:
             LOGGER.warning("Could not soft kill the cluster")
+
+    # Class variables for managing non-blocking cluster shutdown
+    _cluster_shutdown_timer = None
+    _devices_pending_shutdown = []
+
+    @classmethod
+    def close_all_devices(cls, devices: list[DevicenDisplay]):
+        '''
+        Override to use nDisplay's cluster-aware shutdown with timeout fallback.
+        First tries cluster soft kill, then falls back to individual closes after timeout.
+        Uses half the configured timeout for each phase to keep total time consistent.
+        '''
+        if not devices:
+            return
+
+        full_timeout = DeviceUnreal.csettings['soft_kill_timeout'].get_value()
+        cluster_timeout = full_timeout / 2.0  # Half timeout for cluster phase
+
+        try:
+            # Issue cluster command, which is preferred because it issues the quit command at the same time on all
+            # nodes which helps normal shutdown without thread barrier related deadlocks.
+            cls.soft_kill_cluster(devices)
+
+            # Since the cluster command may not succeed, after a timeout we issue the regular kill command via 
+            # SwitchboardListener on the nodes that are still running.
+
+            cls._devices_pending_shutdown = devices.copy()
+
+            # Cancel any existing timeout timer
+            if cls._cluster_shutdown_timer:
+                cls._cluster_shutdown_timer.stop()
+                cls._cluster_shutdown_timer = None
+
+            # Create new timer for the fallback kill command - use half the timeout
+            cls._cluster_shutdown_timer = QtCore.QTimer()
+            cls._cluster_shutdown_timer.timeout.connect(cls._on_cluster_shutdown_timeout)
+            cls._cluster_shutdown_timer.setSingleShot(True)
+            cls._cluster_shutdown_timer.start(int(cluster_timeout * 1000))  # Convert to ms
+
+            # Set devices to CLOSING state (disables buttons and shows proper state)
+            for device in devices:
+                try:
+                    if device.status in (DeviceStatus.OPEN, DeviceStatus.READY):
+                        device.status = DeviceStatus.CLOSING
+                except Exception:
+                    pass
+
+        except Exception:
+            LOGGER.warning("Cluster event for shutdown could not be issued, falling back to immediate device close")
+
+            # Issue an immediate regular device shutdown if the cluster command fails to execute.
+            cls._close_nodes_individually(devices)
+
+    @classmethod
+    def _on_cluster_shutdown_timeout(cls):
+        '''Called after timeout - check if devices are still running and force close if needed'''
+        if not cls._devices_pending_shutdown:
+            return
+
+        # Check which devices are still running and force close them
+        devices_still_running = []
+        for device in cls._devices_pending_shutdown:
+            # Check if device is still in CLOSING state (meaning cluster shutdown didn't complete)
+            if device.status == DeviceStatus.CLOSING:
+                devices_still_running.append(device)
+
+        if devices_still_running:
+            cls._close_nodes_individually(devices_still_running)
+
+        cls._devices_pending_shutdown.clear()
+        cls._cluster_shutdown_timer = None
+
+    @classmethod
+    def _close_nodes_individually(cls, devices):
+        '''Force close individual devices using the standard close mechanism with remaining timeout'''
+        full_timeout = DeviceUnreal.csettings['soft_kill_timeout'].get_value()
+        remaining_timeout = full_timeout / 2.0  # Use remaining half of timeout
+
+        for device in devices:
+            try:
+                # Call device.close() directly with the remaining timeout
+                if device.status in (DeviceStatus.OPEN, DeviceStatus.READY, DeviceStatus.CLOSING):
+                    device.close(soft_kill_timeout=remaining_timeout)
+            except Exception:
+                pass
 
     # ~ Begin Device Interface
     @classmethod

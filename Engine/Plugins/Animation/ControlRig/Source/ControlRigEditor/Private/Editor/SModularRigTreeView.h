@@ -27,7 +27,7 @@ typedef STableRow<TSharedPtr<FModularRigTreeElement>>::FOnCanAcceptDrop FOnModul
 typedef STableRow<TSharedPtr<FModularRigTreeElement>>::FOnAcceptDrop FOnModularRigTreeAcceptDrop;
 typedef STreeView<TSharedPtr<FModularRigTreeElement>>::FOnSelectionChanged FOnModularRigTreeSelectionChanged;
 
-struct CONTROLRIGEDITOR_API FModularRigTreeDelegates
+struct FModularRigTreeDelegates
 {
 public:
 	
@@ -152,6 +152,7 @@ public:
 	FOnRenameRequested OnRenameRequested;
 
 	static TMap<FSoftObjectPath, TSharedPtr<FSlateBrush>> IconPathToBrush;
+	static TArray<TStrongObjectPtr<UTexture2D>> Icons;
 
 	/** The brush to use when rendering an icon */
 	const FSlateBrush* IconBrush;

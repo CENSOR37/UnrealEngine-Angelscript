@@ -2,6 +2,7 @@
 
 #pragma once
 
+#include "CustomizableObjectSystemPrivate.h"
 #include "MuCO/FMutableTaskGraph.h"
 #include "Async/TaskGraphInterfaces.h"
 #include "Engine/TextureMipDataProviderFactory.h"
@@ -9,14 +10,13 @@
 #include "MuR/Image.h"
 #include "Streaming/TextureMipDataProvider.h"
 
-#include "MuCO/DefaultImageProvider.h"
 #include "MuR/System.h"
 
 #include "CustomizableObjectMipDataProvider.generated.h"
 
 enum EPixelFormat : uint8;
-namespace mu { class FParameters; }
-namespace mu { class System; }
+namespace UE::Mutable::Private { class FParameters; }
+namespace UE::Mutable::Private { class System; }
 
 class FThreadSafeCounter;
 class UCustomizableObjectInstance;
@@ -28,50 +28,34 @@ struct FModelStreamableBulkData;
 /** This struct stores the data relevant for the construction of a specific texture. 
 * This includes all the data required to rebuild the image (or any of its mips).
 */
-class FMutableUpdateContext
+class FMutableUpdateImageContext
 {
 public:
-	FMutableUpdateContext() = default;
-	
-	FMutableUpdateContext(const FString& InCustomizableObjectPathName, const FString& InInstancePathName, TSharedPtr<mu::FSystem> InSystem,
-		TSharedPtr<mu::FModel, ESPMode::ThreadSafe> InModel, TSharedPtr<FModelStreamableBulkData> InModelStreamable, TSharedPtr<const mu::FParameters> InParameters, int32 InState);
-
-	~FMutableUpdateContext();
-
-	const FString& GetCustomizableObjectPathName() const;
-
-	const FString& GetInstancePathName() const;
-	
-	TSharedPtr<mu::FSystem> GetSystem() const;
-	
-	TSharedPtr<mu::FModel, ESPMode::ThreadSafe> GetModel() const;
-
-	TSharedPtr<FModelStreamableBulkData> GetModelStreamableBulkData();
-
-	TSharedPtr<const mu::FParameters> GetParameters() const;
-	
-	int32 GetState() const;
-
-	const TArray<TSharedPtr<const mu::FImage>>& GetImageParameterValues() const;
 
 	// Benchmarking Utility data (it may not always be present)
 	FString CapturedDescriptor;
 	bool bLevelBegunPlay = false;
 	
-private:
 	FString CustomizableObjectPathName;
 	FString InstancePathName;
 
 	FName CustomizableObjectName;
 
-	TSharedPtr<mu::FSystem> System;
-	TSharedPtr<mu::FModel, ESPMode::ThreadSafe> Model;
-	TSharedPtr<FModelStreamableBulkData> ModelStreamableBulkData;
+	TSharedPtr<UE::Mutable::Private::FSystem> System;
+	TSharedPtr<UE::Mutable::Private::FModel> Model;
 
-	TSharedPtr<const mu::FParameters> Parameters;
+	TSharedPtr<UE::Mutable::Private::FMeshIdRegistry> MeshIdRegistry;
+	TSharedPtr<UE::Mutable::Private::FImageIdRegistry> ImageIdRegistry;
+	TSharedPtr<UE::Mutable::Private::FMaterialIdRegistry> MaterialIdRegistry;
+
+	TSharedPtr<FUnrealMutableResourceProvider> ExternalResourceProvider;
+
+	TSharedPtr<FModelStreamableBulkData> ModelStreamableBulkData;
+	
+	TSharedPtr<const UE::Mutable::Private::FParameters> Parameters;
 	int32 State = -1;
 
-	TArray<TSharedPtr<const mu::FImage>> ImageParameterValues;
+	TArray<TSharedPtr<const UE::Mutable::Private::FImage>> ImageParameterValues;
 };
 
 
@@ -88,11 +72,11 @@ struct FMutableMipUpdateLevel
 	EPixelFormat Format;
 };
 
-namespace mu::MemoryCounters
+namespace UE::Mutable::Private::MemoryCounters
 {
 	struct FPrefetchMemoryCounter
 	{
-		CUSTOMIZABLEOBJECT_API static std::atomic<SSIZE_T>& Get()
+		static std::atomic<SSIZE_T>& Get()
 		{
 			static std::atomic<SSIZE_T> Counter{0};
 			return Counter;
@@ -107,15 +91,15 @@ struct FMutableImageOperationData
 	int32 MipsToSkip = 0;
 	FMutableImageReference RequestedImage;
 
-	TSharedPtr<FMutableUpdateContext> UpdateContext;
+	TSharedPtr<FMutableUpdateImageContext> UpdateContext;
 
-	TSharedPtr<const mu::FImage> Result;
+	TSharedPtr<const UE::Mutable::Private::FImage> Result;
 
 	TArray<FMutableMipUpdateLevel> Levels;
 
 	uint32 MutableTaskId = FMutableTaskGraph::INVALID_ID;
 
-	using FPrefetchArray = TArray<uint8, mu::FDefaultMemoryTrackingAllocator<mu::MemoryCounters::FPrefetchMemoryCounter>>;
+	using FPrefetchArray = TArray<uint8, UE::Mutable::Private::FDefaultMemoryTrackingAllocator<UE::Mutable::Private::MemoryCounters::FPrefetchMemoryCounter>>;
 	FPrefetchArray AllocatedMemory;
 
 	// Used to sync with the FMutableTextureMipDataProvider and FRenderAssetUpdate::Tick
@@ -151,11 +135,10 @@ private:
 
 public:
 	// Todo: Simplify by replacing the reference to the Instance with some static parametrization or hash with enough info to reconstruct the texture
-	UPROPERTY(Transient)
 	UCustomizableObjectInstance* CustomizableObjectInstance = nullptr;
 
 	FMutableImageReference ImageRef;
-	TSharedPtr<FMutableUpdateContext> UpdateContext;
+	TSharedPtr<FMutableUpdateImageContext> UpdateContext;
 
 	bool bRequestAborted = false;
 
@@ -173,7 +156,7 @@ class UMutableTextureMipDataProviderFactory : public UTextureMipDataProviderFact
 public:
 	virtual FTextureMipDataProvider* AllocateMipDataProvider(UTexture* Asset) override
 	{
-		check(ImageRef.ImageID > 0);
+		check(ImageRef.ImageID);
 		FMutableTextureMipDataProvider* Result = new FMutableTextureMipDataProvider(Asset, CustomizableObjectInstance, ImageRef);
 		Result->UpdateContext = UpdateContext;		
 		return Result;
@@ -191,6 +174,6 @@ public:
 	TObjectPtr<UCustomizableObjectInstance> CustomizableObjectInstance = nullptr;
 
 	FMutableImageReference ImageRef;
-	TSharedPtr<FMutableUpdateContext> UpdateContext;
+	TSharedPtr<FMutableUpdateImageContext> UpdateContext;
 
 };

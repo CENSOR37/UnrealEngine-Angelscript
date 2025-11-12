@@ -1,10 +1,24 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "SpatialReadinessSubsystem.h"
+#include "SpatialReadinessSimCallback.h"
+#include "Debug/DebugDrawService.h"
+#include "ShowFlags.h"
 #include "Engine/World.h"
-#include "Physics/Experimental/PhysScene_Chaos.h"
+#include "Engine/Canvas.h"
+#include "Engine/Engine.h"
+#include "GameFramework/Pawn.h"
+#include "GameFramework/PlayerController.h"
 #include "PBDRigidsSolver.h"
+#include "Physics/Experimental/PhysScene_Chaos.h"
 #include "PhysicsProxy/SingleParticlePhysicsProxy.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(SpatialReadinessSubsystem)
+
+TAutoConsoleVariable<bool> CVarSpatialReadiness_OnDedicatedServer(TEXT("p.SpatialReadiness.OnDedicatedServer"), 0, TEXT("Enable spatial readiness on dedicated servers"),  ECVF_Default);
+TAutoConsoleVariable<bool> CVarSpatialReadiness_OnStandalone(     TEXT("p.SpatialReadiness.OnStandalone"),      0, TEXT("Enable spatial readiness on standalone servers"), ECVF_Default);
+TAutoConsoleVariable<bool> CVarSpatialReadiness_OnClient(         TEXT("p.SpatialReadiness.OnClient"),          0, TEXT("Enable spatial readiness on clients"),            ECVF_Default);
+TAutoConsoleVariable<bool> CVarSpatialReadiness_Debug_NeverReady( TEXT("p.SpatialReadiness.Debug.NeverReady"),  0, TEXT("When true, unready volumes are never removed"),   ECVF_Default);
 
 using namespace Chaos;
 
@@ -16,12 +30,33 @@ USpatialReadiness::USpatialReadiness(FVTableHelper& Helper)
 	: Super(Helper)
 	, SpatialReadiness(this, &This::AddUnreadyVolume, &This::RemoveUnreadyVolume) { }
 
-bool USpatialReadiness::ShouldCreateSubsystem(UObject* Outer) const
+bool USpatialReadiness::StaticShouldCreateSubsystem(UObject* Outer)
 {
 	// TODO: Where should the setting for this exist? Is it enough
 	//       to just not load the physics readiness module if we don't
 	//       want to use it?
-	return true;
+	if (UWorld* MyWorld = Outer->GetWorld())
+	{
+		const ENetMode NetMode = MyWorld->GetNetMode();
+		if (NetMode == NM_Client && CVarSpatialReadiness_OnClient.GetValueOnAnyThread())
+		{
+			return true;
+		}
+		else if (NetMode == NM_DedicatedServer && CVarSpatialReadiness_OnDedicatedServer.GetValueOnAnyThread())
+		{
+			return true;
+		}
+		else if (NetMode == NM_Standalone && CVarSpatialReadiness_OnStandalone.GetValueOnAnyThread())
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+bool USpatialReadiness::ShouldCreateSubsystem(UObject* Outer) const
+{
+	return USpatialReadiness::StaticShouldCreateSubsystem(Outer);
 }
 
 void USpatialReadiness::OnWorldBeginPlay(UWorld& InWorld)
@@ -30,13 +65,88 @@ void USpatialReadiness::OnWorldBeginPlay(UWorld& InWorld)
 	CreateSimCallback();
 }
 
+#if ENABLE_DRAW_DEBUG
+void USpatialReadiness::OnDebugDraw(UCanvas* Canvas, APlayerController* PlayerController)
+{
+	if (Canvas == nullptr) { return; }
+	if (PlayerController == nullptr) {
+		PlayerController = GetWorld()->GetFirstPlayerController();
+	}
+	if (PlayerController == nullptr) { return; }
+
+	// Get the bounds of the player
+	APawn* PlayerPawn = PlayerController->GetPawn();
+	if (PlayerPawn == nullptr) { return; }
+	FVector PlayerOrigin, PlayerExtents;
+	PlayerPawn->GetActorBounds(true, PlayerOrigin, PlayerExtents);
+	const FBox PlayerBounds = FBox(PlayerOrigin - (.5f * PlayerExtents), PlayerOrigin + (.5f * PlayerExtents));
+
+	// Check readiness in the player's location
+	TArray<FString> Descriptions;
+	const bool bIsReady = QueryReadiness(PlayerBounds, Descriptions, true);
+
+	const FLinearColor Color = bIsReady ? FLinearColor::Green : FLinearColor::Red;
+
+	// Draw box around the bounds of the player
+	DrawDebugBox(GetWorld(), PlayerOrigin, PlayerExtents, FQuat::Identity, Color.ToFColor(false));
+
+	// Draw a box in CVD around the player
+	const FName PlayerTag = *AActor::GetDebugName(PlayerPawn);
+	const FLinearColor PlayerColor = FLinearColor(0.f, .5f, 1.f);
+	CVD_TRACE_DEBUG_DRAW_BOX(PlayerBounds, PlayerTag, PlayerColor.ToFColorSRGB(), FChaosVisualDebuggerTrace::GetSolverID(*GetSolver()));
+
+
+	int32 Y = 300;
+	int32 X = 100;
+	UFont* Font = GEngine->GetSmallFont();
+	float CharWidth = 0.0f;
+	float CharHeight = 0.0f;
+	Font->GetCharSize('W', CharWidth, CharHeight);
+	const float ColumnWidth = 32 * CharWidth;
+	const int32 FontHeight = Font->GetMaxCharHeight() + 2.0f;
+	const FLinearColor BackgroundColor = FColor::Black;
+
+	// Draw text representing readiness state in the area where the player is
+	if (bIsReady)
+	{
+		Canvas->Canvas->DrawTile(X - 2, Y - 2, ColumnWidth + 2, FontHeight + 2, 0, 0, 1, 1, BackgroundColor);
+		Canvas->Canvas->DrawShadowedString(X, Y, TEXT("Ready"), Font, Color);
+		//Canvas->SetDrawColor(Color);
+		//Canvas->DrawText(GEngine->GetMediumFont(), TEXT("Ready"), 100, 100);
+		Y += FontHeight + 4;
+	}
+	else
+	{
+		Canvas->Canvas->DrawTile(X - 2, Y - 2, ColumnWidth + 2, FontHeight + 2, 0, 0, 1, 1, BackgroundColor);
+		Canvas->Canvas->DrawShadowedString(X, Y, TEXT("Unready"), Font, Color);
+		Y += FontHeight + 4;
+
+		for (const FString& Description : Descriptions)
+		{
+			Canvas->Canvas->DrawTile(X - 2, Y - 2, ColumnWidth + 2, FontHeight + 2, 0, 0, 1, 1, BackgroundColor);
+			Canvas->Canvas->DrawShadowedString(X, Y, *Description, Font, Color);
+			Y += FontHeight + 4;
+		}
+	}
+}
+#endif
+
 void USpatialReadiness::Initialize(FSubsystemCollectionBase& Collection)
 {
 	Super::Initialize(Collection);
+
+#if ENABLE_DRAW_DEBUG
+	const FString Tag = TEXT("SpatialReadiness");
+	FEngineShowFlags::RegisterCustomShowFlag(*Tag, false, EShowFlagGroup::SFG_Developer, NSLOCTEXT("UnrealEd", "SpatialReadinessSF", "Spatial Readiness"));
+	OnDebugDrawDelegateHandle = UDebugDrawService::Register(*Tag, FDebugDrawDelegate::CreateUObject(this, &USpatialReadiness::OnDebugDraw));
+#endif
 }
 
 void USpatialReadiness::Deinitialize()
 {
+#if ENABLE_DRAW_DEBUG
+	UDebugDrawService::Unregister(OnDebugDrawDelegateHandle);
+#endif
 	DestroySimCallback();
 	Super::Deinitialize();
 }
@@ -77,8 +187,28 @@ bool USpatialReadiness::QueryReadiness(const FBox& Bounds, TArray<FString>& OutD
 	return false;
 }
 
+uint32 USpatialReadiness::GetNumUnreadyVolumes() const
+{
+	if (ensureMsgf(SimCallback, TEXT("Tried to query number of unready volumes when no sim callback exists")))
+	{
+		return SimCallback->GetNumUnreadyVolumes_GT();
+	}
+	return 0;
+}
+
+void USpatialReadiness::OnUnreadyVolumeChangedDelegate_Remove(const FDelegateHandle& Handle)
+{
+	OnUnreadyVolumeChanged_Delegate.Remove(Handle);
+}
+
 int32 USpatialReadiness::AddUnreadyVolume(const FBox& Bounds, const FString& Description)
 {
+	// Trigger external callback for this event
+	if (OnUnreadyVolumeChanged_Delegate.IsBound())
+	{
+		OnUnreadyVolumeChanged_Delegate.Broadcast(Bounds, Description, EUnreadyVolumeAction::Added);
+	}
+
 	// Add the physics unready volume
 	if (ensureMsgf(SimCallback, TEXT("Tried to add unready volume when no sim callback exists")))
 	{
@@ -90,8 +220,33 @@ int32 USpatialReadiness::AddUnreadyVolume(const FBox& Bounds, const FString& Des
 
 void USpatialReadiness::RemoveUnreadyVolume(int32 UnreadyVolumeIndex)
 {
+	// Disallow removal of unready volumes for debugging
+	if (CVarSpatialReadiness_Debug_NeverReady.GetValueOnAnyThread())
+	{
+		return;
+	}
+
+	// Trigger external callback for this event
+	if (OnUnreadyVolumeChanged_Delegate.IsBound())
+	{
+		if (SimCallback)
+		{
+			if (const FUnreadyVolumeData_GT* Data = SimCallback->GetVolumeData_GT(UnreadyVolumeIndex))
+			{
+#if WITH_SPATIAL_READINESS_DESCRIPTIONS
+				const FString Description = Data->Description;
+#else
+				static const FString Description = FString("None");
+#endif
+				OnUnreadyVolumeChanged_Delegate.Broadcast(Data->Bounds, Description, EUnreadyVolumeAction::Removed);
+			}
+		}
+	}
+
 	// Remove the physics unready volume
-	if (ensureMsgf(SimCallback, TEXT("Tried to add unready volume when no sim callback exists")))
+	// NOTE: This is not an ensure because if we are removing a volume from a simcallback which
+	// doesn't exist, then the volume must already have been destroyed.
+	if (SimCallback)
 	{
 		SimCallback->RemoveUnreadyVolume_GT(UnreadyVolumeIndex);
 	}

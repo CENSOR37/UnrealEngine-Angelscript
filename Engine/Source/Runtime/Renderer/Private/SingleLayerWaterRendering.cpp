@@ -37,6 +37,13 @@ static TAutoConsoleVariable<int32> CVarWaterSingleLayer(
 	TEXT("Enable the single water rendering system."),
 	ECVF_RenderThreadSafe | ECVF_Scalability);
 
+static TAutoConsoleVariable<bool> CVarWaterSingleLayerWaveOps(
+	TEXT("r.Water.SingleLayer.WaveOps"),
+	true,
+	TEXT("Whether Single Layer Water should use wave ops if supported."),
+	ECVF_Scalability | ECVF_RenderThreadSafe
+);
+
 //
 // Reflections
 
@@ -472,6 +479,7 @@ class FSingleLayerWaterRefractionCullingPS : public FGlobalShader
 	BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
 		SHADER_PARAMETER_STRUCT_REF(FViewUniformShaderParameters, View)
 		SHADER_PARAMETER_RDG_TEXTURE(Texture2D, WaterRefractionCullingTexture)
+		SHADER_PARAMETER_RDG_TEXTURE(Texture2D, WaterDepthTexture)
 		RENDER_TARGET_BINDING_SLOTS()
 	END_SHADER_PARAMETER_STRUCT()
 
@@ -564,22 +572,17 @@ class FWaterTileClassificationBuildListsCS : public FGlobalShader
 		SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<uint>, TileMaskBuffer)
 	END_SHADER_PARAMETER_STRUCT()
 
+	class FWaveOps : SHADER_PERMUTATION_BOOL("WAVE_OPS");
 	class FDownsampleFactorX : SHADER_PERMUTATION_RANGE_INT("DOWNSAMPLE_FACTOR_X", 1, 2);
 	class FDownsampleFactorY : SHADER_PERMUTATION_RANGE_INT("DOWNSAMPLE_FACTOR_Y", 1, 2);
 	class FOutputClearTiles : SHADER_PERMUTATION_BOOL("OUTPUT_CLEAR_TILES");
-	using FPermutationDomain = TShaderPermutationDomain<FDownsampleFactorX, FDownsampleFactorY, FOutputClearTiles>;
+	using FPermutationDomain = TShaderPermutationDomain<FWaveOps, FDownsampleFactorX, FDownsampleFactorY, FOutputClearTiles>;
 
 	static FPermutationDomain RemapPermutation(FPermutationDomain PermutationVector)
 	{
 		if (PermutationVector.Get<FDownsampleFactorY>() == 2)
 		{
 			PermutationVector.Set<FDownsampleFactorX>(2);
-		}
-
-		if (PermutationVector.Get<FOutputClearTiles>() != 0)
-		{
-			PermutationVector.Set<FDownsampleFactorX>(1);
-			PermutationVector.Set<FDownsampleFactorY>(1);
 		}
 
 		return PermutationVector;
@@ -590,6 +593,11 @@ class FWaterTileClassificationBuildListsCS : public FGlobalShader
 		const FPermutationDomain PermutationVector(Parameters.PermutationId);
 
 		if (RemapPermutation(PermutationVector) != PermutationVector)
+		{
+			return false;
+		}
+
+		if (PermutationVector.Get<FWaveOps>() && !RHISupportsWaveOperations(Parameters.Platform))
 		{
 			return false;
 		}
@@ -607,6 +615,12 @@ class FWaterTileClassificationBuildListsCS : public FGlobalShader
 		FGlobalShader::ModifyCompilationEnvironment(Parameters, OutEnvironment);
 		OutEnvironment.SetDefine(TEXT("TILE_CATERGORISATION_SHADER"), 1);
 		OutEnvironment.SetDefine(TEXT("THREADGROUP_SIZE"), GetGroupSize());
+
+		FPermutationDomain PermutationVector(Parameters.PermutationId);
+		if (PermutationVector.Get<FWaveOps>())
+		{
+			OutEnvironment.CompilerFlags.Add(CFLAG_WaveOperations);
+		}
 	}
 };
 
@@ -741,19 +755,21 @@ static FSingleLayerWaterTileClassification ClassifyTiles(FRDGBuilder& GraphBuild
 		const bool bUseLumenReflections = ReflectionsMethod == EReflectionsMethod::Lumen
 			&& View.Family->EngineShowFlags.Lighting
 			&& GetSingleLayerWaterReflectionTechnique() != ESingleLayerWaterReflections::Disabled;
-		const bool bNeedClearTiles = bUseLumenReflections && CVarWaterSingleLayerReflectionDenoising.GetValueOnRenderThread() != 0;
 
 		FIntPoint ViewRes(View.ViewRect.Width(), View.ViewRect.Height());
 		Result.TiledViewRes = FIntPoint::DivideAndRoundUp(ViewRes, SLW_TILE_SIZE_XY);
 
 		const FIntPoint DownsampleFactor = bUseLumenReflections ? GetWaterReflectionDownsampleFactor() : FIntPoint(1, 1);
 		const FIntPoint DownsampledViewResInTiles = FIntPoint::DivideAndRoundUp(ViewRes, DownsampleFactor * SLW_TILE_SIZE_XY);
+
 		const bool bNeedDownsample = DownsampleFactor.X > 1;
+		const bool bNeedClearTiles = bUseLumenReflections && (CVarWaterSingleLayerReflectionDenoising.GetValueOnRenderThread() != 0 || bNeedDownsample);
 
 		Result.TiledReflection.DrawIndirectParametersBuffer = GraphBuilder.CreateBuffer(FRDGBufferDesc::CreateIndirectDesc<FRHIDrawIndirectParameters>(), TEXT("SLW.WaterIndirectDrawParameters"));
 		Result.TiledReflection.DispatchIndirectParametersBuffer = GraphBuilder.CreateBuffer(FRDGBufferDesc::CreateIndirectDesc<FRHIDispatchIndirectParameters>(1), TEXT("SLW.WaterIndirectDispatchParameters"));
 		Result.TiledReflection.DispatchClearIndirectParametersBuffer = bNeedClearTiles ? GraphBuilder.CreateBuffer(FRDGBufferDesc::CreateIndirectDesc<FRHIDispatchIndirectParameters>(1), TEXT("SLW.ClearIndirectDispatchParameters")) : nullptr;
 		Result.TiledReflection.DispatchDownsampledIndirectParametersBuffer = bNeedDownsample ? GraphBuilder.CreateBuffer(FRDGBufferDesc::CreateIndirectDesc<FRHIDispatchIndirectParameters>(1), TEXT("SLW.DownsampledIndirectDispatchParameters")) : Result.TiledReflection.DispatchIndirectParametersBuffer;
+		Result.TiledReflection.DispatchDownsampledClearIndirectParametersBuffer = (bNeedDownsample && bNeedClearTiles) ? GraphBuilder.CreateBuffer(FRDGBufferDesc::CreateIndirectDesc<FRHIDispatchIndirectParameters>(1), TEXT("SLW.DownsampledClearIndirectDispatchParameters")) : Result.TiledReflection.DispatchClearIndirectParametersBuffer;
 
 		FRDGBufferRef TileListDataBuffer = GraphBuilder.CreateBuffer(FRDGBufferDesc::CreateBufferDesc(sizeof(uint32), Result.TiledViewRes.X * Result.TiledViewRes.Y), TEXT("SLW.TileListDataBuffer"));
 		Result.TiledReflection.TileListDataBufferSRV = GraphBuilder.CreateSRV(TileListDataBuffer, PF_R32_UINT);
@@ -774,10 +790,19 @@ static FSingleLayerWaterTileClassification ClassifyTiles(FRDGBuilder& GraphBuild
 			Result.TiledReflection.DownsampledTileListDataBufferSRV = GraphBuilder.CreateSRV(DownsampledTileListDataBuffer, PF_R32_UINT);
 		}
 
+		FRDGBufferRef DownsampledClearTileListDataBuffer = nullptr;
+		Result.TiledReflection.DownsampledClearTileListDataBufferSRV = Result.TiledReflection.ClearTileListDataBufferSRV;
+		if (bNeedDownsample && bNeedClearTiles)
+		{
+			DownsampledClearTileListDataBuffer = GraphBuilder.CreateBuffer(FRDGBufferDesc::CreateBufferDesc(sizeof(uint32), DownsampledViewResInTiles.X * DownsampledViewResInTiles.Y), TEXT("SLW.DownsampledClearTileListDataBuffer"));
+			Result.TiledReflection.DownsampledClearTileListDataBufferSRV = GraphBuilder.CreateSRV(DownsampledClearTileListDataBuffer, PF_R32_UINT);
+		}
+
 		FRDGBufferUAVRef DrawIndirectParametersBufferUAV = GraphBuilder.CreateUAV(Result.TiledReflection.DrawIndirectParametersBuffer);
 		FRDGBufferUAVRef DispatchIndirectParametersBufferUAV = GraphBuilder.CreateUAV(Result.TiledReflection.DispatchIndirectParametersBuffer);
 		FRDGBufferUAVRef DispatchClearIndirectParametersBufferUAV = bNeedClearTiles ? GraphBuilder.CreateUAV(Result.TiledReflection.DispatchClearIndirectParametersBuffer) : nullptr;
 		FRDGBufferUAVRef DispatchDownsampledIndirectParametersBufferUAV = bNeedDownsample ? GraphBuilder.CreateUAV(Result.TiledReflection.DispatchDownsampledIndirectParametersBuffer) : nullptr;
+		FRDGBufferUAVRef DispatchDownsampledClearIndirectParametersBufferUAV = bNeedDownsample && bNeedClearTiles ? GraphBuilder.CreateUAV(Result.TiledReflection.DispatchDownsampledClearIndirectParametersBuffer) : nullptr;
 
 		// Allocate buffer with 1 bit / tile
 		Result.TileMaskBuffer = GraphBuilder.CreateBuffer(FRDGBufferDesc::CreateStructuredDesc(sizeof(uint32), FMath::DivideAndRoundUp(Result.TiledViewRes.X * Result.TiledViewRes.Y, 32)), TEXT("SLW.TileMaskBuffer"));
@@ -795,9 +820,17 @@ static FSingleLayerWaterTileClassification ClassifyTiles(FRDGBuilder& GraphBuild
 		{
 			AddClearUAVPass(GraphBuilder, DispatchDownsampledIndirectParametersBufferUAV, 0);
 		}
+		if (DispatchDownsampledClearIndirectParametersBufferUAV)
+		{
+			AddClearUAVPass(GraphBuilder, DispatchDownsampledClearIndirectParametersBufferUAV, 0);
+		}
 
 		// Can't produce froxels unless we have depth data
 		bool bProduceFroxelData = OutFroxelViewData != nullptr && DepthPrepassTexture != nullptr;
+
+		const bool bWaveOps = CVarWaterSingleLayerWaveOps.GetValueOnRenderThread()
+				&& GRHISupportsWaveOperations
+				&& RHISupportsWaveOperations(View.GetShaderPlatform());
 
 		// Mark used tiles based on SHADING_MODEL_ID
 		{
@@ -818,7 +851,7 @@ static FSingleLayerWaterTileClassification ClassifyTiles(FRDGBuilder& GraphBuild
 			PassParameters->TileMaskBufferOut = TileMaskBufferUAV;
 			if (bProduceFroxelData)
 			{
-				PassParameters->FroxelBuilder = OutFroxelViewData->GetBuilderParameters(GraphBuilder);
+				PassParameters->FroxelBuilder = OutFroxelViewData->GetBuilderParameters(GraphBuilder); //-V522
 			}
 			FComputeShaderUtils::AddPass(
 				GraphBuilder,
@@ -832,10 +865,10 @@ static FSingleLayerWaterTileClassification ClassifyTiles(FRDGBuilder& GraphBuild
 		// Build compacted and coherent light tiles from bit-marked tiles
 		{
 			FWaterTileClassificationBuildListsCS::FPermutationDomain PermutationVector;
+			PermutationVector.Set<FWaterTileClassificationBuildListsCS::FWaveOps>(bWaveOps);
 			PermutationVector.Set<FWaterTileClassificationBuildListsCS::FDownsampleFactorX>(1);
 			PermutationVector.Set<FWaterTileClassificationBuildListsCS::FDownsampleFactorY>(1);
 			PermutationVector.Set<FWaterTileClassificationBuildListsCS::FOutputClearTiles>(bNeedClearTiles);
-
 			TShaderMapRef<FWaterTileClassificationBuildListsCS> ComputeShader(View.ShaderMap, PermutationVector);
 
 			FWaterTileClassificationBuildListsCS::FParameters* PassParameters = GraphBuilder.AllocParameters<FWaterTileClassificationBuildListsCS::FParameters>();
@@ -863,9 +896,10 @@ static FSingleLayerWaterTileClassification ClassifyTiles(FRDGBuilder& GraphBuild
 		if (bNeedDownsample)
 		{
 			FWaterTileClassificationBuildListsCS::FPermutationDomain PermutationVector;
+			PermutationVector.Set<FWaterTileClassificationBuildListsCS::FWaveOps>(bWaveOps);
 			PermutationVector.Set<FWaterTileClassificationBuildListsCS::FDownsampleFactorX>(DownsampleFactor.X);
 			PermutationVector.Set<FWaterTileClassificationBuildListsCS::FDownsampleFactorY>(DownsampleFactor.Y);
-			PermutationVector.Set<FWaterTileClassificationBuildListsCS::FOutputClearTiles>(false);
+			PermutationVector.Set<FWaterTileClassificationBuildListsCS::FOutputClearTiles>(bNeedClearTiles);
 
 			TShaderMapRef<FWaterTileClassificationBuildListsCS> ComputeShader(View.ShaderMap, PermutationVector);
 
@@ -877,9 +911,9 @@ static FSingleLayerWaterTileClassification ClassifyTiles(FRDGBuilder& GraphBuild
 			PassParameters->VertexCountPerInstanceIndirect = GRHISupportsRectTopology ? 3 : 6;
 			PassParameters->DrawIndirectDataUAV = nullptr;
 			PassParameters->DispatchIndirectDataUAV = DispatchDownsampledIndirectParametersBufferUAV;
-			PassParameters->DispatchClearIndirectDataUAV = nullptr;
+			PassParameters->DispatchClearIndirectDataUAV = DispatchDownsampledClearIndirectParametersBufferUAV;
 			PassParameters->WaterTileListDataUAV = GraphBuilder.CreateUAV(DownsampledTileListDataBuffer, PF_R32_UINT);
-			PassParameters->ClearTileListDataUAV = nullptr;
+			PassParameters->ClearTileListDataUAV = bNeedClearTiles ? GraphBuilder.CreateUAV(DownsampledClearTileListDataBuffer, PF_R32_UINT) : nullptr;;
 			PassParameters->TileMaskBuffer = GraphBuilder.CreateSRV(Result.TileMaskBuffer);
 
 			FComputeShaderUtils::AddPass(
@@ -1046,9 +1080,9 @@ FSingleLayerWaterPrePassResult* FDeferredShadingSceneRenderer::RenderSingleLayer
 
 			// Set depth test to always pass and stencil test to replace all pixels with zero, essentially also clearing stencil while doing the depth copy.
 			FRHIDepthStencilState* DepthStencilState = TStaticDepthStencilState<
-				true, CF_Always,										// depth
-				true, CF_Always, SO_Replace, SO_Replace, SO_Replace,	// frontface stencil
-				true, CF_Always, SO_Replace, SO_Replace, SO_Replace		// backface stencil
+				true, CF_Always,								// depth
+				true, CF_Always, SO_Zero, SO_Zero, SO_Zero,		// frontface stencil
+				true, CF_Always, SO_Zero, SO_Zero, SO_Zero		// backface stencil
 			>::GetRHI();
 
 			FPixelShaderUtils::AddFullscreenPass(
@@ -1060,8 +1094,7 @@ FSingleLayerWaterPrePassResult* FDeferredShadingSceneRenderer::RenderSingleLayer
 				Viewport,
 				nullptr, /*BlendState*/
 				nullptr, /*RasterizerState*/
-				DepthStencilState,
-				0 /*StencilRef*/);
+				DepthStencilState);
 
 			// The above copy technique loses HTILE data during the copy, so until AddCopyTexturePass() supports depth buffer copies on all platforms,
 			// this is the best we can do.
@@ -1185,7 +1218,7 @@ FSingleLayerWaterPrePassResult* FDeferredShadingSceneRenderer::RenderSingleLayer
 				nullptr /*BlendState*/,
 				nullptr /*RasterizerState*/,
 				TStaticDepthStencilState<false, CF_Always, true, CF_Equal>::GetRHI(),
-				1 /*StencilRef*/);
+				STENCIL_SANDBOX_MASK);
 		}
 
 		// Write near plane depth for all water pixels where we want to skip all shading for the scene behind them
@@ -1198,7 +1231,8 @@ FSingleLayerWaterPrePassResult* FDeferredShadingSceneRenderer::RenderSingleLayer
 			FSingleLayerWaterRefractionCullingPS::FParameters* PassParameters = GraphBuilder.AllocParameters<FSingleLayerWaterRefractionCullingPS::FParameters>();
 			PassParameters->View = View.ViewUniformBuffer;
 			PassParameters->WaterRefractionCullingTexture = Result->RefractionMaskTexture;
-			PassParameters->RenderTargets.DepthStencil = FDepthStencilBinding(SceneTextures.Depth.Target, ERenderTargetLoadAction::ELoad, ERenderTargetLoadAction::ELoad, FExclusiveDepthStencil::DepthWrite_StencilNop);
+			PassParameters->WaterDepthTexture = Result->DepthPrepassTexture.Resolve;
+			PassParameters->RenderTargets.DepthStencil = FDepthStencilBinding(SceneTextures.Depth.Target, ERenderTargetLoadAction::ELoad, ERenderTargetLoadAction::ELoad, FExclusiveDepthStencil::DepthWrite_StencilRead);
 			if (bNaniteShadingMaskExport)
 			{
 				PassParameters->RenderTargets[0] = FRenderTargetBinding(NaniteRasterResults[ViewIndex].ShadingMask, ERenderTargetLoadAction::ELoad);
@@ -1218,7 +1252,7 @@ FSingleLayerWaterPrePassResult* FDeferredShadingSceneRenderer::RenderSingleLayer
 				nullptr /*BlendState*/,
 				nullptr /*RasterizerState*/,
 				TStaticDepthStencilState<true, CF_Always>::GetRHI(),
-				1 /*StencilRef*/);
+				STENCIL_SANDBOX_MASK);
 		}
 	}
 
@@ -1757,12 +1791,26 @@ void FDeferredShadingSceneRenderer::RenderSingleLayerWaterInner(
 	const FRDGSystemTextures& SystemTextures = FRDGSystemTextures::Get(GraphBuilder);
 
 	const EGBufferLayout GBufferLayout = GetSingleLayerWaterGBufferLayout();
+	const FGBufferBindings& GBufferBindings = SceneTextures.Config.GBufferBindings[GBufferLayout];
 	TStaticArray<FTextureRenderTargetBinding, MaxSimultaneousRenderTargets> BasePassTextures;
 	uint32 BasePassTextureCount = SceneTextures.GetGBufferRenderTargets(BasePassTextures, GBufferLayout);
 	if(IsWaterSeparateMainDirLightEnabled(Scene->GetShaderPlatform()))
 	{
+		const bool bUsesSubstrateAdaptiveGBufferFormat = Substrate::IsSubstrateEnabled() && !Substrate::IsSubstrateBlendableGBufferEnabled(ShaderPlatform);
+		int32 SeparateMainDirLightIndex = INDEX_NONE;
+		if (bUsesSubstrateAdaptiveGBufferFormat)
+		{
+			SeparateMainDirLightIndex = BasePassTextureCount++;
+		}
+		else
+		{
+			// SLW never uses GBufferD (CustomData) and we want to tightly pack RTVs so there's space for UAVs after the RTV range (D3D11.0 only supports a total of 8 RTVs and UAVs and they must have non-overlapping ranges).
+			check(GBufferBindings.GBufferD.Index >= 0 && GBufferBindings.GBufferD.Index < MaxSimultaneousRenderTargets);
+			SeparateMainDirLightIndex = GBufferBindings.GBufferD.Index;
+		}
+		
 		const bool bNeverClear = true;
-		BasePassTextures[BasePassTextureCount++] = FTextureRenderTargetBinding(SceneWithoutWaterTextures.SeparatedMainDirLightTexture, bNeverClear);
+		BasePassTextures[SeparateMainDirLightIndex] = FTextureRenderTargetBinding(SceneWithoutWaterTextures.SeparatedMainDirLightTexture, bNeverClear);
 	}
 	Substrate::AppendSubstrateMRTs(*this, BasePassTextureCount, BasePassTextures);
 	TArrayView<FTextureRenderTargetBinding> BasePassTexturesView = MakeArrayView(BasePassTextures.GetData(), BasePassTextureCount);
@@ -1773,7 +1821,7 @@ void FDeferredShadingSceneRenderer::RenderSingleLayerWaterInner(
 	FDepthStencilBinding DepthStencilBinding;
 	if (bHasDepthPrepass)
 	{
-		DepthStencilBinding = FDepthStencilBinding(SingleLayerWaterPrePassResult->DepthPrepassTexture.Target, ERenderTargetLoadAction::ELoad, ERenderTargetLoadAction::ELoad, FExclusiveDepthStencil::DepthRead_StencilRead);
+		DepthStencilBinding = FDepthStencilBinding(SingleLayerWaterPrePassResult->DepthPrepassTexture.Target, ERenderTargetLoadAction::ELoad, ERenderTargetLoadAction::ELoad, FExclusiveDepthStencil::DepthRead_StencilWrite);
 	}
 	else
 	{
@@ -1808,7 +1856,6 @@ void FDeferredShadingSceneRenderer::RenderSingleLayerWaterInner(
 		PassParameters->RenderTargets.DepthStencil = DepthStencilBinding;
 
 		// Make sure to clear the velocity texture if it wasn't already written to. This can be the case if the velocity pass is set to "Write after base pass".
-		const FGBufferBindings& GBufferBindings = SceneTextures.Config.GBufferBindings[GBufferLayout];
 		if (GBufferBindings.GBufferVelocity.Index > 0 && GBufferBindings.GBufferVelocity.Index < (int32)BasePassTextureCount && !HasBeenProduced(SceneTextures.Velocity))
 		{
 			PassParameters->RenderTargets[GBufferBindings.GBufferVelocity.Index].SetLoadAction(ERenderTargetLoadAction::EClear);
@@ -2020,11 +2067,25 @@ void FSingleLayerWaterPassMeshProcessor::CollectPSOInitializers(const FSceneText
 		SetupGBufferRenderTargetInfo(SceneTexturesConfig, RenderTargetsInfo, true /*bSetupDepthStencil*/, GBufferLayout);
 		if (IsWaterSeparateMainDirLightEnabled(GMaxRHIShaderPlatform))
 		{
-			AddRenderTargetInfo(PF_FloatR11G11B10, TexCreate_ShaderResource | TexCreate_RenderTargetable, RenderTargetsInfo);
+			const bool bUsesSubstrateAdaptiveGBufferFormat = Substrate::IsSubstrateEnabled() && !Substrate::IsSubstrateBlendableGBufferEnabled(GMaxRHIShaderPlatform);
+			int32 SeparateMainDirLightIndex = INDEX_NONE;
+			if (bUsesSubstrateAdaptiveGBufferFormat)
+			{
+				SeparateMainDirLightIndex = RenderTargetsInfo.RenderTargetsEnabled++;
+			}
+			else
+			{
+				const FGBufferBindings& GBufferBindings = SceneTexturesConfig.GBufferBindings[GBufferLayout];
+				// SLW never uses GBufferD (CustomData) and we want to tightly pack RTVs so there's space for UAVs after the RTV range (D3D11.0 only supports a total of 8 RTVs and UAVs and they must have non-overlapping ranges).
+				check(GBufferBindings.GBufferD.Index >= 0 && GBufferBindings.GBufferD.Index < MaxSimultaneousRenderTargets);
+				SeparateMainDirLightIndex = GBufferBindings.GBufferD.Index;
+			}
+			RenderTargetsInfo.RenderTargetFormats[SeparateMainDirLightIndex] = PF_FloatR11G11B10;
+			RenderTargetsInfo.RenderTargetFlags[SeparateMainDirLightIndex] = TexCreate_ShaderResource | TexCreate_RenderTargetable;
 		}
 
 		const bool bHasDepthPrepass = IsSingleLayerWaterDepthPrepassEnabled(GetFeatureLevelShaderPlatform(FeatureLevel), FeatureLevel);
-		RenderTargetsInfo.DepthStencilAccess = bHasDepthPrepass ? FExclusiveDepthStencil::DepthRead_StencilRead : FExclusiveDepthStencil::DepthRead_StencilNop;
+		RenderTargetsInfo.DepthStencilAccess = bHasDepthPrepass ? FExclusiveDepthStencil::DepthRead_StencilWrite : FExclusiveDepthStencil::DepthWrite_StencilNop;
 
 		FBasePassMeshProcessor::AddBasePassGraphicsPipelineStateInitializer(
 			FeatureLevel,
@@ -2050,18 +2111,18 @@ FMeshPassProcessor* CreateSingleLayerWaterPassProcessor(ERHIFeatureLevel::Type F
 	FMeshPassProcessorRenderState DrawRenderState;
 
 	// Make sure depth write is enabled if no prepass is used.
-	FExclusiveDepthStencil::Type BasePassDepthStencilAccess_DepthWrite = FExclusiveDepthStencil::Type(bHasDepthPrepass ? FExclusiveDepthStencil::DepthRead : SceneBasePassDepthStencilAccess | FExclusiveDepthStencil::DepthWrite);
+	FExclusiveDepthStencil::Type BasePassDepthStencilAccess_DepthWrite = FExclusiveDepthStencil::Type(bHasDepthPrepass ? FExclusiveDepthStencil::DepthRead_StencilWrite : SceneBasePassDepthStencilAccess | FExclusiveDepthStencil::DepthWrite_StencilNop);
 	SetupBasePassState(BasePassDepthStencilAccess_DepthWrite, false, DrawRenderState);
 	if (bHasDepthPrepass)
 	{
-		// Set depth stencil test to only pass if depth and stencil are equal to the values written by the prepass
+		// Set depth stencil test to only pass if depth and stencil are equal to the values written by the prepass and then clear the stencil bit
 		DrawRenderState.SetDepthStencilState(TStaticDepthStencilState<
 			false, CF_Equal,							// Depth test
-			true, CF_Equal, SO_Keep, SO_Keep, SO_Keep,	// Front face stencil 
-			true, CF_Equal, SO_Keep, SO_Keep, SO_Keep,	// Back face stencil
-			0xFF, 0x0									// Stencil read/write masks
+			true, CF_Equal, SO_Keep, SO_Keep, SO_Zero,	// Front face stencil 
+			true, CF_Equal, SO_Keep, SO_Keep, SO_Zero,	// Back face stencil
+			STENCIL_SANDBOX_MASK, STENCIL_SANDBOX_MASK 	// Stencil read/write masks
 		>::GetRHI());
-		DrawRenderState.SetStencilRef(1);
+		DrawRenderState.SetStencilRef(STENCIL_SANDBOX_MASK);
 	}
 
 	return new FSingleLayerWaterPassMeshProcessor(Scene, FeatureLevel, InViewIfDynamicMeshCommand, DrawRenderState, InDrawListContext);
@@ -2255,7 +2316,7 @@ void FSingleLayerWaterDepthPrepassMeshProcessor::CollectPSOInitializers(const FS
 			&& Material.WritesEveryPixel(false, bVFTypeSupportsNullPixelShader))
 		{
 			EMaterialQualityLevel::Type ActiveQualityLevel = GetCachedScalabilityCVars().MaterialQualityLevel;
-			const FMaterial* DefaultMaterial = UMaterial::GetDefaultMaterial(MD_Surface)->GetMaterialResource(FeatureLevel, ActiveQualityLevel);
+			const FMaterial* DefaultMaterial = UMaterial::GetDefaultMaterial(MD_Surface)->GetMaterialResource(SceneTexturesConfig.ShaderPlatform, ActiveQualityLevel);
 			check(DefaultMaterial);
 
 			CollectPSOInitializersInternal<true>(SceneTexturesConfig, VertexFactoryData, *DefaultMaterial, MeshFillMode, MeshCullMode, PreCacheParams, PSOInitializers);
@@ -2269,7 +2330,7 @@ void FSingleLayerWaterDepthPrepassMeshProcessor::CollectPSOInitializers(const FS
 			{
 				// Override with the default material for opaque materials that are not two sided
 				EMaterialQualityLevel::Type ActiveQualityLevel = GetCachedScalabilityCVars().MaterialQualityLevel;
-				EffectiveMaterial = UMaterial::GetDefaultMaterial(MD_Surface)->GetMaterialResource(FeatureLevel, ActiveQualityLevel);
+				EffectiveMaterial = UMaterial::GetDefaultMaterial(MD_Surface)->GetMaterialResource(SceneTexturesConfig.ShaderPlatform, ActiveQualityLevel);
 				check(EffectiveMaterial);
 			}
 
@@ -2331,7 +2392,7 @@ FMeshPassProcessor* CreateSingleLayerWaterDepthPrepassProcessor(ERHIFeatureLevel
 	FMeshPassProcessorRenderState DrawRenderState;
 
 	// Make sure depth write is enabled.
-	FExclusiveDepthStencil::Type BasePassDepthStencilAccess_DepthWrite = FExclusiveDepthStencil::Type(SceneBasePassDepthStencilAccess | FExclusiveDepthStencil::DepthWrite);
+	FExclusiveDepthStencil::Type BasePassDepthStencilAccess_DepthWrite = FExclusiveDepthStencil::Type(SceneBasePassDepthStencilAccess | FExclusiveDepthStencil::DepthWrite_StencilWrite);
 	
 	// Disable color writes, enable depth tests and writes.
 	DrawRenderState.SetBlendState(TStaticBlendState<CW_NONE>::GetRHI());
@@ -2341,7 +2402,7 @@ FMeshPassProcessor* CreateSingleLayerWaterDepthPrepassProcessor(ERHIFeatureLevel
 		true, CF_Always, SO_Keep, SO_Keep, SO_Replace	// Back face stencil
 	>::GetRHI());
 	DrawRenderState.SetDepthStencilAccess(BasePassDepthStencilAccess_DepthWrite);
-	DrawRenderState.SetStencilRef(1);
+	DrawRenderState.SetStencilRef(STENCIL_SANDBOX_MASK);
 
 	return new FSingleLayerWaterDepthPrepassMeshProcessor(Scene, FeatureLevel, InViewIfDynamicMeshCommand, DrawRenderState, InDrawListContext);
 }

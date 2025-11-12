@@ -31,7 +31,7 @@ using HordeServer.Devices;
 using HordeServer.Issues;
 using HordeServer.Issues.External;
 using HordeServer.Logs;
-using HordeServer.Perforce;
+using HordeServer.VersionControl.Perforce;
 using HordeServer.Server;
 using HordeServer.Streams;
 using HordeServer.Users;
@@ -70,6 +70,7 @@ namespace HordeServer.Notifications.Sinks
 		const string YellowgBadge = ":large_yellow_square:";
 		const string OrangeBadge = ":large_orange_square:";
 		const string RedBadge = ":large_red_square:";
+		const string BlueBadge = ":large_blue_square:";
 		const string BlackBadge = ":black_square:";
 
 		class SocketResponse
@@ -1051,6 +1052,7 @@ namespace HordeServer.Notifications.Sinks
 			FixFailed = 4,
 			Resolved = 8,
 			AssignedButNotAcknowledged = 16,
+			NoSuspects = 32,
 		}
 
 		async Task CreateOrUpdateWorkflowThreadAsync(string triageChannel, IIssue issue, IIssueSpan span, IReadOnlyList<IIssueSpan> spans, WorkflowConfig workflow, CancellationToken cancellationToken)
@@ -1401,7 +1403,7 @@ namespace HordeServer.Notifications.Sinks
 				}
 			}
 
-			await UpdateReactionsAsync(triageChannel, issue, fixFailedSpan, eventId, threadId, cancellationToken);
+			await UpdateReactionsAsync(triageChannel, issue, fixFailedSpan, suspects, eventId, threadId, cancellationToken);
 
 			if (issue.ExternalIssueKey != null)
 			{
@@ -1411,7 +1413,7 @@ namespace HordeServer.Notifications.Sinks
 			}
 		}
 
-		private async Task UpdateReactionsAsync(string triageChannel, IIssue issue, IIssueSpan? fixFailedSpan, string eventId, SlackMessageId threadId, CancellationToken cancellationToken)
+		private async Task UpdateReactionsAsync(string triageChannel, IIssue issue, IIssueSpan? fixFailedSpan, IReadOnlyList<IIssueSuspect> suspects, string eventId, SlackMessageId threadId, CancellationToken cancellationToken)
 		{
 			ReactionFlags reactions = ReactionFlags.None;
 			if (issue.AcknowledgedAt != null)
@@ -1433,6 +1435,10 @@ namespace HordeServer.Notifications.Sinks
 			if (issue.AcknowledgedAt == null && issue.OwnerId != null)
 			{
 				reactions |= ReactionFlags.AssignedButNotAcknowledged;
+			}
+			if (issue.OwnerId == null && (suspects.Count == 0 || suspects.Count > 5))
+			{
+				reactions |= ReactionFlags.NoSuspects;
 			}
 
 			string reactionEventId = $"{eventId}_reactions";
@@ -1486,6 +1492,15 @@ namespace HordeServer.Notifications.Sinks
 					await _slackClient.RemoveReactionAsync(threadId, "mailbox", cancellationToken);
 				}
 
+				if ((reactions & ReactionFlags.NoSuspects) != 0)
+				{
+					await _slackClient.AddReactionAsync(threadId, "question", cancellationToken);
+				}
+				else
+				{
+					await _slackClient.RemoveReactionAsync(threadId, "question", cancellationToken);
+				}
+
 				await AddOrUpdateMessageStateAsync(triageChannel, reactionEventId, null, reactionStateDigest, threadId, cancellationToken);
 			}
 		}
@@ -1532,7 +1547,8 @@ namespace HordeServer.Notifications.Sinks
 				}
 
 				string query_string = $"?depot={depot_stream_split[0]}&stream={depot_stream_split[1]}" +
-					$"&query_range[CL][start_cl]={span.LastSuccess.CommitId.GetPerforceChange() + 1}&query_range[CL][end_cl]={span.FirstFailure.CommitId}";
+					$"&query_range[CL][start_cl]={span.LastSuccess.CommitId.GetPerforceChange() + 1}&query_range[CL][end_cl]={span.FirstFailure.CommitId}" +
+					"&auto_load=true";
 
 				return new Uri(_settings.CommitsViewerUrl, query_string);
 			}
@@ -2553,13 +2569,26 @@ namespace HordeServer.Notifications.Sinks
 			{
 				foreach (DevicePlatformReport platform in report.PlatformReports)
 				{
+					if (platform.DeviceReports.Count == 0)
+					{
+						continue;
+					}
+
 					SlackMessage message = new SlackMessage();
 					message.Blocks.Add(new SectionBlock($"*{platform.PlatformName} | Device Problems Since Last Update*"));
 
 					foreach (DeviceReport device in platform.DeviceReports.OrderByDescending(r => r.ProblemDelta))
 					{
-						StringBuilder builder = new StringBuilder($"{RedBadge} <{device.DevicePoolURL}|*{device.DeviceName}*> | {device.DeviceAddress} | {device.PoolName}");
-						builder.Append($"\n> {device.ProblemDelta} Problem(s) | {device.ProblemPercent}% Rate");
+						string badge = device.CleaningTime != null ? BlueBadge : RedBadge;
+						StringBuilder builder = new StringBuilder($"{badge} <{device.DevicePoolURL}|*{device.DeviceName}*> | {device.DeviceAddress} | {device.PoolName}");
+						if (device.CleaningTime != null)
+						{
+							builder.Append($"\n> Cleaning for {(int) (device.CleaningTime.Value.TotalHours)} hours");
+						}
+						else
+						{
+							builder.Append($"\n> {device.ProblemDelta} Problem(s) | {device.ProblemPercent}% Rate");
+						}
 
 						if (!String.IsNullOrEmpty(device.LastProblemURL))
 						{

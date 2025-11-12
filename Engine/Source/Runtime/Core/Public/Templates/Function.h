@@ -3,6 +3,8 @@
 #pragma once
 
 #include "CoreTypes.h"
+#include "AutoRTFM.h"
+#include "Concepts/NotCVRefTo.h"
 #include "Misc/AssertionMacros.h"
 #include "Misc/IntrusiveUnsetOptionalState.h"
 #include "HAL/UnrealMemory.h"
@@ -16,18 +18,11 @@
 #include <type_traits>
 
 // Disable visualization hack for shipping or test builds.
-#ifndef UE_ENABLE_TFUNCTIONREF_VISUALIZATION
-	#if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
-		#define UE_ENABLE_TFUNCTIONREF_VISUALIZATION 1
-	#else
-		#define UE_ENABLE_TFUNCTIONREF_VISUALIZATION 0
-	#endif
+#if defined(UE_ENABLE_TFUNCTIONREF_VISUALIZATION) && UE_ENABLE_TFUNCTIONREF_VISUALIZATION
+	COMPILE_WARNING("TFunction visualization has been removed - please undefine UE_ENABLE_TFUNCTIONREF_VISUALIZATION.")
 #endif
 
-#if defined(_WIN32) && !defined(_WIN64) && (!defined(ALLOW_TFUNCTION_INLINE_ALLOCATORS_ON_WIN32) || !ALLOW_TFUNCTION_INLINE_ALLOCATORS_ON_WIN32)
-	// Don't use inline storage on Win32, because that will affect the alignment of TFunction, and we can't pass extra-aligned types by value on Win32.
-	#define TFUNCTION_USES_INLINE_STORAGE 0
-#elif !defined(NUM_TFUNCTION_INLINE_BYTES) || NUM_TFUNCTION_INLINE_BYTES == 0
+#if !defined(NUM_TFUNCTION_INLINE_BYTES) || NUM_TFUNCTION_INLINE_BYTES == 0
 	#define TFUNCTION_USES_INLINE_STORAGE 0
 #else
 	#define TFUNCTION_USES_INLINE_STORAGE 1
@@ -43,6 +38,8 @@ namespace UE::Core::Private::Function
 	template <typename T, bool bUnique, bool bOnHeap>
 	struct TFunction_OwnedObject;
 
+	struct FFunctionStorage;
+
 	template <bool bUnique>
 	struct TFunctionStorage;
 
@@ -54,7 +51,7 @@ namespace UE::Core::Private::Function
 		/**
 		 * Creates a copy of itself into the storage and returns a pointer to the new object within it.
 		 */
-		virtual void* CloneToEmptyStorage(void* Storage) const = 0;
+		virtual void* CloneToEmptyStorage(FFunctionStorage* Storage) const = 0;
 
 		/**
 		 * Returns the address of the object.
@@ -73,7 +70,7 @@ namespace UE::Core::Private::Function
 	};
 
 	template <typename T, bool bUnique, bool bOnHeap>
-	struct TFunction_OwnedObject : public IFunction_OwnedObject
+	struct AUTORTFM_INFER TFunction_OwnedObject : public IFunction_OwnedObject
 	{
 		template <typename ArgType>
 		explicit TFunction_OwnedObject(ArgType&& Arg)
@@ -86,20 +83,20 @@ namespace UE::Core::Private::Function
 			return &Obj;
 		}
 
-		void* CloneToEmptyStorage(void* UntypedStorage) const override;
+		void* CloneToEmptyStorage(FFunctionStorage* UntypedStorage) const override;
 
 		virtual void Destroy() override
 		{
 			if constexpr (bOnHeap)
 			{
-			    void* This = this;
-			    this->~TFunction_OwnedObject();
-			    FMemory::Free(This);
-			}
-            else
-            {
+				void* This = this;
 				this->~TFunction_OwnedObject();
-            }
+				FMemory::Free(This);
+			}
+			else
+			{
+				this->~TFunction_OwnedObject();
+			}
 		}
 
 		~TFunction_OwnedObject() override
@@ -127,7 +124,7 @@ namespace UE::Core::Private::Function
 		}
 	}
 
-	struct FFunctionStorage
+	struct AUTORTFM_INFER FFunctionStorage
 	{
 		constexpr static bool bCanBeNull = true;
 
@@ -149,10 +146,9 @@ namespace UE::Core::Private::Function
 		FFunctionStorage& operator=(FFunctionStorage&& Other) = delete;
 		FFunctionStorage& operator=(const FFunctionStorage& Other) = delete;
 
-		void* BindCopy(const FFunctionStorage& Other)
+		void BindCopy(const FFunctionStorage& Other)
 		{
-			void* NewObj = Other.GetBoundObject()->CloneToEmptyStorage(this);
-			return NewObj;
+			Other.GetBoundObject()->CloneToEmptyStorage(this);
 		}
 
 		IFunction_OwnedObject* GetBoundObject() const
@@ -204,7 +200,7 @@ namespace UE::Core::Private::Function
 	};
 
 	template <bool bUnique>
-	struct TFunctionStorage : FFunctionStorage
+	struct AUTORTFM_INFER TFunctionStorage : FFunctionStorage
 	{
 		TFunctionStorage() = default;
 
@@ -251,7 +247,7 @@ namespace UE::Core::Private::Function
 	};
 
 	template <typename T, bool bUnique, bool bOnHeap>
-	void* TFunction_OwnedObject<T, bUnique, bOnHeap>::CloneToEmptyStorage(void* UntypedStorage) const
+	void* TFunction_OwnedObject<T, bUnique, bOnHeap>::CloneToEmptyStorage(FFunctionStorage* UntypedStorage) const
 	{
 		if constexpr (bUnique)
 		{
@@ -261,7 +257,7 @@ namespace UE::Core::Private::Function
 		}
 		else
 		{
-			TFunctionStorage<false>& Storage = *(TFunctionStorage<false>*)UntypedStorage;
+			TFunctionStorage<false>& Storage = *static_cast<TFunctionStorage<false>*>(UntypedStorage);
 
 			void* NewAlloc;
 #if TFUNCTION_USES_INLINE_STORAGE
@@ -283,44 +279,31 @@ namespace UE::Core::Private::Function
 		}
 	}
 
-	#if UE_ENABLE_TFUNCTIONREF_VISUALIZATION
-		/**
-		 * Helper classes to help debugger visualization.
-		 */
-		struct IDebugHelper
-		{
-			virtual ~IDebugHelper() = 0;
-		};
-
-		inline IDebugHelper::~IDebugHelper()
-		{
-		}
-
-		template <typename T>
-		struct TDebugHelper : IDebugHelper
-		{
-			T* Ptr = nullptr;
-		};
-	#endif
-
 	/**
 	 * A class which is used to instantiate the code needed to call a bound function.
 	 */
 	template <typename Functor, typename Ret, typename... ParamTypes>
-	struct TFunctionRefCaller
+	struct AUTORTFM_INFER TFunctionRefCaller
 	{
 		static Ret Call(void* Obj, ParamTypes&... Params)
 		{
 			if constexpr (std::is_void_v<Ret>)
 			{
-				Invoke(*(Functor*)Obj, Forward<ParamTypes>(Params)...);
+				::Invoke(*(Functor*)Obj, Forward<ParamTypes>(Params)...);
 			}
 			else
 			{
-				return Invoke(*(Functor*)Obj, Forward<ParamTypes>(Params)...);
+				return ::Invoke(*(Functor*)Obj, Forward<ParamTypes>(Params)...);
 			}
 		}
 	};
+
+#if DO_CHECK
+	// Move all of the assert code out of line.
+	// This takes a void* to avoid multiple template instantiations - the caller should
+	// explicitly cast the Callable function pointer to void* to call this function.
+	CORE_API void CheckCallable(void* Callable);
+#endif
 
 	/**
 	 * A class which defines an operator() which will own storage of a callable and invoke the TFunctionRefCaller::Call function on it.
@@ -329,7 +312,7 @@ namespace UE::Core::Private::Function
 	struct TFunctionRefBase;
 
 	template <typename StorageType, typename Ret, typename... ParamTypes>
-	struct TFunctionRefBase<StorageType, Ret (ParamTypes...)>
+	struct AUTORTFM_INFER TFunctionRefBase<StorageType, Ret (ParamTypes...)>
 	{
 		template <typename OtherStorageType, typename OtherFuncType>
 		friend struct TFunctionRefBase;
@@ -344,13 +327,6 @@ namespace UE::Core::Private::Function
 
 			if (Callable)
 			{
-				#if UE_ENABLE_TFUNCTIONREF_VISUALIZATION
-					// Use Memcpy to copy the other DebugPtrStorage, including vptr (because we don't know the bound type
-					// here), and then reseat the underlying pointer.  Possibly even more evil than the Set code.
-					FMemory::Memcpy(&DebugPtrStorage, &Other.DebugPtrStorage, sizeof(DebugPtrStorage)); //-V598
-					DebugPtrStorage.Ptr = Storage.GetPtr();
-				#endif
-
 				Other.Callable = nullptr;
 			}
 		}
@@ -365,13 +341,6 @@ namespace UE::Core::Private::Function
 
 			if (Callable)
 			{
-				#if UE_ENABLE_TFUNCTIONREF_VISUALIZATION
-					// Use Memcpy to copy the other DebugPtrStorage, including vptr (because we don't know the bound type
-					// here), and then reseat the underlying pointer.  Possibly even more evil than the Set code.
-					FMemory::Memcpy(&DebugPtrStorage, &Other.DebugPtrStorage, sizeof(DebugPtrStorage)); //-V598
-					DebugPtrStorage.Ptr = Storage.GetPtr();
-				#endif
-
 				Other.Callable = nullptr;
 			}
 		}
@@ -390,14 +359,7 @@ namespace UE::Core::Private::Function
 				}
 			}
 
-			void* NewPtr = Storage.BindCopy(Other.Storage);
-
-			#if UE_ENABLE_TFUNCTIONREF_VISUALIZATION
-				// Use Memcpy to copy the other DebugPtrStorage, including vptr (because we don't know the bound type
-				// here), and then reseat the underlying pointer.  Possibly even more evil than the Set code.
-				FMemory::Memcpy(&DebugPtrStorage, &Other.DebugPtrStorage, sizeof(DebugPtrStorage)); //-V598
-				DebugPtrStorage.Ptr = NewPtr;
-			#endif
+			Storage.BindCopy(Other.Storage);
 		}
 
 		TFunctionRefBase(const TFunctionRefBase& Other)
@@ -411,20 +373,10 @@ namespace UE::Core::Private::Function
 				}
 			}
 
-			void* NewPtr = Storage.BindCopy(Other.Storage);
-
-			#if UE_ENABLE_TFUNCTIONREF_VISUALIZATION
-				// Use Memcpy to copy the other DebugPtrStorage, including vptr (because we don't know the bound type
-				// here), and then reseat the underlying pointer.  Possibly even more evil than the Set code.
-				FMemory::Memcpy(&DebugPtrStorage, &Other.DebugPtrStorage, sizeof(DebugPtrStorage)); //-V598
-				DebugPtrStorage.Ptr = NewPtr;
-			#endif
+			Storage.BindCopy(Other.Storage);
 		}
 
-		template <
-			typename FunctorType
-			UE_REQUIRES(!std::is_same_v<TFunctionRefBase, std::decay_t<FunctorType>>)
-		>
+		template <UE::CNotCVRefTo<TFunctionRefBase> FunctorType>
 		TFunctionRefBase(FunctorType&& InFunc)
 		{
 			auto* Binding = Storage.Bind(Forward<FunctorType>(InFunc));
@@ -440,21 +392,12 @@ namespace UE::Core::Private::Function
 			using DecayedFunctorType = typename TRemovePointer<decltype(Binding)>::Type;
 
 			Callable = &TFunctionRefCaller<DecayedFunctorType, Ret, ParamTypes...>::Call;
-
-			#if UE_ENABLE_TFUNCTIONREF_VISUALIZATION
-				// We placement new over the top of the same object each time.  This is illegal,
-				// but it ensures that the vptr is set correctly for the bound type, and so is
-				// visualizable.  We never depend on the state of this object at runtime, so it's
-				// ok.
-				::new ((void*)&DebugPtrStorage) TDebugHelper<DecayedFunctorType>;
-				DebugPtrStorage.Ptr = (void*)Binding;
-			#endif
 		}
 
 		TFunctionRefBase& operator=(TFunctionRefBase&&) = delete;
 		TFunctionRefBase& operator=(const TFunctionRefBase&) = delete;
 
-		// Move all of the assert code out of line
+		UE_DEPRECATED(5.7, "CheckCallable should not be called - use check(Func) instead, and for a TFunctionRef there's no need to check.")
 		FORCENOINLINE void CheckCallable() const
 		{
 			checkf(Callable, TEXT("Attempting to call an unbound TFunction!"));
@@ -465,7 +408,7 @@ namespace UE::Core::Private::Function
 #if DO_CHECK
 			if constexpr (StorageType::bCanBeNull)
 			{
-				CheckCallable();
+				UE::Core::Private::Function::CheckCallable((void*)Callable);
 			}
 #endif
 			return Callable(Storage.GetPtr(), Params...);
@@ -509,11 +452,6 @@ namespace UE::Core::Private::Function
 		Ret (*Callable)(void*, ParamTypes&...) = nullptr;
 
 		StorageType Storage;
-
-		#if UE_ENABLE_TFUNCTIONREF_VISUALIZATION
-			// To help debug visualizers
-			TDebugHelper<void> DebugPtrStorage;
-		#endif
 	};
 
 	struct FFunctionRefStoragePolicy
@@ -529,11 +467,9 @@ namespace UE::Core::Private::Function
 			return &InFunc;
 		}
 
-		void* BindCopy(const FFunctionRefStoragePolicy& Other)
+		void BindCopy(const FFunctionRefStoragePolicy& Other)
 		{
-			void* OtherPtr = Other.Ptr;
-			Ptr = OtherPtr;
-			return OtherPtr;
+			Ptr = Other.Ptr;
 		}
 
 		/**
@@ -577,7 +513,8 @@ namespace UE::Core::Private::Function
  *
  * If you also want to take ownership of the callable thing, e.g. you want to return a lambda from a
  * function, you should use TFunction.  TFunctionRef does not concern itself with ownership because it's
- * intended to be FAST.
+ * intended to be faster than TFunction.  A TFunctionRef is lightweight and meant to be passed and copied
+ * by value; there is no benefit to using MoveTemp.
  *
  * TFunctionRef is most useful when you want to parameterize a function with some caller-defined code
  * without making it a template.
@@ -616,7 +553,7 @@ namespace UE::Core::Private::Function
  * }
  */
 template <typename Ret, typename... ParamTypes>
-class TFunctionRef<Ret(ParamTypes...)> final : public UE::Core::Private::Function::TFunctionRefBase<UE::Core::Private::Function::FFunctionRefStoragePolicy, Ret(ParamTypes...)>
+class AUTORTFM_INFER TFunctionRef<Ret(ParamTypes...)> final : public UE::Core::Private::Function::TFunctionRefBase<UE::Core::Private::Function::FFunctionRefStoragePolicy, Ret(ParamTypes...)>
 {
 	using Super = UE::Core::Private::Function::TFunctionRefBase<UE::Core::Private::Function::FFunctionRefStoragePolicy, Ret(ParamTypes...)>;
 
@@ -624,13 +561,8 @@ public:
 	/**
 	 * Constructor which binds a TFunctionRef to a callable object.
 	 */
-	template <
-		typename FunctorType
-		UE_REQUIRES(
-			!TIsTFunctionRef<std::decay_t<FunctorType>>::Value &&
-			std::is_invocable_r_v<Ret, std::decay_t<FunctorType>, ParamTypes...>
-		)
-	>
+	template <typename FunctorType>
+		requires (!TIsTFunctionRef<std::decay_t<FunctorType>>::Value && std::is_invocable_r_v<Ret, std::decay_t<FunctorType>, ParamTypes...>)
 	TFunctionRef(FunctorType&& InFunc UE_LIFETIMEBOUND)
 		: Super(Forward<FunctorType>(InFunc))
 	{
@@ -704,7 +636,7 @@ public:
  * }
  */
 template <typename Ret, typename... ParamTypes>
-class TFunction<Ret(ParamTypes...)> final : public UE::Core::Private::Function::TFunctionRefBase<UE::Core::Private::Function::TFunctionStorage<false>, Ret(ParamTypes...)>
+class AUTORTFM_INFER TFunction<Ret(ParamTypes...)> final : public UE::Core::Private::Function::TFunctionRefBase<UE::Core::Private::Function::TFunctionStorage<false>, Ret(ParamTypes...)>
 {
 	using Super = UE::Core::Private::Function::TFunctionRefBase<UE::Core::Private::Function::TFunctionStorage<false>, Ret(ParamTypes...)>;
 
@@ -719,13 +651,8 @@ public:
 	/**
 	 * Constructor which binds a TFunction to any function object.
 	 */
-	template <
-		typename FunctorType
-		UE_REQUIRES(
-			!TIsTFunction<std::decay_t<FunctorType>>::Value &&
-			std::is_invocable_r_v<Ret, std::decay_t<FunctorType>, ParamTypes...>
-		)
-	>
+	template <typename FunctorType>
+		requires (!TIsTFunction<std::decay_t<FunctorType>>::Value && std::is_invocable_r_v<Ret, std::decay_t<FunctorType>, ParamTypes...>)
 	TFunction(FunctorType&& InFunc)
 		: Super(static_cast<UE::Core::Private::Function::TFuncPtrTypeIfPossible_T<FunctorType>>(InFunc))
 	{
@@ -824,7 +751,7 @@ public:
  * Foo(MoveTemp(MovableFunc)); // ok
  */
 template <typename Ret, typename... ParamTypes>
-class TUniqueFunction<Ret(ParamTypes...)> final : public UE::Core::Private::Function::TFunctionRefBase<UE::Core::Private::Function::TFunctionStorage<true>, Ret(ParamTypes...)>
+class AUTORTFM_INFER TUniqueFunction<Ret(ParamTypes...)> final : public UE::Core::Private::Function::TFunctionRefBase<UE::Core::Private::Function::TFunctionStorage<true>, Ret(ParamTypes...)>
 {
 	using Super = UE::Core::Private::Function::TFunctionRefBase<UE::Core::Private::Function::TFunctionStorage<true>, Ret(ParamTypes...)>;
 
@@ -839,14 +766,8 @@ public:
 	/**
 	 * Constructor which binds a TFunction to any function object.
 	 */
-	template <
-		typename FunctorType
-		UE_REQUIRES(
-			!TIsTUniqueFunction<std::decay_t<FunctorType>>::Value &&
-			!TIsTFunction      <std::decay_t<FunctorType>>::Value &&
-			std::is_invocable_r_v<Ret, std::decay_t<FunctorType>, ParamTypes...>
-		)
-	>
+	template <typename FunctorType>
+		requires(!TIsTUniqueFunction<std::decay_t<FunctorType>>::Value && !TIsTFunction      <std::decay_t<FunctorType>>::Value && std::is_invocable_r_v<Ret, std::decay_t<FunctorType>, ParamTypes...>)
 	TUniqueFunction(FunctorType&& InFunc)
 		: Super(static_cast<UE::Core::Private::Function::TFuncPtrTypeIfPossible_T<FunctorType>>(InFunc))
 	{

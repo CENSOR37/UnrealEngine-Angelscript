@@ -142,6 +142,12 @@ void FVirtualizeCommand::Serialize(FJsonSerializerBase& Serializer)
 	Serializer.Serialize(TEXT("ShouldCheckout"), bShouldCheckout);
 }
 
+bool FVirtualizeCommand::IsProjectValidForCommand(const FProject& Project) const
+{
+	// Only virtualize content in game projects with a valid project path
+	return Project.GetProjectType() == EProjectType::GameProject && !Project.GetProjectFilePath().IsEmpty();
+}
+
 bool FVirtualizeCommand::ProcessProject(const FProject& Project, TUniquePtr<FCommandOutput>& Output)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(FVirtualizeCommand::ProcessProject);
@@ -204,9 +210,22 @@ bool FVirtualizeCommand::ProcessProject(const FProject& Project, TUniquePtr<FCom
 		return false;
 	}
 
-	if (bShouldCheckout)
+	if (!Result.VirtualizedPackages.IsEmpty())
 	{
-		UE_LOG(LogVirtualizationTool, Display, TEXT("\t\t%d packages were checked out of revision control"), Result.CheckedOutPackages.Num());
+		UE_LOG(LogVirtualizationTool, Display, TEXT("\t\t%d packages were virtualized"), Result.VirtualizedPackages.Num());
+		UE_LOG(LogVirtualizationTool, Display, TEXT("\t\tTotal Reduction %s (%s -> %s)"),
+			*FText::AsMemory(Result.PreOperationSize - Result.PostOperationSize).ToString(),
+			*FText::AsMemory(Result.PreOperationSize).ToString(),
+			*FText::AsMemory(Result.PostOperationSize).ToString());
+
+		if (bShouldCheckout)
+		{
+			UE_LOG(LogVirtualizationTool, Display, TEXT("\t\t%d packages were checked out of revision control"), Result.CheckedOutPackages.Num());
+		}
+	}
+	else
+	{
+		UE_LOG(LogVirtualizationTool, Display, TEXT("\t\tNo package files were virtualized"));
 	}
 
 	UE_LOG(LogVirtualizationTool, Display, TEXT("\t\tTime taken %.2f(s)"), Result.TimeTaken);

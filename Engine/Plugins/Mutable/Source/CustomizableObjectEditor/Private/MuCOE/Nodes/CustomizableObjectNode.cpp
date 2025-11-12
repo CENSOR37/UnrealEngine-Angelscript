@@ -18,6 +18,8 @@
 #include "MuCOE/RemapPins/CustomizableObjectNodeRemapPinsByPosition.h"
 #include "Toolkits/ToolkitManager.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(CustomizableObjectNode)
+
 class IToolkit;
 class SWidget;
 struct FPropertyChangedEvent;
@@ -335,6 +337,12 @@ void UCustomizableObjectNode::DestroyNode()
 TSharedPtr<SGraphNode> UCustomizableObjectNode::CreateVisualWidget()
 {
 	return SNew(SCustomizableObjectNode, this);
+}
+
+
+bool UCustomizableObjectNode::GetCanRenameNode() const
+{
+	return false;
 }
 
 
@@ -746,7 +754,43 @@ bool UCustomizableObjectNode::CanPinBeHidden(const UEdGraphPin& Pin) const
 }
 
 
+bool UCustomizableObjectNode::CanRenamePin(const UEdGraphPin& Pin) const
+{
+	return false;
+}
+
+
+FText UCustomizableObjectNode::GetPinEditableName(const UEdGraphPin& Pin) const
+{
+	return {};
+}
+
+
+void UCustomizableObjectNode::SetPinEditableName(const UEdGraphPin& Pin, const FText& Value)
+{
+}
+
+
+FLinearColor UCustomizableObjectNode::GetPinColor(const UEdGraphPin& Pin) const
+{
+	return UEdGraphSchema_CustomizableObject::GetPinTypeColor(Pin.PinType.PinCategory);
+}
+
+
+bool UCustomizableObjectNode::IsPassthrough(const UEdGraphPin& Pin) const
+{
+	const UEdGraphSchema_CustomizableObject* Schema = GetDefault<UEdGraphSchema_CustomizableObject>();
+	return Schema->IsPassthrough(Pin.PinType.PinCategory);
+}
+
+
 bool UCustomizableObjectNode::HasPinViewer() const
+{
+	return false;
+}
+
+
+bool UCustomizableObjectNode::CanCreatePinsFromPinViewer() const
 {
 	return false;
 }
@@ -802,9 +846,9 @@ bool UCustomizableObjectNode::IsInMacro() const
 }
 
 
-bool UCustomizableObjectNode::CreateStaticStringPinWidget() const
+TArray<FName> UCustomizableObjectNode::GetAllowedPinViewerCreationTypes() const
 {
-	return true;
+	return UEdGraphSchema_CustomizableObject::SupportedMacroPinTypes;
 }
 
 

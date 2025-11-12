@@ -50,6 +50,17 @@ enum class EWeakBarrierState
 class FHeap final
 {
 public:
+	enum EState
+	{
+		Idle,
+		Marking,     // Finding roots and traversing the heap
+		PostMarking, // Successfully completed a marking pass
+		Census,      // Cleaning up weakly referenced objects
+		Destroying,  // Running destructors on unreferenced objects
+		Sweeping,    // Reclaiming memory
+		Finishing,   // Ending the collection process, returning to idle
+	};
+
 	// Must call this before doing anything with the heap.
 	COREUOBJECT_API static void Initialize();
 
@@ -92,16 +103,19 @@ public:
 	// we need a DestructorAndCensusSpace), then this will contain all of them.
 	COREUOBJECT_API static FHeapIterationSet* CensusIterationSet;
 
-	COREUOBJECT_API static size_t MinimumTrigger;
-
 	static bool IsMarking()
 	{
-		return bIsMarking;
+		return State == EState::Marking;
+	}
+
+	static bool IsDestroying()
+	{
+		return State == EState::Destroying;
 	}
 
 	static bool IsCollecting()
 	{
-		return bIsCollecting;
+		return State != EState::Idle;
 	}
 
 	static EWeakBarrierState GetWeakBarrierState()
@@ -165,9 +179,12 @@ public:
 
 	static void ReportDeallocatedNativeBytes(size_t Bytes)
 	{
-		size_t AllocatedBytes = static_cast<size_t>(-static_cast<ptrdiff_t>(Bytes));
-		V_DIE_IF(AllocatedBytes == Bytes);
-		ReportAllocatedNativeBytes(AllocatedBytes);
+		if (Bytes)
+		{
+			size_t AllocatedBytes = static_cast<size_t>(-static_cast<ptrdiff_t>(Bytes));
+			V_DIE_IF(AllocatedBytes == Bytes);
+			ReportAllocatedNativeBytes(AllocatedBytes);
+		}
 	}
 
 	static size_t GetLiveNativeBytes()
@@ -339,7 +356,7 @@ private:
 
 	// Controls all of the fields below.
 	COREUOBJECT_API static UE::FMutex Mutex;
-	static UE::FConditionVariable ConditionVariable;
+	COREUOBJECT_API static UE::FConditionVariable ConditionVariable;
 
 	// Invariant: RequestedCycleVersion >= CompletedCycleVersion
 	//
@@ -356,8 +373,7 @@ private:
 	static uint64 CompletedMarkingCycleVersion;
 	static uint64 CompletedCycleVersion;
 
-	COREUOBJECT_API static bool bIsCollecting;
-	COREUOBJECT_API static bool bIsMarking;
+	COREUOBJECT_API static EState State;
 	COREUOBJECT_API static EWeakBarrierState WeakBarrierState;
 
 	static size_t LiveCellBytesAtStart;

@@ -3,6 +3,7 @@
 #pragma once
 
 #include "IPropertyTypeCustomization.h"
+#include "IStateTreeEditorHost.h"
 #include "Widgets/Views/STreeView.h"
 #include "Textures/SlateIcon.h"
 
@@ -13,6 +14,7 @@ class FDetailWidgetRow;
 class FStateTreeViewModel;
 class IDetailChildrenBuilder;
 class IPropertyHandle;
+class IPropertyHandleArray;
 class IPropertyUtilities;
 class SComboButton;
 class SWidget;
@@ -50,7 +52,8 @@ private:
 	bool ShouldResetToDefault(TSharedPtr<IPropertyHandle> PropertyHandle) const;
 	void ResetToDefault(TSharedPtr<IPropertyHandle> PropertyHandle);
 	void OnCopyNode();
-	void OnPasteNode();
+	void OnCopyAllNodes();
+	void OnPasteNodes();
 	TSharedPtr<IPropertyHandle> GetInstancedObjectValueHandle(TSharedPtr<IPropertyHandle> PropertyHandle);
 
 	FOptionalSize GetIndentSize() const;
@@ -64,8 +67,12 @@ private:
 	FSlateColor GetContentRowColor() const;
 
 	FText GetOperandText() const;
+	FText GetConditionOperandText() const;
+	FText GetConsiderationOperandText() const;
 	FSlateColor GetOperandColor() const;
 	TSharedRef<SWidget> OnGetOperandContent() const;
+	TSharedRef<SWidget> GetConditionOperandContent() const;
+	TSharedRef<SWidget> GetConsiderationOperandContent() const;
 	bool IsOperandEnabled() const;
 
 	void SetOperand(const EStateTreeExpressionOperand Operand) const;
@@ -115,8 +122,10 @@ private:
 	void OnBindingChanged(const FPropertyBindingPath& SourcePath, const FPropertyBindingPath& TargetPath);
 	void FindOuterObjects();
 
+	FReply OnBrowseToSource() const;
 	FReply OnBrowseToNodeBlueprint() const;
 	FReply OnEditNodeBlueprint() const;
+	EVisibility IsBrowseToSourceVisible() const;
 	EVisibility IsBrowseToNodeBlueprintVisible() const;
 	EVisibility IsEditNodeBlueprintVisible() const;
 
@@ -144,10 +153,15 @@ private:
 	TSharedPtr<IPropertyHandle> NodeProperty;
 	TSharedPtr<IPropertyHandle> InstanceProperty;
 	TSharedPtr<IPropertyHandle> InstanceObjectProperty;
+	TSharedPtr<IPropertyHandle> ExecutionRuntimeDataProperty;
+	TSharedPtr<IPropertyHandle> ExecutionRuntimeDataObjectProperty;
 	TSharedPtr<IPropertyHandle> IDProperty;
 
 	TSharedPtr<IPropertyHandle> IndentProperty;
 	TSharedPtr<IPropertyHandle> OperandProperty;
+
+	TSharedPtr<IPropertyHandle> ParentProperty;
+	TSharedPtr<IPropertyHandleArray> ParentArrayProperty;
 
 	FDelegateHandle OnBindingChangedHandle;
 	FDelegateHandle OnChangedAssetHandle;

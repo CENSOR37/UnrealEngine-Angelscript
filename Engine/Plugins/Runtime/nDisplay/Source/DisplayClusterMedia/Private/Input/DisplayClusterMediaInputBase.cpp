@@ -134,7 +134,7 @@ void FDisplayClusterMediaInputBase::OverrideTextureRegions_RenderThread(FIntRect
 
 	// [Workaround]
 	// Based on the discussion, it looks like the problem is the incoming 2110 textures
-	// may have up to 3 ExtraPixelsThreshold extra pixels.
+	// may have up to CVarTempRivermaxExtraPixelsThreshold extra pixels.
 	// If this is the only difference, we just copy the required subregion.
 	if (bRunningRivermaxMedia && CVarTempRivermaxCropWorkaround.GetValueOnRenderThread())
 	{
@@ -165,7 +165,7 @@ void FDisplayClusterMediaInputBase::ImportMediaData_RenderThread(FRHICommandList
 	// Render media texture
 	MediaTexture->JustInTimeRender();
 
-	FRHITexture* SrcTexture = MediaTexture->GetResource() ? MediaTexture->GetResource()->GetTextureRHI() : nullptr;
+	FRHITexture* SrcTexture = MediaTexture->GetResource() ? MediaTexture->GetResource()->GetTextureRHI().GetReference() : nullptr;
 	FRHITexture* const DstTexture = TextureInfo.Texture;
 
 	if (!SrcTexture || !DstTexture)
@@ -213,7 +213,7 @@ void FDisplayClusterMediaInputBase::ImportMediaDataDirect_RenderThread(FRHIComma
 		FRHICopyTextureInfo CopyInfo;
 		CopyInfo.SourcePosition = FIntVector(SrcRect.Min.X, SrcRect.Min.Y, 0);
 		CopyInfo.DestPosition = FIntVector(DstRect.Min.X, DstRect.Min.Y, 0);
-		CopyInfo.Size = FIntVector(DstRect.Size().X, DstRect.Size().Y, 0);
+		CopyInfo.Size = FIntVector(DstRect.Size().X, DstRect.Size().Y, 1);
 
 		TransitionAndCopyTexture(RHICmdList, SrcTexture, DstTexture, CopyInfo);
 	}
@@ -255,7 +255,7 @@ void FDisplayClusterMediaInputBase::ImportMediaDataOCIO_RenderThread(FRHICommand
 			GraphBuilder,
 			FScreenPassViewInfo(),
 			GEngine->GetDefaultWorldFeatureLevel(),
-			FScreenPassTexture(InputTexture),
+			FScreenPassTexture(InputTexture, InSrcRect),
 			FScreenPassRenderTarget(DstTexture, InDstRect, ERenderTargetLoadAction::EClear),
 			OCIOResources,
 			1.0f,

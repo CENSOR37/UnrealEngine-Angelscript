@@ -13,6 +13,8 @@
 #include "StaticMeshSceneProxy.h"
 #include "StaticMeshSceneProxyDesc.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(ViewAdjustedStaticMeshGizmoComponent)
+
 namespace ViewAdjustedStaticMeshGizmoComponentLocals
 {
 	// Overriding a function here is necessary to be able to properly update the used materials to include
@@ -84,8 +86,6 @@ namespace ViewAdjustedStaticMeshGizmoComponentLocals
 				{
 					continue;
 				}
-
-				FFrozenSceneViewMatricesGuard FrozenMatricesGuard(*const_cast<FSceneView*>(Views[ViewIndex]));
 
 				// We can calculate our adjusted transform at this point, now that we have the view
 				const TUniformBuffer<FPrimitiveUniformShaderParameters>* AdjustedTransformBuffer = nullptr;
@@ -309,12 +309,18 @@ FPrimitiveSceneProxy* UViewAdjustedStaticMeshGizmoComponent::CreateStaticMeshSce
 	return ::new ViewAdjustedStaticMeshGizmoComponentLocals::FViewAdjustedStaticMeshGizmoComponentProxy(this);
 }
 
+// Deprecated in 5.7
 FMaterialRelevance UViewAdjustedStaticMeshGizmoComponent::GetMaterialRelevance(ERHIFeatureLevel::Type InFeatureLevel) const
 {
-	FMaterialRelevance Result = Super::GetMaterialRelevance(InFeatureLevel);
+	return GetMaterialRelevance(GetFeatureLevelShaderPlatform_Checked(InFeatureLevel));
+}
+
+FMaterialRelevance UViewAdjustedStaticMeshGizmoComponent::GetMaterialRelevance(EShaderPlatform InShaderPlatform) const
+{
+	FMaterialRelevance Result = Super::GetMaterialRelevance(InShaderPlatform);
 	if (HoverOverrideMaterial)
 	{
-		Result |= HoverOverrideMaterial->GetRelevance_Concurrent(InFeatureLevel);
+		Result |= HoverOverrideMaterial->GetRelevance_Concurrent(InShaderPlatform);
 	}
 	return Result;
 }

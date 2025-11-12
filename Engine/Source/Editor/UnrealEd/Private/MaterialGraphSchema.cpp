@@ -45,11 +45,14 @@
 #include "GraphEditorActions.h"
 #include "GraphEditorSettings.h"
 #include "AssetRegistry/AssetRegistryModule.h"
+#include "Editor/AssetReferenceFilter.h"
 #include "IAssetTools.h"
 #include "MaterialEditorActions.h"
 #include "MaterialGraphNode_Knot.h"
 #include "RenderUtils.h"
 #include "MaterialEditorSettings.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(MaterialGraphSchema)
 
 #define LOCTEXT_NAMESPACE "MaterialGraphSchema"
 
@@ -92,7 +95,7 @@ UEdGraphNode* FMaterialGraphSchemaAction_NewNode::PerformAction(class UEdGraph* 
 		if (MaterialExpressionClass == UMaterialExpressionFunctionInput::StaticClass() && FromPin)
 		{
 			// Set this to be an input of the type we dragged from
-			SetFunctionInputType(CastChecked<UMaterialExpressionFunctionInput>(NewExpression), UMaterialGraphSchema::GetMaterialValueType(FromPin));
+			SetFunctionInputType(CastChecked<UMaterialExpressionFunctionInput>(NewExpression), UMaterialGraphSchema::GetMaterialIOValueType(FromPin));
 		}
 
 		NewExpression->GraphNode->AutowireNewNode(FromPin);
@@ -104,6 +107,11 @@ UEdGraphNode* FMaterialGraphSchemaAction_NewNode::PerformAction(class UEdGraph* 
 }
 
 void FMaterialGraphSchemaAction_NewNode::SetFunctionInputType(UMaterialExpressionFunctionInput* FunctionInput, uint32 MaterialValueType) const
+{
+	return SetFunctionInputType(FunctionInput, static_cast<EMaterialValueType>(MaterialValueType));
+}
+
+void FMaterialGraphSchemaAction_NewNode::SetFunctionInputType(UMaterialExpressionFunctionInput* FunctionInput, EMaterialValueType MaterialValueType) const
 {
 	switch (MaterialValueType)
 	{
@@ -345,8 +353,8 @@ bool UMaterialGraphSchema::ConnectionCausesLoop(const UEdGraphPin* InputPin, con
 
 bool UMaterialGraphSchema::ArePinsCompatible_Internal(const UEdGraphPin* InputPin, const UEdGraphPin* OutputPin, FText& ResponseMessage) const
 {
-	uint32 InputType = GetMaterialValueType(InputPin);
-	uint32 OutputType = GetMaterialValueType(OutputPin);
+	EMaterialValueType InputType = GetMaterialIOValueType(InputPin);
+	EMaterialValueType OutputType = GetMaterialIOValueType(OutputPin);
 
 	if (InputPin->bNotConnectable)
 	{
@@ -393,6 +401,11 @@ bool UMaterialGraphSchema::ArePinsCompatible_Internal(const UEdGraphPin* InputPi
 }
 
 uint32 UMaterialGraphSchema::GetMaterialValueType(const UEdGraphPin* MaterialPin)
+{
+	return static_cast<uint32>(GetMaterialIOValueType(MaterialPin));
+}
+
+EMaterialValueType UMaterialGraphSchema::GetMaterialIOValueType(const UEdGraphPin* MaterialPin)
 {
 	const UMaterialGraphNode_Base* OwningNode = CastChecked<UMaterialGraphNode_Base>(MaterialPin->GetOwningNode());
 	if (MaterialPin->Direction == EGPD_Output)
@@ -545,7 +558,7 @@ const FPinConnectionResponse UMaterialGraphSchema::CanCreateConnection(const UEd
 	// For non-exec pins, break existing connections on inputs only - multiple output connections are acceptable
 	if (InputPin->LinkedTo.Num() > 0)
 	{
-		const uint32 InputType = GetMaterialValueType(InputPin);
+		const EMaterialValueType InputType = GetMaterialIOValueType(InputPin);
 		if (!(InputType & MCT_Execution))
 		{
 			ECanCreateConnectionResponse ReplyBreakOutputs;
@@ -568,7 +581,7 @@ const FPinConnectionResponse UMaterialGraphSchema::CanCreateConnection(const UEd
 	// For exec pins, reverse is true - multiple input connections are acceptable
 	if (OutputPin->LinkedTo.Num() > 0)
 	{
-		const uint32 OutputType = GetMaterialValueType(InputPin);
+		const EMaterialValueType OutputType = GetMaterialIOValueType(InputPin);
 		if (OutputType & MCT_Execution)
 		{
 			ECanCreateConnectionResponse ReplyBreakInputs;
@@ -637,7 +650,16 @@ FLinearColor GetColorForConnectionType(const UGraphEditorSettings* Settings, UE:
 		}
 		else if (TypeDesc.ComponentType == EValueComponentType::Double)
 		{
-			return Settings->DoublePinTypeColor;
+			// Tentatively use these two color pin settings for LWC inputs to make them stand out better in the graph, since LWC math is expensive.
+			// We could in the future add unique color pin settings for these.
+			if (TypeDesc.NumComponents == 1)
+			{
+				return Settings->SoftObjectPinTypeColor;	// Default cyan
+			}
+			else
+			{
+				return Settings->SoftClassPinTypeColor;		// Default pink
+			}
 		}
 		else if (TypeDesc.ComponentType == EValueComponentType::Bool)
 		{
@@ -785,10 +807,16 @@ void UMaterialGraphSchema::DroppedAssetsOnGraph(const TArray<struct FAssetData>&
 
 	FVector2f ExpressionPosition = GraphPosition;
 
-	for (int32 AssetIdx = 0; AssetIdx < Assets.Num(); ++AssetIdx)
+	TSharedPtr<IAssetReferenceFilter> AssetReferenceFilter = FMaterialEditorUtilities::MakeMaterialAssetReferenceFilter(Graph);
+	for (const FAssetData& AssetData : Assets)
 	{
+		if (AssetReferenceFilter.IsValid() && !AssetReferenceFilter->PassesFilter(AssetData))
+		{
+			continue;
+		}
+
 		bool bAddedNode = false;
-		UObject* Asset = Assets[AssetIdx].GetAsset();
+		UObject* Asset = AssetData.GetAsset();
 		UClass* MaterialExpressionClass = Cast<UClass>(Asset);
 		UMaterialFunctionInterface* Func = Cast<UMaterialFunctionInterface>(Asset);
 		UTexture* Tex = Cast<UTexture>(Asset);
@@ -891,10 +919,10 @@ TSharedPtr<FEdGraphSchemaAction> UMaterialGraphSchema::GetCreateCommentAction() 
 void UMaterialGraphSchema::GetMaterialFunctionActions(FGraphActionMenuBuilder& ActionMenuBuilder) const
 {
 	// Get type of dragged pin
-	uint32 FromPinType = 0;
+	EMaterialValueType FromPinType{};
 	if (ActionMenuBuilder.FromPin)
 	{
-		FromPinType = GetMaterialValueType(ActionMenuBuilder.FromPin);
+		FromPinType = GetMaterialIOValueType(ActionMenuBuilder.FromPin);
 	}
 
 	// Load the asset registry module
@@ -1069,12 +1097,12 @@ void UMaterialGraphSchema::GetNamedRerouteActions(FGraphActionMenuBuilder& Actio
 	}
 }
 
-bool UMaterialGraphSchema::HasCompatibleConnection(const FAssetData& FunctionAssetData, uint32 TestType, EEdGraphPinDirection TestDirection) const
+bool UMaterialGraphSchema::HasCompatibleConnection(const FAssetData& FunctionAssetData, EMaterialValueType TestType, EEdGraphPinDirection TestDirection) const
 {
 	if (TestType != 0)
 	{
-		uint32 CombinedInputTypes = FunctionAssetData.GetTagValueRef<uint32>(GET_MEMBER_NAME_CHECKED(UMaterialFunctionInterface, CombinedInputTypes));
-		uint32 CombinedOutputTypes = FunctionAssetData.GetTagValueRef<uint32>(GET_MEMBER_NAME_CHECKED(UMaterialFunctionInterface, CombinedOutputTypes));
+		auto CombinedInputTypes = static_cast<EMaterialValueType>(FunctionAssetData.GetTagValueRef<uint64>(GET_MEMBER_NAME_CHECKED(UMaterialFunctionInterface, CombinedInputTypes)));
+		auto CombinedOutputTypes = static_cast<EMaterialValueType>(FunctionAssetData.GetTagValueRef<uint64>(GET_MEMBER_NAME_CHECKED(UMaterialFunctionInterface, CombinedOutputTypes)));
 
 		if (CombinedOutputTypes == 0)
 		{
@@ -1082,8 +1110,8 @@ bool UMaterialGraphSchema::HasCompatibleConnection(const FAssetData& FunctionAss
 			UMaterialFunctionInterface* MaterialFunction = Cast<UMaterialFunctionInterface>(FunctionAssetData.GetAsset());
 			if (MaterialFunction != nullptr)
 			{
-				CombinedInputTypes = MaterialFunction->CombinedInputTypes;
-				CombinedOutputTypes = MaterialFunction->CombinedOutputTypes;
+				CombinedInputTypes = static_cast<EMaterialValueType>(MaterialFunction->CombinedInputTypes);
+				CombinedOutputTypes = static_cast<EMaterialValueType>(MaterialFunction->CombinedOutputTypes);
 			}
 		}
 
@@ -1157,37 +1185,40 @@ bool UMaterialGraphSchema::SafeDeleteNodeFromGraph(UEdGraph* Graph, UEdGraphNode
 
 void UMaterialGraphSchema::GetAssetsGraphHoverMessage(const TArray<FAssetData>& Assets, const UEdGraph* HoverGraph, FString& OutTooltipText, bool& OutOkIcon) const
 {
+	OutTooltipText.Reset();
 	OutOkIcon = false;
 
-	for (int32 AssetIdx = 0; AssetIdx < Assets.Num(); ++AssetIdx)
+	TSharedPtr<IAssetReferenceFilter> AssetReferenceFilter = FMaterialEditorUtilities::MakeMaterialAssetReferenceFilter(HoverGraph);
+	for (const FAssetData& AssetData : Assets)
 	{
-		UObject* Asset = Assets[AssetIdx].GetAsset();
+		UObject* Asset = AssetData.GetAsset();
 		UClass* MaterialExpressionClass = Cast<UClass>(Asset);
 		UMaterialFunctionInterface* Func = Cast<UMaterialFunctionInterface>(Asset);
 		UTexture* Tex = Cast<UTexture>(Asset);
 		USparseVolumeTexture* SparseVolumeTexture = Cast<USparseVolumeTexture>(Asset);
 		UMaterialParameterCollection* ParameterCollection = Cast<UMaterialParameterCollection>(Asset);
 
-		if (MaterialExpressionClass && MaterialExpressionClass->IsChildOf(UMaterialExpression::StaticClass()))
+		if ((MaterialExpressionClass != nullptr && MaterialExpressionClass->IsChildOf(UMaterialExpression::StaticClass())) ||
+			Func != nullptr ||
+			Tex != nullptr ||
+			SparseVolumeTexture != nullptr ||
+			ParameterCollection != nullptr)
 		{
-			OutOkIcon = true;
+			FText FailureReason;
+			if (AssetReferenceFilter.IsValid() && !AssetReferenceFilter->PassesFilter(AssetData, &FailureReason))
+			{
+				OutTooltipText = FailureReason.ToString();
+			}
+			else
+			{
+				OutOkIcon = true;
+			}
 		}
-		else if (Func)
-		{
-			OutOkIcon = true;
-		}
-		else if (Tex)
-		{
-			OutOkIcon = true;
-		}
-		else if (SparseVolumeTexture)
-		{
-			OutOkIcon = true;
-		}
-		else if (ParameterCollection)
-		{
-			OutOkIcon = true;
-		}
+	}
+
+	if (OutOkIcon)
+	{
+		OutTooltipText.Reset();
 	}
 }
 

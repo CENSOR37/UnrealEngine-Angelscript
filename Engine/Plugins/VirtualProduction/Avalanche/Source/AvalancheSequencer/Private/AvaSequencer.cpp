@@ -20,9 +20,6 @@
 #include "DetailsView/Section/AvaSequencePlaybackDetails.h"
 #include "DetailsView/Section/AvaSequenceSettingsDetails.h"
 #include "DetailsView/Section/AvaSequenceTreeDetails.h"
-#include "DetailsView/Section/AvaSequencerEaseCurveToolSection.h"
-#include "EaseCurveTool/AvaEaseCurveTool.h"
-#include "EaseCurveTool/AvaEaseCurveToolCommands.h"
 #include "Editor.h"
 #include "Editor/Sequencer/Private/Sequencer.h"
 #include "Framework/Commands/GenericCommands.h"
@@ -223,12 +220,6 @@ FAvaSequencer::FAvaSequencer(IAvaSequencerProvider& InProvider, FAvaSequencerArg
 		SidebarExtender = MakeShared<FExtender>();
 
 		SidebarExtender->AddMenuExtension(
-			TEXT("KeyEdit"),
-			EExtensionHook::First,
-			CommandList,
-			FMenuExtensionDelegate::CreateRaw(this, &FAvaSequencer::ExtendSidebarSelectionMenu));
-
-		SidebarExtender->AddMenuExtension(
 			TEXT("MarkedFrames"),
 			EExtensionHook::After,
 			CommandList,
@@ -275,13 +266,11 @@ FAvaSequencer::~FAvaSequencer()
 
 	if (const TSharedPtr<ISequencer> Sequencer = SequencerWeak.Pin())
 	{
+		Sequencer->UnregisterDrawerSection(SidebarDrawerId, FAvaSequenceTreeDetails::UniqueId);
 		Sequencer->UnregisterDrawerSection(SidebarDrawerId, FAvaSequencePlaybackDetails::UniqueId);
 		Sequencer->UnregisterDrawerSection(SidebarDrawerId, FAvaSequenceSettingsDetails::UniqueId);
-		Sequencer->UnregisterDrawerSection(SidebarDrawerId, FAvaSequencerEaseCurveToolSection::UniqueId);
 
 		Sequencer->UnregisterDrawer(SidebarDrawerId);
-
-		Sequencer->UnregisterDrawerSection(FSequencer::SelectionDrawerId, FAvaSequencerEaseCurveToolSection::UniqueId);
 
 		if (SidebarExtender.IsValid())
 		{
@@ -403,24 +392,6 @@ void FAvaSequencer::EnsureSequencer()
 			SequencerAction->OnSequencerCreated();
 		}
 	}
-
-	// Create ease curve tool and map commands
-	EaseCurveTool = MakeShared<FAvaEaseCurveTool>(Sequencer.ToSharedRef());
-
-	const TSharedRef<FAvaEaseCurveTool> EaseCurveToolRef = EaseCurveTool.ToSharedRef();
-	const FAvaEaseCurveToolCommands& EaseCurveToolCommands = FAvaEaseCurveToolCommands::Get();
-
-	CommandList->MapAction(EaseCurveToolCommands.QuickEaseIn
-		, FExecuteAction::CreateSP(EaseCurveToolRef, &FAvaEaseCurveTool::ApplyQuickEaseToSequencerKeySelections, EAvaEaseCurveToolOperation::In)
-		, FCanExecuteAction::CreateSP(EaseCurveToolRef, &FAvaEaseCurveTool::CanApplyQuickEaseToSequencerKeySelections));
-
-	CommandList->MapAction(EaseCurveToolCommands.QuickEase
-		, FExecuteAction::CreateSP(EaseCurveToolRef, &FAvaEaseCurveTool::ApplyQuickEaseToSequencerKeySelections, EAvaEaseCurveToolOperation::InOut)
-		, FCanExecuteAction::CreateSP(EaseCurveToolRef, &FAvaEaseCurveTool::CanApplyQuickEaseToSequencerKeySelections));
-
-	CommandList->MapAction(EaseCurveToolCommands.QuickEaseOut
-		, FExecuteAction::CreateSP(EaseCurveToolRef, &FAvaEaseCurveTool::ApplyQuickEaseToSequencerKeySelections, EAvaEaseCurveToolOperation::Out)
-		, FCanExecuteAction::CreateSP(EaseCurveToolRef, &FAvaEaseCurveTool::CanApplyQuickEaseToSequencerKeySelections));
 }
 
 TSharedRef<ISequencer> FAvaSequencer::CreateSequencer()
@@ -459,7 +430,11 @@ void FAvaSequencer::GetSelectedObjects(const TArray<FGuid>& InObjectGuids
 	, TArray<UObject*>& OutSelectedComponents
 	, TArray<UObject*>& OutSelectedObjects) const
 {
-	TSharedRef<ISequencer> Sequencer = GetSequencer();
+	TSharedPtr<ISequencer> Sequencer = GetSequencerPtr();
+	if (!Sequencer.IsValid())
+	{
+		return;
+	}
 
 	UMovieSceneSequence* const ActiveSequence = Sequencer->GetFocusedMovieSceneSequence();
 	UObject* const PlaybackContext = Provider.GetPlaybackContext();
@@ -595,6 +570,7 @@ void FAvaSequencer::NotifyViewedSequenceChanged(UAvaSequence* InOldSequence)
 	if (Sequencer.IsValid() && ViewedSequence)
 	{
 		Sequencer->ResetToNewRootSequence(*ViewedSequence);
+		Sequencer->NotifyMovieSceneDataChanged(EMovieSceneDataChangeType::ActiveMovieSceneChanged);
 	}
 
 	if (SequenceTree.IsValid())
@@ -906,8 +882,13 @@ void FAvaSequencer::AddTransformKey(EMovieSceneTransformChannel InTransformChann
 		return;
 	}
 
-	TSharedRef<ISequencer> Sequencer = GetSequencer();
-	const TArray<TSharedPtr<ISequencerTrackEditor>>& TrackEditors = StaticCastSharedRef<FSequencer>(Sequencer)->GetTrackEditors();
+	TSharedPtr<ISequencer> Sequencer = GetSequencerPtr();
+	if (!Sequencer.IsValid())
+	{
+		return;
+	}
+
+	const TArray<TSharedPtr<ISequencerTrackEditor>>& TrackEditors = StaticCastSharedPtr<FSequencer>(Sequencer)->GetTrackEditors();
 
 	TArray<TSharedPtr<ISequencerTrackEditor>> TransformTrackEditors;
 
@@ -1366,6 +1347,68 @@ void FAvaSequencer::DeleteSequences(const TSet<UAvaSequence*>& InSequences)
 	}
 }
 
+uint32 FAvaSequencer::AddSequenceFromPresets(TConstArrayView<const FAvaSequencePreset*> InPresets)
+{
+	IAvaSequenceProvider* const SequenceProvider = Provider.GetSequenceProvider();
+	if (!SequenceProvider)
+	{
+		return 0;
+	}
+
+	TArray<UAvaSequence*> NewSequences;
+	NewSequences.Reserve(InPresets.Num());
+
+	for (const FAvaSequencePreset* Preset : InPresets)
+	{
+		if (!Preset)
+		{
+			continue;
+		}
+
+		if (UAvaSequence* const Sequence = CreateSequence())
+		{
+			Preset->ApplyPreset(Sequence);
+			NewSequences.Add(Sequence);
+		}
+	}
+
+	return SequenceProvider->AddSequences(NewSequences);
+}
+
+void FAvaSequencer::AddSequencesFromPresetGroup(FName InPresetGroup)
+{
+	const UAvaSequencerSettings* SequencerSettings = GetDefault<UAvaSequencerSettings>();
+	if (!SequencerSettings)
+	{
+		return;
+	}
+
+	TArray<const FAvaSequencePreset*> Presets = SequencerSettings->GatherPresetsFromGroup(InPresetGroup);
+	if (Presets.IsEmpty())
+	{
+		return;
+	}
+
+	IAvaSequenceProvider* const SequenceProvider = Provider.GetSequenceProvider();
+	if (!SequenceProvider)
+	{
+		return;
+	}
+
+	FScopedTransaction Transaction(LOCTEXT("AddSequencesFromPresetGroup", "Add Sequences from Preset Group"));
+
+	if (UObject* SequenceProviderObject = SequenceProvider->ToUObject())
+	{
+		SequenceProviderObject->Modify();
+	}
+
+	const uint32 AddedCount = AddSequenceFromPresets(Presets);
+	if (AddedCount == 0)
+	{
+		Transaction.Cancel();
+	}
+}
+
 UObject* FAvaSequencer::FindObjectToPossess(UObject* InParentObject, const FMovieScenePossessable& InPossessable)
 {
 	if (!InParentObject)
@@ -1376,8 +1419,7 @@ UObject* FAvaSequencer::FindObjectToPossess(UObject* InParentObject, const FMovi
 	UClass* const PossessableClass = const_cast<UClass*>(InPossessable.GetPossessedObjectClass());
 
 	// Try to find the Object that matches BOTH the Possessable Name and Possessed Object Class
-	constexpr bool bExactClass = true;
-	if (UObject* const FoundObject = StaticFindObject(PossessableClass, InParentObject, *InPossessable.GetName(), bExactClass))
+	if (UObject* const FoundObject = StaticFindObject(PossessableClass, InParentObject, *InPossessable.GetName(), EFindObjectFlags::ExactClass))
 	{
 		return FoundObject;
 	}
@@ -1417,8 +1459,10 @@ void FAvaSequencer::ApplyCurrentState()
 
 	if (Response == EAppReturnType::Yes)
 	{
-		TSharedRef<ISequencer> Sequencer = GetSequencer();
-		Sequencer->PreAnimatedState.DiscardPreAnimatedState();
+		if (TSharedPtr<ISequencer> Sequencer = GetSequencerPtr())
+		{
+			Sequencer->PreAnimatedState.DiscardPreAnimatedState();
+		}
 	}
 }
 
@@ -1443,8 +1487,10 @@ void FAvaSequencer::FixBindingPaths()
 		return;
 	}
 
-	TSharedRef<ISequencer> Sequencer = GetSequencer();
-	Sequencer->NotifyMovieSceneDataChanged(EMovieSceneDataChangeType::MovieSceneStructureItemsChanged);
+	if (TSharedPtr<ISequencer> Sequencer = GetSequencerPtr())
+	{
+		Sequencer->NotifyMovieSceneDataChanged(EMovieSceneDataChangeType::MovieSceneStructureItemsChanged);
+	}
 }
 
 void FAvaSequencer::FixInvalidBindings()
@@ -1623,7 +1669,11 @@ void FAvaSequencer::FixBindingHierarchy()
 		return;
 	}
 
-	TSharedRef<ISequencer> Sequencer = GetSequencer();
+	TSharedPtr<ISequencer> Sequencer = GetSequencerPtr();
+	if (!Sequencer.IsValid())
+	{
+		return;
+	}
 
 	FScopedTransaction Transaction(LOCTEXT("FixBindingHierarchy", "Fix Binding Hierarchy"));
 	MovieScene->Modify();
@@ -1653,7 +1703,7 @@ void FAvaSequencer::FixBindingHierarchy()
 
 	// Pass #1: Ensure that all the Parent Objects have a valid possessable handle
 	ForEachPossessableWithFoundParent(
-		[Sequencer](UObject& InPossessableObject, FMovieScenePossessable& InPossessable, UObject& InParentObject)
+		[&Sequencer](UObject& InPossessableObject, FMovieScenePossessable& InPossessable, UObject& InParentObject)
 		{
 			constexpr bool bCreateHandleToObject = true;
 			Sequencer->GetHandleToObject(&InParentObject, bCreateHandleToObject);
@@ -1661,7 +1711,7 @@ void FAvaSequencer::FixBindingHierarchy()
 
 	// Pass #2: Fix the hierarchy now that all relevant objects have a valid handle
 	ForEachPossessableWithFoundParent(
-		[Sequencer, MovieScene, Sequence, PlaybackContext](UObject& InObject, FMovieScenePossessable& InPossessable, UObject& InParentObject)
+		[&Sequencer, MovieScene, Sequence, PlaybackContext](UObject& InObject, FMovieScenePossessable& InPossessable, UObject& InParentObject)
 		{
 			constexpr bool bCreateHandleToObject = false;
 			const FGuid ParentGuid = Sequencer->GetHandleToObject(&InParentObject, bCreateHandleToObject);
@@ -1696,7 +1746,12 @@ void FAvaSequencer::FixBindingHierarchy()
 
 TArrayView<TWeakObjectPtr<>> FAvaSequencer::ResolveBoundObjects(const FGuid& InBindingId, class UMovieSceneSequence* Sequence) const
 {
-	TSharedRef<ISequencer> Sequencer = GetSequencer();
+	TSharedPtr<ISequencer> Sequencer = GetSequencerPtr();
+	if (!Sequencer.IsValid())
+	{
+		return TArrayView<TWeakObjectPtr<>>();
+	}
+
 	TSharedRef<UE::MovieScene::FSharedPlaybackState> SharedPlaybackState = Sequencer->GetSharedPlaybackState();
 	// TODO: It would be better if FAvaSequencer saved the SequenceID. It's possible looking that this might always be FMovieSceneSequenceID::Root, but I'm unsure.
 	if (FMovieSceneEvaluationState* EvaluationState = SharedPlaybackState->FindCapability<FMovieSceneEvaluationState>())
@@ -1707,10 +1762,15 @@ TArrayView<TWeakObjectPtr<>> FAvaSequencer::ResolveBoundObjects(const FGuid& InB
 	return TArrayView<TWeakObjectPtr<>>();
 }
 
-TSharedRef<ISequencer> FAvaSequencer::GetSequencer() const
+TSharedRef<ISequencer> FAvaSequencer::GetOrCreateSequencer() const
 {
 	const_cast<FAvaSequencer*>(this)->EnsureSequencer();
 	return SequencerWeak.Pin().ToSharedRef();
+}
+
+TSharedPtr<ISequencer> FAvaSequencer::GetSequencerPtr() const
+{
+	return SequencerWeak.Pin();
 }
 
 USequencerSettings* FAvaSequencer::GetSequencerSettings() const
@@ -1788,9 +1848,9 @@ TSharedRef<SWidget> FAvaSequencer::CreateSequenceWidget()
 		SequencerWeak.Reset();
 	}
 
-	const TSharedRef<ISequencer> Sequencer = GetSequencer();
+	const TSharedRef<ISequencer> Sequencer = GetOrCreateSequencer();
 
-	UAvaSequencerSettings* const SequencerSettings = GetMutableDefault<UAvaSequencerSettings>();
+	USequencerSettings* const SequencerSettings = Sequencer->GetSequencerSettings();
 	check(SequencerSettings);
 	FSidebarState& SidebarState = SequencerSettings->GetSidebarState();
 
@@ -1853,9 +1913,13 @@ void FAvaSequencer::OnEditorSelectionChanged(const FAvaEditorSelection& InEditor
 		return;
 	}
 
-	TGuardValue<bool> Guard(bUpdatingSelection, true);
+	TSharedPtr<ISequencer> Sequencer = GetSequencerPtr();
+	if (!Sequencer.IsValid())
+	{
+		return;
+	}
 
-	TSharedRef<ISequencer> Sequencer = GetSequencer();
+	TGuardValue<bool> Guard(bUpdatingSelection, true);
 	Sequencer->EmptySelection();
 
 	using namespace UE::Sequencer;
@@ -2105,25 +2169,6 @@ void FAvaSequencer::OnUpdateCameraCut(UObject* InCameraObject, bool bInJumpCut)
 	GetProvider().OnUpdateCameraCut(InCameraObject, bInJumpCut);
 }
 
-TSharedRef<FAvaEaseCurveTool> FAvaSequencer::GetEaseCurveTool() const
-{
-	return EaseCurveTool.ToSharedRef(); 
-}
-
-void FAvaSequencer::OnSidebarStateChanged(const FSidebarState& InNewState)
-{
-	if (UAvaSequencerSettings* const SequencerSettings = GetMutableDefault<UAvaSequencerSettings>())
-	{
-		SequencerSettings->SetSidebarState(InNewState);
-	}
-}
-
-void FAvaSequencer::ExtendSidebarSelectionMenu(FMenuBuilder& OutMenuBuilder)
-{
-	const TSharedPtr<FAvaSequencerEaseCurveToolSection> Section = MakeShared<FAvaSequencerEaseCurveToolSection>(SharedThis(this));
-	OutMenuBuilder.AddWidget(Section->CreateContentWidget(), FText::GetEmpty(), /*bInNoIndent=*/true);
-}
-
 void FAvaSequencer::ExtendSidebarMarkedFramesMenu(FMenuBuilder& OutMenuBuilder)
 {
 	UAvaSequence* const Sequence = GetViewedSequence();
@@ -2138,7 +2183,13 @@ void FAvaSequencer::ExtendSidebarMarkedFramesMenu(FMenuBuilder& OutMenuBuilder)
 		return;
 	}
 
-	const TSharedPtr<UE::Sequencer::FSequencerSelection> SequencerSelection = GetSequencer()->GetViewModel()->GetSelection();
+	TSharedPtr<ISequencer> Sequencer = GetSequencerPtr();
+	if (!Sequencer.IsValid())
+	{
+		return;
+	}
+
+	const TSharedPtr<UE::Sequencer::FSequencerSelection> SequencerSelection = Sequencer->GetViewModel()->GetSelection();
 	if (!SequencerSelection.IsValid())
 	{
 		return;
@@ -2158,7 +2209,7 @@ void FAvaSequencer::ExtendSidebarMarkedFramesMenu(FMenuBuilder& OutMenuBuilder)
 
 void FAvaSequencer::OnSequencerClosed(const TSharedRef<ISequencer> InSequencer)
 {
-	if (InSequencer != GetSequencer())
+	if (InSequencer != GetSequencerPtr())
 	{
 		return;
 	}

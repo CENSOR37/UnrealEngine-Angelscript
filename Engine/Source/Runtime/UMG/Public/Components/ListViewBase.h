@@ -5,7 +5,10 @@
 #include "Components/Widget.h"
 #include "Slate/SObjectTableRow.h"
 #include "Blueprint/UserWidgetPool.h"
+#include "Input/DragAndDrop.h"
+#include "Blueprint/DragDropOperation.h"
 #include "Widgets/Layout/SSpacer.h"
+#include "Widgets/Views/STableRow.h"
 #include "Widgets/Views/STileView.h"
 #include "Widgets/Views/STreeView.h"
 #include "Framework/Application/SlateApplication.h"
@@ -44,6 +47,19 @@ public:
 	DECLARE_MULTICAST_DELEGATE_OneParam(FSimpleListItemEvent, ItemType);
 	virtual FSimpleListItemEvent& OnItemClicked() const = 0;
 	virtual FSimpleListItemEvent& OnItemDoubleClicked() const = 0;
+
+	// Drag and Drop
+	virtual FSimpleListItemEvent& OnItemDragDetected() const = 0;
+	virtual FSimpleListItemEvent& OnItemAcceptDrop() const = 0;
+	virtual FSimpleListItemEvent& OnItemDragEnter() const = 0;
+	virtual FSimpleListItemEvent& OnItemDragLeave() const = 0;
+
+	DECLARE_MULTICAST_DELEGATE_OneParam(FOnItemDragCancelled, const FDragDropEvent&);
+	virtual FOnItemDragCancelled& OnItemDragCancelled() const = 0;
+
+	DECLARE_MULTICAST_DELEGATE_TwoParams(FOnItemCanAcceptDrop, ItemType, bool);
+	virtual FOnItemCanAcceptDrop& OnItemCanAcceptDrop() const = 0;
+	// End Drag and Drop
 
 	DECLARE_MULTICAST_DELEGATE_TwoParams(FOnItemIsHoveredChanged, ItemType, bool);
 	virtual FOnItemIsHoveredChanged& OnItemIsHoveredChanged() const = 0;
@@ -242,6 +258,8 @@ protected:
 		EScrollIntoViewAlignment ScrollIntoViewAlignment = EScrollIntoViewAlignment::CenterAligned;
 		const FTableViewStyle* ListViewStyle = &FUMGCoreStyle::Get().GetWidgetStyle<FTableViewStyle>("ListView");
 		const FScrollBarStyle* ScrollBarStyle = &FUMGCoreStyle::Get().GetWidgetStyle<FScrollBarStyle>("ScrollBar");
+		const FScrollBoxStyle* ShadowBoxStyle = &FUMGCoreStyle::Get().GetWidgetStyle<FScrollBoxStyle>("ScrollBox");
+		bool bEnableShadowBoxStyle = false;
 		FMargin ScrollBarPadding = FMargin(0.0f);
 		bool bPreventThrottling = false;
 	};
@@ -263,7 +281,9 @@ protected:
 			.ClearScrollVelocityOnSelection(Args.bClearScrollVelocityOnSelection)
 			.Orientation(Args.Orientation)
 			.ScrollIntoViewAlignment(Args.ScrollIntoViewAlignment)
+			.bEnableShadowBoxStyle(Args.bEnableShadowBoxStyle)
 			.ListViewStyle(Args.ListViewStyle)
+			.ShadowBoxStyle(Args.ShadowBoxStyle)
 			.ScrollBarStyle(Args.ScrollBarStyle)
 			.ScrollBarPadding(Args.ScrollBarPadding)
 			.PreventThrottling(Args.bPreventThrottling)
@@ -547,6 +567,10 @@ public:
 	/** Get the corresponding list object for this userwidget entry. Override this to call ITypedUMGListView::ItemFromEntryWidget in concrete widgets. */
 	virtual UObject* GetListObjectFromEntry(UUserWidget& EntryWidget) { return nullptr; }
 
+	/** Gets whether or not a drag operation is in progress. */
+	UFUNCTION(BlueprintCallable, Category = ListView)
+	bool GetIsDraggingListItem() const { return bIsDragging; }
+
 	/**
 	 * Full regeneration of all entries in the list. Note that the entry UWidget instances will not be destroyed, but they will be released and re-generated.
 	 * In other words, entry widgets will not receive Destruct/Construct events. They will receive OnEntryReleased and IUserObjectListEntry implementations will receive OnListItemObjectSet.
@@ -576,6 +600,9 @@ public:
 	UFUNCTION(BlueprintCallable, Category = ListViewBase)
 	UMG_API void SetScrollbarVisibility(ESlateVisibility InVisibility);
 
+	UFUNCTION(BlueprintCallable, Category = ListViewBase)
+	UMG_API void SetAllowOverScroll(bool NewAllowOverscroll);
+
 	/** Enable/Disable the ability of the list to scroll. This should be use as a temporary disable. */
 	UFUNCTION(BlueprintCallable, Category = ListViewBase)
 	UMG_API void SetIsPointerScrollingEnabled(bool bInIsPointerScrollingEnabled);
@@ -583,6 +610,14 @@ public:
 	/** Enable/Disable the ability of the list to scroll via gamepad. */
 	UFUNCTION(BlueprintCallable, Category = ListViewBase)
 	UMG_API void SetIsGamepadScrollingEnabled(bool bInIsGamepadScrollingEnabled);
+
+	/** Cancels the drag drop operation if one is in progress */
+	UFUNCTION(BlueprintCallable, Category = ListViewBase)
+	UMG_API void CancelListViewDragDrop();
+
+	// Creates the drag drop operation for the list view.
+	UFUNCTION(Category = ListViewBase)
+	UDragDropOperation* CreateDragDropOperation(UObject* Item);
 
 	/**
 	 * Sets the list to refresh on the next tick.
@@ -611,8 +646,15 @@ protected:
 	UMG_API virtual TSharedRef<STableViewBase> RebuildListWidget();
 
 	//@todo DanH: Should probably have the events for native & BP built in up here - need to update existing binds to UListView's version
-	virtual void HandleListEntryHovered(UUserWidget& EntryWidget) {}
-	virtual void HandleListEntryUnhovered(UUserWidget& EntryWidget) {}
+	virtual void HandleListEntryHovered(UUserWidget& EntryWidget) {};
+	virtual void HandleListEntryUnhovered(UUserWidget& EntryWidget) {};
+	virtual UDragDropOperation* HandleListEntryDragDetected(const FGeometry& MyGeometry, const FPointerEvent& PointerEvent, UUserWidget& EntryWidget) { return nullptr; };
+	virtual TOptional<EItemDropZone> HandleListEntryCanAcceptDrop(const FDragDropEvent& DropEvent, EItemDropZone DropZone, UUserWidget& EntryWidget) { return NullOpt; };
+	virtual FReply HandleListEntryAcceptDrop(const FDragDropEvent& DropEvent, EItemDropZone DropZone, UUserWidget& EntryWidget) { return FReply::Unhandled(); };
+	virtual void HandleListEntryDragEnter(const FDragDropEvent& DropEvent, UUserWidget& EntryWidget) {};
+	virtual void HandleListEntryDragLeave(const FDragDropEvent& DropEvent, UUserWidget& EntryWidget) {};
+	virtual void HandleListEntryDragCancelled(const FDragDropEvent& DropEvent) {};
+	
 	UMG_API virtual	void FinishGeneratingEntry(UUserWidget& GeneratedEntry);
    
     /** Called when a row widget is generated for a list item */
@@ -643,8 +685,16 @@ protected:
 			{
 				return SNew(ObjectTableRowT, OwnerTable, *WidgetObject, this)
 					.bAllowDragging(bAllowDragging)
+					.bAllowDragDrop(bAllowDragDrop)
+					.bAllowKeepPreselectedItems(bAllowKeepPreselectedItems)
 					.OnHovered_UObject(this, &UListViewBase::HandleListEntryHovered)
 					.OnUnhovered_UObject(this, &UListViewBase::HandleListEntryUnhovered)
+					.OnRowDragDetected_UObject(this, &UListViewBase::HandleListEntryDragDetected)
+					.OnRowCanAcceptDrop_UObject(this, &UListViewBase::HandleListEntryCanAcceptDrop)
+					.OnRowAcceptDrop_UObject(this, &UListViewBase::HandleListEntryAcceptDrop)
+					.OnRowDragEnter_UObject(this, &UListViewBase::HandleListEntryDragEnter)
+					.OnRowDragLeave_UObject(this, &UListViewBase::HandleListEntryDragLeave)
+					.OnRowDragCancelled_UObject(this, &UListViewBase::HandleListEntryDragCancelled)
 					[
 						Content
 					];
@@ -761,17 +811,53 @@ protected:
 	float FixedLineScrollOffset = 0.f;
 
 	/** True to allow dragging of row widgets in the list */
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = Input)
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Scrolling")
 	bool bAllowDragging = true;
+
+	/** Allow drag and drop operations to be performed on the list. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Drag and Drop")
+	bool bAllowDragDrop = false;
+
+	/**
+	 * Controls where the drag widget visual will appear when dragged relative to the pointer performing
+	 * the drag operation.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Drag and Drop")
+	EDragPivot DragDropVisualPivot = EDragPivot::CenterCenter;
+
+	/** A percentage offset (-1..+1) from the Pivot location, the percentage is of the desired size of the dragged visual. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Drag and Drop")
+	FVector2D DragDropVisualOffset = FVector2D(0,0);
+
+	/** The class which will be used to generate the drag drop visual.  If none is specified, the EntryWidgetClass will be used. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Drag and Drop", meta = (AllowPrivateAccess = true, MustImplement = "/Script/UMG.UserListEntry"))
+	TSubclassOf<UUserWidget> DragDropVisualEntryClass;
+
+	/** The drag drop operation class for this listview - if this is not specified, drag drop operations will not be created. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Drag and Drop", meta = (AllowPrivateAccess = true))
+	TSubclassOf<UDragDropOperation> DragDropOperationClass;
+
+	/** This is the actual drag visual widget that will be used by the drag drop operation.This can be set in blueprint via override of CreateDragDropOperation(should call parent)*/
+	UPROPERTY(BlueprintReadWrite, Transient, Category = "Drag and Drop")
+	TObjectPtr<class UWidget> DragVisualWidget = nullptr;
+
+	/** This indicates whether the ListViewBase is currently in a dragging state*/
+	UPROPERTY(BlueprintReadOnly, Transient, Category = "Drag and Drop")
+	bool bIsDragging = false;
 
 	/** If true, items will be "selected" (in addition to focused) when navigating to them. If false, they will only be focused. */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = ListView)
 	bool bSelectItemOnNavigation = true;
 
+	/** If true, when selecting an item via mouse button, we allow pre-selected items to remain selected (applicable to "Multi" Selection Mode only). */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = ListView)
+	bool bAllowKeepPreselectedItems = true;
+
 	/** Called when a row widget is released by the list (i.e. when it no longer represents a list item) */
 	UPROPERTY(BlueprintAssignable, Category = Events, meta = (DisplayName = "On Entry Released"))
 	FOnListEntryReleasedDynamic BP_OnEntryReleased;
 	virtual void NativeOnEntryReleased(UUserWidget* EntryWidget) {};
+
 
 private:
 	UMG_API virtual void HandleAnnounceGeneratedEntries();
@@ -787,7 +873,7 @@ private:
 	UPROPERTY(Transient)
 	FUserWidgetPool EntryWidgetPool;
 
-	FTimerHandle EntryGenAnnouncementTimerHandle;
+	FTSTicker::FDelegateHandle EntryGenAnnouncementDelegateHandle;
 	
 	FOnListEntryGenerated OnListEntryGeneratedEvent;
 	FOnEntryWidgetReleased OnEntryWidgetReleasedEvent;
@@ -812,6 +898,12 @@ private:	\
 	friend class ITypedUMGListView<ItemType>;	\
 	mutable FSimpleListItemEvent OnItemClickedEvent;	\
 	mutable FSimpleListItemEvent OnItemDoubleClickedEvent;	\
+	mutable FSimpleListItemEvent OnItemDragDetectedEvent;	\
+	mutable FSimpleListItemEvent OnItemDragEnterEvent;	\
+	mutable FSimpleListItemEvent OnItemDragLeaveEvent;	\
+	mutable FOnItemDragCancelled OnItemDragCancelledEvent;	\
+	mutable FOnItemCanAcceptDrop OnItemCanAcceptDropEvent;	\
+	mutable FSimpleListItemEvent OnItemAcceptDropEvent;	\
 	mutable FOnItemSelectionChanged OnItemSelectionChangedEvent;	\
 	mutable FOnItemIsHoveredChanged OnItemIsHoveredChangedEvent;	\
 	mutable FOnItemScrolledIntoView OnItemScrolledIntoViewEvent;	\
@@ -825,6 +917,12 @@ public:	\
 	virtual FSimpleListItemEvent& OnItemClicked() const override { return OnItemClickedEvent; }	\
 	virtual FSimpleListItemEvent& OnItemDoubleClicked() const override { return OnItemDoubleClickedEvent; }	\
 	virtual FOnItemIsHoveredChanged& OnItemIsHoveredChanged() const override { return OnItemIsHoveredChangedEvent; }	\
+	virtual FSimpleListItemEvent& OnItemDragDetected() const override { return OnItemDragDetectedEvent; }	\
+	virtual FSimpleListItemEvent& OnItemDragEnter() const override { return OnItemDragEnterEvent; }	\
+	virtual FSimpleListItemEvent& OnItemDragLeave() const override { return OnItemDragLeaveEvent; }	\
+	virtual FOnItemDragCancelled& OnItemDragCancelled() const override { return OnItemDragCancelledEvent; }	\
+	virtual FOnItemCanAcceptDrop& OnItemCanAcceptDrop() const override { return OnItemCanAcceptDropEvent; }	\
+	virtual FSimpleListItemEvent& OnItemAcceptDrop() const override { return OnItemAcceptDropEvent; }	\
 	virtual FOnItemSelectionChanged& OnItemSelectionChanged() const override { return OnItemSelectionChangedEvent; }	\
 	virtual FOnItemScrolledIntoView& OnItemScrolledIntoView() const override { return OnItemScrolledIntoViewEvent; }	\
 	virtual FOnListViewScrolled& OnListViewScrolled() const override { return OnListViewScrolledEvent; }	\

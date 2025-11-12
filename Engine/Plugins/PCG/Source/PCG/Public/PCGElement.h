@@ -74,6 +74,8 @@ enum class EPCGElementExecutionLoopMode : uint8
 	SinglePrimaryPin,
 	/** Loops on matching indices on required pin(s). */
 	MatchingPrimaryPins,
+	/** Loops on matching indices on required pin(s), but the second+ pin can have a single entry. E.g. 1:1, N:N or N:1 */
+	PrimaryPinAndBroadcastablePins,
 	/** Cartesian loop on required pins. */
 	// CartesianPins // TODO
 };
@@ -192,8 +194,8 @@ public:
 	UE_API bool ConvertInputsIfNeeded(FPCGContext* Context) const;
 
 protected:
-	/** This function will be called once and once only, at the beginning of an execution */
-	UE_API void PreExecute(FPCGContext* Context) const;
+	/** This function is called at the beginning of an execution. Will be called until it returns true. */
+	UE_API bool PreExecute(FPCGContext* Context) const;
 	/** The prepare data phase is one where it is more likely to be able to multithread */
 	UE_API bool PrepareData(FPCGContext* Context) const;
 	UE_API virtual bool PrepareDataInternal(FPCGContext* Context) const;
@@ -238,6 +240,9 @@ protected:
 
 private:
 	UE_API void CleanupAndValidateOutput(FPCGContext* Context) const;
+
+	/** Poll GPU overridden attributes for readback. Replaces the GPU data with a CPU param data upon successful readback. Returns false until readback is complete. */
+	bool ReadbackGPUDataForOverrides(FPCGContext* Context) const;
 };
 
 /**

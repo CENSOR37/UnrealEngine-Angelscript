@@ -5,7 +5,6 @@
 #include "ColorConversion.h"
 #include "EpicRtcVideoBufferI420.h"
 #include "EpicRtcVideoBufferRHI.h"
-#include "Logging.h"
 #include "PixelStreaming2Trace.h"
 #include "UtilsString.h"
 #include "UtilsCodecs.h"
@@ -73,6 +72,23 @@ namespace UE::PixelStreaming2
 		}
 
 		return EpicRtcMediaResult::Ok;
+	}
+
+	template <std::derived_from<FVideoResource> TVideoResource>
+	EpicRtcVideoDecoderInfo TEpicRtcVideoDecoder<TVideoResource>::GetInfo() 
+	{
+		EpicRtcVideoDecoderInfo VideoDecoderInfo;
+
+		if constexpr (std::is_same_v<TVideoResource, FVideoResourceRHI>)
+		{
+			VideoDecoderInfo._isHardwareAccelerated = true;
+		}
+		else if constexpr (std::is_same_v<TVideoResource, FVideoResourceCPU>)
+		{
+			VideoDecoderInfo._isHardwareAccelerated = false;
+		}
+
+		return VideoDecoderInfo;
 	}
 
 	template <std::derived_from<FVideoResource> TVideoResource>

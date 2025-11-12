@@ -4,6 +4,7 @@
 
 #include "Algo/AnyOf.h"
 #include "Algo/ForEach.h"
+#include "Algo/Sort.h"
 #include "Algo/Transform.h"
 #include "CoreGlobals.h"
 #include "IAudioParameterInterfaceRegistry.h"
@@ -12,6 +13,7 @@
 #include "MetasoundFrontend.h"
 #include "MetasoundFrontendDocumentIdGenerator.h"
 #include "MetasoundFrontendDocumentVersioning.h"
+#include "MetasoundFrontendPages.h"
 #include "MetasoundFrontendRegistries.h"
 #include "MetasoundLog.h"
 #include "MetasoundParameterTransmitter.h"
@@ -30,6 +32,14 @@ namespace Metasound
 
 	namespace Frontend
 	{
+		int32 MetaSoundAutoUpdateNativeClassesOfEqualVersionCVar = 1;
+		FAutoConsoleVariableRef CVarMetaSoundAutoUpdateNativeClass(
+			TEXT("au.MetaSound.AutoUpdate.NativeClassesOfEqualVersion"),
+			MetaSoundAutoUpdateNativeClassesOfEqualVersionCVar,
+			TEXT("If true, node references to native classes that share a version number will attempt to auto-update if the interface is different, which results in slower graph load times.\n")
+			TEXT("0: Don't auto-update native classes of the same version with interface discrepancies, !0: Auto-update native classes of the same version with interface discrepancies (default)"),
+			ECVF_Default);
+
 		namespace DocumentPrivate
 		{
 			template <typename ResolveType>
@@ -40,7 +50,10 @@ namespace Metasound
 				// that returns the default page (or whatever page behavior is desired for testing).
 				if (IDocumentBuilderRegistry* BuilderRegistry = IDocumentBuilderRegistry::Get())
 				{
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+					// This deprecated function can be removed when the deprecated versions of ForEachLiteral are removed. 
 					return IDocumentBuilderRegistry::GetChecked().ResolveTargetPageID(InToResolve);
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 				}
 
 				return Frontend::DefaultPageID;
@@ -282,6 +295,21 @@ void FMetasoundFrontendDocumentModifyContext::AddNodeIDsModified(const TSet<FGui
 	NodeIDsModified.Append(InNodesModified);
 }
 #endif // WITH_EDITORONLY_DATA
+
+FString LexToString(const EMetasoundFrontendClassAccessFlags& InFlags)
+{
+	switch (InFlags)
+	{
+		case EMetasoundFrontendClassAccessFlags::Deprecated:
+			return TEXT("Deprecated");
+
+		case EMetasoundFrontendClassAccessFlags::Referenceable:
+			return TEXT("Referenceable");
+
+		default:
+			return TEXT("Unset");
+	}
+}
 
 FMetasoundCommentNodeIntVector::FMetasoundCommentNodeIntVector(const FIntVector2& InValue)
 	: FIntVector2(InValue)
@@ -939,6 +967,41 @@ FMetasoundFrontendClassInterface FMetasoundFrontendClassInterface::GenerateClass
 	return ClassInterface;
 }
 
+void FMetasoundFrontendClassMetadata::AddAccessFlags(EMetasoundFrontendClassAccessFlags InAccessFlags)
+{
+	AccessFlags |= static_cast<uint16>(InAccessFlags);
+}
+
+void FMetasoundFrontendClassMetadata::ClearAccessFlags()
+{
+	AccessFlags = static_cast<uint16>(EMetasoundFrontendClassAccessFlags::None);
+}
+
+EMetasoundFrontendClassType FMetasoundFrontendClassMetadata::GetType() const
+{
+	return Type;
+}
+
+const FMetasoundFrontendVersionNumber& FMetasoundFrontendClassMetadata::GetVersion() const
+{
+	return Version;
+}
+
+EMetasoundFrontendClassAccessFlags FMetasoundFrontendClassMetadata::GetAccessFlags() const
+{
+	return static_cast<EMetasoundFrontendClassAccessFlags>(AccessFlags);
+}
+
+void FMetasoundFrontendClassMetadata::RemoveAccessFlags(EMetasoundFrontendClassAccessFlags InAccessFlags)
+{
+	AccessFlags &= ~static_cast<uint16>(InAccessFlags);
+}
+
+void FMetasoundFrontendClassMetadata::SetAccessFlags(EMetasoundFrontendClassAccessFlags InAccessFlags)
+{
+	AccessFlags = static_cast<uint16>(InAccessFlags);
+}
+
 #if WITH_EDITOR
 void FMetasoundFrontendClassMetadata::SetAuthor(const FString& InAuthor)
 {
@@ -1116,7 +1179,7 @@ bool FMetasoundFrontendClass::CacheGraphDependencyMetadataFromRegistry(FMetasoun
 			{
 				AddRegistryVertexMetadata(InputMembers, Input, InputStyle);
 			});
-			InOutDependency.GetDefaultInterface().SetInputStyle(InputStyle);
+			InOutDependency.GetDefaultInterface().SetInputStyle(MoveTemp(InputStyle));
 
 			FMetasoundFrontendInterfaceStyle OutputStyle;
 			FVertexMetadataMap OutputMembers;
@@ -1125,7 +1188,7 @@ bool FMetasoundFrontendClass::CacheGraphDependencyMetadataFromRegistry(FMetasoun
 			{
 				AddRegistryVertexMetadata(OutputMembers, Output, OutputStyle);
 			});
-			InOutDependency.GetDefaultInterface().SetOutputStyle(OutputStyle);
+			InOutDependency.GetDefaultInterface().SetOutputStyle(MoveTemp(OutputStyle));
 
 			return true;
 		}
@@ -1175,8 +1238,7 @@ FMetasoundFrontendClassMetadata FMetasoundFrontendClassMetadata::GenerateClassMe
 	NewMetadata.SetAuthor(InNodeClassMetadata.Author);
 	NewMetadata.SetKeywords(InNodeClassMetadata.Keywords);
 	NewMetadata.SetCategoryHierarchy(InNodeClassMetadata.CategoryHierarchy);
-
-	NewMetadata.bIsDeprecated = InNodeClassMetadata.bDeprecated;
+	NewMetadata.AddAccessFlags(static_cast<EMetasoundFrontendClassAccessFlags>(InNodeClassMetadata.AccessFlags));
 #endif // WITH_EDITOR
 
 	return NewMetadata;
@@ -1366,13 +1428,16 @@ bool FMetasoundFrontendClassInput::RemoveDefault(const FGuid& InPageID)
 	return Defaults.RemoveAllSwap(IsPage) > 0;
 }
 
-void FMetasoundFrontendClassInput::ResetDefaults()
+void FMetasoundFrontendClassInput::ResetDefaults(bool bInitializeDefaultPage)
 {
 	using namespace Metasound::Frontend;
 
 	Defaults.Reset();
-	InitDefault();
-	Defaults.Shrink();
+	if (bInitializeDefaultPage)
+	{
+		InitDefault();
+		Defaults.Shrink();
+	}
 }
 
 void FMetasoundFrontendClassInput::SetDefaults(TArray<FMetasoundFrontendClassInputDefault> InputDefaults)
@@ -1425,6 +1490,44 @@ FMetasoundFrontendClassEnvironmentVariable::FMetasoundFrontendClassEnvironmentVa
 	// , TypeName(Metasound::Frontend::DocumentPrivate::ResolveMemberDataType(Environment.DataType, Environment.ParamType))
 {
 }
+
+#if WITH_EDITORONLY_DATA
+void FMetasoundFrontendInterfaceStyle::SortVertices(TArray<const FMetasoundFrontendVertex*>& OutVertices, TFunctionRef<FText(const FMetasoundFrontendVertex&)> InGetDisplayNamePredicate) const
+{
+	TMap<FGuid, int32> NodeIDToSortIndex;
+	int32 HighestSortOrder = TNumericLimits<int32>::Min();
+	for (int32 i = 0; i < OutVertices.Num(); ++i)
+	{
+		const FGuid& VertexID = OutVertices[i]->VertexID;
+		int32 SortIndex = 0;
+		if (DefaultSortOrder.IsValidIndex(i))
+		{
+			SortIndex = DefaultSortOrder[i];
+			HighestSortOrder = FMath::Max(SortIndex, HighestSortOrder);
+		}
+		else
+		{
+			SortIndex = ++HighestSortOrder;
+		}
+		NodeIDToSortIndex.Add(VertexID, SortIndex);
+	}
+
+	Algo::Sort(OutVertices, [&](const FMetasoundFrontendVertex* VertexA, const FMetasoundFrontendVertex* VertexB)
+	{
+		const FGuid VertexAID = VertexA->VertexID;
+		const FGuid VertexBID = VertexB->VertexID;
+		const int32 AID = NodeIDToSortIndex[VertexAID];
+		const int32 BID = NodeIDToSortIndex[VertexBID];
+
+		// If IDs are equal, sort alphabetically using provided name predicate
+		if (AID == BID)
+		{
+			return InGetDisplayNamePredicate(*VertexA).CompareTo(InGetDisplayNamePredicate(*VertexB)) < 0;
+		}
+		return AID < BID;
+	});
+}
+#endif // WITH_EDITORONLY_DATA
 
 FMetasoundFrontendGraphClass::FMetasoundFrontendGraphClass()
 {
@@ -1673,28 +1776,38 @@ namespace Metasound::Frontend
 
 	void ForEachLiteral(const FMetasoundFrontendDocument& InDoc, FForEachLiteralFunctionRef OnLiteral)
 	{
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 		ForEachLiteral(InDoc.RootGraph, OnLiteral);
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 		for (const FMetasoundFrontendGraphClass& GraphClass : InDoc.Subgraphs)
 		{
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 			ForEachLiteral(GraphClass, OnLiteral);
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		}
 
 		for (const FMetasoundFrontendClass& Dependency : InDoc.Dependencies)
 		{
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 			ForEachLiteral(Dependency, OnLiteral);
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		}
 	}
 
 	void ForEachLiteral(const FMetasoundFrontendGraphClass& InGraphClass, FForEachLiteralFunctionRef OnLiteral)
 	{
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 		ForEachLiteral(static_cast<const FMetasoundFrontendClass&>(InGraphClass), OnLiteral);
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 		const FGuid PageID = DocumentPrivate::ResolveTargetPageID(InGraphClass);
 		const FMetasoundFrontendGraph& Graph = InGraphClass.FindConstGraphChecked(PageID);
 		for (const FMetasoundFrontendNode& Node : Graph.Nodes)
 		{
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 			ForEachLiteral(Node, OnLiteral);
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		}
 
 		for (const FMetasoundFrontendVariable& Variable : Graph.Variables)
@@ -1705,7 +1818,9 @@ namespace Metasound::Frontend
 
 	void ForEachLiteral(const FMetasoundFrontendClass& InClass, FForEachLiteralFunctionRef OnLiteral)
 	{
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 		ForEachLiteral(InClass.GetDefaultInterface(), OnLiteral);
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	}
 
 	void ForEachLiteral(const FMetasoundFrontendClassInterface& InClassInterface, FForEachLiteralFunctionRef OnLiteral)
@@ -1735,7 +1850,88 @@ namespace Metasound::Frontend
 
 		if (InNode.ClassInterfaceOverride.IsValid())
 		{
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 			ForEachLiteral(InNode.ClassInterfaceOverride.Get(), OnLiteral);
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+		}
+	}
+
+
+
+
+	namespace DocumentPrivate
+	{
+	}
+
+	void ForEachLiteral(const FMetasoundFrontendDocument& InDoc, FForEachLiteralFunctionRef OnLiteral, TArrayView<const FGuid> InPageOrder)
+	{
+		ForEachLiteral(InDoc.RootGraph, OnLiteral, InPageOrder);
+
+		for (const FMetasoundFrontendGraphClass& GraphClass : InDoc.Subgraphs)
+		{
+			ForEachLiteral(GraphClass, OnLiteral, InPageOrder);
+		}
+
+		for (const FMetasoundFrontendClass& Dependency : InDoc.Dependencies)
+		{
+			ForEachLiteral(Dependency, OnLiteral, InPageOrder);
+		}
+	}
+
+	void ForEachLiteral(const FMetasoundFrontendGraphClass& InGraphClass, FForEachLiteralFunctionRef OnLiteral, TArrayView<const FGuid> InPageOrder)
+	{
+		ForEachLiteral(static_cast<const FMetasoundFrontendClass&>(InGraphClass), OnLiteral, InPageOrder);
+
+		const FMetasoundFrontendGraph* Graph = FindPreferredPage<FMetasoundFrontendGraph>(InGraphClass.GetConstGraphPages(), InPageOrder);
+		if (Graph)
+		{
+			for (const FMetasoundFrontendNode& Node : Graph->Nodes)
+			{
+				ForEachLiteral(Node, OnLiteral, InPageOrder);
+			}
+
+			for (const FMetasoundFrontendVariable& Variable : Graph->Variables)
+			{
+				OnLiteral(Variable.TypeName, Variable.Literal);
+			}
+		}
+	}
+
+	void ForEachLiteral(const FMetasoundFrontendClass& InClass, FForEachLiteralFunctionRef OnLiteral, TArrayView<const FGuid> InPageOrder)
+	{
+		ForEachLiteral(InClass.GetDefaultInterface(), OnLiteral, InPageOrder);
+	}
+
+	void ForEachLiteral(const FMetasoundFrontendClassInterface& InClassInterface, FForEachLiteralFunctionRef OnLiteral, TArrayView<const FGuid> InPageOrder)
+	{
+		for (const FMetasoundFrontendClassInput& ClassInput : InClassInterface.Inputs)
+		{
+			const FMetasoundFrontendClassInputDefault* DefaultInput = FindPreferredPage<FMetasoundFrontendClassInputDefault>(ClassInput.GetDefaults(), InPageOrder);
+			if (DefaultInput)
+			{
+				OnLiteral(ClassInput.TypeName, DefaultInput->Literal);
+			}
+		}
+	}
+
+	void ForEachLiteral(const FMetasoundFrontendNode& InNode, FForEachLiteralFunctionRef OnLiteral, TArrayView<const FGuid> InPageOrder)
+	{
+		for (const FMetasoundFrontendVertexLiteral& VertexLiteral : InNode.InputLiterals)
+		{
+			auto HasEqualVertexID = [&VertexLiteral](const FMetasoundFrontendVertex& InVertex) -> bool
+			{ 
+				return InVertex.VertexID == VertexLiteral.VertexID; 
+			};
+
+			if (const FMetasoundFrontendVertex* InputVertex = InNode.Interface.Inputs.FindByPredicate(HasEqualVertexID))
+			{
+				OnLiteral(InputVertex->TypeName, VertexLiteral.Value);
+			}
+		}
+
+		if (InNode.ClassInterfaceOverride.IsValid())
+		{
+			ForEachLiteral(InNode.ClassInterfaceOverride.Get(), OnLiteral, InPageOrder);
 		}
 	}
 } // namespace Metasound::Frontend

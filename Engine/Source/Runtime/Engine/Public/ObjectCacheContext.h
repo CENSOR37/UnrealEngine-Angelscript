@@ -21,7 +21,7 @@ class USkinnedAsset;
 class IPrimitiveComponent;
 class IStaticMeshComponent;
 class UInstancedSkinnedMeshComponent;
-class UAnimBank;
+class UTransformProviderData;
 
 /**
  *  Class to abstract implementation details of the containers used inside the
@@ -47,14 +47,14 @@ public:
 	{
 	}
 
-	FORCEINLINE const int32 IsEmpty() const { return ArrayView.IsEmpty(); }
+	inline const int32 IsEmpty() const { return ArrayView.IsEmpty(); }
 
 	/**
 	 * DO NOT USE DIRECTLY
 	 * STL-like iterators to enable range-based for loop support.
 	 */
-	FORCEINLINE T** begin() const { return ArrayView.begin(); }
-	FORCEINLINE T** end() const { return ArrayView.end(); }
+	inline T** begin() const { return ArrayView.begin(); }
+	inline T** end() const { return ArrayView.end(); }
 
 protected:
 	/** Sometimes, a copy might be necessary to maintain thread-safety */
@@ -76,7 +76,7 @@ public:
 	ENGINE_API TObjectCacheIterator<USkinnedMeshComponent> GetSkinnedMeshComponents();
 	ENGINE_API TObjectCacheIterator<USkinnedMeshComponent> GetSkinnedMeshComponents(USkinnedAsset* InSkinnedAsset);
 	ENGINE_API TObjectCacheIterator<UInstancedSkinnedMeshComponent> GetInstancedSkinnedMeshComponents();
-	ENGINE_API TObjectCacheIterator<UInstancedSkinnedMeshComponent> GetInstancedSkinnedMeshComponents(UAnimBank* InAnimBank);
+	ENGINE_API TObjectCacheIterator<UInstancedSkinnedMeshComponent> GetInstancedSkinnedMeshComponents(UTransformProviderData* InTransformProvider);
 	ENGINE_API TObjectCacheIterator<IStaticMeshComponent>  GetStaticMeshComponents(UStaticMesh* InStaticMesh);
 	ENGINE_API TObjectCacheIterator<UMaterialInterface>    GetMaterialsAffectedByTexture(UTexture* InTexture);
 	ENGINE_API TObjectCacheIterator<UMaterialInterface>    GetMaterialsAffectedByTextureCollection(UTextureCollection* InTextureCollection);
@@ -120,7 +120,7 @@ private:
 	};
 
 	TComponentTypeCache<USkinnedMeshComponent, USkinnedAsset> SkinnedMeshCache;
-	TComponentTypeCache<UInstancedSkinnedMeshComponent, UAnimBank> InstancedSkinnedMeshCache;
+	TComponentTypeCache<UInstancedSkinnedMeshComponent, UTransformProviderData> InstancedSkinnedMeshCache;
 	TOptional<TArray<IPrimitiveComponent*>> PrimitiveComponents;
 	TComponentTypeCache<IStaticMeshComponent, UStaticMesh> StaticMeshCache;
 };

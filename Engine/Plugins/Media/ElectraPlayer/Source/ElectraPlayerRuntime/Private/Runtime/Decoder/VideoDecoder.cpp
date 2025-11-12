@@ -10,12 +10,14 @@
 
 #include "StreamAccessUnitBuffer.h"
 #include "Decoder/VideoDecoder.h"
-#include "Decoder/VideoDecoderHelpers.h"
-#include "Renderer/RendererBase.h"
+#include "OutputHandler.h"
 #include "Player/PlayerSessionServices.h"
 #include "Utilities/Utilities.h"
 #include "Utilities/StringHelpers.h"
 #include "SynchronizedClock.h"
+
+#include "MediaDecoderOutput.h"
+#include "Utils/VideoDecoderHelpers.h"
 
 #include "IElectraCodecFactoryModule.h"
 #include "IElectraCodecFactory.h"
@@ -23,7 +25,7 @@
 #include "IElectraDecoderOutputVideo.h"
 #include "IElectraDecoderFeaturesAndOptions.h"
 #include "ElectraDecodersUtils.h"
-#include "ElectraDecoderResourceManager.h"
+#include "ElectraDecodersPlatformResources.h"
 
 // Error codes must be in the 1000-1999 range. 1-999 is reserved for the decoder implementation.
 #define ERRCODE_VIDEO_INTERNAL_COULD_NOT_CREATE_DECODER			1001
@@ -56,8 +58,7 @@ public:
 	bool Reopen(TSharedPtrTS<FAccessUnit::CodecData> InCodecData, const FParamDict& InAdditionalOptions, const FStreamCodecInformation* InMaxStreamConfiguration) override;
 	void Close() override;
 	void DrainForCodecChange() override;
-	void SetVideoResourceDelegate(TWeakPtr<IVideoDecoderResourceDelegate, ESPMode::ThreadSafe> InVideoResourceDelegate) override;
-	void SetRenderer(TSharedPtr<IMediaRenderer, ESPMode::ThreadSafe> InRenderer) override;
+	void SetOutputHandler(TSharedPtr<FOutputHandlerVideo, ESPMode::ThreadSafe> InOutputHandler) override;
 	void SuspendOrResumeDecoder(bool bSuspend, const FParamDict& InOptions) override;
 	void AUdataPushAU(FAccessUnit* AccessUnit) override;
 	void AUdataPushEOD() override;
@@ -133,6 +134,16 @@ private:
 
 	void NotifyReadyBufferListener(bool bHaveOutput);
 
+	bool CanReceiveOutputFrame()
+	{
+		bool bCanRcv = true;
+		if (OutputHandler)
+		{
+			bCanRcv = OutputHandler->CanReceiveOutputSample();
+		}
+		return bCanRcv;
+	}
+
 	EAUChangeFlags GetAndPrepareInputAU();
 	EAUChangeFlags PrepareAU(TSharedPtrTS<FDecoderInput> AU);
 	IElectraDecoder::ECSDCompatibility IsCompatibleWith();
@@ -193,8 +204,7 @@ private:
 	TSharedPtrTS<FFGBGNotificationHandlers>									FGBGHandlers;
 	int32																	ApplicationSuspendCount = 0;
 
-	TWeakPtr<IVideoDecoderResourceDelegate, ESPMode::ThreadSafe>			VideoResourceDelegate;
-	TSharedPtr<IMediaRenderer, ESPMode::ThreadSafe>							Renderer;
+	TSharedPtr<FOutputHandlerVideo, ESPMode::ThreadSafe>					OutputHandler;
 	int32																	MaxOutputBuffers = 0;
 
 	FCriticalSection														ListenerMutex;
@@ -207,7 +217,7 @@ private:
 	TMap<FString, FVariant>													DecoderFactoryAddtlCfg;
 	FString																	DecoderFormat;
 
-	IElectraDecoderResourceDelegateBase::IDecoderPlatformResource*			PlatformResource = nullptr;
+	FElectraDecodersPlatformResources::IDecoderPlatformResource*			DecoderPlatformResource = nullptr;
 
 	TMap<FString, FVariant>													DecoderConfigOptions;
 	TSharedPtr<IElectraDecoder, ESPMode::ThreadSafe>						DecoderInstance;
@@ -222,8 +232,7 @@ private:
 	TOptional<MPEG::FColorimetryHelper>										CurrentColorimetry;
 	TOptional<MPEG::FHDRHelper>												CurrentHDR;
 
-	IMediaRenderer::IBuffer*												CurrentOutputBuffer = nullptr;
-	FParamDict																EmptyOptions;
+	FElectraTextureSamplePtr												CurrentOutputBuffer;
 	FParamDict																DummyBufferSampleProperties;
 };
 ENUM_CLASS_FLAGS(FVideoDecoderImpl::EAUChangeFlags);
@@ -375,14 +384,9 @@ void FVideoDecoderImpl::DrainForCodecChange()
 	bDrainForCodecChange = true;
 }
 
-void FVideoDecoderImpl::SetVideoResourceDelegate(TWeakPtr<IVideoDecoderResourceDelegate, ESPMode::ThreadSafe> InVideoResourceDelegate)
+void FVideoDecoderImpl::SetOutputHandler(TSharedPtr<FOutputHandlerVideo, ESPMode::ThreadSafe> InOutputHandler)
 {
-	VideoResourceDelegate = InVideoResourceDelegate;
-}
-
-void FVideoDecoderImpl::SetRenderer(TSharedPtr<IMediaRenderer, ESPMode::ThreadSafe> InRenderer)
-{
-	Renderer = InRenderer;
+	OutputHandler = MoveTemp(InOutputHandler);
 }
 
 void FVideoDecoderImpl::SuspendOrResumeDecoder(bool bSuspend, const FParamDict& InOptions)
@@ -445,26 +449,28 @@ void FVideoDecoderImpl::StopThread()
 
 void FVideoDecoderImpl::CreateDecoderOutputPool()
 {
-	FParamDict poolOpts;
-	check(Renderer);
-
-// TODO/FIXME: get the default value of 8 from some config option?
-	int64 NumOutputFrames = ElectraDecodersUtil::GetVariantValueSafeI64(DecoderConfigOptions, IElectraDecoderFeature::MinimumNumberOfOutputFrames, 8);
-	poolOpts.Set(RenderOptionKeys::NumBuffers, FVariantValue(NumOutputFrames));
-	if (Renderer->CreateBufferPool(poolOpts) == UEMEDIA_ERROR_OK)
+	if (OutputHandler)
 	{
-		MaxOutputBuffers = (int32) Renderer->GetBufferPoolProperties().GetValue(RenderOptionKeys::MaxBuffers).GetInt64();
-		DecoderFactoryAddtlCfg.Add(TEXT("max_output_buffers"), FVariant((uint32)MaxOutputBuffers));
+		FParamDict poolOpts;
+		// Note: Get the default value of 8 from some config option?
+		int64 NumOutputFrames = ElectraDecodersUtil::GetVariantValueSafeI64(DecoderConfigOptions, IElectraDecoderFeature::MinimumNumberOfOutputFrames, 8);
+		poolOpts.Set(OutputHandlerOptionKeys::NumBuffers, FVariantValue(NumOutputFrames));
+		if (OutputHandler->PreparePool(poolOpts))
+		{
+			MaxOutputBuffers = (int32) OutputHandler->GetPoolProperties().GetValue(OutputHandlerOptionKeys::NumBuffers).GetInt64();
+			DecoderFactoryAddtlCfg.Add(TEXT("max_output_buffers"), FVariant((uint32)MaxOutputBuffers));
+			return;
+		}
 	}
-	else
-	{
-		PostError(0, TEXT("Failed to create sample pool"), ERRCODE_VIDEO_INTERNAL_COULD_NOT_CREATE_SAMPLE_POOL);
-	}
+	PostError(0, TEXT("Failed to create sample pool"), ERRCODE_VIDEO_INTERNAL_COULD_NOT_CREATE_SAMPLE_POOL);
 }
 
 void FVideoDecoderImpl::DestroyDecoderOutputPool()
 {
-	Renderer->ReleaseBufferPool();
+	if (OutputHandler)
+	{
+		OutputHandler->ClosePool();
+	}
 }
 
 void FVideoDecoderImpl::NotifyReadyBufferListener(bool bHaveOutput)
@@ -485,7 +491,7 @@ void FVideoDecoderImpl::NotifyReadyBufferListener(bool bHaveOutput)
 		}
 		stats.InDecoderTimeRangePTS.End.SetSequenceIndex(stats.InDecoderTimeRangePTS.Start.GetSequenceIndex());
 		stats.bOutputStalled = !bHaveOutput;
-		stats.bEODreached = NextAccessUnits.ReachedEOD() && CurrentOutputBuffer == nullptr;
+		stats.bEODreached = NextAccessUnits.ReachedEOD() && !CurrentOutputBuffer;
 		ListenerMutex.Lock();
 		if (ReadyBufferListener)
 		{
@@ -563,22 +569,14 @@ bool FVideoDecoderImpl::InternalDecoderCreate()
 	}
 
 	// Create platform specifics.
-	TSharedPtr<IVideoDecoderResourceDelegate, ESPMode::ThreadSafe> PinnedVideoResourceDelegate = VideoResourceDelegate.Pin();
 	TMap<FString, FVariant> PlatformSpecificCfg(DecoderFactoryAddtlCfg);
-	PlatformSpecificCfg.Emplace(TEXT("VideoResourceDelegate"), FVariant((uint64)PinnedVideoResourceDelegate.Get()));
-	PlatformResource = FPlatformElectraDecoderResourceManager::GetDelegate()->CreatePlatformResource(this, IElectraDecoderResourceDelegateBase::EDecoderPlatformResourceType::Video, PlatformSpecificCfg);
-
-	// Put a pointer to the renderer into the decoder creation configuration.
-	// The decoder itself does not need it but it will pass this into the resource manager when creating a resource handler instance.
-	// That way the resource handler gets the pointer to make calls to AcquireBuffer() if necessary.
-	TMap<FString, FVariant> DecoderCreateCfg(DecoderFactoryAddtlCfg);
-	DecoderCreateCfg.Emplace(TEXT("renderer"), FVariant((uint64)Renderer.Get()));
-	DecoderCreateCfg.Emplace(TEXT("platformresource"), FVariant((uint64)PlatformResource));
+	DecoderPlatformResource = FElectraDecodersPlatformResources::CreatePlatformVideoResource(this, PlatformSpecificCfg);
 
 	// Add in video decoder special options passed from the application.
-	InitialAdditionalOptions.ConvertKeysStartingWithTo(DecoderCreateCfg, TEXT("videoDecoder"), FString());
+	TMap<FString, FVariant> DecoderCreateCfg(DecoderFactoryAddtlCfg);
+	InitialAdditionalOptions.ConvertKeysStartingWithTo(DecoderCreateCfg, TEXT("output_texturepool_id"), FString());
 
-	DecoderInstance = DecoderFactory->CreateDecoderForFormat(DecoderFormat, DecoderCreateCfg, FPlatformElectraDecoderResourceManager::GetDelegate());
+	DecoderInstance = DecoderFactory->CreateDecoderForFormat(DecoderFormat, DecoderCreateCfg);
 	if (!DecoderInstance.IsValid() || DecoderInstance->GetError().IsSet())
 	{
 		InternalDecoderDestroy();
@@ -587,7 +585,7 @@ bool FVideoDecoderImpl::InternalDecoderCreate()
 	if (DecoderInstance->GetType() != IElectraDecoder::EType::Video)
 	{
 		InternalDecoderDestroy();
-		return PostError(-2, TEXT("Created decoder is not an video decoder!"), ERRCODE_VIDEO_INTERNAL_COULD_NOT_CREATE_DECODER);
+		return PostError(-2, TEXT("Created decoder is not a video decoder!"), ERRCODE_VIDEO_INTERNAL_COULD_NOT_CREATE_DECODER);
 	}
 
 	TMap<FString, FVariant> Features;
@@ -635,10 +633,10 @@ void FVideoDecoderImpl::InternalDecoderDestroy()
 		DecoderInstance->Close();
 		DecoderInstance.Reset();
 	}
-	if (PlatformResource)
+	if (DecoderPlatformResource)
 	{
-		FPlatformElectraDecoderResourceManager::GetDelegate()->ReleasePlatformResource(this, PlatformResource);
-		PlatformResource = nullptr;
+		FElectraDecodersPlatformResources::ReleasePlatformVideoResource(this, DecoderPlatformResource);
+		DecoderPlatformResource = nullptr;
 	}
 	bIsAdaptiveDecoder = false;
 	bSupportsDroppingOutput = false;
@@ -650,10 +648,10 @@ void FVideoDecoderImpl::InternalDecoderDestroy()
 
 void FVideoDecoderImpl::ReturnUnusedOutputBuffer()
 {
-	if (CurrentOutputBuffer)
+	if (CurrentOutputBuffer && OutputHandler)
 	{
-		Renderer->ReturnBuffer(CurrentOutputBuffer, false, EmptyOptions);
-		CurrentOutputBuffer = nullptr;
+		OutputHandler->ReturnOutputSample(CurrentOutputBuffer, FOutputHandlerVideo::EReturnSampleType::DontSendToQueue);
+		CurrentOutputBuffer.Reset();
 	}
 }
 
@@ -885,8 +883,8 @@ IElectraDecoder::EOutputStatus FVideoDecoderImpl::HandleOutput()
 				continue;
 			}
 
-			// Check if the renderer can accept the output we want to send to it.
-			if (Renderer.IsValid() && !Renderer->CanReceiveOutputFrames(1))
+			// Check if the output pipeline can accept the output we want to send to it.
+			if (!CanReceiveOutputFrame())
 			{
 				NotifyReadyBufferListener(false);
 				return IElectraDecoder::EOutputStatus::TryAgainLater;
@@ -909,39 +907,23 @@ IElectraDecoder::EOutputStatus FVideoDecoderImpl::HandleOutput()
 				return IElectraDecoder::EOutputStatus::Error;
 			}
 
-			// Check if the output has a "transfer buffer".
-			// If it does, then we know that this is actually a buffer of the renderer that was acquired by the decoder
-			// through the platform's resource manager, which has been implemented alongside this decoder implementation.
-			if (CurrentDecoderOutput->GetTransferHandle() == nullptr)
+			// Need a new output buffer?
+			if (!CurrentOutputBuffer && OutputHandler)
 			{
-				// Need a new output buffer?
-				if (CurrentOutputBuffer == nullptr && Renderer.IsValid())
+				SCOPE_CYCLE_COUNTER(STAT_ElectraPlayer_VideoConvertOutput);
+				CSV_SCOPED_TIMING_STAT(ElectraPlayer, VideoConvertOutput);
+				IOutputHandlerBase::EBufferResult bufResult = OutputHandler->ObtainOutputSample(CurrentOutputBuffer);
+				if (bufResult != IOutputHandlerBase::EBufferResult::Ok && bufResult != IOutputHandlerBase::EBufferResult::NoBuffer)
 				{
-					SCOPE_CYCLE_COUNTER(STAT_ElectraPlayer_VideoConvertOutput);
-					CSV_SCOPED_TIMING_STAT(ElectraPlayer, VideoConvertOutput);
-					UEMediaError bufResult = Renderer->AcquireBuffer(CurrentOutputBuffer, 0, EmptyOptions);
-					check(bufResult == UEMEDIA_ERROR_OK || bufResult == UEMEDIA_ERROR_INSUFFICIENT_DATA);
-					if (bufResult != UEMEDIA_ERROR_OK && bufResult != UEMEDIA_ERROR_INSUFFICIENT_DATA)
-					{
-						PostError(0, TEXT("Failed to acquire sample buffer"), ERRCODE_VIDEO_INTERNAL_COULD_NOT_GET_SAMPLE_BUFFER, bufResult);
-						return IElectraDecoder::EOutputStatus::Error;
-					}
-				}
-				// Didn't get a buffer? This should not really happen since the renderer said it could accept a frame.
-				if (!CurrentOutputBuffer)
-				{
-					NotifyReadyBufferListener(false);
-					return IElectraDecoder::EOutputStatus::TryAgainLater;
+					PostError(0, TEXT("Failed to acquire sample buffer"), ERRCODE_VIDEO_INTERNAL_COULD_NOT_GET_SAMPLE_BUFFER);
+					return IElectraDecoder::EOutputStatus::Error;
 				}
 			}
-			else
+			// Didn't get a buffer? This should not really happen since the output pipeline said it could accept a frame.
+			if (!CurrentOutputBuffer)
 			{
-				// If we did not return the last buffer to the renderer, do it now.
-				// Transfer handles are unique to the buffer and cannot be used for different frames.
-				ReturnUnusedOutputBuffer();
-				// Get the transfer handle as the current decoder output.
-				CurrentOutputBuffer = reinterpret_cast<IMediaRenderer::IBuffer*>(CurrentDecoderOutput->GetTransferHandle()->GetHandle());
-				CurrentDecoderOutput->GetTransferHandle()->ReleaseHandle();
+				NotifyReadyBufferListener(false);
+				return IElectraDecoder::EOutputStatus::TryAgainLater;
 			}
 
 			// Check if the output can actually be output or if the decoder says this is not to be output (incorrectly decoded)
@@ -1006,8 +988,8 @@ IElectraDecoder::EOutputStatus FVideoDecoderImpl::HandleOutput()
 				{
 					// Create the platform specific decoder output.
 					TSharedPtr<FParamDict, ESPMode::ThreadSafe> BufferProperties(new FParamDict);
-					BufferProperties->Set(RenderOptionKeys::PTS, FVariantValue(MatchingInput->AdjustedPTS));
-					BufferProperties->Set(RenderOptionKeys::Duration, FVariantValue(MatchingInput->AdjustedDuration));
+					BufferProperties->Set(OutputHandlerOptionKeys::PTS, FVariantValue(MatchingInput->AdjustedPTS));
+					BufferProperties->Set(OutputHandlerOptionKeys::Duration, FVariantValue(MatchingInput->AdjustedDuration));
 
 					// Set properties from the bitstream messages.
 					if (DecoderBitstreamProcessor.IsValid())
@@ -1081,7 +1063,7 @@ IElectraDecoder::EOutputStatus FVideoDecoderImpl::HandleOutput()
 					}
 
 					FString DecoderOutputErrorMsg;
-					if (!FPlatformElectraDecoderResourceManager::SetupRenderBufferFromDecoderOutput(DecoderOutputErrorMsg, CurrentOutputBuffer, BufferProperties, CurrentDecoderOutput, PlatformResource))
+					if (!FElectraDecodersPlatformResources::SetupOutputTextureSample(DecoderOutputErrorMsg, CurrentOutputBuffer, CurrentDecoderOutput, BufferProperties, DecoderPlatformResource))
 					{
 						if (DecoderOutputErrorMsg.IsEmpty())
 						{
@@ -1093,8 +1075,9 @@ IElectraDecoder::EOutputStatus FVideoDecoderImpl::HandleOutput()
 						}
 						return IElectraDecoder::EOutputStatus::Error;
 					}
-					Renderer->ReturnBuffer(CurrentOutputBuffer, bUseOutput, *BufferProperties);
-					CurrentOutputBuffer = nullptr;
+
+					OutputHandler->ReturnOutputSample(CurrentOutputBuffer, bUseOutput ? FOutputHandlerVideo::EReturnSampleType::SendToQueue : FOutputHandlerVideo::EReturnSampleType::DontSendToQueue);
+					CurrentOutputBuffer.Reset();
 
 					if (bIsStartOfSequence && NumInitialSkippedFrames)
 					{
@@ -1309,8 +1292,8 @@ bool FVideoDecoderImpl::HandleDummyDecoding()
 	// Get output unless flushing or terminating
 	while(!TerminateThreadSignal.IsSignaled() && !FlushDecoderSignal.IsSignaled())
 	{
-		// Check if the renderer can accept the output we want to send to it.
-		if (Renderer.IsValid() && !Renderer->CanReceiveOutputFrames(1))
+		// Check if the output pipeline can accept the output we want to send to it.
+		if (!CanReceiveOutputFrame())
 		{
 			NotifyReadyBufferListener(false);
 			FMediaRunnable::SleepMilliseconds(5);
@@ -1318,15 +1301,14 @@ bool FVideoDecoderImpl::HandleDummyDecoding()
 		}
 
 		// Need a new output buffer?
-		if (CurrentOutputBuffer == nullptr && Renderer.IsValid())
+		if (!CurrentOutputBuffer && OutputHandler)
 		{
 			SCOPE_CYCLE_COUNTER(STAT_ElectraPlayer_VideoConvertOutput);
 			CSV_SCOPED_TIMING_STAT(ElectraPlayer, VideoConvertOutput);
-			UEMediaError bufResult = Renderer->AcquireBuffer(CurrentOutputBuffer, 0, EmptyOptions);
-			check(bufResult == UEMEDIA_ERROR_OK || bufResult == UEMEDIA_ERROR_INSUFFICIENT_DATA);
-			if (bufResult != UEMEDIA_ERROR_OK && bufResult != UEMEDIA_ERROR_INSUFFICIENT_DATA)
+			IOutputHandlerBase::EBufferResult bufResult = OutputHandler->ObtainOutputSample(CurrentOutputBuffer);
+			if (bufResult != IOutputHandlerBase::EBufferResult::Ok && bufResult != IOutputHandlerBase::EBufferResult::NoBuffer)
 			{
-				return PostError(0, TEXT("Failed to acquire sample buffer"), ERRCODE_VIDEO_INTERNAL_COULD_NOT_GET_SAMPLE_BUFFER, bufResult);
+				return PostError(0, TEXT("Failed to acquire sample buffer"), ERRCODE_VIDEO_INTERNAL_COULD_NOT_GET_SAMPLE_BUFFER);
 			}
 		}
 		// Didn't get a buffer?
@@ -1339,15 +1321,14 @@ bool FVideoDecoderImpl::HandleDummyDecoding()
 
 		NotifyReadyBufferListener(true);
 
-		DummyBufferSampleProperties.Set(RenderOptionKeys::Duration, FVariantValue(CurrentAccessUnit->AdjustedDuration));
-		DummyBufferSampleProperties.Set(RenderOptionKeys::PTS, FVariantValue(CurrentAccessUnit->AdjustedPTS));
-		DummyBufferSampleProperties.Set(RenderOptionKeys::DummyBufferFlag, FVariantValue(true));
-		Renderer->ReturnBuffer(CurrentOutputBuffer, true, DummyBufferSampleProperties);
-		CurrentOutputBuffer = nullptr;
+		CurrentOutputBuffer->SetTime(FMediaTimeStamp(CurrentAccessUnit->AdjustedPTS.GetAsTimespan(), CurrentAccessUnit->AdjustedPTS.GetSequenceIndex()));
+		CurrentOutputBuffer->SetDuration(CurrentAccessUnit->AdjustedDuration.GetAsTimespan());
+		OutputHandler->ReturnOutputSample(CurrentOutputBuffer, FOutputHandlerVideo::EReturnSampleType::DummySample);
+		CurrentOutputBuffer.Reset();
 		// We must not drain the source buffer too quickly. While our counterpart code in the audio decoder actually
 		// produces a usable sample containing silence, we cannot create a usable dummy frame because we have to
 		// keep the last good frame on screen. Our sample we have just returned will not actually be sent into the
-		// media sample queue and thus any next call to `Renderer->CanReceiveOutputFrames(1)` above will always
+		// media sample queue and thus any next call to `CanReceiveOutputFrame()` above will always
 		// return `true` because the sample queue will not be full, and as a result we race and take new source
 		// samples from the buffer so quickly, that the buffer will underrun.
 		// To prevent this we put ourselves to sleep for a while. Not the entire sample duration though, but for
@@ -1462,7 +1443,6 @@ void FVideoDecoderImpl::WorkerThread()
 	ApplicationSuspendConfirmedSignal.Reset();
 
 	bError = false;
-	CurrentOutputBuffer = nullptr;
 	bIsFirstAccessUnit = true;
 	bInDummyDecodeMode = false;
 	bIsAdaptiveDecoder = false;

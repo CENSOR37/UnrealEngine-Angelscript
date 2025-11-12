@@ -4,6 +4,8 @@
 
 #if ENABLE_MT_DETECTOR
 
+CORE_API bool UE::Private::FMTAccessDetectorOptions::bSuppressCheckFailure = false;
+
 FMRSWRecursiveAccessDetector::FReadersTls& FMRSWRecursiveAccessDetector::GetReadersTls()
 {
 	thread_local FReadersTls ReadersTls;
@@ -27,6 +29,25 @@ FMRSWRecursiveAccessDetector::FDestructionSentinelStackTls& FMRSWRecursiveAccess
 #include "Tests/Benchmark.h"
 
 //----------------------------------------------------------------------//
+class UE::Private::FMTAccessDetectorSuppressCheckFailuresForUnitTests
+{
+public:
+	FMTAccessDetectorSuppressCheckFailuresForUnitTests()
+		: bOriginalValue(UE::Private::FMTAccessDetectorOptions::bSuppressCheckFailure)
+	{
+		UE::Private::FMTAccessDetectorOptions::bSuppressCheckFailure = true;
+	}
+
+	~FMTAccessDetectorSuppressCheckFailuresForUnitTests()
+	{
+		UE::Private::FMTAccessDetectorOptions::bSuppressCheckFailure = bOriginalValue;
+	}
+
+private:
+	bool bOriginalValue = false;
+};
+
+//----------------------------------------------------------------------//
 // FRWAccessDetector tests
 //----------------------------------------------------------------------//
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRWAccessDetector_ConcurentReadTest, "System.Core.Misc.MTAccessDetector.ConcurrentReadAccess", EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
@@ -36,100 +57,108 @@ bool FRWAccessDetector_ConcurentReadTest::RunTest(const FString& Parameters)
 	bool bReading2 = false;
 	UE_MT_DECLARE_RW_ACCESS_DETECTOR(MTAccessDetector);
 
-	bool Success = false;
+	bool bSuccess = true;
 	FThread AccessThread = FThread(TEXT("AccessThread"), [&]()
 	{
-		Success |= TestTrue(TEXT("Acquiring Read Access 1"), MTAccessDetector.AcquireReadAccess());
+		bSuccess &= TestTrue(TEXT("Acquiring Read Access 1"), MTAccessDetector.AcquireReadAccess());
 		bReading1 = true;
 		while (!bReading2) { FPlatformProcess::SleepNoStats(0.01f); }
-		Success |= TestTrue(TEXT("Releasing Read Access 1"), MTAccessDetector.ReleaseReadAccess());
+		bSuccess &= TestTrue(TEXT("Releasing Read Access 1"), MTAccessDetector.ReleaseReadAccess());
 		return true;
 	});
 	while (!bReading1) { FPlatformProcess::SleepNoStats(0.01f); }
-	Success |= TestTrue(TEXT("Acquiring Read Access 2"), MTAccessDetector.AcquireReadAccess());
+	bSuccess &= TestTrue(TEXT("Acquiring Read Access 2"), MTAccessDetector.AcquireReadAccess());
 	bReading2 = true;
 	AccessThread.Join();
-	Success |= TestTrue(TEXT("Releasing Read Access 2"), MTAccessDetector.ReleaseReadAccess());
+	bSuccess &= TestTrue(TEXT("Releasing Read Access 2"), MTAccessDetector.ReleaseReadAccess());
 
-	return Success;
+	return bSuccess;
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRWAccessDetector_ConcurentWriteTest, "System.Core.Misc.MTAccessDetector.ConcurrentWriteAccess", EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
 bool FRWAccessDetector_ConcurentWriteTest::RunTest(const FString& Parameters)
 {
+	UE::Private::FMTAccessDetectorSuppressCheckFailuresForUnitTests SuppressCheckFailures;
+
 	bool bWriting1 = false;
 	bool bWriting2 = false;
 	UE_MT_DECLARE_RW_ACCESS_DETECTOR(MTAccessDetector);
 
-	bool Success = false;
+	bool bSuccess = true;
 	FThread AccessThread = FThread(TEXT("AccessThread"), [&]()
 	{
-		Success |= TestTrue(TEXT("Acquiring Write Access"), MTAccessDetector.AcquireWriteAccess());
+		bSuccess &= TestTrue(TEXT("Acquiring Write Access"), MTAccessDetector.AcquireWriteAccess());
 		bWriting1 = true;
 		while (!bWriting2) { FPlatformProcess::SleepNoStats(0.01f); }
-		Success |= TestFalse(TEXT("Releasing Read Access"), MTAccessDetector.ReleaseWriteAccess());
+		bSuccess &= TestFalse(TEXT("Releasing Read Access"), MTAccessDetector.ReleaseWriteAccess());
 		return true;
 	});
 	while (!bWriting1) { FPlatformProcess::SleepNoStats(0.01f); }
-	Success |= TestFalse(TEXT("Acquiring Write Access"), MTAccessDetector.AcquireWriteAccess());
+	bSuccess &= TestFalse(TEXT("Acquiring Write Access"), MTAccessDetector.AcquireWriteAccess());
 	bWriting2 = true;
 	AccessThread.Join();
-	Success |= TestTrue(TEXT("Releasing Write Access"), MTAccessDetector.ReleaseWriteAccess());
+	bSuccess &= TestTrue(TEXT("Releasing Write Access"), MTAccessDetector.ReleaseWriteAccess());
 
-	return Success;
+	return bSuccess;
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRWAccessDetector_ConcurentReadWriteTest, "System.Core.Misc.MTAccessDetector.ConcurrentReadWriteAccess", EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
 bool FRWAccessDetector_ConcurentReadWriteTest::RunTest(const FString& Parameters)
 {
+	UE::Private::FMTAccessDetectorSuppressCheckFailuresForUnitTests SuppressCheckFailures;
+
 	bool bReading = false;
 	bool bWriting = false;
 	UE_MT_DECLARE_RW_ACCESS_DETECTOR(MTAccessDetector);
 
-	bool Success = false;
+	bool bSuccess = true;
 	FThread AccessThread = FThread(TEXT("AccessThread"), [&]()
 	{
-		Success |= TestTrue(TEXT("Acquiring Read Access"), MTAccessDetector.AcquireReadAccess());
+		bSuccess &= TestTrue(TEXT("Acquiring Read Access"), MTAccessDetector.AcquireReadAccess());
 		bReading = true;
 		while (!bWriting) { FPlatformProcess::SleepNoStats(0.01f); }
-		Success |= TestFalse(TEXT("Releasing Read Access"), MTAccessDetector.ReleaseReadAccess());
+		bSuccess &= TestFalse(TEXT("Releasing Read Access"), MTAccessDetector.ReleaseReadAccess());
 		return true;
 	});
 	while (!bReading) { FPlatformProcess::SleepNoStats(0.01f); }
-	Success |= TestFalse(TEXT("Acquiring Write Access"), MTAccessDetector.AcquireWriteAccess());
+	bSuccess &= TestFalse(TEXT("Acquiring Write Access"), MTAccessDetector.AcquireWriteAccess());
 	bWriting = true;
 	AccessThread.Join();
-	Success |= TestTrue(TEXT("Releasing Write Access"), MTAccessDetector.ReleaseWriteAccess());
+	bSuccess &= TestTrue(TEXT("Releasing Write Access"), MTAccessDetector.ReleaseWriteAccess());
 
-	return Success;
+	return bSuccess;
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRWAccessDetector_WriteReentrance, "System.Core.Misc.MTAccessDetector.WriteReentrance", EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
 bool FRWAccessDetector_WriteReentrance::RunTest(const FString& Parameters)
 {
+	UE::Private::FMTAccessDetectorSuppressCheckFailuresForUnitTests SuppressCheckFailures;
+
 	UE_MT_DECLARE_RW_ACCESS_DETECTOR(MTAccessDetector);
 
-	bool Success = false;
-	Success |= TestTrue(TEXT("Acquiring 1st Write Access"), MTAccessDetector.AcquireWriteAccess());
-	Success |= TestFalse(TEXT("Acquiring 2nd Write Access"), MTAccessDetector.AcquireWriteAccess());
-	Success |= TestFalse(TEXT("Releasing Write Access"), MTAccessDetector.ReleaseWriteAccess());
-	Success |= TestTrue(TEXT("Releasing Write Access"), MTAccessDetector.ReleaseWriteAccess());
+	bool bSuccess = true;
+	bSuccess &= TestTrue(TEXT("Acquiring 1st Write Access"), MTAccessDetector.AcquireWriteAccess());
+	bSuccess &= TestFalse(TEXT("Acquiring 2nd Write Access"), MTAccessDetector.AcquireWriteAccess());
+	bSuccess &= TestFalse(TEXT("Releasing Write Access"), MTAccessDetector.ReleaseWriteAccess());
+	bSuccess &= TestTrue(TEXT("Releasing Write Access"), MTAccessDetector.ReleaseWriteAccess());
 
-	return Success;
+	return bSuccess;
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRWAccessDetector_ReadReentrance, "System.Core.Misc.MTAccessDetector.ReadReentrance", EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
 bool FRWAccessDetector_ReadReentrance::RunTest(const FString& Parameters)
 {
+	UE::Private::FMTAccessDetectorSuppressCheckFailuresForUnitTests SuppressCheckFailures;
+
 	UE_MT_DECLARE_RW_ACCESS_DETECTOR(MTAccessDetector);
 
-	bool Success = false;
-	Success |= TestTrue(TEXT("Acquiring Write Access"), MTAccessDetector.AcquireWriteAccess());
-	Success |= TestFalse(TEXT("Acquiring Read Access"), MTAccessDetector.AcquireReadAccess());
-	Success |= TestFalse(TEXT("Releasing Read Access"), MTAccessDetector.ReleaseReadAccess());
-	Success |= TestTrue(TEXT("Releasing Write Access"), MTAccessDetector.ReleaseWriteAccess());
+	bool bSuccess = true;
+	bSuccess &= TestTrue(TEXT("Acquiring Write Access"), MTAccessDetector.AcquireWriteAccess());
+	bSuccess &= TestFalse(TEXT("Acquiring Read Access"), MTAccessDetector.AcquireReadAccess());
+	bSuccess &= TestFalse(TEXT("Releasing Read Access"), MTAccessDetector.ReleaseReadAccess());
+	bSuccess &= TestTrue(TEXT("Releasing Write Access"), MTAccessDetector.ReleaseWriteAccess());
 
-	return Success;
+	return bSuccess;
 }
 
 //----------------------------------------------------------------------//
@@ -142,72 +171,76 @@ bool FRWAccessDetector_RecursiveConcurentReadTest::RunTest(const FString& Parame
 	bool bReading2 = false;
 	UE_MT_DECLARE_RW_RECURSIVE_ACCESS_DETECTOR(MTAccessDetector);
 
-	bool Success = false;
+	bool bSuccess = true;
 	FThread AccessThread = FThread(TEXT("AccessThread"), [&]()
 	{
-		Success |= TestTrue(TEXT("Acquiring Read Access 1"), MTAccessDetector.AcquireReadAccess());
+		bSuccess &= TestTrue(TEXT("Acquiring Read Access 1"), MTAccessDetector.AcquireReadAccess());
 		bReading1 = true;
 		while (!bReading2) { FPlatformProcess::SleepNoStats(0.01f); }
-		Success |= TestTrue(TEXT("Releasing Read Access 1"), MTAccessDetector.ReleaseReadAccess());
+		bSuccess &= TestTrue(TEXT("Releasing Read Access 1"), MTAccessDetector.ReleaseReadAccess());
 		return true;
 	});
 	while (!bReading1) { FPlatformProcess::SleepNoStats(0.01f); }
-	Success |= TestTrue(TEXT("Acquiring Read Access 2"), MTAccessDetector.AcquireReadAccess());
+	bSuccess &= TestTrue(TEXT("Acquiring Read Access 2"), MTAccessDetector.AcquireReadAccess());
 	bReading2 = true;
 	AccessThread.Join();
-	Success |= TestTrue(TEXT("Releasing Read Access 2"), MTAccessDetector.ReleaseReadAccess());
+	bSuccess &= TestTrue(TEXT("Releasing Read Access 2"), MTAccessDetector.ReleaseReadAccess());
 
-	return Success;
+	return bSuccess;
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRWAccessDetector_RecursiveConcurentWriteTest, "System.Core.Misc.MTAccessDetector.RecursiveConcurrentWriteAccess", EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
 bool FRWAccessDetector_RecursiveConcurentWriteTest::RunTest(const FString& Parameters)
 {
+	UE::Private::FMTAccessDetectorSuppressCheckFailuresForUnitTests SuppressCheckFailures;
+
 	bool bWriting1 = false;
 	bool bWriting2 = false;
 	UE_MT_DECLARE_RW_RECURSIVE_ACCESS_DETECTOR(MTAccessDetector);
 
-	bool Success = false;
+	bool bSuccess = true;
 	FThread AccessThread = FThread(TEXT("AccessThread"), [&]()
 	{
-		Success |= TestTrue(TEXT("Acquiring Write Access"), MTAccessDetector.AcquireWriteAccess());
+		bSuccess &= TestTrue(TEXT("Acquiring Write Access"), MTAccessDetector.AcquireWriteAccess());
 		bWriting1 = true;
 		while (!bWriting2) { FPlatformProcess::SleepNoStats(0.01f); }
-		Success |= TestFalse(TEXT("Releasing Read Access"), MTAccessDetector.ReleaseWriteAccess());
+		bSuccess &= TestFalse(TEXT("Releasing Read Access"), MTAccessDetector.ReleaseWriteAccess());
 		return true;
 	});
 	while (!bWriting1) { FPlatformProcess::SleepNoStats(0.01f); }
-	Success |= TestFalse(TEXT("Acquiring Write Access"), MTAccessDetector.AcquireWriteAccess());
+	bSuccess &= TestFalse(TEXT("Acquiring Write Access"), MTAccessDetector.AcquireWriteAccess());
 	bWriting2 = true;
 	AccessThread.Join();
-	Success |= TestTrue(TEXT("Releasing Write Access"), MTAccessDetector.ReleaseWriteAccess());
+	bSuccess &= TestTrue(TEXT("Releasing Write Access"), MTAccessDetector.ReleaseWriteAccess());
 
-	return Success;
+	return bSuccess;
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRWAccessDetector_RecursiveConcurentReadWriteTest, "System.Core.Misc.MTAccessDetector.RecursiveConcurrentReadWriteAccess", EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
 bool FRWAccessDetector_RecursiveConcurentReadWriteTest::RunTest(const FString& Parameters)
 {
+	UE::Private::FMTAccessDetectorSuppressCheckFailuresForUnitTests SuppressCheckFailures;
+
 	bool bReading = false;
 	bool bWriting = false;
 	UE_MT_DECLARE_RW_RECURSIVE_ACCESS_DETECTOR(MTAccessDetector);
 
-	bool Success = false;
+	bool bSuccess = true;
 	FThread AccessThread = FThread(TEXT("AccessThread"), [&]()
 	{
-		Success |= TestTrue(TEXT("Acquiring Read Access"), MTAccessDetector.AcquireReadAccess());
+		bSuccess &= TestTrue(TEXT("Acquiring Read Access"), MTAccessDetector.AcquireReadAccess());
 		bReading = true;
 		while (!bWriting) { FPlatformProcess::SleepNoStats(0.01f); }
-		Success |= TestFalse(TEXT("Releasing Read Access"), MTAccessDetector.ReleaseReadAccess());
+		bSuccess &= TestFalse(TEXT("Releasing Read Access"), MTAccessDetector.ReleaseReadAccess());
 		return true;
 	});
 	while (!bReading) { FPlatformProcess::SleepNoStats(0.01f); }
-	Success |= TestFalse(TEXT("Acquiring Write Access"), MTAccessDetector.AcquireWriteAccess());
+	bSuccess &= TestFalse(TEXT("Acquiring Write Access"), MTAccessDetector.AcquireWriteAccess());
 	bWriting = true;
 	AccessThread.Join();
-	Success |= TestTrue(TEXT("Releasing Write Access"), MTAccessDetector.ReleaseWriteAccess());
+	bSuccess &= TestTrue(TEXT("Releasing Write Access"), MTAccessDetector.ReleaseWriteAccess());
 
-	return Success;
+	return bSuccess;
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRWAccessDetector_RecursiveWriteReentrance, "System.Core.Misc.MTAccessDetector.RecursiveWriteReentrance", EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
@@ -215,27 +248,29 @@ bool FRWAccessDetector_RecursiveWriteReentrance::RunTest(const FString& Paramete
 {
 	UE_MT_DECLARE_RW_RECURSIVE_ACCESS_DETECTOR(MTAccessDetector);
 
-	bool Success = false;
-	Success |= TestTrue(TEXT("Acquiring 1st Write Access"), MTAccessDetector.AcquireWriteAccess());
-	Success |= TestTrue(TEXT("Acquiring 2nd Write Access"), MTAccessDetector.AcquireWriteAccess());
-	Success |= TestTrue(TEXT("Releasing Write Access"), MTAccessDetector.ReleaseWriteAccess());
-	Success |= TestTrue(TEXT("Releasing Write Access"), MTAccessDetector.ReleaseWriteAccess());
+	bool bSuccess = true;
+	bSuccess &= TestTrue(TEXT("Acquiring 1st Write Access"), MTAccessDetector.AcquireWriteAccess());
+	bSuccess &= TestTrue(TEXT("Acquiring 2nd Write Access"), MTAccessDetector.AcquireWriteAccess());
+	bSuccess &= TestTrue(TEXT("Releasing Write Access"), MTAccessDetector.ReleaseWriteAccess());
+	bSuccess &= TestTrue(TEXT("Releasing Write Access"), MTAccessDetector.ReleaseWriteAccess());
 
-	return Success;
+	return bSuccess;
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRWAccessDetector_RecursiveReadReentrance, "System.Core.Misc.MTAccessDetector.RecursiveReadReentrance", EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
 bool FRWAccessDetector_RecursiveReadReentrance::RunTest(const FString& Parameters)
 {
+	UE::Private::FMTAccessDetectorSuppressCheckFailuresForUnitTests SuppressCheckFailures;
+
 	UE_MT_DECLARE_RW_RECURSIVE_ACCESS_DETECTOR(MTAccessDetector);
 
-	bool Success = false;
-	Success |= TestTrue(TEXT("Acquiring Write Access"), MTAccessDetector.AcquireWriteAccess());
-	Success |= TestFalse(TEXT("Acquiring Read Access"), MTAccessDetector.AcquireReadAccess());
-	Success |= TestFalse(TEXT("Releasing Read Access"), MTAccessDetector.ReleaseReadAccess());
-	Success |= TestTrue(TEXT("Releasing Write Access"), MTAccessDetector.ReleaseWriteAccess());
+	bool bSuccess = true;
+	bSuccess &= TestTrue(TEXT("Acquiring Write Access"), MTAccessDetector.AcquireWriteAccess());
+	bSuccess &= TestFalse(TEXT("Acquiring Read Access"), MTAccessDetector.AcquireReadAccess());
+	bSuccess &= TestFalse(TEXT("Releasing Read Access"), MTAccessDetector.ReleaseReadAccess());
+	bSuccess &= TestTrue(TEXT("Releasing Write Access"), MTAccessDetector.ReleaseWriteAccess());
 
-	return Success;
+	return bSuccess;
 }
 
 //----------------------------------------------------------------------//
@@ -248,72 +283,76 @@ bool FRWAccessDetector_FullyRecursiveConcurentReadTest::RunTest(const FString& P
 	bool bReading2 = false;
 	UE_MT_DECLARE_RW_FULLY_RECURSIVE_ACCESS_DETECTOR(MTAccessDetector);
 
-	bool Success = false;
+	bool bSuccess = true;
 	FThread AccessThread = FThread(TEXT("AccessThread"), [&]()
 	{
-		Success |= TestTrue(TEXT("Acquiring Read Access 1"), MTAccessDetector.AcquireReadAccess());
+		bSuccess &= TestTrue(TEXT("Acquiring Read Access 1"), MTAccessDetector.AcquireReadAccess());
 		bReading1 = true;
 		while (!bReading2) { FPlatformProcess::SleepNoStats(0.01f); }
-		Success |= TestTrue(TEXT("Releasing Read Access 1"), MTAccessDetector.ReleaseReadAccess());
+		bSuccess &= TestTrue(TEXT("Releasing Read Access 1"), MTAccessDetector.ReleaseReadAccess());
 		return true;
 	});
 	while (!bReading1) { FPlatformProcess::SleepNoStats(0.01f); }
-	Success |= TestTrue(TEXT("Acquiring Read Access 2"), MTAccessDetector.AcquireReadAccess());
+	bSuccess &= TestTrue(TEXT("Acquiring Read Access 2"), MTAccessDetector.AcquireReadAccess());
 	bReading2 = true;
 	AccessThread.Join();
-	Success |= TestTrue(TEXT("Releasing Read Access 2"), MTAccessDetector.ReleaseReadAccess());
+	bSuccess &= TestTrue(TEXT("Releasing Read Access 2"), MTAccessDetector.ReleaseReadAccess());
 
-	return Success;
+	return bSuccess;
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRWAccessDetector_FullyRecursiveConcurentWriteTest, "System.Core.Misc.MTAccessDetector.FullyRecursiveConcurrentWriteAccess", EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
 bool FRWAccessDetector_FullyRecursiveConcurentWriteTest::RunTest(const FString& Parameters)
 {
+	UE::Private::FMTAccessDetectorSuppressCheckFailuresForUnitTests SuppressCheckFailures;
+
 	bool bWriting1 = false;
 	bool bWriting2 = false;
 	UE_MT_DECLARE_RW_FULLY_RECURSIVE_ACCESS_DETECTOR(MTAccessDetector);
 
-	bool Success = false;
+	bool bSuccess = true;
 	FThread AccessThread = FThread(TEXT("AccessThread"), [&]()
 	{
-		Success |= TestTrue(TEXT("Acquiring Write Access"), MTAccessDetector.AcquireWriteAccess());
+		bSuccess &= TestTrue(TEXT("Acquiring Write Access"), MTAccessDetector.AcquireWriteAccess());
 		bWriting1 = true;
 		while (!bWriting2) { FPlatformProcess::SleepNoStats(0.01f); }
-		Success |= TestFalse(TEXT("Releasing Read Access"), MTAccessDetector.ReleaseWriteAccess());
+		bSuccess &= TestFalse(TEXT("Releasing Read Access"), MTAccessDetector.ReleaseWriteAccess());
 		return true;
 	});
 	while (!bWriting1) { FPlatformProcess::SleepNoStats(0.01f); }
-	Success |= TestFalse(TEXT("Acquiring Write Access"), MTAccessDetector.AcquireWriteAccess());
+	bSuccess &= TestFalse(TEXT("Acquiring Write Access"), MTAccessDetector.AcquireWriteAccess());
 	bWriting2 = true;
 	AccessThread.Join();
-	Success |= TestTrue(TEXT("Releasing Write Access"), MTAccessDetector.ReleaseWriteAccess());
+	bSuccess &= TestTrue(TEXT("Releasing Write Access"), MTAccessDetector.ReleaseWriteAccess());
 
-	return Success;
+	return bSuccess;
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRWAccessDetector_FullyRecursiveConcurentReadWriteTest, "System.Core.Misc.MTAccessDetector.FullyRecursiveConcurrentReadWriteAccess", EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
 bool FRWAccessDetector_FullyRecursiveConcurentReadWriteTest::RunTest(const FString& Parameters)
 {
+	UE::Private::FMTAccessDetectorSuppressCheckFailuresForUnitTests SuppressCheckFailures;
+
 	bool bReading = false;
 	bool bWriting = false;
 	UE_MT_DECLARE_RW_FULLY_RECURSIVE_ACCESS_DETECTOR(MTAccessDetector);
 
-	bool Success = false;
+	bool bSuccess = true;
 	FThread AccessThread = FThread(TEXT("AccessThread"), [&]()
 	{
-		Success |= TestTrue(TEXT("Acquiring Read Access"), MTAccessDetector.AcquireReadAccess());
+		bSuccess &= TestTrue(TEXT("Acquiring Read Access"), MTAccessDetector.AcquireReadAccess());
 		bReading = true;
 		while (!bWriting) { FPlatformProcess::SleepNoStats(0.01f); }
-		Success |= TestFalse(TEXT("Releasing Read Access"), MTAccessDetector.ReleaseReadAccess());
+		bSuccess &= TestFalse(TEXT("Releasing Read Access"), MTAccessDetector.ReleaseReadAccess());
 		return true;
 	});
 	while (!bReading) { FPlatformProcess::SleepNoStats(0.01f); }
-	Success |= TestFalse(TEXT("Acquiring Write Access"), MTAccessDetector.AcquireWriteAccess());
+	bSuccess &= TestFalse(TEXT("Acquiring Write Access"), MTAccessDetector.AcquireWriteAccess());
 	bWriting = true;
 	AccessThread.Join();
-	Success |= TestTrue(TEXT("Releasing Write Access"), MTAccessDetector.ReleaseWriteAccess());
+	bSuccess &= TestTrue(TEXT("Releasing Write Access"), MTAccessDetector.ReleaseWriteAccess());
 
-	return Success;
+	return bSuccess;
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRWAccessDetector_FullyRecursiveWriteReentrance, "System.Core.Misc.MTAccessDetector.FullyRecursiveWriteReentrance", EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
@@ -321,13 +360,13 @@ bool FRWAccessDetector_FullyRecursiveWriteReentrance::RunTest(const FString& Par
 {
 	UE_MT_DECLARE_RW_FULLY_RECURSIVE_ACCESS_DETECTOR(MTAccessDetector);
 
-	bool Success = false;
-	Success |= TestTrue(TEXT("Acquiring 1st Write Access"), MTAccessDetector.AcquireWriteAccess());
-	Success |= TestTrue(TEXT("Acquiring 2nd Write Access"), MTAccessDetector.AcquireWriteAccess());
-	Success |= TestTrue(TEXT("Releasing Write Access"), MTAccessDetector.ReleaseWriteAccess());
-	Success |= TestTrue(TEXT("Releasing Write Access"), MTAccessDetector.ReleaseWriteAccess());
+	bool bSuccess = true;
+	bSuccess &= TestTrue(TEXT("Acquiring 1st Write Access"), MTAccessDetector.AcquireWriteAccess());
+	bSuccess &= TestTrue(TEXT("Acquiring 2nd Write Access"), MTAccessDetector.AcquireWriteAccess());
+	bSuccess &= TestTrue(TEXT("Releasing Write Access"), MTAccessDetector.ReleaseWriteAccess());
+	bSuccess &= TestTrue(TEXT("Releasing Write Access"), MTAccessDetector.ReleaseWriteAccess());
 
-	return Success;
+	return bSuccess;
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRWAccessDetector_FullyRecursiveReadReentrance, "System.Core.Misc.MTAccessDetector.FullyRecursiveReadReentrance", EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
@@ -335,13 +374,13 @@ bool FRWAccessDetector_FullyRecursiveReadReentrance::RunTest(const FString& Para
 {
 	UE_MT_DECLARE_RW_FULLY_RECURSIVE_ACCESS_DETECTOR(MTAccessDetector);
 
-	bool Success = false;
-	Success |= TestTrue(TEXT("Acquiring Write Access"), MTAccessDetector.AcquireWriteAccess());
-	Success |= TestTrue(TEXT("Acquiring Read Access"), MTAccessDetector.AcquireReadAccess());
-	Success |= TestTrue(TEXT("Releasing Read Access"), MTAccessDetector.ReleaseReadAccess());
-	Success |= TestTrue(TEXT("Releasing Write Access"), MTAccessDetector.ReleaseWriteAccess());
+	bool bSuccess = true;
+	bSuccess &= TestTrue(TEXT("Acquiring Write Access"), MTAccessDetector.AcquireWriteAccess());
+	bSuccess &= TestTrue(TEXT("Acquiring Read Access"), MTAccessDetector.AcquireReadAccess());
+	bSuccess &= TestTrue(TEXT("Releasing Read Access"), MTAccessDetector.ReleaseReadAccess());
+	bSuccess &= TestTrue(TEXT("Releasing Write Access"), MTAccessDetector.ReleaseWriteAccess());
 
-	return Success;
+	return bSuccess;
 }
 
 /////////////////////////////////////////////////////////////////////////
@@ -383,14 +422,12 @@ namespace MTAccessDetector_Private
 	};
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMRSWRecursiveAccessDetectorTest, "System.Core.MRSWRecursiveAccessDetector", EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter);
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMRSWRecursiveAccessDetectorSingleThreadTest, "System.Core.MRSWRecursiveAccessDetector.SingleThread", EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter);
 
-bool FMRSWRecursiveAccessDetectorTest::RunTest(const FString& Parameters)
+bool FMRSWRecursiveAccessDetectorSingleThreadTest::RunTest(const FString& Parameters)
 {
 #pragma warning(push)
 #pragma warning(disable:6001) // "Using uninitialized memory" warning
-
-	// single thread
 
 	{	// single instance
 		UE_MT_DECLARE_MRSW_RECURSIVE_ACCESS_DETECTOR(AD);
@@ -430,33 +467,43 @@ bool FMRSWRecursiveAccessDetectorTest::RunTest(const FString& Parameters)
 		}
 	}
 
-	// multithread
-
-	{	// multireader
-		UE_MT_DECLARE_MRSW_RECURSIVE_ACCESS_DETECTOR(AD);
-		MTAccessDetector_Private::FParallel ParallelReaderScope([&AD] { AD.AcquireReadAccess(); }, [&AD] { AD.ReleaseReadAccess(); });
-		UE_MT_SCOPED_READ_ACCESS(AD);
-	}
-
-#if 0
-	{	// reader/writer, asserts
-		UE_MT_DECLARE_MRSW_RECURSIVE_ACCESS_DETECTOR(AD);
-		MTAccessDetector_Private::FParallel ParallelReaderScope([&AD] { AD.AcquireReadAccess(); }, [&AD] { AD.ReleaseReadAccess(); });
-		UE_MT_SCOPED_WRITE_ACCESS(AD); // must assert on acquiring write access
-	}
-#endif 
-
-#if 0
-	{	// multiwriter, asserts
-		UE_MT_DECLARE_MRSW_RECURSIVE_ACCESS_DETECTOR(AD);
-		MTAccessDetector_Private::FParallel ParallelReaderScope([&AD] { AD.AcquireWriteAccess(); }, [&AD] { AD.ReleaseWriteAccess(); });
-		UE_MT_SCOPED_WRITE_ACCESS(AD); // must assert on acquiring write access
-	}
-#endif
-
 	return true;
 
 #pragma warning(pop)
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMRSWRecursiveAccessDetectorMultiThreadTest, "System.Core.MRSWRecursiveAccessDetector.MultiThread", EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter);
+
+bool FMRSWRecursiveAccessDetectorMultiThreadTest::RunTest(const FString& Parameters)
+{
+	bool bSuccess = true;
+
+	{	// multireader, allowed
+		FMRSWRecursiveAccessDetector AD;
+		MTAccessDetector_Private::FParallel ParallelReaderScope([&AD] { AD.AcquireReadAccess(); }, [&AD] { AD.ReleaseReadAccess(); });
+		bSuccess &= TestTrueExpr(AD.AcquireReadAccess());
+		bSuccess &= TestTrueExpr(AD.ReleaseReadAccess());
+	}
+
+	{	// reader/writer, disallowed
+		UE::Private::FMTAccessDetectorSuppressCheckFailuresForUnitTests SuppressCheckFailures;
+
+		FMRSWRecursiveAccessDetector AD;
+		MTAccessDetector_Private::FParallel ParallelReaderScope([&AD] { AD.AcquireReadAccess(); }, [&AD] { AD.ReleaseReadAccess(); });
+		bSuccess &= TestFalseExpr(AD.AcquireWriteAccess()); // must assert on acquiring write access
+		bSuccess &= TestTrueExpr(AD.ReleaseWriteAccess());
+	}
+
+	{	// multiwriter, disallowed
+		UE::Private::FMTAccessDetectorSuppressCheckFailuresForUnitTests SuppressCheckFailures;
+
+		FMRSWRecursiveAccessDetector AD;
+		MTAccessDetector_Private::FParallel ParallelReaderScope([&AD] { AD.AcquireWriteAccess(); }, [&AD] { AD.ReleaseWriteAccess(); });
+		bSuccess &= TestFalseExpr(AD.AcquireWriteAccess()); // must assert on acquiring write access
+		bSuccess &= TestTrueExpr(AD.ReleaseWriteAccess());
+	}
+
+	return bSuccess;
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMRSWRecursiveAccessDetectorTrivialRelocationTest, "System.Core.MRSWRecursiveAccessDetector.TrivialRelocation", EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter);

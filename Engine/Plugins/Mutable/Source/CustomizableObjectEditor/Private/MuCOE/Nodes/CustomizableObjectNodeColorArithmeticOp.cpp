@@ -4,6 +4,8 @@
 
 #include "MuCOE/EdGraphSchema_CustomizableObject.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(CustomizableObjectNodeColorArithmeticOp)
+
 class UCustomizableObjectNodeRemapPins;
 struct FPropertyChangedEvent;
 
@@ -55,7 +57,7 @@ FText UCustomizableObjectNodeColorArithmeticOp::GetNodeTitle(ENodeTitleType::Typ
 		return LOCTEXT("Color_Arithmetic_Operation", "Color Arithmetic Operation");
 	}
 
-	const UEnum* EnumPtr = FindObject<UEnum>(nullptr, TEXT("/Script/CustomizableObjectEditor.EColorArithmeticOperation"), true);
+	const UEnum* EnumPtr = FindObject<UEnum>(nullptr, TEXT("/Script/CustomizableObjectEditor.EColorArithmeticOperation"), EFindObjectFlags::ExactClass);
 
 	if (!EnumPtr)
 	{
@@ -69,8 +71,7 @@ FText UCustomizableObjectNodeColorArithmeticOp::GetNodeTitle(ENodeTitleType::Typ
 
 FLinearColor UCustomizableObjectNodeColorArithmeticOp::GetNodeTitleColor() const
 {
-	const UEdGraphSchema_CustomizableObject* Schema = GetDefault<UEdGraphSchema_CustomizableObject>();
-	return Schema->GetPinTypeColor(Schema->PC_Color);
+	return UEdGraphSchema_CustomizableObject::GetPinTypeColor(UEdGraphSchema_CustomizableObject::PC_Color);
 }
 
 

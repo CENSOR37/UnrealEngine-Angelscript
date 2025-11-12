@@ -56,11 +56,11 @@ namespace UE::Interchange::Private
 			, TArray <FJointInfo>& JointInfos
 			, int32 ParentIndex
 			, TArray<SkeletalMeshImportData::FBone>& RefBonesBinary
+			, TSet<FName>& UsedBoneNames
 			, const bool bUseTimeZeroAsBindPose
 			, bool& bOutDiffPose
 			, TArray<FString>& OutBoneNotBindNames
-			, bool bImportSockets
-			, bool bAllowNonJoints = true /*It will be set on based on Root node's details */);
+			, bool bImportSockets);
 
 	private:
 		static FName SkeletalLodGetBoneName(const TArray<FMeshBoneInfo>& SkeletalLodRawInfos, int32 BoneIndex);

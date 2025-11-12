@@ -173,14 +173,13 @@ struct FEDLBootNotificationManager
 		return true;
 	}
 
-	void NotifyRegistrationEvent(const TCHAR* PackageName, const TCHAR* Name, ENotifyRegistrationType NotifyRegistrationType, ENotifyRegistrationPhase NotifyRegistrationPhase, UObject* (*InRegister)(), bool InbDynamic)
+	void NotifyRegistrationEvent(FName PackageFName, FName Name, ENotifyRegistrationType NotifyRegistrationType, ENotifyRegistrationPhase NotifyRegistrationPhase, UObject* (*InRegister)(), bool InbDynamic)
 	{
 		if (!bEnabled || !GIsInitialLoad)
 		{
 			return;
 		}
 		static FName LongCoreUObjectPackageName(TEXT("/Script/CoreUObject")); // can't use the global here because it may not be initialized yet
-		FName PackageFName(PackageName);
 		if (PackageFName == LongCoreUObjectPackageName)
 		{
 			return; // We assume nothing in coreuobject ever loads assets in a constructor
@@ -192,7 +191,7 @@ struct FEDLBootNotificationManager
 		}
 
 		TStringBuilder<256> LongNameBuilder;
-		LongNameBuilder << PackageName;
+		LongNameBuilder << PackageFName;
 		FPathViews::Append(LongNameBuilder, Name);
 		FName LongFName(LongNameBuilder.ToView());
 
@@ -501,7 +500,7 @@ static FName StaticGetNativeClassName(UClass* InClass)
 	return InClass ? InClass->GetFName() : NAME_None;
 }
 
-/** Returns true if we're inside a FGCScopeLock */
+/** Returns true if we're inside a FGCScopeGuard */
 bool IsGarbageCollectionLocked();
 
 #if UE_ENABLE_TRACKED_IO
@@ -2072,7 +2071,7 @@ FObjectImport* FAsyncPackage::FindExistingImport(int32 LocalImportIndex)
 		Import->bImportSearchedFor = true;
 		if (Import->OuterIndex.IsNull())
 		{
-			Import->XObject = StaticFindObjectFast(UPackage::StaticClass(), nullptr, Linker->GetInstancingContext().RemapPackage(Import->ObjectName), true);
+			Import->XObject = StaticFindObjectFast(UPackage::StaticClass(), nullptr, Linker->GetInstancingContext().RemapPackage(Import->ObjectName), EFindObjectFlags::ExactClass);
 			check(!Import->XObject || CastChecked<UPackage>(Import->XObject, ECastCheckedType::NullChecked));
 		}
 		else if (Import->OuterIndex.IsImport())
@@ -2080,7 +2079,7 @@ FObjectImport* FAsyncPackage::FindExistingImport(int32 LocalImportIndex)
 			FObjectImport* ImportOuter = FindExistingImport(Import->OuterIndex.ToImport());
 			if (ImportOuter->XObject)
 			{
-				Import->XObject = StaticFindObjectFast(UObject::StaticClass(), ImportOuter->XObject, Import->ObjectName, false);
+				Import->XObject = StaticFindObjectFast(UObject::StaticClass(), ImportOuter->XObject, Import->ObjectName, EFindObjectFlags::None);
 				if (Import->XObject)
 				{
 					FName NameImportClass(Import->ClassName);
@@ -2408,7 +2407,7 @@ EAsyncPackageState::Type FAsyncPackage::SetupImports_Event()
 				UPackage* ImportPackage = Import.XObject ? CastChecked<UPackage>(Import.XObject) : nullptr;
 				if (!ImportPackage)
 				{
-					ImportPackage = FindObjectFast<UPackage>(NULL, Import.ObjectName, false);
+					ImportPackage = FindObjectFast<UPackage>(NULL, Import.ObjectName, EFindObjectFlags::None);
 					if (!ImportPackage)
 					{
 						Import.bImportFailed = true;
@@ -2460,7 +2459,7 @@ EAsyncPackageState::Type FAsyncPackage::SetupImports_Event()
 			UPackage* ImportPackage = OuterMostImport.XObject ? OuterMostImport.XObject->GetPackage() : nullptr;
 			if (!ImportPackage)
 			{
-				ImportPackage = FindObjectFast<UPackage>(nullptr, ImportPackageName, false);
+				ImportPackage = FindObjectFast<UPackage>(nullptr, ImportPackageName, EFindObjectFlags::None);
 				if (!ImportPackage)
 				{
 					Import.bImportFailed = true;
@@ -2971,10 +2970,10 @@ void FAsyncPackage::LinkImport(int32 LocalImportIndex)
 				}
 				else
 				{
-					UPackage* ClassPackage = FindObjectFast<UPackage>(NULL, Import.ClassPackage, false);
+					UPackage* ClassPackage = FindObjectFast<UPackage>(NULL, Import.ClassPackage, EFindObjectFlags::None);
 					if (ClassPackage)
 					{
-						UClass*	FindClass = FindObjectFast<UClass>(ClassPackage, Import.ClassName, false);
+						UClass*	FindClass = FindObjectFast<UClass>(ClassPackage, Import.ClassName, EFindObjectFlags::None);
 						if (FindClass)
 						{
 							UObject* Outer = ImportPackage;
@@ -3242,7 +3241,7 @@ void FAsyncPackage::EventDrivenCreateExport(int32 LocalExportIndex)
 				// Try to find existing object first in case we're a forced export to be able to reconcile. Also do it for the
 				// case of async loading as we cannot in-place replace objects.
 
-				UObject* ActualObjectWithTheName = StaticFindObjectFastInternal(NULL, ThisParent, Export.ObjectName, true);
+				UObject* ActualObjectWithTheName = StaticFindObjectFastInternal(NULL, ThisParent, Export.ObjectName, EFindObjectFlags::ExactClass);
 
 				// Always attempt to find object in memory first
 				if (ActualObjectWithTheName && (ActualObjectWithTheName->GetClass() == LoadClass))
@@ -5585,7 +5584,7 @@ void FAsyncLoadingThread::NotifyConstructedDuringAsyncLoading(UObject* Object, b
 	}
 }
 
-void FAsyncLoadingThread::NotifyRegistrationEvent(const TCHAR* PackageName, const TCHAR* Name, ENotifyRegistrationType NotifyRegistrationType, ENotifyRegistrationPhase NotifyRegistrationPhase, UObject* (*InRegister)(), bool InbDynamic, UObject* FinishedObject)
+void FAsyncLoadingThread::NotifyRegistrationEvent(FName PackageName, FName Name, ENotifyRegistrationType NotifyRegistrationType, ENotifyRegistrationPhase NotifyRegistrationPhase, UObject* (*InRegister)(), bool InbDynamic, UObject* FinishedObject)
 {
 	EDLBootNotificationManager.NotifyRegistrationEvent(PackageName, Name, NotifyRegistrationType, NotifyRegistrationPhase, InRegister, InbDynamic);
 }
@@ -6563,7 +6562,7 @@ EAsyncPackageState::Type FAsyncPackage::LoadImports()
 		}
 
 		// Handle circular dependencies - try to find existing packages.
-		UPackage* ExistingPackage = dynamic_cast<UPackage*>(StaticFindObjectFast(UPackage::StaticClass(), nullptr, ImportPackageFName, true));
+		UPackage* ExistingPackage = dynamic_cast<UPackage*>(StaticFindObjectFast(UPackage::StaticClass(), nullptr, ImportPackageFName, EFindObjectFlags::ExactClass));
 		if (ExistingPackage && !ExistingPackage->bHasBeenFullyLoaded && !IsNativeCodePackage(ExistingPackage))
 		{
 			// The import package already exists. Check if it's currently being streamed as well. If so, make sure
@@ -7479,13 +7478,6 @@ int32 FAsyncLoadingThread::LoadPackage(const FPackagePath& InPackagePath, FName 
 
 	FName PackageName = InCustomName.IsNone() ? InPackagePath.GetPackageFName() : InCustomName;
 	UE_SCOPED_COOK_STAT(PackageName, EPackageEventStatType::LoadPackage);
-
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	if ( FCoreDelegates::OnAsyncLoadPackage.IsBound() )
-	{
-		FCoreDelegates::OnAsyncLoadPackage.Broadcast(PackageName.ToString());
-	}
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 	if (FCoreDelegates::GetOnAsyncLoadPackage().IsBound())
 	{
@@ -8801,11 +8793,6 @@ static FAutoConsoleCommand DumpSerializeCmd(
 	FConsoleCommandWithArgsDelegate::CreateStatic(&DumpSerialize)
 	);
 #endif
-
-bool IsEventDrivenLoaderEnabledInCookedBuilds()
-{
-	return true;
-}
 
 bool IsEventDrivenLoaderEnabled()
 {

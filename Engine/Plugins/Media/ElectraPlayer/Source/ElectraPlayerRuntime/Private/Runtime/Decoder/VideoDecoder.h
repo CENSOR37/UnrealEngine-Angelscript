@@ -6,13 +6,12 @@
 
 #include "StreamAccessUnitBuffer.h"
 #include "Decoder/DecoderBase.h"
-#include "VideoDecoderResourceDelegate.h"
-
 
 
 namespace Electra
 {
 	class IPlayerSessionServices;
+	class FOutputHandlerVideo;
 
 
 	class IVideoDecoder : public IDecoderBase, public IAccessUnitBufferInterface, public IDecoderAUBufferDiags, public IDecoderReadyBufferDiags
@@ -24,6 +23,8 @@ namespace Electra
 
 		virtual ~IVideoDecoder() = default;
 
+		virtual void SetOutputHandler(TSharedPtr<FOutputHandlerVideo, ESPMode::ThreadSafe> InOutputHandler) = 0;
+
 		virtual void SetPlayerSessionServices(IPlayerSessionServices* SessionServices) = 0;
 
 		virtual void Open(TSharedPtrTS<FAccessUnit::CodecData> InCodecData, FParamDict&& InAdditionalOptions, const FStreamCodecInformation* InMaxStreamConfiguration) = 0;
@@ -31,13 +32,9 @@ namespace Electra
 		virtual void Close() = 0;
 		virtual void DrainForCodecChange() = 0;
 
-		//! Sets a platform specific video resource delegate needed to handle decoder output.
-		virtual void SetVideoResourceDelegate(TWeakPtr<IVideoDecoderResourceDelegate, ESPMode::ThreadSafe> InVideoResourceDelegate) = 0;
-
 		//-------------------------------------------------------------------------
 		// Methods from IDecoderBase
 		//
-		virtual void SetRenderer(TSharedPtr<IMediaRenderer, ESPMode::ThreadSafe> InRenderer) = 0;
 		virtual void SuspendOrResumeDecoder(bool bSuspend, const FParamDict& InOptions) = 0;
 
 		//-------------------------------------------------------------------------
@@ -65,4 +62,3 @@ namespace Electra
 	};
 
 } // namespace Electra
-

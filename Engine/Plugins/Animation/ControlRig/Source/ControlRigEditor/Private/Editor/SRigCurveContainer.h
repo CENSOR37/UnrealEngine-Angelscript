@@ -8,7 +8,8 @@
 #include "Widgets/Views/STableRow.h"
 #include "Widgets/Views/SListView.h"
 #include "Rigs/RigHierarchy.h"
-#include "ControlRigBlueprint.h"
+#include "ControlRigBlueprintLegacy.h"
+#include "ControlRigEditor.h"
 #include "EditorUndoClient.h"
 
 //////////////////////////////////////////////////////////////////////////
@@ -197,6 +198,7 @@ public:
 	*/
 	FText& GetFilterText() { return FilterText; }
 
+	void RefreshCurveList_AnyThread();
 	void RefreshCurveList();
 
 	// When a name is committed after being edited in the list
@@ -213,7 +215,7 @@ private:
 	/** Handler for context menus */
 	TSharedPtr<SWidget> OnGetContextMenuContent() const;
 
-	void OnEditorClose(IControlRigBaseEditor* InEditor, UControlRigBlueprint* InBlueprint);
+	void OnEditorClose(IControlRigBaseEditor* InEditor, FControlRigAssetInterfacePtr InBlueprint);
 
 	/**
 	* Clears and rebuilds the table, according to an optional search string
@@ -242,8 +244,11 @@ private:
 	void OnSelectionChanged(FDisplayedRigCurveInfoPtr Selection, ESelectInfo::Type SelectInfo);
 
 	bool bIsChangingRigHierarchy;
+	void OnHierarchyModified_AnyThread(ERigHierarchyNotification InNotif, URigHierarchy* InHierarchy, const FRigNotificationSubject& InSubject);
 	void OnHierarchyModified(ERigHierarchyNotification InNotif, URigHierarchy* InHierarchy, const FRigNotificationSubject& InSubject);
-	void HandleRefreshEditorFromBlueprint(URigVMBlueprint* InBlueprint);
+	void OnPostConstruction(UControlRig* InControlRig, const FName& InName);
+	void HandleSetObjectBeingDebugged(UObject* InObject);
+	void HandleRefreshEditorFromBlueprint(FRigVMAssetInterfacePtr InBlueprint);
 
 	// import curve part
 	void ImportCurve(const FAssetData& InAssetData);
@@ -260,8 +265,9 @@ private:
 	TSharedPtr<SRigCurveListType> RigCurveListView;
 
 	/** Control Rig Blueprint */
-	TWeakObjectPtr<UControlRigBlueprint> ControlRigBlueprint;
+	TWeakInterfacePtr<IControlRigAssetInterface> ControlRigBlueprint;
 	TWeakPtr<IControlRigBaseEditor> ControlRigEditor;
+	TWeakObjectPtr<UControlRig> ControlRigBeingDebuggedPtr;
 
 	/** Current text typed into NameFilterBox */
 	FText FilterText;
@@ -270,7 +276,7 @@ private:
 	TSharedPtr<FUICommandList> UICommandList;
 
 	URigHierarchy* GetHierarchy() const;
-	URigHierarchy* GetInstanceHierarchy() const;
+	URigHierarchy* GetDefaultHierarchy() const;
 
 	friend class SRigCurveListRow;
 	friend class SRigCurveTypeList;

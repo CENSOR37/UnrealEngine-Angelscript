@@ -7,6 +7,7 @@
 #include "CoreTypes.h"
 #include "Math/MathFwd.h" // IWYU pragma: export
 #include "Math/UnrealMathUtility.h"
+#include "Math/Vector.h" 
 #include "Math/Vector2D.h"
 #include "Misc/AssertionMacros.h"
 #include "Misc/LargeWorldCoordinates.h"
@@ -126,7 +127,7 @@ public:
 	 * @param Other The point to increase the bounding volume to.
 	 * @return Reference to this bounding box after resizing to include the other point.
 	 */
-	FORCEINLINE TBox2<T>& operator+=( const TVector2<T> &Other );
+	inline TBox2<T>& operator+=( const TVector2<T> &Other );
 
 	/**
 	 * Gets the result of addition to this bounding volume.
@@ -145,7 +146,7 @@ public:
 	 * @param Other The bounding volume to increase the bounding volume to.
 	 * @return Reference to this bounding volume after resizing to include the other bounding volume.
 	 */
-	FORCEINLINE TBox2<T>& operator+=( const TBox2<T>& Other );
+	inline TBox2<T>& operator+=( const TBox2<T>& Other );
 
 	/**
 	 * Gets the result of addition to this bounding volume.
@@ -203,7 +204,7 @@ public:
 	 * @param Point The point.
 	 * @return The distance.
 	 */
-	[[nodiscard]] FORCEINLINE T ComputeSquaredDistanceToPoint( const TVector2<T>& Point ) const
+	[[nodiscard]] inline T ComputeSquaredDistanceToPoint( const TVector2<T>& Point ) const
 	{
 		// Accumulates the distance as we iterate axis
 		T DistSquared = 0.f;
@@ -293,7 +294,7 @@ public:
 	 *
 	 * @return The closest point on or inside the box.
 	 */
-	[[nodiscard]] FORCEINLINE TVector2<T> GetClosestPointTo( const TVector2<T>& Point ) const;
+	[[nodiscard]] inline TVector2<T> GetClosestPointTo( const TVector2<T>& Point ) const;
 
 	/**
 	 * Gets the box extents around the center.
@@ -323,8 +324,8 @@ public:
 	 */
 	void Init()
 	{
-		Min = Max = TVector2<T>::ZeroVector;
-		bIsValid = false;
+		// Zero padding for deterministic cooking with UPS serialize-as-zero for immutable/atomic noexport types
+		FMemory::Memset(this, 0, sizeof(TBox2));
 	}
 
 	/**
@@ -338,11 +339,11 @@ public:
 	/**
 	 * Checks whether the given box intersects this box.
 	 *
-	 * @param other bounding box to test intersection
+	 * @param Other bounding box to test intersection
 	 * @return true if boxes intersect, false otherwise.
 	 */
-	[[nodiscard]] FORCEINLINE bool Intersect( const TBox2<T> & other ) const;
-
+	[[nodiscard]] inline bool Intersect( const TBox2<T> & Other ) const;
+	
 	/**
 	 * Checks whether the given point is inside this box.
 	 *
@@ -504,7 +505,7 @@ TBox2<T>::TBox2(const TArray<TVector2<T>>& Points)
 
 
 template<typename T>
-FORCEINLINE TBox2<T>& TBox2<T>::operator+=( const TVector2<T> &Other )
+inline TBox2<T>& TBox2<T>::operator+=( const TVector2<T> &Other )
 {
 	if (bIsValid)
 	{
@@ -525,7 +526,7 @@ FORCEINLINE TBox2<T>& TBox2<T>::operator+=( const TVector2<T> &Other )
 }
 
 template<typename T>
-FORCEINLINE TBox2<T>& TBox2<T>::operator+=( const TBox2<T>& Other )
+inline TBox2<T>& TBox2<T>::operator+=( const TBox2<T>& Other )
 {
 	if (bIsValid && Other.bIsValid)
 	{
@@ -544,7 +545,7 @@ FORCEINLINE TBox2<T>& TBox2<T>::operator+=( const TBox2<T>& Other )
 }
 
 template<typename T>
-FORCEINLINE TVector2<T> TBox2<T>::GetClosestPointTo( const TVector2<T>& Point ) const
+inline TVector2<T> TBox2<T>::GetClosestPointTo( const TVector2<T>& Point ) const
 {
 	// start by considering the point inside the box
 	TVector2<T> ClosestPoint = Point;
@@ -595,7 +596,7 @@ TBox2<T> TBox2<T>::Overlap(const TBox2<T>& Other) const
 }
 
 template<typename T>
-FORCEINLINE bool TBox2<T>::Intersect( const TBox2<T> & Other ) const
+inline bool TBox2<T>::Intersect( const TBox2<T> & Other ) const
 {
 	if ((Min.X > Other.Max.X) || (Other.Min.X > Max.X))
 	{
@@ -611,7 +612,7 @@ FORCEINLINE bool TBox2<T>::Intersect( const TBox2<T> & Other ) const
 }
 
 template<typename T>
-FORCEINLINE FString TBox2<T>::ToString() const
+UE_FORCEINLINE_HINT FString TBox2<T>::ToString() const
 {
 	return FString::Printf(TEXT("bIsValid=%s, Min=(%s), Max=(%s)"), bIsValid ? TEXT("true") : TEXT("false"), *Min.ToString(), *Max.ToString());
 }
@@ -628,3 +629,59 @@ template<> struct TIsUECoreVariant<FBox2f> { enum { Value = true }; };
 //template<> struct TCanBulkSerialize<FBox2d> { enum { Value = false }; };	// LWC_TODO: This can be done (via versioning) once LWC is fixed to on.
 template<> struct TIsPODType<FBox2d> { enum { Value = true }; };
 template<> struct TIsUECoreVariant<FBox2d> { enum { Value = true }; };
+
+/* FMath inline functions
+ *****************************************************************************/
+
+template<typename FReal>
+inline bool FMath::LineBoxIntersection2D
+	(
+	const UE::Math::TBox2<FReal>&		Box,
+	const UE::Math::TVector2<FReal>&	Start,
+	const UE::Math::TVector2<FReal>&	End
+	)
+{
+	using VectorType = UE::Math::TVector2<FReal>;
+	
+	// The segment is intersecting if its endpoints lie on any of the edges or inside the box
+	if (Box.IsInsideOrOn(Start) || Box.IsInsideOrOn(End))
+	{
+		return true;
+	}
+	
+	const VectorType BoxSize = Box.GetSize();
+	const FVector SegmentStart(Start.X, Start.Y, 0);
+	const FVector SegmentEnd(End.X, End.Y, 0);
+	FVector OutIntersectionPoint; // We don't do anything with this value, but it is needed by the SegmentIntersection2D function
+
+	//  A ____ B
+	//  |      |
+	//  |      |
+	//  C ____ D
+	const FVector PointA = FVector(Box.Min.X, Box.Min.Y, 0);
+	const FVector PointB = PointA + FVector(BoxSize.X, 0, 0);
+	
+	if (SegmentIntersection2D(SegmentStart, SegmentEnd, PointA, PointB, OutIntersectionPoint))
+	{
+		return true;
+	}
+
+	const FVector PointC = PointA + FVector(0, BoxSize.Y, 0);
+	if (SegmentIntersection2D(SegmentStart, SegmentEnd, PointA, PointC, OutIntersectionPoint))
+	{
+		return true;
+	}
+	
+	const FVector PointD = PointA + FVector(BoxSize.X, BoxSize.Y, 0);;
+	if (SegmentIntersection2D(SegmentStart, SegmentEnd, PointB, PointD, OutIntersectionPoint))
+	{
+		return true;
+	}
+	
+	if (SegmentIntersection2D(SegmentStart, SegmentEnd, PointC, PointD, OutIntersectionPoint))
+	{
+		return true;
+	}
+	
+	return false;
+}

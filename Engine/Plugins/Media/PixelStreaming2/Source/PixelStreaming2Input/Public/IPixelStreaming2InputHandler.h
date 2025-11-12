@@ -2,22 +2,18 @@
 
 #pragma once
 
-#include "GenericPlatform/GenericPlatformMisc.h"
+//#include "GenericPlatform/GenericPlatformMisc.h"
 #include "IInputDevice.h"
 #include "IPixelStreaming2DataProtocol.h"
 #include "PixelStreaming2HMDEnums.h"
-#include "PixelStreaming2InputEnums.h"
-#include "Serialization/MemoryReader.h"
-#include "Templates/SharedPointer.h"
 #include "Widgets/SViewport.h"
-#include "Widgets/SWindow.h"
 
 /**
  * The IPixelStreaming2InputHandler, used to handle input from a remote peer and pass it to UE accordingly. Setting the target viewport allows for
  * scaling of input from browser to application, and setting the target window ensure that if windows are tiled (eg editor)
  * that the streamed input only affect the target window.
  */
-class PIXELSTREAMING2INPUT_API IPixelStreaming2InputHandler : public IInputDevice
+class IPixelStreaming2InputHandler : public IInputDevice
 {
 public:
 	/**

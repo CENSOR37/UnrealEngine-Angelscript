@@ -1,14 +1,18 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "SInstancedStructPicker.h"
+
 #include "DetailLayoutBuilder.h"
 #include "Editor.h"
 #include "IPropertyUtilities.h"
 #include "PropertyCustomizationHelpers.h"
-#include "Modules/ModuleManager.h"
 #include "PropertyHandle.h"
 #include "ScopedTransaction.h"
+#include "StructUtilsEditorUtils.h"
+#include "StructUtilsMetadata.h"
+#include "Modules/ModuleManager.h"
 #include "StructUtils/InstancedStruct.h"
+#include "StructUtils/InstancedStructBaseStructQueryParams.h"
 #include "StructUtils/UserDefinedStruct.h"
 #include "Styling/SlateIconFinder.h"
 #include "Widgets/Images/SImage.h"
@@ -88,10 +92,16 @@ bool FInstancedStructFilter::IsStructAllowed(const FStructViewerInitializationOp
 	{
 		return false;
 	}
-	
+
 	if (InStruct->IsA<UUserDefinedStruct>())
 	{
 		return bAllowUserDefinedStructs;
+	}
+
+	static const FName NAME_HiddenMetaTag = "Hidden";
+	if (InStruct->HasMetaData(NAME_HiddenMetaTag))
+	{
+		return false;
 	}
 
 	if (InStruct == BaseStruct)
@@ -99,8 +109,8 @@ bool FInstancedStructFilter::IsStructAllowed(const FStructViewerInitializationOp
 		return bAllowBaseStruct;
 	}
 
-	static const FName NAME_HiddenMetaTag = "Hidden";
-	if (InStruct->HasMetaData(NAME_HiddenMetaTag))
+	// If we have a base struct, make sure the candidate struct is a child
+	if (BaseStruct.IsValid() && !InStruct->IsChildOf(BaseStruct.Get()))
 	{
 		return false;
 	}
@@ -112,10 +122,8 @@ bool FInstancedStructFilter::IsStructAllowed(const FStructViewerInitializationOp
 			return false;
 		}
 	}
-
-	// Query the native struct to see if it has the correct parent type (if any)
-	const UScriptStruct* Struct = BaseStruct.Get();
-	return !Struct || InStruct->IsChildOf(Struct);
+	
+	return true;
 }
 
 bool FInstancedStructFilter::IsUnloadedStructAllowed(const FStructViewerInitializationOptions& InInitOptions, const FSoftObjectPath& InStructPath, TSharedRef<FStructViewerFilterFuncs> InFilterFuncs)
@@ -129,10 +137,9 @@ bool FInstancedStructFilter::IsUnloadedStructAllowed(const FStructViewerInitiali
 void SInstancedStructPicker::Construct(const FArguments& InArgs, TSharedPtr<IPropertyHandle> InStructProperty,
 	TSharedPtr<IPropertyUtilities> InPropertyUtils)
 {
-	static const FName NAME_BaseStruct = "BaseStruct";
-	static const FName NAME_StructTypeConst = "StructTypeConst";
-
 	OnStructPicked = InArgs._OnStructPicked;
+	AllowedStructs = InArgs._AllowedStructs;
+	DisallowedStructs = InArgs._DisallowedStructs;
 	StructProperty = MoveTemp(InStructProperty);
 	PropUtils = MoveTemp(InPropertyUtils);
 
@@ -141,28 +148,14 @@ void SInstancedStructPicker::Construct(const FArguments& InArgs, TSharedPtr<IPro
 		return;
 	}
 
-	BaseScriptStruct = nullptr;
-	{
-		const FString& BaseStructName = StructProperty->GetMetaData(NAME_BaseStruct);
-		if (!BaseStructName.IsEmpty())
-		{
-			if (UScriptStruct* Struct = UClass::TryFindTypeSlow<UScriptStruct>(BaseStructName))
-			{
-				BaseScriptStruct = Struct;
-			}
-			else
-			{
-				BaseScriptStruct = LoadObject<UScriptStruct>(nullptr, *BaseStructName);
-			}
-		}
-	}
+	bCanChangeStructType = !StructProperty->HasMetaData(UE::StructUtils::Metadata::StructTypeConstName);
 
 	ChildSlot
 	[
 		SAssignNew(ComboButton, SComboButton)
 		.OnGetMenuContent(this, &SInstancedStructPicker::GenerateStructPicker)
 		.ContentPadding(0)
-		.IsEnabled(StructProperty->IsEditable() && !StructProperty->HasMetaData(NAME_StructTypeConst))
+		.IsEnabled(StructProperty->IsEditable() && bCanChangeStructType)
 		.ButtonContent()
 		[
 			SNew(SHorizontalBox)
@@ -184,6 +177,61 @@ void SInstancedStructPicker::Construct(const FArguments& InArgs, TSharedPtr<IPro
 			]
 		]
 	];
+}
+
+const UScriptStruct* SInstancedStructPicker::GetBaseScriptStruct() const
+{
+	using namespace UE::StructUtils::Private;
+	
+	const FString& BaseStructFunctionName = StructProperty->GetMetaData(UE::StructUtils::Metadata::BaseStructFunctionName);
+	if (!BaseStructFunctionName.IsEmpty())
+	{
+		if (TOptional<FFindUserFunctionResult> Result = FindUserFunction(StructProperty,UE::StructUtils::Metadata::BaseStructFunctionName); Result.IsSet())
+		{
+			check(Result.GetValue().Function && Result.GetValue().Target);
+
+			DECLARE_DELEGATE_RetVal_OneParam(TObjectPtr<UScriptStruct>, FGetBaseStruct, UE::StructUtils::FInstancedStructBaseStructQueryParams);
+
+			UE::StructUtils::FInstancedStructBaseStructQueryParams Parameters{};
+
+			// Go up the hierarchy while we have properties
+			TSharedPtr<IPropertyHandle> CurrHandle = StructProperty;
+			while (CurrHandle.IsValid())
+			{
+				if (const FProperty* Property = CurrHandle->GetProperty())
+				{
+					Parameters.PropertyChainWithArrayIndex.Emplace(Property, CurrHandle->GetArrayIndex());
+				}
+				
+				CurrHandle = CurrHandle->GetParentHandle();
+			}
+
+			Algo::Reverse(Parameters.PropertyChainWithArrayIndex);
+			
+			if (const UScriptStruct* BaseStruct = FGetBaseStruct::CreateUFunction(Result.GetValue().Target, Result.GetValue().Function->GetFName()).Execute(Parameters))
+			{
+				return BaseStruct;
+			}
+		}
+	}
+
+	const FString& BaseStructName = StructProperty->GetMetaData(UE::StructUtils::Metadata::BaseStructName);
+	if (!BaseStructName.IsEmpty())
+	{
+		if (UScriptStruct* Struct = UClass::TryFindTypeSlow<UScriptStruct>(BaseStructName))
+		{
+			return Struct;
+		}
+
+		// TODO: We can't load an object at that point, this would break autoRTFM in Editor.
+		// Should probably have some kind of UI feedback to indicate that we are waiting.
+		// return LoadObject<UScriptStruct>(nullptr, *BaseStructName);
+		return nullptr;
+	}
+	else
+	{
+		return nullptr;
+	}
 }
 
 FText SInstancedStructPicker::GetDisplayValueString() const
@@ -242,9 +290,11 @@ TSharedRef<SWidget> SInstancedStructPicker::GenerateStructPicker()
 	const bool bHideViewOptions = StructProperty->HasMetaData(NAME_HideViewOptions);
 	const bool bShowTreeView = StructProperty->HasMetaData(NAME_ShowTreeView);
 
+	const UScriptStruct* BaseScriptStruct = GetBaseScriptStruct();
+
 	TSharedRef<FInstancedStructFilter> StructFilter = MakeShared<FInstancedStructFilter>();
 	StructFilter->BaseStruct = BaseScriptStruct;
-	StructFilter->bAllowUserDefinedStructs = BaseScriptStruct.IsExplicitlyNull(); // Only allow user defined structs when BaseStruct is not set.
+	StructFilter->bAllowUserDefinedStructs = BaseScriptStruct == nullptr; // Only allow user defined structs when BaseStruct is not set.
 	StructFilter->bAllowBaseStruct = !bExcludeBaseStruct;
 
 	if (GEditor && StructProperty)
@@ -264,9 +314,12 @@ TSharedRef<SWidget> SInstancedStructPicker::GenerateStructPicker()
 		{
 			return InStruct;
 		};
-		
+
 		Algo::Transform(PropertyCustomizationHelpers::GetStructsFromMetadataString(StructProperty->GetMetaData("AllowedClasses")), StructFilter->AllowedStructs, SoftPointerTransform);
 		Algo::Transform(PropertyCustomizationHelpers::GetStructsFromMetadataString(StructProperty->GetMetaData("DisallowedClasses")), StructFilter->DisallowedStructs, SoftPointerTransform);
+
+		StructFilter->AllowedStructs.Append(AllowedStructs);
+		StructFilter->DisallowedStructs.Append(DisallowedStructs);
 
 		TArray<UObject*> OwningObjects;
 		StructProperty->GetOuterObjects(OwningObjects);
@@ -284,7 +337,7 @@ TSharedRef<SWidget> SInstancedStructPicker::GenerateStructPicker()
 						StructFilter->AllowedStructs.Append(FGetAllowedClasses::CreateUFunction(OwningObject, GetAllowedClassesFunction->GetFName()).Execute());
 					}
 				}
-		
+
 				const FString GetDisallowedClassesFunctionName = StructProperty->GetMetaData("GetDisallowedClasses");
 				if (!GetDisallowedClassesFunctionName.IsEmpty())
 				{
@@ -297,6 +350,11 @@ TSharedRef<SWidget> SInstancedStructPicker::GenerateStructPicker()
 				}
 			}
 		}
+	}
+	else
+	{
+		StructFilter->AllowedStructs = AllowedStructs;
+		StructFilter->DisallowedStructs = DisallowedStructs;
 	}
 
 	const UScriptStruct* SelectedStruct = nullptr;

@@ -2,7 +2,10 @@
 
 #include "Tests/TextImportTest.h"
 #include "Tests/TestHarnessAdapter.h"
+#include "Misc/StringOutputDevice.h"
 #include "UObject/UnrealType.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(TextImportTest)
 
 #if WITH_TESTS
 

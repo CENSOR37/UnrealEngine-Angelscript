@@ -18,9 +18,7 @@
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Engine/AssetManager.h"
 #include "Engine/StaticMesh.h"
-#if UE_WITH_IRIS
 #include "Iris/ReplicationSystem/ReplicationFragmentUtil.h"
-#endif
 #include "InstancedActorsVisualizationProcessor.h"
 #include "MassActorSubsystem.h"
 #include "MassCommonFragments.h"
@@ -35,6 +33,8 @@
 #include "MassRepresentationTypes.h"
 #include "Net/UnrealNetwork.h"
 #include "Misc/Crc.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(InstancedActorsData)
 
 
 #define DO_COLLISION_INDEX_DEBUG (1 && WITH_INSTANCEDACTORS_DEBUG)
@@ -167,6 +167,20 @@ namespace UE::InstancedActors
 			bCanHydrateLogicEnabled,
 			TEXT("Toggles special handling of instanced marked as non-hydrating via settings (MaxActorDistance ==0)"),
 			ECVF_Default);
+
+		bool bFlagSharedFragmentInsteadOfNullify = true;
+		FAutoConsoleVariableRef CVarFlagSharedFragmentInsteadOfNullify(
+			TEXT("IA.FlagSharedFragmentInsteadOfNullify"),
+			bFlagSharedFragmentInsteadOfNullify,
+			TEXT("Enables using the bInstancedActorsDataDespawnedEntities to mark the IAD shared fragment as deinitialized instead of nullifying the IAD reference."),
+			ECVF_Cheat);
+
+		bool bReleaseEntityTemplateWhenRemovingVisualization = true;
+		FAutoConsoleVariableRef CVarReleaseEntityTemplateWhenRemovingVisualization(
+			TEXT("IA.ReleaseEntityTemplateWhenRemovingVisualization"),
+			bReleaseEntityTemplateWhenRemovingVisualization,
+			TEXT("If enabled (default) instanced actors will release created entity templates when a visualization is removed. This ensures recreating the entities using the newly created visualization"),
+			ECVF_Default);
 	} // CVars
 
 	namespace Helpers
@@ -278,6 +292,8 @@ void UInstancedActorsData::Initialize()
 	CreateEntityTemplate(*ExemplarActor);
 
 	bHasEverInitialized = true;
+
+	OnInitialize();
 }
 
 void UInstancedActorsData::Deinitialize()
@@ -290,6 +306,8 @@ void UInstancedActorsData::Deinitialize()
 	}
 
 	CachedSetReplicatedActorRequests.Empty();
+
+	OnDeinitialize();
 }
 
 void UInstancedActorsData::CreateEntityTemplate(const AActor& ExemplarActor)
@@ -426,9 +444,11 @@ void UInstancedActorsData::SpawnEntities()
 	}
 	// we can afford to release the memory, since this array is only ever expected to be used at IAD's boot up
 	CachedSetReplicatedActorRequests.Empty();
+
+	OnSpawnEntities();
 }
 
-void UInstancedActorsData::DespawnEntities()
+void UInstancedActorsData::DespawnEntities(bool bIsSwitchingSubsystems /*= false*/)
 {
 	UWorld* World = GetWorld();
 	check(World);
@@ -526,7 +546,17 @@ void UInstancedActorsData::DespawnEntities()
 		// decrement the stats before resetting
 		Manager.UpdateInstanceStats(NumInstances, AsSharedManagerFragment->BulkLOD, /*Increment=*/false);
 
-		AsSharedManagerFragment->InstanceData = nullptr;
+		if (!bIsSwitchingSubsystems)
+		{
+			if (UE::InstancedActors::CVars::bFlagSharedFragmentInsteadOfNullify)
+			{
+				AsSharedManagerFragment->bInstancedActorsDataDespawnedEntities = true;
+			}
+			else
+			{
+				AsSharedManagerFragment->InstanceData = nullptr;
+			}
+		}
 		AsSharedManagerFragment->BulkLOD = EInstancedActorsBulkLOD::MAX;
 	}
 
@@ -538,6 +568,8 @@ void UInstancedActorsData::DespawnEntities()
 	// Reset delta list, if this actor gets recycled on the server we'll get another persistence update restoring the deltas,
 	// if its recycled on the client, the network shadow state is the CDO state so we'll get this replicated again from fresh.
 	InstanceDeltas.Reset(/*bMarkDirty*/ false);
+
+	OnDespawnEntities();
 }
 
 AInstancedActorsManager* UInstancedActorsData::GetManager() const
@@ -1006,12 +1038,10 @@ void UInstancedActorsData::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>&
 	DOREPLIFETIME_WITH_PARAMS_FAST(UInstancedActorsData, InstanceDeltas, RepParams);
 }
 
-#if UE_WITH_IRIS
 void UInstancedActorsData::RegisterReplicationFragments(UE::Net::FFragmentRegistrationContext& Context, UE::Net::EFragmentRegistrationFlags RegistrationFlags)
 {
 	UE::Net::FReplicationFragmentUtil::CreateAndRegisterFragmentsForObject(this, Context, RegistrationFlags);
 }
-#endif
 
 void UInstancedActorsData::SetInstanceCurrentLifecyclePhase(FInstancedActorsInstanceIndex InstanceIndex, uint8 InCurrentLifecyclePhaseIndex)
 {
@@ -1672,7 +1702,21 @@ void UInstancedActorsData::RemoveVisualization(uint8 VisualizationIndex)
 	// Reset RemovedVisualization and set it's allocation flag to false, allowing for reuse in subsequent AddVisualization calls
 	RemovedVisualization = FInstancedActorsVisualizationInfo();
 	check(InstanceVisualizationAllocationFlags.IsValidIndex(VisualizationIndex));
-	InstanceVisualizationAllocationFlags[VisualizationIndex] = false;
+	InstanceVisualizationAllocationFlags[VisualizationIndex] = false;	
+
+	// Destroying visualizations can leave the FMassRepresentationFragment::StaticMeshDescHandle pointing to stale data. So we need to rebuild the UInstancedActorsVisualizationTrait
+	// This is a workaround fix - we are relying on the fact that RemoveVisualization() is only being called when DespawnEntities() is called. This means that either:
+	// (1) The parent AInstancedActorsManager::EndPlay() is being called
+	// (2) The parent AInstancedActorsManager::OnAddedToSubsystem() is being called with a request to change subsystems -
+	//     so we despawn all entities, remove all visualizations, then respawn all entities
+	// In that second case, removing the visualizations means it invalidates the template's FMassRepresentationFragment::StaticMeshDescHandle.
+	// If we don't force the template to be rebuilt, when this IAD respawns the entities and calls CreateEntityTemplate(), it would just fallback to the previously created template
+	// The issue is that the entity template/UInstancedActorsVisualizationTrait treats the FMassRepresentationFragment::StaticMeshDescHandle as invariant
+	// A better long-term solve would be to set FMassRepresentationFragment::StaticMeshDescHandle post-entity creation. And possibly error-checking the context of visualizations being removed
+	if (UE::InstancedActors::CVars::bReleaseEntityTemplateWhenRemovingVisualization)
+	{
+		ReleaseEntityTemplate();
+	}
 }
 
 void UInstancedActorsData::RemoveAllVisualizations()
@@ -1724,9 +1768,12 @@ void UInstancedActorsData::OnInstancedActorDestroyed(AActor& DestroyedActor, con
 	{
 		// Before destroying the entity, thus insta-destroying the associated actor, we release Mass' reference
 		// to the actor here to prevent this from happening, rather allowing the actor to destroy itself as
-		// it is reporting to do so, allowing death FX etc to be played first
+		// it is reporting to do so, allowing death FX etc to be played first.
+		// Note that at this point it's possible for retrieved actor to be nullptr if the related actor is already considered destroyed. 
 		AActor* UnlinkedActor = UnlinkActor(DestroyedInstanceIndex);
-		ensure(UnlinkedActor == &DestroyedActor);
+		ensureMsgf(UnlinkedActor == &DestroyedActor || UnlinkedActor == nullptr
+			, TEXT("%hs: Unexpected Unlink result. Actor being destroyed: %s, actor unlinked %s")
+			, __FUNCTION__, *DestroyedActor.GetName(), *UnlinkedActor->GetName());
 
 		// If we got this far, destruction must have been caused by player, mark the instance for destruction.
 		// Note: This happens on both client & server.

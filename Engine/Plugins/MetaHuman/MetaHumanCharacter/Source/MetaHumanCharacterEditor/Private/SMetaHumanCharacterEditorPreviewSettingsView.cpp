@@ -14,11 +14,13 @@
 #include "ILiveLinkClient.h"
 #include "Logging/StructuredLog.h"
 
-#define LOCTEXT_NAMESPACE "MetaHumanCharacterEditor"
+#define LOCTEXT_NAMESPACE "SMetaHumanCharacterEditorPreviewSettingsView"
 
 void SMetaHumanCharacterEditorPreviewSettingsView::Construct(const FArguments& InArgs)
 {
 	PreviewSceneDescription = InArgs._SettingsObject;
+
+	check(PreviewSceneDescription.Get());
 
 	// Create an options property view
 	FPropertyEditorModule& EditModule = FModuleManager::Get().GetModuleChecked<FPropertyEditorModule>("PropertyEditor");
@@ -32,11 +34,8 @@ void SMetaHumanCharacterEditorPreviewSettingsView::Construct(const FArguments& I
 
 	SettingsDetailsView = EditModule.CreateDetailView(DetailsViewArgs);
 
-	check(PreviewSceneDescription);
-
 	SettingsDetailsView->SetObject(PreviewSceneDescription.Get());
 	
-
 	ChildSlot
 		[
 			SNew(SVerticalBox)
@@ -50,19 +49,6 @@ void SMetaHumanCharacterEditorPreviewSettingsView::Construct(const FArguments& I
 				]
 			]
 		];
-}
-
-void SMetaHumanCharacterEditorPreviewSettingsView::AddReferencedObjects(FReferenceCollector& Collector)
-{
-	if(PreviewSceneDescription != nullptr)
-	{
-		Collector.AddReferencedObject(PreviewSceneDescription);
-	}
-}
-
-FString SMetaHumanCharacterEditorPreviewSettingsView::GetReferencerName() const
-{
-	return FString("SMetaHumanCharacterEditorPreviewSettingsView");
 }
 
 // UMetaHumanCharacterEditorPreviewSceneDescription
@@ -219,6 +205,24 @@ void UMetaHumanCharacterEditorPreviewSceneDescription::SceneDescriptionPropertyC
 	}
 }
 
+void UMetaHumanCharacterEditorPreviewSceneDescription::RefreshAnimationData()
+{
+	SetAnimationController(AnimationController);
+
+	if(AnimationController == EMetaHumanCharacterAnimationController::AnimSequence)
+	{
+		UAnimSequence* FaceAnim = FaceAnimationType == EMetaHumanAnimationType::SpecificAnimation ? FaceSpecificAnimation.Get() : GetTemplateAnimation(true, FaceTemplateAnimation);
+		UAnimSequence* BodyAnim = BodyAnimationType == EMetaHumanAnimationType::SpecificAnimation ? BodySpecificAnimation.Get() : GetTemplateAnimation(false, BodyTemplateAnimation);
+
+		OnAnimationChanged.ExecuteIfBound(FaceAnim, BodyAnim);
+		OnPlayRateChanged.ExecuteIfBound(PlayRate);
+	}
+	else if(AnimationController == EMetaHumanCharacterAnimationController::LiveLink)
+	{
+		OnLiveLinkSubjectChanged.ExecuteIfBound(LiveLinkSubjectName);
+	}
+}
+
 void UMetaHumanCharacterEditorPreviewSceneDescription::PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent)
 {
 	Super::PostEditChangeProperty(PropertyChangedEvent);
@@ -260,21 +264,23 @@ void UMetaHumanCharacterEditorPreviewSceneDescription::AddTemplateAnimationsFrom
 	}
 }
 
-void UMetaHumanCharacterEditorPreviewSceneDescription::OnRiggingStateChanged(TNotNull<const UMetaHumanCharacter*> Character, EMetaHumanCharacterRigState State)
+void UMetaHumanCharacterEditorPreviewSceneDescription::OnRiggingStateChanged(TNotNull<UMetaHumanCharacter*> Character)
 {
-	UMetaHumanCharacterEditorSubsystem* MetaHumanCharacterSubsystem = UMetaHumanCharacterEditorSubsystem::Get();
-	if (MetaHumanCharacterSubsystem)
+	const EMetaHumanCharacterRigState State = UMetaHumanCharacterEditorSubsystem::Get()->GetRiggingState(Character);
+
+	if (State == EMetaHumanCharacterRigState::Rigged)
 	{
-		if (State == EMetaHumanCharacterRigState::Rigged)
+		bAnimationControllerEnabled = true;
+		if(AnimationController == EMetaHumanCharacterAnimationController::None)
 		{
-			bAnimationControllerEnabled = true;
 			SetAnimationController(EMetaHumanCharacterAnimationController::AnimSequence);
 		}
-		else if (State == EMetaHumanCharacterRigState::Unrigged)
-		{
-			SetAnimationController(EMetaHumanCharacterAnimationController::None);
-			bAnimationControllerEnabled = false;
-		}
+		RefreshAnimationData();
+	}
+	else if (State == EMetaHumanCharacterRigState::Unrigged)
+	{
+		SetAnimationController(EMetaHumanCharacterAnimationController::None);
+		bAnimationControllerEnabled = false;
 	}
 }
 

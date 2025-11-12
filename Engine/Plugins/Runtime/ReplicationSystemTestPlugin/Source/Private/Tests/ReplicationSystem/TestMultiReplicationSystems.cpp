@@ -1,6 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "Tests/ReplicationSystem/MultiReplicationSystemsTestFixture.h"
+#include "Iris/ReplicationSystem/ReplicationSystem.h"
 #include "Net/Core/NetHandle/NetHandleManager.h"
 #include "Containers/StaticArray.h"
 
@@ -25,6 +26,97 @@ UE_NET_TEST_FIXTURE(FMultiReplicationSystemsTestFixture, CanCreateMultipleReplic
 	}
 
 	UE_NET_ASSERT_EQ(ValidReplicationSystemCount, ExpectedReplicationSystemCount);
+}
+
+UE_NET_TEST_FIXTURE(FMultiReplicationSystemsTestFixture, CanCreateMaxReplicationSystemCount)
+{
+	// Use a lower max object count for this test to keep memory usage under control
+	FReplicationSystemTestNode::FReplicationSystemParamsOverride ParamsOverride;
+	ParamsOverride.MaxReplicatedObjectCount = 1024;
+	ParamsOverride.InitialNetObjectListCount = 1024;
+
+	CreateServers(FNetRefHandle::MaxReplicationSystemCount, &ParamsOverride);
+
+	TArrayView<FReplicationSystemTestServer*> ServersView = GetAllServers();
+	UE_NET_ASSERT_EQ(unsigned(ServersView.Num()), unsigned(FNetRefHandle::MaxReplicationSystemCount));
+
+	const unsigned ExpectedReplicationSystemCount = FNetRefHandle::MaxReplicationSystemCount;
+	unsigned ValidReplicationSystemCount = 0U;
+	for (FReplicationSystemTestServer* Server : ServersView)
+	{
+		if (UReplicationSystem* ReplicationSystem = Server->GetReplicationSystem())
+		{
+			++ValidReplicationSystemCount;
+		}
+	}
+
+	UE_NET_ASSERT_EQ(ValidReplicationSystemCount, ExpectedReplicationSystemCount);
+}
+
+UE_NET_TEST_FIXTURE(FMultiReplicationSystemsTestFixture, ReplicationSystemIdsAreStable)
+{
+	constexpr uint32 InitialNumServers = 5;
+	TStaticArray<FReplicationSystemTestServer*, InitialNumServers> TestServers;
+	
+	for (uint32 i = 0; i < InitialNumServers; ++i)
+	{
+		TestServers[i] = CreateServer();
+		UE_NET_ASSERT_NE(TestServers[i]->GetReplicationSystem(), nullptr);
+	}
+
+	TArrayView<UReplicationSystem*> ReplicationSystemsView = FReplicationSystemFactory::GetAllReplicationSystems();
+	UE_NET_ASSERT_EQ(unsigned(ReplicationSystemsView.Num()), unsigned(InitialNumServers));
+
+	// Destroy some replication systems in the middle of the array
+	DestroyServer(TestServers[1]);
+	TestServers[1] = nullptr;
+
+	DestroyServer(TestServers[3]);
+	TestServers[3] = nullptr;
+
+	// Remaining replication systems should maintain their IDs
+	UReplicationSystem* System0 = UE::Net::GetReplicationSystem(TestServers[0]->GetReplicationSystem()->GetId());
+	UE_NET_ASSERT_EQ(System0, TestServers[0]->GetReplicationSystem());
+
+	UReplicationSystem* System2 = UE::Net::GetReplicationSystem(TestServers[2]->GetReplicationSystem()->GetId());
+	UE_NET_ASSERT_EQ(System2, TestServers[2]->GetReplicationSystem());
+
+	UReplicationSystem* System4 = UE::Net::GetReplicationSystem(TestServers[4]->GetReplicationSystem()->GetId());
+	UE_NET_ASSERT_EQ(System4, TestServers[4]->GetReplicationSystem());
+}
+
+UE_NET_TEST_FIXTURE(FMultiReplicationSystemsTestFixture, ReplicationSystemArrayMaintainsMinimumSize)
+{
+	constexpr uint32 InitialNumServers = 5;
+	TStaticArray<FReplicationSystemTestServer*, InitialNumServers> TestServers;
+
+	for (uint32 i = 0; i < InitialNumServers; ++i)
+	{
+		TestServers[i] = CreateServer();
+		UE_NET_ASSERT_NE(TestServers[i]->GetReplicationSystem(), nullptr);
+	}
+
+	TArrayView<UReplicationSystem*> ReplicationSystemsView = FReplicationSystemFactory::GetAllReplicationSystems();
+	UE_NET_ASSERT_EQ(unsigned(ReplicationSystemsView.Num()), unsigned(InitialNumServers));
+
+	// Destroy some replication systems in the middle of the array
+	DestroyServer(TestServers[2]);
+	TestServers[2] = nullptr;
+
+	DestroyServer(TestServers[3]);
+	TestServers[3] = nullptr;
+
+	// View should still be the same size because the last ReplicationSystem still exists
+	TArrayView<UReplicationSystem*> ReplicationSystemsView2 = FReplicationSystemFactory::GetAllReplicationSystems();
+	UE_NET_ASSERT_EQ(unsigned(ReplicationSystemsView2.Num()), unsigned(InitialNumServers));
+
+	// Destroy the last replication system, leaving the only valid ones at indices 0 and 1
+	DestroyServer(TestServers[4]);
+	TestServers[4] = nullptr;
+
+	// View should shrink as all the null entries at the end are removed
+	TArrayView<UReplicationSystem*> ReplicationSystemsView3 = FReplicationSystemFactory::GetAllReplicationSystems();
+	UE_NET_ASSERT_EQ(unsigned(ReplicationSystemsView3.Num()), unsigned(2U));
 }
 
 UE_NET_TEST_FIXTURE(FMultiReplicationSystemsTestFixture, CanReplicateObjectOnMultipleReplicationSystems)
@@ -624,7 +716,7 @@ UE_NET_TEST_FIXTURE(FMultiReplicationSystemsTestFixture, GlobalDirtyTrackerInsid
 
 	auto PreUpdateObjectForServer = [&](int32 ServerIndex)
 		{
-			return [&ServerObjects, ServerIndex](TArrayView<UObject*> Instances, const UReplicationBridge* Bridge)
+			return [&ServerObjects, ServerIndex](TArrayView<UObject*> Instances, const UObjectReplicationBridge* Bridge)
 				{
 					for (UObject* InObject : Instances)
 					{
@@ -654,7 +746,7 @@ UE_NET_TEST_FIXTURE(FMultiReplicationSystemsTestFixture, GlobalDirtyTrackerInsid
 	}
 
 	// Now use the other server/repsystem to mark dirty
-	AllServers[0]->GetReplicationBridge()->SetExternalPreUpdateFunctor([](TArrayView<UObject*> Instances, const UReplicationBridge* Bridge) {});
+	AllServers[0]->GetReplicationBridge()->SetExternalPreUpdateFunctor([](TArrayView<UObject*> Instances, const UObjectReplicationBridge* Bridge) {});
 	AllServers[1]->GetReplicationBridge()->SetExternalPreUpdateFunctor(PreUpdateObjectForServer(1));
 
 	// Send and deliver packet
@@ -710,7 +802,7 @@ UE_NET_TEST_FIXTURE(FMultiReplicationSystemsTestFixture, GlobalDirtyTrackerInsid
 
 	auto PreUpdateObjectForServer = [&](int32 ServerIndex)
 		{
-			return [&ServerObjects, ServerIndex](TArrayView<UObject*> Instances, const UReplicationBridge* Bridge)
+			return [&ServerObjects, ServerIndex](TArrayView<UObject*> Instances, const UObjectReplicationBridge* Bridge)
 				{
 					// Dirty the object in the global dirty tracker
 					ServerObjects[ServerIndex]->ObjectReferenceComponents[0]->ModifyIntA();
@@ -734,7 +826,7 @@ UE_NET_TEST_FIXTURE(FMultiReplicationSystemsTestFixture, GlobalDirtyTrackerInsid
 	}
 
 	// This time on server 1's PreUpdate, mark server 0's object dirty.
-	AllServers[0]->GetReplicationBridge()->SetExternalPreUpdateFunctor([](TArrayView<UObject*> Instances, const UReplicationBridge* Bridge) {});
+	AllServers[0]->GetReplicationBridge()->SetExternalPreUpdateFunctor([](TArrayView<UObject*> Instances, const UObjectReplicationBridge* Bridge) {});
 	AllServers[1]->GetReplicationBridge()->SetExternalPreUpdateFunctor(PreUpdateObjectForServer(0));
 
 	// Send and deliver packet
@@ -751,8 +843,8 @@ UE_NET_TEST_FIXTURE(FMultiReplicationSystemsTestFixture, GlobalDirtyTrackerInsid
 	UE_NET_ASSERT_EQ(ClientObject1->ObjectReferenceComponents[0]->IntA, ServerObjects[1]->ObjectReferenceComponents[0]->IntA);
 
 	// Clear the PreUpdate functors
-	AllServers[0]->GetReplicationBridge()->SetExternalPreUpdateFunctor([](TArrayView<UObject*> Instances, const UReplicationBridge* Bridge) {});
-	AllServers[1]->GetReplicationBridge()->SetExternalPreUpdateFunctor([](TArrayView<UObject*> Instances, const UReplicationBridge* Bridge) {});
+	AllServers[0]->GetReplicationBridge()->SetExternalPreUpdateFunctor([](TArrayView<UObject*> Instances, const UObjectReplicationBridge* Bridge) {});
+	AllServers[1]->GetReplicationBridge()->SetExternalPreUpdateFunctor([](TArrayView<UObject*> Instances, const UObjectReplicationBridge* Bridge) {});
 
 	// Send and deliver packet. This should update client 0 to have the latest server value.
 	FullSendAndDeliverUpdateTwoPass();
@@ -776,8 +868,8 @@ UE_NET_TEST_FIXTURE(FMultiReplicationSystemsTestFixture, GlobalDirtyTrackerInsid
 	UE_NET_ASSERT_EQ(ClientObject1->ObjectReferenceComponents[0]->IntA, ServerObjects[1]->ObjectReferenceComponents[0]->IntA);
 
 	// Clear the PreUpdate functors
-	AllServers[0]->GetReplicationBridge()->SetExternalPreUpdateFunctor([](TArrayView<UObject*> Instances, const UReplicationBridge* Bridge) {});
-	AllServers[1]->GetReplicationBridge()->SetExternalPreUpdateFunctor([](TArrayView<UObject*> Instances, const UReplicationBridge* Bridge) {});
+	AllServers[0]->GetReplicationBridge()->SetExternalPreUpdateFunctor([](TArrayView<UObject*> Instances, const UObjectReplicationBridge* Bridge) {});
+	AllServers[1]->GetReplicationBridge()->SetExternalPreUpdateFunctor([](TArrayView<UObject*> Instances, const UObjectReplicationBridge* Bridge) {});
 
 	// Send and deliver packet. This should update client 0 to have the latest server value.
 	FullSendAndDeliverUpdateTwoPass();
@@ -900,7 +992,7 @@ UE_NET_TEST_FIXTURE(FMultiReplicationSystemsTestFixture, GlobalDirtyTrackerInsid
 		}
 	}
 
-	auto PreUpdateObject = [&](TArrayView<UObject*> Instances, const UReplicationBridge* Bridge)
+	auto PreUpdateObject = [&](TArrayView<UObject*> Instances, const UObjectReplicationBridge* Bridge)
 		{
 			for (UObject* InObject : Instances)
 			{
@@ -929,7 +1021,7 @@ UE_NET_TEST_FIXTURE(FMultiReplicationSystemsTestFixture, GlobalDirtyTrackerInsid
 
 
 	// Now use the other server/repsystem to mark dirty
-	AllServers[0]->GetReplicationBridge()->SetExternalPreUpdateFunctor([](TArrayView<UObject*> Instances, const UReplicationBridge* Bridge) {});
+	AllServers[0]->GetReplicationBridge()->SetExternalPreUpdateFunctor([](TArrayView<UObject*> Instances, const UObjectReplicationBridge* Bridge) {});
 	AllServers[1]->GetReplicationBridge()->SetExternalPreUpdateFunctor(PreUpdateObject);
 
 	// Send and deliver packet
@@ -942,8 +1034,8 @@ UE_NET_TEST_FIXTURE(FMultiReplicationSystemsTestFixture, GlobalDirtyTrackerInsid
 	UE_NET_ASSERT_EQ(ClientObject1->ObjectReferenceComponents[0]->IntA, ServerObject->ObjectReferenceComponents[0]->IntA);
 
 	// Clear the PreUpdate functors
-	AllServers[0]->GetReplicationBridge()->SetExternalPreUpdateFunctor([](TArrayView<UObject*> Instances, const UReplicationBridge* Bridge) {});
-	AllServers[1]->GetReplicationBridge()->SetExternalPreUpdateFunctor([](TArrayView<UObject*> Instances, const UReplicationBridge* Bridge) {});
+	AllServers[0]->GetReplicationBridge()->SetExternalPreUpdateFunctor([](TArrayView<UObject*> Instances, const UObjectReplicationBridge* Bridge) {});
+	AllServers[1]->GetReplicationBridge()->SetExternalPreUpdateFunctor([](TArrayView<UObject*> Instances, const UObjectReplicationBridge* Bridge) {});
 
 	// Send and deliver packet. This should update client 0 to have the server value.
 	FullSendAndDeliverUpdateTwoPass();
@@ -968,8 +1060,8 @@ UE_NET_TEST_FIXTURE(FMultiReplicationSystemsTestFixture, GlobalDirtyTrackerInsid
 	UE_NET_ASSERT_EQ(ClientObject1->ObjectReferenceComponents[0]->IntA, ServerObject->ObjectReferenceComponents[0]->IntA);
 
 	// Clear the PreUpdate functors
-	AllServers[0]->GetReplicationBridge()->SetExternalPreUpdateFunctor([](TArrayView<UObject*> Instances, const UReplicationBridge* Bridge) {});
-	AllServers[1]->GetReplicationBridge()->SetExternalPreUpdateFunctor([](TArrayView<UObject*> Instances, const UReplicationBridge* Bridge) {});
+	AllServers[0]->GetReplicationBridge()->SetExternalPreUpdateFunctor([](TArrayView<UObject*> Instances, const UObjectReplicationBridge* Bridge) {});
+	AllServers[1]->GetReplicationBridge()->SetExternalPreUpdateFunctor([](TArrayView<UObject*> Instances, const UObjectReplicationBridge* Bridge) {});
 
 	// Send and deliver packet. This should update client 0 to have the latest server value.
 	FullSendAndDeliverUpdateTwoPass();

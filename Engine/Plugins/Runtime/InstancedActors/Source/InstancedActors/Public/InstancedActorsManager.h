@@ -259,10 +259,10 @@ protected:
 	// mz@todo a temp glue to be removed once InstancedActors get moved out of original project for good. It's virtual and I don't like it.
 	virtual void RequestActorSave(AActor* Actor) {}
 
+	virtual void OnInitializeModifyAndSpawnEntities() {}
+
 	//~ Begin AActor Overrides
-#if UE_WITH_IRIS
-	UE_API virtual void BeginReplication() override;
-#endif
+	UE_API virtual void OnReplicationStartedForIris(const FOnReplicationStartedParams&) override;
 	UE_API virtual void BeginPlay() override;
 	UE_API virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 	UE_API virtual bool IsHLODRelevant() const override;
@@ -292,7 +292,7 @@ protected:
 	UE_API void SerializeInstancePersistenceData(FStructuredArchive::FRecord Record, UInstancedActorsData* InstanceData, int64 TimeDelta) const;
 
 	/** Despawns all entities spawned by individual UInstancedActorsData instances. */
-	UE_API virtual void DespawnAllEntities();
+	UE_API virtual void DespawnAllEntities(bool bIsSwitchingSubsystems = false);
 
 	/** Attempts to run any 'pending' modifiers in ModifierVolumes where are appropriate to run given HasSpawnedEntities
 	 * Called in BeginPlay prior to, and then again after SpawnEntities. Also called in AddModifierVolume.
@@ -425,43 +425,43 @@ private:
 //-----------------------------------------------------------------------------
 // inlines
 //-----------------------------------------------------------------------------
-FORCEINLINE FInstancedActorsManagerHandle AInstancedActorsManager::GetManagerHandle() const
+inline FInstancedActorsManagerHandle AInstancedActorsManager::GetManagerHandle() const
 { 
 	return ManagerHandle; 
 }
 
-FORCEINLINE FBox AInstancedActorsManager::GetInstanceBounds() const
+inline FBox AInstancedActorsManager::GetInstanceBounds() const
 { 
 	return InstanceBounds; 
 }
 
-FORCEINLINE bool AInstancedActorsManager::HasSpawnedEntities() const
+inline bool AInstancedActorsManager::HasSpawnedEntities() const
 { 
 	return bHasSpawnedEntities; 
 }
 
-FORCEINLINE TConstArrayView<TObjectPtr<UInstancedActorsData>> AInstancedActorsManager::GetAllInstanceData() const
+inline TConstArrayView<TObjectPtr<UInstancedActorsData>> AInstancedActorsManager::GetAllInstanceData() const
 { 
 	return PerActorClassInstanceData; 
 }
 
-FORCEINLINE TSharedPtr<FMassEntityManager> AInstancedActorsManager::GetMassEntityManager() const 
+inline TSharedPtr<FMassEntityManager> AInstancedActorsManager::GetMassEntityManager() const 
 { 
 	return MassEntityManager; 
 }
 
-FORCEINLINE FMassEntityManager& AInstancedActorsManager::GetMassEntityManagerChecked() const
+inline FMassEntityManager& AInstancedActorsManager::GetMassEntityManagerChecked() const
 {
 	check(MassEntityManager.IsValid());
 	return *MassEntityManager;
 }
 
-FORCEINLINE UInstancedActorsSubsystem* AInstancedActorsManager::GetInstancedActorSubsystem() const 
+inline UInstancedActorsSubsystem* AInstancedActorsManager::GetInstancedActorSubsystem() const 
 { 
 	return InstancedActorSubsystem; 
 }
 
-FORCEINLINE UInstancedActorsSubsystem& AInstancedActorsManager::GetInstancedActorSubsystemChecked() const
+inline UInstancedActorsSubsystem& AInstancedActorsManager::GetInstancedActorSubsystemChecked() const
 {
 	check(InstancedActorSubsystem);
 	return *InstancedActorSubsystem;

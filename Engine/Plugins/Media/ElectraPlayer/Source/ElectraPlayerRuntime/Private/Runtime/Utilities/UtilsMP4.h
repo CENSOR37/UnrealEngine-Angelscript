@@ -5,7 +5,7 @@
 #include <CoreMinimal.h>
 #include <Misc/Variant.h>
 #include "HTTP/HTTPManager.h"
-#include "Utils/MPEG/ElectraUtilsMP4.h"
+#include "Utilities/UtilitiesMP4.h"
 #include "MediaStreamMetadata.h"
 
 namespace Electra
@@ -14,12 +14,6 @@ namespace Electra
 class UtilsMP4
 {
 public:
-	static constexpr uint32 Make4CC(const uint8 A, const uint8 B, const uint8 C, const uint8 D)
-	{
-		return (static_cast<uint32>(A) << 24) | (static_cast<uint32>(B) << 16) | (static_cast<uint32>(C) << 8) | static_cast<uint32>(D);
-	}
-
-
 	/**
 	 * This class parses metadata embedded in an mp4 / ISO14496-12 file.
 	 * Presently only the structure as used and defined by Apple iTunes is supported.
@@ -102,7 +96,7 @@ public:
 		FMP4RootBoxLocator() = default;
 		~FMP4RootBoxLocator();
 		DECLARE_DELEGATE_RetVal(bool, FCancellationCheckDelegate);
-		bool LocateRootBoxes(TArray<FBoxInfo>& OutBoxInfos, const TSharedPtrTS<IElectraHttpManager>& InHTTPManager, const FString& InURL, const TArray<uint32>& InFirstBoxes, const TArray<uint32>& InStopAfterBoxes, const TArray<uint32>& InReadDataOfBoxes, FCancellationCheckDelegate InCheckCancellationDelegate);
+		bool LocateRootBoxes(TArray<FBoxInfo>& OutBoxInfos, const TSharedPtrTS<IElectraHttpManager>& InHTTPManager, const FString& InURL, const TArray<HTTP::FHTTPHeader>& InRequestHeaders, const TArray<uint32>& InFirstBoxes, const TArray<uint32>& InStopAfterBoxes, const TArray<uint32>& InReadDataOfBoxes, FCancellationCheckDelegate InCheckCancellationDelegate);
 
 		int64 GetFileSize() const
 		{ return FileSize; }
@@ -122,10 +116,10 @@ public:
 
 	class FMP4ChunkLoader
 	{
-	public:		
+	public:
 		FMP4ChunkLoader() = default;
 		~FMP4ChunkLoader() = default;
-		
+
 		DECLARE_DELEGATE_RetVal(bool, FCancellationCheckDelegate);
 		TSharedPtrTS<FWaitableBuffer> LoadChunk(const int64 InOffset, const int64 InSize, const TSharedPtrTS<IElectraHttpManager>& InHTTPManager, const TSharedPtrTS<IHTTPResponseCache>& InHttpResponseCache, const FString& InURL, FCancellationCheckDelegate InCheckCancellationDelegate);
 

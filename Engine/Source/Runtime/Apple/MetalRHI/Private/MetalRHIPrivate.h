@@ -43,6 +43,7 @@ const uint32 MetalBufferBytesSize = BufferOffsetAlignment * 32;
 
 
 #define METAL_USE_METAL_SHADER_CONVERTER PLATFORM_SUPPORTS_BINDLESS_RENDERING
+#define METAL_RHI_RAYTRACING (METAL_USE_METAL_SHADER_CONVERTER)
 
 // Metal Shader Converter
 #if METAL_USE_METAL_SHADER_CONVERTER
@@ -146,8 +147,7 @@ extern bool GMetalCommandBufferDebuggingEnabled;
 
 FORCEINLINE bool IsMetalBindlessEnabled()
 {
-	return GRHIBindlessSupport != ERHIBindlessSupport::Unsupported &&
-			GMaxRHIFeatureLevel >= ERHIFeatureLevel::SM6;
+	return GRHIGlobals.bSupportsBindless;
 }
 
 // Access the underlying surface object from any kind of texture

@@ -10,6 +10,8 @@
 #include "Algo/Transform.h"
 #include "RenderGraphBuilder.h"
 #include "TextureResource.h"
+#include "ShaderCore.h"
+#include "ShaderCompilerCore.h"
 
 #if WITH_EDITOR
 #include "Algo/AllOf.h"
@@ -34,6 +36,12 @@ extern const size_t ChannelOffsets[4];
 extern UNREALED_API UEditorEngine* GEditor;
 #endif // WITH_EDITOR
 
+static TAutoConsoleVariable<bool> CVarLandscapeDebugShaders(
+	TEXT("landscape.DebugShaders"),
+	false,
+	TEXT("De-optimizes landscape shaders for easier debugging (use in conjunction with r.Shaders.Symbols=1 to dump shader symbols)"));
+
+
 namespace UE::Landscape
 {
 
@@ -43,6 +51,16 @@ bool DoesPlatformSupportEditLayers(EShaderPlatform InShaderPlatform)
 	return IsFeatureLevelSupported(InShaderPlatform, ERHIFeatureLevel::SM5)
 		&& !IsConsolePlatform(InShaderPlatform)
 		&& !IsMobilePlatform(InShaderPlatform);
+}
+
+void ModifyShaderCompilerEnvironmentForDebug(FShaderCompilerEnvironment& OutEnvironment)
+{
+#if !UE_BUILD_SHIPPING 
+	if (CVarLandscapeDebugShaders.GetValueOnAnyThread())
+	{
+		OutEnvironment.CompilerFlags.Add(CFLAG_Debug);
+	}
+#endif // !UE_BUILD_SHIPPING 
 }
 
 ELandscapeToolTargetTypeFlags GetLandscapeToolTargetTypeAsFlags(ELandscapeToolTargetType InTargetType)
@@ -281,8 +299,8 @@ ULandscapeLayerInfoObject* CreateTargetLayerInfo(const FName& InLayerName, const
 	}
 
 	check(LayerInfo != nullptr);
-	LayerInfo->LayerName = InLayerName;
-	LayerInfo->LayerUsageDebugColor = LayerInfo->GenerateLayerUsageDebugColor();
+	LayerInfo->SetLayerName(InLayerName, /*bInModify =*/false);
+	LayerInfo->SetLayerUsageDebugColor(LayerInfo->GenerateLayerUsageDebugColor(), /*bInModify =*/false, /*InChangeType =*/ EPropertyChangeType::ValueSet);
 
 	// Notify the asset registry
 	FAssetRegistryModule::AssetCreated(LayerInfo);
@@ -527,7 +545,7 @@ ULandscapeMaterialInstanceConstant* CreateLandscapeLayerThumbnailMIC(FMaterialUp
 	MaterialInstance->GetStaticParameterValues(StaticParameters);
 
 	// Customize that material instance to only enable our terrain layer's weightmap : 
-	StaticParameters.EditorOnly.TerrainLayerWeightParameters.Add(FStaticTerrainLayerWeightParameter(LayerName, /*InWeightmapIndex = */0, /*bInWeightBasedBlend = */false));
+	StaticParameters.EditorOnly.TerrainLayerWeightParameters.Add(FStaticTerrainLayerWeightParameter(LayerName, /*InWeightmapIndex = */0));
 
 	MaterialInstance->UpdateStaticPermutation(StaticParameters, &MaterialUpdateContext);
 
@@ -572,5 +590,27 @@ bool DeleteActors(const TArray<AActor*>& InActorsToDelete, UWorld* InWorld, bool
 }
 
 #endif // WITH_EDITOR
+
+bool LandscapeProxySortPredicate(const TWeakObjectPtr<ALandscapeProxy> APtr, const TWeakObjectPtr<ALandscapeProxy> BPtr)
+{
+	ALandscapeProxy* A = APtr.Get();
+	ALandscapeProxy* B = BPtr.Get();
+
+	// sort nulls, assuming null < !null
+	if (!A || !B)
+	{
+		return !!B;
+	}
+
+	FIntPoint SectionBaseA = A->GetSectionBase();
+	FIntPoint SectionBaseB = B->GetSectionBase();
+
+	if (SectionBaseA.X != SectionBaseB.X)
+	{
+		return SectionBaseA.X < SectionBaseB.X;
+	}
+
+	return SectionBaseA.Y < SectionBaseB.Y;
+}
 
 } // end namespace UE::Landscape

@@ -18,6 +18,7 @@ FTcpClientHandler::~FTcpClientHandler()
     }
 }
 
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 TProtocolResult<void> FTcpClientHandler::SendMessage(const TArray<uint8>& InData)
 {
     if (!Socket)
@@ -249,4 +250,4 @@ TProtocolResult<void> FTcpConnectionWriter::SendMessage(const TArray<uint8>& InP
 {
     return Client.SendMessage(InPayload);
 }
-
+PRAGMA_ENABLE_DEPRECATION_WARNINGS

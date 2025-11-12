@@ -476,23 +476,15 @@ LUMEN_HARDWARE_RAY_TRACING_ENTRY(LumenVisualizeHardwareRayTracing)
 {
 	uint ThreadIndex = DispatchThreadIndex.x;
 	uint GroupIndex = DispatchThreadIndex.y;
+	uint RayIndex = GroupIndex * THREADGROUP_SIZE_1D + ThreadIndex;
 
-	uint DispatchedThreads = ThreadCount * GroupCount;
-	uint IterationCount = (RayAllocator[0] + DispatchedThreads - 1) / DispatchedThreads;
-	for (uint Iteration = 0; Iteration < IterationCount; ++Iteration)
+	if (RayIndex < RayAllocator[0])
 	{
-		uint IterationIndex = Iteration * DispatchedThreads + GroupIndex * ThreadCount + ThreadIndex;
-		if (IterationIndex >= RayAllocator[0])
-		{
-			return;
-		}
-
-		uint RayIndex = IterationIndex;
 		FRayData RayData = UnpackRayData(RayDataPacked[RayIndex]);
 		uint2 TraceCoord = RayData.TraceCoord;
 		uint2 OutputScreenCoord = TraceCoord + OutputViewOffset;
 		float2 ViewportUV = (TraceCoord + 0.5f) / OutputViewSize;
-		float2 BufferUV = ViewportUV * View.ViewSizeAndInvSize.xy * View.BufferSizeAndInvSize.zw;
+		float2 BufferUV = (ViewportUV * View.ViewRectMinAndSize.zw + View.ViewRectMinAndSize.xy) * View.BufferSizeAndInvSize.zw;
 
 		// We are rendering after TAAU, remove jitter
 		BufferUV += View.TemporalAAJitter.xy * View.ScreenPositionScaleBias.xy;

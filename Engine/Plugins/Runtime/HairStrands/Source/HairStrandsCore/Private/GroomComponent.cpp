@@ -367,7 +367,7 @@ enum class EHairMaterialCompatibility : uint8
 	Invalid_IsNull
 };
 
-static EHairMaterialCompatibility IsHairMaterialCompatible(UMaterialInterface* MaterialInterface, ERHIFeatureLevel::Type FeatureLevel, EHairGeometryType GeometryType)
+static EHairMaterialCompatibility IsHairMaterialCompatible(UMaterialInterface* MaterialInterface, EShaderPlatform InShaderPlatform, EHairGeometryType GeometryType)
 {
 	// Hair material and opaque material are enforced for strands material as the strands system is tailored for this type of shading
 	// (custom packing of material attributes). However this is not needed/required for cards/meshes, when the relaxation for these type
@@ -378,7 +378,7 @@ static EHairMaterialCompatibility IsHairMaterialCompatible(UMaterialInterface* M
 		{
 			return EHairMaterialCompatibility::Valid;
 		}
-		const FMaterialRelevance Relevance = MaterialInterface->GetRelevance_Concurrent(FeatureLevel);
+		const FMaterialRelevance Relevance = MaterialInterface->GetRelevance_Concurrent(InShaderPlatform);
 		const bool bIsRelevanceInitialized = Relevance.Raw != 0;
 		if (bIsRelevanceInitialized && !Relevance.bHairStrands)
 		{
@@ -449,7 +449,7 @@ public:
 
 	FHairStrandsSceneProxy(UGroomComponent* Component)
 		: FPrimitiveSceneProxy(Component)
-		, MaterialRelevance(Component->GetMaterialRelevance(GetScene().GetFeatureLevel()))
+		, MaterialRelevance(Component->GetMaterialRelevance(GetScene().GetShaderPlatform()))
 	{
 		// Forcing primitive uniform as we don't support robustly GPU scene data
 		bVFRequiresPrimitiveUniformBuffer = true;
@@ -670,7 +670,17 @@ public:
 		if (!IsHairRayTracingEnabled() || HairGroupInstances.Num() == 0)
 			return;
 
-		const EShaderPlatform Platform = Collector.GetReferenceView()->GetShaderPlatform();
+		TConstArrayView<const FSceneView*> Views = Collector.GetViews();
+		const uint32 VisibilityMap = Collector.GetVisibilityMap();
+
+		// RT geometry will be generated based on first active view and then reused for all other views
+		// TODO: Expose a way for developers to control whether to reuse RT geometry or create one per-view
+		const int32 FirstActiveViewIndex = FMath::CountTrailingZeros(VisibilityMap);
+		checkf(Views.IsValidIndex(FirstActiveViewIndex), TEXT("There should be at least one active view when calling GetDynamicRayTracingInstances(...)."));
+
+		const FSceneView* FirstActiveView = Views[FirstActiveViewIndex];
+
+		const EShaderPlatform Platform = FirstActiveView->GetShaderPlatform();
 		if (!IsHairStrandsEnabled(EHairStrandsShaderType::Strands, Platform) &&
 			!IsHairStrandsEnabled(EHairStrandsShaderType::Cards, Platform) &&
 			!IsHairStrandsEnabled(EHairStrandsShaderType::Meshes, Platform))
@@ -678,8 +688,8 @@ public:
 			return;
 		}
 
-		const bool bWireframe = AllowDebugViewmodes() && Collector.GetReferenceView()->Family->EngineShowFlags.Wireframe;
-		const EHairViewRayTracingMask ViewRayTracingMask = Collector.GetReferenceView()->Family->EngineShowFlags.PathTracing ? EHairViewRayTracingMask::PathTracing : EHairViewRayTracingMask::RayTracing;
+		const bool bWireframe = AllowDebugViewmodes() && FirstActiveView->Family->EngineShowFlags.Wireframe;
+		const EHairViewRayTracingMask ViewRayTracingMask = FirstActiveView->Family->EngineShowFlags.PathTracing ? EHairViewRayTracingMask::PathTracing : EHairViewRayTracingMask::RayTracing;
 		if (bWireframe)
 			return;
 
@@ -730,7 +740,7 @@ public:
 					check(Segment.VertexBuffer.IsValid());
 				}
 				// ViewFamily.EngineShowFlags.PathTracing
-				if (FMeshBatch* MeshBatch = CreateMeshBatch(Collector.GetReferenceView(), *Collector.GetReferenceView()->Family, Collector, EHairMeshBatchType::Raytracing, Instance, GroupIt, nullptr))
+				if (FMeshBatch* MeshBatch = CreateMeshBatch(*FirstActiveView->Family, Collector, EHairMeshBatchType::Raytracing, Instance, GroupIt, nullptr))
 				{
 					FRayTracingInstance RayTracingInstance;
 					RayTracingInstance.Geometry = &RTGeometry->RayTracingGeometry;
@@ -738,14 +748,23 @@ public:
 					RayTracingInstance.InstanceTransforms.Add(OverrideLocalToWorld);
 					RayTracingInstance.bThinGeometry = bIsHairStrands;
 
-					Collector.AddRayTracingInstance(MoveTemp(RayTracingInstance));
-					if (RTGeometry->PositionBuffer.Buffer)
+					for (int32 ViewIndex = 0; ViewIndex < Views.Num(); ViewIndex++)
 					{
-						Collector.AddRDGPooledBuffer(RTGeometry->PositionBuffer.Buffer);
-					}
-					if (RTGeometry->IndexBuffer.Buffer)
-					{
-						Collector.AddRDGPooledBuffer(RTGeometry->IndexBuffer.Buffer);
+						if ((VisibilityMap & (1 << ViewIndex)) == 0)
+						{
+							continue;
+						}
+
+						Collector.AddRayTracingInstance(ViewIndex, RayTracingInstance);
+
+						if (RTGeometry->PositionBuffer.Buffer)
+						{
+							Collector.AddRDGPooledBuffer(ViewIndex, RTGeometry->PositionBuffer.Buffer);
+						}
+						if (RTGeometry->IndexBuffer.Buffer)
+						{
+							Collector.AddRDGPooledBuffer(ViewIndex, RTGeometry->IndexBuffer.Buffer);
+						}
 					}
 				}
 			}
@@ -872,7 +891,7 @@ public:
 						Debug_MaterialProxy = DebugMaterial;
 					}
 
-					if (FMeshBatch* MeshBatch = CreateMeshBatch(View, ViewFamily, Collector, EHairMeshBatchType::Raster, HairGroupInstances[GroupIt], GroupIt, Debug_MaterialProxy))
+					if (FMeshBatch* MeshBatch = CreateMeshBatch(ViewFamily, Collector, EHairMeshBatchType::Raster, HairGroupInstances[GroupIt], GroupIt, Debug_MaterialProxy))
 					{
 						Collector.AddMesh(ViewIndex, *MeshBatch);
 					}
@@ -891,7 +910,6 @@ public:
 	}
 
 	FMeshBatch* CreateMeshBatch(
-		const FSceneView* View,
 		const FSceneViewFamily& ViewFamily,
 		FMeshElementCollector& Collector,
 		const EHairMeshBatchType MeshBatchType,
@@ -913,7 +931,7 @@ public:
 		const FVertexFactory* VertexFactory = nullptr;
 		FIndexBuffer* IndexBuffer = nullptr;
 		const FMaterialRenderProxy* MaterialRenderProxy = Debug_MaterialProxy;
-		const ERHIFeatureLevel::Type FeatureLevel = View->GetFeatureLevel();
+		const ERHIFeatureLevel::Type FeatureLevel = ViewFamily.GetFeatureLevel();
 
 		uint32 NumPrimitive = 0;
 		uint32 HairVertexCount = 0;
@@ -1520,6 +1538,8 @@ void UGroomComponent::ReleaseHairSimulation(const int32 GroupIndex)
 				NiagaraComponent->UnregisterComponent();
 			}
 			NiagaraComponent->DestroyComponent();
+			NiagaraComponent->MarkAsGarbage();
+			NiagaraComponent->Rename(nullptr, GetTransientPackage(), REN_NonTransactional | REN_DoNotDirty | REN_DontCreateRedirectors);
 			NiagaraComponent = nullptr;
 		}
 	}
@@ -1534,7 +1554,12 @@ void UGroomComponent::CreateHairSimulation(const int32 GroupIndex, const int32 L
 		{
 			if (!NiagaraComponent)
 			{
-				NiagaraComponent = NewObject<UNiagaraComponent>(this, NAME_None, RF_Transient);
+				FNameBuilder NSName;
+				NSName.Append(TEXT("NiagaraComponent_"));
+				GetFName().AppendString(NSName);
+				NSName.Appendf(TEXT("_%d_%d"), GroupIndex, LODIndex);
+
+				NiagaraComponent = NewObject<UNiagaraComponent>(this, NSName.ToString(), RF_Transient);
 				NiagaraComponent->bUseAttachParentBound = true;
 			}
 			if (GetWorld() && GetWorld()->bIsWorldInitialized)
@@ -2240,8 +2265,8 @@ UMaterialInterface* UGroomComponent::GetMaterial(int32 ElementIndex, EHairGeomet
 
 	if (bUseDefaultIfIncompatible)
 	{
-		const ERHIFeatureLevel::Type FeatureLevel = GetScene() ? GetScene()->GetFeatureLevel() : ERHIFeatureLevel::Num;
-		if (FeatureLevel != ERHIFeatureLevel::Num && IsHairMaterialCompatible(OverrideMaterial, FeatureLevel, GeometryType) != EHairMaterialCompatibility::Valid)
+		const EShaderPlatform ShaderPlatform = GetScene() ? GetScene()->GetShaderPlatform() : EShaderPlatform::SP_NumPlatforms;
+		if (ShaderPlatform != EShaderPlatform::SP_NumPlatforms && IsHairMaterialCompatible(OverrideMaterial, ShaderPlatform, GeometryType) != EHairMaterialCompatibility::Valid)
 		{
 			bUseHairDefaultMaterial = true;
 		}
@@ -3209,7 +3234,7 @@ void UGroomComponent::InitResources(bool bIsBindingReloading)
 				}
 
 				#if RHI_RAYTRACING
-				if (IsRayTracingAllowed() && bVisibleInRayTracing)
+				if (IsHairRayTracingEnabled() && IsRayTracingAllowed() && bVisibleInRayTracing)
 				{
 					if (bNeedDeformedPositions)
 					{
@@ -3281,7 +3306,7 @@ void UGroomComponent::InitResources(bool bIsBindingReloading)
 				}
 
 				#if RHI_RAYTRACING
-				if (IsRayTracingAllowed() && bVisibleInRayTracing)
+				if (IsHairRayTracingEnabled() && IsRayTracingAllowed() && bVisibleInRayTracing)
 				{
 					if (bNeedDeformedPositions)
 					{
@@ -4170,14 +4195,14 @@ void UGroomComponent::ValidateMaterials(bool bMapCheck) const
 	}
 	Name += GetName() + "/" + GroomAsset->GetName();
 
-	const ERHIFeatureLevel::Type FeatureLevel = GetScene() ? GetScene()->GetFeatureLevel() : ERHIFeatureLevel::Num;
+	const EShaderPlatform ShaderPlatform = GetScene() ? GetScene()->GetShaderPlatform() : EShaderPlatform::SP_NumPlatforms;
 	for (uint32 MaterialIt = 0, MaterialCount = GetNumMaterials(); MaterialIt < MaterialCount; ++MaterialIt)
 	{
 		// Do not fallback on default material, so that we can detect that a material is not valid, and we can emit warning/validation error for this material
 		const EHairGeometryType GeometryType = GetMaterialGeometryType(MaterialIt);
 		UMaterialInterface* OverrideMaterial = GetMaterial(MaterialIt, GeometryType, false);
 
-		const EHairMaterialCompatibility Result = IsHairMaterialCompatible(OverrideMaterial, FeatureLevel, GeometryType);
+		const EHairMaterialCompatibility Result = IsHairMaterialCompatible(OverrideMaterial, ShaderPlatform, GeometryType);
 		switch (Result)
 		{
 			case EHairMaterialCompatibility::Invalid_UsedWithHairStrands:

@@ -54,6 +54,28 @@ public:
 		return false;
 	}
 
+	/** Adds ValueA to ValueB and stores the result in OutValue */
+	virtual bool AddValue(const FPropertyAnimatorCoreData& InPropertyData, const FInstancedPropertyBag& InValueA, const FInstancedPropertyBag& InValueB, FInstancedPropertyBag& OutValue)
+	{
+		return false;
+	}
+
+	/** Subtracts ValueB from ValueA and stores the result in OutValue */
+	virtual bool SubtractValue(const FPropertyAnimatorCoreData& InPropertyData, const FInstancedPropertyBag& InValueA, const FInstancedPropertyBag& InValueB, FInstancedPropertyBag& OutValue)
+	{
+		return false;
+	}
+
+	virtual bool AddValue(const FPropertyAnimatorCoreData& InPropertyData, const FInstancedPropertyBag& InValue, FInstancedPropertyBag& OutValue)
+	{
+		return false;
+	}
+
+	virtual bool SubtractValue(const FPropertyAnimatorCoreData& InPropertyData, const FInstancedPropertyBag& InValue, FInstancedPropertyBag& OutValue)
+	{
+		return false;
+	}
+
 	/** Get the default value for this property, init to zero */
 	virtual bool GetDefaultValue(const FPropertyAnimatorCoreData& InPropertyData, FInstancedPropertyBag& OutValue)
 	{

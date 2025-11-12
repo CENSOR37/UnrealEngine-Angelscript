@@ -92,6 +92,7 @@ void SSpinBox<NumericType>::Construct(const FArguments& InArgs)
 	OnDynamicSliderMinValueChanged = InArgs._OnDynamicSliderMinValueChanged;
 	
 	OnGetDisplayValue = InArgs._OnGetDisplayValue;
+	OnEditEditableText = InArgs._OnEditEditableText;
 
 	bEnableWheel = InArgs._EnableWheel;
 	bBroadcastValueChangesPerKey = InArgs._BroadcastValueChangesPerKey;
@@ -698,11 +699,11 @@ NumericType SSpinBox<NumericType>::GetValue() const
 { return ValueAttribute.Get(); }
 
 template <typename NumericType>
-void SSpinBox<NumericType>::SetValue(const TAttribute<NumericType>& InValueAttribute)
+void SSpinBox<NumericType>::SetValue(const TAttribute<NumericType>& InValueAttribute, const bool bShouldCommit)
 {
 	ValueAttribute = InValueAttribute;
 	const NumericType LocalValueAttribute = ValueAttribute.Get();
-	CommitValue(LocalValueAttribute, (double)LocalValueAttribute, ECommitMethod::CommittedViaCode, ETextCommit::Default);
+	CommitValue(LocalValueAttribute, (double)LocalValueAttribute, ECommitMethod::CommittedViaCode, ETextCommit::Default, bShouldCommit);
 }
 
 template <typename NumericType>
@@ -856,6 +857,17 @@ void SSpinBox<NumericType>::EnterTextMode()
 {
 	TextBlock->SetVisibility(EVisibility::Collapsed);
 	EditableText->SetVisibility(EVisibility::Visible);
+
+	if (OnEditEditableText.IsBound())
+	{
+		if (const TOptional<FText> OptionalOverrideEditableText = OnEditEditableText.Execute(ValueAttribute.Get()))
+		{
+			const FText OverrideEditableText = OptionalOverrideEditableText.GetValue();
+			
+			EditableText->SetText(OverrideEditableText);
+			EditableText->SetEditableText(OverrideEditableText);
+		}
+	}
 }
 
 template <typename NumericType>
@@ -955,7 +967,7 @@ void SSpinBox<NumericType>::TextField_OnTextCommitted(const FText& NewText, ETex
 }
 
 template <typename NumericType>
-void SSpinBox<NumericType>::CommitValue(NumericType NewValue, double NewSpinValue, ECommitMethod CommitMethod, ETextCommit::Type OriginalCommitInfo)
+void SSpinBox<NumericType>::CommitValue(NumericType NewValue, double NewSpinValue, ECommitMethod CommitMethod, ETextCommit::Type OriginalCommitInfo, const bool bShouldCommit)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(SSpinBox_CommitValue);
 	if (CommitMethod == CommittedViaSpin || CommitMethod == CommittedViaArrowKey)
@@ -1014,7 +1026,7 @@ void SSpinBox<NumericType>::CommitValue(NumericType NewValue, double NewSpinValu
 		ApplySliderMinValueChanged(float(ValueAttribute.Get() - GetMinSliderValue()), true);
 	}
 
-	if (CommitMethod == CommittedViaTypeIn || CommitMethod == CommittedViaArrowKey)
+	if (CommitMethod == CommittedViaTypeIn || CommitMethod == CommittedViaArrowKey || bShouldCommit)
 	{
 		OnValueCommitted.ExecuteIfBound(NewValue, OriginalCommitInfo);
 	}

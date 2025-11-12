@@ -385,8 +385,8 @@ void FCachedBindingData::AddBinding(TConstArrayView<FBindingChainElement> InBind
 		return;
 	}
 
-	FPropertyBindingBindingCollection* EditorBindings = BindingOwner->GetEditorPropertyBindings();
-	if (EditorBindings == nullptr)
+	FPropertyBindingBindingCollection* BindingsCollection = BindingOwner->GetEditorPropertyBindings();
+	if (BindingsCollection == nullptr)
 	{
 		return;
 	}
@@ -416,7 +416,7 @@ void FCachedBindingData::AddBinding(TConstArrayView<FBindingChainElement> InBind
 	const bool bBindingHandled = AddBindingInternal(BindableStruct, SourcePath, TargetPath);
 	if (bBindingHandled == false)
 	{
-		EditorBindings->AddBinding(SourcePath, TargetPath);
+		BindingsCollection->AddBinding(SourcePath, TargetPath);
 	}
 
 	UpdateData();
@@ -439,6 +439,23 @@ bool FCachedBindingData::HasBinding(const FPropertyBindingBindingCollection::ESe
 	}
 
 	return EditorBindings->HasBinding(TargetPath, SearchMode);
+}
+
+const FPropertyBindingBinding* FCachedBindingData::FindBinding(FPropertyBindingBindingCollection::ESearchMode SearchMode) const
+{
+	IPropertyBindingBindingCollectionOwner* BindingOwner = WeakBindingsOwner.Get();
+	if (BindingOwner == nullptr)
+	{
+		return nullptr;
+	}
+
+	const FPropertyBindingBindingCollection* EditorBindings = BindingOwner->GetEditorPropertyBindings();
+	if (EditorBindings == nullptr)
+	{
+		return nullptr;
+	}
+
+	return EditorBindings->FindBinding(TargetPath, SearchMode);
 }
 
 void FCachedBindingData::RemoveBinding(const FPropertyBindingBindingCollection::ESearchMode RemoveMode)
@@ -468,6 +485,12 @@ void FCachedBindingData::RemoveBinding(const FPropertyBindingBindingCollection::
 
 bool FCachedBindingData::GetPinTypeAndIconForProperty(const FProperty& InProperty, FPropertyBindingDataView InTargetDataView
 	, FEdGraphPinType& OutPinType, FName& OutIconName) const
+{
+	return false;
+}
+
+bool FCachedBindingData::GetPinTypeAndIconForProperty(const FProperty& InProperty, FPropertyBindingDataView InTargetDataView
+	, FEdGraphPinType& OutPinType, const FSlateBrush*& OutIconBrush) const
 {
 	return false;
 }
@@ -521,7 +544,7 @@ void FCachedBindingData::UpdateData()
 	check(Schema);
 
 	FEdGraphPinType PinType;
-	FName IconName;
+	const FSlateBrush* Icon = nullptr;
 	Schema->ConvertPropertyToPinType(Property, PinType);
 
 	FPropertyBindingDataView TargetDataView;
@@ -529,11 +552,11 @@ void FCachedBindingData::UpdateData()
 
 	const bool bIsPropertyReference = IsPropertyReference(*Property);
 
-	const bool bFound = GetPinTypeAndIconForProperty(*Property, TargetDataView, PinType, IconName);
+	const bool bFound = GetPinTypeAndIconForProperty(*Property, TargetDataView, PinType, Icon);
 	if (!bFound)
 	{
 		Schema->ConvertPropertyToPinType(Property, PinType);
-		IconName = TEXT("Kismet.Tabs.Variables");
+		Icon = FAppStyle::GetBrush("Kismet.Tabs.Variables");
 	}
 
 	FTextBuilder TooltipBuilder;
@@ -622,7 +645,7 @@ void FCachedBindingData::UpdateData()
 					Schema->ConvertPropertyToPinType(SourceLeafProperty, PinType);
 				}
 
-				Image = FAppStyle::GetBrush(IconName);
+				Image = Icon;
 				Color = Schema->GetPinTypeColor(PinType);
 
 				bIsCachedDataValid = true;
@@ -679,7 +702,7 @@ void FCachedBindingData::UpdateData()
 		FormatableText = FText::GetEmpty();
 		TooltipBuilder.AppendLineFormat(LOCTEXT("BindTooltip", "Bind {0} to value from another property."), UE::PropertyBinding::GetPropertyTypeText(Property));
 
-		Image = FAppStyle::GetBrush(IconName);
+		Image = Icon;
 		Color = Schema->GetPinTypeColor(PinType);
 
 		bIsCachedDataValid = true;
@@ -837,11 +860,7 @@ void FCachedBindingData::PromoteToParameter(const FName InPropertyName, TConstSt
 			PropertyCreationDesc.PropertyDesc = FPropertyBagPropertyDesc(InPropertyName, Property);
 		}
 
-		// Create desc based on the Target Property, but without the meta-data.
-		// This functionality mirrors the user action of adding a new property from the UI, where meta-data is not available.
-		// Additionally, meta-data like EditCondition is not desirable here
-		PropertyCreationDesc.PropertyDesc.MetaClass = nullptr;
-		PropertyCreationDesc.PropertyDesc.MetaData.Reset();
+		BindingsOwner->OnPromotingToParameter(PropertyCreationDesc.PropertyDesc);
 
 		// Set the Property & Container Address to copy
 		if (TargetProperty && TargetContainerAddress)
@@ -1147,7 +1166,7 @@ bool IsPropertyBindable(const FProperty& Property)
 bool FPropertyBindingExtension::IsPropertyExtendable(const UClass* InObjectClass, const IPropertyHandle& InPropertyHandle) const
 {
 	const FProperty* Property = InPropertyHandle.GetProperty();
-	if (Property == nullptr || Property->HasAnyPropertyFlags(CPF_PersistentInstance | CPF_EditorOnly | CPF_Config | CPF_Deprecated))
+	if (Property == nullptr || Property->HasAnyPropertyFlags(GetDisallowedPropertyFlags()))
 	{
 		return false;
 	}
@@ -1326,24 +1345,30 @@ void FPropertyBindingExtension::ExtendWidgetRow(FDetailWidgetRow& InWidgetRow, c
 
 	Args.BindButtonStyle = &FAppStyle::Get().GetWidgetStyle<FButtonStyle>("HoverHintOnly");
 	Args.bAllowNewBindings = false;
-	Args.bAllowArrayElementBindings = false;
+	Args.bAllowArrayElementBindings = CanBindToArrayElements();
 	Args.bAllowUObjectFunctions = false;
 
 	if (CanPromoteToParameter(InPropertyHandle))
 	{
+		auto PromoteToParameterAndRefresh = [CachedBindingData, &InDetailBuilder](FName InPropertyName, TConstStructView<FPropertyBindingBindableStructDescriptor> InStructDesc, TSharedPtr<const FPropertyInfoOverride> InPropertyInfoOverride)
+			{
+				CachedBindingData->PromoteToParameter(InPropertyName, InStructDesc, InPropertyInfoOverride);
+				InDetailBuilder.GetPropertyUtilities()->RequestForceRefresh();
+			};
+
 		Args.MenuExtender = MakeShared<FExtender>();
 		Args.MenuExtender->AddMenuExtension(
 			TEXT("BindingActions"),
 			EExtensionHook::After,
 			/*CommandList*/ nullptr,
-			FMenuExtensionDelegate::CreateLambda([CachedBindingData, AccessibleStructs = MoveTemp(AccessibleStructs), InPropertyHandle](FMenuBuilder& MenuBuilder)
+			FMenuExtensionDelegate::CreateLambda([CachedBindingData, AccessibleStructs = MoveTemp(AccessibleStructs), InPropertyHandle, PromoteToParameterAndRefresh](FMenuBuilder& MenuBuilder)
 			{
 				const FProperty* Property = InPropertyHandle->GetProperty();
 				check(Property);
 				const FName PropertyName = Property->GetFName();
 				const TSharedRef<FCachedBindingData> CachedBindingDataRef = CachedBindingData.ToSharedRef();
 
-				auto AddMenuEntry = [PropertyName](FMenuBuilder& InMenuBuilder, const FPropertyBindingBindableStructDescriptor& ContextStruct, const TSharedRef<FCachedBindingData>& InCachedBindingData, FMenuSectionHelper& InSectionHelper)
+				auto AddMenuEntry = [PropertyName, PromoteToParameterAndRefresh](FMenuBuilder& InMenuBuilder, const FPropertyBindingBindableStructDescriptor& ContextStruct, const TSharedRef<FCachedBindingData>& InCachedBindingData, FMenuSectionHelper& InSectionHelper)
 					{
 						TArray<TSharedPtr<const FPropertyInfoOverride>> PropertyInfoOverrides;
 						if (InCachedBindingData->CanCreateParameter(ContextStruct, /*out*/PropertyInfoOverrides))
@@ -1356,25 +1381,28 @@ void FPropertyBindingExtension::ExtendWidgetRow(FDetailWidgetRow& InWidgetRow, c
 
 							if (PropertyInfoOverrides.IsEmpty())
 							{
-								InMenuBuilder.AddMenuEntry(FExecuteAction::CreateSP(InCachedBindingData, &FCachedBindingData::PromoteToParameter, PropertyName, TConstStructView<FPropertyBindingBindableStructDescriptor>(ContextStruct), TSharedPtr<const FPropertyInfoOverride>()),
+								InMenuBuilder.AddMenuEntry(FExecuteAction::CreateLambda(
+									[PromoteToParameterAndRefresh, PropertyName, ContextStruct]()
+										{
+											PromoteToParameterAndRefresh(PropertyName, TConstStructView<FPropertyBindingBindableStructDescriptor>(ContextStruct), nullptr);
+										}),
 									MakeContextStructWidget(ContextStruct));
 							}
 							else
 							{
 								InMenuBuilder.AddSubMenu(MakeContextStructWidget(ContextStruct),
-									FNewMenuDelegate::CreateLambda([InCachedBindingData, PropertyName, ContextStruct, PropertyInfoOverrides = MoveTemp(PropertyInfoOverrides)](FMenuBuilder& InSubMenuBuilder)
+									FNewMenuDelegate::CreateLambda([InCachedBindingData, PropertyName, ContextStruct, PropertyInfoOverrides = MoveTemp(PropertyInfoOverrides), PromoteToParameterAndRefresh](FMenuBuilder& InSubMenuBuilder)
 										{
 											FMenuSectionHelper SectionHelper(InSubMenuBuilder);
 											SectionHelper.SetSection(LOCTEXT("RefTypeParams", "Reference Types"));
 											for (const TSharedPtr<const FPropertyInfoOverride>& PropertyInfoOverride : PropertyInfoOverrides)
 											{
 												InSubMenuBuilder.AddMenuEntry(
-													FExecuteAction::CreateSP(
-														InCachedBindingData,
-														&FCachedBindingData::PromoteToParameter,
-														PropertyName,
-														TConstStructView<FPropertyBindingBindableStructDescriptor>(ContextStruct),
-														PropertyInfoOverride),
+													FExecuteAction::CreateLambda(
+														[PromoteToParameterAndRefresh, PropertyName, &ContextStruct, PropertyInfoOverride]()
+														{
+															PromoteToParameterAndRefresh(PropertyName, TConstStructView<FPropertyBindingBindableStructDescriptor>(ContextStruct), PropertyInfoOverride);
+														}),
 													MakeBindingPropertyInfoWidget(PropertyInfoOverride->TypeNameText, PropertyInfoOverride->PinType));
 											}
 										}));
@@ -1406,39 +1434,21 @@ void FPropertyBindingExtension::ExtendWidgetRow(FDetailWidgetRow& InWidgetRow, c
 							LOCTEXT("PromoteToParameter", "Promote to Parameter"),
 							LOCTEXT("PromoteToParameterTooltip", "Create a new parameter of the same type as the property, copy value over, and bind the property to the new parameter."),
 							FSlateIcon(FAppStyle::GetAppStyleSetName(), "Icons.Plus"),
-							FUIAction(
-								FExecuteAction::CreateSP(CachedBindingDataRef, &FCachedBindingData::PromoteToParameter, PropertyName, TConstStructView<FPropertyBindingBindableStructDescriptor>(AccessibleStructs[0]),
-									TSharedPtr<const FPropertyInfoOverride>())
-							)
-						);
+							FUIAction(FExecuteAction::CreateLambda(
+									[PromoteToParameterAndRefresh, PropertyName, AccessibleStruct = AccessibleStructs[0]]()
+									{
+										PromoteToParameterAndRefresh(PropertyName, TConstStructView<FPropertyBindingBindableStructDescriptor>(AccessibleStruct), TSharedPtr<const FPropertyInfoOverride>());
+									})));
 					}
 				}
 			})
 		);
 	}
 
-	// ResetToDefault
-	{
-		InWidgetRow.CustomResetToDefault = FResetToDefaultOverride::Create(
-			MakeAttributeLambda([CachedBindingData, InPropertyHandle]()
-			{
-				return InPropertyHandle->CanResetToDefault() || CachedBindingData->HasBinding(FPropertyBindingBindingCollection::ESearchMode::Includes);
-			}),
-			FSimpleDelegate::CreateLambda([CachedBindingData, &InDetailBuilder, InPropertyHandle]()
-				{
-					if (CachedBindingData->HasBinding(FPropertyBindingBindingCollection::ESearchMode::Includes))
-					{
-						CachedBindingData->RemoveBinding(FPropertyBindingBindingCollection::ESearchMode::Includes);
-						InDetailBuilder.GetPropertyUtilities()->RequestForceRefresh();
-					}
-					if (InPropertyHandle->CanResetToDefault())
-					{
-						InPropertyHandle->ResetToDefault();
-					}
-				}),
-			false);
-	}
-	
+	CustomizeDetailWidgetRow(InWidgetRow, InDetailBuilder, BindingsOwner, InPropertyHandle, TargetPath, CachedBindingData);
+
+	CustomizePropertyBindingWidgetArgs(Args, BindingsOwner, TargetPath, CachedBindingData);
+
 	InWidgetRow.ExtensionContent()
 	[
 		PropertyAccessEditor.MakePropertyBindingWidget(BindingContextStructs, Args)
@@ -1461,9 +1471,46 @@ void FPropertyBindingExtension::UpdateContextStruct(TConstStructView<FPropertyBi
 	// nothing to do
 }
 
+void FPropertyBindingExtension::CustomizeDetailWidgetRow(FDetailWidgetRow& InWidgetRow, const IDetailLayoutBuilder& InDetailBuilder, IPropertyBindingBindingCollectionOwner* InBindingsOwner, TSharedPtr<IPropertyHandle> InPropertyHandle, const FPropertyBindingPath& InTargetPath, TSharedPtr<UE::PropertyBinding::FCachedBindingData> InCachedBindingData) const
+{
+	// ResetToDefault
+	{
+		InWidgetRow.CustomResetToDefault = FResetToDefaultOverride::Create(
+			MakeAttributeLambda([InCachedBindingData, InPropertyHandle]()
+				{
+					return InPropertyHandle->CanResetToDefault() || InCachedBindingData->HasBinding(FPropertyBindingBindingCollection::ESearchMode::Includes);
+				}),
+			FSimpleDelegate::CreateLambda([InCachedBindingData, &InDetailBuilder, InPropertyHandle]()
+				{
+					if (InCachedBindingData->HasBinding(FPropertyBindingBindingCollection::ESearchMode::Includes))
+					{
+						InCachedBindingData->RemoveBinding(FPropertyBindingBindingCollection::ESearchMode::Includes);
+						InDetailBuilder.GetPropertyUtilities()->RequestForceRefresh();
+					}
+					if (InPropertyHandle->CanResetToDefault())
+					{
+						InPropertyHandle->ResetToDefault();
+					}
+				}),
+			false);
+	}
+}
+
+void FPropertyBindingExtension::CustomizePropertyBindingWidgetArgs(FPropertyBindingWidgetArgs& Args,
+	IPropertyBindingBindingCollectionOwner* InBindingsOwner, const FPropertyBindingPath& InTargetPath,
+	TSharedPtr<UE::PropertyBinding::FCachedBindingData> InCachedBindingData)
+{
+	
+}
+
 bool FPropertyBindingExtension::CanBindToProperty(const FPropertyBindingPath& InTargetPath, const IPropertyHandle& InPropertyHandle) const
 {
 	return true;
+}
+
+uint64 FPropertyBindingExtension::GetDisallowedPropertyFlags() const
+{
+	return CPF_PersistentInstance | CPF_EditorOnly | CPF_Config | CPF_Deprecated;
 }
 
 bool FPropertyBindingExtension::CanPromoteToParameter(const TSharedPtr<IPropertyHandle>& InPropertyHandle) const
@@ -1526,6 +1573,11 @@ bool FPropertyBindingExtension::CanPromoteToParameter(const TSharedPtr<IProperty
 	}
 
 	return true;
+}
+
+bool FPropertyBindingExtension::CanBindToArrayElements() const
+{
+	return false;
 }
 
 TSharedRef<SWidget> FPropertyBindingExtension::MakeContextStructWidget(const FPropertyBindingBindableStructDescriptor& InContextStruct)

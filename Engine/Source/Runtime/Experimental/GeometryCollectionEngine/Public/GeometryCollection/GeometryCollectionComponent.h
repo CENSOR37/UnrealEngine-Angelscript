@@ -373,7 +373,7 @@ struct FGeometryCollectionActivatedCluster
 	}
 };
 
-FORCEINLINE FArchive& operator<<(FArchive& Ar, FGeometryCollectionActivatedCluster& ActivatedCluster)
+inline FArchive& operator<<(FArchive& Ar, FGeometryCollectionActivatedCluster& ActivatedCluster)
 {
 	Ar << ActivatedCluster.ActivatedIndex;
 	Ar << ActivatedCluster.InitialLinearVelocity;
@@ -612,6 +612,7 @@ public:
 	GEOMETRYCOLLECTIONENGINE_API virtual void OnHiddenInGameChanged() override;
 	GEOMETRYCOLLECTIONENGINE_API virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
 	GEOMETRYCOLLECTIONENGINE_API virtual void GetResourceSizeEx(FResourceSizeEx& CumulativeResourceSize) override;
+	GEOMETRYCOLLECTIONENGINE_API virtual void OnComponentDestroyed(bool bDestroyingHierarchy) override;
 
 #if WITH_EDITOR
 	GEOMETRYCOLLECTIONENGINE_API virtual void PostEditChangeChainProperty(FPropertyChangedChainEvent& PropertyChangedEvent) override;
@@ -675,7 +676,9 @@ public:
 	GEOMETRYCOLLECTIONENGINE_API virtual int32 GetNumMaterials() const override;
 	GEOMETRYCOLLECTIONENGINE_API virtual UMaterialInterface* GetMaterial(int32 MaterialIndex) const override;
 	GEOMETRYCOLLECTIONENGINE_API virtual void GetUsedMaterials(TArray<UMaterialInterface*>& OutMaterials, bool bGetDebugMaterials = false) const override;
+	UE_DEPRECATED(5.7, "Please use GetMaterialRelevance with EShaderPlatform argument and not ERHIFeatureLevel::Type")
 	GEOMETRYCOLLECTIONENGINE_API virtual FMaterialRelevance GetMaterialRelevance(ERHIFeatureLevel::Type InFeatureLevel) const override;
+	GEOMETRYCOLLECTIONENGINE_API virtual FMaterialRelevance GetMaterialRelevance(EShaderPlatform InShaderPlatform) const override;
 	//~ End UMeshComponent Interface.
 
 	/** Chaos RBD Solver override. Will use the world's default solver actor if null. */
@@ -855,15 +858,19 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "ChaosPhysics")
 	GEOMETRYCOLLECTIONENGINE_API void SetRestCollection(const UGeometryCollection * RestCollectionIn, bool bApplyAssetDefaults = true);
 
+	/** Reset the state of the component : object will be rest to be unbroken and physics will reset accordingly */
+	UFUNCTION(BlueprintCallable, CallInEditor, Category = "ChaosPhysics")
+	GEOMETRYCOLLECTIONENGINE_API void ResetState();
+
 	/** RestCollection */
 	UFUNCTION(BlueprintCallable, Category = "ChaosPhysics")
 	GEOMETRYCOLLECTIONENGINE_API FString GetDebugInfo();
 
-	FORCEINLINE const UGeometryCollection* GetRestCollection() const { return RestCollection; }
+	inline const UGeometryCollection* GetRestCollection() const { return RestCollection; }
 
-	FORCEINLINE FGeometryCollectionEdit EditRestCollection(GeometryCollection::EEditUpdate EditUpdate = GeometryCollection::EEditUpdate::RestPhysicsDynamic, bool bShapeIsUnchanged = false) { return FGeometryCollectionEdit(this, EditUpdate, bShapeIsUnchanged); }
+	inline FGeometryCollectionEdit EditRestCollection(GeometryCollection::EEditUpdate EditUpdate = GeometryCollection::EEditUpdate::RestPhysicsDynamic, bool bShapeIsUnchanged = false) { return FGeometryCollectionEdit(this, EditUpdate, bShapeIsUnchanged); }
 #if WITH_EDITOR
-	FORCEINLINE FScopedColorEdit EditBoneSelection(bool bForceUpdate = false) { return FScopedColorEdit(this, bForceUpdate); }
+	inline FScopedColorEdit EditBoneSelection(bool bForceUpdate = false) { return FScopedColorEdit(this, bForceUpdate); }
 
 	/** Propagate bone selection to embedded geometry components. */
 	GEOMETRYCOLLECTIONENGINE_API void SelectEmbeddedGeometry();
@@ -1165,8 +1172,8 @@ public:
 	}
 	
 #if WITH_EDITORONLY_DATA
-	FORCEINLINE const TArray<int32>& GetSelectedBones() const { return SelectedBones; }
-	FORCEINLINE const TArray<int32>& GetHighlightedBones() const { return HighlightedBones; }
+	inline const TArray<int32>& GetSelectedBones() const { return SelectedBones; }
+	inline const TArray<int32>& GetHighlightedBones() const { return HighlightedBones; }
 #endif
 
 	GEOMETRYCOLLECTIONENGINE_API FPhysScene_Chaos* GetInnerChaosScene() const;
@@ -1342,6 +1349,19 @@ public:
 	/** Force any custom renderer to render using the broken/decayed path. This can be set at runtime */
 	UFUNCTION(BlueprintCallable, Category = "Physics")
 	GEOMETRYCOLLECTIONENGINE_API void ForceBrokenForCustomRenderer(bool bForceBroken);
+
+	bool IsForceBrokenForCustomRenderer() const { return bForceBrokenForCustomRenderer; }
+
+	/**
+	* Find a leaf transform from a line trace
+	* @param Start Start position for the line trace
+	* @param End position for the line trace
+	* @param LeafTransformIndex the index of leaf transform found by the line trace
+	* @param LeafTransformName the name of leaf transform found by the line trace
+	* @return true if a leaf was found
+	*/
+	UFUNCTION(BlueprintCallable, Category = "Physics")
+	bool FindLeafTransformByLineTrace(const FVector Start, const FVector End, int32& LeafTransformIndex, FName& LeafTransformName) const;
 
 	/** 
 	* blueprint function to set a specific root proxy local transform 

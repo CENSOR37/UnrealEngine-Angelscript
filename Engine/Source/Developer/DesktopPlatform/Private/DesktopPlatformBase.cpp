@@ -694,6 +694,10 @@ bool FDesktopPlatformBase::InvokeUnrealBuildToolSync(const FString& InCmdLinePar
 
 
 	FPlatformProcess::ClosePipe(PipeRead, PipeWrite);
+	if (ProcHandle.IsValid())
+	{
+		FPlatformProcess::CloseProc(ProcHandle);
+	}
 
 	return bInvoked;
 }
@@ -740,7 +744,7 @@ FProcHandle FDesktopPlatformBase::InvokeUnrealBuildToolAsync(const FString& InCm
 	const bool bLaunchHidden = true;
 	const bool bLaunchReallyHidden = bLaunchHidden;
 
-	FProcHandle ProcHandle = FPlatformProcess::CreateProc(*ExecutableFileName, *CmdLineParams, bLaunchDetached, bLaunchHidden, bLaunchReallyHidden, NULL, 0, NULL, OutWritePipe, OutReadPipe);
+	FProcHandle ProcHandle = FPlatformProcess::CreateProc(*ExecutableFileName, *CmdLineParams, bLaunchDetached, bLaunchHidden, bLaunchReallyHidden, NULL, 0, NULL, OutWritePipe);
 	if (!ProcHandle.IsValid())
 	{
 		UE_LOG(LogDesktopPlatform, Warning, TEXT("Failed to launch UnrealBuildTool (exe path is '%s')"), *ExecutableFileName);
@@ -808,7 +812,7 @@ bool FDesktopPlatformBase::IsUnrealBuildToolRunning()
 	return bIsRunning;
 }
 
-bool FDesktopPlatformBase::GetOidcAccessToken(const FString& RootDir, const FString& ProjectFileName, const FString& ProviderIdentifier, bool bUnattended, FFeedbackContext* Warn, FString& OutToken, FDateTime& OutTokenExpiresAt, bool& bOutWasInteractiveLogin)
+bool FDesktopPlatformBase::GetOidcAccessToken(const FString& RootDir, const FString& ProjectFileName, const FString& ProviderIdentifier, EDesktopLoginInteractionLevel InteractionLevel, FFeedbackContext* Warn, FString& OutToken, FDateTime& OutTokenExpiresAt, bool& bOutWasInteractiveLogin)
 {
 	FString BaseArguments;
 	BaseArguments += FString::Printf(TEXT(" --Service=\"%s\""), *ProviderIdentifier);
@@ -817,7 +821,27 @@ bool FDesktopPlatformBase::GetOidcAccessToken(const FString& RootDir, const FStr
 		BaseArguments += FString::Printf(TEXT(" --project=\"%s\""), *IFileManager::Get().ConvertToAbsolutePathForExternalAppForRead(*FPaths::GetPath(*ProjectFileName)));
 	}
 
-	return GetOidcAccessTokenInternal(RootDir, BaseArguments, bUnattended, Warn, OutToken, OutTokenExpiresAt, bOutWasInteractiveLogin);
+	return GetOidcAccessTokenInternal(RootDir, BaseArguments, InteractionLevel, Warn, OutToken, OutTokenExpiresAt, bOutWasInteractiveLogin);
+}
+
+bool FDesktopPlatformBase::GetOidcAccessTokenWithRemoteConfig(const FString& RootDir, const FString& RemoteHost, EDesktopLoginInteractionLevel InteractionLevel, FFeedbackContext* Warn, FString& OutToken, FDateTime& OutTokenExpiresAt, bool& bOutWasInteractiveLogin)
+{
+	FString BaseArguments;
+	BaseArguments += FString::Printf(TEXT(" --AuthConfigUrl=\"%s\""), *RemoteHost);
+
+	return GetOidcAccessTokenInternal(RootDir, BaseArguments, InteractionLevel, Warn, OutToken, OutTokenExpiresAt, bOutWasInteractiveLogin);
+}
+
+bool FDesktopPlatformBase::GetOidcAccessToken(const FString& RootDir, const FString& ProjectFileName, const FString& ProviderIdentifier, bool bUnattended, FFeedbackContext* Warn, FString& OutToken, FDateTime& OutTokenExpiresAt, bool& bOutWasInteractiveLogin)
+{
+	const EDesktopLoginInteractionLevel InteractionLevel = bUnattended ? EDesktopLoginInteractionLevel::None : EDesktopLoginInteractionLevel::Interactive;
+	return GetOidcAccessToken(RootDir, ProjectFileName, ProviderIdentifier, InteractionLevel, Warn, OutToken, OutTokenExpiresAt, bOutWasInteractiveLogin);
+}
+
+bool FDesktopPlatformBase::GetOidcAccessTokenWithRemoteConfig(const FString& RootDir, const FString& RemoteHost, bool bUnattended, FFeedbackContext* Warn, FString& OutToken, FDateTime& OutTokenExpiresAt, bool& bOutWasInteractiveLogin)
+{
+	const EDesktopLoginInteractionLevel InteractionLevel = bUnattended ? EDesktopLoginInteractionLevel::None : EDesktopLoginInteractionLevel::Interactive;
+	return GetOidcAccessTokenWithRemoteConfig(RootDir, RemoteHost, InteractionLevel, Warn, OutToken, OutTokenExpiresAt, bOutWasInteractiveLogin);
 }
 
 bool FDesktopPlatformBase::GetOidcTokenStatus(const FString& RootDir, const FString& ProjectFileName, const FString& ProviderIdentifier, FFeedbackContext* Warn, int& OutStatus)
@@ -981,7 +1005,7 @@ void FDesktopPlatformBase::SetHordeUrl(const FString& HordeUrl)
 #endif
 }
 
-bool FDesktopPlatformBase::GetHordeAccessToken(const FString& HordeUrl, bool bUnattended, FFeedbackContext* Warn, FString& OutToken, FDateTime& OutTokenExpiresAt, bool& bOutWasInteractiveLogin)
+bool FDesktopPlatformBase::GetHordeAccessToken(const FString& HordeUrl, EDesktopLoginInteractionLevel InteractionLevel, FFeedbackContext* Warn, FString& OutToken, FDateTime& OutTokenExpiresAt, bool& bOutWasInteractiveLogin)
 {
 	FString Token = FPlatformMisc::GetEnvironmentVariable(TEXT("UE_HORDE_TOKEN"));
 	if (!Token.IsEmpty())
@@ -996,10 +1020,16 @@ bool FDesktopPlatformBase::GetHordeAccessToken(const FString& HordeUrl, bool bUn
 	}
 
 	FString BaseArguments = FString::Printf(TEXT(" --HordeUrl=\"%s\""), *HordeUrl);
-	return GetOidcAccessTokenInternal(FPaths::RootDir(), BaseArguments, bUnattended, Warn, OutToken, OutTokenExpiresAt, bOutWasInteractiveLogin);
+	return GetOidcAccessTokenInternal(FPaths::RootDir(), BaseArguments, InteractionLevel, Warn, OutToken, OutTokenExpiresAt, bOutWasInteractiveLogin);
 }
 
-bool FDesktopPlatformBase::GetOidcAccessTokenInternal(const FString& RootDir, const FString& BaseArguments, bool bUnattended, FFeedbackContext* Warn, FString& OutToken, FDateTime& OutTokenExpiresAt, bool& bOutWasInteractiveLogin)
+bool FDesktopPlatformBase::GetHordeAccessToken(const FString& HordeUrl, bool bUnattended, FFeedbackContext* Warn, FString& OutToken, FDateTime& OutTokenExpiresAt, bool& bOutWasInteractiveLogin)
+{
+	const EDesktopLoginInteractionLevel InteractionLevel = bUnattended ? EDesktopLoginInteractionLevel::None : EDesktopLoginInteractionLevel::Interactive;
+	return GetHordeAccessToken(HordeUrl, InteractionLevel, Warn, OutToken, OutTokenExpiresAt, bOutWasInteractiveLogin);
+}
+
+bool FDesktopPlatformBase::GetOidcAccessTokenInternal(const FString& RootDir, const FString& BaseArguments, EDesktopLoginInteractionLevel InteractionLevel, FFeedbackContext* Warn, FString& OutToken, FDateTime& OutTokenExpiresAt, bool& bOutWasInteractiveLogin)
 {
 	#if !defined(UE_NO_ENGINE_OIDC) || UE_NO_ENGINE_OIDC == 0
 	IFileManager::Get().MakeDirectory(*FPaths::ProjectIntermediateDir(), /*bTree*/ true);
@@ -1029,15 +1059,15 @@ bool FDesktopPlatformBase::GetOidcAccessTokenInternal(const FString& RootDir, co
 
 	if (ExitCode == 10)
 	{
-		bRes = GetOidcAccessTokenInteractive(RootDir, Arguments, bUnattended, Warn, ExitCode);
+		bRes = GetOidcAccessTokenInteractive(RootDir, Arguments, InteractionLevel, Warn, ExitCode);
 
 		bOutWasInteractiveLogin = true;
 
 		if (!bRes)
 		{
-			if (bUnattended)
+			if (InteractionLevel != EDesktopLoginInteractionLevel::Interactive)
 			{
-				UE_LOG(LogDesktopPlatform, Warning, TEXT("Unable to allocate an access token. Unattended set so unable to complete interactive login. Make sure you start the editor and login once or log in using UGS or using the UGS cli command 'login'. (Ran '%s%s')"), *GetOidcTokenExecutableFilename(RootDir), *Arguments);
+				UE_LOG(LogDesktopPlatform, Warning, TEXT("Unable to allocate an access token. Unable to complete interactive login. Make sure you start the editor and login once or log in using UGS or using the UGS cli command 'login'. (Ran '%s%s')"), *GetOidcTokenExecutableFilename(RootDir), *Arguments);
 			}
 			else
 			{
@@ -1095,18 +1125,24 @@ bool FDesktopPlatformBase::GetOidcAccessTokenInternal(const FString& RootDir, co
 	return false;
 }
 
-bool FDesktopPlatformBase::GetOidcAccessTokenInteractive(const FString& RootDir, const FString& Arguments, bool bUnattended, FFeedbackContext* Warn, int32& OutReturnCode)
+bool FDesktopPlatformBase::GetOidcAccessTokenInteractive(const FString& RootDir, const FString& Arguments, EDesktopLoginInteractionLevel InteractionLevel, FFeedbackContext* Warn, int32& OutReturnCode)
 {
-	EAppReturnType::Type userAcknowledgedResult = EAppReturnType::Yes;
+	if (InteractionLevel == EDesktopLoginInteractionLevel::None)
+	{
+		OutReturnCode = -1;
+		return false;
+	}
 
+#if WITH_EDITOR
 	check(GConfig && GConfig->IsReadyForUse());
-	
+
+	EAppReturnType::Type userAcknowledgedResult = EAppReturnType::Yes;
 	bool bSkipInitialAcknowledgement = false;
 	GConfig->GetBool(TEXT("/Script/UnrealEd.EditorSettings"), TEXT("InteractiveOidcWithoutAcknowledgement"), bSkipInitialAcknowledgement, GEditorSettingsIni);
 
 	if (!bSkipInitialAcknowledgement)
 	{
-		if (bUnattended)
+		if (InteractionLevel != EDesktopLoginInteractionLevel::Interactive)
 		{
 			OutReturnCode = -1;
 			return false;
@@ -1128,6 +1164,7 @@ bool FDesktopPlatformBase::GetOidcAccessTokenInteractive(const FString& RootDir,
 		OutReturnCode = -1;
 		return false;
 	}
+#endif
 
 	// user has acknowledged the login, we update the editor progress and then we run oidc token to spawn the browser and prompt the login
 
@@ -1173,7 +1210,7 @@ bool FDesktopPlatformBase::GetOidcAccessTokenInteractive(const FString& RootDir,
 		// once we have waited for 30 seconds without success we give the user a option to abort, or if unattended, abort without prompting
 		else if (WaitDuration > 30.0 && DurationPhase == EWaitDurationPhase::Prompt)
 		{
-			if (bUnattended)
+			if (InteractionLevel == EDesktopLoginInteractionLevel::TimeLimited)
 			{
 				bIsFinished = !FPlatformProcess::IsProcRunning(ProcHandle);
 				break;
@@ -1203,12 +1240,26 @@ bool FDesktopPlatformBase::GetOidcAccessTokenInteractive(const FString& RootDir,
 		OutReturnCode = -1;
 		FPlatformProcess::ClosePipe(PipeRead, PipeWrite);
 		FPlatformProcess::TerminateProc(ProcHandle);
+		if (ProcHandle.IsValid())
+		{
+			FPlatformProcess::CloseProc(ProcHandle);
+		}
+
 		return false;
 	}
 
-	bool bGotReturnCode = FPlatformProcess::GetProcReturnCode(ProcHandle, &OutReturnCode);		
-	check(bGotReturnCode);
+	if (!FPlatformProcess::GetProcReturnCode(ProcHandle, &OutReturnCode))
+	{
+		// OidcToken can throw exceptions, and in those cases on Mac & Linux, we don't
+		// get a return code.  Windows always produces a return code.  Indicate it was invoked
+		// but yield a return code of -1.
+		OutReturnCode = -1;
+	}
 	FPlatformProcess::ClosePipe(PipeRead, PipeWrite);
+	if (ProcHandle.IsValid())
+	{
+		FPlatformProcess::CloseProc(ProcHandle);
+	}
 
 	return bInvoked;
 }
@@ -1234,8 +1285,13 @@ bool FDesktopPlatformBase::InvokeOidcTokenToolSync(const FText& Description, con
 			FPlatformProcess::Sleep(0.1f);
 		}		
 		bInvoked = true;
-		bool bGotReturnCode = FPlatformProcess::GetProcReturnCode(ProcHandle, &OutReturnCode);		
-		check(bGotReturnCode);
+		if (!FPlatformProcess::GetProcReturnCode(ProcHandle, &OutReturnCode))
+		{
+			// OidcToken can throw exceptions, and in those cases on Mac & Linux, we don't
+			// get a return code.  Windows always produces a return code.  Indicate it was invoked
+			// but yield a return code of -1.
+			OutReturnCode = -1;
+		}
 	}
 	else
 	{
@@ -1246,6 +1302,10 @@ bool FDesktopPlatformBase::InvokeOidcTokenToolSync(const FText& Description, con
 
 
 	FPlatformProcess::ClosePipe(PipeRead, PipeWrite);
+	if (ProcHandle.IsValid())
+	{
+		FPlatformProcess::CloseProc(ProcHandle);
+	}
 
 	return bInvoked;
 }
@@ -1260,7 +1320,7 @@ FProcHandle FDesktopPlatformBase::InvokeOidcTokenToolAsync(const FString& InArgu
 	const bool bLaunchHidden = true;
 	const bool bLaunchReallyHidden = bLaunchHidden;
 
-	FProcHandle ProcHandle = FPlatformProcess::CreateProc(*ExecutableFileName, *CmdLineParams, bLaunchDetached, bLaunchHidden, bLaunchReallyHidden, NULL, 0, FPlatformProcess::BaseDir(), OutWritePipe, OutReadPipe);
+	FProcHandle ProcHandle = FPlatformProcess::CreateProc(*ExecutableFileName, *CmdLineParams, bLaunchDetached, bLaunchHidden, bLaunchReallyHidden, NULL, 0, FPlatformProcess::BaseDir(), OutWritePipe);
 	if (!ProcHandle.IsValid())
 	{
 		UE_LOG(LogDesktopPlatform, Warning, TEXT("Failed to launch OidcToken (exe path is '%s')"), *ExecutableFileName);
@@ -1957,10 +2017,11 @@ bool FDesktopPlatformBase::BuildUnrealBuildTool(const FString& RootDir, FOutputD
 
 	verify(FPlatformProcess::CreatePipe(PipeRead, PipeWrite));
 
-	FProcHandle ProcHandle = FPlatformProcess::CreateProc(*CompilerExecutableFilename, *CmdLineParams, bLaunchDetached, bLaunchHidden, bLaunchReallyHidden, NULL, 0, NULL, PipeWrite, PipeRead);
+	FProcHandle ProcHandle = FPlatformProcess::CreateProc(*CompilerExecutableFilename, *CmdLineParams, bLaunchDetached, bLaunchHidden, bLaunchReallyHidden, NULL, 0, NULL, PipeWrite);
 	if (!ProcHandle.IsValid())
 	{
 		Ar.Log(TEXT("Failed to start process."));
+		FPlatformProcess::ClosePipe(PipeRead, PipeWrite);
 		return false;
 	}
 	FPlatformProcess::WaitForProc(ProcHandle);

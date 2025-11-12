@@ -79,19 +79,16 @@ public:
 	static HTTP_API void Shutdown();
 
 	/**
+	 * Platform shutdown custom ssl if supported
+	 */
+	static void ShutdownPlatformCustomSsl() {}
+
+	/**
 	 * Creates a new Http request instance for the current platform
 	 *
 	 * @return request object
 	 */
 	static HTTP_API IHttpRequest* ConstructRequest();
-
-	/**
-	 * Check if a platform uses the HTTP thread
-	 *
-	 * @return true if the platform uses threaded HTTP, false if not
-	 */
-	UE_DEPRECATED(5.5, "UsesThreadedHttp is deprecated and will be removed")
-	static HTTP_API bool UsesThreadedHttp();
 
 	/**
 	 * Returns a percent-encoded version of the passed in string

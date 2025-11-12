@@ -19,6 +19,15 @@
 #include "Styling/SlateColor.h"
 #include "Styling/StyleColors.h"
 
+#include "LocalVertexFactory.h"
+#include "SceneInterface.h"
+#include "Materials/Material.h"
+#include "DynamicMeshBuilder.h"
+#include "StaticMeshResources.h"
+#include "Misc/TransactionObjectEvent.h"
+#include "UObject/ICookInfo.h"
+
+
 #include UE_INLINE_GENERATED_CPP_BY_NAME(SplineComponent)
 
 #if WITH_EDITOR
@@ -26,6 +35,8 @@
 #endif
 
 #define SPLINE_FAST_BOUNDS_CALCULATION 0
+
+DEFINE_LOG_CATEGORY_STATIC(LogSplineComponent, Log, All);
 
 const FInterpCurvePointVector USplineComponent::DummyPointPosition(0.0f, FVector::ZeroVector, FVector::ForwardVector, FVector::ForwardVector, CIM_Constant);
 const FInterpCurvePointQuat USplineComponent::DummyPointRotation(0.0f, FQuat::Identity);
@@ -35,6 +46,83 @@ namespace UE::SplineComponent
 {
 
 bool GUseSplineCurves = true;
+FAutoConsoleVariableRef CVarUseSplineCurves(
+	TEXT("SplineComponent.UseSplineCurves"),
+	GUseSplineCurves,
+	TEXT("When true, SplineCurves is the authoritative backing data.")
+);
+
+bool GValidateOnChange = false;
+FAutoConsoleVariableRef CVarValidateOnChange(
+	TEXT("SplineComponent.ValidateOnChange"),
+	GValidateOnChange,
+	TEXT("When true, the non-authoritative backing data is validated against the authoritative backing data when changing any data.")
+);
+
+bool GValidateOnLoad = false;
+FAutoConsoleVariableRef CVarValidateOnLoad(
+	TEXT("SplineComponent.ValidateOnLoad"),
+	GValidateOnLoad,
+	TEXT("When true, consistency between authoritative and non-authoritative backing data is validated at load time.")
+);
+
+bool GSynchronizeOnLoad = false;
+FAutoConsoleVariableRef CVarSynchronizeOnLoad(
+	TEXT("SplineComponent.SynchronizeOnLoad"),
+	GSynchronizeOnLoad,
+	TEXT("When true, consistency between authoritative and non-authoritative backing data is synchronized if inconsistent at load time.")
+);
+	
+bool GValidateOnSave = false;
+FAutoConsoleVariableRef CVarValidateOnSave(
+	TEXT("SplineComponent.ValidateOnSave"),
+	GValidateOnSave,
+	TEXT("When true, consistency between authoritative and non-authoritative backing data is validated at save time.")
+);
+
+bool GFailedValidationEnsures = false;
+FAutoConsoleVariableRef CVarFailedValidationEnsures(
+	TEXT("SplineComponent.FailedValidationEnsures"),
+	GFailedValidationEnsures,
+	TEXT("When true, all validation checks will ensure if not passed.")
+);
+
+/**
+ * This option exists because the tangent computation code for CurveClamped points is just not consistent.
+ * I suspect the FSplineCurves logic has a bug, but this has not yet been confirmed.
+ * This is not a major concern because auto-tangents can be considered 'transient' data because, while they are serialized,
+ * they are overwritten when USplineComponent::UpdateSpline is invoked.
+ */
+bool GIgnoreCurveClampedPointTangentsForValidation = true;
+	FAutoConsoleVariableRef CVarIgnoreCurveClampedPointTangentsForValidation(
+	TEXT("SplineComponent.IgnoreCurveClampedPointTangentsForValidation"),
+	GIgnoreCurveClampedPointTangentsForValidation,
+	TEXT("When true, validation checks will not consider inconsistent tangents to be invalid when the point type is CurveClamped.")
+);
+
+int GForceLastAuthority = 0;
+FAutoConsoleVariableRef CVarForceLastAuthority(
+	TEXT("SplineComponent.ForceLastAuthority"),
+	GForceLastAuthority,
+	TEXT("If 1, synchronization on load will treat FSplineCurves as the authority. If 2, synchronization on load will tread FSpline as the authority.")
+);
+
+static ELastAuthority GetEffectiveLastAuthority(const ELastAuthority InLastAuthority)
+{
+	ELastAuthority UseLastAuthority = InLastAuthority;
+	switch (GForceLastAuthority)
+	{
+	case 1: UseLastAuthority = ELastAuthority::SplineCurves; break;
+	case 2: UseLastAuthority = ELastAuthority::Spline; break;
+	default: break;
+	}
+	return UseLastAuthority;
+}
+
+static bool ShouldUseSplineCurves()
+{
+	return GUseSplineCurves || FSpline::IsEnabledStatic() == false;
+}
 	
 }
 
@@ -43,9 +131,138 @@ USplineMetadata::USplineMetadata(const FObjectInitializer& ObjectInitializer)
 {
 }
 
+bool USplineComponent::Validate() const
+{
+	if (!Spline.IsEnabled())
+	{
+		// Can't be inconsistent if Spline is incapable of storing any data at all.
+		return true;
+	}
+
+	auto StringifySplinePointType = [](const ESplinePointType::Type InSplinePointType)
+	{
+		switch (InSplinePointType)
+		{
+		case ESplinePointType::Linear: return TEXT("Linear");
+		case ESplinePointType::Curve: return TEXT("Curve");
+		case ESplinePointType::Constant: return TEXT("Constant");
+		case ESplinePointType::CurveClamped: return TEXT("CurveClamped");
+		case ESplinePointType::CurveCustomTangent: return TEXT("CurveCustomTangent");
+		default: return TEXT("Unknown");
+		}
+	};
+
+	bool bValid = true;
+	
+	const int32 NumSplineCurvesPoints = WarninglessSplineCurves().Position.Points.Num();
+	const int32 NumSplinePoints = Spline.GetNumControlPoints();
+	const int32 NumPoints = FMath::Min(NumSplinePoints, NumSplineCurvesPoints);
+
+	UE_LOG(LogSplineComponent, Display, TEXT("Validating SplineComponent (%s) - Authority: %s"), *GetPathName(), UE::SplineComponent::ShouldUseSplineCurves() ? TEXT("FSplineCurves") : TEXT("FSpline"));
+	
+	if (NumSplineCurvesPoints != NumSplinePoints)
+	{
+		UE_LOG(LogSplineComponent, Display, TEXT("Internally inconsistent number of points (%d vs %d)!"), NumSplineCurvesPoints, NumSplinePoints);
+		bValid = false;
+	}
+
+	for (int32 Idx = 0; Idx < NumPoints; ++Idx)
+	{
+		const auto& SplineCurvesPositionPoint = WarninglessSplineCurves().Position.Points[Idx];
+		const auto& SplineCurvesRotationPoint = WarninglessSplineCurves().Rotation.Points[Idx];
+		const auto& SplineCurvesScalePoint = WarninglessSplineCurves().Scale.Points[Idx];
+
+		const ESplinePointType::Type SplineCurvesPointType = ConvertInterpCurveModeToSplinePointType(SplineCurvesPositionPoint.InterpMode);
+		const ESplinePointType::Type SplinePointType = ConvertInterpCurveModeToSplinePointType(Spline.GetSplinePointType(Idx));
+		if (SplineCurvesPointType != SplinePointType)
+		{
+			UE_LOG(LogSplineComponent, Display, TEXT("Internally inconsistent point type (%s vs %s) at index %d!"), StringifySplinePointType(SplineCurvesPointType), StringifySplinePointType(SplinePointType), Idx );
+			bValid = false;
+		}
+		
+		const FVector SplineCurvesPosition = SplineCurvesPositionPoint.OutVal;
+		const FVector SplinePosition = Spline.GetLocation(Idx);
+		if (!SplineCurvesPosition.Equals(SplinePosition))
+		{
+			UE_LOG(LogSplineComponent, Display, TEXT("Internally inconsistent position (%s vs %s) at index %d!"), *SplineCurvesPosition.ToCompactString(), *SplinePosition.ToCompactString(), Idx );
+			bValid = false;
+		}
+
+		const FVector SplineCurvesInTangent = SplineCurvesPositionPoint.ArriveTangent;
+		const FVector SplineInTangent = Spline.GetInTangent(Idx);
+		if (!SplineCurvesInTangent.Equals(SplineInTangent))
+		{
+			UE_LOG(LogSplineComponent, Display, TEXT("Internally inconsistent arrive tangent (%s vs %s) at index %d!"), *SplineCurvesInTangent.ToCompactString(), *SplineInTangent.ToCompactString(), Idx );
+			UE_LOG(LogSplineComponent, Display, TEXT("Point types: %s and %s"), StringifySplinePointType(SplineCurvesPointType), StringifySplinePointType(SplinePointType));
+			
+			if (SplineCurvesPointType != ESplinePointType::CurveClamped || !UE::SplineComponent::GIgnoreCurveClampedPointTangentsForValidation)
+			{
+				bValid = false;
+			}
+			else
+			{
+				UE_LOG(LogSplineComponent, Display, TEXT("Ignoring inconsistent arrive tangent for CurveClamped point."));
+			}
+		}
+
+		const FVector SplineCurvesOutTangent = SplineCurvesPositionPoint.LeaveTangent;
+		const FVector SplineOutTangent = Spline.GetOutTangent(Idx);
+		if (!SplineCurvesOutTangent.Equals(SplineOutTangent))
+		{
+			UE_LOG(LogSplineComponent, Display, TEXT("Internally inconsistent leave tangent (%s vs %s) at index %d!"), *SplineCurvesOutTangent.ToCompactString(), *SplineOutTangent.ToCompactString(), Idx );
+			UE_LOG(LogSplineComponent, Display, TEXT("Point types: %s and %s"), StringifySplinePointType(SplineCurvesPointType), StringifySplinePointType(SplinePointType));
+			
+			if (SplineCurvesPointType != ESplinePointType::CurveClamped || !UE::SplineComponent::GIgnoreCurveClampedPointTangentsForValidation)
+			{
+				bValid = false;
+			}
+			else
+			{
+				UE_LOG(LogSplineComponent, Display, TEXT("Ignoring inconsistent leave tangent for CurveClamped point."));
+			}
+		}
+
+		const float SplineCurvesParam = SplineCurvesPositionPoint.InVal;
+		const float SplineParam = Spline.GetParameterAtIndex(Idx);
+		if (!FMath::IsNearlyEqual(SplineCurvesParam, SplineParam))
+		{
+			UE_LOG(LogSplineComponent, Display, TEXT("Internally inconsistent parameter (%f vs %f) at index %d!"), SplineCurvesParam, SplineParam, Idx );
+			bValid = false;
+		}
+
+		const FQuat SplineCurvesRotation = SplineCurvesRotationPoint.OutVal;
+		const FQuat SplineRotation = Spline.GetRotation(Idx);
+		if (!SplineCurvesRotation.Equals(SplineRotation))
+		{
+			UE_LOG(LogSplineComponent, Display, TEXT("Internally inconsistent rotation (%s vs %s) at index %d!"), *SplineCurvesRotation.ToString(), *SplineRotation.ToString(), Idx );
+			bValid = false;
+		}
+
+		const FVector SplineCurvesScale = SplineCurvesScalePoint.OutVal;
+		const FVector SplineScale = Spline.GetScale(Idx);
+		if (!SplineCurvesScale.Equals(SplineScale))
+		{
+			UE_LOG(LogSplineComponent, Display, TEXT("Internally inconsistent scale (%s vs %s) at index %d!"), *SplineCurvesScale.ToCompactString(), *SplineScale.ToCompactString(), Idx );
+			bValid = false;
+		}
+	}
+
+	if (UE::SplineComponent::GFailedValidationEnsures)
+	{
+		ensureAlways(bValid);
+	}
+
+	return bValid;
+}
+
+void USplineComponent::PopulateFromLegacy()
+{
+	SynchronizeSplines();
+}
+
 FName USplineComponent::GetSplinePropertyName()
 {
-	if (UE::SplineComponent::GUseSplineCurves)
+	if (UE::SplineComponent::ShouldUseSplineCurves())
 	{
 PRAGMA_DISABLE_DEPRECATION_WARNINGS
 		return GET_MEMBER_NAME_CHECKED(USplineComponent, SplineCurves);
@@ -55,6 +272,13 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	{
 		return GET_MEMBER_NAME_CHECKED(USplineComponent, Spline);
 	}
+}
+
+TSet<FName> USplineComponent::GetSplinePropertyNames()
+{
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	return {GET_MEMBER_NAME_CHECKED(USplineComponent, SplineCurves), GET_MEMBER_NAME_CHECKED(USplineComponent, Spline)};
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 }
 
 USplineComponent::USplineComponent(const FObjectInitializer& ObjectInitializer)
@@ -99,6 +323,10 @@ USplineComponent::USplineComponent(const FObjectInitializer& ObjectInitializer)
 	SplineScaleInfo_DEPRECATED = Spline.GetSplinePointsScale();
 	SplineReparamTable_DEPRECATED = WarninglessSplineCurves().ReparamTable;
 #endif
+
+	// The default materials are soft object pointers so that they are not always loaded.
+	LineMaterial = TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(TEXT("/Engine/EngineMaterials/LineSetComponentMaterial.LineSetComponentMaterial")));
+	PointMaterial = TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(TEXT("/Engine/EngineMaterials/LineSetComponentMaterial.LineSetComponentMaterial")));
 }
 
 void USplineComponent::ResetToDefault()
@@ -123,6 +351,11 @@ void USplineComponent::ResetToDefault()
 	bShouldVisualizeScale = false;
 	ScaleVisualizationWidth = 30.0f;
 #endif
+
+	if (UE::SplineComponent::GValidateOnChange)
+	{
+		Validate();
+	}
 }
 
 bool USplineComponent::CanResetToDefault() const
@@ -130,21 +363,39 @@ bool USplineComponent::CanResetToDefault() const
 	return Spline != CastChecked<USplineComponent>(GetArchetype())->Spline;
 }
 
+FSpline USplineComponent::GetDefaultSpline()
+{
+	return StaticClass()->GetDefaultObject<USplineComponent>()->Spline;
+}
+
 void USplineComponent::SetDefaultSpline()
 {
-	Spline.ResetToDefault();
+	const FVector StartPoint(0.0, 0.0, 0.0);
+	const FVector EndPoint(100.0, 0.0, 0.0);
+	constexpr float StartParam = 0.f;
+	constexpr float EndParam = 1.f;
 
+	Spline.Reset();
 	WarninglessSplineCurves().Position.Points.Reset(10);
     WarninglessSplineCurves().Rotation.Points.Reset(10);
     WarninglessSplineCurves().Scale.Points.Reset(10);
 
-    WarninglessSplineCurves().Position.Points.Emplace(0.0f, FVector(0, 0, 0), FVector::ZeroVector, FVector::ZeroVector, CIM_CurveAuto);
-    WarninglessSplineCurves().Rotation.Points.Emplace(0.0f, FQuat::Identity, FQuat::Identity, FQuat::Identity, CIM_CurveAuto);
-    WarninglessSplineCurves().Scale.Points.Emplace(0.0f, FVector(1.0f), FVector::ZeroVector, FVector::ZeroVector, CIM_CurveAuto);
+	Spline.AddPoint(FSplinePoint(StartParam, StartPoint));
+    WarninglessSplineCurves().Position.Points.Emplace(StartParam, StartPoint, FVector::ZeroVector, FVector::ZeroVector, CIM_CurveAuto);
+    WarninglessSplineCurves().Rotation.Points.Emplace(StartParam, FQuat::Identity, FQuat::Identity, FQuat::Identity, CIM_CurveAuto);
+    WarninglessSplineCurves().Scale.Points.Emplace(StartParam, FVector(1.0f), FVector::ZeroVector, FVector::ZeroVector, CIM_CurveAuto);
 
-    WarninglessSplineCurves().Position.Points.Emplace(1.0f, FVector(100, 0, 0), FVector::ZeroVector, FVector::ZeroVector, CIM_CurveAuto);
-    WarninglessSplineCurves().Rotation.Points.Emplace(1.0f, FQuat::Identity, FQuat::Identity, FQuat::Identity, CIM_CurveAuto);
-    WarninglessSplineCurves().Scale.Points.Emplace(1.0f, FVector(1.0f), FVector::ZeroVector, FVector::ZeroVector, CIM_CurveAuto);
+	Spline.AddPoint(FSplinePoint(EndParam, EndPoint));
+    WarninglessSplineCurves().Position.Points.Emplace(EndParam, EndPoint, FVector::ZeroVector, FVector::ZeroVector, CIM_CurveAuto);
+    WarninglessSplineCurves().Rotation.Points.Emplace(EndParam, FQuat::Identity, FQuat::Identity, FQuat::Identity, CIM_CurveAuto);
+    WarninglessSplineCurves().Scale.Points.Emplace(EndParam, FVector(1.0f), FVector::ZeroVector, FVector::ZeroVector, CIM_CurveAuto);
+
+	OnSplineChanged.Broadcast();
+
+	if (UE::SplineComponent::GValidateOnChange)
+	{
+		Validate();
+	}
 }
 
 void USplineComponent::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
@@ -186,6 +437,11 @@ ESplinePointType::Type ConvertInterpCurveModeToSplinePointType(EInterpCurveMode 
 
 void USplineComponent::Serialize(FArchive& Ar)
 {
+	if (Ar.IsSaving())
+	{
+		LastAuthority = UE::SplineComponent::ShouldUseSplineCurves() ? ELastAuthority::SplineCurves : ELastAuthority::Spline;
+	}
+	
 	Super::Serialize(Ar);
 
 	Ar.UsingCustomVersion(FEditorObjectVersion::GUID);
@@ -201,9 +457,69 @@ void USplineComponent::Serialize(FArchive& Ar)
 			WarninglessSplineCurves().Scale = SplineScaleInfo_DEPRECATED;
 			WarninglessSplineCurves().ReparamTable = SplineReparamTable_DEPRECATED;
 		}
+
+#if WITH_EDITOR
+		// WasEnabled() is editor only, that data gets stripped from packaged builds.
+		if (!Spline.WasEnabled())
+		{
+			SynchronizeSplines();
+		}
+#endif
+		
+		if (UE::SplineComponent::GSynchronizeOnLoad && Spline.IsEnabled() && !Validate())
+		{
+			UE_LOG(LogSplineComponent, Display, TEXT("Internally inconsistent SplineComponent (%s) at load time!"), *GetPathName())
+			
+			switch (UE::SplineComponent::GetEffectiveLastAuthority(LastAuthority))
+			{
+			case ELastAuthority::Unset:	// Intentional fallthrough - at the time this property was added, the authority had been Spline for some time.
+			case ELastAuthority::Spline:
+				UE_LOG(LogSplineComponent, Display, TEXT("Populating SplineCurves from Spline..."))
+				{
+					FSplineCurves TemporarySplineCurves = FSplineCurves::FromSplineInterface(Spline);
+					for (int32 Idx = 0; Idx < WarninglessSplineCurves().Position.Points.Num(); ++Idx)
+					{
+						TemporarySplineCurves.Position.Points[Idx].InVal = WarninglessSplineCurves().Position.Points[Idx].InVal;
+						TemporarySplineCurves.Rotation.Points[Idx].InVal = WarninglessSplineCurves().Rotation.Points[Idx].InVal;
+						TemporarySplineCurves.Scale.Points[Idx].InVal = WarninglessSplineCurves().Scale.Points[Idx].InVal;
+					}
+					WarninglessSplineCurves() = TemporarySplineCurves;
+				}
+				break;
+
+			case ELastAuthority::SplineCurves:
+				UE_LOG(LogSplineComponent, Display, TEXT("Populating Spline from SplineCurves..."))
+				SynchronizeSplines();
+				break;
+			}
+
+			UpdateSpline();
+			
+			// see if we got it right...
+			if (!Validate())
+			{
+				UE_LOG(LogSplineComponent, Warning, TEXT("Internally inconsistent SplineComponent (%s) after synchronization on load!"), *GetPathName())
+			}
+			else
+			{
+				UE_LOG(LogSplineComponent, Display, TEXT("Successfully synchronized SplineComponent (%s) on load."), *GetPathName())
+			}
+		}
+		else if (UE::SplineComponent::GValidateOnLoad && Spline.IsEnabled() && !Validate())
+		{
+			UE_LOG(LogSplineComponent, Display, TEXT("Internally inconsistent spline data at load time!"))
+		}
 	}
 #endif
 
+	if (Ar.IsSaving())
+	{
+		if (UE::SplineComponent::GValidateOnSave && !Validate())
+		{
+			UE_LOG(LogSplineComponent, Display, TEXT("Internally inconsistent spline data at save time!"))
+		}
+	}
+	
 	// Support old resources which don't have the rotation and scale splines present
 	const FPackageFileVersion ArchiveUEVersion = Ar.UEVer();
 	if (ArchiveUEVersion < VER_UE4_INTERPCURVE_SUPPORTS_LOOPING)
@@ -240,6 +556,21 @@ void USplineComponent::Serialize(FArchive& Ar)
 void USplineComponent::PostLoad()
 {
 	Super::PostLoad();
+}
+
+void USplineComponent::OnRegister()
+{
+	Super::OnRegister();
+
+#if WITH_EDITOR
+	if (GetWorld() && !GetWorld()->IsGameWorld())
+	{
+		// Make sure the assigned TSoftObjectPtr material is loaded by that point so that we can create proxy render side.
+		FCookLoadScope CookLoadScope(ECookLoadType::UsedInGame);
+		(void)LineMaterial.LoadSynchronous();
+		(void)PointMaterial.LoadSynchronous();
+	}
+#endif
 }
 
 void FSplineCurves::UpdateSpline(bool bClosedLoop, bool bStationaryEndpoints, int32 ReparamStepsPerSegment, bool bLoopPositionOverride, float LoopPosition, const FVector& Scale3D)
@@ -321,6 +652,13 @@ void USplineComponent::UpdateSpline()
 		MarkRenderStateDirty();
 	}
 #endif
+
+	OnSplineUpdated.Broadcast();
+
+	if (UE::SplineComponent::GValidateOnChange)
+	{
+		Validate();
+	}
 }
 
 void USplineComponent::SetOverrideConstructionScript(bool bInOverride)
@@ -398,7 +736,7 @@ float FSplineCurves::GetSegmentLength(const int32 Index, const float Param, bool
 
 float USplineComponent::GetSegmentLength(const int32 Index, const float Param) const
 {
-	return UE::SplineComponent::GUseSplineCurves
+	return UE::SplineComponent::ShouldUseSplineCurves()
 		? WarninglessSplineCurves().GetSegmentLength(Index, Param, bClosedLoop, GetComponentTransform().GetScale3D())
 		: Spline.GetSegmentLength(Index, Param, GetComponentTransform().GetScale3D());
 }
@@ -429,7 +767,7 @@ float USplineComponent::GetSegmentParamFromLength(const int32 Index, const float
 
 	// TODO: check if this works OK with delta InVal != 1.0f
 
-	int32 NumPoints = UE::SplineComponent::GUseSplineCurves
+	int32 NumPoints = UE::SplineComponent::ShouldUseSplineCurves()
 		? WarninglessSplineCurves().Position.Points.Num()
 		: Spline.GetNumControlPoints();
 	
@@ -443,7 +781,7 @@ float USplineComponent::GetSegmentParamFromLength(const int32 Index, const float
 	// two iterations of Newton-Raphson is enough
 	for (int32 Iteration = 0; Iteration < 2; ++Iteration)
 	{
-		float TangentMagnitude = UE::SplineComponent::GUseSplineCurves
+		float TangentMagnitude = UE::SplineComponent::ShouldUseSplineCurves()
 			? WarninglessSplineCurves().Position.EvalDerivative(Index + Param, FVector::ZeroVector).Size()
 			: Spline.EvaluateDerivative(Index + Param).Size();
 		
@@ -459,7 +797,7 @@ float USplineComponent::GetSegmentParamFromLength(const int32 Index, const float
 
 FVector USplineComponent::GetLocationAtSplineInputKey(float InKey, ESplineCoordinateSpace::Type CoordinateSpace) const
 {
-	FVector Location = UE::SplineComponent::GUseSplineCurves
+	FVector Location = UE::SplineComponent::ShouldUseSplineCurves()
 		? WarninglessSplineCurves().Position.Eval(InKey, FVector::ZeroVector)
 		: Spline.Evaluate(InKey);
 
@@ -473,7 +811,7 @@ FVector USplineComponent::GetLocationAtSplineInputKey(float InKey, ESplineCoordi
 
 FVector USplineComponent::GetTangentAtSplineInputKey(float InKey, ESplineCoordinateSpace::Type CoordinateSpace) const
 {
-	FVector Tangent = UE::SplineComponent::GUseSplineCurves
+	FVector Tangent = UE::SplineComponent::ShouldUseSplineCurves()
 		? WarninglessSplineCurves().Position.EvalDerivative(InKey, FVector::ZeroVector)
 		: Spline.EvaluateDerivative(InKey);
 
@@ -487,7 +825,7 @@ FVector USplineComponent::GetTangentAtSplineInputKey(float InKey, ESplineCoordin
 
 FVector USplineComponent::GetDirectionAtSplineInputKey(float InKey, ESplineCoordinateSpace::Type CoordinateSpace) const
 {
-	FVector Direction = UE::SplineComponent::GUseSplineCurves
+	FVector Direction = UE::SplineComponent::ShouldUseSplineCurves()
 		? WarninglessSplineCurves().Position.EvalDerivative(InKey, FVector::ZeroVector).GetSafeNormal()
 		: Spline.EvaluateDerivative(InKey).GetSafeNormal();
 
@@ -507,12 +845,12 @@ FRotator USplineComponent::GetRotationAtSplineInputKey(float InKey, ESplineCoord
 
 FQuat USplineComponent::GetQuaternionAtSplineInputKey(float InKey, ESplineCoordinateSpace::Type CoordinateSpace) const
 {
-	FQuat Quat = UE::SplineComponent::GUseSplineCurves
+	FQuat Quat = UE::SplineComponent::ShouldUseSplineCurves()
 		? WarninglessSplineCurves().Rotation.Eval(InKey, FQuat::Identity)
 		: Spline.EvaluateRotation(InKey);
 	Quat.Normalize();
 
-	FVector Direction = UE::SplineComponent::GUseSplineCurves
+	FVector Direction = UE::SplineComponent::ShouldUseSplineCurves()
 		? WarninglessSplineCurves().Position.EvalDerivative(InKey, FVector::ZeroVector).GetSafeNormal()
 		: Spline.EvaluateDerivative(InKey).GetSafeNormal();
 	
@@ -578,14 +916,14 @@ float USplineComponent::GetRollAtSplineInputKey(float InKey, ESplineCoordinateSp
 
 FVector USplineComponent::GetScaleAtSplineInputKey(float InKey) const
 {
-	return UE::SplineComponent::GUseSplineCurves
+	return UE::SplineComponent::ShouldUseSplineCurves()
 		? WarninglessSplineCurves().Scale.Eval(InKey, FVector(1.0f))
 		: Spline.EvaluateScale(InKey);
 }
 
 float USplineComponent::GetDistanceAlongSplineAtSplineInputKey(float InKey) const
 {
-	const int32 NumPoints = UE::SplineComponent::GUseSplineCurves
+	const int32 NumPoints = UE::SplineComponent::ShouldUseSplineCurves()
 		? WarninglessSplineCurves().Position.Points.Num()
 		: Spline.GetNumControlPoints();
 	
@@ -595,7 +933,7 @@ float USplineComponent::GetDistanceAlongSplineAtSplineInputKey(float InKey) cons
 	{
 		float Distance;
 		
-		if (UE::SplineComponent::GUseSplineCurves)
+		if (UE::SplineComponent::ShouldUseSplineCurves())
 		{
 			const int32 PointIndex = FMath::FloorToInt(InKey);
 			const float Fraction = InKey - PointIndex;
@@ -622,11 +960,31 @@ float USplineComponent::GetDistanceAlongSplineAtLocation(const FVector& InLocati
 	const FVector LocalLocation = (CoordinateSpace == ESplineCoordinateSpace::World) ? GetComponentTransform().InverseTransformPosition(InLocation) : InLocation;
 	float Dummy;
 	
-	const float Key = UE::SplineComponent::GUseSplineCurves
+	const float Key = UE::SplineComponent::ShouldUseSplineCurves()
 		? WarninglessSplineCurves().Position.FindNearest(LocalLocation, Dummy)
-		: Spline.FindNearest(LocalLocation);
+		: Spline.FindNearest(LocalLocation, Dummy);
 	
 	return GetDistanceAlongSplineAtSplineInputKey(Key);
+}
+
+int32 USplineComponent::GetNumberOfPropertyValues(FName PropertyName) const
+{
+	if (UE::SplineComponent::ShouldUseSplineCurves() == false && Spline.SupportsAttributes())
+	{
+		return Spline.NumAttributeValues<float>(PropertyName);
+	}
+
+	return 0;
+}
+
+TArray<FName> USplineComponent::GetFloatPropertyChannels() const
+{
+	if (UE::SplineComponent::ShouldUseSplineCurves() == false && Spline.SupportsAttributes())
+	{
+		return Spline.GetFloatPropertyChannels();
+	}
+
+	return TArray<FName>();
 }
 
 template<class T>
@@ -690,7 +1048,7 @@ float GetInputKeyAtIndex(const FSpline& Spline, int32 Index, FName PropertyName)
 {
 	if (UE::SplineComponent::GUseSplineCurves == false && Spline.SupportsAttributes())
 	{
-		return Spline.GetAttributeParameter(Index, PropertyName);
+		return Spline.GetAttributeParameter<float>(Index, PropertyName);
 	}
 
 	return 0.f;
@@ -700,7 +1058,7 @@ int32 SetInputKeyAtIndex(FSpline& Spline, int32 Index, float InKey, FName Proper
 {
 	if (UE::SplineComponent::GUseSplineCurves == false && Spline.SupportsAttributes())
 	{
-		return Spline.SetAttributeParameter(Index, InKey , PropertyName);
+		return Spline.SetAttributeParameter<float>(Index, InKey , PropertyName);
 	}
 
 	return INDEX_NONE;
@@ -726,14 +1084,62 @@ void SetPropertyAtIndex(FSpline& Spline, int32 Index, float Value, FName Propert
 	}
 }
 
+void USplineComponent::RemovePropertyAtIndex(int32 Index, FName PropertyName)
+{
+	if (UE::SplineComponent::ShouldUseSplineCurves() == false && Spline.SupportsAttributes())
+	{
+		Spline.RemoveAttributeValue<float>(Index, PropertyName);
+	}
+}
+
+bool USplineComponent::SupportsAttributes() const
+{
+	return UE::SplineComponent::ShouldUseSplineCurves() == false && Spline.SupportsAttributes();
+}
+
+bool USplineComponent::RemovePropertyChannel(FName PropertyName)
+{
+	if (UE::SplineComponent::ShouldUseSplineCurves() == false && Spline.SupportsAttributes())
+	{
+		return Spline.RemoveAttributeChannel(PropertyName);
+	}
+
+	return false;
+}
+
+void USplineComponent::CreateFloatPropertyChannel(FName PropertyName)
+{
+	CreatePropertyChannel<float>(GetSplinePointsMetadata(), Spline, PropertyName);
+}
+
 float USplineComponent::GetFloatPropertyAtSplineInputKey(float InKey, FName PropertyName) const
 {
 	return GetPropertyAtSplineInputKey<float>(GetSplinePointsMetadata(), Spline, InKey, PropertyName);
 }
 
-FVector USplineComponent::GetVectorPropertyAtSplineInputKey(float InKey, FName PropertyName) const
+int32 USplineComponent::SetFloatPropertyAtSplineInputKey(float InKey, float Value, FName PropertyName) const
 {
-	return GetPropertyAtSplineInputKey<FVector>(GetSplinePointsMetadata(), Spline, InKey, PropertyName);
+	return SetPropertyAtSplineInputKey<float>(Spline, InKey, Value, PropertyName);
+}
+
+float USplineComponent::GetFloatPropertyInputKeyAtIndex(int32 Index, FName PropertyName) const
+{
+	return GetInputKeyAtIndex(Spline, Index, PropertyName);
+}
+	
+int32 USplineComponent::SetFloatPropertyInputKeyAtIndex(int32 Index, float InputKey, FName PropertyName)
+{
+	return SetInputKeyAtIndex(Spline, Index, InputKey, PropertyName);
+}
+	
+float USplineComponent::GetFloatPropertyAtIndex(int32 Index, FName PropertyName) const
+{
+	return GetPropertyAtIndex<float>(Spline, Index, PropertyName);
+}
+	
+void USplineComponent::SetFloatPropertyAtIndex(int32 Index, float Value, FName PropertyName)
+{
+	SetPropertyAtIndex<float>(Spline, Index, Value, PropertyName);
 }
 
 void USplineComponent::SetClosedLoop(bool bInClosedLoop, bool bUpdateSpline)
@@ -743,6 +1149,13 @@ void USplineComponent::SetClosedLoop(bool bInClosedLoop, bool bUpdateSpline)
 	if (bUpdateSpline)
 	{
 		UpdateSpline();
+	}
+
+	OnSplineChanged.Broadcast();
+
+	if (UE::SplineComponent::GValidateOnChange)
+	{
+		Validate();
 	}
 }
 
@@ -755,6 +1168,13 @@ void USplineComponent::SetClosedLoopAtPosition(bool bInClosedLoop, float Key, bo
 	if (bUpdateSpline)
 	{
 		UpdateSpline();
+	}
+
+	OnSplineChanged.Broadcast();
+
+	if (UE::SplineComponent::GValidateOnChange)
+	{
+		Validate();
 	}
 }
 
@@ -808,6 +1228,11 @@ void USplineComponent::ClearSplinePoints(bool bUpdateSpline)
 	{
 		UpdateSpline();
 	}
+
+	if (UE::SplineComponent::GValidateOnChange)
+	{
+		Validate();
+	}
 }
 
 static int32 UpperBound(const TArray<FInterpCurvePoint<FVector>>& SplinePoints, float Value)
@@ -834,35 +1259,47 @@ static int32 UpperBound(const TArray<FInterpCurvePoint<FVector>>& SplinePoints, 
 
 void USplineComponent::AddPoint(const FSplinePoint& InSplinePoint, bool bUpdateSpline)
 {
-	Spline.AddPoint(InSplinePoint);
-
-	{
-		int32 Index = UpperBound(WarninglessSplineCurves().Position.Points, InSplinePoint.InputKey);
+	int32 Index = UpperBound(WarninglessSplineCurves().Position.Points, InSplinePoint.InputKey);
 		
-        WarninglessSplineCurves().Position.Points.Insert(FInterpCurvePoint<FVector>(
-        	InSplinePoint.InputKey,
-        	InSplinePoint.Position,
-        	InSplinePoint.ArriveTangent,
-        	InSplinePoint.LeaveTangent,
-        	ConvertSplinePointTypeToInterpCurveMode(InSplinePoint.Type)
-        ), Index);
-    
-        WarninglessSplineCurves().Rotation.Points.Insert(FInterpCurvePoint<FQuat>(
-        	InSplinePoint.InputKey,
-        	InSplinePoint.Rotation.Quaternion(),
-        	FQuat::Identity,
-        	FQuat::Identity,
-        	CIM_CurveAuto
-        ), Index);
-    
-        WarninglessSplineCurves().Scale.Points.Insert(FInterpCurvePoint<FVector>(
-        	InSplinePoint.InputKey,
-        	InSplinePoint.Scale,
-        	FVector::ZeroVector,
-        	FVector::ZeroVector,
-        	CIM_CurveAuto
-        ), Index);
+	if (Index > 0 && WarninglessSplineCurves().Position.Points[Index - 1].InVal == InSplinePoint.InputKey)
+	{
+		// Decrement in the case of a collision because we insert before the colliding element and increment that element's input key.
+		Index--;
+
+		// Increment keys only in the case of a collision to prevent invalid input keys.
+		for (int I = Index; I < WarninglessSplineCurves().Position.Points.Num(); ++I)
+		{
+			WarninglessSplineCurves().Position.Points[I].InVal += 1.0f;
+			WarninglessSplineCurves().Rotation.Points[I].InVal += 1.0f;
+			WarninglessSplineCurves().Scale.Points[I].InVal += 1.0f;
+		}
 	}
+		
+	WarninglessSplineCurves().Position.Points.Insert(FInterpCurvePoint<FVector>(
+		InSplinePoint.InputKey,
+		InSplinePoint.Position,
+		InSplinePoint.ArriveTangent,
+		InSplinePoint.LeaveTangent,
+		ConvertSplinePointTypeToInterpCurveMode(InSplinePoint.Type)
+	), Index);
+
+	WarninglessSplineCurves().Rotation.Points.Insert(FInterpCurvePoint<FQuat>(
+		InSplinePoint.InputKey,
+		InSplinePoint.Rotation.Quaternion(),
+		FQuat::Identity,
+		FQuat::Identity,
+		CIM_CurveAuto
+	), Index);
+
+	WarninglessSplineCurves().Scale.Points.Insert(FInterpCurvePoint<FVector>(
+		InSplinePoint.InputKey,
+		InSplinePoint.Scale,
+		FVector::ZeroVector,
+		FVector::ZeroVector,
+		CIM_CurveAuto
+	), Index);
+	
+	Spline.AddPoint(InSplinePoint);
 	
 	if (USplineMetadata* Metadata = GetSplinePointsMetadata())
 	{
@@ -880,6 +1317,13 @@ void USplineComponent::AddPoint(const FSplinePoint& InSplinePoint, bool bUpdateS
 	{
 		UpdateSpline();
 	}
+
+	if (UE::SplineComponent::GValidateOnChange)
+	{
+		Validate();
+	}
+
+	OnSplineChanged.Broadcast();
 }
 
 void USplineComponent::AddPoints(const TArray<FSplinePoint>& InSplinePoints, bool bUpdateSpline)
@@ -899,6 +1343,13 @@ void USplineComponent::AddPoints(const TArray<FSplinePoint>& InSplinePoints, boo
 	{
 		UpdateSpline();
 	}
+
+	if (UE::SplineComponent::GValidateOnChange)
+	{
+		Validate();
+	}
+	
+	OnSplineChanged.Broadcast();
 }
 
 
@@ -942,6 +1393,13 @@ void USplineComponent::AddSplinePoint(const FVector& Position, ESplineCoordinate
 	{
 		UpdateSpline();
 	}
+
+	if (UE::SplineComponent::GValidateOnChange)
+	{
+		Validate();
+	}
+	
+	OnSplineChanged.Broadcast();
 }
 
 void USplineComponent::AddSplinePointAtIndex(const FVector& Position, int32 Index, ESplineCoordinateSpace::Type CoordinateSpace, bool bUpdateSpline)
@@ -971,7 +1429,7 @@ void USplineComponent::AddSplinePointAtIndex(const FVector& Position, int32 Inde
 		
 		if (USplineMetadata* Metadata = GetSplinePointsMetadata())
 		{
-			Metadata->InsertPoint(InKey, Index, bClosedLoop);
+			Metadata->InsertPoint(Index, 0.5f, bClosedLoop);
 		}
 		
 		// Adjust subsequent points' input keys to make room for the value just added
@@ -993,6 +1451,13 @@ void USplineComponent::AddSplinePointAtIndex(const FVector& Position, int32 Inde
 	{
 		UpdateSpline();
 	}
+
+	if (UE::SplineComponent::GValidateOnChange)
+	{
+		Validate();
+	}
+	
+	OnSplineChanged.Broadcast();
 }
 
 void USplineComponent::RemoveSplinePoint(int32 Index, bool bUpdateSpline)
@@ -1003,6 +1468,16 @@ void USplineComponent::RemoveSplinePoint(int32 Index, bool bUpdateSpline)
 	{
 		Spline.RemovePoint(Index);
 
+		float KnotDelta = 0.0f;
+		if (Index > 0)
+		{
+			KnotDelta = WarninglessSplineCurves().Position.Points[Index].InVal - WarninglessSplineCurves().Position.Points[Index - 1].InVal;
+		}
+		else if (NumPoints >= 2) // e.g. Index == 0, Index < NumPoints - 1
+		{
+			KnotDelta = WarninglessSplineCurves().Position.Points[Index + 1].InVal - WarninglessSplineCurves().Position.Points[Index].InVal;
+		}
+		
 		WarninglessSplineCurves().Position.Points.RemoveAt(Index, EAllowShrinking::No);
 		WarninglessSplineCurves().Rotation.Points.RemoveAt(Index, EAllowShrinking::No);
 		WarninglessSplineCurves().Scale.Points.RemoveAt(Index, EAllowShrinking::No);
@@ -1017,9 +1492,9 @@ void USplineComponent::RemoveSplinePoint(int32 Index, bool bUpdateSpline)
 		// Adjust all following spline point input keys to close the gap left by the removed point
 		while (Index < NumPoints)
 		{
-			WarninglessSplineCurves().Position.Points[Index].InVal -= 1.0f;
-			WarninglessSplineCurves().Rotation.Points[Index].InVal -= 1.0f;
-			WarninglessSplineCurves().Scale.Points[Index].InVal -= 1.0f;
+			WarninglessSplineCurves().Position.Points[Index].InVal -= KnotDelta;
+			WarninglessSplineCurves().Rotation.Points[Index].InVal -= KnotDelta;
+			WarninglessSplineCurves().Scale.Points[Index].InVal -= KnotDelta;
 			Index++;
 		}
 
@@ -1033,6 +1508,13 @@ void USplineComponent::RemoveSplinePoint(int32 Index, bool bUpdateSpline)
 	{
 		UpdateSpline();
 	}
+
+	if (UE::SplineComponent::GValidateOnChange)
+	{
+		Validate();
+	}
+	
+	OnSplineChanged.Broadcast();
 }
 
 void USplineComponent::SetSplinePoints(const TArray<FVector>& Points, ESplineCoordinateSpace::Type CoordinateSpace, bool bUpdateSpline)
@@ -1085,6 +1567,13 @@ void USplineComponent::SetSplinePoints(const TArray<FVector>& Points, ESplineCoo
 	{
 		UpdateSpline();
 	}
+
+	if (UE::SplineComponent::GValidateOnChange)
+	{
+		Validate();
+	}
+
+	OnSplineChanged.Broadcast();
 }
 
 void USplineComponent::SetLocationAtSplinePoint(int32 PointIndex, const FVector& InLocation, ESplineCoordinateSpace::Type CoordinateSpace, bool bUpdateSpline)
@@ -1103,6 +1592,13 @@ void USplineComponent::SetLocationAtSplinePoint(int32 PointIndex, const FVector&
 		{
 			UpdateSpline();
 		}
+
+		if (UE::SplineComponent::GValidateOnChange)
+		{
+			Validate();
+		}
+		
+		OnSplineChanged.Broadcast();
 	}
 }
 
@@ -1133,6 +1629,13 @@ void USplineComponent::SetTangentsAtSplinePoint(int32 PointIndex, const FVector&
 		{
 			UpdateSpline();
 		}
+
+		if (UE::SplineComponent::GValidateOnChange)
+		{
+			Validate();
+		}
+
+		OnSplineChanged.Broadcast();
 	}
 }
 
@@ -1153,6 +1656,13 @@ void USplineComponent::SetUpVectorAtSplinePoint(int32 PointIndex, const FVector&
 		{
 			UpdateSpline();
 		}
+
+		if (UE::SplineComponent::GValidateOnChange)
+		{
+			Validate();
+		}
+		
+		OnSplineChanged.Broadcast();
 	}
 }
 
@@ -1171,20 +1681,33 @@ void USplineComponent::SetQuaternionAtSplinePoint(int32 PointIndex, const FQuat&
 		const FQuat Quat = (CoordinateSpace == ESplineCoordinateSpace::World) ?
 			GetComponentTransform().InverseTransformRotation(InQuaternion) : InQuaternion;
 
+		// Work backwards to compute the rotation that is currently being applied.
+		const FQuat RelativeQuat = Quat * GetQuaternionAtSplinePoint(PointIndex, ESplineCoordinateSpace::Local).Inverse();
+
 		// Align up vector with rotation
-		FVector UpVector = Quat.GetUpVector();
-		SetUpVectorAtSplinePoint(PointIndex, UpVector, ESplineCoordinateSpace::Local, false);
+		SetUpVectorAtSplinePoint(PointIndex, Quat.GetUpVector(), ESplineCoordinateSpace::Local, false);
 
 		// Align tangents with rotation, preserving magnitude.
-		const float ArriveTangentMag = GetArriveTangentAtSplinePoint(PointIndex, ESplineCoordinateSpace::Local).Length();
-		const float LeaveTangentMag = GetLeaveTangentAtSplinePoint(PointIndex, ESplineCoordinateSpace::Local).Length();
-		const FVector NewTangent = Quat.GetForwardVector().GetSafeNormal();
-		SetTangentsAtSplinePoint(PointIndex, ArriveTangentMag * NewTangent, LeaveTangentMag * NewTangent, ESplineCoordinateSpace::Local, false);
+		const FVector OldArriveTangent = GetArriveTangentAtSplinePoint(PointIndex, ESplineCoordinateSpace::Local);
+		const FVector OldArriveTangentDirection = OldArriveTangent.GetSafeNormal();
+		const float ArriveTangentMag = OldArriveTangent.Length();
+		const FVector NewArriveTangent = ArriveTangentMag * RelativeQuat.RotateVector(OldArriveTangentDirection);
+		
+		const FVector OldLeaveTangent = GetLeaveTangentAtSplinePoint(PointIndex, ESplineCoordinateSpace::Local);
+		const FVector OldLeaveTangentDirection = OldLeaveTangent.GetSafeNormal();
+		const float LeaveTangentMag = OldLeaveTangent.Length();
+		const FVector NewLeaveTangent = LeaveTangentMag * RelativeQuat.RotateVector(OldLeaveTangentDirection);
+				
+		SetTangentsAtSplinePoint(PointIndex, NewArriveTangent, NewLeaveTangent, ESplineCoordinateSpace::Local, false);
 
 		if (bUpdateSpline)
 		{
 			UpdateSpline();
 		}
+
+		// no need to validate, handled by SetTangentsAtSplinePoint
+		
+		OnSplineChanged.Broadcast();
 	}
 }
 
@@ -1201,6 +1724,13 @@ void USplineComponent::SetScaleAtSplinePoint(int32 PointIndex, const FVector& In
 		{
 			UpdateSpline();
 		}
+
+		if (UE::SplineComponent::GValidateOnChange)
+		{
+			Validate();
+		}
+
+		OnSplineChanged.Broadcast();
 	}
 }
 
@@ -1210,7 +1740,7 @@ ESplinePointType::Type USplineComponent::GetSplinePointType(int32 PointIndex) co
 	
 	if (PointIndex >= 0 && PointIndex < NumPoints)
 	{
-		const EInterpCurveMode Mode = UE::SplineComponent::GUseSplineCurves
+		const EInterpCurveMode Mode = UE::SplineComponent::ShouldUseSplineCurves()
 			? WarninglessSplineCurves().Position.Points[PointIndex].InterpMode.GetValue()
 			: Spline.GetSplinePointType(PointIndex);
 		
@@ -1233,12 +1763,19 @@ void USplineComponent::SetSplinePointType(int32 PointIndex, ESplinePointType::Ty
 		{
 			UpdateSpline();
 		}
+
+		if (UE::SplineComponent::GValidateOnChange)
+		{
+			Validate();
+		}
+		
+		OnSplineChanged.Broadcast();
 	}
 }
 
 int32 USplineComponent::GetNumberOfSplinePoints() const
 {
-	return UE::SplineComponent::GUseSplineCurves
+	return UE::SplineComponent::ShouldUseSplineCurves()
 		? WarninglessSplineCurves().Position.Points.Num()
 		: Spline.GetNumControlPoints();
 }
@@ -1256,11 +1793,28 @@ float USplineComponent::GetInputKeyValueAtSplinePoint(int32 PointIndex) const
 		return 0.f;
 	}
 
-	PointIndex = GetClampedIndex(PointIndex);
-	
-	return UE::SplineComponent::GUseSplineCurves
-		? WarninglessSplineCurves().Position.Points[PointIndex].InVal
-		: Spline.GetParameterAtIndex(PointIndex);
+	// Special case if we are closed and PointIndex refers to the closing point. For this function only we
+	// allow users to treat it as a separate point in order to expose the parameterization of the closing segment.
+
+	if (bClosedLoop && PointIndex == GetNumberOfSplinePoints())
+	{
+		if (UE::SplineComponent::ShouldUseSplineCurves())
+		{
+			return WarninglessSplineCurves().Position.Points[PointIndex - 1].InVal + WarninglessSplineCurves().Position.LoopKeyOffset;
+		}
+		else
+		{
+			return Spline.GetParameterAtIndex(PointIndex);
+		}
+	}
+	else
+	{
+		PointIndex = GetClampedIndex(PointIndex);
+
+		return UE::SplineComponent::ShouldUseSplineCurves()
+			? WarninglessSplineCurves().Position.Points[PointIndex].InVal
+			: Spline.GetParameterAtIndex(PointIndex);
+	}
 }
 
 FSplinePoint USplineComponent::GetSplinePointAt(int32 PointIndex, ESplineCoordinateSpace::Type CoordinateSpace) const
@@ -1285,7 +1839,7 @@ FVector USplineComponent::GetLocationAtSplinePoint(int32 PointIndex, ESplineCoor
 
 	PointIndex = GetClampedIndex(PointIndex);
 	
-	const FVector Location = UE::SplineComponent::GUseSplineCurves
+	const FVector Location = UE::SplineComponent::ShouldUseSplineCurves()
 		? WarninglessSplineCurves().Position.Points[PointIndex].OutVal
 		: Spline.GetLocation(PointIndex);
 	
@@ -1311,7 +1865,7 @@ FVector USplineComponent::GetArriveTangentAtSplinePoint(int32 PointIndex, ESplin
 
 	PointIndex = GetClampedIndex(PointIndex);
 
-	const FVector Tangent = UE::SplineComponent::GUseSplineCurves
+	const FVector Tangent = UE::SplineComponent::ShouldUseSplineCurves()
 		? WarninglessSplineCurves().Position.Points[PointIndex].ArriveTangent
 		: Spline.GetInTangent(PointIndex);
 
@@ -1327,7 +1881,7 @@ FVector USplineComponent::GetLeaveTangentAtSplinePoint(int32 PointIndex, ESpline
 
 	PointIndex = GetClampedIndex(PointIndex);
 
-	const FVector Tangent = UE::SplineComponent::GUseSplineCurves
+	const FVector Tangent = UE::SplineComponent::ShouldUseSplineCurves()
 		? WarninglessSplineCurves().Position.Points[PointIndex].LeaveTangent
 		: Spline.GetOutTangent(PointIndex);
 
@@ -1368,7 +1922,7 @@ FVector USplineComponent::GetScaleAtSplinePoint(int32 PointIndex) const
 
 	PointIndex = GetClampedIndex(PointIndex);
 
-	return UE::SplineComponent::GUseSplineCurves
+	return UE::SplineComponent::ShouldUseSplineCurves()
 		? WarninglessSplineCurves().Scale.Points[PointIndex].OutVal
 		: Spline.GetScale(PointIndex);
 }
@@ -1393,7 +1947,7 @@ float USplineComponent::GetDistanceAlongSplineAtSplinePoint(int32 PointIndex) co
 		return GetSplineLength();
 	}
 	
-	if (UE::SplineComponent::GUseSplineCurves)
+	if (UE::SplineComponent::ShouldUseSplineCurves())
 	{
 		const int32 NumPoints = GetNumberOfSplinePoints();
         const int32 NumSegments = bClosedLoop ? NumPoints : NumPoints - 1;
@@ -1430,7 +1984,7 @@ float FSplineCurves::GetSplineLength() const
 
 float USplineComponent::GetSplineLength() const
 {
-	return UE::SplineComponent::GUseSplineCurves
+	return UE::SplineComponent::ShouldUseSplineCurves()
 		? WarninglessSplineCurves().GetSplineLength()
 		: Spline.GetSplineLength();
 }
@@ -1447,6 +2001,8 @@ void USplineComponent::SetDefaultUpVector(const FVector& UpVector, ESplineCoordi
 	}
 
 	UpdateSpline();
+
+	OnSplineChanged.Broadcast();
 }
 
 FVector USplineComponent::GetDefaultUpVector(ESplineCoordinateSpace::Type CoordinateSpace) const
@@ -1466,6 +2022,12 @@ float USplineComponent::GetInputKeyAtDistanceAlongSpline(float Distance) const
 	return GetTimeAtDistanceAlongSpline(Distance);
 }
 
+float USplineComponent::GetInputKeyValueAtTime(float Time) const
+{
+	float T = Duration > 0.f ? FMath::Clamp(Time, 0.f, Duration) / Duration : 0.f;
+	return GetInputKeyRange().Interpolate(T);
+}
+
 float USplineComponent::GetInputKeyValueAtDistanceAlongSpline(float Distance) const
 {
 	const int32 NumPoints = GetNumberOfSplinePoints();
@@ -1475,7 +2037,7 @@ float USplineComponent::GetInputKeyValueAtDistanceAlongSpline(float Distance) co
 		return 0.0f;
 	}
 	
-	return UE::SplineComponent::GUseSplineCurves
+	return UE::SplineComponent::ShouldUseSplineCurves()
 		? WarninglessSplineCurves().ReparamTable.Eval(Distance, 0.0f)
 		: Spline.GetParameterAtDistance(Distance);
 }
@@ -1489,15 +2051,17 @@ float USplineComponent::GetTimeAtDistanceAlongSpline(float Distance) const
 		return 0.0f;
 	}
 
-	const float TimeMultiplier = Duration / (bClosedLoop ? NumPoints : (NumPoints - 1.0f));
-	return (UE::SplineComponent::GUseSplineCurves
+	const float Param = UE::SplineComponent::ShouldUseSplineCurves() 
 		? WarninglessSplineCurves().ReparamTable.Eval(Distance, 0.0f)
-		: Spline.GetParameterAtDistance(Distance)) * TimeMultiplier;
+		: Spline.GetParameterAtDistance(Distance);
+
+	// Convert Param to T and interpolate the duration interval (which yields Time).
+	return UE::Geometry::FInterval1f(0.f, Duration).Interpolate(GetInputKeyRange().GetT(Param));
 }
 
 FVector USplineComponent::GetLocationAtDistanceAlongSpline(float Distance, ESplineCoordinateSpace::Type CoordinateSpace) const
 {
-	const float Param = UE::SplineComponent::GUseSplineCurves
+	const float Param = UE::SplineComponent::ShouldUseSplineCurves()
 		? WarninglessSplineCurves().ReparamTable.Eval(Distance, 0.0f)
 		: Spline.GetParameterAtDistance(Distance);
 	return GetLocationAtSplineInputKey(Param, CoordinateSpace);
@@ -1505,7 +2069,7 @@ FVector USplineComponent::GetLocationAtDistanceAlongSpline(float Distance, ESpli
 
 FVector USplineComponent::GetTangentAtDistanceAlongSpline(float Distance, ESplineCoordinateSpace::Type CoordinateSpace) const
 {
-	const float Param = UE::SplineComponent::GUseSplineCurves
+	const float Param = UE::SplineComponent::ShouldUseSplineCurves()
 		? WarninglessSplineCurves().ReparamTable.Eval(Distance, 0.0f)
 		: Spline.GetParameterAtDistance(Distance);
 	return GetTangentAtSplineInputKey(Param, CoordinateSpace);
@@ -1514,7 +2078,7 @@ FVector USplineComponent::GetTangentAtDistanceAlongSpline(float Distance, ESplin
 
 FVector USplineComponent::GetDirectionAtDistanceAlongSpline(float Distance, ESplineCoordinateSpace::Type CoordinateSpace) const
 {
-	const float Param = UE::SplineComponent::GUseSplineCurves
+	const float Param = UE::SplineComponent::ShouldUseSplineCurves()
 		? WarninglessSplineCurves().ReparamTable.Eval(Distance, 0.0f)
 		: Spline.GetParameterAtDistance(Distance);
 	return GetDirectionAtSplineInputKey(Param, CoordinateSpace);
@@ -1522,7 +2086,7 @@ FVector USplineComponent::GetDirectionAtDistanceAlongSpline(float Distance, ESpl
 
 FQuat USplineComponent::GetQuaternionAtDistanceAlongSpline(float Distance, ESplineCoordinateSpace::Type CoordinateSpace) const
 {
-	const float Param = UE::SplineComponent::GUseSplineCurves
+	const float Param = UE::SplineComponent::ShouldUseSplineCurves()
 		? WarninglessSplineCurves().ReparamTable.Eval(Distance, 0.0f)
 		: Spline.GetParameterAtDistance(Distance);
 	return GetQuaternionAtSplineInputKey(Param, CoordinateSpace);
@@ -1530,7 +2094,7 @@ FQuat USplineComponent::GetQuaternionAtDistanceAlongSpline(float Distance, ESpli
 
 FRotator USplineComponent::GetRotationAtDistanceAlongSpline(float Distance, ESplineCoordinateSpace::Type CoordinateSpace) const
 {
-	const float Param = UE::SplineComponent::GUseSplineCurves
+	const float Param = UE::SplineComponent::ShouldUseSplineCurves()
 		? WarninglessSplineCurves().ReparamTable.Eval(Distance, 0.0f)
 		: Spline.GetParameterAtDistance(Distance);
 	return GetRotationAtSplineInputKey(Param, CoordinateSpace);
@@ -1538,7 +2102,7 @@ FRotator USplineComponent::GetRotationAtDistanceAlongSpline(float Distance, ESpl
 
 FVector USplineComponent::GetUpVectorAtDistanceAlongSpline(float Distance, ESplineCoordinateSpace::Type CoordinateSpace) const
 {
-	const float Param = UE::SplineComponent::GUseSplineCurves
+	const float Param = UE::SplineComponent::ShouldUseSplineCurves()
 		? WarninglessSplineCurves().ReparamTable.Eval(Distance, 0.0f)
 		: Spline.GetParameterAtDistance(Distance);
 	return GetUpVectorAtSplineInputKey(Param, CoordinateSpace);
@@ -1546,7 +2110,7 @@ FVector USplineComponent::GetUpVectorAtDistanceAlongSpline(float Distance, ESpli
 
 FVector USplineComponent::GetRightVectorAtDistanceAlongSpline(float Distance, ESplineCoordinateSpace::Type CoordinateSpace) const
 {
-	const float Param = UE::SplineComponent::GUseSplineCurves
+	const float Param = UE::SplineComponent::ShouldUseSplineCurves()
 		? WarninglessSplineCurves().ReparamTable.Eval(Distance, 0.0f)
 		: Spline.GetParameterAtDistance(Distance);
 	return GetRightVectorAtSplineInputKey(Param, CoordinateSpace);
@@ -1554,7 +2118,7 @@ FVector USplineComponent::GetRightVectorAtDistanceAlongSpline(float Distance, ES
 
 float USplineComponent::GetRollAtDistanceAlongSpline(float Distance, ESplineCoordinateSpace::Type CoordinateSpace) const
 {
-	const float Param = UE::SplineComponent::GUseSplineCurves
+	const float Param = UE::SplineComponent::ShouldUseSplineCurves()
 		? WarninglessSplineCurves().ReparamTable.Eval(Distance, 0.0f)
 		: Spline.GetParameterAtDistance(Distance);
 	return GetRollAtSplineInputKey(Param, CoordinateSpace);
@@ -1562,7 +2126,7 @@ float USplineComponent::GetRollAtDistanceAlongSpline(float Distance, ESplineCoor
 
 FVector USplineComponent::GetScaleAtDistanceAlongSpline(float Distance) const
 {
-	const float Param = UE::SplineComponent::GUseSplineCurves
+	const float Param = UE::SplineComponent::ShouldUseSplineCurves()
 		? WarninglessSplineCurves().ReparamTable.Eval(Distance, 0.0f)
 		: Spline.GetParameterAtDistance(Distance);
 	return GetScaleAtSplineInputKey(Param);
@@ -1570,7 +2134,7 @@ FVector USplineComponent::GetScaleAtDistanceAlongSpline(float Distance) const
 
 FTransform USplineComponent::GetTransformAtDistanceAlongSpline(float Distance, ESplineCoordinateSpace::Type CoordinateSpace, bool bUseScale) const
 {
-	const float Param = UE::SplineComponent::GUseSplineCurves
+	const float Param = UE::SplineComponent::ShouldUseSplineCurves()
 		? WarninglessSplineCurves().ReparamTable.Eval(Distance, 0.0f)
 		: Spline.GetParameterAtDistance(Distance);
 	return GetTransformAtSplineInputKey(Param, CoordinateSpace, bUseScale);
@@ -1589,10 +2153,7 @@ FVector USplineComponent::GetLocationAtTime(float Time, ESplineCoordinateSpace::
 	}
 	else
 	{
-		const int32 NumPoints = GetNumberOfSplinePoints();
-		const int32 NumSegments = bClosedLoop ? NumPoints : NumPoints - 1;
-		const float TimeMultiplier = NumSegments / Duration;
-		return GetLocationAtSplineInputKey(Time * TimeMultiplier, CoordinateSpace);
+		return GetLocationAtSplineInputKey(GetInputKeyValueAtTime(Time), CoordinateSpace);
 	}
 }
 
@@ -1609,10 +2170,7 @@ FVector USplineComponent::GetDirectionAtTime(float Time, ESplineCoordinateSpace:
 	}
 	else
 	{
-		const int32 NumPoints = GetNumberOfSplinePoints();
-		const int32 NumSegments = bClosedLoop ? NumPoints : NumPoints - 1;
-		const float TimeMultiplier = NumSegments / Duration;
-		return GetDirectionAtSplineInputKey(Time * TimeMultiplier, CoordinateSpace);
+		return GetDirectionAtSplineInputKey(GetInputKeyValueAtTime(Time), CoordinateSpace);
 	}
 }
 
@@ -1629,10 +2187,7 @@ FVector USplineComponent::GetTangentAtTime(float Time, ESplineCoordinateSpace::T
 	}
 	else
 	{
-		const int32 NumPoints = GetNumberOfSplinePoints();
-		const int32 NumSegments = bClosedLoop ? NumPoints : NumPoints - 1;
-		const float TimeMultiplier = NumSegments / Duration;
-		return GetTangentAtSplineInputKey(Time * TimeMultiplier, CoordinateSpace);
+		return GetTangentAtSplineInputKey(GetInputKeyValueAtTime(Time), CoordinateSpace);
 	}
 }
 
@@ -1649,10 +2204,7 @@ FRotator USplineComponent::GetRotationAtTime(float Time, ESplineCoordinateSpace:
 	}
 	else
 	{
-		const int32 NumPoints = GetNumberOfSplinePoints();
-		const int32 NumSegments = bClosedLoop ? NumPoints : NumPoints - 1;
-		const float TimeMultiplier = NumSegments / Duration;
-		return GetRotationAtSplineInputKey(Time * TimeMultiplier, CoordinateSpace);
+		return GetRotationAtSplineInputKey(GetInputKeyValueAtTime(Time), CoordinateSpace);
 	}
 }
 
@@ -1669,10 +2221,7 @@ FQuat USplineComponent::GetQuaternionAtTime(float Time, ESplineCoordinateSpace::
 	}
 	else
 	{
-		const int32 NumPoints = GetNumberOfSplinePoints();
-		const int32 NumSegments = bClosedLoop ? NumPoints : NumPoints - 1;
-		const float TimeMultiplier = NumSegments / Duration;
-		return GetQuaternionAtSplineInputKey(Time * TimeMultiplier, CoordinateSpace);
+		return GetQuaternionAtSplineInputKey(GetInputKeyValueAtTime(Time), CoordinateSpace);
 	}
 }
 
@@ -1689,10 +2238,7 @@ FVector USplineComponent::GetUpVectorAtTime(float Time, ESplineCoordinateSpace::
 	}
 	else
 	{
-		const int32 NumPoints = GetNumberOfSplinePoints();
-		const int32 NumSegments = bClosedLoop ? NumPoints : NumPoints - 1;
-		const float TimeMultiplier = NumSegments / Duration;
-		return GetUpVectorAtSplineInputKey(Time * TimeMultiplier, CoordinateSpace);
+		return GetUpVectorAtSplineInputKey(GetInputKeyValueAtTime(Time), CoordinateSpace);
 	}
 }
 
@@ -1709,10 +2255,7 @@ FVector USplineComponent::GetRightVectorAtTime(float Time, ESplineCoordinateSpac
 	}
 	else
 	{
-		const int32 NumPoints = GetNumberOfSplinePoints();
-		const int32 NumSegments = bClosedLoop ? NumPoints : NumPoints - 1;
-		const float TimeMultiplier = NumSegments / Duration;
-		return GetRightVectorAtSplineInputKey(Time * TimeMultiplier, CoordinateSpace);
+		return GetRightVectorAtSplineInputKey(GetInputKeyValueAtTime(Time), CoordinateSpace);
 	}
 }
 
@@ -1729,10 +2272,7 @@ float USplineComponent::GetRollAtTime(float Time, ESplineCoordinateSpace::Type C
 	}
 	else
 	{
-		const int32 NumPoints = GetNumberOfSplinePoints();
-		const int32 NumSegments = bClosedLoop ? NumPoints : NumPoints - 1;
-		const float TimeMultiplier = NumSegments / Duration;
-		return GetRollAtSplineInputKey(Time * TimeMultiplier, CoordinateSpace);
+		return GetRollAtSplineInputKey(GetInputKeyValueAtTime(Time), CoordinateSpace);
 	}
 }
 
@@ -1749,10 +2289,7 @@ FTransform USplineComponent::GetTransformAtTime(float Time, ESplineCoordinateSpa
 	}
 	else
 	{
-		const int32 NumPoints = GetNumberOfSplinePoints();
-		const int32 NumSegments = bClosedLoop ? NumPoints : NumPoints - 1;
-		const float TimeMultiplier = NumSegments / Duration;
-		return GetTransformAtSplineInputKey(Time * TimeMultiplier, CoordinateSpace, bUseScale);
+		return GetTransformAtSplineInputKey(GetInputKeyValueAtTime(Time), CoordinateSpace, bUseScale);
 	}
 }
 
@@ -1769,10 +2306,7 @@ FVector USplineComponent::GetScaleAtTime(float Time, bool bUseConstantVelocity) 
 	}
 	else
 	{
-		const int32 NumPoints = GetNumberOfSplinePoints();
-		const int32 NumSegments = bClosedLoop ? NumPoints : NumPoints - 1;
-		const float TimeMultiplier = NumSegments / Duration;
-		return GetScaleAtSplineInputKey(Time * TimeMultiplier);
+		return GetScaleAtSplineInputKey(GetInputKeyValueAtTime(Time));
 	}
 }
 
@@ -1780,18 +2314,18 @@ float USplineComponent::FindInputKeyClosestToWorldLocation(const FVector& WorldL
 {
 	const FVector LocalLocation = GetComponentTransform().InverseTransformPosition(WorldLocation);
 	float Dummy;
-	return UE::SplineComponent::GUseSplineCurves
+	return UE::SplineComponent::ShouldUseSplineCurves()
 		? WarninglessSplineCurves().Position.FindNearest(LocalLocation, Dummy)
-		: Spline.FindNearest(LocalLocation);
+		: Spline.FindNearest(LocalLocation, Dummy);
 }
 
 float USplineComponent::FindInputKeyOnSegmentClosestToWorldLocation(const FVector& WorldLocation, int32 Index) const
 {
 	const FVector LocalLocation = GetComponentTransform().InverseTransformPosition(WorldLocation);
 	float Dummy;
-	return UE::SplineComponent::GUseSplineCurves
+	return UE::SplineComponent::ShouldUseSplineCurves()
 		? WarninglessSplineCurves().Position.FindNearestOnSegment(LocalLocation, Index, Dummy)
-		: Spline.FindNearestOnSegment(LocalLocation, Index);
+		: Spline.FindNearestOnSegment(LocalLocation, Index, Dummy);
 }
 
 FVector USplineComponent::FindLocationClosestToWorldLocation(const FVector& WorldLocation, ESplineCoordinateSpace::Type CoordinateSpace) const
@@ -2079,7 +2613,7 @@ bool USplineComponent::ConvertSplineToPolyline_InDistanceRange(ESplineCoordinate
 	
 	int32 SegmentStart;
 	int32 SegmentEnd;
-	if (UE::SplineComponent::GUseSplineCurves)
+	if (UE::SplineComponent::ShouldUseSplineCurves())
 	{
 		int32 StartIndex = WarninglessSplineCurves().ReparamTable.GetPointIndexForInputValue(RangeStart);
 		int32 EndIndex = WarninglessSplineCurves().ReparamTable.GetPointIndexForInputValue(RangeEnd);
@@ -2226,14 +2760,15 @@ FVector USplineComponent::GetVectorPropertyAtSplinePoint(int32 Index, FName Prop
 }
 
 #if UE_ENABLE_DEBUG_DRAWING
+void USplineComponent::GetUsedMaterials(TArray<UMaterialInterface*>& OutMaterials, bool bGetDebugMaterials) const
+{
+	if (LineMaterial) { OutMaterials.Add(LineMaterial.Get()); }
+	if (PointMaterial) { OutMaterials.Add(PointMaterial.Get()); }
+}
+
 FPrimitiveSceneProxy* USplineComponent::CreateSceneProxy()
 {
-	if (!bDrawDebug)
-	{
-		return Super::CreateSceneProxy();
-	}
-
-	class FSplineSceneProxy final : public FPrimitiveSceneProxy
+	class FSplinePDISceneProxy final : public FPrimitiveSceneProxy
 	{
 	public:
 		SIZE_T GetTypeHash() const override
@@ -2242,10 +2777,10 @@ FPrimitiveSceneProxy* USplineComponent::CreateSceneProxy()
 			return reinterpret_cast<size_t>(&UniquePointer);
 		}
 
-		FSplineSceneProxy(const USplineComponent* InComponent)
+		FSplinePDISceneProxy(const USplineComponent* InComponent)
 			: FPrimitiveSceneProxy(InComponent)
 			, bDrawDebug(InComponent->bDrawDebug)
-			, SplineInfo(UE::SplineComponent::GUseSplineCurves ? InComponent->WarninglessSplineCurves().Position : InComponent->Spline.GetSplinePointsPosition())
+			, SplineInfo(UE::SplineComponent::ShouldUseSplineCurves() ? InComponent->WarninglessSplineCurves().Position : InComponent->Spline.GetSplinePointsPosition())
 #if WITH_EDITORONLY_DATA
 			, LineColor(InComponent->EditorUnselectedSplineSegmentColor)
 #else
@@ -2256,11 +2791,6 @@ FPrimitiveSceneProxy* USplineComponent::CreateSceneProxy()
 		virtual void GetDynamicMeshElements(const TArray<const FSceneView*>& Views, const FSceneViewFamily& ViewFamily, uint32 VisibilityMap, FMeshElementCollector& Collector) const override
 		{
 			QUICK_SCOPE_CYCLE_COUNTER(STAT_SplineSceneProxy_GetDynamicMeshElements);
-
-			if (IsSelected())
-			{
-				return;
-			}
 
 			for (int32 ViewIndex = 0; ViewIndex < Views.Num(); ViewIndex++)
 			{
@@ -2286,7 +2816,7 @@ FPrimitiveSceneProxy* USplineComponent::CreateSceneProxy()
 		virtual FPrimitiveViewRelevance GetViewRelevance(const FSceneView* View) const override
 		{
 			FPrimitiveViewRelevance Result;
-			Result.bDrawRelevance = bDrawDebug && !IsSelected() && IsShown(View) && View->Family->EngineShowFlags.Splines;
+			Result.bDrawRelevance = bDrawDebug && IsShown(View) && View->Family->EngineShowFlags.Splines;
 			Result.bDynamicRelevance = true;
 			Result.bShadowRelevance = IsShadowCast(View);
 			Result.bEditorPrimitiveRelevance = UseEditorCompositing(View);
@@ -2302,7 +2832,428 @@ FPrimitiveSceneProxy* USplineComponent::CreateSceneProxy()
 		FLinearColor LineColor;
 	};
 
-	return new FSplineSceneProxy(this);
+	class FSplineMeshSceneProxy final : public FPrimitiveSceneProxy
+	{
+		/** Inspired by FLineMeshBatchData and FPointMeshBatchData. */
+		struct FMeshBatchData
+		{
+			FMaterialRenderProxy* MaterialProxy = nullptr;
+			int32 StartIndex = 0;
+			int32 NumPrimitives = 0;
+			int32 MinVertexIndex = 0;
+			int32 MaxVertexIndex = 0;
+		};
+		
+	public:
+		SIZE_T GetTypeHash() const override
+		{
+			static size_t UniquePointer;
+			return reinterpret_cast<size_t>(&UniquePointer);
+		}
+
+		FSplineMeshSceneProxy(const USplineComponent* InComponent)
+			: FPrimitiveSceneProxy(InComponent)
+			, bDrawDebug(InComponent->bDrawDebug)
+			, SplineInfo(UE::SplineComponent::ShouldUseSplineCurves() ? InComponent->WarninglessSplineCurves().Position : InComponent->Spline.GetSplinePointsPosition())
+#if WITH_EDITORONLY_DATA
+			, LineColor(InComponent->EditorUnselectedSplineSegmentColor)
+#else
+			, LineColor(FLinearColor::White)
+#endif
+			, LineVertexFactory(GetScene().GetFeatureLevel(), "FSplineProxyLineVertexFactory")
+			, PointVertexFactory(GetScene().GetFeatureLevel(), "FSplineProxyPointVertexFactory")
+		{
+			CSV_SCOPED_TIMING_STAT_GLOBAL(FSplineSceneProxy_FSplineSceneProxy)
+			
+			constexpr int32 NumStepsPerSegment = 21;
+			
+			const int32 NumPoints = SplineInfo.Points.Num();
+			const int32 NumSegments = FMath::Max(SplineInfo.bIsLooped ? NumPoints : NumPoints - 1, 0);
+			const int32 NumLines = NumSegments * NumStepsPerSegment;
+			
+			const int32 NumLineVertices = NumLines * 4;
+			const int32 NumLineIndices = NumLines * 6;
+			const int32 NumPointVertices = NumPoints * 4;
+			const int32 NumPointIndices = NumPoints * 6;
+			constexpr int32 NumTextureCoordinates = 1;
+
+			LineVertexBuffers.PositionVertexBuffer.Init(NumLineVertices);
+			LineVertexBuffers.StaticMeshVertexBuffer.Init(NumLineVertices, NumTextureCoordinates);
+			LineVertexBuffers.ColorVertexBuffer.Init(NumLineVertices);
+			LineIndexBuffer.Indices.SetNumUninitialized(NumLineIndices);
+			int32 LineVertexBufferIndex = 0;
+			int32 LineIndexBufferIndex = 0;
+
+			LineBatchData.MinVertexIndex = LineVertexBufferIndex;
+			LineBatchData.MaxVertexIndex = LineVertexBufferIndex + NumLineVertices - 1;
+			LineBatchData.StartIndex = LineIndexBufferIndex;
+			LineBatchData.NumPrimitives = NumLines * 2;
+			LineBatchData.MaterialProxy = InComponent->LineMaterialLifetimePtr->GetRenderProxy();
+
+			PointVertexBuffers.PositionVertexBuffer.Init(NumPointVertices);
+			PointVertexBuffers.StaticMeshVertexBuffer.Init(NumPointVertices, NumTextureCoordinates);
+			PointVertexBuffers.ColorVertexBuffer.Init(NumPointVertices);
+			PointIndexBuffer.Indices.SetNumUninitialized(NumPointIndices);
+			int32 PointVertexBufferIndex = 0;
+			int32 PointIndexBufferIndex = 0;
+
+			PointBatchData.MinVertexIndex = PointVertexBufferIndex;
+			PointBatchData.MaxVertexIndex = PointVertexBufferIndex + NumPointVertices - 1;
+			PointBatchData.StartIndex = PointIndexBufferIndex;
+			PointBatchData.NumPrimitives = NumPoints * 2;
+			PointBatchData.MaterialProxy = InComponent->PointMaterialLifetimePtr->GetRenderProxy();
+			
+			auto AppendLineToBuffers = [this, &LineVertexBufferIndex, &LineIndexBufferIndex](FVector Start, FVector End, FColor Color, float Thickness, float DepthBias = 0.f) -> void
+			{
+				const FVector LineDirection = (End - Start).GetSafeNormal();
+				const FVector2f UV(Thickness, DepthBias);
+
+				LineVertexBuffers.PositionVertexBuffer.VertexPosition(LineVertexBufferIndex + 0) = static_cast<FVector3f>(Start);
+				LineVertexBuffers.PositionVertexBuffer.VertexPosition(LineVertexBufferIndex + 1) = static_cast<FVector3f>(End);
+				LineVertexBuffers.PositionVertexBuffer.VertexPosition(LineVertexBufferIndex + 2) = static_cast<FVector3f>(End);
+				LineVertexBuffers.PositionVertexBuffer.VertexPosition(LineVertexBufferIndex + 3) = static_cast<FVector3f>(Start);
+
+				// On each end of the line, we store the line direction pointing in opposite directions so that the verts
+				// are moved in opposite directions to make the rectangle
+				LineVertexBuffers.StaticMeshVertexBuffer.SetVertexTangents(LineVertexBufferIndex + 0, FVector3f::ZeroVector, FVector3f::ZeroVector, static_cast<FVector3f>(-LineDirection));
+				LineVertexBuffers.StaticMeshVertexBuffer.SetVertexTangents(LineVertexBufferIndex + 1, FVector3f::ZeroVector, FVector3f::ZeroVector, static_cast<FVector3f>(-LineDirection));
+				LineVertexBuffers.StaticMeshVertexBuffer.SetVertexTangents(LineVertexBufferIndex + 2, FVector3f::ZeroVector, FVector3f::ZeroVector, static_cast<FVector3f>(LineDirection));
+				LineVertexBuffers.StaticMeshVertexBuffer.SetVertexTangents(LineVertexBufferIndex + 3, FVector3f::ZeroVector, FVector3f::ZeroVector, static_cast<FVector3f>(LineDirection));
+
+				LineVertexBuffers.StaticMeshVertexBuffer.SetVertexUV(LineVertexBufferIndex + 0, 0, UV);
+				LineVertexBuffers.StaticMeshVertexBuffer.SetVertexUV(LineVertexBufferIndex + 1, 0, UV);
+				LineVertexBuffers.StaticMeshVertexBuffer.SetVertexUV(LineVertexBufferIndex + 2, 0, UV);
+				LineVertexBuffers.StaticMeshVertexBuffer.SetVertexUV(LineVertexBufferIndex + 3, 0, UV);
+
+				// The color stored in the vertices actually gets interpreted as a linear color by the material,
+				// whereas it is more convenient for the user of the LineSet to specify colors as sRGB. So we actually
+				// have to convert it back to linear. The ToFColor(false) call just scales back into 0-255 space.
+				const FColor ConvertedColor = FLinearColor::FromSRGBColor(Color).ToFColor(false);
+				LineVertexBuffers.ColorVertexBuffer.VertexColor(LineVertexBufferIndex + 0) = ConvertedColor;
+				LineVertexBuffers.ColorVertexBuffer.VertexColor(LineVertexBufferIndex + 1) = ConvertedColor;
+				LineVertexBuffers.ColorVertexBuffer.VertexColor(LineVertexBufferIndex + 2) = ConvertedColor;
+				LineVertexBuffers.ColorVertexBuffer.VertexColor(LineVertexBufferIndex + 3) = ConvertedColor;
+
+				LineIndexBuffer.Indices[LineIndexBufferIndex + 0] = LineVertexBufferIndex + 0;
+				LineIndexBuffer.Indices[LineIndexBufferIndex + 1] = LineVertexBufferIndex + 1;
+				LineIndexBuffer.Indices[LineIndexBufferIndex + 2] = LineVertexBufferIndex + 2;
+				LineIndexBuffer.Indices[LineIndexBufferIndex + 3] = LineVertexBufferIndex + 2;
+				LineIndexBuffer.Indices[LineIndexBufferIndex + 4] = LineVertexBufferIndex + 3;
+				LineIndexBuffer.Indices[LineIndexBufferIndex + 5] = LineVertexBufferIndex + 0;
+
+				LineVertexBufferIndex += 4;
+				LineIndexBufferIndex += 6;
+			};
+			
+			auto AppendPointToBuffers = [this, &PointVertexBufferIndex, &PointIndexBufferIndex](FVector Position, FColor Color, float Size, float DepthBias = 0.f) -> void
+			{
+				const FVector2f UV(Size, DepthBias);
+
+				PointVertexBuffers.PositionVertexBuffer.VertexPosition(PointVertexBufferIndex + 0) = static_cast<FVector3f>(Position);
+				PointVertexBuffers.PositionVertexBuffer.VertexPosition(PointVertexBufferIndex + 1) = static_cast<FVector3f>(Position);
+				PointVertexBuffers.PositionVertexBuffer.VertexPosition(PointVertexBufferIndex + 2) = static_cast<FVector3f>(Position);
+				PointVertexBuffers.PositionVertexBuffer.VertexPosition(PointVertexBufferIndex + 3) = static_cast<FVector3f>(Position);
+				
+				PointVertexBuffers.StaticMeshVertexBuffer.SetVertexUV(PointVertexBufferIndex + 0, 0, UV);
+				PointVertexBuffers.StaticMeshVertexBuffer.SetVertexUV(PointVertexBufferIndex + 1, 0, UV);
+				PointVertexBuffers.StaticMeshVertexBuffer.SetVertexUV(PointVertexBufferIndex + 2, 0, UV);
+				PointVertexBuffers.StaticMeshVertexBuffer.SetVertexUV(PointVertexBufferIndex + 3, 0, UV);
+				
+				// The color stored in the vertices actually gets interpreted as a linear color by the material,
+				// whereas it is more convenient for the user of the LineSet to specify colors as sRGB. So we actually
+				// have to convert it back to linear. The ToFColor(false) call just scales back into 0-255 space.
+				const FColor ConvertedColor = FLinearColor::FromSRGBColor(Color).ToFColor(false);
+				PointVertexBuffers.ColorVertexBuffer.VertexColor(PointVertexBufferIndex + 0) = ConvertedColor;
+				PointVertexBuffers.ColorVertexBuffer.VertexColor(PointVertexBufferIndex + 1) = ConvertedColor;
+				PointVertexBuffers.ColorVertexBuffer.VertexColor(PointVertexBufferIndex + 2) = ConvertedColor;
+				PointVertexBuffers.ColorVertexBuffer.VertexColor(PointVertexBufferIndex + 3) = ConvertedColor;
+				
+				PointVertexBuffers.StaticMeshVertexBuffer.SetVertexTangents(PointVertexBufferIndex + 0, FVector3f::ZeroVector, FVector3f::ZeroVector, FVector3f(1.0f, -1.0f, 0.0f));
+				PointVertexBuffers.StaticMeshVertexBuffer.SetVertexTangents(PointVertexBufferIndex + 1, FVector3f::ZeroVector, FVector3f::ZeroVector, FVector3f(1.0f, 1.0f, 0.0f));
+				PointVertexBuffers.StaticMeshVertexBuffer.SetVertexTangents(PointVertexBufferIndex + 2, FVector3f::ZeroVector, FVector3f::ZeroVector, FVector3f(-1.0f, 1.0f, 0.0f));
+				PointVertexBuffers.StaticMeshVertexBuffer.SetVertexTangents(PointVertexBufferIndex + 3, FVector3f::ZeroVector, FVector3f::ZeroVector, FVector3f(-1.0f, -1.0f, 0.0f));
+					
+				PointIndexBuffer.Indices[PointIndexBufferIndex + 0] = PointVertexBufferIndex + 0;
+				PointIndexBuffer.Indices[PointIndexBufferIndex + 1] = PointVertexBufferIndex + 1;
+				PointIndexBuffer.Indices[PointIndexBufferIndex + 2] = PointVertexBufferIndex + 2;
+				PointIndexBuffer.Indices[PointIndexBufferIndex + 3] = PointVertexBufferIndex + 2;
+				PointIndexBuffer.Indices[PointIndexBufferIndex + 4] = PointVertexBufferIndex + 3;
+				PointIndexBuffer.Indices[PointIndexBufferIndex + 5] = PointVertexBufferIndex + 0;
+
+				PointVertexBufferIndex += 4;
+				PointIndexBufferIndex += 6;
+			};
+			
+			for (int32 KeyIdx = 0; KeyIdx < NumSegments + 1 && NumPoints > 0; KeyIdx++)
+			{
+				const float InputKey = KeyIdx < SplineInfo.Points.Num() ? SplineInfo.Points[KeyIdx].InVal : SplineInfo.Points.Last().InVal + SplineInfo.LoopKeyOffset;
+				const FVector NewKeyPos = SplineInfo.Eval(InputKey);
+
+				// Draw the keypoint
+				if (KeyIdx < NumPoints)
+				{
+					constexpr int32 GrabHandleSize = 6;
+					AppendPointToBuffers(NewKeyPos, LineColor.ToFColorSRGB(), GrabHandleSize);
+				}
+
+				// If not the first keypoint, draw a line to the previous keypoint.
+				if (KeyIdx > 0)
+				{
+					const FInterpCurvePoint<FVector> OldKey = SplineInfo.Points[KeyIdx - 1];
+					FVector OldKeyPos = OldKey.OutVal;
+					
+					// This initial value of 1.4f is an experimentally determined value which gives the same effective segment thickness as the
+					// previous PDI rendering when the level editor thickness adjustment setting was at its default value (0). PDI special cases
+					// lines of 0 thickness while our approach does not, so if we are not artificially increasing it here we will get invisible
+					// lines by default.
+					float SegmentLineThickness = 1.4f;
+#if WITH_EDITOR
+					SegmentLineThickness += GetDefault<ULevelEditorViewportSettings>()->SplineLineThicknessAdjustment;
+#endif
+					
+					// For constant interpolation - don't draw ticks - just draw dotted line.
+					if (SplineInfo.Points[KeyIdx - 1].InterpMode == CIM_Constant)
+					{
+						FVector OldPos = OldKeyPos;
+						
+						const FVector SegmentVector = NewKeyPos - OldKeyPos;
+						const float SegmentLength = SegmentVector.Length();
+						const FVector SegmentDirection = SegmentVector.GetSafeNormal();
+						const float StepLength = SegmentLength / NumStepsPerSegment;
+						const FVector SegmentStep = SegmentDirection * StepLength;
+						
+						for (int32 StepIdx = 1; StepIdx <= NumStepsPerSegment; StepIdx++)
+						{
+							const FVector NewPos = OldPos + SegmentStep;
+
+							// In order to get a dashed line (which was the old behavior), we subdivide the line in the same way that we draw normal segments
+							// but we hide every other subdivision by giving it a thickness of 0. While the fact that we render more lines than before may seem
+							// wasteful, we do it for 2 reasons:
+							// 1) Consistent logic for subdivision makes preallocating the vertex buffers trivial
+							// 2) We are rendering lines in a much more efficient way than before
+							const bool bHideLine = SplineInfo.Points[KeyIdx - 1].InterpMode == CIM_Constant && StepIdx % 2 == 0;
+							AppendLineToBuffers(OldPos, NewPos, LineColor.ToFColorSRGB(), bHideLine ? 0.f : SegmentLineThickness);
+
+							OldPos = NewPos;
+						}
+					}
+					else
+					{
+						UE::Geometry::FInterval1f SegmentParameterRange(OldKey.InVal, InputKey);
+						
+						FVector OldPos = OldKeyPos;
+
+						for (int32 StepIdx = 1; StepIdx <= NumStepsPerSegment; StepIdx++)
+						{
+							const float Key = SegmentParameterRange.Interpolate(static_cast<float>(StepIdx) / NumStepsPerSegment);
+							const FVector NewPos = SplineInfo.Eval(Key, FVector(0));
+							
+							AppendLineToBuffers(OldPos, NewPos, LineColor.ToFColorSRGB(), SegmentLineThickness);
+
+							OldPos = NewPos;
+						}
+					}
+				}
+			}
+
+			if (NumLines > 0)
+			{
+				ENQUEUE_RENDER_COMMAND(LineSetVertexBuffersInit)(
+					[this](FRHICommandListImmediate& RHICmdList)
+				{
+					LineVertexBuffers.PositionVertexBuffer.InitResource(RHICmdList);
+					LineVertexBuffers.StaticMeshVertexBuffer.InitResource(RHICmdList);
+					LineVertexBuffers.ColorVertexBuffer.InitResource(RHICmdList);
+
+					FLocalVertexFactory::FDataType Data;
+					LineVertexBuffers.PositionVertexBuffer.BindPositionVertexBuffer(&LineVertexFactory, Data);
+					LineVertexBuffers.StaticMeshVertexBuffer.BindTangentVertexBuffer(&LineVertexFactory, Data);
+					LineVertexBuffers.StaticMeshVertexBuffer.BindTexCoordVertexBuffer(&LineVertexFactory, Data);
+					LineVertexBuffers.ColorVertexBuffer.BindColorVertexBuffer(&LineVertexFactory, Data);
+					LineVertexFactory.SetData(RHICmdList, Data);
+
+					LineVertexFactory.InitResource(RHICmdList);
+					LineIndexBuffer.InitResource(RHICmdList);
+				});
+			}
+
+			if (NumPoints > 0)
+			{
+				ENQUEUE_RENDER_COMMAND(OverlayVertexBuffersInit)(
+					[this](FRHICommandListImmediate& RHICmdList)
+				{
+					PointVertexBuffers.PositionVertexBuffer.InitResource(RHICmdList);
+					PointVertexBuffers.StaticMeshVertexBuffer.InitResource(RHICmdList);
+					PointVertexBuffers.ColorVertexBuffer.InitResource(RHICmdList);
+
+					FLocalVertexFactory::FDataType Data;
+					PointVertexBuffers.PositionVertexBuffer.BindPositionVertexBuffer(&PointVertexFactory, Data);
+					PointVertexBuffers.StaticMeshVertexBuffer.BindTangentVertexBuffer(&PointVertexFactory, Data);
+					PointVertexBuffers.StaticMeshVertexBuffer.BindTexCoordVertexBuffer(&PointVertexFactory, Data);
+					PointVertexBuffers.ColorVertexBuffer.BindColorVertexBuffer(&PointVertexFactory, Data);
+					PointVertexFactory.SetData(RHICmdList, Data);
+
+					PointVertexFactory.InitResource(RHICmdList);
+					PointIndexBuffer.InitResource(RHICmdList);
+				});
+			}
+		}
+
+		virtual ~FSplineMeshSceneProxy() override
+		{
+			if (LineVertexBuffers.PositionVertexBuffer.IsInitialized())
+			{
+				LineVertexBuffers.PositionVertexBuffer.ReleaseResource();
+				LineVertexBuffers.StaticMeshVertexBuffer.ReleaseResource();
+				LineVertexBuffers.ColorVertexBuffer.ReleaseResource();
+				LineIndexBuffer.ReleaseResource();
+				LineVertexFactory.ReleaseResource();
+			}
+
+			if (PointVertexBuffers.PositionVertexBuffer.IsInitialized())
+			{
+				PointVertexBuffers.PositionVertexBuffer.ReleaseResource();
+				PointVertexBuffers.StaticMeshVertexBuffer.ReleaseResource();
+				PointVertexBuffers.ColorVertexBuffer.ReleaseResource();
+				PointIndexBuffer.ReleaseResource();
+				PointVertexFactory.ReleaseResource();
+			}
+		}
+
+		virtual void GetDynamicMeshElements(const TArray<const FSceneView*>& Views, const FSceneViewFamily& ViewFamily, uint32 VisibilityMap, FMeshElementCollector& Collector) const override
+		{
+			QUICK_SCOPE_CYCLE_COUNTER(STAT_SplineSceneProxy_GetDynamicMeshElements);
+
+			for (int32 ViewIndex = 0; ViewIndex < Views.Num(); ViewIndex++)
+			{
+				if (VisibilityMap & (1 << ViewIndex))
+				{
+					if (LineVertexBuffers.PositionVertexBuffer.IsInitialized())
+					{
+						FMeshBatch& Mesh = Collector.AllocateMesh();
+						FMeshBatchElement& BatchElement = Mesh.Elements[0];
+						BatchElement.IndexBuffer = &LineIndexBuffer;
+						Mesh.bWireframe = false;
+						Mesh.VertexFactory = &LineVertexFactory;
+						Mesh.MaterialRenderProxy = LineBatchData.MaterialProxy;
+
+						FDynamicPrimitiveUniformBuffer& DynamicPrimitiveUniformBuffer = Collector.AllocateOneFrameResource<FDynamicPrimitiveUniformBuffer>();
+						DynamicPrimitiveUniformBuffer.Set(Collector.GetRHICommandList(), GetLocalToWorld(), GetLocalToWorld(), GetBounds(), GetLocalBounds(), false, false, AlwaysHasVelocity());
+						BatchElement.PrimitiveUniformBufferResource = &DynamicPrimitiveUniformBuffer.UniformBuffer;
+
+						BatchElement.FirstIndex = LineBatchData.StartIndex;
+						BatchElement.NumPrimitives = LineBatchData.NumPrimitives;
+						BatchElement.MinVertexIndex = LineBatchData.MinVertexIndex;
+						BatchElement.MaxVertexIndex = LineBatchData.MaxVertexIndex;
+						Mesh.ReverseCulling = IsLocalToWorldDeterminantNegative();
+						Mesh.Type = PT_TriangleList;
+						Mesh.DepthPriorityGroup = SDPG_World;
+						Mesh.bCanApplyViewModeOverrides = false;
+						Collector.AddMesh(ViewIndex, Mesh);
+					}
+
+					if (PointVertexBuffers.PositionVertexBuffer.IsInitialized())
+					{
+						FMeshBatch& Mesh = Collector.AllocateMesh();
+						FMeshBatchElement& BatchElement = Mesh.Elements[0];
+						BatchElement.IndexBuffer = &PointIndexBuffer;
+						Mesh.bWireframe = false;
+						Mesh.VertexFactory = &PointVertexFactory;
+						Mesh.MaterialRenderProxy = PointBatchData.MaterialProxy;
+
+						FDynamicPrimitiveUniformBuffer& DynamicPrimitiveUniformBuffer = Collector.AllocateOneFrameResource<FDynamicPrimitiveUniformBuffer>();
+						DynamicPrimitiveUniformBuffer.Set(Collector.GetRHICommandList(), GetLocalToWorld(), GetLocalToWorld(), GetBounds(), GetLocalBounds(), true, false, AlwaysHasVelocity());
+						BatchElement.PrimitiveUniformBufferResource = &DynamicPrimitiveUniformBuffer.UniformBuffer;
+
+						BatchElement.FirstIndex = PointBatchData.StartIndex;
+						BatchElement.NumPrimitives = PointBatchData.NumPrimitives;
+						BatchElement.MinVertexIndex = PointBatchData.MinVertexIndex;
+						BatchElement.MaxVertexIndex = PointBatchData.MaxVertexIndex;
+						Mesh.ReverseCulling = IsLocalToWorldDeterminantNegative();
+						Mesh.Type = PT_TriangleList;
+						Mesh.DepthPriorityGroup = SDPG_World;
+						Mesh.bCanApplyViewModeOverrides = false;
+						Collector.AddMesh(ViewIndex, Mesh);
+					}
+				}
+			}
+		}
+
+		virtual FPrimitiveViewRelevance GetViewRelevance(const FSceneView* View) const override
+		{
+			FPrimitiveViewRelevance Result;
+			Result.bDrawRelevance = bDrawDebug && !IsSelected() && IsShown(View) && View->Family->EngineShowFlags.Splines;
+			Result.bDynamicRelevance = true;
+			Result.bShadowRelevance = IsShadowCast(View);
+			Result.bEditorPrimitiveRelevance = UseEditorCompositing(View);
+			Result.bRenderInMainPass = ShouldRenderInMainPass();
+			Result.bUsesLightingChannels = GetLightingChannelMask() != GetDefaultLightingChannelMask();
+			Result.bRenderCustomDepth = ShouldRenderCustomDepth();
+			Result.bTranslucentSelfShadow = bCastVolumetricTranslucentShadow;
+			Result.bVelocityRelevance = DrawsVelocity() && Result.bOpaque && Result.bRenderInMainPass;
+			return Result;
+		}
+
+		virtual uint32 GetMemoryFootprint(void) const override { return sizeof *this + GetAllocatedSize(); }
+		uint32 GetAllocatedSize(void) const { return FPrimitiveSceneProxy::GetAllocatedSize(); }
+
+	private:
+		bool bDrawDebug;
+		FInterpCurveVector SplineInfo;
+		FLinearColor LineColor;
+		
+		FMeshBatchData LineBatchData;
+		FLocalVertexFactory LineVertexFactory;
+		FStaticMeshVertexBuffers LineVertexBuffers;
+		FDynamicMeshIndexBuffer32 LineIndexBuffer;
+		
+		FMeshBatchData PointBatchData;
+		FLocalVertexFactory PointVertexFactory;
+		FStaticMeshVertexBuffers PointVertexBuffers;
+		FDynamicMeshIndexBuffer32 PointIndexBuffer;
+	};
+
+	if (!bDrawDebug)
+	{
+		return Super::CreateSceneProxy();
+	}
+
+	if (!LineMaterialLifetimePtr && LineMaterialLoadID == INDEX_NONE)
+	{
+		LineMaterialLoadID = LineMaterial.LoadAsync(FLoadSoftObjectPathAsyncDelegate::CreateWeakLambda(this, [this](const FSoftObjectPath&, UObject* LoadedObject) -> void
+		{
+			if (UMaterialInterface* LoadedMaterial = Cast<UMaterialInterface>(LoadedObject))
+			{
+				LineMaterialLifetimePtr = LoadedMaterial;
+				MarkRenderStateDirty();
+			}
+
+			// We do not revert LineMaterialLoadID to INDEX_NONE to prevent multiple async load attempts
+		}));
+	}
+
+	if (!PointMaterialLifetimePtr && PointMaterialLoadID == INDEX_NONE)
+	{
+		PointMaterialLoadID = PointMaterial.LoadAsync(FLoadSoftObjectPathAsyncDelegate::CreateWeakLambda(this, [this](const FSoftObjectPath&, UObject* LoadedObject) -> void
+		{
+			if (UMaterialInterface* LoadedMaterial = Cast<UMaterialInterface>(LoadedObject))
+			{
+				PointMaterialLifetimePtr = LoadedMaterial;
+				MarkRenderStateDirty();
+			}
+
+			// We do not revert PointMaterialLoadID to INDEX_NONE to prevent multiple async load attempts
+		}));
+	}
+	
+	if (!LineMaterialLifetimePtr || !PointMaterialLifetimePtr)
+	{
+		return new FSplinePDISceneProxy(this);
+	}
+	else
+	{
+		return new FSplineMeshSceneProxy(this);
+	}
 }
 #endif
 	
@@ -2323,13 +3274,23 @@ void USplineComponent::PushSelectionToProxy()
 void USplineComponent::Draw(FPrimitiveDrawInterface* PDI, const FSceneView* View, const FInterpCurveVector& SplineInfo, const FMatrix& LocalToWorld, const FLinearColor& LineColor, uint8 DepthPriorityGroup)
 {
 	const int32 GrabHandleSize = 6;
-	FVector OldKeyPos(0);
+
+	auto GetLineColor = [LineColor](int32 KeyIdx, int32 NumSegments, int32 NumSteps) -> FLinearColor
+	{
+#if 1
+		return LineColor;
+#else
+		float Normalized = (KeyIdx + (NumSegments * NumSteps)) / static_cast<float>(NumSegments * NumSteps);
+		return FLinearColor::MakeFromHSV8(static_cast<uint8>(Normalized * 255), 255, 255);
+#endif
+	};
 	
 	const int32 NumPoints = SplineInfo.Points.Num();
 	const int32 NumSegments = SplineInfo.bIsLooped ? NumPoints : NumPoints - 1;
-	for (int32 KeyIdx = 0; KeyIdx < NumSegments + 1; KeyIdx++)
+	for (int32 KeyIdx = 0; KeyIdx < NumSegments + 1 && NumPoints > 0; KeyIdx++)
 	{
-		const FVector NewKeyPos = LocalToWorld.TransformPosition(SplineInfo.Eval(static_cast<float>(KeyIdx), FVector(0)));
+		const float InputKey = KeyIdx < SplineInfo.Points.Num() ? SplineInfo.Points[KeyIdx].InVal : SplineInfo.Points.Last().InVal + SplineInfo.LoopKeyOffset;
+		const FVector NewKeyPos = LocalToWorld.TransformPosition(SplineInfo.Eval(InputKey));
 
 		// Draw the keypoint
 		if (KeyIdx < NumPoints)
@@ -2340,37 +3301,42 @@ void USplineComponent::Draw(FPrimitiveDrawInterface* PDI, const FSceneView* View
 		// If not the first keypoint, draw a line to the previous keypoint.
 		if (KeyIdx > 0)
 		{
+			const FInterpCurvePoint<FVector>& OldKey = SplineInfo.Points[KeyIdx - 1];
+			const FVector OldKeyPos = LocalToWorld.TransformPosition(OldKey.OutVal);
+			
 			// For constant interpolation - don't draw ticks - just draw dotted line.
-			if (SplineInfo.Points[KeyIdx - 1].InterpMode == CIM_Constant)
+			if (OldKey.InterpMode == CIM_Constant)
 			{
 				// Calculate dash length according to size on screen
 				const float StartW = View->WorldToScreen(OldKeyPos).W;
 				const float EndW = View->WorldToScreen(NewKeyPos).W;
 
-				const float WLimit = 10.0f;
+				constexpr float WLimit = 10.0f;
 				if (StartW > WLimit || EndW > WLimit)
 				{
-					const float Scale = 0.03f;
+					constexpr float Scale = 0.03f;
 					DrawDashedLine(PDI, OldKeyPos, NewKeyPos, LineColor, FMath::Max(StartW, EndW) * Scale, DepthPriorityGroup);
 				}
 			}
 			else
 			{
+				UE::Geometry::FInterval1f SegmentParameterRange(OldKey.InVal, InputKey);
+				
 				// Find position on first keyframe.
 				FVector OldPos = OldKeyPos;
 
 				// Then draw a line for each substep.
-				const int32 NumSteps = 20;
+				constexpr int32 NumSteps = 20;
 #if WITH_EDITOR
 				const float SegmentLineThickness = GetDefault<ULevelEditorViewportSettings>()->SplineLineThicknessAdjustment;
 #endif
 
 				for (int32 StepIdx = 1; StepIdx <= NumSteps; StepIdx++)
 				{
-					const float Key = (KeyIdx - 1) + (StepIdx / static_cast<float>(NumSteps));
-					const FVector NewPos = LocalToWorld.TransformPosition(SplineInfo.Eval(Key, FVector(0)));
+					const float SampleKey = SegmentParameterRange.Interpolate(static_cast<float>(StepIdx) / NumSteps);
+					const FVector NewPos = LocalToWorld.TransformPosition(SplineInfo.Eval(SampleKey, FVector(0)));
 #if WITH_EDITOR
-					PDI->DrawTranslucentLine(OldPos, NewPos, LineColor, DepthPriorityGroup, SegmentLineThickness);
+					PDI->DrawTranslucentLine(OldPos, NewPos, GetLineColor(KeyIdx * NumSteps + StepIdx, NumSegments, NumSteps), DepthPriorityGroup, SegmentLineThickness);
 #else
 					PDI->DrawTranslucentLine(OldPos, NewPos, LineColor, DepthPriorityGroup);
 #endif
@@ -2378,15 +3344,13 @@ void USplineComponent::Draw(FPrimitiveDrawInterface* PDI, const FSceneView* View
 				}
 			}
 		}
-
-		OldKeyPos = NewKeyPos;
 	}
 }
 #endif
 
 FBoxSphereBounds USplineComponent::CalcBounds(const FTransform& LocalToWorld) const
 {
-	const auto& InterpCurve = UE::SplineComponent::GUseSplineCurves ? WarninglessSplineCurves().Position : Spline.GetSplinePointsPosition();
+	const auto& InterpCurve = UE::SplineComponent::ShouldUseSplineCurves() ? WarninglessSplineCurves().Position : Spline.GetSplinePointsPosition();
 
 #if SPLINE_FAST_BOUNDS_CALCULATION
 	FBox BoundingBox(0);
@@ -2440,54 +3404,114 @@ bool USplineComponent::GetIgnoreBoundsForEditorFocus() const
 
 TStructOnScope<FActorComponentInstanceData> USplineComponent::GetComponentInstanceData() const
 {
-	TStructOnScope<FActorComponentInstanceData> InstanceData = MakeStructOnScope<FActorComponentInstanceData, FSplineInstanceData>(this);
-	FSplineInstanceData* SplineInstanceData = InstanceData.Cast<FSplineInstanceData>();
-
-	if (bSplineHasBeenEdited)
+	if (UE::SplineComponent::ShouldUseSplineCurves())
 	{
-		SplineInstanceData->SplineCurves = GetSplineCurves();
-		SplineInstanceData->bClosedLoop = bClosedLoop;
-	}
-	SplineInstanceData->bSplineHasBeenEdited = bSplineHasBeenEdited;
+		TStructOnScope<FActorComponentInstanceData> InstanceData = MakeStructOnScope<FActorComponentInstanceData, FSplineInstanceData>(this);
+		FSplineInstanceData* SplineInstanceData = InstanceData.Cast<FSplineInstanceData>();
 	
-	return InstanceData;
+		if (bSplineHasBeenEdited)
+		{
+			SplineInstanceData->SplineCurves = GetSplineCurves();
+			SplineInstanceData->bClosedLoop = bClosedLoop;
+		}
+		SplineInstanceData->bSplineHasBeenEdited = bSplineHasBeenEdited;
+		
+		return InstanceData;
+	}
+	else
+	{
+		TStructOnScope<FActorComponentInstanceData> InstanceData;
+		
+		if (bSplineHasBeenEdited)
+		{
+			InstanceData = MakeStructOnScope<FActorComponentInstanceData, FSplineComponentInstanceData>(this, Spline);
+			FSplineComponentInstanceData* SplineComponentInstanceData = InstanceData.Cast<FSplineComponentInstanceData>();
+			
+			SplineComponentInstanceData->bClosedLoop = bClosedLoop;
+			SplineComponentInstanceData->bSplineHasBeenEdited = bSplineHasBeenEdited;
+		}
+		else
+		{
+			InstanceData = MakeStructOnScope<FActorComponentInstanceData, FSplineComponentInstanceData>(this);
+			FSplineComponentInstanceData* SplineComponentInstanceData = InstanceData.Cast<FSplineComponentInstanceData>();
+			SplineComponentInstanceData->bSplineHasBeenEdited = bSplineHasBeenEdited;
+		}
+
+		return InstanceData;
+	}
 }
 
 FSplineCurves USplineComponent::GetSplineCurves() const
 {
-	return WarninglessSplineCurves();
+	return UE::SplineComponent::ShouldUseSplineCurves()
+		? WarninglessSplineCurves()
+		: FSplineCurves::FromSplineInterface(Spline);
+}
+
+FSpline USplineComponent::GetSpline() const
+{
+	if (UE::SplineComponent::ShouldUseSplineCurves())
+	{
+		FSpline Intermediate;
+		Intermediate = SplineCurves;
+		return Intermediate;
+	}
+	else
+	{
+		return Spline;
+	}
+}
+
+void USplineComponent::SetSpline(const FSpline& InSpline)
+{
+	WarninglessSplineCurves() = FSplineCurves::FromSplineInterface(InSpline);
+	Spline = InSpline;
+
+	if (UE::SplineComponent::GValidateOnChange)
+	{
+		Validate();
+	}
+	
+	OnSplineChanged.Broadcast();
 }
 
 void USplineComponent::SetSpline(const FSplineCurves& InSplineCurves)
 {
 	WarninglessSplineCurves() = InSplineCurves;
-	Spline = FSpline::FromSplineCurves(InSplineCurves);
+	Spline = InSplineCurves;
+
+	if (UE::SplineComponent::GValidateOnChange)
+	{
+		Validate();
+	}
+	
+	OnSplineChanged.Broadcast();
 }
 
 int32 USplineComponent::GetVersion() const
 {
-	return UE::SplineComponent::GUseSplineCurves
+	return UE::SplineComponent::ShouldUseSplineCurves()
 		? WarninglessSplineCurves().Version
 		: Spline.GetVersion();
 }
 
 const FInterpCurveVector& USplineComponent::GetSplinePointsPosition() const
 {
-	return UE::SplineComponent::GUseSplineCurves
+	return UE::SplineComponent::ShouldUseSplineCurves()
 		? WarninglessSplineCurves().Position
 		: Spline.GetSplinePointsPosition();
 }
 
 const FInterpCurveQuat& USplineComponent::GetSplinePointsRotation() const
 {
-	return UE::SplineComponent::GUseSplineCurves
+	return UE::SplineComponent::ShouldUseSplineCurves()
 		? WarninglessSplineCurves().Rotation
 		: Spline.GetSplinePointsRotation();
 }
 
 const FInterpCurveVector& USplineComponent::GetSplinePointsScale() const
 {
-	return UE::SplineComponent::GUseSplineCurves
+	return UE::SplineComponent::ShouldUseSplineCurves()
 		? WarninglessSplineCurves().Scale
 		: Spline.GetSplinePointsScale();
 }
@@ -2522,9 +3546,13 @@ void USplineComponent::ApplyComponentInstanceData(FSplineInstanceData* SplineIns
 
 			// If we are restoring the saved state, unmark the SplineCurves property as 'modified'.
 			// We don't want to consider that these changes have been made through the UCS.
-			TArray<FProperty*> Properties;
-			Properties.Emplace(FindFProperty<FProperty>(StaticClass(), GetSplinePropertyName()));
-			RemoveUCSModifiedProperties(Properties);
+			TArray<FProperty*> SplineProperties;
+			for (const FName& Property : GetSplinePropertyNames())
+			{
+				SplineProperties.Add(FindFProperty<FProperty>(StaticClass(), Property));
+			}
+			
+			RemoveUCSModifiedProperties(SplineProperties);
 		}
 	}
 	else
@@ -2544,30 +3572,131 @@ void USplineComponent::ApplyComponentInstanceData(FSplineInstanceData* SplineIns
 	UpdateSpline();
 }
 
+void USplineComponent::ApplyComponentInstanceData(struct FSplineComponentInstanceData* SplineInstanceData, const bool bPostUCS)
+{
+	check(SplineInstanceData);
+
+	if (bPostUCS)
+	{
+		if (bInputSplinePointsToConstructionScript)
+		{
+			// Don't reapply the saved state after the UCS has run if we are inputting the points to it.
+			// This allows the UCS to work on the edited points and make its own changes.
+			return;
+		}
+		else
+		{
+			bModifiedByConstructionScript = SplineInstanceData->SplinePreUCS != Spline;
+
+			// If we are restoring the saved state, unmark the SplineCurves property as 'modified'.
+			// We don't want to consider that these changes have been made through the UCS.
+			TArray<FProperty*> SplineProperties;
+			for (const FName& Property : GetSplinePropertyNames())
+			{
+				SplineProperties.Add(FindFProperty<FProperty>(StaticClass(), Property));
+			}
+			
+			RemoveUCSModifiedProperties(SplineProperties);
+		}
+	}
+	else
+	{
+		SplineInstanceData->SplinePreUCS = Spline;
+	}
+
+	if (SplineInstanceData->bSplineHasBeenEdited)
+	{
+		SetSpline(SplineInstanceData->Spline);
+		bClosedLoop = SplineInstanceData->bClosedLoop;
+		bModifiedByConstructionScript = false;
+	}
+
+	bSplineHasBeenEdited = SplineInstanceData->bSplineHasBeenEdited;
+
+	UpdateSpline();
+}
+
 #if WITH_EDITOR
 void USplineComponent::PostEditChangeChainProperty(FPropertyChangedChainEvent& PropertyChangedEvent)
 {
 	if (PropertyChangedEvent.Property != nullptr)
 	{
+		const FName PropertyName(PropertyChangedEvent.Property->GetFName());
+		
 		static const FName ReparamStepsPerSegmentName = GET_MEMBER_NAME_CHECKED(USplineComponent, ReparamStepsPerSegment);
 		static const FName StationaryEndpointsName = GET_MEMBER_NAME_CHECKED(USplineComponent, bStationaryEndpoints);
 		static const FName DefaultUpVectorName = GET_MEMBER_NAME_CHECKED(USplineComponent, DefaultUpVector);
 		static const FName ClosedLoopName = GET_MEMBER_NAME_CHECKED(USplineComponent, bClosedLoop);
-		static const FName SplineHasBeenEditedName = GET_MEMBER_NAME_CHECKED(USplineComponent, bSplineHasBeenEdited);
 
-		const FName PropertyName(PropertyChangedEvent.Property->GetFName());
 		if (PropertyName == ReparamStepsPerSegmentName ||
 			PropertyName == StationaryEndpointsName ||
 			PropertyName == DefaultUpVectorName ||
 			PropertyName == ClosedLoopName)
 		{
 			UpdateSpline();
+
+			OnSplineChanged.Broadcast();
 		}
+
+		static const FName EditorUnselectedSplineSegmentColorName = GET_MEMBER_NAME_CHECKED(USplineComponent, EditorUnselectedSplineSegmentColor);
+		static const FName EditorSelectedSplineSegmentColorName = GET_MEMBER_NAME_CHECKED(USplineComponent, EditorSelectedSplineSegmentColor);
+		static const FName EditorTangentColorName = GET_MEMBER_NAME_CHECKED(USplineComponent, EditorTangentColor);
+		static const FName AllowDiscontinuousSplineName = GET_MEMBER_NAME_CHECKED(USplineComponent, bAllowDiscontinuousSpline);
+		static const FName AdjustTangentsOnSnapName = GET_MEMBER_NAME_CHECKED(USplineComponent, bAdjustTangentsOnSnap);
+		static const FName ShouldVisualizeScaleName = GET_MEMBER_NAME_CHECKED(USplineComponent, bShouldVisualizeScale);
+		static const FName ScaleVisualizationWidthName = GET_MEMBER_NAME_CHECKED(USplineComponent, ScaleVisualizationWidth);
+
+		if (PropertyName == EditorUnselectedSplineSegmentColorName ||
+			PropertyName == EditorSelectedSplineSegmentColorName ||
+			PropertyName == EditorTangentColorName ||
+			PropertyName == AllowDiscontinuousSplineName ||
+			PropertyName == AdjustTangentsOnSnapName ||
+			PropertyName == ShouldVisualizeScaleName ||
+			PropertyName == ScaleVisualizationWidthName)
+		{
+			OnSplineDisplayChanged.Broadcast();
+		}
+		
 	}
 
 	Super::PostEditChangeChainProperty(PropertyChangedEvent);
 }
+
+void USplineComponent::PostTransacted(const FTransactionObjectEvent& TransactionEvent)
+{
+	Super::PostTransacted(TransactionEvent);
+
+	// Notify listeners that the spline data may now be invalid.
+	if (TransactionEvent.GetEventType() == ETransactionObjectEventType::UndoRedo)
+	{
+		if (UE::SplineComponent::GValidateOnChange)
+		{
+			Validate();
+		}
+		
+		OnSplineChanged.Broadcast();
+	}
+}
 #endif
+
+UE::Geometry::FInterval1f USplineComponent::GetInputKeyRange() const
+{
+	UE::Geometry::FInterval1f Range;
+	
+	if (WarninglessSplineCurves().Position.Points.Num() > 0)
+	{
+		Range.Min = WarninglessSplineCurves().Position.Points[0].InVal;
+		Range.Max = WarninglessSplineCurves().Position.Points.Last().InVal;
+		
+		// The valid range is extended by LoopKeyOffset for closed loops (this offset represents a virtual segment).
+		if (WarninglessSplineCurves().Position.bIsLooped)
+		{
+			Range.Max += WarninglessSplineCurves().Position.LoopKeyOffset;
+		}
+	}
+	
+	return Range;
+}
 
 void FSplinePositionLinearApproximation::Build(const FSplineCurves& InCurves, TArray<FSplinePositionLinearApproximation>& OutPoints, float InDensity)
 {

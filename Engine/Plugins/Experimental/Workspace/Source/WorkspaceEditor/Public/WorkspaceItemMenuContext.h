@@ -3,15 +3,18 @@
 #pragma once
 
 #include "WorkspaceAssetRegistryInfo.h"
+#include "SceneOutlinerFwd.h"
+
 #include "WorkspaceItemMenuContext.generated.h"
 
 class FUICommandList;
 
-UCLASS()
-class WORKSPACEEDITOR_API UWorkspaceItemMenuContext : public UObject
+UCLASS(MinimalAPI)
+class UWorkspaceItemMenuContext : public UObject
 {
 	GENERATED_BODY()
 public:
 	TArray<FWorkspaceOutlinerItemExport> SelectedExports;
+	TArray<FSceneOutlinerTreeItemPtr> SelectedItems;
 	TWeakPtr<FUICommandList> WeakCommandList;
 };

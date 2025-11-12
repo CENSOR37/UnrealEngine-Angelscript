@@ -3,6 +3,8 @@
 #include "MoveLibrary/WaterMovementUtils.h"
 #include "MoveLibrary/MovementUtils.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(WaterMovementUtils)
+
 FProposedMove UWaterMovementUtils::ComputeControlledWaterMove(const FWaterMoveParams& InParams)
 {
 	FProposedMove OutMove;
@@ -25,7 +27,7 @@ FProposedMove UWaterMovementUtils::ComputeControlledWaterMove(const FWaterMovePa
 
 	// JAH TODO: this is where we can perform turning, based on aux settings. For now, just snap to the intended final orientation.
 	FVector IntendedFacingDir = InParams.OrientationIntent.RotateVector(FVector::ForwardVector).GetSafeNormal();
-	OutMove.AngularVelocity = UMovementUtils::ComputeAngularVelocity(InParams.PriorOrientation, IntendedFacingDir.ToOrientationRotator(), InParams.WorldToGravityQuat, InParams.DeltaSeconds, InParams.TurningRate);
+	OutMove.AngularVelocityDegrees = UMovementUtils::ComputeAngularVelocityDegrees(InParams.PriorOrientation, IntendedFacingDir.ToOrientationRotator(), InParams.DeltaSeconds, InParams.TurningRate);
 
 	return OutMove;
 }
@@ -38,26 +40,33 @@ void UWaterMovementUtils::UpdateWaterSplineData(const FUpdateWaterSplineDataPara
 		{
 			if (WaterBody->GetWaterBodyComponent())
 			{
-				FWaterBodyQueryResult QueryResult = WaterBody->GetWaterBodyComponent()->QueryWaterInfoClosestToWorldLocation(UpdateWaterSplineDataParams.PlayerLocation,
+				const TValueOrError<FWaterBodyQueryResult, EWaterBodyQueryError> QueryResult = WaterBody->GetWaterBodyComponent()->TryQueryWaterInfoClosestToWorldLocation(UpdateWaterSplineDataParams.PlayerLocation,
 						   EWaterBodyQueryFlags::ComputeLocation
 						   | EWaterBodyQueryFlags::ComputeDepth
 						   | EWaterBodyQueryFlags::ComputeNormal
 						   | EWaterBodyQueryFlags::ComputeVelocity
 						   | EWaterBodyQueryFlags::ComputeImmersionDepth);
+
+				if (!QueryResult.HasValue())
+				{
+					return;
+				}
+
+				const FWaterBodyQueryResult& Query = QueryResult.GetValue();
 		
 				FWaterFlowSplineData& WaterSplineData = WaterCheckResult.WaterSplineData;
 		
 				// Immersion depth
-				WaterSplineData.ImmersionDepth = QueryResult.GetImmersionDepth();
+				WaterSplineData.ImmersionDepth = Query.GetImmersionDepth();
 		
-				WaterSplineData.WaterPlaneLocation = QueryResult.GetWaterPlaneLocation();
-				WaterSplineData.WaterPlaneNormal = QueryResult.GetWaterPlaneNormal();
+				WaterSplineData.WaterPlaneLocation = Query.GetWaterPlaneLocation();
+				WaterSplineData.WaterPlaneNormal = Query.GetWaterPlaneNormal();
 		
 				// Water Depth
-				WaterSplineData.WaterDepth = QueryResult.GetWaterSurfaceDepth();
+				WaterSplineData.WaterDepth = Query.GetWaterSurfaceDepth();
 		
 				// Water velocity
-				WaterSplineData.RawWaterVelocity = QueryResult.GetVelocity();
+				WaterSplineData.RawWaterVelocity = Query.GetVelocity();
 		
 				// Water velocity modified by depth.
 				const FVector2D DepthRange = FVector2D(UpdateWaterSplineDataParams.TargetImmersionDepth, UpdateWaterSplineDataParams.WaterVelocityDepthForMax);
@@ -74,7 +83,7 @@ void UWaterMovementUtils::UpdateWaterSplineData(const FUpdateWaterSplineDataPara
 				// Surface location
 				const float CapsuleBottom = UpdateWaterSplineDataParams.PlayerLocation.Z - UpdateWaterSplineDataParams.CapsuleHalfHeight;
 				const float CapsuleTop = UpdateWaterSplineDataParams.PlayerLocation.Z + UpdateWaterSplineDataParams.CapsuleHalfHeight;
-				WaterSplineData.WaterSurfaceLocation = QueryResult.GetWaterSurfaceLocation();
+				WaterSplineData.WaterSurfaceLocation = Query.GetWaterSurfaceLocation();
 		
 				// Surface offset
 				WaterSplineData.WaterSurfaceOffset = WaterSplineData.WaterSurfaceLocation - UpdateWaterSplineDataParams.PlayerLocation;
@@ -83,7 +92,7 @@ void UWaterMovementUtils::UpdateWaterSplineData(const FUpdateWaterSplineDataPara
 				WaterSplineData.ImmersionPercent = FMath::Clamp((WaterSplineData.WaterSurfaceLocation.Z - CapsuleBottom) / (CapsuleTop - CapsuleBottom), 0.f, 1.f);
 		
 				// Normal
-				WaterSplineData.WaterSurfaceNormal = QueryResult.GetWaterSurfaceNormal();
+				WaterSplineData.WaterSurfaceNormal = Query.GetWaterSurfaceNormal();
 			}
 		}
 	}

@@ -15,6 +15,8 @@
 #include "GameFramework/ActorPrimitiveColorHandler.h"
 
 #if WITH_EDITOR
+#include "AssetToolsModule.h"
+#include "IAssetTools.h"
 #include "Settings/LevelEditorMiscSettings.h"
 #include "LevelInstance/LevelInstanceEditorLevelStreaming.h"
 #include "LevelInstance/LevelInstanceEditorPropertyOverrideLevelStreaming.h"
@@ -65,6 +67,12 @@ DEFINE_LOG_CATEGORY(LogLevelInstance);
 
 #if WITH_EDITOR
 bool ULevelInstanceSubsystem::bPrimitiveColorHandlerRegistered = false;
+
+int32 GLevelInstanceShouldAutoUpdatePackedBlueprintsOnCommit = 0;
+static FAutoConsoleVariableRef CVarLevelInstanceShouldAutoUpdatePackedBlueprintsOnCommit(
+	TEXT("levelinstance.ShouldAutoUpdatePackedBlueprintsOnCommit"),
+	GLevelInstanceShouldAutoUpdatePackedBlueprintsOnCommit,
+	TEXT("Enable to automatically update packed blueprints associated with the world asset when committing changes to a level instance."));
 #endif
 
 ULevelInstanceSubsystem::ULevelInstanceSubsystem()
@@ -340,7 +348,9 @@ void ULevelInstanceSubsystem::UpdateStreamingStateInternal()
 		for (const TPair<ILevelInstanceInterface*, bool>& Pair : LevelInstancesToLoadOrUpdateCopy)
 		{
 #if WITH_EDITOR
-			SlowTask.EnterProgressFrame(1.f, FText::Format(LOCTEXT("LoadingLevelInstance", "Loading Level Instance {0}"), FText::FromString(Pair.Key->GetWorldAsset().ToString())));
+			SlowTask.EnterProgressFrame(1.f, FText::Format(
+				LOCTEXT("LoadingLevelInstance", "Loading Level Instance {0}"),
+				FText::FromString(FAssetToolsModule::GetModule().Get().GetUserFacingObjectPath(Pair.Key->GetWorldAsset().ToSoftObjectPath()))));
 #endif
 			LoadLevelInstance(Pair.Key);
 		}
@@ -425,7 +435,7 @@ void ULevelInstanceSubsystem::OnAssetsPreDelete(const TArray<UObject*>& Objects)
 
 void ULevelInstanceSubsystem::OnPreSaveWorldWithContext(UWorld* InWorld, FObjectPreSaveContext ObjectSaveContext)
 {
-	if (!(ObjectSaveContext.GetSaveFlags() & SAVE_FromAutosave) && !ObjectSaveContext.IsProceduralSave())
+	if (!ObjectSaveContext.IsFromAutoSave() && !ObjectSaveContext.IsProceduralSave())
 	{
 		if (const UPackage* WorldPackage = InWorld->GetPackage())
 		{
@@ -2676,13 +2686,18 @@ bool ULevelInstanceSubsystem::CommitLevelInstanceInternal(TUniquePtr<FLevelInsta
 	// Notify (Actor might get destroyed by this call if its a packed bp)
 	LevelInstance->OnCommit(bChangesCommitted);
 
+	if (GLevelInstanceShouldAutoUpdatePackedBlueprintsOnCommit && bChangesCommitted)
+	{
+		ILevelInstanceEditorModule& EditorModule = FModuleManager::LoadModuleChecked<ILevelInstanceEditorModule>("LevelInstanceEditor");
+		EditorModule.UpdateAllPackedLevelActorsForWorldAsset(LevelInstance->GetWorldAsset());
+	}
+
 	// Update pointer since BP Compilation might have invalidated LevelInstance
 	LevelInstance = GetLevelInstance(LevelInstanceID);
 
 	// Update Registered Container Bounds
 	UActorDescContainerSubsystem::GetChecked().NotifyContainerUpdated(WorldAssetPackage);
 
-	
 	TMap<ULevelInstanceSubsystem*, TArray<FLevelInstanceID>> LevelInstancesToUpdate;
 	// Gather list to update
 	for (TObjectIterator<UWorld> It(RF_ClassDefaultObject | RF_ArchetypeObject, true); It; ++It)

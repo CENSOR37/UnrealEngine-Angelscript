@@ -72,7 +72,7 @@ void FRemoteControlCommands::RegisterCommands()
 
 	// Modify Entity Prop Id
 	UI_COMMAND(ChangePropId,
-		"ChangePropid", "Change the selected property Ids",
+		"Change Property ID", "Change the selected property Ids",
 		EUserInterfaceActionType::Button,
 		FInputChord(EKeys::F3, EModifierKey::Control));
 
@@ -102,6 +102,13 @@ void FRemoteControlCommands::RegisterCommands()
 		"Update the selected UI item value with the one in the fields list",
 		EUserInterfaceActionType::Button,
 		FInputChord(EKeys::U, EModifierKey::Control));
+
+	// Select Source
+	UI_COMMAND(SelectSource,
+		"Select Source",
+		"Selects the source of the bound value",
+		EUserInterfaceActionType::Button,
+		FInputChord());
 
 	// Protocols generate property changed events
 	UI_COMMAND(ProtocolsGeneratePropertyChangeEvents,

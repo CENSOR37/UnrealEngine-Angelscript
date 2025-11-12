@@ -250,7 +250,7 @@ UStaticMesh* FAbcImporter::CreateStaticMeshFromSample(UObject* InParent, const F
 		StaticMesh->CommitMeshDescription(LODIndex);
 
 		//Set the Imported version before calling the build
-		StaticMesh->ImportVersion = EImportStaticMeshVersion::LastVersion;
+		StaticMesh->SetImportVersion(EImportStaticMeshVersion::LastVersion);
 
 		FMeshBudgetProjectSettingsUtils::SetLodGroupForStaticMesh(StaticMesh);
 
@@ -632,7 +632,7 @@ TArray<UObject*> FAbcImporter::ImportAsSkeletalMesh(UObject* InParent, EObjectFl
 		ImportedModel->LODModels.Empty();
 		ImportedModel->EmptyOriginalReductionSourceMeshData();
 		ImportedModel->LODModels.Add(new FSkeletalMeshLODModel());
-		SkeletalMesh->ResetLODInfo();
+		SkeletalMesh->SetNumSourceModels(0);
 
 		FSkeletalMeshLODInfo& NewLODInfo = SkeletalMesh->AddLODInfo();
 		NewLODInfo.ReductionSettings.NumOfTrianglesPercentage = 1.0f;

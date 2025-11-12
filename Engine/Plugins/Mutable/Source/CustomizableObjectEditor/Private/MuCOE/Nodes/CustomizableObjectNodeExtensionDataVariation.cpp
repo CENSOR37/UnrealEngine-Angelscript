@@ -23,8 +23,7 @@ void UCustomizableObjectNodeExtensionDataVariation::PostEditChangeProperty(FProp
 
 FLinearColor UCustomizableObjectNodeExtensionDataVariation::GetNodeTitleColor() const
 {
-	const UEdGraphSchema_CustomizableObject* Schema = GetDefault<UEdGraphSchema_CustomizableObject>();
-	return Schema->GetPinTypeColor(GetCategory());
+	return UEdGraphSchema_CustomizableObject::GetPinTypeColor(GetCategory());
 }
 
 bool UCustomizableObjectNodeExtensionDataVariation::IsAffectedByLOD() const
@@ -57,15 +56,15 @@ void UCustomizableObjectNodeExtensionDataVariation::AllocateDefaultPins(UCustomi
 	DefaultVariation->bDefaultValueIsIgnored = true;
 }
 
-mu::Ptr<mu::NodeExtensionData> UCustomizableObjectNodeExtensionDataVariation::GenerateMutableNode(FExtensionDataCompilerInterface& InCompilerInterface) const
+UE::Mutable::Private::Ptr<UE::Mutable::Private::NodeExtensionData> UCustomizableObjectNodeExtensionDataVariation::GenerateMutableNode(FExtensionDataCompilerInterface& InCompilerInterface) const
 {
-	mu::Ptr<mu::NodeExtensionDataVariation> VariationNode = new mu::NodeExtensionDataVariation;
+	UE::Mutable::Private::Ptr<UE::Mutable::Private::NodeExtensionDataVariation> VariationNode = new UE::Mutable::Private::NodeExtensionDataVariation;
 
 	if (const UEdGraphPin* ConnectedPin = FollowInputPin(*GetDefaultPin()))
 	{
 		if (const ICustomizableObjectExtensionNode* ExtensionNode = Cast<ICustomizableObjectExtensionNode>(ConnectedPin->GetOwningNode()))
 		{
-			if (mu::Ptr<mu::NodeExtensionData> DefaultValueExtensionData = ExtensionNode->GenerateMutableNode(InCompilerInterface))
+			if (UE::Mutable::Private::Ptr<UE::Mutable::Private::NodeExtensionData> DefaultValueExtensionData = ExtensionNode->GenerateMutableNode(InCompilerInterface))
 			{
 				VariationNode->SetDefaultValue(DefaultValueExtensionData);
 			}
@@ -86,7 +85,7 @@ mu::Ptr<mu::NodeExtensionData> UCustomizableObjectNodeExtensionDataVariation::Ge
 			{
 				if (const ICustomizableObjectExtensionNode* ExtensionNode = Cast<ICustomizableObjectExtensionNode>(ConnectedPin->GetOwningNode()))
 				{
-					if (mu::Ptr<mu::NodeExtensionData> VariationExtensionData = ExtensionNode->GenerateMutableNode(InCompilerInterface))
+					if (UE::Mutable::Private::Ptr<UE::Mutable::Private::NodeExtensionData> VariationExtensionData = ExtensionNode->GenerateMutableNode(InCompilerInterface))
 					{
 						VariationNode->SetVariationValue(VariationIndex, VariationExtensionData);
 					}

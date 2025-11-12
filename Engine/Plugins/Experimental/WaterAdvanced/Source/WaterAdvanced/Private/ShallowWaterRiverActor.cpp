@@ -29,10 +29,18 @@
 #include "Math/Float16Color.h"
 #include "Kismet/GameplayStatics.h"
 #include "Landscape.h"
+#include "LandscapeStreamingProxy.h"
 #include "LevelInstance/LevelInstanceActor.h"
 #include "LevelInstance/LevelInstanceSubsystem.h"
 
 #include "EngineUtils.h"
+
+#if WITH_EDITOR
+#include "Editor.h"
+#endif
+
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(ShallowWaterRiverActor)
 
 bool bShallowWaterRiverDebugVisualize = false;
 FAutoConsoleVariableRef CVarShallowWaterRiverDebugVisualize(TEXT("r.ShallowWater.RiverDebugVisualize"), bShallowWaterRiverDebugVisualize, TEXT(""));
@@ -57,6 +65,11 @@ UShallowWaterRiverComponent::UShallowWaterRiverComponent(const FObjectInitialize
 	if (GetWorld())
 	{
 		for (TActorIterator<ALandscape> It(GetWorld(), ALandscape::StaticClass()); It; ++It)
+		{
+			BottomContourLandscapeActors.Add(*It);
+		}
+
+		for (TActorIterator<ALandscapeStreamingProxy> It(GetWorld(), ALandscapeStreamingProxy::StaticClass()); It; ++It)
 		{
 			BottomContourLandscapeActors.Add(*It);
 		}
@@ -120,9 +133,53 @@ FBoxSphereBounds UShallowWaterRiverComponent::InitializeCaptureDI(const FName& D
 	return FBoxSphereBounds(BottomContourCombinedWorldBoundsBuilder);	
 }
 
+void UShallowWaterRiverComponent::ConvertToVirtualTextures()
+{
+#if WITH_EDITOR
+	bool HasChanged = false;
+
+	bUseVirtualTextures = true;
+
+	if (BakedWaterSurfaceTexture != NULL && !BakedWaterSurfaceTexture->VirtualTextureStreaming)
+	{	
+		SimRes = FVector2D(BakedWaterSurfaceTexture->Source.GetSizeX(), BakedWaterSurfaceTexture->Source.GetSizeY());
+		RiverSimSystem->SetVariableVec2(FName("SimRes"), SimRes);
+
+		InitializeVirtualTexture(BakedWaterSurfaceTexture);
+		UE_LOG(LogShallowWater, Warning, TEXT("Baked water surface texture was not virtual- converting.  Recommended resave."));
+
+		HasChanged = true;
+	}
+	
+	if (BakedWaterSurfaceNormalTexture != NULL && !BakedWaterSurfaceNormalTexture->VirtualTextureStreaming)
+	{
+		InitializeVirtualTexture(BakedWaterSurfaceNormalTexture);
+		UE_LOG(LogShallowWater, Warning, TEXT("Baked water surface normal texture was not virtual- converting.  Recommended resave."));
+
+		HasChanged = true;
+	}
+
+	if (BakedFoamTexture != NULL && !BakedFoamTexture->VirtualTextureStreaming)
+	{
+		InitializeVirtualTexture(BakedFoamTexture);
+		UE_LOG(LogShallowWater, Warning, TEXT("Baked foam texture was not virtual- converting.  Recommended resave."));
+
+		HasChanged = true;
+	}
+
+	if (HasChanged)
+	{
+		PostEditChange();
+	}
+#endif
+}
+
 void UShallowWaterRiverComponent::PostLoad()
 {
 	Super::PostLoad();	
+
+	// ensure all baked textures are virtual for backwards compatibility
+	ConvertToVirtualTextures();
 
 	if (RenderState == EShallowWaterRenderState::LiveSim || RiverSimSystem == nullptr)
 	{
@@ -374,8 +431,15 @@ void UShallowWaterRiverComponent::Rebuild()
 			// landscape captures
 			TArray<AActor*> LandscapeBottomContourActorsRawPtr;
 			LandscapeBottomContourActorsRawPtr.Add(nullptr);
-			for (TSoftObjectPtr<ALandscape> CurrLandscapeActor : BottomContourLandscapeActors)
+			for (TSoftObjectPtr<AActor> CurrLandscapeActor : BottomContourLandscapeActors)
 			{
+				// only accept Landscapes and LandscapeStreamingProxies
+				if (!Cast<ALandscape>(CurrLandscapeActor.Get()) && !Cast<ALandscapeStreamingProxy>(CurrLandscapeActor.Get()))
+				{
+					UE_LOG(LogShallowWater, Warning, TEXT("UShallowWaterRiverComponent::Rebuild() - Landscape bottom contour actors can only be ALandscape actors or ALandscapeStreamingProxy actors"));
+					continue;
+				}
+
 				LandscapeBottomContourActorsRawPtr.Add(CurrLandscapeActor.Get());
 			}
 			FBoxSphereBounds LandscapeBottomContourBounds = InitializeCaptureDI("User.LandscapeBottomCapture", LandscapeBottomContourActorsRawPtr);
@@ -470,12 +534,22 @@ void UShallowWaterRiverComponent::Rebuild()
 	RiverSimSystem->SetVariableVec2(FName("WorldGridSize"), WorldGridSize);
 	RiverSimSystem->SetVariableInt(FName("ResolutionMaxAxis"), ResolutionMaxAxis);
 
+	// #todo(dmp): would be better to initialize the user var inside of niagara rather than recomputing res here
+	SimRes = FVector2D(ResolutionMaxAxis, ResolutionMaxAxis * WorldGridSize.Y / WorldGridSize.X);
+	if (WorldGridSize.Y > WorldGridSize.X)
+	{
+		SimRes = FVector2D(ResolutionMaxAxis * WorldGridSize.X / WorldGridSize.Y, ResolutionMaxAxis);
+	}
+	RiverSimSystem->SetVariableVec2(FName("SimRes"), SimRes);
+
 	// pad out source's box height a so it intersects the sim plane.  This value doesn't matter much so we hardcode it
 	float Overshoot = 1000.f;
 	float FinalSourceHeight = 2. * CombinedBounds.BoxExtent.Z + Overshoot;
 
-	// Get sources
-	int32 i = 0;
+	// Get sources	
+	TArray<FVector> SourcePosArray;
+	TArray<FVector3f> FullSourceSizeArray;
+	TArray<float> FullSourceAngleArray;
 	for (TSoftObjectPtr<AWaterBody> CurrWaterBody : SourceRiverWaterBodies)
 	{
 		FVector CurrSourcePos;
@@ -514,20 +588,26 @@ void UShallowWaterRiverComponent::Rebuild()
 			FullSourceAngle *= -1;
 		}
 
-		UNiagaraDataInterfaceArrayFunctionLibrary::SetNiagaraArrayPositionValue(RiverSimSystem, "User.SourcePosArray", i, FullSourcePos, true);
-		UNiagaraDataInterfaceArrayFunctionLibrary::SetNiagaraArrayVectorValue(RiverSimSystem, "User.SourceSizeArray", i, FullSourceSize, true);
-		UNiagaraDataInterfaceArrayFunctionLibrary::SetNiagaraArrayFloatValue(RiverSimSystem, "User.SourceAngleArray", i, FullSourceAngle, true);
-		i++;
-	}
 
-	// get sinks	
-	FVector SinkPos(0, 0, 0);
-	float SinkWidth = 1;
-	float SinkDepth = 1;
-	FVector SinkDir(1, 0, 0);
-	
+		SourcePosArray.Add(FullSourcePos);
+		FullSourceSizeArray.Add(FVector3f(FullSourceSize));
+		FullSourceAngleArray.Add(FullSourceAngle);				
+	}
+	UNiagaraDataInterfaceArrayFunctionLibrary::SetNiagaraArrayPosition(RiverSimSystem, "User.SourcePosArray",SourcePosArray);
+	UNiagaraDataInterfaceArrayFunctionLibrary::SetNiagaraArrayVector(RiverSimSystem, "User.SourceSizeArray", FullSourceSizeArray);
+	UNiagaraDataInterfaceArrayFunctionLibrary::SetNiagaraArrayFloat(RiverSimSystem, "User.SourceAngleArray", FullSourceAngleArray);	
+
+	// get sinks		
+	TArray<FVector> SinkPosArray;
+	TArray<FVector3f> FullSinkSizeArray;
+	TArray<float> FullSinkAngleArray;
+
 	for (TSoftObjectPtr<AWaterBody> CurrWaterBody : SinkRiverWaterBodies)
 	{
+		FVector SinkPos(0, 0, 0);
+		float SinkWidth = 1;
+		float SinkDepth = 1;
+		FVector SinkDir(1, 0, 0);
 		if (!QueryWaterAtSplinePoint(CurrWaterBody, -1, SinkPos, SinkDir, SinkWidth, SinkDepth))
 		{
 			UE_LOG(LogShallowWater, Warning, TEXT("UShallowWaterRiverComponent::Rebuild() - water sink query failed"));
@@ -544,7 +624,6 @@ void UShallowWaterRiverComponent::Rebuild()
 		FVector BaseVector = {0,1,0};	
 		double FullSinkAngle =  FMath::Acos(FVector::DotProduct(BaseVector, SinkDir));
 		
-
 		FVector AxisToUse = FVector::CrossProduct(BaseVector, SinkDir);
 		AxisToUse.Normalize();
 
@@ -561,14 +640,14 @@ void UShallowWaterRiverComponent::Rebuild()
 		{
 			FullSinkAngle *= -1;
 		}
-
-		UNiagaraDataInterfaceArrayFunctionLibrary::SetNiagaraArrayPositionValue(RiverSimSystem, "User.SinkPosArray", i, SinkPos, true);
-
-		UNiagaraDataInterfaceArrayFunctionLibrary::SetNiagaraArrayVectorValue(RiverSimSystem, "User.SinkSizeArray", i, FullSinkSize, true);
-		UNiagaraDataInterfaceArrayFunctionLibrary::SetNiagaraArrayFloatValue(RiverSimSystem, "User.SinkAngleArray", i, FullSinkAngle, true);		
-
-		i++;
+		
+		SinkPosArray.Add(SinkPos);
+		FullSinkSizeArray.Add(FVector3f(FullSinkSize));
+		FullSinkAngleArray.Add(FullSinkAngle);				
 	}
+	UNiagaraDataInterfaceArrayFunctionLibrary::SetNiagaraArrayPosition(RiverSimSystem, "User.SinkPosArray",SinkPosArray);
+	UNiagaraDataInterfaceArrayFunctionLibrary::SetNiagaraArrayVector(RiverSimSystem, "User.SinkSizeArray", FullSinkSizeArray);
+	UNiagaraDataInterfaceArrayFunctionLibrary::SetNiagaraArrayFloat(RiverSimSystem, "User.SinkAngleArray", FullSinkAngleArray);		
 
 	RiverSimSystem->SetVariableFloat(FName("SimSpeed"), SimSpeed);
 	RiverSimSystem->SetVariableInt(FName("NumSteps"), NumSteps);
@@ -614,6 +693,22 @@ void UShallowWaterRiverComponent::Rebuild()
 	NormalDetailRT = OceanPatchNormalRT;
 	RiverSimSystem->SetVariableTextureRenderTarget(FName("NormalDetailRT"), NormalDetailRT);
 
+#if WITH_EDITOR
+	// run the live sim and make sure that we enable/disable cpu throttling	
+	if (!bReadBakedSim)
+	{		
+		GEditor->ShouldDisableCPUThrottlingDelegates.Add(UEditorEngine::FShouldDisableCPUThrottling::CreateUObject(this, &UShallowWaterRiverComponent::ShouldDisableCPUThrottling));
+		ShouldDisableCPUThrottlingDelegateHandle = GEditor->ShouldDisableCPUThrottlingDelegates.Last().GetHandle();
+	}
+	else
+	{
+		GEditor->ShouldDisableCPUThrottlingDelegates.RemoveAll([this](const UEditorEngine::FShouldDisableCPUThrottling& Delegate)
+		{
+			return Delegate.GetHandle() == ShouldDisableCPUThrottlingDelegateHandle;
+		});
+	}
+#endif
+
 	bIsInitialized = true;
 }
 
@@ -633,6 +728,15 @@ void UShallowWaterRiverComponent::AddActorsToRawArray(const TArray<TSoftObjectPt
 					BottomContourActorsRawPtr.Add(SubActor);
 					return true;
 				});
+		}
+		else if (bRecursivelyAddAttachedActors)
+		{
+			TArray<AActor*> Meshes;
+			CurrActorRawPtr->GetAttachedActors(Meshes);
+			for (AActor* AttachedMesh : Meshes)
+			{
+				BottomContourActorsRawPtr.Add(AttachedMesh);
+			}
 		}
 		else
 		{
@@ -696,6 +800,12 @@ void UShallowWaterRiverComponent::Bake()
 		return;
 	}
 
+	if (RenderState != EShallowWaterRenderState::LiveSim)
+	{
+		UE_LOG(LogShallowWater, Warning, TEXT("UShallowWaterRiverComponent::Bake() - Must be in live sim mode to bake"));
+		return;
+	}
+
 	if (SourceRiverWaterBodies.Num() != 0)
 	{
 		for (TSoftObjectPtr<AWaterBody > CurrWaterBody : SourceRiverWaterBodies)
@@ -706,9 +816,26 @@ void UShallowWaterRiverComponent::Bake()
 				return;
 			}
 		}
+	}	
+
+	SimRes = FVector2D(BakedWaterSurfaceRT->SizeX, BakedWaterSurfaceRT->SizeY);
+	RiverSimSystem->SetVariableVec2(FName("SimRes"), SimRes);
+
+	if (WorldGridSize.X > WorldGridSize.Y)
+	{
+		SimDx = WorldGridSize.X / ResolutionMaxAxis;
 	}
+	else
+	{
+		SimDx = WorldGridSize.Y / ResolutionMaxAxis;
+	}		
 
 	BakedWaterSurfaceTexture = BakedWaterSurfaceRT->ConstructTexture2D(this, "BakedRiverTexture", TextureObjectFlags);
+
+	if (bUseVirtualTextures)
+	{
+		InitializeVirtualTexture(BakedWaterSurfaceTexture);
+	}
 
 	RiverSimSystem->SetVariableTexture(FName("BakedSimTexture"), BakedWaterSurfaceTexture);
 
@@ -735,14 +862,26 @@ void UShallowWaterRiverComponent::Bake()
 		FloatVal.W = WaterVelocity.Y;
 
 		ShallowWaterSimArrayValues[Index++] = FloatVal;
-	}
+	}	
 
 	// bake foam and other data to texture
 	BakedFoamTexture = BakedFoamRT->ConstructTexture2D(this, "BakedFoamTexture", TextureObjectFlags);
+	
+	if (bUseVirtualTextures)
+	{		
+		InitializeVirtualTexture(BakedFoamTexture);
+	}
+	
 	RiverSimSystem->SetVariableTexture(FName("BakedFoamTexture"), BakedFoamTexture);
 	
 	// bake normal to texture
 	BakedWaterSurfaceNormalTexture = BakedWaterSurfaceNormalRT->ConstructTexture2D(this, "BakedWaterSurfaceNormalTexture", TextureObjectFlags);
+	
+	if (bUseVirtualTextures)
+	{
+		InitializeVirtualTexture(BakedWaterSurfaceNormalTexture);
+	}
+	
 	RiverSimSystem->SetVariableTexture(FName("BakedWaterSurfaceNormalTexture"), BakedWaterSurfaceNormalTexture);
 
 	// clear references to old baked sim on water body actors
@@ -838,43 +977,65 @@ void UShallowWaterRiverComponent::Bake()
 
 			// make sure the collision convex hull vertices are clamped to the min/max water height
 			for (FKConvexElem& ConvexElem : CurrBodySetup->AggGeom.ConvexElems)
-			{			
-				// see if the current point is inside the convex projected to the xy plane
-				FBox CurrBox = ConvexElem.CalcAABB(CurrMeshTransform, FVector(1, 1, 1));				
-
+			{
 				TArray<FVector>& VertexData = ConvexElem.VertexData;
-				
-				// 
-				// We know based on the way each convex elem is created which indices correspond with
-				// top and bottom of the box.  From SplineMeshComponent.cpp:1075
-				// ConvexElem.VertexData.Add(ElementTM.TransformPosition(Radii * FVector(-1, -1, -1)));
-				// ConvexElem.VertexData.Add(ElementTM.TransformPosition(Radii * FVector(-1, -1, 1)));
-				// ConvexElem.VertexData.Add(ElementTM.TransformPosition(Radii * FVector(-1, 1, -1)));
-				// ConvexElem.VertexData.Add(ElementTM.TransformPosition(Radii * FVector(-1, 1, 1)));
-				// ConvexElem.VertexData.Add(ElementTM.TransformPosition(Radii * FVector(1, -1, -1)));
-				// ConvexElem.VertexData.Add(ElementTM.TransformPosition(Radii * FVector(1, -1, 1)));
-				// ConvexElem.VertexData.Add(ElementTM.TransformPosition(Radii * FVector(1, 1, -1)));
-				// ConvexElem.VertexData.Add(ElementTM.TransformPosition(Radii * FVector(1, 1, 1)));
-				
+
 				if (const float* WorldMaxZForConvex = ConvexToMaxHeight.Find(&ConvexElem))
 				{
 					// for each vertex in the convex hull, set the Z to the maximum baked water sim Z height for the convex
 					int32 Idx = 0;
 					for (FVector& Vertex : VertexData)
 					{
-						FVector VWorld = CurrMeshTransform.TransformPosition(Vertex);					
-					
-						// Only set on top vertices of the convex hull with +Z to push it up
-						if (Idx == 1 || Idx == 3 || Idx == 5 || Idx == 7)
+						// only top vertices are 4,5,6,7
+						if (Idx >= 4)
 						{
-							VWorld.Z = *WorldMaxZForConvex;
+							FVector VWorld = CurrMeshTransform.TransformPosition(Vertex);
+
+							VWorld.Z = FMath::Max(VWorld.Z, *WorldMaxZForConvex);
+
+							const FVector VLocal = CurrMeshTransform.InverseTransformPosition(VWorld);
+							Vertex.X = VLocal.X;
+							Vertex.Y = VLocal.Y;
+							Vertex.Z = VLocal.Z;
 						}
 
-						const FVector VLocal = CurrMeshTransform.InverseTransformPosition(VWorld);
-						Vertex.X = VLocal.X;
-						Vertex.Y = VLocal.Y;
-						Vertex.Z = VLocal.Z;
 
+						#if ENABLE_DRAW_DEBUG
+						if (bShallowWaterRiverDebugVisualize)
+						{		
+							FVector VWorld = CurrMeshTransform.TransformPosition(Vertex);
+
+							switch (Idx)
+							{
+								case 0:
+								DrawDebugSphere(GetWorld() , VWorld, 10., 2, FColor::Red, true);		
+								break;
+								case 1:
+								DrawDebugSphere(GetWorld() , VWorld, 10., 3, FColor::Green, true);		
+								break;
+								case 2:
+								DrawDebugSphere(GetWorld() , VWorld, 10., 4, FColor::Blue, true);		
+								break;
+								case 3:
+								DrawDebugSphere(GetWorld() , VWorld, 10., 5, FColor::Black, true);		
+								break;
+								case 4:
+								DrawDebugSphere(GetWorld() , VWorld, 10., 6, FColor::White, true);	//	
+								break;
+								case 5:
+								DrawDebugSphere(GetWorld() , VWorld, 10., 7, FColor::Magenta, true); //		
+								break;
+								case 6:
+								DrawDebugSphere(GetWorld() , VWorld, 10., 8, FColor::Orange, true);	//	
+								break;
+								case 7:
+								DrawDebugSphere(GetWorld() , VWorld, 10., 9, FColor::Purple, true);	//	
+								break;								
+							}
+							
+						}
+						#endif
+												
 						Idx++;
 					}
 				}
@@ -885,6 +1046,19 @@ void UShallowWaterRiverComponent::Bake()
 
 		CurrWaterBodyComponent->PostEditChange();
 	}
+}
+
+void UShallowWaterRiverComponent::InitializeVirtualTexture(TObjectPtr<UTexture2D> InTexture)
+{	
+	InTexture->Modify();
+	InTexture->MipGenSettings = TextureMipGenSettings::TMGS_SimpleAverage;
+	InTexture->PowerOfTwoMode = ETexturePowerOfTwoSetting::PadToPowerOfTwo;
+	InTexture->VirtualTextureStreaming = true;
+
+	InTexture->UpdateResource();	
+	InTexture->WaitForStreaming(true, true);	
+	InTexture->BlockOnAnyAsyncBuild();
+	InTexture->PostEditChange();
 }
 
 bool UShallowWaterRiverComponent::QueryWaterAtSplinePoint(TSoftObjectPtr<AWaterBody> WaterBody, int SplinePoint, FVector& OutPos, FVector& OutTangent, float& OutWidth, float& OutDepth)
@@ -1035,6 +1209,8 @@ void UShallowWaterRiverComponent::UpdateRenderState()
 
 	if (RiverSimSystem != nullptr)
 	{		
+		RiverSimSystem->SetVariableVec2(FName("SimRes"), SimRes);
+
 		RiverSimSystem->SetVariableBool(FName("RenderWaterSurface"), !RenderWaterBody);
 		RiverSimSystem->SetVariableBool(FName("RenderSecondary"), RenderSecondary);
 		RiverSimSystem->SetVariableBool(FName("DebugRenderBottomContour"), RenderState == EShallowWaterRenderState::DebugRenderBottomContour);
@@ -1086,7 +1262,7 @@ void UShallowWaterRiverComponent::UpdateRenderState()
 					WaterInfoMID->SetTextureParameterValue("FoamTex", BakedFoamTexture);
 					WaterInfoMID->SetTextureParameterValue("BakedWaterSimNormalTex", BakedWaterSurfaceNormalTexture);
 					WaterInfoMID->SetVectorParameterValue("BakedWaterSimLocation", SystemPos);
-					WaterMID->SetDoubleVectorParameterValue("BakedWaterSimLocationDouble", SystemPos);
+					WaterInfoMID->SetDoubleVectorParameterValue("BakedWaterSimLocationDouble", SystemPos);
 					WaterInfoMID->SetVectorParameterValue("BakedWaterSimSize", FVector(WorldGridSize.X, WorldGridSize.Y, 1));
 				}
 				else
@@ -1128,10 +1304,30 @@ void UShallowWaterRiverComponent::UpdateRenderState()
 void UShallowWaterRiverComponent::SetWaterMIDParameters(UMaterialInstanceDynamic* WaterMID)
 {
 	if (WaterMID)
-	{
-		WaterMID->SetTextureParameterValue("BakedWaterSimTex", BakedWaterSurfaceTexture);
-		WaterMID->SetTextureParameterValue("FoamTex", BakedFoamTexture);
-		WaterMID->SetTextureParameterValue("BakedWaterSimNormalTex", BakedWaterSurfaceNormalTexture);
+	{		
+		if (bUseVirtualTextures)
+		{
+			WaterMID->SetTextureParameterValue("BakedWaterSimTexVT", BakedWaterSurfaceTexture);
+			WaterMID->SetTextureParameterValue("FoamTexVT", BakedFoamTexture);
+			WaterMID->SetTextureParameterValue("BakedWaterSimNormalTexVT", BakedWaterSurfaceNormalTexture);
+
+			UTexture2D *EmptyPtr = nullptr;
+			WaterMID->SetTextureParameterValue("BakedWaterSimTex", EmptyPtr);
+			WaterMID->SetTextureParameterValue("FoamTex", EmptyPtr);
+			WaterMID->SetTextureParameterValue("BakedWaterSimNormalTex", EmptyPtr);
+		}
+		else
+		{
+			WaterMID->SetTextureParameterValue("BakedWaterSimTex", BakedWaterSurfaceTexture);
+			WaterMID->SetTextureParameterValue("FoamTex", BakedFoamTexture);
+			WaterMID->SetTextureParameterValue("BakedWaterSimNormalTex", BakedWaterSurfaceNormalTexture);
+
+			UTexture2D *EmptyPtr = nullptr;
+			WaterMID->SetTextureParameterValue("BakedWaterSimTexVT", EmptyPtr);
+			WaterMID->SetTextureParameterValue("FoamTexVT", EmptyPtr);
+			WaterMID->SetTextureParameterValue("BakedWaterSimNormalTexVT", EmptyPtr);
+		}
+
 
 		WaterMID->SetVectorParameterValue("BakedWaterSimLocation", SystemPos);
 		WaterMID->SetDoubleVectorParameterValue("BakedWaterSimLocationDouble", SystemPos);
@@ -1139,18 +1335,11 @@ void UShallowWaterRiverComponent::SetWaterMIDParameters(UMaterialInstanceDynamic
 
 		WaterMID->SetTextureParameterValue("NormalDetailTex", NormalDetailRT);
 
-		float Dx;
-		if (WorldGridSize.X > WorldGridSize.Y)
-		{
-			Dx = WorldGridSize.X / ResolutionMaxAxis;
-		}
-		else
-		{
-			Dx = WorldGridSize.Y / ResolutionMaxAxis;
-		}
-		WaterMID->SetScalarParameterValue("BakedWaterSimDx", Dx);
+		WaterMID->SetScalarParameterValue("BakedWaterSimDx", SimDx);
 
 		WaterMID->SetScalarParameterValue("UseBakedSimHack", RenderState == EShallowWaterRenderState::WaterComponentWithBakedSim ? 1 : 0);
+
+		WaterMID->SetVectorParameterValue("SimRes", FVector(SimRes.X, SimRes.Y, 0));
 	}
 	else
 	{

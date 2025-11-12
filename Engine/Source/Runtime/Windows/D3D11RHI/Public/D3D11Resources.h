@@ -122,9 +122,9 @@ public:
 	/**
 	 * Get the shader for the given frequency.
 	 */
-	FORCEINLINE FD3D11VertexShader*   GetVertexShader() const   { return (FD3D11VertexShader*)CacheLink.GetVertexShader(); }
-	FORCEINLINE FD3D11PixelShader*    GetPixelShader() const    { return (FD3D11PixelShader*)CacheLink.GetPixelShader(); }
-	FORCEINLINE FD3D11GeometryShader* GetGeometryShader() const { return (FD3D11GeometryShader*)CacheLink.GetGeometryShader(); }
+	inline FD3D11VertexShader*   GetVertexShader() const   { return (FD3D11VertexShader*)CacheLink.GetVertexShader(); }
+	inline FD3D11PixelShader*    GetPixelShader() const    { return (FD3D11PixelShader*)CacheLink.GetPixelShader(); }
+	inline FD3D11GeometryShader* GetGeometryShader() const { return (FD3D11GeometryShader*)CacheLink.GetGeometryShader(); }
 };
 
 /** The base class of resources that may be bound as shader resources. */
@@ -340,7 +340,8 @@ public:
 	{
 		Timestamp,
 		Occlusion,
-		Profiler
+		Profiler,
+		ProfilerEndFrame
 	} const Type;
 
 	FD3D11RenderQuery(EType Type);
@@ -456,6 +457,11 @@ public:
 	virtual uint32 GetRefCount() const
 	{
 		return FRHIResource::GetRefCount();
+	}
+
+	ID3D11Resource* GetResource() const
+	{
+		return Resource.GetReference();
 	}
 };
 

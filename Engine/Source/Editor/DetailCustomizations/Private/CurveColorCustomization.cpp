@@ -269,6 +269,14 @@ TArray<FRichCurveEditInfoConst> FCurveColorCustomization::GetCurves() const
 	return Curves;
 }
 
+void FCurveColorCustomization::GetCurves(TAdderReserverRef<FRichCurveEditInfoConst> Curves) const
+{
+	Curves.Add(FRichCurveEditInfoConst(&RuntimeCurve->ColorCurves[0], RedCurveName));
+	Curves.Add(FRichCurveEditInfoConst(&RuntimeCurve->ColorCurves[1], GreenCurveName));
+	Curves.Add(FRichCurveEditInfoConst(&RuntimeCurve->ColorCurves[2], BlueCurveName));
+	Curves.Add(FRichCurveEditInfoConst(&RuntimeCurve->ColorCurves[3], AlphaCurveName));
+}
+
 TArray<FRichCurveEditInfo> FCurveColorCustomization::GetCurves()
 {
 	TArray<FRichCurveEditInfo> Curves;
@@ -488,9 +496,9 @@ FReply FCurveColorCustomization::OnCurvePreviewDoubleClick(const FGeometry& InMy
 				.ClientSize( FCurveColorCustomization::DEFAULT_WINDOW_SIZE )
 				.ScreenPosition(AdjustedSummonLocation)
 				.AutoCenter(EAutoCenter::None)
-				.SupportsMaximize(false)
+				.SupportsMaximize(true)
 				.SupportsMinimize(false)
-				.SizingRule( ESizingRule::FixedSize );
+				.SizingRule( ESizingRule::UserSized );
 
 			// init the mini curve editor widget
 			TSharedRef<SMiniCurveEditor> MiniCurveEditor =

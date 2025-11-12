@@ -13,13 +13,9 @@
 
 namespace UE::Online {
 
-const int EOS_STRING_BUFFER_LENGTH = 256;
-const int EOS_MAX_TOKEN_SIZE = 4096;
-
 class FOnlineServicesEOSGS;
 struct FAccountInfoEOS;
 class FAccountInfoRegistryEOS;
-
 
 struct FAuthLoginEASImpl
 {
@@ -48,6 +44,20 @@ struct FAuthLogoutEASImpl
 	struct Params
 	{
 		EOS_EpicAccountId EpicAccountId = nullptr;
+	};
+
+	struct Result
+	{
+	};
+};
+
+struct FAuthLogoutConnectImpl
+{
+	static constexpr TCHAR Name[] = TEXT("LogoutConnectImpl");
+
+	struct Params
+	{
+		EOS_ProductUserId ProductUserId = nullptr;
 	};
 
 	struct Result
@@ -208,13 +218,6 @@ public:
 	ONLINESERVICESEOSGS_API virtual TOnlineResult<FAuthGetRelyingParty> GetRelyingParty(FAuthGetRelyingParty::Params&& Params) const override;
 	// End IAuth
 
-	// Begin FAuthEOSGS
-	ONLINESERVICESEOSGS_API virtual TFuture<FAccountId> ResolveAccountId(const FAccountId& LocalAccountId, const EOS_ProductUserId ProductUserId);
-	ONLINESERVICESEOSGS_API virtual TFuture<TArray<FAccountId>> ResolveAccountIds(const FAccountId& LocalAccountId, const TArray<EOS_ProductUserId>& ProductUserIds);
-	ONLINESERVICESEOSGS_API virtual TFunction<TFuture<FAccountId>(FOnlineAsyncOp& InAsyncOp, const EOS_ProductUserId& ProductUserId)> ResolveProductIdFn();
-	ONLINESERVICESEOSGS_API virtual TFunction<TFuture<TArray<FAccountId>>(FOnlineAsyncOp& InAsyncOp, const TArray<EOS_ProductUserId>& ProductUserIds)> ResolveProductIdsFn();
-	// End FAuthEOSGS
-
 protected:
 	// internal operations.
 
@@ -222,6 +225,7 @@ protected:
 	ONLINESERVICESEOSGS_API TFuture<TDefaultErrorResult<FAuthLogoutEASImpl>> LogoutEASImpl(const FAuthLogoutEASImpl::Params& LogoutParams);
 	ONLINESERVICESEOSGS_API TDefaultErrorResult<FAuthGetExternalAuthTokenImpl> GetExternalAuthTokenImpl(const FAuthGetExternalAuthTokenImpl::Params& Params);
 	ONLINESERVICESEOSGS_API TFuture<TDefaultErrorResult<FAuthLoginConnectImpl>> LoginConnectImpl(const FAuthLoginConnectImpl::Params& LoginParams);
+	ONLINESERVICESEOSGS_API TFuture<TDefaultErrorResult<FAuthLogoutConnectImpl>> LogoutConnectImpl(const FAuthLogoutConnectImpl::Params& LogoutParams);
 	ONLINESERVICESEOSGS_API TOnlineAsyncOpHandle<FAuthConnectLoginRecoveryImpl> ConnectLoginRecoveryImplOp(FAuthConnectLoginRecoveryImpl::Params&& Params);
 	ONLINESERVICESEOSGS_API TOnlineAsyncOpHandle<FAuthHandleConnectLoginStatusChangedImpl> HandleConnectLoginStatusChangedImplOp(FAuthHandleConnectLoginStatusChangedImpl::Params&& Params);
 	ONLINESERVICESEOSGS_API TOnlineAsyncOpHandle<FAuthHandleConnectAuthNotifyExpirationImpl> HandleConnectAuthNotifyExpirationImplOp(FAuthHandleConnectAuthNotifyExpirationImpl::Params&& Params);
@@ -297,6 +301,13 @@ BEGIN_ONLINE_STRUCT_META(FAuthLogoutEASImpl::Params)
 END_ONLINE_STRUCT_META()
 
 BEGIN_ONLINE_STRUCT_META(FAuthLogoutEASImpl::Result)
+END_ONLINE_STRUCT_META()
+
+BEGIN_ONLINE_STRUCT_META(FAuthLogoutConnectImpl::Params)
+ONLINE_STRUCT_FIELD(FAuthLogoutConnectImpl::Params, ProductUserId)
+END_ONLINE_STRUCT_META()
+
+BEGIN_ONLINE_STRUCT_META(FAuthLogoutConnectImpl::Result)
 END_ONLINE_STRUCT_META()
 
 BEGIN_ONLINE_STRUCT_META(FAuthGetExternalAuthTokenImpl::Params)

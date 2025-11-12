@@ -32,23 +32,11 @@
 #include "ScopedTransaction.h"
 #include "Styling/SlateIconFinder.h"
 #include "UMGEditorModule.h"
-#include "WidgetEditingProjectSettings.h"
+#include "UMGEditorProjectSettings.h"
 
-#include "Extensions/UIComponent.h"
-#include "Extensions/UIComponentContainer.h"
-#include "Kismet2/SClassPickerDialog.h"
-#include "SPositiveActionButton.h"
-#include "UIComponentUtils.h"
-#include "UIComponentWidgetBlueprintExtension.h"
+#include "SUIComponentView.h"
 
 #define LOCTEXT_NAMESPACE "UMG"
-
-static TAutoConsoleVariable<bool> CVarUMGExposeUIComponent(
-	TEXT("Widget.ExposeUIComponents"),
-	false,
-	TEXT("Allow adding ui components to widgets in UMG."),
-	ECVF_Default
-);
 
 void SWidgetDetailsView::Construct(const FArguments& InArgs, TSharedPtr<FWidgetBlueprintEditor> InBlueprintEditor)
 {
@@ -93,6 +81,9 @@ void SWidgetDetailsView::Construct(const FArguments& InArgs, TSharedPtr<FWidgetB
 			SNew(STextBlock)
 			.Text(LOCTEXT("IsVariable", "Is Variable"))
 		];
+
+	const UWidgetEditingProjectSettings* UMGEditorProjectSettings = FWidgetBlueprintEditorUtils::GetRelevantSettings(InBlueprintEditor);
+	const bool bEnableUIComponent = UMGEditorProjectSettings ? UMGEditorProjectSettings->bEnableUIComponentsProperty : true; // default to true
 
 	ChildSlot
 	[
@@ -191,21 +182,17 @@ void SWidgetDetailsView::Construct(const FArguments& InArgs, TSharedPtr<FWidgetB
 				]
 				// Only if not the user widget
 				+ SVerticalBox::Slot()
-					.AutoHeight()
-					.HAlign(EHorizontalAlignment::HAlign_Left)
-					.Padding(4.0f, 0.0f)
-					[
-						CVarUMGExposeUIComponent->GetBool() ?
-						SNew(SPositiveActionButton)
-						.Icon(FAppStyle::Get().GetBrush("Icons.Plus"))
-						.Text(LOCTEXT("AddNewRetargetOpLabel", "Add New Component"))
-						.ToolTipText(LOCTEXT("AddNewToolTip", "Add a new Component to this widget."))
-						.IsEnabled(this, &SWidgetDetailsView::IsWidgetNameFieldEnabled)
-						.OnClicked(this, &SWidgetDetailsView::OnAddComponentButtonClicked, InBlueprintEditor)
-						.Visibility(this, &SWidgetDetailsView::GetAddComponentAreaVisibility)
-						:
-						SNullWidget::NullWidget
-					]
+				.AutoHeight()
+				.HAlign(EHorizontalAlignment::HAlign_Fill)
+				.Padding(bEnableUIComponent ? 4.0f : 0.0f, 0.0f)
+				[
+					bEnableUIComponent ?
+					SNew(SUIComponentView, InBlueprintEditor)
+					.IsEnabled(this, &SWidgetDetailsView::IsWidgetNameFieldEnabled)
+					.Visibility(this, &SWidgetDetailsView::GetComponentAreaVisibility)
+					:
+					SNullWidget::NullWidget
+				]
 			]
 		]
 
@@ -438,7 +425,7 @@ EVisibility SWidgetDetailsView::GetCategoryAreaVisibility() const
 	return IsWidgetCDOSelected() ? EVisibility::Visible : EVisibility::Collapsed;
 }
 
-EVisibility SWidgetDetailsView::GetAddComponentAreaVisibility() const
+EVisibility SWidgetDetailsView::GetComponentAreaVisibility() const
 {
 	if (IsWidgetCDOSelected() || SelectedObjects.Num() > 1)
 	{
@@ -588,7 +575,7 @@ void SWidgetDetailsView::HandleNameTextCommitted(const FText& Text, ETextCommit:
 			if ( HandleVerifyNameTextChanged(Text, DummyText) )
 			{
 				UWidget* Widget = Cast<UWidget>(SelectedObjects[0].Get());
-				if (!Widget->GetLabelText().EqualToCaseIgnored(Text))
+				if (Widget && !Widget->GetLabelText().EqualToCaseIgnored(Text))
 				{
 					FWidgetBlueprintEditorUtils::RenameWidget(BlueprintEditor.Pin().ToSharedRef(), Widget->GetFName(), Text.ToString());
 				}
@@ -633,12 +620,15 @@ void SWidgetDetailsView::HandleIsVariableChanged(ECheckBoxState CheckState)
 		TArray<UWidget*, TInlineAllocator<16>> WidgetToModify;
 		for (const TWeakObjectPtr<UObject>& SelectedObject : SelectedObjects)
 		{
-			UWidget* Widget = Cast<UWidget>(SelectedObject.Get());
-			FWidgetReference WidgetRef = BPEditor->GetReferenceFromTemplate(Blueprint->WidgetTree->FindWidget(Widget->GetFName()));
-			if (WidgetRef.IsValid())
+			if (UWidget* Widget = Cast<UWidget>(SelectedObject.Get()))
 			{
-				WidgetToModify.Add(WidgetRef.GetTemplate());
-				WidgetToModify.Add(WidgetRef.GetPreview());
+				check(Blueprint->WidgetTree);
+				FWidgetReference WidgetRef = BPEditor->GetReferenceFromTemplate(Blueprint->WidgetTree->FindWidget(Widget->GetFName()));
+				if (WidgetRef.IsValid())
+				{
+					WidgetToModify.Add(WidgetRef.GetTemplate());
+					WidgetToModify.Add(WidgetRef.GetPreview());
+				}
 			}
 		}
 
@@ -657,23 +647,7 @@ void SWidgetDetailsView::HandleIsVariableChanged(ECheckBoxState CheckState)
 	}
 }
 
-FReply SWidgetDetailsView::OnAddComponentButtonClicked(TSharedPtr<FWidgetBlueprintEditor> InBlueprintEditor)
-{
-	UClass* ChosenClass = nullptr;
-	const FText TitleText = LOCTEXT("AddExtension", "Pick a component to add to the widget.");
-	const bool bPressedOk = SClassPickerDialog::PickClass(TitleText, FUIComponentUtils::CreateClassViewerInitializationOptions(), ChosenClass, UUIComponent::StaticClass());
-	if (ChosenClass)
-	{
-		for(TWeakObjectPtr<UObject> SelectedObject : SelectedObjects)
-		{
-			if (const UWidget* SelectedWidget = Cast<UWidget>(SelectedObject.Get()))
-			{
-				FUIComponentUtils::AddComponent(InBlueprintEditor.ToSharedRef(), ChosenClass, SelectedWidget->GetFName());
-			}
-		}
-	}
-	return FReply::Handled();
-}
+
 
 void SWidgetDetailsView::NotifyPreChange(FEditPropertyChain* PropertyAboutToChange)
 {
@@ -683,7 +657,7 @@ void SWidgetDetailsView::NotifyPreChange(FEditPropertyChain* PropertyAboutToChan
 		TSharedPtr<FWidgetBlueprintEditor> Editor = BlueprintEditor.Pin();
 
 		const bool bIsModify = true;
-		Editor->MigrateFromChain(PropertyAboutToChange, bIsModify);
+		Editor->MigrateFromChain(nullptr, PropertyAboutToChange, bIsModify);
 	}
 }
 
@@ -696,7 +670,7 @@ void SWidgetDetailsView::NotifyPostChange(const FPropertyChangedEvent& PropertyC
 		TSharedPtr<FWidgetBlueprintEditor> Editor = BlueprintEditor.Pin();
 
 		const bool bIsModify = false;
-		Editor->MigrateFromChain(PropertyThatChanged, bIsModify);
+		Editor->MigrateFromChain(&PropertyChangedEvent, PropertyThatChanged, bIsModify);
 
 		// Any time we migrate a property value we need to mark the blueprint as structurally modified so users don't need 
 		// to recompile it manually before they see it play in game using the latest version.

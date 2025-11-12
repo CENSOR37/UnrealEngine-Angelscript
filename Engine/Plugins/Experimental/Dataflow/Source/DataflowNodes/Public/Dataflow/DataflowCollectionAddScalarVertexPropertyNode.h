@@ -80,9 +80,39 @@ enum class EDataflowWeightMapOverrideType : uint8
 	ReplaceChanged,
 };
 
+USTRUCT()
+struct FDataflowVertexAttributeEditableNode : public FDataflowNode
+{
+	GENERATED_USTRUCT_BODY()
+
+	FDataflowVertexAttributeEditableNode() {};
+
+	UE_API FDataflowVertexAttributeEditableNode(const UE::Dataflow::FNodeParameters& InParam, FGuid InGuid = FGuid::NewGuid());
+
+public:
+	class FEditNodeToolChange;
+	UE_API TUniquePtr<class FToolCommandChange> MakeEditNodeToolChange();
+
+	/** Get the list of view mode supported by this node when being edited */
+	virtual void GetSupportedViewModes(UE::Dataflow::FContext& Context, TArray<FName>& OutViewModeNames) const { ensure(false); }
+
+	/** Get the absolute vertex attribute values */
+	virtual void GetVertexAttributeValues(UE::Dataflow::FContext& Context, TArray<float>& OutValues) const { ensure(false); }
+
+	/** Set the absolute vertex attribute values - InWeightIndices can be used to sepcify which indices are to be set */
+	virtual void SetVertexAttributeValues(UE::Dataflow::FContext& Context, const TArray<float>& InValues, const TArray<int32>& InWeightIndices) { ensure(false); }
+
+	/** Provide a extra indirection vertex mapping - optional will return empty by default */
+	UE_API virtual void GetExtraVertexMapping(UE::Dataflow::FContext& Context, FName SelectedViewMode, TArray<int32>& OutMappingToWeight, TArray<TArray<int32>>& OutMappingFromWeight) const;
+
+private:
+	UE_API virtual const TArray<float>& GetStoredAttributeValues() const;
+	virtual void SwapStoredAttributeValuesWith(TArray<float>& OtherValues) { ensure(false); }
+};
+
 /** Scalar vertex properties. */
 USTRUCT(Meta = (DataflowCollection))
-struct FDataflowCollectionAddScalarVertexPropertyNode : public FDataflowNode
+struct FDataflowCollectionAddScalarVertexPropertyNode : public FDataflowVertexAttributeEditableNode
 {
 	GENERATED_USTRUCT_BODY()
 	DATAFLOW_NODE_DEFINE_INTERNAL(FDataflowCollectionAddScalarVertexPropertyNode, "PaintWeightMap", "Collection", "Paint a weight map and save it to collection")
@@ -132,6 +162,14 @@ private:
 	static constexpr float ReplaceChangedPassthroughValue = UE_BIG_NUMBER;
 	
 	UE_API virtual void Evaluate(UE::Dataflow::FContext& Context, const FDataflowOutput* Out) const override;
+
+	//~ Begin - FDataflowVertexAttributeEditableNode API
+	virtual void GetSupportedViewModes(UE::Dataflow::FContext& Context, TArray<FName>& OutViewModeNames) const override;
+	virtual void GetVertexAttributeValues(UE::Dataflow::FContext& Context, TArray<float>& OutValues) const override;
+	virtual void SetVertexAttributeValues(UE::Dataflow::FContext& Context, const TArray<float>& InValues, const TArray<int32>& InWeightIndices) override;
+	virtual const TArray<float>& GetStoredAttributeValues() const override { return VertexWeights; }
+	virtual void SwapStoredAttributeValuesWith(TArray<float>& OtherValues) override;
+	//~ End - FDataflowVertexAttributeEditableNode API
 };
 
 #undef UE_API

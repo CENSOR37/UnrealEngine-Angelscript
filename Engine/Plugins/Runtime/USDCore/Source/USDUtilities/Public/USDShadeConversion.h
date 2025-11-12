@@ -20,10 +20,6 @@
 #include "pxr/usd/usdShade/tokens.h"
 #include "USDIncludesEnd.h"
 
-#if WITH_EDITOR && PLATFORM_WINDOWS
-#include "MaterialXCore/Document.h"
-#endif
-
 PXR_NAMESPACE_OPEN_SCOPE
 	class UsdAttribute;
 	class UsdGeomMesh;
@@ -51,7 +47,7 @@ namespace UE
 
 namespace UsdToUnreal
 {
-	struct USDUTILITIES_API FTextureParameterValue
+	struct FTextureParameterValue
 	{
 		UTexture* Texture = nullptr;	// Only used for the ConvertMaterial overloads that receive TexturesCache
 
@@ -73,10 +69,10 @@ namespace UsdToUnreal
 	public:
 		// Returns whether the texture should be parsed as sRGB or not, given the actually
 		// authored "bSRGB" member and the fallback opinion provided by the texture group
-		bool GetSRGBValue() const;
+		USDUTILITIES_API bool GetSRGBValue() const;
 	};
 
-	struct USDUTILITIES_API FPrimvarReaderParameterValue
+	struct FPrimvarReaderParameterValue
 	{
 		FString PrimvarName;
 		FVector FallbackValue;
@@ -84,7 +80,7 @@ namespace UsdToUnreal
 
 	using FParameterValue = TVariant<float, FVector, FTextureParameterValue, FPrimvarReaderParameterValue, bool>;
 
-	struct USDUTILITIES_API FUsdPreviewSurfaceMaterialData
+	struct FUsdPreviewSurfaceMaterialData
 	{
 		TMap<FString, FParameterValue> Parameters;
 
@@ -279,6 +275,12 @@ namespace UsdUtils
 	// Returns whether MaterialPrim is an actual Material, and has a surface output authored for the provided render context
 	USDUTILITIES_API bool HasSurfaceOutput(const pxr::UsdPrim& MaterialPrim, const FName& RenderContext);
 
+	// Returns whether MaterialPrim is an actual Material, and has a displacement output authored for the provided render context
+	USDUTILITIES_API bool HasDisplacementOutput(const pxr::UsdPrim& MaterialPrim, const FName& RenderContext);
+
+	// Returns whether MaterialPrim is an actual Material, and has a volume output authored for the provided render context
+	USDUTILITIES_API bool HasVolumeOutput(const pxr::UsdPrim& MaterialPrim, const FName& RenderContext);
+
 	/**
 	 * Returns whether the material needs to be rendered with the Translucent rendering mode.
 	 * This function exists because we need this information *before* we pick the right parent for a material instance and properly convert it.
@@ -329,7 +331,8 @@ namespace UsdUtils
 		TextureGroup Group = TEXTUREGROUP_World,
 		EObjectFlags Flags = RF_Public | RF_Standalone | RF_Transactional,
 		UObject* Outer = GetTransientPackage(),
-		bool bForceLinear = false
+		bool bForceLinear = false,
+		bool bIsUDIMPath = false
 	);
 
 	/** Checks if this texture needs virtual textures and emits a warning if it is disabled for the project */

@@ -1,6 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 using System.Collections.Generic;
+using System.Threading;
 using System.Threading.Tasks;
 using EpicGames.Horde.Storage;
 using EpicGames.Serialization;
@@ -19,13 +20,15 @@ public interface IBuildStore
 	Task UpdateTTL(NamespaceId ns, BucketId bucket, CbObjectId buildId, uint ttl);
 	Task DeleteBuild(NamespaceId ns, BucketId bucket, CbObjectId buildId);
 	Task<uint?> GetTTL(NamespaceId ns, BucketId bucket, CbObjectId buildId);
+	IAsyncEnumerable<(NamespaceId, BucketId, CbObjectId)> ListAllBuildsAsync(CancellationToken cancellationToken);
 }
 
 public class BuildMetadata
 {
-	public BuildMetadata(CbObjectId buildId, CbObject metadata, bool isFinalized, uint? ttl)
+	public BuildMetadata(CbObjectId buildId, BucketId bucket, CbObject metadata, bool isFinalized, uint? ttl)
 	{
 		BuildId = buildId;
+		Bucket = bucket;
 		Metadata = metadata;
 		IsFinalized = isFinalized;
 		Ttl = ttl;
@@ -35,6 +38,7 @@ public class BuildMetadata
 	public CbObject Metadata { get; set; } = null!;
 	public bool IsFinalized { get; set; }
 	public uint? Ttl { get; set; } = null;
+	public BucketId Bucket { get; set; }
 }
 
 public class BuildRecord

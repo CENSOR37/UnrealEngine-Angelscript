@@ -30,6 +30,10 @@
 #include "DataDrivenShaderPlatformInfo.h"
 #include "MetalResourceCollection.h"
  
+#if METAL_RHI_RAYTRACING
+#include "MetalRayTracing.h"
+#endif
+
 DEFINE_LOG_CATEGORY(LogMetal)
 
 bool GIsMetalInitialized = false;
@@ -48,14 +52,13 @@ static TAutoConsoleVariable<int32> CVarUseIOSRHIThread(
 
 static TAutoConsoleVariable<int32> CVarMetalParallel(
 													TEXT("r.Metal.Parallel"),
-													0,
+													PLATFORM_MAC,
 													TEXT("Controls Parallel Translate support for MacOS/IOS:\n")
 													TEXT("\t0: No Parallel support.\n")
 													TEXT("\t1: Parallel enabled.\n")
-													TEXT("Default is 0."),
+													TEXT("Default is 1 on Mac, 0 on iOS/VisionOS."),
 													ECVF_Default | ECVF_RenderThreadSafe
 													);
-
 
 // If precaching is active we should not need the file cache.
 // however, precaching and filecache are compatible with each other, there maybe some scenarios in which both could be used.
@@ -211,6 +214,8 @@ FMetalDynamicRHI::FMetalDynamicRHI(ERHIFeatureLevel::Type RequestedFeatureLevel)
 	
 	GRHISupportsMultithreading = true;
 	GRHISupportsMultithreadedResources = true;
+	GRHISupportsAsyncGetRenderQueryResult = true;
+	GRHISupportsGPUTimestampBubblesRemoval = true;
 	
 	// we cannot render to a volume texture without geometry shader or vertex-shader-layer support, so initialise to false and enable based on platform feature availability
 	GSupportsVolumeTextureRendering = false;
@@ -227,6 +232,13 @@ FMetalDynamicRHI::FMetalDynamicRHI(ERHIFeatureLevel::Type RequestedFeatureLevel)
 	// get the device to ask about capabilities?
 	MTL::Device* MTLDevice = Device->GetDevice();
 		
+	// Use D24S8 if supported, else D32S8
+	bool bSupportsD24S8 = false;
+	
+#if PLATFORM_MAC
+	bSupportsD24S8 = MTLDevice->depth24Stencil8PixelFormatSupported();
+#endif
+	
 #if PLATFORM_IOS
     bool bSupportAppleA8 = false;
     GConfig->GetBool(TEXT("/Script/IOSRuntimeSettings.IOSRuntimeSettings"), TEXT("bSupportAppleA8"), bSupportAppleA8, GEngineIni);
@@ -370,7 +382,6 @@ FMetalDynamicRHI::FMetalDynamicRHI(ERHIFeatureLevel::Type RequestedFeatureLevel)
 	check(DeviceIndex < GPUs.Num());
 	FMacPlatformMisc::FGPUDescriptor const& GPUDesc = GPUs[DeviceIndex];
 	
-	bool bSupportsD24S8 = false;
 	bool bSupportsD16 = false;
 	
 	GRHIAdapterName = NSStringToFString(MTLDevice->name());
@@ -425,6 +436,7 @@ FMetalDynamicRHI::FMetalDynamicRHI(ERHIFeatureLevel::Type RequestedFeatureLevel)
 		bSupportsTiledReflections = true;
 		bSupportsDistanceFields = true;
 		GSupportsTimestampRenderQueries = true;
+		GSupportsParallelOcclusionQueries = true;
 		
 		GRHISupportsWaveOperations = true;
 		GRHIMinimumWaveSize = 32;
@@ -486,8 +498,6 @@ FMetalDynamicRHI::FMetalDynamicRHI(ERHIFeatureLevel::Type RequestedFeatureLevel)
 		GMaxRHIFeatureLevel = ERHIFeatureLevel::SM5;
 		GMaxRHIShaderPlatform = SP_METAL_SM5;
 	}
-
-    GRHIBindlessSupport = RHIGetBindlessSupport(GMaxRHIShaderPlatform);
 	
 #if PLATFORM_SUPPORTS_MESH_SHADERS
     GRHISupportsMeshShadersTier0 = RHISupportsMeshShadersTier0(GMaxRHIShaderPlatform);
@@ -506,6 +516,8 @@ FMetalDynamicRHI::FMetalDynamicRHI(ERHIFeatureLevel::Type RequestedFeatureLevel)
 			GMaxRHIShaderPlatform = SP_METAL_ES3_1;
 		}
 	}
+	
+	GRHIGlobals.bSupportsBindless = RHIGetRuntimeBindlessConfiguration(GMaxRHIShaderPlatform) != ERHIBindlessConfiguration::Disabled;
 
 	// Bindless is technically unlimited so we set 32 as Max UAV's, < SM5 8 
 	GRHIGlobals.MaxSimultaneousUAVs = GMaxRHIFeatureLevel >= ERHIFeatureLevel::SM6 ? 32 : 8;
@@ -531,9 +543,6 @@ FMetalDynamicRHI::FMetalDynamicRHI(ERHIFeatureLevel::Type RequestedFeatureLevel)
 		MemoryStats.DedicatedSystemMemory = 0;
 		MemoryStats.SharedSystemMemory = 0;
 	}
-	
-	// Change the support depth format if we can
-	bSupportsD24S8 = MTLDevice->depth24Stencil8PixelFormatSupported();
 	
 	// Disable tiled reflections on Mac Metal for some GPU drivers that ignore the lod-level and so render incorrectly.
 	if (!bSupportsTiledReflections && !FParse::Param(FCommandLine::Get(),TEXT("metaltiledreflections")))
@@ -563,6 +572,16 @@ FMetalDynamicRHI::FMetalDynamicRHI(ERHIFeatureLevel::Type RequestedFeatureLevel)
 	
 #endif
 		
+	if(!GRHISupportsAtomicUInt64)
+	{
+		IConsoleVariable* LumenLightingFormatCVar = IConsoleManager::Get().FindConsoleVariable(TEXT("r.Lumen.LightingDataFormat"));
+		if (LumenLightingFormatCVar != nullptr)
+		{
+			// If we are not running on an SM6 compatible device we need to use an RGBA16 format for Lumen
+			LumenLightingFormatCVar->Set(1);
+		}
+	}
+	
 	GRHISupportsDynamicResolution = true;
 	GRHISupportsFrameCyclesBubblesRemoval = true;
 
@@ -635,10 +654,10 @@ FMetalDynamicRHI::FMetalDynamicRHI(ERHIFeatureLevel::Type RequestedFeatureLevel)
 	if (!GSupportsVolumeTextureRendering && !FParse::Param(FCommandLine::Get(),TEXT("metaltlv")))
 	{
 		// Disable point light cubemap shadows on Mac Metal as currently they aren't supported.
-		static auto CVarTranslucentLightingVolume = IConsoleManager::Get().FindConsoleVariable(TEXT("r.TranslucentLightingVolume"));
-		if(CVarTranslucentLightingVolume && CVarTranslucentLightingVolume->GetInt() != 0)
+		static auto CVarTranslucencyLightingVolume = IConsoleManager::Get().FindConsoleVariable(TEXT("r.TranslucencyLightingVolume"));
+		if(CVarTranslucencyLightingVolume && CVarTranslucencyLightingVolume->GetInt() != 0)
 		{
-			CVarTranslucentLightingVolume->Set(0);
+			CVarTranslucencyLightingVolume->Set(0);
 		}
 	}
 
@@ -658,7 +677,7 @@ FMetalDynamicRHI::FMetalDynamicRHI(ERHIFeatureLevel::Type RequestedFeatureLevel)
 	SetEmitDrawEvents(GetEmitDrawEvents() | ENABLE_METAL_GPUEVENTS);
 #endif
 
-	GSupportsShaderFramebufferFetch = !PLATFORM_MAC && GMaxRHIShaderPlatform != SP_METAL_SM5_IOS && GMaxRHIShaderPlatform != SP_METAL_SM5_TVOS && MobileAllowFramebufferFetch(GMaxRHIShaderPlatform);
+	GSupportsShaderFramebufferFetch = !PLATFORM_MAC && GMaxRHIShaderPlatform != SP_METAL_SM5_IOS && GMaxRHIShaderPlatform != SP_METAL_SM5_TVOS;
 	GSupportsShaderMRTFramebufferFetch = GSupportsShaderFramebufferFetch;
 	GHardwareHiddenSurfaceRemoval = true;
 	GSupportsRenderTargetFormat_PF_G8 = false;
@@ -702,8 +721,8 @@ FMetalDynamicRHI::FMetalDynamicRHI(ERHIFeatureLevel::Type RequestedFeatureLevel)
 	GRHIHDRDisplayOutputFormat = (GRHISupportsHDROutput) ? PF_PLATFORM_HDR_0 : PF_B8G8R8A8;
 	GMaxWorkGroupInvocations = 512;
 #else
-	// Only A9+ can support this, so for now we need to limit this to the desktop-forward renderer only.
-	GRHISupportsBaseVertexIndex = MTLDevice->supportsFeatureSet(MTL::FeatureSet_iOS_GPUFamily3_v1) && (GMaxRHIFeatureLevel >= ERHIFeatureLevel::SM5);
+	// "Base vertex/instance drawing" is Apple3 family, which is A9 and newer:
+	GRHISupportsBaseVertexIndex = MTLDevice->supportsFeatureSet(MTL::FeatureSet_iOS_GPUFamily3_v1);
 	GRHISupportsFirstInstance = GRHISupportsBaseVertexIndex;
 	
 	// TODO: Move this into IOSPlatform
@@ -853,6 +872,27 @@ FMetalDynamicRHI::FMetalDynamicRHI(ERHIFeatureLevel::Type RequestedFeatureLevel)
 	GPixelFormats[PF_R16G16_SINT		].PlatformFormat	= (uint32)MTL::PixelFormatRG16Sint;
 	GPixelFormats[PF_R32G32_UINT		].PlatformFormat	= (uint32)MTL::PixelFormatRG32Uint;
 
+	// Use Depth28_Stencil8 when it is available for consistency
+	if(bSupportsD24S8)
+	{
+		GPixelFormats[PF_DepthStencil].PlatformFormat				= (uint32)MTL::PixelFormatDepth24Unorm_Stencil8;
+		GPixelFormats[PF_DepthStencil].bIs24BitUnormDepthStencil 	= true;
+		GPixelFormats[PF_DepthStencil].BlockBytes					= 4;
+		GPixelFormats[PF_X24_G8].PlatformFormat						= (uint32)MTL::PixelFormatX24_Stencil8;
+		GPixelFormats[PF_X24_G8].BlockBytes							= 4;
+	}
+	else
+	{
+		GPixelFormats[PF_DepthStencil].PlatformFormat				= (uint32)MTL::PixelFormatDepth32Float_Stencil8;
+		GPixelFormats[PF_DepthStencil].bIs24BitUnormDepthStencil 	= true;
+		GPixelFormats[PF_DepthStencil].BlockBytes					= 5;
+		GPixelFormats[PF_X24_G8].PlatformFormat						= (uint32)MTL::PixelFormatX32_Stencil8;
+		GPixelFormats[PF_X24_G8].BlockBytes							= 5;
+	}
+
+	GPixelFormats[PF_DepthStencil].Supported = true;
+	GPixelFormats[PF_X24_G8].Supported = true;
+
 #if PLATFORM_IOS
     GPixelFormats[PF_DXT1				].PlatformFormat	= (uint32)MTL::PixelFormatInvalid;
 	GPixelFormats[PF_DXT1				].Supported			= false;
@@ -940,10 +980,6 @@ FMetalDynamicRHI::FMetalDynamicRHI(ERHIFeatureLevel::Type RequestedFeatureLevel)
 		GPixelFormats[PF_FloatR11G11B10		].Supported			= true;
 	}
 	
-	GPixelFormats[PF_DepthStencil		].PlatformFormat	= (uint32)MTL::PixelFormatDepth32Float_Stencil8;
-	GPixelFormats[PF_DepthStencil		].BlockBytes		= 4;
-
-	GPixelFormats[PF_DepthStencil		].Supported			= true;
 	GPixelFormats[PF_ShadowDepth		].PlatformFormat	= (uint32)MTL::PixelFormatDepth16Unorm;
 	GPixelFormats[PF_ShadowDepth		].BlockBytes		= 2;
 	GPixelFormats[PF_ShadowDepth		].Supported			= true;
@@ -968,28 +1004,27 @@ FMetalDynamicRHI::FMetalDynamicRHI(ERHIFeatureLevel::Type RequestedFeatureLevel)
 	GPixelFormats[PF_FloatR11G11B10		].BlockBytes		= 4;
 	GPixelFormats[PF_FloatR11G11B10		].Supported			= true;
 	
-	// Only one HDR format for OSX.
-	GPixelFormats[PF_PLATFORM_HDR_0		].BlockSizeX		= 1;
-	GPixelFormats[PF_PLATFORM_HDR_0		].BlockSizeY		= 1;
-	GPixelFormats[PF_PLATFORM_HDR_0		].BlockSizeZ		= 1;
-	GPixelFormats[PF_PLATFORM_HDR_0		].BlockBytes		= 8;
-	GPixelFormats[PF_PLATFORM_HDR_0		].NumComponents		= 4;
-	GPixelFormats[PF_PLATFORM_HDR_0		].PlatformFormat	= (uint32)MTL::PixelFormatRGBA16Float;
-	GPixelFormats[PF_PLATFORM_HDR_0		].Supported			= GRHISupportsHDROutput;
-		
-	// Use Depth28_Stencil8 when it is available for consistency
-	if(bSupportsD24S8)
+	if(GRHIVendorId == (uint32)EGpuVendorId::Apple)
 	{
-		GPixelFormats[PF_DepthStencil	].PlatformFormat	= (uint32)MTL::PixelFormatDepth24Unorm_Stencil8;
-		GPixelFormats[PF_DepthStencil	].bIs24BitUnormDepthStencil = true;
+		GPixelFormats[PF_PLATFORM_HDR_0		].BlockSizeX		= 1;
+		GPixelFormats[PF_PLATFORM_HDR_0		].BlockSizeY		= 1;
+		GPixelFormats[PF_PLATFORM_HDR_0		].BlockSizeZ		= 1;
+		GPixelFormats[PF_PLATFORM_HDR_0		].BlockBytes		= 4;
+		GPixelFormats[PF_PLATFORM_HDR_0		].NumComponents		= 3;
+		GPixelFormats[PF_PLATFORM_HDR_0		].PlatformFormat	= (uint32)MTL::PixelFormatBGR10_XR_sRGB;
+		GPixelFormats[PF_PLATFORM_HDR_0		].Supported			= GRHISupportsHDROutput;
 	}
 	else
 	{
-		GPixelFormats[PF_DepthStencil	].PlatformFormat	= (uint32)MTL::PixelFormatDepth32Float_Stencil8;
-		GPixelFormats[PF_DepthStencil	].bIs24BitUnormDepthStencil = false;
+		GPixelFormats[PF_PLATFORM_HDR_0		].BlockSizeX		= 1;
+		GPixelFormats[PF_PLATFORM_HDR_0		].BlockSizeY		= 1;
+		GPixelFormats[PF_PLATFORM_HDR_0		].BlockSizeZ		= 1;
+		GPixelFormats[PF_PLATFORM_HDR_0		].BlockBytes		= 8;
+		GPixelFormats[PF_PLATFORM_HDR_0		].NumComponents		= 4;
+		GPixelFormats[PF_PLATFORM_HDR_0		].PlatformFormat	= (uint32)MTL::PixelFormatRGBA16Float;
+		GPixelFormats[PF_PLATFORM_HDR_0		].Supported			= GRHISupportsHDROutput;
 	}
-	GPixelFormats[PF_DepthStencil		].BlockBytes		= 4;
-	GPixelFormats[PF_DepthStencil		].Supported			= true;
+
 	if (bSupportsD16)
 	{
 		GPixelFormats[PF_ShadowDepth		].PlatformFormat	= (uint32)MTL::PixelFormatDepth16Unorm;
@@ -1024,9 +1059,6 @@ FMetalDynamicRHI::FMetalDynamicRHI(ERHIFeatureLevel::Type RequestedFeatureLevel)
 	GPixelFormats[PF_UYVY				].PlatformFormat	= (uint32)MTL::PixelFormatInvalid;
 	GPixelFormats[PF_FloatRGBA			].PlatformFormat	= (uint32)MTL::PixelFormatRGBA16Float;
 	GPixelFormats[PF_FloatRGBA			].BlockBytes		= 8;
-    GPixelFormats[PF_X24_G8				].PlatformFormat	= (uint32)MTL::PixelFormatStencil8;
-    GPixelFormats[PF_X24_G8				].BlockBytes		= 1;
-	GPixelFormats[PF_X24_G8             ].Supported         = true;
 	
     GPixelFormats[PF_R32_FLOAT			].PlatformFormat	= (uint32)MTL::PixelFormatR32Float;
 #if PLATFORM_MAC
@@ -1122,6 +1154,12 @@ FMetalDynamicRHI::FMetalDynamicRHI(ERHIFeatureLevel::Type RequestedFeatureLevel)
 		AddTypedUAVSupport(PF_R16_SINT);
 		AddTypedUAVSupport(PF_R8);
 		AddTypedUAVSupport(PF_R8_UINT);
+		
+		// If we have Atomic64 support then we have Apple Silicon which has undocumented support for R11G11B10
+		if(GRHISupportsAtomicUInt64)
+		{
+			AddTypedUAVSupport(PF_FloatR11G11B10);
+		}
 		// Fall through
 
 	case MTL::ReadWriteTextureTier1:
@@ -1157,7 +1195,7 @@ FMetalDynamicRHI::FMetalDynamicRHI(ERHIFeatureLevel::Type RequestedFeatureLevel)
 #endif
 
 #if METAL_RHI_RAYTRACING
-	if (ImmediateContext.Context->GetDevice().IsRayTracingSupported())
+	if(Device->SupportsFeature(EMetalFeaturesRayTracing))
 	{
 		if (!FParse::Param(FCommandLine::Get(), TEXT("noraytracing")))
 		{
@@ -1174,13 +1212,34 @@ FMetalDynamicRHI::FMetalDynamicRHI(ERHIFeatureLevel::Type RequestedFeatureLevel)
 			GRHISupportsRayTracing = false;
 		}
 
+		GRHISupportsInlineRayTracing = GRHISupportsRayTracing && RHISupportsInlineRayTracing(GMaxRHIShaderPlatform);
 		GRHISupportsRayTracingDispatchIndirect = true;
-		GRHIRayTracingAccelerationStructureAlignment = 16;
-		GRHIRayTracingScratchBufferAlignment = 4;
-		GRHIRayTracingInstanceDescriptorSize = uint32(sizeof(MTLAccelerationStructureUserIDInstanceDescriptor));
+		
+		GRHIRayTracingAccelerationStructureAlignment = Device->GetDevice()->heapAccelerationStructureSizeAndAlign(NS::UInteger(0)).align;
+		GRHIRayTracingScratchBufferAlignment = 256;
+		GRHIRayTracingInstanceDescriptorSize = uint32(sizeof(MTL::IndirectAccelerationStructureInstanceDescriptor));
+		GRHIGlobals.RayTracing.RequiresSeparateHitGroupContributionsBuffer = true;
+		
+		check(sizeof(MTLIndirectAccelerationStructureInstanceDescriptor) == sizeof(MTL::IndirectAccelerationStructureInstanceDescriptor));
 
 		static auto CVarRayTracingAllowCompaction = IConsoleManager::Get().FindConsoleVariable(TEXT("r.Metal.RayTracing.AllowCompaction"));
 		GRHIGlobals.RayTracing.SupportsAccelerationStructureCompaction = CVarRayTracingAllowCompaction->GetInt() != 0;
+		GRHIGlobals.RayTracing.RequiresInlineRayTracingSBT = true;
+	}
+#endif
+
+#if PLATFORM_IOS || PLATFORM_TVOS
+	// Disable occlusion feedback on devices older than FeatureSet_iOS_GPUFamily3_v2 / MTLFeatureSet_tvOS_GPUFamily2_v1
+	// as buffer writes are not supported from fragment shaders until A10. See UE-348147.
+	static auto CVarOcclusionFeedback = IConsoleManager::Get().FindConsoleVariable(TEXT("r.OcclusionFeedback.Enable"));
+	if (CVarOcclusionFeedback && CVarOcclusionFeedback->GetInt() != 0 && 
+#if PLATFORM_TVOS		
+		!MTLDevice->supportsFeatureSet(MTL::FeatureSet_tvOS_GPUFamily2_v1))
+#else
+		!MTLDevice->supportsFeatureSet(MTL::FeatureSet_iOS_GPUFamily3_v2))
+#endif
+	{
+		CVarOcclusionFeedback->Set(0);
 	}
 #endif
 		
@@ -1207,7 +1266,7 @@ FMetalDynamicRHI::FMetalDynamicRHI(ERHIFeatureLevel::Type RequestedFeatureLevel)
 #endif
 
 #if PLATFORM_SUPPORTS_BINDLESS_RENDERING
-	if(GRHIBindlessSupport != ERHIBindlessSupport::Unsupported)
+	if (GRHIGlobals.bSupportsBindless)
 	{
 		FMetalBindlessDescriptorManager* BindlessDescriptorManager = Device->GetBindlessDescriptorManager();
 		BindlessDescriptorManager->Init();
@@ -1272,7 +1331,7 @@ void FMetalDynamicRHI::RHIEndFrame_RenderThread(FRHICommandListImmediate& RHICmd
 #endif
 
 #if METAL_RHI_RAYTRACING
-		UpdateRayTracing();
+		Device->UpdateRayTracing(*Contexts[ERHIPipeline::Graphics]);
 #endif // METAL_RHI_RAYTRACING
 	});
 
@@ -1653,6 +1712,11 @@ void FMetalDynamicRHI::RHIProcessDeleteQueue()
 	FScopeLock Lock(&ObjectsToDeleteCS);
 	TArray<FMetalDeferredDeleteObject> Objects = MoveTemp(ObjectsToDelete);
 	
+	if(!Objects.Num())
+	{
+		return;
+	}
+	
 	EnqueueEndOfPipeTask([this, LocalDeleteObjects = MoveTemp(Objects)]() mutable
 	{
 		for(FMetalDeferredDeleteObject& Object : LocalDeleteObjects)
@@ -1681,6 +1745,15 @@ void FMetalDynamicRHI::RHIProcessDeleteQueue()
 					}
 					break;
 				}
+	#if METAL_RHI_RAYTRACING
+				case FMetalDeferredDeleteObject::TObjectStorage::IndexOfType<FMetalAccelerationStructure*>():
+				{
+					FMetalAccelerationStructure* AS = Object.Storage.Get<FMetalAccelerationStructure*>();
+					Device->GetResourceHeap().ReleaseAccelerationStructure(AS);
+					
+					break;
+				}
+	#endif
 	#if PLATFORM_SUPPORTS_BINDLESS_RENDERING
 				case FMetalDeferredDeleteObject::TObjectStorage::IndexOfType<FRHIDescriptorHandle>():
 				{
@@ -1817,7 +1890,12 @@ void FMetalDynamicRHI::RHIReplaceResources(FRHICommandListBase& RHICmdList, TArr
 #if PLATFORM_SUPPORTS_BINDLESS_RENDERING
 FRHIResourceCollectionRef FMetalDynamicRHI::RHICreateResourceCollection(FRHICommandListBase& RHICmdList, TConstArrayView<FRHIResourceCollectionMember> InMembers)
 {
-	return new FMetalResourceCollection(RHICmdList, InMembers);
+	return UE::RHICore::CreateGenericResourceCollection(RHICmdList, InMembers);
+}
+
+void FMetalDynamicRHI::RHIUpdateResourceCollection(FRHICommandListBase& RHICmdList, FRHIResourceCollection* InResourceCollection, uint32 InStartIndex, TConstArrayView<FRHIResourceCollectionMember> InMemberUpdates)
+{
+	UE::RHICore::UpdateGenericResourceCollection(RHICmdList, ResourceCast(InResourceCollection), InStartIndex, InMemberUpdates);
 }
 #endif
 

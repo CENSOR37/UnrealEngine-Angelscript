@@ -1,3 +1,5 @@
+// Copyright Epic Games, Inc. All Rights Reserved.
+
 import { DefaultButton, DetailsList, DetailsListLayoutMode, IContextualMenuProps, IDetailsListProps, IconButton, Modal, PrimaryButton, ProgressIndicator, SelectionMode, Spinner, SpinnerSize, Stack, Text } from "@fluentui/react";
 import { useConst } from '@fluentui/react-hooks';
 import Markdown from "markdown-to-jsx";
@@ -9,7 +11,7 @@ import { GetToolDeploymentResponse, GetToolResponse, GetToolSummaryResponse, Too
 import dashboard from "../../backend/Dashboard";
 import { PollBase } from "../../backend/PollBase";
 import { getHordeStyling } from "../../styles/Styles";
-import ErrorHandler from "../ErrorHandler";
+import { errorDialogStore } from "../error/ErrorStore";
 
 class ToolHandler extends PollBase {
 
@@ -90,7 +92,7 @@ const ActionConfirmation: React.FC<{ handler: ToolHandler, request: UpdateDeploy
 
          if (errorReason) {
 
-            ErrorHandler.set({
+            errorDialogStore.set({
 
                reason: `${errorReason}`,
                title: `Error Updating Deployment`,

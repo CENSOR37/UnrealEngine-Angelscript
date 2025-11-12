@@ -11,6 +11,8 @@
 #include "Customizations/NiagaraScriptVariableCustomization.h"
 #include "ViewModels/NiagaraSystemViewModel.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(NiagaraUserParametersHierarchyViewModel)
+
 #define LOCTEXT_NAMESPACE "NiagaraUserParametersHierarchyEditor"
 
 void UNiagaraHierarchyUserParameter::Initialize(UNiagaraScriptVariable& InUserParameterScriptVariable)
@@ -19,7 +21,7 @@ void UNiagaraHierarchyUserParameter::Initialize(UNiagaraScriptVariable& InUserPa
 	SetIdentity(FHierarchyElementIdentity({InUserParameterScriptVariable.Metadata.GetVariableGuid()}, {}));
 }
 
-UObject* FNiagaraHierarchyUserParameterViewModel::GetDataForEditing()
+UObject* FNiagaraHierarchyUserParameterViewModel::GetObjectForEditing()
 {
 	UNiagaraHierarchyUserParameter* HierarchyUserParameter = Cast<UNiagaraHierarchyUserParameter>(GetDataMutable<UNiagaraHierarchyUserParameter>());
 	FNiagaraVariable ContainedVariable = HierarchyUserParameter->GetUserParameter();

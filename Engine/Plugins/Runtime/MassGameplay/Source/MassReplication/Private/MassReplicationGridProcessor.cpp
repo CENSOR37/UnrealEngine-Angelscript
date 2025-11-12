@@ -11,6 +11,8 @@
 //----------------------------------------------------------------------//
 //  UMassReplicationGridProcessor
 //----------------------------------------------------------------------//
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(MassReplicationGridProcessor)
 UMassReplicationGridProcessor::UMassReplicationGridProcessor()
 	: AddToGridEntityQuery(*this)
 	, UpdateGridEntityQuery(*this)
@@ -131,7 +133,7 @@ UMassReplicationGridRemoverProcessor::UMassReplicationGridRemoverProcessor()
 	: EntityQuery(*this)
 {
 	ObservedType = FMassReplicationGridCellLocationFragment::StaticStruct();
-	Operation = EMassObservedOperation::Remove;
+	ObservedOperations = EMassObservedOperationFlags::Remove;
 	ExecutionFlags = (int32)EProcessorExecutionFlags::AllNetModes;
 }
 

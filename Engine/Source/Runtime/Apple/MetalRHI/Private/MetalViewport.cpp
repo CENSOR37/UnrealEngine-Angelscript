@@ -18,6 +18,7 @@
 #include "Mac/CocoaWindow.h"
 #include "Mac/CocoaThread.h"
 #else
+#include "IOS/IOSApplication.h"
 #include "IOS/IOSAppDelegate.h"
 #endif
 #include "RenderCommandFence.h"
@@ -82,7 +83,7 @@ static FAutoConsoleVariableRef CVarMetalNonBlockingPresent(
 static FCriticalSection ViewportsMutex;
 static TSet<FMetalViewport*> Viewports;
 
-FMetalViewport::FMetalViewport(FMetalDevice& InDevice, void* WindowHandle, uint32 InSizeX, uint32 InSizeY, bool bInIsFullscreen, EPixelFormat Format)
+FMetalViewport::FMetalViewport(FMetalDevice& InDevice, void* WindowHandle, uint32 InSizeX, uint32 InSizeY, bool bInIsFullscreen, EPixelFormat InFormat)
 	: Device(InDevice)
 	, Drawable{nullptr}
 	, BackBuffer{nullptr, nullptr}
@@ -93,6 +94,10 @@ FMetalViewport::FMetalViewport(FMetalDevice& InDevice, void* WindowHandle, uint3
 	, FrameAvailable{0}
 	, LastCompleteFrame{nullptr}
 	, bIsFullScreen{bInIsFullscreen}
+#if PLATFORM_IOS && !PLATFORM_TVOS && !PLATFORM_VISIONOS
+	, SizeX(InSizeX)
+	, SizeY(InSizeY)
+#endif
 #if PLATFORM_MAC
 	, View{nullptr}
 #endif
@@ -136,7 +141,19 @@ FMetalViewport::FMetalViewport(FMetalDevice& InDevice, void* WindowHandle, uint3
 		[[Window standardWindowButton:NSWindowCloseButton] setAction:@selector(performClose:)];
 	});
 #endif
-	Resize(InSizeX, InSizeY, bInIsFullscreen, Format);
+
+	Resize(InSizeX, InSizeY, bInIsFullscreen, InFormat);
+
+#if PLATFORM_IOS && !PLATFORM_TVOS && !PLATFORM_VISIONOS
+	// An orientation change from LandscapeLeft to LandscapeRight won't trigger a SetRes, so we need to react to an orientation change here
+	OrientationChangedHandle = FCoreDelegates::ApplicationReceivedScreenOrientationChangedNotificationDelegate.AddLambda([this](int32 ScreenOrientation)
+	{
+		if ([IOSAppDelegate GetMaskFromEDeviceScreenOrientation:((EDeviceScreenOrientation)ScreenOrientation)] != OrientationMask)
+		{
+			Resize(SizeX, SizeY, bIsFullScreen, Format);
+		}
+	});
+#endif
 	
 	{
 		FScopeLock Lock(&ViewportsMutex);
@@ -161,6 +178,10 @@ FMetalViewport::~FMetalViewport()
 		Viewports.Remove(this);
 	}
 	
+#if PLATFORM_IOS && !PLATFORM_TVOS && !PLATFORM_VISIONOS
+	FCoreDelegates::ApplicationReceivedScreenOrientationChangedNotificationDelegate.Remove(OrientationChangedHandle);
+#endif
+
 	BackBuffer[0].SafeRelease();	// when the rest of the engine releases it, its framebuffers will be released too (those the engine knows about)
 	BackBuffer[1].SafeRelease();
 	check(!IsValidRef(BackBuffer[0]));
@@ -188,14 +209,14 @@ uint32 FMetalViewport::GetViewportIndex(EMetalViewportAccessFlag Accessor) const
 	}
 }
 
-void FMetalViewport::Resize(uint32 InSizeX, uint32 InSizeY, bool bInIsFullscreen, EPixelFormat Format)
+void FMetalViewport::Resize(uint32 InSizeX, uint32 InSizeY, bool bInIsFullscreen, EPixelFormat InFormat)
 {
 	bIsFullScreen = bInIsFullscreen;
 	uint32 Index = GetViewportIndex(EMetalViewportAccessGame);
 	
-	bool bUseHDR = GRHISupportsHDROutput && Format == GRHIHDRDisplayOutputFormat;
+	bool bUseHDR = GRHISupportsHDROutput && InFormat == GRHIHDRDisplayOutputFormat;
 	
-    MTL::PixelFormat MetalFormat = (MTL::PixelFormat)GPixelFormats[Format].PlatformFormat;
+    MTL::PixelFormat MetalFormat = (MTL::PixelFormat)GPixelFormats[InFormat].PlatformFormat;
 	
     ENQUEUE_RENDER_COMMAND(FlushPendingRHICommands)(
         [Viewport = this](FRHICommandListImmediate& RHICmdList)
@@ -203,7 +224,7 @@ void FMetalViewport::Resize(uint32 InSizeX, uint32 InSizeY, bool bInIsFullscreen
             GRHICommandList.GetImmediateCommandList().BlockUntilGPUIdle();
         });
     
-	if (IsValidRef(BackBuffer[Index]) && Format != BackBuffer[Index]->GetFormat())
+	if (IsValidRef(BackBuffer[Index]) && InFormat != BackBuffer[Index]->GetFormat())
 	{
 		// Really need to flush the RHI thread & GPU here...
 		AddRef();
@@ -245,6 +266,10 @@ void FMetalViewport::Resize(uint32 InSizeX, uint32 InSizeY, bool bInIsFullscreen
 	// (even though Apple's HDR displays are P3)
 	// and its compositor will do the conversion.
 	{
+#if PLATFORM_IOS && !PLATFORM_TVOS && !PLATFORM_VISIONOS
+		__block UIInterfaceOrientationMask CachedOrientationMask;
+#endif
+
 		dispatch_sync(dispatch_get_main_queue(), ^{
 			IOSAppDelegate* AppDelegate = [IOSAppDelegate GetDelegate];
 			FIOSView* IOSView = AppDelegate.IOSView;
@@ -257,7 +282,20 @@ void FMetalViewport::Resize(uint32 InSizeX, uint32 InSizeY, bool bInIsFullscreen
 			}
 			
 			[IOSView UpdateRenderWidth:InSizeX andHeight:InSizeY];
-		});
+			
+#if PLATFORM_IOS && !PLATFORM_TVOS && !PLATFORM_VISIONOS
+			CachedOrientationMask = [IOSAppDelegate GetMaskFromUIInterfaceOrientation:(FIOSApplication::CachedOrientation)];
+#endif
+	});
+
+#if PLATFORM_IOS && !PLATFORM_TVOS && !PLATFORM_VISIONOS
+		// Cache new size and orientation
+		SizeX = InSizeX;
+		SizeY = InSizeY;
+		Format = InFormat;
+		OrientationMask = CachedOrientationMask;
+		FPlatformMisc::LowLevelOutputDebugStringf(TEXT("[rotation] FMetalViewport::Resize: OrientationMask %d"), OrientationMask);
+#endif
 	}
 #endif
 
@@ -268,7 +306,7 @@ void FMetalViewport::Resize(uint32 InSizeX, uint32 InSizeY, bool bInIsFullscreen
 		TRefCountPtr<FMetalSurface> DoubleBuffer;
 
 		FRHITextureCreateDesc CreateDesc =
-			FRHITextureCreateDesc::Create2D(TEXT("BackBuffer"), InSizeX, InSizeY, Format)
+			FRHITextureCreateDesc::Create2D(TEXT("BackBuffer"), InSizeX, InSizeY, InFormat)
 			.SetClearValue(FClearValueBinding::None)
 			.SetFlags(ETextureCreateFlags::RenderTargetable);
 		
@@ -279,12 +317,12 @@ void FMetalViewport::Resize(uint32 InSizeX, uint32 InSizeY, bool bInIsFullscreen
 		
 		CreateDesc.SetInitialState(RHIGetDefaultResourceState(CreateDesc.Flags, false));
 
-		NewBackBuffer = new FMetalSurface(Device, nullptr, FMetalTextureCreateDesc(Device, CreateDesc));
+		NewBackBuffer = new FMetalSurface(Device, FMetalTextureCreateDesc(Device, CreateDesc));
 		NewBackBuffer->Viewport = this;
 
         if (GMetalSupportsIntermediateBackBuffer && GMetalSeparatePresentThread)
         {
-            DoubleBuffer = new FMetalSurface(Device, nullptr, FMetalTextureCreateDesc(Device, CreateDesc));
+            DoubleBuffer = new FMetalSurface(Device, FMetalTextureCreateDesc(Device, CreateDesc));
             DoubleBuffer->Viewport = this;
         }
 
@@ -459,7 +497,29 @@ void FMetalViewport::Present(FMetalCommandQueue& CommandQueue, bool bLockToVsync
 		CurrentLayer.displaySyncEnabled = bLockToVsync || (!(IsRunningGame() && bIsFullScreen));
 	}
 #endif
-	
+
+#if PLATFORM_IOS && !PLATFORM_TVOS && !PLATFORM_VISIONOS
+	extern bool GIOSDelayRotationUntilPresent;
+	if (GIOSDelayRotationUntilPresent)
+	{
+		// If this frame is at a new orientation, notify to allow rotation to the new orientation
+		if (OrientationMask != OldOrientationMask)
+		{
+			OldOrientationMask = OrientationMask;
+
+			IOSAppDelegate* AppDelegate = [IOSAppDelegate GetDelegate];
+			uint32 ViewportSizeX = SizeX;
+			uint32 ViewportSizeY = SizeY;
+			UIInterfaceOrientationMask ViewportOrientationMask = OrientationMask;
+
+			// dispatched sync so the main queue can take a snapshot of the view in the old orientation before we complete presenting, to crossfade
+			dispatch_sync(dispatch_get_main_queue(), ^{
+				[AppDelegate.IOSController notifyPresentAfterRotateOrientationMask:ViewportOrientationMask withSizeX:ViewportSizeX withSizeY:ViewportSizeY];
+			});
+		}
+	}
+#endif
+
 	LastCompleteFrame = GetBackBuffer(EMetalViewportAccessRHI);
 	FPlatformAtomics::InterlockedExchange(&FrameAvailable, 1);
 	
@@ -681,12 +741,13 @@ void FMetalViewport::PresentImmersive(const MetalRHIVisionOS::PresentImmersivePa
 	TRefCountPtr<FMetalSurface> MyLastCompleteFrame = GetMetalSurfaceFromRHITexture(VisionOSParams.Texture);
 	TRefCountPtr<FMetalSurface> MyLastCompleteDepth = GetMetalSurfaceFromRHITexture(VisionOSParams.Depth);
 	{
-		MTL::Texture* DrawableTextureParam = nullptr;
-		MTL::Texture* DrawableDepthTextureParam = nullptr;
-		GetDrawableImmersiveTextures(EMetalViewportAccessDisplayLink, VisionOSParams.SwiftDrawable, DrawableTextureParam, DrawableDepthTextureParam);
-		MTLTexturePtr DrawableTexture = NS::RetainPtr(DrawableTextureParam);
-		MTLTexturePtr DrawableDepthTexture = NS::RetainPtr(DrawableDepthTextureParam);
+		if (VisionOSParams.SwiftDrawable)
 		{
+			MTL::Texture* DrawableTextureParam = nullptr;
+			MTL::Texture* DrawableDepthTextureParam = nullptr;
+			GetDrawableImmersiveTextures(EMetalViewportAccessDisplayLink, VisionOSParams.SwiftDrawable, DrawableTextureParam, DrawableDepthTextureParam);
+			MTLTexturePtr DrawableTexture = NS::RetainPtr(DrawableTextureParam);
+			MTLTexturePtr DrawableDepthTexture = NS::RetainPtr(DrawableDepthTextureParam);
 			if (DrawableTexture)
 			{
 				// TODO Currently we are using intermediate back buffer to connect the OXRVisionOS Swapchain to the drawable.
@@ -705,7 +766,7 @@ void FMetalViewport::PresentImmersive(const MetalRHIVisionOS::PresentImmersivePa
 						
 						Context.CopyFromTextureToTexture(Src.get(), 0, 0, MTL::Origin(0, 0, 0), MTL::Size(Width, Height, 1), Dst.get(), 0, 0, MTL::Origin(0, 0, 0));
 					}
-
+					
 					{
 						TRefCountPtr<FMetalSurface> Texture = MyLastCompleteDepth;
 						check(IsValidRef(Texture));
@@ -718,49 +779,58 @@ void FMetalViewport::PresentImmersive(const MetalRHIVisionOS::PresentImmersivePa
 						Context.CopyFromTextureToTexture(Src.get(), 0, 0, MTL::Origin(0, 0, 0), MTL::Size(Width, Height, 1), Dst.get(), 0, 0, MTL::Origin(0, 0, 0));
 					}
 				}
-				
-				// We need to attach the completion handler and the present signal to the final
-				// command buffer
-				FMetalCommandBuffer* FinalCommandBuffer = Context.GetCurrentCommandBuffer();;
-				
-#if ENABLE_METAL_GPUPROFILE && RHI_NEW_GPU_PROFILER == 0
-				FMetalProfiler* Profiler = FMetalProfiler::GetProfiler();
-				FMetalCommandBufferStats* Stats = Profiler->AllocateCommandBuffer(FinalCommandBuffer->GetMTLCmdBuffer(), 0);
-#endif
-				
-				{
-					dispatch_semaphore_t& FrameSemaphore = Device.GetFrameSemaphore();
-					dispatch_retain(FrameSemaphore);
-					MTL::HandlerFunction CommandBufferHandler = [FrameSemaphore](MTL::CommandBuffer* cmd_buf)
-					{
-						dispatch_semaphore_signal(FrameSemaphore);
-						dispatch_release(FrameSemaphore);
-						
-#if RHI_NEW_GPU_PROFILER == 0
-						FMetalCommandBufferTimer::RecordPresent(cmd_buf);
-#endif
-					};
-					FinalCommandBuffer->GetMTLCmdBuffer()->addCompletedHandler(CommandBufferHandler);
-				}
-				
-				cp_drawable_encode_present(VisionOSParams.SwiftDrawable, (__bridge id<MTLCommandBuffer>)FinalCommandBuffer->GetMTLCmdBuffer());
-				cp_frame_t CompositorServicesFrame = VisionOSParams.SwiftFrame;
-
-				METAL_GPUPROFILE(Stats->End(FinalCommandBuffer->GetMTLCmdBuffer()));			
-				
-				TArray<FMetalPayload*> Payloads;
-				Context.Finalize(Payloads);
-
-				FMetalDynamicRHI::Get().SubmitPayloads(MoveTemp(Payloads));
-				
-				Context.ResetContext();
-				
-				cp_frame_end_submission(CompositorServicesFrame);
-				
-				// Wait for the frame semaphore
-				dispatch_semaphore_wait(Device.GetFrameSemaphore(), DISPATCH_TIME_FOREVER);
 			}
+			
+			// We need to make sure that any outstanding encoders have been completed before
+			// We add our completion handler and encode_present.
+			Context.EndCommandBuffer();
+			Context.StartCommandBuffer();
+			
+			// We need to attach the completion handler and the present signal to the final
+			// command buffer
+			FMetalCommandBuffer* FinalCommandBuffer = Context.GetCurrentCommandBuffer();
+			cp_drawable_encode_present(VisionOSParams.SwiftDrawable, (__bridge id<MTLCommandBuffer>)FinalCommandBuffer->GetMTLCmdBuffer());
 		}
+				
+		FMetalCommandBuffer* FinalCommandBuffer = Context.GetCurrentCommandBuffer();;
+
+#if ENABLE_METAL_GPUPROFILE && RHI_NEW_GPU_PROFILER == 0
+		FMetalProfiler* Profiler = FMetalProfiler::GetProfiler();
+		FMetalCommandBufferStats* Stats = Profiler->AllocateCommandBuffer(FinalCommandBuffer->GetMTLCmdBuffer(), 0);
+#endif
+		
+		{
+			dispatch_semaphore_t& FrameSemaphore = Device.GetFrameSemaphore();
+			dispatch_retain(FrameSemaphore);
+			MTL::HandlerFunction CommandBufferHandler = [FrameSemaphore](MTL::CommandBuffer* cmd_buf)
+			{
+				dispatch_semaphore_signal(FrameSemaphore);
+				dispatch_release(FrameSemaphore);
+				
+#if RHI_NEW_GPU_PROFILER == 0
+				FMetalCommandBufferTimer::RecordPresent(cmd_buf);
+#endif
+			};
+			FinalCommandBuffer->GetMTLCmdBuffer()->addCompletedHandler(CommandBufferHandler);
+		}
+		
+		METAL_GPUPROFILE(Stats->End(FinalCommandBuffer->GetMTLCmdBuffer()));			
+		
+		TArray<FMetalPayload*> Payloads;
+		Context.Finalize(Payloads);
+
+
+		FMetalDynamicRHI::Get().SubmitPayloads(MoveTemp(Payloads));
+		
+		Context.ResetContext();
+		
+		if (VisionOSParams.SwiftDrawable)
+		{
+			cp_frame_end_submission(VisionOSParams.SwiftFrame);
+		}
+		
+		// Wait for the frame semaphore
+		dispatch_semaphore_wait(Device.GetFrameSemaphore(), DISPATCH_TIME_FOREVER);
 	}
 	
 #if RHI_NEW_GPU_PROFILER == 0
@@ -817,25 +887,6 @@ void FMetalDynamicRHI::RHITick( float DeltaTime )
 /*=============================================================================
  *	Viewport functions.
  *=============================================================================*/
-
-void FMetalRHICommandContext::RHIBeginDrawingViewport(FRHIViewport* ViewportRHI, FRHITexture* RenderTargetRHI)
-{
-    MTL_SCOPED_AUTORELEASE_POOL;
-	FMetalViewport* Viewport = ResourceCast(ViewportRHI);
-	check(Viewport);
-
-	// Set the render target and viewport.
-	if (RenderTargetRHI)
-	{
-		FRHIRenderTargetView RTV(RenderTargetRHI, GIsEditor ? ERenderTargetLoadAction::EClear : ERenderTargetLoadAction::ELoad);
-		SetRenderTargets(1, &RTV, nullptr);
-	}
-	else
-	{
-		FRHIRenderTargetView RTV(Viewport->GetBackBuffer(EMetalViewportAccessRHI), GIsEditor ? ERenderTargetLoadAction::EClear : ERenderTargetLoadAction::ELoad);
-		SetRenderTargets(1, &RTV, nullptr);
-	}
-}
 
 void FMetalRHICommandContext::RHIEndDrawingViewport(FRHIViewport* ViewportRHI,bool bPresent,bool bLockToVsync)
 {
@@ -895,7 +946,7 @@ FTextureRHIRef FMetalDynamicRHI::RHIGetViewportBackBuffer(FRHIViewport* Viewport
 	return FTextureRHIRef(Viewport->GetBackBuffer(EMetalViewportAccessRenderer).GetReference());
 }
 
-void FMetalDynamicRHI::RHIAdvanceFrameForGetViewportBackBuffer(FRHIViewport* ViewportRHI)
+void FMetalDynamicRHI::RHIAdvanceFrameForGetViewportBackBuffer(FRHIViewport* ViewportRHI, bool bPresent)
 {
 	if (GMetalSeparatePresentThread && (GRHISupportsRHIThread && IsRunningRHIInSeparateThread()))
 	{

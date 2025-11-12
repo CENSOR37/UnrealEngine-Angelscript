@@ -1,11 +1,13 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 #pragma once
 
+#include "HierarchyViewerIntefaces.h"
 #include "ITedsTableViewer.h"
-#include "Elements/Common/TypedElementHandles.h"
+#include "DataStorage/Handles.h"
 #include "TedsRowFilterNode.h"
 #include "TedsTableViewerModel.h"
 #include "TedsQueryStackInterfaces.h"
+#include "Templates/Function.h"
 #include "Elements/Columns/TypedElementHiearchyColumns.h"
 #include "Widgets/SCompoundWidget.h"
 #include "Widgets/Views/STableRow.h"
@@ -38,6 +40,13 @@ namespace UE::Editor::DataStorage
 	{
 	public:
 		
+		enum class EExpansionState : uint8
+		{
+			Collapsed,
+			Expanded,
+			Invalid,
+		};
+
 		// Delegate fired when the selection in the table viewer changes
 		DECLARE_DELEGATE_OneParam(FOnSelectionChanged, RowHandle)
 
@@ -46,10 +55,9 @@ namespace UE::Editor::DataStorage
 		{
 			
 		}
-		
 
 		// Query Stack that will supply the rows to be displayed
-		SLATE_ARGUMENT(TSharedPtr<QueryStack::IRowNode>, QueryStack)
+		SLATE_ARGUMENT(TSharedPtr<QueryStack::IRowNode>, AllNodeProvider)
 
 		// The Columns that this table viewer will display
 		// Table Viewer TODO: How do we specify column metadata (ReadOnly or ReadWrite)?
@@ -71,17 +79,23 @@ namespace UE::Editor::DataStorage
 		// Empty = simply show the column headers instead of a message
 		SLATE_ATTRIBUTE(FText, EmptyRowsMessage)
 
+		// Whether all rows start as collapsed or expanded by default
+		SLATE_ARGUMENT(EExpansionState, DefaultExpansionState)
+
 		SLATE_END_ARGS()
 
 	public:
 		
-		TEDSTABLEVIEWER_API void Construct(const FArguments& InArgs);
+		TEDSTABLEVIEWER_API void Construct(
+			const FArguments& InArgs,
+			TSharedPtr<IHierarchyViewerDataInterface> InHierarchyInterface);
 
 		// Clear the current list of columns being displayed and set it to the given list
-		TEDSTABLEVIEWER_API void SetColumns(const TArray<TWeakObjectPtr<const UScriptStruct>>& Columns);
+		TEDSTABLEVIEWER_API virtual void SetColumns(const TArray<TWeakObjectPtr<const UScriptStruct>>& Columns) override;
 
-		// Add a custom column to display in the table viewer, that doesn't necessarily map to a Teds column
-		TEDSTABLEVIEWER_API void AddCustomColumn(const TSharedRef<FTedsTableViewerColumn>& InColumn);
+    	// Add a custom per-row widget to the table viewer (that doesn't necessarily map to a TEDS column)
+		// This means a new column for the hierarchy viewer
+		TEDSTABLEVIEWER_API virtual void AddCustomRowWidget(const TSharedRef<FTedsTableViewerColumn>& InColumn) override;
 
 		// Execute the given callback for each row that is selected in the table viewer
 		TEDSTABLEVIEWER_API virtual void ForEachSelectedRow(TFunctionRef<void(RowHandle)> InCallback) const override;
@@ -105,6 +119,7 @@ namespace UE::Editor::DataStorage
 		// Get if a specific row is selected exclusively
 		TEDSTABLEVIEWER_API virtual bool IsSelectedExclusively(RowHandle InRow) const override;
 
+		TEDSTABLEVIEWER_API TSharedPtr<FTedsTableViewerModel> GetModel() const;
 
 	protected:
 		
@@ -144,11 +159,16 @@ namespace UE::Editor::DataStorage
 		// The message to show in place of the table viewer when there are no rows provided by the current query stack
 		TAttribute<FText> EmptyRowsMessage;
 
+		TAttribute<EExpansionState> DefaultExpansionState;
+
 		// A specialized query stack node to only contain the top level rows present in the actual query stack we are using.
-		TUniquePtr<QueryStack::FRowFilterNode<FTableRowParentColumn>> HierarchyNode;
+		TSharedPtr<QueryStack::IRowNode> TopLevelRowsNode;
 		
 		// The cached list of top level rows
 		TArray<TableViewerItemPtr> TopLevelRows;
+
+		// Hierarchy data that is used to extract information about the parent of a row
+		TSharedPtr<IHierarchyViewerDataInterface> HierarchyInterface;
 
 	};
 }

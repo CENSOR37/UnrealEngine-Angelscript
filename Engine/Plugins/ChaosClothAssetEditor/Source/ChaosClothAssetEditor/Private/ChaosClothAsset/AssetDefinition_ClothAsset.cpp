@@ -17,14 +17,18 @@
 #include "ChaosClothAsset/TerminalNode.h"
 #include "Dataflow/DataflowEditor.h"
 #include "Dataflow/DataflowSNode.h"
+#include "Dataflow/DataflowSimulationScene.h"
+#include "Dataflow/DataflowEditorToolkit.h"
 #include "Toolkits/SimpleAssetEditor.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(AssetDefinition_ClothAsset)
 
 #define LOCTEXT_NAMESPACE "AssetDefinition_ClothAsset"
 
 namespace UE::Chaos::ClothAsset::Private
 {
-static int32 bEnableClothDataflowEditor = false;
-static FAutoConsoleVariableRef CVarEnableClothDataflowEditor(TEXT("p.ChaosCloth.EnableDataflowEditor"), bEnableClothDataflowEditor, TEXT("Enable the use of the core dataflow editor for cloth asset (WIP)"));
+static bool bUseClothPanelEditorByDefault = true;
+static FAutoConsoleVariableRef CVarUseClothPanelEditorByDefault(TEXT("p.ChaosCloth.UseClothPanelEditorByDefault"), bUseClothPanelEditorByDefault, TEXT("Enable the use of the Cloth Panel Editor instead of the unified Dataflow one for editing cloth assets"));
 }
 
 namespace ClothAssetDefinitionHelpers
@@ -39,7 +43,7 @@ namespace ClothAssetDefinitionHelpers
 			const FString PackageName = ClothAsset->GetOutermost()->GetName();
 			NewDataflowAssetDialogConfig.DefaultPath = FPackageName::GetLongPackagePath(PackageName);
 			const FString ClothName = ClothAsset->GetName();
-			NewDataflowAssetDialogConfig.DefaultAssetName = ClothName + "_Dataflow";
+			NewDataflowAssetDialogConfig.DefaultAssetName = "DF_" + ClothName;
 			NewDataflowAssetDialogConfig.AssetClassNames.Add(DataflowClass->GetClassPathName());
 			NewDataflowAssetDialogConfig.ExistingAssetPolicy = ESaveAssetDialogExistingAssetPolicy::AllowButWarn;
 			NewDataflowAssetDialogConfig.DialogTitleOverride = LOCTEXT("NewDataflowAssetDialogTitle", "Save Dataflow Asset As");
@@ -131,7 +135,6 @@ namespace ClothAssetDefinitionHelpers
 	}
 }
 
-
 // Create a new UDataflow if one doesn't already exist for the Cloth Asset
 UObject* UAssetDefinition_ClothAsset::NewOrOpenDataflowAsset(const UChaosClothAsset* ClothAsset)
 {
@@ -177,39 +180,90 @@ EAssetCommandResult UAssetDefinition_ClothAsset::OpenAssets(const FAssetOpenArgs
 
 	// For now the cloth editor only works on one asset at a time
 	ensure(ClothObjects.Num() == 0 || ClothObjects.Num() == 1);
-
 	if (ClothObjects.Num() > 0)
 	{
-		UAssetEditorSubsystem* const AssetEditorSubsystem = GEditor->GetEditorSubsystem<UAssetEditorSubsystem>();
-		if(!UE::Chaos::ClothAsset::Private::bEnableClothDataflowEditor)
+		if (ClothObjects[0])
 		{
-			UChaosClothAssetEditor* const AssetEditor = NewObject<UChaosClothAssetEditor>(AssetEditorSubsystem, NAME_None, RF_Transient);
-			AssetEditor->Initialize({ClothObjects[0] });
-		}
-		else
-		{
-			// Check if the cloth asset has a Dataflow asset
-			UChaosClothAsset* const ClothAsset = CastChecked<UChaosClothAsset>(ClothObjects[0]);
-			if (!ClothAsset->GetDataflow())
+			bool bSuccess = false;
+			if (UAssetDefinition_ClothAsset::UseClothPanelEditorByDefault())
 			{
-				// No Dataflow asset, just open a basic properties panel
-				FSimpleAssetEditor::CreateEditor(EToolkitMode::Standalone, OpenArgs.ToolkitHost, ClothObjects[0] );
+				bSuccess = UAssetDefinition_ClothAsset::LaunchClothPanelAssetEditor(ClothObjects[0]);
 			}
 			else
 			{
-				UDataflowEditor* const AssetEditor = NewObject<UDataflowEditor>(AssetEditorSubsystem, NAME_None, RF_Transient);
-				const TSubclassOf<AActor> ActorClass = StaticLoadClass(AActor::StaticClass(), nullptr,
-					TEXT("/ChaosClothAssetEditor/BP_ClothPreview.BP_ClothPreview_C"), nullptr, LOAD_None, nullptr);
-				AssetEditor->RegisterToolCategories({"General", "Cloth"});
-				AssetEditor->Initialize({ ClothObjects[0] }, ActorClass);
+				bSuccess = UAssetDefinition_ClothAsset::LaunchClothDataflowAssetEditor(ClothObjects[0]);
 			}
+			if (!bSuccess)
+			{
+				// fallback to basic property panel editor
+				FSimpleAssetEditor::CreateEditor(EToolkitMode::Standalone, OpenArgs.ToolkitHost, ClothObjects[0]);
+			}
+
+			return EAssetCommandResult::Handled;
 		}
-
-		return EAssetCommandResult::Handled;
 	}
-
 	return EAssetCommandResult::Unhandled;
 }
 
+bool UAssetDefinition_ClothAsset::UseClothPanelEditorByDefault()
+{
+	return UE::Chaos::ClothAsset::Private::bUseClothPanelEditorByDefault;
+}
+
+bool UAssetDefinition_ClothAsset::LaunchClothPanelAssetEditor(UChaosClothAsset* InClothAsset)
+{
+	if (InClothAsset == nullptr)
+	{
+		return false;
+	};
+	if (UAssetEditorSubsystem* const AssetEditorSubsystem = GEditor->GetEditorSubsystem<UAssetEditorSubsystem>())
+	{
+		if (UChaosClothAssetEditor* const AssetEditor = NewObject<UChaosClothAssetEditor>(AssetEditorSubsystem, NAME_None, RF_Transient))
+		{
+			AssetEditor->Initialize({ InClothAsset });
+			return true;
+		}
+	}
+	return false;
+}
+
+bool UAssetDefinition_ClothAsset::LaunchClothDataflowAssetEditor(UChaosClothAsset* InClothAsset)
+{
+	if (InClothAsset == nullptr)
+	{
+		return false;
+	};
+	// Check if the cloth asset has a Dataflow asset
+	if (InClothAsset->GetDataflow())
+	{
+		if (UAssetEditorSubsystem* const AssetEditorSubsystem = GEditor->GetEditorSubsystem<UAssetEditorSubsystem>())
+		{
+			if (UDataflowEditor* const AssetEditor = NewObject<UDataflowEditor>(AssetEditorSubsystem, NAME_None, RF_Transient))
+			{
+				if (UDataflowSimulationSettings* SimulationSettings = NewObject<UDataflowSimulationSettings>())
+				{
+					SimulationSettings->bIsSimulationPlayingByDefault = true;
+					SimulationSettings->bIsAsyncCachingSupported = false;
+					SimulationSettings->bIsAsyncCachingEnabledByDefault = false;
+					AssetEditor->AddEditorSettings(SimulationSettings);
+				}
+
+				if (UDataflowEvaluationSettings* EvaluationSettings = NewObject<UDataflowEvaluationSettings>())
+				{
+					EvaluationSettings->bAllowEvaluationInPIE = true;
+					AssetEditor->AddEditorSettings(EvaluationSettings);
+				}
+
+				const TSubclassOf<AActor> ActorClass = StaticLoadClass(AActor::StaticClass(), nullptr,
+					TEXT("/ChaosClothAssetEditor/BP_ClothPreview.BP_ClothPreview_C"), nullptr, LOAD_None, nullptr);
+				AssetEditor->RegisterToolCategories({ "General", "Cloth" });
+				AssetEditor->Initialize({ InClothAsset }, ActorClass);
+
+				return true;
+			}
+		}
+	}
+	return false;
+}
 
 #undef LOCTEXT_NAMESPACE

@@ -2,12 +2,6 @@
 
 #pragma once
 
-// Kept as iris only until we we know if we even need this delegate. 
-// We are considering to move Iris into NetCore when we leave the experimental stage at that point we can call directly into iris code
-// rather than going though a delegate.
-
-#if UE_WITH_IRIS
-
 #include "Delegates/Delegate.h"
 
 enum ELifetimeCondition : int;
@@ -31,4 +25,3 @@ private:
 
 } // UE::Net::Private
 
-#endif

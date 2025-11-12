@@ -33,7 +33,7 @@ struct FBoneTransform
 // Comparison Operator for Sorting.
 struct FCompareBoneTransformIndex
 {
-	FORCEINLINE bool operator()(const FBoneTransform& A, const FBoneTransform& B) const
+	inline bool operator()(const FBoneTransform& A, const FBoneTransform& B) const
 	{
 		return A.BoneIndex < B.BoneIndex;
 	}
@@ -44,26 +44,26 @@ template<class BoneIndexType, typename InAllocator>
 struct FBasePose
 {
 public:
-	FORCEINLINE void InitBones(int32 NumBones) { Bones.Reset(NumBones); Bones.AddUninitialized(NumBones); }
+	inline void InitBones(int32 NumBones) { Bones.Reset(NumBones); Bones.AddUninitialized(NumBones); }
 
-	FORCEINLINE int32 GetNumBones() const { return Bones.Num(); }
+	inline int32 GetNumBones() const { return Bones.Num(); }
 
-	FORCEINLINE bool IsValidIndex(const BoneIndexType& BoneIndex) const
+	inline bool IsValidIndex(const BoneIndexType& BoneIndex) const
 	{
 		return Bones.IsValidIndex(BoneIndex.GetInt());
 	}
 
-	FORCEINLINE FTransform& operator[](const BoneIndexType& BoneIndex)
+	inline FTransform& operator[](const BoneIndexType& BoneIndex)
 	{ 
 		return Bones[BoneIndex.GetInt()];
 	}
 
-	FORCEINLINE const FTransform& operator[] (const BoneIndexType& BoneIndex) const
+	inline const FTransform& operator[] (const BoneIndexType& BoneIndex) const
 	{
 		return Bones[BoneIndex.GetInt()];
 	}
 
-	FORCEINLINE TArrayView<FTransform> GetMutableBones()
+	inline TArrayView<FTransform> GetMutableBones()
 	{
 		return TArrayView<FTransform>(Bones);
 	}
@@ -115,23 +115,23 @@ public:
 	typedef typename FBasePose<FCompactPoseBoneIndex, Allocator>::template FRangedForSupport<FBaseCompactPose, FCompactPoseBoneIndexIterator> RangedForBoneIndexFwd;
 	typedef typename FBasePose<FCompactPoseBoneIndex, Allocator>::template FRangedForReverseSupport<FBaseCompactPose, FCompactPoseBoneIndexReverseIterator> RangedForBoneIndexBwd;
 
-	FORCEINLINE RangedForBoneIndexFwd ForEachBoneIndex() const
+	inline RangedForBoneIndexFwd ForEachBoneIndex() const
 	{
 		return RangedForBoneIndexFwd(*this);
 	}
 
-	FORCEINLINE RangedForBoneIndexBwd ForEachBoneIndexReverse() const
+	inline RangedForBoneIndexBwd ForEachBoneIndexReverse() const
 	{
 		return RangedForBoneIndexBwd(*this);
 	}
 
-	FORCEINLINE FCompactPoseBoneIndexIterator MakeBeginIter() const { return FCompactPoseBoneIndexIterator(0); }
+	inline FCompactPoseBoneIndexIterator MakeBeginIter() const { return FCompactPoseBoneIndexIterator(0); }
 
-	FORCEINLINE FCompactPoseBoneIndexIterator MakeEndIter() const { return FCompactPoseBoneIndexIterator(this->GetNumBones()); }
+	inline FCompactPoseBoneIndexIterator MakeEndIter() const { return FCompactPoseBoneIndexIterator(this->GetNumBones()); }
 
-	FORCEINLINE FCompactPoseBoneIndexReverseIterator MakeBeginIterReverse() const { return FCompactPoseBoneIndexReverseIterator(this->GetNumBones() - 1); }
+	inline FCompactPoseBoneIndexReverseIterator MakeBeginIterReverse() const { return FCompactPoseBoneIndexReverseIterator(this->GetNumBones() - 1); }
 
-	FORCEINLINE FCompactPoseBoneIndexReverseIterator MakeEndIterReverse() const { return FCompactPoseBoneIndexReverseIterator(-1); }
+	inline FCompactPoseBoneIndexReverseIterator MakeEndIterReverse() const { return FCompactPoseBoneIndexReverseIterator(-1); }
 	//--------------------------------------------------------------------------
 
 	const FBoneContainer& GetBoneContainer() const 
@@ -392,7 +392,7 @@ public:
 	bool ContainsNaN() const;
 
 
-	FORCEINLINE BoneIndexType GetParentBone(const BoneIndexType& BoneIndex)
+	inline BoneIndexType GetParentBone(const BoneIndexType& BoneIndex)
 	{
 		return BoneIndexType(BoneContainer->GetParentBoneIndex(BoneIndex.GetInt()));
 	}
@@ -410,6 +410,16 @@ struct FCSPose
 	typedef typename PoseType::BoneIndexType BoneIndexType;
 	typedef typename PoseType::Allocator AllocatorType;
 	
+	// overriding ctor, copy, move to allow deprecations.
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	FCSPose() = default;
+	~FCSPose() = default;
+	FCSPose(const FCSPose& Other) = default;
+	FCSPose(FCSPose&& Other) = default;
+	FCSPose& operator=(const FCSPose& Other) = default;
+	FCSPose& operator=(FCSPose&& Other) = default;
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
 	// Init Pose
 	void InitPose(const FBoneContainer* InBoneContainer)
 	{
@@ -454,8 +464,11 @@ struct FCSPose
 	{
 		Pose.Empty();
 		ComponentSpaceFlags.Empty();
+
+		PRAGMA_DISABLE_DEPRECATION_WARNINGS
 		BonesToConvert.Empty();
 		BoneMask.Empty();
+		PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	}
 
 	const PoseType& GetPose() const { return Pose; }
@@ -493,7 +506,7 @@ struct FCSPose
 	* But the blending is done in Local Space. Also we need to refresh any Children they have
 	* that has been previously converted to Component Space.
 	*/
-	FORCEINLINE_DEBUGGABLE void LocalBlendCSBoneTransforms(TConstArrayView<FBoneTransform> BoneTransforms, float Alpha);
+	inline void LocalBlendCSBoneTransforms(TConstArrayView<FBoneTransform> BoneTransforms, float Alpha);
 
 	/** This function convert component space to local space to OutPose 
 	 *
@@ -503,7 +516,7 @@ struct FCSPose
 	 *
 	 * If a part of chain hasn't been converted, it will trigger ensure. 
 	 */
-	FORCEINLINE_DEBUGGABLE static void ConvertComponentPosesToLocalPoses(FCSPose<PoseType>&& InPose, PoseType& OutPose);
+	inline static void ConvertComponentPosesToLocalPoses(FCSPose<PoseType>&& InPose, PoseType& OutPose);
 	
 	/** This function convert component space to local space to OutPose 
 	 *
@@ -512,7 +525,7 @@ struct FCSPose
 	 *
 	 * If a part of chain hasn't been converted, it will trigger ensure. 
 	 */
-	FORCEINLINE_DEBUGGABLE static void ConvertComponentPosesToLocalPoses(const FCSPose<PoseType>& InPose, PoseType& OutPose);
+	inline static void ConvertComponentPosesToLocalPoses(const FCSPose<PoseType>& InPose, PoseType& OutPose);
 
 	/**
 	 * This function convert component space to local space to OutPose
@@ -525,17 +538,17 @@ struct FCSPose
 	 *
 	 * However it is more expensive as a result. 
 	 */
-	FORCEINLINE_DEBUGGABLE static void ConvertComponentPosesToLocalPosesSafe(FCSPose<PoseType>& InPose, PoseType& OutPose);
+	inline static void ConvertComponentPosesToLocalPosesSafe(FCSPose<PoseType>& InPose, PoseType& OutPose);
 protected:
 	PoseType Pose;
 
 	// Flags to track each bones current state (0 means local pose, 1 means component space pose)
 	TCustomBoneIndexArray<uint8, BoneIndexType, AllocatorType> ComponentSpaceFlags;
 
-	// Cached bone mask array to avoid reallocations
+	UE_DEPRECATED(5.7, "Property no longer required. We now allocate it via TMemStackAllocator directly.")
 	TCustomBoneIndexArray<uint8, BoneIndexType, AllocatorType> BoneMask;
 
-	// Cached conversion array for this pose, to save on allocations each frame
+	UE_DEPRECATED(5.7, "Property no longer required. We now allocate it via TMemStackAllocator directly.")
 	TArray<FCompactPoseBoneIndex, AllocatorType> BonesToConvert;
 };
 
@@ -596,7 +609,8 @@ void FCSPose<PoseType>::CalculateComponentSpaceTransform(BoneIndexType BoneIndex
 	checkSlow(Pose.IsValid());
 	check(ComponentSpaceFlags[BoneIndex] == 0);
 
-	TArray<BoneIndexType> BoneIndexStack;
+	FMemMark Mark(FMemStack::Get());
+	TArray<BoneIndexType, TMemStackAllocator<>> BoneIndexStack;
 	BoneIndexStack.Reserve(ComponentSpaceFlags.Num());
 	BoneIndexStack.Add(BoneIndex);	//Add a dummy index to avoid last element checks in the loop
 
@@ -617,8 +631,18 @@ void FCSPose<PoseType>::CalculateComponentSpaceTransform(BoneIndexType BoneIndex
 		// current Bones(Index) should contain LocalPoses.
 		FTransform& Bone = Pose[BoneIndex];
 		FTransform& ParentBone = Pose[ParentIndex];
-		check(!Bone.ContainsNaN());
-		check(!ParentBone.ContainsNaN());
+		
+		checkf(!Bone.ContainsNaN(), TEXT("Pose[%d] contains NaN: %s\nBase64: %s"),
+			BoneIndex.GetInt(),
+			*Bone.ToString(),
+			*FBase64::Encode(reinterpret_cast<const uint8*>(&Bone), sizeof(FTransform))
+		);
+
+		checkf(!ParentBone.ContainsNaN(), TEXT("Pose[%d] contains NaN: %s\nBase64: %s"),
+			ParentIndex.GetInt(),
+			*ParentBone.ToString(),
+			*FBase64::Encode(reinterpret_cast<const uint8*>(&ParentBone), sizeof(FTransform))
+		);
 
 		FTransform ComponentTransform = Bone * ParentBone;
 		if (ComponentTransform.ContainsNaN())
@@ -641,7 +665,13 @@ void FCSPose<PoseType>::CalculateComponentSpaceTransform(BoneIndexType BoneIndex
 		}
 		Bone = ComponentTransform;
 		Bone.NormalizeRotation();
-		check(!Bone.ContainsNaN());
+		
+		checkf(!Bone.ContainsNaN(), TEXT("Normalized ComponentTransform for Pose[%d] contains NaN: %s\nBase64: %s"),
+			BoneIndex.GetInt(),
+			*Bone.ToString(),
+			*FBase64::Encode(reinterpret_cast<const uint8*>(&Bone), sizeof(FTransform))
+		);
+
 		ComponentSpaceFlags[BoneIndex] = 1;
 
 		BoneIndex = BoneIndexStack.Pop(EAllowShrinking::No);
@@ -673,7 +703,9 @@ void FCSPose<PoseType>::SafeSetCSBoneTransforms(TConstArrayView<FBoneTransform> 
 {
 	checkSlow(Pose.IsValid());
 
-	BonesToConvert.Reset();
+	FMemMark Mark(FMemStack::Get());
+	TArray<FCompactPoseBoneIndex, TMemStackAllocator<>> StackBonesToConvert;
+	StackBonesToConvert.Reserve(BoneTransforms.Num());
 
 	// Minimum bone index, we don't need to look at bones prior to this in the pose
 	const int32 MinIndex = BoneTransforms[0].BoneIndex.GetInt();
@@ -683,13 +715,13 @@ void FCSPose<PoseType>::SafeSetCSBoneTransforms(TConstArrayView<FBoneTransform> 
 	{
 		if(ComponentSpaceFlags[Transform.BoneIndex] == 1)
 		{
-			BonesToConvert.Add(Transform.BoneIndex);
+			StackBonesToConvert.Add(Transform.BoneIndex);
 		}
 	}
 
 	// Store the beginning of the child transforms, below we don't need to convert any bone added
 	// from BoneTransforms because they're about to be overwritten
-	const int32 FirstChildTransform = BonesToConvert.Num();
+	const int32 FirstChildTransform = StackBonesToConvert.Num();
 
 	FCompactPoseBoneIndexIterator Iter = FCompactPoseBoneIndexIterator(MinIndex);
 	FCompactPoseBoneIndexIterator EndIter = Pose.MakeEndIter();
@@ -700,19 +732,19 @@ void FCSPose<PoseType>::SafeSetCSBoneTransforms(TConstArrayView<FBoneTransform> 
 		const FCompactPoseBoneIndex BoneIndex = *Iter;
 		const FCompactPoseBoneIndex ParentIndex = Pose.GetParentBoneIndex(BoneIndex);
 
-		if(ComponentSpaceFlags[BoneIndex] == 1 && BonesToConvert.Contains(ParentIndex))
+		if(ComponentSpaceFlags[BoneIndex] == 1 && StackBonesToConvert.Contains(ParentIndex))
 		{
-			BonesToConvert.AddUnique(BoneIndex);
+			StackBonesToConvert.AddUnique(BoneIndex);
 		}
 	}
 
 	// Convert the bones, we walk backwards to process children first, the pose iteration above is sorted
 	// so we know we already have the right order. We also stop when we get to the bones contained in
 	// BoneTransforms because we're about to overwrite them anyway
-	const int32 NumToConvert = BonesToConvert.Num();
+	const int32 NumToConvert = StackBonesToConvert.Num();
 	for(int32 Idx = NumToConvert - 1; Idx >= FirstChildTransform; --Idx)
 	{
-		ConvertBoneToLocalSpace(BonesToConvert[Idx]);
+		ConvertBoneToLocalSpace(StackBonesToConvert[Idx]);
 	}
 
 	// Finally copy our Component Space transforms
@@ -766,10 +798,11 @@ void FCSPose<PoseType>::LocalBlendCSBoneTransforms(TConstArrayView<FBoneTransfor
 	{
 		// Bone Mask to keep track of which bones have to be converted to local space.
 		// This is basically BoneTransforms bones and their children.
-		BoneMask.Reset();
-		BoneMask.AddZeroed(Pose.GetNumBones());
+		FMemMark Mark(FMemStack::Get());
+		TCustomBoneIndexArray<uint8, BoneIndexType, TMemStackAllocator<>> StackBoneMask;
+		StackBoneMask.AddZeroed(Pose.GetNumBones());
 
-		TArray<struct FBoneTransform> LocalBoneTransforms;
+		TArray<FBoneTransform, TMemStackAllocator<>> LocalBoneTransforms;
 		LocalBoneTransforms.SetNumUninitialized(BoneTransforms.Num());
 
 		// First, save the current local-space poses for the modified bones
@@ -781,7 +814,7 @@ void FCSPose<PoseType>::LocalBlendCSBoneTransforms(TConstArrayView<FBoneTransfor
 			LocalBoneTransforms[Index].Transform = GetLocalSpaceTransform(BoneIndex);
 			LocalBoneTransforms[Index].BoneIndex = BoneIndex;
 
-			BoneMask[BoneIndex] = 1;
+			StackBoneMask[BoneIndex] = 1;
 		}
 
 		// Next, update the pose as if Alpha = 1.0
@@ -794,7 +827,7 @@ void FCSPose<PoseType>::LocalBlendCSBoneTransforms(TConstArrayView<FBoneTransfor
 			// Propagate our BoneMask to children.
 			if (ParentIndex != INDEX_NONE)
 			{
-				BoneMask[BoneIndex] |= BoneMask[ParentIndex];
+				StackBoneMask[BoneIndex] |= StackBoneMask[ParentIndex];
 			}
 		}
 
@@ -803,7 +836,7 @@ void FCSPose<PoseType>::LocalBlendCSBoneTransforms(TConstArrayView<FBoneTransfor
 			if (!BoneIndex.IsRootBone())
 			{
 				// If this bone has to be converted to Local Space...
-				if (BoneMask[BoneIndex] != 0)
+				if (StackBoneMask[BoneIndex] != 0)
 				{
 					// .. And is not currently in Local Space, then convert it.
 					ConvertBoneToLocalSpace(BoneIndex);

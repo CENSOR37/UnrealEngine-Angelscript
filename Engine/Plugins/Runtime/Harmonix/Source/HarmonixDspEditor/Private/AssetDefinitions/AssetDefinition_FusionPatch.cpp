@@ -1,8 +1,10 @@
-﻿// Copyright Epic Games, Inc. All Rights Reserved.
+// Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "AssetDefinition_FusionPatch.h"
 
+#include "AssetDefinitionRegistry.h"
 #include "AssetToolsModule.h"
+#include "AssetTypeActions/AssetDefinition_SoundBase.h"
 #include "Algo/AnyOf.h"
 #include "ContentBrowserMenuContexts.h"
 #include "EditorDialogLibrary.h"
@@ -14,14 +16,16 @@
 #include "HarmonixDsp/FusionSampler/FusionPatch.h"
 #include "FusionPatchAssetFactory.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(AssetDefinition_FusionPatch)
+
 #define LOCTEXT_NAMESPACE "AssetTypeActions"
 
 void FFusionPatchExtension::RegisterMenus()
 {
-	UToolMenu* Menu = UToolMenus::Get()->ExtendMenu("ContentBrowser.AssetContextMenu.SoundWave");
-	FToolMenuSection& Section = Menu->FindOrAddSection("GetAssetActions");
-
-	Section.AddDynamicEntry("SoundWaveAssetConversion_CreateFusionPatch",
+	const UAssetDefinition* AssetDefinition = UAssetDefinitionRegistry::Get()->GetAssetDefinitionForClass(USoundWave::StaticClass());
+	FToolMenuSection* Section = CastChecked<UAssetDefinition_SoundAssetBase>(AssetDefinition)->FindSoundContextMenuSection("Sound");
+	check(Section);
+	Section->AddDynamicEntry("SoundWaveAssetConversion_CreateFusionPatch",
 		FNewToolMenuSectionDelegate::CreateLambda([] (FToolMenuSection& InSection)
 		{
 			if (const UContentBrowserAssetContextMenuContext* Context = InSection.FindContext<UContentBrowserAssetContextMenuContext>())

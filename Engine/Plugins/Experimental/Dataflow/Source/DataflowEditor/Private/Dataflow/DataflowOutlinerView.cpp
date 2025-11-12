@@ -6,13 +6,15 @@
 #include "TedsOutlinerImpl.h"
 #include "Compatibility/SceneOutlinerTedsBridge.h"
 #include "Dataflow/DataflowContent.h"
+#include "DataStorage/Features.h"
+#include "DataStorage/Queries/Description.h"
 #include "Elements/Columns/TypedElementTypeInfoColumns.h"
 #include "Elements/Columns/TypedElementVisibilityColumns.h"
-#include "Elements/Common/EditorDataStorageFeatures.h"
-#include "Elements/Common/TypedElementQueryDescription.h"
 #include "Elements/Framework/TypedElementQueryBuilder.h"
 
-FDataflowOutlinerView::FDataflowOutlinerView(FDataflowPreviewSceneBase* InConstructionScene, FDataflowPreviewSceneBase* InSimulationScene, TObjectPtr<UDataflowBaseContent> InContent)
+#define LOCTEXT_NAMESPACE "DataflowOutlinerView"
+
+FDataflowOutlinerView::FDataflowOutlinerView(TWeakPtr<FDataflowConstructionScene> InConstructionScene, TWeakPtr<FDataflowSimulationScene> InSimulationScene, TObjectPtr<UDataflowBaseContent> InContent)
 	: FDataflowNodeView(InContent)
 	, OutlinerWidget(nullptr)
 	, ConstructionScene(InConstructionScene)
@@ -28,12 +30,15 @@ TSharedPtr<ISceneOutliner> FDataflowOutlinerView::CreateWidget()
 {
 	using namespace UE::Editor::DataStorage::Queries;
 	using namespace UE::Editor::Outliner;
-	UE::Editor::DataStorage::FQueryDescription RowQueryDescription = 
+
+	ICoreProvider* Storage = GetMutableDataStorageFeature<ICoreProvider>(StorageFeatureName);
+	
+	const UE::Editor::DataStorage::FQueryDescription RowQueryDescription = 
 		Select()
 		.Where(TColumn<FDataflowSceneObjectTag>(GetEditorContent()->GetDataflowOwner().GetFName()) || TColumn<FDataflowSceneStructTag>(GetEditorContent()->GetDataflowOwner().GetFName()) )
 		.Compile();
 
-	UE::Editor::DataStorage::FQueryDescription ColumnQueryDescription =
+	const UE::Editor::DataStorage::FQueryDescription ColumnQueryDescription =
 		Select()
 		.ReadOnly<FTypedElementClassTypeInfoColumn, FVisibleInEditorColumn>()
 		.Compile();
@@ -46,31 +51,34 @@ TSharedPtr<ISceneOutliner> FDataflowOutlinerView::CreateWidget()
 	
 	UE::Editor::Outliner::FTedsOutlinerParams Params(nullptr);
 	Params.QueryDescription = RowQueryDescription;
-	Params.bUseDefaultTedsFilters = false;
 	Params.bShowRowHandleColumn = false;
-
+	Params.ColumnQueryDescription = ColumnQueryDescription;
+	
 	// Add outliner filter queries
-	UE::Editor::DataStorage::FQueryDescription SimulationFilterQuery =
-		Select()
-		.Where(TColumn<FDataflowSimulationObjectTag>())
-		.Compile();
-	UE::Editor::DataStorage::FQueryDescription ConstructionFilterQuery =
-		Select()
-		.Where(TColumn<FDataflowConstructionObjectTag>())
-		.Compile();
-	UE::Editor::DataStorage::FQueryDescription ElementsFilterQuery =
-		Select()
-		.Where(TColumn<FDataflowSceneStructTag>(GetEditorContent()->GetDataflowOwner().GetFName()))
-		.Compile();
-	UE::Editor::DataStorage::FQueryDescription ComponentsFilterQuery =
-		Select()
-		.Where(TColumn<FDataflowSceneObjectTag>(GetEditorContent()->GetDataflowOwner().GetFName()))
-		.Compile();
-
-	Params.FilterQueries.Emplace("Dataflow Construction", ConstructionFilterQuery);
-	Params.FilterQueries.Emplace("Dataflow Simulation", SimulationFilterQuery);
-	Params.FilterQueries.Emplace("Dataflow Elements", ElementsFilterQuery);
-	Params.FilterQueries.Emplace("Dataflow Components", ComponentsFilterQuery);
+	Params.Filters.Emplace("Dataflow Construction",
+		LOCTEXT("FilterDataflowConstructionDisplayName", "Dataflow Construction"),
+		Storage->RegisterQuery(
+			Select()
+			.Where(TColumn<FDataflowConstructionObjectTag>())
+			.Compile()));
+	Params.Filters.Emplace("Dataflow Simulation",
+		LOCTEXT("FilterDataflowSimulationDisplayName", "Dataflow Simulation"),
+		Storage->RegisterQuery(
+			Select()
+			.Where(TColumn<FDataflowSimulationObjectTag>())
+			.Compile()));
+	Params.Filters.Emplace("Dataflow Elements",
+		LOCTEXT("FilterDataflowElementsDisplayName", "Dataflow Elements"),
+		Storage->RegisterQuery(
+			Select()
+			.Where(TColumn<FDataflowSceneStructTag>(GetEditorContent()->GetDataflowOwner().GetFName()))
+			.Compile()));
+	Params.Filters.Emplace("Dataflow Components",
+		LOCTEXT("FilterDataflowComponentsDisplayName", "Dataflow Components"),
+		Storage->RegisterQuery(
+			Select()
+			.Where(TColumn<FDataflowSceneObjectTag>(GetEditorContent()->GetDataflowOwner().GetFName()))
+			.Compile()));
 	
 	// Empty selection set name is currently the level editor
 	Params.SelectionSetOverride = FName("DataflowSelection");
@@ -81,17 +89,9 @@ TSharedPtr<ISceneOutliner> FDataflowOutlinerView::CreateWidget()
 		return new FDataflowOutlinerMode(Params, ConstructionScene, SimulationScene);
 	});
 	
-	UE::Editor::DataStorage::QueryHandle InitialColumnQuery = GetMutableDataStorageFeature<ICoreProvider>(
-		UE::Editor::DataStorage::StorageFeatureName)->RegisterQuery(MoveTemp(ColumnQueryDescription));
-
 	InitOptions.ColumnMap.Add(FSceneOutlinerBuiltInColumnTypes::Label(), FSceneOutlinerColumnInfo(ESceneOutlinerColumnVisibility::Visible, 10));
+
 	OutlinerWidget = SNew(SSceneOutliner, InitOptions);
-	
-	FSceneOutlinerTedsQueryBinder::GetInstance().AssignQuery(InitialColumnQuery, OutlinerWidget, Params.CellWidgetPurpose, Params.HeaderWidgetPurpose);
-	FSceneOutlinerTedsQueryBinder::GetInstance().RegisterTreeItemIDDealiaser(OutlinerWidget, FTreeItemIDDealiaser::CreateLambda([](RowHandle RowHandle)
-	{
-		return FSceneOutlinerTreeItemID(RowHandle);
-	}));
 
 	return OutlinerWidget;
 }
@@ -156,3 +156,5 @@ void FDataflowOutlinerView::AddReferencedObjects(FReferenceCollector& Collector)
 {
 	FDataflowNodeView::AddReferencedObjects(Collector);
 }
+
+#undef LOCTEXT_NAMESPACE

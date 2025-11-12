@@ -30,6 +30,8 @@
 #include "Serialization/ArchiveCrc32.h"
 #include "Engine/HLODProxy.h"
 
+#include "WorldPartition/HLOD/HLODHashBuilder.h"
+
 #endif // WITH_EDITOR
 
 ULandscapeHLODBuilder::ULandscapeHLODBuilder(const FObjectInitializer& ObjectInitializer)
@@ -39,137 +41,82 @@ ULandscapeHLODBuilder::ULandscapeHLODBuilder(const FObjectInitializer& ObjectIni
 
 #if WITH_EDITOR
 
-uint32 ULandscapeHLODBuilder::ComputeHLODHash(const UActorComponent* InSourceComponent) const
+bool ULandscapeHLODBuilder::ComputeHLODHash(FHLODHashBuilder& HashBuilder, const UActorComponent* InSourceComponent) const
 {
-	FArchiveCrc32 Ar;
-
-	// Base lanscape HLOD key, changing this will force a rebuild of all landscape HLODs
-	FString HLODBaseKey = "38DC3700FC0742929BA00ACCF5B1B626";
-	Ar << HLODBaseKey;
-
-	if (const ULandscapeComponent* LSComponent = Cast<ULandscapeComponent>(InSourceComponent))
+	const ULandscapeComponent* LSComponent = Cast<ULandscapeComponent>(InSourceComponent);
+	if (LSComponent == nullptr)
 	{
-		UE_LOG(LogHLODBuilder, VeryVerbose, TEXT("ULandscapeHLODBuilder::ComputeHLODHash %s"), *InSourceComponent->GetName());
+		return false;
+	}
+	
+	// Base lanscape HLOD key, changing this will force a rebuild of all landscape HLODs
+	FString HLODBaseKey = TEXT("51EDA4343E26409DA6ABEACE14C138D1");
+	HashBuilder.HashField(HLODBaseKey, TEXT("LandscapeHLODBuilderBaseKey"));
 
-		ALandscapeProxy* LSProxy = LSComponent->GetLandscapeProxy();
+	ALandscapeProxy* LSProxy = LSComponent->GetLandscapeProxy();
 
-		// LS LOD setup
-		TArray<float> LODScreenSize = LSProxy->GetLODScreenSizeArray();
-		Ar << LODScreenSize;
-		UE_LOG(LogHLODBuilder, VeryVerbose, TEXT("     - LODScreenSize = %x"), Ar.GetCrc());
+	// LS LOD setup
+	HashBuilder.HashField(LSProxy->GetLODScreenSizeArray(), TEXT("LODScreenSize"));
 		
-		// LS Transform
-		uint32 TransformHash = UHLODProxy::GetCRC(LSComponent->GetComponentTransform());
-		Ar << TransformHash;
-		UE_LOG(LogHLODBuilder, VeryVerbose, TEXT("     - TransformHash = %x"), Ar.GetCrc());
+	// LS Transform
+	HashBuilder.HashField(LSComponent->GetComponentTransform(), TEXT("Transform"));
 
-		// LS Content - Heightmap & Weightmaps
-		uint32 LSContentHash = LSComponent->ComputeLayerHash(/*InReturnEditingHash=*/ false);
-		Ar << LSContentHash;
-		UE_LOG(LogHLODBuilder, VeryVerbose, TEXT("     - LSContentHash = %x"), Ar.GetCrc());
+	// LS Content - Heightmap & Weightmaps
+	uint32 LSContentHash = LSComponent->ComputeLayerHash(/*InReturnEditingHash=*/ false);
+	HashBuilder.HashField(LSContentHash, TEXT("LSContentHash"));
 
-		TSet<UTexture*> UsedTextures;
+	TSet<UTexture*> UsedTextures;
 
-		// LS Materials
+	// LS Materials
+	{
+		TArray<UMaterialInterface*> UsedMaterials;
+		if (LSProxy->bUseDynamicMaterialInstance)
 		{
-			TArray<UMaterialInterface*> UsedMaterials;
-			if (LSProxy->bUseDynamicMaterialInstance)
-			{
-				UsedMaterials.Append(LSComponent->MaterialInstancesDynamic);
-			}
-			else
-			{
-				UsedMaterials.Append(LSComponent->MaterialInstances);
-			}
-
-			UsedMaterials.Add(LSComponent->OverrideMaterial);
-			UsedMaterials.Add(LSComponent->OverrideHoleMaterial);
-			TArray<uint32> UsedMaterialsCRC;
-			for (UMaterialInterface* MaterialInterface : UsedMaterials)
-			{
-				if (MaterialInterface)
-				{
-					uint32 MaterialCRC = UHLODProxy::GetCRC(MaterialInterface);
-					UsedMaterialsCRC.Add(MaterialCRC);
-
-					TArray<UTexture*> Textures;
-					MaterialInterface->GetUsedTextures(Textures, EMaterialQualityLevel::High, true, ERHIFeatureLevel::SM5, true);
-					UsedTextures.Append(Textures);
-				}
-			}
-			UsedMaterialsCRC.Sort();
-			Ar << UsedMaterialsCRC;
-			UE_LOG(LogHLODBuilder, VeryVerbose, TEXT("     - UsedMaterialsCRC = %x"), Ar.GetCrc());
+			HashBuilder << LSComponent->MaterialInstancesDynamic;
+		}
+		else
+		{
+			HashBuilder << LSComponent->MaterialInstances;
 		}
 
-		// LS Textures
-		{
-			TArray<uint32> UsedTexturesCRC;
-			for (UTexture* Texture : UsedTextures)
-			{
-				uint32 TextureCRC = UHLODProxy::GetCRC(Texture);
-				UsedTexturesCRC.Add(TextureCRC);
-			}
-			UsedTexturesCRC.Sort();
-			Ar << UsedTexturesCRC;
-			UE_LOG(LogHLODBuilder, VeryVerbose, TEXT("     - UsedTexturesCRC = %x"), Ar.GetCrc());
-		}
-
-		// Nanite enabled?
-		bool bNaniteEnabled = LSProxy->IsNaniteEnabled() || GetDefault<UStaticMesh>()->IsNaniteForceEnabled();
-		Ar << bNaniteEnabled;
-		UE_LOG(LogHLODBuilder, VeryVerbose, TEXT("     - NaniteEnabled = %d"), bNaniteEnabled);
-		if (bNaniteEnabled)
-		{
-			int32 NaniteLODIndex = LSProxy->GetNaniteLODIndex();
-			int32 NanitePositionPrecision = LSProxy->GetNanitePositionPrecision();
-			float NaniteMaxEdgeLengthFactor = LSProxy->GetNaniteMaxEdgeLengthFactor();
-			Ar << NaniteLODIndex << NanitePositionPrecision << NaniteMaxEdgeLengthFactor;
-			UE_LOG(LogHLODBuilder, VeryVerbose, TEXT("     - NaniteLODIndex = %d"), NaniteLODIndex);
-			UE_LOG(LogHLODBuilder, VeryVerbose, TEXT("     - NanitePositionPrecision = %d"), NanitePositionPrecision);
-			UE_LOG(LogHLODBuilder, VeryVerbose, TEXT("     - NaniteMaxEdgeLengthFactor = %f"), NaniteMaxEdgeLengthFactor);
-
-			bool bNaniteSkirtEnabled = LSProxy->IsNaniteSkirtEnabled();
-			Ar << bNaniteSkirtEnabled;
-			UE_LOG(LogHLODBuilder, VeryVerbose, TEXT("     - NaniteSkirtEnabled = %d"), bNaniteSkirtEnabled);
-			if (bNaniteSkirtEnabled)
-			{
-				float NaniteSkirtDepth = LSProxy->GetNaniteSkirtDepth();
-				Ar << NaniteSkirtDepth;
-				UE_LOG(LogHLODBuilder, VeryVerbose, TEXT("     - NaniteSkirtDepth = %f"), NaniteSkirtDepth);
-			}
-		}
-
-		// HLODTextureSize
-		ELandscapeHLODTextureSizePolicy HLODTextureSizePolicy = LSProxy->HLODTextureSizePolicy;
-		Ar << HLODTextureSizePolicy;
-		UE_LOG(LogHLODBuilder, VeryVerbose, TEXT("     - HLODTextureSizePolicy = %x"), HLODTextureSizePolicy);
-		if (HLODTextureSizePolicy == ELandscapeHLODTextureSizePolicy::SpecificSize)
-		{
-			int32 HLODTextureSize = LSProxy->HLODTextureSize;
-			Ar << HLODTextureSize;
-			UE_LOG(LogHLODBuilder, VeryVerbose, TEXT("     - HLODTextureSize = %d"), HLODTextureSize);
-		}
-
-		// HLODMeshSourceLOD
-		ELandscapeHLODMeshSourceLODPolicy HLODMeshSourceLODPolicy = LSProxy->HLODMeshSourceLODPolicy;
-		Ar << HLODMeshSourceLODPolicy;
-		UE_LOG(LogHLODBuilder, VeryVerbose, TEXT("     - HLODMeshSourceLODPolicy = %x"), HLODMeshSourceLODPolicy);
-		if (HLODMeshSourceLODPolicy == ELandscapeHLODMeshSourceLODPolicy::SpecificLOD)
-		{
-			int32 HLODMeshSourceLOD = LSProxy->HLODMeshSourceLOD;
-			Ar << HLODMeshSourceLOD;
-			UE_LOG(LogHLODBuilder, VeryVerbose, TEXT("     - HLODMeshSourceLOD = %d"), HLODMeshSourceLOD);
-		}
-
-		// Project max texture size for landscape HLOD textures
-		const ULandscapeSettings* LandscapeSettings = GetDefault<ULandscapeSettings>();
-		int32 ProjectHLODMaxTextureSize = LandscapeSettings->GetHLODMaxTextureSize();
-		Ar << ProjectHLODMaxTextureSize;
-		UE_LOG(LogHLODBuilder, VeryVerbose, TEXT("     - ProjectHLODMaxTextureSize = %d"), ProjectHLODMaxTextureSize);
+		HashBuilder << LSComponent->OverrideMaterial;
+		HashBuilder << LSComponent->OverrideHoleMaterial;
 	}
 
-	return Ar.GetCrc();
+	// Nanite enabled?
+	bool bNaniteEnabled = LSProxy->IsNaniteEnabled() || GetDefault<UStaticMesh>()->IsNaniteForceEnabled();
+	HashBuilder.HashField(bNaniteEnabled, TEXT("NaniteEnabled"));
+	if (bNaniteEnabled)
+	{
+		HashBuilder.HashField(LSProxy->GetNaniteLODIndex(), TEXT("NaniteLODIndex"));
+		HashBuilder.HashField(LSProxy->GetNanitePositionPrecision(), TEXT("NanitePositionPrecision"));
+		HashBuilder.HashField(LSProxy->GetNaniteMaxEdgeLengthFactor(), TEXT("NaniteMaxEdgeLengthFactor"));
+
+		HashBuilder.HashField(LSProxy->IsNaniteSkirtEnabled(), TEXT("NaniteSkirtEnabled"));
+		if (LSProxy->IsNaniteSkirtEnabled())
+		{
+			HashBuilder.HashField(LSProxy->GetNaniteSkirtDepth(), TEXT("NaniteSkirtDepth"));
+		}
+	}
+
+	// HLODTextureSize
+	HashBuilder.HashField(LSProxy->HLODTextureSizePolicy, TEXT("HLODTextureSizePolicy"));
+	if (LSProxy->HLODTextureSizePolicy == ELandscapeHLODTextureSizePolicy::SpecificSize)
+	{
+		HashBuilder.HashField(LSProxy->HLODTextureSize, TEXT("HLODTextureSize"));
+	}
+
+	// HLODMeshSourceLOD
+	HashBuilder.HashField(LSProxy->HLODMeshSourceLODPolicy, TEXT("HLODMeshSourceLODPolicy"));
+	if (LSProxy->HLODMeshSourceLODPolicy == ELandscapeHLODMeshSourceLODPolicy::SpecificLOD)
+	{
+		HashBuilder.HashField(LSProxy->HLODMeshSourceLOD, TEXT("HLODMeshSourceLOD"));
+	}
+
+	// Project max texture size for landscape HLOD textures
+	HashBuilder.HashField(GetDefault<ULandscapeSettings>()->GetHLODMaxTextureSize(), TEXT("ProjectHLODMaxTextureSize"));
+
+	return true;
 }
 
 static int32 GetMeshTextureSizeFromTargetTexelDensity(const FMeshDescription& InMesh, float InTargetTexelDensity)
@@ -376,12 +323,16 @@ TArray<UActorComponent*> ULandscapeHLODBuilder::Build(const FHLODBuildContext& I
 		// Mesh
 		{
 			FStaticMeshSourceModel& SrcModel = StaticMesh->AddSourceModel();
+			
 			// Don't allow the engine to recalculate normals
 			SrcModel.BuildSettings.bRecomputeNormals = false;
 			SrcModel.BuildSettings.bRecomputeTangents = false;
 			SrcModel.BuildSettings.bRemoveDegenerates = false;
 			SrcModel.BuildSettings.bUseHighPrecisionTangentBasis = false;
 			SrcModel.BuildSettings.bUseFullPrecisionUVs = false;
+
+			// Disable distance field generation
+			SrcModel.BuildSettings.DistanceFieldResolutionScale = 0;
 
 			MeshDescription = StaticMesh->CreateMeshDescription(0);
 	
@@ -409,11 +360,11 @@ TArray<UActorComponent*> ULandscapeHLODBuilder::Build(const FHLODBuildContext& I
 
 			// Nanite settings
 		    const FVector3d Scale = LandscapeProxy->GetTransform().GetScale3D();
-			StaticMesh->NaniteSettings.bEnabled = bExportNaniteEnabled;
-		    StaticMesh->NaniteSettings.PositionPrecision = FMath::Log2(Scale.GetAbsMax()) + LandscapeProxy->GetNanitePositionPrecision();
-		    StaticMesh->NaniteSettings.MaxEdgeLengthFactor = LandscapeProxy->GetNaniteMaxEdgeLengthFactor();
+			StaticMesh->GetNaniteSettings().bEnabled = bExportNaniteEnabled;
+		    StaticMesh->GetNaniteSettings().PositionPrecision = FMath::Log2(Scale.GetAbsMax()) + LandscapeProxy->GetNanitePositionPrecision();
+		    StaticMesh->GetNaniteSettings().MaxEdgeLengthFactor = LandscapeProxy->GetNaniteMaxEdgeLengthFactor();
 
-			StaticMesh->ImportVersion = EImportStaticMeshVersion::LastVersion;
+			StaticMesh->SetImportVersion(EImportStaticMeshVersion::LastVersion);
 		}
 
 		// Material

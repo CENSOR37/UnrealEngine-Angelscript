@@ -62,9 +62,31 @@ void FMetaHumanAudioBaseLiveLinkSubjectCustomization::CustomizeDetails(IDetailLa
 			]
 		];
 
+	TSharedRef<IPropertyHandle> RealtimeAudioMoodProperty = InDetailBuilder.GetProperty(GET_MEMBER_NAME_CHECKED(UMetaHumanAudioBaseLiveLinkSubjectSettings, Mood));
+	IDetailPropertyRow* RealtimeAudioMoodRow = InDetailBuilder.EditDefaultProperty(RealtimeAudioMoodProperty);
+	check(RealtimeAudioMoodRow);
+
+	RealtimeAudioMoodRow->GetDefaultWidgets(NameWidget, ValueWidget);
+
+	RealtimeAudioMoodRow->CustomWidget()
+		.NameContent()
+		[
+			NameWidget.ToSharedRef()
+		]
+		.ValueContent()
+		[
+			SNew(SAudioDrivenAnimationMood, false, RealtimeAudioMoodProperty)
+		];
+
 	// Hide the unused calibration, smoothing and head translation
 	IDetailCategoryBuilder& ControlsCategory = InDetailBuilder.EditCategory("Controls", LOCTEXT("Controls", "Controls"));
 	ControlsCategory.SetCategoryVisibility(false);
+
+	// Ideally we would like the properties that control the audio solve, like mood selection, to be in the "Controls"
+	// category to match the video case. However, we cant do that directly since the "Controls" category is hidden by the line above.
+	// The workaround is to define the properties that control the audio solve to be in the "AudioControls" category and rename
+	// the display name of that to be just "Controls".
+	InDetailBuilder.EditCategory("AudioControls", LOCTEXT("Controls", "Controls"));
 }
 
 #undef LOCTEXT_NAMESPACE

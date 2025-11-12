@@ -719,7 +719,22 @@ namespace ObjectTools
 	 * @param Function the function to find the tooltip for
 	 * @return the tooltip as a string
 	 */
-	UNREALED_API FString GetDefaultTooltipForFunction(const UFunction* Function);
+	UNREALED_API FString GetDefaultTooltipForFunction(const UFunction* Function, bool bIncludeTarget = true);
+
+	/**
+	 * Gets the non-specific tooltip for the given UFunction parameter.
+	 * @param Function the function to parse the param tooltip from
+	 * @param ParamName the name of the parameter
+	 * @return the tooltip as a string
+	 */
+	UNREALED_API FString GetDefaultTooltipForFunctionParam(const UFunction* Function, const FString& ParamName);
+
+	/**
+	 * Gets the non-specific tooltip for the given UFunction's return value.
+	 * @param Function the function to parse the param tooltip from
+	 * @return the tooltip as a string
+	 */
+	UNREALED_API FString GetDefaultTooltipForFunctionReturn(const UFunction* Function);
 }
 
 
@@ -750,7 +765,7 @@ namespace ThumbnailTools
 	 * @param	InImageWidth			the maximum width of the thumbnail. It may be smaller when supplying a OutThumbnail.
 	 * @param	InImageHeight			the maximum height of the thumbnail. It may be smaller when supplying a OutThumbnail.
 	 * @param	InRenderTargetResource	if non-NULL, the render target that will receive the thumbnail.
-	 * @param	OutThumbnail			if non-NULL, the FObjectThumbnail that will receive the thumbnail data.
+	 * @param	OutThumbnail			if non-NULL, the FObjectThumbnail that will receive the thumbnail data. This would also force a synchronization with the RenderThread
 	 */
 	UNREALED_API void RenderThumbnail( UObject* InObject, const uint32 InImageWidth, const uint32 InImageHeight, EThumbnailTextureFlushMode::Type InFlushMode, FTextureRenderTargetResource* InRenderTargetResource = NULL, FObjectThumbnail* OutThumbnail = NULL );
 

@@ -4,7 +4,7 @@
 #include "CoreMinimal.h"
 
 #if PLATFORM_DESKTOP
-#include "ParametricSurfaceData.h"
+#include "CADKernelEngineDefinitions.h"
 #include "TechSoftIncludes.h"
 
 namespace UE::CADKernel
@@ -28,41 +28,20 @@ struct FMeshDescription;
 
 namespace UE::CADKernel
 {
-	struct FTechSoftImportOverrides
-	{
-		bool bLoadGeometryOnly = true;
-		bool bLoadLoadNoDependency = false;
-		bool bLoadStructureOnly = false;
-	};
-
-	struct FMeshExtractionContext
-	{
-		FCADKernelModelParameters ModelParams;
-		FCADKernelMeshParameters MeshParams;
-		TSet<int32> FaceGroupsToExtract;
-		bool bResolveTJunctions = false;
-	};
-
-	struct FTessellationContext : public FMeshExtractionContext
-	{
-		FCADKernelTessellationSettings TessellationSettings;
-		FTessellationContext() {};
-		FTessellationContext(const FCADKernelModelParameters& ModelParams, const FCADKernelMeshParameters& MeshParams, const FCADKernelRetessellationSettings& Settings);
-	};
-
 	class FCADKernelUtilities
 	{
 	public:
 		static bool CADKERNELENGINE_API Save(TSharedPtr<UE::CADKernel::FModel>& Model, const FString& FilePath);
 		static bool CADKERNELENGINE_API Load(TSharedPtr<UE::CADKernel::FModel>& Model, const FString& FilePath);
-		static bool CADKERNELENGINE_API Tessellate(UE::CADKernel::FModel& Model, const FTessellationContext& Context, FMeshDescription& MeshOut, bool bEmptyMesh = false);
-		static bool CADKERNELENGINE_API Tessellate(UE::CADKernel::FModel& Model, const FTessellationContext& Context, UE::Geometry::FDynamicMesh3& MeshOut, bool bEmptyMesh = false);
+		static bool CADKERNELENGINE_API Tessellate(UE::CADKernel::FModel& Model, const FTessellationContext& Context, FMeshDescription& MeshOut, bool bSkipDeletedFaces = false, bool bEmptyMesh = false);
+		static bool CADKERNELENGINE_API Tessellate(UE::CADKernel::FModel& Model, const FTessellationContext& Context, UE::Geometry::FDynamicMesh3& MeshOut, bool bSkipDeletedFaces = false, bool bEmptyMesh = false);
 		
 		/* Note: Meshes are expected to be in their native coordinates system and unit */
 		static void CADKERNELENGINE_API ApplyExtractionContext(const FMeshExtractionContext& Context, FMeshDescription& MeshInOut);
 		static void CADKERNELENGINE_API ApplyExtractionContext(const FMeshExtractionContext& Context, UE::Geometry::FDynamicMesh3& MeshInOut);
 		// Set the proper attributes for FMeshDescription created from CAD data.
 		static void CADKERNELENGINE_API RegisterAttributes(FMeshDescription& MeshInOut, bool bKeepExistingAttribute = false);
+		static bool CADKERNELENGINE_API ToRawData(TSharedPtr<UE::CADKernel::FModel>& Model, TArray<uint8>& RawDataOut);
 	};
 
 	enum class ECADFormat
@@ -151,6 +130,19 @@ namespace UE::CADKernel
 		};
 		static CADKERNELENGINE_API void ExtractGraphicsProperties(const A3DEntity* Entity, FGraphicsProperties& Result);
 
+		struct FMaterial
+		{
+			FColor Diffuse;
+			FColor Ambient;
+			FColor Specular;
+			float Shininess;
+			float Transparency = 0;
+		};
+
+		static CADKERNELENGINE_API bool ExtractMaterial(uint32 TechSoftMaterialIndex, const A3DGraphStyleData& GraphStyleData, FMaterial& ParsedMaterial);
+		static CADKERNELENGINE_API FColor GetColorAt(uint32 ColorIndex);
+		static CADKERNELENGINE_API TArray<uint32> GetStylesUsedOnFaces(A3DRiBrepModel* RepresentationItem);
+
 		static CADKERNELENGINE_API bool ParseRootBaseData(const A3DEntity* Entity, TMap<FString, FString>& MetaData, FString& UniqueID, FString& Label);
 		static CADKERNELENGINE_API void TraverseAttribute(const A3DMiscAttributeData& AttributeData, TMap<FString, FString>& OutMetaData);
 
@@ -180,13 +172,14 @@ namespace UE::CADKernel
 		{
 			return Save(TArray<A3DRiRepresentationItem*>( &Representation, 1 ), FilePath, Attributes);
 		}
-		static CADKERNELENGINE_API bool Tessellate(A3DRiRepresentationItem* Representation, const FTessellationContext& Context, FMeshDescription& MeshOut, bool bEmptyMesh = false);
-		static CADKERNELENGINE_API bool Tessellate(A3DRiRepresentationItem* Representation, const FTessellationContext& Context, UE::Geometry::FDynamicMesh3& MeshOut, bool bEmptyMesh = false);
+		static CADKERNELENGINE_API bool Tessellate(A3DRiRepresentationItem* Representation, const FTessellationContext& Context, FMeshDescription& MeshOut, bool bSkipDeletedFaces = false, bool bEmptyMesh = false);
+		static CADKERNELENGINE_API bool Tessellate(A3DRiRepresentationItem* Representation, const FTessellationContext& Context, UE::Geometry::FDynamicMesh3& MeshOut, bool bSkipDeletedFaces = false, bool bEmptyMesh = false);
 
 		static CADKERNELENGINE_API TSharedPtr<UE::CADKernel::FModel> TechSoftToCADKernel(A3DRiRepresentationItem* Representation, double Unit, double InGeometricTolerance);
 		/* Limitation: Non of the implicit geometry is supported */
 		static CADKERNELENGINE_API A3DRiRepresentationItem* CADKernelToTechSoft(TSharedPtr<UE::CADKernel::FModel>& Model);
 		static CADKERNELENGINE_API A3DRiRepresentationItem* GetRepresentation(const TArray<uint8>& TechSoftRawData);
+		static CADKERNELENGINE_API bool ToRawData(A3DRiRepresentationItem* Representation, int32 MaterialID, TArray<uint8>& RawDataOut);
 
 	};
 
@@ -196,7 +189,7 @@ namespace UE::CADKernel
 		** Converts a transform from a given coordinates system to UE's one
 		** UE's coordinates system is ZUp_LeftHanded
 		*/
-		FORCEINLINE FTransform ConvertTransform(ECADKernelModelCoordSystem SourceCoordSystem, const FTransform& LocalTransform)
+		inline FTransform ConvertTransform(ECADKernelModelCoordSystem SourceCoordSystem, const FTransform& LocalTransform)
 		{
 			const FTransform RightHanded(FRotator(0.0f, 0.0f, 0.0f), FVector(0.0f, 0.0f, 0.0f), FVector(-1.0f, 1.0f, 1.0f));
 			const FTransform RightHandedLegacy(FRotator(0.0f, 0.0f, 0.0f), FVector(0.0f, 0.0f, 0.0f), FVector(1.0f, -1.0f, 1.0f));

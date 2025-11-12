@@ -39,8 +39,8 @@ public:
 
 private:
 	enum { PreviewActor, DebugActor, NumActors };
-	TStaticArray<TWeakObjectPtr<AActor>, NumActors> ActorPtrs;
-	TStaticArray<UE::PoseSearch::FAnimationAssetSampler, NumActors> Samplers; // used to keep track of the animation position / orientation
+	TWeakObjectPtr<AActor> ActorPtrs[NumActors];
+	UE::PoseSearch::FAnimationAssetSampler Samplers[NumActors]; // used to keep track of the animation position / orientation
 
 	float CurrentTime = 0.f;
 	UE::PoseSearch::FRole ActorRole = UE::PoseSearch::DefaultRole;
@@ -66,8 +66,7 @@ public:
 	void PreviewForwardEnd();
 	const UPoseSearchInteractionAsset* GetInteractionAsset() const { return InteractionAssetPtr.Get(); }
 	void Tick(float DeltaSeconds);
-	const TArray<FInteractionAssetPreviewActor>& GetPreviewActors() const { return PreviewActors; }
-	TArray<FInteractionAssetPreviewActor>& GetPreviewActors() { return PreviewActors; }
+	TConstArrayView<FInteractionAssetPreviewActor> GetPreviewActors() const { return PreviewActors; }
 	TRange<double> GetPreviewPlayRange() const;
 	void SetPlayTime(float NewPlayTime, bool bInTickPlayTime);
 	float GetPlayTime() const { return PlayTime; }
@@ -165,7 +164,7 @@ public:
 protected:
 	virtual void BindCommands() override;
 	virtual TSharedRef<FEditorViewportClient> MakeEditorViewportClient() override;
-	virtual TSharedPtr<SWidget> MakeViewportToolbar() override;
+	virtual TSharedPtr<SWidget> BuildViewportToolbar() override;
 
 	/** The viewport toolbar */
 	TSharedPtr<SCommonEditorViewportToolbarBase> ViewportToolbar;

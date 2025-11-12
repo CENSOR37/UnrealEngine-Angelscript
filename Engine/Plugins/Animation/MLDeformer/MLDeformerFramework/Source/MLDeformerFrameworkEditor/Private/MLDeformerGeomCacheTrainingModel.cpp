@@ -7,6 +7,8 @@
 #include "Misc/FileHelper.h"
 #include "Misc/ScopedSlowTask.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(MLDeformerGeomCacheTrainingModel)
+
 #define LOCTEXT_NAMESPACE "MLDeformerGeomCacheTrainingModel"
 
 void UMLDeformerGeomCacheTrainingModel::Init(UE::MLDeformer::FMLDeformerEditorModel* InEditorModel)
@@ -149,6 +151,9 @@ bool UMLDeformerGeomCacheTrainingModel::GenerateBasicInputsAndOutputBuffers(cons
 		return false;
 	}
 
+	// Update the number of floats per curve.
+	SetNumFloatsPerCurve(GetModel()->GetNumFloatsPerCurve());
+	
 	// Sample all the frames.
 	const double StartTime = FPlatformTime::Seconds();
 	for (int32 SampleIndex = 0; SampleIndex < NumFrames; SampleIndex++)

@@ -16,9 +16,9 @@ namespace TraceServices
 
 ////////////////////////////////////////////////////////////////////////////////
 /**
-  * Result of a query. Since symbol resolving can be deferred this signals if a
-  * symbol has been resolved, waiting to be resolved or wasn't found at all.
-  */
+ * Result of a query. Since symbol resolving can be deferred this signals if a
+ * symbol has been resolved, waiting to be resolved or wasn't found at all.
+ */
 enum class ESymbolQueryResult : uint8
 {
 	Pending,	// Symbol is pending resolution
@@ -57,10 +57,10 @@ enum class EResolvedSymbolFilterStatus : uint8
 
 ////////////////////////////////////////////////////////////////////////////////
 /**
-  * Represent a resolved symbol. The resolve status and string values may change
-  * over time, but string pointers returned from the methods are guaranteed to live
-  * during the entire analysis session.
-  */
+ * Represent a resolved symbol. The resolve status and string values may change
+ * over time, but string pointers returned from the methods are guaranteed to live
+ * during the entire analysis session.
+ */
 struct FResolvedSymbol
 {
 	const TCHAR* Module;
@@ -93,7 +93,7 @@ public:
 };
 
 ////////////////////////////////////////////////////////////////////////////////
-enum class EModuleStatus
+enum class EModuleStatus : uint8
 {
 	Discovered,			// Symbols are discovered for this module
 	Pending,			// Module is pending load
@@ -135,6 +135,8 @@ struct FModule
 	uint64						Base;
 	// Size in memory
 	uint32						Size;
+	// If the module was unloaded or not
+	std::atomic<bool>			bIsUnloaded;
 	// Status of loading debug information
 	std::atomic<EModuleStatus>	Status;
 	// If status is loaded, contains the path to the debug info. If failure state contains an error message.
@@ -142,10 +144,11 @@ struct FModule
 	// Statistics about the module
 	struct SymbolStats
 	{
-		std::atomic<uint32>		Discovered;
-		std::atomic<uint32>		Cached;
-		std::atomic<uint32>		Resolved;
-		std::atomic<uint32>		Failed;
+		std::atomic<uint32>		Discovered = 0; // number of symbols discovered in the trace (used symbols)
+		std::atomic<uint32>		Cached = 0;     // number of symbols loaded from cache
+		std::atomic<uint32>		Resolved = 0;   // number of symbols successfully resolved from the loaded module
+		std::atomic<uint32>		Failed = 0;     // number of symbols failed to resolve
+		std::atomic<uint32>		Available = 0;  // number of symbols available in the loaded module's debug information
 	} Stats;
 
 	FModule(const TCHAR* InName, const TCHAR* InFullName, uint64 InBase, uint32 InSize, EModuleStatus InStatus)
@@ -153,9 +156,11 @@ struct FModule
 		, FullName(InFullName)
 		, Base(InBase)
 		, Size(InSize)
+		, bIsUnloaded(false)
 		, Status(InStatus)
 		, StatusMessage(nullptr)
-	{}
+	{
+	}
 };
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -170,6 +175,7 @@ public:
 		uint32 ModulesLoaded;
 		uint32 ModulesFailed;
 		uint32 SymbolsDiscovered;
+		uint32 SymbolsCached;
 		uint32 SymbolsResolved;
 		uint32 SymbolsFailed;
 	};
@@ -206,14 +212,16 @@ public:
 	virtual FGraphEventRef LoadSymbolsForModuleUsingPath(uint64 Base, const TCHAR* Path) = 0;
 
 	/**
-	 * Gets the search paths used to find debug symbols. Paths are traversed in the reverse order
-	 * order of importance.
+	 * Gets the search paths used to find debug symbols.
 	 * @param Callback Called for each search path.
 	 */
 	virtual void EnumerateSymbolSearchPaths(TFunctionRef<void(FStringView Path)> Callback) const = 0;
 
-	/** Gets statistics from provider */
+	/** Gets statistics from provider. */
 	virtual void GetStats(FStats* OutStats) const = 0;
+
+	/** Checks if all symbols have been resolved in resolver queues. Only useful after analysis has completed (e.g., OnAnalysisComplete). */
+	virtual bool HasFinishedResolving() const = 0;
 };
 
 ////////////////////////////////////////////////////////////////////////////////

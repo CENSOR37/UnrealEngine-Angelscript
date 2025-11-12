@@ -27,17 +27,13 @@ LLM_DEFINE_TAG(Cooker_PackageStoreManifest);
 
 FLooseCookedPackageWriter::FLooseCookedPackageWriter(const FString& InOutputPath,
 	const FString& InMetadataDirectoryPath, const ITargetPlatform* InTargetPlatform, FAsyncIODelete& InAsyncIODelete,
-	UE::Cook::FCookSandbox& InSandboxFile, FBeginCacheCallback&& InBeginCacheCallback,
-	FRegisterDeterminismHelperCallback&& InRegisterDeterminismHelperCallback,
-	TSharedRef<FLooseFilesCookArtifactReader> InCookArtifactReader)
+	UE::Cook::FCookSandbox& InSandboxFile, TSharedRef<FLooseFilesCookArtifactReader> InCookArtifactReader)
 	: CookArtifactReader(InCookArtifactReader)
 	, OutputPath(InOutputPath)
 	, MetadataDirectoryPath(InMetadataDirectoryPath)
 	, TargetPlatform(*InTargetPlatform)
 	, SandboxFile(InSandboxFile)
 	, AsyncIODelete(InAsyncIODelete)
-	, BeginCacheCallback(MoveTemp(InBeginCacheCallback))
-	, RegisterDeterminismHelperCallback(MoveTemp(InRegisterDeterminismHelperCallback))
 {
 }
 
@@ -60,7 +56,11 @@ void FLooseCookedPackageWriter::CommitPackageInternal(FPackageWriterRecords::FPa
 {
 	{
 		FFilePackageWriterUtil::FRecord& Record = static_cast<FFilePackageWriterUtil::FRecord&>(BaseRecord);
-		FFilePackageWriterUtil::FWritePackageParameters Parameters(Record, Info, &AllPackageHashes, &PackageHashesLock, bProvidePerPackageResults);
+		FFilePackageWriterUtil::FWritePackageParameters Parameters(Record, Info);
+		Parameters.Cooker = Cooker;
+		Parameters.AllPackageHashes = &AllPackageHashes;
+		Parameters.PackageHashesLock = &PackageHashesLock;
+		Parameters.bProvidePerPackageResult = bProvidePerPackageResults;
 		FFilePackageWriterUtil::WritePackage(Parameters);
 	}
 
@@ -167,9 +167,9 @@ FDateTime FLooseCookedPackageWriter::GetPreviousCookTime() const
 void FLooseCookedPackageWriter::RegisterDeterminismHelper(UObject* SourceObject,
 	const TRefCountPtr<UE::Cook::IDeterminismHelper>& DeterminismHelper)
 {
-	if (RegisterDeterminismHelperCallback)
+	if (Cooker)
 	{
-		RegisterDeterminismHelperCallback(SourceObject, DeterminismHelper);
+		Cooker->RegisterDeterminismHelper(this, SourceObject, DeterminismHelper);
 	}
 }
 
@@ -195,7 +195,8 @@ void FLooseCookedPackageWriter::Initialize(const FCookInfo& Info)
 EPackageWriterResult FLooseCookedPackageWriter::BeginCacheForCookedPlatformData(
 	FBeginCacheForCookedPlatformDataInfo& Info)
 {
-	return BeginCacheCallback(Info);
+	check(Cooker); // Fallback for non-cooker case not yet implemented
+	return Cooker->CookerBeginCacheForCookedPlatformData(Info);
 }
 
 void FLooseCookedPackageWriter::WriteOplogEntry(FCbWriter& Writer, const FOplogPackageInfo& PackageInfo)
@@ -458,6 +459,20 @@ void FLooseCookedPackageWriter::GetOplogAttachments(TArrayView<FName> PackageNam
 	}
 }
 
+void FLooseCookedPackageWriter::GetBaseGameOplogAttachments(TArrayView<FName> PackageNames,
+	TArrayView<FUtf8StringView> AttachmentKeys,
+	TUniqueFunction<void(FName PackageName, FUtf8StringView AttachmentKey, FCbObject&& Attachment)>&& Callback)
+{
+	/** Oplog attachments are not implemented by FLooseCookedPackageWriter */
+	for (FName PackageName : PackageNames)
+	{
+		for (FUtf8StringView AttachmentKey : AttachmentKeys)
+		{
+			Callback(PackageName, AttachmentKey, FCbObject());
+		}
+	}
+}
+
 IPackageWriter::ECommitStatus FLooseCookedPackageWriter::GetCommitStatus(FName PackageName)
 {
 	// GetCommitStatus is not implemented by FLooseCookedPackageWriter
@@ -503,11 +518,6 @@ void FLooseCookedPackageWriter::RemoveCookedPackagesByPackageName(TArrayView<con
 			PackageNameToCookedFiles.Remove(PackageName);
 		}
 	}
-}
-
-void FLooseCookedPackageWriter::UpdatePackageModificationStatus(FName PackageName,
-	bool bIncrementallyUnmodified, bool& bInOutShouldIncrementallySkip)
-{
 }
 
 TFuture<FCbObject> FLooseCookedPackageWriter::WriteMPCookMessageForPackage(FName PackageName)

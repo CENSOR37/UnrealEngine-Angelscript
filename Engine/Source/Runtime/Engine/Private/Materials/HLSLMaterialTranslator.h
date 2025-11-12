@@ -34,6 +34,7 @@
 #include "Shader/ShaderTypes.h"
 #include "SparseVolumeTexture/SparseVolumeTexture.h"
 #include "Runtime/RenderCore/Internal/ShaderCompilerDefinitions.h"
+#include "Runtime/Engine/Internal/MaterialCache/MaterialCacheAttribute.h"
 
 #if WITH_EDITORONLY_DATA
 #include "Materials/MaterialExpressionSceneTexture.h"
@@ -122,6 +123,7 @@ struct FShaderCodeChunk
 
 	/** Whether the code chunk should be inlined or not.  If true, SymbolName is empty and Definition contains the code to inline. */
 	bool bInline;
+	bool bIntermediate;
 	/** The status of partial derivatives at this expression. **/
 	EDerivativeStatus DerivativeStatus;
 
@@ -150,6 +152,7 @@ struct FShaderCodeChunk
 		UsedScopeIndex(INDEX_NONE),
 		ScopeLevel(0),
 		bInline(bInInline),
+		bIntermediate(false),
 		DerivativeStatus(InDerivativeStatus)
 	{}
 
@@ -165,30 +168,9 @@ struct FShaderCodeChunk
 		UsedScopeIndex(INDEX_NONE),
 		ScopeLevel(0),
 		bInline(false),
+		bIntermediate(false),
 		DerivativeStatus(InDerivativeStatus)
 	{}
-};
-
-struct FMaterialVTStackEntry
-{
-	uint64 ScopeID;
-	uint64 CoordinateHash;
-	uint64 MipValue0Hash;
-	uint64 MipValue1Hash;
-	ETextureMipValueMode MipValueMode;
-	TextureAddress AddressU;
-	TextureAddress AddressV;
-	int32 DebugCoordinateIndex;
-	int32 DebugMipValue0Index;
-	int32 DebugMipValue1Index;
-	int32 PreallocatedStackTextureIndex;
-	bool bAdaptive;
-	bool bGenerateFeedback;
-	bool bMeshPaint;
-	bool bMaterialCache;
-	float AspectRatio;
-
-	int32 CodeIndex;
 };
 
 struct FMaterialCustomExpressionEntry
@@ -256,6 +238,52 @@ class FHLSLMaterialTranslator : public FMaterialCompiler
 {
 	friend class FMaterialDerivativeAutogen;
 protected:
+	struct FMaterialVTSampleInfo
+	{
+		bool operator==(const FMaterialVTSampleInfo&) const = default;
+		
+		int32 VirtualTextureIndex = INDEX_NONE;
+		ETextureMipValueMode MipValueMode = TMVM_None;
+		TextureAddress AddressU = TA_Clamp;
+		TextureAddress AddressV = TA_Clamp;
+		int32 CoordinateIndex = INDEX_NONE;
+		int32 MipValue0Index = INDEX_NONE;
+		int32 MipValue1Index = INDEX_NONE;
+		int32 PreallocatedStackTextureIndex = INDEX_NONE;
+		int32 PageTableIndex = INDEX_NONE;
+		int32 PageTableUniformIndex = INDEX_NONE;
+		bool bAdaptive = false;
+		bool bGenerateFeedback = false;
+		bool bMeshPaint = false;
+		bool bMaterialCache = false;
+		bool bCollection = false;
+		float AspectRatio = 0.0f;
+		int32 CodeIndex = INDEX_NONE;
+	};
+
+	/** Translator specific structure during generation of VT stacks. This is later converted to FMaterialVirtualTextureStack entries in FUniformExpressionSet. */
+	struct FMaterialVTStackEntry
+	{
+		FMaterialVTSampleInfo SampleInfo;
+		uint64 ScopeID;
+		uint64 CoordinateHash;
+		uint64 MipValue0Hash;
+		uint64 MipValue1Hash;
+		uint64 PageTableHash;
+		uint64 PageTableUniformHash;
+		int32 CodeIndex;
+	};
+
+	/** Discovered tags during translation */
+	struct FMaterialCacheTag
+	{
+		/** All runtime layers of this tag */
+		TArray<FMaterialCacheLayer> Layers;
+
+		/** Allocated stack index of this tag */
+		int32 StackIndex = 0;
+	};
+
 	/** Data that is different for the finite and anlytical partial derivative options. **/
 	FMaterialDerivativeVariation DerivativeVariations[CompiledPDV_MAX];
 
@@ -341,7 +369,9 @@ protected:
 
 	/** VT Stacks */
 	TArray<FMaterialVTStackEntry> VTStacks;
-	FHashTable VTStackHash;
+	
+	/** All material tags discovered */
+	TMap<FGuid, FMaterialCacheTag> MaterialCacheTags;
 
 	/** Used by interpolator pre-translation to hold potential errors until actually confirmed. */
 	TArray<FString>* CompileErrorsSink;
@@ -427,10 +457,19 @@ protected:
 	/** True if this material write anisotropy material property */
 	uint32 bUsesAnisotropy : 1;
 
+	/** True whether Substrate is enabled */
+	uint32 bSubstrateEnabled : 1;
+
 	/** True if the material is detected as a Substrate material at compile time.
 	 * This is decoupled from runtime FMaterialResource::IsSubstrateMaterial but practically fine since this is only temporary until Substrate is the main shading system. Only really used at runtime for translucency dual source blending.
 	 */
 	uint32 bMaterialIsSubstrate : 1;
+
+	/** True if Substrate hidden conversion from the root node is used by this material. (enabled for the project, FrontMaterial is not plugged in). */
+	uint32 bMaterialUsesRootNodeToSubstrateHiddenConversion : 1;
+
+	/** True if Substrate hidden conversion from the root node is enabled for the project.*/
+	uint32 bProjectSubstrateHiddenMaterialAssetConversionEnabled : 1;
 
 	/** True if the opacity input is plugged in */
 	uint32 bOpacityPropertyIsUsed : 1;
@@ -443,6 +482,9 @@ protected:
 	
 	/** The generated shader source uses explicit ddx()/ddy() calls */
 	uint32 bUsesExplicitDerivatives : 1;
+
+	/** The material uses the first person custom output to interpolate between world space and first person. */
+	uint32 bUsesFirstPersonInterpolation : 1;
 
 	/** 
 	  * Tracks if any virtual texture samples are used in the subgraph for the normal property.
@@ -559,8 +601,13 @@ protected:
 		/** Stack of thickness input used for propagating thickness information from root node and vertical operation
 		* This is transient and updated when calling SubstrateGenerateMaterialTopologyTree. The information is then stored into the FStratOperator
 		*/
+		struct FSubstrateThicknessExpression
+		{
+			FExpressionInput* ExpressionInput = nullptr;
+			FScalarMaterialInput* MaterialInput = nullptr;
+		};
 		TArray<int32> SubstrateThicknessStack;
-		TArray<FExpressionInput*> SubstrateThicknessIndexToExpressionInput;
+		TArray<FSubstrateThicknessExpression> SubstrateThicknessIndexToExpressionInput;
 
 		FSubstrateSimplificationStatus SubstrateSimplificationStatus;
 
@@ -645,7 +692,7 @@ public:
 	void GetMaterialEnvironment(EShaderPlatform InPlatform, FShaderCompilerEnvironment& OutEnvironment);
 	
 	// Assign custom interpolators to slots, packing them as much as possible in unused slots.
-	TBitArray<> GetVertexInterpolatorsOffsets(FString& VertexInterpolatorsOffsetsDefinitionCode) const;
+	TBitArray<> GetVertexInterpolatorsOffsets(FString& VertexInterpolatorsOffsetsDefinitionCode, TArray<uint32>& UsedTexCoordIndices) const;
 
 	void GetSharedInputsMaterialCode(FString& PixelMembersDeclaration, FString& NormalAssignment, FString& PixelMembersInitializationEpilog, ECompiledPartialDerivativeVariation DerivativeVariation);
 
@@ -653,7 +700,7 @@ public:
 
 	const FShaderCodeChunk& AtParameterCodeChunk(int32 Index) const;
 	EDerivativeStatus GetDerivativeStatus(int32 Index) const;
-	FDerivInfo GetDerivInfo(int32 Index, bool bAllowNonFloat = false) const;
+	FDerivInfo GetDerivInfo(int32 Index, bool bAllowNonFloat = false);
 
 protected:
 	bool GetParameterOverrideValueForCurrentFunction(EMaterialParameterType ParameterType, FName ParameterName, FMaterialParameterMetadata& OutResult) const;
@@ -722,7 +769,11 @@ protected:
 	void AddCodeChunkToScope(int32 ChunkIndex, int32 ScopeIndex);
 
 	/** Adds an already formatted inline or referenced code chunk */
+	int32 AddCodeChunkInner(uint64 Hash, const TCHAR* FormattedType, const TCHAR* FormattedCode, EMaterialValueType Type, EDerivativeStatus DerivativeStatus, bool bInlined);
 	int32 AddCodeChunkInner(uint64 Hash, const TCHAR* FormattedCode, EMaterialValueType Type, EDerivativeStatus DerivativeStatus, bool bInlined);
+
+	/** Adds an already formatted inline or referenced code chunk */
+	int32 AddInternalCodeChunk(EMaterialValueType Type, const TCHAR* InternalType, const TCHAR* FormattedCode, const TRefCountPtr<FMaterialUniformExpression>& UniformExpression = nullptr);
 
 public:
 	/** Adds an already formatted inline or referenced code chunk, and notes the derivative status. */
@@ -748,6 +799,7 @@ protected:
 	 * Making compiles faster and enabling the shader optimizer to do a better job.
 	 */
 	
+	int32 AddCodeChunkInner(EMaterialValueType Type, const TCHAR* FormattedType, EDerivativeStatus DerivativeStatus, bool bInlined, const TCHAR* Format, ...);
 	int32 AddCodeChunkInner(EMaterialValueType Type, EDerivativeStatus DerivativeStatus, bool bInlined, const TCHAR* Format, ...);
 	int32 AddCodeChunkWithHash(uint64 BaseHash, EMaterialValueType Type, const TCHAR* Format, ...);
 
@@ -1028,16 +1080,11 @@ protected:
 	virtual void SetPotentiallyManipulateTexCoords() override;
 
 	uint32 AcquireVTStackIndex(
-		ETextureMipValueMode MipValueMode, 
-		TextureAddress AddressU, TextureAddress AddressV, 
-		float AspectRatio, 
-		int32 CoordinateIndex, 
-		int32 MipValue0Index, int32 MipValue1Index, 
-		int32 PreallocatedStackTextureIndex, 
+		const FMaterialVTSampleInfo& SampleInfo,
 		const FString& UV_Value,
 		const FString& UV_Ddx,
-		const FString& UV_Ddy,
-		bool bAdaptive, bool bGenerateFeedback, bool bMeshPaint, bool bMaterialCache);
+		const FString& UV_Ddy
+	);
 
 	virtual int32 TextureSample(
 		int32 TextureIndex,
@@ -1059,8 +1106,14 @@ protected:
 
 	virtual int32 TextureStreamingInfo(int32 TextureReferenceIndex, int32 TextureIndex, int32 CoordinateIndex) override;
 
-	virtual int32 SampleMaterialCache(int32 TexCoordIndexLiteral) override;
-	virtual int32 GetMaterialCacheAttribute(int32 MaterialCacheIndex, const FGuid& Attribute) override;
+	FMaterialCacheTag& FindOrAddMaterialTagStack(const FMaterialCacheTagLayout& Layout);
+	
+	virtual int32 MaterialCacheTextureDescriptor(const FMaterialCacheTagLayout& Layout, int32 PrimitiveIDIndex, uint32 LayerIndex) override;
+	virtual int32 SampleMaterialCache(const FMaterialCacheTagLayout& Layout, int32 PrimitiveIDIndex, int32 TexCoordIndex) override;
+	virtual int32 DefaultMaterialCacheAttribute(const FMaterialCacheTagLayout& Layout) override;
+	virtual int32 SetMaterialCacheAttribute(const FMaterialCacheTagLayout& Layout, int32 AttributeSet, int32 AttributeIndex, int32 Value) override;
+	virtual int32 GetMaterialCacheAttribute(const FMaterialCacheTagLayout& Layout, int32 AttributeSet, int32 AttributeIndex) override;
+	virtual int32 MaterialCacheOutput(UMaterialExpressionCustomOutput* CustomOutput, const FMaterialCacheTagLayout& Layout, int32 AttributeSet) override;
 	
 	virtual int32 TextureDecalMipmapLevel(int32 TextureSizeInput) override;
 	virtual int32 TextureDecalDerivative(bool bDDY) override;
@@ -1146,8 +1199,6 @@ protected:
 	virtual int32 MeshPaintTextureCoordinateIndex() override;
 	virtual int32 MeshPaintTextureDescriptor() override;
 	virtual int32 MeshPaintTextureReplace(int32 Invalid, int32 Valid) override;
-
-	virtual int32 MaterialCacheTextureDescriptor(uint32 LayerIndex) override;
 
 	virtual int32 PreSkinnedPosition() override;
 	virtual int32 PreSkinnedNormal() override;
@@ -1298,7 +1349,7 @@ protected:
 
 	virtual int32 CustomExpression(class UMaterialExpressionCustom* Custom, int32 OutputIndex, TArray<int32>& CompiledInputs) override;
 	virtual int32 CustomOutput(class UMaterialExpressionCustomOutput* Custom, int32 OutputIndex, int32 OutputCode, EMaterialCustomOutputFlags Flags) override;
-	int32 CustomOutput(const FString& CustomOutputName, const FString& FunctionName, int32 OutputIndex, int32 OutputCode, EMaterialCustomOutputFlags Flags); // Only used internally and intentionally not exposed on FMaterialCompiler.
+	int32 CustomOutput(const FString& CustomOutputName, const FString& OutputTypeString, const FString& FunctionName, int32 OutputIndex, int32 OutputCode, EMaterialCustomOutputFlags Flags); // Only used internally and intentionally not exposed on FMaterialCompiler.
 
 	virtual int32 PushRuntimeVirtualTextureOutput() override;
 	virtual int32 PopRuntimeVirtualTextureOutput(uint8 MaterialAttributeMask) override;
@@ -1386,6 +1437,7 @@ protected:
 	
 	virtual int32 SubstrateThicknessStackGetThicknessIndex() override;
 	virtual int32 SubstrateThicknessStackGetThicknessCode(int32 Index) override;
+	virtual int32 SubstrateThicknessStackPush(UMaterialExpression* Expression, FScalarMaterialInput* Input) override;
 	virtual int32 SubstrateThicknessStackPush(UMaterialExpression* Expression, FExpressionInput* Input) override;
 	virtual void SubstrateThicknessStackPop() override;
 
@@ -1485,6 +1537,11 @@ protected:
 	 * Prepares the material source generation parameters.
 	 */
 	void PrepareMaterialSourceStringParameters();
+
+	/**
+	 * Generates all material cache structures and definitions
+	 */
+	void GenerateMaterialCacheSource();
 
 	/**
 	 * Prepares the Environment Defines array based on compilation results.

@@ -4,6 +4,7 @@
 
 #include "AssetRegistry/AssetData.h"
 #include "AssetRegistry/AssetDataToken.h"
+#include "EditorToolDelegates.h"
 #include "EditorValidatorSubsystem.h"
 #include "Misc/DataValidation.h"
 #include "Trace/Trace.inl"
@@ -34,6 +35,8 @@ EDataValidationResult UEditorValidatorBase::ValidateLoadedAsset(const FAssetData
 		EDataValidationResult K2Result = K2_ValidateLoadedAsset(Asset);
 		K2Result = CombineDataValidationResults(GetValidationResult(), K2Result);
 		ensureMsgf(K2Result != EDataValidationResult::NotValidated, TEXT("Validator %s did not return a validation result from BP validation path for asset %s"), *GetClass()->GetPathName(), *Asset->GetPathName());
+		
+		Result = CombineDataValidationResults(Result, K2Result);
 		bTriedToValidate = true;
 	}
 	
@@ -78,6 +81,11 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		UE_LOG(LogContentValidation, VeryVerbose, TEXT("%s"), *ElapsedTimeMessage.ToString());
 	}
 	Result = CombineDataValidationResults(Result, ExtractValidationState(Context)); // Extract messages and validation state from members (primarily for use by BP interface functions)
+
+	if (bTriedToValidate)
+	{
+		FEditorToolDelegates::OnEditorToolStarted.Broadcast(GetClass()->GetName());
+	}
 
 	return Result;
 }

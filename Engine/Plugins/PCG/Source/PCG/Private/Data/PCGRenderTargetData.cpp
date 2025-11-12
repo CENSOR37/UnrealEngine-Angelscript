@@ -8,6 +8,8 @@
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(PCGRenderTargetData)
 
+PCG_DEFINE_TYPE_INFO(FPCGDataTypeInfoRenderTarget2D, UPCGRenderTargetData)
+
 void UPCGRenderTargetData::Initialize(UTextureRenderTarget2D* InRenderTarget, const FTransform& InTransform, bool bInSkipReadbackToCPU, bool bInTakeOwnershipOfRenderTarget)
 {
 	RenderTarget = InRenderTarget;
@@ -28,11 +30,15 @@ void UPCGRenderTargetData::Initialize(UTextureRenderTarget2D* InRenderTarget, co
 			{
 				TRACE_CPUPROFILER_EVENT_SCOPE(UPCGRenderTargetData::Initialize::ReadData);
 				ETextureRenderTargetFormat Format = RenderTarget->RenderTargetFormat;
-				if ((Format == RTF_RGBA16f) || (Format == RTF_RGBA32f) || (Format == RTF_RGBA8) || (Format == RTF_R8) || (Format == RTF_RGB10A2))
+				if ((Format == RTF_RGBA16f) || (Format == RTF_RGBA32f) || (Format == RTF_RGBA8) || (Format == RTF_RGB10A2))
 				{
 					const FIntRect Rect = FIntRect(0, 0, RenderTarget->SizeX, RenderTarget->SizeY);
 					const FReadSurfaceDataFlags ReadPixelFlags(RCM_MinMax);
 					RTResource->ReadLinearColorPixels(ColorData, ReadPixelFlags, Rect);
+				}
+				else
+				{
+					UE_LOG(LogPCG, Warning, TEXT("Could not CPU-initialize UPCGRenderTargetData with render target format '%s'."), *UEnum::GetValueAsString(Format));
 				}
 			}
 		}

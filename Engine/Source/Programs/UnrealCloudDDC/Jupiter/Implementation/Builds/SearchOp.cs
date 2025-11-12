@@ -13,7 +13,7 @@ namespace Jupiter.Implementation.Builds
 {
 	interface ISearchOp
 	{
-		bool Matches(CbObject o, ILogger logger);
+		bool Matches(CbObjectId buildId, CbObject o, ILogger logger);
 	}
 
 	class CompareOp : ISearchOp
@@ -197,6 +197,19 @@ namespace Jupiter.Implementation.Builds
 				}
 			}
 			throw new UnsupportedOperationException($"Field {field.Name} not convertible to a type that supports operation: {op} against type {expectedField.ValueKind}");
+		}
+
+		private static bool CbFieldEquals(CbField cbField, CbField field)
+		{
+			if (cbField.IsString() && field.IsString())
+			{
+				// special case handle string comparisons so that they are not case-sensitive
+				string a = cbField.AsString();
+				string b = field.AsString();
+				return string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
+			}
+
+			return cbField.ValueEquals(field);
 		}
 
 		private static bool FieldEquals(CbField field, JsonElement jsonElement, ILogger logger)
@@ -391,7 +404,7 @@ namespace Jupiter.Implementation.Builds
 			{
 				// looks for expected value in the array
 				CbArray array = expectedField.AsArray();
-				bool isInArray = array.Any(cbField => cbField.ValueEquals(field));
+				bool isInArray = array.Any(cbField => CbFieldEquals(cbField, field));
 				
 				if (op == OpType.In)
 				{
@@ -405,7 +418,7 @@ namespace Jupiter.Implementation.Builds
 			}
 			else if (isEquatableOp)
 			{
-				bool isEqual = field.ValueEquals(expectedField);
+				bool isEqual = CbFieldEquals(field, expectedField);
 				if (op == OpType.Equals)
 				{
 					return isEqual;
@@ -419,9 +432,21 @@ namespace Jupiter.Implementation.Builds
 			throw new UnsupportedOperationException($"Field {field.Name} not convertible to a type that supports operation: {op} against type {expectedField.Name}");
 		}
 
-		public bool Matches(CbObject o, ILogger logger)
+		public bool Matches(CbObjectId buildId, CbObject o, ILogger logger)
 		{
 			CbField field = FindField(_fieldName, o);
+
+			// special case handle the build id field which is not part of the cb object but should still be searchable
+			if (string.Equals(_fieldName, "buildid", StringComparison.OrdinalIgnoreCase))
+			{
+				CbWriter writer = new CbWriter();
+				writer.BeginObject();
+				writer.WriteObjectId("buildId", buildId);
+				writer.EndObject();
+
+				CbObject generatedObject = writer.ToObject();
+				field = generatedObject["buildId"];
+			}
 
 			if (field.Equals(CbField.Empty))
 			{
@@ -532,7 +557,7 @@ namespace Jupiter.Implementation.Builds
 
 		protected readonly List<ISearchOp> ChildOps;
 
-		public abstract bool Matches(CbObject o, ILogger logger);
+		public abstract bool Matches(CbObjectId buildId, CbObject o, ILogger logger);
 	}
 
 	class AndOp : LogicalOp
@@ -541,11 +566,11 @@ namespace Jupiter.Implementation.Builds
 		{
 		}
 
-		public override bool Matches(CbObject o, ILogger logger)
+		public override bool Matches(CbObjectId buildId, CbObject o, ILogger logger)
 		{
 			foreach (ISearchOp childOp in ChildOps)
 			{
-				if (!childOp.Matches(o, logger))
+				if (!childOp.Matches(buildId, o, logger))
 				{
 					return false;
 				}
@@ -581,11 +606,11 @@ namespace Jupiter.Implementation.Builds
 		{
 		}
 
-		public override bool Matches(CbObject o, ILogger logger)
+		public override bool Matches(CbObjectId buildId, CbObject o, ILogger logger)
 		{
 			foreach (ISearchOp childOp in ChildOps)
 			{
-				if (childOp.Matches(o, logger))
+				if (childOp.Matches(buildId, o, logger))
 				{
 					return true;
 				}

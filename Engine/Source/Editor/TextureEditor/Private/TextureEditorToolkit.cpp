@@ -1109,9 +1109,24 @@ void FTextureEditorToolkit::PopulateQuickInfo( )
 		SizeText->SetText(FText::Format(NSLOCTEXT("TextureEditor", "QuickInfo_ResourceSize", "Resource Size: {0} KB"), FText::AsNumber(FMath::DivideAndRoundNearest(ResourceSize, (int64)1024), &FormatOptions)));
 	}
 
-	FText Method = Texture->IsCurrentlyVirtualTextured() ? NSLOCTEXT("TextureEditor", "QuickInfo_MethodVirtualStreamed", "Virtual Streamed")
-													: (!Texture->IsStreamable() ? NSLOCTEXT("TextureEditor", "QuickInfo_MethodNotStreamed", "Not Streamed") 
-																			: NSLOCTEXT("TextureEditor", "QuickInfo_MethodStreamed", "Streamed") );
+	ETextureStreamingMethod StreamingMethod = Texture->GetTextureStreamingMethod();
+	FText Method;
+	switch(StreamingMethod)
+	{
+		default:
+		case TSM_Invalid:
+			Method = NSLOCTEXT("TextureEditor", "QuickInfo_MethodInvalidStreamed", "Invalid");
+			break;
+		case TSM_NotStreamed:
+			Method = NSLOCTEXT("TextureEditor", "QuickInfo_MethodNotStreamed", "Not Streamed");
+			break;
+		case TSM_Streamed:
+			Method = NSLOCTEXT("TextureEditor", "QuickInfo_MethodStreamed", "Streamed");
+			break;
+		case TSM_VirtualStreamed:
+			Method = NSLOCTEXT("TextureEditor", "QuickInfo_MethodVirtualStreamed", "Virtual Streamed");
+			break;
+	}
 
 	MethodText->SetText(FText::Format(NSLOCTEXT("TextureEditor", "QuickInfo_Method", "Method: {0}"), Method));
 	LODBiasText->SetText(FText::Format(NSLOCTEXT("TextureEditor", "QuickInfo_LODBias", "Combined LOD Bias: {0}"), FText::AsNumber(Texture->GetCachedLODBias())));
@@ -2386,7 +2401,10 @@ void FTextureEditorToolkit::FillToolbar(FToolBarBuilder& ToolbarBuilder)
 	TSharedRef<SWidget> View3DControl = MakeView3DControlWidget();
 
 	UCurveLinearColorAtlas* Atlas = Cast<UCurveLinearColorAtlas>(GetTexture());
-	if (!Atlas)
+	bool bCanRecompress = CanRecompressTexture(GetTexture());
+	bool bIsAtlas = (Atlas != nullptr);
+	
+	if ( bCanRecompress && ! bIsAtlas )
 	{
 		// These actions don't make sense in read-only mode
 		if(GetOpenMethod() == EAssetOpenMethod::Edit)
@@ -2398,8 +2416,10 @@ void FTextureEditorToolkit::FillToolbar(FToolBarBuilder& ToolbarBuilder)
 			}
 			ToolbarBuilder.EndSection();
 		}
-		
+	}
 
+	if ( 1 )
+	{
 		ToolbarBuilder.BeginSection("Channels");
 		{
 			ToolbarBuilder.AddWidget(ChannelControl);

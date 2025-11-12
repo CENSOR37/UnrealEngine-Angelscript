@@ -5,8 +5,7 @@
 #include "MassProcessingPhaseManager.h"
 #include "MassProcessor.h"
 #include "TypedElementDatabaseEnvironment.h"
-#include "Commands/EditorDataStorageCommandBuffer.h"
-#include "Elements/Common/TypedElementDataStorageLog.h"
+#include "DataStorage/Debug/Log.h"
 #include "Misc/OutputDevice.h"
 #include "Processors/TypedElementProcessorAdaptors.h"
 
@@ -55,10 +54,10 @@ namespace UE::Editor::DataStorage
 		StringBuilder.Append( TEXT("Composition Descriptor:\nColumns: {"));
 		{
 			int32 FragmentsProcessed = 0;
-			const int32 FragmentCount = CompositionDescriptor.Fragments.CountStoredTypes();
-			for(auto IndexIterator = CompositionDescriptor.Fragments.GetIndexIterator(); IndexIterator; ++IndexIterator)
+			const int32 FragmentCount = CompositionDescriptor.GetFragments().CountStoredTypes();
+			for(auto IndexIterator = CompositionDescriptor.GetFragments().GetIndexIterator(); IndexIterator; ++IndexIterator)
 			{
-				StringBuilder.Append(CompositionDescriptor.Fragments.GetTypeAtIndex(*IndexIterator)->GetName());
+				StringBuilder.Append(CompositionDescriptor.GetFragments().GetTypeAtIndex(*IndexIterator)->GetName());
 				if (FragmentsProcessed != FragmentCount - 1)
 				{
 					StringBuilder.Append(TEXT(", "));
@@ -69,11 +68,11 @@ namespace UE::Editor::DataStorage
 		}
 		{
 			int32 TagsProcessed = 0;
-			const int32 TagsCount = CompositionDescriptor.Tags.CountStoredTypes();
+			const int32 TagsCount = CompositionDescriptor.GetTags().CountStoredTypes();
 			StringBuilder.Append(TEXT("Tags: {"));
-			for(auto IndexIterator = CompositionDescriptor.Tags.GetIndexIterator(); IndexIterator; ++IndexIterator)
+			for(auto IndexIterator = CompositionDescriptor.GetTags().GetIndexIterator(); IndexIterator; ++IndexIterator)
 			{
-				StringBuilder.Append(CompositionDescriptor.Tags.GetTypeAtIndex(*IndexIterator)->GetName());
+				StringBuilder.Append(CompositionDescriptor.GetTags().GetTypeAtIndex(*IndexIterator)->GetName());
 				if (TagsProcessed != TagsCount - 1)
 				{
 					StringBuilder.Append(TEXT(", "));
@@ -97,10 +96,10 @@ namespace UE::Editor::DataStorage
 		if (Query->Description.Conditions)
 		{
 			TArray<TWeakObjectPtr<const UScriptStruct>, TInlineAllocator<64>> ColumnTypes;
-			auto FragmentIterator = CompositionDescriptor.Fragments.GetIndexIterator(true);
+			auto FragmentIterator = CompositionDescriptor.GetFragments().GetIndexIterator(true);
 			while (FragmentIterator)
 			{
-				const UScriptStruct* FragmentStruct = CompositionDescriptor.Fragments.GetTypeAtIndex(*FragmentIterator);
+				const UScriptStruct* FragmentStruct = CompositionDescriptor.GetFragments().GetTypeAtIndex(*FragmentIterator);
 				ColumnTypes.Add(FragmentStruct);
 				++FragmentIterator;
 			}
@@ -119,10 +118,10 @@ namespace UE::Editor::DataStorage
 			}
 
 			// Then ensure it also matches the query conditions
-			auto TagIterator = CompositionDescriptor.Tags.GetIndexIterator(true);			
+			auto TagIterator = CompositionDescriptor.GetTags().GetIndexIterator(true);			
 			while (TagIterator)
 			{
-				const UScriptStruct* TagStruct = CompositionDescriptor.Tags.GetTypeAtIndex(*TagIterator);
+				const UScriptStruct* TagStruct = CompositionDescriptor.GetTags().GetTypeAtIndex(*TagIterator);
 				ColumnTypes.Add(TagStruct);
 				++TagIterator;
 			}
@@ -156,14 +155,15 @@ namespace UE::Editor::DataStorage
 
 		FMassEntityQuery& NativeQuery = SetupNativeQuery(StoredQuery.Description, StoredQuery, Environment);
 
-		bool bContinueSetup =               SetupDynamicColumns(StoredQuery.Description, Environment);
-		bContinueSetup = bContinueSetup &&	SetupSelectedColumns(StoredQuery.Description, NativeQuery);
+		bool bContinueSetup =              SetupDynamicColumns(StoredQuery.Description, Environment);
+		bContinueSetup = bContinueSetup && SetupHierarchyDependencies(StoredQuery.Description, Environment);
+		bContinueSetup = bContinueSetup && SetupSelectedColumns(StoredQuery.Description, NativeQuery);
 		bContinueSetup = bContinueSetup && SetupChunkFilters(Result, StoredQuery.Description, Environment, NativeQuery);
 		bContinueSetup = bContinueSetup && SetupConditions(StoredQuery.Description, Environment, NativeQuery);
 		bContinueSetup = bContinueSetup && SetupDependencies(StoredQuery.Description, NativeQuery);
 		bContinueSetup = bContinueSetup && SetupTickGroupDefaults(StoredQuery.Description);
 		bContinueSetup = bContinueSetup && SetupProcessors(Result, StoredQuery, Environment, EntityManager, PhaseManager);
-		bContinueSetup = bContinueSetup && SetupActivatable(Result, Query);
+		bContinueSetup = bContinueSetup && SetupActivatable(Result, StoredQuery);
 
 		if (!bContinueSetup)
 		{
@@ -286,9 +286,7 @@ namespace UE::Editor::DataStorage
 		for (Handle Query : ActiveActivatables)
 		{
 			FExtendedQuery& QueryData = Queries.GetMutable(Query);
-			checkf(QueryData.Description.Callback.ActivationCount > 0,
-				TEXT("Attempting to decrement the query '%s' which is already at zero."), *QueryData.Description.Callback.Name.ToString());
-			QueryData.Description.Callback.ActivationCount--;
+			QueryData.Description.Callback.Active = false;
 		}
 		ActiveActivatables.Reset();
 
@@ -296,10 +294,19 @@ namespace UE::Editor::DataStorage
 		for (Handle Query : PendingActivatables)
 		{
 			FExtendedQuery& QueryData = Queries.GetMutable(Query);
-			if (QueryData.Description.Callback.ActivationCount == 0)
+			if (!QueryData.Description.Callback.Active)
 			{
-				QueryData.Description.Callback.ActivationCount = 1;
+				QueryData.Description.Callback.Active = true;
 				ActiveActivatables.Add(Query);
+
+				if (QueryData.Description.Callback.Type != EQueryCallbackType::PhasePreparation &&
+					QueryData.Description.Callback.Type != EQueryCallbackType::PhaseFinalization)
+				{
+					if (ensure(QueryData.Processor.IsValid()))
+					{
+						QueryData.Processor->MakeOneShot();
+					}
+				}
 			}
 		}
 		PendingActivatables.Reset();
@@ -381,6 +388,18 @@ namespace UE::Editor::DataStorage
 						Result = FTypedElementQueryProcessorData::Execute(
 							Callback, QueryData->Description, QueryData->NativeQuery, EntityManager, Environment, DirectExecutionFlags);
 					}
+					else if constexpr (std::is_same_v<CallbackReference, Queries::TQueryFunction<void>>)
+					{
+						if (CheckCompatibility(QueryData->Description, Callback))
+						{
+							Result = FTypedElementQueryProcessorData::Execute(
+								Callback, QueryData->Description, QueryData->NativeQuery, EntityManager, Environment, DirectExecutionFlags);
+						}
+						else
+						{
+							Result.Completed = FQueryResult::ECompletion::Incompatible;
+						}	
+					}
 					else
 					{
 						Result = FTypedElementQueryProcessorData::Execute(
@@ -415,6 +434,13 @@ namespace UE::Editor::DataStorage
 		DirectQueryCallbackRef Callback)
 	{
 		return RunQueryCallbackCommon(EntityManager, Environment, nullptr, Query, DirectExecutionFlags, Callback);
+	}
+
+	FQueryResult FExtendedQueryStore::RunQuery(FMassEntityManager& EntityManager,
+		FEnvironment& Environment, Handle Query, ERunQueryFlags Flags,
+		const Queries::TQueryFunction<void>& Callback)
+	{
+		return RunQueryCallbackCommon(EntityManager, Environment, nullptr, Query, static_cast<EDirectQueryExecutionFlags>(Flags), Callback);
 	}
 	
 	FQueryResult FExtendedQueryStore::RunQuery(FMassEntityManager& EntityManager,
@@ -638,6 +664,32 @@ namespace UE::Editor::DataStorage
 			}
 		}
 
+		return true;
+	}
+
+	bool FExtendedQueryStore::SetupHierarchyDependencies(FQueryDescription& Query, FEnvironment& Environment)
+	{
+		if (!Query.Hierarchy.IsNone())
+		{
+			FHierarchyHandle Handle = Environment.GetHierarchyRegistrar().FindHierarchyByName(Query.Hierarchy);
+			const FTedsHierarchyAccessInterface* HierarchyAccessInterface = Environment.GetHierarchyRegistrar().GetAccessInterface(Handle);
+			ensureMsgf(
+				HierarchyAccessInterface,
+				TEXT("Hierarchy named '%s' not registered. Query will return no hierarchy information. Register query after registering hierarchy"),
+				*Query.Hierarchy.ToString());
+			if (HierarchyAccessInterface)
+			{
+				// Must bind the HierarchyDataColumn for Read to allow for GetParent
+				// Note: It would be better to do late binding to avoid the order dependency on query creation and hierarchy registration
+				// but this would require resetting a query's requirements after it has been bound to Mass or swapping out a new query
+				// when the hierarchy is registered
+				// Note: Optional used to allow a query to match rows that are not currently participating in a relationship (ie. childless root objects)
+				const UScriptStruct* DataColumnType = HierarchyAccessInterface->GetHierarchyDataColumnType();
+				Query.SelectionTypes.Emplace(DataColumnType);
+				Query.SelectionAccessTypes.Emplace(EQueryAccessType::OptionalReadOnly);
+				Query.SelectionMetaData.Emplace(FColumnMetaData(DataColumnType, FColumnMetaData::EFlags::None));
+			}
+		}
 		return true;
 	}
 
@@ -1076,7 +1128,7 @@ namespace UE::Editor::DataStorage
 					static_cast<UTypedElementQueryObserverCallbackAdapterProcessorBase*>(StoredQuery.Processor.Get()))
 				{
 					Observer->ConfigureQueryCallback(StoredQuery, QueryHandle, *this, Environment);
-					EntityManager.GetObserverManager().AddObserverInstance(*Observer->GetObservedType(), Observer->GetObservedOperation(), *Observer);
+					EntityManager.GetObserverManager().AddObserverInstance(Observer->GetObservedType(), Observer->GetObservedOperations(), Observer);
 				}
 				else
 				{
@@ -1093,11 +1145,20 @@ namespace UE::Editor::DataStorage
 		return true;
 	}
 
-	bool FExtendedQueryStore::SetupActivatable(Handle QueryHandle, FQueryDescription& Query)
+	bool FExtendedQueryStore::SetupActivatable(Handle QueryHandle, FExtendedQuery& StoredQuery)
 	{
-		if (!Query.Callback.ActivationName.IsNone())
+		if (!StoredQuery.Description.Callback.ActivationName.IsNone())
 		{
-			ActivatableMapping.Add(Query.Callback.ActivationName, QueryHandle);
+			ActivatableMapping.Add(StoredQuery.Description.Callback.ActivationName, QueryHandle);
+
+			if (StoredQuery.Description.Callback.Type != EQueryCallbackType::PhasePreparation &&
+				StoredQuery.Description.Callback.Type != EQueryCallbackType::PhaseFinalization)
+			{
+				if (ensure(StoredQuery.Processor.IsValid()))
+				{
+					StoredQuery.Processor->MakeInactive();
+				}
+			}
 		}
 		return true;
 	}
@@ -1219,7 +1280,7 @@ namespace UE::Editor::DataStorage
 					static_cast<UTypedElementQueryObserverCallbackAdapterProcessorBase*>(QueryData.Processor.Get());
 				if (ensure(Observer))
 				{
-					EntityManager.GetObserverManager().RemoveObserverInstance(*Observer->GetObservedType(), Observer->GetObservedOperation(), *Observer);
+					EntityManager.GetObserverManager().RemoveObserverInstance(Observer->GetObservedType(), Observer->GetObservedOperations(), Observer);
 				}
 			}
 			else
@@ -1240,5 +1301,27 @@ namespace UE::Editor::DataStorage
 		{
 			QueryData.NativeQuery.Clear();
 		}
+	}
+
+	bool FExtendedQueryStore::CheckCompatibility(const FQueryDescription& QueryDescription, const Queries::TQueryFunction<void> QueryCallback) const
+	{
+		for (const UScriptStruct* Column : QueryCallback.ConstColumnTypes)
+		{
+			if (int32 Index = QueryDescription.SelectionTypes.Find(Column);
+				Index == INDEX_NONE || QueryDescription.SelectionAccessTypes[Index] == EQueryAccessType::OptionalReadOnly)
+			{
+				return false;
+			}
+		}
+
+		for (const UScriptStruct* Column : QueryCallback.MutableColumnTypes)
+		{
+			if (int32 Index = QueryDescription.SelectionTypes.Find(Column);
+				Index == INDEX_NONE || QueryDescription.SelectionAccessTypes[Index] != EQueryAccessType::ReadWrite)
+			{
+				return false;
+			}
+		}
+		return true;
 	}
 } // namespace UE::Editor::DataStorage

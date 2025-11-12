@@ -25,24 +25,6 @@
 
 #define LOCTEXT_NAMESPACE "InputCustomization"
 
-//////////////////////////////////////////////////////////
-// FInputContextDetails
-
-TSharedRef<IDetailCustomization> FInputContextDetails::MakeInstance()
-{
-	return MakeShareable(new FInputContextDetails);
-}
-
-void FInputContextDetails::CustomizeDetails(class IDetailLayoutBuilder& DetailBuilder)
-{
-	// Custom Action Mappings
-	const TSharedPtr<IPropertyHandle> ActionMappingsPropertyHandle = DetailBuilder.GetProperty(GET_MEMBER_NAME_CHECKED(UInputMappingContext, Mappings));
-	ActionMappingsPropertyHandle->MarkHiddenByCustomization();
-
-	IDetailCategoryBuilder& MappingsDetailCategoryBuilder = DetailBuilder.EditCategory(ActionMappingsPropertyHandle->GetDefaultCategoryName());
-	const TSharedRef<FActionMappingsNodeBuilderEx> ActionMappingsBuilder = MakeShareable(new FActionMappingsNodeBuilderEx(&DetailBuilder, ActionMappingsPropertyHandle));
-	MappingsDetailCategoryBuilder.AddCustomBuilder(ActionMappingsBuilder);
-}
 
 //////////////////////////////////////////////////////////
 // FEnhancedActionMappingCustomization
@@ -307,7 +289,7 @@ void FEnhancedInputDeveloperSettingsCustomization::CustomizeDetails(IDetailLayou
 			if (Result.IsSet() && !ExcludedAssetNames.Contains(Asset.AssetName))
 			{
 				const FString ClassObjectPath = FPackageName::ExportTextPathToObjectPath(Result.GetValue());
-				if (UClass* ParentClass = FindObjectSafe<UClass>(nullptr, *ClassObjectPath, true))
+				if (UClass* ParentClass = FindObjectSafe<UClass>(nullptr, *ClassObjectPath, EFindObjectFlags::ExactClass))
 				{
 					// TODO: Forcibly loading these assets could cause problems on projects with a large number of them.
 					if(ParentClass->IsChildOf(UInputModifier::StaticClass()))
@@ -457,7 +439,7 @@ bool FEnhancedInputDeveloperSettingsCustomization::DoesClassHaveSubtypes(UClass*
 		if (Result.IsSet() && !ExcludedAssetNames.Contains(Asset.AssetName))
 		{
 			const FString ClassObjectPath = FPackageName::ExportTextPathToObjectPath(Result.GetValue());
-			if (UClass* ParentClass = FindObjectSafe<UClass>(nullptr, *ClassObjectPath, true))
+			if (UClass* ParentClass = FindObjectSafe<UClass>(nullptr, *ClassObjectPath, EFindObjectFlags::ExactClass))
 			{
 				if (ParentClass->IsChildOf(Class))
 				{
@@ -483,7 +465,7 @@ void FEnhancedInputDeveloperSettingsCustomization::RebuildDetailsViewForAsset(co
 		{
 			// And the base class is UInputModifier or UInputTrigger, then we should rebuild the details
 			const FString ClassObjectPath = FPackageName::ExportTextPathToObjectPath(Result.GetValue());
-			if (UClass* ParentClass = FindObjectSafe<UClass>(nullptr, *ClassObjectPath, true))
+			if (UClass* ParentClass = FindObjectSafe<UClass>(nullptr, *ClassObjectPath, EFindObjectFlags::ExactClass))
 			{
 				if (ParentClass == UInputModifier::StaticClass() || ParentClass == UInputTrigger::StaticClass())
 				{
@@ -670,6 +652,48 @@ bool FPlayerMappableKeyChildSettingsCustomization::OnVerifyMappingName(const FTe
 	OutErrorMessage = FEnhancedInputPlayerMappableNameValidator::GetErrorText(InNewText.ToString(), Result);
 
 	return Result == EValidatorResult::Ok || Result == EValidatorResult::ExistingName;
+}
+
+/////////////////////////////////////////////////////////////////////////////////////
+// FMappingContextKeyContainerCustomization
+
+TSharedRef<IPropertyTypeCustomization> FMappingContextKeyContainerCustomization::MakeInstance()
+{
+	return MakeShareable(new FMappingContextKeyContainerCustomization());
+}
+
+void FMappingContextKeyContainerCustomization::CustomizeHeader(
+	TSharedRef<IPropertyHandle> PropertyHandle,
+	FDetailWidgetRow& HeaderRow,
+	IPropertyTypeCustomizationUtils& CustomizationUtils)
+{
+	MappingsArrayHandle = PropertyHandle->GetChildHandle(GET_MEMBER_NAME_CHECKED(FInputMappingContextMappingData, Mappings));
+	
+	HeaderRow.NameContent()
+	[
+		PropertyHandle->CreatePropertyNameWidget()
+	];
+	
+	HeaderRow.ValueContent()
+	[
+		PropertyHandle->CreatePropertyValueWidget()
+	];	
+}
+
+void FMappingContextKeyContainerCustomization::CustomizeChildren(
+	TSharedRef<IPropertyHandle> PropertyHandle,
+	IDetailChildrenBuilder& ChildBuilder,
+	IPropertyTypeCustomizationUtils& CustomizationUtils)
+{
+	if (!ensure(MappingsArrayHandle.IsValid()))
+	{
+		return;
+	}
+	
+	MappingsArrayHandle->MarkHiddenByCustomization();
+
+	const TSharedRef<FActionMappingsNodeBuilderEx> ActionMappingsBuilder = MakeShareable(new FActionMappingsNodeBuilderEx(MappingsArrayHandle));
+	ChildBuilder.AddCustomBuilder(ActionMappingsBuilder);
 }
 
 #undef LOCTEXT_NAMESPACE

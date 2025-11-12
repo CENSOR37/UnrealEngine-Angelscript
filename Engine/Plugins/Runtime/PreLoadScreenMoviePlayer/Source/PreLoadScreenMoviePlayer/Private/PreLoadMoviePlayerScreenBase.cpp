@@ -170,6 +170,18 @@ void FPreLoadMoviePlayerScreenBase::CleanUp()
 
     MovieStreamer.Reset();
 	MoviePlayerContents.Reset();
+
+	if (MovieViewport.IsValid())
+	{
+		MovieViewport.Reset();
+	}
+
+	MovieStreamingIsDone.Set(1);
+
+	if (MovieAttributes.IsValid())
+	{
+		MovieAttributes = FPreLoadMovieAttributes();
+	}
 }
 
 void FPreLoadMoviePlayerScreenBase::Tick(float DeltaTime)
@@ -196,14 +208,14 @@ void FPreLoadMoviePlayerScreenBase::Tick(float DeltaTime)
     }
 }
 
-void FPreLoadMoviePlayerScreenBase::RenderTick(float DeltaTime)
+void FPreLoadMoviePlayerScreenBase::RenderTick(FRHICommandListImmediate& RHICmdList, float DeltaTime)
 {
     if (MovieStreamingIsPrepared())
     {
 		MovieStreamer->TickPreEngine();
 		MovieStreamer->TickPostEngine();
 
-        const bool bMovieIsDone = MovieStreamer->Tick(DeltaTime);
+        const bool bMovieIsDone = MovieStreamer->Tick(RHICmdList, DeltaTime);
         if (bMovieIsDone)
         {
             MovieStreamingIsDone.Set(1);

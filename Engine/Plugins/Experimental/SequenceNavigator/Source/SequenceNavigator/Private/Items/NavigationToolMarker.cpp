@@ -18,11 +18,15 @@
 namespace UE::SequenceNavigator
 {
 
+using namespace Sequencer;
+
+UE_SEQUENCER_DEFINE_CASTABLE(FNavigationToolMarker)
+
 FNavigationToolMarker::FNavigationToolMarker(INavigationTool& InTool
-	, const FNavigationToolItemPtr& InParentItem
+	, const FNavigationToolViewModelPtr& InParentItem
 	, const TSharedPtr<FNavigationToolSequence>& InParentSequenceItem
 	, const int32 InMarkedFrameIndex)
-	: Super(InTool, InParentItem)
+	: FNavigationToolItem(InTool, InParentItem)
 	, WeakParentSequenceItem(InParentSequenceItem)
 	, MarkedFrameIndex(InMarkedFrameIndex)
 {
@@ -30,7 +34,7 @@ FNavigationToolMarker::FNavigationToolMarker(INavigationTool& InTool
 
 bool FNavigationToolMarker::IsItemValid() const
 {
-	return WeakParentSequenceItem.IsValid() && MarkedFrameIndex != INDEX_NONE;
+	return WeakParentSequenceItem.Pin().IsValid() && MarkedFrameIndex != INDEX_NONE;
 }
 
 bool FNavigationToolMarker::IsAllowedInTool() const
@@ -105,7 +109,7 @@ void FNavigationToolMarker::Select(FNavigationToolScopedSelection& InSelection) 
 
 void FNavigationToolMarker::OnSelect()
 {
-	Super::OnSelect();
+	FNavigationToolItem::OnSelect();
 }
 
 void FNavigationToolMarker::OnDoubleClick()
@@ -188,40 +192,46 @@ bool FNavigationToolMarker::CanRename() const
 	return MovieScene->CanModify();
 }
 
-bool FNavigationToolMarker::Rename(const FString& InName)
+void FNavigationToolMarker::Rename(const FText& InNewName)
 {
-	if (!WeakParentSequenceItem.IsValid() || MarkedFrameIndex == INDEX_NONE)
+	const TViewModelPtr<FNavigationToolSequence> ParentSequenceItem = WeakParentSequenceItem.ImplicitPin();
+	if (!ParentSequenceItem.IsValid() || MarkedFrameIndex == INDEX_NONE)
 	{
-		return false;
+		return;
 	}
 
 	UMovieScene* const MovieScene = WeakParentSequenceItem.Pin()->GetSequenceMovieScene();
 	if (!MovieScene)
 	{
-		return false;
+		return;
 	}
 
 	const TArray<FMovieSceneMarkedFrame>& MarkedFrames = MovieScene->GetMarkedFrames();
-	FMovieSceneMarkedFrame& MarkedFrame = const_cast<FMovieSceneMarkedFrame&>(MarkedFrames[MarkedFrameIndex]);
-
-	bool bRenamed = false;
-
-	if (!InName.Equals(MarkedFrame.Label, ESearchCase::CaseSensitive))
+	if (!MarkedFrames.IsValidIndex(MarkedFrameIndex))
 	{
-		const FScopedTransaction Transaction(LOCTEXT("RenameTransaction", "Rename Marker"));
-
-		MovieScene->Modify();
-		MarkedFrame.Label = InName;
-
-		bRenamed = true;
+		return;
 	}
 
-	return bRenamed;
+	FMovieSceneMarkedFrame& MarkedFrame = const_cast<FMovieSceneMarkedFrame&>(MarkedFrames[MarkedFrameIndex]);
+
+	const FString NewNameString = InNewName.ToString();
+
+	if (NewNameString.Equals(MarkedFrame.Label, ESearchCase::CaseSensitive))
+	{
+		return;
+	}
+
+	const FScopedTransaction Transaction(LOCTEXT("RenameTransaction", "Rename Marker"));
+
+	MovieScene->Modify();
+
+	MarkedFrame.Label = NewNameString;
 }
 
 FFrameNumber FNavigationToolMarker::GetInTime() const
 {
-	if (!WeakParentSequenceItem.IsValid() || MarkedFrameIndex == INDEX_NONE)
+	const TViewModelPtr<FNavigationToolSequence> ParentSequenceItem = WeakParentSequenceItem.ImplicitPin();
+	if (!ParentSequenceItem.IsValid() || MarkedFrameIndex == INDEX_NONE)
 	{
 		return 0;
 	}
@@ -239,6 +249,11 @@ FFrameNumber FNavigationToolMarker::GetInTime() const
 	}
 
 	const TArray<FMovieSceneMarkedFrame>& MarkedFrames = MovieScene->GetMarkedFrames();
+	if (!MarkedFrames.IsValidIndex(MarkedFrameIndex))
+	{
+		return 0;
+	}
+
 	FMovieSceneMarkedFrame& MarkedFrame = const_cast<FMovieSceneMarkedFrame&>(MarkedFrames[MarkedFrameIndex]);
 
 	return MarkedFrame.FrameNumber;
@@ -246,7 +261,8 @@ FFrameNumber FNavigationToolMarker::GetInTime() const
 
 void FNavigationToolMarker::SetInTime(const FFrameNumber& InTime)
 {
-	if (!WeakParentSequenceItem.IsValid() || MarkedFrameIndex == INDEX_NONE)
+	const TViewModelPtr<FNavigationToolSequence> ParentSequenceItem = WeakParentSequenceItem.ImplicitPin();
+	if (!ParentSequenceItem.IsValid() || MarkedFrameIndex == INDEX_NONE)
 	{
 		return;
 	}
@@ -264,6 +280,11 @@ void FNavigationToolMarker::SetInTime(const FFrameNumber& InTime)
 	}
 
 	const TArray<FMovieSceneMarkedFrame>& MarkedFrames = MovieScene->GetMarkedFrames();
+	if (!MarkedFrames.IsValidIndex(MarkedFrameIndex))
+	{
+		return;
+	}
+
 	FMovieSceneMarkedFrame& MarkedFrame = const_cast<FMovieSceneMarkedFrame&>(MarkedFrames[MarkedFrameIndex]);
 
 	if (InTime == MarkedFrame.FrameNumber)

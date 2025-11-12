@@ -345,15 +345,37 @@ MTL::Device* GMetalDevice = nullptr;
  */
 - (void)layoutSubviews
 {
-#if !PLATFORM_TVOS
+#if !PLATFORM_TVOS && !PLATFORM_VISIONOS
 	// IOSApplication::OrientationChange calls into Slate which issues rendering commands
 	if(![IOSAppDelegate GetDelegate].bIsSuspended)
 	{
-		auto orientation = [self.window.windowScene interfaceOrientation];
-		FIOSApplication::OrientationChanged(orientation);
+		if (!GIOSDelayRotationUntilPresent)
+		{
+			UIInterfaceOrientation CurrentOrientation = [self.window.windowScene interfaceOrientation];
+			FIOSApplication::OrientationChanged(CurrentOrientation);
+		}
 	}
 #endif
 }
+
+/**
+ * This version always calls the OrientationChanged events. It's used when we change the ContentScaleFactor externally.
+ */
+- (void)forceLayoutSubviews
+{
+#if !PLATFORM_TVOS && !PLATFORM_VISIONOS
+	if(![IOSAppDelegate GetDelegate].bIsSuspended)
+	{
+		if (GIOSDelayRotationUntilPresent)
+		{
+			UIInterfaceOrientation CurrentOrientation = [self.window.windowScene interfaceOrientation];
+			FIOSApplication::OrientationChanged(CurrentOrientation);
+		}
+	}
+#endif
+	[self layoutSubviews];
+}
+
 
 -(void)UpdateRenderWidth:(uint32)Width andHeight:(uint32)Height
 {
@@ -1021,7 +1043,7 @@ self.accessibilityElements = @[Window.accessibilityContainer];
 	ScreenRect.Left = FMath::TruncToInt(Frame.origin.x);
 	ScreenRect.Right = FMath::TruncToInt(Frame.origin.x + Frame.size.width);
 	
-	[FIOSAsyncTask CreateTaskWithBlock:^bool(void){
+	[FAppleAsyncTask CreateTaskWithBlock:^bool(void){
 		[IOSAppDelegate GetDelegate].IOSApplication->OnVirtualKeyboardShown().Broadcast(ScreenRect);
 		return true;
 	 }];
@@ -1030,7 +1052,7 @@ self.accessibilityElements = @[Window.accessibilityContainer];
 // Called when the UIKeyboardWillHideNotification is sent
 - (void)keyboardWillBeHidden:(NSNotification*)aNotification
 {
-	[FIOSAsyncTask CreateTaskWithBlock:^bool(void){
+	[FAppleAsyncTask CreateTaskWithBlock:^bool(void){
 		[IOSAppDelegate GetDelegate].IOSApplication->OnVirtualKeyboardHidden().Broadcast();
 		return true;
 	 }];
@@ -1083,6 +1105,8 @@ self.accessibilityElements = @[Window.accessibilityContainer];
 		Swap(Frame.size.width, Frame.size.height);
 	}
 #endif
+ 
+	[IOSAppDelegate GetDelegate].IOSController = self;
 
 	self.view = [[UIView alloc] initWithFrame:Frame];
 
@@ -1105,10 +1129,11 @@ self.accessibilityElements = @[Window.accessibilityContainer];
 }
 
 #if !PLATFORM_TVOS
+
 /**
  * Tell the OS about the default supported orientations
  */
-- (NSUInteger)supportedInterfaceOrientations
+ - (UIInterfaceOrientationMask)supportedInterfaceOrientations_Internal
 {
 	const IOSAppDelegate *AppDelegate = [IOSAppDelegate GetDelegate];
 	const FIOSView *View = [AppDelegate IOSView];
@@ -1125,6 +1150,42 @@ self.accessibilityElements = @[Window.accessibilityContainer];
 	UIApplication *app = [UIApplication sharedApplication];
 	return [AppDelegate application:app supportedInterfaceOrientationsForWindow:[AppDelegate window]];
 }
+
+ - (UIInterfaceOrientationMask)supportedInterfaceOrientations
+ {
+	IOSAppDelegate* AppDelegate = [IOSAppDelegate GetDelegate];
+	const FIOSView* View = [AppDelegate IOSView];
+	if (GIOSDelayRotationUntilPresent && AppDelegate.bPlatformInit && View != nil && (int)View->LastFrameInterfaceOrientationMask != 0)
+	{
+		FPlatformMisc::LowLevelOutputDebugStringf(TEXT("[rotation] supportedInterfaceOrientations: allowing %d\n"), (int)View->LastFrameInterfaceOrientationMask);
+
+		// Only allow rotation to the orientation of the last frame we have rendered, until a new one is available in the new orientation.
+		return View->LastFrameInterfaceOrientationMask;
+	}
+	else
+	{
+		if (GIOSDelayRotationUntilPresent)
+		{
+			if (!AppDelegate.bPlatformInit)
+			{
+				FPlatformMisc::LowLevelOutputDebugStringf(TEXT("[rotation] supportedInterfaceOrientations: bPlatformInit=false\n"));
+			}
+			else
+			if (View == nil)
+			{
+				FPlatformMisc::LowLevelOutputDebugStringf(TEXT("[rotation] supportedInterfaceOrientations: view is nil\n"));
+			}
+			else
+			{
+				FPlatformMisc::LowLevelOutputDebugStringf(TEXT("[rotation] supportedInterfaceOrientations: last %d\n"), (int)View->LastFrameInterfaceOrientationMask);
+			}
+		}
+
+		return [self supportedInterfaceOrientations_Internal];
+	}
+ }
+
+
 #endif
 
 /**
@@ -1187,8 +1248,40 @@ self.accessibilityElements = @[Window.accessibilityContainer];
 	return UIRectEdgeBottom;
 }
 
+- (void)viewWillTransitionToSize : (CGSize)size withTransitionCoordinator : (id<UIViewControllerTransitionCoordinator>)coordinator
+{
+	const IOSAppDelegate *AppDelegate = [IOSAppDelegate GetDelegate];
+	const FIOSView *View = [AppDelegate IOSView];
+	
+	FPlatformMisc::LowLevelOutputDebugStringf(TEXT("[rotation] viewWillTransitionToSize\n"));
 
+	[super viewWillTransitionToSize : size withTransitionCoordinator : coordinator];
 
+#if !PLATFORM_TVOS && !PLATFORM_VISIONOS
+	if (GIOSDelayRotationUntilPresent)
+	{
+		[coordinator animateAlongsideTransition:nil completion:^(id<UIViewControllerTransitionCoordinatorContext>  _Nonnull context)
+		{
+			// rotation has completed, we need to update the actual safe zone
+			FIOSApplication::UpdateSafeZoneAfterRotation();
+		}];
+	}
+#endif
+}
 
+#if !PLATFORM_TVOS && !PLATFORM_VISIONOS
+
+- (void)notifyPresentAfterRotateOrientationMask : (UIInterfaceOrientationMask)NewOrientationMask withSizeX : (unsigned int)SizeX withSizeY : (unsigned int)SizeY
+{
+	const FIOSView* View = [[IOSAppDelegate GetDelegate] IOSView];
+
+	FPlatformMisc::LowLevelOutputDebugStringf(TEXT("[rotation] notifyPresentAfterRotate OrientationMask:%d SizeX:%d SizeY:%d\n"), NewOrientationMask, SizeX, SizeY);
+	
+	View->LastFrameInterfaceOrientationMask = NewOrientationMask;
+
+	// Attempt to rotate to desired orientation
+	[IOSAppDelegate UpdateSupportedInterfaceOrientations];
+ } 
+ #endif
 
 @end

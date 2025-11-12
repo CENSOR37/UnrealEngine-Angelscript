@@ -716,11 +716,6 @@ void FNavRegenTimeSliceManager::LogTileStatistics(const TArray<TObjectPtr<ANavig
 //----------------------------------------------------------------------//
 bool UNavigationSystemV1::bNavigationAutoUpdateEnabled = true;
 
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-TMap<INavLinkCustomInterface*, FWeakObjectPtr> UNavigationSystemV1::PendingCustomLinkRegistration;
-FCriticalSection UNavigationSystemV1::CustomLinkRegistrationSection;
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
-
 #if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
 FNavigationSystemExec UNavigationSystemV1::ExecHandler;
 #endif // !UE_BUILD_SHIPPING
@@ -1357,7 +1352,7 @@ void UNavigationSystemV1::OnWorldInitDone(FNavigationSystemRunMode Mode)
 
 		if (FNavigationSystem::IsEditorRunMode(OperationMode))
 		{
-			RemoveNavigationBuildLock(InitialNavBuildingLockFlags, ELockRemovalRebuildAction::RebuildIfNotInEditor);
+			RemoveNavigationBuildLock(InitialNavBuildingLockFlags, ELockRemovalRebuildAction::NoRebuild);
 		}
 	}
 	else
@@ -1419,7 +1414,7 @@ void UNavigationSystemV1::OnWorldInitDone(FNavigationSystemRunMode Mode)
 		if (FNavigationSystem::IsEditorRunMode(OperationMode))
 		{
 			// don't lock navigation building in editor
-			RemoveNavigationBuildLock(InitialNavBuildingLockFlags, ELockRemovalRebuildAction::RebuildIfNotInEditor);
+			RemoveNavigationBuildLock(InitialNavBuildingLockFlags, ELockRemovalRebuildAction::NoRebuild);
 		}
 
 		// See if any of registered navigation data needs NavOctree
@@ -2566,6 +2561,7 @@ bool UNavigationSystemV1::IsNavigationRelevant(const AActor* TestActor) const
 	if (TestActor)
 	{
 		TInlineComponentArray<UActorComponent*> Components;
+		TestActor->GetComponents(Components);
 		for (int32 Idx = 0; Idx < Components.Num(); Idx++)
 		{
 			NavInterface = Cast<const INavRelevantInterface>(Components[Idx]);
@@ -3380,6 +3376,8 @@ void UNavigationSystemV1::RegisterComponentToNavOctree(UActorComponent* Comp)
 
 	if (UE::Navigation::Private::ShouldComponentWaitForActorToRegister(Comp))
 	{
+		UE_LOG(LogNavigation, VeryVerbose
+			, TEXT("%hs: %s registration skipped (waiting for actor to register)"), __FUNCTION__, *GetNameSafe(Comp));
 		return;
 	}
 
@@ -4008,23 +4006,6 @@ void UNavigationSystemV1::UpdateNavOctreeParentChain(UObject* ElementOwner, bool
 }
 
 // Deprecated
-bool UNavigationSystemV1::UpdateNavOctreeElementBounds(UActorComponent* Comp, const FBox& NewBounds, const FBox& DirtyArea)
-{
-	if (Repository == nullptr)
-	{
-		return false;
-	}
-
-	const FNavigationElementHandle Handle = Repository->GetNavigationElementHandleForUObject(Comp);
-	if (Handle.IsValid())
-	{
-		return UpdateNavOctreeElementBounds(Handle, NewBounds, { DirtyArea });
-	}
-
-	return false;
-}
-
-// Deprecated
 bool UNavigationSystemV1::UpdateNavOctreeElementBounds(UObject& Object, const FBox& NewBounds, TConstArrayView<FBox> DirtyAreas)
 {
 	if (Repository == nullptr)
@@ -4046,6 +4027,11 @@ bool UNavigationSystemV1::UpdateNavOctreeElementBounds(const FNavigationElementH
 	if (IsNavigationSystemStatic())
 	{
 		return false;
+	}
+
+	if (const TSharedPtr<FNavigationElement> NavigationElement = Repository ? Repository->GetMutableNavigationElementForHandle(Handle) : nullptr)
+	{
+		NavigationElement->SetBounds(NewBounds);
 	}
 
 	return FNavigationDataHandler(DefaultOctreeController, DefaultDirtyAreasController).UpdateNavOctreeElementBounds(Handle, NewBounds, DirtyAreas);
@@ -4121,7 +4107,7 @@ void UNavigationSystemV1::OnActorRegistered(AActor* Actor)
 		// Note that we do so using the delegate since it is possible for derived systems to override them.
 		for (UActorComponent* Component : Actor->GetComponents())
 		{
-			if (Component->IsRegistered())
+			if (Component && Component->IsRegistered())
 			{
 				FNavigationSystem::OnComponentRegistered(*Component);
 			}
@@ -4470,18 +4456,6 @@ void UNavigationSystemV1::GatherNavigationBounds()
 	}
 }
 
-// Deprecated
-void UNavigationSystemV1::GetInvokerSeedLocations(const UWorld& InWorld, TArray<FVector2D, TInlineAllocator<32>>& OutSeedLocations)
-{
-	TArray<FVector, TInlineAllocator<32>> Locations;
-	GetInvokerSeedLocations(InWorld, Locations);
-
-	for (const FVector Location : Locations)
-	{
-		OutSeedLocations.Add(FVector2D(Location));
-	}
-}
-
 void UNavigationSystemV1::GetInvokerSeedLocations(const UWorld& InWorld, TArray<FVector, TInlineAllocator<32>>& OutSeedLocations)
 {
 	for (FConstPlayerControllerIterator PlayerIt = InWorld.GetPlayerControllerIterator(); PlayerIt; ++PlayerIt)
@@ -4758,7 +4732,7 @@ ANavigationData* UNavigationSystemV1::CreateNavigationDataInstanceInLevel(const 
 			FString StrName = FString::Printf(TEXT("%s-%s"), *(Instance->GetFName().GetPlainNameString()), *(NavConfig.Name.ToString()));
 			// temporary solution to make sure we don't try to change name while there's already
 			// an object with this name
-			UObject* ExistingObject = StaticFindObject(/*Class=*/ nullptr, Instance->GetOuter(), *StrName, true);
+			UObject* ExistingObject = StaticFindObject(/*Class=*/ nullptr, Instance->GetOuter(), *StrName, EFindObjectFlags::ExactClass);
 			while (ExistingObject != nullptr)
 			{
 				ANavigationData* ExistingNavigationData = Cast<ANavigationData>(ExistingObject);
@@ -4771,7 +4745,7 @@ ANavigationData* UNavigationSystemV1::CreateNavigationDataInstanceInLevel(const 
 				ExistingObject->Rename(nullptr, nullptr, REN_DontCreateRedirectors | REN_ForceGlobalUnique | REN_DoNotDirty | REN_NonTransactional);
 				// see if there's another one, it does happen when undo/redoing 
 				// nav instance deletion in the editor
-				ExistingObject = StaticFindObject(/*Class=*/ nullptr, Instance->GetOuter(), *StrName, true);
+				ExistingObject = StaticFindObject(/*Class=*/ nullptr, Instance->GetOuter(), *StrName, EFindObjectFlags::ExactClass);
 			}
 
 			// Set descriptive name
@@ -4815,8 +4789,9 @@ void UNavigationSystemV1::OnPIEEnd()
 	if (MyWorld && !MyWorld->IsGameWorld())
 	{
 		bAsyncBuildPaused = false;
-		// there's no need to request while navigation rebuilding just because PIE has ended
-		RemoveNavigationBuildLock(ENavigationBuildLock::NoUpdateInPIE, ELockRemovalRebuildAction::RebuildIfNotInEditor);
+
+		// There's no need to request navigation rebuilding when PIE ended.
+		RemoveNavigationBuildLock(ENavigationBuildLock::NoUpdateInPIE, ELockRemovalRebuildAction::NoRebuild);
 	}
 }
 

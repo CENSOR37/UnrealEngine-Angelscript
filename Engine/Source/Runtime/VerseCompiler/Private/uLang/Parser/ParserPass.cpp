@@ -1065,7 +1065,7 @@ namespace uLang
             SLocus  UnquotedLocus = AsLocus(UnquotedSnippet);
 
             // Wrap in a InterpolatedString node so extra processing can be done on it
-            const TSRef<InterpolatedString> InterpolatedStringNode = TSRef<InterpolatedString>::New(UnquotedLocus);
+            const TSRef<InterpolatedString> InterpolatedStringNode = TSRef<InterpolatedString>::New(UnquotedLocus, AsStringView(UnquotedSnippet.Text));
             InterpolatedStringNode->AppendChildren(Splices);
 
             return InterpolatedStringNode;
@@ -1075,7 +1075,9 @@ namespace uLang
         // Interpolation expression within quoted string or markup
         result_t StringInterpolate(const snippet& Snippet, place Place, bool bBrace, const block_t& Block) const
         {
-            TSRef<Interpolant> InterpolantNode = TSRef<Interpolant>::New(AsLocus(Snippet));
+            snippet UnquotedSnippet = CropSnippet1(Snippet);
+
+            TSRef<Interpolant> InterpolantNode = TSRef<Interpolant>::New(AsLocus(Snippet), AsStringView(UnquotedSnippet.Text));
             InterpolantNode->AppendChild(MakeParameterClause(Block));
             return InterpolantNode;
         }
@@ -1297,7 +1299,7 @@ namespace uLang
         }
 
         //-------------------------------------------------------------------------------------------------
-        result_t PrefixToken(const snippet& Snippet, mode Mode, text Symbol, const block_t& RightBlock, bool bLift, const syntaxes_t& Specifiers = { }) const
+        result_t PrefixToken(const snippet& Snippet, mode Mode, text Symbol, const block_t& RightBlock, bool bLift, const syntaxes_t& Specifiers = {}, bool bLive = false) const
         {
             const CUTF8String SymbolStr(AsStringView(Symbol));
             const SLocus      Whence = AsLocus(Snippet);
@@ -1316,7 +1318,6 @@ namespace uLang
                         *SymbolStr));
                 return TSRef<Placeholder>::New(Whence);
             }
-
 
             //~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
             // First check prefix tokens that allow for no RightBlock
@@ -1419,17 +1420,20 @@ namespace uLang
                     return TSRef<PrefixOpLogicalNot>::New(Whence, RightExpr);
 
                 case token(u8"set"):
-                    return TSRef<Mutation>::New(Whence, RightExpr, Mutation::EKeyword::Set);
+                    return TSRef<Mutation>::New(Whence, RightExpr, Mutation::EKeyword::Set, bLive);
 
                 case token(u8"var"):
                 {
-                    TSRef<Mutation> Result = TSRef<Mutation>::New(Whence, RightExpr, Mutation::EKeyword::Var);
+                    TSRef<Mutation> Result = TSRef<Mutation>::New(Whence, RightExpr, Mutation::EKeyword::Var, bLive);
                     for (const syntax_t& Specifier : Specifiers)
                     {
                         Result->AppendAux(MakeSpecifier(Specifier));
                     }
                     return Result;
                 }
+
+                case token(u8"live"):
+                    return TSRef<Mutation>::New(Whence, RightExpr, Mutation::EKeyword::Live, bLive);
 
                 default:
                     return NewGlitch(Whence, EDiagnostic::ErrSyntax_Unimplemented, CUTF8String("Prefix `%s` operator is unimplemented.", *SymbolStr));

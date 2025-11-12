@@ -399,7 +399,7 @@ class Localize : BuildCommand
 			var LocalizationStepNamesStr = ParseParamValue("LocalizationSteps");
 			if (LocalizationStepNamesStr == null)
 			{
-				LocalizationStepNames.AddRange(new string[] { "Download", "Gather", "Import", "Export", "Compile", "GenerateReports", "Upload" });
+				LocalizationStepNames.AddRange([ "Download", "Gather", "Import", "Export", "Compile", "Upload" ]);
 			}
 			else
 			{
@@ -407,6 +407,11 @@ class Localize : BuildCommand
 				{
 					LocalizationStepNames.Add(StepName.Trim());
 				}
+			}
+			if (LocalizationStepNames.Contains("Gather"))
+			{
+				// Gather runs a superset of the GenerateReports step, so if we're running Gather, we can skip GenerateReports
+				LocalizationStepNames.Remove("GenerateReports");
 			}
 			LocalizationStepNames.Add("Monolithic"); // Always allow the monolithic scripts to run as we don't know which steps they do
 		}
@@ -980,6 +985,7 @@ class Localize : BuildCommand
 					}
 					LocalizationConfigFileGenerator Generator = LocalizationConfigFileGenerator.GetGeneratorForFileFormat(LocalizationConfigFileFormat.Latest);
 					LocalizationConfigFileGeneratorParams GeneratorParams = new();
+					GeneratorParams.LoadingPolicy = Target.LoadingPolicy;
 					GeneratorParams.LocalizationTargetName = Target.Name;
 					GeneratorParams.LocalizationTargetRootDirectory = Info.Directory.MakeRelativeTo(PluginsRootDirectoryReference);
 					List<LocalizationConfigFile> PluginLocalizationConfigFiles;

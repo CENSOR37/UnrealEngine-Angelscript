@@ -139,6 +139,8 @@ public:
 		, _ScrollBarStyle(&FAppStyle::Get().GetWidgetStyle<FScrollBarStyle>("ScrollBar"))
 		, _PreventThrottling(false)
 		, _WheelScrollMultiplier(GetGlobalScrollAmount())
+		, _ShadowBoxStyle()
+		, _bEnableShadowBoxStyle(false)
 		, _OnItemToString_Debug()
 		, _OnEnteredBadState()
 		, _HandleGamepadEvents(true)
@@ -214,6 +216,10 @@ public:
 		SLATE_ARGUMENT( bool, PreventThrottling )
 
 		SLATE_ARGUMENT( float, WheelScrollMultiplier );
+
+		SLATE_STYLE_ARGUMENT(FScrollBoxStyle, ShadowBoxStyle)
+
+		SLATE_ARGUMENT(bool, bEnableShadowBoxStyle)
 
 		/** Assign this to get more diagnostics from the list view. */
 		SLATE_EVENT(FOnItemToString_Debug, OnItemToString_Debug)
@@ -292,6 +298,9 @@ public:
 		this->bShouldStackHierarchyHeaders = InArgs._ShouldStackHierarchyHeaders;
 
 		this->SetStyle(InArgs._TreeViewStyle);
+
+		this->SetShadowBoxStyle(InArgs._ShadowBoxStyle);
+		this->bShouldUseShadowBoxStyle = InArgs._bEnableShadowBoxStyle;
 
 		this->MaxPinnedItems = InArgs._MaxPinnedItems;
 		this->DefaultMaxPinnedItems = InArgs._MaxPinnedItems;
@@ -567,6 +576,8 @@ public:
 	 */
 	virtual void Tick( const FGeometry& AllottedGeometry, const double InCurrentTime, const float InDeltaTime ) override
 	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(STreeView::Tick);
+
 		if ( bTreeItemsAreDirty )
 		{
 			// Check that ItemsPanel was made; we never make it if the user failed to specify all the parameters necessary to make the tree work.
@@ -657,6 +668,7 @@ public:
 		bool bAddingItems,
 		int32 ParentIndex)
 	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(STreeView::PopulateLinearizedItems);
 
 		NeedsParentWire.Add(false);
 		const int32 NestingDepthIndex = NeedsParentWire.Num()-1;
@@ -668,7 +680,10 @@ public:
 
 			// Find this items children.
 			TArray<ItemType> ChildItems;
-			OnGetChildren.Execute(InItemsSource[ItemIndex], ChildItems );
+			{
+				TRACE_CPUPROFILER_EVENT_SCOPE(STreeView_GetChildren);
+				OnGetChildren.Execute(InItemsSource[ItemIndex], ChildItems);
+			}
 
 			const bool bHasChildren = ChildItems.Num() > 0;
 

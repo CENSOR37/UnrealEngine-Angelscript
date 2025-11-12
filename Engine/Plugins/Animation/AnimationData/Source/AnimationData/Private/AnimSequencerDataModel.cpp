@@ -28,6 +28,8 @@
 #include "Containers/StackTracker.h"
 #include "AnimationCompression.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(AnimSequencerDataModel)
+
 #define LOCTEXT_NAMESPACE "AnimSequencerDataModel"
 
 int32 UAnimationSequencerDataModel::ValidationMode = 0;
@@ -200,18 +202,11 @@ void UAnimationSequencerDataModel::PostLoad()
 	{
 		// Pre/post load any dependencies (Sequencer objects)
 		TArray<UObject*> ObjectReferences;
-		FReferenceFinder(ObjectReferences, this, false, true, true, true).FindReferences(this);	
+		FReferenceFinder(ObjectReferences, this, false, true, true, true).FindReferences(this);
 		for (UObject* Dependency : ObjectReferences)
 		{
-			if (Dependency->HasAnyFlags(RF_NeedLoad))
-			{
-				Dependency->GetLinker()->Preload(Dependency);
-			}
-
-			if (Dependency->HasAnyFlags(RF_NeedPostLoad))
-			{
-				Dependency->ConditionalPostLoad();
-			}
+			Dependency->ConditionalPreload();
+			Dependency->ConditionalPostLoad();
 		}
 
 		if (const UMovieSceneControlRigParameterSection* Section = GetFKControlRigSection())

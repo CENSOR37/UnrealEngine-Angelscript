@@ -28,34 +28,38 @@ struct FSkinnedMeshInstanceData
 	FTransform3f Transform;
 
 	UPROPERTY(EditAnywhere, Category = Animation)
-	uint32 BankIndex;
+	uint32 AnimationIndex;
 
 	FSkinnedMeshInstanceData()
 	: Transform(FTransform3f::Identity)
-	, BankIndex(0)
+	, AnimationIndex(0)
 	{
 	}
 
-	FSkinnedMeshInstanceData(const FTransform3f& InTransform, uint32 InBankIndex)
+	FSkinnedMeshInstanceData(const FTransform3f& InTransform, uint32 InAnimationIndex)
 	: Transform(InTransform)
-	, BankIndex(InBankIndex)
+	, AnimationIndex(InAnimationIndex)
 	{
 	}
 
 	friend FArchive& operator<<(FArchive& Ar, FSkinnedMeshInstanceData& InstanceData)
 	{
 		Ar << InstanceData.Transform;
-		Ar << InstanceData.BankIndex;
+		Ar << InstanceData.AnimationIndex;
 		return Ar;
 	}
 };
 
 UCLASS(ClassGroup=Rendering, hidecategories=(Object,Activation,Collision,"Components|Activation",Physics), editinlinenew, meta=(BlueprintSpawnableComponent), Blueprintable, MinimalAPI)
+UE_EXPERIMENTAL(5.6, "This class is currently extremely experimental and should not be used at this time.")
 class UInstancedSkinnedMeshComponent : public USkinnedMeshComponent
 {
 	GENERATED_UCLASS_BODY()
 	
 protected:
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = Animation)
+	TObjectPtr<class UTransformProviderData> TransformProvider;
+
 	/** Array of instances, bulk serialized. */
 	UPROPERTY(EditAnywhere, SkipSerialization, DisplayName="Instances", Category=Instances, meta=(MakeEditWidget=true, EditFixedOrder))
 	TArray<FSkinnedMeshInstanceData> InstanceData;
@@ -92,9 +96,6 @@ protected:
 	/** If true, this component will avoid serializing its per instance data / those properties will also not be editable */
 	UPROPERTY()
 	uint8 bInheritPerInstanceData : 1;
-
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = Animation, meta = (ShowOnlyInnerProperties))
-	TArray<struct FAnimBankItem> AnimBankItems;
 
 	UPROPERTY()
 	FBox PrimitiveBoundsOverride;
@@ -154,8 +155,6 @@ public:
 #endif
 	//~ End USkinnedMeshComponent Interface
 
-	ENGINE_API void BuildSceneDesc(FPrimitiveSceneProxyDesc* InSceneProxyDesc, FPrimitiveSceneDesc& OutPrimitiveSceneDesc);
-
 public:
 	void SetNumGPUInstances(int32 InCount);
 
@@ -166,11 +165,11 @@ public:
 
 	/** Add an instance to this component. Transform is given in local space of this component unless bWorldSpace is set. */
 	UFUNCTION(BlueprintCallable, Category = "Components|InstancedSkinnedMesh")
-	ENGINE_API FPrimitiveInstanceId AddInstance(const FTransform& InstanceTransform, int32 BankIndex, bool bWorldSpace = false);
+	ENGINE_API FPrimitiveInstanceId AddInstance(const FTransform& InstanceTransform, int32 AnimationIndex, bool bWorldSpace = false);
 
 	/** Add multiple instances to this component. Transform is given in local space of this component unless bWorldSpace is set. */
 	UFUNCTION(BlueprintCallable, Category = "Components|InstancedSkinnedMesh")
-	ENGINE_API TArray<FPrimitiveInstanceId> AddInstances(const TArray<FTransform>& Transforms, const TArray<int32>& BankIndices, bool bShouldReturnIds, bool bWorldSpace = false);
+	ENGINE_API TArray<FPrimitiveInstanceId> AddInstances(const TArray<FTransform>& Transforms, const TArray<int32>& AnimationIndices, bool bShouldReturnIds, bool bWorldSpace = false);
 
 	/** Update custom data for specific instance */
 	UFUNCTION(BlueprintCallable, Category = "Components|InstancedSkinnedMesh")
@@ -190,8 +189,8 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Components|InstancedSkinnedMesh")
 	ENGINE_API bool GetInstanceTransform(FPrimitiveInstanceId InstanceId, FTransform& OutInstanceTransform, bool bWorldSpace = false) const;
 
-	/** Get the bank index for the instance specified. Returns True on success. */
-	ENGINE_API bool GetInstanceBankIndex(FPrimitiveInstanceId InstanceId, int32& OutBankIndex) const;
+	/** Get the animation index for the instance specified. Returns True on success. */
+	ENGINE_API bool GetInstanceAnimationIndex(FPrimitiveInstanceId InstanceId, int32& OutAnimationIndex) const;
 
 	/** Remove the instance specified. Returns True on success. */
 	UFUNCTION(BlueprintCallable, Category = "Components|InstancedSkinnedMesh")
@@ -206,7 +205,10 @@ public:
 	ENGINE_API void ClearInstances();
 
 	UFUNCTION(BlueprintCallable, Category = "Components|InstancedSkinnedMesh")
-	ENGINE_API int32 AddAnimBankItem(const FAnimBankItem& BankItem);
+	ENGINE_API class UTransformProviderData* GetTransformProvider() const;
+
+	UFUNCTION(BlueprintCallable, Category = "Components|InstancedSkinnedMesh")
+	ENGINE_API void SetTransformProvider(class UTransformProviderData* InTransformProvider);
 
 	/**
 	 * Optimize the instance data by performing sorting according to spatial hash on the _source_ data.
@@ -218,10 +220,6 @@ public:
 
 	ENGINE_API bool IsEnabled() const;
 	ENGINE_API int32 GetInstanceCount() const;
-
-	ENGINE_API TArrayView<const struct FAnimBankItem> GetAnimBankItems() const;
-
-	ENGINE_API void SetAnimBankItems(TArrayView<const struct FAnimBankItem> InAnimBankItems);
 
 	int32 GetNumCustomDataFloats() const { return NumCustomDataFloats; }
 	const TArray<float>& GetInstanceCustomData() const { return InstanceCustomData; }
@@ -240,7 +238,7 @@ protected:
 	/** Applies the cached component instance data to a newly blueprint constructed component. */
 	void ApplyComponentInstanceData(struct FInstancedSkinnedMeshComponentInstanceData* ComponentInstanceData);
 
-	FInstanceDataManagerSourceDataDesc GetComponentDesc(ERHIFeatureLevel::Type FeatureLevel);
+	FInstanceDataManagerSourceDataDesc GetComponentDesc(EShaderPlatform InShaderPlatform);
 
 #if WITH_EDITOR
 	/** One bit per instance if the instance is selected. */
@@ -253,7 +251,7 @@ protected:
 
 	/** 
 	 */
-	FPrimitiveInstanceId AddInstanceInternal(int32 InstanceIndex, const FTransform& InstanceTransform, int32 BankIndex, bool bWorldSpace);
+	FPrimitiveInstanceId AddInstanceInternal(int32 InstanceIndex, const FTransform& InstanceTransform, int32 AnimationIndex, bool bWorldSpace);
 
 	/** 
 	 */
@@ -267,12 +265,12 @@ private:
 	void SetInstanceDataGPUOnly(bool bInInstancesGPUOnly);
 
 	/** Sets up new instance data to sensible defaults, creates physics counterparts if possible. */
-	void SetupNewInstanceData(FSkinnedMeshInstanceData& InOutNewInstanceData, int32 InInstanceIndex, const FTransform3f& InInstanceTransform, int32 BankIndex);
+	void SetupNewInstanceData(FSkinnedMeshInstanceData& InOutNewInstanceData, int32 InInstanceIndex, const FTransform3f& InInstanceTransform, int32 AnimationIndex);
 
 	static ENGINE_API bool ShouldForceRefPose();
-	static ENGINE_API bool ShouldUseSampledBounds();
+	static ENGINE_API bool ShouldUseAnimationBounds();
 
-	static ENGINE_API FSkeletalMeshObject* CreateMeshObject(const FInstancedSkinnedMeshSceneProxyDesc& InMeshDesc, TConstArrayView<FAnimBankItem> InAnimBankItems, FSkeletalMeshRenderData* InRenderData, ERHIFeatureLevel::Type InFeatureLevel);
+	static ENGINE_API FSkeletalMeshObject* CreateMeshObject(const FInstancedSkinnedMeshSceneProxyDesc& InMeshDesc, TObjectPtr<UTransformProviderData> InTransformProvider, FSkeletalMeshRenderData* InRenderData, ERHIFeatureLevel::Type InFeatureLevel);
 	static ENGINE_API FPrimitiveSceneProxy* CreateSceneProxy(const FInstancedSkinnedMeshSceneProxyDesc& Desc, bool bHideSkin, bool bShouldNaniteSkin, bool bIsEnabled, int32 MinLODIndex);
 
 	TSharedPtr<FInstanceDataSceneProxy, ESPMode::ThreadSafe> GetOrCreateInstanceDataSceneProxy();
@@ -284,7 +282,6 @@ private:
 	FInstanceDataManager InstanceDataManager;
 
 	friend class FInstancedSkinnedMeshSceneProxy;
-	friend class FInstancedSkinnedMeshObject;
 	friend class FInstancedSkinnedMeshComponentHelper;
 	friend struct FInstancedSkinnedMeshComponentInstanceData;
 	friend struct FInstancedSkinnedMeshSceneProxyDesc;
@@ -292,6 +289,10 @@ private:
 
 private:
 	void SetSkinnedAssetCallback();
+
+public:
+	UE_DEPRECATED(5.7, "Method removed.")
+	void BuildSceneDesc(FPrimitiveSceneProxyDesc* InSceneProxyDesc, FPrimitiveSceneDesc& OutPrimitiveSceneDesc) {}
 };
 
 /** Helper class used to preserve state across blueprint re-instancing */

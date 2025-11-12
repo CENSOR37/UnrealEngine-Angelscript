@@ -27,10 +27,10 @@ struct FInterchangeLodSceneNodeContainer
 	GENERATED_BODY()
 
 	/**
-	 * Each scene node here represents a mesh scene node. If it represents a LOD group, there may be more then one mesh scene node for a specific LOD index.
+	 * Each scene node here represents a mesh scene/component node. If it represents a LOD group, there may be more then one mesh scene node for a specific LOD index.
 	 */
 	UPROPERTY(EditAnywhere, Category = "Interchange | Pipeline | MeshesInstance")
-	TArray<TObjectPtr<const UInterchangeSceneNode>> SceneNodes;
+	TArray<TObjectPtr<const UInterchangeBaseNode>> BaseNodes;
 };
 
 /*
@@ -61,7 +61,7 @@ struct FInterchangeMeshInstance
 	 * This member is null unless the mesh instance represents a LOD group.
 	 */
 	UPROPERTY(EditAnywhere, Category = "Interchange | Pipeline | MeshesInstance")
-	TObjectPtr<const UInterchangeSceneNode> LodGroupNode;
+	TObjectPtr<const UInterchangeBaseNode> LodGroupNode;
 
 	UPROPERTY(EditAnywhere, Category = "Interchange | Pipeline | MeshesInstance")
 	bool bReferenceSkinnedMesh;
@@ -335,8 +335,10 @@ public:
 	/**
 	* Return a list of skinned FInterchangeMeshInstance UIDs that can be combined together.
 	* We cannot create a skinned mesh that has multiple skeleton root nodes. This function returns a combined MeshInstance per skeleton roots.
+	* 
+	* @Param bUseSingleBoneForConvertedMeshes - If true, the skeleton roots assigned to non-skinned meshes will be using a single bone. Otherwise, the skeleton will follow the hierarchy scene node hierarchy.
 	*/
-	UE_API void GetCombinedSkinnedMeshInstances(TMap<FString, TArray<FString>>& OutMeshInstanceUidsPerSkeletonRootUid) const;
+	UE_API void GetCombinedSkinnedMeshInstances(TMap<FString, TArray<FString>>& OutMeshInstanceUidsPerSkeletonRootUid, bool bUseSingleBoneForConvertedMeshes = false) const;
 	
 	/**
 	* Return the skeleton root node UID. This is the UID for a UInterchangeSceneNode that has a "Joint" specialized type.
@@ -356,16 +358,28 @@ public:
 
 	UE_API FString GetMeshGeometrySkeletonRootUid(const FInterchangeMeshGeometry& MeshGeometry) const;
 
+	/**
+    * Returns true if there are nanite assembly mesh-to-mesh dependencies specified by the input meshes.
+    */
+	UE_API bool HasAssemblyMeshDependencies() const;
+
+	/**
+	* Returns true if the given mesh uid is the base or part mesh of a nanite assembly.
+	*/
+	UE_API bool IsAssemblyMeshUid(const FString& MeshUid) const;
+
+
 	UFUNCTION(BlueprintCallable, Category = "Interchange | Pipeline | Meshes")
 	void SetContext(const FInterchangePipelineMeshesUtilitiesContext& Context) const
 	{
 		CurrentDataContext = Context;
 	}
-	
+
 protected:
 	TMap<FString, FInterchangeMeshGeometry> MeshGeometriesPerMeshUid;
 	TMap<FString, FInterchangeMeshInstance> MeshInstancesPerMeshInstanceUid;
 	TMap<FString, FString> SkeletonRootUidPerMeshUid;
+	TSet<FString> AssemblyMeshUids;
 
 	UInterchangeBaseNodeContainer* BaseNodeContainer;
 

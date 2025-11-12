@@ -45,8 +45,8 @@ private:
 	virtual FSlateIcon GetIconInternal() override { return Icon; }
 	virtual FText GetDisplayNameInternal() const override;
 	virtual uint64 GetObjectIdInternal() const override { return ObjectId; }
-	virtual void IterateSubTracksInternal(TFunction<void(TSharedPtr<FRewindDebuggerTrack> SubTrack)> IteratorFunction) override;
-		
+	virtual TConstArrayView<TSharedPtr<FRewindDebuggerTrack>> GetChildrenInternal(TArray<TSharedPtr<FRewindDebuggerTrack>>& OutTracks) const override;
+
 	TSharedPtr<SSegmentedTimelineView::FSegmentData> GetSegmentData() const;
 	
 	uint64 ObjectId;
@@ -70,7 +70,7 @@ public:
 
 private:
 	virtual bool UpdateInternal() override;
-	virtual void IterateSubTracksInternal(TFunction<void(TSharedPtr<FRewindDebuggerTrack> SubTrack)> IteratorFunction) override;
+	virtual TConstArrayView<TSharedPtr<FRewindDebuggerTrack>> GetChildrenInternal(TArray<TSharedPtr<FRewindDebuggerTrack>>& OutTracks) const override;
 
 	virtual FName GetNameInternal() const override { return "PoseWatches"; }
 	virtual FText GetDisplayNameInternal() const override { return NSLOCTEXT("RewindDebugger", "PoseWatchesTrackName", "Pose Watches"); }
@@ -90,8 +90,8 @@ private:
 	virtual FName GetTargetTypeNameInternal() const;
 	virtual FName GetNameInternal() const override;
 	virtual void GetTrackTypesInternal(TArray<FRewindDebuggerTrackType>& Types) const override;
-	virtual TSharedPtr<FRewindDebuggerTrack> CreateTrackInternal(uint64 ObjectId) const override;
-	virtual bool HasDebugInfoInternal(uint64 ObjectId) const override;
+	virtual TSharedPtr<FRewindDebuggerTrack> CreateTrackInternal(const FObjectId& InObjectId) const override;
+	virtual bool HasDebugInfoInternal(const FObjectId& InObjectId) const override;
 };
 
 }

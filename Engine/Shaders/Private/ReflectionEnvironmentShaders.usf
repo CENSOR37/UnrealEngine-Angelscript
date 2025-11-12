@@ -413,6 +413,8 @@ void ApplyLowerHemisphereColorPS(
 	in float4 SVPos : SV_POSITION,
 	out float4 OutLuminanceAlpha : SV_Target0)
 {
+	ResolvedView = ResolveView();
+
 	float2 UV = SVPos.xy * SvPositionToUVScale;
 	float2 ScaledUVs = UV * 2 - 1;
 
@@ -431,7 +433,8 @@ void ApplyLowerHemisphereColorPS(
 		float Coverage = 0.0f;
 		Coverage = pow(saturate(LowerHemisphereSolidColor.a), 2.2);
 		Coverage = saturate(LowerHemisphereSolidColor.a);
-		OutLuminanceAlpha = float4(lerp(OutLuminanceAlpha.rgb, LowerHemisphereSolidColor.rgb ,Coverage), OutLuminanceAlpha.a * (1.0 - Coverage));
+		const float Exposure = ResolvedView.RealTimeReflectionCapture ? ResolvedView.RealTimeReflectionCapturePreExposure : ResolvedView.PreExposure;
+		OutLuminanceAlpha = float4(lerp(OutLuminanceAlpha.rgb, LowerHemisphereSolidColor.rgb * Exposure, Coverage), OutLuminanceAlpha.a * (1.0 - Coverage));
 	}
 }
 
@@ -785,7 +788,7 @@ void ComputeSkyEnvMapDiffuseIrradianceCS(uint3 ThreadId : SV_DispatchThreadID)
 		for (float V = 0.0f; V < 1.0f; V += 1.0f / SuperSampleAxisCount)
 		{
 			const float3 SampleDirection = UniformSampleSphere((float2(ThreadId.xy) + float2(U,V)) / float2(THREADGROUP_SIZE_X, THREADGROUP_SIZE_Y)).xyz;
-			IrradianceSHAcc = AddSH(IrradianceSHAcc, SampleSHRGB(SampleDirection, SuperSampleUniformSampleSolidAngle, MipLevel));
+			IrradianceSHAcc = AddSH3(IrradianceSHAcc, SampleSHRGB(SampleDirection, SuperSampleUniformSampleSolidAngle, MipLevel));
 		}
 	}
 
@@ -802,13 +805,13 @@ void ComputeSkyEnvMapDiffuseIrradianceCS(uint3 ThreadId : SV_DispatchThreadID)
 
 	if (LinearIndex < 32)
 	{
-		IrradianceSHShared[LinearIndex] = AddSH(IrradianceSHShared[LinearIndex], IrradianceSHShared[LinearIndex + 32]);
+		IrradianceSHShared[LinearIndex] = AddSH3(IrradianceSHShared[LinearIndex], IrradianceSHShared[LinearIndex + 32]);
 	}
 	GroupMemoryBarrierWithGroupSync();
 
 	if (LinearIndex < 16)
 	{
-		IrradianceSHShared[LinearIndex] = AddSH(IrradianceSHShared[LinearIndex], IrradianceSHShared[LinearIndex + 16]);
+		IrradianceSHShared[LinearIndex] = AddSH3(IrradianceSHShared[LinearIndex], IrradianceSHShared[LinearIndex + 16]);
 	}
 	GroupMemoryBarrierWithGroupSync();
 
@@ -816,20 +819,20 @@ void ComputeSkyEnvMapDiffuseIrradianceCS(uint3 ThreadId : SV_DispatchThreadID)
 
 	if (LinearIndex < 8)
 	{
-		IrradianceSHShared[LinearIndex] = AddSH(IrradianceSHShared[LinearIndex], IrradianceSHShared[LinearIndex + 8]);
+		IrradianceSHShared[LinearIndex] = AddSH3(IrradianceSHShared[LinearIndex], IrradianceSHShared[LinearIndex + 8]);
 	}
 	if (LinearIndex < 4)
 	{
-		IrradianceSHShared[LinearIndex] = AddSH(IrradianceSHShared[LinearIndex], IrradianceSHShared[LinearIndex + 4]);
+		IrradianceSHShared[LinearIndex] = AddSH3(IrradianceSHShared[LinearIndex], IrradianceSHShared[LinearIndex + 4]);
 	}
 	if (LinearIndex < 2)
 	{
-		IrradianceSHShared[LinearIndex] = AddSH(IrradianceSHShared[LinearIndex], IrradianceSHShared[LinearIndex + 2]);
+		IrradianceSHShared[LinearIndex] = AddSH3(IrradianceSHShared[LinearIndex], IrradianceSHShared[LinearIndex + 2]);
 	}
 
 	if (LinearIndex < 1)
 	{
-		FThreeBandSHVectorRGB SkyIrradiance = AddSH(IrradianceSHShared[LinearIndex], IrradianceSHShared[LinearIndex + 1]);
+		FThreeBandSHVectorRGB SkyIrradiance = AddSH3(IrradianceSHShared[LinearIndex], IrradianceSHShared[LinearIndex + 1]);
 
 		// Pack the SH coefficients in a way that makes applying the lighting use the least shader instructions
 		// This has the diffuse convolution coefficients baked in. See "Stupid Spherical Harmonics (SH) Tricks".
@@ -982,14 +985,6 @@ float3 GetIlluminance()
 	return IlluminanceAcc.rgb;
 }
 
-float GetSimpleAutoExposure()
-{
-	float3 IlluminanceAcc = GetIlluminance();
-	float MaxIlluminance = max3(IlluminanceAcc.r, IlluminanceAcc.g, IlluminanceAcc.b);
-	float SimpleAutoExposure = 1.0f / (MaxIlluminance <= 0.0 ? 0.01f : MaxIlluminance);
-	return 1.0;// SimpleAutoExposure; Disabled for now, using the view exposure
-}
-
 float4 SampleCubeAsLatLon(TextureCube CubeTexture, SamplerState CubeSampler, float2 UV)
 {
 	float HAngle = UV.x * 2.0 * PI;
@@ -998,7 +993,6 @@ float4 SampleCubeAsLatLon(TextureCube CubeTexture, SamplerState CubeSampler, flo
 	float3 DirFromLatLong = float3(cos(HAngle) * CosVAngle, sin(HAngle) * CosVAngle, -sin(VAngle));
 
 	float4 DebugVis = TextureCubeSampleLevel(CubeTexture, CubeSampler, DirFromLatLong, 0);
-	DebugVis.rgb *= GetSimpleAutoExposure();
 	return DebugVis;
 }
 
@@ -1022,7 +1016,6 @@ float4 SampleCubeAsSphere(TextureCube CubeTexture, SamplerState CubeSampler, flo
 		}
 
 		DebugVis = TextureCubeSampleLevel(CubeTexture, CubeSampler, mul(N, (float3x3)ResolvedView.ViewToTranslatedWorld), 0);
-		DebugVis.rgb *= GetSimpleAutoExposure();
 	}
 
 	return DebugVis;
@@ -1117,6 +1110,7 @@ void VisualizeIlluminanceMeterPS(
 	{
 		float2 UV = (SVPos.xy - float2(SkyMapPreviewOrigin)) / float2(SkyMapPreviewSize);
 		float4 DebugVis = SampleCubeAsLatLon(SkyLightCubeTexture, SkyLightCubeSampler, UV);
+		DebugVis.rgb *= ResolvedView.SkyLightColor.rgb;
 		OutColor = float4(DebugVis.rgb * ResolvedView.PreExposure, 0.0);
 	}
 	else if (all(uint2(SVPos.xy) >= SphereIlluMapPreviewOrigin) && all(uint2(SVPos.xy) <= (SphereIlluMapPreviewOrigin + SphereIlluMapPreviewSize)))
@@ -1130,6 +1124,7 @@ void VisualizeIlluminanceMeterPS(
 	{
 		float2 UV = (SVPos.xy - float2(SphereSkyMapPreviewOrigin)) / float2(SphereSkyMapPreviewSize);
 		float4 DebugVis = SampleCubeAsSphere(SkyLightCubeTexture, SkyLightCubeSampler, UV);
+		DebugVis.rgb *= ResolvedView.SkyLightColor.rgb;
 		OutColor = float4(DebugVis.rgb * ResolvedView.PreExposure, 0.0);
 	}
 	else

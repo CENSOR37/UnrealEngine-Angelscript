@@ -20,36 +20,32 @@ static float GLOBAL_UNITS = 100.0f; // (1.0f = meters), (100.0f = centimeters)
 static float MIN_MASS = 0.5f;
 
 // A long tail ease out function. Input range, 0-1. 
-FORCEINLINE static float QuarticEaseOut(const float& Input){ return (FMath::Pow(Input-1.0f, 4.0f) * -1.0f) + 1.0f; };
+inline static float QuarticEaseOut(const float& Input){ return (FMath::Pow(Input-1.0f, 4.0f) * -1.0f) + 1.0f; };
 // A C2 continuous ease out function. Input range, 0-1
-FORCEINLINE static float CircularEaseOut(const float& Input){ return FMath::Sqrt(1.0f - FMath::Pow(Input - 1.0f, 2.0f)); };
+inline static float CircularEaseOut(const float& Input){ return FMath::Sqrt(1.0f - FMath::Pow(Input - 1.0f, 2.0f)); };
 // An ease out function. Input range, 0-1.
-FORCEINLINE static float SquaredEaseOut(const float& Input){ return (FMath::Pow(Input-1.0f, 2.0f) * -1.0f) + 1.0f; };
+inline static float SquaredEaseOut(const float& Input){ return (FMath::Pow(Input-1.0f, 2.0f) * -1.0f) + 1.0f; };
 
 struct FRigidBody;
 
 struct FEffectorSettings
 {
 	/** Range 0-1, default is 1. Blend between the input bone position (0.0) and the current effector position (1.0).*/
-	UPROPERTY(EditAnywhere, Category = "Goal Settings", meta = (ClampMin = "0.0", ClampMax = "1.0", UIMin = "0.0", UIMax = "1.0"))
 	float PositionAlpha = 1.0f;
 
 	/** Range 0-1, default is 1. Blend between the input bone rotation (0.0) and the current effector rotation (1.0).*/
-	UPROPERTY(EditAnywhere, Category = "Goal Settings", meta = (ClampMin = "0.0", ClampMax = "1.0", UIMin = "0.0", UIMax = "1.0"))
 	float RotationAlpha = 1.0f;
 
 	/** Range 0-1 (default is 1.0). The strength of the effector when pulling the bone towards it's target location.
 	* At 0.0, the effector does not pull at all, but the bones between the effector and the root will still slightly resist motion from other effectors.
 	* This can thus act as a "stabilizer" of sorts for parts of the body that you do not want to behave in a pure FK fashion.
 	*/
-	UPROPERTY(EditAnywhere, Category="Effector")
 	float StrengthAlpha = 1.0f;
 
 	/** Range 0-inf (default is 0). Explicitly set the number of bones up the hierarchy to consider part of this effector's 'chain'.
 	* The "chain" of bones is used to apply Preferred Angles, Pull Chain Alpha and Chain "Sub Solves".
 	* If left at 0, the solver will attempt to determine the root of the chain by searching up the hierarchy until it finds a branch or another effector, whichever it finds first.
 	*/
-	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Full Body IK Effector", meta = (ClampMin = "0", UIMin = "0"))
 	int32 ChainDepth = 0;
 
 	/** Range 0-1 (default is 1.0). When enabled (greater than 0.0), the solver internally partitions the skeleton into 'chains' which extend from the effector to the nearest fork in the skeleton.
@@ -57,19 +53,17 @@ struct FEffectorSettings
 	*This can improve the results for sparse bone chains, and significantly improve convergence on dense bone chains.
 	*But it may cause undesirable results in highly constrained bone chains (like robot arms).
 	*/
-	UPROPERTY(EditAnywhere, Category="Effector")
 	float PullChainAlpha = 1.0f;
 
 	/** Range 0-1 (default is 1.0).
 	*Blends the effector bone rotation between the rotation of the effector transform (1.0) and the rotation of the input bone (0.0).*/
-	UPROPERTY(EditAnywhere, Category="Effector")
 	float PinRotation = 1.0f;
 };
 
 struct FEffector
 {
-	FVector Position;
-	FQuat Rotation;
+	FVector PositionFinal;
+	FQuat RotationFinal;
 
 	FVector PositionOrig;
 	FQuat RotationOrig;
@@ -80,7 +74,7 @@ struct FEffector
 	FEffectorSettings Settings;
 
 	FBone* Bone;
-	TWeakPtr<FPinConstraint> Pin;
+	FPinConstraint* Pin;
 	FRigidBody* ChainRootBody = nullptr;
 	int32 ChainDepthInitializedWith = -1;
 	float DistToChainRootInInputPose;
@@ -238,8 +232,8 @@ public:
 
 	PBIK_API void SetEffectorGoal(
 		const int32 Index, 
-		const FVector& InPosition, 
-		const FQuat& InRotation, 
+		const FVector& InGoalPosition, 
+		const FQuat& InGoalRotation, 
 		const PBIK::FEffectorSettings& Settings);
 
 	PBIK_API void GetBoneGlobalTransform(const int32 Index, FTransform& OutTransform);

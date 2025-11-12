@@ -74,6 +74,8 @@ struct FIKRetargetRunIKRigOp : public FIKRetargetOpBase
 
 	UE_API virtual void OnAddedToStack(const UIKRetargeter* InRetargetAsset, const FIKRetargetOpBase* InParentOp) override;
 
+	UE_API virtual void OnAssignIKRig(const ERetargetSourceOrTarget SourceOrTarget, const UIKRigDefinition* InIKRig, const FIKRetargetOpBase* InParentOp) override;
+
 	UE_API virtual FIKRetargetOpSettingsBase* GetSettings() override;
 	
 	UE_API virtual const UScriptStruct* GetSettingsType() const override;
@@ -81,6 +83,18 @@ struct FIKRetargetRunIKRigOp : public FIKRetargetOpBase
 	UE_API virtual const UScriptStruct* GetType() const override;
 	
 	virtual bool CanHaveChildOps() const override { return true; };
+
+	UE_API virtual void InitializeBeforeChildren(
+		FIKRetargetProcessor& InProcessor,
+		const FRetargetSkeleton& InSourceSkeleton,
+		const FTargetSkeleton& InTargetSkeleton,
+		FIKRigLogger& Log) override;
+	
+	UE_API virtual void RunBeforeChildren(
+		FIKRetargetProcessor& InProcessor,
+		const double InDeltaTime,
+		const TArray<FTransform>& InSourceGlobalPose,
+		TArray<FTransform>& OutTargetGlobalPose) override;
 
 	UE_API virtual const UIKRigDefinition* GetCustomTargetIKRig() const override;
 
@@ -96,13 +110,20 @@ struct FIKRetargetRunIKRigOp : public FIKRetargetOpBase
 	FRetargetChainMapping ChainMapping;
 
 #if WITH_EDITOR
+	
 	UE_API virtual void DebugDraw(
 		FPrimitiveDrawInterface* InPDI,
+		const FTransform& InSourceTransform,
 		const FTransform& InComponentTransform,
 		const double InComponentScale,
 		const FIKRetargetDebugDrawState& InEditorState) const override;
+
+	virtual bool HasDebugDrawing() override { return true; };
+	
 	UE_API void SaveInitialGoalTransformsIntoDebugData(const FIKRetargetProcessor& InProcessor, const TArray<FTransform>& InTargetGlobalPose);
+	
 	UE_API void SaveCurrentGoalTransformsIntoDebugData();
+	
 	TArray<FRunIKRigOpGoalDebugData> GoalDebugData;
 	static UE_API FCriticalSection DebugDataMutex;
 #endif
@@ -111,8 +132,12 @@ struct FIKRetargetRunIKRigOp : public FIKRetargetOpBase
 	
 private:
 
+	void ResetGoalContainer(const TArray<FTransform> &InTargetGlobalPose, FIKRigGoalContainer& InOutGoalContainer);
+
 	/** The IK Rig processor for running IK on the target */
 	FIKRigProcessor IKRigProcessor;
+
+	TMap<FName, int32> GoalBoneIndicesMap;
 };
 
 /* The blueprint/python API for editing a Run IK Rig Op */

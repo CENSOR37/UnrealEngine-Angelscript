@@ -11,9 +11,10 @@
 #include "DynamicMeshes/AvaShapeDynMeshBase.h"
 #include "GameFramework/Actor.h"
 #include "Handling/AvaHandleUtilities.h"
-#include "IAvaMaskMaterialHandle.h"
 #include "Handling/AvaObjectHandleSubsystem.h"
 #include "Materials/MaterialInterface.h"
+#include "IAvaMaskMaterialHandle.h"
+#include "Materials/Material.h"
 
 namespace UE::AvaMask::Private
 {
@@ -86,23 +87,22 @@ TArray<TSharedPtr<IAvaMaskMaterialHandle>> FAvaMaskAvaShapeMaterialCollectionHan
 		RefreshMaterials();
 	}
 	
-	for (TPair<int32, TSharedPtr<IAvaMaskMaterialHandle>>& SlotMaterialHandle : MaterialHandles)
+	for (const TPair<int32, TSharedPtr<IAvaMaskMaterialHandle>>& SlotMaterialHandle : MaterialHandles)
 	{
 		// Account for empty/unoccupied slot
-		if (TSharedPtr<IAvaMaskMaterialHandle>& MaterialHandle = SlotMaterialHandle.Value)
+		TSharedPtr<IAvaMaskMaterialHandle> MaterialHandle = SlotMaterialHandle.Value;
+		if (!UE::Ava::Internal::IsHandleValid(MaterialHandle))
 		{
-			if (!UE::Ava::Internal::IsHandleValid(MaterialHandle))
+			if (RefreshMaterials())
 			{
-				if (RefreshMaterials())
-				{
-					return GetMaterialHandles();
-				}
-
-				return { };
+				MaterialHandles.GenerateValueArray(MtlHandles);
+				break;
 			}
-		
-			MtlHandles.Emplace(MaterialHandle);
+
+			return { };
 		}
+		
+		MtlHandles.Emplace(MaterialHandle);
 	}
 	
 	return MtlHandles;
@@ -255,12 +255,7 @@ void FAvaMaskAvaShapeMaterialCollectionHandle::MapEachMaterialHandle(TFunctionRe
 		GetMaterialHandles();
 		
 		TArray<TObjectPtr<UMaterialInterface>> MappedMaterials;
-        MappedMaterials.Init(nullptr, GetNumMaterials());
-
 		TBitArray<> SetFlags;
-		SetFlags.Init(false, MappedMaterials.Num());
-
-        int32 MeshIdx = 0;
 		
 		const FSoftComponentReference ComponentReference = UE::AvaMask::Internal::MakeComponentReference(ShapeComponent->GetOwner(), ShapeComponent);
 		for (TPair<int32, TSharedPtr<IAvaMaskMaterialHandle>>& MaterialHandle : MaterialHandles)
@@ -276,8 +271,8 @@ void FAvaMaskAvaShapeMaterialCollectionHandle::MapEachMaterialHandle(TFunctionRe
 				RemappedMaterial = MaterialHandle.Value->GetMaterial();
 			}
 
-			MappedMaterials[++MeshIdx] = RemappedMaterial;
-			SetFlags[MeshIdx] = RemappedMaterial != nullptr;
+			MappedMaterials.Add(RemappedMaterial);
+			SetFlags.Add(RemappedMaterial != nullptr);
 		}
 
 		SetMaterials(MappedMaterials, SetFlags);
@@ -398,13 +393,9 @@ bool FAvaMaskAvaShapeMaterialCollectionHandle::RefreshMaterials()
 						OccupiedMaterialSlots[InMeshIdx] = true;
 					}
 				}
-				else if (!Material)
-				{
-					MaterialHandles.Emplace(InMeshIdx, nullptr);
-				}
 				else
 				{
-					MaterialHandle = MaterialHandles.Emplace(InMeshIdx, HandleSubsystem->MakeHandle<IAvaMaskMaterialHandle>(Material, UE::AvaMask::Internal::HandleTag));
+					MaterialHandle = MaterialHandles.Emplace(InMeshIdx, HandleSubsystem->MakeMaterialHandle<IAvaMaskMaterialHandle>(Material, UE::AvaMask::Internal::HandleTag));
 					if (!ensureAlways(UE::Ava::Internal::IsHandleValid(MaterialHandle)))
 					{
 						return false;

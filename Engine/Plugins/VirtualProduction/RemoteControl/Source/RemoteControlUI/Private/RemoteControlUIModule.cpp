@@ -5,10 +5,12 @@
 #include "AssetEditor/RemoteControlPresetEditorToolkit.h"
 #include "AssetTools/RemoteControlPresetActions.h"
 #include "AssetToolsModule.h"
+#include "Behaviour/Builtin/Path/RCSetAssetByPathBehaviorNew.h"
 #include "Behaviour/Builtin/Path/RCSetAssetByPathBehaviour.h"
 #include "Commands/RemoteControlCommands.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Components/StaticMeshComponent.h"
+#include "Controller/RCController.h"
 #include "Controller/RCCustomControllerUtilities.h"
 #include "DetailRowMenuContext.h"
 #include "DetailTreeNode.h"
@@ -32,12 +34,13 @@
 #include "RemoteControlSettings.h"
 #include "ScopedTransaction.h"
 #include "Styling/AppStyle.h"
-#include "Styling/AppStyle.h"
 #include "Textures/SlateIcon.h"
 #include "Toolkits/GlobalEditorCommonCommands.h"
 #include "UI/Action/SRCActionPanel.h"
 #include "UI/Behaviour/Builtin/Conditional/SRCBehaviourConditional.h"
 #include "UI/Behaviour/SRCBehaviourPanel.h"
+#include "UI/Controller/CustomControllers/SCustomStatelessEventControllerWidget.h"
+#include "UI/Controller/CustomControllers/SCustomStringListControllerWidget.h"
 #include "UI/Controller/CustomControllers/SCustomTextureControllerWidget.h"
 #include "UI/Customizations/FPassphraseCustomization.h"
 #include "UI/Customizations/NetworkAddressCustomization.h"
@@ -53,6 +56,7 @@
 #include "UI/SRCPanelExposedField.h"
 #include "UI/SRemoteControlPanel.h"
 #include "Widgets/DeclarativeSyntaxSupport.h"
+#include "Widgets/SNullWidget.h"
 
 #define LOCTEXT_NAMESPACE "RemoteControlUI"
 
@@ -67,6 +71,11 @@ static const FName DetailsTabIdentifiers_LevelEditor[] = {
 };
 
 static const int32 DetailsTabIdentifiers_LevelEditor_Count = 4;
+
+namespace UE::RemoteControlUI::Private
+{
+	static const FLazyName DisplayClusterConfigDataClassName = "DisplayClusterConfigurationData";
+}
 
 FRCExposesPropertyArgs::FRCExposesPropertyArgs()
 	: Id(FGuid::NewGuid())
@@ -280,6 +289,7 @@ void FRemoteControlUIModule::StartupModule()
 	RegisterStructCustomizations();
 	RegisterSettings();
 	RegisterWidgetFactories();
+	RegisterDefaultPropertyResolvers();
 }
 
 void FRemoteControlUIModule::ShutdownModule()
@@ -1131,6 +1141,7 @@ void FRemoteControlUIModule::UnregisterStructCustomizations()
 	if (UObjectInitialized())
 	{
 		PropertyEditorModule.UnregisterCustomPropertyTypeLayout(FRCAssetPathElement::StaticStruct()->GetFName());
+		PropertyEditorModule.UnregisterCustomPropertyTypeLayout(FRCAssetPathElementNew::StaticStruct()->GetFName());
 		PropertyEditorModule.UnregisterCustomPropertyTypeLayout(FRCNetworkAddress::StaticStruct()->GetFName());
 		PropertyEditorModule.UnregisterCustomPropertyTypeLayout(FRCPassphrase::StaticStruct()->GetFName());
 	}
@@ -1213,12 +1224,166 @@ TSharedPtr<SWidget> FRemoteControlUIModule::CreateCustomControllerWidget(URCVirt
 {
 	TSharedPtr<SWidget> CustomControllerWidget;
 	const FString& CustomName = UE::RCCustomControllers::GetCustomControllerTypeName(InController);
+	
 	if (CustomName == UE::RCCustomControllers::CustomTextureControllerName)
 	{
-		CustomControllerWidget = SNew(SCustomTextureControllerWidget, InOriginalPropertyHandle);
+		CustomControllerWidget = SNew(SCustomTextureControllerWidget, Cast<URCController>(InController), InOriginalPropertyHandle);
+	}
+	else if (CustomName == UE::RCCustomControllers::CustomStringListControllerName)
+	{
+		CustomControllerWidget = SNew(SCustomStringListControllerWidget, Cast<URCController>(InController), InOriginalPropertyHandle);
+	}
+	else if (CustomName == UE::RCCustomControllers::CustomStatelessEventControllerName)
+	{
+		CustomControllerWidget = SNew(SCustomStatelessEventControllerWidget, Cast<URCController>(InController), InOriginalPropertyHandle);
 	}
 
 	return CustomControllerWidget;
+}
+
+void FRemoteControlUIModule::RegisterPropertyResolver(FName InResolverId, const FRCPropertyResolver& InResolver)
+{
+	PropertyResolvers.FindOrAdd(InResolverId, InResolver);
+}
+
+void FRemoteControlUIModule::UnregisterPropertyResolver(FName InResolverId)
+{
+	PropertyResolvers.Remove(InResolverId);
+}
+
+void FRemoteControlUIModule::RegisterDefaultPropertyResolvers()
+{
+	using namespace UE::RemoteControlUI::Private;
+
+	PropertyResolvers.Add(
+		DisplayClusterConfigDataClassName,
+		FRCPropertyResolver::CreateStatic(&FRemoteControlUIModule::ResolveDisplayClusterConfigurationDataProperty)
+	);
+}
+
+bool FRemoteControlUIModule::ResolveDisplayClusterConfigurationDataProperty(const TSharedRef<FRemoteControlProperty>& InProperty, TArray<UObject*>& InOutBoundObjects, TSharedPtr<FPropertyPath>& OutPropertyPath)
+{
+	for (auto It = InOutBoundObjects.CreateIterator(); It; ++It)
+	{
+		const UObject* BindingObject = *It;
+
+		AActor* OwnerActor = BindingObject->GetTypedOuter<AActor>();
+
+		if (!OwnerActor)
+		{
+			continue;
+		}
+
+		// --- Special NDisplay handling because of their customization ---
+		// Since display cluster config data is not created as a default subobject, therefore we have no way of retrieving the CurrentConfigData property from the config object itself.
+		using namespace UE::RemoteControlUI::Private;
+
+		if (BindingObject->GetClass()->GetFName() != DisplayClusterConfigDataClassName)
+		{
+			continue;
+		}
+
+		FProperty* Property = OwnerActor->GetClass()->FindPropertyByName("CurrentConfigData");
+
+		if (!Property)
+		{
+			continue;
+		}
+
+		// Append "CurrentConfigData" to the beginning of the path.
+		TSharedRef<FPropertyPath> CurrentPropertyPath = InProperty->FieldPathInfo.ToPropertyPath();
+		OutPropertyPath = FPropertyPath::Create(Property);
+
+		for (int32 Index = 0; Index < CurrentPropertyPath->GetNumProperties(); Index++)
+		{
+			OutPropertyPath->AddProperty(CurrentPropertyPath->GetPropertyInfo(Index));
+		}
+
+		return true;
+	}
+
+	return false;
+}
+
+TSharedPtr<FPropertyPath> FRemoteControlUIModule::ResolveProperty(const TSharedRef<FRemoteControlProperty>& InProperty, TArray<UObject*>& InOutBoundObjects)
+{
+	// Resolve it to ensure the property path.
+	InProperty->FieldPathInfo.Resolve(InProperty->GetBoundObject());
+
+	if (!InProperty->FieldPathInfo.IsResolved())
+	{
+		return nullptr;
+	}
+
+	TSharedPtr<FPropertyPath> ResolvedPath;
+
+	for (const TPair<FName, FRCPropertyResolver>& ResolverPair : PropertyResolvers)
+	{
+		const bool bIsResolved = ResolverPair.Value.Execute(InProperty, InOutBoundObjects, ResolvedPath);
+
+		if (bIsResolved)
+		{
+			break;
+		}
+	}
+
+	TArray<UObject*> AdditionalObjects;
+
+	// By default, convert non-actor/actor components to the owning actors.
+	for (auto It = InOutBoundObjects.CreateIterator(); It; ++It)
+	{
+		const UObject* BindingObject = *It;
+
+		AActor* OwnerActor = BindingObject->GetTypedOuter<AActor>();
+
+		if (!OwnerActor)
+		{
+			continue;
+		}
+
+		// When we encounter a non-component object, 
+		if (!BindingObject->IsA<UActorComponent>())
+		{
+			AdditionalObjects.Add(OwnerActor);
+			It.RemoveCurrent();
+		}
+	}
+
+	InOutBoundObjects.Append(AdditionalObjects);
+
+	// And then return the default path resolution
+	return InProperty->FieldPathInfo.ToPropertyPath();
+}
+
+void FRemoteControlUIModule::SelectSource(TSharedPtr<FRemoteControlEntity> InEntity)
+{
+	const TSharedPtr<FRemoteControlField> RCField = StaticCastSharedPtr<FRemoteControlField>(InEntity);
+
+	if (!RCField.IsValid() || RCField->GetStruct() != FRemoteControlProperty::StaticStruct())
+	{
+		return;
+	}
+
+	const TSharedPtr<FRemoteControlProperty> RCProp = StaticCastSharedPtr<FRemoteControlProperty>(RCField);
+
+	TArray<UObject*> BoundObjects = RCProp->GetBoundObjects();
+	TSharedPtr<FPropertyPath> PropertyPath = ResolveProperty(RCProp.ToSharedRef(), BoundObjects);
+
+	SelectObjects(BoundObjects);
+
+	if (!PropertyPath.IsValid())
+	{
+		return;
+	}
+
+	FTimerHandle Handle;
+	const FTimerDelegate Delegate = FTimerDelegate::CreateLambda(([PropertyPath]()
+		{
+			FRemoteControlUIModule::Get().HighlightPropertyInDetailsPanel(*PropertyPath);
+		}));
+
+	// Needed because modifying the selection set is asynchronous.
+	GEditor->GetTimerManager()->SetTimer(Handle, Delegate, 0.1, false, -1);
 }
 
 void FRemoteControlUIModule::RegisterWidgetFactories()

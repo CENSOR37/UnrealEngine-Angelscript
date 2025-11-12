@@ -2,11 +2,15 @@
 
 #include "VT/VirtualTextureRecreate.h"
 
+#include "Components/PrimitiveComponent.h"
 #include "Components/RuntimeVirtualTextureComponent.h"
 #include "Engine/Texture.h"
+#include "MaterialCache/MaterialCacheVirtualTexture.h"
 #include "TextureResource.h"
-#include "VT/RuntimeVirtualTexture.h"
 #include "UObject/UObjectIterator.h"
+#include "VirtualTexturing.h"
+#include "Engine/VirtualTextureCollection.h"
+#include "VT/RuntimeVirtualTexture.h"
 
 namespace VirtualTexture
 {
@@ -15,6 +19,8 @@ namespace VirtualTexture
 	// Note that for pool size scale changes, there will be a transition period (with high memory watermark) where new pools are created before old pools are released.
 	void Recreate()
 	{
+		UE_LOG(LogVirtualTexturing, Display, TEXT("Recreating virtual texture pools."));
+
 		// Reinit streaming virtual textures.
 		for (TObjectIterator<UTexture> It(RF_ClassDefaultObject, true, EInternalObjectFlags::Garbage); It; ++It)
 		{
@@ -29,10 +35,28 @@ namespace VirtualTexture
 		{
 			It->MarkRenderStateDirty();
 		}
+
+		// Reinit material cache virtual textures.
+		for (TObjectIterator<UMaterialCacheVirtualTexture> It(RF_ClassDefaultObject, true, EInternalObjectFlags::Garbage); It; ++It)
+		{
+			It->UpdateResourceWithParams(UTexture::EUpdateResourceFlags::None);
+
+			if (UPrimitiveComponent* Owner = It->OwningComponent.Get())
+			{
+				Owner->MarkRenderStateDirty();
+			}
+		}
+		
+		for (TObjectIterator<UVirtualTextureCollection> It(RF_ClassDefaultObject, true, EInternalObjectFlags::Garbage); It; ++It)
+		{
+			It->UpdateResource();
+		}
 	}
 
-	void Recreate(TConstArrayView < TEnumAsByte<EPixelFormat> > InFormat)
+	void Recreate(TConstArrayView< TEnumAsByte<EPixelFormat> > InFormat)
 	{
+		UE_LOG(LogVirtualTexturing, Display, TEXT("Recreating virtual texture pools for formats."));
+
 		// Reinit streaming virtual textures that match one of our passed in format arrays.
 		for (TObjectIterator<UTexture> It(RF_ClassDefaultObject, true, EInternalObjectFlags::Garbage); It; ++It)
 		{
@@ -77,6 +101,45 @@ namespace VirtualTexture
 				{
 					It->MarkRenderStateDirty();
 				}
+			}
+		}
+
+		// Reinit material cache virtual textures that match the formats
+		for (TObjectIterator<UMaterialCacheVirtualTexture> It(RF_ClassDefaultObject, true, EInternalObjectFlags::Garbage); It; ++It)
+		{
+			FMaterialCacheTagLayout Layout = It->GetRuntimeLayout();
+
+			if (Layout.Layers.Num() != InFormat.Num())
+			{
+				continue;
+			}
+
+			bool bFormatsMatch = true;
+			for (int32 i = 0; i < Layout.Layers.Num(); i++)
+			{
+				if (Layout.Layers[i].CompressedFormat != InFormat[i])
+				{
+					bFormatsMatch = false;
+					break;
+				}
+			}
+
+			if (bFormatsMatch)
+			{
+				It->UpdateResourceWithParams(UTexture::EUpdateResourceFlags::None);
+
+				if (UPrimitiveComponent* Owner = It->OwningComponent.Get())
+				{
+					Owner->MarkRenderStateDirty();
+				}
+			}
+		}
+		
+		for (TObjectIterator<UVirtualTextureCollection> It(RF_ClassDefaultObject, true, EInternalObjectFlags::Garbage); It; ++It)
+		{
+			if (InFormat.Num() == 1 && It->RuntimePixelFormat == InFormat[0])
+			{
+				It->UpdateResource();
 			}
 		}
 	}

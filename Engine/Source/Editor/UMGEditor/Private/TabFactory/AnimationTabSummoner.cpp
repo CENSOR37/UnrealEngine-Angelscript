@@ -86,7 +86,7 @@ bool VerifyAnimationRename( FWidgetBlueprintEditor& BlueprintEditor, UWidgetAnim
 	}
 
 	UWidgetBlueprint* Blueprint = BlueprintEditor.GetWidgetBlueprintObj();
-	if (Blueprint && FindObject<UWidgetAnimation>( Blueprint, *NewAnimationName, true ) )
+	if (Blueprint && FindObject<UWidgetAnimation>( Blueprint, *NewAnimationName, EFindObjectFlags::ExactClass ) )
 	{
 		OutErrorMessage = LOCTEXT( "NameInUseByAnimation", "An animation with this name already exists" );
 		return false;
@@ -500,6 +500,18 @@ public:
 
 private:
 
+	void RefreshCurrentAnimationSelection()
+	{		
+		if(const UWidgetAnimation* CurrentAnim = BlueprintEditor.Pin()->RefreshCurrentAnimation())
+		{
+			const TSharedPtr<FWidgetAnimationListItem>* FoundListItemPtr = Animations.FindByPredicate([&](const TSharedPtr<FWidgetAnimationListItem>& ListItem) { return ListItem->Animation == CurrentAnim; });
+			if (FoundListItemPtr != nullptr)
+			{
+				AnimationListView->SetSelection(*FoundListItemPtr);
+			}
+		}
+	}
+
 	void OnUpdatedAnimationList()
 	{
 		Animations.Empty();
@@ -510,6 +522,8 @@ private:
 		{
 			Animations.Add(MakeShareable(new FWidgetAnimationListItem(Animation)));
 		}
+
+		RefreshCurrentAnimationSelection();
 
 		AnimationListView->RequestListRefresh();
 	}
@@ -558,17 +572,8 @@ private:
 
 
 		TSharedPtr<FWidgetBlueprintEditor> WidgetBlueprintEditorPin = BlueprintEditor.Pin();
-		const UWidgetAnimation* ViewedAnim = WidgetBlueprintEditorPin->RefreshCurrentAnimation();
 
-		if (ViewedAnim)
-		{
-			const TSharedPtr<FWidgetAnimationListItem>* FoundListItemPtr = Animations.FindByPredicate([&](const TSharedPtr<FWidgetAnimationListItem>& ListItem) { return ListItem->Animation == ViewedAnim; });
-
-			if (FoundListItemPtr != nullptr)
-			{
-				AnimationListView->SetSelection(*FoundListItemPtr);
-			}
-		}
+		RefreshCurrentAnimationSelection();
 
 		UWidgetAnimation* CurrentAnim = WidgetBlueprintEditorPin->GetCurrentAnimation();
 		WidgetBlueprintEditorPin->ChangeViewedAnimation(*CurrentAnim);

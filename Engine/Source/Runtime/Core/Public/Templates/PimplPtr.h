@@ -118,7 +118,7 @@ namespace UE::Core::Private::PimplPtr
 		alignas(RequiredAlignment) T Val;
 	};
 
-	FORCEINLINE void CallDeleter(void* Ptr)
+	inline void CallDeleter(void* Ptr)
 	{
 		void* ThunkedPtr = (char*)Ptr - RequiredAlignment;
 
@@ -129,7 +129,7 @@ namespace UE::Core::Private::PimplPtr
 		(*(void(**)(void*) /*noexcept*/)ThunkedPtr)(ThunkedPtr);
 	}
 
-	FORCEINLINE void* CallCopier(void* Ptr)
+	inline void* CallCopier(void* Ptr)
 	{
 		void* BasePtr = (char*)Ptr - RequiredAlignment;
 		void* ThunkedPtr = (char*)BasePtr + sizeof(FDeleteFunc);
@@ -233,8 +233,8 @@ public:
 		}
 	}
 
-	FORCEINLINE bool operator==(TYPE_OF_NULLPTR) { return !IsValid(); }
-	FORCEINLINE bool operator!=(TYPE_OF_NULLPTR) { return  IsValid(); }
+	UE_FORCEINLINE_HINT bool operator==(TYPE_OF_NULLPTR) { return !IsValid(); }
+	UE_FORCEINLINE_HINT bool operator!=(TYPE_OF_NULLPTR) { return  IsValid(); }
 
 private:
 	T* Ptr = nullptr;
@@ -289,7 +289,7 @@ public:
 	{
 	}
 
-	FORCEINLINE TPimplPtr& operator=(TYPE_OF_NULLPTR A)
+	inline TPimplPtr& operator=(TYPE_OF_NULLPTR A)
 	{
 		Super::operator = (A);
 		return *this;
@@ -304,8 +304,8 @@ public:
 };
 
 #if !PLATFORM_COMPILER_HAS_GENERATED_COMPARISON_OPERATORS
-template <typename T, EPimplPtrMode Mode> FORCEINLINE bool operator==(TYPE_OF_NULLPTR, const TPimplPtr<T, Mode>& Ptr) { return !Ptr.IsValid(); }
-template <typename T, EPimplPtrMode Mode> FORCEINLINE bool operator!=(TYPE_OF_NULLPTR, const TPimplPtr<T, Mode>& Ptr) { return  Ptr.IsValid(); }
+template <typename T, EPimplPtrMode Mode> UE_FORCEINLINE_HINT bool operator==(TYPE_OF_NULLPTR, const TPimplPtr<T, Mode>& Ptr) { return !Ptr.IsValid(); }
+template <typename T, EPimplPtrMode Mode> UE_FORCEINLINE_HINT bool operator!=(TYPE_OF_NULLPTR, const TPimplPtr<T, Mode>& Ptr) { return  Ptr.IsValid(); }
 #endif
 
 /**
@@ -316,7 +316,7 @@ template <typename T, EPimplPtrMode Mode> FORCEINLINE bool operator!=(TYPE_OF_NU
  * DeepCopy Usage: TPimplPtr<FMyType, EPimplPtrMode::DeepCopy> MyPtr = MakePimpl<FMyType, EPimplPtrMode::DeepCopy>(...arguments...);
  */
 template <typename T, EPimplPtrMode Mode = EPimplPtrMode::NoCopy, typename... ArgTypes>
-FORCEINLINE TPimplPtr<T, Mode> MakePimpl(ArgTypes&&... Args)
+inline TPimplPtr<T, Mode> MakePimpl(ArgTypes&&... Args)
 {
 	using FHeapType = UE::Core::Private::PimplPtr::TPimplHeapObjectImpl<T>;
 	using FHeapConstructType = typename std::conditional<Mode == EPimplPtrMode::NoCopy, typename FHeapType::ENoCopyType,

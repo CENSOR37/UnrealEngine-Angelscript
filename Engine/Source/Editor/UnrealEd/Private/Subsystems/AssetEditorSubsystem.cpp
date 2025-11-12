@@ -38,6 +38,8 @@
 
 #include "Elements/SMInstance/SMInstanceElementData.h" // For SMInstanceElementDataUtil::SMInstanceElementsEnabled
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(AssetEditorSubsystem)
+
 
 #define LOCTEXT_NAMESPACE "AssetEditorSubsystem"
 
@@ -124,7 +126,7 @@ void UAssetEditorSubsystem::InitializeRecentAssets()
 	if(RecentAssetsList->GetNumItems() != RecentAssetEditors.Num())
 	{
 		bFoundRecentAssetEditorsCleanly = false;
-		UE_LOG(LogAssetEditorSubsystem, Warning, TEXT("Something went wrong while loading recent assets! Num Recent Assets  = %d, Num Recent Asset Editors = %d"), RecentAssetsList->GetNumItems(), RecentAssetEditors.Num());
+		UE_LOG(LogAssetEditorSubsystem, Display, TEXT("Something went wrong while loading recent assets! Num Recent Assets  = %d, Num Recent Asset Editors = %d"), RecentAssetsList->GetNumItems(), RecentAssetEditors.Num());
 	}
 
 	// If we have corrupt data, simply ignore the asset editor list instead of potentially showing an asset in the wrong asset editor's recents
@@ -457,9 +459,10 @@ void UAssetEditorSubsystem::NotifyEditorClosed(IAssetEditorInstance* InInstance)
 bool UAssetEditorSubsystem::CloseAllAssetEditors()
 {
 	bool bAllEditorsClosed = true;
-	for (TMultiMap<IAssetEditorInstance*, FAssetEntry>::TIterator It(OpenedEditors); It; ++It)
+	TArray<IAssetEditorInstance*> OpenedEditorInstances;
+	OpenedEditors.GetKeys(OpenedEditorInstances);
+	for (IAssetEditorInstance* Editor : OpenedEditorInstances) // operate on copy since closing will remove from map
 	{
-		IAssetEditorInstance* Editor = It.Key();
 		if (Editor != nullptr)
 		{
 			if (!Editor->CloseWindow(EAssetEditorCloseReason::CloseAllAssetEditors))

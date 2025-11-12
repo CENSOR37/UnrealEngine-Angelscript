@@ -67,20 +67,18 @@ public:
 #endif
 
 	/**
-	 * Bind our socket name & channel and ensure no other connections are using this combination
+	 * Bind our socket name and ensure no other connections are using this combination
 	 *
-	 * @param Address The address to bind to
 	 * @return True if we bound successfully, false if not and LastSocketError will be set with a reason
 	 */
-	bool BindChannel(const FInternetAddrEOS& Address);
+	bool BindSocketName(const FString& SocketName);
 
 	/**
-	 * Unbind a previously bound socket name and channel.
+	 * Unbind a previously bound socket name.
 	 *
-	 * @param Address The Address to unbind
 	 * @return True if we released the port successfully, false if not and LastSocketError will be set with a reason
 	 */
-	bool UnbindChannel(const FInternetAddrEOS& Address);
+	bool UnbindSocketName(const FString& SocketName);
 
 	/**
 	 * Returns the FSocketSubsytemEOS instance corresponding with the UWorld* parameter.
@@ -90,6 +88,13 @@ public:
 	 * @return The FSocketSubsystemEOS instance associated with InWorld
 	 */
 	FSocketSubsystemEOS* GetSocketSubsystemForWorld(UWorld* InWorld);
+
+	/**
+	 * Returns the utils for this SocketSubsystemEOS
+	 *
+	 * @return The ISocketSubsystemEOSUtilsPtr for this SocketSubsystemEOS
+	 */
+	ISocketSubsystemEOSUtilsPtr GetSocketSubsystemEOSUtils() { return Utils; }
 
 private:
 	/** Removes the FSocketSubsystemEOS instance from SocketSubsystemEOSInstances and all related entries from SocketSubsystemEOSPerWorldMap */
@@ -104,8 +109,8 @@ private:
 	/** All sockets allocated by this subsystem */
 	TArray<TUniquePtr<FSocketEOS>> TrackedSockets;
 
-	/** All bound socket addresses */
-	TMap<FString, FChannelSet> BoundAddresses;
+	/** All bound socket names */
+	TSet<FString> BoundSocketNames;
 
 	/** The last error we received */
 	ESocketErrors LastSocketError;

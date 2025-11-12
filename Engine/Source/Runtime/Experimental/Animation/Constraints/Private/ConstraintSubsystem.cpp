@@ -6,8 +6,11 @@
 #include "ConstraintsManager.h"
 #include "Algo/ForEach.h"
 #include "Misc/CoreDelegates.h"
+#include "Transform/TransformConstraint.h"
 
 //needs to be static to avoid system getting deleted with dangling handles.
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(ConstraintSubsystem)
 FDelegateHandle UConstraintSubsystem::OnWorldInitHandle;
 FDelegateHandle UConstraintSubsystem::OnWorldCleanupHandle;
 FDelegateHandle UConstraintSubsystem::OnPostGarbageCollectHandle;
@@ -22,23 +25,36 @@ void UConstraintSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 
 	if (GEngine && GEngine->IsInitialized())
 	{
-		RegisterWorldDelegates();
+		InitializeInternal();
 	}
 	else
 	{
-		FCoreDelegates::OnPostEngineInit.AddUObject(this, &UConstraintSubsystem::RegisterWorldDelegates);
+		FCoreDelegates::OnPostEngineInit.AddUObject(this, &UConstraintSubsystem::InitializeInternal);
 	}
 	
 	SetFlags(RF_Transactional);
 }
 
-void UConstraintSubsystem::RegisterWorldDelegates()
+void UConstraintSubsystem::InitializeInternal()
 {
+	RegisterConfig<UTickableTranslationConstraint>();
+	RegisterConfig<UTickableRotationConstraint>();
+	RegisterConfig<UTickableScaleConstraint>();
+	RegisterConfig<UTickableParentConstraint>();
+	RegisterConfig<UTickableLookAtConstraint>();
+	
 	OnWorldInitHandle = FWorldDelegates::OnPreWorldInitialization.AddStatic(&UConstraintSubsystem::OnWorldInit);
 	OnWorldCleanupHandle = FWorldDelegates::OnWorldCleanup.AddStatic(&UConstraintSubsystem::OnWorldCleanup);
 	OnPostGarbageCollectHandle = FCoreUObjectDelegates::GetPostGarbageCollect().AddStatic(&UConstraintSubsystem::OnPostGarbageCollect);
 	
 	FCoreDelegates::OnPostEngineInit.RemoveAll(this);
+}
+
+UTickableConstraint* UConstraintSubsystem::GetConfig(const UClass* InConstraintClass) 
+{
+	const TObjectPtr<UTickableConstraint>* ObjectKey = ConstraintsConfig.Find(InConstraintClass);
+	ensure(ObjectKey && ObjectKey->Get());
+	return ObjectKey ? ObjectKey->Get() : nullptr;
 }
 
 void UConstraintSubsystem::Deinitialize()
@@ -209,7 +225,7 @@ void UConstraintSubsystem::SetConstraintDependencies(
 	InFunctionToTickAfter->AddPrerequisite(this, *InFunctionToTickBefore);
 }
 
-bool UConstraintSubsystem::HasConstraint(UWorld* InWorld, UTickableConstraint* InConstraint)
+bool UConstraintSubsystem::HasConstraint(UWorld* InWorld, UTickableConstraint* InConstraint) const
 {
 	const TArray<TWeakObjectPtr<UTickableConstraint>>& Constraints = GetConstraintsArray(InWorld);
 	return  Constraints.Contains(InConstraint);
@@ -236,8 +252,7 @@ void UConstraintSubsystem::PostEditUndo()
 		ConstsInWorld.InvalidateGraph();
 	}
 	
-	const FConstraintsManagerController& Controller = FConstraintsManagerController::Get(GetWorld());
-	Controller.Notify(EConstraintsManagerNotifyType::ManagerUpdated, this);
+	FConstraintsManagerController::Notify(EConstraintsManagerNotifyType::ManagerUpdated, this);
 }
 #endif
 
@@ -364,7 +379,5 @@ void FConstraintsInWorld::InvalidateGraph()
 	{
 		EvaluationGraph.Reset();
 	}
-
-	const FConstraintsManagerController& Controller = FConstraintsManagerController::Get(World.Get());
-	Controller.Notify(EConstraintsManagerNotifyType::GraphUpdated, nullptr);
+	FConstraintsManagerController::Notify(EConstraintsManagerNotifyType::GraphUpdated, nullptr);
 }

@@ -8,12 +8,17 @@
 
 #include "CoreMinimal.h"
 #include "NNE.h"
+#include "NNERuntimeIREEEnvironment.h"
+#include "NNERuntimeIREESettings.h"
 
 #if WITH_EDITOR
 #include "HAL/FileManager.h"
+#include "Interfaces/IPluginManager.h"
 #include "Interfaces/ITargetPlatform.h"
 #include "Interfaces/ITargetPlatformManagerModule.h"
 #include "Misc/ConfigCacheIni.h"
+#include "Misc/Paths.h"
+#include "NNEMlirTools_cxx_api.h"
 #endif // WITH_EDITOR
 
 #endif // WITH_NNE_RUNTIME_IREE
@@ -22,12 +27,95 @@
 
 DEFINE_LOG_CATEGORY(LogNNERuntimeIREE);
 
+namespace UE::NNERuntimeIREE::Private
+{
+#if WITH_EDITOR
+	namespace DllHelper
+	{
+		void* GetDllHandle(const FString& Path)
+		{
+			void* Result = nullptr;
+
+			if (!FPaths::FileExists(Path))
+			{
+				UE_LOG(LogNNERuntimeIREE, Error, TEXT("Failed to find the third party library %s."), *Path);
+				return nullptr;
+			}
+			
+			Result = FPlatformProcess::GetDllHandle(*Path);
+			if (!Result)
+			{
+				UE_LOG(LogNNERuntimeIREE, Error, TEXT("Failed to load the third party library %s."), *Path);
+				return nullptr;
+			}
+
+			return Result;
+		}
+	} // namespace DllHelper
+#endif // WITH_EDITOR
+
+#ifdef WITH_NNE_RUNTIME_IREE
+	namespace EnvironmentHelper
+	{
+		void CreateEnvironmentFromSettings(const UNNERuntimeIREESettings* Settings, FEnvironment& Environment)
+		{
+#if WITH_EDITOR
+			const FNNERuntimeIREEThreadingOptions& ThreadingOptions = Settings->EditThreadingOptions;
+#else
+			const FNNERuntimeIREEThreadingOptions& ThreadingOptions = Settings->GameThreadingOptions;
+#endif
+
+			UE::NNERuntimeIREE::Private::FEnvironment::FConfig Config{};
+			Config.ThreadingOptions = ThreadingOptions;
+
+			Environment.Configure(Config);
+		}
+	} // EnvironmentHelper
+#endif // WITH_NNE_RUNTIME_IREE
+} // namespace UE::NNERuntimeIREE::Private
+
 void FNNERuntimeIREEModule::StartupModule()
 {
+	using namespace UE::NNERuntimeIREE::Private;
+
+#if WITH_EDITOR
+	const FString PluginDir = IPluginManager::Get().FindPlugin("NNERuntimeIREE")->GetBaseDir();
+	const FString MlirToolsSharedLibPath = FPaths::Combine(PluginDir, TEXT(PREPROCESSOR_TO_STRING(NNEMLIRTOOLS_SHAREDLIB_PATH)));
+
+	DllHandle = DllHelper::GetDllHandle(MlirToolsSharedLibPath);
+	if (!DllHandle)
+	{
+		UE_LOG(LogNNERuntimeIREE, Error, TEXT("Failed to load MLIR Tools shared library."));
+		return;
+	}
+
+	auto* GetInterface = reinterpret_cast<const NNEMlirApi* (NNEMLIR_CALL*)(std::uint32_t)>(FPlatformProcess::GetDllExport(DllHandle, TEXT("NNEMlirGetInterface")));
+	if (!GetInterface)
+	{
+		UE_LOG(LogNNERuntimeIREE, Error, TEXT("MLIR Tools shared library symbol 'NNEMlirGetInterface' not found."));
+		return;
+	}
+
+	const NNEMlirApi* ApiPtr = GetInterface(NNEMLIR_ABI_VERSION);
+	if (!ApiPtr)
+	{
+		UE_LOG(LogNNERuntimeIREE, Error, TEXT("MLIR Tools shared library ABI mismatch (want %d)."), NNEMLIR_ABI_VERSION);
+		return;
+	}
+
+	NNEMlirTools::Api::Initialize(ApiPtr);
+#endif // WITH_EDITOR
+
 #ifdef WITH_NNE_RUNTIME_IREE
+	Environment = MakeShared<FEnvironment>();
+
+	EnvironmentHelper::CreateEnvironmentFromSettings(GetDefault<UNNERuntimeIREESettings>(), *Environment);
+
 	NNERuntimeIREECpu = NewObject<UNNERuntimeIREECpu>();
 	if (NNERuntimeIREECpu.IsValid())
 	{
+		NNERuntimeIREECpu->Init(Environment.ToSharedRef());
+
 		NNERuntimeIREECpu->AddToRoot();
 		UE::NNE::RegisterRuntime(NNERuntimeIREECpu.Get());
 	}
@@ -109,6 +197,8 @@ void FNNERuntimeIREEModule::ShutdownModule()
 		NNERuntimeIREERdg->RemoveFromRoot();
 		NNERuntimeIREERdg.Reset();
 	}
+
+	Environment.Reset();
 #endif // WITH_NNE_RUNTIME_IREE
 }
 	

@@ -249,6 +249,9 @@ void APCGWorldActor::OnPartitionGridSizeChanged()
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(APCGWorldActor::OnPartitionGridSizeChanged);
 
+	// Clamp within expected limits, defined by the min/max sizes from HiGen, multiply by 100 since HiGen sizes are in m, while the partition grid size is in cm.
+	PartitionGridSize = FMath::Clamp(PartitionGridSize, static_cast<uint32>(EPCGHiGenGrid::GridMin) * 100u, static_cast<uint32>(EPCGHiGenGrid::GridMax) * 100u);
+
 	UWorld* World = GetWorld();
 	if (!World)
 	{
@@ -287,8 +290,17 @@ void APCGWorldActor::OnPartitionGridSizeChanged()
 		return;
 	}
 
+	// Backup selected state
+	const bool bWasSelected = IsSelected();
+
 	// Then delete all PCGPartitionActors
 	PCGSubsystem->DeleteSerializedPartitionActors(/*bDeleteOnlyUnused=*/false);
+
+	// Restore selection if needed
+	if (bWasSelected && !IsSelected())
+	{
+		GEditor->SelectActor(this, /*bSelected=*/ true, /*bNotify=*/ true);
+	}
 
 	// And finally, regenerate all components that are partitioned (registered to the PCGSubsystem)
 	// to let them recreate the needed PCG Partition Actors.
@@ -304,7 +316,7 @@ void APCGWorldActor::PostEditChangeProperty(FPropertyChangedEvent& PropertyChang
 {
 	Super::PostEditChangeProperty(PropertyChangedEvent);
 	
-	if (PropertyChangedEvent.GetPropertyName() == GET_MEMBER_NAME_CHECKED(APCGWorldActor, PartitionGridSize))
+	if (PropertyChangedEvent.GetPropertyName() == GET_MEMBER_NAME_CHECKED(APCGWorldActor, PartitionGridSize) && !(PropertyChangedEvent.ChangeType & EPropertyChangeType::Interactive))
 	{
 		OnPartitionGridSizeChanged();
 	}
@@ -315,4 +327,19 @@ void APCGWorldActor::BeginDestroy()
 {
 	UnregisterFromSubsystem();
 	Super::BeginDestroy();
+}
+
+void APCGWorldActor::Serialize(FArchive& Archive)
+{
+	Archive.UsingCustomVersion(FFortniteMainBranchObjectVersion::GUID);
+
+	if (Archive.IsLoading() && Archive.CustomVer(FFortniteMainBranchObjectVersion::GUID) < FFortniteMainBranchObjectVersion::PCGDeprecateWorldPartitionGenerationSources)
+	{
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+		// Default value is now 'false' but when loading older data set default back to 'true' (previous default)
+		bEnableWorldPartitionGenerationSources = true;
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	}
+
+	Super::Serialize(Archive);
 }

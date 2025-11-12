@@ -18,6 +18,7 @@ TStateTreeStrongExecutionContext<bWithWriteAccess>::TStateTreeStrongExecutionCon
 	: Owner(WeakContext.Owner.Pin()),
 	StateTree(WeakContext.StateTree.Pin()),
 	Storage(WeakContext.Storage.Pin()),
+	TemporaryStorage(WeakContext.TemporaryStorage.Pin()),
 	FrameID(WeakContext.FrameID),
 	StateID(WeakContext.StateID),
 	NodeIndex(WeakContext.NodeIndex)
@@ -88,7 +89,7 @@ bool TStateTreeStrongExecutionContext<bWithWriteAccess>::RequestTransition(FStat
 		Request.Fallback = Fallback;
 
 		Storage->AddTransitionRequest(Owner.Get(), Request);
-		ScheduleNextTick(Owner.Get(), StateTree.Get(), *Storage);
+		ScheduleNextTick(Owner.Get(), StateTree.Get(), *Storage, UE::StateTree::ETickReason::TransitionRequest);
 
 		return true;
 	}
@@ -116,7 +117,7 @@ const
 		Exec.DelegateActiveListeners.BroadcastDelegate(Dispatcher, Exec);
 		if (UE::StateTree::ExecutionContext::MarkDelegateAsBroadcasted(Dispatcher, *ActivePath.Frame, *Storage))
 		{
-			ScheduleNextTick(Owner.Get(), StateTree.Get(), *Storage);
+			ScheduleNextTick(Owner.Get(), StateTree.Get(), *Storage, UE::StateTree::ETickReason::Delegate);
 		}
 
 		return true;
@@ -187,12 +188,10 @@ bool TStateTreeStrongExecutionContext<bWithWriteAccess>::FinishTask(EStateTreeFi
 	if (ActivePath.IsValid())
 	{
 		FStateTreeExecutionState& Exec = Storage->GetMutableExecutionState();
-		FStateTreeExecutionFrame* NonConstFrame = const_cast<FStateTreeExecutionFrame*>(ActivePath.Frame);
-		if (ensure(NonConstFrame->StateTree))
+		const UStateTree* FrameStateTree = ActivePath.Frame->StateTree;
+		if (ensure(FrameStateTree))
 		{
 			using namespace UE::StateTree;
-
-			const UStateTree* FrameStateTree = NonConstFrame->StateTree;
 
 			const int32 AssetNodeIndex = ActivePath.NodeIndex.AsInt32();
 			const int32 GlobalTaskBeginIndex = FrameStateTree->GlobalTasksBegin;
@@ -201,24 +200,25 @@ bool TStateTreeStrongExecutionContext<bWithWriteAccess>::FinishTask(EStateTreeFi
 			const ETaskCompletionStatus TaskStatus = ExecutionContext::CastToTaskStatus(FinishType);
 
 			bool bCompleted = false;
-			if (NonConstFrame->bIsGlobalFrame && bIsGlobalTask)
+			if (ActivePath.Frame->bIsGlobalFrame && bIsGlobalTask)
 			{
+				check(!ActivePath.StateHandle.IsValid());
 				const int32 FrameTaskIndex = AssetNodeIndex - GlobalTaskBeginIndex;
-				FTasksCompletionStatus GlobalTasksStatus = NonConstFrame->ActiveTasksStatus.GetStatus(NonConstFrame->StateTree);
+				FTasksCompletionStatus GlobalTasksStatus = ActivePath.Frame->ActiveTasksStatus.GetStatus(FrameStateTree);
 				GlobalTasksStatus.SetStatusWithPriority(FrameTaskIndex, TaskStatus);
 				bCompleted = GlobalTasksStatus.IsCompleted();
 				bSucceed = true;
 			}
-			else
+			else if (ensure(ActivePath.StateHandle.IsValid()))
 			{
-				const FCompactStateTreeState& State = NonConstFrame->StateTree->States[ActivePath.StateHandle.Index];
+				const FCompactStateTreeState& State = FrameStateTree->States[ActivePath.StateHandle.Index];
 				const int32 StateTaskBeginIndex = State.TasksBegin;
 				const int32 StateTaskEndIndex = State.TasksBegin + State.TasksNum;
 				const bool bIsStateTask = AssetNodeIndex >= StateTaskBeginIndex && AssetNodeIndex < StateTaskEndIndex;
 				if (bIsStateTask)
 				{
 					const int32 StateTaskIndex = AssetNodeIndex - State.TasksBegin;
-					FTasksCompletionStatus StateTasksStatus = NonConstFrame->ActiveTasksStatus.GetStatus(State);
+					FTasksCompletionStatus StateTasksStatus = ActivePath.Frame->ActiveTasksStatus.GetStatus(State);
 					StateTasksStatus.SetStatusWithPriority(StateTaskIndex, TaskStatus);
 					bCompleted = StateTasksStatus.IsCompleted();
 					bSucceed = true;
@@ -228,7 +228,7 @@ bool TStateTreeStrongExecutionContext<bWithWriteAccess>::FinishTask(EStateTreeFi
 			if (bCompleted)
 			{
 				Exec.bHasPendingCompletedState = true;
-				ScheduleNextTick(Owner.Get(), StateTree.Get(), *Storage);
+				ScheduleNextTick(Owner.Get(), StateTree.Get(), *Storage, UE::StateTree::ETickReason::CompletedState);
 			}
 		}
 	}
@@ -247,7 +247,7 @@ bool TStateTreeStrongExecutionContext<bWithWriteAccess>::UpdateScheduledTickRequ
 		FStateTreeExecutionState& Exec = Storage->GetMutableExecutionState();
 		if (Exec.UpdateScheduledTickRequest(Handle, ScheduledTick))
 		{
-			ScheduleNextTick(Owner.Get(), StateTree.Get(), *Storage);
+			ScheduleNextTick(Owner.Get(), StateTree.Get(), *Storage, UE::StateTree::ETickReason::ScheduledTickRequest);
 		}
 
 		return true;
@@ -259,24 +259,65 @@ bool TStateTreeStrongExecutionContext<bWithWriteAccess>::UpdateScheduledTickRequ
 template <bool bWithWriteAccess>
 UE::StateTree::Async::FActivePathInfo TStateTreeStrongExecutionContext<bWithWriteAccess>::GetActivePathInfo() const
 {
-	if (IsValidInstanceStorage())
+	if (!IsValidInstanceStorage())
 	{
-		FStateTreeExecutionState& Exec = Storage->GetMutableExecutionState();
+		return {};
+	}
 
-		int32 FrameIndex = Exec.IndexOfActiveFrame(FrameID);
-		if (FrameIndex != INDEX_NONE)
+	UE::StateTree::Async::FActivePathInfo Result;
+	FStateTreeExecutionState& Exec = Storage->GetMutableExecutionState();
+	if (const int32 ActiveFrameIndex = Exec.IndexOfActiveFrame(FrameID); ActiveFrameIndex != INDEX_NONE)
+	{
+		Result.Frame = &Exec.ActiveFrames[ActiveFrameIndex];
+		Result.ParentFrame = ActiveFrameIndex != 0 ? &Exec.ActiveFrames[ActiveFrameIndex - 1] : nullptr;
+	}
+	else if (TemporaryStorage)
+	{
+		using FFrameAndParent = UE::StateTree::ExecutionContext::ITemporaryStorage::FFrameAndParent;
+		const FFrameAndParent FrameInfo = TemporaryStorage->GetExecutionFrame(FrameID);
+		Result.Frame = FrameInfo.Frame;
+		if (FrameInfo.ParentFrameID.IsValid())
 		{
-			FStateTreeExecutionFrame* Frame = &Exec.ActiveFrames[FrameIndex];
-			FStateTreeStateHandle StateHandle = StateID.IsValid() ? Frame->ActiveStates.FindStateHandle(StateID) : FStateTreeStateHandle::Invalid;
-			if (!StateID.IsValid() || StateHandle.IsValid())
+			if (const int32 ActiveParentFrameIndex = Exec.IndexOfActiveFrame(FrameInfo.ParentFrameID); ActiveParentFrameIndex != INDEX_NONE)
 			{
-				FStateTreeExecutionFrame* ParentFrame = FrameIndex != 0 ? &Exec.ActiveFrames[FrameIndex - 1] : nullptr;
-				return {Frame, ParentFrame, StateHandle, NodeIndex};
+				Result.ParentFrame = &Exec.ActiveFrames[ActiveParentFrameIndex];
 			}
+			else
+			{
+				const FFrameAndParent ParentFrameInfo = TemporaryStorage->GetExecutionFrame(FrameInfo.ParentFrameID);
+				Result.ParentFrame = ParentFrameInfo.Frame;
+			}
+
+			ensureMsgf(Result.Frame, TEXT("The frame ID exist in the frame holder. It should exist either in the active of the holder."));
 		}
 	}
 
-	return {};
+	if (Result.Frame == nullptr)
+	{
+		return {};
+	}
+
+	if (NodeIndex.AsInt32() > Result.Frame->ActiveNodeIndex.AsInt32())
+	{
+		return {};
+	}
+	Result.NodeIndex = NodeIndex;
+
+	if (StateID.IsValid())
+	{
+		Result.StateHandle = Result.Frame->ActiveStates.FindStateHandle(StateID);
+		if (!Result.StateHandle.IsValid() && TemporaryStorage)
+		{
+			Result.StateHandle = TemporaryStorage->GetStateHandle(StateID).GetStateHandle();
+		}
+
+		if (!Result.StateHandle.IsValid())
+		{
+			return {};
+		}
+	}
+
+	return Result;
 }
 
 template <bool bWithWriteAccess>
@@ -303,14 +344,14 @@ FStateTreeDataView TStateTreeStrongExecutionContext<bWithWriteAccess>::GetInstan
 
 template <bool bWithWriteAccess>
 template<bool bWriteAccess UE_REQUIRES_DEFINITION(bWriteAccess)>
-void TStateTreeStrongExecutionContext<bWithWriteAccess>::ScheduleNextTick(TNotNull<UObject*> Owner, TNotNull<const UStateTree*> RootStateTree, FStateTreeInstanceStorage& Storage)
+void TStateTreeStrongExecutionContext<bWithWriteAccess>::ScheduleNextTick(TNotNull<UObject*> Owner, TNotNull<const UStateTree*> RootStateTree, FStateTreeInstanceStorage& Storage, UE::StateTree::ETickReason Reason)
 {
 	static_assert(bWithWriteAccess);
 
 	TInstancedStruct<FStateTreeExecutionExtension>& ExecutionExtension = Storage.GetMutableExecutionState().ExecutionExtension;
 	if (RootStateTree->IsScheduledTickAllowed() && ExecutionExtension.IsValid())
 	{
-		ExecutionExtension.GetMutable().ScheduleNextTick(FStateTreeExecutionExtension::FContextParameters(*Owner, *RootStateTree, Storage));
+		ExecutionExtension.GetMutable().ScheduleNextTick(FStateTreeExecutionExtension::FContextParameters(*Owner, *RootStateTree, Storage), FStateTreeExecutionExtension::FNextTickArguments(Reason));
 	}
 }
 
@@ -325,7 +366,7 @@ template bool STATETREEMODULE_API TStateTreeStrongExecutionContext<true>::BindDe
 template bool STATETREEMODULE_API TStateTreeStrongExecutionContext<true>::UnbindDelegate(const FStateTreeDelegateListener& Listener) const;
 template bool STATETREEMODULE_API TStateTreeStrongExecutionContext<true>::FinishTask(EStateTreeFinishTaskType FinishType) const;
 template bool STATETREEMODULE_API TStateTreeStrongExecutionContext<true>::UpdateScheduledTickRequest(UE::StateTree::FScheduledTickHandle Handle, FStateTreeScheduledTick ScheduledTick) const;
-template void STATETREEMODULE_API TStateTreeStrongExecutionContext<true>::ScheduleNextTick(TNotNull<UObject*> Owner, TNotNull<const UStateTree*> RootStateTree, FStateTreeInstanceStorage& Storage);
+template void STATETREEMODULE_API TStateTreeStrongExecutionContext<true>::ScheduleNextTick(TNotNull<UObject*> Owner, TNotNull<const UStateTree*> RootStateTree, FStateTreeInstanceStorage& Storage, UE::StateTree::ETickReason Reason);
 
 FStateTreeWeakExecutionContext::FStateTreeWeakExecutionContext(const FStateTreeExecutionContext& Context)
 	: Owner(Context.GetOwner())
@@ -335,15 +376,10 @@ FStateTreeWeakExecutionContext::FStateTreeWeakExecutionContext(const FStateTreeE
 	if (const FStateTreeExecutionFrame* Frame = Context.GetCurrentlyProcessedFrame())
 	{
 		FrameID = Frame->FrameID;
-		const int32 ActiveStateIndex = Frame->ActiveStates.IndexOfReverse(Context.GetCurrentlyProcessedState());
-		if (ActiveStateIndex != INDEX_NONE)
-		{
-			StateID = Frame->ActiveStates.StateIDs[ActiveStateIndex];
-		}
-
-		// Only writes down the NodeIndex if it is created synchronously from the ExecContext tick frame
+		StateID = Frame->ActiveStates.FindStateID(Context.GetCurrentlyProcessedState());
 		NodeIndex = Context.GetCurrentlyProcessedNodeIndex();
 	}
+	TemporaryStorage = Context.GetCurrentlyProcessedTemporaryStorage();
 }
 
 bool FStateTreeWeakExecutionContext::SendEvent(const FGameplayTag Tag, const FConstStructView Payload, const FName Origin) const

@@ -26,6 +26,9 @@ FAsyncCbPackageReceiver::FAsyncCbPackageReceiver(
 {
 }
 
+const IHttpResponse& FAsyncCbPackageReceiver::GetHttpResponse() { return *Response; }
+const FCbPackage& FAsyncCbPackageReceiver::GetResponsePackage() { return Package; }
+
 void FAsyncCbPackageReceiver::SendAsync()
 {
 	Request->SendAsync(this, Response);
@@ -52,7 +55,7 @@ IHttpReceiver* FAsyncCbPackageReceiver::OnComplete(IHttpResponse& LocalResponse)
 		FOnComplete LocalOnComplete = MoveTemp(OnCompleteCallback);
 
 		// Calling LocalOnComplete may result in "this" being deleted, so no further access can happen to anything on "this"
-		LocalOnComplete(this, Response, Package);
+		LocalOnComplete(this);
 	}
 	return nullptr;
 }

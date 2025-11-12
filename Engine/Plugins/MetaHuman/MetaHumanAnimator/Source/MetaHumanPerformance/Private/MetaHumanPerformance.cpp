@@ -45,9 +45,8 @@
 #include "Async/Async.h"
 #include "DNAUtils.h"
 #include "DNAReader.h"
-#include "ControlRigBlueprint.h"
+#include "ControlRigBlueprintLegacy.h"
 #include "Sound/SoundWave.h"
-#include "HAL/IConsoleManager.h"
 #include "EngineAnalytics.h"
 #include "Engine/AssetManager.h"
 #include "Dialogs/Dialogs.h"
@@ -59,8 +58,12 @@
 #include "Rendering/SkeletalMeshModel.h"
 #include "SoundWaveTimecodeUtils.h"
 #include "Features/IModularFeatures.h"
+#include "Misc/MessageDialog.h"
 
 #include "FramePathResolver.h"
+#include "MetaHumanCommonDataUtils.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(MetaHumanPerformance)
 
 TWeakObjectPtr<UMetaHumanPerformance> UMetaHumanPerformance::CurrentlyProcessedPerformance = nullptr;
 
@@ -144,6 +147,45 @@ void UMetaHumanPerformance::PreEditChange(FEditPropertyChain& InPropertyAboutToC
 	PreviousTimecodeAlignment = TimecodeAlignment;
 }
 
+bool UMetaHumanPerformance::HasFrameRateNominatorEqualZero()
+{
+	if (!FootageCaptureData)
+	{
+		return false;
+	}
+
+	bool bNumeratorIsZero = false;
+
+	
+	if (FMath::IsNearlyZero(FootageCaptureData->Metadata.FrameRate))
+	{
+		UE_LOG(LogMetaHumanPerformance, Warning, TEXT("Capture data frame rate is zero. Please set a valid value before using this capture data."));
+		bNumeratorIsZero = true;
+	}
+
+	for (int32 Index = 0; Index < FootageCaptureData->ImageSequences.Num(); ++Index)
+	{
+		const TObjectPtr<UImgMediaSource>& ImageSequence = FootageCaptureData->ImageSequences[Index];
+		if (IsValid(ImageSequence) && ImageSequence->FrameRateOverride.Numerator == 0)
+		{	
+			UE_LOG(LogMetaHumanPerformance, Warning, TEXT("Image sequence with index=%d has frame rate numerator equal zero. Please set a valid value before using this sequence."), Index);
+			bNumeratorIsZero |= true;
+		}
+	}
+
+	for (int32 Index = 0; Index < FootageCaptureData->DepthSequences.Num(); ++Index)
+	{
+		const TObjectPtr<UImgMediaSource>& DepthSequence = FootageCaptureData->DepthSequences[Index];
+		if (IsValid(DepthSequence) && DepthSequence->FrameRateOverride.Numerator == 0)
+		{
+			UE_LOG(LogMetaHumanPerformance, Warning, TEXT("Depth sequence with index=%d has frame rate numerator equal zero. Please set a valid value before using this sequence."), Index);
+			bNumeratorIsZero |= true;
+		}
+	}
+
+	return bNumeratorIsZero;
+}
+
 void UMetaHumanPerformance::PostEditChangeProperty(FPropertyChangedEvent& InPropertyChangedEvent)
 {
 	Super::PostEditChangeProperty(InPropertyChangedEvent);
@@ -208,6 +250,18 @@ void UMetaHumanPerformance::PostEditChangeProperty(FPropertyChangedEvent& InProp
 
 		if (bDataInputTypeChanged|| bFootageCaptureDataChanged || bAudioChanged || (bTimecodeAlignmentChanged && (TimecodeAlignment == ETimecodeAlignment::None || PreviousTimecodeAlignment == ETimecodeAlignment::None)))
 		{
+			if (HasFrameRateNominatorEqualZero())
+			{
+				FootageCaptureData = nullptr;
+				Camera.Reset();
+
+				FText MessageText = LOCTEXT("MetaHumanPerformance_InvalidFrameRateMessage", "Selected capture data frame rate or image/depth sequence has invalid frame rate. Can't proceed. See log for more info.");
+				FText TitleText = LOCTEXT("MetaHumanPerformance_InvalidFrameRateTitle", "Invalid Frame Rate Error");
+
+				FMessageDialog::Open(EAppMsgType::Ok, MessageText, TitleText);
+				return;
+			}
+
 			UpdateFrameRanges();
 
 			StartFrameToProcess = ProcessingLimitFrameRange.GetLowerBoundValue().Value;
@@ -371,6 +425,15 @@ void UMetaHumanPerformance::PostInitProperties()
 {
 	Super::PostInitProperties();
 
+	// Default to mono footage for new created assets. The EDataInputType::DepthFootage default value
+	// of the InputType property would not be applicable if Depth Processing plugin is not present.
+	// Cant change the default value of InputType property without effecting existing assets.
+	// Do not attempt to change the InputType property of assets loaded from disk, only those newly created.
+	if (!HasAnyFlags(RF_ClassDefaultObject) && !HasAnyFlags(EObjectFlags::RF_WasLoaded)) 
+	{ 
+		InputType = EDataInputType::MonoFootage;
+	}
+
 	LoadDefaultTracker();
 	LoadDefaultSolver();
 	LoadDefaultControlRig();
@@ -386,10 +449,10 @@ void UMetaHumanPerformance::PostLoad()
 		ControlRig_DEPRECATED = nullptr;
 	}
 
-	if (OverrideVisualizationMesh_DEPCRECATED)
+	if (OverrideVisualizationMesh_DEPRECATED)
 	{
-		VisualizationMesh = OverrideVisualizationMesh_DEPCRECATED;
-		OverrideVisualizationMesh_DEPCRECATED = nullptr;
+		VisualizationMesh = OverrideVisualizationMesh_DEPRECATED;
+		OverrideVisualizationMesh_DEPRECATED = nullptr;
 	}
 
 	LoadDefaultTracker();
@@ -675,6 +738,10 @@ EStartPipelineErrorType UMetaHumanPerformance::StartPipeline(bool bInIsScriptedP
 		{
 			RealtimeSpeechToAnimSolver = MakeShared<UE::MetaHuman::Pipeline::FRealtimeSpeechToAnimNode>("RealtimeSpeechToAnimSolver");
 			RealtimeSpeechToAnimSolver->LoadModels();
+
+			RealtimeSpeechToAnimSolver->SetMood(RealtimeAudioMood);
+			RealtimeSpeechToAnimSolver->SetMoodIntensity(RealtimeAudioMoodIntensity);
+			RealtimeSpeechToAnimSolver->SetLookahead(RealtimeAudioLookahead);
 		}
 		else
 		{
@@ -686,7 +753,7 @@ EStartPipelineErrorType UMetaHumanPerformance::StartPipeline(bool bInIsScriptedP
 			SpeechToAnimSolver->SetOutputControls(AudioDrivenAnimationOutputControls);
 		}
 	}
-	else if (InputType == EDataInputType::DepthFootage && !bSkipTongueSolve && GetAudioForProcessing() != nullptr)
+	else if ((InputType == EDataInputType::DepthFootage || InputType == EDataInputType::MonoFootage) && !bSkipTongueSolve && GetAudioForProcessing() != nullptr)
 	{
 		TongueSolver = MakeShared<UE::MetaHuman::Pipeline::FTongueTrackerNode>("TongueSolver");
 		TongueSolver->LoadModels();
@@ -833,19 +900,20 @@ void UMetaHumanPerformance::StartPipelineStage()
 
 		Pipeline.MakeConnection(NeutralFrame, RealtimeMonoSolver);
 
+		AnimationResultsPinName = RealtimeMonoSolver->Name + ".Animation Out";
+
+		TSharedPtr<UE::MetaHuman::Pipeline::FNode> AnimationResultsNode = RealtimeMonoSolver;
+		AddTongueSolveToPipeline(Pipeline, TongueSolver, RealtimeMonoSolver, DropFrame, AnimationResultsNode, AnimationResultsPinName);
+
 		if (MonoSmoothingParams)
 		{
 			TSharedPtr<UE::MetaHuman::Pipeline::FHyprsenseRealtimeSmoothingNode> Smoothing = Pipeline.MakeNode<UE::MetaHuman::Pipeline::FHyprsenseRealtimeSmoothingNode>("Smoothing");
 			Smoothing->Parameters = MonoSmoothingParams->Parameters;
 			Smoothing->DeltaTime = GetFrameRate().AsInterval();
 
-			Pipeline.MakeConnection(RealtimeMonoSolver, Smoothing);
+			Pipeline.MakeConnection(AnimationResultsNode, Smoothing);
 
 			AnimationResultsPinName = Smoothing->Name + ".Animation Out";
-		}
-		else
-		{
-			AnimationResultsPinName = RealtimeMonoSolver->Name + ".Animation Out";
 		}
 	}
 	else if (PipelineStage == 0)
@@ -1062,7 +1130,8 @@ void UMetaHumanPerformance::StartPipelineStage()
 
 		if (SolveType == ESolveType::Preview && bSkipFiltering) // No more stages so do tongue here
 		{
-			AddTongueSolveToPipeline(Pipeline, TongueSolver, Solver, DropFrame, AnimationResultsPinName);
+			TSharedPtr<UE::MetaHuman::Pipeline::FNode> AnimationResultsNode;
+			AddTongueSolveToPipeline(Pipeline, TongueSolver, Solver, DropFrame, AnimationResultsNode, AnimationResultsPinName);
 		}
 	}
 	else if (PipelineStage == 1)
@@ -1124,7 +1193,8 @@ void UMetaHumanPerformance::StartPipelineStage()
 
 		if (bSkipFiltering) // No more stages so do tongue here
 		{
-			AddTongueSolveToPipeline(Pipeline, TongueSolver, PostProcessing, DropFrame, AnimationResultsPinName);
+			TSharedPtr<UE::MetaHuman::Pipeline::FNode> AnimationResultsNode;
+			AddTongueSolveToPipeline(Pipeline, TongueSolver, PostProcessing, DropFrame, AnimationResultsNode, AnimationResultsPinName);
 		}
 	}
 	else if (PipelineStage == 2)
@@ -1164,7 +1234,8 @@ void UMetaHumanPerformance::StartPipelineStage()
 
 		AnimationResultsPinName = PostProcessingFilter->Name + ".Animation Out";
 
-		AddTongueSolveToPipeline(Pipeline, TongueSolver, PostProcessingFilter, DropFrame, AnimationResultsPinName);
+		TSharedPtr<UE::MetaHuman::Pipeline::FNode> AnimationResultsNode;
+		AddTongueSolveToPipeline(Pipeline, TongueSolver, PostProcessingFilter, DropFrame, AnimationResultsNode, AnimationResultsPinName);
 	}
 
 	UE::MetaHuman::Pipeline::FFrameComplete OnFrameComplete;
@@ -1248,6 +1319,9 @@ void UMetaHumanPerformance::SendTelemetryForProcessFootageRequest(TSharedPtr<con
 	  * @EventParam <AudioNumChannels> <int32>
 	  * @EventParam <AudioDuration> <float>
 	  * @EventParam <RealtimeAudioSolve> <bool>
+	  * @EventParam <Mood> <string>
+	  * @EventParam <MoodIntensity> <float>
+	  * @EventParam <Lookahead> <int32>
 	  * @EventParam <FrameRanges> <string>
 	  * @EventParam <ExcludedFrames> <string>
 	  * @EventParam <TimeTaken> <double>
@@ -1317,6 +1391,7 @@ void UMetaHumanPerformance::SendTelemetryForProcessFootageRequest(TSharedPtr<con
 
 	if (InputType == EDataInputType::MonoFootage)
 	{
+		EventAttributes.Add(FAnalyticsEventAttribute(TEXT("SkipTongueSolve"), bSkipTongueSolve));
 		EventAttributes.Add(FAnalyticsEventAttribute(TEXT("HeadStabilization"), bHeadStabilization));
 		EventAttributes.Add(FAnalyticsEventAttribute(TEXT("FocalLength"), FocalLength));
 	}
@@ -1327,6 +1402,18 @@ void UMetaHumanPerformance::SendTelemetryForProcessFootageRequest(TSharedPtr<con
 		EventAttributes.Add(FAnalyticsEventAttribute(TEXT("AudioNumChannels"), AudioForProcessing->NumChannels));
 		EventAttributes.Add(FAnalyticsEventAttribute(TEXT("AudioDuration"), AudioForProcessing->GetDuration()));
 		EventAttributes.Add(FAnalyticsEventAttribute(TEXT("RealtimeAudioSolve"), bRealtimeAudio));
+
+		if (bRealtimeAudio)
+		{
+			EventAttributes.Add(FAnalyticsEventAttribute(TEXT("Mood"), UEnum::GetDisplayValueAsText(RealtimeAudioMood).ToString()));
+			EventAttributes.Add(FAnalyticsEventAttribute(TEXT("MoodIntensity"), RealtimeAudioMoodIntensity));
+			EventAttributes.Add(FAnalyticsEventAttribute(TEXT("Lookahead"), RealtimeAudioLookahead));
+		}
+		else
+		{
+			EventAttributes.Add(FAnalyticsEventAttribute(TEXT("Mood"), UEnum::GetDisplayValueAsText(AudioDrivenAnimationSolveOverrides.Mood).ToString()));
+			EventAttributes.Add(FAnalyticsEventAttribute(TEXT("MoodIntensity"), AudioDrivenAnimationSolveOverrides.MoodIntensity));
+		}
 	}
 
 	EventAttributes.Add(FAnalyticsEventAttribute(TEXT("FrameRanges"), MetaHumanFrameRangesToString(PipelineFrameRanges)));
@@ -1452,7 +1539,7 @@ void UMetaHumanPerformance::AddSpeechToAnimSolveToPipeline(UE::MetaHuman::Pipeli
 	}
 }
 
-void UMetaHumanPerformance::AddTongueSolveToPipeline(UE::MetaHuman::Pipeline::FPipeline& InPipeline, TSharedPtr<UE::MetaHuman::Pipeline::FSpeechToAnimNode> InTongueSolveNode, TSharedPtr<UE::MetaHuman::Pipeline::FNode> InInputNode, TSharedPtr<UE::MetaHuman::Pipeline::FDropFrameNode> InDropFrameNode, FString& OutAnimationResultsPinName)
+void UMetaHumanPerformance::AddTongueSolveToPipeline(UE::MetaHuman::Pipeline::FPipeline& InPipeline, TSharedPtr<UE::MetaHuman::Pipeline::FSpeechToAnimNode> InTongueSolveNode, TSharedPtr<UE::MetaHuman::Pipeline::FNode> InInputNode, TSharedPtr<UE::MetaHuman::Pipeline::FDropFrameNode> InDropFrameNode, TSharedPtr<UE::MetaHuman::Pipeline::FNode>& OutAnimationResultsNode, FString& OutAnimationResultsPinName)
 {
 	if (!bSkipTongueSolve && GetAudioForProcessing() != nullptr)
 	{
@@ -1465,6 +1552,7 @@ void UMetaHumanPerformance::AddTongueSolveToPipeline(UE::MetaHuman::Pipeline::FP
 		InPipeline.MakeConnection(InInputNode, AnimationMerge, 0, 0);
 		InPipeline.MakeConnection(InTongueSolveNode, AnimationMerge, 0, 1);
 
+		OutAnimationResultsNode = AnimationMerge;
 		OutAnimationResultsPinName = AnimationMerge->Name + ".Animation Out";
 	}
 }
@@ -2354,31 +2442,20 @@ void UMetaHumanPerformance::LoadDefaultControlRig()
 	{
 		if (ControlRigClass == nullptr)
 		{
-			const IAssetRegistry& AssetRegistry = IAssetRegistry::GetChecked();
-			TArray<FAssetData> FaceboardCRAssetData;
-			AssetRegistry.GetAssetsByPackageName(TEXT("/" UE_PLUGIN_NAME "/IdentityTemplate/Face_ControlBoard_CtrlRig"), FaceboardCRAssetData);
-			if (!FaceboardCRAssetData.IsEmpty())
+			const TSoftObjectPtr<UObject> FaceboardControlRigAsset = FMetaHumanCommonDataUtils::GetDefaultFaceControlRig(FMetaHumanCommonDataUtils::GetAnimatorPluginFaceControlRigPath());
+			UObject* LoadedObject = FaceboardControlRigAsset.LoadSynchronous();
+			if (UControlRigBlueprint* CRBlueprint = Cast<UControlRigBlueprint>(LoadedObject))
 			{
-				FAssetData& FaceboardControlRigAsset = FaceboardCRAssetData[0];
-				if (FaceboardControlRigAsset.IsValid())
-				{
-					if (FaceboardControlRigAsset.IsInstanceOf(UControlRigBlueprint::StaticClass()))
-					{
-						ControlRigClass = Cast<UControlRigBlueprint>(FaceboardControlRigAsset.GetAsset())->GetControlRigClass();
-					}
-					else if (FaceboardControlRigAsset.IsInstanceOf(URigVMBlueprintGeneratedClass::StaticClass()))
-					{
-						ControlRigClass = Cast<URigVMBlueprintGeneratedClass>(FaceboardControlRigAsset.GetAsset());
-					}
-					else
-					{
-						UE_LOG(LogMetaHumanPerformance, Warning, TEXT("Unsupported Face_ControlBoard_CtrlRig class"));
-					}
-				}
-				else
-				{
-					UE_LOG(LogMetaHumanPerformance, Warning, TEXT("Invalid Face_ControlBoard_CtrlRig asset"));
-				}
+				ControlRigClass = CRBlueprint->GetControlRigClass();
+			}
+			// UEFN is going through this route
+			else if (UBlueprintGeneratedClass* CRBlueprintClass = Cast<UBlueprintGeneratedClass>(LoadedObject))
+			{
+				ControlRigClass = CRBlueprintClass;
+			}
+			else
+			{
+				UE_LOG(LogMetaHumanPerformance, Warning, TEXT("Loaded object is not a UControlRigBlueprint: %s"), *GetNameSafe(ControlRigClass));
 			}
 		}
 	}

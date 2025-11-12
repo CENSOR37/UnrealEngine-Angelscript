@@ -4,11 +4,14 @@
 
 #include "Modifiers/ActorModifierCoreBase.h"
 #include "Modifiers/ActorModifierCoreStack.h"
+#include "Modifiers/Blueprints/ActorModifierCoreBlueprintBase.h"
 #include "Subsystems/ActorModifierCoreSubsystem.h"
 
 #if WITH_EDITOR
 #include "Styling/SlateIconFinder.h"
 #endif
+
+#define LOCTEXT_NAMESPACE "ActorModifierCoreMetadata"
 
 FActorModifierCoreMetadata::FActorModifierCoreMetadata()
 	: bIsStack(false)
@@ -25,12 +28,9 @@ FActorModifierCoreMetadata::FActorModifierCoreMetadata(const UActorModifierCoreB
 
 	Class = InModifier->GetClass();
 	bIsStack = InModifier->IsA<UActorModifierCoreStack>();
-	Category = DefaultCategory;
 
-#if WITH_EDITOR
-	bHidden = false;
-#endif
-
+	SetCategory(DefaultCategory);
+	SetName(Class->GetFName());
 	SetProfilerClass<FActorModifierCoreProfiler>();
 	SetCompatibilityRule([](const AActor* InActor)->bool
 	{
@@ -43,6 +43,10 @@ FActorModifierCoreMetadata::FActorModifierCoreMetadata(const UActorModifierCoreB
 	{
 		Icon = FSlateIconFinder::FindIconForClass(UActorModifierCoreBase::StaticClass());
 	}
+
+	Description = Class->GetToolTipText();
+	DisplayName = Class->GetDisplayNameText();
+	bHidden = Class->HasMetaData("Hidden");
 #endif
 }
 
@@ -152,6 +156,15 @@ bool FActorModifierCoreMetadata::ResetDefault()
 FActorModifierCoreMetadata& FActorModifierCoreMetadata::SetDisplayName(const FText& InName)
 {
 	DisplayName = InName;
+
+	if (const TSubclassOf<UActorModifierCoreBase> ModifierClass = GetClass())
+	{
+		if (ModifierClass->IsChildOf<UActorModifierCoreBlueprintBase>())
+		{
+			DisplayName = FText::Format(LOCTEXT("BlueprintModifierDisplayName", "{0} {1}"), DisplayName, LOCTEXT("BlueprintModifierLabel", "(Blueprint)"));
+		}
+	}
+
 	return *this;
 }
 
@@ -537,3 +550,5 @@ void FActorModifierCoreExecutionTask::ExecuteCurrentModifier()
 		Fail();
 	}
 }
+
+#undef LOCTEXT_NAMESPACE

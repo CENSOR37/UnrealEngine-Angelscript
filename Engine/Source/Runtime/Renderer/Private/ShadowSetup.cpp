@@ -53,8 +53,6 @@ static const int32 NumCubeShadowDepthSurfaces = 5;
 /** Number of surfaces used for translucent shadows. */
 static const int32 NumTranslucencyShadowSurfaces = 2;
 
-static bool bGMobileInsetShadows = false;
-
 float GMinScreenRadiusForShadowCaster = 0.01f;
 static FAutoConsoleVariableRef CVarMinScreenRadiusForShadowCaster(
 	TEXT("r.Shadow.RadiusThreshold"),
@@ -347,7 +345,20 @@ static TAutoConsoleVariable<int32> CVarForceOnlyVirtualShadowMaps(
 	TEXT("r.Shadow.Virtual.ForceOnlyVirtualShadowMaps"),
 	1,
 	TEXT("If enabled, disallow creation of conventional non-virtual shadow maps for any lights that get a virtual shadow map.\n")
-	TEXT("This can improve performance and save memory, but any geometric primitives that cannot be rendered into the virtual shadow map will not cast shadows."),
+	TEXT("This variable should be enabled for optimal performance and memory usage, but geometric primitives that cannot be rendered into the virtual shadow map will not cast shadows.\n")
+	TEXT("Disabling may reduce performance. This variable is deprecated and may be removed in a future version."),
+	FConsoleVariableDelegate::CreateLambda(
+		[](IConsoleVariable* CVar)
+		{
+			bool bForceOnlyVirtualShadowMaps = CVar->GetInt() != 0;
+			if (!bForceOnlyVirtualShadowMaps)
+			{
+				UE_LOG(LogRenderer, Warning, 
+					   TEXT("Disabling r.Shadow.Virtual.ForceOnlyVirtualShadowMaps may reduce performance. ")
+					   TEXT("This variable is deprecated and may be removed in a future version."));
+			}
+		}
+	),
 	ECVF_RenderThreadSafe
 );
 
@@ -377,7 +388,7 @@ static TAutoConsoleVariable<bool> CVarMobileInsetShadows(
 	TEXT("r.Mobile.SupportInsetShadows"),
 	false,
 	TEXT("Enables inset shadows on mobile. Currently not supported on platforms not using ShadowMaskTexture. Default = false."),
-	ECVF_RenderThreadSafe
+	ECVF_Scalability | ECVF_RenderThreadSafe
 );
 
 /** Whether to round the shadow map up to power of two on mobile platform. */
@@ -2511,8 +2522,9 @@ void FProjectedShadowInfo::SetupMeshDrawCommandsForShadowDepth(FSceneRenderer& R
 	BaseParams.RasterContextSize = FIntPoint(ResolutionX, ResolutionY);
 
 	// Only enable min screen radius culling for uncached non-VSM
-	if ((!HasVirtualShadowMap() && CacheMode != SDCM_StaticPrimitivesOnly) 
-		|| (VirtualShadowMapPerLightCacheEntry.IsValid() && VirtualShadowMapPerLightCacheEntry->IsUncached()))
+	if (!bPerObjectOpaqueShadow && 
+		((!HasVirtualShadowMap() && CacheMode != SDCM_StaticPrimitivesOnly) 
+		|| (VirtualShadowMapPerLightCacheEntry.IsValid() && VirtualShadowMapPerLightCacheEntry->IsUncached())))
 	{
 		BaseParams.Flags |= NANITE_VIEW_MIN_SCREEN_RADIUS_CULL;
 		BaseParams.MinBoundsRadius = GMinScreenRadiusForShadowCaster;
@@ -2908,7 +2920,7 @@ void FProjectedShadowInfo::ClearTransientArrays()
 	DynamicSubjectHeterogeneousVolumeMeshElements.Empty();
 
 	ShadowDepthPassVisibleCommands.Empty();
-	ShadowDepthPass.WaitForTasksAndEmpty();
+	ShadowDepthPass.Cleanup();
 
 	SubjectMeshCommandBuildRequests.Empty();
 	SubjectMeshCommandBuildFlags.Empty();
@@ -3302,6 +3314,7 @@ void FSceneRenderer::CreatePerObjectProjectedShadow(
 	bool bTranslucentRelevance = false;
 	bool bTranslucentShadowIsVisibleThisFrame = false;
 	int32 NumBufferedFrames = FOcclusionQueryHelpers::GetNumBufferedFrames(FeatureLevel);
+	bool bCanUseShadowDepthAtlas = FProjectedShadowInfo::SupportsShadowStencilCulling(ShaderPlatform);
 
 	for (int32 ViewIndex = 0; ViewIndex < Views.Num(); ViewIndex++)
 	{
@@ -3499,8 +3512,11 @@ void FSceneRenderer::CreatePerObjectProjectedShadow(
 		{
 			// Round down to the nearest power of two so that resolution changes are always doubling or halving the resolution, which increases filtering stability
 			// Use the max resolution if the desired resolution is larger than that
-			const int32 SizeX = MaxDesiredResolution >= MaxShadowResolution ? MaxShadowResolution : (1 << (FMath::CeilLogTwo(MaxDesiredResolution) - 1));
-
+			const int32 SizeX = MaxDesiredResolution >= MaxShadowResolution ? MaxShadowResolution : 
+				bCanUseShadowDepthAtlas ? 
+				(1 << (FMath::CeilLogTwo(MaxDesiredResolution) - 1)) : 
+				(FMath::RoundUpToPowerOfTwo(MaxDesiredResolution) - SHADOW_BORDER * 2); // see AllocateAtlasedShadowDepthTargets, we round up target size there
+			
 			if (bOpaque && bCreateOpaqueObjectShadow && (bOpaqueShadowIsVisibleThisFrame || bShadowIsPotentiallyVisibleNextFrame))
 			{
 				// Create a projected shadow for this interaction's shadow.
@@ -4205,53 +4221,10 @@ void FSceneRenderer::CreateWholeSceneProjectedShadow(
 			{
 				FWholeSceneProjectedShadowInitializer& ProjectedShadowInitializer = ProjectedShadowInitializers[ShadowIndex];
 
-				// Round down to the nearest power of two so that resolution changes are always doubling or halving the resolution, which increases filtering stability
-				// Use the max resolution if the desired resolution is larger than that
-				// FMath::CeilLogTwo(MaxDesiredResolution + 1.0f) instead of FMath::CeilLogTwo(MaxDesiredResolution) because FMath::CeilLogTwo takes
-				// an uint32 as argument and this causes MaxDesiredResolution get truncated. For example, if MaxDesiredResolution is 256.1f,
-				// FMath::CeilLogTwo returns 8 but the next line of code expects a 9 to work correctly
-				int32 RoundedDesiredResolution = FMath::Max<int32>((1 << (FMath::CeilLogTwo(MaxDesiredResolution + 1.0f) - 1)) - (ShadowBorder * 2), 1);
-				int32 SizeX = MaxDesiredResolution >= MaxShadowResolution ? MaxShadowResolution : RoundedDesiredResolution;
-				int32 SizeY = MaxDesiredResolution >= MaxShadowResolutionY ? MaxShadowResolutionY : RoundedDesiredResolution;
-
-				if (ProjectedShadowInitializer.bOnePassPointLightShadow)
-				{
-					// Round to a resolution that is supported for one pass point light shadows
-					SizeX = SizeY = GetCubeShadowDepthZResolution(FeatureLevel, GetCubeShadowDepthZIndex(FeatureLevel, MaxDesiredResolution));
-				}
-
 				const bool bNeedsVirtualShadowMap =
 					LightSceneInfo->Proxy->UseVirtualShadowMaps() &&
 					VirtualShadowMapArray.IsEnabled() &&
 					!ProjectedShadowInitializer.bRayTracedDistanceField;
-
-				int32 NumShadowMaps = 1;
-				EShadowDepthCacheMode CacheMode[2] = { SDCM_Uncached, SDCM_Uncached };
-
-				if (!bAnyViewIsSceneCapture && !ProjectedShadowInitializer.bRayTracedDistanceField)
-				{
-					FIntPoint ShadowMapSize( SizeX + ShadowBorder * 2, SizeY + ShadowBorder * 2 );
-
-					ComputeWholeSceneShadowCacheModes(
-						LightSceneInfo,
-						ProjectedShadowInitializer.bOnePassPointLightShadow,
-						ViewFamily.Time.GetRealTimeSeconds(),
-						MaxDesiredResolution,
-						FIntPoint(MaxShadowResolution, MaxShadowResolutionY),
-						Scene,
-						bNeedsVirtualShadowMap,
-						// Below are in-out or out parameters. They can change
-						ProjectedShadowInitializer,
-						CachedShadowMapsSize,
-						ShadowMapSize,
-						InOutNumPointShadowCachesUpdatedThisFrame,
-						InOutNumSpotShadowCachesUpdatedThisFrame,
-						NumShadowMaps,
-						CacheMode);
-
-					SizeX = ShadowMapSize.X - ShadowBorder * 2;
-					SizeY = ShadowMapSize.Y - ShadowBorder * 2;
-				}
 
 				// Consolidate repeated operation into a single site.
 				auto AddInteractingPrimitives = [bStaticSceneOnly, &Views = this->Views, FeatureLevel = this->FeatureLevel, &TaskData]
@@ -4332,13 +4305,56 @@ void FSceneRenderer::CreateWholeSceneProjectedShadow(
 						AddInteractingPrimitives(LightSceneInfo->GetDynamicInteractionStaticPrimitiveList(), ProjectedShadowInfo, bContainsNaniteSubjects, EmptyHull, VirtualSmPerLightCacheEntry);
 						ProjectedShadowInfo->bContainsNaniteSubjects = bContainsNaniteSubjects;
 					}
-					VisibleLightInfo.VirtualShadowMapId = ProjectedShadowInfo->VirtualShadowMapId;
+
 					VisibleLightInfo.AllProjectedShadows.Add(ProjectedShadowInfo);
 				}
 				
 				// If using *only* virtual shadow maps via forced CVar, skip creation of the non-virtual shadow map
 				if (!bNeedsVirtualShadowMap || CVarForceOnlyVirtualShadowMaps.GetValueOnRenderThread() == 0)
 				{
+					// Round down to the nearest power of two so that resolution changes are always doubling or halving the resolution, which increases filtering stability
+					// Use the max resolution if the desired resolution is larger than that
+					// FMath::CeilLogTwo(MaxDesiredResolution + 1.0f) instead of FMath::CeilLogTwo(MaxDesiredResolution) because FMath::CeilLogTwo takes
+					// an uint32 as argument and this causes MaxDesiredResolution get truncated. For example, if MaxDesiredResolution is 256.1f,
+					// FMath::CeilLogTwo returns 8 but the next line of code expects a 9 to work correctly
+					int32 RoundedDesiredResolution = FMath::Max<int32>((1 << (FMath::CeilLogTwo(MaxDesiredResolution + 1.0f) - 1)) - (ShadowBorder * 2), 1);
+					int32 SizeX = MaxDesiredResolution >= MaxShadowResolution ? MaxShadowResolution : RoundedDesiredResolution;
+					int32 SizeY = MaxDesiredResolution >= MaxShadowResolutionY ? MaxShadowResolutionY : RoundedDesiredResolution;
+
+					if (ProjectedShadowInitializer.bOnePassPointLightShadow)
+					{
+						// Round to a resolution that is supported for one pass point light shadows
+						SizeX = SizeY = GetCubeShadowDepthZResolution(FeatureLevel, GetCubeShadowDepthZIndex(FeatureLevel, MaxDesiredResolution));
+					}
+
+					int32 NumShadowMaps = 1;
+					EShadowDepthCacheMode CacheMode[2] = { SDCM_Uncached, SDCM_Uncached };
+
+					if (!bAnyViewIsSceneCapture && !ProjectedShadowInitializer.bRayTracedDistanceField)
+					{
+						FIntPoint ShadowMapSize( SizeX + ShadowBorder * 2, SizeY + ShadowBorder * 2 );
+
+						ComputeWholeSceneShadowCacheModes(
+							LightSceneInfo,
+							ProjectedShadowInitializer.bOnePassPointLightShadow,
+							ViewFamily.Time.GetRealTimeSeconds(),
+							MaxDesiredResolution,
+							FIntPoint(MaxShadowResolution, MaxShadowResolutionY),
+							Scene,
+							bNeedsVirtualShadowMap,
+							// Below are in-out or out parameters. They can change
+							ProjectedShadowInitializer,
+							CachedShadowMapsSize,
+							ShadowMapSize,
+							InOutNumPointShadowCachesUpdatedThisFrame,
+							InOutNumSpotShadowCachesUpdatedThisFrame,
+							NumShadowMaps,
+							CacheMode);
+
+						SizeX = ShadowMapSize.X - ShadowBorder * 2;
+						SizeY = ShadowMapSize.Y - ShadowBorder * 2;
+					}
+
 					for (int32 CacheModeIndex = 0; CacheModeIndex < NumShadowMaps; CacheModeIndex++)
 					{
 						// Create the projected shadow info.
@@ -4816,6 +4832,7 @@ struct FGatherShadowPrimitivesPacket
 	TArray<FAddSubjectPrimitiveOverflowedIndices> ViewDependentWholeSceneShadowOverflowedIndices;
 	TArray<FShadowSubjectPrimitives> PreShadowSubjectPrimitives;
 	TArray<FShadowSubjectPrimitives> ViewDependentWholeSceneShadowSubjectPrimitives;
+	bool bSupportMobileInsetShadows = false;
 
 	FGatherShadowPrimitivesPacket(
 		FScenePrimitiveOctree::FNodeIndex InNodeIndex,
@@ -4850,6 +4867,12 @@ struct FGatherShadowPrimitivesPacket
 		ViewDependentWholeSceneShadowSubjectPrimitives.Empty(NumVDWSShadows);
 		ViewDependentWholeSceneShadowSubjectPrimitives.AddDefaulted(NumVDWSShadows);
 
+		if (TaskData.FeatureLevel < ERHIFeatureLevel::SM5)
+		{
+			bSupportMobileInsetShadows = CVarMobileInsetShadows.GetValueOnRenderThread() 
+				&& (MobileUsesFullDepthPrepass(TaskData.ShaderPlatform) || (IsMobileDeferredShadingEnabled(TaskData.ShaderPlatform) && !MobileAllowFramebufferFetch(TaskData.ShaderPlatform)));
+		}
+		
 		if (NodeIndex != INDEX_NONE)
 		{
 			// Check all the primitives in this octree node.
@@ -5012,6 +5035,14 @@ struct FGatherShadowPrimitivesPacket
 					}
 				}
 
+				bool bCastsInsetShadow = DoesPrimitiveCastInsetShadow(TaskData, PrimitiveSceneInfo, PrimitiveProxy);
+
+				// if we are on mobile also check if inset shadows are supported
+				if (bCastsInsetShadow && TaskData.FeatureLevel < ERHIFeatureLevel::SM5)
+				{
+					bCastsInsetShadow &= bSupportMobileInsetShadows;
+				}
+
 				if (!bScreenSpaceSizeCulled
 					&& bShadowRelevance
 					&& ProjectedShadowInfo->GetLightSceneInfoCompact().AffectsPrimitive(PrimitiveBounds, PrimitiveProxy)
@@ -5019,7 +5050,7 @@ struct FGatherShadowPrimitivesPacket
 					// Since lights with static shadowing still create per-object shadows for primitives without static shadowing.
 					&& (!LightProxy.HasStaticLighting() || (!LightSceneInfo.IsPrecomputedLightingValid() || LightProxy.UseCSMForDynamicObjects()))
 					// Exclude primitives that will create their own per-object shadow, except when rendering RSMs
-					&& (!DoesPrimitiveCastInsetShadow(TaskData, PrimitiveSceneInfo, PrimitiveProxy))
+					&& (!bCastsInsetShadow)
 					// Exclude primitives that will create a per-object shadow from a stationary light
 					&& !ShouldCreateObjectShadowForStationaryLight(&LightSceneInfo, PrimitiveProxy, true)
 					// Only render shadows from objects that use static lighting during a reflection capture, since the reflection capture doesn't update at runtime
@@ -5776,7 +5807,7 @@ void FSceneRenderer::AllocateAtlasedShadowDepthTargets(
 	TArray<FLayoutAndAssignedShadows, SceneRenderingAllocator> Layouts;
 
 	// If shadow casters use stencil culling they can share a depth atlas
-	bool bCanUseShadowDepthAtlas = FProjectedShadowInfo::HasShadowStencilCulling(ShaderPlatform);
+	bool bCanUseShadowDepthAtlas = FProjectedShadowInfo::SupportsShadowStencilCulling(ShaderPlatform);
 
 	// Allocate shared atlas
 	if (bCanUseShadowDepthAtlas)
@@ -6137,6 +6168,7 @@ void FSceneRenderer::CreateDynamicShadows(FDynamicShadowsTaskData& TaskData)
 
 	const bool bProjectEnablePointLightShadows = FReadOnlyCVARCache::EnablePointLightShadows(ShaderPlatform);
 	const bool bProjectEnableMovableSpotLightShadows = !bMobile || IsMobileMovableSpotlightShadowsEnabled(ShaderPlatform);
+	const bool bMobileInsetShadows = CVarMobileInsetShadows.GetValueOnRenderThread();
 
 	uint32 NumPointShadowCachesUpdatedThisFrame = 0;
 	uint32 NumSpotShadowCachesUpdatedThisFrame = 0;
@@ -6172,10 +6204,10 @@ void FSceneRenderer::CreateDynamicShadows(FDynamicShadowsTaskData& TaskData)
 
 				FVisibleLightInfo& VisibleLightInfo = VisibleLightInfos[LightSceneInfo->Id];
 
-				const FLightOcclusionType OcclusionType = GetLightOcclusionType(LightSceneInfoCompact, ViewFamily);
+				const ELightOcclusionType OcclusionType = GetLightOcclusionType(LightSceneInfoCompact, ViewFamily);
 
 				// Register visible lights for allowing hair strands to cast shadow (non-directional light)
-				if (bHairStrands && OcclusionType == FLightOcclusionType::Raytraced && LightSceneInfo->Proxy->GetLightType() != LightType_Directional)
+				if (bHairStrands && OcclusionType == ELightOcclusionType::Raytraced && LightSceneInfo->Proxy->GetLightType() != LightType_Directional)
 				{
 					if (LightSceneInfoCompact.bCastStaticShadow || LightSceneInfoCompact.bCastDynamicShadow)
 					{
@@ -6192,8 +6224,8 @@ void FSceneRenderer::CreateDynamicShadows(FDynamicShadowsTaskData& TaskData)
 					}
 				}
 
-				if (OcclusionType != FLightOcclusionType::Shadowmap &&
-					OcclusionType != FLightOcclusionType::MegaLightsVSM)
+				if (OcclusionType != ELightOcclusionType::Shadowmap &&
+					OcclusionType != ELightOcclusionType::MegaLightsVSM)
 				{
 					continue;
 				}
@@ -6292,20 +6324,8 @@ void FSceneRenderer::CreateDynamicShadows(FDynamicShadowsTaskData& TaskData)
 							{
 								AddViewDependentWholeSceneShadowsForView(ViewDependentWholeSceneShadows, ViewDependentWholeSceneShadowsThatNeedCulling, VisibleLightInfo, *LightSceneInfo, GetCachedShadowMapsSize(), NumCSMCachesUpdatedThisFrame);
 							}
-
-#if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
-							bool bMobileInsetShadowsCVarValueChanged = bGMobileInsetShadows != CVarMobileInsetShadows.GetValueOnRenderThread();
-							if (bMobile && CVarMobileInsetShadows.GetValueOnRenderThread() && bMobileInsetShadowsCVarValueChanged)
-							{
-								if (!MobileUsesShadowMaskTexture(ShaderPlatform))
-								{
-									UE_LOG(LogRenderer, Warning, TEXT("r.Mobile.SupportInsetShadows is enabled on a platform not using ShadowMaskTexture, so the inset shadows projections won't be rendered."));
-								}
-							}
-#endif
-							bGMobileInsetShadows = CVarMobileInsetShadows.GetValueOnRenderThread();
-
-							if (!bMobile || bGMobileInsetShadows || IsMobileCapsuleShadowsEnabled(ShaderPlatform) || (LightSceneInfo->Proxy->CastsModulatedShadows() && !LightSceneInfo->Proxy->UseCSMForDynamicObjects() && LightSceneInfo->Proxy->HasStaticShadowing()))
+							
+							if (!bMobile || bMobileInsetShadows || IsMobileCapsuleShadowsEnabled(ShaderPlatform) || (LightSceneInfo->Proxy->CastsModulatedShadows() && !LightSceneInfo->Proxy->UseCSMForDynamicObjects() && LightSceneInfo->Proxy->HasStaticShadowing()))
 							{
 								const TArray<FLightPrimitiveInteraction*>* InteractionShadowPrimitives = LightSceneInfo->GetInteractionShadowPrimitives();
 
@@ -6397,7 +6417,9 @@ void FSceneRenderer::FilterDynamicShadows(FDynamicShadowsTaskData& TaskData)
 	FFilteredShadowArrays& ShadowArrays = TaskData.ShadowArrays;
 
 	const bool bMobile = Scene->GetFeatureLevel() < ERHIFeatureLevel::SM5;
-
+	// Whether to merge spot light shadows into directional light atlas
+	const bool bMergeMobileDynamicSpotlightShadows = bMobile && !IsMobileDeferredShadingEnabled(ShaderPlatform);
+	
 	TArray<FProjectedShadowInfo*, SceneRenderingAllocator> WholeSceneDirectionalShadowsForLight;
 	TArray<FProjectedShadowInfo*, SceneRenderingAllocator> MobileDynamicSpotlightShadows;
 
@@ -6571,7 +6593,7 @@ void FSceneRenderer::FilterDynamicShadows(FDynamicShadowsTaskData& TaskData)
 						check(ProjectedShadowInfo->bWholeSceneShadow);
 						ShadowArrays.CachedSpotlightShadows.Add(ProjectedShadowInfo);
 					}
-					else if (bMobile && ProjectedShadowInfo->bWholeSceneShadow)
+					else if (bMergeMobileDynamicSpotlightShadows && ProjectedShadowInfo->bWholeSceneShadow)
 					{
 						MobileDynamicSpotlightShadows.Add(ProjectedShadowInfo);
 					}

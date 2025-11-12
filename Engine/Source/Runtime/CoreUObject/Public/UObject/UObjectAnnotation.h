@@ -9,6 +9,7 @@
 #include "AutoRTFM.h"
 #include "UObject/UObjectArray.h"
 #include "UObject/UObjectBaseUtility.h"
+#include "Misc/ScopeExit.h"
 #include "Misc/ScopeLock.h"
 #include "Misc/ScopeRWLock.h"
 #include "Misc/TransactionallySafeCriticalSection.h"
@@ -92,6 +93,7 @@ private:
 	void AddAnnotationInternal(const UObjectBase* Object, T&& Annotation)
 	{
 		check(Object);
+		bool bProcessRegistration = false;
 		TAnnotation LocalAnnotation = Forward<T>(Annotation);
 		if (LocalAnnotation.IsDefault())
 		{
@@ -112,12 +114,46 @@ private:
 				if (bAutoRemove)
 #endif
 				{
-					GUObjectArray.AddUObjectDeleteListener(this);
+					bProcessRegistration = true;
 				}
 			}
 		}
+
+		if (bProcessRegistration)
+		{
+			ProcessRegistration();
+		}
 	}
 
+	void ProcessRegistration()
+	{
+		// Always take the UObjectDeleteListeners mutex first to preserve lock order in all case
+		// and avoid deadlock. This is important because we need to follow this lock flow :
+		// ConditionalFinishDestroy -> RemoveObjectFromDeleteListeners (UObjectDeleteListenersCritical) -> NotifyUObjectDeleted -> RemoveAnnotation (AnnotationMapCritical)
+		GUObjectArray.LockUObjectDeleteListeners();
+		ON_SCOPE_EXIT
+		{
+			GUObjectArray.UnlockUObjectDeleteListeners();
+		};
+
+		UE::TWriteScopeLock AnnotationMapLock(AnnotationMapCritical);
+		if (AnnotationMap.Num() == 0)
+		{
+			if (bRegistered)
+			{
+				GUObjectArray.RemoveUObjectDeleteListener(this);
+				bRegistered = false;
+			}
+		}
+		else
+		{
+			if (!bRegistered)
+			{
+				GUObjectArray.AddUObjectDeleteListener(this);
+				bRegistered = true;
+			}
+		}
+	}
 public:
 	/**
 	 * Add an annotation to the annotation list. If the Annotation is the default, then the annotation is removed.
@@ -143,29 +179,32 @@ public:
 	TAnnotation GetAndRemoveAnnotation(const UObjectBase *Object)
 	{		
 		check(Object);
-		bool bHadElements = false;
-		bool bIsNowEmpty = false;
+		bool bProcessRegistration = false;
 
-		// Avoid holding the lock while we call GUObjectArray.RemoveUObjectDeleteListener as it could deadlock
 		TAnnotation Result;
 		{
 			SetAnnotationCacheKeyAndValue(Object, TAnnotation());
 
 			UE::TRWScopeLock AnnotationMapLock(AnnotationMapCritical, SLT_Write);
-			bHadElements = (AnnotationMap.Num() > 0);
+			const bool bHadElements = (AnnotationMap.Num() > 0);
 			AnnotationMap.RemoveAndCopyValue(Object, Result);
-			bIsNowEmpty = (AnnotationMap.Num() == 0);
+			const bool bIsNowEmpty = (AnnotationMap.Num() == 0);
+
+			if (bHadElements && bIsNowEmpty)
+			{
+				// we are removing the last one, so if we are auto removing or verifying removal, unregister now
+#if (UE_BUILD_SHIPPING || UE_BUILD_TEST)
+				if (bAutoRemove)
+#endif
+				{
+					bProcessRegistration = true;
+				}
+			}
 		}
 
-		if (bHadElements && bIsNowEmpty)
+		if (bProcessRegistration)
 		{
-			// we are removing the last one, so if we are auto removing or verifying removal, unregister now
-#if (UE_BUILD_SHIPPING || UE_BUILD_TEST)
-			if (bAutoRemove)
-#endif
-			{
-				GUObjectArray.RemoveUObjectDeleteListener(this);
-			}
+			ProcessRegistration();
 		}
 		return Result;
 	}
@@ -177,26 +216,31 @@ public:
 	void RemoveAnnotation(const UObjectBase *Object)
 	{
 		check(Object);
-		bool bHadElements = false;
-		bool bIsNowEmpty = false;
-		// Avoid holding the lock while we call GUObjectArray.RemoveUObjectDeleteListener as it could deadlock
+		bool bProcessRegistration = false;
+
 		{
 			SetAnnotationCacheKeyAndValue(Object, TAnnotation());
 
 			UE::TRWScopeLock AnnotationMapLock(AnnotationMapCritical, SLT_Write);
-			bHadElements = (AnnotationMap.Num() > 0);
+			const bool bHadElements = (AnnotationMap.Num() > 0);
 			AnnotationMap.Remove(Object);
-			bIsNowEmpty = (AnnotationMap.Num() == 0);
-		}
-		if (bHadElements && bIsNowEmpty)
-		{
-			// we are removing the last one, so if we are auto removing or verifying removal, unregister now
-#if (UE_BUILD_SHIPPING || UE_BUILD_TEST)
-			if (bAutoRemove)
-#endif
+			const bool bIsNowEmpty = (AnnotationMap.Num() == 0);
+
+			if (bHadElements && bIsNowEmpty)
 			{
-				GUObjectArray.RemoveUObjectDeleteListener(this);
+				// we are removing the last one, so if we are auto removing or verifying removal, unregister now
+#if (UE_BUILD_SHIPPING || UE_BUILD_TEST)
+				if (bAutoRemove)
+#endif
+				{
+					bProcessRegistration = true;
+				}
 			}
+		}
+
+		if (bProcessRegistration)
+		{
+			ProcessRegistration();
 		}
 	}
 	/**
@@ -205,24 +249,29 @@ public:
 	 */
 	void RemoveAllAnnotations()
 	{
-		bool bHadElements = false;
+		bool bProcessRegistration = false;
 
-		// Avoid holding the lock while we call GUObjectArray.RemoveUObjectDeleteListener as it could deadlock
 		{
 			SetAnnotationCacheKeyAndValue(nullptr, TAnnotation());
-			bHadElements = (AnnotationMap.Num() > 0);
+			const bool bHadElements = (AnnotationMap.Num() > 0);
 			UE::TRWScopeLock AnnotationMapLock(AnnotationMapCritical, SLT_Write);
 			AnnotationMap.Empty();
-		}
-		if (bHadElements)
-		{
-			// we are removing the last one, so if we are auto removing or verifying removal, unregister now
-#if (UE_BUILD_SHIPPING || UE_BUILD_TEST)
-			if (bAutoRemove)
-#endif
+
+			if (bHadElements)
 			{
-				GUObjectArray.RemoveUObjectDeleteListener(this);
+				// we are removing the last one, so if we are auto removing or verifying removal, unregister now
+#if (UE_BUILD_SHIPPING || UE_BUILD_TEST)
+				if (bAutoRemove)
+#endif
+				{
+					bProcessRegistration = true;
+				}
 			}
+		}
+
+		if (bProcessRegistration)
+		{
+			ProcessRegistration();
 		}
 	}
 
@@ -231,7 +280,7 @@ public:
 	 *
 	 * @param Object		Object to return the annotation for
 	 */
-	FORCEINLINE TAnnotation GetAnnotation(const UObjectBase *Object)
+	inline TAnnotation GetAnnotation(const UObjectBase *Object)
 	{
 		check(Object);
 
@@ -247,7 +296,7 @@ public:
 
 		{
 			// Check cache
-			UE::TRWScopeLock AnnotationCacheLock(AnnotationMapCritical, SLT_ReadOnly);
+			UE::TRWScopeLock AnnotationCacheLock(AnnotationCacheCritical, SLT_ReadOnly);
 			if (Object == AnnotationCacheKey)
 			{
 				return AnnotationCacheValue;
@@ -314,6 +363,7 @@ private:
 		}
 		else
 		{
+			UE::TRWScopeLock AnnotationCacheLock(AnnotationCacheCritical, SLT_Write);
 			AnnotationCacheKey = Key;
 			AnnotationCacheValue = MoveTemp(Value);
 		}
@@ -367,6 +417,11 @@ protected:
 	 * Value for a one-item cache of the last lookup into AnnotationMap. Guarded by AnnotationCacheCritical.
 	 */
 	TAnnotation AnnotationCacheValue;
+
+	/**
+	 * Monitor registration to GUObjectArray/UObjectDeleteListener.
+	 */
+	bool bRegistered = false;
 
 #if UE_AUTORTFM
 	/**
@@ -539,7 +594,7 @@ struct FBoolAnnotation
 	 * Determine if this annotation
 	 * @return true is this is a default pair. We only check the linker because CheckInvariants rules out bogus combinations
 	 */
-	FORCEINLINE bool IsDefault()
+	UE_FORCEINLINE_HINT bool IsDefault()
 	{
 		return !Mark;
 	}
@@ -568,7 +623,7 @@ public:
 	 *
 	 * @param Object		Object to annotate.
 	 */
-	FORCEINLINE void Set(const UObjectBase *Object)
+	UE_FORCEINLINE_HINT void Set(const UObjectBase *Object)
 	{
 		this->AddAnnotation(Object,FBoolAnnotation(true));
 	}
@@ -577,7 +632,7 @@ public:
 	 *
 	 * @param Object		Object to de-annotate.
 	 */
-	FORCEINLINE void Clear(const UObjectBase *Object)
+	UE_FORCEINLINE_HINT void Clear(const UObjectBase *Object)
 	{
 		this->RemoveAnnotation(Object);
 	}
@@ -586,7 +641,7 @@ public:
 	 * Removes all bool annotations 
 	 *
 	 */
-	FORCEINLINE void ClearAll()
+	UE_FORCEINLINE_HINT void ClearAll()
 	{
 		this->RemoveAllAnnotations();
 	}
@@ -596,7 +651,7 @@ public:
 	 *
 	 * @param Object		Object to return the bool annotation for
 	 */
-	FORCEINLINE bool Get(const UObjectBase *Object)
+	UE_FORCEINLINE_HINT bool Get(const UObjectBase *Object)
 	{
 		return this->GetAnnotation(Object).Mark;
 	}
@@ -604,12 +659,12 @@ public:
 	/** 
 	 * Reserves memory for the annotation map for the specified number of elements, used to avoid reallocations. 
 	 */
-	FORCEINLINE void Reserve(int32 ExpectedNumElements)
+	UE_FORCEINLINE_HINT void Reserve(int32 ExpectedNumElements)
 	{
 		FUObjectAnnotationSparse<FBoolAnnotation,true>::Reserve(ExpectedNumElements);
 	}
 
-	FORCEINLINE int32 Num() const
+	UE_FORCEINLINE_HINT int32 Num() const
 	{
 		return this->GetAnnotationMap().Num();
 	}
@@ -914,7 +969,7 @@ public:
 	 *
 	 * @param Object		Object to return the annotation for
 	 */
-	FORCEINLINE TAnnotation GetAnnotation(const UObjectBase *Object)
+	inline TAnnotation GetAnnotation(const UObjectBase *Object)
 	{
 		check(Object);
 		return GetAnnotation(GUObjectArray.ObjectToIndex(Object));
@@ -925,7 +980,7 @@ public:
 	 *
 	 * @param Index		Index of the annotation to return
 	 */
-	FORCEINLINE TAnnotation GetAnnotation(int32 Index)
+	inline TAnnotation GetAnnotation(int32 Index)
 	{
 		check(Index >= 0);
 
@@ -956,7 +1011,7 @@ public:
 	* Thread safe, but you know, someone might have added more elements before this even returns
 	* @return	the number of elements in the array
 	**/
-	FORCEINLINE int32 GetAnnotationCount() const
+	UE_FORCEINLINE_HINT int32 GetAnnotationCount() const
 	{
 		return NumAnnotations;
 	}
@@ -966,7 +1021,7 @@ public:
 	* Thread safe, but you know, someone might have added more elements before this even returns
 	* @return	the maximum number of elements in the array
 	**/
-	FORCEINLINE int32 GetMaxAnnotations() const TSAN_SAFE
+	UE_FORCEINLINE_HINT int32 GetMaxAnnotations() const TSAN_SAFE
 	{
 		return MaxAnnotations;
 	}
@@ -977,7 +1032,7 @@ public:
 	* @return	the maximum number of elements in the array
 	**/
 	UE_DEPRECATED(5.3, "Use GetMaxAnnotations instead")
-	FORCEINLINE int32 GetMaxAnnottations() const TSAN_SAFE
+	UE_FORCEINLINE_HINT int32 GetMaxAnnottations() const TSAN_SAFE
 	{
 		return MaxAnnotations;
 	}
@@ -988,7 +1043,7 @@ public:
 	* @param	Index	Index to test
 	* @return	true, if this is a valid
 	**/
-	FORCEINLINE bool IsValidIndex(int32 Index) const
+	UE_FORCEINLINE_HINT bool IsValidIndex(int32 Index) const
 	{
 		return Index >= 0 && Index < MaxAnnotations;
 	}
@@ -1159,21 +1214,69 @@ public:
 	 */
 	void AddAnnotation(int32 Index, const TAnnotation& Annotation)
 	{
-		FRWScopeLock AnnotationArrayLock(AnnotationArrayCritical, SLT_Write);
-		AddAnnotationInternal(Index, Annotation);
+		bool bProcessRegistration = false;
+		{
+			UE::TRWScopeLock AnnotationArrayLock(AnnotationArrayCritical, SLT_Write);
+			bProcessRegistration = AddAnnotationInternal(Index, Annotation);
+		}
+
+		if (bProcessRegistration)
+		{
+			ProcessRegistration();
+		}
 	}
 
 	void AddAnnotation(int32 Index, TAnnotation&& Annotation)
-	{
-		FRWScopeLock AnnotationArrayLock(AnnotationArrayCritical, SLT_Write);
-		AddAnnotationInternal(Index, MoveTemp(Annotation));
+	{	
+		bool bProcessRegistration = false;
+		{
+			UE::TRWScopeLock AnnotationArrayLock(AnnotationArrayCritical, SLT_Write);
+			bProcessRegistration = AddAnnotationInternal(Index, MoveTemp(Annotation));
+		}
+
+		if (bProcessRegistration)
+		{
+			ProcessRegistration();
+		}
 	}
 
 
 private:
-	template<typename T>
-	void AddAnnotationInternal(int32 Index, T&& Annotation)
+	void ProcessRegistration()
 	{
+		// Always take the UObjectDeleteListeners mutex first to preserve lock order in all case
+		// and avoid deadlock. This is important because we need to follow this lock flow :
+		// ConditionalFinishDestroy -> RemoveObjectFromDeleteListeners (UObjectDeleteListenersCritical) -> NotifyUObjectDeleted -> RemoveAnnotation (AnnotationMapCritical)
+		GUObjectArray.LockUObjectDeleteListeners();
+		ON_SCOPE_EXIT
+		{
+			GUObjectArray.UnlockUObjectDeleteListeners();
+		};
+
+		UE::TWriteScopeLock AnnotationMapLock(AnnotationArrayCritical);
+		if (AnnotationArray.Num() == 0)
+		{
+			if (bRegistered)
+			{
+				GUObjectArray.RemoveUObjectDeleteListener(this);
+				bRegistered = false;
+			}
+		}
+		else
+		{
+			if (!bRegistered)
+			{
+				GUObjectArray.AddUObjectDeleteListener(this);
+				bRegistered = true;
+			}
+		}
+	}
+
+	template<typename T>
+	[[nodiscard]] bool AddAnnotationInternal(int32 Index, T&& Annotation)
+	{
+		bool bProcessRegistration = false;
+
 		check(Index >= 0);
 		if (Annotation.IsDefault())
 		{
@@ -1188,7 +1291,7 @@ private:
 				if (bAutoRemove)
 #endif
 				{
-					GUObjectArray.AddUObjectDeleteListener(this);
+					bProcessRegistration = true;
 				}
 			}
 			if (Index >= AnnotationArray.Num())
@@ -1202,6 +1305,8 @@ private:
 			}
 			AnnotationArray[Index] = Forward<T>(Annotation);
 		}
+
+		return bProcessRegistration;
 	}
 
 public:
@@ -1222,7 +1327,7 @@ public:
 	 */
 	void RemoveAnnotation(int32 Index)
 	{
-		FRWScopeLock AnnotationArrayLock(AnnotationArrayCritical, SLT_Write);
+		UE::TRWScopeLock AnnotationArrayLock(AnnotationArrayCritical, SLT_Write);
 		RemoveAnnotationInternal(Index);
 	}
 
@@ -1243,19 +1348,24 @@ public:
 	 */
 	void RemoveAllAnnotations()
 	{
-		FRWScopeLock AnnotationArrayLock(AnnotationArrayCritical, SLT_Write);
-		bool bHadElements = (AnnotationArray.Num() > 0);
-		AnnotationArray.Empty();
-		if (bHadElements)
+		bool bProcessRegistration = false;
 		{
-			// we are removing the last one, so if we are auto removing or verifying removal, unregister now
-#if (UE_BUILD_SHIPPING || UE_BUILD_TEST)
-			if (bAutoRemove)
-#endif
+			UE::TRWScopeLock AnnotationArrayLock(AnnotationArrayCritical, SLT_Write);
+			bool bHadElements = (AnnotationArray.Num() > 0);
+			AnnotationArray.Empty();
+			if (bHadElements)
 			{
-				GUObjectArray.RemoveUObjectDeleteListener(this);
+				// we are removing the last one, so if we are auto removing or verifying removal, unregister now
+#if (UE_BUILD_SHIPPING || UE_BUILD_TEST)
+				if (bAutoRemove)
+#endif
+				{
+					bProcessRegistration = true;
+				}
 			}
 		}
+
+		ProcessRegistration();
 	}
 
 	/**
@@ -1263,7 +1373,7 @@ public:
 	 *
 	 * @param Object		Object to return the annotation for
 	 */
-	FORCEINLINE TAnnotation GetAnnotation(const UObjectBase *Object)
+	inline TAnnotation GetAnnotation(const UObjectBase *Object)
 	{
 		check(Object);
 		int32 Index = GUObjectArray.ObjectToIndex(Object);
@@ -1280,10 +1390,10 @@ public:
 	 *
 	 * @param Index		Index of the annotation to return
 	 */
-	FORCEINLINE TAnnotation GetAnnotation(int32 Index)
+	inline TAnnotation GetAnnotation(int32 Index)
 	{
 		check(Index >= 0);
-		FRWScopeLock AnnotationArrayLock(AnnotationArrayCritical, SLT_ReadOnly);
+		UE::TRWScopeLock AnnotationArrayLock(AnnotationArrayCritical, SLT_ReadOnly);
 		if (Index < AnnotationArray.Num())
 		{
 			return AnnotationArray[Index];
@@ -1297,7 +1407,7 @@ public:
 	 * @param Object		Object to return the annotation for
 	 * @return				Reference to annotation.
 	 */
-	FORCEINLINE TAnnotation& GetAnnotationRef(const UObjectBase *Object)
+	inline TAnnotation& GetAnnotationRef(const UObjectBase *Object)
 	{
 		check(Object);
 		return GetAnnotationRef(GUObjectArray.ObjectToIndex(Object));
@@ -1310,12 +1420,20 @@ public:
 	 * @param Index		Index of the annotation to return
 	 * @return			Reference to the annotation.
 	 */
-	FORCEINLINE TAnnotation& GetAnnotationRef(int32 Index)
+	inline TAnnotation& GetAnnotationRef(int32 Index)
 	{
-		FRWScopeLock AnnotationArrayLock(AnnotationArrayCritical, SLT_Write);
-		if (Index >= AnnotationArray.Num())
+		bool bProcessRegistration = false;
 		{
-			AddAnnotationInternal(Index, TAnnotation());
+			UE::TRWScopeLock AnnotationArrayLock(AnnotationArrayCritical, SLT_Write);
+			if (Index >= AnnotationArray.Num())
+			{
+				bProcessRegistration = AddAnnotationInternal(Index, TAnnotation());
+			}
+		}
+
+		if (bProcessRegistration)
+		{
+			ProcessRegistration();
 		}
 		return AnnotationArray[Index];
 	}
@@ -1332,8 +1450,12 @@ private:
 	 * Map from live objects to an annotation
 	 */
 	TArray<TAnnotation> AnnotationArray;
-	FRWLock AnnotationArrayCritical;
+	FTransactionallySafeRWLock AnnotationArrayCritical;
 
+	/**
+	 * Monitor registration to GUObjectArray/UObjectDeleteListener.
+	 */
+	bool bRegistered = false;
 };
 
 /**
@@ -1375,7 +1497,7 @@ public:
 	 *
 	 * @param Object		Object to annotate.
 	 */
-	FORCEINLINE void Set(const UObjectBase *Object)
+	inline void Set(const UObjectBase *Object)
 	{
 		checkSlow(Object);
 		int32 Index = GUObjectArray.ObjectToIndex(Object);
@@ -1399,7 +1521,7 @@ public:
 	 *
 	 * @param Object		Object to de-annotate.
 	 */
-	FORCEINLINE void Clear(const UObjectBase *Object)
+	inline void Clear(const UObjectBase *Object)
 	{
 		checkSlow(Object);
 		int32 Index = GUObjectArray.ObjectToIndex(Object);
@@ -1410,7 +1532,7 @@ public:
 	 * Removes all bool annotations 
 	 *
 	 */
-	FORCEINLINE void ClearAll()
+	UE_FORCEINLINE_HINT void ClearAll()
 	{
 		RemoveAllAnnotations();
 	}
@@ -1420,7 +1542,7 @@ public:
 	 *
 	 * @param Object		Object to return the bool annotation for
 	 */
-	FORCEINLINE bool Get(const UObjectBase *Object)
+	inline bool Get(const UObjectBase *Object)
 	{
 		checkSlow(Object);
 		int32 Index = GUObjectArray.ObjectToIndex(Object);

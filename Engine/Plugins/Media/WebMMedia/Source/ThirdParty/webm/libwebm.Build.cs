@@ -5,29 +5,29 @@ using System.IO;
 
 public class LibWebM : ModuleRules
 {
-	public LibWebM(ReadOnlyTargetRules Target) : base(Target)
-	{
-		Type = ModuleType.External;
+    protected readonly string Version = "1.0.0.27";
+    protected readonly string BuildConfig = "Release";
+    protected string VersionPath { get => Path.Combine(ModuleDirectory, Version); }
+    protected string LibraryPath { get => Path.Combine(VersionPath, "lib"); }
+    protected string LibraryName { get => Target.Platform.IsInGroup(UnrealPlatformGroup.Windows) ? "libwebm.lib" : "libwebm.a"; }
 
-		string RootPath = ModuleDirectory;
+    public LibWebM(ReadOnlyTargetRules Target) : base(Target)
+    {
+        Type = ModuleType.External;
 
-		if (Target.Platform.IsInGroup(UnrealPlatformGroup.Windows))
-		{
-			string LibPath = RootPath + "/lib/Win64/VS" + Target.WindowsPlatform.GetVisualStudioCompilerVersionName();
+        PublicSystemIncludePaths.Add(VersionPath);
 
-			string LibFileName = "libwebm.lib";
-			PublicAdditionalLibraries.Add(Path.Combine(LibPath, LibFileName));
-		}
-		else if (Target.IsInPlatformGroup(UnrealPlatformGroup.Unix))
-		{
-			PublicAdditionalLibraries.Add(RootPath + "/lib/Unix/" + Target.Architecture.LinuxName + ((Target.LinkType == TargetLinkType.Monolithic) ? "/libwebm" : "/libwebm_fPIC") + ".a");
-		}
-		else if (Target.Platform == UnrealTargetPlatform.Mac)
-		{
-			PublicAdditionalLibraries.Add(RootPath + "/lib/Mac" + ((Target.LinkType == TargetLinkType.Monolithic) ? "/libwebm" : "/libwebm_fPIC") + ".a");
-		}
-
-		string IncludePath = RootPath + "/include";
-		PublicSystemIncludePaths.Add(IncludePath);
-	}
+        if (Target.Platform == UnrealTargetPlatform.Win64)
+        {
+            PublicAdditionalLibraries.Add(Path.Combine(LibraryPath, "Win64", Target.Architecture.WindowsLibDir, BuildConfig, LibraryName));
+        }
+        else if (Target.Platform == UnrealTargetPlatform.Linux)
+        {
+            PublicAdditionalLibraries.Add(Path.Combine(LibraryPath, "Linux", Target.Architecture.LinuxName, BuildConfig, LibraryName));
+        }
+        else if (Target.Platform == UnrealTargetPlatform.Mac)
+        {
+            PublicAdditionalLibraries.Add(Path.Combine(LibraryPath, "Mac", BuildConfig, LibraryName));
+        }
+    }
 }

@@ -373,8 +373,8 @@ public:
 
 /** This validation rule will check if a system uses emitters that are tagged as Deprecated using the Niagara Asset Tags.
  *  This is distinct from a Niagara Emitter version that is marked as deprecated, but might have a new, non-deprecated version. */
-UCLASS(Category = "Validation", DisplayName = "Check for Deprecated Emitters")
-class UNiagaraValidationRule_CheckDeprecatedEmitters : public UNiagaraValidationRule
+UCLASS(Category = "Validation", DisplayName = "Check for Deprecated Emitters", meta=(DeprecationMessage="This validation rule is no longer valid. Delete it from your setup"), Deprecated)
+class UDEPRECATED_NiagaraValidationRule_CheckDeprecatedEmitters : public UNiagaraValidationRule
 {
 	GENERATED_BODY()
 public:
@@ -564,4 +564,17 @@ public:
 	
 	UPROPERTY(EditAnywhere, Category = Validation)
 	ENiagaraSimTarget SupportedSimTarget = ENiagaraSimTarget::CPUSim;
+};
+
+/** Checks that the materials assigned to renderers have the correct usage with flags enabled. */
+UCLASS(Category = "Validation", DisplayName = "Material Usage")
+class UNiagaraValidationRule_MaterialUsage : public UNiagaraValidationRule
+{
+	GENERATED_BODY()
+
+public:
+	UPROPERTY(EditAnywhere, Category = Validation)
+	ENiagaraValidationSeverity FailedUsageSeverity = ENiagaraValidationSeverity::Error;
+
+	virtual void CheckValidity(const FNiagaraValidationContext& Context, TArray<FNiagaraValidationResult>& OutResults) const override;
 };

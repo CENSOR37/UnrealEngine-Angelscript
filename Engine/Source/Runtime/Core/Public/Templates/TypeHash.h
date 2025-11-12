@@ -14,7 +14,7 @@ namespace UE
 {
 	namespace Private
 	{
-		FORCEINLINE uint32 MurmurFinalize32(uint32 Hash)
+		inline uint32 MurmurFinalize32(uint32 Hash)
 		{
 			Hash ^= Hash >> 16;
 			Hash *= 0x85ebca6b;
@@ -54,7 +54,7 @@ template <
 	typename... Types
 	UE_REQUIRES((std::is_convertible_v<Types, uint32> && ...))
 >
-[[nodiscard]] FORCEINLINE constexpr uint32 HashCombine(uint32 A, Types... Vals)
+[[nodiscard]] inline constexpr uint32 HashCombine(uint32 A, Types... Vals)
 {
 	if constexpr (sizeof...(Types) > 0)
 	{
@@ -79,7 +79,7 @@ template <
 	typename... Types
 	UE_REQUIRES((std::is_convertible_v<Types, uint32> && ...))
 >
-[[nodiscard]] FORCEINLINE constexpr uint32 HashCombineFast(uint32 A, Types... Vals)
+[[nodiscard]] inline constexpr uint32 HashCombineFast(uint32 A, Types... Vals)
 {
 	if constexpr (sizeof...(Types) > 0)
 	{
@@ -212,7 +212,7 @@ template <typename T>
 
 // Use this when inside type that has GetTypeHash() (no in-parameters) implemented. It makes GetTypeHash dispatch in global namespace
 template <typename T>
-[[nodiscard]] FORCEINLINE uint32 GetTypeHashHelper(const T& V) { return static_cast<uint32>(GetTypeHash(V)); }
+[[nodiscard]] UE_FORCEINLINE_HINT uint32 GetTypeHashHelper(const T& V) { return static_cast<uint32>(GetTypeHash(V)); }
 
 // Use this when in a scope that has AppendHash to dispatch AppendHash using unqualified lookup.
 template <typename BuilderType, typename ArgType>

@@ -45,6 +45,8 @@
 #include "UObject/UnrealNames.h"
 #include "UObject/WeakObjectPtrTemplates.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(K2Node_Event)
+
 const FName UK2Node_Event::DelegateOutputName(TEXT("OutputDelegate"));
 
 bool UK2Node_Event::IsCosmeticTickEvent() const
@@ -251,7 +253,7 @@ void UK2Node_Event::FixupEventReference(bool bForce /*= false*/)
 		if (!EventReference.IsSelfContext())
 		{
 			UBlueprint* Blueprint = GetBlueprint();
-			UClass* BlueprintType = (Blueprint != nullptr) ? Blueprint->SkeletonGeneratedClass : nullptr;
+			UClass* BlueprintType = (Blueprint != nullptr) ? *Blueprint->SkeletonGeneratedClass : nullptr;
 
 			UClass* ParentType = EventReference.GetMemberParentClass();
 
@@ -379,6 +381,13 @@ void UK2Node_Event::ValidateNodeDuringCompilation(class FCompilerResultsLog& Mes
 		{
 			// If we are overriding a function, but we can;t find the function we are overriding, that is a compile error
 			MessageLog.Error(*FText::Format(NSLOCTEXT("KismetCompiler", "MissingEventSig_ErrorFmt", "Missing Event '{0}' for @@"), FText::FromString(EventReference.GetMemberName().ToString())).ToString(), this);
+		}
+		else if(Function->HasAnyFunctionFlags(FUNC_Const|FUNC_BlueprintPure))
+		{
+			// The implicit writes of object parameters to the event graph frame can violate clustering rules, so this is 
+			// noting some quite severe shortcomings in the blueprint compiler - but starting with a note while we address
+			// those:
+			MessageLog.Note(*FText::Format(NSLOCTEXT("KismetCompiler", "EventOverridingConst_Fmt", "@@: Event overriding '{0}', which is const, implicitly writes to this object. Please convert this to a function - ESPECIALLY if this event has Object parameters"), FText::FromString(EventReference.GetMemberName().ToString())).ToString(), this);
 		}
 	}
 	else if (UBlueprint* Blueprint = GetBlueprint())

@@ -8,6 +8,8 @@
 #include "TrackRecorders/IMovieSceneTrackRecorderHost.h"
 #include "TakeRecorderParameters.generated.h"
 
+#define UE_API TAKERECORDER_API
+
 class UTakePreset;
 
 USTRUCT(BlueprintType)
@@ -36,6 +38,13 @@ struct FTakeRecorderUserParameters
 	/** Automatically stop recording when reaching the end of the playback range */
 	UPROPERTY(config, EditAnywhere, BlueprintReadWrite, Category = "User Settings")
 	bool bStopAtPlaybackEnd;
+
+	/**
+	 * Automatically stop recording when the current time code value loops over to before the start timecode value,
+	 * e.g. when a rollover happens (23:59:59 -> 00:00:00:01), or if you started recording at 18:39:12:01 and timecode later jumps to 18:35:00:01.
+	 */
+	UPROPERTY(config, EditAnywhere, BlueprintReadWrite, Category = "User Settings")
+	bool bStopOnRollover;
 
 	/** Recommended for use with recorded spawnables. Beware that changes to actor instances in the map after recording may alter the recording when played back */
 	UPROPERTY(config, EditAnywhere, BlueprintReadWrite, Category="User Settings")
@@ -69,7 +78,7 @@ struct FTakeRecorderProjectParameters
 	TAKERECORDER_API FString GetTakeAssetPath() const;
 
 	/** The root of the directory in which to save recorded takes. */
-	UPROPERTY(config, EditAnywhere, BlueprintReadWrite, Category = "Take Recorder", meta = (ContentDir, NamingTokens))
+	UPROPERTY(config, EditAnywhere, BlueprintReadWrite, Category = "Take Recorder", meta = (ContentDir, NamingTokens, ForceShowPluginContent))
 	FDirectoryPath RootTakeSaveDir;
 
 	/**
@@ -188,7 +197,7 @@ struct FTakeRecorderParameters
  * Parameters for initializing a new sequence.
  */
 USTRUCT(Blueprintable)
-struct TAKERECORDER_API FTakeRecorderSequenceParameters
+struct FTakeRecorderSequenceParameters
 {
 	GENERATED_BODY()
 	
@@ -209,8 +218,10 @@ struct TAKERECORDER_API FTakeRecorderSequenceParameters
 	TObjectPtr<ULevelSequence> SequenceToView;
 
 	/** Checks whether we have any valid data present. */
-	bool IsValid() const;
+	UE_API bool IsValid() const;
 	
-	bool operator==(const FTakeRecorderSequenceParameters& Other) const;
-	bool operator!=(const FTakeRecorderSequenceParameters& Other) const;
+	UE_API bool operator==(const FTakeRecorderSequenceParameters& Other) const;
+	UE_API bool operator!=(const FTakeRecorderSequenceParameters& Other) const;
 };
+
+#undef UE_API

@@ -12,7 +12,7 @@ static const FName RootBoneTransformName = "RootBoneTransform";
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 // FEvaluationNotifiesTrait
 
-namespace UE::AnimNext
+namespace UE::UAF
 {
 	TMap<UClass*, UScriptStruct*> FEvaluationNotifiesTrait::NotifyEvaluationHandlerMap;
 
@@ -119,8 +119,10 @@ namespace UE::AnimNext
 			InstanceData->OnExtractRootMotionAttribute = AttributeTrait.GetOnExtractRootMotionAttribute(Context);
 		}
 		
-		InstanceData->DataInterface = &Binding.GetTraitPtr().GetNodeInstance()->GetOwner();
-		InstanceData->DataInterface->GetVariable(RootBoneTransformName, InstanceData->RootBoneTransform);
+		InstanceData->Instance = &Binding.GetTraitPtr().GetNodeInstance()->GetOwner();
+		PRAGMA_DISABLE_DEPRECATION_WARNINGS
+		InstanceData->Instance->GetVariable(FAnimNextVariableReference(RootBoneTransformName), InstanceData->RootBoneTransform);
+		PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 		Context.AppendTask(FAnimNextEvaluationNotifiesTask::Make(InstanceData, SharedData));
 	}
@@ -150,13 +152,13 @@ namespace UE::AnimNext
 		FTrait::FInstanceData::Destruct(Context, Binding);
 	}
 
-} // namespace UE::AnimNext
+} // namespace UE::UAF
 
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 // FAnimNextEvaluationNotifiesTask
 
-FAnimNextEvaluationNotifiesTask FAnimNextEvaluationNotifiesTask::Make(UE::AnimNext::FEvaluationNotifiesTrait::FInstanceData* InstanceData, const UE::AnimNext::FEvaluationNotifiesTrait::FSharedData* SharedData)
+FAnimNextEvaluationNotifiesTask FAnimNextEvaluationNotifiesTask::Make(UE::UAF::FEvaluationNotifiesTrait::FInstanceData* InstanceData, const UE::UAF::FEvaluationNotifiesTrait::FSharedData* SharedData)
 {
 	FAnimNextEvaluationNotifiesTask Task;
 	Task.InstanceData = InstanceData;
@@ -164,9 +166,9 @@ FAnimNextEvaluationNotifiesTask FAnimNextEvaluationNotifiesTask::Make(UE::AnimNe
 	return Task;
 }
 
-void FAnimNextEvaluationNotifiesTask::Execute(UE::AnimNext::FEvaluationVM& VM) const
+void FAnimNextEvaluationNotifiesTask::Execute(UE::UAF::FEvaluationVM& VM) const
 {
-	using namespace UE::AnimNext;
+	using namespace UE::UAF;
 
 	// Execute EvaluationNotifies
 	if (InstanceData->DeltaTime > 0)
@@ -189,6 +191,7 @@ void FAnimNextEvaluationNotifiesTask::Execute(UE::AnimNext::FEvaluationVM& VM) c
 			{
 				if (NotifyInstance.bActive)
 				{
+					NotifyInstance.Update(*InstanceData, VM);
 					NotifyInstance.bActive = false;
 					NotifyInstance.End(*InstanceData);
 				}

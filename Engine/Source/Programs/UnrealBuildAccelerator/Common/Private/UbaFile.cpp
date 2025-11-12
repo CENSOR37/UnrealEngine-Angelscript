@@ -149,7 +149,7 @@ namespace uba
 		return logger.Error(TC("ERROR opening file %s for read (%s%s)"), fileName, LastErrorToText(lastError).data, additionalInfo.data);
 	}
 
-	bool OpenFileSequentialRead(Logger& logger, const tchar* fileName, FileHandle& outHandle, bool fileNotFoundIsError, bool overlapped)
+	bool OpenFileSequentialRead(Logger& logger, const tchar* fileName, FileHandle& outHandle, bool fileNotFoundIsError, bool overlapped, bool showErrors)
 	{
 		u32 dwFlagsAndAttributes = DefaultAttributes();
 		#if PLATFORM_WINDOWS
@@ -171,6 +171,10 @@ namespace uba
 				if (IsDirectory(attr))
 					return false;
 		}
+
+		if (!showErrors)
+			return false;
+
 		return ReportOpenFileError(logger, fileName, lastError);
 	}
 

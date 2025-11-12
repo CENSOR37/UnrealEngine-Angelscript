@@ -1,5 +1,6 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
+using System;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.Text;
@@ -47,7 +48,7 @@ namespace EpicGames.UHT.Types
 				ValueProperty.MetaData.Remove(UhtNames.NativeConst);
 			}
 
-			PropertyCaps |= UhtPropertyCaps.PassCppArgsByRef;
+			PropertyCaps |= UhtPropertyCaps.PassCppArgsByRef | UhtPropertyCaps.SupportsVerse;
 			PropertyCaps &= ~(UhtPropertyCaps.CanBeContainerKey);
 			UpdateCaps();
 
@@ -87,18 +88,6 @@ namespace EpicGames.UHT.Types
 		}
 
 		/// <inheritdoc/>
-		public override void CollectReferencesInternal(IUhtReferenceCollector collector, bool templateProperty)
-		{
-			ValueProperty.CollectReferencesInternal(collector, true);
-		}
-
-		/// <inheritdoc/>
-		public override string? GetForwardDeclarations()
-		{
-			return ValueProperty.GetForwardDeclarations();
-		}
-
-		/// <inheritdoc/>
 		public override IEnumerable<UhtType> EnumerateReferencedTypes()
 		{
 			foreach (UhtType type in ValueProperty.EnumerateReferencedTypes())
@@ -122,6 +111,10 @@ namespace EpicGames.UHT.Types
 
 				case UhtPropertyTextType.VerseMangledType:
 					builder.Append('?');
+					if (PropertyExportFlags.HasAnyFlags(UhtPropertyExportFlags.VerseNamed))
+					{
+						builder.Append($"{VerseName}:");
+					}
 					builder.AppendPropertyVerseMangledType(ValueProperty);
 					break;
 
@@ -135,7 +128,7 @@ namespace EpicGames.UHT.Types
 		/// <inheritdoc/>
 		public override StringBuilder AppendMetaDataDecl(StringBuilder builder, IUhtPropertyMemberContext context, string name, string nameSuffix, int tabs)
 		{
-			builder.AppendMetaDataDecl(ValueProperty, context, name, GetNameSuffix(nameSuffix, "_Inner"), tabs);
+			ValueProperty.AppendMetaDataDecl(builder, context, name, GetNameSuffix(nameSuffix, "_Inner"), tabs);
 			return base.AppendMetaDataDecl(builder, context, name, nameSuffix, tabs);
 		}
 
@@ -147,11 +140,29 @@ namespace EpicGames.UHT.Types
 		}
 
 		/// <inheritdoc/>
+		public override StringBuilder AppendConstInitMemberDecl(StringBuilder builder, IUhtPropertyMemberContext context, string name, string nameSuffix, int tabs)
+		{
+			builder.AppendConstInitMemberDecl(ValueProperty, context, name, GetNameSuffix(nameSuffix, "_Inner"), tabs);
+			return base.AppendConstInitMemberDecl(builder, context, name, nameSuffix, tabs);
+		}
+
+		/// <inheritdoc/>
 		public override StringBuilder AppendMemberDef(StringBuilder builder, IUhtPropertyMemberContext context, string name, string nameSuffix, string? offset, int tabs)
 		{
 			builder.AppendMemberDef(ValueProperty, context, name, GetNameSuffix(nameSuffix, "_Inner"), "0", tabs);
 			AppendMemberDefStart(builder, context, name, nameSuffix, offset, tabs, "FGenericPropertyParams", "UECodeGen_Private::EPropertyGenFlags::Optional");
 			AppendMemberDefEnd(builder, context, name, nameSuffix);
+			return builder;
+		}
+
+		/// <inheritdoc/>
+		public override StringBuilder AppendConstInitMemberDef(StringBuilder builder, IUhtPropertyMemberContext context, string name, string nameSuffix, Action<StringBuilder>? outerFunc, string? offset, int tabs)
+		{
+			builder.AppendConstInitMemberDef(ValueProperty, context, name, GetNameSuffix(nameSuffix, "_Inner"), 
+				(builder) => builder.AppendConstInitMemberPtr(this, context, name, nameSuffix, tabs, ""), "0", tabs);
+			AppendConstInitMemberDefStart(builder, context, name, nameSuffix, outerFunc, offset, tabs);
+			builder.AppendConstInitMemberPtr(ValueProperty, context, name, GetNameSuffix(nameSuffix, "_Inner"), tabs, ", ");
+			AppendConstInitMemberDefEnd(builder, context);
 			return builder;
 		}
 

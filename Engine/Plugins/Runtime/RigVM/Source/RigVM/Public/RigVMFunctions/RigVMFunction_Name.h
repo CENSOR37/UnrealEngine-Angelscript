@@ -186,3 +186,79 @@ struct FRigVMFunction_Contains : public FRigVMFunction_NameBase
 	UPROPERTY(meta = (Output))
 	bool Result;
 };
+
+/**
+ * Returns true if this name is none
+ */
+USTRUCT(meta = (DisplayName = "Is None", TemplateName = "IsNone", Keywords = "Empty,Valid"))
+struct FRigVMFunction_IsNone : public FRigVMFunction_NameBase
+{
+	GENERATED_BODY()
+
+	FRigVMFunction_IsNone()
+	{
+		Name = NAME_None;
+		Result = false;
+	}
+
+	RIGVM_METHOD()
+		RIGVM_API virtual void Execute() override;
+
+	UPROPERTY(meta = (Input))
+	FName Name;
+
+	UPROPERTY(meta = (Output))
+	bool Result;
+};
+
+/**
+ * Returns true if this name is not valid / is none
+ */
+USTRUCT(meta = (DisplayName = "Is Valid", TemplateName = "IsValid", Keywords = "Empty,Valid"))
+struct FRigVMFunction_IsNameValid : public FRigVMFunction_NameBase
+{
+	GENERATED_BODY()
+
+	FRigVMFunction_IsNameValid()
+	{
+		Value = NAME_None;
+		Result = false;
+	}
+
+	RIGVM_METHOD()
+	RIGVM_API virtual void Execute() override;
+
+	UPROPERTY(meta = (Input))
+	FName Value;
+
+	UPROPERTY(meta = (Output))
+	bool Result;
+};
+
+/**
+ * Tests whether this name ends with a numeric suffix
+ */
+USTRUCT(meta = (DisplayName = "Get Numeric Suffix", Keywords = "Suffix,Number,Integer"))
+struct FRigVMFunction_GetNameNumericSuffix : public FRigVMFunction_NameBase
+{
+	GENERATED_BODY()
+
+	FRigVMFunction_GetNameNumericSuffix()
+	{
+		Name = NAME_None;
+		Suffix = INDEX_NONE;
+		Success = false;
+	}
+
+	RIGVM_METHOD()
+	RIGVM_API virtual void Execute() override;
+
+	UPROPERTY(meta = (Input))
+	FName Name;
+
+	UPROPERTY(meta = (Output))
+	int32 Suffix;
+
+	UPROPERTY(meta = (Output))
+	bool Success;
+};

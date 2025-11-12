@@ -20,13 +20,31 @@
 struct FMetasoundFrontendClassName;
 struct FPropertyChangedChainEvent;
 
-#if WITH_EDITORONLY_DATA
 namespace Metasound::Engine
 {
+#if WITH_EDITORONLY_DATA
 	DECLARE_MULTICAST_DELEGATE(FOnSettingsDefaultConformed);
 	DECLARE_MULTICAST_DELEGATE(FOnPageSettingsUpdated);
-} // namespace Metasound::Engine
+
+#if WITH_EDITOR
+	struct FTargetPageOverride
+	{
+		FName PlatformName;
+		TOptional<FGuid> PageID;
+	};
+
+
+	using FPageResolutionEditorResults UE_DEPRECATED(5.7, "Use FTargetPageOverride instead.") = FTargetPageOverride;
+
+	UE_DEPRECATED(5.7, "Use FOverrideTargetPageSettings instead.")
+	DECLARE_DELEGATE_RetVal_OneParam(FTargetPageOverride, FOnResolveEditorPage, const TArray<FGuid>& /* InPageIDs */);
+
+#endif // WITH_EDITOR
 #endif // WITH_EDITORONLY_DATA
+
+	UE_DEPRECATED(5.7, "This is no longer supported.")
+	DECLARE_DELEGATE_RetVal_OneParam(FGuid, FOnResolvePage, const TArray<FGuid>& /* InPageIDs */);
+} // namespace Metasound::Engine
 
 UENUM()
 enum class EMetaSoundMessageLevel : uint8
@@ -139,20 +157,16 @@ class UMetaSoundSettings : public UDeveloperSettings
 	GENERATED_BODY()
 
 public:
-	virtual FName GetCategoryName() const override { return FName(TEXT("Plugins")); }
-
-	/** If true, AutoUpdate is enabled, increasing load times.  If false, skips AutoUpdate on load, but can result in MetaSounds failing to load, 
-	  * register, and execute if interface differences are present. */
-	UPROPERTY(EditAnywhere, config, Category = AutoUpdate)
+#if WITH_EDITORONLY_DATA
+	UPROPERTY(meta = (Deprecated, DeprecationMessage = "5.7 - For performance reasons, AutoUpdate is now always only called during cook."))
 	bool bAutoUpdateEnabled = true;
 
-	/** List of native MetaSound classes whose node references should not be AutoUpdated. */
-	UPROPERTY(EditAnywhere, config, Category = AutoUpdate, meta = (DisplayName = "DenyList", EditCondition = "bAutoUpdateEnabled"))
+	UPROPERTY(meta = (Deprecated, DeprecationMessage = "5.7 - For performance reasons, AutoUpdate is now always only called during cook."))
 	TArray<FMetasoundFrontendClassName> AutoUpdateDenylist;
 
-	/** List of MetaSound assets whose node references should not be AutoUpdated. */
-	UPROPERTY(EditAnywhere, config, Category = AutoUpdate, meta = (DisplayName = "Asset DenyList", EditCondition = "bAutoUpdateEnabled"))
+	UPROPERTY(meta = (Deprecated, DeprecationMessage = "For performance reasons, AutoUpdate is now always only called during cook."))
 	TArray<FDefaultMetaSoundAssetAutoUpdateSettings> AutoUpdateAssetDenylist;
+#endif // WITH_EDITORONLY_DATA
 
 	/** If true, warnings will be logged if updating a node results in existing connections being discarded. */
 	UPROPERTY(EditAnywhere, config, Category = AutoUpdate, meta = (DisplayName = "Log Warning on Dropped Connection", EditCondition = "bAutoUpdateEnabled"))
@@ -160,14 +174,17 @@ public:
 
 	/** Directories to scan & automatically register MetaSound post initial asset scan on engine start-up.
 	  * May speed up subsequent calls to playback MetaSounds post asset scan but increases application load time.
-	  * See 'MetaSoundAssetSubsystem::RegisterAssetClassesInDirectories' to dynamically register or 
+	  * See 'MetaSoundAssetSubsystem::RegisterAssetClassesInDirectories' to dynamically register or
 	  * 'MetaSoundAssetSubsystem::UnregisterAssetClassesInDirectories' to unregister asset classes.
 	  */
 	UPROPERTY(EditAnywhere, config, Category = Registration, meta = (RelativePath, LongPackageName))
 	TArray<FDirectoryPath> DirectoriesToRegister;
-		
-	UPROPERTY(Transient)
+
+#if WITH_EDITORONLY_DATA
+	UE_DEPRECATED(5.7, "DenyList no longer supported (auto-update automatically executed during cook and not supported at runtime")
+		UPROPERTY(Transient)
 	int32 DenyListCacheChangeID = 0;
+#endif // WITH_EDITORONLY_DATA
 
 private:
 #if WITH_EDITORONLY_DATA
@@ -203,10 +220,29 @@ private:
 #if WITH_EDITORONLY_DATA
 	mutable FCriticalSection CookPlatformTargetCritSec;
 	mutable TArray<FGuid> CookPlatformTargetPageIDs;
+	mutable TArray<FGuid> CookPlatformPageOrder;
 	mutable FName CookPlatformTargetPage;
 #endif // WITH_EDITORONLY_DATA
 
+	virtual FName GetCategoryName() const override;
+
+	// Generates the page order for a given platform and desired target page ID
+	TArray<FGuid> GeneratePageOrderInternal(const FName& InPlatformName, const FGuid& InTargetPageID) const;
+
+	std::atomic<bool> bIsPageOrderCached = false;	
+	TArray<FGuid> CachedPageOrder;
+#if WITH_EDITOR
+	// Updates the cached page order with the latest settings.
+	void UpdateCachedPageOrder();
+#endif
+
 public:
+	// Returns a cached global version of the PageOrder from the UMetaSoundSettings Default Object.
+	static UE_API TArrayView<const FGuid> GetPageOrder();
+	   
+	// Generates the page order for a current configured platform and target ID
+	TArray<FGuid> GeneratePageOrder() const;
+
 	// Returns the page settings with the provided name. If there are multiple settings
 	// with the same name, selection within the duplicates is undefined.
 	UE_API const FMetaSoundPageSettings* FindPageSettings(FName Name) const;
@@ -226,6 +262,7 @@ public:
 #if WITH_EDITORONLY_DATA
 	// Returns PageIDs to be cooked to the given platform/platform group.
 	UE_API TArray<FGuid> GetCookedTargetPageIDs(FName PlatformName) const;
+	UE_API TArray<FGuid> GetCookedPageOrder(FName PlatformName) const;
 
 	// Iterates PageIDs cooked to the given platform/platform group.
 	UE_API void IterateCookedTargetPageIDs(FName PlatformName, TFunctionRef<void(const FGuid&)> Iter) const;
@@ -243,6 +280,10 @@ public:
 	UE_API const FMetaSoundPageSettings& GetTargetPageSettings() const;
 
 	const TArray<FMetaSoundQualitySettings>& GetQualitySettings() const { return QualitySettings; }
+
+#if WITH_EDITOR
+	UE_API void OverrideTargetPageSettings(TOptional<Metasound::Engine::FTargetPageOverride> InOverride);
+#endif // WITH_EDITOR
 
 #if WITH_EDITORONLY_DATA
 	UE_API Metasound::Engine::FOnSettingsDefaultConformed& GetOnDefaultRenamedDelegate();
@@ -279,7 +320,8 @@ public:
 
 private:
 #if WITH_EDITORONLY_DATA
-	UE_API const TArray<FGuid>& GetCookedTargetPageIDsInternal(FName PlatformName) const;
+	void CacheCookedPageIDs(const FName InPlatformName) const;
+	
 #endif // WITH_EDITORONLY_DATA
 
 #if WITH_EDITOR
@@ -287,6 +329,11 @@ private:
 
 	UE_API virtual void PostEditChangeChainProperty(FPropertyChangedChainEvent& PropertyChangedEvent) override;
 	UE_API virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
+
+	const FMetaSoundPageSettings* GetTargetPageSettingsFromOverride(const FName InTargetPageName) const;
+	TArray<FGuid> GeneratePageOrderFromOverride() const;
+	
+	TOptional<Metasound::Engine::FTargetPageOverride> PageOverrideData;
 #endif // WITH_EDITOR
 
 	UE_API virtual void PostInitProperties() override;

@@ -168,7 +168,7 @@ static bool RefreshAssetVersePathInternal(const TArray<FAssetData>* Assets, UE::
 	return false;
 }
 
-static void RefreshAssetInformationInternal(const TArray<FAssetData>* Assets, const FString& InFilename, FString& OutAssetName, FString& OutAssetPath, UE::Core::FVersePath& OutAssetVersePath, FString& OutAssetType, FString& OutAssetTypeName, FString& OutPackageName, FColor& OutAssetTypeColor)
+static void RefreshAssetInformationInternal(const TArray<FAssetData>* Assets, const FString& InFilename, FString& OutAssetName, FString& OutAssetPath, UE::Core::FVersePath& OutAssetVersePath, FString& OutAssetType, FString& OutAssetTypeName, FColor& OutAssetTypeColor)
 {
 	// Initialize display-related members
 	FString TempAssetName = SSourceControlCommon::GetDefaultAssetName().ToString();
@@ -176,7 +176,6 @@ static void RefreshAssetInformationInternal(const TArray<FAssetData>* Assets, co
 	UE::Core::FVersePath TempAssetVersePath;
 	FString TempAssetType = SSourceControlCommon::GetDefaultAssetType().ToString();
 	FString TempAssetTypeName = SSourceControlCommon::GetDefaultAssetType().ToString();
-	FString TempPackageName;
 	FColor TempAssetColor = FColor(		// Copied from ContentBrowserCLR.cpp
 		127 + FColor::Red.R / 2,	// Desaturate the colors a bit (GB colors were too.. much)
 		127 + FColor::Red.G / 2,
@@ -184,7 +183,7 @@ static void RefreshAssetInformationInternal(const TArray<FAssetData>* Assets, co
 		200); // Opacity
 
 	const FString Extension = FPaths::GetExtension(InFilename);
-	bool bIsPackageExtension = 
+	bool bIsPackageExtension =
 		FPackageName::IsPackageExtension(*Extension) ||
 		FPackageName::IsVerseExtension(*Extension);
 
@@ -209,7 +208,7 @@ static void RefreshAssetInformationInternal(const TArray<FAssetData>* Assets, co
 				{
 					TempAssetName += TEXT(";") + RetrieveAssetName(OtherAssetData);
 				}
-			}			
+			}
 		}
 		else
 		{
@@ -227,44 +226,25 @@ static void RefreshAssetInformationInternal(const TArray<FAssetData>* Assets, co
 				TempAssetColor = AssetTypeActions->GetTypeColor();
 			}
 		}
-
-		// Beautify the package name
-		TempPackageName = TempAssetPath + "." + TempAssetName;
-	}
-	else if (bIsPackageExtension && FPackageName::TryConvertFilenameToLongPackageName(InFilename, TempPackageName))
-	{
-		// Fake asset name, asset path from the package name
-		TempAssetPath = TempPackageName;
-
-		int32 LastSlash = -1;
-		if (TempPackageName.FindLastChar('/', LastSlash))
-		{
-			TempAssetName = TempPackageName;
-			TempAssetName.RightChopInline(LastSlash + 1);
-		}
 	}
 	else
 	{
-		TempAssetName = FPaths::GetCleanFilename(InFilename);
-		TempAssetPath = InFilename;
-		TempPackageName = InFilename; // Put back original package name if the try failed
-		TempAssetType = FText::Format(SSourceControlCommon::GetDefaultUnknownAssetType(), FText::FromString(Extension.ToUpper())).ToString();
-		TempAssetTypeName = TempAssetType;
-
-		// Attempt to make package name relative to one of the project roots instead of a full absolute path
-		TArray<FSourceControlProjectInfo> CustomProjects = ISourceControlModule::Get().GetCustomProjects();
-		for (const FSourceControlProjectInfo& ProjectInfo : CustomProjects)
+		FString PackageName;
+		if (bIsPackageExtension && FPackageName::TryConvertFilenameToLongPackageName(InFilename, PackageName))
 		{
-			FStringView RelativePackageName;
-			if (FPathViews::TryMakeChildPathRelativeTo(TempPackageName, ProjectInfo.ProjectDirectory, RelativePackageName))
-			{
-				TempPackageName = FPaths::Combine(TEXT("/"), FPaths::GetBaseFilename(ProjectInfo.ProjectDirectory), RelativePackageName);
-				break;
-			}
+			// Fake asset name, asset path from the package name
+			TempAssetName = FPackageName::GetShortName(PackageName);
+			TempAssetPath = MoveTemp(PackageName);
 		}
+		else
+		{
+			TempAssetName = FPaths::GetCleanFilename(InFilename);
+			TempAssetPath = InFilename;
+			TempAssetType = FText::Format(SSourceControlCommon::GetDefaultUnknownAssetType(), FText::FromString(Extension.ToUpper())).ToString();
+			TempAssetTypeName = TempAssetType;
 
-		FPaths::MakePlatformFilename(TempAssetPath);
-		FPaths::MakePlatformFilename(TempPackageName);
+			FPaths::MakePlatformFilename(TempAssetPath);
+		}
 	}
 
 	// Finally, assign the temp variables to the member variables
@@ -274,7 +254,6 @@ static void RefreshAssetInformationInternal(const TArray<FAssetData>* Assets, co
 	OutAssetType = MoveTemp(TempAssetType);
 	OutAssetTypeName = MoveTemp(TempAssetTypeName);
 	OutAssetTypeColor = TempAssetColor;
-	OutPackageName = MoveTemp(TempPackageName);
 }
 }
 
@@ -363,13 +342,12 @@ FText FFileTreeItem::GetFileName() const
 void FFileTreeItem::RefreshAssetInformation()
 {
 	// Initialize display-related members
-	SSourceControlCommonPrivate::RefreshAssetInformationInternal(Assets.Get(), FileState->GetFilename(), AssetNameStr, AssetPathStr, AssetVersePathStruct, AssetTypeStr, AssetTypeNameStr, AssetPackageNameStr, AssetTypeColor);
+	SSourceControlCommonPrivate::RefreshAssetInformationInternal(Assets.Get(), FileState->GetFilename(), AssetNameStr, AssetPathStr, AssetVersePathStruct, AssetTypeStr, AssetTypeNameStr, AssetTypeColor);
 	AssetName = FText::FromString(AssetNameStr);
 	AssetPath = FText::FromString(AssetPathStr);
 	AssetVersePath = FText::FromString(AssetVersePathStruct.ToString());
 	AssetType = FText::FromString(AssetTypeStr);
 	AssetTypeName = FText::FromString(AssetTypeNameStr);
-	AssetPackageName = FText::FromString(AssetPackageNameStr);
 }
 
 bool FFileTreeItem::RefreshVersePath()
@@ -413,8 +391,14 @@ FText FShelvedChangelistTreeItem::GetDisplayText() const
 FOfflineFileTreeItem::FOfflineFileTreeItem(const FString& InFilename)
 	: IFileViewTreeItem(IChangelistTreeItem::OfflineFile)
 	, CheckBoxState(ECheckBoxState::Checked)
-	, Filename(InFilename)
+	, FilenameStr(InFilename)
 {
+	{
+		FString TempFilename = FilenameStr;
+		FPaths::MakePlatformFilename(TempFilename);
+		Filename = FText::FromString(MoveTemp(TempFilename));
+	}
+
 	USourceControlHelpers::GetAssetData(InFilename, Assets);
 
 	RefreshAssetInformation();
@@ -422,13 +406,12 @@ FOfflineFileTreeItem::FOfflineFileTreeItem(const FString& InFilename)
 
 void FOfflineFileTreeItem::RefreshAssetInformation()
 {
-	SSourceControlCommonPrivate::RefreshAssetInformationInternal(&Assets, Filename, AssetNameStr, AssetPathStr, AssetVersePathStruct, AssetTypeStr, AssetTypeNameStr, AssetPackageNameStr, AssetTypeColor);
+	SSourceControlCommonPrivate::RefreshAssetInformationInternal(&Assets, FilenameStr, AssetNameStr, AssetPathStr, AssetVersePathStruct, AssetTypeStr, AssetTypeNameStr, AssetTypeColor);
 	AssetName = FText::FromString(AssetNameStr);
 	AssetPath = FText::FromString(AssetPathStr);
 	AssetVersePath = FText::FromString(AssetVersePathStruct.ToString());
 	AssetType = FText::FromString(AssetTypeStr);
 	AssetTypeName = FText::FromString(AssetTypeNameStr);
-	AssetPackageName = FText::FromString(AssetPackageNameStr);
 }
 
 bool FOfflineFileTreeItem::RefreshVersePath()
@@ -454,8 +437,19 @@ TSharedRef<SWidget> GetSCCStatusWidget(FSourceControlStateRef InFileState)
 			.WidthOverride(SizeOverride)
 			.HeightOverride(SizeOverride)
 			[
-				SNew(SLayeredImage, InFileState->GetIcon())
-				.ToolTipText(InFileState->GetDisplayTooltip())
+				SNew(SImage)
+				.Image_Lambda(
+					[InFileState]() -> const FSlateBrush*
+					{
+						return InFileState->GetIcon().GetIcon();
+					}
+				)
+				.ToolTipText_Lambda(
+					[InFileState]() -> FText
+					{
+						return InFileState->GetDisplayTooltip();
+					}
+				)
 			]
 		];
 }
@@ -556,7 +550,7 @@ FText GetSingleLineChangelistDescription(const FText& InFullDescription, ESingle
 /** Wraps the execution of a changelist operations with a slow task. */
 void ExecuteChangelistOperationWithSlowTaskWrapper(const FText& Message, const TFunction<void()>& ChangelistTask)
 {
-	// NOTE: This is a ugly workaround for P4 because the generic popup feedback operations in FScopedSourceControlProgress() was supressed for all synchrounous
+	// NOTE: This is a ugly workaround for P4 because the generic popup feedback operations in FScopedSourceControlProgress() was suppressed for all synchrounous
 	//       operations. For other source control providers, the popup still shows up and showing a slow task and the FScopedSourceControlProgress at the same
 	//       time is a bad user experience. Until we fix source control popup situation in general in the Editor, this hack is in place to avoid the double popup.
 	//       At the time of writing, the other source control provider that supports changelists is Plastic.
@@ -589,7 +583,7 @@ TOptional<FNotificationInfo> ConstructSourceControlOperationNotification(const F
 	NotificationInfo.ExpireDuration = 6.0f;
 	NotificationInfo.Hyperlink = FSimpleDelegate::CreateLambda([]() { FGlobalTabmanager::Get()->TryInvokeTab(FName("OutputLog")); });
 	NotificationInfo.HyperlinkText = LOCTEXT("ShowOutputLogHyperlink", "Show Output Log");
-	
+
 	return NotificationInfo;
 }
 

@@ -19,6 +19,7 @@
 #include "Misc/EnumClassFlags.h"
 #include "Misc/PackageName.h"
 #include "Misc/PathViews.h"
+#include "Misc/PathViews.h"
 #include "Misc/StringBuilder.h"
 #include "PluginDescriptor.h"
 #include "Settings/ContentBrowserSettings.h"
@@ -33,6 +34,8 @@
 #include "UObject/Class.h"
 #include "UObject/GarbageCollection.h"
 #include "UObject/UObjectThreadContext.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(ContentBrowserDataSubsystem)
 
 class FSubsystemCollectionBase;
 class UObject;
@@ -214,7 +217,7 @@ void UContentBrowserDataSubsystem::Deinitialize()
 
 	if (TickHandle.IsValid())
 	{
-		FTSTicker::GetCoreTicker().RemoveTicker(TickHandle);
+		FTSTicker::RemoveTicker(TickHandle);
 		TickHandle.Reset();
 	}
 
@@ -510,6 +513,24 @@ bool UContentBrowserDataSubsystem::EnumerateItemsAtPaths(const TArrayView<struct
 	return true;
 }
 
+void UContentBrowserDataSubsystem::EnumerateItemsAtUserProvidedPath(const FStringView InPath, const EContentBrowserItemTypeFilter InItemTypeFilter, TFunctionRef<bool(FContentBrowserItem&&)> InCallback) const
+{
+	EnumerateItemsAtUserProvidedPath(InPath, InItemTypeFilter, [&InCallback](FContentBrowserItemData&& InItemData)
+	{
+		checkf(InItemData.IsValid(), TEXT("Enumerated items must be valid!"));
+		return InCallback(FContentBrowserItem(MoveTemp(InItemData)));
+	});
+}
+
+void UContentBrowserDataSubsystem::EnumerateItemsAtUserProvidedPath(const FStringView InPath, const EContentBrowserItemTypeFilter InItemTypeFilter, TFunctionRef<bool(FContentBrowserItemData&&)> InCallback) const
+{
+	for (const TPair<FName, UContentBrowserDataSource*>& ActiveDataSourcePair : ActiveDataSources)
+	{
+		UContentBrowserDataSource* DataSource = ActiveDataSourcePair.Value;
+		DataSource->EnumerateItemsAtUserProvidedPath(InPath, InItemTypeFilter, InCallback);
+	}
+}
+
 bool UContentBrowserDataSubsystem::EnumerateItemsForObjects(TArrayView<UObject*> InObjects, TFunctionRef<bool(FContentBrowserItemData&&)> InCallback) const
 {
 	for (const auto& ActiveDataSourcePair : ActiveDataSources)
@@ -564,6 +585,24 @@ FContentBrowserItem UContentBrowserDataSubsystem::GetItemAtPath(const FName InPa
 		return true;
 	});
 	return FoundItem;
+}
+
+TArray<FContentBrowserItem> UContentBrowserDataSubsystem::GetItemsAtUserProvidedPath(const FStringView InPath, const EContentBrowserItemTypeFilter InItemTypeFilter) const
+{
+	TMap<FContentBrowserItemKey, FContentBrowserItem> FoundItems;
+	EnumerateItemsAtUserProvidedPath(InPath, InItemTypeFilter, [&FoundItems](FContentBrowserItemData&& InItemData)
+	{
+		checkf(InItemData.IsValid(), TEXT("Enumerated items must be valid!"));
+
+		FContentBrowserItem& FoundItem = FoundItems.FindOrAdd(FContentBrowserItemKey(InItemData));
+		FoundItem.Append(InItemData);
+
+		return true;
+	});
+
+	TArray<FContentBrowserItem> FoundItemsArray;
+	FoundItems.GenerateValueArray(FoundItemsArray);
+	return FoundItemsArray;
 }
 
 TArray<FContentBrowserItemPath> UContentBrowserDataSubsystem::GetAliasesForPath(const FContentBrowserItemPath InPath) const
@@ -1141,6 +1180,93 @@ TArray<FString> UContentBrowserDataSubsystem::ConvertInternalPathsToVirtual(cons
 	}
 
 	return VirtualPaths;
+}
+
+FText UContentBrowserDataSubsystem::ConvertVirtualPathToDisplay(const FStringView InVirtualPath, const EContentBrowserItemTypeFilter InLeafType) const
+{
+	FString DisplayPath;
+	DisplayPath.Reserve(InVirtualPath.Len());
+
+	TArray<FStringView, TInlineAllocator<8>> Components;
+	FPathViews::IterateComponents(InVirtualPath, [&Components](FStringView Component)
+	{
+		if (!Component.IsEmpty())
+		{
+			Components.Add(Component);
+		}
+	});
+
+	FNameBuilder PathBuilder;
+	for (int32 Index = 0; Index < Components.Num(); ++Index)
+	{
+		PathBuilder.AppendChar(TEXT('/'));
+		PathBuilder.Append(Components[Index]);
+
+		DisplayPath += TEXT('/');
+		const FContentBrowserItem Item = GetItemAtPath(FName(PathBuilder), Index + 1 == Components.Num() ? InLeafType : EContentBrowserItemTypeFilter::IncludeFolders);
+		if (Item.IsValid())
+		{
+			DisplayPath += Item.GetDisplayName().ToString();
+		}
+		else
+		{
+			DisplayPath += Components[Index];
+		}
+	}
+
+	return FText::FromString(MoveTemp(DisplayPath));
+}
+
+FText UContentBrowserDataSubsystem::ConvertVirtualPathToDisplay(FName InVirtualPath, const EContentBrowserItemTypeFilter InLeafType) const
+{
+	FNameBuilder VirtualPath;
+	InVirtualPath.AppendString(VirtualPath);
+	return ConvertVirtualPathToDisplay(VirtualPath.ToView(), InLeafType);
+}
+
+FText UContentBrowserDataSubsystem::ConvertVirtualPathToDisplay(const FContentBrowserItem& InItem) const
+{
+	FNameBuilder VirtualPath;
+	InItem.GetVirtualPath().AppendString(VirtualPath);
+
+	FString DisplayPath;
+	DisplayPath.Reserve(VirtualPath.Len());
+
+	TArray<FStringView, TInlineAllocator<8>> Components;
+	FPathViews::IterateComponents(VirtualPath, [&Components](FStringView Component)
+	{
+		if (!Component.IsEmpty())
+		{
+			Components.Add(Component);
+		}
+	});
+
+	FNameBuilder PathBuilder;
+	for (int32 Index = 0; Index < Components.Num(); ++Index)
+	{
+		PathBuilder.AppendChar(TEXT('/'));
+		PathBuilder.Append(Components[Index]);
+
+		DisplayPath += TEXT('/');
+		if (Index + 1 == Components.Num())
+		{
+			DisplayPath += InItem.GetDisplayName().ToString();
+		}
+		else
+		{
+			const FContentBrowserItem Item = GetItemAtPath(FName(PathBuilder), EContentBrowserItemTypeFilter::IncludeFolders);
+			if (Item.IsValid())
+			{
+				DisplayPath += Item.GetDisplayName().ToString();
+			}
+			else
+			{
+				DisplayPath += Components[Index];
+			}
+		}
+	}
+
+	return FText::FromString(MoveTemp(DisplayPath));
 }
 
 void UContentBrowserDataSubsystem::SetGenerateVirtualPathPrefixDelegate(const FContentBrowserGenerateVirtualPathDelegate& InDelegate)

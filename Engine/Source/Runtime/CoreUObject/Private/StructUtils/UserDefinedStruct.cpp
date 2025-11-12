@@ -17,6 +17,8 @@
 #include "StructUtils/UserDefinedStructEditorUtils.h"
 #endif //WITH_EDITORONLY_DATA
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(UserDefinedStruct)
+
 FUserStructOnScopeIgnoreDefaults::FUserStructOnScopeIgnoreDefaults(const UUserDefinedStruct* InUserStruct)
 {
 	// Can't call super constructor because we need to call our overridden initialize
@@ -324,14 +326,14 @@ void UUserDefinedStruct::InitializeStruct(void* Dest, int32 ArrayDim) const
 	}
 }
 
-void UUserDefinedStruct::SerializeTaggedProperties(FStructuredArchive::FSlot Slot, uint8* Data, UStruct* DefaultsStruct, uint8* Defaults, const UObject* BreakRecursionIfFullyLoad) const 
+void UUserDefinedStruct::SerializeTaggedProperties(FStructuredArchive::FSlot Slot, uint8* Data, const UStruct* DefaultsStruct, const uint8* Defaults, const UObject* BreakRecursionIfFullyLoad) const 
 {
 	bool bTemporarilyEnableDelta = false;
 	FArchive& Ar = Slot.GetUnderlyingArchive();
 
 #if WITH_EDITOR
 	// In the editor the default structure may change while the editor is running, so we need to always delta serialize
-	UUserDefinedStruct* UDDefaultsStruct = Cast<UUserDefinedStruct>(DefaultsStruct);
+	const UUserDefinedStruct* UDDefaultsStruct = Cast<UUserDefinedStruct>(DefaultsStruct);
 
 	const bool bDuplicate = (0 != (Ar.GetPortFlags() & PPF_Duplicate));
 
@@ -346,7 +348,7 @@ void UUserDefinedStruct::SerializeTaggedProperties(FStructuredArchive::FSlot Slo
 
 	if (bUseNewDefaults)
 	{
-		Defaults = const_cast<uint8*>(UDDefaultsStruct->GetDefaultInstance());
+		Defaults = UDDefaultsStruct->GetDefaultInstance();
 	}
 
 	// Temporarily enable delta serialization if this is a CPFUO 

@@ -3,7 +3,7 @@
 #include "ControlRigSchematicModel.h"
 
 #include "ControlRig.h"
-#include "ControlRigBlueprint.h"
+#include "ControlRigBlueprintLegacy.h"
 #include "ControlRigEditor.h"
 #include "ControlRigEditorStyle.h"
 #include "ModularRig.h"
@@ -117,7 +117,7 @@ FControlRigSchematicModel::~FControlRigSchematicModel()
 void FControlRigSchematicModel::SetEditor(const TSharedRef<IControlRigBaseEditor>& InEditor)
 {
 	ControlRigEditor = InEditor;
-	ControlRigBlueprint = ControlRigEditor.Pin()->GetControlRigBlueprint();
+	ControlRigBlueprint = ControlRigEditor.Pin()->GetControlRigAssetInterface();
 	OnSetObjectBeingDebugged(ControlRigBlueprint->GetDebuggedControlRig());
 }
 
@@ -151,7 +151,7 @@ void FControlRigSchematicModel::Tick(float InDeltaTime)
 		{
 			const URigHierarchy* Hierarchy = DebuggedRig->GetHierarchy();
 			check(Hierarchy);
-			const FModularRigConnections& Connections = ControlRigBlueprint->ModularRigModel.Connections;
+			const FModularRigConnections& Connections = ControlRigBlueprint->GetModularRigModel().Connections;
 
 			TArray<FRigElementKey> KeysToRemove;
 			for(const TPair<FRigElementKey,FGuid>& Pair : RigElementKeyToGuid)
@@ -535,7 +535,7 @@ void FControlRigSchematicModel::UpdateConnector(const FRigElementKey& InElementK
 							{
 								// if the resolved target has only one primary connector on it, and it is not a socket
 								// let's not draw the node in the schematic for now
-								if(ControlRigBlueprint->ModularRigModel.Connections.FindConnectorsFromTarget(ResolvedKey).Num() == 1)
+								if(ControlRigBlueprint->GetModularRigModel().Connections.FindConnectorsFromTarget(ResolvedKey).Num() == 1)
 								{
 									ResolvedKey = FRigElementKey();
 								}
@@ -720,7 +720,7 @@ const FSlateBrush* FControlRigSchematicModel::GetBrushForKey(const FRigElementKe
 			if (ControlRigBlueprint.IsValid())
 			{
 				int32 Count = 0;
-				for(const FModularRigSingleConnection& Connection : ControlRigBlueprint->ModularRigModel.Connections)
+				for(const FModularRigSingleConnection& Connection : ControlRigBlueprint->GetModularRigModel().Connections)
 				{
 					for(const FRigElementKey& Target : Connection.Targets)
 					{
@@ -797,7 +797,7 @@ const FSlateBrush* FControlRigSchematicModel::GetBrushForKey(const FRigElementKe
 					if (ControlRigBlueprint.IsValid())
 					{
 						int32 Count = 0;
-						for(const FModularRigSingleConnection& Connection : ControlRigBlueprint->ModularRigModel.Connections)
+						for(const FModularRigSingleConnection& Connection : ControlRigBlueprint->GetModularRigModel().Connections)
 						{
 							for(const FRigElementKey& Target : Connection.Targets)
 							{
@@ -861,7 +861,7 @@ const FSlateBrush* FControlRigSchematicModel::GetBrushForNode(const FSchematicGr
 			if (ControlRigBlueprint.IsValid())
 			{
 				int32 Count = 0;
-				for(const FModularRigSingleConnection& Connection : ControlRigBlueprint->ModularRigModel.Connections)
+				for(const FModularRigSingleConnection& Connection : ControlRigBlueprint->GetModularRigModel().Connections)
 				{
 					for(const FRigElementKey& Target : Connection.Targets)
 					{
@@ -1135,7 +1135,7 @@ bool FControlRigSchematicModel::GetForwardedNodeForDrag(FGuid& InOutGuid) const
 		{
 			const URigHierarchy* Hierarchy = ControlRigBlueprint->GetDebuggedControlRig()->GetHierarchy();
 			check(Hierarchy);
-			const FModularRigConnections& Connections = ControlRigBlueprint->ModularRigModel.Connections;
+			const FModularRigConnections& Connections = ControlRigBlueprint->GetModularRigModel().Connections;
 			const TArray<FRigElementKey>& Connectors = Connections.FindConnectorsFromTarget(Node->GetKey());
 			if(Connectors.Num() == 1)
 			{
@@ -1163,7 +1163,7 @@ bool FControlRigSchematicModel::GetContextMenuForNode(const FSchematicGraphNode*
 		if(const FControlRigSchematicRigElementKeyNode* ElementKeyNode = Cast<FControlRigSchematicRigElementKeyNode>(InNode))
 		{
 			const UModularRig* ModularRig = CastChecked<UModularRig>(ControlRigBlueprint->GetDebuggedControlRig());
-			const FModularRigConnections& Connections = ControlRigBlueprint->ModularRigModel.Connections;
+			const FModularRigConnections& Connections = ControlRigBlueprint->GetModularRigModel().Connections;
 			const TArray<FRigElementKey>& Connectors = Connections.FindConnectorsFromTarget(ElementKeyNode->Key);
 			if(!Connectors.IsEmpty())
 			{
@@ -1527,15 +1527,22 @@ void FControlRigSchematicModel::HandleSchematicDrop(SSchematicGraphPanel* InPane
 	{
 		for (const FAssetData& AssetData : AssetDragDropOp->GetAssets())
 		{
-			UClass* AssetClass = AssetData.GetClass();
-			if (!AssetClass->IsChildOf(UControlRigBlueprint::StaticClass()))
+			UClass* ControlRigClass = nullptr;
+			FRigModuleSettings ModuleSettings;
+			if (UControlRigBlueprint* AssetBlueprint = Cast<UControlRigBlueprint>(AssetData.GetAsset()))
 			{
-				continue;
+				ControlRigClass = AssetBlueprint->GetControlRigClass();
+				ModuleSettings = AssetBlueprint->RigModuleSettings;
+			}
+			else if (UControlRigBlueprintGeneratedClass* GeneratedClass = Cast<UControlRigBlueprintGeneratedClass>(AssetData.GetAsset()))
+			{
+				ControlRigClass = GeneratedClass;
+				ModuleSettings = GeneratedClass->RigModuleSettings;
 			}
 
-			if(UControlRigBlueprint* AssetBlueprint = Cast<UControlRigBlueprint>(AssetData.GetAsset()))
+			if(ControlRigClass && ModuleSettings.IsValidModule())
 			{
-				FFunctionGraphTask::CreateAndDispatchWhenReady([this, AssetBlueprint, TargetKeys]()
+				FFunctionGraphTask::CreateAndDispatchWhenReady([this, ControlRigClass, ModuleSettings, TargetKeys]()
 				{
 					if (UModularRigController* Controller = ControlRigBlueprint->GetModularRigController())
 					{
@@ -1555,8 +1562,8 @@ void FControlRigSchematicModel::HandleSchematicDrop(SSchematicGraphPanel* InPane
 
 						for(const FRigElementKey& TargetKey : TargetKeys)
 						{
-							const FName DesiredModuleName = Controller->GetSafeNewName(FRigName(AssetBlueprint->RigModuleSettings.Identifier.Name));
-							const FName ModuleName = Controller->AddModule(DesiredModuleName, AssetBlueprint->GetControlRigClass(), NAME_None);
+							const FName DesiredModuleName = Controller->GetSafeNewName(FRigName(ModuleSettings.Identifier.Name));
+							const FName ModuleName = Controller->AddModule(DesiredModuleName, ControlRigClass, NAME_None);
 							if(!ModuleName.IsNone())
 							{
 								const FString ModuleNameString = ModuleName.ToString();
@@ -1697,7 +1704,7 @@ bool FControlRigSchematicModel::IsConnectorResolved(const FRigElementKey& InConn
 {
 	if(ControlRigBlueprint.IsValid() && InConnectorKey.Type == ERigElementType::Connector)
 	{
-		const FRigElementKey TargetKey = ControlRigBlueprint->ModularRigModel.Connections.FindTargetFromConnector(InConnectorKey);
+		const FRigElementKey TargetKey = ControlRigBlueprint->GetModularRigModel().Connections.FindTargetFromConnector(InConnectorKey);
 		if(TargetKey.IsValid())
 		{
 			// make sure the target exists

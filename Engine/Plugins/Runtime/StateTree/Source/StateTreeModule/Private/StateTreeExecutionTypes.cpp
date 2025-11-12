@@ -4,6 +4,8 @@
 #include "StateTree.h"
 #include "StateTreeDelegate.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(StateTreeExecutionTypes)
+
 const FStateTreeExternalDataHandle FStateTreeExternalDataHandle::Invalid = FStateTreeExternalDataHandle();
 
 #if WITH_STATETREE_TRACE
@@ -166,7 +168,7 @@ void FStateTreeExecutionState::CacheScheduledTickRequest()
 				const float CachedTickRate = Request.ScheduledTick.GetTickRate();
 				CustomTickRate = CustomTickRate.IsSet() ? FMath::Min(CustomTickRate.GetValue(), CachedTickRate) : CachedTickRate;
 			}
-			return FStateTreeScheduledTick::MakeCustomTickRate(CustomTickRate.GetValue());
+			return FStateTreeScheduledTick::MakeCustomTickRate(CustomTickRate.GetValue(), UE::StateTree::ETickReason::ScheduledTickRequest);
 		};
 
 	CachedScheduledTickRequest = GetBestRequest(ScheduledTickRequests);
@@ -176,17 +178,21 @@ void FStateTreeExecutionState::CacheScheduledTickRequest()
 // FStateTreeExecutionFrame
 //----------------------------------------------------------------------//
 //Deprecated
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 FStateTreeExecutionFrame::FStateTreeExecutionFrame(const FRecordedStateTreeExecutionFrame& RecordedExecutionFrame)
 {
 }
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 //----------------------------------------------------------------------//
 // FRecordedStateTreeExecutionFrame
 //----------------------------------------------------------------------//
 //Deprecated
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 FRecordedStateTreeExecutionFrame::FRecordedStateTreeExecutionFrame(const FStateTreeExecutionFrame& ExecutionFrame)
 {
 }
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 //Deprecated
 //----------------------------------------------------------------------//
@@ -207,27 +213,27 @@ UE::StateTree::FFinishedTask::FFinishedTask(FActiveFrameID InFrameID, FActiveSta
 //----------------------------------------------------------------------//
 FStateTreeScheduledTick FStateTreeScheduledTick::MakeSleep()
 {
-	return FStateTreeScheduledTick(UE_FLOAT_NON_FRACTIONAL);
+	return FStateTreeScheduledTick(UE_FLOAT_NON_FRACTIONAL, UE::StateTree::ETickReason::None);
 }
 
-FStateTreeScheduledTick FStateTreeScheduledTick::MakeEveryFrames()
+FStateTreeScheduledTick FStateTreeScheduledTick::MakeEveryFrames(UE::StateTree::ETickReason Reason)
 {
-	return FStateTreeScheduledTick(0.0f);
+	return FStateTreeScheduledTick(0.0f, Reason);
 }
 
-FStateTreeScheduledTick FStateTreeScheduledTick::MakeNextFrame()
+FStateTreeScheduledTick FStateTreeScheduledTick::MakeNextFrame(UE::StateTree::ETickReason Reason)
 {
-	return FStateTreeScheduledTick(UE_KINDA_SMALL_NUMBER);
+	return FStateTreeScheduledTick(UE_KINDA_SMALL_NUMBER, Reason);
 }
 
-FStateTreeScheduledTick FStateTreeScheduledTick::MakeCustomTickRate(float DeltaTime)
+FStateTreeScheduledTick FStateTreeScheduledTick::MakeCustomTickRate(float DeltaTime, UE::StateTree::ETickReason Reason)
 {
 	ensureMsgf(DeltaTime >= 0.0f, TEXT("Use a value greater than zero."));
 	if (DeltaTime > 0.0f)
 	{
-		return FStateTreeScheduledTick(DeltaTime);
+		return FStateTreeScheduledTick(DeltaTime, Reason);
 	}
-	return MakeEveryFrames();
+	return MakeEveryFrames(Reason);
 }
 
 bool FStateTreeScheduledTick::ShouldSleep() const
@@ -354,15 +360,26 @@ void FStateTreeDelegateActiveListeners::BroadcastDelegate(const FStateTreeDelega
 	for (int32 Index = 0; Index < NumListeners; ++Index)
 	{
 		FActiveListener& ActiveListener = Listeners[Index];
-		if (ActiveListener.Listener.GetDispatcher() == Dispatcher
-			&& ActiveListener.OwningNodeIndex.Get() <= Exec.EnterStateFailedTaskIndex.Get()
-			&& ActiveListener.OwningNodeIndex.Get() < Exec.LastExitedNodeIndex.Get())
+		if (ActiveListener.Listener.GetDispatcher() == Dispatcher)
 		{
 			if (const FStateTreeExecutionFrame* ExectionFrame = Exec.FindActiveFrame(ActiveListener.FrameID))
 			{
-				if (!ActiveListener.StateID.IsValid() || ExectionFrame->ActiveStates.Contains(ActiveListener.StateID))
+				// Is the node active and is the state active.
+				if (ActiveListener.OwningNodeIndex.Get() <= ExectionFrame->ActiveNodeIndex.Get())
 				{
-					ActiveListener.Delegate.ExecuteIfBound();
+					if (!ActiveListener.StateID.IsValid())
+					{
+						// It's a global task, no need to check for the state.
+						ActiveListener.Delegate.ExecuteIfBound();
+					}
+					else
+					{
+						const int32 FoundStateIndex = ExectionFrame->ActiveStates.IndexOfReverse(ActiveListener.StateID);
+						if (FoundStateIndex != INDEX_NONE)
+						{
+							ActiveListener.Delegate.ExecuteIfBound();
+						}
+					}
 				}
 			}
 		}

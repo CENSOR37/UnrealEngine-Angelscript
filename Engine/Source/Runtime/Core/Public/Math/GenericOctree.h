@@ -91,7 +91,7 @@ public:
 	 * Warning: this operates on the W of the bounds positions!
 	 * @return true if the boxes intersect, or false.
 	 */
-	[[nodiscard]] friend FORCEINLINE bool Intersect(const FBoxCenterAndExtent& A,const FBoxCenterAndExtent& B)
+	[[nodiscard]] friend inline bool Intersect(const FBoxCenterAndExtent& A,const FBoxCenterAndExtent& B)
 	{
 		// CenterDifference is the vector between the centers of the bounding boxes.
 		const VectorRegister CenterDifference = VectorAbs(VectorSubtract(VectorLoadAligned(&A.Center),VectorLoadAligned(&B.Center)));
@@ -109,7 +109,7 @@ public:
 	 * @return true if the boxes intersect, or false.
 	 */
 	template<typename TExtent>
-	[[nodiscard]] friend FORCEINLINE bool Intersect(const UE::Math::TBoxSphereBounds<FReal, TExtent>& A,const FBoxCenterAndExtent& B)
+	[[nodiscard]] friend inline bool Intersect(const UE::Math::TBoxSphereBounds<FReal, TExtent>& A,const FBoxCenterAndExtent& B)
 	{
 		// CenterDifference is the vector between the centers of the bounding boxes.
 		const VectorRegister CenterDifference = VectorAbs(VectorSubtract(VectorLoadFloat3_W0(&A.Origin),VectorLoadAligned(&B.Center)));
@@ -127,7 +127,7 @@ public:
 	 * @param A box given in center - radius form as four contiguous floats
 	 * @return true if the boxes intersect, or false.
 	 */
-	[[nodiscard]] friend FORCEINLINE bool Intersect(const float A[4],const FBoxCenterAndExtent& B)
+	[[nodiscard]] friend inline bool Intersect(const float A[4],const FBoxCenterAndExtent& B)
 	{
 		// CenterDifference is the vector between the centers of the bounding boxes.
 		const VectorRegister CenterDifference = VectorAbs(VectorSubtract(VectorLoadFloat3_W0(A),VectorLoadAligned(&B.Center)));
@@ -164,33 +164,33 @@ public:
 	}
 
 	/** Advances the reference to the next child node.  If this was the last node remain, Index will be 8 which represents null. */
-	FORCEINLINE void Advance()
+	UE_FORCEINLINE_HINT void Advance()
 	{
 		++Index;
 	}
 
 	/** @return true if the reference isn't set. */
-	[[nodiscard]] FORCEINLINE bool IsNULL() const
+	[[nodiscard]] UE_FORCEINLINE_HINT bool IsNULL() const
 	{
 		return Index >= 8;
 	}
 
-	FORCEINLINE void SetNULL()
+	UE_FORCEINLINE_HINT void SetNULL()
 	{
 		Index = 8;
 	}
 
-	[[nodiscard]] FORCEINLINE int32 X() const
+	[[nodiscard]] UE_FORCEINLINE_HINT int32 X() const
 	{
 		return (Index >> 0) & 1;
 	}
 
-	[[nodiscard]] FORCEINLINE int32 Y() const
+	[[nodiscard]] UE_FORCEINLINE_HINT int32 Y() const
 	{
 		return (Index >> 1) & 1;
 	}
 
-	[[nodiscard]] FORCEINLINE int32 Z() const
+	[[nodiscard]] UE_FORCEINLINE_HINT int32 Z() const
 	{
 		return (Index >> 2) & 1;
 	}
@@ -1115,31 +1115,31 @@ public:
 		}
 
 		// Accessors.
-		[[nodiscard]] FORCEINLINE ElementConstIt GetElementIt() const
+		[[nodiscard]] UE_FORCEINLINE_HINT ElementConstIt GetElementIt() const
 		{
 			return ElementConstIt(Elements);
 		}
-		[[nodiscard]] FORCEINLINE bool IsLeaf() const
+		[[nodiscard]] UE_FORCEINLINE_HINT bool IsLeaf() const
 		{
 			return bIsLeaf;
 		}
-		[[nodiscard]] FORCEINLINE bool HasChild(FOctreeChildNodeRef ChildRef) const
+		[[nodiscard]] UE_FORCEINLINE_HINT bool HasChild(FOctreeChildNodeRef ChildRef) const
 		{
 			return Children[ChildRef.Index] != NULL && Children[ChildRef.Index]->InclusiveNumElements > 0;
 		}
-		[[nodiscard]] FORCEINLINE FNode* GetChild(FOctreeChildNodeRef ChildRef) const
+		[[nodiscard]] UE_FORCEINLINE_HINT FNode* GetChild(FOctreeChildNodeRef ChildRef) const
 		{
 			return Children[ChildRef.Index];
 		}
-		[[nodiscard]] FORCEINLINE int32 GetElementCount() const
+		[[nodiscard]] UE_FORCEINLINE_HINT int32 GetElementCount() const
 		{
 			return Elements.Num();
 		}
-		[[nodiscard]] FORCEINLINE int32 GetInclusiveElementCount() const
+		[[nodiscard]] UE_FORCEINLINE_HINT int32 GetInclusiveElementCount() const
 		{
 			return InclusiveNumElements;
 		}
-		[[nodiscard]] FORCEINLINE const ElementArrayType& GetElements() const
+		[[nodiscard]] UE_FORCEINLINE_HINT const ElementArrayType& GetElements() const
 		{
 			return Elements;
 		}

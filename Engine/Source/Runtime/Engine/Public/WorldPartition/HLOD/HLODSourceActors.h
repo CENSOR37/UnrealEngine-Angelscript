@@ -5,6 +5,7 @@
 #include "HLODSourceActors.generated.h"
 
 
+class FHLODHashBuilder;
 class ULevelStreaming;
 class UHLODLayer;
 
@@ -16,11 +17,17 @@ class UWorldPartitionHLODSourceActors : public UObject
 
 public:
 #if WITH_EDITOR
-	ENGINE_API virtual ULevelStreaming* LoadSourceActors(bool& bOutDirty) const PURE_VIRTUAL(UWorldPartitionHLODSourceActors::LoadSourceActors, return nullptr; );
-	ENGINE_API virtual uint32 GetHLODHash() const;
+	virtual bool LoadSourceActors(bool& bOutDirty, UWorld* TargetWorld) const PURE_VIRTUAL(UWorldPartitionHLODSourceActors::LoadSourceActors, return false; );
+	ENGINE_API virtual void ComputeHLODHash(FHLODHashBuilder& HashBuilder) const;
 
 	ENGINE_API void SetHLODLayer(const UHLODLayer* HLODLayer);
 	ENGINE_API const UHLODLayer* GetHLODLayer() const;
+
+	UE_DEPRECATED(5.7, "GetHLODHash() has been replaced by ComputeHLODHash()")
+	virtual uint32 GetHLODHash() const final { return 0; }
+
+	UE_DEPRECATED(5.7, "Use LoadSourceActors() override with a TargetWorld instead")
+	virtual ULevelStreaming* LoadSourceActors(bool& bOutDirty) const final { return nullptr; }
 #endif
 
 private:

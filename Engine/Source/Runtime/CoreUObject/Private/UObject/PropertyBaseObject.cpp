@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "HAL/IConsoleManager.h"
 #include "UObject/NonNullPropertyUtils.h"
+#include "UObject/ObjectInstancingGraph.h"
 #include "UObject/ObjectMacros.h"
 #include "Templates/Casts.h"
 #include "UObject/Interface.h"
@@ -425,7 +426,7 @@ const TCHAR* FObjectPropertyBase::ImportText_Internal( const TCHAR* InBuffer, vo
 
 	bool bOk = ParseObjectPropertyValue(this, Parent, PropertyClass, PortFlags, Buffer, Result, FUObjectThreadContext::Get().GetSerializeContext());
 
-	if (Result && (PortFlags & PPF_InstanceSubobjects) != 0 && HasAnyPropertyFlags(CPF_InstancedReference))
+	if (Result && (PortFlags & PPF_InstanceSubobjects) != 0 && (HasAnyPropertyFlags(CPF_InstancedReference) || (Parent && Parent->GetClass()->ShouldUseDynamicSubobjectInstancing())))
 	{
 		FName DesiredName = Result->GetFName();
 
@@ -842,7 +843,7 @@ UObject* FObjectPropertyBase::ConstructDefaultObjectValueIfNecessary(UObject* Ex
 		else
 		{
 			FName ExistingName = ExistingValue ? ExistingValue->GetFName() : NAME_None;
-			UObject* ObjectWithExistingName = (ExistingName != NAME_None) ? StaticFindObjectFastInternal(/*Class*/nullptr, Outer, ExistingName, /*ExactClass*/true) : nullptr;
+			UObject* ObjectWithExistingName = (ExistingName != NAME_None) ? StaticFindObjectFastInternal(/*Class*/nullptr, Outer, ExistingName, EFindObjectFlags::ExactClass) : nullptr;
 			// We can use the existing name if: 
 			// a) there is no existing object with that name in the outer, or
 			// b) we are replacing an object of the same type.
@@ -851,6 +852,10 @@ UObject* FObjectPropertyBase::ConstructDefaultObjectValueIfNecessary(UObject* Ex
 			FName NewName = (bCanReplaceObjectWithExistingName) ? ExistingName : NAME_None;
 			EObjectFlags NewFlags = ExistingValue ? (ExistingValue->GetFlags() & FlagsToKeepMask) : RF_NoFlags;
 			UObject* Template = Defaults ? GetObjectPropertyValue(Defaults) : nullptr;
+			if (Template && !Template->IsA(PropertyClass))
+			{
+				Template = nullptr;
+			}
 
 			// Existing value did not exist or it could not be used as a template
 			// Existing value may be null in case we were serializing an array of UObjects that failed to load (missing import class). Since the array is first pre-allocated with null values
@@ -872,7 +877,7 @@ void FObjectPropertyBase::CheckValidObject(void* ValueAddress, TObjectPtr<UObjec
 #if UE_WITH_REMOTE_OBJECT_HANDLE
 	// Verifying the object class will result in resolving remote objects and we don't want that.
 	// However, since remote objects are guarnteed to have compatible binaries it's not required to validate objects.
-	if (!Object.IsResolved())
+	if (Object.IsRemote())
 	{
 		return;
 	}

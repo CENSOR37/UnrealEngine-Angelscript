@@ -220,30 +220,7 @@ public:
 
 		if (bDiscard && OpenGLConsoleVariables::bUseBufferDiscard)
 		{
-			// @todo Lumin hack:
-			// When not hinted with GL_STATIC_DRAW, glBufferData() would introduce long uploading times
-			// that would show up in TGD. Without the workaround of hinting glBufferData() with the static buffer usage, 
-			// the buffer mapping / unmapping has an unexpected cost(~5 - 10ms) that manifests itself in light grid computation 
-			// and vertex buffer mapping for bone matrices. We believe this issue originates from the driver as the OpenGL spec 
-			// specifies the following on the usage hint parameter of glBufferData() :
-			//
-			// > usage is a hint to the GL implementation as to how a buffer object's data store will be accessed. 
-			// > This enables the GL implementation to make more intelligent decisions that may significantly impact buffer object performance. 
-			// > It does not, however, constrain the actual usage of the data store.
-			//
-			// As the alternative approach of using uniform buffers for bone matrix uploading (isntead of buffer mapping/unmapping)
-			// limits the number of bone matrices to 75 in the current engine architecture and that is not desirable, 
-			// we can stick with the STATIC_DRAW hint workaround for glBufferData().
-			//
-			// We haven't seen the buffer mapping/unmapping issue show up elsewhere in the pipeline in our test scenes. 
-			// However, depending on the UnrealEditor features that are used, this issue might pop up elsewhere that we're yet to see.
-			// As there are concerns for maximum number of bone matrices, going for the GL_STATIC_DRAW hint should be safer, 
-			// given the fact that it won't constrain the actual usage of the data store as per the OpenGL4 spec.
-#if 0
-			glBufferData(Type, DiscardSize, NULL, GL_STATIC_DRAW);
-#else
 			glBufferData(Type, DiscardSize, NULL, GetAccess());
-#endif			
 		}
 
 		if ( bUseMapBuffer)
@@ -870,12 +847,12 @@ public:
 	uint32 FrameLastRendered;
 
 #if GLDEBUG_LABELS_ENABLED
-	FAnsiCharArray TextureDebugName;
-	void SetDebugLabelName(const FAnsiCharArray& TextureDebugNameIn) { TextureDebugName = TextureDebugNameIn; }
+	FAnsiString TextureDebugName;
+	void SetDebugLabelName(const FAnsiString& TextureDebugNameIn) { TextureDebugName = TextureDebugNameIn; }
 	void SetDebugLabelName(const ANSICHAR * TextureDebugNameIn) { TextureDebugName.Append(TextureDebugNameIn, FCStringAnsi::Strlen(TextureDebugNameIn) + 1); }
-	FAnsiCharArray& GetDebugLabelName() { return TextureDebugName; }
+	FAnsiString& GetDebugLabelName() { return TextureDebugName; }
 #else
-	void SetDebugLabelName(FAnsiCharArray TextureDebugNameIn) { checkNoEntry(); }
+	void SetDebugLabelName(const FAnsiString& TextureDebugNameIn) { checkNoEntry(); }
 	FAnsiCharArray& GetDebugLabelName() { checkNoEntry(); static FAnsiCharArray Dummy;  return Dummy; }
 #endif
 
@@ -945,12 +922,11 @@ class FOpenGLTexture : public FRHITexture, public FOpenGLViewableResource
 
 public:
 	// Standard constructor.
-	UE_API explicit FOpenGLTexture(FRHICommandListBase& RHICmdList, FOpenGLTextureCreateDesc const& CreateDesc);
+	UE_API explicit FOpenGLTexture(FOpenGLTextureCreateDesc const& CreateDesc);
 #if PLATFORM_ANDROID
 	// Constructor for external hardware buffer.
-	UE_API explicit FOpenGLTexture(FRHICommandListBase& RHICmdList, FOpenGLTextureCreateDesc const& CreateDesc, 
-		const AHardwareBuffer_Desc& HardwareBufferDesc, AHardwareBuffer* HardwareBuffer);
-#endif //PLATFORM_ANDROID
+	UE_API explicit FOpenGLTexture(FRHICommandListBase& RHICmdList, FOpenGLTextureCreateDesc const& CreateDesc, const AHardwareBuffer_Desc& HardwareBufferDesc, AHardwareBuffer* HardwareBuffer);
+#endif
 
 	// Constructor for external resources (RHICreateTexture2DFromResource etc).
 	UE_API explicit FOpenGLTexture(FOpenGLTextureCreateDesc const& CreateDesc, GLuint Resource);
@@ -958,9 +934,11 @@ public:
 	// Constructor for RHICreateAliasedTexture
 	enum EAliasConstructorParam { AliasResource };
 	UE_API explicit FOpenGLTexture(FOpenGLTexture& Texture, const FString& Name, EAliasConstructorParam);
-	UE_API void AliasResources(FOpenGLTexture& Texture);
 
 	UE_API virtual ~FOpenGLTexture();
+
+	UE_API void Initialize(FRHICommandListBase& RHICmdList);
+	UE_API void AliasResources(FOpenGLTexture& Texture);
 
 	GLuint GetResource()
 	{
@@ -1011,7 +989,7 @@ public:
 	/**
 	* Returns the size of the memory block that is returned from Lock, threadsafe
 	*/
-	UE_API uint32 GetLockSize(uint32 MipIndex, uint32 ArrayIndex, EResourceLockMode LockMode, uint32& DestStride);
+	UE_API uint32 GetLockSize(uint32 MipIndex, EResourceLockMode LockMode, uint32& DestStride);
 
 	/** Unlocks a previously locked mip-map. */
 	UE_API void Unlock(uint32 MipIndex, uint32 ArrayIndex);
@@ -1082,7 +1060,7 @@ private:
 
 	UE_API void DeleteGLResource();
 
-	UE_API void Fill2DGLTextureImage(const FOpenGLTextureFormat& GLFormat, const bool bSRGB, uint32 MipIndex, const void* LockedBuffer, uint32 LockedSize, uint32 ArrayIndex);
+	UE_API void FillGLTextureImage(const FOpenGLTextureFormat& GLFormat, bool bSRGB, uint32 MipIndex, uint32 ArrayIndex, const FUintVector3& MipExtents, const void* BufferOrPBOOffset, size_t ImageSize);
 
 public:
 	uint32 GetEffectiveSizeZ() const
@@ -1111,6 +1089,8 @@ public:
 	class FOpenGLSamplerState* SamplerState = nullptr;
 
 	TArray<TRefCountPtr<FOpenGLPixelBuffer>> PixelBuffers;
+
+	bool bInStencilTextureMode = false;
 
 #if PLATFORM_ANDROID
 	// The image created from an external hardware buffer.

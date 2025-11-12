@@ -2,24 +2,26 @@
 
 #pragma once
 
-#include "MuR/Types.h"
-
 #include "CustomizableObjectParameterTypeDefinitions.generated.h"
 
-class UTexture2D;
+class UTexture;
+class USkeletalMesh;
+class UMaterialInterface;
+
 
 UENUM(BlueprintType)
 enum class EMutableParameterType : uint8
 {
-	None		UMETA(DisplayName = "Unknown"),
-	Bool		UMETA(DisplayName = "Boolean"),
-	Int			UMETA(DisplayName = "Integer"),
-	Float		UMETA(DisplayName = "Float"),
-	Color		UMETA(DisplayName = "Color"),
-	Projector	UMETA(DisplayName = "Projector"),
-	Texture		UMETA(DisplayName = "Texture"),
-	Transform	UMETA(DisplayName = "Transform"),
-	Mesh		UMETA(DisplayName = "Mesh"),
+	None			UMETA(DisplayName = "Unknown"),
+	Bool			UMETA(DisplayName = "Boolean"),
+	Int				UMETA(DisplayName = "Integer"),
+	Float			UMETA(DisplayName = "Float"),
+	Color			UMETA(DisplayName = "Color"),
+	Projector		UMETA(DisplayName = "Projector"),
+	Texture			UMETA(DisplayName = "Texture"),
+	Transform		UMETA(DisplayName = "Transform"),
+	SkeletalMesh	UMETA(DisplayName = "SkeletalMesh"),
+	Material		UMETA(DisplayName = "Material"),
 };
 
 
@@ -157,37 +159,99 @@ inline uint32 GetTypeHash(const FCustomizableObjectFloatParameterValue& Key)
 
 
 USTRUCT(BlueprintType)
-struct FCustomizableObjectAssetParameterValue
+struct FCustomizableObjectTextureParameterValue
 {
 	GENERATED_USTRUCT_BODY()
 
-	inline static const FName DEFAULT_PARAMETER_VALUE = FName();
-	
 	UPROPERTY(Category = CustomizableObjectTextureParameterValue, VisibleAnywhere)
 	FString ParameterName;
 
 	UPROPERTY(Category = CustomizableObjectTextureParameterValue, VisibleAnywhere)
-	FName ParameterValue;
+	TObjectPtr<UTexture> ParameterValue;
 
 	UPROPERTY(Category = CustomizableObjectTextureParameterValue, VisibleAnywhere)
 	FGuid Id;
 
 	UPROPERTY(Category = CustomizableObjectTextureParameterValue, VisibleAnywhere)
-	TArray<FName> ParameterRangeValues;
+	TArray<TObjectPtr<UTexture>> ParameterRangeValues;
 };
 
-using FCustomizableObjectTextureParameterValue = FCustomizableObjectAssetParameterValue;
 
-
-inline uint32 GetTypeHash(const FCustomizableObjectAssetParameterValue& Key)
+inline uint32 GetTypeHash(const FCustomizableObjectTextureParameterValue& Key)
 {
 	uint32 Hash = GetTypeHash(Key.ParameterName);
 	Hash = HashCombine(Hash, GetTypeHash(Key.ParameterValue));
 
-	for (const FName& Value : Key.ParameterRangeValues)
+	for (const TObjectPtr<UTexture>& Value : Key.ParameterRangeValues)
     {
-    	Hash = HashCombine(Hash, GetTypeHash(Value));
+    	Hash = HashCombine(Hash, GetTypeHash(Value.GetPathName()));
     }
+
+	return Hash;
+}
+
+
+USTRUCT()
+struct FCustomizableObjectSkeletalMeshParameterValue
+{
+	GENERATED_USTRUCT_BODY()
+	
+	UPROPERTY(Category = CustomizableObjectSkeletalMeshParameterValue, VisibleAnywhere)
+	FString ParameterName;
+
+	UPROPERTY(Category = CustomizableObjectSkeletalMeshParameterValue, VisibleAnywhere)
+	TObjectPtr<USkeletalMesh> ParameterValue;
+
+	UPROPERTY(Category = CustomizableObjectSkeletalMeshParameterValue, VisibleAnywhere)
+	FGuid Id;
+
+	UPROPERTY(Category = CustomizableObjectSkeletalMeshParameterValue, VisibleAnywhere)
+	TArray<TObjectPtr<USkeletalMesh>> ParameterRangeValues;
+};
+
+
+inline uint32 GetTypeHash(const FCustomizableObjectSkeletalMeshParameterValue& Key)
+{
+	uint32 Hash = GetTypeHash(Key.ParameterName);
+	Hash = HashCombine(Hash, GetTypeHash(Key.ParameterValue));
+
+	for (const TObjectPtr<USkeletalMesh>& Value : Key.ParameterRangeValues)
+	{
+		Hash = HashCombine(Hash, GetTypeHash(Value.GetPathName()));
+	}
+
+	return Hash;
+}
+
+
+USTRUCT()
+struct FCustomizableObjectMaterialParameterValue
+{
+	GENERATED_USTRUCT_BODY()
+	
+	UPROPERTY(Category = CustomizableObjectMaterialParameterValue, VisibleAnywhere)
+	FString ParameterName;
+
+	UPROPERTY(Category = CustomizableObjectMaterialParameterValue, VisibleAnywhere)
+	TObjectPtr<UMaterialInterface> ParameterValue;
+
+	UPROPERTY(Category = CustomizableObjectMaterialParameterValue, VisibleAnywhere)
+	FGuid Id;
+
+	UPROPERTY(Category = CustomizableObjectMaterialParameterValue, VisibleAnywhere)
+	TArray<TObjectPtr<UMaterialInterface>> ParameterRangeValues;
+};
+
+
+inline uint32 GetTypeHash(const FCustomizableObjectMaterialParameterValue& Key)
+{
+	uint32 Hash = GetTypeHash(Key.ParameterName);
+	Hash = HashCombine(Hash, GetTypeHash(Key.ParameterValue));
+
+	for (const TObjectPtr<UMaterialInterface>& Value : Key.ParameterRangeValues)
+	{
+		Hash = HashCombine(Hash, GetTypeHash(Value.GetPathName()));
+	}
 
 	return Hash;
 }
@@ -298,7 +362,7 @@ inline uint32 GetTypeHash(const FCustomizableObjectProjector& Key)
 }
 
 
-FORCEINLINE FArchive& operator<<(FArchive& Ar, FCustomizableObjectProjector& Data)
+inline FArchive& operator<<(FArchive& Ar, FCustomizableObjectProjector& Data)
 {
 	Ar << Data.Position;
 	Ar << Data.Direction;

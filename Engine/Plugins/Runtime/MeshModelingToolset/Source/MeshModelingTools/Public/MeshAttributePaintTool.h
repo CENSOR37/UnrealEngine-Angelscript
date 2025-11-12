@@ -104,10 +104,24 @@ protected:
 
 
 UENUM()
+enum class EMeshAttributePaintMaterialMode
+{
+	Shaded,
+	ColorOnly
+};
+
+
+UENUM()
 enum class EBrushActionMode
 {
+	// Clicking adds to the weight, Ctrl subtracts, Shift smooths
 	Paint,
-	FloodFill
+	// Clicking sets the weight for the entire mesh component. Ctrl unsets the weight for the entire component, Shift is unused.
+	FloodFill,
+	// Clicking subtracts from the weight, Ctrl adds, Shift smooths
+	Erase,
+	// Clicking smooths values, Ctrl and Shift are unused
+	Smooth
 };
 
 
@@ -134,10 +148,23 @@ public:
 	UPROPERTY(EditAnywhere, Category = Attribute)
 	EBrushActionMode BrushAction = EBrushActionMode::Paint;
 
+	UPROPERTY(EditAnywhere, Category = Attribute, meta=(UIMin=0.0, UIMax=1.0, ModelingQuickEdit, ModelingQuickSettings=150))
+	float BrushValue = 1.0f;
 };
 
 
+UCLASS(MinimalAPI)
+class UMeshAttributePaintToolVisualizationProperties : public UInteractiveToolPropertySet
+{
+	GENERATED_BODY()
+public:
 
+	UPROPERTY(EditAnywhere, Category = Rendering)
+	EMeshAttributePaintMaterialMode MaterialMode = EMeshAttributePaintMaterialMode::Shaded;
+
+	UPROPERTY(EditAnywhere, Category = Rendering, meta = (EditCondition ="MaterialMode==EMeshAttributePaintMaterialMode::Shaded"))
+	bool bFlatShading = true;
+};
 
 
 UCLASS(MinimalAPI)
@@ -216,7 +243,7 @@ public:
 
 
 /**
- * UMeshAttributePaintTool paints single-channel float attributes on a MeshDescription.
+ * UMeshAttributePaintTool paints single-channel float attributes on a MeshDescription or DynamicMesh
  * 
  */
 UCLASS(MinimalAPI)
@@ -282,10 +309,16 @@ protected:
 	UPROPERTY()
 	TObjectPtr<UMeshAttributePaintToolProperties> AttribProps;
 
+	UPROPERTY()
+	TObjectPtr<UMeshAttributePaintToolVisualizationProperties> ViewProperties;
+
 	TValueWatcher<int32> SelectedAttributeWatcher;
 
 	//UPROPERTY()
 	//UMeshAttributePaintEditActions* AttributeEditActions;
+
+	UPROPERTY()
+	TObjectPtr<UMaterialInstanceDynamic> ActiveOverrideMaterial;
 
 protected:
 	UWorld* TargetWorld;
@@ -296,7 +329,12 @@ protected:
 	FBrushStampData LastStamp;
 	bool bStampPending;
 
+	// Note: This is used if the target supports mesh description read/write; otherwise EditedDynamicMesh is used
 	TUniquePtr<FMeshDescription> EditedMesh;
+	// This is used if the target doesn't support mesh description read/write; otherwise EditedMesh is used
+	TUniquePtr<FDynamicMesh3> EditedDynamicMesh;
+	// Can be set by subclasses to determine which to use when both mesh description and dynamic mesh are options.
+	bool bPreferMeshDescription = true;
 
 	UE_API double CalculateBrushFalloff(double Distance);
 	UE::Geometry::TDynamicVerticesOctree3<FDynamicMesh3> VerticesOctree;
@@ -338,10 +376,25 @@ protected:
 	UE_API void ExternalUpdateValues(int32 AttribIndex, const TArray<int32>& VertexIndices, const TArray<float>& NewValues);
 
 private:
+	struct FBrushActionData
+	{
+		float BrushValue = 1.0f;
+		bool bSmooth = false;
+		bool bErase = false;
+	};
+	
 	TOptional<UE::Geometry::FGeometrySelection> GeometrySelection;
 	TSet<int32> SelectionTids;
 	TSet<int32> SelectionVids;
-	UE_API bool ShouldFilterTriangles() const;
+	bool IsFilteringTrianglesBySelection() const;
+	bool IsFilteringTrianglesByFrontFacing() const;
+	
+	void ApplyStamp_Paint(const FBrushStampData& Stamp, FStampActionData& ActionData, const FBrushActionData& BrushData);
+
+	void UpdateMaterialMode(EMeshAttributePaintMaterialMode MaterialMode);
+	void UpdateFlatShadingSetting(bool bNewValue);
+
+	bool IsTriangleBackFacing(int32 TriangleID, const FDynamicMesh3* QueryMesh) const;
 };
 
 

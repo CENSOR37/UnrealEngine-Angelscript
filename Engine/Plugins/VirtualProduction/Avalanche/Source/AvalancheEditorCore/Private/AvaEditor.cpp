@@ -243,6 +243,15 @@ void FAvaEditor::NotifySceneActivationEvent()
 	}
 }
 
+void FAvaEditor::Construct()
+{
+	ForEachExtension(
+		[This = SharedThis(this)](const TSharedRef<IAvaEditorExtension>& InExtension)
+		{
+			InExtension->Construct(This);
+		});
+}
+
 void FAvaEditor::Activate(TSharedPtr<IToolkitHost> InOverrideToolkitHost)
 {
 	if (!CanActivate())
@@ -451,13 +460,27 @@ UObject* FAvaEditor::GetSceneObject(EAvaEditorObjectQueryType InQueryType) const
 	}
 
 	UObject* SceneObject = nullptr;
+	bool bWasCreated = false;
 
 	if (UWorld* SceneWorld = GetWorld())
 	{
-		SceneObject = Provider->GetSceneObject(SceneWorld, InQueryType);
+		// Check that the query types from here on are either find or create
+		check(InQueryType == EAvaEditorObjectQueryType::SearchOnly || InQueryType == EAvaEditorObjectQueryType::CreateIfNotFound);
+
+		SceneObject = Provider->GetSceneObject(SceneWorld, EAvaEditorObjectQueryType::SearchOnly);
+
+		if (!SceneObject && InQueryType == EAvaEditorObjectQueryType::CreateIfNotFound)
+		{
+			SceneObject = Provider->GetSceneObject(SceneWorld, EAvaEditorObjectQueryType::CreateIfNotFound);
+			bWasCreated = true;
+		}
 	}
 
 	const_cast<FAvaEditor*>(this)->SceneObjectWeak = SceneObject;
+	if (bWasCreated)
+	{
+		NotifySceneObjectCreated(SceneObject);
+	}
 	return SceneObject;
 }
 
@@ -538,6 +561,17 @@ void FAvaEditor::ExtendToolbarMenu(UToolMenu* InMenu)
 	{
 		InExtension->ExtendToolbarMenu(*InMenu);
 	});
+}
+
+void FAvaEditor::ExtendCreateSceneOptions(UToolMenu* InMenu)
+{
+	check(InMenu);
+
+	ForEachExtension(
+		[InMenu](const TSharedRef<IAvaEditorExtension>& InExtension)
+		{
+			InExtension->ExtendCreateSceneOptions(InMenu);
+		});
 }
 
 void FAvaEditor::CloseTabs()
@@ -795,6 +829,15 @@ void FAvaEditor::DeactivateExtensions()
 	ForEachExtension([](const TSharedRef<IAvaEditorExtension>& InExtension)
 		{
 			InExtension->Deactivate();
+		});
+}
+
+void FAvaEditor::NotifySceneObjectCreated(UObject* InSceneObject) const
+{
+	ForEachExtension(
+		[InSceneObject](const TSharedRef<IAvaEditorExtension>& InExtension)
+		{
+			InExtension->OnSceneObjectCreated(InSceneObject);
 		});
 }
 

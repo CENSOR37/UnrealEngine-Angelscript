@@ -33,16 +33,23 @@ public:
 
 private:
 	/** Selects the module item in the stack and searches for the function input */
-	FReply NavigateToStack(TWeakObjectPtr<const UNiagaraStackFunctionInput> FunctionInput);
+	FReply NavigateToStack(TWeakObjectPtr<UNiagaraStackFunctionInput> FunctionInput);
 	void ConstructChildren();
 	TArray<TSharedRef<SWidget>> GenerateParameterWidgets();
 	TSharedRef<SWidget> GenerateParameterWidgetFromLocalValue(UNiagaraStackFunctionInput* FunctionInput);
+	TSharedRef<SWidget> GenerateParameterWidgetFromDynamicInput(UNiagaraStackFunctionInput* FunctionInput);
 	TSharedRef<SWidget> GenerateParameterWidgetFromDataInterface(UNiagaraStackFunctionInput* FunctionInput);
 	
 	/** We build a substitute map of entries that we want to */
-	TWeakObjectPtr<const UNiagaraStackFunctionInput> FindSubstituteEntry(const UNiagaraStackFunctionInput* Input);
+	TWeakObjectPtr<UNiagaraStackFunctionInput> FindSubstituteEntry(const UNiagaraStackFunctionInput* Input);
 
 	void OnModuleItemStructureChanged(ENiagaraStructureChangedFlags);
+
+	/** Gets the color based on type. */
+	FLinearColor GetTypeColor(UNiagaraStackFunctionInput* FunctionInput) const;
+
+	/** Determines the color for a function input. This is usually based on type, but can be overridden and handles special cases. */
+	FLinearColor DetermineBackgroundColor(UNiagaraStackFunctionInput* FunctionInput) const;
 private:
 	/** The module item whose parameters this box is representing */
 	TWeakObjectPtr<UNiagaraStackModuleItem> ModuleItem;

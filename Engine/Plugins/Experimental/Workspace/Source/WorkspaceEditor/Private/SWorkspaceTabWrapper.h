@@ -9,6 +9,17 @@
 #include "WorkspaceEditor.h"
 #include "WorkspaceEditorModule.h"
 
+#include "SWorkspaceTabWrapper.generated.h"
+
+UCLASS()
+class UWorkspaceTabMenuContext : public UObject
+{
+	GENERATED_BODY()
+
+public:
+	TWeakPtr<SWorkspaceTabWrapper> TabWrapper;
+};
+
 class SWorkspaceTabWrapper : public SCompoundWidget
 {
 public:
@@ -21,6 +32,7 @@ public:
 	void Construct(const FArguments& InArgs, TSharedPtr<class FTabInfo> InTabInfo, const UE::Workspace::FWorkspaceEditorContext& InEditorContext);
 	TSharedRef<SWidget> GetContent() const { return Content.ToSharedRef(); }
 	TWeakObjectPtr<UObject> GetDocumentObject() const { return WeakDocumentObject; }
+	UE::Workspace::FWorkspaceDocument GetDocument() const { return { Export, WeakDocumentObject.Get() }; }
 	
 protected:
 	void RebuildBreadcrumbTrail() const;

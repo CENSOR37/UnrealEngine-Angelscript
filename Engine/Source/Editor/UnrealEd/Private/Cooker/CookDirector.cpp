@@ -391,6 +391,8 @@ TMap<FPackageData*, FAssignPackageExtraData> FCookDirector::GetAssignPackageExtr
 		if (GenerationHelper)
 		{
 			ExtraData = GetOrAllocateExtraData(Request);
+			ExtraData->bSkipSaveExistingGenerator = GenerationHelper->IsSkipSaveExistingGenerator();
+			ExtraData->bQueuedGeneratedPackagesFencePassed = GenerationHelper->IsQueuedGeneratedPackagesFencePassed();
 			ExtraData->GeneratorPerPlatformPreviousGeneratedPackages.Reserve(SessionPlatforms.Num());
 			for (const ITargetPlatform* TargetPlatform : SessionPlatforms)
 			{
@@ -489,6 +491,7 @@ void FCookDirector::AssignRequests(TArray<FWorkerId>&& InWorkers,
 			}
 			(*RemoteWorker)->AppendAssignments(RequestsToSend, GetAssignPackageExtraDatas(RequestsToSend),
 				GetInfoPackagesForRequests(RequestsToSend), ECookDirectorThread::SchedulerThread);
+			bHasSentActions = true;
 		}
 		return;
 	}
@@ -611,6 +614,7 @@ void FCookDirector::AssignRequests(TArray<FWorkerId>&& InWorkers,
 			TArray<FPackageData*>& RemoteBatch = RemoteBatches[WorkerId.GetRemoteIndex()];
 			(*RemoteWorker)->AppendAssignments(RemoteBatch,
 				GetAssignPackageExtraDatas(RemoteBatch), GetInfoPackagesForRequests(RemoteBatch), ECookDirectorThread::SchedulerThread);
+			bHasSentActions = true;
 		}
 	}
 
@@ -696,6 +700,7 @@ void FCookDirector::BroadcastMessage(UE::CompactBinaryTCP::FMarshalledMessage&& 
 			checkNoEntry();
 			break;
 		}
+		bHasSentActions = true;
 	}
 }
 
@@ -1016,6 +1021,11 @@ void FCookDirector::PumpCookComplete(bool& bCompleted)
 			}
 		}
 		bCompleted = !bWorkersActive;
+
+		if (bCompleted)
+		{
+			DeactivateMachineResourceReduction();
+		}
 	}
 	TickFromSchedulerThread();
 }
@@ -1076,6 +1086,17 @@ void FCookDirector::ShutdownCookSession()
 
 	// Kill any connections that had just been made and not yet assigned to a Server
 	PendingConnections.Reset();
+
+	// Delete temp directories
+	{
+		FScopeLock FileTransferScopeLock(&FileTransferLock);
+		for (const ITargetPlatform* TargetPlatform : COTFS.PlatformManager->GetSessionPlatforms())
+		{
+			FString FileTransferRoot = FPaths::Combine(COTFS.GetCookOutputFolder(TargetPlatform),
+				UE::Cook::MPCookTransferRootRelPath);
+			IFileManager::Get().DeleteDirectory(*FileTransferRoot, false /* bRequireExists */, true /* bTree */);
+		}
+	}
 
 	// Restore the FCookDirector to its original state so that it is ready for a new session
 	bWorkersInitialized = false;
@@ -1189,6 +1210,52 @@ void FCookDirector::HandleHeartbeatMessage(FMPCollectorServerMessageContext& Con
 	Context.GetCookWorkerServer()->SetLastReceivedHeartbeatNumberInLock(Message.HeartbeatNumber);
 }
 
+void FCookDirector::HandleFileTransferMessage(FCookWorkerServer& FromWorker, FFileTransferMessage&& Message)
+{
+	MoveFileSynchronized(*Message.TempFileName, *Message.TargetFileName, FromWorker.GetWorkerId(),
+		FromWorker.GetProfileId());
+
+}
+
+void FCookDirector::ReportFileTransferFromLocalWorker(FStringView TempFileName, FStringView TargetFileName)
+{
+	FScopeLock FileTransferScopeLock(&FileTransferLock);
+	TStringBuilder<256> TempFileNameStr(InPlace, TempFileName);
+	TStringBuilder<256> TargetFileNameStr(InPlace, TargetFileName);
+	MoveFileSynchronized(*TempFileNameStr, *TargetFileNameStr, FWorkerId::Local(), (uint32)-1);
+}
+
+void FCookDirector::MoveFileSynchronized(const TCHAR* TempFileName, const TCHAR* TargetFileName,
+	FWorkerId WorkerId, uint32 WorkerProfileId)
+{
+	// This function can called within the lock of a CookWorkerServer, and we're blocking on a critical section.
+	// Currently the work done is a little bit of IO to rename files within the Saved\Cooked directory.
+	// If it becomes more contended or does more work, we could create a new thread or use AsyncTasks to do the work;
+	// we would need to make sure that Director finalization includes waiting on the thread or Tasks,
+	// and if using multiple tasks, they would need to synchronize to avoid trying to write to the same TargetFile at
+	// once.
+	FScopeLock FileTransferScopeLock(&FileTransferLock);
+	bool bMoveSucceeded = IFileManager::Get().Move(TargetFileName, TempFileName, true /* bReplace */,
+		false /* EvenIfReadOnly */);
+	if (!bMoveSucceeded)
+	{
+		UE_LOG(LogCook, Error,
+			TEXT("Could not move UObject::CookAdditionalFilesOverride file transferred from CookWorker %s from %s -> %s. ")
+			TEXT("The file will be missing from cook output."),
+			WorkerId.IsLocal() ? TEXT("Local") : *FString::Printf(TEXT("%u"), WorkerProfileId),
+			TempFileName, TargetFileName);
+	}
+}
+
+bool FCookDirector::HasSentActions() const
+{
+	return bHasSentActions;
+}
+
+void FCookDirector::ClearHasSentActions()
+{
+	bHasSentActions = false;
+}
 
 FCookDirector::FPendingConnection::FPendingConnection(FPendingConnection&& Other)
 {
@@ -1369,12 +1436,17 @@ void FCookDirector::ActivateMachineResourceReduction()
 	// When running a multiprocess cook, we remove the Memory triggers and trigger GC based solely on PressureLevel.
 	// But keep the Soft GC settings
 	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	SavedResources.MemoryMaxUsedPhysical = COTFS.MemoryMaxUsedPhysical;
+	SavedResources.MemoryMaxUsedVirtual = COTFS.MemoryMaxUsedVirtual;
 	COTFS.MemoryMaxUsedPhysical = 0;
 	COTFS.MemoryMaxUsedVirtual = 0;
 	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
+	SavedResources.MemoryMinFreeVirtual = COTFS.MemoryMinFreeVirtual;
+	SavedResources.MemoryMinFreePhysical = COTFS.MemoryMinFreePhysical;
 	COTFS.MemoryMinFreeVirtual = 0;
 	COTFS.MemoryMinFreePhysical = 0;
+	SavedResources.MemoryTriggerGCAtPressureLevel = COTFS.MemoryTriggerGCAtPressureLevel;
 	COTFS.MemoryTriggerGCAtPressureLevel = FGenericPlatformMemoryStats::EMemoryPressureStatus::Critical;
 
 	UE_LOG(LogCook, Display, TEXT("CookMultiprocess changed CookSettings for Memory:%s"),
@@ -1386,6 +1458,8 @@ void FCookDirector::ActivateMachineResourceReduction()
 	int32 HyperThreadCount = FPlatformMisc::NumberOfCoresIncludingHyperthreads();
 	int32 NumberOfHyperThreadsPerCore = HyperThreadCount / NumberOfCores;
 	CoreLimit = FMath::Max(NumberOfCores / NumProcesses, 1);
+	SavedResources.NumberOfCores = NumberOfCores;
+	SavedResources.HyperThreadCount = HyperThreadCount;
 
 	const TCHAR* CommandLine = FCommandLine::Get();
 	float CoreOversubscription = 1.0f;
@@ -1399,9 +1473,9 @@ void FCookDirector::ActivateMachineResourceReduction()
 
 	// Update the number of Cores and WorkerThreads for this process
 	check(IsInGameThread());
-	int32 NumBackgroundWorkers = FMath::Max(1,
-		NumberOfWorkers - FMath::Min<int32>(GNumForegroundWorkers, NumberOfWorkers));
-	int32 NumForegroundWorkers = FMath::Max(1, NumberOfWorkers - NumBackgroundWorkers);
+	int32 NumForegroundWorkers = FMath::Min<uint32>(GNumForegroundWorkers, NumberOfWorkers);
+	int32 NumBackgroundWorkers = FMath::Max(1, NumberOfWorkers - NumForegroundWorkers);
+	NumForegroundWorkers = FMath::Max(1, NumberOfWorkers - NumBackgroundWorkers);
 	LowLevelTasks::FScheduler::Get().RestartWorkers(NumForegroundWorkers, NumBackgroundWorkers);
 
 	// Update the number of ShaderCompilerWorkers that can be launched
@@ -1411,6 +1485,38 @@ void FCookDirector::ActivateMachineResourceReduction()
 		NumberOfCores, CoreLimit);
 	UE_LOG(LogCook, Display, TEXT("CookMultiprocess changed number of hyperthreads from %d to %d."),
 		HyperThreadCount, CoreIncludingHyperthreadsLimit);
+}
+
+void FCookDirector::DeactivateMachineResourceReduction()
+{
+	if (!bHasReducedMachineResources)
+	{
+		return;
+	}
+	bHasReducedMachineResources = false;
+
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	COTFS.MemoryMaxUsedPhysical = SavedResources.MemoryMaxUsedPhysical;
+	COTFS.MemoryMaxUsedVirtual = SavedResources.MemoryMaxUsedVirtual;
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
+	COTFS.MemoryMinFreeVirtual = SavedResources.MemoryMinFreeVirtual;
+	COTFS.MemoryMinFreePhysical = SavedResources.MemoryMinFreePhysical;
+	COTFS.MemoryTriggerGCAtPressureLevel = SavedResources.MemoryTriggerGCAtPressureLevel;
+
+	UE_LOG(LogCook, Display, TEXT("CookMultiprocess restored CookSettings for Memory:%s"),
+		*COTFS.GetCookSettingsForMemoryLogText());
+
+	check(IsInGameThread());
+	// Calling RestartWorkers with no arguments calculates NumForegroundWorkers and NumBackgroundWorkers based on the
+	// number of cores reported by FPlatformMisc; this is what we want for the restored-to-single-process worker state.
+	LowLevelTasks::FScheduler::Get().RestartWorkers();
+
+	GShaderCompilingManager->OnMachineResourcesChanged(SavedResources.NumberOfCores, SavedResources.HyperThreadCount);
+
+	UE_LOG(LogCook, Display, TEXT("CookMultiprocess restored number of cores to %d."), SavedResources.NumberOfCores);
+	UE_LOG(LogCook, Display, TEXT("CookMultiprocess restored number of hyperthreads to %d."),
+		SavedResources.HyperThreadCount);
 }
 
 void FCookDirector::TickWorkerConnects(ECookDirectorThread TickThread)
@@ -1581,6 +1687,7 @@ FString FCookDirector::GetWorkerCommandLine(FWorkerId WorkerId, int32 ProfileId)
 	// does handle them
 	FString Token;
 	TArray<FString> Tokens;
+	bool bAssetRegistryCacheWritingDisabled = false;
 	while (FParse::Token(CommandLine, Token, false /* bUseEscape */))
 	{
 		if (Token.IsEmpty())
@@ -1620,6 +1727,13 @@ FString FCookDirector::GetWorkerCommandLine(FWorkerId WorkerId, int32 ProfileId)
 				continue;
 			}
 		}
+		else if (Token == TEXT("-NoAssetRegistryCacheWrite"))
+		{
+			// If cache writing has been disabled, we must also disable reading of the discovery cache on workers.
+			// Otherwise workers could be looking at old discovery results that no longer match what's on disk.
+			Tokens.Add(TEXT("-NoAssetRegistryDiscoveryCache"));
+			bAssetRegistryCacheWritingDisabled = true;
+		}
 		Tokens.Add(MoveTemp(Token));
 	}
 
@@ -1641,6 +1755,18 @@ FString FCookDirector::GetWorkerCommandLine(FWorkerId WorkerId, int32 ProfileId)
 	Tokens.Add(FString::Printf(TEXT("-CookDirectorHost=%s"), *WorkerConnectAuthority));
 	Tokens.Add(TEXT("-unattended"));
 	Tokens.Add(FString::Printf(TEXT("-abslog=%s"), *GetWorkerLogFileName(ProfileId)));
+
+	IAssetRegistry& AssetRegistry = IAssetRegistry::GetChecked();
+	if (AssetRegistry.HasSerializedDiscoveryCache())
+	{
+		UE_CLOG(bAssetRegistryCacheWritingDisabled, LogCook, Warning, TEXT("Invalid configuration: The Cook Director has written an AssetRegistry discovery cache when explicitly told not to via -NoAssetRegistryCacheWrite"));
+		if (!bAssetRegistryCacheWritingDisabled)
+		{
+			// If the director was successful in writing a discovery cache, let workers re-use the director's cache
+			Tokens.Add(TEXT("-AssetRegistryCacheSkipInvalidate"));
+		}
+	}
+
 	if (CoreLimit > 0)
 	{
 		Tokens.Add(FString::Printf(TEXT("-PhysicalCoreLimit=%d"), CoreLimit));
@@ -1923,11 +2049,17 @@ void FCookDirector::FRetractionHandler::TickFromSchedulerThread(bool bAllWorkers
 	int32 BusiestNumAssignments)
 {
 	bool bHadStateChange;
-	int32 NumTransitions = 0;
-	constexpr int32 MaxNumTransitions = static_cast<int32>(ERetractionState::Count);
-	do
+
+	// Enforce a constraint that the loop terminates. Some states require followup states to be executed in
+	// the same frame, so we can only enforce this constraint during certain transitions. We enforce it based
+	// on returning to an earlier state; we currently know that those are never required to execute in the same
+	// frame.
+	int32 NumReturnsToEarlierState = 0;
+	constexpr int32 MaxNumReturnsToEarlierState = 2;
+	for (;;)
 	{
 		bHadStateChange = false;
+		ERetractionState OldState = RetractionState;
 		switch (RetractionState)
 		{
 		case ERetractionState::Idle:
@@ -1960,9 +2092,20 @@ void FCookDirector::FRetractionHandler::TickFromSchedulerThread(bool bAllWorkers
 			checkNoEntry();
 			break;
 		}
-	} while (bHadStateChange
-		&& RetractionState != ERetractionState::Idle
-		&& ++NumTransitions <= MaxNumTransitions);
+
+		if (!bHadStateChange || RetractionState == ERetractionState::Idle)
+		{
+			break;
+		}
+		if (RetractionState < OldState)
+		{
+			++NumReturnsToEarlierState;
+			if (NumReturnsToEarlierState > MaxNumReturnsToEarlierState)
+			{
+				break;
+			}
+		}
+	}
 }
 
 void FCookDirector::FRetractionHandler::SetRetractionState(ERetractionState NewState, bool &bOutHadStateChange)
@@ -2151,6 +2294,8 @@ FCookDirector::FRetractionHandler::ReassignPackages(const FWorkerId& FromWorker,
 	TConstArrayView<FPackageData*> Packages)
 {
 	TArray<TRefCountPtr<FCookWorkerServer>> LocalRemoteWorkers = Director.CopyRemoteWorkers();
+	ECookPhase CookPhase = Director.COTFS.GetCookPhase();
+	TConstArrayView<const ITargetPlatform*> SessionPlatforms = Director.COTFS.PlatformManager->GetSessionPlatforms();
 
 	TArray<FWorkerId> WorkersRequiredByConstraint;
 	TArray<FPackageData*> AssignmentPackages;
@@ -2161,6 +2306,38 @@ FCookDirector::FRetractionHandler::ReassignPackages(const FWorkerId& FromWorker,
 		{
 			continue;
 		}
+
+		// Handle and log diagnostics for an unexpected edge case we have seen: retracted packages already have been
+		// committed. Demote them to idle now rather than reassigning.
+		int32 NumNeedCommitPlatforms = 0;
+		for (const ITargetPlatform* SessionPlatform : SessionPlatforms)
+		{
+			FPackagePlatformData* PlatformData = PackageData->FindPlatformData(SessionPlatform);
+			if (PlatformData && PlatformData->NeedsCommit(SessionPlatform, CookPhase))
+			{
+				++NumNeedCommitPlatforms;
+			}
+		}
+		if (NumNeedCommitPlatforms == 0)
+		{
+			TStringBuilder<256> PlatformDataText;
+			for (const TPair<const ITargetPlatform*, FPackagePlatformData>& PlatformPair : PackageData->GetPlatformDatas())
+			{
+				PlatformDataText.Appendf(TEXT("{ %s: Reachable=%s, Committed=%s }, "),
+					PlatformPair.Key == CookerLoadingPlatformKey ? TEXT("CookerLoadingPlatform") : *PlatformPair.Key->PlatformName(),
+					PlatformPair.Value.IsReachable(CookPhase == ECookPhase::Cook
+						? EReachability::Runtime : EReachability::Build) ? TEXT("true") : TEXT("false"),
+					PlatformPair.Value.IsCommitted() ? TEXT("true") : TEXT("false"));
+			}
+			UE_LOG(LogCook, Warning,
+				TEXT("Package %s was retracted from %s, but already has no platforms needing commit. Demoting the package to idle instead of reassinging. State = %s. CookPhase = %s. WorkerAssignment = %s. [ %s ]"),
+				*PackageData->GetPackageName().ToString(), *Director.GetDisplayName(FromWorker), LexToString(PackageData->GetState()),
+				LexToString(CookPhase), *Director.GetDisplayName(PackageData->GetWorkerAssignment()), *PlatformDataText);
+			PackageData->SetWorkerAssignment(FWorkerId::Invalid());
+			Director.COTFS.DemoteToIdle(*PackageData, ESendFlags::QueueAddAndRemove, ESuppressCookReason::AlreadyCooked);
+			continue;
+		}
+
 		FWorkerId WorkerConstraint = PackageData->GetWorkerAssignmentConstraint();
 		if (WorkerConstraint.IsValid())
 		{
@@ -2284,6 +2461,7 @@ FCookDirector::FRetractionHandler::ReassignPackages(const FWorkerId& FromWorker,
 				PackageData->SendToState(EPackageState::AssignedToWorker, ESendFlags::QueueAddAndRemove, EStateChangeReason::Retraction);
 			}
 			PackageData->SetWorkerAssignment(Assignment);
+			Director.bHasSentActions = true;
 		}
 	}
 	Director.DisplayRemainingPackages();

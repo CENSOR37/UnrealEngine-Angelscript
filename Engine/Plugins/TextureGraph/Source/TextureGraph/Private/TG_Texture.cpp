@@ -6,6 +6,8 @@
 #include "TG_Var.h"
 #include "Model/StaticImageResource.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(TG_Texture)
+
 FArchive& operator<<(FArchive& Ar, FTG_TextureDescriptor& D)
 {
 	int32 Version = Ar.CustomVer(FTG_CustomVersion::GUID);
@@ -53,7 +55,7 @@ FArchive& operator<<(FArchive& Ar, FTG_Texture& T)
 	int32 Version = Ar.CustomVer(FTG_CustomVersion::GUID);
 		
 	if (Ar.IsSaving() ||
-		Ar.IsLoading() && Version >= FTG_CustomVersion::TGTextureAddedTexturePath)
+		(Ar.IsLoading() && Version >= FTG_CustomVersion::TGTextureAddedTexturePath))
 	{
 		Ar << T.TexturePath;
 	}

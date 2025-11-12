@@ -1685,7 +1685,7 @@ void FIoStoreShaderCodeArchive::CreateIoStoreShaderCodeArchiveHeader(const FName
 
 		GroupEntry.UncompressedSize = CurrentGroupSize;
 		OutHeader.ShaderGroupIoHashes.Add(FIoStoreShaderCodeArchive::GetShaderCodeChunkId(GroupHasher.Finalize()));
-
+		
 		Stats_TotalUncompressedMemory += CurrentGroupSize;
 		Stats_MinGroupSize = FMath::Min(Stats_MinGroupSize, CurrentGroupSize);
 		Stats_MaxGroupSize = FMath::Max(Stats_MaxGroupSize, CurrentGroupSize);
@@ -2077,23 +2077,26 @@ bool FIoStoreShaderCodeArchive::PreloadShaderGroup(int32 ShaderGroupIndex, FGrap
 	PreloadEntry.DebugInfo.Append(AppendInfo);
 #endif
 
+	auto KickOffIoRequest = [this, AttachShaderReadRequestFuncPtr, &PreloadEntry, ShaderGroupIndex]()
+		{
+			SetupPreloadEntryForLoading(ShaderGroupIndex, PreloadEntry);
+
+			// only global shaders and retries of asset shaders are going to hit this path, regular asset shaders will be preloaded with the package
+			if (UNLIKELY(AttachShaderReadRequestFuncPtr == nullptr))
+			{
+				FIoBatch IoBatch = IoDispatcher.NewBatch();
+				PreloadEntry.IoRequest = IoBatch.Read(Header.ShaderGroupIoHashes[ShaderGroupIndex], FIoReadOptions(), GetShaderCodeArchivePriority());
+				IoBatch.IssueAndDispatchSubsequents(PreloadEntry.PreloadEvent);
+			}
+			else
+			{
+				PreloadEntry.IoRequest = (*AttachShaderReadRequestFuncPtr)(Header.ShaderGroupIoHashes[ShaderGroupIndex], PreloadEntry.PreloadEvent);
+			}
+		};
+
 	if (PreloadEntry.IoRequest.Status() == FIoStatus::Invalid)
 	{
-		SetupPreloadEntryForLoading(ShaderGroupIndex, PreloadEntry);
-
-		// only global shaders are going to hit this path, all other shaders will be preloaded with the package
-		if (UNLIKELY(AttachShaderReadRequestFuncPtr == nullptr))
-		{
-			FIoBatch IoBatch = IoDispatcher.NewBatch();
-			PreloadEntry.IoRequest = IoBatch.Read(Header.ShaderGroupIoHashes[ShaderGroupIndex], FIoReadOptions(), GetShaderCodeArchivePriority());
-			IoBatch.IssueAndDispatchSubsequents(PreloadEntry.PreloadEvent);
-		}
-		else
-		{
-			PreloadEntry.IoRequest = (*AttachShaderReadRequestFuncPtr)(Header.ShaderGroupIoHashes[ShaderGroupIndex], PreloadEntry.PreloadEvent);
-		}
-
-
+		KickOffIoRequest();
 
 		uint32 ShaderGroupSize = Header.ShaderGroupEntries[ShaderGroupIndex].CompressedSize + sizeof(FShaderGroupPreloadEntry);
 
@@ -2102,6 +2105,15 @@ bool FIoStoreShaderCodeArchive::PreloadShaderGroup(int32 ShaderGroupIndex, FGrap
 		TCsvPersistentCustomStat<float>* CsvStatPreloadedShaderMB = FCsvProfiler::Get()->GetOrCreatePersistentCustomStatFloat(TEXT("PreloadedShaderMB"), CSV_CATEGORY_INDEX(Shaders));
 		CsvStatPreloadedShaderMB->Add((float)ShaderGroupSize / (1024.0f * 1024.0f));
 #endif
+	}
+	else if (PreloadEntry.PreloadEvent.IsValid() && PreloadEntry.PreloadEvent->IsCompleted() && PreloadEntry.IoRequest.GetResult() == nullptr)
+	{
+		// failed request, re-kick in-place, without changing stats
+		PreloadEntry.IoRequest.Cancel();
+		PreloadEntry.IoRequest = FIoRequest();
+		PreloadEntry.PreloadEvent.SafeRelease();
+
+		KickOffIoRequest();
 	}
 
 	if (AttachShaderReadRequestFuncPtr == nullptr && PreloadEntry.PreloadEvent && !PreloadEntry.PreloadEvent->IsComplete())
@@ -2437,6 +2449,22 @@ TRefCountPtr<FRHIShader> FIoStoreShaderCodeArchive::CreateShader(int32 ShaderInd
 		}
 		CSV_CUSTOM_STAT(Shaders, PreloadShaderMiss, 1, ECsvCustomStatOp::Accumulate);
 		CSV_CUSTOM_STAT(Shaders, PreloadShaderWaitTime, WaitDuration * 1000.0f, ECsvCustomStatOp::Accumulate);
+	}
+
+	// we should not have this situation, but if we do, log a little more info about it before dying
+	if (UNLIKELY(PreloadEntryPtr->IoRequest.GetResult() == nullptr))
+	{
+		FString ShaderGroupIoHash;
+		Header.ShaderGroupIoHashes[GroupIndex].ToString(ShaderGroupIoHash);
+		UE_LOG(LogShaderLibrary, Warning, TEXT("IoRequest backing buffer is not there when we need it, about to crash. Library '%s', shader hash '%s' (freq=%d), group IoChunkId '%s', started preloading at frame %d, current frame is %d, preloading %s"),
+			*GetName(),
+			*Header.ShaderHashes[ShaderIndex].ToString(),
+			ShaderEntry.Frequency,
+			*ShaderGroupIoHash,
+			PreloadEntryPtr->FramePreloadStarted,
+			GFrameNumber,
+			PreloadEntryPtr->PreloadEvent.IsValid() ? (PreloadEntryPtr->PreloadEvent->IsComplete() ? TEXT("is complete") : TEXT("is NOT complete!")) : TEXT("event is NOT VALID!")
+		);
 	}
 
 	const uint8* ShaderCode = PreloadEntryPtr->IoRequest.GetResultOrDie().Data();

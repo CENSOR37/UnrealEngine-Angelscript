@@ -2,6 +2,7 @@
 
 #include "MuCOE/Nodes/CustomizableObjectNodeObject.h"
 
+#include "CustomizableObjectNodeStaticString.h"
 #include "MuCO/ICustomizableObjectModule.h"
 #include "MuCO/CustomizableObjectExtension.h"
 #include "MuCO/CustomizableObjectPrivate.h"
@@ -23,6 +24,8 @@
 #include "MuCOE/Nodes/CustomizableObjectNodeMaterialSwitch.h"
 #include "MuCOE/CustomizableObjectMacroLibrary/CustomizableObjectMacroLibrary.h"
 #include "Settings/EditorStyleSettings.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(CustomizableObjectNodeObject)
 
 class UCustomizableObjectNodeRemapPins;
 
@@ -149,7 +152,7 @@ void UCustomizableObjectNodeObject::BackwardsCompatibleFixup(int32 CustomizableO
 			{
 				FString LODName = FString::Printf(TEXT("LOD %d"), NodeComponentLODIndex);
 
-				UEdGraphPin* Pin = Node->CustomCreatePin(EGPD_Input, Schema->PC_Material, FName(*LODName), true);
+				UEdGraphPin* Pin = Node->CustomCreatePin(EGPD_Input, Schema->PC_MeshSection, FName(*LODName), true);
 				NodeComponentMesh->GetLODPins().Add(Pin);
 			}
 						
@@ -535,6 +538,14 @@ void UCustomizableObjectNodeObject::BackwardsCompatibleFixup(int32 CustomizableO
 			}
 		}
 	}
+
+	if (CustomizableObjectCustomVersion == FCustomizableObjectCustomVersion::EnableMutableMacrosNewVersion)
+	{
+		if (!NamePin.Get())
+		{
+			NamePin = CustomCreatePin(EGPD_Input, UEdGraphSchema_CustomizableObject::PC_String, "Name");
+		}
+	}
 }
 
 
@@ -573,6 +584,8 @@ void UCustomizableObjectNodeObject::AllocateDefaultPins(UCustomizableObjectNodeR
 {
 	const UEdGraphSchema_CustomizableObject* Schema = GetDefault<UEdGraphSchema_CustomizableObject>();
 
+	NamePin = CustomCreatePin(EGPD_Input, UEdGraphSchema_CustomizableObject::PC_String, "Name");
+	
 	CustomCreatePin(EGPD_Input, Schema->PC_Component, ComponentsPinName, true);
 	
 	CustomCreatePin(EGPD_Input, Schema->PC_Modifier, ModifiersPinName, true);
@@ -606,44 +619,40 @@ bool UCustomizableObjectNodeObject::IsNodeSupportedInMacros() const
 }
 
 
+bool UCustomizableObjectNodeObject::CanRenamePin(const UEdGraphPin& Pin) const
+{
+	return Pin.PinType.PinCategory == UEdGraphSchema_CustomizableObject::PC_String;
+}
+
+
+FText UCustomizableObjectNodeObject::GetPinEditableName(const UEdGraphPin& Pin) const
+{
+	return FText::FromString(GetObjectName());
+}
+
+
+void UCustomizableObjectNodeObject::SetPinEditableName(const UEdGraphPin& Pin, const FText& InValue)
+{
+	SetObjectName(InValue.ToString());
+}
+
+
 FText UCustomizableObjectNodeObject::GetNodeTitle(ENodeTitleType::Type TitleType) const
 {
-	FFormatNamedArguments Args;
-	Args.Add(TEXT("ObjectName"), FText::FromString(ObjectName));
-
-	if (TitleType == ENodeTitleType::ListView)
+	if (bIsBase)
 	{
-		if (bIsBase)
-		{
-			return LOCTEXT("Base_Object", "Base Object");
-		}
-		else
-		{
-			return LOCTEXT("Base_Object_Deprecated", "Base Object (Deprecated)");
-		}
-	}
-	else if (TitleType == ENodeTitleType::EditableTitle)
-	{
-		return FText::Format(LOCTEXT("Base_Object_Edit", "{ObjectName}"), Args);
+		return LOCTEXT("Base_Object", "Base Object");
 	}
 	else
 	{
-		if (bIsBase)
-		{
-			return FText::Format(LOCTEXT("Base_Object_Title", "{ObjectName}\nBase Object"), Args);
-		}
-		else
-		{
-			return FText::Format(LOCTEXT("Child_Object_Title_Deprecated", "{ObjectName}\nChild Object (Deprecated)"), Args);
-		}
+		return LOCTEXT("Base_Object_Deprecated", "Base Object (Deprecated)");
 	}
 }
 
 
 FLinearColor UCustomizableObjectNodeObject::GetNodeTitleColor() const
 {
-	const UEdGraphSchema_CustomizableObject* Schema = GetDefault<UEdGraphSchema_CustomizableObject>();
-	return Schema->GetPinTypeColor(Schema->PC_Object);
+	return UEdGraphSchema_CustomizableObject::GetPinTypeColor(UEdGraphSchema_CustomizableObject::PC_Object);
 }
 
 
@@ -723,17 +732,30 @@ bool UCustomizableObjectNodeObject::IsSingleOutputNode() const
 }
 
 
-void UCustomizableObjectNodeObject::OnRenameNode(const FString& NewName)
+void UCustomizableObjectNodeObject::PinConnectionListChanged(UEdGraphPin* Pin)
 {
-	if (!NewName.IsEmpty())
+	if (Pin == NamePin.Get())
 	{
-		ObjectName = NewName;
+		GetGraph()->NotifyGraphChanged();
 	}
 }
 
 
-FString UCustomizableObjectNodeObject::GetObjectName(TArray<const UCustomizableObjectNodeMacroInstance*>* MacroContext ) const
+FString UCustomizableObjectNodeObject::GetObjectName(TArray<const UCustomizableObjectNodeMacroInstance*>* MacroContext) const
 {
+	if (const UEdGraphPin* Pin = NamePin.Get())
+	{
+		if (const UEdGraphPin* LinkedPin = FollowInputPin(*Pin))
+		{
+			const UEdGraphPin* StringPin = GraphTraversal::FindIOPinSourceThroughMacroContext(*LinkedPin, MacroContext);
+
+			if (const UCustomizableObjectNodeStaticString* StringNode = StringPin ? Cast<UCustomizableObjectNodeStaticString>(StringPin->GetOwningNode()) : nullptr)
+			{
+				return StringNode->Value;
+			}
+		}
+	}
+
 	return ObjectName;
 }
 

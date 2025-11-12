@@ -28,17 +28,6 @@
 #include "Render/Viewport/LightCard/DisplayClusterViewportLightCardManager.h"
 #include "Render/Viewport/RenderFrame/DisplayClusterRenderFrameSettings.h"
 
-
-////////////////////////////////////////////////////////////////////////////////
-int32 GDisplayClusterEnableAlphaChannelRendering = 0;
-static FAutoConsoleVariableRef CVarDisplayClusterEnableAlphaChannelRendering(
-	TEXT("DC.EnableAlphaChannelRendering"),
-	GDisplayClusterEnableAlphaChannelRendering,
-	TEXT("Enable alpha channel rendering to backbuffer (0 == disabled, 1 == enabled)"),
-	ECVF_RenderThreadSafe
-);
-
-
 ///////////////////////////////////////////////////////////////////
 // FDisplayClusterViewportConfiguration_ICVFX
 ///////////////////////////////////////////////////////////////////
@@ -85,9 +74,8 @@ void FDisplayClusterViewportConfiguration_ICVFX::Update()
 	const FDisplayClusterConfigurationICVFX_StageSettings* StageSettings = Configuration.GetStageSettings();
 	FDisplayClusterViewportManager* ViewportManager = Configuration.GetViewportManagerImpl();
 
-	// Disable ICVFX if cluster node rendering is not used
-	const FString& ClusterNodeId = RenderFrameSettings.ClusterNodeId;
-	if (!(ViewportManager && StageSettings && !ClusterNodeId.IsEmpty()))
+	// ICVFX is node-based; requires a defined cluster node to create viewports
+	if (Configuration.GetClusterNodeId().IsEmpty() || !ViewportManager || !StageSettings)
 	{
 		// The nDisplay viewport should now always have the name of the cluster node.
 		// When rendering MRQ viewports, the list of viewports is used without cluster node names.
@@ -104,10 +92,7 @@ void FDisplayClusterViewportConfiguration_ICVFX::Update()
 		// We need to be able to render inner views (ICVFX camera view) without any outers. Current pipeline has
 		// a bunch of optimizations that block inner rendering if no outers available. To avoid the limitation
 		// we force inner data initialization if no outers found.
-		static const bool bIsRenderingOffscreen = FParse::Param(FCommandLine::Get(), TEXT("RenderOffscreen"));
-
-		// Cherry-pick ICVFX cameras initialization from IF-block above
-		if (bIsRenderingOffscreen)
+		if(Configuration.IsClusterNodeRenderingOffscreen())
 		{
 			GetAndUpdateStageCameras();
 		}
@@ -189,26 +174,12 @@ void FDisplayClusterViewportConfiguration_ICVFX::Update()
 
 void FDisplayClusterViewportConfiguration_ICVFX::PostUpdate()
 {
-	if(FDisplayClusterViewportManager* ViewportManager = Configuration.GetViewportManagerImpl())
-	{
 		// Update visibility for icvfx viewports and cameras
 		ImplUpdateVisibility();
 
-		// Support alpha channel rendering for WarpBlend
-		if (GDisplayClusterEnableAlphaChannelRendering != 0)
-		{
-			for (const TSharedPtr<FDisplayClusterViewport, ESPMode::ThreadSafe>& ViewportIt : ViewportManager->ImplGetCurrentRenderFrameViewports())
-			{
-				if (ViewportIt.IsValid())
-				{
-					// Gain direct access to internal settings of the viewport:
-					FDisplayClusterViewport_RenderSettings& InOutRenderSettings = ViewportIt->GetRenderSettingsImpl();
-
-					InOutRenderSettings.bWarpBlendRenderAlphaChannel = true;
-				}
-			}
-		}
-	}
+	// Note: Alpha-output configuration for rendering (unrelated to ICVFX)
+	//       has been moved to FDisplayClusterRenderFrameSettings::bEnableAlphaOutput.
+	// see FDisplayClusterViewportConfigurationHelpers::UpdateBaseViewportSetting().
 }
 
 void FDisplayClusterViewportConfiguration_ICVFX::ImplUpdateVisibility()
@@ -334,22 +305,18 @@ void FDisplayClusterViewportConfiguration_ICVFX::GetAndUpdateStageCameras(const 
 			}
 		}
 
-		const bool bIsRunningCluster = GDisplayCluster->GetOperationMode() == EDisplayClusterOperationMode::Cluster;
-		const FString ClusterNodeId  = GDisplayCluster->GetPrivateClusterMgr()->GetNodeId();
-
 		// Create camera resources and initialize target ICVFX viewports
 		for (FDisplayClusterViewportConfiguration_ICVFXCamera& CameraIt : StageCameras)
 		{
-			const FDisplayClusterConfigurationMediaICVFX& MediaSettings = CameraIt.GetCameraSettings().RenderSettings.Media;
-
-			const bool bCameraHasMedia = MediaSettings.bEnable && (
-				MediaSettings.HasAnyMediaInputAssigned(ClusterNodeId, MediaSettings.SplitType) ||
-				MediaSettings.HasAnyMediaOutputAssigned(ClusterNodeId, MediaSettings.SplitType));
-
-			if (InTargetViewports == nullptr || !CameraIt.TargetViewports.IsEmpty() || (bIsRunningCluster && bCameraHasMedia))
+			// Ignore cameras that are invisible and have no media assigned.
+			// ("Invisible" = not used on any target (outer) viewport.)
+			if (CameraIt.TargetViewports.IsEmpty() && !CameraIt.HasAnyMediaBindings())
 			{
-				CameraIt.Update();
+				continue;
 			}
+
+			// Update ICVFX camera viewports.
+			CameraIt.Update();
 		}
 	}
 }

@@ -1,10 +1,10 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
-#include "Message.h"
 #include "Trace/Config.h"
 
 #if TRACE_PRIVATE_MINIMAL_ENABLED
 
+#include "Message.h"
 #include "Platform.h"
 #include "Trace/Detail/Atomic.h"
 #include "Trace/Detail/Channel.h"
@@ -13,6 +13,7 @@
 #include "Trace/Trace.inl"
 #include "WriteBufferRedirect.h"
 
+#include <chrono>
 #include <limits.h>
 #include <stdlib.h>
 
@@ -78,6 +79,7 @@ UE_TRACE_MINIMAL_EVENT_BEGIN($Trace, NewTrace, Important | NoSync)
 	UE_TRACE_MINIMAL_EVENT_FIELD(uint64, CycleFrequency)
 	UE_TRACE_MINIMAL_EVENT_FIELD(uint16, Endian)
 	UE_TRACE_MINIMAL_EVENT_FIELD(uint8, PointerSize)
+	UE_TRACE_MINIMAL_EVENT_FIELD(double, StartDateTime)
 UE_TRACE_MINIMAL_EVENT_END()
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -354,7 +356,7 @@ static bool Writer_FlushSendBuffer() { return true; }
 static void Writer_SendDataImplNoInstr(const void* Data, uint32 Size)
 {
 #if TRACE_PRIVATE_STATISTICS
-	GTraceStatistics.BytesSent += Size;
+	FPlatformAtomics::AtomicStore_Relaxed((int64*)&GTraceStatistics.BytesSent, FPlatformAtomics::AtomicRead_Relaxed((int64*)&GTraceStatistics.BytesSent) + Size);
 #endif
 
 #if TRACE_PRIVATE_BUFFER_SEND
@@ -421,9 +423,47 @@ void Writer_SendDataNoInstr(uint32 ThreadId, uint8* __restrict Data, uint32 Size
 		return;
 	}
 
+	constexpr uint32 MaxEncodedBuffer = UE_TRACE_BLOCK_SIZE;
+	constexpr uint32 EncodingOverhead = 64;
+
 	// Smaller buffers usually aren't redundant enough to benefit from being
 	// compressed. They often end up being larger.
-	if (Size <= 384)
+	if (Size > 384 && Size <= MaxEncodedBuffer)
+	{
+		// Buffer size is expressed as "A + B" where A is a maximum expected
+		// input size (i.e. at least GPoolBlockSize) and B is LZ4 overhead as
+		// per LZ4_COMPRESSBOUND.
+		TTidPacketEncoded<MaxEncodedBuffer + EncodingOverhead> Packet;
+
+		Packet.DecodedSize = uint16(Size);
+		Packet.PacketSize = uint16(EncodeNoInstr(Data, Packet.DecodedSize, Packet.Data, sizeof(Packet.Data)));
+
+		if (Packet.PacketSize > 0 &&
+			Packet.PacketSize < (Packet.DecodedSize + EncodingOverhead))
+		{
+			Packet.ThreadId = FTidPacketBase::EncodedMarker;
+			Packet.ThreadId |= uint16(ThreadId & FTidPacketBase::ThreadIdMask);
+#if UE_TRACE_PACKET_VERIFICATION
+			Packet.ThreadId |= FTidPacketBase::Verification;
+#endif
+			Packet.PacketSize += sizeof(FTidPacketEncoded);
+
+			Writer_SendDataImplNoInstr(&Packet, Packet.PacketSize);
+
+#if UE_TRACE_PACKET_VERIFICATION
+			const uint64 Serial = GPacketSerial++;
+			Writer_SendDataImplNoInstr(&Serial, sizeof(uint64));
+#endif
+			return;
+		}
+		else
+		{
+			//PLATFORM_BREAK();
+			// Intentional fall through to write uncompressed data...
+		}
+	}
+
+	// Write uncompressed data.
 	{
 		Data -= sizeof(FTidPacket);
 		Size += sizeof(FTidPacket);
@@ -440,29 +480,7 @@ void Writer_SendDataNoInstr(uint32 ThreadId, uint8* __restrict Data, uint32 Size
 		const uint64 Serial = GPacketSerial++;
 		Writer_SendDataImplNoInstr(&Serial, sizeof(uint64));
 #endif
-		return;
 	}
-
-	// Buffer size is expressed as "A + B" where A is a maximum expected
-	// input size (i.e. at least GPoolBlockSize) and B is LZ4 overhead as
-	// per LZ4_COMPRESSBOUND.
-	TTidPacketEncoded<8192 + 64> Packet;
-
-	Packet.ThreadId = FTidPacketBase::EncodedMarker;
-	Packet.ThreadId |= uint16(ThreadId & FTidPacketBase::ThreadIdMask);
-#if UE_TRACE_PACKET_VERIFICATION
-	Packet.ThreadId |= FTidPacketBase::Verification;
-#endif
-	Packet.DecodedSize = uint16(Size);
-	Packet.PacketSize = uint16(EncodeNoInstr(Data, Packet.DecodedSize, Packet.Data, sizeof(Packet.Data)));
-	Packet.PacketSize += sizeof(FTidPacketEncoded);
-
-	Writer_SendDataImplNoInstr(&Packet, Packet.PacketSize);
-
-#if UE_TRACE_PACKET_VERIFICATION
-	const uint64 Serial = GPacketSerial++;
-	Writer_SendDataImplNoInstr(&Serial, sizeof(uint64));
-#endif
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -475,10 +493,50 @@ void Writer_SendData(uint32 ThreadId, uint8* __restrict Data, uint32 Size)
 
 	FProfilerScope _(__func__);
 
+	constexpr uint32 MaxEncodedBuffer = UE_TRACE_BLOCK_SIZE;
+	constexpr uint32 EncodingOverhead = 64;
+
 	// Smaller buffers usually aren't redundant enough to benefit from being
-	// compressed. They often end up being larger.
-	if (Size <= 384)
+	// compressed. They often end up being larger. Also if the buffer is too
+	// large for the fixed buffer, try sending it uncompressed.
+	if (Size > 384 && Size <= MaxEncodedBuffer)
 	{
+		// Buffer size is expressed as "A + B" where A is a maximum expected
+		// input size (i.e. at least GPoolBlockSize) and B is LZ4 overhead as
+		// per LZ4_COMPRESSBOUND.
+		TTidPacketEncoded<MaxEncodedBuffer + EncodingOverhead> Packet;
+
+		Packet.DecodedSize = uint16(Size);
+		Packet.PacketSize = uint16(Encode(Data, Packet.DecodedSize, Packet.Data, sizeof(Packet.Data)));
+
+		if (Packet.PacketSize > 0 &&
+			Packet.PacketSize < (Packet.DecodedSize + EncodingOverhead))
+		{
+			Packet.ThreadId = uint16(ThreadId & FTidPacketBase::ThreadIdMask);
+			Packet.ThreadId |= FTidPacketBase::EncodedMarker;
+#if UE_TRACE_PACKET_VERIFICATION
+			Packet.ThreadId |= FTidPacketBase::Verification;
+#endif
+			Packet.PacketSize += sizeof(FTidPacketEncoded);
+
+			Writer_SendDataImpl(&Packet, Packet.PacketSize);
+#if UE_TRACE_PACKET_VERIFICATION
+			const uint64 Serial = GPacketSerial++;
+			Writer_SendDataImpl(&Serial, sizeof(uint64));
+#endif
+			return;
+		}
+		else
+		{
+			//PLATFORM_BREAK();
+			// Intentional fall through to write uncompressed data...
+		}
+	}
+
+	// Write uncompressed data.
+	{
+		// When setting up the buffer we have left space for
+		// a uncompressed packet header ahead of the data.
 		Data -= sizeof(FTidPacket);
 		Size += sizeof(FTidPacket);
 		auto* Packet = (FTidPacket*)Data;
@@ -494,31 +552,8 @@ void Writer_SendData(uint32 ThreadId, uint8* __restrict Data, uint32 Size)
 		const uint64 Serial = GPacketSerial++;
 		Writer_SendDataImpl(&Serial, sizeof(uint64));
 #endif
-		return;
 	}
-
-	// Buffer size is expressed as "A + B" where A is a maximum expected
-	// input size (i.e. at least GPoolBlockSize) and B is LZ4 overhead as
-	// per LZ4_COMPRESSBOUND.
-	TTidPacketEncoded<UE_TRACE_BLOCK_SIZE + 64> Packet;
-
-	Packet.ThreadId = FTidPacketBase::EncodedMarker;
-	Packet.ThreadId |= uint16(ThreadId & FTidPacketBase::ThreadIdMask);
-#if UE_TRACE_PACKET_VERIFICATION
-	Packet.ThreadId |= FTidPacketBase::Verification;
-#endif
-	Packet.DecodedSize = uint16(Size);
-	Packet.PacketSize = uint16(Encode(Data, Packet.DecodedSize, Packet.Data, sizeof(Packet.Data)));
-	Packet.PacketSize += sizeof(FTidPacketEncoded);
-
-	Writer_SendDataImpl(&Packet, Packet.PacketSize);
-
-#if UE_TRACE_PACKET_VERIFICATION
-	const uint64 Serial = GPacketSerial++;
-	Writer_SendDataImpl(&Serial, sizeof(uint64));
-#endif
 }
-
 ////////////////////////////////////////////////////////////////////////////////
 static void Writer_DescribeEvents(FEventNode::FIter Iter)
 {
@@ -542,7 +577,7 @@ static void Writer_DescribeEvents(FEventNode::FIter Iter)
 			{
 				// Trace events were emitted during Writer_SendDataNoInstr() call.
 				// These events will be lost!
-				PLATFORM_BREAK();
+				//PLATFORM_BREAK();
 				UE_TRACE_MESSAGE(WriterError, "Events emitted while describing events; trace will be corrupt!");
 			}
 			TraceData.Reset();
@@ -556,7 +591,7 @@ static void Writer_DescribeEvents(FEventNode::FIter Iter)
 		{
 			// Trace events were emitted during Writer_SendDataNoInstr() call.
 			// These events will be lost!
-			PLATFORM_BREAK();
+			// PLATFORM_BREAK();
 			UE_TRACE_MESSAGE(WriterError, "Events emitted while describing events; trace will be corrupt!");
 		}
 	}
@@ -851,14 +886,24 @@ static void Writer_WorkerThread()
 {
 	ThreadRegister(TEXT("Trace"), 0, INT_MAX);
 
+	// Don't set GBlockPoolMaxSize until the spawning thread is fully done
+	while (!AtomicCompareExchangeAcquire(&GUpdateInProgress, 1u, 0u)) {}
+
 	// Enable the pool limit when the worker thread is running
 	Writer_SetBlockPoolLimit(GBlockPoolMaxSize);
 
+	AtomicExchangeRelease(&GUpdateInProgress, 0u);
+
+	const double TicksToMS = 1000.0 / (double)TimeGetFrequency();
+
 	while (!AtomicLoadRelaxed(&GWorkerThreadQuit))
 	{
+		uint64 StartTime = TimeGetTimestamp();
 		Writer_WorkerUpdate();
+		uint64 EndTime = TimeGetTimestamp();
+		uint32 DurationMS = uint32(double(EndTime - StartTime) * TicksToMS);
 
-		ThreadSleep(GSleepTimeInMS);
+		ThreadSleep(DurationMS < GSleepTimeInMS ? GSleepTimeInMS - DurationMS : 0);
 	}
 
 	// Reset the limit as no one will pick up data
@@ -904,8 +949,11 @@ static void Writer_InternalInitializeImpl()
 		return;
 	}
 
+	double StartDateTime = std::chrono::duration_cast<std::chrono::duration<double>>
+	(std::chrono::system_clock::now().time_since_epoch()).count();
+	
 	GStartCycle = TimeGetTimestamp();
-
+	
 	Writer_InitializeSharedBuffers();
 	Writer_InitializePool();
 	Writer_InitializeControl();
@@ -916,7 +964,8 @@ static void Writer_InternalInitializeImpl()
 		<< NewTrace.StartCycle(GStartCycle)
 		<< NewTrace.CycleFrequency(TimeGetFrequency())
 		<< NewTrace.Endian(uint16(0x524d))
-		<< NewTrace.PointerSize(uint8(sizeof(void*)));
+		<< NewTrace.PointerSize(uint8(sizeof(void*)))
+		<< NewTrace.StartDateTime(StartDateTime);
 }
 
 ////////////////////////////////////////////////////////////////////////////////

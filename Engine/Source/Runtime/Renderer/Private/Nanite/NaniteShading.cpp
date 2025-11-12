@@ -67,6 +67,15 @@ static FAutoConsoleVariableRef CVarNaniteFastTileClearSubTiles(
 	ECVF_RenderThreadSafe
 );
 
+static int32 GNaniteFastTileClearDynResOpt = 0;
+static FAutoConsoleVariableRef CVarNaniteFastTileClearDynResOpt(
+	TEXT("r.Nanite.FastTileClear.DynResOpt"),
+	GNaniteFastTileClearDynResOpt,
+	TEXT("Skip clearing anything outside the dynres viewport (Experimental)."),	
+	ECVF_RenderThreadSafe
+);
+
+
 static int32 GNaniteFastTileVis = INDEX_NONE;
 static FAutoConsoleVariableRef CVarNaniteFastTileVis(
 	TEXT("r.Nanite.FastTileVis"),
@@ -188,9 +197,7 @@ static uint32 GetShadingRateTileSizeBits()
 {
 	uint32 TileSizeBits = 0;
 
-	// Temporarily disable this on Intel until the shader is fixed to
-	// correctly handle a wave size of 16.
-	if (GNaniteSoftwareVRS != 0 && !IsRHIDeviceIntel() && GVRSImageManager.IsVRSEnabledForFrame() /* HW or SW VRS enabled? */)
+	if (GNaniteSoftwareVRS != 0 && GVRSImageManager.IsVRSEnabledForFrame() /* HW or SW VRS enabled? */)
 	{
 		bool bUseSoftwareImage = GVRSImageManager.IsSoftwareVRSEnabledForFrame();
 		if (!bUseSoftwareImage)
@@ -341,12 +348,13 @@ class FShadingBinBuildCS : public FNaniteGlobalShader
 		SHADER_PARAMETER(uint32, DummyZero)
 		SHADER_PARAMETER_RDG_TEXTURE(Texture2D<uint>, ShadingRateImage)
 		SHADER_PARAMETER_RDG_TEXTURE(Texture2D<uint>, ShadingMask)
+		SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<FNaniteShadingBinScatterRanges>, ShadingBinScatterRanges)
 		SHADER_PARAMETER_SAMPLER(SamplerState, ShadingMaskSampler)
 		SHADER_PARAMETER_RDG_TEXTURE_UAV_ARRAY(RWTextureMetadata, OutCMaskBuffer, [MaxSimultaneousRenderTargets])
 		SHADER_PARAMETER_RDG_BUFFER_UAV(RWStructuredBuffer<FNaniteShadingBinStats>, OutShadingBinStats)
 		SHADER_PARAMETER_RDG_BUFFER_UAV(RWByteAddressBuffer, OutShadingBinData)
 		SHADER_PARAMETER_RDG_BUFFER_UAV(RWByteAddressBuffer, OutShadingBinArgs)
-		SHADER_PARAMETER_RDG_BUFFER_UAV(RWStructuredBuffer<FNaniteShadingBinScatterMeta>, OutShadingBinScatterMeta)
+		SHADER_PARAMETER_RDG_BUFFER_UAV(RWStructuredBuffer<FNaniteShadingBinScatterCounters>, OutShadingBinScatterCounters)
 	END_SHADER_PARAMETER_STRUCT()
 
 private:
@@ -381,7 +389,8 @@ class FShadingBinReserveCS : public FNaniteGlobalShader
 		SHADER_PARAMETER_RDG_BUFFER_UAV(RWByteAddressBuffer, OutShadingBinData)
 		SHADER_PARAMETER_RDG_BUFFER_UAV(RWStructuredBuffer<uint>, OutShadingBinAllocator)
 		SHADER_PARAMETER_RDG_BUFFER_UAV(RWByteAddressBuffer, OutShadingBinArgs)
-		SHADER_PARAMETER_RDG_BUFFER_UAV(RWStructuredBuffer<FNaniteShadingBinScatterMeta>, OutShadingBinScatterMeta)
+		SHADER_PARAMETER_RDG_BUFFER_UAV(RWStructuredBuffer<FNaniteShadingBinScatterCounters>, OutShadingBinScatterCounters)
+		SHADER_PARAMETER_RDG_BUFFER_UAV(RWStructuredBuffer<FNaniteShadingBinScatterRanges>, OutShadingBinScatterRanges)
 	END_SHADER_PARAMETER_STRUCT()
 };
 IMPLEMENT_GLOBAL_SHADER(FShadingBinReserveCS, "/Engine/Private/Nanite/NaniteShadeBinning.usf", "ShadingBinReserveCS", SF_Compute);
@@ -405,6 +414,7 @@ class FShadingBinValidateCS : public FNaniteGlobalShader
 	BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
 		SHADER_PARAMETER(uint32, ShadingBinCount)
 		SHADER_PARAMETER_RDG_BUFFER_UAV(RWByteAddressBuffer, OutShadingBinData)
+		SHADER_PARAMETER_RDG_BUFFER_UAV(RWStructuredBuffer<FNaniteShadingBinScatterCounters>, OutShadingBinScatterCounters)
 	END_SHADER_PARAMETER_STRUCT()
 };
 IMPLEMENT_GLOBAL_SHADER(FShadingBinValidateCS, "/Engine/Private/Nanite/NaniteShadeBinning.usf", "ShadingBinValidateCS", SF_Compute);
@@ -422,6 +432,49 @@ BEGIN_SHADER_PARAMETER_STRUCT(FNaniteShadingPassParameters, )
 	SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FLumenCardPassUniformParameters, CardPass)
 	SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FComputeShadingOutputs, ComputeShadingOutputs)
 END_SHADER_PARAMETER_STRUCT()
+
+class FClearCMaskRectCS : public FNaniteGlobalShader
+{
+	DECLARE_GLOBAL_SHADER(FClearCMaskRectCS);
+
+	class FNumExports : SHADER_PERMUTATION_RANGE_INT("NUM_EXPORTS", 1, MaxSimultaneousRenderTargets);
+	using FPermutationDomain = TShaderPermutationDomain<FNumExports>;
+
+	FClearCMaskRectCS() = default;
+	FClearCMaskRectCS(const ShaderMetaType::CompiledShaderInitializerType & Initializer)
+	: FNaniteGlobalShader(Initializer)
+	{
+		PlatformDataParam.Bind(Initializer.ParameterMap, TEXT("PlatformData"), SPF_Mandatory);
+		BindForLegacyShaderParameters<FParameters>(this, Initializer.PermutationId, Initializer.ParameterMap);
+	}
+
+	void SetParameters(FRHIBatchedShaderParameters & BatchedParameters, const void* PlatformDataPtr, uint32 PlatformDataSize)
+	{
+		BatchedParameters.SetShaderParameter(PlatformDataParam.GetBufferIndex(), PlatformDataParam.GetBaseIndex(), PlatformDataSize, PlatformDataPtr);
+	}
+
+	static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters)
+	{
+		return DoesPlatformSupportNanite(Parameters.Platform) && RHISupportsRenderTargetWriteMask(Parameters.Platform);
+	}
+
+	static void ModifyCompilationEnvironment(const FGlobalShaderPermutationParameters& Parameters, FShaderCompilerEnvironment& OutEnvironment)
+	{
+		FNaniteGlobalShader::ModifyCompilationEnvironment(Parameters, OutEnvironment);
+		OutEnvironment.SetDefine(TEXT("SHADING_BIN_PASS"), NANITE_SHADING_BIN_CMASK_CLEAR);
+		OutEnvironment.SetDefine(TEXT("OPTIMIZE_WRITE_MASK"), 1);
+	}
+
+	BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
+		SHADER_PARAMETER(FIntPoint, ClearTileRectMin)
+		SHADER_PARAMETER(FIntPoint, ClearTileRectSize)
+		SHADER_PARAMETER_RDG_TEXTURE_UAV_ARRAY(RWTextureMetadata, OutCMaskBuffer, [MaxSimultaneousRenderTargets])
+	END_SHADER_PARAMETER_STRUCT()
+private:
+	LAYOUT_FIELD(FShaderParameter, PlatformDataParam);
+	LAYOUT_FIELD(FShaderParameter, SubTileMatchParam);
+};
+IMPLEMENT_GLOBAL_SHADER(FClearCMaskRectCS, "/Engine/Private/Nanite/NaniteShadeBinning.usf", "ClearCMaskRectCS", SF_Compute);
 
 namespace Nanite
 {
@@ -556,7 +609,7 @@ void BuildShadingCommands(FRDGBuilder& GraphBuilder, FScene& Scene, ENaniteMeshP
 	}
 }
 
-uint32 PackMaterialBitFlags(const FMaterial& Material, uint32 BoundTargetMask, bool bNoDerivativeOps)
+uint32 PackMaterialBitFlags(const FMaterial& Material, uint32 BoundTargetMask, bool bNoDerivativeOps, bool bVoxel)
 {
 	const bool bMaterialHasProgrammableVertexUVs = Material.HasVertexInterpolator() || Material.GetNumCustomizedUVs() > 0;
 
@@ -568,9 +621,11 @@ uint32 PackMaterialBitFlags(const FMaterial& Material, uint32 BoundTargetMask, b
 	Flags.bDisplacement = UseNaniteTessellation() && Material.MaterialUsesDisplacement_RenderThread();
 	Flags.bNoDerivativeOps = bNoDerivativeOps;
 	Flags.bTwoSided = Material.IsTwoSided();
+	Flags.bVoxel = bVoxel;
 
 	const bool bPixelProgrammable = IsNaniteMaterialPixelProgrammable(Flags);
 	Flags.bVertexUVs = bMaterialHasProgrammableVertexUVs && bPixelProgrammable;
+	Flags.bFirstPersonLerp = Material.HasFirstPersonOutput();
 
 	const uint32 PackedFlags = PackNaniteMaterialBitFlags(Flags);
 	return ((BoundTargetMask & 0xFFu) << 24u) | (PackedFlags & 0x00FFFFFFu);
@@ -580,6 +635,7 @@ bool LoadBasePassPipeline(
 	const FScene& Scene,
 	FSceneProxyBase* SceneProxy,
 	FSceneProxyBase::FMaterialSection& Section,
+	bool bVoxel,
 	FNaniteShadingPipeline& ShadingPipeline
 )
 {
@@ -627,8 +683,10 @@ bool LoadBasePassPipeline(
 	auto LoadShadingMaterial = [&](const FMaterialRenderProxy* MaterialProxyPtr)
 	{
 		const FMaterial& ShadingMaterial = MaterialProxy->GetIncompleteMaterialWithFallback(FeatureLevel);
-		check(Nanite::IsSupportedMaterialDomain(ShadingMaterial.GetMaterialDomain()));
-		check(Nanite::IsSupportedBlendMode(ShadingMaterial));
+		checkf(Nanite::IsSupportedMaterialDomain(ShadingMaterial.GetMaterialDomain()), TEXT("Material '%s' uses unsupported material domain '%s'."),
+				*ShadingMaterial.GetFriendlyName(), *MaterialDomainString(ShadingMaterial.GetMaterialDomain()));
+		checkf(Nanite::IsSupportedBlendMode(ShadingMaterial), TEXT("Material '%s' uses unsupported blend mode '%s'."),
+				*ShadingMaterial.GetFriendlyName(), *GetBlendModeString(ShadingMaterial.GetBlendMode()));
 
 		const FMaterialShadingModelField ShadingModels = ShadingMaterial.GetShadingModels();
 		bRenderSkylight = Scene.ShouldRenderSkylightInBasePass(IsTranslucentBlendMode(ShadingMaterial.GetBlendMode())) && ShadingModels != MSM_Unlit;
@@ -644,6 +702,7 @@ bool LoadBasePassPipeline(
 				FUniformLightMapPolicy(LightMapPolicyType),
 				FeatureLevel,
 				bRenderSkylight,
+				bVoxel,
 				Scene.RequiresDebugMaterials(),
 				bUseWorkGraphShaders ? SF_WorkGraphComputeNode : SF_Compute,
 				&BasePassShader
@@ -669,7 +728,8 @@ bool LoadBasePassPipeline(
 		ShadingPipeline.bIsTwoSided			= !!Section.MaterialRelevance.bTwoSided;
 		ShadingPipeline.bIsMasked			= !!Section.MaterialRelevance.bMasked;
 		ShadingPipeline.bNoDerivativeOps	= HasNoDerivativeOps(ShadingPipeline.ComputeShader);
-		ShadingPipeline.MaterialBitFlags	= PackMaterialBitFlags(*ShadingPipeline.Material, ShadingPipeline.BoundTargetMask, ShadingPipeline.bNoDerivativeOps);
+		ShadingPipeline.bVoxel				= bVoxel;
+		ShadingPipeline.MaterialBitFlags	= PackMaterialBitFlags(*ShadingPipeline.Material, ShadingPipeline.BoundTargetMask, ShadingPipeline.bNoDerivativeOps, bVoxel);
 
 		ShadingPipeline.BasePassData = MakePimpl<FNaniteBasePassData, EPimplPtrMode::DeepCopy>();
 		ShadingPipeline.BasePassData->TypedShader = BasePassShader;
@@ -753,7 +813,8 @@ inline void RecordShadingCommand(
 )
 {
 #if WANTS_DRAW_MESH_EVENTS
-	SCOPED_CONDITIONAL_DRAW_EVENTF(RHICmdList, SWShading, !!ShadingConfig.bShowDrawEvents, TEXT("%s"), GetShadingMaterialName(ShadingCommand.Pipeline->MaterialProxy));
+	SCOPED_CONDITIONAL_DRAW_EVENTF(RHICmdList, SWShading, !!ShadingConfig.bShowDrawEvents && !ShadingCommand.Pipeline->bVoxel, TEXT("%s"),			GetShadingMaterialName(ShadingCommand.Pipeline->MaterialProxy));
+	SCOPED_CONDITIONAL_DRAW_EVENTF(RHICmdList, SWShading, !!ShadingConfig.bShowDrawEvents &&  ShadingCommand.Pipeline->bVoxel, TEXT("%s (Voxels)"),	GetShadingMaterialName(ShadingCommand.Pipeline->MaterialProxy));
 #endif
 
 	const uint32 IndirectOffset = (ShadingCommand.ShadingBin * IndirectArgStride);
@@ -973,12 +1034,14 @@ FNaniteShadingPassParameters CreateNaniteShadingPassParams(
 	FRDGTextureRef DbgBuffer64,
 	FRDGTextureRef DbgBuffer32,
 	FRDGBufferRef VisibleClustersSWHW,
+	FRDGBufferRef AssemblyTransforms,
 	FRDGBufferRef MultiViewIndices,
 	FRDGBufferRef MultiViewRectScaleOffsets,
 	FRDGBufferRef ViewsBuffer,
 	const FRenderTargetBindingSlots& BasePassRenderTargets,
 	const uint32 BoundTargetMask,
-	const FShadeBinning& ShadeBinning
+	const FShadeBinning& ShadeBinning,
+	const bool SubstrateAdaptativeGbufferEnabled
 )
 {
 	FNaniteShadingPassParameters Result;
@@ -1007,7 +1070,8 @@ FNaniteShadingPassParameters CreateNaniteShadingPassParams(
 		UniformParameters->ClusterPageData = Nanite::GStreamingManager.GetClusterPageDataSRV(GraphBuilder);
 		UniformParameters->HierarchyBuffer = Nanite::GStreamingManager.GetHierarchySRV(GraphBuilder);
 		UniformParameters->VisibleClustersSWHW = GraphBuilder.CreateSRV(VisibleClustersSWHW);
-
+		UniformParameters->AssemblyTransforms = GraphBuilder.CreateSRV(AssemblyTransforms);
+		
 		UniformParameters->VisBuffer64 = VisBuffer64;
 		UniformParameters->DbgBuffer64 = DbgBuffer64;
 		UniformParameters->DbgBuffer32 = DbgBuffer32;
@@ -1051,7 +1115,7 @@ FNaniteShadingPassParameters CreateNaniteShadingPassParams(
 		return DummyUAV;
 	};
 
-	if (Substrate::IsSubstrateEnabled())
+	if (SubstrateAdaptativeGbufferEnabled)
 	{
 		ShadingOutputs->OutTargets = GraphBuilder.CreateUAV(SceneRenderer.Scene->SubstrateSceneData.MaterialTextureArray, OutTargetFlags);
 		ShadingOutputs->OutTopLayerTarget = GraphBuilder.CreateUAV(SceneRenderer.Scene->SubstrateSceneData.TopLayerTexture, OutTargetFlags);
@@ -1061,6 +1125,13 @@ FNaniteShadingPassParameters CreateNaniteShadingPassParams(
 		ShadingOutputs->OutTargets = GetDummyUAV();
 		ShadingOutputs->OutTopLayerTarget = GetDummyUAV();
 	}
+
+#if NANITE_USE_ANALYTIC_SGGX
+	// Optional SGGX distribution output
+	ShadingOutputs->OutSGGX = GraphBuilder.CreateUAV(SceneRenderer.GetActiveSceneTextures().GBufferSGGX);
+#else
+	ShadingOutputs->OutSGGX = GetDummyUAV();
+#endif
 
 	const bool bMaintainCompression = (GNaniteFastTileClear == 2) && RHISupportsRenderTargetWriteMask(GMaxRHIShaderPlatform);
 
@@ -1147,6 +1218,7 @@ void DispatchBasePass(
 	FRDGTextureRef DbgBuffer32 = RasterResults.DbgBuffer32 ? RasterResults.DbgBuffer32 : SystemTextures.Black;
 
 	FRDGBufferRef VisibleClustersSWHW = RasterResults.VisibleClustersSWHW;
+	FRDGBufferRef AssemblyTransforms = RasterResults.AssemblyTransforms;
 
 	const uint32 IndirectArgsStride = sizeof(FUint32Vector4);
 
@@ -1159,6 +1231,8 @@ void DispatchBasePass(
 	AddClearUAVPass(GraphBuilder, GraphBuilder.CreateUAV(ViewsBuffer), 0);
 
 	const FNaniteVisibilityQuery* VisibilityQuery = RasterResults.VisibilityQuery;
+	const EShaderPlatform ShaderPlatform = Scene.GetShaderPlatform();
+	const bool SubstrateAdaptativeGbufferEnabled = Substrate::IsSubstrateEnabled() && !Substrate::IsSubstrateBlendableGBufferEnabled(ShaderPlatform);
 
 	TStaticArray<FTextureRenderTargetBinding, MaxSimultaneousRenderTargets> BasePassTextures;
 
@@ -1166,7 +1240,7 @@ void DispatchBasePass(
 	uint32 BasePassTextureCount = SceneTextures.GetGBufferRenderTargets(BasePassTextures, GBL_ForceVelocity);
 
 	// We don't want to have Substrate MRTs appended to the list, except for the top layer data
-	if (Substrate::IsSubstrateEnabled() && SceneRenderer.Scene)
+	if (SubstrateAdaptativeGbufferEnabled && SceneRenderer.Scene)
 	{
 		// Add another MRT for Substrate top layer information. We want to follow the usual clear process which can leverage fast clear.
 		{
@@ -1233,18 +1307,20 @@ void DispatchBasePass(
 		DbgBuffer64,
 		DbgBuffer32,
 		VisibleClustersSWHW,
+		AssemblyTransforms,
 		MultiViewIndices,
 		MultiViewRectScaleOffsets,
 		ViewsBuffer,
 		BasePassBindings,
 		ShadingCommands.BoundTargetMask,
-		Binning
+		Binning,
+		SubstrateAdaptativeGbufferEnabled
 	);
 
 	FShadingConfig ShadingConfig{ 0 };
 
 	ShadingConfig.bHighPrecision	= UsingHighPrecisionGBuffer();
-	ShadingConfig.bBundleShading	= ShaderBundle != nullptr && UseShadingShaderBundle(Scene.GetShaderPlatform());
+	ShadingConfig.bBundleShading	= ShaderBundle != nullptr && UseShadingShaderBundle(ShaderPlatform);
 	ShadingConfig.bBundleEmulation	= ShadingConfig.bBundleShading && CVarNaniteBundleEmulation.GetValueOnRenderThread() != 0;
 	ShadingConfig.bShowDrawEvents	= GShowMaterialDrawEvents != 0;
 
@@ -1392,6 +1468,7 @@ FShadeBinning ShadeBinning(
 	TArray<FRDGTextureRef, TInlineAllocator<MaxSimultaneousRenderTargets>> ValidClearTargets;
 
 	uint32 ValidWriteMask = 0x0u;
+	FIntPoint OuterRectSize = FIntPoint(MAX_int32, MAX_int32);		//TODO: Figure out how to actually get the correct rect here
 	if (ClearTargets.Num() > 0)
 	{
 		for (int32 TargetIndex = 0; TargetIndex < ClearTargets.Num(); ++TargetIndex)
@@ -1401,6 +1478,10 @@ FShadeBinning ShadeBinning(
 				// Compute a mask containing only set bits for MRT targets that are suitable for meta data optimization.
 				ValidWriteMask |= (1u << uint32(TargetIndex));
 				ValidClearTargets.Add(ClearTargets[TargetIndex]);
+
+				const FIntVector Size = ClearTargets[TargetIndex]->Desc.GetSize();
+				OuterRectSize.X = FMath::Min(OuterRectSize.X, Size.X);
+				OuterRectSize.Y = FMath::Min(OuterRectSize.Y, Size.Y);
 			}
 		}
 	}
@@ -1414,11 +1495,7 @@ FShadeBinning ShadeBinning(
 
 	const uint32 PixelCount = InViewRect.Width() * InViewRect.Height();
 
-	const int32 QuadWidth = FMath::DivideAndRoundUp(InViewRect.Width(), 2);
-	const int32 QuadHeight = FMath::DivideAndRoundUp(InViewRect.Height(), 2);
-
 	const FIntPoint GroupDim = GBinningTechnique == 0 ? FIntPoint(8u, 8u) : FIntPoint(32u, 32u);
-	const FIntVector  QuadDispatchDim = FComputeShaderUtils::GetGroupCount(FIntPoint(QuadWidth, QuadHeight), GroupDim);
 	const FIntVector   BinDispatchDim = FComputeShaderUtils::GetGroupCount(ShadingBinCount, 64u);
 
 	const FUint32Vector2 DispatchOffsetTL = FUint32Vector2(InViewRect.Min.X, InViewRect.Min.Y);
@@ -1447,9 +1524,12 @@ FShadeBinning ShadeBinning(
 	FRDGBufferUAVRef ShadingBinDataUAV  = GraphBuilder.CreateUAV(Binning.ShadingBinData);
 	FRDGBufferUAVRef ShadingBinStatsUAV = bGatherStats ? GraphBuilder.CreateUAV(Binning.ShadingBinStats) : nullptr;
 
-	FRDGBufferRef ShadingBinScatterMetaBuffer = GraphBuilder.CreateBuffer(FRDGBufferDesc::CreateStructuredDesc(sizeof(FNaniteShadingBinScatterMeta), ShadingBinCountPow2), TEXT("Nanite.ShadingBinScatterMeta"));
-	FRDGBufferUAVRef ShadingBinScatterMetaUAV = GraphBuilder.CreateUAV(ShadingBinScatterMetaBuffer);
+	FRDGBufferRef ShadingBinScatterCountersBuffer = GraphBuilder.CreateBuffer(FRDGBufferDesc::CreateStructuredDesc(sizeof(FNaniteShadingBinScatterCounters), ShadingBinCountPow2), TEXT("Nanite.ShadingBinScatterCounters"));
+	FRDGBufferUAVRef ShadingBinScatterCountersUAV = GraphBuilder.CreateUAV(ShadingBinScatterCountersBuffer);
 
+	FRDGBufferRef ShadingBinScatterRangesBuffer = GraphBuilder.CreateBuffer(FRDGBufferDesc::CreateStructuredDesc(sizeof(FNaniteShadingBinScatterRanges), ShadingBinCountPow2), TEXT("Nanite.ShadingBinScatterRanges"));
+
+	AddClearUAVPass(GraphBuilder, ShadingBinScatterCountersUAV, 0);
 	if (bGatherStats)
 	{
 		AddClearUAVPass(GraphBuilder, ShadingBinStatsUAV, 0);
@@ -1463,13 +1543,9 @@ FShadeBinning ShadeBinning(
 	const uint32 TargetAlignment =	bOptimizeWriteMask ? 8 :	// 8x8 for optimized write mask
 									bVariableRateShading ? 4 :	// 4x4 for VRS
 									2;							// 2x2 for just quad processing
-	const uint32 TargetAlignmentMask = ~(TargetAlignment - 1u);
 
-	const FUint32Vector2 AlignedDispatchOffsetTL = FUint32Vector2(InViewRect.Min.X & TargetAlignmentMask, InViewRect.Min.Y & TargetAlignmentMask);
+	const FUint32Vector2 AlignedDispatchOffsetTL = FUint32Vector2(AlignDown(InViewRect.Min.X, TargetAlignment), AlignDown(InViewRect.Min.Y, TargetAlignment));
 	const FIntVector AlignedDispatchDim = FComputeShaderUtils::GetGroupCount(FIntPoint(InViewRect.Max.X - AlignedDispatchOffsetTL.X, InViewRect.Max.Y - AlignedDispatchOffsetTL.Y), GroupDim * 2);
-
-	check(QuadDispatchDim.X == AlignedDispatchDim.X);
-	check(QuadDispatchDim.Y == AlignedDispatchDim.Y);
 
 	// Shading Bin Count
 	{
@@ -1486,6 +1562,7 @@ FShadeBinning ShadeBinning(
 		PassParameters->ShadingMask = RasterResults.ShadingMask;
 		PassParameters->OutShadingBinData = ShadingBinDataUAV;
 		PassParameters->OutShadingBinArgs = ShadingBinArgsUAV;
+		PassParameters->OutShadingBinScatterCounters = ShadingBinScatterCountersUAV;
 
 		FShadingBinBuildCS::FPermutationDomain PermutationVector;
 		PermutationVector.Set<FShadingBinBuildCS::FBuildPassDim>(NANITE_SHADING_BIN_COUNT);
@@ -1504,12 +1581,29 @@ FShadeBinning ShadeBinning(
 			}
 
 			const bool bWriteSubTiles = GNaniteFastTileClearSubTiles != 0u;
-	
+
+			FClearCMaskRectCS::FPermutationDomain CMaskPermutationVector;
+			CMaskPermutationVector.Set<FClearCMaskRectCS::FNumExports>(FMath::Max(1, ValidClearTargets.Num()));
+			auto CMaskClearComputeShader = View.ShaderMap->GetShader<FClearCMaskRectCS>(CMaskPermutationVector);
+
+			const FIntPoint InnerTileEnd = FIntPoint(FMath::DivideAndRoundUp(InViewRect.Max.X, 8), FMath::DivideAndRoundUp(InViewRect.Max.Y, 8));
+			const FIntPoint OuterTileEnd = FIntPoint(FMath::DivideAndRoundDown(OuterRectSize.X, 8), FMath::DivideAndRoundDown(OuterRectSize.Y, 8));
+
+
+			// TODO: The dynres clear optimization currently only works for a single view that starts at (0,0). Make this best more general and robust.
+			// 
+			//       Longer term, it seems the more optimal path would be explicitly clearing the few tiles that need clearing instead of relying on FCE,
+			//       which still has a cost even when no work needs to be done, but that requires some tighter cooperation with the RHI.
+			const bool bFastDynResClear =	GNaniteFastTileClearDynResOpt != 0 && View.IsFirstInFamily() && View.IsLastInFamily() && 
+											InViewRect.Min.X == 0 && InViewRect.Min.Y == 0 && 
+											(View.UnscaledViewRect.Width() > View.ViewRect.Width() || View.UnscaledViewRect.Height() > View.ViewRect.Height()) &&
+											(OuterTileEnd.X > InnerTileEnd.X || OuterTileEnd.Y > InnerTileEnd.Y);
+
 			GraphBuilder.AddPass(
 				RDG_EVENT_NAME("ShadingCount"),
 				PassParameters,
 				ERDGPassFlags::Compute,
-				[AlignedDispatchDim, ComputeShader, PassParameters, TargetCount = ValidClearTargets.Num(), bWriteSubTiles](FRDGAsyncTask, FRHIComputeCommandList& RHICmdList)
+				[AlignedDispatchDim, ComputeShader, PassParameters, TargetCount = ValidClearTargets.Num(), bWriteSubTiles, bFastDynResClear, CMaskClearComputeShader, InnerTileEnd, OuterTileEnd](FRDGAsyncTask, FRHIComputeCommandList& RHICmdList)
 				{
 					void* PlatformDataPtr = nullptr;
 					uint32 PlatformDataSize = 0;
@@ -1572,6 +1666,48 @@ FShadeBinning ShadeBinning(
 						}
 					}
 
+					if (bFastDynResClear)
+					{
+						FClearCMaskRectCS::FParameters Parameters = FClearCMaskRectCS::FParameters();
+						for (int32 i = 0; i < TargetCount; i++)
+						{
+							Parameters.OutCMaskBuffer[i] = PassParameters->OutCMaskBuffer[i];
+						}
+
+						SetComputePipelineState(RHICmdList, CMaskClearComputeShader.GetComputeShader());
+
+						// Split clear into a right rect and a bottom rect
+						const FIntPoint RightRectMin = FIntPoint(InnerTileEnd.X, 0);
+						const FIntPoint RightRectSize = FIntPoint(OuterTileEnd.X - InnerTileEnd.X, InnerTileEnd.Y);
+
+						const FIntPoint BottomRectMin = FIntPoint(0, InnerTileEnd.Y);
+						const FIntPoint BottomRectSize = FIntPoint(OuterTileEnd.X, OuterTileEnd.Y - InnerTileEnd.Y);
+
+						if (RightRectSize.X > 0 && RightRectSize.Y > 0)
+						{
+							// Right rect
+							const FIntVector RightRectDispatchDim = FComputeShaderUtils::GetGroupCount(RightRectSize, 8);
+
+							Parameters.ClearTileRectMin = RightRectMin;
+							Parameters.ClearTileRectSize = RightRectSize;
+							
+							SetShaderParametersMixedCS(RHICmdList, CMaskClearComputeShader, Parameters, PlatformDataPtr, PlatformDataSize);
+							RHICmdList.DispatchComputeShader(RightRectDispatchDim.X, RightRectDispatchDim.Y, RightRectDispatchDim.Z);
+						}
+
+						if (BottomRectSize.X > 0 &&  BottomRectSize.Y > 0)
+						{
+							// Bottom rect
+							const FIntVector BottomRectDispatchDim = FComputeShaderUtils::GetGroupCount(BottomRectSize, 8);
+
+							Parameters.ClearTileRectMin = BottomRectMin;
+							Parameters.ClearTileRectSize = BottomRectSize;
+
+							SetShaderParametersMixedCS(RHICmdList, CMaskClearComputeShader, Parameters, PlatformDataPtr, PlatformDataSize);
+							RHICmdList.DispatchComputeShader(BottomRectDispatchDim.X, BottomRectDispatchDim.Y, BottomRectDispatchDim.Z);
+						}
+					}
+
 					SetComputePipelineState(RHICmdList, ComputeShader.GetComputeShader());
 					SetShaderParametersMixedCS(RHICmdList, ComputeShader, *PassParameters, PlatformDataPtr, PlatformDataSize, bSubTileMatch);
 
@@ -1599,7 +1735,8 @@ FShadeBinning ShadeBinning(
 		PassParameters->OutShadingBinAllocator = ShadingBinAllocatorUAV;
 		PassParameters->OutShadingBinArgs = ShadingBinArgsUAV;
 		PassParameters->OutShadingBinStats = ShadingBinStatsUAV;
-		PassParameters->OutShadingBinScatterMeta = ShadingBinScatterMetaUAV;
+		PassParameters->OutShadingBinScatterCounters = ShadingBinScatterCountersUAV;
+		PassParameters->OutShadingBinScatterRanges = GraphBuilder.CreateUAV(ShadingBinScatterRangesBuffer);
 
 		FShadingBinReserveCS::FPermutationDomain PermutationVector;
 		PermutationVector.Set<FShadingBinReserveCS::FGatherStatsDim>(bGatherStats);
@@ -1620,10 +1757,11 @@ FShadeBinning ShadeBinning(
 		PassParameters->ShadingRateImage = GetShadingRateImage(GraphBuilder, View);
 		PassParameters->ShadingMaskSampler = TStaticSamplerState<SF_Point>::GetRHI();
 		PassParameters->ShadingMask = RasterResults.ShadingMask;
+		PassParameters->ShadingBinScatterRanges = GraphBuilder.CreateSRV(ShadingBinScatterRangesBuffer);
 		PassParameters->OutShadingBinStats = ShadingBinStatsUAV;
 		PassParameters->OutShadingBinData = ShadingBinDataUAV;
 		PassParameters->OutShadingBinArgs = nullptr;
-		PassParameters->OutShadingBinScatterMeta = ShadingBinScatterMetaUAV;
+		PassParameters->OutShadingBinScatterCounters = ShadingBinScatterCountersUAV;
 
 		FShadingBinBuildCS::FPermutationDomain PermutationVector;
 		PermutationVector.Set<FShadingBinBuildCS::FBuildPassDim>(NANITE_SHADING_BIN_SCATTER);
@@ -1643,6 +1781,7 @@ FShadeBinning ShadeBinning(
 		FShadingBinValidateCS::FParameters* PassParameters = GraphBuilder.AllocParameters<FShadingBinValidateCS::FParameters>();
 		PassParameters->ShadingBinCount = ShadingBinCount;
 		PassParameters->OutShadingBinData = ShadingBinDataUAV;
+		PassParameters->OutShadingBinScatterCounters = ShadingBinScatterCountersUAV;
 
 		auto ComputeShader = View.ShaderMap->GetShader<FShadingBinValidateCS>();
 		FComputeShaderUtils::AddPass(GraphBuilder, RDG_EVENT_NAME("ShadingValidate"), ERDGPassFlags::Compute | ERDGPassFlags::NeverCull, ComputeShader, PassParameters, BinDispatchDim);
@@ -1727,39 +1866,44 @@ void CollectBasePassShadingPSOInitializers(
 
 	auto CollectBasePass = [&](bool bRenderSkyLight)
 	{
-		for (ELightMapPolicyType UniformLightMapPolicyType : UniformLightMapPolicyTypes)
+		for (uint32 Voxel = 0; Voxel < 2; Voxel++)
 		{
-			TShaderRef<TBasePassComputeShaderPolicyParamType<FUniformLightMapPolicy>> BasePassComputeShader;
-
-			bool bShadersValid = GetBasePassShader<FUniformLightMapPolicy>(
-				Material,
-				VertexFactoryData.VertexFactoryType,
-				FUniformLightMapPolicy(UniformLightMapPolicyType),
-				FeatureLevel,
-				bRenderSkyLight,
-				false, // bIsDebug
-				SF_Compute,
-				&BasePassComputeShader
-			);
-
-			if (!bShadersValid)
+			const bool bVoxel = (Voxel == 1);
+			for (ELightMapPolicyType UniformLightMapPolicyType : UniformLightMapPolicyTypes)
 			{
-				continue;
-			}
+				TShaderRef<TBasePassComputeShaderPolicyParamType<FUniformLightMapPolicy>> BasePassComputeShader;
 
-			FPSOPrecacheData ComputePSOPrecacheData;
-			ComputePSOPrecacheData.Type = FPSOPrecacheData::EType::Compute;
-			ComputePSOPrecacheData.SetComputeShader(BasePassComputeShader);
-		#if PSO_PRECACHING_VALIDATE
-			ComputePSOPrecacheData.PSOCollectorIndex = PSOCollectorIndex;
-			ComputePSOPrecacheData.VertexFactoryType = VertexFactoryData.VertexFactoryType;
-			if (PSOCollectorStats::IsFullPrecachingValidationEnabled())
-			{
-				ComputePSOPrecacheData.bDefaultMaterial = Material.IsDefaultMaterial();
-				ConditionalBreakOnPSOPrecacheShader(ComputePSOPrecacheData.ComputeShader);
+				bool bShadersValid = GetBasePassShader<FUniformLightMapPolicy>(
+					Material,
+					VertexFactoryData.VertexFactoryType,
+					FUniformLightMapPolicy(UniformLightMapPolicyType),
+					FeatureLevel,
+					bRenderSkyLight,
+					bVoxel,
+					false, // bIsDebug
+					SF_Compute,
+					&BasePassComputeShader
+				);
+
+				if (!bShadersValid)
+				{
+					continue;
+				}
+
+				FPSOPrecacheData ComputePSOPrecacheData;
+				ComputePSOPrecacheData.Type = FPSOPrecacheData::EType::Compute;
+				ComputePSOPrecacheData.SetComputeShader(BasePassComputeShader);
+			#if PSO_PRECACHING_VALIDATE
+				ComputePSOPrecacheData.PSOCollectorIndex = PSOCollectorIndex;
+				ComputePSOPrecacheData.VertexFactoryType = VertexFactoryData.VertexFactoryType;
+				if (PSOCollectorStats::IsFullPrecachingValidationEnabled())
+				{
+					ComputePSOPrecacheData.bDefaultMaterial = Material.IsDefaultMaterial();
+					ConditionalBreakOnPSOPrecacheShader(ComputePSOPrecacheData.ComputeShader);
+				}
+			#endif // PSO_PRECACHING_VALIDATE
+				PSOInitializers.Add(MoveTemp(ComputePSOPrecacheData));
 			}
-		#endif // PSO_PRECACHING_VALIDATE
-			PSOInitializers.Add(MoveTemp(ComputePSOPrecacheData));
 		}
 	};
 
@@ -1824,6 +1968,7 @@ uint32 FNaniteRasterPipeline::GetPipelineHash() const
 	HashKey.MaterialFlags |= bFixedDisplacementFallback		? 0x80u : 0x0u;
 	HashKey.MaterialFlags |= bVertexUVs						? 0x100u : 0x0u;
 	HashKey.MaterialFlags |= bVoxel							? 0x200u : 0x0u;
+	HashKey.MaterialFlags |= bFirstPersonLerp				? 0x400u : 0x0u;
 	HashKey.MaterialHash   = FHashKey::PointerHash(RasterMaterial);
 
 	if (bDisplacementEnabled)
@@ -1938,7 +2083,7 @@ void FNaniteRasterPipelines::AllocateFixedFunctionBins()
 	// We let the registration succeed because permutations are not actually fetched for the fixed function material here.
 	// When caching the raster passes we remap skinned | spline => skinned permutation and also skip launching these bins.
 
-	for (uint32 BinMask = 0; BinMask <= NANITE_FIXED_FUNCTION_BIN_MASK; ++BinMask)
+	for (uint32 BinMask = 0; BinMask <= Nanite::FGlobalResources::GetFixedFunctionBinMask(); ++BinMask)
 	{
 		FFixedFunctionBin Bin;
 		FNaniteRasterPipeline Pipeline = FNaniteRasterPipeline::GetFixedFunctionPipeline(BinMask);
@@ -1987,7 +2132,7 @@ uint16 FNaniteRasterPipelines::AllocateBin(bool bPerPixelEval)
 		BinIndex = BinUsageMask.Add(true);
 	}
 
-	check(int32(uint16(BinIndex)) == BinIndex && PipelineBins.Num() + PerPixelEvalPipelineBins.Num() <= int32(MAX_uint16));
+	check(int32(uint16(BinIndex)) == BinIndex && PipelineBins.Num() + PerPixelEvalPipelineBins.Num() < int32(NANITE_INVALID_RASTER_BIN));
 	return bPerPixelEval ? FNaniteRasterBinIndexTranslator::RevertBinIndex(BinIndex) : uint16(BinIndex);
 }
 
@@ -2221,7 +2366,7 @@ static void ComputeMaterialRelevance_Thread(
 			const UMaterialInterface* MaterialInterface = MaterialProxy->GetMaterialInterface();
 			if (MaterialInterface)
 			{
-				OutMaterialRelevance |= MaterialInterface->GetRelevance_Concurrent(InFeatureLevel);
+				OutMaterialRelevance |= MaterialInterface->GetRelevance_Concurrent(GetFeatureLevelShaderPlatform_Checked(InFeatureLevel));
 			}
 		}
 	}
@@ -2555,7 +2700,8 @@ void DispatchLumenMeshCapturePass(
 			UniformParameters->ClusterPageData				= Nanite::GStreamingManager.GetClusterPageDataSRV(GraphBuilder);
 			UniformParameters->HierarchyBuffer				= Nanite::GStreamingManager.GetHierarchySRV(GraphBuilder);
 			UniformParameters->VisibleClustersSWHW			= GraphBuilder.CreateSRV(RasterResults.VisibleClustersSWHW);
-
+			UniformParameters->AssemblyTransforms			= GraphBuilder.CreateSRV(RasterResults.AssemblyTransforms);
+			
 			UniformParameters->VisBuffer64					= RasterContext.VisBuffer64;
 			UniformParameters->DbgBuffer64					= SystemTextures.Black;
 			UniformParameters->DbgBuffer32					= SystemTextures.Black;
@@ -2618,7 +2764,8 @@ void DispatchLumenMeshCapturePass(
 				}
 
 			#if WANTS_DRAW_MESH_EVENTS
-				SCOPED_CONDITIONAL_DRAW_EVENTF(RHICmdList, LumenCS, GShowMaterialDrawEvents != 0, TEXT("%s [%d tiles]"), GetShadingMaterialName(ShadingCommand.Pipeline->MaterialProxy), CapturePass.TotalTileCount);
+				SCOPED_CONDITIONAL_DRAW_EVENTF(RHICmdList, LumenCS, GShowMaterialDrawEvents != 0 && !ShadingCommand.Pipeline->bVoxel, TEXT("%s [%d tiles]"),				GetShadingMaterialName(ShadingCommand.Pipeline->MaterialProxy), CapturePass.TotalTileCount);
+				SCOPED_CONDITIONAL_DRAW_EVENTF(RHICmdList, LumenCS, GShowMaterialDrawEvents != 0 &&  ShadingCommand.Pipeline->bVoxel, TEXT("%s [%d tiles] (Voxels)"),	GetShadingMaterialName(ShadingCommand.Pipeline->MaterialProxy), CapturePass.TotalTileCount);
 			#endif
 
 				TRDGUniformBufferRef<FLumenCardOutputs> LumenCardOutputs = LumenCardPassParameters->LumenCardOutputs.GetUniformBuffer();

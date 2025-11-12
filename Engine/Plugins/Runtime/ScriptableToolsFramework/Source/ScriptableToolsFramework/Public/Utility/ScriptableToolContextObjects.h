@@ -12,8 +12,8 @@
 /**
  * Base class for context objects used in the Scriptable Tools Framework.
  */
-UCLASS()
-class SCRIPTABLETOOLSFRAMEWORK_API UScriptableToolContextObject : public UObject
+UCLASS(MinimalAPI)
+class UScriptableToolContextObject : public UObject
 {
 	GENERATED_BODY()
 public:
@@ -31,8 +31,8 @@ public:
 };
 
 
-UCLASS()
-class SCRIPTABLETOOLSFRAMEWORK_API UScriptableToolViewportWidgetAPI : public UScriptableToolContextObject
+UCLASS(MinimalAPI)
+class UScriptableToolViewportWidgetAPI : public UScriptableToolContextObject
 {
 	GENERATED_BODY()
 
@@ -54,13 +54,19 @@ public:
 
 		CurrentOverlaidWidget = InOverlaidWidget.ToWeakPtr();
 
-		ReplaceOverlaidWidgetFunc(InOverlaidWidget);
+		if (ReplaceOverlaidWidgetFunc)
+		{
+			ReplaceOverlaidWidgetFunc(InOverlaidWidget);
+		}
 	}
 	void ClearOverlayWidget()
 	{
 		if (CurrentOverlaidWidget.IsValid())
 		{
-			ClearOverlaidWidgetFunc(CurrentOverlaidWidget.Pin().ToSharedRef());
+			if (ClearOverlaidWidgetFunc)
+			{
+				ClearOverlaidWidgetFunc(CurrentOverlaidWidget.Pin().ToSharedRef());
+			}
 			CurrentOverlaidWidget.Reset();
 		}
 	}
@@ -82,4 +88,37 @@ private:
 	TUniqueFunction<void(TSharedRef<SWidget> InOverlaidWidget)> ClearOverlaidWidgetFunc;
 
 	TWeakPtr<SWidget> CurrentOverlaidWidget;
+};
+
+UCLASS(MinimalAPI)
+class UScriptableToolViewportFocusAPI : public UScriptableToolContextObject
+{
+	GENERATED_BODY()
+
+public:
+
+	void Initialize(TUniqueFunction<void()> SetFocusInViewportFuncIn)
+	{
+		SetFocusInViewportFunc = MoveTemp(SetFocusInViewportFuncIn);
+	}
+
+	void SetFocusInViewport()
+	{
+		if (SetFocusInViewportFunc)
+		{
+			SetFocusInViewportFunc();
+		}
+	}
+
+	virtual void Shutdown() override
+	{
+	}
+
+	virtual void OnToolEnded(UInteractiveTool* DeadTool) override
+	{
+	}
+
+private:
+
+	TUniqueFunction<void()> SetFocusInViewportFunc;
 };

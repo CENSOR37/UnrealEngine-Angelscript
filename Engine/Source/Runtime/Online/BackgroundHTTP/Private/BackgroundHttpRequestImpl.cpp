@@ -76,8 +76,20 @@ void FBackgroundHttpRequestImpl::OnBackgroundDownloadComplete()
 	
 	if (OptionalMetricsInfo.IsSet())
 	{
+		PRAGMA_DISABLE_DEPRECATION_WARNINGS
+		if (!OnRequestMetrics().IsBound() && !OnRequestMetricsExtended().IsBound())
+		{
+			UE_LOG(LogBackgroundHttpRequest, Warning, TEXT("OptionalMetricsInfo neither OnRequestMetrics() or OnRequestMetricsExtended() are bound - RequestID:%s"), *GetRequestID());
+		}
+
 		OnRequestMetrics().ExecuteIfBound(SharedThis(this), OptionalMetricsInfo->TotalBytesDownloaded, OptionalMetricsInfo->DownloadDuration);
+		OnRequestMetricsExtended().ExecuteIfBound(SharedThis(this), OptionalMetricsInfo.GetValue());
 		OptionalMetricsInfo.Reset();
+		PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	}
+	else
+	{
+		UE_LOG(LogBackgroundHttpRequest, Warning, TEXT("OptionalMetricsInfo missing, possibly iOS not yet didFinishCollectingMetrics: RequestID:%s"), *GetRequestID());
 	}
 }
 
@@ -95,13 +107,33 @@ void FBackgroundHttpRequestImpl::NotifyNotificationObjectOfComplete(bool bWasSuc
 	}
 }
 
+void FBackgroundHttpRequestImpl::SetMetrics(const int32 TotalBytesDownloaded, const float DownloadDuration)
+{
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	NotifyRequestMetricsAvailable(TotalBytesDownloaded, DownloadDuration);
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+}
+
 void FBackgroundHttpRequestImpl::NotifyRequestMetricsAvailable(const int32 TotalBytesDownloaded, const float DownloadDuration)
 {
+	ensureAlwaysMsgf(!OptionalMetricsInfo.IsSet(), TEXT("Overwriting metrics data!!!"));
 	OptionalMetricsInfo = {
 		.TotalBytesDownloaded = TotalBytesDownloaded,
-		.DownloadDuration = DownloadDuration
+		.DownloadDuration = DownloadDuration,
 	};
 }
+
+void FBackgroundHttpRequestImpl::SetMetricsExtended(const FBackgroundHttpRequestMetricsExtended ExtendedMetrics)
+{
+	NotifyRequestMetricsExtendedAvailable(ExtendedMetrics);
+}
+
+void FBackgroundHttpRequestImpl::NotifyRequestMetricsExtendedAvailable(const FBackgroundHttpRequestMetricsExtended ExtendedMetrics)
+{
+	ensureAlwaysMsgf(!OptionalMetricsInfo.IsSet(), TEXT("Overwriting metrics data!!!"));
+	OptionalMetricsInfo = ExtendedMetrics;
+}
+
 
 void FBackgroundHttpRequestImpl::SetURLAsList(const TArray<FString>& URLs, int NumRetriesIn)
 {
@@ -157,6 +189,11 @@ FBackgroundHttpProgressUpdateDelegate& FBackgroundHttpRequestImpl::OnProgressUpd
 FBackgroundHttpRequestMetricsDelegate& FBackgroundHttpRequestImpl::OnRequestMetrics()
 {
 	return HttpRequestMetricsDelegate;
+}
+
+FBackgroundHttpRequestMetricsExtendedDelegate& FBackgroundHttpRequestImpl::OnRequestMetricsExtended()
+{
+	return HttpRequestMetricsExtendedDelegate;
 }
 
 const FBackgroundHttpResponsePtr FBackgroundHttpRequestImpl::GetResponse() const

@@ -89,20 +89,31 @@ namespace uba
 
 	Config& GetConfig(const tchar* fileName = nullptr)
 	{
-		static Config config;
-		if (config.IsLoaded())
-			return config;
 		LoggerWithWriter logger(g_nullLogWriter);
-		StringBuffer<> temp;
-		if (!fileName || !*fileName)
+
+		static Config defaultConfig;
+
+		if (fileName && *fileName && !defaultConfig.IsLoaded() && Contains(fileName, TC("UbaHost.toml")))
 		{
+			defaultConfig.LoadFromFile(logger, fileName);
+			return defaultConfig;
+		}
+		else if (!fileName || !*fileName)
+		{
+			if (defaultConfig.IsLoaded())
+				return defaultConfig;
+			StringBuffer<> temp;
 			GetDirectoryOfCurrentModule(logger, temp);
 			temp.EnsureEndsWithSlash().Append(TCV("UbaHost.toml"));
-			fileName = temp.data;
+			defaultConfig.LoadFromFile(logger, temp.data);
+			return defaultConfig;
 		}
-
-		config.LoadFromFile(logger, fileName);
-		return config;
+		else
+		{
+			auto config = new Config();
+			config->LoadFromFile(logger, fileName);
+			return *config;
+		}
 	}
 
 	struct ExportsDowngradedLogger : public LoggerWithWriter
@@ -114,27 +125,45 @@ namespace uba
 	// Not great with global but 
 	MutexHandle g_exclusiveMutex = InvalidMutexHandle;
 
+	Trace* g_globalTrace;
 }
 
 extern "C"
 {
-	uba::LogWriter* GetDefaultLogWriter()
+	uba::LogWriter* LogWriter_GetDefault()
 	{
 		return &uba::g_consoleLogWriter;
 	}
 
-	uba::LogWriter* CreateCallbackLogWriter(uba::CallbackLogWriter::BeginScopeCallback begin, uba::CallbackLogWriter::EndScopeCallback end, uba::CallbackLogWriter::LogCallback log)
+	uba::LogWriter* LogWriter_GetNull()
 	{
+		return &uba::g_nullLogWriter;
+	}
+
+	uba::LogWriter* LogWriter_CreateCallback(uba::CallbackLogWriter::BeginScopeCallback begin, uba::CallbackLogWriter::EndScopeCallback end, uba::CallbackLogWriter::LogCallback log)
+	{
+		#if !PLATFORM_LINUX
 		uba::AddExceptionHandler();
+		#endif
 		uba::InitMemory();
 
 		return new uba::CallbackLogWriter(begin, end, log);
 	}
 
-	void DestroyCallbackLogWriter(uba::LogWriter* writer)
+	void LogWriter_DestroyCallback(uba::LogWriter* writer)
 	{
 		if (writer != &uba::g_consoleLogWriter)
 			delete writer;
+	}
+
+	uba::LogWriter* CreateCallbackLogWriter(uba::CallbackLogWriter::BeginScopeCallback begin, uba::CallbackLogWriter::EndScopeCallback end, uba::CallbackLogWriter::LogCallback log)
+	{
+		return LogWriter_CreateCallback(begin, end, log);
+	}
+
+	void DestroyCallbackLogWriter(uba::LogWriter* writer)
+	{
+		LogWriter_DestroyCallback(writer);
 	}
 
 	uba::Config* Config_Load(const uba::tchar* configFile)
@@ -210,18 +239,21 @@ extern "C"
 
 		NetworkServerCreateInfo info(writer);
 
-		info.Apply(GetConfig());
-
 		info.workerCount = workerCount;
 		info.sendSize = sendSize;
 		info.receiveTimeoutSeconds = receiveTimeoutSeconds;
+		info.Apply(GetConfig());
 
 		bool success = true;
 		auto server = new NetworkServerWithBackend(success, info, networkBackend);
-		if (success)
-			return server;
-		delete server;
-		return nullptr;
+		if (!success)
+		{
+			delete server;
+			return nullptr;
+		}
+
+		server->SetTrace(uba::g_globalTrace);
+		return server;
 	}
 
 	void NetworkServer_Destroy(uba::NetworkServer* server)
@@ -335,6 +367,12 @@ extern "C"
 		return StorageServer_InternalCreate(info);
 	}
 
+	void StorageServer_PreloadCasTable(uba::StorageServer* storageServer)
+	{
+		if (!storageServer->IsCasTableLoaded())
+			storageServer->LoadCasTable();
+	}
+
 	void StorageServer_Destroy(uba::StorageServer* storageServer)
 	{
 		delete storageServer;
@@ -382,16 +420,26 @@ extern "C"
 		return handle->GetHash();
 	}
 
+	uba::u64 TimeToTick(uba::u64 time)
+	{
+		return time * 10'000'000 / uba::GetFrequency();
+	}
+
 	// 100ns ticks
 	uba::u64 ProcessHandle_GetTotalProcessorTime(const uba::ProcessHandle* handle)
 	{
-		return uba::TimeToTick(handle->GetTotalProcessorTime());
+		return TimeToTick(handle->GetTotalProcessorTime());
 	}
 
 	// 100ns ticks
 	uba::u64 ProcessHandle_GetTotalWallTime(const uba::ProcessHandle* handle)
 	{
-		return uba::TimeToTick(handle->GetTotalWallTime());
+		return TimeToTick(handle->GetTotalWallTime());
+	}
+
+	uba::u64 ProcessHandle_GetPeakMemory(const uba::ProcessHandle* handle)
+	{
+		return handle->GetPeakMemory();
 	}
 
 	void ProcessHandle_TraverseOutputFiles(const uba::ProcessHandle* handle, ProcessHandle_OutputFileCallback* callback, void* userData)
@@ -406,7 +454,7 @@ extern "C"
 
 	void ProcessHandle_Cancel(const uba::ProcessHandle* handle, bool terminate)
 	{
-		handle->Cancel(terminate);
+		handle->Cancel();
 	}
 
 	void ProcessHandle_Destroy(const uba::ProcessHandle* handle)
@@ -435,11 +483,10 @@ extern "C"
 		info->resetCas = resetCas;
 		info->shouldWriteToDisk = writeToDisk;
 		info->detailedTrace = detailedTrace;
-		info->allowWaitOnMem = allowWaitOnMem;
-		info->allowKillOnMem = allowKillOnMem;
 		info->storeIntermediateFilesCompressed = storeIntermediateFilesCompressed;
 		//info->remoteTraceEnabled = true;
 		info->remoteLogEnabled = true;
+		info->trace = uba::g_globalTrace;
 		return info;
 	}
 
@@ -488,9 +535,9 @@ extern "C"
 	{
 		return server->RegisterVirtualFile(filename, sourceFile, sourceOffset, sourceSize);
 	}
-	bool SessionServer_CreateVirtualFile(uba::SessionServer* server, const uba::tchar* filename, const void* memory, uba::u64 memorySize)
+	bool SessionServer_CreateVirtualFile(uba::SessionServer* server, const uba::tchar* filename, const void* memory, uba::u64 memorySize, bool transient)
 	{
-		return server->CreateVirtualFile(filename, memory, memorySize);
+		return server->CreateVirtualFile(filename, memory, memorySize, transient);
 	}
 	bool SessionServer_DeleteVirtualFile(uba::SessionServer* server, const uba::tchar* filename)
 	{
@@ -569,7 +616,8 @@ extern "C"
 
 	void SessionServer_UpdateStatus(uba::SessionServer* server, uba::u32 statusRow, uba::u32 statusColumn, const uba::tchar* statusText, uba::LogEntryType statusType, const uba::tchar* statusLink)
 	{
-		server->UpdateStatus(statusRow, statusColumn, statusText, statusType, statusLink);
+		using namespace uba;
+		server->GetTrace().StatusUpdate(statusRow, statusColumn, ToView(statusText), statusType, statusLink ? ToView(statusLink) : StringView());
 	}
 
 	void SessionServer_AddProcessBreadcrumbs(uba::SessionServer* server, uba::u32 processId, const uba::tchar* breadcrumbs, bool deleteOld)
@@ -595,6 +643,33 @@ extern "C"
 	{
 		if (server)
 			server->SaveSnapshotOfTrace();
+	}
+
+	void SessionServer_AddInfo(uba::SessionServer* server, const uba::tchar* info)
+	{
+		server->GetTrace().SessionInfo(0, uba::ToView(info));
+	}
+
+	uba::Trace* SessionServer_GetTrace(uba::SessionServer* server)
+	{
+		return &server->GetTrace();
+	}
+
+	uba::u32 SessionServer_TaskBegin(uba::SessionServer* server, const uba::tchar* description, const uba::tchar* details, uba::u32 color)
+	{
+		uba::u32 taskId = server->CreateProcessId();
+		server->GetTrace().TaskBegin(taskId, uba::ToView(description), uba::ToView(details), color);
+		return taskId;
+	}
+
+	void SessionServer_TaskHint(uba::SessionServer* server, uba::u32 taskId, const uba::tchar* hint)
+	{
+		server->GetTrace().TaskHint(taskId, uba::ToView(hint));
+	}
+
+	void SessionServer_TaskEnd(uba::SessionServer* server, uba::u32 taskId, bool success)
+	{
+		server->GetTrace().TaskEnd(taskId, success);
 	}
 
 	void SessionServer_Destroy(uba::SessionServer* server)
@@ -719,15 +794,15 @@ extern "C"
 
 	uba::u32 Scheduler_EnqueueProcess(uba::Scheduler* scheduler, const uba::ProcessStartInfo& info, float weight, const void* knownInputs, uba::u32 knownInputsBytes, uba::u32 knownInputsCount)
 	{
-		uba::EnqueueProcessInfo epi(info);
-		epi.weight = weight;
-		epi.knownInputs = knownInputs;
-		epi.knownInputsBytes = knownInputsBytes;
-		epi.knownInputsCount = knownInputsCount;
-		return scheduler->EnqueueProcess(epi);
+		return Scheduler_EnqueueProcess2(scheduler, info, weight, true, true, nullptr, 0, knownInputs, knownInputsBytes, knownInputsCount, 0);
 	}
 
 	uba::u32 Scheduler_EnqueueProcess2(uba::Scheduler* scheduler, const uba::ProcessStartInfo& info, float weight, bool canDetour, bool canExecuteRemotely, const uba::u32* dependencies, uba::u32 dependencyCount, const void* knownInputs, uba::u32 knownInputsBytes, uba::u32 knownInputsCount, uba::u32 cacheBucket)
+	{
+		return Scheduler_EnqueueProcess3(scheduler, info, weight, canDetour, canExecuteRemotely, dependencies, dependencyCount, knownInputs, knownInputsBytes, knownInputsCount, cacheBucket, 0, 0);
+	}
+
+	uba::u32 Scheduler_EnqueueProcess3(uba::Scheduler* scheduler, const uba::ProcessStartInfo& info, float weight, bool canDetour, bool canExecuteRemotely, const uba::u32* dependencies, uba::u32 dependencyCount, const void* knownInputs, uba::u32 knownInputsBytes, uba::u32 knownInputsCount, uba::u32 cacheBucket, uba::u32 memoryGroup, uba::u64 predictedMemoryUsage)
 	{
 		uba::EnqueueProcessInfo epi(info);
 		epi.weight = weight;
@@ -739,6 +814,8 @@ extern "C"
 		epi.canDetour = canDetour;
 		epi.canExecuteRemotely = canExecuteRemotely;
 		epi.cacheBucketId = cacheBucket;
+		epi.memoryGroupId = memoryGroup;
+		epi.predictedMemoryUsage = predictedMemoryUsage;
 		return scheduler->EnqueueProcess(epi);
 	}
 
@@ -812,6 +889,7 @@ extern "C"
 		ncci.receiveTimeoutSeconds = DefaultNetworkReceiveTimeoutSeconds;
 		ncci.cryptoKey128 = crypto128;
 		ncci.workerCount = 0;
+		ncci.useMessagePriority = true;
 		ncci.Apply(GetConfig(), TC("CacheNetworkClient"));
 		bool ctorSuccess = false;
 		auto networkClient = new NetworkClientWithBackend(ctorSuccess, ncci, server.backend, TC("UbaCache"));
@@ -820,12 +898,6 @@ extern "C"
 			delete networkClient;
 			return nullptr;
 		}
-
-		session->RegisterNetworkTrafficProvider([networkClient](u64& outSent, u64& outReceive)
-			{
-				outSent = networkClient->GetTotalSentBytes();
-				outReceive = networkClient->GetTotalRecvBytes();
-			});
 
 		CacheClientCreateInfo info{writer, storage, *networkClient, *session};
 		info.Apply(GetConfig());
@@ -842,15 +914,22 @@ extern "C"
 		auto& networkClient = (NetworkClientWithBackend&)cacheClient->GetClient();
 		CacheClientActiveScope ccas(cacheClient);
 
-		u32 desired = networkClient.GetDesiredConnectionCount();
-		if (!desired)
-			return false;
+		bool wasConnected = networkClient.IsConnected();
 		if (!networkClient.Connect(*networkClient.backend, host, u16(port)))
 			return false;
-		while (--desired)
-			networkClient.Connect(*networkClient.backend, host, u16(port));
+		if (wasConnected)
+			return true;
 
-		cacheClient->GetStorage().LoadCasTable();
+		((SessionServer&)cacheClient->GetSession()).RegisterNetworkTrafficProvider(u64(cacheClient), [nc = &networkClient](u64& outSent, u64& outReceive, u32& outConnectionCount)
+			{
+				outSent = nc->GetTotalSentBytes();
+				outReceive = nc->GetTotalRecvBytes();
+				outConnectionCount = nc->GetConnectionCount();
+			});
+
+		auto& storage = cacheClient->GetStorage();
+		if (!storage.IsCasTableLoaded())
+			storage.LoadCasTable();
 		return true;
 	}
 	
@@ -930,12 +1009,20 @@ extern "C"
 		cacheClient->RequestServerShutdown(reason);
 	}
 
+	void CacheClient_Disconnect(uba::CacheClient* cacheClient)
+	{
+		using namespace uba;
+		auto& networkClient = (NetworkClientWithBackend&)cacheClient->GetClient();
+		cacheClient->Disable();
+		networkClient.Disconnect();
+	}
+
 	void CacheClient_Destroy(uba::CacheClient* cacheClient)
 	{
 		using namespace uba;
 
 		auto& session = (SessionServer&)cacheClient->GetSession();
-		session.RegisterNetworkTrafficProvider({});
+		session.UnregisterNetworkTrafficProvider(u64(cacheClient));
 
 
 		auto& networkClient = (NetworkClientWithBackend&)cacheClient->GetClient();
@@ -967,6 +1054,66 @@ extern "C"
 	void CacheResult_Delete(uba::CacheResult* result)
 	{
 		delete result;
+	}
+
+	uba::Trace* Trace_Create(const uba::tchar* name, const uba::tchar* channel)
+	{
+		using namespace uba;
+		auto trace = new Trace(g_consoleLogWriter);
+
+		StringBuffer<256> fullName;
+
+		if (name && *name)
+			fullName.Append(name).Append('_');
+
+		time_t rawtime;
+		time(&rawtime);
+		tm ti;
+		localtime_s(&ti, &rawtime);
+		fullName.Appendf(TC("%02i%02i%02i"), ti.tm_hour, ti.tm_min, ti.tm_sec);
+
+		trace->StartWriteAndThread(fullName.data, 256*1024*1024, false, channel);
+		return trace;
+	}
+
+	uba::u32 Trace_TaskBegin(uba::Trace* trace, const uba::tchar* description, const uba::tchar* details, uba::u32 color)
+	{
+		using namespace uba;
+		static Atomic<u32> taskIdCounter = 2'000'000; // Not to collide with process ids
+		u32 taskId = taskIdCounter++;
+		trace->TaskBegin(taskId, ToView(description), ToView(details), color);
+		return taskId;
+	}
+
+	void Trace_TaskHint(uba::Trace* trace, uba::u32 taskId, const uba::tchar* hint)
+	{
+		trace->TaskHint(taskId, uba::ToView(hint));
+	}
+
+	void Trace_TaskEnd(uba::Trace* trace, uba::u32 taskId, bool success)
+	{
+		trace->TaskEnd(taskId, success);
+	}
+
+	void Trace_UpdateStatus(uba::Trace* trace, uba::u32 statusRow, uba::u32 statusColumn, const uba::tchar* statusText, uba::LogEntryType statusType, const uba::tchar* statusLink)
+	{
+		using namespace uba;
+		trace->StatusUpdate(statusRow, statusColumn, ToView(statusText), statusType, statusLink ? ToView(statusLink) : StringView());
+	}
+
+	void Trace_Destroy(uba::Trace* trace, const uba::tchar* writeFile)
+	{
+		if (uba::g_globalTrace == trace)
+			uba::g_globalTrace = nullptr;
+
+		trace->StopThread();
+		trace->StopWrite(writeFile);
+		delete trace;
+	}
+
+	void Trace_SetGlobal(uba::Trace* trace)
+	{
+		uba::g_globalTrace = trace;
 	}
 
 	void Uba_SetCustomAssertHandler(Uba_CustomAssertHandler* handler)

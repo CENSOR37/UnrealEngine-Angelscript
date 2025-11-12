@@ -18,6 +18,8 @@
 //  UMassOffLODNavigationProcessor
 //----------------------------------------------------------------------//
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(MassNavigationProcessors)
+
 UMassOffLODNavigationProcessor::UMassOffLODNavigationProcessor()
 	: EntityQuery_Conditional(*this)
 {
@@ -122,7 +124,7 @@ UMassMoveTargetFragmentInitializer::UMassMoveTargetFragmentInitializer()
 	: InitializerQuery(*this)
 {
 	ObservedType = FMassMoveTargetFragment::StaticStruct();
-	Operation = EMassObservedOperation::Add;
+	ObservedOperations = EMassObservedOperationFlags::Add;
 }
 
 void UMassMoveTargetFragmentInitializer::ConfigureQueries(const TSharedRef<FMassEntityManager>& EntityManager)
@@ -274,7 +276,7 @@ UMassNavigationObstacleRemoverProcessor::UMassNavigationObstacleRemoverProcessor
 	: EntityQuery(*this)
 {
 	ObservedType = FMassNavigationObstacleGridCellLocationFragment::StaticStruct();
-	Operation = EMassObservedOperation::Remove;
+	ObservedOperations = EMassObservedOperationFlags::Remove;
 	ExecutionFlags = (int32)EProcessorExecutionFlags::AllNetModes;
 }
 

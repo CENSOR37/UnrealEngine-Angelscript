@@ -10,6 +10,8 @@
 
 #include <atomic>
 
+#define UE_API AVCODECSCORE_API
+
 enum class EVideoFormat : uint8
 {
 	BGRA = EPixelFormat::PF_B8G8R8A8,
@@ -161,7 +163,7 @@ public:
 /**
  * Base wrapper for a video device resource.
  */
-class AVCODECSCORE_API FVideoResource : public FAVResource
+class FVideoResource : public FAVResource
 {
 private:
 	/**
@@ -178,44 +180,44 @@ public:
 	/**
 	 * @return Get the descriptor of our video data in device memory.
 	 */
-	FORCEINLINE FVideoDescriptor const& GetRawDescriptor() const { return Descriptor.RawDescriptor ? *Descriptor.RawDescriptor : Descriptor; }
+	inline FVideoDescriptor const& GetRawDescriptor() const { return Descriptor.RawDescriptor ? *Descriptor.RawDescriptor : Descriptor; }
 
 	/**
 	 * @return Get the descriptor of our video data.
 	 */
-	FORCEINLINE FVideoDescriptor const& GetDescriptor() const { return Descriptor; }
+	inline FVideoDescriptor const& GetDescriptor() const { return Descriptor; }
 
 	/**
 	 * @return Get the format of our data.
 	 */
-	FORCEINLINE EVideoFormat GetFormat() const { return Descriptor.Format; }
+	inline EVideoFormat GetFormat() const { return Descriptor.Format; }
 
 	/**
 	 * @return Get the width of our data.
 	 */
-	FORCEINLINE uint32 GetWidth() const { return Descriptor.Width; }
+	inline uint32 GetWidth() const { return Descriptor.Width; }
 
 	/**
 	 * @return Get the height of our data.
 	 */
-	FORCEINLINE uint32 GetHeight() const { return Descriptor.Height; }
+	inline uint32 GetHeight() const { return Descriptor.Height; }
 
 	/**
 	 * @return Get the Size in bytes of our Resource.
 	 */
-	FORCEINLINE uint32 GetSize() const { return Descriptor.GetSizeInBytes(); }
+	inline uint32 GetSize() const { return Descriptor.GetSizeInBytes(); }
 
 	/**
 	 * 
 	 */
-	FORCEINLINE void SetUsing(bool bUsing) { bIsInUse = bUsing; }
+	inline void SetUsing(bool bUsing) { bIsInUse = bUsing; }
 
 	/**
 	 * 
 	 */
-	FORCEINLINE bool IsInUse() { return bIsInUse; }
+	inline bool IsInUse() { return bIsInUse; }
 
-	FVideoResource(TSharedRef<FAVDevice> const& Device, FAVLayout const& Layout, FVideoDescriptor const& Descriptor);
+	UE_API FVideoResource(TSharedRef<FAVDevice> const& Device, FAVLayout const& Layout, FVideoDescriptor const& Descriptor);
 	virtual ~FVideoResource() override = default;
 };
 
@@ -226,7 +228,7 @@ template <typename TContext>
 class TVideoResource : public FVideoResource
 {
 public:
-	FORCEINLINE TSharedPtr<TContext> GetContext() const { return GetDevice()->template GetContext<TContext>(); }
+	inline TSharedPtr<TContext> GetContext() const { return GetDevice()->template GetContext<TContext>(); }
 
 	TVideoResource(TSharedRef<FAVDevice> const& Device, FAVLayout const& Layout, FVideoDescriptor const& Descriptor)
 		: FVideoResource(Device, Layout, Descriptor)
@@ -274,3 +276,5 @@ protected:
 		return nullptr;
 	}
 };
+
+#undef UE_API

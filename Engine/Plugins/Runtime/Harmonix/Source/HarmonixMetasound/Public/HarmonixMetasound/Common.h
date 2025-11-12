@@ -19,6 +19,8 @@ namespace HarmonixMetasound
 		HARMONIXMETASOUND_API extern const FText Analysis;
 	}
 
+#if WITH_EDITOR
+
 #define DECLARE_METASOUND_PARAM_EXTERN(NAME)      \
 	HARMONIXMETASOUND_API extern const TCHAR* NAME##Name;       \
 	HARMONIXMETASOUND_API extern const FText NAME##Tooltip;     \
@@ -29,7 +31,6 @@ namespace HarmonixMetasound
 	HARMONIXMETASOUND_API extern const FText& NAME##Tooltip;     \
 	HARMONIXMETASOUND_API extern const FText& NAME##DisplayName;
 
-#if WITH_EDITOR
 #define DEFINE_INPUT_METASOUND_PARAM(NAME, NAME_TEXT, TOOLTIP_TEXT)						\
 	const TCHAR* NAME##Name = TEXT(NAME_TEXT);											\
 	const FText NAME##Tooltip = LOCTEXT(#NAME "InputTooltip", TOOLTIP_TEXT);			\
@@ -38,22 +39,31 @@ namespace HarmonixMetasound
 	const TCHAR* NAME##Name = TEXT(NAME_TEXT);											\
 	const FText NAME##Tooltip = LOCTEXT(#NAME "OutputTooltip", TOOLTIP_TEXT);			\
     const FText NAME##DisplayName = LOCTEXT(#NAME "OutputDisplayName", NAME_TEXT);
-#else 
-#define DEFINE_INPUT_METASOUND_PARAM(NAME, NAME_TEXT, TOOLTIP_TEXT)		\
-	const TCHAR* NAME##Name = TEXT(NAME_TEXT);							\
-	const FText NAME##Tooltip = FText::GetEmpty();						\
-	const FText NAME##DisplayName = FText::GetEmpty();
-#define DEFINE_OUTPUT_METASOUND_PARAM(NAME, NAME_TEXT, TOOLTIP_TEXT)	\
-	const TCHAR* NAME##Name = TEXT(NAME_TEXT);							\
-	const FText NAME##Tooltip = FText::GetEmpty();						\
-	const FText NAME##DisplayName = FText::GetEmpty();
-#endif // WITH_EDITOR
 
 // Alias an existing param definition. Helpful for re-using definitions while providing a public node API.
 #define DEFINE_METASOUND_PARAM_ALIAS(ALIAS_NAME, TARGET_NAME) \
 	const TCHAR* ALIAS_NAME##Name = TARGET_NAME##Name; \
 	const FText& ALIAS_NAME##Tooltip = TARGET_NAME##Tooltip; \
 	const FText& ALIAS_NAME##DisplayName = TARGET_NAME##DisplayName; 
+
+#else // WITH_EDITOR
+
+#define DECLARE_METASOUND_PARAM_EXTERN(NAME)      \
+	HARMONIXMETASOUND_API extern const TCHAR* NAME##Name;
+
+#define DECLARE_METASOUND_PARAM_ALIAS(NAME)      \
+	HARMONIXMETASOUND_API extern const TCHAR* NAME##Name;
+
+#define DEFINE_INPUT_METASOUND_PARAM(NAME, NAME_TEXT, TOOLTIP_TEXT)		\
+	const TCHAR* NAME##Name = TEXT(NAME_TEXT);
+#define DEFINE_OUTPUT_METASOUND_PARAM(NAME, NAME_TEXT, TOOLTIP_TEXT)	\
+	const TCHAR* NAME##Name = TEXT(NAME_TEXT);
+
+// Alias an existing param definition. Helpful for re-using definitions while providing a public node API.
+#define DEFINE_METASOUND_PARAM_ALIAS(ALIAS_NAME, TARGET_NAME) \
+	const TCHAR* ALIAS_NAME##Name = TARGET_NAME##Name;
+
+#endif // WITH_EDITOR
 
 	namespace CommonPinNames
 	{
@@ -104,6 +114,12 @@ namespace HarmonixMetasound
 			DECLARE_METASOUND_PARAM_EXTERN(AudioMono);
 			DECLARE_METASOUND_PARAM_EXTERN(AudioLeft);
 			DECLARE_METASOUND_PARAM_EXTERN(AudioRight);
+			DECLARE_METASOUND_PARAM_EXTERN(AudioCenter)
+			DECLARE_METASOUND_PARAM_EXTERN(AudioLFE)
+			DECLARE_METASOUND_PARAM_EXTERN(AudioLeftBack)
+			DECLARE_METASOUND_PARAM_EXTERN(AudioRightBack)
+			DECLARE_METASOUND_PARAM_EXTERN(AudioLeftSide)
+			DECLARE_METASOUND_PARAM_EXTERN(AudioRightSide)
 			DECLARE_METASOUND_PARAM_EXTERN(Timestamp);
 			DECLARE_METASOUND_PARAM_EXTERN(ShouldQuantizeTimestamp);
 			DECLARE_METASOUND_PARAM_EXTERN(QuantizationUnit);
@@ -126,6 +142,7 @@ namespace HarmonixMetasound
 			DECLARE_METASOUND_PARAM_EXTERN(TransportContinue)
 			DECLARE_METASOUND_PARAM_EXTERN(TransportStop)
 			DECLARE_METASOUND_PARAM_EXTERN(TransportKill)
+			DECLARE_METASOUND_PARAM_EXTERN(TransportSeek)
 			DECLARE_METASOUND_PARAM_EXTERN(MusicTimestamp)
 			DECLARE_METASOUND_PARAM_EXTERN(SeekTarget)
 			DECLARE_METASOUND_PARAM_EXTERN(AudioMono)

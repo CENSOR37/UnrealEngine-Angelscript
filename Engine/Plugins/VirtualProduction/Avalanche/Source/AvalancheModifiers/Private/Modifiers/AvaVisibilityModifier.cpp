@@ -11,15 +11,6 @@
 
 void UAvaVisibilityModifier::Apply()
 {
-	AActor* const ModifyActor = GetModifiedActor();
-
-	// Early exit if the modify actor is NOT being isolated. The outliner will manage the visibility for the actor and it's children.
-	if (FAvaModifiersActorUtils::IsActorNotIsolated(ModifyActor))
-	{
-		Next();
-		return;
-	}
-
 	const FActorModifierSceneTreeUpdateExtension* SceneExtension = GetExtension<FActorModifierSceneTreeUpdateExtension>();
 	if (!SceneExtension)
 	{
@@ -35,6 +26,7 @@ void UAvaVisibilityModifier::Apply()
 		return;
 	}
 
+	AActor* const ModifyActor = GetModifiedActor();
 	const TArray<TWeakObjectPtr<AActor>> AttachedActors = SceneExtension->GetDirectChildrenActor(ModifyActor);
 
 #if WITH_EDITOR
@@ -45,12 +37,17 @@ void UAvaVisibilityModifier::Apply()
 
 	// Top most modifier in tree has priority over this one if it is hiding current one
 	bool bIsNestedVisibilityModifier = false;
-	if (const UAvaVisibilityModifier* VisibilityModifier = GetFirstModifierAbove(ModifyActor))
+	const TArray<UAvaVisibilityModifier*> VisibilityModifiers = GetModifiersAbove(ModifyActor);
+	if (!VisibilityModifiers.IsEmpty())
 	{
-		// This actor is not visible and hidden by root visibility modifier do not proceed
-		if (VisibilityModifier->IsChildActorHidden(ModifyActor))
+		// This actor is not visible and hidden by another visibility modifier do not proceed
+		for (const UAvaVisibilityModifier* VisibilityModifier : VisibilityModifiers)
 		{
-			bIsNestedVisibilityModifier = true;
+			if (VisibilityModifier && VisibilityModifier->IsChildActorHidden(ModifyActor))
+			{
+				bIsNestedVisibilityModifier = true;
+				break;
+			}
 		}
 	}
 	// We are the top root modifier, if this actor is hidden, do not handle children actors
@@ -115,8 +112,11 @@ void UAvaVisibilityModifier::Apply()
 		}
 	}
 
-	// Untrack previous actors that are not attached anymore
-	VisibilityShared->RestoreActorsState(this, ChildrenActorsWeak.Difference(NewChildrenActorsWeak));
+	if (!bIsNestedVisibilityModifier)
+	{
+		// Untrack previous actors that are not attached anymore
+		VisibilityShared->RestoreActorsState(this, ChildrenActorsWeak.Difference(NewChildrenActorsWeak));
+	}
 
 	ChildrenActorsWeak = NewChildrenActorsWeak;
 
@@ -175,6 +175,7 @@ void UAvaVisibilityModifier::OnModifierCDOSetup(FActorModifierCoreMetadata& InMe
 	InMetadata.SetName(TEXT("Visibility"));
 	InMetadata.SetCategory(TEXT("Rendering"));
 #if WITH_EDITOR
+	InMetadata.SetDisplayName(LOCTEXT("ModifierDisplayName", "Visibility"));
 	InMetadata.SetDescription(LOCTEXT("ModifierDescription", "Controls the visibility of a range of child actors by index"));
 #endif
 }
@@ -208,6 +209,11 @@ void UAvaVisibilityModifier::OnActorVisibilityChanged(AActor* InActor)
 	const UAvaVisibilityModifier* Modifier = GetFirstModifierAbove(ActorModified);
 
 	if (bThisActorUpdated && Modifier)
+	{
+		return;
+	}
+
+	if (Modifier && Modifier->IsChildActorHidden(InActor))
 	{
 		return;
 	}
@@ -300,17 +306,15 @@ UAvaVisibilityModifier* UAvaVisibilityModifier::GetFirstModifierAbove(AActor* In
 	return FirstModifierAbove;
 }
 
-UAvaVisibilityModifier* UAvaVisibilityModifier::GetLastModifierAbove(AActor* InActor)
+TArray<UAvaVisibilityModifier*> UAvaVisibilityModifier::GetModifiersAbove(AActor* InActor)
 {
-	UAvaVisibilityModifier* LastModifierAbove = nullptr;
-
+	TArray<UAvaVisibilityModifier*> Modifiers;
 	while (UAvaVisibilityModifier* VisibilityModifier = GetFirstModifierAbove(InActor))
 	{
-		LastModifierAbove = VisibilityModifier;
-		InActor = LastModifierAbove->GetModifiedActor();
+		Modifiers.Add(VisibilityModifier);
+		InActor = VisibilityModifier->GetModifiedActor();
 	}
-
-	return LastModifierAbove;
+	return Modifiers;
 }
 
 AActor* UAvaVisibilityModifier::GetDirectChildren(AActor* InParentActor, AActor* InChildActor)

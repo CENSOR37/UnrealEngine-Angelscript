@@ -26,6 +26,8 @@
 #include "Widgets/Text/STextBlock.h"
 #include "Widgets/Views/SListView.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(CameraObjectInterfaceParametersToolkit)
+
 #define LOCTEXT_NAMESPACE "CameraObjectInterfaceParametersToolkit"
 
 namespace UE::Cameras
@@ -410,9 +412,15 @@ class FDataParameterPinTypeSelectorFilter : public IPinTypeSelectorFilter
 		FEdGraphPinType PinType = InItem->GetPinType(false);
 		if (PinType.PinCategory == UEdGraphSchema_K2::PC_Boolean ||
 				PinType.PinCategory == UEdGraphSchema_K2::PC_Int ||
+				PinType.PinCategory == UEdGraphSchema_K2::PC_Int64 ||
 				PinType.PinCategory == UEdGraphSchema_K2::PC_Float ||
 				PinType.PinCategory == UEdGraphSchema_K2::PC_Double ||
 				PinType.PinCategory == UEdGraphSchema_K2::PC_Real)
+		{
+			return false;
+		}
+
+		if (PinType.PinCategory == UEdGraphSchema_K2::PC_Byte && PinType.PinSubCategoryObject == nullptr)
 		{
 			return false;
 		}

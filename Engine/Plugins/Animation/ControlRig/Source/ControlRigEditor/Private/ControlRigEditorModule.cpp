@@ -41,6 +41,8 @@
 #include <Editor/ControlRigEditorCommands.h>
 #include "ControlRigHierarchyCommands.h"
 #include "ControlRigModularRigCommands.h"
+#include "Editor/ModularRigEventQueueCommands.h"
+#include "RigDependencyGraph/RigDependencyGraphCommands.h"
 #include "Animation/AnimSequence.h"
 #include "Editor/ControlRigEditorEditMode.h"
 #include "ControlRigElementDetails.h"
@@ -50,12 +52,13 @@
 #include "ControlRigAnimGraphDetails.h"
 #include "ControlRigBlueprintDetails.h"
 #include "ControlRigOverrideDetails.h"
+#include "ControlRigShapeSettingsDetails.h"
 #include "Subsystems/AssetEditorSubsystem.h"
 #include "Sequencer/ControlRigParameterTrackEditor.h"
 #include "ActorFactories/ActorFactorySkeletalMesh.h"
 #include "ControlRigThumbnailRenderer.h"
 #include "RigVMModel/RigVMController.h"
-#include "ControlRigBlueprint.h"
+#include "ControlRigBlueprintLegacy.h"
 #include "Dialogs/Dialogs.h"
 #include "Settings/ControlRigSettings.h"
 #include "IPersonaToolkit.h"
@@ -74,6 +77,7 @@
 #include "Rigs/FKControlRig.h"
 #include "SBakeToControlRigDialog.h"
 #include "Units/Execution/RigUnit_InverseExecution.h"
+#include "Units/Execution/RigUnit_DynamicHierarchy.h"
 #include "Widgets/SRigVMGraphPinVariableBinding.h"
 #include "ControlRigPythonLogDetails.h"
 #include "Dialog/SCustomDialog.h"
@@ -103,6 +107,7 @@
 #include "Editor/ControlRigLegacyEditor.h"
 #endif
 #include "Editor/ControlRigNewEditor.h"
+#include "Graph/ControlRigGraphSchema.h"
 
 #if WITH_RIGVMLEGACYEDITOR
 #include "SKismetInspector.h"
@@ -122,6 +127,8 @@ void FControlRigEditorModule::StartupModule()
 	FControlRigEditorCommands::Register();
 	FControlRigHierarchyCommands::Register();
 	FControlRigModularRigCommands::Register();
+	FModularRigEventQueueCommands::Register();
+	FRigDependencyGraphCommands::Register();
 	FControlRigEditorStyle::Get();
 
 	EdGraphPanelPinFactory = MakeShared<FControlRigGraphPanelPinFactory>();
@@ -180,6 +187,10 @@ void FControlRigEditorModule::StartupModule()
 
 	PropertiesToUnregisterOnShutdown.Add(FControlRigOverrideContainer::StaticStruct()->GetFName());
 	PropertyEditorModule.RegisterCustomPropertyTypeLayout(PropertiesToUnregisterOnShutdown.Last(), FOnGetPropertyTypeCustomizationInstance::CreateStatic(&FControlRigOverrideDetails::MakeInstance));
+
+	PropertiesToUnregisterOnShutdown.Add(FRigUnit_HierarchyAddControl_ShapeSettings::StaticStruct()->GetFName());
+	PropertyEditorModule.RegisterCustomPropertyTypeLayout(PropertiesToUnregisterOnShutdown.Last(), FOnGetPropertyTypeCustomizationInstance::CreateStatic(&FControlRigShapeSettingsDetails::MakeInstance));
+	
 
 	// Register asset tools
 	auto RegisterAssetTypeAction = [this](const TSharedRef<IAssetTypeActions>& InAssetTypeAction)
@@ -252,6 +263,9 @@ void FControlRigEditorModule::StartupModule()
 	FRigVMUserWorkflowProvider Provider;
 	Provider.BindUFunction(UControlRigTransformWorkflowOptions::StaticClass()->GetDefaultObject(), TEXT("ProvideWorkflows"));
 	WorkflowHandles.Add(WorkflowRegistry->RegisterProvider(nullptr, Provider));
+
+	RigDependencyGraphPanelNodeFactory = MakeShareable(new FRigDependencyGraphPanelNodeFactory());
+	FEdGraphUtilities::RegisterVisualNodeFactory(RigDependencyGraphPanelNodeFactory);
 }
 
 void FControlRigEditorModule::ShutdownModule()
@@ -314,11 +328,27 @@ void FControlRigEditorModule::ShutdownModule()
 	WorkflowHandles.Reset();
 
 	UnregisterPropertySectionMappings();
+
+	if (RigDependencyGraphPanelNodeFactory.IsValid())
+	{
+		FEdGraphUtilities::UnregisterVisualNodeFactory(RigDependencyGraphPanelNodeFactory);
+		RigDependencyGraphPanelNodeFactory.Reset();
+	}
 }
 
-UClass* FControlRigEditorModule::GetRigVMBlueprintClass() const
+UClass* FControlRigEditorModule::GetRigVMAssetClass() const
 {
 	return UControlRigBlueprint::StaticClass();
+}
+
+UClass* FControlRigEditorModule::GetRigVMEdGraphSchemaClass() const
+{
+	return UControlRigGraphSchema::StaticClass();
+}
+
+UScriptStruct* FControlRigEditorModule::GetRigVMExecuteContextStruct() const
+{
+	return FControlRigExecuteContext::StaticStruct();
 }
 
 TSharedRef<FPropertySection> FControlRigEditorModule::RegisterPropertySection(FPropertyEditorModule& PropertyModule, FName ClassName, FName SectionName, FText DisplayName)
@@ -348,12 +378,12 @@ void FControlRigEditorModule::UnregisterPropertySectionMappings()
 	RegisteredPropertySections.Empty();
 }
 
-void FControlRigEditorModule::GetNodeContextMenuActions(IRigVMClientHost* RigVMClientHost,
-	const URigVMEdGraphNode* EdGraphNode, URigVMNode* ModelNode, UToolMenu* Menu) const
+void FControlRigEditorModule::GetNodeContextMenuActions(TScriptInterface<IRigVMClientHost> RigVMClientHost,
+                                                        const URigVMEdGraphNode* EdGraphNode, URigVMNode* ModelNode, UToolMenu* Menu) const
 {
 	FRigVMEditorModule::GetNodeContextMenuActions(RigVMClientHost, EdGraphNode, ModelNode, Menu);
 
-	UControlRigBlueprint* ControlRigBlueprint = Cast<UControlRigBlueprint>(RigVMClientHost);
+	UControlRigBlueprint* ControlRigBlueprint = Cast<UControlRigBlueprint>(RigVMClientHost.GetObject());
 	if(ControlRigBlueprint == nullptr)
 	{
 		return;
@@ -539,7 +569,7 @@ void FControlRigEditorModule::GetNodeContextMenuActions(IRigVMClientHost* RigVMC
 		}
 	}
 
-	GetDirectManipulationMenuActions(RigVMClientHost, ModelNode, nullptr, Menu);
+	GetDirectManipulationMenuActions(RigVMClientHost.GetInterface(), ModelNode, nullptr, Menu);
 
 	if (RigElementsToSelect.Num() > 0)
 	{
@@ -607,8 +637,38 @@ void FControlRigEditorModule::GetNodeContextMenuActions(IRigVMClientHost* RigVMC
 						if(NewNameStr != OldNameStr)
 						{
 							Key.Name = *NewNameStr;
-							if(ControlRigBlueprint->Hierarchy->GetIndex(Key) != INDEX_NONE)
+
+							bool bIsValid = ControlRigBlueprint->Hierarchy->GetIndex(Key) != INDEX_NONE;
+
+							if (!bIsValid)
 							{
+								for (ERigElementType ElementType = ERigElementType::First; ElementType <= ERigElementType::Last; ElementType = static_cast<ERigElementType>(static_cast<int32>(ElementType) + 1))
+								{
+									Key.Type = ElementType;
+									if (ControlRigBlueprint->Hierarchy->GetIndex(Key) != INDEX_NONE)
+									{
+										bIsValid = true;
+										break;
+									}
+								}
+							}
+
+							if(bIsValid)
+							{
+								if (Key.Type != Pair.Value.Type)
+								{
+									if (const URigVMPin* ParentPin = Pin->GetParentPin())
+									{
+										if (ParentPin->GetCPPTypeObject() == FRigElementKey::StaticStruct())
+										{
+											if (const URigVMPin* TypePin = ParentPin->FindSubPin(GET_MEMBER_NAME_STRING_CHECKED(FRigElementKey, Type)))
+											{
+												const FString TypeAsString = StaticEnum<ERigElementType>()->GetNameStringByValue(static_cast<int64>(Key.Type));
+												Controller->SetPinDefaultValue(TypePin->GetPinPath(), TypeAsString, false, true, false, true);
+											}
+										}
+									}
+								}
 								Controller->SetPinDefaultValue(Pin->GetPinPath(), NewNameStr, false, true, false, true);
 								ReplacedNames++;
 							}
@@ -687,10 +747,10 @@ void FControlRigEditorModule::GetNodeContextMenuActions(IRigVMClientHost* RigVMC
 	}
 }
 
-void FControlRigEditorModule::GetPinContextMenuActions(IRigVMClientHost* RigVMClientHost, const UEdGraphPin* EdGraphPin, URigVMPin* ModelPin, UToolMenu* Menu) const
+void FControlRigEditorModule::GetPinContextMenuActions(TScriptInterface<IRigVMClientHost> RigVMClientHost, const UEdGraphPin* EdGraphPin, URigVMPin* ModelPin, UToolMenu* Menu) const
 {
 	FRigVMEditorModule::GetPinContextMenuActions(RigVMClientHost, EdGraphPin, ModelPin, Menu);
-	GetDirectManipulationMenuActions(RigVMClientHost, ModelPin->GetNode(), ModelPin, Menu);
+	GetDirectManipulationMenuActions(RigVMClientHost.GetInterface(), ModelPin->GetNode(), ModelPin, Menu);
 }
 
 bool FControlRigEditorModule::AssetsPublicFunctionsAllowed(const FAssetData& InAssetData) const
@@ -719,7 +779,7 @@ void FControlRigEditorModule::GetDirectManipulationMenuActions(IRigVMClientHost*
     // Add direct manipulation context menu entries
 	if(UControlRigBlueprint* ControlRigBlueprint = Cast<UControlRigBlueprint>(RigVMClientHost))
 	{
-		UControlRig* DebuggedRig = Cast<UControlRig>(ControlRigBlueprint->GetObjectBeingDebugged());
+		UControlRig* DebuggedRig = Cast<UControlRig>(ControlRigBlueprint->GetRigVMAssetInterface()->GetObjectBeingDebugged());
 		if(DebuggedRig == nullptr)
 		{
 			return;

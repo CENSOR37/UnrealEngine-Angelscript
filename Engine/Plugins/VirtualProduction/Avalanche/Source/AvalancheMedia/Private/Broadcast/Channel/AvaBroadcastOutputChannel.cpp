@@ -221,7 +221,10 @@ FAvaBroadcastOutputChannel::~FAvaBroadcastOutputChannel()
 #if WITH_EDITOR
 	for (UMediaOutput* MediaOutput : MediaOutputs)
 	{
-		MediaOutput->OnOutputModified().RemoveAll(this);
+		if (MediaOutput)
+		{
+			MediaOutput->OnOutputModified().RemoveAll(this);
+		}
 	}
 #endif
 }
@@ -465,14 +468,18 @@ FAvaBroadcastMediaOutputInfo* FAvaBroadcastOutputChannel::GetMediaOutputInfoMuta
 	return (MediaOutputInfos.IsValidIndex(Index)) ? &MediaOutputInfos[Index] : nullptr; 
 }
 
-inline void UpdatePlaceHolderRenderTarget(TObjectPtr<UTextureRenderTarget2D>& InOutRenderTarget, FName InBaseName, const FIntPoint& InSize, EPixelFormat InFormat, const FLinearColor& InClearColor)
+namespace UE::AvaMedia::BroadcastChannel
 {
-	if (!InOutRenderTarget)
+	inline void UpdatePlaceHolderRenderTarget(TObjectPtr<UTextureRenderTarget2D>& InOutRenderTarget, FName InBaseName, const FIntPoint& InSize, EPixelFormat InFormat, const FLinearColor& InClearColor)
 	{
-		InOutRenderTarget = UE::AvaMediaRenderTargetUtils::CreateDefaultRenderTarget(InBaseName);
-	}
+		using namespace UE::AvaMediaRenderTargetUtils;
+		if (!InOutRenderTarget)
+		{
+			InOutRenderTarget = CreateDefaultRenderTarget(InBaseName);
+		}
 
-	UE::AvaMediaRenderTargetUtils::UpdateRenderTarget(InOutRenderTarget.Get(), InSize, InFormat, InClearColor);
+		UpdateRenderTarget(InOutRenderTarget.Get(), InSize, InFormat, InClearColor);
+	}
 }
 
 bool FAvaBroadcastOutputChannel::IsEditingEnabled() const
@@ -539,8 +546,18 @@ void FAvaBroadcastOutputChannel::UpdatePlaceholderRenderTargets()
 	static const FName PlaceholderRenderTargetName = TEXT("AvaOutputChannel_PlaceHolderRT");
 	static const FName PlaceholderRenderTargetTmpName = TEXT("AvaOutputChannel_TmpPlaceHolderRT");
 
+	using namespace UE::AvaMediaRenderTargetUtils;
+	const FIntPoint PreviousRenderTargetSize = GetRenderTargetSizeSafe(PlaceholderRenderTarget);
+	
+	using namespace UE::AvaMedia::BroadcastChannel;
 	UpdatePlaceHolderRenderTarget(PlaceholderRenderTarget, PlaceholderRenderTargetName, RenderTargetSize, RenderTargetFormat, ClearColor);
 	UpdatePlaceHolderRenderTarget(PlaceholderRenderTargetTmp, PlaceholderRenderTargetTmpName, RenderTargetSize, RenderTargetFormat, ClearColor);
+
+	// Broadcast the render target resize for editor to resize preview brushes.
+	if (PreviousRenderTargetSize != GetRenderTargetSizeSafe(PlaceholderRenderTarget))
+	{
+		OnChannelChanged.Broadcast(*this, EAvaBroadcastChannelChange::RenderTarget);
+	}
 }
 
 void FAvaBroadcastOutputChannel::UpdateOverridePlaceholder()
@@ -1221,7 +1238,7 @@ void FAvaBroadcastOutputChannel::UpdateViewportTarget()
 			}
 
 			FAvaBroadcastCapture* AvaMediaCapture = MediaCaptures.Find(MediaOutput);
-			UMediaCapture* const MediaCapture = AvaMediaCapture ? AvaMediaCapture->MediaCapture : nullptr;
+			UMediaCapture* const MediaCapture = AvaMediaCapture ? AvaMediaCapture->MediaCapture.Get() : nullptr;
 			
 			// Double Check and Skip Updating SceneViewport / RenderTarget if not Capturing
 			// Remark: if the capture is an external/removable device, it can stop the capture.

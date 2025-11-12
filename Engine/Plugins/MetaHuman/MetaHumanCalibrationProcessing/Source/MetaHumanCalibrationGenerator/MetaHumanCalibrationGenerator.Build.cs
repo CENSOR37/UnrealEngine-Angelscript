@@ -20,7 +20,7 @@ public class MetaHumanCalibrationGenerator : ModuleRules
 	{
 		bUsePrecompiled = !BuildForDevelopment;
 		PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
-		ShortName = "MHStereoCalibrator";
+		ShortName = "MHCalibGenerator";
 
 		PublicDependencyModuleNames.AddRange(new string[] {
 			"Core",
@@ -31,19 +31,26 @@ public class MetaHumanCalibrationGenerator : ModuleRules
 
 		PrivateDependencyModuleNames.AddRange(new string[] {
 			"MetaHumanCalibrationLib",
+			"MetaHumanCalibrationCore",
 			"CaptureDataEditor",
 			"CaptureDataUtils",
-			"MetaHumanCaptureData",
 			"SlateCore",
 			"Slate",
 			"ImageWrapper",
 			"ImgMedia",
+			"ImageCore",
 			"CaptureUtils",
 			"MetaHumanImageViewer",
 			"SequencerWidgets",
 			"Projects",
 			"InputCore",
 			"OutputLog",
+			"Json",
+			"JsonUtilities",
+			"WorkspaceMenuStructure",
+			"SettingsEditor",
+			"OpenCVHelper",
+			"OpenCV"
 		});
 
 		if (Target.bBuildEditor)

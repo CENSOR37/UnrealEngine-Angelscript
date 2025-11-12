@@ -20,9 +20,28 @@
 #include "Traits/IsCharType.h"
 #include "Traits/IsContiguousContainer.h"
 
+#include <iterator>
 #include <type_traits>
 
 template <typename T> struct TIsContiguousContainer;
+
+namespace UE::Core::Private
+{
+
+class FDynamicStringBuilderToken
+{
+	explicit FDynamicStringBuilderToken() = default;
+	template <typename CharType> friend class ::TStringBuilderBase;
+	template <typename CharType, int32 BufferSize> friend class ::TStringBuilderWithBuffer;
+};
+
+class FExternalStringBuilderToken
+{
+	explicit FExternalStringBuilderToken() = default;
+	template <typename CharType> friend class ::TExternalStringBuilder;
+};
+
+} // UE::Core::Private
 
 /**
  * String Builder
@@ -66,14 +85,6 @@ public:
 	/** The string view type that this builder is compatible with. */
 	using ViewType = TStringView<ElementType>;
 
-	/** Whether the given type can be appended to this builder using the append operator. */
-	template <typename AppendType>
-	inline constexpr static bool TCanAppend_V = std::is_same_v<BuilderType&, decltype(DeclVal<BuilderType&>() << DeclVal<AppendType>())>;
-
-	/** Whether the given range type can have its elements appended to the builder using the append operator. */
-	template <typename RangeType>
-	inline constexpr static bool TCanAppendRange_V = TIsContiguousContainer<RangeType>::Value && TCanAppend_V<decltype(*::GetData(DeclVal<RangeType>()))>;
-
 				TStringBuilderBase() = default;
 	CORE_API	~TStringBuilderBase();
 
@@ -94,9 +105,10 @@ public:
 		return *this = ViewType(Str);
 	}
 
+	UE_DEPRECATED(5.7, "Use TStringBuilder<N> or T[CharType]StringBuilder<N> or TExternalStringBuilder<CharType>.")
 	inline TStringBuilderBase(CharType* BufferPointer, int32 BufferCapacity)
+		: TStringBuilderBase(BufferPointer, BufferCapacity, UE::Core::Private::FDynamicStringBuilderToken{})
 	{
-		Initialize(BufferPointer, BufferCapacity);
 	}
 
 	inline int32 Len() const
@@ -130,7 +142,7 @@ public:
 	UE_DEPRECATED(5.6, "Call the non-const operator*().")
 	inline const CharType* ToString() const UE_LIFETIMEBOUND
 	{
-		EnsureNulTerminated();
+		const_cast<TStringBuilderBase*>(this)->EnsureNulTerminated();
 		return Base;
 	}
 
@@ -145,7 +157,7 @@ public:
 	UE_DEPRECATED(5.6, "Call the non-const operator*().")
 	inline const CharType* operator*() const UE_LIFETIMEBOUND
 	{
-		EnsureNulTerminated();
+		const_cast<TStringBuilderBase*>(this)->EnsureNulTerminated();
 		return Base;
 	}
 
@@ -331,9 +343,13 @@ public:
 	 *
 	 * @return The builder, to allow additional operations to be composed with this one.
 	 */
-	template <typename RangeType, typename DelimiterType,
-		std::enable_if_t<TCanAppendRange_V<RangeType&&> && TCanAppend_V<DelimiterType&&>>* = nullptr>
-	inline BuilderType& Join(RangeType&& InRange, DelimiterType&& InDelimiter)
+	template <typename RangeType, typename DelimiterType>
+		requires requires (BuilderType& Builder, RangeType&& Range, const DelimiterType& Delimiter)
+		{
+			Builder << *std::begin(Range);
+			Builder << Delimiter;
+		}
+	inline BuilderType& Join(RangeType&& InRange, const DelimiterType& InDelimiter)
 	{
 		bool bFirst = true;
 		for (auto&& Elem : Forward<RangeType>(InRange))
@@ -364,9 +380,13 @@ public:
 	 *
 	 * @return The builder, to allow additional operations to be composed with this one.
 	 */
-	template <typename RangeType, typename DelimiterType, typename QuoteType,
-		std::enable_if_t<TCanAppendRange_V<RangeType> && TCanAppend_V<DelimiterType&&> && TCanAppend_V<QuoteType&&>>* = nullptr>
-	inline BuilderType& JoinQuoted(RangeType&& InRange, DelimiterType&& InDelimiter, QuoteType&& InQuote)
+	template <typename RangeType, typename DelimiterType, typename QuoteType>
+		requires requires (BuilderType& Builder, RangeType&& Range, const DelimiterType& Delimiter, const QuoteType& Quote)
+	{
+		Builder << Quote << *std::begin(Range) << Quote;
+		Builder << Delimiter;
+	}
+	inline BuilderType& JoinQuoted(RangeType&& InRange, const DelimiterType& InDelimiter, const QuoteType& InQuote)
 	{
 		bool bFirst = true;
 		for (auto&& Elem : Forward<RangeType>(InRange))
@@ -418,6 +438,22 @@ private:
 	friend inline const CharType* end  (const TStringBuilderBase& Builder) { return Builder.GetData() + Builder.Len(); }
 
 protected:
+	inline TStringBuilderBase(CharType* InBase, int32 InCapacity, UE::Core::Private::FDynamicStringBuilderToken)
+		: Base(InBase)
+		, CurPos(InBase)
+		, End(InBase + InCapacity)
+	{
+	}
+
+	inline TStringBuilderBase(CharType* InBase, int32 InCapacity, UE::Core::Private::FExternalStringBuilderToken)
+		: Base(InBase)
+		, CurPos(InBase)
+		, End(InBase + InCapacity)
+		, bIsExternal(true)
+	{
+	}
+
+	UE_DEPRECATED(5.7, "Use TStringBuilder<N> or T[CharType]StringBuilder<N> or TExternalStringBuilder<CharType>.")
 	inline void Initialize(CharType* InBase, int32 InCapacity)
 	{
 		Base	= InBase;
@@ -425,17 +461,17 @@ protected:
 		End		= Base + InCapacity;
 	}
 
-	inline void EnsureNulTerminated() const
+	inline void EnsureNulTerminated()
 	{
+		EnsureAdditionalCapacity(1);
 		*CurPos = CharType(0);
 	}
 
 	inline void EnsureAdditionalCapacity(int32 RequiredAdditionalCapacity)
 	{
-		// precondition: we know the current buffer has enough capacity
-		// for the existing string including NUL terminator
+		// precondition: we know the current buffer has enough capacity for the existing string
 
-		if ((CurPos + RequiredAdditionalCapacity) < End)
+		if (LIKELY((CurPos + RequiredAdditionalCapacity) <= End))
 		{
 			return;
 		}
@@ -443,16 +479,16 @@ protected:
 		Extend(RequiredAdditionalCapacity);
 	}
 
-	CORE_API void	Extend(SIZE_T ExtraCapacity);
-	CORE_API void*	AllocBuffer(SIZE_T CharCount);
-	CORE_API void	FreeBuffer(void* Buffer, SIZE_T CharCount);
+	CORE_API void Extend(SIZE_T ExtraCapacity);
 
-	static inline CharType EmptyBuffer[1]{};
+	void*	AllocBuffer(SIZE_T CharCount);
+	void	FreeBuffer(void* Buffer);
 
-	CharType*	Base = EmptyBuffer;
-	CharType*	CurPos = Base;
-	CharType*	End = Base + 1;
+	CharType*	Base = nullptr;
+	CharType*	CurPos = nullptr;
+	CharType*	End = nullptr;
 	bool		bIsDynamic = false;
+	bool		bIsExternal = false;
 };
 
 template <typename CharType>
@@ -473,7 +509,7 @@ class TStringBuilderWithBuffer : public TStringBuilderBase<CharType>
 {
 public:
 	inline TStringBuilderWithBuffer()
-		: TStringBuilderBase<CharType>(StringBuffer, BufferSize)
+		: TStringBuilderBase<CharType>(StringBuffer, BufferSize, UE::Core::Private::FDynamicStringBuilderToken{})
 	{
 	}
 
@@ -481,8 +517,8 @@ public:
 	 * Construct a string builder by appending the arguments using operator<<.
 	 */
 	template <typename... ArgTypes>
-	explicit TStringBuilderWithBuffer(EInPlace, ArgTypes&&... Args)
-		: TStringBuilderBase<CharType>(StringBuffer, BufferSize)
+	[[nodiscard]] inline explicit TStringBuilderWithBuffer(EInPlace, ArgTypes&&... Args)
+		: TStringBuilderBase<CharType>(StringBuffer, BufferSize, UE::Core::Private::FDynamicStringBuilderToken{})
 	{
 		(*this << ... << (ArgTypes&&)Args);
 	}
@@ -490,7 +526,26 @@ public:
 	using TStringBuilderBase<CharType>::operator=;
 
 private:
-	CharType StringBuffer[BufferSize];
+	CharType StringBuffer[BufferSize > 0 ? BufferSize : 1];
+};
+
+//////////////////////////////////////////////////////////////////////////
+
+/**
+ * A string builder with fixed-size external storage.
+ *
+ * Asserts if external storage is exhausted.
+ */
+template <typename CharType>
+class TExternalStringBuilder : public TStringBuilderBase<CharType>
+{
+public:
+	[[nodiscard]] inline explicit TExternalStringBuilder(CharType* Buffer, int32 BufferSize)
+		: TStringBuilderBase<CharType>(Buffer, BufferSize, UE::Core::Private::FExternalStringBuilderToken{})
+	{
+	}
+
+	using TStringBuilderBase<CharType>::operator=;
 };
 
 //////////////////////////////////////////////////////////////////////////

@@ -66,7 +66,7 @@ struct FLocalPlayerContext
 
 	/** Templated version of GetPlayerController() */
 	template<class T>
-	FORCEINLINE T* GetPlayerController(bool bCastChecked = false) const
+	inline T* GetPlayerController(bool bCastChecked = false) const
 	{
 		if (bCastChecked)
 		{ 
@@ -83,7 +83,7 @@ struct FLocalPlayerContext
 
 	/** Templated Getter for the Game State */
 	template<class T>
-	FORCEINLINE T* GetGameState(bool bCastChecked = false) const
+	inline T* GetGameState(bool bCastChecked = false) const
 	{
 		if (bCastChecked)
 		{
@@ -100,7 +100,7 @@ struct FLocalPlayerContext
 
 	/** Templated Getter for the Player State */
 	template<class T>
-	FORCEINLINE T* GetPlayerState(bool bCastChecked = false) const
+	inline T* GetPlayerState(bool bCastChecked = false) const
 	{
 		if (bCastChecked)
 		{
@@ -117,7 +117,7 @@ struct FLocalPlayerContext
 
 	/** Templated Getter for the HUD */
 	template<class T>
-	FORCEINLINE T* GetHUD(bool bCastChecked = false) const
+	inline T* GetHUD(bool bCastChecked = false) const
 	{
 		if (bCastChecked)
 		{
@@ -134,7 +134,7 @@ struct FLocalPlayerContext
 
 	/** Templated getter for the player's pawn */
 	template<class T>
-	FORCEINLINE T* GetPawn(bool bCastChecked = false) const
+	inline T* GetPawn(bool bCastChecked = false) const
 	{
 		if (bCastChecked)
 		{
@@ -172,7 +172,7 @@ class ULocalPlayer : public UPlayer
 public:
 
 	/** DO NOT USE. This constructor is for internal usage only for hot-reload purposes. */
-	ULocalPlayer(FVTableHelper& Helper) : Super(Helper), SlateOperations(FReply::Unhandled()) {}
+	ENGINE_API ULocalPlayer(FVTableHelper& Helper);
 
 	/** The FUniqueNetId which this player is associated with. */
 	FUniqueNetIdRepl CachedUniqueNetId;
@@ -212,7 +212,31 @@ public:
 	/** Event called when this local player has had a new outer PlayerController set */
 	DECLARE_EVENT_OneParam(ULocalPlayer, FOnPlayerControllerChanged, APlayerController* /*NewPC*/);
 	FOnPlayerControllerChanged& OnPlayerControllerChanged() { return OnPlayerControllerChangedEvent; }
+
+	/** Whether or not we're emulating splitscreen with this player. Should only be set from screenshot functional tests. */
+	bool bEmulateSplitscreen = false;
 	
+	/** 
+	 * Set the connection identifier for this local user. 
+	 *
+	 * The connection identifier is a unique identifier for this local user on a client and is used to 
+	 * associate the local player that began a connection handshake with a player controller replicated
+	 * to the client when the connection handshake is complete.
+	 *
+	 * Only set this if you are connecting to a game server outside of the normal connection flow in the 
+	 * engine (e.g. you are sending NMT_Join manually to initiate a connection).
+	 * 
+	 * This is the expected flow for how the connection identifier should be used:
+	 *	* (Client) Set the connection identifier before sending NMT_Join, NMT_JoinSplit, NMT_JoinNoPawnSplit or NMT_JoinNoPawn.
+	 * 	* (Client) The connection identifier is sent with the join message as a URL argument.
+	 *	* (Server) Set the connection identifier on the player controller spawned on the game server.
+	 *	* (Client) Match the player controller connection identifier to the correct local user connection identifier.
+	 */
+	ENGINE_API void SetConnectionIdentifier(const int32 Id);
+
+	/** Get the client connection identifier for this local user. */
+	ENGINE_API int32 GetConnectionIdentifier() const;
+
 private:
 	TArray<FSceneViewStateReference> ViewStates;
 
@@ -221,6 +245,8 @@ private:
 	int32 ControllerId = INVALID_CONTROLLERID;
 
 	mutable FOnControllerIdChanged OnControllerIdChangedEvent;
+
+	int32 ConnectionIdentifier = 0;
 
 	/** The platform user this player is assigned to, could correspond to multiple input devices */
 	FPlatformUserId PlatformUserId;
@@ -336,7 +362,7 @@ public:
 	 * returns nullptr if the Subsystem cannot be found or the LocalPlayer is null
 	 */
 	template <typename TSubsystemClass>
-	static FORCEINLINE TSubsystemClass* GetSubsystem(const ULocalPlayer* LocalPlayer)
+	static inline TSubsystemClass* GetSubsystem(const ULocalPlayer* LocalPlayer)
 	{
 		if (LocalPlayer)
 		{
@@ -346,21 +372,22 @@ public:
 	}
 
 	/**
-	 * Get all Subsystem of specified type, this is only necessary for interfaces that can have multiple implementations instanced at a time.
-	 *
-	 * Do not hold onto this Array reference unless you are sure the lifetime is less than that of ULocalPlayer
+	 * Get a subsystem of the specificied type from the provided Player Controller's owning ULocalPlayer.
+	 * Returns nullptr if the Subsystem cannot be found or the given controller or its local player are null.
 	 */
 	template <typename TSubsystemClass>
-	UE_DEPRECATED(5.4, "This function is unsafe for re-entrancy and has been deprecated. Use GetSubsystemArrayCopy or ForEachSubsystem instead")
-	const TArray<TSubsystemClass*>& GetSubsystemArray() const
+	static FORCEINLINE TSubsystemClass* GetSubsystemFromController(const APlayerController* PC)
 	{
-		return SubsystemCollection.GetSubsystemArray<TSubsystemClass>(TSubsystemClass::StaticClass());
+		if (PC)
+		{
+			const ULocalPlayer* LocalPlayer = PC->GetLocalPlayer();
+			return LocalPlayer ? LocalPlayer->GetSubsystem<TSubsystemClass>() : nullptr;
+		}
+		return nullptr;
 	}
-
+	
 	/**
-	 * Get all Subsystem of specified type, this is only necessary for interfaces that can have multiple implementations instanced at a time.
-	 *
-	 * Do not hold onto this Array reference unless you are sure the lifetime is less than that of ULocalPlayer
+	 * Get all Subsystems of specified type, this is only necessary for interfaces that can have multiple implementations instanced at a time.
 	 */
 	template <typename TSubsystemClass>
 	TArray<TSubsystemClass*> GetSubsystemArrayCopy() const
@@ -369,7 +396,7 @@ public:
 	}
 
 	/**
-	 * Performs an operation on all all Subsystem of specified type, this is only necessary for interfaces that can have multiple implementations instanced at a time.
+	 * Performs an operation on all Subsystem of specified type, this is only necessary for interfaces that can have multiple implementations instanced at a time.
 	 */
 	template <typename TSubsystemClass>
 	void ForEachSubsystem(TFunctionRef<void(TSubsystemClass*)> Operation) const

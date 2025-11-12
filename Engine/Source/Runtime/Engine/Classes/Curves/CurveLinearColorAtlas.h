@@ -78,17 +78,18 @@ class UCurveLinearColorAtlas : public UTexture2D
 
 	ENGINE_API virtual void PostEditChangeProperty(struct FPropertyChangedEvent& PropertyChangedEvent) override;
 
-	// How many slots are available per texture
-	FORCEINLINE uint32 MaxSlotsPerTexture()
-	{
-		return TextureHeight;
-	}
-
 	// Immediately render a new material to the specified slot index(SlotIndex must be within this section's range)
 	ENGINE_API void OnCurveUpdated(UCurveBase* Curve, EPropertyChangeType::Type ChangeType);
 
 	// Re-render all texture groups
 	ENGINE_API void UpdateTextures();
+
+#endif
+
+#if WITH_EDITORONLY_DATA
+
+	ENGINE_API virtual FGuid BuildLightingGuid() override;
+
 #endif
 
 	ENGINE_API virtual void PostLoad() override;
@@ -98,24 +99,8 @@ class UCurveLinearColorAtlas : public UTexture2D
 	UFUNCTION(BlueprintCallable, Category = "Math|Curves")
 	ENGINE_API bool GetCurvePosition(UCurveLinearColor* InCurve, float& Position);
 
-#if WITH_EDITORONLY_DATA
-	UPROPERTY()
-	uint32 bIsDirty : 1;
-
-	uint32	bHasAnyDirtyTextures : 1;
-	uint32	bShowDebugColorsForNullGradients : 1;	// Renders alternate blue/yellow lines for empty gradients. Good for debugging, but turns off optimization for selective updates to gradients.
-
-	TArray<FFloat16Color> SrcData;
-#endif
 	UPROPERTY(EditAnywhere, Category = "Curves", DisplayName = "Texture Width")
 	uint32	TextureSize;						// Width of the lookup textures
-
-	UPROPERTY(EditAnywhere, Category = "Curves")
-	/** Set texture height equal to texture width. */
-	uint32 bSquareResolution : 1;
-
-	UPROPERTY(EditAnywhere, Category = "Curves", meta = (EditCondition = "!bSquareResolution"))
-	uint32	TextureHeight;						// Height of the lookup textures
 
 	UPROPERTY(EditAnywhere, Category = "Curves")
 	TArray<TObjectPtr<UCurveLinearColor>> GradientCurves;
@@ -139,7 +124,4 @@ protected:
 	ENGINE_API void RestoreCachedColorAdjustments();
 #endif
 
-#if WITH_EDITORONLY_DATA
-	FVector2D SizeXY;
-#endif
 };

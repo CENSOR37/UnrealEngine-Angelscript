@@ -457,7 +457,7 @@ struct FWorldContext
 	/** Collect FWorldContext references for garbage collection */
 	void AddReferencedObjects(FReferenceCollector& Collector, const UObject* ReferencingObject);
 
-	FORCEINLINE UWorld* World() const
+	inline UWorld* World() const
 	{
 		return ThisCurrentWorld;
 	}
@@ -755,6 +755,15 @@ public:
 	/** Sets the font used by the default Subtitle Manager */
 	UPROPERTY(globalconfig, EditAnywhere, Category=Fonts, meta=(AllowedClasses="/Script/Engine.Font", DisplayName="Subtitle Font", ConfigRestartRequired=true), AdvancedDisplay)
 	FSoftObjectPath SubtitleFontName;
+
+private:
+	UPROPERTY()
+	TObjectPtr<class UFont> MonospaceFont;
+
+public:
+	/** Sets the font used for monospace engine text, e.g. in debug displays */
+	UPROPERTY(globalconfig, EditAnywhere, Category=Fonts, meta=(AllowedClasses="/Script/Engine.Font", DisplayName="Monospace Font", ConfigRestartRequired=true), AdvancedDisplay)
+	FSoftObjectPath MonospaceFontName;
 
 private:
 	UPROPERTY()
@@ -1150,6 +1159,38 @@ public:
 	/** A material used to render the debug texture painting mask on mesh. */
 	UPROPERTY(globalconfig)
 	FSoftObjectPath TexturePaintingMaskMaterialName;
+
+	UPROPERTY()
+	TObjectPtr<class UMaterialInterface> ClayMaterial;
+
+	/** A material used to render the geometry inspection clay mode. */
+	UPROPERTY(globalconfig)
+	FSoftObjectPath ClayMaterialName;
+
+	UPROPERTY()
+	TObjectPtr<class UMaterial> ZebraMaterial;
+
+	UPROPERTY()
+	TObjectPtr<class UMaterialInstanceDynamic> ZebraMaterialInstance;
+
+	/** A material used to render the geometry inspection zebra mode. */
+	UPROPERTY(globalconfig)
+	FSoftObjectPath ZebraMaterialName;
+	
+	UPROPERTY()
+	TObjectPtr<class UMaterialInterface> FrontBackFaceMaterial;
+
+	/** A material used to render the geometry inspection front/back face mode. */
+	UPROPERTY(globalconfig)
+	FSoftObjectPath FrontBackFaceMaterialName;
+
+	UPROPERTY()
+	TObjectPtr<class UMaterialInterface> RandomColorMaterial;
+
+	/** A material used to render the geometry inspection random color mode. */
+	UPROPERTY(globalconfig)
+	FSoftObjectPath RandomColorMaterialName;
+
 #endif
 
 	/** A material used to render debug opaque material. Used in various animation editor viewport features. */
@@ -1494,6 +1535,22 @@ public:
 	/** Path of the texture used to display LightMapDensity */
 	UPROPERTY(globalconfig)
 	FSoftObjectPath LightMapDensityTextureName;
+
+	/** SMAA Area Texture */
+	UPROPERTY()
+	TObjectPtr<class UTexture2D> SMAAAreaTexture;
+
+	/** Path of the SMAA Area Texture */
+	UPROPERTY(globalconfig)
+	FSoftObjectPath SMAAAreaTextureName;
+
+	/** SMAA Search Texture */
+	UPROPERTY()
+	TObjectPtr<class UTexture2D> SMAASearchTexture;
+
+	/** Path of the SMAA Search Texture */
+	UPROPERTY(globalconfig)
+	FSoftObjectPath SMAASearchTextureName;
 
 	// Variables.
 
@@ -1950,7 +2007,7 @@ public:
 	ENGINE_API void PauseDynamicResolution();
 
 	/** Resume dynamic resolution for this frame. */
-	FORCEINLINE void ResumeDynamicResolution()
+	inline void ResumeDynamicResolution()
 	{
 		#if WITH_DYNAMIC_RESOLUTION
 			bIsDynamicResolutionPaused = false;
@@ -1962,7 +2019,7 @@ public:
 	ENGINE_API void EmitDynamicResolutionEvent(EDynamicResolutionStateEvent Event);
 
 	/** Get's global dynamic resolution state */
-	FORCEINLINE class IDynamicResolutionState* GetDynamicResolutionState()
+	inline class IDynamicResolutionState* GetDynamicResolutionState()
 	{
 		#if !WITH_DYNAMIC_RESOLUTION
 			return nullptr;
@@ -1979,7 +2036,7 @@ public:
 	ENGINE_API void ChangeDynamicResolutionStateAtNextFrame(TSharedPtr< class IDynamicResolutionState > NewState);
 
 	/** Get the user setting for dynamic resolution. */
-	FORCEINLINE bool GetDynamicResolutionUserSetting() const
+	inline bool GetDynamicResolutionUserSetting() const
 	{
 		#if !WITH_DYNAMIC_RESOLUTION
 			return false;
@@ -1989,7 +2046,7 @@ public:
 	}
 
 	/** Set the user setting for dynamic resolution. */
-	FORCEINLINE void SetDynamicResolutionUserSetting(bool Enable)
+	inline void SetDynamicResolutionUserSetting(bool Enable)
 	{
 		#if WITH_DYNAMIC_RESOLUTION
 			bDynamicResolutionEnableUserSetting = Enable;
@@ -2029,6 +2086,11 @@ public:
 	* This texture is not going to be streamed to be available right away.
 	*/
 	ENGINE_API void LoadSimpleVolumeTextures();
+
+	/** Delay loading these textures until they are needed by the renderer.
+	* The textures are uncompressed and contains no mips so they can't be streamed.
+	*/
+	ENGINE_API void LoadSMAATextures();
 
 private:
 	#if WITH_DYNAMIC_RESOLUTION
@@ -2424,7 +2486,7 @@ public:
 #endif // !UE_BUILD_SHIPPING
 
 	/** Update everything. */
-	ENGINE_API virtual void Tick( float DeltaSeconds, bool bIdleMode ) PURE_VIRTUAL(UEngine::Tick,);
+	virtual void Tick( float DeltaSeconds, bool bIdleMode ) PURE_VIRTUAL(UEngine::Tick,);
 
 	/**
 	 * Update FApp::CurrentTime / FApp::DeltaTime while taking into account max tick rate.
@@ -3011,6 +3073,13 @@ public:
 	 * @return Subtitle font.
 	 */
 	static ENGINE_API class UFont* GetSubtitleFont();
+
+	/**
+	 * Gets the engine's default monospace font.
+	 *
+	 * @return Monospace font.
+	 */
+	static ENGINE_API class UFont* GetMonospaceFont();
 
 	/**
 	 * Gets the specified additional font.
@@ -3716,19 +3785,7 @@ public:
 	}
 
 	/**
-	 * Get all Engine Subsystem of specified type, this is only necessary for interfaces that can have multiple implementations instanced at a time.
-	 */
-	template <typename TSubsystemClass>
-	UE_DEPRECATED(5.4, "This function is unsafe for re-entrancy and has been deprecated. Use ForEachEngineSubsystem or GetEngineSubsystemArrayCopy instead")
-	const TArray<TSubsystemClass*>& GetEngineSubsystemArray() const
-	{
-		return EngineSubsystemCollection.GetSubsystemArray<TSubsystemClass>(TSubsystemClass::StaticClass());
-	}
-
-	/**
-	 * Get all Subsystem of specified type, this is only necessary for interfaces that can have multiple implementations instanced at a time.
-	 *
-	 * Do not hold onto this Array reference unless you are sure the lifetime is less than that of UGameInstance
+	 * Get all Subsystems of specified type, this is only necessary for interfaces that can have multiple implementations instanced at a time.
 	 */
 	template <typename TSubsystemClass>
 	TArray<TSubsystemClass*> GetEngineSubsystemArrayCopy() const
@@ -3737,7 +3794,7 @@ public:
 	}
 
 	/**
-	 * Performs an operation on all all Subsystem of specified type, this is only necessary for interfaces that can have multiple implementations instanced at a time.
+	 * Performs an operation on all Subsystem of specified type, this is only necessary for interfaces that can have multiple implementations instanced at a time.
 	 */
 	template <typename TSubsystemClass>
 	void ForEachEngineSubsystem(TFunctionRef<void(TSubsystemClass*)> Operation) const

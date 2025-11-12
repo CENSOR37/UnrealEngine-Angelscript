@@ -1,25 +1,30 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
+
 #include "InterchangeGenericMeshPipeline.h"
 
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "Async/Async.h"
 #include "CoreMinimal.h"
 #include "InterchangeMaterialFactoryNode.h"
+#include "InterchangeMeshLODContainerNode.h"
 #include "InterchangeMeshNode.h"
 #include "InterchangePipelineLog.h"
 #include "InterchangePipelineMeshesUtilities.h"
+#include "InterchangeSceneComponentNodes.h"
 #include "InterchangeSceneNode.h"
 #include "InterchangeStaticMeshFactoryNode.h"
 #include "InterchangeStaticMeshLodDataNode.h"
-#include "InterchangeSourceData.h"
-#include "Misc/Paths.h"
+#include "Mesh/InterchangeMeshHelper.h"
 #include "Nodes/InterchangeBaseNode.h"
 #include "Nodes/InterchangeBaseNodeContainer.h"
+#include "Nodes/InterchangeSourceNode.h"
 #include "Nodes/InterchangeUserDefinedAttribute.h"
+
+#include "Async/Async.h"
+#include "CoreMinimal.h"
 #include "Tasks/Task.h"
 #include "UObject/Object.h"
 #include "UObject/ObjectMacros.h"
-
 
 namespace UE::Interchange::Private
 {
@@ -261,6 +266,12 @@ void UInterchangeGenericMeshPipeline::ExecutePreImportPipelineStaticMesh()
 		});
 #endif
 
+	if (UInterchangeSourceNode* SourceNode = UInterchangeSourceNode::FindOrCreateUniqueInstance(BaseNodeContainer))
+	{
+		// Keep a single triangle threshold for the entire scene
+		SourceNode->SetCustomNaniteTriangleThreshold(NaniteTriangleThreshold);
+	}
+
 	if (bImportStaticMeshes && (CommonMeshesProperties->ForceAllMeshAsType == EInterchangeForceMeshType::IFMT_None || CommonMeshesProperties->ForceAllMeshAsType == EInterchangeForceMeshType::IFMT_StaticMesh))
 	{
 		if (bCombineStaticMeshes)
@@ -284,9 +295,9 @@ void UInterchangeGenericMeshPipeline::ExecutePreImportPipelineStaticMesh()
 						const FInterchangeLodSceneNodeContainer& SceneNodeContainer = LodIndexAndSceneNodeContainer.Value;
 
 						TArray<FString>& TranslatedNodes = MeshUidsPerLodIndex.FindOrAdd(LodIndex);
-						for (const UInterchangeSceneNode* SceneNode : SceneNodeContainer.SceneNodes)
+						for (const UInterchangeBaseNode* BaseNode : SceneNodeContainer.BaseNodes)
 						{
-							TranslatedNodes.Add(SceneNode->GetUniqueID());
+							TranslatedNodes.Add(BaseNode->GetUniqueID());
 						}
 					}
 				}
@@ -301,16 +312,16 @@ void UInterchangeGenericMeshPipeline::ExecutePreImportPipelineStaticMesh()
 						if (MeshInstance.LodGroupNode == nullptr
 							&& MeshInstance.SceneNodePerLodIndex.Num() == 1
 							&& MeshInstance.SceneNodePerLodIndex.Contains(LodIndexZero)
-							&& MeshInstance.SceneNodePerLodIndex[LodIndexZero].SceneNodes.Num() == 1)
+							&& MeshInstance.SceneNodePerLodIndex[LodIndexZero].BaseNodes.Num() == 1)
 						{
-							const UInterchangeSceneNode* SceneNode = MeshInstance.SceneNodePerLodIndex[LodIndexZero].SceneNodes[0];
+							const UInterchangeBaseNode* BaseNode = MeshInstance.SceneNodePerLodIndex[LodIndexZero].BaseNodes[0];
 							//This mesh must be added to all existing LODs over 0
 							for (TPair<int32, TArray<FString>>& MeshUidsPerLodIndexPair : MeshUidsPerLodIndex)
 							{
 								if (MeshUidsPerLodIndexPair.Key > LodIndexZero)
 								{
 									TArray<FString>& TranslatedNodes = MeshUidsPerLodIndexPair.Value;
-									TranslatedNodes.AddUnique(SceneNode->GetUniqueID());
+									TranslatedNodes.AddUnique(BaseNode->GetUniqueID());
 								}
 							}
 						}
@@ -384,15 +395,17 @@ void UInterchangeGenericMeshPipeline::ExecutePreImportPipelineStaticMesh()
 								const FInterchangeLodSceneNodeContainer& SceneNodeContainer = LodIndexAndSceneNodeContainer.Value;
 
 								TArray<FString>& TranslatedNodes = MeshUidsPerLodIndex.FindOrAdd(LodIndex);
-								for (const UInterchangeSceneNode* SceneNode : SceneNodeContainer.SceneNodes)
+								for (const UInterchangeBaseNode* BaseNode : SceneNodeContainer.BaseNodes)
 								{
-									TranslatedNodes.Add(SceneNode->GetUniqueID());
+									TranslatedNodes.Add(BaseNode->GetUniqueID());
 								}
 							}
 						}
 						else
 						{
-							//Non instanced geometry cannot have lods
+							// #interchange_lod_rework
+							//Original presumption was: 'Non instanced geometry cannot have lods', which is not quite correct,
+							// will have to fix when refactoring LOD handling.
 							const FInterchangeMeshGeometry& MeshGeometry = PipelineMeshesUtilities->GetMeshGeometryByUid(MeshUid);
 							TArray<FString>& TranslatedNodes = MeshUidsPerLodIndex.FindOrAdd(LodIndexZero);
 							TranslatedNodes.Add(MeshGeometry.MeshUid);
@@ -414,9 +427,12 @@ void UInterchangeGenericMeshPipeline::ExecutePreImportPipelineStaticMesh()
 								}
 							}
 
-							UInterchangeStaticMeshFactoryNode* StaticMeshFactoryNode = CreateStaticMeshFactoryNode(MeshUidsPerLodIndex);
-							StaticMeshFactoryNodes.Add(StaticMeshFactoryNode);
-							bFoundMeshes = true;
+							if (UInterchangeStaticMeshFactoryNode* StaticMeshFactoryNode = CreateStaticMeshFactoryNode(MeshUidsPerLodIndex, MeshUid))
+							{
+								StaticMeshFactoryNodes.Add(StaticMeshFactoryNode);
+								UpdateAssemblyPartDependencyTable(StaticMeshFactoryNode, MeshUidsPerLodIndex);
+								bFoundMeshes = true;
+							}
 						}
 					}
 					return bFoundMeshes;
@@ -432,9 +448,82 @@ void UInterchangeGenericMeshPipeline::ExecutePreImportPipelineStaticMesh()
 			}
 		}
 	}
+
+	CreateAssemblyPartDependencies();
 }
 
-bool UInterchangeGenericMeshPipeline::MakeMeshFactoryNodeUidAndDisplayLabel(const TMap<int32, TArray<FString>>& MeshUidsPerLodIndex, int32 LodIndex, FString& NewNodeUid, FString& DisplayLabel)
+namespace UE::InterchangeStaticMeshFactory::Private
+{
+	void ApplyNaniteTriangleThreshold(
+		const UInterchangeStaticMeshFactoryNode* FactoryNode,
+		UStaticMesh* StaticMesh,
+		const UInterchangeBaseNodeContainer* NodeContainer
+	)
+	{
+#if WITH_EDITORONLY_DATA
+		if (!FactoryNode || !NodeContainer || !StaticMesh || !StaticMesh->GetNaniteSettings().bEnabled)
+		{
+			return;
+		}
+
+		int64 TriangleThreshold = 0;
+		if (const UInterchangeSourceNode* SourceNode = UInterchangeSourceNode::GetUniqueInstance(NodeContainer))
+		{
+			SourceNode->GetCustomNaniteTriangleThreshold(TriangleThreshold);
+		}
+		if (TriangleThreshold <= 0)
+		{
+			return;
+		}
+
+		const int32 LodIndex = 0;
+		FMeshDescription* MeshDescription = StaticMesh->GetMeshDescription(LodIndex);
+		if (!MeshDescription)
+		{
+			return;
+		}
+
+		if (MeshDescription->Triangles().Num() < TriangleThreshold)
+		{
+			StaticMesh->GetNaniteSettings().bEnabled = false;
+		}
+#endif	  // #if WITH_EDITORONLY_DATA
+	}
+}	 // namespace UE::InterchangeStaticMeshFactory::Private
+
+void UInterchangeGenericMeshPipeline::ExecutePostFactoryPipelineStaticMesh(
+	const UInterchangeBaseNodeContainer* InBaseNodeContainer,
+	const FString& NodeKey,
+	UObject* CreatedAsset,
+	bool bIsAReimport
+)
+{
+	UStaticMesh* StaticMesh = Cast<UStaticMesh>(CreatedAsset);
+	if (!StaticMesh)
+	{
+		return;
+	}
+
+	UInterchangeStaticMeshFactoryNode* StaticMeshFactoryNode = Cast<UInterchangeStaticMeshFactoryNode>(InBaseNodeContainer->GetFactoryNode(NodeKey));
+	if (!StaticMeshFactoryNode)
+	{
+		return;
+	}
+
+	// If we're reimporting and being told to leave the properties alone, just early out instead
+	if (bIsAReimport)
+	{
+		EReimportStrategyFlags Strategy = StaticMeshFactoryNode->GetReimportStrategyFlags();
+		if (Strategy == EReimportStrategyFlags::ApplyNoProperties)
+		{
+			return;
+		}
+	}
+
+	UE::InterchangeStaticMeshFactory::Private::ApplyNaniteTriangleThreshold(StaticMeshFactoryNode, StaticMesh, InBaseNodeContainer);
+}
+
+bool UInterchangeGenericMeshPipeline::MakeMeshFactoryNodeUidAndDisplayLabel(const TMap<int32, TArray<FString>>& MeshUidsPerLodIndex, int32 LodIndex, FString& NewNodeUid, FString& DisplayLabel, const FString& BaseMeshUid)
 {
 	int32 SceneNodeCount = 0;
 
@@ -443,6 +532,87 @@ bool UInterchangeGenericMeshPipeline::MakeMeshFactoryNodeUidAndDisplayLabel(cons
 		return false;
 	}
 
+	auto SetUidLabel = [&NewNodeUid, &DisplayLabel](const UInterchangeBaseNode* BaseNode)
+		{
+			NewNodeUid = BaseNode->GetUniqueID();
+			DisplayLabel = BaseNode->GetDisplayLabel();
+		};
+
+	auto SetUidLabelFromSceneNode = [&NewNodeUid, &DisplayLabel](const UInterchangeSceneNode* SceneNode, bool& bIsLodGroup)
+		{
+			bIsLodGroup = SceneNode->IsSpecializedTypeContains(UE::Interchange::FSceneNodeStaticData::GetLodGroupSpecializeTypeString());
+			//We can't have the ScenNode's id become a FactoryNodeUID as is, so we are adding a \\Mesh\\ prefix.
+			NewNodeUid = (bIsLodGroup ? TEXT("\\MeshLODGroupInstance\\") : TEXT("\\MeshInstance\\")) + SceneNode->GetUniqueID();
+			DisplayLabel = SceneNode->GetDisplayLabel();
+		};
+
+	if (!BaseMeshUid.IsEmpty())
+	{
+		//BaseMeshUid represents either:
+		//	- UInterchangeSceneNode's UID that is a LOD Group.
+		//	- UInterchangeSceneNode's UID that is instantiating a UInterchangeMeshNode. (via CustomAssetInstanceUid).
+		//	- UInterchangeMeshNode's UID.
+		//	- UInterchangeMeshLODContainerNode's UID.
+		//	- in case of bCombineStaticMeshes == true this ID should be empty for now.
+
+		const UInterchangeBaseNode* BaseNode = BaseNodeContainer->GetNode(BaseMeshUid);
+		if (BaseNode)
+		{
+			if (const UInterchangeSceneNode* SceneNode = Cast<const UInterchangeSceneNode>(BaseNode))
+			{
+				//Regardless of the SceneNode being a LOD Group, or just instantiating a Mesh,
+				// if it was marked as the baseMeshUid we should use it's UID and Name:
+
+				bool bIsLodGroup = false;
+				SetUidLabelFromSceneNode(SceneNode, bIsLodGroup);
+
+				if (!CommonMeshesProperties->bBakeMeshes && !bIsLodGroup)
+				{
+					//We recursively check the AssetInstanceUid's chain to make sure we find LOD Group or MeshUID.
+					FString AssetInstanceUid;
+					while (SceneNode && SceneNode->GetCustomAssetInstanceUid(AssetInstanceUid))
+					{
+						const UInterchangeBaseNode* AssetInstanceNode = BaseNodeContainer->GetNode(AssetInstanceUid);
+						SceneNode = Cast<UInterchangeSceneNode>(AssetInstanceNode); //if its a sceneNode without a LOD group specialization we continue the search
+						if (SceneNode && SceneNode->IsSpecializedTypeContains(UE::Interchange::FSceneNodeStaticData::GetLodGroupSpecializeTypeString()))
+						{
+							//if it is a LOD Group specialization then we use the original NewNodeUid. (as then we want the 'instantiation of the LOD Group)
+							NewNodeUid = TEXT("\\MeshLODGroupInstance\\") + BaseMeshUid;
+							return true;
+						}
+						if (const UInterchangeMeshNode* MeshNode = Cast<UInterchangeMeshNode>(AssetInstanceNode))
+						{
+							//if it is a Mesh Node then we confirmed that it is an instanced Mesh
+							// but since we are not baking meshes we want the MeshNode
+							//It cannot be part of a LOD group as that would have broken out sooner due to the LodGroup check.
+							//For this case we are using MeshNode's UID and DisplayName.
+							SetUidLabel(AssetInstanceNode);
+
+							return true;
+						}
+					}
+				}
+				else
+				{
+					return true;
+				}
+			}
+			else if (const UInterchangeMeshLODContainerNode* LODContainerNode = Cast<const UInterchangeMeshLODContainerNode>(BaseNode))
+			{
+				SetUidLabel(BaseNode);
+
+				return true;
+			}
+			else if (const UInterchangeMeshNode* MeshNode = Cast<const UInterchangeMeshNode>(BaseNode))
+			{
+				SetUidLabel(BaseNode);
+
+				return true;
+			}
+		}
+	}
+
+	//If BaseMeshUID is not provided and or BaseMeshUID is not a LOD Group, fallback onto LOD=0 UID[0] to generate UID and Name.
 	for (const TPair<int32, TArray<FString>>& LodIndexAndMeshUids : MeshUidsPerLodIndex)
 	{
 		if (LodIndex == LodIndexAndMeshUids.Key)
@@ -451,31 +621,63 @@ bool UInterchangeGenericMeshPipeline::MakeMeshFactoryNodeUidAndDisplayLabel(cons
 			if (Uids.Num() > 0)
 			{
 				const FString& Uid = Uids[0];
-				const UInterchangeBaseNode* Node = BaseNodeContainer->GetNode(Uid);
+				const UInterchangeBaseNode* BaseNode = BaseNodeContainer->GetNode(Uid);
 
-				if (const UInterchangeMeshNode* MeshNode = Cast<const UInterchangeMeshNode>(Node))
+				if (const UInterchangeMeshNode* MeshNode = Cast<const UInterchangeMeshNode>(BaseNode))
 				{
-					DisplayLabel = Node->GetDisplayLabel();
-					NewNodeUid = Uid;
+					SetUidLabel(BaseNode);
+
 					return true;
 				}
 
-				if (const UInterchangeSceneNode* SceneNode = Cast<const UInterchangeSceneNode>(Node))
+				if (const UInterchangeSceneNode* SceneNode = Cast<const UInterchangeSceneNode>(BaseNode))
+				{
+					bool bIsLodGroup = false;
+					SetUidLabelFromSceneNode(SceneNode, bIsLodGroup);
+
+					if (!CommonMeshesProperties->bBakeMeshes && !bIsLodGroup)
+					{
+						//We recursively check the AssetInstanceUid's chain to make sure we find LOD Group or MeshUID.
+						FString AssetInstanceUid;
+						while (SceneNode && SceneNode->GetCustomAssetInstanceUid(AssetInstanceUid))
+						{
+							const UInterchangeBaseNode* AssetInstanceNode = BaseNodeContainer->GetNode(AssetInstanceUid);
+							SceneNode = Cast<UInterchangeSceneNode>(AssetInstanceNode); //if its a sceneNode without a LOD group specialization we continue the search
+							if (SceneNode && SceneNode->IsSpecializedTypeContains(UE::Interchange::FSceneNodeStaticData::GetLodGroupSpecializeTypeString()))
+							{
+								//if it is a LOD Group specialization then we use the original NewNodeUid. (as then we want the 'instantiation' of the LOD Group)
+								NewNodeUid = TEXT("\\MeshLODGroupInstance\\") + Uid;
+								
+								return true;
+							}
+							if (const UInterchangeMeshNode* MeshNode = Cast<UInterchangeMeshNode>(AssetInstanceNode))
+							{
+								//if it is a Mesh Node then we confirmed that it is an instanced Mesh
+								// but since we are not baking meshes we want the MeshNode
+								//It cannot be part of a LOD group as that would have broken out sooner due to the LodGroup check.
+								//For this case we are using MeshNode's UID and DisplayName.
+								SetUidLabel(AssetInstanceNode);
+
+								return true;
+							}
+						}
+					}
+					else
+					{
+						return true;
+					}
+				}
+
+				if (const UInterchangeInstancedStaticMeshComponentNode* ISMComponentNode = Cast<const UInterchangeInstancedStaticMeshComponentNode>(BaseNode))
 				{
 					FString RefMeshUid;
-					if (SceneNode->GetCustomAssetInstanceUid(RefMeshUid))
+					if (ISMComponentNode->GetCustomInstancedAssetUid(RefMeshUid))
 					{
 						const UInterchangeBaseNode* MeshNode = BaseNodeContainer->GetNode(RefMeshUid);
 						if (MeshNode)
 						{
-							DisplayLabel = MeshNode->GetDisplayLabel();
-							if (Uids.Num() == 1)
-							{
-								// If we are instancing one scene node, we want to use it to name the mesh
-								DisplayLabel = SceneNode->GetDisplayLabel();
-							}
+							SetUidLabel(MeshNode);
 
-							NewNodeUid = RefMeshUid;
 							return true;
 						}
 					}
@@ -490,7 +692,7 @@ bool UInterchangeGenericMeshPipeline::MakeMeshFactoryNodeUidAndDisplayLabel(cons
 	return false;
 }
 
-UInterchangeStaticMeshFactoryNode* UInterchangeGenericMeshPipeline::CreateStaticMeshFactoryNode(const TMap<int32, TArray<FString>>& MeshUidsPerLodIndex)
+UInterchangeStaticMeshFactoryNode* UInterchangeGenericMeshPipeline::CreateStaticMeshFactoryNode(const TMap<int32, TArray<FString>>& MeshUidsPerLodIndex, const FString& BaseMeshUid)
 {
 	check(CommonMeshesProperties.IsValid());
 	if (MeshUidsPerLodIndex.Num() == 0)
@@ -502,20 +704,54 @@ UInterchangeStaticMeshFactoryNode* UInterchangeGenericMeshPipeline::CreateStatic
 	FString StaticMeshUid_MeshNamePart;
 	FString DisplayLabel;
 	const int32 BaseLodIndex = 0;
-	if (!MakeMeshFactoryNodeUidAndDisplayLabel(MeshUidsPerLodIndex, BaseLodIndex, StaticMeshUid_MeshNamePart, DisplayLabel))
+	if (!MakeMeshFactoryNodeUidAndDisplayLabel(MeshUidsPerLodIndex, BaseLodIndex, StaticMeshUid_MeshNamePart, DisplayLabel, BaseMeshUid))
 	{
 		// Log an error
 		return nullptr;
 	}
 
+	// #interchange_lod_rework: if rework will be calling out LOD Groups directly this won't be needed.
+	auto CheckAndStoreBaseMeshUidForLODGroup = [this, BaseMeshUid](UInterchangeStaticMeshFactoryNode* StaticMeshFactoryNode)
+		{
+			if (const UInterchangeSceneNode* BaseMeshSceneNode = Cast<UInterchangeSceneNode>(BaseNodeContainer->GetNode(BaseMeshUid)))
+			{
+				if (BaseMeshSceneNode->IsSpecializedTypeContains(UE::Interchange::FSceneNodeStaticData::GetLodGroupSpecializeTypeString()))
+				{
+					StaticMeshFactoryNode->RegisterAttribute<FString>(UE::Interchange::FAttributeKey(FString(TEXT("LODGroupSceneNodeUid"))), BaseMeshUid);
+				}
+				else
+				{
+					bool bLODGroup_WithoutLODSpecialization = false;
+					if (BaseMeshSceneNode->GetAttribute<bool>(TEXT("LODGroup_WithoutLODSpecialization"), bLODGroup_WithoutLODSpecialization))
+					{
+						if (bLODGroup_WithoutLODSpecialization)
+						{
+							StaticMeshFactoryNode->RegisterAttribute<FString>(UE::Interchange::FAttributeKey(FString(TEXT("LODGroupSceneNodeUid"))), BaseMeshUid);
+						}
+					}
+				}
+			}
+		};
+
 	const FString StaticMeshUid = UInterchangeFactoryBaseNode::BuildFactoryNodeUid(StaticMeshUid_MeshNamePart);
-	UInterchangeStaticMeshFactoryNode* StaticMeshFactoryNode = NewObject<UInterchangeStaticMeshFactoryNode>(BaseNodeContainer, NAME_None);
+
+	UInterchangeFactoryBaseNode* FactoryBaseNode = BaseNodeContainer->GetFactoryNode(StaticMeshUid);
+	UInterchangeStaticMeshFactoryNode* StaticMeshFactoryNode = Cast<UInterchangeStaticMeshFactoryNode>(FactoryBaseNode);
+
+	if (StaticMeshFactoryNode)
+	{
+		CheckAndStoreBaseMeshUidForLODGroup(StaticMeshFactoryNode);
+		return StaticMeshFactoryNode;
+	}
+
+	StaticMeshFactoryNode = NewObject<UInterchangeStaticMeshFactoryNode>(BaseNodeContainer, NAME_None);
 	if (!ensure(StaticMeshFactoryNode))
 	{
 		return nullptr;
 	}
 
 	StaticMeshFactoryNode->InitializeStaticMeshNode(StaticMeshUid, DisplayLabel, UStaticMesh::StaticClass()->GetName(), BaseNodeContainer);
+	CheckAndStoreBaseMeshUidForLODGroup(StaticMeshFactoryNode);
 
 	//Set the pipeline import sockets property
 	StaticMeshFactoryNode->SetCustomImportSockets(CommonMeshesProperties->bImportSockets);
@@ -671,8 +907,38 @@ void UInterchangeGenericMeshPipeline::AddLodDataToStaticMesh(UInterchangeStaticM
 
 				MeshNode->GetSlotMaterialDependencies(SlotMaterialDependencies);
 			}
+			else if (const UInterchangeInstancedStaticMeshComponentNode* ISMComponentNode = Cast<UInterchangeInstancedStaticMeshComponentNode>(BaseNodeContainer->GetNode(NodeUid)))
+			{
+				FString MeshDependency;
+				ISMComponentNode->GetCustomInstancedAssetUid(MeshDependency);
+				if (BaseNodeContainer->IsNodeUidValid(MeshDependency))
+				{
+					const UInterchangeMeshNode* MeshDependencyNode = Cast<UInterchangeMeshNode>(BaseNodeContainer->GetNode(MeshDependency));
+					UInterchangeUserDefinedAttributesAPI::DuplicateAllUserDefinedAttribute(MeshDependencyNode, StaticMeshFactoryNode, bAddSourceNodeName);
+					StaticMeshFactoryNode->AddTargetNodeUid(MeshDependency);
+					StaticMeshFactoryNode->AddSocketUids(PipelineMeshesUtilities->GetMeshGeometryByUid(MeshDependency).AttachedSocketUids);
+					MeshDependencyNode->AddTargetNodeUid(StaticMeshFactoryNode->GetUniqueID());
+
+					MeshDependencyNode->GetSlotMaterialDependencies(SlotMaterialDependencies);
+				}
+
+				UInterchangeUserDefinedAttributesAPI::DuplicateAllUserDefinedAttribute(ISMComponentNode, StaticMeshFactoryNode, bAddSourceNodeName);
+			}
 
 			UE::Interchange::MeshesUtilities::ApplySlotMaterialDependencies(*StaticMeshFactoryNode, SlotMaterialDependencies, *BaseNodeContainer, &ExistingLodSlotMaterialDependencies);
+
+			const FString MeshName = UE::Interchange::Private::GetNodeName(PipelineMeshesUtilities, *BaseNodeContainer, NodeUid);
+			// Ignore the "_" so we can detect potential typos done by the user.
+			const bool bHasCollisionPrefix = MeshName.StartsWith(TEXT("UBX")) || MeshName.StartsWith(TEXT("UCX")) || MeshName.StartsWith(TEXT("USP")) || MeshName.StartsWith(TEXT("UCP")) || MeshName.StartsWith(TEXT("MCDCX"));
+
+			auto LogWarning = [this, &StaticMeshFactoryNode](const FText& Text)
+				{
+					UInterchangeResultWarning_Generic* Message = AddMessage<UInterchangeResultWarning_Generic>();
+					Message->SourceAssetName = SourceDatas[0]->GetFilename();
+					Message->AssetFriendlyName = StaticMeshFactoryNode->GetAssetName();
+					Message->AssetType = StaticMeshFactoryNode->GetObjectClass();
+					Message->Text = Text;
+				};
 
 			if (bImportCollisionAccordingToMeshName)
 			{
@@ -685,6 +951,15 @@ void UInterchangeGenericMeshPipeline::AddLodDataToStaticMesh(UInterchangeStaticM
 				{
 				case EInterchangeMeshCollision::None:
 					LodDataNode->AddMeshUid(NodeUid);
+
+					// If the user is attempting to import a collision mesh using a naming convention but the mesh doesn't match, warn them that it won't be imported as collision.
+					if (bHasCollisionPrefix)
+					{
+						LogWarning(FText::Format(NSLOCTEXT("UInterchangeGenericStaticMeshPipeline", "NoMatchingRenderMeshForCustomCollision",
+							"No render mesh found for custom collision '{0}'. The name must follow the pattern 'UCX_[ExactRenderMeshName]', and a matching render mesh with that name must exist in the source file."),
+							FText::FromString(MeshName)));
+					}
+
 					break;
 
 				case EInterchangeMeshCollision::Box:
@@ -718,8 +993,174 @@ void UInterchangeGenericMeshPipeline::AddLodDataToStaticMesh(UInterchangeStaticM
 			else
 			{
 				LodDataNode->AddMeshUid(NodeUid);
+
+				// Warn the user that this mesh appears to be a custom collision mesh but that the pipeline is not set to import it as such
+				if (bHasCollisionPrefix)
+				{
+					LogWarning(FText::Format(NSLOCTEXT("UInterchangeGenericStaticMeshPipeline", "ImportCollisionAccordingToMeshNameDisabled",
+						"The mesh '{0}' appears to use custom collision naming pattern, but the setting 'Import Collisions According to Mesh Name' is disabled. It will be treated as a render mesh."),
+						FText::FromString(MeshName)));
+				}
 			}
 		}
 		UE::Interchange::MeshesUtilities::ReorderSlotMaterialDependencies(*StaticMeshFactoryNode, *BaseNodeContainer);
+	}
+}
+
+// #interchange_lod_rework
+void UInterchangeGenericMeshPipeline::FindAndProcessIdenticalStaticMeshLODGroups(const UInterchangeBaseNodeContainer* InBaseNodeContainer)
+{
+	if (!CommonMeshesProperties->bBakeMeshes)
+	{
+		auto GetGlobalTransform = [&InBaseNodeContainer](
+			const FString& InMeshOrSceneNodeUid,
+			FTransform& OutGlobalTransform,
+			bool& bMeshNode,
+			FString& LODMeshAssetUid
+			)
+			{
+				bMeshNode = true;
+				const UInterchangeBaseNode* Node = InBaseNodeContainer->GetNode(InMeshOrSceneNodeUid);
+				const UInterchangeMeshNode* MeshNode = Cast<const UInterchangeMeshNode>(Node);
+				if (MeshNode == nullptr)
+				{
+					bMeshNode = false;
+					// MeshUid must refer to a scene node
+					const UInterchangeSceneNode* SceneNode = Cast<const UInterchangeSceneNode>(Node);
+					if (!ensure(SceneNode))
+					{
+						return;
+					}
+
+					// Get the transform from the scene node
+					FTransform SceneNodeGlobalTransform;
+					if (SceneNode->GetCustomGlobalTransform(InBaseNodeContainer, FTransform::Identity, SceneNodeGlobalTransform))
+					{
+						OutGlobalTransform = SceneNodeGlobalTransform;
+					}
+					UE::Interchange::Private::MeshHelper::AddSceneNodeGeometricAndPivotToGlobalTransform(OutGlobalTransform, SceneNode, true /*bakeMeshes*/, true /*bakePivotMeshes*/);
+					// And get the mesh node which it references
+					FString MeshDependencyUid;
+					SceneNode->GetCustomAssetInstanceUid(MeshDependencyUid);
+					LODMeshAssetUid = MeshDependencyUid;
+				}
+				else
+				{
+					LODMeshAssetUid = InMeshOrSceneNodeUid;
+				}
+			};
+
+		//Iterate through all UInterchangeStaticMeshFactoryNode and build a helper struct that will help us identify identical LOD Group Static Meshes.
+		struct FLODGroupIIHelper //Identical Identifier
+		{
+			TMap<FString, FTransform> Meshes;
+			UInterchangeStaticMeshFactoryNode* LODGroupStaticMeshFactoryNode;
+
+			TArray<UInterchangeStaticMeshFactoryNode*> DisabledIdenticals;
+
+			bool DataEquals(const FLODGroupIIHelper& LODGroupIIHelper)
+			{
+				if (Meshes.Num() != LODGroupIIHelper.Meshes.Num())
+				{
+					return false;
+				}
+
+				for (const TPair<FString, FTransform>& Entry : Meshes)
+				{
+					if (!LODGroupIIHelper.Meshes.Contains(Entry.Key))
+					{
+						return false;
+					}
+					if (!LODGroupIIHelper.Meshes[Entry.Key].Equals(Entry.Value))
+					{
+						return false;
+					}
+				}
+
+				return true;
+			}
+		};
+		TArray<FLODGroupIIHelper> LODGroupIdenticalIdentifier;
+		auto ProcessEntryCandidate = [&LODGroupIdenticalIdentifier](FLODGroupIIHelper& ToCompare)
+			{
+				for (FLODGroupIIHelper& LODGroupIIHelper : LODGroupIdenticalIdentifier)
+				{
+					//TODO/Note: we should compare all attributes of the UInterchangeStaticMeshFactoryNode to make sure that regardless of Mesh and Transforms they are identical and can be subsituted.
+					//For now however we are only checking Mesh and Transform.
+					//For now this is fine as the rest of the UInterchangeStaticMeshFactoryNode attributes are set from the Pipeline and Utilities properties which are shared across.
+					if (LODGroupIIHelper.DataEquals(ToCompare))
+					{
+						LODGroupIIHelper.DisabledIdenticals.Add(ToCompare.LODGroupStaticMeshFactoryNode);
+						ToCompare.LODGroupStaticMeshFactoryNode->SetEnabled(false);
+						ToCompare.LODGroupStaticMeshFactoryNode->SetCustomSubstituteUID(LODGroupIIHelper.LODGroupStaticMeshFactoryNode->GetUniqueID());
+						return;
+					}
+				}
+				LODGroupIdenticalIdentifier.Add(ToCompare);
+			};
+
+		InBaseNodeContainer->IterateNodesOfType<UInterchangeStaticMeshFactoryNode>(
+			[&InBaseNodeContainer, &GetGlobalTransform, &LODGroupIdenticalIdentifier, &ProcessEntryCandidate](const FString& NodeUid, UInterchangeStaticMeshFactoryNode* StaticMeshFactoryNode)
+			{
+				FString LODGroupSceneUid;
+				if (StaticMeshFactoryNode->GetAttribute<FString>(TEXT("LODGroupSceneNodeUid"), LODGroupSceneUid))
+				{
+					const UInterchangeSceneNode* LODGroupSceneNode = Cast<UInterchangeSceneNode>(InBaseNodeContainer->GetNode(LODGroupSceneUid));
+					if (!LODGroupSceneNode)
+					{
+						return;
+					}
+
+					FLODGroupIIHelper LODGroupIIHelper;
+					LODGroupIIHelper.LODGroupStaticMeshFactoryNode = StaticMeshFactoryNode;
+
+					//Get LOD Group's Global Transform:
+					FTransform LODGroupGlobalTransform;
+					bool bLODGroupMeshNode; //Dummy
+					FString LODMeshAssetUid; //Dummy
+					GetGlobalTransform(LODGroupSceneUid, LODGroupGlobalTransform, bLODGroupMeshNode, LODMeshAssetUid);
+					FTransform LODGroupGlobalTransformInverse = LODGroupGlobalTransform.Inverse();
+
+					TArray<FString> LodDataUniqueIds;
+					StaticMeshFactoryNode->GetLodDataUniqueIds(LodDataUniqueIds);
+
+					for (size_t LODIndex = 0; LODIndex < LodDataUniqueIds.Num(); LODIndex++)
+					{
+						const FString& LodUniqueId = LodDataUniqueIds[LODIndex];
+						const FString LODIndexString = FString::FromInt(LODIndex);
+						const UInterchangeStaticMeshLodDataNode* LodDataNode = Cast<UInterchangeStaticMeshLodDataNode>(InBaseNodeContainer->GetNode(LodUniqueId));
+						if (!ensure(LodDataNode))
+						{
+							continue;
+						}
+
+						TArray<FString> MeshUids;
+						LodDataNode->GetMeshUids(MeshUids);
+
+						for (const FString& MeshUid : MeshUids)
+						{
+							FTransform MeshGlobalTransform;
+							bool bMeshNode;
+							FString MeshAssetUid;
+							GetGlobalTransform(MeshUid, MeshGlobalTransform, bMeshNode, MeshAssetUid);
+
+							if (!MeshAssetUid.IsEmpty())
+							{
+								if (bMeshNode)
+								{
+									LODGroupIIHelper.Meshes.Add(LODIndexString + TEXT("_") + MeshAssetUid, FTransform::Identity);
+								}
+								else
+								{
+									//Note: Need the relative transform from the LODGroup not from the root for equal check purposes.
+									LODGroupIIHelper.Meshes.Add(LODIndexString + TEXT("_") + MeshAssetUid, LODGroupGlobalTransformInverse * MeshGlobalTransform);
+								}
+							}
+						}
+					}
+
+					ProcessEntryCandidate(LODGroupIIHelper);
+				}
+			});
 	}
 }

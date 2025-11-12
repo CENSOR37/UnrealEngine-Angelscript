@@ -8,6 +8,9 @@
 
 #include "UObject/ScriptInterface.h"
 #include "EngineDefines.h"
+#include "Async/Async.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(LearningAgentsManager)
 
 ULearningAgentsManager::ULearningAgentsManager() : Super(FObjectInitializer::Get()) { PrimaryComponentTick.bCanEverTick = true; }
 ULearningAgentsManager::ULearningAgentsManager(FVTableHelper& Helper) : Super(Helper) {}
@@ -160,6 +163,19 @@ void ULearningAgentsManager::AddAgents(TArray<int32>& OutAgentIds, const TArray<
 	}
 }
 
+void ULearningAgentsManager::RequestAddAgent(UObject* Agent)
+{
+	if (!IsInGameThread())
+	{
+		AsyncTask(ENamedThreads::GameThread, [this, Agent]()
+			{
+				AddAgent(Agent);
+			});
+		return;
+	}
+	AddAgent(Agent);
+}
+
 void ULearningAgentsManager::RemoveAgent(const int32 AgentId)
 {
 	if (AgentId == INDEX_NONE)
@@ -243,6 +259,19 @@ void ULearningAgentsManager::RemoveAllAgents()
 	// We need to make a copy as OccupiedAgentIds will be modified during removal.
 	const TArray<int32> RemoveAgentIds = OccupiedAgentIds;
 	RemoveAgents(RemoveAgentIds);
+}
+
+void ULearningAgentsManager::RequestRemoveAgent(const int32 AgentId)
+{
+	if (!IsInGameThread())
+	{
+		AsyncTask(ENamedThreads::GameThread, [this, AgentId]()
+			{
+				RemoveAgent(AgentId);
+			});
+		return;
+	}
+	RemoveAgent(AgentId);
 }
 
 void ULearningAgentsManager::ResetAgent(const int32 AgentId)
@@ -420,14 +449,22 @@ bool ULearningAgentsManager::HasAgent(const int32 AgentId) const
 
 const UObject* ULearningAgentsManager::GetAgent(const int32 AgentId) const
 {
-	check(HasAgent(AgentId));
-	return Agents[AgentId];
+	if (ensure(HasAgent(AgentId)))
+	{
+		return Agents[AgentId];
+	}
+
+	return nullptr;
 }
 
 UObject* ULearningAgentsManager::GetAgent(const int32 AgentId)
 {
-	check(HasAgent(AgentId));
-	return Agents[AgentId];
+	if (ensure(HasAgent(AgentId)))
+	{
+		return Agents[AgentId];
+	}
+
+	return nullptr;
 }
 
 const TArray<int32>& ULearningAgentsManager::GetAllAgentIds() const

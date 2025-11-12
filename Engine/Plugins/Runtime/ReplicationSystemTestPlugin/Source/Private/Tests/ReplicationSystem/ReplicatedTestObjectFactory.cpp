@@ -142,7 +142,7 @@ UNetObjectFactory::FInstantiateResult UReplicatedTestObjectFactory::InstantiateR
 		return FInstantiateResult();
 	}
 
-	UObject* ArcheType = StaticFindObject(UObject::StaticClass(), nullptr, *Header->ArchetypeName, false);
+	UObject* ArcheType = StaticFindObject(UObject::StaticClass(), nullptr, *Header->ArchetypeName, EFindObjectFlags::None);
 	check(ArcheType);
 
 	FStaticConstructObjectParameters ConstructObjectParameters(ArcheType->GetClass());
@@ -194,12 +194,9 @@ void UReplicatedTestObjectFactory::PostInit(const FPostInitContext& Context)
 	Instance->NetRefHandle = Context.Handle;
 }
 
-void UReplicatedTestObjectFactory::DestroyReplicatedObject(const FDestroyedContext& Context)
+void UReplicatedTestObjectFactory::DetachedFromReplication(const FDestroyedContext& Context)
 {
-	if (!Context.DestroyedInstance)
-	{
-		return;
-	}
+	check(Context.DestroyedInstance);
 
 	if (Context.DestroyReason == EReplicationBridgeDestroyInstanceReason::Destroy)
 	{
@@ -217,12 +214,16 @@ void UReplicatedTestObjectFactory::DestroyReplicatedObject(const FDestroyedConte
 	}
 }
 
-void UReplicatedTestObjectFactory::GetWorldInfo(const FWorldInfoContext& Context, FWorldInfoData& OutData)
+TOptional<UNetObjectFactory::FWorldInfoData> UReplicatedTestObjectFactory::GetWorldInfo(const FWorldInfoContext& Context) const
 {
 	if (GetInstanceWorldObjectInfoFunction)
 	{
+		FWorldInfoData OutData;
 		GetInstanceWorldObjectInfoFunction(Context.Handle, Context.Instance, OutData.WorldLocation, OutData.CullDistance);
+		return OutData;
 	}
+
+	return NullOpt;
 }
 
 void UReplicatedTestObjectFactory::SubObjectCreatedFromReplication(UE::Net::FNetRefHandle RootObject, UE::Net::FNetRefHandle SubObjectCreated)
@@ -235,7 +236,7 @@ void UReplicatedTestObjectFactory::SubObjectCreatedFromReplication(UE::Net::FNet
 	}
 }
 
-void UReplicatedTestObjectFactory::SubObjectDestroyedFromReplication(const FDestroyedContext& Context)
+void UReplicatedTestObjectFactory::SubObjectDetachedFromReplication(const FDestroyedContext& Context)
 {
 	UReplicatedTestObject* RootInstance = Cast<UReplicatedTestObject>(Context.RootObject);
 	if (ensure(RootInstance))

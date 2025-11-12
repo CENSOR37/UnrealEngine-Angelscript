@@ -4,6 +4,7 @@
 
 #if WITH_VERSE_VM || defined(__INTELLISENSE__)
 
+#include "Async/EventCount.h"
 #include "Containers/Set.h"
 #include "HAL/Runnable.h"
 #include "HAL/RunnableThread.h"
@@ -13,15 +14,14 @@
 #include "VerseVM/VVMNativeFunction.h"
 #include "VerseVM/VVMTask.h"
 
-#include "ProfilingDebugging/TraceAuxiliary.h"
 #include "Trace/Config.h"
 #include "Trace/Detail/Channel.h"
 #include "Trace/Trace.h"
 
 namespace Verse
 {
-// Enabled via cmd-line arg `-trace=versevmsampler` passed to the program being sampled
-UE_TRACE_CHANNEL_EXTERN(VerseVMSamplerChannel, CORE_API);
+// Enabled via cmd-line arg `-trace=verse` passed to the program being sampled
+UE_TRACE_MINIMAL_CHANNEL_EXTERN(VerseChannel, COREUOBJECT_API);
 
 struct FSampledFrame
 {
@@ -60,11 +60,9 @@ inline uint32 GetTypeHash(const FVerseSample& Sample)
 }
 
 // - TODO: No longer assume a single mutator. Maybe this is OK in a UEFN context, but it quickly becomes
-//   not OK if we end up running the VM with multiple mutators.
-// - TODO: Set up late-connection from insights
-// - TODO: Emit 'pause' events to insights so it can adjust the duration of events appropriately
+//   not OK if we end up running the VM with multiple mutators
 // - TODO: Redact non-user visible callstacks
-struct FSamplingProfiler : FRunnable
+struct FSamplingProfiler final : FRunnable
 {
 	COREUOBJECT_API void Start();
 	void Pause() { bPauseRequested.store(true, std::memory_order_seq_cst); }
@@ -73,9 +71,9 @@ struct FSamplingProfiler : FRunnable
 	void SetMutatorContext(FRunningContext* Context) { MutatorContext = Context; }
 
 	// FRunnable Interface
-	uint32 Run() override;
+	COREUOBJECT_API uint32 Run() override;
 	void Stop() override { bStopRequested.store(true, std::memory_order_seq_cst); }
-	void Exit() override;
+	COREUOBJECT_API void Exit() override;
 	// ~FRunnable Interface
 
 	void Sample(FRunningContext Context, FOp* PC, VFrame* Frame, VTask* Task);
@@ -88,7 +86,6 @@ struct FSamplingProfiler : FRunnable
 	// This only work in debug builds atm... reason why is not clear.
 	void Dump(uint32 MaxFuncPrints = 10, uint32 MaxCallstackPrints = 3, uint32 MaxBytecodePrints = 5);
 
-	UE::FMutex MutatorMutex;
 	FRunningContext* MutatorContext{nullptr}; // We need this to PairHandshake
 
 	UE::FMutex GCMutex;
@@ -102,10 +99,10 @@ struct FSamplingProfiler : FRunnable
 
 	TUniquePtr<FRunnableThread> Thread;
 
+	bool bIsRunning = false;
 	std::atomic<bool> bStopRequested = false;
 	std::atomic<bool> bPauseRequested = false;
-	FCriticalSection WaitMutex;
-	UE::FConditionVariable WaitCondition;
+	UE::FEventCount WaitEvent;
 
 	// Used to trace the strings already emitted to insights this session
 	// TODO: Reset these upon a new insights connection
@@ -117,6 +114,7 @@ struct FSamplingProfiler : FRunnable
 };
 
 COREUOBJECT_API FSamplingProfiler* GetSamplingProfiler();
+COREUOBJECT_API FSamplingProfiler* GetRunningSamplingProfiler();
 COREUOBJECT_API void SetSamplingProfiler(FSamplingProfiler*);
 
 } // namespace Verse

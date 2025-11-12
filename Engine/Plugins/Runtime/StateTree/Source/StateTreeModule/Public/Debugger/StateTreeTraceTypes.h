@@ -17,7 +17,16 @@ enum class EStateTreeTraceStatus : uint8
 {
 	TracesStarted,
 	StoppingTrace,
-	TracesStopped
+	TracesStopped,
+	Cleared
+};
+
+UENUM()
+enum class EStateTreeTraceAnalysisStatus : uint8
+{
+	Started,
+	Stopped,
+	Cleared
 };
 
 UENUM()
@@ -42,7 +51,7 @@ enum class EStateTreeTraceEventType : uint8
 	InternalForcedFailure	UMETA(DisplayName = "Internal Forced Failure"),
 	OnRequesting			UMETA(DisplayName = "Requesting"),
 	OnEvaluating			UMETA(DisplayName = "Evaluating"),
-	OnTransition			UMETA(DisplayName = "Transition"),
+	OnTransition			UMETA(DisplayName = "Applying Transition"),
 	OnTreeStarted			UMETA(DisplayName = "Tree Started"),
 	OnTreeStopped			UMETA(DisplayName = "Tree Stopped")
 };
@@ -294,9 +303,13 @@ struct FStateTreeTraceActiveStates
 {
 	struct FAssetActiveStates
 	{
+		bool operator==(const FAssetActiveStates& Other) const = default;
+
 		TWeakObjectPtr<const UStateTree> WeakStateTree;
 		TArray<FStateTreeStateHandle> ActiveStates;
 	};
+
+	bool operator==(const FStateTreeTraceActiveStates& Other) const = default;
 
 	TArray<FAssetActiveStates> PerAssetStates;
 };

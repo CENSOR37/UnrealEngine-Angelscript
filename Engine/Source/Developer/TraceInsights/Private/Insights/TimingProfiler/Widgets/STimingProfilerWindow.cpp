@@ -11,14 +11,16 @@
 
 // TraceInsights
 #include "Insights/InsightsStyle.h"
+#include "Insights/TimingProfiler/GraphTracks/TimingGraphSeries.h"
+#include "Insights/TimingProfiler/GraphTracks/TimingGraphTrack.h"
 #include "Insights/TimingProfiler/TimingProfilerManager.h"
 #include "Insights/TimingProfiler/Widgets/SFrameTrack.h"
 #include "Insights/TimingProfiler/Widgets/SStatsView.h"
 #include "Insights/TimingProfiler/Widgets/STimersView.h"
 #include "Insights/TimingProfiler/Widgets/STimerTreeView.h"
 #include "Insights/TimingProfiler/Widgets/STimingProfilerToolbar.h"
-#include "Insights/ViewModels/TimingGraphTrack.h"
 #include "Insights/Widgets/SLogView.h"
+#include "Insights/Widgets/SModulesView.h"
 #include "Insights/Widgets/STimingView.h"
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -31,6 +33,7 @@ const FName FTimingProfilerTabs::CallersID(TEXT("Callers"));
 const FName FTimingProfilerTabs::CalleesID(TEXT("Callees"));
 const FName FTimingProfilerTabs::StatsCountersID(TEXT("StasCounters"));
 const FName FTimingProfilerTabs::LogViewID(TEXT("LogView"));
+const FName FTimingProfilerTabs::ModulesViewID(TEXT("Modules"));
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
@@ -54,6 +57,7 @@ STimingProfilerWindow::~STimingProfilerWindow()
 {
 	CloseAllOpenTabs();
 
+	check(ModulesView == nullptr);
 	check(LogView == nullptr);
 	check(StatsView == nullptr);
 	check(CalleesTreeView == nullptr);
@@ -108,6 +112,13 @@ void STimingProfilerWindow::Reset()
 	{
 		LogView->Reset();
 	}
+
+	if (ModulesView)
+	{
+		ModulesView->Reset();
+	}
+
+	TimerColors.Reset();
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -339,6 +350,37 @@ void STimingProfilerWindow::OnLogViewTabClosed(TSharedRef<SDockTab> TabBeingClos
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
+BEGIN_SLATE_FUNCTION_BUILD_OPTIMIZATION
+TSharedRef<SDockTab> STimingProfilerWindow::SpawnTab_ModulesView(const FSpawnTabArgs& Args)
+{
+	FTimingProfilerManager::Get()->SetModulesViewVisible(true);
+
+	const TSharedRef<SDockTab> DockTab = SNew(SDockTab)
+		.ShouldAutosize(false)
+		.TabRole(ETabRole::PanelTab)
+		[
+			SAssignNew(ModulesView, SModulesView)
+		];
+
+	DockTab->SetOnTabClosed(SDockTab::FOnTabClosedCallback::CreateRaw(this, &STimingProfilerWindow::OnModulesViewClosed));
+	AddOpenTab(DockTab);
+
+	return DockTab;
+}
+END_SLATE_FUNCTION_BUILD_OPTIMIZATION
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+void STimingProfilerWindow::OnModulesViewClosed(TSharedRef<SDockTab> TabBeingClosed)
+{
+	FTimingProfilerManager::Get()->SetModulesViewVisible(false);
+	ModulesView = nullptr;
+
+	RemoveOpenTab(TabBeingClosed);
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
 void STimingProfilerWindow::Construct(const FArguments& InArgs, const TSharedRef<SDockTab>& ConstructUnderMajorTab, const TSharedPtr<SWindow>& ConstructUnderWindow)
 {
 	TSharedPtr<FTimingProfilerManager> TimingProfilerManager = FTimingProfilerManager::Get();
@@ -424,6 +466,14 @@ void STimingProfilerWindow::RegisterTabSpawners()
 			.SetIcon(FSlateIcon(FInsightsStyle::GetStyleSetName(), "Icons.LogView"))
 			.SetGroup(Group);
 	}
+
+	if (Config.ShouldRegisterMinorTab(FTimingProfilerTabs::ModulesViewID))
+	{
+		TabManagerPtr->RegisterTabSpawner(FTimingProfilerTabs::ModulesViewID, FOnSpawnTab::CreateRaw(this, &STimingProfilerWindow::SpawnTab_ModulesView))
+			.SetDisplayName(LOCTEXT("ModulesViewTabTitle", "Modules"))
+			.SetIcon(FSlateIcon(FInsightsStyle::GetStyleSetName(), "Icons.ModulesView"))
+			.SetGroup(Group);
+	}
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -461,6 +511,7 @@ TSharedRef<FTabManager::FLayout> STimingProfilerWindow::CreateDefaultTabLayout()
 					->SetSizeCoefficient(0.2f)
 					->SetHideTabWell(true)
 					->AddTab(FTimingProfilerTabs::LogViewID, ETabState::OpenedTab)
+					->AddTab(FTimingProfilerTabs::ModulesViewID, ETabState::OpenedTab)
 				)
 			)
 			->Split
@@ -517,6 +568,77 @@ void STimingProfilerWindow::OnTimeSelectionChanged(Timing::ETimeChangedFlags InF
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
+bool STimingProfilerWindow::GetTimerColor(uint32 TimerId, FLinearColor& OutColor)
+{
+	if (TimerColors.Contains(TimerId))
+	{
+		OutColor = *TimerColors.Find(TimerId);
+		return true;
+	}
+
+	return false;
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+void STimingProfilerWindow::SetTimerColor(uint32 TimerId, FLinearColor Color)
+{
+	TimerColors.Add(TimerId, Color);
+	const FLinearColor BorderColor(Color.R + 0.4f, Color.G + 0.4f, Color.B + 0.4f, 1.0f);
+
+	if (TimingView.IsValid())
+	{
+		TSharedPtr<FTimingGraphTrack> GraphTrack = TimingView->GetMainTimingGraphTrack();
+		if (GraphTrack.IsValid())
+		{
+			for (const TSharedPtr<FGraphSeries>& Series : GraphTrack->GetSeries())
+			{
+				if (Series->Is<FTimingGraphSeries>())
+				{
+					if (Series->As<FTimingGraphSeries>().IsTimer(TimerId))
+					{
+						Series->SetColor(Color, BorderColor);
+					}
+				}
+			}
+		}
+	}
+
+	if (FrameTrack.IsValid())
+	{
+		for (const TSharedPtr<FFrameTrackSeries>& Series : FrameTrack->GetSeries())
+		{
+			if (Series->Is<FTimerFrameStatsTrackSeries>())
+			{
+				if (Series->As<FTimerFrameStatsTrackSeries>().GetTimerId() == TimerId)
+				{
+					Series->SetColor(Color);
+				}
+			}
+		}
+	}
+
+	if (CallersTreeView.IsValid())
+	{
+		FTimerNodePtr TimerNode = CallersTreeView->GetTimerNode(TimerId);
+		if (TimerNode.IsValid())
+		{
+			TimerNode->SetColor(Color);
+		}
+	}
+
+	if (CalleesTreeView.IsValid())
+	{
+		FTimerNodePtr TimerNode = CalleesTreeView->GetTimerNode(TimerId);
+		if (TimerNode.IsValid())
+		{
+			TimerNode->SetColor(Color);
+		}
+	}
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
 bool STimingProfilerWindow::IsTimerAddedToGraphs(uint32 TimerId) const
 {
 	if (FrameTrack.IsValid() &&
@@ -543,6 +665,7 @@ bool STimingProfilerWindow::IsTimerAddedToGraphs(uint32 TimerId) const
 void STimingProfilerWindow::OnTimerAddedToGraphsChanged(uint32 TimerId)
 {
 	const bool bIsAddedToGraphs = IsTimerAddedToGraphs(TimerId);
+	FLinearColor ColorOverride;
 
 	if (TimersView.IsValid())
 	{
@@ -559,6 +682,10 @@ void STimingProfilerWindow::OnTimerAddedToGraphsChanged(uint32 TimerId)
 		if (TimerNode.IsValid())
 		{
 			TimerNode->SetAddedToGraphsFlag(bIsAddedToGraphs);
+			if (GetTimerColor(TimerId, ColorOverride))
+			{
+				TimerNode->SetColor(ColorOverride);
+			}
 		}
 	}
 
@@ -568,6 +695,10 @@ void STimingProfilerWindow::OnTimerAddedToGraphsChanged(uint32 TimerId)
 		if (TimerNode.IsValid())
 		{
 			TimerNode->SetAddedToGraphsFlag(bIsAddedToGraphs);
+			if (GetTimerColor(TimerId, ColorOverride))
+			{
+				TimerNode->SetColor(ColorOverride);
+			}
 		}
 	}
 }

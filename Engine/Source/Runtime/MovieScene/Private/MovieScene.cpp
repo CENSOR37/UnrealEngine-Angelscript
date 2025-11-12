@@ -303,7 +303,7 @@ FGuid UMovieScene::AddSpawnable( const FString& Name, UObject& ObjectTemplate )
 	check(Spawnables.IsValidIndex(NewSpawnableIndex));
 
 	// Add a new binding (sorted) so that tracks can be added to it
-	int32 NewBindingIndex = InsertSorted(ObjectBindings, FMovieSceneBinding(Spawnables[NewSpawnableIndex].GetGuid(), Spawnables[NewSpawnableIndex].GetName()));
+	int32 NewBindingIndex = InsertSorted(ObjectBindings, FMovieSceneBinding(Spawnables[NewSpawnableIndex].GetGuid()));
 
 	EventHandlers.Trigger(&UE::MovieScene::ISequenceDataEventHandler::OnBindingAdded, ObjectBindings[NewBindingIndex]);
 
@@ -394,7 +394,7 @@ FGuid UMovieScene::AddPossessable( const FString& Name, UClass* Class )
 	int32 NewPossessableIndex = InsertSorted(Possessables, FMovieScenePossessable(Name, Class));
 	check(Possessables.IsValidIndex(NewPossessableIndex));
 	// Add a new binding so that tracks can be added to it
-	int32 NewBindingIndex = InsertSorted(ObjectBindings, FMovieSceneBinding(Possessables[NewPossessableIndex].GetGuid(), Possessables[NewPossessableIndex].GetName()));
+	int32 NewBindingIndex = InsertSorted(ObjectBindings, FMovieSceneBinding(Possessables[NewPossessableIndex].GetGuid()));
 	check(ObjectBindings.IsValidIndex(NewBindingIndex));
 	EventHandlers.Trigger(&UE::MovieScene::ISequenceDataEventHandler::OnBindingAdded, ObjectBindings[NewBindingIndex]);
 
@@ -404,13 +404,29 @@ FGuid UMovieScene::AddPossessable( const FString& Name, UClass* Class )
 
 void UMovieScene::AddPossessable(const FMovieScenePossessable& InNewPossessable, const FMovieSceneBinding& InNewBinding)
 {
+	const FGuid PossessableID = InNewPossessable.GetGuid();
+	const FGuid BindingID     = InNewBinding.GetObjectGuid();
+
+	FGuid FinalID = PossessableID.IsValid() ? PossessableID : BindingID;
+
 	Modify();
 
-	FMovieScenePossessable NewPossessable;
-	NewPossessable = InNewPossessable;
+	FMovieScenePossessable NewPossessable = InNewPossessable;
+	FMovieSceneBinding     NewBinding     = InNewBinding;
+
+	if (!ensureMsgf(FinalID.IsValid() && PossessableID == BindingID, TEXT("GUIDs for possessable and binding objects are Invalid or do not match")))
+	{
+		if (!FinalID.IsValid())
+		{
+			FinalID = FGuid::NewGuid();
+		}
+
+		NewBinding.SetObjectGuid_Private(FinalID);
+		NewPossessable.SetGuid(FinalID);
+	}
+
 	InsertSorted(Possessables, MoveTemp(NewPossessable));
 
-	FMovieSceneBinding NewBinding = InNewBinding;
 	for (UMovieSceneTrack* Track : NewBinding.GetTracks())
 	{
 		if (!Track->IsIn(this))
@@ -530,29 +546,28 @@ FMovieScenePossessable& UMovieScene::GetPossessable( const int32 Index )
 }
 
 
-FText UMovieScene::GetObjectDisplayName(const FGuid& ObjectId)
+FText UMovieScene::GetObjectDisplayName(const FGuid& ObjectId) const
 {
 #if WITH_EDITORONLY_DATA
-	FText* Result = ObjectsToDisplayNames.Find(ObjectId.ToString());
+	const FText* Result = ObjectsToDisplayNames.Find(ObjectId.ToString());
 
 	if (Result && !Result->IsEmpty())
 	{
 		return *Result;
 	}
 
-	FMovieSceneSpawnable* Spawnable = FindSpawnable(ObjectId);
-
-	if (Spawnable != nullptr)
+	int32 SpawnableIndex = IndexOfSpawnable(ObjectId);
+	if (SpawnableIndex != INDEX_NONE)
 	{
-		return FText::FromString(Spawnable->GetName());
+		return FText::FromString(Spawnables[SpawnableIndex].GetName());
 	}
 
-	FMovieScenePossessable* Possessable = FindPossessable(ObjectId);
-
-	if (Possessable != nullptr)
+	int32 PossessableIndex = IndexOfPossessable(ObjectId);
+	if (PossessableIndex != INDEX_NONE)
 	{
-		return FText::FromString(Possessable->GetName());
+		return FText::FromString(Possessables[PossessableIndex].GetName());
 	}
+
 #endif
 	return FText::GetEmpty();
 }
@@ -570,11 +585,15 @@ void UMovieScene::SetTickResolutionDirectly(FFrameRate InTickResolution)
 
 void UMovieScene::AddNewBindingTag(const FName& NewTag)
 {
+	Modify();
+
 	BindingGroups.Add(NewTag);
 }
 
 void UMovieScene::TagBinding(const FName& NewTag, const UE::MovieScene::FFixedObjectBindingID& BindingToTag)
 {
+	Modify();
+
 	FMovieSceneObjectBindingID SerializedID = BindingToTag;
 	BindingGroups.FindOrAdd(NewTag).IDs.AddUnique(SerializedID);
 }
@@ -584,6 +603,8 @@ void UMovieScene::UntagBinding(const FName& Tag, const UE::MovieScene::FFixedObj
 	FMovieSceneObjectBindingID PredicateID = Binding;
 	if (FMovieSceneObjectBindingIDs* Array = BindingGroups.Find(Tag))
 	{
+		Modify();
+
 		Array->IDs.Remove(PredicateID);
 		if (Array->IDs.Num() == 0)
 		{
@@ -594,6 +615,8 @@ void UMovieScene::UntagBinding(const FName& Tag, const UE::MovieScene::FFixedObj
 
 void UMovieScene::RemoveTag(const FName& TagToRemove)
 {
+	Modify();
+
 	BindingGroups.Remove(TagToRemove);
 }
 
@@ -1472,8 +1495,18 @@ void UMovieScene::UpgradeTimeRanges()
 
 	if (EditorData.ViewStart >= EditorData.ViewEnd)
 	{
-		EditorData.ViewStart = PlaybackRange.Value.GetLowerBoundValue() / TickResolution;
-		EditorData.ViewEnd   = PlaybackRange.Value.GetUpperBoundValue() / TickResolution;
+		// Update the working and view ranges to encompass the new range
+		const double RangeStartSeconds = PlaybackRange.Value.GetLowerBoundValue() / TickResolution;
+		const double RangeEndSeconds = PlaybackRange.Value.GetUpperBoundValue() / TickResolution;
+
+		// Initialize the working and view range with a little bit more space
+		const double OutputChange = (RangeEndSeconds - RangeStartSeconds) * 0.1;
+
+		double ExpandedStart = RangeStartSeconds - OutputChange;
+		double ExpandedEnd = RangeEndSeconds + OutputChange;
+
+		EditorData.ViewStart = ExpandedStart;
+		EditorData.ViewEnd   = ExpandedEnd;
 	}
 
 	if (SelectionRange.Value.GetLowerBound().IsOpen() || SelectionRange.Value.GetUpperBound().IsOpen())
@@ -1503,6 +1536,7 @@ void UMovieScene::RemoveNullTracks()
 	for (FMovieSceneBinding& Binding : ObjectBindings)
 	{
 		Binding.RemoveNullTracks();
+		Binding.RemoveNulls();
 	}
 
 #if WITH_EDITORONLY_DATA
@@ -1626,8 +1660,7 @@ void UMovieScene::ReplaceBinding(const FGuid& OldGuid, const FGuid& NewGuid, con
 {
 	if (FMovieSceneBinding* Binding = FindBinding(OldGuid))
 	{
-		Binding->SetObjectGuid(NewGuid);
-		Binding->SetName(Name);
+		Binding->SetObjectGuid_Private(NewGuid);
 
 		// Replace directly changes the guid, so force a sort here
 		ObjectBindings.Sort();

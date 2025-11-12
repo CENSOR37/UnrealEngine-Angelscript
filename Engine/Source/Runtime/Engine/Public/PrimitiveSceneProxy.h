@@ -31,6 +31,7 @@ class FLightSceneProxy;
 class FPrimitiveDrawInterface;
 class FPrimitiveSceneInfo;
 class FStaticPrimitiveDrawInterface;
+class FSkinningSceneExtensionProxy;
 class HHitProxy;
 class UPrimitiveComponent;
 class URuntimeVirtualTexture;
@@ -95,6 +96,41 @@ struct FDesiredLODLevel
 	EType Type = EType::First;
 };
 
+union FSimpleLightId
+{
+	struct 
+	{
+		int32 LocalId;
+		int32 SourcePrimitiveId;
+	};
+	uint64 Packed;
+
+	FSimpleLightId()
+		: LocalId(INDEX_NONE)
+		, SourcePrimitiveId(INDEX_NONE)
+	{}
+
+	FSimpleLightId(int32 InLocalId, int32 InSourcePrimitiveId)
+		: LocalId(InLocalId)
+		, SourcePrimitiveId(InSourcePrimitiveId)
+	{}
+
+	bool operator==(FSimpleLightId Other) const
+	{
+		return Other.Packed == Packed;
+	}
+
+	bool IsValid() const
+	{
+		return LocalId != INDEX_NONE && SourcePrimitiveId != INDEX_NONE;
+	}
+};
+
+inline uint32 GetTypeHash(FSimpleLightId In)
+{
+	return GetTypeHash(In.Packed);
+}
+
 /** Data for a simple dynamic light. */
 class FSimpleLightEntry
 {
@@ -107,6 +143,9 @@ public:
 	float SpecularScale = 1.0f;
 	float DiffuseScale = 1.0f;
 	bool bAffectTranslucency;
+	bool bAllowMegaLights = false;
+	bool bMegaLightsCastShadows = false;
+	FSimpleLightId LightId;
 };
 
 /** Data for a simple dynamic light which could change per-view. */
@@ -234,6 +273,20 @@ enum class ERayTracingPrimitiveFlags : uint8
 	Streaming = 1 << 7,
 };
 ENUM_CLASS_FLAGS(ERayTracingPrimitiveFlags);
+
+enum class ERayTracingProxyType : uint8
+{
+	None								= 0,
+	StaticMesh							= 1 << 0,
+	HierarchicalInstancedStaticMesh		= 1 << 1,
+	LandscapeGrass						= 1 << 2,
+	NaniteProxy							= 1 << 3,
+	SkeletalMesh						= 1 << 4,
+	InstanceSkeletalMesh				= 1 << 5,
+
+	All									= StaticMesh | HierarchicalInstancedStaticMesh | LandscapeGrass | NaniteProxy | SkeletalMesh | InstanceSkeletalMesh,
+};
+ENUM_CLASS_FLAGS(ERayTracingProxyType);
 
 /**
  * Encapsulates the data which is mirrored to render a UPrimitiveComponent parallel to the game thread.
@@ -409,16 +462,13 @@ public:
 	/** Gathers dynamic ray tracing instances from this proxy. */
 	virtual void GetDynamicRayTracingInstances(class FRayTracingInstanceCollector& Collector) {}
 
-	UE_DEPRECATED(5.5, "Use FRayTracingInstanceCollector instead.")
-	virtual void GetDynamicRayTracingInstances(struct FRayTracingMaterialGatheringContext& Context, TArray<struct FRayTracingInstance>& OutRayTracingInstances) {}
-
 	virtual TArray<FRayTracingGeometry*> GetStaticRayTracingGeometries() const { return {}; }
 
 	/** 
 	 * Gathers static ray tracing primitives from this proxy. 
 	 * Fields of the instances can be partially filled, depending on what is desired to be cached, which is described in the returned flags
 	 */
-	ENGINE_API virtual ERayTracingPrimitiveFlags GetCachedRayTracingInstance(FRayTracingInstance& OutRayTracingInstance);
+	ENGINE_API virtual ERayTracingPrimitiveFlags GetCachedRayTracingInstance(struct FRayTracingInstance& OutRayTracingInstance);
 
 	/**
 	 * If the ray tracing data is streaming then get the coarse mesh streaming handle 
@@ -427,10 +477,14 @@ public:
 
 	/** @return The handle of the ray tracing geometry group used by this primitive */
 	virtual RayTracing::FGeometryGroupHandle GetRayTracingGeometryGroupHandle() const { return INDEX_NONE; }
+
+	/** @return The handle of the ray tracing geometry group used by this primitive */
+	ENGINE_API ERayTracingProxyType GetRayTracingProxyType() const;
 #endif // RHI_RAYTRACING
 
 	virtual void GetStreamableRenderAssetInfo(const FBoxSphereBounds& PrimitiveBounds, TArray<struct FStreamingRenderAssetPrimitiveInfo>& StreamableRenderAssets) const { check(IsSupportingStreamableRenderAssetsGathering()); }
 	bool IsSupportingStreamableRenderAssetsGathering() const { return bImplementsStreamableAssetGathering; }
+	virtual bool CanApplyStreamableRenderAssetScaleFactor() const { return false; }
 	bool IsForceMipStreaming() const { return bForceMipStreaming; }
 	
 	/** 
@@ -687,7 +741,7 @@ public:
 	inline FName GetOwnerName() const { return OwnerName; }
 	inline FName GetResourceName() const { return ResourceName; }
 	inline FName GetLevelName() const { return LevelName; }
-	FORCEINLINE TStatId GetStatId() const 
+	inline TStatId GetStatId() const 
 	{ 
 		return StatId; 
 	}	
@@ -796,6 +850,8 @@ public:
 	inline bool IsSkinnedMesh() const { return bSkinnedMesh; }
 	inline bool IsFirstPerson() const { return bIsFirstPerson; }
 	inline bool IsFirstPersonWorldSpaceRepresentation() const { return bIsFirstPersonWorldSpaceRepresentation; }
+	inline bool IsOwnerNoSee() const { return bOwnerNoSee; }
+	inline bool IsOnlyOwnerSee() const { return bOnlyOwnerSee; }
 
 	inline FRHIUniformBuffer* GetUniformBuffer() const
 	{
@@ -816,6 +872,8 @@ public:
 	inline bool HasValidSettingsForStaticLighting() const { return bHasValidSettingsForStaticLighting; }
 	inline bool SupportsDistanceFieldRepresentation() const { return bSupportsDistanceFieldRepresentation; }
 	inline bool SupportsHeightfieldRepresentation() const { return bSupportsHeightfieldRepresentation; }
+	inline bool IsLumenHeightfield() const { return bLumenHeightfield; }
+	inline bool IsLandscapeProxy() const { return bIsLandscapeProxy; }
 	inline bool IsLandscapeNaniteProxy() const { return bIsLandscapeNaniteProxy; }
 	inline bool IsCompatibleWithLumenCardSharing() const { return bCompatibleWithLumenCardSharing; }
 	inline bool SupportsInstanceDataBuffer() const { return InstanceSceneDataBuffersInternal != nullptr; }
@@ -834,6 +892,8 @@ public:
 	inline bool AnyMaterialHasWorldPositionOffset() const { return bAnyMaterialHasWorldPositionOffset; }
 	inline bool AnyMaterialAlwaysEvaluatesWorldPositionOffset() const { return bAnyMaterialAlwaysEvaluatesWorldPositionOffset; }
 	inline bool AnyMaterialHasPixelAnimation() const { return bAnyMaterialHasPixelAnimation; }
+	inline bool AnyMaterialUsesTemporalResponsiveness() const { return bAnyMaterialUsesTemporalResponsiveness; }
+	inline bool AnyMaterialUsesMotionVectorWorldOffset() const { return bAnyMaterialUsesMotionVectorWorldOffset; }
 	inline float GetMaxWorldPositionOffsetExtent() const
 	{
 		if ((EvaluateWorldPositionOffset() && AnyMaterialHasWorldPositionOffset())
@@ -859,9 +919,9 @@ public:
 	/** Returns true if this proxy can change transform so that we should cache previous transform for calculating velocity. */
 	inline bool HasDynamicTransform() const { return IsMovable() || bIsBeingMovedByEditor; }
 	/** Returns true if this proxy can write velocity. This is used for setting velocity relevance. */
-	inline bool DrawsVelocity() const { return HasDynamicTransform() || bAlwaysHasVelocity || AnyMaterialHasPixelAnimation() || bHasWorldPositionOffsetVelocity; }
+	inline bool DrawsVelocity() const { return HasDynamicTransform() || bAlwaysHasVelocity || AnyMaterialHasPixelAnimation() || bHasWorldPositionOffsetVelocity || AnyMaterialUsesTemporalResponsiveness() || AnyMaterialUsesMotionVectorWorldOffset(); }
 	/** Returns true if this proxy should write velocity even when the transform isn't changing. Usually this is combined with a check for the transform changing. */
-	inline bool AlwaysHasVelocity() const {	return bAlwaysHasVelocity || AnyMaterialHasPixelAnimation() || (bHasWorldPositionOffsetVelocity && EvaluateWorldPositionOffset()); }
+	inline bool AlwaysHasVelocity() const {	return bAlwaysHasVelocity || AnyMaterialHasPixelAnimation() || (bHasWorldPositionOffsetVelocity && EvaluateWorldPositionOffset()) || AnyMaterialUsesTemporalResponsiveness() || AnyMaterialUsesMotionVectorWorldOffset(); }
 
 #if WITH_EDITOR
 	inline int32 GetNumUncachedStaticLightingInteractions() { return NumUncachedStaticLightingInteractions; }
@@ -889,6 +949,11 @@ public:
 	virtual bool IsDetailMesh() const
 	{
 		return false;
+	}
+
+	virtual FSkinningSceneExtensionProxy* GetSkinningSceneExtensionProxy() const
+	{
+		return nullptr;
 	}
 
 	/**
@@ -987,13 +1052,18 @@ public:
 		return false;
 	}
 
-	virtual void GetNaniteResourceInfo(uint32& ResourceID, uint32& HierarchyOffset, uint32& AssemblyTransformOffset, uint32& ImposterIndex) const
+	UE_DEPRECATED(5.6, "This interface will be removed in a future release. Use Nanite::FSceneProxyBase::GetResourcePrimitiveInfo instead.")
+	virtual void GetNaniteResourceInfo(uint32& ResourceID, uint32& HierarchyOffset, uint32& ImposterIndex) const
 	{
 		ResourceID = INDEX_NONE;
 		HierarchyOffset = INDEX_NONE;
-		AssemblyTransformOffset = INDEX_NONE;
 		ImposterIndex = INDEX_NONE;
 	}
+
+	/**
+	 * return < 0.0f to indicate no cutoff, 0.0f to use the global default and any value > 0.0f to indicate the relative screen space footprint size below which to stop animations.
+	 */
+	virtual float GetAnimationMinScreenSize() const  { return -1.0f; }
 
 	virtual FRenderCurveResourceData* GetRenderCurveResourceData()
 	{
@@ -1104,7 +1174,7 @@ public:
 	virtual int32 GetLightMapCoordinateIndex() const { return INDEX_NONE; }
 
 	/** Tell us if this proxy is drawn in game.*/
-	FORCEINLINE bool IsDrawnInGame() const { return DrawInGame; }
+	inline bool IsDrawnInGame() const { return DrawInGame; }
 
 	/**
 	 * Set the drawn in game flag, from the render thread.
@@ -1113,7 +1183,7 @@ public:
 	ENGINE_API void SetDrawnInGame_RenderThread(bool bInDrawInGame);
 
 	/** Tell us if this proxy is drawn in editor.*/
-	FORCEINLINE bool IsDrawnInEditor() const { return DrawInEditor; }
+	inline bool IsDrawnInEditor() const { return DrawInEditor; }
 
 	virtual uint8 GetCurrentFirstLODIdx_RenderThread() const { return 0; }
 
@@ -1128,7 +1198,8 @@ public:
 	/** */
 	virtual FUintVector2 GetMeshPaintTextureDescriptor() const { return FUintVector2(0, 0); }
 
-	virtual FUintVector2 GetMaterialCacheTextureDescriptor() const { return FUintVector2(0, 0); }
+	/** Get the descriptor of the material cache, may be invalid if none allocated */
+	ENGINE_API virtual uint32 GetMaterialCacheDescriptor() const;
 
 	/** 
 	 * Get the custom primitive data for this scene proxy.
@@ -1298,6 +1369,7 @@ private:
 	uint8 bTreatAsBackgroundForOcclusion : 1;
 
 	friend class FLightPrimitiveInteraction;
+	friend class FMaterialCacheSceneExtensionUpdater;
 
 protected:
 
@@ -1466,6 +1538,12 @@ protected:
 	/** Whether the primitive has any materials that must ALWAYS evaluate World Position Offset. */
 	uint8 bAnyMaterialHasPixelAnimation : 1;
 
+	/** Whether the primitive has any materials that evaluate temporal Responsiveness. */
+	uint8 bAnyMaterialUsesTemporalResponsiveness : 1;
+
+	/** Whether the primitive has any materials that evaluate motion vector offset to modify velocity. */
+	uint8 bAnyMaterialUsesMotionVectorWorldOffset : 1;
+
 	/** Whether the primitive should always be considered to have velocities, even if it hasn't moved. */
 	uint8 bAlwaysHasVelocity : 1;
 
@@ -1475,6 +1553,12 @@ protected:
 	/** Whether the primitive implements GetHeightfieldRepresentation() */
 	uint8 bSupportsHeightfieldRepresentation : 1;
 
+	/** If true, a single top-down Lumen card is allocated */
+	uint8 bLumenHeightfield : 1;
+
+	/** Whether this is a landscape proxy */
+	uint8 bIsLandscapeProxy : 1;
+	
 	/** Whether this is FLandscapeNaniteSceneProxy and implements GetSourceLandscapeComponentIds(). */
 	uint8 bIsLandscapeNaniteProxy : 1;
 
@@ -1509,6 +1593,9 @@ protected:
 
 	/** If this is True, this primitive is a skinned mesh */
 	uint8 bSkinnedMesh : 1;
+	
+	/** If this is True, this primitive is a skinned mesh */
+	uint8 bInstancedSkinnedMesh : 1;
 
 	/** If this is True, this primitive is to be rendered as a first person view object. Mutually exclusive with bIsFirstPersonWorldSpaceRepresentation. */
 	uint8 bIsFirstPerson : 1;
@@ -1519,9 +1606,9 @@ protected:
 	/** This is only set true by the constructors of proxy types which support writing to runtime virtual texture. */
 	uint8 bSupportsRuntimeVirtualTexture : 1;
 
-	/** This is only set to true by constructors of proxy types witch support gathering of UStreamableAssets */
+	/** This is only set to true by constructors of proxy types which support gathering of UStreamableAssets */
 	uint8 bImplementsStreamableAssetGathering : 1;
-	
+
 private:
 
 	/** If this is True, this primitive will be used to occlusion cull other primitives. */
@@ -1604,6 +1691,13 @@ protected:
 	TArray<int32> RuntimeVirtualTextures;
 	/** Set of unique runtime virtual texture material types referenced by RuntimeVirtualTextures. */
 	TArray<ERuntimeVirtualTextureMaterialType> RuntimeVirtualTextureMaterialTypes;
+
+public:
+	/** Allocated cache render proxies */
+	TArray<class FMaterialCacheVirtualTextureRenderProxy*> MaterialCacheRenderProxies;
+
+	/** Allocated cache descriptor */
+	uint32 MaterialCacheDescriptor = UINT32_MAX;
 
 private:
 	/** The hierarchy of owners of this primitive. This array contains the unique id of actors.  */

@@ -131,17 +131,23 @@ struct FInstallBundleContentSize
 {
 	// Size remaining to download
 	uint64 DownloadSize = 0;
-	// Size needed to install the remaining download.
+	// Size needed to install the remaining download under GamePersistentDownloadDir
 	uint64 SpaceRequiredForInstall = 0;
-	// size of bundle currently on disk.
+	// Size needed to install the remaining download under other directories than GamePersistentDownloadDir
+	uint64 SpaceRequiredForInstallOtherDirs = 0;
+	// size of bundle currently on disk under GamePersistentDownloadDir
 	uint64 CurrentSizeOnDisk = 0;
+	// size of bundle currently on disk under other directories than GamePersistentDownloadDir
+	uint64 CurrentSizeOnDiskOtherDirs = 0;
 
 	FInstallBundleContentSize operator+(const FInstallBundleContentSize& Other) const
 	{
 		FInstallBundleContentSize Result;
 		Result.DownloadSize = DownloadSize + Other.DownloadSize;
 		Result.SpaceRequiredForInstall = SpaceRequiredForInstall + Other.SpaceRequiredForInstall;
+		Result.SpaceRequiredForInstallOtherDirs = SpaceRequiredForInstallOtherDirs + Other.SpaceRequiredForInstallOtherDirs;
 		Result.CurrentSizeOnDisk = CurrentSizeOnDisk + Other.CurrentSizeOnDisk;
+		Result.CurrentSizeOnDiskOtherDirs = CurrentSizeOnDiskOtherDirs + Other.CurrentSizeOnDiskOtherDirs;
 		return Result;
 	}
 	FInstallBundleContentSize& operator+=(const FInstallBundleContentSize& Other)
@@ -170,18 +176,20 @@ struct FInstallBundleCombinedContentState
 	TMap<FInstallBundleSourceType, FString> CurrentVersion;
 	
 #if !UE_BUILD_SHIPPING
-	UE_DEPRECATED(5.6, "Please switch to using ContentSize and BackgroundDownloadContentSize")
+	UE_DEPRECATED(5.6, "Please switch to using ContentSize")
 	uint64 DownloadSize = 0;
 	UE_DEPRECATED(5.6, "Please switch to using ContentSize")
 	uint64 InstallSize = 0;
 	UE_DEPRECATED(5.6, "Please switch to using ContentSize")
 	uint64 InstallOverheadSize = 0;
-	UE_DEPRECATED(5.6, "Please switch to using BackgroundDownloadContentSize")
+	UE_DEPRECATED(5.6, "Please switch to using ContentSize")
 	uint64 MaxDiskSpaceRequired = 0;
 #endif
 	
 	uint64 FreeSpace = 0;
 	FInstallBundleContentSize ContentSize;
+
+	UE_DEPRECATED(5.7, "Please switch to using ContentSize")
 	TOptional<FInstallBundleContentSize> BackgroundDownloadContentSize;
 
 	INSTALLBUNDLEMANAGER_API bool GetAllBundlesHaveState(EInstallBundleInstallState State, TArrayView<const FName> ExcludedBundles = TArrayView<const FName>()) const;	
@@ -191,7 +199,8 @@ struct FInstallBundleCombinedContentState
 enum class EInstallBundleGetContentStateFlags : uint32
 {
 	None = 0,
-	ForceNoPatching = (1 << 0),
+	ForceNoPatching UE_DEPRECATED(5.7, "ForceNoPatching is no longer supported, use uninstall") = (1 << 0),
+	UpdateBundleReports = (1 << 1), // will update the BundleReport for the involved bundles (see InstallBundleManagerReporting.h and IInstallBundleManager::ReportingDelegate)
 };
 ENUM_CLASS_FLAGS(EInstallBundleGetContentStateFlags);
 
@@ -235,13 +244,15 @@ enum class EInstallBundleRequestFlags : uint32
 {
 	None = 0,
 	CheckForCellularDataUsage = (1 << 0),
-	UseBackgroundDownloads = (1 << 1),
+	UseBackgroundDownloads UE_DEPRECATED(5.7, "UseBackgroundDownloads is no longer supported, done automatically") = (1 << 1),
 	SendNotificationIfDownloadCompletesInBackground = (1 << 2),
-	ForceNoPatching = (1 << 3),
+	ForceNoPatching UE_DEPRECATED(5.7, "ForceNoPatching is no longer supported, use uninstall") = (1 << 3),
 	TrackPersistentBundleStats = (1 << 4),
 	SkipMount = (1 << 5),
 	AsyncMount = (1 << 6),
-	Defaults = UseBackgroundDownloads,
+	UpdateBundleReports = (1 << 7), // will update the BundleReport for the involved bundles (see InstallBundleManagerReporting.h and IInstallBundleManager::ReportingDelegate)
+	ExplicitUpdateList = (1 << 8),
+	Defaults = None,
 };
 ENUM_CLASS_FLAGS(EInstallBundleRequestFlags)
 
@@ -487,4 +498,17 @@ enum class UE_DEPRECATED(5.7, "Use EInstallBundleCacheStatsFlags") EInstallBundl
 	None = 0,
 	Default,
 	CSV
+};
+
+struct FBundleRequestCompleteInfo
+{
+	FString PreviousManifest;
+	FString CurrentManifest;
+	FString OldManifestVersion;
+	FString InstallManifestVersion;
+	FString OldVersionTimeStamp;
+	uint64 TotalDownloadedBytes;
+	uint64 EstimatedFullDownloadBytes;
+	FString Result;
+	FString BPTErrorCode;
 };

@@ -134,10 +134,9 @@ static_assert(!TModels_V<CEqualityComparableWith, FMutableObjectPtr, char*>, "Mu
 static_assert(TModels_V<CEqualityComparableWith, FConstObjectPtr, TYPE_OF_NULLPTR>, "Must be able to compare equality and inequality bidirectionally between TObjectPtr<const UObject> and nullptr");
 static_assert(TModels_V<CEqualityComparableWith, FMutableObjectPtr, TYPE_OF_NULLPTR>, "Must be able to compare equality and inequality bidirectionally between TObjectPtr<UObject> and nullptr");
 
-#if !UE_OBJECT_PTR_NONCONFORMANCE_SUPPORT // Specialized NULL support causes these checks to fail.
-static_assert(!TModels_V<CEqualityComparableWith, FConstObjectPtr, long>, "Should not be able to compare equality and inequality bidirectionally between TObjectPtr<const UObject> and long");
-static_assert(!TModels_V<CEqualityComparableWith, FMutableObjectPtr, long>, "Should not be able to compare equality and inequality bidirectionally between TObjectPtr<UObject> and long");
-#endif // #if !UE_OBJECT_PTR_NONCONFORMANCE_SUPPORT
+// Ensure allowing comparison against NULL doesn't mean allowing comparison against int
+static_assert(!TModels_V<CEqualityComparableWith, FConstObjectPtr, int>, "Should not be able to compare equality and inequality bidirectionally between TObjectPtr<const UObject> and int");
+static_assert(!TModels_V<CEqualityComparableWith, FMutableObjectPtr, int>, "Should not be able to compare equality and inequality bidirectionally between TObjectPtr<UObject> and int");
 
 
 #if WITH_LOW_LEVEL_TESTS
@@ -218,7 +217,7 @@ TEST_CASE_METHOD(FObjectPtrTestBase, "CoreUObject::TObjectPtr::Default Serialize
 
 	TestPackage->RemoveFromRoot();
 }
-#endif
+#endif // UE_WITH_OBJECT_HANDLE_LATE_RESOLVE || UE_WITH_OBJECT_HANDLE_TRACKING
 
 #if UE_WITH_OBJECT_HANDLE_LATE_RESOLVE || UE_WITH_OBJECT_HANDLE_TRACKING
 
@@ -253,7 +252,7 @@ TEST_CASE_METHOD(FObjectPtrTestBase, "CoreUObject::TObjectPtr::Soft Object Path"
 
 	TestPackage->RemoveFromRoot();
 }
-#endif
+#endif // UE_WITH_OBJECT_HANDLE_LATE_RESOLVE || UE_WITH_OBJECT_HANDLE_TRACKING
 
 TEST_CASE_METHOD(FObjectPtrTestBase, "CoreUObject::TObjectPtr::Forward Declared", "[CoreUObject][ObjectPtr]")
 {
@@ -316,7 +315,7 @@ TEST_CASE_METHOD(FObjectPtrTestBase, "CoreUObject::TObjectPtr::Hash Consistency"
 
 	TestPackage1->RemoveFromRoot();
 }
-#endif
+#endif // UE_WITH_OBJECT_HANDLE_LATE_RESOLVE
 
 #if UE_WITH_OBJECT_HANDLE_LATE_RESOLVE
 TEST_CASE_METHOD(FObjectPtrTestBase, "CoreUObject::TObjectPtr::Long Path", "[CoreUObject][ObjectPtr]")
@@ -344,7 +343,7 @@ TEST_CASE_METHOD(FObjectPtrTestBase, "CoreUObject::TObjectPtr::Long Path", "[Cor
 	TEST_EQUAL(TEXT("Resolved path from FObjectPathId should have TestObject3 at element 2"), ResolvedNames[2], TestObject3->GetFName());
 	TEST_EQUAL(TEXT("Resolved path from FObjectPathId should have TestObject4 at element 3"), ResolvedNames[3], TestObject4->GetFName());
 }
-#endif
+#endif // UE_WITH_OBJECT_HANDLE_LATE_RESOLVE
 
 TEST_CASE_METHOD(FObjectPtrTestBase, "CoreUObject::TObjectPtr::Type Specialization", "[CoreUObject][ObjectPtr]")
 {
@@ -746,7 +745,7 @@ TEST_CASE("CoreUObject::TObjectPtr::SwapArray")
 	CHECK(ArrayRaw[0] == RawPtrA);
 	CHECK(ArrayPtr[0] == RawPtrB);
 }
-#endif
+#endif // !UE_DEPRECATE_MUTABLE_TOBJECTPTR
 
 TEST_CASE("CoreUObject::TObjectPtr::Move")
 {
@@ -949,7 +948,7 @@ TEST_CASE("CoreUObject::TObjectPtr::GetTypeHash")
 }
 
 
-#endif
+#endif // UE_WITH_OBJECT_HANDLE_LATE_RESOLVE
 
 template<typename TObj>
 void TestArrayConversion()
@@ -1369,7 +1368,7 @@ TEST_CASE("CoreUObject::TObjectPtr::GetOuter")
 // }
 
 
-#endif
+#endif // WITH_LOW_LEVEL_TESTS
 
 class UForwardDeclaredObjDerived: public UObject {};
 class FForwardDeclaredNotObjDerived {};
@@ -1377,50 +1376,6 @@ class FForwardDeclaredNotObjDerived {};
 }
 
 #if WITH_LOW_LEVEL_TESTS
-
-//bunch of class to reproduce multiple inheritance issues.
-//need to live outside of the namespace be IMPLEMENT_CORE_INTRINSIC_CLASS don't like namespaces
-
-class FTestBaseClass
-{
-public:
-	virtual ~FTestBaseClass() = default;
-	virtual void VirtFunc() { };
-};
-
-class UMiddleClass : public UObject, public FTestBaseClass
-{
-	DECLARE_CLASS_INTRINSIC(UMiddleClass, UObject, CLASS_MatchedSerializers, TEXT("/Script/CoreUObject"))
-
-public:
-	virtual void VirtFunc() override { };
-};
-
-
-class FAnotherBaseClass
-{
-public:
-	virtual ~FAnotherBaseClass() = default;
-	virtual void AnotherVirtFunc() { };
-};
-
-
-class UDerrivedClass : public UMiddleClass, public FAnotherBaseClass
-{
-	DECLARE_CLASS_INTRINSIC(UDerrivedClass, UMiddleClass, CLASS_MatchedSerializers, TEXT("/Script/CoreUObject"))
-public:
-	virtual void AnotherVirtFunc() override { };
-};
-
-IMPLEMENT_CORE_INTRINSIC_CLASS(UMiddleClass, UObject,
-	{
-	}
-);
-
-IMPLEMENT_CORE_INTRINSIC_CLASS(UDerrivedClass, UMiddleClass,
-	{
-	}
-);
 
 TEST_CASE("CoreUObject::TObjectPtr::TestEquals")
 {

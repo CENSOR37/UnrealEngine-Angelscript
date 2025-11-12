@@ -3,7 +3,7 @@
 using EpicGames.Core;
 using EpicGames.Horde.Agents;
 using EpicGames.Horde.Agents.Pools;
-using HordeServer.Perforce;
+using HordeServer.VersionControl.Perforce;
 using HordeServer.Streams;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -42,7 +42,7 @@ namespace HordeServer.Agents.Pools
 			_logger = logger;
 			_updatePoolsTicker = clock.AddTicker($"{nameof(PoolUpdateService)}.{nameof(UpdatePoolsAsync)}", TimeSpan.FromSeconds(30.0), UpdatePoolsAsync, logger);
 			_shutdownDisabledAgentsTicker = clock.AddSharedTicker($"{nameof(PoolUpdateService)}.{nameof(ShutdownDisabledAgentsAsync)}", TimeSpan.FromHours(1), ShutdownDisabledAgentsAsync, logger);
-			_autoConformAgentsTicker = clock.AddSharedTicker($"{nameof(PoolUpdateService)}.{nameof(AutoConformAgentsAsync)}", TimeSpan.FromMinutes(30), AutoConformAgentsAsync, logger);
+			_autoConformAgentsTicker = clock.AddSharedTicker($"{nameof(PoolUpdateService)}.{nameof(AutoConformAgentsAsync)}", TimeSpan.FromMinutes(15), AutoConformAgentsAsync, logger);
 		}
 
 		/// <inheritdoc/>
@@ -84,6 +84,7 @@ namespace HordeServer.Agents.Pools
 			int c = 0;
 			foreach (IAgent agent in disabledAgents)
 			{
+				_logger.LogInformation("Checking if disabled agent {AgentId} should be shut down", agent.Id.ToString());
 				if (HasGracePeriodExpired(agent, pools, _buildConfig.CurrentValue.AgentShutdownIfDisabledGracePeriod))
 				{
 					await agent.TryUpdateAsync(new UpdateAgentOptions { RequestShutdown = true }, cancellationToken: cancellationToken);

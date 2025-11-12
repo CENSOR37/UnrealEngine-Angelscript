@@ -25,6 +25,9 @@ UCLASS(Transient, Abstract, MinimalAPI)
 class UGizmoElementBase : public UObject
 {
 	GENERATED_BODY()
+
+	friend class FGizmoElementAccessor;
+	
 public:
 
 	static constexpr float DefaultViewDependentAngleTol = 0.052f;			// ~3 degrees
@@ -51,7 +54,7 @@ public:
 		// Note: non-uniform scale is not supported and the X scale element will be used for uniform scaling.
 		FTransform LocalToWorldTransform;
 
-		// Pixel to world scale
+		// Pixel to world scale. Also accounts for DPI scale, @see IToolsContextRenderAPI::ViewCameraState.
 		double PixelToWorldScale = 1.0;
 
 		// Interact state, if not equal to none, overrides the element's interact state 
@@ -64,10 +67,10 @@ public:
 		FGizmoElementLineRenderStateAttributes LineRenderState;
 
 		// Initialize state 
-		void Initialize(const FSceneView* InSceneView, FTransform InTransform)
+		void Initialize(const FSceneView* InSceneView, FTransform InTransform, const double InDPIScale = 1.0)
 		{
 			LocalToWorldTransform = InTransform;
-			PixelToWorldScale = UE::GizmoRenderingUtil::CalculateLocalPixelToWorldScale(InSceneView, InTransform.GetLocation());
+			PixelToWorldScale = UE::GizmoRenderingUtil::CalculateLocalPixelToWorldScale(InSceneView, InTransform.GetLocation(), InDPIScale);
 		}
 
 		// Returns the mesh material based on the current interaction state.
@@ -101,23 +104,46 @@ public:
 		// View context is perspective projecion
 		bool bIsPerspectiveProjection = true;
 
+		// The criteria that determines the singular element when multiple are hit.
+		EGizmoElementHitSortType HitSortType = EGizmoElementHitSortType::Closest;
+
 		// Initialize state 
 		void Initialize(const UGizmoViewContext* InGizmoViewContext, FTransform InTransform)
 		{
 			check(InGizmoViewContext);
+
 			LocalToWorldTransform = InTransform;
-			PixelToWorldScale = UE::GizmoRenderingUtil::CalculateLocalPixelToWorldScale(InGizmoViewContext, InTransform.GetLocation());
 			bIsPerspectiveProjection = InGizmoViewContext->IsPerspectiveProjection();
+
+			constexpr bool bUseDPIScaleFromViewContext = true;
+			PixelToWorldScale = UE::GizmoRenderingUtil::CalculateLocalPixelToWorldScale(InGizmoViewContext, InTransform.GetLocation(), bUseDPIScaleFromViewContext);
 		}
+	};
+
+	/** Contains information about a line trace, in addition to FInputRayHit. */
+	struct FLineTraceOutput
+	{
+		/** Client-defined hit priority. Higher priorities can optionally be used to prefer one hit over another */
+		int32 HitPriority = 0;
+
+		/** True if the ray hit the actual surface, rather than within a proximity (specified by PixelHitDistanceThreshold in GizmoElements). */
+		bool bIsSurfaceHit = false;
 	};
 
 public:
 
 	// Render enabled visible element.
-	INTERACTIVETOOLSFRAMEWORK_API virtual void Render(IToolsContextRenderAPI* RenderAPI, const FRenderTraversalState& RenderState) PURE_VIRTUAL(UGizmoElementBase::Render);
+	virtual void Render(IToolsContextRenderAPI* RenderAPI, const FRenderTraversalState& RenderState) PURE_VIRTUAL(UGizmoElementBase::Render);
+
+	// Do screen space drawing.
+	INTERACTIVETOOLSFRAMEWORK_API virtual void DrawHUD(FCanvas* Canvas, IToolsContextRenderAPI* RenderAPI, const FRenderTraversalState& RenderState);
+	
+	// Line trace enabled hittable element.
+	virtual FInputRayHit LineTrace(const UGizmoViewContext* ViewContext, const FLineTraceTraversalState& LineTraceState, const FVector& RayOrigin, const FVector& RayDirection, FLineTraceOutput& OutLineTraceOutput) PURE_VIRTUAL(UGizmoElementBase::LineTrace, return FInputRayHit(););
 
 	// Line trace enabled hittable element.
-	INTERACTIVETOOLSFRAMEWORK_API virtual FInputRayHit LineTrace(const UGizmoViewContext* ViewContext, const FLineTraceTraversalState& LineTraceState, const FVector& RayOrigin, const FVector& RayDirection) PURE_VIRTUAL(UGizmoElementBase::LineTrace, return FInputRayHit(););
+	UE_DEPRECATED(5.7, "Use the version of LineTrace that outputs FLineTraceOutput instead.")
+	INTERACTIVETOOLSFRAMEWORK_API virtual FInputRayHit LineTrace(const UGizmoViewContext* ViewContext, const FLineTraceTraversalState& LineTraceState, const FVector& RayOrigin, const FVector& RayDirection);
 
 	// Set/get the visible bit in element state.
 	INTERACTIVETOOLSFRAMEWORK_API virtual void SetVisibleState(bool bVisible);
@@ -126,6 +152,10 @@ public:
 	// Set/get the hittable bit in element state.
 	INTERACTIVETOOLSFRAMEWORK_API virtual void SetHittableState(bool bHittable);
 	INTERACTIVETOOLSFRAMEWORK_API virtual bool GetHittableState() const;
+
+	// Set/get the hit priority. When hits overlap, higher priority elements will be hit first. If two elements have the same priority, the one that was closest to the hit location will be returned.
+	INTERACTIVETOOLSFRAMEWORK_API virtual void SetHitPriority(const int32 InHitPriority);
+	INTERACTIVETOOLSFRAMEWORK_API virtual int32 GetHitPriority() const;
 
 	// Element enabled flag. Render and LineTrace only occur when bEnabled is true.
 	// This flag is useful for turning on and off an element globally while retaining its specific settings.
@@ -152,6 +182,14 @@ public:
 	INTERACTIVETOOLSFRAMEWORK_API virtual void SetEnabledForInteractingState(bool bInEnabledForInteractingState);
 	INTERACTIVETOOLSFRAMEWORK_API virtual bool GetEnabledForInteractingState();
 
+	// Whether element is enabled when element state is selected.
+	INTERACTIVETOOLSFRAMEWORK_API virtual void SetEnabledForSelectedState(bool bInEnabledForSelectedState);
+	INTERACTIVETOOLSFRAMEWORK_API virtual bool GetEnabledForSelectedState();
+
+	// Whether element is enabled when element state is subdued.
+	INTERACTIVETOOLSFRAMEWORK_API virtual void SetEnabledForSubduedState(bool bInEnabledForSubduedState);
+	INTERACTIVETOOLSFRAMEWORK_API virtual bool GetEnabledForSubduedState();
+
 	// For an element hierarchy representing multiple parts of a single gizmo, the part identifier establishes 
 	// a correspondence between a gizmo part and the elements that represent that part. The recognized
 	// part identifier values should be defined in the gizmo. Gizmo part identifiers must be greater than or 
@@ -159,29 +197,58 @@ public:
 	// that do not correspond to any gizmo part, such as non-hittable decorative elements.
 	INTERACTIVETOOLSFRAMEWORK_API virtual void SetPartIdentifier(uint32 InPartId);
 	INTERACTIVETOOLSFRAMEWORK_API virtual uint32 GetPartIdentifier();
+	INTERACTIVETOOLSFRAMEWORK_API virtual uint32 GetPartIdentifier() const;
+
+	// Sets the part identifier for this element and all of its children whose current ID is 0/Default.
+	// If bInOverrideSet is true, the PartId will be set even if it's currently 0. 
+	INTERACTIVETOOLSFRAMEWORK_API virtual void SetPartIdentifier(uint32 InPartId, const bool bInOverrideUnsetChildren, const bool bInOverrideSet = true);
+
+	// Returns the element associated with the specified part id, or nullptr if not found.
+	INTERACTIVETOOLSFRAMEWORK_API virtual UGizmoElementBase* FindPartElement(const uint32 InPartId);
+
+	// Returns the element associated with the specified part id, or nullptr if not found.
+	INTERACTIVETOOLSFRAMEWORK_API virtual const UGizmoElementBase* FindPartElement(const uint32 InPartId) const;
+
+	// Get the (top-level) sub-elements, if any.
+	INTERACTIVETOOLSFRAMEWORK_API virtual TConstArrayView<TObjectPtr<UGizmoElementBase>> GetSubElements() const;
 
 	// Object type bitmask indicating whether this object is visible or hittable or both
 	INTERACTIVETOOLSFRAMEWORK_API virtual void SetElementState(EGizmoElementState InElementState);
 	INTERACTIVETOOLSFRAMEWORK_API virtual EGizmoElementState GetElementState() const;
 
-	// Object interaction state - None, Hovering or Interacting
+	// Object interaction state - None, Hovering, Interacting, Selected or Subdued
 	INTERACTIVETOOLSFRAMEWORK_API virtual void SetElementInteractionState(EGizmoElementInteractionState InInteractionState);
 	INTERACTIVETOOLSFRAMEWORK_API virtual EGizmoElementInteractionState GetElementInteractionState() const;
 
 	// Update element's visibility state if element is associated with the specified gizmo part, return true if part was found.
+	UE_DEPRECATED(5.7, "Use UpdatePartVisibleState with bInAllowMultipleElements instead.")
 	INTERACTIVETOOLSFRAMEWORK_API virtual bool UpdatePartVisibleState(bool bVisible, uint32 InPartIdentifier);
+
+	// Update element's visibility state if element is associated with the specified gizmo part, return true if part was found.
+	// Setting bAllowMultipleElements to true will allow multiple elements with the same Part Id to be updated.
+	INTERACTIVETOOLSFRAMEWORK_API virtual bool UpdatePartVisibleState(bool bVisible, uint32 InPartIdentifier, bool bInAllowMultipleElements);
 
 	// Get element's visible state for element associated with the specified gizmo part, if part id was found.
 	INTERACTIVETOOLSFRAMEWORK_API virtual TOptional<bool> GetPartVisibleState(uint32 InPartIdentifier) const;
 
 	// Update element's hittable state if element is associated with the specified gizmo part, return true if part id was found.
+	UE_DEPRECATED(5.7, "Use UpdatePartHittableState with bInAllowMultipleElements instead.")
 	INTERACTIVETOOLSFRAMEWORK_API virtual bool UpdatePartHittableState(bool bHittable, uint32 InPartIdentifier);
+
+	// Update element's hittable state if element is associated with the specified gizmo part, return true if part id was found.
+	// Setting bAllowMultipleElements to true will allow multiple elements with the same Part Id to be updated.
+	INTERACTIVETOOLSFRAMEWORK_API virtual bool UpdatePartHittableState(bool bHittable, uint32 InPartIdentifier, bool bInAllowMultipleElements);
 
 	// Get element's hittable state for element associated with the specified gizmo part, if part id was found.
 	INTERACTIVETOOLSFRAMEWORK_API virtual TOptional<bool> GetPartHittableState(uint32 InPartIdentifier) const;
 
 	// Update element's interaction state if element is associated with the specified gizmo part, return true if part id was found.
+	UE_DEPRECATED(5.7, "Use UpdatePartInteractionState with bInAllowMultipleElements instead.")
 	INTERACTIVETOOLSFRAMEWORK_API virtual bool UpdatePartInteractionState(EGizmoElementInteractionState InInteractionState, uint32 InPartIdentifier);
+
+	// Update element's interaction state if element is associated with the specified gizmo part, return true if part id was found.
+	// Setting bAllowMultipleElements to true will allow multiple elements with the same Part Id to be updated.
+	INTERACTIVETOOLSFRAMEWORK_API virtual bool UpdatePartInteractionState(EGizmoElementInteractionState InInteractionState, uint32 InPartIdentifier, bool bInAllowMultipleElements);
 
 	// Get element's interaction state for element associated with the specified gizmo part, if part id was found.
 	INTERACTIVETOOLSFRAMEWORK_API virtual TOptional<EGizmoElementInteractionState> GetPartInteractionState(uint32 InPartIdentifier) const;
@@ -223,12 +290,22 @@ public:
 	INTERACTIVETOOLSFRAMEWORK_API virtual void SetViewAlignAxialAngleTol(float InMaxAngleTol);
 	INTERACTIVETOOLSFRAMEWORK_API virtual float GetViewAlignAxialAngleTol() const;
 
+	// Additional view-space offset to apply to the element, affecting both visuals and the hit geometry. Greater values are further away from the camera.
+	// An example use case: A large sphere and view-facing rectangle are both at the origin, but the rectangle should draw on top of the sphere.
+	// The sphere would otherwise overlap the rectangle.
+	INTERACTIVETOOLSFRAMEWORK_API virtual void SetViewDepthOffset(float InViewDepthOffset);
+	INTERACTIVETOOLSFRAMEWORK_API virtual float GetViewDepthOffset() const;
+
 	// Pixel hit distance threshold, element will be scaled enough to add this threshold when line-tracing. */
 	INTERACTIVETOOLSFRAMEWORK_API virtual void SetPixelHitDistanceThreshold(float InPixelHitDistanceThreshold);
 	INTERACTIVETOOLSFRAMEWORK_API virtual float GetPixelHitDistanceThreshold() const;
 
+	// Minimum pixel hit distance threshold, element will be scaled enough to add this threshold when line-tracing the "exact" element (useful for pixel-thin elements where an "exact" hit would be otherwise challenging to hit).
+	INTERACTIVETOOLSFRAMEWORK_API virtual void SetMinimumPixelHitDistanceThreshold(const float InMinimumPixelHitDistanceThreshold);
+	INTERACTIVETOOLSFRAMEWORK_API virtual float GetMinimumPixelHitDistanceThreshold() const;
+
 	//
-	// Methods for managing render state attributes: Material, HoverMaterial, InteractMaterial, VertexColor 
+	// Methods for managing render state attributes: Material, HoverMaterial, InteractMaterial, SelectMaterial, SubdueMaterial, VertexColor 
 	// 
 	// State inheritance works as follows: 
 	// - Gizmo element state that is not set inherits from the corresponding state in the current render traversal.
@@ -265,7 +342,7 @@ public:
 	INTERACTIVETOOLSFRAMEWORK_API virtual void ClearHoverMaterial();
 
 	// Set mesh render state interact material attribute. 
-	//  @param InHoverMaterial - interact material to be set
+	//  @param InInteractMaterial - interact material to be set
 	//  @param InOverridesChildState - when true, this interact material will override the material of all child elements.
 	INTERACTIVETOOLSFRAMEWORK_API virtual void SetInteractMaterial(TWeakObjectPtr<UMaterialInterface> InInteractMaterial, bool InOverridesChildState = false);
 
@@ -277,6 +354,34 @@ public:
 
 	// Clear mesh render interact state material attribute. 
 	INTERACTIVETOOLSFRAMEWORK_API virtual void ClearInteractMaterial();
+
+	// Set mesh render state Select material attribute. 
+	//  @param InSelectMaterial - Select material to be set
+	//  @param InOverridesChildState - when true, this Select material will override the material of all child elements.
+	INTERACTIVETOOLSFRAMEWORK_API virtual void SetSelectMaterial(TWeakObjectPtr<UMaterialInterface> InSelectMaterial, bool InOverridesChildState = false);
+
+	// Get mesh render state Select material attribute's value. 
+	INTERACTIVETOOLSFRAMEWORK_API virtual const UMaterialInterface* GetSelectMaterial() const;
+
+	// Get mesh render state Select material attribute's override setting. 
+	INTERACTIVETOOLSFRAMEWORK_API virtual bool DoesSelectMaterialOverrideChildState() const;
+
+	// Clear mesh render Select state material attribute. 
+	INTERACTIVETOOLSFRAMEWORK_API virtual void ClearSelectMaterial();
+
+	// Set mesh render state Subdue material attribute. 
+	//  @param InSubdueMaterial - Subdue material to be set
+	//  @param InOverridesChildState - when true, this Subdue material will override the material of all child elements.
+	INTERACTIVETOOLSFRAMEWORK_API virtual void SetSubdueMaterial(TWeakObjectPtr<UMaterialInterface> InSubdueMaterial, bool InOverridesChildState = false);
+
+	// Get mesh render state Subdue material attribute's value. 
+	INTERACTIVETOOLSFRAMEWORK_API virtual const UMaterialInterface* GetSubdueMaterial() const;
+
+	// Get mesh render state Subdue material attribute's override setting. 
+	INTERACTIVETOOLSFRAMEWORK_API virtual bool DoesSubdueMaterialOverrideChildState() const;
+
+	// Clear mesh render Subdue state material attribute. 
+	INTERACTIVETOOLSFRAMEWORK_API virtual void ClearSubdueMaterial();
 
 	// Set mesh render state vertex color attribute. 
 	//  @param InVertexColor - vertex color to be set
@@ -329,6 +434,40 @@ public:
 	// Clear mesh render state vertex color attribute.
 	INTERACTIVETOOLSFRAMEWORK_API virtual void ClearInteractVertexColor();
 
+	// Set mesh render state vertex color attribute. 
+	//  @param InVertexColor - vertex color to be set
+	//  @param InOverridesChildState - when true, this vertex color will override the material of all child elements.
+	INTERACTIVETOOLSFRAMEWORK_API virtual void SetSelectVertexColor(FLinearColor InVertexColor, bool InOverridesChildState = false);
+
+	// Get mesh render state vertex color attribute's value. 
+	INTERACTIVETOOLSFRAMEWORK_API virtual FLinearColor GetSelectVertexColor() const;
+
+	// Returns true, if mesh render state vertex color attribute has been set. 
+	INTERACTIVETOOLSFRAMEWORK_API virtual bool HasSelectVertexColor() const;
+
+	// Get mesh render state vertex color attribute's override setting. 
+	INTERACTIVETOOLSFRAMEWORK_API virtual bool DoesSelectVertexColorOverrideChildState() const;
+
+	// Clear mesh render state vertex color attribute.
+	INTERACTIVETOOLSFRAMEWORK_API virtual void ClearSelectVertexColor();
+
+	// Set mesh render state vertex color attribute. 
+	//  @param InVertexColor - vertex color to be set
+	//  @param InOverridesChildState - when true, this vertex color will override the material of all child elements.
+	INTERACTIVETOOLSFRAMEWORK_API virtual void SetSubdueVertexColor(FLinearColor InVertexColor, bool InOverridesChildState = false);
+
+	// Get mesh render state vertex color attribute's value. 
+	INTERACTIVETOOLSFRAMEWORK_API virtual FLinearColor GetSubdueVertexColor() const;
+
+	// Returns true, if mesh render state vertex color attribute has been set. 
+	INTERACTIVETOOLSFRAMEWORK_API virtual bool HasSubdueVertexColor() const;
+
+	// Get mesh render state vertex color attribute's override setting. 
+	INTERACTIVETOOLSFRAMEWORK_API virtual bool DoesSubdueVertexColorOverrideChildState() const;
+
+	// Clear mesh render state vertex color attribute.
+	INTERACTIVETOOLSFRAMEWORK_API virtual void ClearSubdueVertexColor();
+
 protected:
 
 	// Whether element is enabled. Render and LineTrace only occur when bEnabled is true.
@@ -355,6 +494,14 @@ protected:
 	UPROPERTY()
 	bool bEnabledForInteractingState = true;
 
+	// Whether element is enabled when element state is selected
+	UPROPERTY()
+	bool bEnabledForSelectedState = true;
+
+	// Whether element is enabled when element state is subdued
+	UPROPERTY()
+	bool bEnabledForSubduedState = true;
+
 	// Part identifier
 	UPROPERTY()
 	uint32 PartIdentifier = DefaultPartIdentifier;
@@ -367,7 +514,7 @@ protected:
 	UPROPERTY()
 	EGizmoElementState ElementState = EGizmoElementState::VisibleAndHittable;
 
-	// Current element interaction state - None, Hovering or Interacting
+	// Current element interaction state - None, Hovering, Interacting, Selected or Subdued
 	UPROPERTY()
 	EGizmoElementInteractionState ElementInteractionState = EGizmoElementInteractionState::None;
 
@@ -425,9 +572,38 @@ protected:
 
 	// Pixel hit distance threshold, element will be scaled enough to add this threshold when line-tracing.
 	UPROPERTY()
-	float PixelHitDistanceThreshold = 7.0;
+	float PixelHitDistanceThreshold = 7.0f;
+
+	// Minimum pixel hit distance threshold, element will be scaled enough to add this threshold when line-tracing the "exact" element (useful for pixel-thin elements where an "exact" hit would be otherwise challenging to hit).
+	UPROPERTY()
+	float MinimumPixelHitDistanceThreshold = 1.0f;
+
+	// When hits overlap, higher priority elements will be hit first. If two elements have the same priority, the one that was closest to the hit location will be returned.
+	UPROPERTY()
+	int32 HitPriority = 0;
+
+private:
+
+	// Additional view-space offset to apply to the element, affecting both visuals and the hit geometry.
+	UPROPERTY()
+	float ViewDepthOffset = 0.0;
 
 protected:
+
+	// Iterate over each top-level element (sub-element), excluding the element itself.
+	INTERACTIVETOOLSFRAMEWORK_API void ForEachSubElement(const TFunctionRef<void(UGizmoElementBase*)>& InFunc);
+
+	// Iterate over each element (sub-element) in the element tree, excluding the element itself.
+	INTERACTIVETOOLSFRAMEWORK_API void ForEachSubElementRecursive(const TFunctionRef<void(UGizmoElementBase*)>& InFunc) const;
+
+	// Iterate over each sub-element with the given Part Id in the element tree, excluding the element itself.
+	INTERACTIVETOOLSFRAMEWORK_API void ForEachSubElementRecursive(const TFunctionRef<void(UGizmoElementBase*)>& InFunc, const uint32 InPartId) const;
+
+	// Get all sub-elements for the element tree, if any. Returns true if any sub-elements were found.
+	INTERACTIVETOOLSFRAMEWORK_API bool GetSubElementsRecursive(TArray<TObjectPtr<UGizmoElementBase>>& OutElements) const;
+
+	// Get all sub-elements with the given Part Id for the element tree, if any. Returns true if any sub-elements were found.
+	INTERACTIVETOOLSFRAMEWORK_API bool GetSubElementsRecursive(TArray<TObjectPtr<UGizmoElementBase>>& OutElements, const uint32 InPartId) const;
 
 	// Return whether element is currently visible.
 	INTERACTIVETOOLSFRAMEWORK_API virtual bool IsVisible(const FSceneView* View, EGizmoElementInteractionState InCurrentInteractionState, 
@@ -463,6 +639,27 @@ protected:
 	// @param OutAlignRot the rotation to align this element in local space, should be prepended to the local-to-world transform.
 	INTERACTIVETOOLSFRAMEWORK_API virtual bool GetViewAlignRot(const FVector& InViewLocation, const FVector& InViewDirection, const FVector& InViewUp, bool bInPerspectiveView, const FTransform& InLocalToWorldTransform, const FVector& InLocalCenter, FQuat& OutAlignRot) const;
 
+	INTERACTIVETOOLSFRAMEWORK_API virtual void ApplyViewDepthOffset(const FSceneView* InView, const double& InViewDepthOffset, FTransform& InOutTransform) const;
+	
+	INTERACTIVETOOLSFRAMEWORK_API virtual void ApplyViewDepthOffset(const FVector& InViewLocation, const FVector& InViewDirection, const bool bInIsPerspectiveView, FTransform& InOutTransform) const;
+
+	INTERACTIVETOOLSFRAMEWORK_API virtual void ApplyViewDepthOffset(const FVector& InViewLocation, const FVector& InViewDirection, const bool bInIsPerspectiveView, const double& InViewDepthOffset, FTransform& InOutTransform) const;
+
+	// Get mesh render state material attribute's value. 
+	INTERACTIVETOOLSFRAMEWORK_API UMaterialInterface* GetMaterial();
+
+	// Get mesh render state hover material attribute's value.
+	INTERACTIVETOOLSFRAMEWORK_API UMaterialInterface* GetHoverMaterial();
+
+	// Get mesh render state interact material attribute's value. 
+	INTERACTIVETOOLSFRAMEWORK_API UMaterialInterface* GetInteractMaterial();
+
+	// Get mesh render state Select material attribute's value. 
+	INTERACTIVETOOLSFRAMEWORK_API UMaterialInterface* GetSelectMaterial();
+
+	// Get mesh render state Subdue material attribute's value. 
+	INTERACTIVETOOLSFRAMEWORK_API UMaterialInterface* GetSubdueMaterial();
+
 	// Update render state during render traversal, determines the current render state for this element 
 	// @param RenderAPI - tools render context
 	// @param InLocalCenter - local element center position
@@ -488,6 +685,9 @@ protected:
 	// @param bOutHasAlignRot - whether alignment rotation was applied to output state
 	// @param OutAlignRot - alignment rotation applied to output state, if applicable.
 	INTERACTIVETOOLSFRAMEWORK_API virtual bool UpdateLineTraceState(const UGizmoViewContext* ViewContext, const FVector& InLocalCenter, FLineTraceTraversalState& InOutRenderState, bool& bOutHasAlignRot, FQuat& OutAlignRot);
+
+	// Initialize ray hit for this element, injecting the Part Identifier, Hit Priority, etc.
+	[[nodiscard]] INTERACTIVETOOLSFRAMEWORK_API virtual FInputRayHit MakeRayHit(const double InHitDepth, FLineTraceOutput& OutLineTraceOutput);
 
 protected:
 

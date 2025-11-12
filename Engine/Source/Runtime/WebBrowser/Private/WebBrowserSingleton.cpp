@@ -51,9 +51,9 @@ THIRD_PARTY_INCLUDES_END
 #if PLATFORM_ANDROID && USE_ANDROID_JNI
 #	include "Android/AndroidWebBrowserWindow.h"
 #	include <Android/AndroidCookieManager.h>
-#elif PLATFORM_IOS
-#	include <IOS/IOSPlatformWebBrowser.h>
-#	include <IOS/IOSCookieManager.h>
+#elif PLATFORM_IOS || PLATFORM_MAC
+#	include <Apple/ApplePlatformWebBrowser.h>
+#	include <Apple/AppleCookieManager.h>
 #elif PLATFORM_SPECIFIC_WEB_BROWSER
 #	include COMPILED_PLATFORM_HEADER(PlatformWebBrowser.h)
 #endif
@@ -67,7 +67,7 @@ THIRD_PARTY_INCLUDES_END
 #	endif
 #	define CEF3_BIN_DIR TEXT("Binaries/ThirdParty/CEF3")
 #	if PLATFORM_WINDOWS && PLATFORM_64BITS && PLATFORM_CPU_ARM_FAMILY
-#		if defined(_M_ARM64EC)
+#		if PLATFORM_WINDOWS_ARM64EC
 #			define CEF3_RESOURCES_DIR CEF3_BIN_DIR TEXT("/Win64") CEF_VERSION_DIR TEXT("/Resources")
 #		else
 #			define CEF3_RESOURCES_DIR CEF3_BIN_DIR TEXT("/WinArm64") CEF_VERSION_DIR TEXT("/Resources")
@@ -145,7 +145,8 @@ public:
 		bool bInterceptLoadRequests = true,
 		TOptional<FString> ContentsToLoad = TOptional<FString>(),
 		bool ShowErrorMessage = true,
-		FColor BackgroundColor = FColor(255, 255, 255, 255)) override
+		FColor BackgroundColor = FColor(255, 255, 255, 255),
+	    bool bMobileJSReturnInDict = true) override
 	{
 		FCreateBrowserWindowSettings Settings;
 		Settings.OSWindowHandle = OSWindowHandle;
@@ -156,6 +157,7 @@ public:
 		Settings.bShowErrorMessage = ShowErrorMessage;
 		Settings.BackgroundColor = BackgroundColor;
 		Settings.bInterceptLoadRequests = bInterceptLoadRequests;
+		Settings.bMobileJSReturnInDict = bMobileJSReturnInDict;
 
 		return IWebBrowserModule::Get().GetSingleton()->CreateBrowserWindow(Settings);
 	}
@@ -184,7 +186,8 @@ public:
 		bool bInterceptLoadRequests = true,
 		TOptional<FString> ContentsToLoad = TOptional<FString>(),
 		bool ShowErrorMessage = true,
-		FColor BackgroundColor = FColor(255, 255, 255, 255)) override
+		FColor BackgroundColor = FColor(255, 255, 255, 255),
+	    bool bMobileJSReturnInDict = true) override
 	{
 		return nullptr;
 	}
@@ -237,7 +240,7 @@ FWebBrowserSingleton::FWebBrowserSingleton(const FWebBrowserInitSettings& WebBro
 	: WebBrowserWindowFactory(MakeShareable(new FWebBrowserWindowFactory()))
 #else
 	: WebBrowserWindowFactory(MakeShareable(new FNoWebBrowserWindowFactory()))
-#if PLATFORM_IOS || (PLATFORM_ANDROID && USE_ANDROID_JNI)
+#if PLATFORM_IOS || PLATFORM_MAC || (PLATFORM_ANDROID && USE_ANDROID_JNI)
 	, UserAgentApplication(WebBrowserInitSettings.ProductVersion)
 #endif
 #endif
@@ -383,8 +386,8 @@ FWebBrowserSingleton::FWebBrowserSingleton(const FWebBrowserInitSettings& WebBro
 
 		DefaultCookieManager = FCefWebBrowserCookieManagerFactory::Create(CefCookieManager::GetGlobalManager(nullptr));
 	}
-#elif PLATFORM_IOS && !BUILD_EMBEDDED_APP
-	DefaultCookieManager = MakeShareable(new FIOSCookieManager());
+#elif (PLATFORM_MAC || PLATFORM_IOS) && !BUILD_EMBEDDED_APP
+	DefaultCookieManager = MakeShareable(new FAppleCookieManager());
 #elif PLATFORM_ANDROID
 	DefaultCookieManager = MakeShareable(new FAndroidCookieManager());
 #endif
@@ -658,14 +661,15 @@ TSharedPtr<IWebBrowserWindow> FWebBrowserSingleton::CreateBrowserWindow(const FC
 		WindowSettings.bThumbMouseButtonNavigation,
 		WindowSettings.bUseTransparency,
 		bJSBindingsToLoweringEnabled,
-		UserAgentApplication));
+		UserAgentApplication,
+	    WindowSettings.bMobileJSReturnInDict));
 
 	{
 		FScopeLock Lock(&WindowInterfacesCS);
 		WindowInterfaces.Add(NewBrowserWindow);
 	}
 	return NewBrowserWindow;
-#elif PLATFORM_IOS
+#elif PLATFORM_IOS || PLATFORM_MAC
 	// Create new window
 	TSharedPtr<FWebBrowserWindow> NewBrowserWindow = MakeShareable(new FWebBrowserWindow(
 		WindowSettings.InitialURL, 
@@ -674,7 +678,8 @@ TSharedPtr<IWebBrowserWindow> FWebBrowserSingleton::CreateBrowserWindow(const FC
 		WindowSettings.bThumbMouseButtonNavigation, 
 		WindowSettings.bUseTransparency,
 		bJSBindingsToLoweringEnabled,
-		UserAgentApplication));
+		UserAgentApplication,
+	    WindowSettings.bMobileJSReturnInDict));
 
 	{
 		FScopeLock Lock(&WindowInterfacesCS);
@@ -714,6 +719,8 @@ bool FWebBrowserSingleton::Tick(float DeltaTime)
 {
 	QUICK_SCOPE_CYCLE_COUNTER(STAT_FWebBrowserSingleton_Tick);
 
+	PreviousTickTimeSeconds = FPlatformTime::Seconds();
+	
 #if WITH_CEF3
 	if (bAllowCEF)
 	{
@@ -763,6 +770,12 @@ bool FWebBrowserSingleton::Tick(float DeltaTime)
 		float MinMessageLoopSeconds = 1.0f / MinMessageLoopHz;
 		float MaxForcedMessageLoopSeconds = 1.0f / MaxForcedMessageLoopHz;
 
+		// Set the external tick-call wait time to be in the acceptable range, but leaning heavily toward the longer time. That way, the ticker in
+		// this class is likely to tick itself first, whenever possible. If the ticker is suspended (see where this is used outside of this class),
+		// then this should be an acceptable wait time.
+		static constexpr float ExternalTickCallWaitSecondsScale = 0.95f; 
+		ExternalTickCallWaitSeconds = ExternalTickCallWaitSecondsScale * MaxForcedMessageLoopSeconds;
+		
 		static float SecondsSinceLastPump = 0;
 		static float SecondsSinceLastAppFocusCheck = MaxForcedMessageLoopSeconds;
 		static float SecondsToNextForcedPump = MaxForcedMessageLoopSeconds;
@@ -851,6 +864,21 @@ bool FWebBrowserSingleton::Tick(float DeltaTime)
 #endif
 	return true;
 }
+
+#if WITH_CEF3
+double FWebBrowserSingleton::GetPreviousTickTimeSeconds() const
+{
+	return PreviousTickTimeSeconds;
+}
+#endif
+
+#if WITH_CEF3
+float FWebBrowserSingleton::GetExternalTickCallWaitSeconds() const
+{
+	static constexpr float DefaultExternalTickCallWaitSeconds = 0.064f;
+	return (ExternalTickCallWaitSeconds <= 0.0f ? DefaultExternalTickCallWaitSeconds : ExternalTickCallWaitSeconds);
+}
+#endif
 
 FString FWebBrowserSingleton::GetCurrentLocaleCode()
 {

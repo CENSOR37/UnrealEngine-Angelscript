@@ -1,14 +1,13 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "MuT/ASTOpColorArithmetic.h"
-#include "MuT/ASTOpMeshAddTags.h"
 
 #include "HAL/PlatformMath.h"
 #include "MuR/ModelPrivate.h"
 #include "MuR/RefCounted.h"
 #include "MuR/Types.h"
 
-namespace mu
+namespace UE::Mutable::Private
 {
 
 	ASTOpColorArithmetic::ASTOpColorArithmetic()

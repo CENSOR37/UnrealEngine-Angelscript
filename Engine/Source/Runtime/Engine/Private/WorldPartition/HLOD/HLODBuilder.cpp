@@ -63,40 +63,44 @@ bool UHLODBuilder::RequiresWarmup() const
 	return true;
 }
 
-uint32 UHLODBuilder::ComputeHLODHash(const UActorComponent* InSourceComponent) const
+bool UHLODBuilder::ComputeHLODHash(FHLODHashBuilder& HashBuilder, const UActorComponent* InSourceComponent) const
 {
-	FHLODHashBuilder HashBuilder;
 	InSourceComponent->ComputeHLODHash(HashBuilder);
-	return HashBuilder.GetCrc();
+	return true;
 }
 
-uint32 UHLODBuilder::ComputeHLODHash(const TArray<UActorComponent*>& InSourceComponents)
+void UHLODBuilder::ComputeHLODHash(FHLODHashBuilder& HashBuilder, const TArray<UActorComponent*>& InSourceComponents)
 {
-	// We get the CRC of each component
-	TArray<uint32> ComponentsCRCs;
+	// We get the hash of each component
+	TArray<uint32> ComponentsHashes;
 
 	for (UActorComponent* SourceComponent : InSourceComponents)
 	{
+		FHLODHashScope HashScope(HashBuilder, SourceComponent, FHLODHashScope::EFlags::ResetHash);
+
 		TSubclassOf<UHLODBuilder> HLODBuilderClass = SourceComponent->GetCustomHLODBuilderClass();
 		if (!HLODBuilderClass)
 		{
 			HLODBuilderClass = UHLODBuilder::StaticClass();
 		}
 
-		uint32 ComponentHash = HLODBuilderClass->GetDefaultObject<UHLODBuilder>()->ComputeHLODHash(SourceComponent);
-		if (ComponentHash == 0)
+		bool bValidHash = HLODBuilderClass->GetDefaultObject<UHLODBuilder>()->ComputeHLODHash(HashBuilder, SourceComponent);
+		if (bValidHash)
+		{
+			ComponentsHashes.Add(HashBuilder.GetCrc());
+		}
+		else
 		{
 			UE_LOG(LogHLODBuilder, Warning, TEXT("Can't compute HLOD hash for component of type %s, assuming it is dirty."), *SourceComponent->GetClass()->GetName());
-			ComponentHash = FMath::Rand();
+			ComponentsHashes.Add(FMath::Rand());
 		}
-
-		ComponentsCRCs.Add(ComponentHash);
 	}
 
-	// Sort the components CRCs to ensure the order of components won't have an impact on the final CRC
-	ComponentsCRCs.Sort();
+	// Sort the components hashes to ensure the order of components won't have an impact on the final hash
+	ComponentsHashes.Sort();
 
-	return FCrc::MemCrc32(ComponentsCRCs.GetData(), ComponentsCRCs.NumBytes());
+	// Incorporate all hashes
+	HashBuilder << ComponentsHashes;
 }
 
 TSubclassOf<UHLODInstancedStaticMeshComponent> UHLODBuilder::GetInstancedStaticMeshComponentClass()
@@ -135,6 +139,11 @@ namespace
 	{
 		TUniquePtr<FISMComponentDescriptor>		ISMComponentDescriptor;
 		FISMComponentBatcher					ISMComponentBatcher;
+
+		FInstancedStaticMeshBatch()
+			: ISMComponentBatcher(/*bBuildMappingInfo=*/true)
+		{
+		}
 	};
 
 	struct FInstancedSkinnedMeshBatch
@@ -226,11 +235,14 @@ TArray<UActorComponent*> UHLODBuilder::BatchInstances(const TArray<UActorCompone
 		// Create an ISMC for each SM asset we found		
 		for (auto& Entry : InstancesData)
 		{
-			const FInstancedStaticMeshBatch& InstanceBatch = Entry.Value;
+			FInstancedStaticMeshBatch& InstanceBatch = Entry.Value;
 			if (InstanceBatch.ISMComponentBatcher.GetNumInstances() > 0)
 			{
-				UInstancedStaticMeshComponent* ISMComponent = InstanceBatch.ISMComponentDescriptor->CreateComponent(GetTransientPackage());
+				UHLODInstancedStaticMeshComponent* ISMComponent = CastChecked<UHLODInstancedStaticMeshComponent>(InstanceBatch.ISMComponentDescriptor->CreateComponent(GetTransientPackage()));
 				InstanceBatch.ISMComponentBatcher.InitComponent(ISMComponent);
+
+				ISMComponent->SetSourceComponentsToInstancesMap(InstanceBatch.ISMComponentBatcher.GetComponentsToInstancesMap());
+
 				HLODComponents.Add(ISMComponent);
 			}
 		};

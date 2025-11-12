@@ -10,6 +10,7 @@
 #include "Misc/AssertionMacros.h"
 #include "Serialization/StructuredArchive.h"
 #include "Templates/UnrealTemplate.h"  // For GetData, GetNum
+#include "Traits/IsTriviallyRelocatable.h"
 
 #include <cstring>
 #include <initializer_list>
@@ -58,12 +59,12 @@ protected:
 	{
 	}
 
-	[[nodiscard]] FORCEINLINE ElementType& Dereference() const
+	[[nodiscard]] UE_FORCEINLINE_HINT ElementType& Dereference() const
 	{
 		return Data[PageIndex][PageOffset];
 	}
 
-	FORCEINLINE void Increment()
+	inline void Increment()
 	{
 		if (++PageOffset == PageTraits::Capacity)
 		{
@@ -72,7 +73,7 @@ protected:
 		}
 	}
 
-	[[nodiscard]] FORCEINLINE bool Equals(const TIteratorBase& Other) const
+	[[nodiscard]] UE_FORCEINLINE_HINT bool Equals(const TIteratorBase& Other) const
 	{
 		return Data == Other.Data && PageIndex == Other.PageIndex && PageOffset == Other.PageOffset;
 	}
@@ -218,7 +219,10 @@ public:
 		CopyToEmpty(InSource, InSize);
 	}
 
-	~TPagedArray() = default;
+	~TPagedArray()
+	{
+		UE_STATIC_ASSERT_WARN(TIsTriviallyRelocatable_V<InElementType>, "TArray can only be used with trivially relocatable types");
+	}
 
 	TPagedArray& operator=(TPagedArray&& Other)
 	{
@@ -239,13 +243,13 @@ public:
 		return *this;
 	}
 
-	[[nodiscard]] FORCEINLINE const ElementType& operator[](SizeType Index) const
+	[[nodiscard]] inline const ElementType& operator[](SizeType Index) const
 	{
 		CheckValidIndex(Index);
 		return Pages[GetPageIndex(Index)][GetPageOffset(Index)];
 	}
 
-	[[nodiscard]] FORCEINLINE ElementType& operator[](SizeType Index)
+	[[nodiscard]] inline ElementType& operator[](SizeType Index)
 	{
 		CheckValidIndex(Index);
 		return Pages[GetPageIndex(Index)][GetPageOffset(Index)];
@@ -257,7 +261,7 @@ public:
 	 *
 	 * @returns Number of bytes allocated by this container.
 	 */
-	[[nodiscard]] FORCEINLINE SIZE_T GetAllocatedSize() const
+	[[nodiscard]] inline SIZE_T GetAllocatedSize() const
 	{
 		SIZE_T Size = 0;
 		Size += Pages.GetAllocatedSize();
@@ -278,39 +282,39 @@ public:
 		Ar.CountBytes(Num() * sizeof(ElementType), Max() * sizeof(ElementType));
 	}
 
-	[[nodiscard]] FORCEINLINE SizeType Max() const
+	[[nodiscard]] UE_FORCEINLINE_HINT SizeType Max() const
 	{
 		return Pages.Num() * PageTraits::Capacity;
 	}
 
-	[[nodiscard]] FORCEINLINE SizeType Num() const
+	[[nodiscard]] UE_FORCEINLINE_HINT SizeType Num() const
 	{
 		return Count;
 	}
 
-	[[nodiscard]] FORCEINLINE SizeType NumPages() const
+	[[nodiscard]] UE_FORCEINLINE_HINT SizeType NumPages() const
 	{
 		return Pages.Num();
 	}
 
-	[[nodiscard]] FORCEINLINE bool IsValidIndex(SizeType Index) const
+	[[nodiscard]] UE_FORCEINLINE_HINT bool IsValidIndex(SizeType Index) const
 	{
 		return Index >= 0 && Index < Count;
 	}
 
-	[[nodiscard]] FORCEINLINE bool IsEmpty() const
+	[[nodiscard]] UE_FORCEINLINE_HINT bool IsEmpty() const
 	{
 		return !Count;
 	}
 
-	[[nodiscard]] FORCEINLINE const ElementType& Last() const
+	[[nodiscard]] inline const ElementType& Last() const
 	{
 		CheckValidIndex(0);
 		const SizeType LastIndex = Num() - 1;
 		return Pages[GetPageIndex(LastIndex)][GetPageOffset(LastIndex)];
 	}
 
-	[[nodiscard]] FORCEINLINE ElementType& Last()
+	[[nodiscard]] inline ElementType& Last()
 	{
 		CheckValidIndex(0);
 		const SizeType LastIndex = Num() - 1;
@@ -321,7 +325,7 @@ public:
 	 * Resizes array to the parameter number of elements.
 	 * The allow shrinking parameter indicates whether the container page allocation can be reduced if possible.
 	 */
-	void SetNum(SizeType NewNum, EAllowShrinking AllowShrinking = EAllowShrinking::Default)
+	void SetNum(SizeType NewNum, EAllowShrinking AllowShrinking = UE::Core::Private::AllowShrinkingByDefault<AllocatorType>())
 	{
 		const SizeType RequiredPageCount = NumRequiredPages(NewNum);
 		if (NewNum > Num())
@@ -352,7 +356,7 @@ public:
 		Count = NewNum;
 	}
 	UE_ALLOWSHRINKING_BOOL_DEPRECATED("SetNum")
-	FORCEINLINE void SetNum(SizeType NewNum, bool bAllowShrinking)
+	UE_FORCEINLINE_HINT void SetNum(SizeType NewNum, bool bAllowShrinking)
 	{
 		SetNum(NewNum, bAllowShrinking ? EAllowShrinking::Yes : EAllowShrinking::No);
 	}
@@ -375,7 +379,7 @@ public:
 	/*
 	 * Sets the memory used by the container elements to zero.
 	 */
-	FORCEINLINE void SetZero()
+	UE_FORCEINLINE_HINT void SetZero()
 	{
 		SetMem(0);
 	}
@@ -399,7 +403,7 @@ public:
 		typename ContainerType
 		UE_REQUIRES(TIsContiguousContainer<ContainerType>::Value)
 	>
-	FORCEINLINE void Append(ContainerType&& Container)
+	UE_FORCEINLINE_HINT void Append(ContainerType&& Container)
 	{
 		Append(GetData(Container), GetNum(Container));
 	}
@@ -490,32 +494,32 @@ public:
 	/*
 	 * Adds the parameter element at the back of the container.
 	 */
-	FORCEINLINE SizeType Add(const ElementType& Element)
+	UE_FORCEINLINE_HINT SizeType Add(const ElementType& Element)
 	{
 		return Emplace(Element);
 	}
 
-	FORCEINLINE SizeType Add(ElementType&& Element)
+	UE_FORCEINLINE_HINT SizeType Add(ElementType&& Element)
 	{
 		return Emplace(MoveTempIfPossible(Element));
 	}
 
-	[[nodiscard]] FORCEINLINE ElementType& Add_GetRef(const ElementType& Element)
+	[[nodiscard]] UE_FORCEINLINE_HINT ElementType& Add_GetRef(const ElementType& Element)
 	{
 		return Emplace_GetRef(Element);
 	}
 
-	[[nodiscard]] FORCEINLINE ElementType& Add_GetRef(ElementType&& Element)
+	[[nodiscard]] UE_FORCEINLINE_HINT ElementType& Add_GetRef(ElementType&& Element)
 	{
 		return Emplace_GetRef(MoveTempIfPossible(Element));
 	}
 
-	FORCEINLINE void Push(const ElementType& Element)
+	UE_FORCEINLINE_HINT void Push(const ElementType& Element)
 	{
 		Emplace(Element);
 	}
 
-	FORCEINLINE void Push(ElementType&& Element)
+	UE_FORCEINLINE_HINT void Push(ElementType&& Element)
 	{
 		Emplace(MoveTempIfPossible(Element));
 	}
@@ -523,7 +527,7 @@ public:
 	/*
 	 * Removes the last element in the container.
 	 */
-	void Pop(EAllowShrinking AllowShrinking = EAllowShrinking::Default)
+	void Pop(EAllowShrinking AllowShrinking = UE::Core::Private::AllowShrinkingByDefault<AllocatorType>())
 	{
 		CheckValidIndex(0);
 		const SizeType LastIndex = Num() - 1;
@@ -537,7 +541,7 @@ public:
 		--Count;
 	}
 	UE_ALLOWSHRINKING_BOOL_DEPRECATED("Pop")
-	FORCEINLINE void Pop(bool bAllowShrinking)
+	UE_FORCEINLINE_HINT void Pop(bool bAllowShrinking)
 	{
 		Pop(bAllowShrinking ? EAllowShrinking::Yes : EAllowShrinking::No);
 	}
@@ -547,7 +551,7 @@ public:
 	 * to ensure the range is contiguous. This method provides efficient removal O(1) but it doesn't preserve the
 	 * insertion order.
 	 */
-	void RemoveAtSwap(SizeType Index, EAllowShrinking AllowShrinking = EAllowShrinking::Default)
+	void RemoveAtSwap(SizeType Index, EAllowShrinking AllowShrinking = UE::Core::Private::AllowShrinkingByDefault<AllocatorType>())
 	{
 		CheckValidIndex(Index);
 		const SizeType TargetPageIndex = GetPageIndex(Index);
@@ -571,7 +575,7 @@ public:
 		--Count;
 	}
 	UE_ALLOWSHRINKING_BOOL_DEPRECATED("RemoveAtSwap")
-	FORCEINLINE void RemoveAtSwap(SizeType Index, bool bAllowShrinking)
+	UE_FORCEINLINE_HINT void RemoveAtSwap(SizeType Index, bool bAllowShrinking)
 	{
 		RemoveAtSwap(Index, bAllowShrinking ? EAllowShrinking::Yes : EAllowShrinking::No);
 	}
@@ -627,7 +631,7 @@ public:
 	/*
 	 * Reserves storage for the parameter element count.
 	 */
-	FORCEINLINE void Reserve(SizeType InCount)
+	inline void Reserve(SizeType InCount)
 	{
 		check(InCount >= 0);
 		GrowIfRequired(InCount);
@@ -671,19 +675,19 @@ public:
 	}
 
 	/** STL IteratorType model compliance methods.*/
-	[[nodiscard]] FORCEINLINE ConstIteratorType begin() const
+	[[nodiscard]] UE_FORCEINLINE_HINT ConstIteratorType begin() const
 	{
 		return GetIterator(0);
 	}
-	[[nodiscard]] FORCEINLINE IteratorType begin()
+	[[nodiscard]] UE_FORCEINLINE_HINT IteratorType begin()
 	{
 		return GetIterator(0);
 	}
-	[[nodiscard]] FORCEINLINE ConstIteratorType end() const
+	[[nodiscard]] UE_FORCEINLINE_HINT ConstIteratorType end() const
 	{
 		return GetIterator(Count);
 	}
-	[[nodiscard]] FORCEINLINE IteratorType end()
+	[[nodiscard]] UE_FORCEINLINE_HINT IteratorType end()
 	{
 		return GetIterator(Count);
 	}
@@ -706,7 +710,7 @@ public:
 		return true;
 	}
 
-	[[nodiscard]] FORCEINLINE bool operator!=(const TPagedArray& Right) const
+	[[nodiscard]] UE_FORCEINLINE_HINT bool operator!=(const TPagedArray& Right) const
 	{
 		return !(*this == Right);
 	}
@@ -715,12 +719,12 @@ private:
 	TArray<PageType> Pages;
 	SizeType Count = 0;
 
-	[[nodiscard]] FORCEINLINE ConstIteratorType GetIterator(SizeType Offset) const
+	[[nodiscard]] UE_FORCEINLINE_HINT ConstIteratorType GetIterator(SizeType Offset) const
 	{
 		return ConstIteratorType(InPlace, Pages.GetData(), Offset);
 	}
 
-	[[nodiscard]] FORCEINLINE IteratorType GetIterator(SizeType Offset)
+	[[nodiscard]] UE_FORCEINLINE_HINT IteratorType GetIterator(SizeType Offset)
 	{
 		return IteratorType(InPlace, Pages.GetData(), Offset);
 	}
@@ -819,7 +823,7 @@ private:
 		}
 	}
 
-	FORCEINLINE void CheckValidIndex(SizeType Index) const
+	UE_FORCEINLINE_HINT void CheckValidIndex(SizeType Index) const
 	{
 		checkf((Index >= 0) & (Index < Count), TEXT("Parameter index %d exceeds container size %d"), Index, Count);
 	}
@@ -827,14 +831,14 @@ private:
 
 /** Serializer. */
 template <typename ElementType, int32 PageSizeInBytes, typename AllocatorType>
-FORCEINLINE FArchive& operator<<(FArchive& Ar, TPagedArray<ElementType, PageSizeInBytes, AllocatorType>& InOutPagedArray)
+UE_FORCEINLINE_HINT FArchive& operator<<(FArchive& Ar, TPagedArray<ElementType, PageSizeInBytes, AllocatorType>& InOutPagedArray)
 {
 	return UE::Core::PagedArray::Private::Serialize(Ar, InOutPagedArray);
 }
 
 /** Structured archive serializer. */
 template <typename ElementType, int32 PageSizeInBytes, typename AllocatorType>
-FORCEINLINE void operator<<(FStructuredArchive::FSlot Slot, TPagedArray<ElementType, PageSizeInBytes, AllocatorType>& InOutPagedArray)
+UE_FORCEINLINE_HINT void operator<<(FStructuredArchive::FSlot Slot, TPagedArray<ElementType, PageSizeInBytes, AllocatorType>& InOutPagedArray)
 {
 	UE::Core::PagedArray::Private::SerializeStructured(Slot, InOutPagedArray);
 }

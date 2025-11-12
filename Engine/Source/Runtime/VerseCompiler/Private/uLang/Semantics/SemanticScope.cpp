@@ -4,6 +4,7 @@
 
 #include "uLang/Common/Algo/AnyOf.h"
 #include "uLang/Semantics/AvailableAttributeUtils.h"
+#include "uLang/Semantics/CaptureControlScope.h"
 #include "uLang/Semantics/ControlScope.h"
 #include "uLang/Semantics/MemberOrigin.h"
 #include "uLang/Semantics/ModuleAlias.h"
@@ -33,17 +34,27 @@ CScope::~CScope()
 {
 }
 
-const CScope* CScope::GetScopeOfKind(EKind Kind) const
+template <typename T>
+T* CScope::GetScopeOfKind(T* This, EKind Kind)
 {
-    for (const CScope* Scope = this; Scope; Scope = Scope->_Parent)
+    for (T* Scope = This; Scope; Scope = Scope->_Parent)
     {
         if (Scope->_Kind == Kind)
         {
             return Scope;
         }
     }
-
     return nullptr;
+}
+
+CScope* CScope::GetScopeOfKind(EKind Kind)
+{
+    return GetScopeOfKind(this, Kind);
+}
+
+const CScope* CScope::GetScopeOfKind(EKind Kind) const
+{
+    return GetScopeOfKind(this, Kind);
 }
 
 CUTF8String CScope::GetScopePath(uLang::UTF8Char SeparatorChar, EPathMode Mode) const
@@ -152,13 +163,11 @@ const CModule* CScope::GetModule() const
         {
             return static_cast<const CModule*>(Scope);
         }
-
         if (Scope->_Kind == EKind::ModulePart)
         {
             return static_cast<const CModulePart*>(Scope)->CModulePart::GetModule();
         }
     }
-
     return nullptr;
 }
 
@@ -202,6 +211,38 @@ CAstCompilationUnit* CScope::GetCompilationUnit() const
 const CSnippet* CScope::GetSnippet() const
 {
     return static_cast<const CSnippet*>(GetScopeOfKind(EKind::Snippet));
+}
+
+template <typename T, typename U>
+T* CScope::GetCaptureScope(U* This)
+{
+    for (U* Scope = This; Scope; Scope = Scope->_Parent)
+    {
+        if (Scope->_Kind == EKind::ControlScope)
+        {
+            if (!static_cast<const CControlScope*>(Scope)->AsCaptureScopeNullable())
+            {
+                continue;
+            }
+            return static_cast<std::conditional_t<std::is_const_v<T>, const CCaptureControlScope, CCaptureControlScope>*>(Scope);
+        }
+        if (Scope->_Kind == EKind::Function)
+        {
+            return static_cast<std::conditional_t<std::is_const_v<T>, const CFunction, CFunction>*>(Scope);
+        }
+        return nullptr;
+    }
+    return nullptr;
+}
+
+CCaptureScope* CScope::GetCaptureScope()
+{
+    return GetCaptureScope<CCaptureScope>(this);
+}
+
+const CCaptureScope* CScope::GetCaptureScope() const
+{
+    return GetCaptureScope<const CCaptureScope>(this);
 }
 
 const TSPtr<CSymbolTable>& CScope::GetSymbols() const
@@ -282,8 +323,7 @@ CModule& CScope::CreateModule(const CSymbol& ModuleName)
     // Modules are always nested directly inside their enclosing logical scope, only module parts know the exact scope hierarchy
     TSRef<CModule> NewModule = TSRef<CModule>::New(ModuleName, GetLogicalScope());
     CModule& Module = *NewModule;
-    GetLogicalScope()._Definitions.Add(Move(NewModule));
-
+    GetLogicalScope().AddDefinitionToLogicalScope(Move(NewModule));
     return Module;
 }
 
@@ -291,16 +331,16 @@ CClassDefinition& CScope::CreateClass(const CSymbol& ClassName, CClass* Supercla
 {
     TSRef<CClassDefinition> NewClass = TSRef<CClassDefinition>::New(ClassName, *this, Superclass, Move(SuperInterfaces), StructOrClass);
     CClassDefinition& Class = *NewClass;
-    GetLogicalScope()._Definitions.Add(Move(NewClass));
+    GetLogicalScope().AddDefinitionToLogicalScope(Move(NewClass));
     return Class;
 }
 
-TSRef<CScopedAccessLevelDefinition> CScope::CreateAccessLevelDefinition(TOptional<CSymbol> ClassName)
+TSRef<CScopedAccessLevelDefinition> CScope::CreateScopedAccessLevelDefinition(TOptional<CSymbol> ClassName)
 {
     TSRef<CScopedAccessLevelDefinition> NewClass = TSRef<CScopedAccessLevelDefinition>::New(ClassName, *this);
     if (!NewClass->_IsAnonymous)
     {
-        GetLogicalScope()._Definitions.Add(NewClass);
+        GetLogicalScope().AddDefinitionToLogicalScope(NewClass);
     }
     return NewClass;
 }
@@ -309,7 +349,7 @@ CInterface& CScope::CreateInterface(const CSymbol& InterfaceName, const TArray<C
 {
     TSRef<CInterface> NewInterface = TSRef<CInterface>::New(InterfaceName, *this, SuperInterfaces);
     CInterface& Interface = *NewInterface;
-    GetLogicalScope()._Definitions.Add(Move(NewInterface));
+    GetLogicalScope().AddDefinitionToLogicalScope(Move(NewInterface));
     return Interface;
 }
 
@@ -317,7 +357,7 @@ CEnumeration& CScope::CreateEnumeration(const CSymbol& EnumerationName)
 {
     TSRef<CEnumeration> NewEnumeration = TSRef<CEnumeration>::New(EnumerationName, *this);
     CEnumeration& Enumeration = *NewEnumeration;
-    GetLogicalScope()._Definitions.Add(Move(NewEnumeration));
+    GetLogicalScope().AddDefinitionToLogicalScope(Move(NewEnumeration));
     return Enumeration;
 }
 
@@ -328,7 +368,7 @@ TSRef<CFunction> CScope::CreateFunction(const CSymbol FunctionName)
         FunctionName,
         *this);
 
-    GetLogicalScope()._Definitions.Add(NewFunction);
+    GetLogicalScope().AddDefinitionToLogicalScope(NewFunction);
 
     return NewFunction;
 }
@@ -336,35 +376,35 @@ TSRef<CFunction> CScope::CreateFunction(const CSymbol FunctionName)
 TSRef<CDataDefinition> CScope::CreateDataDefinition(const CSymbol VarName)
 {
     TSRef<CDataDefinition> NewDataDef = TSRef<CDataDefinition>::New(VarName, *this);
-    GetLogicalScope()._Definitions.Add(NewDataDef);
+    GetLogicalScope().AddDefinitionToLogicalScope(NewDataDef);
     return NewDataDef;
 }
 
 TSRef<CDataDefinition> CScope::CreateDataDefinition(const CSymbol VarName, const CTypeBase* Type)
 {
     TSRef<CDataDefinition> NewDataDef = TSRef<CDataDefinition>::New(VarName, *this, Type);
-    GetLogicalScope()._Definitions.Add(NewDataDef);
+    GetLogicalScope().AddDefinitionToLogicalScope(NewDataDef);
     return NewDataDef;
 }
 
 TSRef<CTypeAlias> CScope::CreateTypeAlias(const CSymbol Name)
 {
     TSRef<CTypeAlias> NewTypeAlias = TSRef<CTypeAlias>::New(Name, *this);
-    GetLogicalScope()._Definitions.Add(NewTypeAlias);
+    GetLogicalScope().AddDefinitionToLogicalScope(NewTypeAlias);
     return NewTypeAlias;
 }
 
-TSRef<CTypeVariable> CScope::CreateTypeVariable(const CSymbol Name, const CTypeBase* Type)
+TSRef<CTypeVariable> CScope::CreateTypeVariable(const CSymbol Name, const CTypeBase* NegativeType, const CTypeBase* PositiveType)
 {
-    TSRef<CTypeVariable> NewTypeVariable = TSRef<CTypeVariable>::New(Name, Type, *this);
-    GetLogicalScope()._Definitions.Add(NewTypeVariable);
+    TSRef<CTypeVariable> NewTypeVariable = TSRef<CTypeVariable>::New(Name, NegativeType, PositiveType, *this);
+    GetLogicalScope().AddDefinitionToLogicalScope(NewTypeVariable);
     return NewTypeVariable;
 }
 
 TSRef<CModuleAlias> CScope::CreateModuleAlias(const CSymbol Name)
 {
     TSRef<CModuleAlias> NewModuleAlias = TSRef<CModuleAlias>::New(Name, *this);
-    GetLogicalScope()._Definitions.Add(NewModuleAlias);
+    GetLogicalScope().AddDefinitionToLogicalScope(NewModuleAlias);
     return NewModuleAlias;
 }
 
@@ -379,7 +419,7 @@ const CDataDefinition* CScope::AddUsingInstance(const CDataDefinition* UsingCont
         // permissible but it will need to qualify use of any overlapping conflict.
         // `CSemanticAnalyzerImpl::AnalyzeMacroCall_Using ()` uses a similar test mechanism.
         // [Note that `IsSubtype()` also matches for same type.]
-        if (SemanticTypeUtils::IsSubtype(ExistingDef->GetType(), NewType))
+        if (SemanticTypeUtils::IsSubtype(ExistingDef->GetType(), NewType, GetPackage()->_UploadedAtFNVersion))
         {
             // Type being added already exists - do not add and return conflicting context
             return ExistingDef;
@@ -500,10 +540,17 @@ SResolvedDefinitionArray CScope::ResolveDefinition(const CSymbol& Name, const SQ
     return Result;
 }
 
-TSRef<CControlScope> CScope::CreateNestedControlScope(CSymbol Name)
+TSRef<CControlScope> CScope::CreateNestedControlScope()
 {
-    _NestedControlScopes.AddNew(this, _Program, Name);
+    _NestedControlScopes.AddNew(this, _Program);
     return _NestedControlScopes.Last();
+}
+
+TSRef<CCaptureControlScope> CScope::CreateNestedCaptureControlScope()
+{
+    TSRef<CCaptureControlScope> Scope = TSRef<CCaptureControlScope>::New(this, _Program);
+    _NestedControlScopes.Add(Scope);
+    return Scope;
 }
 
 TSRef<CTypeScope> CScope::CreateNestedTypeScope()
@@ -770,14 +817,11 @@ EIterateResult CLogicalScope::IterateRecurseLogicalScopes(const TFunction<EVisit
     }
 
     // Then on all definitions.
-    for (const CDefinition* Definition : _Definitions)
+    for (const CLogicalScope* LogicalSubscope : _LogicalSubScopes)
     {
-        if (const CLogicalScope* DefinitionLogicalScope = Definition->DefinitionAsLogicalScopeNullable())
+        if (LogicalSubscope->IterateRecurseLogicalScopes(Functor) == EIterateResult::Stopped)
         {
-            if (DefinitionLogicalScope->IterateRecurseLogicalScopes(Functor) == EIterateResult::Stopped)
-            {
-                return EIterateResult::Stopped;
-            }
+            return EIterateResult::Stopped;
         }
     }
 
@@ -795,11 +839,11 @@ SmallDefinitionArray CLogicalScope::FindDefinitions(const CSymbol& Name, EMember
 
     ULANG_ASSERTF(!Name.IsNull(), "Null names are reserved for anonymous variables");
 
-    for (CDefinition* Definition : _Definitions)
+    if (const SmallDefinitionArray* DefinitionArray = _DefinitionNameMap.Find(Name))
     {
-        if (Definition->GetName() == Name)
+        for (CDefinition* Definition : *DefinitionArray)
         {
-            if (Qualifier.IsUnspecified() || Qualifier == Definition->GetImplicitQualifier())
+            if (Qualifier.IsUnspecified() || Qualifier == Definition->GetBaseOverriddenDefinition().GetPrototypeDefinition()->GetImplicitQualifier())
             {
                 if (ContextPackage && !IsDefinitionAvailableAtVersion(*Definition, ContextPackage->_UploadedAtFNVersion, _Program))
                 {
@@ -846,14 +890,28 @@ SQualifier CLogicalScope::AsQualifier() const
     {
         return SQualifier::Local();
     }
-    else if (const CTypeBase* Scope = ScopeAsType())
+    if ((GetKind() == EKind::Class || GetKind() == EKind::Interface) &&
+        (_Parent && _Parent->GetKind() == CScope::EKind::Function))
     {
-        return SQualifier::NominalType(Scope->GetNormalType().AsNominalType());
+        return SQualifier::LogicalScope(static_cast<const CFunction*>(_Parent));
     }
-    else
+    if (const CTypeBase* Type = ScopeAsType())
     {
-        return SQualifier::Unknown();
+        return SQualifier::NominalType(Type->GetNormalType().AsNominalType());
     }
+    return SQualifier::Unknown();
+}
+
+void CLogicalScope::AddDefinitionToLogicalScope(TSRef<CDefinition>&& NewDefinition)
+{
+    if (const CLogicalScope* DefinitionLogicalScope = NewDefinition->DefinitionAsLogicalScopeNullable())
+    {
+        _LogicalSubScopes.Add(DefinitionLogicalScope);
+    }
+
+    _DefinitionNameMap.FindOrInsert(NewDefinition->GetName())._Value.Add(NewDefinition);
+
+    _Definitions.Emplace(NewDefinition);
 }
 
 } // namespace uLang

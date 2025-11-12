@@ -16,6 +16,10 @@
 
 namespace uba
 {
+	#if PLATFORM_WINDOWS
+	extern bool g_isInAssertMessageBox;
+	#endif
+
 	enum
 	{
 		Popup_CopySessionInfo = 3,
@@ -316,7 +320,10 @@ namespace uba
 
 	bool Visualizer::ShowUsingSocket(NetworkBackend& backend, const wchar_t* host, u16 port)
 	{
-		auto destroyClient = MakeGuard([&]() { delete m_client; m_client = nullptr; });
+		NetworkClient* activeClient = nullptr;
+		NetworkClient* oldClient = nullptr;
+
+		auto destroyClient = MakeGuard([&]() { m_client = nullptr; delete activeClient; });
 		m_looping = true;
 		m_autoScroll = false;
 		if (!StartHwndThread())
@@ -330,12 +337,12 @@ namespace uba
 		StringBuffer<256> traceName;
 		while (m_hwnd)
 		{
-			if (!m_client)
+			if (!activeClient)
 			{
 				bool ctorSuccess = true;
 				NetworkClientCreateInfo ncci;
 				ncci.workerCount = 0;
-				m_client = new NetworkClient(ctorSuccess, ncci);
+				activeClient = new NetworkClient(ctorSuccess, ncci);
 				if (!ctorSuccess)
 					return false;
 			}
@@ -344,24 +351,35 @@ namespace uba
 			PostNewTitle(GetTitlePrefix(title).Appendf(L"Trying to connect to %s:%u%s", host, port, dots + ((dotsCounter--) % 4)));
 
 			bool timedOut;
-			if (!m_client->Connect(backend, host, port, &timedOut))
+			if (!activeClient->Connect(backend, host, port, &timedOut))
 				continue;
+			m_client = activeClient;
 
 			PostNewTitle(GetTitlePrefix(title).Appendf(L"Connected to %s:%u", host, port));
 			PostNewTrace(0, false);
 
-			while (m_hwnd && m_client->IsConnected() && !m_clientDisconnect.IsSet(100))
+			if (oldClient)
 			{
-				m_trace.UpdateReceiveClient(*m_client);
+				delete oldClient;
+				oldClient = nullptr;
 			}
 
+			while (m_hwnd && !m_clientDisconnect.IsSet(100) && activeClient->IsConnected())
+			{
+				m_trace.UpdateReceiveClient(*activeClient);
+			}
+
+			while (activeClient->IsConnected())
+			{
+				Sleep(500);
+				activeClient->SendKeepAlive();
+			}
 			PostNewTitle(GetTitlePrefix(title).Appendf(L"Disconnected..."));
 
-			m_client->Disconnect();
-			delete m_client;
-			m_client = nullptr;
+			oldClient = activeClient;
+			activeClient = nullptr;
+
 			m_clientDisconnect.Reset();
-			Sleep(4000); // To prevent it from reconnecting to the same thing again and get thrown out (since it will post a WM_NEWTRACE and clean everything
 		}
 		return true;
 	}
@@ -475,8 +493,12 @@ namespace uba
 			m_processBrushes[1].success = CreateSolidBrush(RGB(10, 140, 10));
 			m_processBrushes[0].send = CreateSolidBrush(RGB(10, 115, 10));
 			m_processBrushes[1].send = CreateSolidBrush(RGB(10, 145, 10));
-			m_processBrushes[0].cacheFetch = CreateSolidBrush(RGB(24, 112, 110));
-			m_processBrushes[1].cacheFetch = CreateSolidBrush(RGB(31, 143, 138));
+			m_processBrushes[0].cacheFetchTest = CreateSolidBrush(RGB(24, 120, 110));
+			m_processBrushes[1].cacheFetchTest = CreateSolidBrush(RGB(31, 150, 138));
+			m_processBrushes[0].cacheFetchDownload = CreateSolidBrush(RGB(24, 112, 110));
+			m_processBrushes[1].cacheFetchDownload = CreateSolidBrush(RGB(31, 143, 138));
+			m_processBrushes[0].warning = CreateSolidBrush(RGB(100, 100, 0));
+			m_processBrushes[1].warning = CreateSolidBrush(RGB(100, 100, 0));
 
 			m_backgroundBrush = CreateSolidBrush(0x00252526);
 			m_separatorPen = CreatePen(PS_SOLID, 1, RGB(50, 50, 50));
@@ -511,9 +533,12 @@ namespace uba
 			m_processBrushes[1].success = CreateSolidBrush(RGB(20, 220, 20));
 			m_processBrushes[0].send = CreateSolidBrush(RGB(80, 210, 80));
 			m_processBrushes[1].send = CreateSolidBrush(RGB(90, 250, 90));
-
-			m_processBrushes[0].cacheFetch = CreateSolidBrush(RGB(150, 150, 200));
-			m_processBrushes[1].cacheFetch = CreateSolidBrush(RGB(170, 170, 200));
+			m_processBrushes[0].cacheFetchTest = CreateSolidBrush(RGB(150, 150, 200));
+			m_processBrushes[1].cacheFetchTest = CreateSolidBrush(RGB(170, 170, 200));
+			m_processBrushes[0].cacheFetchDownload = CreateSolidBrush(RGB(150, 150, 200));
+			m_processBrushes[1].cacheFetchDownload = CreateSolidBrush(RGB(170, 170, 200));
+			m_processBrushes[0].warning = CreateSolidBrush(RGB(170, 170, 0));
+			m_processBrushes[1].warning = CreateSolidBrush(RGB(170, 170, 0));
 
 			m_backgroundBrush = GetSysColorBrush(0);
 			m_separatorPen = CreatePen(PS_SOLID, 1, RGB(180, 180, 180));
@@ -797,9 +822,26 @@ namespace uba
 		TraceView::CacheWrite& write = findIt->second;
 		logger.Info(L"");
 		logger.Info(L"  -------- Cache write stats ----------");
-		logger.Info(L"  Duration                    %9s", TimeToText(write.end - write.start).str);
-		logger.Info(L"  Success                     %9s", write.success ? L"true" : L"false");
-		logger.Info(L"  Bytes sent                  %9s", BytesToText(write.bytesSent).str);
+		if (write.end)
+		{
+			logger.Info(L"  Duration                    %9s", TimeToText(write.end - write.start).str);
+			logger.Info(L"  Success                     %9s", write.success ? L"true" : L"false");
+
+			BinaryReader reader(write.stats.data(), 0, write.stats.size());
+			CacheSendStats stats;
+			if (m_traceView.version < 45)
+			{
+				stats.sendFile.bytes = reader.Read7BitEncoded();
+				stats.sendFile.count = 1;
+			}
+			else
+				stats.Read(reader, m_traceView.version);
+			stats.Print(logger, m_traceView.frequency);
+		}
+		else
+		{
+			logger.Info(L"  In progress...");
+		}
 	}
 
 	void Visualizer::UpdateFont(Font& font, int height, bool createUnderline)
@@ -894,7 +936,12 @@ namespace uba
 		}
 		HGDIOBJ oldBmp = SelectObject(memDC, m_cachedBitmap);
 		
-		paintFunc(hdc, memDC, rect);
+		if (!m_isInPaint)
+		{
+			m_isInPaint = true;
+			paintFunc(hdc, memDC, rect);
+			m_isInPaint = false;
+		}
 
 		SelectObject(memDC, oldBmp);
 		DeleteDC(memDC);
@@ -1023,7 +1070,7 @@ namespace uba
 
 		SetActiveFont(m_defaultFont);
 
-		auto drawStatusText = [&](const StringView& text, LogEntryType type, int posX, int endX, bool moveY, bool underlined = false)
+		auto drawStatusText = [&](StringView text, LogEntryType type, int posX, int endX, bool moveY, bool underlined = false, bool centered = false)
 			{
 				RECT rect;
 				rect.left = posX;
@@ -1032,11 +1079,19 @@ namespace uba
 				rect.bottom = posY + m_activeFont.height + 2;
 				SetTextColor(hdc, type == LogEntryType_Info ? m_textColor : (type == LogEntryType_Error ? m_textErrorColor : m_textWarningColor));
 
+				u32 align = 0;
+				if (centered)
+				{
+					posX += (endX - posX)/2;
+					align = SetTextAlign(hdc, TA_CENTER);
+				}
 				if (underlined)
 					SelectObject(m_activeHdc, m_activeFont.handleUnderlined);
-				ExtTextOutW(hdc, rect.left, posY, ETO_CLIPPED, &rect, text.data, text.count, NULL);
+				ExtTextOutW(hdc, posX, posY, ETO_CLIPPED, &rect, text.data, text.count, NULL);
 				if (underlined)
 					SelectObject(m_activeHdc, m_activeFont.handle);
+				if (centered)
+					SetTextAlign(hdc, align);
 				if (moveY)
 					posY = rect.bottom;
 			};
@@ -1051,11 +1106,13 @@ namespace uba
 		{
 			drawIndentedText(AsView(L"Progress"), LogEntryType_Info, 1, false);
 
+
 			float progress = float(m_traceView.progressProcessesDone) / float(m_traceView.progressProcessesTotal);
+			u32 start = 3 + 6*m_activeFont.height;
 			u32 width = m_activeFont.height * 18;
 			RECT rect;
-			rect.left = 3 + 6*m_activeFont.height;
-			rect.right = rect.left + width;
+			rect.left = start;
+			rect.right = start + width;
 			rect.top = posY;
 			rect.bottom = posY + m_activeFont.height;
 			fillRect(rect, m_processBrushes[0].inProgress);
@@ -1071,6 +1128,22 @@ namespace uba
 
 			if (u32 active = m_traceView.totalProcessActiveCount)
 				str.Appendf(TC("   (%u active)"), active);
+
+			if (m_traceView.lastKillProcessTime && playTime >= m_traceView.lastKillProcessTime && playTime < m_traceView.lastKillProcessTime + MsToTime(800))
+			{
+				rect.left = start + width + 20;
+				rect.right = rect.left + m_activeFont.height * 7;
+				fillRect(rect, m_processBrushes[0].error);
+				drawStatusText(TCV("Killing (mem)"), LogEntryType_Info, rect.left, rect.right, 0, false, true);
+			}
+			else if (m_traceView.lastSpawningDelayStartTime && playTime >= m_traceView.lastSpawningDelayStartTime && playTime < m_traceView.lastSpawningDelayEndTime + MsToTime(500))
+			{
+				rect.left = start + width + 20;
+				rect.right = rect.left + m_activeFont.height * 7;
+				fillRect(rect, m_processBrushes[0].warning);
+				drawStatusText(TCV("Throttling (mem)"), LogEntryType_Info, rect.left, rect.right, 0, false, true);
+			}
+
 
 			drawIndentedText(str, LogEntryType_Info, 6, true);
 		}
@@ -1141,7 +1214,7 @@ namespace uba
 				float playTimeS = TimeToS(playTime);
 				u32 activeProcessCountIndex = 0;
 				u16 count = 0;
-				while (time < playTimeS)
+				while (time < playTimeS && activeProcessCountIndex < m_traceView.activeProcessCounts.size())
 				{
 					int posX = progressRect.left + int(startOffset + time*timeScale);
 					if (posX >= clientRect.right)
@@ -1264,7 +1337,7 @@ namespace uba
 
 						if (process.isRemote)
 							str.Append(L" [").Append(session.name).Append(']');
-						else if (process.cacheFetch)
+						else if (process.type == TraceView::ProcessType_CacheFetchTest || process.type == TraceView::ProcessType_CacheFetchDownload)
 							str.Append(L" [cache]");
 						if (boxRect.left < 0)
 							str.Appendf(L"   %s", TimeToText(playTime - process.start, true).str);
@@ -1313,7 +1386,7 @@ namespace uba
 					LineTo(hdc, clientRect.right, posY);
 
 					StringBuffer<> text;
-					text.Append(session.fullName);
+					session.GetFullName(text);
 
 					if (hasUpdates && session.disconnectTime == ~u64(0))
 					{
@@ -1382,6 +1455,7 @@ namespace uba
 								decltype(maxValue) prevValue = 0;
 								u64 prevTime = 0;
 								int prevX = 0;
+								int prevPrevX = 0;
 								int prevY = 0;
 
 								u64 i = 0;
@@ -1413,15 +1487,15 @@ namespace uba
 									if (accumulatingValue)
 									{
 										double invScaleY = duration * scale;
-										if (invScaleY != 0 && prevValue)
+										if (invScaleY != 0 && prevValue != 0)
 											y -= int(double(value - prevValue) / invScaleY) + offsetY;
 									}
 									else
 									{
 										double div = 1.0f;
-										if (maxValue)
+										if (maxValue != 0)
 											div = double(maxValue);
-										y -= int(double(maxValue - value*scale)*graphHeight/div) + offsetY;
+										y -= int(double((double)maxValue - (double)value*scale)*graphHeight/div) + offsetY;
 									}
 
 									if (prevValue <= 0)
@@ -1431,20 +1505,20 @@ namespace uba
 									{
 										if (isFirstUpdate)
 										{
-											line.push_back({x, y}); //MoveToEx(hdc, x, y, NULL);
 											isFirstDraw = false;
 										}
 										else
 										{
 											if (isFirstDraw)
-												line.push_back({prevX, prevY}); // MoveToEx(hdc, prevX, prevY, NULL);
-											line.push_back({x, y}); // LineTo(hdc, x, y);
+												line.push_back({prevPrevX, prevY});
+											line.push_back({prevX, y});
 											isFirstDraw = false;
 										}
 									}
-									if (x > clientRect.right)
+									if (prevX > clientRect.right)
 										break;
 									isFirstUpdate = false;
+									prevPrevX = prevX;
 									prevX = x;
 									prevY = y;
 									prevValue = value;
@@ -2079,8 +2153,11 @@ namespace uba
 
 			logger.AddSpace(2);
 			logger.Info(L"  %ls", process.description.c_str());
-			logger.Info(L"  Host:        %ls", m_processSelectedLocation.sessionIndex == 0 ? TC("local") : m_traceView.GetSession(m_processSelectedLocation).name.c_str());
-			logger.Info(L"  ProcessId:  %6u", process.id);
+			if (process.type != TraceView::ProcessType_Task)
+			{
+				logger.Info(L"  Host:        %ls", m_processSelectedLocation.sessionIndex == 0 ? TC("local") : m_traceView.GetSession(m_processSelectedLocation).name.c_str());
+				logger.Info(L"  ProcessId:  %6u", process.id);
+			}
 			logger.Info(L"  Start:     %7ls (%ls)", TimeToText(process.start, true).str, GetWorldTime(process.start).data);
 			logger.Info(L"  Duration:  %7ls", TimeToText(duration, true).str);
 			if (!process.returnedReason.empty())
@@ -2131,9 +2208,9 @@ namespace uba
 				SessionStats sessionStats;
 				StorageStats storageStats;
 				KernelStats kernelStats;
-				CacheStats cacheStats;
+				CacheFetchStats cacheStats;
 
-				if (process.cacheFetch)
+				if (process.type == TraceView::ProcessType_CacheFetchTest || process.type == TraceView::ProcessType_CacheFetchDownload)
 				{
 					if (!process.returnedReason.empty())
 						logger.Info(L"  Cache:       Miss");
@@ -2287,6 +2364,13 @@ namespace uba
 				logger.Log(LogEntryType_Info, line);
 			logger.AddTextOffset(0);
 
+			if (m_sessionSelectedIndex == 0)
+			{
+				for (auto& cacheSummary : m_traceView.cacheSummaries)
+					for (auto& line : cacheSummary.lines)
+						logger.Log(LogEntryType_Info, line);
+			}
+
 			for (auto& pair : session.drives)
 			{
 				auto& d = pair.second;
@@ -2308,9 +2392,12 @@ namespace uba
 				logger.SetColor(m_recvColor).Info(L"  Recv: %lsit/s", BytesToText(m_stats.recvBytesPerSecond*8).str);
 				logger.SetColor(m_sendColor).Info(L"  Send: %lsit/s", BytesToText(m_stats.sendBytesPerSecond*8).str);
 			}
+			logger.SetColor(m_textColor);
+
 			if (m_stats.ping)
 				logger.Info(L"  Ping: %ls", TimeToText(m_stats.ping, false, m_traceView.frequency).str);
-
+			if (m_stats.connectionCount)
+				logger.Info(L"  Conn: %u", u32(m_stats.connectionCount));
 
 			for (auto& pair : m_stats.drives)
 				logger.SetColor(m_driveColor).Info(L"  %c: %u%% R:%s/s W:%s/s", pair.first, pair.second.busyPercent, BytesToText(pair.second.readPerSecond).str, BytesToText(pair.second.writePerSecond).str);
@@ -2488,8 +2575,10 @@ namespace uba
 			brush = m_processBrushes[selected].returned;
 		else if (!done)
 			brush = m_processBrushes[selected].inProgress;
-		else if (process.cacheFetch)
-			brush = m_processBrushes[selected].cacheFetch;
+		else if (process.type == TraceView::ProcessType_CacheFetchTest)
+			brush = m_processBrushes[selected].cacheFetchTest;
+		else if (process.type == TraceView::ProcessType_CacheFetchDownload)
+			brush = m_processBrushes[selected].cacheFetchDownload;
 		else if (process.exitCode == ProcessCancelExitCode)
 			brush = m_processBrushes[selected].returned;
 		else if (process.exitCode != 0)
@@ -2788,11 +2877,14 @@ namespace uba
 		}
 		else
 		{
-			drawText(L"Finished Processes: %u (local: %u)", m_traceView.totalProcessExitedCount, session.processExitedCount);
-			drawText(L"Active Processes: %u (local: %u)", m_traceView.totalProcessActiveCount, session.processActiveCount);
-			drawText(L"Active Helpers: %u", Max(1u, m_traceView.activeSessionCount) - 1);
+			if (m_traceView.totalProcessActiveCount || m_traceView.totalProcessExitedCount)
+			{
+				drawText(L"Finished Processes: %u (local: %u)", m_traceView.totalProcessExitedCount, session.processExitedCount);
+				drawText(L"Active Processes: %u (local: %u)", m_traceView.totalProcessActiveCount, session.processActiveCount);
+				drawText(L"Active Helpers: %u", Max(1u, m_traceView.activeSessionCount) - 1);
+			}
 
-			if (session.highestSendPerS || session.highestRecvPerS)
+			if (session.highestSendPerS > 0.0f || session.highestRecvPerS > 0.0f)
 			{
 				auto updateTime = session.updates.back();
 				auto updateSend = session.networkSend.back();
@@ -2808,8 +2900,8 @@ namespace uba
 						recvPerS = u64(float(updateRecv - session.prevRecv) / duration);
 					}
 
-					drawText(L"Recv: %ls (%sit/s)", BytesToText(updateRecv), BytesToText(recvPerS));
-					drawText(L"Send: %ls (%sit/s)", BytesToText(updateSend), BytesToText(sendPerS));
+					drawText(L"Recv: %ls (%sit/s)", BytesToText(updateRecv), BytesToText(recvPerS*8));
+					drawText(L"Send: %ls (%sit/s)", BytesToText(updateSend), BytesToText(sendPerS*8));
 				}
 			}
 
@@ -3055,10 +3147,10 @@ namespace uba
 			bool showGraph = m_config.showNetworkStats || m_config.showCpuMemStats || m_config.showDriveStats;
 			if (showGraph && !session.updates.empty())
 			{
-				if (pos.y >= posY && pos.y < posY + GraphHeight)
-				{
-					int posX = int(m_scrollPosX) + progressRect.left;
+				int posX = int(m_scrollPosX) + progressRect.left;
 
+				if (pos.y >= posY && pos.y < posY + GraphHeight && pos.x >= posX)
+				{
 					bool loop = true;
 					u32 reconnectIndex = 0;
 					while (loop)
@@ -3077,16 +3169,18 @@ namespace uba
 							loop = false;
 						}
 
-						int prevX = 100000;
+						int prevX = -1;
+						int prevCenterX = -1;
 						for (; i!=e; ++i)
 						{
 							u64 updateTime = session.updates[i];
 							auto updateSend = session.networkSend[i];
 							auto updateRecv = session.networkRecv[i];
-							int x = posX + int(float(TimeToS(updateTime)) * scaleX);
 
-							int hitOffset = (prevX - x)/2;
-							if (pos.x + hitOffset >= prevX && pos.x + hitOffset <= x)
+							int x = posX + int(float(TimeToS(updateTime)) * scaleX);
+							int centerX = prevX != -1 ? (prevX + (x - prevX)/2) : x;
+
+							if (prevCenterX != -1 && pos.x >= prevCenterX && pos.x < centerX)
 							{
 								u64 prevTime = 0;
 								u64 prevSend = 0;
@@ -3107,6 +3201,7 @@ namespace uba
 								outResult.stats.memAvail = session.memAvail[i];
 								outResult.stats.cpuLoad = session.cpuLoad[i];
 								outResult.stats.memTotal = session.memTotal;
+								outResult.stats.connectionCount = session.connectionCount[i];
 								outResult.statsSelected = true;
 
 								for (auto& pair : session.drives)
@@ -3121,7 +3216,8 @@ namespace uba
 								}
 								return;
 							}
-
+							
+							prevCenterX = centerX;
 							prevX = x;
 						}
 						++reconnectIndex;
@@ -3533,13 +3629,7 @@ namespace uba
 
 	StringBuffer<128> Visualizer::GetWorldTime(float seconds)
 	{
-		time_t rawTime = m_traceView.traceSystemStartTimeUs / 1'000'000;
-		rawTime += (time_t)seconds;
-		struct tm timeinfo;
-		localtime_s(&timeinfo, &rawTime);
-		StringBuffer<128> buffer;
-		buffer.count = u32(wcsftime(buffer.data, buffer.capacity, L"%Y-%m-%d %H:%M:%S", &timeinfo));
-		return buffer;
+		return StringBuffer<128>(DateToText(float(m_traceView.traceSystemStartTimeUs / 1'000'000) + seconds).str);
 	}
 
 	void Visualizer::PostNewTrace(u32 replay, bool paused)
@@ -3998,9 +4088,16 @@ namespace uba
 			{
 				ShellExecuteW(NULL, L"open", m_hyperLinkSelected.c_str(), NULL, NULL, SW_SHOW);
 			}
-			else if (m_sessionSelectedIndex != ~0u && !m_traceView.sessions[m_sessionSelectedIndex].hyperlink.empty())
+			else if (m_sessionSelectedIndex != ~0u)
 			{
-				ShellExecuteW(NULL, L"open", m_traceView.sessions[m_sessionSelectedIndex].hyperlink.c_str(), NULL, NULL, SW_SHOW);
+				auto& session = m_traceView.sessions[m_sessionSelectedIndex];
+				for (auto& info : session.infos)
+				{
+					if (info.hyperlink.empty())
+						continue;
+					ShellExecuteW(NULL, L"open", info.hyperlink.c_str(), NULL, NULL, SW_SHOW);
+					break;
+				}
 			}
 			else
 			{
@@ -4028,8 +4125,17 @@ namespace uba
 				ScreenToClient(hWnd, &pt);
 				useHand = PtInRect(&r, { pt.x, pt.y });
 			}
-			else
-				useHand = !m_hyperLinkSelected.empty() || (m_sessionSelectedIndex != ~0u && !m_traceView.sessions[m_sessionSelectedIndex].hyperlink.empty());
+			else if (!m_hyperLinkSelected.empty())
+			{
+				useHand = true;
+			}
+			else if (m_sessionSelectedIndex != ~0u)
+			{
+				auto& session = m_traceView.sessions[m_sessionSelectedIndex];
+				for (auto& info : session.infos)
+					if (!info.hyperlink.empty())
+						useHand = true;
+			}
 			SetCursor(useHand ? hand : arrow);
 			break;
 		}
@@ -4213,7 +4319,9 @@ namespace uba
 			{
 				TString str;
 				auto& session = m_traceView.sessions[m_sessionSelectedIndex];
-				str.append(session.fullName).append(TC("\n"));
+				StringBuffer<> fullName;
+				session.GetFullName(fullName);
+				str.append(fullName.data).append(TC("\n"));
 				for (auto& line : session.summary)
 					str.append(line).append(TC("\n"));
 				CopyTextToClipboard(str);

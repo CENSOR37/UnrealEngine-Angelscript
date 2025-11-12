@@ -54,13 +54,13 @@ template<typename TargetType> class FLandscapeToolCopyPaste;
 struct FLandscapeToolMode
 {
 	const FName				ToolModeName;
-	int32					SupportedTargetTypes; // ELandscapeToolTargetTypeMask::Type
+	ELandscapeToolTargetTypeFlags	SupportedTargetTypes;
 
 	TArray<FName>			ValidTools;
 	FName					CurrentToolName;
 	FName					CurrentTargetLayerName;
 
-	FLandscapeToolMode(FName InToolModeName, int32 InSupportedTargetTypes)
+	FLandscapeToolMode(FName InToolModeName, ELandscapeToolTargetTypeFlags InSupportedTargetTypes)
 		: ToolModeName(InToolModeName)
 		, SupportedTargetTypes(InSupportedTargetTypes)
 	{
@@ -145,6 +145,7 @@ struct FLandscapeTargetListInfo
 		{
 			check(LayerInfoObj.IsValid());
 			ALandscapeProxy* Proxy = LandscapeInfo->GetLandscapeProxy();
+			check(Proxy != nullptr);
 			const FName* TargetLayerName = Proxy->GetTargetLayers().FindKey(FLandscapeTargetLayerSettings(LayerInfoObj.Get()));
 			if (TargetLayerName)
 			{
@@ -152,7 +153,7 @@ struct FLandscapeTargetListInfo
 			}
 			else
 			{
-				return &Proxy->AddTargetLayer(LayerInfoObj->LayerName, FLandscapeTargetLayerSettings(LayerInfoObj.Get()));
+				return &Proxy->AddTargetLayer(LayerInfoObj->GetLayerName(), FLandscapeTargetLayerSettings(LayerInfoObj.Get()));
 			}
 		}
 		return nullptr;
@@ -233,26 +234,6 @@ struct FLandscapeListInfo
 	}
 };
 
-struct FGizmoHistory
-{
-	ALandscapeGizmoActor* Gizmo;
-	FString GizmoName;
-
-	FGizmoHistory(ALandscapeGizmoActor* InGizmo)
-		: Gizmo(InGizmo)
-	{
-		GizmoName = Gizmo->GetPathName();
-	}
-
-	FGizmoHistory(ALandscapeGizmoActiveActor* InGizmo)
-	{
-		// handle for ALandscapeGizmoActiveActor -> ALandscapeGizmoActor
-		// ALandscapeGizmoActor is only for history, so it has limited data
-		Gizmo = InGizmo->SpawnGizmoActor();
-		GizmoName = Gizmo->GetPathName();
-	}
-};
-
 enum class ENewLandscapePreviewMode : uint8
 {
 	None,
@@ -306,7 +287,6 @@ public:
 	ENewLandscapePreviewMode NewLandscapePreviewMode;
 	EImportExportMode ImportExportMode;
 
-	TWeakObjectPtr<ALandscapeGizmoActiveActor> CurrentGizmoActor;
 	// UI callbacks for copy/paste tool
 	FLandscapeToolCopyPaste<FHeightmapToolTarget>* CopyPasteTool;
 	void CopyDataToGizmo();
@@ -320,8 +300,8 @@ public:
 	bool HasEndLinearSplineConnection(ESplineNavigationFlags Flags) const;
 	void FlipSelectedSplineSegments();
 	void GetSelectedSplineOwners(TSet<AActor*>& SelectedSplineOwners) const;
-	virtual void SelectAllSplineControlPoints();
-	virtual void SelectAllSplineSegments();
+	virtual void SelectAllSplineControlPoints(ESplineNavigationFlags Flags);
+	virtual void SelectAllSplineSegments(ESplineNavigationFlags Flags);
 	virtual void SelectAllConnectedSplineControlPoints();
 	virtual void SelectAllConnectedSplineSegments();
 	virtual void SelectAdjacentLinearSplineElement(ESplineNavigationFlags Flags) const;
@@ -381,7 +361,8 @@ public:
 	virtual ELandscapeToolTargetType GetLandscapeToolTargetType() const override;
 	virtual const ULandscapeEditLayerBase* GetLandscapeSelectedLayer() const override;
 	virtual ULandscapeLayerInfoObject* GetSelectedLandscapeLayerInfo() const override;
-	virtual void OnCanHaveLayersContentChanged() override;
+	// Deprecated
+	virtual void OnCanHaveLayersContentChanged() final {};
 
 	/** FGCObject interface */
 	virtual void AddReferencedObjects(FReferenceCollector& Collector) override;
@@ -553,7 +534,7 @@ public:
 	bool CanEditCurrentTarget(FText* Reason = nullptr) const;
 
 	/** Update Display order list */
-	void UpdateTargetLayerDisplayOrder(ELandscapeLayerDisplayMode InTargetDisplayOrder);
+	void UpdateTargetLayerDisplayOrder(ELandscapeLayerDisplayMode InTargetDisplayOrder, bool bInIsAscendingOrder);
 	void MoveTargetLayerDisplayOrder(int32 IndexToMove, int32 IndexToDestination);
 
 	void RequestUpdateLayerUsageInformation();
@@ -567,10 +548,7 @@ public:
 	bool IsGridBased() const;
 
 	// Edit Layers
-	bool HasValidLandscapeEditLayerSelection() const;
-	bool CanHaveLandscapeLayersContent() const;
-	bool HasLandscapeLayersContent() const;
-	bool HasSplinesEditLayer() const;
+	void ToggleSplinesTool(const ULandscapeEditLayerBase* InEditLayer);
 	int32 GetLayerCount() const;
 	void SetSelectedEditLayer(int32 InLayerIndex);
 	int32 GetSelectedEditLayerIndex() const;
@@ -581,10 +559,10 @@ public:
 	bool IsLayerAlphaVisible(int32 InLayerIndex) const;
 	const ULandscapeEditLayerBase* GetCurrentEditLayerConst() const;
 	FGuid GetCurrentLayerGuid() const;
-	void UpdateLandscapeSplines(bool bUpdateOnlySelected = false);
 	void AutoUpdateDirtyLandscapeSplines();
 	bool CanEditLayer(FText* Reason = nullptr, const ULandscapeEditLayerBase* InLayer = nullptr);
-	bool CanEditTargetLayer(FText* Reason = nullptr, const ULandscapeEditLayerBase* InLayer = nullptr);
+	bool CanEditSelectedTargetLayer(FText* Reason = nullptr, const ULandscapeEditLayerBase* InLayer = nullptr);
+	bool CanEditTargetLayer(FText* Reason = nullptr, const ULandscapeLayerInfoObject* InLayerInfo = nullptr, const ULandscapeEditLayerBase* InLayer = nullptr);
 
 	void AddBrushToCurrentLayer(class ALandscapeBlueprintBrushBase* InBrush);
 	void RemoveBrushFromCurrentLayer(int32 InBrushIndex);
@@ -697,4 +675,8 @@ private:
 	/** The landscape mode panel has the ability to display the properties of certain UObjects if needed (to bypass the fact that the standard details 
 	 panel is not able to display anything else than actors and components) */
 	TArray<TWeakObjectPtr<UObject>> InspectedObjects;
+
+	// Stores last active tool info. Used to toggle between current and last editor modes (Eg. Toggle Splines Layer)
+	FName LastActiveToolModeName = FName("ToolMode_Sculpt");
+	FName LastActiveToolName = FName("Sculpt");
 };

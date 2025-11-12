@@ -23,7 +23,7 @@ public class WebMMoviePlayer : ModuleRules
 
 		if (Target.IsInPlatformGroup(UnrealPlatformGroup.Unix))
 		{
-			PrivateDependencyModuleNames.Add("SDL2");
+			PrivateDependencyModuleNames.Add("SDL3");
 
 			PrivateIncludePaths.Add("WebMMoviePlayer/Private/Audio/Unix");
 		}
@@ -35,7 +35,7 @@ public class WebMMoviePlayer : ModuleRules
 
 		bool bHaveWebMlibs = 
 			Target.Platform == UnrealTargetPlatform.Mac ||
-			(Target.Platform == UnrealTargetPlatform.Win64 && Target.WindowsPlatform.Architecture != UnrealArch.Arm64) ||
+			Target.Platform == UnrealTargetPlatform.Win64 ||
 			(Target.IsInPlatformGroup(UnrealPlatformGroup.Unix) && Target.Architecture == UnrealArch.X64);
 		PublicDefinitions.Add("WITH_WEBM_LIBS=" + (bHaveWebMlibs ? "1" : "0"));
 	}

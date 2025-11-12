@@ -58,8 +58,7 @@ class UOptimusSkinnedMeshVertexAttributeDataProvider :
 	GENERATED_BODY()
 
 public:
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Binding)
-	TObjectPtr<USkinnedMeshComponent> SkinnedMeshComponent = nullptr;
+	TWeakObjectPtr<USkinnedMeshComponent> SkinnedMeshComponent = nullptr;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = VertexAttribute)
 	FName AttributeName;
@@ -70,7 +69,6 @@ public:
     TWeakObjectPtr<const UOptimusSkinnedMeshVertexAttributeDataInterface> WeakDataInterface;
 	
 	//~ Begin UComputeDataProvider Interface
-	bool IsValid() const override;
 	FComputeDataProviderRenderProxy* GetRenderProxy() override;
 	//~ End UComputeDataProvider Interface
 
@@ -78,8 +76,7 @@ public:
 
 	
 private:
-	UPROPERTY()
-	TObjectPtr<UOptimusDeformerInstance> DeformerInstance;
+	TWeakObjectPtr<UOptimusDeformerInstance> WeakDeformerInstance;
 };
 
 class FOptimusSkinnedMeshVertexAttributeDataProviderProxy : public FComputeDataProviderRenderProxy

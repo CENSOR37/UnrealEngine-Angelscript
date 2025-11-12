@@ -4,13 +4,13 @@
             "Info": {
                 "Types": {
                     "UsdShadersDiscoveryPlugin" : {
-                        "bases": ["NdrDiscoveryPlugin"],
+                        "bases": ["SdrDiscoveryPlugin"],
                         "displayName": "USD-based shader definition discovery plugin."
                     }
                 },
                 "ShaderResources": "shaders"
             },
-            "LibraryPath": "../../../../../Source/ThirdParty/Mac/bin/usdShaders.dylib",
+            "LibraryPath": "../../../../../Source/ThirdParty/USD/Mac/lib/usdShaders.dylib",
             "Name": "usdShaders",
             "ResourcePath": "resources",
             "Root": "..",

@@ -247,7 +247,7 @@ bool UWorldPartitionLevelStreamingDynamic::RequestLevel(UWorld* InPersistentWorl
 	FScopeCycleCounterUObject Context(InPersistentWorld);
 
 	// Try to find the package to load
-	UPackage* LevelPackage = (UPackage*)StaticFindObjectFast(UPackage::StaticClass(), nullptr, WorldAssetPackageFName, /*bExactClass =*/ false, RF_NoFlags, EInternalObjectFlags::Garbage);
+	UPackage* LevelPackage = (UPackage*)StaticFindObjectFast(UPackage::StaticClass(), nullptr, WorldAssetPackageFName, EFindObjectFlags::None, RF_NoFlags, EInternalObjectFlags::Garbage);
 	UWorld* FoundWorld = LevelPackage ? UWorld::FindWorldInPackage(LevelPackage) : nullptr;
 	check(!FoundWorld || IsValidChecked(FoundWorld));
 	check(!FoundWorld || FoundWorld->PersistentLevel);
@@ -313,9 +313,11 @@ bool UWorldPartitionLevelStreamingDynamic::RequestLevel(UWorld* InPersistentWorl
 			check(CellLevelPackage);
 			check(UWorld::FindWorldInPackage(CellLevelPackage));
 			check(RuntimeLevel->OwningWorld);
-			check(RuntimeLevel->OwningWorld->WorldType == EWorldType::PIE || 
-				((IsRunningGame() || IsRunningDedicatedServer()) && RuntimeLevel->OwningWorld->WorldType == EWorldType::Game) || 
-				(RuntimeLevel->OwningWorld->WorldType == EWorldType::Editor && GetShouldBeVisibleInEditor()));
+
+			EWorldType::Type WorldType = RuntimeLevel->OwningWorld->WorldType;
+			check(WorldType == EWorldType::PIE ||
+				((IsRunningGame() || IsRunningDedicatedServer()) && WorldType == EWorldType::Game) ||
+				((WorldType == EWorldType::Editor || WorldType == EWorldType::EditorPreview) && GetShouldBeVisibleInEditor()));
 
 			if (IssueLoadRequests())
 			{
@@ -542,7 +544,6 @@ void UWorldPartitionLevelStreamingDynamic::FinalizeRuntimeLevel()
 	// Execute the cells transformers on the cell's level
 	if (StreamingCell.IsValid() && OuterWorld->IsGameWorld())
 	{
-		TRACE_CPUPROFILER_EVENT_SCOPE(ApplyRuntimeCellsTransformerStack);
 		OuterWorldPartition->ApplyRuntimeCellsTransformerStack(RuntimeLevel);
 	}
 

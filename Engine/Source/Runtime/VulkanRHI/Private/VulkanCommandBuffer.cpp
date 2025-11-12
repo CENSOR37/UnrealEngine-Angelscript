@@ -6,10 +6,13 @@
 
 #include "VulkanCommandBuffer.h"
 #include "VulkanContext.h"
+#include "VulkanFramebuffer.h"
 #include "VulkanRenderpass.h"
 #include "VulkanDescriptorSets.h"
 #include "VulkanMemory.h"
 #include "VulkanRayTracing.h"
+#include "VulkanBindlessDescriptorManager.h"
+#include "VulkanPipeline.h"
 
 
 #define CMD_BUFFER_TIME_TO_WAIT_BEFORE_DELETING		10
@@ -24,6 +27,12 @@ FVulkanCommandBuffer::FVulkanCommandBuffer(FVulkanDevice& InDevice, FVulkanComma
 {
 	FScopeLock ScopeLock(CommandBufferPool.GetCS());
 	AllocMemory();
+
+	if (InDevice.GetOptionalExtensions().HasAnyExtendedDynamicState())
+	{
+		LastDynamicStateUpdate = new FGfxPipelineDesc();
+		FMemory::Memzero(*LastDynamicStateUpdate);
+	}
 }
 
 void FVulkanCommandBuffer::AllocMemory()
@@ -35,13 +44,13 @@ void FVulkanCommandBuffer::AllocMemory()
 
 	VkCommandBufferAllocateInfo CreateCmdBufInfo;
 	ZeroVulkanStruct(CreateCmdBufInfo, VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO);
-	CreateCmdBufInfo.level = (GetCommandBufferType() == EVulkanCommandBufferType::Primary) ? VK_COMMAND_BUFFER_LEVEL_PRIMARY : VK_COMMAND_BUFFER_LEVEL_SECONDARY;
+	CreateCmdBufInfo.level = (GetCommandBufferType() == EVulkanCommandBufferType::Secondary) ? VK_COMMAND_BUFFER_LEVEL_SECONDARY : VK_COMMAND_BUFFER_LEVEL_PRIMARY;
 	CreateCmdBufInfo.commandBufferCount = 1;
 	CreateCmdBufInfo.commandPool = CommandBufferPool.GetHandle();
 
-	VERIFYVULKANRESULT(VulkanRHI::vkAllocateCommandBuffers(Device.GetInstanceHandle(), &CreateCmdBufInfo, &CommandBufferHandle));
+	VERIFYVULKANRESULT(VulkanRHI::vkAllocateCommandBuffers(Device.GetHandle(), &CreateCmdBufInfo, &CommandBufferHandle));
 
-	bNeedsDynamicStateSet = 1;
+	bNeedsFullDynamicStateUpdate = 1;
 	bHasPipeline = 0;
 	bHasViewport = 0;
 	bHasScissor = 0;
@@ -57,6 +66,12 @@ FVulkanCommandBuffer::~FVulkanCommandBuffer()
 	{
 		FreeMemory();
 	}
+
+	if (LastDynamicStateUpdate)
+	{
+		delete LastDynamicStateUpdate;
+		LastDynamicStateUpdate = nullptr;
+	}
 }
 
 void FVulkanCommandBuffer::FreeMemory()
@@ -64,7 +79,7 @@ void FVulkanCommandBuffer::FreeMemory()
 	// Assumes we are inside a lock for the pool
 	check(State != EState::NotAllocated);
 	check(CommandBufferHandle != VK_NULL_HANDLE);
-	VulkanRHI::vkFreeCommandBuffers(Device.GetInstanceHandle(), CommandBufferPool.GetHandle(), 1, &CommandBufferHandle);
+	VulkanRHI::vkFreeCommandBuffers(Device.GetHandle(), CommandBufferPool.GetHandle(), 1, &CommandBufferHandle);
 	CommandBufferHandle = VK_NULL_HANDLE;
 
 	DEC_DWORD_STAT(STAT_VulkanNumCmdBuffers);
@@ -76,6 +91,7 @@ void FVulkanCommandBuffer::EndRenderPass()
 	checkf(IsInsideRenderPass(), TEXT("Can't EndRP as we're NOT inside one! CmdBuffer 0x%p State=%d"), CommandBufferHandle, (int32)State);
 	VulkanRHI::vkCmdEndRenderPass(CommandBufferHandle);
 	State = EState::IsInsideBegin;
+	CurrentMultiViewCount = 0;
 }
 
 void FVulkanCommandBuffer::BeginRenderPass(const FVulkanBeginRenderPassInfo& BeginRenderPassInfo, const VkClearValue* AttachmentClearValues)
@@ -107,16 +123,28 @@ void FVulkanCommandBuffer::BeginRenderPass(const FVulkanBeginRenderPassInfo& Beg
 		VulkanRHI::vkCmdBeginRenderPass(CommandBufferHandle, &Info, SubpassContents);
 	}
 
+	CurrentMultiViewCount = BeginRenderPassInfo.RenderPass.GetLayout().GetMultiViewCount();
 	State = EState::IsInsideRenderPass;
-
-	// Acquire a descriptor pool set on a first render pass
-	if (CurrentDescriptorPoolSetContainer == nullptr)
-	{
-		AcquirePoolSetContainer();
-	}
 }
 
-void FVulkanCommandBuffer::End(FVulkanQueryPool* QueryPool)
+void FVulkanCommandBuffer::BeginDynamicRendering(const VkRenderingInfo& RenderingInfo)
+{
+	check(GetCommandBufferType() != EVulkanCommandBufferType::Secondary);
+
+	VulkanRHI::vkCmdBeginRenderingKHR(CommandBufferHandle, &RenderingInfo);
+
+	LastDynamicRenderingFlags = RenderingInfo.flags;
+	State = EState::IsInsideRenderPass;
+}
+
+void FVulkanCommandBuffer::EndDynamicRendering()
+{
+	check(GetCommandBufferType() != EVulkanCommandBufferType::Secondary);
+	VulkanRHI::vkCmdEndRenderingKHR(CommandBufferHandle);
+	State = EState::IsInsideBegin;
+}
+
+void FVulkanCommandBuffer::End(FVulkanQueryPool* OptionalQueryPool)
 {
 	checkf(IsOutsideRenderPass() || (GetCommandBufferType() == EVulkanCommandBufferType::Secondary), 
 		TEXT("Can't End as we're inside a render pass! CmdBuffer 0x%p State=%d"), CommandBufferHandle, (int32)State);
@@ -128,17 +156,17 @@ void FVulkanCommandBuffer::End(FVulkanQueryPool* QueryPool)
 	}
 
 #if RHI_NEW_GPU_PROFILER
-	if (QueryPool)
+	if (OptionalQueryPool)
 	{
 		auto& Event = EmplaceProfilerEvent<UE::RHI::GPUProfiler::FEvent::FEndWork>(0);
-		const uint32 IndexInPool = QueryPool->ReserveQuery(&Event.GPUTimestampBOP);
-		VulkanRHI::vkCmdWriteTimestamp(GetHandle(), VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, QueryPool->GetHandle(), IndexInPool);
+		const uint32 IndexInPool = OptionalQueryPool->ReserveQuery(&Event.GPUTimestampBOP);
+		VulkanRHI::vkCmdWriteTimestamp(GetHandle(), VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, OptionalQueryPool->GetHandle(), IndexInPool);
 	}
 #else
-	if (QueryPool)
+	if (OptionalQueryPool)
 	{
-		const uint32 IndexInPool = QueryPool->ReserveQuery(&EndTimestamp);
-		VulkanRHI::vkCmdWriteTimestamp(GetHandle(), VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, QueryPool->GetHandle(), IndexInPool);
+		const uint32 IndexInPool = OptionalQueryPool->ReserveQuery(&EndTimestamp);
+		VulkanRHI::vkCmdWriteTimestamp(GetHandle(), VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, OptionalQueryPool->GetHandle(), IndexInPool);
 	}
 #endif
 
@@ -146,9 +174,9 @@ void FVulkanCommandBuffer::End(FVulkanQueryPool* QueryPool)
 	State = EState::HasEnded;
 }
 
-void FVulkanCommandBuffer::Begin(FVulkanQueryPool* QueryPool, VkRenderPass RenderPassHandle)
+void FVulkanCommandBuffer::Begin(FVulkanQueryPool* OptionalQueryPool, VkRenderPass RenderPassHandle)
 {
-	checkf((GetCommandBufferType() == EVulkanCommandBufferType::Primary) || (RenderPassHandle != VK_NULL_HANDLE),
+	checkf((GetCommandBufferType() != EVulkanCommandBufferType::Secondary) || (RenderPassHandle != VK_NULL_HANDLE),
 		TEXT("Secondary command buffers require the render pass handle!"));
 
 	{
@@ -180,8 +208,6 @@ void FVulkanCommandBuffer::Begin(FVulkanQueryPool* QueryPool, VkRenderPass Rende
 
 	VERIFYVULKANRESULT(VulkanRHI::vkBeginCommandBuffer(CommandBufferHandle, &BeginInfo));
 
-	check(!CurrentDescriptorPoolSetContainer);
-
 	if (Device.SupportsBindless())
 	{
 		FVulkanBindlessDescriptorManager* BindlessDescriptorManager = Device.GetBindlessDescriptorManager();
@@ -189,56 +215,24 @@ void FVulkanCommandBuffer::Begin(FVulkanQueryPool* QueryPool, VkRenderPass Rende
 		BindlessDescriptorManager->BindDescriptorBuffers(CommandBufferHandle, SupportedStages);
 	}
 
-	bNeedsDynamicStateSet = true;
-
 #if RHI_NEW_GPU_PROFILER
-	if (QueryPool)
+	if (OptionalQueryPool)
 	{
 		auto& Event = EmplaceProfilerEvent<UE::RHI::GPUProfiler::FEvent::FBeginWork>(0, UINT64_MAX);
-		const uint32 IndexInPool = QueryPool->ReserveQuery(&Event.GPUTimestampTOP);
-		VulkanRHI::vkCmdWriteTimestamp(GetHandle(), VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, QueryPool->GetHandle(), IndexInPool);
+		const uint32 IndexInPool = OptionalQueryPool->ReserveQuery(&Event.GPUTimestampTOP);
+		VulkanRHI::vkCmdWriteTimestamp(GetHandle(), VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, OptionalQueryPool->GetHandle(), IndexInPool);
 	}
 #else
-	if (QueryPool)
+	if (OptionalQueryPool)
 	{
 		StartTimestamp = 0;
 		EndTimestamp = 0;
-		const uint32 IndexInPool = QueryPool->ReserveQuery(&StartTimestamp);
-		VulkanRHI::vkCmdWriteTimestamp(GetHandle(), VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, QueryPool->GetHandle(), IndexInPool);
+		const uint32 IndexInPool = OptionalQueryPool->ReserveQuery(&StartTimestamp);
+		VulkanRHI::vkCmdWriteTimestamp(GetHandle(), VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, OptionalQueryPool->GetHandle(), IndexInPool);
 	}
 #endif
-}
 
-void FVulkanCommandBuffer::AcquirePoolSetContainer()
-{
-	check(!CurrentDescriptorPoolSetContainer);
-	CurrentDescriptorPoolSetContainer = &Device.GetDescriptorPoolsManager().AcquirePoolSetContainer();
-	ensure(TypedDescriptorPoolSets.Num() == 0);
-}
-
-bool FVulkanCommandBuffer::AcquirePoolSetAndDescriptorsIfNeeded(const class FVulkanDescriptorSetsLayout& Layout, bool bNeedDescriptors, VkDescriptorSet* OutDescriptors)
-{
-	//#todo-rco: This only happens when we call draws outside a render pass...
-	if (!CurrentDescriptorPoolSetContainer)
-	{
-		AcquirePoolSetContainer();
-	}
-
-	const uint32 Hash = VULKAN_HASH_POOLS_WITH_TYPES_USAGE_ID ? Layout.GetTypesUsageID() : GetTypeHash(Layout);
-	FVulkanTypedDescriptorPoolSet*& FoundTypedSet = TypedDescriptorPoolSets.FindOrAdd(Hash);
-
-	if (!FoundTypedSet)
-	{
-		FoundTypedSet = CurrentDescriptorPoolSetContainer->AcquireTypedPoolSet(Layout);
-		bNeedDescriptors = true;
-	}
-
-	if (bNeedDescriptors)
-	{
-		return FoundTypedSet->AllocateDescriptorSets(Layout, OutDescriptors);
-	}
-
-	return false;
+	bNeedsFullDynamicStateUpdate = true;
 }
 
 void FVulkanCommandBuffer::Reset()
@@ -254,6 +248,7 @@ void FVulkanCommandBuffer::Reset()
 	FScopeLock ScopeLock(CommandBufferPool.GetCS());
 	if (State == EState::Submitted)
 	{
+		bNeedsFullDynamicStateUpdate = true;
 		bHasPipeline = false;
 		bHasViewport = false;
 		bHasScissor = false;
@@ -262,18 +257,6 @@ void FVulkanCommandBuffer::Reset()
 		CurrentViewports.Empty();
 		CurrentScissors.Empty();
 		CurrentStencilRef = 0;
-
-		if (CurrentDescriptorPoolSetContainer)
-		{
-			//#todo-rco: Reset here?
-			TypedDescriptorPoolSets.Reset();
-			Device.GetDescriptorPoolsManager().ReleasePoolSet(*CurrentDescriptorPoolSetContainer);
-			CurrentDescriptorPoolSetContainer = nullptr;
-		}
-		else
-		{
-			check(TypedDescriptorPoolSets.Num() == 0);
-		}
 
 		for (VkEvent BarrierEvent : EndedBarrierEvents)
 		{
@@ -319,7 +302,7 @@ FVulkanCommandBufferPool::FVulkanCommandBufferPool(FVulkanDevice& InDevice, FVul
 	ZeroVulkanStruct(CmdPoolInfo, VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO);
 	CmdPoolInfo.queueFamilyIndex = InQueue.GetFamilyIndex();
 	CmdPoolInfo.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT; // :todo: Investigate use of VK_COMMAND_POOL_CREATE_TRANSIENT_BIT?
-	VERIFYVULKANRESULT(VulkanRHI::vkCreateCommandPool(Device.GetInstanceHandle(), &CmdPoolInfo, VULKAN_CPU_ALLOCATOR, &Handle));
+	VERIFYVULKANRESULT(VulkanRHI::vkCreateCommandPool(Device.GetHandle(), &CmdPoolInfo, VULKAN_CPU_ALLOCATOR, &Handle));
 }
 
 FVulkanCommandBufferPool::~FVulkanCommandBufferPool()
@@ -336,7 +319,7 @@ FVulkanCommandBufferPool::~FVulkanCommandBufferPool()
 		delete CmdBuffer;
 	}
 
-	VulkanRHI::vkDestroyCommandPool(Device.GetInstanceHandle(), Handle, VULKAN_CPU_ALLOCATOR);
+	VulkanRHI::vkDestroyCommandPool(Device.GetHandle(), Handle, VULKAN_CPU_ALLOCATOR);
 	Handle = VK_NULL_HANDLE;
 }
 
@@ -347,7 +330,7 @@ void FVulkanCommandBufferPool::FreeUnusedCmdBuffers(FVulkanQueue* InQueue, bool 
 	
 	if (bTrimMemory)
 	{
-		VulkanRHI::vkTrimCommandPool(Device.GetInstanceHandle(), Handle, 0);
+		VulkanRHI::vkTrimCommandPool(Device.GetHandle(), Handle, 0);
 		return;
 	}
 

@@ -9,6 +9,7 @@
 #include "SourceControlOperations.h"
 #include "SubmitToolEditorSettings.h"
 #include "Misc/Paths.h"
+#include "Misc/StringOutputDevice.h"
 #include "Containers/Ticker.h"
 
 #define LOCTEXT_NAMESPACE "FSubmitToolEditor"
@@ -33,6 +34,10 @@ FAutoConsoleCommand CVarCommandEnableSubmitTool = FAutoConsoleCommand(
 				Settings->SubmitToolArguments = Args[1];
 			}
 
+			if (Args.Num() >= 3)
+			{
+				Settings->bForceSubmitTool = Args[2].ToBool();
+			}
 		}
 
 		Settings->bSubmitToolEnabled = true;
@@ -91,6 +96,7 @@ void FSubmitToolEditorModule::RegisterSubmitOverrideDelegate(const USubmitToolEd
 		}
 
 		UE_LOG(LogSubmitToolEditor, Display, TEXT("Registering Submit Tool with Path:'%s' and Args: '%s'"), *InSettings->SubmitToolPath, *InSettings->SubmitToolArguments);
+		ISourceControlWindowsModule::Get().CanSubmitOverrideDelegate.BindRaw(this, &FSubmitToolEditorModule::OnCanSubmitToolOverrideCallback);
 		ISourceControlWindowsModule::Get().SubmitOverrideDelegate.BindRaw(this, &FSubmitToolEditorModule::OnSubmitToolOverrideCallback);
 	}
 }
@@ -106,14 +112,15 @@ void FSubmitToolEditorModule::UnregisterSubmitOverrideDelegate()
 	}
 }
 
-FSubmitOverrideReply FSubmitToolEditorModule::OnSubmitToolOverrideCallback(SSubmitOverrideParameters InParameters)
+FSubmitOverrideReply FSubmitToolEditorModule::OnCanSubmitToolOverrideCallback(const SSubmitOverrideParameters& InParameters, FText* ErrorMessageOut)
 {
-	ISourceControlProvider& SourceControlProvider = ISourceControlModule::Get().GetProvider();
+	return IsPerforceProvider() ? FSubmitOverrideReply::Handled : FSubmitOverrideReply::ProviderNotSupported;
+}
 
-	const FString& ProviderName = SourceControlProvider.GetName().ToString();
-	if (!ProviderName.Equals(TEXT("Perforce"), ESearchCase::IgnoreCase))
+FSubmitOverrideReply FSubmitToolEditorModule::OnSubmitToolOverrideCallback(const SSubmitOverrideParameters& InParameters)
+{
+	if (!IsPerforceProvider())
 	{
-		UE_LOG(LogSubmitToolEditor, Warning, TEXT("Current Provider is not supported for Submit Tool: '%s', Using the regular editor source control flow"), *ProviderName);
 		return FSubmitOverrideReply::ProviderNotSupported;
 	}
 
@@ -156,14 +163,16 @@ FSubmitOverrideReply FSubmitToolEditorModule::OnSubmitToolOverrideCallback(SSubm
 	if (!FPaths::FileExists(NormalizedPath) && !FPaths::DirectoryExists(NormalizedPath))
 	{
 		UE_LOG(LogSubmitToolEditor, Error, TEXT("The path is invalid: file does not exist - '%s'"), *NormalizedPath);
-		return FSubmitOverrideReply::Error;
+		return Settings->bForceSubmitTool ? FSubmitOverrideReply::Error : FSubmitOverrideReply::ProviderNotSupported;
 	}
 
 	if (!FPaths::FileExists(NormalizedPath) && !FPaths::DirectoryExists(NormalizedPath))
 	{
-		UE_LOG(LogSubmitToolEditor, Error, TEXT("The path is invalid: file does not exist - '%s'"), *NormalizedPath);
-		return FSubmitOverrideReply::Error;
+		UE_LOG(LogSubmitToolEditor, Error, TEXT("The path is invalid: file does not exist - '%s'"), *NormalizedPath);		
+		return Settings->bForceSubmitTool ? FSubmitOverrideReply::Error : FSubmitOverrideReply::ProviderNotSupported;
 	}
+
+	ISourceControlProvider& SourceControlProvider = ISourceControlModule::Get().GetProvider();
 
 	if (InParameters.ToSubmit.HasSubtype<FString>())
 	{
@@ -255,6 +264,19 @@ FSubmitOverrideReply FSubmitToolEditorModule::InvokeSubmitTool(ISourceControlPro
 	FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateRaw(this, &FSubmitToolEditorModule::Tick));
 
 	return FSubmitOverrideReply::Handled;
+}
+
+bool FSubmitToolEditorModule::IsPerforceProvider() const
+{
+	ISourceControlProvider& SourceControlProvider = ISourceControlModule::Get().GetProvider();
+
+	if (SourceControlProvider.GetName() == TEXT("Perforce"))
+	{
+		return true;
+	}
+
+	UE_LOG(LogSubmitToolEditor, Warning, TEXT("Current Provider is not supported for Submit Tool: '%s', Using the regular editor source control flow"), *SourceControlProvider.GetName().ToString());
+	return false;
 }
 
 bool FSubmitToolEditorModule::GetPerforceParameter(ISourceControlProvider& InProvider, FString& OutPort, FString& OutUser, FString& OutClient, FString& OutWorkspacePath)
@@ -436,7 +458,7 @@ bool FSubmitToolEditorModule::GetChangelistValidationResult(ISourceControlProvid
 	}
 	if (ChangelistToProcess->IsValid())
 	{
-		FSourceControlPreSubmitDataValidationDelegate ValidationDelegate = ISourceControlModule::Get().GetRegisteredPreSubmitDataValidation();
+		FSourceControlPreSubmitChangelistValidationDelegate ValidationDelegate = ISourceControlModule::Get().GetRegisteredPreSubmitChangelistValidation();
 
 		EDataValidationResult ValidationResult = EDataValidationResult::NotValidated;
 		TArray<FText> ValidationErrors;

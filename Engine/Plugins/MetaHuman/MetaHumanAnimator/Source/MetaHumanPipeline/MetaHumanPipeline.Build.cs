@@ -18,8 +18,6 @@ public class MetaHumanPipeline : ModuleRules
 
 	public MetaHumanPipeline(ReadOnlyTargetRules Target) : base(Target)
 	{
-		bool bUseOpenCV = false;
-
 		bUsePrecompiled = !BuildForDevelopment;
 		PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
 
@@ -48,19 +46,12 @@ public class MetaHumanPipeline : ModuleRules
 			"MetaHumanConfig",
 			"MetaHumanFaceAnimationSolver",
 			"MetaHumanPlatform",
-			"CaptureDataCore"
+			"CaptureDataCore",
 		});
 
 		if (Target.Type == TargetType.Editor)
 		{
 			PrivateDependencyModuleNames.Add("UnrealEd");
-		}
-
-		if (bUseOpenCV)
-		{
-			PrivateDefinitions.Add("USE_OPENCV");
-			PrivateDependencyModuleNames.Add("OpenCVHelper");
-			PrivateDependencyModuleNames.Add("OpenCV");
 		}
 	}
 }

@@ -2,14 +2,23 @@
 
 #pragma once
 
-#include "GeometryCache.h"
 #include "InterchangeMeshDefinitions.h"
 #include "InterchangeMeshFactoryNode.h"
 #include "Nodes/InterchangeFactoryBaseNode.h"
 
+#include "Templates/SubclassOf.h"
+
 #include "InterchangeGeometryCacheFactoryNode.generated.h"
 
 #define UE_API INTERCHANGEFACTORYNODES_API
+
+namespace UE::Interchange
+{
+	struct FGeometryCacheNodeStaticData : public FBaseNodeStaticData
+	{
+		static UE_API const FAttributeKey& GetSceneNodeAnimationPayloadKeyUidMapKey();
+	};
+}
 
 UCLASS(MinimalAPI, BlueprintType)
 class UInterchangeGeometryCacheFactoryNode : public UInterchangeMeshFactoryNode
@@ -102,6 +111,14 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Interchange | Node | GeometryCache")
 	UE_API bool SetCustomOptimizeIndexBuffers(const bool& AttributeValue);
 
+	/** Get the animation payload keys that are relevant to building the geometry cache */
+	UFUNCTION(BlueprintCallable, Category = "Interchange | Node | GeometryCache")
+	UE_API void GetSceneNodeAnimationPayloadKeys(TMap<FString, FString>& OutSceneNodeAnimationPayloadKeyUids) const;
+
+	/** Set the animation payload keys that are relevant to building the geometry cache */
+	UFUNCTION(BlueprintCallable, Category = "Interchange | Node | GeometryCache")
+	UE_API bool SetAnimationPayloadKeyForSceneNodeUid(const FString& SceneNodeUid, const FString& InUniqueId);
+
 	/**
 	 * Return the node type name of the class. This is used when reporting errors.
 	 */
@@ -115,7 +132,7 @@ private:
 	UE_API virtual bool SetNodeClassFromClassAttribute() override;
 
 protected:
-	TSubclassOf<UGeometryCache> AssetClass = nullptr;
+	TSubclassOf<class UGeometryCache> AssetClass;
 
 private:
 	IMPLEMENT_NODE_ATTRIBUTE_KEY(FlattenTracks);
@@ -128,6 +145,8 @@ private:
 	IMPLEMENT_NODE_ATTRIBUTE_KEY(ApplyConstantTopologyOptimization);
 	IMPLEMENT_NODE_ATTRIBUTE_KEY(StoreImportedVertexNumbers);
 	IMPLEMENT_NODE_ATTRIBUTE_KEY(OptimizeIndexBuffers);
+
+	UE::Interchange::TMapAttributeHelper<FString, FString> SceneNodeAnimationPayloadKeyUidMap;
 };
 
 #undef UE_API

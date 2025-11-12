@@ -8,16 +8,17 @@
 #include "UnrealExporter.h"
 #include "UObject/UnrealType.h"
 #include "Exporters/Exporter.h"
+#include "Misc/AsciiSet.h"
+#include "Misc/FeedbackContext.h"
 #include "Misc/FileHelper.h"
-#include "Misc/Paths.h"
 #include "Misc/OutputDeviceFile.h"
+#include "Misc/Paths.h"
+#include "Misc/StringOutputDevice.h"
 #include "Serialization/BufferArchive.h"
 #include "UObject/UObjectIterator.h"
 #include "Model.h"
-#include "Misc/FeedbackContext.h"
 #include "AssetExportTask.h"
 #include "DataTableUtils.h"
-#include "Misc/AsciiSet.h"
 #include "Serialization/ArchiveSerializedPropertyChain.h"
 #include "UObject/GCObjectScopeGuard.h"
 #include "UObject/OverridableManager.h"
@@ -204,6 +205,15 @@ bool UExporter::ExportToOutputDevice(const FExportObjectInnerContext* Context, U
 	if ( (PortFlags&PPF_SubobjectsOnly) == 0 )
 	{
 		PortFlags |= PPF_DeepComparison;
+
+		// always export references to instanced subobjects that are constructed through non-default means, regardless of equality
+		// this is needed to properly rebuild the outer object's instance graph during import after initializing from CDO/archetype
+		// notes:
+		// - a DSO reference can be uniquely resolved from its initialized value, since constructed DSOs are mapped by the initializer
+		// - a DSO with an outer that's initialized from a native CDO will not need to fix up any references to it post-initialization
+		// - a DSO overridden at edit time is considered unique when a deep comparison differs, and so any references must be exported
+		// - references to non-default subobjects must also be exported as they can't be resolved through the initializer's DSO mapping
+		PortFlags |= PPF_DeepCompareDSOsOnly;
 	}
 
 	if ( FCString::Stricmp(FileType, TEXT("COPY")) == 0 )
@@ -438,26 +448,7 @@ bool UExporter::RunAssetExportTasks(const TArray<UAssetExportTask*>& ExportTasks
 	return bSuccess;
 }
 
-int32 UExporter::ExportToFileEx( FExportToFileParams& ExportParams )
-{
-	check(ExportParams.Object);
-	UAssetExportTask* ExportTask = NewObject<UAssetExportTask>();
-	FGCObjectScopeGuard ExportTaskGuard(ExportTask);
-	ExportTask->Object = ExportParams.Object;
-	ExportTask->Exporter = ExportParams.Exporter;
-	ExportTask->Filename = ExportParams.Filename;
-	ExportTask->bSelected = ExportParams.InSelectedOnly;
-	ExportTask->bReplaceIdentical = !ExportParams.NoReplaceIdentical;
-	ExportTask->bPrompt = ExportParams.Prompt;
-	ExportTask->bUseFileArchive = ExportParams.bUseFileArchive;
-	ExportTask->bWriteEmptyFiles = ExportParams.WriteEmptyFiles;
-	ExportTask->IgnoreObjectList = ExportParams.IgnoreObjectList;
-	ExportTask->bAutomated = false;
-	return RunAssetExportTask(ExportTask) ? 1 : 0;
-}
-
 const bool UExporter::bEnableDebugBrackets = false;
-
 
 void UExporter::EmitBeginObject( FOutputDevice& Ar, UObject* Obj, uint32 PortFlags )
 {
@@ -863,14 +854,13 @@ void ExportProperties_Overrides
 						TArray<int32> RemovedIndices;
 						TArray<int32> AddedIndices;
 
-						for (const auto& Pair : ArrayOverriddenPropertyNode->SubPropertyNodeKeys)
+						for (const FOverriddenPropertyNode& SubNode: ArrayOverriddenPropertyNode->GetSubPropertyNodes())
 						{
-							const EOverriddenPropertyOperation OverrideOp = OverriddenProperties->GetSubPropertyOperation(Pair.Value);
-							switch (OverrideOp)
+							switch (SubNode.GetOperation())
 							{
 							case EOverriddenPropertyOperation::Remove:
 								{
-									const int32 DefaultIndex = FindObject(Pair.Key, DefaultsArrayHelper);
+									const int32 DefaultIndex = FindObject(SubNode.GetNodeID(), DefaultsArrayHelper);
 									if (DefaultIndex != INDEX_NONE)
 									{
 										RemovedIndices.Add(DefaultIndex);
@@ -879,7 +869,7 @@ void ExportProperties_Overrides
 								}
 							case EOverriddenPropertyOperation::Add:
 								{
-									const int32 Index = FindObject(Pair.Key, ArrayHelper);
+									const int32 Index = FindObject(SubNode.GetNodeID(), ArrayHelper);
 									if (Index != INDEX_NONE)
 									{
 										AddedIndices.Add(Index);
@@ -953,14 +943,13 @@ void ExportProperties_Overrides
 
 
 						// Figure out the modifications of the map
-						for (const auto& Pair : MapOverriddenPropertyNode->SubPropertyNodeKeys)
+						for (const FOverriddenPropertyNode& SubNode : MapOverriddenPropertyNode->GetSubPropertyNodes())
 						{
-							const EOverriddenPropertyOperation OverrideOp = OverriddenProperties->GetSubPropertyOperation(Pair.Value);
-							switch (OverrideOp)
+							switch (SubNode.GetOperation())
 							{
 							case EOverriddenPropertyOperation::Remove:
 								{
-									const int32 InternalIndex = Pair.Key.ToMapInternalIndex(DiffMapHelper);
+									const int32 InternalIndex = SubNode.GetNodeID().ToMapInternalIndex(DiffMapHelper);
 									if (InternalIndex != INDEX_NONE)
 									{
 										RemovedIndices.Add(InternalIndex);
@@ -969,7 +958,7 @@ void ExportProperties_Overrides
 								}
 							case EOverriddenPropertyOperation::Add:
 								{
-									const int32 InternalIndex = Pair.Key.ToMapInternalIndex(MapHelper);
+									const int32 InternalIndex = SubNode.GetNodeID().ToMapInternalIndex(MapHelper);
 									if (InternalIndex != INDEX_NONE)
 									{
 										AddedIndices.Add(InternalIndex);
@@ -978,7 +967,7 @@ void ExportProperties_Overrides
 								}
 							case EOverriddenPropertyOperation::Modified:
 								{
-									const int32 InternalIndex = Pair.Key.ToMapInternalIndex(MapHelper);
+									const int32 InternalIndex = SubNode.GetNodeID().ToMapInternalIndex(MapHelper);
 									if (InternalIndex != INDEX_NONE)
 									{
 										ModifiedIndices.Add(InternalIndex);

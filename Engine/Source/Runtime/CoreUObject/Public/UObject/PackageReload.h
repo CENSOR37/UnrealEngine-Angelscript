@@ -77,7 +77,7 @@ public:
 	/**
 	 * Get the old package pointer (the original package that was replaced).
 	 */
-	FORCEINLINE const UPackage* GetOldPackage() const
+	UE_FORCEINLINE_HINT const UPackage* GetOldPackage() const
 	{
 		return OldPackage;
 	}
@@ -85,7 +85,7 @@ public:
 	/**
 	 * Get the new package pointer (the package that replaced the original one). 
 	 */
-	FORCEINLINE const UPackage* GetNewPackage() const
+	UE_FORCEINLINE_HINT const UPackage* GetNewPackage() const
 	{
 		return NewPackage;
 	}
@@ -93,7 +93,7 @@ public:
 	/**
 	 * Get the raw map of repointed objects.
 	 */
-	FORCEINLINE const TMap<UObject*, UObject*>& GetRepointedObjects() const
+	UE_FORCEINLINE_HINT const TMap<UObject*, UObject*>& GetRepointedObjects() const
 	{
 		return ObjectPtrDecay(RepointedObjects);
 	}
@@ -103,7 +103,7 @@ public:
 	 * @return true if the object can be repointed, false otherwise.
 	 */
 	template <typename InObjectType, typename OutObjectType>
-	FORCEINLINE bool GetRepointedObject(InObjectType* InObject, OutObjectType*& OutRepointedObject) const
+	inline bool GetRepointedObject(InObjectType* InObject, OutObjectType*& OutRepointedObject) const
 	{
 		static_assert(TPointerIsConvertibleFromTo<InObjectType, const volatile UObject>::Value && TPointerIsConvertibleFromTo<OutObjectType, const volatile UObject>::Value, "FPackageReloadedEvent::GetRepointedObject can only be used with UObject types");
 		return GetRepointedObjectInternal((const UObject*)InObject, (const UObject*&)OutRepointedObject);
@@ -114,7 +114,7 @@ public:
 	 * @return true if the object was repointed, false otherwise.
 	 */
 	template <typename ObjectType>
-	FORCEINLINE bool RepointObject(ObjectType*& Object) const
+	inline bool RepointObject(ObjectType*& Object) const
 	{
 		static_assert(TPointerIsConvertibleFromTo<ObjectType, const volatile UObject>::Value, "FPackageReloadedEvent::RepointObject can only be used with UObject types");
 		return GetRepointedObjectInternal((const UObject*)Object, (const UObject*&)Object);
@@ -124,7 +124,7 @@ public:
 	 * Get the set of objects that were referencing any of the objects that were replaced by the package reload.
 	 * @note Beware that object referencers may become null as the result of other operations that happen during reloading (such as recompiling Blueprints).
 	 */
-	FORCEINLINE const TArray<TWeakObjectPtr<UObject>>& GetObjectReferencers() const
+	UE_FORCEINLINE_HINT const TArray<TWeakObjectPtr<UObject>>& GetObjectReferencers() const
 	{
 		return ObjectReferencers;
 	}
@@ -132,7 +132,7 @@ public:
 	/**
 	 * Add a referencing object for any of the objects that were replaced by the package reload.
 	 */
-	FORCEINLINE void AddObjectReferencer(UObject* InObject)
+	UE_FORCEINLINE_HINT void AddObjectReferencer(UObject* InObject)
 	{
 		ObjectReferencers.AddUnique(InObject);
 	}

@@ -6,6 +6,42 @@
 #include "CurveDataAbstraction.h"
 #include "Curves/KeyHandle.h"
 #include "HAL/PlatformCrt.h"
+#include "Math/NumericLimits.h"
+
+void FCurveModel::GetAllKeys(TArray<FKeyHandle>& OutKeyHandles) const
+{
+	GetKeys(
+		TNumericLimits<double>::Lowest(), TNumericLimits<double>::Max(), TNumericLimits<double>::Lowest(), TNumericLimits<double>::Max(),
+		OutKeyHandles
+		);
+}
+
+void FCurveModel::PutKeys(
+	TConstArrayView<FKeyHandle> InKeys, TConstArrayView<FKeyPosition> InKeyPositions, TConstArrayView<FKeyAttributes> InAttributes
+	)
+{
+	const int32 Num = InKeys.Num();
+	if (ensure(InKeyPositions.Num() == Num && InAttributes.Num() == Num))
+	{
+		RemoveKeys(InKeys, 0.0);
+	
+		TArray<TOptional<FKeyHandle>> OptionalAddedHandles;
+		OptionalAddedHandles.SetNum(InKeys.Num());
+		TArrayView<TOptional<FKeyHandle>> NewKeyHandlesView = MakeArrayView(OptionalAddedHandles);
+		AddKeys(InKeyPositions, InAttributes, &NewKeyHandlesView);
+
+		TArray<FKeyHandle> AddedKeyHandles;
+		Algo::TransformIf(OptionalAddedHandles, AddedKeyHandles,
+			[](const TOptional<FKeyHandle>& Handle){ return Handle.IsSet(); },
+			[](const TOptional<FKeyHandle>& Handle){ return *Handle; }
+			);
+
+		if (ensure(AddedKeyHandles.Num() == Num))
+		{
+			ReplaceKeyHandles(AddedKeyHandles, InKeys);
+		}
+	}
+}
 
 void FCurveModel::GetClosestKeysTo(double InTime, TOptional<FKeyHandle>& OutPreviousKeyHandle, TOptional<FKeyHandle>& OutNextKeyHandle) const
 {
@@ -61,16 +97,35 @@ void FCurveModel::SetKeyAttributes(TArrayView<const FKeyHandle> InKeys, const FK
 	}
 
 	SetKeyAttributes(InKeys, ExpandedAttributes);
-	Modify();
 }
 
 TOptional<FKeyHandle> FCurveModel::AddKey(const FKeyPosition& NewKeyPosition, const FKeyAttributes& InAttributes)
 {
-	Modify();
-
 	TOptional<FKeyHandle> Handle;
-
 	TArrayView<TOptional<FKeyHandle>> Handles = MakeArrayView(&Handle, 1);
 	AddKeys(TArrayView<const FKeyPosition>(&NewKeyPosition, 1), TArrayView<const FKeyAttributes>(&InAttributes, 1), &Handles);
 	return Handle;
+}
+
+void FCurveModel::OpenChangeScope()
+{
+	++ChangeScopeCounter;
+	if (ChangeScopeCounter == 1)
+	{
+		OnOpenRootChangeScope();
+	}
+}
+
+void FCurveModel::CloseChangeScope()
+{
+	if (!ensure(ChangeScopeCounter > 0))
+	{
+		return;
+	}
+
+	--ChangeScopeCounter;
+	if (ChangeScopeCounter == 0)
+	{
+		OnCloseRootChangeScope();
+	}
 }

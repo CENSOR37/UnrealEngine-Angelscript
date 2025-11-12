@@ -175,7 +175,6 @@ bool FMetalDynamicRHI::RHIGetRenderQueryResult(FRHIRenderQuery* QueryRHI, uint64
 {
     MTL_SCOPED_AUTORELEASE_POOL;
     
-	check(IsInRenderingThread());
 	FMetalRHIRenderQuery* Query = ResourceCast(QueryRHI);
 	return Query->GetResult(OutNumPixels, bWait, GPUIndex);
 }
@@ -269,7 +268,7 @@ bool FMetalDynamicRHI::RHIMatchPrecachePSOInitializers(const FGraphicsPipelineSt
 	return true;
 }
 
-void FMetalDynamicRHI::RHIRunOnQueue(TFunction<void(FMetalCommandQueue&)>&& CodeToRun, bool bWaitForSubmission)
+void FMetalDynamicRHI::RHIRunOnQueue(TFunction<void(MTL::CommandQueue*)>&& CodeToRun, bool bWaitForSubmission)
 {
 	FGraphEventRef SubmissionEvent;
 

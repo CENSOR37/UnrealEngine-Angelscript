@@ -306,6 +306,20 @@ TIoStatusOr<FOnDemandEndpointConfig> TryParseEndpointConfig(const TCHAR* Command
 		}
 	}
 
+#if !UE_BUILD_SHIPPING
+	FString HostsOverride;
+	if (FParse::Value(CommandLine, TEXT("Iax.DefaultHostGroup="), HostsOverride))
+	{
+		OutConfig.DistributionUrl.Empty();
+		OutConfig.ServiceUrls.Empty();
+		HostsOverride.ParseIntoArray(OutConfig.ServiceUrls, TEXT(","), true);
+		for (FString& Host : OutConfig.ServiceUrls)
+		{
+			Host.TrimStartAndEndInline();
+		}
+	}
+#endif
+
 	return OutConfig;
 }
 
@@ -420,6 +434,24 @@ TIoStatusOr<FOnDemandInstallCacheConfig> TryParseInstallCacheConfig(const TCHAR*
 	if (JournalMaxSize > 0)
 	{
 		OutConfig.JournalMaxSize = JournalMaxSize;
+	}
+
+	const double LastAccessGranularitySeconds = [CommandLine]
+	{
+		if (double ParamValue; FParse::Value(CommandLine, TEXT("-Iad.FileCache.LastAccessGranularitySeconds="), ParamValue))
+		{
+			return ParamValue;
+		}
+		else if (GConfig->GetDouble(TEXT("OnDemandInstall"), TEXT("FileCache.LastAccessGranularitySeconds"), ParamValue, GEngineIni))
+		{
+			return ParamValue;
+		}
+		return double(-1.0);
+	}();
+
+	if (LastAccessGranularitySeconds >= 0)
+	{
+		OutConfig.LastAccessGranularitySeconds = LastAccessGranularitySeconds;
 	}
 
 	OutConfig.RootDirectory = Config::GetInstallCacheDirectory(CommandLine);

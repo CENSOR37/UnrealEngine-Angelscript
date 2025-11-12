@@ -12,6 +12,7 @@
 #include "MetasoundOperatorSettings.h"
 #include "MetasoundVertex.h"
 #include "Traits/ElementType.h"
+#include "MetasoundPolymorphic.h"
 
 #include <type_traits>
 
@@ -30,7 +31,7 @@ namespace Metasound
 #if ENABLE_METASOUND_ACCESS_TYPE_COMPATIBILITY_TEST
 		void METASOUNDGRAPHCORE_API CheckAccessTypeCompatibility(const FDataVertex& InDataVertex, const FAnyDataReference& InDataReference);
 #else
-		FORCEINLINE void CheckAccessTypeCompatibility(const FDataVertex& InDataVertex, const FAnyDataReference& InDataReference) {}
+		inline void CheckAccessTypeCompatibility(const FDataVertex& InDataVertex, const FAnyDataReference& InDataReference) {}
 #endif // #if DO_CHECK
 
 		METASOUNDGRAPHCORE_API EVertexAccessType DataReferenceAccessTypeToVertexAccessType(EDataReferenceAccessType InReferenceAccessType);
@@ -162,7 +163,7 @@ namespace Metasound
 		struct TTriggerDeprecatedBindAPIWarning<const T>
 		{
 			UE_DEPRECATED(5.6, "Please use a non-const lvalue reference for data references passed to this function. Const data references can sometimes be created by passing in temporary objects and/or triggering implicit conversion.")
-			FORCEINLINE void Trigger() 
+			inline void Trigger() 
 			{
 			}
 		};
@@ -238,7 +239,10 @@ namespace Metasound
 			template<typename DataReferenceType>
 			void Set(const DataReferenceType& InDataReference)
 			{
-				check(Vertex.DataTypeName == InDataReference.GetDataTypeName());
+				PRAGMA_DISABLE_INTERNAL_WARNINGS
+				check(Metasound::IsCastable(Vertex.DataTypeName, InDataReference.GetDataTypeName()));
+				PRAGMA_ENABLE_INTERNAL_WARNINGS
+				
 				Data.Emplace(InDataReference);
 				CheckAccessTypeCompatibility(Vertex, *Data);
 			}
@@ -337,6 +341,12 @@ namespace Metasound
 			}
 
 			template<typename DataType>
+			void BindReadFromAny(FAnyDataReference& InOutDataReference)
+			{
+				Set(InOutDataReference.GetAs<TDataReadReference<DataType>>());
+			}
+
+			template<typename DataType>
 			void BindWrite(TDataWriteReference<DataType>& InOutDataReference)
 			{
 				Set(InOutDataReference);
@@ -371,7 +381,9 @@ namespace Metasound
 			template<typename DataReferenceType>
 			void Set(const DataReferenceType& InDataReference)
 			{
-				check(Vertex.DataTypeName == InDataReference.GetDataTypeName());
+				PRAGMA_DISABLE_INTERNAL_WARNINGS
+				check(Metasound::IsCastable( Vertex.DataTypeName, InDataReference.GetDataTypeName()));
+				PRAGMA_ENABLE_INTERNAL_WARNINGS				
 				Data.Emplace(InDataReference);
 				CheckAccessTypeCompatibility(Vertex, *Data);
 			}
@@ -1093,7 +1105,25 @@ namespace Metasound
 		{
 			using namespace VertexDataPrivate;
 			auto BindData = [&](FOutputBinding& Binding) { Binding.BindRead(InOutDataReference); };
+
 			Apply(InVertexName, TCreateOutputBinding(InVertexName, InOutDataReference), BindData);
+		}
+
+		/** Bind a read vertex from a any reference. */
+		template<typename DataType>
+		void BindReadVertex(const FVertexName& InVertexName, FAnyDataReference& InOutDataReference)
+		{
+			using namespace VertexDataPrivate;
+			check(InOutDataReference.GetDataTypeName() == GetMetasoundDataTypeName<DataType>());
+
+			auto BindData = [&](FOutputBinding& Binding) { Binding.BindReadFromAny<DataType>(InOutDataReference); };
+			auto CreateBinding = [&]()
+			{
+				FOutputDataVertex Vertex(InVertexName, GetMetasoundDataTypeName<DataType>(), FDataVertexMetadata{}, EVertexAccessType::Reference);
+				return FOutputBinding(Vertex);
+			};
+
+			Apply(InVertexName, CreateBinding, BindData);
 		}
 
 		/** Bind a write vertex from a write reference.*/

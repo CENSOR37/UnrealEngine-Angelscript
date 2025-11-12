@@ -19,6 +19,8 @@
 #include "Framework/Commands/Commands.h"
 #include "Editor.h"
 #include "ViewportClient.h"
+#include "Misc/TransactionObjectEvent.h"
+#include "Settings/EditorViewportSettings.h"
 
 struct FAssetData;
 class FCachedJoystickState;
@@ -39,6 +41,11 @@ class UActorFactory;
 class UTypedElementViewportInteraction;
 enum class EViewStatusForScreenPercentage;
 struct FGizmoState;
+struct FViewportClientNavigationHelper;
+namespace UE::RenderViewportFeedback
+{
+	class FReceiver;
+}
 
 /** Delegate called by FEditorViewportClient to check its visibility */
 DECLARE_DELEGATE_RetVal( bool, FViewportStateGetter );
@@ -56,19 +63,21 @@ namespace EDragTool
 	};
 }
 
+UE_DECLARE_TCOMMANDS(class FViewportNavigationCommands, UNREALED_API)
+
 /**
 * Unreal level editor actions
 */
-class UNREALED_API FViewportNavigationCommands : public TCommands<FViewportNavigationCommands>
+class FViewportNavigationCommands : public TCommands<FViewportNavigationCommands>
 {
 
 public:
-	FViewportNavigationCommands();
+	UNREALED_API FViewportNavigationCommands();
 
 	/**
 	* Initialize commands
 	*/
-	virtual void RegisterCommands() override;
+	UNREALED_API virtual void RegisterCommands() override;
 
 
 	TSharedPtr< FUICommandInfo > Forward;
@@ -161,7 +170,7 @@ private:
 struct FViewportCursorLocation
 {
 public:
-	UNREALED_API FViewportCursorLocation( const FSceneView* View, FEditorViewportClient* InViewportClient, int32 X, int32 Y );
+	UNREALED_API FViewportCursorLocation( const FSceneView* View, FEditorViewportClient* InViewportClient, int32 X, int32 Y, const bool bInClampToBounds = true );
 	UNREALED_API virtual ~FViewportCursorLocation();
 
 	const FVector&		GetOrigin()			const	{ return Origin; }
@@ -566,6 +575,9 @@ public:
 
 	/** @return The number of units per pixel displayed in this viewport */
 	UNREALED_API float GetOrthoUnitsPerPixel(const FViewport* Viewport) const;
+	
+	/** @return The forward vector of the camera view */
+	UNREALED_API FVector GetForwardVector() const;
 
 	/** Get a prettified string representation of the specified unreal units */
 	static UNREALED_API FString UnrealUnitsToSiUnits(float UnrealUnits);
@@ -607,6 +619,7 @@ public:
 	UNREALED_API virtual void MouseMove(FViewport* Viewport,int32 x, int32 y) override;
 	UNREALED_API virtual void MouseLeave( FViewport* Viewport ) override;
 	UNREALED_API virtual EMouseCursor::Type GetCursor(FViewport* Viewport,int32 X,int32 Y) override;
+	UNREALED_API virtual TOptional<TSharedRef<SWidget>> MapCursor(FViewport* Viewport, const FCursorReply& CursorReply) override;
 	UNREALED_API virtual void CapturedMouseMove( FViewport* InViewport, int32 InMouseX, int32 InMouseY ) override;
 	UNREALED_API virtual void ProcessAccumulatedPointerInput(FViewport* InViewport) override;
 	UNREALED_API virtual bool IsOrtho() const override;
@@ -617,8 +630,8 @@ public:
 	UNREALED_API virtual void SetEnabledStats(const TArray<FString>& InEnabledStats) override;
 	UNREALED_API virtual bool IsStatEnabled(const FString& InName) const override;
 
-	UNREALED_API virtual bool BeginTransform(const FGizmoState& InState) { return false; }
-	UNREALED_API virtual bool EndTransform(const FGizmoState& InState) { return false; }
+	virtual bool BeginTransform(const FGizmoState& InState) { return false; }
+	virtual bool EndTransform(const FGizmoState& InState) { return false; }
 	
 protected:
 
@@ -642,7 +655,13 @@ public:
 	 * @param HitY			The Y location of the mouse
 	 */
 	UNREALED_API virtual void ProcessClick(FSceneView& View, HHitProxy* HitProxy, FKey Key, EInputEvent Event, uint32 HitX, uint32 HitY);
-	
+
+	/**
+	 * Override to specify what should happen when a context menu is requested
+	 * @param HitProxyElement the clicked element
+	 */
+	UNREALED_API virtual void SummonContextMenu(const FTypedElementHandle& HitProxyElement = FTypedElementHandle()) {}
+
 	/**
 	 * Called when mouse movement tracking begins
 	 *
@@ -919,7 +938,7 @@ public:
 		;
 
 	UE_DEPRECATED(5.4, "Use the overload that takes FDropObjectOptions instead.")
-	UNREALED_API virtual bool DropObjectsAtCoordinates(int32 MouseX, int32 MouseY, const TArray<UObject*>& DroppedObjects, TArray<AActor*>& OutNewActors,
+	virtual bool DropObjectsAtCoordinates(int32 MouseX, int32 MouseY, const TArray<UObject*>& DroppedObjects, TArray<AActor*>& OutNewActors,
 		bool bOnlyDropOnTarget = false, bool bCreateDropPreview = false, bool bSelectActors = true,
 		UActorFactory* FactoryToUse = nullptr) { return false; }
 
@@ -970,6 +989,20 @@ public:
 	 * @param	InViewModeIndex				View mode to set for the current viewport type
 	 */
 	UNREALED_API virtual void SetViewMode(EViewModeIndex InViewModeIndex);
+	
+	/**
+	 * Sets the viewport type to Geometry Inspection Zebra mode, horizontal or vertical type
+	 * 
+	 * @param	bHorizontalZebraMode		Controls if this is horizontal or vertical stripe type
+	 */
+	UNREALED_API virtual void SetZebraViewMode(bool bHorizontalZebraMode);
+	
+	/**
+	 * Sets Geometry Inspection Zebra mode stripe count
+	 * 
+	 * @param	InStripeCount				Number of stripes Zebra mode should have
+	 */
+	UNREALED_API virtual void SetZebraViewModeStripeCount(uint8 InStripeCount);
 
 	/**
 	 * Sets how the viewport is displayed (lit, wireframe, etc)
@@ -1008,6 +1041,12 @@ public:
 	{
 		return GetViewMode() == InViewModeIndex;
 	}
+
+	/** @return True if ViewMode is Geometry Inspection Zebra in specified orientation */
+	UNREALED_API bool IsZebraViewModeEnabled(bool bHorizontal) const;
+
+	/** @return Configured number of stripes in Geometry Inspection Zebra view mode */
+	UNREALED_API static uint8 GetZebraViewModeStripeCount();
 
 	/** @return True if InViewModeIndex is the current view mode param */
 	UNREALED_API bool IsViewModeParam(int32 InViewModeParam) const;
@@ -1073,6 +1112,16 @@ public:
 	 * @param bInstant			Whether or not to focus the viewport instantly or over time
 	 */
 	UNREALED_API void FocusViewportOnBox( const FBox& BoundingBox, bool bInstant = false );
+
+	/**
+	 * Gets whether focusing on a box should clip to selection.
+	 */
+	bool GetClipToSelectionOnFocus() const { return bClipToSelectionOnFocus; }
+
+	/**
+	 * Sets whether focusing on a box should clip to selection.
+	 */
+	void SetClipToSelectionOnFocus(bool bInClipToSelection);
 
 	/**
 	 * Translates the viewport so that the given LookAt point is at the center of viewport, while maintaining current Location/LookAt distance
@@ -1186,21 +1235,32 @@ public:
 
 	/** Get the camera speed for this viewport */
 	UNREALED_API float GetCameraSpeed() const;
-
+	
+	/** Gets the settings that control camera speed for this viewport */
+	UNREALED_API virtual const FEditorViewportCameraSpeedSettings& GetCameraSpeedSettings() const;
+	
+	/** Sets the camera speed settings for this viewport */
+	UNREALED_API virtual void SetCameraSpeedSettings(const FEditorViewportCameraSpeedSettings& InCameraSpeedSettings);
+	
 	/** Get the camera speed for this viewport based on the specified speed setting */
+	UE_DEPRECATED(5.7, "Integer-based camera speed settings are deprecated.")
 	UNREALED_API float GetCameraSpeed(int32 SpeedSetting) const;
 
 	/** Set the speed setting for the camera in this viewport */
-	UNREALED_API virtual void SetCameraSpeedSetting(int32 SpeedSetting);
+	UE_DEPRECATED(5.7, "Integer-based camera speed settings are deprecated.")
+	UNREALED_API virtual void SetCameraSpeedSetting(int32 SpeedSetting) final;
 
 	/** Get the camera speed setting for this viewport */
-	UNREALED_API virtual int32 GetCameraSpeedSetting() const;
+	UE_DEPRECATED(5.7, "Integer-based camera speed settings are deprecated.")
+	UNREALED_API virtual int32 GetCameraSpeedSetting() const final;
 
 	/** Get the camera speed scalar for this viewport */
-	UNREALED_API virtual float GetCameraSpeedScalar() const;
+	UE_DEPRECATED(5.7, "Please use GetCameraSpeed() directly")
+	UNREALED_API virtual float GetCameraSpeedScalar() const final;
 
+	UE_DEPRECATED(5.7, "Please use SetCameraSpeedSettings()")
 	/** Set the camera speed scalar for this viewport */
-	UNREALED_API virtual void SetCameraSpeedScalar(float SpeedScalar);
+	UNREALED_API virtual void SetCameraSpeedScalar(float SpeedScalar) final;
 
 	/** Editor mode tool manager being used for this viewport client */
 	FEditorModeTools* GetModeTools() const
@@ -1228,10 +1288,15 @@ protected:
 	/** true if this window is allowed to be possessed by cinematic tools for previewing sequences in real-time */
 	bool bAllowCinematicControl;
 
+	/** The default camera speed settings for the viewport */
+	FEditorViewportCameraSpeedSettings CameraSpeedSettings;
+
 	/** Camera speed setting */
+	UE_DEPRECATED(5.7, "Use the new GetCameraSpeed() and SetCameraSpeed() functions.")
 	int32 CameraSpeedSetting;
 
 	/** Camera speed scalar */
+	UE_DEPRECATED(5.7, "Use the new GetCameraSpeed() and SetCameraSpeed() functions.")
 	float CameraSpeedScalar;
 
 public:
@@ -1296,6 +1361,24 @@ public:
 	/** Override the far clipping plane. Set to a negative value to disable the override. */
 	UNREALED_API void OverrideFarClipPlane(const float InFarPlane);
 
+	/** Accessor for whether orthographic control should be enabled. */
+	bool SupportsManualOrthographicDepthControl() const; 
+
+	/** Get the orthographic near plane override for this viewport. */
+	UNREALED_API TOptional<double> GetOrthographicNearPlaneOverride() const;
+	
+	/** Set the orthographic near plane override for this viewport. */
+	UNREALED_API void SetOrthographicNearPlaneOverride(const TOptional<double>& InValue);
+	
+	/** Get the orthographic far plane override for this viewport. */
+	UNREALED_API TOptional<double> GetOrthographicFarPlaneOverride() const;
+	
+	/** Set the orthographic far plane override for this viewport. */
+	UNREALED_API void SetOrthographicFarPlaneOverride(const TOptional<double>& InValue);
+	
+	/** Gets the bounds of the world being represented. */
+	UNREALED_API FBox GetWorldBounds() const;
+
 	/** When collision draw mode changes, this function allows hidden objects to be drawn, so hidden colliding objects can be seen */
 	UNREALED_API void UpdateHiddenCollisionDrawing();
 	/** Returns the scene depth at the given viewport X,Y */
@@ -1309,7 +1392,7 @@ public:
 
 	/** Show or hide the widget. */
 	UNREALED_API void ShowWidget(const bool bShow);
-	UNREALED_API bool GetShowWidget() const { return bShowWidget; }
+	bool GetShowWidget() const { return bShowWidget; }
 
 	/**
 	 * Returns whether or not the flight camera is active
@@ -1580,6 +1663,11 @@ public:
 	inline bool GetIsCurrentLevelEditingFocus() const								{ return bIsCurrentLevelEditingFocus; }
 	inline void SetIsCurrentLevelEditingFocus(bool bInIsCurrentLevelEditingFocus)	{ bIsCurrentLevelEditingFocus = bInIsCurrentLevelEditingFocus; }
 
+	FViewportClientNavigationHelper* GetViewportNavigationHelper() const
+	{
+		return ViewportNavigationHelper;
+	}
+
 protected:
 	/** Invalidates the viewport widget (if valid) to register its active timer */
 	UNREALED_API void InvalidateViewportWidget();
@@ -1802,6 +1890,7 @@ private:
 	UNREALED_API virtual float GetMinimumOrthoZoom() const;
 
 public:
+	UE_DEPRECATED(5.7, "Camera speed range is now controlled with FEditorViewportClient::SetCameraSpeedRange()")
 	static UNREALED_API const uint32 MaxCameraSpeeds;
 
 	/** Delegate used to get whether or not this client is in an immersive viewport */
@@ -1909,6 +1998,8 @@ public:
 	/** Whether view modifiers should be called and applied. */
 	bool bShouldApplyViewModifiers;
 
+	TSharedPtr<UE::RenderViewportFeedback::FReceiver, ESPMode::ThreadSafe> RenderViewportFeedback = nullptr;
+
 protected:
 	/** Editor mode tools provided to this instance. */
 	TSharedPtr<FEditorModeTools> ModeTools;
@@ -1935,10 +2026,17 @@ protected:
 	/** Current cached impulse state */
 	FCameraControllerUserImpulseData* CameraUserImpulseData;
 
+	/**
+	 * Can be used to add location, rotation, and FOV deltas to the viewport camera.
+	 * Should be used by ITF-based Viewport Interactions to control the camera.
+	 */
+	FViewportClientNavigationHelper* ViewportNavigationHelper;
+
 	/** When we have LOD locking, it's slow to force redraw of other viewports, so we delay invalidates to reduce the number of redraws */
 	double TimeForForceRedraw;
 
 	/** Extra camera speed scale for flight camera */
+	UE_DEPRECATED(5.7, "Please use GetCameraSpeed() and SetCameraSpeed() instead.")
 	float FlightCameraSpeedScale;
 
 	bool bUseControllingActorViewInfo;
@@ -2103,6 +2201,9 @@ public:
 
 private:
 
+	void OnObjectTransacted(UObject* Object, const FTransactionObjectEvent& Event);
+	void OnPostLoadMap(uint32 MapChangeFlags);
+
 	TSharedPtr<ICustomTemporalUpscalerData> CustomTemporalUpscalerData;
 
 private:
@@ -2142,7 +2243,19 @@ private:
 
 	/** If > 0, overrides the view's far clipping plane with a plane at the specified distance. */
 	float FarPlane;
-
+	
+	/** The location of the near clipping plane in orthographic view. */
+	TOptional<double> OrthographicNearPlane;
+	
+	/** The location of the far clipping plane in orthographic view. */
+	TOptional<double> OrthographicFarPlane;
+	
+	/** Whether focusing on a box should clip the near plane to that selection. */
+	bool bClipToSelectionOnFocus = false;
+	
+	/** The cached bounds of the world. */
+	FBox CachedWorldBounds;
+	
 	/** If true, we are in Game View mode*/
 	bool bInGameViewMode;
 

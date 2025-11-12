@@ -18,6 +18,10 @@
 #endif
 #endif
 
+#ifndef FRAME_TRACE_ENABLED
+#define FRAME_TRACE_ENABLED MISCTRACE_ENABLED
+#endif
+
 UE_TRACE_CHANNEL_EXTERN(BookmarkChannel, CORE_API)
 
 enum ETraceFrameType
@@ -46,8 +50,6 @@ struct FTraceUtils
 		Encode7bit((Value << 1) ^ (Value >> 63), BufferPtr);
 	}
 };
-
-#if MISCTRACE_ENABLED
 
 class FName;
 
@@ -109,6 +111,8 @@ private:
 	CORE_API static void OutputBookmarkInternalCycles(uint64 Cycles, const void* BookmarkPoint, uint32 CallstackId, uint16 EncodedFormatArgsSize, uint8* EncodedFormatArgs);
 };
 
+#if MISCTRACE_ENABLED
+
 #define TRACE_BOOKMARK(Format, ...) \
 if (UE_TRACE_CHANNELEXPR_IS_ENABLED(BookmarkChannel)) \
 { \
@@ -154,7 +158,8 @@ if (UE_TRACE_CHANNELEXPR_IS_ENABLED(BookmarkChannel)) \
 FMiscTrace::OutputBeginRegion(RegionName __VA_OPT__(,) __VA_ARGS__);
 
 /**
- * Start a Timing Region, identified by an Id
+ * Start a Timing Region with a name and optionally a category. Returns an Id that may be used with TRACE_END_REGION_WITH_ID to end tracking.
+ * Both the name and the category should be null-terminated TCHAR* strings, and may be dynamic strings or string constants.
  * Example Usage:
  * @code
  * uint64 OpenRegionId = TRACE_BEGIN_REGION_WITH_ID(TEXT("MyRegion"), TEXT("MyCategory"))
@@ -171,12 +176,6 @@ FMiscTrace::OutputBeginRegionWithId(RegionName __VA_OPT__(,) __VA_ARGS__);
 
 #define TRACE_END_REGION_WITH_ID(RegionId) \
 	FMiscTrace::OutputEndRegionWithId(RegionId);
-
-#define TRACE_BEGIN_FRAME(FrameType) \
-	FMiscTrace::OutputBeginFrame(FrameType);
-
-#define TRACE_END_FRAME(FrameType) \
-	FMiscTrace::OutputEndFrame(FrameType);
 
 #define TRACE_SCREENSHOT(Name, Cycle, Width, Height, Data) \
 	FMiscTrace::OutputScreenshot(Name, Cycle, Width, Height, Data);
@@ -198,11 +197,24 @@ FMiscTrace::OutputBeginRegionWithId(RegionName __VA_OPT__(,) __VA_ARGS__);
 #define TRACE_BEGIN_REGION_WITH_ID(...) 0;
 #define TRACE_END_REGION(...)
 #define TRACE_END_REGION_WITH_ID(...)
-#define TRACE_BEGIN_FRAME(...)
-#define TRACE_END_FRAME(...)
 #define TRACE_SCREENSHOT(...)
 #define SHOULD_TRACE_SCREENSHOT(...) false
 #define SHOULD_TRACE_BOOKMARK(...) false
 #define SHOULD_TRACE_REGION(...) false
 
-#endif
+#endif // MISCTRACE_ENABLED
+
+#if FRAME_TRACE_ENABLED 
+
+#define TRACE_BEGIN_FRAME(FrameType) \
+FMiscTrace::OutputBeginFrame(FrameType);
+
+#define TRACE_END_FRAME(FrameType) \
+FMiscTrace::OutputEndFrame(FrameType);
+
+#else
+
+#define TRACE_BEGIN_FRAME(...)
+#define TRACE_END_FRAME(...)
+
+#endif // FRAME_TRACE_ENABLED

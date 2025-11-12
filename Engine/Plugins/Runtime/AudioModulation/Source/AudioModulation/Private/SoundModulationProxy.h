@@ -234,10 +234,34 @@ namespace AudioModulation
 	class TModulatorBase
 	{
 	private:
+#if !UE_BUILD_SHIPPING
+		FString ResolveName(const FString& InNamePath)
+		{
+			const FSoftObjectPath SoftObjectPath = FSoftObjectPath(InNamePath);
+
+			if (SoftObjectPath.IsAsset())
+			{
+				return SoftObjectPath.GetAssetName();
+			}
+			else if (SoftObjectPath.IsSubobject())
+			{
+				FString Left;
+				FString Right;
+				if (SoftObjectPath.GetSubPathString().Split(".", &Left, &Right, ESearchCase::IgnoreCase, ESearchDir::FromEnd))
+				{
+					return Right;
+				}
+			}
+
+			return InNamePath;
+		}
+#endif // !UE_BUILD_SHIPPING
+
 		IdType Id;
 
 #if !UE_BUILD_SHIPPING
 		FName Name;
+		FName Path;
 #endif // !UE_BUILD_SHIPPING
 
 	public:
@@ -246,21 +270,23 @@ namespace AudioModulation
 		{
 		}
 
-		TModulatorBase(const FName InName, const uint32 InId)
+		TModulatorBase(const FName InPath, const uint32 InId)
 			: Id(static_cast<IdType>(InId))
 #if !UE_BUILD_SHIPPING
-			, Name(InName)
+			, Name(ResolveName(InPath.ToString()))
+			, Path(InPath)
 #endif // !UE_BUILD_SHIPPING
 		{
 		}
-		
-		TModulatorBase(const FString& InName, const uint32 InId)
-        			: Id(static_cast<IdType>(InId))
-        #if !UE_BUILD_SHIPPING
-        			, Name(InName)
-        #endif // !UE_BUILD_SHIPPING
-        {
-        }
+
+		TModulatorBase(const FString& InPath, const uint32 InId)
+			: Id(static_cast<IdType>(InId))
+#if !UE_BUILD_SHIPPING
+			, Name(ResolveName(InPath))
+			, Path(InPath)
+#endif // !UE_BUILD_SHIPPING
+		{
+		}
 
 		virtual ~TModulatorBase() = default;
 
@@ -279,6 +305,17 @@ namespace AudioModulation
 
 			return Name;
 		}
+
+		// FOR DEBUG USE ONLY (Not available in shipped builds):
+		// Provides path of object that generated proxy.
+		const FName& GetPath() const
+		{
+#if UE_BUILD_SHIPPING
+			static FName Path;
+#endif // UE_BUILD_SHIPPING
+
+			return Path;
+		}
 	};
 
 	template<typename IdType, typename ProxyType, typename ProxySettings>
@@ -296,22 +333,22 @@ namespace AudioModulation
 		{
 		}
 
-		TModulatorProxyRefType(const FName& InName, const uint32 InId, FAudioModulationSystem& OutModSystem)
-			: TModulatorBase<IdType>(InName, InId)
+		TModulatorProxyRefType(const FName& InPath, const uint32 InId, FAudioModulationSystem& OutModSystem)
+			: TModulatorBase<IdType>(InPath, InId)
 			, RefCount(0)
 			, ModSystem(&OutModSystem)
 		{
 		}
 
 		TModulatorProxyRefType(const TModulatorProxyRefType& InProxyRef)
-			: TModulatorBase<IdType>(InProxyRef.GetName(), InProxyRef.GetId())
+			: TModulatorBase<IdType>(InProxyRef.GetPath(), InProxyRef.GetId())
 			, RefCount(InProxyRef.RefCount)
 			, ModSystem(InProxyRef.ModSystem)
 		{
 		}
 
 		TModulatorProxyRefType(TModulatorProxyRefType&& InProxyRef)
-			: TModulatorBase<IdType>(InProxyRef.GetName(), InProxyRef.GetId())
+			: TModulatorBase<IdType>(InProxyRef.GetPath(), InProxyRef.GetId())
 			, RefCount(InProxyRef.RefCount)
 			, ModSystem(InProxyRef.ModSystem)
 		{

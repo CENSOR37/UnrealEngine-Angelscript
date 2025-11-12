@@ -4,10 +4,16 @@
 
 #include "Algo/BinarySearch.h"
 #include "Layout/Children.h"
+#include "Stats/Stats.h"
 #include "Types/ReflectionMetadata.h"
 #include "Widgets/SWidget.h"
 
 #include <limits>
+
+DECLARE_CYCLE_STAT(TEXT("UpdateVisibilityAttributes"), STAT_Slate_UpdateVisibilityAttributes, STATGROUP_Slate);
+DECLARE_CYCLE_STAT(TEXT("UpdateExceptVisibilityAttributes"), STAT_Slate_UpdateExceptVisibilityAttributes, STATGROUP_Slate);
+DECLARE_CYCLE_STAT(TEXT("UpdateChildrenOnlyVisibilityAttributes"), STAT_Slate_UpdateChildrenOnlyVisibilityAttributes, STATGROUP_Slate);
+DECLARE_CYCLE_STAT(TEXT("UpdateAllAttributes"), STAT_Slate_UpdateAllAttributes, STATGROUP_Slate);
 
 namespace UE
 {
@@ -76,9 +82,9 @@ FSlateAttributeMetaData* FSlateAttributeMetaData::FindMetaData(const SWidget& Ow
 {
 	if (OwningWidget.HasRegisteredSlateAttribute())
 	{
-		check(OwningWidget.MetaData.Num() > 0);
+		checkSlow(OwningWidget.MetaData.Num() > 0);
 		const TSharedRef<ISlateMetaData>& SlateMetaData = OwningWidget.MetaData[0];
-		check(SlateMetaData->IsOfType<FSlateAttributeMetaData>());
+		checkSlow(SlateMetaData->IsOfType<FSlateAttributeMetaData>());
 		return &(static_cast<FSlateAttributeMetaData&>(SlateMetaData.Get()));
 	}
 #if WITH_SLATE_DEBUGGING
@@ -419,6 +425,8 @@ void FSlateAttributeMetaData::InvalidateWidget(ISlateAttributeContainer& OwningC
 
 void FSlateAttributeMetaData::UpdateAllAttributes(SWidget& OwningWidget, EInvalidationPermission InvalidationStyle)
 {
+	SCOPE_CYCLE_COUNTER(STAT_Slate_UpdateAllAttributes);
+
 	if (FSlateAttributeMetaData* AttributeMetaData = FSlateAttributeMetaData::FindMetaData(OwningWidget))
 	{
 		AttributeMetaData->UpdateAttributesImpl(OwningWidget, InvalidationStyle, 0, AttributeMetaData->Attributes.Num());
@@ -428,6 +436,8 @@ void FSlateAttributeMetaData::UpdateAllAttributes(SWidget& OwningWidget, EInvali
 
 void FSlateAttributeMetaData::UpdateOnlyVisibilityAttributes(SWidget& OwningWidget, EInvalidationPermission InvalidationStyle)
 {
+	SCOPE_CYCLE_COUNTER(STAT_Slate_UpdateVisibilityAttributes);
+
 	if (FSlateAttributeMetaData* AttributeMetaData = FSlateAttributeMetaData::FindMetaData(OwningWidget))
 	{
 		if (AttributeMetaData->AffectVisibilityCounter > 0)
@@ -442,6 +452,8 @@ void FSlateAttributeMetaData::UpdateOnlyVisibilityAttributes(SWidget& OwningWidg
 
 void FSlateAttributeMetaData::UpdateExceptVisibilityAttributes(SWidget& OwningWidget, EInvalidationPermission InvalidationStyle)
 {
+	SCOPE_CYCLE_COUNTER(STAT_Slate_UpdateExceptVisibilityAttributes);
+
 	if (FSlateAttributeMetaData* AttributeMetaData = FSlateAttributeMetaData::FindMetaData(OwningWidget))
 	{
 		if (AttributeMetaData->AffectVisibilityCounter < AttributeMetaData->Attributes.Num())
@@ -456,6 +468,8 @@ void FSlateAttributeMetaData::UpdateExceptVisibilityAttributes(SWidget& OwningWi
 
 void FSlateAttributeMetaData::UpdateChildrenOnlyVisibilityAttributes(SWidget& OwningWidget, EInvalidationPermission InvalidationStyle, bool bRecursive)
 {
+	SCOPE_CYCLE_COUNTER(STAT_Slate_UpdateChildrenOnlyVisibilityAttributes);
+
 	OwningWidget.GetChildren()->ForEachWidget([InvalidationStyle, bRecursive](SWidget& Child)
 		{
 			UpdateOnlyVisibilityAttributes(Child, InvalidationStyle);
@@ -534,7 +548,7 @@ void FSlateAttributeMetaData::UpdateAttribute(SWidget& OwningWidget, FSlateAttri
 		if (FoundIndex != INDEX_NONE)
 		{
 			FGetterItem& GetterItem = AttributeMetaData->Attributes[FoundIndex];
-			check(GetterItem.Getter.Get());
+			checkSlow(GetterItem.Getter.Get());
 			ISlateAttributeGetter::FUpdateAttributeResult Result = GetterItem.Getter->UpdateAttribute(OwningWidget);
 			if (Result.bInvalidationRequested && OwningWidget.IsConstructed())
 			{

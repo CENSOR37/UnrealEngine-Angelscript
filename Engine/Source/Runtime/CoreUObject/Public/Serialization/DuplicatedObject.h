@@ -11,24 +11,29 @@
  */
 struct FDuplicatedObject
 {
+	/** The state of this object */
+	bool bIsDefault;
+
 	/** The duplicated object */
 	TWeakObjectPtr<UObject> DuplicatedObject;
 
 	FDuplicatedObject()
+		: bIsDefault(true)
 	{
 	}
 
 	FDuplicatedObject( UObject* InDuplicatedObject )
-		: DuplicatedObject( InDuplicatedObject )
+		: bIsDefault( !InDuplicatedObject )
+		, DuplicatedObject( InDuplicatedObject != INVALID_OBJECT ? InDuplicatedObject : nullptr )
 	{
 	}
 
 	/**
 	 * @return true if this is the default annotation and holds no information about a duplicated object
 	 */
-	FORCEINLINE bool IsDefault()
+	UE_FORCEINLINE_HINT bool IsDefault()
 	{
-		return DuplicatedObject.IsExplicitlyNull();
+		return bIsDefault;
 	}
 };
 

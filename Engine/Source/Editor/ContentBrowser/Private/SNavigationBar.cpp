@@ -30,7 +30,8 @@ enum class ELocationSource
 // Type for list view control
 struct FLocationItem
 {
-	FString VirtualPath;
+	FText DisplayPath;
+	FString Path;
 	ELocationSource Source;
 };
 
@@ -68,14 +69,14 @@ public:
 		return FReply::Unhandled();
 	}
 	
-	void SetItems(TArray<FString> InItems, ELocationSource InSource)
+	void SetItems(TArray<FNavigationBarComboOption> InItems, ELocationSource InSource)
 	{
 		RequestListRefresh();
 		ClearSelection();
 		Items.Reset(InItems.Num());
-		for (FString& Item : InItems)
+		for (FNavigationBarComboOption& Item : InItems)
 		{
-			Items.Emplace(MakeShared<FLocationItem>(FLocationItem{MoveTemp(Item), InSource}));
+			Items.Emplace(MakeShared<FLocationItem>(FLocationItem{ MoveTemp(Item.DisplayPath), MoveTemp(Item.Path), InSource }));
 		}
 	}
 	
@@ -103,12 +104,18 @@ protected:
 	TArray<TSharedPtr<FLocationItem>> Items;
 };
 
+FNavigationBarComboOption::FNavigationBarComboOption(const FText& InDisplayPath, const FString& InPath)
+	: DisplayPath(InDisplayPath)
+	, Path(InPath)
+{
+}
+
 void SNavigationBar::Construct(const FArguments& InArgs)
 {
 	OnGetComboOptions = InArgs._GetComboOptions;
 	OnCompletePrefix = InArgs._OnCompletePrefix;
 	OnNavigateToPath = InArgs._OnNavigateToPath;
-	OnCanEditPathAsText = InArgs._OnCanEditPathAsText;
+	OnGetEditPathAsText = InArgs._OnGetEditPathAsText;
 	OnPathClicked = InArgs._OnPathClicked;
 	OnGetPathMenuContent = InArgs._GetPathMenuContent;
 
@@ -297,7 +304,7 @@ FReply SNavigationBar::OnButtonClicked()
 void SNavigationBar::GenerateHistoryOptions()
 {
 	PopupHeading = LOCTEXT("NavigationBar.HistoryHeader", "HISTORY");
-	TArray<FString> Options;
+	TArray<FNavigationBarComboOption> Options;
 	if (OnGetComboOptions.IsBound())
 	{
 		Options = OnGetComboOptions.Execute();
@@ -308,7 +315,7 @@ void SNavigationBar::GenerateHistoryOptions()
 void SNavigationBar::GenerateCompletionOptions(const FString& Prefix)
 {
 	PopupHeading = LOCTEXT("NavigationBar.SuggestionsHeader", "SUGGESTIONS"); 
-	TArray<FString> Options;
+	TArray<FNavigationBarComboOption> Options;
 	if (OnCompletePrefix.IsBound())
 	{
 		Options = OnCompletePrefix.Execute(Prefix);
@@ -328,7 +335,7 @@ FReply SNavigationBar::HandleComboKeyChar(const FGeometry& MyGeometry, const FCh
 	TArray<TSharedPtr<FLocationItem>> SelectedItems = ComboListView->GetSelectedItems();
 	if (SelectedItems.Num() != 0)
 	{
-		FString NewText = SelectedItems[0]->VirtualPath;
+		FString NewText = SelectedItems[0]->Path;
 		NewText += InCharEvent.GetCharacter();
 		EditableText->SetText(FText::FromString(NewText));
 		EditableText->SetSelectAllTextWhenFocused(false);
@@ -374,7 +381,7 @@ FReply SNavigationBar::HandleComboKeyDown(const FGeometry& MyGeometry, const FKe
 		TArray<TSharedPtr<FLocationItem>> SelectedItems = ComboListView->GetSelectedItems();
 		if (SelectedItems.Num() > 0)
 		{
-			FString NewText = SelectedItems[0]->VirtualPath + TEXT("/"); // TODO: Ideally only add slash if this prefix has children itself 
+			FString NewText = SelectedItems[0]->Path + TEXT("/"); // TODO: Ideally only add slash if this prefix has children itself 
 			EditableText->SetText(FText::FromString(NewText));
 			EditableText->SetSelectAllTextWhenFocused(false);
 			return FReply::Handled().SetUserFocus(EditableText.ToSharedRef(), EFocusCause::SetDirectly);
@@ -435,9 +442,9 @@ void SNavigationBar::StartEditingPath()
 	if (BreadcrumbBar->HasCrumbs())
 	{
 		FNavigationCrumb Crumb = BreadcrumbBar->PeekCrumb();
-		if (OnCanEditPathAsText.IsBound() && OnCanEditPathAsText.Execute(Crumb.Path))
+		if (OnGetEditPathAsText.IsBound())
 		{
-			Text = FText::FromString(Crumb.Path);
+			Text = OnGetEditPathAsText.Execute(Crumb.Path);
 		}
 	}
 	EditableText->SetSelectAllTextWhenFocused(true);
@@ -504,7 +511,7 @@ TSharedRef<ITableRow> SNavigationBar::HandleGenerateComboRow(TSharedPtr<FLocatio
 			.Padding(2.0f, 0.0f)
 			[
 				SNew(STextBlock)
-				.Text(FText::FromString(ForItem->VirtualPath))
+				.Text(ForItem->DisplayPath)
 			]
 		];
 }
@@ -524,12 +531,12 @@ void SNavigationBar::HandleComboSelectionChanged(TSharedPtr<FLocationItem> Selec
 			// Stop editing/hide popup and navigate to chosen path
 			EditTextVisibility = EVisibility::Hidden;
 			SetIsOpen(false);
-			OnNavigateToPath.ExecuteIfBound(SelectedItem->VirtualPath);
+			OnNavigateToPath.ExecuteIfBound(SelectedItem->Path);
 			break;
 		case ESelectInfo::OnNavigation:
 			// Mirror chosen item into text box without moving focus back or triggering new suggestions
 			TGuardValue<bool> BlockSuggestions{bNoSuggestionsFromTextChange, true};
-			EditableText->SetText(FText::FromString(SelectedItem->VirtualPath));
+			EditableText->SetText(FText::FromString(SelectedItem->Path));
 			break;
 	}
 }

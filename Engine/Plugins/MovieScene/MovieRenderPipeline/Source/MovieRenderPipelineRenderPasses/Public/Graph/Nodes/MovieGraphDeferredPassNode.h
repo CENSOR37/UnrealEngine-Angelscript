@@ -5,36 +5,39 @@
 #include "MoviePipelineDeferredPasses.h"
 #include "MovieGraphDeferredPassNode.generated.h"
 
+#define UE_API MOVIERENDERPIPELINERENDERPASSES_API
+
 /**
 * A render node which uses the Deferred Renderer.
 */
-UCLASS()
-class MOVIERENDERPIPELINERENDERPASSES_API UMovieGraphDeferredRenderPassNode : public UMovieGraphImagePassBaseNode 
+UCLASS(MinimalAPI)
+class UMovieGraphDeferredRenderPassNode : public UMovieGraphImagePassBaseNode 
 {
 	GENERATED_BODY()
 
 public:
-	UMovieGraphDeferredRenderPassNode();
+	UE_API UMovieGraphDeferredRenderPassNode();
 
-	virtual void GetFormatResolveArgs(FMovieGraphResolveArgs& OutMergedFormatArgs, const FMovieGraphRenderDataIdentifier& InRenderDataIdentifier) const override;
-	virtual void UpdateTelemetry(FMoviePipelineShotRenderTelemetry* InTelemetry) const override;
+	UE_API virtual void GetFormatResolveArgs(FMovieGraphResolveArgs& OutMergedFormatArgs, const FMovieGraphRenderDataIdentifier& InRenderDataIdentifier) const override;
+	UE_API virtual void UpdateTelemetry(FMoviePipelineShotRenderTelemetry* InTelemetry) const override;
+	UE_API virtual void ResolveTokenContainingProperties(TFunction<void(FString&)>& ResolveFunc, const FMovieGraphTokenResolveContext& InContext) override;
 
 #if WITH_EDITOR
-	virtual FText GetNodeTitle(const bool bGetDescriptive = false) const override;
-	virtual FSlateIcon GetIconAndTint(FLinearColor& OutColor) const override;
+	UE_API virtual FText GetNodeTitle(const bool bGetDescriptive = false) const override;
+	UE_API virtual FSlateIcon GetIconAndTint(FLinearColor& OutColor) const override;
 #endif
 
 protected:
 	// UMovieGraphRenderPassNode Interface
-	virtual FString GetRendererNameImpl() const override;
-	virtual TUniquePtr<UE::MovieGraph::Rendering::FMovieGraphImagePassBase> CreateInstance() const override;
-	virtual bool GetWriteAllSamples() const override;
-	virtual TArray<FMoviePipelinePostProcessPass> GetAdditionalPostProcessMaterials() const override;
-	virtual int32 GetNumSpatialSamples() const override;
-	virtual bool GetDisableToneCurve() const override;
-	virtual bool GetAllowOCIO() const override;
+	UE_API virtual TUniquePtr<UE::MovieGraph::Rendering::FMovieGraphImagePassBase> CreateInstance() const override;
+	UE_API virtual bool GetWriteAllSamples() const override;
+	UE_API virtual TArray<FMoviePipelinePostProcessPass> GetAdditionalPostProcessMaterials() const override;
+	UE_API virtual FString GetPPMFileNameFormatString() const override;
+	UE_API virtual int32 GetNumSpatialSamples() const override;
+	UE_API virtual bool GetDisableToneCurve() const override;
+	UE_API virtual bool GetAllowOCIO() const override;
 	virtual bool GetOverrideAntiAliasing() const override { return bOverride_AntiAliasingMethod; }
-	virtual EAntiAliasingMethod GetAntiAliasingMethod() const override;
+	UE_API virtual EAntiAliasingMethod GetAntiAliasingMethod() const override;
 	virtual bool GetEnableHighResolutionTiling() const override { return bEnableHighResolutionTiling; }
 	virtual FIntPoint GetTileCount() const override { return FIntPoint(TileCount, TileCount); }
 	virtual float GetTileOverlapPercentage() const override { return OverlapPercentage; }
@@ -43,7 +46,8 @@ protected:
 	// ~UMovieGraphRenderPassNode Interface
 
 	// UMovieGraphImagePassBaseNode Interface
-	virtual EViewModeIndex GetViewModeIndex() const override;
+	UE_API virtual EViewModeIndex GetViewModeIndex() const override;
+	UE_API virtual bool GetWriteBeautyPassToDisk() const override;
 	// ~UMovieGraphImagePassBaseNode Interface
 
 public:
@@ -65,6 +69,12 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Overrides, meta = (InlineEditConditionToggle))
 	uint8 bOverride_bWriteAllSamples : 1;
 
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Overrides, meta = (InlineEditConditionToggle))
+	uint8 bOverride_bIncludeBeautyRenderInOutput : 1;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Overrides, meta = (InlineEditConditionToggle))
+	uint8 bOverride_PPMFileNameFormat : 1;
+	
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Overrides, meta = (InlineEditConditionToggle))
 	uint8 bOverride_AdditionalPostProcessMaterials : 1;
 
@@ -134,6 +144,20 @@ public:
 	TEnumAsByte<EViewModeIndex> ViewModeIndex;
 
 	/**
+	 * Whether the main beauty pass should be written to disk.
+	 *
+	 * If just Post Process Material passes should be written to disk, turn this off. 
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Post Process Materials", meta=(EditCondition="bOverride_bIncludeBeautyRenderInOutput"))
+	bool bIncludeBeautyRenderInOutput;
+
+	/**
+	 * If specified, overrides the output node's file name format, and uses this file name format for Post Process Material passes instead.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Post Process Materials", DisplayName = "PPM File Name Format", meta=(EditCondition="bOverride_PPMFileNameFormat"))
+	FString PPMFileNameFormat;
+
+	/**
 	* An array of additional post-processing materials to run after the frame is rendered. Using this feature may add a notable amount of render time.
 	*/
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Post Process Materials", meta=(EditCondition="bOverride_AdditionalPostProcessMaterials"))
@@ -192,3 +216,5 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "High Resolution Tiling", meta = (EditCondition = "bOverride_bPageToSystemMemory"))
 	bool bPageToSystemMemory;
 };
+
+#undef UE_API

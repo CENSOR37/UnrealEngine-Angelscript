@@ -2,11 +2,11 @@
 
 #include "TedsSettingsManager.h"
 
+#include "DataStorage/Features.h"
 #include "Elements/Columns/TypedElementCompatibilityColumns.h"
 #include "Elements/Columns/TypedElementMiscColumns.h"
 #include "Elements/Columns/TypedElementSlateWidgetColumns.h"
 #include "Elements/Columns/TypedElementTypeInfoColumns.h"
-#include "Elements/Common/EditorDataStorageFeatures.h"
 #include "Elements/Framework/TypedElementQueryBuilder.h"
 #include "Elements/Interfaces/TypedElementDataStorageInterface.h"
 #include "ISettingsCategory.h"
@@ -41,7 +41,7 @@ namespace UE::Editor::Settings::Private
 			&& ColumnType != FSettingsInactiveSectionTag::StaticStruct()
 			&& ColumnType != FSettingsContainerReferenceColumn::StaticStruct()
 			&& ColumnType != FSettingsCategoryReferenceColumn::StaticStruct()
-			&& ColumnType != FNameColumn::StaticStruct()
+			&& ColumnType != FSettingsNameColumn::StaticStruct()
 			&& ColumnType != FDisplayNameColumn::StaticStruct()
 			&& ColumnType != FDescriptionColumn::StaticStruct()
 			&& ColumnType != FTypedElementUObjectColumn::StaticStruct()
@@ -110,6 +110,28 @@ void FTedsSettingsManager::Shutdown()
 	}
 }
 
+UE::Editor::DataStorage::RowHandle FTedsSettingsManager::FindSettingsSection(const FName& ContainerName, const FName& CategoryName, const FName& SectionName)
+{
+	using namespace UE::Editor::DataStorage;
+	using namespace UE::Editor::Settings::Private;
+
+	if (bIsInitialized)
+	{
+		if (ICoreProvider* DataStorage = GetMutableDataStorageFeature<ICoreProvider>(StorageFeatureName))
+		{
+			// Ensure that the SettingsInactiveSectionTable is registered since it is possible for OnDataStorageInterfacesSet to be called
+			// for a delegate bound in another module before it has been called for our bound delegate.
+			RegisterTables(*DataStorage);
+
+			FMapKey SectionIndexKey = GenerateIndexKey(ContainerName, CategoryName, SectionName);
+
+			return DataStorage->LookupMappedRow(Settings::MappingDomain, SectionIndexKey);
+		}
+	}
+
+	return InvalidRowHandle;
+}
+
 UE::Editor::DataStorage::RowHandle FTedsSettingsManager::FindOrAddSettingsSection(const FName& ContainerName, const FName& CategoryName, const FName& SectionName)
 {
 	using namespace UE::Editor::DataStorage;
@@ -125,18 +147,18 @@ UE::Editor::DataStorage::RowHandle FTedsSettingsManager::FindOrAddSettingsSectio
 
 			FMapKey SectionIndexKey = GenerateIndexKey(ContainerName, CategoryName, SectionName);
 
-			RowHandle SectionRow = DataStorage->LookupMappedRow(SectionIndexKey);
+			RowHandle SectionRow = DataStorage->LookupMappedRow(Settings::MappingDomain, SectionIndexKey);
 
 			if (SectionRow == InvalidRowHandle)
 			{
 				SectionRow = DataStorage->AddRow(SettingsInactiveSectionTable);
 
 				DataStorage->AddColumn<FSettingsInactiveSectionTag>(SectionRow);
-				DataStorage->AddColumn<FNameColumn>(SectionRow, { .Name = SectionName });
+				DataStorage->AddColumn<FSettingsNameColumn>(SectionRow, { .Name = SectionName });
 				DataStorage->AddColumn<FSettingsContainerReferenceColumn>(SectionRow, { .ContainerName = ContainerName, .ContainerRow = InvalidRowHandle });
 				DataStorage->AddColumn<FSettingsCategoryReferenceColumn>(SectionRow, { .CategoryName = CategoryName, .CategoryRow = InvalidRowHandle });
 
-				DataStorage->MapRow(MoveTemp(SectionIndexKey), SectionRow);
+				DataStorage->MapRow(Settings::MappingDomain, MoveTemp(SectionIndexKey), SectionRow);
 			}
 
 			return SectionRow;
@@ -158,7 +180,7 @@ bool FTedsSettingsManager::GetSettingsSectionFromRow(UE::Editor::DataStorage::Ro
 			{
 				const FSettingsContainerReferenceColumn* ContainerReferenceColumn = DataStorage->GetColumn<FSettingsContainerReferenceColumn>(Row);
 				const FSettingsCategoryReferenceColumn* CategoryReferenceColumn = DataStorage->GetColumn<FSettingsCategoryReferenceColumn>(Row);
-				const FNameColumn* NameColumn = DataStorage->GetColumn<FNameColumn>(Row);
+				const FSettingsNameColumn* NameColumn = DataStorage->GetColumn<FSettingsNameColumn>(Row);
 
 				if (ContainerReferenceColumn && CategoryReferenceColumn && NameColumn)
 				{
@@ -181,21 +203,21 @@ void FTedsSettingsManager::RegisterTables(UE::Editor::DataStorage::ICoreProvider
 	if (SettingsContainerTable == InvalidTableHandle)
 	{
 		SettingsContainerTable = DataStorage.RegisterTable(
-			TTypedElementColumnTypeList<FNameColumn, FDisplayNameColumn, FDescriptionColumn, FSettingsContainerTag>(),
+			TTypedElementColumnTypeList<FSettingsNameColumn, FDisplayNameColumn, FDescriptionColumn, FSettingsContainerTag>(),
 			FName(TEXT("Editor_SettingsContainerTable")));
 	}
 
 	if (SettingsCategoryTable == InvalidTableHandle)
 	{
 		SettingsCategoryTable = DataStorage.RegisterTable(
-			TTypedElementColumnTypeList<FSettingsContainerReferenceColumn, FNameColumn, FDisplayNameColumn, FDescriptionColumn, FSettingsCategoryTag>(),
+			TTypedElementColumnTypeList<FSettingsContainerReferenceColumn, FSettingsNameColumn, FDisplayNameColumn, FDescriptionColumn, FSettingsCategoryTag>(),
 			FName(TEXT("Editor_SettingsCategoryTable")));
 	}
 
 	if (SettingsInactiveSectionTable == InvalidTableHandle)
 	{
 		SettingsInactiveSectionTable = DataStorage.RegisterTable(
-			TTypedElementColumnTypeList<FSettingsContainerReferenceColumn, FSettingsCategoryReferenceColumn, FNameColumn, FSettingsInactiveSectionTag>(),
+			TTypedElementColumnTypeList<FSettingsContainerReferenceColumn, FSettingsCategoryReferenceColumn, FSettingsNameColumn, FSettingsInactiveSectionTag>(),
 			FName(TEXT("Editor_SettingsInactiveSectionTable")));
 	}
 }
@@ -208,7 +230,7 @@ void FTedsSettingsManager::RegisterQueries(UE::Editor::DataStorage::ICoreProvide
 	{
 		SelectAllActiveSettingsQuery = DataStorage.RegisterQuery(
 			Select()
-				.ReadOnly<FSettingsContainerReferenceColumn, FSettingsCategoryReferenceColumn, FNameColumn>()
+				.ReadOnly<FSettingsContainerReferenceColumn, FSettingsCategoryReferenceColumn, FSettingsNameColumn>()
 			.Where()
 				.All<FSettingsSectionTag>()
 			.Compile());
@@ -218,7 +240,7 @@ void FTedsSettingsManager::RegisterQueries(UE::Editor::DataStorage::ICoreProvide
 	{
 		SelectAllInactiveSettingsQuery = DataStorage.RegisterQuery(
 			Select()
-				.ReadOnly<FSettingsContainerReferenceColumn, FSettingsCategoryReferenceColumn, FNameColumn>()
+				.ReadOnly<FSettingsContainerReferenceColumn, FSettingsCategoryReferenceColumn, FSettingsNameColumn>()
 			.Where()
 				.All<FSettingsInactiveSectionTag>()
 			.Compile());
@@ -269,16 +291,16 @@ void FTedsSettingsManager::RegisterSettingsContainer(const FName& ContainerName)
 	ISettingsContainerPtr ContainerPtr = SettingsModule->GetContainer(ContainerName);
 
 	FMapKey ContainerIndexKey = FMapKey(ContainerPtr.Get());
-	RowHandle ContainerRow = DataStorage->LookupMappedRow(ContainerIndexKey);
+	RowHandle ContainerRow = DataStorage->LookupMappedRow(Settings::MappingDomain, ContainerIndexKey);
 	if (ContainerRow == InvalidRowHandle)
 	{
 		ContainerRow = DataStorage->AddRow(SettingsContainerTable);
-		DataStorage->AddColumn<FNameColumn>(ContainerRow, { .Name = ContainerName });
+		DataStorage->AddColumn<FSettingsNameColumn>(ContainerRow, { .Name = ContainerName });
 		DataStorage->AddColumn<FDisplayNameColumn>(ContainerRow, { .DisplayName = ContainerPtr->GetDisplayName() });
 		DataStorage->AddColumn<FDescriptionColumn>(ContainerRow, { .Description = ContainerPtr->GetDescription() });
 		DataStorage->AddColumn<FSettingsContainerTag>(ContainerRow);
 
-		DataStorage->MapRow(MoveTemp(ContainerIndexKey), ContainerRow);
+		DataStorage->MapRow(Settings::MappingDomain, MoveTemp(ContainerIndexKey), ContainerRow);
 	}
 
 	TArray<ISettingsCategoryPtr> Categories;
@@ -352,7 +374,7 @@ void FTedsSettingsManager::UnregisterActiveSettings()
 			}
 
 			FMapKeyView CategoryIndexKey = FMapKeyView(CategoryPtr.Get());
-			RowHandle CategoryRow = DataStorage->LookupMappedRow(CategoryIndexKey);
+			RowHandle CategoryRow = DataStorage->LookupMappedRow(Settings::MappingDomain, CategoryIndexKey);
 			if (CategoryRow != InvalidRowHandle)
 			{
 				DataStorage->RemoveRow(CategoryRow);
@@ -360,7 +382,7 @@ void FTedsSettingsManager::UnregisterActiveSettings()
 		}
 
 		FMapKeyView ContainerIndexKey = FMapKeyView(ContainerPtr.Get());
-		RowHandle ContainerRow = DataStorage->LookupMappedRow(ContainerIndexKey);
+		RowHandle ContainerRow = DataStorage->LookupMappedRow(Settings::MappingDomain, ContainerIndexKey);
 		if (ContainerRow != InvalidRowHandle)
 		{
 			DataStorage->RemoveRow(ContainerRow);
@@ -405,25 +427,25 @@ void FTedsSettingsManager::UpdateSettingsCategory(TSharedPtr<ISettingsCategory> 
 	ICompatibilityProvider* DataStorageCompatibility = GetMutableDataStorageFeature<ICompatibilityProvider>(CompatibilityFeatureName);
 	check(DataStorageCompatibility);
 
-	const FName& ContainerName = DataStorage->GetColumn<FNameColumn>(ContainerRow)->Name;
+	const FName& ContainerName = DataStorage->GetColumn<FSettingsNameColumn>(ContainerRow)->Name;
 	const FName& CategoryName = SettingsCategory->GetName();
 
 	UE_LOG(LogTedsSettings, Verbose, TEXT("Update Settings Category: '%s->%s'"), *ContainerName.ToString(), *CategoryName.ToString());
 
 	FMapKey CategoryIndexKey = FMapKey(SettingsCategory.Get());
 
-	RowHandle CategoryRow = DataStorage->LookupMappedRow(CategoryIndexKey);
+	RowHandle CategoryRow = DataStorage->LookupMappedRow(Settings::MappingDomain, CategoryIndexKey);
 	if (CategoryRow == InvalidRowHandle)
 	{
 		CategoryRow = DataStorage->AddRow(SettingsCategoryTable);
 
 		DataStorage->AddColumn<FSettingsContainerReferenceColumn>(CategoryRow, { .ContainerName = ContainerName, .ContainerRow = ContainerRow });
-		DataStorage->AddColumn<FNameColumn>(CategoryRow, { .Name = CategoryName });
+		DataStorage->AddColumn<FSettingsNameColumn>(CategoryRow, { .Name = CategoryName });
 		DataStorage->AddColumn<FDisplayNameColumn>(CategoryRow, { .DisplayName = SettingsCategory->GetDisplayName() });
 		DataStorage->AddColumn<FDescriptionColumn>(CategoryRow, { .Description = SettingsCategory->GetDescription() });
 		DataStorage->AddColumn<FSettingsCategoryTag>(CategoryRow);
 
-		DataStorage->MapRow(MoveTemp(CategoryIndexKey), CategoryRow);
+		DataStorage->MapRow(Settings::MappingDomain, MoveTemp(CategoryIndexKey), CategoryRow);
 	}
 
 	TArray<RowHandle> OldRowHandles;
@@ -439,7 +461,7 @@ void FTedsSettingsManager::UpdateSettingsCategory(TSharedPtr<ISettingsCategory> 
 				IDirectQueryContext& Context,
 				const FSettingsContainerReferenceColumn* ContainerColumns,
 				const FSettingsCategoryReferenceColumn* CategoryColumns,
-				const FNameColumn* SectionNameColumns)
+				const FSettingsNameColumn* SectionNameColumns)
 			{
 				const uint32 RowCount = Context.GetRowCount();
 
@@ -477,7 +499,7 @@ void FTedsSettingsManager::UpdateSettingsCategory(TSharedPtr<ISettingsCategory> 
 			TArray<void*> ColumnsToCopy;
 			TArray<const UScriptStruct*> ColumnTypesToCopy;
 
-			RowHandle OldSectionRow = DataStorage->LookupMappedRow(SectionIndexKey);
+			RowHandle OldSectionRow = DataStorage->LookupMappedRow(Settings::MappingDomain, SectionIndexKey);
 			if (OldSectionRow != InvalidRowHandle)
 			{
 				UE_LOG(LogTedsSettings, Verbose, TEXT("Settings Section : '%s' is already in data storage"), *SectionName.ToString());
@@ -498,7 +520,7 @@ void FTedsSettingsManager::UpdateSettingsCategory(TSharedPtr<ISettingsCategory> 
 			DataStorage->AddColumn<FSettingsSectionTag>(NewSectionRow);
 			DataStorage->AddColumn<FSettingsContainerReferenceColumn>(NewSectionRow, { .ContainerName = ContainerName, .ContainerRow = ContainerRow });
 			DataStorage->AddColumn<FSettingsCategoryReferenceColumn>(NewSectionRow, { .CategoryName = CategoryName, .CategoryRow = CategoryRow });
-			DataStorage->AddColumn<FNameColumn>(NewSectionRow, { .Name = SectionName });
+			DataStorage->AddColumn<FSettingsNameColumn>(NewSectionRow, { .Name = SectionName });
 			DataStorage->AddColumn<FDisplayNameColumn>(NewSectionRow, { .DisplayName = SectionPtr->GetDisplayName() });
 			DataStorage->AddColumn<FDescriptionColumn>(NewSectionRow, { .Description = SectionPtr->GetDescription() });
 			
@@ -515,7 +537,7 @@ void FTedsSettingsManager::UpdateSettingsCategory(TSharedPtr<ISettingsCategory> 
 			UE_CLOG(OldSectionRow != NewSectionRow, LogTedsSettings, Verbose, TEXT("Added Settings Section : '%s'"), *SectionName.ToString());
 			UE_CLOG(OldSectionRow == NewSectionRow, LogTedsSettings, Verbose, TEXT("Updated Settings Section : '%s'"), *SectionName.ToString());
 
-			DataStorage->MapRow(MoveTemp(SectionIndexKey), NewSectionRow);			
+			DataStorage->MapRow(Settings::MappingDomain, MoveTemp(SectionIndexKey), NewSectionRow);
 		}
 	}
 
@@ -536,7 +558,7 @@ void FTedsSettingsManager::UpdateSettingsCategory(TSharedPtr<ISettingsCategory> 
 		RowHandle NewSectionRow = DataStorage->AddRow(SettingsInactiveSectionTable);
 
 		DataStorage->AddColumn<FSettingsInactiveSectionTag>(NewSectionRow);
-		DataStorage->AddColumn<FNameColumn>(NewSectionRow, { .Name = OldSectionName });
+		DataStorage->AddColumn<FSettingsNameColumn>(NewSectionRow, { .Name = OldSectionName });
 		DataStorage->AddColumn<FSettingsContainerReferenceColumn>(NewSectionRow, { .ContainerName = ContainerName, .ContainerRow = InvalidRowHandle });
 		DataStorage->AddColumn<FSettingsCategoryReferenceColumn>(NewSectionRow, { .CategoryName = CategoryName, .CategoryRow = InvalidRowHandle });
 
@@ -557,7 +579,7 @@ void FTedsSettingsManager::UpdateSettingsCategory(TSharedPtr<ISettingsCategory> 
 
 		DataStorage->RemoveRow(OldSectionRow);
 
-		DataStorage->MapRow(GenerateIndexKey(ContainerName, CategoryName, OldSectionName), NewSectionRow);
+		DataStorage->MapRow(Settings::MappingDomain, GenerateIndexKey(ContainerName, CategoryName, OldSectionName), NewSectionRow);
 
 		UE_LOG(LogTedsSettings, Verbose, TEXT("Inactivated Settings Section : '%s'"), *OldSectionName.ToString());
 	}

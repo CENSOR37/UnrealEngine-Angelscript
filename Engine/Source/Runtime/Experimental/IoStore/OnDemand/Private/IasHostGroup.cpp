@@ -3,12 +3,12 @@
 #include "IasHostGroup.h"
 
 #include "Algo/Find.h"
-#include "Async/UniqueLock.h"
 #include "HAL/IConsoleManager.h"
 #include "IO/IoStoreOnDemand.h"
 #include "IO/OnDemandHostGroup.h"
 #include "LatencyTesting.h"
 #include "Logging/StructuredLog.h"
+#include "Misc/ScopeRWLock.h"
 #include "Statistics.h"
 
 namespace UE::IoStore
@@ -38,7 +38,7 @@ struct FBitWindow
 	void Reset(uint32 Count)
 	{
 		Count = FMath::RoundUpToPowerOfTwo(Count);
-		Bits.SetNum(int32(Count), false);
+		Bits.Init(false, Count);
 		Counter = 0;
 		Mask = Count - 1;
 	}
@@ -212,6 +212,8 @@ void FIASHostGroup::Disconnect()
 	Impl->HttpErrorHistory.Reset();
 
 	SetPrimaryHost(INDEX_NONE);
+
+	FHostGroupManager::Get().OnHostGroupDisconncted().Broadcast();
 }
 
 FIASHostGroup::EReconnectionResult FIASHostGroup::AttemptReconnection(uint32 TimeoutMs, std::atomic_bool& CancellationToken)
@@ -224,7 +226,7 @@ FIASHostGroup::EReconnectionResult FIASHostGroup::AttemptReconnection(uint32 Tim
 		{
 			Connect(Idx);
 
-			UE_LOGFMT(LogIas, Log, "[{HostName}] Successfully reconnected to '{Url}'", GetPrimaryHostUrl(), GetName());
+			UE_LOGFMT(LogIas, Log, "[{HostName}] Successfully reconnected to '{Url}'", GetName(), GetPrimaryHostUrl());
 			return EReconnectionResult::Reconnected;
 		}
 		else
@@ -234,10 +236,15 @@ FIASHostGroup::EReconnectionResult FIASHostGroup::AttemptReconnection(uint32 Tim
 	}
 	else if (GetPrimaryHostIndex() != 0)
 	{
+		UE_LOGFMT(LogIas, Log, "[{HostName}] Trying to reconnect to primary endpoint...", GetName()); 
 		if (const int32 Idx = ConnectionTest(GetHostUrls().Left(1), Impl->TestPath, TimeoutMs, CancellationToken); Idx != INDEX_NONE)
 		{
 			SetPrimaryHost(Idx);
-			UE_LOGFMT(LogIas, Log, "[{HostName}] Reconnected to primary host '{Url}'", GetPrimaryHostUrl(), GetName());
+			UE_LOGFMT(LogIas, Log, "[{HostName}] Reconnected to primary host '{Url}'", GetName(), GetPrimaryHostUrl());
+		}
+		else
+		{
+			UE_LOGFMT(LogIas, Log, "[{HostName}] Failed to reconnect to primary host, connection remains '{Url}'", GetName(), GetPrimaryHostUrl());
 		}
 	}
 
@@ -256,7 +263,7 @@ bool FIASHostGroup::OnFailedResponse()
 	const float Average = Impl->HttpErrorHistory.AvgSetBits();
 	const bool bAboveHighWaterMark = Average > GIasHttpErrorHighWater;
 
-	UE_LOG(LogIas, Log, TEXT("[%s] %.2f%% the last %d HTTP requests failed"), *Impl->Name.ToString(),  Average * 100.0f, GIasHttpErrorSampleCount);
+	UE_LOG(LogIas, Verbose, TEXT("[%s] %.2f%% the last %d HTTP requests failed"), *Impl->Name.ToString(),  Average * 100.0f, GIasHttpErrorSampleCount);
 
 	if (bAboveHighWaterMark && IsConnected())
 	{
@@ -307,7 +314,7 @@ TIoStatusOr<FIASHostGroup> FHostGroupManager::Register(FName Name, FAnsiStringVi
 	FIASHostGroup HostGroup(Name, TestPath);
 
 	{
-		UE::TUniqueLock _(Mutex);
+		UE::TWriteScopeLock _(Mutex);
 		HostGroups.Add(HostGroup);
 	}
 
@@ -320,7 +327,7 @@ TIoStatusOr<FIASHostGroup> FHostGroupManager::Register(FName Name, TConstArrayVi
 
 	if (Result.IsOk())
 	{
-		UE::TUniqueLock _(Mutex);
+		UE::TWriteScopeLock _(Mutex);
 		HostGroups.Add(Result.ValueOrDie());
 	}
 
@@ -329,7 +336,7 @@ TIoStatusOr<FIASHostGroup> FHostGroupManager::Register(FName Name, TConstArrayVi
 
 FIASHostGroup FHostGroupManager::Find(FName Name)
 {
-	UE::TUniqueLock _(Mutex);
+	UE::TReadScopeLock _(Mutex);
 
 	FIASHostGroup* FoundHostGroup = Algo::FindByPredicate(HostGroups, [Name](const FIASHostGroup& HostGroup)->bool
 	{
@@ -348,7 +355,7 @@ FIASHostGroup FHostGroupManager::Find(FName Name)
 
 void FHostGroupManager::ForEachHostGroup(TFunctionRef<void(const FIASHostGroup&)> Callback) const
 {
-	UE::TUniqueLock _(Mutex);
+	UE::TReadScopeLock _(Mutex);
 
 	for (const FIASHostGroup& Host : HostGroups)
 	{
@@ -360,7 +367,7 @@ void FHostGroupManager::Tick(uint32 TimeoutMs, std::atomic_bool& CancellationTok
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(FHostGroupManager::Tick);
 
-	UE::TUniqueLock _(Mutex);
+	UE::TReadScopeLock _(Mutex);
 
 	for (FIASHostGroup& HostGroup : HostGroups)
 	{
@@ -373,7 +380,7 @@ void FHostGroupManager::Tick(uint32 TimeoutMs, std::atomic_bool& CancellationTok
 
 void FHostGroupManager::DisconnectAll()
 {
-	UE::TUniqueLock _(Mutex);
+	UE::TReadScopeLock _(Mutex);
 	for (FIASHostGroup& HostGroup : HostGroups)
 	{
 		HostGroup.Disconnect();
@@ -384,7 +391,7 @@ uint32 FHostGroupManager::GetNumDisconnctedHosts() const
 {
 	uint32 NumDisconnectedHosts = 0;
 
-	UE::TUniqueLock _(Mutex);
+	UE::TReadScopeLock _(Mutex);
 	for (const FIASHostGroup& HostGroup : HostGroups)
 	{
 		NumDisconnectedHosts += HostGroup.IsConnected() == false ? 1 : 0;

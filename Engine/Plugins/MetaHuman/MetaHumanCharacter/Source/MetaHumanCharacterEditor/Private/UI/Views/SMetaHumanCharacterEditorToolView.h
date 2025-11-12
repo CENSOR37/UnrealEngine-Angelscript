@@ -2,8 +2,10 @@
 
 #pragma once
 
+#include "ScopedTransaction.h"
 #include "Templates/UniquePtr.h"
 #include "UI/Widgets/SMetaHumanCharacterEditorComboBox.h"
+#include "Widgets/DeclarativeSyntaxSupport.h"
 #include "Widgets/Layout/SSeparator.h"
 #include "Widgets/SBoxPanel.h"
 #include "Widgets/SCompoundWidget.h"
@@ -18,10 +20,12 @@ class SVerticalBox;
 class UInteractiveTool;
 class UInteractiveToolPropertySet;
 
-/** View for displaying an interactive tool in the MetahHumanCharacter editor */
+/** View for displaying an interactive tool in the MetaHumanCharacter editor */
 class SMetaHumanCharacterEditorToolView
 	: public SCompoundWidget
 {
+	SLATE_DECLARE_WIDGET(SMetaHumanCharacterEditorToolView, SCompoundWidget)
+
 public:
 	SLATE_BEGIN_ARGS(SMetaHumanCharacterEditorToolView)
 		{}
@@ -30,6 +34,15 @@ public:
 
 	/** Constructs the widget */
 	void Construct(const FArguments& InArgs, UInteractiveTool* InTool);
+
+	/** Gets the current scroll offset of the view. */
+	float GetScrollOffset() const;
+
+	/** Sets the scroll offset of the view. */
+	void SetScrollOffset(float NewScrollOffset);
+
+	/** Gets the name identifier of the view. */
+	virtual const FName& GetToolViewNameID() const;
 
 protected:
 	/** Gets the Tool this view is based on. */
@@ -50,17 +63,17 @@ protected:
 	TSharedRef<SWidget> CreatePropertyNumericEntryNormalized(FProperty* InProperty, void* InPropertyContainerPtr, float InMinValue, float InMaxValue, const FText& InLabelOverride = FText::GetEmpty());
 	
 	/** Creates a spin box widget for the given Numeric Property, if valid. */
-	TSharedRef<SWidget> CreatePropertySpinBoxWidget(const FString Label, FProperty* Property, void* PropertyContainerPtr, const int32 FractionalDigits = 2);
+	TSharedRef<SWidget> CreatePropertySpinBoxWidget(const FText& LabelText, FProperty* Property, void* PropertyContainerPtr, const int32 FractionalDigits = 2);
 
 	/** Creates a spin box widget for the given Numeric Property showing the normalized value in the UI. When the value changes the value is converted to the range [InMinValue, InMaxValue] for storage */
-	TSharedRef<SWidget> CreatePropertySpinBoxWidgetNormalized(FProperty* InProperty, void* InPropertyContainerPtr, float InMinValue, float InMaxValue, const FText& InLabelOverride = FText::GetEmpty());
+	TSharedRef<SWidget> CreatePropertySpinBoxWidgetNormalized(FProperty* InProperty, void* InPropertyContainerPtr, float InMinValue = -1.0f, float InMaxValue = -1.0f, const FText& InLabelOverride = FText::GetEmpty());
 
 	/** Creates a check box widget for the given Bool Property, if valid. */
-	TSharedRef<SWidget> CreatePropertyCheckBoxWidget(const FString Label, FProperty* Property, void* PropertyContainerPtr);
+	TSharedRef<SWidget> CreatePropertyCheckBoxWidget(const FText& LabelText, FProperty* Property, void* PropertyContainerPtr);
 
 	/** Creates a combo box widget for the given Enum Property, if valid. */
 	template<typename TEnum>
-	TSharedRef<SWidget> CreatePropertyComboBoxWidget(const FString Label, TEnum SelectedItem, FProperty* Property, void* PropertyContainerPtr)
+	TSharedRef<SWidget> CreatePropertyComboBoxWidget(const FText& LabelText, TEnum SelectedItem, FProperty* Property, void* PropertyContainerPtr)
 	{
 		if (!Property || !PropertyContainerPtr)
 		{
@@ -82,7 +95,7 @@ protected:
 				.Padding(10.f, 0.f)
 				[
 					SNew(STextBlock)
-					.Text(FText::FromString(Label))
+					.Text(LabelText)
 					.Font(FAppStyle::GetFontStyle(TEXT("PropertyWindow.NormalFont")))
 				]
 
@@ -107,7 +120,19 @@ protected:
 	}
 
 	/** Creates a color picker widget for the given Color Property, if valid. */
-	TSharedRef<SWidget> CreatePropertyColorPickerWidget(const FString Label, FProperty* Property, void* PropertyContainerPtr);
+	TSharedRef<SWidget> CreatePropertyColorPickerWidget(const FText& LabelText, FProperty* Property, void* PropertyContainerPtr);
+
+	/** Creates a color palette picker widget for the given Color Property, if valid. */
+	TSharedRef<SWidget> CreatePropertyPalettePickerWidget(FProperty* ColorProperty,
+														  FProperty* ColorIndexProperty,
+														  void* PropertyContainerPtr,
+														  int32 NumPaletteColumns,
+														  int32 NumPaletteRows,
+														  const FText& LabelText,
+														  const FLinearColor& DefaultColor = FLinearColor::Transparent, 
+														  UTexture2D* CustomPickerTexture = nullptr,
+														  const FText& InULabelOverride = FText::GetEmpty(),
+														  const FText& InVLabelOverride = FText::GetEmpty());
 	
 	/** Creates a color picker widget using the two properties that represent the UV values to sample a texture */
 	TSharedRef<SWidget> CreatePropertyUVColorPickerWidget(FProperty* InPropertyU,
@@ -164,7 +189,7 @@ protected:
 	void OnPostEditChangeProperty(FProperty* Property, bool bIsInteractive);
 
 	/** Called when the value of a Numeric Property is changed, if valid. */
-	void OnIntPropertyValueChanged(const int32 Value, bool bIsInteractive, FProperty* Property, void* PropertyContainerPtr);
+	void OnIntPropertyValueChanged(int32 Value, bool bIsInteractive, FProperty* Property, void* PropertyContainerPtr);
 
 	/** Called when the value of a Numeric Property is changed, if valid. */
 	void OnFloatPropertyValueChanged(const float Value, bool bIsInteractive, FProperty* Property, void* PropertyContainerPtr);

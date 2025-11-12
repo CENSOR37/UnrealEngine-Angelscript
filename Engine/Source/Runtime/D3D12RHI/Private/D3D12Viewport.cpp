@@ -33,6 +33,13 @@ namespace D3D12RHI
 		);
 #endif
 	};
+
+	int32 GD3D12NumViewportBuffers = D3D12RHI_DEFAULT_NUM_BACKBUFFER;
+	static FAutoConsoleVariableRef CVarD3D12NumViewportBuffers(
+		TEXT("r.D3D12.NumViewportBuffers"),
+		GD3D12NumViewportBuffers,
+		TEXT("The number of viewport buffers to allocate for the RHI viewport."),
+		ECVF_ReadOnly);
 }
 using namespace D3D12RHI;
 
@@ -79,7 +86,13 @@ FD3D12Texture* GetSwapChainSurface(FD3D12Device* Parent, EPixelFormat PixelForma
 		TextureDesc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
 		TextureDesc.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
 
-		Parent->GetDevice()->CreateCommittedResource(&HeapProps, D3D12_HEAP_FLAG_NONE, &TextureDesc, D3D12_RESOURCE_STATE_PRESENT, nullptr, IID_PPV_ARGS(BackBufferResource.GetInitReference()));
+		Parent->GetParentAdapter()->CreateCommittedResourceRaw(
+			HeapProps,
+			D3D12_HEAP_FLAG_NONE,
+			TextureDesc,
+			ED3D12Access::Present,
+			nullptr,
+			BackBufferResource);
 	}
 
 	FD3D12ResourceDesc BackBufferDesc = BackBufferResource->GetDesc();
@@ -116,11 +129,15 @@ FD3D12Texture* GetSwapChainSurface(FD3D12Device* Parent, EPixelFormat PixelForma
 	{
 		FD3D12Texture* NewTexture = DynamicRHI->CreateNewD3D12Texture(CreateDesc, Device);
 
-		const D3D12_RESOURCE_STATES InitialState = D3D12_RESOURCE_STATE_COMMON;
-
 		if (Device->GetGPUIndex() == Parent->GetGPUIndex())
 		{
-			FD3D12Resource* NewResourceWrapper = new FD3D12Resource(Device, FRHIGPUMask::All(), BackBufferResource, InitialState, BackBufferDesc);
+			FD3D12Resource* NewResourceWrapper =
+				new FD3D12Resource(
+					Device,
+					FRHIGPUMask::All(),
+					BackBufferResource,
+					ED3D12Access::Common,
+					BackBufferDesc);
 			NewResourceWrapper->AddRef();
 			NewTexture->ResourceLocation.AsStandAlone(NewResourceWrapper);
 		}
@@ -135,7 +152,8 @@ FD3D12Texture* GetSwapChainSurface(FD3D12Device* Parent, EPixelFormat PixelForma
 				NewTexture,
 				PixelFormat,
 				TexCreate_RenderTargetable | TexCreate_ShaderResource | TexCreate_Presentable,
-				InitialState,
+				ED3D12Access::Common,
+				ED3D12Access::Common,
 				*Name);
 		}
 
@@ -187,7 +205,7 @@ FD3D12Texture* GetSwapChainSurface(FD3D12Device* Parent, EPixelFormat PixelForma
 		return NewTexture;
 	});
 
-	SetName(SwapChainTexture->GetResource(), *Name);
+	SetD3D12ResourceName(SwapChainTexture->GetResource(), *Name);
 
 	const D3D12_RESOURCE_ALLOCATION_INFO AllocationInfo = Parent->GetDevice()->GetResourceAllocationInfo(0, 1, &SwapChainTexture->GetResource()->GetDesc());
 	SwapChainTexture->ResourceLocation.SetSize(AllocationInfo.SizeInBytes);
@@ -652,7 +670,7 @@ void FD3D12Viewport::IssueFrameEvent()
 	{
 		FD3D12CommandContext& Context = Device->GetDefaultCommandContext();
 
-		FD3D12SyncPointRef SyncPoint = FD3D12SyncPoint::Create(ED3D12SyncPointType::GPUAndCPU);
+		FD3D12SyncPointRef SyncPoint = FD3D12SyncPoint::Create(ED3D12SyncPointType::GPUAndCPU, TEXT("WaitPreviousFrameEvent"));
 
 		Context.SignalSyncPoint(SyncPoint);
 		Context.Finalize(Payloads);
@@ -686,7 +704,9 @@ FViewportRHIRef FD3D12DynamicRHI::RHICreateViewport(void* WindowHandle, uint32 S
 		PreferredPixelFormat = GetDefaultBackBufferPixelFormat();
 	}
 
-	FD3D12Viewport* RenderingViewport = new FD3D12Viewport(&GetAdapter(), (HWND)WindowHandle, SizeX, SizeY, bIsFullscreen, PreferredPixelFormat);
+	const uint32 InNumBackBuffers = GD3D12NumViewportBuffers;
+
+	FD3D12Viewport* RenderingViewport = new FD3D12Viewport(&GetAdapter(), (HWND)WindowHandle, SizeX, SizeY, bIsFullscreen, PreferredPixelFormat, InNumBackBuffers);
 	RenderingViewport->Init();
 	return RenderingViewport;
 }
@@ -730,41 +750,6 @@ void FD3D12DynamicRHI::RHITick(float DeltaTime)
  *	Viewport functions.
  *=============================================================================*/
 
-void FD3D12CommandContextBase::RHIBeginDrawingViewport(FRHIViewport* ViewportRHI, FRHITexture* RenderTargetRHI)
-{
-	FD3D12Viewport* Viewport = FD3D12DynamicRHI::ResourceCast(ViewportRHI);
-
-	SCOPE_CYCLE_COUNTER(STAT_D3D12PresentTime);
-
-	// Set the viewport.
-	check(!ParentAdapter->GetDrawingViewport());
-	ParentAdapter->SetDrawingViewport(Viewport);
-
-	if (RenderTargetRHI == nullptr)
-	{
-		RenderTargetRHI = Viewport->GetBackBuffer_RHIThread();
-	}
-
-#if !UE_BUILD_SHIPPING
-	if (RHIConsoleVariables::LogViewportEvents)
-	{
-		const FString& ThreadName = FThreadManager::GetThreadName(FPlatformTLS::GetCurrentThreadId());
-		UE_LOG(LogD3D12RHI, Log, TEXT("Thread %s: RHIBeginDrawingViewport (Viewport %#016llx: BackBuffer %#016llx: CmdList: %016llx)"),
-			ThreadName.GetCharArray().GetData(),
-			Viewport,
-			RenderTargetRHI,
-			GetSingleDeviceContext(0)->BaseCommandList().GetNoRefCount()
-		);
-	}
-#endif
-
-	FRHICustomPresent* CustomPresent = Viewport->GetCustomPresent();
-	if (CustomPresent)
-	{
-		CustomPresent->BeginDrawing();
-	}
-}
-
 void FD3D12CommandContextBase::RHIEndDrawingViewport(FRHIViewport* ViewportRHI, bool bPresent, bool bLockToVsync)
 {
 	FD3D12Viewport* Viewport = FD3D12DynamicRHI::ResourceCast(ViewportRHI);
@@ -783,9 +768,6 @@ void FD3D12CommandContextBase::RHIEndDrawingViewport(FRHIViewport* ViewportRHI, 
 #endif
 
 	SCOPE_CYCLE_COUNTER(STAT_D3D12PresentTime);
-
-	check(ParentAdapter->GetDrawingViewport() == Viewport);
-	ParentAdapter->SetDrawingViewport(nullptr);
 
 	bool bNativelyPresented = true;
 	if (bPresent)
@@ -822,7 +804,7 @@ void FD3D12CommandContextBase::RHIEndDrawingViewport(FRHIViewport* ViewportRHI, 
 	}
 }
 
-void FD3D12DynamicRHI::RHIAdvanceFrameForGetViewportBackBuffer(FRHIViewport* ViewportRHI)
+void FD3D12DynamicRHI::RHIAdvanceFrameForGetViewportBackBuffer(FRHIViewport* ViewportRHI, bool bPresent)
 {
 	check(IsInRenderingThread());
 

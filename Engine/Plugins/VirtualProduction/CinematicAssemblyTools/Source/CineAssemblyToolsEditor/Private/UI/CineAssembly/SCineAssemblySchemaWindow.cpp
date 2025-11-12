@@ -14,6 +14,7 @@
 #include "Misc/MessageDialog.h"
 #include "Modules/ModuleManager.h"
 #include "NamingTokensEngineSubsystem.h"
+#include "PropertyCustomizationHelpers.h"
 #include "PropertyEditorDelegates.h"
 #include "PropertyEditorModule.h"
 #include "Settings/ContentBrowserSettings.h"
@@ -219,6 +220,15 @@ bool SCineAssemblySchemaWindow::ValidateSchemaName(const FText& InText, FText& O
 		return false;
 	}
 
+	const FString DesiredPackageName = !CreateAssetPath.IsEmpty()
+		? CreateAssetPath / InText.ToString()
+		: FPackageName::GetLongPackagePath(SchemaToConfigure->GetPackage()->GetPathName()) / InText.ToString();
+
+	if (!AssetViewUtils::IsValidPackageForCooking(DesiredPackageName, OutErrorMessage))
+	{
+		return false;
+	}
+
 	// It is valid if the input text matches the schema's current name
 	if (SchemaToConfigure->SchemaName == InText.ToString())
 	{
@@ -350,8 +360,7 @@ TSharedRef<SWidget> SCineAssemblySchemaWindow::MakeButtonsPanel()
 				SNew(SHorizontalBox)
 
 				+ SHorizontalBox::Slot()
-					.MinWidth(118.0f)
-					.MaxWidth(118.0f)
+					.AutoWidth()
 					.VAlign(VAlign_Center)
 					.Padding(0.0f, 0.0f, 8.0f, 0.0f)
 					[
@@ -360,6 +369,18 @@ TSharedRef<SWidget> SCineAssemblySchemaWindow::MakeButtonsPanel()
 							.ButtonStyle(FAppStyle::Get(), "PrimaryButton")
 							.HAlign(HAlign_Center)
 							.OnClicked(this, &SCineAssemblySchemaWindow::OnCreateAssetClicked)
+							.IsEnabled_Lambda([this]() -> bool
+								{
+									FText OutErrorMessage;
+									const FString SchemaPackageName = CreateAssetPath / SchemaToConfigure.Get()->SchemaName;
+									return AssetViewUtils::IsValidPackageForCooking(SchemaPackageName, OutErrorMessage);
+								})
+							.ToolTipText_Lambda([this]() -> FText
+								{
+									FText OutErrorMessage;
+									const FString SchemaPackageName = CreateAssetPath / SchemaToConfigure.Get()->SchemaName;
+									return !AssetViewUtils::IsValidPackageForCooking(SchemaPackageName, OutErrorMessage) ? OutErrorMessage : FText();
+								})
 					]
 
 				+ SHorizontalBox::Slot()
@@ -487,6 +508,7 @@ TSharedRef<SWidget> SCineAssemblySchemaWindow::MakeHierarchyTabContent()
 		.OnGetChildren(this, &SCineAssemblySchemaWindow::OnGetChildren)
 		.OnItemsRebuilt(this, &SCineAssemblySchemaWindow::OnTreeItemsRebuilt)
 		.OnContextMenuOpening(this, &SCineAssemblySchemaWindow::MakeContentTreeContextMenu)
+		.OnMouseButtonDoubleClick(this, &SCineAssemblySchemaWindow::OnTreeViewDoubleClick)
 		.OnKeyDownHandler(this, &SCineAssemblySchemaWindow::OnTreeViewKeyDown);
 
 	ExpandTreeRecursive(RootItem);
@@ -565,7 +587,7 @@ TSharedRef<SWidget> SCineAssemblySchemaWindow::MakeHierarchyTabContent()
 			SNew(SBorder)
 				.BorderImage(FCineAssemblyToolsStyle::Get().GetBrush("ProductionWizard.RecessedBackground"))
 				[
-					SAssignNew(AssetListView, SListView<TSharedPtr<FString>>)
+					SAssignNew(AssetListView, SListView<TSharedPtr<FSchemaAssetParameters>>)
 						.ListItemsSource(&AssetListItems)
 						.SelectionMode(ESelectionMode::Single)
 						.OnGenerateRow(this, &SCineAssemblySchemaWindow::OnGenerateAssetRow)
@@ -634,7 +656,7 @@ TSharedRef<SWidget> SCineAssemblySchemaWindow::MakeHierarchyTabContent()
 FReply SCineAssemblySchemaWindow::OnAddAssetClicked()
 {
 	// Add a new empty string to the list, which will be renamed by the user
-	AssetListItems.Add(MakeShared<FString>(TEXT("")));
+	AssetListItems.Add(MakeShared<FSchemaAssetParameters>(FSchemaAssetParameters()));
 	AssetListView->RequestListRefresh();
 	return FReply::Handled();
 }
@@ -708,23 +730,24 @@ FReply SCineAssemblySchemaWindow::OnAddFolderClicked()
 	return FReply::Handled();
 }
 
-TSharedRef<ITableRow> SCineAssemblySchemaWindow::OnGenerateAssetRow(TSharedPtr<FString> InItem, const TSharedRef<STableViewBase>& OwnerTable)
+TSharedRef<ITableRow> SCineAssemblySchemaWindow::OnGenerateAssetRow(TSharedPtr<FSchemaAssetParameters> InItem, const TSharedRef<STableViewBase>& OwnerTable)
 {
 	TSharedRef<SSchemaAssetTableRow> Row = SNew(SSchemaAssetTableRow, OwnerTable)
 		.ShowSelection(true)
 		.Padding(FMargin(4.0f, 2.0f))
-		.OnDragDetected(this, &SCineAssemblySchemaWindow::OnAssetRowDragDetected);
+		.OnDragDetected(this, &SCineAssemblySchemaWindow::OnAssetRowDragDetected)
+		.ToolTipText(LOCTEXT("AssetRowTooltip", "Set the name and template subsequence (optional) for this subsequence, then add it to the content tree on the right."));
 
 	// Store a reference to the editable textblock in the row to easily set it to edit mode for renaming
 	Row->TextBlock = SNew(SInlineEditableTextBlock)
 		.Text_Lambda([InItem]() 
 		{ 
-			return FText::FromString(*InItem.Get()); 
+			return FText::FromString(InItem->Name); 
 		})
 		.OnVerifyTextChanged(this, &SCineAssemblySchemaWindow::ValidateAssetName)
 		.OnTextCommitted_Lambda([this, InItem](const FText& InText, ETextCommit::Type InCommitType) 
 		{ 
-			*InItem = InText.ToString();
+			InItem->Name = InText.ToString();
 		});
 
 	Row->SetContent(SNew(SBorder)
@@ -749,6 +772,34 @@ TSharedRef<ITableRow> SCineAssemblySchemaWindow::OnGenerateAssetRow(TSharedPtr<F
 				]
 
 			+ SHorizontalBox::Slot()
+				.FillWidth(1.0f)
+				.VAlign(VAlign_Center)
+				[
+					SNew(SObjectPropertyEntryBox)
+						.AllowCreate(false)
+						.AllowClear(true)
+						.DisplayThumbnail(false)
+						.DisplayCompactSize(true)
+						.AllowedClass(ULevelSequence::StaticClass())
+						.ToolTipText(LOCTEXT("SchemaAssetTemplateSelectionTooltip", "(Optional) Select an existing level sequence to use as a template for this subsequence."))
+						.ObjectPath_Lambda([WeakInItem = TWeakPtr<FSchemaAssetParameters>(InItem)]() -> FString
+						{
+							if (TSharedPtr<FSchemaAssetParameters> ItemPtr = WeakInItem.Pin())
+							{
+								return ItemPtr->Template.ToString();
+							}
+							return FString();
+						})
+						.OnObjectChanged_Lambda([WeakInItem = TWeakPtr<FSchemaAssetParameters>(InItem)](const FAssetData& InAssetData)
+						{
+							if (TSharedPtr<FSchemaAssetParameters> ItemPtr = WeakInItem.Pin())
+							{
+								ItemPtr->Template = InAssetData.GetSoftObjectPath();
+							}
+						})
+				]
+
+			+ SHorizontalBox::Slot()
 				.AutoWidth()
 				.VAlign(VAlign_Center)
 				[
@@ -764,10 +815,10 @@ void SCineAssemblySchemaWindow::OnAssetListRebuilt()
 	if (AssetListView && AssetListView->GetItems().Num() > 0)
 	{
 		// Only trigger edit mode on the last item in the asset list, and only if it is an empty string so that it can be renamed
-		TSharedPtr<FString> LastItem = AssetListView->GetItems().Last();
-		if (LastItem && LastItem->IsEmpty())
+		TSharedPtr<FSchemaAssetParameters> LastItem = AssetListView->GetItems().Last();
+		if (LastItem && LastItem->Name.IsEmpty())
 		{
-			*LastItem = TEXT("NewAsset");
+			LastItem->Name = TEXT("NewAsset");
 			EnterEditMode(LastItem);
 		}
 	}
@@ -776,13 +827,13 @@ void SCineAssemblySchemaWindow::OnAssetListRebuilt()
 TSharedPtr<SWidget> SCineAssemblySchemaWindow::MakeAssetListContextMenu()
 {
 	// The ListView uses single selection mode, so at most one item can ever be selected by the user
-	TArray<TSharedPtr<FString>> SelectedItems = AssetListView->GetSelectedItems();
+	TArray<TSharedPtr<FSchemaAssetParameters>> SelectedItems = AssetListView->GetSelectedItems();
 	if (SelectedItems.Num() == 1)
 	{
 		constexpr bool bCloseAfterMenuSelection = true;
 		FMenuBuilder MenuBuilder(bCloseAfterMenuSelection, nullptr);
 
-		TSharedPtr<FString>& SelectedItem = SelectedItems[0];
+		TSharedPtr<FSchemaAssetParameters>& SelectedItem = SelectedItems[0];
 
 		MenuBuilder.AddMenuEntry(
 			LOCTEXT("RenameAsset", "Rename"),
@@ -813,10 +864,10 @@ FReply SCineAssemblySchemaWindow::OnAssetListKeyDown(const FGeometry& MyGeometry
 	if (InKeyEvent.GetKey() == EKeys::Delete)
 	{
 		// The list view uses single selection mode, so at most one item can ever be selected by the user
-		TArray<TSharedPtr<FString>> SelectedItems = AssetListView->GetSelectedItems();
+		TArray<TSharedPtr<FSchemaAssetParameters>> SelectedItems = AssetListView->GetSelectedItems();
 		if (SelectedItems.Num() == 1)
 		{
-			const TSharedPtr<FString>& SelectedItem = SelectedItems[0];
+			const TSharedPtr<FSchemaAssetParameters>& SelectedItem = SelectedItems[0];
 			DeleteAssetItem(SelectedItem);
 		}
 	}
@@ -883,6 +934,28 @@ TSharedRef<ITableRow> SCineAssemblySchemaWindow::OnGenerateTreeRow(TSharedPtr<FS
 							})
 						.OnTextCommitted(this, &SCineAssemblySchemaWindow::OnTreeItemTextCommitted, TreeItem)
 				]
+
+			+ SHorizontalBox::Slot()
+				.VAlign(VAlign_Center)
+				[
+					SNew(SObjectPropertyEntryBox)
+						.AllowCreate(false)
+						.AllowClear(true)
+						.DisplayThumbnail(false)
+						.DisplayCompactSize(true)
+						.AllowedClass(ULevelSequence::StaticClass())
+						.ToolTipText(LOCTEXT("SchemaAssetTemplateSelectionTooltip", "(Optional) Select an existing level sequence to use as a template for this subsequence."))
+						.Visibility(TreeItem->Type == FSchemaTreeItem::EItemType::Asset ? EVisibility::Visible : EVisibility::Collapsed)
+						.ObjectPath_Lambda([WeakTreeItem = TWeakPtr<FSchemaTreeItem>(TreeItem)]() -> FString
+							{
+								if (TSharedPtr<FSchemaTreeItem> ItemPtr = WeakTreeItem.Pin())
+								{
+									return ItemPtr->AssetTemplate.ToString();
+								}
+								return FString();
+							})
+						.OnObjectChanged(this, &SCineAssemblySchemaWindow::OnTreeItemTemplateChanged, TreeItem)
+				]
 		];
 }
 
@@ -927,7 +1000,7 @@ TSharedPtr<SWidget> SCineAssemblySchemaWindow::MakeContentTreeContextMenu()
 			);
 		}
 
-		if ((SelectedTreeItem != RootItem) && (SelectedTreeItem != TopLevelAssemblyItem))
+		if ((SelectedTreeItem != RootItem) && (SelectedTreeItem != TopLevelAssemblyItem)) 
 		{
 			MenuBuilder.AddMenuEntry(
 				LOCTEXT("RenameAction", "Rename"),
@@ -959,6 +1032,19 @@ TSharedPtr<SWidget> SCineAssemblySchemaWindow::MakeContentTreeContextMenu()
 	return SNullWidget::NullWidget;
 }
 
+void SCineAssemblySchemaWindow::OnTreeViewDoubleClick(TSharedPtr<FSchemaTreeItem> TreeItem)
+{
+	// Get the row for the input item and put its textblock in edit mode so the user can rename the item
+	if (TreeItem && TreeItem->NameWidget)
+	{
+		if (TreeItem != TopLevelAssemblyItem)
+		{
+			FSlateApplication::Get().SetKeyboardFocus(TreeItem->NameWidget.ToSharedRef());
+			TreeItem->NameWidget->EnterEditingMode();
+		}
+	}
+}
+
 FReply SCineAssemblySchemaWindow::OnTreeViewKeyDown(const FGeometry& MyGeometry, const FKeyEvent& InKeyEvent)
 {
 	if (InKeyEvent.GetKey() == EKeys::Delete)
@@ -987,7 +1073,7 @@ void SCineAssemblySchemaWindow::InitializeContentTree()
 
 	TreeItems.Add(RootItem);
 
-	auto AddItemsToTree = [this](TArray<FString>& ItemList, FSchemaTreeItem::EItemType ItemType)
+	auto AddItemsToTree = [this](TArray<FString>& ItemList, const TMap<FString, FSoftObjectPath>& Templates, FSchemaTreeItem::EItemType ItemType)
 		{
 			// Sort the list so that paths are added to the tree in the proper order
 			ItemList.Sort();
@@ -1005,6 +1091,11 @@ void SCineAssemblySchemaWindow::InitializeContentTree()
 					NewItem->Path = ItemName;
 					NewItem->Parent = ParentItem;
 
+					if (const FSoftObjectPath* FoundTemplate = Templates.Find(ItemName))
+					{
+						NewItem->AssetTemplate = *FoundTemplate;
+					}
+
 					if (ItemType == FSchemaTreeItem::EItemType::Folder)
 					{
 						ParentItem->ChildFolders.Add(NewItem);
@@ -1017,8 +1108,8 @@ void SCineAssemblySchemaWindow::InitializeContentTree()
 			}
 		};
 
-	AddItemsToTree(SchemaToConfigure->FoldersToCreate, FSchemaTreeItem::EItemType::Folder);
-	AddItemsToTree(SchemaToConfigure->SubsequencesToCreate, FSchemaTreeItem::EItemType::Asset);
+	AddItemsToTree(SchemaToConfigure->FoldersToCreate, {}, FSchemaTreeItem::EItemType::Folder);
+	AddItemsToTree(SchemaToConfigure->SubsequencesToCreate, SchemaToConfigure->SubsequenceTemplates, FSchemaTreeItem::EItemType::Asset);
 
 	// Add the top-level assembly node
 	TSharedPtr<FSchemaTreeItem> ParentItem = FindItemAtPathRecursive(RootItem, SchemaToConfigure->DefaultAssemblyPath);
@@ -1027,6 +1118,7 @@ void SCineAssemblySchemaWindow::InitializeContentTree()
 		TopLevelAssemblyItem = MakeShared<FSchemaTreeItem>();
 		TopLevelAssemblyItem->Type = FSchemaTreeItem::EItemType::Asset;
 		TopLevelAssemblyItem->Path = TEXT("{assembly}");
+		TopLevelAssemblyItem->AssetTemplate = SchemaToConfigure->Template;
 		TopLevelAssemblyItem->Parent = ParentItem;
 
 		ParentItem->ChildAssets.Add(TopLevelAssemblyItem);
@@ -1052,19 +1144,20 @@ void SCineAssemblySchemaWindow::GetFolderListRecursive(TSharedPtr<FSchemaTreeIte
 	}
 }
 
-void SCineAssemblySchemaWindow::GetAssetListRecursive(TSharedPtr<FSchemaTreeItem> TreeItem, TArray<FString>& AssetPathList) const
+void SCineAssemblySchemaWindow::GetAssetListRecursive(TSharedPtr<FSchemaTreeItem> TreeItem, TArray<FString>& AssetPathList, TMap<FString, FSoftObjectPath>& Templates) const
 {
 	for (const TSharedPtr<FSchemaTreeItem>& Asset : TreeItem->ChildAssets)
 	{
 		if (Asset != TopLevelAssemblyItem)
 		{
 			AssetPathList.Add(Asset->Path);
+			Templates.Add(Asset->Path, Asset->AssetTemplate);
 		}
 	}
 
 	for (const TSharedPtr<FSchemaTreeItem>& Child : TreeItem->ChildFolders)
 	{
-		GetAssetListRecursive(Child, AssetPathList);
+		GetAssetListRecursive(Child, AssetPathList, Templates);
 	}
 }
 
@@ -1107,7 +1200,7 @@ void SCineAssemblySchemaWindow::SetChildrenPathRecursive(TSharedPtr<FSchemaTreeI
 	}
 }
 
-void SCineAssemblySchemaWindow::EnterEditMode(TSharedPtr<FString> ItemToRename)
+void SCineAssemblySchemaWindow::EnterEditMode(TSharedPtr<FSchemaAssetParameters> ItemToRename)
 {
 	// Get the row for the input item and put its textblock in edit mode so the user can rename the item
 	if (TSharedPtr<SSchemaAssetTableRow> Widget = StaticCastSharedPtr<SSchemaAssetTableRow>(AssetListView->WidgetFromItem(ItemToRename)))
@@ -1148,6 +1241,27 @@ void SCineAssemblySchemaWindow::OnTreeItemTextCommitted(const FText& InText, ETe
 	UpdateFolderList();
 	UpdateAssetList();
 
+	TreeView->RequestTreeRefresh();
+}
+
+void SCineAssemblySchemaWindow::OnTreeItemTemplateChanged(const FAssetData& InAssetData, TSharedPtr<FSchemaTreeItem> TreeItem)
+{
+	// Early-out if this is not an asset item
+	if (TreeItem->Type != FSchemaTreeItem::EItemType::Asset)
+	{
+		return;
+	}
+
+	const FSoftObjectPath OldSoftPath = TreeItem->AssetTemplate;
+	const FSoftObjectPath NewSoftPath = InAssetData.GetSoftObjectPath();
+	// Early-out if the name has not actually changed
+	if (OldSoftPath == NewSoftPath)
+	{
+		return;
+	}
+
+	TreeItem->AssetTemplate = NewSoftPath;
+	UpdateAssetList();
 	TreeView->RequestTreeRefresh();
 }
 
@@ -1195,14 +1309,14 @@ bool SCineAssemblySchemaWindow::ValidateFolderName(const FText& InText, FText& O
 
 	if (FoundItem && FoundItem != TreeItem)
 	{
-		OutErrorMessage = LOCTEXT("DuplicateNameErrorMessage", "A folder already exists at this location with this name");
+		OutErrorMessage = LOCTEXT("DuplicateFolderErrorMessage", "A folder already exists at this location with this name");
 		return false;
 	}
 
 	return true;
 }
 
-void SCineAssemblySchemaWindow::DeleteAssetItem(TSharedPtr<FString> InItem)
+void SCineAssemblySchemaWindow::DeleteAssetItem(TSharedPtr<FSchemaAssetParameters> InItem)
 {
 	const int32 IndexToRemove = AssetListItems.IndexOfByKey(InItem);
 	if (AssetListItems.IsValidIndex(IndexToRemove))
@@ -1265,6 +1379,11 @@ void SCineAssemblySchemaWindow::OnSchemaPropertiesChanged(const FPropertyChanged
 			CineAssemblyNamingTokens->AddMetadataToken(MetadataDesc.Key);
 		}
 	}
+	else if (PropertyName == GET_MEMBER_NAME_CHECKED(UCineAssemblySchema, ThumbnailImage))
+	{
+		// Update the schema's thumbnail brush in the style set to use the new thumbnail image
+		FCineAssemblyToolsStyle::Get().SetThumbnailBrushTextureForSchema(SchemaToConfigure->SchemaName, SchemaToConfigure->ThumbnailImage);
+	}
 }
 
 FReply SCineAssemblySchemaWindow::OnCreateAssetClicked()
@@ -1318,11 +1437,13 @@ void SCineAssemblySchemaWindow::UpdateFolderList()
 
 void SCineAssemblySchemaWindow::UpdateAssetList()
 {
-	// Update the schema's asset list
+	// Update the schema's asset list and templates
 	const TArray<FString> CachedAssetList = SchemaToConfigure->SubsequencesToCreate;
+	const TMap<FString, FSoftObjectPath> CachedSubsequenceTemplates = SchemaToConfigure->SubsequenceTemplates;
 
 	TArray<FString> AssetList;
-	GetAssetListRecursive(RootItem, AssetList);
+	TMap<FString, FSoftObjectPath> Templates;
+	GetAssetListRecursive(RootItem, AssetList, Templates);
 
 	SchemaToConfigure->DefaultAssemblyPath = TopLevelAssemblyItem->Parent->Path;
 
@@ -1331,6 +1452,33 @@ void SCineAssemblySchemaWindow::UpdateAssetList()
 		SchemaToConfigure->Modify();
 		SchemaToConfigure->SubsequencesToCreate = AssetList;
 	}
+
+	if (SchemaToConfigure->Template != TopLevelAssemblyItem->AssetTemplate)
+	{
+		SchemaToConfigure->Modify();
+		SchemaToConfigure->Template = TopLevelAssemblyItem->AssetTemplate;
+	}
+
+	bool bSubsequenceTemplatesHaveChanged = Templates.Num() != CachedSubsequenceTemplates.Num();
+
+	if (!bSubsequenceTemplatesHaveChanged)
+	{
+		for (auto Iter = Templates.CreateConstIterator(); Iter; ++Iter)
+		{
+			if (const FSoftObjectPath* Found = CachedSubsequenceTemplates.Find(Iter->Key);
+				Found == nullptr || (Found != nullptr && *Found != Iter->Value))
+			{
+				bSubsequenceTemplatesHaveChanged = true;
+				break;
+			}
+		}
+	}
+
+	if (bSubsequenceTemplatesHaveChanged)
+	{
+		SchemaToConfigure->Modify();
+		SchemaToConfigure->SubsequenceTemplates = Templates;
+	}
 }
 
 FReply SCineAssemblySchemaWindow::OnAssetRowDragDetected(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent)
@@ -1338,16 +1486,21 @@ FReply SCineAssemblySchemaWindow::OnAssetRowDragDetected(const FGeometry& MyGeom
 	if (MouseEvent.IsMouseButtonDown(EKeys::LeftMouseButton))
 	{
 		// The ListView uses single selection mode, so at most one item can ever be selected by the user
-		TArray<TSharedPtr<FString>> SelectedItems = AssetListView->GetSelectedItems();
+		TArray<TSharedPtr<FSchemaAssetParameters>> SelectedItems = AssetListView->GetSelectedItems();
 		if (SelectedItems.Num() == 1)
 		{
-			const TSharedPtr<FString>& SelectedItem = SelectedItems[0];
+			const TSharedPtr<FSchemaAssetParameters>& SelectedItem = SelectedItems[0];
 			TSharedRef<FSchemaAssetDragDrop> Operation = FSchemaAssetDragDrop::New(*SelectedItem);
 
-			Operation->OnDropNotHandled.BindLambda([this](const FString& AssetName)
+			Operation->OnDropNotHandled.BindLambda([this, WeakSelectedItem = TWeakPtr<FSchemaAssetParameters>(SelectedItem)](const FString& AssetName)
 				{
+					FSoftObjectPath RevertTemplate;
+					if (TSharedPtr<FSchemaAssetParameters> SelectedItemPtr = WeakSelectedItem.Pin())
+					{
+						RevertTemplate = SelectedItemPtr->Template;
+					}
 					// If the asset item is not dropped in a valid place, restore it to the asset list
-					AssetListItems.Add(MakeShared<FString>(AssetName));
+					AssetListItems.Add(MakeShared<FSchemaAssetParameters>(AssetName, RevertTemplate));
 					AssetListView->RequestListRefresh();
 				});
 
@@ -1376,7 +1529,7 @@ FReply SCineAssemblySchemaWindow::OnTreeRowDragDetected(const FGeometry& MyGeome
 				return FReply::Handled();
 			}
 			
-			TSharedRef<FSchemaAssetDragDrop> Operation = FSchemaAssetDragDrop::New(FPaths::GetPathLeaf(SelectedTreeItem->Path));
+			TSharedRef<FSchemaAssetDragDrop> Operation = FSchemaAssetDragDrop::New(FSchemaAssetParameters(FPaths::GetPathLeaf(SelectedTreeItem->Path), SelectedTreeItem->AssetTemplate));
 			Operation->SourceTreeItem = SelectedTreeItem;
 
 			if (SelectedTreeItem->Type == FSchemaTreeItem::EItemType::Asset)
@@ -1447,6 +1600,7 @@ FReply SCineAssemblySchemaWindow::OnTreeRowAcceptDrop(const FDragDropEvent& InDr
 
 		const FString ParentPath = InItem->Path;
 		NewItem->Path = ParentPath / Operation->ItemName;
+		NewItem->AssetTemplate = Operation->Template;
 
 		NewItem->Parent = InItem;
 
@@ -1473,10 +1627,11 @@ FReply SCineAssemblySchemaWindow::OnTreeRowAcceptDrop(const FDragDropEvent& InDr
 	return FReply::Handled();
 }
 
-TSharedRef<FSchemaAssetDragDrop> FSchemaAssetDragDrop::New(const FString& InName)
+TSharedRef<FSchemaAssetDragDrop> FSchemaAssetDragDrop::New(const FSchemaAssetParameters& InParameters)
 {
 	TSharedRef<FSchemaAssetDragDrop> DragDropOp = MakeShared<FSchemaAssetDragDrop>();
-	DragDropOp->ItemName = InName;
+	DragDropOp->ItemName = InParameters.Name;
+	DragDropOp->Template = InParameters.Template;
 	DragDropOp->MouseCursor = EMouseCursor::GrabHandClosed;
 	DragDropOp->Construct();
 

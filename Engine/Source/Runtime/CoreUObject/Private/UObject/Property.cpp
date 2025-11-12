@@ -13,6 +13,7 @@
 #include "Misc/Guid.h"
 #include "Misc/ScopeExit.h"
 #include "Misc/StringBuilder.h"
+#include "Misc/StringOutputDevice.h"
 #include "Misc/FrameRate.h"
 #include "Misc/FrameTime.h"
 #include "Misc/QualifiedFrameTime.h"
@@ -34,6 +35,10 @@
 #include "UObject/UnrealTypePrivate.h"
 #include "UObject/UObjectGlobals.h"
 #include "UObject/UObjectIterator.h"
+
+#if WITH_EDITORONLY_DATA
+#include "UObject/PropertyStateTracking.h"
+#endif
 
 DEFINE_LOG_CATEGORY(LogProperty);
 
@@ -595,80 +600,6 @@ struct TStructOpsTypeTraits<FTimecode> : public TStructOpsTypeTraitsBase2<FTimec
 };
 UE_IMPLEMENT_STRUCT("/Script/CoreUObject", Timecode);
 
-template<>
-struct TStructOpsTypeTraits<FSoftObjectPath> : public TStructOpsTypeTraitsBase2<FSoftObjectPath>
-{
-	enum
-	{
-		WithZeroConstructor = true,
-		WithStructuredSerializer = true,
-		WithCopy = true,
-		WithIdenticalViaEquality = true,
-		WithExportTextItem = true,
-		WithImportTextItem = true,
-		WithStructuredSerializeFromMismatchedTag = true,
-	};
-	static constexpr EPropertyObjectReferenceType WithSerializerObjectReferences = EPropertyObjectReferenceType::Soft;
-};
-UE_IMPLEMENT_STRUCT("/Script/CoreUObject", SoftObjectPath);
-
-template<>
-struct TStructOpsTypeTraits<FSoftClassPath> : public TStructOpsTypeTraitsBase2<FSoftClassPath>
-{
-	enum
-	{
-		WithZeroConstructor = true,
-		WithSerializer = true,
-		WithCopy = true,
-		WithIdenticalViaEquality = true,
-		WithExportTextItem = true,
-		WithImportTextItem = true,
-		WithStructuredSerializeFromMismatchedTag = true,
-	};
-	static constexpr EPropertyObjectReferenceType WithSerializerObjectReferences = EPropertyObjectReferenceType::Soft;
-};
-UE_IMPLEMENT_STRUCT("/Script/CoreUObject", SoftClassPath);
-
-template<>
-struct TStructOpsTypeTraits<FPrimaryAssetType> : public TStructOpsTypeTraitsBase2<FPrimaryAssetType>
-{
-	enum
-	{
-		WithZeroConstructor = true,
-		WithCopy = true,
-		WithIdenticalViaEquality = true,
-		WithExportTextItem = true,
-		WithImportTextItem = true,
-		WithStructuredSerializeFromMismatchedTag = true,
-	};
-};
-UE_IMPLEMENT_STRUCT("/Script/CoreUObject", PrimaryAssetType);
-
-template<>
-struct TStructOpsTypeTraits<FPrimaryAssetId> : public TStructOpsTypeTraitsBase2<FPrimaryAssetId>
-{
-	enum
-	{
-		WithZeroConstructor = true,
-		WithCopy = true,
-		WithIdenticalViaEquality = true,
-		WithExportTextItem = true,
-		WithImportTextItem = true,
-		WithStructuredSerializeFromMismatchedTag = true,
-	};
-};
-UE_IMPLEMENT_STRUCT("/Script/CoreUObject", PrimaryAssetId);
-
-template<>
-struct TStructOpsTypeTraits<FTestUndeclaredScriptStructObjectReferencesTest> : public TStructOpsTypeTraitsBase2<FTestUndeclaredScriptStructObjectReferencesTest>
-{
-	enum 
-	{
-		WithSerializer = true,
-	};
-	static constexpr EPropertyObjectReferenceType WithSerializerObjectReferences = EPropertyObjectReferenceType::Strong | EPropertyObjectReferenceType::Weak | EPropertyObjectReferenceType::Soft;
-};
-UE_IMPLEMENT_STRUCT("/Script/CoreUObject", TestUndeclaredScriptStructObjectReferencesTest);
 
 
 template<>
@@ -1150,7 +1081,19 @@ bool FProperty::ShouldSerializeValue(FArchive& Ar) const
 	// Skip editor-only properties when the archive is rejecting them
 	if (IsEditorOnlyProperty() && Ar.IsFilterEditorOnly())
 	{
-		return false;
+#if WITH_METADATA
+		// we can't tell if we are loading an optional object at this point, so we allow any AllowedInOptional properties while loading
+		// and then the later code can 
+		bool bLoadingWithEditorData = FPlatformProperties::HasEditorOnlyData() && Ar.IsLoading();
+		bool bAllowed = (bLoadingWithEditorData || Ar.IsSavingOptionalObject()) && HasMetaData("AllowedInOptional");
+		if (bAllowed)
+		{
+			UE_LOG(LogInit, Display, TEXT("allowing serialize of EO property, even when filtering EO data in an Optional object - %s"), *GetFullName());
+		}
+#else
+		bool bAllowed = false;
+#endif
+		return bAllowed;
 	}
 
 	// Otherwise serialize!
@@ -1261,7 +1204,7 @@ void FProperty::LinkInternal(FArchive& Ar)
 	check(0); // Link shouldn't call super...and we should never link an abstract property, like this base class
 }
 
-EConvertFromTypeResult FProperty::ConvertFromType(const FPropertyTag& Tag, FStructuredArchive::FSlot Slot, uint8* Data, UStruct* DefaultsStruct, const uint8* Defaults)
+EConvertFromTypeResult FProperty::ConvertFromType(const FPropertyTag& Tag, FStructuredArchive::FSlot Slot, uint8* Data, const UStruct* DefaultsStruct, const uint8* Defaults)
 {
 	return EConvertFromTypeResult::UseSerializeItem;
 }
@@ -1758,7 +1701,7 @@ const TCHAR* FProperty::ImportSingleProperty( const TCHAR* Str, void* DestData, 
 			{
 				checkf(Path, TEXT("Expecting a path"));
 				FArchiveSerializedPropertyChain Chain = Path->ToSerializedPropertyChain();
-				OverriddenProperties->RestoreOverriddenPropertyOperation(Operation.GetValue(), &Chain, /*Property*/nullptr);
+				OverriddenProperties->ConditionallyRestoreOverriddenPropertyOperation(Operation.GetValue(), &Chain, /*Property*/nullptr);
 			}
 		}
 
@@ -1992,6 +1935,13 @@ const TCHAR* FProperty::ImportSingleProperty( const TCHAR* Str, void* DestData, 
 				return Result;
 			};
 
+			// Avoid shadowed reference values (not directly imported) - callers should advance
+			// @todo - IDOs will need to capture the referenced instance to help avoid data loss
+			if (Operation.IsSet() && Operation.GetValue() == EOverriddenPropertyOperation::SubObjectsShadowing)
+			{
+				return Str;
+			}
+
 			// Handle modifying overridable operations on arrays
 			if (Operation.IsSet() && Operation.GetValue() != EOverriddenPropertyOperation::Replace)
 			{
@@ -2026,10 +1976,10 @@ const TCHAR* FProperty::ImportSingleProperty( const TCHAR* Str, void* DestData, 
 								{
 									// Need to fetch the ArrayOverriddenPropertyNode every loop as the previous iteration might have reallocated the node.
 									FArchiveSerializedPropertyChain Chain = Path->ToSerializedPropertyChain();
-									if (FOverriddenPropertyNode* ArrayOverriddenPropertyNode = OverriddenProperties ? OverriddenProperties->SetOverriddenPropertyOperation(EOverriddenPropertyOperation::Modified, &Chain, /*Property*/nullptr) : nullptr)
+									if (FOverriddenPropertyNode* ArrayOverriddenPropertyNode = OverriddenProperties ? OverriddenProperties->RestoreOverriddenPropertyOperation(EOverriddenPropertyOperation::Modified, &Chain, /*Property*/nullptr) : nullptr)
 									{
 										// Rebuild the overridden info
-										OverriddenProperties->SetSubObjectOperation(EOverriddenPropertyOperation::Remove, *ArrayOverriddenPropertyNode, RemovedSubObject);
+										OverriddenProperties->RestoreSubObjectOperation(EOverriddenPropertyOperation::Remove, *ArrayOverriddenPropertyNode, RemovedSubObject);
 									}
 								}
 							}
@@ -2072,10 +2022,10 @@ const TCHAR* FProperty::ImportSingleProperty( const TCHAR* Str, void* DestData, 
 									{
 										// Need to fetch the ArrayOverriddenPropertyNode every loop as the previous iteration might have reallocated the node.
 										FArchiveSerializedPropertyChain Chain = Path->ToSerializedPropertyChain();
-										if (FOverriddenPropertyNode* ArrayOverriddenPropertyNode = OverriddenProperties ? OverriddenProperties->SetOverriddenPropertyOperation(EOverriddenPropertyOperation::Modified, &Chain, /*Property*/nullptr) : nullptr)
+										if (FOverriddenPropertyNode* ArrayOverriddenPropertyNode = OverriddenProperties ? OverriddenProperties->RestoreOverriddenPropertyOperation(EOverriddenPropertyOperation::Modified, &Chain, /*Property*/nullptr) : nullptr)
 										{
 											// Rebuild the overridden info
-											OverriddenProperties->SetSubObjectOperation(EOverriddenPropertyOperation::Add, *ArrayOverriddenPropertyNode, AddedSubObject);
+											OverriddenProperties->RestoreSubObjectOperation(EOverriddenPropertyOperation::Add, *ArrayOverriddenPropertyNode, AddedSubObject);
 										}
 									}
 								}
@@ -2118,11 +2068,11 @@ const TCHAR* FProperty::ImportSingleProperty( const TCHAR* Str, void* DestData, 
 							{
 								// Need to fetch the MapOverriddenPropertyNode every loop as the previous might have reallocated the node.
 								FArchiveSerializedPropertyChain Chain = Path->ToSerializedPropertyChain();
-								if (FOverriddenPropertyNode* MapOverriddenPropertyNode = OverriddenProperties ? OverriddenProperties->SetOverriddenPropertyOperation(EOverriddenPropertyOperation::Modified, &Chain, /*Property*/nullptr) : nullptr)
+								if (FOverriddenPropertyNode* MapOverriddenPropertyNode = OverriddenProperties ? OverriddenProperties->RestoreOverriddenPropertyOperation(EOverriddenPropertyOperation::Modified, &Chain, /*Property*/nullptr) : nullptr)
 								{
 									// Rebuild the overridden info
 									FOverriddenPropertyNodeID RemovedKeyID = FOverriddenPropertyNodeID::FromMapKey(MapProperty->KeyProp, TempKeyValueStorage);
-									OverriddenProperties->SetSubPropertyOperation(EOverriddenPropertyOperation::Remove, *MapOverriddenPropertyNode, RemovedKeyID);
+									OverriddenProperties->RestoreSubPropertyOperation(EOverriddenPropertyOperation::Remove, *MapOverriddenPropertyNode, RemovedKeyID);
 								}
 							}
 
@@ -2161,11 +2111,11 @@ const TCHAR* FProperty::ImportSingleProperty( const TCHAR* Str, void* DestData, 
 							{
 								// Need to fetch the MapOverriddenPropertyNode every loop as the previous might have reallocated the node.
 								FArchiveSerializedPropertyChain Chain = Path->ToSerializedPropertyChain();
-								if (FOverriddenPropertyNode* MapOverriddenPropertyNode = OverriddenProperties ? OverriddenProperties->SetOverriddenPropertyOperation(EOverriddenPropertyOperation::Modified, &Chain, /*Property*/nullptr) : nullptr)
+								if (FOverriddenPropertyNode* MapOverriddenPropertyNode = OverriddenProperties ? OverriddenProperties->RestoreOverriddenPropertyOperation(EOverriddenPropertyOperation::Modified, &Chain, /*Property*/nullptr) : nullptr)
 								{
 									// Rebuild the overridden info
 									FOverriddenPropertyNodeID ModifiedKeyID = FOverriddenPropertyNodeID::FromMapKey(MapProperty->KeyProp, TempKeyValueStorage);
-									OverriddenProperties->SetSubPropertyOperation(EOverriddenPropertyOperation::Modified, *MapOverriddenPropertyNode, ModifiedKeyID);
+									OverriddenProperties->RestoreSubPropertyOperation(EOverriddenPropertyOperation::Modified, *MapOverriddenPropertyNode, ModifiedKeyID);
 								}
 							}
 							return Result;
@@ -2202,11 +2152,11 @@ const TCHAR* FProperty::ImportSingleProperty( const TCHAR* Str, void* DestData, 
 							{
 								// Need to fetch the MapOverriddenPropertyNode every loop as the previous might have reallocated the node.
 								FArchiveSerializedPropertyChain Chain = Path->ToSerializedPropertyChain();
-								if (FOverriddenPropertyNode* MapOverriddenPropertyNode = OverriddenProperties ? OverriddenProperties->SetOverriddenPropertyOperation(EOverriddenPropertyOperation::Modified, &Chain, /*Property*/nullptr) : nullptr)
+								if (FOverriddenPropertyNode* MapOverriddenPropertyNode = OverriddenProperties ? OverriddenProperties->RestoreOverriddenPropertyOperation(EOverriddenPropertyOperation::Modified, &Chain, /*Property*/nullptr) : nullptr)
 								{
 									// Rebuild the overridden info
 									FOverriddenPropertyNodeID AddedKeyID = FOverriddenPropertyNodeID::FromMapKey(MapProperty->KeyProp, TempKeyValueStorage);
-									OverriddenProperties->SetSubPropertyOperation(EOverriddenPropertyOperation::Add, *MapOverriddenPropertyNode, AddedKeyID);
+									OverriddenProperties->RestoreSubPropertyOperation(EOverriddenPropertyOperation::Add, *MapOverriddenPropertyNode, AddedKeyID);
 								}
 							}
 							return Result;
@@ -2406,7 +2356,7 @@ void FProperty::CopyValuesInternal( void* Dest, void const* Src, int32 Count  ) 
 
 uint32 FProperty::GetValueTypeHashInternal(const void* Src) const
 {
-	check(false); // you need to deal with the virtual call
+	checkf(false, TEXT("Missing implementation for GetValueTypeHashInternal with ID %s and Name %s"), *GetID().ToString(), *GetName()); // you need to deal with the virtual call
 	return 0;
 }
 

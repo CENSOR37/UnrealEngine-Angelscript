@@ -12,15 +12,11 @@
 #include "VulkanLLM.h"
 #include "VulkanDescriptorSets.h"
 #include "RHICoreShader.h"
+#include "VulkanBindlessDescriptorManager.h"
 
-TAutoConsoleVariable<int32> GDynamicGlobalUBs(
-	TEXT("r.Vulkan.DynamicGlobalUBs"),
-	2,
-	TEXT("2 to treat ALL uniform buffers as dynamic [default]\n")\
-	TEXT("1 to treat global/packed uniform buffers as dynamic\n")\
-	TEXT("0 to treat them as regular"),
-	ECVF_ReadOnly | ECVF_RenderThreadSafe
-);
+
+extern int32 GVulkanGraphicPipelineLibraryLinkingMode;
+
 
 static int32 GVulkanCompressSPIRV = 0;
 static FAutoConsoleVariableRef GVulkanCompressSPIRVCVar(
@@ -60,6 +56,158 @@ static void ReadShaderOptionalData(FShaderCodeReader& ShaderCode, ShaderType* RH
 #endif
 }
 
+static VkPipeline CreatePreRasterShaderLibrary(FVulkanDevice* Device, FVulkanShader* Shader, VkShaderStageFlagBits StageFlag)
+{
+	if (StageFlag == VK_SHADER_STAGE_VERTEX_BIT)
+	{
+		INC_DWORD_STAT(STAT_VulkanNumVSLibs);
+	}
+	else if (StageFlag == VK_SHADER_STAGE_MESH_BIT_EXT)
+	{
+		INC_DWORD_STAT(STAT_VulkanNumMSLibs);
+	}
+	else
+	{
+		checkNoEntry();
+	}
+
+#if VULKAN_ENABLE_AGGRESSIVE_STATS
+	TRACE_CPUPROFILER_EVENT_SCOPE_CONDITIONAL(VulkanVSLibTime, (StageFlag == VK_SHADER_STAGE_VERTEX_BIT));
+	TRACE_CPUPROFILER_EVENT_SCOPE_CONDITIONAL(VulkanMSLibTime, (StageFlag == VK_SHADER_STAGE_MESH_BIT_EXT));
+#endif
+
+	VkShaderModuleCreateInfo ModuleCreateInfo;
+	ZeroVulkanStruct(ModuleCreateInfo, VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO);
+
+	TArrayView<uint32> SpirvCode = Shader->GetSpirvCode().GetCodeView();
+	ModuleCreateInfo.codeSize = SpirvCode.Num() * sizeof(uint32);
+	ModuleCreateInfo.pCode = SpirvCode.GetData();
+
+	VkGraphicsPipelineLibraryCreateInfoEXT LibraryInfo;
+	ZeroVulkanStruct(LibraryInfo, VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_LIBRARY_CREATE_INFO_EXT);
+	LibraryInfo.flags = VK_GRAPHICS_PIPELINE_LIBRARY_PRE_RASTERIZATION_SHADERS_BIT_EXT;
+
+	VkPipelineShaderStageCreateInfo ShaderStageCreateInfo;
+	ZeroVulkanStruct(ShaderStageCreateInfo, VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO);
+	ShaderStageCreateInfo.pNext = &ModuleCreateInfo;
+	ShaderStageCreateInfo.stage = StageFlag;
+
+	ANSICHAR EntryPoint[24];
+	Shader->GetEntryPoint(EntryPoint, 24);
+	ShaderStageCreateInfo.pName = EntryPoint;
+
+	// See table for pre-raster: https://docs.vulkan.org/guide/latest/dynamic_state_map.html
+	const VkDynamicState PreRasterDynamicStates[] = {
+		VK_DYNAMIC_STATE_DEPTH_BIAS,
+		VK_DYNAMIC_STATE_CULL_MODE, // ext1
+		VK_DYNAMIC_STATE_VIEWPORT_WITH_COUNT_EXT, // ext1
+		VK_DYNAMIC_STATE_SCISSOR_WITH_COUNT_EXT, // ext1
+		VK_DYNAMIC_STATE_DEPTH_BIAS_ENABLE,  // ext2
+		VK_DYNAMIC_STATE_POLYGON_MODE_EXT  // ext3
+	};
+
+	VkPipelineDynamicStateCreateInfo DynamicStateCreateInfo;
+	ZeroVulkanStruct(DynamicStateCreateInfo, VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO);
+	DynamicStateCreateInfo.dynamicStateCount = UE_ARRAY_COUNT(PreRasterDynamicStates);
+	DynamicStateCreateInfo.pDynamicStates = PreRasterDynamicStates;
+
+	// These struct's important fields are dynamic, set the rest to the default
+	VkPipelineRasterizationStateCreateInfo RasterizerState;
+	FVulkanRasterizerState::ResetCreateInfo(RasterizerState);
+
+	VkGraphicsPipelineCreateInfo GraphicsPipelineCreateInfo;
+	ZeroVulkanStruct(GraphicsPipelineCreateInfo, VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO);
+	GraphicsPipelineCreateInfo.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
+	GraphicsPipelineCreateInfo.pNext = &LibraryInfo;
+	GraphicsPipelineCreateInfo.flags = VK_PIPELINE_CREATE_LIBRARY_BIT_KHR | VK_PIPELINE_CREATE_DESCRIPTOR_BUFFER_BIT_EXT | 
+		(GVulkanGraphicPipelineLibraryLinkingMode == 1 ? VK_PIPELINE_CREATE_RETAIN_LINK_TIME_OPTIMIZATION_INFO_BIT_EXT : 0);
+	GraphicsPipelineCreateInfo.stageCount = 1;
+	GraphicsPipelineCreateInfo.pStages = &ShaderStageCreateInfo;
+	GraphicsPipelineCreateInfo.layout = Device->GetBindlessDescriptorManager()->GetPipelineLayout();
+	GraphicsPipelineCreateInfo.pDynamicState = &DynamicStateCreateInfo;
+	GraphicsPipelineCreateInfo.pRasterizationState = &RasterizerState;
+
+	VkPipeline PipelineLibrary = VK_NULL_HANDLE;
+	VERIFYVULKANRESULT(VulkanRHI::vkCreateGraphicsPipelines(Device->GetHandle(), VK_NULL_HANDLE, 1, &GraphicsPipelineCreateInfo, VULKAN_CPU_ALLOCATOR, &PipelineLibrary));
+	return PipelineLibrary;
+}
+
+static VkPipeline CreatePixelShaderLibrary(FVulkanDevice* Device, FVulkanShader* PixelShader)
+{
+	INC_DWORD_STAT(STAT_VulkanNumPSLibs);
+
+#if VULKAN_ENABLE_AGGRESSIVE_STATS
+	TRACE_CPUPROFILER_EVENT_SCOPE(VulkanPSLibTime);
+#endif
+
+	VkShaderModuleCreateInfo ModuleCreateInfo;
+	ZeroVulkanStruct(ModuleCreateInfo, VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO);
+
+	TArrayView<uint32> SpirvCode = PixelShader->GetSpirvCode().GetCodeView();
+	ModuleCreateInfo.codeSize = SpirvCode.Num() * sizeof(uint32);
+	ModuleCreateInfo.pCode = SpirvCode.GetData();
+
+	VkGraphicsPipelineLibraryCreateInfoEXT LibraryInfo;
+	ZeroVulkanStruct(LibraryInfo, VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_LIBRARY_CREATE_INFO_EXT);
+	LibraryInfo.flags = VK_GRAPHICS_PIPELINE_LIBRARY_FRAGMENT_SHADER_BIT_EXT;
+
+	VkPipelineRenderingCreateInfo RenderingCreateInfo;  
+	ZeroVulkanStruct(RenderingCreateInfo, VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO);
+	RenderingCreateInfo.viewMask = 0;  // :todo-jn: fill viewMask for multiview
+	LibraryInfo.pNext = &RenderingCreateInfo;
+
+	VkPipelineShaderStageCreateInfo ShaderStageCreateInfo;
+	ZeroVulkanStruct(ShaderStageCreateInfo, VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO);
+	ShaderStageCreateInfo.pNext = &ModuleCreateInfo;
+	ShaderStageCreateInfo.stage = VK_SHADER_STAGE_FRAGMENT_BIT;
+
+	ANSICHAR EntryPoint[24];
+	PixelShader->GetEntryPoint(EntryPoint, 24);
+	ShaderStageCreateInfo.pName = EntryPoint;
+
+	// See table for fragment shader: https://docs.vulkan.org/guide/latest/dynamic_state_map.html
+	const VkDynamicState FragmentShaderDynamicStates[] = {
+		VK_DYNAMIC_STATE_STENCIL_REFERENCE,
+		VK_DYNAMIC_STATE_DEPTH_BOUNDS,
+		VK_DYNAMIC_STATE_STENCIL_TEST_ENABLE, // ext1
+		VK_DYNAMIC_STATE_STENCIL_OP, // ext1
+		VK_DYNAMIC_STATE_DEPTH_COMPARE_OP, // ext1
+		VK_DYNAMIC_STATE_DEPTH_TEST_ENABLE, // ext1
+		VK_DYNAMIC_STATE_DEPTH_BOUNDS_TEST_ENABLE, // ext1
+		VK_DYNAMIC_STATE_DEPTH_WRITE_ENABLE, // ext1
+		VK_DYNAMIC_STATE_RASTERIZATION_SAMPLES_EXT, // ext3
+		VK_DYNAMIC_STATE_ALPHA_TO_COVERAGE_ENABLE_EXT // ext3
+	};
+
+	VkPipelineDynamicStateCreateInfo DynamicStateCreateInfo;
+	ZeroVulkanStruct(DynamicStateCreateInfo, VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO);
+	DynamicStateCreateInfo.dynamicStateCount = UE_ARRAY_COUNT(FragmentShaderDynamicStates);
+	DynamicStateCreateInfo.pDynamicStates = FragmentShaderDynamicStates;
+
+	// These struct's important fields are dynamic, set the rest to the default
+	VkPipelineMultisampleStateCreateInfo MultisampleStateCreateInfo;
+	ZeroVulkanStruct(MultisampleStateCreateInfo, VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO);
+	VkPipelineDepthStencilStateCreateInfo DepthStencilStateCreateInfo;
+	ZeroVulkanStruct(DepthStencilStateCreateInfo, VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO);
+
+	VkGraphicsPipelineCreateInfo GraphicsPipelineCreateInfo;
+	ZeroVulkanStruct(GraphicsPipelineCreateInfo, VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO);
+	GraphicsPipelineCreateInfo.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
+	GraphicsPipelineCreateInfo.pNext = &LibraryInfo;
+	GraphicsPipelineCreateInfo.flags = VK_PIPELINE_CREATE_LIBRARY_BIT_KHR | VK_PIPELINE_CREATE_DESCRIPTOR_BUFFER_BIT_EXT |
+		(GVulkanGraphicPipelineLibraryLinkingMode == 1 ? VK_PIPELINE_CREATE_RETAIN_LINK_TIME_OPTIMIZATION_INFO_BIT_EXT : 0);
+	GraphicsPipelineCreateInfo.stageCount = 1;
+	GraphicsPipelineCreateInfo.pStages = &ShaderStageCreateInfo;
+	GraphicsPipelineCreateInfo.pMultisampleState = &MultisampleStateCreateInfo;
+	GraphicsPipelineCreateInfo.pDepthStencilState = &DepthStencilStateCreateInfo;
+	GraphicsPipelineCreateInfo.layout = Device->GetBindlessDescriptorManager()->GetPipelineLayout();
+	GraphicsPipelineCreateInfo.pDynamicState = &DynamicStateCreateInfo;
+
+	VkPipeline PipelineLibrary = VK_NULL_HANDLE;
+	VERIFYVULKANRESULT(VulkanRHI::vkCreateGraphicsPipelines(Device->GetHandle(), VK_NULL_HANDLE, 1, &GraphicsPipelineCreateInfo, VULKAN_CPU_ALLOCATOR, &PipelineLibrary));
+	return PipelineLibrary;
+}
+
 template <typename ShaderType> 
 ShaderType* FVulkanShaderFactory::CreateShader(TArrayView<const uint8> Code, FVulkanDevice* Device)
 {
@@ -97,6 +245,22 @@ ShaderType* FVulkanShaderFactory::CreateShader(TArrayView<const uint8> Code, FVu
 
 				FShaderCodeReader ShaderCode(Code);
 				ReadShaderOptionalData(ShaderCode, RetShader);
+
+				if (Device->SupportsGraphicPipelineLibraries())
+				{
+					if (std::is_same_v<ShaderType, FVulkanVertexShader>)
+					{
+						RetShader->PipelineLibrary = CreatePreRasterShaderLibrary(Device, RetShader, VK_SHADER_STAGE_VERTEX_BIT);
+					}
+					if (std::is_same_v<ShaderType, FVulkanMeshShader>)
+					{
+						RetShader->PipelineLibrary = CreatePreRasterShaderLibrary(Device, RetShader, VK_SHADER_STAGE_MESH_BIT_EXT);
+					}
+					if (std::is_same_v<ShaderType, FVulkanPixelShader>)
+					{
+						RetShader->PipelineLibrary = CreatePixelShaderLibrary(Device, RetShader);
+					}
+				}
 			}
 		}
 	}
@@ -255,6 +419,7 @@ FVulkanDevice* FVulkanShaderModule::Device = nullptr;
 
 FVulkanShaderModule::~FVulkanShaderModule()
 {
+	DEC_DWORD_STAT(STAT_VulkanNumShaderModule);
 	Device->GetDeferredDeletionQueue().EnqueueResource(VulkanRHI::FDeferredDeletionQueue2::EType::ShaderModule, ActualShaderModule);
 }
 
@@ -318,6 +483,12 @@ FVulkanShader::FVulkanShader(FVulkanDevice* InDevice, EShaderFrequency InFrequen
 
 static TRefCountPtr<FVulkanShaderModule> CreateShaderModule(FVulkanDevice* Device, FVulkanShader::FSpirvCode& SpirvCode)
 {
+	INC_DWORD_STAT(STAT_VulkanNumShaderModule);
+
+#if VULKAN_ENABLE_AGGRESSIVE_STATS
+	TRACE_CPUPROFILER_EVENT_SCOPE(VulkanShaderModuleTime);
+#endif
+
 	const TArrayView<uint32> Spirv = SpirvCode.GetCodeView();
 	VkShaderModule ShaderModule;
 	VkShaderModuleCreateInfo ModuleCreateInfo;
@@ -337,7 +508,7 @@ static TRefCountPtr<FVulkanShaderModule> CreateShaderModule(FVulkanDevice* Devic
 	}
 #endif
 
-	VERIFYVULKANRESULT(VulkanRHI::vkCreateShaderModule(Device->GetInstanceHandle(), &ModuleCreateInfo, VULKAN_CPU_ALLOCATOR, &ShaderModule));
+	VERIFYVULKANRESULT(VulkanRHI::vkCreateShaderModule(Device->GetHandle(), &ModuleCreateInfo, VULKAN_CPU_ALLOCATOR, &ShaderModule));
 	
 	TRefCountPtr<FVulkanShaderModule> ReturnPtr = TRefCountPtr<FVulkanShaderModule>(new FVulkanShaderModule(Device, ShaderModule));
 
@@ -561,6 +732,25 @@ FVulkanShader::~FVulkanShader()
 {
 	PurgeShaderModules();
 	Device->GetShaderFactory().OnDeleteShader(*this);
+
+	if (PipelineLibrary)
+	{
+		Device->GetDeferredDeletionQueue().EnqueueResource(VulkanRHI::FDeferredDeletionQueue2::EType::Pipeline, PipelineLibrary);
+		PipelineLibrary = VK_NULL_HANDLE;
+
+		if (Frequency == SF_Vertex)
+		{
+			DEC_DWORD_STAT(STAT_VulkanNumVSLibs);
+		}
+		else if (Frequency == SF_Mesh)
+		{
+			DEC_DWORD_STAT(STAT_VulkanNumMSLibs);
+		}
+		else if (Frequency == SF_Pixel)
+		{
+			DEC_DWORD_STAT(STAT_VulkanNumPSLibs);
+		}
+	}
 }
 
 void FVulkanShader::PurgeShaderModules()
@@ -621,201 +811,6 @@ FRayTracingShaderRHIRef FVulkanDynamicRHI::RHICreateRayTracingShader(TArrayView<
 	}
 }
 
-FVulkanLayout::FVulkanLayout(FVulkanDevice* InDevice, bool InGfxLayout, bool InUsesBindless)
-	: VulkanRHI::FDeviceChild(InDevice)
-	, bIsGfxLayout(InGfxLayout)
-	, bUsesBindless(InUsesBindless)
-	, DescriptorSetLayout(Device)
-	, PipelineLayout(VK_NULL_HANDLE)
-{
-}
-
-FVulkanLayout::~FVulkanLayout()
-{
-	if (PipelineLayout != VK_NULL_HANDLE)
-	{
-		Device->GetDeferredDeletionQueue().EnqueueResource(VulkanRHI::FDeferredDeletionQueue2::EType::PipelineLayout, PipelineLayout);
-		PipelineLayout = VK_NULL_HANDLE;
-	}
-}
-
-void FVulkanLayout::Compile(FVulkanDescriptorSetLayoutMap& DSetLayoutMap)
-{
-	check(PipelineLayout == VK_NULL_HANDLE);
-
-	DescriptorSetLayout.Compile(DSetLayoutMap);
-
-	if (!bUsesBindless)
-	{
-		VkPipelineLayoutCreateInfo PipelineLayoutCreateInfo;
-		ZeroVulkanStruct(PipelineLayoutCreateInfo, VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO);
-
-		const TArray<VkDescriptorSetLayout>& LayoutHandles = DescriptorSetLayout.GetHandles();
-		PipelineLayoutCreateInfo.setLayoutCount = LayoutHandles.Num();
-		PipelineLayoutCreateInfo.pSetLayouts = LayoutHandles.GetData();
-		//PipelineLayoutCreateInfo.pushConstantRangeCount = 0;
-		VERIFYVULKANRESULT(VulkanRHI::vkCreatePipelineLayout(Device->GetInstanceHandle(), &PipelineLayoutCreateInfo, VULKAN_CPU_ALLOCATOR, &PipelineLayout));
-	}
-}
-
-uint32 FVulkanDescriptorSetWriter::SetupDescriptorWrites(
-	const TArray<VkDescriptorType>& Types, FVulkanHashableDescriptorInfo* InHashableDescriptorInfos,
-	VkWriteDescriptorSet* InWriteDescriptors, VkDescriptorImageInfo* InImageInfo, VkDescriptorBufferInfo* InBufferInfo, uint8* InBindingToDynamicOffsetMap,
-	VkWriteDescriptorSetAccelerationStructureKHR* InAccelerationStructuresWriteDescriptors,
-	VkAccelerationStructureKHR* InAccelerationStructures,
-	const FVulkanSamplerState& DefaultSampler, const FVulkanView::FTextureView& DefaultImageView)
-{
-	HashableDescriptorInfos = InHashableDescriptorInfos;
-	WriteDescriptors = InWriteDescriptors;
-	NumWrites = Types.Num();
-
-	BindingToDynamicOffsetMap = InBindingToDynamicOffsetMap;
-
-	InitWrittenMasks(NumWrites);
-
-	uint32 DynamicOffsetIndex = 0;
-
-	for (int32 Index = 0; Index < Types.Num(); ++Index)
-	{
-		InWriteDescriptors->sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-		InWriteDescriptors->dstBinding = Index;
-		InWriteDescriptors->descriptorCount = 1;
-		InWriteDescriptors->descriptorType = Types[Index];
-
-		switch (Types[Index])
-		{
-		case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC:
-			BindingToDynamicOffsetMap[Index] = DynamicOffsetIndex;
-			++DynamicOffsetIndex;
-			InWriteDescriptors->pBufferInfo = InBufferInfo++;
-			break;
-		case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER:
-		case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER:
-			InWriteDescriptors->pBufferInfo = InBufferInfo++;
-			break;
-		case VK_DESCRIPTOR_TYPE_SAMPLER:
-			SetWrittenBase(Index); //samplers have a default setting, don't assert on those yet.
-		case VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER:
-		case VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE:
-		case VK_DESCRIPTOR_TYPE_STORAGE_IMAGE:
-		case VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT:
-			// Texture.Load() still requires a default sampler...
-			if (InHashableDescriptorInfos) // UseVulkanDescriptorCache()
-			{
-				InHashableDescriptorInfos[Index].Image.SamplerId = DefaultSampler.SamplerId;
-				InHashableDescriptorInfos[Index].Image.ImageViewId = DefaultImageView.ViewId;
-				InHashableDescriptorInfos[Index].Image.ImageLayout = static_cast<uint32>(VK_IMAGE_LAYOUT_GENERAL);
-			}
-			InImageInfo->sampler = DefaultSampler.Sampler;
-			InImageInfo->imageView = DefaultImageView.View;
-			InImageInfo->imageLayout = VK_IMAGE_LAYOUT_GENERAL;
-			InWriteDescriptors->pImageInfo = InImageInfo++;
-			break;
-		case VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER:
-		case VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER:
-			break;
-		case VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR:
-			InAccelerationStructuresWriteDescriptors->sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR;
-			InAccelerationStructuresWriteDescriptors->pNext = nullptr;
-			InAccelerationStructuresWriteDescriptors->accelerationStructureCount = 1;
-			InAccelerationStructuresWriteDescriptors->pAccelerationStructures = InAccelerationStructures++;
-			InWriteDescriptors->pNext = InAccelerationStructuresWriteDescriptors++;
-			break;
-		default:
-			checkf(0, TEXT("Unsupported descriptor type %d"), (int32)Types[Index]);
-			break;
-		}
-		++InWriteDescriptors;
-	}
-
-	return DynamicOffsetIndex;
-}
-
-void FVulkanDescriptorSetsLayoutInfo::ProcessBindingsForStage(VkShaderStageFlagBits StageFlags, ShaderStage::EStage DescSetStage, const FVulkanShaderHeader& CodeHeader, FUniformBufferGatherInfo& OutUBGatherInfo) const
-{
-	OutUBGatherInfo.CodeHeaders[DescSetStage] = &CodeHeader;
-}
-
-template<bool bIsCompute>
-void FVulkanDescriptorSetsLayoutInfo::FinalizeBindings(const FVulkanDevice& Device, const FUniformBufferGatherInfo& UBGatherInfo, const TArrayView<FRHISamplerState*>& ImmutableSamplers, bool bUsesBindless)
-{
-	// We'll be reusing this struct
-	VkDescriptorSetLayoutBinding Binding;
-	FMemory::Memzero(Binding);
-	Binding.descriptorCount = 1;
-
-	const bool bConvertAllUBsToDynamic = !bUsesBindless && (GDynamicGlobalUBs.GetValueOnAnyThread() > 1);
-	const bool bConvertPackedUBsToDynamic = !bUsesBindless && (bConvertAllUBsToDynamic || (GDynamicGlobalUBs.GetValueOnAnyThread() == 1));
-	const uint32 MaxDescriptorSetUniformBuffersDynamic = Device.GetLimits().maxDescriptorSetUniformBuffersDynamic;
-
-	int32 CurrentImmutableSampler = 0;
-	for (int32 Stage = 0; Stage < (bIsCompute ? ShaderStage::NumComputeStages : ShaderStage::NumGraphicsStages); ++Stage)
-	{
-		checkSlow(StageInfos[Stage].IsEmpty());
-
-		if (const FVulkanShaderHeader* ShaderHeader = UBGatherInfo.CodeHeaders[Stage])
-		{
-			FStageInfo& StageInfo = StageInfos[Stage];
-
-			Binding.stageFlags = UEFrequencyToVKStageBit(bIsCompute ? SF_Compute : ShaderStage::GetFrequencyForGfxStage((ShaderStage::EStage)Stage));
-
-			StageInfo.PackedGlobalsSize = ShaderHeader->PackedGlobalsSize;
-			StageInfo.NumBoundUniformBuffers = ShaderHeader->NumBoundUniformBuffers;
-
-			for (int32 BindingIndex = 0; BindingIndex < ShaderHeader->Bindings.Num(); ++BindingIndex)
-			{
-				const VkDescriptorType DescriptorType = (VkDescriptorType)ShaderHeader->Bindings[BindingIndex].DescriptorType;
-
-				const bool bIsUniformBuffer = (DescriptorType == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER);
-				const bool bIsGlobalPackedConstants = bIsUniformBuffer && ShaderHeader->PackedGlobalsSize && (BindingIndex == 0);
-
-				if (bIsGlobalPackedConstants)
-				{
-					const VkDescriptorType UBType = bConvertPackedUBsToDynamic ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC : VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-
-					const uint32 NewBindingIndex = StageInfo.Types.Add(UBType);
-					checkf(NewBindingIndex == 0, TEXT("Packed globals should always be the first binding!"));
-
-					Binding.binding = NewBindingIndex;
-					Binding.descriptorType = UBType;
-					AddDescriptor(Stage, Binding);
-				}
-				else if (bIsUniformBuffer)
-				{
-					VkDescriptorType UBType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-					if (bConvertAllUBsToDynamic && LayoutTypes[VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC] < MaxDescriptorSetUniformBuffersDynamic)
-					{
-						UBType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
-					}
-
-					// Here we might mess up with the stageFlags, so reset them every loop
-					Binding.descriptorType = UBType;
-					const FVulkanShaderHeader::FUniformBufferInfo& UBInfo = ShaderHeader->UniformBufferInfos[BindingIndex];
-					const bool bUBHasConstantData = (BindingIndex < (int32)ShaderHeader->NumBoundUniformBuffers);
-					if (bUBHasConstantData)
-					{
-						const uint32 NewBindingIndex = StageInfo.Types.Add(UBType);
-						check(NewBindingIndex == BindingIndex);
-						Binding.binding = NewBindingIndex;
-						AddDescriptor(Stage, Binding);
-					}
-				}
-				else
-				{
-					const uint32 NewTypeIndex = StageInfo.Types.Add(DescriptorType);
-					check(NewTypeIndex == BindingIndex);
-					Binding.binding = BindingIndex;
-					Binding.descriptorType = DescriptorType;
-					AddDescriptor(Stage, Binding);
-				}
-			}
-		}
-	}
-
-	CompileTypesUsageID();
-	GenerateHash(ImmutableSamplers, bIsCompute ? VK_PIPELINE_BIND_POINT_COMPUTE : VK_PIPELINE_BIND_POINT_GRAPHICS);
-}
-
 FVulkanBoundShaderState::FVulkanBoundShaderState(FRHIVertexDeclaration* InVertexDeclarationRHI, FRHIVertexShader* InVertexShaderRHI,
 	FRHIPixelShader* InPixelShaderRHI, FRHIGeometryShader* InGeometryShaderRHI)
 	: CacheLink(InVertexDeclarationRHI, InVertexShaderRHI, InPixelShaderRHI, InGeometryShaderRHI, this)
@@ -850,7 +845,3 @@ FBoundShaderStateRHIRef FVulkanDynamicRHI::RHICreateBoundShaderState(
 
 	return new FVulkanBoundShaderState(VertexDeclarationRHI, VertexShaderRHI, PixelShaderRHI, GeometryShaderRHI);
 }
-
-
-template void FVulkanDescriptorSetsLayoutInfo::FinalizeBindings<true>(const FVulkanDevice& Device, const FUniformBufferGatherInfo& UBGatherInfo, const TArrayView<FRHISamplerState*>& ImmutableSamplers, bool bUsesBindless);
-template void FVulkanDescriptorSetsLayoutInfo::FinalizeBindings<false>(const FVulkanDevice& Device, const FUniformBufferGatherInfo& UBGatherInfo, const TArrayView<FRHISamplerState*>& ImmutableSamplers, bool bUsesBindless);

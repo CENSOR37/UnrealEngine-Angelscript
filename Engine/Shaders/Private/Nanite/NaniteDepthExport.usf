@@ -143,7 +143,7 @@ void DepthExport(uint2 GroupId : SV_GroupID, uint ThreadIndex : SV_GroupIndex)
 				const uint ShadingBin = GetMaterialShadingBin(Cluster, InstanceData.PrimitiveId, MeshPassIndex, TriIndex);
 
 				const bool bIsDecalReceiver = (PrimitiveData.Flags & PRIMITIVE_SCENE_DATA_FLAG_DECAL_RECEIVER) != 0 && View.ShowDecalsMask > 0;
-				const bool bHasDistanceField = (PrimitiveData.Flags & PRIMITIVE_SCENE_DATA_FLAG_HAS_DISTANCE_FIELD_REPRESENTATION) != 0;
+				const bool bHasRayTracingRepresentation = (PrimitiveData.Flags & PRIMITIVE_SCENE_DATA_FLAG_HAS_RAY_TRACING_REPRESENTATION) != 0;
 
 				SceneDepthValue = NaniteDepthValue;
 
@@ -165,7 +165,11 @@ void DepthExport(uint2 GroupId : SV_GroupID, uint ThreadIndex : SV_GroupIndex)
 				}
 
 			#if VELOCITY_EXPORT
-				// Don't output velocity here for WPO clusters, as their velocity must be calculated in the base pass
+				// Don't output velocity here for WPO clusters, as their velocity must be calculated in the base pass.
+				// The same is technically also true for first person primitives with material programmable world space -> first person interpolation.
+				// Unfortunately, we don't have a NANITE_CULLING_FLAG for that case (and don't want to always load the MaterialFlags),
+				// so we just output fixed function velocity here and then potentially overwrite in the base pass with velocity taking the material driven interpolation into account.
+				// TODO: Find a way to skip writing velocity here if the material is using the FP lerp feature (bFirstPersonLerp in FNaniteMaterialFlags).
 				bool bWPOEnabled = (VisibleCluster.Flags & NANITE_CULLING_FLAG_ENABLE_WPO) != 0;
 				const bool bFallbackRasterBin = (VisibleCluster.Flags & NANITE_CULLING_FLAG_FALLBACK_RASTER) != 0;
 		
@@ -186,7 +190,7 @@ void DepthExport(uint2 GroupId : SV_GroupID, uint ThreadIndex : SV_GroupIndex)
 					ShadingBin,
 					D3D12_SHADING_RATE_1X1,
 					bIsDecalReceiver,
-					bHasDistanceField,
+					bHasRayTracingRepresentation,
 					GetPrimitive_LightingChannelMask_FromFlags(PrimitiveData.Flags)
 				);
 			#endif

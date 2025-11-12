@@ -157,7 +157,10 @@ FNiagaraSystemInstance::FNiagaraSystemInstance(UWorld& InWorld, UNiagaraSystem& 
 		InstanceParameters.SetOwner(InAttachComponent);
 	}
 
-	ComputeDispatchInterface = FNiagaraGpuComputeDispatchInterface::Get(World);
+	if (FNiagaraGpuComputeDispatchInterface* ComputeDispatchInterface = FNiagaraGpuComputeDispatchInterface::Get(World))
+	{
+		ComputeDispatchInterfacePtr = StaticCastSharedRef<FNiagaraGpuComputeDispatchInterface>(ComputeDispatchInterface->AsShared());
+	}
 	FeatureLevel = World->GetFeatureLevel();
 
 	// In some cases the system may have already stated that you should ignore dependencies and tick as early as possible.
@@ -508,7 +511,7 @@ void FNiagaraSystemInstance::SetSolo(bool bInSolo)
 void FNiagaraSystemInstance::SetGpuComputeDebug(bool bEnableDebug)
 {
 #if NIAGARA_COMPUTEDEBUG_ENABLED
-	if (ComputeDispatchInterface == nullptr || !::IsValid(System))
+	if (!ComputeDispatchInterfacePtr.IsValid() || !::IsValid(System))
 	{
 		return;
 	}
@@ -531,7 +534,7 @@ void FNiagaraSystemInstance::SetGpuComputeDebug(bool bEnableDebug)
 
 		ENQUEUE_RENDER_COMMAND(NiagaraAddGPUSystemDebug)
 		(
-			[RT_ComputeDispatchInterface=ComputeDispatchInterface, RT_InstanceID=GetId(), RT_SystemName=SystemName](FRHICommandListImmediate& RHICmdList)
+			[RT_ComputeDispatchInterface=ComputeDispatchInterfacePtr.Get(), RT_InstanceID = GetId(), RT_SystemName = SystemName](FRHICommandListImmediate& RHICmdList)
 			{
 				if (FNiagaraGpuComputeDebug* GpuComputeDebug = RT_ComputeDispatchInterface->GetGpuComputeDebugPrivate())
 				{
@@ -544,7 +547,7 @@ void FNiagaraSystemInstance::SetGpuComputeDebug(bool bEnableDebug)
 	{
 		ENQUEUE_RENDER_COMMAND(NiagaraRemoveGPUSystemDebug)
 		(
-			[RT_ComputeDispatchInterface=ComputeDispatchInterface, RT_InstanceID=GetId()](FRHICommandListImmediate& RHICmdList)
+			[RT_ComputeDispatchInterface=ComputeDispatchInterfacePtr.Get(), RT_InstanceID = GetId()](FRHICommandListImmediate& RHICmdList)
 			{
 				if (FNiagaraGpuComputeDebug* GpuComputeDebug = RT_ComputeDispatchInterface->GetGpuComputeDebugPrivate())
 				{
@@ -1358,7 +1361,7 @@ void FNiagaraSystemInstance::UpdateLWCTile(const FVector3f& InLWCTile, FNiagaraD
 
 	// Rebase data sets
 	NiagaraLWCHelper::RebaseDataSet(TileShift, EmitterDataSet, SystemInstanceIndex);
-	NiagaraLWCHelper::RebaseEmitters(TileShift, Emitters, ComputeDispatchInterface);
+	NiagaraLWCHelper::RebaseEmitters(TileShift, Emitters, ComputeDispatchInterfacePtr.Get());
 
 	//-TODO: Rebase data interface data
 
@@ -2344,7 +2347,7 @@ void FNiagaraSystemInstance::ManualTick(float DeltaSeconds, const FGraphEventRef
 	SystemSim->Tick_GameThread(DeltaSeconds, MyCompletionGraphEvent);
 }
 
-void FNiagaraSystemInstance::MultiTick(int32 TicksToProcess, float DeltaSecondsPerTick, float MaxSimTime, const FGraphEventRef& MyCompletionGraphEvent)
+bool FNiagaraSystemInstance::MultiTick(int32 TicksToProcess, float DeltaSecondsPerTick, float MaxSimTime, const FGraphEventRef& MyCompletionGraphEvent)
 {
 	SCOPE_CYCLE_COUNTER(STAT_NiagaraOverview_GT);
 	SCOPE_CYCLE_COUNTER(STAT_NiagaraSystemInst_ComponentTickGT);
@@ -2353,7 +2356,7 @@ void FNiagaraSystemInstance::MultiTick(int32 TicksToProcess, float DeltaSecondsP
 
 	if (IsDisabled())
 	{
-		return;
+		return false;
 	}
 
 	TSharedPtr<FNiagaraSystemSimulation> SystemSim = GetSystemSimulation();
@@ -2361,7 +2364,7 @@ void FNiagaraSystemInstance::MultiTick(int32 TicksToProcess, float DeltaSecondsP
 	check(IsInGameThread());
 	check(bSolo);
 
-	SystemSim->MultiTick_GameThread(TicksToProcess, DeltaSecondsPerTick, MaxSimTime, MyCompletionGraphEvent);
+	return SystemSim->MultiTick_GameThread(TicksToProcess, DeltaSecondsPerTick, MaxSimTime, MyCompletionGraphEvent);
 }
 
 void FNiagaraSystemInstance::SimCacheTick_GameThread(UNiagaraSimCache* SimCache, float DesiredAge, float DeltaSeconds, const FGraphEventRef& MyCompletionGraphEvent)
@@ -2422,7 +2425,6 @@ void FNiagaraSystemInstance::SimCacheTick_GameThread(UNiagaraSimCache* SimCache,
 	{
 		WorldTransform = OwnerTransform.GetValue();
 	}
-	//TickInstanceParameters_GameThread(DeltaSeconds);
 
 	// We still need to tick the override parameters as these might pass through to material bindings
 	if (OverrideParameters)
@@ -2431,53 +2433,32 @@ void FNiagaraSystemInstance::SimCacheTick_GameThread(UNiagaraSimCache* SimCache,
 		OverrideParameters->Tick();
 	}
 
-	//TickDataInterfaces(DeltaSeconds, false);
-
 	Age = DesiredAge;
 	TickCount += 1;
 
-#if WITH_EDITOR
-	//// We need to tick the rapid iteration parameters when in the editor
-	//for (auto& EmitterInstance : Emitters)
-	//{
-	//	if (EmitterInstance->ShouldTick())
-	//	{
-	//		EmitterInstance->TickRapidIterationParameters();
-	//	}
-	//}
-#endif
-
-	//-OPT: On cooked builds we do not need to do this every frame
-	if ( SimCache->CanRead(GetSystem()) == false )
-	{
-		Complete(false);
-		return;
-	}
-
-	//-TODO: This can run async
-	const bool bCacheValid = SimCache->Read(Age, this);
-	if (bCacheValid == false)
-	{
-		Complete(false);
-		return;
-	}
-
-	if ( SystemInstanceState == ENiagaraSystemInstanceState::PendingSpawn )
-	{
-		SystemSimulation->SetInstanceState(this, ENiagaraSystemInstanceState::Running);
-	}
-
-	SystemSimulation->SimCachePostTick_Concurrent(DeltaSeconds, MyCompletionGraphEvent);
-
-	if (OnPostTickDelegate.IsBound())
-	{
-		OnPostTickDelegate.Execute();
-	}
+	SystemSimulation->SimCacheTick_GameThread(SimCache, DeltaSeconds, MyCompletionGraphEvent);
 }
 
-void FNiagaraSystemInstance::SimCacheTick_Concurrent(UNiagaraSimCache* SimCache)
+void FNiagaraSystemInstance::SimCacheTickFinalize_GameThread()
 {
-	//-OPT: Move SimCache read from GT to concurrent work
+	// Ensure concurrent work is complete and clear the finalize ref
+	check(ConcurrentTickGraphEvent == nullptr || ConcurrentTickGraphEvent->IsComplete());
+	ConcurrentTickGraphEvent = nullptr;
+	check(ConcurrentTickBatchGraphEvent == nullptr || ConcurrentTickBatchGraphEvent->IsComplete());
+	ConcurrentTickBatchGraphEvent = nullptr;
+	FinalizeRef.ConditionalClear();
+
+	if (RequestedExecutionState == ENiagaraExecutionState::Complete)
+	{
+		Complete(false);
+	}
+	else
+	{
+		if (OnPostTickDelegate.IsBound())
+		{
+			OnPostTickDelegate.Execute();
+		}
+	}
 }
 
 void FNiagaraSystemInstance::DumpStalledInfo()

@@ -4,7 +4,8 @@
 #include "EdGraph/RigVMEdGraph.h"
 #include "EdGraph/RigVMEdGraphNode.h"
 #include "RigVMHost.h"
-#include "RigVMBlueprint.h"
+#include "RigVMAsset.h"
+#include "RigVMBlueprintUtils.h"
 #include "RigVMModel/RigVMController.h"
 #include "Kismet2/BlueprintEditorUtils.h"
 
@@ -36,7 +37,10 @@ void FRigVMEdGraphConnectionDrawingPolicy::ResetIncompatiblePinDrawState(const T
 		{
 			if(URigVMEdGraphNode* RigNode = Cast<URigVMEdGraphNode>(Pin->GetOwningNode()))
 			{
-				RigNode->GetModel()->PrepareCycleChecking(nullptr, true);
+				if (URigVMGraph* ModelGraph = RigNode->GetModel())
+				{
+					ModelGraph->PrepareCycleChecking(nullptr, true);
+				}
 			}
 		}
 	}
@@ -54,18 +58,21 @@ void FRigVMEdGraphConnectionDrawingPolicy::BuildPinToPinWidgetMap(TMap<TSharedRe
 		{
 			static void AddSubPins_Recursive(UEdGraphPin* PinObj, TMap<UEdGraphPin*, TSharedPtr<SGraphPin>>& InPinToPinWidgetMap, TSharedPtr<SGraphPin>& InGraphPinWidget)
 			{
-				for(UEdGraphPin* SubPin : PinObj->SubPins)
+				if (PinObj)
 				{
-					// Only add to the pin-to-pin widget map if the sub-pin widget is not there already
-					TSharedPtr<SGraphPin>* SubPinWidgetPtr = InPinToPinWidgetMap.Find(SubPin);
-					if(SubPinWidgetPtr == nullptr)
+					for(UEdGraphPin* SubPin : PinObj->SubPins)
 					{
-						SubPinWidgetPtr = &InGraphPinWidget;
-					}
+						// Only add to the pin-to-pin widget map if the sub-pin widget is not there already
+						TSharedPtr<SGraphPin>* SubPinWidgetPtr = InPinToPinWidgetMap.Find(SubPin);
+						if(SubPinWidgetPtr == nullptr)
+						{
+							SubPinWidgetPtr = &InGraphPinWidget;
+						}
 
-					TSharedPtr<SGraphPin> PinWidgetPtr = *SubPinWidgetPtr;
-					InPinToPinWidgetMap.Add(SubPin, PinWidgetPtr);
-					AddSubPins_Recursive(SubPin, InPinToPinWidgetMap, PinWidgetPtr);
+						TSharedPtr<SGraphPin> PinWidgetPtr = *SubPinWidgetPtr;
+						InPinToPinWidgetMap.Add(SubPin, PinWidgetPtr);
+						AddSubPins_Recursive(SubPin, InPinToPinWidgetMap, PinWidgetPtr);
+					}
 				}
 			}
 		};
@@ -316,7 +323,7 @@ void FRigVMEdGraphConnectionDrawingPolicy::DetermineWiringStyle(UEdGraphPin* Out
 
 			if (OutputInstructionIndex != INDEX_NONE && InputInstructionIndex != INDEX_NONE)
 			{
-				if (URigVMBlueprint* RigBlueprint = Cast<URigVMBlueprint>(FBlueprintEditorUtils::FindBlueprintForNode(OutputNode)))
+				if (FRigVMAssetInterfacePtr RigBlueprint = FRigVMBlueprintUtils::FindAssetForNode(OutputNode))
 				{
 					if (URigVMHost* Host = Cast<URigVMHost>(RigBlueprint->GetObjectBeingDebugged()))
 					{
@@ -344,5 +351,8 @@ void FRigVMEdGraphConnectionDrawingPolicy::DetermineWiringStyle(UEdGraphPin* Out
 				Params.WireColor = Params.WireColor * 0.5f;
 			}
 		}
+
+		const float FadedState = FMath::Min(OutputNode->GetFadedOutState(), InputNode->GetFadedOutState());
+		Params.WireColor.A *= FadedState;
 	}
 }

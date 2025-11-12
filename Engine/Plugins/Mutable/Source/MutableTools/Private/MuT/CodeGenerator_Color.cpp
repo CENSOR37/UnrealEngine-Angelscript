@@ -20,6 +20,8 @@
 #include "MuT/ASTOpColorArithmetic.h"
 #include "MuT/ASTOpColorSampleImage.h"
 #include "MuT/ASTOpColorFromScalars.h"
+#include "MuT/ASTOpColorToSRGB.h"
+#include "MuT/ASTOpMaterialBreak.h"
 #include "MuT/CodeGenerator.h"
 #include "MuT/CodeGenerator_FirstPass.h"
 #include "MuT/ErrorLog.h"
@@ -28,11 +30,13 @@
 #include "MuT/NodeColourArithmeticOperation.h"
 #include "MuT/NodeColourConstant.h"
 #include "MuT/NodeColourFromScalars.h"
+#include "MuT/NodeColourMaterialBreak.h"
 #include "MuT/NodeColourParameter.h"
 #include "MuT/NodeColourSampleImage.h"
 #include "MuT/NodeColourSwitch.h"
 #include "MuT/NodeColourTable.h"
 #include "MuT/NodeColourVariation.h"
+#include "MuT/NodeColorToSRGB.h"
 #include "MuT/NodeImage.h"
 #include "MuT/NodeImageProject.h"
 #include "MuT/NodeMeshTable.h"
@@ -43,7 +47,7 @@
 #include "MuT/TablePrivate.h"
 
 
-namespace mu
+namespace UE::Mutable::Private
 {
 
 
@@ -106,10 +110,20 @@ namespace mu
 			const NodeColourVariation* Variation = static_cast<const NodeColourVariation*>(Untyped.get());
 			GenerateColor_Variation(Result, Options, Variation);
 		}
+		else if (Untyped->GetType() == NodeColorToSRGB::GetStaticType())
+		{
+			const NodeColorToSRGB* ToSRGB = static_cast<const NodeColorToSRGB*>(Untyped.get());
+			GenerateColor_ToSRGB(Result, Options, ToSRGB);
+		}
 		else if (Untyped->GetType() == NodeColourTable::GetStaticType())
 		{
 			const NodeColourTable* Table = static_cast<const NodeColourTable*>(Untyped.get());
 			GenerateColor_Table(Result, Options, Table);
+		}
+		else if (Untyped->GetType() == NodeColourMaterialBreak::GetStaticType())
+		{
+			const NodeColourMaterialBreak* Table = static_cast<const NodeColourMaterialBreak*>(Untyped.get());
+			GenerateColor_MaterialBreak(Result, Options, Table);
 		}
 		else
 		{
@@ -334,7 +348,7 @@ namespace mu
 			// This argument is required
 			base = GenerateMissingImageCode(TEXT("Sample image"), EImageFormat::RGB_UByte, Typed->GetMessageContext(), ImageOptions);
 		}
-		base = GenerateImageFormat(base, EImageFormat::RGB_UByte);
+		base = GenerateImageFormat(base, EImageFormat::RGBA_UByte);
 		op->Image = base;
 
 		FScalarGenerationResult ChildResult;
@@ -494,6 +508,21 @@ namespace mu
 
 
 	//-------------------------------------------------------------------------------------------------
+	void CodeGenerator::GenerateColor_ToSRGB(FColorGenerationResult& result, const FGenericGenerationOptions& Options, const Ptr<const NodeColorToSRGB>& Typed)
+	{
+		Ptr<ASTOpColorToSRGB> Op = new ASTOpColorToSRGB;
+		if (Typed->Color)
+		{
+			FColorGenerationResult ChildResult;
+			GenerateColor(ChildResult, Options, Typed->Color);
+			Op->Color = ChildResult.op;
+		}
+
+		result.op = Op;
+	}
+
+
+	//-------------------------------------------------------------------------------------------------
 	void CodeGenerator::GenerateColor_Table(FColorGenerationResult& result, const FGenericGenerationOptions& Options, const Ptr<const NodeColourTable>& Typed)
 	{
 		const NodeColourTable& node = *Typed;
@@ -518,8 +547,28 @@ namespace mu
 	}
 
 
+	//-------------------------------------------------------------------------------------------------
+	void CodeGenerator::GenerateColor_MaterialBreak(FColorGenerationResult& Result, const FGenericGenerationOptions& Options, const Ptr<const NodeColourMaterialBreak>& Typed)
+	{
+		Ptr<ASTOpMaterialBreak> MaterialOp = new ASTOpMaterialBreak();
+
+		// Set the parameter name that this break node will generate
+		MaterialOp->ParameterName = Typed->ParameterName;
+
+		// Generate Material Source
+		FMaterialGenerationOptions MaterialSourceOptions;
+		FMaterialGenerationResult MaterialSourceResult;
+
+		GenerateMaterial(MaterialSourceOptions, MaterialSourceResult, Typed->MaterialSource);
+		MaterialOp->Material = MaterialSourceResult.op;
+		MaterialOp->Type = EOpType::CO_MATERIAL_BREAK;
+
+		Result.op = MaterialOp;
+	}
+
+
 	//---------------------------------------------------------------------------------------------
-	mu::Ptr<ASTOp> CodeGenerator::GenerateMissingColourCode(const TCHAR* StrWhere, const void* ErrorContext)
+	UE::Mutable::Private::Ptr<ASTOp> CodeGenerator::GenerateMissingColourCode(const TCHAR* StrWhere, const void* ErrorContext)
 	{
 		// Log a warning
 		FString Msg = FString::Printf(TEXT("Required connection not found: %s"), StrWhere);

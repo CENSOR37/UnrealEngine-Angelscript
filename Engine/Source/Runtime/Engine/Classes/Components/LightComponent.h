@@ -12,6 +12,7 @@
 #include "Components/LightComponentBase.h"
 #include "LightComponent.generated.h"
 
+class FLightSceneProxy;
 class FLightComponentMapBuildData;
 class FStaticLightingBuildContext;
 class FStaticShadowDepthMapData;
@@ -20,6 +21,8 @@ class UMaterialInterface;
 class UPrimitiveComponent;
 class UTextureLightProfile;
 enum class ELightUnits : uint8;
+
+using FUpdateLightProxyCallback = TFunction<void(FLightSceneProxy*)>;
 
 /** 
  * A texture containing depth values of static objects that was computed during the lighting build.
@@ -50,10 +53,12 @@ class ULightComponent : public ULightComponentBase
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, interp, Category = Light, meta = (UIMin = "1700.0", UIMax = "12000.0", ShouldShowInViewport = true, DisplayAfter ="bUseTemperature"))
 	float Temperature;
 	
-	UPROPERTY(EditAnywhere, Category = Performance)
+	/** World distance to where the light stops rendering (lighting & shadows). 0.0 or less means no max draw distance. This can be controlled via a global scalar scalability setting r.LightMaxDrawDistanceScale as well */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = Performance)
 	float MaxDrawDistance;
 
-	UPROPERTY(EditAnywhere, Category = Performance)
+	/** Fade the light out as it approaches MaxDrawDistance. The fading starts when the light is MaxDistanceFadeRange distance away from MaxDrawDistance, where it ends up at 0 for a smooth fade-out without popping. Requires MaxDrawDistance to be set. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = Performance, meta = (EditCondition = "MaxDrawDistance > 0.0"))
 	float MaxDistanceFadeRange;
 
 	/** false: use white (D65) as illuminant. */
@@ -169,6 +174,12 @@ class ULightComponent : public ULightComponentBase
 	*/
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = Light, meta = (DisplayName = "MegaLights Shadow Method"), AdvancedDisplay)
 	TEnumAsByte<EMegaLightsShadowMethod::Type> MegaLightsShadowMethod;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = Light, meta=(InlineEditConditionToggle), AdvancedDisplay)
+	uint32 bOverrideRayEndBias : 1;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = Light, meta = (EditCondition = "bOverrideRayEndBias", ClampMin = "0", UIMax = "100"), AdvancedDisplay)
+	float RayEndBias;
 
 	/** 
 	 * Channels that this light should affect.  
@@ -354,9 +365,15 @@ public:
 	UFUNCTION(BlueprintCallable, Category="Rendering|Components|Light")
 	ENGINE_API void SetUseRayTracedDistanceFieldShadows(bool bNewValue);
 
+	UFUNCTION(BlueprintCallable, Category = "Rendering|Components|Light")
+	ENGINE_API void SetMaxDrawDistance(float NewValue);
+
+	UFUNCTION(BlueprintCallable, Category = "Rendering|Components|Light")
+	ENGINE_API void SetMaxDistanceFadeRange(float NewValue);
+
 public:
 	/** The light's scene info. */
-	class FLightSceneProxy* SceneProxy;
+	FLightSceneProxy* SceneProxy;
 
 	/**
 	 * Pushes new selection state to the render thread light proxy
@@ -407,16 +424,16 @@ public:
 	/**
 	 * Return the homogenous position of the light.
 	 */
-	ENGINE_API virtual FVector4 GetLightPosition() const PURE_VIRTUAL(ULightComponent::GetPosition,return FVector4(););
+	virtual FVector4 GetLightPosition() const PURE_VIRTUAL(ULightComponent::GetPosition,return FVector4(););
 
 	/**
 	* @return ELightComponentType for the light component class
 	*/
-	ENGINE_API virtual ELightComponentType GetLightType() const PURE_VIRTUAL(ULightComponent::GetLightType,return LightType_MAX;);
+	virtual ELightComponentType GetLightType() const PURE_VIRTUAL(ULightComponent::GetLightType,return LightType_MAX;);
 
-	ENGINE_API virtual FLightmassLightSettings GetLightmassSettings() const PURE_VIRTUAL(ULightComponent::GetLightmassSettings,return FLightmassLightSettings(););
+	virtual FLightmassLightSettings GetLightmassSettings() const PURE_VIRTUAL(ULightComponent::GetLightmassSettings,return FLightmassLightSettings(););
 
-	ENGINE_API virtual float GetUniformPenumbraSize() const PURE_VIRTUAL(ULightComponent::GetUniformPenumbraSize,return 0;);
+	virtual float GetUniformPenumbraSize() const PURE_VIRTUAL(ULightComponent::GetUniformPenumbraSize,return 0;);
 
 	ENGINE_API virtual ELightUnits GetLightUnits() const;
 
@@ -497,6 +514,8 @@ protected:
 	ENGINE_API virtual bool GetMaterialPropertyPath(int32 ElementIndex, UObject*& OutOwner, FString& OutPropertyPath, FProperty*& OutProperty) override;
 #endif // WITH_EDITOR
 	//~ End USceneComponent Interface
+
+	void UpdateProxy(FUpdateLightProxyCallback&& Func);
 
 private:
 

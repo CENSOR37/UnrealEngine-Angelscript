@@ -12,6 +12,12 @@ namespace UnrealBuildTool.Rules
 					"Core", 
 					"UnrealEd", 
 				});
+
+			PublicIncludePathModuleNames.AddRange(
+				new string[]
+				{
+					"SceneOutliner", 
+				});
 			
 			PrivateDependencyModuleNames.AddRange(
 				new string[]
@@ -40,7 +46,8 @@ namespace UnrealBuildTool.Rules
 					"SceneOutliner",
 					"EditorInteractiveToolsFramework",
 					"InteractiveToolsFramework",
-					"EditorFramework"
+					"EditorFramework",
+					"AdvancedPreviewScene"
 				}
 			);
 		}

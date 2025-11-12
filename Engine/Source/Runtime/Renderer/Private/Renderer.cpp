@@ -51,6 +51,9 @@
 #include "PathTracing.h"
 #include "LightFunctionAtlas.h"
 #include "SceneRenderBuilder.h"
+#include "MeshEdgesRendering.h"
+#include "MaterialCache/MaterialCacheTagProvider.h"
+#include "Skinning/SkinnedMeshDebugView.h"
 
 DEFINE_LOG_CATEGORY(LogRenderer);
 
@@ -83,6 +86,7 @@ void FRendererModule::StartupModule()
 
 	FRendererOnScreenNotification::Get();
 	FVirtualTextureSystem::Initialize();
+	FMaterialCacheTagProvider::Initialize();
 
 #if RHI_RAYTRACING
 	GRayTracingGeometryManager = new FRayTracingGeometryManager();
@@ -117,6 +121,15 @@ void FRendererModule::StartupModule()
 		});
 	}
 #endif
+
+	if (FApp::CanEverRender() && !FApp::IsUnattended())
+	{
+		FCoreDelegates::OnPostEngineInit.AddLambda([]()
+		{
+			InitMeshEdgesViewExtension();
+			InitSkinnedMeshDebugViewExtension();
+		});
+	}
 }
 
 void FRendererModule::ShutdownModule()
@@ -131,6 +144,7 @@ void FRendererModule::ShutdownModule()
 #endif
 
 	FVirtualTextureSystem::Shutdown();
+	FMaterialCacheTagProvider::Shutdown();
 	FRendererOnScreenNotification::TearDown();
 
 	// Free up the memory of the default denoiser. Responsibility of the plugin to free up theirs.
@@ -169,6 +183,7 @@ void FRendererModule::InitializeSystemTextures(FRHICommandListImmediate& RHICmdL
 BEGIN_SHADER_PARAMETER_STRUCT(FDrawTileMeshPassParameters, )
 	SHADER_PARAMETER_STRUCT_INCLUDE(FViewShaderParameters, View)
 	SHADER_PARAMETER_STRUCT_INCLUDE(FInstanceCullingDrawParams, InstanceCullingDrawParams)
+	SHADER_PARAMETER_STRUCT_INCLUDE(FVirtualShadowMapSamplingParameters, VirtualShadowMap)
 	SHADER_PARAMETER_STRUCT_REF(FReflectionCaptureShaderData, ReflectionCapture)
 	SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FDebugViewModePassUniformParameters, DebugViewMode)
 	SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FTranslucentBasePassUniformParameters, TranslucentBasePass)
@@ -382,6 +397,7 @@ void FRendererModule::DrawTileMesh(FCanvasRenderContext& RenderContext, FMeshPas
 			FVirtualTextureUpdateSettings Settings;
 			Settings.EnableThrottling(false);
 			FVirtualTextureSystem::Get().Update(GraphBuilder, FeatureLevel, nullptr, Settings);
+			FMaterialCacheTagProvider::Get().Update(GraphBuilder);
 
 			VirtualTextureFeedbackBegin(GraphBuilder, TArrayView<const FViewInfo>(&View, 1), RenderContext.GetViewportRect().Size());
 		}
@@ -410,6 +426,7 @@ void FRendererModule::DrawTileMesh(FCanvasRenderContext& RenderContext, FMeshPas
 		PassParameters->InstanceCullingDrawParams.Scene = SceneUniforms.GetBuffer(GraphBuilder);
 		PassParameters->InstanceCullingDrawParams.InstanceCulling = FInstanceCullingContext::CreateDummyInstanceCullingUniformBuffer(GraphBuilder);
 		PassParameters->ReflectionCapture = EmptyReflectionCaptureUniformBuffer;
+		PassParameters->VirtualShadowMap = FVirtualShadowMapArray::CreateDummySamplingParameters(GraphBuilder);
 
 		// FORT-702555, FORT-819709 It is done to workaround a GLES driver bug on old Adreno 6xx drivers.
 		if (IsAndroidOpenGLESPlatform(ViewFamily->GetShaderPlatform()) && bBindTileMeshDrawingDummyRenderTarget)

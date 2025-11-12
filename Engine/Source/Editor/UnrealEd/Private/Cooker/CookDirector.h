@@ -31,6 +31,7 @@ namespace UE::Cook { class FCookWorkerServer; }
 namespace UE::Cook { struct FAssignPackageExtraData; }
 namespace UE::Cook { struct FCookWorkerProfileData; }
 namespace UE::Cook { struct FDirectorEventMessage; }
+namespace UE::Cook { struct FFileTransferMessage; }
 namespace UE::Cook { struct FGeneratorEventMessage; }
 namespace UE::Cook { struct FGenerationHelper; }
 namespace UE::Cook { struct FHeartbeatMessage; }
@@ -150,6 +151,22 @@ public:
 	/** The message CookWorkerServer sends to the remote process once it is ready to connect. */
 	const FInitialConfigMessage& GetInitialConfigMessage();
 
+	/**
+	 * This function is called from the Director's local Worker. It is for FileTransfers that have to be synchronized
+	 * to avoid file write collisions, across all CookWorkers including the Director's local Worker.
+	 * Messages from Remote workers instead go through HandleFileTransferMessage.
+	 */
+	void ReportFileTransferFromLocalWorker(FStringView TempFileName, FStringView TargetFileName);
+
+	/**
+	 * Report whether functions have been called on the director to send actions to a remote worker,
+	 * e.g. AssignPackages. This flag is not true for messages about communication (e.g. InitialConfig), it is only
+	 * true for messages that request or unblock work on the CookWorker and might cause a response from the worker.
+	 * Used to decide whether we need to WaitOnFence during cook phase transitions.
+	 */
+	bool HasSentActions() const;
+	void ClearHasSentActions();
+
 private:
 	enum class ELoadBalanceAlgorithm
 	{
@@ -182,6 +199,18 @@ private:
 	};
 	class FRetractionHandler;
 
+	struct FMachineResourceValues
+	{
+		uint64 MemoryMaxUsedPhysical = 0;
+		uint64 MemoryMaxUsedVirtual = 0;
+		uint64 MemoryMinFreeVirtual = 0;
+		uint64 MemoryMinFreePhysical = 0;
+		FGenericPlatformMemoryStats::EMemoryPressureStatus MemoryTriggerGCAtPressureLevel
+			= FGenericPlatformMemoryStats::EMemoryPressureStatus::Unknown;
+		int32 NumberOfCores = 0;
+		int32 HyperThreadCount = 0;
+	};
+
 private:
 	/** Helper for constructor parsing. */
 	void ParseConfig(int32 CookProcessCount, bool& bOutValid);
@@ -201,6 +230,8 @@ private:
 	void RecreateWorkers();
 	/** Reduce memory settings, cpusettings, and anything else that needs to be shared with CookWorkers. */
 	void ActivateMachineResourceReduction();
+	/** Restore the settings that were reduced in ActivateMachineResourceReduction. */
+	void DeactivateMachineResourceReduction();
 	/** Start the communication thread if not already started. */
 	void LaunchCommunicationThread();
 	/** Signal the communication thread to stop, wait for it to finish, and deallocate it. */
@@ -231,6 +262,9 @@ private:
 	/** Log the occurrence of a heartbeat message from a CookWorker. */
 	void HandleHeartbeatMessage(FMPCollectorServerMessageContext& Context, bool bReadSuccessful,
 		FHeartbeatMessage&& Message);
+	void HandleFileTransferMessage(FCookWorkerServer& FromWorker, FFileTransferMessage&& Message);
+	void MoveFileSynchronized(const TCHAR* TempFileName, const TCHAR* TargetFileName,
+		FWorkerId WorkerId, uint32 WorkerProfileId);
 
 	/** Move the given worker from active workers to the list of workers shutting down. */
 	void AbortWorker(FWorkerId WorkerId, ECookDirectorThread TickThread);
@@ -272,6 +306,7 @@ private:
 	TUniquePtr<FCookWorkerProfileData> LocalWorkerProfileData;
 	TArray<TPair<UE::CompactBinaryTCP::FMarshalledMessage, ECookBroadcastTiming>> QueuedBroadcasts;
 	UCookOnTheFlyServer& COTFS;
+	FMachineResourceValues SavedResources;
 	double WorkersStalledStartTimeSeconds = 0.;
 	double WorkersStalledWarnTimeSeconds = 0.;
 	double LastTickTimeSeconds = 0.;
@@ -287,6 +322,7 @@ private:
 	bool bReceivingMessages = false;
 	bool bForceNextHeartbeat = false;
 	bool bCookProcessCountSetByCommandLine = false;
+	bool bHasSentActions = false;
 
 	// Data that is read-only while the CommunicationThread is active and is readable from any thread
 	FBeginCookContextForWorker BeginCookContext;
@@ -311,6 +347,9 @@ private:
 	TArray<FPackageData*> DeferredPackagesToReassign;
 	TUniquePtr<FRetractionHandler> RetractionHandler;
 	bool bWorkersActive = false;
+
+	// FileTransfers (they have their own critical section to synchronize IO from multiple CookWorkers)
+	mutable FCriticalSection FileTransferLock;
 
 	friend class UE::Cook::FCookWorkerServer;
 };

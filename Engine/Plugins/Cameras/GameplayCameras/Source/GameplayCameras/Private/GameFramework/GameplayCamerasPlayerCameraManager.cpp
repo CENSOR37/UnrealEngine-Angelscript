@@ -16,60 +16,14 @@
 #include "GameFramework/ActorCameraEvaluationContext.h"
 #include "GameFramework/GameplayCameraComponentBase.h"
 #include "GameFramework/PlayerController.h"
+#include "GameFramework/ViewTargetTransitionParamsBlendNode.h"
 #include "GameplayCamerasSettings.h"
 #include "Services/CameraModifierService.h"
+#include "Services/CameraShakeService.h"
 #include "UObject/Package.h"
 #include "UObject/UObjectGlobals.h"
 
-namespace UE::Cameras
-{
-
-/**
- * A blend node evaluator for UViewTargetTransitionParamsBlendCameraNode, which emulates the basic engine
- * blend curves for view targets.
- */
-class FViewTargetTransitionParamsBlendCameraNodeEvaluator : public FSimpleBlendCameraNodeEvaluator
-{
-	UE_DECLARE_BLEND_CAMERA_NODE_EVALUATOR_EX(GAMEPLAYCAMERAS_API, FViewTargetTransitionParamsBlendCameraNodeEvaluator, FSimpleBlendCameraNodeEvaluator)
-
-protected:
-
-	// FSimpleBlendCameraNodeEvaluator interface.
-	virtual void OnRun(const FCameraNodeEvaluationParams& Params, FCameraNodeEvaluationResult& OutResult) override;
-	virtual void OnComputeBlendFactor(const FCameraNodeEvaluationParams& Params, FSimpleBlendCameraNodeEvaluationResult& OutResult) override;
-
-private:
-
-	float CurrentTime = 0.f;
-};
-
-void FViewTargetTransitionParamsBlendCameraNodeEvaluator::OnRun(const FCameraNodeEvaluationParams& Params, FCameraNodeEvaluationResult& OutResult)
-{
-	const UViewTargetTransitionParamsBlendCameraNode* TransitionParamsNode = GetCameraNodeAs<UViewTargetTransitionParamsBlendCameraNode>();
-	CurrentTime += Params.DeltaTime;
-	if (CurrentTime >= TransitionParamsNode->TransitionParams.BlendTime)
-	{
-		CurrentTime = TransitionParamsNode->TransitionParams.BlendTime;
-		SetBlendFinished();
-	}
-
-	FSimpleBlendCameraNodeEvaluator::OnRun(Params, OutResult);
-}
-
-void FViewTargetTransitionParamsBlendCameraNodeEvaluator::OnComputeBlendFactor(const FCameraNodeEvaluationParams& Params, FSimpleBlendCameraNodeEvaluationResult& OutResult)
-{
-	const UViewTargetTransitionParamsBlendCameraNode* TransitionParamsNode = GetCameraNodeAs<UViewTargetTransitionParamsBlendCameraNode>();
-	float TimeFactor = 1.f;
-	if (TransitionParamsNode->TransitionParams.BlendTime > 0.f)
-	{
-		TimeFactor = CurrentTime / TransitionParamsNode->TransitionParams.BlendTime;
-	}
-	OutResult.BlendFactor = TransitionParamsNode->TransitionParams.GetBlendAlpha(TimeFactor);
-}
-
-UE_DEFINE_BLEND_CAMERA_NODE_EVALUATOR(FViewTargetTransitionParamsBlendCameraNodeEvaluator)
-
-}  // namespace UE::Cameras
+#include UE_INLINE_GENERATED_CPP_BY_NAME(GameplayCamerasPlayerCameraManager)
 
 AGameplayCamerasPlayerCameraManager::AGameplayCamerasPlayerCameraManager(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
@@ -127,14 +81,47 @@ void AGameplayCamerasPlayerCameraManager::ReleasePlayerController()
 	PCOwner = nullptr;
 }
 
+void AGameplayCamerasPlayerCameraManager::ActivatePersistentBaseCameraRig(UCameraRigAsset* CameraRig)
+{
+	EnsureNullContext();
+	IGameplayCameraSystemHost::ActivateCameraRig(CameraRig, NullContext, ECameraRigLayer::Base);
+}
+
+void AGameplayCamerasPlayerCameraManager::ActivatePersistentGlobalCameraRig(UCameraRigAsset* CameraRig)
+{
+	EnsureNullContext();
+	IGameplayCameraSystemHost::ActivateCameraRig(CameraRig, NullContext, ECameraRigLayer::Global);
+}
+
+void AGameplayCamerasPlayerCameraManager::ActivatePersistentVisualCameraRig(UCameraRigAsset* CameraRig)
+{
+	EnsureNullContext();
+	IGameplayCameraSystemHost::ActivateCameraRig(CameraRig, NullContext, ECameraRigLayer::Visual);
+}
+
+void AGameplayCamerasPlayerCameraManager::EnsureNullContext()
+{
+	using namespace UE::Cameras;
+
+	if (!NullContext)
+	{
+		FCameraEvaluationContextInitializeParams InitParams;
+		InitParams.Owner = this;
+		InitParams.PlayerController = GetOwningPlayerController();
+		NullContext = MakeShared<FCameraEvaluationContext>(InitParams);
+	}
+}
+
 FCameraRigInstanceID AGameplayCamerasPlayerCameraManager::StartGlobalCameraModifierRig(const UCameraRigAsset* CameraRig, int32 OrderKey)
 {
 	using namespace UE::Cameras;
 
 	if (CameraSystemEvaluator)
 	{
+		EnsureNullContext();
+
 		TSharedPtr<FCameraModifierService> CameraModifierService = CameraSystemEvaluator->FindEvaluationService<FCameraModifierService>();
-		return CameraModifierService->StartCameraModifierRig(CameraRig, ECameraRigLayer::Global, OrderKey);
+		return CameraModifierService->StartCameraModifierRig(CameraRig, NullContext.ToSharedRef(), ECameraRigLayer::Global, OrderKey);
 	}
 
 	return FCameraRigInstanceID();
@@ -146,8 +133,10 @@ FCameraRigInstanceID AGameplayCamerasPlayerCameraManager::StartVisualCameraModif
 
 	if (CameraSystemEvaluator)
 	{
+		EnsureNullContext();
+
 		TSharedPtr<FCameraModifierService> CameraModifierService = CameraSystemEvaluator->FindEvaluationService<FCameraModifierService>();
-		return CameraModifierService->StartCameraModifierRig(CameraRig, ECameraRigLayer::Visual, OrderKey);
+		return CameraModifierService->StartCameraModifierRig(CameraRig, NullContext.ToSharedRef(), ECameraRigLayer::Visual, OrderKey);
 	}
 
 	return FCameraRigInstanceID();
@@ -162,6 +151,49 @@ void AGameplayCamerasPlayerCameraManager::StopCameraModifierRig(FCameraRigInstan
 		TSharedPtr<FCameraModifierService> CameraModifierService = CameraSystemEvaluator->FindEvaluationService<FCameraModifierService>();
 		return CameraModifierService->StopCameraModifierRig(InstanceID, bImmediately);
 	}
+}
+
+FCameraShakeInstanceID AGameplayCamerasPlayerCameraManager::StartCameraShakeAsset(const UCameraShakeAsset* CameraShake, float ShakeScale, ECameraShakePlaySpace PlaySpace, FRotator UserPlaySpaceRotation)
+{
+	using namespace UE::Cameras;
+
+	if (CameraSystemEvaluator)
+	{
+		FStartCameraShakeParams Params;
+		Params.CameraShake = CameraShake;
+		Params.ShakeScale = ShakeScale;
+		Params.PlaySpace = PlaySpace;
+		Params.UserPlaySpaceRotation = UserPlaySpaceRotation;
+
+		TSharedPtr<FCameraShakeService> CameraShakeService = CameraSystemEvaluator->FindEvaluationService<FCameraShakeService>();
+		return CameraShakeService->StartCameraShake(Params);
+	}
+
+	return FCameraShakeInstanceID();
+}
+
+bool AGameplayCamerasPlayerCameraManager::IsCameraShakeAssetPlaying(FCameraShakeInstanceID InInstanceID) const
+{
+	using namespace UE::Cameras;
+
+	if (CameraSystemEvaluator)
+	{
+		TSharedPtr<FCameraShakeService> CameraShakeService = CameraSystemEvaluator->FindEvaluationService<FCameraShakeService>();
+		return CameraShakeService->IsCameraShakePlaying(InInstanceID);
+	}
+	return false;
+}
+
+bool AGameplayCamerasPlayerCameraManager::StopCameraShakeAsset(FCameraShakeInstanceID InInstanceID, bool bImmediately)
+{
+	using namespace UE::Cameras;
+
+	if (CameraSystemEvaluator)
+	{
+		TSharedPtr<FCameraShakeService> CameraShakeService = CameraSystemEvaluator->FindEvaluationService<FCameraShakeService>();
+		return CameraShakeService->StopCameraShake(InInstanceID, bImmediately);
+	}
+	return false;
 }
 
 void AGameplayCamerasPlayerCameraManager::InitializeFor(APlayerController* PlayerController)
@@ -313,12 +345,54 @@ void AGameplayCamerasPlayerCameraManager::DoUpdateCamera(float DeltaTime)
 {
 	using namespace UE::Cameras;
 
-	Super::DoUpdateCamera(DeltaTime);
+	// Don't up-call Super::DoUpdateCamera because:
+	//
+	// 1) it runs the view targets' CalcCamera or GetCameraView, which we already do inside our camera system,
+	//    and we don't want them to double-update.
+	// 2) it does a bunch of stuff regarding the pending view target that we don't care about.
+	// 3) it applies the camera modifiers twice (once for the view target, once for the pending view target)
+	//    which means that things like shakes can look like they're twice as "intense" during blends, and also
+	//    means that modifiers get applied at the wrong level.
+	//
+	// So as a result, until we refactor the base camera manager class, we have to re-do some of the logic we
+	// want to keep, such as color scale interpolation and screen/audio fading.
+	//
+
+	if (bEnableColorScaleInterp)
+	{
+		float BlendPct = FMath::Clamp((GetWorld()->TimeSeconds - ColorScaleInterpStartTime) / ColorScaleInterpDuration, 0.f, 1.0f);
+		ColorScale = FMath::Lerp(OriginalColorScale, DesiredColorScale, BlendPct);
+		if (BlendPct == 1.0f)
+		{
+			bEnableColorScaleInterp = false;
+		}
+	}
+
+	if (bEnableFading)
+	{
+		if (bAutoAnimateFade)
+		{
+			FadeTimeRemaining = FMath::Max(FadeTimeRemaining - DeltaTime, 0.0f);
+			if (FadeTime > 0.0f)
+			{
+				FadeAmount = FadeAlpha.X + ((1.f - FadeTimeRemaining / FadeTime) * (FadeAlpha.Y - FadeAlpha.X));
+			}
+
+			if ((bHoldFadeWhenFinished == false) && (FadeTimeRemaining <= 0.f))
+			{
+				// done
+				StopCameraFade();
+			}
+		}
+
+		if (bFadeAudio)
+		{
+			ApplyAudioFade();
+		}
+	}
 
 	if (CameraSystemEvaluator.IsValid())
 	{
-		FillCameraCache(LastFrameDesiredView);
-
 		FCameraSystemEvaluationParams UpdateParams;
 		UpdateParams.DeltaTime = DeltaTime;
 		CameraSystemEvaluator->Update(UpdateParams);
@@ -326,11 +400,13 @@ void AGameplayCamerasPlayerCameraManager::DoUpdateCamera(float DeltaTime)
 		FMinimalViewInfo DesiredView;
 		CameraSystemEvaluator->GetEvaluatedCameraView(DesiredView);
 
+		ApplyCameraModifiers(DeltaTime, DesiredView);
+
 		FillCameraCache(DesiredView);
 
-		LastFrameDesiredView = DesiredView;
-
 		CleanUpViewTargetContexts();
+
+		SetActorLocationAndRotation(DesiredView.Location, DesiredView.Rotation, false);
 	}
 }
 
@@ -348,18 +424,17 @@ void AGameplayCamerasPlayerCameraManager::OnContextStackChanged()
 	{
 		TGuardValue<bool> ReentrancyGuard(bIsSettingNewViewTarget, true);
 
+		AActor* NewViewTarget = nullptr;
 		FCameraEvaluationContextStack& ContextStack = CameraSystemEvaluator->GetEvaluationContextStack();
-		TSharedPtr<FCameraEvaluationContext> ActiveContext = ContextStack.GetActiveContext();
-		UObject* ActiveContextOwner = ActiveContext->GetOwner();
-		if (ActiveContextOwner)
+		if (TSharedPtr<FCameraEvaluationContext> ActiveContext = ContextStack.GetActiveContext())
 		{
-			ViewTarget.SetNewTarget(ActiveContextOwner->GetTypedOuter<AActor>());
+			UObject* ActiveContextOwner = ActiveContext->GetOwner();
+			if (ActiveContextOwner)
+			{
+				NewViewTarget = ActiveContextOwner->GetTypedOuter<AActor>();
+			}
 		}
-		else
-		{
-			ViewTarget.SetNewTarget(nullptr);
-		}
-
+		ViewTarget.SetNewTarget(NewViewTarget);
 		ViewTarget.CheckViewTarget(PCOwner);
 		BlendParams = FViewTargetTransitionParams();
 	}
@@ -396,11 +471,5 @@ void AGameplayCamerasPlayerCameraManager::DisplayDebug(UCanvas* Canvas, const FD
 	YPos = LineNumber * YL;
 
 	Super::DisplayDebug(Canvas, DebugDisplay, YL, YPos);
-}
-
-FCameraNodeEvaluatorPtr UViewTargetTransitionParamsBlendCameraNode::OnBuildEvaluator(FCameraNodeEvaluatorBuilder& Builder) const
-{
-	using namespace UE::Cameras;
-	return Builder.BuildEvaluator<FViewTargetTransitionParamsBlendCameraNodeEvaluator>();
 }
 

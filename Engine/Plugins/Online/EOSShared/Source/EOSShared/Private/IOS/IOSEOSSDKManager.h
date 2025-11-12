@@ -14,7 +14,7 @@ public:
 
 	virtual FString GetCacheDirBase() const override;
 private:
-	void OnAudioInterruptedNotification(bool bInterrupted);
+	void OnApplicationForegroundChanged(bool bWillBeOnBackground);
 };
 
 using FPlatformEOSSDKManager = FIOSEOSSDKManager;

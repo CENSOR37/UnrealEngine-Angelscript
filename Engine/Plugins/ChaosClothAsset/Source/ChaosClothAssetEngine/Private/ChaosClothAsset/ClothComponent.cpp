@@ -18,6 +18,8 @@
 #include "PhysicsEngine/PhysicsAsset.h"
 #include "Stats/Stats.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(ClothComponent)
+
 CSV_DECLARE_CATEGORY_MODULE_EXTERN(ENGINE_API, Animation);
 
 void FChaosClothSimulationProperties::Initialize(const TArray<TSharedRef<const FManagedArrayCollection>>& AssetCollections)
@@ -33,7 +35,10 @@ void FChaosClothSimulationProperties::Initialize(const TArray<TSharedRef<const F
 		CollectionPropertyFacades.Emplace(StaticCastSharedRef<FCollectionPropertyFacade>(CollectionPropertyMutableFacade));  // Mutable facades conveniently inherits from non mutable ones
 		PropertyCollections.Emplace(MoveTemp(PropertyCollection));
 	}
-	ClothOutfitInteractor = NewObject<UChaosClothAssetInteractor>();
+	if (!ClothOutfitInteractor)  // No need to recreate the interactor, it only needs new property facades, and it is also required for config updates on the SKM implementation to keep the same pointer
+	{
+		ClothOutfitInteractor = NewObject<UChaosClothAssetInteractor>();
+	}
 	ClothOutfitInteractor->SetProperties(CollectionPropertyFacades);
 }
 
@@ -129,7 +134,6 @@ void UChaosClothComponent::ResetConfigProperties()
 	}
 }
 
-#if WITH_EDITOR
 void UChaosClothComponent::UpdateConfigProperties()
 {
 	using namespace ::Chaos::Softs;
@@ -154,7 +158,6 @@ void UChaosClothComponent::UpdateConfigProperties()
 		}
 	}
 }
-#endif
 
 void UChaosClothComponent::WaitForExistingParallelClothSimulation_GameThread()
 {
@@ -290,7 +293,15 @@ void UChaosClothComponent::OnUnregister()
 
 bool UChaosClothComponent::IsComponentTickEnabled() const
 {
-	return bEnableSimulation && Super::IsComponentTickEnabled();
+	bool bLeaderClothComponentTickEnabled = false;
+	if (bBindToLeaderComponent)
+	{
+		if (UChaosClothComponent* const LeaderComponent = Cast<UChaosClothComponent>(LeaderPoseComponent.Get()))
+		{
+			bLeaderClothComponentTickEnabled = LeaderComponent->IsComponentTickEnabled();
+		}
+	}
+	return (bEnableSimulation || bLeaderClothComponentTickEnabled) && Super::IsComponentTickEnabled();
 }
 
 void UChaosClothComponent::TickComponent(float DeltaTime, enum ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction)
@@ -304,7 +315,7 @@ void UChaosClothComponent::TickComponent(float DeltaTime, enum ELevelTick TickTy
 	// Make sure that the previous frame simulation has completed
 	HandleExistingParallelSimulation();
 
-	if (ClothSimulationProxy.IsValid())
+	if (IsSimulationEnabled())
 	{
 		UpdateClothTeleport();
 	}
@@ -329,6 +340,7 @@ void UChaosClothComponent::TickComponent(float DeltaTime, enum ELevelTick TickTy
 		bTickOnceInEditor = false;
 	}
 #endif
+	bResetRestLengthsFromMorphTarget = false;
 }
 
 bool UChaosClothComponent::RequiresPreEndOfFrameSync() const
@@ -339,6 +351,13 @@ bool UChaosClothComponent::RequiresPreEndOfFrameSync() const
 		// If we have cloth and have no game-thread dependencies on the cloth output, 
 		// then we will wait for the cloth task in SendAllEndOfFrameUpdates.
 		return true;
+	}
+	if (bBindToLeaderComponent)
+	{
+		if (UChaosClothComponent* const LeaderComponent = LeaderClothComponent.Get())
+		{
+			return LeaderComponent->RequiresPreEndOfFrameSync();
+		}
 	}
 	return Super::RequiresPreEndOfFrameSync();
 }
@@ -407,13 +426,28 @@ FBoxSphereBounds UChaosClothComponent::CalcBounds(const FTransform& LocalToWorld
 		}
 
 		// Add sim mesh bounds
-		if (ClothSimulationProxy.IsValid())
+		FBoxSphereBounds SimulationBounds(ForceInit);
+		if (IsSimulationEnabled())
 		{
-			const FBoxSphereBounds SimulationBounds = ClothSimulationProxy->CalculateBounds_AnyThread();
-			if (SimulationBounds.SphereRadius > UE_SMALL_NUMBER)  // Don't add the simulation bounds if there are empty, otherwise it could unwillingly add the component's location
+			SimulationBounds = ClothSimulationProxy->CalculateBounds_AnyThread();
+		}
+		else if (bBindToLeaderComponent)
+		{
+			if (const UChaosClothComponent* const LeaderComponent = LeaderClothComponent.Get())
 			{
-				NewBounds = NewBounds + SimulationBounds.TransformBy(CachedBoundsTransform);
+				if (LeaderComponent->IsSimulationEnabled())
+				{
+					const UE::Chaos::ClothAsset::FClothSimulationProxy* const LeaderProxy = LeaderComponent->GetClothSimulationProxy();
+					check(LeaderProxy); // valid pointer is included in IsSimulationEnabled
+					SimulationBounds = LeaderProxy->CalculateBounds_AnyThread();
+				}
 			}
+		}
+		if (SimulationBounds.SphereRadius > UE_SMALL_NUMBER && FMath::IsFinite(SimulationBounds.Origin.X) && FMath::IsFinite(SimulationBounds.Origin.Y) && FMath::IsFinite(SimulationBounds.Origin.Z) &&
+			FMath::IsFinite(SimulationBounds.BoxExtent.X) && FMath::IsFinite(SimulationBounds.BoxExtent.Y) && FMath::IsFinite(SimulationBounds.BoxExtent.Z) &&
+			FMath::IsFinite(SimulationBounds.SphereRadius))  // Don't add the simulation bounds if there are empty, otherwise it could unwillingly add the component's location
+		{
+			NewBounds = NewBounds + SimulationBounds.TransformBy(CachedBoundsTransform);
 		}
 
 		CachedWorldOrLocalSpaceBounds = NewBounds;
@@ -438,6 +472,11 @@ void UChaosClothComponent::OnAttachmentChanged()
 	if (bUseAttachedParentAsPoseComponent)
 	{
 		USkinnedMeshComponent* const AttachParentComponent = Cast<USkinnedMeshComponent>(GetAttachParent());
+		if (UChaosClothComponent* const AttachClothComponent = Cast<UChaosClothComponent>(AttachParentComponent))
+		{
+			LeaderClothComponent = AttachClothComponent;
+		}
+
 		SetLeaderPoseComponent(AttachParentComponent);  // If the cast fail, remove the current leader
 
 		// When parented to a skeletal mesh, the anim setup needs re-initializing in order to use the follower's bones requirement
@@ -448,6 +487,11 @@ void UChaosClothComponent::OnAttachmentChanged()
 	}
 
 	Super::OnAttachmentChanged();
+}
+
+bool UChaosClothComponent::IsVisible() const
+{
+	return bHasValidRenderDataForVisibility && Super::IsVisible();
 }
 
 void UChaosClothComponent::RefreshBoneTransforms(FActorComponentTickFunction* /*TickFunction*/)
@@ -464,7 +508,7 @@ void UChaosClothComponent::GetUpdateClothSimulationData_AnyThread(TMap<int32, FC
 {
 	OutLocalToWorld = GetComponentToWorld().ToMatrixWithScale();
 
-	const UChaosClothComponent* const LeaderPoseClothComponent = Cast<UChaosClothComponent>(LeaderPoseComponent.Get());
+	const UChaosClothComponent* const LeaderPoseClothComponent = LeaderClothComponent.Get();
 	if (LeaderPoseClothComponent && LeaderPoseClothComponent->ClothSimulationProxy && bBindToLeaderComponent)
 	{
 		OutBlendWeight = BlendWeight;
@@ -585,6 +629,26 @@ void UChaosClothComponent::UnregisterOnBoneTransformsFinalizedDelegate(const FDe
 	OnBoneTransformsFinalizedMC.Remove(DelegateHandle);
 }
 
+bool UChaosClothComponent::HasAnySimulationMeshData(int32 LODIndex) const
+{
+	if (const UChaosClothAssetBase* const AssetToSimulate = GetAsset())
+	{
+		const int32 NumSimulationModels = AssetToSimulate->GetNumClothSimulationModels();
+		for (int32 ModelIndex = 0; ModelIndex < NumSimulationModels; ++ModelIndex)
+		{
+			if (const TSharedPtr<const FChaosClothSimulationModel> ClothSimulationModel = AssetToSimulate->GetClothSimulationModel(ModelIndex))
+			{
+				if (ClothSimulationModel->IsValidLodIndex(LODIndex)
+					&& ClothSimulationModel->GetNumVertices(LODIndex) > 0)
+				{
+					return true;
+				}
+			}
+		}
+	}
+	return false;
+}
+
 TSharedPtr<UE::Chaos::ClothAsset::FClothSimulationProxy> UChaosClothComponent::CreateClothSimulationProxy()
 {
 	using namespace UE::Chaos::ClothAsset;
@@ -672,7 +736,7 @@ void UChaosClothComponent::HandleExistingParallelSimulation()
 {
 	if (bBindToLeaderComponent)
 	{
-		if (UChaosClothComponent* const LeaderComponent = Cast<UChaosClothComponent>(LeaderPoseComponent.Get()))
+		if (UChaosClothComponent* const LeaderComponent = LeaderClothComponent.Get())
 		{
 			LeaderComponent->HandleExistingParallelSimulation();
 		}
@@ -713,12 +777,13 @@ void UChaosClothComponent::UpdateVisibility()
 	{
 		const FSkeletalMeshRenderData* const SkeletalMeshRenderData = GetAsset()->GetResourceForRendering();
 		const int32 FirstValidLODIdx = SkeletalMeshRenderData ? SkeletalMeshRenderData->GetFirstValidLODIdx(0) : INDEX_NONE;
-		SetVisibility(FirstValidLODIdx != INDEX_NONE);
+		bHasValidRenderDataForVisibility = FirstValidLODIdx != INDEX_NONE;
 	}
 	else
 	{
-		SetVisibility(false);
+		bHasValidRenderDataForVisibility = false;
 	}
+	SetVisibility(bHasValidRenderDataForVisibility);
 }
 
 UChaosClothAssetInteractor* UChaosClothComponent::GetClothOutfitInteractor(int32 ModelIndex, const FName ClothSimulationModelName)
@@ -796,6 +861,20 @@ void UChaosClothComponent::PostProcessSimulation(const float /*DeltaTime*/)
 	{
 		ClothSimulationProxy->PostProcess_GameThread();
 	}
+}
+
+const FReferenceSkeleton* UChaosClothComponent::GetReferenceSkeleton() const
+{
+	return GetAsset() ? &GetAsset()->GetRefSkeleton() : nullptr;
+}
+
+int32 UChaosClothComponent::GetSimulationGroupId(const UChaosClothAssetBase* InAsset, int32 ModelIndex) const
+{
+	return
+		InAsset == GetAsset() &&
+		ModelIndex >= 0 &&
+		ModelIndex < InAsset->GetNumClothSimulationModels() &&
+		InAsset->GetClothSimulationModel(ModelIndex).IsValid() ? ModelIndex : INDEX_NONE;
 }
 
 FDataflowSimulationProxy* UChaosClothComponent::GetSimulationProxy()

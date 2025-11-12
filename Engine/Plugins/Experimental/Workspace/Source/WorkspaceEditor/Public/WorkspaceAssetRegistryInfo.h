@@ -3,6 +3,7 @@
 #pragma once
 
 #include "StructUtils/InstancedStruct.h"
+#include "Styling/SlateBrush.h"
 #include "WorkspaceAssetRegistryInfo.generated.h"
 
 USTRUCT()
@@ -82,13 +83,21 @@ struct FWorkspaceOutlinerItemExport
 		Path.PathSegments.Add(*InObjectPath.ToString());
 		Path.PathSegments.Add(InIdentifier);
 	}
-	
-	FWorkspaceOutlinerItemExport(const FName InIdentifier, const FWorkspaceOutlinerItemExport& InParent) : Path(InParent.Path.AppendSegment(InIdentifier))
+
+	FWorkspaceOutlinerItemExport(const FName InIdentifier, const FWorkspaceOutlinerItemExport& InParent) 
+		: Path(InParent.Path.AppendSegment(InIdentifier))
 	{
 	}
 
-	FWorkspaceOutlinerItemExport(const FName InIdentifier, const FWorkspaceOutlinerItemExport& InParent, const TInstancedStruct<FWorkspaceOutlinerItemData>& InData) : Path(InParent.Path.AppendSegment(InIdentifier)),  Data(InData)
+	FWorkspaceOutlinerItemExport(const FName InIdentifier, const FWorkspaceOutlinerItemExport& InParent, const TInstancedStruct<FWorkspaceOutlinerItemData>& InData) 
+		: Path(InParent.Path.AppendSegment(InIdentifier))
+		, Data(InData)
 	{
+	}
+
+	bool operator==(const FWorkspaceOutlinerItemExport& Other) const
+	{
+		return this->GetFullPath().Equals(Other.GetFullPath());
 	}
 
 protected:
@@ -101,7 +110,7 @@ protected:
 public:
 	FName GetIdentifier() const
 	{
-		// Path needs atleast two segments to contain a valid identifier
+		// Path needs at least two segments to contain a valid identifier
 		if(Path.PathSegments.Num() > 1)
 		{
 			return Path.PathSegments.Last();	
@@ -112,7 +121,7 @@ public:
 	
 	FName GetParentIdentifier() const
 	{
-		// Path needs atleast three segments to contain a valid _parent_ identifier
+		// Path needs at least three segments to contain a valid _parent_ identifier
 		const int32 NumSegments = Path.PathSegments.Num();
 		if (NumSegments > 2)
 		{
@@ -146,10 +155,48 @@ public:
 		return nullptr;
 	}
 
+	template<typename AssetClass>
+	AssetClass* GetFirstObjectOfType() const
+	{
+		if(Path.PathSegments.Num() > 0)
+		{
+			for (int32 SegmentIndex = Path.PathSegments.Num() - 1; SegmentIndex >= 0; SegmentIndex--)
+			{
+				FSoftObjectPath ObjectPath = Path.PathSegments[SegmentIndex].ToString();
+				if (ObjectPath.IsValid())
+				{
+					if (!ObjectPath.IsSubobject() && !GetIdentifier().IsNone() && ObjectPath.GetAssetName() != GetIdentifier())
+					{
+						// Check if Identifier points to a valid subobject
+						ObjectPath.SetSubPathString(GetIdentifier().ToUtf8String());
+						if (UObject* Object = ObjectPath.TryLoad())
+						{
+							if (AssetClass* TypedObject = Cast<AssetClass>(Object))
+							{
+								return TypedObject;
+							}
+						}
+						ObjectPath.SetSubPathString(FUtf8String());
+					}
+
+					if (UObject* Object = ObjectPath.TryLoad())
+					{
+						if (AssetClass* TypedObject = Cast<AssetClass>(Object))
+						{
+							return TypedObject;
+						}
+					}
+				}
+			}
+		}
+
+		return nullptr;
+	}
+
 	// Returns the first FSoftObjectPath found in segments, starting from the end. e.g. "SoftObjectPath" - "Foo" - "SoftObjectPathTwo" - "Bar" will return SoftObjectPathTwo
 	FSoftObjectPath GetFirstAssetPath() const
 	{
-		// Path needs atleast one segment to contain a (potentially) valid asset path
+		// Path needs at least one segment to contain a (potentially) valid asset path
 		if(Path.PathSegments.Num() > 0)
 		{
 			for (int32 SegmentIndex = Path.PathSegments.Num() - 1; SegmentIndex >= 0; SegmentIndex--)
@@ -167,12 +214,50 @@ public:
 		return FSoftObjectPath();
 	}
 
+	// Tries to get the first valid path to an object - taking into account the Identifier might point to a subobject
+	// To verify validity, it may try to load the object if bForceLoad == true (default)
+	FSoftObjectPath GetFirstValidObjectPath(bool bForceLoad = true) const
+	{
+		if (Path.PathSegments.Num() > 0)
+		{
+			for (int32 SegmentIndex = Path.PathSegments.Num() - 1; SegmentIndex >= 0; SegmentIndex--)
+			{
+				FSoftObjectPath ObjectPath = Path.PathSegments[SegmentIndex].ToString();
+				if (ObjectPath.IsValid() && ObjectPath.IsAsset())
+				{
+					if (ObjectPath.IsSubobject())
+					{
+						// If the path is valid and already includes a subobject we can return directly
+						return ObjectPath;
+					}
+					else if (ObjectPath.GetAssetName() != GetIdentifier())
+					{
+						// Otherwise check if adding the identifier as a subobject results in a valid object.
+						ObjectPath.SetSubPathString(GetIdentifier().ToUtf8String());
+
+						UObject* TestObject = ObjectPath.ResolveObject();
+						TestObject = TestObject ? TestObject : (bForceLoad ? ObjectPath.TryLoad() : nullptr);
+						if (TestObject)
+						{
+							return ObjectPath;
+						}
+
+						ObjectPath.SetSubPathString(FUtf8String());
+					}
+					return ObjectPath;
+				}
+			}
+		}
+
+		return FSoftObjectPath();
+	}
+
 	// Returns the first path segment as a FSoftObjectPath. e.g:
 	//  - "SoftObjectPath" - "Foo" - "SoftObjectPathTwo" - "Bar" will return SoftObjectPath	
 	//  - "Foo" - "SoftObjectPath" - "SoftObjectPathTwo" - "Bar" will return FSoftObjectPath()
 	FSoftObjectPath GetTopLevelAssetPath() const
 	{
-		// Path needs atleast one segment to contain a (potentially) valid asset path
+		// Path needs at least one segment to contain a (potentially) valid asset path
 		if(Path.PathSegments.Num() > 0)
 		{
 			return FSoftObjectPath(Path.PathSegments[0].ToString());
@@ -198,6 +283,31 @@ public:
 			}
 		}
 	}
+
+	// Returns all valid UObject-based assets found, and (optionally) loaded, in path segments, starting from the end. e.g:
+	//  - "SoftObjectPath" - "Foo" - "SoftObjectPathTwo" - "Bar" will return "SoftObjectPath" and "SoftObjectPathTwo" if their class matches AssetClass
+	template<typename AssetClass>
+	void GetAssetsOfType(TArray<AssetClass*>& OutAssets, bool bForceLoad = true) const
+	{
+		if(Path.PathSegments.Num() > 0)
+		{
+			for (int32 SegmentIndex = Path.PathSegments.Num() - 1; SegmentIndex >= 0; SegmentIndex--)
+			{
+				FSoftObjectPath ObjectPath = Path.PathSegments[SegmentIndex].ToString();
+				if (ObjectPath.IsValid() && ObjectPath.IsAsset())
+				{
+					AssetClass* Asset = Cast<AssetClass>(ObjectPath.ResolveObject());
+					Asset = Asset ? Asset : (bForceLoad ? Cast<AssetClass>(ObjectPath.TryLoad()) : nullptr);
+					
+					if (Asset)
+					{
+						OutAssets.Add(Asset);
+					}
+				}
+			}
+		}
+	}
+	
 	// Returns all valid FWorkspaceOutlinerItemExports found in path segments, starting from the end. e.g:
 	//  - "SoftObjectPath" - "Foo" - "SoftObjectPathTwo" - "Bar" will return "SoftObjectPath" - "Bar" , "SoftObjectPathTwo" - "Foo"
 	void GetExports(TArray<FWorkspaceOutlinerItemExport>& OutExports) const
@@ -234,7 +344,7 @@ public:
 	// Remove identifier segment to retrieve parent path hash
 	uint32 GetParentHash() const { return GetTypeHash(Path.RemoveSegment()); }
 
-	// Returns whether or not Data has any instanced struct setup
+	// Returns whether Data has any instanced struct setup
 	bool HasData() const { return Data.IsValid(); }
 	
 	const TInstancedStruct<FWorkspaceOutlinerItemData>& GetData() const { return Data; }
@@ -251,7 +361,7 @@ public:
 };
 
 USTRUCT()
-struct WORKSPACEEDITOR_API FWorkspaceOutlinerAssetReferenceItemData : public FWorkspaceOutlinerItemData
+struct FWorkspaceOutlinerAssetReferenceItemData : public FWorkspaceOutlinerItemData
 {
 	GENERATED_BODY()
 
@@ -263,20 +373,35 @@ struct WORKSPACEEDITOR_API FWorkspaceOutlinerAssetReferenceItemData : public FWo
 	UPROPERTY()
 	FWorkspaceOutlinerItemExport ReferredExport;
 
+	// Whether this asset reference should be expanded in the Workspace outliner
+	UPROPERTY()
+	bool bShouldExpandReference = true;
+
 	UPROPERTY()
 	bool bRecursiveReference = false;
 
 	static bool IsAssetReference(const FWorkspaceOutlinerItemExport& InExport)
 	{
-		if (InExport.HasData())
-		{
-			if (InExport.GetData().GetScriptStruct() == FWorkspaceOutlinerAssetReferenceItemData::StaticStruct())
-			{
-				return true;
-			}			
-		}
-		
-		return false;
+		return InExport.HasData() && InExport.GetData().GetScriptStruct() == FWorkspaceOutlinerAssetReferenceItemData::StaticStruct();
+	}
+};
+
+USTRUCT()
+struct FWorkspaceOutlinerGroupItemData : public FWorkspaceOutlinerItemData
+{
+	GENERATED_BODY()
+
+	FWorkspaceOutlinerGroupItemData() = default;
+
+	UPROPERTY()
+	FString GroupName;
+
+	UPROPERTY()
+	FSlateBrush GroupIcon;
+
+	static bool IsGroupItem(const FWorkspaceOutlinerItemExport& InExport)
+	{
+		return InExport.HasData() && InExport.GetData().GetScriptStruct() == FWorkspaceOutlinerGroupItemData::StaticStruct();
 	}
 };
 

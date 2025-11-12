@@ -36,6 +36,8 @@
 #include "Trace/Detail/Channel.h"
 #include "UObject/Object.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(AnimPose)
+
 DEFINE_LOG_CATEGORY_STATIC(LogAnimationPoseScripting, Verbose, All);
 
 void FAnimPose::Init(const FBoneContainer& InBoneContainer)
@@ -114,10 +116,24 @@ void FAnimPose::SetPose(USkeletalMeshComponent* Component)
 		for (const FBoneIndexType BoneIndex : ContextBoneContainer.GetBoneIndicesArray())
 		{
 			const int32 SkeletonBoneIndex = ContextBoneContainer.GetSkeletonIndex(FCompactPoseBoneIndex(BoneIndex));
-			LocalSpacePoses[BoneIndices.IndexOfByKey(SkeletonBoneIndex)] = BoneSpaceTransforms[BoneIndex];
+			if (SkeletonBoneIndex != INDEX_NONE)
+			{
+				const int32 LocalBoneIndex = BoneIndices.IndexOfByKey(SkeletonBoneIndex);
+				if (LocalBoneIndex != INDEX_NONE)
+				{
+					LocalSpacePoses[LocalBoneIndex] = BoneSpaceTransforms[BoneIndex];
+				}
+				else
+				{
+					UE_LOG(LogAnimationPoseScripting, Warning, TEXT("Failed to find local Bone Index for Skeleton Bone Index %i [%s]"), SkeletonBoneIndex, *ContextBoneContainer.GetReferenceSkeleton().GetBoneName(SkeletonBoneIndex).ToString());
+				}
+			}
+			else
+			{
+				UE_LOG(LogAnimationPoseScripting, Warning, TEXT("Failed to find Skeleton index for Compact Pose Bone Index %i"), BoneIndex);
+			}
 		}
 
-		ensure(LocalSpacePoses.Num() == RefLocalSpacePoses.Num());	
 		GenerateWorldSpaceTransforms();
 	}
 }
@@ -163,7 +179,22 @@ void FAnimPose::SetPose(const FAnimationPoseData& PoseData)
 		for (const FCompactPoseBoneIndex BoneIndex : CompactPose.ForEachBoneIndex())
 		{
 			const int32 SkeletonBoneIndex = ContextBoneContainer.GetSkeletonIndex(BoneIndex);
-			LocalSpacePoses[BoneIndices.IndexOfByKey(SkeletonBoneIndex)] = CompactPose[BoneIndex];
+			if (SkeletonBoneIndex != INDEX_NONE)
+			{
+				const int32 LocalBoneIndex = BoneIndices.IndexOfByKey(SkeletonBoneIndex);
+				if (LocalBoneIndex != INDEX_NONE)
+				{
+					LocalSpacePoses[LocalBoneIndex] = CompactPose[BoneIndex];
+				}
+				else
+				{
+					UE_LOG(LogAnimationPoseScripting, Warning, TEXT("Failed to find local Bone Index for Skeleton Bone Index %i [%s]"), SkeletonBoneIndex, *ContextBoneContainer.GetReferenceSkeleton().GetBoneName(SkeletonBoneIndex).ToString());
+				}
+			}
+			else
+			{
+				UE_LOG(LogAnimationPoseScripting, Warning, TEXT("Failed to find Skeleton index for Compact Pose Bone Index %i"), BoneIndex.GetInt());
+			}
 		}
 
 		ensure(LocalSpacePoses.Num() == RefLocalSpacePoses.Num());

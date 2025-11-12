@@ -63,8 +63,6 @@ DECLARE_DWORD_COUNTER_STAT(TEXT("VSM Light Projections (Local One Pass Fast)"), 
 
 static const TCHAR* DeferredLightGlobalPSOCollectorName = TEXT("DeferredLightGlobalPSOCollector");
 
-extern int32 GUseTranslucentLightingVolumes;
-
 static int32 GAllowDepthBoundsTest = 1;
 static FAutoConsoleVariableRef CVarAllowDepthBoundsTest(
 	TEXT("r.AllowDepthBoundsTest"),
@@ -189,6 +187,21 @@ static TAutoConsoleVariable<int32> CVarHairStrandsAllowOneTransmittancePass(
 	1,
 	TEXT("Allows one transmittance pass for hair strands lighting to have better performance (experimental).\n"),
 	ECVF_RenderThreadSafe);
+
+static TAutoConsoleVariable<int32> CVarHairStrandsSimpleLightEnable(
+	TEXT("r.HairStrands.Lighting.SimpleLights"),
+	1,
+	TEXT("Allows simple lights to lit hair strands geometry.\n"),
+	ECVF_RenderThreadSafe);
+
+static TAutoConsoleVariable<int32> CVarMegaLightsSimpleLightMode(
+	TEXT("r.MegaLights.SimpleLightMode"),
+	1,
+	TEXT("How MegaLights should handle simple lights:\n")
+	TEXT("0 - Disabled. Simple lights are not handled by MegaLights.\n")
+	TEXT("1 - Simple lights marked as allowing MegaLights are handled. (default)\n")
+	TEXT("2 - All simple lights are handled."),
+	ECVF_RenderThreadSafe | ECVF_Scalability);
 
 #if ENABLE_DEBUG_DISCARD_PROP
 static float GDebugLightDiscardProp = 0.0f;
@@ -593,7 +606,19 @@ static void RenderLight(
 	const bool bCanLightUsesAtlasForUnbatchedLight = false,
 	TRDGUniformBufferRef<FVirtualShadowMapUniformParameters> VirtualShadowMapUniformBuffer = nullptr,
 	FRDGTextureRef ShadowMaskBits = nullptr,
-	int32 VirtualShadowMapId = INDEX_NONE);
+	int32 VirtualShadowMapId = INDEX_NONE,
+	ESubstrateTileType SubstrateTileType = ESubstrateTileType::ECount,
+	bool bFirstPass = true);
+
+uint32 GetShadowedBits(const FSceneView& View, const FLightSceneInfo& LightSceneInfo, bool bUseLightFunctionAtlas)
+{
+	uint32 ShadowedBits = 0;
+	const bool bDynamicShadows = View.Family->EngineShowFlags.DynamicShadows && GetShadowQuality() > 0;
+	const bool bHasLightFunction = LightSceneInfo.Proxy->GetLightFunctionMaterial() != NULL && (!bUseLightFunctionAtlas || !LightSceneInfo.Proxy->HasValidLightFunctionAtlasSlot());
+	ShadowedBits = LightSceneInfo.Proxy->CastsStaticShadow() || bHasLightFunction ? 1 : 0;
+	ShadowedBits |= LightSceneInfo.Proxy->CastsDynamicShadow() && View.Family->EngineShowFlags.DynamicShadows ? 3 : 0;
+	return ShadowedBits;
+}
 
 FDeferredLightUniformStruct GetDeferredLightParameters(const FSceneView& View, const FLightSceneInfo& LightSceneInfo, bool bUseLightFunctionAtlas, uint32 LightFlags)
 {
@@ -628,11 +653,7 @@ FDeferredLightUniformStruct GetDeferredLightParameters(const FSceneView& View, c
 			ShadowMapChannel == 3 ? 1 : 0);
 	}
 
-	const bool bDynamicShadows = View.Family->EngineShowFlags.DynamicShadows && GetShadowQuality() > 0;
-	const bool bHasLightFunction = LightSceneInfo.Proxy->GetLightFunctionMaterial() != NULL && (!bUseLightFunctionAtlas || !LightSceneInfo.Proxy->HasValidLightFunctionAtlasSlot());
-	Out.ShadowedBits = LightSceneInfo.Proxy->CastsStaticShadow() || bHasLightFunction ? 1 : 0;
-	Out.ShadowedBits |= LightSceneInfo.Proxy->CastsDynamicShadow() && View.Family->EngineShowFlags.DynamicShadows ? 3 : 0;
-
+	Out.ShadowedBits = GetShadowedBits(View, LightSceneInfo, bUseLightFunctionAtlas);
 	Out.VolumetricScatteringIntensity = LightSceneInfo.Proxy->GetVolumetricScatteringIntensity();
 
 	static auto* ContactShadowsCVar = IConsoleManager::Get().FindTConsoleVariableDataInt(TEXT("r.ContactShadows"));
@@ -723,7 +744,7 @@ FDeferredLightUniformStruct GetSimpleDeferredLightParameters(
 	return GetSimpleDeferredLightParameters(View, SimpleLight, SimpleLightPerViewData.Position);
 }
 
-FLightOcclusionType GetLightOcclusionType(const FLightSceneProxy& Proxy, const FSceneViewFamily& ViewFamily)
+ELightOcclusionType GetLightOcclusionType(const FLightSceneProxy& Proxy, const FSceneViewFamily& ViewFamily)
 {
 	bool bUseRaytracing = false;
 #if RHI_RAYTRACING
@@ -733,13 +754,13 @@ FLightOcclusionType GetLightOcclusionType(const FLightSceneProxy& Proxy, const F
 
 	if (MegaLightsMode != EMegaLightsMode::Disabled)
 	{
-		return MegaLightsMode == EMegaLightsMode::EnabledVSM ? FLightOcclusionType::MegaLightsVSM : FLightOcclusionType::MegaLights;
+		return MegaLightsMode == EMegaLightsMode::EnabledVSM ? ELightOcclusionType::MegaLightsVSM : ELightOcclusionType::MegaLights;
 	}
 
-	return bUseRaytracing ? FLightOcclusionType::Raytraced : FLightOcclusionType::Shadowmap;
+	return bUseRaytracing ? ELightOcclusionType::Raytraced : ELightOcclusionType::Shadowmap;
 }
 
-FLightOcclusionType GetLightOcclusionType(const FLightSceneInfoCompact& LightInfo, const FSceneViewFamily& ViewFamily)
+ELightOcclusionType GetLightOcclusionType(const FLightSceneInfoCompact& LightInfo, const FSceneViewFamily& ViewFamily)
 {
 	bool bUseRaytracing = false;
 #if RHI_RAYTRACING
@@ -749,11 +770,31 @@ FLightOcclusionType GetLightOcclusionType(const FLightSceneInfoCompact& LightInf
 
 	if (MegaLightsMode != EMegaLightsMode::Disabled)
 	{
-		return MegaLightsMode == EMegaLightsMode::EnabledVSM ? FLightOcclusionType::MegaLightsVSM : FLightOcclusionType::MegaLights;
+		return MegaLightsMode == EMegaLightsMode::EnabledVSM ? ELightOcclusionType::MegaLightsVSM : ELightOcclusionType::MegaLights;
 	}
 
-	return bUseRaytracing ? FLightOcclusionType::Raytraced : FLightOcclusionType::Shadowmap;
+	return bUseRaytracing ? ELightOcclusionType::Raytraced : ELightOcclusionType::Shadowmap;
 }
+
+static TAutoConsoleVariable<bool> CVarLightMaxDrawDistanceScaleLegacyFade(
+	TEXT("r.LightMaxDrawDistanceScale.UseLegacyFadeBehavior_WillBeRemoved"),
+	false,
+	TEXT("Note: Will be removed in a future release!\n")
+	TEXT("  Use legacy fade behavior that does not take r.LightMaxDrawDistanceScale into account."),
+	FConsoleVariableDelegate::CreateLambda(
+		[](IConsoleVariable* CVar)
+		{
+			bool bValue = CVar->GetInt() != 0;
+			if (bValue)
+			{
+				UE_LOG(LogRenderer, Warning, 
+					   TEXT("r.LightMaxDrawDistanceScale.UseLegacyFadeBehavior_WillBeRemoved can produce undesirable light fading behavior.")
+					   TEXT("This variable is deprecated and will be removed in a future version."));
+			}
+		}
+	),
+	ECVF_Scalability | ECVF_RenderThreadSafe
+);
 
 float GetLightFadeFactor(const FSceneView& View, const FLightSceneProxy* Proxy)
 {
@@ -768,8 +809,12 @@ float GetLightFadeFactor(const FSceneView& View, const FLightSceneProxy* Proxy)
 	extern float GLightMaxDrawDistanceScale;
 	float ProxyMaxDist = Proxy->GetMaxDrawDistance();
 	float ScaledMaxDist = ProxyMaxDist * GLightMaxDrawDistanceScale;
-	// NOTE: Feels like we should scale fade range by GLightMaxDrawDistanceScale as well, but would change legacy behavior
-	float Range = Proxy->GetFadeRange();
+	float Range = FMath::Max(0.001f, Proxy->GetFadeRange() * GLightMaxDrawDistanceScale);
+	// Legacy behavior under a (temporary!) chicken bit
+	if (CVarLightMaxDrawDistanceScaleLegacyFade.GetValueOnRenderThread())
+	{
+		Range = Proxy->GetFadeRange();
+	}
 	float DistanceFade = ProxyMaxDist > 0.0f ? (ScaledMaxDist - FMath::Sqrt(DistanceSquared)) / Range : 1.0f;
 	DistanceFade = FMath::Clamp(DistanceFade, 0.0f, 1.0f);
 	return SizeFade * DistanceFade;
@@ -869,7 +914,6 @@ class FDeferredLightPS : public FGlobalShader
 	class FAtmosphereTransmittance : SHADER_PERMUTATION_BOOL("USE_ATMOSPHERE_TRANSMITTANCE");
 	class FCloudTransmittance 	: SHADER_PERMUTATION_BOOL("USE_CLOUD_TRANSMITTANCE");
 	class FAnistropicMaterials 	: SHADER_PERMUTATION_BOOL("SUPPORTS_ANISOTROPIC_MATERIALS");
-	class FSubstrateTileType	: SHADER_PERMUTATION_INT("SUBSTRATE_TILETYPE", 4);
 	class FVirtualShadowMapMask : SHADER_PERMUTATION_BOOL("USE_VIRTUAL_SHADOW_MAP_MASK");
 
 	using FPermutationDomain = TShaderPermutationDomain<
@@ -885,7 +929,7 @@ class FDeferredLightPS : public FGlobalShader
 		FAtmosphereTransmittance,
 		FCloudTransmittance,
 		FAnistropicMaterials,
-		FSubstrateTileType,
+		Substrate::FSubstrateTileType,
 		FVirtualShadowMapMask>;
 
 	BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
@@ -913,12 +957,14 @@ class FDeferredLightPS : public FGlobalShader
 		SHADER_PARAMETER(int32, VirtualShadowMapId)
 		SHADER_PARAMETER(int32, LightSceneId)
 		SHADER_PARAMETER_RDG_TEXTURE(Texture2D, ShadowMaskBits)
-		// Heterogeneous Volume data
-		//SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FOrthoVoxelGridUniformBufferParameters, OrthoGridUniformBuffer)
-		//SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FFrustumVoxelGridUniformBufferParameters, FrustumGridUniformBuffer)
-		SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FAdaptiveVolumetricShadowMapUniformBufferParameters, AVSM)
 		RENDER_TARGET_BINDING_SLOTS()
 	END_SHADER_PARAMETER_STRUCT()
+
+	static bool SupportsHairComplexTransmittance(EShaderPlatform InPlatform)
+	{
+		// For now disable complex transmittance on certain platform as HairLUT is incorrectly populated.
+		return IsHairStrandsSupported(EHairStrandsShaderType::All, InPlatform) && !FDataDrivenShaderPlatformInfo::GetIsLanguageNintendo(InPlatform);
+	}
 
 	static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters)
 	{
@@ -972,19 +1018,18 @@ class FDeferredLightPS : public FGlobalShader
 			return false;
 		}
 
-		const bool bNeedComplexTransmittanceSupport = IsHairStrandsSupported(EHairStrandsShaderType::All, Parameters.Platform);
-		if (PermutationVector.Get<FHairLighting>() == 0 && PermutationVector.Get<FDeferredLightPS::FHairComplexTransmittance>() && !bNeedComplexTransmittanceSupport)
+		if (PermutationVector.Get<FHairLighting>() == 0 && PermutationVector.Get<FDeferredLightPS::FHairComplexTransmittance>() && !SupportsHairComplexTransmittance(Parameters.Platform))
+		{
+			return false;
+		}
+
+		if (Substrate::IsSubstrateEnabled() && PermutationVector.Get<FHairLighting>() == 1 && PermutationVector.Get<Substrate::FSubstrateTileType>() != ESubstrateTileType::ESimple)
 		{
 			return false;
 		}
 
 		if (PermutationVector.Get<FDeferredLightPS::FAnistropicMaterials>())
 		{
-			if (Substrate::IsSubstrateEnabled())
-			{
-				return false;
-			}
-
 			// Anisotropic materials do not currently support rect lights
 			if (PermutationVector.Get<FSourceShapeDim>() == ELightSourceShape::Rect || PermutationVector.Get<FSourceTextureDim>())
 			{
@@ -1008,10 +1053,24 @@ class FDeferredLightPS : public FGlobalShader
 			return false;
 		}
 
-		if (!Substrate::IsSubstrateEnabled() && PermutationVector.Get<FSubstrateTileType>() != 0)
+		if (!Substrate::ShouldCompileSubstrateTileTypePermutations(PermutationVector.Get<Substrate::FSubstrateTileType>(), Parameters.Platform))
 		{
 			return false;
 		}
+
+		// We must keep FAnistropicMaterials 0/1 permutations for tiles of Complex and ComplexSpecial complexity. That is because rect light or hair can disable anisotropy explicitely.
+		if (Substrate::IsSubstrateEnabled() && PermutationVector.Get<Substrate::FSubstrateTileType>() < ESubstrateTileType::EComplex && PermutationVector.Get<FAnistropicMaterials>() == 1)
+		{
+			// Remove all permutations for tiles of Simple and Single complexity, when anisotropy is true. No anisotropy is allowed in this case with Substrate.
+			return false; 
+		}
+
+		// Skip special complex tile with GBuffer Format=0, as GBuffer Format=0 does not handle glint
+		if (Substrate::IsSubstrateEnabled() && Substrate::IsSubstrateBlendableGBufferEnabled(Parameters.Platform) && PermutationVector.Get<Substrate::FSubstrateTileType>() == ESubstrateTileType::EComplexSpecial)
+		{
+			return false;
+		}
+
 		return IsFeatureLevelSupported(Parameters.Platform, ERHIFeatureLevel::SM5);
 	}
 
@@ -1030,6 +1089,12 @@ class FDeferredLightPS : public FGlobalShader
 			PermutationVector.Set< FAnistropicMaterials >(false);
 			PermutationVector.Set< FVirtualShadowMapMask >(false);
 			PermutationVector.Set< FHairComplexTransmittance >(false);
+		}
+
+		// We must keep FAnistropicMaterials 0/1 permutations for tiles of Complex and ComplexSpecial complexity. That is because rect light or hair can disable anisotropy explicitely.
+		if (Substrate::IsSubstrateEnabled() && PermutationVector.Get<Substrate::FSubstrateTileType>() < ESubstrateTileType::EComplex)
+		{
+			PermutationVector.Set<FAnistropicMaterials>(false);		// No anisotropy for tiles of Simple and Single complexity
 		}
 
 		return PermutationVector;
@@ -1056,8 +1121,6 @@ class FDeferredLightPS : public FGlobalShader
 			FVirtualShadowMapArray::SetShaderDefines(OutEnvironment);
 			FForwardLightingParameters::ModifyCompilationEnvironment(Parameters.Platform, OutEnvironment);
 		}
-
-		OutEnvironment.SetDefine(TEXT("USE_ADAPTIVE_VOLUMETRIC_SHADOW_MAP"), ShouldHeterogeneousVolumesCastShadows());
 
 		// FXC is too slow at compiling Substrate lighting shaders
 		if (Substrate::IsSubstrateEnabled() && FDataDrivenShaderPlatformInfo::GetSupportsDxc(Parameters.Platform))
@@ -1298,6 +1361,7 @@ void FSceneRenderer::GatherAndSortLights(FSortedLightSetSceneInfo& OutSortedLigh
 
 					// Check for shadows and light functions.
 					SortedLightInfo->SortKey.Fields.LightType = LightSceneInfoCompact.LightType;
+					SortedLightInfo->SortKey.Fields.bIESProfile = ViewFamily.EngineShowFlags.TexturedLightProfiles && (LightSceneInfo->Proxy->GetIESTextureResource() != 0);
 					SortedLightInfo->SortKey.Fields.bShadowed = bDynamicShadows && CheckForProjectedShadows(LightSceneInfo);
 					SortedLightInfo->SortKey.Fields.bLightFunction = ViewFamily.EngineShowFlags.LightFunctions && CheckForLightFunction(LightSceneInfo);
 					SortedLightInfo->SortKey.Fields.bUsesLightingChannels = LightSceneInfo->Proxy->GetLightingChannelMask() != GetDefaultLightingChannelMask();
@@ -1360,6 +1424,10 @@ void FSceneRenderer::GatherAndSortLights(FSortedLightSetSceneInfo& OutSortedLigh
 		}
 #endif // ENABLE_DEBUG_DISCARD_PROP
 
+		const int32 MegaLightsSimpleLightMode = CVarMegaLightsSimpleLightMode.GetValueOnRenderThread();
+		const bool bLightAllowsMegaLights = MegaLightsSimpleLightMode != 0 && (MegaLightsSimpleLightMode == 2 || SimpleLights.InstanceData[SimpleLightIndex].bAllowMegaLights);
+		const bool bHandledByMegaLights = MegaLights::GetMegaLightsMode(ViewFamily, LightType_Point, bLightAllowsMegaLights, EMegaLightsShadowMethod::Default) != EMegaLightsMode::Disabled;
+
 		FSortedLightSceneInfo* SortedLightInfo = new(SortedLights) FSortedLightSceneInfo(SimpleLightIndex);
 		SortedLightInfo->SortKey.Fields.LightType = LightType_Point;
 		SortedLightInfo->SortKey.Fields.bShadowed = 0;
@@ -1369,9 +1437,9 @@ void FSceneRenderer::GatherAndSortLights(FSortedLightSetSceneInfo& OutSortedLigh
 		// These are simple lights.
 		SortedLightInfo->SortKey.Fields.bIsNotSimpleLight = 0;
 
-		// Simple lights are ok to use with tiled and clustered deferred lighting
-		SortedLightInfo->SortKey.Fields.bClusteredDeferredNotSupported = 0;
-		SortedLightInfo->SortKey.Fields.bHandledByMegaLights = 0;
+		// Simple lights are ok to use with tiled and clustered deferred lighting unless they are handled by MegaLights
+		SortedLightInfo->SortKey.Fields.bClusteredDeferredNotSupported = bHandledByMegaLights;
+		SortedLightInfo->SortKey.Fields.bHandledByMegaLights = bHandledByMegaLights;
 	}
 
 	// Sort non-shadowed, non-light function lights first to avoid render target switches.
@@ -1389,6 +1457,7 @@ void FSceneRenderer::GatherAndSortLights(FSortedLightSetSceneInfo& OutSortedLigh
 	OutSortedLights.ClusteredSupportedEnd = SortedLights.Num();
 	OutSortedLights.UnbatchedLightStart = SortedLights.Num();
 	OutSortedLights.MegaLightsLightStart = SortedLights.Num();
+	OutSortedLights.MegaLightsSimpleLightsEnd = SortedLights.Num();
 
 	// Iterate over all lights to be rendered and build ranges for tiled deferred and unshadowed lights
 	for (int32 LightIndex = 0; LightIndex < SortedLights.Num(); LightIndex++)
@@ -1408,7 +1477,13 @@ void FSceneRenderer::GatherAndSortLights(FSortedLightSetSceneInfo& OutSortedLigh
 			OutSortedLights.MegaLightsLightStart = LightIndex;
 		}
 
-		if (SortedLightInfo.SortKey.Fields.bIsNotSimpleLight && OutSortedLights.SimpleLightsEnd == SortedLights.Num())
+		if (SortedLightInfo.SortKey.Fields.bHandledByMegaLights && SortedLightInfo.SortKey.Fields.bIsNotSimpleLight && OutSortedLights.MegaLightsSimpleLightsEnd == SortedLights.Num())
+		{
+			// Mark one past the last index of simple lights handled by MegaLights
+			OutSortedLights.MegaLightsSimpleLightsEnd = LightIndex;
+		}
+
+		if ((SortedLightInfo.SortKey.Fields.bIsNotSimpleLight || SortedLightInfo.SortKey.Fields.bHandledByMegaLights) && OutSortedLights.SimpleLightsEnd == SortedLights.Num())
 		{
 			// Mark the first index to not be simple
 			OutSortedLights.SimpleLightsEnd = LightIndex;
@@ -1432,6 +1507,7 @@ void FSceneRenderer::GatherAndSortLights(FSortedLightSetSceneInfo& OutSortedLigh
 	// Make sure no obvious things went wrong!
 	check(OutSortedLights.ClusteredSupportedEnd >= OutSortedLights.SimpleLightsEnd);
 	check(OutSortedLights.UnbatchedLightStart >= OutSortedLights.ClusteredSupportedEnd);
+	check(OutSortedLights.MegaLightsSimpleLightsEnd >= OutSortedLights.MegaLightsLightStart);
 
 	if (OutSortedLights.UnbatchedLightStart > OutSortedLights.MegaLightsLightStart)
 	{
@@ -1498,11 +1574,11 @@ void FDeferredShadingSceneRenderer::RenderLights(
 
 			bool bRenderSimpleLightsStandardDeferred = SortedLightSet.SimpleLights.InstanceData.Num() > 0;
 
-			UE_CLOG(ShouldUseClusteredDeferredShading() && !AreLightsInLightGrid(), LogRenderer, Warning,
+			UE_CLOG(ShouldUseClusteredDeferredShading(ViewFamily.GetShaderPlatform()) && !AreLightsInLightGrid(), LogRenderer, Warning,
 				TEXT("Clustered deferred shading is enabled, but lights were not injected in grid, falling back to other methods (hint 'r.LightCulling.Quality' may cause this)."));
 
 			// True if the clustered shading is enabled and the feature level is there, and that the light grid had lights injected.
-			if (ShouldUseClusteredDeferredShading() && AreLightsInLightGrid())
+			if (ShouldUseClusteredDeferredShading(ViewFamily.GetShaderPlatform()) && AreLightsInLightGrid())
 			{
 				// Tell the trad. deferred that the clustered deferred capable lights are taken care of.
 				// This includes the simple lights
@@ -1515,7 +1591,7 @@ void FDeferredShadingSceneRenderer::RenderLights(
 
 			if (bRenderSimpleLightsStandardDeferred)
 			{
-				RenderSimpleLightsStandardDeferred(GraphBuilder, SceneTextures, SortedLightSet.SimpleLights);
+				RenderSimpleLightsStandardDeferred(GraphBuilder, SceneTextures, SortedLightSet);
 			}
 
 			// Draw non-shadowed non-light function lights without changing render targets between them
@@ -1525,13 +1601,42 @@ void FDeferredShadingSceneRenderer::RenderLights(
 				RDG_EVENT_SCOPE_CONDITIONAL(GraphBuilder, ViewCount > 1, "View%d", ViewIndex);
 				SCOPED_GPU_MASK(GraphBuilder.RHICmdList, View.GPUMask);
 
-				for (int32 LightIndex = StandardDeferredStart; LightIndex < UnbatchedLightStart; LightIndex++)
+				if (Substrate::IsSubstrateEnabled())
+				{					
+					// Make substrate tile type the outermost sort criteria to minimize shader switching
+					ESubstrateTileType TileType = ESubstrateTileType::EComplexSpecial;
+					bool bFirstPass = true;
+					while(true)
+					{
+						if (Substrate::GetSubstrateUsesTileType(View, TileType))
+						{
+							for (int32 LightIndex = StandardDeferredStart; LightIndex < UnbatchedLightStart; LightIndex++)
+							{
+								// Render the light to the scene color buffer, using a 1x1 white texture as input
+								const FSortedLightSceneInfo& SortedLightInfo = SortedLights[LightIndex];
+								const FLightSceneInfo* LightSceneInfo = SortedLightInfo.LightSceneInfo;
+								RenderLight(GraphBuilder, Scene, View, SceneTextures, LightSceneInfo, nullptr, LightingChannelsTexture,
+									false /*bRenderOverlap*/, false /*bCloudShadow*/, SortedLightInfo.bIsCompatibleWithLightFunctionAtlas,
+									nullptr, nullptr, INDEX_NONE, TileType, bFirstPass);
+								bFirstPass = false;
+							}
+						}
+						if (TileType == ESubstrateTileType::ESimple)
+							break;
+						
+						TileType = ESubstrateTileType(TileType - 1u);
+					}
+				}
+				else
 				{
-					// Render the light to the scene color buffer, using a 1x1 white texture as input
-					const FSortedLightSceneInfo& SortedLightInfo = SortedLights[LightIndex];
-					const FLightSceneInfo* LightSceneInfo = SortedLightInfo.LightSceneInfo;
-					RenderLight(GraphBuilder, Scene, View, SceneTextures, LightSceneInfo, nullptr, LightingChannelsTexture, 
-						false /*bRenderOverlap*/, false /*bCloudShadow*/, SortedLightInfo.bIsCompatibleWithLightFunctionAtlas);
+					for (int32 LightIndex = StandardDeferredStart; LightIndex < UnbatchedLightStart; LightIndex++)
+					{
+						// Render the light to the scene color buffer, using a 1x1 white texture as input
+						const FSortedLightSceneInfo& SortedLightInfo = SortedLights[LightIndex];
+						const FLightSceneInfo* LightSceneInfo = SortedLightInfo.LightSceneInfo;
+						RenderLight(GraphBuilder, Scene, View, SceneTextures, LightSceneInfo, nullptr, LightingChannelsTexture,
+							false /*bRenderOverlap*/, false /*bCloudShadow*/, SortedLightInfo.bIsCompatibleWithLightFunctionAtlas);
+					}
 				}
 			}
 
@@ -1624,15 +1729,16 @@ void FDeferredShadingSceneRenderer::RenderLights(
 				const FLightSceneInfo& LightSceneInfo = *SortedLightInfo.LightSceneInfo;
 				const FLightSceneProxy& LightSceneProxy = *LightSceneInfo.Proxy;
 				const FVisibleLightInfo& VisibleLightInfo = VisibleLightInfos[LightSceneInfo.Id];
-				const FLightOcclusionType OcclusionType = GetLightOcclusionType(LightSceneProxy, ViewFamily);
+				const ELightOcclusionType OcclusionType = GetLightOcclusionType(LightSceneProxy, ViewFamily);
 
 				const bool bDrawShadows = SortedLightInfo.SortKey.Fields.bShadowed;
 				const bool bDrawLightFunction = SortedLightInfo.SortKey.Fields.bLightFunction && (!bUseLightFunctionAtlas || !SortedLightInfo.bIsCompatibleWithLightFunctionAtlas);
 				const bool bDrawPreviewIndicator = ViewFamily.EngineShowFlags.PreviewShadowsIndicator && !LightSceneInfo.IsPrecomputedLightingValid() && LightSceneProxy.HasStaticShadowing();
 				const bool bDrawHairShadow = bDrawShadows && bUseHairLighting;
 				const bool bUseHairDeepShadow = bDrawShadows && bUseHairLighting && LightSceneProxy.CastsHairStrandsDeepShadow();
-				const bool bRunHairLighting = bUseHairLighting && (bIsHairPass || OcclusionType == FLightOcclusionType::Raytraced);
+				const bool bRunHairLighting = bUseHairLighting && (bIsHairPass || OcclusionType == ELightOcclusionType::Raytraced);
 				const bool bDrawFirstPersonSelfShadow = bDrawShadows && !bIsHairPass && ShouldRenderFirstPersonSelfShadowForLight(*this, ViewFamily, Views, LightSceneInfo);
+				const bool bShouldHeterogeneousVolumesCastShadows = ShouldHeterogeneousVolumesCastShadows();
 
 				bool bUsedShadowMaskTexture = false;
 
@@ -1641,7 +1747,7 @@ void FDeferredShadingSceneRenderer::RenderLights(
 
 				// Raytraced shadow light for hair are handled/interleaved with regular light, as the raytraced shadow masks 
 				// for gbuffer & hair are computed by the same single pass.
-				if (bIsHairPass && OcclusionType == FLightOcclusionType::Raytraced)
+				if (bIsHairPass && OcclusionType == ELightOcclusionType::Raytraced)
 				{
 					continue;
 				}
@@ -1659,13 +1765,13 @@ void FDeferredShadingSceneRenderer::RenderLights(
 					bElideScreenShadowMask = 
 						CVarOnePassProjectionSkipScreenShadowMask.GetValueOnRenderThread() != 0 &&
 						ShadowSceneRenderer.UsePackedShadowMaskBits() &&
-						OcclusionType == FLightOcclusionType::Shadowmap &&
+						OcclusionType == ELightOcclusionType::Shadowmap &&
 						!(bDirectLighting && bDrawLightFunction) &&
 						!bDrawPreviewIndicator &&
 						SortedLightInfo.SortKey.Fields.LightType != LightType_Directional &&
-						VisibleLightInfo.VirtualShadowMapId != INDEX_NONE &&	// Not a directional light, so no per-view clipmaps
 						VisibleLightInfo.ContainsOnlyVirtualShadowMaps() &&
-						!bDrawFirstPersonSelfShadow;
+						!bDrawFirstPersonSelfShadow &&
+						!bShouldHeterogeneousVolumesCastShadows;
 					bElideScreenShadowMaskSubPixel = bElideScreenShadowMask && CVarHairStrandsAllowOneTransmittancePass.GetValueOnRenderThread() > 0;
 
 					if (!SharedScreenShadowMaskTexture || !SharedScreenShadowMaskSubPixelTexture)
@@ -1705,7 +1811,7 @@ void FDeferredShadingSceneRenderer::RenderLights(
 
 						const bool bDenoiserCompatible = !LightRequiresDenoiser(LightSceneInfo) || IScreenSpaceDenoiser::EShadowRequirements::PenumbraAndClosestOccluder == DenoiserToUse->GetShadowRequirements(View, LightSceneInfo, RayTracingConfig);
 
-						const bool bWantsBatchedShadow = OcclusionType == FLightOcclusionType::Raytraced && 
+						const bool bWantsBatchedShadow = OcclusionType == ELightOcclusionType::Raytraced &&
 							bDoShadowBatching &&
 							bDenoiserCompatible &&
 							SortedLightInfo.SortKey.Fields.bShadowed;
@@ -1775,8 +1881,8 @@ void FDeferredShadingSceneRenderer::RenderLights(
 									continue;
 								}
 
-								const FLightOcclusionType BatchOcclusionType = GetLightOcclusionType(*BatchLightSceneInfo.Proxy, ViewFamily);
-								if (BatchOcclusionType != FLightOcclusionType::Raytraced)
+								const ELightOcclusionType BatchOcclusionType = GetLightOcclusionType(*BatchLightSceneInfo.Proxy, ViewFamily);
+								if (BatchOcclusionType != ELightOcclusionType::Raytraced)
 								{
 									continue;
 								}
@@ -1933,7 +2039,7 @@ void FDeferredShadingSceneRenderer::RenderLights(
 					}
 					else 
 #endif // RHI_RAYTRACING
-					if (OcclusionType == FLightOcclusionType::Raytraced)
+					if (OcclusionType == ELightOcclusionType::Raytraced)
 					{
 						FSceneTextureParameters SceneTextureParameters = GetSceneTextureParameters(GraphBuilder, SceneTextures.UniformBuffer);
 
@@ -2137,6 +2243,11 @@ void FDeferredShadingSceneRenderer::RenderLights(
 						RenderFirstPersonSelfShadow(GraphBuilder, *this, Views, ScreenShadowMaskTexture, FirstPersonSelfShadowInputs, LightSceneInfo);
 					}
 
+					if (bShouldHeterogeneousVolumesCastShadows && ShouldRenderVolumetricShadowMaskForLight(GraphBuilder, Views, &LightSceneInfo))
+					{
+						RenderVolumetricShadowMaskForLight(GraphBuilder, SceneTextures.Config, Views, LightSceneInfo.Type, &LightSceneInfo, ScreenShadowMaskTexture);
+					}
+
 					bUsedShadowMaskTexture = true;
 				} // if (bDrawShadows)
 
@@ -2335,6 +2446,26 @@ static void InternalSetBoundingGeometryRasterizerState(FGraphicsPipelineStateIni
 }
 
 template<ECompareFunction CompareFunction>
+void GetSubstrateTiledDepthStencilState(ESubstrateTileType InTileType, FGraphicsPipelineStateInitializer& GraphicsPSOInit, uint32& OutStencilRef)
+{
+	OutStencilRef = 0;
+	check(Substrate::IsSubstrateEnabled());
+	switch (InTileType)
+	{
+	case ESubstrateTileType::ESimple:			OutStencilRef = Substrate::StencilBit_Fast;				GraphicsPSOInit.DepthStencilState = TStaticDepthStencilState<false, CompareFunction, true, CF_Equal, SO_Keep, SO_Keep, SO_Keep, true, CF_Equal, SO_Keep, SO_Keep, SO_Keep, Substrate::StencilBit_Fast, 0x0>::GetRHI(); break;
+	case ESubstrateTileType::ESingle:			OutStencilRef = Substrate::StencilBit_Single;			GraphicsPSOInit.DepthStencilState = TStaticDepthStencilState<false, CompareFunction, true, CF_Equal, SO_Keep, SO_Keep, SO_Keep, true, CF_Equal, SO_Keep, SO_Keep, SO_Keep, Substrate::StencilBit_Single, 0x0>::GetRHI(); break;
+	case ESubstrateTileType::EComplex:			OutStencilRef = Substrate::StencilBit_Complex;			GraphicsPSOInit.DepthStencilState = TStaticDepthStencilState<false, CompareFunction, true, CF_Equal, SO_Keep, SO_Keep, SO_Keep, true, CF_Equal, SO_Keep, SO_Keep, SO_Keep, Substrate::StencilBit_Complex, 0x0>::GetRHI(); break;
+	case ESubstrateTileType::EComplexSpecial:	OutStencilRef = Substrate::StencilBit_ComplexSpecial; 	GraphicsPSOInit.DepthStencilState = TStaticDepthStencilState<false, CompareFunction, true, CF_Equal, SO_Keep, SO_Keep, SO_Keep, true, CF_Equal, SO_Keep, SO_Keep, SO_Keep, Substrate::StencilBit_ComplexSpecial, 0x0>::GetRHI(); break;
+	default: check(false);
+	}
+}
+
+void GetSubstrateTiledDepthStencilStateNoDepthTest(ESubstrateTileType InTileType, FGraphicsPipelineStateInitializer& GraphicsPSOInit, uint32& OutStencilRef)
+{
+	return GetSubstrateTiledDepthStencilState<CF_Always>(InTileType, GraphicsPSOInit, OutStencilRef);
+}
+
+template<ECompareFunction CompareFunction>
 static uint32 InternalSetBoundingGeometryDepthState(FGraphicsPipelineStateInitializer& GraphicsPSOInit, ESubstrateTileType TileType)
 {
 	// bCameraInsideLightGeometry = true  -> CompareFunction = Always
@@ -2342,15 +2473,7 @@ static uint32 InternalSetBoundingGeometryDepthState(FGraphicsPipelineStateInitia
 	uint32 StencilRef = 0u;
 	if (TileType != ESubstrateTileType::ECount)
 	{
-		check(Substrate::IsSubstrateEnabled());
-		switch (TileType)
-		{
-		case ESubstrateTileType::ESimple :			StencilRef = Substrate::StencilBit_Fast;			GraphicsPSOInit.DepthStencilState = TStaticDepthStencilState<false, CompareFunction, true, CF_Equal, SO_Keep, SO_Keep, SO_Keep, true, CF_Equal, SO_Keep, SO_Keep, SO_Keep, Substrate::StencilBit_Fast, 0x0>::GetRHI(); break;
-		case ESubstrateTileType::ESingle :			StencilRef = Substrate::StencilBit_Single;			GraphicsPSOInit.DepthStencilState = TStaticDepthStencilState<false, CompareFunction, true, CF_Equal, SO_Keep, SO_Keep, SO_Keep, true, CF_Equal, SO_Keep, SO_Keep, SO_Keep, Substrate::StencilBit_Single, 0x0>::GetRHI(); break;
-		case ESubstrateTileType::EComplex:			StencilRef = Substrate::StencilBit_Complex;			GraphicsPSOInit.DepthStencilState = TStaticDepthStencilState<false, CompareFunction, true, CF_Equal, SO_Keep, SO_Keep, SO_Keep, true, CF_Equal, SO_Keep, SO_Keep, SO_Keep, Substrate::StencilBit_Complex, 0x0>::GetRHI(); break;
-		case ESubstrateTileType::EComplexSpecial:	StencilRef = Substrate::StencilBit_ComplexSpecial; 	GraphicsPSOInit.DepthStencilState = TStaticDepthStencilState<false, CompareFunction, true, CF_Equal, SO_Keep, SO_Keep, SO_Keep, true, CF_Equal, SO_Keep, SO_Keep, SO_Keep, Substrate::StencilBit_ComplexSpecial, 0x0>::GetRHI(); break;
-		default: check(false);
-		}
+		GetSubstrateTiledDepthStencilState<CompareFunction>(TileType, GraphicsPSOInit, StencilRef);
 	}
 	else
 	{
@@ -2517,7 +2640,16 @@ uint32 SetupLightGraphicsPSOState(
 		GraphicsPSOInit.bDepthBounds = false;
 		GraphicsPSOInit.RasterizerState = TStaticRasterizerState<FM_Solid, CM_None>::GetRHI();
 		GraphicsPSOInit.BoundShaderState.VertexDeclarationRHI = GFilterVertexDeclaration.VertexDeclarationRHI;
-		GraphicsPSOInit.DepthStencilState = TStaticDepthStencilState<false, CF_Always>::GetRHI();
+
+		if(SubstrateTileMaterialType != ESubstrateTileType::ECount && Substrate::IsSubstrateEnabled() && !Substrate::AreLightingPassesTiled())
+		{
+			// Directional light only: when not tiled, we rely on the stencil test to choose which pixel to process in a pass.
+			StencilRef = InternalSetBoundingGeometryDepthState<CF_Always>(GraphicsPSOInit, SubstrateTileMaterialType);
+		}
+		else
+		{
+			GraphicsPSOInit.DepthStencilState = TStaticDepthStencilState<false, CF_Always>::GetRHI();
+		}
 	}
 	else
 	{
@@ -2557,7 +2689,6 @@ static void InternalRenderLight(
 	{
 
 		const bool bIsRadial = LightType != LightType_Directional;
-		const bool bEnableSubstrateTiledPass   = SubstrateTileMaterialType != ESubstrateTileType::ECount;
 		const bool bEnableSubstrateStencilTest = SubstrateTileMaterialType != ESubstrateTileType::ECount && bIsRadial;
 
 		FGraphicsPipelineStateInitializer GraphicsPSOInit;
@@ -2576,6 +2707,8 @@ static void InternalRenderLight(
 
 		if (LightType == LightType_Directional)
 		{
+			const bool bEnableSubstrateTiledPass = SubstrateTileMaterialType != ESubstrateTileType::ECount && Substrate::IsSubstrateEnabled() && Substrate::AreLightingPassesTiled();
+
 			FDeferredLightVS::FPermutationDomain PermutationVectorVS;
 			PermutationVectorVS.Set<FDeferredLightVS::FRadialLight>(false);
 			TShaderMapRef<FDeferredLightVS> VertexShader(View.ShaderMap, PermutationVectorVS);
@@ -2605,7 +2738,7 @@ static void InternalRenderLight(
 			SetGraphicsPipelineState(RHICmdList, GraphicsPSOInit, StencilRef);
 			SetShaderParameters(RHICmdList, PixelShader, PixelShader.GetPixelShader(), PassParameters->PS);
 
-			if (SubstrateTileMaterialType != ECount)
+			if (bEnableSubstrateTiledPass)
 			{
 				check(Substrate::IsSubstrateEnabled());
 				SetShaderParameters(RHICmdList, TileVertexShader, TileVertexShader.GetVertexShader(), VSParameters);
@@ -2716,7 +2849,9 @@ static void RenderLight(
 	const bool bCanLightUsesAtlasForUnbatchedLight,
 	TRDGUniformBufferRef<FVirtualShadowMapUniformParameters> VirtualShadowMapUniformBuffer,
 	FRDGTextureRef ShadowMaskBits,
-	int32 VirtualShadowMapId)
+	int32 VirtualShadowMapId,
+	ESubstrateTileType SubstrateTileType,
+	bool bFirstPass)
 {
 	// Ensure the light is valid for this view
 	if (!LightSceneInfo->ShouldRenderLight(View))
@@ -2725,17 +2860,22 @@ static void RenderLight(
 	}
 
 	SCOPE_CYCLE_COUNTER(STAT_DirectLightRenderingTime);
-	INC_DWORD_STAT(STAT_NumLightsUsingStandardDeferred);
 
+	if (bFirstPass)
+	{
+		INC_DWORD_STAT(STAT_NumLightsUsingStandardDeferred);
+	}
+	
 	const FLightSceneProxy* RESTRICT LightProxy = LightSceneInfo->Proxy;
 	const bool bUseIESTexture = View.Family->EngineShowFlags.TexturedLightProfiles && (LightSceneInfo->Proxy->GetIESTextureResource() != 0);
 	const bool bTransmission = LightProxy->Transmission();
 	const FSphere LightBounds = LightProxy->GetBoundingSphere();
 	const ELightComponentType LightType = (ELightComponentType)LightProxy->GetLightType();
 	const bool bIsRadial = LightType != LightType_Directional;
-	const bool bSupportAnisotropyPermutation = ShouldRenderAnisotropyPass(View) && !Substrate::IsSubstrateEnabled(); // Substrate managed anisotropy differently than legacy path. No need for special permutation.
 	const bool bUseVirtualShadowMapMask = VirtualShadowMapId != INDEX_NONE && ShadowMaskBits;
-	const bool bNeedComplexTransmittanceSupport = View.HairCardsMeshElements.Num() && IsHairStrandsSupported(EHairStrandsShaderType::All, View.GetShaderPlatform());
+	const bool bNeedComplexTransmittanceSupport = View.HairCardsMeshElements.Num() && FDeferredLightPS::SupportsHairComplexTransmittance(View.GetShaderPlatform());
+
+	const bool bSupportAnisotropyPermutation = ShouldRenderAnisotropicLighting(View);
 
 	check(!bUseVirtualShadowMapMask || bIsRadial);		// VSM mask only stores local lights
 
@@ -2795,11 +2935,6 @@ static void RenderLight(
 			PassParameters->SubstrateTileComplex = Substrate::SetTileParameters(GraphBuilder, View, ESubstrateTileType::EComplex);
 			PassParameters->SubstrateTileSpectialComplex = Substrate::SetTileParameters(GraphBuilder, View, ESubstrateTileType::EComplexSpecial);
 		}
-#if 0
-		PassParameters->PS.OrthoGridUniformBuffer = HeterogeneousVolumes::GetOrthoVoxelGridUniformBuffer(GraphBuilder, View.ViewState);
-		PassParameters->PS.FrustumGridUniformBuffer = HeterogeneousVolumes::GetFrustumVoxelGridUniformBuffer(GraphBuilder, View.ViewState);
-#endif
-		PassParameters->PS.AVSM = HeterogeneousVolumes::GetAdaptiveVolumetricShadowMapUniformBuffer(GraphBuilder, View.ViewState, LightSceneInfo);
 
 		FDeferredLightPS::FPermutationDomain PermutationVector;
 		PermutationVector.Set< FDeferredLightPS::FTransmissionDim >(bTransmission);
@@ -2807,7 +2942,7 @@ static void RenderLight(
 		PermutationVector.Set< FDeferredLightPS::FLightingChannelsDim >(View.bUsesLightingChannels);
 		PermutationVector.Set< FDeferredLightPS::FVisualizeCullingDim >(View.Family->EngineShowFlags.VisualizeLightCulling);
 		PermutationVector.Set< FDeferredLightPS::FVirtualShadowMapMask >(bUseVirtualShadowMapMask);
-		PermutationVector.Set< FDeferredLightPS::FSubstrateTileType >(0);
+		PermutationVector.Set< Substrate::FSubstrateTileType >(0);
 		PermutationVector.Set< FDeferredLightPS::FHairComplexTransmittance >(bNeedComplexTransmittanceSupport);
 		PermutationVector.Set< FDeferredLightPS::FLightFunctionAtlasDim >(
 			LightFunctionAtlas::IsEnabled(View, ELightFunctionAtlasSystem::DeferredLighting) && LightSceneInfo->Proxy->HasValidLightFunctionAtlasSlot() &&
@@ -2819,7 +2954,7 @@ static void RenderLight(
 			PermutationVector.Set< FDeferredLightPS::FSourceTextureDim >(LightProxy->IsRectLight() && LightProxy->HasSourceTexture());
 			PermutationVector.Set< FDeferredLightPS::FIESProfileDim >(bUseIESTexture);
 			PermutationVector.Set< FDeferredLightPS::FAnistropicMaterials >(bSupportAnisotropyPermutation && !LightSceneInfo->Proxy->IsRectLight());
-			PermutationVector.Set < FDeferredLightPS::FAtmosphereTransmittance >(false);
+			PermutationVector.Set< FDeferredLightPS::FAtmosphereTransmittance >(false);
 			PermutationVector.Set< FDeferredLightPS::FCloudTransmittance >(false);
 		}
 		else // Directional
@@ -2832,7 +2967,6 @@ static void RenderLight(
 			PermutationVector.Set< FDeferredLightPS::FAtmosphereTransmittance >(IsLightAtmospherePerPixelTransmittanceEnabled(Scene, View, LightSceneInfo));
 			PermutationVector.Set< FDeferredLightPS::FCloudTransmittance >(PassParameters->PS.CloudShadowEnabled > 0);
 		}
-		PermutationVector = FDeferredLightPS::RemapPermutation(PermutationVector);
 
 		// Substrate tile rendering: 
 		// * if the light is directional, then dispatch a set of rect tiles
@@ -2840,39 +2974,48 @@ static void RenderLight(
 		//   so that the geometry get correctly stencil culled on complex/simple part of the screen
 		if (Substrate::IsSubstrateEnabled())
 		{
-			// Complex Special tiles
-			if (Substrate::GetSubstrateUsesComplexSpecialPath(View))
+			const auto ShouldRenderTileType = [&View, SubstrateTileType](ESubstrateTileType InTileType)
+				{
+					return (InTileType == SubstrateTileType || SubstrateTileType == ESubstrateTileType::ECount) && Substrate::GetSubstrateUsesTileType(View, InTileType);
+				};
+
+			if (ShouldRenderTileType(ESubstrateTileType::EComplexSpecial))
 			{
 				const ESubstrateTileType TileType = ESubstrateTileType::EComplexSpecial;
-				PermutationVector.Set<FDeferredLightPS::FSubstrateTileType>(TileType);
-				TShaderMapRef< FDeferredLightPS > PixelShader(View.ShaderMap, PermutationVector);
+				PermutationVector.Set<Substrate::FSubstrateTileType>(TileType);
+				FDeferredLightPS::FPermutationDomain PermutationVectorRemap = FDeferredLightPS::RemapPermutation(PermutationVector);
+				TShaderMapRef< FDeferredLightPS > PixelShader(View.ShaderMap, PermutationVectorRemap);
 				InternalRenderLight(GraphBuilder, Scene, View, LightSceneInfo, PixelShader, PassParameters, TileType, TEXT("Light::StandardDeferred(ComplexSpecial)"));
 			}
-			// Complex tiles
+			if (ShouldRenderTileType(ESubstrateTileType::EComplex))
 			{
 				const ESubstrateTileType TileType = ESubstrateTileType::EComplex;
-				PermutationVector.Set<FDeferredLightPS::FSubstrateTileType>(TileType);
-				TShaderMapRef< FDeferredLightPS > PixelShader(View.ShaderMap, PermutationVector);
+				PermutationVector.Set<Substrate::FSubstrateTileType>(TileType);
+				FDeferredLightPS::FPermutationDomain PermutationVectorRemap = FDeferredLightPS::RemapPermutation(PermutationVector);
+				TShaderMapRef< FDeferredLightPS > PixelShader(View.ShaderMap, PermutationVectorRemap);
 				InternalRenderLight(GraphBuilder, Scene, View, LightSceneInfo, PixelShader, PassParameters, TileType, TEXT("Light::StandardDeferred(Complex)"));
 			}
-			// Single tiles
+			if (ShouldRenderTileType(ESubstrateTileType::ESingle))
 			{
 				const ESubstrateTileType TileType = ESubstrateTileType::ESingle;
-				PermutationVector.Set<FDeferredLightPS::FSubstrateTileType>(TileType);
-				TShaderMapRef< FDeferredLightPS > PixelShader(View.ShaderMap, PermutationVector);
+				PermutationVector.Set<Substrate::FSubstrateTileType>(TileType);
+				FDeferredLightPS::FPermutationDomain PermutationVectorRemap = FDeferredLightPS::RemapPermutation(PermutationVector);
+				TShaderMapRef< FDeferredLightPS > PixelShader(View.ShaderMap, PermutationVectorRemap);
 				InternalRenderLight(GraphBuilder, Scene, View, LightSceneInfo, PixelShader, PassParameters, TileType, TEXT("Light::StandardDeferred(Single)"));
 			}
-			// Simple tiles
+			if (ShouldRenderTileType(ESubstrateTileType::ESimple))
 			{
 				const ESubstrateTileType TileType = ESubstrateTileType::ESimple;
-				PermutationVector.Set<FDeferredLightPS::FSubstrateTileType>(TileType);
-				TShaderMapRef< FDeferredLightPS > PixelShader(View.ShaderMap, PermutationVector);
+				PermutationVector.Set<Substrate::FSubstrateTileType>(TileType);
+				FDeferredLightPS::FPermutationDomain PermutationVectorRemap = FDeferredLightPS::RemapPermutation(PermutationVector);
+				TShaderMapRef< FDeferredLightPS > PixelShader(View.ShaderMap, PermutationVectorRemap);
 				InternalRenderLight(GraphBuilder, Scene, View, LightSceneInfo, PixelShader, PassParameters, TileType, TEXT("Light::StandardDeferred(Simple)"));
 			}
 		}
 		else
 		{
-			PermutationVector.Set< FDeferredLightPS::FSubstrateTileType>(0);
+			PermutationVector.Set< Substrate::FSubstrateTileType>(0);
+			PermutationVector = FDeferredLightPS::RemapPermutation(PermutationVector);
 			TShaderMapRef< FDeferredLightPS > PixelShader(View.ShaderMap, PermutationVector);
 			InternalRenderLight(GraphBuilder, Scene, View, LightSceneInfo, PixelShader, PassParameters, ESubstrateTileType::ECount, TEXT("Light::StandardDeferred"));
 		}
@@ -2976,6 +3119,7 @@ void FDeferredShadingSceneRenderer::RenderLightForHair(
 	PermutationVector.Set< FDeferredLightPS::FHairLighting>(1);
 	PermutationVector.Set< FDeferredLightPS::FHairComplexTransmittance>(true);
 	PermutationVector.Set< FDeferredLightPS::FVirtualShadowMapMask >(bUseVirtualShadowMapMask);
+	PermutationVector.Set< Substrate::FSubstrateTileType>(Substrate::IsSubstrateEnabled() ? ESubstrateTileType::ESimple : 0);
 	PermutationVector.Set< FDeferredLightPS::FLightFunctionAtlasDim >(
 		LightFunctionAtlas::IsEnabled(View, ELightFunctionAtlasSystem::DeferredLighting) && LightSceneInfo->Proxy->HasValidLightFunctionAtlasSlot() &&
 		LightSceneInfo->Proxy->GetLightFunctionMaterial() != nullptr && !View.Family->EngineShowFlags.VisualizeLightCulling && bCanLightUsesAtlasForUnbatchedLight);
@@ -2997,6 +3141,7 @@ void FDeferredShadingSceneRenderer::RenderLightForHair(
 		PermutationVector.Set< FDeferredLightPS::FCloudTransmittance >(false);
 	}
 
+	PermutationVector = FDeferredLightPS::RemapPermutation(PermutationVector);
 	TShaderMapRef<FDeferredLightHairVS> VertexShader(View.ShaderMap);
 	TShaderMapRef<FDeferredLightPS> PixelShader(View.ShaderMap, PermutationVector);
 
@@ -3094,6 +3239,54 @@ BEGIN_SHADER_PARAMETER_STRUCT(FSimpleLightsStandardDeferredParameters, )
 	SHADER_PARAMETER_STRUCT_INCLUDE(FDeferredLightVS::FParameters, VS)
 END_SHADER_PARAMETER_STRUCT()
 
+BEGIN_SHADER_PARAMETER_STRUCT(FSimpleLightsForHairParameters, )
+	SHADER_PARAMETER_STRUCT_INCLUDE(FDeferredLightPS::FParameters, PS)
+	SHADER_PARAMETER_STRUCT_INCLUDE(FDeferredLightHairVS::FParameters, VS)
+END_SHADER_PARAMETER_STRUCT()
+
+static FDeferredLightPS::FParameters GetRenderLightSimplePSParameters(
+	FRDGBuilder& GraphBuilder,
+	const FScene* Scene,
+	const FViewInfo& View,
+	const FMinimalSceneTextures& SceneTextures,
+	const FSimpleLightEntry& SimpleLight,
+	const FVector& SimpleLightPosition)
+{
+	FDeferredLightPS::FParameters Out;
+
+	FRDGTextureRef WhiteDummy = GSystemTextures.GetWhiteDummy(GraphBuilder);
+	FRDGBufferRef BufferDummy = GSystemTextures.GetDefaultBuffer(GraphBuilder, 4, 0u);
+	FRDGBufferSRVRef BufferDummySRV = GraphBuilder.CreateSRV(BufferDummy, PF_R32_UINT);
+	
+	// PS - General parameters
+	Out.SceneTextures = SceneTextures.UniformBuffer;
+	Out.HairStrands = View.HairStrandsViewData.UniformBuffer;
+	Out.Substrate = Substrate::BindSubstrateGlobalUniformParameters(View);
+	Out.LightingChannelsTexture = WhiteDummy;
+	Out.LightingChannelsSampler = TStaticSamplerState<SF_Point, AM_Clamp, AM_Clamp, AM_Clamp>::GetRHI();
+	Out.CloudShadowAO = GetCloudShadowAOParameters(GraphBuilder, View, nullptr);
+	Out.CloudShadowEnabled = 0;
+	SetupLightCloudTransmittanceParameters(GraphBuilder, nullptr, View, nullptr, Out.CloudShadow);
+	Out.LightAttenuationTexture = WhiteDummy;
+	Out.LightAttenuationTextureSampler = TStaticSamplerState<SF_Point, AM_Wrap, AM_Wrap, AM_Wrap>::GetRHI();
+	Out.View = View.ViewUniformBuffer;
+	Out.DeferredLight = CreateDeferredLightUniformBuffer(GraphBuilder, View, SimpleLight, SimpleLightPosition);
+	// PS - Hair (default)
+	Out.ScreenShadowMaskSubPixelTexture = WhiteDummy;
+	Out.HairTransmittanceBuffer = BufferDummySRV;
+	Out.HairTransmittanceBufferMaxCount = 0;
+	Out.HairShadowMaskValid = false;
+	Out.ShadowChannelMask = FVector4f(1, 1, 1, 1);
+	// PS - RT/Depth
+	Out.RenderTargets[0] = FRenderTargetBinding(SceneTextures.Color.Target, ERenderTargetLoadAction::ELoad);
+	if (SceneTextures.Depth.Target)
+	{
+		Out.RenderTargets.DepthStencil = FDepthStencilBinding(SceneTextures.Depth.Target, ERenderTargetLoadAction::ELoad, ERenderTargetLoadAction::ELoad, FExclusiveDepthStencil::DepthRead_StencilWrite);
+	}
+
+	return Out;
+}
+
 static FSimpleLightsStandardDeferredParameters GetRenderLightSimpleParameters(
 	FRDGBuilder& GraphBuilder,
 	const FScene* Scene,
@@ -3104,44 +3297,124 @@ static FSimpleLightsStandardDeferredParameters GetRenderLightSimpleParameters(
 {
 	FSimpleLightsStandardDeferredParameters Out;
 
-	FRDGTextureRef WhiteDummy = GSystemTextures.GetWhiteDummy(GraphBuilder);
-	FRDGBufferRef BufferDummy = GSystemTextures.GetDefaultBuffer(GraphBuilder, 4, 0u);
-	FRDGBufferSRVRef BufferDummySRV = GraphBuilder.CreateSRV(BufferDummy, PF_R32_UINT);
-	
-	// PS - General parameters
-	Out.PS.SceneTextures = SceneTextures.UniformBuffer;
-	Out.PS.HairStrands = View.HairStrandsViewData.UniformBuffer;
-	Out.PS.Substrate = Substrate::BindSubstrateGlobalUniformParameters(View);
-	Out.PS.LightingChannelsTexture = WhiteDummy;
-	Out.PS.LightingChannelsSampler = TStaticSamplerState<SF_Point, AM_Clamp, AM_Clamp, AM_Clamp>::GetRHI();
-	Out.PS.CloudShadowAO = GetCloudShadowAOParameters(GraphBuilder, View, nullptr);
-	Out.PS.CloudShadowEnabled = 0;
-	SetupLightCloudTransmittanceParameters(GraphBuilder, nullptr, View, nullptr, Out.PS.CloudShadow);
-	Out.PS.LightAttenuationTexture = WhiteDummy;
-	Out.PS.LightAttenuationTextureSampler = TStaticSamplerState<SF_Point, AM_Wrap, AM_Wrap, AM_Wrap>::GetRHI();
-	Out.PS.View = View.ViewUniformBuffer;
-	Out.PS.DeferredLight = CreateDeferredLightUniformBuffer(GraphBuilder, View, SimpleLight, SimpleLightPosition);
-	// PS - Hair (default)
-	Out.PS.ScreenShadowMaskSubPixelTexture = WhiteDummy;
-	Out.PS.HairTransmittanceBuffer = BufferDummySRV;
-	Out.PS.HairTransmittanceBufferMaxCount = 0;
-	Out.PS.HairShadowMaskValid = false;
-	Out.PS.ShadowChannelMask = FVector4f(1, 1, 1, 1);
-	// PS - RT/Depth
-	Out.PS.RenderTargets[0] = FRenderTargetBinding(SceneTextures.Color.Target, ERenderTargetLoadAction::ELoad);
-	if (SceneTextures.Depth.Target)
-	{
-		Out.PS.RenderTargets.DepthStencil = FDepthStencilBinding(SceneTextures.Depth.Target, ERenderTargetLoadAction::ELoad, ERenderTargetLoadAction::ELoad, FExclusiveDepthStencil::DepthRead_StencilWrite);
-	}
-	Out.PS.AVSM = HeterogeneousVolumes::CreateEmptyAdaptiveVolumetricShadowMapUniformBuffer(GraphBuilder);
+	Out.PS = GetRenderLightSimplePSParameters(GraphBuilder, Scene, View, SceneTextures, SimpleLight, SimpleLightPosition);
 
 	// VS - General parameters (dummy geometry, as the geometry is setup within the pass light loop)
 	FSphere SphereLight;
 	SphereLight.Center = SimpleLightPosition; // Should we account for LWC Position+Tile here?
 	SphereLight.W = SimpleLight.Radius;
 	Out.VS = FDeferredLightVS::GetParameters(View, SphereLight, false);
+	return Out;
+}
+static FSimpleLightsForHairParameters GetRenderLightSimpleForHairParameters(
+	FRDGBuilder& GraphBuilder,
+	const FScene* Scene,
+	const FViewInfo& View,
+	const FMinimalSceneTextures& SceneTextures,
+	const FSimpleLightEntry& SimpleLight,
+	const FVector& SimpleLightPosition)
+{
+	FSimpleLightsForHairParameters Out;
+
+	Out.PS = GetRenderLightSimplePSParameters(GraphBuilder, Scene, View, SceneTextures, SimpleLight, SimpleLightPosition);
+
+	// Hair VS
+	Out.VS.HairStrands = HairStrands::BindHairStrandsViewUniformParameters(View);
+
+	// Hair PS
+	Out.PS.RenderTargets[0] = FRenderTargetBinding(View.HairStrandsViewData.VisibilityData.SampleLightingTexture, ERenderTargetLoadAction::ELoad);
+	Out.PS.RenderTargets[1] = FRenderTargetBinding();
+	Out.PS.RenderTargets[2] = FRenderTargetBinding();
+	Out.PS.RenderTargets.DepthStencil = FDepthStencilBinding(nullptr, ERenderTargetLoadAction::ENoAction, ERenderTargetLoadAction::ENoAction, FExclusiveDepthStencil::DepthNop_StencilNop);
 
 	return Out;
+}
+
+static void InternalRenderSimpleLightsForHair(
+	FRDGBuilder& GraphBuilder,
+	const FScene* Scene,
+	const FViewInfo& View,
+	const uint32 ViewIndex,
+	const uint32 NumViews,
+	const FMinimalSceneTextures& SceneTextures,
+	const FSortedLightSetSceneInfo& SortedLightSet)
+{
+	FSimpleLightsForHairParameters* PassParameters = GraphBuilder.AllocParameters<FSimpleLightsForHairParameters>();
+	*PassParameters = GetRenderLightSimpleForHairParameters(
+		GraphBuilder,
+		Scene,
+		View,
+		SceneTextures,
+		SortedLightSet.SimpleLights.InstanceData[0], // Use a dummy light to create the PassParameter buffer. The light data will be
+		FVector(0, 0, 0));		  // update dynamically with the pass light loop for efficiency purpose
+
+	FDeferredLightPS::FPermutationDomain PermutationVector;
+	PermutationVector.Set< FDeferredLightPS::FSourceShapeDim >(ELightSourceShape::Capsule);
+	PermutationVector.Set< FDeferredLightPS::FIESProfileDim >(false);
+	PermutationVector.Set< FDeferredLightPS::FLightFunctionAtlasDim>(false);
+	PermutationVector.Set< FDeferredLightPS::FVisualizeCullingDim >(false);
+	PermutationVector.Set< FDeferredLightPS::FLightingChannelsDim >(false);
+	PermutationVector.Set< FDeferredLightPS::FAnistropicMaterials >(false);
+	PermutationVector.Set< FDeferredLightPS::FTransmissionDim >(false);
+	PermutationVector.Set< FDeferredLightPS::FHairLighting>(1);
+	PermutationVector.Set< FDeferredLightPS::FHairComplexTransmittance>(true /*bNeedComplexTransmittanceSupport*/);
+	PermutationVector.Set< FDeferredLightPS::FAtmosphereTransmittance >(false);
+	PermutationVector.Set< FDeferredLightPS::FCloudTransmittance >(false);
+	PermutationVector.Set< Substrate::FSubstrateTileType>(Substrate::IsSubstrateEnabled() ? ESubstrateTileType::ESimple : 0);
+
+	PermutationVector = FDeferredLightPS::RemapPermutation(PermutationVector);
+	TShaderMapRef<FDeferredLightPS> PixelShader(View.ShaderMap, PermutationVector);
+	TShaderMapRef<FDeferredLightHairVS> VertexShader(View.ShaderMap);
+
+	GraphBuilder.AddPass(
+		RDG_EVENT_NAME("Light::DeferredSimpleLights(Hair)"),
+		PassParameters,
+		ERDGPassFlags::Raster,
+		[&View, &SortedLightSet, ViewIndex, NumViews, PassParameters, PixelShader, VertexShader](FRDGAsyncTask, FRHICommandList& RHICmdList)
+	{
+		FGraphicsPipelineStateInitializer GraphicsPSOInit;
+		RHICmdList.ApplyCachedRenderTargets(GraphicsPSOInit);
+
+		SetupLightForHairGraphicsPSOState(GraphicsPSOInit);
+
+		// Use additive blending for color
+		GraphicsPSOInit.BlendState = TStaticBlendState<CW_RGBA, BO_Add, BF_One, BF_One, BO_Add, BF_One, BF_One>::GetRHI();
+		GraphicsPSOInit.PrimitiveType = PT_TriangleList;
+
+		const int32 GlobalPSOCollectorIndex = FGlobalPSOCollectorManager::GetIndex(DeferredLightGlobalPSOCollectorName);
+		const FIntPoint SampleLightingViewportResolution = View.HairStrandsViewData.VisibilityData.SampleLightingViewportResolution;
+		RHICmdList.SetViewport(0, 0, 0.0f, SampleLightingViewportResolution.X, SampleLightingViewportResolution.Y, 1.0f);
+
+		for (int32 SortedLightIndex = 0; SortedLightIndex < SortedLightSet.SimpleLightsEnd; SortedLightIndex++)
+		{
+			const FSortedLightSceneInfo& SortedLightInfo = SortedLightSet.SortedLights[SortedLightIndex];
+
+			const int32 SimpleLightIndex = SortedLightInfo.SimpleLightIndex;
+			const FSimpleLightEntry& SimpleLight = SortedLightSet.SimpleLights.InstanceData[SimpleLightIndex];
+
+			const FSimpleLightPerViewEntry& SimpleLightPerViewData = SortedLightSet.SimpleLights.GetViewDependentData(SimpleLightIndex, ViewIndex, NumViews);
+			GraphicsPSOInit.BoundShaderState.VertexShaderRHI = VertexShader.GetVertexShader();
+			GraphicsPSOInit.BoundShaderState.PixelShaderRHI = PixelShader.GetPixelShader();
+						
+			#if PSO_PRECACHING_VALIDATE
+			if (PSOCollectorStats::IsFullPrecachingValidationEnabled())
+			{
+				PSOCollectorStats::CheckGlobalGraphicsPipelineStateInCache(GraphicsPSOInit, GlobalPSOCollectorIndex);
+			}
+			#endif // PSO_PRECACHING_VALIDATE
+
+			SetGraphicsPipelineState(RHICmdList, GraphicsPSOInit, 0/*StencilRef*/);
+
+			// Update the light parameters with a custom uniform buffer
+			FDeferredLightUniformStruct DeferredLightUniformsValue = GetSimpleDeferredLightParameters(View, SimpleLight, SimpleLightPerViewData);
+
+			SetShaderParametersMixed(RHICmdList, PixelShader, PixelShader.GetPixelShader(), PassParameters->PS, DeferredLightUniformsValue);
+			SetShaderParameters(RHICmdList, VertexShader, VertexShader.GetVertexShader(), PassParameters->VS);
+
+			RHICmdList.SetStreamSource(0, nullptr, 0);
+			RHICmdList.DrawPrimitive(0, 1, 1);
+		}
+	});
 }
 
 static void InternalRenderSimpleLightsStandardDeferred(
@@ -3151,7 +3424,7 @@ static void InternalRenderSimpleLightsStandardDeferred(
 	const uint32 ViewIndex,
 	const uint32 NumViews,
 	const FMinimalSceneTextures& SceneTextures,
-	const FSimpleLightArray& SimpleLights,
+	const FSortedLightSetSceneInfo& SortedLightSet,
 	ESubstrateTileType TileType)
 {
 	FSimpleLightsStandardDeferredParameters* PassParameters = GraphBuilder.AllocParameters<FSimpleLightsStandardDeferredParameters>();
@@ -3160,10 +3433,10 @@ static void InternalRenderSimpleLightsStandardDeferred(
 		Scene,
 		View,
 		SceneTextures,
-		SimpleLights.InstanceData[0], // Use a dummy light to create the PassParameter buffer. The light data will be
+		SortedLightSet.SimpleLights.InstanceData[0], // Use a dummy light to create the PassParameter buffer. The light data will be
 		FVector(0, 0, 0));		  // update dynamically with the pass light loop for efficiency purpose
 
-	const bool bNeedComplexTransmittanceSupport = View.HairCardsMeshElements.Num() && IsHairStrandsSupported(EHairStrandsShaderType::All, View.GetShaderPlatform());
+	const bool bNeedComplexTransmittanceSupport = View.HairCardsMeshElements.Num() && FDeferredLightPS::SupportsHairComplexTransmittance(View.GetShaderPlatform());
 
 	FDeferredLightPS::FPermutationDomain PermutationVector;
 	PermutationVector.Set< FDeferredLightPS::FSourceShapeDim >(ELightSourceShape::Capsule);
@@ -3177,7 +3450,9 @@ static void InternalRenderSimpleLightsStandardDeferred(
 	PermutationVector.Set< FDeferredLightPS::FHairComplexTransmittance>(bNeedComplexTransmittanceSupport);
 	PermutationVector.Set< FDeferredLightPS::FAtmosphereTransmittance >(false);
 	PermutationVector.Set< FDeferredLightPS::FCloudTransmittance >(false);
-	PermutationVector.Set< FDeferredLightPS::FSubstrateTileType>(TileType != ESubstrateTileType::ECount ? TileType : 0);
+	PermutationVector.Set< Substrate::FSubstrateTileType>(TileType != ESubstrateTileType::ECount ? TileType : 0);
+
+	PermutationVector = FDeferredLightPS::RemapPermutation(PermutationVector);
 	TShaderMapRef<FDeferredLightPS> PixelShader(View.ShaderMap, PermutationVector);
 
 	FDeferredLightVS::FPermutationDomain PermutationVectorVS;
@@ -3188,7 +3463,7 @@ static void InternalRenderSimpleLightsStandardDeferred(
 		RDG_EVENT_NAME("Light::DeferredSimpleLights(Substrate:%s,Tile:%s)", Substrate::IsSubstrateEnabled() ? TEXT("True") : TEXT("False"), Substrate::IsSubstrateEnabled() ? ToString(TileType) : TEXT("None")),
 		PassParameters,
 		ERDGPassFlags::Raster,
-		[&View, &SimpleLights, ViewIndex, NumViews, PassParameters, PixelShader, VertexShader, TileType](FRDGAsyncTask, FRHICommandList& RHICmdList)
+		[&View, &SortedLightSet, ViewIndex, NumViews, PassParameters, PixelShader, VertexShader, TileType](FRDGAsyncTask, FRHICommandList& RHICmdList)
 	{
 		FGraphicsPipelineStateInitializer GraphicsPSOInit;
 		RHICmdList.ApplyCachedRenderTargets(GraphicsPSOInit);
@@ -3199,11 +3474,14 @@ static void InternalRenderSimpleLightsStandardDeferred(
 
 		const int32 GlobalPSOCollectorIndex = FGlobalPSOCollectorManager::GetIndex(DeferredLightGlobalPSOCollectorName);
 
-		for (int32 LightIndex = 0; LightIndex < SimpleLights.InstanceData.Num(); LightIndex++)
+		for (int32 SortedLightIndex = 0; SortedLightIndex < SortedLightSet.SimpleLightsEnd; SortedLightIndex++)
 		{
-			const FSimpleLightEntry& SimpleLight = SimpleLights.InstanceData[LightIndex];
+			const FSortedLightSceneInfo& SortedLightInfo = SortedLightSet.SortedLights[SortedLightIndex];
 
-			const FSimpleLightPerViewEntry& SimpleLightPerViewData = SimpleLights.GetViewDependentData(LightIndex, ViewIndex, NumViews);
+			const int32 SimpleLightIndex = SortedLightInfo.SimpleLightIndex;
+			const FSimpleLightEntry& SimpleLight = SortedLightSet.SimpleLights.InstanceData[SimpleLightIndex];
+
+			const FSimpleLightPerViewEntry& SimpleLightPerViewData = SortedLightSet.SimpleLights.GetViewDependentData(SimpleLightIndex, ViewIndex, NumViews);
 			const FSphere LightBounds(SimpleLightPerViewData.Position, SimpleLight.Radius);
 
 
@@ -3248,33 +3526,55 @@ static void InternalRenderSimpleLightsStandardDeferred(
 void FDeferredShadingSceneRenderer::RenderSimpleLightsStandardDeferred(
 	FRDGBuilder& GraphBuilder,
 	const FMinimalSceneTextures& SceneTextures,
-	const FSimpleLightArray& SimpleLights)
+	const FSortedLightSetSceneInfo& SortedLightSet)
 {
-	if (SimpleLights.InstanceData.Num() == 0)
+	const int32 NumSimpleLights = SortedLightSet.SimpleLightsEnd;
+
+	if (NumSimpleLights == 0)
 	{
 		return;
 	}
 
 	SCOPE_CYCLE_COUNTER(STAT_DirectLightRenderingTime);
-	INC_DWORD_STAT_BY(STAT_NumLightsUsingStandardDeferred, SimpleLights.InstanceData.Num());
+	INC_DWORD_STAT_BY(STAT_NumLightsUsingStandardDeferred, NumSimpleLights);
 
+	// GBufffer lighting
 	for (int32 ViewIndex = 0, NumViews = Views.Num(); ViewIndex < NumViews; ViewIndex++)
 	{
 		const FViewInfo& View = Views[ViewIndex];
 
 		if (Substrate::IsSubstrateEnabled())
 		{
-			if (Substrate::GetSubstrateUsesComplexSpecialPath(View))
+			if (Substrate::GetSubstrateUsesTileType(View, ESubstrateTileType::EComplexSpecial))
 			{
-				InternalRenderSimpleLightsStandardDeferred(GraphBuilder, Scene, View, ViewIndex, NumViews, SceneTextures, SimpleLights, ESubstrateTileType::EComplexSpecial);
+				InternalRenderSimpleLightsStandardDeferred(GraphBuilder, Scene, View, ViewIndex, NumViews, SceneTextures, SortedLightSet, ESubstrateTileType::EComplexSpecial);
 			}
-			InternalRenderSimpleLightsStandardDeferred(GraphBuilder, Scene, View, ViewIndex, NumViews, SceneTextures, SimpleLights, ESubstrateTileType::EComplex);
-			InternalRenderSimpleLightsStandardDeferred(GraphBuilder, Scene, View, ViewIndex, NumViews, SceneTextures, SimpleLights, ESubstrateTileType::ESingle);
-			InternalRenderSimpleLightsStandardDeferred(GraphBuilder, Scene, View, ViewIndex, NumViews, SceneTextures, SimpleLights, ESubstrateTileType::ESimple);
+			if (Substrate::GetSubstrateUsesTileType(View, ESubstrateTileType::EComplex))
+			{
+				InternalRenderSimpleLightsStandardDeferred(GraphBuilder, Scene, View, ViewIndex, NumViews, SceneTextures, SortedLightSet, ESubstrateTileType::EComplex);
+			}
+			if (Substrate::GetSubstrateUsesTileType(View, ESubstrateTileType::ESingle))
+			{
+				InternalRenderSimpleLightsStandardDeferred(GraphBuilder, Scene, View, ViewIndex, NumViews, SceneTextures, SortedLightSet, ESubstrateTileType::ESingle);
+			}
+			if (Substrate::GetSubstrateUsesTileType(View, ESubstrateTileType::ESimple))
+			{
+				InternalRenderSimpleLightsStandardDeferred(GraphBuilder, Scene, View, ViewIndex, NumViews, SceneTextures, SortedLightSet, ESubstrateTileType::ESimple);
+			}
 		}
 		else
 		{
-			InternalRenderSimpleLightsStandardDeferred(GraphBuilder, Scene, View, ViewIndex, NumViews, SceneTextures, SimpleLights, ESubstrateTileType::ECount);
+			InternalRenderSimpleLightsStandardDeferred(GraphBuilder, Scene, View, ViewIndex, NumViews, SceneTextures, SortedLightSet, ESubstrateTileType::ECount);
+		}
+	}
+
+	// Hair lighting
+	if (HairStrands::HasViewHairStrandsData(Views) && CVarHairStrandsSimpleLightEnable.GetValueOnRenderThread() > 0)
+	{
+		for (int32 ViewIndex = 0, NumViews = Views.Num(); ViewIndex < NumViews; ViewIndex++)
+		{
+			const FViewInfo& View = Views[ViewIndex];
+			InternalRenderSimpleLightsForHair(GraphBuilder, Scene, View, ViewIndex, NumViews, SceneTextures, SortedLightSet);
 		}
 	}
 }
@@ -3390,9 +3690,11 @@ void DeferredLightGlobalPSOCollector(const FSceneTexturesConfig& SceneTexturesCo
 		if (bIsHairShader)
 		{
 			SetupLightForHairGraphicsPSOState(GraphicsPSOInit);
+			AddRenderTargetInfo(PF_FloatR11G11B10, ETextureCreateFlags::RenderTargetable | ETextureCreateFlags::UAV | ETextureCreateFlags::ShaderResource, RenderTargetsInfo);
 
-			// TODO: find out the render target info for hair first
-			return;
+			TShaderMapRef<FDeferredLightHairVS> VertexShader(GlobalShaderMap);
+			GraphicsPSOInit.BoundShaderState.VertexShaderRHI = VertexShader.GetVertexShader();
+			GraphicsPSOInit.BoundShaderState.PixelShaderRHI = PixelShaderRHI;
 		}
 		else
 		{
@@ -3409,7 +3711,7 @@ void DeferredLightGlobalPSOCollector(const FSceneTexturesConfig& SceneTexturesCo
 				VSPermutationVector.Set< Substrate::FSubstrateTilePassVS::FEnableTexCoordScreenVector >(true);
 				TShaderMapRef<Substrate::FSubstrateTilePassVS> TileVertexShader(GlobalShaderMap, VSPermutationVector);
 
-				const bool bEnableSubstrateTiledPass = SubstrateTileMaterialType != ESubstrateTileType::ECount;
+				const bool bEnableSubstrateTiledPass = SubstrateTileMaterialType != ESubstrateTileType::ECount && Substrate::IsSubstrateEnabled() && Substrate::AreLightingPassesTiled();
 				GraphicsPSOInit.BoundShaderState.VertexShaderRHI = bEnableSubstrateTiledPass ? TileVertexShader.GetVertexShader() : VertexShader.GetVertexShader();
 				GraphicsPSOInit.BoundShaderState.PixelShaderRHI = PixelShaderRHI;
 			}
@@ -3426,7 +3728,7 @@ void DeferredLightGlobalPSOCollector(const FSceneTexturesConfig& SceneTexturesCo
 			AddRenderTargetInfo(SceneTexturesConfig.ColorFormat, SceneTexturesConfig.ColorCreateFlags, RenderTargetsInfo);
 			if (Substrate::IsOpaqueRoughRefractionEnabled(ShaderPlatform) && Substrate::UsesSubstrateMaterialBuffer(ShaderPlatform))
 			{
-				// TODO: find out the render target info for subtrate here
+				// TODO: find out the render target info for substrate here
 				//Out.RenderTargets[1] = FRenderTargetBinding(Scene->SubstrateSceneData.SeparatedOpaqueRoughRefractionSceneColor, ERenderTargetLoadAction::ELoad);
 				//Out.RenderTargets[2] = FRenderTargetBinding(Scene->SubstrateSceneData.SeparatedSubSurfaceSceneColor, ERenderTargetLoadAction::ELoad);
 				return;
@@ -3476,7 +3778,7 @@ void DeferredLightGlobalPSOCollector(const FSceneTexturesConfig& SceneTexturesCo
 
 				// Extract useful information from the permutation vector
 				bool bIsDirectional = (PermutationVector.Get< FDeferredLightPS::FSourceShapeDim >() == ELightSourceShape::Directional);
-				ESubstrateTileType SubstrateTileMaterialType = Substrate::IsSubstrateEnabled() ? (ESubstrateTileType) PermutationVector.Get< FDeferredLightPS::FSubstrateTileType >() : ESubstrateTileType::ECount;
+				ESubstrateTileType SubstrateTileMaterialType = Substrate::IsSubstrateEnabled() ? (ESubstrateTileType) PermutationVector.Get< Substrate::FSubstrateTileType >() : ESubstrateTileType::ECount;
 				bool bIsHairShader = PermutationVector.Get<FDeferredLightPS::FHairLighting>() > 0;
 
 				AddPSOInitializer(bIsHairShader, bCameraInsideLightGeometry, bReverseCulling, bIsDirectional, SubstrateTileMaterialType, RHIPixelShader);

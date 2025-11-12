@@ -282,6 +282,15 @@ class SwitchboardDialog(QtCore.QObject):
         # Create an instance of the UI class
         self.window = Ui_switchboard_window()
 
+        # Accept copy-paste, intended for uassets or umaps from Unreal Engine's Content Browser
+        QtGui.QShortcut(QtGui.QKeySequence.Paste, self.window).activated.connect(self.on_paste)
+
+        # Avoid other widgets getting focus automaticaly so we can catch the paste shortcut
+        self.window.centralwidget.setFocusPolicy(QtCore.Qt.FocusPolicy.ClickFocus)
+
+        # Connect to copy-paste events from handling devices
+        DeviceUnreal.static_signals.clipboard_level_added_signal.connect(self.on_clipboard_level_added)
+
         # Add Tools Menu
         self.add_tools_menu()
 
@@ -353,7 +362,16 @@ class SwitchboardDialog(QtCore.QObject):
         self.refresh_levels_button.setProperty("frameless", True)
         self.refresh_levels_button.setToolTip("Refresh level list")
 
+        self.browse_to_level_button = sb_widgets.ControlQPushButton()
+        self.browse_to_level_button.setMaximumSize(18, 22)
+        self.browse_to_level_button.setText('...')
+        font = self.browse_to_level_button.font()
+        font.setBold(True)
+        self.browse_to_level_button.setFont(font)
+        self.browse_to_level_button.setToolTip("Browse to level")
+
         self.window.horizontalLayout_7.addWidget(self.level_combo_box)
+        self.window.horizontalLayout_7.addWidget(self.browse_to_level_button)
         self.window.horizontalLayout_7.addWidget(self.refresh_levels_button)
 
         self.shoot = 'Default'
@@ -410,13 +428,15 @@ class SwitchboardDialog(QtCore.QObject):
         self.osc_server.dispatcher_map(osc.DATA, self.osc_data)
 
         # Connect UI to methods
-        self.window.multiuser_session_lineEdit.textChanged.connect(self.on_multiuser_session_lineEdit_textChanged)
+        self.window.multiuser_session_lineEdit.editingFinished.connect(self.on_multiuser_session_lineEdit_editingFinished)
         self.window.slate_line_edit.editingFinished.connect(
             lambda: self._set_slate(self.window.slate_line_edit.text()))
-        self.window.take_spin_box.valueChanged.connect(self._set_take)
+        # Connect to our custom take widget signal
+        self.window.take_spin_box.valueChanged.connect(self._on_take_value_changed)
         self.window.sequence_line_edit.textChanged.connect(self._set_sequence)
         self.level_combo_box.currentIndexChanged.connect(self._on_selected_level_changed)
         self.refresh_levels_button.clicked.connect(self.refresh_levels_incremental)
+        self.browse_to_level_button.clicked.connect(self.browse_to_level_and_add_it)
         self.window.project_cl_combo_box.currentTextChanged.connect(self._set_project_changelist)
         self.window.engine_cl_combo_box.currentIndexChanged.connect(
             lambda _: self._set_engine_changelist(self.window.engine_cl_combo_box.currentText()))
@@ -501,7 +521,7 @@ class SwitchboardDialog(QtCore.QObject):
 
         self.set_config_hooks()
 
-        self.set_multiuser_session_name(f'{SETTINGS.MUSERVER_SESSION_NAME}')
+        self.set_multiuser_session_name(f'{CONFIG.MUSERVER_SESSION_NAME.get_value()}')
 
         # Run the transport queue
         #self.transport_queue_resume()
@@ -521,6 +541,28 @@ class SwitchboardDialog(QtCore.QObject):
         DeviceUnreal.static_signals.ugs_config_updated_signal.connect(
             lambda _: self.p4_refresh_project_cl()
         )
+
+    def on_paste(self):
+        ''' Catches pasting of content browser assets.
+        The main purpose is to auto-add them to switchboard's caches of assets and levels.
+        '''
+
+        clipboard = QtGui.QGuiApplication.clipboard()
+        mime = clipboard.mimeData()
+
+        if mime.hasText():
+            DeviceUnreal.handle_clipboard_mime_text(mime.text())
+
+    @QtCore.Slot(object)
+    def on_clipboard_level_added(self, gamepath):
+        ''' Called when a new level gets added. This will typically happen via a copy-paste operation from
+        UE's content browser. When this happens, this dialog needs to refresh the dropdown, and we are also
+        automatically selecting it in the dropdown, as that is usually what we expect the user to do when they are
+        manually adding a new level.
+        '''
+        levels = CONFIG.get_levels()
+        self.refresh_levels(levels)
+        self.level = gamepath
 
     def _try_change_address(self):
         new_value = self.window.current_address_value.text()
@@ -873,6 +915,7 @@ class SwitchboardDialog(QtCore.QObject):
         CONFIG.INSIGHTS_TRACE_ARGS.signal_setting_changed.connect(lambda: self.refresh_trace_settings())
         CONFIG.INSIGHTS_STAT_EVENTS.signal_setting_changed.connect(lambda: self.refresh_trace_settings())
         CONFIG.MUSERVER_AUTO_JOIN.signal_setting_changed.connect(lambda: self.refresh_muserver_autojoin())
+        CONFIG.MUSERVER_SESSION_NAME.signal_setting_changed.connect(lambda: self.refresh_muserver_session_name())
         CONFIG.PROJECT_NAME.signal_setting_changed.connect(lambda: self.refresh_window_title())
 
     def refresh_trace_settings(self):
@@ -881,6 +924,9 @@ class SwitchboardDialog(QtCore.QObject):
 
     def refresh_muserver_autojoin(self):
         self.window.use_device_autojoin_setting_checkbox.setChecked(CONFIG.MUSERVER_AUTO_JOIN.get_value())
+
+    def refresh_muserver_session_name(self):
+        self.set_multiuser_session_name(CONFIG.MUSERVER_SESSION_NAME.get_value())
 
     def on_tracing_settings_changed(self):
         settings = self.window.additional_settings
@@ -1056,6 +1102,7 @@ class SwitchboardDialog(QtCore.QObject):
         self.refresh_levels(CONFIG.get_levels())
         self.update_current_config_text()
         self.refresh_muserver_autojoin()
+        self.refresh_muserver_session_name()
         self.refresh_trace_settings()
         self.refresh_window_title()
 
@@ -1131,6 +1178,7 @@ class SwitchboardDialog(QtCore.QObject):
         self.refresh_levels(CONFIG.get_levels())
         self.update_current_config_text()
         self.refresh_muserver_autojoin()
+        self.refresh_muserver_session_name()
         self.refresh_trace_settings()
         self.refresh_window_title()
 
@@ -1352,7 +1400,21 @@ class SwitchboardDialog(QtCore.QObject):
 
     def launch_all_button_clicked(self, button_state):
         devices = self.device_manager.devices()
-        self.set_device_launch_state(devices, button_state)
+        if button_state:
+            # Opening devices.
+            self.set_device_launch_state(devices, button_state)
+        else:
+            # Closing devices - group by type and use device specific close_all_devices()
+            devices_by_type = {}
+            for device in devices:
+                device_type = type(device)
+                if device_type not in devices_by_type:
+                    devices_by_type[device_type] = []
+                devices_by_type[device_type].append(device)
+            
+            # Call close_all_devices() for each device type
+            for device_class, device_list in devices_by_type.items():
+                device_class.close_all_devices(device_list)
 
     def settings_button_clicked(self, button_state):
         self.menu_update_settings()
@@ -1501,19 +1563,40 @@ class SwitchboardDialog(QtCore.QObject):
 
     def on_all_plugin_devices_open_toggled(self, plugin_name, button_state):
         devices = self.device_manager.devices_of_type(plugin_name)
-        self.set_device_launch_state(devices, button_state)
+        
+        # Use device specific close_all_devices() method when Stopping.
+        if not button_state and devices:
+            device_class = type(devices[0])
+            device_class.close_all_devices(devices)
+        else:
+            self.set_device_launch_state(devices, button_state)
 
     def multiuser_session_name(self):
         return self._multiuser_session_name
 
-    def on_multiuser_session_lineEdit_textChanged(self, text):
+    def on_multiuser_session_lineEdit_editingFinished(self):
+        text = self.window.multiuser_session_lineEdit.text()
         self.set_multiuser_session_name(text)
+
+    def _on_take_value_changed(self, value):
+        ''' This is called when value actually changes (typed input or button clicks)
+        '''
+        if value != self._take:
+            self._set_take(value)
 
     def on_multiuser_session_inc(self):
         '''
-        Increment the session name by 1.
+        Increment the session name by 1, or generate default if empty.
         '''
         current_name = self.multiuser_session_name()
+        
+        # If the session name is empty or just whitespace, generate a default one
+        if not current_name or current_name.strip() == '':
+            new_session_name = CONFIG.default_mu_session_name()
+            self.set_multiuser_session_name(new_session_name)
+            return
+        
+        # Otherwise, use the existing increment logic
         match = re.search(r'\d+$', current_name)
         basename = current_name
         num_as_int = 1
@@ -1540,9 +1623,8 @@ class SwitchboardDialog(QtCore.QObject):
         if self.window.multiuser_session_lineEdit.text() != value:
             self.window.multiuser_session_lineEdit.setText(value)
 
-        if value != SETTINGS.MUSERVER_SESSION_NAME:
-            SETTINGS.MUSERVER_SESSION_NAME = value
-            SETTINGS.save()
+        if value != CONFIG.MUSERVER_SESSION_NAME.get_value():
+            CONFIG.MUSERVER_SESSION_NAME.update_value(value)
 
     @property
     def shoot(self):
@@ -1902,7 +1984,7 @@ class SwitchboardDialog(QtCore.QObject):
     @QtCore.Slot(object)
     def device_status_changed(self, device, previous_status):
         # Update the device widget
-        device.widget.update_status(device.status, previous_status)
+        device.widget.update_status(device.status, previous_status, device)
 
         devices = self.device_manager.devices_of_type(device.device_type)
         self.device_list_widget.update_category_status(device.category_name, devices)
@@ -2053,10 +2135,33 @@ class SwitchboardDialog(QtCore.QObject):
         if self.logger_autoscroll:
             self.logger_scroll_to_end()
 
+
+    class ChangelistRunnable(QtCore.QRunnable):
+        ''' Retrieves a list of recent changelists for the given path(s) on the thread pool. '''
+
+        class Signals(QtCore.QObject):
+            result = QtCore.Signal(list) # list[tuple[int, str]]
+
+        def __init__(self, paths: list[str], client: str | None = None):
+            super().__init__()
+            self.paths = paths
+            self.client = client
+            self.signals = self.Signals()
+
+        def run(self):
+            cl_desc_pairs = p4_utils.p4_latest_changelists(self.paths, client=self.client)
+            self.signals.result.emit(cl_desc_pairs)
+
+    _engine_cl_runnable: ChangelistRunnable | None = None
+    _project_cl_runnable: ChangelistRunnable | None = None
+
     # Update UI with latest CLs
     def p4_refresh_project_cl(self):
         if not CONFIG.P4_ENABLED.get_value():
             return
+
+        if self._project_cl_runnable:
+            return # Already refreshing.
 
         sync_method = CONFIG.ENGINE_SYNC_METHOD.get_value()
 
@@ -2074,9 +2179,6 @@ class SwitchboardDialog(QtCore.QObject):
             self.window.refresh_project_cl_button.setEnabled(False)
             return
 
-        changelists: Optional[list[int]] = None
-        descriptions: Optional[list[str]] = None
-
         client = CONFIG.SOURCE_CONTROL_WORKSPACE.get_value()
         project_client = CONFIG.PROJECT_WORKSPACE.get_value()
 
@@ -2085,41 +2187,60 @@ class SwitchboardDialog(QtCore.QObject):
 
         if use_ugs:
             LOGGER.info("Using UnrealGameSync to refresh project changelists.")
-            changelists = ugs_utils.latest_chagelists(Path(CONFIG.UPROJECT_PATH.get_value()), client=client)
-            if not changelists:
-                LOGGER.error("UnrealGameSync failed to get the project's latest changelists. Falling back to using p4 commands directly.")
+            if changelists := ugs_utils.latest_chagelists(Path(CONFIG.UPROJECT_PATH.get_value()), client=client):
+                self._on_project_changelists_refreshed(list([(cl, "") for cl in changelists]))
+                return
+            else:
+                LOGGER.error("UnrealGameSync failed to get the project's latest changelists. "
+                             "Falling back to using p4 commands directly.")
 
-        if not changelists:
+        LOGGER.info("Refreshing p4 project changelists")
+        paths = [f'{CONFIG.P4_PROJECT_PATH.get_value()}/...']
 
-            LOGGER.info("Refreshing p4 project changelists")
-            paths = [f'{CONFIG.P4_PROJECT_PATH.get_value()}/...']
+        if DeviceUnreal.ugs_config:
+            if addpaths := DeviceUnreal.ugs_config.try_get(
+                'Perforce', 'AdditionalPathsToSync'
+            ):
+                paths.extend([f'//{client}{x}' for x in addpaths])
 
-            if DeviceUnreal.ugs_config:
-                if addpaths := DeviceUnreal.ugs_config.try_get(
-                    'Perforce', 'AdditionalPathsToSync'
-                ):
-                    paths.extend([f'//{client}{x}' for x in addpaths])
+        # Indeterminate state, resolved on runnable completion
+        self.window.project_cl_combo_box.clear()
+        self._set_project_changelist('...')
+        self.window.refresh_project_cl_button.setEnabled(False)
+        self.window.sync_all_button.setEnabled(False)
+        self.window.sync_and_build_all_button.setEnabled(False)
 
-            cl_descs = p4_utils.p4_latest_changelists(paths, client=client)
-            changelists = [str(cl[0]) for cl in cl_descs]
-            descriptions = [cl[1] for cl in cl_descs]
+        self._project_cl_runnable = SwitchboardDialog.ChangelistRunnable(paths, client=client)
+        self._project_cl_runnable.signals.result.connect(self._on_project_changelists_refreshed)
+        QtCore.QThreadPool.globalInstance().start(self._project_cl_runnable)
+
+    @QtCore.Slot()
+    def _on_project_changelists_refreshed(self, cl_desc_pairs: list[tuple[int, str]]):
+        if self._project_cl_runnable:
+            self._project_cl_runnable.signals.result.disconnect(self._on_project_changelists_refreshed)
+            self._project_cl_runnable = None
 
         self.window.project_cl_combo_box.clear()
+        self.window.refresh_project_cl_button.setEnabled(True)
+        no_pending_refresh = (self._project_cl_runnable is None) and (self._engine_cl_runnable is None)
+        self.window.sync_all_button.setEnabled(no_pending_refresh)
+        self.window.sync_and_build_all_button.setEnabled(no_pending_refresh)
 
-        if changelists:
-            self.window.project_cl_combo_box.addItems(changelists)
-            self.window.project_cl_combo_box.setCurrentIndex(0)
+        for (idx, (cl, desc)) in zip(count(), cl_desc_pairs):
+            self.window.project_cl_combo_box.addItem(str(cl))
+            self.window.project_cl_combo_box.setItemData(idx, desc, QtCore.Qt.ItemDataRole.ToolTipRole)
 
-        if descriptions:
-            for (idx, desc) in zip(count(), descriptions):
-                self.window.project_cl_combo_box.setItemData(
-                    idx, desc, QtCore.Qt.ItemDataRole.ToolTipRole)
-
+        self.window.project_cl_combo_box.setCurrentIndex(0)
         self.window.project_cl_combo_box.addItem(EMPTY_SYNC_ENTRY)
+        self.window.project_cl_combo_box.setCurrentText(self._project_changelist)
 
     def p4_refresh_engine_cl(self):
         if not CONFIG.P4_ENABLED.get_value():
             return
+
+        if self._engine_cl_runnable:
+            return # Already refreshing.
+
         self.window.engine_cl_combo_box.clear()
         # if engine is built from source, refresh the engine cl dropdown
         if CONFIG.ENGINE_SYNC_METHOD.get_value() == EngineSyncMethod.Build_Engine.value:
@@ -2132,20 +2253,17 @@ class SwitchboardDialog(QtCore.QObject):
 
             engine_p4_path = CONFIG.P4_ENGINE_PATH.get_value()
             if engine_p4_path:
+                # Indeterminate state, resolved on runnable completion
+                self.window.engine_cl_combo_box.clear()
+                self._set_engine_changelist('...')
+                self.window.refresh_engine_cl_button.setEnabled(False)
+                self.window.sync_all_button.setEnabled(False)
+                self.window.sync_and_build_all_button.setEnabled(False)
+
                 client = CONFIG.SOURCE_CONTROL_WORKSPACE.get_value()
-                cl_descs = p4_utils.p4_latest_changelists(
-                    engine_p4_path+'/...', client=client)
-                changelists = [str(cl[0]) for cl in cl_descs]
-                descriptions = [cl[1] for cl in cl_descs]
-
-                if changelists:
-                    self.window.engine_cl_combo_box.addItems(changelists)
-                    self.window.engine_cl_combo_box.setCurrentIndex(0)
-
-                if descriptions:
-                    for (idx, desc) in zip(count(), descriptions):
-                        self.window.engine_cl_combo_box.setItemData(
-                            idx, desc, QtCore.Qt.ItemDataRole.ToolTipRole)
+                self._engine_cl_runnable = SwitchboardDialog.ChangelistRunnable([engine_p4_path+'/...'], client=client)
+                self._engine_cl_runnable.signals.result.connect(self._on_engine_changelists_refreshed)
+                QtCore.QThreadPool.globalInstance().start(self._engine_cl_runnable)
             else:
                 LOGGER.warning('"Build Engine" is enabled in the settings but the engine does not seem to be under perforce control.')
                 LOGGER.warning("Please check your perforce settings.")
@@ -2158,7 +2276,26 @@ class SwitchboardDialog(QtCore.QObject):
             self.window.engine_cl_combo_box.setToolTip(tool_tip)
             self.window.refresh_engine_cl_button.setEnabled(False)
             self.window.refresh_engine_cl_button.setToolTip(tool_tip)
+
+    @QtCore.Slot()
+    def _on_engine_changelists_refreshed(self, cl_desc_pairs: list[tuple[int, str]]):
+        if self._engine_cl_runnable:
+            self._engine_cl_runnable.signals.result.disconnect(self._on_engine_changelists_refreshed)
+            self._engine_cl_runnable = None
+
+        self.window.engine_cl_combo_box.clear()
+        self.window.refresh_engine_cl_button.setEnabled(True)
+        no_pending_refresh = (self._project_cl_runnable is None) and (self._engine_cl_runnable is None)
+        self.window.sync_all_button.setEnabled(no_pending_refresh)
+        self.window.sync_and_build_all_button.setEnabled(no_pending_refresh)
+
+        for (idx, (cl, desc)) in zip(count(), cl_desc_pairs):
+            self.window.engine_cl_combo_box.addItem(str(cl))
+            self.window.engine_cl_combo_box.setItemData(idx, desc, QtCore.Qt.ItemDataRole.ToolTipRole)
+
+        self.window.engine_cl_combo_box.setCurrentIndex(0)
         self.window.engine_cl_combo_box.addItem(EMPTY_SYNC_ENTRY)
+        self.window.engine_cl_combo_box.setCurrentText(self._engine_changelist)
 
     def refresh_levels(self, levels: Optional[List[str]] = None):
 
@@ -2247,6 +2384,53 @@ class SwitchboardDialog(QtCore.QObject):
     def get_current_level_list(self):
         level_combo = self.level_combo_box
         return [self._get_level_from_combo_box(i) for i in range(1, level_combo.count())] # skip DEFAULT_MAP_TEXT
+
+    def browse_to_level_and_add_it(self) -> Optional[Path]:
+        """
+        Show a file‐open dialog for .umap files, then add & select the chosen level.
+
+        Returns:
+            The gamepath to the chosen .umap if one was picked, otherwise None.
+        """
+
+        maps_path = os.path.normpath(
+            os.path.join(
+                CONFIG.get_project_content_dir(),
+                CONFIG.MAPS_PATH.get_value())
+        )
+        
+        file_path, _ = QtWidgets.QFileDialog.getOpenFileName(
+            parent=None,
+            caption="Browse to Level",
+            dir=maps_path,
+            filter="Unreal Level Files (*.umap)",
+            selectedFilter="",
+            options=QtWidgets.QFileDialog.Options()
+        )
+
+        if not file_path:
+            return None
+
+        umap_filepath = Path(file_path)
+        
+        # Check extension
+        if umap_filepath.suffix.lower() != ".umap":
+            LOGGER.warning(f"Selected file isn’t a .umap: {umap_filepath}")
+            return None
+
+        umap_gamepath = CONFIG.deduce_umap_gamepath_from_filepath(umap_filepath)
+
+        if not umap_gamepath:
+            return None
+
+        levels = CONFIG.add_single_level(umap_gamepath)
+
+        # Update the UI
+
+        self.refresh_levels(levels)
+        self.level = umap_gamepath  # saves the CONFIG if the level changed.
+
+        return umap_gamepath
 
     def refresh_levels_incremental(self):
         ''' Wrapper around `refresh_levels` with the following differences:

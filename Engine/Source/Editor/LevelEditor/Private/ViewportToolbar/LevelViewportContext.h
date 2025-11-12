@@ -8,24 +8,22 @@
 
 #include "LevelViewportContext.generated.h"
 
-UCLASS()
-class LEVELEDITOR_API ULevelViewportContext : public UObject
-{
-	GENERATED_BODY()
 
-public:
-	TWeakPtr<SLevelViewport> LevelViewport;
-};
+#define UE_API LEVELEDITOR_API
 
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 // Customizes ULevelViewportToolBarContext for backwards compatability
 // TODO: Remove this once the old toolbars are deprecated.
-UCLASS()
-class LEVELEDITOR_API ULegacyLevelViewportToolbarContext : public ULevelViewportToolBarContext
+UCLASS(MinimalAPI)
+class ULegacyLevelViewportToolbarContext : public ULevelViewportToolBarContext
 {
 	GENERATED_BODY()
 	
 public:
 	TWeakPtr<SLevelViewport> LevelViewport;
 	
-	virtual FLevelEditorViewportClient* GetLevelViewportClient() const override;
+	UE_API virtual FLevelEditorViewportClient* GetLevelViewportClient() const override;
 };
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
+#undef UE_API

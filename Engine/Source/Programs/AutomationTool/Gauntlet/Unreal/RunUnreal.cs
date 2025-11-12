@@ -167,6 +167,9 @@ namespace Gauntlet
 			// todo, pass this in as a BuildSource and remove the ContextOption params specific to finding builds
 			UnrealBuildSource BuildInfo = (UnrealBuildSource)Activator.CreateInstance(ContextOptions.BuildSourceType, new object[] { ContextOptions.Project, ContextOptions.ProjectPath, UnrealPath, ContextOptions.UsesSharedBuildType, ContextOptions.Build, ContextOptions.SearchPaths });
 
+			// Tag the the job with metadata about the build 
+			Horde.AddJobBuildMetaData(BuildInfo);
+
 			// Setup accounts
 			SetupAccounts();
 
@@ -232,6 +235,7 @@ namespace Gauntlet
 					// look for -clientexeccmds=, -editorexeccmds= etc, these are separate from clientargs for sanity
 					string ExecCmds = Globals.Params.ParseValue("ExecCmds", "");
 					string RoleExecCmds= Globals.Params.ParseValue(Type.ToString() + "ExecCmds", "");
+					string TagFilter = Globals.Params.ParseValue("TagFilter", string.Empty);
 					if (!string.IsNullOrEmpty(ExecCmds))
 					{
 						Role.ExtraArgs += string.Format(" -ExecCmds=\"{0}\"", ExecCmds);
@@ -240,6 +244,11 @@ namespace Gauntlet
 					if (!string.IsNullOrEmpty(RoleExecCmds))
 					{
 						Role.ExtraArgs += string.Format(" -ExecCmds=\"{0}\"", RoleExecCmds);
+					}
+
+					if (!string.IsNullOrEmpty(TagFilter))
+					{
+						Role.ExtraArgs += string.Format(" -ExecCmds=\"Automation SetTagFilter {0}\"", TagFilter);
 					}
 
 					bool UsesEditor = EditorForAllRoles || Globals.Params.ParseParam("Editor" + Type.ToString());
@@ -323,28 +332,8 @@ namespace Gauntlet
 			// Tear down accounts
 			TeardownAccounts();
 
-			// If only running a single unreal test node, we'll direct the summary artifact link to the specific test
-			string ArtifactPath = Globals.LogDir;
-			if(AllTestNodes.Count == 1)
-			{
-				try
-				{
-					// Can't read UnrealTestNode artifact path without some ugly reflection, attempt dynamic property read instead
-					dynamic UnrealTestNode = AllTestNodes.First();
-					string UnrealArtifactPath = UnrealTestNode.ArtifactPath;
-					if (!string.IsNullOrEmpty(UnrealArtifactPath))
-					{
-						ArtifactPath = UnrealArtifactPath;
-					}
-				}
-				catch
-				{
-					// Type isn't UnrealTestNode, use default behavior
-				}
-			}
-
-			// Generate Horde summary for CIS test (maybe want to use a delegate here)
-			Horde.GenerateSummary(ArtifactPath);
+			// Generate Horde summary for CIS test
+			Horde.GenerateSummary();
 
 			return AllTestsPassed ? ExitCode.Success : ExitCode.Error_TestFailure;
 		}
@@ -443,7 +432,13 @@ namespace Gauntlet
 				List<string> DeviceNameArgs = Globals.Params.ParseValues("DeviceName", false);
 				string DeviceName = DeviceNameArgs.Count > 0 ? DeviceNameArgs.Last() : string.Empty;
 
-				TestContext.Constraint = new UnrealDeviceTargetConstraint(UnrealPlatform, PerfSpec, Model, DeviceName);
+				Reservation.Tags DeviceTags = new Reservation.Tags();
+				DeviceTags.AddTags(Globals.Params.ParseValues("RequiredDeviceTags", true), Reservation.Tags.Type.Required);
+				DeviceTags.AddTags(Globals.Params.ParseValues("PreferredDeviceTags", true), Reservation.Tags.Type.Preferred);
+				DeviceTags.AddTags(Globals.Params.ParseValues("UndesiredDeviceTags", true), Reservation.Tags.Type.Undesired);
+				DeviceTags.AddTags(Globals.Params.ParseValues("BlockedDeviceTags", true), Reservation.Tags.Type.Blocked);
+
+				TestContext.Constraint = new UnrealDeviceTargetConstraint(UnrealPlatform, PerfSpec, Model, DeviceName, DeviceTags);
 
 				// parse worker job id
 				List<string> WorkerJobIDArgs = CombinedParams.ParseValues("WorkerJobID", false);

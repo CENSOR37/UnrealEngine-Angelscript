@@ -3,6 +3,7 @@
 using EpicGames.Core;
 using Microsoft.Extensions.Logging;
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
@@ -87,9 +88,9 @@ namespace UnrealBuildTool
 		[CommandLine("-ShadowVariableErrors", Value = nameof(WarningLevel.Error))]
 		[WarningsMSCV(["/wd4456", "/wd4458", "/wd4459"], null, ["/we4456", "/we4458", "/we4459"])]
 		[ShadowVariableWarningsClangToolChain(["-Wno-shadow"], ["-Wshadow", "-Wno-error=shadow"], ["-Wshadow"])]
-		[WarningLevelDefault(WarningLevel.Warning, BuildSettingsVersion.V1, BuildSettingsVersion.Latest, InitializationContext.Constructor)]
-		[WarningLevelDefault(WarningLevel.Warning, BuildSettingsVersion.V1, BuildSettingsVersion.V1, InitializationContext.Target)]
-		[WarningLevelDefault(WarningLevel.Error, BuildSettingsVersion.V2, BuildSettingsVersion.Latest, InitializationContext.Target)]
+		[VersionWarningLevelDefault(WarningLevel.Warning, BuildSettingsVersion.V1, BuildSettingsVersion.Latest, InitializationContext.Constructor)]
+		[VersionWarningLevelDefault(WarningLevel.Warning, BuildSettingsVersion.V1, BuildSettingsVersion.V1, InitializationContext.Target)]
+		[VersionWarningLevelDefault(WarningLevel.Error, BuildSettingsVersion.V2, BuildSettingsVersion.Latest, InitializationContext.Target)]
 		public WarningLevel ShadowVariableWarningLevel
 		{
 			get => ResolveWarning(ParentCppCompileWarnings?.ShadowVariableWarningLevel, _shadowVariableWarningLevel);
@@ -124,7 +125,7 @@ namespace UnrealBuildTool
 			["-Wno-float-conversion", "-Wno-implicit-float-conversion", "-Wno-implicit-int-conversion", "-Wno-c++11-narrowing"],
 			["-Wfloat-conversion", "-Wno-error=float-conversion", "-Wimplicit-float-conversion", "-Wno-error=implicit-float-conversion", "-Wimplicit-int-conversion", "-Wno-error=implicit-int-conversion", "-Wc++11-narrowing", "-Wno-error=c++11-narrowing"],
 			["-Wfloat-conversion", "-Wimplicit-float-conversion", "-Wimplicit-int-conversion", "-Wc++11-narrowing"])]
-		[WarningLevelDefault(WarningLevel.Off)]
+		[BasicWarningLevelDefault(WarningLevel.Off)]
 		public WarningLevel UnsafeTypeCastWarningLevel
 		{
 			get => ResolveWarning(ParentCppCompileWarnings?.UnsafeTypeCastWarningLevel, _unsafeTypeCastWarningLevel);
@@ -145,7 +146,8 @@ namespace UnrealBuildTool
 		[CommandLine("-UndefinedIdentifierWarningLevel=")]
 		[UndefinedIdentifierWarningsVCToolChain(null, ["/w44668"], ["/we4668"])]
 		[WarningsClangToolChain(null, ["-Wundef", "-Wno-error=undef"], ["-Wundef"])]
-		[WarningLevelDefault(WarningLevel.Off)]
+		[VersionWarningLevelDefault(WarningLevel.Off, BuildSettingsVersion.V1, BuildSettingsVersion.V5, InitializationContext.Any)]
+		[VersionWarningLevelDefault(WarningLevel.Error, BuildSettingsVersion.V6, BuildSettingsVersion.Latest, InitializationContext.Any)]
 		public WarningLevel UndefinedIdentifierWarningLevel
 		{
 			get => ResolveWarning(ParentCppCompileWarnings?.UndefinedIdentifierWarningLevel, _undefinedIdentifierWarningLevel);
@@ -165,7 +167,7 @@ namespace UnrealBuildTool
 		[CommandLine("-SwitchUnhandledEnumeratorWarningLevel=")]
 		[WarningsVCToolChain(null, ["/w44061"], ["/we4061"])]
 		[WarningsClangToolChain(null, ["-Wswitch-enum", "-Wno-error=switch-enum"], ["-Wswitch-enum"])]
-		[WarningLevelDefault(WarningLevel.Off)]
+		[BasicWarningLevelDefault(WarningLevel.Off)]
 		public WarningLevel SwitchUnhandledEnumeratorWarningLevel
 		{
 			get => ResolveWarning(ParentCppCompileWarnings?.SwitchUnhandledEnumeratorWarningLevel, _switchUnhandledEnumeratorWarningLevel);
@@ -173,7 +175,65 @@ namespace UnrealBuildTool
 		}
 		private WarningLevel _switchUnhandledEnumeratorWarningLevel;
 
-		#region -- Clang Compiler Disables --
+		/// <summary>
+		/// The compiler detected a conversion from size_t to a smaller type.
+		/// MSVC - 
+		///		https://learn.microsoft.com/en-us/cpp/error-messages/compiler-warnings/compiler-warning-level-3-c4267
+		///		4267 - 'var' : conversion from 'size_t' to 'type', possible loss of data
+		/// </summary>
+		[XmlConfigFile(Category = "BuildConfiguration")]
+		[WarningsVCToolChain(["/wd4267"], ["/w4267"], ["/we4267"])]
+		[BasicWarningLevelDefault(WarningLevel.Off)]
+		public WarningLevel ShortenSizeTToIntWarningLevel
+		{
+			get => ResolveWarning(ParentCppCompileWarnings?.UnsafeTypeCastWarningLevel, _shortenSizeTToIntWarningLevel);
+			set => _shortenSizeTToIntWarningLevel = value;
+		}
+		private WarningLevel _shortenSizeTToIntWarningLevel;
+
+		#region -- Clang Compiler --
+
+		/// <summary>
+		/// Indicates what warning/error level to treat invocations to destructors that aren't virtual.
+		/// Clang -
+		///		https://clang.llvm.org/docs/DiagnosticsReference.html#wdelete-non-virtual-dtor
+		/// </summary>
+		[NonVCClangWarningsClangToolChain(["-Wno-delete-non-virtual-dtor"], ["-Wdelete-non-virtual-dtor", "-Wno-error=delete-non-virtual-dtor"], ["-Wdelete-non-virtual-dtor"])]
+		[BasicWarningLevelDefault(WarningLevel.Error)]
+		public WarningLevel DeleteNonVirtualDtorWarningLevel
+		{
+			get => ResolveWarning(ParentCppCompileWarnings?.DeleteNonVirtualDtorWarningLevel, _deleteNonVirtualDtorWarningLevel);
+			set => _deleteNonVirtualDtorWarningLevel = value;
+		}
+		private WarningLevel _deleteNonVirtualDtorWarningLevel;
+
+		/// <summary>
+		/// Indicates what warning/error level to treat implicit conversions betwen enums and integers.
+		/// Clang -
+		///		https://clang.llvm.org/docs/DiagnosticsReference.html#wenum-conversion
+		/// </summary>
+		[NonVCClangWarningsClangToolChain(["-Wno-enum-conversion"], ["-Wenum-conversion", "-Wno-error=enum-conversion"], ["-Wenum-conversion"], null, ArgPosition.Beginning)]
+		[BasicWarningLevelDefault(WarningLevel.Error)]
+		public WarningLevel EnumConversionWarningLevel
+		{
+			get => ResolveWarning(ParentCppCompileWarnings?.EnumConversionWarningLevel, _enumConversionWarningLevel);
+			set => _enumConversionWarningLevel = value;
+		}
+		private WarningLevel _enumConversionWarningLevel;
+
+		/// <summary>
+		/// Indicates what warning/error level to treat assignments of enum types to a bit=field, which can lead to implicit conversations (causing unexpected results).
+		/// Clang -
+		///		https://clang.llvm.org/docs/DiagnosticsReference.html#wbitfield-enum-conversion
+		/// </summary>
+		[NonVCClangWarningsClangToolChain(["-Wno-bitfield-enum-conversion"], ["-Wbitfield-enum-conversion", "-Wno-error=bitfield-enum-conversion"], ["-Wbitfield-enum-conversion"])]
+		[BasicWarningLevelDefault(WarningLevel.Error)]
+		public WarningLevel ClangBitfieldEnumConversion
+		{
+			get => ResolveWarning(ParentCppCompileWarnings?.ClangBitfieldEnumConversion, _clangBitfieldEnumConversion);
+			set => _clangBitfieldEnumConversion = value;
+		}
+		private WarningLevel _clangBitfieldEnumConversion;
 
 		/// <summary>
 		/// Indicates what warning/error level to treat conversions between enum types.
@@ -181,7 +241,7 @@ namespace UnrealBuildTool
 		///		https://clang.llvm.org/docs/DiagnosticsReference.html#wenum-enum-conversion
 		/// </summary>
 		[WarningsClangToolChain(["-Wno-enum-enum-conversion"], ["-Wenum-enum-conversion", "-Wno-error=enum-enum-conversion"], ["-Wenum-enum-conversion"])]
-		[WarningLevelDefault(WarningLevel.Off)]
+		[BasicWarningLevelDefault(WarningLevel.Off)]
 		public WarningLevel EnumEnumConversionWarningLevel
 		{
 			get => ResolveWarning(ParentCppCompileWarnings?.EnumEnumConversionWarningLevel, _enumEnumConversionWarningLevel);
@@ -195,7 +255,7 @@ namespace UnrealBuildTool
 		///		https://clang.llvm.org/docs/DiagnosticsReference.html#wenum-float-conversion
 		/// </summary>
 		[WarningsClangToolChain(["-Wno-enum-float-conversion"], ["-Wenum-float-conversion", "-Wno-error=enum-float-conversion"], ["-Wenum-float-conversion"])]
-		[WarningLevelDefault(WarningLevel.Off)]
+		[BasicWarningLevelDefault(WarningLevel.Off)]
 		public WarningLevel EnumFloatConversionWarningLevel
 		{
 			get => ResolveWarning(ParentCppCompileWarnings?.EnumFloatConversionWarningLevel, _enumFloatConversionWarningLevel);
@@ -209,7 +269,7 @@ namespace UnrealBuildTool
 		///		https://clang.llvm.org/docs/DiagnosticsReference.html#wambiguous-reversed-operator
 		/// </summary>
 		[WarningsClangToolChain(["-Wno-ambiguous-reversed-operator"], ["-Wambiguous-reversed-operator", "-Wno-error=ambiguous-reversed-operator"], ["-Wambiguous-reversed-operator"], [nameof(FilterID.Cpp20Min)])]
-		[WarningLevelDefault(WarningLevel.Off)]
+		[BasicWarningLevelDefault(WarningLevel.Off)]
 		public WarningLevel AmbiguousReversedOperatorWarningLevel
 		{
 			get => ResolveWarning(ParentCppCompileWarnings?.AmbiguousReversedOperatorWarningLevel, _ambiguousReversedOperatorWarningLevel);
@@ -223,7 +283,7 @@ namespace UnrealBuildTool
 		///		https://clang.llvm.org/docs/DiagnosticsReference.html#wdeprecated-anon-enum-enum-conversion
 		/// </summary>
 		[WarningsClangToolChain(["-Wno-deprecated-anon-enum-enum-conversion"], ["-Wdeprecated-anon-enum-enum-conversion", "-Wno-error=deprecated-anon-enum-enum-conversion"], ["-Wdeprecated-anon-enum-enum-conversion"], [nameof(FilterID.Cpp20Min)])]
-		[WarningLevelDefault(WarningLevel.Off)]
+		[BasicWarningLevelDefault(WarningLevel.Off)]
 		public WarningLevel DeprecatedAnonEnumEnumConversionWarningLevel
 		{
 			get => ResolveWarning(ParentCppCompileWarnings?.DeprecatedAnonEnumEnumConversionWarningLevel, _deprecatedAnonEnumEnumConversionWarningLevel);
@@ -237,7 +297,7 @@ namespace UnrealBuildTool
 		///		https://clang.llvm.org/docs/DiagnosticsReference.html#wdeprecated-volatile
 		/// </summary>
 		[WarningsClangToolChain(["-Wno-deprecated-volatile"], ["-Wdeprecated-volatile", "-Wno-error=deprecated-volatile"], ["-Wdeprecated-volatile"], [nameof(FilterID.Cpp20Min)])]
-		[WarningLevelDefault(WarningLevel.Off)]
+		[BasicWarningLevelDefault(WarningLevel.Off)]
 		public WarningLevel DeprecatedVolatileWarningLevel
 		{
 			get => ResolveWarning(ParentCppCompileWarnings?.DeprecatedVolatileWarningLevel, _deprecatedVolatileWarningLevel);
@@ -251,7 +311,7 @@ namespace UnrealBuildTool
 		///		https://clang.llvm.org/docs/DiagnosticsReference.html#wordered-compare-function-pointers
 		/// </summary>
 		[WarningsClangToolChain(["-Wno-ordered-compare-function-pointers"], ["-Wordered-compare-function-pointers", "-Wno-error=ordered-compare-function-pointers"], ["-Wordered-compare-function-pointers"])]
-		[WarningLevelDefault(WarningLevel.Off)]
+		[BasicWarningLevelDefault(WarningLevel.Off)]
 		public WarningLevel OrderedCompareFunctionPointers
 		{
 			get => ResolveWarning(ParentCppCompileWarnings?.OrderedCompareFunctionPointers, _orderedCompareFunctionPointers);
@@ -265,7 +325,7 @@ namespace UnrealBuildTool
 		///		https://clang.llvm.org/docs/DiagnosticsReference.html#wbitwise-instead-of-logical
 		/// </summary>
 		[WarningsClangToolChain(["-Wno-bitwise-instead-of-logical"], ["-Wbitwise-instead-of-logical", "-Wno-error=bitwise-instead-of-logical"], ["-Wbitwise-instead-of-logical"], [nameof(FilterID.Version14Min)])]
-		[WarningLevelDefault(WarningLevel.Off)]
+		[BasicWarningLevelDefault(WarningLevel.Off)]
 		public WarningLevel BitwiseInsteadOfLogicalWarningLevel
 		{
 			get => ResolveWarning(ParentCppCompileWarnings?.BitwiseInsteadOfLogicalWarningLevel, _bitwiseInsteadOfLogicalWarningLevel);
@@ -279,7 +339,7 @@ namespace UnrealBuildTool
 		///		https://clang.llvm.org/docs/DiagnosticsReference.html#wdeprecated-copy
 		/// </summary>
 		[WarningsClangToolChain(["-Wno-deprecated-copy"], ["-Wdeprecated-copy", "-Wno-error=deprecated-copy"], ["-Wdeprecated-copy"], [nameof(FilterID.Version16Min)])]
-		[WarningLevelDefault(WarningLevel.Off)]
+		[BasicWarningLevelDefault(WarningLevel.Off)]
 		public WarningLevel DeprecatedCopyWarningLevel
 		{
 			get => ResolveWarning(ParentCppCompileWarnings?.DeprecatedCopyWarningLevel, _deprecatedCopyWarningLevel);
@@ -294,7 +354,7 @@ namespace UnrealBuildTool
 		/// </summary>
 		/// <remarks><see cref="ArgPosition.End"/> due to it's relation to <see cref="DeprecatedCopyWarningLevel"/>.</remarks>
 		[WarningsClangToolChain(["-Wno-deprecated-copy-with-user-provided-copy"], ["-Wdeprecated-copy-with-user-provided-copy", "-Wno-error=deprecated-copy-with-user-provided-copy"], ["-Wdeprecated-copy-with-user-provided-copy"], [nameof(FilterID.Version16Min)], ArgPosition.End)]
-		[WarningLevelDefault(WarningLevel.Off)]
+		[BasicWarningLevelDefault(WarningLevel.Off)]
 		public WarningLevel DeprecatedCopyWithUserProvidedCopyWarningLevel
 		{
 			get => ResolveWarning(ParentCppCompileWarnings?.DeprecatedCopyWithUserProvidedCopyWarningLevel, _deprecatedCopyWithUserProvidedCopyWarningLevel);
@@ -308,7 +368,7 @@ namespace UnrealBuildTool
 		///		https://clang.llvm.org/docs/DiagnosticsReference.html#winvalid-unevaluated-string
 		/// </summary>
 		[WarningsClangToolChain(["-Wno-invalid-unevaluated-string"], ["-Winvalid-unevaluated-string", "-Wno-error=invalid-unevaluated-string"], ["-Winvalid-unevaluated-string"], [nameof(SpecializedFilters.AndroidNDKR26ToolChainVersionExclusion)])]
-		[WarningLevelDefault(WarningLevel.Off)]
+		[BasicWarningLevelDefault(WarningLevel.Off)]
 		public WarningLevel InvalidUnevaluatedStringWarningLevel
 		{
 			get => ResolveWarning(ParentCppCompileWarnings?.InvalidUnevaluatedStringWarningLevel, _invalidUnevaluatedStringWarningLevel);
@@ -327,7 +387,7 @@ namespace UnrealBuildTool
 		/// We tend to use NAN just as a bit pattern, and not rely on it in calculations, so it should be reasonably safe to disable.
 		/// </remarks>
 		[WarningsClangToolChain(["-Wno-nan-infinity-disabled"], ["-Wnan-infinity-disabled", "-Wno-error=nan-infinity-disabled"], ["-Wnan-infinity-disabled"], [nameof(FilterID.Version18Min)])]
-		[WarningLevelDefault(WarningLevel.Off)]
+		[BasicWarningLevelDefault(WarningLevel.Off)]
 		public WarningLevel NaNInfinityDisabledWarningLevel
 		{
 			get => ResolveWarning(ParentCppCompileWarnings?.NaNInfinityDisabledWarningLevel, _nanInfinityDisabledWarningLevel);
@@ -341,7 +401,7 @@ namespace UnrealBuildTool
 		///		https://clang.llvm.org/docs/DiagnosticsReference.html#wextra-qualification
 		/// </summary>
 		[WarningsClangToolChain(["-Wno-extra-qualification"], ["-Wextra-qualification", "-Wno-error=extra-qualification"], ["-Wextra-qualification"], [nameof(FilterID.Version19Min)])]
-		[WarningLevelDefault(WarningLevel.Off)]
+		[BasicWarningLevelDefault(WarningLevel.Off)]
 		public WarningLevel LevelExtraQualificationWarningLevel
 		{
 			get => ResolveWarning(ParentCppCompileWarnings?.LevelExtraQualificationWarningLevel, _levelExtraQualificationWarningLevel);
@@ -355,7 +415,7 @@ namespace UnrealBuildTool
 		///		https://clang.llvm.org/docs/DiagnosticsReference.html#wcast-function-type-mismatch
 		/// </summary>
 		[WarningsClangToolChain(["-Wno-cast-function-type-mismatch"], ["-Wcast-function-type-mismatch", "-Wno-error=cast-function-type-mismatch"], ["-Wcast-function-type-mismatch"], [nameof(SpecializedFilters.AndroidNDKR28ToolChainVersionExclusion)])]
-		[WarningLevelDefault(WarningLevel.Off)]
+		[BasicWarningLevelDefault(WarningLevel.Off)]
 		public WarningLevel CastFunctionTypeMismatchWarningLevel
 		{
 			get => ResolveWarning(ParentCppCompileWarnings?.CastFunctionTypeMismatchWarningLevel, _castFunctionTypeMismatchWarningLevel);
@@ -369,7 +429,7 @@ namespace UnrealBuildTool
 		///		https://clang.llvm.org/docs/DiagnosticsReference.html#wmissing-template-arg-list-after-template-kw
 		/// </summary>
 		[WarningsClangToolChain(["-Wno-missing-template-arg-list-after-template-kw"], ["-Wmissing-template-arg-list-after-template-kw", "-Wno-error=missing-template-arg-list-after-template-kw"], ["-Wmissing-template-arg-list-after-template-kw"], [nameof(SpecializedFilters.AndroidNDKR28ToolChainVersionExclusion)])]
-		[WarningLevelDefault(WarningLevel.Off)]
+		[BasicWarningLevelDefault(WarningLevel.Off)]
 		public WarningLevel MissingTemplateArgListAfterTemplateWarningLevel
 		{
 			get => ResolveWarning(ParentCppCompileWarnings?.MissingTemplateArgListAfterTemplateWarningLevel, _missingTemplateArgListAfterTemplateWarningLevel);
@@ -384,7 +444,7 @@ namespace UnrealBuildTool
 		/// </summary>
 		/// <remarks>We use this feature to allow static FNames.</remarks>
 		[WarningsClangToolChain(["-Wno-gnu-string-literal-operator-template"], ["-Wgnu-string-literal-operator-template", "-Wno-error=gnu-string-literal-operator-template"], ["-Wgnu-string-literal-operator-template"])]
-		[WarningLevelDefault(WarningLevel.Off)]
+		[BasicWarningLevelDefault(WarningLevel.Off)]
 		public WarningLevel GNUStringLiteralOperatorTemplateWarningLevel
 		{
 			get => ResolveWarning(ParentCppCompileWarnings?.GNUStringLiteralOperatorTemplateWarningLevel, _gnuStringLiteralOperatorTemplateWarningLevel);
@@ -398,7 +458,7 @@ namespace UnrealBuildTool
 		///		https://clang.llvm.org/docs/DiagnosticsReference.html#winconsistent-missing-override
 		/// </summary>
 		[WarningsClangToolChain(["-Wno-inconsistent-missing-override"], ["-Winconsistent-missing-override", "-Wno-error=inconsistent-missing-override"], ["-Winconsistent-missing-override"])]
-		[WarningLevelDefault(WarningLevel.Off)]
+		[BasicWarningLevelDefault(WarningLevel.Off)]
 		public WarningLevel InconsistentMissingOverrideWarningLevel
 		{
 			get => ResolveWarning(ParentCppCompileWarnings?.InconsistentMissingOverrideWarningLevel, _inconsistentMissingOverrideWarningLevel);
@@ -413,7 +473,7 @@ namespace UnrealBuildTool
 		/// </summary>
 		/// <remarks>Needed to suppress warnings about using offsetof on non-POD types.</remarks>
 		[WarningsClangToolChain(["-Wno-invalid-offsetof"], ["-Winvalid-offsetof", "-Wno-error=invalid-offsetof"], ["-Winvalid-offsetof"])]
-		[WarningLevelDefault(WarningLevel.Off)]
+		[BasicWarningLevelDefault(WarningLevel.Off)]
 		public WarningLevel InvalidOffsetWarningLevel
 		{
 			get => ResolveWarning(ParentCppCompileWarnings?.InvalidOffsetWarningLevel, _invalidOffsetOfWarningLevel);
@@ -428,7 +488,7 @@ namespace UnrealBuildTool
 		/// </summary>
 		/// <remarks>This hides the "enumeration value 'XXXXX' not handled in switch [-Wswitch]" warnings - we should maybe remove this at some point and add UE_LOG(, Fatal, ) to default cases.</remarks>
 		[WarningsClangToolChain(["-Wno-switch"], ["-Wswitch", "-Wno-error=switch"], ["-Wswitch"])]
-		[WarningLevelDefault(WarningLevel.Off)]
+		[BasicWarningLevelDefault(WarningLevel.Off)]
 		public WarningLevel SwitchWarningLevel
 		{
 			get => ResolveWarning(ParentCppCompileWarnings?.SwitchWarningLevel, _switchWarningLevel);
@@ -443,7 +503,7 @@ namespace UnrealBuildTool
 		/// </summary>
 		/// <remarks>This hides the "warning : comparison of unsigned expression &lt; 0 is always false" type warnings due to constant comparisons, which are possible with template arguments/</remarks>
 		[WarningsClangToolChain(["-Wno-tautological-compare"], ["-Wtautological-compare", "Wno-error=tautological-compare"], ["-Wtautological-compare"])]
-		[WarningLevelDefault(WarningLevel.Off)]
+		[BasicWarningLevelDefault(WarningLevel.Off)]
 		public WarningLevel TautologicalCompareWarningLevel
 		{
 			get => ResolveWarning(ParentCppCompileWarnings?.TautologicalCompareWarningLevel, _tautologicalCompareWarningLevel);
@@ -458,7 +518,7 @@ namespace UnrealBuildTool
 		/// </summary>
 		/// <remarks>Slate triggers this (with its optimize on/off pragmas).</remarks>
 		[WarningsClangToolChain(["-Wno-unknown-pragmas"], ["-Wunknown-pragmas", "-Wno-error=unknown-pragmas"], ["-Wunknown-pragmas"])]
-		[WarningLevelDefault(WarningLevel.Off)]
+		[BasicWarningLevelDefault(WarningLevel.Off)]
 		public WarningLevel UnknownPragmasWarningLevel
 		{
 			get => ResolveWarning(ParentCppCompileWarnings?.UnknownPragmasWarningLevel, _unknownPragmasWarningLevel);
@@ -487,7 +547,7 @@ namespace UnrealBuildTool
 		["-Wno-unused-but-set-variable", "-Wno-unused-but-set-parameter", "-Wno-unused-function", "-Wno-unused-lambda-capture", "-Wno-unused-local-typedef", "-Wno-unused-private-field", "-Wno-unused-variable"],
 		["-Wunused-but-set-variable", "-Wno-error=unused-but-set-variable", "-Wunused-but-set-parameter", "-Wno-error=unused-but-set-parameter", "-Wunused-function", "-Wno-error=unused-function", "-Wunused-lambda-capture", "-Wno-error=unused-lambda-capture", "-Wunused-local-typedef", "-Wno-error=unused-local-typedef", "-Wunused-private-field", "-Wno-error=unused-private-field", "-Wunused-variable", "-Wno-error=unused-variable"],
 		["-Wunused-but-set-variable", "-Wunused-but-set-parameter", "-Wunused-function", "-Wunused-lambda-capture", "-Wunused-local-typedef", "-Wunused-private-field", "-Wunused-variable"])]
-		[WarningLevelDefault(WarningLevel.Off)]
+		[BasicWarningLevelDefault(WarningLevel.Off)]
 		public WarningLevel UnusedWarningLevel
 		{
 			get => ResolveWarning(ParentCppCompileWarnings?.UnusedWarningLevel, _unusedWarningLevel);
@@ -502,7 +562,7 @@ namespace UnrealBuildTool
 		/// </summary>
 		/// <remarks>Not a good warning to be disabling.</remarks>
 		[WarningsClangToolChain(["-Wno-undefined-var-template"], ["-Wundefined-var-template", "-Wno-error=undefined-var-template"], ["-Wundefined-var-template"])]
-		[WarningLevelDefault(WarningLevel.Off)]
+		[BasicWarningLevelDefault(WarningLevel.Off)]
 		public WarningLevel UndefinedVarTemplateWarningLevel
 		{
 			get => ResolveWarning(ParentCppCompileWarnings?.UndefinedVarTemplateWarningLevel, _undefinedVarTemplateWarningLevel);
@@ -518,7 +578,7 @@ namespace UnrealBuildTool
 		/// </summary>
 		/// <remarks> Clang emits warnings for each compiled object file that doesn't have a matching entry in the profile data. This can happen when the profile data is older than the binaries we're compiling. Disable these warnings.</remarks>
 		[WarningsClangToolChain(["-Wno-profile-instr-out-of-date", "-Wno-profile-instr-unprofiled"], ["-Wprofile-instr-out-of-date", "-Wno-error=profile-instr-out-of-date", "-Wprofile-instr-unprofiled", "-Wno-error=profile-instr-unprofiled"], ["-Wprofile-instr-out-of-date", "-Wprofile-instr-unprofiled"], [nameof(StandardFilters.PGOOptimizedFilter)])]
-		[WarningLevelDefault(WarningLevel.Off)]
+		[BasicWarningLevelDefault(WarningLevel.Off)]
 		public WarningLevel ProfileInstructWarningLevel
 		{
 			get => ResolveWarning(ParentCppCompileWarnings?.ProfileInstructWarningLevel, _profileInstructWarningLevel);
@@ -532,7 +592,7 @@ namespace UnrealBuildTool
 		/// </summary>
 		/// <remarks>Apparently there can be hashing conflicts with PGO which can result in: 'Function control flow change detected (hash mismatch)' warnings. </remarks>
 		[WarningsClangToolChain(["-Wno-backend-plugin"], ["-Wbackend-plugin", "-Wno-error=backend-plugin"], ["-Wbackend-plugin"], [nameof(StandardFilters.PGOOptimizedFilter)])]
-		[WarningLevelDefault(WarningLevel.Off)]
+		[BasicWarningLevelDefault(WarningLevel.Off)]
 		public WarningLevel BackendPluginWarningLevel
 		{
 			get => ResolveWarning(ParentCppCompileWarnings?.BackendPluginWarningLevel, _backendPluginWarningLevel);
@@ -550,7 +610,7 @@ namespace UnrealBuildTool
 		/// -Wunused-result - we will always re-enable this as it's controlled by the same set. This will be moved out to a separate property. It is on by default, so it only must be re-enabled in the disable context.
 		/// </remarks>
 		[UnusedValueClangToolChain(["-Wno-unused-value", "-Wunused-result"], ["-Wunused-value", "-Wno-error=unused-value", "-Wunused-result"], ["-Wunused-value"])]
-		[WarningLevelDefault(WarningLevel.Off)]
+		[BasicWarningLevelDefault(WarningLevel.Off)]
 		public WarningLevel UnusedValueWarningLevel
 		{
 			get => ResolveWarning(ParentCppCompileWarnings?.UnusedValueWarningLevel, _unusedValueWarningLevel);
@@ -566,7 +626,7 @@ namespace UnrealBuildTool
 		/// <remarks>-Wimplicit-int-conversion also controls -Wshorten-64-to-32 as of clang 19.</remarks>
 		/// <remarks><see cref="ArgPosition.End"/> due to it's relation to <see cref="UnsafeTypeCastWarningLevel"/>.</remarks>
 		[WarningsClangToolChain(["-Wno-shorten-64-to-32"], ["-Wshorten-64-to-32", "-Wno-error=shorten-64-to-32"], ["-Wshorten-64-to-32"], [nameof(FilterID.Version19Min)], ArgPosition.End)]
-		[WarningLevelDefault(WarningLevel.Off)]
+		[BasicWarningLevelDefault(WarningLevel.Off)]
 		public WarningLevel Shorten64To32WarningLevel
 		{
 			get => ResolveWarning(ParentCppCompileWarnings?.Shorten64To32WarningLevel, _shorten64To32WarningLevel);
@@ -581,7 +641,7 @@ namespace UnrealBuildTool
 		/// </summary>
 		/// <remarks>The code base contains lots of places where we do "extern template X_API class ..." and we want to keep doing that to reduce compile times.</remarks>
 		[WarningsClangToolChain(["-Wno-dllexport-explicit-instantiation-decl"], ["-Wdllexport-explicit-instantiation-decl", "-Wno-error=dllexport-explicit-instantiation-decl"], ["-Wdllexport-explicit-instantiation-decl"])]
-		[WarningLevelDefault(WarningLevel.Off)]
+		[BasicWarningLevelDefault(WarningLevel.Off)]
 		public WarningLevel DllExportExplicitInstantiationDeclWarningLevel
 		{
 			get => ResolveWarning(ParentCppCompileWarnings?.DllExportExplicitInstantiationDeclWarningLevel, _dllExportExplicitInstantiationDeclWarningLevel);
@@ -595,7 +655,7 @@ namespace UnrealBuildTool
 		///		https://clang.llvm.org/docs/DiagnosticsReference.html#wnontrivial-memaccess
 		/// </summary>
 		[WarningsClangToolChain(["-Wno-nontrivial-memaccess"], ["-Wnontrivial-memaccess", "-Wno-error=nontrivial-memaccess"], ["-Wnontrivial-memaccess"], [nameof(FilterID.Version20Min)])]
-		[WarningLevelDefault(WarningLevel.Off)]
+		[BasicWarningLevelDefault(WarningLevel.Off)]
 		public WarningLevel NonTrivialMemAccessWarningLevel
 		{
 			get => ResolveWarning(ParentCppCompileWarnings?.NonTrivialMemAccessWarningLevel, _nonTrivialMemAccessWarningLevel);
@@ -610,7 +670,7 @@ namespace UnrealBuildTool
 		/// </summary>
 		/// <remarks>Allow Microsoft-specific syntax to slide, even though it may be non-standard.  Needed for Windows headers.</remarks>
 		[WarningsVCClang(["-Wno-microsoft"], ["-Wmicrosoft", "-Wno-error=microsoft"], ["-Wmicrosoft"])]
-		[WarningLevelDefault(WarningLevel.Off)]
+		[BasicWarningLevelDefault(WarningLevel.Off)]
 		public WarningLevel MicrosoftGroupWarningLevel
 		{
 			get => ResolveWarning(ParentCppCompileWarnings?.MicrosoftGroupWarningLevel, _microsoftGroupWarningLevel);
@@ -625,7 +685,7 @@ namespace UnrealBuildTool
 		/// </summary>
 		/// <remarks> Hack due to how we have our 'DummyPCH' wrappers setup when using unity builds.  This warning should not be disabled!</remarks>
 		[WarningsVCClang(["-Wno-msvc-include"], ["-Wmsvc-include", "-Wno-error=msvc-include"], ["-Wmsvc-include"])]
-		[WarningLevelDefault(WarningLevel.Off)]
+		[BasicWarningLevelDefault(WarningLevel.Off)]
 		public WarningLevel MSVCIncludeWarningLevel
 		{
 			get => ResolveWarning(ParentCppCompileWarnings?.MSVCIncludeWarningLevel, _msvcIncludeWarningLevel);
@@ -643,7 +703,7 @@ namespace UnrealBuildTool
 		/// @TODO clang: push/pop this in  Pre/PostWindowsApi.h headers instead?
 		/// </remarks>
 		[WarningsVCClang(["-Wno-pragma-pack"], ["-Wpragma-pack", "-Wno-error=pragma-pack"], ["-Wpragma-pack"])]
-		[WarningLevelDefault(WarningLevel.Off)]
+		[BasicWarningLevelDefault(WarningLevel.Off)]
 		public WarningLevel PragmaPackWarningLevel
 		{
 			get => ResolveWarning(ParentCppCompileWarnings?.PragmaPackWarningLevel, _pragmaPackWarningLevel);
@@ -658,7 +718,7 @@ namespace UnrealBuildTool
 		/// </summary>
 		/// <remarks>@todo clang: We declare operator new as inline.  Clang doesn't seem to like that.</remarks>
 		[WarningsVCClang(["-Wno-inline-new-delete"], ["-Winline-new-delete", "-Wno-error=inline-new-delete"], ["-Winline-new-delete"])]
-		[WarningLevelDefault(WarningLevel.Off)]
+		[BasicWarningLevelDefault(WarningLevel.Off)]
 		public WarningLevel InlineNewDeleteWarningLevel
 		{
 			get => ResolveWarning(ParentCppCompileWarnings?.InlineNewDeleteWarningLevel, _inlineNewDeleteWarningLevel);
@@ -673,7 +733,7 @@ namespace UnrealBuildTool
 		/// </summary>
 
 		[WarningsVCClang(["-Wno-implicit-exception-spec-mismatch"], ["-Wimplicit-exception-spec-mismatch", "-Wno-error=implicit-exception-spec-mismatch"], ["-Wimplicit-exception-spec-mismatch"])]
-		[WarningLevelDefault(WarningLevel.Off)]
+		[BasicWarningLevelDefault(WarningLevel.Off)]
 		public WarningLevel ImplicitExceptionSpecMismatchWarningLevel
 		{
 			get => ResolveWarning(ParentCppCompileWarnings?.ImplicitExceptionSpecMismatchWarningLevel, _implicitExceptionSpecMismatchWarningLevel);
@@ -688,7 +748,7 @@ namespace UnrealBuildTool
 		/// </summary>
 		/// <remarks>Sometimes we compare 'this' pointers against nullptr, which Clang warns about by default.</remarks>
 		[WarningsVCClang(["-Wno-undefined-bool-conversion"], ["-Wundefined-bool-conversion", "-Wno-error=undefined-bool-conversion"], ["-Wundefined-bool-conversion"])]
-		[WarningLevelDefault(WarningLevel.Off)]
+		[BasicWarningLevelDefault(WarningLevel.Off)]
 		public WarningLevel UndefinedBoolConversionWarningLevel
 		{
 			get => ResolveWarning(ParentCppCompileWarnings?.UndefinedBoolConversionWarningLevel, _undefinedBoolConversionWarningLevel);
@@ -701,9 +761,8 @@ namespace UnrealBuildTool
 		/// Clang -
 		///		https://clang.llvm.org/docs/DiagnosticsReference.html#wdeprecated-writable-strings
 		/// </summary>
-
 		[WarningsVCClang(["-Wno-deprecated-writable-strings"], ["-Wdeprecated-writable-strings", "-Wno-error=deprecated-writable-strings"], ["-Wdeprecated-writable-strings"])]
-		[WarningLevelDefault(WarningLevel.Off)]
+		[BasicWarningLevelDefault(WarningLevel.Off)]
 		public WarningLevel DeprecatedWriteableStringsWarningLevel
 		{
 			get => ResolveWarning(ParentCppCompileWarnings?.DeprecatedWriteableStringsWarningLevel, _deprecatedWriteableStringsWarningLevel);
@@ -717,7 +776,7 @@ namespace UnrealBuildTool
 		///		https://clang.llvm.org/docs/DiagnosticsReference.html#wdeprecated-register
 		/// </summary>
 		[WarningsVCClang(["-Wno-deprecated-register"], ["-Wdeprecated-register", "-Wno-error=deprecated-register"], ["-Wdeprecated-register"])]
-		[WarningLevelDefault(WarningLevel.Off)]
+		[BasicWarningLevelDefault(WarningLevel.Off)]
 		public WarningLevel DeprecatedRegisterWarningLevel
 		{
 			get => ResolveWarning(ParentCppCompileWarnings?.DeprecatedRegisterWarningLevel, _deprecatedRegisterWarningLevel);
@@ -733,7 +792,7 @@ namespace UnrealBuildTool
 		/// </summary>
 		/// <remarks>Disable needed for external headers we shan't change.</remarks>
 		[WarningsVCClang(["-Wno-logical-op-parentheses"], ["-Wlogical-op-parentheses", "-Wno-error=logical-op-parentheses"], ["-Wlogical-op-parentheses"])]
-		[WarningLevelDefault(WarningLevel.Off)]
+		[BasicWarningLevelDefault(WarningLevel.Off)]
 		public WarningLevel LogicalOpParenthesesWarningLevel
 		{
 			get => ResolveWarning(ParentCppCompileWarnings?.LogicalOpParenthesesWarningLevel, _logicalOpParenthesesWarningLevel);
@@ -748,7 +807,7 @@ namespace UnrealBuildTool
 		/// </summary>
 		/// <remarks>Disable needed for external headers we shan't change.</remarks>
 		[WarningsVCClang(["-Wno-null-arithmetic"], ["-Wnull-arithmetic", "-Wno-error=null-arithmetic"], ["-Wnull-arithmetic"])]
-		[WarningLevelDefault(WarningLevel.Off)]
+		[BasicWarningLevelDefault(WarningLevel.Off)]
 		public WarningLevel NullArithmeticWarningLevel
 		{
 			get => ResolveWarning(ParentCppCompileWarnings?.NullArithmeticWarningLevel, _nullArithmeticWarningLevel);
@@ -763,7 +822,7 @@ namespace UnrealBuildTool
 		/// </summary>
 		/// <remarks>Disable needed for PhysX.</remarks>
 		[WarningsVCClang(["-Wno-return-type-c-linkage"], ["-Wreturn-type-c-linkage", "-Wno-error=return-type-c-linkage"], ["-Wreturn-type-c-linkage"])]
-		[WarningLevelDefault(WarningLevel.Off)]
+		[BasicWarningLevelDefault(WarningLevel.Off)]
 		public WarningLevel ReturnTypeCLinkageWarningLevel
 		{
 			get => ResolveWarning(ParentCppCompileWarnings?.ReturnTypeCLinkageWarningLevel, _returnTypeCLinkageWarningLevel);
@@ -778,7 +837,7 @@ namespace UnrealBuildTool
 		/// </summary>
 		/// <remarks>Disable needed for nvtesslib.</remarks>
 		[WarningsVCClang(["-Wno-ignored-attributes"], ["-Wignored-attributes", "-Wno-error=ignored-attributes"], ["-Wignored-attributes"])]
-		[WarningLevelDefault(WarningLevel.Off)]
+		[BasicWarningLevelDefault(WarningLevel.Off)]
 		public WarningLevel IgnoredAttributesWarningLevel
 		{
 			get => ResolveWarning(ParentCppCompileWarnings?.IgnoredAttributesWarningLevel, _ignoredAttributesWarningLevel);
@@ -792,7 +851,7 @@ namespace UnrealBuildTool
 		///		https://clang.llvm.org/docs/DiagnosticsReference.html#wuninitialized
 		/// </summary>
 		[WarningsVCClang(["-Wno-uninitialized"], ["-Wuninitialized", "-Wno-error=uninitialized"], ["-Wuninitialized"])]
-		[WarningLevelDefault(WarningLevel.Off)]
+		[BasicWarningLevelDefault(WarningLevel.Off)]
 		public WarningLevel UninitializedWarningLevel
 		{
 			get => ResolveWarning(ParentCppCompileWarnings?.UninitializedWarningLevel, _uninitializedWarningLevel);
@@ -807,7 +866,7 @@ namespace UnrealBuildTool
 		/// </summary>
 		/// <remarks>Disable needed for external headers we shan't change.</remarks>
 		[WarningsVCClang(["-Wno-return-type"], ["-Wreturn-type", "-Wno-error=return-type"], ["-Wreturn-type"])]
-		[WarningLevelDefault(WarningLevel.Off)]
+		[BasicWarningLevelDefault(WarningLevel.Off)]
 		public WarningLevel ReturnTypeWarningLevel
 		{
 			get => ResolveWarning(ParentCppCompileWarnings?.ReturnTypeWarningLevel, _returnTypeWarningLevel);
@@ -817,12 +876,16 @@ namespace UnrealBuildTool
 
 		/// <summary>
 		/// Indicates what warning/error level to treat function parameters that are declared, but not used within the function body.
+		/// MSVC - 
+		///		https://learn.microsoft.com/en-us/cpp/error-messages/compiler-warnings/compiler-warning-level-4-c4100
+		///		4100 - 'identifier' : unreferenced formal parameter
 		/// Clang -
 		///		https://clang.llvm.org/docs/DiagnosticsReference.html#wunused-parameter
 		/// </summary>
 		/// <remarks>Unused function parameter. A lot are named 'bUnused'...</remarks>
+		[WarningsMSCV(["/wd4100"], ["/w4100"], ["/we4100"])]
 		[WarningsVCClang(["-Wno-unused-parameter"], ["-Wunused-parameter", "-Wno-error=unused-parameter"], ["-Wunused-parameter"])]
-		[WarningLevelDefault(WarningLevel.Off)]
+		[BasicWarningLevelDefault(WarningLevel.Off)]
 		public WarningLevel UnusedParameterWarningLevel
 		{
 			get => ResolveWarning(ParentCppCompileWarnings?.UnusedParameterWarningLevel, _unusedParameterWarningLevel);
@@ -837,7 +900,7 @@ namespace UnrealBuildTool
 		/// </summary>
 		/// <remarks>const ignored when returning by value e.g. 'const int foo() { return 4; }'.</remarks>
 		[WarningsVCClang(["-Wno-ignored-qualifiers"], ["-Wignored-qualifiers", "-Wno-error=ignored-qualifiers"], ["-Wignored-qualifiers"])]
-		[WarningLevelDefault(WarningLevel.Off)]
+		[BasicWarningLevelDefault(WarningLevel.Off)]
 		public WarningLevel IgnoredQualifiersWarningLevel
 		{
 			get => ResolveWarning(ParentCppCompileWarnings?.IgnoredQualifiersWarningLevel, _ignoredQualifiersWarningLevel);
@@ -852,7 +915,7 @@ namespace UnrealBuildTool
 		/// </summary>
 		/// <remarks>Usage of 'defined(X)' in a macro definition. Gives different results under MSVC.</remarks>
 		[WarningsVCClang(["-Wno-expansion-to-defined"], ["-Wexpansion-to-defined", "-Wno-error=expansion-to-defined"], ["-Wexpansion-to-defined"])]
-		[WarningLevelDefault(WarningLevel.Off)]
+		[BasicWarningLevelDefault(WarningLevel.Off)]
 		public WarningLevel ExpansionToDefined
 		{
 			get => ResolveWarning(ParentCppCompileWarnings?.ExpansionToDefined, _expansionToDefined);
@@ -867,7 +930,7 @@ namespace UnrealBuildTool
 		/// </summary>
 		/// <remarks>Signed/unsigned comparison - millions of these.</remarks>
 		[WarningsVCClang(["-Wno-sign-compare"], ["-Wsign-compare", "-Wno-error=sign-compare"], ["-Wsign-compare"])]
-		[WarningLevelDefault(WarningLevel.Off)]
+		[BasicWarningLevelDefault(WarningLevel.Off)]
 		public WarningLevel SignCompareWarningLevel
 		{
 			get => ResolveWarning(ParentCppCompileWarnings?.SignCompareWarningLevel, _signCompareWarningLevel);
@@ -882,7 +945,7 @@ namespace UnrealBuildTool
 		/// </summary>
 		/// <remarks>Excessive warning, generated when you initialize with MyStruct A = {0};</remarks>
 		[WarningsVCClang(["-Wno-missing-field-initializers"], ["-Wmissing-field-initializers", "-Wno-error=missing-field-initializers"], ["-Wmissing-field-initializers"])]
-		[WarningLevelDefault(WarningLevel.Off)]
+		[BasicWarningLevelDefault(WarningLevel.Off)]
 		public WarningLevel MissingFieldInitializersWarningLevel
 		{
 			get => ResolveWarning(ParentCppCompileWarnings?.MissingFieldInitializersWarningLevel, _missingFieldInitializersWarningLevel);
@@ -896,7 +959,7 @@ namespace UnrealBuildTool
 		///		https://clang.llvm.org/docs/DiagnosticsReference.html#wnonportable-include-path
 		/// </summary>
 		[WarningsVCClang(["-Wno-nonportable-include-path"], ["-Wnonportable-include-path", "-Wno-error=nonportable-include-path"], ["-Wnonportable-include-path"])]
-		[WarningLevelDefault(WarningLevel.Off)]
+		[BasicWarningLevelDefault(WarningLevel.Off)]
 		public WarningLevel NonPortableIncludePathWarningLevel
 		{
 			get => ResolveWarning(ParentCppCompileWarnings?.NonPortableIncludePathWarningLevel, _nonPortableIncludePathWarningLevel);
@@ -912,7 +975,7 @@ namespace UnrealBuildTool
 		///		https://learn.microsoft.com/en-us/cpp/preprocessor/token-pasting-operator-hash-hash?view=msvc-170
 		/// </summary>
 		[WarningsVCClang(["-Wno-invalid-token-paste"], ["-Winvalid-token-paste", "-Wno-error=invalid-token-paste"], ["-Winvalid-token-paste"])]
-		[WarningLevelDefault(WarningLevel.Off)]
+		[BasicWarningLevelDefault(WarningLevel.Off)]
 		public WarningLevel InvalidTokenPasteWarningLevel
 		{
 			get => ResolveWarning(ParentCppCompileWarnings?.InvalidTokenPasteWarningLevel, _invalidTokenPasteWarningLevel);
@@ -926,7 +989,7 @@ namespace UnrealBuildTool
 		///		https://clang.llvm.org/docs/DiagnosticsReference.html#wnull-pointer-arithmetic
 		/// </summary>
 		[WarningsVCClang(["-Wno-null-pointer-arithmetic"], ["-Wnull-pointer-arithmetic", "-Wno-error=null-pointer-arithmetic"], ["-Wnull-pointer-arithmetic"])]
-		[WarningLevelDefault(WarningLevel.Off)]
+		[BasicWarningLevelDefault(WarningLevel.Off)]
 		public WarningLevel NullPointerArithmeticWarningLevel
 		{
 			get => ResolveWarning(ParentCppCompileWarnings?.NullPointerArithmeticWarningLevel, _nullPointerArithmeticWarningLevel);
@@ -941,7 +1004,7 @@ namespace UnrealBuildTool
 		/// </summary>
 		/// <remarks>Triggered by || of two template-derived values inside a static_assert.</remarks>
 		[WarningsVCClang(["-Wno-constant-logical-operand"], ["-Wconstant-logical-operand", "-Wno-error=constant-logical-operand"], ["-Wconstant-logical-operand"])]
-		[WarningLevelDefault(WarningLevel.Off)]
+		[BasicWarningLevelDefault(WarningLevel.Off)]
 		public WarningLevel ConstantLogicalOperandWarningLevel
 		{
 			get => ResolveWarning(ParentCppCompileWarnings?.ConstantLogicalOperandWarningLevel, _constantLogicalOperandWarningLevel);
@@ -955,7 +1018,7 @@ namespace UnrealBuildTool
 		///		https://clang.llvm.org/docs/DiagnosticsReference.html#wbitfield-enum-conversion
 		/// </summary>
 		[WarningsVCClang(["-Wno-bitfield-enum-conversion"], ["-Wbitfield-enum-conversion", "-Wno-error=bitfield-enum-conversion"], ["-Wbitfield-enum-conversion"])]
-		[WarningLevelDefault(WarningLevel.Off)]
+		[BasicWarningLevelDefault(WarningLevel.Off)]
 		public WarningLevel BitfieldEnumConversion
 		{
 			get => ResolveWarning(ParentCppCompileWarnings?.BitfieldEnumConversion, _bitfieldEnumConversion);
@@ -969,7 +1032,7 @@ namespace UnrealBuildTool
 		///		https://clang.llvm.org/docs/DiagnosticsReference.html#wnull-pointer-subtraction
 		/// </summary>
 		[WarningsVCClang(["-Wno-null-pointer-subtraction"], ["-Wnull-pointer-subtraction", "-Wno-error=null-pointer-subtraction"], ["-Wnull-pointer-subtraction"])]
-		[WarningLevelDefault(WarningLevel.Off)]
+		[BasicWarningLevelDefault(WarningLevel.Off)]
 		public WarningLevel NullPointerSubtractionWarningLevel
 		{
 			get => ResolveWarning(ParentCppCompileWarnings?.NullPointerSubtractionWarningLevel, _nullPointerSubtractionWarningLevel);
@@ -983,7 +1046,7 @@ namespace UnrealBuildTool
 		///		https://clang.llvm.org/docs/DiagnosticsReference.html#wdangling
 		/// </summary>	
 		[WarningsVCClang(["-Wno-dangling"], ["-Wdangling", "-Wno-error=dangling"], ["-Wdangling"])]
-		[WarningLevelDefault(WarningLevel.Off)]
+		[BasicWarningLevelDefault(WarningLevel.Off)]
 		public WarningLevel DanglingWarningLevel
 		{
 			get => ResolveWarning(ParentCppCompileWarnings?.DanglingWarningLevel, _danglingWarningLevel);
@@ -991,7 +1054,7 @@ namespace UnrealBuildTool
 		}
 		private WarningLevel _danglingWarningLevel;
 
-		#region -- Duplicated Clang VC Compiler Disables --
+		#region -- Duplicated Clang VC Compiler --
 
 		/// <summary>
 		/// Indicates what warning/error level to treat unhandled enumerators in switches on enumeration-typed values.
@@ -1007,7 +1070,7 @@ namespace UnrealBuildTool
 		/// In order to ensure no change of behavior for MSVC toolchain within the clang compilation context, we will keep this in, and deprecate with assignments to the clang setting.
 		/// </remarks>
 		[WarningsVCClang(["-Wno-switch-enum"])]
-		[WarningLevelDefault(WarningLevel.Off)]
+		[BasicWarningLevelDefault(WarningLevel.Off)]
 		public WarningLevel MSVCSwitchEnumWarningLevel
 		{
 			get => ResolveWarning(ParentCppCompileWarnings?.MSVCSwitchEnumWarningLevel, _msvcSwitchEnumWarningLevel);
@@ -1027,7 +1090,7 @@ namespace UnrealBuildTool
 		/// -Wunused-result - we will always re-enable this as it's controlled by the same set. This will be moved out to a separate property. It is on by default, so it only must be re-enabled in the disable context.
 		/// </remarks>
 		[WarningsVCClang(["-Wno-unused-value", "-Wunused-result"], ["-Wunused-value", "-Wno-error=unused-value", "-Wunused-result"], ["-Wunused-value"])]
-		[WarningLevelDefault(WarningLevel.Off)]
+		[BasicWarningLevelDefault(WarningLevel.Off)]
 		public WarningLevel MSVCUnusedValueWarningLevel
 		{
 			get => ResolveWarning(ParentCppCompileWarnings?.MSVCUnusedValueWarningLevel, _msvcUnusedValueWarningLevel);
@@ -1046,7 +1109,7 @@ namespace UnrealBuildTool
 		/// In order to ensure no change of behavior for MSVC toolchain within the clang compilation context, we will keep this in, and deprecate with assignments to the clang setting.
 		/// </remarks>
 		[WarningsVCClang(["-Wno-deprecated-declarations"], ["-Wdeprecated-declarations", "-Wno-error=deprecated-declarations"], ["-Wdeprecated-declarations"])]
-		[WarningLevelDefault(WarningLevel.Off)]
+		[BasicWarningLevelDefault(WarningLevel.Off)]
 		public WarningLevel MSVCDeprecationWarningLevel
 		{
 			get => ResolveWarning(ParentCppCompileWarnings?.MSVCDeprecationWarningLevel, _msvcDeprecationWarningLevel);
@@ -1054,17 +1117,17 @@ namespace UnrealBuildTool
 		}
 		private WarningLevel _msvcDeprecationWarningLevel;
 
-		#endregion -- Duplicated Clang VC Compiler Disables --
+		#endregion -- Duplicated Clang VC Compiler --
 
-		#endregion -- Clang VC Compiler Disables --
+		#endregion -- Clang Compiler --
 
-		#region -- Intel Compiler Disables --
+		#region -- Intel Compiler --
 
 		/// <summary>
 		/// Indicates what warning/error level to treat instances of mismatched printf style format specifiers.
 		/// </summary>
-		[WarningsIntelCompiler(["-Wno-format"])]
-		[WarningLevelDefault(WarningLevel.Off)]
+		[WarningsIntelCompiler(["-Wno-format"], ["-Wformat", "-Wno-error=format"], ["-Wformat"])]
+		[BasicWarningLevelDefault(WarningLevel.Off)]
 		public WarningLevel FormatWarningLevel
 		{
 			get => ResolveWarning(ParentCppCompileWarnings?.FormatWarningLevel, _formatWarningLevel);
@@ -1073,22 +1136,23 @@ namespace UnrealBuildTool
 		private WarningLevel _formatWarningLevel;
 
 		/// <summary>
-		/// Indicates what warning/error level to treat instances of implicit conversion between floating-point types of different precision.
+		/// Indicates what warning/error level to treat instances of implicit int conversion.
+		/// Clang - https://clang.llvm.org/docs/DiagnosticsReference.html#wimplicit-int-conversion
 		/// </summary>
-		[WarningsIntelCompiler(["-Wno-implicit-float-size-conversion"])]
-		[WarningLevelDefault(WarningLevel.Off)]
-		public WarningLevel ImplicitFloatSizeConversionWarningLevel
+		[WarningsIntelCompiler(["-Wno-implicit-int-conversion"], ["-Wimplicit-int-conversion", "-Wno-error=implicit-int-conversion"], ["-Wimplicit-int-conversion"])]
+		[BasicWarningLevelDefault(WarningLevel.Off)]
+		public WarningLevel ImplicitIntConversionWarningLevel
 		{
-			get => ResolveWarning(ParentCppCompileWarnings?.ImplicitFloatSizeConversionWarningLevel, _implicitFloatSizeConversionWarningLevel);
-			set => _implicitFloatSizeConversionWarningLevel = value;
+			get => ResolveWarning(ParentCppCompileWarnings?.ImplicitIntConversionWarningLevel, _implicitIntConversionWarningLevel);
+			set => _implicitIntConversionWarningLevel = value;
 		}
-		private WarningLevel _implicitFloatSizeConversionWarningLevel;
+		private WarningLevel _implicitIntConversionWarningLevel;
 
 		/// <summary>
 		/// Indicates what warning/error level to treat instances where a command line argument is provided, but not used for anything.
 		/// </summary>
-		[WarningsIntelCompiler(["-Wno-single-bit-bitfield-constant-conversion"])]
-		[WarningLevelDefault(WarningLevel.Off)]
+		[WarningsIntelCompiler(["-Wno-single-bit-bitfield-constant-conversion"], ["-Wsingle-bit-bitfield-constant-conversion", "-Wno-error=single-bit-bitfield-constant-conversion"], ["-Wsingle-bit-bitfield-constant-conversion"])]
+		[BasicWarningLevelDefault(WarningLevel.Off)]
 		public WarningLevel SingleBitfieldConstantConversionWarningLevel
 		{
 			get => ResolveWarning(ParentCppCompileWarnings?.SingleBitfieldConstantConversionWarningLevel, _singleBitfieldConstantConversionWarningLevel);
@@ -1100,8 +1164,8 @@ namespace UnrealBuildTool
 		/// 
 		/// Clang - https://clang.llvm.org/docs/DiagnosticsReference.html#wunused-command-line-argument
 		/// </summary>
-		[WarningsIntelCompiler(["-Wno-unused-command-line-argument"])]
-		[WarningLevelDefault(WarningLevel.Off)]
+		[WarningsIntelCompiler(["-Wno-unused-command-line-argument"], ["-Wunused-command-line-argument", "-Wno-error=unused-command-line-argument"], ["-Wunused-command-line-argument"])]
+		[BasicWarningLevelDefault(WarningLevel.Off)]
 		public WarningLevel UnusedCommandLineArgumentWarningLevel
 		{
 			get => ResolveWarning(ParentCppCompileWarnings?.UnusedCommandLineArgumentWarningLevel, _unusedCommandLineArgumentWarningLevel);
@@ -1113,8 +1177,8 @@ namespace UnrealBuildTool
 		/// Indicates what warning/error level to treat instances of malformed comments.
 		///  Clang - https://clang.llvm.org/docs/DiagnosticsReference.html#wcomment
 		/// </summary>
-		[WarningsIntelCompiler(["-Wno-comment"])]
-		[WarningLevelDefault(WarningLevel.Off)]
+		[WarningsIntelCompiler(["-Wno-comment"], ["-Wcomment", "-Wno-error=comment"], ["-Wcomment"])]
+		[BasicWarningLevelDefault(WarningLevel.Off)]
 		public WarningLevel CommentWarningLevel
 		{
 			get => ResolveWarning(ParentCppCompileWarnings?.CommentWarningLevel, _commentWarningLevel);
@@ -1127,8 +1191,8 @@ namespace UnrealBuildTool
 		/// Indicates what warning/error level to treat instances of copy construct in range loop iteration.
 		///  Clang - https://clang.llvm.org/docs/DiagnosticsReference.html#wrange-loop-construct
 		/// </summary>
-		[WarningsIntelCompiler(["-Wno-range-loop-construct"])]
-		[WarningLevelDefault(WarningLevel.Off)]
+		[WarningsIntelCompiler(["-Wno-range-loop-construct"], ["-Wrange-loop-construct", "-Wno-error=Wrange-loop-construct"], ["-Wrange-loop-construct"])]
+		[BasicWarningLevelDefault(WarningLevel.Off)]
 		public WarningLevel RangeLoopConstructWarningLevel
 		{
 			get => ResolveWarning(ParentCppCompileWarnings?.RangeLoopConstructWarningLevel, _rangeLoopConstructWarningLevel);
@@ -1140,8 +1204,8 @@ namespace UnrealBuildTool
 		/// Indicates what warning/error level to treat instances where a #pragma once is used in a source file instead of a header.
 		/// Clang - https://clang.llvm.org/docs/DiagnosticsReference.html#wpragma-once-outside-header
 		/// </summary>
-		[WarningsIntelCompiler(["-Wno-pragma-once-outside-header"])]
-		[WarningLevelDefault(WarningLevel.Off)]
+		[WarningsIntelCompiler(["-Wno-pragma-once-outside-header"], ["-Wpragma-once-outside-header", "-Wno-error=Wpragma-once-outside-header"], ["-Wpragma-once-outside-header"])]
+		[BasicWarningLevelDefault(WarningLevel.Off)]
 		public WarningLevel PragmaOnceOutsideHeaderWarningLevel
 		{
 			get => ResolveWarning(ParentCppCompileWarnings?.PragmaOnceOutsideHeaderWarningLevel, _pragmaOnceOutsideHeaderWarningLevel);
@@ -1153,8 +1217,8 @@ namespace UnrealBuildTool
 		/// Indicates what warning/error level to treat instances where the logical NOT operator (!) is used in a way that's ambiguous with respect to parentheses.
 		/// Clang - https://clang.llvm.org/docs/DiagnosticsReference.html#wlogical-not-parentheses
 		/// </summary>
-		[WarningsIntelCompiler(["-Wno-logical-not-parentheses"])]
-		[WarningLevelDefault(WarningLevel.Off)]
+		[WarningsIntelCompiler(["-Wno-logical-not-parentheses"], ["-Wlogical-not-parentheses", "-Wno-error=Wlogical-not-parentheses"], ["-Wlogical-not-parentheses"])]
+		[BasicWarningLevelDefault(WarningLevel.Off)]
 		public WarningLevel LogicalNotParenthesesWarningLevel
 		{
 			get => ResolveWarning(ParentCppCompileWarnings?.LogicalNotParenthesesWarningLevel, _logicalNotParenthesesWarningLevel);
@@ -1166,8 +1230,8 @@ namespace UnrealBuildTool
 		///  Indicates what warning/error level to treat instances where a C++20 feature is being used, but compiling with an older standard.
 		/// Clang - https://clang.llvm.org/docs/DiagnosticsReference.html#wc-20-extensions
 		/// </summary>
-		[WarningsIntelCompiler(["-Wno-c++20-extensions"])]
-		[WarningLevelDefault(WarningLevel.Off)]
+		[WarningsIntelCompiler(["-Wno-c++20-extensions"], ["-Wc++20-extensions", "-Wno-error=c++20-extensions"], ["-Wc++20-extensions"])]
+		[BasicWarningLevelDefault(WarningLevel.Off)]
 		public WarningLevel Cpp20ExtensionsWarningLevel
 		{
 			get => ResolveWarning(ParentCppCompileWarnings?.Cpp20ExtensionsWarningLevel, _cpp20ExtensionsWarningLevel);
@@ -1175,7 +1239,7 @@ namespace UnrealBuildTool
 		}
 		private WarningLevel _cpp20ExtensionsWarningLevel;
 
-		#endregion -- Intel Compiler Disables --
+		#endregion -- Intel Compiler --
 
 		#region -- CppCompileEnvironment Settings
 
@@ -1188,7 +1252,7 @@ namespace UnrealBuildTool
 		[XmlConfigFile(Category = "BuildConfiguration", Name = nameof(DeprecationWarningLevel))]
 		[WarningsClangToolChain(["-Wno-deprecated-declarations"], ["-Wdeprecated-declarations", "-Wno-error=deprecated-declarations"], ["-Wdeprecated-declarations"])]
 		[WarningsVCToolChain(["/wd4996"], null, ["/we4996"])]
-		[WarningLevelDefault(WarningLevel.Warning)]
+		[BasicWarningLevelDefault(WarningLevel.Warning)]
 		public WarningLevel DeprecationWarningLevel
 		{
 			get => ResolveWarning(ParentCppCompileWarnings?.DeprecationWarningLevel, _deprecationWarningLevel);
@@ -1203,7 +1267,7 @@ namespace UnrealBuildTool
 		/// </summary>
 		[WarningsClangToolChain(["-Wno-date-time"], ["-Wdate-time", "-Wno-error=date-time"], ["-Wdate-time"], [nameof(StandardFilters.DeterministcFlagSetFilter)])]
 		[WarningsMSCV(["/wd5048"], null, ["/we5048"], [nameof(StandardFilters.DeterministcFlagSetFilter)])]
-		[WarningLevelDefault(WarningLevel.Off)]
+		[BasicWarningLevelDefault(WarningLevel.Off)]
 		public WarningLevel DeterministicWarningLevel
 		{
 			get => ResolveWarning(ParentCppCompileWarnings?.DeterministicWarningLevel, _deterministicWarningLevel);
@@ -1222,7 +1286,7 @@ namespace UnrealBuildTool
 		/// </summary>
 		[XmlConfigFile(Category = "BuildConfiguration")]
 		[CommandLine("-PCHPerformanceIssueWarningLevel=")]
-		[WarningLevelDefault(WarningLevel.Off)]
+		[BasicWarningLevelDefault(WarningLevel.Off)]
 		public WarningLevel PCHPerformanceIssueWarningLevel
 		{
 			get => ResolveWarning(ParentCppCompileWarnings?.PCHPerformanceIssueWarningLevel, _pchPerformanceIssueWarningLevel);
@@ -1239,7 +1303,7 @@ namespace UnrealBuildTool
 		/// </summary>
 		[XmlConfigFile(Category = "BuildConfiguration")]
 		[CommandLine("-ModuleUnsupportedWarningLevel=")]
-		[WarningLevelDefault(WarningLevel.Warning)]
+		[BasicWarningLevelDefault(WarningLevel.Warning)]
 		public WarningLevel ModuleUnsupportedWarningLevel
 		{
 			get => ResolveWarning(ParentCppCompileWarnings?.ModuleUnsupportedWarningLevel, _moduleUnsupportedWarningLevel);
@@ -1252,7 +1316,7 @@ namespace UnrealBuildTool
 		/// </summary>
 		[XmlConfigFile(Category = "BuildConfiguration")]
 		[CommandLine("-PluginModuleUnsupportedWarningLevel=")]
-		[WarningLevelDefault(WarningLevel.Off)]
+		[BasicWarningLevelDefault(WarningLevel.Off)]
 		public WarningLevel PluginModuleUnsupportedWarningLevel
 		{
 			get => ResolveWarning(ParentCppCompileWarnings?.PluginModuleUnsupportedWarningLevel, _pluginModuleUnsupportedWarningLevel);
@@ -1265,7 +1329,7 @@ namespace UnrealBuildTool
 		/// </summary>
 		[XmlConfigFile(Category = "BuildConfiguration")]
 		[CommandLine("-ModuleIncludePathWarningLevel=")]
-		[WarningLevelDefault(WarningLevel.Off)]
+		[BasicWarningLevelDefault(WarningLevel.Off)]
 		public WarningLevel ModuleIncludePathWarningLevel
 		{
 			get => ResolveWarning(ParentCppCompileWarnings?.ModuleIncludePathWarningLevel, _moduleIncludePathWarningLevel);
@@ -1278,7 +1342,7 @@ namespace UnrealBuildTool
 		/// </summary>
 		[XmlConfigFile(Category = "BuildConfiguration")]
 		[CommandLine("-ModuleIncludePrivateWarningLevel=")]
-		[WarningLevelDefault(WarningLevel.Off)]
+		[BasicWarningLevelDefault(WarningLevel.Off)]
 		public WarningLevel ModuleIncludePrivateWarningLevel
 		{
 			get => ResolveWarning(ParentCppCompileWarnings?.ModuleIncludePrivateWarningLevel, _moduleIncludePrivateWarningLevel);
@@ -1291,7 +1355,7 @@ namespace UnrealBuildTool
 		/// </summary>
 		[XmlConfigFile(Category = "BuildConfiguration")]
 		[CommandLine("-ModuleIncludeSubdirectoryWarningLevel=")]
-		[WarningLevelDefault(WarningLevel.Off)]
+		[BasicWarningLevelDefault(WarningLevel.Off)]
 		public WarningLevel ModuleIncludeSubdirectoryWarningLevel
 		{
 			get => ResolveWarning(ParentCppCompileWarnings?.ModuleIncludeSubdirectoryWarningLevel, _moduleIncludeSubdirectoryWarningLevel);
@@ -1302,7 +1366,7 @@ namespace UnrealBuildTool
 		/// <summary>
 		/// How to treat conflicts when a disabled plugin is being enabled by another plugin referencing it
 		/// </summary>
-		[WarningLevelDefault(WarningLevel.Default)]
+		[BasicWarningLevelDefault(WarningLevel.Default)]
 		public WarningLevel DisablePluginsConflictWarningLevel
 		{
 			get => ResolveWarning(ParentCppCompileWarnings?.DisablePluginsConflictWarningLevel, _disablePluginsConflictWarningLevel);
@@ -1313,7 +1377,7 @@ namespace UnrealBuildTool
 		/// <summary>
 		/// Enable warnings for when there are .gen.cpp files that could be inlined in a matching handwritten cpp file
 		/// </summary>
-		[WarningLevelDefault(WarningLevel.Off)]
+		[BasicWarningLevelDefault(WarningLevel.Off)]
 		public WarningLevel NonInlinedGenCppWarningLevel
 		{
 			get => ResolveWarning(ParentCppCompileWarnings?.NonInlinedGenCppWarningLevel, _nonInlinedGenCppWarningLevel);
@@ -1422,7 +1486,9 @@ namespace UnrealBuildTool
 
 		#endregion -- Public API --
 
-		private static IEnumerable<MemberInfo>? s_membersWithApplyWarningsAttribute = null;
+		private static Lazy<List<MemberInfo>> s_membersWithApplyWarningsAttribute = new(() => GetMembersWithAttributes(typeof(CppCompileWarnings), typeof(ApplyWarningsAttribute), typeof(WarningLevel)).ToList());
+		private static Lazy<List<MemberInfo>> s_membersWithWarningLevelDefaultAttribute = new(() => GetMembersWithAttributes(typeof(CppCompileWarnings), typeof(WarningLevelDefaultAttribute), typeof(WarningLevel)).ToList());
+		private static ConcurrentDictionary<MemberInfo, Lazy<Dictionary<Type, List<WarningLevelDefaultAttribute>>>>[] s_groupedAttributes = { [], [], [] };
 
 		/// <summary>
 		/// Generates the compiler warnings command line arguments for the requested <see cref="UEToolChain"/> type, and version.
@@ -1446,9 +1512,7 @@ namespace UnrealBuildTool
 			List<string> warningArguments = [];
 			List<ValueTuple<ApplyWarningsAttribute, WarningLevel>> warningAttributesBuffer = [];
 
-			s_membersWithApplyWarningsAttribute ??= GetMembersWithAttributes(typeof(CppCompileWarnings), typeof(ApplyWarningsAttribute), typeof(WarningLevel));
-
-			foreach (MemberInfo memberInfo in s_membersWithApplyWarningsAttribute)
+			foreach (MemberInfo memberInfo in s_membersWithApplyWarningsAttribute.Value)
 			{
 				ApplyWarningsAttribute? applyWarningsAttribute = null;
 				IEnumerable<ApplyWarningsAttribute?> applyWarningsAttributes = memberInfo.GetCustomAttributes<ApplyWarningsAttribute>().Where(x => x.CanApplyToContext(toolChainContext));
@@ -1486,19 +1550,16 @@ namespace UnrealBuildTool
 		/// <param name="cppCompileWarnings">The CppCompileWarnings object to apply target defaults to.</param>
 		/// <param name="overwriteSourceValue">Whether to overwrite warning setting values, or set if default.</param>
 		/// <remarks>
-		/// To have items automatically participate in default setting, use <see cref="WarningLevelDefaultAttribute"/>, with <see cref="InitializationContext.Any"/> or <see cref="InitializationContext.Target"/>.
+		/// To have items automatically participate in default setting, use <see cref="BasicWarningLevelDefaultAttribute"/>, with <see cref="InitializationContext.Any"/> or <see cref="InitializationContext.Target"/>.
 		/// </remarks>
 		internal static void ApplyTargetDefaults(CppCompileWarnings cppCompileWarnings, bool overwriteSourceValue = false)
 		{
 			cppCompileWarnings._logger?.LogTrace("Applying default C++ Compiler warnings for the Target({TargetName}) context.", cppCompileWarnings.BuildContextProvider?._targetRulesPrivate?.Name);
 
-			BuildSettingsVersion buildSettingsVersion = cppCompileWarnings.BuildContextProvider != null ? cppCompileWarnings.BuildContextProvider._buildContext.GetBuildSettings() : BuildSettingsVersion.V1;
-			IEnumerable<MemberInfo> memberInfos = GetMembersWithAttributes(typeof(CppCompileWarnings), typeof(WarningLevelDefaultAttribute), typeof(WarningLevel));
-
-			foreach (MemberInfo mi in memberInfos)
+			foreach (MemberInfo mi in s_membersWithWarningLevelDefaultAttribute.Value)
 			{
-				IList<WarningLevelDefaultAttribute> attributes = [.. mi.GetCustomAttributes<WarningLevelDefaultAttribute>().Where(prop => prop.Context == InitializationContext.Any || prop.Context == InitializationContext.Target)];
-				WarningLevel defaultWarningLevel = WarningLevelDefaultAttribute.ResolveWarningLevelDefault(attributes, buildSettingsVersion);
+				WarningLevel defaultWarningLevel = WarningLevel.Default;
+				defaultWarningLevel = CoalesceDefaultWarningFromMemberInfo(mi, InitializationContext.Target, defaultWarningLevel, cppCompileWarnings.BuildContextProvider, cppCompileWarnings._logger);
 
 				// Obtain instance value, and see if we need to preserve the TargetRules' constructor setting, or apply the default.
 				WarningLevel currentWarningLevel = GetCurrentWarningLevel(mi, cppCompileWarnings);
@@ -1507,6 +1568,53 @@ namespace UnrealBuildTool
 
 				SetWarningLevel(mi, cppCompileWarnings, currentWarningLevel);
 			}
+		}
+
+		internal static WarningLevel CoalesceDefaultWarningFromMemberInfo(MemberInfo mi, InitializationContext defaultWarningContext, WarningLevel defaultWarningLevel, BuildSystemContext? buildSystemContext, ILogger? logger)
+		{
+			// This is really slow so needs to be cached.
+			Dictionary<Type, List<WarningLevelDefaultAttribute>> groupedAttributes = s_groupedAttributes[(int)defaultWarningContext].GetOrAdd(mi, new Lazy<Dictionary<Type, List<WarningLevelDefaultAttribute>>>(() =>
+			{
+				IList<WarningLevelDefaultAttribute> attributes = [.. mi.GetCustomAttributes<WarningLevelDefaultAttribute>().Where(prop => prop.Context == InitializationContext.Any || prop.Context == defaultWarningContext)];
+				Type fallbackType = typeof(BasicWarningLevelDefaultAttribute);
+				return attributes
+					.GroupBy(attr => attr.GetType())
+					.OrderBy(g => g.Key == fallbackType ? 1 : 0)
+					.ToDictionary(g => g.Key, g => g.ToList());
+			})).Value;
+
+			IReadOnlyDictionary<string, IWarningLevelResolver> resolvers = WarningLevelResolverRegistry.Resolvers;
+
+			foreach (KeyValuePair<Type, List<WarningLevelDefaultAttribute>> item in groupedAttributes)
+			{
+				if (resolvers.ContainsKey(item.Key.Name))
+				{
+					WarningLevel resolvedWarning = resolvers[item.Key.Name].ResolveWarningLevelDefault(item.Value, buildSystemContext);
+
+					defaultWarningLevel = resolvedWarning;
+				}
+				else if (item.Value.Count == 1)
+				{
+					logger?.LogInformation("Was unable to find a {Resolver} for the attribute type: {AttributeTypeName}. Falling back to basic retrieval as there's only one attribute.", nameof(IWarningLevelResolver), item.Key.Name);
+
+					WarningLevel resolvedWarning = item.Value[0].GetDefaultLevel(buildSystemContext);
+
+					defaultWarningLevel = resolvedWarning;
+				}
+				else
+				{
+					logger?.LogError("Was unable to find a {Resolver} for the attribute type: {AttributeTypeName}, and there was multiple attributes of the same type.", nameof(IWarningLevelResolver), item.Key.Name);
+				}
+
+				if (defaultWarningLevel != WarningLevel.Default)
+				{
+					// This is very spammy. Only comment out when debugging
+					//logger?.LogTrace("Obtained default value for ({Property}) via the attribute ({AttributeType}).", mi.Name, item.Key.Name);
+					break;
+				}
+			}
+
+			return defaultWarningLevel;
 		}
 
 		#endregion
@@ -1519,7 +1627,7 @@ namespace UnrealBuildTool
 		/// <param name="parentWarningLevel">The parent <see cref="CppCompileWarnings"/> <see cref="WarningLevel"/>.</param>
 		/// <param name="instanceWarningLevel">The instance <see cref="WarningLevel"/>.</param>
 		/// <returns>The resolved warning level.</returns>
-		private static WarningLevel ResolveWarning(WarningLevel? parentWarningLevel, WarningLevel instanceWarningLevel)
+		private WarningLevel ResolveWarning(WarningLevel? parentWarningLevel, WarningLevel instanceWarningLevel)
 		{
 			WarningLevel resolvedWarning = WarningLevel.Default;
 
@@ -1533,7 +1641,7 @@ namespace UnrealBuildTool
 		/// Default settings for the no-arg constructor <see cref="CppCompileWarnings()"/>.
 		/// </summary>
 		/// <remarks>
-		/// To have items automatically participate in default setting, use <see cref="WarningLevelDefaultAttribute"/>, with <see cref="InitializationContext.Any"/> or <see cref="InitializationContext.Constructor"/>.
+		/// To have items automatically participate in default setting, use <see cref="BasicWarningLevelDefaultAttribute"/>, with <see cref="InitializationContext.Any"/> or <see cref="InitializationContext.Constructor"/>.
 		/// </remarks>
 		private void ApplyDefaults()
 		{
@@ -1541,12 +1649,10 @@ namespace UnrealBuildTool
 
 			BuildSettingsVersion buildSettingsVersion = BuildContextProvider != null ? BuildContextProvider._buildContext.GetBuildSettings() : BuildSettingsVersion.V1;
 
-			IEnumerable<MemberInfo> memberInfos = GetMembersWithAttributes(typeof(CppCompileWarnings), typeof(WarningLevelDefaultAttribute), typeof(WarningLevel));
-
-			foreach (MemberInfo mi in memberInfos)
+			foreach (MemberInfo mi in s_membersWithWarningLevelDefaultAttribute.Value)
 			{
-				IList<WarningLevelDefaultAttribute> attributes = [.. mi.GetCustomAttributes<WarningLevelDefaultAttribute>().Where(prop => prop.Context == InitializationContext.Any || prop.Context == InitializationContext.Constructor)];
-				WarningLevel defaultWarningLevel = WarningLevelDefaultAttribute.ResolveWarningLevelDefault(attributes, buildSettingsVersion);
+				WarningLevel defaultWarningLevel = WarningLevel.Default;
+				defaultWarningLevel = CoalesceDefaultWarningFromMemberInfo(mi, InitializationContext.Constructor, defaultWarningLevel, BuildContextProvider, _logger);
 
 				SetWarningLevel(mi, this, defaultWarningLevel);
 			}

@@ -29,6 +29,8 @@
 #include "Widgets/Layout/SBorder.h"
 #include "Logging/StructuredLog.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(SExportTrajectoriesWindow)
+
 #define LOCTEXT_NAMESPACE "SExportTrajectoriesWindow"
 
 int32 GetSampleIndexFromTime(const FFrameRate& InFrameRate, double InTime, int32 InSampleNum)
@@ -216,12 +218,6 @@ TSharedRef<FEditorViewportClient> SPreviewTrajectoryViewport::MakeEditorViewport
 {
 	TSharedPtr<FEditorViewportClient> EditorViewportClient = MakeShareable(new FPreviewTrajectoryViewportClient(PreviewScene, SharedThis(this)));
 	return EditorViewportClient.ToSharedRef();
-}
-
-TSharedPtr<SWidget> SPreviewTrajectoryViewport::MakeViewportToolbar()
-{
-	// Use an empty toolbar
-	return SEditorViewport::MakeViewportToolbar();
 }
 
 FPreviewTrajectoryViewportClient::FPreviewTrajectoryViewportClient(FPreviewScene& InPreviewScene, const TSharedRef<SPreviewTrajectoryViewport>& InPreviewTrajectoryViewport)

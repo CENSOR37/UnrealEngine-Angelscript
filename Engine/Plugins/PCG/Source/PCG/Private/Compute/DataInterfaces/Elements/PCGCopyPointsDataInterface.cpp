@@ -18,6 +18,7 @@
 #include "ShaderCore.h"
 #include "ShaderParameterMetadataBuilder.h"
 #include "SystemTextures.h"
+#include "ComputeFramework/ComputeKernelPermutationSet.h"
 #include "ComputeFramework/ComputeKernelPermutationVector.h"
 #include "ComputeFramework/ShaderParamTypeDefinition.h"
 
@@ -25,37 +26,7 @@
 
 void UPCGCopyPointsDataInterface::GetSupportedInputs(TArray<FShaderFunctionDefinition>& OutFunctions) const
 {
-	OutFunctions.AddDefaulted_GetRef()
-		.SetName(TEXT("CopyPoints_GetRotationInheritance"))
-		.AddReturnType(FShaderValueType::Get(EShaderFundamentalType::Uint));
-
-	OutFunctions.AddDefaulted_GetRef()
-		.SetName(TEXT("CopyPoints_GetApplyTargetRotationToPositions"))
-		.AddReturnType(FShaderValueType::Get(EShaderFundamentalType::Uint));
-
-	OutFunctions.AddDefaulted_GetRef()
-		.SetName(TEXT("CopyPoints_GetScaleInheritance"))
-		.AddReturnType(FShaderValueType::Get(EShaderFundamentalType::Uint));
-
-	OutFunctions.AddDefaulted_GetRef()
-		.SetName(TEXT("CopyPoints_GetApplyTargetScaleToPositions"))
-		.AddReturnType(FShaderValueType::Get(EShaderFundamentalType::Uint));
-
-	OutFunctions.AddDefaulted_GetRef()
-		.SetName(TEXT("CopyPoints_GetColorInheritance"))
-		.AddReturnType(FShaderValueType::Get(EShaderFundamentalType::Uint));
-
-	OutFunctions.AddDefaulted_GetRef()
-		.SetName(TEXT("CopyPoints_GetSeedInheritance"))
-		.AddReturnType(FShaderValueType::Get(EShaderFundamentalType::Uint));
-
-	OutFunctions.AddDefaulted_GetRef()
-		.SetName(TEXT("CopyPoints_GetAttributeInheritance"))
-		.AddReturnType(FShaderValueType::Get(EShaderFundamentalType::Uint));
-
-	OutFunctions.AddDefaulted_GetRef()
-		.SetName(TEXT("CopyPoints_GetCopyEachSourceOnEveryTarget"))
-		.AddReturnType(FShaderValueType::Get(EShaderFundamentalType::Bool));
+	Super::GetSupportedInputs(OutFunctions);
 
 	OutFunctions.AddDefaulted_GetRef()
 		.SetName(TEXT("CopyPoints_GetSourceAndTargetDataIndices"))
@@ -68,13 +39,13 @@ void UPCGCopyPointsDataInterface::GetSupportedInputs(TArray<FShaderFunctionDefin
 
 BEGIN_SHADER_PARAMETER_STRUCT(FPCGCopyPointsDataInterfaceParameters,)
 	SHADER_PARAMETER(uint32, RotationInheritance)
-	SHADER_PARAMETER(uint32, ApplyTargetRotationToPositions)
+	SHADER_PARAMETER(uint32, bApplyTargetRotationToPositions)
 	SHADER_PARAMETER(uint32, ScaleInheritance)
-	SHADER_PARAMETER(uint32, ApplyTargetScaleToPositions)
+	SHADER_PARAMETER(uint32, bApplyTargetScaleToPositions)
 	SHADER_PARAMETER(uint32, ColorInheritance)
 	SHADER_PARAMETER(uint32, SeedInheritance)
 	SHADER_PARAMETER(uint32, AttributeInheritance)
-	SHADER_PARAMETER(uint32, CopyEachSourceOnEveryTarget)
+	SHADER_PARAMETER(uint32, bCopyEachSourceOnEveryTarget)
 	SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<FUintVector2>, SourceAndTargetDataIndices)
 END_SHADER_PARAMETER_STRUCT()
 
@@ -88,32 +59,31 @@ void UPCGCopyPointsDataInterface::GetPermutations(FComputeKernelPermutationVecto
 	OutPermutationVector.AddPermutation(TEXT("USE_INPUT_DATA_INDICES_BUFFER"), 2);
 }
 
+void UPCGCopyPointsDataInterface::GetDefines(FComputeKernelDefinitionSet& OutDefinitionSet) const
+{
+	Super::GetDefines(OutDefinitionSet);
+
+	OutDefinitionSet.Defines.Add(FComputeKernelDefinition(TEXT("PCG_COPY_POINTS_INHERITANCE_MODE_Relative"), FString::FromInt(static_cast<int32>(EPCGCopyPointsInheritanceMode::Relative))));
+	OutDefinitionSet.Defines.Add(FComputeKernelDefinition(TEXT("PCG_COPY_POINTS_INHERITANCE_MODE_Source"), FString::FromInt(static_cast<int32>(EPCGCopyPointsInheritanceMode::Source))));
+	OutDefinitionSet.Defines.Add(FComputeKernelDefinition(TEXT("PCG_COPY_POINTS_INHERITANCE_MODE_Target"), FString::FromInt(static_cast<int32>(EPCGCopyPointsInheritanceMode::Target))));
+	OutDefinitionSet.Defines.Add(FComputeKernelDefinition(TEXT("PCG_COPY_POINTS_METADATA_INHERITANCE_MODE_SourceFirst"), FString::FromInt(static_cast<int32>(EPCGCopyPointsMetadataInheritanceMode::SourceFirst))));
+	OutDefinitionSet.Defines.Add(FComputeKernelDefinition(TEXT("PCG_COPY_POINTS_METADATA_INHERITANCE_MODE_TargetFirst"), FString::FromInt(static_cast<int32>(EPCGCopyPointsMetadataInheritanceMode::TargetFirst))));
+	OutDefinitionSet.Defines.Add(FComputeKernelDefinition(TEXT("PCG_COPY_POINTS_METADATA_INHERITANCE_MODE_SourceOnly"), FString::FromInt(static_cast<int32>(EPCGCopyPointsMetadataInheritanceMode::SourceOnly))));
+	OutDefinitionSet.Defines.Add(FComputeKernelDefinition(TEXT("PCG_COPY_POINTS_METADATA_INHERITANCE_MODE_TargetOnly"), FString::FromInt(static_cast<int32>(EPCGCopyPointsMetadataInheritanceMode::TargetOnly))));
+	OutDefinitionSet.Defines.Add(FComputeKernelDefinition(TEXT("PCG_COPY_POINTS_METADATA_INHERITANCE_MODE_None"), FString::FromInt(static_cast<int32>(EPCGCopyPointsMetadataInheritanceMode::None))));
+}
+
 void UPCGCopyPointsDataInterface::GetHLSL(FString& OutHLSL, FString const& InDataInterfaceName) const
 {
+	Super::GetHLSL(OutHLSL, InDataInterfaceName);
+
 	TMap<FString, FStringFormatArg> TemplateArgs =
 	{
 		{ TEXT("DataInterfaceName"), InDataInterfaceName },
 	};
-
+	
 	OutHLSL += FString::Format(TEXT(
-		"uint {DataInterfaceName}_RotationInheritance;\n"
-		"uint {DataInterfaceName}_ApplyTargetRotationToPositions;\n"
-		"uint {DataInterfaceName}_ScaleInheritance;\n"
-		"uint {DataInterfaceName}_ApplyTargetScaleToPositions;\n"
-		"uint {DataInterfaceName}_ColorInheritance;\n"
-		"uint {DataInterfaceName}_SeedInheritance;\n"
-		"uint {DataInterfaceName}_AttributeInheritance;\n"
-		"uint {DataInterfaceName}_CopyEachSourceOnEveryTarget;\n"
 		"StructuredBuffer<uint2> {DataInterfaceName}_SourceAndTargetDataIndices;\n"
-		"\n"
-		"uint CopyPoints_GetRotationInheritance_{DataInterfaceName}() { return {DataInterfaceName}_RotationInheritance; }\n"
-		"uint CopyPoints_GetApplyTargetRotationToPositions_{DataInterfaceName}() { return {DataInterfaceName}_ApplyTargetRotationToPositions; }\n"
-		"uint CopyPoints_GetScaleInheritance_{DataInterfaceName}() { return {DataInterfaceName}_ScaleInheritance; }\n"
-		"uint CopyPoints_GetApplyTargetScaleToPositions_{DataInterfaceName}() { return {DataInterfaceName}_ApplyTargetScaleToPositions; }\n"
-		"uint CopyPoints_GetColorInheritance_{DataInterfaceName}() { return {DataInterfaceName}_ColorInheritance; }\n"
-		"uint CopyPoints_GetSeedInheritance_{DataInterfaceName}() { return {DataInterfaceName}_SeedInheritance; }\n"
-		"uint CopyPoints_GetAttributeInheritance_{DataInterfaceName}() { return {DataInterfaceName}_AttributeInheritance; }\n"
-		"uint CopyPoints_GetCopyEachSourceOnEveryTarget_{DataInterfaceName}() { return {DataInterfaceName}_CopyEachSourceOnEveryTarget; }\n"
 		"\n"
 		"void CopyPoints_GetSourceAndTargetDataIndices_{DataInterfaceName}(uint InOutputDataIndex, int InSourceDataCount, int InTargetDataCount, out uint OutSourceIndex, out uint OutTargetIndex)\n"
 		"{\n"
@@ -122,7 +92,8 @@ void UPCGCopyPointsDataInterface::GetHLSL(FString& OutHLSL, FString const& InDat
 		"	OutSourceIndex = Indices[0];\n"
 		"	OutTargetIndex = Indices[1];\n"
 		"#else\n"
-		"	if (CopyPoints_GetCopyEachSourceOnEveryTarget_{DataInterfaceName}())\n"
+		// Note: Because bCopyEachSourceOnEveryTarget requires a graph split to be overidden, it is safe to directly access instead of calling GetOverridableValue(), which can only be called from kernel source.
+		"	if ({DataInterfaceName}_bCopyEachSourceOnEveryTarget)\n"
 		"	{\n"
 		"		OutSourceIndex = InOutputDataIndex / InTargetDataCount;\n"
 		"		OutTargetIndex = InOutputDataIndex % InTargetDataCount;\n"
@@ -152,14 +123,22 @@ bool UPCGCopyPointsDataProvider::PerformPreExecuteReadbacks_GameThread(UPCGDataB
 		return false;
 	}
 
-	const UPCGCopyPointsSettings* Settings = CastChecked<UPCGCopyPointsSettings>(ProducerKernel->GetSettings());
-	if (!Settings->bMatchBasedOnAttribute)
+	KernelParams = InBinding->GetCachedKernelParams(GetProducerKernel());
+
+	if (!ensure(KernelParams))
+	{
+		return true;
+	}
+
+	const bool bMatchBasedOnAttribute = KernelParams->GetValueBool(GET_MEMBER_NAME_CHECKED(UPCGCopyPointsSettings, bMatchBasedOnAttribute));
+
+	if (!bMatchBasedOnAttribute)
 	{
 		// If we're not matching based on attribute then we don't need to do any readbacks.
 		return true;
 	}
 
-	const int32 AnalysisDataIndex = ProducerKernel ? InBinding->GetFirstInputDataIndex(ProducerKernel, PCGCopyPointsConstants::SelectedFlagsPinLabel) : INDEX_NONE;
+	const int32 AnalysisDataIndex = GetProducerKernel() ? InBinding->GetFirstInputDataIndex(GetProducerKernel(), PCGCopyPointsConstants::SelectedFlagsPinLabel) : INDEX_NONE;
 	if (AnalysisDataIndex == INDEX_NONE)
 	{
 		// Analysis data was not produced, nothing to read back.
@@ -175,33 +154,43 @@ bool UPCGCopyPointsDataProvider::PrepareForExecute_GameThread(UPCGDataBinding* I
 	TRACE_CPUPROFILER_EVENT_SCOPE(UPCGCopyPointsDataProvider::PrepareForExecute_GameThread);
 	check(InBinding);
 
+	if (!ensure(KernelParams))
+	{
+		return true;
+	}
+
 	if (!Super::PrepareForExecute_GameThread(InBinding))
 	{
 		return false;
 	}
 
-	const UPCGCopyPointsSettings* Settings = CastChecked<UPCGCopyPointsSettings>(ProducerKernel->GetSettings());
+	const bool bMatchBasedOnAttribute = KernelParams->GetValueBool(GET_MEMBER_NAME_CHECKED(UPCGCopyPointsSettings, bMatchBasedOnAttribute));
 
-	if (Settings->bMatchBasedOnAttribute)
+	if (bMatchBasedOnAttribute)
 	{
-		const int32 AnalysisDataIndex = InBinding->GetFirstInputDataIndex(ProducerKernel, PCGCopyPointsConstants::SelectedFlagsPinLabel);
+		const int32 AnalysisDataIndex = InBinding->GetFirstInputDataIndex(GetProducerKernel(), PCGCopyPointsConstants::SelectedFlagsPinLabel);
 		if (AnalysisDataIndex == INDEX_NONE)
 		{
 			return true;
 		}
 
-		const FPCGDataCollectionDesc* SourcePinDesc = InBinding->GetCachedKernelPinDataDesc(ProducerKernel, PCGCopyPointsConstants::SourcePointsLabel, /*bIsInput=*/true);
-		const FPCGDataCollectionDesc* TargetPinDesc = InBinding->GetCachedKernelPinDataDesc(ProducerKernel, PCGCopyPointsConstants::TargetPointsLabel, /*bIsInput=*/true);
+		const TSharedPtr<const FPCGDataCollectionDesc> SourcePinDesc = InBinding->GetCachedKernelPinDataDesc(GetProducerKernel(), PCGCopyPointsConstants::SourcePointsLabel, /*bIsInput=*/true);
+		const TSharedPtr<const FPCGDataCollectionDesc> TargetPinDesc = InBinding->GetCachedKernelPinDataDesc(GetProducerKernel(), PCGCopyPointsConstants::TargetPointsLabel, /*bIsInput=*/true);
 
 		if (!ensure(SourcePinDesc) || !ensure(TargetPinDesc))
 		{
 			return true;
 		}
 
-		const int32 NumOutputs = Settings->bCopyEachSourceOnEveryTarget ? SourcePinDesc->DataDescs.Num() * TargetPinDesc->DataDescs.Num() : FMath::Max(SourcePinDesc->DataDescs.Num(), TargetPinDesc->DataDescs.Num());
+		const TConstArrayView<FPCGDataDesc> SourceDataDescs = SourcePinDesc->GetDataDescriptions();
+		const TConstArrayView<FPCGDataDesc> TargetDataDescs = TargetPinDesc->GetDataDescriptions();
+
+		const bool bCopyEachSourceOnEveryTarget = KernelParams->GetValueBool(GET_MEMBER_NAME_CHECKED(UPCGCopyPointsSettings, bCopyEachSourceOnEveryTarget));
+
+		const int32 NumOutputs = bCopyEachSourceOnEveryTarget ? SourceDataDescs.Num() * TargetDataDescs.Num() : FMath::Max(SourceDataDescs.Num(), TargetDataDescs.Num());
 		SourceAndTargetDataIndices.Reserve(NumOutputs);
 
-		const UPCGParamData* AnalysisResultsData = Cast<UPCGParamData>(InBinding->InputDataCollection.TaggedData[AnalysisDataIndex].Data);
+		const UPCGParamData* AnalysisResultsData = Cast<UPCGParamData>(InBinding->GetInputDataCollection().TaggedData[AnalysisDataIndex].Data);
 		const UPCGMetadata* AnalysisMetadata = AnalysisResultsData ? AnalysisResultsData->ConstMetadata() : nullptr;
 		const FPCGMetadataAttributeBase* AnalysisAttributeBase = AnalysisMetadata ? AnalysisMetadata->GetConstAttribute(PCGCopyPointsConstants::SelectedFlagAttributeName) : nullptr;
 		const int32 NumElements = AnalysisAttributeBase ? AnalysisMetadata->GetItemCountForChild() : INDEX_NONE;
@@ -209,13 +198,13 @@ bool UPCGCopyPointsDataProvider::PrepareForExecute_GameThread(UPCGDataBinding* I
 
 		if (SelectedFlagsAttribute)
 		{
-			if (Settings->bCopyEachSourceOnEveryTarget)
+			if (bCopyEachSourceOnEveryTarget)
 			{
-				for (int32 S = 0; S < SourcePinDesc->DataDescs.Num(); ++S)
+				for (int32 S = 0; S < SourceDataDescs.Num(); ++S)
 				{
-					for (int32 T = 0; T < TargetPinDesc->DataDescs.Num(); ++T)
+					for (int32 T = 0; T < TargetDataDescs.Num(); ++T)
 					{
-						if (SelectedFlagsAttribute->GetValue(S * TargetPinDesc->DataDescs.Num() + T))
+						if (SelectedFlagsAttribute->GetValue(S * TargetDataDescs.Num() + T))
 						{
 							SourceAndTargetDataIndices.Emplace(S, T);
 						}
@@ -226,8 +215,8 @@ bool UPCGCopyPointsDataProvider::PrepareForExecute_GameThread(UPCGDataBinding* I
 			{
 				for (int32 OutputIndex = 0; OutputIndex < NumOutputs; ++OutputIndex)
 				{
-					const int32 S = FMath::Clamp(OutputIndex, 0, SourcePinDesc->DataDescs.Num() - 1);
-					const int32 T = FMath::Clamp(OutputIndex, 0, TargetPinDesc->DataDescs.Num() - 1);
+					const int32 S = FMath::Clamp(OutputIndex, 0, SourceDataDescs.Num() - 1);
+					const int32 T = FMath::Clamp(OutputIndex, 0, TargetDataDescs.Num() - 1);
 
 					if (SelectedFlagsAttribute->GetValue(OutputIndex))
 					{
@@ -243,18 +232,29 @@ bool UPCGCopyPointsDataProvider::PrepareForExecute_GameThread(UPCGDataBinding* I
 
 FComputeDataProviderRenderProxy* UPCGCopyPointsDataProvider::GetRenderProxy()
 {
-	const UPCGCopyPointsSettings* Settings = CastChecked<UPCGCopyPointsSettings>(ProducerKernel->GetSettings());
-
 	FPCGCopyPointsDataProviderProxy::FCopyPointsData_RenderThread ProxyData;
-	ProxyData.RotationInheritance = static_cast<uint32>(Settings->RotationInheritance);
-	ProxyData.ApplyTargetRotationToPositions = static_cast<uint32>((Settings->RotationInheritance != EPCGCopyPointsInheritanceMode::Source || Settings->bApplyTargetRotationToPositions) ? 1 : 0);
-	ProxyData.ScaleInheritance = static_cast<uint32>(Settings->ScaleInheritance);
-	ProxyData.ApplyTargetScaleToPositions = static_cast<uint32>((Settings->ScaleInheritance != EPCGCopyPointsInheritanceMode::Source || Settings->bApplyTargetScaleToPositions) ? 1 : 0);
-	ProxyData.ColorInheritance = static_cast<uint32>(Settings->ColorInheritance);
-	ProxyData.SeedInheritance = static_cast<uint32>(Settings->SeedInheritance);
-	ProxyData.AttributeInheritance = static_cast<uint32>(Settings->AttributeInheritance);
-	ProxyData.bCopyEachSourceOnEveryTarget = static_cast<uint32>(Settings->bCopyEachSourceOnEveryTarget);
-	ProxyData.SourceAndTargetDataIndices = SourceAndTargetDataIndices;
+
+	if (ensure(KernelParams))
+	{
+		const EPCGCopyPointsInheritanceMode RotationInheritance = KernelParams->GetValueEnum<EPCGCopyPointsInheritanceMode>(GET_MEMBER_NAME_CHECKED(UPCGCopyPointsSettings, RotationInheritance));
+		const bool bApplyTargetRotationToPositions = KernelParams->GetValueBool(GET_MEMBER_NAME_CHECKED(UPCGCopyPointsSettings, bApplyTargetRotationToPositions));
+		const EPCGCopyPointsInheritanceMode ScaleInheritance = KernelParams->GetValueEnum<EPCGCopyPointsInheritanceMode>(GET_MEMBER_NAME_CHECKED(UPCGCopyPointsSettings, ScaleInheritance));
+		const bool bApplyTargetScaleToPositions = KernelParams->GetValueBool(GET_MEMBER_NAME_CHECKED(UPCGCopyPointsSettings, bApplyTargetScaleToPositions));
+		const EPCGCopyPointsInheritanceMode ColorInheritance = KernelParams->GetValueEnum<EPCGCopyPointsInheritanceMode>(GET_MEMBER_NAME_CHECKED(UPCGCopyPointsSettings, ColorInheritance));
+		const EPCGCopyPointsInheritanceMode SeedInheritance = KernelParams->GetValueEnum<EPCGCopyPointsInheritanceMode>(GET_MEMBER_NAME_CHECKED(UPCGCopyPointsSettings, SeedInheritance));
+		const EPCGCopyPointsMetadataInheritanceMode AttributeInheritance = KernelParams->GetValueEnum<EPCGCopyPointsMetadataInheritanceMode>(GET_MEMBER_NAME_CHECKED(UPCGCopyPointsSettings, AttributeInheritance));
+		const bool bCopyEachSourceOnEveryTarget = KernelParams->GetValueBool(GET_MEMBER_NAME_CHECKED(UPCGCopyPointsSettings, bCopyEachSourceOnEveryTarget));
+
+		ProxyData.RotationInheritance = static_cast<uint32>(RotationInheritance);
+		ProxyData.ApplyTargetRotationToPositions = bApplyTargetRotationToPositions ? 1u : 0u;
+		ProxyData.ScaleInheritance = static_cast<uint32>(ScaleInheritance);
+		ProxyData.ApplyTargetScaleToPositions = bApplyTargetScaleToPositions ? 1u : 0u;
+		ProxyData.ColorInheritance = static_cast<uint32>(ColorInheritance);
+		ProxyData.SeedInheritance = static_cast<uint32>(SeedInheritance);
+		ProxyData.AttributeInheritance = static_cast<uint32>(AttributeInheritance);
+		ProxyData.bCopyEachSourceOnEveryTarget = static_cast<uint32>(bCopyEachSourceOnEveryTarget);
+		ProxyData.SourceAndTargetDataIndices = SourceAndTargetDataIndices;
+	}
 
 	return new FPCGCopyPointsDataProviderProxy(MoveTemp(ProxyData));
 }
@@ -263,6 +263,7 @@ void UPCGCopyPointsDataProvider::Reset()
 {
 	Super::Reset();
 
+	KernelParams = nullptr;
 	SourceAndTargetDataIndices.Empty();
 }
 
@@ -299,6 +300,7 @@ void FPCGCopyPointsDataProviderProxy::GatherPermutations(FPermutationData& InOut
 void FPCGCopyPointsDataProviderProxy::AllocateResources(FRDGBuilder& GraphBuilder, FAllocationData const& InAllocationData)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(FPCGCopyPointsDataProviderProxy::AllocateResources);
+	LLM_SCOPE_BYTAG(PCG);
 
 	if (!Data.SourceAndTargetDataIndices.IsEmpty())
 	{
@@ -323,13 +325,13 @@ void FPCGCopyPointsDataProviderProxy::GatherDispatchData(FDispatchData const& In
 	{
 		FParameters& Parameters = ParameterArray[InvocationIndex];
 		Parameters.RotationInheritance = Data.RotationInheritance;
-		Parameters.ApplyTargetRotationToPositions = Data.ApplyTargetRotationToPositions;
+		Parameters.bApplyTargetRotationToPositions = Data.ApplyTargetRotationToPositions;
 		Parameters.ScaleInheritance = Data.ScaleInheritance;
-		Parameters.ApplyTargetScaleToPositions = Data.ApplyTargetScaleToPositions;
+		Parameters.bApplyTargetScaleToPositions = Data.ApplyTargetScaleToPositions;
 		Parameters.ColorInheritance = Data.ColorInheritance;
 		Parameters.SeedInheritance = Data.SeedInheritance;
 		Parameters.AttributeInheritance = Data.AttributeInheritance;
-		Parameters.CopyEachSourceOnEveryTarget = Data.bCopyEachSourceOnEveryTarget;
+		Parameters.bCopyEachSourceOnEveryTarget = Data.bCopyEachSourceOnEveryTarget;
 		Parameters.SourceAndTargetDataIndices = SourceAndTargetDataIndicesBufferSRV;
 	}
 }

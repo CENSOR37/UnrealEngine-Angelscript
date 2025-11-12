@@ -114,6 +114,9 @@ void FMainFrameCommands::RegisterCommands()
 	UI_COMMAND( SubmitContent, "Submit Content", "Opens a dialog with check in options for content and levels.", EUserInterfaceActionType::Button, FInputChord() );
 	ActionList->MapAction( SubmitContent, FExecuteAction::CreateLambda([]() { FSourceControlWindows::ChoosePackagesToCheckIn(); }), FCanExecuteAction::CreateStatic( &FMainFrameActionCallbacks::CanSubmitContent ) );
 
+	UI_COMMAND( SyncContent, "Sync Content", "Saves all unsaved levels and assets to disk and then downloads the latest versions from revision control.", EUserInterfaceActionType::Button, FInputChord() );
+	ActionList->MapAction( SyncContent, FExecuteAction::CreateLambda([]() {  FSourceControlWindows::SyncLatest(); }), FCanExecuteAction::CreateStatic(&FMainFrameActionCallbacks::CanSyncContent) );
+
 	UI_COMMAND( CheckOutModifiedFiles, "Check Out Modified Files", "Opens a dialog to check out any assets which have been modified.", EUserInterfaceActionType::Button, FInputChord());
 	ActionList->MapAction( CheckOutModifiedFiles, FExecuteAction::CreateStatic( &FMainFrameActionCallbacks::CheckOutModifiedFiles ), FCanExecuteAction::CreateStatic( &FMainFrameActionCallbacks::CanCheckOutModifiedFiles ) );
 
@@ -140,6 +143,9 @@ void FMainFrameCommands::RegisterCommands()
 
 	UI_COMMAND( ZipUpProject, "Zip Project", "Zips the project into a zip file.", EUserInterfaceActionType::Button, FInputChord() );
 	ActionList->MapAction(ZipUpProject, FExecuteAction::CreateStatic( &FMainFrameActionCallbacks::ZipUpProject ), DefaultExecuteAction);
+
+	UI_COMMAND(OpenCurrentProjectDirectory, "Open Current Project Directory", "Opens the current project's directory in explorer.", EUserInterfaceActionType::Button, FInputChord());
+	ActionList->MapAction(OpenCurrentProjectDirectory, FExecuteAction::CreateStatic(&FMainFrameActionCallbacks::OpenCurrentProjectDirectory), DefaultExecuteAction);
 
 	//UI_COMMAND( LocalizeProject, "Localize Project...", "Opens the dashboard for managing project localization data.", EUserInterfaceActionType::Button, FInputChord() );
 	//ActionList->MapAction( LocalizeProject, FExecuteAction::CreateStatic( &FMainFrameActionCallbacks::LocalizeProject ), DefaultExecuteAction );
@@ -380,6 +386,11 @@ bool FMainFrameActionCallbacks::CanSubmitContent()
 	return GLevelEditorModeTools().CanAutoSave() && FSourceControlWindows::CanChoosePackagesToCheckIn();
 }
 
+bool FMainFrameActionCallbacks::CanSyncContent()
+{
+	return GLevelEditorModeTools().CanAutoSave() && FSourceControlWindows::CanSyncLatest();
+}
+
 TArray<FRecentProjectFile> FMainFrameActionCallbacks::RecentProjects;
 
 void FMainFrameActionCallbacks::CacheProjectNames()
@@ -395,26 +406,7 @@ void FMainFrameActionCallbacks::NewProject( bool bAllowProjectOpening, bool bAll
 		return;
 	}
 
-	FText Title;
-	if (bAllowProjectOpening && bAllowProjectCreate)
-	{
-		Title = LOCTEXT( "SelectProjectWindowHeader", "Select Project");
-	}
-	else if (bAllowProjectOpening)
-	{
-		Title = LOCTEXT( "OpenProjectWindowHeader", "Open Project");
-	}
-	else
-	{
-		Title = LOCTEXT( "NewProjectWindowHeader", "New Project");
-	}
-
-	TSharedRef<SWindow> NewProjectWindow =
-		SNew(SWindow)
-		.Title(Title)
-		.ClientSize( FMainFrameModule::GetProjectBrowserWindowSize() )
-		.SizingRule( ESizingRule::UserSized )
-		.SupportsMinimize(false) .SupportsMaximize(false);
+	TSharedRef<SWindow> NewProjectWindow = CreateProjectBrowserWindow(bAllowProjectOpening, bAllowProjectCreate);
 
 	NewProjectWindow->SetContent( FGameProjectGenerationModule::Get().CreateGameProjectDialog(bAllowProjectOpening, bAllowProjectCreate) );
 
@@ -538,6 +530,12 @@ void FMainFrameActionCallbacks::ZipUpProject()
 				LOCTEXT("ZipTaskShortName", "Zip Project Task"), FAppStyle::GetBrush(TEXT("MainFrame.CookContent")), nullptr, IUATHelperModule::UatTaskResultCallack(), FPaths::GetPath(FinalFileName));
 		}
 	}
+}
+
+void FMainFrameActionCallbacks::OpenCurrentProjectDirectory()
+{
+	FString ProjectDirectory = FPaths::ConvertRelativePathToFull(FPaths::ProjectDir());
+	FPlatformProcess::ExploreFolder(*ProjectDirectory);
 }
 
 void FMainFrameActionCallbacks::SwitchProjectByIndex(int32 ProjectIndex)
@@ -808,6 +806,30 @@ void FMainFrameActionCallbacks::CreditsUnrealEd_Execute()
 void FMainFrameActionCallbacks::OpenWidgetReflector_Execute()
 {
 	FGlobalTabmanager::Get()->TryInvokeTab(FTabId("WidgetReflector"));
+}
+
+TSharedRef<SWindow> FMainFrameActionCallbacks::CreateProjectBrowserWindow(bool bAllowProjectOpening, bool bAllowProjectCreate)
+{
+	FText Title;
+	if (bAllowProjectOpening && bAllowProjectCreate)
+	{
+		Title = LOCTEXT("SelectProjectWindowHeader", "Select Project");
+	}
+	else if (bAllowProjectOpening)
+	{
+		Title = LOCTEXT("OpenProjectWindowHeader", "Open Project");
+	}
+	else
+	{
+		Title = LOCTEXT("NewProjectWindowHeader", "New Project");
+	}
+
+	return SNew(SWindow)
+		.Title(Title)
+		.ClientSize(FMainFrameModule::GetProjectBrowserWindowSize())
+		.SizingRule(ESizingRule::UserSized)
+		.SupportsMinimize(false)
+		.SupportsMaximize(false);
 }
 
 

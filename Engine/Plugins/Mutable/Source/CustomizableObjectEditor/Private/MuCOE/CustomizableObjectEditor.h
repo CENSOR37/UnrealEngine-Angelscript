@@ -7,10 +7,13 @@
 #include "GraphEditor.h"
 #include "Misc/NotifyHook.h"
 #include "MuCO/CustomizableObjectPrivate.h"
+#include "MuT/Node.h"
 #include "Widgets/Input/SNumericDropDown.h"
 
 #include "CustomizableObjectEditor.generated.h"
 
+struct FMutableSourceTextureData;
+struct FMutableSourceMeshData;
 enum class ECustomizableObjectProjectorType : uint8;
 namespace ESelectInfo { enum Type : int; }
 
@@ -129,7 +132,7 @@ public:
 	virtual void ShowGizmoProjectorParameter(const FString& ParamName, int32 RangeIndex = -1) override;
 	virtual void HideGizmoProjectorParameter() override;
 	virtual void ShowGizmoClipMorph(UCustomizableObjectNodeModifierClipMorph& Node) override;
-	virtual void HideGizmoClipMorph() override;
+	virtual void HideGizmoClipMorph(bool bClearGraphSelectionSet = true) override;
 	virtual void ShowGizmoClipMesh(UCustomizableObjectNode& Node, FTransform* Transform, const UEdGraphPin& MeshPin) override;
 	virtual void HideGizmoClipMesh() override;
 	virtual void ShowGizmoLight(ULightComponent& SelectedLight) override;
@@ -166,8 +169,17 @@ public:
 	/** Callback to notify the editor when the PreviewInstance has been updated */
 	void OnUpdatePreviewInstance(UCustomizableObjectInstance* Instance);
 
-	/** Debug the object as a raw mutable data in the internal tools. */
-	void DebugObject() const;
+	UE::Mutable::Private::Ptr<UE::Mutable::Private::Node> DebuggerCompile(TSharedPtr<UE::Mutable::Private::FModel>& Model,
+		TArray<TSoftObjectPtr<const UTexture>>& RuntimeTextures,
+		TArray<FMutableSourceTextureData>& CompilerTextures,
+		TArray<TSoftObjectPtr<const UStreamableRenderAsset>>& RuntimeMeshes,
+		TArray<FMutableSourceMeshData>& CompilerMeshes) const;
+	
+	void GraphViewer() const;
+	void CodeViewer() const;
+
+	/** Regenerate CookDataDistributionId to generate a new entry of cooked data distribution in the DDC next time the object is cooked. */
+	void UpdateCookDataDistributionId();
 
 	/** Clear game asset references saved in the Customizable Object. */
 	void ClearGatheredReferences();
@@ -246,6 +258,8 @@ private:
 
 	void OnPostCompile();
 
+	void OnChangeDebugPlatform(TSharedPtr<FString> NewSelection, ESelectInfo::Type SelectInfo);
+	
 public:
 	void OnCustomizableObjectStatusChanged(FCustomizableObjectStatus::EState PreviousState, FCustomizableObjectStatus::EState CurrentState);
 
@@ -319,6 +333,11 @@ private:
 	bool bRecursionGuard = false;
 	
 	EGizmoType GizmoType = EGizmoType::Hidden;
+
+	TArray<TSharedPtr<FString>> TargetPlatformNames;
+	TSharedPtr<FString> DebugTargetPlatformName;
+	
+	bool bDebugForceLargeLODBias = false;
 
 protected:
 	/** @return the documentation location for this editor */

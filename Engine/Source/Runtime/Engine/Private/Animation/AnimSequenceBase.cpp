@@ -34,6 +34,8 @@
 #include "UObject/UE5MainStreamObjectVersion.h"
 #include "UObject/UObjectThreadContext.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(AnimSequenceBase)
+
 DEFINE_LOG_CATEGORY(LogAnimMarkerSync);
 CSV_DECLARE_CATEGORY_MODULE_EXTERN(ENGINE_API, Animation);
 
@@ -111,10 +113,7 @@ void UAnimSequenceBase::PostLoad()
 		{
 			if (USkeleton* MySkeleton = GetSkeleton())
 			{
-				if (FLinkerLoad* SkeletonLinker = MySkeleton->GetLinker())
-				{
-					SkeletonLinker->Preload(MySkeleton);
-				}
+				MySkeleton->ConditionalPreload();
 				MySkeleton->ConditionalPostLoad();
 			}
 		};
@@ -162,10 +161,7 @@ void UAnimSequenceBase::PostLoad()
 				// In case a data model has already been created populate the new one with its data
 				if (DataModel != nullptr)
 				{
-					if (FLinkerLoad* DataModelLinker = DataModel->GetLinker())
-					{
-						DataModelLinker->Preload(DataModel);
-					}					
+					DataModel->ConditionalPreload();
 					DataModel->PostLoad();
 					DataModel->ConditionalPostLoadSubobjects();
 					PopulateWithExistingModel(DataModel.Get());
@@ -299,8 +295,11 @@ void UAnimSequenceBase::PostDuplicate(EDuplicateMode::Type DuplicateMode)
 	Super::PostDuplicate(DuplicateMode);
 
 #if WITH_EDITOR
-	checkf(DataModelInterface.GetObject()->GetOuter() == this, TEXT("Animation Data Model interface has incorrect outer, expected %s - found %s"), *this->GetName(), *DataModelInterface.GetObject()->GetOuter()->GetName());
-	BindToModelModificationEvent();
+	if (!GetPackage()->HasAnyPackageFlags(PKG_Cooked))
+	{
+		checkf(DataModelInterface.GetObject()->GetOuter() == this, TEXT("Animation Data Model interface has incorrect outer, expected %s - found %s"), *this->GetName(), *DataModelInterface.GetObject()->GetOuter()->GetName());
+		BindToModelModificationEvent();
+	}
 #endif // WITH_EDITOR
 }
 
@@ -770,6 +769,11 @@ FFrameRate UAnimSequenceBase::GetSamplingFrameRate() const
 	return DefaultFrameRate;
 }
 
+float UAnimSequenceBase::GetTimeAtFrame(const int32 Frame) const
+{
+	return FMath::Clamp((float)GetSamplingFrameRate().AsSeconds(Frame), 0.f, GetPlayLength());
+}
+
 #if WITH_EDITOR
 void UAnimSequenceBase::InitializeNotifyTrack()
 {
@@ -782,11 +786,6 @@ void UAnimSequenceBase::InitializeNotifyTrack()
 int32 UAnimSequenceBase::GetFrameAtTime(const float Time) const
 {
 	return FMath::Clamp(GetSamplingFrameRate().AsFrameTime(Time).RoundToFrame().Value, 0, GetNumberOfSampledKeys() - 1);
-}
-
-float UAnimSequenceBase::GetTimeAtFrame(const int32 Frame) const
-{
-	return FMath::Clamp((float)GetSamplingFrameRate().AsSeconds(Frame), 0.f, GetPlayLength());
 }
 
 void UAnimSequenceBase::RegisterOnNotifyChanged(const FOnNotifyChanged& Delegate)
@@ -862,6 +861,22 @@ void UAnimSequenceBase::GetAssetRegistryTags(FAssetRegistryTagsContext Context) 
 		}
 	}
 	Context.AddTag(FAssetRegistryTag(USkeleton::CurveNameTag, CurveNameList, FAssetRegistryTag::TT_Hidden));
+
+	if (DataModelInterface.GetObject())
+	{
+		FAnimationAttributeIdentifierArray AttributeIdentifierArray;
+		AttributeIdentifierArray.AttributeIdentifiers.Reserve(DataModelInterface->GetNumberOfAttributes());
+		
+		for (const FAnimatedBoneAttribute& BoneAttribute : DataModelInterface->GetAttributes())
+		{
+			AttributeIdentifierArray.AttributeIdentifiers.Add(BoneAttribute.Identifier);
+		}
+
+		FString AttributeList;
+		FAnimationAttributeIdentifierArray::StaticStruct()->ExportText(AttributeList, &AttributeIdentifierArray.AttributeIdentifiers, nullptr, nullptr, PPF_None, nullptr);
+		
+		Context.AddTag(FAssetRegistryTag(USkeleton::AttributeTag, AttributeList, FAssetRegistryTag::TT_Hidden));
+	}
 }
 
 uint8* UAnimSequenceBase::FindNotifyPropertyData(int32 NotifyIndex, FArrayProperty*& ArrayProperty)

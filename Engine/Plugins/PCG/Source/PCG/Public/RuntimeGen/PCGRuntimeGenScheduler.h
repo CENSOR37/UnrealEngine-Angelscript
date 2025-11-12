@@ -5,6 +5,8 @@
 #include "PCGCommon.h"
 #include "PCGComponent.h"
 #include "Grid/PCGGridDescriptor.h"
+#include "RuntimeGen/PCGRuntimeGenChangeDetection.h"
+
 #include "UObject/WeakObjectPtr.h"
 
 #include "PCGRuntimeGenScheduler.generated.h"
@@ -21,6 +23,12 @@ class UPCGSubsystem;
 class UWorld;
 enum class ELevelStreamingState : uint8;
 enum class ELevelStreamingTargetState : uint8;
+namespace PCGRuntimeGenSchedulerHelpers { struct FStatsOverlay; }
+
+namespace PCGRuntimeGenSchedulerHelpers
+{
+	extern PCG_API TAutoConsoleVariable<float> CVarRuntimeGenerationRadiusMultiplier;
+}
 
 /** Used to inform what virtual textures to prime and on what grids they need to be present. */
 USTRUCT(BlueprintType)
@@ -74,6 +82,10 @@ public:
 	/** Destroy all runtime gen partition actors (both generated and pooled). Executed in next tick. */
 	void FlushAllGeneratedActors() { bActorFlushRequested = true; }
 
+#if WITH_EDITOR
+	void OnObjectsReplaced(const TMap<UObject*, UObject*>& InOldToNewInstances);
+#endif
+
 protected:
 	// Grid size, grid coords, original component, local componnent
 	struct FGridGenerationKey
@@ -108,7 +120,7 @@ protected:
 		UPCGComponent* GetOriginalComponent() const { return OriginalComponent.ResolveObjectPtr(); }
 
 		UPCGComponent* GetCachedLocalComponent() const { return CachedLocalComponent.Get(); }
-		void SetCachedLocalComponent(UPCGComponent* InComponent) { CachedLocalComponent = InComponent; }
+		void SetCachedLocalComponent(UPCGComponent* InComponent) const { CachedLocalComponent = InComponent; }
 
 		FPCGGridDescriptor GetGridDescriptor() const;
 
@@ -118,7 +130,7 @@ protected:
 		TObjectKey<UPCGComponent> OriginalComponent;
 
 		// Optional/opportunistic cached local component if one has been created.
-		TWeakObjectPtr<UPCGComponent> CachedLocalComponent;
+		mutable TWeakObjectPtr<UPCGComponent> CachedLocalComponent;
 
 		friend uint32 GetTypeHash(const FGridGenerationKey& In)
 		{
@@ -148,7 +160,7 @@ protected:
 	void TickCleanup(const TSet<IPCGGenSourceBase*>& GenSources, const APCGWorldActor* InPCGWorldActor, double InEndTime);
 
 	/** Schedule generation on components in priority order. */
-	void TickScheduleGeneration(TMap<FGridGenerationKey, double>& ComponentsToGenerate);
+	void TickScheduleGeneration(TMap<FGridGenerationKey, double>& InOutComponentsToGenerate);
 
 	/** Request any required virtual textures to be primed within the necessary generation radius. */
 	void TickRequestVirtualTexturePriming(const TSet<IPCGGenSourceBase*>& InGenSources);
@@ -203,9 +215,11 @@ private:
 	*/
 	TSet<FGridGenerationKey> GeneratedComponentsToRemove;
 
+	/** Mapping of component + coordinates to priorities - needed to compute max priority over all gen sources. */
+	TMap<FGridGenerationKey, double> ComponentsToGenerate;
+
 	// Local to member functions but hoisted for efficiency.
 	TSet<IPCGGenSourceBase*> GenSources;
-	TMap<FGridGenerationKey, double> ComponentsToGenerate;
 
 	/** Pool of RuntimeGen PartitionActors used for hierarchical generation. */
 	TArray<TObjectPtr<APCGPartitionActor>> PartitionActorPool;
@@ -220,6 +234,10 @@ private:
 
 	bool bPoolingWasEnabledLastFrame = true;
 	uint32 BasePoolSizeLastFrame = 0;
+
+#if WITH_EDITOR
+	bool bTreatEditorViewportAsGenSourcePreviousFrame = false;
+#endif
 
 	/** Requests to flush all actors are deferred so they can be handled at a known time during tick. */
 	bool bActorFlushRequested = false;
@@ -239,4 +257,9 @@ private:
 	// Local to TickQueueComponentsForGeneration, cached here for efficiency.
 	using FStreamingCompleteQueryKey = TPair<FVector, float>;
 	TMap<FStreamingCompleteQueryKey, bool> CachedStreamingQueryResults;
+
+	/** Used to detect when world state (generation sources, cvars etc) have changed enough to warrant rescanning generation cells. */
+	PCGRuntimeGenChangeDetection::FDetector ChangeDetector;
+
+	friend struct PCGRuntimeGenSchedulerHelpers::FStatsOverlay;
 };

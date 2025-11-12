@@ -17,6 +17,7 @@
 #include "Misc/AssertionMacros.h"
 #include "SCurveEditorView.h"
 #include "ScopedTransaction.h"
+#include "Modification/Utils/ScopedCurveChange.h"
 #include "Templates/Tuple.h"
 #include "Templates/UniquePtr.h"
 #include "Templates/UnrealTemplate.h"
@@ -32,8 +33,12 @@ void FCurveEditorDragOperation_MoveKeys::OnInitialize(FCurveEditor* InCurveEdito
 
 void FCurveEditorDragOperation_MoveKeys::OnBeginDrag(FVector2D InitialPosition, FVector2D CurrentPosition, const FPointerEvent& MouseEvent)
 {
-	int32 NumKeys = CurveEditor->GetSelection().Count();
-	Transaction = MakeUnique<FScopedTransaction>(FText::Format(NSLOCTEXT("CurveEditor", "MoveKeysFormat", "Move {0}|plural(one=Key, other=Keys)"), NumKeys));
+	using namespace UE::CurveEditor;
+	
+	ScopedKeyChange.Emplace(
+		FCurvesSnapshotBuilder(CurveEditor->AsShared(), ECurveChangeFlags::MoveKeysAndRemoveStackedKeys)
+		.TrackSelectedCurves()
+		);
 
 	KeysByCurve.Reset();
 	CurveEditor->SuppressBoundTransformUpdates(true);
@@ -46,8 +51,6 @@ void FCurveEditorDragOperation_MoveKeys::OnBeginDrag(FVector2D InitialPosition, 
 
 		if (ensureAlways(Curve))
 		{
-			Curve->Modify();
-
 			TArrayView<const FKeyHandle> Handles = Pair.Value.AsArray();
 
 			FKeyData& KeyData = KeysByCurve.Emplace_GetRef(CurveID);
@@ -102,6 +105,9 @@ void FCurveEditorDragOperation_MoveKeys::OnCancelDrag()
 	}
 
 	CurveEditor->SuppressBoundTransformUpdates(false);
+	
+	ScopedKeyChange->Cancel();
+	ScopedKeyChange.Reset();
 }
 
 void FCurveEditorDragOperation_MoveKeys::OnEndDrag(FVector2D InitialPosition, FVector2D CurrentPosition, const FPointerEvent& MouseEvent)
@@ -117,6 +123,8 @@ void FCurveEditorDragOperation_MoveKeys::OnEndDrag(FVector2D InitialPosition, FV
 	}
 
 	CurveEditor->SuppressBoundTransformUpdates(false);
+	
+	ScopedKeyChange.Reset();
 }
 
 FCurveEditorDragOperation_MoveKeys::FAccumulatedMouseMovement& FCurveEditorDragOperation_MoveKeys::GetOrAddAccumulatedMouseMovement(

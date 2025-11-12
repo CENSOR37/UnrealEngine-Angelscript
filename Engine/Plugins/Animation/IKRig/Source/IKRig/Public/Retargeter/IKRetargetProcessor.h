@@ -31,6 +31,22 @@ struct FResolvedBoneChain;
 struct FIKRetargetDebugDrawState;
 
 
+struct FRetargetPoseScaleWithPivot
+{
+	FRetargetPoseScaleWithPivot() = default;
+	FRetargetPoseScaleWithPivot(const double InFactor, const FVector& InPivot) : Factor(InFactor), Pivot(InPivot) {};
+
+	bool operator==(const FRetargetPoseScaleWithPivot& Other) const
+	{
+		return FMath::IsNearlyEqual(Factor, Other.Factor);
+	}
+
+	bool ScalePose(TArray<FTransform>& InOutGlobalPose) const;
+	
+	double Factor = 1.0;
+	FVector Pivot = FVector::ZeroVector;
+};
+
 // cached retarget pose transforms (both local and global) after it has been applied/resolved on a specific skeletal mesh
 struct FResolvedRetargetPose
 {
@@ -38,7 +54,7 @@ struct FResolvedRetargetPose
 	
 	FName Name;						// the name of the retarget pose this was initialized with
 	int32 Version;					// the version of the retarget pose this was initialized with (transient)
-	double Scale;					// the scale of the retarget pose this was initialized with (transient)
+	FRetargetPoseScaleWithPivot PoseScale;			// the scale of the retarget pose this was initialized with (transient)
 	
 	TArray<FTransform> LocalPose;	// local space retarget pose
 	TArray<FTransform> GlobalPose;	// global space retarget pose
@@ -55,7 +71,7 @@ struct FResolvedRetargetPoseSet
 		const FName InRetargetPoseName,
 		const FIKRetargetPose* InRetargetPose,
 		const FName PelvisBoneName,
-		const double ScaleFactor);
+		const FRetargetPoseScaleWithPivot& InSourceScale);
 
 	UE_API const FResolvedRetargetPose* FindRetargetPoseByName(const FName InRetargetPoseName) const;
 	
@@ -93,13 +109,15 @@ struct FRetargetSkeleton
 		const ERetargetSourceOrTarget InSourceOrTarget,
 		const UIKRetargeter* InRetargetAsset,
 		const FName PelvisBoneName,
-		const double ScaleFactor);
+		const FRetargetPoseScaleWithPivot& InPoseScale);
 	
 	UE_API void Reset();
 
 	UE_API int32 FindBoneIndexByName(const FName InName) const;
 
 	UE_API int32 GetParentIndex(const int32 BoneIndex) const;
+
+	const FTransform& GetParentTransform(const int32 BoneIndex, const TArray<FTransform>& InPose) const;
 
 	UE_API void UpdateGlobalTransformsBelowBone(
 		const int32 StartBoneIndex,
@@ -130,6 +148,15 @@ struct FRetargetSkeleton
 		const int32 BoneIndex,
 		const TArray<FTransform>& InGlobalPose) const;
 
+	UE_API TArray<FTransform> GetLocalTransformsOfMultipleBones(
+		const TArray<int32>& InBoneIndices,
+		const TArray<FTransform>& InGlobalPose) const;
+
+	UE_API void UpdateGlobalTransformsOfMultipleBones(
+		const TArray<int32>& InBoneIndices,
+		const TArray<FTransform>& InLocalTransforms,
+		TArray<FTransform>& OutGlobalPose) const;
+
 	UE_API int32 GetCachedEndOfBranchIndex(const int32 InBoneIndex) const;
 
 	UE_API void GetChildrenIndices(const int32 BoneIndex, TArray<int32>& OutChildren) const;
@@ -158,7 +185,8 @@ struct FTargetSkeleton : public FRetargetSkeleton
 		const USkeletalMesh* InSkeletalMesh,
 		const ERetargetSourceOrTarget InSourceOrTarget,
 		const UIKRetargeter* InRetargetAsset,
-		const FName RetargetRootBone);
+		const FName RetargetRootBone,
+		const FRetargetPoseScaleWithPivot& InPoseScale);
 
 	void Reset();
 
@@ -206,6 +234,12 @@ struct FResolvedBoneChain
 		const TArray<FTransform>& InitialTransforms,
 		const TArray<FTransform>& CurrentTransforms,
 		const double& Param) const;
+
+	int32 GetBoneClosestToParam(const double& Param) const;
+
+	int32 GetBoneAtParam(const double& Param) const;
+
+	int32 GetEquivalentBoneInOtherChain(const int32 InChainIndex, const FResolvedBoneChain& InOtherBoneChain) const;
 	
 	static UE_API double GetChainLength(const TArray<FTransform>& Transforms);
 
@@ -230,7 +264,7 @@ struct FResolvedBoneChain
 	
 	TArray<FTransform> RefPoseGlobalTransforms;
 	TArray<FTransform> RefPoseLocalTransforms;
-	TArray<FTransform> CurrentLocalTransforms;
+	mutable TArray<FTransform> CurrentLocalTransforms; // reusable scratch space when op needs it
 
 	TArray<float> Params;
 	TArray<int32> BoneIndices;
@@ -313,41 +347,6 @@ enum class ERetargetOpsToSearch : uint8
 	AssetOps
 };
 
-/** the system to do a straight copy of bone transform with matching names (does not do any retargeting!) */
-struct FBasePoseCopier
-{
-	void CopyPoseFromSource(
-		const FName InRootBoneToCopy,
-		const FRetargetSkeleton& InSourceSkeleton,
-		const FTargetSkeleton& InTargetSkeleton,
-		TArray<FTransform>& InOutSourcePose,
-		TArray<FTransform>& OutTargetGlobalPose,
-		TArray<FTransform>& OutTargetInputLocalPose,
-		FIKRigLogger& Log);
-
-private:
-
-	void Initialize(
-		const FName InRootBoneToCopy,
-		const FRetargetSkeleton& InSourceSkeleton,
-		const FTargetSkeleton& InTargetSkeleton,
-		FIKRigLogger& Log);
-	
-	// mapping from source bones to target bone indices
-	// NOTE: this map will only contain bones with the same name in both skeletons that are below the RootBoneToCopy (if specified)
-	TMap<int32, int32> SourceToTargetBoneIndexMap;
-
-	// children of bones that are copied that need manually updated
-	TArray<int32> ChildrenToUpdate;
-
-	// the bone to start copying from (includes all children recursive)
-	FName RootBoneToCopy = NAME_None;
-
-	// the skeletal meshes that were used to build the bone mapping
-	const USkeletalMesh* SourceSkeletalMesh = nullptr;
-	const USkeletalMesh* TargetSkeletalMesh = nullptr;
-};
-
 /** The runtime processor that converts an input pose from a source skeleton into an output pose on a target skeleton.
  * To use:
  * 1. Initialize a processor with a Source/Target skeletal mesh and a UIKRetargeter asset.
@@ -377,24 +376,18 @@ public:
 		const bool bSuppressWarnings=false);
 
 	/**
-	 * This scales the input source pose according to the source scale factor
-	 * This must be called outside of the retargeter itself because otherwise the pose may be scaled multiple times.
-	 * This is because we don't copy the source pose and we don't control when it's updated.
-	 * By explicitly scaling outside of RunRetargeter(), outside systems can scale it whenever they update it.
-	 * @param InOutSourceGlobalPose: an array of global space transforms for each bone in the source input pose */ 
-	UE_API void ScaleSourcePose(TArray<FTransform>& InOutSourceGlobalPose) const;
-
-	/**
 	* Run the retarget to generate a new pose.
 	* @param InSourceGlobalPose -  is the source mesh input pose in Component/Global space
 	* @param InProfile -  the retarget profile to use for this update
 	* @param InDeltaTime -  time since last tick in seconds (passed to ops)
+	* @param InLOD - the current LOD level for the skeletal mesh
 	* @return The retargeted Component/Global space pose for the target skeleton
 	*/
 	UE_API TArray<FTransform>& RunRetargeter(
 		TArray<FTransform>& InSourceGlobalPose,
 		const FRetargetProfile& InProfile,
-		const float InDeltaTime);
+		const float InDeltaTime,
+		const int32 InLOD = INDEX_NONE);
 
 	/** Get whether this processor is ready to call RunRetargeter() and generate new poses. */
 	UE_API bool IsInitialized() const;
@@ -436,7 +429,7 @@ public:
 	UE_API TArray<const FIKRetargetOpBase*> GetRetargetOpsByType(const UScriptStruct* OpType) const;
 
 	/** Get an op with the given name */
-	UE_API const FIKRetargetOpBase* GetRetargetOpByName(const FName InOpName) const;
+	UE_API FIKRetargetOpBase* GetRetargetOpByName(const FName InOpName);
 
 	/** Get the first op in the stack of the given type */
 	template <typename T>
@@ -487,13 +480,20 @@ public:
 	/** Get name of the pelvis bone for either the source or target skeleton. */
 	UE_API FName GetPelvisBone(ERetargetSourceOrTarget SourceOrTarget, ERetargetOpsToSearch InOpsToSearch) const;
 
-	/** Determine if we should be directly copying in the source pose into the target
-	 * @param OutCopyBasePoseRoot: will contain the name of the bone to copy from if one was specified, otherwise Name_None
-	 * @return true if a CopyBasePoseOp is present and set to enable copying*/
-	UE_API bool ShouldCopyBasePose(FName& OutCopyBasePoseRoot) const;
+	/**
+	 * This scales the input source pose according to the source scale factor
+	 * This must be called outside of the retargeter itself because otherwise the pose may be scaled multiple times.
+	 * This is because we don't copy the source pose and we don't control when it's updated.
+	 * By explicitly scaling outside of RunRetargeter(), outside systems can scale it whenever they update it.
+	 * @param InOutSourceGlobalPose: an array of global space transforms for each bone in the source input pose
+	 */
+	UE_API void ApplySourceScaleToPose(TArray<FTransform>& InOutSourceGlobalPose) const;
 
 	/** Get the scale factor for the source pose (comes from presence of SourceScaleOp)*/
 	UE_API double GetSourceScaleFactor() const;
+
+	/** Get the scale factor and pivot for the retarget pose (comes from presence of SourceScaleOp)*/
+	UE_API const FRetargetPoseScaleWithPivot& GetPoseScale(const ERetargetSourceOrTarget SourceOrTarget) const;
 
 	/** The logging system */
 	FIKRigLogger Log;
@@ -525,12 +525,8 @@ public:
 	UE_API FName GetFirstChainMappedToChain(const FName InChainName, const ERetargetSourceOrTarget InSourceOrTarget) const;
 	/** Attach a delegate to be notified whenever this processor is initialized. */
 	FOnRetargeterInitialized& OnRetargeterInitialized(){ return RetargeterInitialized; };
-	/** Run all debug drawing on all ops in the stack (or just selected op if one is provided) */
-	UE_API void DebugDrawAllOps(
-		FPrimitiveDrawInterface* InPDI,
-		const FTransform& InComponentTransform,
-		const FIKRetargetDebugDrawState& EditorState,
-		const int32 InSelectedOpIndex) const;
+	/** Run debug drawing on all ops in the stack */
+	UE_API void DebugDrawAllOps(FPrimitiveDrawInterface* InPDI, const FIKRetargetDebugDrawState& EditorState) const;
 	
 #endif
 
@@ -559,20 +555,17 @@ private:
 	/** Storage for all bone chain data used by Ops and editor tools */
 	FRetargeterBoneChains AllBoneChains;
 
-	/** The system to do a straight copy of source-to-target bone transforms based on name */
-	FBasePoseCopier BasePoseCopier;
-
 	/** The collection of operations to run to transfer animation from source to target. */
 	TArray<FInstancedStruct> OpStack;
+
+	/** cached source scaling */
+	mutable FRetargetPoseScaleWithPivot CurrentSourceScale;
 
 	/** Apply the settings stored in a retarget profile. Called inside RunRetargeter(). */
 	void ApplyProfileAtRuntime(const FRetargetProfile& Profile);
 
 	/** Internal retarget phase that does simple bone-to-bone copying from source*/
 	void GenerateBasePoses(TArray<FTransform>& InSourceGlobalPose);
-
-	/** Setup the goal container for IK Rigs to use */
-	void ResetIKRigGoalContainer();
 
 	/** Initial setup of the retarget op stack (copies op stack from asset into processor) */
 	void InitialOpStackSetup(const TArray<FInstancedStruct>& OpsFromAsset, const FRetargetProfile& InRetargetProfile);
@@ -582,9 +575,10 @@ private:
 
 	/** Run all post process operations on the retargeted result. */
 	void RunRetargetOps(
-		const double InDeltaTime,
 		const TArray<FTransform>& InSourceGlobalPose,
-		TArray<FTransform>& OutTargetGlobalPose);
+		TArray<FTransform>& OutTargetGlobalPose,
+		const double InDeltaTime,
+		const int32 InLOD);
 };
 
 //

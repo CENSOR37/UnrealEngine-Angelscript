@@ -8,9 +8,19 @@
 #include "EditorModes.h"
 #include "Toolkits/BaseToolkit.h"
 #include "EditorModeManager.h"
+#include "Constrain/ConstrainToolsManager.h"
 #include "EditMode/SControlRigEditModeTools.h"
 #include "EditMode/ControlRigEditMode.h"
+#include "Sequencer/SelectionSets/SelectionSetsOverlayManager.h"
+
 #include "Tween/ControlRigTweenModel.h"
+#include "Tween/TweenOverlayManager.h"
+
+//when true selection sets will show up as a tab, 0 will be an overlay
+
+#ifndef SELECTION_SETS_AS_TAB
+#define SELECTION_SETS_AS_TAB 1
+#endif
 
 class SAnimDetailsView;
 class SControlRigOutliner;
@@ -22,16 +32,12 @@ namespace UE::ControlRigEditor
 
 class FControlRigEditModeToolkit : public FModeToolkit
 {
+	using Super = FModeToolkit;
 public:
 	friend UE::ControlRigEditor::SControlRigTweenWidget;
 
-	FControlRigEditModeToolkit(FControlRigEditMode& InEditMode)
-		: EditMode(InEditMode)
-	{
-		
-	}
-
-	~FControlRigEditModeToolkit();
+	explicit FControlRigEditModeToolkit(FControlRigEditMode& InEditMode);
+	virtual ~FControlRigEditModeToolkit() override;
 
 	/** IToolkit interface */
 	virtual FName GetToolkitFName() const override { return FName("AnimationMode"); }
@@ -40,11 +46,7 @@ public:
 	virtual TSharedPtr<class SWidget> GetInlineContent() const override { return ModeTools; }
 	virtual bool ProcessCommandBindings(const FKeyEvent& InKeyEvent) const override
 	{
-		if (EditMode.GetCommandBindings() && EditMode.GetCommandBindings()->ProcessCommandBindings(InKeyEvent))
-		{
-			return true;
-		}
-		return false;
+		return EditMode.GetCommandBindings() && EditMode.GetCommandBindings()->ProcessCommandBindings(InKeyEvent);
 	}
 	virtual void Init(const TSharedPtr<IToolkitHost>& InitToolkitHost) override;
 
@@ -56,10 +58,21 @@ public:
 	/** Modes Panel Header Information **/
 	virtual FText GetActiveToolDisplayName() const override;
 	virtual FText GetActiveToolMessage() const override;
-	virtual void OnToolPaletteChanged(FName PaletteName) override;
 
+	/** If the named UI is shown, hide it. If it's hidden, show it. */
+	void TryToggleToolkitUI(const FName InName);
+	/** Tries to spawn the named UI. If already spawned, and it's a tab, highlight it (little flash). */
 	void TryInvokeToolkitUI(const FName InName);
+	/** Tries to hide the named UI. */
+	void TryCloseToolkitUI(const FName InName) const;
+	/** @return Whether the named UI is open */
 	bool IsToolkitUIActive(const FName InName) const;
+
+	/** Called when the global array of control rigs changed the user is working on has changed. */
+	void OnControlsChanged(TConstArrayView<TWeakObjectPtr<UControlRig>> InControlRigs) const;
+
+	/** @return The constraining UI tools, which is a window containing tabs for spaces, constraining, and snapping. */
+	UE::ControlRigEditor::FConstrainToolsManager* GetConstrainToolsManager() const { return ConstrainToolsManager.Get(); }
 
 public:
 	
@@ -67,46 +80,52 @@ public:
 	static const FName MotionTrailTabName;
 	static const FName AnimLayerTabName;
 	static const FName TweenOverlayName;
+	static const FName ConstrainingTabName;
+#if SELECTION_SETS_AS_TAB
+	static const FName SelectionSetsTabName;
+#else
+	static const FName SelectionSetsOverlayName;
+#endif
 	static const FName SnapperTabName;
 	static const FName DetailsTabName;
 	static const FName OutlinerTabName;
-	static const FName SpacePickerTabName;
 
 	static TSharedPtr<UE::ControlRigEditor::SAnimDetailsView> Details;
 	static TSharedPtr<SControlRigOutliner> Outliner;
 
 protected:
 
-	void CreateAndShowTweenOverlay();
-	void TryShowTweenOverlay();
-	void RemoveAndDestroyTweenOverlay();
-	void TryRemoveTweenOverlay();
-
-	void UpdateTweenWidgetLocation(const FVector2D InLocation);
-
-	FMargin GetTweenWidgetPadding() const;
-
 	/* FModeToolkit Interface */
 	virtual void RequestModeUITabs() override;
 	virtual void InvokeUI() override;
 	virtual void ShutdownUI() override;
 
-	//this also saves the layout
+	/** Removes all UI, unregisters tab spawners, and saves the state so it can be restored next time. */
 	void UnregisterAndRemoveFloatingTabs();
+	/** Saves the layout state into config so it can be restored next time the user restarts the editor. */
+	void SaveLayoutState() const;
 
-	static bool bMotionTrailsOn;
-	static bool bAnimLayerTabOpen;
-	static bool bPoseTabOpen;
-	static bool bSnapperTabOpen;
-	static bool bTweenOpen;
 private:
 	
 	/** The edit mode we are bound to */
 	FControlRigEditMode& EditMode;
-	TSharedPtr<SWidget> TweenWidgetParent;
-	TSharedPtr<UE::ControlRigEditor::SControlRigTweenWidget> TweenWidget;
 
-	FVector2D InViewportTweenWidgetLocation;
+	/** View model for the controls rigs that the user is working on. Used by UI. */
+	const TSharedRef<UE::ControlRigEditor::FRigSelectionViewModel> SelectionViewModel;
+	
+	/** Manages the tween viewport UI overlay. */
+	TUniquePtr<UE::ControlRigEditor::FTweenOverlayManager> TweenOverlayManager;
+	/** Manages the constraining UI tools, which is a window containing tabs for spaces, constraining, and snapping. */
+	TUniquePtr<UE::ControlRigEditor::FConstrainToolsManager> ConstrainToolsManager;
+#if SELECTION_SETS_AS_TAB == 0
+	TUniquePtr<UE::AIE::FSelectionSetsOverlayManager> SelectionSetsOverlayManager;
+#endif
+
 	/** The tools widget */
 	TSharedPtr<SControlRigEditModeTools> ModeTools;
+
+	/** Adds the toolbar items to the toolbar builder. */
+	void BuildToolBar(FToolBarBuilder& ToolBarBuilder);
+
+	void BindCommands();
 };

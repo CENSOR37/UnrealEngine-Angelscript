@@ -12,6 +12,11 @@
 
 void UGizmoElementRectangle::Render(IToolsContextRenderAPI* RenderAPI, const FRenderTraversalState& RenderState)
 {
+	if (!ensure(RenderAPI))
+	{
+		return;
+	}
+	
 	FRenderTraversalState CurrentRenderState(RenderState);
 	bool bVisibleViewDependent = UpdateRenderState(RenderAPI, Center, CurrentRenderState);
 
@@ -29,24 +34,31 @@ void UGizmoElementRectangle::Render(IToolsContextRenderAPI* RenderAPI, const FRe
 		{
 			if (const UMaterialInterface* UseMaterial = CurrentRenderState.GetCurrentMaterial())
 			{
-				FColor VertexColor = CurrentRenderState.GetCurrentVertexColor().ToFColor(false);
+				FColor VertexColor = CurrentRenderState.GetCurrentVertexColor().ToFColor(true);
 				DrawRectangleMesh(PDI, WorldCenter, WorldUpAxis, WorldSideAxis, VertexColor, WorldWidth, WorldHeight, UseMaterial->GetRenderProxy(), SDPG_Foreground);
 			}
 		}
+
 		if (bDrawLine)
 		{
-			check(RenderAPI);
 			const FSceneView* View = RenderAPI->GetSceneView();
-			check(View);
+			if (!ensure(View))
+			{
+				return;
+			}
+
 			float CurrentLineThickness = GetCurrentLineThickness(View->IsPerspectiveProjection(), View->FOV);
 
-			FColor LineColor = CurrentRenderState.GetCurrentLineColor().ToFColor(false);
-			DrawRectangle(PDI, WorldCenter, WorldUpAxis, WorldSideAxis, LineColor, WorldWidth, WorldHeight, SDPG_Foreground, CurrentLineThickness, 0.0, bScreenSpaceLine);
+			// Boost depth bias for lines to avoid z-fighting with the fill (of this or other elements)
+			const float LineDepthBias = 1.0f + CurrentLineThickness;
+
+			FColor LineColor = CurrentRenderState.GetCurrentLineColor().ToFColor(true);
+			DrawRectangle(PDI, WorldCenter, WorldUpAxis, WorldSideAxis, LineColor, WorldWidth, WorldHeight, SDPG_Foreground, CurrentLineThickness, LineDepthBias, bScreenSpaceLine);
 		}
 	}
 }
 
-FInputRayHit UGizmoElementRectangle::LineTrace(const UGizmoViewContext* ViewContext, const FLineTraceTraversalState& LineTraceState, const FVector& RayOrigin, const FVector& RayDirection)
+FInputRayHit UGizmoElementRectangle::LineTrace(const UGizmoViewContext* ViewContext, const FLineTraceTraversalState& LineTraceState, const FVector& RayOrigin, const FVector& RayDirection, FLineTraceOutput& OutLineTraceOutput)
 {
 	FLineTraceTraversalState CurrentLineTraceState(LineTraceState);
 	bool bHittableViewDependent = UpdateLineTraceState(ViewContext, Center, CurrentLineTraceState);
@@ -60,8 +72,8 @@ FInputRayHit UGizmoElementRectangle::LineTrace(const UGizmoViewContext* ViewCont
 		const FVector WorldCenter = LocalToWorldTransform.TransformPosition(FVector::ZeroVector);
 		const double Scale = LocalToWorldTransform.GetScale3D().X;
 		const double PixelHitThresholdAdjust = CurrentLineTraceState.PixelToWorldScale * PixelHitDistanceThreshold;
-		const double WorldHeight = Scale * Height + PixelHitThresholdAdjust * 2.0;
-		const double WorldWidth = Scale * Width + PixelHitThresholdAdjust * 2.0;
+		double WorldHeight = Scale * Height + PixelHitThresholdAdjust * 2.0;
+		double WorldWidth = Scale * Width + PixelHitThresholdAdjust * 2.0;
 		const FVector Base = WorldCenter - WorldUpAxis * WorldHeight * 0.5 - WorldSideAxis * WorldWidth * 0.5;
 
 		// if ray is parallel to rectangle, no hit
@@ -74,7 +86,7 @@ FInputRayHit UGizmoElementRectangle::LineTrace(const UGizmoViewContext* ViewCont
 		{
 			FPlane Plane(Base, WorldNormal);
 			double HitDepth = FMath::RayPlaneIntersectionParam(RayOrigin, RayDirection, Plane);
-			if (HitDepth < 0)
+			if (HitDepth < UE_DOUBLE_SMALL_NUMBER)
 			{
 				return FInputRayHit();
 			}
@@ -85,11 +97,16 @@ FInputRayHit UGizmoElementRectangle::LineTrace(const UGizmoViewContext* ViewCont
 			double HdS = FVector::DotProduct(HitOffset, WorldSideAxis);
 
 			// clip to rectangle dimensions
-			if (HdU >= 0.0 && HdU <= WorldHeight && HdS >= 0.0 && HdS <= WorldWidth)
+			if (HdU >= UE_DOUBLE_SMALL_NUMBER && HdU <= WorldHeight && HdS >= UE_DOUBLE_SMALL_NUMBER && HdS <= WorldWidth)
 			{
-				FInputRayHit RayHit(static_cast<float>(HitDepth));
-				RayHit.SetHitObject(this);
-				RayHit.HitIdentifier = PartIdentifier;
+				FInputRayHit RayHit = MakeRayHit(HitDepth, OutLineTraceOutput);
+
+				// We successfully hit, now check if we intersect the actual surface (rather than just within the PixelHitDistanceThreshold)
+				const double MinimumPixelHitThresholdAdjust = CurrentLineTraceState.PixelToWorldScale * MinimumPixelHitDistanceThreshold;
+				WorldHeight = Scale * Height + MinimumPixelHitThresholdAdjust * 2.0;
+				WorldWidth = Scale * Width + MinimumPixelHitThresholdAdjust * 2.0;
+				OutLineTraceOutput.bIsSurfaceHit = HdU <= WorldHeight && HdS <= WorldWidth;
+
 				return RayHit;
 			}
 		}
@@ -97,7 +114,7 @@ FInputRayHit UGizmoElementRectangle::LineTrace(const UGizmoViewContext* ViewCont
 		{
 			FPlane Plane(Base, WorldNormal);
 			double HitDepth = FMath::RayPlaneIntersectionParam(RayOrigin, RayDirection, Plane);
-			if (HitDepth < 0)
+			if (HitDepth < UE_DOUBLE_SMALL_NUMBER)
 			{
 				return FInputRayHit();
 			}
@@ -107,20 +124,26 @@ FInputRayHit UGizmoElementRectangle::LineTrace(const UGizmoViewContext* ViewCont
 			double HdU = FVector::DotProduct(HitOffset, WorldUpAxis);
 			double HdS = FVector::DotProduct(HitOffset, WorldSideAxis);
 
-			const double HitBuffer = PixelHitThresholdAdjust + LineThickness;
+			double HitBuffer = PixelHitThresholdAdjust + LineThickness;
 
 			// determine if the hit is within pixel tolerance of the edges of rectangle
-			if (HdU >= 0.0 && HdU <= WorldHeight && HdS >= 0.0 && HdS <= WorldWidth &&
+			if (HdU >= UE_DOUBLE_SMALL_NUMBER && HdU <= WorldHeight && HdS >= UE_DOUBLE_SMALL_NUMBER && HdS <= WorldWidth &&
 				(HdS <= HitBuffer || HdS >= WorldWidth - HitBuffer ||
 				 HdU <= HitBuffer || HdU >= WorldHeight - HitBuffer))
 			{
-				FInputRayHit RayHit(static_cast<float>(HitDepth));
-				RayHit.SetHitObject(this);
-				RayHit.HitIdentifier = PartIdentifier;
+				FInputRayHit RayHit = MakeRayHit(HitDepth, OutLineTraceOutput);
+
+				// We successfully hit, now check if we intersect the actual surface (rather than just within the PixelHitDistanceThreshold)
+				const double MinimumPixelHitThresholdAdjust = CurrentLineTraceState.PixelToWorldScale * MinimumPixelHitDistanceThreshold;
+				HitBuffer = MinimumPixelHitThresholdAdjust + LineThickness;
+				OutLineTraceOutput.bIsSurfaceHit = (HdS <= HitBuffer || HdS >= WorldWidth - HitBuffer ||
+					HdU <= HitBuffer || HdU >= WorldHeight - HitBuffer);
+
 				return RayHit;
 			}
 		}
 	}
+
 	return FInputRayHit();
 }
 

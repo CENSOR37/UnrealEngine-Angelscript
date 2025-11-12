@@ -37,7 +37,6 @@ FMetalCommandQueue::FMetalCommandQueue(FMetalDevice& MetalDevice, uint32 const M
 	: Device(MetalDevice)
 	, RuntimeDebuggingLevel(EMetalDebugLevelOff)
 {
-	int32 IndirectArgumentTier = 0;
     int32 MetalShaderVersion = 0;
 #if PLATFORM_MAC
 	const TCHAR* const Settings = TEXT("/Script/MacTargetPlatform.MacTargetSettings");
@@ -46,11 +45,11 @@ FMetalCommandQueue::FMetalCommandQueue(FMetalDevice& MetalDevice, uint32 const M
 #endif
     GConfig->GetInt(Settings, TEXT("MetalLanguageVersion"), MetalShaderVersion, GEngineIni);
 	
-    if(!GConfig->GetInt(Settings, TEXT("IndirectArgumentTier"), IndirectArgumentTier, GEngineIni))
+	MTL::LanguageVersion ShaderVersion = ValidateVersion(MetalShaderVersion);
+	if(Device.IsShaderValidationEnabled() && ShaderVersion < MTL::LanguageVersion3_0)
 	{
-		IndirectArgumentTier = 0;
+		UE_LOG(LogMetal, Warning, TEXT("Shader validation is enabled, but ShaderVersion is less than 3.0, change MetalLanguageVersion to 3.0+ for Line/Trace info"));
 	}
-	ValidateVersion(MetalShaderVersion);
 
 	if(MaxNumCommandBuffers == 0)
 	{

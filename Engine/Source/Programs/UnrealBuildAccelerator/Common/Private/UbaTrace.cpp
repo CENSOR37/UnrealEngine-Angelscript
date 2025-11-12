@@ -3,6 +3,7 @@
 #include "UbaTrace.h"
 #include "UbaFileAccessor.h"
 #include "UbaProcessHandle.h"
+#include "UbaStats.h"
 
 #if PLATFORM_WINDOWS
 #include <tlhelp32.h>
@@ -57,7 +58,52 @@ namespace uba
 		bool m_isValid = true;
 	};
 
-	bool Trace::StartWrite(const tchar* namedTrace, u64 traceMemCapacity)
+	bool Trace::StartWriteAndThread(const tchar* namedTrace, u64 traceMemCapacity, bool logStart, const tchar* channelName)
+	{
+		if (logStart)
+		{
+			if (namedTrace)
+				m_logger.Info(TC("---- Starting trace: %s ----"), namedTrace);
+			else
+				m_logger.Info(TC("---- Starting trace ----"));
+		}
+
+		if (!StartWrite(namedTrace, traceMemCapacity, channelName))
+			return false;
+
+		StringBuffer<256> buf;
+		if (!GetComputerNameW(buf))
+			buf.Append(TCV("LOCAL"));
+		SessionAdded(0, {}, buf, {});
+
+		StringBuffer<> systemInfo;
+		GetSystemInfo(m_logger, systemInfo);
+		SessionInfo(0, systemInfo);
+
+		StartThread();
+		return true;
+	}
+
+	void Trace::StartThread()
+	{
+		m_threadEvent.Create(true);
+		m_thread.Start([this]() { ThreadLoop(); return 0; }, TC("UbaTraceLoop"));
+	}
+
+	void Trace::StopThread()
+	{
+		m_threadEvent.Set();
+		m_thread.Wait();
+	}
+
+	void Trace::SetThreadUpdateCallback(Function<void()>&& callback, u32 traceIntervalMs)
+	{
+		SCOPED_FUTEX(m_threadCallbackLock, lock);
+		m_threadCallback = callback;
+		m_threadIntervalMs = traceIntervalMs;
+	}
+
+	bool Trace::StartWrite(const tchar* namedTrace, u64 traceMemCapacity, const tchar* channelName)
 	{
 		m_memoryCapacity = traceMemCapacity;
 		m_memoryHandle = uba::CreateMemoryMappingW(m_logger, PAGE_READWRITE|SEC_RESERVE, m_memoryCapacity, namedTrace, TC("Trace"));
@@ -91,10 +137,11 @@ namespace uba
 		}
 
 
-		if (namedTrace && m_channel.Init())
+		if (namedTrace)
 		{
 			m_namedTrace = namedTrace;
-			m_channel.Write(namedTrace);
+			if (channelName && *channelName && m_channel.Init(channelName))
+				m_channel.Write(namedTrace);
 		}
 		return true;
 	}
@@ -139,7 +186,7 @@ namespace uba
 			return true;
 		auto g = MakeGuard([this]() { FreeMemory(); });
 
-		if (!m_namedTrace.empty())
+		if (m_channel.IsInitialized())
 			m_channel.Write(TC(""), m_namedTrace.c_str());
 
 		{
@@ -168,6 +215,84 @@ namespace uba
 	void Trace::TrackWorkEnd(u32 id)
 	{
 		WorkEnd(id);
+	}
+
+	void Trace::WriteSessionSummary(const Function<void(Logger& logger)>& summaryFunc)
+	{
+		StackBinaryWriter<256*1024> writer;
+		WriteSummaryText(writer, summaryFunc);
+		SessionSummary(0, writer.GetData(), writer.GetPosition());
+	}
+
+	void Trace::WriteSummaryText(BinaryWriter& writer, const Function<void(Logger& logger)>& summaryFunc)
+	{
+		struct SummaryLogWriter : public LogWriter
+		{
+			SummaryLogWriter(BinaryWriter& w) : writer(w) {}
+			virtual void BeginScope() override {}
+			virtual void EndScope() override {}
+			virtual void Log(LogEntryType type, const tchar* str, u32 strLen, const tchar* prefix, u32 prefixLen) override
+			{
+				writer.WriteString(str, strLen);
+				++count;
+			}
+
+			BinaryWriter& writer;
+			u32 count = 0;
+		};
+		u32* lineCount = (u32*)writer.AllocWrite(4);
+
+		SummaryLogWriter logWriter(writer);
+		LoggerWithWriter logger(logWriter, TC(""));
+
+		summaryFunc(logger);
+
+		*lineCount = logWriter.count;
+	}
+
+	float Trace::UpdateCpuLoad()
+	{
+		u64 totalTime = 0;
+		u64 idleTime = 0;
+		if (!GetCpuTime(totalTime, idleTime))
+			return m_cpuLoad;
+
+		u64 totalTimeSinceLastTime = totalTime - m_previousTotalCpuTime;
+		u64 idleTimeSinceLastTime = idleTime - m_previousIdleCpuTime;
+
+		float cpuLoad = 1.0f - ((totalTimeSinceLastTime > 0) ? (float(idleTimeSinceLastTime) / float(totalTimeSinceLastTime)) : 0);
+
+		m_previousTotalCpuTime = totalTime;
+		m_previousIdleCpuTime = idleTime;
+
+		// TODO: This is the wrong solution.. but can't repro the bad values some people get
+		if (cpuLoad >= 0 && cpuLoad <= 1.0f)
+			m_cpuLoad = cpuLoad;
+
+		return m_cpuLoad;
+	}
+
+	void Trace::ThreadLoop()
+	{
+		while (true)
+		{
+			SCOPED_FUTEX_READ(m_threadCallbackLock, lock);
+			if (m_threadCallback)
+				m_threadCallback();
+			else
+			{
+				float cpuLoad = UpdateCpuLoad();
+				u64 memAvail;
+				u64 memTotal;
+				GetMemoryInfo(m_logger, memAvail, memTotal);
+				SessionUpdate(0, 0, 0, 0, 0, memAvail, memTotal, cpuLoad);
+			}
+			lock.Leave();
+
+
+			if (m_threadEvent.IsSet(m_threadIntervalMs))
+				break;
+		}
 	}
 
 	void Trace::FreeMemory()
@@ -204,7 +329,7 @@ namespace uba
 	}
 
 
-	u32 Trace::AddString(const StringView& string)
+	u32 Trace::AddString(StringView string)
 	{
 		if (!m_memoryBegin)
 			return 0;
@@ -240,13 +365,20 @@ namespace uba
 		if (writeTime) \
 			writer.Write7BitEncoded(time);
 
-	void Trace::SessionAdded(u32 sessionId, u32 clientId, const StringView& name, const StringView& info)
+	void Trace::SessionAdded(u32 sessionId, u32 clientId, StringView name, StringView machineId)
 	{
 		BEGIN_TRACE_ENTRY(SessionAdded);
 		writer.WriteString(name);
-		writer.WriteString(info);
+		writer.WriteString(machineId);
 		writer.Write7BitEncoded(clientId);
 		writer.WriteU32(sessionId);
+	}
+
+	void Trace::SessionInfo(u32 sessionId, StringView info)
+	{
+		BEGIN_TRACE_ENTRY(SessionInfo);
+		writer.WriteU32(sessionId);
+		writer.WriteString(info);
 	}
 
 	void Trace::SessionUpdate(u32 sessionId, u32 connectionCount, u64 send, u64 recv, u64 lastPing, u64 memAvail, u64 memTotal, float cpuLoad)
@@ -282,7 +414,7 @@ namespace uba
 		writer.WriteU32(sessionId);
 	}
 
-	void Trace::ProcessAdded(u32 sessionId, u32 processId, const StringView& description, const StringView& breadcrumbs)
+	void Trace::ProcessAdded(u32 sessionId, u32 processId, StringView description, StringView breadcrumbs)
 	{
 		BEGIN_TRACE_ENTRY(ProcessAdded);
 		writer.WriteU32(sessionId);
@@ -291,7 +423,7 @@ namespace uba
 		writer.WriteLongString(breadcrumbs, 20);
 	}
 
-	void Trace::ProcessEnvironmentUpdated(u32 processId, const StringView& reason, const u8* data, u64 dataSize, const StringView& breadcrumbs)
+	void Trace::ProcessEnvironmentUpdated(u32 processId, StringView reason, const u8* data, u64 dataSize, StringView breadcrumbs)
 	{
 		BEGIN_TRACE_ENTRY(ProcessEnvironmentUpdated);
 		writer.WriteU32(processId);
@@ -320,14 +452,24 @@ namespace uba
 		writer.WriteByte(255);
 	}
 
-	void Trace::ProcessReturned(u32 processId, const StringView& reason)
+	void Trace::ProcessExited(u32 processId, u32 exitCode)
+	{
+		StackBinaryWriter<1024> writer;
+		ProcessStats().Write(writer);
+		SessionStats().Write(writer);
+		StorageStats().Write(writer);
+		KernelStats().Write(writer);
+		ProcessExited(processId, exitCode, writer.GetData(), writer.GetPosition(), {});
+	}
+
+	void Trace::ProcessReturned(u32 processId, StringView reason)
 	{
 		BEGIN_TRACE_ENTRY(ProcessReturned);
 		writer.WriteU32(processId);
 		writer.WriteString(reason);
 	}
 
-	void Trace::ProcessAddBreadcrumbs(u32 processId, const StringView& breadcrumbs, bool deleteOld)
+	void Trace::ProcessAddBreadcrumbs(u32 processId, StringView breadcrumbs, bool deleteOld)
 	{
 		BEGIN_TRACE_ENTRY(ProcessBreadcrumbs);
 		writer.WriteU32(processId);
@@ -356,7 +498,7 @@ namespace uba
 			writer.Write7BitEncoded(fileSize);
 	}
 
-	void Trace::FileFetchBegin(u32 clientId, const CasKey& key, const StringView& hint)
+	void Trace::FileFetchBegin(u32 clientId, const CasKey& key, StringView hint)
 	{
 		u32 stringIndex = AddString(hint);
 		BEGIN_TRACE_ENTRY(FileFetchBegin);
@@ -380,7 +522,7 @@ namespace uba
 		writer.WriteCasKey(key);
 	}
 
-	void Trace::FileStoreBegin(u32 clientId, const CasKey& key, u64 size, const StringView& hint, bool detailed)
+	void Trace::FileStoreBegin(u32 clientId, const CasKey& key, u64 size, StringView hint, bool detailed)
 	{
 		if (detailed)
 		{
@@ -406,7 +548,7 @@ namespace uba
 		writer.WriteCasKey(key);
 	}
 
-	void Trace::WorkBegin(u32 workIndex, const StringView& desc, const Color& color)
+	void Trace::WorkBegin(u32 workIndex, StringView desc, const Color& color)
 	{
 		u32 stringIndex = AddString(desc);
 		BEGIN_TRACE_ENTRY(WorkBegin);
@@ -415,7 +557,7 @@ namespace uba
 		writer.WriteU32(color);
 	}
 
-	void Trace::WorkHint(u32 workIndex, const StringView& hint, u64 startTime)
+	void Trace::WorkHint(u32 workIndex, StringView hint, u64 startTime)
 	{
 		u32 stringIndex = AddString(hint);
 		BEGIN_TRACE_ENTRY(WorkHint);
@@ -438,14 +580,14 @@ namespace uba
 		writer.Write7BitEncoded(errorCount);
 	}
 
-	void Trace::StatusUpdate(u32 statusRow, u32 statusColumn, const tchar* statusText, LogEntryType statusType, const tchar* statusLink)
+	void Trace::StatusUpdate(u32 statusRow, u32 statusColumn, StringView statusText, LogEntryType statusType, StringView statusLink)
 	{
 		BEGIN_TRACE_ENTRY(StatusUpdate);
 		writer.Write7BitEncoded(statusRow);
 		writer.Write7BitEncoded(statusColumn);
 		writer.WriteString(statusText);
 		writer.WriteByte(statusType);
-		writer.WriteString(statusLink ? statusLink : TC(""));
+		writer.WriteString(statusLink);
 	}
 
 	void Trace::DriveUpdate(const tchar drive, u8 busyPercent, u32 readCount, u64 readBytes, u32 writeCount, u64 writeBytes)
@@ -462,6 +604,18 @@ namespace uba
 	void Trace::RemoteExecutionDisabled()
 	{
 		BEGIN_TRACE_ENTRY(RemoteExecutionDisabled);
+	}
+
+	void Trace::SchedulerUpdate(bool spawnPaused)
+	{
+		BEGIN_TRACE_ENTRY(SchedulerUpdate);
+		writer.WriteBool(spawnPaused);
+	}
+
+	void Trace::SchedulerKillProcess(u32 processId)
+	{
+		BEGIN_TRACE_ENTRY(SchedulerKillProcess);
+		writer.WriteU32(processId);
 	}
 
 	void Trace::CacheBeginFetch(u32 fetchId, const tchar* description)
@@ -485,12 +639,41 @@ namespace uba
 		writer.Write7BitEncoded(processId);
 	}
 
-	void Trace::CacheEndWrite(u32 processId, bool success, u64 bytesSent)
+	void Trace::CacheEndWrite(u32 processId, bool success, const u8* data, u64 dataSize)
 	{
 		BEGIN_TRACE_ENTRY(CacheEndWrite);
 		writer.Write7BitEncoded(processId);
 		writer.WriteBool(success);
-		writer.Write7BitEncoded(bytesSent);
+		writer.WriteBytes(data, dataSize);
+	}
+
+	void Trace::CacheSummary(const u8* data, u64 dataSize)
+	{
+		BEGIN_TRACE_ENTRY(CacheSummary);
+		writer.WriteBytes(data, dataSize);
+	}
+
+	void Trace::TaskBegin(u32 processId, StringView description, StringView details, const Color& color)
+	{
+		BEGIN_TRACE_ENTRY(TaskBegin);
+		writer.Write7BitEncoded(processId);
+		writer.WriteString(description);
+		writer.WriteString(details);
+		writer.WriteU32(color);
+	}
+
+	void Trace::TaskHint(u32 processId, StringView hint)
+	{
+		BEGIN_TRACE_ENTRY(TaskHint);
+		writer.Write7BitEncoded(processId);
+		writer.WriteString(hint);
+	}
+
+	void Trace::TaskEnd(u32 processId, bool success)
+	{
+		BEGIN_TRACE_ENTRY(TaskEnd);
+		writer.Write7BitEncoded(processId);
+		writer.WriteBool(success);
 	}
 
 	TraceChannel::TraceChannel(Logger& logger) : m_logger(logger)
@@ -526,7 +709,7 @@ namespace uba
 
 		channelMutex.Append(channelName).Append(TCV("Mutex"));
 		m_mutex = CreateMutexW(false, channelMutex.data);
-		if (!m_mutex)
+		if (m_mutex == InvalidMutexHandle)
 			return false;
 
 		mg.Cancel();
@@ -535,15 +718,24 @@ namespace uba
 		return true;
 	}
 
-	TraceChannel::~TraceChannel()
+	void TraceChannel::Deinit()
 	{
 		#if PLATFORM_WINDOWS
 		if (m_mem)
 			UnmapViewOfFile(m_logger, m_mem, 256, TC("TraceChannel"));
 		if (m_memHandle.IsValid())
 			CloseFileMapping(m_logger, m_memHandle, TC("TraceChannel"));
-		CloseMutex(m_mutex);
+		if (m_mutex != InvalidMutexHandle)
+			CloseMutex(m_mutex);
+		m_mem = nullptr;
+		m_memHandle = {};
+		m_mutex = InvalidMutexHandle;
 		#endif
+	}
+
+	TraceChannel::~TraceChannel()
+	{
+		Deinit();
 	}
 
 	bool TraceChannel::Write(const tchar* traceName, const tchar* ifMatching)
@@ -567,6 +759,11 @@ namespace uba
 		ReleaseMutex(m_mutex);
 		#endif
 		return true;
+	}
+
+	bool TraceChannel::IsInitialized()
+	{
+		return m_mutex != InvalidMutexHandle;
 	}
 
 	static OwnerInfo InternalGetOwnerInfo()

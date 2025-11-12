@@ -18,6 +18,8 @@
 #include "Templates/UnrealTemplate.h"
 #include "UObject/UnrealNames.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(ContentBrowserDataSource)
+
 #define LOCTEXT_NAMESPACE "ContentBrowserDataSource"
 
 FName UContentBrowserDataSource::GetModularFeatureTypeName()
@@ -238,6 +240,15 @@ bool UContentBrowserDataSource::EnumerateItemsAtPaths(const TArrayView<FContentB
 	return true;
 }
 
+void UContentBrowserDataSource::EnumerateItemsAtUserProvidedPath(const FStringView InPath, const EContentBrowserItemTypeFilter InItemTypeFilter, TFunctionRef<bool(FContentBrowserItemData&&)> InCallback)
+{
+}
+
+void UContentBrowserDataSource::EnumerateItemsAtUserProvidedPath(const FStringView InPath, const EContentBrowserItemTypeFilter InItemTypeFilter, const TGetOrEnumerateSink<FContentBrowserItemData>& InSink)
+{
+	EnumerateItemsAtUserProvidedPath(InPath, InItemTypeFilter, [&InSink](FContentBrowserItemData&& Item) { return InSink.ProduceItem(MoveTemp(Item)); });
+}
+
 bool UContentBrowserDataSource::EnumerateItemsForObjects(const TArrayView<UObject*> InObjects, TFunctionRef<bool(FContentBrowserItemData&&)> InCallback)
 {
 	return true;
@@ -299,6 +310,16 @@ bool UContentBrowserDataSource::GetItemAttributes(const FContentBrowserItemData&
 }
 
 bool UContentBrowserDataSource::GetItemPhysicalPath(const FContentBrowserItemData& InItem, FString& OutDiskPath)
+{
+	return false;
+}
+
+bool UContentBrowserDataSource::GetItemAssetAccessSpecifier(const FContentBrowserItemData& InItem, EAssetAccessSpecifier& OutAssetAccessSpecifier)
+{
+	return false;
+}
+
+bool UContentBrowserDataSource::CanModifyItemAssetAccessSpecifier(const FContentBrowserItemData& InItem)
 {
 	return false;
 }

@@ -354,7 +354,7 @@ public:
 	}
 
 	// Report functions: as pre-formatted and raw data
-	CORE_API void GetHash(uint8 *puDest);
+	CORE_API void GetHash(uint8 *puDest) const;
 
 	/**
 	 * Calculate the hash on a single block and return it
@@ -500,7 +500,7 @@ public:
 		}
 	}
 
-	FORCEINLINE TStatId GetStatId() const
+	UE_FORCEINLINE_HINT TStatId GetStatId() const
 	{
 		RETURN_QUICK_DECLARE_CYCLE_STAT(FAsyncSHAVerify, STATGROUP_ThreadPoolAsyncTasks);
 	}

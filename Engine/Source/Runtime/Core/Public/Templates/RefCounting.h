@@ -455,7 +455,7 @@ class TRefCountPtr
 	using ReferenceType = ReferencedType*;
 
 public:
-	FORCEINLINE TRefCountPtr() = default;
+	UE_FORCEINLINE_HINT TRefCountPtr() = default;
 
 	TRefCountPtr(ReferencedType* InReference, bool bAddRef = true)
 	{
@@ -485,7 +485,7 @@ public:
 		}
 	}
 
-	FORCEINLINE TRefCountPtr(TRefCountPtr&& Move)
+	inline TRefCountPtr(TRefCountPtr&& Move)
 	{
 		Reference = Move.Reference;
 		Move.Reference = nullptr;
@@ -525,13 +525,13 @@ public:
 		return *this;
 	}
 
-	FORCEINLINE TRefCountPtr& operator=(const TRefCountPtr& InPtr)
+	UE_FORCEINLINE_HINT TRefCountPtr& operator=(const TRefCountPtr& InPtr)
 	{
 		return *this = InPtr.Reference;
 	}
 
 	template<typename CopyReferencedType>
-	FORCEINLINE TRefCountPtr& operator=(const TRefCountPtr<CopyReferencedType>& InPtr)
+	UE_FORCEINLINE_HINT TRefCountPtr& operator=(const TRefCountPtr<CopyReferencedType>& InPtr)
 	{
 		return *this = InPtr.GetReference();
 	}
@@ -565,38 +565,38 @@ public:
 		return *this;
 	}
 
-	FORCEINLINE ReferencedType* operator->() const
+	UE_FORCEINLINE_HINT ReferencedType* operator->() const
 	{
 		return Reference;
 	}
 
-	FORCEINLINE operator ReferenceType() const
+	UE_FORCEINLINE_HINT operator ReferenceType() const
 	{
 		return Reference;
 	}
 
-	FORCEINLINE ReferencedType** GetInitReference()
+	inline ReferencedType** GetInitReference()
 	{
 		*this = nullptr;
 		return &Reference;
 	}
 
-	FORCEINLINE ReferencedType* GetReference() const
+	UE_FORCEINLINE_HINT ReferencedType* GetReference() const
 	{
 		return Reference;
 	}
 
-	FORCEINLINE friend bool IsValidRef(const TRefCountPtr& InReference)
+	UE_FORCEINLINE_HINT friend bool IsValidRef(const TRefCountPtr& InReference)
 	{
 		return InReference.Reference != nullptr;
 	}
 
-	FORCEINLINE bool IsValid() const
+	UE_FORCEINLINE_HINT bool IsValid() const
 	{
 		return Reference != nullptr;
 	}
 
-	FORCEINLINE void SafeRelease()
+	UE_FORCEINLINE_HINT void SafeRelease()
 	{
 		*this = nullptr;
 	}
@@ -612,7 +612,7 @@ public:
 		return Result;
 	}
 
-	FORCEINLINE void Swap(TRefCountPtr& InPtr) // this does not change the reference count, and so is faster
+	inline void Swap(TRefCountPtr& InPtr) // this does not change the reference count, and so is faster
 	{
 		ReferencedType* OldReference = Reference;
 		Reference = InPtr.Reference;
@@ -636,12 +636,12 @@ private:
 	friend class TRefCountPtr;
 
 public:
-	FORCEINLINE bool operator==(const TRefCountPtr& B) const
+	UE_FORCEINLINE_HINT bool operator==(const TRefCountPtr& B) const
 	{
 		return GetReference() == B.GetReference();
 	}
 
-	FORCEINLINE bool operator==(ReferencedType* B) const
+	UE_FORCEINLINE_HINT bool operator==(ReferencedType* B) const
 	{
 		return GetReference() == B;
 	}
@@ -651,14 +651,14 @@ ALIAS_TEMPLATE_TYPE_LAYOUT(template<typename T>, TRefCountPtr<T>, void*);
 
 #if !PLATFORM_COMPILER_HAS_GENERATED_COMPARISON_OPERATORS
 template<typename ReferencedType>
-FORCEINLINE bool operator==(ReferencedType* A, const TRefCountPtr<ReferencedType>& B)
+UE_FORCEINLINE_HINT bool operator==(ReferencedType* A, const TRefCountPtr<ReferencedType>& B)
 {
 	return A == B.GetReference();
 }
 #endif
 
 template<typename ReferencedType>
-FORCEINLINE uint32 GetTypeHash(const TRefCountPtr<ReferencedType>& InPtr)
+UE_FORCEINLINE_HINT uint32 GetTypeHash(const TRefCountPtr<ReferencedType>& InPtr)
 {
 	return GetTypeHash(InPtr.GetReference());
 }
@@ -676,7 +676,7 @@ template <
 	typename... TArgs
 	UE_REQUIRES(!std::is_array_v<T>)
 >
-[[nodiscard]] FORCEINLINE TRefCountPtr<T> MakeRefCount(TArgs&&... Args)
+[[nodiscard]] inline TRefCountPtr<T> MakeRefCount(TArgs&&... Args)
 {
 	T* NewUnwrappedObject = new T(Forward<TArgs>(Args)...);
 

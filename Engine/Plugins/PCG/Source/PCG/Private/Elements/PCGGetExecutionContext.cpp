@@ -2,7 +2,6 @@
 
 #include "Elements/PCGGetExecutionContext.h"
 
-#include "PCGComponent.h"
 #include "PCGParamData.h"
 #include "PCGPin.h"
 #include "Helpers/PCGHelpers.h"
@@ -74,38 +73,69 @@ bool FPCGGetExecutionContextElement::ExecuteInternal(FPCGContext* Context) const
 	OutputData.Data = ParamData;
 
 	const IPCGGraphExecutionSource* ExecutionSource = Context->ExecutionSource.Get();
-	const UPCGComponent* SourceComponent = Cast<UPCGComponent>(ExecutionSource);
 
-	bool Value = false;
-	const UWorld* SupportingWorld = ExecutionSource ? ExecutionSource->GetExecutionState().GetWorld() : nullptr;
+	auto IsBoolOutput = [](EPCGGetExecutionContextMode Mode)
+	{
+		return Mode != EPCGGetExecutionContextMode::TrackingPriority;
+	};
 
-	if (Mode == EPCGGetExecutionContextMode::IsEditor || Mode == EPCGGetExecutionContextMode::IsRuntime)
+	if (IsBoolOutput(Mode))
 	{
-		const bool bContextIsRuntimeOrOnRuntimeGenerationMode = (SupportingWorld && SupportingWorld->IsGameWorld()) || PCGHelpers::IsRuntimeGeneration(ExecutionSource);
-		Value = (bContextIsRuntimeOrOnRuntimeGenerationMode == (Mode == EPCGGetExecutionContextMode::IsRuntime));
+		bool Value = false;
+		const UWorld* SupportingWorld = ExecutionSource ? ExecutionSource->GetExecutionState().GetWorld() : nullptr;
+
+		if (Mode == EPCGGetExecutionContextMode::IsEditor || Mode == EPCGGetExecutionContextMode::IsRuntime)
+		{
+			const bool bContextIsRuntimeOrOnRuntimeGenerationMode = (SupportingWorld && SupportingWorld->IsGameWorld()) || PCGHelpers::IsRuntimeGeneration(ExecutionSource);
+			Value = (bContextIsRuntimeOrOnRuntimeGenerationMode == (Mode == EPCGGetExecutionContextMode::IsRuntime));
+		}
+		else if (Mode == EPCGGetExecutionContextMode::IsOriginal || Mode == EPCGGetExecutionContextMode::IsLocal)
+		{
+			Value = ExecutionSource && (ExecutionSource->GetExecutionState().IsLocalSource() == (Mode == EPCGGetExecutionContextMode::IsLocal));
+		}
+		else if (Mode == EPCGGetExecutionContextMode::IsPartitioned)
+		{
+			Value = ExecutionSource && ExecutionSource->GetExecutionState().IsPartitioned();
+		}
+		else if (Mode == EPCGGetExecutionContextMode::IsRuntimeGeneration)
+		{
+			Value = PCGHelpers::IsRuntimeGeneration(ExecutionSource);
+		}
+		else if (Mode == EPCGGetExecutionContextMode::IsDedicatedServer)
+		{
+			Value = PCGHelpers::IsDedicatedServer(SupportingWorld);
+		}
+		else if (Mode == EPCGGetExecutionContextMode::IsListenServer)
+		{
+			Value = PCGHelpers::IsListenServer(SupportingWorld);
+		}
+		else if (Mode == EPCGGetExecutionContextMode::HasAuthority)
+		{
+			Value = ExecutionSource && ExecutionSource->GetExecutionState().HasAuthority();
+		}
+		else if (Mode == EPCGGetExecutionContextMode::IsBuilder)
+		{
+#if WITH_EDITOR
+			Value = PCGHelpers::IsInWorldPartitionBuilderCommandletContext();
+#endif
+		}
+		else if (Mode == EPCGGetExecutionContextMode::IsGameWorld)
+		{
+			Value = SupportingWorld && SupportingWorld->IsGameWorld();
+		}
+
+		FPCGMetadataAttribute<bool>* Attribute = ParamData->Metadata->CreateAttribute<bool>(PCGGetExecutionContextConstants::AttributeName, Value, /*bAllowInterpolation=*/false, /*bOverrideParent=*/false);
 	}
-	else if (Mode == EPCGGetExecutionContextMode::IsOriginal || Mode == EPCGGetExecutionContextMode::IsLocal)
+	else
 	{
-		Value = SourceComponent && (SourceComponent->IsLocalComponent() == (Mode == EPCGGetExecutionContextMode::IsLocal));
-	}
-	else if (Mode == EPCGGetExecutionContextMode::IsPartitioned)
-	{
-		Value = SourceComponent && SourceComponent->IsPartitioned();
-	}
-	else if (Mode == EPCGGetExecutionContextMode::IsRuntimeGeneration)
-	{
-		Value = PCGHelpers::IsRuntimeGeneration(ExecutionSource);
-	}
-	else if (Mode == EPCGGetExecutionContextMode::IsDedicatedServer)
-	{
-		Value = SupportingWorld && SupportingWorld->IsNetMode(NM_DedicatedServer);
-	}
-	else if (Mode == EPCGGetExecutionContextMode::HasAuthority)
-	{
-		Value = ExecutionSource && ExecutionSource->GetExecutionState().HasAuthority();
+		ensure(Mode == EPCGGetExecutionContextMode::TrackingPriority);
+		double TrackingPriority = 0.0;
+#if WITH_EDITOR
+		TrackingPriority = ExecutionSource ? ExecutionSource->GetExecutionState().GetDynamicTrackingPriority() : TrackingPriority;
+#endif
+		FPCGMetadataAttribute<double>* Attribute = ParamData->Metadata->CreateAttribute<double>(PCGGetExecutionContextConstants::AttributeName, TrackingPriority, /*bAllowInterpolation=*/false, /*bOverrideParent=*/false);
 	}
 
-	FPCGMetadataAttribute<bool>* Attribute = ParamData->Metadata->CreateAttribute<bool>(PCGGetExecutionContextConstants::AttributeName, Value, /*bAllowInterpolation=*/false, /*bOverrideParent=*/false);
 	ParamData->Metadata->AddEntry();
 
 	return true;

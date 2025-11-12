@@ -97,6 +97,7 @@ bool IsPrimitiveShown(FPrimitiveSceneData PrimitiveData, uint RenderFlags, bool 
 	const bool bForceHidden						= (PrimitiveData.VisibilityFlags & PRIMITIVE_VISIBILITY_FLAG_FORCE_HIDDEN) != 0u;
 	const bool bVisibleInGame					= (PrimitiveData.VisibilityFlags & PRIMITIVE_VISIBILITY_FLAG_VISIBLE_IN_GAME) != 0u;
 	const bool bVisibleInEditor					= (PrimitiveData.VisibilityFlags & PRIMITIVE_VISIBILITY_FLAG_VISIBLE_IN_EDITOR) != 0u;
+	const bool bVisibleInMainPass				= (PrimitiveData.VisibilityFlags & PRIMITIVE_VISIBILITY_FLAG_VISIBLE_IN_MAIN_PASS) != 0u;
 	const bool bVisibleInReflectionCaptures		= (PrimitiveData.VisibilityFlags & PRIMITIVE_VISIBILITY_FLAG_VISIBLE_IN_REFLECTION_CAPTURES) != 0u;
 	//const bool bVisibleInRealTimeSkyCaptures	= (PrimitiveData.VisibilityFlags & PRIMITIVE_VISIBILITY_FLAG_VISIBLE_IN_REAL_TIME_SKY_CAPTURES) != 0u;
 	//const bool bVisibleInRayTracing			= (PrimitiveData.VisibilityFlags & PRIMITIVE_VISIBILITY_FLAG_VISIBLE_IN_RAY_TRACING) != 0u;
@@ -113,9 +114,22 @@ bool IsPrimitiveShown(FPrimitiveSceneData PrimitiveData, uint RenderFlags, bool 
 	const bool bGameShowFlag					= (RenderFlags & NANITE_RENDER_FLAG_GAME_SHOW_FLAG_ENABLED) != 0u;
 	const bool bIsLumenCapture					= (RenderFlags & NANITE_RENDER_FLAG_IS_LUMEN_CAPTURE) != 0u;
 
+	// TODO: Make this explicit in RenderFlags?
+	const bool bIsMainPass = !bIsLumenCapture && !bIsShadowPass && (CULLING_PASS != CULLING_PASS_EXPLICIT_LIST);
+
+	if (RenderFlags & NANITE_RENDER_FLAG_DRAW_ONLY_RAYTRACING_FAR_FIELD)
+	{
+		return (PrimitiveData.Flags & PRIMITIVE_SCENE_DATA_FLAG_RAYTRACING_FAR_FIELD);
+	}
+
 	if (bForceHidden)
 	{
 		// Primitive is forcibly hidden
+		return false;
+	}
+
+	if (bIsMainPass && !bVisibleInMainPass)
+	{
 		return false;
 	}
 
@@ -190,6 +204,7 @@ bool IsPrimitiveShown(FPrimitiveSceneData PrimitiveData, uint RenderFlags, bool 
 uint NumInstances;
 uint NumViews;
 int ImposterMaxPixels;
+uint IsExplicitDraw;
 
 StructuredBuffer<FInstanceDraw>			InInstanceDraws;
 Buffer<uint>							InOccludedInstancesArgs;
@@ -210,7 +225,7 @@ StructuredBuffer<uint>					InPrimitiveFilterBuffer;
 
 RWStructuredBuffer<FInstanceDraw>		OutOccludedInstances;
 RWBuffer<uint>							OutOccludedInstancesArgs;
-RWByteAddressBuffer						OutMainAndPostNodesAndClusterBatches;
+RWByteAddressBuffer						OutCandidateNodes;
 RWStructuredBuffer<FQueueState>			OutQueueState;
 
 #if DEBUG_FLAGS
@@ -238,6 +253,7 @@ void InstanceCull(
 	ViewDrawGroup.NumViews = 1U;
 
 	const bool bIsPostPass = (CULLING_PASS == CULLING_PASS_OCCLUSION_POST);
+	const bool bIsExplicitDraw = IsExplicitDraw != 0;
 
 #if INSTANCE_CULL_USE_WORK_GROUP_BUFFER
 
@@ -342,7 +358,7 @@ void InstanceCull(
 
 	#if PRIMITIVE_FILTER
 		BRANCH
-		if ((InPrimitiveFilterBuffer[InstanceData.PrimitiveId >> 5u] & BitFieldMaskU32(1u, InstanceData.PrimitiveId & 31u)) != 0u)
+		if (!bIsExplicitDraw && (InPrimitiveFilterBuffer[InstanceData.PrimitiveId >> 5u] & BitFieldMaskU32(1u, InstanceData.PrimitiveId & 31u)) != 0u)
 		{
 			// Primitive has been filtered out
 			return;
@@ -352,7 +368,7 @@ void InstanceCull(
 		const bool bIsShadowPass = (DEPTH_ONLY != 0);
 		
 		BRANCH
-		if (!IsPrimitiveShown(PrimitiveData, RenderFlags, bIsShadowPass))
+		if (!bIsExplicitDraw && !IsPrimitiveShown(PrimitiveData, RenderFlags, bIsShadowPass))
 		{
 			// Primitive is not visible - cull it
 			return;
@@ -376,7 +392,21 @@ void InstanceCull(
 			uint ViewId = ViewDrawGroup.FirstView + ViewIndex;
 
 			FNaniteView NaniteView = GetNaniteView(ViewId);
-			FInstanceDynamicData DynamicData = CalculateInstanceDynamicData(NaniteView, InstanceData);
+
+			// Check if the primitive is hidden in this view due to bOwnerNoSee or bOnlyOwnerSee
+			const uint NumOwnerShipPrimsPerView = Scene.NaniteOwnershipVisibility.PrimitivesPerView;
+			BRANCH
+			if (!bIsExplicitDraw && NumOwnerShipPrimsPerView > 0 && NaniteView.SceneRendererPrimaryViewId >= 0)
+			{
+				const uint HiddenPrimitivesIdx = NumOwnerShipPrimsPerView * NaniteView.SceneRendererPrimaryViewId + InstanceData.PrimitiveId;
+				BRANCH
+				if ((Scene.NaniteOwnershipVisibility.HiddenPrimitives[HiddenPrimitivesIdx >> 5u] & BitFieldMaskU32(1u, HiddenPrimitivesIdx & 31u)) != 0u)
+				{
+					continue;
+				}
+			}
+
+			FInstanceDynamicData DynamicData = CalculateInstanceDynamicData(NaniteView, InstanceData, true);
 
 			const bool bLightingChannelMismatch = NaniteView.bUseLightingChannelMask && ((NaniteView.LightingChannelMask & PrimLightingChannelMask) == 0u);
 
@@ -498,7 +528,8 @@ void InstanceCull(
 					Node.InstanceId = InstanceId;
 					Node.NodeIndex = 0;
 					Node.EnabledBitmask = NANITE_BVH_NODE_ENABLE_MASK;
-					StoreCandidateNode( OutMainAndPostNodesAndClusterBatches, NodeOffset, Node, bIsPostPass );
+					Node.AssemblyTransformIndex = NANITE_MAX_ASSEMBLY_TRANSFORMS;
+					StoreCandidateNodeData( OutCandidateNodes, NodeOffset, PackCandidateNode( Node ), bIsPostPass );
 				}
 			}
 		}

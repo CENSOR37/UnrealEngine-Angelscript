@@ -4,10 +4,11 @@
 #include "RigVMStringUtils.h"
 #include "RigVMCore/RigVMRegistry.h"
 #include "RigVMCore/RigVMStruct.h"
+#include "AutoRTFM.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(RigVMDispatch_Switch)
 
-FName FRigVMDispatch_SwitchInt32::GetArgumentNameForOperandIndex(int32 InOperandIndex, int32 InTotalOperands) const
+FName FRigVMDispatch_SwitchInt32::GetArgumentNameForOperandIndex(int32 InOperandIndex, int32 InTotalOperands, FRigVMRegistryHandle& InRegistry) const
 {
 	static const FLazyName ArgumentNames[] = {
 		IndexName,
@@ -17,15 +18,14 @@ FName FRigVMDispatch_SwitchInt32::GetArgumentNameForOperandIndex(int32 InOperand
 	return ArgumentNames[InOperandIndex];
 }
 
-const TArray<FRigVMTemplateArgumentInfo>& FRigVMDispatch_SwitchInt32::GetArgumentInfos() const
+const TArray<FRigVMTemplateArgumentInfo>& FRigVMDispatch_SwitchInt32::GetArgumentInfos(FRigVMRegistryHandle& InRegistry) const
 {
-	static TArray<FRigVMTemplateArgumentInfo> Arguments;
-	if(Arguments.IsEmpty())
+	if(CachedArgumentInfos.IsEmpty())
 	{
-		Arguments.Emplace(IndexName, ERigVMPinDirection::Input, RigVMTypeUtils::TypeIndex::Int32);
-		Arguments.Emplace(FRigVMStruct::ControlFlowBlockToRunName, ERigVMPinDirection::Hidden, RigVMTypeUtils::TypeIndex::FName);
+		CachedArgumentInfos.Emplace(IndexName, ERigVMPinDirection::Input, RigVMTypeUtils::TypeIndex::Int32);
+		CachedArgumentInfos.Emplace(FRigVMStruct::ControlFlowBlockToRunName, ERigVMPinDirection::Hidden, RigVMTypeUtils::TypeIndex::FName);
 	}
-	return Arguments;
+	return CachedArgumentInfos;
 }
 
 const TArray<FRigVMExecuteArgument>& FRigVMDispatch_SwitchInt32::GetExecuteArguments_Impl(const FRigVMDispatchContext& InContext) const
@@ -120,7 +120,7 @@ const TArray<FName>& FRigVMDispatch_SwitchInt32::GetControlFlowBlocks_Impl(const
 	return DefaultBlocks;
 }
 
-FRigVMFunctionPtr FRigVMDispatch_SwitchInt32::GetDispatchFunctionImpl(const FRigVMTemplateTypeMap& InTypes) const
+FRigVMFunctionPtr FRigVMDispatch_SwitchInt32::GetDispatchFunctionImpl(const FRigVMTemplateTypeMap& InTypes, const FRigVMRegistryHandle& InRegistry) const
 {
 	return &FRigVMDispatch_SwitchInt32::Execute;
 }
@@ -132,8 +132,8 @@ void FRigVMDispatch_SwitchInt32::Execute(FRigVMExtendedExecuteContext& InContext
 	check(Handles[1].IsName());
 #endif
 
-	const int32 Index = *(const int32*)Handles[0].GetData();
-	FName& BlockToRun = *(FName*)Handles[1].GetData();
+	const int32 Index = *reinterpret_cast<const int32*>(Handles[0].GetInputData());
+	FName& BlockToRun = *reinterpret_cast<FName*>(Handles[1].GetOutputData());
 
 	if(BlockToRun.IsNone())
 	{
@@ -147,12 +147,31 @@ void FRigVMDispatch_SwitchInt32::Execute(FRigVMExtendedExecuteContext& InContext
 
 FName FRigVMDispatch_SwitchInt32::GetCaseName(int32 InIndex)
 {
-	return FRigVMBranchInfo::GetFixedArrayLabel(CasesName, *FString::FromInt(InIndex));
+	using MapType = TMap<int32, FName>;
+	UE_AUTORTFM_DECLARE_THREAD_LOCAL_VAR(MapType, NamesFromInt);
+
+	if (FName* Found = NamesFromInt.Find(InIndex))
+	{
+		return *Found;
+	}
+	
+	const FName Result = FRigVMBranchInfo::GetFixedArrayLabel(CasesName, *FString::FromInt(InIndex));
+	NamesFromInt.Add(InIndex, Result);
+	return Result;
 }
 
 FName FRigVMDispatch_SwitchInt32::GetCaseDisplayName(int32 InIndex)
 {
-	static constexpr TCHAR Format[] = TEXT("Case %d");
-	return *FString::Printf(Format, InIndex);
-}
+	using MapType = TMap<int32, FName>;
+	UE_AUTORTFM_DECLARE_THREAD_LOCAL_VAR(MapType, NamesFromInt);
 
+    if (FName* Found = NamesFromInt.Find(InIndex))
+    {
+    	return *Found;
+    }
+    
+	static constexpr TCHAR Format[] = TEXT("Case %d");
+	const FName Result = *FString::Printf(Format, InIndex);
+    NamesFromInt.Add(InIndex, Result);
+    return Result;
+}

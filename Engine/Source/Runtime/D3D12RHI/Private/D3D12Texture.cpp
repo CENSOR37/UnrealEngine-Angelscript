@@ -6,13 +6,13 @@
 
 #include "D3D12Texture.h"
 #include "D3D12RHIPrivate.h"
-#include "TextureProfiler.h"
 #include "ProfilingDebugging/MemoryTrace.h"
 #include "RHIUtilities.h"
 #include "HAL/LowLevelMemStats.h"
 #include "ProfilingDebugging/AssetMetadataTrace.h"
 #include "RHICoreStats.h"
 #include "RHICoreTexture.h"
+#include "RHICoreTextureInitializer.h"
 #include "RHITextureUtils.h"
 
 int64 FD3D12GlobalStats::GDedicatedVideoMemory = 0;
@@ -72,17 +72,6 @@ static TStatId GetD3D12StatEnum(const FD3D12ResourceDesc& ResourceDesc)
 
 void FD3D12TextureStats::UpdateD3D12TextureStats(FD3D12Texture& Texture, const FD3D12ResourceDesc& ResourceDesc, const FRHITextureDesc& TextureDesc, uint64 TextureSize, bool bNewTexture, bool bAllocating)
 {
-#if TEXTURE_PROFILER_ENABLED
-	if (!bNewTexture
-		&& !Texture.ResourceLocation.IsTransient() 
-		&& !EnumHasAnyFlags(TextureDesc.Flags, ETextureCreateFlags::Virtual)
-		&& !Texture.ResourceLocation.IsAliased())
-	{
-		const uint64 SafeSize = bAllocating ? TextureSize : 0;
-		FTextureProfiler::Get()->UpdateTextureAllocation(&Texture, SafeSize, ResourceDesc.Alignment, 0);
-	}
-#endif
-
 	if (TextureSize == 0)
 	{
 		return;
@@ -164,15 +153,7 @@ void FD3D12TextureStats::D3D12TextureAllocated(FD3D12Texture& Texture)
 			const uint64 TextureSize = Texture.ResourceLocation.GetSize();
 			const bool bNewTexture = true;
 			UpdateD3D12TextureStats(Texture, ResourceDesc, TextureDesc, TextureSize, bNewTexture, true);
-
-#if TEXTURE_PROFILER_ENABLED
-			if (!Texture.ResourceLocation.IsAliased())
-			{
-				FTextureProfiler::Get()->AddTextureAllocation(&Texture, TextureSize, ResourceDesc.Alignment, 0);
-			}
-#endif
 		}
-
 	}
 }
 
@@ -192,13 +173,6 @@ void FD3D12TextureStats::D3D12TextureDeleted(FD3D12Texture& Texture)
 
 			const bool bNewTexture = false;
 			UpdateD3D12TextureStats(Texture, ResourceDesc, TextureDesc, TextureSize, bNewTexture, false);
-
-#if TEXTURE_PROFILER_ENABLED
-			if (!EnumHasAnyFlags(TextureDesc.Flags, ETextureCreateFlags::Virtual) && !Texture.ResourceLocation.IsAliased())
-			{
-				FTextureProfiler::Get()->RemoveTextureAllocation(&Texture);
-			}
-#endif
 		}
 	}
 }
@@ -218,9 +192,8 @@ bool FD3D12Texture::CanBe4KAligned(const FD3D12ResourceDesc& Desc, EPixelFormat 
 		return false;
 	}
 
-	// 4KB alignment is only available for read only textures
-	if (!EnumHasAnyFlags(Desc.Flags, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) &&
-		!Desc.NeedsUAVAliasWorkarounds() && // UAV aliased resources are secretly writable.
+	// 4KB alignment is only available for non-RT/DS textures
+	if (!EnumHasAnyFlags(Desc.Flags, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL) &&
 		Desc.SampleDesc.Count == 1)
 	{
 		D3D12_TILE_SHAPE Tile = {};
@@ -242,6 +215,11 @@ bool FD3D12Texture::CanBe4KAligned(const FD3D12ResourceDesc& Desc, EPixelFormat 
 ///////////////////////////////////////////////////////////////////////////////////////////
 
 using namespace D3D12RHI;
+
+void FD3D12DynamicRHI::SetFormatAliasedTexturesMustBeCreatedUsingCommonLayout(bool bValue)
+{
+	bFormatAliasedTexturesMustBeCreatedUsingCommonLayout = bValue;
+}
 
 FD3D12ResourceDesc FD3D12DynamicRHI::GetResourceDesc(const FRHITextureDesc& TextureDesc) const
 {
@@ -353,7 +331,7 @@ FD3D12ResourceDesc FD3D12DynamicRHI::GetResourceDesc(const FRHITextureDesc& Text
 		ResourceDesc.UAVPixelFormat = GetBlockCompressedFormatUAVAliasFormat(TextureDesc.Format);
 	}
 
-	if (EnumHasAnyFlags(TextureDesc.Flags, TexCreate_UAV) && !ResourceDesc.NeedsUAVAliasWorkarounds())
+	if (EnumHasAnyFlags(TextureDesc.Flags, TexCreate_UAV))
 	{
 		ResourceDesc.Flags |= D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
 	}
@@ -500,7 +478,8 @@ bool FD3D12DynamicRHI::RHIGetTextureMemoryVisualizeData(FColor* /*TextureData*/,
 /**
  * Creates a 2D texture optionally guarded by a structured exception handler.
  */
-void SafeCreateTexture2D(FD3D12Device* pDevice, 
+void SafeCreateTexture2D(
+	FD3D12Device* pDevice, 
 	FD3D12Adapter* Adapter,
 	const FD3D12ResourceDesc& TextureDesc,
 	const D3D12_CLEAR_VALUE* ClearValue, 
@@ -508,7 +487,8 @@ void SafeCreateTexture2D(FD3D12Device* pDevice,
 	FD3D12BaseShaderResource* Owner,
 	EPixelFormat Format,
 	ETextureCreateFlags Flags,
-	D3D12_RESOURCE_STATES InitialState,
+	ED3D12Access InInitialD3D12Access,
+	ED3D12Access InDefaultD3D12Access,
 	const TCHAR* Name)
 {
 
@@ -539,8 +519,18 @@ void SafeCreateTexture2D(FD3D12Device* pDevice,
 			{
 				FD3D12Resource* Resource = nullptr;
 				VERIFYD3D12CREATETEXTURERESULT(
-					Adapter->CreateReservedResource(TextureDesc, pDevice->GetGPUMask(), InitialState, ED3D12ResourceStateMode::MultiState, InitialState, ClearValue, &Resource, Name, false),
-					TextureDesc, pDevice->GetDevice());
+					Adapter->CreateReservedResource(
+						TextureDesc,
+						pDevice->GetGPUMask(),
+						InInitialD3D12Access,
+						ED3D12ResourceStateMode::MultiState,
+						InDefaultD3D12Access,
+						ClearValue,
+						&Resource,
+						Name,
+						false),
+					TextureDesc,
+					pDevice->GetDevice());
 
 				D3D12_RESOURCE_ALLOCATION_INFO AllocInfo = pDevice->GetResourceAllocationInfo(TextureDesc);
 
@@ -555,7 +545,17 @@ void SafeCreateTexture2D(FD3D12Device* pDevice,
 			}
 			else
 			{
-				VERIFYD3D12CREATETEXTURERESULT(pDevice->GetTextureAllocator().AllocateTexture(TextureDesc, ClearValue, Format, *OutTexture2D, InitialState, Name), TextureDesc, pDevice->GetDevice());
+				VERIFYD3D12CREATETEXTURERESULT(
+					pDevice->GetTextureAllocator().AllocateTexture(
+						TextureDesc,
+						ClearValue,
+						Format,
+						*OutTexture2D,
+						InInitialD3D12Access,
+						InDefaultD3D12Access,
+						Name),
+					TextureDesc,
+					pDevice->GetDevice());
 			}
 
 			OutTexture2D->SetOwner(Owner);
@@ -592,34 +592,34 @@ FD3D12Texture* FD3D12DynamicRHI::CreateNewD3D12Texture(const FRHITextureCreateDe
 	return new FD3D12Texture(CreateDesc, Device);
 }
 
-D3D12_CLEAR_VALUE* FD3D12DynamicRHI::FillClearValue(D3D12_CLEAR_VALUE& ClearValue, const FD3D12ResourceDesc& ResourceDesc, const FRHITextureCreateDesc& CreateDesc) const
+D3D12_CLEAR_VALUE* UE::D3D12RHI::TextureUtils::FillClearValue(D3D12_CLEAR_VALUE& ClearValue, const FD3D12ResourceDesc& ResourceDesc, const FRHITextureDesc& TextureDesc)
 {
 	bool bCreateRTV = EnumHasAnyFlags(ResourceDesc.Flags, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET);
 	bool bCreateDSV = EnumHasAnyFlags(ResourceDesc.Flags, D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL);
 
-	const DXGI_FORMAT PlatformResourceFormat = UE::DXGIUtilities::GetPlatformTextureResourceFormat((DXGI_FORMAT)GPixelFormats[CreateDesc.Format].PlatformFormat, CreateDesc.Flags);
+	const DXGI_FORMAT PlatformResourceFormat = UE::DXGIUtilities::GetPlatformTextureResourceFormat((DXGI_FORMAT)GPixelFormats[TextureDesc.Format].PlatformFormat, TextureDesc.Flags);
 
 	D3D12_CLEAR_VALUE* ClearValuePtr = nullptr;
-	if (bCreateDSV && CreateDesc.ClearValue.ColorBinding == EClearBinding::EDepthStencilBound)
+	if (bCreateDSV && TextureDesc.ClearValue.ColorBinding == EClearBinding::EDepthStencilBound)
 	{
 		const DXGI_FORMAT PlatformDepthStencilFormat = UE::DXGIUtilities::FindDepthStencilFormat(PlatformResourceFormat);
 
-		ClearValue = CD3DX12_CLEAR_VALUE(PlatformDepthStencilFormat, CreateDesc.ClearValue.Value.DSValue.Depth, (uint8)CreateDesc.ClearValue.Value.DSValue.Stencil);
+		ClearValue = CD3DX12_CLEAR_VALUE(PlatformDepthStencilFormat, TextureDesc.ClearValue.Value.DSValue.Depth, (uint8)TextureDesc.ClearValue.Value.DSValue.Stencil);
 		ClearValuePtr = &ClearValue;
 	}
-	else if (bCreateRTV && CreateDesc.ClearValue.ColorBinding == EClearBinding::EColorBound)
+	else if (bCreateRTV && TextureDesc.ClearValue.ColorBinding == EClearBinding::EColorBound)
 	{
-		const bool bSRGB = EnumHasAnyFlags(CreateDesc.Flags, TexCreate_SRGB);
+		const bool bSRGB = EnumHasAnyFlags(TextureDesc.Flags, TexCreate_SRGB);
 		const DXGI_FORMAT PlatformRenderTargetFormat = UE::DXGIUtilities::FindShaderResourceFormat(PlatformResourceFormat, bSRGB);
 
-		ClearValue = CD3DX12_CLEAR_VALUE(PlatformRenderTargetFormat, CreateDesc.ClearValue.Value.Color);
+		ClearValue = CD3DX12_CLEAR_VALUE(PlatformRenderTargetFormat, TextureDesc.ClearValue.Value.Color);
 		ClearValuePtr = &ClearValue;
 	}
 
 	return ClearValuePtr;
 }
 
-FD3D12DynamicRHI::FCreateTextureInternalResult FD3D12DynamicRHI::CreateTextureInternal(const FRHITextureCreateDesc& InCreateDesc, bool bHasInitialData, ID3D12ResourceAllocator* ResourceAllocator)
+FD3D12DynamicRHI::FCreateTextureInternalResult FD3D12DynamicRHI::CreateTextureInternal(const FRHITextureCreateDesc& InCreateDesc, ID3D12ResourceAllocator* ResourceAllocator)
 {
 #if PLATFORM_WINDOWS
 	TRACE_CPUPROFILER_EVENT_SCOPE(D3D12RHI::CreateTextureInternal);
@@ -633,22 +633,34 @@ FD3D12DynamicRHI::FCreateTextureInternalResult FD3D12DynamicRHI::CreateTextureIn
 	// Virtual textures currently not supported in default D3D12
 	check(!EnumHasAnyFlags(CreateDesc.Flags, TexCreate_Virtual));
 
+	const bool bCreateAsCopyDest = (ResourceAllocator == nullptr && CreateDesc.InitAction != ERHITextureInitAction::Default);
+
 	// Get the resource desc
 	FD3D12ResourceDesc ResourceDesc = GetResourceDesc(CreateDesc);
 
 	D3D12_CLEAR_VALUE ClearValue;
-	D3D12_CLEAR_VALUE* ClearValuePtr = FillClearValue(ClearValue, ResourceDesc, CreateDesc);
+	D3D12_CLEAR_VALUE* ClearValuePtr = UE::D3D12RHI::TextureUtils::FillClearValue(ClearValue, ResourceDesc, CreateDesc);
 
 	const FD3D12Resource::FD3D12ResourceTypeHelper Type(ResourceDesc, D3D12_HEAP_TYPE_DEFAULT);
-	const D3D12_RESOURCE_STATES DesiredState = Type.GetOptimalInitialState(CreateDesc.InitialState, true);
+	const ED3D12Access DesiredD3D12Access = Type.GetOptimalInitialD3D12Access(ConvertToD3D12Access(CreateDesc.InitialState), true);
 
-	const D3D12_RESOURCE_STATES CreateState =
-		// When creating a resource with castable formats, d3d12 uses enhanced barriers behind the scenes which means we have to start it in the "common" state to use "legacy" barriers
-		ResourceDesc.SupportsUncompressedUAV() ? D3D12_RESOURCE_STATE_COMMON
-		// If we have initial data, we want the resource created in COPY_DEST so we can copy the data immediately
-		: bHasInitialData ? D3D12_RESOURCE_STATE_COPY_DEST
-		// Otherwise, create the resource in the caller's specified state
-		: DesiredState;
+	const ED3D12Access InitialD3D12Access = [DesiredD3D12Access, bCreateAsCopyDest, &ResourceDesc]() {
+		if (bFormatAliasedTexturesMustBeCreatedUsingCommonLayout
+			&& ResourceDesc.SupportsUncompressedUAV())
+		{
+			// When creating a resource with castable formats, d3d12 uses enhanced barriers behind the scenes
+			// which means we have to start it in the "common" state to then transition it to "legacy" barriers
+			return ED3D12Access::Common;
+		}
+		else
+		{
+			return bCreateAsCopyDest ?
+				// If we have initial data, we want the resource created in COPY_DEST so we can copy the data immediately
+				ED3D12Access::CopyDest :
+				// Otherwise, create the resource in the calculated optimal state
+				DesiredD3D12Access;
+		}
+	}();
 
 	FD3D12Adapter* Adapter = &GetAdapter();
 	FD3D12Texture* D3D12TextureOut = Adapter->CreateLinkedObject<FD3D12Texture>(CreateDesc.GPUMask, [&](FD3D12Device* Device, FD3D12Texture* FirstLinkedObject)
@@ -668,7 +680,17 @@ FD3D12DynamicRHI::FCreateTextureInternalResult FD3D12DynamicRHI::CreateTextureIn
 		if (ResourceAllocator)
 		{
 			const D3D12_HEAP_TYPE HeapType = EnumHasAnyFlags(CreateDesc.Flags, TexCreate_CPUReadback) ? D3D12_HEAP_TYPE_READBACK : D3D12_HEAP_TYPE_DEFAULT;
-			ResourceAllocator->AllocateTexture(Device->GetGPUIndex(), HeapType, ResourceDesc, (EPixelFormat)CreateDesc.Format, ED3D12ResourceStateMode::Default, CreateState, ClearValuePtr, CreateDesc.DebugName, Location);
+			ResourceAllocator->AllocateTexture(
+				Device->GetGPUIndex(),
+				HeapType,
+				ResourceDesc,
+				(EPixelFormat)CreateDesc.Format,
+				InitialD3D12Access,
+				ED3D12ResourceStateMode::Default,
+				DesiredD3D12Access,
+				ClearValuePtr,
+				CreateDesc.DebugName,
+				Location);
 			Location.SetOwner(NewTexture);
 		}
 		else if(EnumHasAnyFlags(CreateDesc.Flags, TexCreate_CPUReadback))
@@ -690,7 +712,19 @@ FD3D12DynamicRHI::FCreateTextureInternalResult FD3D12DynamicRHI::CreateTextureIn
 			if (ResourceDesc.bReservedResource)
 			{
 				FD3D12Resource* Resource = nullptr;
-				VERIFYD3D12CREATETEXTURERESULT(Adapter->CreateReservedResource(ResourceDesc, Device->GetGPUMask(), CreateState, ED3D12ResourceStateMode::MultiState, CreateState, ClearValuePtr, &Resource, CreateDesc.DebugName, false), ResourceDesc, Device->GetDevice());
+				VERIFYD3D12CREATETEXTURERESULT(
+					Adapter->CreateReservedResource(
+						ResourceDesc,
+						Device->GetGPUMask(),
+						InitialD3D12Access,
+						ED3D12ResourceStateMode::MultiState,
+						DesiredD3D12Access,
+						ClearValuePtr,
+						&Resource,
+						CreateDesc.DebugName,
+						false),
+					ResourceDesc,
+					Device->GetDevice());
 
 				D3D12_RESOURCE_ALLOCATION_INFO AllocInfo = Device->GetResourceAllocationInfo(ResourceDesc);
 
@@ -703,14 +737,25 @@ FD3D12DynamicRHI::FCreateTextureInternalResult FD3D12DynamicRHI::CreateTextureIn
 			}
 			else
 			{
-				VERIFYD3D12CREATETEXTURERESULT(Device->GetTextureAllocator().AllocateTexture(ResourceDesc, ClearValuePtr, CreateDesc.Format, Location, CreateState, CreateDesc.DebugName), ResourceDesc, Device->GetDevice());
+				VERIFYD3D12CREATETEXTURERESULT(
+					Device->GetTextureAllocator().AllocateTexture(
+						ResourceDesc,
+						ClearValuePtr,
+						CreateDesc.Format,
+						Location,
+						InitialD3D12Access,
+						DesiredD3D12Access,
+						CreateDesc.DebugName),
+					ResourceDesc,
+					Device->GetDevice());
 			}
 
 			Location.SetOwner(NewTexture);
 		}
 		else
 		{
-			SafeCreateTexture2D(Device,
+			SafeCreateTexture2D(
+				Device,
 				Adapter,
 				ResourceDesc,
 				ClearValuePtr,
@@ -718,22 +763,25 @@ FD3D12DynamicRHI::FCreateTextureInternalResult FD3D12DynamicRHI::CreateTextureIn
 				NewTexture,
 				CreateDesc.Format,
 				CreateDesc.Flags,
-				CreateState,
+				InitialD3D12Access,
+				DesiredD3D12Access,
 				CreateDesc.DebugName);
 		}
 
 		// Unlock immediately if no initial data
-		if (!bHasInitialData)
+		if (!bCreateAsCopyDest)
 		{
 			Location.UnlockPoolData();
 		}
 
 		check(Location.IsValid());
 
+#if !D3D12RHI_SUPPORTS_UNCOMPRESSED_UAV
 		if (ResourceDesc.NeedsUAVAliasWorkarounds())
 		{
-			Adapter->CreateUAVAliasResource(ClearValuePtr, CreateDesc.DebugName, Location);
+			Adapter->CreateUAVAliasResourceDesc(Location);
 		}
+#endif
 
 		NewTexture->CreateViews(FirstLinkedObject);
 
@@ -751,8 +799,8 @@ FD3D12DynamicRHI::FCreateTextureInternalResult FD3D12DynamicRHI::CreateTextureIn
 
 	FCreateTextureInternalResult Result{};
 	Result.Texture = D3D12TextureOut;
-	Result.CreateState = CreateState;
-	Result.DesiredState = DesiredState;
+	Result.CreateD3D12Access = InitialD3D12Access;
+	Result.DesiredD3D12Access = DesiredD3D12Access;
 
 	return Result;
 #else
@@ -762,46 +810,253 @@ FD3D12DynamicRHI::FCreateTextureInternalResult FD3D12DynamicRHI::CreateTextureIn
 #endif // PLATFORM_WINDOWS
 }
 
-static void ReconcileInitialState(FRHICommandListBase& RHICmdList, FD3D12Texture* Texture, D3D12_RESOURCE_STATES CurrentState, D3D12_RESOURCE_STATES NeededState)
+void UE::D3D12RHI::TextureUtils::ReconcileInitialState(
+	FRHICommandListBase& RHICmdList,
+	FD3D12Texture* Texture,
+	ED3D12Access CurrentD3D12Access,
+	ED3D12Access NeededD3D12Access)
 {
-	if (CurrentState != NeededState)
+	if (CurrentD3D12Access != NeededD3D12Access)
 	{
-		RHICmdList.EnqueueLambda([Texture, CurrentState, NeededState](FRHICommandListBase& ExecutingCmdList)
+		RHICmdList.EnqueueLambda([Texture, CurrentD3D12Access, NeededD3D12Access](FRHICommandListBase& ExecutingCmdList)
 		{
 			for (FD3D12Texture::FLinkedObjectIterator TextureIt(Texture); TextureIt; ++TextureIt)
 			{
 				const uint32 GPUIndex = TextureIt->GetParentDevice()->GetGPUIndex();
 
 				FD3D12CommandContext& Context = FD3D12CommandContext::Get(ExecutingCmdList, GPUIndex);
-				Context.AddTransitionBarrier(TextureIt->GetResource(), CurrentState, NeededState, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES);
+				Context.AddBarrier(
+					TextureIt->GetResource(),
+					CurrentD3D12Access,
+					NeededD3D12Access,
+					D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES);
 			}
 		});
 	}
 }
 
-FD3D12Texture* FD3D12DynamicRHI::FinalizeCreateTexture(FRHICommandListBase& RHICmdList, const FRHITextureCreateDesc& CreateDesc, const FCreateTextureInternalResult& CreateResult) const
+static uint32 CalculateSubresourceCount(const FRHITextureDesc& TextureDesc)
 {
-	if (CreateDesc.BulkData)
+	// each mip of each array slice counts as a subresource
+	uint16 ArraySize = TextureDesc.IsTextureArray() ? TextureDesc.ArraySize : 1;
+	if (TextureDesc.IsTextureCube())
 	{
-		// Make sure the resource is in the copy dest state before enqueuing the copy
-		ReconcileInitialState(RHICmdList, CreateResult.Texture, CreateResult.CreateState, D3D12_RESOURCE_STATE_COPY_DEST);
-
-		// After the copy, make sure the resource is in the requested state
-		CreateResult.Texture->InitializeTextureData(RHICmdList, CreateDesc, CreateResult.DesiredState);
-		CreateDesc.BulkData->Discard();
+		ArraySize *= 6;
 	}
-	else
-	{
-		// Make sure the resource is in the requested state
-		ReconcileInitialState(RHICmdList, CreateResult.Texture, CreateResult.CreateState, CreateResult.DesiredState);
-	}
-
-	return CreateResult.Texture;
+	return TextureDesc.NumMips * ArraySize;
 }
 
-FTextureRHIRef FD3D12DynamicRHI::RHICreateTexture(FRHICommandListBase& RHICmdList, const FRHITextureCreateDesc& CreateDesc)
+uint64 UE::D3D12RHI::TextureUtils::CalculateResourceSize(FD3D12Texture* Texture)
 {
-	return CreateD3D12Texture(RHICmdList, CreateDesc);
+	const uint32 NumSubresources = CalculateSubresourceCount(Texture->GetDesc());
+
+	const D3D12_RESOURCE_DESC& ResourceDesc = Texture->GetResource()->GetDesc();
+	uint64 AllocationSize = 0;
+	Texture->GetParentDevice()->GetDevice()->GetCopyableFootprints(
+		&ResourceDesc,
+		0,
+		NumSubresources,
+		0,
+		nullptr,
+		nullptr,
+		nullptr,
+		&AllocationSize
+	);
+
+	return AllocationSize;
+}
+
+void UE::D3D12RHI::TextureUtils::CopyBulkData(void* UploadMemory, uint64 UploadMemorySize, FD3D12Texture* Texture, FResourceBulkDataInterface* BulkData)
+{
+	const uint32 NumSubresources = CalculateSubresourceCount(Texture->GetDesc());
+	CA_ASSUME(NumSubresources > 0);
+
+	const size_t FootprintsMemorySize = NumSubresources * (sizeof(D3D12_PLACED_SUBRESOURCE_FOOTPRINT) + sizeof(UINT) + sizeof(UINT64));
+	const bool bAllocateOnStack = (FootprintsMemorySize < 4096);
+	void* const FootprintsMemory = bAllocateOnStack ? FMemory_Alloca(FootprintsMemorySize) : FMemory::Malloc(FootprintsMemorySize);
+	ON_SCOPE_EXIT
+	{
+		if (!bAllocateOnStack)
+		{
+			FMemory::Free(FootprintsMemory);
+		}
+	};
+
+	CA_ASSUME(FootprintsMemory != nullptr);
+
+	D3D12_PLACED_SUBRESOURCE_FOOTPRINT* const Footprints = reinterpret_cast<D3D12_PLACED_SUBRESOURCE_FOOTPRINT*>(FootprintsMemory);
+	UINT* const Rows = reinterpret_cast<UINT*>(Footprints + NumSubresources);
+	UINT64* const RowSizeInBytes = reinterpret_cast<UINT64*>(Rows + NumSubresources);
+
+	FD3D12Device* Device = Texture->GetParentDevice();
+
+	const D3D12_RESOURCE_DESC& ResourceDesc = Texture->GetResource()->GetDesc();
+	Device->GetDevice()->GetCopyableFootprints(&ResourceDesc, 0, NumSubresources, 0, Footprints, Rows, RowSizeInBytes, nullptr);
+
+	check(UploadMemorySize >= BulkData->GetResourceBulkDataSize());
+
+	uint8* const DestinationDataStart = reinterpret_cast<uint8*>(UploadMemory);
+	const uint8* const SourceDataStart = reinterpret_cast<const uint8*>(BulkData->GetResourceBulkData());
+
+	const uint8* SrcData = SourceDataStart;
+
+	for (uint32 Subresource = 0; Subresource < NumSubresources; Subresource++)
+	{
+		uint8* DstData = DestinationDataStart + Footprints[Subresource].Offset;
+
+		const uint32 NumRows = Rows[Subresource] * Footprints[Subresource].Footprint.Depth;
+		const uint32 SrcRowPitch = RowSizeInBytes[Subresource];
+		const uint32 DstRowPitch = Footprints[Subresource].Footprint.RowPitch;
+
+		// If src and dst pitch are aligned, which is typically the case for the bulk of the data (most large mips, POT textures), we can use a single large memcpy()
+		if (SrcRowPitch == DstRowPitch)
+		{
+			FMemory::Memcpy(DstData, SrcData, SrcRowPitch * NumRows);
+			SrcData += SrcRowPitch * NumRows;
+		}
+		else
+		{
+			for (uint32 Row = 0; Row < NumRows; ++Row)
+			{
+				FMemory::Memcpy(DstData, SrcData, SrcRowPitch);
+
+				SrcData += SrcRowPitch;
+				DstData += DstRowPitch;
+			}
+		}
+	}
+
+	check(SrcData == SourceDataStart + BulkData->GetResourceBulkDataSize());
+}
+
+// GetCopyableFootprints gives us offsets in reference to the start of the subresource we ask for, so we have to ask for ALL subresources before that one so that we can get the actual offset to the subresource
+D3D12_PLACED_SUBRESOURCE_FOOTPRINT UE::D3D12RHI::TextureUtils::GetInitializerSubresourceFootprint(FD3D12Texture* Texture, uint32 Subresource, uint32& NumRows)
+{
+	FD3D12Device* Device = Texture->GetParentDevice();
+	const FD3D12ResourceDesc& ResourceDesc = Texture->GetResource()->GetDesc();
+
+	const uint32 MaxSubresources = CalculateSubresourceCount(Texture->GetDesc());
+	const uint32 SubresourceIndex = Subresource < MaxSubresources ? Subresource : (MaxSubresources - 1);
+
+	const uint32 NumSubresources = SubresourceIndex + 1;
+
+	const size_t FootprintsMemorySize = NumSubresources * (sizeof(D3D12_PLACED_SUBRESOURCE_FOOTPRINT) + sizeof(UINT));
+	const bool bAllocateOnStack = (FootprintsMemorySize < 4096);
+	void* const FootprintsMemory = bAllocateOnStack ? FMemory_Alloca(FootprintsMemorySize) : FMemory::Malloc(FootprintsMemorySize);
+	ON_SCOPE_EXIT
+	{
+		if (!bAllocateOnStack)
+		{
+			FMemory::Free(FootprintsMemory);
+		}
+	};
+
+	CA_ASSUME(FootprintsMemory != nullptr);
+
+	D3D12_PLACED_SUBRESOURCE_FOOTPRINT* const Footprints = reinterpret_cast<D3D12_PLACED_SUBRESOURCE_FOOTPRINT*>(FootprintsMemory);
+	UINT* const Rows = reinterpret_cast<UINT*>(Footprints + NumSubresources);
+
+	Device->GetDevice()->GetCopyableFootprints(&ResourceDesc, 0, NumSubresources, 0, Footprints, Rows, nullptr, nullptr);
+
+	NumRows = Rows[SubresourceIndex];
+	return Footprints[SubresourceIndex];
+}
+
+static UE::RHICore::FBaseTextureInitializerImplementation CreateTextureInitializerForWriting(FRHICommandListBase& RHICmdList, const FD3D12DynamicRHI::FCreateTextureInternalResult& CreateResult)
+{
+	FD3D12Texture* Texture = CreateResult.Texture;
+
+	const uint64 TextureSize = UE::D3D12RHI::TextureUtils::CalculateResourceSize(Texture);
+
+	FD3D12ResourceLocation UploadLocation(Texture->GetParentDevice());
+	Texture->GetParentDevice()->GetDefaultFastAllocator().Allocate(TextureSize, D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT, &UploadLocation);
+
+	void* WritableData = UploadLocation.GetMappedBaseAddress();
+
+	return UE::RHICore::FBaseTextureInitializerImplementation(RHICmdList, Texture, WritableData, TextureSize,
+		[Texture = TRefCountPtr<FD3D12Texture>(Texture), CreateD3D12Access = CreateResult.CreateD3D12Access, DesiredD3D12Access = CreateResult.DesiredD3D12Access, UploadLocation = MoveTemp(UploadLocation)](FRHICommandListBase& RHICmdList) mutable
+		{
+			UE::D3D12RHI::TextureUtils::ReconcileInitialState(RHICmdList, Texture, CreateD3D12Access, ED3D12Access::CopyDest);
+
+			Texture->UploadInitialData(RHICmdList, MoveTemp(UploadLocation), DesiredD3D12Access);
+			return TRefCountPtr<FRHITexture>(MoveTemp(Texture));
+		},
+		[Texture = TRefCountPtr<FD3D12Texture>(Texture), WritableData](FRHITextureInitializer::FSubresourceIndex SubresourceIndex)
+		{
+			const FD3D12ResourceDesc& ResourceDesc = Texture->GetResource()->GetDesc();
+
+			const uint32 ArrayOffset = UE::RHICore::GetCombinedArrayIndex(Texture->GetDesc(), SubresourceIndex.FaceIndex, SubresourceIndex.ArrayIndex);
+			const uint32 Subresource = CalcSubresource(SubresourceIndex.MipIndex, ArrayOffset, ResourceDesc.MipLevels);
+
+			uint32 NumRows = 0;
+			const D3D12_PLACED_SUBRESOURCE_FOOTPRINT PlacedFootprint = UE::D3D12RHI::TextureUtils::GetInitializerSubresourceFootprint(Texture, Subresource, NumRows);
+
+			FRHITextureSubresourceInitializer Result{};
+
+			Result.Data = reinterpret_cast<uint8*>(WritableData) + PlacedFootprint.Offset;
+			Result.Stride = PlacedFootprint.Footprint.RowPitch;
+			Result.Size = PlacedFootprint.Footprint.RowPitch * NumRows * PlacedFootprint.Footprint.Depth;
+
+			return Result;
+		}
+	);
+}
+
+uint64 CalculateTextureSize(const FRHITextureDesc& Desc)
+{
+	const FPixelFormatInfo& PixelFormat = GPixelFormats[Desc.Format];
+
+	const uint64 BlockSizeX = FMath::DivideAndRoundUp<uint64>(Desc.Extent.X, PixelFormat.BlockSizeX);
+	const uint64 BlockSizeY = FMath::DivideAndRoundUp<uint64>(Desc.Extent.Y, PixelFormat.BlockSizeY);
+	const uint64 BlockSizeZ = FMath::DivideAndRoundUp<uint64>(Desc.Depth,    PixelFormat.BlockSizeZ);
+	const uint64 BlockCount = BlockSizeX * BlockSizeY * BlockSizeZ;
+	const uint64 ResourceSize = BlockCount * PixelFormat.BlockBytes;
+	const uint64 ResourceCount = Desc.GetSubresourceCount();
+
+	return ResourceSize * ResourceCount;
+}
+
+FRHITextureInitializer FD3D12DynamicRHI::RHICreateTextureInitializer(FRHICommandListBase& RHICmdList, const FRHITextureCreateDesc& CreateDesc)
+{
+	TRACE_CPUPROFILER_EVENT_SCOPE(D3D12RHI::RHICreateTextureInitializer);
+	LLM_SCOPE_DYNAMIC_STAT_OBJECTPATH_FNAME(CreateDesc.OwnerName, ELLMTagSet::Assets);
+	LLM_SCOPE_DYNAMIC_STAT_OBJECTPATH_FNAME(CreateDesc.GetTraceClassName(), ELLMTagSet::AssetClasses);
+	UE_TRACE_METADATA_SCOPE_ASSET_FNAME(CreateDesc.DebugName, CreateDesc.GetTraceClassName(), CreateDesc.OwnerName);
+
+	FCreateTextureInternalResult CreateResult = CreateTextureInternal(CreateDesc, nullptr);
+
+	if (CreateDesc.InitAction == ERHITextureInitAction::Default)
+	{
+		// Just return the texture with its default contents
+		return UE::RHICore::FBaseTextureInitializerImplementation(RHICmdList, CreateResult.Texture,
+			[Texture = TRefCountPtr<FD3D12Texture>(CreateResult.Texture), CreateD3D12Access = CreateResult.CreateD3D12Access, DesiredD3D12Access = CreateResult.DesiredD3D12Access](FRHICommandListBase& RHICmdList) mutable
+			{
+				UE::D3D12RHI::TextureUtils::ReconcileInitialState(RHICmdList, Texture, CreateD3D12Access, DesiredD3D12Access);
+				return TRefCountPtr<FRHITexture>(MoveTemp(Texture));
+			}
+		);
+	}
+
+	if (CreateDesc.InitAction == ERHITextureInitAction::BulkData)
+	{
+		check(CreateDesc.BulkData);
+
+		UE::RHICore::FBaseTextureInitializerImplementation Initializer(CreateTextureInitializerForWriting(RHICmdList, CreateResult));
+
+		UE::D3D12RHI::TextureUtils::CopyBulkData(Initializer.GetWritableData(), Initializer.GetWritableSize(), CreateResult.Texture, CreateDesc.BulkData);
+
+		// Discard the bulk data's contents.
+		CreateDesc.BulkData->Discard();
+
+		return MoveTemp(Initializer);
+	}
+
+	if (CreateDesc.InitAction == ERHITextureInitAction::Initializer)
+	{
+		return CreateTextureInitializerForWriting(RHICmdList, CreateResult);
+	}
+
+	return UE::RHICore::HandleUnknownTextureInitializerInitAction(RHICmdList, CreateDesc);
 }
 
 class FWaitInitialMipDataUploadTask
@@ -906,11 +1161,6 @@ FTextureRHIRef FD3D12DynamicRHI::RHIAsyncCreateTexture2D(uint32 SizeX, uint32 Si
 		SubResourceData[MipIndex].SlicePitch = MipSize;
 	}
 
-	// All resources used in a COPY command list must begin in the COMMON state. 
-	// COPY_SOURCE and COPY_DEST are "promotable" states. You can create async texture resources in the COMMON state and still avoid any state transitions by relying on state promotion. 
-	// Also remember that ALL touched resources in a COPY command list decay to COMMON after ExecuteCommandLists completes.
-	const D3D12_RESOURCE_STATES InitialState = D3D12_RESOURCE_STATE_COMMON;
-
 #if !PLATFORM_WINDOWS
 	FRWScopeLock ReadLock(*RHIGetSuspendedLock(), SLT_ReadOnly);
 #endif
@@ -928,7 +1178,9 @@ FTextureRHIRef FD3D12DynamicRHI::RHIAsyncCreateTexture2D(uint32 SizeX, uint32 Si
 			NewTexture,
 			(EPixelFormat)Format,
 			Flags,
-			InitialState,
+			// All resources used in a COPY command list must begin in the COMMON state. 
+			ED3D12Access::Common,
+			ED3D12Access::SRVMask,
 			nullptr);
 
 		D3D12_SHADER_RESOURCE_VIEW_DESC SRVDesc = {};
@@ -1201,6 +1453,17 @@ static uint64 GetPlacedBufferRequiredSize(FD3D12CommandContext& Context, const D
 	return SubresourceSizeAligned + SubresourceSizeUnaligned;
 }
 
+FString GetTextureCopyRegionString(const FSubresourceIndices& Indices, const D3D12_BOX& CopyBox, uint32 SubresourceWidth, uint32 SubresourceHeight, uint32 SubresourceDepth)
+{
+	return FString::Printf(
+		TEXT("Subresource (Mip: %u, Slice: %u, Plane: %u) with dimensions [%u, %u, %u], copying from [%u, %u, %u] to [%u, %u, %u]"),
+		Indices.MipIndex, Indices.SliceIndex, Indices.PlaneIndex,
+		SubresourceWidth, SubresourceHeight, SubresourceDepth,
+		CopyBox.left, CopyBox.top, CopyBox.front,
+		CopyBox.right, CopyBox.bottom, CopyBox.back
+	);
+}
+
 FORCENOINLINE void FD3D12CommandContext::CopyTextureRegionChecked(
 	const D3D12_TEXTURE_COPY_LOCATION* DestCopyLocation, int DestX, int DestY, int DestZ, EPixelFormat DestPixelFormat,
 	const D3D12_TEXTURE_COPY_LOCATION* SourceCopyLocation, const D3D12_BOX* SourceBox, EPixelFormat SourcePixelFormat,
@@ -1214,6 +1477,8 @@ FORCENOINLINE void FD3D12CommandContext::CopyTextureRegionChecked(
 	const FPixelFormatInfo& DestPixelFormatInfo = GPixelFormats[DestPixelFormat];
 	const FPixelFormatInfo& SourcePixelFormatInfo = GPixelFormats[SourcePixelFormat];
 
+#define LAZY_COPY_DECORATOR *GetTextureCopyRegionString(Indices, CopyBox, SubresourceWidth, SubresourceHeight, SubresourceDepth)
+
 	switch (SourceCopyLocation->Type)
 	{
 		// Copy from texture
@@ -1223,16 +1488,16 @@ FORCENOINLINE void FD3D12CommandContext::CopyTextureRegionChecked(
 
 			const D3D12_BOX CopyBox = SourceBox ? *SourceBox : GetSubresourceCopyBox(SourceDesc, DestCopyLocation, Indices, SourcePixelFormatInfo);
 
-			RHI_BREADCRUMB_CHECK_SHIPPINGF(*this, (CopyBox.left % SourcePixelFormatInfo.BlockSizeX) == 0 && (CopyBox.right % SourcePixelFormatInfo.BlockSizeX) == 0, TEXT("Width not aligned to block size for: '%s'"), *DebugName.ToString());
-			RHI_BREADCRUMB_CHECK_SHIPPINGF(*this, (CopyBox.top % SourcePixelFormatInfo.BlockSizeY) == 0 && (CopyBox.bottom % SourcePixelFormatInfo.BlockSizeY) == 0, TEXT("Height not aligned to block size for: '%s'"), *DebugName.ToString());
-				
 			const uint32 SubresourceWidth  = AlignArbitrary<uint32>(FMath::Max<uint32>(1u, SourceDesc.Width >> Indices.MipIndex), SourcePixelFormatInfo.BlockSizeX);
 			const uint32 SubresourceHeight = AlignArbitrary<uint32>(FMath::Max<uint32>(1u, SourceDesc.Height >> Indices.MipIndex), SourcePixelFormatInfo.BlockSizeY);
 			const uint32 SubresourceDepth  = AlignArbitrary<uint32>(SourceDesc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D ? FMath::Max<uint32>(1u, SourceDesc.DepthOrArraySize >> Indices.MipIndex) : 1, SourcePixelFormatInfo.BlockSizeZ);
 
-			RHI_BREADCRUMB_CHECK_SHIPPINGF(*this, CopyBox.left <= CopyBox.right && CopyBox.right <= SubresourceWidth, TEXT("Source width out of bounds for: '%s'"), *DebugName.ToString());
-			RHI_BREADCRUMB_CHECK_SHIPPINGF(*this, CopyBox.top <= CopyBox.bottom && CopyBox.bottom <= SubresourceHeight, TEXT("Source height out of bounds for: '%s'"), *DebugName.ToString());
-			RHI_BREADCRUMB_CHECK_SHIPPINGF(*this, CopyBox.front <= CopyBox.back && CopyBox.back <= SubresourceDepth, TEXT("Source depth out of bounds for: '%s'"), *DebugName.ToString());
+			RHI_BREADCRUMB_CHECK_SHIPPINGF(*this, (CopyBox.left % SourcePixelFormatInfo.BlockSizeX) == 0 && (CopyBox.right % SourcePixelFormatInfo.BlockSizeX) == 0, TEXT("Width not aligned to block size for: '%s', %s"), *DebugName.ToString(), LAZY_COPY_DECORATOR);
+			RHI_BREADCRUMB_CHECK_SHIPPINGF(*this, (CopyBox.top % SourcePixelFormatInfo.BlockSizeY) == 0 && (CopyBox.bottom % SourcePixelFormatInfo.BlockSizeY) == 0, TEXT("Height not aligned to block size for: '%s', %s"), *DebugName.ToString(), LAZY_COPY_DECORATOR);
+				
+			RHI_BREADCRUMB_CHECK_SHIPPINGF(*this, CopyBox.left <= CopyBox.right && CopyBox.right <= SubresourceWidth, TEXT("Source width out of bounds for: '%s', %s"), *DebugName.ToString(), LAZY_COPY_DECORATOR);
+			RHI_BREADCRUMB_CHECK_SHIPPINGF(*this, CopyBox.top <= CopyBox.bottom && CopyBox.bottom <= SubresourceHeight, TEXT("Source height out of bounds for: '%s', %s"), *DebugName.ToString(), LAZY_COPY_DECORATOR);
+			RHI_BREADCRUMB_CHECK_SHIPPINGF(*this, CopyBox.front <= CopyBox.back && CopyBox.back <= SubresourceDepth, TEXT("Source depth out of bounds for: '%s', %s"), *DebugName.ToString(), LAZY_COPY_DECORATOR);
 			break;
 		}
 
@@ -1253,16 +1518,16 @@ FORCENOINLINE void FD3D12CommandContext::CopyTextureRegionChecked(
 			const FSubresourceIndices Indices = GetSubresourceIndices(DestDesc, DestCopyLocation->SubresourceIndex);
 			const D3D12_BOX CopyBox = SourceBox ? GetBoxAdjustedForPixelFormat(*SourceBox, SourcePixelFormatInfo, DestPixelFormatInfo) : GetSubresourceCopyBox(DestDesc, SourceCopyLocation, Indices, DestPixelFormatInfo);
 				
-			RHI_BREADCRUMB_CHECK_SHIPPINGF(*this, DestX % DestPixelFormatInfo.BlockSizeX == 0 && (CopyBox.right - CopyBox.left) % DestPixelFormatInfo.BlockSizeX == 0, TEXT("Width not aligned to block size for: '%s'"), *DebugName.ToString());
-			RHI_BREADCRUMB_CHECK_SHIPPINGF(*this, DestY % DestPixelFormatInfo.BlockSizeY == 0 && (CopyBox.bottom - CopyBox.top) % DestPixelFormatInfo.BlockSizeY == 0, TEXT("Height not aligned to block size for: '%s'"), *DebugName.ToString());
-				
 			const uint32 SubresourceWidth  = AlignArbitrary<uint32>(FMath::Max<uint32>(1u, DestDesc.Width >> Indices.MipIndex), DestPixelFormatInfo.BlockSizeX);
 			const uint32 SubresourceHeight = AlignArbitrary<uint32>(FMath::Max<uint32>(1u, DestDesc.Height >> Indices.MipIndex), DestPixelFormatInfo.BlockSizeY);
 			const uint32 SubresourceDepth  = AlignArbitrary<uint32>(DestDesc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D ? FMath::Max<uint32>(1u, DestDesc.DepthOrArraySize >> Indices.MipIndex) : 1, DestPixelFormatInfo.BlockSizeZ);
 
-			RHI_BREADCRUMB_CHECK_SHIPPINGF(*this, DestX + (CopyBox.right - CopyBox.left) <= SubresourceWidth, TEXT("Dest width out of bounds for: '%s'"), *DebugName.ToString());
-			RHI_BREADCRUMB_CHECK_SHIPPINGF(*this, DestY + (CopyBox.bottom - CopyBox.top) <= SubresourceHeight, TEXT("Dest height out of bounds for: '%s'"), *DebugName.ToString());
-			RHI_BREADCRUMB_CHECK_SHIPPINGF(*this, DestZ + (CopyBox.back - CopyBox.front) <= SubresourceDepth, TEXT("Dest depth out of bounds for: '%s'"), *DebugName.ToString());
+			RHI_BREADCRUMB_CHECK_SHIPPINGF(*this, DestX % DestPixelFormatInfo.BlockSizeX == 0 && (CopyBox.right - CopyBox.left) % DestPixelFormatInfo.BlockSizeX == 0, TEXT("Width not aligned to block size for: '%s', %s"), *DebugName.ToString(), LAZY_COPY_DECORATOR);
+			RHI_BREADCRUMB_CHECK_SHIPPINGF(*this, DestY % DestPixelFormatInfo.BlockSizeY == 0 && (CopyBox.bottom - CopyBox.top) % DestPixelFormatInfo.BlockSizeY == 0, TEXT("Height not aligned to block size for: '%s', %s"), *DebugName.ToString(), LAZY_COPY_DECORATOR);
+				
+			RHI_BREADCRUMB_CHECK_SHIPPINGF(*this, DestX + (CopyBox.right - CopyBox.left) <= SubresourceWidth, TEXT("Dest width out of bounds for: '%s', %s"), *DebugName.ToString(), LAZY_COPY_DECORATOR);
+			RHI_BREADCRUMB_CHECK_SHIPPINGF(*this, DestY + (CopyBox.bottom - CopyBox.top) <= SubresourceHeight, TEXT("Dest height out of bounds for: '%s', %s"), *DebugName.ToString(), LAZY_COPY_DECORATOR);
+			RHI_BREADCRUMB_CHECK_SHIPPINGF(*this, DestZ + (CopyBox.back - CopyBox.front) <= SubresourceDepth, TEXT("Dest depth out of bounds for: '%s', %s"), *DebugName.ToString(), LAZY_COPY_DECORATOR);
 			break;
 		}
 
@@ -1274,6 +1539,8 @@ FORCENOINLINE void FD3D12CommandContext::CopyTextureRegionChecked(
 			break;
 		}
 	}
+
+#undef LAZY_COPY_DECORATOR
 #endif // ENABLE_COPY_TEXTURE_REGION_CHECK
 
 	// Just pass down callchain
@@ -1301,7 +1568,10 @@ FTextureRHIRef FD3D12DynamicRHI::AsyncReallocateTexture2D_RenderThread(FRHIComma
 	CreateDesc.SetOwnerName(OldTexture->GetOwnerName());
 
 	// Allocate a new texture.
-	FD3D12Texture* NewTexture = CreateD3D12Texture(RHICmdList, CreateDesc);
+	const FCreateTextureInternalResult CreateResult = CreateTextureInternal(CreateDesc, nullptr);
+	UE::D3D12RHI::TextureUtils::ReconcileInitialState(RHICmdList, CreateResult.Texture, CreateResult.CreateD3D12Access, CreateResult.DesiredD3D12Access);
+
+	FD3D12Texture* NewTexture = CreateResult.Texture;
 
 	RHICmdList.EnqueueLambda([
 		RootOldTexture = OldTexture,
@@ -1322,8 +1592,16 @@ FTextureRHIRef FD3D12DynamicRHI::AsyncReallocateTexture2D_RenderThread(FRHIComma
 
 			FD3D12CommandContext& Context = FD3D12CommandContext::Get(ExecutingCmdList, DeviceOldTexture->GetParentDevice()->GetGPUIndex());
 
-			FScopedResourceBarrier ScopeResourceBarrierDst(Context, DeviceNewTexture->GetResource(), &DeviceNewTexture->ResourceLocation, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES);
-			FScopedResourceBarrier ScopeResourceBarrierSrc(Context, DeviceOldTexture->GetResource(), &DeviceOldTexture->ResourceLocation, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES);
+			FScopedResourceBarrier ScopeResourceBarrierDst(
+				Context,
+				DeviceNewTexture->GetResource(),
+				ED3D12Access::CopyDest,
+				D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES);
+			FScopedResourceBarrier ScopeResourceBarrierSrc(
+				Context,
+				DeviceOldTexture->GetResource(),
+				ED3D12Access::CopySrc,
+				D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES);
 			Context.FlushResourceBarriers();	// Must flush so the desired state is actually set.
 
 			for (uint32 MipIndex = 0; MipIndex < NumSharedMips; ++MipIndex)
@@ -1870,7 +2148,11 @@ void FD3D12Texture::UpdateTexture(FD3D12CommandContext& Context, uint32 MipIndex
 {
 	LLM_SCOPE_BYNAME(TEXT("D3D12CopyTextureRegion"));
 
-	FScopedResourceBarrier ScopeResourceBarrierDest(Context, GetResource(), &ResourceLocation, D3D12_RESOURCE_STATE_COPY_DEST, MipIndex);
+	FScopedResourceBarrier ScopeResourceBarrierDest(
+		Context,
+		GetResource(),
+		ED3D12Access::CopyDest,
+		MipIndex);
 	// Don't need to transition upload heaps
 
 	CD3DX12_TEXTURE_COPY_LOCATION DestCopyLocation(GetResource()->GetResource(), MipIndex);
@@ -1898,8 +2180,17 @@ void FD3D12Texture::CopyTextureRegion(FD3D12CommandContext& Context, uint32 Dest
 	CD3DX12_TEXTURE_COPY_LOCATION DestCopyLocation(GetResource()->GetResource(), 0);
 	CD3DX12_TEXTURE_COPY_LOCATION SourceCopyLocation(SourceTexture->GetResource()->GetResource(), 0);
 
-	FScopedResourceBarrier ConditionalScopeResourceBarrierDst(Context, GetResource(), &ResourceLocation, D3D12_RESOURCE_STATE_COPY_DEST, DestCopyLocation.SubresourceIndex);
-	FScopedResourceBarrier ConditionalScopeResourceBarrierSrc(Context, SourceTexture->GetResource(), &SourceTexture->ResourceLocation, D3D12_RESOURCE_STATE_COPY_SOURCE, SourceCopyLocation.SubresourceIndex);
+	FScopedResourceBarrier ConditionalScopeResourceBarrierDst(
+		Context,
+		GetResource(),
+		ED3D12Access::CopyDest,
+		DestCopyLocation.SubresourceIndex);
+
+	FScopedResourceBarrier ConditionalScopeResourceBarrierSrc(
+		Context,
+		SourceTexture->GetResource(),
+		ED3D12Access::CopySrc,
+		SourceCopyLocation.SubresourceIndex);
 
 	Context.FlushResourceBarriers();
 	Context.CopyTextureRegionChecked(
@@ -1916,74 +2207,15 @@ void FD3D12Texture::CopyTextureRegion(FD3D12CommandContext& Context, uint32 Dest
 	Context.UpdateResidency(GetResource());
 }
 
-void FD3D12Texture::InitializeTextureData(FRHICommandListBase& RHICmdList, const FRHITextureCreateDesc& CreateDesc, D3D12_RESOURCE_STATES DestinationState)
+void FD3D12Texture::UploadInitialData(
+	FRHICommandListBase& RHICmdList,
+	FD3D12ResourceLocation&& SourceLocation,
+	ED3D12Access InDestinationD3D12Access)
 {
-	// each mip of each array slice counts as a subresource
-	uint16 ArraySize = CreateDesc.IsTextureArray() ? CreateDesc.ArraySize : 1;
-	if (CreateDesc.IsTextureCube())
+	RHICmdList.EnqueueLambda([Texture = this, SourceLocation = MoveTemp(SourceLocation), InDestinationD3D12Access](FRHICommandListBase& ExecutingCmdList)
 	{
-		ArraySize *= 6;
-	}
-	uint32 NumSubresources = CreateDesc.NumMips * ArraySize;
+		const uint32 NumSubresources = CalculateSubresourceCount(Texture->GetDesc());
 
-	FD3D12Device* Device = GetParentDevice();
-
-	size_t MemSize = NumSubresources * (sizeof(D3D12_PLACED_SUBRESOURCE_FOOTPRINT) + sizeof(UINT) + sizeof(UINT64));
-	const bool bAllocateOnStack = (MemSize < 4096);
-	void* Mem = bAllocateOnStack ? FMemory_Alloca(MemSize) : FMemory::Malloc(MemSize);
-	ON_SCOPE_EXIT
-	{
-		if (!bAllocateOnStack)
-		{
-			FMemory::Free(Mem);
-		}
-	};
-
-	D3D12_PLACED_SUBRESOURCE_FOOTPRINT* Footprints = (D3D12_PLACED_SUBRESOURCE_FOOTPRINT*) Mem;
-	check(Footprints);
-	UINT* Rows = (UINT*) (Footprints + NumSubresources);
-	check(Rows);
-	UINT64* RowSizeInBytes = (UINT64*) (Rows + NumSubresources);
-	check(RowSizeInBytes);
-
-	uint64 Size = 0;
-	const D3D12_RESOURCE_DESC& Desc = GetResource()->GetDesc();
-	Device->GetDevice()->GetCopyableFootprints(&Desc, 0, NumSubresources, 0, Footprints, Rows, RowSizeInBytes, &Size);
-
-	FD3D12ResourceLocation SrcResourceLoc(Device);
-	uint8* DstDataBase = (uint8*) Device->GetDefaultFastAllocator().Allocate(Size, D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT, &SrcResourceLoc);
-
-	const uint8* SrcData = (const uint8*)CreateDesc.BulkData->GetResourceBulkData();
-	for (uint32 Subresource = 0; Subresource < NumSubresources; Subresource++)
-	{
-		uint8* DstData = DstDataBase + Footprints[Subresource].Offset;
-
-		const uint32 NumRows = Rows[Subresource] * Footprints[Subresource].Footprint.Depth;
-		const uint32 SrcRowPitch = RowSizeInBytes[Subresource];
-		const uint32 DstRowPitch = Footprints[Subresource].Footprint.RowPitch;
-
-		// If src and dst pitch are aligned, which is typically the case for the bulk of the data (most large mips, POT textures), we can use a single large memcpy()
-		if (SrcRowPitch == DstRowPitch)
-		{
-			memcpy(DstData, SrcData, SrcRowPitch * NumRows);
-			SrcData += SrcRowPitch * NumRows;
-		}
-		else
-		{
-			for (uint32 Row = 0; Row < NumRows; ++Row)
-			{
-				memcpy(DstData, SrcData, SrcRowPitch);
-
-				SrcData += SrcRowPitch;
-				DstData += DstRowPitch;
-			}
-		}
-	}
-
-	check(SrcData == (uint8*)CreateDesc.BulkData->GetResourceBulkData() + CreateDesc.BulkData->GetResourceBulkDataSize());
-
-	RHICmdList.EnqueueLambda([Texture = this, SrcResourceLoc = MoveTemp(SrcResourceLoc), NumSubresources, DestinationState](FRHICommandListBase& ExecutingCmdList)
-	{
 		size_t MemSize = NumSubresources * (sizeof(D3D12_PLACED_SUBRESOURCE_FOOTPRINT) + sizeof(UINT) + sizeof(UINT64));
 		const bool bAllocateOnStack = (MemSize < 4096);
 		void* Mem = bAllocateOnStack ? FMemory_Alloca(MemSize) : FMemory::Malloc(MemSize);
@@ -1995,17 +2227,17 @@ void FD3D12Texture::InitializeTextureData(FRHICommandListBase& RHICmdList, const
 			}
 		};
 
-		D3D12_PLACED_SUBRESOURCE_FOOTPRINT* Footprints = (D3D12_PLACED_SUBRESOURCE_FOOTPRINT*)Mem;
+		D3D12_PLACED_SUBRESOURCE_FOOTPRINT * Footprints = (D3D12_PLACED_SUBRESOURCE_FOOTPRINT*)Mem;
 		check(Footprints);
-		UINT* Rows = (UINT*)(Footprints + NumSubresources);
-		UINT64* RowSizeInBytes = (UINT64*)(Rows + NumSubresources);
+		UINT * Rows = (UINT*)(Footprints + NumSubresources);
+		UINT64 * RowSizeInBytes = (UINT64*)(Rows + NumSubresources);
 
 		uint64 Size = 0;
-		const D3D12_RESOURCE_DESC& Desc = Texture->GetResource()->GetDesc();
-		Texture->GetParentDevice()->GetDevice()->GetCopyableFootprints(&Desc, 0, NumSubresources, SrcResourceLoc.GetOffsetFromBaseOfResource(), Footprints, Rows, RowSizeInBytes, &Size);
+		const D3D12_RESOURCE_DESC & Desc = Texture->GetResource()->GetDesc();
+		Texture->GetParentDevice()->GetDevice()->GetCopyableFootprints(&Desc, 0, NumSubresources, SourceLocation.GetOffsetFromBaseOfResource(), Footprints, Rows, RowSizeInBytes, &Size);
 
 		D3D12_TEXTURE_COPY_LOCATION Src;
-		Src.pResource = SrcResourceLoc.GetResource()->GetResource();
+		Src.pResource = SourceLocation.GetResource()->GetResource();
 		Src.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
 
 		// Initialize all the textures in the chain
@@ -2029,14 +2261,18 @@ void FD3D12Texture::InitializeTextureData(FRHICommandListBase& RHICmdList, const
 			}
 
 			// Update the resource state after the copy has been done (will take care of updating the residency as well)
-			Context.AddTransitionBarrier(Resource, D3D12_RESOURCE_STATE_COPY_DEST, DestinationState, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES);
+			Context.AddBarrier(
+				Resource,
+				ED3D12Access::CopyDest,
+				InDestinationD3D12Access,
+				D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES);
 			Context.ConditionalSplitCommandList();
 
 			// Texture is now written and ready, so unlock the block (locked after creation and can be defragmented if needed)
 			CurrentTexture.ResourceLocation.UnlockPoolData();
 
 			// If the resource is untracked, the destination state must match the default state of the resource.
-			check(Resource->RequiresResourceStateTracking() || (Resource->GetDefaultResourceState() == DestinationState));
+			check(Resource->RequiresResourceStateTracking() || (Resource->GetDefaultAccess() == InDestinationD3D12Access));
 		}
 	});
 }
@@ -2344,7 +2580,11 @@ public:
 
 			CD3DX12_TEXTURE_COPY_LOCATION DestCopyLocation(TextureLink.GetResource()->GetResource(), MipIdx);
 
-			FScopedResourceBarrier ScopeResourceBarrierDest(Context, TextureLink.GetResource(), &TextureLink.ResourceLocation, D3D12_RESOURCE_STATE_COPY_DEST, DestCopyLocation.SubresourceIndex);
+			FScopedResourceBarrier ScopeResourceBarrierDest(
+				Context,
+				TextureLink.GetResource(),
+				ED3D12Access::CopyDest,
+				DestCopyLocation.SubresourceIndex);
 
 			Context.FlushResourceBarriers();
 
@@ -2586,7 +2826,11 @@ void FD3D12DynamicRHI::EndUpdateTexture3D_Internal(FRHICommandListBase& RHICmdLi
 				CD3DX12_TEXTURE_COPY_LOCATION DestCopyLocation(Texture.GetResource()->GetResource(), MipIdx);
 				CD3DX12_TEXTURE_COPY_LOCATION SourceCopyLocation(SrcResourceLocation->GetResource()->GetResource(), PlacedSubresourceFootprint);
 
-				FScopedResourceBarrier ScopeResourceBarrierDest(Context, Texture.GetResource(), &Texture.ResourceLocation, D3D12_RESOURCE_STATE_COPY_DEST, DestCopyLocation.SubresourceIndex);
+				FScopedResourceBarrier ScopeResourceBarrierDest(
+					Context,
+					Texture.GetResource(),
+					ED3D12Access::CopyDest,
+					DestCopyLocation.SubresourceIndex);
 
 				Context.FlushResourceBarriers();
 				Context.UpdateResidency(Texture.GetResource());
@@ -2619,7 +2863,10 @@ void FD3D12DynamicRHI::RHIBindDebugLabelName(FRHICommandListBase& RHICmdList, FR
 		return;
 	}
 
-#if NAME_OBJECTS
+#if RHI_USE_RESOURCE_DEBUG_NAME
+	// Also set on RHI object
+	TextureRHI->SetName(Name);
+
 	FD3D12Texture::FLinkedObjectIterator BaseTexture(GetD3D12TextureFromRHITexture(TextureRHI));
 
 	if (GNumExplicitGPUsForRendering > 1)
@@ -2648,29 +2895,13 @@ void FD3D12DynamicRHI::RHIBindDebugLabelName(FRHICommandListBase& RHICmdList, FR
 
 			DebugName[GPUIndexOffset] = TEXT('0') + BaseTexture->GetParentDevice()->GetGPUIndex();
 
-			SetName(Resource, DebugName);
+			SetD3D12ResourceName(Resource, DebugName);
 		}
 	}
 	else
 	{
-		SetName(BaseTexture->GetResource(), Name);
+		SetD3D12ResourceName(BaseTexture->GetResource(), Name);
 	}
-#endif
-
-	// Also set on RHI object
-	TextureRHI->SetName(Name);
-
-#if TEXTURE_PROFILER_ENABLED
-
-	FD3D12Texture* D3D12Texture = GetD3D12TextureFromRHITexture(TextureRHI);
-	
-	if (!EnumHasAnyFlags(TextureRHI->GetFlags(), TexCreate_Virtual)
-		&& !D3D12Texture->ResourceLocation.IsTransient()
-		&& !D3D12Texture->ResourceLocation.IsAliased())
-	{
-		FTextureProfiler::Get()->UpdateTextureName(TextureRHI);
-	}
-	
 #endif
 }
 
@@ -2703,10 +2934,10 @@ FD3D12Texture* FD3D12DynamicRHI::CreateTextureFromResource(bool bTextureArray, b
 
 	// The state this resource will be in when it leaves this function
 	const FD3D12Resource::FD3D12ResourceTypeHelper Type(TextureDesc, D3D12_HEAP_TYPE_DEFAULT);
-	const D3D12_RESOURCE_STATES DestinationState = Type.GetOptimalInitialState(ERHIAccess::Unknown, !EnumHasAnyFlags(TexCreateFlags, TexCreate_Shared));
+	const ED3D12Access DestinationD3D12Access = Type.GetOptimalInitialD3D12Access(ED3D12Access::Unknown, !EnumHasAnyFlags(TexCreateFlags, TexCreate_Shared));
 
 	FD3D12Device* Device = Adapter->GetDevice(0);
-	FD3D12Resource* TextureResource = new FD3D12Resource(Device, Device->GetGPUMask(), Resource, DestinationState, TextureDesc);
+	FD3D12Resource* TextureResource = new FD3D12Resource(Device, Device->GetGPUMask(), Resource, DestinationD3D12Access, TextureDesc);
 	TextureResource->AddRef();
 	TextureResource->SetName(TEXT("TextureFromResource"));
 
@@ -2843,8 +3074,16 @@ void FD3D12CommandContext::RHICopyTexture(FRHITexture* SourceTextureRHI, FRHITex
 	FD3D12Texture* SourceTexture = RetrieveTexture(SourceTextureRHI);
 	FD3D12Texture* DestTexture = RetrieveTexture(DestTextureRHI);
 
-	FScopedResourceBarrier ConditionalScopeResourceBarrierSrc(*this, SourceTexture->GetResource(), &SourceTexture->ResourceLocation, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES);
-	FScopedResourceBarrier ConditionalScopeResourceBarrierDst(*this, DestTexture->GetResource(), &DestTexture->ResourceLocation, D3D12_RESOURCE_STATE_COPY_DEST  , D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES);
+	FScopedResourceBarrier ConditionalScopeResourceBarrierSrc(
+		*this,
+		SourceTexture->GetResource(),
+		ED3D12Access::CopySrc,
+		D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES);
+	FScopedResourceBarrier ConditionalScopeResourceBarrierDst(
+		*this,
+		DestTexture->GetResource(),
+		ED3D12Access::CopyDest,
+		D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES);
 
 	FlushResourceBarriers();
 

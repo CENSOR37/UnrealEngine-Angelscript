@@ -5,6 +5,8 @@
 */
 #include "EditMode/ControlRigEditModeToolkit.h"
 
+#include "ControlRigEditModeCommands.h"
+#include "AnimDetails/AnimDetailsProxyManager.h"
 #include "AnimDetails/Views/SAnimDetailsView.h"
 #include "Widgets/DeclarativeSyntaxSupport.h"
 #include "EditorModes.h"
@@ -24,10 +26,14 @@
 #include "LevelEditor.h"
 #include "PropertyEditorModule.h"
 #include "SLevelViewport.h"
+#include "Models/RigSelectionViewModel.h"
 #include "Sequencer/AnimLayers/SAnimLayers.h"
 #include "Sequencer/AnimLayers/AnimLayers.h"
-#include "Tween/SControlRigTweenWidget.h"
+#include "Sequencer/SelectionSets/SSelectionSets.h"
+#include "Sequencer/SelectionSets/SelectionSets.h"
 #include "Tools/MotionTrailOptions.h"
+#include "UObject/WeakObjectPtr.h"
+
 
 class SAnimDetailsView;
 namespace UE::ControlRigEditor
@@ -43,23 +49,32 @@ namespace
 	const TArray<FName> AnimationPaletteNames = { AnimationName };
 }
 
-bool FControlRigEditModeToolkit::bMotionTrailsOn = false;
-bool FControlRigEditModeToolkit::bAnimLayerTabOpen = false;
-bool FControlRigEditModeToolkit::bPoseTabOpen = false;
-bool FControlRigEditModeToolkit::bSnapperTabOpen = false;
-bool FControlRigEditModeToolkit::bTweenOpen = false;
-
 const FName FControlRigEditModeToolkit::PoseTabName = FName(TEXT("PoseTab"));
 const FName FControlRigEditModeToolkit::MotionTrailTabName = FName(TEXT("MotionTrailTab"));
 const FName FControlRigEditModeToolkit::SnapperTabName = FName(TEXT("SnapperTab"));
 const FName FControlRigEditModeToolkit::AnimLayerTabName = FName(TEXT("AnimLayerTab"));
 const FName FControlRigEditModeToolkit::TweenOverlayName = FName(TEXT("TweenOverlay"));
+const FName FControlRigEditModeToolkit::ConstrainingTabName = FName(TEXT("ConstrainingTab"));
+
+#if SELECTION_SETS_AS_TAB
+
+const FName FControlRigEditModeToolkit::SelectionSetsTabName = FName(TEXT("SelectionSets"));
+
+#else
+
+const FName FControlRigEditModeToolkit::SelectionSetsOverlayName = FName(TEXT("SelectionSets"));
+
+#endif
 const FName FControlRigEditModeToolkit::OutlinerTabName = FName(TEXT("ControlRigOutlinerTab"));
 const FName FControlRigEditModeToolkit::DetailsTabName = FName(TEXT("ControlRigDetailsTab"));
-const FName FControlRigEditModeToolkit::SpacePickerTabName = FName(TEXT("ControlRigSpacePicker"));
 
 TSharedPtr<UE::ControlRigEditor::SAnimDetailsView> FControlRigEditModeToolkit::Details = nullptr;
 TSharedPtr<SControlRigOutliner> FControlRigEditModeToolkit::Outliner = nullptr;
+
+FControlRigEditModeToolkit::FControlRigEditModeToolkit(FControlRigEditMode& InEditMode)
+	: EditMode(InEditMode)
+	, SelectionViewModel(MakeShared<UE::ControlRigEditor::FRigSelectionViewModel>())
+{}
 
 FControlRigEditModeToolkit::~FControlRigEditModeToolkit()
 {
@@ -71,12 +86,11 @@ FControlRigEditModeToolkit::~FControlRigEditModeToolkit()
 
 void FControlRigEditModeToolkit::Init(const TSharedPtr<IToolkitHost>& InitToolkitHost)
 {
-	SAssignNew(ModeTools, SControlRigEditModeTools, SharedThis(this), EditMode);
+	SAssignNew(ModeTools, SControlRigEditModeTools, SelectionViewModel);
 
 	FPropertyEditorModule& PropertyEditorModule = FModuleManager::GetModuleChecked<FPropertyEditorModule>("PropertyEditor");
 
 	FDetailsViewArgs DetailsViewArgs;
-
 	DetailsViewArgs.bUpdatesFromSelection = false;
 	DetailsViewArgs.bLockable = false;
 	DetailsViewArgs.bAllowSearch = false;
@@ -86,8 +100,10 @@ void FControlRigEditModeToolkit::Init(const TSharedPtr<IToolkitHost>& InitToolki
 	DetailsViewArgs.DefaultsOnlyVisibility = EEditDefaultsOnlyNodeVisibility::Automatic;
 	DetailsViewArgs.bShowOptions = false;
 	DetailsViewArgs.bAllowMultipleTopLevelObjects = true;
-
 	DetailsView = PropertyEditorModule.CreateDetailView(DetailsViewArgs);
+	
+	BindCommands();
+	
 	FModeToolkit::Init(InitToolkitHost);
 }
 
@@ -109,84 +125,164 @@ void FControlRigEditModeToolkit::BuildToolPalette(FName PaletteName, class FTool
 {
 	if (PaletteName == AnimationName)
 	{
-		ModeTools->CustomizeToolBarPalette(ToolBarBuilder);
+		BuildToolBar(ToolBarBuilder);
 	}
 }
 
-void FControlRigEditModeToolkit::OnToolPaletteChanged(FName PaletteName)
+void FControlRigEditModeToolkit::TryToggleToolkitUI(const FName InName)
 {
+	if (IsToolkitUIActive(InName))
+	{
+		TryCloseToolkitUI(InName);
+	}
+	else
+	{
+		TryInvokeToolkitUI(InName);
+	}
+}
 
+namespace UE::ControlRigEditor::ToolkitDetail
+{
+/**
+ * @return The tab ID for one of the logical FControlRigEditModeToolkit::xxxTabName.
+ * They mostly coincide but are different for those that re-use the UAssetEditorUISubsystem tab names.
+ */
+static TOptional<FName> GetTabIdForUI(const FName InName)
+{
+	if (InName == FControlRigEditModeToolkit::MotionTrailTabName)
+	{
+		return FControlRigEditModeToolkit::MotionTrailTabName;
+	}
+
+	if (InName == FControlRigEditModeToolkit::AnimLayerTabName)
+	{
+		return FControlRigEditModeToolkit::AnimLayerTabName;
+	}
+
+	if (InName == FControlRigEditModeToolkit::PoseTabName)
+	{
+		return FControlRigEditModeToolkit::PoseTabName;
+	}
+
+	if (InName == FControlRigEditModeToolkit::SnapperTabName)
+	{
+		return FControlRigEditModeToolkit::SnapperTabName;
+	}
+
+	if (InName == FControlRigEditModeToolkit::OutlinerTabName)
+	{
+		return UAssetEditorUISubsystem::TopRightTabID;
+	}
+
+	if (InName == FControlRigEditModeToolkit::DetailsTabName)
+	{
+		return UAssetEditorUISubsystem::BottomRightTabID;
+	}
+
+#if SELECTION_SETS_AS_TAB
+	if (InName == FControlRigEditModeToolkit::SelectionSetsTabName)
+	{
+		return FControlRigEditModeToolkit::SelectionSetsTabName;
+	}
+#endif
+
+	return {};
+}
 }
 
 void FControlRigEditModeToolkit::TryInvokeToolkitUI(const FName InName)
 {
-	TSharedPtr<FAssetEditorModeUILayer> ModeUILayerPtr = ModeUILayer.Pin();
-
-	if (InName == MotionTrailTabName)
+	const TSharedPtr<FAssetEditorModeUILayer> ModeUILayerPtr = ModeUILayer.Pin();
+	const TOptional<FName> TabName = UE::ControlRigEditor::ToolkitDetail::GetTabIdForUI(InName);
+	
+	if (ModeUILayerPtr && TabName)
 	{
-		FTabId TabID(MotionTrailTabName);
+		const FTabId TabID(*TabName);
 		ModeUILayerPtr->GetTabManager()->TryInvokeTab(TabID, false /*bIsActive*/);
-	}
-	else if (InName == AnimLayerTabName)
-	{
-		FTabId TabID(AnimLayerTabName);
-		ModeUILayerPtr->GetTabManager()->TryInvokeTab(TabID, false /*bIsActive*/);
-	}
-	else if (InName == PoseTabName)
-	{
-		FTabId TabID(PoseTabName);
-		ModeUILayerPtr->GetTabManager()->TryInvokeTab(TabID, false /*bIsActive*/);
-	}
-	else if (InName == SnapperTabName)
-	{
-		FTabId TabID(SnapperTabName);
-		ModeUILayerPtr->GetTabManager()->TryInvokeTab(TabID, false /*bIsActive*/);
-	}
-	else if (InName == OutlinerTabName)
-	{
-		ModeUILayerPtr->GetTabManager()->TryInvokeTab(UAssetEditorUISubsystem::TopRightTabID);
-	}
-	else if (InName == SpacePickerTabName)
-	{
-		ModeUILayerPtr->GetTabManager()->TryInvokeTab(UAssetEditorUISubsystem::BottomLeftTabID);
-	}
-	else if (InName == DetailsTabName)
-	{
-		ModeUILayerPtr->GetTabManager()->TryInvokeTab(UAssetEditorUISubsystem::BottomRightTabID);
 	}
 	else if (InName == TweenOverlayName)
 	{
-		if(TweenWidgetParent)
-		{ 
-			RemoveAndDestroyTweenOverlay();
-		}
-		else
-		{
-			CreateAndShowTweenOverlay();
-		}
+		TweenOverlayManager->ShowWidget();
 	}
+	else if (InName == ConstrainingTabName)
+	{
+		ConstrainToolsManager->ShowWidget();
+	}
+#if SELECTION_SETS_AS_TAB == 0
+	else if (InName == SelectionSetsOverlayName)
+	{
+		SelectionSetsOverlayManager->ShowWidget();
+	}
+#endif
+}
+
+void FControlRigEditModeToolkit::TryCloseToolkitUI(const FName InName) const
+{
+	const TSharedPtr<FAssetEditorModeUILayer> ModeUILayerPtr = ModeUILayer.Pin();
+	const TOptional<FName> TabName = UE::ControlRigEditor::ToolkitDetail::GetTabIdForUI(InName);
+	const TSharedPtr<SDockTab> LiveTab = ModeUILayerPtr && TabName ? ModeUILayerPtr->GetTabManager()->FindExistingLiveTab(FTabId(*TabName)) : nullptr;
+	if (TabName && LiveTab)
+	{
+		LiveTab->RequestCloseTab();
+	}
+	else if (TabName)
+	{
+		return;
+	}
+	
+	if (InName == TweenOverlayName)
+	{
+		TweenOverlayManager->HideWidget();
+	}
+	else if (InName == ConstrainingTabName)
+	{
+		ConstrainToolsManager->HideWidget();
+	}
+#if SELECTION_SETS_AS_TAB == 0
+	else if (InName == SelectionSetsOverlayName)
+	{
+		SelectionSetsOverlayManager->HideWidget();
+	}
+#endif
 }
 
 bool FControlRigEditModeToolkit::IsToolkitUIActive(const FName InName) const
 {
 	if (InName == TweenOverlayName)
 	{
-		return TweenWidgetParent.IsValid();
+		return TweenOverlayManager->IsShowingWidget();
 	}
+#if SELECTION_SETS_AS_TAB == 0
+	else if (InName == SelectionSetsOverlayName)
+	{
+		return SelectionSetsOverlayManager->IsShowingWidget();
+	}
+#endif
 
-	TSharedPtr<FAssetEditorModeUILayer> ModeUILayerPtr = ModeUILayer.Pin();
-	return ModeUILayerPtr->GetTabManager()->FindExistingLiveTab(FTabId(InName)).IsValid();
+	if (InName == ConstrainingTabName)
+	{
+		return ConstrainToolsManager->IsShowingWidget();
+	}
+	
+	const TSharedPtr<FAssetEditorModeUILayer> ModeUILayerPtr = ModeUILayer.Pin();
+	const TOptional<FName> TabName = UE::ControlRigEditor::ToolkitDetail::GetTabIdForUI(InName);
+	return ModeUILayerPtr && ensureMsgf(TabName, TEXT("You passed in an unknown UI name!"))
+		&& ModeUILayerPtr->GetTabManager()->FindExistingLiveTab(FTabId(*TabName)).IsValid();
+}
+
+void FControlRigEditModeToolkit::OnControlsChanged(TConstArrayView<TWeakObjectPtr<UControlRig>> InControlRigs) const
+{
+	SelectionViewModel->SetControls(InControlRigs);
 }
 
 FText FControlRigEditModeToolkit::GetActiveToolDisplayName() const
 {
-	return ModeTools->GetActiveToolName();
+	return FText::FromString(TEXT("Control Rig Editing"));
 }
 
 FText FControlRigEditModeToolkit::GetActiveToolMessage() const
 {
-
-	return ModeTools->GetActiveToolMessage();
+	return FText::GetEmpty();
 }
 
 TSharedRef<SDockTab> SpawnPoseTab(const FSpawnTabArgs& Args, TWeakPtr<FControlRigEditModeToolkit> SharedToolkit)
@@ -214,6 +310,15 @@ TSharedRef<SDockTab> SpawnMotionTrailTab(const FSpawnTabArgs& Args)
 		];
 }
 
+#if SELECTION_SETS_AS_TAB
+	TSharedRef<SDockTab> SpawnSelectionSetsTab(const FSpawnTabArgs& Args, FControlRigEditMode* InEditorMode)
+	{
+		return SNew(SDockTab)
+			[
+				SNew(SSelectionSets, *InEditorMode)
+			];
+	}
+#endif
 TSharedRef<SDockTab> SpawnAnimLayerTab(const FSpawnTabArgs& Args, FControlRigEditMode* InEditorMode)
 {
 	return SNew(SDockTab)
@@ -230,119 +335,35 @@ TSharedRef<SDockTab> SpawnOutlinerTab(const FSpawnTabArgs& Args, FControlRigEdit
 		];
 }
 
-TSharedRef<SDockTab> SpawnSpacePickerTab(const FSpawnTabArgs& Args, FControlRigEditMode* InEditorMode)
-{
-	return SNew(SDockTab)
-		[
-			SNew(SControlRigSpacePicker, *InEditorMode)
-		];
-}
-
 TSharedRef<SDockTab> SpawnDetailsTab(const FSpawnTabArgs& Args, FControlRigEditMode* InEditorMode)
 {
-	return SNew(SDockTab)
-		[
-			SAssignNew(FControlRigEditModeToolkit::Details, UE::ControlRigEditor::SAnimDetailsView)
-		];
-}
+	UAnimDetailsProxyManager* ProxyManager = InEditorMode ? InEditorMode->GetAnimDetailsProxyManager() : nullptr;
 
-
-void FControlRigEditModeToolkit::CreateAndShowTweenOverlay()
-{
-	FVector2D NewTweenWidgetLocation = GetDefault<UControlRigEditModeSettings>()->LastInViewportTweenWidgetLocation;
-
-	if (NewTweenWidgetLocation.IsZero())
+	if (ProxyManager)
 	{
-		const FVector2f ActiveViewportSize = GetToolkitHost()->GetActiveViewportWidgetSize();
-		NewTweenWidgetLocation.X = ActiveViewportSize.X / 2.0f;
-		NewTweenWidgetLocation.Y = FMath::Max(ActiveViewportSize.Y - 100.0f, 0);
-	}
-	
-	UpdateTweenWidgetLocation(NewTweenWidgetLocation);
+		ProxyManager->SetSuspended(false);
 
-	SAssignNew(TweenWidgetParent, SHorizontalBox)
-
-		+ SHorizontalBox::Slot()
-		.FillWidth(1.0f)
-		.VAlign(VAlign_Top)
-		.HAlign(HAlign_Left)
-		.Padding(TAttribute<FMargin>(this, &FControlRigEditModeToolkit::GetTweenWidgetPadding))
-		[
-			SAssignNew(TweenWidget, UE::ControlRigEditor::SControlRigTweenWidget)
-			.InOwningToolkit(SharedThis(this))
-			.InOwningEditMode(SharedThis(&EditMode))
-		];
-
-	TryShowTweenOverlay();
-}
-
-void FControlRigEditModeToolkit::TryShowTweenOverlay()
-{
-	if (TweenWidgetParent)
-	{
-		GetToolkitHost()->AddViewportOverlayWidget(TweenWidgetParent.ToSharedRef());
-	}
-}
-
-void FControlRigEditModeToolkit::RemoveAndDestroyTweenOverlay()
-{
-	TryRemoveTweenOverlay();
-	if (TweenWidgetParent)
-	{
-		TweenWidgetParent.Reset();
-		TweenWidget.Reset();
-	}
-}
-
-void FControlRigEditModeToolkit::TryRemoveTweenOverlay()
-{
-	if (IsHosted() && TweenWidgetParent)
-	{
-		if (FLevelEditorModule* LevelEditorModule = FModuleManager::GetModulePtr<FLevelEditorModule>(TEXT("LevelEditor")))
-		{
-			if (TSharedPtr<ILevelEditor> LevelEditor = LevelEditorModule->GetFirstLevelEditor())
-			{
-				for (TSharedPtr<SLevelViewport> LevelViewport : LevelEditor->GetViewports())
+		const TWeakObjectPtr<UAnimDetailsProxyManager> WeakProxyManager = ProxyManager;
+		return SNew(SDockTab)
+			.OnTabClosed_Lambda([WeakProxyManager](TSharedRef<SDockTab> InTab)
 				{
-					if (LevelViewport.IsValid())
+					if (WeakProxyManager.IsValid())
 					{
-						if (TweenWidgetParent)
-						{
-							LevelViewport->RemoveOverlayWidget(TweenWidgetParent.ToSharedRef());
-						}
+						// For performance reasons, suspend the anim details proxy manager while its view is not spawned
+						WeakProxyManager->SetSuspended(true);
 					}
-				}
-			}
-		}
+				})
+			[
+				SAssignNew(FControlRigEditModeToolkit::Details, UE::ControlRigEditor::SAnimDetailsView)
+			];
 	}
-}
-
-void FControlRigEditModeToolkit::UpdateTweenWidgetLocation(const FVector2D InLocation)
-{
-	const FVector2f ActiveViewportSize = GetToolkitHost()->GetActiveViewportWidgetSize();
-	FVector2D ScreenPos = InLocation;
-
-	const float EdgeFactor = 0.97f;
-	const float MinX = ActiveViewportSize.X * (1 - EdgeFactor);
-	const float MinY = ActiveViewportSize.Y * (1 - EdgeFactor);
-	const float MaxX = ActiveViewportSize.X * EdgeFactor;
-	const float MaxY = ActiveViewportSize.Y * EdgeFactor;
-	const bool bOutside = ScreenPos.X < MinX || ScreenPos.X > MaxX || ScreenPos.Y < MinY || ScreenPos.Y > MaxY;
-	if (bOutside)
+	else
 	{
-		// reset the location if it was placed out of bounds
-		ScreenPos.X = ActiveViewportSize.X / 2.0f;
-		ScreenPos.Y = FMath::Max(ActiveViewportSize.Y - 100.0f, 0.f);
+		return SNew(SDockTab)
+			[
+				SNullWidget::NullWidget
+			];
 	}
-	InViewportTweenWidgetLocation = ScreenPos;
-	UControlRigEditModeSettings* ControlRigEditModeSettings = GetMutableDefault<UControlRigEditModeSettings>();
-	ControlRigEditModeSettings->LastInViewportTweenWidgetLocation = ScreenPos;
-	ControlRigEditModeSettings->SaveConfig();
-}
-
-FMargin FControlRigEditModeToolkit::GetTweenWidgetPadding() const
-{
-	return FMargin(InViewportTweenWidgetLocation.X, InViewportTweenWidgetLocation.Y, 0, 0);
 }
 
 void FControlRigEditModeToolkit::RequestModeUITabs()
@@ -350,8 +371,9 @@ void FControlRigEditModeToolkit::RequestModeUITabs()
 	FModeToolkit::RequestModeUITabs();
 	if (ModeUILayer.IsValid())
 	{
-		TSharedPtr<FAssetEditorModeUILayer> ModeUILayerPtr = ModeUILayer.Pin();
-		TSharedRef<FWorkspaceItem> MenuGroup = ModeUILayerPtr->GetModeMenuCategory().ToSharedRef();
+		const TSharedPtr<FAssetEditorModeUILayer> ModeUILayerPtr = ModeUILayer.Pin();
+		const TSharedRef<FWorkspaceItem> MenuGroup = ModeUILayerPtr->GetModeMenuCategory().ToSharedRef();
+		WorkspaceMenuCategory = MenuGroup;
 
 		FMinorTabConfig DetailTabInfo;
 		DetailTabInfo.OnSpawnTab = FOnSpawnTab::CreateStatic(&SpawnDetailsTab, &EditMode);
@@ -377,7 +399,7 @@ void FControlRigEditModeToolkit::RequestModeUITabs()
 			.SetDisplayName(LOCTEXT("ControlRigSnapperTab", "Control Rig Snapper"))
 			.SetTooltipText(LOCTEXT("ControlRigSnapperTabTooltip", "Snap child objects to a parent object over a set of frames."))
 			.SetGroup(MenuGroup)
-			.SetIcon(FSlateIcon(TEXT("ControlRigEditorStyle"), TEXT("ControlRig.SnapperTool")));
+			.SetIcon(FSlateIcon(TEXT("ControlRigEditorStyle"), TEXT("ControlRig.ConstraintTools")));
 		ModeUILayerPtr->GetTabManager()->RegisterDefaultTabWindowSize(SnapperTabName, FVector2D(300, 325));
 
 		ModeUILayerPtr->GetTabManager()->UnregisterTabSpawner(PoseTabName);
@@ -408,6 +430,19 @@ void FControlRigEditModeToolkit::RequestModeUITabs()
 			.SetGroup(MenuGroup)
 			.SetIcon(FSlateIcon(TEXT("ControlRigEditorStyle"), TEXT("ControlRig.AnimLayers")));
 		ModeUILayerPtr->GetTabManager()->RegisterDefaultTabWindowSize(AnimLayerTabName, FVector2D(425, 200));
+
+#if SELECTION_SETS_AS_TAB
+		ModeUILayerPtr->GetTabManager()->UnregisterTabSpawner(SelectionSetsTabName);
+		ModeUILayerPtr->GetTabManager()->RegisterTabSpawner(SelectionSetsTabName, FOnSpawnTab::CreateStatic(&SpawnSelectionSetsTab, &EditMode))
+			.SetDisplayName(LOCTEXT("SelectionSetsTab", "Sets"))
+			.SetTooltipText(LOCTEXT("SelectionSetsTabTooltip", "Selection Sets"))
+			.SetGroup(MenuGroup)
+			.SetIcon(FSlateIcon(TEXT("ControlRigEditorStyle"), TEXT("ControlRig.SelectionSet")));
+		ModeUILayerPtr->GetTabManager()->RegisterDefaultTabWindowSize(SelectionSetsTabName, FVector2D(425, 200));
+
+#endif
+
+
 	}
 };
 
@@ -415,124 +450,349 @@ void FControlRigEditModeToolkit::InvokeUI()
 {
 	FModeToolkit::InvokeUI();
 
-	if (ModeUILayer.IsValid())
+	const TSharedPtr<FAssetEditorModeUILayer> ModeUILayerPtr = ModeUILayer.Pin();
+	if (!ModeUILayerPtr)
 	{
-		TSharedPtr<FAssetEditorModeUILayer> ModeUILayerPtr = ModeUILayer.Pin();
-		ModeUILayerPtr->GetTabManager()->TryInvokeTab(UAssetEditorUISubsystem::TopRightTabID);
-		// doesn't work as expected todo ModeUILayerPtr->GetTabManager()->TryInvokeTab(UAssetEditorUISubsystem::TopLeftTabID);
-		ModeUILayerPtr->GetTabManager()->TryInvokeTab(UAssetEditorUISubsystem::BottomRightTabID);
-		if (bTweenOpen)
+		return;
+	}
+
+	ModeUILayerPtr->GetTabManager()->TryInvokeTab(UAssetEditorUISubsystem::TopRightTabID);
+	// doesn't work as expected todo ModeUILayerPtr->GetTabManager()->TryInvokeTab(UAssetEditorUISubsystem::TopLeftTabID);
+	ModeUILayerPtr->GetTabManager()->TryInvokeTab(UAssetEditorUISubsystem::BottomRightTabID);
+
+	// TweenOverlayManager will automatically restore its last visibility state upon construction.
+	TweenOverlayManager = MakeUnique<UE::ControlRigEditor::FTweenOverlayManager>(GetToolkitHost(), GetToolkitCommands(), SharedThis(&EditMode));
+
+	checkf(WorkspaceMenuCategory, TEXT("WorkspaceMenuCategory should have been set in RequestModeUITabs by now."))
+	ConstrainToolsManager = MakeUnique<UE::ControlRigEditor::FConstrainToolsManager>(
+		ModeUILayerPtr->GetTabManager().ToSharedRef(), GetWorkspaceMenuCategory(), GetToolkitCommands(), EditMode, SelectionViewModel
+		);
+	
+	const FControlRigUIRestoreStates& RestoreStates = UControlRigEditModeSettings::Get()->LastUIStates;
+	
+#if SELECTION_SETS_AS_TAB
+	if (RestoreStates.bSelectionSetsOpen)
+	{
+		TryInvokeToolkitUI(SelectionSetsTabName);
+	}
+	/*
+	else if (TSharedPtr<ISequencer> SequencerPtr = UAIESelectionSets::GetSequencerFromAsset())
+	{
+		//wasn't open but there are layers in open level sequence we try to open it
+		if (UAIESelectionSets* SelectionSets = UAIESelectionSets::GetSelectionSets(SequencerPtr))
 		{
-			CreateAndShowTweenOverlay();
+			if (SelectionSets && SelectionSets->bOpenUIOnOpen)
+			{
+				TryInvokeToolkitUI(SelectionSetsTabName);
+			}
 		}
-		if (bAnimLayerTabOpen)
+	}
+	*/
+#else
+	SelectionSetsOverlayManager = MakeUnique<UE::AIE::FSelectionSetsOverlayManager>(GetToolkitHost(), GetToolkitCommands(), SharedThis(&EditMode));
+	if (RestoreStates.bSelectionSetsOpen)
+	{
+		SelectionSetsOverlayManager->ShowWidget();
+	}
+#endif	
+
+	if (RestoreStates.ConstraintsTabState.bWasOpen)
+	{
+		ConstrainToolsManager->ShowWidget();
+	}
+	
+	if (RestoreStates.bAnimLayerTabOpen)
+	{
+		TryInvokeToolkitUI(AnimLayerTabName);
+	}
+	else if (TSharedPtr<ISequencer> SequencerPtr = UAnimLayers::GetSequencerFromAsset())
+	{
+		// Wasn't open but if there are layers in open level sequence we try to open it
+		if (UAnimLayers* AnimLayers = UAnimLayers::GetAnimLayers(SequencerPtr.Get()))
 		{
-			TryInvokeToolkitUI(AnimLayerTabName);
-		}
-		else if (TSharedPtr<ISequencer> SequencerPtr = UAnimLayers::GetSequencerFromAsset())
-		{
-			//wasn't open but there are layers in open level sequence we try to open it
-			if (UAnimLayers::HasAnimLayers(SequencerPtr.Get()))
+			if (AnimLayers && AnimLayers->bOpenUIOnOpen)
 			{
 				TryInvokeToolkitUI(AnimLayerTabName);
 			}
 		}
-		if (bSnapperTabOpen)
-		{
-			TryInvokeToolkitUI(SnapperTabName);
-		}
-		if (bPoseTabOpen)
-		{
-			TryInvokeToolkitUI(PoseTabName);
-		}
+	}
+	
+	if (RestoreStates.bSnapperTabOpen)
+	{
+		TryInvokeToolkitUI(SnapperTabName);
+	}
+	
+	if (RestoreStates.bPoseTabOpen)
+	{
+		TryInvokeToolkitUI(PoseTabName);
+	}
 
-		if (bMotionTrailsOn)
-		{
-			if (UMotionTrailToolOptions* Settings = GetMutableDefault<UMotionTrailToolOptions>())
-			{
-				Settings->bShowTrails = true;
-				FPropertyChangedEvent ShowTrailEvent(UMotionTrailToolOptions::StaticClass()->FindPropertyByName(GET_MEMBER_NAME_CHECKED(UMotionTrailToolOptions, bShowTrails)));
-				Settings->PostEditChangeProperty(ShowTrailEvent);
-			}
-		}
-	}	
+	UMotionTrailToolOptions* Settings = GetMutableDefault<UMotionTrailToolOptions>();
+	if (RestoreStates.bMotionTrailsOn && Settings)
+	{
+		Settings->bShowTrails = true;
+		FPropertyChangedEvent ShowTrailEvent(
+			UMotionTrailToolOptions::StaticClass()->FindPropertyByName(GET_MEMBER_NAME_CHECKED(UMotionTrailToolOptions, bShowTrails))
+			);
+		Settings->PostEditChangeProperty(ShowTrailEvent);
+	}
 }
 
 void FControlRigEditModeToolkit::ShutdownUI()
 {
 	FModeToolkit::ShutdownUI();
-
 	UnregisterAndRemoveFloatingTabs();
 }
 
 void FControlRigEditModeToolkit::UnregisterAndRemoveFloatingTabs()
 {
-	if (FSlateApplication::IsInitialized())
+	if (!FSlateApplication::IsInitialized())
 	{
-		if (TweenWidgetParent)
+		return;
+	}
+
+	SaveLayoutState();
+	FControlRigUIRestoreStates& RestoreStates = UControlRigEditModeSettings::Get()->LastUIStates;
+
+	if (TweenOverlayManager)
+	{
+		TweenOverlayManager.Reset();
+	}
+	
+	if (ConstrainToolsManager)
+	{
+		ConstrainToolsManager.Reset();
+	}
+
+#if SELECTION_SETS_AS_TAB == 0
+	if (SelectionSetsOverlayManager)
+	{
+		if (RestoreStates.bSelectionSetsOpen)
 		{
-			bTweenOpen = true;
+			SelectionSetsOverlayManager->DestroyWidget();
 		}
-		else
+		SelectionSetsOverlayManager.Reset();
+	}
+#endif
+
+	if (const TSharedPtr<FAssetEditorModeUILayer> ModeUILayerPtr = ModeUILayer.Pin())
+	{
+		TryCloseToolkitUI(MotionTrailTabName);
+		TryCloseToolkitUI(AnimLayerTabName);
+		TryCloseToolkitUI(SnapperTabName);
+		TryCloseToolkitUI(PoseTabName);
+#if SELECTION_SETS_AS_TAB
+		TryCloseToolkitUI(SelectionSetsTabName);
+#endif
+
+		ModeUILayerPtr->GetTabManager()->UnregisterTabSpawner(MotionTrailTabName);
+		ModeUILayerPtr->GetTabManager()->UnregisterTabSpawner(AnimLayerTabName);
+		ModeUILayerPtr->GetTabManager()->UnregisterTabSpawner(SnapperTabName);
+		ModeUILayerPtr->GetTabManager()->UnregisterTabSpawner(PoseTabName);
+#if SELECTION_SETS_AS_TAB
+		ModeUILayerPtr->GetTabManager()->UnregisterTabSpawner(SelectionSetsTabName);
+#endif
+
+		if (UMotionTrailToolOptions* Settings = GetMutableDefault<UMotionTrailToolOptions>())
 		{
-			bTweenOpen = false;
+			if (Settings->bShowTrails)
+			{
+				Settings->bShowTrails = false;
+				FPropertyChangedEvent ShowTrailEvent(
+					UMotionTrailToolOptions::StaticClass()->FindPropertyByName(GET_MEMBER_NAME_CHECKED(UMotionTrailToolOptions, bShowTrails))
+					);
+				Settings->PostEditChangeProperty(ShowTrailEvent);
+			}
 		}
-		RemoveAndDestroyTweenOverlay();
-		if (ModeUILayer.IsValid())
+
+		const TSharedPtr<ISequencer> SequencerPtr = UAnimLayers::GetSequencerFromAsset();
+		UAnimLayers* AnimLayers = SequencerPtr ? UAnimLayers::GetAnimLayers(SequencerPtr.Get()) : nullptr;
+		if (AnimLayers)
 		{
-			TSharedPtr<FAssetEditorModeUILayer> ModeUILayerPtr = ModeUILayer.Pin();
-
-			bMotionTrailsOn = false;
-			if (UMotionTrailToolOptions* Settings = GetMutableDefault<UMotionTrailToolOptions>())
-			{
-				if (Settings->bShowTrails)
-				{
-					bMotionTrailsOn = true;
-					Settings->bShowTrails = false;
-					FPropertyChangedEvent ShowTrailEvent(UMotionTrailToolOptions::StaticClass()->FindPropertyByName(GET_MEMBER_NAME_CHECKED(UMotionTrailToolOptions, bShowTrails)));
-					Settings->PostEditChangeProperty(ShowTrailEvent);
-				}
-			}
-
-			ModeUILayerPtr->GetTabManager()->UnregisterTabSpawner(MotionTrailTabName);
-
-			TSharedPtr<SDockTab> AnimLayerTab = ModeUILayerPtr->GetTabManager()->FindExistingLiveTab(FTabId(AnimLayerTabName));
-			if (AnimLayerTab)
-			{
-				bAnimLayerTabOpen = true;
-				AnimLayerTab->RequestCloseTab();
-			}
-			else
-			{
-				bAnimLayerTabOpen = false;
-			}
-			ModeUILayerPtr->GetTabManager()->UnregisterTabSpawner(AnimLayerTabName);
-
-			TSharedPtr<SDockTab> SnapperTab = ModeUILayerPtr->GetTabManager()->FindExistingLiveTab(FTabId(SnapperTabName));
-			if (SnapperTab)
-			{
-				bSnapperTabOpen = true;
-				SnapperTab->RequestCloseTab();
-			}
-			else
-			{
-				bSnapperTabOpen = false;
-			}
-			ModeUILayerPtr->GetTabManager()->UnregisterTabSpawner(SnapperTabName);
-		
-			TSharedPtr<SDockTab> PoseTab = ModeUILayerPtr->GetTabManager()->FindExistingLiveTab(FTabId(PoseTabName));
-			if (PoseTab)
-			{
-				bPoseTabOpen = true;
-				PoseTab->RequestCloseTab();
-			}
-			else
-			{
-				bPoseTabOpen = false;
-			}
-			ModeUILayerPtr->GetTabManager()->UnregisterTabSpawner(PoseTabName);
+			AnimLayers->bOpenUIOnOpen = RestoreStates.bAnimLayerTabOpen;
 		}
 	}
+}
+
+void FControlRigEditModeToolkit::SaveLayoutState() const
+{
+	UControlRigEditModeSettings* Settings = UControlRigEditModeSettings::Get();
+	FControlRigUIRestoreStates& RestoreStates = Settings->LastUIStates;
+	
+	RestoreStates.bMotionTrailsOn = IsToolkitUIActive(MotionTrailTabName);
+	RestoreStates.bAnimLayerTabOpen = IsToolkitUIActive(AnimLayerTabName);
+	RestoreStates.bPoseTabOpen = IsToolkitUIActive(PoseTabName);
+	RestoreStates.bSnapperTabOpen = IsToolkitUIActive(SnapperTabName);
+	RestoreStates.ConstraintsTabState.bWasOpen = IsToolkitUIActive(ConstrainingTabName);
+#if SELECTION_SETS_AS_TAB
+	RestoreStates.bSelectionSetsOpen = IsToolkitUIActive(SelectionSetsTabName);
+#else
+	RestoreStates.bSelectionSetsOpen = IsToolkitUIActive(SelectionSetsOverlayName);
+#endif
+	
+	Settings->SaveConfig();
+}
+
+void FControlRigEditModeToolkit::BuildToolBar(FToolBarBuilder& InToolBarBuilder)
+{
+	//TOGGLE SELECTED RIG CONTROLS
+	InToolBarBuilder.AddToolBarButton(
+		FUIAction(
+			FExecuteAction::CreateLambda([this] { EditMode.SetOnlySelectRigControls(!EditMode.GetOnlySelectRigControls()); }),
+			FCanExecuteAction(),
+			FIsActionChecked::CreateLambda([this] { return EditMode.GetOnlySelectRigControls(); })
+		),
+		NAME_None,
+		LOCTEXT("OnlySelectControls", "Select"),
+		LOCTEXT("OnlySelectControlsTooltip", "Only Select Control Rig Controls"),
+		FSlateIcon(TEXT("ControlRigEditorStyle"), TEXT("ControlRig.OnlySelectControls")),
+		EUserInterfaceActionType::ToggleButton
+		);
+	
+	//POSES
+	InToolBarBuilder.AddToolBarButton(
+		FUIAction(
+			FExecuteAction::CreateSP(this, &FControlRigEditModeToolkit::TryToggleToolkitUI, FControlRigEditModeToolkit::PoseTabName),
+			FCanExecuteAction(),
+			FIsActionChecked::CreateSP(this, &FControlRigEditModeToolkit::IsToolkitUIActive, FControlRigEditModeToolkit::PoseTabName)
+			),
+		NAME_None,
+		LOCTEXT("Poses", "Poses"),
+		LOCTEXT("PosesTooltip", "Show Poses"),
+		FSlateIcon(TEXT("ControlRigEditorStyle"), TEXT("ControlRig.PoseTool")),
+		EUserInterfaceActionType::ToggleButton
+	);
+	
+	// Tweens
+	InToolBarBuilder.AddToolBarButton(
+		FUIAction(
+			FExecuteAction::CreateSP(this, &FControlRigEditModeToolkit::TryToggleToolkitUI, FControlRigEditModeToolkit::TweenOverlayName),
+			FCanExecuteAction(),
+			FIsActionChecked::CreateSP(this, &FControlRigEditModeToolkit::IsToolkitUIActive, FControlRigEditModeToolkit::TweenOverlayName)
+		),		
+		NAME_None,
+		LOCTEXT("Tweens", "Tweens"),
+		LOCTEXT("TweensTooltip", "Create Tweens.\n\nDefault bindings:\nU - While hidden, temporarily bring widget to your cursor\nU+LMB - While visible, indirectly move the slider\nAlt+U - Toggle visibility\nShift+U - Cycle function\nCtrl+U - Toggle Overshoot Mode"),
+		FSlateIcon(TEXT("ControlRigEditorStyle"), TEXT("ControlRig.TweenTool")),
+		EUserInterfaceActionType::ToggleButton
+	);
+	
+	InToolBarBuilder.AddToolBarButton(
+		FUIAction(
+			FExecuteAction::CreateSP(this, &FControlRigEditModeToolkit::TryToggleToolkitUI, FControlRigEditModeToolkit::ConstrainingTabName),
+			FCanExecuteAction(),
+			FIsActionChecked::CreateSP(this, &FControlRigEditModeToolkit::IsToolkitUIActive, FControlRigEditModeToolkit::ConstrainingTabName)
+		),
+		NAME_None,
+		LOCTEXT("Constrain", "Constrain"),
+		LOCTEXT("SnapperTooltip", "Tools for constraining, such as snapping, space picker, and constraints edition."),
+		FSlateIcon(TEXT("ControlRigEditorStyle"), TEXT("ControlRig.ConstraintTools")),
+		EUserInterfaceActionType::ToggleButton
+	);
+	
+	// Selection Sets
+#if SELECTION_SETS_AS_TAB
+	InToolBarBuilder.AddToolBarButton(
+		FUIAction(
+			FExecuteAction::CreateRaw(this, &FControlRigEditModeToolkit::TryToggleToolkitUI, FControlRigEditModeToolkit::SelectionSetsTabName),
+			FCanExecuteAction(),
+			FIsActionChecked::CreateRaw(this, &FControlRigEditModeToolkit::IsToolkitUIActive, FControlRigEditModeToolkit::SelectionSetsTabName)
+		),
+		NAME_None,
+		LOCTEXT("Sets", "Sets"),
+		LOCTEXT("SelectionSetsTooltip", "Open Selection Sets"),
+		FSlateIcon(TEXT("ControlRigEditorStyle"), TEXT("ControlRig.SelectionSet")),
+		EUserInterfaceActionType::ToggleButton
+	);
+#else
+	InToolBarBuilder.AddToolBarButton(
+		FUIAction(
+			FExecuteAction::CreateRaw(this, &FControlRigEditModeToolkit::TryToggleToolkitUI, FControlRigEditModeToolkit::SelectionSetsOverlayName),
+			FCanExecuteAction(),
+			FIsActionChecked::CreateRaw(this, &FControlRigEditModeToolkit::IsToolkitUIActive, FControlRigEditModeToolkit::SelectionSetsOverlayName)
+		),
+		NAME_None,
+		LOCTEXT("Sets", "Sets"),
+		LOCTEXT("SelectionSetsTooltip", "Open Selection Sets"),
+		FSlateIcon(TEXT("ControlRigEditorStyle"), TEXT("ControlRig.SelectionSet")),
+		EUserInterfaceActionType::ToggleButton
+	);
+#endif
+	
+	/*  leaving this around for a bit to get animator feedback on the new menu system
+	// Motion Trail
+	ToolBarBuilder.AddToolBarButton(
+		FExecuteAction::CreateRaw(this, &FControlRigEditModeToolkit::TryInvokeToolkitUI, FControlRigEditModeToolkit::MotionTrailTabName),
+		NAME_None,
+		LOCTEXT("MotionTrails", "Trails"),
+		LOCTEXT("MotionTrailsTooltip", "Display motion trails for animated objects"),
+		FSlateIcon(TEXT("ControlRigEditorStyle"), TEXT("ControlRig.EditableMotionTrails")),
+		EUserInterfaceActionType::Button
+	);
+	*/
+	
+	// Anim Layer
+	InToolBarBuilder.AddToolBarButton(
+		FUIAction(
+			FExecuteAction::CreateSP(this, &FControlRigEditModeToolkit::TryToggleToolkitUI, FControlRigEditModeToolkit::AnimLayerTabName),
+			FCanExecuteAction(),
+			FIsActionChecked::CreateSP(this, &FControlRigEditModeToolkit::IsToolkitUIActive, FControlRigEditModeToolkit::AnimLayerTabName)
+		),
+		NAME_None,
+		LOCTEXT("Layers", "Layers"),
+		LOCTEXT("AnimLayersTooltip", "Display animation layers"),
+		FSlateIcon(TEXT("ControlRigEditorStyle"), TEXT("ControlRig.AnimLayers")),
+		EUserInterfaceActionType::ToggleButton
+	);
+	//Pivot
+	/** like motion trail leaving it in around for a bi
+	ToolBarBuilder.AddToolBarButton(
+		FUIAction(
+		FExecuteAction::CreateSP(this, &SControlRigEditModeTools::ToggleEditPivotMode),
+		FCanExecuteAction(),
+		FIsActionChecked::CreateLambda([this] {
+				if (TSharedPtr<IToolkit> Toolkit = OwningToolkit.Pin())
+				{
+					if (Toolkit.IsValid())
+					{
+						const FString ActiveToolName = Toolkit->GetToolkitHost()->GetEditorModeManager().GetInteractiveToolsContext()->ToolManager->GetActiveToolName(EToolSide::Left);
+						if (ActiveToolName == TEXT("SequencerPivotTool"))
+						{
+							return true;
+						}
+					}
+				}
+				return false;
+			})
+		),
+		NAME_None,
+		LOCTEXT("TempPivot", "Pivot"),
+		LOCTEXT("TempPivotTooltip", "Create a temporary pivot to rotate the selected Control"),
+		FSlateIcon(TEXT("ControlRigEditorStyle"), TEXT("ControlRig.TemporaryPivot")),
+		EUserInterfaceActionType::ToggleButton
+		);
+		*/
+}
+
+void FControlRigEditModeToolkit::BindCommands()
+{
+	FControlRigEditModeCommands& Comands = FControlRigEditModeCommands::Get();
+#if SELECTION_SETS_AS_TAB
+	ToolkitCommands->MapAction(
+		Comands.ToggleSelectionSetsWidget,
+		FExecuteAction::CreateSP(this, &FControlRigEditModeToolkit::TryToggleToolkitUI, SelectionSetsTabName)
+		);
+#endif
+
+	ToolkitCommands->MapAction(
+		Comands.ToggleAnimLayersTab,
+		FExecuteAction::CreateSP(this, &FControlRigEditModeToolkit::TryToggleToolkitUI, AnimLayerTabName)
+		);
+
+	ToolkitCommands->MapAction(
+		Comands.TogglePoseLibraryTab,
+		FExecuteAction::CreateSP(this, &FControlRigEditModeToolkit::TryToggleToolkitUI, PoseTabName)
+		);
 }
 
 #undef LOCTEXT_NAMESPACE

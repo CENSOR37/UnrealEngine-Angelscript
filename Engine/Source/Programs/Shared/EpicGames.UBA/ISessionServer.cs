@@ -145,6 +145,11 @@ namespace EpicGames.UBA
 		public abstract event RemoteProcessReturnedEventHandler? RemoteProcessReturned;
 
 		/// <summary>
+		/// Add more info about session that show in visualizer
+		/// </summary>
+		public abstract void AddInfo(string info);
+
+		/// <summary>
 		/// Will tell all remote machines that they can disconnect once their active processes are done
 		/// Will also stop listening for new remote machines
 		/// </summary>
@@ -230,16 +235,6 @@ namespace EpicGames.UBA
 		public abstract void UpdateProgress(uint processesTotal, uint processesDone, uint errorCount);
 
 		/// <summary>
-		/// Writes external status to the uba trace stream which can then be visualized by ubavisualizer
-		/// </summary>
-		/// <param name="statusRow">Row of status text. Reuse one index to show one line in visualizer</param>
-		/// <param name="statusColumn">The identation of status name that will be shown in visualizer</param>
-		/// <param name="statusText">The status text that will be shown in visualizer</param>
-		/// <param name="statusType">The status type</param>
-		/// <param name="statusLink">Optional hyperlink that can be used to make text clickable in visualizer</param>
-		public abstract void UpdateStatus(uint statusRow, uint statusColumn, string statusText, LogEntryType statusType, string? statusLink = null);
-
-		/// <summary>
 		/// Set a custom cas key for a process's tracked inputs
 		/// </summary>
 		/// <param name="file">The file to track</param>
@@ -256,6 +251,11 @@ namespace EpicGames.UBA
 		/// Print summary information to the logger
 		/// </summary>
 		public abstract void PrintSummary();
+
+		/// <summary>
+		/// Get the trace for this session
+		/// </summary>
+		public abstract ITrace GetTrace();
 
 		/// <summary>
 		/// Create a ISessionServer object

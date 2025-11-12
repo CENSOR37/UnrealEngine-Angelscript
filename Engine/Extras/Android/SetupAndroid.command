@@ -11,9 +11,13 @@ pausefunc()
     read -rsp $'Press any key to continue...\n' -n1 key
 }
 
-# $1 parameter should be the profile file: .bash_profile as it is read by UE and .zprofile if default shell is zsh
-updateProfileFileFunc()
+# $1 parameter should be the profile file
+updateProfileFile()
 {
+	if [ ! -f "${1}" ]; then
+		touch "${1}"
+	fi
+	
 	if ! grep -q "export ANDROID_HOME=\"$STUDIO_SDK_PATH\"" "$1" 
 	then
 		echo >> "$1"
@@ -49,6 +53,43 @@ updateProfileFileFunc()
 		echo "export NDKROOT=\"$NDKINSTALLPATH\"" >> "$1"
 		echo "export NDK_ROOT=\"$NDKINSTALLPATH\"" >> "$1"
 	fi
+}
+
+# $1 parameter should be the profile contents to remove
+# $2 parameter should be the profile file
+undoProfileFile()
+{
+	if [ ! -f "${2}" ]; then
+		return 0
+	fi
+		
+	local code=\
+'{
+	data = data $0 ORS
+}
+END {
+	i = index(data, text)
+	if (i != 0)
+	{
+		data = substr(data, 1, i - 1) substr(data, i + length(text))
+		printf "%s", data > out
+		exit close(out)
+	}
+		
+	exit 1
+}'
+	
+	if awk -v text="${1}" -v out="${2}" "${code}" "${2}"; then
+		echo "Removed UE Android developer environment variables from ${2}"
+		
+		if [ ! -s "${2}" ]; then
+			rm "${2}"
+		fi
+		
+		return 0
+	fi
+	
+	return 1
 }
 
 if [[ ${ARG5} == "-noninteractive" ]]; then
@@ -137,16 +178,13 @@ if [ $retVal -ne 0 ]; then
 	exit $retVal
 fi
 
-# on zsh, ~/.bash_profile may not exist
-if [ ! -f ~/.bash_profile ]; then
-	echo > ~/.bash_profile
-fi
- 
-updateProfileFileFunc ~/.bash_profile
-# on zsh, update .zprofile and create .bash_profile (as UE reads it)
-if [ $SHELL == "/bin/zsh" ]; then
-	updateProfileFileFunc ~/.zprofile
-	echo Adding UE Android dev env variables to .zprofile
+updateProfileFile ~/.zshrc
+
+if [ "${SHELL}" == "/bin/zsh" ]; then
+	undoProfileFile "\nexport ANDROID_HOME=\"$STUDIO_SDK_PATH\"\n\nexport JAVA_HOME=\"$JAVA_HOME\"\n\nexport PATH=\"\$PATH:$PLATFORMTOOLS\"\n\nexport NDKROOT=\"$STUDIO_SDK_PATH/ndk/25.1.8937393\"\nexport NDK_ROOT=\"$STUDIO_SDK_PATH/ndk/25.1.8937393\"\n" ~/.bash_profile ||\
+	undoProfileFile "\nexport ANDROID_HOME=\"$STUDIO_SDK_PATH\"\n\nexport JAVA_HOME=\"$JAVA_HOME\"\n\nexport NDKROOT=\"$STUDIO_SDK_PATH/ndk/25.1.8937393\"\nexport NDK_ROOT=\"$STUDIO_SDK_PATH/ndk/25.1.8937393\"\n" ~/.bash_profile ||\
+	undoProfileFile "\nexport ANDROID_HOME=\"$STUDIO_SDK_PATH\"\n\nexport JAVA_HOME=\"$JAVA_HOME\"\n\nexport PATH=\"\$PATH:$PLATFORMTOOLS\"\n\nexport NDKROOT=\"$NDKINSTALLPATH\"\nexport NDK_ROOT=\"$NDKINSTALLPATH\"\n" ~/.bash_profile ||\
+	undoProfileFile "\nexport ANDROID_HOME=\"$STUDIO_SDK_PATH\"\n\nexport JAVA_HOME=\"$JAVA_HOME\"\n\nexport NDKROOT=\"$NDKINSTALLPATH\"\nexport NDK_ROOT=\"$NDKINSTALLPATH\"\n" ~/.bash_profile
 fi
 
 echo Success!

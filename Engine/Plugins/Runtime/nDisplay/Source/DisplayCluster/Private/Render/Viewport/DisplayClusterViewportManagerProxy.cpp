@@ -27,6 +27,8 @@
 #include "Render/Viewport/Postprocess/DisplayClusterViewportPostProcessManager.h"
 #include "Render/Viewport/Containers/DisplayClusterViewportProxyData.h"
 
+#include "Misc/DisplayClusterLog.h"
+
 #include "Render/Viewport/DisplayClusterViewportStrings.h"
 #include "RHIContext.h"
 
@@ -400,6 +402,16 @@ void FDisplayClusterViewportManagerProxy::UpdateFrameResources_RenderThread(FRHI
 		if (ViewportProxyIt.IsValid() && ViewportProxyIt->GetRenderSettings_RenderThread().bVisible)
 		{
 			ViewportProxyIt->PostResolveViewport_RenderThread(RHICmdList);
+
+			// It's possible that some viewports don't need to request scene rendering, but get their final textures
+			// from another viewports. In such cases, no rendering callbacks like PostRenderViewFamily get called,
+			// therefore we can't media-capture such viewports from normal pipeline. To allow them to be captured,
+			// we explicitly trigger another callback for all viewports that are overridden.
+			const bool bOverridden = ViewportProxyIt->GetRenderSettings_RenderThread().IsViewportOverridden();
+			if (bOverridden)
+			{
+				IDisplayCluster::Get().GetCallbacks().OnDisplayClusterPostResolveOverridden_RenderThread().Broadcast(RHICmdList, ViewportProxyIt.Get());
+			}
 		}
 	}
 
@@ -584,6 +596,12 @@ bool FDisplayClusterViewportManagerProxy::ImplResolveFrameTargetToBackBuffer_Ren
 		const bool bStereoTexture = DestTexture->Desc.Dimension == ETextureDimension::Texture2DArray && DestTexture->Desc.ArraySize > 1;
 		if (!bStereoTexture)
 		{
+			if (!bHasLoggedBackbufferStereoUnsupported)
+			{
+				UE_LOG(LogDisplayClusterRender, Error, TEXT("Backbuffer does not support stereo rendering."));
+				bHasLoggedBackbufferStereoUnsupported = 1;
+			}
+
 			return false;
 		}
 	}
@@ -615,7 +633,7 @@ bool FDisplayClusterViewportManagerProxy::ImplResolveFrameTargetToBackBuffer_Ren
 			CopyInfo.SourcePosition = FIntVector(SrcRect.Min.X, SrcRect.Min.Y, 0);
 			CopyInfo.DestPosition = FIntVector(DestRect.Min.X, DestRect.Min.Y, 0);
 
-			CopyInfo.Size = FIntVector(DestRect.Width(), DestRect.Height(), 0);
+			CopyInfo.Size = FIntVector(DestRect.Width(), DestRect.Height(), 1);
 
 			FRDGTextureRef SrcTexture = RegisterExternalTexture(GraphBuilder, FrameTexture->GetTexture2D(), TEXT("DisplayClusterStereoTexture"));
 
@@ -675,7 +693,7 @@ bool FDisplayClusterViewportManagerProxy::ResolveFrameTargetToBackBuffer_RenderT
 			CopyInfo.SourcePosition = FIntVector(SrcRect.Min.X, SrcRect.Min.Y, 0);
 			CopyInfo.DestPosition = FIntVector(DestRect.Min.X, DestRect.Min.Y, 0);
 
-			CopyInfo.Size = FIntVector(DestRect.Width(), DestRect.Height(), 0);
+			CopyInfo.Size = FIntVector(DestRect.Width(), DestRect.Height(), 1);
 
 			TransitionAndCopyTexture(RHICmdList, FrameTexture, DestTexture, CopyInfo);
 

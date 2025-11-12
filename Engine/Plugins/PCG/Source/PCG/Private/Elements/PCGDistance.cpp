@@ -10,6 +10,8 @@
 #include "Helpers/PCGAsync.h"
 #include "Metadata/Accessors/PCGAttributeAccessorHelpers.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(PCGDistance)
+
 #define LOCTEXT_NAMESPACE "PCGDistanceElement"
 
 namespace PCGDistance
@@ -58,6 +60,10 @@ TArray<FPCGPinProperties> UPCGDistanceSettings::InputPinProperties() const
 	FPCGPinProperties& PinPropertySource = PinProperties.Emplace_GetRef(PCGDistance::SourceLabel, EPCGDataType::Point);
 	PinPropertySource.SetRequiredPin();
 	FPCGPinProperties& PinPropertyTarget = PinProperties.Emplace_GetRef(PCGDistance::TargetLabel, EPCGDataType::Point);
+	if (bCheckSourceAgainstRespectiveTarget)
+	{
+		PinPropertyTarget.SetRequiredPin();
+	}
 
 #if WITH_EDITOR
 	PinPropertySource.Tooltip = LOCTEXT("PCGSourcePinTooltip", "For each of the source points, a distance attribute will be calculated between it and the nearest target point.");
@@ -84,6 +90,20 @@ FPCGElementPtr UPCGDistanceSettings::CreateElement() const
 	return MakeShared<FPCGDistanceElement>();
 }
 
+#if WITH_EDITOR
+EPCGChangeType UPCGDistanceSettings::GetChangeTypeForProperty(const FName& InPropertyName) const
+{
+	EPCGChangeType ChangeType = Super::GetChangeTypeForProperty(InPropertyName);
+
+	if (InPropertyName == GET_MEMBER_NAME_CHECKED(UPCGDistanceSettings, bCheckSourceAgainstRespectiveTarget))
+	{
+		ChangeType |= EPCGChangeType::Structural;
+	}
+
+	return ChangeType;
+}
+#endif
+
 void UPCGDistanceSettings::PostLoad()
 {
 	Super::PostLoad();
@@ -106,6 +126,18 @@ void UPCGDistanceSettings::PostLoad()
 		AttributeName_DEPRECATED = PCGDistanceConstants::DefaultOutputAttributeName;
 	}
 #endif // WITH_EDITOR
+}
+
+EPCGElementExecutionLoopMode FPCGDistanceElement::ExecutionLoopMode(const UPCGSettings* InSettings) const
+{
+	if (const UPCGDistanceSettings* Settings = Cast<UPCGDistanceSettings>(InSettings))
+	{
+		return Settings->bCheckSourceAgainstRespectiveTarget ? EPCGElementExecutionLoopMode::PrimaryPinAndBroadcastablePins : EPCGElementExecutionLoopMode::SinglePrimaryPin;
+	}
+	else
+	{
+		return EPCGElementExecutionLoopMode::NotALoop;
+	}
 }
 
 bool FPCGDistanceElement::ExecuteInternal(FPCGContext* Context) const

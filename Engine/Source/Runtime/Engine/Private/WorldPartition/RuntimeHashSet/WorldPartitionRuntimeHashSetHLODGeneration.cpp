@@ -2,6 +2,7 @@
 
 #include "WorldPartition/RuntimeHashSet/WorldPartitionRuntimeHashSet.h"
 #include "WorldPartition/RuntimeHashSet/RuntimePartition.h"
+#include "WorldPartition/RuntimeHashSet/RuntimePartitionPersistent.h"
 
 #include "WorldPartition/WorldPartition.h"
 #include "WorldPartition/WorldPartitionLog.h"
@@ -258,7 +259,6 @@ bool UWorldPartitionRuntimeHashSet::SetupHLODActors(const IStreamingGenerationCo
 								FRuntimePartitionHLODSetup& HLODSetup = PartitionDesc.HLODSetups.AddDefaulted_GetRef();
 								HLODSetup.Name = SourceHLODSetup.Name;
 								HLODSetup.HLODLayers = SourceHLODSetup.HLODLayers;
-								HLODSetup.bIsSpatiallyLoaded = SourceHLODSetup.bIsSpatiallyLoaded;
 								HLODSetup.PartitionLayer = DuplicateObject<URuntimePartition>(SourceHLODSetup.PartitionLayer, StandaloneHLODWorldHash);
 							}
 						}
@@ -342,13 +342,12 @@ bool UWorldPartitionRuntimeHashSet::SetupHLODActors(const IStreamingGenerationCo
 
 				UE_LOG(LogWorldPartition, Display, TEXT("[%d / %d] %s %s..."), ++CellDescInstanceIndex, CellDescInstances.Num(), *LOCTEXT("ProcessingCell", "Processing cell").ToString(), *CellUniqueId.Name);
 
-				FBox CellBounds;
 				TArray<IStreamingGenerationContext::FActorInstance> ActorInstances;
 				for (const IStreamingGenerationContext::FActorSetInstance* ActorSetInstance : CellDescInstance.ActorSetInstances)
 				{
-					ActorSetInstance->ForEachActor([this, ActorSetInstance, &ActorInstances, &CellBounds](const FGuid& ActorGuid)
+					ActorSetInstance->ForEachActor([this, ActorSetInstance, &ActorInstances](const FGuid& ActorGuid)
 					{
-						CellBounds += ActorInstances.Emplace_GetRef(ActorGuid, ActorSetInstance).GetBounds();
+						ActorInstances.Emplace(ActorGuid, ActorSetInstance);
 					});
 				}
 
@@ -356,14 +355,24 @@ bool UWorldPartitionRuntimeHashSet::SetupHLODActors(const IStreamingGenerationCo
 				PrivateUtils::GameTick(WorldPartition->GetWorld());
 
 				// Resolve main partition
-				const URuntimePartition* MainRuntimePartition = ResolveRuntimePartition(ActorInstances[0].ActorSetInstance->RuntimeGrid, /*bMainPartitionLayer*/ true);
+				FName ActorsRuntimeGrid = ActorInstances[0].ActorSetInstance->RuntimeGrid;
+				const URuntimePartition* MainRuntimePartition = ResolveRuntimePartition(ActorsRuntimeGrid, /*bMainPartitionLayer*/ true);
 				check(MainRuntimePartition);
 				
 				// Retrieve the runtime grid to use for this HLOD
-				auto GetHLODRuntimeGrid = [this, MainRuntimePartition](const UHLODLayer* InHLODLayer)
+				auto GetHLODRuntimeGrid = [this, MainRuntimePartition](const UHLODLayer* InHLODLayer) -> FName
 				{					
 					const URuntimePartition* HLODRuntimePartition = ResolveRuntimePartitionForHLODLayer(MainRuntimePartition->Name, InHLODLayer);
-					check(HLODRuntimePartition);
+					if (!HLODRuntimePartition)
+					{
+						return NAME_None;
+					}
+
+					if (HLODRuntimePartition->IsA<URuntimePartitionPersistent>())
+					{
+						return NAME_None;
+					}
+
 					return FName(*FString::Printf(TEXT("%s:%s"), *MainRuntimePartition->Name.ToString(), *HLODRuntimePartition->Name.ToString()));
 				};				
 
@@ -372,7 +381,6 @@ bool UWorldPartitionRuntimeHashSet::SetupHLODActors(const IStreamingGenerationCo
 				HLODCreationParams.TargetWorld = WorldPartition->GetWorld();
 				HLODCreationParams.CellName = CellUniqueId.Name;
 				HLODCreationParams.CellGuid = CellUniqueId.Guid;
-				HLODCreationParams.CellBounds = CellBounds;
 				HLODCreationParams.GetRuntimeGrid = GetHLODRuntimeGrid;
 				HLODCreationParams.HLODLevel = HLODLevel;
 				HLODCreationParams.MinVisibleDistance = RuntimePartition->LoadingRange;

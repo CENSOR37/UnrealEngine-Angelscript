@@ -30,7 +30,7 @@ TArray<TSharedPtr<FStreamableHandle>> IPCGStaticMeshDataVisualization::LoadRequi
 	return LoadHandles;
 }
 
-FPCGSetupSceneFunc IPCGStaticMeshDataVisualization::GetViewportSetupFunc(const UPCGData* Data) const
+FPCGSetupSceneFunc IPCGStaticMeshDataVisualization::GetViewportSetupFunc(const UPCGSettingsInterface* SettingsInterface, const UPCGData* Data) const
 {
 	return [this](FPCGSceneSetupParams& InOutParams)
 	{
@@ -57,14 +57,6 @@ FPCGSetupSceneFunc IPCGStaticMeshDataVisualization::GetViewportSetupFunc(const U
 		MeshComponent->SetStaticMesh(StaticMesh);
 
 		// Bounds will be updated already by SetStaticMesh() call.
-		const FBoxSphereBounds Bounds = MeshComponent->Bounds;
-		InOutParams.Scene->SetFloorOffset(-Bounds.Origin.Z + Bounds.BoxExtent.Z);
-
-		InOutParams.EditorViewportClient->SetViewLocation(Bounds.Origin);
-
-		if (Bounds.SphereRadius > 0.0f)
-		{
-			InOutParams.EditorViewportClient->SetViewLocationForOrbiting(Bounds.Origin, Bounds.SphereRadius * 2.0f);
-		}
+		InOutParams.FocusBounds = MeshComponent->Bounds;
 	};
 }

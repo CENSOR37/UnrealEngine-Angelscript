@@ -219,7 +219,7 @@ FName UPropertyAnimatorCoreComponent::GetAnimatorName(const UPropertyAnimatorCor
 
 	FString NewAnimatorName = InAnimator->GetName();
 
-	const int32 Idx = NewAnimatorName.Find(InAnimator->GetAnimatorOriginalName().ToString());
+	const int32 Idx = NewAnimatorName.Find(InAnimator->GetAnimatorMetadata()->Name.ToString());
 	if (Idx != INDEX_NONE)
 	{
 		NewAnimatorName = NewAnimatorName.RightChop(Idx);
@@ -235,13 +235,11 @@ void UPropertyAnimatorCoreComponent::OnComponentCreated()
 	if (AActor* OwningActor = GetOwner())
 	{
 		// For spawnable templates, restore and resolve properties owner
-		constexpr bool bForceRestore = true;
-
 		for (const TObjectPtr<UPropertyAnimatorCoreBase>& Animator : PropertyAnimators)
 		{
 			if (Animator)
 			{
-				Animator->RestoreProperties(bForceRestore);
+				Animator->RestoreProperties();
 				Animator->ResolvePropertiesOwner(OwningActor);
 			}
 		}

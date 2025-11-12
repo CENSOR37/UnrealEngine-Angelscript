@@ -2376,7 +2376,7 @@ FHttpCacheStore::~FHttpCacheStore()
 {
 	if (RefreshAccessTokenHandle.IsValid())
 	{
-		FTSTicker::GetCoreTicker().RemoveTicker(RefreshAccessTokenHandle);
+		FTSTicker::RemoveTicker(RefreshAccessTokenHandle);
 	}
 
 	if (StoreStats)
@@ -2558,7 +2558,8 @@ bool FHttpCacheStore::AcquireAccessToken(IHttpClient* Client)
 		bool bWasInteractiveLogin = false;
 
 		IDesktopPlatform* DesktopPlatform = FDesktopPlatformModule::TryGet();
-		if (DesktopPlatform && DesktopPlatform->GetOidcAccessToken(FPaths::RootDir(), FPaths::GetProjectFilePath(), OAuthProviderIdentifier, FApp::IsUnattended(), GWarn, AccessTokenString, TokenExpiresAt, bWasInteractiveLogin))
+		EDesktopLoginInteractionLevel InteractionLevel = FApp::IsUnattended() ? EDesktopLoginInteractionLevel::TimeLimited : EDesktopLoginInteractionLevel::Interactive;
+		if (DesktopPlatform && DesktopPlatform->GetOidcAccessToken(FPaths::RootDir(), FPaths::GetProjectFilePath(), OAuthProviderIdentifier, InteractionLevel, GWarn, AccessTokenString, TokenExpiresAt, bWasInteractiveLogin))
 		{
 			if (bWasInteractiveLogin)
 			{
@@ -2635,7 +2636,7 @@ void FHttpCacheStore::SetAccessTokenAndUnlock(FScopeLock& Lock, FStringView Toke
 	Lock.Unlock();
 	if (ExpiredRefreshAccessTokenHandle.IsValid())
 	{
-		FTSTicker::GetCoreTicker().RemoveTicker(MoveTemp(ExpiredRefreshAccessTokenHandle));
+		FTSTicker::RemoveTicker(MoveTemp(ExpiredRefreshAccessTokenHandle));
 	}
 }
 

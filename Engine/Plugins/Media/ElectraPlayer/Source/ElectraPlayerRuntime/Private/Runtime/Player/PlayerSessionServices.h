@@ -14,6 +14,7 @@ namespace Electra
 	class ISynchronizedUTCTime;
 	class IElectraHttpManager;
 	class IAdaptiveStreamSelector;
+	class IPlayerABRLiveControl;
 	class IPlayerStreamFilter;
 	struct FAccessUnitBufferInfo;
 	class IAdaptiveStreamingPlayerResourceProvider;
@@ -22,8 +23,8 @@ namespace Electra
 	class IAdaptiveStreamingPlayerAEMSHandler;
 	class FDRMManager;
 	class FContentSteeringHandler;
+	class FCMCDHandler;
 	class IHTTPResponseCache;
-	class IExternalDataReader;
 
 
 	class IPlayerMessage
@@ -91,18 +92,16 @@ namespace Electra
 		virtual TSharedPtrTS<IElectraHttpManager> GetHTTPManager() = 0;
 
 		/**
-		 * Returns the optional external data reader.
-		 *
-		 * @return Pointer to the external data reader, or nullptr if none is to be used.
-		 */
-		virtual TSharedPtrTS<IExternalDataReader> GetExternalDataReader() = 0;
-
-		/**
 		 * Returns the ABR stream selector instance.
 		 *
 		 * @return Pointer to the ABR stream selector.
 		 */
 		virtual TSharedPtrTS<IAdaptiveStreamSelector> GetStreamSelector() = 0;
+
+		/**
+		 * Returns the player ABR control interface.
+		 */
+		virtual IPlayerABRLiveControl* GetPlayerARBControl() = 0;
 
 		/**
 		 * Returns the stream filter interface used by playlist readers to determine whether or not a stream
@@ -137,9 +136,20 @@ namespace Electra
 		virtual TSharedPtrTS<FContentSteeringHandler> GetContentSteeringHandler() = 0;
 
 		/**
+		 * Returns the CMCD handler for this player instance.
+		 */
+		virtual TSharedPtrTS<FCMCDHandler> GetCMCDHandler() = 0;
+
+		/**
 		 * Returns the "Application Event or Metadata Streams" (AEMS) handler.
 		 */
 		virtual IAdaptiveStreamingPlayerAEMSHandler* GetAEMSEventHandler() = 0;
+
+		/**
+		 * Returns the dictionary used in queries via GetMediaInfo().
+		 * This is used to expose metadata through the IMediaPlayer interface.
+		 */
+		virtual FParamDictTS& GetMediaInfoDictionary() = 0;
 
 		/**
 		 * Returns the mutable player option dictionary. Other than initial options this serves as an interface to

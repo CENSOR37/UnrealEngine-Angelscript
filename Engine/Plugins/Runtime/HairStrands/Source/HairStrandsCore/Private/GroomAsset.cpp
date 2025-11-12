@@ -41,6 +41,7 @@
 #include "GroomDeformerBuilder.h"
 #include "HairCardsVertexFactory.h"
 #include "PSOPrecache.h"
+#include "UObject/ICookInfo.h"
 #include "UObject/UObjectIterator.h"
 #include "RenderGraphBuilder.h"
 #include "UObject/DevObjectVersion.h"
@@ -859,18 +860,30 @@ void UGroomAsset::Serialize(FArchive& Ar)
 #if WITH_EDITORONLY_DATA
 		else
 		{
-			// When serializing data for editor, serialize the HairDescription as bulk data
-			// The computed groom data is fetched from the Derived Data Cache
-			if (!HairDescriptionBulkData[EHairDescriptionType::Source])
+			auto SerializeHairDescription = [this, &Ar](const EHairDescriptionType DescriptionType)
 			{
-				// When loading, bulk data can be null so instantiate a new one to serialize into
-				HairDescriptionBulkData[EHairDescriptionType::Source] = MakeUnique<FHairDescriptionBulkData>();
-			}
+				const uint8 DescriptionIndex = FMath::Clamp(static_cast<uint8>(DescriptionType), 0, 1);
+					
+				// When serializing data for editor, serialize the HairDescription as bulk data
+				// The computed groom data is fetched from the Derived Data Cache
+				if (!HairDescriptionBulkData[DescriptionIndex])
+				{
+					// When loading, bulk data can be null so instantiate a new one to serialize into
+					HairDescriptionBulkData[DescriptionIndex] = MakeUnique<FHairDescriptionBulkData>();
+				}
 
-			// We don' serialize the hair description if it is a transactional object (i.e., for undo/redo)
-			if (!Ar.IsTransacting())
+				// We don' serialize the hair description if it is a transactional object (i.e., for undo/redo)
+				if (!Ar.IsTransacting())
+				{
+					HairDescriptionBulkData[DescriptionIndex]->Serialize(Ar, this);
+				}
+			};
+
+			SerializeHairDescription(EHairDescriptionType::Source);
+			
+			if (GetHairDescriptionType() == EHairDescriptionType::Edit)
 			{
-				HairDescriptionBulkData[EHairDescriptionType::Source]->Serialize(Ar, this);
+				SerializeHairDescription(EHairDescriptionType::Edit);
 			}
 		}
 #endif // WITH_EDITORONLY_DATA
@@ -891,7 +904,7 @@ void UGroomAsset::Serialize(FArchive& Ar)
 }
 
 UGroomAsset::UGroomAsset(const FObjectInitializer& ObjectInitializer)
-	: Super(ObjectInitializer)
+	: Super(ObjectInitializer), DataflowSettings(this, nullptr, TEXT("GroomAssetTerminal"))
 {
 	bIsInitialized = false;
 
@@ -1206,7 +1219,7 @@ void UGroomAsset::UpdateHairGroupsInfo()
 	#if WITH_EDITORONLY_DATA
 		// Transfer group name from the hair description group to the UGroomAsset.
 		// This pass is used right after an asset is imported.
-		if (const FHairDescriptionGroups* LocalHairDescriptionGroups = CachedHairDescriptionGroups[EHairDescriptionType::Source].Get())
+		if (const FHairDescriptionGroups* LocalHairDescriptionGroups = CachedHairDescriptionGroups[GetHairDescriptionIndex()].Get())
 		{
 			if (LocalHairDescriptionGroups->HairGroups.IsValidIndex(GroupIndex))
 			{
@@ -1220,6 +1233,34 @@ void UGroomAsset::UpdateHairGroupsInfo()
 		}
 		++GroupIndex;
 	}
+}
+
+static void SyncHairGroupsName(UGroomAsset* In)
+{
+#if WITH_EDITORONLY_DATA
+	check(In);
+
+	uint32 GroupIndex = 0;
+	for (FHairGroupInfoWithVisibility& Info : In->GetHairGroupsInfo())
+	{
+		if (In->GetHairGroupsPhysics().IsValidIndex(GroupIndex))
+		{
+			In->GetHairGroupsPhysics()[GroupIndex].GroupName = Info.GroupName;
+		}
+
+		if (In->GetHairGroupsRendering().IsValidIndex(GroupIndex))
+		{
+			In->GetHairGroupsRendering()[GroupIndex].GroupName = Info.GroupName;
+		}
+
+		if (In->GetHairGroupsInterpolation().IsValidIndex(GroupIndex))
+		{
+			In->GetHairGroupsInterpolation()[GroupIndex].GroupName = Info.GroupName;
+		}
+
+		++GroupIndex;
+	}
+#endif
 }
 
 static bool UpdateHairGroupsName(UGroomAsset* In)
@@ -1241,6 +1282,7 @@ static bool UpdateHairGroupsName(UGroomAsset* In)
 				bNeedResaved = true;
 			}
 		}
+		SyncHairGroupsName(In);
 
 		++GroupIndex;
 	}
@@ -1289,6 +1331,13 @@ void UGroomAsset::PostLoad()
 
 	Super::PostLoad();
 
+	// Early out if hair strands are disabled
+	const bool bIsHairEnabled = IsGroomEnabled();
+	if (!bIsHairEnabled)
+	{
+		return;
+	}
+
 	// Compute a hash of the Groom asset fullname for finding unique groom during LOD selection/streaming
 	AssetNameHash = GetAssetNameHash(GetFullName());
 
@@ -1297,7 +1346,7 @@ void UGroomAsset::PostLoad()
 	const bool bIsLegacyAsset = GetHairGroupsInterpolation().Num() == 0;
 	if (bIsLegacyAsset)
 	{
-		if (HairDescriptionBulkData[HairDescriptionType])
+		if (HairDescriptionBulkData[GetHairDescriptionIndex()])
 		{
 			const FHairDescriptionGroups& LocalHairDescriptionGroups = GetHairDescriptionGroups();
 
@@ -1497,6 +1546,7 @@ void UGroomAsset::PostLoad()
 	UpdateHairGroupsInfo();
 #if WITH_EDITORONLY_DATA
 	UpdateCachedSettings();
+	SyncHairGroupsName(this);
 #endif // #if WITH_EDITORONLY_DATA
 
 	if (IsResourcePSOPrecachingEnabled())
@@ -1781,6 +1831,7 @@ void UGroomAsset::PostInitProperties()
 
 void UGroomAsset::UpdatePhysicsSystems()
 {
+	FCookLoadScope UsedInGameScope(ECookLoadType::UsedInGame);
 	for (auto& Group : GetHairGroupsPhysics())
 	{
 		if (Group.SolverSettings.NiagaraSolver == EGroomNiagaraSolvers::AngularSprings)
@@ -2020,7 +2071,7 @@ const TArray<UAssetUserData*>* UGroomAsset::GetAssetUserDataArray() const
 bool UGroomAsset::CanRebuildFromDescription() const
 {
 #if WITH_EDITORONLY_DATA
-	return HairDescriptionBulkData[HairDescriptionType].IsValid() && !HairDescriptionBulkData[HairDescriptionType]->IsEmpty();
+	return HairDescriptionBulkData[GetHairDescriptionIndex()].IsValid() && !HairDescriptionBulkData[GetHairDescriptionIndex()]->IsEmpty();
 #else
 	return false;
 #endif
@@ -2428,7 +2479,7 @@ FString UGroomAsset::GetDerivedDataKeyForStrands(uint32 GroupIndex)
 
 	// If simulation or global interpolation is enabled, then interpolation data are required. Otherwise they can be skipped
 	const bool bNeedInterpolationData = NeedsInterpolationData(GroupIndex);
-	const FString KeySuffix = GroomDerivedDataCacheUtils::BuildStrandsDerivedDataKeySuffix(GroupIndex, InterpolationSettings, LODSettings, PhysicsSettings, bNeedInterpolationData, HairDescriptionBulkData[HairDescriptionType].Get());
+	const FString KeySuffix = GroomDerivedDataCacheUtils::BuildStrandsDerivedDataKeySuffix(GroupIndex, InterpolationSettings, LODSettings, PhysicsSettings, bNeedInterpolationData, HairDescriptionBulkData[GetHairDescriptionIndex()].Get());
 	const FString DerivedDataKey = GroomDerivedDataCacheUtils::BuildGroomDerivedDataKey(KeySuffix);
 
 	return DerivedDataKey;
@@ -2438,67 +2489,74 @@ void UGroomAsset::CommitHairDescription(FHairDescription&& InHairDescription, EH
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(UGroomAsset::CommitHairDescription);
 
-	HairDescriptionType = Type;
+	SetHairDescriptionType(Type);
 
 	UE::TUniqueLock LockScope(InternalLock);
 
-	CachedHairDescription[HairDescriptionType] = MakeUnique<FHairDescription>(InHairDescription);
+	CachedHairDescription[GetHairDescriptionIndex()] = MakeUnique<FHairDescription>(InHairDescription);
 
-	if (!HairDescriptionBulkData[HairDescriptionType])
+	if (!HairDescriptionBulkData[GetHairDescriptionIndex()])
 	{
-		HairDescriptionBulkData[HairDescriptionType] = MakeUnique<FHairDescriptionBulkData>();
+		HairDescriptionBulkData[GetHairDescriptionIndex()] = MakeUnique<FHairDescriptionBulkData>();
 	}
 
 	// Update the cached hair description groups with the new hair description data
-	CachedHairDescriptionGroups[HairDescriptionType] = MakeUnique<FHairDescriptionGroups>();
-	FGroomBuilder::BuildHairDescriptionGroups(*CachedHairDescription[HairDescriptionType], *CachedHairDescriptionGroups[HairDescriptionType]);
+	CachedHairDescriptionGroups[GetHairDescriptionIndex()] = MakeUnique<FHairDescriptionGroups>();
+	FGroomBuilder::BuildHairDescriptionGroups(*CachedHairDescription[GetHairDescriptionIndex()], *CachedHairDescriptionGroups[GetHairDescriptionIndex()]);
 
-	HairDescriptionBulkData[HairDescriptionType]->SaveHairDescription(*CachedHairDescription[HairDescriptionType]);
+	HairDescriptionBulkData[GetHairDescriptionIndex()]->SaveHairDescription(*CachedHairDescription[GetHairDescriptionIndex()]);
 }
 
-const FHairDescriptionGroups& UGroomAsset::GetHairDescriptionGroups()
+const FHairDescriptionGroups& UGroomAsset::GetHairDescriptionGroups() const
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(UGroomAsset::GetHairDescriptionGroups);
 
-	check(HairDescriptionBulkData[HairDescriptionType]);
+	check(HairDescriptionBulkData[GetHairDescriptionIndex()]);
 	
 	{
 		UE::TUniqueLock LockScope(InternalLock);
 
-		if (!CachedHairDescription[HairDescriptionType])
+		if (!CachedHairDescription[GetHairDescriptionIndex()])
 		{
 			TUniquePtr<FHairDescription> HairDescription = MakeUnique<FHairDescription>();
-			HairDescriptionBulkData[HairDescriptionType]->LoadHairDescription(*HairDescription);
+			HairDescriptionBulkData[GetHairDescriptionIndex()]->LoadHairDescription(*HairDescription);
 
 			// Since we don't take read-lock, we need to make sure all memory is visible inside newly created object before publishing it.
 			FPlatformMisc::MemoryBarrier();
 
-			CachedHairDescription[HairDescriptionType] = MoveTemp(HairDescription);
+			CachedHairDescription[GetHairDescriptionIndex()] = MoveTemp(HairDescription);
 		}
 
-		if (!CachedHairDescriptionGroups[HairDescriptionType])
+		if (!CachedHairDescriptionGroups[GetHairDescriptionIndex()])
 		{
 			TUniquePtr<FHairDescriptionGroups> HairDescriptionGroups = MakeUnique<FHairDescriptionGroups>();
-			FGroomBuilder::BuildHairDescriptionGroups(*CachedHairDescription[HairDescriptionType], *HairDescriptionGroups, true /*bAllowAddEndControlPoint*/);
+			FGroomBuilder::BuildHairDescriptionGroups(*CachedHairDescription[GetHairDescriptionIndex()], *HairDescriptionGroups, true /*bAllowAddEndControlPoint*/);
 			
 			// Since we don't take read-lock, we need to make sure all memory is visible inside newly created object before publishing it.
 			FPlatformMisc::MemoryBarrier();
 
-			CachedHairDescriptionGroups[HairDescriptionType] = MoveTemp(HairDescriptionGroups);
+			CachedHairDescriptionGroups[GetHairDescriptionIndex()] = MoveTemp(HairDescriptionGroups);
 		}
 	}
 
-	return *CachedHairDescriptionGroups[HairDescriptionType];
+	return *CachedHairDescriptionGroups[GetHairDescriptionIndex()];
+}
+
+FHairDescription UGroomAsset::LoadHairDescription(const EHairDescriptionType DescriptionType) const
+{
+	const uint8 DescriptionIndex = FMath::Clamp(static_cast<uint8>(DescriptionType), 0, 1);
+	
+	FHairDescription OutHairDescription;
+	if (HairDescriptionBulkData[DescriptionIndex])
+	{
+		HairDescriptionBulkData[DescriptionIndex]->LoadHairDescription(OutHairDescription);
+	}
+	return MoveTemp(OutHairDescription);
 }
 
 FHairDescription UGroomAsset::GetHairDescription() const
 {
-	FHairDescription OutHairDescription;
-	if (HairDescriptionBulkData[HairDescriptionType])
-	{
-		HairDescriptionBulkData[HairDescriptionType]->LoadHairDescription(OutHairDescription);
-	}
-	return MoveTemp(OutHairDescription);
+	return LoadHairDescription(GetHairDescriptionType());
 }
 
 bool UGroomAsset::CacheDerivedDatas()
@@ -2575,7 +2633,7 @@ bool UGroomAsset::CacheDerivedData(uint32 GroupIndex)
 
 bool UGroomAsset::CacheStrandsData(uint32 GroupIndex, FString& OutDerivedDataKey)
 {
-	if (!HairDescriptionBulkData[HairDescriptionType] || HairDescriptionBulkData[HairDescriptionType]->IsEmpty())
+	if (!HairDescriptionBulkData[GetHairDescriptionIndex()] || HairDescriptionBulkData[GetHairDescriptionIndex()]->IsEmpty())
 	{
 		// Groom having only cards/meshes (i.e., not containing imported strands) don't have hair description
 		bool bHasStrands = false;
@@ -3802,7 +3860,7 @@ bool UGroomAsset::IsMaterialUsed(int32 MaterialIndex) const
 bool UGroomAsset::GetHairStrandsDatas(
 	const int32 GroupIndex,
 	FHairStrandsDatas& OutStrandsData,
-	FHairStrandsDatas& OutGuidesData)
+	FHairStrandsDatas& OutGuidesData) const
 {
 	if (!CanRebuildFromDescription())
 	{
@@ -3928,16 +3986,12 @@ FName UGroomAsset::GetAssetPathName(int32 LODIndex)
 
 #define DEFINE_GROOM_MEMBER_ACCESSOR_BP(Type, Name)\
 	GROOMASSET_DEFINE_MEMBER_NAME(Name)\
-	UFUNCTION(BlueprintGetter)\
 	GROOMASSET_DEFINE_GET(Type, Name, , , const)\
-	UFUNCTION(BlueprintSetter)\
 	GROOMASSET_DEFINE_SET(Type, Name, , )
 
 #define DEFINE_GROOM_MEMBER_ACCESSOR_BP_ARRAY(Type, Name)\
 	GROOMASSET_DEFINE_MEMBER_NAME(Name)\
-	UFUNCTION(BlueprintGetter)\
 	GROOMASSET_DEFINE_GET(Type, Name, &, , )\
-	UFUNCTION(BlueprintSetter)\
 	GROOMASSET_DEFINE_SET(Type, Name, &, const)\
 	GROOMASSET_DEFINE_GET(Type, Name, &, const, const)
 
@@ -4055,7 +4109,7 @@ void UGroomAsset::WriteDataflowContent(const TObjectPtr<UDataflowBaseContent>& D
 	if(const TObjectPtr<UDataflowGroomContent> GroomContent = Cast<UDataflowGroomContent>(DataflowContent))
 	{
 		GroomContent->SetDataflowAsset(DataflowSettings.GetDataflowAsset());
-		GroomContent->SetDataflowTerminal(DataflowSettings.GetDataflowTerminal());
+		GroomContent->SetDataflowTerminal(DataflowSettings.GetDataflowTerminal().ToString());
 
 #if WITH_EDITORONLY_DATA
 		GroomContent->SetAnimationAsset(DataflowSettings.GetPreviewAnimationAsset());

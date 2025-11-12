@@ -16,10 +16,13 @@
 #if WITH_EDITOR
 #include "Algo/Sort.h"
 #include "Cooker/CookDependency.h"
+#include "Cooker/CookDependencyContext.h"
 #include "Cooker/CookEvents.h"
 #include "Serialization/CompactBinarySerialization.h"
 #include "Serialization/CompactBinaryWriter.h"
 #endif
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(SoundWaveLoadingBehavior)
 
 #ifndef CASE_ENUM_TO_TEXT
 #define CASE_ENUM_TO_TEXT(TXT) case TXT: return TEXT(#TXT);
@@ -107,14 +110,8 @@ private:
 		while (InClass->ParentClass && InClass->Properties.LoadingBehavior == ESoundWaveLoadingBehavior::Inherited)
 		{
 			InClass = InClass->ParentClass;
-			if (InClass->HasAnyFlags(RF_NeedLoad))
-			{
-				InClass->GetLinker()->Preload(InClass);
-			}
-			if (InClass->HasAnyFlags(RF_NeedPostLoad))
-			{
-				InClass->ConditionalPostLoad();
-			}
+			InClass->ConditionalPreload();
+			InClass->ConditionalPostLoad();
 			Behavior.BaseData = FClassData(InClass);
 			Behavior.ClassHierarchy.Add(FName(InClass->GetPackage()->GetFName()));
 		}
@@ -160,6 +157,7 @@ private:
 		//Filter.ClassPaths.Add(USoundCue::StaticClass()->GetClassPathName());
 		//Filter.bRecursiveClasses = true;
 		Filter.PackageNames = SoundWaveReferencerNames;
+		Filter.bIncludeOnlyOnDiskAssets = IsRunningCookCommandlet();	// Enumerate only on-disk packages when cooking to avoid indeterministic results
 		TArray<FAssetData> ReferencingSoundCueAssetDataArray;
 		if (!AssetRegistry.GetAssets(Filter, ReferencingSoundCueAssetDataArray))
 		{
@@ -200,6 +198,7 @@ private:
 			FARFilter ClassFilter;
 			ClassFilter.ClassPaths.Add(USoundClass::StaticClass()->GetClassPathName());
 			ClassFilter.PackageNames = SoundCueReferences;
+			ClassFilter.bIncludeOnlyOnDiskAssets = IsRunningCookCommandlet();	// only enumerate disk-only assets during cooking
 			TArray<FAssetData> ReferencedSoundClasses;
 			if (!AssetRegistry.GetAssets(ClassFilter, ReferencedSoundClasses))
 			{

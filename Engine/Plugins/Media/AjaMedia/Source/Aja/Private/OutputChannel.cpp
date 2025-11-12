@@ -2,14 +2,29 @@
 
 #include "OutputChannel.h"
 
-
 #include "GPUTextureTransfer.h"
+#include "RenderingThread.h"
 #include "SSE2MemCpy.h"
 #include <stdlib.h>
 
 DECLARE_FLOAT_COUNTER_STAT(TEXT("AJA Audio Delay (s)"), STAT_AjaMediaCapture_Audio_Delay, STATGROUP_Media);
 
 #include "Misc/ScopeLock.h"
+
+static TAutoConsoleVariable<int32> CVarAjaPreRollMethod(
+	TEXT("Aja.PrerollMethod"), 0,
+	TEXT("Preroll method 0: Legacy method where we preroll 3 empty frames. Preroll method 1: We preroll engine frames as they come in."),
+	ECVF_RenderThreadSafe);
+
+static TAutoConsoleVariable<int32> CVarAjaPingPongVersion(
+	TEXT("Aja.PingPongVersion"), 0,
+	TEXT("Version 0: Legacy, Version 1: Experimental with reduced waiting."),
+	ECVF_RenderThreadSafe);
+
+static TAutoConsoleVariable<bool> CVarAjaShowDebugMarkers(
+	TEXT("Aja.EnableDebugMarkers"), false,
+	TEXT("Enable to let Aja Output Channel trace more information when doing a media capture, such as bookmarks for Vertical Interrupts etc."),
+	ECVF_RenderThreadSafe);
 
 namespace AJA
 {
@@ -19,7 +34,8 @@ namespace AJA
 		*****************************************************************************/
 		bool OutputChannel::Initialize(const AJADeviceOptions& InDeviceOption, const AJAInputOutputChannelOptions& InOptions)
 		{
-			Uninitialize();
+			TPromise<void> CompletionPromise;
+			Uninitialize(MoveTemp(CompletionPromise));
 
 			ChannelThread.reset(new OutputChannelThread(InDeviceOption, InOptions));
 
@@ -35,7 +51,7 @@ namespace AJA
 			return bResult;
 		}
 
-		void OutputChannel::Uninitialize()
+		void OutputChannel::Uninitialize(TPromise<void> CompletionPromise)
 		{
 			if (ChannelThread)
 			{
@@ -56,9 +72,18 @@ namespace AJA
 				if (Device)
 				{
 					std::shared_ptr<IOChannelUninitialize_DeviceCommand> UninitializeCommand;
-					UninitializeCommand.reset(new IOChannelUninitialize_DeviceCommand(Device, ChannelThread));
+					UninitializeCommand.reset(new IOChannelUninitialize_DeviceCommand(Device, ChannelThread, MoveTemp(CompletionPromise)));
 					Device->AddCommand(std::static_pointer_cast<DeviceCommand>(UninitializeCommand));
 				}
+				else
+				{
+					// No need to wait in this case.
+					CompletionPromise.SetValue();
+				}
+			}
+			else
+			{
+				CompletionPromise.SetValue();
 			}
 
 			InitializeCommand.reset();
@@ -107,6 +132,15 @@ namespace AJA
 			if (ChannelThread)
 			{
 				return ChannelThread->SetVideoFrameData(InFrameData, RHITexture);
+			}
+			return false;
+		}
+
+		bool OutputChannel::ShouldCaptureThisFrame(::FTimecode Timeocode, uint32 SourceFrameNumber)
+		{
+			if (ChannelThread)
+			{
+				return ChannelThread->ShouldCaptureThisFrame(Timeocode, SourceFrameNumber);
 			}
 			return false;
 		}
@@ -210,6 +244,15 @@ namespace AJA
 					FrameReadyToWrite.push_back(NewFrame);
 				}
 			}
+
+			FrameAvailableEvent = FPlatformProcess::GetSynchEventFromPool();
+			bOutputWithReduceWaiting = CVarAjaPingPongVersion.GetValueOnAnyThread() == 1;
+			bTraceDebugMarkers = CVarAjaShowDebugMarkers.GetValueOnAnyThread();
+		}
+
+		OutputChannelThread::~OutputChannelThread()
+		{
+			FPlatformProcess::ReturnSynchEventToPool(FrameAvailableEvent);
 		}
 
 		bool OutputChannelThread::CanInitialize() const
@@ -220,12 +263,30 @@ namespace AJA
 		void OutputChannelThread::Uninitialize()
 		{
 			ChannelThreadBase::Uninitialize();
+
+			if (InterruptEventHandle.IsValid())
+			{
+				Device->ClearOnInterruptEvent(Channel, InterruptEventHandle);
+			}
+
 			if (TextureTransfer && GetOptions().bUseGPUDMA)
 			{
-				for (auto It = AllFrames.begin(); It!= AllFrames.end(); ++It)
+				std::vector<uint8_t*> BuffersToClear;
+				BuffersToClear.reserve(AllFrames.size());
+				std::transform(AllFrames.cbegin(), AllFrames.cend(), std::back_inserter(BuffersToClear), [](Frame* InFrame) { return InFrame->VideoBuffer; });
+
+				// Make sure to unregister those buffers on the render thread to avoid a crash in the GPUDirect SDK.
+				ENQUEUE_RENDER_COMMAND(ClearGPUDirectBuffers)(
+				[BuffersToClear = std::move(BuffersToClear), TextureTransferPtr = TextureTransfer](FRHICommandListImmediate& RHICmdList)
 				{
-					TextureTransfer->UnregisterBuffer((*It)->VideoBuffer);
-				}
+					if (TextureTransferPtr)
+					{
+						for (uint8* BufferAddress : BuffersToClear)
+						{
+							TextureTransferPtr->UnregisterBuffer(BufferAddress);
+						}
+					}
+				});
 			}
 		}
 
@@ -302,12 +363,15 @@ namespace AJA
 
 				if (AvailableWritingFrame == nullptr && !bIsProgressive && !GetOptions().bOutputInterlacedFieldsTimecodeNeedToMatch)
 				{
-					if (!InFrameData.bEvenFrame)
+					if (!GetOptions().bOutputInterlaceOnEvenFrames)
 					{
-						// If the incoming frame is interlaced and we didn't find the correspondent even field
-						// do not create a new field. Drop it.
-						++LostFrameCounter;
-						return nullptr;
+						if (!InFrameData.bEvenFrame)
+						{
+							// If the incoming frame is interlaced and we didn't find the correspondent even field
+							// do not create a new field. Drop it.
+							++LostFrameCounter;
+							return nullptr;
+						}
 					}
 				}
 
@@ -404,6 +468,7 @@ namespace AJA
 					else
 					{
 						AvailableWritingFrame->FrameIdentifierF2 = InFrameData.FrameIdentifier;
+						AvailableWritingFrame->Timecode2 = InFrameData.Timecode;
 					}
 				}
 			}
@@ -480,6 +545,7 @@ namespace AJA
 				{
 					FrameReadyToWrite.erase(FoundItt);
 					FrameReadyToRead.push_back(InFrame);
+					FrameAvailableEvent->Trigger();
 				}
 			}
 		}
@@ -597,6 +663,10 @@ namespace AJA
 			Frame* AvailableWritingFrame = FetchAvailableWritingFrame(InFrameData);
 			if (!AvailableWritingFrame)
 			{
+				if (bTraceDebugMarkers)
+				{
+					TRACE_BOOKMARK(TEXT("Aja: Dropped frame %d"), InFrameData.FrameIdentifier);
+				}
 				return false;
 			}
 
@@ -645,11 +715,16 @@ namespace AJA
 #endif
 
 			AvailableWritingFrame->CopiedVideoBufferSize = InVideoBufferSize;
+
 			PushWhenFrameReady(AvailableWritingFrame);
+
+			if (bTraceDebugMarkers)
+			{
+				TRACE_BOOKMARK(TEXT("Aja: Pushed [%d] (Frame %d)"), InFrameData.FrameIdentifier, InFrameData.Timecode.Frames);
+			}
 
 			return true;
 		}
-
 
 		bool OutputChannelThread::SetVideoFrameData(const AJAOutputFrameBufferData& InFrameData, FRHITexture* RHITexture)
 		{
@@ -736,6 +811,44 @@ namespace AJA
 			return true;
 		}
 
+		bool OutputChannelThread::ShouldCaptureThisFrame(::FTimecode Timecode, uint32 SourceFrameNumber)
+		{
+			const bool bInterlace = !::IsProgressivePicture(VideoFormat) && !Options.bOutputInterlaceAsProgressive;
+
+			if (bInterlace && Timecode.Frames % 2 != 0 && GetOptions().bOutputInterlaceOnEvenFrames)
+			{
+				// Odd frame should always have a matching frame.
+				// Find a frame where the even frame is filled but not the odd frame.
+				for (Frame* Frame : FrameReadyToWrite)
+				{
+					if (Frame->FrameIdentifier != AJAOutputFrameBufferData::InvalidFrameIdentifier && Frame->FrameIdentifierF2 == AJAOutputFrameBufferData::InvalidFrameIdentifier)
+					{
+						if (Frame->FrameIdentifier + 1 == SourceFrameNumber)
+						{
+							return true;
+						}
+					}
+				}
+
+				if (!FrameReadyToWrite.size())
+				{
+					UE_LOG(LogAjaCore, Verbose, TEXT("Skipping output because no writable frame is available."));
+				}
+				else
+				{
+					for (Frame* Frame : FrameReadyToWrite)
+					{
+						UE_LOG(LogAjaCore, VeryVerbose, TEXT("\t F1: %d, F2: %d"), Frame->FrameIdentifier, Frame->FrameIdentifierF2);
+					}
+				}
+
+				// Dont output an interlace frame starting with an odd frame.
+				return false;
+			}
+
+			return true;
+		}
+
 		bool OutputChannelThread::DeviceThread_ConfigureAnc(DeviceConnection::CommandList& InCommandList)
 		{
 			bool bResult = Super::DeviceThread_ConfigureAnc(InCommandList);
@@ -779,9 +892,9 @@ namespace AJA
 			bool bResult = Super::DeviceThread_ConfigureAudio(InCommandList);
 			if(bResult && UseAudio())
 			{
-				NTV2FrameRate FrameRate = NTV2_FRAMERATE_INVALID;
-				AJA_CHECK(Device->GetCard()->GetFrameRate(FrameRate, Channel));
-				NumSamplesPerFrame = ::GetAudioSamplesPerFrame(FrameRate, NTV2_AUDIO_48K);
+				NTV2FrameRate CardFrameRate = NTV2_FRAMERATE_INVALID;
+				AJA_CHECK(Device->GetCard()->GetFrameRate(CardFrameRate, Channel));
+				NumSamplesPerFrame = ::GetAudioSamplesPerFrame(CardFrameRate, NTV2_AUDIO_48K);
 
 				if (ensureMsgf(AudioBufferSize > 0, TEXT("Audio could not be initialized.")))
 				{
@@ -819,6 +932,8 @@ namespace AJA
 		{
 			bool bResult = Super::DeviceThread_ConfigureVideo(InCommandList);
 
+			FrameRate = Helpers::ConvertToUnrealFramerate(DesiredVideoFormat);
+
 			if (VideoBufferSize > 0)
 			{
 				AJAAutoLock AutoLock(&FrameLock);
@@ -833,6 +948,7 @@ namespace AJA
 #endif
 				}
 			}
+
 			return bResult;
 		}
 
@@ -904,6 +1020,14 @@ namespace AJA
 				if (!bRunning)
 				{
 					UE_LOG(LogAjaCore, Error, TEXT("AutoCirculate: Can't wait for the output field for channel %d on device %S.\n"), uint32_t(Channel) + 1, GetDevice().GetDisplayName().c_str());
+					if (GetOptions().bStopOnTimeout)
+					{
+						break;
+					}
+					else
+					{
+						bRunning = true;
+					}
 				}
 
 				AUTOCIRCULATE_STATUS ChannelStatus;
@@ -911,6 +1035,13 @@ namespace AJA
 				if (!bRunning)
 				{
 					UE_LOG(LogAjaCore, Error, TEXT("AutoCirculate: Can't get the status for output channel %d on device %S.\n"), uint32_t(Channel) + 1, GetDevice().GetDisplayName().c_str());
+					break;
+				}
+
+				if (bStopRequested)
+				{
+					// After the WaitForInputOrOutputInterrupt, it's possible that bStopRequested has been modified.
+					bRunning = false;
 					break;
 				}
 
@@ -970,7 +1101,14 @@ namespace AJA
 
 						if (UseVideo() && AvailableReadingFrame->CopiedVideoBufferSize)
 						{
-							BurnTimecode(AvailableReadingFrame->Timecode, AvailableReadingFrame->VideoBuffer);
+							if (bIsProgressive)
+							{
+								BurnTimecode(AvailableReadingFrame->Timecode, AvailableReadingFrame->VideoBuffer);
+							}
+							else
+							{
+								BurnTimecode(AvailableReadingFrame->Timecode, AvailableReadingFrame->Timecode2, AvailableReadingFrame->VideoBuffer);
+							}
 							Transfer.SetVideoBuffer(reinterpret_cast<ULWord*>(AvailableReadingFrame->VideoBuffer), AvailableReadingFrame->CopiedVideoBufferSize);
 						}
 
@@ -1046,49 +1184,63 @@ namespace AJA
 			}
 
 			ThreadLock_PingPongOutputLoop_Memset0(CurrentFrame);
+		
+			Device->WaitForInputOrOutputInterrupt(Channel);
 
-			AJA_CHECK(Device->WaitForInputOrOutputInterrupt(Channel));
-
-			// Clear the current Buffer and initialize the ping-pong
-			const int32_t NumOutputFrameIndex = 2;
-			for (int32_t Index = 0; Index < NumOutputFrameIndex; ++Index)
+			if (bTraceDebugMarkers)
 			{
-				AJA_CHECK(GetDevice().SetOutputFrame(Channel, BaseFrameIndex + Index));
-
-				//@TODO fix ancillary for pingpong. AJA told us they would help
-				if (UseAncillary())
-				{
-					NTV2_POINTER AncBufferPointer(CurrentFrame->AncBuffer, CurrentFrame->CopiedAncBufferSize);
-					GetDevice().DMAWriteAnc(Index, AncBufferPointer);
-				}
-				if (UseAncillaryField2())
-				{
-					NTV2_POINTER AncF2BufferPointer(CurrentFrame->AncF2Buffer, CurrentFrame->CopiedAncF2BufferSize);
-					GetDevice().DMAWriteAnc(Index, AncF2BufferPointer);
-				}
-				if (UseAudio())
-				{
-					GetDevice().DMAWriteAudio(AudioSystem, reinterpret_cast<ULWord*>(CurrentFrame->AudioBuffer), 0, CurrentFrame->CopiedAudioBufferSize);
-					CurrentAudioWriteOffset += CurrentFrame->CopiedAudioBufferSize;
-				}
-				if (UseVideo())
-				{
-					AJA_CHECK(GetDevice().DMAWriteFrame(BaseFrameIndex + Index, reinterpret_cast<ULWord*>(CurrentFrame->VideoBuffer), CurrentFrame->CopiedVideoBufferSize, Channel));
-
-					if (TextureTransfer && GetOptions().bUseGPUDMA)
-					{
-						TextureTransfer->EndSync(CurrentFrame->VideoBuffer);
-					}
-				}
-				AJA_CHECK(Device->WaitForInputOrOutputInterrupt(Channel));
+				InterruptEventHandle = Device->SetOnInterruptEvent(Channel, DeviceConnection::FOnVerticalInterrupt::FDelegate::CreateRaw(this, &OutputChannelThread::OnVerticalInterrupt));
 			}
 
-			//	Before the main loop starts, ping-pong the buffers so the hardware will use
-			//	different buffers than the ones it was using while idling...
-			uint32_t CurrentOutFrame = 0;
-			CurrentOutFrame ^= 1;
-			AJA_CHECK(GetDevice().SetOutputFrame(Channel, BaseFrameIndex + CurrentOutFrame));
+			if (CVarAjaPreRollMethod.GetValueOnAnyThread() == 0)
+			{
+				// Clear the current Buffer and initialize the ping-pong
+				const int32_t NumOutputFrameIndex = 2;
+				for (int32_t Index = 0; Index < NumOutputFrameIndex; ++Index)
+				{
+					AJA_CHECK(GetDevice().SetOutputFrame(Channel, BaseFrameIndex + Index));
 
+					//@TODO fix ancillary for pingpong. AJA told us they would help
+					if (UseAncillary())
+					{
+						NTV2_POINTER AncBufferPointer(CurrentFrame->AncBuffer, CurrentFrame->CopiedAncBufferSize);
+						GetDevice().DMAWriteAnc(Index, AncBufferPointer);
+					}
+					if (UseAncillaryField2())
+					{
+						NTV2_POINTER AncF2BufferPointer(CurrentFrame->AncF2Buffer, CurrentFrame->CopiedAncF2BufferSize);
+						GetDevice().DMAWriteAnc(Index, AncF2BufferPointer);
+					}
+					if (UseAudio())
+					{
+						GetDevice().DMAWriteAudio(AudioSystem, reinterpret_cast<ULWord*>(CurrentFrame->AudioBuffer), 0, CurrentFrame->CopiedAudioBufferSize);
+						CurrentAudioWriteOffset += CurrentFrame->CopiedAudioBufferSize;
+					}
+					if (UseVideo())
+					{
+						AJA_CHECK(GetDevice().DMAWriteFrame(BaseFrameIndex + Index, reinterpret_cast<ULWord*>(CurrentFrame->VideoBuffer), CurrentFrame->CopiedVideoBufferSize, Channel));
+
+						if (TextureTransfer && GetOptions().bUseGPUDMA)
+						{
+							TextureTransfer->EndSync(CurrentFrame->VideoBuffer);
+						}
+					}
+					Device->WaitForInputOrOutputInterrupt(Channel);
+				}
+
+				ULWord VBICount = 0;
+				AJA_CHECK(GetDevice().GetOutputVerticalInterruptCount(VBICount, Channel));
+
+				// SetOutputFrame will tell the card that a frame should be transferred starting on the next VBI, so it will be transferring starting at CurrentVBI + 1, and be done transferring at CurrentVBI + 2
+				BufferFreeIndex[0] = VBICount + 2;
+				BufferFreeIndex[1] = BufferFreeIndex[0] + 1;
+
+				//	Before the main loop starts, ping-pong the buffers so the hardware will use
+				//	different buffers than the ones it was using while idling...
+				uint32_t CurrentOutFrame = 0;
+				CurrentOutFrame ^= 1;
+				AJA_CHECK(GetDevice().SetOutputFrame(Channel, BaseFrameIndex + CurrentOutFrame));
+			}
 
 			return true;
 		}
@@ -1117,13 +1269,14 @@ namespace AJA
 			}
 		}
 
-		// As reference: this code was inspirered by NTV2LLBurn::ProcessFrames(void)
+		// As reference: this code was inspired by NTV2LLBurn::ProcessFrames(void)
 		void OutputChannelThread::Thread_PingPongLoop()
 		{
 			bool bHaveOutputOnce = false;
 			const bool bIsProgressive = ::IsProgressivePicture(VideoFormat) || Options.bOutputInterlaceAsProgressive;
 
 			uint32_t CurrentOutFrame = 0;
+			// If prerolling normally, then we're targetting the free buffer.
 			CurrentOutFrame ^= 1;
 
 			if (TextureTransfer)
@@ -1131,14 +1284,62 @@ namespace AJA
 				TextureTransfer->ThreadPrep();
 			}
 
+			uint32_t LastFrameDropCount = 0;
+			auto LogDropFrames = [&LastFrameDropCount, this]()
+			{
+				UE_LOG(LogAjaCore, Warning, TEXT("PingPong: Dropped %d frames while outputting on channel %d on device %S.\n"), LastFrameDropCount, uint32_t(Channel) + 1, GetDevice().GetDisplayName().c_str());
+			};
+
 			bool bRunning = true;
 			while (bRunning && !bStopRequested)
 			{
+				if (bOutputWithReduceWaiting)
+				{
+					const double MaxWaitTime = FrameRate.AsInterval();
+					{
+						TRACE_CPUPROFILER_EVENT_SCOPE(AjaOutputChannelThread::WaitingForAvailableFrame);
+						if (!FrameAvailableEvent->Wait(MaxWaitTime * 1000))
+						{
+							LastFrameDropCount++;
+							continue;
+						}
+					}
+				}
+
 				//	Wait until the input has completed capturing a frame...
 				bool bIsValidWaitForOutput = true;
 				if (bIsProgressive)
 				{
-					bRunning = Device->WaitForInputOrOutputInterrupt(Channel);
+					if (bOutputWithReduceWaiting)
+					{
+						ULWord VBICount = 0;
+						AJA_CHECK(GetDevice().GetOutputVerticalInterruptCount(VBICount, Channel));
+
+						// If we're still using the card buffer, wait until next VBI, otherwise go ahead.
+						const uint32 OffScreenBuffer = CurrentOutFrame ^ 1;
+
+						if (VBICount + 2 == BufferFreeIndex[CurrentOutFrame])
+						{
+							TRACE_CPUPROFILER_EVENT_SCOPE(AjaOutputChannelThread::DroppedFrame);
+							// We have already scheduled an output in the same VBI period, this usually occurs after a hitch, so we should drop one of our frames 
+							if (Frame* AvailableReadingFrame = Thread_FetchAvailableReadingFrame())
+							{
+								Thread_PushAvailableReadingFrame(AvailableReadingFrame);
+							}
+
+							continue;
+						}
+						else if (VBICount < BufferFreeIndex[OffScreenBuffer])
+						{
+							// Off screen buffer is not available, so wait until a VBI occurs so we know it's free.
+							TRACE_CPUPROFILER_EVENT_SCOPE(AjaOutputChannelThread::WaitForInputOrOutputInterrupt);
+							bRunning = Device->WaitForInputOrOutputInterrupt(Channel);
+						}
+					}
+					else
+					{
+						bRunning = Device->WaitForInputOrOutputInterrupt(Channel);
+					}
 				}
 				else
 				{
@@ -1153,6 +1354,20 @@ namespace AJA
 				if (!bRunning)
 				{
 					UE_LOG(LogAjaCore, Error, TEXT("PingPong: Can't wait for the output field for channel %d on device %S.\n"), uint32_t(Channel) + 1, GetDevice().GetDisplayName().c_str());
+					if (GetOptions().bStopOnTimeout)
+					{
+						break;
+					}
+					else
+					{
+						bRunning = true;
+					}
+				}
+
+				if (bStopRequested)
+				{
+					// After the WaitForInputOrOutputInterrupt, it's possible that bStopRequested has been modified.
+					bRunning = false;
 					break;
 				}
 
@@ -1172,6 +1387,12 @@ namespace AJA
 				Frame* AvailableReadingFrame = Thread_FetchAvailableReadingFrame();
 				if (AvailableReadingFrame)
 				{
+					if (LastFrameDropCount != 0)
+					{
+						LogDropFrames();
+						LastFrameDropCount = 0;
+					}
+
 					Thread_TestInterlacedOutput(AvailableReadingFrame);
 
 					//	Flip sense of the buffers again to refer to the buffers that the hardware isn't using (i.e. the off-screen buffers)...
@@ -1202,16 +1423,31 @@ namespace AJA
 						bRunning = bRunning && GetDevice().DMAWriteAnc(CurrentOutFrame, AncF2BufferPointer);
 					}
 
+					ULWord VBICount = 0;
+					AJA_CHECK(GetDevice().GetOutputVerticalInterruptCount(VBICount, Channel));
+
+
 					if (AvailableReadingFrame->CopiedVideoBufferSize > 0)
 					{
-						BurnTimecode(AvailableReadingFrame->Timecode, AvailableReadingFrame->VideoBuffer);
+						if (bIsProgressive)
+						{
+							BurnTimecode(AvailableReadingFrame->Timecode, AvailableReadingFrame->VideoBuffer);
+						}
+						else
+						{
+							BurnTimecode(AvailableReadingFrame->Timecode, AvailableReadingFrame->Timecode2, AvailableReadingFrame->VideoBuffer);
+						}
+
 						if (TextureTransfer && GetOptions().bUseGPUDMA)
 						{
 							const UE::GPUTextureTransfer::ETransferDirection Direction = UE::GPUTextureTransfer::ETransferDirection::GPU_TO_CPU;
 							TextureTransfer->BeginSync(AvailableReadingFrame->VideoBuffer, Direction);
 						}
 
-						bRunning = bRunning && GetDevice().DMAWriteFrame(BaseFrameIndex + CurrentOutFrame, reinterpret_cast<ULWord*>(AvailableReadingFrame->VideoBuffer), AvailableReadingFrame->CopiedVideoBufferSize, Channel);
+						{
+							TRACE_CPUPROFILER_EVENT_SCOPE(AjaOutputChannelThread::DMAWriteFrame);
+							bRunning = bRunning && GetDevice().DMAWriteFrame(BaseFrameIndex + CurrentOutFrame, reinterpret_cast<ULWord*>(AvailableReadingFrame->VideoBuffer), AvailableReadingFrame->CopiedVideoBufferSize, Channel);
+						}
 
 						if (TextureTransfer && GetOptions().bUseGPUDMA)
 						{
@@ -1227,7 +1463,6 @@ namespace AJA
 					if (!bRunning)
 					{
 						UE_LOG(LogAjaCore, Error, TEXT("PingPong: Can't do the DMA frame transfer for channel %d on device %S.\n"), uint32_t(Channel) + 1, GetDevice().GetDisplayName().c_str());
-						Thread_PushAvailableReadingFrame(AvailableReadingFrame);
 						break;
 					}
 
@@ -1252,7 +1487,25 @@ namespace AJA
 					}
 
 					//	Tell the hardware which buffers to start using at the beginning of the next frame...
+					if (bTraceDebugMarkers)
+					{
+						TRACE_BOOKMARK(TEXT("Aja: SetOutputFrame [%d] (Buffer %d)"), AvailableReadingFrame->FrameIdentifier, CurrentOutFrame);
+					}
+
 					AJA_CHECK(GetDevice().SetOutputFrame(Channel, BaseFrameIndex + CurrentOutFrame));
+
+					if (!bRunning)
+					{
+						UE_LOG(LogAjaCore, Error, TEXT("PingPong: Can't do the DMA frame transfer for channel %d on device %S.\n"), uint32_t(Channel) + 1, GetDevice().GetDisplayName().c_str());
+						Thread_PushAvailableReadingFrame(AvailableReadingFrame);
+						break;
+					}
+
+					// SetOutputFrame will tell the card that a frame should be transferred starting on the next VBI, so it will be transferring starting at CurrentVBI + 1, and be done transferring at CurrentVBI + 2
+					uint32 FrameAvailableVBICount = VBICount + 2;
+					BufferFreeIndex[CurrentOutFrame] = FrameAvailableVBICount;
+					BufferFrameIdMapping[CurrentOutFrame] = AvailableReadingFrame->FrameIdentifier;
+
 					Thread_PushAvailableReadingFrame(AvailableReadingFrame);
 					bHaveOutputOnce = true;
 
@@ -1266,13 +1519,21 @@ namespace AJA
 				}
 				else if (GetOptions().bDisplayWarningIfDropFrames)
 				{
+					TRACE_CPUPROFILER_EVENT_SCOPE(OutputChannel::NoFramesAvailable);
+
 					if (UseAudio() && !GetOptions().bDirectlyWriteAudio)
 					{
 						Thread_HandleLostFrameAudio();
 					}
 
-					TRACE_CPUPROFILER_EVENT_SCOPE(OutputChannel::NoFramesAvailable);
-					UE_LOG(LogAjaCore, Warning,  TEXT("PingPong: No frames are available for channel %d on device %S.\n"), uint32_t(Channel) + 1, GetDevice().GetDisplayName().c_str());
+					static constexpr uint32 NumMaxFrameBeforeWarning = 50;
+
+					LastFrameDropCount++;
+					if (LastFrameDropCount > NumMaxFrameBeforeWarning)
+					{
+						LogDropFrames();
+						LastFrameDropCount = 0;
+					}
 				}
 			}
 
@@ -1286,9 +1547,9 @@ namespace AJA
 					testPatternBuffer);
 
 				CurrentOutFrame ^= 1;
-				GetDevice().DMAWriteFrame(BaseFrameIndex + CurrentOutFrame, reinterpret_cast <uint32_t *> (testPatternBuffer.GetHostPointer()), uint32_t(testPatternBuffer.GetByteCount()));
+				GetDevice().DMAWriteFrame(BaseFrameIndex + CurrentOutFrame, reinterpret_cast <uint32_t*> (testPatternBuffer.GetHostPointer()), uint32_t(testPatternBuffer.GetByteCount()));
 				CurrentOutFrame ^= 1;
-				GetDevice().DMAWriteFrame(BaseFrameIndex + CurrentOutFrame, reinterpret_cast <uint32_t *> (testPatternBuffer.GetHostPointer()), uint32_t(testPatternBuffer.GetByteCount()));
+				GetDevice().DMAWriteFrame(BaseFrameIndex + CurrentOutFrame, reinterpret_cast <uint32_t*> (testPatternBuffer.GetHostPointer()), uint32_t(testPatternBuffer.GetByteCount()));
 			}
 
 			if (!bStopRequested)
@@ -1419,7 +1680,7 @@ namespace AJA
 				bSuccess &= GetDevice().DMAWriteAudio(AudioSystem, reinterpret_cast<const ULWord*>(InBuffer), CurrentAudioWriteOffset, BytesUntilBufferEnd);
 				if (RemainingBytes > 0)
 				{
-					bSuccess &= GetDevice().DMAWriteAudio(AudioSystem, reinterpret_cast<const ULWord*>(InBuffer) + BytesUntilBufferEnd, 0, RemainingBytes);
+					bSuccess &= GetDevice().DMAWriteAudio(AudioSystem, reinterpret_cast<const ULWord*>(InBuffer + BytesUntilBufferEnd), 0, RemainingBytes);
 				}
 
 				CurrentAudioWriteOffset = RemainingBytes;
@@ -1586,6 +1847,32 @@ namespace AJA
 				return true;
 			}
 			return false;
+		}
+
+		void OutputChannelThread::OnVerticalInterrupt(uint32 SyncCount) const
+		{
+			uint32 FrameId = 0;
+			uint8 BufferId = 0;
+
+			if (BufferFreeIndex[0] == SyncCount)
+			{
+				FrameId = BufferFrameIdMapping[0];
+				BufferId = 0;
+			}
+			else if (BufferFreeIndex[1] == SyncCount)
+			{
+				FrameId = BufferFrameIdMapping[1];
+				BufferId = 1;
+			}
+
+			if (FrameId != 0)
+			{
+				TRACE_BOOKMARK(TEXT("Aja: Finish SDI transfer frame [%d] (Buffer: %d)"), FrameId, BufferId);
+			}
+			else if (BufferFrameIdMapping[0] != 0 && BufferFrameIdMapping[1] != 0) // Don't log drop frames when starting the output
+			{
+				TRACE_BOOKMARK(TEXT("Aja VBI [%d] (Dropped frame)"), SyncCount);
+			}
 		}
 	}
 }

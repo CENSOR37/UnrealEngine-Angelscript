@@ -14,10 +14,16 @@
 #include "MVVMGameSubsystem.h"
 #include "MVVMMessageLog.h"
 #include "ModelViewViewModelModule.h"
+#include "Modules/ModuleManager.h"
 #include "Templates/ValueOrError.h"
 #include "Types/MVVMFieldContext.h"
 #include "Types/MVVMViewModelCollection.h"
 #include "Bindings/MVVMBindingHelper.h"
+#if WITH_EDITOR
+#include "Engine/Blueprint.h"
+#include "Editor.h"
+#include "Editor/EditorEngine.h"
+#endif
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MVVMView)
 
@@ -96,6 +102,17 @@ void UMVVMView::Construct()
 
 	bConstructed = true;
 
+#if WITH_EDITOR
+	if (GEditor)
+	{
+		if (GetWorld() && GetWorld()->WorldType == EWorldType::Editor)
+		{
+			FModelViewViewModelModule& Module = FModuleManager::GetModuleChecked<FModelViewViewModelModule>("ModelViewViewModel");
+			BlueprintPreCompileHandle = Module.OnBlueprintPreCompile.AddUObject(this, &UMVVMView::HandleBlueprintPreCompile);
+		}
+	}
+#endif
+
 #if UE_WITH_MVVM_DEBUGGING
 	UE::MVVM::FDebugging::BroadcastViewConstructed(this);
 #endif
@@ -104,6 +121,20 @@ void UMVVMView::Construct()
 
 void UMVVMView::Destruct()
 {
+#if WITH_EDITOR
+	if (GEditor && BlueprintPreCompileHandle.IsValid())
+	{
+		FModelViewViewModelModule& Module = FModuleManager::GetModuleChecked<FModelViewViewModelModule>("ModelViewViewModel");
+		Module.OnBlueprintPreCompile.Remove(BlueprintPreCompileHandle);
+		BlueprintPreCompileHandle.Reset();
+	}
+
+	if (!GeneratedViewClass && (!GetWorld() || GetWorld()->WorldType == EWorldType::Editor))
+	{
+		return;
+	}
+#endif
+
 	check(bConstructed == true);
 	bConstructed = false;
 
@@ -507,6 +538,7 @@ void UMVVMView::UninitializeSourceBindings(FMVVMViewClass_SourceKey SourceKey, c
 			TScriptInterface<INotifyFieldValueChanged> SourceAsInterface = ViewSource.Source;
 			checkf(SourceAsInterface.GetInterface(), TEXT("It was added as a INotifyFieldValueChanged. It should still be."));
 			SourceAsInterface->RemoveAllFieldValueChangedDelegates(this);
+			ViewSource.RegisteredCount = 0;
 		}
 		else
 		{
@@ -1318,5 +1350,16 @@ bool UMVVMView::AreSourcesValidForBinding(int32 InBindingKey) const
 	}
 	return false;
 }
+
+
+#if WITH_EDITOR
+void UMVVMView::HandleBlueprintPreCompile(UBlueprint* Blueprint)
+{
+	if (Blueprint && GeneratedViewClass->GetOuter() == Blueprint->GeneratedClass)
+	{
+		Destruct();
+	}
+}
+#endif
 
 #undef LOCTEXT_NAMESPACE

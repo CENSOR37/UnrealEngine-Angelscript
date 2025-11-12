@@ -9,6 +9,8 @@
 
 #include "ScopedTransaction.h"
 #include "2D/TextureHelper.h"
+#include "Editor/AssetReferenceFilter.h"
+#include "TG_Editor.h"
 #include "TG_Graph.h"
 #include "UObject/UObjectIterator.h"
 #include "MaterialValueType.h"
@@ -20,6 +22,8 @@
 #include "Expressions/Input/TG_Expression_MaterialFunction.h"
 #include "Expressions/Input/TG_Expression_Texture.h"
 #include "Expressions/CommandChange/TG_PinConnectionChange.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(TG_EdGraphSchema)
 
 #define LOCTEXT_NAMESPACE "TG_GraphSchema"
 
@@ -205,7 +209,7 @@ const FPinConnectionResponse UTG_EdGraphSchema::CanCreateConnection(const UEdGra
 	// For non-exec pins, break existing connections on inputs only - multiple output connections are acceptable
 	if (InputPin->LinkedTo.Num() > 0)
 	{
-		const uint32 InputType = 1; //GetMaterialValueType(InputPin);
+		const EMaterialValueType InputType = MCT_Float1; //GetMaterialValueType(InputPin);
 		if (!(InputType & MCT_Execution))
 		{
 			ECanCreateConnectionResponse ReplyBreakOutputs;
@@ -227,7 +231,7 @@ const FPinConnectionResponse UTG_EdGraphSchema::CanCreateConnection(const UEdGra
 	// For exec pins, reverse is true - multiple input connections are acceptable
 	if (OutputPin->LinkedTo.Num() > 0)
 	{
-		const uint32 OutputType = 1; //GetMaterialValueType(InputPin);
+		const EMaterialValueType OutputType = MCT_Float1; //GetMaterialValueType(InputPin);
 		if (OutputType & MCT_Execution)
 		{
 			ECanCreateConnectionResponse ReplyBreakInputs;
@@ -386,9 +390,15 @@ void UTG_EdGraphSchema::DroppedAssetsOnGraph(const TArray<FAssetData>& Assets, c
 
 	FVector2f ExpressionPosition = GraphPosition;
 
-	for (int32 AssetIdx = 0; AssetIdx < Assets.Num(); ++AssetIdx)
+	const TSharedPtr<IAssetReferenceFilter> AssetReferenceFilter = MakeAssetReferenceFilter(Graph);
+	for (const FAssetData& AssetData : Assets)
 	{
-		UObject* Asset = Assets[AssetIdx].GetAsset();
+		if (AssetReferenceFilter.IsValid() && !AssetReferenceFilter->PassesFilter(AssetData))
+		{
+			continue;
+		}
+
+		UObject* Asset = AssetData.GetAsset();
 		UEdGraphNode* ExpressionNode = nullptr;
 		
 		auto Tex = Cast<UTexture>(Asset);
@@ -442,57 +452,86 @@ void UTG_EdGraphSchema::DroppedAssetsOnNode(const TArray<FAssetData>& Assets, co
 
 	if(EdNode)
 	{
-		UObject* Asset = Assets.Last().GetAsset();
+		const FAssetData& AssetData = Assets.Last();
+		UObject* Asset = AssetData.GetAsset();
 		UTG_Expression* Expression = EdNode->GetNode()->GetExpression();
 
 		if(Expression->CanHandleAsset(Asset))
 		{
-			const FScopedTransaction Transaction(NSLOCTEXT("UTG_EdGraphSchema", "DroppedAssetsOnNode", "Dropped Assets OnNode"));
-			Expression->Modify();
+			const TSharedPtr<IAssetReferenceFilter> AssetReferenceFilter = MakeAssetReferenceFilter(EdNode->GetGraph());
+			if (!AssetReferenceFilter.IsValid() || AssetReferenceFilter->PassesFilter(AssetData))
+			{
+				const FScopedTransaction Transaction(NSLOCTEXT("UTG_EdGraphSchema", "DroppedAssetsOnNode", "Dropped Assets OnNode"));
+				Expression->Modify();
 
-			Expression->SetAsset(Asset);
+				Expression->SetAsset(Asset);
+			}
 		}
 	}
 }
 
 void UTG_EdGraphSchema::GetAssetsGraphHoverMessage(const TArray<FAssetData>& Assets, const UEdGraph* HoverGraph,
-                                                   FString& OutTooltipText, bool& OutOkIcon) const
+	FString& OutTooltipText, bool& OutOkIcon) const
 {
+	OutTooltipText.Reset();
 	OutOkIcon = false;
 
-	for (int32 AssetIdx = 0; AssetIdx < Assets.Num(); ++AssetIdx)
+	const TSharedPtr<IAssetReferenceFilter> AssetReferenceFilter = MakeAssetReferenceFilter(HoverGraph);
+	for (const FAssetData& AssetData : Assets)
 	{
-		UObject* Asset = Assets[AssetIdx].GetAsset();
+		UObject* Asset = AssetData.GetAsset();
 		
-		if (TextureHelper::CanSupportTexture(Cast<UTexture>(Asset)))
+		if (TextureHelper::CanSupportTexture(Cast<UTexture>(Asset)) ||
+			Cast<UMaterialInterface>(Asset) != nullptr ||
+			Cast<UMaterialFunctionInterface>(Asset) != nullptr ||
+			Cast<UTextureGraph>(Asset) != nullptr)
 		{
+			if (AssetReferenceFilter)
+			{
+				FText FailureReason;
+				if (!AssetReferenceFilter->PassesFilter(AssetData, &FailureReason))
+				{
+					if (OutTooltipText.IsEmpty())
+					{
+						OutTooltipText = FailureReason.ToString();
+					}
+					continue;
+				}
+			}
+
+			OutTooltipText.Reset();
 			OutOkIcon = true;
-		}
-		else if(UMaterialInterface* Material = Cast<UMaterialInterface>(Asset); Material != nullptr)
-		{
-			OutOkIcon = true;
-		}
-		else if(UTextureGraph* TextureGraph = Cast<UTextureGraph>(Asset); TextureGraph != nullptr)
-		{
-			OutOkIcon = true;
+			return;
 		}
 	}
 }
 
 void UTG_EdGraphSchema::GetAssetsNodeHoverMessage(const TArray<FAssetData>& Assets, const UEdGraphNode* HoverNode, FString& OutTooltipText, bool& OutOkIcon) const
 {
+	OutTooltipText.Reset();
 	OutOkIcon = false;
 
 	const UTG_EdGraphNode* EdNode = Cast<UTG_EdGraphNode>(HoverNode);
 	
 	if(EdNode)
 	{
-		UObject* Asset = Assets.Last().GetAsset();
+		const FAssetData& AssetData = Assets.Last();
+		UObject* Asset = AssetData.GetAsset();
 		UTG_Expression* Expression = EdNode->GetNode()->GetExpression();
 		
 		if (Expression->CanHandleAsset(Asset))
 		{
-			OutOkIcon = true;
+			const TSharedPtr<IAssetReferenceFilter> AssetReferenceFilter = MakeAssetReferenceFilter(EdNode->GetGraph());
+			FText FailureReason;
+			if (AssetReferenceFilter.IsValid() && !AssetReferenceFilter->PassesFilter(AssetData, &FailureReason))
+			{
+				OutTooltipText = FailureReason.ToString();
+			}
+			else
+			{
+				OutTooltipText.Reset();
+				OutOkIcon = true;
+			}
 		}
 	}
 }
@@ -548,6 +587,19 @@ FLinearColor UTG_EdGraphSchema::GetCategoryColor(FName Category)
 	}
 
 	return UTG_EdGraphSchema::TGNodeColor;
+}
+
+TSharedPtr<IAssetReferenceFilter> UTG_EdGraphSchema::MakeAssetReferenceFilter(const UEdGraph* Graph)
+{
+	if (const UTG_EdGraph* EdNode = Cast<const UTG_EdGraph>(Graph))
+	{
+		if (TSharedPtr<FTG_Editor> TGEditor = EdNode->TGEditor.Pin())
+		{
+			return TGEditor->MakeAssetReferenceFilter();
+		}
+	}
+
+	return {};
 }
 
 #undef LOCTEXT_NAMESPACE

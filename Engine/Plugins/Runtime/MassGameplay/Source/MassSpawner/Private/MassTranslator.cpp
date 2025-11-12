@@ -2,10 +2,13 @@
 
 #include "MassTranslator.h"
 #include "MassCommonTypes.h"
+#include "MassEntityQuery.h"
 
 //----------------------------------------------------------------------//
 //  UMassTranslator
 //----------------------------------------------------------------------//
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(MassTranslator)
 UMassTranslator::UMassTranslator()
 {
 	bAutoRegisterWithProcessingPhases = true;

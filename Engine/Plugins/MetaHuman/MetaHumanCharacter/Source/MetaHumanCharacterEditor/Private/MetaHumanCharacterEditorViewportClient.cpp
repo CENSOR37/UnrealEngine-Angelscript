@@ -16,7 +16,10 @@
 #include "Components/LightComponent.h"
 #include "CanvasItem.h"
 #include "Engine/Canvas.h"
+#include "SkeletalDebugRendering.h"
+#include "MetaHumanCharacterEditorActor.h"
 #include "MetaHumanCharacterEnvironmentLightRig.h"
+#include "Animation/DebugSkelMeshComponent.h"
 
 #define LOCTEXT_NAMESPACE "MetaHumanCharacterEditorViewportClient"
 
@@ -47,9 +50,8 @@ FMetaHumanCharacterViewportClient::FMetaHumanCharacterViewportClient(
 	const UMetaHumanCharacterEditorSettings* Settings = GetDefault<UMetaHumanCharacterEditorSettings>();
 	check(Settings);
 
-	FEditorViewportClient::SetCameraSpeedScalar(0.7f);
-	FEditorViewportClient::SetCameraSpeedSetting(Settings->CameraSpeed);
-
+	FEditorViewportClient::SetCameraSpeedSettings(Settings->CameraSpeedSettings);
+	
 	// Allow closeups of the face without clipping
 	OverrideNearClipPlane(1.0f);
 
@@ -75,6 +77,15 @@ FMetaHumanCharacterViewportClient::FMetaHumanCharacterViewportClient(
 					SetTransmissionForAllLights(bShouldLightTransmissionBeEnabled);
 				}
 			});
+
+	// Bone drawing info initizalization
+	const USkeletalMeshComponent* MetaHumanSkeletalMeshFaceComponent = WeakCharacterActor.Get()->GetFaceComponent();
+	const USkeletalMeshComponent* MetaHumanSkeletalMeshBodyComponent = WeakCharacterActor.Get()->GetBodyComponent();
+
+	FaceBonesWorldTransforms.AddUninitialized(MetaHumanSkeletalMeshFaceComponent->GetNumComponentSpaceTransforms());
+	BodyBonesWorldTransforms.AddUninitialized(MetaHumanSkeletalMeshBodyComponent->GetNumComponentSpaceTransforms());
+	FaceBoneColors.AddUninitialized(MetaHumanSkeletalMeshFaceComponent->GetNumComponentSpaceTransforms());
+	BodyBoneColors.AddUninitialized(MetaHumanSkeletalMeshBodyComponent->GetNumComponentSpaceTransforms());
 }
 
 void FMetaHumanCharacterViewportClient::Tick(float InDeltaSeconds)
@@ -408,6 +419,7 @@ void FMetaHumanCharacterViewportClient::DrawInfos(FCanvas* InCanvas, const FText
 		TextItem.SetColor(FLinearColor::Transparent);
 		InCanvas->DrawItem(TextItem);
 		TextItem.SetColor(FLinearColor::White);
+		TextItem.bOutlined = true;
 		TextItem.Position.X -= TextItem.DrawnSize.X * DPIInvScale;
 		InCanvas->DrawItem(TextItem);
 	}
@@ -445,13 +457,89 @@ void FMetaHumanCharacterViewportClient::Draw(FViewport* InViewport, FCanvas* InC
 	if (InCanvas && Character && Subsystem && Character->ViewportSettings.bShowViewportOverlays)
 	{
 		{
-			const int32 X = 20;
-			const int32 Y = 20;
-
 			TArray<TPair<FText, FText>> StatusInfos;
-			FText RigStateTextKey = LOCTEXT("RigStateKey", "Rig State");
+
+			const FInt32Point FaceAlbedoResolution = Character->GetSynthesizedFaceTexturesResolution(EFaceTextureType::Basecolor);
+			const FInt32Point FaceNormalResolution = Character->GetSynthesizedFaceTexturesResolution(EFaceTextureType::Normal);
+			const FInt32Point FaceCavityResolution = Character->GetSynthesizedFaceTexturesResolution(EFaceTextureType::Cavity);
+			const FInt32Point FaceAnimMapsResolutions = Character->GetSynthesizedFaceTexturesResolution(EFaceTextureType::Basecolor_Animated_CM1);
+
+			const FInt32Point BodyAlbedoResolution = Character->GetSynthesizedBodyTexturesResolution(EBodyTextureType::Body_Basecolor);
+			const FInt32Point BodyNormalResolution = Character->GetSynthesizedBodyTexturesResolution(EBodyTextureType::Body_Normal);
+			const FInt32Point BodyCavityResolution = Character->GetSynthesizedBodyTexturesResolution(EBodyTextureType::Body_Cavity);
+			const FInt32Point BodyMasksResolution = Character->GetSynthesizedBodyTexturesResolution(EBodyTextureType::Body_Underwear_Mask);
+
+			bool bIsUsingTextureOverrides = false;
+			
+			if (const TSharedRef<FMetaHumanCharacterEditorData>* MetaHumanCharacterEditorData = Subsystem->GetMetaHumanCharacterEditorData(Character))
+			{
+				if (MetaHumanCharacterEditorData->Get().SkinSettings.IsSet() && MetaHumanCharacterEditorData->Get().SkinSettings.GetValue().bEnableTextureOverrides)
+				{
+					bIsUsingTextureOverrides = true;
+				}
+			}
+			else if (Character->SkinSettings.bEnableTextureOverrides)
+			{
+				bIsUsingTextureOverrides = true;
+			}
+
+			const FText TextureSourcesInfo = LOCTEXT("TextureSourcesKey", "Texture Sources");
+
+			if (bIsUsingTextureOverrides)
+			{
+				StatusInfos.Add({ TextureSourcesInfo, LOCTEXT("TextureSourcesOverriden", "Overrides") });
+			}
+			else
+			{
+				FText TextureSourceStatus = LOCTEXT("TextureSourceUpToDate", "Up to date");
+
+				if (Character->NeedsToDownloadTextureSources())
+				{
+					TextureSourceStatus = LOCTEXT("TextureSourcesNeeedsDownload", "Needs download");
+				}
+
+				StatusInfos.Add({ INVTEXT("Texture Sources"), TextureSourceStatus });
+
+				auto GetTextureResolutionText = [](const FInt32Point& Res) -> FText
+				{
+					const int32 ResK = Res.X / 1024;
+					if (ResK <= 0)
+					{
+						return LOCTEXT("TextureSourcesUnavailable", "Unavailable");
+					}
+					return FText::Format(INVTEXT("{0}k"), ResK);
+				};
+
+				const FText FaceTexturesInfo1 = FText::Format(LOCTEXT("FaceTexturesSourcesInfo1", "Albedo: {0} Normal: {1}"),
+															 GetTextureResolutionText(FaceAlbedoResolution),
+															 GetTextureResolutionText(FaceNormalResolution));
+
+				const FText FaceTexturesInfo2 = FText::Format(LOCTEXT("FaceTexturesSourceInfo2", "Cavity {0}: Anim. Maps: {1}"),
+															 GetTextureResolutionText(FaceCavityResolution),
+															 GetTextureResolutionText(FaceAnimMapsResolutions));
+
+				const FText BodyTextureInfo1 = FText::Format(LOCTEXT("BodyTexturesSourcesInfo1", "Albedo: {0} Normal: {1}"),
+															 GetTextureResolutionText(BodyAlbedoResolution),
+															 GetTextureResolutionText(BodyNormalResolution));
+
+				const FText BodyTextureInfo2 = FText::Format(LOCTEXT("BodyTetureSourcesInfo2", "Cavity: {0}, Masks: {1}"),
+															 GetTextureResolutionText(BodyCavityResolution),
+															 GetTextureResolutionText(BodyMasksResolution));
+
+				StatusInfos.Add({ INVTEXT("Face"), FaceTexturesInfo1});
+				StatusInfos.Add({ FText::GetEmpty(), FaceTexturesInfo2 });
+				StatusInfos.Add({ INVTEXT("Body"), BodyTextureInfo1 });
+				StatusInfos.Add({ FText::GetEmpty(), BodyTextureInfo2 });
+			}
+
+			const UMetaHumanCharacterEditorSettings* Settings = GetDefault<UMetaHumanCharacterEditorSettings>();
+			if (Settings->bUseVirtualTextures)
+			{
+				const FText VTEnabledText = Settings->ShouldUseVirtualTextures() ? LOCTEXT("Enabled", "Enabled") : LOCTEXT("Disabled", "Disabled");
+				StatusInfos.Add({ LOCTEXT("VirtualTexturesInfo", "Virtual Textures"), VTEnabledText });
+			}
+
 			FText RigStateTextValue = LOCTEXT("RigStateUnrigged", "Unrigged");
-			FLinearColor Color = FLinearColor::White;
 			if (Character->HasFaceDNA())
 			{
 				if (Character->HasFaceDNABlendshapes())
@@ -468,49 +556,15 @@ void FMetaHumanCharacterViewportClient::Draw(FViewport* InViewport, FCanvas* InC
 				RigStateTextValue = LOCTEXT("RigStatePending", "Pending");
 			}
 
-			StatusInfos.Add(TPair<FText, FText>(RigStateTextKey, RigStateTextValue));
-
-			FText TextureSourcesKey = LOCTEXT("TextureSourcesKey", "Texture Sources");
-			FInt32Point FaceResolution = Character->GetSynthesizedFaceTexturesResolution(EFaceTextureType::Basecolor);
-			FInt32Point BodyResolution = Character->GetSynthesizedBodyTexturesResolution(EBodyTextureType::Body_Basecolor);
-
-			FText TextureSourcesAvailable = LOCTEXT("TextureSourcesAvailable", "Available");
-			FText TextureSourcesUnavailable = LOCTEXT("TextureSourcesUnavailable", "Unavailable");
-			FText FaceTextValue = TextureSourcesUnavailable;
-			FText BodyTextValue = TextureSourcesUnavailable;
-			if (FaceResolution.X > 0)
-			{
-				FaceTextValue = FText::FromString(FString::FromInt(FaceResolution.X / 1024).Append(TEXT("k")));
-			}
-			if (BodyResolution.X > 0)
-			{
-				BodyTextValue = FText::FromString(FString::FromInt(BodyResolution.X / 1024).Append(TEXT("k")));
-			}
-			FText TextureSourcesValue = FText::FormatOrdered(FTextFormat::FromString(TEXT("{0} ({1}), {2} ({3})")), FaceTextValue, LOCTEXT("TextureSourcesFaceKey", "face"), BodyTextValue, LOCTEXT("TextureSourcesBodyKey", "body"));
-			const TSharedRef<FMetaHumanCharacterEditorData>* MetaHumanCharacterEditorData = Subsystem->GetMetaHumanCharacterEditorData(Character);
-			if (MetaHumanCharacterEditorData)
-			{
-				if (MetaHumanCharacterEditorData->Get().SkinSettings.IsSet() && MetaHumanCharacterEditorData->Get().SkinSettings.GetValue().bEnableTextureOverrides)
-				{
-					TextureSourcesValue = LOCTEXT("TextureSourcesOverriden", "Overrides");
-				}
-			}
-			else if (Character->SkinSettings.bEnableTextureOverrides)
-			{
-				TextureSourcesValue = LOCTEXT("TextureSourcesOverriden", "Overrides");
-			}
-			StatusInfos.Add(TPair<FText, FText>(TextureSourcesKey, TextureSourcesValue));
-
-
-			FText BodyTypeTextKey = LOCTEXT("BodyTypeKey", "Body Type");
-			FText BodyTypeTextValue = (Character->bFixedBodyType) ? LOCTEXT("BodyTypeValueFixed", "Fixed") : LOCTEXT("BodyTypeValueParametric", "Parametric");
-			StatusInfos.Add(TPair<FText, FText>(BodyTypeTextKey, BodyTypeTextValue));
+			const FText BodyTypeTextValue = (Character->bFixedBodyType) ? LOCTEXT("BodyTypeValueFixed", "Fixed") : LOCTEXT("BodyTypeValueParametric", "Parametric");
+			StatusInfos.Add({ LOCTEXT("BodyTypeKey", "Body Type"), BodyTypeTextValue });
+			StatusInfos.Add({ LOCTEXT("RigStateKey", "Rig State"), RigStateTextValue });
 
 			FDrawInfoOptions DrawInfoOptions;
 			DrawInfoOptions.bTitleLeft = true;
 			DrawInfoOptions.TopCenter.X = 140;
 			DrawInfoOptions.TopCenter.Y = 20;
-			DrawInfos(InCanvas, LOCTEXT("StatusTitle", "Status "), StatusInfos, DrawInfoOptions);
+			DrawInfos(InCanvas, LOCTEXT("StatusTitle", "Status"), StatusInfos, DrawInfoOptions);
 		}
 
 		if (!Shortcuts.IsEmpty())
@@ -549,7 +603,29 @@ void FMetaHumanCharacterViewportClient::Draw(FViewport* InViewport, FCanvas* InC
 			InCanvas->DrawItem(OptionalContentTextItem);
 			InCanvas->DrawItem(OptionalContentContextTextItem);
 		}
+	}	
+}
+
+void FMetaHumanCharacterViewportClient::Draw(const FSceneView* View, FPrimitiveDrawInterface* PDI)
+{
+	FEditorViewportClient::Draw(View, PDI);
+
+	if (bDrawFaceBones)
+	{
+		if (WeakCharacterActor.Get())
+		{
+			DrawDebugBones(WeakCharacterActor.Get()->GetFaceComponent(), /*bIsFace*/ true, PDI);	
+		}
 	}
+
+	if (bDrawBodyBones)
+	{
+		if (WeakCharacterActor.Get())
+		{
+			DrawDebugBones(WeakCharacterActor.Get()->GetBodyComponent(), /*bIsFace*/ false, PDI);
+		}
+	}
+
 }
 
 void FMetaHumanCharacterViewportClient::ClearShortcuts()
@@ -560,6 +636,119 @@ void FMetaHumanCharacterViewportClient::ClearShortcuts()
 void FMetaHumanCharacterViewportClient::SetShortcuts(const TArray<TPair<FText, FText>>& InShortcuts)
 {
 	Shortcuts = InShortcuts;
+}
+
+void FMetaHumanCharacterViewportClient::ShowFaceBonesOnCharacter(const bool InDrawFaceBones)
+{
+	bDrawFaceBones = InDrawFaceBones;
+	Invalidate();
+}
+
+void FMetaHumanCharacterViewportClient::ShowBodyBonesOnCharacter(const bool InDrawBodyBones)
+{
+	bDrawBodyBones = InDrawBodyBones;
+	Invalidate();
+}
+
+void FMetaHumanCharacterViewportClient::DrawDebugBones(const USkeletalMeshComponent* MetaHumanSkeletalMeshComponent, bool bIsFaceComponent, FPrimitiveDrawInterface* PDI)
+{
+	FSkelDebugDrawConfig DrawConfig;
+	DrawConfig.BoneDrawMode = EBoneDrawMode::All;
+	DrawConfig.BoneDrawSize = 1.0f;
+	DrawConfig.bForceDraw = true;
+	DrawConfig.bAddHitProxy = false;
+	DrawConfig.bUseMultiColorAsDefaultColor = true;
+	DrawConfig.DefaultBoneColor = FLinearColor::Green;
+	DrawConfig.AffectedBoneColor = FLinearColor::Red;
+	DrawConfig.SelectedBoneColor = FLinearColor::Blue;
+	DrawConfig.ParentOfSelectedBoneColor = FLinearColor::Black;
+
+	TArray<int32> SelectedBones;
+
+	if(bIsFaceComponent)
+	{
+		const TArray<FTransform>& FaceSpaceTransforms = MetaHumanSkeletalMeshComponent->GetComponentSpaceTransforms();
+
+		const TArray<FBoneIndexType>& DrawFaceBoneIndices = MetaHumanSkeletalMeshComponent->RequiredBones;
+		for (int32 Index = 0; Index < DrawFaceBoneIndices.Num(); ++Index)
+		{
+			const int32 BoneIndex = DrawFaceBoneIndices[Index];
+			FaceBonesWorldTransforms[BoneIndex] = FaceSpaceTransforms[BoneIndex] * MetaHumanSkeletalMeshComponent->GetComponentTransform();
+			FaceBoneColors[BoneIndex] = SkeletalDebugRendering::GetSemiRandomColorForBone(Index);
+		}
+
+		SkeletalDebugRendering::DrawBones(
+			PDI,
+			MetaHumanSkeletalMeshComponent->GetComponentLocation(),
+			MetaHumanSkeletalMeshComponent->RequiredBones,
+			MetaHumanSkeletalMeshComponent->GetSkeletalMeshAsset()->GetRefSkeleton(),
+			FaceBonesWorldTransforms,
+			SelectedBones,
+			FaceBoneColors,
+			HitProxies,
+			DrawConfig
+		);
+	}
+	else
+	{
+		const TArray<FTransform>& BodySpaceTransforms = MetaHumanSkeletalMeshComponent->GetComponentSpaceTransforms();
+
+		const TArray<FBoneIndexType>& DrawBodyBoneIndices = MetaHumanSkeletalMeshComponent->RequiredBones;
+		for (int32 Index = 0; Index < DrawBodyBoneIndices.Num(); ++Index)
+		{
+			const int32 BoneIndex = DrawBodyBoneIndices[Index];
+			BodyBonesWorldTransforms[BoneIndex] = BodySpaceTransforms[BoneIndex] * MetaHumanSkeletalMeshComponent->GetComponentTransform();
+			BodyBoneColors[BoneIndex] = SkeletalDebugRendering::GetSemiRandomColorForBone(Index);
+		}
+
+		SkeletalDebugRendering::DrawBones(
+			PDI,
+			MetaHumanSkeletalMeshComponent->GetComponentLocation(),
+			MetaHumanSkeletalMeshComponent->RequiredBones,
+			MetaHumanSkeletalMeshComponent->GetSkeletalMeshAsset()->GetRefSkeleton(),
+			BodyBonesWorldTransforms,
+			SelectedBones,
+			BodyBoneColors,
+			HitProxies,
+			DrawConfig
+		);
+	}
+}
+
+void FMetaHumanCharacterViewportClient::ShowFaceNormalsOnCharacter(const bool InShowFaceNormals)
+{
+	WeakCharacterActor.Get()->SetShowNormalsOnFace(InShowFaceNormals);
+	Invalidate();
+}
+
+void FMetaHumanCharacterViewportClient::ShowBodyNormalsOnCharacter(const bool InShowBodyNormals)
+{
+	WeakCharacterActor.Get()->SetShowNormalsOnBody(InShowBodyNormals);
+	Invalidate();
+}
+
+void FMetaHumanCharacterViewportClient::ShowFaceTangentsOnCharacter(const bool InShowFaceTangents)
+{
+	WeakCharacterActor.Get()->SetShowTangentsOnFace(InShowFaceTangents);
+	Invalidate();
+}
+
+void FMetaHumanCharacterViewportClient::ShowBodyTangentsOnCharacter(const bool InShowBodyTangents)
+{
+	WeakCharacterActor.Get()->SetShowTangentsOnBody(InShowBodyTangents);
+	Invalidate();
+}
+
+void FMetaHumanCharacterViewportClient::ShowFaceBinormalsOnCharacter(const bool InShowFaceBinormals)
+{
+	WeakCharacterActor.Get()->SetShowBinormalsOnFace(InShowFaceBinormals);
+	Invalidate();
+}
+
+void FMetaHumanCharacterViewportClient::ShowBodyBinormalsOnCharacter(const bool InShowBodyBinormals)
+{
+	WeakCharacterActor.Get()->SetShowBinormalsOnBody(InShowBodyBinormals);
+	Invalidate();
 }
 
 void FMetaHumanCharacterViewportClient::MouseMove(FViewport* InViewport, int32 X, int32 Y)

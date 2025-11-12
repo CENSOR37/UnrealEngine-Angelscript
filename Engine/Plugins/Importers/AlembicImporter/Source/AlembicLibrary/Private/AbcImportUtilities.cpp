@@ -443,6 +443,12 @@ bool AbcImporterUtilities::GenerateAbcMeshSampleDataForFrame(const Alembic::AbcG
 	{
 		Alembic::Abc::P3fArraySamplePtr PositionsSample = MeshSample.getPositions();
 		bRetrievalResult &= RetrieveTypedAbcData<Alembic::Abc::P3fArraySamplePtr, FVector3f>(PositionsSample, Sample->Vertices);
+		if (!bRetrievalResult)
+		{
+			TSharedRef<FTokenizedMessage> Message = FTokenizedMessage::Create(EMessageSeverity::Error, LOCTEXT("NoVertices", "Could not retrieve mesh vertices."));
+			FAbcImportLogger::AddImportMessage(Message);
+			return false;
+		}
 	}
 	
 	if (EnumHasAnyFlags(ReadFlags, ESampleReadFlags::Velocities))
@@ -461,6 +467,12 @@ bool AbcImporterUtilities::GenerateAbcMeshSampleDataForFrame(const Alembic::AbcG
 	{
 		Alembic::Abc::Int32ArraySamplePtr FaceCountsSample = MeshSample.getFaceCounts();
 		bRetrievalResult &= RetrieveTypedAbcData<Alembic::Abc::Int32ArraySamplePtr, uint32>(FaceCountsSample, FaceCounts);
+		if (!bRetrievalResult)
+		{
+			TSharedRef<FTokenizedMessage> Message = FTokenizedMessage::Create(EMessageSeverity::Error, LOCTEXT("NoFaceCounts", "Could not retrieve mesh face counts."));
+			FAbcImportLogger::AddImportMessage(Message);
+			return false;
+		}
 	}
 
 	const bool bNeedsTriangulation = FaceCounts.Contains(4);
@@ -494,6 +506,13 @@ bool AbcImporterUtilities::GenerateAbcMeshSampleDataForFrame(const Alembic::AbcG
 				}
 			}
 		}
+		else
+		{
+			TSharedRef<FTokenizedMessage> Message = FTokenizedMessage::Create(EMessageSeverity::Error, LOCTEXT("NoIndices", "Could not retrieve mesh indices."));
+			FAbcImportLogger::AddImportMessage(Message);
+			return false;
+		}
+
 		if (bNeedsTriangulation)
 		{
 			TriangulateIndexBuffer(FaceCounts, Sample->Indices);
@@ -1071,17 +1090,22 @@ FAbcMeshSample* AbcImporterUtilities::MergeMeshSamples(const TArray<const FAbcMe
 		const uint32 MaterialIndicesOffset = MergedSample->MaterialIndices.Num();
 		const uint32 SmoothingGroupIndicesOffset = MergedSample->SmoothingGroupIndices.Num();
 
-		ensureMsgf(MaterialIndicesOffset == SmoothingGroupIndicesOffset, TEXT("Material and smoothing group indice count should match"));
+		ensureMsgf(MaterialIndicesOffset == SmoothingGroupIndicesOffset, TEXT("Material and smoothing group indices count should match (%d != %d))"), MaterialIndicesOffset, SmoothingGroupIndicesOffset);
 
 		// Per Face material and smoothing group index
 		MergedSample->MaterialIndices.Append(Sample->MaterialIndices);
 		MergedSample->SmoothingGroupIndices.Append(Sample->SmoothingGroupIndices);
 
-		// Remap material and smoothing group indices
+		// Remap material and smoothing group indices in separate loops since they might not have the same number of elements
 		const uint32 NumMaterialIndices = MergedSample->MaterialIndices.Num();
 		for (uint32 IndiceIndex = MaterialIndicesOffset; IndiceIndex < NumMaterialIndices; ++IndiceIndex)
 		{
 			MergedSample->MaterialIndices[IndiceIndex] += MergedSample->NumMaterials;
+		}
+
+		const uint32 NumSmoothingGroupIndices = MergedSample->SmoothingGroupIndices.Num();
+		for (uint32 IndiceIndex = SmoothingGroupIndicesOffset; IndiceIndex < NumSmoothingGroupIndices; ++IndiceIndex)
+		{
 			MergedSample->SmoothingGroupIndices[IndiceIndex] += MergedSample->NumSmoothingGroups;
 		}
 
@@ -1152,17 +1176,22 @@ void AbcImporterUtilities::AppendMeshSample(FAbcMeshSample* MeshSampleOne, const
 	const uint32 MaterialIndicesOffset = MeshSampleOne->MaterialIndices.Num();
 	const uint32 SmoothingGroupIndicesOffset = MeshSampleOne->SmoothingGroupIndices.Num();
 
-	ensureMsgf(MaterialIndicesOffset == SmoothingGroupIndicesOffset, TEXT("Material and smoothing group indice count should match"));
+	ensureMsgf(MaterialIndicesOffset == SmoothingGroupIndicesOffset, TEXT("Material and smoothing group indices count should match (%d != %d))"), MaterialIndicesOffset, SmoothingGroupIndicesOffset);
 
 	// Per Face material and smoothing group index
 	MeshSampleOne->MaterialIndices.Append(MeshSampleTwo->MaterialIndices);
 	MeshSampleOne->SmoothingGroupIndices.Append(MeshSampleTwo->SmoothingGroupIndices);
 
-	// Remap material and smoothing group indices
+	// Remap material and smoothing group indices in separate loops since they might not have the same number of elements
 	const uint32 NumMaterialIndices = MeshSampleOne->MaterialIndices.Num();
 	for (uint32 IndiceIndex = MaterialIndicesOffset; IndiceIndex < NumMaterialIndices; ++IndiceIndex)
 	{
 		MeshSampleOne->MaterialIndices[IndiceIndex] += MeshSampleOne->NumMaterials;
+	}
+
+	const uint32 NumSmoothingGroupIndices = MeshSampleOne->SmoothingGroupIndices.Num();
+	for (uint32 IndiceIndex = SmoothingGroupIndicesOffset; IndiceIndex < NumSmoothingGroupIndices; ++IndiceIndex)
+	{
 		MeshSampleOne->SmoothingGroupIndices[IndiceIndex] += MeshSampleOne->NumSmoothingGroups;
 	}
 
@@ -1550,6 +1579,12 @@ void AbcImporterUtilities::GeometryCacheDataForMeshSample(FGeometryCacheMeshData
 	const uint32 MaterialOffset, const float SecondsPerFrame, const bool bUseVelocitiesAsMotionVectors, const bool bStoreImportedVertexNumbers)
 {
 	OutMeshData.BoundingBox = MeshSample->Vertices.Num() ? FBox3f(MeshSample->Vertices) : FBox3f(EForceInit::ForceInit);
+	if (MeshSample->Vertices.Num() == 0)
+	{
+		// Somehow the MeshSample can have Indices but no Vertices so just skip the whole thing if there are no vertices
+		// Only the BoundingBox needs to be initialized to avoid asserts when rendering
+		return;
+	}
 
 	// We currently always have everything except motion vectors
 	// and tangents are auto-configure based on their presence in the mesh sample data
@@ -1704,6 +1739,16 @@ void AbcImporterUtilities::MergePolyMeshesToMeshData(int32 FrameIndex, int32 Fra
 	}
 	PreviousNumVertices = MergedSample.Vertices.Num();
 
+	// For some reason, merged meshes (especially with varying topologies) can end up with an invalid number of material indices.
+	// Here, the material indices is filled up with 0 (the first material) to match the number of expected triangles so that the
+	// generated geometry cache mesh data from GeometryCacheDataForMeshSample is complete.
+	const int32 NumTriangles = MergedSample.Indices.Num() / 3;
+	const int32 NumMatIndices = MergedSample.MaterialIndices.Num();
+	if (!ensureMsgf(NumMatIndices >= NumTriangles, TEXT("Patching merged meshes (%d) since there are fewer material indices than triangles (%d < %d)."), PolyMeshes.Num(), NumMatIndices, NumTriangles))
+	{
+		const int32 Delta = NumTriangles - NumMatIndices;
+		MergedSample.MaterialIndices.AddZeroed(Delta);
+	}
 
 	// Generate the mesh data for this sample
 	AbcImporterUtilities::GeometryCacheDataForMeshSample(MeshData, &MergedSample, 0, SecondsPerFrame, bUseVelocitiesAsMotionVectors, bStoreImportedVertexNumbers);

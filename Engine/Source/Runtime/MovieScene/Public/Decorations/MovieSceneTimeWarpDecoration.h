@@ -51,6 +51,8 @@ public:
 
 	MOVIESCENE_API void RemoveTimeWarpSource(TScriptInterface<IMovieSceneTimeWarpSource> InSource);
 
+	bool HasAnySources() const { return !Sources.IsEmpty(); }
+
 private:
 
 	virtual void ImportEntityImpl(UMovieSceneEntitySystemLinker* EntityLinker, const FEntityImportParams& Params, FImportedEntity* OutImportedEntity) override;

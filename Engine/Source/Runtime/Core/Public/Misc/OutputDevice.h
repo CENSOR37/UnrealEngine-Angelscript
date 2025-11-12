@@ -167,12 +167,12 @@ public:
 	{
 		bSuppressEventTag = bInSuppressEventTag;
 	}
-	FORCEINLINE bool GetSuppressEventTag() const	{	return bSuppressEventTag;	}
+	UE_FORCEINLINE_HINT bool GetSuppressEventTag() const	{	return bSuppressEventTag;	}
 	void SetAutoEmitLineTerminator(bool bInAutoEmitLineTerminator)
 	{
 		bAutoEmitLineTerminator = bInAutoEmitLineTerminator;
 	}
-	FORCEINLINE bool GetAutoEmitLineTerminator() const	{	return bAutoEmitLineTerminator;	}
+	UE_FORCEINLINE_HINT bool GetAutoEmitLineTerminator() const	{	return bAutoEmitLineTerminator;	}
 
 	/** 
 	 * Dumps the contents of this output device's buffer to an archive (supported by output device that have a memory buffer) 
@@ -238,7 +238,7 @@ public:
 	}
 
 	template <typename FmtType, typename... Types>
-	FORCEINLINE void Logf(const FmtType& Fmt, Types... Args)
+	inline void Logf(const FmtType& Fmt, Types... Args)
 	{
 		static_assert(TIsArrayOrRefOfTypeByPredicate<FmtType, TIsCharEncodingCompatibleWithTCHAR>::Value, "Formatting string must be a TCHAR array.");
 		static_assert((TIsValidVariadicFunctionArg<Types>::Value && ...), "Invalid argument(s) passed to FOutputDevice::Logf");
@@ -247,7 +247,7 @@ public:
 	}
 
 	template <typename FmtType, typename... Types>
-	FORCEINLINE void Logf(ELogVerbosity::Type Verbosity, const FmtType& Fmt, Types... Args)
+	inline void Logf(ELogVerbosity::Type Verbosity, const FmtType& Fmt, Types... Args)
 	{
 		static_assert(TIsArrayOrRefOfTypeByPredicate<FmtType, TIsCharEncodingCompatibleWithTCHAR>::Value, "Formatting string must be a TCHAR array.");
 		static_assert((TIsValidVariadicFunctionArg<Types>::Value && ...), "Invalid argument(s) passed to FOutputDevice::Logf");
@@ -256,7 +256,7 @@ public:
 	}
 
 	template <typename FmtType, typename... Types>
-	FORCEINLINE void CategorizedLogf(const FName& Category, ELogVerbosity::Type Verbosity, const FmtType& Fmt, Types... Args)
+	inline void CategorizedLogf(const FName& Category, ELogVerbosity::Type Verbosity, const FmtType& Fmt, Types... Args)
 	{
 		static_assert(TIsArrayOrRefOfTypeByPredicate<FmtType, TIsCharEncodingCompatibleWithTCHAR>::Value, "Formatting string must be a TCHAR array.");
 		static_assert((TIsValidVariadicFunctionArg<Types>::Value && ...), "Invalid argument(s) passed to FOutputDevice::CategorizedLogf");

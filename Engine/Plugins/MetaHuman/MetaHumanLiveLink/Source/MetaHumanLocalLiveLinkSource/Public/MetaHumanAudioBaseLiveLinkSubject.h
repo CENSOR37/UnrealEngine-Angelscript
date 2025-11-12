@@ -19,6 +19,9 @@ public:
 
 	FMetaHumanAudioBaseLiveLinkSubject(ILiveLinkClient* InLiveLinkClient, const FGuid& InSourceGuid, const FName& InSubjectName, UMetaHumanAudioBaseLiveLinkSubjectSettings* InSettings);
 
+	void SetMood(const EAudioDrivenAnimationMood& InMood, float InMoodIntensity);
+	void SetLookahead(int32 InLookahead);
+
 protected:
 
 	class FAudioSample
@@ -30,6 +33,7 @@ protected:
 		TArray<float> Data;
 		FQualifiedFrameTime Time;
 		ETimeSource TimeSource = ETimeSource::NotSet;
+		int32 NumDropped = 0;
 	};
 
 	void AddAudioSample(FAudioSample&& InAudioSample);

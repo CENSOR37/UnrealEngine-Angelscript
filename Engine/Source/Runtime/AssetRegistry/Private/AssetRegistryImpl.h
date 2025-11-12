@@ -31,6 +31,7 @@
 #define ASSETREGISTRY_FORCE_PREMADE_REGISTRY_IN_EDITOR 0
 #endif
 
+class ITargetPlatform;
 class FDependsNode;
 struct FARFilter;
 class FAssetDataGatherer;
@@ -46,6 +47,7 @@ namespace UE::AssetRegistry::Impl { struct FTickContext; }
 namespace UE::AssetRegistry::Impl { struct FClassInheritanceContext; }
 namespace UE::AssetRegistry::Private { class FRWLockWithPriority; }
 namespace UE::AssetRegistry::Private { using FInterfaceRWLock = FRWLockWithPriority; }
+namespace UE::AssetRegistry::DependsNode { struct FGatherDependencyDataScratchpad; }
 namespace UE::AssetRegistry { template <typename TScopeLockType> class TRWScopeLockWithPriority; }
 namespace UE::AssetRegistry { using FInterfaceReadScopeLock = TRWScopeLockWithPriority<UE::TReadScopeLock<Private::FRWLockWithPriority>>; }
 namespace UE::AssetRegistry { using FInterfaceWriteScopeLock = TRWScopeLockWithPriority<UE::TWriteScopeLock<Private::FRWLockWithPriority>>; }
@@ -55,188 +57,321 @@ namespace UE::AssetRegistry { using FInterfaceRWScopeLock = class FRWScopeLockWi
 namespace UE::AssetDependencyGatherer::Private { class FRegisteredAssetDependencyGatherer; }
 #endif
 
-namespace UE::AssetRegistry::Premade
+namespace UE::AssetRegistry
 {
-
+namespace Premade
+{
 /**
- * A struct to consume a Premade asset registry on an async thread. It supports a cheap Wait() call so that it can be Waited on
- * by frequent AssetRegistry interface calls for the rest of the process.
- */
+* A struct to consume a Premade asset registry on an async thread. It supports a cheap Wait() call so that it can be Waited on
+* by frequent AssetRegistry interface calls for the rest of the process.
+*/
 struct FAsyncConsumer
 {
 	~FAsyncConsumer();
 	/** Sets the Consumer into need-to-wait mode; Wait will block until Consume is called. */
 	void PrepareForConsume();
 	/**
-	 * Does not return until after the Premade AssetRegistryState has been added into the target AssetRegistry, or it has 
-	 * been decided not to be used. For performance reasons, this must be called within the WriteScopeLock, and the caller 
-	 * must handle the possibility that it leaves and reenters the lock.
-	 */
-	void Wait(UAssetRegistryImpl& UARI, FInterfaceWriteScopeLock& ScopeLock);
+	* Does not return until after the Premade AssetRegistryState has been added into the target AssetRegistry, or it has
+	* been decided not to be used. For performance reasons, this must be called within the WriteScopeLock, and the caller
+	* must handle the possibility that it leaves and reenters the lock.
+	*/
+	void Wait(FInterfaceWriteScopeLock& ScopeLock);
 	/** Callback from the async thread to consume the Premade ARState */
 	void Consume(UAssetRegistryImpl& UARI, UE::AssetRegistry::Impl::FEventContext& EventContext, ELoadResult LoadResult, FAssetRegistryState&& ARState);
 
 private:
 	/**
-	 * ReferenceCounter for the Consumed event. Also used to decide whether Waiting is necessary. Read/Write only inside the lock.
-	 */
+	* ReferenceCounter for the Consumed event. Also used to decide whether Waiting is necessary. Read/Write only inside the lock.
+	*/
 	int32 ReferenceCount = 0;
 	/** Event used to Wait for Consume. Allocated/deallocated within the lock. Can be waited on outside the lock if RefCount is held. */
 	FEvent* Consumed = nullptr;
 };
-
-} // namespace UE::AssetRegistry::Premade
-
-namespace UE::AssetRegistry
-{
+} // namespace Premade within UE::AssetRegistry
 
 namespace Private
 {
-	/** Custom lock class that can prioritize waiters upon request. This is used to allow threads with critical requests 
-	 *  to request that the gatherer thread pause its work and allow the higher pri threads to jump in. Note that for this
-	 *  to work correctly it must be used with the associated TPriorityScopeLock types 
-	 *  (TScopeLockWithPriority and FRWScopeLockWithPriority)
-	 */
-	class FRWLockWithPriority
+/** Custom lock class that can prioritize waiters upon request. This is used to allow threads with critical requests
+*  to request that the gatherer thread pause its work and allow the higher pri threads to jump in. Note that for this
+*  to work correctly it must be used with the associated TPriorityScopeLock types
+*  (TScopeLockWithPriority and FRWScopeLockWithPriority)
+*/
+class FRWLockWithPriority
+{
+public:
+	FORCEINLINE void WriteLock()
 	{
-	public:
-		FORCEINLINE void WriteLock()
-		{
-			Mutex.WriteLock();
-		}
+		Mutex.WriteLock();
+	}
 
-		FORCEINLINE void WriteUnlock()
-		{
-			Mutex.WriteUnlock();
-		}
+	FORCEINLINE void WriteUnlock()
+	{
+		Mutex.WriteUnlock();
+	}
 
-		FORCEINLINE void ReadLock()
-		{
-			Mutex.ReadLock();
-		}
+	FORCEINLINE void ReadLock()
+	{
+		Mutex.ReadLock();
+	}
 
-		FORCEINLINE void ReadUnlock()
-		{
-			Mutex.ReadUnlock();
-		}
+	FORCEINLINE void ReadUnlock()
+	{
+		Mutex.ReadUnlock();
+	}
 
-		bool HasWaiters() const 
+	bool HasWaiters() const
+	{
+		bool Result;
+		UE_AUTORTFM_OPEN
 		{
-			bool Result;
+			Result = HighPriorityWaitersCount.load(std::memory_order_relaxed) > 0;
+		};
+		return Result;
+	}
+
+private:
+	friend FInterfaceReadScopeLock;
+	friend FInterfaceWriteScopeLock;
+	friend FInterfaceRWScopeLock;
+	FTransactionallySafeRWLock Mutex;
+	std::atomic<int32> HighPriorityWaitersCount;
+};
+
+enum ELockPriority : uint8
+{
+	PriorityLow,
+	PriorityHigh
+};
+} // namespace Private within namespace UE::AssetRegistry
+
+/**
+* Tracks high-priority waiters on a lock, in an thread- and transactionally-safe manner.
+*/
+class FScopedHighPriorityWaitTracker
+{
+public:
+	FScopedHighPriorityWaitTracker(std::atomic<int32>* InCounter, Private::ELockPriority InPriority)
+		: Counter((InPriority == Private::PriorityHigh) ? InCounter : nullptr)
+	{
+		if (Counter)
+		{
 			UE_AUTORTFM_OPEN
 			{
-				Result = HighPriorityWaitersCount.load(std::memory_order_relaxed) > 0; 
+				Counter->fetch_add(1, std::memory_order_relaxed);
 			};
-			return Result;
+			AutoRTFM::PushOnAbortHandler(this, [this]
+				{
+					Counter->fetch_sub(1, std::memory_order_relaxed);
+				});
 		}
-	
-	private:
-		friend FInterfaceReadScopeLock;
-		friend FInterfaceWriteScopeLock;
-		friend FInterfaceRWScopeLock;
-		FTransactionallySafeRWLock Mutex;
-		std::atomic<int32> HighPriorityWaitersCount;
-	};
+	}
 
-	enum ELockPriority : uint8
+	~FScopedHighPriorityWaitTracker()
 	{
-		PriorityLow,
-		PriorityHigh
-	};
-} // namespace Private within namespace UE::AssetRegistry
+		if (Counter)
+		{
+			UE_AUTORTFM_OPEN
+			{
+				Counter->fetch_sub(1, std::memory_order_relaxed);
+			};
+			AutoRTFM::PopOnAbortHandler(this);
+		}
+	}
+
+private:
+	std::atomic<int32>* Counter = nullptr;
+};
+
+/** Keeps a FRWLock read-locked while this scope lives */
+/** This is almost a clone of the existing FReadScopeLock and similar types
+	however this adds an extra flag to help the background processing thread
+	know when a higher priority thread would like to gain access to the protected
+	data */
+template <typename TScopeLockType> class TRWScopeLockWithPriority
+{
+public:
+	UE_NODISCARD_CTOR explicit TRWScopeLockWithPriority(Private::FRWLockWithPriority& InLock,
+		Private::ELockPriority InPriority = Private::PriorityHigh)
+		: Lock(InLock)
+		, Priority(InPriority)
+	{
+		FScopedHighPriorityWaitTracker Tracker(&Lock.HighPriorityWaitersCount, Priority);
+		GuardWrapper.Emplace(Lock);
+	}
+
+	TOptional<TScopeLockType> GuardWrapper;
+	UE::AssetRegistry::Private::FRWLockWithPriority& Lock;
+	UE::AssetRegistry::Private::ELockPriority Priority;
+};
+
+class FRWScopeLockWithPriority
+{
+public:
+	UE_NODISCARD_CTOR explicit FRWScopeLockWithPriority(Private::FRWLockWithPriority& InLockObject,
+		FRWScopeLockType InLockType, Private::ELockPriority InPriority = Private::PriorityHigh)
+		: Lock(InLockObject)
+		, Priority(InPriority)
+		, LockType(InLockType)
+	{
+		FScopedHighPriorityWaitTracker Tracker(&Lock.HighPriorityWaitersCount, Priority);
+		GuardWrapper.Emplace(Lock, LockType);
+	}
+
+	// NOTE: As the name suggests, this function should be used with caution. 
+	// It releases the read lock _before_ acquiring a new write lock. This is not an atomic operation and the caller should 
+	// not treat it as such. 
+	// E.g. Pointers read from protected data structures prior to this call may be invalid after the function is called. 
+	void ReleaseReadOnlyLockAndAcquireWriteLock_USE_WITH_CAUTION()
+	{
+		if (LockType == SLT_ReadOnly)
+		{
+			GuardWrapper.Reset();
+			{
+				FScopedHighPriorityWaitTracker Tracker(&Lock.HighPriorityWaitersCount, Priority);
+				GuardWrapper.Emplace(Lock, SLT_Write);
+			}
+			LockType = SLT_Write;
+		}
+	}
+
+	Private::FRWLockWithPriority& Lock;
+	TOptional<TRWScopeLock<Private::FRWLockWithPriority>> GuardWrapper;
+	Private::ELockPriority Priority;
+	FRWScopeLockType LockType;
+};
 
 namespace Impl
 {
-	/** Container for global class inheritance data; the AssetRegistry may use a persistent buffer or a stack local buffer. */
-	struct FClassInheritanceBuffer
-	{
-		/** Map from Class->SuperClass for all classes including native classes and blueprint classes. Updated on demand. */
-		TMap<FTopLevelAssetPath, FTopLevelAssetPath> InheritanceMap;
-		/** Map from Class->(All subclasses) for all classes including native classes and blueprint classes. Updated on demand. */
-		TMap<FTopLevelAssetPath, TArray<FTopLevelAssetPath>> ReverseInheritanceMap;
-		/** Snapshot of GetCurrentAllClassesVersionNumber() at the time of the last update, to invalidate on changes to classes. */
-		uint64 SavedAllClassesVersionNumber = MAX_uint64;
-		/** Dirty flag to invalidate on other changes requiring a recompute. */
-		bool bDirty = true;
+/** Container for global class inheritance data; the AssetRegistry may use a persistent buffer or a stack local buffer. */
+struct FClassInheritanceBuffer
+{
+	/** Map from Class->SuperClass for all classes including native classes and blueprint classes. Updated on demand. */
+	TMap<FTopLevelAssetPath, FTopLevelAssetPath> InheritanceMap;
+	/** Map from Class->(All subclasses) for all classes including native classes and blueprint classes. Updated on demand. */
+	TMap<FTopLevelAssetPath, TArray<FTopLevelAssetPath>> ReverseInheritanceMap;
+	/** Snapshot of GetCurrentAllClassesVersionNumber() at the time of the last update, to invalidate on changes to classes. */
+	uint64 SavedAllClassesVersionNumber = MAX_uint64;
+	/** Dirty flag to invalidate on other changes requiring a recompute. */
+	bool bDirty = true;
 
-		/** Report whether the dirty flag and other checks indicate this buffer does not need to be updated. */
-		bool IsUpToDate(uint64 CurrentAllClassesVersionNumber) const;
-		/** Delete data and free allocations. */
-		void Clear();
-		/** Report size of dynamic allocations. */
-		SIZE_T GetAllocatedSize() const;
-	};
+	/** Report whether the dirty flag and other checks indicate this buffer does not need to be updated. */
+	bool IsUpToDate(uint64 CurrentAllClassesVersionNumber) const;
+	/** Delete data and free allocations. */
+	void Clear();
+	/** Report size of dynamic allocations. */
+	SIZE_T GetAllocatedSize() const;
+};
 
-	/** Status of gathering, returned from the Tick function */
-	enum class EGatherStatus : uint8
-	{
-		TickActiveGatherActive,
-		TickActiveGatherIdle,
-		TickGameThreadActiveGatherIdle,
-		Complete,
-		UnableToProgress,
-		WaitingForEvents,
-	};
+/** Status of gathering, returned from the Tick function */
+enum class EGatherStatus : uint8
+{
+	TickActiveGatherActive,
+	TickActiveGatherIdle,
+	TickGameThreadActiveGatherIdle,
+	Complete,
+	UnableToProgress,
+	WaitingForEvents,
+};
 	
-	/** Affects how rules are applied to improve loading/runtime performance */
-	enum EPerformanceMode : uint8
+/** Affects how rules are applied to improve loading/runtime performance */
+enum EPerformanceMode : uint8
+{
+	// Handling slow async load
+	BulkLoading,
+
+	// Not changing, optimize for runtime queries
+	MostlyStatic,
+};
+
+/** Provides handling for time slicing during TickGatherer */
+struct FInterruptionContext
+{
+public:
+	typedef TFunction<bool(void)> ShouldExitEarlyCallbackType;
+
+	FInterruptionContext() = default;
+	explicit FInterruptionContext(double InTickStartTime, double InMaxRunningTime)
+		: TickStartTime(InTickStartTime)
+		, MaxRunningTime(InMaxRunningTime)
 	{
-		// Handling slow async load
-		BulkLoading,
+	}
 
-		// Not changing, optimize for runtime queries
-		MostlyStatic,
-	};
+	FInterruptionContext(double InTickStartTime, double InMaxRunningTime, ShouldExitEarlyCallbackType& Callback)
+		: TickStartTime(InTickStartTime)
+		, MaxRunningTime(InMaxRunningTime)
+		, EarlyExitCallback(Callback) {}
 
-	/** Provides handling for time slicing during TickGatherer */
-	struct FInterruptionContext
+	void SetEarlyExitCallback(const ShouldExitEarlyCallbackType& InCallback)
 	{
-	public:
-		typedef TFunction<bool(void)> ShouldExitEarlyCallbackType;
+		EarlyExitCallback = InCallback;
+	}
+	void SetUnlimitedTickTime()
+	{
+		TickStartTime = -1.;
+		MaxRunningTime = -1.;
+	}
+	void SetLimitedTickTime(double InTickStartTime, double InMaxRunningTime)
+	{
+		TickStartTime = InTickStartTime;
+		MaxRunningTime = InMaxRunningTime;
+	}
+	double GetTickStartTime() const { return TickStartTime; }
+	bool IsTimeSlicingEnabled() const { return TickStartTime > 0; }
+	bool WasInterrupted() const { return OutInterrupted; }
+	bool ShouldExitEarly();
+	void RequestEarlyExit() { OutInterrupted = true; }
 
-		FInterruptionContext() = default;
-		explicit FInterruptionContext(double InTickStartTime, double InMaxRunningTime)
-			: TickStartTime(InTickStartTime)
-			, MaxRunningTime(InMaxRunningTime)
-		{
-		}
+private:
+	// A negative value disables time slicing
+	double TickStartTime = -1.;
+	// The maximum time should allow before interruption. If TickStartTime is negative, this is ignored
+	double MaxRunningTime = -1.;
+	// If provided, this is always checked
+	ShouldExitEarlyCallbackType EarlyExitCallback;
+	// True if we ran out of time, EarlyExitCallback returned true, or RequestEarlyExit() was called
+	bool OutInterrupted = false;
+};
 
-		FInterruptionContext(double InTickStartTime, double InMaxRunningTime, ShouldExitEarlyCallbackType& Callback)
-			: TickStartTime(InTickStartTime)
-			, MaxRunningTime(InMaxRunningTime)
-			, EarlyExitCallback(Callback) {}
-
-		void SetEarlyExitCallback(const ShouldExitEarlyCallbackType& InCallback)
-		{
-			EarlyExitCallback = InCallback;
-		}
-		void SetUnlimitedTickTime()
-		{
-			TickStartTime = -1.;
-			MaxRunningTime = -1.;
-		}
-		void SetLimitedTickTime(double InTickStartTime, double InMaxRunningTime)
-		{
-			TickStartTime = InTickStartTime;
-			MaxRunningTime = InMaxRunningTime;
-		}
-		double GetTickStartTime() const { return TickStartTime; }
-		bool IsTimeSlicingEnabled() const { return TickStartTime > 0; }
-		bool WasInterrupted() const { return OutInterrupted; }
-		bool ShouldExitEarly();
-		void RequestEarlyExit() { OutInterrupted = true; }
-
-	private:
-		// A negative value disables time slicing
-		double TickStartTime = -1.;
-		// The maximum time should allow before interruption. If TickStartTime is negative, this is ignored
-		double MaxRunningTime = -1.;
-		// If provided, this is always checked
-		ShouldExitEarlyCallbackType EarlyExitCallback;
-		// True if we ran out of time, EarlyExitCallback returned true, or RequestEarlyExit() was called
-		bool OutInterrupted = false;
+/** Container holding information for runtime resolution of parsed filter tag rules */
+struct FParsedFilterTagRules
+{
+	struct FFilterTagsRule
+	{
+		FTopLevelAssetPath ClassPath;
+		const UClass* ClassPtr = nullptr;
+		int32 InheritanceDepth = 0; // used as a sorting criteria to order classes from base to leaf.
+		bool bInclude = false;
 	};
+	TArray<FFilterTagsRule> OrderedList;
+	bool bContainsAnyUnresolvedRule = false;
+};
+
+struct FFilterTagRules
+{
+	SIZE_T GetAllocatedSize() const { return Rules.GetAllocatedSize(); }
+
+	TMap<FName, FParsedFilterTagRules> Rules;
+	uint64 ClassesFingerprint = 0;
+	bool bContainsAnyUnresolvedRule = false;
+};
 } // namespace Impl within namespace UE::AssetRegistry
+
+/** Options for how AssetRegistry functions should handle operations that must only be run on the gamethread. */
+enum class EDeferFlag
+{
+	/** The function is running on the gamethread currently, it can execute the operation. */
+	CanExecuteGameThread,
+	/** The function should mark itself temporarily failed and the caller will try again later. */
+	RetryLater,
+	/** The function should send a message to the game thread to execute the operation there. */
+	QueueToGameThread,
+	/**
+	 * The function can not execute, can not defer, cannot queue; it has to complete its task now.
+	 * Skip the operation, and log warnings or errors if the skipping will cause problems.
+	 */
+	BypassNow,
+};
+
 } // namespace UE::AssetRegistry
 
 /** Returns true if ANY work remains to be done. This work might require the game thread. */
@@ -264,7 +399,7 @@ public:
 	/** Constructor initializes as little as possible; meaningful operations are first done during Initialize. */
 	FAssetRegistryImpl();
 	/** Construct the AssetRegistryImpl, including initial scans if applicable. */
-	void Initialize(Impl::FInitializeContext& Context);
+	void Initialize(UE::AssetRegistry::FInterfaceWriteScopeLock& ScopeLock, Impl::FInitializeContext& Context);
 
 	/** Event for when duplicated assets are found and needs to be resolved */
 	IAssetRegistry::FAssetCollisionEvent& OnAssetCollision_Private();
@@ -273,8 +408,18 @@ public:
 
 
 	bool HasAssets(const FName PackagePath, const bool bRecursive) const;
-	FSoftObjectPath GetRedirectedObjectPath(const FSoftObjectPath& ObjectPath, UE::AssetRegistry::Impl::FEventContext* EventContext, 
-		UE::AssetRegistry::Impl::FClassInheritanceContext* InheritanceContext, bool bNeedsScanning);
+	/** 
+	* Returns the redirected object path for the provided soft object path. 
+	* This function will not attempt to scan the redirected path to ensure it has been registered with the Asset Registry. 
+	* If it's unclear if the object path is known to the Asset Registry already, call GetAndScanRedirectedObjectPath instead.
+	*/
+	FSoftObjectPath GetRedirectedObjectPath(FInterfaceReadScopeLock& ScopeLock, const FSoftObjectPath& ObjectPath);
+	/**
+	* Returns the redirected object path for the provided soft object path.
+	* This function will scan the redirected path to ensure it has been registered with the Asset Registry.
+	*/
+	FSoftObjectPath GetAndScanRedirectedObjectPath(FInterfaceWriteScopeLock& ScopeLock, const FSoftObjectPath& ObjectPath, 
+		UE::AssetRegistry::Impl::FEventContext* EventContext, UE::AssetRegistry::Impl::FClassInheritanceContext* InheritanceContext);
 	bool GetAncestorClassNames(Impl::FClassInheritanceContext& InheritanceContext, FTopLevelAssetPath ClassName,
 		TArray<FTopLevelAssetPath>& OutAncestorClassNames) const;
 	void CompileFilter(Impl::FClassInheritanceContext& InheritanceContext, const FARFilter& InFilter,
@@ -285,9 +430,9 @@ public:
 	void SearchAllAssets(Impl::FEventContext& EventContext, Impl::FClassInheritanceContext& InheritanceContext,
 		bool bSynchronousSearch);
 	bool GetVerseFilesByPath(FName PackagePath, TArray<FName>* OutFilePaths, bool bRecursive) const;
-	void ScanPathsSynchronous(Impl::FScanPathContext& Context);
+	void ScanPathsSynchronous(FInterfaceWriteScopeLock* ScopeLock, Impl::FScanPathContext& Context);
 	void PrioritizeSearchPath(const FString& PathToPrioritize);
-	void ScanModifiedAssetFiles(Impl::FEventContext& EventContext, Impl::FClassInheritanceContext& InheritanceContext,
+	void ScanModifiedAssetFiles(FInterfaceWriteScopeLock& ScopeLock, Impl::FEventContext& EventContext, Impl::FClassInheritanceContext& InheritanceContext,
 		const TArray<FString>& InFilePaths, UE::AssetRegistry::EScanFlags ScanFlags);
 	void Serialize(FArchive& Ar, Impl::FEventContext& EventContext);
 	void AppendState(Impl::FEventContext& EventContext, const FAssetRegistryState& InState,
@@ -295,17 +440,18 @@ public:
 	void GetAllocatedSize(bool bLogDetailed, SIZE_T& StateSize, SIZE_T& StaticSize, SIZE_T& SearchSize) const;
 	bool IsLoadingAssets() const;
 	bool IsGathering() const;
+	bool HasSerializedDiscoveryCache() const;
 	void SetManageReferences(FSetManageReferencesContext& Context);
 	bool SetPrimaryAssetIdForObjectPath(Impl::FEventContext& EventContext, const FSoftObjectPath& ObjectPath, FPrimaryAssetId PrimaryAssetId);
 	bool ResolveRedirect(const FString& InPackageName, FString& OutPackageName) const;
 #if WITH_EDITOR
-	void OnDirectoryChanged(Impl::FEventContext& EventContext, Impl::FClassInheritanceContext& InheritanceContext,
+	void OnDirectoryChanged(FInterfaceWriteScopeLock& ScopeLock, Impl::FEventContext& EventContext, Impl::FClassInheritanceContext& InheritanceContext,
 		TArray<FFileChangeData>& FileChangesProcessed);
-	void OnDirectoryRescanRequired(Impl::FEventContext& EventContext,
+	void OnDirectoryRescanRequired(FInterfaceWriteScopeLock& ScopeLock, Impl::FEventContext& EventContext,
 		Impl::FClassInheritanceContext& InheritanceContext, FString& DirPath, int64 BeforeTimeStamp);
 	void AddLoadedAssetToProcess(const UObject& AssetLoaded);
 #endif
-	void OnContentPathMounted(Impl::FEventContext& EventContext, Impl::FClassInheritanceContext& InheritanceContext,
+	void OnContentPathMounted(UE::AssetRegistry::FInterfaceWriteScopeLock& ScopeLock, Impl::FEventContext& EventContext, Impl::FClassInheritanceContext& InheritanceContext,
 		const FString& InAssetPath, const FString& AssetPathWithTrailingSlash, const FString& FileSystemPath);
 	void OnContentPathDismounted(Impl::FEventContext& EventContext, const FString& InAssetPath,
 		const FString& AssetPathNoTrailingSlash, const FString& FileSystemPath);
@@ -334,7 +480,20 @@ public:
 	void WaitForGathererIdle(float TimeoutSeconds);
 	/** Consume any results from the gatherer and return its status */
 	Impl::EGatherStatus TickGatherer(Impl::FTickContext& TickContext);
-
+	/**
+	 * During gamethread tick, if we find that the background thread is active in TickGatherer, process any classes
+	 * that the background requested from the gamethread tick.
+	 */
+	void ProcessGameThreadRequestedClasses();
+	/**
+	 * If TickContext is on a background thread and the game thread has executed ProcessGameThreadRequestedClasses,
+	 * retry all assets in AssetsForGameThread by moving them to the any-thread Assets queue.
+	 */
+	void ConditionalRetryGatherAssetsForGameThread(Impl::FTickContext& TickContext);
+	/** Clear GameThreadRequestedClasses if AssetsForGameThread is empty. */
+	void ConditionalClearGameThreadRequestedClasses(Impl::FTickContext& TickContext);
+	/** Add a class to GameThreadRequestedClasses and set the sentry flag to request processing. */
+	void RequestGameThreadProcessClass(const FTopLevelAssetPath& RequestedGameThreadClass);
 	/**
 	 * At some times during editor startup, depending on config settings, we might want to block
 	 * on the gather, and not tick the rest of the editor. When we want that to happen, we set
@@ -348,7 +507,7 @@ public:
 	 */
 	void LogSearchDiagnostics(double StartTime);
 	/** Look for and load a single AssetData result from the gatherer. */
-	void TickGatherPackage(Impl::FEventContext& EventContext, const FString& PackageName, const FString& LocalPath);
+	void TickGatherPackage(UE::AssetRegistry::FInterfaceWriteScopeLock& ScopeLock, Impl::FEventContext& EventContext, const FString& PackageName, const FString& LocalPath);
 	void ClearGathererCache();
 #if WITH_EDITOR
 	void AssetsSaved(UE::AssetRegistry::Impl::FEventContext& EventContext, TArray<FAssetData>&& Assets);
@@ -356,6 +515,7 @@ public:
 		bool bUpdateDiskCacheAfterLoad);
 	void PushProcessLoadedAssetsBatch(Impl::FEventContext& EventContext,
 		TArrayView<FAssetData> LoadedAssetDatas, TArrayView<const UObject*> UnprocessedFromBatch);
+	bool IsLoadedAndTrackedAsset(const FSoftObjectPath& InObjectPath) const;
 	/** Call LoadCalculatedDependencies on each Package updated after the last LoadCalculatedDependencies. */
 	void LoadCalculatedDependencies(TArray<FName>* AssetPackageNamessToCalculate, Impl::FClassInheritanceContext& InheritanceContext, 
 		TSet<FName>* InPackagesNeedingDependencyCalculation, Impl::FInterruptionContext& InOutInterruptionContext);
@@ -381,6 +541,8 @@ public:
 
 	/** Called when new gatherer is registered. Requires subsequent call to RebuildAssetDependencyGathererMapIfNeeded */
 	void OnAssetDependencyGathererRegistered() { bRegisteredDependencyGathererClassesDirty = true; }
+
+	void ApplyObjectRedirectsToGatheredAssetDatas();
 #endif
 
 	/** Adds an asset to the empty package list which contains packages that have no assets left in them */
@@ -439,8 +601,7 @@ public:
 	 * For performance reasons, this must be called within the WriteScopeLock, and the caller 
 	 * must handle the possibility that it leaves and reenters the lock.
 	 */
-	void ConditionalLoadPremadeAssetRegistry(UAssetRegistryImpl& UARI, 
-		UE::AssetRegistry::Impl::FEventContext& EventContext, FInterfaceWriteScopeLock& ScopeLock);
+	void ConditionalLoadPremadeAssetRegistry(UE::AssetRegistry::FInterfaceWriteScopeLock& ScopeLock, UE::AssetRegistry::Impl::FEventContext& EventContext);
 
 #if WITH_EDITOR
 	/** Request to pause or resume background processing of scan results.
@@ -458,6 +619,10 @@ private:
 	/** The delegate to execute when an asset collision is detected */
 	IAssetRegistry::FAssetCollisionEvent AssetCollisionEvent;
 
+	/** Helper method for public implementations which vary based on lock type */
+	template<typename TScopeLock>
+	FSoftObjectPath GetRedirectedObjectPath(TScopeLock& ScopeLock, const FSoftObjectPath& ObjectPath, UE::AssetRegistry::Impl::FEventContext* EventContext,
+		UE::AssetRegistry::Impl::FClassInheritanceContext* InheritanceContext);
 	/**
 	 * Enumerate all AssetData in memory and in the State that match the given path.
 	 * The returned AssetData for objects present in memory have no AssetRegistryTags calculated
@@ -478,13 +643,14 @@ private:
 	/**
 	 * Called every tick to when data is retrieved by the background asset search.
 	 * If TickStartTime is < 0, the entire list of gathered assets will be cached. Also used in sychronous searches
-	 * The DeferredResults array contains assets that were not ready for processing due to required UClass's not being loaded
+	 * The DeferredResults array receives assets that were not ready for processing due to required UClass's not being loaded.
 	 */
 	void AssetSearchDataGathered(Impl::FEventContext& EventContext,
 		TMultiMap<FName, TUniquePtr<FAssetData>>& AssetResults, 
-		TMultiMap<FName, TUniquePtr<FAssetData>>& OutDeferredResults,\
+		TMultiMap<FName, TUniquePtr<FAssetData>>& OutDeferredResults,
 		Impl::FInterruptionContext& InOutInterruptionContext,
-		TOptional<TSet<FString>>& MountPointsForVerifyAfterGather);
+		TOptional<TSet<FString>>& MountPointsForVerifyAfterGather,
+		EDeferFlag DeferFlag);
 	/** Validate assets gathered from disk before adding them to the AssetRegistry. */
 	bool ShouldSkipGatheredAsset(FAssetData& AssetData);
 
@@ -519,8 +685,11 @@ private:
 	void AddNonOverlappingTags(Impl::FEventContext& EventContext, FAssetData& ExistingAssetData,
 		const FAssetData& NewAssetData);
 
-	/** Removes the asset data from the lookup maps */
+	/** Removes the asset data from the lookup maps. Returns true if it was removed, false if it already did not exist. */
 	bool RemoveAssetData(Impl::FEventContext& EventContext, FAssetData* AssetData);
+
+	/** Removes a set of asset data from the lookup maps. Returns true if any were removed, false if all already did not exist. */
+	bool RemoveAssetDatas(Impl::FEventContext& EventContext, TArrayView<FAssetData*> AssetDatas);
 
 #if WITH_EDITOR
 	/** Called when two assets have the same ID but different packages. Logs it and returns which one to keep. */
@@ -528,12 +697,19 @@ private:
 	/**
 	 * Calls PostLoadAssetRegistryTags on the CDO of the asset class this data represents.
 	 * @param AssetData Existing asset data
-	 * @return Returns false if the required parent UClass is not yet available
+	 * @param OutRequestedGameThreadClass If the postload fails because a class needs processing on the gamethread, this
+	 *        variable receives the classname. Otherwise it is empty.
+	 * @return Returns false if required UClass data is not yet available and we are not forced to complete.
 	 */
-	bool TryPostLoadAssetRegistryTags(FAssetData* AssetData);
+	bool TryPostLoadAssetRegistryTags(FAssetData* AssetData, EDeferFlag DeferFlag,
+		FTopLevelAssetPath& OutRequestedGameThreadClass);
 
 	/** If new gatherers were registered, this call will refresh the mapping */
 	void RebuildAssetDependencyGathererMapIfNeeded();
+
+	/** When the scan is completed, resolve the redirections in CachedBPInheritanceMap. */
+	void ResolveRedirectionsInCachedBPInheritanceMap();
+
 #endif // WITH_EDITOR
 	void GetSubClasses_Recursive(Impl::FClassInheritanceContext& InheritanceContext, FTopLevelAssetPath InClassName,
 		TSet<FTopLevelAssetPath>& SubClassNames, TSet<FTopLevelAssetPath>& ProcessedClassNames, const TSet<FTopLevelAssetPath>& ExcludedClassNames) const;
@@ -572,6 +748,8 @@ private:
 
 	void UpdateMaxSecondsPerFrame();
 
+	/** Free slack memory accumulated by the asset registry. */
+	void Shrink();
 private:
 
 	/** Internal state of the cached asset registry */
@@ -590,6 +768,9 @@ private:
 
 	/** The map of classes to their parents, only full for offline blueprints */
 	TMap<FTopLevelAssetPath, FTopLevelAssetPath> CachedBPInheritanceMap;
+
+	/** Helper container to resolve filter rules */
+	Impl::FFilterTagRules CachedParsedFilterRules;
 
 	/** If true, search caching is enabled */
 	bool bIsTempCachingEnabled;
@@ -617,6 +798,12 @@ private:
 	TMultiMap<FName, TUniquePtr<FAssetData>> DeferredAssetsForGameThread;
 	TMultiMap<FName, FPackageDependencyData> DeferredDependencies;
 	TMultiMap<FName, FPackageDependencyData> DeferredDependenciesForGameThread;
+	/** Classes that some of the AssetsForGameThread need processed on the gamethread before a retry. */
+	TSet<FTopLevelAssetPath> GameThreadRequestedClasses;
+	FCriticalSection GameThreadRequestedClassesLock;
+	/** Sentry values read by gamethread and gatherthread to performantly coordinate on GameThreadRequestedClasses. */
+	std::atomic<bool> bGameThreadRequestedClassesShouldRetry{ false };
+	std::atomic<bool> bGameThreadRequestedClassesShouldProcess{ false };
 
 #if !NO_LOGGING
 	/** Memory profiling information: How much memory is being used by the tags for each class. */
@@ -639,7 +826,9 @@ private:
 	/** Time the additional mount async search was started */
 	double AdditionalMountSearchStartTime = 0.0f;
 	/** Flag to indicate if we used an initial async search */
-	bool bInitialSearchStarted;
+	bool bInitialSearchStarted = false;
+	/** Flag to indicate Initialize() has run to completion */
+	bool bInitializationComplete = false;
 	/** Flag to indicate if the initial background search has completed. All access are relaxed because
 	 *  the actual search data can only be accessed under a proper lock.
 	 */
@@ -669,7 +858,8 @@ private:
 
 	bool bVerboseLogging;
 
-	bool bForceCompletionEvenIfPostLoadsFail = false;
+	bool bForceCompletionEvenIfClassNotLoaded = false;
+	bool bForceCompletionEvenIfNotOnGameThread = false;
 	bool bProcessedAnyAssetsAfterRetryDeferred = true;
 	float MaxSecondsPerFrame = 0.04f;
 
@@ -721,8 +911,11 @@ private:
 	TMultiMap<FTopLevelAssetPath, UE::AssetDependencyGatherer::Private::FRegisteredAssetDependencyGatherer*> RegisteredDependencyGathererClasses;
 	mutable FRWLock RegisteredDependencyGathererClassesLock;
 	bool bRegisteredDependencyGathererClassesDirty;
+
+	bool bGatherNeedsApplyObjectRedirects = false;
 #endif
 #if WITH_ENGINE && WITH_EDITOR
+	mutable FRWLock SkipClassesLock;
 	/** Class names that return true for IsAsset but which should not be treated as assets in uncooked packages */
 	TSet<FTopLevelAssetPath> SkipUncookedClasses;
 	/** Class names that return true for IsAsset but which should not be treated as assets in cooked packages */
@@ -733,6 +926,7 @@ private:
 	friend UE::AssetRegistry::Impl::FClassInheritanceContext;
 	friend UE::AssetRegistry::Impl::FTickContext;
 
+	TUniquePtr<UE::AssetRegistry::DependsNode::FGatherDependencyDataScratchpad> GatherDependencyDataScratchPad = nullptr;
 };
 
 namespace Impl
@@ -783,6 +977,8 @@ struct FClassInheritanceContext
 {
 	/** The Buffer providing the data for this context. */
 	FClassInheritanceBuffer* Buffer = nullptr;
+	/** The stack allocated Buffer which may be used to provide data for this context. */
+	FClassInheritanceBuffer* StackBuffer = nullptr;
 	/** Back pointer to the AssetRegistryImpl to update the Buffer if necessary */
 	FAssetRegistryImpl* AssetRegistryImpl = nullptr;
 	/** Whether ConditionalUpdate needs to update inheritance data */
@@ -795,6 +991,10 @@ struct FClassInheritanceContext
 		bool bInInheritanceMapUpToDate, bool bInCodeGeneratorClassesUpToDate);
 	/** Update the backing buffer if it is out of date */
 	void ConditionalUpdate();
+	/** Selects and binds a FClassInheritanceBuffer buffer to be used by this context. */
+	void SelectBuffer(FAssetRegistryImpl& GuardedData, uint64 CurrentGeneratorClassesVersionNumber, uint64 CurrentAllClassesVersionNumber);
+	/** Updates the context after the InterfaceLock has been unlocked and locked while the context is in use. */
+	void OnLockReentered(FAssetRegistryImpl& GuardedData);
 };
 
 /** Context to transform, collect, and pass along ScanPathsSynchronous arguments and results */
@@ -819,10 +1019,6 @@ struct FScanPathContext
 	bool bIgnoreInvalidPathWarning = false;
 	EGatherStatus Status = EGatherStatus::TickActiveGatherActive;
 };
-
-/** Callback types for FTickContext */
-typedef TFunctionRef<void(const TMultiMap<FName, FAssetData*>&)> FAssetsFoundCallback;
-typedef TFunctionRef<void(const TRingBuffer<FName>&)> FVerseFilesFoundCallback;
 
 /** Input and output variables for the TickGatherer function. */
 struct FTickContext
@@ -880,8 +1076,6 @@ public:
 	FAssetRegistryImpl& GuardedData;
 	Impl::FEventContext& EventContext;
 	Impl::FClassInheritanceContext& InheritanceContext;
-	TOptional<FAssetsFoundCallback> AssetsFoundCallback;
-	TOptional<FVerseFilesFoundCallback> VerseFilesFoundCallback;
 	TOptional<TSet<FString>> MountPointsForVerifyAfterGather;
 	double TimingStartTime = -1.;
 	int32 NumGatherFromDiskPending = 0;
@@ -919,9 +1113,44 @@ bool RunAssetThroughFilter_Unchecked(const FAssetData& AssetData, const FARCompi
  */
 void RunAssetsThroughFilter(TArray<FAssetData>& AssetDataList, const FARCompiledFilter& Filter, const EFilterMode FilterMode);
 
-/** This will always read the ini, public version may return cache */
-void InitializeSerializationOptionsFromIni(FAssetRegistrySerializationOptions& Options, const FString& PlatformIniName,
-	ESerializationTarget Target = ESerializationTarget::ForGame);
+/** 
+ * This will always read the ini, public version may return cache.
+ * if OutRules is nullptr, no tags will be filtered.
+ */
+void InitializeSerializationOptionsFromIni(
+	FAssetRegistrySerializationOptions& Options,
+	Impl::FFilterTagRules* OutRules,
+	const ITargetPlatform* TargetPlatform = nullptr,
+	ESerializationTarget Target = ESerializationTarget::ForGame,
+	bool bSuppressWarnings = false);
+
+/**
+ * Returns the status of Engine module existance.
+ * Used to suppress emitting warnings about missing Engine classes.
+ */
+bool HasEngineModuleLoaded();
+
+/**
+ * Updates FAssetRegistrySerializationOptions filters with the information based on runtime classes.
+ * Options are parsed based on class name and need to be resolved using the class hierarchy,
+ * and since the class hierarchy can change during startup we may need to reexecute the resolve.
+ */
+void UpdateSerializationOptions(
+	FAssetRegistrySerializationOptions& InOutOptions,
+	Impl::FFilterTagRules& InOutFilterRules,
+	bool bSuppressWarnings);
+
+/**
+ * Parses the list of CookedTagsBlacklist or CookedTagsWhitelist gathered from the INI.
+ * Returns a mapping from a tag to a list of rules. May contain unresolved rules.
+ */
+TMap<FName, Impl::FParsedFilterTagRules> ParseFilterTags(const TArray<FString>& FilterListItems, bool bIsFilteringDevelopmentAR, bool bUseAllowListInsteadOfDenyList);
+
+/**
+ * Resolves and expands the list of rules to list of all derived loaded classes that satisfy those rules.
+ * Then transposes rules to a map with a class as a key and a list of tags as value.
+ */
+TMap<FTopLevelAssetPath, TSet<FName>> ResolveFilterTags(Impl::FFilterTagRules& InOutRules, bool bSuppressWarnings);
 
 /** Gets the current availability of an asset, primarily for streaming install purposes. */
 EAssetAvailability::Type GetAssetAvailability(const FAssetData& AssetData);

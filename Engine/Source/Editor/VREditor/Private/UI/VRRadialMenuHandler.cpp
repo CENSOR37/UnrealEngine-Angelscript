@@ -85,6 +85,11 @@
 
 #include "UI/VREditorRadialFloatingUI.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(VRRadialMenuHandler)
+
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+
+
 #define LOCTEXT_NAMESPACE "VREditor"
 
 FText UVRRadialMenuHandler::ActionMenuLabel = LOCTEXT("DefaultActions", "Actions");
@@ -557,3 +562,6 @@ void UVRRadialMenuHandler::RegisterMenuGenerator(const FOnRadialMenuGenerated Ne
 
 
 #undef LOCTEXT_NAMESPACE
+
+
+PRAGMA_ENABLE_DEPRECATION_WARNINGS

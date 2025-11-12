@@ -5,6 +5,8 @@
 #include "Elements/Columns/TypedElementHiearchyColumns.h"
 #include "Elements/Framework/TypedElementQueryBuilder.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(TypedElementHierarchyQueries)
+
 void UTypedElementHiearchyQueriesFactory::RegisterQueries(UE::Editor::DataStorage::ICoreProvider& DataStorage)
 {
 	using namespace UE::Editor::DataStorage::Queries;
@@ -15,7 +17,7 @@ void UTypedElementHiearchyQueriesFactory::RegisterQueries(UE::Editor::DataStorag
 			FProcessor(EQueryTickPhase::PrePhysics, DataStorage.GetQueryTickGroupName(EQueryTickGroups::Default)),
 			[](IQueryContext& Context, RowHandle Row, const FUnresolvedTableRowParentColumn& UnresolvedParent)
 			{
-				RowHandle ParentRow = Context.LookupMappedRow(UnresolvedParent.ParentIdKey);
+				RowHandle ParentRow = Context.LookupMappedRow(ICompatibilityProvider::ObjectMappingDomain, UnresolvedParent.ParentIdKey);
 				if (Context.IsRowAvailable(ParentRow))
 				{
 					Context.RemoveColumns<FUnresolvedTableRowParentColumn>(Row);

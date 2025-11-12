@@ -5,7 +5,7 @@
 #include "TedsAssetDataStructs.h"
 
 #include "AssetThumbnail.h"
-#include "Elements/Common/TypedElementCommonTypes.h"
+#include "DataStorage/CommonTypes.h"
 #include "Framework/SlateDelegates.h"
 
 #include "TedsAssetDataWidgetColumns.generated.h"
@@ -28,7 +28,7 @@ struct FSizeValueColumn_Experimental final : public FEditorDataStorageColumn
 	GENERATED_BODY()
 
 	UPROPERTY(meta = (IgnoreForMemberInitializationTest))
-	float SizeValue;
+	float SizeValue = 0;
 };
 
 // Column to store the padding
@@ -50,7 +50,7 @@ struct FThumbnailEditModeColumn_Experimental final : public FEditorDataStorageCo
 	GENERATED_BODY()
 
 	UPROPERTY(meta = (IgnoreForMemberInitializationTest))
-	bool IsEditModeToggled;
+	bool IsEditModeToggled = false;
 };
 
 /**

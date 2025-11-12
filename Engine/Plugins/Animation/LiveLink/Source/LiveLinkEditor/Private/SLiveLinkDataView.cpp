@@ -137,10 +137,12 @@ void SLiveLinkDataView::Construct(const FArguments& Args, FLiveLinkClient* InCli
 					SNew(SHorizontalBox)
 					+ SHorizontalBox::Slot()
 					.AutoWidth()
+					.Padding(0, 0, 2, 0)
 					.VAlign(VAlign_Center)
 					[
 						SNew(SImage)
-						.Image(FAppStyle::GetBrush("GenericViewButton"))
+						.ColorAndOpacity(FSlateColor::UseForeground())
+						.Image(FSlateIcon(FAppStyle::Get().GetStyleSetName(), "Icons.Visibility").GetIcon())
 					]
 					+ SHorizontalBox::Slot()
 					.AutoWidth()
@@ -154,6 +156,7 @@ void SLiveLinkDataView::Construct(const FArguments& Args, FLiveLinkClient* InCli
 			]
 		]
 		+ SVerticalBox::Slot()
+		.Padding(FMargin(0.0, 2.0))
 		[
 			SNew(SWidgetSwitcher)
 			.WidgetIndex(this, &SLiveLinkDataView::GetDetailWidgetIndex)

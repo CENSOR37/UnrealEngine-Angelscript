@@ -10,6 +10,8 @@
 #include "CookTypes.h"
 #include "HAL/CriticalSection.h"
 #include "HAL/Platform.h"
+#include "Misc/AssetRegistryInterface.h"
+#include "Misc/Optional.h"
 #include "Misc/ScopeLock.h"
 #include "Templates/UnrealTemplate.h"
 #include "UObject/NameTypes.h"
@@ -205,7 +207,9 @@ private:
 	 * on the parent referencers in between this and the ancestor.
 	 */
 	void FlattenReferencer(FReadScopeLock& CalledInsideActiveInstancesLock,
-		TSet<FPackageStreamInstancedPackage*>& Visited);
+		TSet<FPackageStreamInstancedPackage*>& Visited,
+		TMap<FName, TOptional<TMap<FName, UE::AssetRegistry::EDependencyProperty>>>&
+			DependenciesOfNonInstancedReferencers, FPackageTracker& PackageTracker);
 
 private:
 	TRefCountPtr<FPackageStreamInstancedPackageContainer> Container;
@@ -268,7 +272,7 @@ public:
 
 	/** Packages to never cook - entries are LongPackageNames. */
 	FThreadSafeSet<FName> NeverCookPackageList;
-	TFastPointerMap<const ITargetPlatform*, TSet<FName>> PlatformSpecificNeverCookPackages;
+	TMap<const ITargetPlatform*, TSet<FName>> PlatformSpecificNeverCookPackages;
 
 	// Thread-safe enumeration of loaded package. 
 	// A lock is held during enumeration, keep code simple and optimal so the lock is released as fast as possible.
@@ -332,7 +336,7 @@ private:
 	// Begin Data Guarded by Lock
 
 	/** All packages currently loaded by the engine. */
-	TFastPointerSet<UPackage*> LoadedPackages;
+	TSet<UPackage*> LoadedPackages;
 	/** List of packages from COTFS that we expect will never be loaded again; log a warning if we see them. */
 	TSet<FName> ExpectedNeverLoadPackages;
 	/* Events about UPackages created since the last call to GetPackageStream, plus related data such as the

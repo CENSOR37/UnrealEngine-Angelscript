@@ -17,6 +17,7 @@
 #include "ContentBrowserItemPath.h"
 #include "UObject/GCObjectScopeGuard.h"
 #include "UObject/ObjectSaveContext.h"
+#include "Containers/ConsumeAllMpmcQueue.h"
 #include "Factories/Factory.h"
 #include "HAL/FileManager.h"
 #include "Editor.h"
@@ -33,6 +34,7 @@
 #include "ContentBrowserModule.h"
 #include "IContentBrowserSingleton.h"
 #include "ContentBrowserMenuContexts.h"
+#include "EditorDirectories.h"
 #include "Misc/Paths.h"
 #include "Widgets/Input/SButton.h"
 #include "SActionButton.h"
@@ -161,6 +163,11 @@ void UContentBrowserAssetDataSource::Initialize(const bool InAutoRegister)
 	{
 		static const FName NAME_AssetTools = "AssetTools";
 		AssetTools = &FModuleManager::GetModuleChecked<FAssetToolsModule>(NAME_AssetTools).Get();
+	}
+
+	{
+		static const FName NAME_ContentBrowser = "ContentBrowser";
+		ContentBrowserModule = &FModuleManager::Get().GetModuleChecked<FContentBrowserModule>(NAME_ContentBrowser);
 	}
 
 	CollectionManager = &FCollectionManagerModule::GetModule().Get();
@@ -2301,6 +2308,85 @@ bool UContentBrowserAssetDataSource::EnumerateItemsAtPaths(const TArrayView<FCon
 	return true;
 }
 
+void UContentBrowserAssetDataSource::EnumerateItemsAtUserProvidedPath(const FStringView InPath, const EContentBrowserItemTypeFilter InItemTypeFilter, TFunctionRef<bool(FContentBrowserItemData&&)> InCallback)
+{
+	if (EnumHasAnyFlags(InItemTypeFilter, EContentBrowserItemTypeFilter::IncludeFolders))
+	{
+		// Could be a package path.
+		if (ensure(AssetRegistry))
+		{
+			FStringView Path = InPath;
+
+			// Internal paths have no trailing /.
+			while (FPathViews::HasRedundantTerminatingSeparator(Path))
+			{
+				Path.LeftChopInline(1);
+			}
+
+			FName InternalFolderPath(Path, FNAME_Find);
+			if (!InternalFolderPath.IsNone() && AssetRegistry->PathExists(InternalFolderPath))
+			{
+				InCallback(CreateAssetFolderItem(InternalFolderPath));
+			}
+		}
+	}
+
+	if (EnumHasAnyFlags(InItemTypeFilter, EContentBrowserItemTypeFilter::IncludeFiles))
+	{
+		// Could be an object path.
+		if (ensure(AssetRegistry))
+		{
+			FSoftObjectPath ObjectPath(FPackageName::ExportTextPathToObjectPath(InPath));
+			if (ObjectPath.IsValid())
+			{
+				FAssetData AssetData = AssetRegistry->GetAssetByObjectPath(ObjectPath);
+				if (AssetData.IsValid())
+				{
+					if (ContentBrowserAssetData::IsPrimaryAsset(AssetData))
+					{
+						InCallback(CreateAssetFileItem(AssetData));
+					}
+
+					return;
+				}
+			}
+		}
+
+		// Could be a package name or file name.
+		if (ensure(AssetRegistry))
+		{
+			FName PackageName;
+			if (FPackageName::IsValidLongPackageName(InPath))
+			{
+				PackageName = FName(InPath, FNAME_Find);
+			}
+			else
+			{
+				FNameBuilder PackageNameBuilder;
+				if (FPackageName::TryConvertFilenameToLongPackageName(InPath, PackageNameBuilder))
+				{
+					PackageName = FName(PackageNameBuilder, FNAME_Find);
+				}
+			}
+
+			if (!PackageName.IsNone())
+			{
+				TArray<FAssetData> Assets;
+				if (AssetRegistry->GetAssetsByPackageName(PackageName, Assets))
+				{
+					for (const FAssetData& AssetData : Assets)
+					{
+						if (ContentBrowserAssetData::IsPrimaryAsset(AssetData))
+						{
+							InCallback(CreateAssetFileItem(AssetData));
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
 bool UContentBrowserAssetDataSource::IsDiscoveringItems(FText* OutStatus)
 {
 	if (AssetRegistry->IsLoadingAssets())
@@ -2629,7 +2715,7 @@ bool UContentBrowserAssetDataSource::ConvertItemForFilter(FContentBrowserItemDat
 
 bool UContentBrowserAssetDataSource::GetItemAttribute(const FContentBrowserItemData& InItem, const bool InIncludeMetaData, const FName InAttributeKey, FContentBrowserItemDataAttributeValue& OutAttributeValue)
 {
-	return ContentBrowserAssetData::GetItemAttribute(this, InItem, InIncludeMetaData, InAttributeKey, OutAttributeValue);
+	return ContentBrowserAssetData::GetItemAttribute(ContentBrowserModule, this, InItem, InIncludeMetaData, InAttributeKey, OutAttributeValue);
 }
 
 bool UContentBrowserAssetDataSource::GetItemAttributes(const FContentBrowserItemData& InItem, const bool InIncludeMetaData, FContentBrowserItemDataAttributeValues& OutAttributeValues)
@@ -2640,6 +2726,16 @@ bool UContentBrowserAssetDataSource::GetItemAttributes(const FContentBrowserItem
 bool UContentBrowserAssetDataSource::GetItemPhysicalPath(const FContentBrowserItemData& InItem, FString& OutDiskPath)
 {
 	return ContentBrowserAssetData::GetItemPhysicalPath(this, InItem, OutDiskPath);
+}
+
+bool UContentBrowserAssetDataSource::GetItemAssetAccessSpecifier(const FContentBrowserItemData& InItem, EAssetAccessSpecifier& OutAssetAccessSpecifier)
+{
+	return ContentBrowserAssetData::GetAssetAccessSpecifier(this, InItem, OutAssetAccessSpecifier);
+}
+
+bool UContentBrowserAssetDataSource::CanModifyItemAssetAccessSpecifier(const FContentBrowserItemData& InItem)
+{
+	return ContentBrowserAssetData::CanModifyAssetAccessSpecifier(AssetTools, this, InItem);
 }
 
 bool UContentBrowserAssetDataSource::IsItemDirty(const FContentBrowserItemData& InItem)
@@ -2770,12 +2866,12 @@ bool UContentBrowserAssetDataSource::CanDeleteItem(const FContentBrowserItemData
 
 bool UContentBrowserAssetDataSource::DeleteItem(const FContentBrowserItemData& InItem)
 {
-	return ContentBrowserAssetData::DeleteItems(AssetTools, AssetRegistry, this, MakeArrayView(&InItem, 1));
+	return ContentBrowserAssetData::DeleteItems(ContentBrowserModule, AssetTools, AssetRegistry, this, MakeArrayView(&InItem, 1));
 }
 
 bool UContentBrowserAssetDataSource::BulkDeleteItems(TArrayView<const FContentBrowserItemData> InItems)
 {
-	return ContentBrowserAssetData::DeleteItems(AssetTools, AssetRegistry, this, InItems);
+	return ContentBrowserAssetData::DeleteItems(ContentBrowserModule, AssetTools, AssetRegistry, this, InItems);
 }
 
 bool UContentBrowserAssetDataSource::CanPrivatizeItem(const FContentBrowserItemData& InItem, FText* OutErrorMsg)
@@ -3329,23 +3425,48 @@ void UContentBrowserAssetDataSource::OnAssetsAdded(TConstArrayView<FAssetData> I
 	LLM_SCOPE_BYNAME(TEXT("UContentBrowserAssetDataSource"))
 
 	FAssetPropertyTagCache& Cache = FAssetPropertyTagCache::Get();
-	for (const FAssetData& InAssetData : InAssets)
+
+	struct FUpdate
 	{
-		UE_LOG(LogContentBrowserAssetDataSource, VeryVerbose, TEXT("OnAssetsAdded: %s"), *WriteToString<256>(InAssetData.GetSoftObjectPath()));
+		int32 Index;
+		FContentBrowserItemDataUpdate ItemDataUpdate;
+	};
+	UE::TConsumeAllMpmcQueue<FUpdate> Updates;
 
-		if (InAssetData.GetOptionalOuterPathName().IsNone())
+	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(UContentBrowserAssetDataSource::OnAssetAdded_TryCacheClass);
+
+		// This is calling into some parts of the asset registry that are not thread-safe at the moment.
+		for (const FAssetData& InAssetData : InAssets)
 		{
-			Cache.TryCacheClass(InAssetData.AssetClassPath);
-		}
-
-		if (ContentBrowserAssetData::IsPrimaryAsset(InAssetData))
-		{
-			// The owner folder of this asset is no longer considered empty
-			OnPathPopulated(InAssetData);
-
-			QueueItemDataUpdate(FContentBrowserItemDataUpdate::MakeItemAddedUpdate(CreateAssetFileItem(InAssetData)));
+			if (InAssetData.GetOptionalOuterPathName().IsNone())
+			{
+				Cache.TryCacheClass(InAssetData.AssetClassPath);
+			}
 		}
 	}
+
+	ParallelFor(InAssets.Num(),
+		[this, &Cache, &InAssets, &Updates](int32 Index)
+		{
+			const FAssetData& InAssetData = InAssets[Index];
+			UE_LOG(LogContentBrowserAssetDataSource, VeryVerbose, TEXT("OnAssetsAdded: %s"), *WriteToString<256>(InAssetData.GetSoftObjectPath()));
+			if (ContentBrowserAssetData::IsPrimaryAsset(InAssetData))
+			{
+				Updates.ProduceItem(Index, FContentBrowserItemDataUpdate::MakeItemAddedUpdate(CreateAssetFileItem(InAssetData)));
+			}
+		}
+	);
+
+	Updates.ConsumeAllLifo(
+		[this, &InAssets](FUpdate&& Update)
+		{
+			// The owner folder of this asset is no longer considered empty
+			OnPathPopulated(InAssets[Update.Index]);
+
+			QueueItemDataUpdate(MoveTemp(Update.ItemDataUpdate));
+		}
+	);
 }
 
 void UContentBrowserAssetDataSource::OnAssetRemoved(const FAssetData& InAssetData)
@@ -3855,7 +3976,9 @@ void UContentBrowserAssetDataSource::OnNewAssetRequested(const FName InPath, TWe
 
 		// This factory may get gc'd as a side effect of various delegates potentially calling CollectGarbage so protect against it from being gc'd out from under us
 		FGCObjectScopeGuard FactoryGCGuard(NewFactory);
-
+		
+		FEditorDirectories::Get().SetLastDirectory(ELastDirectory::NEW_ASSET, InPath.ToString());
+		
 		FEditorDelegates::OnConfigureNewAssetProperties.Broadcast(NewFactory);
 		if (NewFactory->ConfigureProperties())
 		{
@@ -3898,15 +4021,28 @@ void UContentBrowserAssetDataSource::OnBeginCreateAsset(const FName InDefaultAss
 
 	FAssetPropertyTagCache::Get().TryCacheClass(FTopLevelAssetPath(ClassToUse));
 
-	FContentBrowserModule& ContentBrowserModule = FModuleManager::Get().GetModuleChecked<FContentBrowserModule>(TEXT("ContentBrowser"));
-	FContentBrowserItemPath AssetPathToUse = ContentBrowserModule.Get().GetInitialPathToSaveAsset(FContentBrowserItemPath(InPackagePath, EContentBrowserPathType::Internal));
+	FContentBrowserItemPath AssetPathToUse = ContentBrowserModule->Get().GetInitialPathToSaveAsset(FContentBrowserItemPath(InPackagePath, EContentBrowserPathType::Internal));
 
+	const bool bUseAsyncCreate = InFactory && EnumHasAnyFlags(InFactory->GetSupportedWorkflows(), EFactoryCreateWorkflow::Asynchronous);
 	const bool bShowDialogToPickPath = !AssetPathToUse.HasInternalPath() || (AssetPathToUse.GetInternalPathName() != InPackagePath);
 	if (bShowDialogToPickPath)
 	{
 		FAssetToolsModule& AssetToolsModule = FModuleManager::Get().LoadModuleChecked<FAssetToolsModule>("AssetTools");
 		const FString InitialInternalPath = AssetPathToUse.HasInternalPath() ? AssetPathToUse.GetInternalPathString() : TEXT("/Game");
-		AssetToolsModule.Get().CreateAssetWithDialog(InDefaultAssetName.ToString(), InitialInternalPath, ClassToUse, InFactory, NAME_None, /*bCallConfigureProperties*/ false);
+
+		if (bUseAsyncCreate)
+		{
+			AssetToolsModule.Get().CreateAssetWithDialogAsync(InDefaultAssetName.ToString(), InitialInternalPath, ClassToUse, InFactory, FAssetCreateComplete(), FAssetCreateCancelled(), NAME_None);
+		}
+		else
+		{
+			AssetToolsModule.Get().CreateAssetWithDialog(InDefaultAssetName.ToString(), InitialInternalPath, ClassToUse, InFactory, NAME_None, /*bCallConfigureProperties*/ false);
+		}
+	}
+	else if (bUseAsyncCreate)
+	{
+		FAssetToolsModule& AssetToolsModule = FModuleManager::Get().LoadModuleChecked<FAssetToolsModule>("AssetTools");
+		AssetToolsModule.Get().CreateAssetAsync(InDefaultAssetName.ToString(), InPackagePath.ToString(), ClassToUse, InFactory);
 	}
 	else
 	{

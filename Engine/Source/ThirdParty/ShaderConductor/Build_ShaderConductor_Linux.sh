@@ -94,11 +94,12 @@ BuildShaderConductor()
   SET(CMAKE_C_COMPILER            \${CMAKE_SYSROOT}/bin/clang)
   SET(CMAKE_C_COMPILER_TARGET     \${ARCHITECTURE_TRIPLE})
   SET(CMAKE_C_FLAGS "-fms-extensions -target      \${ARCHITECTURE_TRIPLE}")
+  set(TOOLCHAIN_LIB64_PATH "\${LINUX_MULTIARCH_ROOT}/\${ARCHITECTURE_TRIPLE}/lib64")
+  
+  include_directories("\${LINUX_MULTIARCH_ROOT}/\$ENV{ARCH}/include")
+  include_directories("\${LINUX_MULTIARCH_ROOT}/\$ENV{ARCH}/include/c++/v1")
 
-  include_directories("${THIRD_PARTY}/Unix/LibCxx/include")
-  include_directories("${THIRD_PARTY}/Unix/LibCxx/include/c++/v1")
-
-  set(CMAKE_LINKER_FLAGS "-stdlib=libc++ -L${THIRD_PARTY}/Unix/LibCxx/lib/Unix/\${ARCHITECTURE_TRIPLE}/ ${THIRD_PARTY}/Unix/LibCxx/lib/Unix/\${ARCHITECTURE_TRIPLE}/libc++.a ${THIRD_PARTY}/Unix/LibCxx/lib/Unix/\${ARCHITECTURE_TRIPLE}/libc++abi.a -lpthread")
+  set(CMAKE_LINKER_FLAGS "-static-libstdc++ -fuse-ld=lld \${TOOLCHAIN_LIB64_PATH}/libc++.a \${TOOLCHAIN_LIB64_PATH}/libc++abi.a -lpthread")
   set(CMAKE_EXE_LINKER_FLAGS      "\${CMAKE_LINKER_FLAGS}")
   set(CMAKE_MODULE_LINKER_FLAGS   "\${CMAKE_LINKER_FLAGS}")
   set(CMAKE_SHARED_LINKER_FLAGS   "\${CMAKE_LINKER_FLAGS}")

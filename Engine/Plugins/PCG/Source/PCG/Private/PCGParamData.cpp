@@ -2,7 +2,7 @@
 
 #include "PCGParamData.h"
 #include "PCGContext.h"
-
+#include "Elements/PCGCollapseElement.h"
 #include "Elements/PCGExecuteBlueprint.h"
 #include "Metadata/PCGAttributePropertySelector.h"
 #include "Metadata/Accessors/IPCGAttributeAccessor.h"
@@ -12,6 +12,72 @@
 #include "Serialization/ArchiveCrc32.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(PCGParamData)
+
+#define LOCTEXT_NAMESPACE "PCGParamData"
+
+PCG_DEFINE_TYPE_INFO(FPCGDataTypeInfoParam, UPCGParamData)
+
+EPCGDataTypeCompatibilityResult FPCGDataTypeInfoParam::IsCompatibleForSubtype(const FPCGDataTypeIdentifier& InType, const FPCGDataTypeIdentifier& OutType, FText* OptionalOutCompatibilityMessage) const
+{	
+	// We can only compare subtypes if they are all params with valid custom subtype
+	if (HasValidSubtype(InType) && HasValidSubtype(OutType))
+	{
+		if (!PCG::Private::IsBroadcastableOrConstructible(static_cast<uint16>(InType.CustomSubtype), static_cast<uint16>(OutType.CustomSubtype)))
+		{
+			if (OptionalOutCompatibilityMessage)
+			{
+				*OptionalOutCompatibilityMessage = FText::Format(LOCTEXT("IncompatibleSubtypes", "Input pin type '{0}' is not a compatible with type '{1}'"), PCG::Private::GetTypeNameText(static_cast<uint16>(InType.CustomSubtype)), PCG::Private::GetTypeNameText(static_cast<uint16>(OutType.CustomSubtype)));
+			}
+
+			return EPCGDataTypeCompatibilityResult::TypeCompatibleSubtypeNotCompatible;
+		}
+		else
+		{
+			return EPCGDataTypeCompatibilityResult::Compatible;
+		}
+	}
+	else
+	{
+		return EPCGDataTypeCompatibilityResult::Compatible;
+	}
+}
+
+bool FPCGDataTypeInfoParam::SupportsConversionTo(const FPCGDataTypeIdentifier& ThisType, const FPCGDataTypeIdentifier& OutputType, TSubclassOf<UPCGSettings>* OptionalOutConversionSettings, FText* OptionalOutCompatibilityMessage) const
+{
+	// Param can convert to points
+	if (OutputType.IsSameType(EPCGDataType::Point))
+	{
+		if (OptionalOutConversionSettings)
+		{
+			*OptionalOutConversionSettings = UPCGConvertToPointDataSettings::StaticClass();
+		}
+
+		return true;
+	}
+	else
+	{
+		return FPCGDataTypeInfo::SupportsConversionTo(ThisType, OutputType, OptionalOutConversionSettings, OptionalOutCompatibilityMessage);
+	}
+}
+
+#if WITH_EDITOR
+TOptional<FText> FPCGDataTypeInfoParam::GetSubtypeTooltip(const FPCGDataTypeIdentifier& ThisType) const
+{
+	if (HasValidSubtype(ThisType))
+	{
+		return PCG::Private::GetTypeNameText(static_cast<uint16>(ThisType.CustomSubtype));
+	}
+	else
+	{
+		return LOCTEXT("NoTypeParam", "Any");
+	}
+}
+#endif // WITH_EDITOR
+
+bool FPCGDataTypeInfoParam::HasValidSubtype(const FPCGDataTypeIdentifier& Id)
+{
+	return !Id.IsComposition() && Id.GetId() == AsId() && Id.CustomSubtype >= 0 && Id.CustomSubtype < static_cast<int32>(EPCGMetadataTypes::Count);
+}
 
 UPCGParamData::UPCGParamData(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
@@ -65,7 +131,7 @@ int64 UPCGParamData::FindOrAddMetadataKey(const FName& InName)
 
 UPCGParamData* UPCGParamData::K2_FilterParamsByName(const FName& InName) const
 {
-	return FilterParamsByName(UPCGBlueprintElement::ResolveContext(), InName);
+	return FilterParamsByName(UPCGBlueprintBaseElement::ResolveContext(), InName);
 }
 
 UPCGParamData* UPCGParamData::FilterParamsByName(FPCGContext* Context, const FName& InName) const
@@ -84,7 +150,7 @@ UPCGParamData* UPCGParamData::FilterParamsByName(FPCGContext* Context, const FNa
 
 UPCGParamData* UPCGParamData::K2_FilterParamsByKey(int64 InKey) const
 {
-	return FilterParamsByKey(UPCGBlueprintElement::ResolveContext(), InKey);
+	return FilterParamsByKey(UPCGBlueprintBaseElement::ResolveContext(), InKey);
 }
 
 UPCGParamData* UPCGParamData::FilterParamsByKey(FPCGContext* Context, int64 InKey) const
@@ -188,3 +254,5 @@ bool UPCGParamData::SetDomainFromDomainID(const FPCGMetadataDomainID& InDomainID
 		return Super::SetDomainFromDomainID(InDomainID, InOutSelector);
 	}
 }
+
+#undef LOCTEXT_NAMESPACE

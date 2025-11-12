@@ -195,14 +195,10 @@ void FPrimaryCrashProperties::Shutdown()
 
 void FPrimaryCrashProperties::UpdateIDs()
 {
+	// clear EpicAccountId if user doesn't want to be contacted
 	const bool bAddPersonalData = FCrashReportCoreConfig::Get().GetAllowToBeContacted();
 	bAllowToBeContacted = bAddPersonalData;
-	if (bAddPersonalData)
-	{
-		// The Epic ID can be looked up from this ID.
-		EpicAccountId = FPlatformMisc::GetEpicAccountId();
-	}
-	else
+	if (!bAddPersonalData)
 	{
 		EpicAccountId = FString();
 	}
@@ -464,9 +460,25 @@ void FPrimaryCrashProperties::MakeCrashEventAttributes(TArray<FAnalyticsEventAtt
 	OutCrashAttributes.Add(FAnalyticsEventAttribute(TEXT("bInBackground"), bInBackground ? TEXT("true") : TEXT("false")));
 	OutCrashAttributes.Add(FAnalyticsEventAttribute(TEXT("bIsRequestingExit"), bIsRequestingExit ? TEXT("true") : TEXT("false")));
 
-	// Add arbitrary engine data
 	if (XmlFile->IsValid())
 	{
+		// Add arbitrary platform specific data
+		const FXmlNode* PlatformPropertiesNode = XmlFile->GetRootNode()->FindChildNode( FGenericCrashContext::PlatformPropertiesTag );
+		if (PlatformPropertiesNode)
+		{
+			FString PlatformPropertiesAttributes;
+			CrashDescriptionInternal::FAnalyticsJsonWriter JsonWriter(&PlatformPropertiesAttributes);
+			JsonWriter.WriteObjectStart();
+			for (const FXmlNode* ChildNode : PlatformPropertiesNode->GetChildrenNodes())
+			{
+				JsonWriter.WriteValue(ChildNode->GetTag(), ChildNode->GetContent());
+			}
+			JsonWriter.WriteObjectEnd();
+			JsonWriter.Close();
+			OutCrashAttributes.Add(FAnalyticsEventAttribute(TEXT("PlatformProperties"), FJsonFragment(MoveTemp(PlatformPropertiesAttributes))));
+		}
+		
+		// Add arbitrary engine data
 		const FXmlNode* EngineNode = XmlFile->GetRootNode()->FindChildNode( FGenericCrashContext::EngineDataTag );
 		if (EngineNode)
 		{

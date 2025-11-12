@@ -1,11 +1,14 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "CurveEditorSettings.h"
-
 #include "HAL/PlatformCrt.h"
+#include "Input/Events.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(CurveEditorSettings)
 
 UCurveEditorSettings::UCurveEditorSettings()
 {
+	PanningMouseButton = ECurveEditorPanningMouseButton::RightOrAltMiddle;
 	bAutoFrameCurveEditor = true;
 	bShowBars = true;
 	FrameInputPadding = 50;
@@ -16,12 +19,62 @@ UCurveEditorSettings::UCurveEditorSettings()
 	ZoomPosition = ECurveEditorZoomPosition::CurrentTime;
 	SnapAxis = ECurveEditorSnapAxis::CESA_None;
 	bSnapTimeToSelection = false;
+	bScrubTimeStartFromCursor = true;
 
 	SelectionColor = FLinearColor::White;
 	ParentSpaceCustomColor = FLinearColor(.93, .31, .19); //pastel orange
 	WorldSpaceCustomColor = FLinearColor(.198, .610, .558); //pastel teal
 
 	TreeViewWidth = 0.3f;
+}
+
+bool UCurveEditorSettings::AllowMousePan(const FPointerEvent& MouseEvent) const
+{
+	if (PanningMouseButton == ECurveEditorPanningMouseButton::AltMiddle)
+	{
+		return MouseEvent.IsMouseButtonDown(EKeys::MiddleMouseButton) && MouseEvent.IsAltDown();
+	}
+	else if (PanningMouseButton == ECurveEditorPanningMouseButton::Right)
+	{
+		return MouseEvent.IsMouseButtonDown(EKeys::RightMouseButton) && !MouseEvent.IsAltDown();
+	}
+	else if (PanningMouseButton == ECurveEditorPanningMouseButton::RightOrAltMiddle)
+	{
+		if ((MouseEvent.IsMouseButtonDown(EKeys::MiddleMouseButton) && MouseEvent.IsAltDown()) ||
+			(MouseEvent.IsMouseButtonDown(EKeys::RightMouseButton) && !MouseEvent.IsAltDown()))
+		{
+			return true;
+		}
+		return false;
+	}
+
+	// Default to right mouse button
+	return MouseEvent.GetEffectingButton() == EKeys::RightMouseButton;
+}
+
+bool UCurveEditorSettings::AllowMouseEdit(const FPointerEvent& MouseEvent) const
+{
+	// If panning with alt-middle, middle allows mouse edits
+	if (PanningMouseButton == ECurveEditorPanningMouseButton::AltMiddle)
+	{
+		return MouseEvent.IsMouseButtonDown(EKeys::MiddleMouseButton) && !MouseEvent.IsAltDown();
+	}
+	// If panning with right, middle allows mouse edits
+	else if (PanningMouseButton == ECurveEditorPanningMouseButton::Right)
+	{
+		return MouseEvent.IsMouseButtonDown(EKeys::MiddleMouseButton);
+	}
+	else if (PanningMouseButton == ECurveEditorPanningMouseButton::RightOrAltMiddle)
+	{
+		if (MouseEvent.IsMouseButtonDown(EKeys::MiddleMouseButton) && !MouseEvent.IsAltDown())
+		{
+			return true;
+		}
+		return false;
+	}
+
+	// Default to middle mouse button
+	return MouseEvent.GetEffectingButton() == EKeys::MiddleMouseButton;
 }
 
 bool UCurveEditorSettings::GetAutoFrameCurveEditor() const
@@ -299,6 +352,20 @@ void UCurveEditorSettings::DeleteSpaceSwitchColor(const FString& InControlName)
 			SaveConfig();
 			return;
 		}
+	}
+}
+
+bool UCurveEditorSettings::GetScrubTimeStartFromCursor() const
+{
+	return bScrubTimeStartFromCursor;
+}
+
+void UCurveEditorSettings::SetScrubTimeStartFromCursor(bool bInValue)
+{
+	if (bScrubTimeStartFromCursor != bInValue)
+	{
+		bScrubTimeStartFromCursor = bInValue;
+		SaveConfig();
 	}
 }
 

@@ -9,6 +9,7 @@
 #include "UObject/PropertyPortFlags.h"
 #include "UObject/UObjectHash.h"
 #include "UObject/UObjectMigrationContext.h"
+#include "UObject/UObjectThreadContext.h"
 #include "UObject/UnrealType.h"
 #include "Serialization/ArchiveUObject.h"
 #include "Serialization/MemoryWriter.h"
@@ -83,7 +84,7 @@ void DeserializeNameTables(FArchive& Ar, FRemoteObjectData& OutObjectData)
 
 FString GenerateRemoteObjectFilename(FRemoteObjectId ObjectId, FRemoteServerId OwnerServerId)
 {
-	return FPaths::Combine(*FPaths::ProjectSavedDir(), *(FString::Printf(TEXT("%s-%s_%s.remote"), *UE::RemoteObject::GetGlobalServerId().ToString(), *ObjectId.ToString(), *OwnerServerId.ToString())));
+	return FPaths::Combine(*FPaths::ProjectSavedDir(), *(FString::Printf(TEXT("%s-%s_%s.remote"), *FRemoteServerId::GetLocalServerId().ToString(), *ObjectId.ToString(ERemoteIdToStringVerbosity::Id), *OwnerServerId.ToString())));
 }
 
 void LoadObjectFromDisk(const FUObjectMigrationContext& MigrationContext)
@@ -99,9 +100,9 @@ void LoadObjectFromDisk(const FUObjectMigrationContext& MigrationContext)
 	IFileManager::Get().Delete(*Filename, false, true, true);
 
 	// We have transferred ownership from the Database to the local server
-	FRemoteServerId LocalServerId = UE::RemoteObject::GetGlobalServerId();
+	FRemoteServerId LocalServerId = FRemoteServerId::GetLocalServerId();
 	const FRemoteServerId& DatabaseId = UE::RemoteObject::Transfer::DatabaseId;
-	UE::RemoteObject::Transfer::OnObjectDataReceived(LocalServerId, LocalServerId, MigrationContext.ObjectId, DatabaseId, ObjectData);
+	UE::RemoteObject::Transfer::OnObjectDataReceived(LocalServerId, LocalServerId, 0, MigrationContext.ObjectId, DatabaseId, ObjectData);
 }
 
 void SaveObjectToDisk(const UE::RemoteObject::Transfer::FMigrateSendParams& Params)
@@ -153,6 +154,28 @@ const FRemoteObjectConstructionParams* FRemoteObjectConstructionOverrides::Find(
 		}
 	}
 	return nullptr;
+}
+
+FRemoteObjectConstructionOverridesStack& FRemoteObjectConstructionOverridesStack::Get()
+{
+	checkf(IsInGameThread(), TEXT("Currently FRemoteObjectConstructionOverridesStack singleton can only be accessed from the game thread"));
+	static FRemoteObjectConstructionOverridesStack Singleton;
+	return Singleton;
+}
+
+FRemoteObjectConstructionOverridesStack::~FRemoteObjectConstructionOverridesStack()
+{
+	checkf(Stack.Num() == 0, TEXT("RemoteObjectConstructionOverridesStack still contains overrides"));
+}
+
+const FRemoteObjectConstructionParams* FRemoteObjectConstructionOverridesStack::Find(FName InName, UObject* InOuter) const
+{
+	const FRemoteObjectConstructionParams* Result = nullptr;
+	for (int32 StackIndex = Stack.Num() - 1; !Result && StackIndex >= 0; --StackIndex)
+	{
+		Result = Stack[StackIndex]->Find(InName, InOuter);
+	}
+	return Result;
 }
 
 enum class ERemoteReferenceType : uint8
@@ -385,7 +408,7 @@ public:
 				Info.Object = ObjPtr.Get();
 				Info.bIsSubobject = Info.Object->IsIn(InRootObject);
 
-				if (Info.Object == InRootObject || Info.bIsSubobject || (Info.Id.GetServerId().IsValid() && Info.Id.GetServerId() != GetGlobalServerId() && !Info.Id.IsAsset()))
+				if (Info.Object == InRootObject || Info.bIsSubobject || (Info.Id.GetServerId().IsValid() && Info.Id.GetServerId() != FRemoteServerId::GetLocalServerId() && !Info.Id.IsAsset()))
 				{
 					Info.Type = ERemoteReferenceType::IdOnly;
 				}
@@ -450,6 +473,7 @@ protected:
 	void WriteObjectPtr(const FObjectPtr& ObjPtr)
 	{
 		using namespace UE::CoreUObject::Private;
+		using namespace UE::RemoteObject::Private;
 
 		FRemoteObjectReferenceInfo Info = GetReferenceInfo(ObjPtr);
 		WriteObjectReference(Info);
@@ -460,7 +484,7 @@ protected:
 
 			// Anything can be marked as a remote reference, even assets in which case we rely on this flag to be set so that GC calls
 			// StoreObjectToDatabase for any remotely referenced asset (and only for remotely referenced assets) that's about to be GC'd
-			if (!Object->HasAnyInternalFlags(EInternalObjectFlags::RemoteReference))
+			if (!IsRemoteReference(Object))
 			{
 				if (ReferencedObjectsSet)
 				{
@@ -733,6 +757,8 @@ class FArchiveRemoteObjectReader : public TArchiveRemoteObjectBase<FMemoryReader
 
 	ERemoteReferenceType ReadObjectReference(FObjectPtr& Value)
 	{
+		using namespace UE::RemoteObject::Private;
+
 		ERemoteReferenceType Type;		
 		*this << Type;
 
@@ -764,7 +790,7 @@ class FArchiveRemoteObjectReader : public TArchiveRemoteObjectBase<FMemoryReader
 					UObject* Obj = ResolvedPathNameObjects[PathNameIndex];
 					if (Obj)
 					{
-						Obj->SetInternalFlags(EInternalObjectFlags::RemoteReference);
+						MarkAsRemoteReference(Obj);
 						Value = FObjectPtr(Obj);
 						bNeedsResolvingWithId = false;
 					}
@@ -811,7 +837,7 @@ public:
 	{
 		FObjectPtr Value;
 		ReadObjectReference(Value);
-		check(Value.IsResolved());
+		check(!Value.IsRemote());
 		Obj = Value.Get();
 		return *this;
 	}
@@ -838,7 +864,7 @@ public:
 		FObjectPtr Ptr;
 		ReadObjectReference(Ptr);
 
-		if (Ptr.IsResolved())
+		if (!Ptr.IsRemote())
 		{
 			Value = Ptr.Get();
 		}
@@ -892,7 +918,7 @@ public:
 
 	virtual FArchive& operator<<(FObjectPtr& Value) override
 	{
-		if (!Value.IsResolved())
+		if (Value.IsRemote())
 		{
 			PatchObjectReference(Value);
 		}
@@ -950,7 +976,7 @@ FRemoteObjectConstructionOverrides::FRemoteObjectConstructionOverrides(const TAr
 	}
 }
 
-UObject* ConstructRemoteObject(const FRemoteObjectHeader& Header, FRemoteObjectConstructionOverrides* ConstructionOverrides, ERemoteObjectSerializationFlags DeserializeFlags)
+UObject* ConstructRemoteObject(const FRemoteObjectHeader& Header, ERemoteObjectSerializationFlags DeserializeFlags)
 {
 	using namespace UE::RemoteObject::Handle;
 	using namespace UE::RemoteObject::Private;
@@ -958,7 +984,7 @@ UObject* ConstructRemoteObject(const FRemoteObjectHeader& Header, FRemoteObjectC
 	UClass* Class = CastChecked<UClass>(Header.Class.Get());
 	UObject* Outer = nullptr;
 #if UE_WITH_REMOTE_OBJECT_HANDLE
-	if (Header.Outer.IsResolved())
+	if (!Header.Outer.IsRemote())
 	{
 		Outer = Header.Outer.Get();
 	}
@@ -1004,7 +1030,6 @@ UObject* ConstructRemoteObject(const FRemoteObjectHeader& Header, FRemoteObjectC
 		Params.Template = Header.Archetype.Get();
 #if UE_WITH_REMOTE_OBJECT_HANDLE
 		Params.RemoteId = Header.RemoteId;
-		Params.RemoteSubObjectOverrides = ConstructionOverrides;
 #endif
 
 		{
@@ -1211,6 +1236,7 @@ int32 DeserializeObjectData(FRemoteObjectData& ObjectData,
 {
 	using namespace UE::RemoteObject::Handle;
 	using namespace UE::RemoteObject::Private;
+	TRACE_CPUPROFILER_EVENT_SCOPE(DeserializeObjectData);
 
 	int32 Version = 0;
 	FRemoteObjectId RequestedObjectId;
@@ -1245,7 +1271,7 @@ int32 DeserializeObjectData(FRemoteObjectData& ObjectData,
 
 	if (ObjectHeaders.Num())
 	{
-		const FRemoteServerId LocalServerId = UE::RemoteObject::GetGlobalServerId();
+		const FRemoteServerId LocalServerId = FRemoteServerId::GetLocalServerId();
 
 		// Try to find any existing WeakObject serial numbers for the objects that are about to be constructed
 		for (FRemoteObjectHeader& ObjectHeader : ObjectHeaders)
@@ -1270,13 +1296,19 @@ int32 DeserializeObjectData(FRemoteObjectData& ObjectData,
 		}
 
 		// Construct all objects first
-		FRemoteObjectConstructionOverrides ConstructionOverrides(ObjectHeaders);
-		OutObjectRemoteIds.Reserve(ObjectHeaders.Num());
-		OutObjects.Reserve(ObjectHeaders.Num());
-		for (int32 ObjectIndex = 0; ObjectIndex < ObjectHeaders.Num(); ++ObjectIndex)
 		{
-			OutObjectRemoteIds.Add(ObjectHeaders[ObjectIndex].RemoteId);
-			OutObjects.Add(ConstructRemoteObject(ObjectHeaders[ObjectIndex], &ConstructionOverrides, DeserializeFlags));
+			TRACE_CPUPROFILER_EVENT_SCOPE(ConstructRemoteObjects);
+
+			FRemoteObjectConstructionOverrides ConstructionOverrides(ObjectHeaders);
+			FRemoteObjectConstructionOverridesScope OverridesScope(&ConstructionOverrides);
+
+			OutObjectRemoteIds.Reserve(ObjectHeaders.Num());
+			OutObjects.Reserve(ObjectHeaders.Num());
+			for (int32 ObjectIndex = 0; ObjectIndex < ObjectHeaders.Num(); ++ObjectIndex)
+			{
+				OutObjectRemoteIds.Add(ObjectHeaders[ObjectIndex].RemoteId);
+				OutObjects.Add(ConstructRemoteObject(ObjectHeaders[ObjectIndex], DeserializeFlags));
+			}
 		}
 
 		UObject* RootObject = OutObjects.Num() ? OutObjects[0] : nullptr;
@@ -1305,27 +1337,33 @@ int32 DeserializeObjectData(FRemoteObjectData& ObjectData,
 		}
 
 		// Deserialize all objects
-		Ar.SetRootObject(OutObjects.Num() ? OutObjects[0] : nullptr);
-		for (int32 ObjectIndex = 0; ObjectIndex < OutObjects.Num(); ++ObjectIndex)
 		{
-			if (UObject* Object = OutObjects[ObjectIndex])
+			TRACE_CPUPROFILER_EVENT_SCOPE(DeserializeIntoCreatedObjects);
+
+			Ar.SetRootObject(OutObjects.Num() ? OutObjects[0] : nullptr);
+			for (int32 ObjectIndex = 0; ObjectIndex < OutObjects.Num(); ++ObjectIndex)
 			{
-				FRemoteObjectReaderScope Scope(Ar, Object);
-				Object->Serialize(Ar);
-				if (RequestedObjectIndex == -1 && RequestedObjectId == FRemoteObjectId(Object))
+				if (UObject* Object = OutObjects[ObjectIndex])
 				{
-					RequestedObjectIndex = ObjectIndex;
+					FRemoteObjectReaderScope Scope(Ar, Object);
+					Object->Serialize(Ar);
+					if (RequestedObjectIndex == -1 && RequestedObjectId == FRemoteObjectId(Object))
+					{
+						RequestedObjectIndex = ObjectIndex;
+					}
 				}
-			}
-			else
-			{
-				Ar.Seek(ObjectHeaders[ObjectIndex].NextOffset);
+				else
+				{
+					Ar.Seek(ObjectHeaders[ObjectIndex].NextOffset);
+				}
 			}
 		}
 
 		// Patch any unresolved remote references (skip if we're resetting an object to its CDO state)
 		if (!bResetting)
 		{
+			TRACE_CPUPROFILER_EVENT_SCOPE(FArchiveRemoteReferencePatcher);
+
 			FArchiveRemoteReferencePatcher PatchAr(OutObjects);
 			for (UObject* Object : OutObjects)
 			{

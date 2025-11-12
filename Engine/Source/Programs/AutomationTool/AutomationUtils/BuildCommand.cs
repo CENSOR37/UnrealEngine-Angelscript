@@ -74,6 +74,19 @@ namespace AutomationTool
 		}
 
 		/// <summary>
+		/// Parses the command's Params list for a property set in the format set:<Param>=<Value> and reads its value. 
+		/// Ex. ParseSetPropertyValue("projectName", "") will return "Lyra" for commandline "BuildGraph -set:ProjectName=Lyra"
+		/// </summary>
+		/// <param name="propertyName">PropertyName to read its value.</param>
+		/// <param name="Default">Value to return if the PropertyName is not found.</param>
+		/// <returns>Returns the value or Default if the parameter was not found.</returns>
+		[return: NotNullIfNotNull("Default")]
+		public string? ParseSetPropertyValue(string propertyName, string? Default = null)
+		{
+			return ParseParamValue(Params, $"set:{propertyName}", Default);
+		}
+
+		/// <summary>
 		/// Parses an argument.
 		/// </summary>
 		/// <param name="Param"></param>
@@ -333,6 +346,39 @@ namespace AutomationTool
 			}
 
 			return projectFullPath;
+		}
+
+		/// <summary>
+		/// Searches for project's .uproject filepath, user-friendly name, and directory of .uproject filepath, from
+		/// commandline arguments (including -project= and -set:Project???= parameters). Caller should handle
+		/// possiblity that some fields are valid and others are null.
+		/// </summary>
+		public void ParseProjectIdParams(out FileReference? projectFile, out string? projectName,
+			out DirectoryReference? projectDir)
+		{
+			FileReference? projectFullPath = ParseProjectParam();
+			if (projectFullPath != null)
+			{
+				projectFile = projectFullPath;
+				projectName = projectFullPath.GetFileNameWithoutExtension();
+				projectDir = projectFullPath.Directory;
+			}
+			else
+			{
+				projectFile = null;
+				projectName = ParseSetPropertyValue("projectName", null);
+				projectDir = null;
+
+				string? projectFileString = ParseSetPropertyValue("projectFile", null);
+				if (projectFileString != null)
+				{
+					projectFile = ParseProjectString(projectFileString);
+					if (projectFile != null)
+					{
+						projectDir = projectFile.Directory;
+					}
+				}
+			}
 		}
 
 		/// <summary>

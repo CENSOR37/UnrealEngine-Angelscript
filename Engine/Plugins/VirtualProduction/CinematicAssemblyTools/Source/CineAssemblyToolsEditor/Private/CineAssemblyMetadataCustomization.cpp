@@ -10,6 +10,7 @@
 #include "IPropertyUtilities.h"
 #include "NamingTokensEngineSubsystem.h"
 #include "PropertyCustomizationHelpers.h"
+#include "STemplateStringEditableTextBox.h"
 #include "Widgets/Input/SCheckBox.h"
 #include "Widgets/Input/SEditableTextBox.h"
 #include "Widgets/Input/SMultiLineEditableTextBox.h"
@@ -37,6 +38,74 @@ void FCineAssemblyMetadataCustomization::CustomizeHeader(TSharedRef<IPropertyHan
 		];
 }
 
+TSharedRef<SWidget> FCineAssemblyMetadataCustomization::MakeStringDefaultValueWidget(FAssemblyMetadataDesc& MetadataDesc, TSharedRef<IPropertyHandle> PropertyHandle)
+{
+	TSharedPtr<IPropertyHandle> MetadataEvaluateTokensHandle = PropertyHandle->GetChildHandle(GET_MEMBER_NAME_CHECKED(FAssemblyMetadataDesc, bEvaluateTokens));
+
+	TSharedPtr<SWidgetSwitcher> StringValueWidget = SNew(SWidgetSwitcher)
+		.WidgetIndex_Lambda([MetadataEvaluateTokensHandle]()
+			{
+				bool bValue;
+				MetadataEvaluateTokensHandle->GetValue(bValue);
+				return static_cast<int32>(bValue);
+			});
+
+	const int32 EvalFalseIndex = 0;
+	const int32 EvalTrueIndex = 1;
+
+	StringValueWidget->AddSlot(EvalFalseIndex)
+		[
+			SNew(SMultiLineEditableTextBox)
+				.Font(FAppStyle::GetFontStyle(TEXT("PropertyWindow.NormalFont")))
+				.AutoWrapText(true)
+				.Text_Lambda([&MetadataDesc]() -> FText
+					{
+						if (const FString* Value = MetadataDesc.DefaultValue.TryGet<FString>())
+						{
+							return FText::FromString(*Value);
+						}
+						return FText::GetEmpty();
+					})
+				.OnTextCommitted_Lambda([&MetadataDesc](const FText& InText, ETextCommit::Type InCommitType)
+					{
+						MetadataDesc.DefaultValue.Set<FString>(InText.ToString());
+					})
+		];
+
+	StringValueWidget->AddSlot(EvalTrueIndex)
+		[
+			SNew(STemplateStringEditableTextBox)
+				.AllowMultiLine(true)
+				.Text_Lambda([&MetadataDesc]() -> FText
+					{
+						if (const FString* Value = MetadataDesc.DefaultValue.TryGet<FString>())
+						{
+							return FText::FromString(*Value);
+						}
+						return FText::GetEmpty();
+					})
+				.ResolvedText_Lambda([&MetadataDesc]()
+					{
+						if (const FString* Value = MetadataDesc.DefaultValue.TryGet<FString>())
+						{
+							return FText::FromString(*Value);
+						}
+						return FText::GetEmpty();
+					})
+				.OnTextCommitted_Lambda([&MetadataDesc](const FText& InText, ETextCommit::Type InCommitType)
+					{
+						MetadataDesc.DefaultValue.Set<FString>(InText.ToString());
+					})
+		];
+
+	return SNew(SBox)
+		.MaxDesiredHeight(120.0f)
+		.MinDesiredWidth(400)
+		[
+			StringValueWidget.ToSharedRef()
+		];
+}
+
 void FCineAssemblyMetadataCustomization::CustomizeChildren(TSharedRef<IPropertyHandle> PropertyHandle, IDetailChildrenBuilder& ChildBuilder, IPropertyTypeCustomizationUtils& CustomizationUtils)
 {
 	// Get the schema object that owns the metadata struct being customized
@@ -47,6 +116,8 @@ void FCineAssemblyMetadataCustomization::CustomizeChildren(TSharedRef<IPropertyH
 	}
 
 	Schema = Cast<UCineAssemblySchema>(CustomizedObjects[0].Get());
+
+	LeadingZeroTypeInterface = MakeShared<FLeadingZeroNumericTypeInterface>();
 
 	if (!PropertyHandle->IsExpanded())
 	{
@@ -116,25 +187,7 @@ void FCineAssemblyMetadataCustomization::CustomizeChildren(TSharedRef<IPropertyH
 
 		DefaultValueWidget->AddSlot((uint8)ECineAssemblyMetadataType::String)
 			[
-				SNew(SBox)
-					.MaxDesiredHeight(120.0f)
-					[
-						SNew(SMultiLineEditableTextBox)
-							.Font(FAppStyle::GetFontStyle(TEXT("PropertyWindow.NormalFont")))
-							.AutoWrapText(true)
-							.Text_Lambda([&MetadataDesc]() -> FText
-								{
-									if (const FString* Value = MetadataDesc.DefaultValue.TryGet<FString>())
-									{
-										return FText::FromString(*Value);
-									}
-									return FText::GetEmpty();
-								})
-							.OnTextCommitted_Lambda([&MetadataDesc](const FText& InText, ETextCommit::Type InCommitType)
-								{
-									MetadataDesc.DefaultValue.Set<FString>(InText.ToString());
-								})
-					]
+				MakeStringDefaultValueWidget(MetadataDesc, PropertyHandle)
 			];
 
 		DefaultValueWidget->AddSlot((uint8)ECineAssemblyMetadataType::Bool)
@@ -159,6 +212,7 @@ void FCineAssemblyMetadataCustomization::CustomizeChildren(TSharedRef<IPropertyH
 			[
 				SNew(SNumericEntryBox<int32>)
 					.Font(FAppStyle::GetFontStyle(TEXT("PropertyWindow.NormalFont")))
+					.TypeInterface(LeadingZeroTypeInterface)
 					.Value_Lambda([&MetadataDesc]() -> int32
 						{
 							if (const int32* Value = MetadataDesc.DefaultValue.TryGet<int32>())

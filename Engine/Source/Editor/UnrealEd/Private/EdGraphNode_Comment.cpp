@@ -15,6 +15,8 @@
 #include "UObject/Object.h"
 #include "UObject/UnrealType.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(EdGraphNode_Comment)
+
 class UEdGraphPin;
 
 #define LOCTEXT_NAMESPACE "EdGraph"
@@ -47,7 +49,7 @@ UEdGraphNode_Comment::UEdGraphNode_Comment(const FObjectInitializer& ObjectIniti
 	NodeWidth = 400;
 	NodeHeight = 100;
 	FontSize = 18;
-	CommentColor = FLinearColor::White;
+	CommentColor = GetDefault<UGraphEditorSettings>()->DefaultCommentNodeTitleColor;
 	bColorCommentBubble = false;
 	MoveMode = ECommentBoxMode::GroupMovement;
 

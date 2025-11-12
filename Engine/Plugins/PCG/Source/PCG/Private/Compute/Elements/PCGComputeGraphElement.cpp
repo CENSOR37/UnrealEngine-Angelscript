@@ -5,7 +5,6 @@
 #include "PCGComponent.h"
 #include "PCGGraph.h"
 #include "PCGModule.h"
-#include "PCGSubsystem.h"
 #include "Components/PCGProceduralISMComponent.h"
 #include "Compute/PCGComputeCommon.h"
 #include "Data/PCGTextureData.h"
@@ -15,6 +14,7 @@
 #include "Editor/IPCGEditorModule.h"
 #include "Graph/PCGGraphCompiler.h"
 #include "Helpers/PCGHelpers.h"
+#include "Subsystems/IPCGBaseSubsystem.h"
 
 #include "ComputeWorkerInterface.h"
 #include "ComputeFramework/ComputeFramework.h"
@@ -27,11 +27,24 @@
 #define LOCTEXT_NAMESPACE "PCGComputeGraphElement"
 
 #if WITH_EDITOR
+#define PCG_COMPUTE_GRAPH_BREAKPOINT() \
+	if (Context->ComputeGraph && Context->ComputeGraph->bBreakDebugger && Context->IsExecutingGraphInspected()) \
+	{ \
+		if (const UEnum* EnumPtr = StaticEnum<EPCGComputeGraphExecutionPhase>()) \
+		{ \
+			UE_LOG(LogPCG, Log, TEXT("BREAKPOINT: FPCGComputeGraphElement: %s"), *EnumPtr->GetDisplayNameTextByValue(static_cast<int64>(Context->ExecutionSubPhase)).ToString()); \
+		} \
+		\
+		UE_DEBUG_BREAK(); \
+	}
+
 static TAutoConsoleVariable<bool> CVarReadbackTextureDataOnInspect(
 	TEXT("pcg.GPU.ReadbackTextureDataOnInspect"),
 	true,
 	TEXT("Reads texture data back to the CPU when inspected."));
-#endif
+#else // WITH_EDITOR
+#define PCG_COMPUTE_GRAPH_BREAKPOINT()
+#endif // WITH_EDITOR
 
 FPCGComputeGraphContext::~FPCGComputeGraphContext()
 {
@@ -42,6 +55,8 @@ FPCGComputeGraphContext::~FPCGComputeGraphContext()
 	// Will execute immediately if on game thread, otherwise on next game thread frame.
 	PCGHelpers::ExecuteOnGameThread(TEXT("~FPCGComputeGraphContext"), [DataBinding=DataBinding, GraphInstance=ComputeGraphInstance, bInstanceInitialized=bComputeGraphInstanceInitialized, GraphWeak, GridSize=GenerationGridSize, GraphIndex=ComputeGraphIndex]
 	{
+		LLM_SCOPE_BYTAG(PCG);
+
 		if (DataBinding)
 		{
 			DataBinding->ReleaseTransientResources();
@@ -74,7 +89,7 @@ FPCGComputeGraphContext::~FPCGComputeGraphContext()
 
 bool FPCGComputeGraphContext::HasPendingAsyncOperations() const
 {
-	return !ProvidersWithBufferExports.IsEmpty() || !ProvidersWithReadbacks.IsEmpty();
+	return !ProvidersWithBufferExports.IsEmpty();
 }
 
 void FPCGComputeGraphContext::AddExtraStructReferencedObjects(FReferenceCollector& Collector)
@@ -105,13 +120,21 @@ bool FPCGComputeGraphElement::ExecuteInternal(FPCGContext* InContext) const
 	TRACE_CPUPROFILER_EVENT_SCOPE(FPCGComputeGraphElement::ExecuteInternal);
 	check(InContext);
 
+	FPCGComputeGraphContext* Context = static_cast<FPCGComputeGraphContext*>(InContext);
+
+	PCG_COMPUTE_GRAPH_BREAKPOINT();
+
 	if (!InContext->ExecutionSource.IsValid())
 	{
 		UE_LOG(LogPCG, Warning, TEXT("FPCGComputeGraphElement: Execution source lost, element execution halted."));
 		return true;
 	}
 
-	FPCGComputeGraphContext* Context = static_cast<FPCGComputeGraphContext*>(InContext);
+	if (!InContext->ExecutionSource->GetExecutionState().GetWorld())
+	{
+		UE_LOG(LogPCG, Error, TEXT("FPCGComputeGraphElement: Execution source is expected to have a world."));
+		return true;
+	}
 
 	auto SleepUntilNextFrame = [Context]()
 	{
@@ -147,16 +170,10 @@ bool FPCGComputeGraphElement::ExecuteInternal(FPCGContext* InContext) const
 
 		if (TopGraph->IsHierarchicalGenerationEnabled() && !DynamicSubgraph)
 		{
-			if (const UPCGComponent* Component = Cast<UPCGComponent>(Source))
-			{
-				if (Component->IsLocalComponent() || Component->IsPartitioned())
-				{
-					Context->GenerationGridSize = Component->GetGenerationGridSize();
-				}
-			}
+			Context->GenerationGridSize = Source->GetExecutionState().GetGenerationGridSize();
 		}
-
-		if (UPCGSubsystem* Subsystem = UWorld::GetSubsystem<UPCGSubsystem>(Source->GetExecutionState().GetWorld()))
+		
+		if (IPCGBaseSubsystem* Subsystem = Source->GetExecutionState().GetSubsystem())
 		{
 			Context->ComputeGraph = Subsystem->GetComputeGraph(DynamicSubgraph ? DynamicSubgraph : TopGraph, Context->GenerationGridSize, ComputeGraphIndex);
 		}
@@ -165,6 +182,8 @@ bool FPCGComputeGraphElement::ExecuteInternal(FPCGContext* InContext) const
 		{
 			return true;
 		}
+
+		PCG_COMPUTE_GRAPH_BREAKPOINT();
 
 		Context->ComputeGraphIndex = ComputeGraphIndex;
 
@@ -193,6 +212,7 @@ bool FPCGComputeGraphElement::ExecuteInternal(FPCGContext* InContext) const
 		// Start data binding full initialization task which can run concurrently with initializing data providers.
 		UE::Tasks::TTask<void> InitializeBindingTask = UE::Tasks::Launch(UE_SOURCE_LOCATION, [ContextHandle = Context->GetOrCreateHandle()]()
 		{
+			LLM_SCOPE_BYTAG(PCG);
 			FPCGContext::FSharedContext<FPCGComputeGraphContext> SharedContext(ContextHandle);
 			FPCGComputeGraphContext* Context = SharedContext.Get();
 			if (!Context)
@@ -226,6 +246,10 @@ bool FPCGComputeGraphElement::ExecuteInternal(FPCGContext* InContext) const
 			Context->ComputeGraphInstance->InitializeDataProviders(Context->ComputeGraph.Get(), 0, Context->DataBinding.Get());
 		}
 
+#if WITH_EDITOR
+		Context->ComputeGraphInstance->SetRenderCapturesEnabled(Context->IsExecutingGraphInspected());
+#endif
+
 		Context->bComputeGraphInstanceInitialized = true;
 
 		// Register all providers running async operations.
@@ -237,15 +261,13 @@ bool FPCGComputeGraphElement::ExecuteInternal(FPCGContext* InContext) const
 				continue;
 			}
 
-			const bool bDataProviderDebugged = DataProvider->GetProducerSettings() && DataProvider->GetProducerSettings()->bDebug;
-
-			if (DataProvider->IsExportRequired() || bDataProviderDebugged)
+			if (DataProvider->IsExportRequired())
 			{
 				Context->ProvidersWithBufferExports.Add(DataProvider);
 
 				TWeakObjectPtr<UPCGExportableDataProvider> DataProviderWeak = DataProvider;
 
-				const uint64 OriginatingGenerationCount = DataProvider->GenerationCounter;
+				const uint64 OriginatingGenerationCount = DataProvider->GetGenerationCounter();
 
 				DataProvider->OnDataExported_GameThread().AddLambda([ContextHandle = Context->GetOrCreateHandle(), DataProviderWeak, GenerationCount = OriginatingGenerationCount]()
 				{
@@ -255,7 +277,7 @@ bool FPCGComputeGraphElement::ExecuteInternal(FPCGContext* InContext) const
 					FPCGComputeGraphContext* ContextPtr = static_cast<FPCGComputeGraphContext*>(SharedHandle ? SharedHandle->GetContext() : nullptr);
 					UPCGExportableDataProvider* DataProvider = DataProviderWeak.Get();
 
-					if (!DataProvider || !ContextPtr || GenerationCount != DataProvider->GenerationCounter)
+					if (!DataProvider || !ContextPtr || GenerationCount != DataProvider->GetGenerationCounter())
 					{
 						// Safe to just jump out. The GPU buffer is ref counted.
 						return;
@@ -269,39 +291,30 @@ bool FPCGComputeGraphElement::ExecuteInternal(FPCGContext* InContext) const
 					}
 				});
 			}
-
-			UPCGDataCollectionDataProvider* DataCollectionDataProvider = Cast<UPCGDataCollectionDataProvider>(ComputeDataProvider);
-
-			if (DataCollectionDataProvider && DataCollectionDataProvider->bExposeElementCounters)
-			{
-				Context->ProvidersWithReadbacks.Add(DataCollectionDataProvider);
-
-				TWeakObjectPtr<UPCGDataCollectionDataProvider> DataProviderWeak = DataCollectionDataProvider;
-
-				DataCollectionDataProvider->OnCountersReadBack_GameThread().AddLambda([ContextHandle = Context->GetOrCreateHandle(), DataProviderWeak]()
-				{
-					check(IsInGameThread());
-
-					TSharedPtr<FPCGContextHandle> SharedHandle = ContextHandle.Pin();
-					FPCGComputeGraphContext* ContextPtr = static_cast<FPCGComputeGraphContext*>(SharedHandle ? SharedHandle->GetContext() : nullptr);
-					UPCGDataCollectionDataProvider* DataProvider = DataProviderWeak.Get();
-					if (!DataProvider || !ContextPtr)
-					{
-						return;
-					}
-
-					ensure(ContextPtr->ProvidersWithReadbacks.Contains(DataProvider));
-					ContextPtr->ProvidersWithReadbacks.Remove(DataProvider);
-
-					if (!ContextPtr->HasPendingAsyncOperations())
-					{
-						ContextPtr->bIsPaused = false;
-					}
-				});
-			}
 		}
 
 		InitializeBindingTask.Wait();
+
+		Context->ExecutionSubPhase = EPCGComputeGraphExecutionPhase::InitializeKernelParams;
+
+		if (Context->AsyncState.ShouldStop())
+		{
+			return false;
+		}
+	}
+	case EPCGComputeGraphExecutionPhase::InitializeKernelParams: // Fallthrough
+	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(InitializeKernelParams);
+
+		if (UPCGDataBinding* DataBinding = Context->DataBinding.Get(); ensure(DataBinding))
+		{
+			// @todo_pcg: Move this to a worker thread.
+			if (!DataBinding->InitializeKernelParams(Context))
+			{
+				SleepUntilNextFrame();
+				return false;
+			}
+		}
 
 		Context->ExecutionSubPhase = EPCGComputeGraphExecutionPhase::PreExecuteReadbacks;
 
@@ -357,6 +370,7 @@ bool FPCGComputeGraphElement::ExecuteInternal(FPCGContext* InContext) const
 			Context->DataDescrPrimeAndValidateTask = UE::Tasks::Launch(UE_SOURCE_LOCATION, [ContextHandle = Context->GetOrCreateHandle()]()
 			{
 				TRACE_CPUPROFILER_EVENT_SCOPE(DataDescrPrimeAndValidateTask);
+				LLM_SCOPE_BYTAG(PCG);
 
 				FPCGContext::FSharedContext<FPCGComputeGraphContext> SharedContext(ContextHandle);
 				FPCGComputeGraphContext* Context = SharedContext.Get();
@@ -447,7 +461,7 @@ bool FPCGComputeGraphElement::ExecuteInternal(FPCGContext* InContext) const
 		{
 			TRACE_CPUPROFILER_EVENT_SCOPE(Context->ComputeGraph->UpdateResources);
 
-			Context->ComputeGraph->UpdateResources();
+			Context->ComputeGraph->UpdateResources(/*bSync=*/!ComputeFramework::IsDeferredCompilation());
 
 			SleepUntilNextFrame();
 			return false;
@@ -506,7 +520,9 @@ bool FPCGComputeGraphElement::ExecuteInternal(FPCGContext* InContext) const
 				// Wake up so that we can terminate execution of the ComputeGraphElement.
 				Context->bIsPaused = false;
 				Context->bGraphSubmitFailed = true;
-			}));
+			}),
+			/*InOwnerPointer=*/Context->DataBinding // Use data binding as owner UObject as binding is created per-execution, and owner is needed if we abort the work.
+		);
 
 		if (!bGraphEnqueued)
 		{
@@ -515,7 +531,16 @@ bool FPCGComputeGraphElement::ExecuteInternal(FPCGContext* InContext) const
 			return true;
 		}
 
-		Context->ExecutionSubPhase = EPCGComputeGraphExecutionPhase::WaitForExecutionComplete;
+#ifdef PCG_GPU_KERNEL_PROFILING
+		if (Context->ComputeGraph->ShouldRepeatDispatch())
+		{
+			UE_LOG(LogPCG, Log, TEXT("Repeating dispatch (graph execution will not complete)."));
+		}
+		else
+#endif // PCG_GPU_KERNEL_PROFILING
+		{
+			Context->ExecutionSubPhase = EPCGComputeGraphExecutionPhase::WaitForExecutionComplete;
+		}
 
 		SleepUntilNextFrame();
 
@@ -540,9 +565,6 @@ bool FPCGComputeGraphElement::ExecuteInternal(FPCGContext* InContext) const
 		}
 
 		Context->bExecutionSuccess = true;
-
-		// Apply any read back element counts to the final data description.
-		Context->DataBinding->ApplyElementCounts_GameThread();
 
 		Context->DataProvidersPendingPostExecute.Reserve(Context->ComputeGraphInstance->GetNumDataProviders());
 		for (UComputeDataProvider* Provider : Context->ComputeGraphInstance->GetDataProviders())
@@ -582,19 +604,24 @@ bool FPCGComputeGraphElement::ExecuteInternal(FPCGContext* InContext) const
 		// Currently we don't output anything if processing any readback data processing failed.
 		if (ensure(Context->bExecutionSuccess) && ensure(Context->DataBinding))
 		{
-			Context->OutputData = Context->DataBinding->OutputDataCollection;
+			Context->OutputData = Context->DataBinding->GetOutputDataCollection();
 		}
 
-		Context->ExecutionSubPhase = EPCGComputeGraphExecutionPhase::DebugAndInspection;
-	}
-	case EPCGComputeGraphExecutionPhase::DebugAndInspection: // Fallthrough
-	{
 #if WITH_EDITOR
+		Context->ExecutionSubPhase = EPCGComputeGraphExecutionPhase::DebugAndInspection;
+
 		if (Context->AsyncState.ShouldStop())
 		{
 			return false;
 		}
-
+#else
+		Context->ExecutionSubPhase = EPCGComputeGraphExecutionPhase::Done;
+		return true;
+#endif
+	}
+	case EPCGComputeGraphExecutionPhase::DebugAndInspection: // Fallthrough
+	{
+#if WITH_EDITOR
 		CollectDebugDataPrepareActions(Context);
 
 		bool bAllReady = true;
@@ -620,6 +647,8 @@ bool FPCGComputeGraphElement::ExecuteInternal(FPCGContext* InContext) const
 
 		ExecuteDebugDraw(Context);
 		StoreDataForInspection(Context);
+
+		Context->ExecutionSubPhase = EPCGComputeGraphExecutionPhase::Done;
 #endif
 	}
 	}
@@ -640,7 +669,7 @@ void FPCGComputeGraphElement::PostExecuteInternal(FPCGContext* InContext) const
 #if WITH_EDITOR
 	if (Context->bExecutionSuccess)
 	{
-		for (TSoftObjectPtr<const UPCGNode> NodePtr : Context->DataBinding->Graph->KernelToNode)
+		for (TSoftObjectPtr<const UPCGNode> NodePtr : Context->DataBinding->GetComputeGraph()->KernelToNode)
 		{
 			const UPCGNode* Node = NodePtr.Get();
 			IPCGGraphExecutionSource* ExecutionSource = Context->ExecutionSource.Get();
@@ -655,6 +684,15 @@ void FPCGComputeGraphElement::PostExecuteInternal(FPCGContext* InContext) const
 
 void FPCGComputeGraphElement::AbortInternal(FPCGContext* InContext) const
 {
+	if (FPCGComputeGraphContext* Context = static_cast<FPCGComputeGraphContext*>(InContext))
+	{
+		const IPCGGraphExecutionSource* Source = InContext->ExecutionSource.Get();
+		if (Context->ComputeGraphInstance && Context->DataBinding && Source && Source->GetExecutionState().GetWorld())
+		{
+			ComputeFramework::AbortWork(Source->GetExecutionState().GetWorld()->Scene, Context->DataBinding);
+		}
+	}
+
 	ResetAsyncOperations(InContext);
 }
 
@@ -666,7 +704,6 @@ void FPCGComputeGraphElement::ResetAsyncOperations(FPCGContext* InContext) const
 	{
 		FPCGComputeGraphContext* Context = static_cast<FPCGComputeGraphContext*>(InContext);
 		Context->ProvidersWithBufferExports.Reset();
-		Context->ProvidersWithReadbacks.Reset();
 	}
 }
 
@@ -716,12 +753,12 @@ void FPCGComputeGraphElement::CollectDebugDataPrepareActions(FPCGComputeGraphCon
 		}
 	};
 
-	for (FPCGDataToDebug& DataToDebug : InContext->DataBinding->DataToDebug)
+	for (FPCGDataToDebug& DataToDebug : InContext->DataBinding->GetDataToDebugMutable())
 	{
 		CollectDebugDataPrepareAction(DataToDebug, /*bIsInspecting=*/false);
 	}
 
-	for (FPCGDataToDebug& DataToDebug : InContext->DataBinding->DataToInspect)
+	for (FPCGDataToDebug& DataToDebug : InContext->DataBinding->GetDataToInspectMutable())
 	{
 		CollectDebugDataPrepareAction(DataToDebug, /*bIsInspecting=*/true);
 	}
@@ -736,9 +773,11 @@ void FPCGComputeGraphElement::ExecuteDebugDraw(FPCGComputeGraphContext* InContex
 
 	const FPCGDataVisualizationRegistry& DataVisRegistry = FPCGModule::GetConstPCGDataVisualizationRegistry();
 
-	for (int Index = InContext->DataBinding->DataToDebug.Num() - 1; Index >= 0; --Index)
+	TArray<FPCGDataToDebug>& AllDataToDebug = InContext->DataBinding->GetDataToDebugMutable();
+
+	for (int Index = AllDataToDebug.Num() - 1; Index >= 0; --Index)
 	{
-		FPCGDataToDebug& DataToDebug = InContext->DataBinding->DataToDebug[Index];
+		FPCGDataToDebug& DataToDebug = AllDataToDebug[Index];
 		const UPCGData* DataToDisplay = nullptr;
 
 		if (const UPCGProxyForGPUData* Proxy = Cast<UPCGProxyForGPUData>(DataToDebug.Data.Get()))
@@ -753,7 +792,7 @@ void FPCGComputeGraphElement::ExecuteDebugDraw(FPCGComputeGraphContext* InContex
 			DataToDisplay = DataToDebug.DataPendingInit;
 		}
 
-		InContext->DataBinding->DataToDebug.RemoveAtSwap(Index);
+		AllDataToDebug.RemoveAtSwap(Index);
 
 		const UPCGSettings* ProducerSettings = DataToDebug.ProducerSettings.Get();
 
@@ -777,7 +816,7 @@ void FPCGComputeGraphElement::StoreDataForInspection(FPCGComputeGraphContext* In
 	// Collect all data into a collection and store it.
 	TMap<const UPCGSettings*, FPCGDataCollection> SettingsToDataCollection;
 
-	for (FPCGDataToDebug& DataToInspect : InContext->DataBinding->DataToInspect)
+	for (FPCGDataToDebug& DataToInspect : InContext->DataBinding->GetDataToInspectMutable())
 	{
 		if (const UPCGSettings* ProducerSettings = DataToInspect.ProducerSettings.Get())
 		{
@@ -815,7 +854,7 @@ void FPCGComputeGraphElement::StoreDataForInspection(FPCGComputeGraphContext* In
 		InContext->ExecutionSource->GetExecutionState().GetInspection().StoreInspectionData(InContext->GetStack(), Node, /*InTimer=*/nullptr, /*InInputData=*/{}, SettingsAndData.Get<1>(), /*bUsedCache*/false);
 	}
 
-	InContext->DataBinding->DataToInspect.Empty();
+	InContext->DataBinding->GetDataToInspectMutable().Empty();
 }
 
 void FPCGComputeGraphElement::LogCompilationMessages(FPCGComputeGraphContext* InContext) const
@@ -892,4 +931,5 @@ FPCGElementPtr UPCGComputeGraphSettings::CreateElement() const
 	return MakeShared<FPCGComputeGraphElement>(ComputeGraphIndex);
 }
 
+#undef PCG_COMPUTE_GRAPH_BREAKPOINT
 #undef LOCTEXT_NAMESPACE

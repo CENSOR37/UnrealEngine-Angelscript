@@ -13,6 +13,7 @@
 #include "Engine/World.h"
 #include "Misc/ConfigCacheIni.h"
 #include "ClothCollisionData.h"
+#include "ClothingSimulationInstance.h"
 
 void FEnvironmentalCollisions::AppendCollisionDataFromEnvironment(const USceneComponent* SceneComponent, FClothCollisionData& CollisionData)
 {
@@ -142,18 +143,27 @@ void FEnvironmentalCollisions::AppendCollisionDataFromEnvironment(const USceneCo
 										const int32 PointIndex = ImplicitConvex.GetPlaneVertex(FaceIndex, Index);
 										Faces[FaceIndex].Indices[Index] = PointIndex;
 
-										PointFaces[PointIndex].Add(FaceIndex);
+										if (ensure(PointFaces.IsValidIndex(PointIndex)))
+										{
+											PointFaces[PointIndex].Add(FaceIndex);
+										}
 									}
 								}
 
 								for (int32 PointIndex = 0; PointIndex < NumSurfacePoints; ++PointIndex)
 								{
-									check(PointFaces[PointIndex].Num() >= 3);
-									const int32 Index0 = PointFaces[PointIndex][0];
-									const int32 Index1 = PointFaces[PointIndex][1];
-									const int32 Index2 = PointFaces[PointIndex][2];
+									if (ensure(PointFaces[PointIndex].Num() >= 3))
+									{
+										const int32 Index0 = PointFaces[PointIndex][0];
+										const int32 Index1 = PointFaces[PointIndex][1];
+										const int32 Index2 = PointFaces[PointIndex][2];
 
-									if (!FMath::IntersectPlanes3(SurfacePoints[PointIndex], Faces[Index0].Plane, Faces[Index1].Plane, Faces[Index2].Plane))
+										if (!FMath::IntersectPlanes3(SurfacePoints[PointIndex], Faces[Index0].Plane, Faces[Index1].Plane, Faces[Index2].Plane))
+										{
+											SurfacePoints[PointIndex] = ComponentToClothMatrix.TransformPosition(FVector(ImplicitConvex.GetVertex(PointIndex)));
+										}
+									}
+									else
 									{
 										SurfacePoints[PointIndex] = ComponentToClothMatrix.TransformPosition(FVector(ImplicitConvex.GetVertex(PointIndex)));
 									}
@@ -341,11 +351,21 @@ void FEnvironmentalCollisions::AppendCollisionDataFromEnvironment(const USceneCo
 						continue;
 					}
 
-					if (SkelComp->GetClothingSimulation())
+					const TArray<FClothingSimulationInstance>& ClothingSimulationInstances = SkelComp->GetClothingSimulationInstances();
+					if (ClothingSimulationInstances.Num())
 					{
 						// append skeletal component collisions
 						FClothCollisionData SkelCollisionData;
-						SkelComp->GetClothingSimulation()->GetCollisions(SkelCollisionData, false);
+						constexpr bool bIncludeExternal = false;
+
+						ClothingSimulationInstances[0].GetCollisions(SkelCollisionData, bIncludeExternal);
+
+						// AppendUnique is quite expensive, so let's only call it for subsequent clothing simulation instances
+						for (int32 Index = 1 ; Index < ClothingSimulationInstances.Num(); ++Index)
+						{
+							ClothingSimulationInstances[Index].AppendUniqueCollisions(SkelCollisionData, bIncludeExternal);
+						}
+
 						CollisionData.Append(SkelCollisionData);
 					}
 				}

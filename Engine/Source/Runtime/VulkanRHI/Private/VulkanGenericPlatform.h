@@ -59,6 +59,9 @@ public:
 	static void GetDeviceExtensions(FVulkanDevice* Device, FVulkanDeviceExtensionArray& OutExtensions);
 	static void GetDeviceLayers(TArray<const ANSICHAR*>& OutLayers) {}
 
+	// Allows platform specific GPU crash handling
+	static void OnGPUCrash(const TCHAR* Message) {}
+
 	// create the platform-specific surface object - required
 	static void CreateSurface(VkSurfaceKHR* OutSurface);
 
@@ -129,11 +132,17 @@ public:
 	// Does the platform require depth to be written on stencil clear
 	static bool RequiresDepthStencilFullWrite() { return false; }
 
+	// Does the platform require to avoid VkAttachmentDescriptionStencilLayout in favor of merged depth-stencil layouts
+	static bool RequiresMergedDepthStencilLayout() { return false; }
+
 	// Checks if the PSO cache matches the expected vulkan device properties
 	static bool PSOBinaryCacheMatches(FVulkanDevice* Device, const TArray<uint8>& DeviceCache);
 
 	// Will create the correct format from a generic pso filename
 	static FString CreatePSOBinaryCacheFilename(FVulkanDevice* Device, FString CacheFilename);
+
+	// Get top-level path for pso cache files (defaults to ProjectSavedDir/VulkanProgramBinaryCache)
+	static FString GetCompiledPSOCacheTopFolderPath();
 
 	// Gathers a list of pso cache filenames to attempt to load
 	static TArray<FString> GetPSOCacheFilenames();

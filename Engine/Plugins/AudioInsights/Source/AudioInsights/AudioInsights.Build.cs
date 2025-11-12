@@ -25,12 +25,14 @@ public class AudioInsights : ModuleRules
 			new string[]
 			{
 				"AudioMixerCore",
+				"AudioWidgetsCore",
 				"CoreUObject",
 				"InputCore",
 				"OutputLog",
 				"SessionServices",
 				"Slate",
 				"SlateCore",
+				"Sockets",
 				"TraceAnalysis",
 				"TraceLog",
 				"ToolMenus",

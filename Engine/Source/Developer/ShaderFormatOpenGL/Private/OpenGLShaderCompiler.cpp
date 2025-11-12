@@ -34,7 +34,7 @@
 #elif PLATFORM_LINUX
 	#include <GL/glcorearb.h>
 	#include <GL/glext.h>
-	#include "SDL.h"
+	#include <SDL3/SDL.h>
 	#include <stdio.h>
 	#include <wchar.h>
 	typedef SDL_Window*		SDL_HWindow;
@@ -294,8 +294,8 @@ static void _PlatformCreateDummyGLWindow(FPlatformOpenGLContext *OutContext)
 
 	// Create a dummy window.
 	OutContext->hWnd = SDL_CreateWindow(NULL,
-		0, 0, 1, 1,
-		SDL_WINDOW_OPENGL | SDL_WINDOW_BORDERLESS | SDL_WINDOW_HIDDEN | SDL_WINDOW_SKIP_TASKBAR );
+		1, 1,
+		SDL_WINDOW_OPENGL | SDL_WINDOW_BORDERLESS | SDL_WINDOW_HIDDEN | SDL_WINDOW_UTILITY );
 }
 
 static void _PlatformCreateOpenGLContextCore(FPlatformOpenGLContext* OutContext)
@@ -327,7 +327,7 @@ static void PlatformInitOpenGL(void*& ContextPtr, void*& PrevContextPtr, int InM
 		}
 		else
 		{
-			Uint32 InitializedSubsystemsMask = SDL_WasInit(SDL_INIT_EVERYTHING);
+			Uint32 InitializedSubsystemsMask = SDL_WasInit(SDL_INIT_VIDEO);
 			if ((InitializedSubsystemsMask & SDL_INIT_VIDEO) == 0)
 			{
 				SDL_InitSubSystem(SDL_INIT_VIDEO);
@@ -401,7 +401,7 @@ static void PlatformInitOpenGL(void*& ContextPtr, void*& PrevContextPtr, int InM
 static void PlatformReleaseOpenGL(void* ContextPtr, void* PrevContextPtr)
 {
 	SDL_GL_MakeCurrent(SDL_GL_GetCurrentWindow(), reinterpret_cast<SDL_HGLContext>(PrevContextPtr));
-	SDL_GL_DeleteContext(reinterpret_cast<SDL_HGLContext>(ContextPtr));
+	SDL_GL_DestroyContext(reinterpret_cast<SDL_HGLContext>(ContextPtr));
 }
 #elif PLATFORM_MAC
 static void PlatformInitOpenGL(void*& ContextPtr, void*& PrevContextPtr, int InMajorVersion, int InMinorVersion)
@@ -555,8 +555,8 @@ struct FDeviceCapabilities
 
 static bool PlatformSupportsOfflineCompilationInternal(const GLSLVersion ShaderVersion);
 static void FillDeviceCapsOfflineCompilationInternal(struct FDeviceCapabilities& Capabilities, const GLSLVersion ShaderVersion);
-static bool MoveHashLines(FString& Destination, FString &Source);
-static TSharedPtr<ANSICHAR> PrepareCodeForOfflineCompilationInternal(const GLSLVersion ShaderVersion, EShaderFrequency Frequency, const ANSICHAR* InShaderSource);
+static bool MoveHashLines(FAnsiString& Destination, FAnsiString& Source);
+static FAnsiString PrepareCodeForOfflineCompilationInternal(const GLSLVersion ShaderVersion, EShaderFrequency Frequency, const ANSICHAR* InShaderSource);
 static void PlatformCompileOfflineInternal(const FShaderCompilerInput& Input, FShaderCompilerOutput& ShaderOutput, const ANSICHAR* ShaderSource, const GLSLVersion ShaderVersion);
 static void CompileOfflineInternal(const FShaderCompilerInput& Input, FShaderCompilerOutput& Output, const GLSLVersion ShaderVersion, const ANSICHAR* InShaderSource);
 
@@ -2808,17 +2808,10 @@ static bool CompileToGlslWithShaderConductor(
 	const bool bDumpDebugInfo = Input.DumpDebugInfoEnabled();
 
 	// Initialize compilation options for ShaderConductor
-	CrossCompiler::FShaderConductorOptions Options;
+	CrossCompiler::FShaderConductorOptions Options(Input.Environment.CompilerFlags);
 	Options.bDisableScalarBlockLayout = true;
 	Options.bForceStorageImageFormat = true;
-	Options.bWarningsAsErrors = Input.Environment.CompilerFlags.Contains(CFLAG_WarningsAsErrors);
 	
-	// Enable HLSL 2021 if specified
-	if (Input.Environment.CompilerFlags.Contains(CFLAG_HLSL2021))
-	{
-		Options.HlslVersion = 2021;
-	}
-
 	// Convert input strings from FString to ANSI strings
 	std::string SourceData(TCHAR_TO_UTF8(*PreprocessedShader));
 	std::string FileName(TCHAR_TO_UTF8(*Input.VirtualSourceFilePath));
@@ -3160,7 +3153,7 @@ static void FillDeviceCapsOfflineCompilationInternal(struct FDeviceCapabilities&
 	}
 }
 
-static bool MoveHashLines(FString& Destination, FString &Source)
+static bool MoveHashLines(FAnsiString& Destination, FAnsiString& Source)
 {
 	int32 Index = 0;
 	int32 LineStart = 0;
@@ -3169,7 +3162,7 @@ static bool MoveHashLines(FString& Destination, FString &Source)
 	while (Index != INDEX_NONE && !bFound)
 	{
 		LineStart = Index;
-		Index = Source.Find(TEXT("\n"), ESearchCase::IgnoreCase, ESearchDir::FromStart, Index);
+		Index = Source.Find("\n", ESearchCase::IgnoreCase, ESearchDir::FromStart, Index);
 
 		for (int32 i = LineStart; i < Index; ++i)
 		{
@@ -3197,25 +3190,25 @@ static bool MoveHashLines(FString& Destination, FString &Source)
 	return bFound;
 }
 
-static TSharedPtr<ANSICHAR> PrepareCodeForOfflineCompilationInternal(const GLSLVersion ShaderVersion, EShaderFrequency Frequency, const ANSICHAR* InShaderSource)
+static FAnsiString PrepareCodeForOfflineCompilationInternal(const GLSLVersion ShaderVersion, EShaderFrequency Frequency, const ANSICHAR* InShaderSource)
 {
-	FString OriginalShaderSource(ANSI_TO_TCHAR(InShaderSource));
-	FString StrOutSource;
+	FAnsiString OriginalShaderSource(InShaderSource);
+	FAnsiString StrOutSource;
 
 	FDeviceCapabilities Capabilities;
 	FillDeviceCapsOfflineCompilationInternal(Capabilities, ShaderVersion);
 
 	// Whether we need to emit mobile multi-view code or not.
-	const bool bEmitMobileMultiView = OriginalShaderSource.Find(TEXT("gl_ViewID_OVR")) != INDEX_NONE;
+	const bool bEmitMobileMultiView = OriginalShaderSource.Find("gl_ViewID_OVR") != INDEX_NONE;
 
 	// Whether we need to emit texture external code or not.
-	const bool bEmitTextureExternal = OriginalShaderSource.Find(TEXT("samplerExternalOES")) != INDEX_NONE;
+	const bool bEmitTextureExternal = OriginalShaderSource.Find("samplerExternalOES") != INDEX_NONE;
 
 	if (Capabilities.TargetPlatform == EPlatformType::Android || Capabilities.TargetPlatform == EPlatformType::Web)
 	{
-		const TCHAR *ES320Version = TEXT("#version 320 es");
+		const ANSICHAR* ES320Version = "#version 320 es";
 		StrOutSource.Append(ES320Version);
-		StrOutSource.Append(TEXT("\n"));
+		StrOutSource.Append("\n");
 		OriginalShaderSource.RemoveFromStart(ES320Version);
 	}
 
@@ -3225,15 +3218,15 @@ static TSharedPtr<ANSICHAR> PrepareCodeForOfflineCompilationInternal(const GLSLV
 	{
 		MoveHashLines(StrOutSource, OriginalShaderSource);
 
-		StrOutSource.Append(TEXT("\n\n"));
-		StrOutSource.Append(TEXT("#extension GL_OVR_multiview2 : enable\n"));
-		StrOutSource.Append(TEXT("\n\n"));
+		StrOutSource.Append("\n\n");
+		StrOutSource.Append("#extension GL_OVR_multiview2 : enable\n");
+		StrOutSource.Append("\n\n");
 	}
 
 	if (bEmitTextureExternal)
 	{
 		MoveHashLines(StrOutSource, OriginalShaderSource);
-		StrOutSource.Append(TEXT("#define samplerExternalOES sampler2D\n"));
+		StrOutSource.Append("#define samplerExternalOES sampler2D\n");
 	}
 
 	// Move version tag & extensions before beginning all other operations
@@ -3242,37 +3235,33 @@ static TSharedPtr<ANSICHAR> PrepareCodeForOfflineCompilationInternal(const GLSLV
 	// OpenGL SM5 shader platforms require location declarations for the layout, but don't necessarily use SSOs
 	if (Capabilities.TargetPlatform == EPlatformType::Desktop)
 	{
-		StrOutSource.Append(TEXT("#define INTERFACE_BLOCK(Pos, Interp, Modifiers, Semantic, PreType, PostType) layout(location=Pos) Interp Modifiers struct { PreType PostType; }\n"));
+		StrOutSource.Append("#define INTERFACE_BLOCK(Pos, Interp, Modifiers, Semantic, PreType, PostType) layout(location=Pos) Interp Modifiers struct { PreType PostType; }\n");
 	}
 	else
 	{
-		StrOutSource.Append(TEXT("#define INTERFACE_BLOCK(Pos, Interp, Modifiers, Semantic, PreType, PostType) layout(location=Pos) Modifiers Semantic { PreType PostType; }\n"));
+		StrOutSource.Append("#define INTERFACE_BLOCK(Pos, Interp, Modifiers, Semantic, PreType, PostType) layout(location=Pos) Modifiers Semantic { PreType PostType; }\n");
 	}
 
 	if (Capabilities.TargetPlatform == EPlatformType::Desktop)
 	{
 		// If we're running <= featurelevel es3.1 shaders then enable this extension which adds support for uintBitsToFloat etc.
-		if (StrOutSource.Contains(TEXT("#version 150")))
+		if (StrOutSource.Contains("#version 150"))
 		{
-			StrOutSource.Append(TEXT("\n\n"));
-			StrOutSource.Append(TEXT("#extension GL_ARB_gpu_shader5 : enable\n"));
-			StrOutSource.Append(TEXT("\n\n"));
+			StrOutSource.Append("\n\n");
+			StrOutSource.Append("#extension GL_ARB_gpu_shader5 : enable\n");
+			StrOutSource.Append("\n\n");
 		}
 	}
 
-	StrOutSource.Append(TEXT("#define HLSLCC_DX11ClipSpace 1 \n"));
+	StrOutSource.Append("#define HLSLCC_DX11ClipSpace 1 \n");
 
 	// Append the possibly edited shader to the one we will compile.
 	// This is to make it easier to debug as we can see the whole
 	// shader source.
-	StrOutSource.Append(TEXT("\n\n"));
+	StrOutSource.Append("\n\n");
 	StrOutSource.Append(OriginalShaderSource);
 
-	const int32 SourceLen = StrOutSource.Len();
-	TSharedPtr<ANSICHAR> RetShaderSource = MakeShareable(new ANSICHAR[SourceLen + 1]);
-	FCStringAnsi::Strncpy(RetShaderSource.Get(), TCHAR_TO_ANSI(*StrOutSource), SourceLen + 1);
-
-	return RetShaderSource;
+	return StrOutSource;
 }
 
 static bool PlatformSupportsOfflineCompilationInternal(const GLSLVersion ShaderVersion)
@@ -3289,9 +3278,9 @@ static void CompileOfflineInternal(const FShaderCompilerInput& Input, FShaderCom
 		return;
 	}
 
-	TSharedPtr<ANSICHAR> ShaderSource = PrepareCodeForOfflineCompilationInternal(ShaderVersion, (EShaderFrequency)Input.Target.Frequency, InShaderSource);
+	FAnsiString ShaderSource = PrepareCodeForOfflineCompilationInternal(ShaderVersion, (EShaderFrequency)Input.Target.Frequency, InShaderSource);
 
-	PlatformCompileOfflineInternal(Input, Output, ShaderSource.Get(), ShaderVersion);
+	PlatformCompileOfflineInternal(Input, Output, *ShaderSource, ShaderVersion);
 }
 
 static void PlatformCompileOfflineInternal(const FShaderCompilerInput& Input, FShaderCompilerOutput& ShaderOutput, const ANSICHAR* ShaderSource, const GLSLVersion ShaderVersion)

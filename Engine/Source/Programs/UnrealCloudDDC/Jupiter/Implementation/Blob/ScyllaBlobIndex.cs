@@ -11,6 +11,7 @@ using Cassandra;
 using Cassandra.Mapping;
 using EpicGames.Horde.Storage;
 using Jupiter.Common;
+using Jupiter.Common.Utils;
 using Microsoft.Extensions.Options;
 using OpenTelemetry.Trace;
 
@@ -27,6 +28,8 @@ public class ScyllaBlobIndex : IBlobIndex
 	private readonly Mapper _mapper;
 	private readonly PreparedStatement? _getBucketStatsStatement;
 	private readonly PreparedStatement? _getBucketStatsRefsStatement;
+
+	private readonly PreparedStatement _getBlobReferenceStatement;
 
 	public ScyllaBlobIndex(IScyllaSessionManager scyllaSessionManager, IOptionsMonitor<JupiterSettings> jupiterSettings, IOptionsMonitor<ScyllaSettings> scyllaSettings, INamespacePolicyResolver namespacePolicyResolver, Tracer tracer)
 	{
@@ -87,6 +90,9 @@ public class ScyllaBlobIndex : IBlobIndex
 			);"
 			));
 		}
+
+		string cqlOptions = _scyllaSessionManager.IsScylla ? "BYPASS CACHE" : "";
+		_getBlobReferenceStatement = _session.Prepare($"SELECT namespace, blob_id, reference_id, reference_type, bucket_id FROM blob_incoming_references WHERE token(namespace, blob_id) >= ? AND token(namespace, blob_id) <= ?  {cqlOptions}");
 
 		if (scyllaSessionManager.IsScylla)
 		{
@@ -197,6 +203,42 @@ public class ScyllaBlobIndex : IBlobIndex
 		}
 	}
 
+	public async IAsyncEnumerable<(NamespaceId, BaseBlobReference)> GetAllBlobReferencesAsync([EnumeratorCancellation] CancellationToken cancellationToken = default)
+	{
+		using TelemetrySpan scope = _tracer.BuildScyllaSpan("scylla.get_all_blob_references");
+
+		// generate a list of all the primary key ranges that exist on the cluster
+		List<(long, long)> tableRanges = ScyllaUtils.GetTableRanges(_scyllaSettings.CurrentValue.CountOfNodes, _scyllaSettings.CurrentValue.CountOfCoresPerNode, 3).ToList();
+
+		// randomly shuffle this list so that we do not scan them in the same order, means that we will eventually visit all ranges even if the process running this is restarted before we have finished
+		List<int> tableRangeIndices = Enumerable.Range(0, tableRanges.Count).ToList();
+		tableRangeIndices.Shuffle();
+
+		foreach (int index in tableRangeIndices)
+		{
+			(long, long) range = tableRanges[index];
+			RowSet rowSet = await _session.ExecuteAsync(_getBlobReferenceStatement.Bind(range.Item1, range.Item2));
+			foreach (Row row in rowSet)
+			{
+				string ns = row.GetValue<string>("namespace");
+				string bucketId = row.GetValue<string>("bucket_id");
+				short referenceTypeValue = row.GetValue<short>("reference_type");
+				byte[] blobId = row.GetValue<byte[]>("blob_id");
+				byte[] referenceId = row.GetValue<byte[]>("reference_id");
+
+				ScyllaBlobIncomingReference.BlobReferenceType referenceType = (ScyllaBlobIncomingReference.BlobReferenceType)referenceTypeValue;
+				if (referenceType == ScyllaBlobIncomingReference.BlobReferenceType.Ref)
+				{
+					yield return (new NamespaceId(ns), new RefBlobReference(new BlobId(blobId), new BucketId(bucketId), new RefId(StringUtils.FormatAsHexString(referenceId))));
+				}
+				else if (referenceType == ScyllaBlobIncomingReference.BlobReferenceType.Blob)
+				{
+					yield return (new NamespaceId(ns), new BlobToBlobReference(new BlobId(blobId), new BlobId(referenceId)));
+				}
+			}
+		}
+	}
+
 	public async Task<List<string>> GetBlobRegionsAsync(NamespaceId ns, BlobId blob, CancellationToken cancellationToken)
 	{
 		List<string> regions = new List<string>();
@@ -258,11 +300,11 @@ public class ScyllaBlobIndex : IBlobIndex
 				{
 					continue;
 				}
-				yield return new RefBlobReference(new BucketId(incomingReference.BucketId), new RefId(StringUtils.FormatAsHexString(incomingReference.ReferenceId)));
+				yield return new RefBlobReference(new BlobId(incomingReference.BlobId), new BucketId(incomingReference.BucketId), new RefId(StringUtils.FormatAsHexString(incomingReference.ReferenceId)));
 			}
 			else if (referenceType == ScyllaBlobIncomingReference.BlobReferenceType.Blob)
 			{
-				yield return new BlobToBlobReference(new BlobId(incomingReference.ReferenceId));
+				yield return new BlobToBlobReference(new BlobId(incomingReference.BlobId), new BlobId(incomingReference.ReferenceId));
 			}
 			else
 			{
@@ -280,7 +322,7 @@ public class ScyllaBlobIndex : IBlobIndex
 					BucketId bucket = new BucketId(scyllaObjectReference.Bucket);
 					RefId key = new RefId(scyllaObjectReference.Key);
 					await AddRefToBlobsAsync(ns, bucket, key, new[] { id }, cancellationToken);
-					yield return new RefBlobReference(bucket, key);
+					yield return new RefBlobReference(id, bucket, key);
 				}
 			}
 		}
@@ -311,7 +353,7 @@ public class ScyllaBlobIndex : IBlobIndex
 
 		if (referencesToRemove == null)
 		{
-			await _mapper.DeleteAsync<ScyllaBlobIncomingReference>("WHERE namespace = ? AND blob_id = ?", nsAsString, id.ToString());
+			await _mapper.DeleteAsync<ScyllaBlobIncomingReference>("WHERE namespace = ? AND blob_id = ?", nsAsString, id.HashData);
 		}
 		else
 		{
@@ -320,22 +362,21 @@ public class ScyllaBlobIndex : IBlobIndex
 			for (int i = 0; i < countOfReferencesToRemove; i++)
 			{
 				BaseBlobReference baseRef = referencesToRemove[i];
-				ScyllaBlobIncomingReference incomingReference;
-
+				byte[] refId;
 				if (baseRef is RefBlobReference refBlobReference)
 				{
-					incomingReference = new ScyllaBlobIncomingReference(nsAsString, id, refBlobReference.Key, refBlobReference.Bucket);
+					refId = StringUtils.ToHashFromHexString(refBlobReference.Key.ToString());
 				}
 				else if (baseRef is BlobToBlobReference blobToBlobReference)
 				{
-					incomingReference = new ScyllaBlobIncomingReference(nsAsString, id, blobToBlobReference.Blob);
+					refId = blobToBlobReference.Blob.HashData;
 				}
 				else
 				{
 					throw new NotImplementedException("Unknown blob reference type");
 				}
 
-				removeRefTasks[i] = _mapper.DeleteAsync<ScyllaBlobIncomingReference>(incomingReference);
+				removeRefTasks[i] = _mapper.DeleteAsync<ScyllaBlobIncomingReference>("WHERE namespace = ? AND blob_id = ? AND reference_id = ?", nsAsString, id.HashData, refId);
 			}
 
 			await Task.WhenAll(removeRefTasks);

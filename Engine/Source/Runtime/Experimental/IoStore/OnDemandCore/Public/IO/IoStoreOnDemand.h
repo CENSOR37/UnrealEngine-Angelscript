@@ -6,11 +6,13 @@
 #include "Containers/UnrealString.h"
 #include "Containers/StringFwd.h"
 #include "Containers/SharedString.h"
+#include "IO/OnDemandError.h"
 #include "IO/OnDemandHostGroup.h"
 #include "IO/OnDemandToc.h"
 #include "IO/PackageId.h"
 #include "Misc/EnumClassFlags.h"
 #include "Features/IModularFeature.h"
+#include "Misc/Optional.h"
 #include "Modules/ModuleInterface.h"
 #include "Templates/SharedPointer.h"
 #include "UObject/NameTypes.h"
@@ -47,6 +49,8 @@ public:
 		None,
 		/** The request is pending. */
 		Pending,
+		/** The request is issuing callbacks. */
+		PendingCallbacks,
 		/** The request completed successfully. */
 		Ok,
 		/** The request was cancelled. */
@@ -62,6 +66,8 @@ public:
 	bool IsNone() const { return EStatus::None == GetStatus(); }
 	/** Returns true if the request is pending. */
 	bool IsPending() const { return EStatus::Pending == GetStatus(); }
+	/** Returns true if the request is issuing callbacks. */
+	bool IsPendingCallbacks() const { return EStatus::PendingCallbacks == GetStatus(); }
 	/** Returns true if the request was successful. */
 	bool IsOk() const { return EStatus::Ok == GetStatus(); }
 	/** Returns true if the request was cancelled. */
@@ -109,6 +115,30 @@ private:
 	FSharedInternalContentHandle Handle;
 };
 
+/** Arguments for registering a new host group. */ 
+struct FOnDemandRegisterHostGroupArgs
+{
+	/** Name of the host group. */
+	FName HostGroupName;
+	/** List of host name(s). */ 
+	TArray<FString> HostNames;
+	/** Test URL. */
+	FString TestUrl;
+	/** Whether to use secure https. */
+	bool bUseSecureHttp = false;
+};
+
+/** Holds the result when registering a host group. */
+struct FOnDemandRegisterHostGroupResult
+{
+	/** Returns True if the request succeeded. */
+	bool IsOk() const { return Error.IsSet() == false; }
+	/** The registered host group. */
+	FOnDemandHostGroup HostGroup;
+	/** Error information about the request. */ 
+	TOptional<UE::UnifiedError::FError> Error;
+};
+
 /** Options for controlling the behavior of mounted container(s). */
 enum class EOnDemandMountOptions
 {
@@ -120,6 +150,8 @@ enum class EOnDemandMountOptions
 	CallbackOnGameThread	= 1 << 2,
 	/** Make soft references available */
 	WithSoftReferences		= 1 << 3,
+	/** Force the use of non-secure HTTP protocol. */
+	ForceNonSecureHttp		= 1 << 4,
 };
 ENUM_CLASS_FLAGS(EOnDemandMountOptions);
 
@@ -165,6 +197,14 @@ struct FOnDemandMountResult
 	FIoStatus Status;
 	/** Duration in seconds. */
 	double DurationInSeconds = 0.0;
+
+	/** 
+	 * Prints the result to the log.
+	 * If the result was a success then nothing will be logged.
+	 * If the mount failed on EIoErrorCode::PendingHostGroup then the result will be printed with 'log' verbosity.
+	 * All other results will be printed with 'error' verbosity.
+	 */
+	UE_API void LogResult();
 };
 
 /** Mount completion callback. */
@@ -174,11 +214,17 @@ using FOnDemandMountCompleted = TUniqueFunction<void(FOnDemandMountResult)>;
 enum class EOnDemandInstallOptions
 {
 	/** No additional options. */
-	None				 = 0,
+	None						= 0,
 	/** Trigger callback on game thread. */
-	CallbackOnGameThread = 1 << 0,
-	/** Follow soft references when gathering packages to install */
-	InstallSoftReferences = 1 << 1,
+	CallbackOnGameThread		= 1 << 0,
+	/** Follow soft references when gathering packages to install. */
+	InstallSoftReferences		= 1 << 1,
+	/** Install optional bulk data. */
+	InstallOptionalBulkData		= 1 << 2,
+	/** Do not install any data, only succeed if all data is already cached. */
+	DoNotDownload				= 1 << 3,
+	/** Do not return an error if missing iochunk dependencies are missing. */
+	AllowMissingDependencies	= 1 << 4
 };
 ENUM_CLASS_FLAGS(EOnDemandInstallOptions);
 
@@ -264,12 +310,14 @@ using FOnDemandInstallProgressed = TFunction<void(FOnDemandInstallProgress)>;
 /** Holds information about an install request. */
 struct FOnDemandInstallResult
 {
-	/** The status of the install request. */
-	FIoStatus Status;
+	/** Returns True if the request succeeded. */
+	bool IsOk() const { return Error.IsSet() == false; }
 	/** Duration in seconds. */
 	double DurationInSeconds = 0.0;
 	/** Final progress for the install request. */
 	FOnDemandInstallProgress Progress;
+	/** Error information about the request. */ 
+	TOptional<UE::UnifiedError::FError> Error;
 };
 
 /** Install completion callback. */
@@ -329,10 +377,12 @@ struct FOnDemandPurgeArgs
 /** Holds information about a purge request */
 struct FOnDemandPurgeResult
 {
-	/** The status of the purge request. */
-	FIoStatus Status;
+	/** Returns True if the request succeeded. */
+	bool IsOk() const { return Error.IsSet() == false; }
 	/** Duration in seconds. */
 	double DurationInSeconds = 0.0;
+	/** Error information about the request. */ 
+	TOptional<UE::UnifiedError::FError> Error;
 };
 
 /** Purge completion callback */
@@ -360,10 +410,12 @@ struct FOnDemandDefragArgs
 /** Holds information about a defrag request */
 struct FOnDemandDefragResult
 {
-	/** The status of the defrag request. */
-	FIoStatus Status;
+	/** Returns True if the request succeeded. */
+	bool IsOk() const { return Error.IsSet() == false; }
 	/** Duration in seconds. */
 	double DurationInSeconds = 0.0;
+	/** Error information about the request. */ 
+	TOptional<UE::UnifiedError::FError> Error;
 };
 
 /** Defrag completion callback */
@@ -373,9 +425,11 @@ using FOnDemandDefragCompleted = TUniqueFunction<void(FOnDemandDefragResult)>;
 enum class EOnDemandGetInstallSizeOptions
 {
 	/** No additional options. */
-	None = 0,
-	/** Follow soft references when gathering packages to install */
-	IncludeSoftReferences = 1 << 0,
+	None					= 0,
+	/** Follow soft references when gathering packages to install. */
+	IncludeSoftReferences	= 1 << 0,
+	/** Include optional bulk data. */ 
+	IncludeOptionalBulkData	= 1 << 1
 };
 ENUM_CLASS_FLAGS(EOnDemandGetInstallSizeOptions);
 
@@ -390,6 +444,17 @@ struct FOnDemandGetInstallSizeArgs
 	TArray<FPackageId> PackageIds;
 	/** Options */
 	EOnDemandGetInstallSizeOptions Options = EOnDemandGetInstallSizeOptions::None;
+	/** Pin existing chunk(s) with the specified content handle and compute remaining bytes to download. */
+	FOnDemandContentHandle ContentHandle;
+};
+
+/** Holds information about an install size request. */ 
+struct FOnDemandInstallSizeResult
+{
+	/** The total size of the content. */
+	uint64	InstallSize = 0;
+	/** The total size to download. This value is set when pinning existing chunk(s). */
+	TOptional<uint64> DownloadSize = 0;
 };
 
 /** Options for controlling the behavior of the install size request. */
@@ -451,10 +516,12 @@ struct FOnDemandCacheUsage
 /** Result from verifying the install cache. */
 struct FOnDemandVerifyCacheResult
 {
-	/** The status of the cache verification request. */
-	FIoStatus Status;
+	/** Returns True if the request succeeded. */
+	bool IsOk() const { return Error.IsSet() == false; }
 	/** Duration in seconds. */
 	double DurationInSeconds = 0.0;
+	/** Error information about the request. */ 
+	TOptional<UE::UnifiedError::FError> Error;
 };
 
 /** Verify cache completion callback. */
@@ -472,6 +539,17 @@ public:
 	
 	/** Calling this will stop recording. Any calls to ::Report after this point will return the same data */
 	virtual void StopRecording() = 0;
+};
+
+struct FOnDemandImmediateAnalytic
+{
+	FString EventName;
+	TArray<FAnalyticsEventAttribute> AnalyticsArray;
+};
+
+struct FOnDemandImmediateAnalyticHandler
+{
+	TUniqueFunction<void(FOnDemandImmediateAnalytic)> EventHandler;
 };
 
 /** Streaming options (IAS). */
@@ -492,6 +570,12 @@ public:
 	virtual ~IOnDemandIoStore() = default;
 	/** Initialize the I/O store. Called after the module feature has been registered. */
 	virtual FIoStatus InitializePostHotfix() = 0;
+	/**
+	 * Register a new host group.
+	 * @param	Args	Request arguments.
+	 * @return			Error information about the request.
+	 */
+	virtual FOnDemandRegisterHostGroupResult RegisterHostGroup(FOnDemandRegisterHostGroupArgs&& Args) = 0;
 	/**
 	 * Mount an on-demand container.
 	 * @param	Args		Mount arguments.
@@ -535,7 +619,7 @@ public:
 	 * Get the total space in bytes needed to install the specified content.
 	 * @param Args	Arguments for computing required install size.
 	 */
-	virtual TIoStatusOr<uint64> GetInstallSize(const FOnDemandGetInstallSizeArgs& Args) const = 0;
+	virtual TIoStatusOr<FOnDemandInstallSizeResult> GetInstallSize(const FOnDemandGetInstallSizeArgs& Args) const = 0;
 	/**
 	 * Get the total space in bytes needed to install the specified content.
 	 * @param Args	Arguments for computing required install size.
@@ -544,6 +628,8 @@ public:
 	virtual FIoStatus GetInstallSizesByMountId(const FOnDemandGetInstallSizeArgs& Args, TMap<FString, uint64>& OutSizesByMountId) const = 0;
 	/** Returns the total cache size in bytes. */
 	virtual FOnDemandCacheUsage GetCacheUsage(const FOnDemandGetCacheUsageArgs& Args) const = 0;
+	/** Dump information about mounted containers to the log */
+	virtual void DumpMountedContainersToLog() const = 0;
 	/** Return if the OnDemand streaming system is enabled. */
 	virtual bool IsOnDemandStreamingEnabled() const = 0;
 	/** Set streaming options.*/
@@ -558,6 +644,11 @@ public:
 	 * This can return a nullptr if the analytics system is not enabled.
 	 */
 	virtual TUniquePtr<IAnalyticsRecording> StartAnalyticsRecording() const = 0;
+	/**
+	 * Report immediate analytics events that are not recorded over a timespan.
+	 * Useful for analytics that are better reported as single events.
+	 */
+	virtual void OnImmediateAnalytic(FOnDemandImmediateAnalyticHandler EventHandler) = 0;
 
 private:
 	/** Initialize the I/O store. Called after the I/O store factory module feature has been registered. */

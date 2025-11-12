@@ -9,6 +9,8 @@
 /////////////////////////////////////////////////////
 // UAnimGraphNode_LookAt
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(AnimGraphNode_LookAt)
+
 #define LOCTEXT_NAMESPACE "AnimGraph_LookAt"
 
 UAnimGraphNode_LookAt::UAnimGraphNode_LookAt(const FObjectInitializer& ObjectInitializer)
@@ -140,6 +142,22 @@ void UAnimGraphNode_LookAt::GetOnScreenDebugInfo(TArray<FText>& DebugInfo, FAnim
 FEditorModeID UAnimGraphNode_LookAt::GetEditorMode() const
 {
 	return AnimNodeEditModes::LookAt;
+}
+
+void UAnimGraphNode_LookAt::CopyNodeDataToPreviewNode(FAnimNode_Base* InPreviewNode)
+{
+	FAnimNode_LookAt* LookAt = static_cast<FAnimNode_LookAt*>(InPreviewNode);
+
+	// copies Pin values from the internal node to get data which are not compiled yet
+	LookAt->LookAtLocation = Node.LookAtLocation;
+}
+
+void UAnimGraphNode_LookAt::CopyPinDefaultsToNodeData(UEdGraphPin* InPin)
+{
+	if (InPin->GetName() == GET_MEMBER_NAME_STRING_CHECKED(FAnimNode_LookAt, LookAtLocation))
+	{
+		GetDefaultValue(GET_MEMBER_NAME_STRING_CHECKED(FAnimNode_LookAt, LookAtLocation), Node.LookAtLocation);
+	}
 }
 
 #undef LOCTEXT_NAMESPACE

@@ -19,6 +19,8 @@
 #include "UObject/UObjectHash.h"
 #include "UObject/UObjectThreadContext.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(Package)
+
 /*-----------------------------------------------------------------------------
 	UPackage.
 -----------------------------------------------------------------------------*/
@@ -85,6 +87,10 @@ UPackage::FOnPackageDirtyStateChanged UPackage::PackageDirtyStateChangedEvent;
  */
 UPackage::FOnPackageMarkedDirty UPackage::PackageMarkedDirtyEvent;
 
+#if WITH_METADATA
+UPackage::FOnMetaDataTransferRequestedDelegate UPackage::OnMetaDataTransferRequestedDelegate;
+#endif
+
 PRAGMA_DISABLE_DEPRECATION_WARNINGS // Silence deprecation warnings for deprecated CookedHash and LinkerSave members
 FSavePackageResultStruct::FSavePackageResultStruct()
 	: Result(ESavePackageResult::Error), TotalFileSize(0), SerializedPackageFlags(0)
@@ -133,10 +139,6 @@ void UPackage::PostInitProperties()
 
 	SetPIEInstanceID(INDEX_NONE);
 	bIsCookedForEditor = false;
-	// Mark this package as editor-only by default. As soon as something in it is accessed through a non editor-only
-	// property the flag will be removed.
-	bLoadedByEditorPropertiesOnly = !HasAnyFlags(RF_ClassDefaultObject) && !HasAnyPackageFlags(PKG_CompiledIn) && (IsRunningCommandlet());
-
 	bIsDynamicPIEPackagePending = false;
 #endif // WITH_EDITORONLY_DATA
 }
@@ -281,12 +283,9 @@ TArray<UPackage*> UPackage::GetExternalPackages() const
 FMetaData& UPackage::GetMetaData()
 {
 	PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	if (IsValid(DeprecatedMetaData) && DeprecatedMetaData->HasAllFlags(RF_NeedLoad))
+	if (IsValid(DeprecatedMetaData))
 	{
-		FLinkerLoad* MetaDataLinker = DeprecatedMetaData->GetLinker();
-		check(MetaDataLinker);
-
-		MetaDataLinker->Preload(DeprecatedMetaData);
+		DeprecatedMetaData->ConditionalPreload();
 	}
 	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
@@ -433,8 +432,3 @@ void UPackage::SetSavedHash(const FIoHash& InSavedHash)
 }
 
 #endif
-
-IMPLEMENT_CORE_INTRINSIC_CLASS(UPackage, UObject,
-	{
-	}
-);

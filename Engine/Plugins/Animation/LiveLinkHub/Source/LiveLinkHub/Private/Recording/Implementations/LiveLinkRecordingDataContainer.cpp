@@ -4,6 +4,8 @@
 
 #include "Recording/LiveLinkRecordingRangeHelpers.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(LiveLinkRecordingDataContainer)
+
 bool FLiveLinkRecordingBaseDataContainer::IsEmpty() const
 {
 	check(Timestamps.Num() == RecordedData.Num());
@@ -17,14 +19,26 @@ void FLiveLinkRecordingBaseDataContainer::ClearData()
 	RecordedDataStartFrame = 0;
 }
 
-TRange<int32> FLiveLinkRecordingBaseDataContainer::GetBufferedFrames() const
+TRange<int32> FLiveLinkRecordingBaseDataContainer::GetBufferedFrames(bool bIncludeOffset) const
 {
 	if (Timestamps.Num() == 0)
 	{
 		return TRange<int32>::Empty();
 	}
-	const int32 EndFrame = FMath::Max(0, RecordedDataStartFrame + Timestamps.Num() - 1);
-	return UE::LiveLinkHub::RangeHelpers::Private::MakeInclusiveRange(RecordedDataStartFrame, EndFrame);
+	int32 StartFrame = RecordedDataStartFrame;
+	int32 EndFrame = FMath::Max(0, RecordedDataStartFrame + Timestamps.Num() - 1);
+	if (bIncludeOffset && LocalFrameOffset > 0)
+	{
+		// We only add on positive frame offsets because negative ones, while accurate, don't correctly report this track's frames
+		// at a global level. So if we're waiting for high frames to buffer that don't really exist because they actually occurred in the past, we
+		// will freeze indefinitely. Such as we need frame 5000, but only one track has this frame at a negative offset because it ran at a
+		// faster framerate, so it's already happened and converts to a lower frame.
+		// @todo: We should revamp how loaded frames are reported, or how we wait for a frame range to buffer.
+		
+		StartFrame += LocalFrameOffset;
+		EndFrame += LocalFrameOffset;
+	}
+	return UE::LiveLinkHub::RangeHelpers::Private::MakeInclusiveRange(StartFrame, EndFrame);
 }
 
 TSharedPtr<FInstancedStruct> FLiveLinkRecordingBaseDataContainer::TryGetFrame(const int32 InFrame) const

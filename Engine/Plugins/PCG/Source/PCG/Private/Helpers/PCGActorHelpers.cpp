@@ -405,10 +405,32 @@ UPCGManagedSplineMeshComponent* UPCGActorHelpers::GetOrCreateManagedSplineMeshCo
 
 	const UStaticMesh* StaticMesh = InParams.Descriptor.StaticMesh;
 
-	if (!StaticMesh)
+	if (!StaticMesh || !InParams.Descriptor.ComponentClass)
 	{
 		return nullptr;
 	}
+
+	auto AttachToRoot = [InTargetActor, OptionalContext](USceneComponent* Component)
+	{
+		check(Component);
+		USceneComponent* RootComponent = InTargetActor->GetRootComponent();
+
+		// Implementation note: since the data passed to the params here is in world space,
+		// We need the transform on the spline mesh component to be the identity - in world space, because unlike the ISMs
+		// where we can set the instances and specify the data is in world space, we can't do that here.
+		FAttachmentTransformRules AttachmentRules(EAttachmentRule::KeepWorld, EAttachmentRule::KeepWorld, EAttachmentRule::KeepWorld, /*bInWeldSimulatedBodies=*/false);
+			
+		// If already attached, detach first.
+		if (Component->GetAttachParent())
+		{
+			Component->DetachFromComponent(FDetachmentTransformRules(AttachmentRules, /*bInCallModify=*/false));
+		}
+
+		if (!Component->AttachToComponent(RootComponent, AttachmentRules))
+		{
+			PCGLog::Component::LogComponentAttachmentFailedWarning(OptionalContext);
+		}
+	};
 
 	TRACE_CPUPROFILER_EVENT_SCOPE(UPCGActorHelpers::GetOrCreateManagedSplineMeshComponent);
 
@@ -456,6 +478,17 @@ UPCGManagedSplineMeshComponent* UPCGActorHelpers::GetOrCreateManagedSplineMeshCo
 			if (ensure(SplineMeshComponent))
 			{
 				SplineMeshComponent->Modify(!InSourceComponent->IsInPreviewMode());
+
+				const USceneComponent* RootComponent = InTargetActor->GetRootComponent();
+				
+				// If mobility differs between Root Component and Spline Mesh Component, or it is not attached, we need to re-attach it
+				if (SplineMeshComponent->GetAttachParent() != RootComponent 
+					|| (RootComponent && SplineMeshComponent->Mobility != RootComponent->Mobility)
+					|| (SplineMeshComponent->Mobility != InParams.Descriptor.Mobility))
+				{
+					SplineMeshComponent->Mobility = InParams.Descriptor.Mobility;
+					AttachToRoot(SplineMeshComponent);
+				}
 			}
 
 			return MatchingResource;
@@ -467,12 +500,10 @@ UPCGManagedSplineMeshComponent* UPCGActorHelpers::GetOrCreateManagedSplineMeshCo
 
 	FString ComponentName = TEXT("PCGSplineMeshComponent_") + StaticMesh->GetName();
 	const EObjectFlags ObjectFlags = (InSourceComponent->IsInPreviewMode() ? RF_Transient | RF_NonPIEDuplicateTransient : RF_NoFlags);
-	USplineMeshComponent* SplineMeshComponent = NewObject<USplineMeshComponent>(InTargetActor, MakeUniqueObjectName(InTargetActor, USplineMeshComponent::StaticClass(), FName(ComponentName)), ObjectFlags);
+	USplineMeshComponent* SplineMeshComponent = InParams.Descriptor.CreateComponent(InTargetActor, MakeUniqueObjectName(InTargetActor, InParams.Descriptor.ComponentClass, FName(ComponentName)), ObjectFlags);
 
 	// Init Component
 	{
-		InParams.Descriptor.InitComponent(SplineMeshComponent);
-
 		const FPCGSplineMeshParams& SplineMeshParams = InParams.SplineMeshParams;
 		SplineMeshComponent->SetStartAndEnd(SplineMeshParams.StartPosition, SplineMeshParams.StartTangent, SplineMeshParams.EndPosition, SplineMeshParams.EndTangent);
 		SplineMeshComponent->SetStartRollDegrees(SplineMeshParams.StartRollDegrees);
@@ -492,14 +523,8 @@ UPCGManagedSplineMeshComponent* UPCGActorHelpers::GetOrCreateManagedSplineMeshCo
 	SplineMeshComponent->RegisterComponent();
 	InTargetActor->AddInstanceComponent(SplineMeshComponent);
 
-	// Implementation note: since the data passed to the params here is in world space,
-	// We need the transform on the spline mesh component to be the identity - in world space, because unlike the ISMs
-	// where we can set the instances and specify the data is in world space, we can't do that here.
-	if (!SplineMeshComponent->AttachToComponent(InTargetActor->GetRootComponent(), FAttachmentTransformRules(EAttachmentRule::KeepWorld, EAttachmentRule::KeepWorld, EAttachmentRule::KeepWorld, false)))
-	{
-		PCGLog::Component::LogComponentAttachmentFailedWarning(OptionalContext);
-	}
-	
+	AttachToRoot(SplineMeshComponent);
+
 	SplineMeshComponent->ComponentTags.Add(InSourceComponent->GetFName());
 	SplineMeshComponent->ComponentTags.Add(PCGHelpers::DefaultPCGTag);
 
@@ -651,7 +676,7 @@ AActor* UPCGActorHelpers::SpawnDefaultActor(const FSpawnDefaultActorParams& Para
 
 	// If we are spawning a preview actor in a world partition world, we need to assign it an external package as Data Layers are not supported on non OFPA actors.
 	// Note: this could at somepoint become an option in the FActorSpawnParameters to allow RF_Transient actors to create their own package in UWorld::SpawnActor.
-	if (Params.bIsPreviewActor && SpawnParams.OverrideLevel->GetWorldPartition())
+	if (Params.bIsPreviewActor && SpawnParams.OverrideLevel->GetWorldPartition() && !Params.World->IsGameWorld())
 	{
 		// Remove trailing _C from BP generated class
 		FString ActorClassName = Params.ActorClass->GetName();
@@ -789,7 +814,7 @@ UPackage* UPCGActorHelpers::CreatePreviewPackage(ULevel* InLevel, const FString&
 }
 #endif // WITH_EDITOR
 
-FIntVector UPCGActorHelpers::GetCellCoord(FVector InPosition, int InGridSize, bool bUse2DGrid)
+FIntVector UPCGActorHelpers::GetCellCoord(FVector InPosition, uint32 InGridSize, bool bUse2DGrid)
 {
 	check(InGridSize > 0);
 

@@ -42,7 +42,7 @@
 #include "EngineUtils.h"
 #include "IControlRigObjectBinding.h"
 #include "Kismet2/BlueprintEditorUtils.h"
-#include "ControlRigBlueprint.h"
+#include "ControlRigBlueprintLegacy.h"
 #include "ControlRigGizmoActor.h"
 #include "SEditorViewport.h"
 #include "ScopedTransaction.h"
@@ -85,7 +85,11 @@
 #include "Editor/Sequencer/Private/SSequencer.h"
 #include "Slate/SceneViewport.h"
 #include "EditorGizmos/EditorTransformGizmoUtil.h"
+#include "Misc/RigEditModeUtils.h"
+#include "Picker/FloatingSpacePickerManager.h"
 #include "Sequencer/AnimLayers/AnimLayers.h"
+#include "Tools/MotionTrailOptions.h"
+#include "Transform/TransformableHandleUtils.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(ControlRigEditMode)
 
@@ -292,7 +296,7 @@ bool FControlRigEditMode::SetSequencer(TWeakPtr<ISequencer> InSequencer)
 			
 			SetSequencerDelegates(WeakSequencer);
 			
-			AnimDetailsProxyManager->NotifySequencerChanged();
+			AnimDetailsProxyManager->RequestUpdateProxies();
 
 			{
 				TSharedRef<SSequencer> SequencerWidget = StaticCastSharedRef<SSequencer>(Sequencer->GetSequencerWidget());
@@ -429,7 +433,7 @@ void FControlRigEditMode::SetObjects_Internal()
 
 	if (UsesToolkits() && Toolkit.IsValid())
 	{
-		StaticCastSharedPtr<SControlRigEditModeTools>(Toolkit->GetInlineContent())->SetControlRigs(RuntimeControlRigs);
+		StaticCastSharedPtr<FControlRigEditModeToolkit>(Toolkit)->OnControlsChanged(RuntimeControlRigs);
 	}
 
 	if (!bHasValidRuntimeControlRig)
@@ -506,6 +510,10 @@ void FControlRigEditMode::Enter()
 	{
 		UE::ControlRig::PopulateControlRigViewportToolbarTransformSubmenu("LevelEditor.ViewportToolbar.Transform");
 		UE::ControlRig::PopulateControlRigViewportToolbarShowSubmenu("LevelEditor.ViewportToolbar.Show");
+		if (GEngine)
+		{
+			GEngine->OnActorMoving().AddRaw(this, &FControlRigEditMode::HandleActorMoving);
+		}
 	}
 	
 	RegisterPendingFocusMode();
@@ -515,7 +523,7 @@ void FControlRigEditMode::Enter()
 
 	if (IsInLevelEditor())
 	{
-		ConstraintsCache.RegisterNotifications(WorldPtr);
+		ConstraintsCache.RegisterNotifications();
 		Keyframer.Initialize();
 	}
 }
@@ -540,7 +548,7 @@ static void ClearOutAnyActiveTools()
 
 void FControlRigEditMode::Exit()
 {
-	ConstraintsCache.UnregisterNotifications(WorldPtr);
+	ConstraintsCache.UnregisterNotifications();
 	ConstraintsCache.Reset();
 	
 	if (WeakGizmoContext.IsValid())
@@ -552,6 +560,11 @@ void FControlRigEditMode::Exit()
 	if (IsInLevelEditor())
 	{
 		UE::ControlRig::RemoveControlRigViewportToolbarExtensions();
+	}
+
+	if (GEngine)
+	{
+		GEngine->OnActorMoving().RemoveAll(this);
 	}
 
 	UnregisterPendingFocusMode();
@@ -568,21 +581,13 @@ void FControlRigEditMode::Exit()
 		}
 	}
 
-	if (InteractionScopes.Num() >0)
+	if (!InteractionScopes.IsEmpty())
 	{
-
 		if (GEditor)
 		{
 			GEditor->EndTransaction();
 		}
 
-		for (TPair<UControlRig*,FControlRigInteractionScope*>& InteractionScope : InteractionScopes)
-		{
-			if (InteractionScope.Value)
-			{
-				delete InteractionScope.Value;
-			}
-		}
 		InteractionScopes.Reset();
 		bManipulatorMadeChange = false;
 	}
@@ -770,6 +775,39 @@ void FControlRigEditMode::Tick(FEditorViewportClient* ViewportClient, float Delt
 	DetailKeyFrameCache->UpdateIfDirty();
 	
 	UpdateRotationContext();
+
+	if (bUpdateNonInteractingRigs && InteractionScopes.IsEmpty())
+	{
+		// mark non-interacting constraints for evaluation
+		for (const TWeakObjectPtr<UControlRig>& NonInteractingRig: NonInteractingRigs)
+		{
+			UControlRig* Rig = NonInteractingRig.Get();
+			if (USceneComponent* BoundComponent = Rig ? GetHostingSceneComponent(Rig) : nullptr)
+			{
+				TransformableHandleUtils::MarkComponentForEvaluation(BoundComponent, false);
+				
+				for (const TWeakObjectPtr<UTickableConstraint>& WeakConstraint: ConstraintsCache.Get(BoundComponent, WorldPtr))
+				{
+					if (UTickableConstraint* Constraint = WeakConstraint.Get(); Constraint->Active)
+					{
+						if (UTickableParentConstraint* ParentConst = Cast<UTickableParentConstraint>(Constraint))
+						{
+							if (USceneComponent* ParentComponent = TransformableHandleUtils::GetTarget<USceneComponent>(ParentConst->ParentTRSHandle))
+							{
+								constexpr bool bRecursive = true;
+								TransformableHandleUtils::MarkComponentForEvaluation(ParentComponent, bRecursive);								
+							}
+						}
+						
+						FConstraintsManagerController::Get(WorldPtr).MarkConstraintForEvaluation(Constraint);
+					}
+				}
+			}
+		}
+		FConstraintsManagerController::Get(WorldPtr).FlushEvaluationGraph();
+		TickManipulatableObjects(NonInteractingRigs);
+		bUpdateNonInteractingRigs = false;
+	}
 }
 
 //Hit proxy for FK Rigs and bones.
@@ -1146,9 +1184,23 @@ bool FControlRigEditMode::EndTransform(const FGizmoState& InState)
 
 bool FControlRigEditMode::HandleBeginTransform(const FEditorViewportClient* InViewportClient)
 {
+	bOtherSelectedObjects = false;
+	
 	if (!InViewportClient)
 	{
 		return false;
+	}
+
+	// If moving in a control rig editor, but the rig is a module instance, moving controls is forbidden
+	if (AreEditingControlRigDirectly())
+	{
+		for (TWeakObjectPtr<UControlRig> ControlRig : RuntimeControlRigs)
+		{
+			if (ControlRig->IsRigModuleInstance())
+			{
+				return false;
+			}
+		}
 	}
 	
 	InteractionType = GetInteractionType(InViewportClient);
@@ -1237,8 +1289,10 @@ bool FControlRigEditMode::HandleBeginTransform(const FEditorViewportClient* InVi
 				{
 					//todo need to add multiple
 					TArray<FRigElementKey> SelectedRigElements = GetSelectedRigElements(ControlRig);
-					FControlRigInteractionScope* InteractionScope = new FControlRigInteractionScope(ControlRig, SelectedRigElements, (EControlRigInteractionType)InteractionType);
-					InteractionScopes.Add(ControlRig,InteractionScope);
+					TUniquePtr<FControlRigInteractionScope> InteractionScope = MakeUnique<FControlRigInteractionScope>(
+						ControlRig, SelectedRigElements, static_cast<EControlRigInteractionType>(InteractionType)
+						);
+					InteractionScopes.Emplace(ControlRig, MoveTemp(InteractionScope));
 					ControlRig->bInteractionJustBegan = true;
 				}
 				else
@@ -1259,15 +1313,27 @@ bool FControlRigEditMode::HandleBeginTransform(const FEditorViewportClient* InVi
 			
 			OnGizmoInteractionStartedDelegate.Broadcast(Selection, (EControlRigInteractionType)InteractionType);
 		}
-		TArray<FRigElementKey> SelectedRigElements = GetSelectedRigElements(ControlRig);
-		FControlRigInteractionScope* InteractionScope = new FControlRigInteractionScope(ControlRig, SelectedRigElements, (EControlRigInteractionType)InteractionType);
-		InteractionScopes.Add(ControlRig,InteractionScope);
+		
+		TUniquePtr<FControlRigInteractionScope> InteractionScope = MakeUnique<FControlRigInteractionScope>(
+			ControlRig, GetSelectedRigElements(ControlRig), static_cast<EControlRigInteractionType>(InteractionType)
+			);
+		InteractionScopes.Emplace(ControlRig, MoveTemp(InteractionScope));
 	}
 	else
 	{
 		bManipulatorMadeChange = false;
 	}
-	return InteractionScopes.Num() != 0;
+
+	const bool bInteractingWithControls = !InteractionScopes.IsEmpty();
+	
+	// do not stop if there are other selected objects that are not related to the control rig mode
+	// note that we are only interested in this value if controls are also being manipulated
+	CacheAnyOtherSelectedObjects();
+	CacheNonInteractingRigsToUpdate();
+	
+	bOtherSelectedObjects = bInteractingWithControls ? !SelectedObjects.IsEmpty() : false;
+	
+	return bOtherSelectedObjects ? false : bInteractingWithControls;
 }
 
 bool FControlRigEditMode::HandleEndTransform(FEditorViewportClient* InViewportClient)
@@ -1279,19 +1345,18 @@ bool FControlRigEditMode::HandleEndTransform(FEditorViewportClient* InViewportCl
 
 	const FControlRigInteractionTransformContext TransformContext(InViewportClient->GetWidgetMode());
 	const bool bWasInteracting = bManipulatorMadeChange && InteractionType != (uint8)EControlRigInteractionType::None;
+	const bool bHadOtherSelectedObjects = bOtherSelectedObjects;
 	
 	InteractionType = (uint8)EControlRigInteractionType::None;
 	bIsTracking = false;
 	InteractionDependencies.Reset();
+	bOtherSelectedObjects = false;
+	SelectedObjects.Reset();
+	bUpdateNonInteractingRigs = false;
+	NonInteractingRigs.Reset();
 	
 	if (InteractionScopes.Num() > 0)
 	{		
-		if (bManipulatorMadeChange)
-		{
-			bManipulatorMadeChange = false;
-			GEditor->EndTransaction();
-		}
-
 		TArray<TWeakObjectPtr<UControlRig>> RigsToTick;
 		RigsToTick.Reserve(InteractionScopes.Num());
 
@@ -1311,22 +1376,28 @@ bool FControlRigEditMode::HandleEndTransform(FEditorViewportClient* InViewportCl
 			OnGizmoInteractionEndedDelegate.Broadcast(Selection);
 		}
 		
-		for (TPair<UControlRig*, FControlRigInteractionScope*>& RigInteractionScope : InteractionScopes)
+		for (const TPair<UControlRig*, TUniquePtr<FControlRigInteractionScope>>& RigInteractionScope : InteractionScopes)
 		{
 			if (UControlRig* ControlRig = RigInteractionScope.Key)
 			{
 				RigsToTick.Add(ControlRig);
 			}
 
-			if (FControlRigInteractionScope* InteractionScope = RigInteractionScope.Value)
+			if (const TUniquePtr<FControlRigInteractionScope>& InteractionScope = RigInteractionScope.Value)
 			{
 				Keyframer.Apply(*InteractionScope, TransformContext);
-				delete InteractionScope; 
 			}
 		}
 
 		Keyframer.Finalize(InViewportClient->GetWorld());
 		Keyframer.Reset();
+
+		// Keyframer may cause additional changes, such as auto-keying in Sequencer, etc. Those changes shoudl be part of the current transaction.
+		if (bManipulatorMadeChange)
+		{
+			bManipulatorMadeChange = false;
+			GEditor->EndTransaction();
+		}
 		
 		InteractionScopes.Reset();
 
@@ -1341,8 +1412,9 @@ bool FControlRigEditMode::HandleEndTransform(FEditorViewportClient* InViewportCl
 			static constexpr bool bInvalidateHitProxies = true;
 			InViewportClient->Invalidate(bInvalidateChildViews, bInvalidateHitProxies);
 		}
-		
-		return true;
+
+		// do not stop if there were other selected objects that were not related to the control rig mode
+		return !bHadOtherSelectedObjects;
 	}
 
 	bManipulatorMadeChange = false;
@@ -1494,13 +1566,7 @@ bool FControlRigEditMode::HandleClick(FEditorViewportClient* InViewportClient, H
 					FScopedTransaction ScopedTransaction(LOCTEXT("SelectControlTransaction", "Select Control"), !AreEditingControlRigDirectly() && !GIsTransacting);
 
 					// temporarily disable the interaction scope
-					FControlRigInteractionScope** InteractionScope = InteractionScopes.Find(ShapeActor->ControlRig.Get());
-					const bool bInteractionScopePresent = InteractionScope != nullptr;
-					if (bInteractionScopePresent)
-					{
-						delete* InteractionScope;
-						InteractionScopes.Remove(ShapeActor->ControlRig.Get());
-					}
+					const bool bInteractionScopePresent = InteractionScopes.Remove(ShapeActor->ControlRig.Get()) > 0;
 					
 					const FName& ControlName = ShapeActor->ControlName;
 					if (Click.IsShiftDown()) //guess we just select
@@ -1540,9 +1606,11 @@ bool FControlRigEditMode::HandleClick(FEditorViewportClient* InViewportClient, H
 
 					if (bInteractionScopePresent)
 					{
-						TArray<FRigElementKey> SelectedRigElements = GetSelectedRigElements(ShapeActor->ControlRig.Get());
-						*InteractionScope = new FControlRigInteractionScope(ShapeActor->ControlRig.Get(), SelectedRigElements, (EControlRigInteractionType)InteractionType);
-						InteractionScopes.Add(ShapeActor->ControlRig.Get(), *InteractionScope);
+						UControlRig* Rig = ShapeActor->ControlRig.Get();
+						TUniquePtr<FControlRigInteractionScope> InteractionScope = MakeUnique<FControlRigInteractionScope>(
+							Rig, GetSelectedRigElements(ShapeActor->ControlRig.Get()), static_cast<EControlRigInteractionType>(InteractionType)
+							);
+						InteractionScopes.Add(Rig, MoveTemp(InteractionScope));
 
 					}
 
@@ -2311,16 +2379,35 @@ bool FControlRigEditMode::InputDelta(FEditorViewportClient* InViewportClient, FV
 	{
 		TArray<TWeakObjectPtr<UControlRig>> RigsToTick;
 		RigsToTick.Reserve(InteractionScopes.Num());
-		Algo::Transform(InteractionScopes, RigsToTick, [](const TPair<UControlRig*,FControlRigInteractionScope*>& InteractionData)
+		Algo::Transform(InteractionScopes, RigsToTick, [](const TPair<UControlRig*, TUniquePtr<FControlRigInteractionScope>>& InteractionData)
 		{
 			return InteractionData.Key;
 		});
 		
+		RigsToTick.Append(NonInteractingRigs);
+
+		// mark non-interacting constraints for evaluation
+		for (const TWeakObjectPtr<UControlRig>& NonInteractingRig: NonInteractingRigs)
+		{
+			UControlRig* Rig = NonInteractingRig.Get();
+			if (USceneComponent* BoundComponent = Rig ? GetHostingSceneComponent(Rig) : nullptr)
+			{
+				for (const TWeakObjectPtr<UTickableConstraint>& WeakConstraint: ConstraintsCache.Get(BoundComponent, WorldPtr))
+				{
+					if (UTickableConstraint* Constraint = WeakConstraint.Get(); Constraint->Active)
+					{
+						FConstraintsManagerController::Get(WorldPtr).MarkConstraintForEvaluation(Constraint);
+					}
+				}
+			}
+		}
+		FConstraintsManagerController::Get(WorldPtr).FlushEvaluationGraph();
+		
 		TickManipulatableObjects(RigsToTick);
 	}
-	
-	//if in level editor we want to move other things also
-	return IsInLevelEditor() ? false :bManipulatorMadeChange;
+
+	// do not stop if there are other selected objects that are not related to the control rig mode
+	return bOtherSelectedObjects ? false : bManipulatorMadeChange;
 }
 
 bool FControlRigEditMode::ShouldDrawWidget() const
@@ -2374,7 +2461,7 @@ void FControlRigEditMode::ClearRigElementSelection(uint32 InTypes)
 					return Hierarchy->GetController();
 				}
 			}
-			else if (UControlRigBlueprint* Blueprint = Cast<UControlRigBlueprint>(InControlRig->GetClass()->ClassGeneratedBy))
+			else if (FControlRigAssetInterfacePtr Blueprint = InControlRig->GetClass()->ClassGeneratedBy)
 			{
 				return Blueprint->GetHierarchyController();
 			}
@@ -2503,10 +2590,14 @@ TArray<FRigElementKey> FControlRigEditMode::GetSelectedRigElements(UControlRig* 
 	{
 		return SelectedKeys;
 	}
-	if (ControlRig->GetHierarchy())
+	
+	URigHierarchy* Hierarchy = ControlRig->GetHierarchy();
+	if (Hierarchy == nullptr)
 	{
-		SelectedKeys = ControlRig->GetHierarchy()->GetSelectedKeys();
+		return SelectedKeys;
 	}
+
+	SelectedKeys = Hierarchy->GetSelectedKeys();
 
 	// currently only 1 transient control is allowed at a time
 	// Transient Control's bSelected flag is never set to true, probably to avoid confusing other parts of the system
@@ -2518,7 +2609,7 @@ TArray<FRigElementKey> FControlRigEditMode::GetSelectedRigElements(UControlRig* 
 		{
 			const FName ControlName = UControlRig::GetNameForTransientControl(SelectedKeys[0]);
 			const FRigElementKey TransientControlKey = FRigElementKey(ControlName, ERigElementType::Control);
-			if(ControlRig->GetHierarchy()->Contains(TransientControlKey))
+			if(Hierarchy->Contains(TransientControlKey))
 			{
 				SelectedKeys.Add(TransientControlKey);
 			}
@@ -2529,7 +2620,7 @@ TArray<FRigElementKey> FControlRigEditMode::GetSelectedRigElements(UControlRig* 
 	{
 		// check if there is a pin value transient control active
 		// when a pin control is active, all existing selection should have been cleared
-		TArray<FRigControlElement*> TransientControls = ControlRig->GetHierarchy()->GetTransientControls();
+		TArray<FRigControlElement*> TransientControls = Hierarchy->GetTransientControls();
 
 		if (TransientControls.Num() > 0)
 		{
@@ -3121,6 +3212,14 @@ void FControlRigEditMode::BindCommands()
 	CommandBindings->MapAction(
 		Commands.OpenSpacePickerWidget,
 		FExecuteAction::CreateRaw(this, &FControlRigEditMode::OpenSpacePickerWidget));
+
+	CommandBindings->MapAction(
+		Commands.TogglePivotMode,
+		FExecuteAction::CreateRaw(this, &FControlRigEditMode::TogglePivotMode));
+
+	CommandBindings->MapAction(
+		Commands.ToggleMotionTrails,
+		FExecuteAction::CreateRaw(this, &FControlRigEditMode::ToggleMotionTrails));
 }
 
 bool FControlRigEditMode::IsControlSelected(const bool bUseShapes) const
@@ -3278,6 +3377,8 @@ void FControlRigEditMode::IncreaseShapeSize()
 {
 	UControlRigEditModeSettings* Settings = GetMutableSettings();
 	Settings->GizmoScale += 0.1f;
+	Settings->SaveConfig();
+
 	GetModeManager()->SetWidgetScale(Settings->GizmoScale);
 }
 
@@ -3285,6 +3386,8 @@ void FControlRigEditMode::DecreaseShapeSize()
 {
 	UControlRigEditModeSettings* Settings = GetMutableSettings();
 	Settings->GizmoScale -= 0.1f;
+	Settings->SaveConfig();
+
 	GetModeManager()->SetWidgetScale(Settings->GizmoScale);
 }
 
@@ -3377,169 +3480,53 @@ void FControlRigEditMode::SetAnimLayerPassthroughKey()
 
 void FControlRigEditMode::OpenSpacePickerWidget()
 {
-	TMap<UControlRig*, TArray<FRigElementKey>> SelectedControlRigsAndControls;
-	GetAllSelectedControls(SelectedControlRigsAndControls);
+	using namespace UE::ControlRigEditor;
 
-	if (SelectedControlRigsAndControls.Num() < 1)
+	// Lazily create it. If you need access to it outside OpenSpacePickerWidget, consider refactoring creation to be when this mode is created.
+	if (!FloatingSpacePickerManager)
 	{
-		return;
+		FloatingSpacePickerManager = MakePimpl<FFloatingSpacePickerManager>(*this);
 	}
+	
+	FloatingSpacePickerManager->SummonSpacePickerAtCursor();
+}
 
-	TArray<UControlRig*> ControlRigs;
-	TArray<TArray<FRigElementKey>> AllSelectedControls;
-	SelectedControlRigsAndControls.GenerateKeyArray(ControlRigs);
-	SelectedControlRigsAndControls.GenerateValueArray(AllSelectedControls);
-
-
-	//mz todo handle multiple control rigs with space picker
-	UControlRig* RuntimeRig = ControlRigs[0];
-	TArray<FRigElementKey>& SelectedControls = AllSelectedControls[0];
-
-	URigHierarchy* Hierarchy = RuntimeRig->GetHierarchy();
-
-	TSharedRef<SRigSpacePickerWidget> PickerWidget =
-	SNew(SRigSpacePickerWidget)
-	.Hierarchy(Hierarchy)
-	.Controls(SelectedControls)
-	.Title(LOCTEXT("PickSpace", "Pick Space"))
-	.AllowDelete(AreEditingControlRigDirectly())
-	.AllowReorder(AreEditingControlRigDirectly())
-	.AllowAdd(AreEditingControlRigDirectly())
-	.GetControlCustomization_Lambda([this, RuntimeRig](URigHierarchy*, const FRigElementKey& InControlKey)
+static void ToggleTool(const FString& InToolName)
+{
+	if (FLevelEditorModule* LevelEditorModule = FModuleManager::GetModulePtr<FLevelEditorModule>(TEXT("LevelEditor")))
 	{
-		return RuntimeRig->GetControlCustomization(InControlKey);
-	})
-	.OnActiveSpaceChanged_Lambda([this, SelectedControls, RuntimeRig](URigHierarchy* InHierarchy, const FRigElementKey& InControlKey, const FRigElementKey& InSpaceKey)
-	{
-		check(SelectedControls.Contains(InControlKey));
-		if (!AreEditingControlRigDirectly())
+		TSharedPtr<ILevelEditor> LevelEditorPtr = LevelEditorModule->GetLevelEditorInstance().Pin();
+
+		if (LevelEditorPtr.IsValid())
 		{
-			if (WeakSequencer.IsValid())
+			FString ActiveToolName = LevelEditorPtr->GetEditorModeManager().GetInteractiveToolsContext()->ToolManager->GetActiveToolName(EToolSide::Left);
+			if (ActiveToolName == InToolName)
 			{
-				if (const FRigControlElement* ControlElement = InHierarchy->Find<FRigControlElement>(InControlKey))
-				{
-					ISequencer* Sequencer = WeakSequencer.Pin().Get();
-					if (Sequencer)
-					{
-						FScopedTransaction Transaction(LOCTEXT("KeyControlRigSpace", "Key Control Rig Space"));
-						FSpaceChannelAndSection SpaceChannelAndSection = FControlRigSpaceChannelHelpers::FindSpaceChannelAndSectionForControl(RuntimeRig, InControlKey.Name, Sequencer, true /*bCreateIfNeeded*/);
-						if (SpaceChannelAndSection.SpaceChannel)
-						{
-							const FFrameRate TickResolution = Sequencer->GetFocusedTickResolution();
-							const FFrameTime FrameTime = Sequencer->GetLocalTime().ConvertTo(TickResolution);
-							FFrameNumber CurrentTime = FrameTime.GetFrame();
-							FControlRigSpaceChannelHelpers::SequencerKeyControlRigSpaceChannel(RuntimeRig, Sequencer, SpaceChannelAndSection.SpaceChannel, SpaceChannelAndSection.SectionToKey, CurrentTime, InHierarchy, InControlKey, InSpaceKey);
-						}
-					}
-				}
-			}
-		}
-		else
-		{
-			if (RuntimeRig->IsAdditive())
-			{
-				const FTransform Transform = RuntimeRig->GetControlGlobalTransform(InControlKey.Name);
-				RuntimeRig->SwitchToParent(InControlKey, InSpaceKey, false, true);
-				{
-					const TGuardValue<float> AbsoluteTimeGuard(RuntimeRig->AbsoluteTime, RuntimeRig->AbsoluteTime);
-				    RuntimeRig->Evaluate_AnyThread();
-				}
-				FRigControlValue ControlValue = RuntimeRig->GetControlValueFromGlobalTransform(InControlKey.Name, Transform, ERigTransformType::CurrentGlobal);
-				RuntimeRig->SetControlValue(InControlKey.Name, ControlValue);
-				{
-					const TGuardValue<float> AbsoluteTimeGuard(RuntimeRig->AbsoluteTime, RuntimeRig->AbsoluteTime);
-					RuntimeRig->Evaluate_AnyThread();
-				}
+				LevelEditorPtr->GetEditorModeManager().GetInteractiveToolsContext()->ToolManager->DeactivateTool(EToolSide::Left, EToolShutdownType::Completed);
 			}
 			else
 			{
-				constexpr bool bInitial = false, bAffectChildren = true;
-				const FTransform Transform = InHierarchy->GetGlobalTransform(InControlKey);
-				FRigVMDependenciesProvider DependenciesProvider(InHierarchy, RuntimeRig->GetVM());
-				FString OutFailureReason;
-				if (InHierarchy->SwitchToParent(InControlKey, InSpaceKey, bInitial, bAffectChildren, DependenciesProvider, &OutFailureReason))
-				{
-					InHierarchy->SetGlobalTransform(InControlKey, Transform);
-				}
-				else
-				{
-					if(URigHierarchyController* Controller = InHierarchy->GetController())
-					{
-						static constexpr TCHAR MessageFormat[] = TEXT("Could not switch %s to parent %s: %s");
-						Controller->ReportAndNotifyErrorf(MessageFormat,
-							*InControlKey.Name.ToString(),
-							*InSpaceKey.Name.ToString(),
-							*OutFailureReason);
-					}
-				}
+				LevelEditorPtr->GetEditorModeManager().GetInteractiveToolsContext()->ToolManager->SelectActiveToolType(EToolSide::Left, InToolName);
+				LevelEditorPtr->GetEditorModeManager().GetInteractiveToolsContext()->ToolManager->ActivateTool(EToolSide::Left);
 			}
 		}
-		
-	})
-	.OnSpaceListChanged_Lambda([this, SelectedControls, RuntimeRig](URigHierarchy* InHierarchy, const FRigElementKey& InControlKey, const TArray<FRigElementKeyWithLabel>& InSpaceList)
+	}
+
+}
+void FControlRigEditMode::TogglePivotMode()
+{
+	FString Tool = TEXT("SequencerPivotTool");
+	ToggleTool(Tool);
+}
+
+void FControlRigEditMode::ToggleMotionTrails()
+{
+	if (UMotionTrailToolOptions* Settings = GetMutableDefault<UMotionTrailToolOptions>())
 	{
-		check(SelectedControls.Contains(InControlKey));
-
-		// check if we are in the control rig editor or in the level
-		if(AreEditingControlRigDirectly())
-		{
-			if (UControlRigBlueprint* Blueprint = Cast<UControlRigBlueprint>(RuntimeRig->GetClass()->ClassGeneratedBy))
-			{
-				if(URigHierarchy* Hierarchy = Blueprint->Hierarchy)
-				{
-					// update the settings in the control element
-					if(FRigControlElement* ControlElement = Hierarchy->Find<FRigControlElement>(InControlKey))
-					{
-						Blueprint->Modify();
-						FScopedTransaction Transaction(LOCTEXT("ControlChangeAvailableSpaces", "Edit Available Spaces"));
-
-						ControlElement->Settings.Customization.AvailableSpaces = InSpaceList;
-						Hierarchy->Notify(ERigHierarchyNotification::ControlSettingChanged, ControlElement);
-					}
-
-					// also update the debugged instance
-					if(Hierarchy != InHierarchy)
-					{
-						if(FRigControlElement* ControlElement = InHierarchy->Find<FRigControlElement>(InControlKey))
-						{
-							ControlElement->Settings.Customization.AvailableSpaces = InSpaceList;
-							InHierarchy->Notify(ERigHierarchyNotification::ControlSettingChanged, ControlElement);
-						}
-					}
-				}
-			}
-		}
-		else
-		{
-			// update the settings in the control element
-			if(FRigControlElement* ControlElement = InHierarchy->Find<FRigControlElement>(InControlKey))
-			{
-				FScopedTransaction Transaction(LOCTEXT("ControlChangeAvailableSpaces", "Edit Available Spaces"));
-
-				InHierarchy->Modify();
-
-				FRigControlElementCustomization ControlCustomization = *RuntimeRig->GetControlCustomization(InControlKey);	
-				ControlCustomization.AvailableSpaces = InSpaceList;
-				ControlCustomization.RemovedSpaces.Reset();
-
-				// remember  the elements which are in the asset's available list but removed by the user
-				for(const FRigElementKeyWithLabel& AvailableSpace : ControlElement->Settings.Customization.AvailableSpaces)
-				{
-					if(ControlCustomization.AvailableSpaces.FindByKey(AvailableSpace.Key) == nullptr)
-					{
-						ControlCustomization.RemovedSpaces.Add(AvailableSpace.Key);
-					}
-				}
-
-				RuntimeRig->SetControlCustomization(InControlKey, ControlCustomization);
-				InHierarchy->Notify(ERigHierarchyNotification::ControlSettingChanged, ControlElement);
-			}
-		}
-
-	});
-	// todo: implement GetAdditionalSpacesDelegate to pull spaces from sequencer
-
-	PickerWidget->OpenDialog(false);
+		Settings->bShowTrails = !Settings->bShowTrails;
+		FPropertyChangedEvent ShowTrailEvent(UMotionTrailToolOptions::StaticClass()->FindPropertyByName(GET_MEMBER_NAME_CHECKED(UMotionTrailToolOptions, bShowTrails)));
+		Settings->PostEditChangeProperty(ShowTrailEvent);
+	}
 }
 
 FText FControlRigEditMode::GetToggleControlShapeTransformEditHotKey() const
@@ -3574,12 +3561,13 @@ void FControlRigEditMode::ToggleManipulators()
 	{
 		UControlRigEditModeSettings* Settings = GetMutableSettings();
 		Settings->bHideControlShapes = !Settings->bHideControlShapes;
+		Settings->SaveConfig();
 	}
 }
 
 void FControlRigEditMode::ToggleModuleManipulators()
 {
-	UControlRigEditModeSettings* Settings = GetMutableSettings();
+	const UControlRigEditModeSettings* Settings = GetSettings();
 
 	if (!AreEditingControlRigDirectly() && !Settings->bHideControlShapes)
 	{
@@ -3626,6 +3614,7 @@ void FControlRigEditMode::ToggleAllManipulators()
 {	
 	UControlRigEditModeSettings* Settings = GetMutableSettings();
 	Settings->bHideControlShapes = !Settings->bHideControlShapes;
+	Settings->SaveConfig();
 
 	//turn on all if in level editor in case any where off
 	if (!AreEditingControlRigDirectly() && Settings->bHideControlShapes)
@@ -3652,6 +3641,8 @@ void FControlRigEditMode::ToggleControlsAsOverlay()
 {
 	UControlRigEditModeSettings* Settings = GetMutableSettings();
 	Settings->bShowControlsAsOverlay = !Settings->bShowControlsAsOverlay;
+	Settings->SaveConfig();
+
 	OnSettingsChanged(Settings);
 }
 
@@ -3811,6 +3802,8 @@ void FControlRigEditMode::ZeroTransforms(UControlRig* ControlRig, const FRigCont
 	}
 
 	FControlRigInteractionScope InteractionScope(ControlRig, ControlsInteracting);
+	URigHierarchy* Hierarchy = ControlRig->GetHierarchy();
+	
 	for (const FRigElementKey& ElementToReset : TransformElementsToReset)
 	{
 		FRigControlElement* ControlElement = nullptr;
@@ -3830,12 +3823,12 @@ void FControlRigEditMode::ZeroTransforms(UControlRig* ControlRig, const FRigCont
 		ControlRig->Modify();
 		if (bHasNonDefaultParent == true) //possibly not at default parent so switch to it
 		{
-			ControlRig->GetHierarchy()->SwitchToDefaultParent(ElementToReset);
+			Hierarchy->SwitchToDefaultParent(ElementToReset);
 		}
 		if (ControlElement)
 		{
-			const FVector InitialAngles = ControlRig->GetHierarchy()->GetControlPreferredEulerAngles(ControlElement, ControlElement->Settings.PreferredRotationOrder, true);
-			ControlRig->GetHierarchy()->SetControlPreferredEulerAngles(ControlElement, InitialAngles, ControlElement->Settings.PreferredRotationOrder);
+			const FVector InitialAngles = Hierarchy->GetControlPreferredEulerAngles(ControlElement, ControlElement->Settings.PreferredRotationOrder, true);
+			Hierarchy->SetControlPreferredEulerAngles(ControlElement, InitialAngles, ControlElement->Settings.PreferredRotationOrder);
 			ControlRig->SetControlLocalTransform(ElementToReset.Name, InitialLocalTransform, true, Context, true, true);
 
 			NotifyDrivenControls(ControlRig, ElementToReset, Context);
@@ -3847,13 +3840,13 @@ void FControlRigEditMode::ZeroTransforms(UControlRig* ControlRig, const FRigCont
 		}
 		else
 		{
-			ControlRig->GetHierarchy()->SetLocalTransform(ElementToReset, InitialLocalTransform, false, true, true);
+			Hierarchy->SetLocalTransform(ElementToReset, InitialLocalTransform, false, true, true);
 		}
 
 		//@helge not sure what to do if the non-default parent
-		if (UControlRigBlueprint* Blueprint = Cast<UControlRigBlueprint>(ControlRig->GetClass()->ClassGeneratedBy))
+		if (FControlRigAssetInterfacePtr Blueprint = ControlRig->GetClass()->ClassGeneratedBy)
 		{
-			Blueprint->Hierarchy->SetLocalTransform(ElementToReset, InitialLocalTransform);
+			Blueprint->GetHierarchy()->SetLocalTransform(ElementToReset, InitialLocalTransform);
 		}
 	}
 
@@ -3870,14 +3863,14 @@ void FControlRigEditMode::ZeroTransforms(UControlRig* ControlRig, const FRigCont
 				FRigControlElement* ControlElement = ControlRig->FindControl(ElementToReset.Name);
 				if (ControlElement && !ControlElement->Settings.bIsTransientControl)
 				{
-					FTransform GlobalTransform = ControlRig->GetHierarchy()->GetGlobalTransform(ElementToReset);
-					GlobalTransforms.Add(ElementToReset, GlobalTransform);
+					FTransform GlobalTransform = Hierarchy->GetGlobalTransform(ElementToReset);
+					GlobalTransforms.Emplace(ElementToReset, GlobalTransform);
 				}
 				NotifyDrivenControls(ControlRig, ElementToReset,Context);
 			}
 			else
 			{
-				FTransform GlobalTransform = ControlRig->GetHierarchy()->GetGlobalTransform(ElementToReset);
+				FTransform GlobalTransform = Hierarchy->GetGlobalTransform(ElementToReset);
 				GlobalTransforms.Add(ElementToReset, GlobalTransform);
 			}
 		}
@@ -3891,16 +3884,20 @@ void FControlRigEditMode::ZeroTransforms(UControlRig* ControlRig, const FRigCont
 					FRigControlElement* ControlElement = ControlRig->FindControl(ElementToReset.Name);
 					if (ControlElement && !ControlElement->Settings.bIsTransientControl)
 					{
-						ControlRig->GetHierarchy()->SwitchToParent(ElementToReset, *SpaceKey);
+						Hierarchy->SwitchToParent(ElementToReset, *SpaceKey);
 					}
 				}
 				else
 				{
-					ControlRig->GetHierarchy()->SwitchToParent(ElementToReset, *SpaceKey);
+					Hierarchy->SwitchToParent(ElementToReset, *SpaceKey);
 				}
 			}
 		}
+		
 		//set global transforms in this space // do it twice since ControlsInOrder is not really always in order
+		const FRigControlModifiedContext DefaultContext;
+		constexpr bool bNotify = true, bSetupUndo = true, bNoPython = false, bFixEuler = true;
+		
 		for (int32 SetHack = 0; SetHack < 2; ++SetHack)
 		{
 			const TGuardValue<bool> GuardEvaluationType(ControlRig->bEvaluationTriggeredFromInteraction, true);
@@ -3914,20 +3911,20 @@ void FControlRigEditMode::ZeroTransforms(UControlRig* ControlRig, const FRigCont
 						FRigControlElement* ControlElement = ControlRig->FindControl(ElementToReset.Name);
 						if (ControlElement && !ControlElement->Settings.bIsTransientControl)
 						{
-							ControlRig->SetControlGlobalTransform(ElementToReset.Name, *GlobalTransform, true);
+							ControlRig->SetControlGlobalTransform(ElementToReset.Name, *GlobalTransform, bNotify, DefaultContext, bSetupUndo, bNoPython, bFixEuler);
 							ControlRig->Evaluate_AnyThread();
 							NotifyDrivenControls(ControlRig, ElementToReset, Context);
 						}
 					}
 					else
 					{
-						ControlRig->GetHierarchy()->SetGlobalTransform(ElementToReset, *GlobalTransform, false, true, true);
+						Hierarchy->SetGlobalTransform(ElementToReset, *GlobalTransform, false, true, bSetupUndo);
 					}
 				}
 			}
 		}
+		
 		//send notifies
-
 		for (const FRigElementKey& ControlToReset : ControlsToReset)
 		{
 			FRigControlElement* ControlElement = ControlRig->FindControl(ControlToReset.Name);
@@ -4364,6 +4361,16 @@ void FControlRigEditMode::PostUndo()
 
 }
 
+void FControlRigEditMode::ClearOutHidden(UControlRig* InControlRig)
+{
+	ControlRigEditMode::Shapes::ClearOutHidden(InControlRig);
+}
+
+void FControlRigEditMode::ShowControlRigControls(UControlRig* InControlRig, const TSet<FString>& InNames, bool bVal)
+{
+	ControlRigEditMode::Shapes::ShowControlRigControls(InControlRig, InNames, bVal);
+}
+
 void FControlRigEditMode::RequestToRecreateControlShapeActors(UControlRig* ControlRig)
 { 
 	if (ControlRig)
@@ -4409,9 +4416,11 @@ bool FControlRigEditMode::TryUpdatingControlsShapes(UControlRig* InControlRig)
 	{
 		// not control needing shape so clear the shape actors
 		DestroyShapesActors(InControlRig);
+		ClearOutHidden(InControlRig);
 		return true;
 	}
 	
+
 	const TArray<TObjectPtr<AControlRigShapeActor>>& Shapes = *ShapeActors;
 	const int32 NumShapes = Shapes.Num();
 
@@ -4560,6 +4569,15 @@ void FControlRigEditMode::RecreateControlShapeActors()
 
 void FControlRigEditMode::CreateShapeActors(UControlRig* InControlRig)
 {
+	if (URigVMHost::IsGarbageOrDestroyed(WorldPtr))
+	{
+		return;
+	}
+	if (URigVMHost::IsGarbageOrDestroyed(WorldPtr->GetCurrentLevel()))
+	{
+		return;
+	}
+	
 	using namespace ControlRigEditMode::Shapes;
 	
 	if(bShowControlsAsOverlay)
@@ -5344,7 +5362,14 @@ void FControlRigEditMode::SetControlShapeTransform(
 			ControlRig->SetControlLocalTransform(InShapeActor->ControlName, LocalTransform, bNotify, Context, bUndo, bFixEulerFlips);
 			EvaluateRigIfAdditive();
 		}
+		else
+		{
+			KeyframeData.bConstraintSpace = true;
+		}
+	}
 
+	if (bNeedsConstraintPostProcess || ConstraintsCache.HasAnyActiveConstraint(GetHostingSceneComponent(ControlRig), World))
+	{
 		TGuardValue<bool> CompensateGuard(FMovieSceneConstraintChannelHelper::bDoNotCompensate, true);
 		const FConstraintsManagerController& Controller = FConstraintsManagerController::Get(World);
 		Controller.EvaluateAllConstraints();
@@ -5976,7 +6001,10 @@ void FControlRigEditMode::RemoveControlRig(UControlRig* InControlRig)
 	if (!URigVMHost::IsGarbageOrDestroyed(InControlRig))
 	{
 		InControlRig->ControlModified().RemoveAll(this);
-		InControlRig->GetHierarchy()->OnModified().RemoveAll(this);
+		if (URigHierarchy* Hierarchy = InControlRig->GetHierarchy())
+		{
+			Hierarchy->OnModified().RemoveAll(this);
+		}
 		InControlRig->OnPreConstructionForUI_AnyThread().RemoveAll(this);
 		InControlRig->OnPostConstruction_AnyThread().RemoveAll(this);
 	}
@@ -5990,6 +6018,7 @@ void FControlRigEditMode::RemoveControlRig(UControlRig* InControlRig)
 		DelegateHelpers.Remove(InControlRig);
 	}
 	DestroyShapesActors(InControlRig);
+	ClearOutHidden(InControlRig);
 	if (RuntimeControlRigs.IsValidIndex(Index))
 	{
 		RuntimeControlRigs.RemoveAt(Index);
@@ -6198,7 +6227,8 @@ void FControlRigEditMode::DestroyShapesActors(UControlRig* InControlRig)
 		{
 			DestroyShapesActorsFromWorld(ShapeActors.Value);
 		}
-		
+		ControlRigEditMode::Shapes::ClearOutHidden(nullptr);
+		ClearOutHidden(nullptr);
 		ControlRigShapeActors.Reset();
 		ControlRigsToRecreate.Reset();
 		
@@ -6221,42 +6251,44 @@ void FControlRigEditMode::DestroyShapesActors(UControlRig* InControlRig)
 
 USceneComponent* FControlRigEditMode::GetHostingSceneComponent(const UControlRig* ControlRig) const
 {
-	if (ControlRig == nullptr && GetControlRigs().Num() > 0)
+	const TArrayView<const TWeakObjectPtr<UControlRig>> Rigs = GetControlRigs();
+	if (!ControlRig && !Rigs.IsEmpty())
 	{
-		ControlRig = GetControlRigs()[0].Get();
+		ControlRig = Rigs[0].Get();
 	}
-	if (ControlRig)
+
+	const TSharedPtr<IControlRigObjectBinding>& ObjectBinding = ControlRig ? ControlRig->GetObjectBinding() : nullptr;
+	UObject* BoundObject = ObjectBinding ? ObjectBinding->GetBoundObject() : nullptr;
+	if (!BoundObject)
 	{
-		TSharedPtr<IControlRigObjectBinding> ObjectBinding = ControlRig->GetObjectBinding();
-		if (ObjectBinding.IsValid())
+		return nullptr;
+	}
+
+	if (USceneComponent* BoundSceneComponent = Cast<USceneComponent>(BoundObject))
+	{
+		return BoundSceneComponent;
+	}
+
+	if (const USkeleton* BoundSkeleton = Cast<USkeleton>(BoundObject))
+	{
+		// Bound to a Skeleton means we are previewing an Animation Sequence
+		if (WorldPtr && WorldPtr->PersistentLevel)
 		{
-			if (USceneComponent* BoundSceneComponent = Cast<USceneComponent>(ObjectBinding->GetBoundObject()))
+			const TObjectPtr<AActor>* PreviewActor = WorldPtr->PersistentLevel->Actors.FindByPredicate([](const TObjectPtr<AActor>& Actor)
 			{
-				return BoundSceneComponent;
-			}
-			else if (USkeleton* BoundSkeleton = Cast<USkeleton>(ObjectBinding->GetBoundObject()))
+				return Actor && Actor->GetClass() == AAnimationEditorPreviewActor::StaticClass();
+			});
+
+			if (PreviewActor)
 			{
-				// Bound to a Skeleton means we are previewing an Animation Sequence
-				if (WorldPtr)
+				if (UDebugSkelMeshComponent* DebugComponent = (*PreviewActor)->FindComponentByClass<UDebugSkelMeshComponent>())
 				{
-					TObjectPtr<AActor>* PreviewActor = WorldPtr->PersistentLevel->Actors.FindByPredicate([](TObjectPtr<AActor> Actor)
-					{
-						return Actor && Actor->GetClass() == AAnimationEditorPreviewActor::StaticClass();
-					});
-
-					if(PreviewActor)
-					{
-						if (UDebugSkelMeshComponent* DebugComponent = (*PreviewActor)->FindComponentByClass<UDebugSkelMeshComponent>())
-						{
-							return DebugComponent;
-						}
-					}
+					return DebugComponent;
 				}
-			}			
+			}
 		}
-		
-	}	
-
+	}
+	
 	return nullptr;
 }
 
@@ -6387,6 +6419,7 @@ void FControlRigEditMode::SetOnlySelectRigControls(bool Val)
 {
 	UControlRigEditModeSettings* Settings = GetMutableSettings();
 	Settings->bOnlySelectRigControls = Val;
+	Settings->SaveConfig();
 }
 
 bool FControlRigEditMode::GetOnlySelectRigControls()const
@@ -6725,7 +6758,7 @@ FInteractionDependencyCache& FControlRigEditMode::GetInteractionDependencies(UCo
 		NewDependency.WeakHierarchy = Hierarchy;
 
 		// NOTE: this is not enough for modular rigs since there are several VMs
-		const FRigVMDependenciesProvider DependencyProvider(Hierarchy, InControlRig->GetVM());
+		const FRigDependenciesProviderForControlRig DependencyProvider(InControlRig);
 		
 		for (int32 Index = 0; Index < SelectedControls.Num(); ++Index)
 		{
@@ -6957,11 +6990,11 @@ EPropertyKeyedStatus FDetailKeyFrameCacheAndHandler::GetPropertyKeyedStatus(cons
 		{
 			if (UAnimDetailsProxyBase* Proxy = Cast<UAnimDetailsProxyBase>(Object))
 			{
-				KeyedStatus = Proxy->GetPropertyKeyedStatus(PropertyHandle);
+				KeyedStatus = FMath::Max(KeyedStatus, Proxy->GetPropertyKeyedStatus(PropertyHandle));
 			}
 			else if (UAnimLayer* AnimLayer = (Object->GetTypedOuter<UAnimLayer>()))
 			{
-				KeyedStatus = AnimLayer->GetPropertyKeyedStatus(SequencerPtr, PropertyHandle);
+				KeyedStatus = FMath::Max(KeyedStatus, AnimLayer->GetPropertyKeyedStatus(SequencerPtr, PropertyHandle));
 			}
 		}
 		//else check to see if it's in sequencer
@@ -7085,6 +7118,171 @@ TOptional<FTransform> FControlRigEditMode::GetConstraintParentTransform(const UC
 	}
 
 	return Dummy;
+}
+
+void FControlRigEditMode::HandleActorMoving(AActor* InMovedActor)
+{
+	if (!bUpdateNonInteractingRigs && InMovedActor)
+	{
+		bUpdateNonInteractingRigs =
+			SelectedObjects.Contains(InMovedActor) ||
+			SelectedObjects.Contains(InMovedActor->GetRootComponent());
+
+		if (!bUpdateNonInteractingRigs)
+		{
+			constexpr bool bFromChildActors = true;
+			InMovedActor->ForEachComponent<USceneComponent>(
+				bFromChildActors,
+				[&Objects = SelectedObjects, &Found = bUpdateNonInteractingRigs](USceneComponent* Component) 
+				{
+					if (!Found)
+					{
+						Found = Objects.Contains(Component);
+					}
+				});
+		}
+	}
+}
+
+void FControlRigEditMode::CacheAnyOtherSelectedObjects()
+{
+	if (!IsInLevelEditor())
+	{
+		return;
+	}
+
+	SelectedObjects.Reset();
+	
+	// check actor selection (minus control shapes)
+	TArray< TWeakObjectPtr<UObject> > Selection;
+	GetModeManager()->GetSelectedActors()->GetSelectedObjects(Selection);
+	Selection.RemoveAll([](const TWeakObjectPtr<UObject>& WeakActor)
+	{
+		return !WeakActor.IsValid() || WeakActor->IsA<AControlRigShapeActor>();
+	});
+
+	if (!Selection.IsEmpty())
+	{
+		SelectedObjects.Reserve(Selection.Num());
+		for (TWeakObjectPtr<UObject> WeakActor: Selection)
+		{
+			if (AActor* Actor = Cast<AActor>(WeakActor))
+			{
+				SelectedObjects.Add(Actor);
+			}
+		}
+		return;
+	}
+	
+	// check component selection (minus bound components)
+	GetModeManager()->GetSelectedComponents()->GetSelectedObjects(Selection);
+	for (const TWeakObjectPtr<UControlRig>& ControlRigPtr : RuntimeControlRigs)
+	{
+		if (const TSharedPtr<IControlRigObjectBinding>& Binding = ControlRigPtr.IsValid() ? ControlRigPtr->GetObjectBinding() : nullptr)
+		{
+			if (UObject* BoundObject = Binding->GetBoundObject())
+			{
+				Selection.Remove(BoundObject);
+			}
+		}
+	}
+	SelectedObjects.Append(Selection);
+}
+
+void FControlRigEditMode::CacheNonInteractingRigsToUpdate()
+{
+	if (!IsInLevelEditor())
+	{
+		return;
+	}
+
+	bUpdateNonInteractingRigs = false;
+	NonInteractingRigs.Reset();
+
+	// cache any other rig which is not currently interacting
+	if (!InteractionScopes.IsEmpty())
+	{
+		TSet<TWeakObjectPtr<UControlRig>> InteractingRigs;
+		TSet<USceneComponent*> InteractingComponents;
+
+		for (const auto& [InteractingRig, InteractionScope] : InteractionScopes)
+		{
+			if (InteractingRig)
+			{
+				InteractingRigs.Add(InteractingRig);
+				if (USceneComponent* BoundComponent = GetHostingSceneComponent(InteractingRig))
+				{
+					InteractingComponents.Add(BoundComponent);
+				}
+			}
+		}
+
+		const TArrayView<const TWeakObjectPtr<UControlRig>> Rigs = GetControlRigs();
+		if (InteractingRigs.Num() == Rigs.Num())
+		{
+			return;
+		}
+		
+		for (const TWeakObjectPtr<UControlRig>& Rig: Rigs)
+		{
+			if (UControlRig* NonInteractingRig = Rig.Get(); !InteractingRigs.Contains(NonInteractingRig))
+			{
+				if (USceneComponent* BoundComponent = GetHostingSceneComponent(NonInteractingRig))
+				{
+					for (USceneComponent* ComponentToTick: InteractingComponents)
+					{
+						if (ConstraintsCache.HasAnyDependency(BoundComponent, ComponentToTick, WorldPtr))
+						{
+							NonInteractingRigs.Add(NonInteractingRig);
+							break;
+						}
+					}
+				}
+			}
+		}
+		return;
+	}
+
+	// cache all the rigs that are related to the external objects that might be interacted with
+	if (!SelectedObjects.IsEmpty())
+	{
+		for (const TWeakObjectPtr<UControlRig>& Rig: GetControlRigs())
+		{
+			if (UControlRig* NonInteractingRig = Rig.Get())
+			{
+				if (USceneComponent* BoundComponent = GetHostingSceneComponent(NonInteractingRig))
+				{
+					FComponentDependency ComponentDependency(BoundComponent, WorldPtr, ConstraintsCache);
+					
+					for (const TWeakObjectPtr<UObject>& SelectedObject: SelectedObjects)
+					{
+						if (UObject* Object = SelectedObject.Get())
+						{
+							if (AActor* Actor = Cast<AActor>(Object))
+							{
+								const TInlineComponentArray<USceneComponent*> Components(Actor);
+								const bool bDepends = Components.ContainsByPredicate([&ComponentDependency](USceneComponent* Component)
+								{
+									return ComponentDependency.DependsOn(Component);
+								});
+
+								if (bDepends)
+								{
+									NonInteractingRigs.Add(NonInteractingRig);
+									break;
+								}
+							}
+							else if (ComponentDependency.DependsOn(Object))
+							{
+								NonInteractingRigs.Add(NonInteractingRig);
+								break;
+							}
+						}
+					}
+				}
+			}
+		}
+	}
 }
 
 #undef LOCTEXT_NAMESPACE

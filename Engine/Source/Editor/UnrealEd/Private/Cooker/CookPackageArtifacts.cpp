@@ -5,10 +5,13 @@
 #include "Algo/Sort.h"
 #include "Algo/Unique.h"
 #include "AssetRegistry/IAssetRegistry.h"
+#include "Cooker/CookAssetRegistryAccessTracker.h"
 #include "Cooker/CookConfigAccessTracker.h"
 #include "Cooker/CookDependency.h"
+#include "Cooker/CookDependencyContext.h"
 #include "Cooker/CookEvents.h"
 #include "Cooker/CookGenerationHelper.h"
+#include "Cooker/CookGlobalDependencies.h"
 #include "Cooker/PackageBuildDependencyTracker.h"
 #include "CookOnTheSide/CookLog.h"
 #include "CookPackageSplitter.h"
@@ -53,7 +56,8 @@ bool FBuildDependencySet::HasKeyMatch(FName PackageName, const ITargetPlatform* 
 	}
 	if (CurrentKey.IsZero())
 	{
-		ECurrentKeyResult Result = TryCalculateCurrentKey(PackageName, TargetPlatform, GenerationHelper);
+		ECurrentKeyResult Result = TryCalculateCurrentKey(PackageName, TargetPlatform, GenerationHelper,
+			false /* bUpdateValues */);
 		if (Result != ECurrentKeyResult::Success)
 		{
 			CurrentKey.Reset();
@@ -65,7 +69,7 @@ bool FBuildDependencySet::HasKeyMatch(FName PackageName, const ITargetPlatform* 
 
 FBuildDependencySet::ECurrentKeyResult FBuildDependencySet::TryCalculateCurrentKey(FName PackageName,
 	const ITargetPlatform* TargetPlatform, FGenerationHelper* GenerationHelper,
-	TArray<TPair<ELogVerbosity::Type, FString>>* OutMessages)
+	bool bUpdateValues, TArray<TPair<ELogVerbosity::Type, FString>>* OutMessages)
 {
 	IAssetRegistry* AssetRegistry = IAssetRegistry::Get();
 	if (PackageName.IsNone())
@@ -84,23 +88,27 @@ FBuildDependencySet::ECurrentKeyResult FBuildDependencySet::TryCalculateCurrentK
 		if (OutMessages) OutMessages->Emplace(ELogVerbosity::Error, TEXT("EditorDomain is unavailable."));
 		return ECurrentKeyResult::Error;
 	}
+	
 	FBlake3 KeyBuilder;
-	KeyBuilder.Update(&CookIncrementalVersion, sizeof(CookIncrementalVersion));
+
+	FBlake3Hash GlobalDependencies = GetGlobalDependenciesHash(TargetPlatform);
+	KeyBuilder.Update(&GlobalDependencies, sizeof(GlobalDependencies));
 
 	ECurrentKeyResult Result = ECurrentKeyResult::Success;
 	FCookDependencyContext Context(&KeyBuilder,
-		[&Result, OutMessages](ELogVerbosity::Type Verbosity, FString&& Message)
+		[&Result, OutMessages](ELogVerbosity::Type Verbosity, FString&& Message, bool bInvalidated)
 		{
 			if (OutMessages)
 			{
 				OutMessages->Emplace(Verbosity, MoveTemp(Message));
 			}
-		},
-		[&Result](ELogVerbosity::Type Verbosity)
-		{
-			ECurrentKeyResult NewResult = Verbosity <= ELogVerbosity::Error
-				? ECurrentKeyResult::Error : ECurrentKeyResult::Invalidated;
-			Result = FMath::Max(Result, NewResult);
+
+			if (bInvalidated)
+			{
+				ECurrentKeyResult NewResult = Verbosity <= ELogVerbosity::Error
+					? ECurrentKeyResult::Error : ECurrentKeyResult::Invalidated;
+				Result = FMath::Max(Result, NewResult);
+			}
 		},
 		PackageName);
 
@@ -136,8 +144,12 @@ FBuildDependencySet::ECurrentKeyResult FBuildDependencySet::TryCalculateCurrentK
 				}
 				if (PackageDigest.IsSuccessful())
 				{
-					PackageDependency.SetValue(PackageDigest.Hash);
-					KeyBuilder.Update(PackageDependency.GetRawValue(), FCookDependency::ValueSizeInBytes);
+					FBlake3Hash ConvertedHash = FCookDependency::ConvertToHash(PackageDigest.Hash);
+					if (bUpdateValues)
+					{
+						PackageDependency.SetValue(ConvertedHash);
+					}
+					KeyBuilder.Update(&ConvertedHash.GetBytes(), sizeof(ConvertedHash.GetBytes()));
 					
 					continue;
 				}
@@ -165,8 +177,12 @@ FBuildDependencySet::ECurrentKeyResult FBuildDependencySet::TryCalculateCurrentK
 				KeyBuilder.Update(&Marker, sizeof(Marker));
 				if (!Value.IsEmpty())
 				{
-					ConfigDependency.SetValue(FUtf8String(Value));
-					KeyBuilder.Update(ConfigDependency.GetRawValue(), FCookDependency::ValueSizeInBytes);
+					FBlake3Hash ConvertedHash = FCookDependency::ConvertToHash(FUtf8String(Value));
+					if (bUpdateValues)
+					{
+						ConfigDependency.SetValue(ConvertedHash);
+					}
+					KeyBuilder.Update(&ConvertedHash.GetBytes(), sizeof(ConvertedHash.GetBytes()));
 				}
 			}
 			break;
@@ -174,7 +190,7 @@ FBuildDependencySet::ECurrentKeyResult FBuildDependencySet::TryCalculateCurrentK
 
 		case ECookDependency::NativeClass:
 		{
-			UE::EditorDomain::TryAppendClassDigests(Batch, KeyBuilder, Context);
+			UE::EditorDomain::TryAppendClassDigests(Batch, KeyBuilder, Context, bUpdateValues);
 			break;
 		}
 
@@ -191,23 +207,30 @@ FBuildDependencySet::ECurrentKeyResult FBuildDependencySet::TryCalculateCurrentK
 			Hashes.SetNum(PackageNames.Num());
 			FCoreRedirects::GetHashOfRedirectsAffectingPackages(PackageNames, Hashes);
 
-			for(int Index = 0; Index < Hashes.Num(); ++Index)
+			for (int Index = 0; Index < Hashes.Num(); ++Index)
 			{
 				const FBlake3Hash& Hash = Hashes[Index];
 				FCookDependency& RedirectionDependency = Batch[Index];
 
-				RedirectionDependency.SetValue(Hash);
-				KeyBuilder.Update(RedirectionDependency.GetRawValue(), FCookDependency::ValueSizeInBytes);
+				if (bUpdateValues)
+				{
+					RedirectionDependency.SetValue(Hash);
+				}
+				KeyBuilder.Update(&Hash, sizeof(Hash));
 			}
 
-			FCoreRedirects::AppendHashOfGlobalRedirects(KeyBuilder);
 			break;
 		}
 
 		default:
 			for (FCookDependency& BatchDependency : Batch)
 			{
-				BatchDependency.UpdateHash(Context);
+				FBlake3Hash Hash;
+				BatchDependency.UpdateHash(Context, &Hash);
+				if (bUpdateValues)
+				{
+					BatchDependency.SetValue(Hash);
+				}
 			}
 			break;
 		}
@@ -218,6 +241,146 @@ FBuildDependencySet::ECurrentKeyResult FBuildDependencySet::TryCalculateCurrentK
 		CurrentKey = KeyBuilder.Finalize();
 	}
 	return Result;
+}
+
+bool FBuildDependencySet::TryGetModifiedDependencies(FName PackageName, const ITargetPlatform* TargetPlatform,
+	FGenerationHelper* GenerationHelper, TArray<FString>& OutModifiedDependencies) const
+{
+	if (!bValid)
+	{
+		return false;
+	}
+	if (StoredKey.IsZero())
+	{
+		return false;
+	}
+	if (PackageName.IsNone())
+	{
+		return false;
+	}
+	FEditorDomain* EditorDomain = FEditorDomain::Get();
+	if (!EditorDomain)
+	{
+		return false;
+	}
+
+	for (const FCookDependency& Dependency : Dependencies)
+	{
+		// Some CookDependency types can not handle Update being called, because their Update relies on functions
+		// only available outside of the CoreUObject module. Handle those types.
+		switch (Dependency.GetType())
+		{
+		case ECookDependency::Package:
+		{
+			FName DependencyPackageName = Dependency.GetPackageName();
+			UE::EditorDomain::FPackageDigest PackageDigest = EditorDomain->GetPackageDigest(DependencyPackageName);
+			if (!PackageDigest.IsSuccessful() && GenerationHelper)
+			{
+				PackageDigest = GenerationHelper->GetPackageDigest(DependencyPackageName, TargetPlatform);
+			}
+			if (!PackageDigest.IsSuccessful())
+			{
+				OutModifiedDependencies.Add(FString::Printf(TEXT("%s: %s: Could not get current PackageDigest"),
+					LexToString(Dependency.GetType()), *Dependency.GetDebugIdentifier()));
+			}
+			else
+			{
+				FBlake3Hash CurrentValue = FCookDependency::ConvertToHash(PackageDigest.Hash);
+				if (CurrentValue != Dependency.GetHashValue())
+				{
+					OutModifiedDependencies.Add(FString::Printf(TEXT("%s: %s: %s -> %s"),
+						LexToString(Dependency.GetType()), *Dependency.GetDebugIdentifier(),
+						*LexToString(Dependency.GetHashValue()), *LexToString(CurrentValue)));
+				}
+			}
+			break;
+		}
+
+		case ECookDependency::Config:
+		{
+#if UE_WITH_CONFIG_TRACKING
+			using namespace UE::ConfigAccessTracking;
+			FCookConfigAccessTracker& ConfigTracker = FCookConfigAccessTracker::Get();
+#endif
+			FString Value;
+#if UE_WITH_CONFIG_TRACKING
+			Value = ConfigTracker.GetValue(Dependency.GetConfigAccessData());
+#endif
+			FBlake3Hash CurrentValue = FCookDependency::ConvertToHash(FUtf8String(Value));
+			if (CurrentValue != Dependency.GetHashValue())
+			{
+				OutModifiedDependencies.Add(FString::Printf(TEXT("%s: %s: %s -> %s"),
+					LexToString(Dependency.GetType()), *Dependency.GetDebugIdentifier(),
+					*LexToString(Dependency.GetHashValue()), *LexToString(CurrentValue)));
+			}
+			break;
+		}
+
+		case ECookDependency::NativeClass:
+		{
+			FStringView ClassPath = Dependency.GetClassPath();
+			TOptional<FBlake3Hash> CurrentValue = UE::EditorDomain::TryGetClassDigest(FTopLevelAssetPath(ClassPath));
+			if (!CurrentValue)
+			{
+				OutModifiedDependencies.Add(FString::Printf(TEXT("%s: %s: Could not get current ClassDigest"),
+					LexToString(Dependency.GetType()), *Dependency.GetDebugIdentifier()));
+			}
+			else if (*CurrentValue != Dependency.GetHashValue())
+			{
+				OutModifiedDependencies.Add(FString::Printf(TEXT("%s: %s: %s -> %s"),
+					LexToString(Dependency.GetType()), *Dependency.GetDebugIdentifier(),
+					*LexToString(Dependency.GetHashValue()), *LexToString(*CurrentValue)));
+			}
+			break;
+		}
+
+		case ECookDependency::RedirectionTarget:
+		{
+			FName DependencyPackageName = Dependency.GetPackageName();
+
+			TArray<FName, TInlineAllocator<1>> PackageNames;
+			PackageNames.Add(DependencyPackageName);
+			TArray<FBlake3Hash> Hashes;
+			Hashes.SetNum(PackageNames.Num());
+			FCoreRedirects::GetHashOfRedirectsAffectingPackages(PackageNames, Hashes);
+
+			FBlake3Hash& CurrentValue = Hashes[0];
+			if (CurrentValue != Dependency.GetHashValue())
+			{
+				OutModifiedDependencies.Add(FString::Printf(TEXT("%s: %s: %s -> %s"),
+					LexToString(Dependency.GetType()), *Dependency.GetDebugIdentifier(),
+					*LexToString(Dependency.GetHashValue()), *LexToString(CurrentValue)));
+			}
+			break;
+		}
+
+		default:
+		{
+			FBlake3 KeyBuilder;
+			FCookDependencyContext Context(&KeyBuilder,
+				[&OutModifiedDependencies, &Dependency](ELogVerbosity::Type Verbosity, FString&& Message, bool bInvalidated)
+				{
+					if (bInvalidated)
+					{
+						OutModifiedDependencies.Add(FString::Printf(TEXT("%s: %s: ReportInvalidated was called : %s"),
+							LexToString(Dependency.GetType()), *Dependency.GetDebugIdentifier(), *Message));
+					}
+				},
+				PackageName);
+	
+			FBlake3Hash CurrentValue;
+			Dependency.UpdateHash(Context, &CurrentValue);
+			if (CurrentValue != Dependency.GetHashValue())
+			{
+				OutModifiedDependencies.Add(FString::Printf(TEXT("%s: %s: %s -> %s"),
+					LexToString(Dependency.GetType()), *Dependency.GetDebugIdentifier(),
+					*LexToString(Dependency.GetHashValue()), *LexToString(CurrentValue)));
+			}
+			break;
+		}
+		}
+	}
+	return true;
 }
 
 void FBuildDependencySet::Empty()
@@ -470,6 +633,32 @@ bool FBuildDependencySet::TryCollectInternal(FBuildResultDependenciesMap& InOutR
 		}
 	}
 #endif
+
+	{
+		UE::CookAssetRegistryAccessTracker::FCookAssetRegistryAccessTracker& AssetRegistryTracker = UE::CookAssetRegistryAccessTracker::FCookAssetRegistryAccessTracker::Get();
+		TArray<UE::CookAssetRegistryAccessTracker::FRecord> Records = AssetRegistryTracker.GetRecords(PackageName, TargetPlatform);
+		for (const UE::CookAssetRegistryAccessTracker::FRecord& Record : Records)
+		{
+			DefaultResultDependencies.Add(FCookDependency::AssetRegistryQuery(Record.Filter));
+
+			if (Record.bAddPackageDependencies)
+			{
+				// Add as package dependency each package from the result of the query.
+				TSet<FName> ResultPackageNames;
+				AssetRegistry->EnumerateAssets(Record.Filter, [&ResultPackageNames](const FAssetData& AssetData)
+					{
+						ResultPackageNames.Add(AssetData.PackageName);
+						return true;
+					}, UE::AssetRegistry::EEnumerateAssetsFlags::None);
+
+				for (const FName& ResultPackageName : ResultPackageNames)
+				{
+					DefaultResultDependencies.Add(FCookDependency::Package(ResultPackageName));
+				}
+			}
+		}
+	}
+
 	if (!UntrackedSoftPackageReferences.IsEmpty())
 	{
 		TArray<FCookDependency>& SaveDependencies = InOutResultDependencies.FindOrAdd(BuildResult::NAME_Save);
@@ -781,10 +970,42 @@ bool FPackageArtifacts::HasKeyMatch(const ITargetPlatform* TargetPlatform, FGene
 	return bValid && SaveBuildDependencies.HasKeyMatch(PackageName, TargetPlatform, GenerationHelper);
 }
 
-FBuildDependencySet::ECurrentKeyResult FPackageArtifacts::TryCalculateCurrentKey(const ITargetPlatform* TargetPlatform,
-	FGenerationHelper* GenerationHelper, TArray<TPair<ELogVerbosity::Type, FString>>* OutMessages)
+bool FPackageArtifacts::TryGetModifiedDependencies(const ITargetPlatform* TargetPlatform,
+	FGenerationHelper* GenerationHelper, TArray<FString>& OutModifiedDependencies) const
 {
-	return SaveBuildDependencies.TryCalculateCurrentKey(PackageName, TargetPlatform, GenerationHelper, OutMessages);
+	if (!bValid)
+	{
+		return false;
+	}
+	return SaveBuildDependencies.TryGetModifiedDependencies(PackageName, TargetPlatform, GenerationHelper,
+		OutModifiedDependencies);
+}
+
+TOptional<bool> FPackageArtifacts::GetIsPackageModified() const
+{
+	if (!bValid)
+	{
+		return TOptional<bool>();
+	}
+	IAssetRegistry* AssetRegistry = IAssetRegistry::Get();
+	if (!AssetRegistry)
+	{
+		return TOptional<bool>();
+	}
+
+	TOptional<FAssetPackageData> CurrentValue = AssetRegistry->GetAssetPackageDataCopy(PackageName);
+	if (!CurrentValue)
+	{
+		return TOptional<bool>();
+	}
+	return TOptional<bool>(CurrentValue->GetPackageSavedHash() != StoredPackageSavedHash);
+}
+
+FBuildDependencySet::ECurrentKeyResult FPackageArtifacts::TryCalculateCurrentKey(const ITargetPlatform* TargetPlatform,
+	FGenerationHelper* GenerationHelper, bool bUpdateValues, TArray<TPair<ELogVerbosity::Type, FString>>* OutMessages)
+{
+	return SaveBuildDependencies.TryCalculateCurrentKey(PackageName, TargetPlatform, GenerationHelper, bUpdateValues,
+		OutMessages);
 }
 
 void FPackageArtifacts::Empty()
@@ -845,6 +1066,13 @@ bool LoadFromCompactBinary(FCbObjectView ObjectView, UE::Cook::FPackageArtifacts
 				return false;
 			}
 		}
+		if (FieldView.GetName().Equals(UTF8TEXTVIEW("PackageSavedHash")))
+		{
+			if (!LoadFromCompactBinary(FieldView++, Artifacts.StoredPackageSavedHash))
+			{
+				return false;
+			}
+		}
 		if (FieldView == Last)
 		{
 			++FieldView;
@@ -877,6 +1105,7 @@ FCbWriter& operator<<(FCbWriter& Writer, const UE::Cook::FPackageArtifacts& Arti
 	{
 		Writer << "RuntimeDependencies" << Artifacts.RuntimeDependencies;
 	}
+	Writer << "PackageSavedHash" << Artifacts.StoredPackageSavedHash;
 
 	Writer.EndObject();
 	return Writer;
@@ -1067,84 +1296,162 @@ FIncrementalCookAttachments FIncrementalCookAttachments::Collect(const UPackage*
 	return Result;
 }
 
-void FIncrementalCookAttachments::Fetch(TArrayView<FName> PackageNames, const ITargetPlatform* TargetPlatform,
-	ICookedPackageWriter* PackageWriter,
-	TUniqueFunction<void(FName PackageName, FIncrementalCookAttachments&& Result)>&& Callback)
+void FIncrementalCookAttachments::Fetch(TArrayView<FPackageIncrementalCookId> PackageIds,
+	const ITargetPlatform* TargetPlatform, ICookedPackageWriter* PackageWriter,
+	TFunction<void(FName PackageName, FIncrementalCookAttachments&& Result)>&& Callback)
 {
 	using namespace UE::TargetDomain;
+
+	if (!TargetPlatform && !GEditorDomainOplog)
+	{
+		for (const FPackageIncrementalCookId& Id : PackageIds)
+		{
+			Callback(Id.PackageName, FIncrementalCookAttachments());
+		}
+		return;
+	}
 
 	struct FInProgressResult
 	{
 		FIncrementalCookAttachments Result;
+		EWhereCooked WhereCooked = EWhereCooked::ThisSession;
 		int ReceivedAttachmentCount = 0;
 	};
 	TMap<FName, FInProgressResult> InProgressResults;
-	TArray<FUtf8StringView> RequestedAttachments = { PackageArtifactsAttachmentKey, BuildDefinitionsAttachmentKey,
-		ImportsCheckerAttachmentKey, LogMessagesAttachmentKey };
+	InProgressResults.Reserve(PackageIds.Num());
 
-	if (TargetPlatform || GEditorDomainOplog)
+	TArray<FName> SessionOplogNames;
+	TArray<FName> BaseGameOplogNames;
+	TArray<FName> EditorDomainNames;
+	if (TargetPlatform)
 	{
-		auto OnOplogAttachment =
-			[PackageWriter, Callback = MoveTemp(Callback), RequestedAttachmentNum = RequestedAttachments.Num(), InProgressResults = MoveTemp(InProgressResults)]
-			(FName PackageName, FUtf8StringView AttachmentKey, FCbObject&& Attachment) mutable
+		check(PackageWriter);
+		for (const FPackageIncrementalCookId& Id : PackageIds)
+		{
+			InProgressResults.FindOrAdd(Id.PackageName).WhereCooked = Id.WhereCooked;
+			switch (Id.WhereCooked)
 			{
-				FInProgressResult& InProgressResult = InProgressResults.FindOrAdd(PackageName);
-				InProgressResult.ReceivedAttachmentCount++;
-				if (AttachmentKey == PackageArtifactsAttachmentKey)
-				{
-					if (PackageWriter)
+			case EWhereCooked::ThisSession:
+				SessionOplogNames.Add(Id.PackageName);
+				break;
+			case EWhereCooked::BaseGame:
+				BaseGameOplogNames.Add(Id.PackageName);
+				break;
+			case EWhereCooked::ExtraReleaseVersionAssets:
+				UE_CALL_ONCE([&]
 					{
-						InProgressResult.Result.CommitStatus = PackageWriter->GetCommitStatus(PackageName);
-					}
-					else
+						UE_LOG(LogCook, Warning, TEXT("CookDependency fetch was requested for package %s with EWhereCooked::ExtraReleaseVersionAssets, which is not handled. ")
+							TEXT("TransitiveBuildDepencies will be missing and false positive incremental skips could result."),
+							*Id.PackageName.ToString(), Id.WhereCooked);
+					});
+				Callback(Id.PackageName, FIncrementalCookAttachments());
+				break;
+			default:
+				UE_CALL_ONCE([&]
 					{
-						InProgressResult.Result.CommitStatus = Attachment ? IPackageWriter::ECommitStatus::Success
-							: IPackageWriter::ECommitStatus::NotCommitted;
-					}
-
-					if (LoadFromCompactBinary(MoveTemp(Attachment), InProgressResult.Result.Artifacts))
-					{
-						InProgressResult.Result.Artifacts.PackageName = PackageName;
-					}
-				}
-				else if (AttachmentKey == BuildDefinitionsAttachmentKey)
-				{
-					LoadFromCompactBinary(MoveTemp(Attachment), InProgressResult.Result.BuildDefinitions);
-				}
-				else if (AttachmentKey == ImportsCheckerAttachmentKey)
-				{
-					LoadFromCompactBinary(Attachment.AsFieldView(), InProgressResult.Result.ImportsCheckerData);
-				}
-				else if (AttachmentKey == LogMessagesAttachmentKey)
-				{
-					FLogMessagesArray LogMessagesArray(InProgressResult.Result.LogMessages);
-					LoadFromCompactBinary(Attachment.AsFieldView(), LogMessagesArray);
-				}
-
-				if (InProgressResult.ReceivedAttachmentCount == RequestedAttachmentNum)
-				{
-					Callback(PackageName, MoveTemp(InProgressResult.Result));
-					InProgressResults.Remove(PackageName);
-				}
-			};
-
-		if (PackageWriter)
-		{
-			PackageWriter->GetOplogAttachments(PackageNames,
-				RequestedAttachments, MoveTemp(OnOplogAttachment));
-		}
-		else
-		{
-			GEditorDomainOplog->GetOplogAttachments(PackageNames,
-				RequestedAttachments, MoveTemp(OnOplogAttachment));
+						UE_LOG(LogCook, Warning, TEXT("CookDependency fetch was requested for package %s with EWhereCooked value %d, which is not handled. ")
+							TEXT("TransitiveBuildDepencies will be missing and false positive incremental skips could result."),
+							*Id.PackageName.ToString(), Id.WhereCooked);
+					});
+				Callback(Id.PackageName, FIncrementalCookAttachments());
+				break;
+			}
 		}
 	}
 	else
 	{
-		for (FName PackageName : PackageNames)
+		for (const FPackageIncrementalCookId& Id : PackageIds)
 		{
-			Callback(PackageName, FIncrementalCookAttachments());
+			// EditorDomainNames are called with AttachmentsForIncrementalSkipAndBuildDependencies
+			check(Id.WhereCooked == EWhereCooked::ThisSession);
+			InProgressResults.FindOrAdd(Id.PackageName).WhereCooked = EWhereCooked::ThisSession;
+			EditorDomainNames.Add(Id.PackageName);
 		}
+	}
+
+	FUtf8StringView AttachmentsForIncrementalSkipAndBuildDependenciesArray[] =
+	{ PackageArtifactsAttachmentKey, ImportsCheckerAttachmentKey, BuildDefinitionsAttachmentKey,
+		LogMessagesAttachmentKey };
+	TArrayView<FUtf8StringView> AttachmentsForIncrementalSkipAndBuildDependencies(
+		AttachmentsForIncrementalSkipAndBuildDependenciesArray);
+	FUtf8StringView AttachmentsForBuildDependenciesArray[] =
+	{ PackageArtifactsAttachmentKey, ImportsCheckerAttachmentKey };
+	TArrayView<FUtf8StringView> AttachmentsForBuildDependencies(AttachmentsForBuildDependenciesArray);
+
+	TFunction<void(FName , FUtf8StringView, FCbObject&&)> OnOplogAttachment =
+		[PackageWriter, Callback = MoveTemp(Callback), AttachmentsForIncrementalSkipAndBuildDependenciesNum = AttachmentsForIncrementalSkipAndBuildDependencies.Num(),
+		AttachmentsForBuildDependenciesNum = AttachmentsForBuildDependencies.Num(),
+		InProgressResults = MoveTemp(InProgressResults)]
+		(FName PackageName, FUtf8StringView AttachmentKey, FCbObject&& Attachment) mutable
+		{
+			FInProgressResult& InProgressResult = InProgressResults.FindOrAdd(PackageName);
+			InProgressResult.ReceivedAttachmentCount++;
+			if (AttachmentKey == PackageArtifactsAttachmentKey)
+			{
+				if (PackageWriter && InProgressResult.WhereCooked == EWhereCooked::ThisSession)
+				{
+					InProgressResult.Result.CommitStatus = PackageWriter->GetCommitStatus(PackageName);
+				}
+				else
+				{
+					InProgressResult.Result.CommitStatus = Attachment ? IPackageWriter::ECommitStatus::Success
+						: IPackageWriter::ECommitStatus::NotCommitted;
+				}
+
+				if (LoadFromCompactBinary(MoveTemp(Attachment), InProgressResult.Result.Artifacts))
+				{
+					InProgressResult.Result.Artifacts.PackageName = PackageName;
+				}
+			}
+			else if (AttachmentKey == BuildDefinitionsAttachmentKey)
+			{
+				LoadFromCompactBinary(MoveTemp(Attachment), InProgressResult.Result.BuildDefinitions);
+			}
+			else if (AttachmentKey == ImportsCheckerAttachmentKey)
+			{
+				LoadFromCompactBinary(Attachment.AsFieldView(), InProgressResult.Result.ImportsCheckerData);
+			}
+			else if (AttachmentKey == LogMessagesAttachmentKey)
+			{
+				FLogMessagesArray LogMessagesArray(InProgressResult.Result.LogMessages);
+				LoadFromCompactBinary(Attachment.AsFieldView(), LogMessagesArray);
+			}
+
+			int32 RequestedAttachmentNum = InProgressResult.WhereCooked == EWhereCooked::ThisSession
+				? AttachmentsForIncrementalSkipAndBuildDependenciesNum : AttachmentsForBuildDependenciesNum;
+			if (InProgressResult.ReceivedAttachmentCount == RequestedAttachmentNum)
+			{
+				Callback(PackageName, MoveTemp(InProgressResult.Result));
+			}
+		};
+	
+
+	if (!SessionOplogNames.IsEmpty())
+	{
+		auto UniqueCallback = [OnOplogAttachment](FName PackageName, FUtf8StringView AttachmentKey, FCbObject&& Attachment)
+			{
+				OnOplogAttachment(PackageName, AttachmentKey, MoveTemp(Attachment));
+			};
+		PackageWriter->GetOplogAttachments(SessionOplogNames,
+			AttachmentsForIncrementalSkipAndBuildDependencies, MoveTemp(UniqueCallback));
+	}
+	if (!BaseGameOplogNames.IsEmpty())
+	{
+		auto UniqueCallback = [OnOplogAttachment](FName PackageName, FUtf8StringView AttachmentKey, FCbObject&& Attachment)
+			{
+				OnOplogAttachment(PackageName, AttachmentKey, MoveTemp(Attachment));
+			};
+		PackageWriter->GetBaseGameOplogAttachments(BaseGameOplogNames, AttachmentsForBuildDependencies,
+			MoveTemp(UniqueCallback));
+	}
+	if (!EditorDomainNames.IsEmpty())
+	{
+		auto UniqueCallback = [OnOplogAttachment](FName PackageName, FUtf8StringView AttachmentKey, FCbObject&& Attachment)
+			{
+				OnOplogAttachment(PackageName, AttachmentKey, MoveTemp(Attachment));
+			};
+		GEditorDomainOplog->GetOplogAttachments(EditorDomainNames,
+			AttachmentsForIncrementalSkipAndBuildDependencies, MoveTemp(UniqueCallback));
 	}
 }
 
@@ -1194,6 +1501,8 @@ FPackageArtifacts FPackageArtifacts::Collect(const UPackage* Package, const ITar
 	FPackageArtifacts Result;
 	Result.PackageName = PackageName;
 	Result.bHasSaveResults = bHasSaveResult;
+	TOptional<FAssetPackageData> AssetPackageData = AssetRegistry->GetAssetPackageDataCopy(PackageName);
+	Result.StoredPackageSavedHash = AssetPackageData ? AssetPackageData->GetPackageSavedHash() : FIoHash();
 
 	// Store input+collected RuntimeDependencies on the result
 	Algo::Sort(InRuntimeDependencies, FNameLexicalLess());
@@ -1205,7 +1514,7 @@ FPackageArtifacts FPackageArtifacts::Collect(const UPackage* Package, const ITar
 	Result.LoadBuildDependencies.SetName(BuildResult::NAME_Load);
 	Result.LoadBuildDependencies.SetNormalizedDependencies(MoveTemp(LoadDependencies));
 		Result.LoadBuildDependencies.TryCalculateCurrentKey(PackageName, TargetPlatform,
-			nullptr /* GenerationHelper */, nullptr /* OutMessages */);
+			nullptr /* GenerationHelper */, true /* bUpdateValues */, nullptr /* OutMessages */);
 		Result.LoadBuildDependencies.StoreCurrentKey();
 		Result.LoadBuildDependencies.SetValid(true);
 
@@ -1220,7 +1529,7 @@ FPackageArtifacts FPackageArtifacts::Collect(const UPackage* Package, const ITar
 	Result.SaveBuildDependencies.SetName(BuildResult::NAME_Save);
 	Result.SaveBuildDependencies.SetNormalizedDependencies(MoveTemp(SaveDependencies));
 	FBuildDependencySet::ECurrentKeyResult CurrentKeyResult = Result.SaveBuildDependencies.TryCalculateCurrentKey(
-		PackageName, TargetPlatform, GenerationHelper, OutMessages);
+		PackageName, TargetPlatform, GenerationHelper, true /* bUpdateValues */, OutMessages);
 	if (CurrentKeyResult == FBuildDependencySet::ECurrentKeyResult::Error)
 	{
 		return FPackageArtifacts();

@@ -8,10 +8,18 @@
 namespace UE::Interchange
 {
 	/**
-	 * Replaces any unsupported characters with "_" character, and removes namespace indicator ":" character
-	 * #todo_interchange: Replace with SanitizeObjectName from InterchangeManager.cpp
+	 * Sanitize InOutName so it's both filename and FName compatible.
+	 * @param InOutName The name to sanitize in place, will be replaced by "Null" if empty or invalid for FName.
 	 */
-	INTERCHANGECORE_API void SanitizeName(FString& OutName, bool bIsJoint = false);
+	INTERCHANGECORE_API void SanitizeName(FString& InOutName, bool bIsJoint = false);
+
+	/**
+	 * Returns a sanitized copy of InName, that is both filename and FName compatible.
+	 * Returns "Null" if empty or invalid for FName.
+	 */
+	INTERCHANGECORE_API FString MakeSanitizedName(const FString& InName, bool bIsJoint = false);
+
+	UE_DEPRECATED(5.7, "Use MakeSanitizedName instead.")
 	INTERCHANGECORE_API FString MakeName(const FString& InName, bool bIsJoint = false);
 
 	/**

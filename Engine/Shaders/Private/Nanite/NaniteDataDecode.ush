@@ -7,6 +7,7 @@
 #include "../SceneData.ush"
 #include "../WaveOpUtil.ush"
 #include "../BoneTransform.ush"
+#include "../Skinning/SkinningDataDecode.ush"
 #include "/Engine/Shared/NaniteDefinitions.h"
 #include "/Engine/Shared/SkinningDefinitions.h"
 #include "/Engine/Shared/HLSLStaticAssert.h"
@@ -15,6 +16,22 @@
 #ifndef DEBUG_FLAGS
 	#define DEBUG_FLAGS 0
 #endif
+
+/**
+ * NOTE: These must match!
+ * NANITE_EXTENDED_VISIBLE_CLUSTERS 	= Nanite::FGlobalResources::UseExtendedClusterSize and 
+ * NANITE_CANDIDATE_CLUSTER_SIZE_DWORDS	= Nanite::FGlobalResources::GetCandidateClusterSize() / 4
+ **/
+#define NANITE_EXTENDED_VISIBLE_CLUSTERS			(NANITE_ASSEMBLY_DATA || NANITE_VOXEL_DATA)
+#if NANITE_EXTENDED_VISIBLE_CLUSTERS
+	#define NANITE_CANDIDATE_CLUSTER_SIZE_DWORDS	3
+#else
+	#define NANITE_CANDIDATE_CLUSTER_SIZE_DWORDS	2
+#endif
+
+#define NANITE_CLUSTER_TYPE_UNKNOWN		0
+#define NANITE_CLUSTER_TYPE_TRIANGLES	1
+#define NANITE_CLUSTER_TYPE_VOXELS		2
 
 uint GetHWClusterCounterIndex(uint InRenderFlags)
 {
@@ -123,20 +140,15 @@ struct FBrick
 	int3	StartPos;
 	uint3	BrickMax;
 	uint	VertOffset;
+	uint	BoneIndex;
 };
 
 struct FClusterBoneInfluence
 {
 	uint	BoneIndex;
-#if NANITE_USE_PRECISE_SKINNING_BOUNDS
-	float	MinWeight;
-	float	MaxWeight;
-	float3	BoundMin;
-	float3	BoundMax;
-#endif
 };
 
-struct FVoxelBoneInfluence
+struct FBoneInfluence
 {
 	uint	BoneIndex;
 	float	Weight;
@@ -151,8 +163,7 @@ struct FHierarchyNodeSlice
 	float	MaxParentLODError;
 	uint	ChildStartReference;	// Can be node (index) or cluster (page:cluster)
 	uint	NumChildren;
-	uint	StartPageIndex;
-	uint	NumPages;
+	uint	ResourcePageRangeKey;
 	uint 	AssemblyTransformIndex;
 	bool	bEnabled;
 	bool	bLoaded;
@@ -182,6 +193,7 @@ struct FNaniteView
 	FDFMatrix	PrevClipToWorld;
 
 	float3x3	FirstPersonTransform;
+	float3x3	PrevFirstPersonTransform;
 
 	float4		TranslatedGlobalClipPlane;
 
@@ -189,9 +201,10 @@ struct FNaniteView
 	float4		ViewSizeAndInvSize;
 	float4		ClipSpaceScaleOffset;
 	float4      MaterialCacheUnwrapMinAndInvSize;
-	float4      MaterialCachePageAdvanceAndInvCount;
+	float4      MaterialCachePageOffsetAndInvSize;
 	FDFVector3	PreViewTranslation;
 	FDFVector3	PrevPreViewTranslation;
+	FDFVector3	PrevPreViewTranslationHZB;
 	FDFVector3	WorldCameraOrigin;
 	float3		CullingViewOriginTranslatedWorld;
 	float3		ViewForward;
@@ -266,14 +279,16 @@ struct FNaniteFullscreenVSToPS
 #endif
 
 #if NANITE_USE_SHADING_UNIFORM_BUFFER
-	#define ClusterPageData			NaniteShading.ClusterPageData
-	#define VisibleClustersSWHW		NaniteShading.VisibleClustersSWHW
-	#define HierarchyBuffer			NaniteShading.HierarchyBuffer
+	#define ClusterPageData					NaniteShading.ClusterPageData
+	#define VisibleClustersSWHW				NaniteShading.VisibleClustersSWHW
+	#define HierarchyBuffer					NaniteShading.HierarchyBuffer
+	#define AssemblyTransforms				NaniteShading.AssemblyTransforms
 #else // !NANITE_USE_SHADING_UNIFORM_BUFFER
-	ByteAddressBuffer 				ClusterPageData;
-	ByteAddressBuffer				VisibleClustersSWHW;
-	ByteAddressBuffer				HierarchyBuffer;
-	StructuredBuffer<uint>			RayTracingDataBuffer;
+	ByteAddressBuffer 						ClusterPageData;
+	ByteAddressBuffer						VisibleClustersSWHW;
+	ByteAddressBuffer						HierarchyBuffer;
+	ByteAddressBuffer						AssemblyTransforms;
+	ByteAddressBuffer						RayTracingDataBuffer;
 #endif // !NANITE_USE_SHADING_UNIFORM_BUFFER
 
 #endif
@@ -291,6 +306,11 @@ FInstanceDynamicData WaveReadLaneAt(FInstanceDynamicData In, uint SrcIndex)
 	return Result;
 }
 #endif
+
+bool IsPixelInRect(int2 PixelCoord, int4 Rect)
+{
+	return all(PixelCoord >= Rect.xy) && all(PixelCoord < Rect.zw);
+}
 
 float ClipZFromLinearZ(FNaniteView NaniteView, float LinearZ)
 {
@@ -363,8 +383,8 @@ FVisibleCluster UnpackVisibleCluster(uint4 RawData, bool bHasPageData = false)
 	VisibleCluster.AssemblyTransformIndex	= ReadBits( RawData, BitPos, NANITE_ASSEMBLY_TRANSFORM_INDEX_BITS );
 	VisibleCluster.DepthBucket				= ReadBits( RawData, BitPos, NANITE_NUM_DEPTH_BUCKETS_PER_BLOCK_BITS );
 #else
-	VisibleCluster.AssemblyTransformIndex = 0xFFFFFFFFu; 
-	VisibleCluster.DepthBucket = 0;
+	VisibleCluster.AssemblyTransformIndex	= NANITE_MAX_ASSEMBLY_TRANSFORMS;
+	VisibleCluster.DepthBucket				= 0;
 #endif
 
 	UnpackPoolClusterRef( PackedClusterRef, VisibleCluster.PageIndex, VisibleCluster.ClusterIndex );
@@ -445,11 +465,21 @@ FVisibleCluster GetVisibleCluster( uint ClusterIndex )
 	return VisibleCluster;
 }
 
-bool IsValidAssemblyTransformIndex(uint AssemblyTransformIndex)
+bool IsValidHierarchyAssemblyTransformIndex(uint Index)
 {
 	// NOTE: This should effectively cause all assembly transformation to DCE without having to #ifdef callsites
 #if NANITE_ASSEMBLY_DATA
-	return AssemblyTransformIndex < NANITE_MAX_ASSEMBLY_TRANSFORMS;
+	return Index < NANITE_HIERARCHY_MAX_ASSEMBLY_TRANSFORMS;
+#else
+	return false;
+#endif
+}
+
+bool IsValidAssemblyTransformIndex(uint Index)
+{
+	// NOTE: This should effectively cause all assembly transformation to DCE without having to #ifdef callsites
+#if NANITE_ASSEMBLY_DATA
+	return Index < NANITE_MAX_ASSEMBLY_TRANSFORMS;
 #else
 	return false;
 #endif
@@ -460,7 +490,7 @@ bool IsAssemblyPartCluster(FVisibleCluster VisibleCluster)
 	return IsValidAssemblyTransformIndex(VisibleCluster.AssemblyTransformIndex);
 }
 
-FCluster UnpackCluster(uint4 ClusterData[NANITE_NUM_PACKED_CLUSTER_FLOAT4S], FPageHeader PageHeader, uint PageBaseAddress, uint LocalClusterIndex)
+FCluster UnpackCluster(uint4 ClusterData[NANITE_NUM_PACKED_CLUSTER_FLOAT4S], FPageHeader PageHeader, uint PageBaseAddress, uint LocalClusterIndex, uint ClusterType)
 {
 	FCluster Cluster;
 	Cluster.PageBaseAddress		= PageBaseAddress;
@@ -500,7 +530,9 @@ FCluster UnpackCluster(uint4 ClusterData[NANITE_NUM_PACKED_CLUSTER_FLOAT4S], FPa
 	Cluster.DecodeInfoOffset	= BitFieldExtractU32(ClusterData[5].y, 22,  0);
 	Cluster.bHasTangents		= BitFieldExtractU32(ClusterData[5].y,  1, 22);
 	Cluster.bSkinning			= BitFieldExtractU32(ClusterData[5].y,  1, 23);
-	Cluster.bVoxel				= (Cluster.NumTris == 0) && NANITE_VOXEL_DATA;
+	Cluster.bVoxel				=	ClusterType == NANITE_CLUSTER_TYPE_TRIANGLES ? false :
+									ClusterType == NANITE_CLUSTER_TYPE_VOXELS ? true :
+									(Cluster.NumTris == 0) && NANITE_VOXEL_DATA;
 	Cluster.NumUVs				= BitFieldExtractU32(ClusterData[5].y,  3, 24);
 	Cluster.ColorMode			= BitFieldExtractU32(ClusterData[5].y,  1, 27);
 	Cluster.UVBitOffsets		= ClusterData[5].z;
@@ -609,7 +641,7 @@ FPageHeader GetPageHeader(RWByteAddressBuffer InputBuffer, uint PageAddress)
 	return UnpackPageHeader(InputBuffer.Load4(PageAddress));
 }
 
-FCluster GetCluster(ByteAddressBuffer InputBuffer, FPageHeader PageHeader, uint SrcBaseOffset, uint ClusterIndex)
+FCluster GetCluster(ByteAddressBuffer InputBuffer, FPageHeader PageHeader, uint SrcBaseOffset, uint ClusterIndex, uint ClusterType = NANITE_CLUSTER_TYPE_UNKNOWN)
 {
 	const uint ClusterSOAStride = (PageHeader.NumClusters << 4);
 	const uint ClusterBaseAddress = SrcBaseOffset + ( ClusterIndex << 4 );
@@ -621,10 +653,10 @@ FCluster GetCluster(ByteAddressBuffer InputBuffer, FPageHeader PageHeader, uint 
 		ClusterData[i] = InputBuffer.Load4( ClusterBaseAddress + i * ClusterSOAStride + NANITE_GPU_PAGE_HEADER_SIZE ); // Adding NANITE_GPU_PAGE_HEADER_SIZE inside the loop prevents compiler confusion about offset modifier and generates better code
 	}
 	
-	return UnpackCluster(ClusterData, PageHeader, SrcBaseOffset, ClusterIndex);
+	return UnpackCluster(ClusterData, PageHeader, SrcBaseOffset, ClusterIndex, ClusterType);
 }
 
-FCluster GetCluster(RWByteAddressBuffer InputBuffer, FPageHeader PageHeader, uint PageBaseAddress, uint ClusterIndex)
+FCluster GetCluster(RWByteAddressBuffer InputBuffer, FPageHeader PageHeader, uint PageBaseAddress, uint ClusterIndex, uint ClusterType = NANITE_CLUSTER_TYPE_UNKNOWN)
 {
 	const uint ClusterSOAStride = (PageHeader.NumClusters << 4);
 	const uint ClusterBaseAddress = PageBaseAddress + (ClusterIndex << 4);
@@ -636,14 +668,14 @@ FCluster GetCluster(RWByteAddressBuffer InputBuffer, FPageHeader PageHeader, uin
 		ClusterData[i] = InputBuffer.Load4( ClusterBaseAddress + i * ClusterSOAStride + NANITE_GPU_PAGE_HEADER_SIZE );  // Adding NANITE_GPU_PAGE_HEADER_SIZE inside the loop prevents compiler confusion about offset modifier and generates better code
 	}
 
-	return UnpackCluster(ClusterData, PageHeader, PageBaseAddress, ClusterIndex);
+	return UnpackCluster(ClusterData, PageHeader, PageBaseAddress, ClusterIndex, ClusterType);
 }
 
-FCluster GetCluster(uint PageIndex, uint ClusterIndex)
+FCluster GetCluster(uint PageIndex, uint ClusterIndex, uint ClusterType = NANITE_CLUSTER_TYPE_UNKNOWN)
 {
 	uint PageBaseAddress = GPUPageIndexToGPUOffset(PageIndex);
 	FPageHeader PageHeader = GetPageHeader(ClusterPageData, PageBaseAddress);
-	return GetCluster(ClusterPageData, PageHeader, PageBaseAddress, ClusterIndex);
+	return GetCluster(ClusterPageData, PageHeader, PageBaseAddress, ClusterIndex, ClusterType);
 }
 
 FHierarchyNodeSlice UnpackHierarchyNodeSlice(uint4 RawData0, uint4 RawData1, uint4 RawData2, uint2 RawData3)
@@ -658,17 +690,25 @@ FHierarchyNodeSlice UnpackHierarchyNodeSlice(uint4 RawData0, uint4 RawData1, uin
 	Node.BoxBoundsCenter		= asfloat(Misc0.xyz);
 	Node.BoxBoundsExtent		= asfloat(Misc1.xyz);
 
-	Node.MinLODError			= f16tof32(Misc0.w);
-	Node.MaxParentLODError		= f16tof32(Misc0.w >> 16);
+	Node.MinLODError			= f16tof32(Misc0.w >> 16);
+	Node.MaxParentLODError		= f16tof32(Misc0.w);
 	Node.ChildStartReference	= Misc1.w;						// When changing this, remember to also update StoreHierarchyNodeChildStartReference
 	Node.bLoaded				= (Misc1.w != 0xFFFFFFFFu);
 
-	Node.NumChildren			= BitFieldExtractU32(Misc2.x, NANITE_MAX_CLUSTERS_PER_GROUP_BITS, 0);
-	Node.NumPages				= BitFieldExtractU32(Misc2.x, NANITE_MAX_GROUP_PARTS_BITS, NANITE_MAX_CLUSTERS_PER_GROUP_BITS);
-	Node.StartPageIndex			= BitFieldExtractU32(Misc2.x, NANITE_MAX_RESOURCE_PAGES_BITS, NANITE_MAX_CLUSTERS_PER_GROUP_BITS + NANITE_MAX_GROUP_PARTS_BITS);
-	Node.bEnabled				= Misc2.x != 0u;
-	Node.bLeaf					= Misc2.x != 0xFFFFFFFFu;
-	Node.AssemblyTransformIndex = Misc2.y;
+	Node.AssemblyTransformIndex = BitFieldExtractU32(Misc2.y, NANITE_HIERARCHY_ASSEMBLY_TRANSFORM_INDEX_BITS, 0);
+	Node.NumChildren			= BitFieldExtractU32(Misc2.y, NANITE_MAX_CLUSTERS_PER_GROUP_BITS, NANITE_HIERARCHY_ASSEMBLY_TRANSFORM_INDEX_BITS);
+	
+	Node.bLeaf					= (Misc2.x != 0xFFFFFFFFu);
+	if (Node.bLeaf)
+	{
+		Node.ResourcePageRangeKey = Misc2.x;
+		Node.bEnabled = Node.ResourcePageRangeKey != NANITE_PAGE_RANGE_KEY_EMPTY_RANGE || Node.NumChildren > 0;
+	}
+	else
+	{
+		Node.ResourcePageRangeKey = NANITE_PAGE_RANGE_KEY_EMPTY_RANGE;
+		Node.bEnabled = true;
+	}
 
 	return Node;
 }
@@ -686,11 +726,7 @@ FHierarchyNodeSlice GetHierarchyNodeSlice(ByteAddressBuffer InputBuffer, uint No
 	const uint4 RawData0	= InputBuffer.Load4(BaseAddress + 16 * ChildIndex);
 	const uint4 RawData1	= InputBuffer.Load4(BaseAddress + (NANITE_MAX_BVH_NODE_FANOUT * 16) + 16 * ChildIndex);
 	const uint4 RawData2	= InputBuffer.Load4(BaseAddress + (NANITE_MAX_BVH_NODE_FANOUT * 32) + 16 * ChildIndex);
-#if NANITE_ASSEMBLY_DATA
 	const uint2 RawData3	= InputBuffer.Load2(BaseAddress + (NANITE_MAX_BVH_NODE_FANOUT * 48) +  8 * ChildIndex);
-#else
-	const uint2 RawData3	= uint2(InputBuffer.Load(BaseAddress + (NANITE_MAX_BVH_NODE_FANOUT * 48) +  4 * ChildIndex), 0xFFFFFFFFu);
-#endif
 	
 	return UnpackHierarchyNodeSlice(RawData0, RawData1, RawData2, RawData3);
 }
@@ -703,11 +739,7 @@ FHierarchyNodeSlice GetHierarchyNodeSlice(RWByteAddressBuffer InputBuffer, uint 
 	const uint4 RawData0	= InputBuffer.Load4(BaseAddress + 16 * ChildIndex);
 	const uint4 RawData1	= InputBuffer.Load4(BaseAddress + (NANITE_MAX_BVH_NODE_FANOUT * 16) + 16 * ChildIndex);
 	const uint4 RawData2	= InputBuffer.Load4(BaseAddress + (NANITE_MAX_BVH_NODE_FANOUT * 32) + 16 * ChildIndex);
-#if NANITE_ASSEMBLY_DATA
 	const uint2 RawData3	= InputBuffer.Load2(BaseAddress + (NANITE_MAX_BVH_NODE_FANOUT * 48) +  8 * ChildIndex);
-#else
-	const uint2 RawData3	= uint2(InputBuffer.Load(BaseAddress + (NANITE_MAX_BVH_NODE_FANOUT * 48) +  4 * ChildIndex), 0xFFFFFFFFu);
-#endif
 	
 	return UnpackHierarchyNodeSlice(RawData0, RawData1, RawData2, RawData3);
 }
@@ -755,7 +787,8 @@ FBrick DecodeBrick(FCluster Cluster, uint BrickIndex)
 	Brick.StartPos			= int3(	BitFieldExtractI32( BrickData0.z, 19, 6 ),
 									BitFieldExtractI32( BitAlignU32( BrickData0.w, BrickData0.z, 25 ), 19, 0 ),
 									BitFieldExtractI32( BrickData0.w, 19, 12 ) );
-	Brick.VertOffset		= BrickData1;
+	Brick.VertOffset		= BrickData1 & 0xFFFFu;
+	Brick.BoneIndex			= BrickData1 >> 16;
 
 	return Brick;
 }
@@ -764,7 +797,7 @@ struct FShadingMask
 {
 	bool bIsNanitePixel;
 	bool bIsDecalReceiver;
-	bool bHasDistanceField;
+	bool bHasRayTracingRepresentation;
 	uint LightingChannels;
 	uint ShadingBin;
 	uint ShadingRate;
@@ -774,7 +807,7 @@ uint PackShadingMask(
 	uint ShadingBin,
 	uint ShadingRate,
 	bool bIsDecalReceiver,
-	bool bHasDistanceField,
+	bool bHasRayTracingRepresentation,
 	uint LightingChannels
 )
 {
@@ -782,7 +815,7 @@ uint PackShadingMask(
 	Packed |= (BitFieldMaskU32(3, 1) & (LightingChannels << 1u)); // 3 bits for channels 0,1,2
 	Packed |= (BitFieldMaskU32(14, 4) & (ShadingBin << 4u));
 	Packed |= select(bIsDecalReceiver, 1u << 18u, 0u);
-	Packed |= select(bHasDistanceField, 1u << 19u, 0u);
+	Packed |= select(bHasRayTracingRepresentation, 1u << 19u, 0u);
 	Packed |= (BitFieldMaskU32(4, 20) & (ShadingRate << 20u)); // 4 bits for 2x2 tier2 VRS
 	return Packed;
 }
@@ -793,7 +826,7 @@ uint PackShadingMask(FShadingMask Mask)
 		Mask.ShadingBin,
 		Mask.ShadingRate,
 		Mask.bIsDecalReceiver,
-		Mask.bHasDistanceField,
+		Mask.bHasRayTracingRepresentation,
 		Mask.LightingChannels
 	);
 }
@@ -801,12 +834,12 @@ uint PackShadingMask(FShadingMask Mask)
 FShadingMask UnpackShadingMask(uint Packed)
 {
 	FShadingMask UnpackedMask;
-	UnpackedMask.bIsNanitePixel		= BitFieldExtractU32(Packed.x,  1,  0) != 0;
-	UnpackedMask.LightingChannels	= BitFieldExtractU32(Packed.x,  3,  1);
-	UnpackedMask.ShadingBin			= BitFieldExtractU32(Packed.x, 14,  4);
-	UnpackedMask.bIsDecalReceiver	= BitFieldExtractU32(Packed.x,  1, 18) != 0;
-	UnpackedMask.bHasDistanceField	= BitFieldExtractU32(Packed.x,  1, 19) != 0;
-	UnpackedMask.ShadingRate		= BitFieldExtractU32(Packed.x,  4, 20);
+	UnpackedMask.bIsNanitePixel					= BitFieldExtractU32(Packed.x,  1,  0) != 0;
+	UnpackedMask.LightingChannels				= BitFieldExtractU32(Packed.x,  3,  1);
+	UnpackedMask.ShadingBin						= BitFieldExtractU32(Packed.x, 14,  4);
+	UnpackedMask.bIsDecalReceiver				= BitFieldExtractU32(Packed.x,  1, 18) != 0;
+	UnpackedMask.bHasRayTracingRepresentation	= BitFieldExtractU32(Packed.x,  1, 19) != 0;
+	UnpackedMask.ShadingRate					= BitFieldExtractU32(Packed.x,  4, 20);
 	return UnpackedMask;
 }
 
@@ -876,6 +909,8 @@ uint3 GetClusterPosition(uint VertIndex, FCluster Cluster)
 
 float3 DecodePosition(uint VertIndex, FCluster Cluster)
 {
+	if (Cluster.bVoxel)
+		return float3(0, 0, 0);
 #if NANITE_USE_UNCOMPRESSED_VERTEX_DATA
 	return asfloat(ClusterPageData.Load3(Cluster.PageBaseAddress + Cluster.PositionOffset + VertIndex * 12));
 #else
@@ -915,9 +950,10 @@ FNaniteView UnpackNaniteView(FPackedNaniteView PackedView)
 	NaniteView.ViewSizeAndInvSize			= PackedView.ViewSizeAndInvSize;
 	NaniteView.ClipSpaceScaleOffset			= PackedView.ClipSpaceScaleOffset;
 	NaniteView.MaterialCacheUnwrapMinAndInvSize = PackedView.MaterialCacheUnwrapMinAndInvSize;
-	NaniteView.MaterialCachePageAdvanceAndInvCount = PackedView.MaterialCachePageAdvanceAndInvCount;
+	NaniteView.MaterialCachePageOffsetAndInvSize = PackedView.MaterialCachePageOffsetAndInvSize;
 	NaniteView.PreViewTranslation			= MakeDFVector3(PackedView.PreViewTranslationHigh, PackedView.PreViewTranslationLow);
 	NaniteView.PrevPreViewTranslation		= MakeDFVector3(PackedView.PrevPreViewTranslationHigh, PackedView.PrevPreViewTranslationLow);
+	NaniteView.PrevPreViewTranslationHZB	= MakeDFVector3(PackedView.PrevPreViewTranslationHZBHigh, PackedView.PrevPreViewTranslationHZBLow);
 	NaniteView.WorldCameraOrigin			= MakeDFVector3(ViewOriginHigh, PackedView.ViewOriginLow);
 	NaniteView.CullingViewOriginTranslatedWorld = PackedView.CullingViewOriginTranslatedWorld;
 	NaniteView.ViewForward					= PackedView.ViewForward;
@@ -943,6 +979,10 @@ FNaniteView UnpackNaniteView(FPackedNaniteView PackedView)
 		f16tof32(PackedView.FirstPersonTransformRowsExceptRow2Z.x       ), f16tof32(PackedView.FirstPersonTransformRowsExceptRow2Z.x >> 16u), f16tof32(PackedView.FirstPersonTransformRowsExceptRow2Z.y       ),
 		f16tof32(PackedView.FirstPersonTransformRowsExceptRow2Z.y >> 16u), f16tof32(PackedView.FirstPersonTransformRowsExceptRow2Z.z       ), f16tof32(PackedView.FirstPersonTransformRowsExceptRow2Z.z >> 16u),
 		f16tof32(PackedView.FirstPersonTransformRowsExceptRow2Z.w       ), f16tof32(PackedView.FirstPersonTransformRowsExceptRow2Z.w >> 16u), f16tof32(PackedView.FirstPersonTransformRow2Z));
+	NaniteView.PrevFirstPersonTransform = float3x3(
+		f16tof32(PackedView.PrevFirstPersonTransformRowsExceptRow2Z.x), f16tof32(PackedView.PrevFirstPersonTransformRowsExceptRow2Z.x >> 16u), f16tof32(PackedView.PrevFirstPersonTransformRowsExceptRow2Z.y),
+		f16tof32(PackedView.PrevFirstPersonTransformRowsExceptRow2Z.y >> 16u), f16tof32(PackedView.PrevFirstPersonTransformRowsExceptRow2Z.z), f16tof32(PackedView.PrevFirstPersonTransformRowsExceptRow2Z.z >> 16u),
+		f16tof32(PackedView.PrevFirstPersonTransformRowsExceptRow2Z.w), f16tof32(PackedView.PrevFirstPersonTransformRowsExceptRow2Z.w >> 16u), f16tof32(PackedView.PrevFirstPersonTransformRow2Z));
 	
 	NaniteView.SceneRendererPrimaryViewId	= PackedView.SceneRendererPrimaryViewId;
 	NaniteView.DynamicDepthCullRange 		= PackedView.DynamicDepthCullRange;
@@ -1002,6 +1042,7 @@ FNaniteView GetNaniteView( uint ViewIndex )
 	NaniteView.LightingChannelMask	= 0x1;
 
 	NaniteView.FirstPersonTransform			= (float3x3)LocalView.FirstPersonTransform;
+	NaniteView.PrevFirstPersonTransform		= (float3x3)LocalView.PrevFirstPersonTransform;
 	NaniteView.SceneRendererPrimaryViewId	= LocalView.GPUSceneViewId;
 
 #else // !NANITE_USE_VIEW_UNIFORM_BUFFER
@@ -1107,103 +1148,7 @@ void WriteRasterizerArgsSWHW(RWBuffer<uint> RasterizerArgsSWHW, uint ArgsOffset,
 
 #if COMPILER_SUPPORTS_HLSL2021
 
-FNaniteSkinningHeader LoadNaniteSkinningHeader(uint InPrimitiveIndex)
-{
-	const uint Offset = InPrimitiveIndex * (uint)sizeof(FNaniteSkinningHeader);
-	return SceneUB(NaniteSkinning).SkinningHeaders.Load<FNaniteSkinningHeader>(Offset);
-}
-
-#if USE_COMPRESSED_BONE_TRANSFORM
-//TODO: Move these outside Nanite and use them for Non-Nanite animation sampling?
-float4x3 UnpackCompressedBoneTransform(uint4 Data0, uint4 Data1)
-{
-	float4x3 Result;
-	Result[0] = float3(f16tof32(Data0.w), f16tof32(Data0.w >> 16), f16tof32(Data1.x));
-	Result[1] = float3(f16tof32(Data1.x >> 16), f16tof32(Data1.y), f16tof32(Data1.y >> 16));
-	Result[2] = float3(f16tof32(Data1.z), f16tof32(Data1.z >> 16), f16tof32(Data1.w));
-	Result[3] = asfloat(Data0.xyz);
-	return Result;
-}
-
-float4x3 LoadCompressedBoneTransform(ByteAddressBuffer SrcBuffer, uint BaseOffset, uint BoneIndex)
-{
-	const uint Offset = BaseOffset + BoneIndex * 32u;
-
-	const uint4 Data0 = SrcBuffer.Load4(Offset);
-	const uint4 Data1 = SrcBuffer.Load4(Offset + 16);
-
-	return UnpackCompressedBoneTransform(Data0, Data1);
-}
-
-float4x3 LoadCompressedBoneTransform(RWByteAddressBuffer SrcBuffer, uint BaseOffset, uint BoneIndex)
-{
-	const uint Offset = BaseOffset + BoneIndex * 32u;
-
-	const uint4 Data0 = SrcBuffer.Load4(Offset);
-	const uint4 Data1 = SrcBuffer.Load4(Offset + 16);
-
-	return UnpackCompressedBoneTransform(Data0, Data1);
-}
-
-void StoreCompressedBoneTransform(RWByteAddressBuffer DstBuffer, uint BaseOffset, uint BoneIndex, float4x3 BoneTransform)
-{
-	const uint Offset = BaseOffset + BoneIndex * 32u;
-
-	const uint3 XAxis = f32tof16(BoneTransform[0]);
-	const uint3 YAxis = f32tof16(BoneTransform[1]);
-	const uint3 ZAxis = f32tof16(BoneTransform[2]);
-
-	const uint4 Data0 = uint4(asuint(BoneTransform[3]), XAxis.x | (XAxis.y << 16));
-	const uint4 Data1 = uint4(XAxis.z | (YAxis.x << 16), YAxis.y | (YAxis.z << 16), ZAxis.x | (ZAxis.y << 16), ZAxis.z);
-	
-	DstBuffer.Store4(Offset,		Data0);
-	DstBuffer.Store4(Offset + 16,	Data1);
-}
-
-#else
-
-float4x3 LoadCompressedBoneTransform(ByteAddressBuffer SrcBuffer, uint BaseOffset, uint BoneIndex)
-{
-	return transpose(SrcBuffer.Load<float3x4>(BaseOffset + BoneIndex * (uint)sizeof(float3x4)));
-}
-
-float4x3 LoadCompressedBoneTransform(RWByteAddressBuffer SrcBuffer, uint BaseOffset, uint BoneIndex)
-{
-	return transpose(SrcBuffer.Load<float3x4>(BaseOffset + BoneIndex * (uint)sizeof(float3x4)));
-}
-
-void StoreCompressedBoneTransform(RWByteAddressBuffer DstBuffer, uint BaseOffset, uint BoneIndex, float4x3 BoneTransform)
-{
-	const uint Address = BaseOffset + BoneIndex * (uint)sizeof(float3x4);
-	
-	const float3x4 Tmp = transpose(BoneTransform);
-#if COMPILER_SUPPORTS_TYPEDSTORE
-	DstBuffer.TypedStore<float3x4>(Address, Tmp);
-#else
-	DstBuffer.Store<float3x4>(Address, Tmp);
-#endif
-}
-
-#endif
-
-float4x3 LoadNaniteBoneTransform(uint TransformIndex)
-{
-	return LoadCompressedBoneTransform(SceneUB(NaniteSkinning).BoneTransforms, 0, TransformIndex);
-}
-
-FBoneTransformWithScale LoadNaniteBoneObjectSpaceWithScale(uint BufferOffset, uint BoneIndex)
-{
-	const uint BufferOffsetBytes = BufferOffset * (uint)sizeof(float);
-	return SceneUB(NaniteSkinning).BoneObjectSpace.Load<FBoneTransformWithScale>(BufferOffsetBytes + BoneIndex * (uint)sizeof(FBoneTransformWithScale));
-}
-
-FBoneTransform LoadNaniteBoneObjectSpace(uint BufferOffset, uint BoneIndex)
-{
-	const uint BufferOffsetBytes = BufferOffset * (uint)sizeof(float);
-	return SceneUB(NaniteSkinning).BoneObjectSpace.Load<FBoneTransform>(BufferOffsetBytes + BoneIndex * (uint)sizeof(FBoneTransform));
-}
-
-float4x4 LoadNaniteAssemblyTransform(uint HierarchyBufferOffset, uint TransformIndex)
+float4x4 LoadNaniteHierarchyAssemblyTransform(uint HierarchyBufferOffset, uint TransformIndex)
 {
 #if NANITE_ASSEMBLY_DATA
 	const uint BufferAddress = HierarchyBufferOffset * 4u + TransformIndex * (uint)sizeof(float3x4);
@@ -1222,6 +1167,41 @@ float4x4 LoadNaniteAssemblyTransform(uint HierarchyBufferOffset, uint TransformI
 		float4(0, 0, 0, 1)
 	);
 #endif
+}
+
+float4x4 LoadNaniteAssemblyTransform(uint TransformIndex)
+{
+#if (NANITE_ASSEMBLY_DATA && !NANITE_USE_RAYTRACING_UNIFORM_BUFFER)
+	const uint BufferAddress = TransformIndex * (uint)sizeof(float3x4);
+	const float3x4 TransposedTransform = AssemblyTransforms.Load<float3x4>(BufferAddress);
+	return transpose(float4x4(
+		TransposedTransform[0],
+		TransposedTransform[1],
+		TransposedTransform[2],
+		float4(0, 0, 0, 1)
+	));
+#else
+	return float4x4(
+		float4(1, 0, 0, 0),
+		float4(0, 1, 0, 0),
+		float4(0, 0, 1, 0),
+		float4(0, 0, 0, 1)
+	);
+#endif
+}
+
+float4x4 InverseNaniteAssemblyTransform(float4x4 Input)
+{
+	// We can assume assembly transforms are orthogonal 4x3's
+	float4x4 Output = Input;
+	Output[0].xyz	/= length2( Output[0].xyz );
+	Output[1].xyz	/= length2( Output[1].xyz );
+	Output[2].xyz	/= length2( Output[2].xyz );
+	Output[3].xyz	= 0.0f;
+	Output			= transpose( Output );
+	Output[3]		= mul( float4( -Input[3].xyz, 0.0f ), Output );
+
+	return Output;
 }
 
 #endif

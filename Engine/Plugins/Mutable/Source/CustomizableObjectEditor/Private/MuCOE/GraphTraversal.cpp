@@ -11,6 +11,7 @@
 #include "MuCOE/Nodes/CustomizableObjectNodeModifierExtendMeshSection.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeExternalPin.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeMaterial.h"
+#include "MuCOE/Nodes/CustomizableObjectNodeMaterialParameter.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeMaterialVariation.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeMeshMorph.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeMeshMorphStackApplication.h"
@@ -18,7 +19,7 @@
 #include "MuCOE/Nodes/CustomizableObjectNodeMeshReshape.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeMeshSwitch.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeMeshVariation.h"
-#include "MuCOE/Nodes/CustomizableObjectNodeMeshParameter.h"
+#include "MuCOE/Nodes/CustomizableObjectNodeSkeletalMeshParameter.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeObject.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeSkeletalMesh.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeStaticMesh.h"
@@ -61,7 +62,7 @@ TArray<UEdGraphPin*> FollowPinArray(const UEdGraphPin& Pin, bool bIgnoreOrphan, 
 	{
 		const UEdGraphPin& CurrentPin = *PinsToVisit.Pop();
 
-		if (!bIgnoreOrphan && IsPinOrphan(CurrentPin))
+		if (bIgnoreOrphan && IsPinOrphan(CurrentPin))
 		{
 			continue;
 		}
@@ -74,7 +75,7 @@ TArray<UEdGraphPin*> FollowPinArray(const UEdGraphPin& Pin, bool bIgnoreOrphan, 
 
 		for (UEdGraphPin* LinkedPin : CurrentPin.LinkedTo)
 		{
-			if (!bIgnoreOrphan && IsPinOrphan(*LinkedPin))
+			if (bIgnoreOrphan && IsPinOrphan(*LinkedPin))
 			{
 				continue;
 			}
@@ -404,16 +405,16 @@ const UCustomizableObject* GraphTraversal::GetRootObject(const UCustomizableObje
 
 
 void RecursiveVisitNodes(UCustomizableObjectNode& CurrentNode, const TFunction<void(UCustomizableObjectNode&)>& VisitFunction,
-	TArray<const UCustomizableObjectNodeMacroInstance*>& MacroContext, TSet<UCustomizableObjectNode*>& VisitedNodes, const TMultiMap<FGuid, UCustomizableObjectNodeObject*>& ObjectGroupMap)
+	TArray<const UCustomizableObjectNodeMacroInstance*>& MacroContext, TSet<TPair<UCustomizableObjectNode*, TArray<const UCustomizableObjectNodeMacroInstance*>>>& VisitedNodes, const TMultiMap<FGuid, UCustomizableObjectNodeObject*>& ObjectGroupMap)
 {
 	// Check if we already visited this node
-	if (VisitedNodes.Contains(&CurrentNode))
+	if (VisitedNodes.Contains({&CurrentNode, MacroContext}))
 	{
 		return;
 	}
 
 	// Add it to the cache of already visited nodes
-	VisitedNodes.Add(&CurrentNode);
+	VisitedNodes.Add({ &CurrentNode, MacroContext});
 
 	// Visit the current Node
 	VisitFunction(CurrentNode);
@@ -447,73 +448,19 @@ void RecursiveVisitNodes(UCustomizableObjectNode& CurrentNode, const TFunction<v
 
 			else if (UCustomizableObjectNodeMacroInstance* MacroInstanceNode = Cast<UCustomizableObjectNodeMacroInstance>(ConnectedNode))
 			{
-				// We visit this node here because we need to pass through it multiple times
-				if (!VisitedNodes.Contains(MacroInstanceNode))
-				{
-					VisitFunction(*MacroInstanceNode);
-					VisitedNodes.Add(MacroInstanceNode);
-				}
-
+				// First visit the graph of the Macro
 				if (const UEdGraphPin* OutputPin = MacroInstanceNode->GetMacroIOPin(ECOMacroIOType::COMVT_Output, ConnectedPin->PinName))
 				{
 					if (UCustomizableObjectNode* OutputNode = Cast<UCustomizableObjectNode>(OutputPin->GetOwningNode()))
 					{
-						// We visit this node here because we need to pass through it multiple times
-						if (!VisitedNodes.Contains(OutputNode))
-						{
-							VisitFunction(*OutputNode);
-							VisitedNodes.Add(OutputNode);
-						}
-					}
-
-					// Going to the node linked to the OutputPin
-					if (const UEdGraphPin* OutputLinkedPin = FollowInputPin(*OutputPin))
-					{
-						// We go directly to the node linked to the output node to ensure that is linked and we need to visit it.
-						if (UCustomizableObjectNode* OutputLinkedNode = Cast<UCustomizableObjectNode>(OutputLinkedPin->GetOwningNode()))
-						{
-							MacroContext.Push(MacroInstanceNode);
-							RecursiveVisitNodes(*OutputLinkedNode, VisitFunction, MacroContext, VisitedNodes, ObjectGroupMap);
-							MacroContext.Pop();
-						}
+						MacroContext.Push(MacroInstanceNode);
+						RecursiveVisitNodes(*OutputNode, VisitFunction, MacroContext, VisitedNodes, ObjectGroupMap);
+						MacroContext.Pop();
 					}
 				}
-			}
 
-			else if (UCustomizableObjectNodeTunnel* IOMacroNode = Cast<UCustomizableObjectNodeTunnel>(ConnectedNode))
-			{
-				// Output Nodes are already visited
-				if (IOMacroNode->bIsInputNode)
-				{
-					check(MacroContext.Num());
-
-					// We visit this node here because we need to pass through it multiple times
-					if (!VisitedNodes.Contains(IOMacroNode))
-					{
-						VisitFunction(*IOMacroNode);
-						VisitedNodes.Add(IOMacroNode);
-					}
-
-					// Going to the parent's graph where the current macro was instantiated
-					const UCustomizableObjectNodeMacroInstance* ParentMacroInstanceNode = MacroContext.Pop();
-
-					if (ParentMacroInstanceNode)
-					{
-						if (const UEdGraphPin* InputPin = ParentMacroInstanceNode->FindPin(ConnectedPin->PinName, EEdGraphPinDirection::EGPD_Input))
-						{
-							// Going to the node linked to the Macro Instance
-							if (const UEdGraphPin* InputLinkedPin = FollowInputPin(*InputPin))
-							{
-								if (UCustomizableObjectNode* InputLinkedNode = Cast<UCustomizableObjectNode>(InputLinkedPin->GetOwningNode()))
-								{
-									RecursiveVisitNodes(*InputLinkedNode, VisitFunction, MacroContext, VisitedNodes, ObjectGroupMap);
-								}
-							}
-						}
-					}
-
-					MacroContext.Push(ParentMacroInstanceNode);
-				}
+				// Continue visiting from the Macro
+				RecursiveVisitNodes(*MacroInstanceNode, VisitFunction, MacroContext, VisitedNodes, ObjectGroupMap);
 			}
 
 			else if (UCustomizableObjectNode* Node = Cast<UCustomizableObjectNode>(ConnectedNode))
@@ -527,7 +474,8 @@ void RecursiveVisitNodes(UCustomizableObjectNode& CurrentNode, const TFunction<v
 
 void GraphTraversal::VisitNodes(UCustomizableObjectNode& StartNode, const TFunction<void(UCustomizableObjectNode&)>& VisitFunction, const TMultiMap<FGuid, UCustomizableObjectNodeObject*>* ObjectGroupMap, TArray<const UCustomizableObjectNodeMacroInstance*>* MacroContext)
 {
-	TSet<UCustomizableObjectNode*> VisitedNodes;
+	// Set to keep tracking of the visited nodes. We use the macro context to re-visit macros that can be instantiated more than once.
+	TSet<TPair<UCustomizableObjectNode*, TArray<const UCustomizableObjectNodeMacroInstance*>>> VisitedNodes;
 	
 	TMultiMap<FGuid, UCustomizableObjectNodeObject*> LocalObjectGroupMap;
 	TArray<const UCustomizableObjectNodeMacroInstance*> LocalMacroContext;
@@ -639,9 +587,7 @@ const UEdGraphPin* FindMeshBaseSource(const UEdGraphPin& Pin, const bool bOnlyLo
 	check(Pin.Direction == EGPD_Output);
 	check(Pin.PinType.PinCategory == UEdGraphSchema_CustomizableObject::PC_Mesh
 		||
-		Pin.PinType.PinCategory == UEdGraphSchema_CustomizableObject::PC_PassThroughMesh
-		||
-		Pin.PinType.PinCategory == UEdGraphSchema_CustomizableObject::PC_Material
+		Pin.PinType.PinCategory == UEdGraphSchema_CustomizableObject::PC_MeshSection
 		||
 		Pin.PinType.PinCategory == UEdGraphSchema_CustomizableObject::PC_Modifier
 	);
@@ -775,7 +721,7 @@ const UEdGraphPin* FindMeshBaseSource(const UEdGraphPin& Pin, const bool bOnlyLo
 		}
 	}
 
-	else if (Cast<UCustomizableObjectNodeMeshParameter>(Node))
+	else if (Cast<UCustomizableObjectNodeSkeletalMeshParameter>(Node))
 	{
 		if (!bOnlyLookForStaticMesh)
 		{
@@ -820,7 +766,7 @@ void GetNodeGroupObjectNodeMappingImmersive(UCustomizableObject* Object, IAssetR
 	AssetRegistry.GetReferencers(*Object->GetOuter()->GetPathName(), ArrayReferenceNames, UE::AssetRegistry::EDependencyCategory::Package, UE::AssetRegistry::EDependencyQuery::Hard);
 
 	FARFilter Filter;
-	Filter.bIncludeOnlyOnDiskAssets = false;
+	Filter.bIncludeOnlyOnDiskAssets = IsRunningCookCommandlet();	// when cooking, only search on-disk packages, to ensure deterministic results
 	
 	for (const FName& ReferenceName : ArrayReferenceNames)
 	{
@@ -835,7 +781,7 @@ void GetNodeGroupObjectNodeMappingImmersive(UCustomizableObject* Object, IAssetR
 
 	for (FAssetData& AssetData : ArrayAssetData)
 	{
-		UCustomizableObject* ChildObject = Cast<UCustomizableObject>(MutablePrivate::LoadObject(AssetData));
+		UCustomizableObject* ChildObject = Cast<UCustomizableObject>(UE::Mutable::Private::LoadObject(AssetData));
 		if (!ChildObject)
 		{
 			continue;

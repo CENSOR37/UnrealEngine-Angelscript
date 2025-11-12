@@ -49,6 +49,7 @@ public:
 		const FVector2D Icon40x40(40.0f, 40.0f);
 		const FVector2D Icon128x128(128.0f, 128.0f);
 		const FString ControlRigPluginContentDir = FPaths::EnginePluginsDir() / TEXT("Animation/ControlRig/Content");
+		const FString EngineSlateDir = FPaths::EngineContentDir() / TEXT("Slate");
 		const FString EngineEditorSlateDir = FPaths::EngineContentDir() / TEXT("Editor/Slate");
 		SetContentRoot(ControlRigPluginContentDir);
 		SetCoreContentRoot(EngineEditorSlateDir);
@@ -85,7 +86,7 @@ public:
 		//Tool Styles
 		{
 			Set("ControlRig.OnlySelectControls", new IMAGE_BRUSH_SVG("Slate/AnimationSelectOnlyControlRig", Icon16x16));
-			Set("ControlRig.SnapperTool", new IMAGE_BRUSH_SVG("Slate/AnimationControlRigSnapper", Icon16x16));
+			Set("ControlRig.ConstraintTools", new IMAGE_BRUSH_SVG("Slate/AnimationConstraintTools_16", Icon16x16));
 			Set("ControlRig.PoseTool", new IMAGE_BRUSH_SVG("Slate/AnimationPoses", Icon16x16));
 			Set("ControlRig.CreatePose", new IMAGE_BRUSH_SVG("Slate/AnimationCreatePose", Icon16x16));
 			Set("ControlRig.TweenTool", new IMAGE_BRUSH_SVG("Slate/AnimationTweens", Icon16x16));
@@ -96,6 +97,10 @@ public:
 			Set("ControlRig.AnimLayers", new IMAGE_BRUSH_SVG("Slate/AnimLayers", Icon16x16));
 			Set("ControlRig.KeyAdd", new IMAGE_BRUSH_SVG("Slate/KeyAdd_14", Icon14x14));
 			Set("ControlRig.KeySpecial", new IMAGE_BRUSH_SVG("Slate/KeySpecial_14", Icon14x14));
+			Set("ControlRig.SelectionSet", new IMAGE_BRUSH_SVG("Slate/SectionSelection", Icon16x16));
+			Set("ControlRig.FilterSelected", new IMAGE_BRUSH_SVG("Slate/CurveEditorSettingsSelectionFilter", Icon16x16));
+
+
 
 		}
 		// Control Rig Editor styles
@@ -125,6 +130,8 @@ public:
 				Set( "ControlRig.Viewport.Notification.DirectManipulation", new BOX_BRUSH("Common/RoundedSelection_16x", 4.0f/16.0f, FLinearColor(FColor(0, 112, 224))));
 				// similar style to "AnimViewport.Notification.Warning"
 				Set( "ControlRig.Viewport.Notification.ReplayValidation", new BOX_BRUSH("Common/RoundedSelection_16x", 4.0f/16.0f, ErrorFillColor));
+				// similar style to "AnimViewport.Notification.Warning"
+				Set( "ControlRig.Viewport.Notification.PreviewingNode", new BOX_BRUSH("Common/RoundedSelection_16x", 4.0f/16.0f, FLinearColor(FColor(0, 0, 255))));
 			}
 		}
 
@@ -187,7 +194,6 @@ public:
 				.SetPressedForeground(FLinearColor::White)
 				.SetPressedPadding(FMargin(0.0, 1.0, 0.0, 0.0));
 
-			const FString EngineSlateDir = FPaths::EngineContentDir() / TEXT("Slate");
 			FContentRootBracket Bracket(this, EngineSlateDir);		
 
 			FComboButtonStyle ConstraintComboButton = FComboButtonStyle()
@@ -196,6 +202,56 @@ public:
 			ConstraintComboButton.ButtonStyle = ConstraintOptionButton;
 			
 			Set("ConstraintManager.ComboButton", ConstraintComboButton);
+		}
+
+		// Dependency Graph
+		{
+ 			const FTextBlockStyle NormalText = FAppStyle::Get().GetWidgetStyle<FTextBlockStyle>("NormalText");
+			Set("ControlRig.DependencyGraph.TextStyle", FTextBlockStyle(NormalText)
+				.SetColorAndOpacity(FLinearColor(0.0f, 0.0f, 0.0f, 1.0f))
+				.SetFont(DEFAULT_FONT("Regular", 8)));
+
+			{
+				FContentRootBracket Bracket(this, EngineSlateDir);		
+				Set("ControlRig.DependencyGraph.Menu", new IMAGE_BRUSH_SVG("Starship/Common/menu", Icon20x20));
+			}
+
+			Set( "ControlRig.DependencyGraph.NodeBody", new BOX_BRUSH( "Slate/DependencyGraphNode_Body", FMargin(16.f/64.f, 25.f/64.f, 16.f/64.f, 16.f/64.f) ) );
+
+			Set("ControlRig.DependencyGraph.Colors.Instruction", FLinearColor(FColor::FromHex(TEXT("#00AAAA"))));
+			Set("ControlRig.DependencyGraph.Colors.Bone", FLinearColor(FColor::FromHex(TEXT("#E166B6"))));
+			Set("ControlRig.DependencyGraph.Colors.Control", FLinearColor(FColor::FromHex(TEXT("#45C761"))));
+			Set("ControlRig.DependencyGraph.Colors.AnimationChannel", FLinearColor(FColor::FromHex(TEXT("#FE8539"))));
+			Set("ControlRig.DependencyGraph.Colors.Null", FLinearColor(FColor::FromHex(TEXT("#C7C8FE"))));
+			Set("ControlRig.DependencyGraph.Colors.Socket", FLinearColor(FColor::FromHex(TEXT("#F9E264"))));
+			Set("ControlRig.DependencyGraph.Colors.Connector", FLinearColor(FColor::FromHex(TEXT("#FE8989"))));
+			Set("ControlRig.DependencyGraph.Colors.Metadata", FLinearColor(FColor::FromHex(TEXT("#BB6BF0"))));
+			Set("ControlRig.DependencyGraph.Colors.Variable", FLinearColor(FColor::FromHex(TEXT("#CCCC00"))));
+
+			Set( "ControlRig.DependencyGraph.HideUnrelated", new IMAGE_BRUSH_SVG( "Slate/GraphHideUnrelated_20", Icon20x20 ) );
+			Set( "ControlRig.DependencyGraph.IsolateSelection", new IMAGE_BRUSH_SVG( "Slate/GraphIsolate_20", Icon20x20 ) );
+			Set( "ControlRig.DependencyGraph.ParentChild", new IMAGE_BRUSH_SVG( "Slate/GraphParentChild_20", Icon20x20 ) );
+			Set( "ControlRig.DependencyGraph.VMRelationShips", new IMAGE_BRUSH_SVG( "Slate/GraphVMRelationships_20", Icon20x20 ) );
+			Set( "ControlRig.DependencyGraph.Cleanup", new IMAGE_BRUSH_SVG( "Slate/GraphCleanup_20", Icon20x20 ) );
+			Set( "ControlRig.DependencyGraph.Flashlight", new IMAGE_BRUSH_SVG( "Slate/Flashlight_20", Icon20x20 ) );
+		}
+
+		// Tabs
+		{
+			FCheckBoxStyle BaseCheckBoxStyle = FAppStyle::Get().GetWidgetStyle<FCheckBoxStyle>("ToggleButtonCheckbox");
+			Set("ControlRig.TabButton", BaseCheckBoxStyle
+				.SetUncheckedImage(FSlateRoundedBoxBrush(FStyleColors::Header, 4.0f, FStyleColors::Input, 1.0f))
+				.SetUncheckedHoveredImage(FSlateRoundedBoxBrush(FStyleColors::Hover, 4.0f, FStyleColors::Input, 1.0f))
+				.SetUncheckedPressedImage(FSlateRoundedBoxBrush(FStyleColors::Hover, 4.0f, FStyleColors::Input, 1.0f))
+				.SetCheckedImage(FSlateRoundedBoxBrush(FStyleColors::Primary, 4.0f, FStyleColors::Input, 1.0f))
+				.SetCheckedHoveredImage(FSlateRoundedBoxBrush(FStyleColors::PrimaryHover, 4.0f, FStyleColors::Input, 1.0f))
+				.SetCheckedPressedImage(FSlateRoundedBoxBrush(FStyleColors::PrimaryHover, 4.0f, FStyleColors::Input, 1.0f))
+				.SetPadding(FMargin(16, 6))
+			);
+			
+			Set("ControlRig.Constrain.Spaces", new IMAGE_BRUSH_SVG("Slate/AnimationSpaces_16", Icon16x16));
+			Set("ControlRig.Constrain.Constraints", new IMAGE_BRUSH_SVG("Slate/AnimationConstraint_16", Icon16x16));
+			Set("ControlRig.Constrain.Snapper", new IMAGE_BRUSH_SVG("Slate/AnimationControlRigSnapper_16", Icon16x16));
 		}
 		
 		FSlateStyleRegistry::RegisterSlateStyle(*this);

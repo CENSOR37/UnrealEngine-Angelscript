@@ -66,18 +66,23 @@ FVector UMovementUtils::ComputeVelocity(const FComputeVelocityParams& InParams)
 		const FVector ControlAcceleration = InParams.MoveDirectionIntent.GetClampedToMaxSize(1.f);
 		const float AnalogInputModifier = (ControlAcceleration.SizeSquared() > 0.f ? ControlAcceleration.Size() : 0.f);
 		DesiredSpeed = InParams.MaxSpeed * AnalogInputModifier;
-		const FVector VelocityAlongInput = Velocity.ProjectOnTo(InParams.MoveDirectionIntent);
-		const bool bExceedingMaxSpeedAlongInput = IsExceedingMaxSpeed(VelocityAlongInput, DesiredSpeed);
 
 		if (Velocity.SizeSquared() > 0.f)
 		{
-			if (AnalogInputModifier > 0.f && !bExceedingMaxSpeedAlongInput)
+			if (!InParams.MoveDirectionIntent.IsNearlyZero() && AnalogInputModifier > 0.f )
 			{
-				// Apply change in velocity direction
-				// Change direction faster than only using acceleration, but never increase velocity magnitude.
-				const float TimeScale = FMath::Clamp(InParams.DeltaSeconds * InParams.TurningBoost, 0.f, 1.f);
-				Velocity = Velocity + (ControlAcceleration * Velocity.Size() - Velocity) * FMath::Min(TimeScale * InParams.Friction, 1.f);
+				const FVector VelocityAlongInput = Velocity.ProjectOnTo(InParams.MoveDirectionIntent);
+				const bool bExceedingMaxSpeedAlongInput = IsExceedingMaxSpeed(VelocityAlongInput, DesiredSpeed);
+			
+				if (!bExceedingMaxSpeedAlongInput)
+				{
+					// Apply change in velocity direction
+					// Change direction faster than only using acceleration, but never increase velocity magnitude.
+					const float TimeScale = FMath::Clamp(InParams.DeltaSeconds * InParams.TurningBoost, 0.f, 1.f);
+					Velocity = Velocity + (ControlAcceleration * Velocity.Size() - Velocity) * FMath::Min(TimeScale * InParams.Friction, 1.f);
+				}
 			}
+			
 			const bool bExceedingMaxSpeed = IsExceedingMaxSpeed(Velocity, DesiredSpeed);
 			if (bExceedingMaxSpeed)
 			{
@@ -599,6 +604,24 @@ FRotator UMovementUtils::ComputeAngularVelocity(const FRotator& FromOrientation,
 	return AngularVelocityDpS;
 }
 
+FVector UMovementUtils::ComputeAngularVelocityDegrees(const FRotator& From, const FRotator& To, float DeltaSeconds, float TurningRateLimit)
+{
+	if (DeltaSeconds <= UE_SMALL_NUMBER)
+	{
+		return FVector::ZeroVector;
+	}
+
+	FQuat Diff = From.Quaternion().Inverse() * To.Quaternion();
+	Diff.EnforceShortestArcWith(FQuat::Identity);
+	FVector AngularVelocity = FMath::RadiansToDegrees(Diff.ToRotationVector() / DeltaSeconds);
+
+	if (TurningRateLimit >= 0.0f)
+	{
+		AngularVelocity = AngularVelocity.GetClampedToMaxSize(TurningRateLimit);
+	}
+
+	return AngularVelocity;
+}
 
 FVector UMovementUtils::ComputeDirectionIntent(const FVector& MoveInput, EMoveInputType MoveInputType, float MaxSpeed)
 {
@@ -626,6 +649,36 @@ bool UMovementUtils::IsAngularVelocityZero(const FRotator& AngularVelocity)
 	return (AngularVelocity.Yaw == 0.0 && AngularVelocity.Pitch == 0.0 && AngularVelocity.Roll == 0.0);
 }
 
+
+FRotator UMovementUtils::ApplyAngularVelocity(const FRotator& StartingOrient, const FRotator& AngularVelocity, float DeltaSeconds)
+{
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	if (!UMovementUtils::IsAngularVelocityZero(AngularVelocity))
+	{
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+		const FQuat ProposedMoveQuat(AngularVelocity * DeltaSeconds);
+		const FQuat TargetOrientQuat = FQuat(StartingOrient) * ProposedMoveQuat;
+		return TargetOrientQuat.Rotator();
+	}
+
+	return StartingOrient;
+}
+
+FRotator UMovementUtils::ApplyAngularVelocityToRotator(const FRotator& StartingOrient, const FVector& AngularVelocityDegrees, float DeltaSeconds)
+{
+	return ApplyAngularVelocityToQuat(StartingOrient.Quaternion(), AngularVelocityDegrees, DeltaSeconds).Rotator();
+}
+
+FQuat UMovementUtils::ApplyAngularVelocityToQuat(const FQuat& StartingOrient, const FVector& AngularVelocityDegrees, float DeltaSeconds)
+{
+	if (!AngularVelocityDegrees.IsZero())
+	{
+		const FQuat TargetOrientQuat = StartingOrient * FQuat::MakeFromRotationVector(FMath::DegreesToRadians(AngularVelocityDegrees) * DeltaSeconds);
+		return TargetOrientQuat;
+	}
+
+	return StartingOrient;
+}
 
 bool UMovementUtils::FindTeleportSpot(const UMoverComponent* MoverComp, FVector& TestLocation, FRotator TestRotation)
 {
@@ -926,7 +979,7 @@ bool UMovementUtils::TestEncroachmentWithAdjustment_Internal(const UWorld* World
 				{
 					NumBlockingHits++;
 					FCollisionShape const NonShrunkenCollisionShape = PrimComp->GetCollisionShape();
-					const FBodyInstance* OverlapBodyInstance = OverlapComponent->GetBodyInstance(NAME_None, true, Overlaps[HitIdx].ItemIndex);
+					const FBodyInstance* OverlapBodyInstance = OverlapComponent->GetBodyInstance(NAME_None, true, Overlaps[HitIdx].GetItemIndex());
 					bool bSuccess = OverlapBodyInstance && OverlapBodyInstance->OverlapTest(TestWorldTransform.GetLocation(), TestWorldTransform.GetRotation(), NonShrunkenCollisionShape, &MTDResult);
 					if (bSuccess)
 					{

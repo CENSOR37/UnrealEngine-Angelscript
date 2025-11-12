@@ -7,6 +7,7 @@
 #include "GeometryCollection/Facades/CollectionMeshFacade.h"
 #include "GeometryCollection/Facades/CollectionTransformFacade.h"
 #include "GeometryCollection/Facades/CollectionBoundsFacade.h"
+#include "GeometryCollection/Facades/CollectionCurveFacade.h"
 
 namespace GeometryCollection::Facades
 {
@@ -874,18 +875,23 @@ namespace GeometryCollection::Facades
 
 			for (int32 TransformIdx = 0; TransformIdx < NumTransforms; ++TransformIdx)
 			{
-				const FBox& BoundingBoxInBoneSpace = BoundingBoxes[TransformIdx];
-
-				// Transform from BoneSpace to CollectionSpace
-				const FTransform CollectionSpaceTransform = TransformFacade.ComputeCollectionSpaceTransform(TransformIdx);
-				const FBox BoundingBoxInCollectionSpace = BoundingBoxInBoneSpace.TransformBy(CollectionSpaceTransform);
-
-				// Transform with specified transform
-				const FBox BoundingBoxInBoxSpace = BoundingBoxInCollectionSpace.InverseTransformBy(InBoxTransform);
-
-				if (InBox.IsInside(BoundingBoxInBoxSpace))
+				const TManagedArray<int32>& TransformToGeometryIndices = TransformToGeometryIndexAttribute.Get();
+				const int32 GeometryIndex = TransformToGeometryIndices[TransformIdx];
+				if (BoundingBoxes.IsValidIndex(GeometryIndex))
 				{
-					OutSelection.Add(TransformIdx);
+					const FBox& BoundingBoxInBoneSpace = BoundingBoxes[GeometryIndex];
+
+					// Transform from BoneSpace to CollectionSpace
+					const FTransform CollectionSpaceTransform = TransformFacade.ComputeCollectionSpaceTransform(TransformIdx);
+					const FBox BoundingBoxInCollectionSpace = BoundingBoxInBoneSpace.TransformBy(CollectionSpaceTransform);
+
+					// Transform with specified transform
+					const FBox BoundingBoxInBoxSpace = BoundingBoxInCollectionSpace.InverseTransformBy(InBoxTransform);
+
+					if (InBox.IsInside(BoundingBoxInBoxSpace))
+					{
+						OutSelection.Add(TransformIdx);
+					}
 				}
 			}
 		}
@@ -958,18 +964,23 @@ namespace GeometryCollection::Facades
 
 			for (int32 TransformIdx = 0; TransformIdx < NumTransforms; ++TransformIdx)
 			{
-				const FVector CentroidInBoneSpace(Centroids[TransformIdx]);
-
-				// Transform from BoneSpace to CollectionSpace
-				const FTransform CollectionSpaceTransform = TransformFacade.ComputeCollectionSpaceTransform(TransformIdx);
-				const FVector CentroidInCollectionSpace = CollectionSpaceTransform.TransformPosition(CentroidInBoneSpace);
-
-				// Transform with specified transform
-				const FVector CentroidInSphereSpace = InSphereTransform.InverseTransformPosition(CentroidInCollectionSpace);
-
-				if (InSphere.IsInside(CentroidInSphereSpace))
+				const TManagedArray<int32>& TransformToGeometryIndices = TransformToGeometryIndexAttribute.Get();
+				const int32 GeometryIndex = TransformToGeometryIndices[TransformIdx];
+				if (Centroids.IsValidIndex(GeometryIndex))
 				{
-					OutSelection.Add(TransformIdx);
+					const FVector CentroidInBoneSpace(Centroids[GeometryIndex]);
+
+					// Transform from BoneSpace to CollectionSpace
+					const FTransform CollectionSpaceTransform = TransformFacade.ComputeCollectionSpaceTransform(TransformIdx);
+					const FVector CentroidInCollectionSpace = CollectionSpaceTransform.TransformPosition(CentroidInBoneSpace);
+
+					// Transform with specified transform
+					const FVector CentroidInSphereSpace = InSphereTransform.InverseTransformPosition(CentroidInCollectionSpace);
+
+					if (InSphere.IsInside(CentroidInSphereSpace))
+					{
+						OutSelection.Add(TransformIdx);
+					}
 				}
 			}
 		}
@@ -992,31 +1003,36 @@ namespace GeometryCollection::Facades
 
 			for (int32 TransformIdx = 0; TransformIdx < NumTransforms; ++TransformIdx)
 			{
-				const FBox& BoundingBoxInBoneSpace = BoundingBoxes[TransformIdx];
-
-				int32 NumVerticesInside = 0;
-
-				const TArray<FVector>& VertexInBoneSpaceArr = FBoundsFacade::GetBoundingBoxVertexPositions(BoundingBoxInBoneSpace);
-				for (int32 VertexIdx = 0; VertexIdx < VertexInBoneSpaceArr.Num(); ++VertexIdx)
+				const TManagedArray<int32>& TransformToGeometryIndices = TransformToGeometryIndexAttribute.Get();
+				const int32 GeometryIndex = TransformToGeometryIndices[TransformIdx];
+				if (BoundingBoxes.IsValidIndex(GeometryIndex))
 				{
-					// Transform from BoneSpace to CollectionSpace
-					const FTransform CollectionSpaceTransform = TransformFacade.ComputeCollectionSpaceTransform(TransformIdx);
-					const FVector VertexInCollectionSpace = CollectionSpaceTransform.TransformPosition(VertexInBoneSpaceArr[VertexIdx]);
+					const FBox& BoundingBoxInBoneSpace = BoundingBoxes[GeometryIndex];
 
-					// Transform with specified transform
-					const FVector VertexInSphereSpace = InSphereTransform.InverseTransformPosition(VertexInCollectionSpace);
+					int32 NumVerticesInside = 0;
 
-					if (!InSphere.IsInside(VertexInSphereSpace))
+					const TArray<FVector>& VertexInBoneSpaceArr = FBoundsFacade::GetBoundingBoxVertexPositions(BoundingBoxInBoneSpace);
+					for (int32 VertexIdx = 0; VertexIdx < VertexInBoneSpaceArr.Num(); ++VertexIdx)
 					{
-						break;
+						// Transform from BoneSpace to CollectionSpace
+						const FTransform CollectionSpaceTransform = TransformFacade.ComputeCollectionSpaceTransform(TransformIdx);
+						const FVector VertexInCollectionSpace = CollectionSpaceTransform.TransformPosition(VertexInBoneSpaceArr[VertexIdx]);
+
+						// Transform with specified transform
+						const FVector VertexInSphereSpace = InSphereTransform.InverseTransformPosition(VertexInCollectionSpace);
+
+						if (!InSphere.IsInside(VertexInSphereSpace))
+						{
+							break;
+						}
+
+						NumVerticesInside++;
 					}
 
-					NumVerticesInside++;
-				}
-
-				if (NumVerticesInside == VertexInBoneSpaceArr.Num())
-				{
-					OutSelection.Add(TransformIdx);
+					if (NumVerticesInside == VertexInBoneSpaceArr.Num())
+					{
+						OutSelection.Add(TransformIdx);
+					}
 				}
 			}
 		}
@@ -1589,4 +1605,298 @@ namespace GeometryCollection::Facades
 		return OutSelection;
 	}
 
+	TArray<int32> FCollectionTransformSelectionFacade::ConvertTransformSelectionToCurveSelection(const TArray<int32>& InTransformSelection) const
+	{
+		TArray<int32> OutSelection;
+
+		GeometryCollection::Facades::FCollectionCurveGeometryFacade CurveFacade(ConstCollection);
+		if (TransformToGeometryIndexAttribute.IsValid() && CurveFacade.IsValid())
+		{
+			const TManagedArray<int32>& TransformToGeometryIndices = TransformToGeometryIndexAttribute.Get();
+			const TArray<int32>& CurveOffsets = CurveFacade.GetGeometryCurveOffsets();
+
+			for (int32 TransformIdx : InTransformSelection)
+			{
+				if (TransformToGeometryIndices.IsValidIndex(TransformIdx))
+				{
+					const int32 GeometryIdx = TransformToGeometryIndices[TransformIdx];
+					if (CurveOffsets.IsValidIndex(GeometryIdx))
+					{
+						const int32 CurveIndexStart = GeometryIdx == 0 ? 0 : CurveOffsets[GeometryIdx - 1];
+						const int32 CurveIndexEnd = CurveOffsets[GeometryIdx];
+
+						for (int32 CurveIndex = CurveIndexStart; CurveIndex < CurveIndexEnd; ++CurveIndex)
+						{
+							OutSelection.Add(CurveIndex);
+						}
+					}
+				}
+			}
+		}
+
+		return OutSelection;
+	}
+	
+	TArray<int32> FCollectionTransformSelectionFacade::ConvertGeometrySelectionToCurveSelection(const TArray<int32>& InGeometrySelection) const
+	{
+		TArray<int32> OutSelection;
+
+		GeometryCollection::Facades::FCollectionCurveGeometryFacade CurveFacade(ConstCollection);
+		if (CurveFacade.IsValid())
+		{
+			const TArray<int32>& CurveOffsets = CurveFacade.GetGeometryCurveOffsets();
+
+			for (int32 GeometryIdx : InGeometrySelection)
+			{
+				if (CurveOffsets.IsValidIndex(GeometryIdx))
+				{
+					const int32 CurveIndexStart = GeometryIdx == 0 ? 0 : CurveOffsets[GeometryIdx - 1];
+					const int32 CurveIndexEnd = CurveOffsets[GeometryIdx];
+
+					for (int32 CurveIndex = CurveIndexStart; CurveIndex < CurveIndexEnd; ++CurveIndex)
+					{
+						OutSelection.Add(CurveIndex);
+					}
+				}
+			}
+		}
+		return OutSelection;
+	}
+	
+	TArray<int32> FCollectionTransformSelectionFacade::ConvertFaceSelectionToCurveSelection(const TArray<int32>& InFaceSelection, bool bAllElementsMustBeSelected) const
+	{
+		TArray<int32> OutSelection;
+
+		GeometryCollection::Facades::FCollectionCurveGeometryFacade CurveFacade(ConstCollection);
+		if (CurveFacade.IsValid())
+		{
+			const int32 NumCurves = CurveFacade.GetNumCurves();
+			for (int32 CurveIdx = 0; CurveIdx < NumCurves; ++CurveIdx)
+			{
+				const int32 PointIndexStart = CurveIdx == 0 ? 0 :CurveFacade.GetCurvePointOffsets()[CurveIdx-1];
+				const int32 PointIndexEnd = CurveFacade.GetCurvePointOffsets()[CurveIdx];
+
+				const int32 FaceIndexStart = (PointIndexStart-CurveIdx) * 2;
+				const int32 FaceIndexEnd = (PointIndexEnd-1-CurveIdx) * 2;
+
+				bool bAllIncluded = true;
+				for (int32 FaceIdx = FaceIndexStart; FaceIdx < FaceIndexEnd; ++FaceIdx)
+				{
+					if(InFaceSelection.Contains(FaceIdx))
+					{
+						if(!bAllElementsMustBeSelected)
+						{
+							OutSelection.Add(CurveIdx);
+							break;
+						}
+					}
+					else
+					{
+						bAllIncluded = false;
+						if(bAllElementsMustBeSelected)
+						{
+							break;
+						}
+					}
+				}
+				if(bAllElementsMustBeSelected && bAllIncluded)
+				{
+					OutSelection.Add(CurveIdx);
+				}
+			}
+		}
+
+		return OutSelection;
+	}
+
+	TArray<int32> FCollectionTransformSelectionFacade::ConvertVertexSelectionToCurveSelection(const TArray<int32>& InVertexSelection, bool bAllElementsMustBeSelected) const
+	{
+		TArray<int32> OutSelection;
+
+		GeometryCollection::Facades::FCollectionCurveGeometryFacade CurveFacade(ConstCollection);
+		if (CurveFacade.IsValid())
+		{
+			const int32 NumCurves = CurveFacade.GetNumCurves();
+			for (int32 CurveIdx = 0; CurveIdx < NumCurves; ++CurveIdx)
+			{
+				const int32 PointIndexStart = CurveIdx == 0 ? 0 :CurveFacade.GetCurvePointOffsets()[CurveIdx-1];
+				const int32 PointIndexEnd = CurveFacade.GetCurvePointOffsets()[CurveIdx];
+
+				const int32 VertexIndexStart = PointIndexStart * 2;
+				const int32 VertexIndexEnd = PointIndexEnd * 2;
+
+				bool bAllIncluded = true;
+				for (int32 VertexIdx = VertexIndexStart; VertexIdx < VertexIndexEnd; ++VertexIdx)
+				{
+					if(InVertexSelection.Contains(VertexIdx))
+					{
+						if(!bAllElementsMustBeSelected)
+						{
+							OutSelection.Add(CurveIdx);
+							break;
+						}
+					}
+					else
+					{
+						bAllIncluded = false;
+						if(bAllElementsMustBeSelected)
+						{
+							break;
+						}
+					}
+				}
+				if(bAllElementsMustBeSelected && bAllIncluded)
+				{
+					OutSelection.Add(CurveIdx);
+				}
+			}
+		}
+
+		return OutSelection;
+	}
+
+	TArray<int32> FCollectionTransformSelectionFacade::ConvertCurveSelectionToVertexSelection(const TArray<int32>& InCurveSelection) const
+	{
+		TArray<int32> OutSelection;
+
+		GeometryCollection::Facades::FCollectionCurveGeometryFacade CurveFacade(ConstCollection);
+		if (CurveFacade.IsValid())
+		{
+			const int32 NumCurves = CurveFacade.GetNumCurves();
+			for (const int32& CurveIdx : InCurveSelection)
+			{
+				const int32 PointIndexStart = CurveIdx == 0 ? 0 :CurveFacade.GetCurvePointOffsets()[CurveIdx-1];
+				const int32 PointIndexEnd = CurveFacade.GetCurvePointOffsets()[CurveIdx];
+
+				const int32 VertexIndexStart = PointIndexStart * 2;
+				const int32 VertexIndexEnd = PointIndexEnd * 2;
+
+				for (int32 VertexIdx = VertexIndexStart; VertexIdx < VertexIndexEnd; ++VertexIdx)
+				{
+					OutSelection.Add(VertexIdx);
+				}
+			}
+		}
+
+		return OutSelection;
+	}
+
+	TArray<int32> FCollectionTransformSelectionFacade::ConvertCurveSelectionToFaceSelection(const TArray<int32>& InCurveSelection) const
+	{
+		TArray<int32> OutSelection;
+
+		GeometryCollection::Facades::FCollectionCurveGeometryFacade CurveFacade(ConstCollection);
+		if (CurveFacade.IsValid())
+		{
+			const int32 NumCurves = CurveFacade.GetNumCurves();
+			for (const int32& CurveIdx : InCurveSelection)
+			{
+				const int32 PointIndexStart = CurveIdx == 0 ? 0 :CurveFacade.GetCurvePointOffsets()[CurveIdx-1];
+				const int32 PointIndexEnd = CurveFacade.GetCurvePointOffsets()[CurveIdx];
+
+				const int32 FaceIndexStart = (PointIndexStart-CurveIdx) * 2;
+				const int32 FaceIndexEnd = (PointIndexEnd-1-CurveIdx) * 2;
+				
+				for (int32 FaceIdx = FaceIndexStart; FaceIdx < FaceIndexEnd; ++FaceIdx)
+				{
+					OutSelection.Add(FaceIdx);
+				}
+			}
+		}
+
+		return OutSelection;
+	}
+
+	TArray<int32> FCollectionTransformSelectionFacade::ConvertCurveSelectionToGeometrySelection(const TArray<int32>& InCurveSelection, bool bAllElementsMustBeSelected) const
+	{
+		TArray<int32> OutSelection;
+
+		GeometryCollection::Facades::FCollectionCurveGeometryFacade CurveFacade(ConstCollection);
+		if (CurveFacade.IsValid())
+		{
+			const TArray<int32>& CurveOffsets = CurveFacade.GetGeometryCurveOffsets();
+			
+			for (int32 GeometryIdx = 0; GeometryIdx < CurveFacade.GetNumGeometry(); ++GeometryIdx)
+			{
+				if (CurveOffsets.IsValidIndex(GeometryIdx))
+				{
+					const int32 CurveIndexStart = GeometryIdx == 0 ? 0 : CurveOffsets[GeometryIdx - 1];
+					const int32 CurveIndexEnd = CurveOffsets[GeometryIdx];
+
+					bool bAllIncluded = true;
+					for (int32 CurveIndex = CurveIndexStart; CurveIndex < CurveIndexEnd; ++CurveIndex)
+					{
+						if(InCurveSelection.Contains(CurveIndex))
+						{
+							if(!bAllElementsMustBeSelected)
+							{
+								OutSelection.Add(GeometryIdx);
+								break;
+							}
+						}
+						else
+						{
+							bAllIncluded = false;
+							if(bAllElementsMustBeSelected)
+							{
+								break;
+							}
+						}
+					}
+					if(bAllElementsMustBeSelected && bAllIncluded)
+					{
+						OutSelection.Add(GeometryIdx);
+					}
+				}
+			}
+		}
+		return OutSelection;
+	}
+
+	TArray<int32> FCollectionTransformSelectionFacade::ConvertCurveSelectionToTransformSelection(const TArray<int32>& InCurveSelection, bool bAllElementsMustBeSelected) const
+	{
+		TArray<int32> OutSelection;
+
+		GeometryCollection::Facades::FCollectionCurveGeometryFacade CurveFacade(ConstCollection);
+		if (CurveFacade.IsValid() && TransformIndexAttribute.IsValid())
+		{
+			const TManagedArray<int32>& TransformIndices = TransformIndexAttribute.Get();
+			const TArray<int32>& CurveOffsets = CurveFacade.GetGeometryCurveOffsets();
+			
+			for (int32 GeometryIdx = 0; GeometryIdx < CurveFacade.GetNumGeometry(); ++GeometryIdx)
+			{
+				if (CurveOffsets.IsValidIndex(GeometryIdx))
+				{
+					const int32 CurveIndexStart = GeometryIdx == 0 ? 0 : CurveOffsets[GeometryIdx - 1];
+					const int32 CurveIndexEnd = CurveOffsets[GeometryIdx];
+
+					bool bAllIncluded = true;
+					for (int32 CurveIndex = CurveIndexStart; CurveIndex < CurveIndexEnd; ++CurveIndex)
+					{
+						if(InCurveSelection.Contains(CurveIndex))
+						{
+							if(!bAllElementsMustBeSelected && TransformIndices.IsValidIndex(GeometryIdx))
+							{
+								OutSelection.Add(TransformIndices[GeometryIdx]);
+								break;
+							}
+						}
+						else
+						{
+							bAllIncluded = false;
+							if(bAllElementsMustBeSelected)
+							{
+								break;
+							}
+						}
+					}
+					if(bAllElementsMustBeSelected && bAllIncluded && TransformIndices.IsValidIndex(GeometryIdx))
+					{
+						OutSelection.Add(TransformIndices[GeometryIdx]);
+					}
+				}
+			}
+		}
+		return OutSelection;
+	}
 }; // GeometryCollection::Facades

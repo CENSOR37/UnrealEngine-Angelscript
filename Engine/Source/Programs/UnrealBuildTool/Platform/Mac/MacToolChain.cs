@@ -1,12 +1,12 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
+using EpicGames.Core;
+using Microsoft.Extensions.Logging;
 using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
-using EpicGames.Core;
-using Microsoft.Extensions.Logging;
 using UnrealBuildBase;
 
 namespace UnrealBuildTool
@@ -125,6 +125,11 @@ namespace UnrealBuildTool
 			return null;
 		}
 
+		public override ReadOnlyAppleTargetRules GetAppleTargetRules(ReadOnlyTargetRules InTarget)
+		{
+			return InTarget.MacPlatform;
+		}
+
 		/// <inheritdoc/>
 		protected override void GetCompileArguments_WarningsAndErrors(CppCompileEnvironment CompileEnvironment, List<string> Arguments)
 		{
@@ -225,6 +230,19 @@ namespace UnrealBuildTool
 			LinkArguments.Add(Arg + " \"" + FrameworkName + "\"");
 		}
 
+		protected override void GetLinkArguments_Sanitizers(LinkEnvironment linkEnvironment, List<string> arguments)
+		{
+			base.GetLinkArguments_Sanitizers(linkEnvironment, arguments);
+
+			if (Options.HasFlag(ClangToolChainOptions.EnableAddressSanitizer) ||
+				Options.HasFlag(ClangToolChainOptions.EnableThreadSanitizer) ||
+				Options.HasFlag(ClangToolChainOptions.EnableUndefinedBehaviorSanitizer) ||
+				Options.HasFlag(ClangToolChainOptions.EnableLibFuzzer))
+			{
+				arguments.Add("-g");
+			}
+		}
+
 		protected override void GetLinkArguments_Global(LinkEnvironment LinkEnvironment, List<string> Arguments)
 		{
 			base.GetLinkArguments_Global(LinkEnvironment, Arguments);
@@ -241,30 +259,6 @@ namespace UnrealBuildTool
 				Arguments.Add("-Wl,-fatal_warnings");
 			}
 
-			if (Options.HasFlag(ClangToolChainOptions.EnableAddressSanitizer) ||
-				Options.HasFlag(ClangToolChainOptions.EnableThreadSanitizer) ||
-				Options.HasFlag(ClangToolChainOptions.EnableUndefinedBehaviorSanitizer) ||
-				Options.HasFlag(ClangToolChainOptions.EnableLibFuzzer))
-			{
-				Arguments.Add("-g");
-				if (Options.HasFlag(ClangToolChainOptions.EnableAddressSanitizer))
-				{
-					Arguments.Add("-fsanitize=address");
-				}
-				else if (Options.HasFlag(ClangToolChainOptions.EnableThreadSanitizer))
-				{
-					Arguments.Add("-fsanitize=thread");
-				}
-				else if (Options.HasFlag(ClangToolChainOptions.EnableUndefinedBehaviorSanitizer))
-				{
-					Arguments.Add("-fsanitize=undefined");
-				}
-				if (Options.HasFlag(ClangToolChainOptions.EnableLibFuzzer))
-				{
-					Arguments.Add("-fsanitize=fuzzer");
-				}
-			}
-
 			if (LinkEnvironment.bIsBuildingDLL)
 			{
 				Arguments.Add("-dynamiclib");
@@ -278,11 +272,6 @@ namespace UnrealBuildTool
 
 			// Needed to make sure install_name_tool will be able to update paths in Mach-O headers
 			Arguments.Add("-headerpad_max_install_names");
-		}
-
-		void GetArchiveArguments_Global(LinkEnvironment LinkEnvironment, List<string> Arguments)
-		{
-			Arguments.Add("-static");
 		}
 
 		private void AppendMacLine(StreamWriter Writer, string Format, params object[] Arg)
@@ -690,7 +679,7 @@ namespace UnrealBuildTool
 			LinkAction.CommandVersion = Info.ClangVersionString;
 			LinkAction.bProducesImportLibrary = bBuildImportLibraryOnly || LinkEnvironment.bIsBuildingDLL;
 			LinkAction.bCanExecuteInUBA = true;
-			LinkAction.CacheBucket = GetCacheBucket(Target, null);
+			LinkAction.CacheBucket = GetCacheBucket(Target, LinkEnvironment);
 			LinkAction.ArtifactMode = ArtifactMode.Enabled;
 
 			List<string> LinkArguments = new();

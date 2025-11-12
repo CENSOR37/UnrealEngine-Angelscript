@@ -2,52 +2,68 @@
 
 #include "ChaosClothAsset/ClothSimulationContext.h"
 #include "ChaosClothAsset/ClothAsset.h"
-#include "ChaosClothAsset/ClothComponent.h"
+#include "ChaosClothAsset/ClothComponentAdapter.h"
 #include "ChaosClothAsset/ClothSimulationModel.h"
+#include "Components/SkinnedMeshComponent.h"
 #include "Engine/World.h"
 #include "HAL/IConsoleManager.h"
 #include "Rendering/SkeletalMeshRenderData.h"
+#include "ClothingSystemRuntimeTypes.h"
 #include "SceneInterface.h"
 
 namespace UE::Chaos::ClothAsset
 {
-	void FClothSimulationContext::Fill(const UChaosClothComponent& ClothComponent, float InDeltaTime, float MaxDeltaTime, bool bIsInitialization, FClothingSimulationCacheData* InCacheData)
+	void FClothSimulationContext::Fill(const IClothComponentAdapter& ClothComponentAdapter, float InDeltaTime, float MaxDeltaTime, bool bIsInitialization, FClothingSimulationCacheData* InCacheData)
 	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(FClothSimulationContext_Fill);
 		// Set the time
 		DeltaTime = FMath::Min(InDeltaTime, MaxDeltaTime);
 
-		// Set the current LOD index
-		LodIndex = ClothComponent.GetPredictedLODLevel();
+		// Set the current LOD index. Do this before exiting early if there is no simulation data.
+		LodIndex = ClothComponentAdapter.GetOwnerComponent().GetPredictedLODLevel();
+
+		if (!bIsInitialization && !ClothComponentAdapter.HasAnySimulationMeshData(LodIndex))
+		{
+			return;  // This Lod will not simulate, so no need to update the context.
+		}
+
+		// Retrieve the list of assets to simulate
+		const TArray<const UChaosClothAssetBase*> Assets = ClothComponentAdapter.GetAssets();
 
 		// Set the teleport mode
 		static const IConsoleVariable* const CVarMaxDeltaTimeTeleportMultiplier = IConsoleManager::Get().FindConsoleVariable(TEXT("p.Cloth.MaxDeltaTimeTeleportMultiplier"));
 		constexpr float MaxDeltaTimeTeleportMultiplierDefault = 1.5f;
 		const float MaxDeltaTimeTeleportMultiplier = CVarMaxDeltaTimeTeleportMultiplier ? CVarMaxDeltaTimeTeleportMultiplier->GetFloat() : MaxDeltaTimeTeleportMultiplierDefault;
 
-		const EClothingTeleportMode ComponentTeleportMode = ClothComponent.GetClothTeleportMode();
+		const EClothingTeleportMode ComponentTeleportMode = ClothComponentAdapter.GetClothTeleportMode();
 
 		bTeleport = (InDeltaTime > MaxDeltaTime * MaxDeltaTimeTeleportMultiplier) ? true : 
 			(ComponentTeleportMode >= EClothingTeleportMode::Teleport);
 		bReset = ComponentTeleportMode == EClothingTeleportMode::TeleportAndReset;
+		
+		bResetRestLengthsWithMorphTarget = ClothComponentAdapter.NeedsResetRestLengths();
+		if (bResetRestLengthsWithMorphTarget)
+		{
+			ResetRestLengthsMorphTargetName = ClothComponentAdapter.GetRestLengthsMorphTargetName();
+		}
 
 		VelocityScale = (!bTeleport && !bReset && InDeltaTime > 0.f) ?
 			FMath::Min(InDeltaTime, MaxDeltaTime) / InDeltaTime :
 			bReset ? 1.f : 0.f;  // Set to 0 when teleporting and 1 when resetting to match the internal solver's behavior
 
 		// Copy component transform
-		ComponentTransform = ClothComponent.GetComponentTransform();
+		ComponentTransform = ClothComponentAdapter.GetOwnerComponent().GetComponentTransform();
 
 		// Copy solver geometry scale
-		SolverGeometryScale = ClothComponent.GetClothGeometryScale();;
+		SolverGeometryScale = ClothComponentAdapter.GetClothGeometryScale();
 
 		// Update bone transforms
-		const UChaosClothAssetBase* const Asset = ClothComponent.GetAsset();
-		const FReferenceSkeleton* const ReferenceSkeleton = Asset ? &Asset->GetRefSkeleton() : nullptr;
+		const FReferenceSkeleton* const ReferenceSkeleton = ClothComponentAdapter.GetReferenceSkeleton();
 		int32 NumBones = ReferenceSkeleton ? ReferenceSkeleton->GetNum() : 0;
 
-		if (USkinnedMeshComponent* const LeaderComponent = ClothComponent.LeaderPoseComponent.Get())
+		if (USkinnedMeshComponent* const LeaderComponent = ClothComponentAdapter.GetOwnerComponent().LeaderPoseComponent.Get())
 		{
-			const TArray<int32>& LeaderBoneMap = ClothComponent.GetLeaderBoneMap();
+			const TArray<int32>& LeaderBoneMap = ClothComponentAdapter.GetOwnerComponent().GetLeaderBoneMap();
 			if (!LeaderBoneMap.Num())
 			{
 				// This case indicates an invalid leader pose component (e.g. no skeletal mesh)
@@ -91,7 +107,7 @@ namespace UE::Chaos::ClothAsset
 		}
 		else if (!bIsInitialization)  // Initializations must be done in bind pose
 		{
-			BoneTransforms = ClothComponent.GetComponentSpaceTransforms();
+			BoneTransforms = ClothComponentAdapter.GetOwnerComponent().GetComponentSpaceTransforms();
 		}
 		else
 		{
@@ -106,9 +122,9 @@ namespace UE::Chaos::ClothAsset
 		bool bSetRefToLocalMatricesToIdentity = true;
 		if (!bIsInitialization)
 		{
-			if (const FSkeletalMeshRenderData* const RenderData = Asset ? Asset->GetResourceForRendering() : nullptr)
+			for (const UChaosClothAssetBase* const Asset : Assets)
 			{
-				if (RenderData->LODRenderData.IsValidIndex(LodIndex))  // TODO Disable this conditional to drive skeletal meshes
+				if (Asset)
 				{
 					for (int32 ModelIndex = 0; ModelIndex < Asset->GetNumClothSimulationModels(); ++ModelIndex)
 					{
@@ -118,7 +134,6 @@ namespace UE::Chaos::ClothAsset
 							RequiredExtraBones.Append(ClothModel->ClothSimulationLodModels[LodIndex].RequiredExtraBoneIndices);
 						}
 					}
-					ClothComponent.GetCurrentRefToLocalMatrices(RefToLocalMatrices, LodIndex, &RequiredExtraBones);
 					bSetRefToLocalMatricesToIdentity = false;
 				}
 			}
@@ -133,16 +148,20 @@ namespace UE::Chaos::ClothAsset
 				RefToLocalMatrices[BoneIndex] = FMatrix44f::Identity;
 			}
 		}
+		else
+		{
+			ClothComponentAdapter.GetOwnerComponent().GetCurrentRefToLocalMatrices(RefToLocalMatrices, LodIndex, &RequiredExtraBones);
+		}
 		
 		// Update gravity
-		const UWorld* const World = ClothComponent.GetWorld();
+		const UWorld* const World = ClothComponentAdapter.GetOwnerComponent().GetWorld();
 		constexpr float EarthGravity = -981.f;
 		WorldGravity = FVector(0.f, 0.f, World ? World->GetGravityZ() : EarthGravity);
 
 		// Update wind velocity
-		if (World && World->Scene && World->IsGameWorld())
+		if (World && World->Scene)
 		{
-			const FVector Position = ClothComponent.GetComponentTransform().GetTranslation();
+			const FVector Position = ClothComponentAdapter.GetOwnerComponent().GetComponentTransform().GetTranslation();
 
 			float WindSpeed;
 			float WindMinGust;

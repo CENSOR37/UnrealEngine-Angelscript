@@ -44,7 +44,9 @@ void SGraphEditor::ConstructImplementation( const FArguments& InArgs )
 		InArgs._FocusedDiffResult,
 		InArgs._OnNavigateHistoryBack,
 		InArgs._OnNavigateHistoryForward,
-		InArgs._ShowGraphStateOverlay
+		InArgs._ShowGraphStateOverlay,
+		InArgs._AllowConnectionSlicing,
+		InArgs._OnTick
 		);
 
 	Implementation->AssetEditorToolkit = InArgs._AssetEditorToolkit;

@@ -12,7 +12,7 @@ struct FRigVMEditorZoomLevelsContainer;
 
 FRigVMLegacyEditor::FRigVMLegacyEditor()
 {
-	
+	DocumentManager = MakeShareable(new FDocumentTracker(NAME_None));
 }
 
 void FRigVMLegacyEditor::OnClose()
@@ -35,6 +35,16 @@ void FRigVMLegacyEditor::CreateEditorToolbar()
 	{
 		Toolbar = MakeShareable(new FBlueprintEditorToolbar(FBlueprintEditor::SharedThis<FBlueprintEditor>(this)));
 	}
+}
+
+void FRigVMLegacyEditor::CommonInitialization(const TArray<FRigVMAssetInterfacePtr>& InitBlueprints, bool bShouldOpenInDefaultsMode)
+{
+	TArray<UBlueprint*> Blueprints;
+	Algo::Transform(InitBlueprints, Blueprints, [](FRigVMAssetInterfacePtr In)
+	{
+		return Cast<UBlueprint>(In->GetObject());
+	});
+	FBlueprintEditor::CommonInitialization(Blueprints, bShouldOpenInDefaultsMode);
 }
 
 TSharedPtr<FApplicationMode> FRigVMLegacyEditor::CreateEditorMode()
@@ -156,6 +166,23 @@ TSharedRef<SGraphEditor> FRigVMLegacyEditor::CreateGraphEditorWidget(TSharedRef<
 {
 	TSharedRef<SGraphEditor> GraphEditor = FBlueprintEditor::CreateGraphEditorWidget(InTabInfo, InGraph);
 	GraphEditor->GetGraphPanel()->SetZoomLevelsContainer<FRigVMEditorZoomLevelsContainer>();
+
+	TWeakObjectPtr<URigVMEdGraph> WeakGraph(Cast<URigVMEdGraph>(InGraph));
+	if (WeakGraph.IsValid())
+	{
+		TWeakPtr<FRigVMEditorBase> WeakThisEditor = SharedThis(this).ToWeakPtr();
+		TWeakPtr<SGraphEditor> WeakGraphEditor = GraphEditor.ToWeakPtr();
+		
+		GraphEditor->SetOnTick(FOnGraphEditorTickDelegate::CreateLambda([WeakThisEditor, WeakGraphEditor, WeakGraph]
+			(const FGeometry& AllottedGeometry, const double InCurrentTime, const float InDeltaTime)
+			{
+				if (WeakThisEditor.IsValid() && WeakGraphEditor.IsValid() && WeakGraph.IsValid())
+				{
+					WeakThisEditor.Pin()->OnGraphEditorTick(AllottedGeometry, InCurrentTime, InDeltaTime, WeakGraphEditor.Pin().ToSharedRef(), WeakGraph.Get());
+				}
+			}
+		));
+	}
 	return GraphEditor;
 }
 

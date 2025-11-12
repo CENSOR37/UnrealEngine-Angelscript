@@ -15,6 +15,8 @@
 #include "MassEntityUtils.h"
 #include "MassExecutionContext.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(MassRepresentationProcessor)
+
 
 DECLARE_CYCLE_STAT(TEXT("Mass Visualization Execute"), STAT_Mass_VisProcessor_Execute, STATGROUP_Mass);
 
@@ -134,6 +136,10 @@ void UMassRepresentationProcessor::UpdateRepresentation(FMassExecutionContext& C
 
 		auto DisableActorForISM = [&](AActor*& Actor)
 		{
+			if (Actor != nullptr)
+			{
+				RepresentationActorManagement->SetActorEnabled(EMassActorEnabledType::Disabled, *Actor, EntityIt, Context.Defer());
+			}
 			if (!Actor || ActorInfo.IsOwnedByMass())
 			{
 				// Execute only if the high res is different than the low res Actor 
@@ -141,25 +147,22 @@ void UMassRepresentationProcessor::UpdateRepresentation(FMassExecutionContext& C
 				if (Representation.HighResTemplateActorIndex != Representation.LowResTemplateActorIndex || !RepresentationParams.bKeepLowResActors)
 				{
 					// Try releasing the high actor or any high res spawning request
-					if (ReleaseActorOrCancelSpawning(*RepresentationSubsystem, MassActorSubsystem, MassAgentEntityHandle, ActorInfo, Representation.HighResTemplateActorIndex, Representation.ActorSpawnRequestHandle, Context.Defer()))
-					{
-						Actor = ActorInfo.GetOwnedByMassMutable();
-					}
+					ReleaseActorOrCancelSpawning(*RepresentationSubsystem, MassActorSubsystem, MassAgentEntityHandle, ActorInfo, Representation.HighResTemplateActorIndex, Representation.ActorSpawnRequestHandle, Context.Defer());
 					// Do not do the same with low res if indicated so
-					if (!RepresentationParams.bKeepLowResActors && ReleaseActorOrCancelSpawning(*RepresentationSubsystem, MassActorSubsystem, MassAgentEntityHandle, ActorInfo, Representation.LowResTemplateActorIndex, Representation.ActorSpawnRequestHandle, Context.Defer()))
+					if (!RepresentationParams.bKeepLowResActors)
 					{
-						Actor = ActorInfo.GetOwnedByMassMutable();
+						ReleaseActorOrCancelSpawning(*RepresentationSubsystem, MassActorSubsystem, MassAgentEntityHandle, ActorInfo, Representation.LowResTemplateActorIndex, Representation.ActorSpawnRequestHandle, Context.Defer());
 					}
 				}
 				// If we already queued spawn request but have changed our mind, continue with it but once we get the actor back, disable it immediately
 				if (Representation.ActorSpawnRequestHandle.IsValid())
 				{
 					Actor = RepresentationActorManagement->GetOrSpawnActor(*RepresentationSubsystem, CachedEntityManager, MassAgentEntityHandle, TransformFragment.GetTransform(), Representation.LowResTemplateActorIndex, Representation.ActorSpawnRequestHandle, RepresentationActorManagement->GetSpawnPriority(RepresentationLOD));
+					if (Actor != nullptr)
+					{
+						RepresentationActorManagement->SetActorEnabled(EMassActorEnabledType::Disabled, *Actor, EntityIt, Context.Defer());
+					}
 				}
-			}
-			if (Actor != nullptr)
-			{
-				RepresentationActorManagement->SetActorEnabled(EMassActorEnabledType::Disabled, *Actor, EntityIt, Context.Defer());
 			}
 		};
 
@@ -444,7 +447,7 @@ UMassRepresentationFragmentDestructor::UMassRepresentationFragmentDestructor()
 	: EntityQuery(*this)
 {
 	ObservedType = FMassRepresentationFragment::StaticStruct();
-	Operation = EMassObservedOperation::Remove;
+	ObservedOperations = EMassObservedOperationFlags::Remove;
 	ExecutionFlags = (int32)EProcessorExecutionFlags::AllNetModes;
 	bRequiresGameThreadExecution = true; // due to FMassRepresentationSubsystemSharedFragment.RepresentationSubsystem use
 }
@@ -476,7 +479,7 @@ void UMassRepresentationFragmentDestructor::Execute(FMassEntityManager& EntityMa
 
 			const FMassEntityHandle MassAgentEntityHandle = Context.GetEntity(EntityIt);
 
-			UMassRepresentationActorManagement::ReleaseAnyActorOrCancelAnySpawning(*RepresentationSubsystem, MassAgentEntityHandle, ActorInfo, Representation, ActorSubsystem);
+			UMassRepresentationActorManagement::ReleaseAnyActorOrCancelAnySpawning(*RepresentationSubsystem, MassAgentEntityHandle, ActorInfo, Representation, ActorSubsystem, /*bImmediate=*/true);
 		}
 	});
 }

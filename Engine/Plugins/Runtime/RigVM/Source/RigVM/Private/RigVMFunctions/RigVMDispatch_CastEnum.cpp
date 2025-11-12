@@ -4,26 +4,27 @@
 #include "RigVMCore/RigVMRegistry.h"
 #include "RigVMFunctions/RigVMFunctionDefines.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(RigVMDispatch_CastEnum)
+
 #define LOCTEXT_NAMESPACE "RigVMDispatch_CastEnum"
 
-const TArray<FRigVMTemplateArgumentInfo>& FRigVMDispatch_CastEnumToInt::GetArgumentInfos() const
+const TArray<FRigVMTemplateArgumentInfo>& FRigVMDispatch_CastEnumToInt::GetArgumentInfos(FRigVMRegistryHandle& InRegistry) const
 {
-	static TArray<FRigVMTemplateArgumentInfo> OutInfos;
-	if (OutInfos.IsEmpty())
+	if (CachedArgumentInfos.IsEmpty())
 	{
 		static const TArray<FRigVMTemplateArgument::ETypeCategory> ElementCategories =
 		{
 			FRigVMTemplateArgument::ETypeCategory_SingleEnumValue
 		};
 		
-		OutInfos.Emplace(ValueName, ERigVMPinDirection::Input, ElementCategories);
-		OutInfos.Emplace(ResultName, ERigVMPinDirection::Output, RigVMTypeUtils::TypeIndex::Int32);
+		CachedArgumentInfos.Emplace(ValueName, ERigVMPinDirection::Input, ElementCategories);
+		CachedArgumentInfos.Emplace(ResultName, ERigVMPinDirection::Output, RigVMTypeUtils::TypeIndex::Int32);
 	}
 
-	return OutInfos;
+	return CachedArgumentInfos;
 }
 
-bool FRigVMDispatch_CastEnumToInt::GetPermutationsFromArgumentType(const FName& InArgumentName, const TRigVMTypeIndex& InTypeIndex, TArray<FRigVMTemplateTypeMap, TInlineAllocator<1>>& OutPermutations) const
+bool FRigVMDispatch_CastEnumToInt::GetPermutationsFromArgumentType(const FName& InArgumentName, const TRigVMTypeIndex& InTypeIndex, TArray<FRigVMTemplateTypeMap, TInlineAllocator<1>>& OutPermutations, FRigVMRegistryHandle& InRegistry) const
 {
 	if (InArgumentName == ValueName)
 	{
@@ -52,15 +53,15 @@ FText FRigVMDispatch_CastEnumToInt::GetNodeTooltip(const FRigVMTemplateTypeMap& 
 
 void FRigVMDispatch_CastEnumToInt::Execute(FRigVMExtendedExecuteContext& InContext, FRigVMMemoryHandleArray Handles, FRigVMPredicateBranchArray RigVMBranches)
 {
-	const FProperty* ValueProperty = CastFieldChecked<FProperty>(Handles[0].GetProperty());
+	const FProperty* ValueProperty = CastFieldChecked<FProperty>(Handles[0].GetResolvedProperty());
 	const FProperty* ResultProperty = CastFieldChecked<FProperty>(Handles[1].GetProperty());
 	if (!ResultProperty || !ValueProperty)
 	{
 		return;
 	}
 
-	const uint8* ValuePtr = Handles[0].GetData();
-	int32* ResultPtr = (int32*)Handles[1].GetData();
+	const uint8* ValuePtr = Handles[0].GetInputData();
+	int32* ResultPtr = (int32*)Handles[1].GetOutputData();
 	if (ValuePtr == nullptr || ResultPtr == nullptr)
 	{
 		return;
@@ -101,24 +102,23 @@ void FRigVMDispatch_CastEnumToInt::Execute(FRigVMExtendedExecuteContext& InConte
 
 
 
-const TArray<FRigVMTemplateArgumentInfo>& FRigVMDispatch_CastIntToEnum::GetArgumentInfos() const
+const TArray<FRigVMTemplateArgumentInfo>& FRigVMDispatch_CastIntToEnum::GetArgumentInfos(FRigVMRegistryHandle& InRegistry) const
 {
-	static TArray<FRigVMTemplateArgumentInfo> OutInfos;
-	if (OutInfos.IsEmpty())
+	if (CachedArgumentInfos.IsEmpty())
 	{
 		static const TArray<FRigVMTemplateArgument::ETypeCategory> ElementCategories =
 		{
 			FRigVMTemplateArgument::ETypeCategory_SingleEnumValue
 		};
 		
-		OutInfos.Emplace(ValueName, ERigVMPinDirection::Input, RigVMTypeUtils::TypeIndex::Int32);
-		OutInfos.Emplace(ResultName, ERigVMPinDirection::Output, ElementCategories);
+		CachedArgumentInfos.Emplace(ValueName, ERigVMPinDirection::Input, RigVMTypeUtils::TypeIndex::Int32);
+		CachedArgumentInfos.Emplace(ResultName, ERigVMPinDirection::Output, ElementCategories);
 	}
 
-	return OutInfos;
+	return CachedArgumentInfos;
 }
 
-bool FRigVMDispatch_CastIntToEnum::GetPermutationsFromArgumentType(const FName& InArgumentName, const TRigVMTypeIndex& InTypeIndex, TArray<FRigVMTemplateTypeMap, TInlineAllocator<1>>& OutPermutations) const
+bool FRigVMDispatch_CastIntToEnum::GetPermutationsFromArgumentType(const FName& InArgumentName, const TRigVMTypeIndex& InTypeIndex, TArray<FRigVMTemplateTypeMap, TInlineAllocator<1>>& OutPermutations, FRigVMRegistryHandle& InRegistry) const
 {
 	if (InArgumentName == ResultName)
 	{
@@ -147,15 +147,15 @@ FText FRigVMDispatch_CastIntToEnum::GetNodeTooltip(const FRigVMTemplateTypeMap& 
 
 void FRigVMDispatch_CastIntToEnum::Execute(FRigVMExtendedExecuteContext& InContext, FRigVMMemoryHandleArray Handles, FRigVMPredicateBranchArray RigVMBranches)
 {
-	const FProperty* ValueProperty = CastFieldChecked<FProperty>(Handles[0].GetProperty());
+	const FProperty* ValueProperty = CastFieldChecked<FProperty>(Handles[0].GetResolvedProperty());
 	const FProperty* ResultProperty = CastFieldChecked<FProperty>(Handles[1].GetProperty());
 	if (!ResultProperty || !ValueProperty)
 	{
 		return;
 	}
 
-	const int32* ValuePtr = (int32*)Handles[0].GetData();
-	uint8* ResultPtr = Handles[1].GetData();
+	const int32* ValuePtr = (int32*)Handles[0].GetInputData();
+	uint8* ResultPtr = Handles[1].GetOutputData();
 	if (ValuePtr == nullptr || ResultPtr == nullptr)
 	{
 		return;

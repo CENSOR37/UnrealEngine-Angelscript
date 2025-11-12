@@ -18,6 +18,46 @@ namespace PCGPointDataConstants
 	const FName ElementsDomainName = "Points";
 }
 
+USTRUCT(BlueprintType)
+struct FPCGPointInputRange
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Default)
+	TObjectPtr<const UPCGBasePointData> PointData = nullptr;
+
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Default)
+	int32 RangeStartIndex = INDEX_NONE;
+
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Default)
+	int32 RangeSize = 0;
+};
+
+USTRUCT(BlueprintType)
+struct FPCGPointOutputRange
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Default)
+	TObjectPtr<UPCGBasePointData> PointData = nullptr;
+
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Default)
+	int32 RangeStartIndex = INDEX_NONE;
+
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Default)
+	int32 RangeSize = 0;
+};
+
+USTRUCT()
+struct FPCGDataTypeInfoPoint : public FPCGDataTypeInfoConcrete
+{
+	GENERATED_BODY()
+
+	PCG_DECLARE_LEGACY_TYPE_INFO(EPCGDataType::Point)
+
+	PCG_API virtual bool SupportsConversionTo(const FPCGDataTypeIdentifier& ThisType, const FPCGDataTypeIdentifier& OutputType, TSubclassOf<UPCGSettings>* OptionalOutConversionSettings, FText* OptionalOutCompatibilityMessage) const override;
+};
+
 UCLASS(MinimalAPI, Abstract, BlueprintType, ClassGroup = (Procedural))
 class UPCGBasePointData : public UPCGSpatialData
 {
@@ -40,6 +80,7 @@ public:
 	// ~End UPCGSpatialData interface
 		
 	// ~Begin UPCGData Interface
+	PCG_ASSIGN_DEFAULT_TYPE_INFO(FPCGDataTypeInfoPoint)
 	
 	/** Make a pass on Metadata to flatten parenting and only keep entries used by points. */
 	UE_API virtual void Flatten() override;
@@ -61,20 +102,26 @@ public:
 	/** Adds a single point based on the given actor */
 	UE_API void AddSinglePointFromActor(AActor* InActor, bool* bOutOptionalSanitizedTagAttributeName = nullptr);
 
-	UE_API virtual bool IsValidRef(const PCGPointOctree::FPointRef& InPointRef) const PURE_VIRTUAL(UPCGBasePointData::IsValidRef, return false;);
-	
-	virtual EPCGDataType GetDataType() const override { return EPCGDataType::Point; }
+	virtual bool IsValidRef(const PCGPointOctree::FPointRef& InPointRef) const PURE_VIRTUAL(UPCGBasePointData::IsValidRef, return false;);
 
-	UE_API virtual int32 GetNumPoints() const PURE_VIRTUAL(UPCGBasePointData::GetNumPoints, return 0;);
+	UFUNCTION(BlueprintCallable, Category = SpatialData)
+	virtual int32 GetNumPoints() const PURE_VIRTUAL(UPCGBasePointData::GetNumPoints, return 0;);
+
+	UFUNCTION(BlueprintCallable, Category = SpatialData)
 	bool IsEmpty() const { return GetNumPoints() == 0; }
-	UE_API virtual void SetNumPoints(int32 InNumPoints, bool bInitializeValues = true) PURE_VIRTUAL(UPCGBasePointData::SetNumPoints, return;);
+
+	UFUNCTION(BlueprintCallable, Category = SpatialData)
+	virtual void SetNumPoints(int32 InNumPoints, bool bInitializeValues = true) PURE_VIRTUAL(UPCGBasePointData::SetNumPoints, return;);
+
+	UFUNCTION(BlueprintCallable, Category = SpatialData, meta=(DisplayName="Allocate Properties"))
+	void BP_AllocateProperties(UPARAM(meta = (BitMask, BitmaskEnum = "/Script/PCG.EPCGPointNativeProperties")) int32 Properties) { AllocateProperties((EPCGPointNativeProperties)Properties); }
 
 	virtual void AllocateProperties(EPCGPointNativeProperties Properties) {}
 	virtual void FreeProperties(EPCGPointNativeProperties Properties) {}
-	UE_API virtual void MoveRange(int32 RangeStartIndex, int32 MoveToIndex, int32 NumElements) PURE_VIRTUAL(UPCGBasePointData::MoveRange, return;);
+	virtual void MoveRange(int32 RangeStartIndex, int32 MoveToIndex, int32 NumElements) PURE_VIRTUAL(UPCGBasePointData::MoveRange, return;);
 	virtual void CopyUnallocatedPropertiesFrom(const UPCGBasePointData* InPointData) {}
 
-	UE_API virtual TArray<FTransform> GetTransformsCopy() const PURE_VIRTUAL(UPCGBasePointData::GetTransformsCopy, return TArray<FTransform>(););
+	virtual TArray<FTransform> GetTransformsCopy() const PURE_VIRTUAL(UPCGBasePointData::GetTransformsCopy, return TArray<FTransform>(););
 	
 	/**
 	 * GetValueRange / GetConstValueRange / Get*ValueRange / GetConst*ValueRange
@@ -85,58 +132,139 @@ public:
 	 * 
 	 * @param bAllocate In the case where we return a non-const range by default the memory will be allocated but in some specific case we might not want to allocate (for SingleValue() ranges)
 	 */
+
+	// Keeping for backward compatibility (prefer using enum template version)
 	template <typename T>
 	TPCGValueRange<T> GetValueRange(EPCGPointNativeProperties NativeProperty, bool bAllocate = true);
 
-	UE_API virtual TPCGValueRange<FTransform> GetTransformValueRange(bool bAllocate = true) PURE_VIRTUAL(UPCGBasePointData::GetTransformValueRange, return TPCGValueRange<FTransform>(););
-	UE_API virtual TPCGValueRange<float> GetDensityValueRange(bool bAllocate = true) PURE_VIRTUAL(UPCGBasePointData::GetDensityValueRange, return TPCGValueRange<float>(););
-	UE_API virtual TPCGValueRange<FVector> GetBoundsMinValueRange(bool bAllocate = true) PURE_VIRTUAL(UPCGBasePointData::GetBoundsMinValueRange, return TPCGValueRange<FVector>(););
-	UE_API virtual TPCGValueRange<FVector> GetBoundsMaxValueRange(bool bAllocate = true) PURE_VIRTUAL(UPCGBasePointData::GetBoundsMaxValueRange, return TPCGValueRange<FVector>(););
-	UE_API virtual TPCGValueRange<FVector4> GetColorValueRange(bool bAllocate = true) PURE_VIRTUAL(UPCGBasePointData::GetColorValueRange, return TPCGValueRange<FVector4>(););
-	UE_API virtual TPCGValueRange<float> GetSteepnessValueRange(bool bAllocate = true) PURE_VIRTUAL(UPCGBasePointData::GetSteepnessValueRange, return TPCGValueRange<float>(););
-	UE_API virtual TPCGValueRange<int32> GetSeedValueRange(bool bAllocate = true) PURE_VIRTUAL(UPCGBasePointData::GetSeedValueRange, return TPCGValueRange<int32>(););
-	UE_API virtual TPCGValueRange<int64> GetMetadataEntryValueRange(bool bAllocate = true) PURE_VIRTUAL(UPCGBasePointData::GetMetadataEntryValueRange, return TPCGValueRange<int64>(););
+	template<EPCGPointNativeProperties Property> 
+	typename TPCGPointNativeProperty<Property>::ValueRange GetValueRange(bool bAllocate);
 
+	virtual FPCGPointTransform::ValueRange GetTransformValueRange(bool bAllocate = true) PURE_VIRTUAL(UPCGBasePointData::GetTransformValueRange, return FPCGPointTransform::ValueRange(););
+	virtual FPCGPointDensity::ValueRange GetDensityValueRange(bool bAllocate = true) PURE_VIRTUAL(UPCGBasePointData::GetDensityValueRange, return FPCGPointDensity::ValueRange(););
+	virtual FPCGPointBoundsMin::ValueRange GetBoundsMinValueRange(bool bAllocate = true) PURE_VIRTUAL(UPCGBasePointData::GetBoundsMinValueRange, return FPCGPointBoundsMin::ValueRange(););
+	virtual FPCGPointBoundsMax::ValueRange GetBoundsMaxValueRange(bool bAllocate = true) PURE_VIRTUAL(UPCGBasePointData::GetBoundsMaxValueRange, return FPCGPointBoundsMax::ValueRange(););
+	virtual FPCGPointColor::ValueRange GetColorValueRange(bool bAllocate = true) PURE_VIRTUAL(UPCGBasePointData::GetColorValueRange, return FPCGPointColor::ValueRange(););
+	virtual FPCGPointSteepness::ValueRange GetSteepnessValueRange(bool bAllocate = true) PURE_VIRTUAL(UPCGBasePointData::GetSteepnessValueRange, return FPCGPointSteepness::ValueRange(););
+	virtual FPCGPointSeed::ValueRange GetSeedValueRange(bool bAllocate = true) PURE_VIRTUAL(UPCGBasePointData::GetSeedValueRange, return FPCGPointSeed::ValueRange(););
+	virtual FPCGPointMetadataEntry::ValueRange GetMetadataEntryValueRange(bool bAllocate = true) PURE_VIRTUAL(UPCGBasePointData::GetMetadataEntryValueRange, return FPCGPointMetadataEntry::ValueRange(););
+
+	// Keeping for backward compatibility (prefer using enum template version)
 	template <typename T>
 	TConstPCGValueRange<T> GetConstValueRange(EPCGPointNativeProperties NativeProperty) const;
 
-	UE_API virtual TConstPCGValueRange<FTransform> GetConstTransformValueRange() const PURE_VIRTUAL(UPCGBasePointData::GetConstTransformValueRange, return TConstPCGValueRange<FTransform>(););
-	UE_API virtual TConstPCGValueRange<float> GetConstDensityValueRange() const PURE_VIRTUAL(UPCGBasePointData::GetConstDensityValueRange, return TConstPCGValueRange<float>(););
-	UE_API virtual TConstPCGValueRange<FVector> GetConstBoundsMinValueRange() const PURE_VIRTUAL(UPCGBasePointData::GetConstBoundsMinValueRange, return TConstPCGValueRange<FVector>(););
-	UE_API virtual TConstPCGValueRange<FVector> GetConstBoundsMaxValueRange() const PURE_VIRTUAL(UPCGBasePointData::GetConstBoundsMaxValueRange, return TConstPCGValueRange<FVector>(););
-	UE_API virtual TConstPCGValueRange<FVector4> GetConstColorValueRange() const PURE_VIRTUAL(UPCGBasePointData::GetConstColorValueRange, return TConstPCGValueRange<FVector4>(););
-	UE_API virtual TConstPCGValueRange<float> GetConstSteepnessValueRange() const PURE_VIRTUAL(UPCGBasePointData::GetConstSteepnessValueRange, return TConstPCGValueRange<float>(););
-	UE_API virtual TConstPCGValueRange<int32> GetConstSeedValueRange() const PURE_VIRTUAL(UPCGBasePointData::GetConstSeedValueRange, return TConstPCGValueRange<int32>(););
-	UE_API virtual TConstPCGValueRange<int64> GetConstMetadataEntryValueRange() const PURE_VIRTUAL(UPCGBasePointData::GetConstMetadataEntryValueRange, return TConstPCGValueRange<int64>(););
-		
+	template<EPCGPointNativeProperties Property>
+	typename TPCGPointNativeProperty<Property>::ConstValueRange GetConstValueRange() const;
+
+	virtual FPCGPointTransform::ConstValueRange GetConstTransformValueRange() const PURE_VIRTUAL(UPCGBasePointData::GetConstTransformValueRange, return FPCGPointTransform::ConstValueRange(););
+	virtual FPCGPointDensity::ConstValueRange GetConstDensityValueRange() const PURE_VIRTUAL(UPCGBasePointData::GetConstDensityValueRange, return FPCGPointDensity::ConstValueRange(););
+	virtual FPCGPointBoundsMin::ConstValueRange GetConstBoundsMinValueRange() const PURE_VIRTUAL(UPCGBasePointData::GetConstBoundsMinValueRange, return FPCGPointBoundsMin::ConstValueRange(););
+	virtual FPCGPointBoundsMax::ConstValueRange GetConstBoundsMaxValueRange() const PURE_VIRTUAL(UPCGBasePointData::GetConstBoundsMaxValueRange, return FPCGPointBoundsMax::ConstValueRange(););
+	virtual FPCGPointColor::ConstValueRange GetConstColorValueRange() const PURE_VIRTUAL(UPCGBasePointData::GetConstColorValueRange, return FPCGPointColor::ConstValueRange(););
+	virtual FPCGPointSteepness::ConstValueRange GetConstSteepnessValueRange() const PURE_VIRTUAL(UPCGBasePointData::GetConstSteepnessValueRange, return FPCGPointSteepness::ConstValueRange(););
+	virtual FPCGPointSeed::ConstValueRange GetConstSeedValueRange() const PURE_VIRTUAL(UPCGBasePointData::GetConstSeedValueRange, return FPCGPointSeed::ConstValueRange(););
+	virtual FPCGPointMetadataEntry::ConstValueRange GetConstMetadataEntryValueRange() const PURE_VIRTUAL(UPCGBasePointData::GetConstMetadataEntryValueRange, return FPCGPointMetadataEntry::ConstValueRange(););
+
+	template<EPCGPointNativeProperties Property>
+	void SetPointPropertyValues(const typename TPCGPointNativeProperty<Property>::Type& InValue)
+	{
+		FreeProperties(TPCGPointNativeProperty<Property>::EnumValue);
+		typename TPCGPointNativeProperty<Property>::ValueRange PropertyValueRange = GetValueRange<TPCGPointNativeProperty<Property>::EnumValue>(/*bAllocate=*/false);
+		PropertyValueRange.Set(InValue);
+	}
+
+	template<EPCGPointNativeProperties Property>
+	const typename TPCGPointNativeProperty<Property>::Type& GetPointPropertyValue(int32 InPointIndex) const
+	{
+		const typename TPCGPointNativeProperty<Property>::ConstValueRange ConstPropertyValueRange = GetConstValueRange<TPCGPointNativeProperty<Property>::EnumValue>();
+		if (ConstPropertyValueRange.IsValidIndex(InPointIndex))
+		{
+			return ConstPropertyValueRange[InPointIndex];
+		}
+		else
+		{
+			UE_LOG(LogPCG, Error, TEXT("Invalid point index : %d"), InPointIndex);
+			static typename TPCGPointNativeProperty<Property>::Type Invalid;
+			return Invalid;
+		}
+	}
+
+	UFUNCTION(BlueprintCallable, Category = SpatialData, meta = (DisplayName = "Set All Transforms", ToolTip = "Set all transforms to same value"))
 	UE_API virtual void SetTransform(const FTransform& InTransform);
+	
+	UFUNCTION(BlueprintCallable, Category = SpatialData, meta = (DisplayName = "Set All Densities", ToolTip = "Set all densities to same value"))
 	UE_API virtual void SetDensity(float InDensity);
+	
+	UFUNCTION(BlueprintCallable, Category = SpatialData, meta = (DisplayName = "Set All Bounds Min", ToolTip = "Set all bounds min to same value"))
 	UE_API virtual void SetBoundsMin(const FVector& InBoundsMin);
+	
+	UFUNCTION(BlueprintCallable, Category = SpatialData, meta = (DisplayName = "Set All Bounds Max", ToolTip = "Set all bounds max to same value"))
 	UE_API virtual void SetBoundsMax(const FVector& InBoundsMax);
+	
+	UFUNCTION(BlueprintCallable, Category = SpatialData, meta = (DisplayName = "Set All Colors", ToolTip = "Set all colors to same value"))
 	UE_API virtual void SetColor(const FVector4& InColor);
+	
+	UFUNCTION(BlueprintCallable, Category = SpatialData, meta = (DisplayName = "Set All Steepness", ToolTip = "Set all steepness to same value"))
 	UE_API virtual void SetSteepness(float InSteepness);
+	
+	UFUNCTION(BlueprintCallable, Category = SpatialData, meta = (DisplayName = "Set All Seeds", ToolTip = "Set all seeds to same value"))
 	UE_API virtual void SetSeed(int32 InSeed);
+	
+	UFUNCTION(BlueprintCallable, Category = SpatialData, meta = (DisplayName = "Set All Metadata Entries", ToolTip = "Set all metadata entries to same value"))
 	UE_API virtual void SetMetadataEntry(int64 InMetadataEntry);
 
+	UFUNCTION(BlueprintCallable, Category = SpatialData, meta = (DisplayName = "Set All Extents", ToolTip = "Set all extents to same value"))
 	UE_API virtual void SetExtents(const FVector& InExtents);
+	
+	UFUNCTION(BlueprintCallable, Category = SpatialData, meta = (DisplayName = "Set All Local Centers", ToolTip = "Set all local centers to same value"))
 	UE_API virtual void SetLocalCenter(const FVector& InLocalCenter);
 
+	UFUNCTION(BlueprintCallable, Category = SpatialData)
 	UE_API virtual const FTransform& GetTransform(int32 InPointIndex) const;
-	UE_API virtual float GetDensity(int32 InPointIndex) const;
+	
+	UFUNCTION(BlueprintCallable, Category = SpatialData)
+	UE_API virtual const float& GetDensity(int32 InPointIndex) const;
+	
+	UFUNCTION(BlueprintCallable, Category = SpatialData)
 	UE_API virtual const FVector& GetBoundsMin(int32 InPointIndex) const;
+	
+	UFUNCTION(BlueprintCallable, Category = SpatialData)
 	UE_API virtual const FVector& GetBoundsMax(int32 InPointIndex) const;
+	
+	UFUNCTION(BlueprintCallable, Category = SpatialData)
 	UE_API virtual const FVector4& GetColor(int32 InPointIndex) const;
-	UE_API virtual float GetSteepness(int32 InPointIndex) const;
-	UE_API virtual int32 GetSeed(int32 InPointIndex) const;
-	UE_API virtual int64 GetMetadataEntry(int32 InPointIndex) const;
+	
+	UFUNCTION(BlueprintCallable, Category = SpatialData)
+	UE_API virtual const float& GetSteepness(int32 InPointIndex) const;
 
+	UFUNCTION(BlueprintCallable, Category = SpatialData)
+	UE_API virtual const int32& GetSeed(int32 InPointIndex) const;
+
+	UFUNCTION(BlueprintCallable, Category = SpatialData)
+	UE_API virtual const int64& GetMetadataEntry(int32 InPointIndex) const;
+
+	UFUNCTION(BlueprintCallable, Category = SpatialData)
 	UE_API virtual FBoxSphereBounds GetDensityBounds(int32 InPointIndex) const;
+
+	UFUNCTION(BlueprintCallable, Category = SpatialData)
 	UE_API virtual FBox GetLocalDensityBounds(int32 InPointIndex) const;
+
+	UFUNCTION(BlueprintCallable, Category = SpatialData)
 	UE_API virtual FBox GetLocalBounds(int32 InPointIndex) const;
+
+	UFUNCTION(BlueprintCallable, Category = SpatialData)
 	UE_API virtual FVector GetLocalCenter(int32 InPointIndex) const;
+
+	UFUNCTION(BlueprintCallable, Category = SpatialData)
 	UE_API virtual FVector GetExtents(int32 InPointIndex) const;
+
+	UFUNCTION(BlueprintCallable, Category = SpatialData)
 	UE_API virtual FVector GetScaledExtents(int32 InPointIndex) const;
+
+	UFUNCTION(BlueprintCallable, Category = SpatialData)
 	UE_API virtual FVector GetLocalSize(int32 InPointIndex) const;
+
+	UFUNCTION(BlueprintCallable, Category = SpatialData)
 	UE_API virtual FVector GetScaledLocalSize(int32 InPointIndex) const;
 		
 	/** Get the dirty status of the Octree. Note that the Point Octree can be rebuilt from another thread, so this info can be invalidated at anytime. */
@@ -166,48 +294,102 @@ public:
 			PropertiesToAllocate |= PointInputData->GetAllocatedProperties();
 		}
 
-		if (!EnumHasAnyFlags(PropertiesToAllocate, EPCGPointNativeProperties::Transform) && NeedToAllocateSingleValueProperty<FTransform>(EPCGPointNativeProperties::Transform, PointDatas))
+		if (!EnumHasAnyFlags(PropertiesToAllocate, EPCGPointNativeProperties::Transform) && NeedToAllocateSingleValueProperty<EPCGPointNativeProperties::Transform>(PointDatas))
 		{
 			PropertiesToAllocate |= EPCGPointNativeProperties::Transform;
 		}
 
-		if (!EnumHasAnyFlags(PropertiesToAllocate, EPCGPointNativeProperties::Density) && NeedToAllocateSingleValueProperty<float>(EPCGPointNativeProperties::Density, PointDatas))
+		if (!EnumHasAnyFlags(PropertiesToAllocate, EPCGPointNativeProperties::Density) && NeedToAllocateSingleValueProperty<EPCGPointNativeProperties::Density>(PointDatas))
 		{
 			PropertiesToAllocate |= EPCGPointNativeProperties::Density;
 		}
 
-		if (!EnumHasAnyFlags(PropertiesToAllocate, EPCGPointNativeProperties::BoundsMin) && NeedToAllocateSingleValueProperty<FVector>(EPCGPointNativeProperties::BoundsMin, PointDatas))
+		if (!EnumHasAnyFlags(PropertiesToAllocate, EPCGPointNativeProperties::BoundsMin) && NeedToAllocateSingleValueProperty<EPCGPointNativeProperties::BoundsMin>(PointDatas))
 		{
 			PropertiesToAllocate |= EPCGPointNativeProperties::BoundsMin;
 		}
 
-		if (!EnumHasAnyFlags(PropertiesToAllocate, EPCGPointNativeProperties::BoundsMax) && NeedToAllocateSingleValueProperty<FVector>(EPCGPointNativeProperties::BoundsMax, PointDatas))
+		if (!EnumHasAnyFlags(PropertiesToAllocate, EPCGPointNativeProperties::BoundsMax) && NeedToAllocateSingleValueProperty<EPCGPointNativeProperties::BoundsMax>(PointDatas))
 		{
 			PropertiesToAllocate |= EPCGPointNativeProperties::BoundsMax;
 		}
 
-		if (!EnumHasAnyFlags(PropertiesToAllocate, EPCGPointNativeProperties::Color) && NeedToAllocateSingleValueProperty<FVector4>(EPCGPointNativeProperties::Color, PointDatas))
+		if (!EnumHasAnyFlags(PropertiesToAllocate, EPCGPointNativeProperties::Color) && NeedToAllocateSingleValueProperty<EPCGPointNativeProperties::Color>(PointDatas))
 		{
 			PropertiesToAllocate |= EPCGPointNativeProperties::Color;
 		}
 
-		if (!EnumHasAnyFlags(PropertiesToAllocate, EPCGPointNativeProperties::Steepness) && NeedToAllocateSingleValueProperty<float>(EPCGPointNativeProperties::Steepness, PointDatas))
+		if (!EnumHasAnyFlags(PropertiesToAllocate, EPCGPointNativeProperties::Steepness) && NeedToAllocateSingleValueProperty<EPCGPointNativeProperties::Steepness>(PointDatas))
 		{
 			PropertiesToAllocate |= EPCGPointNativeProperties::Steepness;
 		}
 
-		if (!EnumHasAnyFlags(PropertiesToAllocate, EPCGPointNativeProperties::Seed) && NeedToAllocateSingleValueProperty<int32>(EPCGPointNativeProperties::Seed, PointDatas))
+		if (!EnumHasAnyFlags(PropertiesToAllocate, EPCGPointNativeProperties::Seed) && NeedToAllocateSingleValueProperty<EPCGPointNativeProperties::Seed>(PointDatas))
 		{
 			PropertiesToAllocate |= EPCGPointNativeProperties::Seed;
 		}
 
-		if (!EnumHasAnyFlags(PropertiesToAllocate, EPCGPointNativeProperties::MetadataEntry) && NeedToAllocateSingleValueProperty<int64>(EPCGPointNativeProperties::MetadataEntry, PointDatas))
+		if (!EnumHasAnyFlags(PropertiesToAllocate, EPCGPointNativeProperties::MetadataEntry) && NeedToAllocateSingleValueProperty<EPCGPointNativeProperties::MetadataEntry>(PointDatas))
 		{
 			PropertiesToAllocate |= EPCGPointNativeProperties::MetadataEntry;
 		}
 
 		return PropertiesToAllocate;
 	}
+
+	UFUNCTION(BlueprintCallable, Category = SpatialData)
+	static TArray<FTransform> GetTransformValuesFromRange(const FPCGPointInputRange& InputRange);
+
+	UFUNCTION(BlueprintCallable, Category = SpatialData)
+	static TArray<float> GetDensityValuesFromRange(const FPCGPointInputRange& InputRange);
+
+	UFUNCTION(BlueprintCallable, Category = SpatialData)
+	static TArray<FVector> GetBoundsMinValuesFromRange(const FPCGPointInputRange& InputRange);
+
+	UFUNCTION(BlueprintCallable, Category = SpatialData)
+	static TArray<FVector> GetBoundsMaxValuesFromRange(const FPCGPointInputRange& InputRange);
+
+	UFUNCTION(BlueprintCallable, Category = SpatialData)
+	static TArray<FVector4> GetColorValuesFromRange(const FPCGPointInputRange& InputRange);
+
+	UFUNCTION(BlueprintCallable, Category = SpatialData)
+	static TArray<float> GetSteepnessValuesFromRange(const FPCGPointInputRange& InputRange);
+
+	UFUNCTION(BlueprintCallable, Category = SpatialData)
+	static TArray<int32> GetSeedValuesFromRange(const FPCGPointInputRange& InputRange);
+
+	UFUNCTION(BlueprintCallable, Category = SpatialData)
+	static TArray<int64> GetMetadataEntryValuesFromRange(const FPCGPointInputRange& InputRange);
+
+	UFUNCTION(BlueprintCallable, Category = SpatialData)
+	static void SetTransformValuesOnRange(UPARAM(ref) FPCGPointOutputRange& OutputRange, const TArray<FTransform>& Values);
+		
+	UFUNCTION(BlueprintCallable, Category = SpatialData)
+	static void SetDensityValuesOnRange(UPARAM(ref) FPCGPointOutputRange& OutputRange, const TArray<float>& Values);
+
+	UFUNCTION(BlueprintCallable, Category = SpatialData)
+	static void SetBoundsMinValuesOnRange(UPARAM(ref) FPCGPointOutputRange& OutputRange, const TArray<FVector>& Values);
+
+	UFUNCTION(BlueprintCallable, Category = SpatialData)
+	static void SetBoundsMaxValuesOnRange(UPARAM(ref) FPCGPointOutputRange& OutputRange, const TArray<FVector>& Values);
+
+	UFUNCTION(BlueprintCallable, Category = SpatialData)
+	static void SetColorValuesOnRange(UPARAM(ref) FPCGPointOutputRange& OutputRange, const TArray<FVector4>& Values);
+
+	UFUNCTION(BlueprintCallable, Category = SpatialData)
+	static void SetSteepnessValuesOnRange(UPARAM(ref) FPCGPointOutputRange& OutputRange, const TArray<float>& Values);
+
+	UFUNCTION(BlueprintCallable, Category = SpatialData)
+	static void SetSeedValuesOnRange(UPARAM(ref) FPCGPointOutputRange& OutputRange, const TArray<int32>& Values);
+
+	UFUNCTION(BlueprintCallable, Category = SpatialData)
+	static void SetMetadataEntryValuesOnRange(UPARAM(ref) FPCGPointOutputRange& OutputRange, const TArray<int64>& Values);
+
+	UFUNCTION(BlueprintCallable, Category = SpatialData)
+	static FPCGPoint GetPointFromRange(const FPCGPointInputRange& InputRange, int32 Index);
+
+	UFUNCTION(BlueprintCallable, Category = SpatialData)
+	static void SetPointOnRange(UPARAM(ref) FPCGPointOutputRange& OutputRange, int32 Index, const FPCGPoint& Point);
 
 protected:
 
@@ -239,21 +421,22 @@ protected:
 
 private:
 
-	template<class T>
-	static bool NeedToAllocateSingleValueProperty(EPCGPointNativeProperties InProperty, const TArray<const UPCGBasePointData*>& PointDatas)
+	template<EPCGPointNativeProperties Property>
+	static bool NeedToAllocateSingleValueProperty(const TArray<const UPCGBasePointData*>& PointDatas)
 	{
+		using PropertyType = typename TPCGPointNativeProperty<Property>::Type;
 		// Here we are comparing single values (non-allocated properties) to see if we have single values that differ between inputs.
 		// If they do differ, we need to allocate those properties because the output will have multiple values.
-		TOptional<const T> DefaultValue;
+		TOptional<const PropertyType> DefaultValue;
 		for (int32 i = 0; i < PointDatas.Num(); ++i)
 		{
-			const TConstPCGValueRange<T> ValueRange = PointDatas[i]->GetConstValueRange<T>(InProperty);
-			TOptional<const T> SingleValue = ValueRange.GetSingleValue();
+			const typename TPCGPointNativeProperty<Property>::ConstValueRange ValueRange = PointDatas[i]->GetConstValueRange<Property>();
+			TOptional<const PropertyType> SingleValue = ValueRange.GetSingleValue();
 			if (!DefaultValue.IsSet())
 			{
 				DefaultValue = SingleValue;
 			}
-			else if (DefaultValue.IsSet() && SingleValue.IsSet() && !PCG::Private::MetadataTraits<T>::Equal(DefaultValue.GetValue(), SingleValue.GetValue()))
+			else if (DefaultValue.IsSet() && SingleValue.IsSet() && !PCG::Private::MetadataTraits<PropertyType>::Equal(DefaultValue.GetValue(), SingleValue.GetValue()))
 			{
 				return true;
 			}
@@ -271,6 +454,90 @@ protected:
 	mutable bool bOctreeIsDirty = true;
 	mutable bool bBoundsAreDirty = true;
 };
+
+template<EPCGPointNativeProperties Property>
+typename TPCGPointNativeProperty<Property>::ValueRange UPCGBasePointData::GetValueRange(bool bAllocate)
+{
+	if constexpr (Property == EPCGPointNativeProperties::Transform)
+	{
+		return GetTransformValueRange(bAllocate);
+	}
+	else if constexpr (Property == EPCGPointNativeProperties::Density)
+	{
+		return GetDensityValueRange(bAllocate);
+	}
+	else if constexpr (Property == EPCGPointNativeProperties::Steepness)
+	{
+		return GetSteepnessValueRange(bAllocate);
+	}
+	else if constexpr (Property == EPCGPointNativeProperties::BoundsMin)
+	{
+		return GetBoundsMinValueRange(bAllocate);
+	}
+	else if constexpr (Property == EPCGPointNativeProperties::BoundsMax)
+	{
+		return GetBoundsMaxValueRange(bAllocate);
+	}
+	else if constexpr (Property == EPCGPointNativeProperties::Color)
+	{
+		return GetColorValueRange(bAllocate);
+	}
+	else if constexpr (Property == EPCGPointNativeProperties::Seed)
+	{
+		return GetSeedValueRange(bAllocate);
+	}
+	else if constexpr (Property == EPCGPointNativeProperties::MetadataEntry)
+	{
+		return GetMetadataEntryValueRange(bAllocate);
+	}
+	else
+	{
+		static_assert(TPCGPointUnsupportedProperty<Property>::Value, "Unsupported EPCGPointNativeProperties value");
+		return TPCGPointNativeProperty<Property>::ValueRange();
+	}
+}
+
+template<EPCGPointNativeProperties Property>
+typename TPCGPointNativeProperty<Property>::ConstValueRange UPCGBasePointData::GetConstValueRange() const
+{
+	if constexpr (Property == EPCGPointNativeProperties::Transform)
+	{
+		return GetConstTransformValueRange();
+	}
+	else if constexpr (Property == EPCGPointNativeProperties::Density)
+	{
+		return GetConstDensityValueRange();
+	}
+	else if constexpr (Property == EPCGPointNativeProperties::Steepness)
+	{
+		return GetConstSteepnessValueRange();
+	}
+	else if constexpr (Property == EPCGPointNativeProperties::BoundsMin)
+	{
+		return GetConstBoundsMinValueRange();
+	}
+	else if constexpr (Property == EPCGPointNativeProperties::BoundsMax)
+	{
+		return GetConstBoundsMaxValueRange();
+	}
+	else if constexpr (Property == EPCGPointNativeProperties::Color)
+	{
+		return GetConstColorValueRange();
+	}
+	else if constexpr (Property == EPCGPointNativeProperties::Seed)
+	{
+		return GetConstSeedValueRange();
+	}
+	else if constexpr (Property == EPCGPointNativeProperties::MetadataEntry)
+	{
+		return GetConstMetadataEntryValueRange();
+	}
+	else
+	{
+		static_assert(TPCGPointUnsupportedProperty<Property>::Value, "Unsupported EPCGPointNativeProperties value");
+		return TPCGPointNativeProperty<Property>::ConstValueRange();
+	}
+}
 
 template <typename T>
 inline TPCGValueRange<T> UPCGBasePointData::GetValueRange(EPCGPointNativeProperties NativeProperty, bool bAllocate)

@@ -3,6 +3,12 @@
 #pragma once
 
 #include "CoreTypes.h"
+#include "Concepts/CharType.h"
+#include "Concepts/CompatibleCharType.h"
+#include "Concepts/CompatibleStringViewable.h"
+#include "Concepts/ConvertibleTo.h"
+#include "Concepts/NotCVRefTo.h"
+#include "Concepts/StringViewable.h"
 #include "Containers/StringFwd.h" // IWYU pragma: export
 #include "HAL/UnrealMemory.h"
 #include "Math/NumericLimits.h"
@@ -10,8 +16,8 @@
 #include "Misc/Crc.h"
 #include "Misc/CString.h"
 #include "Misc/ReverseIterate.h"
+#include "Misc/UEOps.h"
 #include "String/Find.h"
-#include "Templates/Requires.h"
 #include "Templates/UnrealTemplate.h"
 #include "Traits/ElementType.h"
 #include "Traits/IsCharEncodingCompatibleWith.h"
@@ -28,15 +34,22 @@ namespace UE::Core::Private
 		return GetData(Forward<ArgTypes>(Args)...);
 	}
 
-	template<typename CharType>
+	template<UE::CCharType CharType>
 	constexpr int32 StringLength(const CharType* InString)
 	{
 		int32 Count = 0;
 		if (InString)
 		{
-			while (*InString++)
+			UE_IF_CONSTEVAL
 			{
-				++Count;
+				while (*InString++)
+				{
+					++Count;
+				}
+			}
+			else
+			{
+				Count = TCString<CharType>::Strlen(InString);
 			}
 		}
 		return Count;
@@ -89,7 +102,7 @@ namespace UE::Core::Private
  *	UseString(TEXTVIEW("ABC"));
  * @endcode
  */
-template <typename CharType>
+template <UE::CCharType CharType>
 class TStringView
 {
 public:
@@ -115,15 +128,7 @@ public:
 	}
 
 	/** Construct a view of the null-terminated string pointed to by InData. */
-	template <
-		typename OtherCharType
-		UE_REQUIRES(
-			TAnd<
-				TIsCharType<OtherCharType>,
-				TIsCharEncodingCompatibleWith<OtherCharType, CharType>
-			>::Value
-		)
-	>
+	template <UE::CCompatibleCharType<CharType> OtherCharType>
 	[[nodiscard]] inline TStringView(const OtherCharType* InData UE_LIFETIMEBOUND)
 		: DataPtr((const CharType*)InData)
 		, Size(UE::Core::Private::StringLength((const CharType*)InData))
@@ -131,15 +136,7 @@ public:
 	}
 
 	/** Construct a view of InSize characters beginning at InData. */
-	template <
-		typename OtherCharType
-		UE_REQUIRES(
-			TAnd<
-				TIsCharType<OtherCharType>,
-				TIsCharEncodingCompatibleWith<OtherCharType, CharType>
-			>::Value
-		)
-	>
+	template <UE::CCompatibleCharType<CharType> OtherCharType>
 	[[nodiscard]] constexpr inline TStringView(const OtherCharType* InData UE_LIFETIMEBOUND, int32 InSize)
 		: DataPtr((const CharType*)InData)
 		, Size(InSize)
@@ -147,18 +144,9 @@ public:
 	}
 
 	/** Construct a view from a contiguous range of characters, such as FString or TStringBuilder. */
-	template <
-		typename CharRangeType
-		UE_REQUIRES(
-			TAnd<
-				TIsContiguousContainer<CharRangeType>,
-				TIsCharType<TElementType_T<CharRangeType>>,
-				TIsCharEncodingCompatibleWith<TElementType_T<CharRangeType>, CharType>
-			>::Value &&
-			!std::is_array_v<std::remove_reference_t<CharRangeType>> &&
-			!std::is_same_v<CharRangeType, ViewType>
-		)
-	>
+	template <UE::CNotCVRefTo<ViewType> CharRangeType>
+		// !std::is_pointer is used here to force the pointer constructor to be used when passed an array or pointer.
+		requires (!std::is_pointer_v<std::decay_t<CharRangeType>> && UE::CCompatibleStringViewable<CharRangeType, CharType>)
 	[[nodiscard]] constexpr inline TStringView(const CharRangeType& InRange UE_LIFETIMEBOUND)
 		: DataPtr((const CharType*)UE::Core::Private::StringViewGetData(InRange))
 		, Size(IntCastChecked<int32>(GetNum(InRange)))
@@ -308,17 +296,26 @@ public:
 	// Comparison
 
 	/**
+	 * Check whether this view is equivalent to another view.
+	 *
+	 * @param OtherView    A string view that is comparable with the character type of this view.
+	 * @param SearchCase   Whether the comparison should ignore case.
+	 * @return 0 is equal, negative if this view is less, positive if this view is greater.
+	 */
+	template <UE::CCharType OtherCharType>
+	[[nodiscard]] bool Equals(TStringView<OtherCharType> OtherView, ESearchCase::Type SearchCase = ESearchCase::CaseSensitive) const
+	{
+		return Len() == OtherView.Len() && Compare(OtherView, SearchCase) == 0;
+	}
+
+	/**
 	 * Check whether this view is equivalent to a character range.
 	 *
 	 * @param Other        A character range that is comparable with the character type of this view.
 	 * @param SearchCase Whether the comparison should ignore case.
 	 */
-	template <typename OtherRangeType, decltype(MakeStringView(DeclVal<OtherRangeType>()))* = nullptr>
-	[[nodiscard]] inline bool Equals(OtherRangeType&& Other, ESearchCase::Type SearchCase = ESearchCase::CaseSensitive) const
-	{
-		const auto OtherView = MakeStringView(Forward<OtherRangeType>(Other));
-		return Len() == OtherView.Len() && Compare(OtherView, SearchCase) == 0;
-	}
+	template <UE::CStringViewable OtherRangeType>
+	[[nodiscard]] bool Equals(const OtherRangeType& Other, ESearchCase::Type SearchCase = ESearchCase::CaseSensitive) const;
 
 	/**
 	 * Check whether this view is equivalent to a string view.
@@ -326,10 +323,7 @@ public:
 	 * @param Other        A string that is comparable with the character type of this view.
 	 * @param SearchCase Whether the comparison should ignore case.
 	 */
-	template <
-		typename OtherCharType
-		UE_REQUIRES(TIsCharType_V<OtherCharType>)
-	>
+	template <UE::CCharType OtherCharType>
 	[[nodiscard]] inline bool Equals(const OtherCharType* Other, ESearchCase::Type SearchCase = ESearchCase::CaseSensitive) const
 	{
 		return PrivateEquals(Other, SearchCase);
@@ -342,11 +336,8 @@ public:
 	 * @param SearchCase Whether the comparison should ignore case.
 	 * @return 0 is equal, negative if this view is less, positive if this view is greater.
 	 */
-	template <typename OtherRangeType, decltype(MakeStringView(DeclVal<OtherRangeType>()))* = nullptr>
-	[[nodiscard]] inline int32 Compare(OtherRangeType&& Other, ESearchCase::Type SearchCase = ESearchCase::CaseSensitive) const
-	{
-		return Compare(MakeStringView(Forward<OtherRangeType>(Other)), SearchCase);
-	}
+	template <UE::CStringViewable OtherRangeType>
+	[[nodiscard]] int32 Compare(const OtherRangeType& Other, ESearchCase::Type SearchCase = ESearchCase::CaseSensitive) const;
 
 	/**
 	 * Compare this view with a string view.
@@ -355,10 +346,7 @@ public:
 	 * @param SearchCase   Whether the comparison should ignore case.
 	 * @return 0 is equal, negative if this view is less, positive if this view is greater.
 	 */
-	template <
-		typename OtherCharType
-		UE_REQUIRES(TIsCharType_V<OtherCharType>)
-	>
+	template <UE::CCharType OtherCharType>
 	[[nodiscard]] inline int32 Compare(TStringView<OtherCharType> Other, ESearchCase::Type SearchCase = ESearchCase::CaseSensitive) const
 	{
 		return PrivateCompare(Other, SearchCase);
@@ -371,7 +359,7 @@ public:
 	 * @param SearchCase Whether the comparison should ignore case.
 	 * @return 0 is equal, negative if this view is less, positive if this view is greater.
 	 */
-	template <typename OtherCharType>
+	template <UE::CCharType OtherCharType>
 	[[nodiscard]] inline int32 Compare(const OtherCharType* Other, ESearchCase::Type SearchCase = ESearchCase::CaseSensitive) const;
 
 	/** Returns whether this view starts with the prefix character compared case-sensitively. */
@@ -433,7 +421,7 @@ public:
 	 *
 	 * @returns True if index is valid. False otherwise.
 	 */
-	[[nodiscard]] FORCEINLINE bool IsValidIndex(int32 Index) const
+	[[nodiscard]] UE_FORCEINLINE_HINT bool IsValidIndex(int32 Index) const
 	{
 		return Index >= 0 && Index < Len();
 	}
@@ -442,11 +430,12 @@ private:
 	static bool PrivateEquals(TStringView Lhs, const CharType* Rhs);
 	static bool PrivateEquals(TStringView Lhs, TStringView Rhs);
 	static bool PrivateLess(TStringView Lhs, TStringView Rhs);
+	static bool PrivateGreater(TStringView Lhs, TStringView Rhs);
 
-	template <typename OtherCharType>
+	template <UE::CCharType OtherCharType>
 	inline bool PrivateEquals(const OtherCharType* Other, ESearchCase::Type SearchCase) const;
 
-	template <typename OtherCharType>
+	template <UE::CCharType OtherCharType>
 	inline int32 PrivateCompare(TStringView<OtherCharType> Other, ESearchCase::Type SearchCase) const;
 
 public:
@@ -462,93 +451,37 @@ public:
 		return FCrc::Strihash_DEPRECATED(View.Len(), View.GetData());
 	}
 
-	[[nodiscard]] friend inline bool operator==(TStringView Lhs, TStringView Rhs)
+	[[nodiscard]] inline bool UEOpEquals(TStringView Rhs) const
 	{
-		return Lhs.Equals(Rhs, ESearchCase::IgnoreCase);
+		return this->Equals(Rhs, ESearchCase::IgnoreCase);
 	}
 
-	[[nodiscard]] friend inline bool operator!=(TStringView Lhs, TStringView Rhs)
+	[[nodiscard]] inline bool UEOpLessThan(TStringView Rhs) const
 	{
-		return !(Lhs == Rhs);
+		return this->Compare(Rhs, ESearchCase::IgnoreCase) < 0;
 	}
 
-	[[nodiscard]] friend inline bool operator<(TStringView Lhs, TStringView Rhs)
+	template <UE::CConvertibleTo<TStringView> CharRangeType>
+	[[nodiscard]] UE_REWRITE auto UEOpEquals(CharRangeType&& Rhs) const
 	{
-		return Lhs.Compare(Rhs, ESearchCase::IgnoreCase) < 0;
+		return TStringView::PrivateEquals(*this, ImplicitConv<TStringView>(Forward<CharRangeType>(Rhs)));
 	}
 
-	template <
-		typename CharRangeType
-		UE_REQUIRES(std::is_convertible_v<CharRangeType&&, TStringView>)
-	>
-	[[nodiscard]] friend inline auto operator==(TStringView Lhs, CharRangeType&& Rhs)
+	template <UE::CConvertibleTo<TStringView> CharRangeType>
+	[[nodiscard]] UE_REWRITE auto UEOpLessThan(CharRangeType&& Rhs)
 	{
-		return TStringView::PrivateEquals(Lhs, ImplicitConv<TStringView>(Forward<CharRangeType>(Rhs)));
+		return TStringView::PrivateLess(*this, ImplicitConv<TStringView>(Forward<CharRangeType>(Rhs)));
 	}
 
-	template <
-		typename CharRangeType
-		UE_REQUIRES(std::is_convertible_v<CharRangeType&&, TStringView>)
-	>
-	[[nodiscard]] friend inline auto operator==(CharRangeType&& Lhs, TStringView Rhs)
+	template <UE::CConvertibleTo<TStringView> CharRangeType>
+	[[nodiscard]] UE_REWRITE auto UEOpGreaterThan(CharRangeType&& Rhs)
 	{
-		return TStringView::PrivateEquals(ImplicitConv<TStringView>(Forward<CharRangeType>(Lhs)), Rhs);
+		return TStringView::PrivateGreater(*this, ImplicitConv<TStringView>(Forward<CharRangeType>(Rhs)));
 	}
 
-	template <
-		typename CharRangeType
-		UE_REQUIRES(std::is_convertible_v<CharRangeType&&, TStringView>)
-	>
-	[[nodiscard]] friend inline auto operator!=(TStringView Lhs, CharRangeType&& Rhs)
+	[[nodiscard]] UE_REWRITE bool UEOpEquals(const CharType* Rhs) const
 	{
-		return !TStringView::PrivateEquals(Lhs, ImplicitConv<TStringView>(Forward<CharRangeType>(Rhs)));
-	}
-
-	template <
-		typename CharRangeType
-		UE_REQUIRES(std::is_convertible_v<CharRangeType&&, TStringView>)
-	>
-	[[nodiscard]] friend inline auto operator!=(CharRangeType&& Lhs, TStringView Rhs)
-	{
-		return !TStringView::PrivateEquals(ImplicitConv<TStringView>(Forward<CharRangeType>(Lhs)), Rhs);
-	}
-
-	template <
-		typename CharRangeType
-		UE_REQUIRES(std::is_convertible_v<CharRangeType&&, TStringView>)
-	>
-	[[nodiscard]] friend inline auto operator<(TStringView Lhs, CharRangeType&& Rhs)
-	{
-		return TStringView::PrivateLess(Lhs, ImplicitConv<TStringView>(Forward<CharRangeType>(Rhs)));
-	}
-
-	template <
-		typename CharRangeType
-		UE_REQUIRES(std::is_convertible_v<CharRangeType&&, TStringView>)
-	>
-	[[nodiscard]] friend inline auto operator<(CharRangeType&& Lhs, TStringView Rhs)
-	{
-		return TStringView::PrivateLess(ImplicitConv<TStringView>(Forward<CharRangeType>(Lhs)), Rhs);
-	}
-
-	[[nodiscard]] friend inline bool operator==(TStringView Lhs, const CharType* Rhs)
-	{
-		return TStringView::PrivateEquals(Lhs, Rhs);
-	}
-
-	[[nodiscard]] friend inline bool operator==(const CharType* Lhs, TStringView Rhs)
-	{
-		return Rhs == Lhs;
-	}
-
-	[[nodiscard]] friend inline bool operator!=(TStringView Lhs, const CharType* Rhs)
-	{
-		return !(Lhs == Rhs);
-	}
-
-	[[nodiscard]] friend inline bool operator!=(const CharType* Lhs, TStringView Rhs)
-	{
-		return !(Lhs == Rhs);
+		return TStringView::PrivateEquals(*this, Rhs);
 	}
 
 public:
@@ -570,17 +503,14 @@ template <typename CharRangeType>
 TStringView(CharRangeType&& Range)
 	-> TStringView<TElementType_T<CharRangeType>>;
 
-template <typename CharPtrOrRangeType,
-	// This uses enable_if instead of concepts because it tries to instantiate TStringView<void> with concepts.
-	// This can use concepts once TStringView constrains its CharType to character types.
-	std::enable_if_t<!std::is_pointer_v<CharPtrOrRangeType> || TIsCharType_V<std::remove_pointer_t<CharPtrOrRangeType>>>* = nullptr>
+template <typename CharPtrOrRangeType>
+	requires (!std::is_pointer_v<CharPtrOrRangeType> || TIsCharType_V<std::remove_pointer_t<CharPtrOrRangeType>>)
 [[nodiscard]] constexpr inline auto MakeStringView(const CharPtrOrRangeType& CharPtrOrRange UE_LIFETIMEBOUND) -> decltype(TStringView(CharPtrOrRange))
 {
 	return TStringView(CharPtrOrRange);
 }
 
-template <typename CharType
-	UE_REQUIRES(TIsCharType_V<CharType>)>
+template <UE::CCharType CharType>
 [[nodiscard]] constexpr inline auto MakeStringView(const CharType* CharPtr UE_LIFETIMEBOUND, int32 Size) -> decltype(TStringView(CharPtr, Size))
 {
 	return TStringView(CharPtr, Size);
@@ -628,48 +558,51 @@ template <typename CharType
 
 //////////////////////////////////////////////////////////////////////////
 
-template <typename CharType>
+template <UE::CCharType CharType>
 [[nodiscard]] inline const CharType& TStringView<CharType>::operator[](int32 Index) const
 {
 	checkf(Index >= 0 && Index < Size, TEXT("Index out of bounds on StringView: index %i on a view with a length of %i"), Index, Size);
 	return DataPtr[Index];
 }
 
-template <typename CharType>
+template <UE::CCharType CharType>
 inline int32 TStringView<CharType>::CopyString(CharType* Dest, int32 CharCount, int32 Position) const
 {
 	const int32 CopyCount = FMath::Min(Size - Position, CharCount);
-	FMemory::Memcpy(Dest, DataPtr + Position, CopyCount * sizeof(CharType));
+	if (CopyCount > 0)
+	{
+		FMemory::Memcpy(Dest, DataPtr + Position, CopyCount * sizeof(CharType));
+	}
 	return CopyCount;
 }
 
-template <typename CharType>
+template <UE::CCharType CharType>
 [[nodiscard]] inline TStringView<CharType> TStringView<CharType>::Left(int32 CharCount) const
 {
 	return ViewType(DataPtr, FMath::Clamp(CharCount, 0, Size));
 }
 
-template <typename CharType>
+template <UE::CCharType CharType>
 [[nodiscard]] inline TStringView<CharType> TStringView<CharType>::LeftChop(int32 CharCount) const
 {
 	return ViewType(DataPtr, FMath::Clamp(Size - CharCount, 0, Size));
 }
 
-template <typename CharType>
+template <UE::CCharType CharType>
 [[nodiscard]] inline TStringView<CharType> TStringView<CharType>::Right(int32 CharCount) const
 {
 	const int32 OutLen = FMath::Clamp(CharCount, 0, Size);
 	return ViewType(DataPtr + Size - OutLen, OutLen);
 }
 
-template <typename CharType>
+template <UE::CCharType CharType>
 [[nodiscard]] inline TStringView<CharType> TStringView<CharType>::RightChop(int32 CharCount) const
 {
 	const int32 OutLen = FMath::Clamp(Size - CharCount, 0, Size);
 	return ViewType(DataPtr + Size - OutLen, OutLen);
 }
 
-template <typename CharType>
+template <UE::CCharType CharType>
 [[nodiscard]] inline TStringView<CharType> TStringView<CharType>::Mid(int32 Position, int32 CharCount) const
 {
 	const CharType* CurrentStart = GetData();
@@ -690,13 +623,13 @@ template <typename CharType>
 	return Result;
 }
 
-template <typename CharType>
+template <UE::CCharType CharType>
 [[nodiscard]] inline TStringView<CharType> TStringView<CharType>::TrimStartAndEnd() const
 {
 	return TrimStart().TrimEnd();
 }
 
-template <typename CharType>
+template <UE::CCharType CharType>
 [[nodiscard]] inline TStringView<CharType> TStringView<CharType>::TrimStart() const
 {
 	int32 SpaceCount = 0;
@@ -711,7 +644,7 @@ template <typename CharType>
 	return ViewType(DataPtr + SpaceCount, Size - SpaceCount);
 }
 
-template <typename CharType>
+template <UE::CCharType CharType>
 [[nodiscard]] inline TStringView<CharType> TStringView<CharType>::TrimEnd() const
 {
 	int32 NewSize = Size;
@@ -722,8 +655,8 @@ template <typename CharType>
 	return ViewType(DataPtr, NewSize);
 }
 
-template <typename CharType>
-template <typename OtherCharType>
+template <UE::CCharType CharType>
+template <UE::CCharType OtherCharType>
 [[nodiscard]] inline bool TStringView<CharType>::PrivateEquals(const OtherCharType* const Other, ESearchCase::Type SearchCase) const
 {
 	if (IsEmpty())
@@ -741,8 +674,8 @@ template <typename OtherCharType>
 	}
 }
 
-template <typename CharType>
-template <typename OtherCharType>
+template <UE::CCharType CharType>
+template <UE::CCharType OtherCharType>
 [[nodiscard]] inline int32 TStringView<CharType>::PrivateCompare(TStringView<OtherCharType> OtherView, ESearchCase::Type SearchCase) const
 {
 	const int32 SelfLen = Len();
@@ -772,8 +705,8 @@ template <typename OtherCharType>
 	return SelfLen - OtherLen;
 }
 
-template <typename CharType>
-template <typename OtherCharType>
+template <UE::CCharType CharType>
+template <UE::CCharType OtherCharType>
 [[nodiscard]] inline int32 TStringView<CharType>::Compare(const OtherCharType* const Other, ESearchCase::Type SearchCase) const
 {
 	if (IsEmpty())
@@ -800,53 +733,77 @@ template <typename OtherCharType>
 	return -!!Other[Len()];
 }
 
-template <typename CharType>
+template <UE::CCharType CharType>
 [[nodiscard]] inline bool TStringView<CharType>::StartsWith(ViewType Prefix, ESearchCase::Type SearchCase) const
 {
 	return Prefix.Equals(Left(Prefix.Len()), SearchCase);
 }
 
-template <typename CharType>
+template <UE::CCharType CharType>
 [[nodiscard]] inline bool TStringView<CharType>::EndsWith(ViewType Suffix, ESearchCase::Type SearchCase) const
 {
 	return Suffix.Equals(Right(Suffix.Len()), SearchCase);
 }
 
-template <typename CharType>
+template <UE::CCharType CharType>
 [[nodiscard]] inline int32 TStringView<CharType>::Find(const ViewType Search, const int32 StartPosition, ESearchCase::Type SearchCase) const
 {
 	const int32 Index = UE::String::FindFirst(RightChop(StartPosition), Search, SearchCase);
 	return Index == INDEX_NONE ? INDEX_NONE : Index + StartPosition;
 }
 
-template <typename CharType>
+template <UE::CCharType CharType>
 inline bool TStringView<CharType>::FindChar(const CharType Search, int32& OutIndex) const
 {
 	OutIndex = UE::String::FindFirstChar(*this, Search);
 	return OutIndex != INDEX_NONE;
 }
 
-template <typename CharType>
+template <UE::CCharType CharType>
 inline bool TStringView<CharType>::FindLastChar(const CharType Search, int32& OutIndex) const
 {
 	OutIndex = UE::String::FindLastChar(*this, Search);
 	return OutIndex != INDEX_NONE;
 }
 
-template <typename CharType>
+template <UE::CCharType CharType>
 [[nodiscard]] inline bool TStringView<CharType>::PrivateEquals(TStringView Lhs, const CharType* Rhs)
 {
 	return Lhs.Equals(Rhs, ESearchCase::IgnoreCase);
 }
 
-template <typename CharType>
+template <UE::CCharType CharType>
 [[nodiscard]] inline bool TStringView<CharType>::PrivateEquals(TStringView Lhs, TStringView Rhs)
 {
 	return Lhs.Equals(Rhs, ESearchCase::IgnoreCase);
 }
 
-template <typename CharType>
+template <UE::CCharType CharType>
 [[nodiscard]] inline bool TStringView<CharType>::PrivateLess(TStringView Lhs, TStringView Rhs)
 {
 	return Lhs.Compare(Rhs, ESearchCase::IgnoreCase) < 0;
 }
+
+template <UE::CCharType CharType>
+[[nodiscard]] inline bool TStringView<CharType>::PrivateGreater(TStringView Lhs, TStringView Rhs)
+{
+	return Lhs.Compare(Rhs, ESearchCase::IgnoreCase) > 0;
+}
+
+template <UE::CCharType CharType>
+template <UE::CStringViewable OtherRangeType>
+[[nodiscard]] inline bool TStringView<CharType>::Equals(const OtherRangeType& Other, ESearchCase::Type SearchCase) const
+{
+	return Equals(MakeStringView(Other), SearchCase);
+}
+
+template <UE::CCharType CharType>
+template <UE::CStringViewable OtherRangeType>
+[[nodiscard]] inline int32 TStringView<CharType>::Compare(const OtherRangeType& Other, ESearchCase::Type SearchCase) const
+{
+	return Compare(MakeStringView(Other), SearchCase);
+}
+
+#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_7
+#include "Templates/Requires.h"
+#endif

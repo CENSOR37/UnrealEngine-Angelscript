@@ -60,7 +60,7 @@ public class ApplicationCore : ModuleRules
 		else if (Target.IsInPlatformGroup(UnrealPlatformGroup.Linux))
 		{
 			AddEngineThirdPartyPrivateStaticDependencies(Target,
-				"SDL2"
+				"SDL3"
 			);
 
 			// We need FreeType2 and GL for the Splash, but only in the Editor
@@ -83,6 +83,7 @@ public class ApplicationCore : ModuleRules
 			//Need to add this as BackgroundHTTP files can end up doing work directly from our AppDelegate in iOS and thus we need acccess to correct file locations to save these very early.
 			PrivateDependencyModuleNames.Add("BackgroundHTTPFileHash");
 			PrivateDependencyModuleNames.Add("CoreUObject");
+			PublicIncludePathModuleNames.Add("BackgroundHTTP");
 		}
 		else if (Target.Platform == UnrealTargetPlatform.Android)
 		{

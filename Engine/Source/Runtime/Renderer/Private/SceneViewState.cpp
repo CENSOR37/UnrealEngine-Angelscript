@@ -202,14 +202,13 @@ uint64 FPreviousViewInfo::GetGPUSizeBytes(bool bLogSizes) const
 		ReflectedSkyLightHistory.GetGPUSizeBytes(bLogSizes) +
 		PolychromaticPenumbraHarmonicsHistory.GetGPUSizeBytes(bLogSizes) +
 		GetRenderTargetGPUSizeBytes(MobileBloomSetup_EyeAdaptation, bLogSizes) +
-		GetRenderTargetGPUSizeBytes(MobileAmbientOcclusion, bLogSizes) +
 		GetRenderTargetGPUSizeBytes(VisualizeMotionVectors, bLogSizes);
 
-	for (auto ShadowHistoryIt = ShadowHistories.begin(); ShadowHistoryIt; ++ShadowHistoryIt)
+	for (const TPair<const ULightComponent*, TSharedPtr<FScreenSpaceDenoiserHistory>>& ShadowHistoryIt : ShadowHistories)
 	{
-		if (ShadowHistoryIt.Value().IsValid())
+		if (ShadowHistoryIt.Value.IsValid())
 		{
-			TotalSize += ShadowHistoryIt.Value()->GetGPUSizeBytes(bLogSizes);
+			TotalSize += ShadowHistoryIt.Value->GetGPUSizeBytes(bLogSizes);
 		}
 	}
 
@@ -326,11 +325,12 @@ uint64 FLumenSceneData::GetGPUSizeBytes(bool bLogSizes) const
 		PageTableUploadBuffer.GetNumBytes();
 }
 
-uint64 FMegaLightsViewState::GetGPUSizeBytes(bool bLogSizes) const
+uint64 FMegaLightsViewState::FResources::GetGPUSizeBytes(bool bLogSizes) const
 {
 	return
-		GetRenderTargetGPUSizeBytes(DiffuseLightingAndSecondMomentHistory, bLogSizes)
-		+ GetRenderTargetGPUSizeBytes(SpecularLightingAndSecondMomentHistory, bLogSizes)
+		GetRenderTargetGPUSizeBytes(DiffuseLightingHistory, bLogSizes)
+		+ GetRenderTargetGPUSizeBytes(SpecularLightingHistory, bLogSizes)
+		+ GetRenderTargetGPUSizeBytes(LightingMomentsHistory, bLogSizes)
 		+ GetRenderTargetGPUSizeBytes(NumFramesAccumulatedHistory, bLogSizes)
 		+ GetBufferGPUSizeBytes(VisibleLightHashHistory, bLogSizes)
 		+ GetBufferGPUSizeBytes(VisibleLightMaskHashHistory, bLogSizes)
@@ -443,11 +443,11 @@ uint64 FSceneViewState::GetGPUSizeBytes(bool bLogSizes) const
 	TotalSize += GetRenderTargetGPUSizeBytes(CombinedLUTRenderTarget, bLogSizes);
 	TotalSize += PrevFrameViewInfo.GetGPUSizeBytes(bLogSizes);
 	TotalSize += LightShaftOcclusionHistory.GetGPUSizeBytes(bLogSizes);
-	for (auto LightShaftBloomIt = LightShaftBloomHistoryRTs.begin(); LightShaftBloomIt; ++LightShaftBloomIt)
+	for (const TPair<const ULightComponent*, TUniquePtr<FTemporalAAHistory>>& LightShaftBloomIt : LightShaftBloomHistoryRTs)
 	{
-		if (LightShaftBloomIt.Value().IsValid())
+		if (LightShaftBloomIt.Value.IsValid())
 		{
-			TotalSize += LightShaftBloomIt.Value()->GetGPUSizeBytes(bLogSizes);
+			TotalSize += LightShaftBloomIt.Value->GetGPUSizeBytes(bLogSizes);
 		}
 	}
 	TotalSize += GetRenderTargetGPUSizeBytes(DistanceFieldAOHistoryRT, bLogSizes);

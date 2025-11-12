@@ -114,7 +114,7 @@ namespace EpicGames.Core
 					parentLength = 1;
 				}
 
-				return new DirectoryReference(FullName.Substring(0, parentLength), Sanitize.None);
+				return new(FullName.Substring(0, parentLength), Sanitize.None);
 			}
 		}
 
@@ -136,7 +136,7 @@ namespace EpicGames.Core
 		/// Returns the path of the current user's temporary folder
 		/// </summary>
 		/// <returns>The path to the temporary folder</returns>
-		public static DirectoryReference GetTempPath() => new DirectoryReference(Path.GetTempPath());
+		public static DirectoryReference GetTempPath() => new(Path.GetTempPath());
 
 		/// <summary>
 		/// Gets the path for a special folder
@@ -146,7 +146,7 @@ namespace EpicGames.Core
 		public static DirectoryReference? GetSpecialFolder(Environment.SpecialFolder folder)
 		{
 			string folderPath = Environment.GetFolderPath(folder);
-			return String.IsNullOrEmpty(folderPath) ? null : new DirectoryReference(folderPath);
+			return String.IsNullOrEmpty(folderPath) ? null : new(folderPath);
 		}
 
 		/// <summary>
@@ -161,7 +161,7 @@ namespace EpicGames.Core
 		/// <param name="baseDirectory">The base directory</param>
 		/// <param name="fragments">Fragments to combine with the base directory</param>
 		/// <returns>The new directory name</returns>
-		public static DirectoryReference Combine(DirectoryReference baseDirectory, params string[] fragments) => new DirectoryReference(CombineStrings(baseDirectory, fragments), Sanitize.None);
+		public static DirectoryReference Combine(DirectoryReference baseDirectory, params string[] fragments) => new(CombineStrings(baseDirectory, fragments), Sanitize.None);
 
 		/// <summary>
 		/// Compares two filesystem object names for equality. Uses the canonical name representation, not the display name representation.
@@ -193,11 +193,7 @@ namespace EpicGames.Core
 		/// <returns>False if the names represent the same object, true otherwise</returns>
 		public static bool operator !=(DirectoryReference? a, DirectoryReference? b) => !(a == b);
 
-		/// <summary>
-		/// Compares against another object for equality.
-		/// </summary>
-		/// <param name="obj">other instance to compare.</param>
-		/// <returns>True if the names represent the same object, false otherwise</returns>
+		/// <inheritdoc/>
 		public override bool Equals(object? obj) => (obj is DirectoryReference dir) && dir == this;
 
 		/// <summary>
@@ -207,11 +203,8 @@ namespace EpicGames.Core
 		/// <returns>True if the names represent the same object, false otherwise</returns>
 		public bool Equals(DirectoryReference? obj) => obj == this;
 
-		/// <summary>
-		/// Returns a hash code for this object
-		/// </summary>
-		/// <returns></returns>
-		public override int GetHashCode() => Comparer.GetHashCode(FullName);
+		/// <inheritdoc/>
+		public override int GetHashCode() => base.GetHashCode();
 
 		/// <inheritdoc/>
 		public int CompareTo(DirectoryReference? other) => Comparer.Compare(FullName, other?.FullName);
@@ -232,27 +225,27 @@ namespace EpicGames.Core
 		/// Moves a directory from one location to another
 		/// </summary>
 		/// <param name="sourceDir">The source directory</param>
-		/// <param name="destDir">The destination directory</param>
-		public static void Move(DirectoryReference sourceDir, DirectoryReference destDir)
-			=> Directory.Move(sourceDir.FullName, destDir.FullName);
+		/// <param name="destinationDir">The destination directory</param>
+		public static void Move(DirectoryReference sourceDir, DirectoryReference destinationDir)
+			=> Directory.Move(sourceDir.FullName, destinationDir.FullName);
 		
 		/// <summary>
 		/// Copies a directory from one location to another
 		/// </summary>
 		/// <param name="sourceDir">The source directory</param>
-		/// <param name="destDir">The destination directory</param>
-		public static void Copy(DirectoryReference sourceDir, DirectoryReference destDir)
+		/// <param name="destinationDir">The destination directory</param>
+		public static void Copy(DirectoryReference sourceDir, DirectoryReference destinationDir)
 		{
-			CreateDirectory(destDir);
+			CreateDirectory(destinationDir);
 			
 			foreach (string file in Directory.GetFiles(sourceDir.FullName))
 			{
-				File.Copy(file, Path.Combine(destDir.FullName, Path.GetFileName(file)), true);
+				File.Copy(file, Path.Combine(destinationDir.FullName, Path.GetFileName(file)), true);
 			}
 			
 			foreach (string directory in Directory.GetDirectories(sourceDir.FullName))
 			{
-				Copy(new DirectoryReference(directory), Combine(destDir, Path.GetFileName(directory)));
+				Copy(new(directory), Combine(destinationDir, Path.GetFileName(directory)));
 			}
 		}
 		
@@ -281,7 +274,7 @@ namespace EpicGames.Core
 		/// </summary>
 		/// <param name="absolutePath">The absolute path in the remote file system</param>
 		/// <returns>New directory reference</returns>
-		public static DirectoryReference MakeRemote(string absolutePath) => new DirectoryReference(absolutePath, Sanitize.None);
+		public static DirectoryReference MakeRemote(string absolutePath) => new(absolutePath, Sanitize.None);
 
 		/// <summary>
 		/// Gets the parent directory for a file, or returns null if it's null.
@@ -296,14 +289,14 @@ namespace EpicGames.Core
 		/// </summary>
 		/// <param name="directoryName">Path for the new object</param>
 		/// <returns>Returns a FileReference representing the given string, or null.</returns>
-		public static DirectoryReference? FromString(string? directoryName) => String.IsNullOrEmpty(directoryName) ? null : new DirectoryReference(directoryName);
+		public static DirectoryReference? FromString(string? directoryName) => String.IsNullOrEmpty(directoryName) ? null : new(directoryName);
 
 		/// <summary>
 		/// Finds the correct case to match the location of this file on disk. Uses the given case for parts of the path that do not exist.
 		/// </summary>
 		/// <param name="location">The path to find the correct case for</param>
 		/// <returns>Location of the file with the correct case</returns>
-		public static DirectoryReference FindCorrectCase(DirectoryReference location) => new DirectoryReference(DirectoryUtils.FindCorrectCase(location.ToDirectoryInfo()));
+		public static DirectoryReference FindCorrectCase(DirectoryReference location) => new(DirectoryUtils.FindCorrectCase(location.ToDirectoryInfo()));
 
 		/// <summary>
 		/// Constructs a DirectoryInfo object from this reference
@@ -317,7 +310,7 @@ namespace EpicGames.Core
 		/// Finds the current directory
 		/// </summary>
 		/// <returns>The current directory</returns>
-		public static DirectoryReference GetCurrentDirectory() => new DirectoryReference(Directory.GetCurrentDirectory());
+		public static DirectoryReference GetCurrentDirectory() => new(Directory.GetCurrentDirectory());
 
 		/// <summary>
 		/// Creates a directory
@@ -469,7 +462,7 @@ namespace EpicGames.Core
 		public static DirectoryReference? ReadDirectoryReference(this BinaryReader reader)
 		{
 			string fullName = reader.ReadString();
-			return (fullName.Length == 0) ? null : new DirectoryReference(fullName, DirectoryReference.Sanitize.None);
+			return (fullName.Length == 0) ? null : new(fullName, DirectoryReference.Sanitize.None);
 		}
 
 		/// <summary>
@@ -494,7 +487,7 @@ namespace EpicGames.Core
 		public static DirectoryReference? ReadDirectoryReference(this BinaryArchiveReader reader)
 		{
 			string? fullName = reader.ReadString();
-			return fullName == null ? null : new DirectoryReference(fullName, DirectoryReference.Sanitize.None);
+			return fullName == null ? null : new(fullName, DirectoryReference.Sanitize.None);
 		}
 
 		/// <summary>

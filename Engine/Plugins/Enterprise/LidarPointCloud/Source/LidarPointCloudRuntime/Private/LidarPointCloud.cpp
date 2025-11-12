@@ -636,10 +636,21 @@ bool ULidarPointCloud::HasSelectedPoints() const
 	return Octree.HasSelectedPoints();
 }
 
-void ULidarPointCloud::GetSelectedPointsAsCopies(TArray64<FLidarPointCloudPoint>& SelectedPoints, FTransform Transform) const
+template <typename T>
+void ULidarPointCloud::GetSelectedPointsAsCopies_Internal(TArray<FLidarPointCloudPoint, T>& SelectedPoints,	FTransform Transform) const
 {
 	Transform.AddToTranslation(LocationOffset);
 	Octree.GetSelectedPointsAsCopies(SelectedPoints, Transform);
+}
+
+void ULidarPointCloud::GetSelectedPointsAsCopies(TArray<FLidarPointCloudPoint>& SelectedPoints, const FTransform& Transform) const
+{
+	GetSelectedPointsAsCopies_Internal(SelectedPoints, Transform);
+}
+
+void ULidarPointCloud::GetSelectedPointsAsCopies(TArray64<FLidarPointCloudPoint>& SelectedPoints, const FTransform& Transform) const
+{
+	GetSelectedPointsAsCopies_Internal(SelectedPoints, Transform);
 }
 
 void ULidarPointCloud::CalculateNormalsForSelection()
@@ -1420,7 +1431,7 @@ ULidarPointCloud* ULidarPointCloud::CreateFromFile(const FString& Filename, cons
 	bool bOldPointCloudExists = false;
 
 	// See if Point Cloud already exists
-	ULidarPointCloud* OldPointCloud = Cast<ULidarPointCloud>(StaticFindObjectFast(nullptr, InParent, InName, true));
+	ULidarPointCloud* OldPointCloud = Cast<ULidarPointCloud>(StaticFindObjectFast(nullptr, InParent, InName, EFindObjectFlags::ExactClass));
 	if (OldPointCloud)
 	{
 		bOldPointCloudExists = true;

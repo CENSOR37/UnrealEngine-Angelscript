@@ -11,7 +11,7 @@
 #elif defined(__clang__)
 	#include "Clang/ClangPlatform.h"
 #else
-	#include "MSVC/MSVCPlatform.h"
+	#include "Microsoft/MSVCPlatform.h"
 #endif
 
 #if WINVER <= 0x600
@@ -95,11 +95,7 @@ typedef FWindowsPlatformTypes FPlatformTypes;
 #define PLATFORM_IS_ANSI_MALLOC_THREADSAFE					1
 #define PLATFORM_SUPPORTS_ASYMMETRIC_FENCES					1
 
-#if PLATFORM_CPU_ARM_FAMILY
-#define PLATFORM_SUPPORTS_TBB								0
-#else
 #define PLATFORM_SUPPORTS_TBB								1
-#endif
 #define PLATFORM_SUPPORTS_MIMALLOC							PLATFORM_64BITS
 #define PLATFORM_SUPPORTS_NAMED_PIPES						1
 #define PLATFORM_COMPILER_HAS_TCHAR_WMAIN					1
@@ -141,6 +137,7 @@ typedef FWindowsPlatformTypes FPlatformTypes;
 // for example, which can appear as if the did not fire, leaving a programmer
 // unknowingly debugging an undefined process.
 #define PLATFORM_BREAK() (__nop(), __debugbreak())
+#define PLATFORM_BREAK_IS_EXPRESSION 1
 
 // Intrinsics for 128-bit atomics on Windows platform requires Windows 8 or higher (WINVER>=0x0602)
 // http://msdn.microsoft.com/en-us/library/windows/desktop/hh972640.aspx

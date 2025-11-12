@@ -365,6 +365,18 @@ void PSOCollectorStats::CheckFullPipelineStateInCache(
 	const FPrimitiveSceneProxy* PrimitiveSceneProxy,
 	int32 PSOCollectorIndex)
 {
+	const FMaterial* Material = MaterialRenderProxy ? MaterialRenderProxy->GetMaterialNoFallback(GMaxRHIFeatureLevel) : nullptr;
+	CheckFullPipelineStateInCache(Initializer, PSOPrecacheResult, Material, VFType, PrimitiveSceneProxy, PSOCollectorIndex);
+}
+
+void PSOCollectorStats::CheckFullPipelineStateInCache(
+	const FGraphicsPipelineStateInitializer& Initializer,
+	EPSOPrecacheResult PSOPrecacheResult,
+	const FMaterial* Material,
+	const FVertexFactoryType* VFType,
+	const FPrimitiveSceneProxy* PrimitiveSceneProxy,
+	int32 PSOCollectorIndex)
+{
 	bool bCheckMinimalPSOPrecached = true;
 	uint64 PrecacheStateHash = 0;
 	if (Initializer.StatePrecachePSOHash == 0)
@@ -387,7 +399,6 @@ void PSOCollectorStats::CheckFullPipelineStateInCache(
 		bool bMinimalPSOPrecached = bCheckMinimalPSOPrecached ? PSOCollectorStats::GetMinimalPSOPrecacheStatsCollector().IsPrecached(Initializer.StatePrecachePSOHash) : true;
 		if (bMinimalPSOPrecached)
 		{
-			const FMaterial* Material = MaterialRenderProxy ? MaterialRenderProxy->GetMaterialNoFallback(GMaxRHIFeatureLevel) : nullptr;
 			LogPSOMissInfo(Initializer, EPSOPrecacheMissType::FullPSO, PSOPrecacheResult, Material, VFType, PrimitiveSceneProxy, EPSOPrecacheType::MeshPass, PSOCollectorIndex, 0);
 		}
 	}
@@ -489,6 +500,16 @@ static const TCHAR* GetPSOMissTypeName(EPSOPrecacheMissType Type)
 	return ResultString;
 }
 
+static void AppendCSVProfilerInfo(PSOMissStringBuilder& StringBuilder)
+{
+	#if CSV_PROFILER_STATS
+	if (FCsvProfiler::Get() && FCsvProfiler::Get()->IsCapturing_Renderthread())
+	{
+		StringBuilder.Appendf(TEXT("\nFrame:\t\t\t\t\t%d"), FCsvProfiler::Get()->GetCaptureFrameNumberRT());
+	}
+	#endif
+}
+
 static void LogGeneralPSOMissInfo(
 	const FGraphicsPipelineStateInitializer& Initializer,
 	const FMaterial* Material,
@@ -501,6 +522,7 @@ static void LogGeneralPSOMissInfo(
 	PSOMissStringBuilder& StringBuilder)
 {
 	StringBuilder.Appendf(TEXT("\n\nPSO PRECACHING MISS:"));
+	AppendCSVProfilerInfo(StringBuilder);
 	StringBuilder.Appendf(TEXT("\n\tType:\t\t\t\t\t%s"), GetPSOMissTypeName(MissType));
 	StringBuilder.Appendf(TEXT("\n\tPSOPrecachingState:\t\t%s"), LexToString(PrecacheResult));
 	StringBuilder.Appendf(TEXT("\n\tMaterial:\t\t\t\t%s"), Material ? *Material->GetAssetName() : TEXT("Unknown"));
@@ -776,7 +798,7 @@ static const FMaterial* GetEffectiveMaterial(
 		if (bUsingDefaultMaterial)
 		{
 			EMaterialQualityLevel::Type ActiveQualityLevel = GetCachedScalabilityCVars().MaterialQualityLevel;
-			EffectiveMaterial = UMaterial::GetDefaultMaterial(Material->GetMaterialDomain())->GetMaterialResource(Material->GetFeatureLevel(), ActiveQualityLevel);
+			EffectiveMaterial = UMaterial::GetDefaultMaterial(Material->GetMaterialDomain())->GetMaterialResource(Material->GetShaderPlatform(), ActiveQualityLevel);
 
 			StringBuilder.Appendf(TEXT("\n\tUsing Default Material"));
 		}
@@ -1030,6 +1052,7 @@ void LogPSOMissInfo(
 {
 	PSOMissStringBuilder StringBuilder;
 	StringBuilder.Appendf(TEXT("\n\nPSO PRECACHING MISS:"));
+	AppendCSVProfilerInfo(StringBuilder);
 	StringBuilder.Appendf(TEXT("\n\tType:\t\t\t\t\t%s"), TEXT("Compute"));
 	StringBuilder.Appendf(TEXT("\n\tPSOPrecachingState:\t\t%s"), LexToString(PrecacheResult));
 	StringBuilder.Appendf(TEXT("\n\tMaterial:\t\t\t\t%s"), Material ? *Material->GetAssetName() : TEXT("Unknown"));

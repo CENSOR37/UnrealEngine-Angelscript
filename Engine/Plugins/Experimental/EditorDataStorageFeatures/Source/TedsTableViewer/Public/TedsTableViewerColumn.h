@@ -1,9 +1,11 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #pragma once
-#include "Elements/Common/TypedElementHandles.h"
+
+#include "DataStorage/Handles.h"
 #include "Elements/Framework/TypedElementMetaData.h"
 #include "Elements/Framework/TypedElementQueryBuilder.h"
+#include "Elements/Interfaces/TypedElementDataStorageUiInterface.h"
 #include "Templates/SharedPointer.h"
 #include "UObject/NameTypes.h"
 #include "Widgets/Views/SHeaderRow.h"
@@ -24,7 +26,6 @@ namespace UE::Editor::DataStorage
 	class FTedsTableViewerColumn
 	{
 	public:
-
 		// Delegate to check if a row is currently visible in the owning table viewer's UI
 		DECLARE_DELEGATE_RetVal_OneParam(bool, FIsRowVisible, const RowHandle);
 
@@ -33,24 +34,43 @@ namespace UE::Editor::DataStorage
 			const TSharedPtr<FTypedElementWidgetConstructor>& InCellWidgetConstructor, // The widget constructor to use for this column
 			const TArray<TWeakObjectPtr<const UScriptStruct>>& InMatchedColumns = {}, // An optional list of matched Teds columns 
 			const TSharedPtr<FTypedElementWidgetConstructor>& InHeaderWidgetConstructor = nullptr, // Optional constructor to use for the header widget
-			const FMetaDataView& InWidgetMetaData = FMetaDataView()); // Optional metadata to use when constructing widgets
+			const FMetaData& MetaData = FMetaData()); // Optional metadata to use when constructing widgets
 
 		TEDSTABLEVIEWER_API ~FTedsTableViewerColumn();
 		
 		TEDSTABLEVIEWER_API	TSharedPtr<SWidget> ConstructRowWidget(RowHandle InRowHandle, 
 			TFunction<void(ICoreProvider&, const RowHandle&)> WidgetRowSetupDelegate = nullptr) const;
 		
-		TEDSTABLEVIEWER_API SHeaderRow::FColumn::FArguments ConstructHeaderRowColumn() const;
-		
+		TEDSTABLEVIEWER_API SHeaderRow::FColumn::FArguments ConstructHeaderRowColumn();
+
 		TEDSTABLEVIEWER_API void Tick();
 		
-		TEDSTABLEVIEWER_API void SetIsRowVisibleDelegate(const FIsRowVisible& InIsRowVisibleDelegate);
-		
+		TEDSTABLEVIEWER_API void SetIsRowVisibleDelegate(FIsRowVisible InIsRowVisibleDelegate);
+
+
 		TEDSTABLEVIEWER_API FName GetColumnName() const;
 
 		TEDSTABLEVIEWER_API TConstArrayView<TWeakObjectPtr<const UScriptStruct>> GetMatchedColumns() const;
 
 		TEDSTABLEVIEWER_API ICoreProvider* GetStorage() const;
+
+		// Delegate triggered when a column is sorted.
+		DECLARE_DELEGATE_FourParams(FOnSort, FName ColumnName, TSharedPtr<const FColumnSorterInterface> ColumnSorter,
+			EColumnSortMode::Type Direction, EColumnSortPriority::Type Priority);
+		// Delegate triggered used to determine is sorting is in progress.
+		DECLARE_DELEGATE_RetVal(bool, FIsSorting);
+		
+		struct FSortHandler
+		{
+			FOnSort OnSortHandler;
+			FIsSorting IsSortingHandler;
+		};
+
+		TEDSTABLEVIEWER_API void SetSortDelegates(FSortHandler InSortDelegates);
+		TEDSTABLEVIEWER_API bool HasSortInfo() const;
+		TEDSTABLEVIEWER_API void ClearSort();
+		TEDSTABLEVIEWER_API void OnSortCallback(EColumnSortPriority::Type InSortPriority, const FName& InColumnId, EColumnSortMode::Type InSortDirection);
+
 	protected:
 
 		void RegisterQueries();
@@ -59,6 +79,13 @@ namespace UE::Editor::DataStorage
 		void UpdateWidgets();
 		
 	private:
+
+		EColumnSortMode::Type GetSortMode() const;
+		EColumnSortPriority::Type GetSortPriority() const;
+		bool IsSorting() const;
+		EVisibility GetSortTextVisibility() const;
+		FText GetSortText() const;
+
 		// The ID of the column
 		FName ColumnName;
 
@@ -73,7 +100,7 @@ namespace UE::Editor::DataStorage
 		Queries::FConditions MatchedColumnConditions;
 		
 		// The Metadata used to create widgets
-		FMetaDataView WidgetMetaData;
+		const FMetaData WidgetMetaData;
 
 		// TEDS Constructs
 		ICoreProvider* Storage;
@@ -85,6 +112,14 @@ namespace UE::Editor::DataStorage
 		QueryHandle WidgetQuery;
 		TMap<RowHandle, bool> RowsToUpdate;
 
+		// Sorting information
+		TArray<TSharedPtr<const FColumnSorterInterface>> ColumnSorters;
+		FSortHandler SortDelegates;
+		FText SorterShortName;
+		uint32 ColumnSorterIndex = 0;
+		EColumnSortPriority::Type SortPriority = EColumnSortPriority::None;
+		bool bIsSorted = false;
+		
 		// Delegate to check if a row is visible in the owning table viewer
 		FIsRowVisible IsRowVisibleDelegate;
 	};

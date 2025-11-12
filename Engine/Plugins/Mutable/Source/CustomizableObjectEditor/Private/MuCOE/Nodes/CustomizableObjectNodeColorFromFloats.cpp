@@ -4,6 +4,8 @@
 
 #include "MuCOE/EdGraphSchema_CustomizableObject.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(CustomizableObjectNodeColorFromFloats)
+
 class UCustomizableObjectNodeRemapPins;
 struct FPropertyChangedEvent;
 
@@ -52,8 +54,7 @@ FText UCustomizableObjectNodeColorFromFloats::GetNodeTitle(ENodeTitleType::Type 
 
 FLinearColor UCustomizableObjectNodeColorFromFloats::GetNodeTitleColor() const
 {
-	const UEdGraphSchema_CustomizableObject* Schema = GetDefault<UEdGraphSchema_CustomizableObject>();
-	return Schema->GetPinTypeColor(Schema->PC_Color);
+	return UEdGraphSchema_CustomizableObject::GetPinTypeColor(UEdGraphSchema_CustomizableObject::PC_Color);
 }
 
 

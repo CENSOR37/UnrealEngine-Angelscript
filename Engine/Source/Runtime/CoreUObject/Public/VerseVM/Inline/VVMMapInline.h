@@ -4,9 +4,9 @@
 
 #if WITH_VERSE_VM || defined(__INTELLISENSE__)
 
-#include "Async/ExternalMutex.h"
-#include "Async/UniqueLock.h"
 #include "VerseVM/Inline/VVMEqualInline.h"
+#include "VerseVM/VVMFunction.h"
+#include "VerseVM/VVMGlobalProgram.h"
 #include "VerseVM/VVMMap.h"
 #include "VerseVM/VVMNativeAllocationGuard.h"
 #include "VerseVM/VVMStructuredArchiveVisitor.h"
@@ -18,8 +18,7 @@ namespace Verse
 inline void VMapBase::Add(FAllocationContext Context, VValue Key, VValue Value)
 {
 	check(Capacity > 0);
-	UE::FExternalMutex ExternalMutex(Mutex);
-	UE::TUniqueLock Lock(ExternalMutex);
+	FCellUniqueLock Lock(Mutex);
 
 	uint32 KeyHash = GetTypeHash(Key);
 	AddWithoutLocking(Context, KeyHash, Key, Value);
@@ -28,8 +27,7 @@ inline void VMapBase::Add(FAllocationContext Context, VValue Key, VValue Value)
 inline void VMapBase::AddTransactionally(FAllocationContext Context, VValue Key, VValue Value)
 {
 	check(Capacity > 0);
-	UE::FExternalMutex ExternalMutex(Mutex);
-	UE::TUniqueLock Lock(ExternalMutex);
+	FCellUniqueLock Lock(Mutex);
 
 	uint32 KeyHash = GetTypeHash(Key);
 	bool bTransactional = true;
@@ -51,6 +49,8 @@ inline VMapBase::VMapBase(FAllocationContext Context, uint32 MaxNumEntries, cons
 	, NumElements(0)
 	, Capacity(0)
 {
+	AutoRTFM::UnreachableIfClosed("#jira SOL-8415");
+
 	SetIsDeeplyMutable();
 	Reserve(Context, MaxNumEntries * 2);
 
@@ -86,9 +86,9 @@ inline VMapBase::VMapBase(FAllocationContext Context, uint32 MaxNumEntries, cons
 }
 
 template <typename MapType, typename GetEntryByIndex>
-inline VMapBase& VMapBase::New(FAllocationContext Context, uint32 MaxNumEntries, const GetEntryByIndex& GetEntry)
+inline MapType& VMapBase::New(FAllocationContext Context, uint32 MaxNumEntries, const GetEntryByIndex& GetEntry)
 {
-	return *new (FAllocationContext(Context).AllocateFastCell(sizeof(VMapBase))) VMapBase(Context, MaxNumEntries, GetEntry, &MapType::GlobalTrivialEmergentType.Get(Context));
+	return *new (FAllocationContext(Context).AllocateFastCell(sizeof(MapType))) MapType(Context, MaxNumEntries, GetEntry, &MapType::GlobalTrivialEmergentType.Get(Context));
 }
 
 template <typename MapType>

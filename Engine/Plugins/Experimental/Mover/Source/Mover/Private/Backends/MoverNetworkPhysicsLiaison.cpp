@@ -18,6 +18,8 @@
 #include "Misc/DataValidation.h"
 #include "ChaosVisualDebugger/MoverCVDRuntimeTrace.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(MoverNetworkPhysicsLiaison)
+
 #define LOCTEXT_NAMESPACE "Mover"
 
 extern FPhysicsDrivenMotionDebugParams GPhysicsDrivenMotionDebugParams;
@@ -358,7 +360,7 @@ void UMoverNetworkPhysicsLiaisonComponent::PerformPreSimulate_Internal(const FPh
 	}
 
 	FMoverDefaultSyncState& InputSyncState = Input.SyncState.SyncStateCollection.FindOrAddMutableDataByType<FMoverDefaultSyncState>();
-	InputSyncState.SetTransforms_WorldSpace(CharacterParticle->GetX(), FRotator(CharacterParticle->GetR()), CharacterParticle->GetV() - LocalGroundVelocity + AIMoveVelocity);
+	InputSyncState.SetTransforms_WorldSpace(CharacterParticle->GetX(), FRotator(CharacterParticle->GetR()), CharacterParticle->GetV() - LocalGroundVelocity + AIMoveVelocity, FMath::RadiansToDegrees(CharacterParticle->GetW()));
 
 	FCharacterDefaultInputs& CharacterDefaultInputs = Input.InputCmd.InputCollection.FindOrAddMutableDataByType<FCharacterDefaultInputs>();
 	if (!CharacterDefaultInputs.SuggestedMovementMode.IsNone())
@@ -373,10 +375,6 @@ void UMoverNetworkPhysicsLiaisonComponent::PerformPreSimulate_Internal(const FPh
 		CharacterDefaultInputs.SetMoveInput(EMoveInputType::DirectionalIntent, FVector::ZeroVector);
 	}
 
-	// Cache the particle XR before calling the parent, because the parent will teleport if the target is too far away and change the particle's transform
-	const FVector CharacterParticleStartingX = CharacterParticle->GetX();
-	const FRotator CharacterParticleStartingR = FRotator(CharacterParticle->GetR());
-
 	Super::PerformPreSimulate_Internal(TickParams, Input, Output);
 
 	FMoverDefaultSyncState& OutputSyncState = Output.SyncState.SyncStateCollection.FindOrAddMutableDataByType<FMoverDefaultSyncState>();
@@ -385,7 +383,7 @@ void UMoverNetworkPhysicsLiaisonComponent::PerformPreSimulate_Internal(const FPh
 	FVector TargetVelocity = OutputSyncState.GetVelocity_WorldSpace() + LocalGroundVelocity;
 	CharacterParticle->SetV(TargetVelocity);
 
-	FRotator DeltaRotation = OutputSyncState.GetOrientation_WorldSpace() - CharacterParticleStartingR;
+	FRotator DeltaRotation = OutputSyncState.GetOrientation_WorldSpace() - FRotator(CharacterParticle->GetR());
 	FRotator Winding, Remainder;
 	DeltaRotation.GetWindingAndRemainder(Winding, Remainder);
 	float TargetDeltaFacing = FMath::DegreesToRadians(Remainder.Yaw);
@@ -419,13 +417,16 @@ void UMoverNetworkPhysicsLiaisonComponent::PerformPreSimulate_Internal(const FPh
 		// Set the ground particle on the constraint
 		Chaos::FGeometryParticleHandle* GroundParticle = nullptr;
 
-		if (Chaos::FPhysicsObjectHandle PhysicsObject = Output.FloorResult.HitResult.PhysicsObject)
+		if (IPhysicsComponent* PhysicsComp = Cast<IPhysicsComponent>(Output.FloorResult.HitResult.Component))
 		{
-			Chaos::FReadPhysicsObjectInterface_Internal Interface = Chaos::FPhysicsObjectInternalInterface::GetRead();
-			if (!Interface.AreAllDisabled({ PhysicsObject }))
+			if (Chaos::FPhysicsObjectHandle PhysicsObject = PhysicsComp->GetPhysicsObjectById(0))
 			{
-				GroundParticle = Interface.GetParticle(PhysicsObject);
-				WakeParticleIfSleeping(GroundParticle);
+				Chaos::FReadPhysicsObjectInterface_Internal Interface = Chaos::FPhysicsObjectInternalInterface::GetRead();
+				if (!Interface.AreAllDisabled({ PhysicsObject }))
+				{
+					GroundParticle = Interface.GetParticle(PhysicsObject);
+					WakeParticleIfSleeping(GroundParticle);
+				}
 			}
 		}
 		ConstraintHandle->SetGroundParticle(GroundParticle);
@@ -443,7 +444,7 @@ void UMoverNetworkPhysicsLiaisonComponent::PerformPreSimulate_Internal(const FPh
 			WalkableSlopeCosine = 2.0f;
 		}
 
-		const FVector TargetDeltaPos = OutputSyncState.GetLocation_WorldSpace() - CharacterParticleStartingX;
+		const FVector TargetDeltaPos = OutputSyncState.GetLocation_WorldSpace() - CharacterParticle->GetX();
 		ConstraintHandle->SetData({
 			Output.FloorResult.HitResult.ImpactNormal,
 			TargetDeltaPos,

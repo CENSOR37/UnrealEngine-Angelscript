@@ -35,9 +35,8 @@ enum EMetalShaderFrequency
     EMetalShaderVertex = 0,
     EMetalShaderFragment = 1,
     EMetalShaderCompute = 2,
-    EMetalShaderStream = 3,
     EMetalShaderRenderNum = 2,
-    EMetalShaderStagesNum = 4
+    EMetalShaderStagesNum = 3
 };
 
 enum EMetalLimits
@@ -52,7 +51,6 @@ enum EMetalPipelineHashBits
 {
 	NumBits_RenderTargetFormat = 6, //(x8=48),
 	NumBits_DepthFormat = 3, //(x1=3),
-	NumBits_StencilFormat = 3, //(x1=3),
 	NumBits_SampleCount = 3, //(x1=3),
 
 	NumBits_BlendState = 7, //(x8=56),
@@ -82,8 +80,7 @@ enum EMetalPipelineHashOffsets
 	Offset_RenderTargetFormat6 = Offset_RenderTargetFormat5 + NumBits_RenderTargetFormat,
 	Offset_RenderTargetFormat7 = Offset_RenderTargetFormat6 + NumBits_RenderTargetFormat,
 	Offset_DepthFormat = Offset_RenderTargetFormat7 + NumBits_RenderTargetFormat,
-	Offset_StencilFormat = Offset_DepthFormat + NumBits_DepthFormat,
-	Offset_SampleCount = Offset_StencilFormat + NumBits_StencilFormat,
+	Offset_SampleCount = Offset_DepthFormat + NumBits_DepthFormat,
 	Offset_AlphaToCoverage = Offset_SampleCount + NumBits_SampleCount,
 	Offset_End = Offset_AlphaToCoverage + NumBits_AlphaToCoverage
 };
@@ -114,18 +111,17 @@ public:
     ~FMetalShaderPipeline();
     
     void Init();
-    void InitResourceMask();
-    void InitResourceMask(EMetalShaderFrequency Frequency);
+    void InitResourceMask(const FGraphicsPipelineStateInitializer& Init);
+	void InitResourceMask(const FComputePipelineStateInitializer& Init);
+    void InitResourceMask(EMetalShaderFrequency Frequency, uint8 SideTableBinding);
     
 	FMetalDevice& Device;
 	MTLRenderPipelineStatePtr RenderPipelineState;
     MTLComputePipelineStatePtr ComputePipelineState;
-    MTLRenderPipelineStatePtr StreamPipelineState;
 	TArray<uint32> BufferDataSizes[EMetalShaderStagesNum];
 	TMap<uint8, uint8> TextureTypes[EMetalShaderStagesNum];
 	FMetalShaderResourceMask ResourceMask[EMetalShaderStagesNum];
     MTLRenderPipelineReflectionPtr RenderPipelineReflection;
-    MTLRenderPipelineReflectionPtr StreamPipelineReflection;
     MTLComputePipelineReflectionPtr ComputePipelineReflection;
 #if METAL_DEBUG_OPTIONS
 	NS::String* VertexSource = nullptr;

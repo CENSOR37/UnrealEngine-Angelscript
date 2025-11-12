@@ -18,6 +18,8 @@
 #include "Modules/ModuleManager.h"
 #include "UObject/UObjectIterator.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(DynamicMaterialEditorSettings)
+
 #define LOCTEXT_NAMESPACE "MaterialDesignerSettings"
 
 namespace UE::DynamicMaterialEditor::Private
@@ -322,6 +324,11 @@ void UDynamicMaterialEditorSettings::ResetAllLayoutSettings()
 	bUVVisualizerVisible = true;
 	StagePreviewSize = 40.f;
 	PropertyPreviewSize = 64.f;
+
+	FPropertyChangedEvent PropertyChangeEvent(UDynamicMaterialEditorSettings::StaticClass()->FindPropertyByName(
+		GET_MEMBER_NAME_CHECKED(UDynamicMaterialEditorSettings, Layout)
+	));
+	OnSettingsChanged.Broadcast(PropertyChangeEvent);
 }
 
 TArray<FDMMaterialEffectList> UDynamicMaterialEditorSettings::GetEffectList() const

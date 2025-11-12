@@ -5,6 +5,10 @@
 #include "HAL/IConsoleManager.h"
 #include "Misc/Parse.h"
 
+#ifndef UE_PLATFORM_IO_DISPATCHER_ENABLED
+#define UE_PLATFORM_IO_DISPATCHER_ENABLED 0
+#endif
+
 int32 GIoDispatcherBufferSizeKB = 256;
 static FAutoConsoleVariableRef CVar_IoDispatcherBufferSizeKB(
 	TEXT("s.IoDispatcherBufferSizeKB"),
@@ -113,13 +117,21 @@ static FAutoConsoleVariableRef CVar_IoDispatcherMaxResolveBatchSize(
 
 bool IsPlatformIoDispatcherEnabled()
 {
-#if !UE_BUILD_SHIPPING
 	static struct FIoDispatcherConfig
 	{
-		bool bPlatformIoDispatcherEnabled;
+		bool bPlatformIoDispatcherEnabled = false;
 		FIoDispatcherConfig(const TCHAR* CmdLine)
 		{
-			bPlatformIoDispatcherEnabled = FParse::Param(CmdLine, TEXT("PlatformIo"));
+#if UE_PLATFORM_IO_DISPATCHER_ENABLED
+			bPlatformIoDispatcherEnabled = true;
+#endif
+			if (FParse::Param(CmdLine, TEXT("NoPlatformIo")))
+			{
+				bPlatformIoDispatcherEnabled = false;
+				return;
+			}
+
+			bPlatformIoDispatcherEnabled |= FParse::Param(CmdLine, TEXT("PlatformIo"));
 			if (!bPlatformIoDispatcherEnabled)
 			{
 				FString Line;
@@ -133,7 +145,4 @@ bool IsPlatformIoDispatcherEnabled()
 	} IoDispatcherConfig(FCommandLine::Get());
 
 	return IoDispatcherConfig.bPlatformIoDispatcherEnabled;
-#else
-	return false;
-#endif
 }

@@ -6,6 +6,7 @@
 #include "GenericPlatform/GenericApplication.h"
 
 class FIOSWindow;
+class IModularFeature;
 
 class FIOSApplication : public GenericApplication
 {
@@ -32,8 +33,10 @@ public:
 	virtual void AddExternalInputDevice(TSharedPtr<class IInputDevice> InputDevice);
 
 #if !PLATFORM_TVOS
-	static void OrientationChanged(UIInterfaceOrientation orientation);
-
+#if !PLATFORM_VISIONOS
+	static void OrientationChanged(UIInterfaceOrientation NewOrientation);
+	static void UpdateSafeZoneAfterRotation();
+#endif
 	static UIInterfaceOrientation CachedOrientation;
 #endif
 
@@ -52,6 +55,8 @@ private:
 #if WITH_ACCESSIBILITY
 	void OnAccessibleEventRaised(const FAccessibleEventArgs& Args);
 #endif
+
+	void OnInputDeviceModuleRegistered(const FName& Type, IModularFeature* ModularFeature);
 
 private:
 
@@ -73,5 +78,7 @@ private:
 	static FCriticalSection CriticalSection;
 	static bool bOrientationChanged;
 
-	void CacheDisplayMetrics();
+#if !PLATFORM_TVOS
+	void CacheDisplayMetrics(UIInterfaceOrientation Orientation);
+#endif
 };

@@ -8,6 +8,8 @@
 #include "Extensions/UIComponent.h"
 #include "Slate/SObjectWidget.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(UIComponentContainer)
+
 FUIComponentTarget::FUIComponentTarget()
 {}
 
@@ -65,7 +67,7 @@ void UUIComponentContainer::RemoveComponent(FName TargetName, UUIComponent* Comp
 			{
 				ensure(Target.GetTargetName() == TargetName);
 				UpdateModify();
-				Components.RemoveAtSwap(i);
+				Components.RemoveAt(i);
 				return;
 			}
 		}
@@ -115,9 +117,53 @@ void UUIComponentContainer::RemoveAllComponentsFor(FName TargetName)
 		if (Target.GetTargetName() == TargetName)
 		{
 			UpdateModify();
-			Components.RemoveAtSwap(Index);
+			Components.RemoveAt(Index);
 		}
 	}
+}
+
+void UUIComponentContainer::MoveComponent(FName TargetName, const UClass* ComponentClassToMove, const UClass* RelativeToComponentClass, bool bMoveAfter)
+{
+	if (!ensure(!TargetName.IsNone() && ComponentClassToMove != nullptr && ComponentClassToMove != RelativeToComponentClass))
+	{
+		return;
+	}
+
+	FUIComponentTarget TargetToMove;
+	for (int i = 0; i < Components.Num(); i++)
+	{
+		FUIComponentTarget& Target = Components[i];
+		if (Target.GetTargetName() == TargetName &&
+			Target.GetComponent()->GetClass() == ComponentClassToMove)
+		{
+			TargetToMove = Target;
+											
+			Modify();
+			Components.RemoveAt(i, EAllowShrinking::No);
+			break;			
+		}
+	}
+	// If we didn't find the Component to move we are done
+	if (!TargetToMove.IsValid())
+	{
+		return;
+	}
+
+	int IndexToAddTo = 0;
+	if (RelativeToComponentClass)
+	{
+		for (int i = 0; i < Components.Num(); i++)
+		{
+			FUIComponentTarget& Target = Components[i];
+			if (Target.GetTargetName() == TargetName &&
+				Target.GetComponent()->GetClass() == RelativeToComponentClass)
+			{
+				IndexToAddTo = bMoveAfter ? (i+1) : i;				
+				break;
+			}
+		}
+	}
+	Components.Insert(TargetToMove, IndexToAddTo);	
 }
 
 UUIComponent* UUIComponentContainer::GetComponent(const UClass* ComponentClass, FName TargetName) const
@@ -220,7 +266,7 @@ void UUIComponentContainer::CleanupUIComponents(const UWidgetTree* WidgetTree)
 			if (Components[Index].GetComponent() == nullptr)
 			{
 				UpdateModify();
-				Components.RemoveAtSwap(Index);
+				Components.RemoveAt(Index);
 			}
 			else if (!Components[Index].GetTargetName().IsNone())
 			{

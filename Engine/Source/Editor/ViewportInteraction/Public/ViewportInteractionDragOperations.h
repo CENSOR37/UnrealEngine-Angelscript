@@ -8,46 +8,51 @@
 #include "ViewportDragOperation.h"	
 #include "ViewportInteractionDragOperations.generated.h"
 
+#define UE_API VIEWPORTINTERACTION_API
+
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+
+
 /**
  * Gizmo translation on one axis.
  */
-UCLASS()
-class VIEWPORTINTERACTION_API UTranslationDragOperation : public UViewportDragOperation
+UCLASS(MinimalAPI)
+class UE_DEPRECATED(5.7, "The ViewportInteraction module is being deprecated alongside VR Editor mode.") UTranslationDragOperation : public UViewportDragOperation
 {
 	GENERATED_BODY()
 
 public:
-	virtual void ExecuteDrag(struct FDraggingTransformableData& DraggingData) override;
+	UE_API virtual void ExecuteDrag(struct FDraggingTransformableData& DraggingData) override;
 };
 
 /**
  * Gizmo translation on two axes.
  */
-UCLASS()
-class VIEWPORTINTERACTION_API UPlaneTranslationDragOperation: public UViewportDragOperation
+UCLASS(MinimalAPI)
+class UE_DEPRECATED(5.7, "The ViewportInteraction module is being deprecated alongside VR Editor mode.") UPlaneTranslationDragOperation : public UViewportDragOperation
 {
 	GENERATED_BODY()
 
 public:
-	UPlaneTranslationDragOperation();
-	virtual void ExecuteDrag(struct FDraggingTransformableData& DraggingData) override;
+	UE_API UPlaneTranslationDragOperation();
+	UE_API virtual void ExecuteDrag(struct FDraggingTransformableData& DraggingData) override;
 };
 
 /**
  * Rotation around one axis based on input angle.
  */
-UCLASS()
-class VIEWPORTINTERACTION_API URotateOnAngleDragOperation: public UViewportDragOperation
+UCLASS(MinimalAPI)
+class UE_DEPRECATED(5.7, "The ViewportInteraction module is being deprecated alongside VR Editor mode.") URotateOnAngleDragOperation : public UViewportDragOperation
 {
 	GENERATED_BODY()
 
 public:
-	URotateOnAngleDragOperation();
+	UE_API URotateOnAngleDragOperation();
 	
-	virtual void ExecuteDrag(struct FDraggingTransformableData& DraggingData) override;
+	UE_API virtual void ExecuteDrag(struct FDraggingTransformableData& DraggingData) override;
 
 	/** When RotateOnAngle we intersect on a plane to rotate the transform gizmo. This is the local point from the transform gizmo location of that intersect */
-	FVector GetLocalIntersectPointOnRotationGizmo() const;
+	UE_API FVector GetLocalIntersectPointOnRotationGizmo() const;
 
 private:
 
@@ -64,23 +69,28 @@ private:
 /**
  * Scale on one axis.
  */
-UCLASS()
-class VIEWPORTINTERACTION_API UScaleDragOperation : public UViewportDragOperation
+UCLASS(MinimalAPI)
+class UE_DEPRECATED(5.7, "The ViewportInteraction module is being deprecated alongside VR Editor mode.") UScaleDragOperation : public UViewportDragOperation
 {
 	GENERATED_BODY()
 
 public:
-	virtual void ExecuteDrag(struct FDraggingTransformableData& DraggingData) override;
+	UE_API virtual void ExecuteDrag(struct FDraggingTransformableData& DraggingData) override;
 };
 
 /**
  * Scale on all axes.
  */
-UCLASS()
-class  VIEWPORTINTERACTION_API UUniformScaleDragOperation : public UViewportDragOperation
+UCLASS(MinimalAPI)
+class UE_DEPRECATED(5.7, "The ViewportInteraction module is being deprecated alongside VR Editor mode.") UUniformScaleDragOperation : public UViewportDragOperation
 {
 	GENERATED_BODY()
 
 public:
-	virtual void ExecuteDrag(struct FDraggingTransformableData& DraggingData) override;
+	UE_API virtual void ExecuteDrag(struct FDraggingTransformableData& DraggingData) override;
 };
+
+
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
+#undef UE_API

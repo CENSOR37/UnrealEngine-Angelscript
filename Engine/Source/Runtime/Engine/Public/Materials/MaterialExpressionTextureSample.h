@@ -6,7 +6,7 @@
 #include "CoreMinimal.h"
 #include "UObject/ObjectMacros.h"
 #include "MaterialExpressionIO.h"
-#include "MaterialTypes.h"
+#include "Materials/MaterialParameters.h"
 #include "Materials/MaterialExpressionTextureBase.h"
 #include "MaterialExpressionTextureSample.generated.h"
 
@@ -80,7 +80,7 @@ class UMaterialExpressionTextureSample : public UMaterialExpressionTextureBase
 	UPROPERTY(EditAnywhere, Category = MaterialExpressionTextureSample)
 	uint8 AutomaticViewMipBias : 1;
 
-	UPROPERTY(EditAnywhere, Category = ParameterCustomization)
+	UPROPERTY(EditAnywhere, Category = ParameterCustomization, meta=(EditorOnlyLocalization))
 	FParameterChannelNames ChannelNames;
 
 protected:

@@ -318,7 +318,19 @@ struct FNiagaraViewportSharedSettings
 	bool bShowStatelessInfo = true;
 };
 
-FORCEINLINE uint32 GetTypeHash(const FNiagaraNamespaceMetadata& NamespaceMetaData)
+USTRUCT()
+struct FNiagaraCurveEditorSharedSettings
+{
+	GENERATED_BODY()
+	
+	UPROPERTY(Config)
+	bool bCurveInputSnapEnabled = false;
+
+	UPROPERTY(Config)
+	bool bCurveOutputSnapEnabled = false;
+};
+
+inline uint32 GetTypeHash(const FNiagaraNamespaceMetadata& NamespaceMetaData)
 {
 	return GetTypeHash(NamespaceMetaData.GetGuid());
 }
@@ -349,6 +361,14 @@ public:
 	UPROPERTY(config, EditAnywhere, DisplayName="Minimal Emitter", Category = Niagara, meta=(AllowedClasses="/Script/Niagara.NiagaraEmitter"))
 	FSoftObjectPath DefaultEmptyEmitter;
 
+	/** The configuration used in the Niagara Asset Wizard when creating an new Niagara Emitter or adding an emitter to a system. */
+	UPROPERTY(config, EditAnywhere, DisplayName="Emitter Asset Wizard Configuration", Category = Niagara, meta=(AllowedClasses="/Script/UserAssetTagsEditor.TaggedAssetBrowserConfiguration"))
+	FSoftObjectPath EmitterAssetWizardConfiguration;
+
+	/** The configuration used in the Niagara Asset Wizard when creating a new Niagara System. */
+	UPROPERTY(config, EditAnywhere, DisplayName="System Asset Wizard Configuration", Category = Niagara, meta=(AllowedClasses="/Script/UserAssetTagsEditor.TaggedAssetBrowserConfiguration"))
+	FSoftObjectPath SystemAssetWizardConfiguration;
+
 	/** Default material to use with new decal renderers. */
 	UPROPERTY(config, EditAnywhere, Category = "Niagara Renderer", meta = (AllowedClasses = "/Script/Engine.MaterialInterface"))
 	FSoftObjectPath DefaultDecalRendererMaterial;
@@ -364,6 +384,14 @@ public:
 	/** Default material to use with new sprite renderers. */
 	UPROPERTY(config, EditAnywhere, Category = "Niagara Renderer", meta = (AllowedClasses = "/Script/Engine.MaterialInterface"))
 	FSoftObjectPath DefaultSpriteRendererMaterial;
+
+	/** Whether we allow using previews in the editor. */
+	UPROPERTY(Config, EditAnywhere, Category = "Preview")
+	bool bDisplayPreviewMoviesInTooltips = true;
+
+	/** The size of the movie previews used in tooltips. */
+	UPROPERTY(Config, EditAnywhere, Category = "Preview", meta=(EditCondition="bDisplayPreviewMoviesInTooltips==true"))
+	FVector2f TooltipPreviewMovieSize = FVector2f(128.f, 128.f);
 
 	/** Niagara script which is required in the system update script to control system state. */
 	UPROPERTY(config, EditAnywhere, Category = Niagara)
@@ -398,6 +426,10 @@ public:
 	UPROPERTY(config, EditAnywhere, Category = "Niagara Graph")
 	EGraphZoomLimitHandling ScriptGraphZoomLimitHandling = EGraphZoomLimitHandling::Default;
 
+	/** Module Notes that were defined in a Module Script will expand by default, if true. Consider setting this to false if you are familiar with Niagara and don't need module notes. */
+	UPROPERTY(config, EditAnywhere, Category = "Niagara Stack")
+	bool bExpandModuleNotesByDefault = true;
+	
 	NIAGARAEDITOR_API TArray<float> GetPlaybackSpeeds() const;
 
 	/** Gets whether or not auto-compile is enabled in the editors. */
@@ -522,9 +554,15 @@ public:
 	NIAGARAEDITOR_API float GetExposureValue() const;
 	NIAGARAEDITOR_API void SetAutoExposureValue(bool bInUseAutoExposure);
 
-	NIAGARAEDITOR_API bool GetForceSilentLoadingOfCachedAssets() const { return bForceSilentLoadingOfCachedAssets; }
+	bool GetForceSilentLoadingOfCachedAssets() const { return bForceSilentLoadingOfCachedAssets; }
 
 	NIAGARAEDITOR_API EGraphZoomLimitHandling GetScriptEditorZoomLimitHandling() const;
+
+	NIAGARAEDITOR_API bool IsCurveInputSnapEnabled() const;
+	NIAGARAEDITOR_API bool IsCurveOutputSnapEnabled() const;
+	NIAGARAEDITOR_API void SetCurveInputSnapEnabled(bool bEnabled);
+	NIAGARAEDITOR_API void SetCurveOutputSnapEnabled(bool bEnabled);
+
 private:
 	NIAGARAEDITOR_API bool IsAllowedObjectByClassUsageInternal(const UObject& InObject, TSet<const UObject*>& CheckedObjects) const;
 	NIAGARAEDITOR_API bool IsAllowedAssetObjectByClassUsageInternal(const UObject& InAssetObject, TSet<const UObject*>& CheckedAssetObjects) const;
@@ -601,6 +639,9 @@ private:
 
 	UPROPERTY(config, EditAnywhere, Category = Niagara)
 	TArray<FNiagaraCurveTemplate> CurveTemplates;
+
+	UPROPERTY(config)
+	FNiagaraCurveEditorSharedSettings CurveEditorSharedSettings;
 	
 	UPROPERTY(config)
 	FNiagaraViewportSharedSettings ViewportSettings;

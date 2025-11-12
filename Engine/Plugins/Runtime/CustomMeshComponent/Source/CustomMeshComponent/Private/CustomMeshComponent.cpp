@@ -15,6 +15,8 @@
 #include "SceneView.h"
 #include "StaticMeshResources.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(CustomMeshComponent)
+
 /** Scene proxy */
 class FCustomMeshSceneProxy final : public FPrimitiveSceneProxy
 {
@@ -28,7 +30,7 @@ public:
 	FCustomMeshSceneProxy(UCustomMeshComponent* Component)
 		: FPrimitiveSceneProxy(Component)
 		, VertexFactory(GetScene().GetFeatureLevel(), "FCustomMeshSceneProxy")
-		, MaterialRelevance(Component->GetMaterialRelevance(GetScene().GetFeatureLevel()))
+		, MaterialRelevance(Component->GetMaterialRelevance(GetScene().GetShaderPlatform()))
 	{
 		const FColor VertexColor(255,255,255);
 

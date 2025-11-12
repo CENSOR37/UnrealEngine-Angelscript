@@ -56,6 +56,11 @@
 #include "AssetEditorViewportLayout.h"
 #include "LevelViewportActions.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(VREditorMode)
+
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+
+
 #define LOCTEXT_NAMESPACE "VREditorMode"
 
 namespace VREd
@@ -1077,9 +1082,7 @@ void UVREditorMode::ToggleDebugMode()
 {
 	UVREditorMode::bDebugModeEnabled = !UVREditorMode::bDebugModeEnabled;
 	IVREditorModule& VREditorModule = IVREditorModule::Get();
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	UVREditorMode* VRMode = VREditorModule.GetVRMode();
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	if (VRMode != nullptr)
 	{
 		VRMode->OnToggleDebugMode().Broadcast(UVREditorMode::bDebugModeEnabled);
@@ -1098,3 +1101,6 @@ class AVREditorTeleporter* UVREditorMode::GetTeleportActor()
 }
 
 #undef LOCTEXT_NAMESPACE
+
+
+PRAGMA_ENABLE_DEPRECATION_WARNINGS

@@ -45,7 +45,7 @@ enum class EBlackmagicMediaOutputAudioBitDepth : uint8
  * @note	'Frame Buffer Pixel Format' must be set to at least 8 bits of alpha to enabled the Key.
  * @note	'Enable alpha channel support in post-processing' must be set to 'Allow through tonemapper' to enabled the Key.
  */
-UCLASS(BlueprintType, meta = (MediaIOCustomLayout = "Blackmagic"))
+UCLASS(BlueprintType, PrioritizeCategories=(Blackmagic, Output, Synchronization, Debug), meta = (MediaIOCustomLayout = "Blackmagic"))
 class BLACKMAGICMEDIAOUTPUT_API UBlackmagicMediaOutput : public UMediaOutput
 {
 	GENERATED_UCLASS_BODY()
@@ -109,6 +109,13 @@ public:
 	 */
 	UPROPERTY(EditAnywhere, AdvancedDisplay, Category = "Output")
 	bool bOutputInterlaceAsProgressive = false;
+
+	/**
+	 * Whether to only schedule interlace frames if we land on an even timecode. Useful when you have an interlace input
+	 * and want to ensure that we interlace the original frames. (Experimental)
+	 */
+	UPROPERTY(EditAnywhere, AdvancedDisplay, Category = "Output")
+	bool bOutputInterlaceOnEvenFrames = false;
 	
 	/**
 	 * HDR Metadata of the video signal.
@@ -144,6 +151,11 @@ public:
 	virtual EPixelFormat GetRequestedPixelFormat() const override;
 	virtual EMediaCaptureConversionOperation GetConversionOperation(EMediaCaptureSourceType InSourceType) const override;
 
+#if WITH_EDITOR
+	virtual FString GetDescriptionString() const override;
+	virtual void GetDetailsPanelInfoElements(TArray<FInfoElement>& OutInfoElements) const override;
+#endif //WITH_EDITOR
+	
 protected:
 	virtual UMediaCapture* CreateMediaCaptureImpl() override;
 

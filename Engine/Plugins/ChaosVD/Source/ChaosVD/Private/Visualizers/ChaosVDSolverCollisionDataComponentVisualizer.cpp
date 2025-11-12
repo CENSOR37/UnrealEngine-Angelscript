@@ -14,9 +14,11 @@
 #include "ToolMenuEntry.h"
 #include "ToolMenuSection.h"
 #include "Components/ChaosVDParticleDataComponent.h"
+#include "Utils/ChaosVDMenus.h"
 #include "Visualizers/ChaosVDDebugDrawUtils.h"
 #include "Widgets/SChaosVDCollisionDataInspector.h"
-#include "Widgets/SChaosVDViewportToolbar.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(ChaosVDSolverCollisionDataComponentVisualizer)
 
 
 #define LOCTEXT_NAMESPACE "ChaosVisualDebugger"
@@ -43,7 +45,7 @@ void FChaosVDSolverCollisionDataComponentVisualizer::RegisterVisualizerMenus()
 	FText SettingsMenuLabel = LOCTEXT("CollisionVisualizationSettingsMenuLabel", "Collision Visualization Settings");
 	FText SettingsMenuTooltip = LOCTEXT("CollisionVisualizationSettingsMenuToolTip", "Options to change how the recorded collision Data is debug drawn");
 	
-	CreateGenericVisualizerMenu<UChaosVDCollisionDataVisualizationSettings, EChaosVDCollisionVisualizationFlags>(SChaosVDViewportToolbar::ShowMenuName, MenuSection, MenuSectionLabel, FlagsMenuLabel, FlagsMenuTooltip, FlagsMenuIcon, SettingsMenuLabel, SettingsMenuTooltip);
+	CreateGenericVisualizerMenu<UChaosVDCollisionDataVisualizationSettings, EChaosVDCollisionVisualizationFlags>(Chaos::VisualDebugger::Menus::ShowMenuName, MenuSection, MenuSectionLabel, FlagsMenuLabel, FlagsMenuTooltip, FlagsMenuIcon, SettingsMenuLabel, SettingsMenuTooltip);
 }
 
 bool FChaosVDSolverCollisionDataComponentVisualizer::ShouldShowForSelectedSubcomponents(const UActorComponent* Component)
@@ -125,7 +127,7 @@ void FChaosVDSolverCollisionDataComponentVisualizer::DrawMidPhaseData(const UAct
 	}
 
 	const UChaosVDCollisionDataVisualizationSettings* DebugDrawSettings = Cast<UChaosVDCollisionDataVisualizationSettings>(VisualizationContext.DebugDrawSettings);
-	if (!VisualizationContext.DebugDrawSettings)
+	if (!DebugDrawSettings)
 	{
 		return;
 	}

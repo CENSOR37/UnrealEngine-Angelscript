@@ -25,7 +25,7 @@
 #include "Trace/Detail/Channel.h"
 
 
-namespace mu
+namespace UE::Mutable::Private
 {
 
     int32 FErrorLog::GetMessageCount() const
@@ -212,6 +212,7 @@ namespace mu
 		TEXT("ST_CONSTANT      "),
 		TEXT("ED_CONSTANT      "),
 		TEXT("MA_CONSTANT      "),
+		TEXT("MI_CONSTANT      "),
 
 		TEXT("BO_PARAMETER     "),
 		TEXT("NU_PARAMETER     "),
@@ -222,6 +223,7 @@ namespace mu
 		TEXT("ME_PARAMETER     "),
 		TEXT("ST_PARAMETER     "),
 		TEXT("MA_PARAMETER     "),
+		TEXT("MI_PARAMETER     "),
 		
 		TEXT("IM_REFERENCE     "),
 		TEXT("ME_REFERENCE     "),
@@ -234,6 +236,7 @@ namespace mu
 		TEXT("LA_CONDITIONAL   "),
 		TEXT("IN_CONDITIONAL   "),
 		TEXT("ED_CONDITIONAL   "),
+		TEXT("MI_CONDITIONAL   "),
 		
 		TEXT("NU_SWITCH        "),
 		TEXT("SC_SWITCH        "),
@@ -243,6 +246,12 @@ namespace mu
 		TEXT("LA_SWITCH        "),
 		TEXT("IN_SWITCH        "),
 		TEXT("ED_SWITCH        "),
+		TEXT("MI_SWITCH        "),
+
+		TEXT("SC_MATERIAL_BREAK"),
+		TEXT("CO_MATERIAL_BREAK"),
+		TEXT("IM_MATERIAL_BREAK"),
+		TEXT("IM_PARAMETER_FROM_MATERIAL"),
 
 		TEXT("BO_EQUAL_SC_CONST"),
 		TEXT("BO_AND           "),
@@ -256,6 +265,7 @@ namespace mu
 		TEXT("CO_SWIZZLE       "),
 		TEXT("CO_FROMSCALARS   "),
 		TEXT("CO_ARITHMETIC    "),
+		TEXT("CO_LINEARTOSRGB  "),
 
 		TEXT("IM_LAYER         "),
 		TEXT("IM_LAYERCOLOUR   "),
@@ -305,8 +315,9 @@ namespace mu
 		TEXT("ME_CLIPDEFORM	   "),
 		TEXT("ME_MORPHRESHAPE  "),
 		TEXT("ME_OPTIMIZESKIN  "),
-		TEXT("ME_ADDTAGS       "),
+		TEXT("ME_ADDMETADATA   "),
 		TEXT("ME_TRANSFORMWITHMESH"),
+		TEXT("ME_TRANSFORMWITHBONE"),
 
 		TEXT("IN_ADDMESH       "),
 		TEXT("IN_ADDIMAGE      "),
@@ -318,6 +329,7 @@ namespace mu
         TEXT("IN_ADDLOD        "),
 		TEXT("IN_ADDEXTENSIDATA"),
 		TEXT("IN_ADDOVERLAYMATERIAL"),
+		TEXT("IN_ADDMATERIAL   "),
 		
 		TEXT("LA_PACK          "),
 		TEXT("LA_MERGE         "),

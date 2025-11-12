@@ -7,6 +7,8 @@
 #include "MetasoundOperatorBuilder.h"
 #include "MetasoundOperatorBuilderSettings.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(MetasoundDocumentInterface)
+
 
 namespace Metasound::Frontend
 {
@@ -35,10 +37,5 @@ namespace Metasound::Frontend
 	{
 		check(!DocumentInterfacePrivate::Instance.IsValid());
 		DocumentInterfacePrivate::Instance = MoveTemp(InInstance);
-	}
-
-	IMetaSoundDocumentBuilderRegistry& IMetaSoundDocumentBuilderRegistry::GetChecked()
-	{
-		return static_cast<IMetaSoundDocumentBuilderRegistry&>(IDocumentBuilderRegistry::GetChecked());
 	}
 } // namespace Metasound::Frontend

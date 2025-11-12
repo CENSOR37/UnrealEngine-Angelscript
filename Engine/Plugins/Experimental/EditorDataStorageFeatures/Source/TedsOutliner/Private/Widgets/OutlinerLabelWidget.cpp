@@ -9,6 +9,8 @@
 #include "Widgets/SBoxPanel.h"
 #include "Widgets/Layout/SSpacer.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(OutlinerLabelWidget)
+
 #define LOCTEXT_NAMESPACE "OutlinerLabelWidget"
 
 void UOutlinerLabelWidgetFactory::RegisterWidgetConstructors(UE::Editor::DataStorage::ICoreProvider& DataStorage,
@@ -125,6 +127,12 @@ TSharedPtr<SWidget> FOutlinerLabelWidgetConstructor::CreateWidget(UE::Editor::Da
 	}
 
 	return SNullWidget::NullWidget;
+}
+
+FText FOutlinerLabelWidgetConstructor::CreateWidgetDisplayNameText(
+	UE::Editor::DataStorage::ICoreProvider* DataStorage, UE::Editor::DataStorage::RowHandle Row) const
+{
+	return LOCTEXT("OutlinerLabelDisplayText", "Item Label");
 }
 
 #undef LOCTEXT_NAMESPACE

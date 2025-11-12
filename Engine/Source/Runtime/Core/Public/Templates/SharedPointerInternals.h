@@ -46,7 +46,7 @@ namespace SharedPointerInternals
 		using RefCountType = std::conditional_t<Mode == ESPMode::ThreadSafe, std::atomic<int32>, int32>;
 
 	public:
-		FORCEINLINE explicit TReferenceControllerBase() = default;
+		UE_FORCEINLINE_HINT explicit TReferenceControllerBase() = default;
 
 		// Number of shared references to this object.  When this count reaches zero, the associated object
 		// will be destroyed (even if there are still weak references!), but not the reference controller.
@@ -70,7 +70,7 @@ namespace SharedPointerInternals
 		}
 
 		/** Returns the shared reference count */
-		FORCEINLINE int32 GetSharedReferenceCount() const
+		inline int32 GetSharedReferenceCount() const
 		{
 			if constexpr (Mode == ESPMode::ThreadSafe)
 			{
@@ -97,13 +97,13 @@ namespace SharedPointerInternals
 		}
 
 		/** Checks if there is exactly one reference left to the object. */
-		FORCEINLINE bool IsUnique() const
+		UE_FORCEINLINE_HINT bool IsUnique() const
 		{
 			return 1 == GetSharedReferenceCount();
 		}
 
 		/** Adds a shared reference to this counter */
-		FORCEINLINE void AddSharedReference()
+		inline void AddSharedReference()
 		{
 			if constexpr (Mode == ESPMode::ThreadSafe)
 			{
@@ -209,7 +209,7 @@ namespace SharedPointerInternals
 		}
 
 		/** Releases a shared reference to this counter */
-		FORCEINLINE void ReleaseSharedReference()
+		inline void ReleaseSharedReference()
 		{
 			if constexpr (Mode == ESPMode::ThreadSafe)
 			{
@@ -248,8 +248,19 @@ namespace SharedPointerInternals
 			}
 		}
 
+		/** Release a shared reference, including nullptr check. Not inlined, for code size. */
+		static FORCENOINLINE void ReleaseSharedReferenceNoInline(TReferenceControllerBase<Mode>* ReferenceController)
+		{
+			if (ReferenceController != nullptr)
+			{
+				// Tell the reference counter object that we're no longer referencing the object with
+				// this shared pointer
+				ReferenceController->ReleaseSharedReference();
+			}
+		}
+
 		/** Adds a weak reference to this counter */
-		FORCEINLINE void AddWeakReference()
+		inline void AddWeakReference()
 		{
 			if constexpr (Mode == ESPMode::ThreadSafe)
 			{
@@ -438,7 +449,7 @@ namespace SharedPointerInternals
 	template <typename Type>
 	struct DefaultDeleter
 	{
-		FORCEINLINE void operator()(Type* Object) const
+		UE_FORCEINLINE_HINT void operator()(Type* Object) const
 		{
 			delete Object;
 		}
@@ -475,13 +486,13 @@ namespace SharedPointerInternals
 		ObjectType* Object;
 
 		/** Construct implicitly from a nullptr */
-		FORCEINLINE TRawPtrProxy( TYPE_OF_NULLPTR )
+		UE_FORCEINLINE_HINT TRawPtrProxy( TYPE_OF_NULLPTR )
 			: Object( nullptr )
 		{
 		}
 
 		/** Construct explicitly from an object */
-		explicit FORCEINLINE TRawPtrProxy( ObjectType* InObject )
+		explicit UE_FORCEINLINE_HINT TRawPtrProxy( ObjectType* InObject )
 			: Object( InObject )
 		{
 		}
@@ -500,14 +511,14 @@ namespace SharedPointerInternals
 		DeleterType Deleter;
 
 		/** Construct implicitly from an object and a custom deleter */
-		FORCEINLINE TRawPtrProxyWithDeleter( ObjectType* InObject, const DeleterType& InDeleter )
+		inline TRawPtrProxyWithDeleter( ObjectType* InObject, const DeleterType& InDeleter )
 			: Object ( InObject )
 			, Deleter( InObject, InDeleter )
 		{
 		}
 
 		/** Construct implicitly from an object and a custom deleter */
-		FORCEINLINE TRawPtrProxyWithDeleter( ObjectType* InObject, DeleterType&& InDeleter )
+		inline TRawPtrProxyWithDeleter( ObjectType* InObject, DeleterType&& InDeleter )
 			: Object ( InObject )
 			, Deleter( MoveTemp( InDeleter ) )
 		{
@@ -525,7 +536,7 @@ namespace SharedPointerInternals
 	public:
 
 		/** Constructor for an empty shared referencer object */
-		FORCEINLINE FSharedReferencer()
+		UE_FORCEINLINE_HINT FSharedReferencer()
 			: ReferenceController( nullptr )
 		{ }
 
@@ -535,7 +546,7 @@ namespace SharedPointerInternals
 		{ }
 		
 		/** Copy constructor creates a new reference to the existing object */
-		FORCEINLINE FSharedReferencer( FSharedReferencer const& InSharedReference )
+		inline FSharedReferencer( FSharedReferencer const& InSharedReference )
 			: ReferenceController( InSharedReference.ReferenceController )
 		{
 			// If the incoming reference had an object associated with it, then go ahead and increment the
@@ -547,7 +558,7 @@ namespace SharedPointerInternals
 		}
 
 		/** Move constructor creates no new references */
-		FORCEINLINE FSharedReferencer( FSharedReferencer&& InSharedReference )
+		inline FSharedReferencer( FSharedReferencer&& InSharedReference )
 			: ReferenceController( InSharedReference.ReferenceController )
 		{
 			InSharedReference.ReferenceController = nullptr;
@@ -597,14 +608,9 @@ namespace SharedPointerInternals
 		}
 
 		/** Destructor. */
-		FORCEINLINE ~FSharedReferencer()
+		inline ~FSharedReferencer()
 		{
-			if( ReferenceController != nullptr )
-			{
-				// Tell the reference counter object that we're no longer referencing the object with
-				// this shared pointer
-				ReferenceController->ReleaseSharedReference();
-			}
+			TReferenceControllerBase<Mode>::ReleaseSharedReferenceNoInline(ReferenceController);
 		}
 
 		/** Assignment operator adds a reference to the assigned object.  If this counter was previously
@@ -662,7 +668,7 @@ namespace SharedPointerInternals
 		 *
 		 * @return  True if reference is valid
 		 */
-		FORCEINLINE const bool IsValid() const
+		UE_FORCEINLINE_HINT const bool IsValid() const
 		{
 			return ReferenceController != nullptr;
 		}
@@ -672,7 +678,7 @@ namespace SharedPointerInternals
 		 *
 		 * @return  Number of shared references to the object (including this reference.)
 		 */
-		FORCEINLINE const int32 GetSharedReferenceCount() const
+		UE_FORCEINLINE_HINT const int32 GetSharedReferenceCount() const
 		{
 			return ReferenceController != nullptr ? ReferenceController->GetSharedReferenceCount() : 0;
 		}
@@ -683,7 +689,7 @@ namespace SharedPointerInternals
 		 *
 		 * @return  True if there is only one shared reference to the object, and this is it!
 		 */
-		FORCEINLINE const bool IsUnique() const
+		UE_FORCEINLINE_HINT const bool IsUnique() const
 		{
 			return ReferenceController != nullptr && ReferenceController->IsUnique();
 		}
@@ -710,12 +716,12 @@ namespace SharedPointerInternals
 	public:
 
 		/** Default constructor with empty counter */
-		FORCEINLINE FWeakReferencer()
+		UE_FORCEINLINE_HINT FWeakReferencer()
 			: ReferenceController( nullptr )
 		{ }
 
 		/** Construct a weak referencer object from another weak referencer */
-		FORCEINLINE FWeakReferencer( FWeakReferencer const& InWeakRefCountPointer )
+		inline FWeakReferencer( FWeakReferencer const& InWeakRefCountPointer )
 			: ReferenceController( InWeakRefCountPointer.ReferenceController )
 		{
 			// If the weak referencer has a valid controller, then go ahead and add a weak reference to it!
@@ -726,14 +732,14 @@ namespace SharedPointerInternals
 		}
 
 		/** Construct a weak referencer object from an rvalue weak referencer */
-		FORCEINLINE FWeakReferencer( FWeakReferencer&& InWeakRefCountPointer )
+		inline FWeakReferencer( FWeakReferencer&& InWeakRefCountPointer )
 			: ReferenceController( InWeakRefCountPointer.ReferenceController )
 		{
 			InWeakRefCountPointer.ReferenceController = nullptr;
 		}
 
 		/** Construct a weak referencer object from a shared referencer object */
-		FORCEINLINE FWeakReferencer( FSharedReferencer< Mode > const& InSharedRefCountPointer )
+		inline FWeakReferencer( FSharedReferencer< Mode > const& InSharedRefCountPointer )
 			: ReferenceController( InSharedRefCountPointer.ReferenceController )
 		{
 			// If the shared referencer had a valid controller, then go ahead and add a weak reference to it!
@@ -744,7 +750,7 @@ namespace SharedPointerInternals
 		}
 
 		/** Destructor. */
-		FORCEINLINE ~FWeakReferencer()
+		inline ~FWeakReferencer()
 		{
 			if( ReferenceController != nullptr )
 			{
@@ -756,7 +762,7 @@ namespace SharedPointerInternals
 		
 		/** Assignment operator from a weak referencer object.  If this counter was previously referencing an
 		    object, that reference will be released. */
-		FORCEINLINE FWeakReferencer& operator=( FWeakReferencer const& InWeakReference )
+		inline FWeakReferencer& operator=( FWeakReferencer const& InWeakReference )
 		{
 			AssignReferenceController( InWeakReference.ReferenceController );
 
@@ -765,7 +771,7 @@ namespace SharedPointerInternals
 
 		/** Assignment operator from an rvalue weak referencer object.  If this counter was previously referencing an
 		    object, that reference will be released. */
-		FORCEINLINE FWeakReferencer& operator=( FWeakReferencer&& InWeakReference )
+		inline FWeakReferencer& operator=( FWeakReferencer&& InWeakReference )
 		{
 			auto OldReferenceController         = ReferenceController;
 			ReferenceController                 = InWeakReference.ReferenceController;
@@ -780,7 +786,7 @@ namespace SharedPointerInternals
 
 		/** Assignment operator from a shared reference counter.  If this counter was previously referencing an
 		   object, that reference will be released. */
-		FORCEINLINE FWeakReferencer& operator=( FSharedReferencer< Mode > const& InSharedReference )
+		inline FWeakReferencer& operator=( FSharedReferencer< Mode > const& InSharedReference )
 		{
 			AssignReferenceController( InSharedReference.ReferenceController );
 
@@ -792,7 +798,7 @@ namespace SharedPointerInternals
 		 *
 		 * @return  True if reference is valid
 		 */
-		FORCEINLINE const bool IsValid() const
+		UE_FORCEINLINE_HINT const bool IsValid() const
 		{
 			return ReferenceController != nullptr && ReferenceController->GetSharedReferenceCount() > 0;
 		}
@@ -855,7 +861,7 @@ namespace SharedPointerInternals
 {
 	/** Templated helper function (const) that creates a shared pointer from an object instance */
 	template< class SharedPtrType, class ObjectType >
-	FORCEINLINE void EnableSharedFromThis( SharedPtrType* InSharedPtrOrRef, ObjectType const* InObject )
+	inline void EnableSharedFromThis( SharedPtrType* InSharedPtrOrRef, ObjectType const* InObject )
 	{
 		///////////////////////////////////////////////////////////////////////////////////////////////
 		// If you get an 'ambiguous call' compile error in this function, it means you have multiple //

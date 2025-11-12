@@ -33,7 +33,9 @@ namespace UE::Dataflow
 USTRUCT(meta=(Icon="GraphEditor.Function_16x"))
 struct FDataflowSubGraphInputNode
 	: public FDataflowNode
+#if CPP
 	, public FDataflowDynamicConnections::IOwnerInterface
+#endif
 {
 	GENERATED_USTRUCT_BODY()
 
@@ -71,7 +73,9 @@ private:
 USTRUCT(meta = (Icon = "GraphEditor.Function_16x"))
 struct FDataflowSubGraphOutputNode 
 	: public FDataflowNode
+#if CPP
 	, public FDataflowDynamicConnections::IOwnerInterface
+#endif
 {
 	GENERATED_USTRUCT_BODY()
 
@@ -135,8 +139,10 @@ private:
 USTRUCT(meta = (Icon = "GraphEditor.Function_16x"))
 struct FDataflowCallSubGraphNode
 	: public FDataflowNode
+#if CPP
 	, public FDataflowDynamicConnections::IOwnerInterface
 	, public UE::Dataflow::ISubGraphContextCallback
+#endif
 {
 	GENERATED_USTRUCT_BODY()
 
@@ -148,6 +154,8 @@ public:
 
 	DATAFLOWENGINE_API void SetSubGraphGuid(const FGuid& Guid);
 	const FGuid& GetSubGraphGuid() const { return SubGraphGuid; }
+
+	DATAFLOWENGINE_API void RefreshSubGraphName();
 
 private:
 	virtual void Evaluate(UE::Dataflow::FContext& Context, const FDataflowOutput* Out) const override;
@@ -172,12 +180,13 @@ private:
 	void SyncInputsPropertyBagWithSubGraph();
 	void SyncOutputsPropertyBagWithSubGraph();
 
-	const FDataflowSubGraphOutputNode* GetSubGraphOutputNode() const;
-
 	bool IsValid() const;
 
 	UPROPERTY()
 	FGuid SubGraphGuid;
+
+	UPROPERTY(VisibleAnyWhere, Category = Subgraph)
+	FName SubGraphName;
 
 	UPROPERTY()
 	FDataflowDynamicConnections DynamicInputs;

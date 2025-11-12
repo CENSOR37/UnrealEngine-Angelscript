@@ -10,7 +10,6 @@
 #include "Data/PCGBasePointData.h"
 #include "Data/PCGPointArrayData.h"
 #include "Data/PCGPointData.h"
-#include "Elements/PCGHiGenGridSize.h"
 #include "Graph/PCGGraphCache.h"
 #include "Helpers/PCGActorHelpers.h"
 #include "Helpers/PCGHelpers.h"
@@ -48,7 +47,7 @@ static TAutoConsoleVariable<bool> CVarPCGEnablePointArrayDataToPointDataConversi
 
 #if WITH_EDITOR
 #define PCG_ELEMENT_EXECUTION_BREAKPOINT() \
-	if (Context && Context->GetInputSettingsInterface() && Context->GetInputSettingsInterface()->bBreakDebugger) \
+	if (Context && Context->IsExecutingGraphInspected() && Context->GetInputSettingsInterface() && Context->GetInputSettingsInterface()->bBreakDebugger) \
 	{ \
 		UE_DEBUG_BREAK(); \
 	}
@@ -64,18 +63,25 @@ namespace PCGElementHelpers
 		OutPrimaryCollections.Reset();
 		OutCommonCollection.TaggedData.Reset();
 
-		TArray<FPCGPinProperties> RequiredPins = Settings->AllInputPinProperties().FilterByPredicate([](const FPCGPinProperties& Props) { return Props.IsRequiredPin(); });
-
 		// Early out
+		if (Mode == EPCGElementExecutionLoopMode::NotALoop)
+		{
+			return false;
+		}
+
+		TArray<FPCGPinProperties> RequiredPins = Settings->InputPinProperties();
+		RequiredPins.RemoveAll([](const FPCGPinProperties& Props) { return !Props.IsRequiredPin(); });
+
+		// Early out if the single pin criteria is not met. Normally this is an implementer issue
 		if (Mode == EPCGElementExecutionLoopMode::SinglePrimaryPin && RequiredPins.Num() != 1)
 		{
 			return false;
 		}
 
-		TArray<FName> RequiredPinLabels;
+		TArray<FName, TInlineAllocator<4>> RequiredPinLabels;
 		Algo::Transform(RequiredPins, RequiredPinLabels, [](const FPCGPinProperties& Props) { return Props.Label; });
 
-		TArray<FPCGDataCollection> DataPerRequiredPin;
+		TArray<FPCGDataCollection, TInlineAllocator<4>> DataPerRequiredPin;
 		DataPerRequiredPin.SetNum(RequiredPinLabels.Num());
 
 		for (int32 DataIndex = 0; DataIndex < Collection.TaggedData.Num(); ++DataIndex)
@@ -133,6 +139,39 @@ namespace PCGElementHelpers
 				}
 			}
 		}
+		else if (Mode == EPCGElementExecutionLoopMode::PrimaryPinAndBroadcastablePins)
+		{
+			// Idea - behaves like the matching primary pins, but we'll move out the data from pins that have a single data instead.
+			int32 NumberOfData = DataPerRequiredPin[0].TaggedData.Num();
+
+			// In this case, we'll just validate that the values match, and that the other required pins don't have extraneous data too.
+			for (int32 RequiredPinIndex = 1; RequiredPinIndex < DataPerRequiredPin.Num(); ++RequiredPinIndex)
+			{
+				const int32 DataCountOnPin = DataPerRequiredPin[RequiredPinIndex].TaggedData.Num();
+				if (DataCountOnPin != 1 && DataCountOnPin != NumberOfData)
+				{
+					return false;
+				}
+			}
+
+			OutPrimaryCollections.SetNum(NumberOfData);
+
+			for (int32 RequiredPinIndex = 0; RequiredPinIndex < DataPerRequiredPin.Num(); ++RequiredPinIndex)
+			{
+				if (DataPerRequiredPin[RequiredPinIndex].TaggedData.Num() == NumberOfData)
+				{
+					for (int32 DataIndex = 0; DataIndex < NumberOfData; ++DataIndex)
+					{
+						OutPrimaryCollections[DataIndex].TaggedData.Add(DataPerRequiredPin[RequiredPinIndex].TaggedData[DataIndex]);
+					}
+				}
+				else
+				{
+					ensure(DataPerRequiredPin[RequiredPinIndex].TaggedData.Num() == 1);
+					OutCommonCollection.TaggedData.Append(DataPerRequiredPin[RequiredPinIndex].TaggedData);
+				}
+			}
+		}
 		/*else if (Mode == EPCGElementExecutionLoopMode::CartesianPins)
 		{
 			int32 NumberOfCollections = 1;
@@ -183,7 +222,10 @@ bool IPCGElement::Execute(FPCGContext* Context) const
 				TRACE_CPUPROFILER_EVENT_SCOPE(EPCGExecutionPhase::NotExecuted);
 				PCG_ELEMENT_EXECUTION_BREAKPOINT();
 
-				PreExecute(Context);
+				if (!PreExecute(Context))
+				{
+					bExecutionPostponed = true;
+				}
 
 				break;
 			}
@@ -254,7 +296,7 @@ bool IPCGElement::Execute(FPCGContext* Context) const
 	return Context->CurrentPhase == EPCGExecutionPhase::Done;
 }
 
-void IPCGElement::PreExecute(FPCGContext* Context) const
+bool IPCGElement::PreExecute(FPCGContext* Context) const
 {
 	check(Context);
 	// Check for early outs (task cancelled + node disabled)
@@ -267,7 +309,7 @@ void IPCGElement::PreExecute(FPCGContext* Context) const
 		{
 			// Skip task completely
 			Context->CurrentPhase = EPCGExecutionPhase::Done;
-			return;
+			return true;
 		}
 	}
 
@@ -278,7 +320,7 @@ void IPCGElement::PreExecute(FPCGContext* Context) const
 
 	if (!SettingsInterface)
 	{
-		return;
+		return true;
 	}
 
 	if (!SettingsInterface->bEnabled)
@@ -286,21 +328,29 @@ void IPCGElement::PreExecute(FPCGContext* Context) const
 		//Pass-through - no execution
 		DisabledPassThroughData(Context);
 		Context->CurrentPhase = EPCGExecutionPhase::PostExecute;
-		return;
+		return true;
+	}
+
+	const UPCGSettings* OriginalSettings = Context->GetOriginalSettings<UPCGSettings>();
+
+	// If we were supposed to execute on GPU and end up here, then GPU compilation failed. Pass through.
+	if (OriginalSettings && OriginalSettings->ShouldExecuteOnGPU())
+	{
+		DisabledPassThroughData(Context);
+		Context->CurrentPhase = EPCGExecutionPhase::PostExecute;
+		return true;
+	}
+
+	if (!ReadbackGPUDataForOverrides(Context))
+	{
+		Context->CurrentPhase = EPCGExecutionPhase::NotExecuted;
+		return false;
 	}
 
 	// Will override the settings if there is any override.
 	Context->OverrideSettings();
 
 	const UPCGSettings* Settings = Context->GetInputSettings<UPCGSettings>();
-
-	// If we were supposed to execute on GPU and end up here, then GPU compilation failed. Pass through.
-	if (Settings && Settings->ShouldExecuteOnGPU())
-	{
-		DisabledPassThroughData(Context);
-		Context->CurrentPhase = EPCGExecutionPhase::PostExecute;
-		return;
-	}
 
 	if (CVarPCGAllowPerDataCaching.GetValueOnAnyThread())
 	{
@@ -313,6 +363,8 @@ void IPCGElement::PreExecute(FPCGContext* Context) const
 			PreExecutePrimaryLoopElement(Context, Settings);
 		}
 	}
+
+	return true;
 }
 
 void IPCGElement::PreExecutePrimaryLoopElement(FPCGContext* Context, const UPCGSettings* Settings) const
@@ -370,10 +422,7 @@ void IPCGElement::PreExecutePrimaryLoopElement(FPCGContext* Context, const UPCGS
 			InputToOutputResults.Key = PrimaryDataCollection;
 			InputToOutputResults.Value = SubCollectionOutput;
 
-			for (int32 SubDataIndex = PrimaryDataCollection.TaggedData.Num() - 1; SubDataIndex >= 0; --SubDataIndex)
-			{
-				Context->InputData.TaggedData.RemoveAt(PrimaryDataCollection.TaggedData[SubDataIndex].OriginalIndex);
-			}
+			Context->InputData.TaggedData.RemoveAll([&PrimaryDataCollection](const FPCGTaggedData& Data) { return PrimaryDataCollection.TaggedData.Contains(Data); });
 		}
 	}
 
@@ -399,8 +448,7 @@ bool IPCGElement::ConvertInputsIfNeeded(FPCGContext* Context) const
 		return true;
 	}
 
-	// todo_pcg: Force-allow GPU resident data to tip-toe around ABI for hotfix. Add implementation of SupportsGPUResidentData to the hi-gen grid size node in 5.7.
-	if (!SupportsGPUResidentData(Context) && Context->GetInputSettings<UPCGHiGenGridSizeSettings>() == nullptr)
+	if (!SupportsGPUResidentData(Context))
 	{
 		bool bHasPendingReadbacks = false;
 
@@ -636,20 +684,20 @@ void IPCGElement::PostExecutePrimaryLoopElement(FPCGContext* Context, const UPCG
 
 		for (const FPCGDataCollection& PrimaryDataCollection : PrimaryDataCollections)
 		{
-			if (PrimaryDataCollection.TaggedData.IsEmpty() || PrimaryDataCollection.TaggedData[0].OriginalIndex == INDEX_NONE)
+			if (PrimaryDataCollection.TaggedData.IsEmpty())
+			{
+				continue;
+			}
+			
+			const int32 OriginalIndex = PrimaryDataCollection.TaggedData[0].OriginalIndex;
+
+			if (OriginalIndex == INDEX_NONE)
 			{
 				continue;
 			}
 
 			FPCGDataCollection SubCollectionOutput;
-			for (int32 DataIndex = 0; DataIndex < Context->OutputData.TaggedData.Num(); ++DataIndex)
-			{
-				const FPCGTaggedData& TaggedData = Context->OutputData.TaggedData[DataIndex];
-				if (TaggedData.OriginalIndex == PrimaryDataCollection.TaggedData[0].OriginalIndex)
-				{
-					SubCollectionOutput.TaggedData.Add(Context->OutputData.TaggedData[DataIndex]);
-				}
-			}
+			SubCollectionOutput.TaggedData = Context->OutputData.TaggedData.FilterByPredicate([OriginalIndex](const FPCGTaggedData& TaggedData) { return TaggedData.OriginalIndex == OriginalIndex; });
 
 			bool bCacheable = true;
 
@@ -690,17 +738,21 @@ void IPCGElement::PostExecutePrimaryLoopElement(FPCGContext* Context, const UPCG
 			// Since we've assigned original indices up front, we should be able to respect this here.
 			const FPCGDataCollection& CachedInputData = Context->CachedInputToOutputInternalResults[CachedCollectionIndex].Key;
 			const int32 CacheInputOriginalIndex = (CachedInputData.TaggedData.IsEmpty() ? INDEX_NONE : CachedInputData.TaggedData[0].OriginalIndex);
-			const int32 InsertInputIndex = CacheInputOriginalIndex != INDEX_NONE ? Context->InputData.TaggedData.IndexOfByPredicate([CacheInputOriginalIndex](const FPCGTaggedData& TaggedData) { return TaggedData.OriginalIndex > CacheInputOriginalIndex; }) : INDEX_NONE;
 
-			if (InsertInputIndex != INDEX_NONE)
+			for (const FPCGTaggedData& CachedInput : CachedInputData.TaggedData)
 			{
-				Context->InputData.TaggedData.Insert(CachedInputData.TaggedData, InsertInputIndex);
-			}
-			else
-			{
-				Context->InputData.TaggedData.Append(CachedInputData.TaggedData);
-			}
+				const int32 InsertInputIndex = CacheInputOriginalIndex != INDEX_NONE ? Context->InputData.TaggedData.IndexOfByPredicate([InputIndex = CachedInput.OriginalIndex](const FPCGTaggedData& TaggedData) { return TaggedData.OriginalIndex > InputIndex; }) : INDEX_NONE;
 
+				if (InsertInputIndex != INDEX_NONE)
+				{
+					Context->InputData.TaggedData.Insert(CachedInput, InsertInputIndex);
+				}
+				else
+				{
+					Context->InputData.TaggedData.Add(CachedInput);
+				}
+			}
+			
 			// Note: we're modifying the context data, but it will not be reused after
 			FPCGDataCollection& CachedOutputData = Context->CachedInputToOutputInternalResults[CachedCollectionIndex].Value;
 
@@ -760,7 +812,7 @@ void IPCGElement::DisabledPassThroughData(FPCGContext* Context) const
 		return;
 	}
 
-	const EPCGDataType OutputType = PassThroughOutputPin->GetCurrentTypes();
+	const FPCGDataTypeIdentifier OutputType = PassThroughOutputPin->GetCurrentTypesID();
 
 	// Grab data from pass-through pin, push it all to output pin
 	Context->OutputData.TaggedData = Context->InputData.GetInputsByPin(PassThroughInputPin->Properties.Label);
@@ -773,16 +825,10 @@ void IPCGElement::DisabledPassThroughData(FPCGContext* Context) const
 	// surface connected to an input pin of type Any, do not pass the surface through to an output pin of type Point).
 	auto InputDataShouldPassThrough = [OutputType](const FPCGTaggedData& InData)
 	{
-		EPCGDataType InputType = InData.Data ? InData.Data->GetDataType() : EPCGDataType::None;
-		const bool bInputTypeNotWiderThanOutputType = !(InputType & ~OutputType);
+		const FPCGDataTypeIdentifier InputType = InData.Data ? FPCGDataTypeIdentifier{InData.Data->GetDataTypeId()} : FPCGDataTypeIdentifier{};
+		const bool bInputTypeNotWiderThanOutputType = !InputType.IsWider(OutputType);
 
-		// Right now we allow edges from Spatial to Concrete. This can happen for example if a point processing node
-		// is receiving a Spatial data, and the node is disabled, it will want to pass the Spatial data through. In the
-		// future we will force collapses/conversions. For now, allow an incoming Spatial to pass out through a Concrete.
-		// TODO remove!
-		const bool bAllowSpatialToConcrete = !!(InputType & EPCGDataType::Spatial) && !!(OutputType & EPCGDataType::Concrete);
-
-		return (InputType != EPCGDataType::Param || OutputType == EPCGDataType::Param) && (bInputTypeNotWiderThanOutputType || bAllowSpatialToConcrete);
+		return bInputTypeNotWiderThanOutputType && (InputType != EPCGDataType::Param || OutputType == EPCGDataType::Param);
 	};
 
 	// Now remove any non-params edges, and if only one edge should come through, remove the others
@@ -1000,15 +1046,15 @@ void IPCGElement::CleanupAndValidateOutput(FPCGContext* Context) const
 				{
 					// Try to get dynamic current pin types, otherwise settle for static types
 					const UPCGPin* OutputPin = Context->Node ? Context->Node->GetOutputPin(OutputPinProperties[MatchIndex].Label) : nullptr;
-					const EPCGDataType PinTypes = OutputPin ? OutputPin->GetCurrentTypes() : OutputPinProperties[MatchIndex].AllowedTypes;
+					const FPCGDataTypeIdentifier PinTypes = OutputPin ? OutputPin->GetCurrentTypesID() : OutputPinProperties[MatchIndex].AllowedTypes;
 
-					EPCGDataType DataType = TaggedData.Data->GetUnderlyingDataType();
+					FPCGDataTypeIdentifier DataType = TaggedData.Data->GetUnderlyingDataTypeId();
 					const bool bTypesOverlap = !!(PinTypes & DataType);
-					const bool bTypeIsSubset = !(~PinTypes & DataType);
+					const bool bTypeIsSubset = !DataType.IsWider(PinTypes);
 					// TODO: Temporary fix for Settings directly from InputData (ie. from elements with code and not PCG nodes)
 					if ((!bTypesOverlap || !bTypeIsSubset) && DataType != EPCGDataType::Settings)
 					{
-						PCGE_LOG(Warning, GraphAndLog, FText::Format(LOCTEXT("OutputIncompatibleType", "Output data generated for pin '{0}' does not have a compatible type: '{1}'. Consider using more specific/narrower input pin types, or more general/wider output pin types."), FText::FromName(TaggedData.Pin), FText::FromString(UEnum::GetValueAsString(DataType))));
+						PCGE_LOG(Warning, GraphAndLog, FText::Format(LOCTEXT("OutputIncompatibleType", "Output data generated for pin '{0}' does not have a compatible type: '{1}'. Consider using more specific/narrower input pin types, or more general/wider output pin types."), FText::FromName(TaggedData.Pin), DataType.ToDisplayText()));
 					}
 				}
 
@@ -1181,4 +1227,86 @@ EPCGCachingStatus IPCGElement::RetrieveResultsFromCache(IPCGGraphCache* Cache, c
 	}
 }
 
+bool IPCGElement::ReadbackGPUDataForOverrides(FPCGContext* Context) const
+{
+	check(Context);
+	
+	if (Context->InputData.TaggedData.IsEmpty())
+	{
+		return true;
+	}
+
+	const UPCGSettings* OriginalSettings = Context->GetOriginalSettings<UPCGSettings>();
+
+	if (!OriginalSettings)
+	{
+		return true;
+	}
+
+	const TArray<FPCGSettingsOverridableParam>& OverridableParams = OriginalSettings->OverridableParams();
+
+	if (OverridableParams.IsEmpty())
+	{
+		return true;
+	}
+
+	bool bHasPendingReadbacks = false;
+
+	// If there are any proxies in the input data, request readback to CPU.
+	for (FPCGTaggedData& TaggedData : Context->InputData.TaggedData)
+	{
+		const UPCGProxyForGPUData* DataWithGPUSupport = Cast<UPCGProxyForGPUData>(TaggedData.Data);
+
+		if (DataWithGPUSupport && OverridableParams.ContainsByPredicate([&TaggedData](const FPCGSettingsOverridableParam& InOverridableParam) { return InOverridableParam.Label == TaggedData.Pin; }))
+		{
+#if WITH_EDITOR
+			if (Context->Node && Context->GetStack() && Context->ExecutionSource.IsValid())
+			{
+				Context->ExecutionSource->GetExecutionState().GetInspection().NotifyGPUToCPUReadback(Context->Node, Context->GetStack());
+			}
+#endif
+
+			// Poll until readback is done.
+			UPCGProxyForGPUData::FReadbackResult Result = DataWithGPUSupport->GetCPUData(Context);
+
+			if (Result.bComplete)
+			{
+				// Readback done, replace the proxy with the result data.
+				ensure(Result.TaggedData.Data);
+				TaggedData.Data = Result.TaggedData.Data;
+				TaggedData.Tags.Append(Result.TaggedData.Tags);
+
+				// Will update referenced data objects.
+				Context->bInputDataModified = true;
+			}
+			else
+			{
+				bHasPendingReadbacks = true;
+			}
+		}
+	}
+
+	if (bHasPendingReadbacks)
+	{
+		Context->bIsPaused = true;
+
+		// Not ready to execute and unlikely to be in the very short term, sleep until next frame.
+		ExecuteOnGameThread(UE_SOURCE_LOCATION, [ContextHandle = Context->GetOrCreateHandle()]()
+		{
+			if (TSharedPtr<FPCGContextHandle> SharedHandle = ContextHandle.Pin())
+			{
+				if (FPCGContext* ContextPtr = SharedHandle->GetContext())
+				{
+					ContextPtr->bIsPaused = false;
+				}
+			}
+		});
+
+		return false;
+	}
+
+	return true;
+}
+
+#undef PCG_ELEMENT_EXECUTION_BREAKPOINT
 #undef LOCTEXT_NAMESPACE

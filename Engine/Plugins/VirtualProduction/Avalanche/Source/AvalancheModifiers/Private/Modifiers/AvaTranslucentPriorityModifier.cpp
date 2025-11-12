@@ -28,32 +28,9 @@ void UAvaTranslucentPriorityModifier::OnModifierCDOSetup(FActorModifierCoreMetad
 	InMetadata.SetName(TEXT("TranslucentSortPriority"));
 	InMetadata.SetCategory(TEXT("Rendering"));
 #if WITH_EDITOR
+	InMetadata.SetDisplayName(LOCTEXT("ModifierDisplayName", "Translucent Sort Priority"));
 	InMetadata.SetDescription(LOCTEXT("ModifierDescription", "Set the translucency sort priority of a primitive component based on different modes"));
 #endif
-
-	InMetadata.SetCompatibilityRule([this](const AActor* InActor)
-	{
-		if (!InActor)
-		{
-			return false;
-		}
-
-		const bool bResult = ForEachComponent<UPrimitiveComponent>([](const UPrimitiveComponent* InComponent)->bool
-		{
-			/** Stop when we have a primitive component otherwise keep going */
-			if (InComponent)
-			{
-				return false;
-			}
-
-			return true;
-		}
-		, EActorModifierCoreComponentType::All
-		, EActorModifierCoreLookup::SelfAndAllChildren
-		, InActor);
-
-		return !bResult;
-	});
 }
 
 void UAvaTranslucentPriorityModifier::OnModifierAdded(EActorModifierCoreEnableReason InReason)
@@ -211,6 +188,16 @@ void UAvaTranslucentPriorityModifier::Apply()
 				continue;
 			}
 
+			const bool bHasIteratedOnce = PreviousComponentOwner != nullptr;
+			const bool bShouldIncreaseStep = Mode == EAvaTranslucentPriorityModifierMode::AutoCameraDistance || PreviousComponentOwner != Component->GetOwner();
+
+			if (bHasIteratedOnce && bShouldIncreaseStep)
+			{
+				TranslucentSortPriority += GlobalStep;
+			}
+
+			PreviousComponentOwner = Component->GetOwner();
+
 			// This modifier handles this component
 			if (ComponentModifier == this)
 			{
@@ -228,15 +215,6 @@ void UAvaTranslucentPriorityModifier::Apply()
 
 				ComponentModifier->MarkModifierDirty();
 			}
-			
-			// Only increase when new actor detected or mode is camera
-			if (Mode == EAvaTranslucentPriorityModifierMode::AutoCameraDistance
-				|| PreviousComponentOwner != Component->GetOwner())
-			{
-				TranslucentSortPriority += GlobalStep;
-			}
-
-			PreviousComponentOwner = Component->GetOwner();
 		}
 	}
 

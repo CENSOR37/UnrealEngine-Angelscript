@@ -21,7 +21,6 @@
 #include "Abilities/GameplayAbilityTargetTypes.h"
 #include "Abilities/GameplayAbility.h"
 #include "AbilitySystemReplicationProxyInterface.h"
-#include "Net/Core/PushModel/PushModel.h"
 #include "AbilitySystemComponent.generated.h"
 
 #define UE_API GAMEPLAYABILITIES_API
@@ -573,107 +572,104 @@ class UAbilitySystemComponent : public UGameplayTasksComponent, public IGameplay
 	//  Gameplay tag operations
 	//  Implements IGameplayTagAssetInterface using the TagCountContainer
 	// ----------------------------------------------------------------------------------------------------------------
-	FORCEINLINE bool HasMatchingGameplayTag(FGameplayTag TagToCheck) const override
+	inline bool HasMatchingGameplayTag(FGameplayTag TagToCheck) const override
 	{
 		return GameplayTagCountContainer.HasMatchingGameplayTag(TagToCheck);
 	}
 
-	FORCEINLINE bool HasAllMatchingGameplayTags(const FGameplayTagContainer& TagContainer) const override
+	inline bool HasAllMatchingGameplayTags(const FGameplayTagContainer& TagContainer) const override
 	{
 		return GameplayTagCountContainer.HasAllMatchingGameplayTags(TagContainer);
 	}
 
-	FORCEINLINE bool HasAnyMatchingGameplayTags(const FGameplayTagContainer& TagContainer) const override
+	inline bool HasAnyMatchingGameplayTags(const FGameplayTagContainer& TagContainer) const override
 	{
 		return GameplayTagCountContainer.HasAnyMatchingGameplayTags(TagContainer);
 	}
 
-	FORCEINLINE void GetOwnedGameplayTags(FGameplayTagContainer& TagContainer) const override
+	inline void GetOwnedGameplayTags(FGameplayTagContainer& TagContainer) const override
 	{
 		TagContainer.Reset();
 		TagContainer.AppendTags(GetOwnedGameplayTags());
 	}
 
-	[[nodiscard]] FORCEINLINE const FGameplayTagContainer& GetOwnedGameplayTags() const
+	[[nodiscard]] inline const FGameplayTagContainer& GetOwnedGameplayTags() const
 	{
 		return GameplayTagCountContainer.GetExplicitGameplayTags();
 	}
 
 	/** Checks whether the query matches the owned GameplayTags */
-	FORCEINLINE bool MatchesGameplayTagQuery(const FGameplayTagQuery& TagQuery) const
+	inline bool MatchesGameplayTagQuery(const FGameplayTagQuery& TagQuery) const
 	{
 		return TagQuery.Matches(GameplayTagCountContainer.GetExplicitGameplayTags());
 	}
 
 	/** Returns the number of instances of a given tag */
-	FORCEINLINE int32 GetTagCount(FGameplayTag TagToCheck) const
+	inline int32 GetTagCount(FGameplayTag TagToCheck) const
 	{
 		return GameplayTagCountContainer.GetTagCount(TagToCheck);
 	}
 
 	/** Forcibly sets the number of instances of a given tag */
-	FORCEINLINE void SetTagMapCount(const FGameplayTag& Tag, int32 NewCount)
+	inline void SetTagMapCount(const FGameplayTag& Tag, int32 NewCount, EGameplayTagReplicationState TagRepState = EGameplayTagReplicationState::None)
 	{
-		GameplayTagCountContainer.SetTagCount(Tag, NewCount);
+		const int32 CurrentCount = GameplayTagCountContainer.GetExplicitTagCount(Tag);
+		UpdateTagMapSingle_Internal(Tag, NewCount - CurrentCount, TagRepState);
 	}
 
 	/** Update the number of instances of a given tag and calls callback */
-	FORCEINLINE void UpdateTagMap(const FGameplayTag& BaseTag, int32 CountDelta)
+	inline void UpdateTagMap(const FGameplayTag& BaseTag, int32 CountDelta, EGameplayTagReplicationState TagRepState)
 	{
-		if (GameplayTagCountContainer.UpdateTagCount(BaseTag, CountDelta))
-		{
-			OnTagUpdated(BaseTag, CountDelta > 0);
-		}
+		UpdateTagMapSingle_Internal(BaseTag, CountDelta, TagRepState);
 	}
 
 	/** Update the number of instances of a given tag and calls callback */
-	FORCEINLINE void UpdateTagMap(const FGameplayTagContainer& Container, int32 CountDelta)
+	inline void UpdateTagMap(const FGameplayTagContainer& Container, int32 CountDelta, EGameplayTagReplicationState TagRepState)
 	{
 		if (!Container.IsEmpty())
 		{
-			UpdateTagMap_Internal(Container, CountDelta);
+			UpdateTagMap_Internal(Container, CountDelta, TagRepState);
 		}
 	}
 
 	/** Fills TagContainer with BlockedAbilityTags */
-	FORCEINLINE void GetBlockedAbilityTags(FGameplayTagContainer& TagContainer) const
+	inline void GetBlockedAbilityTags(FGameplayTagContainer& TagContainer) const
 	{
 		TagContainer.AppendTags(GetBlockedAbilityTags());
 	}
 
-	[[nodiscard]] FORCEINLINE const FGameplayTagContainer& GetBlockedAbilityTags() const
+	[[nodiscard]] inline const FGameplayTagContainer GetBlockedAbilityTags() const
 	{
 		return BlockedAbilityTags.GetExplicitGameplayTags();
 	}
 
 	/** 	 
-	 *  Allows GameCode to add loose gameplaytags which are not backed by a GameplayEffect. 
-	 *	Tags added this way are not replicated! Use the 'Replicated' versions of these functions if replication is needed.
+	 *  Allows GameCode to add loose gameplaytags which are not backed by a GameplayEffect.
 	 *	It is up to the calling GameCode to make sure these tags are added on clients/server where necessary
 	 */
-	FORCEINLINE void AddLooseGameplayTag(const FGameplayTag& GameplayTag, int32 Count=1)
+	inline void AddLooseGameplayTag(const FGameplayTag& GameplayTag, int32 Count=1, EGameplayTagReplicationState TagRepState = EGameplayTagReplicationState::None)
 	{
-		UpdateTagMap(GameplayTag, Count);
+		UpdateTagMap(GameplayTag, Count, TagRepState);
 	}
 
-	FORCEINLINE void AddLooseGameplayTags(const FGameplayTagContainer& GameplayTags, int32 Count = 1)
+	inline void AddLooseGameplayTags(const FGameplayTagContainer& GameplayTags, int32 Count = 1, EGameplayTagReplicationState TagRepState = EGameplayTagReplicationState::None)
 	{
-		UpdateTagMap(GameplayTags, Count);
+		UpdateTagMap(GameplayTags, Count, TagRepState);
 	}
 
-	FORCEINLINE void RemoveLooseGameplayTag(const FGameplayTag& GameplayTag, int32 Count = 1)
+	inline void RemoveLooseGameplayTag(const FGameplayTag& GameplayTag, int32 Count = 1, EGameplayTagReplicationState TagRepState = EGameplayTagReplicationState::None)
 	{
-		UpdateTagMap(GameplayTag, -Count);
+		UpdateTagMap(GameplayTag, -Count, TagRepState);
 	}
 
-	FORCEINLINE void RemoveLooseGameplayTags(const FGameplayTagContainer& GameplayTags, int32 Count = 1)
+	inline void RemoveLooseGameplayTags(const FGameplayTagContainer& GameplayTags, int32 Count = 1, EGameplayTagReplicationState TagRepState = EGameplayTagReplicationState::None)
 	{
-		UpdateTagMap(GameplayTags, -Count);
+		UpdateTagMap(GameplayTags, -Count, TagRepState);
 	}
 
-	FORCEINLINE void SetLooseGameplayTagCount(const FGameplayTag& GameplayTag, int32 NewCount)
+	inline void SetLooseGameplayTagCount(const FGameplayTag& GameplayTag, int32 NewCount, EGameplayTagReplicationState TagRepState = EGameplayTagReplicationState::None)
 	{
-		SetTagMapCount(GameplayTag, NewCount);
+		SetTagMapCount(GameplayTag, NewCount, TagRepState);
 	}
 
 	/**
@@ -686,57 +682,31 @@ class UAbilitySystemComponent : public UGameplayTasksComponent, public IGameplay
 	UFUNCTION(BlueprintPure, Category = "Gameplay Tags")
 	UE_API int32 GetGameplayTagCount(FGameplayTag GameplayTag) const;
 
-	/**
-	 *  Allows GameCode to add loose gameplaytags which are not backed by a GameplayEffect. Tags added using 
-	 *  these functions will be replicated. Note that replicated loose tags will override any locally-set tag counts
-	 *  on simulated proxies.
-	 */
-	FORCEINLINE void AddReplicatedLooseGameplayTag(const FGameplayTag& GameplayTag)
-	{
-		GetReplicatedLooseTags_Mutable().AddTag(GameplayTag);
-	}
-
-	FORCEINLINE void AddReplicatedLooseGameplayTags(const FGameplayTagContainer& GameplayTags)
-	{
-		GetReplicatedLooseTags_Mutable().AddTags(GameplayTags);
-	}
-
-	FORCEINLINE void RemoveReplicatedLooseGameplayTag(const FGameplayTag& GameplayTag)
-	{
-		GetReplicatedLooseTags_Mutable().RemoveTag(GameplayTag);
-	}
-
-	FORCEINLINE void RemoveReplicatedLooseGameplayTags(const FGameplayTagContainer& GameplayTags)
-	{
-		GetReplicatedLooseTags_Mutable().RemoveTags(GameplayTags);
-	}
-
-	FORCEINLINE void SetReplicatedLooseGameplayTagCount(const FGameplayTag& GameplayTag, int32 NewCount)
-	{
-		GetReplicatedLooseTags_Mutable().SetTagCount(GameplayTag, NewCount);
-	}
-
 	/** 	 
 	 * Minimally replicated tags are replicated tags that come from GEs when in bMinimalReplication mode. 
 	 * (The GEs do not replicate, but the tags they grant do replicate via these functions)
 	 */
-	FORCEINLINE void AddMinimalReplicationGameplayTag(const FGameplayTag& GameplayTag)
+	inline void AddMinimalReplicationGameplayTag(const FGameplayTag& GameplayTag)
 	{
+		UpdateTagMap(GameplayTag, 1, EGameplayTagReplicationState::TagOnly);
 		GetMinimalReplicationTags_Mutable().AddTag(GameplayTag);
 	}
 
-	FORCEINLINE void AddMinimalReplicationGameplayTags(const FGameplayTagContainer& GameplayTags)
+	inline void AddMinimalReplicationGameplayTags(const FGameplayTagContainer& GameplayTags)
 	{
+		UpdateTagMap(GameplayTags, 1, EGameplayTagReplicationState::TagOnly);
 		GetMinimalReplicationTags_Mutable().AddTags(GameplayTags);
 	}
 
-	FORCEINLINE void RemoveMinimalReplicationGameplayTag(const FGameplayTag& GameplayTag)
+	inline void RemoveMinimalReplicationGameplayTag(const FGameplayTag& GameplayTag)
 	{
+		UpdateTagMap(GameplayTag, -1, EGameplayTagReplicationState::TagOnly);
 		GetMinimalReplicationTags_Mutable().RemoveTag(GameplayTag);
 	}
 
-	FORCEINLINE void RemoveMinimalReplicationGameplayTags(const FGameplayTagContainer& GameplayTags)
+	inline void RemoveMinimalReplicationGameplayTags(const FGameplayTagContainer& GameplayTags)
 	{
+		UpdateTagMap(GameplayTags, -1, EGameplayTagReplicationState::TagOnly);
 		GetMinimalReplicationTags_Mutable().RemoveTags(GameplayTags);
 	}
 
@@ -1664,7 +1634,6 @@ public:
 	UE_API virtual void OnComponentDestroyed(bool bDestroyingHierarchy) override;
 	UE_API virtual bool GetShouldTick() const override;
 	UE_API virtual void TickComponent(float DeltaTime, enum ELevelTick TickType, FActorComponentTickFunction *ThisTickFunction) override;
-	UE_API virtual void GetSubobjectsWithStableNamesForNetworking(TArray<UObject*>& Objs) override;
 	UE_API virtual bool ReplicateSubobjects(class UActorChannel *Channel, class FOutBunch *Bunch, FReplicationFlags *RepFlags) override;
 	/** Force owning actor to update it's replication, to make sure that gameplay cues get sent down quickly. Override to change how aggressive this is */
 	UE_API virtual void ForceReplication() override;
@@ -1876,6 +1845,12 @@ protected:
 	/** A version of RemoveActiveGameplayEffect that allows us to remove it even when we don't have authority */
 	UE_API void RemoveActiveGameplayEffect_AllowClientRemoval(FActiveGameplayEffectHandle Handle, int32 StacksToRemove = -1);
 
+	UE_API void OnCaughtUpActiveGameplayEffect(FActiveGameplayEffectHandle Handle, int32 StacksToRemove = -1);
+
+	UE_API void OnRejectedActiveGameplayEffect(FActiveGameplayEffectHandle Handle, int32 StacksToRemove = -1);
+
+	UE_API void OnPredictiveGameplayEffectStackCaughtUp(FActiveGameplayEffectHandle Handle);
+
 	/** Contains all of the gameplay effects that are currently active on this component */
 	UPROPERTY(Replicated)
 	FActiveGameplayEffectsContainer ActiveGameplayEffects;
@@ -1891,11 +1866,6 @@ protected:
 	/** Abilities with these tags are not able to be activated */
 	FGameplayTagCountContainer BlockedAbilityTags;
 
-	UE_DEPRECATED(4.26, "This will be made private in future engine versions. Use SetBlockedAbilityBindings, GetBlockedAbilityBindings, or GetBlockedAbilityBindings_Mutable instead.")
-	/** Tracks abilities that are blocked based on input binding. An ability is blocked if BlockedAbilityBindings[InputID] > 0 */
-	UPROPERTY(Transient, Replicated)
-	TArray<uint8> BlockedAbilityBindings;
-
 	UE_API void SetBlockedAbilityBindings(const TArray<uint8>& NewBlockedAbilityBindings);
 	UE_API TArray<uint8>& GetBlockedAbilityBindings_Mutable();
 	UE_API const TArray<uint8>& GetBlockedAbilityBindings() const;
@@ -1903,11 +1873,8 @@ protected:
 	UE_API void DebugCyclicAggregatorBroadcasts(struct FAggregator* Aggregator);
 	
 	/** Acceleration map for all gameplay tags (OwnedGameplayTags from GEs and explicit GameplayCueTags) */
-	FGameplayTagCountContainer GameplayTagCountContainer;
-
-	UE_DEPRECATED(4.26, "This will be made private in future engine versions. Use SetMinimalReplicationTags, GetMinimalReplicationTags, or GetMinimalReplicationTags_Mutable instead.")
 	UPROPERTY(Replicated)
-	FMinimalReplicationTagCountMap MinimalReplicationTags;
+	FGameplayTagCountContainer GameplayTagCountContainer;
 
 	UE_API void SetMinimalReplicationTags(const FMinimalReplicationTagCountMap& NewMinimalReplicationTags);
 	UE_API FMinimalReplicationTagCountMap& GetMinimalReplicationTags_Mutable();
@@ -1926,7 +1893,8 @@ protected:
 	UE_API const UAttributeSet*	GetAttributeSubobjectChecked(const TSubclassOf<UAttributeSet> AttributeClass) const;
 	UE_API const UAttributeSet*	GetOrCreateAttributeSubobject(TSubclassOf<UAttributeSet> AttributeClass);
 
-	UE_API void UpdateTagMap_Internal(const FGameplayTagContainer& Container, int32 CountDelta);
+	UE_API void UpdateTagMapSingle_Internal(const FGameplayTag& Tag, int32 CountDelta, EGameplayTagReplicationState TagRepState);
+	UE_API void UpdateTagMap_Internal(const FGameplayTagContainer& Container, int32 CountDelta, EGameplayTagReplicationState TagRepState);
 
 	friend struct FActiveGameplayEffect;
 	friend struct FActiveGameplayEffectAction;
@@ -1951,6 +1919,14 @@ private:
 	TArray<TObjectPtr<UGameplayAbility>>& GetReplicatedInstancedAbilities_Mutable() { return AllReplicatedInstancedAbilities; }
 	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
+	/** Tracks abilities that are blocked based on input binding. An ability is blocked if BlockedAbilityBindings[InputID] > 0 */
+	UPROPERTY(Transient, Replicated)
+	TArray<uint8> BlockedAbilityBindings;
+
+	UE_DEPRECATED(5.7, "This will be removed in favor of using TagOnly replication state for on the replicated Tag Count Container")
+	UPROPERTY(Replicated)
+	FMinimalReplicationTagCountMap MinimalReplicationTags;
+
 private:
 
 	/** List of attribute sets */
@@ -1964,6 +1940,7 @@ private:
 	FTimerHandle    OnRep_ActivateAbilitiesTimerHandle;
 
 	/** Container used for replicating loose gameplay tags */
+	UE_DEPRECATED(5.7, "This will be removed in favor of using CountToOwner replication state for on the replicated Tag Count Container")
 	UPROPERTY(Replicated)
 	FMinimalReplicationTagCountMap ReplicatedLooseTags;
 

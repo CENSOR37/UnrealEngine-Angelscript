@@ -5,6 +5,7 @@
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "CineAssemblyNamingTokens.h"
 #include "HAL/FileManager.h"
+#include "JsonObjectConverter.h"
 #include "LevelSequenceShotMetaDataLibrary.h"
 #include "MovieScene.h"
 #include "NamingTokensEngineSubsystem.h"
@@ -13,16 +14,73 @@
 #include "Serialization/JsonSerializer.h"
 #include "Serialization/JsonWriter.h"
 #include "Tracks/MovieSceneSubTrack.h"
+#include "UniversalObjectLocator.h"
 #include "UObject/AssetRegistryTagsContext.h"
 
 #if WITH_EDITOR
 #include "AssetToolsModule.h"
+#include "MovieSceneMetaData.h"
 #endif
 
 #define LOCTEXT_NAMESPACE "CineAssembly"
 
 const FName UCineAssembly::AssetRegistryTag_AssemblyType = "AssemblyType";
 const FName UCineAssembly::AssemblyGuidPropertyName = GET_MEMBER_NAME_CHECKED(UCineAssembly, AssemblyGuid);
+
+namespace UE::CineAssembly
+{
+	int32 GetLocalTimezone()
+	{
+		const FTimespan DifferentLocalToUTC = FDateTime::Now() - FDateTime::UtcNow();
+		const int32 DifferenceMinutes = FMath::RoundToInt(DifferentLocalToUTC.GetTotalMinutes());
+
+		const int32 Hours = DifferenceMinutes / 60;
+		const int32 Minutes = DifferenceMinutes % 60;
+
+		const int32 Timezone = (Hours * 100) + Minutes;
+		return Timezone;
+	}
+
+	// Taken from FDateTimeStructCustomization
+	int32 ConvertShortTimezone(int32 ShortTimezone)
+	{
+		// Convert timezones from short-format into long format, -5 -> -0500
+		// Timezone Hour ranges go from -12 to +14 from UTC
+		if (ShortTimezone >= -12 && ShortTimezone <= 14)
+		{
+			return ShortTimezone * 100;
+		}
+
+		// Not a short-form timezone
+		return ShortTimezone;
+	}
+
+	// Taken from FDateTimeStructCustomization
+	FDateTime ConvertTime(const FDateTime& InDate, int32 InTimezone, int32 OutTimezone)
+	{
+		if (InTimezone == OutTimezone)
+		{
+			return InDate;
+		}
+
+		// Timezone Hour ranges go from -12 to +14 from UTC
+		// Convert from whole-hour to the full-format HHMM (-5 -> -0500, 0 -> +0000, etc)
+		InTimezone = ConvertShortTimezone(InTimezone);
+		OutTimezone = ConvertShortTimezone(OutTimezone);
+
+		// Extract timezone minutes
+		const int32 InTimezoneMinutes = (FMath::Abs(InTimezone) % 100);
+		const int32 OutTimezoneMinutes = (FMath::Abs(OutTimezone) % 100);
+
+		// Calculate our Minutes difference
+		const int32 MinutesDifference = OutTimezoneMinutes - InTimezoneMinutes;
+
+		// Calculate our Hours difference
+		const int32 HoursDifference = (OutTimezone / 100) - (InTimezone / 100);
+
+		return FDateTime(InDate + FTimespan(HoursDifference, MinutesDifference, 0));
+	}
+} // namespace UE::CineAssembly
 
 UCineAssembly::UCineAssembly()
 {
@@ -59,9 +117,55 @@ void UCineAssembly::PostLoad()
 	}
 }
 
+bool UCineAssembly::IsCompatibleAsSubSequence(const UMovieSceneSequence& ParentSequence) const
+{
+	return !bIsDataOnly;
+}
+
 void UCineAssembly::Initialize()
 {
 	Super::Initialize();
+}
+
+void UCineAssembly::InitializeFromTemplate(ULevelSequence* Template)
+{
+	Initialize();
+
+	if (Template == nullptr)
+	{
+		return;
+	}
+
+	if (UMovieScene* TemplateMovieScene = Template->GetMovieScene())
+	{
+		// Attempt to duplicate the inner MovieScene. Assign only if duplication is a success to avoid leaving the assembly in a partially valid state.
+		// Duplicating the MovieScene will null any event track bindings which is the currently supported behaviour.
+		UMovieScene* DuplicateMovieScene = DuplicateObject(TemplateMovieScene, this);
+
+		if (DuplicateMovieScene == nullptr)
+		{
+			return;
+		}
+
+		MovieScene = DuplicateMovieScene;
+
+		// Fix up supported bindings
+		if (const FMovieSceneBindingReferences* TemplateBindingReferences = Template->GetBindingReferences())
+		{
+			FMovieSceneBindingReferences& ThisBindingReferencesRef = BindingReferences;
+
+			for (const FMovieSceneBindingReference& Reference : TemplateBindingReferences->GetAllReferences())
+			{
+				FUniversalObjectLocator NewLocator = Reference.Locator;
+
+				UMovieSceneCustomBinding* CustomBindingDuplicate = Reference.CustomBinding != nullptr 
+					? Cast<UMovieSceneCustomBinding>(StaticDuplicateObject(Reference.CustomBinding, MovieScene))
+					: nullptr;
+				
+				ThisBindingReferencesRef.AddBinding(Reference.ID, MoveTemp(NewLocator), Reference.ResolveFlags, CustomBindingDuplicate);
+			}
+		}
+	}
 }
 
 FGuid UCineAssembly::GetAssemblyGuid() const
@@ -113,23 +217,33 @@ void UCineAssembly::ChangeSchema(UCineAssemblySchema* InSchema)
 		{
 			if (MetadataDesc.DefaultValue.IsType<FString>())
 			{
-				const FString& DefaultValue = MetadataDesc.DefaultValue.Get<FString>();
-				MetadataJsonObject->SetStringField(MetadataDesc.Key, DefaultValue);
+				if (MetadataDesc.bEvaluateTokens)
+				{
+					FTemplateString DefaultTemplateString;
+					DefaultTemplateString.Template = MetadataDesc.DefaultValue.Get<FString>();
+					DefaultTemplateString.Resolved = UCineAssemblyNamingTokens::GetResolvedText(DefaultTemplateString.Template, this);
+					SetMetadataAsTokenString(MetadataDesc.Key, DefaultTemplateString);
+				}
+				else
+				{
+					const FString& DefaultValue = MetadataDesc.DefaultValue.Get<FString>();
+					SetMetadataAsString(MetadataDesc.Key, DefaultValue);
+				}
 			}
 			else if (MetadataDesc.DefaultValue.IsType<bool>())
 			{
 				const bool& DefaultValue = MetadataDesc.DefaultValue.Get<bool>();
-				MetadataJsonObject->SetBoolField(MetadataDesc.Key, DefaultValue);
+				SetMetadataAsBool(MetadataDesc.Key, DefaultValue);
 			}
 			else if (MetadataDesc.DefaultValue.IsType<int32>())
 			{
 				const int32& DefaultValue = MetadataDesc.DefaultValue.Get<int32>();
-				MetadataJsonObject->SetNumberField(MetadataDesc.Key, DefaultValue);
+				SetMetadataAsInteger(MetadataDesc.Key, DefaultValue);
 			}
 			else if (MetadataDesc.DefaultValue.IsType<float>())
 			{
 				const float& DefaultValue = MetadataDesc.DefaultValue.Get<float>();
-				MetadataJsonObject->SetNumberField(MetadataDesc.Key, DefaultValue);
+				SetMetadataAsFloat(MetadataDesc.Key, DefaultValue);
 			}
 		}
 	}
@@ -157,23 +271,26 @@ void UCineAssembly::ChangeSchema(UCineAssemblySchema* InSchema)
 			DefaultFolderNames.Add(NewTemplateName);
 		}
 	}
+
+	// Update the Data Only flag on the assembly
+	if (BaseSchema)
+	{
+		bIsDataOnly = BaseSchema->bIsDataOnly;
+	}
 }
 
 #if WITH_EDITOR
 void UCineAssembly::CreateSubAssemblies()
 {
-	if (!BaseSchema || !SubAssemblies.IsEmpty())
+	if (!BaseSchema)
 	{
 		return;
 	}
 
 	// Get the path where the top-level assembly will be created so we can create other assets relative to it
-	const FAssetData AssemblyAssetData = FAssetData(this);
-	FString PackagePath = AssemblyAssetData.PackagePath.ToString();
-
-	// Remove the default assembly path from the top-level assembly's package path to get back to the "root" path for the schema's folder hierarchy
-	FString ResolvedDefaultAssemblyPath = UCineAssemblyNamingTokens::GetResolvedText(BaseSchema->DefaultAssemblyPath, this).ToString();
-	PackagePath = PackagePath.Replace(*ResolvedDefaultAssemblyPath, TEXT(""));
+	FString AssemblyPath;
+	FString AssemblyRootFolder;
+	GetAssetPathAndRootFolder(AssemblyPath, AssemblyRootFolder);
 
 	// Create the default folders for this assembly, based on the schema
 	for (FTemplateString& FolderPath : DefaultFolderNames)
@@ -186,7 +303,7 @@ void UCineAssembly::CreateSubAssemblies()
 			continue;
 		}
 
-		const FString PathToCreate = PackagePath / FolderPath.Resolved.ToString();
+		const FString PathToCreate = AssemblyRootFolder / FolderPath.Resolved.ToString();
 		const FString RelativeFilePath = FPackageName::LongPackageNameToFilename(PathToCreate);
 		const FString AbsoluteFilePath = FPaths::ConvertRelativePathToFull(RelativeFilePath);
 
@@ -200,6 +317,12 @@ void UCineAssembly::CreateSubAssemblies()
 				AssetRegistryModule.Get().AddPath(PathToCreate);
 			}
 		}
+	}
+
+	// Early-out if the subassemblies have already been created (as would be the case if this was a duplicated assembly)
+	if (!SubAssemblies.IsEmpty())
+	{
+		return;
 	}
 
 	IAssetTools& AssetTools = FModuleManager::GetModuleChecked<FAssetToolsModule>("AssetTools").Get();
@@ -224,13 +347,32 @@ void UCineAssembly::CreateSubAssemblies()
 		// Before creating each subassembly, sanity check that each one will actually have a unique name (in case there are duplicates in the schema description)
 		FString UniquePackageName;
 		FString UniqueAssetName;
-		AssetTools.CreateUniqueAssetName(PackagePath / SubAssemblyName.Resolved.ToString(), TEXT(""), UniquePackageName, UniqueAssetName);
+		AssetTools.CreateUniqueAssetName(AssemblyRootFolder / SubAssemblyName.Resolved.ToString(), TEXT(""), UniquePackageName, UniqueAssetName);
 
 		const FString SubAssemblyPath = FPaths::GetPath(UniquePackageName);
-		UCineAssembly* SubAssembly = Cast<UCineAssembly>(AssetTools.CreateAsset(UniqueAssetName, SubAssemblyPath, UCineAssembly::StaticClass(), nullptr));
+
+		UPackage* SubAssemblyPackage = CreatePackage(*UniquePackageName);
+
+		const EObjectFlags Flags = RF_Public | RF_Standalone | RF_Transactional;
+		UCineAssembly* SubAssembly = NewObject<UCineAssembly>(SubAssemblyPackage, UCineAssembly::StaticClass(), FName(*UniqueAssetName), Flags);
+
 		if (SubAssembly)
 		{
-			SubAssembly->Initialize();
+			ULevelSequence* Template = nullptr;
+			// Check to see if there is a supplied templated for this Subsequence.
+			if (FSoftObjectPath* TemplatePath = BaseSchema->SubsequenceTemplates.Find(SubAssemblyName.Template))
+			{
+				Template = Cast<ULevelSequence>(TemplatePath->TryLoad());
+			}
+
+			if (Template != nullptr)
+			{
+				SubAssembly->InitializeFromTemplate(Template);
+			}
+			else
+			{
+				SubAssembly->Initialize();
+			}
 
 			const TRange<FFrameNumber> PlaybackRange = MovieScene->GetPlaybackRange();
 			SubAssembly->GetMovieScene()->SetPlaybackRange(PlaybackRange);
@@ -247,6 +389,12 @@ void UCineAssembly::CreateSubAssemblies()
 
 			UMovieSceneSubSection* SubSection = SubTrack->AddSequence(SubAssembly, StartFrame, Duration);
 			SubAssemblies.Add(SubSection);
+
+			// Notify the asset registry about the new subassembly
+			FAssetRegistryModule::AssetCreated(SubAssembly);
+
+			// Mark the package dirty
+			SubAssemblyPackage->MarkPackageDirty();
 		}
 	}
 }
@@ -380,6 +528,53 @@ void UCineAssembly::SetParentAssembly(TSoftObjectPtr<UCineAssembly> InParent)
 	ParentAssembly = InParent.ToSoftObjectPath();
 }
 
+#if WITH_EDITOR
+
+FString UCineAssembly::GetAuthor() const
+{
+	UMovieSceneMetaData* MetaData = FindMetaData<UMovieSceneMetaData>();
+	return MetaData != nullptr ? MetaData->GetAuthor() : FString();
+}
+
+void UCineAssembly::SetAuthor(const FString& InAuthor)
+{
+	UMovieSceneMetaData* MetaData = FindOrAddMetaData<UMovieSceneMetaData>();
+	MetaData->Modify();
+	MetaData->SetAuthor(InAuthor);
+}
+
+FString UCineAssembly::GetCreatedString() const
+{
+	if (TOptional<FDateTime> CreatedLocalTime = TryGetCreatedAsLocalTime(); CreatedLocalTime.IsSet())
+	{
+		return CreatedLocalTime->ToString();
+	}
+	
+	return FString();
+}
+
+FString UCineAssembly::GetDateCreatedString() const
+{
+	if (TOptional<FDateTime> CreatedLocalTime = TryGetCreatedAsLocalTime(); CreatedLocalTime.IsSet())
+	{
+		return CreatedLocalTime->ToFormattedString(TEXT("%Y-%m-%d"));
+	}
+
+	return FString();
+}
+
+FString UCineAssembly::GetTimeCreatedString() const
+{
+	if (TOptional<FDateTime> CreatedLocalTime = TryGetCreatedAsLocalTime(); CreatedLocalTime.IsSet())
+	{
+		return CreatedLocalTime->ToFormattedString(TEXT("%H:%M:%S"));
+	}
+
+	return FString();
+}
+
+#endif // WITH_EDITOR
+
 FString UCineAssembly::GetFullMetadataString() const
 {
 	FString JsonString;
@@ -390,10 +585,25 @@ FString UCineAssembly::GetFullMetadataString() const
 	return JsonString;
 }
 
+TArray<FString> UCineAssembly::GetMetadataKeys() const
+{
+	TArray<FString> Keys;
+	MetadataJsonObject->Values.GetKeys(Keys);
+	return Keys;
+}
+
 void UCineAssembly::SetMetadataAsString(FString InKey, FString InValue)
 {
 	Modify();
 	MetadataJsonObject->SetStringField(InKey, InValue);
+	AddMetadataNamingToken(InKey);
+}
+
+void UCineAssembly::SetMetadataAsTokenString(FString InKey, FTemplateString InValue)
+{
+	Modify();
+	TSharedPtr<FJsonObject> TemplateStringObject = FJsonObjectConverter::UStructToJsonObject<FTemplateString>(InValue);
+	MetadataJsonObject->SetObjectField(InKey, TemplateStringObject);
 	AddMetadataNamingToken(InKey);
 }
 
@@ -422,9 +632,29 @@ bool UCineAssembly::GetMetadataAsString(FString InKey, FString& OutValue) const
 {
 	if (!MetadataJsonObject->TryGetStringField(InKey, OutValue))
 	{
-		OutValue = TEXT("");
+		FTemplateString TemplateString;
+		if (!GetMetadataAsTokenString(InKey, TemplateString))
+		{
+			OutValue = TEXT("");
+			return false;
+		}
+
+		OutValue = TemplateString.Resolved.ToString();
+	}
+	return true;
+}
+
+bool UCineAssembly::GetMetadataAsTokenString(FString InKey, FTemplateString& OutValue) const
+{
+	const TSharedPtr<FJsonObject>* TemplateStringObject;
+	if (!MetadataJsonObject->TryGetObjectField(InKey, TemplateStringObject))
+	{
+		OutValue.Template = TEXT("");
+		OutValue.Resolved = FText::GetEmpty();
 		return false;
 	}
+
+	FJsonObjectConverter::JsonObjectToUStruct<FTemplateString>(TemplateStringObject->ToSharedRef(), &OutValue);
 	return true;
 }
 
@@ -488,12 +718,40 @@ void UCineAssembly::UpdateInstanceMetadata()
 	}
 }
 
+TOptional<FDateTime> UCineAssembly::TryGetCreatedAsLocalTime() const
+{
+#if WITH_EDITOR
+	// Assuming that the Created field from the Metadata is in UTC.
+	if (UMovieSceneMetaData* MetaData = FindMetaData<UMovieSceneMetaData>(); MetaData != nullptr)
+	{
+		return UE::CineAssembly::ConvertTime(MetaData->GetCreated(), 0 /* UTC */, UE::CineAssembly::GetLocalTimezone());
+	}
+#endif // WITH_EDITOR
+
+	return TOptional<FDateTime>();
+}
+
 void UCineAssembly::AddMetadataNamingToken(const FString& InKey)
 {
 	UNamingTokensEngineSubsystem* NamingTokensSubsystem = GEngine->GetEngineSubsystem<UNamingTokensEngineSubsystem>();
 	UCineAssemblyNamingTokens* CineAssemblyNamingTokens = Cast<UCineAssemblyNamingTokens>(NamingTokensSubsystem->GetNamingTokens(UCineAssemblyNamingTokens::TokenNamespace));
 
 	CineAssemblyNamingTokens->AddMetadataToken(InKey);
+}
+
+void UCineAssembly::GetAssetPathAndRootFolder(FString& OutAssetPath, FString& OutRootFolder)
+{
+	const FAssetData AssemblyAssetData = FAssetData(this);
+	OutAssetPath = AssemblyAssetData.PackagePath.ToString();
+
+	OutRootFolder = OutAssetPath;
+	if (BaseSchema)
+	{
+		const FString DefaultAssemblyPath = BaseSchema->DefaultAssemblyPath;
+		const FString ResolvedAssemblyPath = UCineAssemblyNamingTokens::GetResolvedText(DefaultAssemblyPath, this).ToString();
+
+		OutRootFolder = OutRootFolder.Replace(*ResolvedAssemblyPath, TEXT(""));
+	}
 }
 
 #undef LOCTEXT_NAMESPACE

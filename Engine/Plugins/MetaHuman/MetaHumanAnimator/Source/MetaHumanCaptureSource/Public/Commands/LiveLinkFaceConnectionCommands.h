@@ -5,13 +5,17 @@
 #include "BaseCommand.h"
 #include "Misc/Optional.h"
 
-class METAHUMANCAPTURESOURCE_API FStartCaptureCommandArgs
-	: public FBaseCommandArgs
+#define UE_API METAHUMANCAPTURESOURCE_API
+
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+
+class UE_DEPRECATED(5.7, "MetaHumanAnimator/MetaHumanCaptureSource is deprecated. This functionality is now available in the CaptureManager/CaptureManagerDevices module")
+	FStartCaptureCommandArgs : public FBaseCommandArgs
 {
 public:
-	static const FString CommandName;
+	static UE_API const FString CommandName;
 
-	FStartCaptureCommandArgs(FString InSlateName,
+	UE_API FStartCaptureCommandArgs(FString InSlateName,
 							 uint16 InTakeNumber,
 							 TOptional<FString> InSubject = TOptional<FString>(),
 							 TOptional<FString> InScenario = TOptional<FString>(),
@@ -26,13 +30,13 @@ public:
 	TOptional<TArray<FString>> Tags;
 };
 
-class METAHUMANCAPTURESOURCE_API FStopCaptureCommandArgs
-	: public FBaseCommandArgs
+class UE_DEPRECATED(5.7, "MetaHumanAnimator/MetaHumanCaptureSource is deprecated. This functionality is now available in the CaptureManager/CaptureManagerDevices module")
+	FStopCaptureCommandArgs: public FBaseCommandArgs
 {
 public:
-	static const FString CommandName;
+	static UE_API const FString CommandName;
 
-	FStopCaptureCommandArgs(bool bInShouldFetchTake = true);
+	UE_API FStopCaptureCommandArgs(bool bInShouldFetchTake = true);
 
 	virtual ~FStopCaptureCommandArgs() override = default;
 
@@ -40,3 +44,7 @@ public:
 	// Should be removed when a proper design is in place.
 	bool bShouldFetchTake;
 };
+
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
+#undef UE_API

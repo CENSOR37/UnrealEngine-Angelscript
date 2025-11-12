@@ -14,11 +14,13 @@ namespace UE::MediaCompositing::Private
 FMovieSceneMediaPlayerStore::FMovieSceneMediaPlayerStore()
 {
 	OnEndFrameDelegateHandle = FCoreDelegates::OnEndFrame.AddRaw(this, &FMovieSceneMediaPlayerStore::OnEndFrame);
+	OnPreExitDelegateHandle = FCoreDelegates::OnPreExit.AddRaw(this, &FMovieSceneMediaPlayerStore::OnPreExit);
 }
 
 FMovieSceneMediaPlayerStore::~FMovieSceneMediaPlayerStore()
 {
 	FCoreDelegates::OnEndFrame.Remove(OnEndFrameDelegateHandle);
+	FCoreDelegates::OnPreExit.Remove(OnPreExitDelegateHandle);
 	CloseRemainingPlayers();
 }
 
@@ -47,6 +49,32 @@ UMediaPlayer* FMovieSceneMediaPlayerStore::TryAcquireMediaPlayer(const FObjectKe
 	return nullptr;
 }
 
+void FMovieSceneMediaPlayerStore::SetMediaPlayerPriority(const UMediaPlayer* InMediaPlayer, const FMovieSceneMediaPlayerPriority& InPriority)
+{
+	// Prune stale keys to avoid unbounded growth.
+	for (TMap<FObjectKey, FMovieSceneMediaPlayerPriority>::TIterator It(MediaPlayerPriorities); It; ++It)
+	{
+		if (!It->Key.ResolveObjectPtr())
+		{
+			It.RemoveCurrent();
+		}
+	}
+
+	MediaPlayerPriorities.Add(InMediaPlayer, InPriority);
+}
+
+TOptional<FMovieSceneMediaPlayerPriority> FMovieSceneMediaPlayerStore::GetMediaPlayerPriority(const UMediaPlayer* InMediaPlayer) const
+{
+	if (InMediaPlayer)
+	{
+		if (const FMovieSceneMediaPlayerPriority* Priority = MediaPlayerPriorities.Find(InMediaPlayer))
+		{
+			return *Priority;
+		}
+	}
+	return TOptional<FMovieSceneMediaPlayerPriority>();
+}
+
 void FMovieSceneMediaPlayerStore::CloseMediaPlayer(UMediaPlayer* InMediaPlayer, bool bInCleanUpBeforeDestroy)
 {
 	if (IsValid(InMediaPlayer))
@@ -65,11 +93,19 @@ void FMovieSceneMediaPlayerStore::OnEndFrame()
 	CloseRemainingPlayers();
 }
 
+void FMovieSceneMediaPlayerStore::OnPreExit()
+{
+	CloseRemainingPlayers();
+}
+
 void FMovieSceneMediaPlayerStore::CloseRemainingPlayers()
 {
 	for (const TPair<FObjectKey, UMediaPlayer*>& MediaPlayerEntry : MediaPlayers)
 	{
 		CloseMediaPlayer(MediaPlayerEntry.Value);
+		
+		// Clean up associated auxiliary entry for this player.
+		MediaPlayerPriorities.Remove(MediaPlayerEntry.Value);
 	}
 	MediaPlayers.Reset();
 }

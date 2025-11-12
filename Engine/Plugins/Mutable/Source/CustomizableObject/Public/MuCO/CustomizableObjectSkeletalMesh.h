@@ -7,15 +7,12 @@
 #include "MuR/Parameters.h"
 #include "Engine/SkeletalMesh.h"
 #include "CoreMinimal.h"
+#include "MuCO/CustomizableObjectPrivate.h"
+#include "MuR/ResourceID.h"
 
 #include "CustomizableObjectSkeletalMesh.generated.h"
 
 #define UE_API CUSTOMIZABLEOBJECT_API
-
-namespace mu
-{
-	typedef uint64 FResourceID;
-}
 
 class UCustomizableObjectInstance;
 class UCustomizableObject;
@@ -23,6 +20,7 @@ class UCustomizableInstancePrivate;
 class FUpdateContextPrivate;
 class FCustomizableObjectMeshStreamIn;
 struct FModelStreamableBulkData;
+class FUnrealMutableResourceProvider;
 
 
 /**
@@ -36,6 +34,7 @@ class UCustomizableObjectSkeletalMesh : public USkeletalMesh
 
 	friend FCustomizableObjectMeshStreamIn;
 	friend UCustomizableInstancePrivate;
+	friend FMeshCache;
 	
 	UE_API void InitMutableStreamingData(const TSharedRef<FUpdateContextPrivate>& InOperationData, const FName& ComponentName, const int32 FirstLOD, const int32 LODCount);
 
@@ -47,16 +46,23 @@ class UCustomizableObjectSkeletalMesh : public USkeletalMesh
 
 	TSharedPtr<FModelStreamableBulkData> ModelStreamableBulkData;
 
-	TSharedPtr<mu::FModel, ESPMode::ThreadSafe> Model;
-	
+	TSharedPtr<UE::Mutable::Private::FModel> Model;
+	TSharedPtr<UE::Mutable::Private::FMeshIdRegistry> MeshIdRegistry;
+	TSharedPtr<UE::Mutable::Private::FImageIdRegistry> ImageIdRegistry;
+	TSharedPtr<UE::Mutable::Private::FMaterialIdRegistry> MaterialIdRegistry;
+
+	TSharedPtr<FUnrealMutableResourceProvider> ExternalResourceProvider;
+
 	/** Instance parameters at the time of creation. */
-	TSharedPtr<mu::FParameters> Parameters;
+	TSharedPtr<UE::Mutable::Private::FParameters> Parameters;
 	int32 State = -1;
 
 	/** Mesh IDs per LOD */
-	TArray<mu::FResourceID> MeshIDs;
+	TArray<UE::Mutable::Private::FMeshId> MeshIDs;
 	TArray<TArray<uint32>> SurfaceIDs;
 	TArray<TPair<uint32, FName>> SkinWeightProfileIDs;
+
+	FMeshCache::FId MeshCacheId;
 };
 
 #undef UE_API

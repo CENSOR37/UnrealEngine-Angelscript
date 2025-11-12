@@ -35,6 +35,7 @@
 #include "Delegates/DelegateCombinations.h"
 #include "ThumbnailRendering/ThumbnailManager.h"
 #include "UObject/UObjectIterator.h"
+#include "HairStrandsFactory.h"
 
 IMPLEMENT_MODULE(FGroomEditor, HairStrandsEditor);
 
@@ -154,6 +155,10 @@ void FGroomEditor::StartupModule()
 
 	UThumbnailManager::Get().RegisterCustomRenderer(UGroomAsset::StaticClass(), UGroomAssetThumbnailRenderer::StaticClass());
 	UThumbnailManager::Get().RegisterCustomRenderer(UGroomBindingAsset::StaticClass(), UGroomBindingAssetThumbnailRenderer::StaticClass());
+
+	// default no dataflow template
+	UE::Groom::RegisterGroomDataflowTemplate({ "SelectNoDataflowTemplate", "No Dataflow", "Don't add a Dataflow to this Groom Asset. Useful when a Dataflow already exists.", "", false });
+	UE::Groom::RegisterGroomDataflowTemplatePath(TEXT("/HairStrands/Dataflow/Templates"));
 }
 
 void FGroomEditor::ShutdownModule()
@@ -184,6 +189,7 @@ void FGroomEditor::ShutdownModule()
 			PropertyModule->UnregisterCustomClassLayout(UGroomComponent::StaticClass()->GetFName());
 			PropertyModule->UnregisterCustomClassLayout(UGroomBindingAsset::StaticClass()->GetFName());
 			PropertyModule->UnregisterCustomClassLayout(UGroomCreateBindingOptions::StaticClass()->GetFName());
+			PropertyModule->UnregisterCustomClassLayout(UGroomHairGroupsMapping::StaticClass()->GetFName());
 			PropertyModule->UnregisterCustomPropertyTypeLayout(FGroomCacheImportSettings::StaticStruct()->GetFName());
 		}
 
@@ -197,6 +203,9 @@ void FGroomEditor::ShutdownModule()
 		ensure(StyleSet.IsUnique());
 		StyleSet.Reset();
 	}
+
+	UE::Groom::UnregisterGroomDataflowTemplate("SelectNoDataflowTemplate");
+	UE::Groom::UnregisterGroomDataflowTemplatePath(TEXT("/HairStrands/Dataflow/Templates"));
 }
 
 void FGroomEditor::RegisterMenus()

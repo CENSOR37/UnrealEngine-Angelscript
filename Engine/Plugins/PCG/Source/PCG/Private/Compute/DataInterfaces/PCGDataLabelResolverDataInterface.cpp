@@ -62,7 +62,7 @@ void UPCGDataLabelResolverDataInterface::GetHLSL(FString& OutHLSL, FString const
 		"	}\n"
 		"\n"
 		"	// Data index could be -1 if the label was not resolved, so fall-back to data index 0 if necessary.\n"
-		"	return max((uint){DataInterfaceName}_InDataIdToDataIndexMap[InDataId], 0);\n"
+		"	return (uint)max({DataInterfaceName}_InDataIdToDataIndexMap[InDataId], 0);\n"
 		"}\n"
 		"\n"),
 		TemplateArgs);
@@ -92,12 +92,12 @@ bool UPCGDataLabelResolverDataProvider::PrepareForExecute_GameThread(UPCGDataBin
 	check(InBinding);
 	check(Kernel);
 
-	const UPCGComputeGraph* ComputeGraph = InBinding->Graph.Get();
+	const UPCGComputeGraph* ComputeGraph = InBinding->GetComputeGraph();
 	check(ComputeGraph);
 
 	const TArray<FString>& StringTable = InBinding->GetStringTable();
 
-	const FPCGDataCollectionDesc* PinDataDesc = InBinding->GetCachedKernelPinDataDesc(Kernel, PinLabel, bIsInput);
+	const TSharedPtr<const FPCGDataCollectionDesc> PinDataDesc = InBinding->GetCachedKernelPinDataDesc(Kernel, PinLabel, bIsInput);
 
 	if (!ensure(PinDataDesc))
 	{
@@ -117,9 +117,9 @@ bool UPCGDataLabelResolverDataProvider::PrepareForExecute_GameThread(UPCGDataBin
 			// Initialize with invalid indices. The data IDs are not ordered.
 			DataIdToDataIndexMap[LabelIndex] = INDEX_NONE;
 
-			for (int32 InputDataIndex = 0; InputDataIndex < PinDataDesc->DataDescs.Num(); ++InputDataIndex)
+			for (int32 InputDataIndex = 0; InputDataIndex < PinDataDesc->GetDataDescriptions().Num(); ++InputDataIndex)
 			{
-				for (const int32 TagStringKey : PinDataDesc->DataDescs[InputDataIndex].TagStringKeys)
+				for (const int32 TagStringKey : PinDataDesc->GetDataDescriptions()[InputDataIndex].GetTagStringKeys())
 				{
 					if (StringTable[TagStringKey] == PrefixedLabel)
 					{
@@ -131,7 +131,7 @@ bool UPCGDataLabelResolverDataProvider::PrepareForExecute_GameThread(UPCGDataBin
 
 			if (DataIdToDataIndexMap[LabelIndex] == INDEX_NONE)
 			{
-				if (TSharedPtr<FPCGContextHandle> Context = InBinding->ContextHandle.Pin())
+				if (TSharedPtr<FPCGContextHandle> Context = InBinding->GetContextHandle().Pin())
 				{
 					PCG_KERNEL_VALIDATION_ERR(Context->GetContext(), Kernel->GetSettings(), FText::Format(
 						NSLOCTEXT("PCGDataLabelResolver", "LabelDoesNotExist", "Data label '{0}' was not present in the tags on the incoming data."),
@@ -177,6 +177,8 @@ void FPCGDataLabelResolverDataProviderProxy::GatherDispatchData(FDispatchData co
 
 void FPCGDataLabelResolverDataProviderProxy::AllocateResources(FRDGBuilder& GraphBuilder, FAllocationData const& InAllocationData)
 {
+	LLM_SCOPE_BYTAG(PCG);
+
 	if (!DataIdToDataIndexMap.IsEmpty())
 	{
 		const FRDGBufferDesc BufferDesc = FRDGBufferDesc::CreateStructuredDesc(DataIdToDataIndexMap.GetTypeSize(), DataIdToDataIndexMap.Num());

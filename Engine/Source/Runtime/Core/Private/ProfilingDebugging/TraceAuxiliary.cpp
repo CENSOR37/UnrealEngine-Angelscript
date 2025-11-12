@@ -2,30 +2,38 @@
 
 #include "ProfilingDebugging/TraceAuxiliary.h"
 
-#include "CoreGlobals.h"
-#include "Misc/ScopeRWLock.h"
+#include "BuildSettings.h"
 #include "ProfilingDebugging/CountersTrace.h"
 #include "ProfilingDebugging/CsvProfilerConfig.h"
 #include "ProfilingDebugging/StringsTrace.h"
 #include "ProfilingDebugging/TagTrace.h"
 #include "Trace/Trace.h"
 
-#if PLATFORM_WINDOWS
-#include "Windows/AllowWindowsPlatformTypes.h"
-#include <Windows.h>
-#include "Windows/HideWindowsPlatformTypes.h"
-#endif
-#if PLATFORM_LINUX || PLATFORM_MAC
-#include <sys/wait.h>
-#include <semaphore.h>
+
+////////////////////////////////////////////////////////////////////////////////
+/// Configuration
+////////////////////////////////////////////////////////////////////////////////
+
+#if !defined(WITH_UNREAL_TRACE_COMMANDLINE_ARGS)
+	#define UE_TRACEAUX_CMD_ARGS UE_TRACE_ENABLED
+#else
+	#define UE_TRACEAUX_CMD_ARGS WITH_UNREAL_TRACE_COMMANDLINE_ARGS
 #endif
 
-#if defined(WITH_UNREAL_TRACE_LAUNCH)
-	#define UE_TRACE_SERVER_LAUNCH_ENABLED WITH_UNREAL_TRACE_LAUNCH
-	UE_DEPRECATED_MACRO(5.4, "The WITH_UNREAL_TRACE_LAUNCH macro has been deprecated in favor of UE_TRACE_SERVER_LAUNCH_ENABLED.")
-#elif !defined(UE_TRACE_SERVER_LAUNCH_ENABLED)
+#if !defined(WITH_UNREAL_TRACE_CONSOLE_CMDS)
+	#define UE_TRACEAUX_CON_CMDS UE_TRACE_ENABLED
+#else
+	#define  UE_TRACEAUX_CON_CMDS WITH_UNREAL_TRACE_CONSOLE_CMDS
+#endif
+
+#if UE_TRACE_MINIMAL_ENABLED && !UE_TRACE_ENABLED
+	#define UE_TRACEAUX_FULL 0
+#elif UE_TRACE_ENABLED
+	#define UE_TRACEAUX_FULL 1
+#endif
+
+#if !defined(UE_TRACE_SERVER_LAUNCH_ENABLED)
 	#define UE_TRACE_SERVER_LAUNCH_ENABLED (PLATFORM_DESKTOP && !UE_BUILD_SHIPPING && !IS_PROGRAM)
-	#define WITH_UNREAL_TRACE_LAUNCH UE_DEPRECATED_MACRO(5.4, "The WITH_UNREAL_TRACE_LAUNCH macro has been deprecated in favor of UE_TRACE_SERVER_LAUNCH_ENABLED.") UE_TRACE_SERVER_LAUNCH_ENABLED
 #endif
 
 #if !defined(UE_TRACE_AUTOSTART)
@@ -48,6 +56,8 @@
 	#define UE_TRACEAUX_EMIT_CSV_STATS (1 && CSV_PROFILER_STATS)
 #endif
 
+////////////////////////////////////////////////////////////////////////////////
+
 #if UE_TRACE_SERVER_LAUNCH_ENABLED || UE_TRACE_SERVER_CONTROLS_ENABLED
 #include "HAL/PlatformProcess.h"
 #include "Misc/CommandLine.h"
@@ -55,20 +65,28 @@
 #include "Misc/Paths.h"
 #endif
 
-const FTraceAuxiliary::FChannelPreset GDefaultChannels(TEXT("Default"), TEXT("cpu,gpu,frame,log,bookmark,screenshot,region"), false);
-const FTraceAuxiliary::FChannelPreset GMemoryChannels(TEXT("Memory"), TEXT("memtag,memalloc,callstack,module"), true);
-const FTraceAuxiliary::FChannelPreset GMemoryLightChannels(TEXT("Memory_Light"), TEXT("memtag,memalloc"), true);
+#if PLATFORM_WINDOWS
+#include "Windows/AllowWindowsPlatformTypes.h"
+#include <Windows.h>
+#include "Windows/HideWindowsPlatformTypes.h"
+#endif
+#if PLATFORM_LINUX || PLATFORM_MAC
+#include <sys/wait.h>
+#include <semaphore.h>
+#endif
 
-#if UE_TRACE_ENABLED
+#if UE_TRACE_MINIMAL_ENABLED
 
-#include <atomic>
-#include "BuildSettings.h"
 #include "Containers/Array.h"
 #include "Containers/Map.h"
 #include "Containers/StringView.h"
 #include "Containers/UnrealString.h"
+#include "Containers/UnrealString.h"
+#include "CoreGlobals.h"
 #include "HAL/FileManager.h"
 #include "HAL/IConsoleManager.h"
+#include "HAL/PlatformTime.h"
+#include "Logging/LogMacros.h"
 #include "Misc/App.h"
 #include "Misc/CString.h"
 #include "Misc/ConfigCacheIni.h"
@@ -77,26 +95,26 @@ const FTraceAuxiliary::FChannelPreset GMemoryLightChannels(TEXT("Memory_Light"),
 #include "Misc/Fork.h"
 #include "Misc/PathViews.h"
 #include "Misc/Paths.h"
+#include "Misc/ScopeRWLock.h"
 #include "Modules/ModuleManager.h"
 #include "ProfilingDebugging/CallstackTrace.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "ProfilingDebugging/CsvProfiler.h"
-#include "ProfilingDebugging/MemoryTrace.h"
 #include "ProfilingDebugging/PlatformEvents.h"
-#include "Stats/Stats.h"
 #include "String/ParseTokens.h"
 #include "Templates/Invoke.h"
 #include "Templates/UnrealTemplate.h"
 #include "Trace/Trace.inl"
 
-////////////////////////////////////////////////////////////////////////////////
 
-const TCHAR* GTraceConfigSection = TEXT("Trace.Config");
-static UE::Trace::FInitializeDesc GInitializeDesc;
+////////////////////////////////////////////////////////////////////////////////
+/// Stats and logging 
+////////////////////////////////////////////////////////////////////////////////
 
 CSV_DEFINE_CATEGORY(Trace, true);
 
 #if UE_TRACEAUX_EMIT_STAT_COUNTERS
+#include "Stats/Stats.h"
 DECLARE_STATS_GROUP(TEXT("TraceLog"), STATGROUP_Trace, STATCAT_Advanced);
 DECLARE_MEMORY_STAT(TEXT("Total Memory Used"),             STAT_Trace_MemoryUsed,                 STATGROUP_Trace);
 DECLARE_MEMORY_STAT(TEXT("Block Pool Memory"),             STAT_Trace_Memory_BlockPool,           STATGROUP_Trace);
@@ -137,14 +155,6 @@ LLM_DEFINE_TAG(TraceLog_SharedBuffers);
 LLM_DEFINE_TAG(TraceLog_Cache);
 #endif
 
-////////////////////////////////////////////////////////////////////////////////
-enum class ETraceConnectType
-{
-	Network,
-	File
-};
-
-////////////////////////////////////////////////////////////////////////////////
 #if NO_LOGGING
 FTraceAuxiliary::FLogCategoryAlias LogTrace;
 #else
@@ -152,7 +162,32 @@ DEFINE_LOG_CATEGORY_STATIC(LogTrace, Log, All);
 #endif
 
 ////////////////////////////////////////////////////////////////////////////////
-class FTraceAuxiliaryImpl
+/// Types and constants 
+////////////////////////////////////////////////////////////////////////////////
+
+enum class EWorkerThreadConfig : uint8 {
+	Unset,
+	OnDemand,		// Worker thread started when first trace is started
+	OnInit,			// Worker thread started on boot
+	Never,			// Worker threda never started (rely on end frame pump)
+};
+
+////////////////////////////////////////////////////////////////////////////////
+const FTraceAuxiliary::FChannelPreset GDefaultChannels(TEXT("Default"), TEXT("cpu,gpu,frame,log,bookmark,screenshot,region"), false);
+const FTraceAuxiliary::FChannelPreset GMemoryChannels(TEXT("Memory"), TEXT("memtag,memalloc,callstack,module"), true);
+const FTraceAuxiliary::FChannelPreset GMemoryLightChannels(TEXT("Memory_Light"), TEXT("memtag,memalloc"), true);
+
+
+////////////////////////////////////////////////////////////////////////////////
+/**
+ * FTraceAuxiliaryImpl is an implementation of the FTraceAuxiliary public interface.
+ * It is also remembers and manages the state of TraceLog when it comes to:
+ * * Channels
+ * * Connections
+ * * Command line arguments for forking
+ * * Misc state (like worker thread)
+ */
+class FTraceAuxiliaryImpl  
 {
 public:
 	FString GetDest() const;
@@ -160,13 +195,10 @@ public:
 	bool IsConnected(FGuid& OutSessionGuid, FGuid& OutTraceGuid);
 	FTraceAuxiliary::EConnectionType GetConnectionType() const;
 	void GetActiveChannelsString(FStringBuilderBase& String) const;
-	void AddCommandlineChannels(const TCHAR* ChannelList);
-	void ResetCommandlineChannels();
-	bool HasCommandlineChannels() const { return !CommandlineChannels.IsEmpty(); }
 	void EnableChannels(const TCHAR* ChannelList, const FTraceAuxiliary::FLogCategoryAlias& LogCategory);
-	void EnableChannels(TConstArrayView<uint32> ChannelIds);
+	void EnableChannels(TConstArrayView<uint32> ChannelIds, TMap<uint32, FString>* OutReason);
 	void DisableChannels(const TCHAR* ChannelList, const FTraceAuxiliary::FLogCategoryAlias& LogCategory);
-	void DisableChannels(TConstArrayView<uint32> ChannelIds);
+	void DisableChannels(TConstArrayView<uint32> ChannelIds, TMap<uint32, FString>* OutReason);
 	bool Connect(FTraceAuxiliary::EConnectionType Type, const TCHAR* Parameter, const FTraceAuxiliary::FLogCategoryAlias& LogCategory, uint16 SendFlags);
 	bool ConnectRelay(UPTRINT Handle, UE::Trace::IoWriteFunc WriteFunc, UE::Trace::IoCloseFunc CloseFunc, uint16 SendFlags);
 	bool Stop();
@@ -176,11 +208,15 @@ public:
 	bool IsPaused();
 	void EnableCommandlineChannels();
 	void EnableCommandlineChannelsPostInitialize();
+	bool HasCommandlineChannels() const;
 	void SetTruncateFile(bool bTruncateFile);
 	void StartWorkerThread();
+	void StartEndFrameUpdate();
 	void RegisterEndFrameCallbacks();
 	bool WriteSnapshot(const TCHAR* InFilePath, const FTraceAuxiliary::FLogCategoryAlias& LogCategory);
 	bool SendSnapshot(const TCHAR* InHost, uint32 InPort, const FTraceAuxiliary::FLogCategoryAlias& LogCategory);
+	void AddCommandlineChannels(const TCHAR* ChannelList);
+	void ResetCommandlineChannels();
 
 	// True if this is parent process with forking requested before forking.
 	bool IsParentProcessAndPreFork();
@@ -198,17 +234,18 @@ private:
 		bool bActive = false;
 	};
 
-	void AddCommandlineChannel(const TCHAR* Name, const FTraceAuxiliary::FLogCategoryAlias& LogCategory);
-	template <class T> void ForEachChannel(const TCHAR* ChannelList, bool bResolvePresets, const FTraceAuxiliary::FLogCategoryAlias& LogCategory, T Callable);
+	template<typename T, typename... Ts> void ForEachChannel(const TCHAR* ChannelList, bool bResolvePresets, T&& Callable, Ts&&... Args);
 	static uint32 HashChannelName(const TCHAR* Name);
 	bool SendToHost(const TCHAR* Host, const FTraceAuxiliary::FLogCategoryAlias& LogCategory, uint16 SendFlags);
 	bool WriteToFile(const TCHAR* Path, const FTraceAuxiliary::FLogCategoryAlias& LogCategory, uint16 SendFlags);
 	bool FinalizeFilePath(const TCHAR* InPath, FString& OutPath, const FTraceAuxiliary::FLogCategoryAlias& LogCategory);
+	void AddCommandlineChannel(const TCHAR* Name, const FTraceAuxiliary::FLogCategoryAlias& LogCategory);
+	static void FrameBasedUpdate();
 
 	template<typename ChannelType>
-	bool EnableChannel(ChannelType Channel, const FTraceAuxiliary::FLogCategoryAlias& LogCategory);
+	bool EnableChannel(ChannelType Channel, const FTraceAuxiliary::FLogCategoryAlias& LogCategory, FString* OutReason = nullptr);
 	template<typename ChannelType>
-	bool DisableChannel(ChannelType Channel, const FTraceAuxiliary::FLogCategoryAlias& LogCategory);
+	bool DisableChannel(ChannelType Channel, const FTraceAuxiliary::FLogCategoryAlias& LogCategory, FString* OutReason = nullptr);
 
 	typedef TMap<uint32, FChannelEntry, TInlineSetAllocator<128>> ChannelSet;
 	ChannelSet CommandlineChannels;
@@ -216,6 +253,7 @@ private:
 	bool bTruncateFile = false;
 	bool bReadOnlyChannelsFrozen = false;
 	FString PausedPreset;
+	FDelegateHandle EndFrameUpdateHandle;
 
 	struct FCurrentTraceTarget
 	{
@@ -225,11 +263,16 @@ private:
 	mutable FRWLock CurrentTargetLock;
 };
 
-static FTraceAuxiliaryImpl GTraceAuxiliary;
-static FDelegateHandle GEndFrameDelegateHandle;
-static FDelegateHandle GEndFrameStatDelegateHandle;
-static FDelegateHandle GOnPostForkHandle;
+////////////////////////////////////////////////////////////////////////////////
+/// Statics
+////////////////////////////////////////////////////////////////////////////////
 
+static FTraceAuxiliaryImpl GTraceAuxiliary;
+static const TCHAR* GTraceConfigSection = TEXT("Trace.Config");
+static UE::Trace::FInitializeDesc GInitializeDesc;
+static EWorkerThreadConfig GWorkerThreadConfig = EWorkerThreadConfig::Unset;
+static FDelegateHandle GEndFrameDelegateHandle;
+static FDelegateHandle GOnPostForkHandle;
 // Whether to start tracing automatically at start or wait to initiate via Console Command.
 // This value can also be set by passing '-traceautostart=[0|1]' on command line.
 static bool GTraceAutoStart = UE_TRACE_AUTOSTART ? true : false;
@@ -243,6 +286,7 @@ bool FTraceAuxiliaryImpl::IsParentProcessAndPreFork()
 ////////////////////////////////////////////////////////////////////////////////
 void FTraceAuxiliaryImpl::AddCommandlineChannel(const TCHAR* Name, const FTraceAuxiliary::FLogCategoryAlias& LogCategory)
 {
+#if UE_TRACEAUX_CMD_ARGS
 	uint32 Hash = HashChannelName(Name);
 
 	if (CommandlineChannels.Find(Hash) != nullptr)
@@ -257,18 +301,23 @@ void FTraceAuxiliaryImpl::AddCommandlineChannel(const TCHAR* Name, const FTraceA
 	{
 		Value.bActive = EnableChannel(*Value.Name, LogCategory);
 	}
+#endif //UE_TRACEAUX_CMD_ARGS
 }
 
 ////////////////////////////////////////////////////////////////////////////////
 void FTraceAuxiliaryImpl::AddCommandlineChannels(const TCHAR* ChannelList)
 {
-	ForEachChannel(ChannelList, true, LogTrace, &FTraceAuxiliaryImpl::AddCommandlineChannel);
+#if UE_TRACEAUX_CMD_ARGS
+	ForEachChannel(ChannelList, true, &FTraceAuxiliaryImpl::AddCommandlineChannel, LogTrace);
+#endif //UE_TRACEAUX_CMD_ARGS
 }
 
 ////////////////////////////////////////////////////////////////////////////////
 void FTraceAuxiliaryImpl::ResetCommandlineChannels()
 {
+#if UE_TRACEAUX_CMD_ARGS
 	CommandlineChannels.Reset();
+#endif //UE_TRACEAUX_CMD_ARGS
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -276,16 +325,21 @@ void FTraceAuxiliaryImpl::EnableChannels(const TCHAR* ChannelList, const FTraceA
 {
 	if (ChannelList)
 	{
-		ForEachChannel(ChannelList, true, LogCategory, &FTraceAuxiliaryImpl::EnableChannel<const TCHAR*>);
+		ForEachChannel(ChannelList, true, &FTraceAuxiliaryImpl::EnableChannel<const TCHAR*>, LogCategory, nullptr);
 	}
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-void FTraceAuxiliaryImpl::EnableChannels(TConstArrayView<uint32> ChannelIds)
+void FTraceAuxiliaryImpl::EnableChannels(TConstArrayView<uint32> ChannelIds, TMap<uint32, FString>* OutReason)
 {
 	for (const auto ChannelId : ChannelIds)
 	{
-		EnableChannel(ChannelId, LogTrace);
+		FString DenyReason;
+		EnableChannel(ChannelId, LogTrace, &DenyReason);
+		if (OutReason && !DenyReason.IsEmpty())
+		{
+			OutReason->Add(ChannelId, DenyReason);
+		}
 	}
 }
 
@@ -295,32 +349,43 @@ void FTraceAuxiliaryImpl::DisableChannels(const TCHAR* ChannelList, const FTrace
 {
 	if (ChannelList)
 	{
-		ForEachChannel(ChannelList, true, LogCategory, &FTraceAuxiliaryImpl::DisableChannel<const TCHAR*>);
+		ForEachChannel(ChannelList, true, &FTraceAuxiliaryImpl::DisableChannel<const TCHAR*>, LogCategory, nullptr);
 	}
 	else
 	{
 		// Disable all channels.
 		TStringBuilder<128> EnabledChannels;
 		GetActiveChannelsString(EnabledChannels);
-		ForEachChannel(EnabledChannels.ToString(), true, LogCategory, &FTraceAuxiliaryImpl::DisableChannel<const TCHAR*>);
+		ForEachChannel(EnabledChannels.ToString(), true, &FTraceAuxiliaryImpl::DisableChannel<const TCHAR*>, LogCategory, nullptr);
 	}
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-void FTraceAuxiliaryImpl::DisableChannels(TConstArrayView<uint32> ChannelIds)
+void FTraceAuxiliaryImpl::DisableChannels(TConstArrayView<uint32> ChannelIds, TMap<uint32, FString>* OutReason)
 {
 	for (const auto ChannelId : ChannelIds)
 	{
-		DisableChannel(ChannelId, LogTrace);
+		FString DenyReason;
+		DisableChannel(ChannelId, LogTrace, &DenyReason);
+		if (OutReason && !DenyReason.IsEmpty())
+		{
+			OutReason->Add(ChannelId, DenyReason);
+		}
 	}
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-template<typename T>
-void FTraceAuxiliaryImpl::ForEachChannel(const TCHAR* ChannelList, bool bResolvePresets, const FTraceAuxiliary::FLogCategoryAlias& LogCategory, T Callable)
+
+/**
+ * Parses channel tokens from a "chan1, chan2, ...." string and expands presets
+ * to an output array.
+ * @param ChannelList Input string
+ * @param bResolvePreset If presets should be resolved further
+ * @param OutTokens Output tokens. Lifetime of view are the same as the input views.
+ */
+void ParseTokens(FStringView ChannelList, bool bResolvePresets, TArray<FStringView>& OutTokens, bool bToOwnedStrings, TArray<FString>& OutOwnedTokens)
 {
-	check(ChannelList);
-	UE::String::ParseTokens(ChannelList, TEXT(","), [this, bResolvePresets, Callable, &LogCategory] (const FStringView& Token)
+	UE::String::ParseTokens(ChannelList, TEXT(","), [&] (const FStringView& Token)
 	{
 		TCHAR Name[80];
 		const size_t ChannelNameSize = Token.CopyString(Name, UE_ARRAY_COUNT(Name) - 1);
@@ -328,35 +393,61 @@ void FTraceAuxiliaryImpl::ForEachChannel(const TCHAR* ChannelList, bool bResolve
 
 		if (bResolvePresets)
 		{
-			FString Value;
+			FString ConfigChannelPreset;
 			// Check against hard coded presets
 			if (FCString::Stricmp(Name, GDefaultChannels.Name) == 0)
 			{
-				ForEachChannel(GDefaultChannels.ChannelList, false, LogCategory, Callable);
+				ParseTokens(GDefaultChannels.ChannelList, false, OutTokens, false, OutOwnedTokens);
+				return;
 			}
 			else if (FCString::Stricmp(Name,GMemoryChannels.Name) == 0)
 			{
-				ForEachChannel(GMemoryChannels.ChannelList, false, LogCategory, Callable);
+				ParseTokens(GMemoryChannels.ChannelList, false, OutTokens, false, OutOwnedTokens);
+				return;
 			}
 			else if (FCString::Stricmp(Name, GMemoryLightChannels.Name) == 0)
 			{
-				ForEachChannel(GMemoryLightChannels.ChannelList, false, LogCategory, Callable);
+				ParseTokens(GMemoryLightChannels.ChannelList, false, OutTokens, false, OutOwnedTokens);
+				return;
 			}
 			// Check against data driven presets (if available)
-			else if (GConfig && GConfig->GetString(TEXT("Trace.ChannelPresets"), Name, Value, GEngineIni))
+			else if (GConfig && GConfig->GetString(TEXT("Trace.ChannelPresets"), Name, ConfigChannelPreset, GEngineIni))
 			{
-				ForEachChannel(*Value, false, LogCategory, Callable);
+				// Since ConfigChannelPreset is temporary string we need to output
+				// those to the owned tokens
+				ParseTokens(*ConfigChannelPreset, false, OutTokens, true, OutOwnedTokens);
 				return;
 			}
 		}
-
-		Invoke(Callable, this, Name, LogCategory);
+		bToOwnedStrings ? OutOwnedTokens.Emplace(Token) : OutTokens.Add(Token);
 	});
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+template<typename T, typename... Ts>
+void FTraceAuxiliaryImpl::ForEachChannel(const TCHAR* ChannelList, bool bResolvePresets, T&& Callable, Ts&&... Args)
+{
+	check(ChannelList);
+	TArray<FStringView> ExpandedChannels;
+	TArray<FString> ExpandedChannelStrings;
+	ParseTokens(ChannelList, bResolvePresets, ExpandedChannels, false, ExpandedChannelStrings);
+	for (const FStringView& Channel : ExpandedChannels)
+	{
+		TCHAR Name[80];
+		const size_t ChannelNameSize = Channel.CopyString(Name, UE_ARRAY_COUNT(Name) - 1);
+		Name[ChannelNameSize] = '\0';
+
+		Invoke(Callable, this, Name, std::forward<Ts>(Args)...);
+	}
+	for (const FString& Channel : ExpandedChannelStrings)
+	{
+		Invoke(Callable, this, *Channel, std::forward<Ts>(Args)...);
+	}
+}
+
+////////////////////////////////////////////////////////////////////////////////
 template <typename ChannelType>
-bool FTraceAuxiliaryImpl::EnableChannel(ChannelType ChannelIdentifier, const FTraceAuxiliary::FLogCategoryAlias& LogCategory)
+bool FTraceAuxiliaryImpl::EnableChannel(ChannelType ChannelIdentifier, const FTraceAuxiliary::FLogCategoryAlias& LogCategory, FString* OutReason)
 {
 	// Channel names have been provided by the user and may not exist yet. As
 	// we want to maintain bActive accurately (channels toggles are reference
@@ -364,6 +455,11 @@ bool FTraceAuxiliaryImpl::EnableChannel(ChannelType ChannelIdentifier, const FTr
 	UE::Trace::FChannel* Channel = UE::Trace::FindChannel(ChannelIdentifier);
 	if (!Channel)
 	{
+		if (OutReason)
+		{
+			FString ChannelStr = LexToString(ChannelIdentifier);
+			OutReason->Appendf(TEXT("Unknown channel %s"), *ChannelStr);
+		}
 		return false;
 	}
 
@@ -389,21 +485,44 @@ bool FTraceAuxiliaryImpl::EnableChannel(ChannelType ChannelIdentifier, const FTr
 		return Channel->IsEnabled();
 	}
 
-	const bool bIsEnabled = Channel->Toggle(true);
-	FPlatformEventsTrace::OnTraceChannelUpdated(ChannelName.ToString(), bIsEnabled);
+	const TCHAR* DenyReason = nullptr;
+	const bool bIsEnabled = Channel->Toggle(true, &DenyReason);
+	if (DenyReason)
+	{
+		if (OutReason)
+		{
+			OutReason->Append(DenyReason);
+		}
+		else
+		{
+			UE_LOG_REF(
+				LogCategory,
+				Warning,
+				TEXT("Cannot enable channel '%s': %s"),
+				ChannelName.ToString(),
+				DenyReason
+			);
+		}
+	}
 
+	UE_CLOG(bIsEnabled, LogTrace, Verbose, TEXT("Enabled channel '%s'."), ChannelName.ToString());
 	return bIsEnabled;
 }
 
 ////////////////////////////////////////////////////////////////////////////////
 template <typename ChannelType>
-bool FTraceAuxiliaryImpl::DisableChannel(ChannelType ChannelIdentifier, const FTraceAuxiliary::FLogCategoryAlias& LogCategory)
+bool FTraceAuxiliaryImpl::DisableChannel(ChannelType ChannelIdentifier, const FTraceAuxiliary::FLogCategoryAlias& LogCategory, FString* OutReason)
 {
 	// Channel names have been provided by the user and may not exist yet. As
 	// we want to maintain bActive accurately we will first check Trace knows of the channel.
 	UE::Trace::FChannel* Channel = UE::Trace::FindChannel(ChannelIdentifier);
 	if (!Channel)
 	{
+		if (OutReason)
+		{
+			FString ChannelStr = LexToString(ChannelIdentifier);
+			OutReason->Appendf(TEXT("Unknown channel %s"), *ChannelStr);
+		}
 		return false;
 	}
 
@@ -429,9 +548,26 @@ bool FTraceAuxiliaryImpl::DisableChannel(ChannelType ChannelIdentifier, const FT
 		return Channel->IsEnabled();
 	}
 
-	const bool bIsEnabled = Channel->Toggle(false);
-	FPlatformEventsTrace::OnTraceChannelUpdated(ChannelName.ToString(), bIsEnabled);
+	const TCHAR* DenyReason = nullptr;
+	const bool bIsEnabled = Channel->Toggle(false, &DenyReason);
+	if (DenyReason)
+	{
+		if (OutReason)
+		{
+			OutReason->Append(DenyReason);
+		}
+		else
+		{
+			UE_LOG_REF(
+				LogCategory,
+				Warning,
+				TEXT("Cannot disable channel '%s': %s"),
+				ChannelName.ToString(), DenyReason
+			);
+		}
+	}
 
+	UE_CLOG(!bIsEnabled, LogTrace, Verbose, TEXT("Disabled channel '%s'."), ChannelName.ToString());
 	return bIsEnabled;
 }
 
@@ -450,58 +586,62 @@ uint32 FTraceAuxiliaryImpl::HashChannelName(const TCHAR* Name)
 ////////////////////////////////////////////////////////////////////////////////
 bool FTraceAuxiliaryImpl::Connect(FTraceAuxiliary::EConnectionType Type, const TCHAR* Parameter, const FTraceAuxiliary::FLogCategoryAlias& LogCategory, uint16 SendFlags)
 {
-	// Connect/write to file, but only if we're not already sending/writing.
-	bool bConnected = UE::Trace::IsTracing();
-	if (!bConnected)
+	// Connect to trace server or write to a file, but only if we're not already tracing.
+	if (UE::Trace::IsTracing())
 	{
-		if (Type == FTraceAuxiliary::EConnectionType::Network)
-		{
-			TRACE_CPUPROFILER_EVENT_SCOPE(FTraceAux_SendToHost);
-			bConnected = SendToHost(Parameter, LogCategory, SendFlags);
-			if (bConnected)
-			{
-				UE_LOG_REF(LogCategory, Display, TEXT("Trace started (connected to trace server %s)."), *GetDest());
-			}
-			else
-			{
-				UE_LOG_REF(LogCategory, Error, TEXT("Trace failed to connect (trace host: %s)!"), Parameter ? Parameter : TEXT(""));
-			}
+		UE_LOG_REF(LogCategory, Warning, TEXT("Already tracing!"));
+		return true;
+	}
 
-		}
-
-		else if (Type == FTraceAuxiliary::EConnectionType::File)
-		{
-			TRACE_CPUPROFILER_EVENT_SCOPE(FTraceAux_WriteToFile);
-			bConnected = WriteToFile(Parameter, LogCategory, SendFlags);
-			if (bConnected)
-			{
-				UE_LOG_REF(LogCategory, Display, TEXT("Trace started (writing to file \"%s\")."), *GetDest());
-			}
-			else
-			{
-				UE_LOG_REF(LogCategory, Error, TEXT("Trace failed to connect (file: \"%s\")!"), Parameter ? Parameter : TEXT(""));
-			}
-
-		}
-
+	bool bConnected = false;
+	if (Type == FTraceAuxiliary::EConnectionType::Network)
+	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(FTraceAux_SendToHost);
+		bConnected = SendToHost(Parameter, LogCategory, SendFlags);
 		if (bConnected)
 		{
-			FString StartedDest;
-			FTraceAuxiliary::EConnectionType StartedType = FTraceAuxiliary::EConnectionType::None;
-
-			{
-				FReadScopeLock _(CurrentTargetLock);
-				StartedDest = CurrentTraceTarget.TraceDest;
-				StartedType = CurrentTraceTarget.TraceType;
-			}
-
-			TRACE_CPUPROFILER_EVENT_SCOPE(FTraceAux_OnTraceStarted);
-			FTraceAuxiliary::OnTraceStarted.Broadcast(StartedType, StartedDest);
+			UE_LOG_REF(LogCategory, Display, TEXT("Trace started (connected to trace server %s)."), *GetDest());
 		}
+		else
+		{
+			UE_LOG_REF(LogCategory, Error, TEXT("Trace failed to connect (trace host: %s)!"), Parameter ? Parameter : TEXT(""));
+		}
+	}
+	else if (Type == FTraceAuxiliary::EConnectionType::File)
+	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(FTraceAux_WriteToFile);
+		bConnected = WriteToFile(Parameter, LogCategory, SendFlags);
+		if (bConnected)
+		{
+			UE_LOG_REF(LogCategory, Display, TEXT("Trace started (writing to file \"%s\")."), *GetDest());
+		}
+		else
+		{
+			UE_LOG_REF(LogCategory, Error, TEXT("Trace failed to connect (file: \"%s\")!"), Parameter ? Parameter : TEXT(""));
+		}
+	}
+	else if (Type == FTraceAuxiliary::EConnectionType::None)
+	{
+		UE_LOG_REF(LogCategory, Log, TEXT("No trace connection. Tracing to in-memory cache."));
 	}
 	else
 	{
-		UE_LOG_REF(LogCategory, Error, TEXT("Already tracing from unknown source."));
+		UE_LOG_REF(LogCategory, Error, TEXT("Unknown trace connection type (%u)!"), uint32(Type));
+	}
+
+	if (bConnected)
+	{
+		FTraceAuxiliary::EConnectionType StartedType = FTraceAuxiliary::EConnectionType::None;
+		FString StartedDest;
+
+		{
+			FReadScopeLock _(CurrentTargetLock);
+			StartedType = CurrentTraceTarget.TraceType;
+			StartedDest = CurrentTraceTarget.TraceDest;
+		}
+
+		TRACE_CPUPROFILER_EVENT_SCOPE(FTraceAux_OnTraceStarted);
+		FTraceAuxiliary::OnTraceStarted.Broadcast(StartedType, StartedDest);
 	}
 
 	return bConnected;
@@ -512,17 +652,17 @@ bool FTraceAuxiliaryImpl::ConnectRelay(UPTRINT Handle, UE::Trace::IoWriteFunc Wr
 {
 	if (UE::Trace::IsTracing())
 	{
-		UE_LOG_REF(LogTrace, Error, TEXT("Already tracing from unknown source."));
+		UE_LOG(LogTrace, Warning, TEXT("Already tracing!"));
 		return true;
 	}
 
-	const bool bConnected = UE::Trace::RelayTo(Handle, WriteFunc, CloseFunc);
-	if (!bConnected)
+	const bool bConnected = UE::Trace::RelayTo(Handle, WriteFunc, CloseFunc, SendFlags);
+	if (bConnected)
 	{
-		UE_LOG(LogTrace, Display, TEXT("Trace started (connected to relay endpoint)"));
+		UE_LOG(LogTrace, Display, TEXT("Trace started (connected to relay endpoint)."));
 
-		FString StartedDest = FString::Printf(TEXT("Relay endpoint (Handle: 0x%llx)"), Handle);
 		FTraceAuxiliary::EConnectionType StartedType = FTraceAuxiliary::EConnectionType::Relay;
+		FString StartedDest = FString::Printf(TEXT("Relay endpoint (Handle: 0x%llx)"), Handle);
 
 		{
 			FWriteScopeLock _(CurrentTargetLock);
@@ -535,7 +675,7 @@ bool FTraceAuxiliaryImpl::ConnectRelay(UPTRINT Handle, UE::Trace::IoWriteFunc Wr
 	}
 	else
 	{
-		UE_LOG(LogTrace, Error, TEXT("Trace failed to connect relay endpoint"));
+		UE_LOG(LogTrace, Error, TEXT("Trace failed to connect relay endpoint!"));
 	}
 	return bConnected;
 }
@@ -561,9 +701,9 @@ bool FTraceAuxiliaryImpl::Stop()
 
 	{
 		FWriteScopeLock _(CurrentTargetLock);
-		StopedDest = CurrentTraceTarget.TraceDest;
 		StopedType = CurrentTraceTarget.TraceType;
 		CurrentTraceTarget.TraceType = FTraceAuxiliary::EConnectionType::None;
+		StopedDest = CurrentTraceTarget.TraceDest;
 		CurrentTraceTarget.TraceDest.Reset();
 	}
 
@@ -583,7 +723,7 @@ void FTraceAuxiliaryImpl::FreezeReadOnlyChannels()
 void FTraceAuxiliaryImpl::ResumeChannels()
 {
 	// Enable channels from the "paused" preset.
-	ForEachChannel(*PausedPreset, false, LogTrace, &FTraceAuxiliaryImpl::EnableChannel<const TCHAR*>);
+	ForEachChannel(*PausedPreset, false, &FTraceAuxiliaryImpl::EnableChannel<const TCHAR*>, LogTrace, nullptr);
 
 	PausedPreset.Empty();
 }
@@ -599,7 +739,7 @@ void FTraceAuxiliaryImpl::PauseChannels()
 	PausedPreset = EnabledChannels.ToString();
 
 	// Disable all "paused" channels.
-	ForEachChannel(*PausedPreset, true, LogTrace, &FTraceAuxiliaryImpl::DisableChannel<const TCHAR*>);
+	ForEachChannel(*PausedPreset, true, &FTraceAuxiliaryImpl::DisableChannel<const TCHAR*>, LogTrace, nullptr);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -611,6 +751,7 @@ bool FTraceAuxiliaryImpl::IsPaused()
 ////////////////////////////////////////////////////////////////////////////////
 void FTraceAuxiliaryImpl::EnableCommandlineChannels()
 {
+#if UE_TRACEAUX_CMD_ARGS
 	if (IsParentProcessAndPreFork())
 	{
 		return;
@@ -623,16 +764,29 @@ void FTraceAuxiliaryImpl::EnableCommandlineChannels()
 			ChannelPair.Value.bActive = EnableChannel(*ChannelPair.Value.Name, LogTrace);
 		}
 	}
+#endif
 }
 
 ////////////////////////////////////////////////////////////////////////////////
 void FTraceAuxiliaryImpl::EnableCommandlineChannelsPostInitialize()
 {
+#if UE_TRACEAUX_CMD_ARGS
 	for (auto& ChannelPair : CommandlineChannels)
 	{
 		// Intentionally enable channel without checking current state.
 		ChannelPair.Value.bActive = EnableChannel(*ChannelPair.Value.Name, LogTrace);
 	}
+#endif
+}
+
+////////////////////////////////////////////////////////////////////////////////
+bool FTraceAuxiliaryImpl::HasCommandlineChannels() const 
+{ 
+#if UE_TRACEAUX_CMD_ARGS
+	return !CommandlineChannels.IsEmpty(); 
+#else
+	return false;
+#endif
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -675,7 +829,11 @@ bool FTraceAuxiliaryImpl::FinalizeFilePath(const TCHAR* InPath, FString& OutPath
 	const FStringView Path(InPath);
 
 	// Default file name functor
-	auto GetDefaultName = [] { return FDateTime::Now().ToString(TEXT("%Y%m%d_%H%M%S.utrace")); };
+	auto GetDefaultName = []
+		{
+			const FDateTime Now = FDateTime::Now();
+			return Now.ToString(TEXT("%Y%m%d_%H%M%S_")).Appendf(TEXT("%06" INT64_X_FMT ".utrace"), (Now.GetTicks() % 10000000LL));
+		};
 
 	if (Path.IsEmpty())
 	{
@@ -736,6 +894,13 @@ bool FTraceAuxiliaryImpl::FinalizeFilePath(const TCHAR* InPath, FString& OutPath
 
 	OutPath = MoveTemp(NativePath);
 	return true;
+}
+
+////////////////////////////////////////////////////////////////////////////////
+void FTraceAuxiliaryImpl::FrameBasedUpdate()
+{
+	TRACE_CPUPROFILER_EVENT_SCOPE(FTraceAux_Trace_Update);
+	UE::Trace::Update();
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -877,12 +1042,22 @@ void FTraceAuxiliaryImpl::GetActiveChannelsString(FStringBuilderBase& String) co
 ////////////////////////////////////////////////////////////////////////////////
 void FTraceAuxiliaryImpl::StartWorkerThread()
 {
-	if (!bWorkerThreadStarted)
+	const bool bIsForkSafe = !FForkProcessHelper::IsForkedChildProcess() || FForkProcessHelper::IsForkedMultithreadInstance();
+	const bool bShouldStart = GWorkerThreadConfig == EWorkerThreadConfig::OnDemand && bIsForkSafe;
+	if (!bWorkerThreadStarted && bShouldStart)
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(FTraceAux_StartWorkerThread);
+		// Remove end frame delegate as we don't need it anymore
+		FCoreDelegates::OnEndFrame.Remove(EndFrameUpdateHandle);
 		UE::Trace::StartWorkerThread();
 		bWorkerThreadStarted = true;
 	}
+}
+
+////////////////////////////////////////////////////////////////////////////////
+void FTraceAuxiliaryImpl::StartEndFrameUpdate()
+{
+	EndFrameUpdateHandle = FCoreDelegates::OnEndFrame.AddStatic(&FTraceAuxiliaryImpl::FrameBasedUpdate);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -891,43 +1066,55 @@ void TraceAuxiliaryEmitStats(const UE::Trace::FStatistics& Stats)
 	uint64 TotalMemoryUsed = Stats.BlockPoolAllocated + Stats.FixedBufferAllocated + Stats.SharedBufferAllocated + Stats.CacheAllocated;
 
 #if UE_TRACEAUX_EMIT_STAT_COUNTERS
-	SET_MEMORY_STAT(STAT_Trace_MemoryUsed, Stats.MemoryUsed);
-	SET_MEMORY_STAT(STAT_Trace_Memory_BlockPool, Stats.BlockPoolAllocated);
-	SET_MEMORY_STAT(STAT_Trace_Memory_FixedBuffers, Stats.FixedBufferAllocated);
-	SET_MEMORY_STAT(STAT_Trace_Memory_SharedBuffers, Stats.SharedBufferAllocated);
-	SET_MEMORY_STAT(STAT_Trace_Memory_Cache, Stats.CacheAllocated);
-	SET_MEMORY_STAT(STAT_Trace_Memory_Cache_Used, Stats.CacheUsed);
-	SET_MEMORY_STAT(STAT_Trace_Memory_Cache_Unused, (int64)Stats.CacheAllocated - (int64)Stats.CacheUsed);
-	SET_MEMORY_STAT(STAT_Trace_Memory_Cache_Wasted, Stats.CacheWaste);
-	SET_MEMORY_STAT(STAT_Trace_Bandwidth_Emitted, Stats.BytesEmitted);
-	SET_MEMORY_STAT(STAT_Trace_Bandwidth_EmittedNotTraced, (int64)Stats.BytesEmitted - (int64)Stats.BytesTraced);
-	SET_MEMORY_STAT(STAT_Trace_Bandwidth_Traced, Stats.BytesTraced);
-	SET_MEMORY_STAT(STAT_Trace_Bandwidth_Sent, Stats.BytesSent);
-	SET_MEMORY_STAT(STAT_Trace_MemoryError, (int64)Stats.MemoryUsed - (int64)TotalMemoryUsed);
+	if (FThreadStats::IsCollectingData())
+	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(FTraceAux_Stats_STAT);
+		SET_MEMORY_STAT(STAT_Trace_MemoryUsed, Stats.MemoryUsed);
+		SET_MEMORY_STAT(STAT_Trace_Memory_BlockPool, Stats.BlockPoolAllocated);
+		SET_MEMORY_STAT(STAT_Trace_Memory_FixedBuffers, Stats.FixedBufferAllocated);
+		SET_MEMORY_STAT(STAT_Trace_Memory_SharedBuffers, Stats.SharedBufferAllocated);
+		SET_MEMORY_STAT(STAT_Trace_Memory_Cache, Stats.CacheAllocated);
+		SET_MEMORY_STAT(STAT_Trace_Memory_Cache_Used, Stats.CacheUsed);
+		SET_MEMORY_STAT(STAT_Trace_Memory_Cache_Unused, (int64)Stats.CacheAllocated - (int64)Stats.CacheUsed);
+		SET_MEMORY_STAT(STAT_Trace_Memory_Cache_Wasted, Stats.CacheWaste);
+		SET_MEMORY_STAT(STAT_Trace_Bandwidth_Emitted, Stats.BytesEmitted);
+		SET_MEMORY_STAT(STAT_Trace_Bandwidth_EmittedNotTraced, (int64)Stats.BytesEmitted - (int64)Stats.BytesTraced);
+		SET_MEMORY_STAT(STAT_Trace_Bandwidth_Traced, Stats.BytesTraced);
+		SET_MEMORY_STAT(STAT_Trace_Bandwidth_Sent, Stats.BytesSent);
+		SET_MEMORY_STAT(STAT_Trace_MemoryError, (int64)Stats.MemoryUsed - (int64)TotalMemoryUsed);
+	}
 #endif
 
 #if UE_TRACEAUX_EMIT_TRACE_COUNTERS
-	TRACE_COUNTER_SET(Trace_MemoryUsed, Stats.MemoryUsed);
-	TRACE_COUNTER_SET(Trace_Memory_BlockPool, Stats.BlockPoolAllocated);
-	TRACE_COUNTER_SET(Trace_Memory_FixedBuffers, Stats.FixedBufferAllocated);
-	TRACE_COUNTER_SET(Trace_Memory_SharedBuffers, Stats.SharedBufferAllocated);
-	TRACE_COUNTER_SET(Trace_Memory_Cache, Stats.CacheAllocated);
-	TRACE_COUNTER_SET(Trace_Memory_Cache_Used, Stats.CacheUsed);
-	TRACE_COUNTER_SET(Trace_Memory_Cache_Unused, (int64)Stats.CacheAllocated - (int64)Stats.CacheUsed);
-	TRACE_COUNTER_SET(Trace_Memory_Cache_Wasted, Stats.CacheWaste);
-	TRACE_COUNTER_SET(Trace_Bandwidth_Emitted, Stats.BytesEmitted);
-	TRACE_COUNTER_SET(Trace_Bandwidth_EmittedNotTraced, (int64)Stats.BytesEmitted - (int64)Stats.BytesTraced);
-	TRACE_COUNTER_SET(Trace_Bandwidth_Traced, Stats.BytesTraced);
-	TRACE_COUNTER_SET(Trace_Bandwidth_Sent, Stats.BytesSent);
-	TRACE_COUNTER_SET(Trace_MemoryError, (int64)Stats.MemoryUsed - (int64)TotalMemoryUsed);
+	if (UE_TRACE_CHANNELEXPR_IS_ENABLED(CountersChannel))
+	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(FTraceAux_Stats_Counters);
+		TRACE_COUNTER_SET(Trace_MemoryUsed, Stats.MemoryUsed);
+		TRACE_COUNTER_SET(Trace_Memory_BlockPool, Stats.BlockPoolAllocated);
+		TRACE_COUNTER_SET(Trace_Memory_FixedBuffers, Stats.FixedBufferAllocated);
+		TRACE_COUNTER_SET(Trace_Memory_SharedBuffers, Stats.SharedBufferAllocated);
+		TRACE_COUNTER_SET(Trace_Memory_Cache, Stats.CacheAllocated);
+		TRACE_COUNTER_SET(Trace_Memory_Cache_Used, Stats.CacheUsed);
+		TRACE_COUNTER_SET(Trace_Memory_Cache_Unused, (int64)Stats.CacheAllocated - (int64)Stats.CacheUsed);
+		TRACE_COUNTER_SET(Trace_Memory_Cache_Wasted, Stats.CacheWaste);
+		TRACE_COUNTER_SET(Trace_Bandwidth_Emitted, Stats.BytesEmitted);
+		TRACE_COUNTER_SET(Trace_Bandwidth_EmittedNotTraced, (int64)Stats.BytesEmitted - (int64)Stats.BytesTraced);
+		TRACE_COUNTER_SET(Trace_Bandwidth_Traced, Stats.BytesTraced);
+		TRACE_COUNTER_SET(Trace_Bandwidth_Sent, Stats.BytesSent);
+		TRACE_COUNTER_SET(Trace_MemoryError, (int64)Stats.MemoryUsed - (int64)TotalMemoryUsed);
+	}
 #endif
 
 #if UE_TRACEAUX_EMIT_LLM_STATS && ENABLE_LOW_LEVEL_MEM_TRACKER
-	FLowLevelMemTracker::Get().SetTagAmountForTracker(ELLMTracker::Default, LLM_TAG_NAME(TraceLog), ELLMTagSet::None, Stats.MemoryUsed, true);
-	FLowLevelMemTracker::Get().SetTagAmountForTracker(ELLMTracker::Default, LLM_TAG_NAME(TraceLog_BlockPool), ELLMTagSet::None, Stats.BlockPoolAllocated, true);
-	FLowLevelMemTracker::Get().SetTagAmountForTracker(ELLMTracker::Default, LLM_TAG_NAME(TraceLog_FixedBuffers), ELLMTagSet::None, Stats.FixedBufferAllocated, true);
-	FLowLevelMemTracker::Get().SetTagAmountForTracker(ELLMTracker::Default, LLM_TAG_NAME(TraceLog_SharedBuffers), ELLMTagSet::None, Stats.SharedBufferAllocated, true);
-	FLowLevelMemTracker::Get().SetTagAmountForTracker(ELLMTracker::Default, LLM_TAG_NAME(TraceLog_Cache), ELLMTagSet::None, Stats.CacheAllocated, true);
+	if (FLowLevelMemTracker::Get().IsEnabled())
+	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(FTraceAux_Stats_LLM);
+		FLowLevelMemTracker::Get().SetTagAmountForTracker(ELLMTracker::Default, LLM_TAG_NAME(TraceLog), ELLMTagSet::None, Stats.MemoryUsed, true);
+		FLowLevelMemTracker::Get().SetTagAmountForTracker(ELLMTracker::Default, LLM_TAG_NAME(TraceLog_BlockPool), ELLMTagSet::None, Stats.BlockPoolAllocated, true);
+		FLowLevelMemTracker::Get().SetTagAmountForTracker(ELLMTracker::Default, LLM_TAG_NAME(TraceLog_FixedBuffers), ELLMTagSet::None, Stats.FixedBufferAllocated, true);
+		FLowLevelMemTracker::Get().SetTagAmountForTracker(ELLMTracker::Default, LLM_TAG_NAME(TraceLog_SharedBuffers), ELLMTagSet::None, Stats.SharedBufferAllocated, true);
+		FLowLevelMemTracker::Get().SetTagAmountForTracker(ELLMTracker::Default, LLM_TAG_NAME(TraceLog_Cache), ELLMTagSet::None, Stats.CacheAllocated, true);
+	}
 #endif
 }
 
@@ -957,6 +1144,7 @@ void TraceAuxiliaryOnTraceUpdateCallback()
 void TraceAuxiliaryOnEndFrameCallback()
 {
 	// This is called at end of each frame.
+	TRACE_CPUPROFILER_EVENT_SCOPE(FTraceAux_OnEndFrame_Stats);
 
 	// Reset the trace update callback. From now on, we only trace stats once per frame.
 	UE::Trace::SetUpdateCallback(nullptr);
@@ -979,11 +1167,12 @@ void TraceAuxiliaryOnEndFrameCallback()
 		UE::Trace::GetStatistics(Stats);
 #endif
 
-		CSV_CUSTOM_STAT(Trace, MemoryUsedMb,	double(Stats.MemoryUsed) / 1024.0 / 1024.0, ECsvCustomStatOp::Set);
-		CSV_CUSTOM_STAT(Trace, BlockPoolMb,		double(Stats.BlockPoolAllocated) / 1024.0 / 1024.0, ECsvCustomStatOp::Set);
-		CSV_CUSTOM_STAT(Trace, FixedBuffersMb,	double(Stats.FixedBufferAllocated) / 1024.0 / 1024.0, ECsvCustomStatOp::Set);
-		CSV_CUSTOM_STAT(Trace, SharedBuffersMb,	double(Stats.SharedBufferAllocated) / 1024.0 / 1024.0, ECsvCustomStatOp::Set);
-		CSV_CUSTOM_STAT(Trace, CacheMb,			double(Stats.CacheAllocated) / 1024.0 / 1024.0, ECsvCustomStatOp::Set);
+		TRACE_CPUPROFILER_EVENT_SCOPE(FTraceAux_Stats_CSV);
+		CSV_CUSTOM_STAT(Trace, MemoryUsedMb,    double(Stats.MemoryUsed)            / 1024.0 / 1024.0, ECsvCustomStatOp::Set);
+		CSV_CUSTOM_STAT(Trace, BlockPoolMb,     double(Stats.BlockPoolAllocated)    / 1024.0 / 1024.0, ECsvCustomStatOp::Set);
+		CSV_CUSTOM_STAT(Trace, FixedBuffersMb,  double(Stats.FixedBufferAllocated)  / 1024.0 / 1024.0, ECsvCustomStatOp::Set);
+		CSV_CUSTOM_STAT(Trace, SharedBuffersMb, double(Stats.SharedBufferAllocated) / 1024.0 / 1024.0, ECsvCustomStatOp::Set);
+		CSV_CUSTOM_STAT(Trace, CacheMb,         double(Stats.CacheAllocated)        / 1024.0 / 1024.0, ECsvCustomStatOp::Set);
 	}
 #endif
 }
@@ -991,18 +1180,15 @@ void TraceAuxiliaryOnEndFrameCallback()
 ////////////////////////////////////////////////////////////////////////////////
 void FTraceAuxiliaryImpl::RegisterEndFrameCallbacks()
 {
-	// Always register end frame updates. This path is short circuited if a worker thread exists.
-	// If the worker thread is disabled, pump the update from end frame.
-	FCoreDelegates::OnEndFrame.AddStatic(UE::Trace::Update);
-
 	// Update stats every frame.
-	FCoreDelegates::OnEndFrame.AddStatic(TraceAuxiliaryOnEndFrameCallback);
+	GEndFrameDelegateHandle = FCoreDelegates::OnEndFrame.AddStatic(TraceAuxiliaryOnEndFrameCallback);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
 void TraceAuxiliaryOnConnectionCallback()
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(FTraceAux_OnConnection);
+	GTraceAuxiliary.StartWorkerThread();
 	FTraceAuxiliary::OnConnection.Broadcast();
 }
 
@@ -1073,7 +1259,7 @@ static void TraceAuxiliarySetupInitFromConfig(UE::Trace::FInitializeDesc& OutDes
 	}
 
 	// Note that these options can only be used when tracing from a forked process (e.g. server).
-	// For a regular process use command line argument -TraceThreadSleepTime and -TraceTailSizeMb
+	// For a regular process use command line argument -TraceThreadSleepTime and -TraceTailMb
 
 	int32 SleepTimeConfig = 0;
 	if (GConfig->GetInt(GTraceConfigSection, TEXT("SleepTimeInMS"), SleepTimeConfig, GEngineIni))
@@ -1378,6 +1564,11 @@ static void TraceRegionEnd(const TArray<FString>& Args)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+/// Console commands
+////////////////////////////////////////////////////////////////////////////////
+#if UE_TRACEAUX_CON_CMDS
+
+////////////////////////////////////////////////////////////////////////////////
 static FAutoConsoleCommand TraceAuxiliarySendCmd(
 	TEXT("Trace.Send"),
 	TEXT("<Host> [ChannelSet] - Starts tracing to a trace store."
@@ -1493,6 +1684,8 @@ static FAutoConsoleCommand TraceRegionEndCmd(
 	FConsoleCommandWithArgsDelegate::CreateStatic(TraceRegionEnd)
 );
 
+#endif // UE_TRACEAUX_CON_CMDS
+
 #endif // UE_TRACE_ENABLED
 
 
@@ -1508,10 +1701,11 @@ UE_TRACE_EVENT_BEGIN(Diagnostics, Session2, NoSync|Important)
 	UE_TRACE_EVENT_FIELD(uint8, ConfigurationType)
 	UE_TRACE_EVENT_FIELD(uint8, TargetType)
 	UE_TRACE_EVENT_FIELD(uint32[], InstanceId)
+	UE_TRACE_EVENT_FIELD(UE::Trace::AnsiString, VFSPaths)
 UE_TRACE_EVENT_END()
 
 ////////////////////////////////////////////////////////////////////////////////
-static bool StartFromCommandlineArguments(const TCHAR* CommandLine, bool& bOutStartWorkerThread)
+static bool StartFromCommandlineArguments(const TCHAR* CommandLine)
 {
 #if UE_TRACE_ENABLED
 
@@ -1537,13 +1731,6 @@ static bool StartFromCommandlineArguments(const TCHAR* CommandLine, bool& bOutSt
 	// Setup options
 	FTraceAuxiliary::FOptions Opts;
 	Opts.bTruncateFile = FParse::Param(CommandLine, TEXT("tracefiletrunc"));
-
-	const bool bWorkerThreadAllowed = FGenericPlatformProcess::SupportsMultithreading() || FForkProcessHelper::IsForkedMultithreadInstance();
-
-	if (!bWorkerThreadAllowed || FParse::Param(FCommandLine::Get(), TEXT("notracethreading")))
-	{
-		Opts.bNoWorkerThread = true;
-	}
 
 	// Find if a connection type is specified
 	FString Parameter;
@@ -1594,11 +1781,6 @@ static bool StartFromCommandlineArguments(const TCHAR* CommandLine, bool& bOutSt
 		return false;
 	}
 
-	// Trace's worker thread should really only be started by Trace itself as
-	// order is important. At the very least it must be done after Trace is
-	// initialized. It isn't yet here so we defer it.
-	bOutStartWorkerThread = !Opts.bNoWorkerThread;
-	Opts.bNoWorkerThread = true;
 
 	// Finally start tracing to the requested connection
 	return FTraceAuxiliary::Start(Type, Target, *Channels, &Opts);
@@ -1614,29 +1796,18 @@ FTraceAuxiliary::FOnTraceStopped FTraceAuxiliary::OnTraceStopped;
 FTraceAuxiliary::FOnSnapshotSaved FTraceAuxiliary::OnSnapshotSaved;
 
 ////////////////////////////////////////////////////////////////////////////////
-#if UE_TRACE_ENABLED
-
 static bool TraceAuxiliaryStartShared(const TCHAR* Channels, const FTraceAuxiliary::FOptions* Options, const FTraceAuxiliary::FLogCategoryAlias& LogCategory)
 {
+#if UE_TRACE_MINIMAL_ENABLED
 	if (GTraceAuxiliary.IsParentProcessAndPreFork())
 	{
 		return false;
 	}
 
-
 	if (GTraceAuxiliary.IsConnected())
 	{
 		UE_LOG_REF(LogCategory, Error, TEXT("Unable to start trace, already tracing to %s"), *GTraceAuxiliary.GetDest());
 		return false;
-	}
-
-	// Make sure the worker thread is started unless explicitly opt out.
-	if (!Options || !Options->bNoWorkerThread)
-	{
-		if (FGenericPlatformProcess::SupportsMultithreading() || FForkProcessHelper::IsForkedMultithreadInstance())
-		{
-			GTraceAuxiliary.StartWorkerThread();
-		}
 	}
 
 	if (Channels)
@@ -1649,15 +1820,16 @@ static bool TraceAuxiliaryStartShared(const TCHAR* Channels, const FTraceAuxilia
 	}
 
 	return true;
+#else // UE_TRACE_MINIMAL_ENABLED
+	return false;
+#endif
 }
-
-#endif // UE_TRACE_ENABLED
 
 ////////////////////////////////////////////////////////////////////////////////
 bool FTraceAuxiliary::Start(EConnectionType Type, const TCHAR* Target, const TCHAR* Channels, FOptions* Options, const FLogCategoryAlias& LogCategory)
 {
-#if UE_TRACE_ENABLED
-	// Use StartCustom function to start a custom trace
+#if UE_TRACE_MINIMAL_ENABLED
+	// Use the Relay function to start a trace relay.
 	check(Type != EConnectionType::Relay);
 
 	TRACE_CPUPROFILER_EVENT_SCOPE(FTraceAux_Start);
@@ -1687,8 +1859,8 @@ bool FTraceAuxiliary::Start(EConnectionType Type, const TCHAR* Target, const TCH
 ////////////////////////////////////////////////////////////////////////////////
 bool FTraceAuxiliary::Relay(UPTRINT Handle, UE::Trace::IoWriteFunc WriteFunc, UE::Trace::IoCloseFunc CloseFunc, const TCHAR* Channels, const FOptions* Options)
 {
-#if UE_TRACE_ENABLED
-	TRACE_CPUPROFILER_EVENT_SCOPE(FTraceAux_Start);
+#if UE_TRACE_MINIMAL_ENABLED
+	TRACE_CPUPROFILER_EVENT_SCOPE(FTraceAux_Relay);
 
 	if (!TraceAuxiliaryStartShared(Channels, Options, LogTrace))
 	{
@@ -1696,6 +1868,7 @@ bool FTraceAuxiliary::Relay(UPTRINT Handle, UE::Trace::IoWriteFunc WriteFunc, UE
 	}
 
 	uint16 SendFlags = (Options && Options->bExcludeTail) ? UE::Trace::FSendFlags::ExcludeTail : 0;
+
 	return GTraceAuxiliary.ConnectRelay(Handle, WriteFunc, CloseFunc, SendFlags);
 #else
 	return false;
@@ -1705,7 +1878,7 @@ bool FTraceAuxiliary::Relay(UPTRINT Handle, UE::Trace::IoWriteFunc WriteFunc, UE
 ////////////////////////////////////////////////////////////////////////////////
 bool FTraceAuxiliary::Stop()
 {
-#if UE_TRACE_ENABLED
+#if UE_TRACE_MINIMAL_ENABLED
 	return GTraceAuxiliary.Stop();
 #else
 	return false;
@@ -1715,7 +1888,7 @@ bool FTraceAuxiliary::Stop()
 ////////////////////////////////////////////////////////////////////////////////
 bool FTraceAuxiliary::Pause()
 {
-#if UE_TRACE_ENABLED
+#if UE_TRACE_MINIMAL_ENABLED
 	GTraceAuxiliary.PauseChannels();
 #endif
 	return true;
@@ -1724,7 +1897,7 @@ bool FTraceAuxiliary::Pause()
 ////////////////////////////////////////////////////////////////////////////////
 bool FTraceAuxiliary::IsPaused()
 {
-#if UE_TRACE_ENABLED
+#if UE_TRACE_MINIMAL_ENABLED
 	return GTraceAuxiliary.IsPaused();
 #else
 	return false;
@@ -1734,7 +1907,7 @@ bool FTraceAuxiliary::IsPaused()
 ////////////////////////////////////////////////////////////////////////////////
 bool FTraceAuxiliary::Resume()
 {
-#if UE_TRACE_ENABLED
+#if UE_TRACE_MINIMAL_ENABLED
 	GTraceAuxiliary.ResumeChannels();
 #endif
 	return true;
@@ -1743,7 +1916,7 @@ bool FTraceAuxiliary::Resume()
 ////////////////////////////////////////////////////////////////////////////////
 bool FTraceAuxiliary::WriteSnapshot(const TCHAR* InFilePath)
 {
-#if UE_TRACE_ENABLED
+#if UE_TRACE_MINIMAL_ENABLED
 	TRACE_CPUPROFILER_EVENT_SCOPE(FTraceAux_WriteSnapshot);
 	return GTraceAuxiliary.WriteSnapshot(InFilePath, LogTrace);
 #else
@@ -1754,7 +1927,7 @@ bool FTraceAuxiliary::WriteSnapshot(const TCHAR* InFilePath)
 ////////////////////////////////////////////////////////////////////////////////
 bool FTraceAuxiliary::SendSnapshot(const TCHAR* Host, uint32 Port)
 {
-#if UE_TRACE_ENABLED
+#if UE_TRACE_MINIMAL_ENABLED
 	TRACE_CPUPROFILER_EVENT_SCOPE(FTraceAux_SendSnapshot);
 	return GTraceAuxiliary.SendSnapshot(Host, Port, LogTrace);
 #else
@@ -1763,7 +1936,7 @@ bool FTraceAuxiliary::SendSnapshot(const TCHAR* Host, uint32 Port)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-#if UE_TRACE_ENABLED
+#if UE_TRACE_MINIMAL_ENABLED
 static void TraceAuxiliaryAddPostForkCallback(const TCHAR* CommandLine)
 {
 	if (GTraceAutoStart)
@@ -1808,12 +1981,12 @@ void FTraceAuxiliary::Initialize(const TCHAR* CommandLine)
 	// Auto launch Unreal Trace Server for certain configurations
 	if (!(FParse::Param(CommandLine, TEXT("notraceserver")) || FParse::Param(CommandLine, TEXT("buildmachine"))))
 	{
-		TRACE_CPUPROFILER_EVENT_SCOPE(FTraceAux_LaunchUnrealTrace);
+		TRACE_CPUPROFILER_EVENT_SCOPE(FTraceAux_Launch_UTS);
 		FTraceServerControls::Start();
 	}
 #endif
 
-#if UE_TRACE_ENABLED
+#if UE_TRACE_MINIMAL_ENABLED
 
 	// Setup message callback so we get feedback from TraceLog
 	UE::Trace::SetMessageCallback(&TraceAuxiliaryOnMessageCallback);
@@ -1858,6 +2031,8 @@ void FTraceAuxiliary::Initialize(const TCHAR* CommandLine)
 	const uint32 CommandLineLen = FCString::Strlen(CommandLine);
 	const uint32 BranchNameLen = FCString::Strlen(BranchName);
 	const uint32 BuildVersionLen = FCString::Strlen(BuildVersion);
+	const char* VFSPaths = BuildSettings::GetVfsPaths();
+	const uint32 VFSPathsLen = FCStringAnsi::Strlen(VFSPaths);
 	const uint32 DataSize =
 		(PlatformLen * sizeof(ANSICHAR)) +
 		(AppNameLen * sizeof(ANSICHAR)) +
@@ -1865,7 +2040,8 @@ void FTraceAuxiliary::Initialize(const TCHAR* CommandLine)
 		(CommandLineLen * sizeof(TCHAR)) +
 		(BranchNameLen * sizeof(TCHAR)) +
 		(BuildVersionLen * sizeof(TCHAR)) +
-		(InstanceIdSize * sizeof(uint32));
+		(InstanceIdSize * sizeof(uint32)) +
+		(VFSPathsLen * sizeof(ANSICHAR));
 
 	FGuid InstanceGuid = FApp::GetInstanceId();
 	uint32 InstanceId[InstanceIdSize];
@@ -1878,22 +2054,26 @@ void FTraceAuxiliary::Initialize(const TCHAR* CommandLine)
 		<< Session2.Platform(PREPROCESSOR_TO_STRING(UBT_COMPILED_PLATFORM), PlatformLen)
 		<< Session2.AppName(AppName, AppNameLen)
 		<< Session2.ProjectName(ProjectName, ProjectNameLen)
-		<< Session2.CommandLine(CommandLine, CommandLineLen)
 		<< Session2.Branch(BranchName, BranchNameLen)
 		<< Session2.BuildVersion(BuildVersion, BuildVersionLen)
 		<< Session2.Changelist(BuildSettings::GetCurrentChangelist())
 		<< Session2.ConfigurationType(uint8(FApp::GetBuildConfiguration()))
 		<< Session2.TargetType(uint8(FApp::GetBuildTargetType()))
-		<< Session2.InstanceId(InstanceId, InstanceIdSize);
+		<< Session2.InstanceId(InstanceId, InstanceIdSize)
+#if UE_TRACEAUX_FULL
+		<< Session2.CommandLine(CommandLine, CommandLineLen)
+		<< Session2.VFSPaths(VFSPaths, VFSPathsLen)
+#endif
+		;
 
 	// Attempt to send trace data somewhere from the command line. It perhaps
 	// seems odd to do this before initializing Trace, but it is done this way
 	// to support disabling the "important" cache without losing any events.
-	bool bShouldStartWorkerThread = false;
-	StartFromCommandlineArguments(CommandLine, bShouldStartWorkerThread);
+	const bool bWasConnectedFromCmdLine = StartFromCommandlineArguments(CommandLine);
 
 	// Emit empty stats once (to ensure all stats/counters start from zero).
 	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(FTraceAux_InitialStats);
 		UE::Trace::FStatistics Stats;
 		TraceAuxiliaryEmitStats(Stats);
 	}
@@ -1910,10 +2090,29 @@ void FTraceAuxiliary::Initialize(const TCHAR* CommandLine)
 #endif
 	TraceAuxiliarySetupInitFromConfig(Desc);
 
-	Desc.bUseWorkerThread = bShouldStartWorkerThread;
 	Desc.bUseImportantCache = (FParse::Param(CommandLine, TEXT("tracenocache")) == false);
 	Desc.OnConnectionFunc = &TraceAuxiliaryOnConnectionCallback;
 	Desc.OnUpdateFunc = &TraceAuxiliaryOnTraceUpdateCallback;
+
+	// Determine if the worker thread is allowed
+	if (!FGenericPlatformProcess::SupportsMultithreading() || FParse::Param(FCommandLine::Get(), TEXT("notracethreading")))
+	{
+		GWorkerThreadConfig = EWorkerThreadConfig::Never;
+		Desc.bUseWorkerThread = false;
+	}
+	else
+	{
+		// If allowed start worker thread if trace is started using command line argument,
+		// otherwise start on demand. For the editor we always want to start a worker thread
+		// since there is a lot of time until frames are reliably pumped.
+		Desc.bUseWorkerThread = bWasConnectedFromCmdLine || UE_EDITOR;
+		GWorkerThreadConfig = Desc.bUseWorkerThread ? EWorkerThreadConfig::OnInit : EWorkerThreadConfig::OnDemand;
+	}
+
+	if (!Desc.bUseWorkerThread)
+	{
+		GTraceAuxiliary.StartEndFrameUpdate();
+	}
 
 	FGuid SessionGuid;
 	if (!FParse::Value(CommandLine, TEXT("-tracesessionguid="), SessionGuid))
@@ -1927,30 +2126,40 @@ void FTraceAuxiliary::Initialize(const TCHAR* CommandLine)
 		Desc.TailSizeBytes <<= 20;
 	}
 
-	// Memory tracing is very chatty. To reduce load on trace we'll speed up the
-	// worker thread so it can clear events faster.
-	extern bool MemoryTrace_IsActive();
-	if (MemoryTrace_IsActive())
+	if (!FParse::Value(CommandLine, TEXT("-tracethreadsleeptime="), Desc.ThreadSleepTimeInMS))
 	{
-		int32 SleepTimeMs = 5;
-		if (GConfig)
+		// Memory tracing is very chatty. To reduce load on trace we'll speed up the
+		// worker thread so it can clear events faster.
+		extern bool MemoryTrace_IsActive();
+		if (MemoryTrace_IsActive())
 		{
-			GConfig->GetInt(GTraceConfigSection, TEXT("SleepTimeWhenMemoryTracingInMS"), SleepTimeMs, GEngineIni);
-		}
+			int32 SleepTimeMs = 5;
+			if (GConfig)
+			{
+				GConfig->GetInt(GTraceConfigSection, TEXT("SleepTimeWhenMemoryTracingInMS"), SleepTimeMs, GEngineIni);
+			}
 
-		if (Desc.ThreadSleepTimeInMS)
-		{
-			SleepTimeMs = FMath::Min<uint32>(Desc.ThreadSleepTimeInMS, SleepTimeMs);
-		}
+			if (Desc.ThreadSleepTimeInMS)
+			{
+				SleepTimeMs = FMath::Min<uint32>(Desc.ThreadSleepTimeInMS, SleepTimeMs);
+			}
 
-		Desc.ThreadSleepTimeInMS = SleepTimeMs;
+			Desc.ThreadSleepTimeInMS = SleepTimeMs;
+		}
 	}
 
-	UE::Trace::Initialize(Desc);
+	{
+		TRACE_CPUPROFILER_EVENT_SCOPE_STR("UE::Trace::Initialize");
+
+		UE::Trace::Initialize(Desc);
+	}
 
 	// Workaround for the fact that even if StartFromCommandlineArguments will enable channels
 	// specified by the commandline, UE::Trace::Initialize will reset all channels.
 	GTraceAuxiliary.EnableCommandlineChannelsPostInitialize();
+
+	check(IsInGameThread());
+	UE::Trace::ThreadRegister(TEXT("GameThread"), FPlatformTLS::GetCurrentThreadId(), -1);
 
 	// Setup known on connection callbacks
 	OnConnection.AddStatic(FStringTrace::OnConnection);
@@ -1958,17 +2167,31 @@ void FTraceAuxiliary::Initialize(const TCHAR* CommandLine)
 	// Register end frame callbacks
 	GTraceAuxiliary.RegisterEndFrameCallbacks();
 
-	// Initialize callstack tracing. If for any reason memory tracing has been initialized
-	// without callstack tracing we need to use the same allocator. Otherwise use regular malloc. 
-	FMalloc* TraceAllocator = MemoryTrace_GetAllocator();
-	CallstackTrace_Create(TraceAllocator ? TraceAllocator : UE::Private::GMalloc);
-	CallstackTrace_Initialize();
+	// Initialize Callstack tracing.
+	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(FTraceAux_CallstackTrace_Create);
 
-	// By default use 1 msec for stack sampling interval.
-	uint32 Microseconds = 1000;
-	FParse::Value(CommandLine, TEXT("-samplinginterval="), Microseconds);
-	FPlatformEventsTrace::Init(Microseconds);
-	FPlatformEventsTrace::PostInit();
+		// If for any reason, memory tracing has been initialized without callstack tracing,
+		// we need to use the same allocator; otherwise we use the regular malloc.
+		FMalloc* TraceAllocator = MemoryTrace_GetAllocator();
+		CallstackTrace_Create(TraceAllocator ? TraceAllocator : (FMalloc*)UE::Private::GMalloc);
+	}
+	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(FTraceAux_CallstackTrace_Init);
+
+		CallstackTrace_Initialize();
+	}
+
+	// Initialize Platform Events tracing.
+	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(FTraceAux_PlatformEventsTrace_Init);
+
+		// By default use 125 microseconds (8 kHz) for the stack sampling interval.
+		uint32 Microseconds = 125;
+		FParse::Value(CommandLine, TEXT("-samplinginterval="), Microseconds);
+		FPlatformEventsTrace::Init(Microseconds);
+		FPlatformEventsTrace::PostInit();
+	}
 
 	if (GTraceAutoStart)
 	{
@@ -1981,11 +2204,9 @@ void FTraceAuxiliary::Initialize(const TCHAR* CommandLine)
 		});
 	}
 
-	UE::Trace::ThreadRegister(TEXT("GameThread"), FPlatformTLS::GetCurrentThreadId(), -1);
-
 	GTraceAuxiliary.FreezeReadOnlyChannels();
 	UE_LOG(LogTrace, Log, TEXT("Finished trace initialization."));
-#endif //UE_TRACE_ENABLED
+#endif //UE_TRACE_MINIMAL_ENABLED
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -2026,45 +2247,42 @@ void FTraceAuxiliary::Shutdown()
 ////////////////////////////////////////////////////////////////////////////////
 void FTraceAuxiliary::EnableCommandlineChannels()
 {
-#if UE_TRACE_ENABLED
+#if UE_TRACEAUX_CMD_ARGS
 	GTraceAuxiliary.EnableCommandlineChannels();
 #endif
 }
 
-void FTraceAuxiliary::EnableChannels(TConstArrayView<uint32> ChannelIds)
+void FTraceAuxiliary::EnableChannels(TConstArrayView<uint32> ChannelIds, TMap<uint32, FString>* OutErrors)
 {
-#if UE_TRACE_ENABLED
-	GTraceAuxiliary.EnableChannels(ChannelIds);
+#if UE_TRACE_MINIMAL_ENABLED
+	GTraceAuxiliary.EnableChannels(ChannelIds, OutErrors);
 #endif
 }
 
-void FTraceAuxiliary::DisableChannels(TConstArrayView<uint32> ChannelIds)
+void FTraceAuxiliary::DisableChannels(TConstArrayView<uint32> ChannelIds, TMap<uint32, FString>* OutErrors)
 {
-#if UE_TRACE_ENABLED
-	GTraceAuxiliary.DisableChannels(ChannelIds);
+#if UE_TRACE_MINIMAL_ENABLED
+	GTraceAuxiliary.DisableChannels(ChannelIds, OutErrors);
+#endif
+}
+
+void FTraceAuxiliary::EnableChannels(const TCHAR* Channels)
+{
+#if UE_TRACE_MINIMAL_ENABLED
+	GTraceAuxiliary.EnableChannels(Channels, LogTrace);
 #endif
 }
 
 void FTraceAuxiliary::DisableChannels(const TCHAR* Channels)
 {
-#if UE_TRACE_ENABLED
+#if UE_TRACE_MINIMAL_ENABLED
 	GTraceAuxiliary.DisableChannels(Channels, LogTrace);
-#endif
-}
-
-const TCHAR* FTraceAuxiliary::GetTraceDestination()
-{
-#if UE_TRACE_ENABLED
-	static FString TempUnsafe = GTraceAuxiliary.GetDest();
-	return *TempUnsafe;
-#else
-	return nullptr;
 #endif
 }
 
 FString FTraceAuxiliary::GetTraceDestinationString()
 {
-#if UE_TRACE_ENABLED
+#if UE_TRACE_MINIMAL_ENABLED
 	return GTraceAuxiliary.GetDest();
 #else
 	return FString();
@@ -2073,7 +2291,7 @@ FString FTraceAuxiliary::GetTraceDestinationString()
 
 bool FTraceAuxiliary::IsConnected()
 {
-#if UE_TRACE_ENABLED
+#if UE_TRACE_MINIMAL_ENABLED
 	return GTraceAuxiliary.IsConnected();
 #else
 	return false;
@@ -2082,7 +2300,7 @@ bool FTraceAuxiliary::IsConnected()
 
 bool FTraceAuxiliary::IsConnected(FGuid& OutSessionGuid, FGuid& OutTraceGuid)
 {
-#if UE_TRACE_ENABLED
+#if UE_TRACE_MINIMAL_ENABLED
 	return GTraceAuxiliary.IsConnected(OutSessionGuid, OutTraceGuid);
 #else
 	return false;
@@ -2091,7 +2309,7 @@ bool FTraceAuxiliary::IsConnected(FGuid& OutSessionGuid, FGuid& OutTraceGuid)
 
 FTraceAuxiliary::EConnectionType FTraceAuxiliary::GetConnectionType()
 {
-#if UE_TRACE_ENABLED
+#if UE_TRACE_MINIMAL_ENABLED
 	return GTraceAuxiliary.GetConnectionType();
 #else
 	return FTraceAuxiliary::EConnectionType::None;
@@ -2121,6 +2339,7 @@ UE::Trace::FInitializeDesc const* FTraceAuxiliary::GetInitializeDesc()
 
 void FTraceAuxiliary::EnumerateFixedChannelPresets(PresetCallback Callback)
 {
+#if UE_TRACE_ENABLED
 	if (Callback(GDefaultChannels) == EEnumerateResult::Stop)
 	{
 		return;
@@ -2135,6 +2354,7 @@ void FTraceAuxiliary::EnumerateFixedChannelPresets(PresetCallback Callback)
 	{
 		return;
 	}
+#endif
 }
 
 void FTraceAuxiliary::EnumerateChannelPresetsFromSettings(PresetCallback Callback)
@@ -2159,7 +2379,7 @@ void FTraceAuxiliary::EnumerateChannelPresetsFromSettings(PresetCallback Callbac
 
 FTraceAuxiliary::ETraceSystemStatus FTraceAuxiliary::GetTraceSystemStatus()
 {
-#if UE_TRACE_ENABLED
+#if UE_TRACE_MINIMAL_ENABLED
 	EConnectionType ConnectionType = GetConnectionType();
 	if (ConnectionType == EConnectionType::Network)
 	{
@@ -2168,6 +2388,10 @@ FTraceAuxiliary::ETraceSystemStatus FTraceAuxiliary::GetTraceSystemStatus()
 	else if (ConnectionType == EConnectionType::File)
 	{
 		return ETraceSystemStatus::TracingToFile;
+	}
+	else if (ConnectionType == EConnectionType::Relay)
+	{
+		return ETraceSystemStatus::TracingToCustomRelay;
 	}
 	else
 	{
@@ -2184,7 +2408,7 @@ void FTraceAuxiliary::TryAutoConnect()
 #if UE_TRACE_ENABLED
 	TRACE_CPUPROFILER_EVENT_SCOPE(FTraceAux_TryAutoConnect);
 #if PLATFORM_WINDOWS
-	if (GTraceAutoStart && !IsConnected())
+	if (GTraceAutoStart && !IsConnected() && !GTraceAuxiliary.IsParentProcessAndPreFork())
 	{
 		// If we can detect a named event it means UnrealInsights (Browser Mode) is running.
 		// In this case, we try to auto-connect with the Trace Server.
@@ -2192,12 +2416,13 @@ void FTraceAuxiliary::TryAutoConnect()
 		if (KnownEvent != nullptr)
 		{
 			UE_LOG(LogTrace, Display, TEXT("Unreal Insights instance detected, auto-connecting to local trace server..."));
+			GTraceAuxiliary.StartWorkerThread();
 			Start(EConnectionType::Network, TEXT("127.0.0.1"), GTraceAuxiliary.HasCommandlineChannels() ? nullptr : TEXT("default"), nullptr);
 			::CloseHandle(KnownEvent);
 		}
 	}
 #elif PLATFORM_MAC || PLATFORM_LINUX
-	if (GTraceAutoStart && !IsConnected())
+	if (GTraceAutoStart && !IsConnected() && !GTraceAuxiliary.IsParentProcessAndPreFork())
 	{
 		sem_t* AutoConnectSemaphore = sem_open("/UnrealInsightsAutoConnect", O_RDONLY);
 		if (AutoConnectSemaphore != SEM_FAILED)
@@ -2212,6 +2437,8 @@ void FTraceAuxiliary::TryAutoConnect()
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+/// UnrealTraceServer launching
+/////////////////////////////////////////////////////////////////////////////////
 #if UE_TRACE_SERVER_CONTROLS_ENABLED
 
 enum class ELaunchTraceServerCommand

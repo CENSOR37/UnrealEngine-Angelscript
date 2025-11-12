@@ -43,6 +43,10 @@
 #include "/Engine/Private/VirtualTextureMaterial.ush"
 #include "/Engine/Private/MaterialCache/MaterialCacheMaterialCommon.ush"
 
+#if MATERIAL_SKY_ATMOSPHERE && PROJECT_SUPPORT_SKY_ATMOSPHERE
+#include "/Engine/Private/Quantization.ush"
+#endif
+
 // Reduce latency of Nanite material base pass pixel shaders caused by register pressure due to the calculation of WPO
 #if PIXELSHADER && IS_NANITE_SHADING_PASS && IS_BASE_PASS
 	COMPILER_FORCE_WAVE32_MODE
@@ -112,6 +116,7 @@
 
 #if NUM_VIRTUALTEXTURE_SAMPLES || LIGHTMAP_VT_ENABLED
 	#include "/Engine/Private/VirtualTextureCommon.ush"
+	#include "/Engine/Public/IndirectVirtualTextureCommon.ush"
 #endif
 
 #include "/Engine/Private/MaterialTexture.ush"
@@ -170,7 +175,11 @@
 	#define ALLOW_CLIP 1
 #endif
 
+// Material shader uses Front material or root node is converted to Substrate data.
 #define TEMPLATE_USES_SUBSTRATE					(SUBSTRATE_ENABLED && MATERIAL_IS_SUBSTRATE)
+// Material shader is NOT exported to Substrate data (no FrontMaterial or SubstrateTree data). It uses legacy GBuffer data.
+#define TEMPLATE_USES_LEGACYGBUFFERDATA			(SUBSTRATE_ENABLED && !MATERIAL_IS_SUBSTRATE)
+
 #define SUBSTRATE_OPAQUE_MATERIAL				(TEMPLATE_USES_SUBSTRATE && ((!SUBSTRATE_MATERIAL_EXPORT_EXECUTED && MATERIALBLENDING_ANY_TRANSLUCENT<=0) || SUBSTRATE_MATERIAL_EXPORT_FROM_OPAQUE))
 #define SUBSTRATE_TRANSLUCENT_MATERIAL			(TEMPLATE_USES_SUBSTRATE && ((!SUBSTRATE_MATERIAL_EXPORT_EXECUTED && MATERIALBLENDING_ANY_TRANSLUCENT>0 ) || SUBSTRATE_MATERIAL_EXPORT_FROM_TRANSLUCENT))
 #define SUBSTRATE_OPAQUE_DEFERRED				(SUBSTRATE_OPAQUE_MATERIAL && !FORWARD_SHADING)
@@ -199,7 +208,15 @@
 #else
 	#define SubstratePublicStruct Substrate
 #endif
+
+#ifndef ALLOW_SUBSTRATE_PUBLIC_ACCESS
+#define ALLOW_SUBSTRATE_PUBLIC_ACCESS 0
+#endif
+
+#if !SUBSTRATE_OPAQUE_DEFERRED || ALLOW_SUBSTRATE_PUBLIC_ACCESS
 #include "/Engine/Public/SubstratePublic.ush"
+#endif
+
 #undef SubstratePublicStruct
 
 #else
@@ -416,6 +433,7 @@ struct FMaterialPixelParameters
 
 	/** Normalized world space normal. */
 	half3 WorldNormal;
+	half3 NormalDistribution;
 	
 	/** Normalized world space tangent. */
 	half3 WorldTangent;
@@ -627,6 +645,8 @@ struct FMaterialPixelParameters
 
 	FMaterialLWCData LWCData;
 };
+
+%{material_cache_types}
 
 /**
  * Compile out calls to StoreTexCoordScale if we're not doing texcoord scale analysis
@@ -2345,7 +2365,12 @@ float3 MaterialExpressionSkyAtmosphereViewLuminance(FMaterialPixelParameters Par
 	float3 SkyAtmosphereViewLuminance = Texture2DSampleLevel(View.SkyViewLutTexture, View.SkyViewLutTextureSampler, SkyViewLutUv, 0.0f).rgb;
 	SkyAtmosphereViewLuminance *= ResolvedView.SkyAtmosphereSkyLuminanceFactor.rgb;
 	SkyAtmosphereViewLuminance *= ResolvedView.OneOverPreExposure;
-	
+
+	if (ResolvedView.RealTimeReflectionCapture == 0.0f)
+	{
+		SkyAtmosphereViewLuminance.rgb = QuantizeFloatColor(SkyAtmosphereViewLuminance.rgb, ResolvedView.SceneColorTextureFormatQuantizationError, Parameters.SvPosition.xy, QUANTIZE_NOISE_INTERLEAVEDGRADIENT);
+	}
+
 #if SUPPORT_PRIMITIVE_ALPHA_HOLDOUT
 	if (IsSkyAtmosphereHoldout(View.EnvironmentComponentsFlags) && View.bPrimitiveAlphaHoldoutEnabled)
 	{
@@ -2425,11 +2450,19 @@ float2 SceneWithoutSingleLayerWaterInvTextureSize;
 */
 float MaterialExpressionSceneDepthWithoutWater(float2 ViewportUV, float FallbackDepth)
 {
-#if MATERIAL_SHADINGMODEL_SINGLELAYERWATER && !SCENE_TEXTURES_DISABLED && (SINGLE_LAYER_WATER_SHADING_QUALITY != SINGLE_LAYER_WATER_SHADING_QUALITY_MOBILE_WITH_DEPTH_BUFFER)
+#if MATERIAL_SHADINGMODEL_SINGLELAYERWATER && !HIT_PROXY_SHADER && !SCENE_TEXTURES_DISABLED && (SINGLE_LAYER_WATER_SHADING_QUALITY != SINGLE_LAYER_WATER_SHADING_QUALITY_MOBILE_WITH_DEPTH_BUFFER)
+
+#if MOBILE_SUPPORTS_SM5_MATERIAL_NODES
+	const float4 SLWBufferBilinearUVMinMax = View.BufferSizeAndInvSize.zwzw * (ResolvedView.ViewRectMinAndSize.xyxy + float4(0.55f, 0.55f, ResolvedView.ViewRectMinAndSize.zw - 0.55f));
+	const float2 ClampedViewportUV = clamp(ViewportUV, SLWBufferBilinearUVMinMax.xy, SLWBufferBilinearUVMinMax.zw);
+	float WaterDeviceZ = WaterSampleSceneDepthWithoutWater(MobileBasePass.SceneDepthCopyTexture, MobileBasePass.SceneDepthCopySampler, ClampedViewportUV, View.BufferSizeAndInvSize.xy, View.BufferSizeAndInvSize.zw);
+#else
 	const float2 ClampedViewportUV = clamp(ViewportUV, SingleLayerWater.SceneWithoutSingleLayerWaterMinMaxUV.xy, SingleLayerWater.SceneWithoutSingleLayerWaterMinMaxUV.zw);
 	float WaterDeviceZ = WaterSampleSceneDepthWithoutWater(SingleLayerWater.SceneDepthWithoutSingleLayerWaterTexture, SingleLayerWaterSceneDepthSampler, ClampedViewportUV, 
 		SingleLayerWater.SceneWithoutSingleLayerWaterTextureSize, SingleLayerWater.SceneWithoutSingleLayerWaterInvTextureSize);
+#endif
 	return ConvertFromDeviceZ(WaterDeviceZ);
+
 #elif POST_PROCESS_MATERIAL
 	if (bSceneDepthWithoutWaterTextureAvailable)
 	{
@@ -3100,6 +3133,10 @@ MaterialFloat4 MobileSceneTextureLookup(inout FMaterialPixelParameters Parameter
 		return 1;
 	case PPI_CustomStencil:
 		return GBuffer.CustomStencil;
+	case PPI_StoredBaseColor:
+		return MaterialFloat4(GBuffer.StoredBaseColor, 0);
+	case PPI_StoredSpecular:
+		return MaterialFloat4(GBuffer.StoredSpecular.rrr, 0);
 	case PPI_WorldTangent:
 		return MaterialFloat4(GBuffer.WorldTangent, 0);
 #ifdef POST_PROCESS_PROPAGATE_ALPHA_INPUT
@@ -3268,38 +3305,36 @@ float4 SceneTextureLookup(float2 UV, int SceneTextureIndex, bool bFiltered)
 		case PPI_IsFirstPerson:			return 0.0f;
 		}
 	}
-	#elif SUBTRATE_GBUFFER_FORMAT==1 && !SHADING_PATH_MOBILE // Not on mobile that is not using dbuffer decal but the legacy GBuffer blending.
+	#elif SUBSTRATE_ENABLED && (SUBSTRATE_GBUFFER_FORMAT==0 || SUBSTRATE_GBUFFER_FORMAT==1) && !SHADING_PATH_MOBILE // Not on mobile that is not using dbuffer decal but the legacy GBuffer blending.
 	{
-		FSubstrateGBuffer SubstrateGBuffer = SubstratePublic_GetSubstrateGBufferFromFirstBSDF(PixelPos);
-		BRANCH
-		if (SubstrateGBuffer.bIsValid > 0)
+		#if !SUBSTRATE_OPAQUE_DEFERRED || ALLOW_SUBSTRATE_PUBLIC_ACCESS // Prevents opaque material to sample the Gbuffer.
+		FSubstrateGBuffer SubstrateGBuffer = SubstratePublic_GetSubstrateGBufferFromFirstBSDF(PixelPos, false/*bGetNormalizedNormal*/);
+		switch (SceneTextureIndex)
 		{
-			switch (SceneTextureIndex)
-			{
-				// order needs to match to ESceneTextureId
-				case PPI_DiffuseColor:			return float4(SubstrateGBuffer.DiffuseColor, 0);
-				case PPI_SpecularColor:			return float4(SubstrateGBuffer.SpecularColor, 0);
-				case PPI_SubsurfaceColor:		return float4(SubstrateGBuffer.SubsurfaceColor, 0);
-				case PPI_BaseColor:				return float4(SubstrateGBuffer.BaseColor, 0);
-				case PPI_Specular:				return SubstrateGBuffer.Specular;
-				case PPI_Metallic:				return SubstrateGBuffer.Metallic;
-				case PPI_WorldNormal:			return float4(SubstrateGBuffer.WorldNormal, 0);
-				case PPI_Opacity:				return SubstrateGBuffer.Opacity;
-				case PPI_Roughness:				return SubstrateGBuffer.Roughness;
-				case PPI_MaterialAO:			return SubstrateGBuffer.MaterialAO;
-				case PPI_ShadingModelColor:		return float4(SubstrateGBuffer.ShadingModelColor, 1);
-				case PPI_ShadingModelID:		return float4(SubstrateGBuffer.ShadingModelID, 0, 0, 0);
-				case PPI_StoredBaseColor:		return float4(SubstrateGBuffer.StoredBaseColor, 0);
-				case PPI_StoredSpecular:		return float4(SubstrateGBuffer.StoredSpecular.rrr, 0);
-				case PPI_WorldTangent:			return float4(SubstrateGBuffer.WorldTangent, 0);
-				case PPI_Anisotropy:			return SubstrateGBuffer.Anisotropy;
-				case PPI_IsFirstPerson:			return SubstrateGBuffer.bIsFirstPerson ? 1.0f : 0.0f;
-			}
+			// order needs to match to ESceneTextureId
+			case PPI_DiffuseColor:			return float4(SubstrateGBuffer.DiffuseColor, 0);
+			case PPI_SpecularColor:			return float4(SubstrateGBuffer.SpecularColor, 0);
+			case PPI_SubsurfaceColor:		return float4(SubstrateGBuffer.SubsurfaceColor, 0);
+			case PPI_BaseColor:				return float4(SubstrateGBuffer.BaseColor, 0);
+			case PPI_Specular:				return SubstrateGBuffer.Specular;
+			case PPI_Metallic:				return SubstrateGBuffer.Metallic;
+			case PPI_WorldNormal:			return float4(SubstrateGBuffer.WorldNormal, 0);
+			case PPI_Opacity:				return SubstrateGBuffer.Opacity;
+			case PPI_Roughness:				return SubstrateGBuffer.Roughness;
+			case PPI_MaterialAO:			return SubstrateGBuffer.MaterialAO;
+			case PPI_ShadingModelColor:		return float4(SubstrateGBuffer.ShadingModelColor, 1);
+			case PPI_ShadingModelID:		return float4(SubstrateGBuffer.ShadingModelID, 0, 0, 0);
+			case PPI_StoredBaseColor:		return float4(SubstrateGBuffer.StoredBaseColor, 0);
+			case PPI_StoredSpecular:		return float4(SubstrateGBuffer.StoredSpecular.rrr, 0);
+			case PPI_WorldTangent:			return float4(SubstrateGBuffer.WorldTangent, 0);
+			case PPI_Anisotropy:			return SubstrateGBuffer.Anisotropy;
+			case PPI_IsFirstPerson:			return SubstrateGBuffer.bIsFirstPerson ? 1.0f : 0.0f;
 		}
+		#endif
 	}
 	#else // SUBSTRATE_ENABLED
 	{
-		FScreenSpaceData ScreenSpaceData = GetScreenSpaceData(UV, false);
+		FScreenSpaceData ScreenSpaceData = GetScreenSpaceData(UV, false/*bGetNormalizedNormal*/);
 		switch (SceneTextureIndex)
 		{
 			// order needs to match to ESceneTextureId
@@ -3361,10 +3396,35 @@ float4 SceneTextureFetchFunc(FMaterialPixelParameters Parameters, int SceneTextu
 {
 	return SceneTextureFetchFunc(Parameters, SceneTextureIndex, float2(PixelOffsetX, PixelOffsetY));
 }
+
+float4 SceneTextureLookupCommon(FMaterialPixelParameters Parameters, float2 UV, int SceneTextureIndex, bool bFiltered)
+{
+#if SHADING_PATH_MOBILE
+	return MobileSceneTextureLookup(Parameters, SceneTextureIndex, UV);
+#else
+	return SceneTextureLookup(UV, SceneTextureIndex, bFiltered);
+#endif
+}
+
+// SceneTextureLookup function used by new translator.  Shading path agnostic, and handles conditional application of exposure scale, so generated code doesn't need to vary.
+float4 SceneTextureLookup(FMaterialPixelParameters Parameters, float2 UV, int SceneTextureIndex, bool bFiltered)
+{
+#if SHADING_PATH_MOBILE
+	float4 Lookup = MobileSceneTextureLookup(Parameters, SceneTextureIndex, UV);
+#else
+	float4 Lookup = SceneTextureLookup(UV, SceneTextureIndex, bFiltered);
+#endif
+#if POST_PROCESS_MATERIAL && POST_PROCESS_MATERIAL_BEFORE_TONEMAP && !POST_PROCESS_DISABLE_PRE_EXPOSURE_SCALE
+	if (SceneTextureIndex >= PPI_PostProcessInput0 && SceneTextureIndex <= PPI_PostProcessInput6)
+	{
+		Lookup.xyz *= View.OneOverPreExposure;
+	}
+#endif
+	return Lookup;
+}
 #endif // NEEDS_SCENE_TEXTURES
 
-#if SHADING_PATH_DEFERRED
-
+#if SHADING_PATH_DEFERRED || MOBILE_DEFERRED_SHADING
 
 /** Applies an offset to the scene texture lookup and decodes the HDR linear space color and alpha. */
 float4 DecodeSceneColorAndAlpharForMaterialNode(float2 ScreenUV)
@@ -3390,7 +3450,7 @@ float3 DecodeSceneColorForMaterialNode(float2 ScreenUV)
 	return DecodeSceneColorAndAlpharForMaterialNode(ScreenUV).rgb;
 }
 
-#endif // SHADING_PATH_DEFERRED
+#endif // SHADING_PATH_DEFERRED || MOBILE_DEFERRED_SHADING
 
 float4 MaterialExpressionDBufferTextureLookup(FMaterialPixelParameters Parameters, float2 BufferUV, int DBufferTextureIndex)
 {
@@ -3425,8 +3485,7 @@ float4 MaterialExpressionDBufferTextureLookup(FMaterialPixelParameters Parameter
 MaterialFloat2 GetDefaultPathTracingBufferTextureUV(FMaterialPixelParameters Parameters, const uint PathTracingBufferTextureIndex)
 {
 	float2 ViewportUV = GetViewportUV(Parameters);
-#if POST_PROCESS_MATERIAL && SHADING_PATH_DEFERRED && MATERIAL_PATH_TRACING_BUFFER_READ
-	
+#if POST_PROCESS_MATERIAL && SHADING_PATH_DEFERRED && MATERIAL_PATH_TRACING_BUFFER_READ && PATH_TRACING_POST_PROCESS_MATERIAL
 	switch (PathTracingBufferTextureIndex)
 	{
 	case 0: return ViewportUV * PathTracingPostProcessInput_0_UVViewportSize + PathTracingPostProcessInput_0_UVViewportMin;
@@ -3441,7 +3500,7 @@ MaterialFloat2 GetDefaultPathTracingBufferTextureUV(FMaterialPixelParameters Par
 
 float4 MaterialExpressionPathTracingBufferTextureLookup(FMaterialPixelParameters Parameters, float2 BufferUV, int PathTracingBufferTextureIndex)
 {
-#if POST_PROCESS_MATERIAL && SHADING_PATH_DEFERRED && MATERIAL_PATH_TRACING_BUFFER_READ
+#if POST_PROCESS_MATERIAL && SHADING_PATH_DEFERRED && MATERIAL_PATH_TRACING_BUFFER_READ && PATH_TRACING_POST_PROCESS_MATERIAL
 	switch (PathTracingBufferTextureIndex)
 	{
 	case 0:	return Texture2DSample(PathTracingPostProcessInput_0_Texture, PathTracingPostProcessInput_0_Sampler, BufferUV);
@@ -3512,7 +3571,11 @@ float4 NeuralBufferOutput(FMaterialPixelParameters Parameters, float4 BufferIndi
 SHADER_PUSH_WARNINGS_STATE
 SHADER_DISABLE_WARNINGS
 
+%{material_cache_common}
+
 %{uniform_material_expressions}
+
+%{custom_functions}
 
 SHADER_POP_WARNINGS_STATE
 
@@ -3893,7 +3956,7 @@ void ApplyMaterialPreviousFirstPersonTransform(FMaterialVertexParameters Paramet
 bool ShouldEnableWorldPositionOffset(FMaterialVertexParameters Parameters)
 {
 #if USES_WORLD_POSITION_OFFSET
-	#if (FEATURE_LEVEL > FEATURE_LEVEL_ES3_1) // Non optional WPO on mobile
+	#if (FEATURE_LEVEL > FEATURE_LEVEL_ES3_1 || MOBILE_SUPPORTS_SM5_MATERIAL_NODES) // Non optional WPO on mobile not supporting sm5 material nodes
 		if (!Parameters.bEvaluateWorldPositionOffset ||
 			(GetPrimitiveData(Parameters).Flags & PRIMITIVE_SCENE_DATA_FLAG_EVALUATE_WORLD_POSITION_OFFSET) == 0)
 		{
@@ -3953,6 +4016,24 @@ float3 GetMaterialPreviousWorldPositionOffset(FMaterialVertexParameters Paramete
 	return float3(0, 0, 0);
 }
 
+float GetMaterialTemporalResponsiveness(FMaterialPixelParameters Parameters)
+{
+	#if HAVE_GetTemporalResponsivenessOutput0 > 0
+		return saturate(GetTemporalResponsivenessOutput0(Parameters));
+	#else
+		return 0;
+	#endif
+}
+
+float3 GetMaterialMotionVectorWorldOffset(FMaterialPixelParameters Parameters)
+{
+	#if HAVE_GetMotionVectorWorldOffsetOutput0 > 0
+		return GetMotionVectorWorldOffsetOutput0(Parameters);
+	#else
+		return float3(0, 0, 0);
+	#endif
+}
+
 // .rgb:SubsurfaceColor, .a:SSProfileId in 0..1 range
 MaterialFloat4 GetMaterialSubsurfaceDataRaw(FPixelMaterialInputs PixelMaterialInputs)
 {
@@ -4006,6 +4087,11 @@ struct FMaterialRefractionData
 	float  RefractionDepthBias;
 };
 
+float GetUnlitMaterialRefractionIOR(in FMaterialRefractionData RefractionData)
+{
+	return RefractionData.Data.x;
+}
+
 float GetMaterialRefractionIOR(in FMaterialRefractionData RefractionData)
 {
 #if REFRACTION_USE_INDEX_OF_REFRACTION
@@ -4047,6 +4133,13 @@ SHADER_PUSH_WARNINGS_STATE
 SHADER_DISABLE_WARNINGS
 void GetMaterialCustomizedUVs(FMaterialVertexParameters Parameters, inout float2 OutTexCoords[NUM_TEX_COORD_INTERPOLATORS])
 {
+	// Always initialise to avoid later operations to potentially cause compiler failure due to read uninitialized value when get_material_customized_u_vs is not defined.
+	UNROLL
+	for (int CoordinateIndex = 0; CoordinateIndex < NUM_TEX_COORD_INTERPOLATORS; CoordinateIndex++)
+	{
+		OutTexCoords[CoordinateIndex] = 0.0f;
+	}
+
 %{get_material_customized_u_vs}
 }
 
@@ -4381,42 +4474,28 @@ float DitheredOpacityMaskToOpacity(float Mask)
 }
 #endif
 
+#if MATERIALBLENDING_MASKED
+float GetDitheredMaterialMask(FPixelMaterialInputs PixelMaterialInputs, uint2 SvPosition, uint FrameIndex)
+{
+	#if MATERIAL_DITHER_OPACITY_MASK
+		// New dithering based on Blue noise
+		float Noise2  = ViewScalarBlueNoise(SvPosition.xy, FrameIndex);
+		const float LegacyAdjustement = 0.83f; // This is required to get the same look and empty areas as the legacy one.
+		float Dither = LegacyAdjustement * Noise2;
+
+		return GetMaterialMask(PixelMaterialInputs) + Dither - 0.5f;
+	#else
+		return GetMaterialMask(PixelMaterialInputs);
+	#endif
+}
+#endif
+
 void GetMaterialCoverageAndClipping(FMaterialPixelParameters Parameters, FPixelMaterialInputs PixelMaterialInputs)
 {
 	ClipLODTransition(Parameters);
 
 #if MATERIALBLENDING_MASKED && !SINGLE_LAYER_WATER_NO_DISCARD
-	#if MATERIAL_DITHER_OPACITY_MASK
-
-	#if 0
-		/*
-		5 value dither. Every value present in +
-		012
-		234
-		401
-		*/
-		float2 Pos = Parameters.SvPosition.xy;
-		
-		float2 DepthGrad = {
-			ddx( Parameters.SvPosition.z ),
-			ddy( Parameters.SvPosition.z )
-		};
-		//Pos = floor( Pos + DepthGrad * float2( 4093, 3571 ) );
-
-		float Dither5 = frac( ( Pos.x + Pos.y * 2 - 1.5 + ResolvedView.TemporalAAParams.x ) / 5 );
-		float Noise = frac( dot( float2( 171.0, 231.0 ) / 71, Pos.xy ) );
-		float Dither = ( Dither5 * 5 + Noise ) * (1.0 / 6.0);
-	#else
-		// New dithering based on Blue noise
-		float Noise2  = ViewScalarBlueNoise(Parameters.SvPosition.xy, View.StateFrameIndex);
-		const float LegacyAdjustement = 0.83f; // This is required to get the same look and empty areas as the legacy one.
-		float Dither = LegacyAdjustement * Noise2;
-	#endif
-
-		clip( GetMaterialMask(PixelMaterialInputs) + Dither - 0.5 );
-	#else
-		clip(GetMaterialMask(PixelMaterialInputs));
-	#endif
+	clip(GetDitheredMaterialMask(PixelMaterialInputs, Parameters.SvPosition.xy, View.StateFrameIndex));
 #endif
 }
 
@@ -4624,7 +4703,7 @@ half3x3 AssembleTangentToWorld( half3 TangentToWorld0, half4 TangentToWorld2 )
 }
 
 // Whether the material shader should output pixel depth offset
-#define OUTPUT_PIXEL_DEPTH_OFFSET (WANT_PIXEL_DEPTH_OFFSET && !IS_NANITE_PASS && ((MATERIALBLENDING_SOLID || MATERIALBLENDING_MASKED) || (TRANSLUCENT_WRITING_VELOCITY)))
+#define OUTPUT_PIXEL_DEPTH_OFFSET (WANT_PIXEL_DEPTH_OFFSET && !VIRTUAL_TEXTURE_OUTPUT && !IS_NANITE_PASS && ((MATERIALBLENDING_SOLID || MATERIALBLENDING_MASKED) || (TRANSLUCENT_WRITING_VELOCITY)))
 
 // Whether to use the hidden d3d11 feature that supports depth writes with ZCull by only pushing into the screen
 //@todo - use for other SM5 platforms
@@ -4787,3 +4866,7 @@ void GetEyeNormals(
   #endif
 #endif
 }
+
+#if MATERIAL_CACHE
+%{material_cache_pass}
+#endif // MATERIAL_CACHE

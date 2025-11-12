@@ -3,11 +3,13 @@
 
 #include "MoveLibrary/MoverBlackboard.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(MoverBlackboard)
+
 
 
 void UMoverBlackboard::Invalidate(FName ObjName)
 {
-	FRWScopeLock Lock(ObjectsMapLock, SLT_Write);
+	UE::TWriteScopeLock Lock(ObjectsMapLock);
 	ObjectsByName.Remove(ObjName);
 }
 
@@ -18,7 +20,7 @@ void UMoverBlackboard::Invalidate(EInvalidationReason Reason)
 		default:
 		case EInvalidationReason::FullReset:
 		{
-			FRWScopeLock Lock(ObjectsMapLock, SLT_Write);
+			UE::TWriteScopeLock Lock(ObjectsMapLock);
 			ObjectsByName.Empty();
 		}
 		break;

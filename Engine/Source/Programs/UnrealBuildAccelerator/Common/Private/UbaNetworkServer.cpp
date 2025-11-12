@@ -4,12 +4,25 @@
 #include "UbaConfig.h"
 #include "UbaCrypto.h"
 #include "UbaBinaryReaderWriter.h"
+#include "UbaEnvironment.h"
 #include "UbaPlatform.h"
+#include "UbaTrace.h"
 
 namespace uba
 {
 	void NetworkServerCreateInfo::Apply(Config& config, const tchar* tableName)
 	{
+		const ConfigTable* tablePtr = config.GetTable(tableName);
+		if (!tablePtr)
+			return;
+		const ConfigTable& table = *tablePtr;
+		table.GetValueAsU32(recvBufferSize, TC("RecvBufferSize"));
+		table.GetValueAsU32(sendBufferSize, TC("SendBufferSize"));
+		table.GetValueAsU32(workerCount, TC("WorkerCount"));
+		table.GetValueAsU32(sendSize, TC("SendSize"));
+		table.GetValueAsBool(logConnections, TC("LogConnections"));
+		table.GetValueAsBool(useKeepAlive, TC("UseKeepAlive"));
+		table.GetValueAsBool(useMessagePriority, TC("UseMessagePriority"));
 	}
 
 	struct NetworkServer::Client
@@ -377,7 +390,8 @@ namespace uba
 
 			conn.m_client = &client;
 
-			if (client.connectionCount.fetch_add(1) == 0)
+			u32 oldCount = client.connectionCount.fetch_add(1);
+			if (oldCount == 0)
 			{
 				if (server.m_onConnectionFunction)
 					server.m_onConnectionFunction(clientUid, clientId);
@@ -388,6 +402,21 @@ namespace uba
 			{
 				if (server.m_logConnections)
 					server.m_logger.Detail(TC("Client %u (%s) additional connection %s connected"), clientId, GuidToString(clientUid).str, GuidToString(connectionUid).str);
+
+				#if 0 // Haven't really seen any difference by setting priority on socket. Will need more testing
+				if (m_useMessagePriority && oldCount == 1)
+				{
+					SCOPED_READ_LOCK(server.m_connectionsLock, lock);
+					for (auto& conIt : server.m_connections)
+					{
+						if (conIt.m_client != &client)
+							continue;
+						conIt.m_backend.SetPriority(conIt.m_backendConnection);
+						server.m_logger.Info(TC("Priority set on first connection for client"));
+						break;
+					}
+				}
+				#endif
 			}
 
 			return true;
@@ -764,6 +793,10 @@ namespace uba
 		m_receiveTimeoutMs = info.receiveTimeoutSeconds * 1000;
 		m_logConnections = info.logConnections;
 		m_useKeepAlive = info.useKeepAlive;
+		m_useMessagePriority = info.useMessagePriority;
+
+		m_recvBufferSize = info.recvBufferSize;
+		m_sendBufferSize = info.sendBufferSize;
 
 		#if PLATFORM_MAC
 		m_useKeepAlive = true; // Always run keep alive on mac since the built-in one has a probe interval of 1 minute or something like that... so timeout is always 10 minutes
@@ -805,6 +838,8 @@ namespace uba
 	{
 		{
 			SCOPED_FUTEX(m_availableWorkersLock, lock);
+			if (!m_workersEnabled) // Already disconnecting.
+				return;
 			m_workersEnabled = false;
 			while (PopWorkerRequest* req = m_firstRequest)
 			{
@@ -821,15 +856,17 @@ namespace uba
 
 		{
 			SCOPED_WRITE_LOCK(m_connectionsLock, lock);
+			List<Connection> connections(std::move(m_connections));
+			lock.Leave();
+
 			bool success = true;
-			for (auto& c : m_connections)
+			for (auto& c : connections)
 			{
 				success = c.Stop() && success;
 				m_sendTimer += c.m_sendTimer;
 				m_encryptTimer += c.m_encryptTimer;
 				m_decryptTimer += c.m_decryptTimer;
 			}
-			lock.Leave();
 
 			// If stopping connections fail we need to abort because we will most likely run into a deadlock when deleting the workers.
 			if (!success)
@@ -842,7 +879,7 @@ namespace uba
 		FlushWorkers();
 
 		SCOPED_WRITE_LOCK(m_connectionsLock, lock);
-		m_connections.clear();
+		UBA_ASSERT(m_connections.empty());
 		m_allClientsDisconnected = true;
 		m_workersEnabled = true;
 	}
@@ -860,6 +897,11 @@ namespace uba
 	void NetworkServer::SetClientsConfig(const Config& config)
 	{
 		config.SaveToText(m_logger, m_clientsConfig);
+	}
+
+	void NetworkServer::SetTrace(Trace* trace)
+	{
+		m_trace = trace;
 	}
 
 	bool NetworkServer::AddClient(NetworkBackend& backend, const tchar* ip, u16 port, const u8* cryptoKey128)
@@ -1297,7 +1339,12 @@ namespace uba
 
 			lock.Leave();
 
-			req.ev.IsSet();
+			// TODO: We should log something here
+			//if (!req.ev.IsSet(20*1000))
+			//{
+				//m_logger.Info(TC("Waited 20 seconds for available worker. This should not happen!"));
+				req.ev.IsSet();
+			//}
 
 			if (req.worker)
 				return req.worker;
@@ -1506,6 +1553,27 @@ namespace uba
 				writer.WriteBytes(m_clientsConfig.data(), m_clientsConfig.size());
 				return true;
 			}
+			case SystemMessageType_GetTraceInformation:
+			{
+				if (!m_trace)
+				{
+					writer.WriteU32(0);
+					return true;
+				}
+				Trace& trace = *m_trace;
+
+				u32 remotePos = reader.ReadU32();
+				u32 localPos;
+				{
+					SCOPED_FUTEX_READ(trace.m_memoryLock, l);
+					localPos = u32(trace.m_memoryPos);
+				}
+
+				writer.WriteU32(localPos);
+				u32 toWrite = Min(localPos - remotePos, u32(writer.GetCapacityLeft()));
+				writer.WriteBytes(trace.m_memoryBegin + remotePos, toWrite);
+				return true;
+			}
 		}
 		return false;
 	}
@@ -1523,6 +1591,14 @@ namespace uba
 			backend.SetDisconnectCallback(backendConnection, nullptr, [](void*, const Guid&, void*) {});
 			backend.SetRecvCallbacks(backendConnection, nullptr, 0, [](void*, const Guid&, u8*, void*&, u8*&, u32&) { return false; }, nullptr, TC("Disconnecting"));
 			return false;
+		}
+
+		if (IsWindows && !IsRunningWine())
+		{
+			if (m_recvBufferSize)
+				backend.SetRecvBufferSize(backendConnection, m_recvBufferSize);
+			if (m_sendBufferSize)
+				backend.SetSendBufferSize(backendConnection, m_sendBufferSize);
 		}
 
 		m_connections.emplace_back(*this, backend, backendConnection, remoteSocketAddr, requiresCrypto, cryptoKey, m_connectionIdCounter++);

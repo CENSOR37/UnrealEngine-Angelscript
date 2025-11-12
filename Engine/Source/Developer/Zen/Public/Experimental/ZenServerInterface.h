@@ -66,12 +66,25 @@ struct FServiceAutoLaunchSettings
 	} InstallMode = EInstallMode::Copy;
 };
 
+struct FSystemServiceSettings
+{
+	FString InstallPath;
+	FString DataPath;
+	FString ExtraArgs;
+	uint16 DesiredPort = 8558;
+	bool bSendUnattendedBugReports = false;
+	bool bAllowRemoteNetworkService = false;
+};
+
 struct FServiceSettings
 {
+	bool bSystemService = false;
+	FSystemServiceSettings SystemServiceSettings;
 	TVariant<FServiceAutoLaunchSettings, FServiceConnectSettings> SettingsVariant;
 
-	inline bool IsAutoLaunch() const { return SettingsVariant.IsType<FServiceAutoLaunchSettings>(); }
-	inline bool IsConnectExisting() const { return SettingsVariant.IsType<FServiceConnectSettings>(); }
+	inline bool IsSystemService() const { return bSystemService; }
+	inline bool IsAutoLaunch() const { return IsSystemService() || SettingsVariant.IsType<FServiceAutoLaunchSettings>(); }
+	inline bool IsConnectExisting() const { return !IsSystemService() && SettingsVariant.IsType<FServiceConnectSettings>(); }
 	inline bool IsRequirePlugins() const { return IsAutoLaunch() && !SettingsVariant.Get<FServiceAutoLaunchSettings>().Plugins.IsEmpty(); }
 
 	UE_API bool ReadFromConfig();
@@ -158,6 +171,15 @@ namespace Private
 {
 	UE_API bool IsLocalAutoLaunched(FStringView InstanceURL);
 	UE_API bool GetLocalDataCachePathOverride(FString& OutDataPath);
+
+	// For testing purposes only.
+	//
+	// This is a bit of a hack, to avoid issues in unit tests where we attempt to remove a copied binary when
+	// testing install in link mode, or vice versa. During unit tests, we need to run those installations sandboxed
+	// to their own install directory so as not to interfere with an actual running zenserver that is being
+	// used outside of the unit tests.
+	UE_API FString GetLocalInstallPathOverride();
+	UE_API void SetLocalInstallPathOverride(const FString& Path);
 }
 
 class FZenServiceInstance;
@@ -209,6 +231,29 @@ UE_API FString GetLocalInstallUtilityPath();
 struct FGCStatus
 {
 	FString Description;
+};
+
+class FZenServiceEndpoint
+{
+public:
+	enum class ESocketType : uint8
+	{
+		Tcp,
+		Unix,
+	};
+
+	FZenServiceEndpoint() = default;
+	FZenServiceEndpoint(FStringView InName, uint16 InPort);
+	ESocketType GetSocketType() const { return SocketType; }
+	FStringView GetName() const { return Name; }
+	UE_API FStringView GetHostName() const;
+	UE_API FString GetURL() const;
+	uint16 GetPort() const { return Port; }
+
+private:
+	FString Name = TEXT("localhost");
+	uint16 Port = 8558;
+	ESocketType SocketType = ESocketType::Tcp;
 };
 
 /**
@@ -264,13 +309,11 @@ public:
 	UE_API ~FZenServiceInstance();
 
 	UE_API const FString GetPath() const;
-	inline const TCHAR* GetURL() const { return *URL; }
-	inline const TCHAR* GetHostName() const { return *HostName; }
-	inline uint16 GetPort() const { return Port; }
 	inline const FServiceSettings& GetServiceSettings() const { return Settings; }
 	UE_API bool IsServiceRunning();
 	UE_API bool IsServiceReady();
 	bool IsServiceRunningLocally() const { return bIsRunningLocally; }
+	const FZenServiceEndpoint& GetEndpoint() const { return Endpoint; }
 
 	UE_API bool TryRecovery();
 
@@ -293,7 +336,8 @@ private:
 	void Initialize();
 	bool ConditionalUpdateLocalInstall(FServiceAutoLaunchSettings::EInstallMode InstallMode);
 	bool WriteLocalPluginsConfig();
-	static bool AutoLaunch(const FServiceAutoLaunchSettings& InSettings, const FString& ExecutablePath, const FString& ExecutionContextFilePath, FString& OutHostName, uint16& OutPort);
+	static bool AutoLaunch(const FServiceAutoLaunchSettings& InSettings, const FString& ExecutablePath, const FString& ExecutionContextFilePath, FZenServiceEndpoint& OutEndpoint);
+	bool ConditionalUpdateSystemServiceInstall(const FSystemServiceSettings& InSettings);
 	bool PingService(uint32_t AttemptCount);
 
 	mutable TFuture<TOptional<FGCStatus>> GCStatusRequest;
@@ -313,12 +357,12 @@ private:
 	mutable TFuture<FZenWorkspaces> WorkspacesRequest;
 
 	FServiceSettings Settings;
-	FString URL;
-	FString HostName;
-	uint16 Port;
+
+	FZenServiceEndpoint Endpoint;
 	static uint16 AutoLaunchedPort;
 	static uint32 AutoLaunchedPid;
 	bool bHasLaunchedLocal = false;
+	bool bHasLaunchedSystemService = false;
 	bool bIsRunningLocally = true;
 };
 

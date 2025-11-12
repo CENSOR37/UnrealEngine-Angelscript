@@ -3,11 +3,15 @@
 #include "Columns/NavigationToolItemsColumn.h"
 #include "INavigationToolView.h"
 #include "Widgets/Columns/SNavigationToolItemList.h"
+#include "Widgets/SNavigationToolTreeRow.h"
+#include "Widgets/Views/SHeaderRow.h"
 
 #define LOCTEXT_NAMESPACE "NavigationToolItemsColumn"
 
 namespace UE::SequenceNavigator
 {
+
+UE_SEQUENCER_DEFINE_CASTABLE(FNavigationToolItemsColumn)
 
 FText FNavigationToolItemsColumn::GetColumnDisplayNameText() const
 {
@@ -34,11 +38,11 @@ SHeaderRow::FColumn::FArguments FNavigationToolItemsColumn::ConstructHeaderRowCo
 		.OnGetMenuContent(InView, &INavigationToolView::GetColumnMenuContent, ColumnId);
 }
 
-TSharedRef<SWidget> FNavigationToolItemsColumn::ConstructRowWidget(const FNavigationToolItemRef& InItem
+TSharedRef<SWidget> FNavigationToolItemsColumn::ConstructRowWidget(const FNavigationToolViewModelPtr& InItem
 	, const TSharedRef<INavigationToolView>& InView
 	, const TSharedRef<SNavigationToolTreeRow>& InRow)
 {
-	return SNew(SNavigationToolItemList, InItem, InView, InRow);
+	return SNew(SNavigationToolItemList, InItem.ImplicitCast(), InView, InRow);
 }
 
 } // namespace UE::SequenceNavigator

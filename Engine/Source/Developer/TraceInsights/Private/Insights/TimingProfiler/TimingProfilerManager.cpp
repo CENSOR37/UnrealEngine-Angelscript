@@ -32,6 +32,15 @@ DEFINE_LOG_CATEGORY(LogTimingProfiler);
 
 #define LOCTEXT_NAMESPACE "UE::Insights::TimingProfiler"
 
+// For Timing Insights in editor preview.
+static bool GEnableTimingInsightsInEditor = true;
+static FAutoConsoleVariableRef CVAREnableTimingInsights(
+	TEXT("Trace.EnableTimingInsights"),
+	GEnableTimingInsightsInEditor,
+	TEXT("Enables the Timing Insights feature in the Editor."),
+	ECVF_Default
+);
+
 namespace UE::Insights::TimingProfiler
 {
 
@@ -67,6 +76,7 @@ FTimingProfilerManager::FTimingProfilerManager(TSharedRef<FUICommandList> InComm
 	, CommandList(InCommandList)
 	, ActionManager(this)
 	, ProfilerWindowWeakPtr()
+	, Filter(MakeShared<FLogFilter>())
 	, bIsFramesTrackVisible(false)
 	, bIsTimingViewVisible(false)
 	, bIsTimersViewVisible(false)
@@ -132,8 +142,10 @@ void FTimingProfilerManager::Shutdown()
 
 	FTimingProfilerCommands::Unregister();
 
+	Filter->Reset();
+
 	// Unregister tick function.
-	FTSTicker::GetCoreTicker().RemoveTicker(OnTickHandle);
+	FTSTicker::RemoveTicker(OnTickHandle);
 
 	FTimingProfilerManager::Instance.Reset();
 
@@ -158,24 +170,35 @@ void FTimingProfilerManager::BindCommands()
 	ActionManager.Map_ToggleCalleesTreeViewVisibility_Global();
 	ActionManager.Map_ToggleStatsCountersViewVisibility_Global();
 	ActionManager.Map_ToggleLogViewVisibility_Global();
+	ActionManager.Map_ToggleModulesViewVisibility_Global();
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
 void FTimingProfilerManager::RegisterMajorTabs(IUnrealInsightsModule& InsightsModule)
 {
-	const FInsightsMajorTabConfig& Config = InsightsModule.FindMajorTabConfig(FInsightsManagerTabs::TimingProfilerTabId);
-	if (Config.bIsAvailable)
-	{
-		// Register tab spawner for the Timing Insights.
-		FTabSpawnerEntry& TabSpawnerEntry = FGlobalTabmanager::Get()->RegisterNomadTabSpawner(FInsightsManagerTabs::TimingProfilerTabId,
-			FOnSpawnTab::CreateRaw(this, &FTimingProfilerManager::SpawnTab), FCanSpawnTab::CreateRaw(this, &FTimingProfilerManager::CanSpawnTab))
-			.SetDisplayName(Config.TabLabel.IsSet() ? Config.TabLabel.GetValue() : LOCTEXT("TimingProfilerTabTitle", "Timing Insights"))
-			.SetTooltipText(Config.TabTooltip.IsSet() ? Config.TabTooltip.GetValue() : LOCTEXT("TimingProfilerTooltipText", "Open the Timing Insights tab."))
-			.SetIcon(Config.TabIcon.IsSet() ? Config.TabIcon.GetValue() : FSlateIcon(FInsightsStyle::GetStyleSetName(), "Icons.TimingProfiler"));
+	bool bShouldRegister = true;
 
-		TSharedRef<FWorkspaceItem> Group = Config.WorkspaceGroup.IsValid() ? Config.WorkspaceGroup.ToSharedRef() : FInsightsManager::Get()->GetInsightsMenuBuilder()->GetInsightsToolsGroup();
-		TabSpawnerEntry.SetGroup(Group);
+#if WITH_EDITOR
+	bShouldRegister = GEnableTimingInsightsInEditor;
+#endif
+
+	if (!bIsTabRegistered && bShouldRegister)
+	{
+		bIsTabRegistered = true;
+		const FInsightsMajorTabConfig& Config = InsightsModule.FindMajorTabConfig(FInsightsManagerTabs::TimingProfilerTabId);
+		if (Config.bIsAvailable)
+		{
+			// Register tab spawner for the Timing Insights.
+			FTabSpawnerEntry& TabSpawnerEntry = FGlobalTabmanager::Get()->RegisterNomadTabSpawner(FInsightsManagerTabs::TimingProfilerTabId,
+				FOnSpawnTab::CreateRaw(this, &FTimingProfilerManager::SpawnTab), FCanSpawnTab::CreateRaw(this, &FTimingProfilerManager::CanSpawnTab))
+				.SetDisplayName(Config.TabLabel.IsSet() ? Config.TabLabel.GetValue() : LOCTEXT("TimingProfilerTabTitle", "Timing Insights"))
+				.SetTooltipText(Config.TabTooltip.IsSet() ? Config.TabTooltip.GetValue() : LOCTEXT("TimingProfilerTooltipText", "Open the Timing Insights tab."))
+				.SetIcon(Config.TabIcon.IsSet() ? Config.TabIcon.GetValue() : FSlateIcon(FInsightsStyle::GetStyleSetName(), "Icons.TimingProfiler"));
+
+			TSharedRef<FWorkspaceItem> Group = Config.WorkspaceGroup.IsValid() ? Config.WorkspaceGroup.ToSharedRef() : FInsightsManager::Get()->GetInsightsMenuBuilder()->GetInsightsToolsGroup();
+			TabSpawnerEntry.SetGroup(Group);
+		}
 	}
 }
 
@@ -252,6 +275,14 @@ FTimingProfilerActionManager& FTimingProfilerManager::GetActionManager()
 
 bool FTimingProfilerManager::Tick(float DeltaTime)
 {
+#if WITH_EDITOR
+	if (!bIsTabRegistered && GEnableTimingInsightsInEditor)
+	{
+		IUnrealInsightsModule& TraceInsightsModule = FModuleManager::LoadModuleChecked<IUnrealInsightsModule>("TraceInsights");
+		RegisterMajorTabs(TraceInsightsModule);
+	}
+#endif
+
 	TSharedPtr<FInsightsManager> InsightsManager = FInsightsManager::Get();
 	check(InsightsManager.IsValid());
 
@@ -450,6 +481,19 @@ void FTimingProfilerManager::ShowHideLogView(const bool bIsVisible)
 	if (Wnd.IsValid())
 	{
 		Wnd->ShowHideTab(FTimingProfilerTabs::LogViewID, bIsLogViewVisible);
+	}
+}
+	
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+void FTimingProfilerManager::ShowHideModulesView(const bool bIsVisible)
+{
+	bIsModulesViewVisible = bIsVisible;
+
+	TSharedPtr<STimingProfilerWindow> Wnd = GetProfilerWindow();
+	if (Wnd.IsValid())
+	{
+		Wnd->ShowHideTab(FTimingProfilerTabs::ModulesViewID, bIsModulesViewVisible);
 	}
 }
 

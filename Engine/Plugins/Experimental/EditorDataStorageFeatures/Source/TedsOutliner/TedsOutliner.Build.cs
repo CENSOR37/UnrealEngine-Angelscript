@@ -26,7 +26,7 @@ public class TedsOutliner : ModuleRules
 					"SceneOutliner",
 					"Slate",
 					"SlateCore",
-					"TypedElementFramework",
+					"TypedElementFramework"
 				});
 			PrivateDependencyModuleNames.AddRange(
 				new string[]
@@ -39,7 +39,9 @@ public class TedsOutliner : ModuleRules
 					"TedsTableViewer",
 					"ToolWidgets",
 					"InputCore",
-					"LevelEditor"
+					"LevelEditor",
+					"TedsQueryStack",
+					"TedsActorCompatibility"
 				});
 
 			DynamicallyLoadedModuleNames.AddRange(new string[] {});

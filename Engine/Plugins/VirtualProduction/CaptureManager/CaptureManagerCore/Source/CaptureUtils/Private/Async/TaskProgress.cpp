@@ -74,6 +74,11 @@ FTaskProgress::FTaskProgress(uint32 InAmountOfWork, FProgressReporter InReporter
 	CurrentProgressValues.Lock()->AddZeroed(InAmountOfWork);
 }
 
+void FTaskProgress::SetReportThreshold(double InReportThresholdPercent)
+{
+	ReportThreshold = InReportThresholdPercent / 100.0;
+}
+
 FTaskProgress::FTask FTaskProgress::StartTask()
 {
 	int32 NewTask = ++CurrentTask;
@@ -84,7 +89,7 @@ FTaskProgress::FTask FTaskProgress::StartTask()
 
 double FTaskProgress::GetTotalProgress() const
 {
-	FMonitor<TArray<double>>::FHelper ProgressValues = CurrentProgressValues.Lock();
+	TMonitor<TArray<double>>::FHelper ProgressValues = CurrentProgressValues.Lock();
 
 	double TotalProgress = 0.0;
 
@@ -98,7 +103,7 @@ double FTaskProgress::GetTotalProgress() const
 
 void FTaskProgress::Update(int32 InTaskToUpdate, double InProgress)
 {
-	FMonitor<TArray<double>>::FHelper ProgressValues = CurrentProgressValues.Lock();
+	TMonitor<TArray<double>>::FHelper ProgressValues = CurrentProgressValues.Lock();
 
 	checkf(InTaskToUpdate < ProgressValues->Num(), TEXT("Current task exceeds the number of expected tasks"));
 
@@ -107,10 +112,33 @@ void FTaskProgress::Update(int32 InTaskToUpdate, double InProgress)
 	(*ProgressValues)[InTaskToUpdate] = InProgress;
 }
 
-void FTaskProgress::Report() const
+void FTaskProgress::Report()
 {
 	float TotalProgress = GetTotalProgress();
-	Reporter.ExecuteIfBound(TotalProgress);
+	bool bShouldReport = false;
+
+	if (!FMath::IsNearlyZero(ReportThreshold))
+	{	
+		if (FMath::IsNearlyEqual(TotalProgress, 1.0))
+		{
+			bShouldReport = true;
+		} 
+		else if (TotalProgress > LastReportedValue && 
+			(TotalProgress - LastReportedValue) > ReportThreshold)
+		{
+			bShouldReport = true;
+		}
+	}
+	else
+	{
+		bShouldReport = true;
+	}
+
+	if (bShouldReport)
+	{
+		Reporter.ExecuteIfBound(TotalProgress);
+		LastReportedValue = TotalProgress;
+	}
 }
 
 }

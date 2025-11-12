@@ -127,7 +127,7 @@ public:
 	 * Returns a pointer to the internal storage but validates that the array buffer is the expected size.
 	 * Use this before directly iterating over one or multiple buffers and ensure they all support the max iteration index.
 	 */
-	FORCEINLINE const StorageWordType* GetDataChecked(uint32 MaxWordIterationCount) const UE_LIFETIMEBOUND
+	inline const StorageWordType* GetDataChecked(uint32 MaxWordIterationCount) const UE_LIFETIMEBOUND
 	{
 		checkf((int32)MaxWordIterationCount <= Storage.Num(), TEXT("MaxWordIterationCount (%u) is higher than this NetBitArray word count (%d). Out of Bounds memory access will occur."), MaxWordIterationCount, Storage.Num());
 		return Storage.GetData();
@@ -137,27 +137,27 @@ public:
 	 * Returns a pointer to the internal storage but validates that the array buffer is the expected size.
 	 * Use this before directly iterating over one or multiple buffers and ensure they all support the max iteration index.
 	 */
-	FORCEINLINE StorageWordType* GetDataChecked(uint32 MaxWordIterationCount) UE_LIFETIMEBOUND
+	inline StorageWordType* GetDataChecked(uint32 MaxWordIterationCount) UE_LIFETIMEBOUND
 	{
 		checkf((int32)MaxWordIterationCount <= Storage.Num(), TEXT("MaxWordIterationCount (%u) is higher than this NetBitArray word count (%d). Out of Bounds memory access will occur."), MaxWordIterationCount, Storage.Num());
 		return Storage.GetData();
 	}
 
 	/** Returns a pointer to the internal storage. It's safer to use GetWord() or GetDataChecked() instead. */
-	FORCEINLINE const StorageWordType* GetData() const UE_LIFETIMEBOUND { return Storage.GetData(); }
+	inline const StorageWordType* GetData() const UE_LIFETIMEBOUND { return Storage.GetData(); }
 
 	/** Returns a pointer to the internal storage. It's safer to use GetWord() or GetDataChecked() instead. */
-	FORCEINLINE StorageWordType* GetData() UE_LIFETIMEBOUND { return Storage.GetData(); }
+	inline StorageWordType* GetData() UE_LIFETIMEBOUND { return Storage.GetData(); }
 
 	/** Read an entire word. Useful when you want to read 'WordBitCount(32)' bits at once */
-	FORCEINLINE StorageWordType GetWord(uint32 WordIndex) const UE_LIFETIMEBOUND 
+	inline StorageWordType GetWord(uint32 WordIndex) const UE_LIFETIMEBOUND 
 	{ 
 		checkf(WordIndex < (uint32)Storage.Num(), TEXT("NetBitArray index out of bounds: %u / max %u"), WordIndex, Storage.Num());
 		return Storage.GetData()[WordIndex]; 
 	}
 
 	/** Access an entire word. Useful when you want to write 'WordBitCount(32)' bits at once */
-	FORCEINLINE StorageWordType& GetWord(uint32 WordIndex) UE_LIFETIMEBOUND 
+	inline StorageWordType& GetWord(uint32 WordIndex) UE_LIFETIMEBOUND 
 	{  
 		checkf(WordIndex < (uint32)Storage.Num(), TEXT("NetBitArray index out of bounds: %u / max %u"), WordIndex, Storage.Num());
 		return Storage.GetData()[WordIndex]; 
@@ -284,6 +284,10 @@ public:
 	/** Iterate over all set bits and invoke functor with signature void(uint32 BitIndex). */
 	template<typename T>
 	void ForAllSetBits(T&& Functor) const;
+
+	/** Iterate over all set bits and invoke functor with signature void(uint32 BitIndex). */
+	template<typename T>
+	void ForAllSetBitsInRange(const uint32 StartBit, const uint32 EndBit, T&& Functor) const;
 
 	/** Iterate over all the zero bits and invoke functor with signature void(uint32 BitIndex). */
 	template<typename T>
@@ -423,7 +427,7 @@ public:
 	 * Returns a pointer to the internal storage but validates that the array buffer is the expected size.
 	 * Use this before directly iterating over one or multiple buffers and ensure they all support the max iteration index.
 	 */
-	FORCEINLINE const StorageWordType* GetDataChecked(uint32 MaxWordIterationCount) const UE_LIFETIMEBOUND
+	inline const StorageWordType* GetDataChecked(uint32 MaxWordIterationCount) const UE_LIFETIMEBOUND
 	{
 		checkf(MaxWordIterationCount <= WordCount, TEXT("MaxWordIterationCount (%u) is higher than this NetBitArrayView word count (%u). Out of Bounds memory access will occur."), MaxWordIterationCount, WordCount);
 		return Storage;
@@ -433,27 +437,27 @@ public:
 	 * Returns a pointer to the internal storage but validates that the array buffer is the expected size.
 	 * Use this before directly iterating over one or multiple buffers and ensure they all support the max iteration index.
 	 */
-	FORCEINLINE StorageWordType* GetDataChecked(uint32 MaxWordIterationCount) UE_LIFETIMEBOUND
+	inline StorageWordType* GetDataChecked(uint32 MaxWordIterationCount) UE_LIFETIMEBOUND
 	{
 		checkf(MaxWordIterationCount <= WordCount, TEXT("MaxWordIterationCount (%u) is higher than this NetBitArrayView word count (%u). Out of Bounds memory access will occur."), MaxWordIterationCount, WordCount);
 		return Storage;
 	}
 
 	/** Returns a pointer to the internal storage. It's safer to use GetWord() or GetDataChecked() instead. */
-	FORCEINLINE const StorageWordType* GetData() const UE_LIFETIMEBOUND { return Storage; }
+	inline const StorageWordType* GetData() const UE_LIFETIMEBOUND { return Storage; }
 
 	/** Returns a pointer to the internal storage. It's safer to use GetWord() or GetDataChecked() instead. */
-	FORCEINLINE StorageWordType* GetData() UE_LIFETIMEBOUND { return Storage; }
+	inline StorageWordType* GetData() UE_LIFETIMEBOUND { return Storage; }
 
 	/** Read an entire word. Useful when you want to read 'WordBitCount(32)' bits at once */
-	FORCEINLINE StorageWordType GetWord(uint32 WordIndex) const UE_LIFETIMEBOUND 
+	inline StorageWordType GetWord(uint32 WordIndex) const UE_LIFETIMEBOUND 
 	{ 
 		checkf(WordIndex < WordCount, TEXT("NetBitArrayView index out of bounds: %u / max %u"), WordIndex, WordCount);
 		return Storage[WordIndex]; 
 	}
 
 	/** Access an entire word. Useful when you want to write 'WordBitCount(32)' bits at once */
-	FORCEINLINE StorageWordType& GetWord(uint32 WordIndex) UE_LIFETIMEBOUND 
+	inline StorageWordType& GetWord(uint32 WordIndex) UE_LIFETIMEBOUND 
 	{
 		checkf(WordIndex < WordCount, TEXT("NetBitArrayView index out of bounds: %u / max %u"), WordIndex, WordCount);
 		return Storage[WordIndex]; 
@@ -516,6 +520,10 @@ public:
 	/** Iterate over all set bits and invoke functor with signature void(uint32 BitIndex). */
 	template <typename T>
 	void ForAllSetBits(T&& Functor) const;
+
+	/** Iterate over all set bits from StartBit to EndBit (inclusive) and invoke functor with signature void(uint32 BitIndex). */
+	template <typename T>
+	void ForAllSetBitsInRange(const uint32 StartBit, const uint32 EndBit, T&& Functor) const;
 
 	/** Iterate over all the zero bits and invoke functor with signature void(uint32 BitIndex). */
 	template<typename T>
@@ -882,6 +890,38 @@ private:
 		for (uint32 WordIt = 0, CurrentBitIndex = 0; WordIt < WordCount; ++WordIt, CurrentBitIndex += WordBitCount)
 		{
 			StorageWordType CurrentWord = Storage[WordIt] & ((WordIt == LastWordIt) ? LastWordMask : ~0U);
+
+			// Test All bits in the CurrentWord and invoke functor if they are set
+			uint32 LocalBitIndex = CurrentBitIndex;
+			while (CurrentWord)
+			{
+				if (CurrentWord & 0x1)
+				{
+					Functor(LocalBitIndex);
+				}
+				CurrentWord >>= 1;
+				++LocalBitIndex;
+			}
+		}
+	}
+
+	//Calls Functor for every set bit from StartBit to EndBit (inclusive)
+	template<typename T> static void ForAllSetBitsInRange(const StorageWordType* Storage, const uint32 TotalWordCount, const uint32 TotalBitCount, const uint32 StartBit, const uint32 EndBit, T&& Functor)
+	{
+		check(StartBit < TotalBitCount);
+		check(EndBit < TotalBitCount);
+		const uint32 StartWord = StartBit / WordBitCount;
+		const uint32 EndWord = EndBit / WordBitCount;
+		const uint32 StartWordBitIndex = StartWord * WordBitCount;//Beginning bit of the StartWord (may be lower than StartBit)
+		const uint32 EndWordBitIndex = EndWord * WordBitCount;//Beginning bit of the EndWord (may be lower than EndBit)
+		const StorageWordType StartWordMask = ~StorageWordType(0) << (StartBit - StartWordBitIndex);
+		const uint32 EndWordBitCount = (EndBit - EndWordBitIndex) + 1;
+		const StorageWordType EndWordMask = ~StorageWordType(0) >> (WordBitCount - EndWordBitCount);
+
+		for (uint32 WordIt = StartWord, CurrentBitIndex = StartWordBitIndex; WordIt <= EndWord; ++WordIt, CurrentBitIndex += WordBitCount)
+		{
+			StorageWordType WordMask = (~StorageWordType(0) & ((WordIt == StartWord) ? StartWordMask : ~0U)) & ((WordIt == EndWord) ? EndWordMask : ~0U);
+			StorageWordType CurrentWord = Storage[WordIt] & WordMask;
 
 			// Test All bits in the CurrentWord and invoke functor if they are set
 			uint32 LocalBitIndex = CurrentBitIndex;
@@ -1310,6 +1350,11 @@ template<typename T> inline void FNetBitArray::ForAllSetBits(T&& Functor) const
 	FNetBitArrayHelper::ForAllSetBits(Storage.GetData(), Storage.Num(), BitCount, Functor);
 }
 
+template<typename T> inline void FNetBitArray::ForAllSetBitsInRange(const uint32 StartBit, const uint32 EndBit, T&& Functor) const
+{
+	FNetBitArrayHelper::ForAllSetBitsInRange(Storage.GetData(), Storage.Num(), BitCount, StartBit, EndBit, Functor);
+}
+
 template<typename T> inline void FNetBitArray::ForAllUnsetBits(T&& Functor) const
 {
 	FNetBitArrayHelper::ForAllUnsetBits(Storage.GetData(), Storage.Num(), BitCount, Functor);
@@ -1577,6 +1622,11 @@ template<typename WordOpFunctor1, typename WordOpFunctor2> inline void FNetBitAr
 template<typename T> inline void FNetBitArrayView::ForAllSetBits(T&& Functor) const
 {
 	FNetBitArrayHelper::ForAllSetBits(Storage, WordCount, BitCount, Functor);
+}
+
+template<typename T> inline void FNetBitArrayView::ForAllSetBitsInRange(const uint32 StartBit, const uint32 EndBit, T&& Functor) const
+{
+	FNetBitArrayHelper::ForAllSetBitsInRange(Storage, WordCount, BitCount, StartBit, EndBit, Functor);
 }
 
 template<typename T> inline void FNetBitArrayView::ForAllUnsetBits(T&& Functor) const

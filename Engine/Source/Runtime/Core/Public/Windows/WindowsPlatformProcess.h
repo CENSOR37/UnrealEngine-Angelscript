@@ -17,12 +17,12 @@ struct FProcHandle : public TProcHandle<Windows::HANDLE, nullptr>
 {
 public:
 	/** Default constructor. */
-	FORCEINLINE FProcHandle()
+	UE_FORCEINLINE_HINT constexpr FProcHandle()
 		: TProcHandle()
 	{}
 
 	/** Initialization constructor. */
-	FORCEINLINE explicit FProcHandle( HandleType Other )
+	UE_FORCEINLINE_HINT explicit FProcHandle( HandleType Other )
 		: TProcHandle( Other )
 	{}
 };
@@ -164,8 +164,9 @@ public:
 	static CORE_API const TCHAR* GetModuleExtension();
 	static CORE_API const TCHAR* GetBinariesSubdirectory();
 	static CORE_API const FString GetModulesDirectory();
-	static CORE_API FProcHandle CreateProc( const TCHAR* URL, const TCHAR* Parms, bool bLaunchDetached, bool bLaunchHidden, bool bLaunchReallyHidden, uint32* OutProcessID, int32 PriorityModifier, const TCHAR* OptionalWorkingDirectory, void* PipeWriteChild, void* PipeReadChild = nullptr);
-	static CORE_API FProcHandle CreateProc( const TCHAR* URL, const TCHAR* Parms, bool bLaunchDetached, bool bLaunchHidden, bool bLaunchReallyHidden, uint32* OutProcessID, int32 PriorityModifier, const TCHAR* OptionalWorkingDirectory, void* PipeWriteChild, void* PipeReadChild, void* PipeStdErrChild);
+	static CORE_API FProcHandle CreateProc(const TCHAR* URL, const TCHAR* Parms, bool bLaunchDetached, bool bLaunchHidden, bool bLaunchReallyHidden, uint32* OutProcessID, int32 PriorityModifier, const TCHAR* OptionalWorkingDirectory, void* PipeWriteChild, void* PipeReadChild = nullptr);
+	static CORE_API FProcHandle CreateProc(const TCHAR* URL, const TCHAR* Parms, bool bLaunchDetached, bool bLaunchHidden, bool bLaunchReallyHidden, uint32* OutProcessID, int32 PriorityModifier, const TCHAR* OptionalWorkingDirectory, void* PipeWriteChild, void* PipeReadChild, void* PipeStdErrChild);
+	static CORE_API TTuple<FProcHandle, UE::HAL::EProcessId> CreateProc(const UE::HAL::FProcessStartInfo& StartInfo);
 	static CORE_API bool SetProcPriority(FProcHandle & InProcHandle, int32 PriorityModifier);
 	static CORE_API FProcHandle OpenProcess(uint32 ProcessID);
 	static CORE_API bool IsProcRunning( FProcHandle & ProcessHandle );
@@ -208,6 +209,7 @@ public:
 	static CORE_API void SetupAudioThread();
 	static CORE_API void TeardownAudioThread();
 	static CORE_API bool IsFirstInstance();
+	static CORE_API TSharedPtr<IProcessSentinel> CreateProcessSentinelObject();
 
 	/**
 	 * @brief Releases locks that we held for IsFirstInstance check
@@ -244,6 +246,8 @@ protected:
 
 private:
 
+	static FProcHandle CreateProcInternal(const TCHAR* URL, const TCHAR* Parms, bool bLaunchDetached, bool bLaunchHidden, bool bLaunchReallyHidden, uint32* OutProcessID, int32 PriorityModifier, const TCHAR* OptionalWorkingDirectory, void* PipeWriteChild, void* PipeReadChild, void* PipeStdErrChild, bool bInheritHandles);
+	
 	static void LaunchURLInternal(const TCHAR* URL, const TCHAR* Parms, FString* Error);
 
 	/**
@@ -269,7 +273,7 @@ private:
 	 * @param FileName Path to the library to load
 	 * @param SearchPaths Search directories to scan for imports
 	 */
-	static void* LoadLibraryWithSearchPaths(const FString& FileName, const TArray<FString>& SearchPaths);
+	static void* LoadLibraryWithSearchPaths(const FString& FileName, TConstArrayView<FString> SearchPaths);
 
 	/**
 	 * Resolve an individual import.
@@ -278,7 +282,7 @@ private:
 	 * @param OutFileName On success, receives the path to the imported file
 	 * @return true if an import was found.
 	 */
-	static bool ResolveImport(const FString& Name, const TArray<FString>& SearchPaths, FString& OutFileName);
+	static bool ResolveImport(const FString& Name, TConstArrayView<FString> SearchPaths, FString& OutFileName);
 
 	/**
 	 * Resolve all the imports for the given library, searching through a set of directories.
@@ -288,7 +292,7 @@ private:
 	 * @param ImportFileNames Array which is filled with a list of the resolved imports found in the given search directories
 	 * @param VisitedImportNames Array which stores a list of imports which have been checked
 	 */
-	static void ResolveMissingImportsRecursive(const FString& FileName, const TArray<FString>& SearchPaths, TArray<FString>& ImportFileNames, TSet<FString>& VisitedImportNames);
+	static void ResolveMissingImportsRecursive(const FString& FileName, TConstArrayView<FString> SearchPaths, TArray<FString>& ImportFileNames, TSet<FString>& VisitedImportNames);
 };
 
 typedef FWindowsPlatformProcess FPlatformProcess;

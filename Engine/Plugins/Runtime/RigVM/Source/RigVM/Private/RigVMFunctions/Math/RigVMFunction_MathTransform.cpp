@@ -2,6 +2,7 @@
 
 #include "RigVMFunctions/Math/RigVMFunction_MathTransform.h"
 #include "RigVMFunctions/Math/RigVMFunction_MathVector.h"
+#include "RigVMFunctions/RigVMDispatch_Constant.h"
 #include "AnimationCoreLibrary.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(RigVMFunction_MathTransform)
@@ -9,6 +10,19 @@
 FRigVMFunction_MathTransformMake_Execute()
 {
 	Result = FTransform(Rotation, Translation, Scale);
+}
+
+FRigVMStructUpgradeInfo FRigVMFunction_MathTransformMake::GetUpgradeInfo() const
+{
+	FRigVMStructUpgradeInfo Info = FRigVMStructUpgradeInfo::MakeFromStructToFactory(
+		StaticStruct(),
+		FRigVMDispatch_Constant::StaticStruct(),
+		{{TEXT("Result"), TEXT("Value")}}
+	);
+	Info.AddRemappedPin(TEXT("Translation"), TEXT("Value.Translation"));
+	Info.AddRemappedPin(TEXT("Rotation"), TEXT("Value.Rotation"));
+	Info.AddRemappedPin(TEXT("Scale"), TEXT("Value.Scale"));
+	return Info;
 }
 
 FRigVMFunction_MathTransformFromEulerTransform_Execute()

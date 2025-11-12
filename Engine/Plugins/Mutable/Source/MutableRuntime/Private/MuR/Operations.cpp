@@ -3,10 +3,11 @@
 
 #include "MuR/Operations.h"
 
+#include "MuR/Image.h"
 #include "MuR/ModelPrivate.h"
 
 
-namespace mu
+namespace UE::Mutable::Private
 {
     MUTABLE_IMPLEMENT_POD_SERIALISABLE(OP);
     MUTABLE_IMPLEMENT_POD_VECTOR_SERIALISABLE(OP);
@@ -28,6 +29,7 @@ namespace mu
 		{ EDataType::String,		},	// ST_CONSTANT
 		{ EDataType::ExtensionData,	},	// ED_CONSTANT
 		{ EDataType::Matrix,		},	// MA_CONSTANT
+		{ EDataType::Material,		},	// MI_CONSTANT
 
 		{ EDataType::Bool,			},	// BO_PARAMETER
 		{ EDataType::Int,			},	// NU_PARAMETER
@@ -38,6 +40,7 @@ namespace mu
 		{ EDataType::Mesh,			},	// ME_PARAMETER
 		{ EDataType::String,		},	// ST_PARAMETER
 		{ EDataType::Matrix,		},	// MA_PARAMETER
+		{ EDataType::Material,		},	// MI_PARAMETER
 
 		{ EDataType::Image,			},	// IM_REFERENCE
 		{ EDataType::Mesh,			},	// ME_REFERENCE
@@ -50,6 +53,7 @@ namespace mu
 		{ EDataType::Layout,		},	// LA_CONDITIONAL
 		{ EDataType::Instance,		},	// IN_CONDITIONAL
 		{ EDataType::ExtensionData,	},	// ED_CONDITIONAL
+		{ EDataType::Material,		},	// MI_CONDITIONAL
 
 		{ EDataType::Int,			},	// NU_SWITCH
 		{ EDataType::Scalar,		},	// SC_SWITCH
@@ -59,6 +63,12 @@ namespace mu
 		{ EDataType::Layout,		},	// LA_SWITCH
 		{ EDataType::Instance,		},	// IN_SWITCH
 		{ EDataType::ExtensionData,	},	// ED_SWITCH
+		{ EDataType::Material,		},	// MI_SWITCH
+
+		{ EDataType::Scalar,		},	// SC_MATERIAL_BREAK
+		{ EDataType::Color,			},	// CO_MATERIAL_BREAK
+		{ EDataType::Image,			},	// IM_MATERIAL_BREAK
+		{ EDataType::Image,			},	// IM_PARAMETER_FROM_MATERIAL
 
 		{ EDataType::Bool,			},	// BO_EQUAL_SC_CONST
 		{ EDataType::Bool,			},	// BO_AND
@@ -72,6 +82,7 @@ namespace mu
 		{ EDataType::Color,			},	// CO_SWIZZLE
 		{ EDataType::Color,			},	// CO_FROMSCALARS
 		{ EDataType::Color,			},	// CO_ARITHMETIC
+		{ EDataType::Color,			},	// CO_LINEARTOSRGB
 
 		{ EDataType::Image,			},	// IM_LAYER
 		{ EDataType::Image,			},	// IM_LAYERCOLOUR
@@ -121,8 +132,9 @@ namespace mu
 		{ EDataType::Mesh,			},	// ME_CLIPDEFORM
 		{ EDataType::Mesh,			},	// ME_MORPHRESHAPE
 		{ EDataType::Mesh,			},	// ME_OPTIMIZESKINNING
-		{ EDataType::Mesh,			},	// ME_ADDTAGS
+		{ EDataType::Mesh,			},	// ME_ADDMETADATA
 		{ EDataType::Mesh,			},	// ME_TRANSFORMWITHMESH
+		{ EDataType::Mesh,			},	// ME_TRANSFORMWITHBONE
 
 		{ EDataType::Instance,		},	// IN_ADDMESH
 		{ EDataType::Instance,		},	// IN_ADDIMAGE
@@ -134,6 +146,7 @@ namespace mu
 		{ EDataType::Instance,		},	// IN_ADDLOD
 		{ EDataType::Instance,		},	// IN_ADDEXTENSIONDATA
 		{ EDataType::Instance,		},	// IN_ADDOVERLAYMATERIAL
+		{ EDataType::Instance,		},	// IN_ADDMATERIAL
 
 		{ EDataType::Layout,		},	// LA_PACK
 		{ EDataType::Layout,		},	// LA_MERGE
@@ -169,6 +182,7 @@ namespace mu
         case EOpType::PR_CONSTANT:
 		case EOpType::ED_CONSTANT:
 		case EOpType::MA_CONSTANT:
+		case EOpType::MI_CONSTANT:
         case EOpType::BO_PARAMETER:
         case EOpType::NU_PARAMETER:
         case EOpType::SC_PARAMETER:
@@ -177,8 +191,10 @@ namespace mu
 		case EOpType::IM_PARAMETER:
 		case EOpType::ME_PARAMETER:
 		case EOpType::MA_PARAMETER:
+		case EOpType::MI_PARAMETER:
 		case EOpType::IM_REFERENCE:
 		case EOpType::ME_REFERENCE:
+		case EOpType::IM_PARAMETER_FROM_MATERIAL:
 			break;
 
         case EOpType::SC_CURVE:
@@ -196,6 +212,7 @@ namespace mu
         case EOpType::LA_CONDITIONAL:
         case EOpType::IN_CONDITIONAL:
 		case EOpType::ED_CONDITIONAL:
+		case EOpType::MI_CONDITIONAL:
         {
 			OP::ConditionalArgs args = program.GetOpArgs<OP::ConditionalArgs>(at);
             f(args.condition );
@@ -212,39 +229,72 @@ namespace mu
         case EOpType::LA_SWITCH:
         case EOpType::IN_SWITCH:
 		case EOpType::ED_SWITCH:
+		case EOpType::MI_SWITCH:
         {
-			const uint8_t* data = program.GetOpArgsPointer(at);
+			const uint8* Data = program.GetOpArgsPointer(at);
 			
 			OP::ADDRESS VarAddress;
-			FMemory::Memcpy( &VarAddress, data, sizeof(OP::ADDRESS));
-			data += sizeof(OP::ADDRESS);
+			FMemory::Memcpy(&VarAddress, Data, sizeof(OP::ADDRESS));
+			Data += sizeof(OP::ADDRESS);
 
 			OP::ADDRESS DefAddress;
-			FMemory::Memcpy( &DefAddress, data, sizeof(OP::ADDRESS));
-			data += sizeof(OP::ADDRESS);
+			FMemory::Memcpy(&DefAddress, Data, sizeof(OP::ADDRESS));
+			Data += sizeof(OP::ADDRESS);
 
-			uint32 CaseCount;
-			FMemory::Memcpy( &CaseCount, data, sizeof(uint32));
-			data += sizeof(uint32);
+			OP::FSwitchCaseDescriptor CaseDesc;
+			FMemory::Memcpy(&CaseDesc, Data, sizeof(OP::FSwitchCaseDescriptor));
+			Data += sizeof(OP::FSwitchCaseDescriptor);
 
 			f(VarAddress);
 			f(DefAddress);
 
-			for ( uint32 C = 0; C < CaseCount; ++C )
-			{	
-				//int32 Condition;
-				//FMemory::Memcpy( &Condition, data, sizeof(int32_t));
-				data += sizeof(int32);
-				
-				OP::ADDRESS At;
-				FMemory::Memcpy( &At, data, sizeof(OP::ADDRESS) );
-				data += sizeof(OP::ADDRESS);
+			if (!CaseDesc.bUseRanges)
+			{
+				for (uint32 C = 0; C < CaseDesc.Count; ++C)
+				{
+					//int32 Condition;
+					//FMemory::Memcpy( &Condition, data, sizeof(int32));
+					Data += sizeof(int32);
 
-				f(At);
+					OP::ADDRESS CaseAt;
+					FMemory::Memcpy(&CaseAt, Data, sizeof(OP::ADDRESS));
+					Data += sizeof(OP::ADDRESS);
+
+					f(CaseAt);
+				}
+			}
+			else
+			{
+				for (uint32 C = 0; C < CaseDesc.Count; ++C)
+				{
+					//int32 ConditionStart;
+					//FMemory::Memcpy( &ConditionStart, data, sizeof(int32));
+					Data += sizeof(int32);
+
+					//uint32 RangeSize;
+					//FMemory::Memcpy( &RangeSize, data, sizeof(uint32));
+					Data += sizeof(int32);
+
+					OP::ADDRESS CaseAt;
+					FMemory::Memcpy(&CaseAt, Data, sizeof(OP::ADDRESS));
+					Data += sizeof(OP::ADDRESS);
+
+					f(CaseAt);
+				}
 			}
 
             break;
         }
+
+		case EOpType::SC_MATERIAL_BREAK:
+		case EOpType::CO_MATERIAL_BREAK:
+		case EOpType::IM_MATERIAL_BREAK:
+		{
+			OP::MaterialBreakArgs Args = program.GetOpArgs<OP::MaterialBreakArgs>(at);
+			f(Args.Material);
+			f(Args.ParameterName);
+			break;
+		}
 
         //-------------------------------------------------------------------------------------
         case EOpType::BO_EQUAL_INT_CONST:
@@ -312,6 +362,13 @@ namespace mu
 			OP::ArithmeticArgs args = program.GetOpArgs<OP::ArithmeticArgs>(at);
             f(args.A);
             f(args.B);
+            break;
+        }
+		
+		case EOpType::CO_LINEARTOSRGB:
+        {
+			OP::ColorArgs Args = program.GetOpArgs<OP::ColorArgs>(at);
+            f(Args.Color);
             break;
         }
 
@@ -613,7 +670,7 @@ namespace mu
         case EOpType::ME_REMOVEMASK:
         {
             const uint8* data = program.GetOpArgsPointer(at);
-            mu::OP::ADDRESS source;
+            UE::Mutable::Private::OP::ADDRESS source;
             FMemory::Memcpy( &source, data, sizeof(OP::ADDRESS) ); data+=sizeof(OP::ADDRESS);
             f(source);
 
@@ -625,23 +682,21 @@ namespace mu
 			FMemory::Memcpy( &removes, data, sizeof(uint16) ); data+=sizeof(uint16);
             for (uint16 r=0; r<removes; ++r)
             {
-                mu::OP::ADDRESS condition;
+                UE::Mutable::Private::OP::ADDRESS condition;
 				FMemory::Memcpy( &condition, data, sizeof(OP::ADDRESS) ); data+=sizeof(OP::ADDRESS);
                 f(condition);
 
-                mu::OP::ADDRESS mask;
+                UE::Mutable::Private::OP::ADDRESS mask;
 				FMemory::Memcpy( &mask, data, sizeof(OP::ADDRESS) ); data+=sizeof(OP::ADDRESS);
                 f(mask);
             }
             break;
         }
 
-		case EOpType::ME_ADDTAGS:
+		case EOpType::ME_ADDMETADATA:
 		{
-			const uint8_t* data = program.GetOpArgsPointer(at);
-			mu::OP::ADDRESS source;
-			FMemory::Memcpy(&source, data, sizeof(OP::ADDRESS)); data += sizeof(OP::ADDRESS);
-			f(source);
+			OP::MeshAddMetadataArgs Args = program.GetOpArgs<OP::MeshAddMetadataArgs>(at);
+			f(Args.Source);
 			break;
 		}
 
@@ -663,7 +718,7 @@ namespace mu
         case EOpType::ME_EXTRACTLAYOUTBLOCK:
         {
             const uint8_t* data = program.GetOpArgsPointer(at);
-            mu::OP::ADDRESS source;
+            UE::Mutable::Private::OP::ADDRESS source;
 			FMemory::Memcpy( &source, data, sizeof(OP::ADDRESS) );
             f(source);
             break;
@@ -756,6 +811,14 @@ namespace mu
         	f(args.matrix);
         	break;
         }
+
+		case EOpType::ME_TRANSFORMWITHBONE:
+		{
+			OP::MeshTransformWithBoneArgs args = program.GetOpArgs<OP::MeshTransformWithBoneArgs>(at);
+			f(args.SourceMesh);
+			f(args.Matrix);
+			break;
+		}
         	
         //-------------------------------------------------------------------------------------
         case EOpType::IN_ADDMESH:
@@ -802,11 +865,12 @@ namespace mu
 		}
 
 		case EOpType::IN_ADDOVERLAYMATERIAL:
+		case EOpType::IN_ADDMATERIAL:
 		{
-			const OP::InstanceAddOverlayMaterialArgs Args = program.GetOpArgs<OP::InstanceAddOverlayMaterialArgs>(at);
+			const OP::InstanceAddMaterialArgs Args = program.GetOpArgs<OP::InstanceAddMaterialArgs>(at);
 
 			f(Args.Instance);
-			f(Args.OverlayMaterialId);
+			f(Args.Material);
 
 			break;
 		}

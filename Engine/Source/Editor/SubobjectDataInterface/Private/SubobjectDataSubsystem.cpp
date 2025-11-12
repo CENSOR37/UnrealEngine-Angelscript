@@ -31,9 +31,17 @@
 
 #include "Kismet2/CompilerResultsLog.h"		// Adding compiler errors to nodes that have their variables deleted
 #include "K2Node_ComponentBoundEvent.h"
+#include "DataStorage/Features.h"
+#include "Elements/Columns/TypedElementHandleColumn.h"
+#include "Elements/Framework/TypedElementRegistry.h"
+#include "Elements/Interfaces/TypedElementDataStorageCompatibilityInterface.h"
+#include "Elements/Interfaces/TypedElementHierarchyInterface.h"
 
 #include "Engine/SCS_Node.h"		// #TODO_BH  We need to remove this when the actual subobject refactor happens
 #include "Logging/MessageLog.h"
+#include "StructUtils/StructView.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(SubobjectDataSubsystem)
 
 #define LOCTEXT_NAMESPACE "SubobjectDataInterface"
 
@@ -73,6 +81,82 @@ void USubobjectDataSubsystem::Deinitialize()
 USubobjectDataSubsystem* USubobjectDataSubsystem::Get()
 {
 	return GEngine->GetEngineSubsystem<USubobjectDataSubsystem>();
+}
+
+FSubobjectDataAdapterHandle USubobjectDataSubsystem::RegisterSubobjectDataAdapter(
+	FSubobjectDataAdapterFilter InSubobjectDataAdapterFilter,
+	TUniquePtr<FSubobjectDataAdapterBase> InDataAdapter)
+{
+	FSubobjectDataAdapterHandle Handle;
+	// Pre-increment so that invalid handles are 0
+	Handle.Opaque = ++DataAdapterHandleIndex;
+
+	DataAdapters.Emplace(FSubobjectDataAdapterEntry
+		{
+			.Adapter = MoveTemp(InDataAdapter),
+			.Handle = Handle,
+			.Filter = MoveTemp(InSubobjectDataAdapterFilter)
+		});
+	return Handle;
+}
+
+void USubobjectDataSubsystem::UnregisterSubobjectDataAdapter(FSubobjectDataAdapterHandle Handle)
+{
+	DataAdapters.RemoveAll([Handle](const FSubobjectDataAdapterEntry& Entry)
+		{
+			return Entry.Handle.Opaque == Handle.Opaque;
+		});
+}
+
+const FSubobjectDataAdapterBase* USubobjectDataSubsystem::FindDataAdapter(const FSubobjectData& SubobjectData) const
+{
+	for (const FSubobjectDataAdapterEntry& Entry : DataAdapters)
+	{
+		if (Entry.Filter(SubobjectData))
+		{
+			return Entry.Adapter.Get();
+		}
+	}
+	return nullptr;
+}
+
+
+FSubobjectDataSubsystemAdapterHandle USubobjectDataSubsystem::RegisterSubsystemAdapter(
+	FSubobjectSubsystemAdapterFilter InFilter,
+	TUniquePtr<FSubobjectDataSubsystemAdapterBase> InAdapter)
+{
+	FSubobjectDataSubsystemAdapterHandle Handle;
+	// Pre-increment so that invalid handles are 0
+	Handle.Opaque = ++SubsystemAdapterHandleIndex;
+	
+	SubsystemAdapters.Emplace(FSubsystemAdapterEntry
+		{
+			.Adapter = MoveTemp(InAdapter),
+			.Handle = Handle,
+			.Filter = MoveTemp(InFilter)
+		});
+	return Handle;
+}
+
+void USubobjectDataSubsystem::UnregisterSubsystemAdapter(FSubobjectDataSubsystemAdapterHandle Handle)
+{
+	SubsystemAdapters.RemoveAll([Handle](const FSubsystemAdapterEntry& Entry)
+	{
+		return Entry.Handle.Opaque == Handle.Opaque;
+	});
+}
+
+const FSubobjectDataSubsystemAdapterBase* USubobjectDataSubsystem::FindSubsystemAdapter(
+	const TInstancedStruct<FSubobjectDataSubsystemContextDataBase>& Struct) const
+{
+	for (const FSubsystemAdapterEntry& Entry : SubsystemAdapters)
+	{
+		if (Entry.Filter(Struct))
+		{
+			return Entry.Adapter.Get();
+		}
+	}
+	return nullptr;
 }
 
 void USubobjectDataSubsystem::K2_GatherSubobjectDataForBlueprint(UBlueprint* Context, TArray<FSubobjectDataHandle>& OutArray)
@@ -204,6 +288,20 @@ FSubobjectDataHandle USubobjectDataSubsystem::FindAttachParentForInheritedCompon
 
 void USubobjectDataSubsystem::GatherSubobjectData(UObject* Context, TArray<FSubobjectDataHandle>& OutArray)
 {
+	OutArray.Reset();
+	
+	FSubobjectDataSubsystemContextData_SingleUObjectContextObject ContextDataAdapter_OnStack(Context);
+	TConstStructView<FSubobjectDataSubsystemContextDataBase> StructView(ContextDataAdapter_OnStack);
+	TInstancedStruct<FSubobjectDataSubsystemContextDataBase> ContextDataAdapter(StructView);
+	
+	if (const FSubobjectDataSubsystemAdapterBase* Adapter = FindSubsystemAdapter(ContextDataAdapter))
+	{
+		return Adapter->GatherSubobjectData(
+			ContextDataAdapter,
+			OutArray,
+			[this]() { return this->CreateSubobjectData(); });
+	}
+	
 	if (!Context)
 	{
 		UE_LOG(LogSubobjectSubsystem, Warning, TEXT("Could not gather subobject data, there was no context given!"));
@@ -213,11 +311,8 @@ void USubobjectDataSubsystem::GatherSubobjectData(UObject* Context, TArray<FSubo
 	const AActor* ActorContext = Cast<AActor>(Context);
 	if(!ActorContext)
 	{
-		UE_LOG(LogSubobjectSubsystem, Warning, TEXT("Could not gather subobject data, the given context was not an actor!"));
 		return;
 	}
-	
-	OutArray.Reset();
 
 	FSubobjectDataHandle RootActorHandle = CreateSubobjectData(Context);
 	OutArray.Add(RootActorHandle);
@@ -245,7 +340,7 @@ void USubobjectDataSubsystem::GatherSubobjectData(UObject* Context, TArray<FSubo
 		}
 
 		// The components array will be populated with any natively added components
-		// from the constructor/ObjectInitalizer
+		// from the constructor/ObjectInitializer
 		// These components will all be attached to the root component if it exists
 		for (UActorComponent* Component : Components)
 		{
@@ -300,7 +395,7 @@ void USubobjectDataSubsystem::GatherSubobjectData(UObject* Context, TArray<FSubo
 					{
 						FSubobjectDataHandle& ParentHandle = RootActorHandle;
 						// Only a valid scene component can be used as the parent handle for a subobject, otherwise it should be attached to the root actor
-						if (RootComponentHandle.IsValid() && SCS_Node->ComponentTemplate->IsA<USceneComponent>())
+						if (RootComponentHandle.IsValid() && SCS_Node->ComponentTemplate && SCS_Node->ComponentTemplate->IsA<USceneComponent>())
 						{
 							ParentHandle = RootComponentHandle;
 						}
@@ -1129,8 +1224,23 @@ int32 USubobjectDataSubsystem::DeleteSubobjects(const FSubobjectDataHandle& Cont
 	{
 		return NumDeletedSubobjects;
 	}
-	const FSubobjectData* ContextData = ContextHandle.GetData();
-	UObject* ContextObj = ContextData->GetMutableObject();
+	const FSubobjectData* SubobjectData = ContextHandle.GetData();
+	if (!SubobjectData)
+	{
+		return NumDeletedSubobjects;
+	}
+	
+	if (const FSubobjectDataSubsystemAdapterBase* Adapter = FindSubsystemAdapter(SubobjectData->GetContextData()))
+	{
+		NumDeletedSubobjects = Adapter->DeleteSubobjects(
+			ContextHandle,
+			SubobjectsToDelete);
+		
+		return NumDeletedSubobjects;
+	}
+
+	
+	UObject* ContextObj = SubobjectData->GetMutableObject();
 	check(ContextObj);
 
 	ContextObj->Modify();
@@ -2233,9 +2343,21 @@ bool USubobjectDataSubsystem::CanCopySubobjects(const TArray<FSubobjectDataHandl
     		{
     			return false;
     		}
+
+			// Get the component template associated with the selected node
+			UActorComponent* ComponentTemplate = nullptr;
+			const FSubobjectDataHandle& ActorRootHandle = GetActorRootHandle(Handle);
+			if (const FSubobjectData* ActorData = ActorRootHandle.GetData())
+			{
+				ComponentTemplate = Data->FindMutableComponentInstanceInActor(ActorData->GetObject<AActor>());
+			}
+			
+			if (!ComponentTemplate)
+			{
+				ComponentTemplate = Data->GetMutableComponentTemplate();
+			}
     		
-    		// Get the component template associated with the selected node
-    		if (UActorComponent* ComponentTemplate = Data->GetMutableComponentTemplate())
+    		if (ComponentTemplate)
     		{
     			ComponentsToCopy.Add(ComponentTemplate);
     		}
@@ -2260,9 +2382,22 @@ void USubobjectDataSubsystem::CopySubobjects(const TArray<FSubobjectDataHandle>&
 		if(FSubobjectData* Data = Handle.GetData())
 		{
 			ensureMsgf(Data->CanCopy(), TEXT("A non-copiable subobject has been allowed to copy!"));
+
+			// Get the component template associated with the selected node
+			UActorComponent* ComponentTemplate = nullptr;
+			const FSubobjectDataHandle& ActorRootHandle = GetActorRootHandle(Handle);
+			if (const FSubobjectData* ActorData = ActorRootHandle.GetData())
+			{
+				ComponentTemplate = Data->FindMutableComponentInstanceInActor(ActorData->GetObject<AActor>());
+			}
+			
+			if (!ComponentTemplate)
+			{
+				ComponentTemplate = Data->GetMutableComponentTemplate();
+			}
     		
 			// Get the component template associated with the selected node
-			if (UActorComponent* ComponentTemplate = Data->GetMutableComponentTemplate())
+			if (ComponentTemplate)
 			{
 				ComponentsToCopy.Add(ComponentTemplate);
 				if(BpContext && ComponentTemplate->CreationMethod != EComponentCreationMethod::UserConstructionScript)
@@ -2613,16 +2748,18 @@ FScopedTransaction* USubobjectDataSubsystem::BeginTransaction(const TArray<FSubo
 	return OutTransaction;
 }
 
+FSubobjectDataHandle USubobjectDataSubsystem::CreateSubobjectData()
+{
+	TSharedPtr<FSubobjectData> SharedPtr = MakeShared<FSubobjectData>();
+	SharedPtr->Handle.DataPtr = SharedPtr;
+	return SharedPtr->GetHandle();
+}
+
 FSubobjectDataHandle USubobjectDataSubsystem::CreateSubobjectData(UObject* Context, const FSubobjectDataHandle& ParentHandle /* = FSubobjectDataHandle::InvalidHandle */, bool bIsInheritedSCS/* = false */)
 {
-	TSharedPtr<FSubobjectData> SharedPtr = TSharedPtr<FSubobjectData>(new FSubobjectData(Context, ParentHandle, bIsInheritedSCS));
+	TSharedPtr<FSubobjectData> SharedPtr = TSharedPtr<FSubobjectData>(new FSubobjectData());
+	SharedPtr->Initialize(Context, ParentHandle, bIsInheritedSCS);
 	
-	if(!SharedPtr.IsValid())
-	{
-		ensureMsgf(false, TEXT("The subobject data factories failed to create subobject data!"));
-		SharedPtr = TSharedPtr<FSubobjectData>(new FSubobjectData(Context, ParentHandle, bIsInheritedSCS));
-	}
-
 	check(SharedPtr.IsValid());
 	
 	SharedPtr->Handle.DataPtr = SharedPtr;

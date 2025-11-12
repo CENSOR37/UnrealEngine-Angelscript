@@ -22,17 +22,11 @@ public:
 	virtual FCursorReply OnCursorQuery(const FGeometry& MyGeometry, const FPointerEvent& CursorEvent) const override;
 	virtual FReply OnKeyUp(const FGeometry& MyGeometry, const FKeyEvent& InKeyEvent) override;
 
-	virtual void SetPropertyHandles(const TArray<TSharedRef<IPropertyHandle>>& InPropertyHandles) override;
-
-	void ModifyMarkerLoopRegion(ELoopModificationControls Modification);
-	void CycleMarkerLoopRegion(ELoopModificationControls Modification);
-	FSoundWaveCuePoint* GetSelectedMarker() const;
-	void SelectLoopRegionByKeyboard(const FKey& PressedKey);
+	virtual void SetWaveformTransformation(TObjectPtr<UWaveformTransformationBase> InTransformation) override;
 
 private:
 	int32 DrawMarkerHandles(const FGeometry& AllottedGeometry, FSlateWindowElementList& OutDrawElements, int32 LayerId) const;
 
-	void OnWidgetSettingsUpdated(const FName& PropertyName, const UWaveformTransformationsWidgetsSettings* Settings);
 	void ApplyWidgetSettings(const UWaveformTransformationsWidgetsSettings* Settings);
 
 	void SetLoopColors(const TArray<FLinearColor>& InColors);
@@ -57,6 +51,7 @@ private:
 		LoopHandle,
 		MarkerHandle,
 		RightClickMarker,
+		DeselectRegion,
 	} MarkerInteractionType = EMarkerInteractionType::None;
 
 	class FMarkerInInteractionRange
@@ -100,18 +95,12 @@ private:
 	FLinearColor LabelTextColor = WaveformTransformationWidgetSharedDefaults::DefaultLabelTextColor;
 	float LabelFontSize = WaveformTransformationWidgetSharedDefaults::DefaultLabelFontSize;
 
-	bool bLoopRegionPreviewNeedsRefresh = false;
-
-	TSharedPtr<IPropertyHandle> MarkersHandle;
-	TSharedPtr<IPropertyHandle> StartLoopTimeHandle;
-	TSharedPtr<IPropertyHandle> EndLoopTimeHandle;
-	TSharedPtr<IPropertyHandle> IsPreviewingLoopRegionHandle;
+	TStrongObjectPtr<UWaveformTransformationMarkers> StrongMarkersTransformation = nullptr;
+	static const bool bMarkFileDirty = false;
 
 	FDelegateHandle PopupHandle;
 	FDelegateHandle ApplicationActivationStateHandle;
+	FDelegateHandle OnSettingChangedDelegateHandle;
 
 	TWeakPtr<SWindow> CreateLoopMenuWindow;
-	const TArray<int32> SizeIncrements = { 1, 10, 50, 100 };
-	const TArray<FKey> IndexKeyCodes = { EKeys::One, EKeys::Two, EKeys::Three, EKeys::Four, EKeys::Five, EKeys::Six, EKeys::Seven, EKeys::Eight, EKeys::Nine };
-	int32 SelectedIncrement = 0;
 };

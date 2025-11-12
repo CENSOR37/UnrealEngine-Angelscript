@@ -30,6 +30,7 @@ Field.h: Declares FField property system fundamentals
 #include "Templates/EnableIf.h"
 #include "Templates/IsAbstract.h"
 #include "Templates/IsEnum.h"
+#include "Templates/NoDestroy.h"
 #include "Templates/Requires.h"
 #include "Templates/TypeHash.h"
 #include "Templates/UnrealTemplate.h"
@@ -63,24 +64,27 @@ class UStruct;
   */
 class FFieldClass
 {
+public:
+	using FConstructFunction = FField*(const FFieldVariant&, const FName&, EObjectFlags);
+private:
 	UE_NONCOPYABLE(FFieldClass);
 
 	/** Name of this field class */
 	FName Name;
+	/** Class flags */
+	EClassFlags ClassFlags;
 	/** Unique Id of this field class (for casting) */
 	uint64 Id;
 	/** Cast flags used for casting to other classes */
-	uint64 CastFlags;
-	/** Class flags */
-	EClassFlags ClassFlags;
+	EClassCastFlags CastFlags;
 	/** Super of this class */
 	FFieldClass* SuperClass;	
 	/** Default instance of this class */
 	FField* DefaultObject;
 	/** Pointer to a function that can construct an instance of this class */
-	FField* (*ConstructFn)(const FFieldVariant&, const FName&, EObjectFlags);
+	FConstructFunction* ConstructFn;
 	/** Counter for generating runtime unique names */
-	FThreadSafeCounter UnqiueNameIndexCounter;
+	std::atomic<int32> UniqueNameIndexCounter = 0;
 
 	/** Creates a default object instance of this class */
 	COREUOBJECT_API FField* ConstructDefaultObject();
@@ -92,15 +96,46 @@ public:
 	/** Gets a mapping of all field class names to the actuall class objects */
 	static COREUOBJECT_API TMap<FName, FFieldClass*>& GetNameToFieldClassMap();
 
-	COREUOBJECT_API explicit FFieldClass(const TCHAR* InCPPName, uint64 InId, uint64 InCastFlags, FFieldClass* InSuperClass, FField* (*ConstructFnPtr)(const FFieldVariant&, const FName&, EObjectFlags));
+	COREUOBJECT_API explicit FFieldClass(const TCHAR* InCPPName, uint64 InId, EClassCastFlags InCastFlags, FFieldClass* InSuperClass, FConstructFunction* InConstructFn);
 	COREUOBJECT_API ~FFieldClass();
+
+	consteval explicit FFieldClass(
+		EConstEval,
+		const TCHAR* InCPPName,
+		uint64 InId,
+		EClassCastFlags InCastFlags,
+		FFieldClass* InSuperClass,
+		FConstructFunction* InConstructFn
+	)
+		: Name()
+		, ClassFlags()
+		, Id(InId)
+		, CastFlags(InCastFlags)
+		, SuperClass(InSuperClass)
+		, DefaultObject()
+		, ConstructFn(InConstructFn)
+	{
+	}
+
+#if UE_WITH_CONSTINIT_UOBJECT
+	bool IsFullyConstructed() const
+	{
+		return Name != FName();
+	}
+#endif
 
 	inline FString GetName() const
 	{
+#if UE_WITH_CONSTINIT_UOBJECT
+		checkSlow(IsFullyConstructed());
+#endif
 		return Name.ToString();
 	}
 	inline FName GetFName() const
 	{
+#if UE_WITH_CONSTINIT_UOBJECT
+		checkSlow(IsFullyConstructed());
+#endif
 		return Name;
 	}
 	inline uint64 GetId() const
@@ -153,7 +188,7 @@ public:
 
 	int32 GetNextUniqueNameIndex()
 	{
-		return UnqiueNameIndexCounter.Increment();
+		return ++UniqueNameIndexCounter;
 	}
 
 	friend FArchive& operator << (FArchive& Ar, FFieldClass& InField)
@@ -175,7 +210,18 @@ private:
 		}
 		return false;
 	}
+
+#if UE_WITH_CONSTINIT_UOBJECT
+	friend struct FRegisterFieldClass;
+#endif // UE_WITH_CONSTINIT_UOBJECT
 };
+
+#if UE_WITH_CONSTINIT_UOBJECT
+struct FRegisterFieldClass
+{
+	COREUOBJECT_API FRegisterFieldClass(FFieldClass* InFieldClass, const TCHAR* InCppName);
+};
+#endif // UE_WITH_CONSTINIT_UOBJECT
 
 #if !CHECK_PUREVIRTUALS
 	#define DECLARE_FIELD_NEW_IMPLEMENTATION(TClass) \
@@ -188,13 +234,31 @@ private:
 			return Mem; 
 #endif
 
+#if UE_WITH_CONSTINIT_UOBJECT
+#define UE_DEFINE_GET_FIELD_CLASS_PRIVATE virtual FFieldClass* GetFieldClassPrivate() override { return &ConstInitClass; }
+#define UE_DECLARE_FIELD_CLASS_STATIC_CONSTINIT static constinit TNoDestroy<FFieldClass> ConstInitClass;
+#define UE_DEFINE_FIELD_CLASS_STATIC_CONSTINIT(TClass)                                               \
+	constinit TNoDestroy<FFieldClass> TClass::ConstInitClass{ NoDestroyConstEval,                    \
+		                                                      ConstEval,                             \
+		                                                      TEXT(PREPROCESSOR_TO_STRING(TClass)),  \
+		                                                      TClass::StaticClassCastFlagsPrivate(), \
+		                                                      TClass::StaticClassCastFlags(),        \
+		                                                      &TClass::Super::ConstInitClass,        \
+		                                                      &TClass::Construct };
+#else
+#define UE_DEFINE_GET_FIELD_CLASS_PRIVATE 
+#define UE_DECLARE_FIELD_CLASS_STATIC_CONSTINIT 
+#define UE_DEFINE_FIELD_CLASS_STATIC_CONSTINIT(...)
+#endif
+
 #define DECLARE_FIELD(TClass, TSuperClass, TStaticFlags) \
 	DECLARE_FIELD_API(TClass, TSuperClass, TStaticFlags, NO_API)
 
 #define DECLARE_FIELD_API(TClass, TSuperClass, TStaticFlags, TRequiredAPI) \
 private: \
-	TClass& operator=(TClass&&);   \
-	TClass& operator=(const TClass&);   \
+	TClass& operator=(TClass&&) = delete;   \
+	TClass& operator=(const TClass&) = delete;   \
+	UE_DEFINE_GET_FIELD_CLASS_PRIVATE \
 public: \
 	using Super = PREPROCESSOR_REMOVE_OPTIONAL_PARENS(TSuperClass);\
 	using ThisClass = TClass;\
@@ -203,14 +267,15 @@ public: \
 	{ \
 	} \
 	static TRequiredAPI FFieldClass* StaticClass(); \
+	UE_DECLARE_FIELD_CLASS_STATIC_CONSTINIT \
 	static TRequiredAPI FField* Construct(const FFieldVariant& InOwner, const FName& InName, EObjectFlags InObjectFlags); \
-	inline static constexpr uint64 StaticClassCastFlagsPrivate() \
+	inline static constexpr EClassCastFlags StaticClassCastFlagsPrivate() \
 	{ \
-		return uint64(TStaticFlags); \
+		return TStaticFlags; \
 	} \
-	inline static constexpr uint64 StaticClassCastFlags() \
+	inline static constexpr EClassCastFlags StaticClassCastFlags() \
 	{ \
-		return uint64(TStaticFlags) | Super::StaticClassCastFlags(); \
+		return TStaticFlags | Super::StaticClassCastFlags(); \
 	} \
 	inline void* operator new(const size_t InSize, void* InMem) \
 	{ \
@@ -246,6 +311,22 @@ public: \
 		return nullptr;
 #endif
 
+#if UE_WITH_CONSTINIT_UOBJECT
+#define IMPLEMENT_FIELD(TClass)                                                                        \
+	FField* TClass::Construct(const FFieldVariant& InOwner, const FName& InName, EObjectFlags InFlags) \
+	{                                                                                                  \
+		IMPLEMENT_FIELD_CONSTRUCT_IMPLEMENTATION(TClass)                                               \
+	}                                                                                                  \
+	UE_DEFINE_FIELD_CLASS_STATIC_CONSTINIT(TClass) 													   \
+	static FRegisterFieldClass Register_FieldClass_##TClass( 										   \
+		&TClass::ConstInitClass, TEXT(UE_STRINGIZE(TClass))); 				   						   \
+	FFieldClass* TClass::StaticClass()                                                                 \
+	{                                                                                                  \
+		checkf(ConstInitClass->IsFullyConstructed(), 				                				   \
+			UE_STRINGIZE(TClass) TEXT(": FieldClass not fully constructed before ::StaticClass called")); \
+		return &ConstInitClass;                                                                        \
+	}
+#else // UE_WITH_CONSTINIT_UOBJECT
 #define IMPLEMENT_FIELD(TClass) \
 FField* TClass::Construct(const FFieldVariant& InOwner, const FName& InName, EObjectFlags InFlags) \
 { \
@@ -255,7 +336,8 @@ FFieldClass* TClass::StaticClass() \
 { \
 	static FFieldClass StaticFieldClass(TEXT(PREPROCESSOR_TO_STRING(TClass)), TClass::StaticClassCastFlagsPrivate(), TClass::StaticClassCastFlags(), TClass::Super::StaticClass(), &TClass::Construct); \
 	return &StaticFieldClass; \
-} \
+} 
+#endif // UE_WITH_CONSTINIT_UOBJECT
 
 class FField;
 class FLinkerLoad;
@@ -273,21 +355,25 @@ class FFieldVariant
 	{
 		FField* Field;
 		UObject* Object;
+		UPTRINT Unknown;	
 	} Container;
 
 	static constexpr uintptr_t UObjectMask = 0x1;
 
-	void ConditionallyMarkAsReachable()
+	constexpr void ConditionallyMarkAsReachable()
 	{
-		if (IsUObject() && ToUObjectUnsafe() && UE::GC::GIsIncrementalReachabilityPending)
+		UE_IF_NOT_CONSTEVAL
 		{
-			UE::GC::MarkAsReachable(ToUObjectUnsafe());
+			if (IsUObject() && ToUObjectUnsafe() && UE::GC::GIsIncrementalReachabilityPending)
+			{
+				UE::GC::MarkAsReachable(ToUObjectUnsafe());
+			}
 		}
 	}
 	
 public:
 
-	FFieldVariant()
+	constexpr FFieldVariant()
 	{
 		Container.Field = nullptr;
 	}
@@ -297,6 +383,19 @@ public:
 		Container.Field = const_cast<FField*>(InField);
 		check(!IsUObject());
 	}
+
+#if UE_WITH_CONSTINIT_UOBJECT
+	explicit consteval FFieldVariant(EConstEval, UObject* InObject)
+	{
+		// Object is not tagged here - when the engine starts up, pointers will be tagged during UObject bootstrap 
+		Container.Object = InObject;
+	}
+
+	explicit consteval FFieldVariant(EConstEval, const FField* InField)
+	{
+		Container.Field = const_cast<FField*>(InField);
+	}
+#endif 
 
 	template <
 		typename T
@@ -309,31 +408,31 @@ public:
 		ConditionallyMarkAsReachable();
 	}
 
-	FFieldVariant(TYPE_OF_NULLPTR)
+	constexpr FFieldVariant(TYPE_OF_NULLPTR)
 		: FFieldVariant()
 	{
 	}
 
-	FFieldVariant(const FFieldVariant& Other)
+	constexpr FFieldVariant(const FFieldVariant& Other)
 		: Container(Other.Container)
 	{
 		ConditionallyMarkAsReachable();
 	}
 	
-	FFieldVariant& operator=(const FFieldVariant& Other)
+	constexpr FFieldVariant& operator=(const FFieldVariant& Other)
 	{
 		Container = Other.Container;
 		ConditionallyMarkAsReachable();
 		return *this;
 	}
 	
-	FFieldVariant(FFieldVariant&& Other)
+	constexpr FFieldVariant(FFieldVariant&& Other)
 		: Container(Other.Container)
 	{
 		ConditionallyMarkAsReachable();
 	}
 	
-	FFieldVariant& operator=(FFieldVariant&& Other)
+	constexpr FFieldVariant& operator=(FFieldVariant&& Other)
 	{
 		Container = Other.Container;
 		ConditionallyMarkAsReachable();
@@ -374,7 +473,7 @@ public:
 			}
 			else
 			{
-				return static_cast<T*>(Container.Field);
+				return static_cast<T*>(ToFieldUnsafe());
 			}
 		}
 		return nullptr;
@@ -395,7 +494,7 @@ public:
 	{
 		if (!IsUObject())
 		{
-			return Container.Field;
+			return ToFieldUnsafe();
 		}
 		else
 		{
@@ -403,19 +502,20 @@ public:
 		}
 	}
 	/** FOR INTERNAL USE ONLY: Function that returns the owner as FField without checking if it's actually an FField */
-	FORCEINLINE FField* ToFieldUnsafe() const
+	UE_FORCEINLINE_HINT FField* ToFieldUnsafe() const
 	{
 		return Container.Field;
 	}
 	/** FOR INTERNAL USE ONLY: Function that returns the owner as UObject without checking if it's actually a UObject */
-	FORCEINLINE UObject* ToUObjectUnsafe() const
+	UE_FORCEINLINE_HINT UObject* ToUObjectUnsafe() const
 	{
 		return (UObject*)((uintptr_t)Container.Object & ~UObjectMask);
 	}
 
+	/* Return the raw value of the union without masking any tag bits away regardless of what type it is */
 	void* GetRawPointer() const
 	{
-		return Container.Field;
+		return (void*)Container.Unknown;
 	}
 	COREUOBJECT_API FFieldVariant GetOwnerVariant() const;
 	COREUOBJECT_API UClass* GetOwnerClass() const;
@@ -449,13 +549,27 @@ public:
 
 /**
  * Base class of reflection data objects.
+ * NOTE: Take care with inline initializers in members of FField as it executes two-stage construction
+ * via operator new and the EInternal constructor.
  */
 class FField
 {
 	UE_NONCOPYABLE(FField);
 
-	/** Pointer to the class object representing the type of this FField */
-	FFieldClass* ClassPrivate;
+	union
+	{
+		/** Pointer to the class object representing the type of this FField */
+		FFieldClass* ClassPrivate;
+#if UE_WITH_CONSTINIT_UOBJECT
+		// Share storage for compiled-in name with ClassPrivate which can be re-acquired through the object's vtable at runtime
+		// When there is a 4-byte solution for compiled-in FNames, this will be removed.
+		const UTF8CHAR* NameTempUTF8;
+#endif //UE_WITH_CONSTINIT_UOBJECT
+	};
+
+#if UE_WITH_CONSTINIT_UOBJECT
+	virtual FFieldClass* GetFieldClassPrivate() PURE_VIRTUAL(FField::GetFieldClassPrivate, return nullptr;)
+#endif
 
 public:
 	typedef FField Super;
@@ -464,25 +578,28 @@ public:
 	typedef FFieldClass FieldTypeClass;
 
 	static COREUOBJECT_API FFieldClass* StaticClass();
+#if UE_WITH_CONSTINIT_UOBJECT
+	static constinit TNoDestroy<FFieldClass> ConstInitClass;
+#endif // UE_WITH_CONSTINIT_UOBJECT
 
 	virtual SIZE_T GetFieldSize() const
 	{
 		return sizeof(FField);
 	}
 
-	inline static constexpr uint64 StaticClassCastFlagsPrivate()
+	inline static constexpr EClassCastFlags StaticClassCastFlagsPrivate()
 	{
-		return uint64(CASTCLASS_UField);
+		return CASTCLASS_UField;
 	}
-	inline static constexpr uint64 StaticClassCastFlags()
+	inline static constexpr EClassCastFlags StaticClassCastFlags()
 	{
-		return uint64(CASTCLASS_UField);
+		return CASTCLASS_UField;
 	}
 
 	/** Owner of this field */
 	FFieldVariant Owner;
 
-	/** Next Field in the linked list */
+	/** Next Field in the linked list within the same owning struct - note that the list does not continue to parent structs */
 	FField* Next;
 
 	/** Name of this field */
@@ -498,6 +615,20 @@ public:
 	COREUOBJECT_API explicit FField(UField* InField);
 #endif // WITH_EDITORONLY_DATA
 	COREUOBJECT_API virtual ~FField();
+
+#if UE_WITH_CONSTINIT_UOBJECT
+	explicit consteval FField(EConstEval, FFieldClass* InFieldClass, UE::CodeGen::ConstInit::FFieldOwnerParam InOwner, FField* InNext, EObjectFlags InFlags, const UTF8CHAR* InNameUTF8)
+	: NameTempUTF8(InNameUTF8)
+	, Owner(InOwner.bIsObject ? FFieldVariant(ConstEval, InOwner.Value.Object) : FFieldVariant(ConstEval, InOwner.Value.Field))
+	, Next(InNext)
+	, NamePrivate()
+	, FlagsPrivate(InFlags)
+#if WITH_METADATA
+	, MetaDataMap(nullptr)
+#endif
+	{
+	}
+#endif
 
 	// Begin UObject interface: the following functions mimic UObject interface for easier transition from UProperties to FProperties
 	COREUOBJECT_API virtual void Serialize(FArchive& Ar);
@@ -527,6 +658,12 @@ public:
 
 	/** Fixups after duplicating a Field */
 	COREUOBJECT_API virtual void PostDuplicate(const FField& InField);
+
+#if UE_WITH_CONSTINIT_UOBJECT
+	// For a const-initialized property, initialize the FName from a cached string and tag the owner pointer
+	void InitializeConstInitField(FField* InOwner);
+	void InitializeConstInitField(UObject* InOwner);
+#endif
 
 protected:
 	/**
@@ -634,7 +771,7 @@ public:
 	}
 
 	/** Goes up the outer chain to look for a UObject. This function is used in GC so for performance reasons it has to be inlined */
-	FORCEINLINE UObject* GetOwnerUObject() const
+	inline UObject* GetOwnerUObject() const
 	{
 		FFieldVariant TempOuter = Owner;
 		while (!TempOuter.IsUObject() && TempOuter.IsValid())
@@ -646,7 +783,7 @@ public:
 	}
 
 	/** Internal function for quickly getting the owner of this object as UObject. FOR INTERNAL USE ONLY */
-	FORCEINLINE UObject* InternalGetOwnerAsUObjectUnsafe() const
+	UE_FORCEINLINE_HINT UObject* InternalGetOwnerAsUObjectUnsafe() const
 	{
 		return Owner.ToUObjectUnsafe();
 	}
@@ -694,7 +831,7 @@ public:
 		return static_cast<T*>(GetTypedOwner(T::StaticClass()));
 	}
 
-	FORCEINLINE FName GetFName() const
+	inline FName GetFName() const
 	{
 		PRAGMA_DISABLE_DEPRECATION_WARNINGS
 		if (IsThisNotNull(this, "FField::GetFName"))
@@ -708,7 +845,7 @@ public:
 		}
 	}
 
-	FORCEINLINE FString GetName() const
+	inline FString GetName() const
 	{
 		PRAGMA_DISABLE_DEPRECATION_WARNINGS
 		if (IsThisNotNull(this, "FField::GetName"))
@@ -722,7 +859,7 @@ public:
 		}
 	}
 
-	FORCEINLINE void GetName(FString& OutName) const
+	inline void GetName(FString& OutName) const
 	{
 		PRAGMA_DISABLE_DEPRECATION_WARNINGS
 		if (IsThisNotNull(this, "FField::GetName"))
@@ -966,32 +1103,32 @@ public:
 // Support for casting between different FFIeld types
 
 template<typename FieldType>
-FORCEINLINE FieldType* CastField(FField* Src)
+UE_FORCEINLINE_HINT FieldType* CastField(FField* Src)
 {
 	return Src && Src->IsA<FieldType>() ? static_cast<FieldType*>(Src) : nullptr;
 }
 
 template<typename FieldType>
-FORCEINLINE const FieldType* CastField(const FField* Src)
+UE_FORCEINLINE_HINT const FieldType* CastField(const FField* Src)
 {
 	return Src && Src->IsA<FieldType>() ? static_cast<const FieldType*>(Src) : nullptr;
 }
 
 template<typename FieldType>
-FORCEINLINE FieldType* ExactCastField(FField* Src)
+UE_FORCEINLINE_HINT FieldType* ExactCastField(FField* Src)
 {
 	return (Src && (Src->GetClass() == FieldType::StaticClass())) ? static_cast<FieldType*>(Src) : nullptr;
 }
 
 template<typename FieldType>
-FORCEINLINE FieldType* ExactCastField(const FField* Src)
+UE_FORCEINLINE_HINT FieldType* ExactCastField(const FField* Src)
 {
 	return (Src && (Src->GetClass() == FieldType::StaticClass())) ? static_cast<const FieldType*>(Src) : nullptr;
 }
 
 template<typename FieldType>
 FUNCTION_NON_NULL_RETURN_START
-FORCEINLINE FieldType* CastFieldChecked(FField* Src)
+inline FieldType* CastFieldChecked(FField* Src)
 FUNCTION_NON_NULL_RETURN_END
 {
 #if !DO_CHECK
@@ -1005,7 +1142,7 @@ FUNCTION_NON_NULL_RETURN_END
 
 template<typename FieldType>
 FUNCTION_NON_NULL_RETURN_START
-FORCEINLINE const FieldType* CastFieldChecked(const FField* Src)
+inline const FieldType* CastFieldChecked(const FField* Src)
 FUNCTION_NON_NULL_RETURN_END
 {
 #if !DO_CHECK
@@ -1018,7 +1155,7 @@ FUNCTION_NON_NULL_RETURN_END
 }
 
 template<typename FieldType>
-FORCEINLINE FieldType* CastFieldCheckedNullAllowed(FField* Src)
+inline FieldType* CastFieldCheckedNullAllowed(FField* Src)
 {
 #if !DO_CHECK
 	return (FieldType*)Src;
@@ -1030,7 +1167,7 @@ FORCEINLINE FieldType* CastFieldCheckedNullAllowed(FField* Src)
 }
 
 template<typename FieldType>
-FORCEINLINE const FieldType* CastFieldCheckedNullAllowed(const FField* Src)
+inline const FieldType* CastFieldCheckedNullAllowed(const FField* Src)
 {
 #if !DO_CHECK
 	return (const FieldType*)Src;
@@ -1108,7 +1245,7 @@ COREUOBJECT_API FString GetFullNameSafe(const FField* InField);
 /**
  * Gets the path name of the provided field. If the field pointer is null, the result is "none"
  */
-COREUOBJECT_API FString GetPathNameSafe(const FField* InField);
+COREUOBJECT_API FString GetPathNameSafe(const FField* InField, const UObject* StopOuter = nullptr);
 /** 
  * Finds a field given a path to the field (Package.Class[:Subobject:...]:FieldName)
  */

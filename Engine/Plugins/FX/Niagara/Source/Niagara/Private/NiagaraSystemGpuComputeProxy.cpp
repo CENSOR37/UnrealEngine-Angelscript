@@ -88,7 +88,10 @@ void FNiagaraSystemGpuComputeProxy::AddToRenderThread(FNiagaraGpuComputeDispatch
 	ENQUEUE_RENDER_COMMAND(AddProxyToComputeDispatchInterface)(
 		[this, ComputeDispatchInterface](FRHICommandListImmediate& RHICmdList)
 		{
-			ComputeDispatchInterface->AddGpuComputeProxy(this);
+			if (ComputeDispatchInterface)
+			{
+				ComputeDispatchInterface->AddGpuComputeProxy(this);
+			}
 
 			for (FNiagaraComputeExecutionContext* ComputeContext : ComputeContexts)
 			{
@@ -118,8 +121,11 @@ void FNiagaraSystemGpuComputeProxy::RemoveFromRenderThread(FNiagaraGpuComputeDis
 	ENQUEUE_RENDER_COMMAND(RemoveFromRenderThread)(
 		[this, ComputeDispatchInterface, bDeleteProxy](FRHICommandListImmediate& RHICmdList)
 		{
-			ComputeDispatchInterface->RemoveGpuComputeProxy(this);
-			ReleaseTicks(ComputeDispatchInterface->GetGPUInstanceCounterManager(), TNumericLimits<int32>::Max(), true);
+			if (ComputeDispatchInterface)
+			{
+				ComputeDispatchInterface->RemoveGpuComputeProxy(this);
+			}
+			ReleaseTicks(TNumericLimits<int32>::Max(), true);
 
 			for (FNiagaraComputeExecutionContext* ComputeContext : ComputeContexts)
 			{
@@ -149,9 +155,9 @@ void FNiagaraSystemGpuComputeProxy::ClearTicksFromRenderThread(FNiagaraGpuComput
 	check(DebugOwnerComputeDispatchInterface == ComputeDispatchInterface);
 
 	ENQUEUE_RENDER_COMMAND(ClearTicksFromProxy)(
-		[this, ComputeDispatchInterface](FRHICommandListImmediate& RHICmdList)
+		[this](FRHICommandListImmediate& RHICmdList)
 		{
-			ReleaseTicks(ComputeDispatchInterface->GetGPUInstanceCounterManager(), TNumericLimits<int32>::Max(), true);
+			ReleaseTicks(TNumericLimits<int32>::Max(), true);
 		}
 	);
 }
@@ -187,7 +193,7 @@ void FNiagaraSystemGpuComputeProxy::QueueTick(const FNiagaraGPUSystemTick& Tick)
 	}
 }
 
-void FNiagaraSystemGpuComputeProxy::ReleaseTicks(FNiagaraGPUInstanceCountManager& GPUInstanceCountManager, int32 NumTicksToRelease, bool bLastViewFamily)
+void FNiagaraSystemGpuComputeProxy::ReleaseTicks(int32 NumTicksToRelease, bool bLastViewFamily)
 {
 	check(IsInRenderingThread());
 

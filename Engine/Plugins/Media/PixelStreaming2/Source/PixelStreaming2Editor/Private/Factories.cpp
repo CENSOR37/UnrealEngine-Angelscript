@@ -7,7 +7,8 @@
 #include "Blueprints/PixelStreaming2MediaTexture.h"
 #include "Blueprints/PixelStreaming2VideoProducer.h"
 #include "IAssetTools.h"
-#include "Modules/ModuleManager.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(Factories)
 
 #define LOCTEXT_NAMESPACE "PixelStreaming2"
 

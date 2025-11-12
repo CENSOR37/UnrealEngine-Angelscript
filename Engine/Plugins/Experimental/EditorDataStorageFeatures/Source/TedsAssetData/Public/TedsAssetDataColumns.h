@@ -8,14 +8,19 @@
 #include "AssetViewTypes.h" 
 #include "Containers/UnrealString.h"
 #include "Containers/VersePath.h"
-#include "Elements/Common/TypedElementCommonTypes.h"
-#include "Elements/Common/TypedElementMapKey.h"
+#include "DataStorage/CommonTypes.h"
+#include "DataStorage/MapKey.h"
 #include "Elements/Interfaces/TypedElementQueryStorageInterfaces.h"
 #include "Internationalization/Text.h"
 #include "Templates/SharedPointer.h"
 #include "UObject/NameTypes.h"
 
 #include "TedsAssetDataColumns.generated.h"
+
+namespace UE::Editor::AssetData
+{
+	inline static const FName MappingDomain = "Asset";
+}
 
 USTRUCT()
 struct FAssetPathColumn_Experimental : public FEditorDataStorageColumn
@@ -71,6 +76,17 @@ struct FPublicAssetTag final : public FEditorDataStorageTag
 	GENERATED_BODY()
 };
 
+// Column to store the name of an asset
+USTRUCT(meta = (DisplayName = "Name"))
+struct FAssetNameColumn final : public FEditorDataStorageColumn
+{
+	GENERATED_BODY()
+
+	// The name of the asset
+	UPROPERTY()
+	FName Name;
+};
+
 // Column to store the type of an asset
 USTRUCT(meta = (DisplayName = "Type"))
 struct FAssetClassColumn final : public FEditorDataStorageColumn
@@ -89,7 +105,7 @@ struct FDiskSizeColumn final : public FEditorDataStorageColumn
 	GENERATED_BODY()
 
 	// Size on disk (in bytes)
-	UPROPERTY()
+	UPROPERTY(meta = (Sortable))
 	int64 DiskSize = 0;
 };
 
@@ -147,8 +163,6 @@ USTRUCT(meta=(EditorDataStorage_DynamicColumnTemplate))
 struct FItemStringAttributeColumn_Experimental : public FItemAttributeBaseColumn_Experimental
 {
 	GENERATED_BODY()
-
-	struct EditorDataStorage_DynamicColumnTemplate{};
 
 	UPROPERTY()
 	FString Value;

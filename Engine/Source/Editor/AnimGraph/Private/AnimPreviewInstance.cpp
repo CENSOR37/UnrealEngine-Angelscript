@@ -13,6 +13,8 @@
 #include "ScopedTransaction.h"
 #endif 
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(AnimPreviewInstance)
+
 #define LOCTEXT_NAMESPACE "AnimPreviewInstance"
 
 void FAnimPreviewInstanceProxy::Initialize(UAnimInstance* InAnimInstance)
@@ -567,6 +569,12 @@ void UAnimPreviewInstance::SetAnimationAsset(UAnimationAsset* NewAsset, bool bIs
 
 	// make sure to turn that off before setting new asset
 	Proxy.GetRequiredBones().SetUseSourceData(false);
+	
+	// Reset Bone controllers when switching assets
+	if (NewAsset != CurrentAsset)
+	{
+		Proxy.ResetModifiedBone();
+	}
 
 	Super::SetAnimationAsset(NewAsset, bIsLooping, InPlayRate);
 	RootMotionMode = Cast<UAnimMontage>(CurrentAsset) != nullptr ? ERootMotionMode::RootMotionFromMontagesOnly : ERootMotionMode::RootMotionFromEverything;

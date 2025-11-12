@@ -48,11 +48,11 @@ CUTF8String SAccessibilityScope::Describe() const
     return Result.MoveToString();
 }
 
-bool SAccessibilityScope::IsSubsetOf(const SAccessibilityScope& Other) const
+bool SAccessibilityScope::IsSubsetOf(const SAccessibilityScope& Other, const uint32_t UploadedAtFnVersion) const
 {
     if (Other._SuperType)
     {
-        if (!_SuperType || SemanticTypeUtils::IsSubtype(_SuperType, Other._SuperType))
+        if (!_SuperType || SemanticTypeUtils::IsSubtype(_SuperType, Other._SuperType, UploadedAtFnVersion))
         {
             return false;
         }
@@ -121,9 +121,7 @@ SAccessibilityScope GetAccessibilityScope(const CDefinition& Definition, const S
         {
             if (AccessLevel._Kind == SAccessLevel::EKind::Protected)
             {
-                ULANG_ASSERT(!Result._SuperType);
                 Result._SuperType = EnclosingScope.ScopeAsType();
-                ULANG_ASSERT(Result._SuperType);
             }
 
             // Use the inner-most definition in the path to the root scope that is internal or private

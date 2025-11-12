@@ -174,9 +174,9 @@ public:
 			const FRHITextureCreateDesc Desc =
 				FRHITextureCreateDesc::Create3D(TEXT("FVectorFieldStaticResource"), SizeX, SizeY, SizeZ, PF_FloatRGBA)
 				.SetFlags(ETextureCreateFlags::ShaderResource)
-				.SetBulkData(&BulkDataInterface);
+				.SetInitActionBulkData(&BulkDataInterface);
 
-			VolumeTextureRHI = RHICreateTexture(Desc);
+			VolumeTextureRHI = RHICmdList.CreateTexture(Desc);
 
 			FMemory::Free(VolumeData);
 			VolumeData = NULL;
@@ -1039,7 +1039,7 @@ public:
 				FRHITextureCreateDesc::Create3D(TEXT("FVectorFieldAnimatedResource"), SizeX, SizeY, SizeZ, PF_FloatRGBA)
 				.SetFlags(TexCreateFlags);
 
-			VolumeTextureRHI = RHICreateTexture(Desc);
+			VolumeTextureRHI = RHICmdList.CreateTexture(Desc);
 
 			if (GetFeatureLevel() >= ERHIFeatureLevel::SM5)
 			{

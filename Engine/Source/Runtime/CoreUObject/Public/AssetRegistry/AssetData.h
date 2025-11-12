@@ -55,6 +55,8 @@
 #include "UObject/UObjectGlobals.h"
 #include "UObject/UnrealNames.h"
 
+#include "AssetData.generated.h"
+
 struct FAssetBundleData;
 struct FCustomVersion;
 class FCbWriter;
@@ -102,6 +104,7 @@ struct FAssetRegistryVersion
 		MarshalledTextAsUTF8String,			// Replaced 2 byte wide string with UTF8 String
 		PackageSavedHash,					// Replaced FAssetPackageData::PackageGuid with PackageSavedHash
 		ExternalActorToWorldIsEditorOnly,   // FPackageDependencyData::LoadDependenciesFromPackageHeader changed how it calculates PackageDependencies
+		ManageDependenciesCookRule,			// CookRule property added to EDependencyProperties for EDependencyCategory::Manage
 
 		// -----<new versions can be added above this line>-------------------------------------------------
 		VersionPlusOne,
@@ -154,8 +157,10 @@ enum class EResolveClass : uint8
  * A struct to hold important information about an assets found by the Asset Registry
  * This struct is transient and should never be serialized
  */
+USTRUCT(BlueprintType)
 struct FAssetData
 {
+	GENERATED_BODY()
 public:
 	/** The prefix used for collection entries inside TagsAndValues */
 	static const TCHAR* GetCollectionTagPrefix()
@@ -175,18 +180,24 @@ public:
 #if WITH_EDITORONLY_DATA
 	/** The object path for the asset in the form PackageName.ObjectName, or PackageName.ObjectName:SubObjectName. */
 	UE_DEPRECATED(5.1, "FName asset paths have been deprecated. Use GetSoftObjectPath to get the path this asset will use in memory when loaded or GetObjectPathString() if you were just doing ObjectPath.ToString()")
+	UPROPERTY()
 	FName ObjectPath;
 #endif
 	/** The name of the package in which the asset is found, this is the full long package name such as /Game/Path/Package */
+	UPROPERTY(BlueprintReadOnly, Category = AssetData, transient)
 	FName PackageName;
 	/** The path to the package in which the asset is found, this is /Game/Path with the Package stripped off */
+	UPROPERTY(BlueprintReadOnly, Category = AssetData, transient)
 	FName PackagePath;
 	/** The name of the asset without the package */
+	UPROPERTY(BlueprintReadOnly, Category = AssetData, transient)
 	FName AssetName;
 	/** The name of the asset's class */
 	UE_DEPRECATED(5.1, "Class names are now represented by path names. Please use AssetClassPath.")
+	UPROPERTY(BlueprintReadOnly, Category = AssetData, transient, meta=(DeprecatedProperty, DeprecationMessage="Short asset class name must be converted to full asset pathname. Use AssetClassPath instead."))
 	FName AssetClass;
 	/** The path of the asset's class, e.g. /Script/Engine.StaticMesh */
+	UPROPERTY(BlueprintReadOnly, Category = AssetData, transient)
 	FTopLevelAssetPath AssetClassPath;
 
 private:
@@ -708,7 +719,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	 * To version this data change FAssetRegistryVersion
 	 */
 	template<class Archive>
-	FORCEINLINE void SerializeForCache(Archive&& Ar)
+	inline void SerializeForCache(Archive&& Ar)
 	{
 		SerializeForCacheWithTagsAndBundles(Ar, [](FArchive& Ar, FAssetData& Ad, FAssetRegistryVersion::Type) {
 			static_cast<Archive&>(Ar).SerializeTagsAndBundles(Ad);
@@ -718,7 +729,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	 * Serialize as part of the registry cache using legacy paths (versioned)
 	 */
 	template<class Archive>
-	FORCEINLINE void SerializeForCacheOldVersion(Archive&& Ar, FAssetRegistryVersion::Type Version = FAssetRegistryVersion::LatestVersion)
+	inline void SerializeForCacheOldVersion(Archive&& Ar, FAssetRegistryVersion::Type Version = FAssetRegistryVersion::LatestVersion)
 	{
 		SerializeForCacheOldVersionWithTagsAndBundles(Ar, Version, [](FArchive& Ar, FAssetData& Ad, FAssetRegistryVersion::Type Version) {
 			static_cast<Archive&>(Ar).SerializeTagsAndBundlesOldVersion(Ad, Version);
@@ -735,7 +746,7 @@ private:
 	 * Note that this function is force-inlined but defined in AssetData.cpp which is fine as functions will get inlined
 	 * as long as they're defined before they are used for the first time by other functions (SerializeForCacheWithTagsAndBundles in this case)
 	 */
-	FORCEINLINE void SerializeForCacheInternal(FArchive& Ar, FAssetRegistryVersion::Type Version, void (*SerializeTagsAndBundles)(FArchive& , FAssetData&, FAssetRegistryVersion::Type));
+	UE_FORCEINLINE_HINT void SerializeForCacheInternal(FArchive& Ar, FAssetRegistryVersion::Type Version, void (*SerializeTagsAndBundles)(FArchive& , FAssetData&, FAssetRegistryVersion::Type));
 	COREUOBJECT_API void SerializeForCacheWithTagsAndBundles(FArchive& Ar, void (*SerializeTagsAndBundles)(FArchive&, FAssetData&, FAssetRegistryVersion::Type));
 	COREUOBJECT_API void SerializeForCacheOldVersionWithTagsAndBundles(FArchive& Ar, FAssetRegistryVersion::Type Version, void (*SerializeTagsAndBundles)(FArchive&, FAssetData&, FAssetRegistryVersion::Type));
 
@@ -758,7 +769,7 @@ public:
 	/** Helper function that tries to convert short class name to path name */
 	COREUOBJECT_API static FTopLevelAssetPath TryConvertShortClassNameToPathName(FName InClassName, ELogVerbosity::Type FailureMessageVerbosity = ELogVerbosity::Warning);
 
-	friend FORCEINLINE uint32 GetTypeHash(const FAssetData& AssetData)
+	friend UE_FORCEINLINE_HINT uint32 GetTypeHash(const FAssetData& AssetData)
 	{
 		return HashCombine(GetTypeHash(AssetData.PackageName), GetTypeHash(AssetData.AssetName));
 	}
@@ -937,6 +948,14 @@ public:
 	/** MD5 of the cooked package on disk, for tracking nondeterministic changes */
 	FMD5Hash CookedHash;
 
+	EPackageExtension Extension;
+
+private:
+	/** Bit storage for flags */
+	uint32 Flags;
+
+public:
+
 	/** 
 		The hash of all the chunks written by the package writer for this package. This is only available after cooking.
 		(Note, this only includes the ExportBundleData chunk if using ZenStoreWriter, as that chunk contains both the uasset and uexp
@@ -953,27 +972,26 @@ public:
 	/** UE file version that the package was saved with */
 	FPackageFileVersion FileVersionUE;
 
-	/** Licensee file version that the package was saved with */
-	int32 FileVersionLicenseeUE;
-
 private:
 #if WITH_EDITORONLY_DATA
 	FIoHash PackageSavedHash;
 #endif
+
+public:
+	/** Licensee file version that the package was saved with */
+	int32 FileVersionLicenseeUE;
+
+private:
 	UE::AssetRegistry::FPackageCustomVersionsHandle CustomVersions;
-	/** Bit storage for flags */
-	uint32 Flags;
 
 public:
-	EPackageExtension Extension;
 
-public:
 
 	FAssetPackageData()
-		: DiskSize(0)
-		, FileVersionLicenseeUE(-1)
+		: Extension(EPackageExtension::Unspecified)
 		, Flags(0)
-		, Extension(EPackageExtension::Unspecified)
+		, DiskSize(0)
+		, FileVersionLicenseeUE(-1)
 	{
 	}
 
@@ -1005,6 +1023,10 @@ public:
 	/** Whether the package contains virtualized payloads or not */
 	bool HasVirtualizedPayloads() const { return (Flags & FLAG_HAS_VIRTUALIZED_PAYLOADS) != 0; }
 	void SetHasVirtualizedPayloads(bool bValue) { Flags = (Flags & ~FLAG_HAS_VIRTUALIZED_PAYLOADS) | (bValue ? FLAG_HAS_VIRTUALIZED_PAYLOADS : 0); }
+
+	/** Whether the package is readonly or not */
+	bool IsReadOnly() const { return (Flags & FLAG_PACKAGE_READ_ONLY) != 0; }
+	void SetIsReadOnly(bool bValue) { Flags = (Flags & ~FLAG_PACKAGE_READ_ONLY) | (bValue ? FLAG_PACKAGE_READ_ONLY : 0); }
 
 	/**
 	 * Serialize as part of the registry cache. This is not meant to be serialized as part of a package so it does not handle versions normally
@@ -1051,12 +1073,13 @@ public:
 	}
 
 private:
-	FORCEINLINE void SerializeForCacheInternal(FArchive& Ar, FAssetPackageData& PackageData, FAssetRegistryVersion::Type Version);
+	UE_FORCEINLINE_HINT void SerializeForCacheInternal(FArchive& Ar, FAssetPackageData& PackageData, FAssetRegistryVersion::Type Version);
 
 	enum : uint32
 	{
 		FLAG_LICENSEE_VERSION						= 1u << 0,
 		FLAG_HAS_VIRTUALIZED_PAYLOADS				= 1u << 1,
+		FLAG_PACKAGE_READ_ONLY						= 1u << 2,
 
 		FLAG_PACKAGE_LOCATION_IODISPATCHER			= 1u << 30,
 		FLAG_PACKAGE_LOCATION_FILESYSTEM			= 1u << 31,

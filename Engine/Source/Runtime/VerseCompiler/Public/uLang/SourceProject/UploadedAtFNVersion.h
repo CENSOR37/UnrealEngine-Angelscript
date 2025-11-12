@@ -45,6 +45,18 @@ namespace VerseFN
         inline bool AllowEnumeratorsToAliasBuiltinDefinitions(const uint32_t CurrentVersion) { return CurrentVersion <  3430; }
         inline bool DetectInaccessibleTypeArguments(const uint32_t CurrentVersion)           { return CurrentVersion >= 3600; }
         inline bool EnforceTupleElementExprFallibility(const uint32_t CurrentVersion)        { return CurrentVersion >= 3600; }
-        inline bool AllowRedirectorReflection(const uint32_t CurrentVersion)                 { return CurrentVersion >= 3600; }
+        inline bool LocalQualifiers(const uint32_t CurrentVersion)                           { return CurrentVersion >= 3600; }
+        inline bool AllowRedirectorReflection(const uint32_t CurrentVersion)                 { return CurrentVersion >= 3800; }
+        inline bool EnforceCastableSubtype(const uint32_t CurrentVersion)                    { return CurrentVersion >= 3700; }
+        inline bool ImprovedCheckForIncorrectUseOfLocal(const uint32_t CurrentVersion)       { return CurrentVersion >= 3700; }
+        inline bool ImprovedCheckForIncorrectUseOfLocalized(const uint32_t CurrentVersion)   { return CurrentVersion >= 3700; }
+        inline bool EnableConcreteSubtype(const uint32_t CurrentVersion)                     { return CurrentVersion >= 3700; }
+        inline bool EnableAwaitMacro(const uint32_t CurrentVersion)                          { return CurrentVersion >= 3700; }
+        inline bool EnforceCastableTag(const uint32_t CurrentVersion)                        { return CurrentVersion >= 3700; }
+        inline bool ForcePublicInternalTransformsOnTransformComponent(const uint32_t CurrentVersion) { return CurrentVersion < 3630; }
+        inline bool EnforceConvergesInDefaultInitializers(const uint32_t CurrentVersion)   { return CurrentVersion >= 3730; }
+        inline bool ScopeDefinitionsToDefaultInitializers(const uint32_t CurrentVersion)   { return CurrentVersion >= 3730; }
+        inline bool AgentInheritsFromEntity(const uint32_t CurrentVersion)                 { return CurrentVersion >= 3800; }
+        inline bool EnforceAllInitializersBeforeDelegatingConstructor(const uint32_t CurrentVersion) { return CurrentVersion >= 3750; }
     }
 }

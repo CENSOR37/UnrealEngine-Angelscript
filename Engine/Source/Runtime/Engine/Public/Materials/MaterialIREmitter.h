@@ -36,9 +36,13 @@ struct FSwizzleMask
 	FSwizzleMask(EVectorComponent X, EVectorComponent Y);
 	FSwizzleMask(EVectorComponent X, EVectorComponent Y, EVectorComponent Z);
 	FSwizzleMask(EVectorComponent X, EVectorComponent Y, EVectorComponent Z, EVectorComponent W);
+	FSwizzleMask(bool bMaskX, bool bMaskY, bool bMaskZ, bool bMaskW);
 
 	// Pushes a component to this swizzle mask.
 	void Append(EVectorComponent Component);
+
+	// Returns true if this is an identity swizzle mask XYZW, which implies i.e. it's a redundant swizzle mask.
+	bool IsXYZW() const;
 
 	const EVectorComponent* begin() const { return Components; }
 	const EVectorComponent* end() const { return Components + NumComponents; }
@@ -81,7 +85,7 @@ struct FValueRef
 	// Constructs from a value pointer and its corresponding input source.
 	FValueRef(FValue* Value, const FExpressionInput* Input) : Value{ Value }, Input{ Input } {}
 
-	// Returns whether this reference is valid, that is it references to a non-null value.
+	// Returns whether this references a non-null value.
 	operator bool() const { return Value != nullptr; }
 
 	// Returns the referenced value, which must be non-null.
@@ -92,6 +96,9 @@ struct FValueRef
 	
 	// Checks if the reference holds a valid non-null value.
 	bool IsValid() const;
+
+	// Checks if the reference holds a poison value.
+	bool IsPoison() const;
 
 	// Creates a new reference with the same input but a different value.
 	FValueRef To(FValue* Value) const;
@@ -104,6 +111,76 @@ struct FValueRef
 
 	// The expression input being read.
 	const FExpressionInput* Input{};
+};
+
+// An assignment to a material aggregate attribute, used when constructing an aggregate instance.
+struct FAttributeAssignment
+{
+	// Then name of the assigned aggregate attribute.
+	FName Name;
+
+	// The value it is assigned to.
+	FValueRef Value;
+};
+
+// Describes a user-specified HLSL function.
+struct FFunctionHLSLDesc
+{
+	// The function name, used for debugging purposes and referenced in the generated HLSL. 
+	FStringView Name{};
+
+	// The function return type.
+	FType ReturnType{};
+
+	// The number of parameters that are input-only.
+	uint32 NumInputOnlyParams{};
+
+	// The number of input-output parameters after the input-only parameters.
+	uint32 NumInputOutputParams{};
+
+	// The number of output-only parameters after the input-output parameters.
+	uint32 NumOutputOnlyParams{};
+
+	// Array of descriptions of the function parameters.
+	FFunctionParameter Parameters[MIR::MaxNumFunctionParameters];
+
+	// The user-specified HLSL code inside the function body.
+	FStringView Code{};
+
+	// Array of user-specified defines to declare before this function.
+	TConstArrayView<FFunctionHLSLDefine> Defines;
+
+	// Array of user-specified #include directives to declare before this function.
+	TConstArrayView<FStringView> Includes;
+
+	// Pushes an input-only parameter and returns whether there was an available free parameter to push this one into.
+	bool PushInputOnlyParameter(FName Name, FType Type);
+	
+	// Pushes an input-output parameter and returns whether there was an available free parameter to push this one into.
+	bool PushInputOutputParameter(FName Name, FType Type);
+	
+	// Pushes an output-only parameter and returns whether there was an available free parameter to push this one into.
+	bool PushOutputOnlyParameter(FName Name, FType Type);
+
+	// Returns the total number of parameters.
+	uint32 GetNumParameters() const { return NumInputOnlyParams + NumInputOutputParams + NumOutputOnlyParams; }
+};
+
+// Helper structure to simplify passing attributes to texture sampling emitter functions that share the same attributes.
+struct FTextureSampleBaseAttributes
+{
+	// Specifies which sampler source mode to use. By default SSM_FromTextureAsset.
+	ESamplerSourceMode SamplerSourceMode { SSM_FromTextureAsset };
+	
+	// Specifies Which sampler type to use. By default SAMPLERTYPE_MAX which implies the sampler type is fetched from the texture object.
+	// See SamplerType field in FTextureObject, FRuntimeVirtualTextureObject, and FUniformParameter.
+	EMaterialSamplerType SamplerType { SAMPLERTYPE_MAX };
+
+	// Specifies whether to enable virtual texture sampling feedback. This is only used for pixel shaders. Enabled by default.
+	bool bEnableFeedback : 1 { true };
+
+	// True if adaptive VT sampling is used. Only used for virtual textures.
+	bool bIsAdaptive : 1 { false };
 };
 
 // The FEmitter is a helper object responsible for emitting MIR values and instructions.
@@ -166,11 +243,22 @@ public:
 	// As an example, the common type between a float3 and a bool4 will be a float4.
 	// Note; that this may cause a loss of data when casting from int to float.
 	// It returns the common type if it exists, nullptr otherwise.
-	const FType* TryGetCommonType(const FType* A, const FType* B);
-
+	FType TryGetCommonType(FType A, FType B);
+	
 	// Gets the common type between A and B and reports an error if no such type exists.
 	// See TryGetCommonType()
-	const FType* GetCommonType(const FType* A, const FType* B);
+	FType GetCommonType(FType A, FType B);
+		
+	// Gets the common type between the specified values types. Note that values in this array
+	// are allowed to be null/poison.
+	// See GetCommonType(FType A, FType B)
+	FType GetCommonType(TConstArrayView<FValueRef> Values);
+
+	// Returns the type of the i-th attribute in the given material aggregate.
+	FType GetMaterialAggregateAttributeType(const UMaterialAggregate* Aggregate, int32 AttributeIndex);
+
+	// Returns the UTexture or URuntimeVirtualTexture of the specified texture object or uniform parameter.
+	UObject* GetTextureFromValue(MIR::FValueRef Texture);
 
 	/*-------------------------------- Input management --------------------------------*/
 
@@ -194,8 +282,6 @@ public:
 	// If the input has no value flowing in (e.g., because the input is disconnected),
 	// these DefaultXXX() functions will emit a constant value, bind it to the input, and
 	// return it.
-	// Note that these functions may return poison if the value flowing into this input
-	// was poison in	FValueRef DefaultBool(FValueRef Value, bool Default);
 	FValueRef InputDefaultBool(const FExpressionInput* Input, bool Default);
 	FValueRef InputDefaultInt(const FExpressionInput* Input, TInteger Default);
 	FValueRef InputDefaultInt2(const FExpressionInput* Input, UE::Math::TIntVector2<TInteger> Default);
@@ -216,18 +302,30 @@ public:
 	// Validates that the value is of an arithmetic type (int or float). Reports error and returns poison otherwise.
 	FValueRef CheckIsArithmetic(FValueRef Value);
 
+	// Validates that the value is of a boolean type. If not, reports an error and returns poison.
+	FValueRef CheckIsBoolean(FValueRef Value);
+
 	// Validates that the value is of a integral type. If not, reports an error and returns poison.
 	FValueRef CheckIsInteger(FValueRef Value);
 
 	// Validates that the value is a scalar. If not, reports error and returns poison.
 	FValueRef CheckIsScalar(FValueRef Value);
 
+	// Validates that the value is a vector. If not, reports error and returns poison.
+	FValueRef CheckIsVector(FValueRef Value);
+
 	// Validates that the value is either a scalar or a vector. Reports error and returns poison otherwise.
 	FValueRef CheckIsScalarOrVector(FValueRef Value);
 	
+	// Validates that the value is a matrix. If not, reports error and returns poison.
+	FValueRef CheckIsMatrix(FValueRef Value);
+
 	// Retrieves the texture value flowing into given input.
 	// If the value is missing or cannot be cast to a texture, it reports an error and returns poison.
 	FValueRef CheckIsTexture(FValueRef Value);
+
+	// Validates that the value is of an aggregate type. If not, reports error and returns poison.
+	FValueRef CheckIsAggregate(FValueRef Value, const UMaterialAggregate* Aggregate = nullptr);
 
 	// Casts the value flowing into this input to a constant boolean and returns it.
 	// If the value is missing, or is not a constant boolean it reports an error and returns false.
@@ -238,13 +336,19 @@ public:
 	// Flows given `Value` out of the expression output with given `OutputIndex`.
 	FEmitter& Output(int32 OutputIndex, FValueRef Value);
 
-	// Flows given `Value` out of given expression `Output`.
-	FEmitter& Output(const FExpressionOutput* Output, FValueRef Value);
+	// Flows given `Value` out of given expression `ExpressionOutput`.
+	FEmitter& Output(const FExpressionOutput* ExpressionOutput, FValueRef Value);
+
+	// Flows given `Value` out of given expression output list. Each output applies its respective mask.
+	FEmitter& Outputs(const TConstArrayView<FExpressionOutput>& ExpressionOutputs, FValueRef Value);
 	
 	/*------------------------------- Constants emission -------------------------------*/
 
 	// Converts the given UE::Shader::FValue to a MIR constant value and returns it.
 	FValueRef ConstantFromShaderValue(const UE::Shader::FValue& InValue);
+
+	// Emits a default value of given type (zero initialized).
+	FValueRef ConstantDefault(FType Type);
 
 	// Emits a scalar constant value of given kind with value 0 and returns it.
 	FValueRef ConstantZero(EScalarKind Kind);
@@ -253,7 +357,7 @@ public:
 	FValueRef ConstantOne(EScalarKind Kind);
 	
 	// Casts the given float value to the given scalar kind and returns its value.
-	FValueRef ConstantScalar(EScalarKind Kind, TFloat FromFloat);
+	FValueRef ConstantScalar(EScalarKind Kind, TDouble Value);
 
 	// Returns the constant boolean scalar `true`.
 	FValueRef ConstantTrue();
@@ -263,6 +367,15 @@ public:
 
 	// Returns the given constant boolean scalar.
 	FValueRef ConstantBool(bool InX);
+
+	// Emits a constant bool 2D column vector and returns it.
+	FValueRef ConstantBool2(bool InX, bool InY);
+
+	// Emits a constant bool 3D column vector and returns it.
+	FValueRef ConstantBool3(bool InX, bool InY, bool InZ);
+
+	// Emits a constant bool 4D column vector and returns it.
+	FValueRef ConstantBool4(bool InX, bool InY, bool InZ, bool InW);
 
 	// Returns the given constant integer scalar.
 	FValueRef ConstantInt(TInteger InX);
@@ -287,42 +400,93 @@ public:
 
 	// Emits a constant float 4D column vector and returns it.
 	FValueRef ConstantFloat4(UE::Math::TVector4<TFloat> InValue);
-	
+
+	// Returns the given constant LWC scalar.
+	FValueRef ConstantDouble(TDouble InX);
+
 	/*--------------------- Other non-instruction values emission ---------------------*/
 
 	// Emits the poison value.
 	FValueRef Poison();
 
 	// Emits an external input value of given input Id and returns it.
-	FValueRef ExternalInput(EExternalInput Id);
+	FValueRef ExternalInput(EExternalInput Id, uint32 UserData = 0);
+
+	// Emits a material parameter collection.
+	FValueRef MaterialParameterCollection(UMaterialParameterCollection* Collection);
+
+	// Emits a shading model.
+	FValueRef ShadingModel(EMaterialShadingModel Id);
 
 	// Emits a texture object value of fiven sampler type and returns it.
 	FValueRef TextureObject(UTexture* Texture, EMaterialSamplerType SamplerType);
 
-	// Emits a material parameter value with given name, metadata and sampler type (if it is a texture) and returns it.
-	FValueRef Parameter(FName Name, FMaterialParameterMetadata& Metadata, EMaterialSamplerType SamplerType = SAMPLERTYPE_Color);
+	// Emits a runtime virtual texture object value.
+	FValueRef RuntimeVirtualTextureObject(URuntimeVirtualTexture* RVTexture, EMaterialSamplerType SamplerType, int32 VTLayerIndex, int32 VTPageTableIndex);
+
+	// Emits a material parameter value with given name, metadata, sampler type (if it's a texture) and optional parameters for RVT layer index and page table index.
+	FValueRef Parameter(FName Name, FMaterialParameterMetadata& Metadata, EMaterialSamplerType SamplerType = SAMPLERTYPE_Color, int32 VTLayerIndex = INDEX_NONE, int32 VTPageTableIndex = INDEX_NONE);
+
+	// Emits a preshader parameter value with given opcode.
+	FValueRef PreshaderParameter(FType Type, UE::Shader::EPreshaderOpcode Opcode, FValueRef SourceParameter, FPreshaderParameterPayload Payload = {});
 
 	// Emits a custom primitive data value with given index.
 	FValueRef CustomPrimitiveData(uint32 PrimitiveDataIndex);
-	
+
+	// Emit a screen texture with the given Scene Texture id.
+	FValueRef SceneTexture(ESceneTextureId SceneTextureId);
+
+	// Emit a screen texture with the given User Scene Texture name.
+	FValueRef UserSceneTexture(FName UserSceneTexture);
+
+	// Emit a screen texture with the given DBuffer Texture id.
+	FValueRef DBufferTexture(EDBufferTextureId DBufferId);
+
+	// Emit another type of screen texture (not one of the three types above).
+	FValueRef ScreenTexture(EScreenTexture TextureKind);
+
 	/*----------------------------- Instructions emission -----------------------------*/
 
 	// Emits an instruction that sets the material attribute with given property to given argument.
 	// Note: this API is used by the builder and you should not use it manually.
 	FSetMaterialOutput* SetMaterialOutput(EMaterialProperty InProperty, FValue* Arg);
 
-	// Emits a 2D column vector dimensional value and returns it.
+	// Emits a 2D column vector from X and Y values.
 	FValueRef Vector2(FValueRef InX, FValueRef InY);
 
-	// Emits a 3D column vector dimensional value and returns it.
+	// Emits a 3D vector from a 2D vector (XY) and a Z value.
+	FValueRef Vector3(FValueRef InXY, FValueRef InZ);
+
+	// Emits a 3D vector from separate X, Y, and Z values.
 	FValueRef Vector3(FValueRef InX, FValueRef InY, FValueRef InZ);
 
-	// Emits a 4D column vector dimensional value and returns it.
+	// Emits a 4D vector from a 3D vector (XYZ) and a W value.
+	FValueRef Vector4(FValueRef InXYZ, FValueRef InW);
+
+	// Emits a 4D vector from a 2D vector (XY), a Z value, and a W value.
+	FValueRef Vector4(FValueRef InXY, FValueRef InZ, FValueRef InW);
+
+	// Emits a 4D vector from separate X, Y, Z, and W values.
 	FValueRef Vector4(FValueRef InX, FValueRef InY, FValueRef InZ, FValueRef InW);
-	
+
+	// Constructs an aggregate value using the provided aggregate definition.
+	// The resulting value has default-initialized attributes.
+	FValueRef Aggregate(const UMaterialAggregate* InAggregate);
+
+	// Constructs an aggregate value using the given type and prototype, and initializes it with
+	// the provided list of attribute values. Each value corresponds to an attribute in declaration order.
+	// AttributeValues can be smaller than the number attributes in the aggregate. For excess attributes,
+	// the value in the prototype (if provided) or default initialized otherwise.
+	FValueRef Aggregate(const UMaterialAggregate* InAggregate, FValueRef InPrototype, TConstArrayView<FValueRef> AttributeValues);
+
+	// Constructs an aggregate value using the given type and prototype, initializing its attributes using the provided assignments.
+	// Each assignment specifies the target attribute and its initial value.
+	// Unassigned attributes use the value in the prototype (if provided) or default initialized otherwise.
+	FValueRef Aggregate(const UMaterialAggregate* InAggregate, FValueRef InPrototype, TConstArrayView<FAttributeAssignment> AttributeAssignments);
+
 	// Emits a mathematical operation instruction with given operator and arguments.
-	// Note: this function will try to simplify the operation at translation time if possible.
-	// The returned value is therefore not guaranteed to be an FOperator instruction instance.
+	// Note: This function will try to simplify the operation at translation time if possible.
+	//       The returned value is therefore not guaranteed to be an FOperator instruction instance.
 	FValueRef Operator(EOperator Operator, FValueRef A, FValueRef B = {}, FValueRef C = {});
 	
 	// Emits a branch instruction.
@@ -334,17 +498,26 @@ public:
 	FValueRef Branch(FValueRef Condition, FValueRef True, FValueRef False);
 		
 	// Casts the given value to the specified target type. Returns poison if the cast is invalid.
-	FValueRef Cast(FValueRef Value, const FType* TargetType);
+	FValueRef Cast(FValueRef Value, FType TargetType);
 	
-	// Casts the given arithmetic value to a scalar. If this is a vector, it will convert to its first component.
-	// Returns if the cast is invalid.
+	// Casts the given primitive value to a scalar. If this is a vector, it will convert to its first component.
 	FValueRef CastToScalar(FValueRef Value);
+
+	// Casts the given primitive value to a row vector of specified columns.
+	FValueRef CastToVector(FValueRef Value, int32 NumColumns);
+
+	// Casts the given primitive value to a given scalar kind, maintaining the same
+	// number of rows and columns.
+	FValueRef CastToScalarKind(FValueRef Value, EScalarKind ToScalarKind);
+	FValueRef CastToBoolKind(FValueRef Value);
+	FValueRef CastToIntKind(FValueRef Value);
+	FValueRef CastToFloatKind(FValueRef Value);
 
 	// These functions cast the given value to the a primitive scalar or column vector type of given rows.
 	// If the value is missing ore could not be cast to the relative primitive type, they repors an error and return poison.
-	FValueRef CastToBool(FValueRef Value, int NumRows);
-	FValueRef CastToInt(FValueRef Value, int NumRows);
-	FValueRef CastToFloat(FValueRef Value, int NumRows);
+	FValueRef CastToBool(FValueRef Value, int NumColumns);
+	FValueRef CastToInt(FValueRef Value, int NumColumns);
+	FValueRef CastToFloat(FValueRef Value, int NumColumns);
 	
 	// Extracts the component with given index from the given argument value.
 	// The argument value must be a scalar or a vector primitive type, otherwise it reports an error and returns poison.
@@ -356,59 +529,80 @@ public:
 	// given argument and mask it reports an error and returns poison.
 	FValueRef Swizzle(FValueRef Value, FSwizzleMask Mask);
 
+	// Transposes the given MxN primitive value into the NxM result.
+	// Note if Value is a row-vector, returns a column-vector and viceversa.
+	// If Value is not a primitive type, reports an error and returns poison.
+	FValueRef Transpose(FValueRef Value);
+
 	// Emits a stage switch instruction. Use this instruction to select a different value
 	// in each execution stage.
 	// Note: ValuePerStage must have no more than MIR::NumStages elements.
-	FValueRef StageSwitch(const FType* Type, TConstArrayView<FValueRef> ValuePerStage);
+	FValueRef StageSwitch(FType Type, TConstArrayView<FValueRef> ValuePerStage);
+
+	// Emits a NOP instruction that behaves as a default value of Arg type, but will still
+	// cause Arg to be analyzed. Use it when you want Arg to be analyzed (to record side effects
+	// on the module), but not evaluated. 
+	FValueRef Nop(FValueRef Arg);
 
 	// Emits a texture gather instruction.
 	// 
-	// @param Texture The texture to sample. Must be of type MIR::FObjectType and represent a valid texture.
+	// @param Texture The texture to sample. Must be of type MIR::FTextureObject, MIR::FRuntimeVirtualTextureObject, or MIR::FUniformParameter.
 	// @param TexCoord The UV coordinates at which to sample the texture.
 	// @param GatherMode What channel to gather (any ::GatherXXX value).
-	// @param SamplerSourceMode Which sampler source mode to use.
-	// @param SamplerType Which sampler type to use.
-	FValueRef TextureGather(FValueRef Texture, FValueRef TexCoord, ETextureReadMode GatherMode, ESamplerSourceMode SamplerSourceMode, EMaterialSamplerType SamplerType);
+	// @param BaseAttributes Base sampling attributes for sampler source and type as well as VT attributes.
+	FValueRef TextureGather(FValueRef Texture, FValueRef TexCoord, ETextureReadMode GatherMode, const FTextureSampleBaseAttributes& BaseAttributes);
 
 	// Emits a texture sample instruction.
 	// 
-	// @param Texture The texture to sample. Must be of type MIR::FObjectType and represent a valid texture.
+	// @param Texture The texture to sample. Must be of type MIR::FTextureObject, MIR::FRuntimeVirtualTextureObject, or MIR::FUniformParameter.
 	// @param TexCoord The UV coordinates at which to sample the texture.
 	// @param bAddViewMaterialMipBias Whether to add the view material texture mip bias to the mip level.
-	// @param SamplerSourceMode Which sampler source mode to use.
-	// @param SamplerType Which sampler type to use.
-	FValueRef TextureSample(FValueRef Texture, FValueRef TexCoord, bool bAddViewMaterialMipBias, ESamplerSourceMode SamplerSourceMode, EMaterialSamplerType SamplerType);
+	// @param BaseAttributes Base sampling attributes for sampler source and type as well as VT attributes.
+	FValueRef TextureSample(FValueRef Texture, FValueRef TexCoord, bool bAddViewMaterialMipBias, const FTextureSampleBaseAttributes& BaseAttributes);
 
 	// Emits a texture sample instruction with a manually given mip level.
 	// 
-	// @param Texture The texture to sample. Must be of type MIR::FObjectType and represent a valid texture.
+	// @param Texture The texture to sample. Must be of type MIR::FTextureObject, MIR::FRuntimeVirtualTextureObject, or MIR::FUniformParameter.
 	// @param TexCoord The UV coordinates at which to sample the texture.
 	// @param MipLevel Which mip level to use for this sample.
 	// @param bAddViewMaterialMipBias Whether to add the view material texture mip bias to the mip level.
-	// @param SamplerSourceMode Which sampler source mode to use.
-	// @param SamplerType Which sampler type to use.
-	FValueRef TextureSampleLevel(FValueRef Texture, FValueRef TexCoord, FValueRef MipLevel, bool bAddViewMaterialMipBias, ESamplerSourceMode SamplerSourceMode, EMaterialSamplerType SamplerType);
+	// @param BaseAttributes Base sampling attributes for sampler source and type as well as VT attributes.
+	FValueRef TextureSampleLevel(FValueRef Texture, FValueRef TexCoord, FValueRef MipLevel, bool bAddViewMaterialMipBias, const FTextureSampleBaseAttributes& BaseAttributes);
 
 	// Emits a texture sample instruction with bias added to the automatically selected mip level.
 	// 
-	// @param Texture The texture to sample. Must be of type MIR::FObjectType and represent a valid texture.
+	// @param Texture The texture to sample. Must be of type MIR::FTextureObject, MIR::FRuntimeVirtualTextureObject, or MIR::FUniformParameter.
 	// @param TexCoord The UV coordinates at which to sample the texture.
 	// @param MipBias The bias to add to the automatically selected mip level.
 	// @param bAddViewMaterialMipBias Whether to add the view material texture mip bias to the mip level.
-	// @param SamplerSourceMode Which sampler source mode to use.
-	// @param SamplerType Which sampler type to use.
-	FValueRef TextureSampleBias(FValueRef Texture, FValueRef TexCoord, FValueRef MipBias, bool bAddViewMaterialMipBias, ESamplerSourceMode SamplerSourceMode, EMaterialSamplerType SamplerType);
+	// @param BaseAttributes Base sampling attributes for sampler source and type as well as VT attributes.
+	FValueRef TextureSampleBias(FValueRef Texture, FValueRef TexCoord, FValueRef MipBias, bool bAddViewMaterialMipBias, const FTextureSampleBaseAttributes& BaseAttributes);
 	
 	// Emits a texture sample instruction using user provided partial derivatives.
 	// 
-	// @param Texture The texture to sample. Must be of type MIR::FObjectType and represent a valid texture.
+	// @param Texture The texture to sample. Must be of type MIR::FTextureObject, MIR::FRuntimeVirtualTextureObject, or MIR::FUniformParameter.
 	// @param TexCoord The UV coordinates at which to sample the texture.
 	// @param TexCoordDdx The partial derivative of the texture coordinates along the screen space x axis.
-	// @param TexCoordDdx The partial derivative of the texture coordinates along the screen space y axis.
+	// @param TexCoordDdy The partial derivative of the texture coordinates along the screen space y axis.
 	// @param bAddViewMaterialMipBias Whether to add the view material texture mip bias to the mip level.
-	// @param SamplerSourceMode Which sampler source mode to use.
-	// @param SamplerType Which sampler type to use.
-	FValueRef TextureSampleGrad(FValueRef Texture, FValueRef TexCoord, FValueRef TexCoordDdx, FValueRef TexCoordDdy, bool bAddViewMaterialMipBias, ESamplerSourceMode SamplerSourceMode, EMaterialSamplerType SamplerType);
+	// @param BaseAttributes Base sampling attributes for sampler source and type as well as VT attributes.
+	FValueRef TextureSampleGrad(FValueRef Texture, FValueRef TexCoord, FValueRef TexCoordDdx, FValueRef TexCoordDdy, bool bAddViewMaterialMipBias, const FTextureSampleBaseAttributes& BaseAttributes);
+
+	// Emits the virtual texture page load instruction.
+	//
+	// @param Texture The texture to sample. Must be of type MIR::FTextureObject, MIR::FRuntimeVirtualTextureObject, or MIR::FUniformParameter.
+	// @param AddressU Texture address mode for the U-coordinate.
+	// @param AddressV Texture address mode for the V-coordinate.
+	// @param TexCoord The UV coordinates at which to sample the virtual texture.
+	// @param TexCoordDdx The partial derivative of the texture coordinates along the screen space x axis.
+	// @param TexCoordDdy The partial derivative of the texture coordinates along the screen space y axis.
+	// @param bEnableFeedback Specifies whether to enable virtual texture sampling feedback. This is only used for pixel shaders. Enabled by default.
+	// @param bIsAdaptive Specifies whether the page table instruction corresponds to an adaptive RVT.
+	// @param MipValueMode Specifies the MIP value mode. This determines what page table load function in the shader will be emitted, i.e. TextureLoadVirtualPageTable(), TextureLoadVirtualPageTableLevel(), etc..
+	// @param MipValue Optional value for an explicit MIP level or bias.
+	FValueRef VTPageTableLoad(
+		FValueRef Texture, TextureAddress AddressU, TextureAddress AddressV, FValueRef TexCoord,
+		FValueRef TexCoordDdx = {}, FValueRef TexCoordDdy = {}, bool bEnableFeedback = true, bool bIsAdaptive = false, ETextureMipValueMode MipValueMode = TMVM_None, FValueRef MipValue = {});
 	
 	// Emits the partial derivative of given value.
 	// This function differentiates the given value with respect to the given axis.
@@ -433,13 +627,27 @@ public:
 	// @param InputValues An array of input values required by the HLSL code.
 	// @param ValueFlags Flags that specify additional properties for this value (default is None).
 	// @param UsedGraphProperties Properties used during graph processing (default is None).
-	FValueRef InlineHLSL(const FType* Type, FString Code, TConstArrayView<FValueRef> InputValues, EValueFlags ValueFlags = EValueFlags::None, EGraphProperties UsedGraphProperties = EGraphProperties::None);
+	FValueRef InlineHLSL(FType Type, FStringView Code, TConstArrayView<FValueRef> InputValues = {}, EValueFlags ValueFlags = EValueFlags::None, EGraphProperties UsedGraphProperties = EGraphProperties::None);
 
 	// Emit a new HLSL function inline within the material shader based on an external code declaration.
 	// @param InExternalCodeDeclaration The external HLSL code declaration to use for emission.
 	// @param InputValues An array of input values required by the HLSL code.
 	// @param UsedGraphProperties Properties used during graph processing (default is None).
 	FValueRef InlineHLSL(const FMaterialExternalCodeDeclaration* InExternalCodeDeclaration, TConstArrayView<FValueRef> InputValues, EValueFlags ValueFlags = EValueFlags::None, EGraphProperties UsedGraphProperties = EGraphProperties::None);
+
+	// Emits an instruction that promotes a Substrate parameter, encoded as MCT_Substrate.
+	FValueRef PromoteSubstrateParameter();
+
+	// Defines a user-specified HLSL function to embed in the generated HLSL when generated IR Module is translated to HLSL.
+	// This will create a local function with the specified description. You can issue calls to the returned functions using the Call() API.
+	const FFunction* FunctionHLSL(const FFunctionHLSLDesc& Desc);
+
+	// Emits a call to a specified user function using specified input arguments.
+	// Note that the InputArguments must provide an argument for *all* function input parameters (that is including the input-output ones).
+	FValueRef Call(const FFunction* Function, TConstArrayView<FValueRef> InputArguments);
+
+	// Emits an instruction that retrieves the output parameter value from a function call.
+	FValueRef CallParameterOutput(FValueRef Call, uint32 ParameterIndex);
 
 	/*--------------------------- Unary operators shortcuts ----------------------------*/
 
@@ -464,8 +672,12 @@ public:
 	FValueRef Logarithm(FValueRef A) { return Operator(UO_Logarithm, A); }
 	FValueRef Logarithm2(FValueRef A) { return Operator(UO_Logarithm2, A); }
 	FValueRef Logarithm10(FValueRef A) { return Operator(UO_Logarithm10, A); }
+	FValueRef LWCTile(FValueRef A) { return Operator(UO_LWCTile, A); }
+	FValueRef Reciprocal(FValueRef A) { return Operator(UO_Reciprocal, A); }
 	FValueRef Round(FValueRef A) { return Operator(UO_Round, A); }
+	FValueRef Rsqrt(FValueRef A) { return Operator(UO_Rsqrt, A); }
 	FValueRef Saturate(FValueRef A) { return Operator(UO_Saturate, A); }
+	FValueRef Sign(FValueRef A) { return Operator(UO_Sign, A); }
 	FValueRef Sin(FValueRef A) { return Operator(UO_Sin, A); }
 	FValueRef Sinh(FValueRef A) { return Operator(UO_Sinh, A); }
 	FValueRef Sqrt(FValueRef A) { return Operator(UO_Sqrt, A); }
@@ -485,6 +697,7 @@ public:
 	FValueRef Add(FValueRef A, FValueRef B) { return Operator(BO_Add, A, B); }
 	FValueRef Subtract(FValueRef A, FValueRef B) { return Operator(BO_Subtract, A, B); }
 	FValueRef Multiply(FValueRef A, FValueRef B) { return Operator(BO_Multiply, A, B); }
+	FValueRef MatrixMultiply(FValueRef A, FValueRef B) { return Operator(BO_MatrixMultiply, A, B); }
 	FValueRef Divide(FValueRef A, FValueRef B) { return Operator(BO_Divide, A, B); }
 	FValueRef BitwiseAnd(FValueRef A, FValueRef B) { return Operator(BO_BitwiseAnd, A, B); }
 	FValueRef BitwiseOr(FValueRef A, FValueRef B) { return Operator(BO_BitwiseOr, A, B); }
@@ -492,9 +705,13 @@ public:
 	FValueRef BitShiftRight(FValueRef A, FValueRef B) { return Operator(BO_BitShiftRight, A, B); }
 	FValueRef Fmod(FValueRef A, FValueRef B) { return Operator(BO_Fmod, A, B); }
 	FValueRef Max(FValueRef A, FValueRef B) { return Operator(BO_Max, A, B); }
+	FValueRef Modulo(FValueRef A, FValueRef B) { return Operator(BO_Modulo, A, B); }
 	FValueRef Min(FValueRef A, FValueRef B) { return Operator(BO_Min, A, B); }
+	FValueRef Step(FValueRef A, FValueRef B) { return Operator(BO_Step, A, B); }
 	FValueRef Dot(FValueRef A, FValueRef B) { return Operator(BO_Dot, A, B); }
 	FValueRef Cross(FValueRef A, FValueRef B) { return Operator(BO_Cross, A, B); }
+	FValueRef Atan2(FValueRef A, FValueRef B) { return Operator(BO_ATan2, A, B); }
+	FValueRef Pow(FValueRef A, FValueRef B) { return Operator(BO_Pow, A, B); }
 
 	/*-------------------------- Ternary operators shortcuts ---------------------------*/
 
@@ -502,6 +719,12 @@ public:
 	FValueRef Lerp(FValueRef A, FValueRef B, FValueRef C) { return Operator(TO_Lerp, A, B, C); }
 	FValueRef Select(FValueRef A, FValueRef B, FValueRef C) { return Operator(TO_Select, A, B, C); }
 	FValueRef Smoothstep(FValueRef A, FValueRef B, FValueRef C) { return Operator(TO_Smoothstep, A, B, C); }
+
+	/*-------------------------- Pass through accessors ---------------------------*/
+	EShaderPlatform GetShaderPlatform() const;
+	const ITargetPlatform* GetTargetPlatform() const;
+	ERHIFeatureLevel::Type GetFeatureLevel() const;
+	EMaterialQualityLevel::Type GetQualityLevel() const;
 
 	// Internal
 	struct FPrivate;

@@ -2,25 +2,27 @@
 
 #pragma once
 
-#include "Compute/PCGDataForGPU.h"
+#include "Compute/PCGDataDescription.h"
 
 #include "CoreMinimal.h"
 #include "RendererInterface.h"
 
 class FRDGBuilder;
+class UPCGComputeKernel;
 class UPCGDataBinding;
+class UPCGSettings;
 enum class EPCGExportMode : uint8;
 
 /** A helper to ingest incoming data objects and pass the required data to the data interface. */
 class FPCGDataUploadAdaptor
 {
 public:
-	FPCGDataUploadAdaptor(UPCGDataBinding* InDataBinding, const FPCGDataCollectionDesc* InTargetDataCollectionDesc, FName InInputPinLabel);
+	FPCGDataUploadAdaptor(UPCGDataBinding* InDataBinding, const TSharedPtr<const FPCGDataCollectionDesc> InTargetDataCollectionDesc, FName InInputPinLabel);
 
 	/** Do any preparation work such as data readbacks. Returns true when preparation is complete. */
-	bool PrepareData_GameThread();
+	bool PrepareData_GameThread(const UPCGComputeKernel* InProducerKernel, const UPCGSettings* InProducerSettings);
 
-	FRDGBufferSRVRef GetAttributeRemapBufferSRV(FRDGBuilder& InGraphBuilder);
+	FRDGBufferSRVRef GetAttributeRemapBufferSRV(FRDGBuilder& InGraphBuilder, int32& OutFirstRemappedAttributeId);
 
 	FRDGBufferSRVRef GetBufferToGraphStringKeySRV(FRDGBuilder& InGraphBuilder, int32& OutNumRemappedStringKeys);
 
@@ -29,6 +31,8 @@ public:
 
 	/** Gets the buffer that can then be used to read the data in kernels. */
 	FRDGBufferRef GetBuffer_RenderThread(FRDGBuilder& InGraphBuilder, EPCGExportMode InExportMode);
+
+	bool UsesAttributeIdRemap() const { return !!ExternalBufferForReuse; }
 
 	bool UsesStringKeyRemap() const { return ExternalBufferMaxStringKeyValue != INDEX_NONE; }
 
@@ -41,17 +45,18 @@ private:
 
 	TWeakObjectPtr<UPCGDataBinding> DataBinding;
 
-	FPCGDataCollectionDesc TargetDataCollectionDesc;
+	TSharedPtr<const FPCGDataCollectionDesc> TargetDataCollectionDesc;
 
 	/** If data cannot be reused from GPU, will be packed into this buffer prior to upload. */
 	TArray<uint32> PackedDataCollection;
 
-	TArray<FIntVector2> SourceToTargetAttributeId;
+	/** Map from (this) compute graph attribute ID to the attribute ID used in the upstream compute graph that produced this buffer. */
+	TArray<int32> GraphToSourceBufferAttributeIndex;
+	
+	/** Map from string key values buffer from upstream compute graph to corresponding string key values in this graph. */
+	TArray<int32> BufferToGraphStringKey;
 
 	FName InputPinLabel;
 
 	uint32 ExternalBufferSizeBytes = 0;
-
-	/** Map from string key values buffer from upstream compute graph to corresponding string key values in this graph. */
-	TArray<int32> BufferToGraphStringKey;
 };

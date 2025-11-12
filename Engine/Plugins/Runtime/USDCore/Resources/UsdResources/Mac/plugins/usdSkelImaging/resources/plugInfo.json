@@ -15,11 +15,39 @@
                             "UsdImagingPrimAdapter"
                         ],
                         "isInternal": true,
+                        "includeDerivedPrimTypes": true,
                         "primTypeName": "SkelRoot"
+                    },
+                    "UsdSkelImagingAnimationAdapter": {
+                        "bases": [
+                            "UsdImagingSceneIndexPrimAdapter"
+                        ],
+                        "isInternal": true,
+                        "primTypeName": "SkelAnimation"
+                    },
+                    "UsdSkelImagingBindingAPIAdapter": {
+                        "bases": [
+                            "UsdImagingAPISchemaAdapter"
+                        ],
+                        "isInternal": true,
+                        "apiSchemaName": "SkelBindingAPI"
+                    },
+                    "UsdSkelImagingBlendShapeAdapter": {
+                        "bases": [
+                            "UsdImagingSceneIndexPrimAdapter"
+                        ],
+                        "isInternal": true,
+                        "primTypeName": "BlendShape"
+                    },
+                    "UsdSkelImagingResolvingSceneIndexPlugin": {
+                        "bases": [
+                            "UsdImagingSceneIndexPlugin"
+                        ],
+                        "isInternal": true
                     }
                 }
             },
-            "LibraryPath": "../../../../../Source/ThirdParty/Mac/bin/libusd_usdSkelImaging.dylib",
+            "LibraryPath": "../../../../../Source/ThirdParty/USD/Mac/lib/libusd_usdSkelImaging.dylib",
             "Name": "usdSkelImaging",
             "ResourcePath": "resources",
             "Root": "..",

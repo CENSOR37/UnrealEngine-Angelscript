@@ -19,20 +19,9 @@
 #include "LightFunctionAtlas/LightFunctionAtlasCommon.usf"
 #endif
 
-#ifndef ADAPTIVE_VOLUMETRIC_SHADOW_MAP
-#define ADAPTIVE_VOLUMETRIC_SHADOW_MAP 0
-#endif
-
 #ifndef ALLOW_LOCAL_LIGHT_DISTANCE_ATTENUATION
 #define ALLOW_LOCAL_LIGHT_DISTANCE_ATTENUATION 0
 #endif
-
-#if ADAPTIVE_VOLUMETRIC_SHADOW_MAP
-#include "HeterogeneousVolumes/HeterogeneousVolumesAdaptiveVolumetricShadowMapSampling.ush"
-
-//#include "HeterogeneousVolumes/HeterogeneousVolumesVoxelGridUtils2.ush"
-//#include "HeterogeneousVolumes/HeterogeneousVolumesRayMarchingUtils.ush"
-#endif // ADAPTIVE_VOLUMETRIC_SHADOW_MAP
 
 // This Substrate include assumes that if inline shading is required, it needs to 
 // be defined prior to DeferredLightingCommong.ush
@@ -73,18 +62,24 @@ float ShadowRayCast(
 	bOutHitCastContactShadow = false;
 	if (HitDistance > 0.0)
 	{
-#if SUBTRATE_GBUFFER_FORMAT==1
+#if SHADING_PATH_MOBILE
+		const uint2 HitPixelCoord = uint2(HitUV * View.BufferSizeAndInvSize.xy);
+		FGBufferData SampleGBuffer = MobileFetchAndDecodeGBuffer(HitUV, HitPixelCoord);
+		bOutHitCastContactShadow = CastContactShadow(SampleGBuffer);
+#else
+#if SUBSTRATE_GBUFFER_FORMAT==1
 #if SUBSTRATE_RAYCAST_ENABLED && SUBSTRATE_MATERIALCONTAINER_IS_VIEWRESOURCE
 		uint2 PixelPos = View.ViewRectMin.xy + View.ViewSizeAndInvSize.xy * HitUV;
 		FSubstrateAddressing SubstrateAddressing = GetSubstratePixelDataByteOffset(PixelPos, uint2(View.BufferSizeAndInvSize.xy), SubstrateRayCast.MaxBytesPerPixel);
 		FSubstratePixelHeader SubstratePixelHeader = UnpackSubstrateHeaderIn(SubstrateRayCast.MaterialTextureArray, SubstrateAddressing, SubstrateRayCast.TopLayerTexture);
 		// We check if the hit pixel has CastContactShadow, and we always exclude EYE BSDFs from there as done by CastContactShadow(SampleGBuffer) in the legacy path below.
 		// SUBSTRATE_TODO: try to move that test to GBuffer export pass (set DoesCastContactShadow = false for EYE BSDFs).
-		bOutHitCastContactShadow = SubstratePixelHeader.DoesCastContactShadow() && !SubstratePixelHeader.SubstrateGetBSDFType() == SUBSTRATE_BSDF_TYPE_EYE;
+		bOutHitCastContactShadow = SubstratePixelHeader.DoesCastContactShadow() && SubstratePixelHeader.SubstrateGetBSDFType() != SUBSTRATE_BSDF_TYPE_EYE;
 #endif
 #else
 		FGBufferData SampleGBuffer = GetGBufferData(HitUV);
 		bOutHitCastContactShadow = CastContactShadow(SampleGBuffer);
+#endif
 #endif
 	}
 
@@ -318,6 +313,7 @@ FCapsuleLight GetCapsule( float3 ToLight, FDeferredLightData LightData )
 	return Capsule;
 }
 
+// UE_DEPRECATED 5.7 - Deprecated by Substrate - Uses SubstrateDeferredLighting() instead
 FLightAccumulator AccumulateDynamicLighting(
 	float3 TranslatedWorldPosition, half3 CameraVector, FGBufferData GBuffer, half AmbientOcclusion,
 	FDeferredLightData LightData, half4 LightAttenuation, float Dither, uint2 SVPos, 
@@ -340,10 +336,6 @@ FLightAccumulator AccumulateDynamicLighting(
 	if (LightData.bRadialLight)
 	{
 		LightMask = GetLocalLightAttenuation( TranslatedWorldPosition, LightData, ToLight, L );
-#if ADAPTIVE_VOLUMETRIC_SHADOW_MAP
-		//LightAttenuation *= ComputeTransmittance(DerivedParams.TranslatedWorldPosition, LightData.TranslatedWorldPosition, 256);
-		LightAttenuation *= AVSM_SampleTransmittance(TranslatedWorldPosition, LightData.TranslatedWorldPosition);
-#endif // ADAPTIVE_VOLUMETRIC_SHADOW_MAP
 		MaskedLightColor *= LightMask;
 	}
 
@@ -387,7 +379,17 @@ FLightAccumulator AccumulateDynamicLighting(
 		}
 		else
 		{
+		#if MOBILE_SHADING_PATH_SUPPORT_CAPSULE_LIGHT
+			FCapsuleLight Capsule = GetCapsule( ToLight, LightData );
+
+			#if REFERENCE_QUALITY
+				Lighting = IntegrateBxDF( GBuffer, N, V, Capsule, Shadow, SVPos );
+			#else
+				Lighting = IntegrateBxDF( GBuffer, N, V, Capsule, Shadow, LightData.bInverseSquared );
+			#endif
+		#else 
 			Lighting = EvaluateBxDF(GBuffer, N, V, L, NoL, Shadow);
+		#endif
 		}
 
 		Lighting.Specular *= LightData.SpecularScale;
@@ -396,7 +398,10 @@ FLightAccumulator AccumulateDynamicLighting(
 		LightAccumulator_AddSplit( LightAccumulator, Lighting.Diffuse, Lighting.Specular, Lighting.Diffuse, MaskedLightColor * Shadow.SurfaceShadow, bNeedsSeparateSubsurfaceLightAccumulation );
 		LightAccumulator_AddSplit( LightAccumulator, Lighting.Transmission, 0.0f, Lighting.Transmission, MaskedLightColor * Shadow.TransmissionShadow, bNeedsSeparateSubsurfaceLightAccumulation );
 #else // SHADING_PATH_MOBILE
+
+	#if !COMPILER_FXC // Work around "error X3524: duplicate attribute branch" in cases where this branch is constant
 		BRANCH
+	#endif
 		if( Shadow.SurfaceShadow + Shadow.TransmissionShadow > 0 )
 		{
 			const bool bNeedsSeparateSubsurfaceLightAccumulation = UseSubsurfaceProfile(GBuffer.ShadingModelID);
@@ -462,6 +467,7 @@ FLightAccumulator AccumulateDynamicLighting(
 	return LightAccumulator;
 }
 
+// UE_DEPRECATED 5.7 - Deprecated by Substrate - Uses SubstrateDeferredLighting() instead
 /** Calculates lighting for a given position, normal, etc with a fully featured lighting model designed for quality. */
 FDeferredLightingSplit GetDynamicLightingSplit(
 	float3 TranslatedWorldPosition, float3 CameraVector, FGBufferData GBuffer, float AmbientOcclusion, 
@@ -472,6 +478,7 @@ FDeferredLightingSplit GetDynamicLightingSplit(
 	return LightAccumulator_GetResultSplit(LightAccumulator);
 }
 
+// UE_DEPRECATED 5.7 - Deprecated by Substrate - Uses SubstrateDeferredLighting() instead
 float4 GetDynamicLighting(
 	float3 TranslatedWorldPosition, float3 CameraVector, FGBufferData GBuffer, float AmbientOcclusion, 
 	FDeferredLightData LightData, float4 LightAttenuation, float Dither, uint2 SVPos, 
@@ -546,7 +553,7 @@ float3 GetIrradianceForLight(FDeferredLightData LightData, float3 WorldNormal,	f
 
 	if (LightData.bRadialLight)
 	{
-		FAreaLightIntegrateContext Context = (FAreaLightIntegrateContext) 0;
+		FAreaLight AreaLight = InitAreaLight();
 		float LightMask = GetLocalLightAttenuation(TranslatedWorldPosition, LightData, ToLight, L);
 
 		float Attenuation = 0.0f;
@@ -561,20 +568,20 @@ float3 GetIrradianceForLight(FDeferredLightData LightData, float3 WorldNormal,	f
 			if (IsRectVisible(Rect))
 			{
 				const FRectTexture SourceTexture = ConvertToRectTexture(LightData);
-				Context = CreateRectIntegrateContext(Roughness, WorldNormal, V, Rect, SourceTexture);
+				AreaLight = CreateAreaLight(Roughness, WorldNormal, V, Rect, SourceTexture);
 			}
 		}
 		else
 		{
 			FCapsuleLight Capsule = GetCapsule(ToLight, LightData);
 			Capsule.DistBiasSqr = 0;
-			Context = CreateCapsuleIntegrateContext(Roughness, WorldNormal, V, Capsule, LightData.bInverseSquared);
+			AreaLight = CreateAreaLight(Roughness, WorldNormal, V, Capsule, LightData.bInverseSquared);
 			Attenuation = IntegrateLight(Capsule, LightData.bInverseSquared);
 		}
 
 		CombinedAttenuation = Attenuation * LightMask;
-		AreaLightFalloffColor = Context.AreaLight.FalloffColor;
-		NoL = Context.NoL;
+		AreaLightFalloffColor = AreaLight.FalloffColor;
+		NoL = AreaLight.NoL;
 	}
 
 	return LightColor * AreaLightFalloffColor * (CombinedAttenuation * NoL * LightData.DiffuseScale);

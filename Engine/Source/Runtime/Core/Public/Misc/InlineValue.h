@@ -127,7 +127,7 @@ public:
 	 * Emplace a new type (deriving from BaseType) into this inline value
 	 */
 	template <typename T, typename... ArgsType>
-	FORCEINLINE void Emplace(ArgsType&&... Args)
+	inline void Emplace(ArgsType&&... Args)
 	{
 		static_assert(TPointerIsConvertibleFromTo<T, BaseType>::Value, "T must derive from BaseType.");
 		Reset();
@@ -137,7 +137,7 @@ public:
 	/**
 	 * Check if this container is wrapping a valid object
 	 */
-	FORCEINLINE bool IsValid() const
+	UE_FORCEINLINE_HINT bool IsValid() const
 	{
 		return bIsValid;
 	}
@@ -146,7 +146,7 @@ public:
 	 * Access the wrapped object's base type
 	 * @return A reference to the object. Will assert where IsValid() is false.
 	 */
-	FORCEINLINE BaseType& GetValue() const
+	inline BaseType& GetValue() const
 	{
 		checkf(bIsValid, TEXT("It is an error to call GetValue() on an invalid TInlineValue. Please either check IsValid() or use Get(DefaultValue) instead."));
 		return bInline ? (BaseType&)Data : **((BaseType**)&Data);
@@ -156,7 +156,7 @@ public:
 	 * Get the wrapped object, or a user-specified default
 	 * @return The object, or the user-specified default
 	 */
-	FORCEINLINE const BaseType& Get(const BaseType& Default) const
+	UE_FORCEINLINE_HINT const BaseType& Get(const BaseType& Default) const
 	{
 		return bIsValid ? GetValue() : Default;
 	}
@@ -165,13 +165,13 @@ public:
 	 * Get a pointer the wrapped object, or a user-specified default
 	 * @return A pointer to the object, or the user-specified default
 	 */
-	FORCEINLINE BaseType* GetPtr(BaseType* Default = nullptr) const
+	UE_FORCEINLINE_HINT BaseType* GetPtr(BaseType* Default = nullptr) const
 	{
 		return bIsValid ? &GetValue() : Default;
 	}
 
-	FORCEINLINE BaseType&		operator*() const	{ return GetValue(); }
-	FORCEINLINE BaseType*		operator->() const	{ return &GetValue(); }
+	UE_FORCEINLINE_HINT BaseType&		operator*() const	{ return GetValue(); }
+	UE_FORCEINLINE_HINT BaseType*		operator->() const	{ return &GetValue(); }
 
 	/**
 	 * Reserve space for a structure derived from BaseType, of the size and alignment specified .

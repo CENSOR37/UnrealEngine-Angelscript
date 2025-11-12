@@ -98,12 +98,12 @@ void FMetalRHICommandContext::RHISetStreamSource(uint32 StreamIndex, FRHIBuffer*
     FMetalRHIBuffer* VertexBuffer = ResourceCast(VertexBufferRHI);
     
     FMetalBufferPtr TheBuffer = nullptr;
-    if(VertexBuffer && !VertexBuffer->Data)
+    if (VertexBuffer)
     {
         TheBuffer = VertexBuffer->GetCurrentBuffer();
     }
     
-    StateCache.SetVertexStream(StreamIndex, VertexBuffer ? TheBuffer : nullptr, VertexBuffer ? VertexBuffer->Data : nullptr, Offset, VertexBuffer ? VertexBuffer->GetSize() : 0);
+    StateCache.SetVertexStream(StreamIndex, VertexBuffer ? TheBuffer : nullptr, nullptr, Offset, VertexBuffer ? VertexBuffer->GetSize() : 0);
 }
 
 static void SetUniformBufferInternal(FMetalStateCache& StateCache, FMetalShaderData* ShaderData, EMetalShaderStages Stage, uint32 BufferIndex, FRHIUniformBuffer* UBRHI)
@@ -577,16 +577,26 @@ static void SetShaderParameters(
 #if PLATFORM_SUPPORTS_BINDLESS_RENDERING
     for (const FRHIShaderParameterResource& Parameter : InBindlessParameters)
     {
-        const FRHIDescriptorHandle Handle = UE::RHICore::GetBindlessParameterHandle(Parameter);
-        if (Handle.IsValid())
+        FRHIDescriptorHandle Handle = UE::RHICore::GetBindlessParameterHandle(Parameter);
+        if (!Handle.IsValid())
         {
-            checkf(Handle.IsValid(), TEXT("Metal resource did not provide a valid descriptor handle. Please validate that all Metal types can provide this or that the resource is still valid."));
-            Binder.SetBindlessHandle(Handle, Parameter.Index);
+			if (Parameter.Type == FRHIShaderParameterResource::EType::Texture)
+			{
+				if (FRHIResource* Resource = Parameter.Resource)
+				{
+					FMetalSurface* Surface = static_cast<FMetalSurface*>(Resource);
+					if(Surface->Viewport)
+					{
+						// We need to update the drawable texture on the surface and create a bindless handle, we can ignore the return value.
+						Surface->GetDrawableTexture();
+						Handle = UE::RHICore::GetBindlessParameterHandle(Parameter);
+					}
+				}
+			}
         }
-    }
-	
-	for (const FRHIShaderParameterResource& Parameter : InBindlessParameters)
-	{
+				
+		Binder.SetBindlessHandle(Handle, Parameter.Index);
+			
 		if (Parameter.Type == FRHIShaderParameterResource::EType::UnorderedAccessView)
 		{
 			if (ShaderFrequency == SF_Pixel || ShaderFrequency == SF_Compute)
@@ -602,7 +612,11 @@ static void SetShaderParameters(
 		{
 			Binder.StateCache.IRMakeSRVResident(GetShaderStage(ShaderFrequency), static_cast<FMetalShaderResourceView*>(Parameter.Resource));
 		}
-	}
+		else if(Parameter.Type == FRHIShaderParameterResource::EType::Texture)
+		{
+			Binder.StateCache.IRMakeTextureResident(GetShaderStage(ShaderFrequency), static_cast<FMetalSurface*>(Parameter.Resource)->Texture.get());
+		}
+    }
 #endif 
 	
     for (const FRHIShaderParameterResource& Parameter : InResourceParameters)
@@ -648,14 +662,6 @@ static void SetShaderParameters(
             break;
         }
     }
-    
-    
-#if PLATFORM_SUPPORTS_BINDLESS_RENDERING
-    if(IsMetalBindlessEnabled())
-    {
-        Binder.StateCache.IRForwardBindlessParameters(Binder.Stage, InBindlessParameters);
-    }
-#endif
 }
 
 void FMetalRHICommandContext::RHISetShaderParameters(FRHIGraphicsShader* Shader, TConstArrayView<uint8> InParametersData, TConstArrayView<FRHIShaderParameter> InParameters, TConstArrayView<FRHIShaderParameterResource> InResourceParameters, TConstArrayView<FRHIShaderParameterResource> InBindlessParameters)
@@ -880,20 +886,6 @@ void FMetalRHICommandContext::PrepareToDispatch()
 			CurrentEncoder.SetShaderSideTable(MTL::FunctionTypeKernel, ComputeShader->SideTableBinding);
 			StateCache.SetShaderBuffer(EMetalShaderStages::Compute, nullptr, nullptr, 0, 0, ComputeShader->SideTableBinding, MTL::ResourceUsage(0));
 		}
-		
-#if METAL_RHI_RAYTRACING
-		// TODO: Crappy workaround for inline raytracing support.
-		if (ComputeShader->RayTracingBindings.InstanceIndexBuffer != UINT32_MAX && InstanceBufferSRV.IsValid())
-		{
-			FMetalRHIBuffer* SourceBuffer = ResourceCast(InstanceBufferSRV->GetBuffer());
-			check(SourceBuffer);
-			FMetalBuffer CurBuffer = SourceBuffer->GetCurrentBufferOrNil();
-			check(CurBuffer);
-			
-			CurrentEncoder.SetShaderBuffer(mtlpp::FunctionType::Kernel, CurBuffer, InstanceBufferSRV->Offset, CurBuffer.GetLength(), ComputeShader->RayTracingBindings.InstanceIndexBuffer, MTL::ResourceUsage::Read);
-			State.SetShaderBuffer(EMetalShaderStages::Compute, CurBuffer, nullptr, InstanceBufferSRV->Offset, CurBuffer.GetLength(), ComputeShader->RayTracingBindings.InstanceIndexBuffer, MTL::ResourceUsage::Read);
-		}
-#endif //METAL_RHI_RAYTRACING
 	}
 	
 	StateCache.SetComputePipelineState(CurrentEncoder);
@@ -1315,11 +1307,6 @@ void FMetalRHICommandContext::RHIClearMRT(bool bClearColor,int32 NumClearColors,
 void FMetalRHICommandContext::RHISetDepthBounds(float MinDepth, float MaxDepth)
 {
 	METAL_IGNORED(FMetalRHICommandContextSetDepthBounds);
-}
-
-void FMetalRHICommandContext::RHIDiscardRenderTargets(bool Depth, bool Stencil, uint32 ColorBitMask)
-{
-	StateCache.DiscardRenderTargets(Depth, Stencil, ColorBitMask);
 }
 
 #if PLATFORM_USES_FIXED_RHI_CLASS

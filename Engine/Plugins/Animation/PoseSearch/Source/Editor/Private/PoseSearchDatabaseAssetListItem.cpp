@@ -58,7 +58,7 @@ namespace UE::PoseSearch
 			}
 			else
 			{
-				const TArray<FBlendSample>& BlendSamples = BlendSpace->GetBlendSamples();
+				const TConstArrayView<FBlendSample> BlendSamples = BlendSpace->GetBlendSamples();
 				for (int i = 0; i < BlendSamples.Num() - 1; ++i)
 				{
 					const FBlendSample& CurrSample = BlendSamples[i];
@@ -216,7 +216,7 @@ namespace UE::PoseSearch
 		AssetTypeColor = FColor::White;
 		if (UPoseSearchDatabase* Database = InEditorViewModel->GetPoseSearchDatabase())
 		{
-			if (const FPoseSearchDatabaseAnimationAssetBase* DatabaseAnimationAsset = Database->GetDatabaseAnimationAsset<FPoseSearchDatabaseAnimationAssetBase>(WeakAssetTreeNode.Pin()->SourceAssetIdx))
+			if (const FPoseSearchDatabaseAnimationAssetBase* DatabaseAnimationAsset = Database->GetDatabaseAnimationAsset(WeakAssetTreeNode.Pin()->SourceAssetIdx))
 			{
 				static FAssetToolsModule& AssetToolsModule = FModuleManager::LoadModuleChecked<FAssetToolsModule>(TEXT("AssetTools"));
 				if (TSharedPtr<IAssetTypeActions> AssetTypeActions = AssetToolsModule.Get().GetAssetTypeActionsForClass(DatabaseAnimationAsset->GetAnimationAssetStaticClass()).Pin())
@@ -267,30 +267,6 @@ namespace UE::PoseSearch
 			], OwnerTable);
 	}
 
-	void SDatabaseAssetListItem::OnAddSequence()
-	{
-		EditorViewModel.Pin()->AddSequenceToDatabase(nullptr);
-		SkeletonView.Pin()->RefreshTreeView(false);
-	}
-
-	void SDatabaseAssetListItem::OnAddBlendSpace()
-	{
-		EditorViewModel.Pin()->AddBlendSpaceToDatabase(nullptr);
-		SkeletonView.Pin()->RefreshTreeView(false);
-	}
-
-	void SDatabaseAssetListItem::OnAddAnimComposite()
-	{
-		EditorViewModel.Pin()->AddAnimCompositeToDatabase(nullptr);
-		SkeletonView.Pin()->RefreshTreeView(false);
-	}
-
-	void SDatabaseAssetListItem::OnAddAnimMontage()
-	{
-		EditorViewModel.Pin()->AddAnimMontageToDatabase(nullptr);
-		SkeletonView.Pin()->RefreshTreeView(false);
-	}
-
 	FReply SDatabaseAssetListItem::OnMouseButtonDoubleClick(const FGeometry& InMyGeometry, const FPointerEvent& InMouseEvent)
 	{
 		if (TSharedPtr<FDatabaseAssetTreeNode> AssetTreeNode = WeakAssetTreeNode.Pin())
@@ -298,7 +274,7 @@ namespace UE::PoseSearch
 			TSharedPtr<FDatabaseViewModel> ViewModel = EditorViewModel.Pin();
 			if (const UPoseSearchDatabase* Database = ViewModel->GetPoseSearchDatabase())
 			{
-				if (const FPoseSearchDatabaseAnimationAssetBase* DatabaseAnimationAsset = Database->GetDatabaseAnimationAsset<FPoseSearchDatabaseAnimationAssetBase>(AssetTreeNode->SourceAssetIdx))
+				if (const FPoseSearchDatabaseAnimationAssetBase* DatabaseAnimationAsset = Database->GetDatabaseAnimationAsset(AssetTreeNode->SourceAssetIdx))
 				{
 					if (UAssetEditorSubsystem* AssetEditorSS = GEditor->GetEditorSubsystem<UAssetEditorSubsystem>())
 					{
@@ -346,7 +322,7 @@ namespace UE::PoseSearch
 		{
 			if (TSharedPtr<FDatabaseAssetTreeNode> AssetTreeNode = WeakAssetTreeNode.Pin())
 			{
-				if (const FPoseSearchDatabaseAnimationAssetBase* DatabaseAnimationAsset = Database->GetDatabaseAnimationAsset<FPoseSearchDatabaseAnimationAssetBase>(AssetTreeNode->SourceAssetIdx))
+				if (const FPoseSearchDatabaseAnimationAssetBase* DatabaseAnimationAsset = Database->GetDatabaseAnimationAsset(AssetTreeNode->SourceAssetIdx))
 				{
 					return FText::FromString(DatabaseAnimationAsset->GetName());
 				}
@@ -396,8 +372,6 @@ namespace UE::PoseSearch
 		}
 		else
 		{
-			TSharedPtr<FDatabaseViewModel> ViewModel = EditorViewModel.Pin();
-
 			// Branch in
 			TSharedPtr<SImage> BranchInIconWidget;
 			{
@@ -413,7 +387,7 @@ namespace UE::PoseSearch
 				   {
 					  if (const TSharedPtr<FDatabaseAssetTreeNode> AssetTreeNode = WeakAssetTreeNode.Pin())
 					  {
-						 if (const FPoseSearchDatabaseAnimationAssetBase* DatabaseAnimationAssetBase = Database->GetDatabaseAnimationAsset<FPoseSearchDatabaseAnimationAssetBase>(AssetTreeNode->SourceAssetIdx))
+						 if (const FPoseSearchDatabaseAnimationAssetBase* DatabaseAnimationAssetBase = Database->GetDatabaseAnimationAsset(AssetTreeNode->SourceAssetIdx))
 						 {
 							if (DatabaseAnimationAssetBase->IsSynchronizedWithExternalDependency())
 							{
@@ -434,13 +408,24 @@ namespace UE::PoseSearch
 			{
 				// Get item Icon
 				TSharedPtr<SImage> ItemIconWidget;
-				if (UPoseSearchDatabase* Database = ViewModel->GetPoseSearchDatabase())
 				{
-					if (const FPoseSearchDatabaseAnimationAssetBase* DatabaseAnimationAsset = Database->GetDatabaseAnimationAsset<FPoseSearchDatabaseAnimationAssetBase>(SourceAssetIdx))
-					{
-						SAssignNew(ItemIconWidget, SImage)
-						.Image(FSlateIconFinder::FindIconBrushForClass(DatabaseAnimationAsset->GetAnimationAssetStaticClass()));
-					}
+					SAssignNew(ItemIconWidget, SImage)
+						.Image_Lambda([this]
+							{
+								UClass* AnimationAssetStaticClass = nullptr;
+								TSharedPtr<FDatabaseViewModel> ViewModelPtr = EditorViewModel.Pin();
+								if (const UPoseSearchDatabase* Database = ViewModelPtr->GetPoseSearchDatabase())
+								{
+									if (const TSharedPtr<FDatabaseAssetTreeNode> AssetTreeNode = WeakAssetTreeNode.Pin())
+									{
+										if (const FPoseSearchDatabaseAnimationAssetBase* DatabaseAnimationAsset = Database->GetDatabaseAnimationAsset(AssetTreeNode->SourceAssetIdx))
+										{
+											AnimationAssetStaticClass = DatabaseAnimationAsset->GetAnimationAssetStaticClass();
+										}
+									}
+								}
+								return FSlateIconFinder::FindIconBrushForClass(AnimationAssetStaticClass);
+							});
 				}
 				
 				SAssignNew(AssetThumbnailOverlay, SOverlay)
@@ -502,14 +487,16 @@ namespace UE::PoseSearch
 			}
 			
 			// Picker
+			TSharedPtr<FDatabaseViewModel> ViewModel = EditorViewModel.Pin();
 			TSharedPtr<SObjectPropertyEntryBox> AssetPickerWidget;
 			if (UPoseSearchDatabase* Database = ViewModel->GetPoseSearchDatabase())
 			{
-				if (const FPoseSearchDatabaseAnimationAssetBase* DatabaseAnimationAsset = Database->GetDatabaseAnimationAsset<FPoseSearchDatabaseAnimationAssetBase>(SourceAssetIdx))
+				if (const FPoseSearchDatabaseAnimationAssetBase* DatabaseAnimationAsset = Database->GetDatabaseAnimationAsset(SourceAssetIdx))
 				{
 					SAssignNew(AssetPickerWidget, SObjectPropertyEntryBox)
 					.AllowClear(false)
-					.AllowedClass(DatabaseAnimationAsset->GetAnimationAssetStaticClass())
+					// @todo: fix the AllowedClass(es). for now we filter inefficiently in OnShouldFilterAsset_Lambda
+					//.AllowedClass(DatabaseAnimationAsset->GetAnimationAssetStaticClass())
 					.DisplayThumbnail(false)
 					.IsEnabled(this, &SDatabaseAssetListItem::GetAssetPickerIsEnabled)
 					.ObjectPath(this, &SDatabaseAssetListItem::GetAssetPickerObjectPath)
@@ -742,7 +729,7 @@ namespace UE::PoseSearch
 		{
 			if (const UPoseSearchDatabase* Database = ViewModelPtr->GetPoseSearchDatabase())
 			{
-				if (const FPoseSearchDatabaseAnimationAssetBase* DatabaseAnimationAsset = Database->GetDatabaseAnimationAsset<FPoseSearchDatabaseAnimationAssetBase>(AssetTreeNode->SourceAssetIdx))
+				if (const FPoseSearchDatabaseAnimationAssetBase* DatabaseAnimationAsset = Database->GetDatabaseAnimationAsset(AssetTreeNode->SourceAssetIdx))
 				{
 					if (const UObject* AnimAsset = DatabaseAnimationAsset->GetAnimationAsset())
 					{
@@ -763,7 +750,7 @@ namespace UE::PoseSearch
 		{
 			if (const UPoseSearchDatabase* Database = ViewModelPtr->GetPoseSearchDatabase())
 			{
-				if (Database->GetDatabaseAnimationAsset<FPoseSearchDatabaseAnimationAssetBase>(AssetTreeNode->SourceAssetIdx))
+				if (Database->GetDatabaseAnimationAsset(AssetTreeNode->SourceAssetIdx))
 				{
 					return ViewModelPtr->IsEnabled(AssetTreeNode->SourceAssetIdx);
 				}
@@ -781,7 +768,7 @@ namespace UE::PoseSearch
 		{
 			if (const TSharedPtr<FDatabaseAssetTreeNode> AssetTreeNode = WeakAssetTreeNode.Pin())
 			{
-				if (const FPoseSearchDatabaseAnimationAssetBase* DatabaseAnimationAssetBase = Database->GetDatabaseAnimationAsset<FPoseSearchDatabaseAnimationAssetBase>(AssetTreeNode->SourceAssetIdx))
+				if (const FPoseSearchDatabaseAnimationAssetBase* DatabaseAnimationAssetBase = Database->GetDatabaseAnimationAsset(AssetTreeNode->SourceAssetIdx))
 				{
 					if (DatabaseAnimationAssetBase->IsEnabled())
 					{
@@ -805,7 +792,7 @@ namespace UE::PoseSearch
 		{
 			if (const TSharedPtr<FDatabaseAssetTreeNode> AssetTreeNode = WeakAssetTreeNode.Pin())
 			{
-				if (const FPoseSearchDatabaseAnimationAssetBase* DatabaseAnimationAssetBase = Database->GetDatabaseAnimationAsset<FPoseSearchDatabaseAnimationAssetBase>(AssetTreeNode->SourceAssetIdx))
+				if (const FPoseSearchDatabaseAnimationAssetBase* DatabaseAnimationAssetBase = Database->GetDatabaseAnimationAsset(AssetTreeNode->SourceAssetIdx))
 				{
 					if (DatabaseAnimationAssetBase->IsEnabled())
 					{
@@ -835,7 +822,7 @@ namespace UE::PoseSearch
 		{
 			if (TSharedPtr<FDatabaseAssetTreeNode> AssetTreeNode = WeakAssetTreeNode.Pin())
 			{
-				if (Database->GetDatabaseAnimationAsset<FPoseSearchDatabaseAnimationAssetBase>(AssetTreeNode->SourceAssetIdx))
+				if (Database->GetDatabaseAnimationAsset(AssetTreeNode->SourceAssetIdx))
 				{
 					if (ViewModelPtr->IsDisableReselection(AssetTreeNode->SourceAssetIdx))
 					{
@@ -862,8 +849,6 @@ namespace UE::PoseSearch
 				ViewModelPtr->SetDisableReselection(AssetTreeNode->SourceAssetIdx, NewCheckboxState == ECheckBoxState::Checked ? true : false);
 
 				SkeletonView.Pin()->RefreshTreeView(false, true);
-
-				// no need to rebuild the SearchIndex (ViewModelPtr->BuildSearchIndex()), since bDisableReselection is a runtime only parameter
 			}
 		}
 	}
@@ -875,7 +860,7 @@ namespace UE::PoseSearch
 		{
 			if (TSharedPtr<FDatabaseAssetTreeNode> AssetTreeNode = WeakAssetTreeNode.Pin())
 			{
-				if (Database->GetDatabaseAnimationAsset<FPoseSearchDatabaseAnimationAssetBase>(AssetTreeNode->SourceAssetIdx))
+				if (Database->GetDatabaseAnimationAsset(AssetTreeNode->SourceAssetIdx))
 				{
 					if (ViewModelPtr->IsEnabled(AssetTreeNode->SourceAssetIdx))
 					{
@@ -909,7 +894,7 @@ namespace UE::PoseSearch
 		{
 			if (const TSharedPtr<FDatabaseAssetTreeNode> AssetTreeNode = WeakAssetTreeNode.Pin())
 			{
-				if (const FPoseSearchDatabaseAnimationAssetBase* DatabaseAnimationAssetBase = Database->GetDatabaseAnimationAsset<FPoseSearchDatabaseAnimationAssetBase>(AssetTreeNode->SourceAssetIdx))
+				if (const FPoseSearchDatabaseAnimationAssetBase* DatabaseAnimationAssetBase = Database->GetDatabaseAnimationAsset(AssetTreeNode->SourceAssetIdx))
 				{
 					if (DatabaseAnimationAssetBase->IsEnabled())
 					{

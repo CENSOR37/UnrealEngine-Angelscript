@@ -31,7 +31,7 @@ struct VNativeFunction : VHeapValue
 
 	// Interface between VerseVM and C++
 	using Args = TArrayView<VValue>;
-	using FThunkFn = FNativeCallResult (*)(FRunningContext, VValue Scope, Args Arguments);
+	using FThunkFn = FNativeCallResult (*)(FRunningContext, VValue Self, Args Arguments);
 
 	uint32 NumPositionalParameters;
 
@@ -57,7 +57,7 @@ struct VNativeFunction : VHeapValue
 
 	COREUOBJECT_API bool HasSelf() const;
 
-	void AppendToStringImpl(FUtf8StringBuilderBase& Builder, FAllocationContext Context, EValueStringFormat Format, uint32 RecursionDepth);
+	COREUOBJECT_API void AppendToStringImpl(FAllocationContext Context, FUtf8StringBuilderBase& Builder, EValueStringFormat Format, TSet<const void*>& VisitedObjects, uint32 RecursionDepth);
 	static void SerializeLayout(FAllocationContext Context, VNativeFunction*& This, FStructuredArchiveVisitor& Visitor);
 	void SerializeImpl(FAllocationContext Context, FStructuredArchiveVisitor& Visitor);
 

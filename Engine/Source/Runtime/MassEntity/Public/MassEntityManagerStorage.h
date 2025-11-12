@@ -88,6 +88,8 @@ namespace UE::Mass
 		 */
 		virtual bool IsValidHandle(FMassEntityHandle EntityHandle) const = 0;
 
+		virtual bool IsEntityActive(FMassEntityHandle EntityHandle) const = 0;
+
 		virtual SIZE_T GetAllocatedSize() const = 0;
 
 		/** Checks if entity at Index is built */
@@ -146,6 +148,7 @@ namespace UE::Mass
 		virtual int32 GetSerialNumber(int32 Index) const override;
 		virtual bool IsValidIndex(int32 Index) const override;
 		virtual bool IsValidHandle(FMassEntityHandle EntityHandle) const override;
+		virtual bool IsEntityActive(FMassEntityHandle EntityHandle) const override;
 		virtual SIZE_T GetAllocatedSize() const override;
 		virtual bool IsValid(int32 Index) const override;
 		virtual FMassEntityHandle AcquireOne() override;
@@ -157,8 +160,8 @@ namespace UE::Mass
 		virtual int32 ForceReleaseOne(FMassEntityHandle Handle) override;
 		virtual int32 Num() const override;
 		virtual int32 ComputeFreeSize() const override;
-	private:
 
+	private:
 		struct FEntityData
 		{
 			TSharedPtr<FMassArchetypeData> CurrentArchetype;
@@ -169,7 +172,15 @@ namespace UE::Mass
 			bool IsValid() const;
 		};
 
-		std::atomic<int32> SerialNumberGenerator = 0;
+		std::atomic<int32> NextSerialNumber = 0;
+
+		UE_AUTORTFM_ALWAYS_OPEN
+		int32 GenerateSerialNumber()
+		{
+			// The serial number only needs to be unique; it doesn't need to be rolled back if an AutoRTFM transaction fails.
+			return NextSerialNumber.fetch_add(1);
+		}
+
 		TChunkedArray<FEntityData> Entities;
 		TArray<int32> EntityFreeIndexList;
 	};
@@ -201,6 +212,7 @@ namespace UE::Mass
 		virtual int32 GetSerialNumber(int32 Index) const override;
 		virtual bool IsValidIndex(int32 Index) const override;
 		virtual bool IsValidHandle(FMassEntityHandle EntityHandle) const override;
+		virtual bool IsEntityActive(FMassEntityHandle EntityHandle) const override;
 		virtual SIZE_T GetAllocatedSize() const override;
 		virtual bool IsValid(int32 Index) const override;
 		virtual FMassEntityHandle AcquireOne() override;
@@ -235,6 +247,8 @@ namespace UE::Mass
 			bool operator==(const FEntityData& Other) const;
 		};
 
+		EEntityState GetEntityStateInternal(const FEntityData& EntityData) const;
+
 		FEntityData& LookupEntity(int32 Index);
 		const FEntityData& LookupEntity(int32 Index) const;
 
@@ -250,6 +264,7 @@ namespace UE::Mass
 		uint32 EntityCount = 0;
 		uint32 MaximumEntityCountShift = 0;
 		uint32 MaxEntitiesPerPage = 0;
+		uint32 MaxEntitiesPerPageShift = 0;
 		uint32 PageCount = 0;
 		/** ALWAYS acquire FreeListMutex before this one */
 		UE::FTransactionallySafeMutex PageAllocateMutex;

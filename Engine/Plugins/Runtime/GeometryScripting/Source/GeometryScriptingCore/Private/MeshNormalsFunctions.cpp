@@ -5,6 +5,7 @@
 #include "DynamicMesh/DynamicMesh3.h"
 #include "DynamicMesh/MeshNormals.h"
 #include "DynamicMesh/MeshTangents.h"
+#include "DynamicMeshMikkTWrapper.h"
 #include "DynamicMeshEditor.h" // for sharp edge creation/deletion via overlay seam methods
 #include "Operations/RepairOrientation.h"
 #include "DynamicMesh/DynamicMeshAABBTree3.h"
@@ -211,7 +212,7 @@ UDynamicMesh* UGeometryScriptLibrary_MeshNormalsFunctions::RecomputeNormals(
 		if (EditMesh.Attributes()->PrimaryNormals()->ElementCount() == 0)
 		{
 			UE::Geometry::AppendWarning(Debug, EGeometryScriptErrorType::InvalidInputs, LOCTEXT("RecomputeNormals_NothingToRecompute", "RecomputeNormals: TargetMesh did not have normals to recompute; falling back to per-vertex normals. Consider using 'Set Mesh To Per Vertex Normals' or 'Compute Split Normals' instead."));
-			EditMesh.Attributes()->PrimaryNormals()->CreateFromPredicate([](int, int, int)->bool {return true;}, 0.0f);
+			EditMesh.Attributes()->PrimaryNormals()->CreatePerVertex(0.0f);
 		}
 		MeshNormals.RecomputeOverlayNormals(EditMesh.Attributes()->PrimaryNormals(), CalculateOptions.bAreaWeighted, CalculateOptions.bAngleWeighted);
 		MeshNormals.CopyToOverlay(EditMesh.Attributes()->PrimaryNormals(), false);
@@ -470,6 +471,29 @@ UDynamicMesh* UGeometryScriptLibrary_MeshNormalsFunctions::ComputeTangents(
 		if (EditMesh.Attributes()->HasTangentSpace() == false)
 		{
 			EditMesh.Attributes()->EnableTangents();
+		}
+
+		if (Options.Type == EGeometryScriptTangentTypes::StandardMikkT)
+		{
+			if (DynamicMeshMikkTWrapper::IsSupported())
+			{
+				FMeshTangentsd Tangents(&EditMesh);
+				if (DynamicMeshMikkTWrapper::ComputeTangents(Tangents, Options.UVLayer))
+				{
+					Tangents.CopyToOverlays(EditMesh);
+				}
+				else
+				{
+					UE::Geometry::AppendError(Debug, EGeometryScriptErrorType::OperationFailed, LOCTEXT("ComputeTangents_MikkTFailed", "ComputeTangents: Standard MikkT failed to compute a result"));
+				}
+				return;
+			}
+			else
+			{
+				UE::Geometry::AppendWarning(Debug, EGeometryScriptErrorType::InvalidInputs, LOCTEXT("ComputeTangents_StandardMikkTEditorOnly", "ComputeTangents: Standard MikkT not supported by current platform; falling back to Fast MikkT."));
+				Options.Type = EGeometryScriptTangentTypes::FastMikkT;
+				// continue through below to compute FastMikkT
+			}
 		}
 
 		FComputeTangentsOptions TangentOptions;
@@ -871,11 +895,12 @@ UDynamicMesh* UGeometryScriptLibrary_MeshNormalsFunctions::UpdateVertexNormal(
 		}
 		else   // bMergeSplitNormals == true && UniqueElementIDs.Num() > 1
 		{
-			Overlay->SetElement(UniqueElementIDs[0], (FVector3f)NewValue);
+			// Note the UniqueElementIDs array must not be empty, since TriVtxElements was not empty
+			Overlay->SetElement(UniqueElementIDs[0], (FVector3f)NewValue); //-V557
 			for (FIndex3i TriInfo : TriVtxElements)
 			{
 				FIndex3i OverlayTri = Overlay->GetTriangle(TriInfo.A);
-				OverlayTri[TriInfo.B] = UniqueElementIDs[0];
+				OverlayTri[TriInfo.B] = UniqueElementIDs[0]; //-V557
 				Overlay->SetTriangle(TriInfo.A, OverlayTri);
 			}
 		}

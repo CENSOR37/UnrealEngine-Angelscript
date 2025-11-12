@@ -19,6 +19,10 @@ struct FD3D12Payload;
 
 #include COMPILED_PLATFORM_HEADER(D3D12BindlessDescriptors.h)
 
+#if !defined(D3D12RHI_BINDLESS_RESOURCE_MANAGER_SUPPORTS_RESIZING)
+	#error D3D12RHI_BINDLESS_RESOURCE_MANAGER_SUPPORTS_RESIZING needs to be defined
+#endif
+
 namespace UE::D3D12BindlessDescriptors
 {
 	FD3D12DescriptorHeap* CreateCpuHeap(FD3D12Device* InDevice, ERHIDescriptorHeapType InType, uint32 InNewNumDescriptorsPerHeap);
@@ -35,18 +39,17 @@ public:
 
 	void Init();
 
-	ERHIBindlessConfiguration GetResourcesConfiguration() const { return BindlessResourcesConfiguration; }
-	ERHIBindlessConfiguration GetSamplersConfiguration() const { return BindlessSamplersConfiguration; }
+	ERHIBindlessConfiguration GetConfiguration() const { return BindlessConfiguration; }
 
 	bool AreResourcesBindless() const { return ResourceAllocator != nullptr; }
 	bool AreSamplersBindless() const { return SamplerAllocator != nullptr; }
 
 	// Bindless descriptor allocators are stored in the adapter, so descriptor handles can be allocated once and shared for multi-GPU objects
-	FRHIDescriptorHandle AllocateSamplerHandle();
-	FRHIDescriptorHandle AllocateResourceHandle();
+	FRHIDescriptorHandle AllocateDescriptor(ERHIDescriptorType DescriptorType);
+	TOptional<FRHIDescriptorAllocation> AllocateDescriptors(ERHIDescriptorType DescriptorType, uint32 DescriptorCount);
 
-	void FreeSamplerHandle(FRHIDescriptorHandle Handle);
-	void FreeResourceHandle(FRHIDescriptorHandle Handle);
+	void FreeDescriptor(FRHIDescriptorHandle Handle);
+	void FreeDescriptors(ERHIDescriptorType DescriptorType, uint32 Offset);
 
 	FCriticalSection& GetResourceHeapsCS() { return ResourceHeapsCS; }
 
@@ -60,8 +63,11 @@ public:
 #endif
 
 private:
-	ERHIBindlessConfiguration BindlessResourcesConfiguration{};
-	ERHIBindlessConfiguration BindlessSamplersConfiguration{};
+#if D3D12RHI_BINDLESS_RESOURCE_MANAGER_SUPPORTS_RESIZING
+	TOptional<FRHIDescriptorAllocation> ResizeGrowAndAllocate(uint32 NumAllocations);
+#endif
+
+	ERHIBindlessConfiguration BindlessConfiguration{};
 
 	uint32 MaxResourceHeapSize = 0;
 	uint32 MaxSamplerHeapSize = 0;
@@ -90,14 +96,22 @@ public:
 	FD3D12DescriptorHeap* GetHeap() const { return GpuHeap.GetReference(); }
 	ERHIBindlessConfiguration GetConfiguration() const { return Configuration; }
 
+	constexpr ERHIDescriptorTypeMask GetTypeMask() const
+	{
+		return ERHIDescriptorTypeMask::Sampler;
+	}
+
+	constexpr bool HandlesAllocation(ERHIDescriptorType InType) const
+	{
+		return EnumHasAnyFlags(GetTypeMask(), RHIDescriptorTypeMaskFromType(InType));
+	}
+
 private:
 	FD3D12DescriptorHeapPtr      GpuHeap;
 	ERHIBindlessConfiguration    Configuration;
 };
 
 #if !D3D12RHI_CUSTOM_BINDLESS_RESOURCE_MANAGER
-
-#define D3D12RHI_BINDLESS_RESOURCE_MANAGER_SUPPORTS_RESIZING 1
 
 // Helper container for all context related bindless state.
 struct FD3D12ContextBindlessState
@@ -190,6 +204,16 @@ public:
 	// Called from FD3D12Adapter::AllocateBindlessResourceHandle
 	void GrowCPUHeap(uint32 OriginalNumDescriptors, uint32 NewNumDescriptors);
 
+	constexpr ERHIDescriptorTypeMask GetTypeMask() const
+	{
+		return ERHIDescriptorTypeMask::CBV | ERHIDescriptorTypeMask::SRV | ERHIDescriptorTypeMask::UAV;
+	}
+
+	constexpr bool HandlesAllocation(ERHIDescriptorType InType) const
+	{
+		return EnumHasAnyFlags(GetTypeMask(), RHIDescriptorTypeMaskFromType(InType));
+	}
+
 private:
 	void CopyCpuHeap(FD3D12DescriptorHeap* DestinationHeap);
 	void AssignHeapToState(FD3D12ContextBindlessState& State);
@@ -246,25 +270,28 @@ public:
 	void Init();
 	void CleanupResources();
 
-	FD3D12BindlessDescriptorAllocator& GetAllocator() { return Allocator; }
+	FD3D12BindlessDescriptorAllocator& GetAllocator()
+	{
+		return Allocator;
+	}
 
-	FD3D12BindlessResourceManager* GetResourceManager() const { return ResourceManager.Get(); }
-	FD3D12BindlessSamplerManager*  GetSamplerManager()  const { return SamplerManager.Get();  }
+	FD3D12BindlessResourceManager* GetResourceManager() const
+	{
+		return ResourceManager.Get();
+	}
 
-	ERHIBindlessConfiguration GetResourcesConfiguration() const { return ResourcesConfiguration; }
-	ERHIBindlessConfiguration GetSamplersConfiguration()  const { return SamplersConfiguration; }
+	FD3D12BindlessSamplerManager* GetSamplerManager()  const
+	{
+		return SamplerManager.Get();
+	}
 
-	bool AreResourcesBindless() const { return GetResourcesConfiguration() != ERHIBindlessConfiguration::Disabled; }
-	bool AreSamplersBindless()  const { return GetSamplersConfiguration()  != ERHIBindlessConfiguration::Disabled; }
+	ERHIBindlessConfiguration GetConfiguration() const
+	{
+		return Configuration;
+	}
 
-	bool AreResourcesBindless(ERHIBindlessConfiguration InConfiguration) const { return GetResourcesConfiguration() != ERHIBindlessConfiguration::Disabled && GetResourcesConfiguration() <= InConfiguration; }
-	bool AreSamplersBindless(ERHIBindlessConfiguration InConfiguration)  const { return GetSamplersConfiguration()  != ERHIBindlessConfiguration::Disabled && GetSamplersConfiguration() <= InConfiguration; }
-
-	bool AreResourcesFullyBindless() const { return GetResourcesConfiguration() == ERHIBindlessConfiguration::AllShaders; }
-	bool AreSamplersFullyBindless () const { return GetSamplersConfiguration()  == ERHIBindlessConfiguration::AllShaders; }
-
-	void                 ImmediateFree(FRHIDescriptorHandle InHandle);
-	void                 DeferredFreeFromDestructor(FRHIDescriptorHandle InHandle);
+	void ImmediateFree(FRHIDescriptorHandle InHandle);
+	void DeferredFreeFromDestructor(FRHIDescriptorHandle InHandle);
 
 	void GarbageCollect();
 	void Recycle(FD3D12DescriptorHeap* DescriptorHeap);
@@ -293,8 +320,7 @@ private:
 	TUniquePtr<FD3D12BindlessResourceManager> ResourceManager;
 	TUniquePtr<FD3D12BindlessSamplerManager>  SamplerManager;
 
-	ERHIBindlessConfiguration ResourcesConfiguration{};
-	ERHIBindlessConfiguration SamplersConfiguration{};
+	ERHIBindlessConfiguration Configuration{};
 };
 
 #endif // !PLATFORM_SUPPORTS_BINDLESS_RENDERING

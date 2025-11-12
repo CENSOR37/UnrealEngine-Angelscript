@@ -164,10 +164,10 @@ namespace HarmonixMetasound::Nodes::MetronomeNode
 		, MonotonicallyIncreasingClock(MakeShared<FMidiClock, ESPMode::NotThreadSafe>(InParams.OperatorSettings))
 		, BlockSize(InParams.OperatorSettings.GetNumFramesPerBlock())
 		, SampleRate(InParams.OperatorSettings.GetSampleRate())
-		, CurrentTempo(*TempoInPin)
-		, CurrentTimeSigNum(FMath::Clamp(*TimeSigNumInPin, 1, 64))
-		, CurrentTimeSigDenom(FMath::Clamp(*TimeSigDenomInPin, 1, 64))
 	{
+		CurrentTempo = GetInputTempoClamped();
+		CurrentTimeSigNum = GetInputTimeSigNumeratorClamped();
+		CurrentTimeSigDenom = GetInputTimeSigDenominatorClamped();
 		Reset(InParams);
 		Init();
 	}
@@ -206,11 +206,15 @@ namespace HarmonixMetasound::Nodes::MetronomeNode
 
 	void FMetronomeOperatorBase::Reset(const FResetParams& Params)
 	{
+		MidiClockOutPin->Reset(Params.OperatorSettings);
 		BlockSize = Params.OperatorSettings.GetNumFramesPerBlock();
 		SampleRate = Params.OperatorSettings.GetSampleRate();
-		
 		LastProcessedClockTick = -1;
 		NextClockTickToProcess = 0;
+		CurrentTempo = GetInputTempoClamped();
+		CurrentTimeSigNum = GetInputTimeSigNumeratorClamped();
+		CurrentTimeSigDenom = GetInputTimeSigDenominatorClamped();
+        Init();
 	}
 
 	void FMetronomeOperatorBase::Init()
@@ -320,13 +324,27 @@ namespace HarmonixMetasound::Nodes::MetronomeNode
 		MarkClocksAsExecuted();
 	}
 
+	float FMetronomeOperatorBase::GetInputTempoClamped() const
+	{
+		return FMath::Clamp(*TempoInPin, kMinTempoBpm, kMaxTempoBpm);
+	}
+
+	int32 FMetronomeOperatorBase::GetInputTimeSigNumeratorClamped() const
+	{
+		return FMath::Clamp(*TimeSigNumInPin, kMinTimeSigNumerator, kMaxTimeSigNumerator);;
+	}
+
+	int32 FMetronomeOperatorBase::GetInputTimeSigDenominatorClamped() const
+	{
+		return FMath::Clamp(*TimeSigDenomInPin, kMinTimeSigDenominator, kMaxTimeSigDenominator);
+	}
+	
 	void FMetronomeOperatorBase::BuildSongMaps(bool ResetToStart)
 	{
 		// make sure we have valid values
-		CurrentTempo = FMath::Max(1.0f, *TempoInPin);
-		CurrentTimeSigNum = FMath::Max(1, *TimeSigNumInPin);
-		CurrentTimeSigDenom = FMath::Max(1, *TimeSigDenomInPin);
-	
+		CurrentTempo = GetInputTempoClamped();
+		CurrentTimeSigNum = GetInputTimeSigNumeratorClamped();
+		CurrentTimeSigDenom = GetInputTimeSigDenominatorClamped();
 		SongMaps = MakeShared<FSongMaps>(CurrentTempo, CurrentTimeSigNum, CurrentTimeSigDenom);
 		
 		if (LoopInPin)
@@ -353,28 +371,28 @@ namespace HarmonixMetasound::Nodes::MetronomeNode
 
 	void FMetronomeOperatorBase::UpdateMidi()
 	{
-		FMidiClock& DrivingMidiClock = GetDrivingMidiClock();
 		bool HasMidiChanges = false;
-		if (*TempoInPin > 0 && !FMath::IsNearlyEqual(CurrentTempo, *TempoInPin))
+		float NewTempo = GetInputTempoClamped();
+		if (!FMath::IsNearlyEqual(CurrentTempo, NewTempo))
 		{
-			AddTempoChangeForMidi(*TempoInPin);
+			AddTempoChangeForMidi(NewTempo);
 			HasMidiChanges = true;
 		};
 
-		int32 InTimeSigNum = FMath::Clamp(*TimeSigNumInPin, 1, 64);
-		int32 InTimeSigDenom = FMath::Clamp(*TimeSigDenomInPin, 1, 64);
+		int32 InTimeSigNum = GetInputTimeSigNumeratorClamped();
+		int32 InTimeSigDenom = GetInputTimeSigDenominatorClamped();
 		if (InTimeSigNum != CurrentTimeSigNum || InTimeSigDenom != CurrentTimeSigDenom)
 		{
 			CurrentTimeSigNum = InTimeSigNum;
 			CurrentTimeSigDenom = InTimeSigDenom;
-			if (!MidiClockOutPin->HasPersistentLoop())
+			if (IsEffectivelyStopped() || !MidiClockOutPin->HasPersistentLoop())
 			{
 				HandleTimeSigChangeForMidi(InTimeSigNum, InTimeSigDenom);
 				HasMidiChanges = true;
 			}
 			else
 			{
-				UE_LOG(LogMetronomeNode, Log, TEXT("Changing Time Sig. on looping metronome not supported." 
+				UE_LOG(LogMetronomeNode, Warning, TEXT("Changing Time Sig. on looping metronome not supported." 
 					"Changing time signature will require changing loop length which is currently not supported."))
 			}
 		}

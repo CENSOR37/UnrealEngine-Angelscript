@@ -3,7 +3,8 @@
 #pragma once
 
 #include "ContentSources/IContentSource.h"
-#include "Elements/Common/TypedElementHandles.h"
+#include "DataStorage/Handles.h"
+#include "Elements/Framework/TypedElementRowHandleArray.h"
 #include "Experimental/ContentBrowserViewExtender.h"
 #include "Modules/ModuleInterface.h"
 #include "Templates/SharedPointer.h"
@@ -16,11 +17,12 @@ namespace UE::Editor::DataStorage
 
 	namespace QueryStack
 	{
-		class FRowViewNode;
+		class FRowArrayNode;
 	}
 }
 
 class FAssetViewItem;
+class STedsAssetPreviewWidget;
 
 namespace UE::Editor::ContentBrowser
 {
@@ -82,6 +84,15 @@ namespace UE::Editor::ContentBrowser
 		// Bind the table viewer's columns to CB delegates
 		void BindViewColumns();
 
+		// Create the asset preview widget
+		void CreateAssetPreview();
+
+		// Bind the AssetPreview columns to CB delegates
+		void BindAssetPreviewColumns();
+
+		// Update the AssetPreview Target Row
+		void UpdateAssetPreviewTargetRow() const;
+
 	private:
 		/** Get the name area total height */
 		float GetTileViewTypeNameHeight() const;
@@ -114,6 +125,9 @@ namespace UE::Editor::ContentBrowser
 		void UpdateEditMode() const;
 
 	private:
+		/** AssetPreview widget */
+		TSharedPtr<STedsAssetPreviewWidget> AssetPreviewWidget;
+
 		/** Custom view type */
 		ETableViewMode::Type CustomViewType = ETableViewMode::List;
 
@@ -145,10 +159,7 @@ namespace UE::Editor::ContentBrowser
 		TSharedPtr<DataStorage::ITableViewer> TableViewer;
 		
 		// Query stack used by the table viewer
-		TSharedPtr<DataStorage::QueryStack::FRowViewNode> RowQueryStack;
-
-		// The row handles of the items currently in the list
-		TArray<DataStorage::RowHandle> Rows;
+		TSharedPtr<DataStorage::QueryStack::FRowArrayNode> RowQueryStack;
 
 		// A map from row handle -> FAssetView item for lookups
 		TMap<DataStorage::RowHandle, TWeakPtr<FAssetViewItem>> ContentBrowserItemMap;

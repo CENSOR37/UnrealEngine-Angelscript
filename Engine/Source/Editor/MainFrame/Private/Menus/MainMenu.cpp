@@ -7,6 +7,7 @@
 #include "Interfaces/IMainFrameModule.h"
 #include "DesktopPlatformModule.h"
 #include "ISourceControlModule.h"
+#include "SourceControlProviders.h"
 #include "IUndoHistoryEditorModule.h"
 #include "Toolkits/AssetEditorToolkit.h"
 #include "Toolkits/GlobalEditorCommonCommands.h"
@@ -215,6 +216,8 @@ void FMainMenu::RegisterEditMenu()
 			FSlateIcon(FAppStyle::GetAppStyleSetName(), "UndoHistory.TabIcon"),
 			FUIAction(FExecuteAction::CreateLambda([](){  IUndoHistoryEditorModule::Get().ExecuteOpenUndoHistory(); } ))
 			);
+		// IUndoHistoryEditorModule registers the nomad tab spawner. Ensure it's registered before SLevelEditor::RestoreContentArea restores the layout.
+		IUndoHistoryEditorModule::Get();
 	}
 
 	{
@@ -547,6 +550,7 @@ void FMainMenu::RegisterFileProjectMenu()
 
 
 		Section.AddMenuEntry(FMainFrameCommands::Get().ZipUpProject);
+		Section.AddMenuEntry(FMainFrameCommands::Get().OpenCurrentProjectDirectory);
 
 		if (FMainFrameActionCallbacks::RecentProjects.Num() > 0)
 		{
@@ -638,7 +642,7 @@ void FMainMenu::RegisterToolsMenu()
 					"TranslationPicker",
 					LOCTEXT("TranslationPickerMenuItem", "Translation Picker"),
 					LOCTEXT("TranslationPickerMenuItemToolTip", "Launch the Translation Picker to Modify Editor Translations"),
-					FSlateIcon(),
+					FSlateIcon(FAppStyle::GetAppStyleSetName(), "TranslationPicker.MenuIcon"),
 					FUIAction(FExecuteAction::CreateLambda(
 						[]()
 						{
@@ -659,7 +663,8 @@ void FMainMenu::RegisterToolsMenu()
 		ISourceControlModule& SourceControlModule = ISourceControlModule::Get();
 
 		// Access to the legacy 'Submit Files' dialog. Git / Subversion require this.
-		if (!SourceControlModule.GetProvider().UsesChangelists() && SourceControlModule.GetProvider().GetName() != TEXT("Unreal Revision Control"))
+		if (SourceControlModule.IsEnabled() && !SourceControlModule.GetProvider().UsesChangelists() &&
+			SourceControlModule.GetProvider().GetName() != SourceControlProviders::GetUrcProviderName())
 		{
 			InSection.AddMenuEntry(
 				FMainFrameCommands::Get().SubmitContent,
@@ -689,7 +694,7 @@ void FMainMenu::RegisterToolsMenu()
 	{
 		ISourceControlModule& SourceControlModule = ISourceControlModule::Get();
 
-		if (SourceControlModule.GetProvider().GetName() == TEXT("Unreal Revision Control"))
+		if (SourceControlModule.GetProvider().GetName() == SourceControlProviders::GetUrcProviderName())
 		{
 			InSection.AddMenuEntry(
 				FMainFrameCommands::Get().ViewSnapshotHistory,

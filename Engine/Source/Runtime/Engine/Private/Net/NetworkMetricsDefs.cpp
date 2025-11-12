@@ -74,6 +74,7 @@ const FName NetGUIDOutRate("NetGUIDOutRate");
 const FName NetNumClients("NetNumClients");
 const FName NumClients("NumClients");
 const FName NumConnections("NumConnections");
+const FName NumAllConnections("NumAllConnections");
 const FName NumConsideredActors("NumConsideredActors");
 const FName NumInitiallyDormantActors("NumInitiallyDormantActors");
 const FName PrioritizedActors("PrioritizedActors");
@@ -99,6 +100,14 @@ const FName PingBucketInt6("PingBucketInt6");
 const FName PingBucketInt7("PingBucketInt7");
 const FName OutgoingReliableMessageQueueMaxSize("OutgoingReliableMessageQueueMaxSize");
 const FName IncomingReliableMessageQueueMaxSize("IncomingReliableMessageQueueMaxSize");
+const FName RawPing("RawPing");
+const FName RawPingClientMin("RawPingClientMin");
+const FName RawPingClientMax("RawPingClientMax");
+const FName RawPingClientAvg("RawPingClientAvg");
+const FName NumPlayerControllersForReplication("NumPlayerControllersForReplication");
+const FName NumNoPawnPlayerControllersForReplication("NumNoPawnPlayerControllersForReplication");
+const FName NumPawnsForReplication("NumPawnsForReplication");
+const FName NumReplicationViewers("NumReplicationViewers");
 
 }
 

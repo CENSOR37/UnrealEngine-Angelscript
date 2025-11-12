@@ -3,7 +3,7 @@
 #pragma once
 
 #include "UObject/ObjectPtr.h"
-#include "NiagaraDataChannelPublic.h"
+#include "NiagaraDataChannelAsset.h"
 
 class FNiagaraWorldManager;
 class UNiagaraDataChannel;
@@ -42,13 +42,17 @@ public:
 	UNiagaraDataChannelHandler* FindDataChannelHandler(const UNiagaraDataChannelAsset* Channel) { return Channel ? FindDataChannelHandler(Channel->Get()) : nullptr; }
 
 	UWorld* GetWorld()const;
+	FNiagaraWorldManager* GetWorldMan()const{ return WorldMan; }
 
 	void OnComputeDispatchInterfaceDestroyed(FNiagaraGpuComputeDispatchInterface* InComputeDispatchInterface);
 
 private:
 	FNiagaraWorldManager* WorldMan = nullptr;
 
+	bool NeedsInit()const { return !bIsCleanedUp && !bIsInitialized; }
+
 	/** Runtime handlers for each DataChannel channel. */
 	TMap<TWeakObjectPtr<const UNiagaraDataChannel>, TObjectPtr<UNiagaraDataChannelHandler>> Channels;
 	bool bIsCleanedUp = false;
+	bool bIsInitialized = false;
 };

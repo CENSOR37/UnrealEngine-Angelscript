@@ -6,6 +6,9 @@
 #include <nls/math/Math.h>
 #include <rig/RBFLogic.h>
 #include <rig/rbfs/RBFSolver.h>
+#include <rig/DriverJointControls.h>
+#include <rig/TwistSwingLogic.h>
+#include <rig/rbfs/TDMQuaternionJacobian.h>
 
 #include <carbon/Algorithm.h>
 #include <carbon/utils/Timer.h>
@@ -59,6 +62,7 @@ struct RigLogic<T>::Private
     std::vector<std::string> rawControlNames;
     std::vector<std::string> mlControlNames;
     std::vector<std::string> mlNetworkNames;
+    std::vector<std::string> allControlNames;
 
     // ### GUI to Raw mapping ###
     struct GuiToRawInfo
@@ -110,8 +114,9 @@ struct RigLogic<T>::Private
     std::vector<std::vector<std::pair<int, int>>> neuralNetControlInputIndexAndNetInputIndex;
 
     RBFLogic<T> rbfLogic;
+    TwistSwingLogic<T> twistSwingLogic;
+    DriverJointControls driverJointControls;
 };
-
 
 template <class T>
 RigLogic<T>::RigLogic() : m(new Private)
@@ -119,7 +124,8 @@ RigLogic<T>::RigLogic() : m(new Private)
 
 template <class T> RigLogic<T>::~RigLogic() = default;
 template <class T> RigLogic<T>::RigLogic(RigLogic&&) = default;
-template <class T> RigLogic<T>& RigLogic<T>::operator=(RigLogic&&) = default;
+template <class T>
+RigLogic<T>& RigLogic<T>::operator=(RigLogic&&) = default;
 
 template <class T>
 std::shared_ptr<RigLogic<T>> RigLogic<T>::Clone() const
@@ -136,22 +142,17 @@ bool RigLogic<T>::WithJointScaling() const
 }
 
 template <class T>
-std::vector<T> rlToVec(const rl4::ConstArrayView<T>& view)
-{
-    return std::vector<T>(view.begin(), view.end());
-}
+std::vector<T> rlToVec(const rl4::ConstArrayView<T>& view) { return std::vector<T>(view.begin(), view.end()); }
 
 template <class T>
-Eigen::VectorX<T> rlToEigen(const rl4::ConstArrayView<T>& view)
-{
-    return Eigen::Map<const Eigen::VectorX<T>>(view.data(), view.size());
-}
+Eigen::VectorX<T> rlToEigen(const rl4::ConstArrayView<T>& view) { return Eigen::Map<const Eigen::VectorX<T>>(view.data(), view.size()); }
 
 template <class T>
 bool RigLogic<T>::Init(const dna::Reader* reader, bool withJointScaling)
 {
     m->numLODs = reader->getLODCount();
     m->withJointScaling = withJointScaling;
+    m->driverJointControls.Init(reader);
 
     m->guiControlCount = reader->getGUIControlCount();
     m->rawControlCount = reader->getRawControlCount();
@@ -160,7 +161,13 @@ bool RigLogic<T>::Init(const dna::Reader* reader, bool withJointScaling)
     m->mlControlCount = reader->getMLControlCount();
 
     m->totalControlCount = m->rawControlCount + m->psdControlCount + m->mlControlCount + m->rbfPoseControlCount;
-    LOG_VERBOSE("num controls: [gui {}] [raw {}] [psd {}] [ml {}] [rbf {}] => {}", m->guiControlCount, m->rawControlCount, m->psdControlCount, m->mlControlCount,  m->rbfPoseControlCount, m->totalControlCount);
+    LOG_VERBOSE("num controls: [gui {}] [raw {}] [psd {}] [ml {}] [rbf {}] => {}",
+                m->guiControlCount,
+                m->rawControlCount,
+                m->psdControlCount,
+                m->mlControlCount,
+                m->rbfPoseControlCount,
+                m->totalControlCount);
 
     m->guiControlNames.clear();
     for (int i = 0; i < m->guiControlCount; ++i)
@@ -180,6 +187,7 @@ bool RigLogic<T>::Init(const dna::Reader* reader, bool withJointScaling)
         m->mlControlNames.push_back(reader->getMLControlName(std::uint16_t(i)).c_str());
     }
     m->rbfLogic.Init(reader);
+    m->twistSwingLogic.Init(reader, withJointScaling);
 
     // setup gui to raw calculation
     const int numGuiToRawAssignments = int(reader->getGUIToRawInputIndices().size());
@@ -246,13 +254,15 @@ bool RigLogic<T>::Init(const dna::Reader* reader, bool withJointScaling)
     }
 
     // setup psd calculation
-    m->psdToRawMap = SparseMatrix<T>(m->rawControlCount + m->psdControlCount, m->totalControlCount);
+    m->psdToRawMap = SparseMatrix<T>(m->totalControlCount, m->totalControlCount);
     m->psdDependsOnMLorRBF = false;
 
     std::vector<Eigen::Triplet<T>> psdToRawMapTriplets;
-    for (int i = 0; i < m->rawControlCount; ++i)
+    for (int i = 0; i < m->totalControlCount; ++i)
     {
-        psdToRawMapTriplets.push_back(Eigen::Triplet<T>(i, i, T(1)));
+        if (i < m->rawControlCount || i >= (m->rawControlCount + m->psdControlCount)) {
+            psdToRawMapTriplets.push_back(Eigen::Triplet<T>(i, i, T(1)));
+        }
     }
     for (int j = 0; j < int(reader->getPSDColumnIndices().size()); j++)
     {
@@ -272,6 +282,7 @@ bool RigLogic<T>::Init(const dna::Reader* reader, bool withJointScaling)
 
         psdToRawMapTriplets.push_back(Eigen::Triplet<T>(row, col, reader->getPSDValues()[j]));
     }
+
     m->psdToRawMap.setFromTriplets(psdToRawMapTriplets.begin(), psdToRawMapTriplets.end());
 
 
@@ -296,7 +307,7 @@ bool RigLogic<T>::Init(const dna::Reader* reader, bool withJointScaling)
     }
     if ((m->numJoints > 0) && (m->totalControlCount != reader->getJointColumnCount()))
     {
-        if (reader->getJointColumnCount() == (m->rawControlCount + m->psdControlCount + m->mlControlCount +  m->rbfPoseControlCount))
+        if (reader->getJointColumnCount() == (m->rawControlCount + m->psdControlCount + m->mlControlCount + m->rbfPoseControlCount))
         {
             // ml rigs may only map to blendshapes and hence the joint column count matches the raw control and psd control count
         }
@@ -341,7 +352,10 @@ bool RigLogic<T>::Init(const dna::Reader* reader, bool withJointScaling)
                 }
                 else if (m->jointGroupIndexPerJoint[jointIndex] != jointGroupIndex)
                 {
-                    LOG_WARNING("joint \"{}\" is part of more than one joint group ({} vs {})", reader->getJointName(jointIndex).c_str(), m->jointGroupIndexPerJoint[jointIndex], jointGroupIndex);
+                    LOG_WARNING("joint \"{}\" is part of more than one joint group ({} vs {})",
+                                reader->getJointName(jointIndex).c_str(),
+                                m->jointGroupIndexPerJoint[jointIndex],
+                                jointGroupIndex);
                 }
                 if (!m->withJointScaling)
                 {
@@ -448,14 +462,14 @@ bool RigLogic<T>::Init(const dna::Reader* reader, bool withJointScaling)
         std::vector<std::pair<int, int>> vecOfControlInputAndNetInput;
         for (int netInputIndex = 0; netInputIndex < (int)net.m_inputIndices.size(); ++netInputIndex)
         {
-            vecOfControlInputAndNetInput.push_back({net.m_inputIndices[netInputIndex], netInputIndex});
+            vecOfControlInputAndNetInput.push_back({ net.m_inputIndices[netInputIndex], netInputIndex });
         }
         // sort the neural net inputs to make sure insertion into the jacobian is in order
         std::sort(vecOfControlInputAndNetInput.begin(), vecOfControlInputAndNetInput.end());
 
         for (int netOutputIndex = 0; netOutputIndex < (int)net.m_outputIndices.size(); ++netOutputIndex)
         {
-            m->neuralNetOutputOrderedByOutputIndex.push_back({net.m_outputIndices[netOutputIndex], (int)netIndex, netOutputIndex});
+            m->neuralNetOutputOrderedByOutputIndex.push_back({ net.m_outputIndices[netOutputIndex], (int)netIndex, netOutputIndex });
         }
 
         m->neuralNets.emplace_back(std::move(net));
@@ -465,7 +479,7 @@ bool RigLogic<T>::Init(const dna::Reader* reader, bool withJointScaling)
     std::sort(m->neuralNetOutputOrderedByOutputIndex.begin(), m->neuralNetOutputOrderedByOutputIndex.end());
 
     m->mlNetworkNames = std::vector<std::string>(m->neuralNets.size(), "Unknown");
-    for (uint16_t meshIndex = 0; meshIndex <reader->getMeshCount(); ++meshIndex)
+    for (uint16_t meshIndex = 0; meshIndex < reader->getMeshCount(); ++meshIndex)
     {
         std::uint16_t meshRegionCount = reader->getMeshRegionCount(meshIndex);
         if (meshRegionCount > 0)
@@ -480,13 +494,31 @@ bool RigLogic<T>::Init(const dna::Reader* reader, bool withJointScaling)
                     // LOG_INFO("neural index {}: {}", i, view[i]);
                     if (view[i] != regionIndex)
                     {
-                        LOG_WARNING("ml network for mesh {}, region {} points to neural net {}", reader->getMeshName(meshIndex).c_str(), reader->getMeshRegionName(meshIndex, regionIndex).c_str(), view[i]);
+                        LOG_WARNING("ml network for mesh {}, region {} points to neural net {}",
+                                    reader->getMeshName(meshIndex).c_str(),
+                                    reader->getMeshRegionName(meshIndex, regionIndex).c_str(),
+                                    view[i]);
                     }
                     m->mlNetworkNames[view[i]] = reader->getMeshRegionName(meshIndex, regionIndex).c_str();
                 }
             }
         }
     }
+
+    m->allControlNames.insert(m->allControlNames.end(), m->rawControlNames.begin(), m->rawControlNames.end());
+    for (int i = 0; i < NumPsdControls(); ++i)
+    {
+        int affected = 0;
+        std::string tooltip;
+        for (typename SparseMatrix<T>::InnerIterator it(m->psdToRawMap, m->rawControlCount + i); it; ++it)
+        {
+            affected++;
+        }
+        std::string name = "psd_" + std::to_string(i) + "_" + std::to_string(affected);
+        m->allControlNames.push_back(name);
+    }
+    m->allControlNames.insert(m->allControlNames.end(), m->mlControlNames.begin(), m->mlControlNames.end());
+    m->allControlNames.insert(m->allControlNames.end(), m->rbfLogic.PoseControlNames().begin(), m->rbfLogic.PoseControlNames().end());
 
     return true;
 }
@@ -497,10 +529,10 @@ void RigLogic<T>::SortGuiControlMapping()
     std::vector<int> order(m->guiToRawMapping.size());
     std::iota(order.begin(), order.end(), 0);
     std::sort(order.begin(), order.end(), [&](int a, int b) {
-            if (m->guiToRawMapping[a].outputIndex < m->guiToRawMapping[b].outputIndex) { return true; }
-            if (m->guiToRawMapping[a].outputIndex > m->guiToRawMapping[b].outputIndex) { return false; }
-            return (m->guiToRawMapping[a].inputIndex < m->guiToRawMapping[b].inputIndex);
-        });
+        if (m->guiToRawMapping[a].outputIndex < m->guiToRawMapping[b].outputIndex) { return true; }
+        if (m->guiToRawMapping[a].outputIndex > m->guiToRawMapping[b].outputIndex) { return false; }
+        return (m->guiToRawMapping[a].inputIndex < m->guiToRawMapping[b].inputIndex);
+    });
     std::vector<typename Private::GuiToRawInfo> guiToRawMapping = m->guiToRawMapping;
     for (size_t i = 0; i < order.size(); ++i)
     {
@@ -564,10 +596,11 @@ const std::vector<std::string>& RigLogic<T>::RawControlNames() const
 }
 
 template <class T>
-const std::set<std::uint16_t>& RigLogic<T>::GetRBFRawControls() const
+const DriverJointControls& RigLogic<T>::GetDriverJointControls() const 
 {
-    return m->rbfLogic.RBFRawControls();
+    return m->driverJointControls;
 }
+
 
 template <class T>
 const std::vector<std::string>& RigLogic<T>::MLControlNames() const
@@ -575,10 +608,6 @@ const std::vector<std::string>& RigLogic<T>::MLControlNames() const
     return m->mlControlNames;
 }
 
-template <class T>
-const std::vector<std::string>& RigLogic<T>::RBFEulerControlNames() const {
-     return m->rbfLogic.EulerControlNames();
-}
 
 template <class T>
 const std::vector<std::string>& RigLogic<T>::RBFPoseNames() const
@@ -598,6 +627,11 @@ const std::vector<std::string>& RigLogic<T>::MLNetworkNames() const
     return m->mlNetworkNames;
 }
 
+template <class T>
+const std::vector<std::string>& RigLogic<T>::GetAllControlNames() const
+{
+    return m->allControlNames;
+}
 
 template <class T>
 const Eigen::Matrix<T, 2, -1>& RigLogic<T>::GuiControlRanges() const
@@ -694,12 +728,6 @@ DiffData<T> RigLogic<T>::EvaluateRawControls(const DiffData<T>& guiControls) con
 }
 
 template <class T>
-DiffData<T> RigLogic<T>::EvaluateRawRBFControls(const DiffData<T>& eulerRBFControls) const
-{
-    return m->rbfLogic.EvaluateRawControlsFromEuler(eulerRBFControls);
-}
-
-template <class T>
 DiffData<T> RigLogic<T>::EvaluatePSD(const DiffData<T>& rawControls, const Eigen::VectorX<T>& maskWeights) const
 {
     if (rawControls.Size() != m->rawControlCount)
@@ -755,8 +783,7 @@ DiffData<T> RigLogic<T>::EvaluatePSD(const DiffData<T>& rawControls, const Eigen
                     neuralNetJacobian = net.m_layerWeights[layerIndex] * neuralNetJacobian;
                 }
                 if (net.m_layerActivationFunctions[layerIndex] == dna::ActivationFunction::linear)
-                {
-                }
+                {}
                 else if (net.m_layerActivationFunctions[layerIndex] == dna::ActivationFunction::relu)
                 {
                     if (hasJacobian)
@@ -816,12 +843,15 @@ DiffData<T> RigLogic<T>::EvaluatePSD(const DiffData<T>& rawControls, const Eigen
         {
             localJacobian.startVec(rowIndex);
             const T weight = output[k];
-            if (NumNonzerosForRow(m->psdToRawMap, k) > 0 && (weight >= 0) && (weight <= T(1)))
+            if ((NumNonzerosForRow(m->psdToRawMap, k) > 0) && (weight >= 0) && (weight <= T(1)))
             {
                 // Note that even if the corrective value is zero, the Jacobian can be valid. For example a corrective
                 // corr(A, B) = A * B. If A is 1, and B is 0, then the derivative of corr(A, B) with respect to B is A.
                 for (typename SparseMatrix<T>::InnerIterator it(m->psdToRawMap, k); it; ++it)
                 {
+                    if (it.col() > m->rawControlCount) {
+                        continue;
+                    }
                     T accValue = T(1);
                     for (typename SparseMatrix<T>::InnerIterator it2(m->psdToRawMap, k); it2; ++it2)
                     {
@@ -842,7 +872,7 @@ DiffData<T> RigLogic<T>::EvaluatePSD(const DiffData<T>& rawControls, const Eigen
             }
             else
             {
-                //CARBON_ASSERT(weight >= 0, "raw control outputs can only be 0 or positive, never negative");
+                // CARBON_ASSERT(weight >= 0, "raw control outputs can only be 0 or positive, never negative");
                 // If we are outside of bounds then correctives do not have an impact on the Jacobian
                 // as a tiny delta on any of the values will not move the corrective output to within bounds.
                 // For the value of 1 we keep the Jacobian valid as a tiny negative delta will change the corrective
@@ -872,6 +902,7 @@ DiffData<T> RigLogic<T>::EvaluatePSD(const DiffData<T>& rawControls, const Eigen
             }
             rowIndex++;
         }
+
         localJacobian.finalize();
         Jacobian = std::move(rawControls.Jacobian().Premultiply(localJacobian));
     }
@@ -929,29 +960,60 @@ DiffData<T> RigLogic<T>::EvaluateJoints(const DiffData<T>& psdControls, int lod)
     }
 
     Eigen::VectorX<T> output = m->jointMatrixPerLOD[lod] * psdControls.Value();
+    JacobianConstPtr<T> Jacobian;
 
-    for (std::uint16_t si = 0u; si < m->rbfLogic.EulerToRaw().size(); ++si)
+    
+    for (const auto& [drivingJointIndex, mapping] : m->driverJointControls.Mappings())
     {
-        const auto& mapping =  m->rbfLogic.EulerToRaw()[si];
         const float x = static_cast<float>(psdControls.Value()[mapping.rawX]);
         const float y = static_cast<float>(psdControls.Value()[mapping.rawY]);
         const float z = static_cast<float>(psdControls.Value()[mapping.rawZ]);
-        const float w = static_cast<float>(psdControls.Value()[mapping.rawW]);
-        // Since joints are directly driven by euler controls we need to update them as well
-        const auto euler =  tdm::quat<float>(x,y,z,w).euler<tdm::rot_seq::xyz>();
-        const std::uint16_t drivingJointIndex = mapping.jointIndex;
+        float w = static_cast<float>(psdControls.Value()[mapping.rawW]);
+        // Since joints are directly driven by driver joint controls we need to update them as well
+        if (x == 0.0f && y == 0.0f && z == 0.0f && w == 0.0f)
+        {
+            w = 1.0f;
+        }
+        const auto euler = tdm::quat<float>(x, y, z, w).normalize().euler<tdm::rot_seq::xyz>();
         output[drivingJointIndex * (m->withJointScaling ? 9 : 6) + 3] = euler[0].value;
         output[drivingJointIndex * (m->withJointScaling ? 9 : 6) + 4] = euler[1].value;
         output[drivingJointIndex * (m->withJointScaling ? 9 : 6) + 5] = euler[2].value;
     }
 
-    JacobianConstPtr<T> Jacobian;
     if (psdControls.HasJacobian())
     {
-        Jacobian = psdControls.Jacobian().Premultiply(m->jointMatrixPerLOD[lod]);
+        auto jointMatrix = m->jointMatrixPerLOD[lod];
+        for (const auto& [drivingJointIndex, mapping] : m->driverJointControls.Mappings())
+        {
+            const float x = static_cast<float>(psdControls.Value()[mapping.rawX]);
+            const float y = static_cast<float>(psdControls.Value()[mapping.rawY]);
+            const float z = static_cast<float>(psdControls.Value()[mapping.rawZ]);
+            float w = static_cast<float>(psdControls.Value()[mapping.rawW]);
+            // Since joints are directly driven by driver joint controls we need to update them as well
+            if (x == 0.0f && y == 0.0f && z == 0.0f && w == 0.0f)
+            {
+                w = 1.0f;
+            }
+            std::vector<int> mappingQ = { mapping.rawX, mapping.rawY, mapping.rawZ, mapping.rawW };
+            tdm::quat<T> q = { x, y, z, w };
+            Eigen::Matrix<T, 3, 4> quaternionJ = epic::nls::QuaternionToEulerXYZJacobian(q.normalize()) * epic::nls::QuaternionNormalizationJacobian(q);
+
+            for (auto i = 0; i < 3; i++)
+            {
+                for (auto j = 0; j < 4; j++)
+                {
+                    auto row = drivingJointIndex * (m->withJointScaling ? 9 : 6) + 3 + i;
+                    auto col = mappingQ[j];
+                    jointMatrix.coeffRef(row, col) = quaternionJ(i, j);
+                }
+            }
+        }
+        Jacobian = psdControls.Jacobian().Premultiply(jointMatrix);
     }
 
-    return DiffData<T>(std::move(output), Jacobian);
+    DiffData<T> joints = m->twistSwingLogic.EvaluateJointsFromJoints({std::move(output), std::move(Jacobian)});    
+
+    return joints;
 }
 
 template <class T>
@@ -1058,10 +1120,7 @@ const SparseMatrix<T>& RigLogic<T>::JointMatrix(int lod) const
 }
 
 template <class T>
-void RigLogic<T>::SetJointMatrix(int lod, const SparseMatrix<T>& mat)
-{
-    m->jointMatrixPerLOD[lod] = mat;
-}
+void RigLogic<T>::SetJointMatrix(int lod, const SparseMatrix<T>& mat) { m->jointMatrixPerLOD[lod] = mat; }
 
 template <class T>
 void RigLogic<T>::ReduceToLOD0Only()
@@ -1103,8 +1162,8 @@ std::vector<std::tuple<int, int, Eigen::VectorX<T>>> RigLogic<T>::GetAllExpressi
 
     // sort the expressions by the number of raw controls that are affecting the expression
     std::sort(psds.begin(), psds.end(), [](const auto& a, const auto& b) {
-            return (std::get<0>(a) < std::get<0>(b)) || (std::get<0>(a) == std::get<0>(b) && (std::get<1>(a) < std::get<1>(b)));
-        });
+        return (std::get<0>(a) < std::get<0>(b)) || (std::get<0>(a) == std::get<0>(b) && (std::get<1>(a) < std::get<1>(b)));
+    });
 
     return psds;
 }
@@ -1133,6 +1192,7 @@ void RigLogic<T>::RemoveJoints(const std::vector<int>& newToOldJointMapping)
         smat.setFromTriplets(triplets.begin(), triplets.end());
     }
     m->rbfLogic.RemoveJoints(newToOldJointMapping);
+    m->driverJointControls.RemoveJoints(newToOldJointMapping);
 }
 
 template <class T>
@@ -1264,9 +1324,9 @@ Eigen::VectorX<T> RigLogic<T>::GuiControlsFromRawControls(const Eigen::VectorX<T
                 std::vector<int> indices(scores.size());
                 std::iota(indices.begin(), indices.end(), 0);
                 std::sort(indices.begin(), indices.end(), [&](int i1, int i2) {
-                        if (scores[i1] == scores[i2]) { return fabs(candidateValues[i1]) < fabs(candidateValues[i2]); }
-                        else { return scores[i1] > scores[i2]; }
-                    });
+                    if (scores[i1] == scores[i2]) { return fabs(candidateValues[i1]) < fabs(candidateValues[i2]); }
+                    else { return scores[i1] > scores[i2]; }
+                });
                 guiControls[i] = candidateValues[indices[0]];
                 if (scores[indices[0]] == scores[indices[1]])
                 {
@@ -1374,7 +1434,7 @@ void RigLogic<T>::ReduceToGuiControls(const std::vector<int>& guiControls)
             for (typename SparseMatrix<T>::InnerIterator it(m->psdToRawMap, k); it; ++it)
             {
                 // remove unused raw controls, and controls that are part of ml or rbf
-                if (it.col() >= (int)rawControlUseCount.size() || !rawControlUseCount[it.col()]) { psdUsed = false; }
+                if ((it.col() >= (int)rawControlUseCount.size()) || !rawControlUseCount[it.col()]) { psdUsed = false; }
             }
             if (psdUsed)
             {
@@ -1425,6 +1485,7 @@ void RigLogic<T>::ReduceToGuiControls(const std::vector<int>& guiControls)
 
     // remove rbf logic
     m->rbfLogic = RBFLogic<T>();
+    m->twistSwingLogic = TwistSwingLogic<T>();
 }
 
 template <class T>
@@ -1778,7 +1839,6 @@ template <typename T>
 const std::vector<Eigen::VectorX<std::uint16_t>>& RigLogic<T>::GetJointGroupInputIndices() const
 {
     return m->jointGroupInputIndices;
-
 }
 
 template <typename T>
@@ -1787,11 +1847,10 @@ const std::vector<Eigen::VectorX<std::uint16_t>>& RigLogic<T>::GetJointGroupOutp
     return m->jointGroupOutputIndices;
 }
 
-
 template <typename T>
 void RigLogic<T>::SaveJointDeltas(dna::Writer* writer) const
 {
-    if (!writer) return;
+    if (!writer) { return; }
     if (!m->withJointScaling)
     {
         CARBON_CRITICAL("only rigs with joint scaling can be saved");
@@ -1799,12 +1858,12 @@ void RigLogic<T>::SaveJointDeltas(dna::Writer* writer) const
 
     const int entriesPerJoint = m->withJointScaling ? 9 : 6;
     auto GetItemIndex = [](const Eigen::VectorX<std::uint16_t>& vec, int item) {
-        for (int i = 0; i < (int)vec.size(); ++i)
-        {
-            if ((int)vec[i] == item) return i;
-        }
-        return -1;
-    };
+            for (int i = 0; i < (int)vec.size(); ++i)
+            {
+                if ((int)vec[i] == item) { return i; }
+            }
+            return -1;
+        };
 
     // collect output indices for each joint group and each lod
     // compatible dnas should have same joints in the same joint groups
@@ -1816,7 +1875,7 @@ void RigLogic<T>::SaveJointDeltas(dna::Writer* writer) const
     {
         for (int jointIndexAndDof = 0; jointIndexAndDof < (int)m->jointMatrixPerLOD[lod].rows(); ++jointIndexAndDof)
         {
-            if (m->jointMatrixPerLOD[lod].row(jointIndexAndDof).nonZeros() == 0) continue;
+            if (m->jointMatrixPerLOD[lod].row(jointIndexAndDof).nonZeros() == 0) { continue; }
 
             const int jointIndex = jointIndexAndDof / entriesPerJoint;
             const int jointGroupIndex = m->jointGroupIndexPerJoint[jointIndex];
@@ -1851,7 +1910,7 @@ void RigLogic<T>::SaveJointDeltas(dna::Writer* writer) const
     }
     for (int jointIndexAndDof = 0; jointIndexAndDof < (int)m->jointMatrixPerLOD[0].rows(); ++jointIndexAndDof)
     {
-        if (m->jointMatrixPerLOD[0].row(jointIndexAndDof).nonZeros() == 0) continue;
+        if (m->jointMatrixPerLOD[0].row(jointIndexAndDof).nonZeros() == 0) { continue; }
 
         const int jointIndex = jointIndexAndDof / entriesPerJoint;
         const int dof = jointIndexAndDof % entriesPerJoint;
@@ -1875,7 +1934,7 @@ void RigLogic<T>::SaveJointDeltas(dna::Writer* writer) const
             const int blockInputIndex = GetItemIndex(m->jointGroupInputIndices[jointGroupIndex], (int)it.col());
             if (blockInputIndex < 0)
             {
-                CARBON_CRITICAL("joint group {} does not contain input index {}",  jointGroupIndex, it.col());
+                CARBON_CRITICAL("joint group {} does not contain input index {}", jointGroupIndex, it.col());
             }
             const T scaling = (dof >= 3 && dof < 6) ? rad2degreeScale<T>() : T(1);
             const float output = (float)(scaling * it.value());
@@ -1888,11 +1947,17 @@ void RigLogic<T>::SaveJointDeltas(dna::Writer* writer) const
     writer->clearJointGroups();
     for (std::uint16_t jointGroupIndex = 0; jointGroupIndex < (std::uint16_t)jointGroupValueBlocks.size(); ++jointGroupIndex)
     {
-        writer->setJointGroupJointIndices(jointGroupIndex, m->jointGroupJointIndices[jointGroupIndex].data(), (std::uint16_t)m->jointGroupJointIndices[jointGroupIndex].size());
-        writer->setJointGroupLODs(jointGroupIndex, jointGroupOutputRowsPerLOD[jointGroupIndex].data(), (std::uint16_t)jointGroupOutputRowsPerLOD[jointGroupIndex].size());
-        writer->setJointGroupInputIndices(jointGroupIndex, m->jointGroupInputIndices[jointGroupIndex].data(), (std::uint16_t)m->jointGroupInputIndices[jointGroupIndex].size());
-        writer->setJointGroupOutputIndices(jointGroupIndex, jointGroupOutputIndices[jointGroupIndex].data(), (std::uint16_t)jointGroupOutputIndices[jointGroupIndex].size());
-        writer->setJointGroupValues(jointGroupIndex, jointGroupValueBlocks[jointGroupIndex].data(), (std::uint16_t)jointGroupValueBlocks[jointGroupIndex].size());
+        writer->setJointGroupJointIndices(jointGroupIndex, m->jointGroupJointIndices[jointGroupIndex].data(),
+                                          (std::uint16_t)m->jointGroupJointIndices[jointGroupIndex].size());
+        writer->setJointGroupLODs(jointGroupIndex,
+                                  jointGroupOutputRowsPerLOD[jointGroupIndex].data(),
+                                  (std::uint16_t)jointGroupOutputRowsPerLOD[jointGroupIndex].size());
+        writer->setJointGroupInputIndices(jointGroupIndex, m->jointGroupInputIndices[jointGroupIndex].data(),
+                                          (std::uint16_t)m->jointGroupInputIndices[jointGroupIndex].size());
+        writer->setJointGroupOutputIndices(jointGroupIndex, jointGroupOutputIndices[jointGroupIndex].data(),
+                                           (std::uint16_t)jointGroupOutputIndices[jointGroupIndex].size());
+        writer->setJointGroupValues(jointGroupIndex, jointGroupValueBlocks[jointGroupIndex].data(),
+                                    (std::uint16_t)jointGroupValueBlocks[jointGroupIndex].size());
     }
 }
 

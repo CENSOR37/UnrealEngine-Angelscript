@@ -5,6 +5,7 @@
 #include "CoreMinimal.h"
 #include "Dataflow/DataflowEngine.h"
 #include "Dataflow/DataflowMesh.h"
+#include "Dataflow/DataflowDynamicConnections.h"
 #include "GeometryCollection/ManagedArrayCollection.h"
 #include "Dataflow/DataflowSelection.h"
 #include "DynamicMesh/DynamicMesh3.h"
@@ -69,7 +70,11 @@ public:
  * Base class for nodes that applying Geometry Script Mesh Processors
  */
 USTRUCT()
-struct FMeshProcessorDataflowNodeBase : public FDataflowNode
+struct FMeshProcessorDataflowNodeBase 
+	: public FDataflowNode
+#if CPP
+	, public FDataflowDynamicConnections::IOwnerInterface
+#endif
 {
 	GENERATED_USTRUCT_BODY()
 
@@ -79,6 +84,7 @@ public:
 
 	FMeshProcessorDataflowNodeBase(const UE::Dataflow::FNodeParameters& InParam, FGuid InGuid = FGuid::NewGuid())
 		: FDataflowNode(InParam, InGuid), OwningObject(InParam.OwningObject)
+		, DynamicConnections(UE::Dataflow::FPin::EDirection::INPUT, this, Cast<UDataflow>(InParam.OwningObject))
 	{
 	}
 
@@ -90,33 +96,49 @@ public:
 protected:
 
 	UPROPERTY(EditAnywhere, Category = "Processor Type")
-	TSubclassOf<UDynamicMeshProcessorBlueprint> MeshProcessor = nullptr;
+	TSubclassOf<UDynamicMeshProcessorBlueprint> MeshProcessor;
 
 	UPROPERTY(EditAnywhere, Instanced, NoClear, Category = "Instance", meta = (ShowOnlyInnerProperties))
 	TObjectPtr<UDynamicMeshProcessorBlueprint> MeshProcessorInstance;
 
-	virtual void PostSerialize(const FArchive& Ar) override final
-	{
-		Super::PostSerialize(Ar);
-		if (Ar.IsLoading())
-		{
-			TeardownBlueprintEvent();
-			SetupBlueprintEvent();
-		}
-	}
+	virtual void PostSerialize(const FArchive& Ar) override final;
+
+	void ApplyParametersToBlueprintInstance(UE::Dataflow::FContext& Context) const;
 
 private:
 
+	/* Begin IOwnerInterface */
+	virtual FDataflowNode* GetOwner(const FDataflowDynamicConnections* Caller) override { return this; }
+	virtual const FInstancedPropertyBag& GetPropertyBag(const FDataflowDynamicConnections* Caller) override { return PropertyBag; }
+	/* End IOwnerInterface */
+
 	virtual void OnPropertyChanged(UE::Dataflow::FContext& Context, const FPropertyChangedEvent& PropertyChangedEvent) override;
+
+	// Evaluate on game thread unless the blueprint opts in to async evaluation
+	virtual bool EvaluateOnGameThreadOnly() const override
+	{
+		return MeshProcessorInstance && MeshProcessorInstance->bRequiresGameThread;
+	}
+
+#if WITH_EDITOR
+	virtual void OnDoubleClicked() const override;
+#endif
 
 	// Handling for the selected blueprint being changed under the node (e.g., recompiled)
 	FDelegateHandle BlueprintChangeDelegateHandle;
 	void TeardownBlueprintEvent();
 	void SetupBlueprintEvent();
+	void RefreshConnectionsFromBlueprint();
 
 	// Remember the parent UObject so that we can properly parent MeshProcessorInstance when the MeshProcessor changes 
 	UPROPERTY(Transient)
 	TObjectPtr<UObject> OwningObject;
+
+	UPROPERTY()
+	FDataflowDynamicConnections DynamicConnections;
+
+	UPROPERTY()
+	FInstancedPropertyBag PropertyBag;
 };
 
 /**
@@ -127,7 +149,6 @@ struct FApplyMeshProcessorToMeshDataflowNode final : public FMeshProcessorDatafl
 {
 	GENERATED_USTRUCT_BODY()
 	DATAFLOW_NODE_DEFINE_INTERNAL(FApplyMeshProcessorToMeshDataflowNode, "ApplyGeometryScriptToMesh", "Mesh|Utilities", "")
-	DATAFLOW_NODE_RENDER_TYPE("SurfaceRender", FName("FDynamicMesh3"), "Mesh")
 
 public:
 
@@ -153,7 +174,6 @@ struct FApplyMeshProcessorToGeometryCollectionDataflowNode final : public FMeshP
 {
 	GENERATED_USTRUCT_BODY()
 	DATAFLOW_NODE_DEFINE_INTERNAL(FApplyMeshProcessorToGeometryCollectionDataflowNode, "ApplyGeometryScriptToCollection", "Mesh|Utilities", "")
-	DATAFLOW_NODE_RENDER_TYPE("SurfaceRender", FGeometryCollection::StaticType(), "Collection")
 
 public:
 
@@ -195,7 +215,6 @@ struct FCollectionSelectionToMeshesDataflowNode : public FDataflowNode
 {
 	GENERATED_USTRUCT_BODY()
 	DATAFLOW_NODE_DEFINE_INTERNAL(FCollectionSelectionToMeshesDataflowNode, "CollectionSelectionToMeshes", "Mesh|Utilities", "")
-	//DATAFLOW_NODE_RENDER_TYPE("SurfaceRender", FName("FDynamicMesh3"), "Meshes")
 
 public:
 	/** Collection to convert*/
@@ -238,7 +257,6 @@ struct FAppendMeshesToCollectionDataflowNode : public FDataflowNode
 {
 	GENERATED_USTRUCT_BODY()
 	DATAFLOW_NODE_DEFINE_INTERNAL(FAppendMeshesToCollectionDataflowNode, "AppendMeshesToCollection", "Mesh|Utilities", "")
-	DATAFLOW_NODE_RENDER_TYPE("SurfaceRender", FGeometryCollection::StaticType(), "Collection")
 
 public:
 	/** Meshes will be appended to this collection */
@@ -274,7 +292,6 @@ struct FBoxToMeshDataflowNode : public FDataflowNode
 {
 	GENERATED_USTRUCT_BODY()
 	DATAFLOW_NODE_DEFINE_INTERNAL(FBoxToMeshDataflowNode, "BoxToMesh", "Mesh|Utilities", "")
-	DATAFLOW_NODE_RENDER_TYPE("SurfaceRender",FName("FDynamicMesh3"), "Mesh")
 
 public:
 	/** BoundingBox input */
@@ -344,7 +361,6 @@ struct FMeshToCollectionDataflowNode : public FDataflowNode
 {
 	GENERATED_USTRUCT_BODY()
 	DATAFLOW_NODE_DEFINE_INTERNAL(FMeshToCollectionDataflowNode, "MeshToCollection", "Mesh|Utilities", "")
-	DATAFLOW_NODE_RENDER_TYPE("SurfaceRender",FGeometryCollection::StaticType(),  "Collection")
 
 public:
 	/** DynamicMesh to convert */
@@ -388,14 +404,14 @@ struct FCollectionToMeshDataflowNode : public FDataflowNode
 {
 	GENERATED_USTRUCT_BODY()
 	DATAFLOW_NODE_DEFINE_INTERNAL(FCollectionToMeshDataflowNode, "CollectionToMesh", "Mesh|Utilities", "")
-	DATAFLOW_NODE_RENDER_TYPE("SurfaceRender",FName("FDynamicMesh3"), "Mesh")
 
 public:
 	/** Collection to convert*/
 	UPROPERTY(meta = (DataflowInput, DataflowIntrinsic))
 	FManagedArrayCollection Collection;
 
-	UPROPERTY(EditAnywhere, Category = "General", meta = (DisplayName = "Center Pivot"));
+	/** Whether to translate the mesh geometry to be centered around its bounding box. */
+	UPROPERTY(EditAnywhere, Category = Options)
 	bool bCenterPivot = false;
 
 	/** Output DynamicMesh */
@@ -406,10 +422,25 @@ public:
 		: FDataflowNode(InParam, InGuid)
 	{
 		RegisterInputConnection(&Collection);
+		RegisterInputConnection(&TransformSelection);
 		RegisterOutputConnection(&Mesh);
 	}
 
 	virtual void Evaluate(UE::Dataflow::FContext& Context, const FDataflowOutput* Out) const override;
+	
+private:
+	/** Geometry on or under selected bones will be appended to the output mesh. If not connected, all geometry will be processed. */
+	UPROPERTY(meta = (DataflowInput))
+	FDataflowTransformSelection TransformSelection;
+
+	/** Whether the processed mesh will have edges at normal/UV/color seams welded so they are treated as one edge during processing. */
+	UPROPERTY(EditAnywhere, Category = Options)
+	bool bWeldVertices = true;
+
+	/** Whether to preserve isolated vertices which aren't used by any triangles. */
+	UPROPERTY(EditAnywhere, Category = Options)
+	bool bPreserveIsolatedVertices = true;
+
 
 };
 
@@ -459,6 +490,39 @@ public:
 
 };
 
+/**
+ * Get the local geometric bounding box a dynamic mesh
+ */
+USTRUCT(meta = (DataflowGeometryCollection))
+struct FGetMeshBoundingBoxDataflowNode : public FDataflowNode
+{
+	GENERATED_USTRUCT_BODY()
+	DATAFLOW_NODE_DEFINE_INTERNAL(FGetMeshBoundingBoxDataflowNode, "GetMeshBoundingBox", "Mesh", "Bounds Size Dimensions Extents Center")
+	DATAFLOW_NODE_RENDER_TYPE("SurfaceRender", FName("FBox"), "BoundingBox")
+
+private:
+	/** dynamic mesh to compute the bouning box from */
+	UPROPERTY(meta = (DataflowInput))
+	TObjectPtr<const UDynamicMesh> Mesh = nullptr;
+
+	/** Geometric bounding box of the input dynamic mesh */
+	UPROPERTY(meta = (DataflowOutput))
+	FBox BoundingBox = FBox(ForceInit);
+
+	/** Center of the resulting bounding box */
+	UPROPERTY(meta = (DataflowOutput))
+	FVector Center = FVector::ZeroVector;
+
+	/** Dimensions of the resulting bounding box in centimers */
+	UPROPERTY(meta = (DataflowOutput))
+	FVector Dimensions = FVector::ZeroVector;
+
+	virtual void Evaluate(UE::Dataflow::FContext& Context, const FDataflowOutput* Out) const override;
+
+public:
+	FGetMeshBoundingBoxDataflowNode(const UE::Dataflow::FNodeParameters& InParam, FGuid InGuid = FGuid::NewGuid());
+
+};
 
 /**
  *
@@ -470,7 +534,6 @@ struct FMeshAppendDataflowNode : public FDataflowNode
 {
 	GENERATED_USTRUCT_BODY()
 	DATAFLOW_NODE_DEFINE_INTERNAL(FMeshAppendDataflowNode, "MeshAppend", "Mesh|Utilities", "")
-	DATAFLOW_NODE_RENDER_TYPE("SurfaceRender",FName("FDynamicMesh3"), "Mesh")
 
 public:
 	/** Mesh input */
@@ -684,7 +747,6 @@ struct FMeshCopyToPointsDataflowNode : public FDataflowNode
 {
 	GENERATED_USTRUCT_BODY()
 	DATAFLOW_NODE_DEFINE_INTERNAL(FMeshCopyToPointsDataflowNode, "ScatterMeshes", "Mesh|Utilities", "")
-	DATAFLOW_NODE_RENDER_TYPE("SurfaceRender",FName("FDynamicMesh3"), "Mesh")
 
 public:
 	/** Points to copy meshes onto */

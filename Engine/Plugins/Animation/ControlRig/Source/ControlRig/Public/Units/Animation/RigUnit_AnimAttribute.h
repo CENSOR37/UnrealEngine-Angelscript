@@ -141,13 +141,13 @@ struct FRigDispatch_AnimAttributeBase : public FRigDispatchFactory
 {
 	GENERATED_BODY()
 
-	UE_API virtual void RegisterDependencyTypes_NoLock(FRigVMRegistry_NoLock& InRegistry) const override;
+	UE_API virtual void RegisterDependencyTypes_NoLock(FRigVMRegistryHandle& InRegistry) const override;
 
 #if WITH_EDITOR
 	UE_API virtual FString GetNodeTitle(const FRigVMTemplateTypeMap& InTypes) const override;;
 #endif
 	
-	UE_API virtual const TArray<FRigVMTemplateArgumentInfo>& GetArgumentInfos() const override;
+	UE_API virtual const TArray<FRigVMTemplateArgumentInfo>& GetArgumentInfos(FRigVMRegistryHandle& InRegistry) const override;
 	virtual bool IsSet() const { return false; }
 
 #if WITH_EDITOR
@@ -155,11 +155,9 @@ struct FRigDispatch_AnimAttributeBase : public FRigDispatchFactory
 #endif
 
 protected:
-	static UE_API bool IsTypeSupported(const TRigVMTypeIndex& InTypeIndex);
+	UE_API bool IsTypeSupported(const TRigVMTypeIndex& InTypeIndex, const FRigVMRegistryHandle& InRegistry) const;
 	static UE_API const TArray<FRigVMTemplateArgument::ETypeCategory>& GetValueTypeCategory();
 	
-	mutable TArray<FRigVMTemplateArgumentInfo> Infos;
-
 	// input
 	mutable int32 NameArgIndex = INDEX_NONE;
 	mutable int32 BoneNameArgIndex = INDEX_NONE;
@@ -174,6 +172,8 @@ protected:
 	// hidden
 	mutable int32 CachedBoneNameArgIndex = INDEX_NONE;
 	mutable int32 CachedBoneIndexArgIndex = INDEX_NONE;
+
+	mutable TArray<TRigVMTypeIndex> SpecialTypes;
 
 	static inline const FLazyName NameArgName = FLazyName(TEXT("Name"));
 	static inline const FLazyName BoneNameArgName = FLazyName(TEXT("BoneName"));
@@ -199,12 +199,12 @@ struct FRigDispatch_GetAnimAttribute: public FRigDispatch_AnimAttributeBase
 		FactoryScriptStruct = StaticStruct();
 	}
 
-	UE_API virtual const TArray<FRigVMTemplateArgumentInfo>& GetArgumentInfos() const override;
-	UE_API virtual FRigVMTemplateTypeMap OnNewArgumentType(const FName& InArgumentName, TRigVMTypeIndex InTypeIndex) const override;
+	UE_API virtual const TArray<FRigVMTemplateArgumentInfo>& GetArgumentInfos(FRigVMRegistryHandle& InRegistry) const override;
+	UE_API virtual FRigVMTemplateTypeMap OnNewArgumentType(const FName& InArgumentName, TRigVMTypeIndex InTypeIndex, FRigVMRegistryHandle& InRegistry) const override;
 
 	
 protected:
-	UE_API virtual FRigVMFunctionPtr GetDispatchFunctionImpl(const FRigVMTemplateTypeMap& InTypes) const override;
+	UE_API virtual FRigVMFunctionPtr GetDispatchFunctionImpl(const FRigVMTemplateTypeMap& InTypes, const FRigVMRegistryHandle& InRegistry) const override;
 
 #if WITH_EDITOR
 	template<typename ValueType>
@@ -243,15 +243,15 @@ protected:
 #endif
 
 		// unpack the memory
-		const FName& Name = *(const FName*)Handles[Factory->NameArgIndex].GetData();
-		const FName& BoneName = *(const FName*)Handles[Factory->BoneNameArgIndex].GetData();
-		const ValueType& Default = *(const ValueType*)Handles[Factory->DefaultArgIndex].GetData();
+		const FName& Name = *(const FName*)Handles[Factory->NameArgIndex].GetInputData();
+		const FName& BoneName = *(const FName*)Handles[Factory->BoneNameArgIndex].GetInputData();
+		const ValueType& Default = *(const ValueType*)Handles[Factory->DefaultArgIndex].GetInputData();
 		
-		ValueType& Value = *(ValueType*)Handles[Factory->ValueArgIndex].GetData();
-		bool& Found = *(bool*)Handles[Factory->FoundArgIndex].GetData();
+		ValueType& Value = *(ValueType*)Handles[Factory->ValueArgIndex].GetOutputData();
+		bool& Found = *(bool*)Handles[Factory->FoundArgIndex].GetOutputData();
 		
-		FName& CachedBoneName = *(FName*)Handles[Factory->CachedBoneNameArgIndex].GetData(false, InContext.GetSlice().GetIndex());
-		int32& CachedBoneIndex = *(int32*)Handles[Factory->CachedBoneIndexArgIndex].GetData(false, InContext.GetSlice().GetIndex());
+		FName& CachedBoneName = *(FName*)Handles[Factory->CachedBoneNameArgIndex].GetPrivateData(InContext.GetSlice().GetIndex());
+		int32& CachedBoneIndex = *(int32*)Handles[Factory->CachedBoneIndexArgIndex].GetPrivateData(InContext.GetSlice().GetIndex());
 
 		// extract the animation attribute
 		const FControlRigExecuteContext& Context = InContext.GetPublicDataSafe<FControlRigExecuteContext>();
@@ -279,12 +279,12 @@ struct FRigDispatch_SetAnimAttribute: public FRigDispatch_AnimAttributeBase
 	}
 
 	virtual bool IsSet() const override { return true; }
-	UE_API virtual const TArray<FRigVMTemplateArgumentInfo>& GetArgumentInfos() const override;
+	UE_API virtual const TArray<FRigVMTemplateArgumentInfo>& GetArgumentInfos(FRigVMRegistryHandle& InRegistry) const override;
 	UE_API virtual const TArray<FRigVMExecuteArgument>& GetExecuteArguments_Impl(const FRigVMDispatchContext& InContext) const override;
-	UE_API virtual FRigVMTemplateTypeMap OnNewArgumentType(const FName& InArgumentName, TRigVMTypeIndex InTypeIndex) const override;
+	UE_API virtual FRigVMTemplateTypeMap OnNewArgumentType(const FName& InArgumentName, TRigVMTypeIndex InTypeIndex, FRigVMRegistryHandle& InRegistry) const override;
 	
 protected:
-	UE_API virtual FRigVMFunctionPtr GetDispatchFunctionImpl(const FRigVMTemplateTypeMap& InTypes) const override;
+	UE_API virtual FRigVMFunctionPtr GetDispatchFunctionImpl(const FRigVMTemplateTypeMap& InTypes, const FRigVMRegistryHandle& InRegistry) const override;
 
 #if WITH_EDITOR
 	template<typename ValueType>
@@ -322,15 +322,15 @@ protected:
 #endif
 
 		// unpack the memory
-		const FName& Name = *(const FName*)Handles[Factory->NameArgIndex].GetData();
-		const FName& BoneName = *(const FName*)Handles[Factory->BoneNameArgIndex].GetData();
-		const ValueType& Value = *(ValueType*)Handles[Factory->ValueArgIndex].GetData();
+		const FName& Name = *(const FName*)Handles[Factory->NameArgIndex].GetInputData();
+		const FName& BoneName = *(const FName*)Handles[Factory->BoneNameArgIndex].GetInputData();
+		const ValueType& Value = *(ValueType*)Handles[Factory->ValueArgIndex].GetInputData();
 		
-		bool& Success = *(bool*)Handles[Factory->SuccessArgIndex].GetData();
+		bool& Success = *(bool*)Handles[Factory->SuccessArgIndex].GetOutputData();
 		Success = false;
 		
-		FName& CachedBoneName = *(FName*)Handles[Factory->CachedBoneNameArgIndex].GetData(false, InContext.GetSlice().GetIndex());
-		int32& CachedBoneIndex = *(int32*)Handles[Factory->CachedBoneIndexArgIndex].GetData(false, InContext.GetSlice().GetIndex());
+		FName& CachedBoneName = *(FName*)Handles[Factory->CachedBoneNameArgIndex].GetPrivateData(InContext.GetSlice().GetIndex());
+		int32& CachedBoneIndex = *(int32*)Handles[Factory->CachedBoneIndexArgIndex].GetPrivateData(InContext.GetSlice().GetIndex());
 
 		// extract the animation attribute
 		const FControlRigExecuteContext& Context = InContext.GetPublicDataSafe<FControlRigExecuteContext>();

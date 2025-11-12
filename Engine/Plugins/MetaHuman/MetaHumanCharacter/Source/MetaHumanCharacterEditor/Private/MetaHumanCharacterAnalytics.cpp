@@ -5,11 +5,17 @@
 #include "MetaHumanCharacterBodyIdentity.h"
 #include "MetaHumanCharacterEditorSubsystem.h"
 #include "MetaHumanCharacterPipeline.h"
+#include "MetaHumanCharacterAssetEditor.h"
 #include "Cloud/MetaHumanARServiceRequest.h"
 
+#include "Editor.h"
 #include "EngineAnalytics.h"
 #include "Logging/LogMacros.h"
 #include "Logging/StructuredLog.h"
+#include "GeneralProjectSettings.h"
+
+#include "Subsystems/AssetEditorSubsystem.h"
+#include "Tools/UAssetEditor.h"
 
 namespace UE::MetaHuman::Analytics
 {
@@ -30,11 +36,36 @@ namespace UE::MetaHuman::Analytics
 			return AnonymizeString(Name.ToString());
 		}
 
+		FGuid TryGetSessionIdForCharacter(const UMetaHumanCharacter* InMetaHumanCharacter)
+		{
+			UAssetEditorSubsystem* AssetEditorSubsystem = GEditor->GetEditorSubsystem<UAssetEditorSubsystem>();
+			if (IAssetEditorInstance* AssetEditorInstance = AssetEditorSubsystem->FindEditorForAsset(const_cast<UObject*>(Cast<const UObject>(InMetaHumanCharacter)), false))
+			{
+				if (UAssetEditor* AssetEditor = static_cast<UAssetEditor*>(AssetEditorInstance))
+				{
+					UMetaHumanCharacterAssetEditor* MetaHumanAssetEditor = static_cast<UMetaHumanCharacterAssetEditor*>(AssetEditor);
+					{
+						return MetaHumanAssetEditor->GetSessionGuid();
+					}
+				}
+			}
+			return {};
+		}
+
+		void SetSessionIdForCharacter(TArray<FAnalyticsEventAttribute>& EventAttributes, const UMetaHumanCharacter* InMetaHumanCharacter)
+		{
+			//NOTE: we will add the session ID even if it can't be found as 0000.... for now
+			FString SessionId = TryGetSessionIdForCharacter(InMetaHumanCharacter).ToString();
+			EventAttributes.Add(FAnalyticsEventAttribute(TEXT("SessionId"), SessionId));
+		}
+
 		void StartRecordEvent(TArray<FAnalyticsEventAttribute>& EventAttributes, const UMetaHumanCharacter* InMetaHumanCharacter)
 		{
-			FPrimaryAssetId PrimaryAssetId(InMetaHumanCharacter->GetClass()->GetFName(), InMetaHumanCharacter->GetFName());
+			FPrimaryAssetId PrimaryAssetId(*InMetaHumanCharacter->GetPathName(), InMetaHumanCharacter->GetFName());
 			const FString PrimaryAssetIdStr = PrimaryAssetId.PrimaryAssetType.GetName().ToString() / PrimaryAssetId.PrimaryAssetName.ToString();
-			EventAttributes.Add(FAnalyticsEventAttribute(TEXT("CharacterId"), AnonymizeString(PrimaryAssetId.PrimaryAssetType.GetName().ToString() / PrimaryAssetId.PrimaryAssetName.ToString())));
+			const UGeneralProjectSettings* GeneralProjectSettings = GetDefault<UGeneralProjectSettings>();
+			const FString ProjectInfoStr = GeneralProjectSettings->ProjectID.ToString();
+			EventAttributes.Add(FAnalyticsEventAttribute(TEXT("CharacterId"), AnonymizeString(ProjectInfoStr / PrimaryAssetIdStr)));
 		}
 
 		void FinishRecordEvent(const FString& EventName, const TArray<FAnalyticsEventAttribute>& EventAttributes)
@@ -71,7 +102,8 @@ void Record##FuncName##Event(TNotNull<const UMetaHumanCharacter*> InMetaHumanCha
 	const FString EventNameStr = TEXT(#EventName);\
 	if (!FEngineAnalytics::IsAvailable()) return;\
 	TArray<FAnalyticsEventAttribute> EventAttributes;\
-	StartRecordEvent(EventAttributes, InMetaHumanCharacter);
+	StartRecordEvent(EventAttributes, InMetaHumanCharacter);\
+	SetSessionIdForCharacter(EventAttributes, InMetaHumanCharacter);
 
 
 #define END_RECORD_EVENT()\
@@ -85,11 +117,13 @@ void Record##FuncName##Event(TNotNull<const UMetaHumanCharacter*> InMetaHumanCha
 	if (!FEngineAnalytics::IsAvailable()) return;\
 	TArray<FAnalyticsEventAttribute> EventAttributes;\
 	StartRecordEvent(EventAttributes, InMetaHumanCharacter);\
+	SetSessionIdForCharacter(EventAttributes, InMetaHumanCharacter);\
 	FinishRecordEvent(EventNameStr, EventAttributes);\
 }
 
 	DEFINE_RECORD_EVENT(New, NewCharacter);
 	DEFINE_RECORD_EVENT(OpenEditor, OpenCharacterEditor);
+	DEFINE_RECORD_EVENT(CloseEditor, CloseCharacterEditor);
 
 	BEGIN_RECORD_EVENT(Build, BuildPipelineCharacter, const TSubclassOf<UMetaHumanCharacterPipeline> InMaybePipeline)
 	{
@@ -123,28 +157,20 @@ void Record##FuncName##Event(TNotNull<const UMetaHumanCharacter*> InMetaHumanCha
 	DEFINE_RECORD_EVENT(ImportFaceDNA, ImportFaceDNA);
 	DEFINE_RECORD_EVENT(ImportBodyDNA, ImportBodyDNA);
 	DEFINE_RECORD_EVENT(CreateMeshFromDNA, CreateMeshFromDNA);
+	DEFINE_RECORD_EVENT(RemoveFaceRig, RemoveFaceRig);
 	
-	
-	void RecordWardrobeItemEventImpl(TArray<FAnalyticsEventAttribute>& EventAttributes, const FName& SlotName, const FName& AssetName)
+	BEGIN_RECORD_EVENT(WardrobeItemWorn, WardrobeItemWorn, const FName& SlotName, const FName& AssetName)
 	{
 		EventAttributes.Add(FAnalyticsEventAttribute(TEXT("AssetName"), AnonymizeName(AssetName)));
 		EventAttributes.Add(FAnalyticsEventAttribute(TEXT("SlotName"), SlotName.ToString())); //< this doesn't need to be anonymized since it's something *we* have defined
 	}
-	
-	void RecordWardrobeItemWornEvent(const FName& SlotName, const FName& AssetName)
-	{
-		NO_ANALYTICS_CIRCUIT_BREAK();
-		TArray<FAnalyticsEventAttribute> EventAttributes;
-		RecordWardrobeItemEventImpl(EventAttributes, SlotName, AssetName);
-		FinishRecordEvent(TEXT("WardrobeItemWorn"), EventAttributes);
-	}
+	END_RECORD_EVENT();
 
-	void RecordWardrobeItemPreparedEvent(const FName& SlotName, const FName& AssetName)
+	BEGIN_RECORD_EVENT(WardrobeItemPrepared, WardrobeItemPrepared, const FName& SlotName, const FName& AssetName)
 	{
-		NO_ANALYTICS_CIRCUIT_BREAK();
-		TArray<FAnalyticsEventAttribute> EventAttributes;
-		RecordWardrobeItemEventImpl(EventAttributes, SlotName, AssetName);
-		FinishRecordEvent(TEXT("WardrobeItemPrepared"), EventAttributes);
+		EventAttributes.Add(FAnalyticsEventAttribute(TEXT("AssetName"), AnonymizeName(AssetName)));
+		EventAttributes.Add(FAnalyticsEventAttribute(TEXT("SlotName"), SlotName.ToString())); //< this doesn't need to be anonymized since it's something *we* have defined
 	}
+	END_RECORD_EVENT();
 }
 

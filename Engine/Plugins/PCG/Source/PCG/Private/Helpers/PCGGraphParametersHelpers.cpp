@@ -11,6 +11,8 @@
 #include "UObject/Script.h"
 #include "UObject/Stack.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(PCGGraphParametersHelpers)
+
 #define LOCTEXT_NAMESPACE "PCGGraphParametersHelpers"
 
 // Helper functions for this blueprint library
@@ -148,6 +150,28 @@ namespace PCGGraphParameter::Helpers
 
 		return true;
 	}
+
+	void LogGraphParamNamingErrors(const FName IntendedName, const EPropertyBagAlterationResult Result, const FPCGContext* InContext)
+	{
+		switch (Result)
+		{
+			case EPropertyBagAlterationResult::PropertyNameEmpty:
+				PCGLog::LogErrorOnGraph(LOCTEXT("EmptyPropertyName", "Could not add graph parameter with empty name."), InContext);
+				return;
+			case EPropertyBagAlterationResult::PropertyNameInvalidCharacters:
+				PCGLog::LogErrorOnGraph(FText::Format(LOCTEXT("InvalidCharacters", "Could not add graph parameter '{0}'. It contains invalid characters."), FText::FromName(IntendedName)), InContext);
+				return;
+			case EPropertyBagAlterationResult::TargetPropertyAlreadyExists:
+				PCGLog::LogErrorOnGraph(FText::Format(LOCTEXT("AlreadyExists", "Could not add graph parameter '{0}'. It already exists."), FText::FromName(IntendedName)), InContext);
+				return;
+			case EPropertyBagAlterationResult::InternalError:
+				PCGLog::LogErrorOnGraph(FText::Format(LOCTEXT("InternalError", "Could not add graph parameter '{0}' due to internal problems with the property bag."), FText::FromName(IntendedName)), InContext);
+				return;
+			default: // fall-through
+			case EPropertyBagAlterationResult::Success:
+				return;
+		}
+	}
 } // PCGGraphParameter::Helpers
 
 //////////////////////////
@@ -210,7 +234,7 @@ uint8 UPCGGraphParametersHelpers::GetEnumParameter(const UPCGGraphInterface* Gra
 
 FSoftObjectPath UPCGGraphParametersHelpers::GetSoftObjectPathParameter(const UPCGGraphInterface* GraphInterface, const FName Name)
 {
-	return PCGGraphParametersHelpersPrivate::ValidateAndReturnResult<FSoftObjectPath, FSoftObjectPath*>(GraphInterface, Name);
+	return PCGGraphParametersHelpersPrivate::ValidateAndReturnResult<FSoftObjectPath>(GraphInterface, Name);
 }
 
 TSoftObjectPtr<UObject> UPCGGraphParametersHelpers::GetSoftObjectParameter(const UPCGGraphInterface* GraphInterface, const FName Name)

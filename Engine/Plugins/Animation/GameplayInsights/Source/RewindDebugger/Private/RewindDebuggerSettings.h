@@ -9,7 +9,7 @@
 class URewindDebuggerExtensionSettings;
 
 UENUM()
-enum class ERewindDebuggerCameraMode
+enum class ERewindDebuggerCameraMode : uint8
 {
 	Replay UMETA(Tooltip="Replay Recorded Camera"),
 	FollowTargetActor UMETA(Tooltip="Follow Target Actor"),
@@ -59,7 +59,7 @@ public:
 	TArray<FName> HiddenTrackTypes;
 
 	
-	//** Currently selected target actor's name */
+	/** Currently selected target actor's name */
 	UPROPERTY(Config)
 	FString DebugTargetActor;
 	

@@ -8,22 +8,19 @@
 #include "RenderGraphUtils.h"
 #include "Async/Async.h"
 
-TSharedPtr<FPixelCaptureCapturerRHIRDG> FPixelCaptureCapturerRHIRDG::Create(float InScale)
+TSharedPtr<FPixelCaptureCapturerRHIRDG> FPixelCaptureCapturerRHIRDG::Create(FPixelCaptureCapturerConfig Config)
 {
-	return TSharedPtr<FPixelCaptureCapturerRHIRDG>(new FPixelCaptureCapturerRHIRDG(InScale));
+	return TSharedPtr<FPixelCaptureCapturerRHIRDG>(new FPixelCaptureCapturerRHIRDG(Config));
 }
 
-FPixelCaptureCapturerRHIRDG::FPixelCaptureCapturerRHIRDG(float InScale)
-	: Scale(InScale)
+FPixelCaptureCapturerRHIRDG::FPixelCaptureCapturerRHIRDG(FPixelCaptureCapturerConfig& Config)
+	: FPixelCaptureCapturer(Config)
 {
 }
 
 IPixelCaptureOutputFrame* FPixelCaptureCapturerRHIRDG::CreateOutputBuffer(int32 InputWidth, int32 InputHeight)
 {
-	const int32 Width = InputWidth * Scale;
-	const int32 Height = InputHeight * Scale;
-
-	FRHITextureCreateDesc TextureDesc = FRHITextureCreateDesc::Create2D(TEXT("FPixelCaptureCapturerRHIRDG Texture"), Width, Height, EPixelFormat::PF_B8G8R8A8);
+	FRHITextureCreateDesc TextureDesc = FRHITextureCreateDesc::Create2D(TEXT("FPixelCaptureCapturerRHIRDG Texture"), Config.OutputResolution.X, Config.OutputResolution.Y, EPixelFormat::PF_B8G8R8A8);
 
 	if (RHIGetInterfaceType() == ERHIInterfaceType::Metal)
 	{
@@ -38,7 +35,12 @@ IPixelCaptureOutputFrame* FPixelCaptureCapturerRHIRDG::CreateOutputBuffer(int32 
 			.SetInitialState(ERHIAccess::Present);
 	}
 
-	TextureDesc.DetermineInititialState();		
+	if (Config.bIsSRGB)
+	{
+		TextureDesc.AddFlags(ETextureCreateFlags::SRGB);
+	}
+
+	TextureDesc.DetermineInititialState();
 
 	if (RHIGetInterfaceType() == ERHIInterfaceType::Vulkan)
 	{
@@ -64,7 +66,7 @@ void FPixelCaptureCapturerRHIRDG::BeginProcess(const IPixelCaptureInputFrame& In
 	FRHICommandListImmediate& RHICmdList = FRHICommandListExecutor::GetImmediateCommandList();
 
 	UE::PixelCapture::MarkGPUWorkStart(OutputBuffer);
-	const FPixelCaptureInputFrameRHI& RHISourceFrame = StaticCast<const FPixelCaptureInputFrameRHI&>(InputFrame);
+	const FPixelCaptureInputFrameRHI&		RHISourceFrame = StaticCast<const FPixelCaptureInputFrameRHI&>(InputFrame);
 	TSharedPtr<FPixelCaptureOutputFrameRHI> OutputH264Buffer = StaticCastSharedPtr<FPixelCaptureOutputFrameRHI>(OutputBuffer);
 	CopyTextureRDG(RHICmdList, RHISourceFrame.FrameTexture, OutputH264Buffer->GetFrameTexture());
 

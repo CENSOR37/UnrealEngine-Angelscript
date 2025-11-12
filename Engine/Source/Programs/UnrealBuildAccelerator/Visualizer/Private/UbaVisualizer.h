@@ -18,8 +18,8 @@ namespace uba
 		UBA_VISUALIZER_FLAG(DetailedData, false, L"detailed data (use -UbaDetailedTrace for even more)") \
 		UBA_VISUALIZER_FLAG(CpuMemStats, true, L"cpu/mem stats") \
 		UBA_VISUALIZER_FLAG(NetworkStats, true, L"network stats") \
-		UBA_VISUALIZER_FLAG(ActiveProcessGraph, false, L"graph of active processes over time") \
 		UBA_VISUALIZER_FLAG(DriveStats, true, L"drive stats") \
+		UBA_VISUALIZER_FLAG(ActiveProcessGraph, false, L"graph of active processes over time") \
 		UBA_VISUALIZER_FLAG(ProcessBars, true, L"process bars") \
 		UBA_VISUALIZER_FLAG(FinishedProcesses, true, L"finished process bars") \
 		UBA_VISUALIZER_FLAG(Timeline, true, L"timeline") \
@@ -103,6 +103,7 @@ namespace uba
 			u64 recvBytes = 0;
 			u64 sendBytes = 0;
 			u64 procActive = 0;
+			u16 connectionCount = 0;
 			float cpuLoad = 0;
 			struct Drive
 			{
@@ -187,7 +188,9 @@ namespace uba
 			HBRUSH returned = 0;
 			HBRUSH recv = 0;
 			HBRUSH send = 0;
-			HBRUSH cacheFetch = 0;
+			HBRUSH cacheFetchTest = 0;
+			HBRUSH cacheFetchDownload = 0;
+			HBRUSH warning = 0;
 		};
 
 		ProcessBrushes m_processBrushes[2]; // Non-selected and selected
@@ -259,6 +262,8 @@ namespace uba
 		bool m_autoScroll = true;
 		bool m_paused = false;
 		u64 m_pauseStart = 0;
+
+		bool m_isInPaint = false;
 
 		static constexpr int BitmapCacheHeight = 1024*1024;
 		HBITMAP m_lastBitmap = 0;

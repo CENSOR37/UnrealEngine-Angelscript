@@ -7,6 +7,8 @@
 #include "Dataflow/DataflowNodeParameters.h"
 #include "Dataflow/DataflowObjectInterface.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(DataflowVariableNodes)
+
 namespace UE::Dataflow
 {
 	void RegisterVariableNodes()
@@ -266,17 +268,21 @@ void FGetDataflowVariableNode::Evaluate(UE::Dataflow::FContext& Context, const F
 						return;
 					}
 				}
-				// no override or engine context , use the default defined in the dataflow asset
-				if (TStrongObjectPtr<UDataflow> DataflowAsset = WeakDataflowPtr.Pin())
+			}
+			// no override or engine context , use the default defined in the dataflow asset
+			if (TStrongObjectPtr<UDataflow> DataflowAsset = WeakDataflowPtr.Pin())
+			{
+				if (DataflowAsset->Variables.FindPropertyDescByName(VariableName) != nullptr)
 				{
-					if (DataflowAsset->Variables.FindPropertyDescByName(VariableName) != nullptr)
-					{
-						EvaluateFunction(*this, DataflowAsset->Variables, Context, *Out);
-						return;
-					}
+					EvaluateFunction(*this, DataflowAsset->Variables, Context, *Out);
+					return;
 				}
 			}
 		}
+		
+		const FString Message = FString::Printf(TEXT("Dataflow Variable : Failed to evaluate variable [%s], returning defaut value"), *VariableName.ToString());
+		Context.Warning(Message, this, Out);
+
 		// nothing worked, just write a null value that will read as default value
 		Out->SetNullValue(Context);
 	}

@@ -17,6 +17,9 @@
 FModularVehicleDebugParams GModularVehicleDebugParams;
 DEFINE_LOG_CATEGORY(LogModularVehicleSim);
 
+bool bModularVehicle_DumpModuleTreeStructure_Enabled = false;
+FAutoConsoleVariableRef CVarModularVehicleDumpModuleTreeStructureEnabled2(TEXT("p.ModularVehicle.DumpModuleTreeStructure.Enabled"), bModularVehicle_DumpModuleTreeStructure_Enabled, TEXT("Enable/Disable logging of module tree structure every time there is a change."));
+
 #if CHAOS_DEBUG_DRAW
 FAutoConsoleVariableRef CVarChaosModularVehiclesRaycastsEnabled(TEXT("p.ModularVehicle.SuspensionRaycastsEnabled"), GModularVehicleDebugParams.SuspensionRaycastsEnabled, TEXT("Enable/Disable Suspension Raycasts."));
 FAutoConsoleVariableRef CVarChaosModularVehiclesShowRaycasts(TEXT("p.ModularVehicle.ShowSuspensionRaycasts"), GModularVehicleDebugParams.ShowSuspensionRaycasts, TEXT("Enable/Disable Suspension Raycast Visualisation."));
@@ -30,11 +33,16 @@ FAutoConsoleVariableRef CVarChaosModularVehiclesDisableAnim(TEXT("p.ModularVehic
 
 void FModularVehicleSimulation::Initialize(TUniquePtr<Chaos::FSimModuleTree>& InSimModuleTree)
 {
+	UE_LOG(LogModularVehicleSim, Log, TEXT("FModularVehicleSimulation::Initialize"));
+
 	SimModuleTree = MoveTemp(InSimModuleTree);
 }
 
 void FModularVehicleSimulation::Terminate()
 {
+	UE_LOG(LogModularVehicleSim, Log, TEXT("FModularVehicleSimulation::Terminate"));
+
+	RootParticle = nullptr;
 	SimModuleTree.Reset(nullptr);
 }
 
@@ -44,7 +52,9 @@ void FModularVehicleSimulation::Simulate(UWorld* InWorld, float DeltaSeconds, co
 	{
 		CacheRootParticle(Proxy);
 	}
-	
+
+	ActionTreeUpdates();
+
 	Chaos::FPBDRigidsSolver* RigidsSolver = static_cast<Chaos::FPBDRigidsSolver*>(Proxy->GetSolver<Chaos::FPhysicsSolver>());
 	int CurrentFrame = -1;
 	if (RigidsSolver != nullptr)
@@ -77,7 +87,10 @@ void FModularVehicleSimulation::SimulateModuleTree(UWorld* InWorld, float DeltaS
 	if (Proxy && SimModuleTree.IsValid())
 	{
 		int InitialNum = SimModuleTree->GetSimulationModuleTree().Num();
-
+		if (InitialNum == 0)
+		{
+			return;
+		}
 		//if (InWorld)
 		//{
 		//	WriteNetReport(InWorld->IsNetMode(NM_Client), FString::Printf(TEXT("X %s,  R %s,  V %s,  W %s")
@@ -115,19 +128,31 @@ void FModularVehicleSimulation::SimulateModuleTree(UWorld* InWorld, float DeltaS
 			}
 		}
 
-		FInputInterface InputInterface(InputNameMap, Container);
+		FInputInterface InputInterface(InputNameMap, Container, InputQuantizationType);
 
 		FModuleInputContainer StateInputContainer = InputData.PhysicsInputs.StateInputs.StateInputContainer;
-		FInputInterface StateInterface(StateNameMap, StateInputContainer);
+		FInputInterface StateInterface(StateNameMap, StateInputContainer, InputQuantizationType);
 
 		SimInputData.ControlInputs = &InputInterface;
 		SimInputData.StateInputs = &StateInterface;
 		SimInputData.bKeepVehicleAwake = InputData.PhysicsInputs.NetworkInputs.VehicleInputs.KeepAwake;
 
-		PerformAdditionalSimWork(InWorld, InputData, Proxy, SimInputData);
 
+		if(SimModuleTree->GetSimTreeProcessingOrder() != ESimTreeProcessingOrder::ManualOverride)
+		{
+			PerformAdditionalSimWork(InWorld, InputData, Proxy, SimInputData);
+		}
 		// run the dynamics simulation, engine, suspension, wheels, aerofoils etc.
 		SimModuleTree->Simulate(DeltaSeconds, SimInputData, Proxy, RootParticle);
+
+		if(SimModuleTree->GetSimTreeProcessingOrder() == ESimTreeProcessingOrder::ManualOverride)
+		{
+			VehicleSimulationCallback.Broadcast(DeltaSeconds, InputData, SimInputData, Proxy, RootParticle, SimModuleTree.Get());
+		}
+
+		// Clear those Inputs that we don't want to remain set if the physics simulation thread ticks more frames than the GT
+		InputData.PhysicsInputs.NetworkInputs.VehicleInputs.Container.ClearConsumedInputs();
+		InputData.PhysicsInputs.StateInputs.StateInputContainer.ClearConsumedInputs();
 	}
 
 }
@@ -413,6 +438,9 @@ void FModularVehicleSimulation::ApplyDeferredForces(IPhysicsProxyBase* Proxy)
 
 void FModularVehicleSimulation::FillOutputState(FModularVehicleAsyncOutput& Output)
 {
+	Output.VehicleSimOutput.NewlyCreatedModuleGuids = NewlyCreatedModuleGuids;
+	NewlyCreatedModuleGuids.Empty();
+
 	if (Chaos::FSimModuleTree* SimTree = GetSimComponentTree().Get())
 	{
 		for (int I = 0; I < SimTree->GetNumNodes(); I++)
@@ -426,6 +454,86 @@ void FModularVehicleSimulation::FillOutputState(FModularVehicleAsyncOutput& Outp
 				}
 			}
 		}
+	}
+}
+
+
+void FModularVehicleSimulation::AppendTreeUpdates(Chaos::FSimTreeUpdates* InNextTreeUpdatesInternal)
+{
+	Chaos::EnsureIsInGameThreadContext();
+
+	if (InNextTreeUpdatesInternal == nullptr)
+	{
+		return;
+	}
+
+	UE::TWriteScopeLock InputConfigLock(TreeConfigurationLock);
+	NextTreeUpdatesInternal.Add(*InNextTreeUpdatesInternal);
+}
+
+void FModularVehicleSimulation::ActionTreeUpdates()
+{
+	Chaos::EnsureIsInPhysicsThreadContext();
+
+	if (NextTreeUpdatesInternal.IsEmpty())
+	{
+		return;
+	}
+
+	UE::TReadScopeLock InputConfigLock(TreeConfigurationLock);
+
+	if (SimModuleTree.IsValid())
+	{
+		for (Chaos::FSimTreeUpdates& TreeUpdate : NextTreeUpdatesInternal)
+		{
+			SimModuleTree->AppendTreeUpdates(TreeUpdate);
+			FModularVehicleBuilder::FixupTreeLinks(SimModuleTree);
+
+			// NewlyCreatedModuleGuids will be passed back to GT to inform that these now exist
+			for (const Chaos::FPendingModuleAdds& ModuleAdd : TreeUpdate.GetNewModules())
+			{
+				if (ModuleAdd.NewSimModule)
+				{
+					NewlyCreatedModuleGuids.Add(Chaos::FCreatedModules(
+						ModuleAdd.NewSimModule->GetSimType(),
+						ModuleAdd.NewSimModule->GetGuid(),
+						ModuleAdd.NewSimModule->GetTreeIndex()));
+				}
+			}
+		}
+
+#if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
+		if (bModularVehicle_DumpModuleTreeStructure_Enabled)
+		{
+			UE_LOG(LogModularVehicleSim, Warning, TEXT("SimTreeModules:"));
+			for (int I = 0; I < SimModuleTree->GetNumNodes(); I++)
+			{
+				if (Chaos::ISimulationModuleBase* Module = SimModuleTree->GetNode(I).SimModule)
+				{
+					FString String;
+					Module->GetDebugString(String);
+					UE_LOG(LogModularVehicleSim, Warning, TEXT("..%s"), *String);
+				}
+			}
+		}
+#endif // !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
+
+	}
+
+	NextTreeUpdatesInternal.Empty();
+}
+
+void FModularVehicleSimulation::GenerateReplicationStructure(FNetworkModularVehicleStates& State)
+{
+	Chaos::EnsureIsInGameThreadContext();
+
+	// ensure tree resizing from ActionTreeUpdates doesn't run at the same time as this
+	UE::TReadScopeLock InputConfigLock(TreeConfigurationLock);
+
+	State.ModuleData.Empty();
+	if (SimModuleTree.IsValid())
+	{
+		SimModuleTree->GenerateReplicationStructure(State.ModuleData);
 	}
 }
 

@@ -104,7 +104,7 @@ TArray<FPCGPinProperties> UPCGIndirectionSettings::InputPinProperties() const
 		case EPCGProxyInterfaceMode::ByBlueprintElement:
 			if (IsValid(BlueprintElementClass))
 			{
-				const UPCGBlueprintElement* BlueprintSettingsDefaultObject = CastChecked<UPCGBlueprintElement>(BlueprintElementClass->GetDefaultObject());
+				const UPCGBlueprintBaseElement* BlueprintSettingsDefaultObject = CastChecked<UPCGBlueprintBaseElement>(BlueprintElementClass->GetDefaultObject());
 				InputProperties = BlueprintSettingsDefaultObject->GetInputPins();
 				bSetProperties = true;
 			}
@@ -154,7 +154,7 @@ TArray<FPCGPinProperties> UPCGIndirectionSettings::OutputPinProperties() const
 		case EPCGProxyInterfaceMode::ByBlueprintElement:
 			if (IsValid(BlueprintElementClass))
 			{
-				const UPCGBlueprintElement* BlueprintSettingsDefaultObject = CastChecked<UPCGBlueprintElement>(BlueprintElementClass->GetDefaultObject());
+				const UPCGBlueprintBaseElement* BlueprintSettingsDefaultObject = CastChecked<UPCGBlueprintBaseElement>(BlueprintElementClass->GetDefaultObject());
 				OutputProperties = BlueprintSettingsDefaultObject->GetOutputPins();
 			}
 			break;
@@ -282,13 +282,16 @@ bool FPCGIndirectionElement::PrepareDataInternal(FPCGContext* InContext) const
 
 		Context->InnerElement = InnerSettings->GetElement();
 		check(Context->InnerElement);
-				
-		if (!Context->InnerElement->ConvertInputsIfNeeded(Context))
+
+		if (!Context->InnerContext)
+		{
+			Context->SetupInnerContext();
+		}
+
+		if (!Context->InnerElement->ConvertInputsIfNeeded(Context->InnerContext))
 		{
 			return false;
 		}
-
-		Context->SetupInnerContext();
 
 #if WITH_EDITOR
 		// If we have an override, register for dynamic tracking.

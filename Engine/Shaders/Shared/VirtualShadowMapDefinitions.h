@@ -7,6 +7,8 @@ VirtualShadowMapDefinitions.h: used in virtual shadow map shaders and C++ code t
 
 #pragma once
 
+#define VSM_ENABLE_VISUALIZATION (WITH_EDITOR || !UE_BUILD_SHIPPING)
+
 // Page size is 128x128
 #define VSM_LOG2_PAGE_SIZE 7u
 #define VSM_PAGE_SIZE (1u << VSM_LOG2_PAGE_SIZE)
@@ -40,6 +42,7 @@ VirtualShadowMapDefinitions.h: used in virtual shadow map shaders and C++ code t
 #define VIRTUAL_SHADOW_MAP_VISUALIZE_GPU_INVALIDATED_PAGE		(1 << 8)
 #define VIRTUAL_SHADOW_MAP_VISUALIZE_MERGED_PAGE				(1 << 9)
 #define VIRTUAL_SHADOW_MAP_VISUALIZE_NANITE_OVERDRAW			(1 << 10)
+#define VIRTUAL_SHADOW_MAP_VISUALIZE_SHADOW_CASTERS				(1 << 11)
 
 // Bias used to store negative clip levels in less than 32 bits
 #define VSM_PACKED_CLIP_LEVEL_BIAS	1024
@@ -50,6 +53,7 @@ VirtualShadowMapDefinitions.h: used in virtual shadow map shaders and C++ code t
 #define VSM_PROJ_FLAG_IS_COARSE_CLIP_LEVEL (1U << 3) // Used to indicate that the clip level is a coarse level
 #define VSM_PROJ_FLAG_IS_FIRST_PERSON_SHADOW (1U << 4) // Used to indicate that this is a "first-person" shadow 
 #define VSM_PROJ_FLAG_USE_RECEIVER_MASK (1U << 5) // Used to enable receiver masks on this light
+#define VSM_PROJ_FLAG_FORCE_CACHE_DYNAMIC_COARSE (1U << 6) // Used to prevent invalidations of dynamic coarse pages, that is pages NOT marked with detail geometry.
 
 // Hard limit for max distant lights supported 8k for now - we may revise later. We need to keep them in a fixed range for now to make allocation easy and minimize overhead for indexing.
 #define VSM_MAX_SINGLE_PAGE_SHADOW_MAPS (1024U * 8U)
@@ -97,6 +101,9 @@ VirtualShadowMapDefinitions.h: used in virtual shadow map shaders and C++ code t
 #define VSM_STATUS_MSG_PAGE_MANAGEMENT					0
 #define VSM_STATUS_MSG_OVERFLOW							1
 
+// Projection Shader Data
+#define VSM_PSD_STRIDE (16 * 19)
+
 // Nanite Performance Feedback
 #define VSM_NPF_HEADER_TOTAL_HW_CLUSTERS				0
 #define VSM_NPF_HEADER_TOTAL_SW_CLUSTERS				1
@@ -104,6 +111,21 @@ VirtualShadowMapDefinitions.h: used in virtual shadow map shaders and C++ code t
 #define VSM_NPF_ENTRY_HW_CLUSTERS						0
 #define VSM_NPF_ENTRY_SW_CLUSTERS						1
 #define VSM_NPF_SIZEOF_ENTRY							2
+
+// Throttle Buffer
+#define VSM_TB_HEADER_TOTAL_HW_CLUSTERS				0
+#define VSM_TB_HEADER_TOTAL_SW_CLUSTERS				1
+#define VSM_TB_HEADER_MAX_HW_CLUSTERS				2
+#define VSM_TB_HEADER_MAX_SW_CLUSTERS				3
+#define VSM_TB_HEADER_TOTAL_THROTTLE				4
+#define VSM_TB_SIZEOF_HEADER						5
+#define VSM_TB_ENTRY_HW_CLUSTERS					0
+#define VSM_TB_ENTRY_SW_CLUSTERS					1
+#define VSM_TB_ENTRY_THROTTLE						2
+#define VSM_TB_SIZEOF_ENTRY							3
+
+// Next data
+#define VSM_NEXT_FLAG_VALID		1
 
 #ifdef __cplusplus
 #include "HLSLTypeAliases.h"
@@ -128,9 +150,9 @@ struct FVSMCullingBatchInfo
 
 struct FNextVirtualShadowMapData
 {
+	uint Flags;
 	int NextVirtualShadowMapId;
 	int2 PageAddressOffset;
-	int _Padding;
 };
 
 //ExtraBias must >= 0
@@ -154,11 +176,34 @@ inline uint GetMipLevelLocal(float Footprint, uint MipMode, float ShadowMapResol
 	return MipLevel;
 }
 
+struct EVSMStatSection
+{
+	enum Type
+	{
+		None = 0,
+		Basic = 1U << 0,
+
+		PhysicalPages = 1U << 1,
+		NonNanite = 1U << 2,
+		Clusters = 1U << 3,
+
+		MAX = 1U << 4,
+
+		All = (MAX - 1)
+	};
+};
+
+#define ENUMERATE_VSM_STAT_SECTIONS(op) \
+	op(PhysicalPages) \
+	op(NonNanite) \
+	op(Clusters) \
+
 #ifdef __cplusplus
 } // namespace UE::HLSL
 
 using FVSMVisibleInstanceCmd = UE::HLSL::FVSMVisibleInstanceCmd;
 using FVSMCullingBatchInfo = UE::HLSL::FVSMCullingBatchInfo;
 using FNextVirtualShadowMapData = UE::HLSL::FNextVirtualShadowMapData;
+using EVSMStatSection = UE::HLSL::EVSMStatSection;
 
 #endif

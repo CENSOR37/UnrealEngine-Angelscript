@@ -98,7 +98,7 @@ struct FTextureSource
 	// should match ERawImageFormat::GetBytesPerPixel
 	ENGINE_API static int64 GetBytesPerPixel(ETextureSourceFormat Format);
 	// should match ERawImageFormat::IsHDR
-	FORCEINLINE static bool IsHDR(ETextureSourceFormat Format) { return UE::TextureDefines::IsHDR(Format); }
+	inline static bool IsHDR(ETextureSourceFormat Format) { return UE::TextureDefines::IsHDR(Format); }
 	
 	enum class ELockState : uint8
 	{
@@ -287,7 +287,7 @@ struct FTextureSource
 	ENGINE_API bool GetMipData(TArray64<uint8>& OutMipData, int32 BlockIndex, int32 LayerIndex, int32 MipIndex, class IImageWrapperModule* ImageWrapperModule = nullptr);
 	
 	/** Legacy API that defaults to LayerIndex 0.  Prefer GetMipImage. */
-	FORCEINLINE bool GetMipData(TArray64<uint8>& OutMipData, int32 MipIndex, class IImageWrapperModule* ImageWrapperModule = nullptr)
+	inline bool GetMipData(TArray64<uint8>& OutMipData, int32 MipIndex, class IImageWrapperModule* ImageWrapperModule = nullptr)
 	{
 		return GetMipData(OutMipData, 0, 0, MipIndex, ImageWrapperModule);
 	}
@@ -296,7 +296,7 @@ struct FTextureSource
 	ENGINE_API bool GetMipImage(FImage & OutImage, int32 BlockIndex, int32 LayerIndex, int32 MipIndex);
 	
 	/** Retrieve a copy of the MipData as an FImage */
-	FORCEINLINE bool GetMipImage(FImage & OutImage, int32 MipIndex)
+	inline bool GetMipImage(FImage & OutImage, int32 MipIndex)
 	{
 		return GetMipImage(OutImage, 0, 0, MipIndex);
 	}
@@ -350,8 +350,8 @@ struct FTextureSource
 
 	/** Returns the compression format of the source data in enum format.
 	Note "compression" here means the image format of the BulkData (eg. JPEG/PNG), not whether or not the BulkData has Oodle LZ Compression. */
-	FORCEINLINE ETextureSourceCompressionFormat GetSourceCompression() const { return CompressionFormat; }
-	FORCEINLINE bool IsSourceCompressed() const { return GetSourceCompression() != ETextureSourceCompressionFormat::TSCF_None; }
+	inline ETextureSourceCompressionFormat GetSourceCompression() const { return CompressionFormat; }
+	inline bool IsSourceCompressed() const { return GetSourceCompression() != ETextureSourceCompressionFormat::TSCF_None; }
 	ENGINE_API void RemoveCompression();
 
 	/** Get GammaSpace for this Source (asks owner) */
@@ -372,13 +372,13 @@ struct FTextureSource
 	/** GetId() returns a hash of the Id member (data hash) and also the attributes of the Source.
 	( GetId does not just return Id ) **/
 	ENGINE_API FGuid GetId() const;
-	FORCEINLINE int64 GetSizeX() const { return SizeX; }
-	FORCEINLINE int64 GetSizeY() const { return SizeY; }
-	FORCEINLINE int32 GetNumSlices() const { return NumSlices; }
-	FORCEINLINE int32 GetNumMips() const { return NumMips; }
-	FORCEINLINE int32 GetNumLayers() const { return NumLayers; }
-	FORCEINLINE int32 GetNumBlocks() const { return Blocks.Num() + 1; }
-	FORCEINLINE ETextureSourceFormat GetFormat(int32 LayerIndex = 0) const { return (LayerIndex == 0) ? Format : LayerFormat[LayerIndex]; }
+	inline int64 GetSizeX() const { return SizeX; }
+	inline int64 GetSizeY() const { return SizeY; }
+	inline int32 GetNumSlices() const { return NumSlices; }
+	inline int32 GetNumMips() const { return NumMips; }
+	inline int32 GetNumLayers() const { return NumLayers; }
+	inline int32 GetNumBlocks() const { return Blocks.Num() + 1; }
+	inline ETextureSourceFormat GetFormat(int32 LayerIndex = 0) const { return (LayerIndex == 0) ? Format : LayerFormat[LayerIndex]; }
 	
 	// Warning: bLongLatCubemap is not correct.  LongLat Cubemaps often have bLongLatCubemap == false
 	// bLongLatCubemap is sometimes set to true for cube arrays to disambiguate the case of 6 longlat cubemaps in an array
@@ -389,8 +389,8 @@ struct FTextureSource
 	ENGINE_API int GetVolumeSizeZ() const;
 
 	//note: simple queries on BulkData are not taking the BulkDataLock , nor does BulkData internally mutex protect these
-	FORCEINLINE int64 GetSizeOnDisk() const { return BulkData.GetPayloadSize(); }
-	FORCEINLINE bool HasPayloadData() const { return BulkData.HasPayloadData(); } // this is the same as GetSizeOnDisk() != 0
+	inline int64 GetSizeOnDisk() const { return BulkData.GetPayloadSize(); }
+	inline bool HasPayloadData() const { return BulkData.HasPayloadData(); } // this is the same as GetSizeOnDisk() != 0
 	
 	/** Reset the source to empty, frees all memory. */
 	ENGINE_API void Reset();
@@ -406,23 +406,23 @@ struct FTextureSource
 	/** Returns true if the texture's bulkdata payload is either already in memory or if the payload is 0 bytes in length. It will return false if the payload needs to load from disk */
 	//  broken function, did the opposite of its name (was == DoesPayloadNeedLoading, which is usually == HasPayloadData)
 	UE_DEPRECATED(5.5, "IsBulkDataLoaded was broken, do not use")
-	FORCEINLINE bool IsBulkDataLoaded() const { return true; }
+	inline bool IsBulkDataLoaded() const { return true; }
 
 	UE_DEPRECATED(5.0, "There is no longer a need to call LoadBulkDataWithFileReader, FTextureSource::BulkData can now load the data on demand without it.")
-	FORCEINLINE bool LoadBulkDataWithFileReader() { return true; }
+	inline bool LoadBulkDataWithFileReader() { return true; }
 	
 	UE_DEPRECATED(5.5, "RemoveBulkData did not actually remove bulkdata; use ReleaseBulkDataCachedMemory if that's what you wanted")
-	FORCEINLINE void RemoveBulkData() { }
+	inline void RemoveBulkData() { }
 	
 	/** Sets the GUID to use, and whether that GUID is actually a hash of some data. */
 	ENGINE_API void SetId(const FGuid& InId, bool bInGuidIsHash);
 
-	FORCEINLINE int64 CalcMipSize(int32 MipIndex) const { return CalcMipSize(0, 0, MipIndex); }
+	inline int64 CalcMipSize(int32 MipIndex) const { return CalcMipSize(0, 0, MipIndex); }
 	/** Lock a mip for reading. */
-	FORCEINLINE const uint8* LockMipReadOnly(int32 MipIndex) { return LockMipReadOnly(0, 0, MipIndex); }
+	inline const uint8* LockMipReadOnly(int32 MipIndex) { return LockMipReadOnly(0, 0, MipIndex); }
 	/** Lock a mip for editing. */
-	FORCEINLINE uint8* LockMip(int32 MipIndex) { return LockMip(0, 0, MipIndex); }
-	FORCEINLINE void UnlockMip(int32 MipIndex) { UnlockMip(0, 0, MipIndex); }
+	inline uint8* LockMip(int32 MipIndex) { return LockMip(0, 0, MipIndex); }
+	inline void UnlockMip(int32 MipIndex) { UnlockMip(0, 0, MipIndex); }
 
 	inline void SetOwner(UTexture* InOwner) { Owner = InOwner; }
 
@@ -701,10 +701,10 @@ public:
 	ENGINE_API void UseHashAsGuid();
 
 	UE_DEPRECATED(5.5, "Remove call to ReleaseSourceMemory.")
-	FORCEINLINE void ReleaseSourceMemory() { }
+	inline void ReleaseSourceMemory() { }
 
 	UE_DEPRECATED(5.5, "Remove call to HasHadBulkDataCleared.")
-	FORCEINLINE bool HasHadBulkDataCleared() const { return false; }
+	inline bool HasHadBulkDataCleared() const { return false; }
 #endif // WITH_EDITOR
 
 private:
@@ -1100,6 +1100,7 @@ public:
 	bool TryCancelCache();
 	void CancelCache();
 	ENGINE_API bool TryInlineMipData(int32 FirstMipToLoad = 0, FStringView DebugContext=FStringView());
+	void TouchStreamingMipDDCData(int32 InMipCount, FStringView DebugContext);
 	ENGINE_API TFuture<TTuple<uint64, uint64>> LaunchEstimateOnDiskSizeTask(
 		FOodleDataCompression::ECompressor InOodleCompressor,
 		FOodleDataCompression::ECompressionLevel InOodleCompressionLevel,
@@ -1148,6 +1149,8 @@ struct FTextureFormatSettings
 		, CompressionYCoCg(false)
 		, SRGB(false)
 	{}
+
+	bool operator==(const FTextureFormatSettings& other) const = default;
 
 	UPROPERTY()
 	TEnumAsByte<enum TextureCompressionSettings> CompressionSettings;
@@ -1483,7 +1486,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	 * In most cases this should be 0 because the virtual texture GPU feedback is sufficient and will minimize memory usage.
 	 * But CPU prefetching can be used in some cases to avoid late appearance of mips.
 	 */
-	UPROPERTY(EditAnywhere, Category = LevelOfDetail, AdvancedDisplay, meta=(EditCondition = "VirtualTextureStreaming"))
+	UPROPERTY(EditAnywhere, Category = Texture, AdvancedDisplay, meta=(EditCondition = "VirtualTextureStreaming"))
 	uint8 VirtualTexturePrefetchMips = 0;
 
 	/** If the platform supports it, tile the texture when cooking, or keep it linear and tile it when it's actually submitted to the GPU. */
@@ -1675,7 +1678,7 @@ public:
 	ENGINE_API virtual void PostEditImport() override;
 
 	/** Get Texture Class */
-	ENGINE_API virtual ETextureClass GetTextureClass() const PURE_VIRTUAL(UTexture::GetTextureClass, return ETextureClass::Invalid; );
+	virtual ETextureClass GetTextureClass() const PURE_VIRTUAL(UTexture::GetTextureClass, return ETextureClass::Invalid; );
 
 	/**
 	 * Resets the resource for the texture.
@@ -1748,6 +1751,10 @@ public:
 	{
 		return false;
 	}
+
+	/** Returns the type of streaming the texture is currently using on the current platform. (None/Streamed/Virtual) **/	
+	UFUNCTION(BlueprintCallable, Category = Texture)
+	ENGINE_API ETextureStreamingMethod GetTextureStreamingMethod() const;
 
 	/** Returns the virtual texture build settings. */
 	ENGINE_API virtual void GetVirtualTextureBuildSettings(struct FVirtualTextureBuildSettings& OutSettings) const;
@@ -2116,7 +2123,7 @@ public:
 	void SetLightingGuid()
 	{
 #if WITH_EDITORONLY_DATA
-		LightingGuid = FGuid::NewGuid();
+		LightingGuid = BuildLightingGuid();
 #else
 		LightingGuid = FGuid(0, 0, 0, 0);
 #endif // WITH_EDITORONLY_DATA
@@ -2132,13 +2139,23 @@ public:
 	  */
 	ENGINE_API void SetDeterministicLightingGuid();
 
+#if WITH_EDITORONLY_DATA
+	/**
+	 * Creates a Guid for the texture based on the current texture values. Default version returns a new unique Guid.
+	 * Some subclasses override this to calculate it from a hash.
+	 */
+	ENGINE_API virtual FGuid BuildLightingGuid();
+	/** Helper for subclasses that want to implement BuildLightingGuid from a deterministic hash of the texture. */
+	ENGINE_API FGuid BuildLightingGuidFromHash();
+#endif
+
 	/**
 	 * Retrieves the pixel format enum for enum <-> string conversions.
 	 */
 	ENGINE_API static class UEnum* GetPixelFormatEnum();
 
 	/** Returns the minimum number of mips that must be resident in memory (cannot be streamed). */
-	static FORCEINLINE int32 GetStaticMinTextureResidentMipCount()
+	static inline int32 GetStaticMinTextureResidentMipCount()
 	{
 		return GMinTextureResidentMipCount;
 	}

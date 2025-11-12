@@ -1,6 +1,7 @@
 # Copyright Epic Games, Inc. All Rights Reserved.
 
 import collections
+import datetime
 import fnmatch
 import io
 import json
@@ -738,6 +739,13 @@ class Setting(QtCore.QObject):
             ''' Captures override_device_name but not self to avoid memory leaks due to strong reference '''
             self_instance = self_weak_ref()
             if self_instance is not None:
+
+                # Disconnect signal_setting_changed to prevent accumulation
+                try:
+                    self_instance.signal_setting_changed.disconnect(pre_on_setting_changed_weak)
+                except (RuntimeError, TypeError):
+                    pass
+
                 self_instance._on_widget_destroyed(override_device_name=override_device_name)
 
         top_level_widget.destroyed.connect(on_widget_destroyed_weak)
@@ -939,6 +947,66 @@ class IntSetting(Setting):
             return
 
         old_value = int(widget.text())
+        if new_value != old_value:
+            widget.setText(str(new_value))
+            widget.setCursorPosition(0)
+
+
+class FloatSetting(Setting):
+    '''
+    A UI-displayable Setting for storing and modifying a float value.
+    '''
+
+    def __init__(
+        self,
+        *args,
+        is_read_only: bool = False,
+        **kwargs
+    ):
+        '''
+        Create a new FloatSetting object.
+
+        Args:
+            is_read_only    : Whether to make entry field editable or not.
+        '''
+        super().__init__(*args, **kwargs)
+
+        self.is_read_only = is_read_only
+
+    def _create_widgets(
+            self, override_device_name: Optional[str] = None) \
+            -> QtWidgets.QLineEdit:
+        line_edit = QtWidgets.QLineEdit()
+        if self.tool_tip:
+            line_edit.setToolTip(self.tool_tip)
+        line_edit.setValidator(QtGui.QDoubleValidator())
+
+        value = str(self.get_value(override_device_name))
+        line_edit.setText(value)
+        line_edit.setCursorPosition(0)
+        line_edit.setReadOnly(self.is_read_only)
+
+        self.set_widget(
+            widget=line_edit, override_device_name=override_device_name)
+
+        line_edit.editingFinished.connect(
+            lambda line_edit=line_edit,
+            override_device_name=override_device_name:
+                self._on_widget_value_changed(
+                    float(line_edit.text()),
+                    override_device_name=override_device_name))
+
+        return line_edit
+
+    def _on_setting_changed(
+            self, new_value: float,
+            override_device_name: Optional[str] = None):
+
+        widget = self.get_widget(override_device_name=override_device_name)
+        if not widget:
+            return
+
+        old_value = float(widget.text())
         if new_value != old_value:
             widget.setText(str(new_value))
             widget.setCursorPosition(0)
@@ -1578,6 +1646,13 @@ class ListSetting(Setting):
             self.update_element_value(array_row.editor_widget, new_value, index)
 
         self._update_array_count_label(override_device_name)
+
+    def _on_widget_destroyed(self, destroyed_object=None, override_device_name: str | None = None):
+        super()._on_widget_destroyed(destroyed_object, override_device_name)
+        
+        # Clean up the layout references to prevent exceptions related to accessing deleted Qt C++ objects.
+        self.element_layouts.pop(override_device_name, None)
+        self.array_count_labels.pop(override_device_name, None)
 
 
 class StringListSetting(ListSetting):
@@ -2423,8 +2498,8 @@ class Config(object):
         '''
         self.saving_allowed = self.saving_allowed_fifo.pop()
 
-    def init(self, file_path: Union[str, pathlib.Path]):
-        self.init_with_file_path(file_path)
+    def __init__(self):
+        self.file_path: pathlib.Path | None = None
 
     def init_with_file_path(self, file_path: Union[str, pathlib.Path]):
         if file_path:
@@ -2463,7 +2538,7 @@ class Config(object):
             + [setting for _, setting in self.source_control_settings.items()] \
             + [setting for _, setting in self.unreal_insight_settings.items()] \
             + [setting for _, setting in self.mu_settings.items()]
-            # TODO: multiuser
+
         for setting in all_settings:
             setting.signal_setting_changed.connect(lambda: self.save())
             setting.signal_setting_overridden.connect(
@@ -2781,6 +2856,12 @@ class Config(object):
         ''' Returns default server name based on current settings '''
         return f'{self.PROJECT_NAME.get_value()}_MU_Server'
 
+    def default_mu_session_name(self):
+        ''' Returns default session name based on current settings '''
+        project_name = self.PROJECT_NAME.get_value()
+        date_str = datetime.datetime.now().strftime('%y%m%d')
+        return f'MU_{project_name}_{date_str}_1'
+
     def init_muserver(self, data={}):
         self.mu_settings = {
             "muserver_server_name": StringSetting(
@@ -2858,6 +2939,12 @@ class Config(object):
                 "muserver_auto_join",
                 "Unreal Multi-user Server Auto-join",
                 data.get('muserver_auto_join', True)
+            ),
+            "muserver_session_name": StringSetting(
+                "muserver_session_name",
+                "Session Name",
+                data.get('muserver_session_name', self.default_mu_session_name()),
+                tool_tip="The name of the multi-user session"
             )
         }
 
@@ -2875,6 +2962,7 @@ class Config(object):
         self.MUSERVER_AUTO_JOIN = self.mu_settings["muserver_auto_join"]
         self.MUSERVER_WORKING_DIR = self.mu_settings["muserver_working_dir"]
         self.MUSERVER_ARCHIVE_DIR = self.mu_settings["muserver_archive_dir"]
+        self.MUSERVER_SESSION_NAME = self.mu_settings["muserver_session_name"]
 
     def save_unreal_insights(self, data):
         data['tracing_enabled'] = self.INSIGHTS_TRACE_ENABLE.get_value()
@@ -2896,6 +2984,7 @@ class Config(object):
         data["muserver_auto_join"] = self.MUSERVER_AUTO_JOIN.get_value()
         data["muserver_archive_dir"] = self.MUSERVER_ARCHIVE_DIR.get_value()
         data["muserver_working_dir"] = self.MUSERVER_WORKING_DIR.get_value()
+        data["muserver_session_name"] = self.MUSERVER_SESSION_NAME.get_value()
 
     def load_plugin_settings(self, device_type, settings):
         ''' Updates plugin settings values with those read from the config file.
@@ -3153,12 +3242,20 @@ class Config(object):
 
         # show a progress bar if it is taking more a trivial amount of time
         progressDiag = QtWidgets.QProgressDialog(
-            'Finding levels...', 'Cancel', 0, 0, parent=None)
-
+            labelText='Finding levels...',
+            cancelButtonText='Stop',
+            minimum=0, 
+            maximum=0, 
+            parent=None
+        )
+        
         progressDiag.setWindowTitle('Unreal Level Finder')
         progressDiag.setModal(True)
         progressDiag.setMinimumDuration(1000)  # time before it shows up
-        progressDiag.setCancelButton(None)
+
+        # Allow cancellation but still letting partial results through.
+        stop_event = threading.Event()
+        progressDiag.canceled.connect(stop_event.set)
 
         # Looks much better without the window frame.
         progressDiag.setWindowFlag(QtCore.Qt.FramelessWindowHint)
@@ -3169,7 +3266,7 @@ class Config(object):
 
         # our convenience worker function
         def find_level_work():
-            self._find_levels(levels)
+            self._find_levels(levels, stop_event)
             done_event.set()
 
         thread = threading.Thread(target=find_level_work)
@@ -3187,7 +3284,103 @@ class Config(object):
 
         return levels
 
-    def _find_levels(self, levels: list[str]) -> None:
+    def deduce_umap_gamepath_from_filepath(self, umap_filepath: Path) -> Optional[str]:
+        '''
+        Converts a .umap filepath a gamepath. It does this by finding its nearest "Content"
+        ancestor and determining it it belongs to a project or to a uplugin, because that
+        determines the root of the gamepath.
+
+        Args:
+            umap_filepath (Path):
+                The filepath to the level.
+
+        Returns:
+            Optional[str]:
+                The normalized gamepath string (e.g. "/Game/.../MyMap" or "/SomePlugin/.../MyMap"), 
+                or None if something didn't work out.
+        '''
+
+        parts = umap_filepath.parts
+
+        # Find the last occurrence of "Content" in the path
+        try:
+            idx = len(parts) - 1 - parts[::-1].index("Content")
+        except ValueError:
+            LOGGER.warning(f"No 'Content' folder in path: {umap_filepath}")
+            return None
+
+        # Use the relative paths under "Content" as those are in the gamepath
+        rel_parts = parts[idx+1:]
+
+        if not rel_parts:
+            LOGGER.warning(f"No subpath under 'Content' in: {umap_filepath}")
+            return None
+
+        content_dir = Path(*parts[:idx+1])
+        root_dir    = content_dir.parent
+
+        # Figure out if it is a project or plugin map to establish the right prefix.
+
+        prefix: Optional[str] = None
+
+        if any(root_dir.glob("*.uproject")):
+            prefix = "/Game"
+        else:
+            plugins = list(root_dir.glob("*.uplugin"))
+
+            if plugins:
+
+                # Use the first found uplugin as the plugin name used in the gamepath
+                plugin_name = plugins[0].stem
+                prefix = f"/{plugin_name}"
+
+            else:
+                LOGGER.warning(f"No .uproject or .uplugin under {root_dir}")
+                return None
+
+        # Strip off extension and join with forward slashes
+
+        relativepath_without_ext = [
+            part if not part.lower().endswith(".umap")
+            else part[:-5]
+            for part in rel_parts
+        ]
+
+        umap_gamepath = prefix + "/" + "/".join(relativepath_without_ext)
+
+        return umap_gamepath
+
+    def add_single_level(self, umap_gamepath: Path) -> List[str]:
+        """
+        Add the given to the SBCache.
+
+        Args:
+            umap_gamepath (Path):  
+                Level's game path
+        """
+
+        if not umap_gamepath:
+            return []
+
+        path_str = str(umap_gamepath)
+
+        current = self.get_levels()
+        current = set(current)
+
+        if path_str not in current:
+            LOGGER.info(f'Level added via browse: "{path_str}"')
+            levels = list(current) + [path_str]
+        else:
+            levels = list(current)
+
+        # cache updated list of maps
+        project = SBCache().query_or_create_project(self.UPROJECT_PATH.get_value())
+        cmaps = [Map(id=None, project=None, gamepath=map) for map in levels]
+        SBCache().update_project_maps(project=project, maps=cmaps)
+
+        return levels
+
+    def _find_levels(self, levels: list[str], stop_event: Optional[threading.Event] = None) -> None:
         '''
         Returns a list of full level paths in an Unreal Engine project and
         in plugins such as:
@@ -3215,10 +3408,11 @@ class Config(object):
                 (unreal_content_plugin,
                  unreal_content_plugin.plugin_content_path))
 
-        # Pre-filtering by .umap extension is faster than fnmatch on all files
-        # Currently there are no use cases where a different extension is of interest.
         def get_umap_files(dirpath) -> list:
             ''' Returns a list with all *.map files in the recursively searched dirpath
+
+            Pre-filtering by .umap extension is faster than fnmatch on all files
+            Currently there are no use cases where a different extension is of interest.
 
             Parameters
             ----------
@@ -3231,21 +3425,31 @@ class Config(object):
                     List of found map entries.
             '''
             umap_files = []
+
             for entry in os.scandir(dirpath):
+
+                if stop_event and stop_event.is_set():
+                    break
+
                 if entry.is_file() and entry.name.endswith(".umap"):
                     umap_files.append(entry)
                 elif entry.is_dir():
                     umap_files.extend(get_umap_files(entry.path))  # recursive
+
             return umap_files
 
         maps_filter = self.MAPS_FILTER.get_value()
 
         for (unreal_content_plugin, maps_path) in search_paths:
 
+            # Stop the search if the user doesn't want to wait any longer.
+            if stop_event and stop_event.is_set():
+                break
+
             try:
                 umaps = get_umap_files(maps_path)
             except FileNotFoundError:
-                LOGGER.error(f"Could not get levels from {maps_path}")
+                # This is normal for non-content plugins.
                 continue
 
             for umap in umaps:
@@ -3259,16 +3463,36 @@ class Config(object):
                 else:
                     LOGGER.warning(f"No game path for {umap.path}")
 
-        levels.sort()
+        # If the search was stopped, merge the search results with cache.
+        # Otherwise replace the cache with the search results.
 
-        # cache updated list of maps
         project = SBCache().query_or_create_project(self.UPROJECT_PATH.get_value())
-        cmaps = [Map(id=None, project=None, gamepath=map) for map in levels]
-        SBCache().update_project_maps(project=project, maps=cmaps)
+
+        if stop_event and stop_event.is_set():
+
+            LOGGER.info("Stopped level scan early, this will merge partial search results with the existing cache.")
+            
+            existing_maps = SBCache().query_maps(project)
+            existing_paths = {map.gamepath for map in existing_maps}
+
+            merged_paths = sorted(existing_paths.union(levels))
+            merged_maps = [Map(id=None, project=None, gamepath=path) for path in merged_paths]
+
+            # update levels since the caller expects the merged results in there.
+            levels.clear()
+            levels.extend(merged_paths)
+            
+            SBCache().update_project_maps(project=project, maps=merged_maps)
+        else:
+            levels.sort()
+            cmaps = [Map(id=None, project=None, gamepath=map) for map in levels]
+            SBCache().update_project_maps(project=project, maps=cmaps)
 
     def get_levels(self) -> list[str]:
         ''' Returns a list with all *.map files from the cache '''
-        project = SBCache().query_or_create_project(self.UPROJECT_PATH.get_value())
+        project = SBCache().query_project(self.UPROJECT_PATH.get_value())
+        if project is None:
+            return []
         maps = SBCache().query_maps(project)
         return [map.gamepath for map in maps]
 
@@ -3408,8 +3632,6 @@ class UserSettings(object):
             )
 
         # UI Settings
-        self.MUSERVER_SESSION_NAME = data.get(
-            'muserver_session_name', 'MU_Session').replace(' ','_')
         self.CURRENT_SEQUENCE = data.get('current_sequence', 'Default')
         self.CURRENT_SLATE = data.get('current_slate', 'Scene')
         self.CURRENT_TAKE = data.get('current_take', 1)
@@ -3429,7 +3651,6 @@ class UserSettings(object):
             'config': '',
             'address': self.ADDRESS.get_value(),
             'transport_path': self.TRANSPORT_PATH.get_value(),
-            'muserver_session_name': self.MUSERVER_SESSION_NAME,
             'current_sequence': self.CURRENT_SEQUENCE,
             'current_slate': self.CURRENT_SLATE,
             'current_take': self.CURRENT_TAKE,

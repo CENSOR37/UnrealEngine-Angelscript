@@ -221,7 +221,7 @@ struct FFloatCurve : public FAnimCurveBase
 	FFloatCurve(){}
 
 	UE_DEPRECATED(5.3, "Please use the constructor that takes an FName.")
-	ENGINE_API FFloatCurve(FSmartName InName, int32 InCurveTypeFlags)
+	FFloatCurve(FSmartName InName, int32 InCurveTypeFlags)
 	PRAGMA_DISABLE_DEPRECATION_WARNINGS
 		: FAnimCurveBase(InName, InCurveTypeFlags)
 	PRAGMA_ENABLE_DEPRECATION_WARNINGS
@@ -271,7 +271,7 @@ struct FVectorCurve : public FAnimCurveBase
 	FVectorCurve(){}
 
 	UE_DEPRECATED(5.3, "Please use the constructor that takes an FName.")
-	ENGINE_API FVectorCurve(FSmartName InName, int32 InCurveTypeFlags)
+	FVectorCurve(FSmartName InName, int32 InCurveTypeFlags)
 	PRAGMA_DISABLE_DEPRECATION_WARNINGS
 		: FAnimCurveBase(InName, InCurveTypeFlags)
 	PRAGMA_ENABLE_DEPRECATION_WARNINGS
@@ -325,7 +325,7 @@ struct FTransformCurve: public FAnimCurveBase
 	FTransformCurve(){}
 
 	UE_DEPRECATED(5.3, "Please use the constructor that takes an FName.")
-	ENGINE_API FTransformCurve(FSmartName InName, int32 InCurveTypeFlags)
+	FTransformCurve(FSmartName InName, int32 InCurveTypeFlags)
 	PRAGMA_DISABLE_DEPRECATION_WARNINGS
 		: FAnimCurveBase(InName, InCurveTypeFlags)
 	PRAGMA_ENABLE_DEPRECATION_WARNINGS
@@ -1093,7 +1093,7 @@ struct FRawCurveTracks
 	 *
 	 * return true if curve exists, false otherwise
 	 */
-	void EvaluateCurveData( FBlendedCurve& Curves, float CurrentTime ) const;
+	ENGINE_API void EvaluateCurveData( FBlendedCurve& Curves, float CurrentTime ) const;
 
 #if WITH_EDITOR
 	/**
@@ -1177,6 +1177,17 @@ struct FRawCurveTracks
 #if WITH_EDITORONLY_DATA
 		VectorCurves.Empty();
 		TransformCurves.Empty();
+#endif
+	}
+	/** 
+	 * Clear all keys preserving allocations
+	 */
+	void Reset()
+	{
+		FloatCurves.Reset();
+#if WITH_EDITORONLY_DATA
+		VectorCurves.Reset();
+		TransformCurves.Reset();
 #endif
 	}
 

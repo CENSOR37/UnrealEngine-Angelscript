@@ -376,9 +376,7 @@ public:
 #endif
 
 protected:
-#if UE_WITH_IRIS
-	ENGINE_API virtual void BeginReplication() override;
-#endif // UE_WITH_IRIS
+	ENGINE_API virtual void OnReplicationStartedForIris(const FOnReplicationStartedParams&) override;
 
 private:
 
@@ -523,7 +521,7 @@ public:
 	ENGINE_API void SetDeprecatedInputRollScale(float NewValue);
 
 	/** Whether the mouse cursor should be displayed. */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category=MouseInterface)
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Setter=SetShowMouseCursor, Category=MouseInterface)
 	uint32 bShowMouseCursor:1;
 
 	/** Whether actor/component click events should be generated. */
@@ -1862,9 +1860,7 @@ public:
 	ENGINE_API virtual void DisableInput(class APlayerController* PlayerController) override;
 
 	ENGINE_API virtual void Serialize(FArchive& Ar) override;
-#if UE_WITH_REMOTE_OBJECT_HANDLE
-	ENGINE_API virtual void Tick(float DeltaTime) override;
-#endif
+
 protected:
 	ENGINE_API virtual void BeginPlay() override;
 	//~ End AActor Interface
@@ -1989,7 +1985,7 @@ public:
 
 	/** 
 	 * Get the server network address
-	 * @return the adress
+	 * @return the address
 	 */
 	ENGINE_API FString GetServerNetworkAddress();
 
@@ -2311,10 +2307,13 @@ public:
 	*/
 	ENGINE_API void ExecuteAsyncPhysicsCommand(const FAsyncPhysicsTimestamp& AsyncPhysicsTimestamp, UObject* OwningObject, const TFunction<void()>& Command, const bool bEnableResim = true);
 
-	/** Generates a timestamp for the upcoming physics step (plus any pending time). Useful for synchronizing client and server events on a specific physics step 
-	* On the server LocalFrame and ServerFrame are the same, on the client LocalFrame is the current physics frame and ServerFrame is the server-side frame that the LocalFrame corresponds.
+	/** Generates a timestamp for the upcoming physics step. Useful for synchronizing client and server events on a specific physics step 
+	* On the server LocalFrame and ServerFrame are the same, on the client LocalFrame is the upcoming physics frame and ServerFrame is the server-side frame that the LocalFrame corresponds to.
 	*/
-	ENGINE_API FAsyncPhysicsTimestamp GetPhysicsTimestamp(float DeltaSeconds = 0.0f);
+	ENGINE_API FAsyncPhysicsTimestamp GetPhysicsTimestamp();
+
+	UE_DEPRECATED(5.7, "Deprecated, use the GetPhysicsTimestamp() without the DeltaSeconds parameter, it will return the upcoming frame as intended.")
+	FAsyncPhysicsTimestamp GetPhysicsTimestamp(float DeltaSeconds) { return GetPhysicsTimestamp(); }
 
 	/** Get the physics frame number offset between Local and Server, recommended is to use GetPhysicsTimestamp() which takes this offset into account on the client for the ServerFrame value */
 	int32 GetNetworkPhysicsTickOffset() const { return NetworkPhysicsTickOffset; }
@@ -2328,10 +2327,13 @@ public:
 	/** Associate this player controller with a connection using it's handshake cookie. */
 	ENGINE_API void SetClientHandshakeId(uint32 InClientHandshakeId);
 
-private:
+	/** Set the connection identifier of the local user on the client that will be using this player controller. */
+	ENGINE_API void SetLocalPlayerConnectionIdentifier(int32 Identifier);
 	
-	// This is a server-specific variable so it should not be migrated between servers and remain non-UPROPERTY().
-	bool bSendClientRestartRPC = false;
+	/** Get the connection identifier of the local user on the client that will be using this player controller. */
+	ENGINE_API int32 GetLocalPlayerConnectionIdentifier() const;
+
+private:
 
 	/** The player id associated with this player controller. */
 	UPROPERTY()
@@ -2340,6 +2342,8 @@ private:
 	/** An optional client handshake id used by the connection associated with this player controller. */
 	UPROPERTY(DuplicateTransient)
 	uint32 ClientHandshakeId = 0;
+
+	int32 LocalPlayerConnectionIdentifier;
 };
 
 /** 
@@ -2351,4 +2355,23 @@ class ANoPawnPlayerController : public APlayerController
 public:
 
 	GENERATED_BODY()
+	ANoPawnPlayerController(const FObjectInitializer& ObjectInitializer);
+
+	virtual void PostInitializeComponents() override;
+	virtual class AActor* GetViewTarget() const override;
+	virtual class UNetConnection* GetNetConnection() const override;
+
+	/** Set a view target position for use in replication relevancy. */
+	UFUNCTION(Server, Unreliable)
+	void ServerSetViewTargetPosition(FVector ViewTargetPos);
+
+	/** When disabled, any connection using this player controller won't replicate actors down to it's client. Enabled by default. */
+	UFUNCTION(Server, Reliable)
+	void ServerEnableReplicationToConnection(bool bEnable);
+
+	bool IsEnableReplicationToConnection() const { return bEnableReplicationToConnection; }
+
+private:
+	
+	bool bEnableReplicationToConnection = true;
 };

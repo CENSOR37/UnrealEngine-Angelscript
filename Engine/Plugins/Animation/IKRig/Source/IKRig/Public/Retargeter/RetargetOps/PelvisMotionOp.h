@@ -24,6 +24,24 @@ struct FIKRetargetPelvisMotionOpSettings : public FIKRetargetOpSettingsBase
 	/** The Pelvis bone on the target skeleton to copy motion TO. */
 	UPROPERTY(EditAnywhere, Category=Setup, meta=(ReinitializeOnEdit))
 	FBoneReference TargetPelvisBone;
+
+
+	/** Range 0 to 1. Default is 0. Set to a value of 1 to turn the pelvis floor constraint ON.
+	 * When ON, the floor constraint will adjust the vertical Pelvis motion separately according to the following rules:
+	 * 1. When the source pelvis is LOWER than the ref pose, the target pelvis will be lowered proportional to their relative crotch heights.
+	 * 2. When the source pelvis is HIGHER than the ref pose, the target pelvis will be raised an identical amount while maintaining any vertical offset in the ref pose.*/
+	UPROPERTY(EditAnywhere, Category=FloorConstraint, meta = (ClampMin = "0.0", ClampMax = "1.0", UIMin = "0.0", UIMax = "1.0"))
+	double FloorConstraintWeight = 0.0f;
+	
+	/** A negative vertical offset in cm relative to the Pelvis bone of the SOURCE.
+	 * NOTE: Adjust this until the green dot is located roughly at the crotch of the character. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = FloorConstraint)
+	double SourceCrotchOffset = 0.0f;
+
+	/** A negative vertical offset in cm relative to the Pelvis bone of the TARGET.
+	 * NOTE: Adjust this until the green dot is located roughly at the crotch of the character. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = FloorConstraint)
+	double TargetCrotchOffset = 0.0f;
 	
 	/** Range 0 to 1. Default 1. Blends the amount of retargeted pelvis rotation to apply.
 	*  At 0 the pelvis is left at the rotation from the retarget pose.
@@ -31,9 +49,13 @@ struct FIKRetargetPelvisMotionOpSettings : public FIKRetargetOpSettingsBase
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pelvis Rotation", meta = (ClampMin = "0.0", ClampMax = "1.0", UIMin = "0.0", UIMax = "1.0"))
 	double RotationAlpha = 1.0f;
 
-	/** Applies a static local-space rotation offset to the retarget pelvis.*/
+	/** Applies a static local-space rotation offset to the pelvis.*/
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pelvis Rotation", meta = (ClampMin = "-180.0", ClampMax = "180.0", UIMin = "-180.0", UIMax = "180.0"))
-	FRotator RotationOffset = FRotator::ZeroRotator;
+	FRotator RotationOffsetLocal = FRotator::ZeroRotator;
+
+	/** Applies a static global-space rotation offset to the pelvis.*/
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pelvis Rotation", meta = (ClampMin = "-180.0", ClampMax = "180.0", UIMin = "-180.0", UIMax = "180.0"))
+	FRotator RotationOffsetGlobal = FRotator::ZeroRotator;
 	
 	/** Range 0 to 1. Default 1. Blends the amount of retargeted pelvis translation to apply.
 	*  At 0 the pelvis is left at the position from the retarget pose.
@@ -41,9 +63,13 @@ struct FIKRetargetPelvisMotionOpSettings : public FIKRetargetOpSettingsBase
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pelvis Translation", meta = (ClampMin = "0.0", ClampMax = "1.0", UIMin = "0.0", UIMax = "1.0"))
 	double TranslationAlpha = 1.0f;
 
-	/** Applies a static component-space translation offset to the pelvis.*/
+	/** Applies a static local-space translation offset to the pelvis.*/
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pelvis Translation")
-	FVector TranslationOffset = FVector::ZeroVector;
+	FVector TranslationOffsetLocal = FVector::ZeroVector;
+	
+	/** Applies a static global-space translation offset to the pelvis.*/
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pelvis Translation")
+	FVector TranslationOffsetGlobal = FVector::ZeroVector;
 	
 	/** Range 0 to 1. Default 0. Blends the retarget pelvis' translation to the exact source location.
 	*  At 0 the pelvis is placed at the retargeted location.
@@ -75,10 +101,6 @@ struct FIKRetargetPelvisMotionOpSettings : public FIKRetargetOpSettingsBase
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Affect IK Settings", meta = (ClampMin = "0.0", ClampMax = "1.0", UIMin = "0.0", UIMax = "1.0", DisplayName = "Affect IK Vertical"))
 	double AffectIKVertical = 0.0f;
 
-	/** Toggle debug drawing on/off in the viewport */
-	UPROPERTY(EditAnywhere, Category=Debug)
-	bool bEnableDebugDraw = true;
-
 	/** Adjust size of the debug drawing */
 	UPROPERTY(EditAnywhere, Category=Debug)
 	double DebugDrawSize = 5.0f;
@@ -95,6 +117,24 @@ struct FIKRetargetPelvisMotionOpSettings : public FIKRetargetOpSettingsBase
 #if WITH_EDITOR
 	IKRIG_API virtual USkeleton* GetSkeleton(const FName InPropertyName) override;
 #endif
+
+	UPROPERTY(meta = (DeprecatedProperty))
+	FVector TranslationOffset_DEPRECATED = FVector::ZeroVector;
+
+	UPROPERTY(meta = (DeprecatedProperty))
+	FRotator RotationOffset_DEPRECATED = FRotator::ZeroRotator;
+	
+	UPROPERTY(meta = (DeprecatedProperty))
+	bool bEnableDebugDraw_DEPRECATED = true;
+
+	virtual void PostLoad(const FIKRigObjectVersion::Type InVersion) override;
+	bool Serialize(FArchive& Ar);
+};
+
+template<>
+struct TStructOpsTypeTraits<FIKRetargetPelvisMotionOpSettings> : public TStructOpsTypeTraitsBase2<FIKRetargetPelvisMotionOpSettings>
+{
+	enum { WithSerializer = true };
 };
 
 struct FPelvisSource
@@ -141,6 +181,8 @@ struct FIKRetargetPelvisMotionOp : public FIKRetargetOpBase
 
 	IKRIG_API virtual void OnAddedToStack(const UIKRetargeter* InRetargetAsset, const FIKRetargetOpBase* InParentOp) override;
 
+	IKRIG_API virtual void OnAssignIKRig(const ERetargetSourceOrTarget SourceOrTarget, const UIKRigDefinition* InIKRig, const FIKRetargetOpBase* InParentOp) override;
+
 	IKRIG_API virtual FIKRetargetOpSettingsBase* GetSettings() override;
 	
 	IKRIG_API virtual const UScriptStruct* GetSettingsType() const override;
@@ -156,6 +198,8 @@ struct FIKRetargetPelvisMotionOp : public FIKRetargetOpBase
 	IKRIG_API FVector GetAffectIKWeightAsVector() const;
 
 	IKRIG_API FVector GetPelvisTranslationOffset() const;
+
+	int32 GetPelvisBoneIndex(ERetargetSourceOrTarget SourceOrTarget) const;
 
 	UPROPERTY()
 	FIKRetargetPelvisMotionOpSettings Settings;
@@ -185,13 +229,19 @@ private:
 	
 #if WITH_EDITOR
 public:
+	
 	IKRIG_API virtual FText GetWarningMessage() const override;
+	
 	IKRIG_API virtual void DebugDraw(
 		FPrimitiveDrawInterface* InPDI,
+		const FTransform& InSourceTransform,
 		const FTransform& InComponentTransform,
 		const double InComponentScale,
 		const FIKRetargetDebugDrawState& InEditorState) const override;
-	FTransform DebugPelvisTransform;
+
+	virtual bool HasDebugDrawing() override { return true; };
+	
+	FTransform CurrentPelvisTransform;
 	static IKRIG_API FCriticalSection DebugDataMutex;
 #endif
 };

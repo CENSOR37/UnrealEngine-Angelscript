@@ -34,6 +34,7 @@ namespace Jupiter.Implementation
 		private readonly PreparedStatement _getNamespacesStatement;
 		private readonly PreparedStatement _getNamespacesOldStatement;
 		private readonly PreparedStatement _getObjectsForPartitionRangeStatement;
+		private readonly PreparedStatement _getObjectsBucketsStatement;
 		private readonly PreparedStatement _getObjectsLastAccessForPartitionRangeStatement;
 
 		private readonly ConcurrentDictionary<NamespaceId, ConcurrentBag<BucketId>> _addedBuckets = new ConcurrentDictionary<NamespaceId, ConcurrentBag<BucketId>>();
@@ -94,6 +95,7 @@ namespace Jupiter.Implementation
 			_getNamespacesStatement = _session.Prepare("SELECT DISTINCT namespace FROM buckets_v2");
 			_getNamespacesOldStatement = _session.Prepare("SELECT DISTINCT namespace FROM buckets");
 
+			_getObjectsBucketsStatement = _session.Prepare("select namespace, bucket FROM objects");
 			_getObjectsForPartitionRangeStatement = _session.Prepare($"SELECT namespace, bucket, name, last_access_time FROM objects WHERE token(namespace, bucket, name) >= ? AND token(namespace, bucket, name) <= ? {cqlOptions}");
 			_getObjectsLastAccessForPartitionRangeStatement = _session.Prepare($"SELECT namespace, bucket, name, last_access_time FROM object_last_access_v2 WHERE token(namespace, bucket, name) >= ? AND token(namespace, bucket, name) <= ? {cqlOptions}");
 		}
@@ -127,14 +129,10 @@ namespace Jupiter.Implementation
 			{
 				throw new RefNotFoundException(ns, bucket, name);
 			}
-
-			try
+			if (o.IsRequiredFieldIsMissing())
 			{
-				o.ThrowIfRequiredFieldIsMissing();
-			}
-			catch (Exception e)
-			{
-				_logger.LogWarning(e, "Partial object found {Namespace} {Bucket} {Name} ignoring object", ns, bucket, name);
+				_logger.LogWarning("Partial object found {Namespace} {Bucket} {Name} cleaning up stale data. Will be ignored.", ns, bucket, name);
+				await DeleteAsync(ns, bucket, name, cancellationToken);
 				throw new RefNotFoundException(ns, bucket, name);
 			}
 
@@ -202,7 +200,22 @@ namespace Jupiter.Implementation
 		{
 			using TelemetrySpan scope = _tracer.BuildScyllaSpan("scylla.finalize").SetAttribute("resource.name", $"{ns}.{bucket}.{name}");
 
-			await _mapper.UpdateAsync<ScyllaObject>("SET is_finalized=true WHERE namespace=? AND bucket=? AND name=?", ns.ToString(), bucket.ToString(), name.ToString());
+			int? ttl = null;
+			NamespacePolicy policy = _namespacePolicyResolver.GetPoliciesForNs(ns);
+			NamespacePolicy.StoragePoolGCMethod gcMethod = policy.GcMethod ?? NamespacePolicy.StoragePoolGCMethod.LastAccess;
+			if (gcMethod == NamespacePolicy.StoragePoolGCMethod.TTL)
+			{
+				ttl = (int)policy.DefaultTTL.TotalSeconds;
+			}
+
+			if (ttl != null)
+			{
+				await _mapper.UpdateAsync<ScyllaObject>("USING TTL ? SET is_finalized=true WHERE namespace=? AND bucket=? AND name=?", ttl.Value, ns.ToString(), bucket.ToString(), name.ToString());
+			}
+			else
+			{
+				await _mapper.UpdateAsync<ScyllaObject>("SET is_finalized=true WHERE namespace=? AND bucket=? AND name=?", ns.ToString(), bucket.ToString(), name.ToString());
+			}
 		}
 
 		public async Task<DateTime?> GetLastAccessTimeAsync(NamespaceId ns, BucketId bucket, RefId key, CancellationToken cancellationToken)
@@ -605,6 +618,72 @@ namespace Jupiter.Implementation
 			}
 		}
 
+		public async Task CleanupTrackedStateAsync()
+		{
+			_logger.LogInformation("Starting internal scylla cleanup. ");
+			DateTime cleanupStart = DateTime.Now;
+			ConcurrentDictionary<NamespaceId, ConcurrentDictionary<BucketId, bool>> namespacesWithRefs = new();
+
+			// build lookup of which namespaces and buckets are actually references by live objects
+			{
+				RowSet rowSet = await _session.ExecuteAsync(_getObjectsBucketsStatement.Bind());
+
+				foreach (Row row in rowSet)
+				{
+					if (rowSet.GetAvailableWithoutFetching() == 0)
+					{
+						await rowSet.FetchMoreResultsAsync();
+					}
+
+					NamespaceId ns = new NamespaceId(row.GetValue<string>(0));
+					BucketId bucket = new BucketId(row.GetValue<string>(1));
+
+					ConcurrentDictionary<BucketId, bool> bucketTracking = namespacesWithRefs.GetOrAdd(ns, new ConcurrentDictionary<BucketId, bool>());
+					bucketTracking.TryAdd(bucket, true);
+				}
+			}
+
+			// enumerate our cached namespaces and buckets and determine if any of them are old
+			await foreach (NamespaceId ns in GetNamespacesAsync(CancellationToken.None))
+			{
+				bool refFound = false;
+				if (!namespacesWithRefs.TryGetValue(ns, out ConcurrentDictionary<BucketId, bool>? foundBuckets))
+				{
+					// namespace does not exist, still need to processes all buckets to remove their tracking
+					foundBuckets = new ConcurrentDictionary<BucketId, bool>();
+				}
+
+				await foreach (BucketId bucket in GetBucketsAsync(ns, CancellationToken.None))
+				{
+					// if the bucket had a ref we should not remove its tracking
+					if (foundBuckets.ContainsKey(bucket))
+					{
+						refFound = true;
+						continue;
+					}
+					_logger.LogWarning("Namespace {Namespace} Bucket {Bucket} has no refs. Should be removed from tracking.", ns, bucket);
+
+					if (_settings.CurrentValue.CleanupOldTrackedState)
+					{
+						await _session.ExecuteAsync(new SimpleStatement("DELETE FROM buckets_v2 WHERE namespace = ? and bucket = ?", ns.ToString(), bucket.ToString()));
+					}
+				}
+
+				if (!refFound)
+				{
+					_logger.LogWarning("Namespace {Namespace} has no refs. Should be removed from tracking.", ns);
+
+					if (_settings.CurrentValue.CleanupOldTrackedState)
+					{
+						await _session.ExecuteAsync(new SimpleStatement("DELETE FROM buckets_v2 WHERE namespace = ?", ns.ToString()));
+					}
+				}
+			}
+
+			TimeSpan cleanupDuration = DateTime.Now - cleanupStart;
+			_logger.LogInformation("Finished internal scylla cleanup. Cleanup took: {CleanupDuration}", cleanupDuration);
+		}
+
 		public async IAsyncEnumerable<RefId> GetRecordsInBucketAsync(NamespaceId ns, BucketId bucket, [EnumeratorCancellation] CancellationToken cancellationToken)
 		{
 			string nsAsString = ns.ToString();
@@ -726,32 +805,34 @@ namespace Jupiter.Implementation
 		[Cassandra.Mapping.Attributes.Column("last_access_time")]
 		public DateTime LastAccessTime { get; set; }
 
-		public void ThrowIfRequiredFieldIsMissing()
+		public bool IsRequiredFieldIsMissing()
 		{
 			if (string.IsNullOrEmpty(Namespace))
 			{
-				throw new InvalidOperationException("Namespace was not valid");
+				return true;
 			}
 
 			if (string.IsNullOrEmpty(Bucket))
 			{
-				throw new InvalidOperationException("Bucket was not valid");
+				return true;
 			}
 
 			if (string.IsNullOrEmpty(Name))
 			{
-				throw new InvalidOperationException("Name was not valid");
+				return true;
 			}
 
 			if (PayloadHash == null)
 			{
-				throw new ArgumentException("PayloadHash was not valid");
+				return true;
 			}
 
 			if (!IsFinalized.HasValue)
 			{
-				throw new ArgumentException("IsFinalized was not valid");
+				return true;
 			}
+
+			return false;
 		}
 	}
 

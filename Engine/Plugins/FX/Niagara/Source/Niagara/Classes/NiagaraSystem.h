@@ -3,7 +3,6 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "NiagaraAssetTagDefinitions.h"
 
 #include "NiagaraDataSetCompiledData.h"
 #include "NiagaraDataSetAccessor.h"
@@ -20,6 +19,7 @@
 #include "Particles/FXBudget.h"
 #include "NiagaraSystem.generated.h"
 
+struct FNiagaraAssetTagDefinitionReference;
 class FNiagaraActiveCompilation;
 class UNiagaraEffectType;
 enum class ENiagaraCullProxyMode : uint32;
@@ -395,19 +395,19 @@ private:
 public:
 	NIAGARA_API bool IsReadyToRun() const;
 
-	FORCEINLINE bool NeedsWarmup()const { return WarmupTickCount > 0 && WarmupTickDelta > SMALL_NUMBER; }
-	FORCEINLINE float GetWarmupTime()const { return WarmupTime; }
-	FORCEINLINE int32 GetWarmupTickCount()const { return WarmupTickCount; }
-	FORCEINLINE float GetWarmupTickDelta()const { return WarmupTickDelta; }
+	inline bool NeedsWarmup()const { return WarmupTickCount > 0 && WarmupTickDelta > SMALL_NUMBER; }
+	inline float GetWarmupTime()const { return WarmupTime; }
+	inline int32 GetWarmupTickCount()const { return WarmupTickCount; }
+	inline float GetWarmupTickDelta()const { return WarmupTickDelta; }
 
-	FORCEINLINE bool HasFixedTickDelta() const { return bFixedTickDelta; }
-	FORCEINLINE float GetFixedTickDeltaTime()const { return FixedTickDeltaTime; }
+	inline bool HasFixedTickDelta() const { return bFixedTickDelta; }
+	inline float GetFixedTickDeltaTime()const { return FixedTickDeltaTime; }
 	NIAGARA_API virtual void GetAssetRegistryTags(FAssetRegistryTagsContext Context) const override;
 	UE_DEPRECATED(5.4, "Implement the version that takes FAssetRegistryTagsContext instead.")
 	NIAGARA_API virtual void GetAssetRegistryTags(TArray<FAssetRegistryTag>& OutTags) const override;
 
-	FORCEINLINE bool NeedsDeterminism() const { return bDeterminism; }
-	FORCEINLINE int32 GetRandomSeed() const { return RandomSeed; }
+	inline bool NeedsDeterminism() const { return bDeterminism; }
+	inline int32 GetRandomSeed() const { return RandomSeed; }
 
 	NIAGARA_API void SetWarmupTime(float InWarmupTime);
 	NIAGARA_API void SetWarmupTickDelta(float InWarmupTickDelta);
@@ -493,6 +493,9 @@ public:
 	UPROPERTY()
 	ENiagaraScriptTemplateSpecification TemplateSpecification_DEPRECATED;
 
+	UPROPERTY(meta=(DeprecatedProperty))
+	TArray<FNiagaraAssetTagDefinitionReference> AssetTags_DEPRECATED;
+	
 	UPROPERTY(EditAnywhere, AdvancedDisplay, Category = "Asset Options", AssetRegistrySearchable, DisplayName="Asset Description", meta = (SkipSystemResetOnChange = "true"))
 	FText TemplateAssetDescription;
 
@@ -500,9 +503,9 @@ public:
 	UPROPERTY(AssetRegistrySearchable, meta = (SkipSystemResetOnChange = "true"))
 	FText Category;
 
-	UPROPERTY(meta = (SkipSystemResetOnChange = "true"))
-	TArray<FNiagaraAssetTagDefinitionReference> AssetTags;
-
+	UPROPERTY(EditAnywhere, AdvancedDisplay, Category="Asset Options", AssetRegistrySearchable, meta = (SkipSystemResetOnChange = "true", AllowedClasses="/Script/MediaAssets.FileMediaSource"))
+	FSoftObjectPath PreviewMoviePath;
+	
 	UPROPERTY()
 	TArray<TObjectPtr<UNiagaraScript>> ScratchPadScripts;
 
@@ -533,29 +536,30 @@ public:
 	bool SupportsLargeWorldCoordinates() const { return bSupportLargeWorldCoordinates && bLwcEnabledSettingCached; }
 	ENiagaraLwcTileUpdateMode GetLargeWorldCoordinateTileUpdateMode() const;
 
-	FORCEINLINE bool IsInitialOwnerVelocityFromActor() const { return bInitialOwnerVelocityFromActor; }
+	inline bool IsInitialOwnerVelocityFromActor() const { return bInitialOwnerVelocityFromActor; }
 
 #if WITH_EDITORONLY_DATA
 	NIAGARA_API void ReportAnalyticsData(bool bIsCooking);
-	NIAGARA_API bool UsesEmitter(UNiagaraEmitter* Emitter) const;
+	NIAGARA_API bool UsesEmitter(UNiagaraEmitterBase* Emitter) const;
 	NIAGARA_API bool UsesEmitter(const FVersionedNiagaraEmitter& VersionedEmitter) const;
+	NIAGARA_API bool UsesEmitter(const FVersionedNiagaraEmitterBase& VersionedEmitter) const;
 	NIAGARA_API bool UsesScript(const UNiagaraScript* Script)const; 
 	NIAGARA_API void ForceGraphToRecompileOnNextCheck();
 	NIAGARA_API void SetCompileForEdit(bool bNewCompileForEdit);
-	FORCEINLINE bool GetCompileForEdit() const { return bCompileForEdit; }
+	inline bool GetCompileForEdit() const { return bCompileForEdit; }
 
 	static NIAGARA_API void RequestCompileForEmitter(const FVersionedNiagaraEmitter& InEmitter);
 	static NIAGARA_API void RecomputeExecutionOrderForEmitter(const FVersionedNiagaraEmitter& InEmitter);
 	static NIAGARA_API void RecomputeExecutionOrderForDataInterface(class UNiagaraDataInterface* DataInterface);
 
-	FORCEINLINE bool ShouldUseRapidIterationParameters() const { return bCompileForEdit ? !bBakeOutRapidIteration : !bBakeOutRapidIterationOnCook; }
-	FORCEINLINE bool ShouldTrimAttributes() const { return bCompileForEdit ? bTrimAttributes : bTrimAttributesOnCook; }
-	FORCEINLINE bool ShouldIgnoreParticleReadsForAttributeTrim() const { return bIgnoreParticleReadsForAttributeTrim; }
-	FORCEINLINE bool ShouldDisableDebugSwitches() const { return bCompileForEdit ? bDisableDebugSwitches : bDisableDebugSwitchesOnCook; }
-	FORCEINLINE bool ShouldCompressAttributes() const { return bCompressAttributes; }
+	inline bool ShouldUseRapidIterationParameters() const { return bCompileForEdit ? !bBakeOutRapidIteration : !bBakeOutRapidIterationOnCook; }
+	inline bool ShouldTrimAttributes() const { return bCompileForEdit ? bTrimAttributes : bTrimAttributesOnCook; }
+	inline bool ShouldIgnoreParticleReadsForAttributeTrim() const { return bIgnoreParticleReadsForAttributeTrim; }
+	inline bool ShouldDisableDebugSwitches() const { return bCompileForEdit ? bDisableDebugSwitches : bDisableDebugSwitchesOnCook; }
+	inline bool ShouldCompressAttributes() const { return bCompressAttributes; }
 
-	FORCEINLINE void SetBakeOutRapidIterationOnCook(bool bBakeOut) { bBakeOutRapidIteration = bBakeOut; bBakeOutRapidIterationOnCook = bBakeOut; }
-	FORCEINLINE void SetTrimAttributesOnCook(bool bTrim) { bTrimAttributes = bTrim; bTrimAttributesOnCook = bTrim; }
+	inline void SetBakeOutRapidIterationOnCook(bool bBakeOut) { bBakeOutRapidIteration = bBakeOut; bBakeOutRapidIterationOnCook = bBakeOut; }
+	inline void SetTrimAttributesOnCook(bool bTrim) { bTrimAttributes = bTrim; bTrimAttributesOnCook = bTrim; }
 
 	/** Returns information on the availability of performance stat scopes */
 	NIAGARA_API ENiagaraPerformanceStateScopeMode GetPerformanceStateScopeMode() const;
@@ -724,16 +728,16 @@ public:
 	/** Cache data & accessors from the compiled data, allows us to avoid per instance. */
 	NIAGARA_API void CacheFromCompiledData();
 
-	FORCEINLINE TConstArrayView<FNiagaraEmitterExecutionIndex> GetEmitterExecutionOrder() const { return MakeArrayView(EmitterExecutionOrder); }
-	FORCEINLINE TConstArrayView<FNiagaraRendererExecutionIndex> GetRendererPostTickOrder() const { return MakeArrayView(RendererPostTickOrder); }
-	FORCEINLINE TConstArrayView<FNiagaraRendererExecutionIndex> GetRendererCompletionOrder() const { return MakeArrayView(RendererCompletionOrder); }
+	inline TConstArrayView<FNiagaraEmitterExecutionIndex> GetEmitterExecutionOrder() const { return MakeArrayView(EmitterExecutionOrder); }
+	inline TConstArrayView<FNiagaraRendererExecutionIndex> GetRendererPostTickOrder() const { return MakeArrayView(RendererPostTickOrder); }
+	inline TConstArrayView<FNiagaraRendererExecutionIndex> GetRendererCompletionOrder() const { return MakeArrayView(RendererCompletionOrder); }
 
-	FORCEINLINE TConstArrayView<int32> GetRendererDrawOrder() const { return MakeArrayView(RendererDrawOrder); }
+	inline TConstArrayView<int32> GetRendererDrawOrder() const { return MakeArrayView(RendererDrawOrder); }
 
 	/** When an index inside the EmitterExecutionOrder array has this bit set, it means the corresponding emitter cannot execute in parallel with the previous emitters due to a data dependency. */
 	static constexpr int32 kStartNewOverlapGroupBit = (1 << 31);
 
-	FORCEINLINE UNiagaraParameterCollectionInstance* GetParameterCollectionOverride(UNiagaraParameterCollection* Collection)
+	inline UNiagaraParameterCollectionInstance* GetParameterCollectionOverride(UNiagaraParameterCollection* Collection)
 	{
 		auto* Found = ParameterCollectionOverrides.FindByPredicate(
 			[&](const UNiagaraParameterCollectionInstance* CheckInst)
@@ -762,14 +766,14 @@ protected:
 	uint8 bOverrideScalabilitySettings : 1;
 public:
 	
-	FORCEINLINE bool HasDIsWithPostSimulateTick() const { return bHasDIsWithPostSimulateTick; }
-	FORCEINLINE bool AllDIsPostSimulateCanOverlapFrames() const { return bAllDIsPostSimulateCanOverlapFrames; }
-	FORCEINLINE bool AsyncWorkCanOverlapTickGroups() const { return bAllDIsPostStageCanOverlapTickGroups; }
-	FORCEINLINE bool HasAnyGPUEmitters()const{ return bHasAnyGPUEmitters; }
-	FORCEINLINE bool NeedsGPUContextInitForDataInterfaces() const { return bNeedsGPUContextInitForDataInterfaces; }
+	inline bool HasDIsWithPostSimulateTick() const { return bHasDIsWithPostSimulateTick; }
+	inline bool AllDIsPostSimulateCanOverlapFrames() const { return bAllDIsPostSimulateCanOverlapFrames; }
+	inline bool AsyncWorkCanOverlapTickGroups() const { return bAllDIsPostStageCanOverlapTickGroups; }
+	inline bool HasAnyGPUEmitters()const{ return bHasAnyGPUEmitters; }
+	inline bool NeedsGPUContextInitForDataInterfaces() const { return bNeedsGPUContextInitForDataInterfaces; }
 
 	NIAGARA_API FBox GetFixedBounds() const;
-	FORCEINLINE void SetFixedBounds(const FBox& Box) { FixedBounds = Box;  }
+	inline void SetFixedBounds(const FBox& Box) { FixedBounds = Box;  }
 
 	FBox GetInitialStreamingBounds() const { return bUseInitialStreamingBounds ? InitialStreamingBounds : FBox(); }
 
@@ -777,17 +781,17 @@ public:
 	NIAGARA_API void SetEffectType(UNiagaraEffectType* EffectType);
 
 	FNiagaraSystemScalabilityOverrides& GetSystemScalabilityOverrides() { return SystemScalabilityOverrides; }
-	FORCEINLINE bool GetOverrideScalabilitySettings()const { return bOverrideScalabilitySettings; }
-	FORCEINLINE void SetOverrideScalabilitySettings(bool bOverride) { bOverrideScalabilitySettings = bOverride; }
+	inline bool GetOverrideScalabilitySettings()const { return bOverrideScalabilitySettings; }
+	inline void SetOverrideScalabilitySettings(bool bOverride) { bOverrideScalabilitySettings = bOverride; }
 
 	NIAGARA_API void GatherStaticVariables(TArray<FNiagaraVariable>& OutVars, TArray<FNiagaraVariable>& OutEmitterVars) const;
 #endif
 	NIAGARA_API UNiagaraEffectType* GetEffectType()const;
-	FORCEINLINE const FNiagaraSystemScalabilitySettings& GetScalabilitySettings()const { return CurrentScalabilitySettings; }
+	inline const FNiagaraSystemScalabilitySettings& GetScalabilitySettings()const { return CurrentScalabilitySettings; }
 	NIAGARA_API const FNiagaraSystemScalabilityOverride& GetCurrentOverrideSettings() const;
-	FORCEINLINE bool NeedsSortedSignificanceCull()const{ return bNeedsSortedSignificanceCull; }
+	inline bool NeedsSortedSignificanceCull()const{ return bNeedsSortedSignificanceCull; }
 
-	FORCEINLINE void GetMaxInstanceCounts(int32& OutSystemInstanceMax, int32& OutFXTypeInstanceMax, bool bBudgetAdjusted)const;
+	inline void GetMaxInstanceCounts(int32& OutSystemInstanceMax, int32& OutFXTypeInstanceMax, bool bBudgetAdjusted)const;
 	
 	FNiagaraPlatformSet& GetScalabilityPlatformSet() { return Platforms; }
 	const FNiagaraPlatformSet& GetScalabilityPlatformSet() const { return Platforms; }
@@ -816,9 +820,9 @@ public:
 	const FGuid& GetAssetGuid() const {return AssetGuid;};
 #endif
 
-	FORCEINLINE void RegisterActiveInstance();
-	FORCEINLINE void UnregisterActiveInstance();
-	FORCEINLINE int32& GetActiveInstancesCount() { return ActiveInstances; }
+	inline void RegisterActiveInstance();
+	inline void UnregisterActiveInstance();
+	inline int32& GetActiveInstancesCount() { return ActiveInstances; }
 
 #if WITH_EDITORONLY_DATA
 	NIAGARA_API UNiagaraBakerSettings* GetBakerSettings();
@@ -1062,14 +1066,9 @@ protected:
 	TArray<FNiagaraDataSetAccessor<ENiagaraExecutionState>> EmitterExecutionStateAccessors;
 	TArray<TArray<FNiagaraDataSetAccessor<FNiagaraSpawnInfo>>> EmitterSpawnInfoAccessors;
 
-	FGraphEventRef ScriptOptimizationCompletionEvent;
 	FGraphEventRef PSOPrecacheCompletionEvent;
 
 public:
-	NIAGARA_API void AsyncOptimizeAllScripts();
-
-	NIAGARA_API FGraphEventRef GetScriptOptimizationCompletionEvent();
-
 	bool AllowCullingForLocalPlayers() const { return bAllowCullingForLocalPlayers; }
 
 	const FNiagaraSystemStaticBuffers* GetStaticBuffers() const { return StaticBuffers.Get(); }
@@ -1133,18 +1132,18 @@ protected:
 	FRenderCommandFence WaitRenderCommandsFence;
 };
 
-FORCEINLINE void UNiagaraSystem::RegisterActiveInstance()
+inline void UNiagaraSystem::RegisterActiveInstance()
 {
 	++ActiveInstances;
 }
 
-FORCEINLINE void UNiagaraSystem::UnregisterActiveInstance()
+inline void UNiagaraSystem::UnregisterActiveInstance()
 {
 	--ActiveInstances;
 }
 
 
-FORCEINLINE void UNiagaraSystem::GetMaxInstanceCounts(int32& OutSystemInstanceMax, int32& OutFXTypeInstanceMax, bool bBudgetAdjusted)const 
+inline void UNiagaraSystem::GetMaxInstanceCounts(int32& OutSystemInstanceMax, int32& OutFXTypeInstanceMax, bool bBudgetAdjusted)const 
 {
 	OutSystemInstanceMax = CurrentScalabilitySettings.MaxSystemInstances;
 	OutFXTypeInstanceMax = CurrentScalabilitySettings.MaxInstances;

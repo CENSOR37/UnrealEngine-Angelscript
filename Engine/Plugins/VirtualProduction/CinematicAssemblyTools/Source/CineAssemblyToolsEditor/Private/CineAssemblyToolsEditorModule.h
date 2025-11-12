@@ -2,19 +2,21 @@
 
 #pragma once
 
+#include "ICineAssemblyToolsEditorModule.h"
 #include "Modules/ModuleManager.h"
-
+#include "ProductionExtensions.h"
 #include "TakeRecorder/CineAssemblyTakeRecorderIntegration.h"
 #include "Widgets/Docking/SDockTab.h"
 
 class UCineAssembly;
 class UCineAssemblySchema;
-class SCineAssemblyEditWidget;
+class SCineAssemblyPropertyEditor;
 class SCineAssemblySchemaWindow;
 class UMoviePipelineExecutorJob;
 class ULevelSequence;
+struct FCinematicProduction;
 
-class FCineAssemblyToolsEditorModule : public IModuleInterface
+class FCineAssemblyToolsEditorModule : public ICineAssemblyToolsEditorModule
 {
 public:
 
@@ -26,6 +28,19 @@ public:
 	/** Opens a window to edit the properties of the input assembly schema */
 	void OpenSchemaForEdit(UCineAssemblySchema* Schema);
 
+	/** Get the ProductionExtensions object. */
+	inline const FProductionExtensions& GetProductionExtensions() { return ProductionExtensions; }
+
+	//~ Begin ICineAssemblyToolsEditorModule interface
+	virtual void RegisterProductionExtension(const UScriptStruct& DataScriptStruct) override;
+	virtual void UnregisterProductionExtension(const UScriptStruct& DataScriptStruct) override;
+	virtual void RegisterProductionWizardCustomization(const UScriptStruct& ForDataScriptStruct,
+		FGetWidget MakeCustomWidget, TAttribute<FText> Label, TAttribute<FSlateIcon> Icon, bool bShowProductionSelection, bool bHideInWizard) override;
+	virtual void UnregisterProductionWizardCustomization(const UScriptStruct& ForDataScriptStruct) override;
+	virtual void RegisterProductionWizardUserSettings(const FName Name, FGetWidget MakeCustomWidget, TAttribute<FText> Label, TAttribute<FSlateIcon> Icon) override;
+	virtual void UnregisterProductionWizardUserSettings(const FName Name) override;
+	//~ End ICineAssemblyToolsEditorModule interface
+
 private:
 	void OnPostEngineInit();
 
@@ -35,7 +50,7 @@ private:
 	/** Spawns a nomad tab for an Assembly asset to edit its properties */
 	TSharedRef<SDockTab> SpawnAssemblyTab(const FSpawnTabArgs& SpawnTabArgs, UCineAssembly* Assembly);
 	TSharedRef<SDockTab> SpawnAssemblyTab(const FSpawnTabArgs& SpawnTabArgs, FGuid AssemblyGuid);
-	TSharedRef<SDockTab> SpawnAssemblyTab(const FSpawnTabArgs& SpawnTabArgs, TSharedPtr<SCineAssemblyEditWidget> Widget);
+	TSharedRef<SDockTab> SpawnAssemblyTab(const FSpawnTabArgs& SpawnTabArgs, TSharedPtr<SCineAssemblyPropertyEditor> Widget);
 
 	/** Spawns a nomad tab for an Schema asset to edit its properties */
 	TSharedRef<SDockTab> SpawnSchemaTab(const FSpawnTabArgs& SpawnTabArgs, UCineAssemblySchema* Schema);
@@ -66,13 +81,25 @@ private:
 	/** Write out all of the tabs in the input tab map that are currently open (i.e. have a valid asset ID) */
 	void SaveOpenTabs(const TMap<FTabId, FGuid>& TabMap);
 
+	/** Extend the level editor toolbar with our menu. */
+	void ExtendLevelEditorToolbar();
+
+	/** Generates the toolbar button widget. */
+	TSharedRef<SWidget> GenerateProductionLevelEditorToolbarMenu();
+	
 private:
 	/** Manages all integration of Cinematic Assembly Tools with Take Recorder. */
 	TUniquePtr<FCineAssemblyTakeRecorderIntegration> TakeRecorderIntegration;
 
+	/** Extensions for the Production data and Production Wizard. */
+	FProductionExtensions ProductionExtensions;
+
 	/** Map of TabIds to Asset IDs to track which assets are open in which tabs */
 	TMap<FTabId, FGuid> ManagedAssemblyTabs;
 	TMap<FTabId, FGuid> ManagedSchemaTabs;
+
+	/** Available productions. */
+	TArray<TSharedPtr<FCinematicProduction>> ProductionList;
 
 	static const FString OpenTabSection;
 

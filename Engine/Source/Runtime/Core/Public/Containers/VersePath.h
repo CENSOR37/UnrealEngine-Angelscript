@@ -7,6 +7,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Misc/PathViews.h"
 #include "VersePathFwd.h"
 
 class UE::Core::FVersePath
@@ -81,6 +82,32 @@ public:
 		return PathString;
 	}
 
+	[[nodiscard]] FText AsText() const &
+	{
+		return FText::AsCultureInvariant(AsStringView());
+	}
+
+	[[nodiscard]] FText AsText() &&
+	{
+		return FText::AsCultureInvariant(MoveTemp(PathString));
+	}
+
+	[[nodiscard]] FString GetVerseDomain() const
+	{
+		return FString(FPathViews::GetMountPointNameFromPath(PathString));
+	}
+
+	[[nodiscard]] FStringView GetVerseDomainAsStringView() const
+	{
+		return FPathViews::GetMountPointNameFromPath(PathString);
+	}
+
+	[[nodiscard]] FString GetPathExceptVerseDomain() const
+	{
+		FStringView VerseDomain = GetVerseDomainAsStringView();
+		return PathString.RightChop(VerseDomain.Len()+1);
+	}
+
 	CORE_API static bool TryMake(FVersePath& OutPath, const FString& Path, FText* OutErrorMessage = nullptr);
 	CORE_API static bool TryMake(FVersePath& OutPath, FString&& Path, FText* OutErrorMessage = nullptr);
 
@@ -97,22 +124,22 @@ private:
 	FString PathString;
 };
 
-[[nodiscard]] FORCEINLINE bool UE::Core::operator==(const FVersePath& Lhs, const FVersePath& Rhs)
+[[nodiscard]] UE_FORCEINLINE_HINT bool UE::Core::operator==(const FVersePath& Lhs, const FVersePath& Rhs)
 {
 	return Lhs.PathString.Equals(Rhs.PathString, ESearchCase::CaseSensitive);
 }
 
-[[nodiscard]] FORCEINLINE bool UE::Core::operator!=(const FVersePath& Lhs, const FVersePath& Rhs)
+[[nodiscard]] UE_FORCEINLINE_HINT bool UE::Core::operator!=(const FVersePath& Lhs, const FVersePath& Rhs)
 {
 	return !(Lhs == Rhs);
 }
 
-FORCEINLINE FArchive& UE::Core::operator<<(FArchive& Ar, FVersePath& VersePath)
+UE_FORCEINLINE_HINT FArchive& UE::Core::operator<<(FArchive& Ar, FVersePath& VersePath)
 {
 	return Ar << VersePath.PathString;
 }
 
-[[nodiscard]] FORCEINLINE uint32 UE::Core::GetTypeHash(const FVersePath& VersePath)
+[[nodiscard]] UE_FORCEINLINE_HINT uint32 UE::Core::GetTypeHash(const FVersePath& VersePath)
 {
 	return FCrc::StrCrc32<TCHAR>(*VersePath);
 }

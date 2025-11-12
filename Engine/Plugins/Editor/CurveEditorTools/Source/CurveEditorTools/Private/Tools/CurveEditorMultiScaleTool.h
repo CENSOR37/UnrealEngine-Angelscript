@@ -2,12 +2,12 @@
 
 #pragma once
 
-#include "ICurveEditorToolExtension.h"
-#include "Framework/DelayedDrag.h"
 #include "CurveDataAbstraction.h"
 #include "CurveEditorTypes.h"
-#include "ScopedTransaction.h"
+#include "Framework/DelayedDrag.h"
+#include "ICurveEditorToolExtension.h"
 #include "Misc/Mirror/TangentSelectionFlattener.h"
+#include "Modification/Utils/ScopedCurveChange.h"
 #include "UObject/StructOnScope.h"
 #include "CurveEditorMultiScaleTool.generated.h"
 
@@ -127,13 +127,23 @@ private:
 	void UpdateBoundingBox();
 
 	void ScaleUnique(const FVector2D& InChangeAmount, const bool bInAffectsX, const bool bInAffectsY);
+	
+	/**
+	 * Calls SetKeyPositions with FKeyData::LastDraggedKeyPositions and EPropertyChangeType::ValueSet tro trigger any final operations.
+	 * 
+	 * Some FCurveModels, such as Sequencer's FCurveChannelModel, perform special operations with EPropertyChangeType::ValueSet, e.g. cleansing of
+	 * stacked values.
+	 * 
+	 * Called at end of drag.
+	 */
+	void ApplyLastKeyPositions();
 
 private:
 	/** Weak pointer back to the owning curve editor. */
 	TWeakPtr<FCurveEditor> WeakCurveEditor;
 
 	/** The currently open transaction (if any) */
-	TUniquePtr<class FScopedTransaction> ActiveTransaction;
+	TUniquePtr<UE::CurveEditor::FScopedCurveChange> ActiveTransaction;
 	
 	/** Set when attempting to move a drag handle. */
 	TOptional<FDelayedDrag> DelayedDrag;
@@ -154,6 +164,8 @@ private:
 		TArray<FKeyHandle> Handles;
 		/** The extended key info for each of the above handles */
 		TArray<FKeyPosition> StartKeyPositions;
+		/** Used in OnEndDrag to send final key updates */
+		TArray<FKeyPosition> LastDraggedKeyPositions;
 		/** Pivot to scale from */
 		FVector2D Pivot;
 	};

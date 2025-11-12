@@ -143,7 +143,10 @@ namespace UE::RivermaxCore::Private
 			return false;
 		}
 
-		InitializationFuture = Async(EAsyncExecution::TaskGraph, [this]()
+		// The following scope used to be initialized asynchronously; however, 
+		// it caused synchronization issues between nodes. When either barrier or 
+		// synchronization correction is added to nDisplay, this can be switched back 
+		// to asynchronous initialization.
 		{
 			// Create Rivermax stream using memory configuration
 			{
@@ -157,7 +160,7 @@ namespace UE::RivermaxCore::Private
 				constexpr uint8 PCPAttribute = 7;
 				CachedAPI->rmx_output_media_set_pcp(&OutputStreamParameters, PCPAttribute);
 
-				if (StreamType == ERivermaxStreamType::AUDIO_2110_30_STREAM)
+				if (StreamType == ERivermaxStreamType::ST2110_30)
 				{
 					//Differentiated Services Code Point. For AES67 RTP media streams, the DSCP value is set to 34.
 					constexpr uint8 DSCP = 34;
@@ -239,23 +242,16 @@ namespace UE::RivermaxCore::Private
 			}
 
 			Listener->OnInitializationCompleted(bIsActive);
-		});
+		}
 
 		return true;
 	}
 
 	void FRivermaxOutStream::Uninitialize()
 	{
-		if (!InitializationFuture.IsReady())
-		{
-			InitializationFuture.Wait();
-		}
-
 		if (RivermaxThread != nullptr)
 		{
 			Stop();
-			
-			CurrentFrame.Reset();
 
 			FrameAvailableSignal->Trigger();
 			FrameReadyToSendSignal->Trigger();
@@ -289,20 +285,39 @@ namespace UE::RivermaxCore::Private
 	
 	void FRivermaxOutStream::DestroyStream()
 	{
-		rmx_status Status = CachedAPI->rmx_output_media_cancel_unsent_chunks(&StreamData.ChunkHandle);
-		if (Status != RMX_OK)
-		{
-			UE_LOG(LogRivermax, Warning, TEXT("Could not cancel unsent chunks when destroying output stream. Status: %d"), Status);
-		}
+		constexpr float TimeOutSecs = 3.f;
+		constexpr float TimeToWaitIncrement = 0.3f;
+		float TimeWaited = 0.f;
 
+		auto CancelUnsentChunks = [&] {
+			rmx_status Status = CachedAPI->rmx_output_media_cancel_unsent_chunks(&StreamData.ChunkHandle);
+			if (Status != RMX_OK)
+			{
+				UE_LOG(LogRivermax, Warning, TEXT("Could not cancel unsent chunks when destroying output stream. Status: %d"), Status);
+			}
+		};
+
+		CancelUnsentChunks();
+
+		rmx_status Status;
 		do 
 		{
 			Status = CachedAPI->rmx_output_media_destroy_stream(StreamId);
 			if (RMX_BUSY == Status) 
 			{
-				FPlatformProcess::SleepNoStats(0.3);
+				// Sometimes the chunks are not cancelled above and this could get into deadlock unless 
+				// unesnt chunks are cancelled again.
+				CancelUnsentChunks();
+				FPlatformProcess::SleepNoStats(TimeToWaitIncrement);
+				TimeWaited += TimeToWaitIncrement;
 			}
-		} while (Status == RMX_BUSY);
+
+		} while (Status == RMX_BUSY && TimeWaited < TimeOutSecs);
+
+		if (Status == RMX_BUSY)
+		{
+			UE_LOG(LogRivermax, Warning, TEXT("Could not destroy the stream. StreamId: %d"), StreamId);
+		}
 	}
 
 	bool FRivermaxOutStream::WaitForNextRound()
@@ -516,6 +531,9 @@ namespace UE::RivermaxCore::Private
 			else if (Status == RMX_HW_SEND_QUEUE_IS_FULL)
 			{
 				Stats.CommitRetries++;
+
+				// Yeild the current timeslice in case there is another equal priority thread because RMX_HW_SEND_QUEUE_IS_FULL can last a few ms.
+				FPlatformProcess::SleepNoStats(0.f);
 				TRACE_CPUPROFILER_EVENT_SCOPE(CommitNextChunks::QUEUEFULL);
 				++ErrorCount;
 			}
@@ -619,7 +637,7 @@ namespace UE::RivermaxCore::Private
 		checkSlow(Options.AlignmentMode == ERivermaxAlignmentMode::AlignmentPoint);
 
 		TSharedPtr<FRivermaxOutputFrame> NextFrameToSend = GetNextFrameToSend();
-		if (StreamType == ERivermaxStreamType::ANC_2110_40_STREAM)
+		if (StreamType == ERivermaxStreamType::ST2110_40_TC)
 		{
 			check(true);
 		}
@@ -822,9 +840,8 @@ namespace UE::RivermaxCore::Private
 		}
 	}
 
-	void FRivermaxOutStream::DestroyStream_Internal()
+	void FRivermaxOutStream::CleanupFrameManagement()
 	{
-		DestroyStream();
 	}
 
 	void FRivermaxOutStream::InitializeStreamTimingSettings()
@@ -848,7 +865,7 @@ namespace UE::RivermaxCore::Private
 			}
 
 			// TODO: Need to add proper TRoffset calculation for other stream types.
-			if (StreamType == ERivermaxStreamType::VIDEO_2110_20_STREAM)
+			if (StreamType == ERivermaxStreamType::ST2110_20)
 			{
 				double RActive;
 				double TRODefaultMultiplier;
@@ -900,27 +917,27 @@ namespace UE::RivermaxCore::Private
 
 	const FFrameRate& FRivermaxOutStream::GetFrameRate() const
 	{
-		return Options.StreamOptions[static_cast<uint8>(StreamType)]->FrameRate;
+		return Options.StreamOptions[StreamType]->FrameRate;
 	}
 
 	const FString& FRivermaxOutStream::GetStreamAddress() const
 	{
-		return Options.StreamOptions[static_cast<uint8>(StreamType)]->StreamAddress;
+		return Options.StreamOptions[StreamType]->StreamAddress;
 	}
 
 	const FString& FRivermaxOutStream::GetInterfaceAddress() const
 	{
-		return Options.StreamOptions[static_cast<uint8>(StreamType)]->InterfaceAddress;
+		return Options.StreamOptions[StreamType]->InterfaceAddress;
 	}
 
 	uint32 FRivermaxOutStream::GetPort() const
 	{
-		return Options.StreamOptions[static_cast<uint8>(StreamType)]->Port;
+		return Options.StreamOptions[StreamType]->Port;
 	}
 
 	uint64 FRivermaxOutStream::GetStreamIndexSDP() const
 	{
-		return Options.StreamOptions[static_cast<uint8>(StreamType)]->StreamIndex;
+		return Options.StreamOptions[StreamType]->StreamIndex;
 	}
 
 	void FRivermaxOutStream::LogStreamDescriptionOnCreation() const
@@ -933,14 +950,17 @@ namespace UE::RivermaxCore::Private
 			, *GetInterfaceAddress());
 
 		// Matches ERivermaxStreamType
-		FString StreamTypeToStrMap[] =
+		const TArray<FString> StreamTypeToStrMap =
 		{
 			"Video",
 			"Audio",
-			"Ancillary"
+			"Ancillary",
+			"Ancillary_TC"
 		};
 
-		StreamDescription.Appendf(TEXT("StreamType = %s "), *StreamTypeToStrMap[static_cast<uint8>(StreamType)]);
+		check(StreamTypeToStrMap.Num() == ERivermaxStreamType::MAX);
+
+		StreamDescription.Appendf(TEXT("StreamType = %s "), *StreamTypeToStrMap[StreamType]);
 		UE_LOG(LogRivermax, Display, TEXT("%s"), *FString(StreamDescription));
 	}
 
@@ -1240,7 +1260,7 @@ namespace UE::RivermaxCore::Private
 
 			if (bIsActive)
 			{
-				SetupRTPHeaders();
+				SetupRTPHeadersForChunk();
 			}
 
 			if (bIsActive)

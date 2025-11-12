@@ -4,23 +4,25 @@
 
 #include "Containers/UnrealString.h"
 
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 #include "Error/Result.h"
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
-class METAHUMANCAPTUREPROTOCOLSTACK_API FCaptureProtocolError
+#define UE_API METAHUMANCAPTUREPROTOCOLSTACK_API
+
+class FCaptureProtocolError
 {
 public:
+	// We can't deprecate the type itself without encountering seemingly impossible to suppress warnings, so we 
+	// deprecate the constructors to at least provide some degree of warning
+	UE_DEPRECATED(5.7, "MetaHumanAnimator/MetaHumanCaptureProtocolStack is deprecated. This functionality is now available in the CaptureManagerCore/CaptureProtocolStack module")
+	UE_API FCaptureProtocolError();
 
-	FCaptureProtocolError();
-	FCaptureProtocolError(FString InMessage, int32 InCode = 0);
+	UE_DEPRECATED(5.7, "MetaHumanAnimator/MetaHumanCaptureProtocolStack is deprecated. This functionality is now available in the CaptureManagerCore/CaptureProtocolStack module") 
+	UE_API FCaptureProtocolError(FString InMessage, int32 InCode = 0);
 
-	FCaptureProtocolError(const FCaptureProtocolError& InOther) = default;
-	FCaptureProtocolError(FCaptureProtocolError&& InOther) = default;
-
-	FCaptureProtocolError& operator=(const FCaptureProtocolError& InOther) = default;
-	FCaptureProtocolError& operator=(FCaptureProtocolError&& InOther) = default;
-
-	const FString& GetMessage() const;
-	int32 GetCode() const;
+	UE_API const FString& GetMessage() const;
+	UE_API int32 GetCode() const;
 
 private:
 
@@ -31,4 +33,10 @@ private:
 template <typename ValueType>
 using TProtocolResult = TResult<ValueType, FCaptureProtocolError>;
 
-#define CPS_CHECK_VOID_RESULT(Function) if (TProtocolResult<void> Result = Function; Result.IsError()) { return Result.ClaimError(); }
+#define CPS_CHECK_VOID_RESULT(Function)                        \
+if (TProtocolResult<void> Result = Function; Result.IsError()) \
+{                                                              \
+	return Result.ClaimError();                                \
+}
+
+#undef UE_API

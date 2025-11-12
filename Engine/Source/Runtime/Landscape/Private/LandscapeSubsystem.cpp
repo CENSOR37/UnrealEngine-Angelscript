@@ -41,6 +41,7 @@
 #include "Misc/App.h"
 #include "Misc/DateTime.h"
 #include "AssetCompilingManager.h"
+#include "VisualLogger/VisualLogger.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(LandscapeSubsystem)
 
@@ -66,6 +67,11 @@ static FAutoConsoleVariableRef CVarUseStreamingManagerForCameras(
 	TEXT("grass.UseStreamingManagerForCameras"),
 	GUseStreamingManagerForCameras,
 	TEXT("1: Use Streaming Manager; 0: Use ViewLocationsRenderedLastFrame"));
+
+static TAutoConsoleVariable<bool> CVarGrassVisualLogCameraLocations(
+	TEXT("grass.VisualLog.CameraLocations"),
+	false,
+	TEXT("Allows to visualize the cameras used for landscape grass in the visual logger "));
 
 static FAutoConsoleVariable CVarMaxAsyncNaniteProxiesPerSecond(
 	TEXT("landscape.Nanite.MaxAsyncProxyBuildsPerSecond"),
@@ -135,7 +141,8 @@ namespace UE::Landscape
 								{
 									if (AllocInfo.IsAllocated())
 									{
-										FName LayerName = AllocInfo.LayerInfo->LayerName;
+										check(AllocInfo.LayerInfo != nullptr);
+										FName LayerName = AllocInfo.LayerInfo->GetLayerName();
 										TargetLayerToNumComponents.FindOrAdd(LayerName)++;
 										ComponentLayerNameSet.Add(LayerName);
 									}
@@ -445,6 +452,8 @@ void ULandscapeSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 		}
 	}
 
+	FWorldDelegates::LevelRemovedFromWorld.AddUObject(this, &ULandscapeSubsystem::OnLevelRemovedFromWorld);
+
 	static IConsoleVariable* NaniteEnabledCVar = IConsoleManager::Get().FindConsoleVariable(TEXT("r.Nanite"));
 	if (NaniteEnabledCVar && !NaniteEnabledCVar->OnChangedDelegate().IsBoundToObject(this))
 	{
@@ -498,6 +507,8 @@ void ULandscapeSubsystem::Deinitialize()
 		WorldSettings->OnNaniteSettingsChanged.Remove(OnNaniteWorldSettingsChangedHandle);
 		OnNaniteWorldSettingsChangedHandle.Reset();
 	}
+
+	FWorldDelegates::LevelRemovedFromWorld.RemoveAll(this);
 
 	static IConsoleVariable* NaniteEnabledCVar = IConsoleManager::Get().FindConsoleVariable(TEXT("r.Nanite"));
 	if (NaniteEnabledCVar)
@@ -602,6 +613,21 @@ void ULandscapeSubsystem::UnregisterComponent(ULandscapeComponent* Component)
 	}
 }
 
+void ULandscapeSubsystem::OnLevelRemovedFromWorld(ULevel* InLevel, UWorld* InWorld)
+{
+	// Clean up info for any landscape actor in the removed level
+	// ALandscapeProxy::PostLoad expects no ULandscapeInfo to exist until registration during initial level loading
+	for (const ALandscape* Landscape : LandscapeActors)
+	{
+		if (InLevel == Landscape->GetLevel())
+		{
+			int32 NumRemovedPairs = ULandscapeInfo::RemoveLandscapeInfo(InWorld, Landscape->GetLandscapeGuid());
+			// Landscape actors in the level should still be registered and removable here
+			check(NumRemovedPairs != 0);
+		}
+	}
+}
+
 void ULandscapeSubsystem::RemoveGrassInstances(const TSet<ULandscapeComponent*>* ComponentsToRemoveGrassInstances)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(ULandscapeSubsystem::RemoveGrassInstances);
@@ -654,14 +680,25 @@ void ULandscapeSubsystem::RegenerateGrass(bool bInFlushGrass, bool bInForceSync,
 			}
 		}
 
+		UE_IFVLOG(
+			{
+				if (CVarGrassVisualLogCameraLocations.GetValueOnGameThread())
+				{
+					for (const FVector& CameraLocation : CameraLocations)
+					{
+						UE_VLOG_LOCATION(this, LogLandscape, Log, CameraLocation, 10.0f, FColor::Green, TEXT("Grass Camera Location"));
+					}
+				}
+			});
+
 		// Update the grass near the specified location(s) : 
 		for (TObjectPtr<ALandscapeProxy> ProxyPtr : Proxies)
-			{
+		{
 			ALandscapeProxy* Proxy = ProxyPtr.Get();
-				Proxy->UpdateGrass(CameraLocations, bInForceSync);
-			}
+			Proxy->UpdateGrass(CameraLocations, bInForceSync);
 		}
 	}
+}
 
 ETickableTickType ULandscapeSubsystem::GetTickableTickType() const
 {
@@ -778,7 +815,7 @@ void ULandscapeSubsystem::Tick(float DeltaTime)
 	ActiveProxies.Reset(Proxies.Num());
 
 		for (TObjectPtr<ALandscapeProxy> ProxyPtr : Proxies)
-	{
+		{
 			ALandscapeProxy* Proxy = ProxyPtr.Get();
 			ActiveProxies.Add(Proxy);
 			
@@ -853,8 +890,8 @@ void ULandscapeSubsystem::Tick(float DeltaTime)
 				Landscape->TickLayers(DeltaTime);
 			}
 
-				Proxy->UpdatePhysicalMaterialTasks();
-			}
+			Proxy->UpdatePhysicalMaterialTasks();
+		}
 
 		Proxy->GetAsyncWorkMonitor().Tick(DeltaTime);
 
@@ -1073,31 +1110,6 @@ TSet<UPackage*> ULandscapeSubsystem::GetDirtyLandscapeProxyPackages() const
 	return DirtyPackages;
 }
 
-// Deprecated :
-TArray<ALandscapeProxy*> ULandscapeSubsystem::GetOutdatedProxies(UE::Landscape::EOutdatedDataFlags InMatchingOutdatedDataFlags, bool bInMustMatchAllFlags) const
-{
-	TRACE_CPUPROFILER_EVENT_SCOPE(ULandscapeSubsystem::GetOutdatedProxies);
-
-	UWorld* World = GetWorld();
-	if (!World || World->IsGameWorld())
-	{
-		return {};
-	}
-
-	TArray<ALandscapeProxy*> FinalProxiesToBuild;
-	Algo::TransformIf(Proxies, FinalProxiesToBuild, 
-		[InMatchingOutdatedDataFlags, bInMustMatchAllFlags](const TObjectPtr<ALandscapeProxy>& InProxyPtr)
-		{ 
-			UE::Landscape::EOutdatedDataFlags ProxyOutdatedDataFlags = InProxyPtr->GetOutdatedDataFlags();
-			return bInMustMatchAllFlags
-				? EnumHasAllFlags(ProxyOutdatedDataFlags, InMatchingOutdatedDataFlags)
-				: EnumHasAnyFlags(ProxyOutdatedDataFlags, InMatchingOutdatedDataFlags);
-		}, 
-		[](const TWeakObjectPtr<ALandscapeProxy>& InProxyPtr) { return InProxyPtr.Get(); });
-
-	return FinalProxiesToBuild;
-}
-
 TArray<TTuple<ALandscapeProxy*, UE::Landscape::EOutdatedDataFlags>> ULandscapeSubsystem::GetOutdatedProxyDetails(UE::Landscape::EOutdatedDataFlags InMatchingOutdatedDataFlags, bool bInMustMatchAllFlags) const
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(ULandscapeSubsystem::GetOutdatedProxyDetails);
@@ -1171,7 +1183,7 @@ void ULandscapeSubsystem::BuildNanite(UE::Landscape::EBuildFlags InBuildFlags, T
 				ULandscapeInfo* LandscapeInfo = Landscape->GetLandscapeInfo();
 				if (LandscapeInfo != nullptr)
 				{
-					Algo::Transform(LandscapeInfo->StreamingProxies, FinalProxiesToBuild, [](const TWeakObjectPtr<ALandscapeStreamingProxy>& InStreamingProxy) { return InStreamingProxy.Get(); });
+					Algo::Transform(LandscapeInfo->GetSortedStreamingProxies(), FinalProxiesToBuild, [](const TWeakObjectPtr<ALandscapeStreamingProxy>& InStreamingProxy) { return InStreamingProxy.Get(); });
 				}
 			}
 		}
@@ -1358,11 +1370,6 @@ ALandscapeProxy* ULandscapeSubsystem::FindOrAddLandscapeProxy(ULandscapeInfo* La
 	}
 
 	return FLandscapeConfigHelper::FindOrAddLandscapeStreamingProxy(LandscapeInfo, SectionBase);
-}
-
-void ULandscapeSubsystem::DisplayMessages(FCanvas* Canvas, float& XPos, float& YPos)
-{
-	
 }
 
 bool ULandscapeSubsystem::GetActionableMessage(FActionableMessage& OutActionableMessage)

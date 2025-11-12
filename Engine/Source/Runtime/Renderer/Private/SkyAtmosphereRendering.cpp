@@ -22,6 +22,7 @@
 #include "ScreenPass.h"
 #include "UnrealEngine.h"
 #include "PostProcess/PostProcessing.h" // IsPostProcessingWithAlphaChannelSupported
+#include "VirtualShadowMaps/VirtualShadowMapClipmap.h"
 
 
 //PRAGMA_DISABLE_OPTIMIZATION
@@ -46,6 +47,11 @@ static TAutoConsoleVariable<int32> CVarSupportSkyAtmosphereAffectsHeightFog(
 	1,
 	TEXT("Enables SkyAtmosphere affecting height fog. It requires r.SupportSkyAtmosphere to be true."),
 	ECVF_ReadOnly | ECVF_RenderThreadSafe);
+
+static TAutoConsoleVariable<bool> CVarSkyAtmosphereStateVersioning(
+	TEXT("r.SkyAtmosphere.StateVersioning"), true,
+	TEXT("SkyAtmosphere will only update the transmittance and multiple scattering LUT when its state changes in order to save some GPU time.\n"),
+	ECVF_RenderThreadSafe);
 
 ////////////////////////////////////////////////////////////////////////// Regular sky 
 
@@ -258,11 +264,29 @@ BEGIN_GLOBAL_SHADER_PARAMETER_STRUCT(FSkyAtmosphereInternalCommonParameters, )
 
 	SHADER_PARAMETER(FVector3f, SkyLuminanceFactor)
 	SHADER_PARAMETER(FVector3f, SkyAndAerialPerspectiveLuminanceFactor)
-
 END_GLOBAL_SHADER_PARAMETER_STRUCT()
 
 IMPLEMENT_GLOBAL_SHADER_PARAMETER_STRUCT(FAtmosphereUniformShaderParameters, "Atmosphere");
 IMPLEMENT_GLOBAL_SHADER_PARAMETER_STRUCT(FSkyAtmosphereInternalCommonParameters, "SkyAtmosphere");
+
+
+BEGIN_GLOBAL_SHADER_PARAMETER_STRUCT(FSkyAtmosphereRealTimeReflectionLUTParameters, )
+	SHADER_PARAMETER(FMatrix44f, SkyViewLutReferential)
+	SHADER_PARAMETER(FVector4f, SkyPlanetTranslatedWorldCenterAndViewHeight)
+	SHADER_PARAMETER(FVector3f, SkyCameraTranslatedWorldOrigin)
+	SHADER_PARAMETER(float, RealTimeReflectionCapture)
+END_GLOBAL_SHADER_PARAMETER_STRUCT()
+IMPLEMENT_GLOBAL_SHADER_PARAMETER_STRUCT(FSkyAtmosphereRealTimeReflectionLUTParameters, "SkyAtmosphereRealTimeReflectionLUTParameters");
+
+auto GetDefaultSkyAtmosphereRealTimeReflectionLUTUniformBuffer()
+{
+	FSkyAtmosphereRealTimeReflectionLUTParameters Parameters;
+	Parameters.SkyViewLutReferential = FMatrix44f::Identity;
+	Parameters.SkyPlanetTranslatedWorldCenterAndViewHeight = FVector4f::Zero();
+	Parameters.SkyCameraTranslatedWorldOrigin = FVector3f::Zero();
+	Parameters.RealTimeReflectionCapture = 0.0f;
+	return TUniformBufferRef<FSkyAtmosphereRealTimeReflectionLUTParameters>::CreateUniformBufferImmediate(Parameters, UniformBuffer_SingleDraw);
+}
 
 
 #define GET_VALID_DATA_FROM_CVAR \
@@ -321,13 +345,27 @@ bool ShouldSkySampleAtmosphereLightsOpaqueShadow(const FScene& Scene, const TArr
 		LightShadowData.ProjectedShadowInfo0 = GetFirstWholeSceneShadowMap(Light0);	
 		// NOTE: This will be an arbitrary clipmap if multiple exist, but this is similar to the CSM select above,
 		// which also does not take multiple views into account.
-		LightShadowData.VirtualShadowMapId0 = Light0.VirtualShadowMapId;
+		if (Light0.VirtualShadowMapClipmaps.Num() > 0)
+		{
+			LightShadowData.VirtualShadowMapId0 = Light0.VirtualShadowMapClipmaps[0]->GetVirtualShadowMapId();
+		}
+		else
+		{
+			LightShadowData.VirtualShadowMapId0 = INDEX_NONE;
+		}
 	}
 	if (LightShadowData.LightVolumetricShadowSceneinfo1 && LightShadowData.LightVolumetricShadowSceneinfo1->Proxy && LightShadowData.LightVolumetricShadowSceneinfo1->Proxy->GetCastShadowsOnAtmosphere())
 	{
 		const FVisibleLightInfo& Light1 = VisibleLightInfos[LightShadowData.LightVolumetricShadowSceneinfo1->Id];
 		LightShadowData.ProjectedShadowInfo1 = GetFirstWholeSceneShadowMap(Light1);
-		LightShadowData.VirtualShadowMapId1 = Light1.VirtualShadowMapId;
+		if (Light1.VirtualShadowMapClipmaps.Num() > 0)
+		{
+			LightShadowData.VirtualShadowMapId1 = Light1.VirtualShadowMapClipmaps[0]->GetVirtualShadowMapId();
+		}
+		else
+		{
+			LightShadowData.VirtualShadowMapId1 = INDEX_NONE;
+		}
 	}
 
 	return CVarSkyAtmosphereSampleLightShadowmap.GetValueOnRenderThread() > 0 &&
@@ -388,10 +426,10 @@ static auto GetSizeAndInvSize = [](int32 Width, int32 Height)
 	return FVector4f(FWidth, FHeight, 1.0f / FWidth, 1.0f / FHeight);
 };
 
-bool ShouldApplyAerialPerspective(EShaderPlatform ShaderPlatform)
+static bool ShouldApplyAerialPerspective(EShaderPlatform ShaderPlatform)
 {
-	static auto* MobilePixelFogQuality = IConsoleManager::Get().FindTConsoleVariableDataInt(TEXT("r.Mobile.PixelFogQuality"));
-	return !IsMobilePlatform(ShaderPlatform) || (MobilePixelFogQuality && (MobilePixelFogQuality->GetValueOnAnyThread() == 1));
+	extern bool PlatformUsesBasicFogFeatures(EShaderPlatform ShaderPlatform);
+	return PlatformUsesBasicFogFeatures(ShaderPlatform) == false;
 }
 
 void SetupSkyAtmosphereViewSharedUniformShaderParameters(const FViewInfo& View, const FSkyAtmosphereSceneProxy& SkyAtmosphereProxy, FSkyAtmosphereViewSharedUniformShaderParameters& OutParameters)
@@ -635,6 +673,7 @@ class FSampleCloudSkyAO : SHADER_PERMUTATION_BOOL("SAMPLE_CLOUD_SKYAO");
 class FAtmosphereOnClouds : SHADER_PERMUTATION_BOOL("SAMPLE_ATMOSPHERE_ON_CLOUDS");
 class FMSAASampleCount : SHADER_PERMUTATION_SPARSE_INT("MSAA_SAMPLE_COUNT", 1, 2, 4, 8);
 class FSeparateMieAndRayleighScattering : SHADER_PERMUTATION_BOOL("SEPARATE_MIE_RAYLEIGH_SCATTERING");
+class FRealTimeReflectionLUT : SHADER_PERMUTATION_BOOL("PERMUTATION_REALTIME_REFLECTION_LUT");
 
 }
 
@@ -891,7 +930,7 @@ class FRenderSkyViewLutCS : public FGlobalShader
 	DECLARE_GLOBAL_SHADER(FRenderSkyViewLutCS);
 	SHADER_USE_PARAMETER_STRUCT(FRenderSkyViewLutCS, FGlobalShader);
 
-	using FPermutationDomain = TShaderPermutationDomain<FSampleCloudSkyAO, FSecondAtmosphereLight, FSampleOpaqueShadow, FSampleCloudShadow>;
+	using FPermutationDomain = TShaderPermutationDomain<FSampleCloudSkyAO, FSecondAtmosphereLight, FSampleOpaqueShadow, FSampleCloudShadow, FRealTimeReflectionLUT>;
 
 public:
 	const static uint32 GroupSize = 8;
@@ -900,6 +939,7 @@ public:
 		SHADER_PARAMETER_STRUCT_REF(FAtmosphereUniformShaderParameters, Atmosphere)
 		SHADER_PARAMETER_STRUCT_REF(FSkyAtmosphereInternalCommonParameters, SkyAtmosphere)
 		SHADER_PARAMETER_STRUCT_REF(FViewUniformShaderParameters, ViewUniformBuffer)
+		SHADER_PARAMETER_STRUCT_REF(FSkyAtmosphereRealTimeReflectionLUTParameters, SkyAtmosphereRealTimeReflectionLUTUniformBuffer)
 		SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2D<float3>, SkyViewLutUAV)
 		SHADER_PARAMETER_RDG_TEXTURE(Texture2D<float3>, TransmittanceLutTexture)
 		SHADER_PARAMETER_RDG_TEXTURE(Texture2D<float3>, MultiScatteredLuminanceLutTexture)
@@ -948,7 +988,7 @@ class FRenderCameraAerialPerspectiveVolumeCS : public FGlobalShader
 	DECLARE_GLOBAL_SHADER(FRenderCameraAerialPerspectiveVolumeCS);
 	SHADER_USE_PARAMETER_STRUCT(FRenderCameraAerialPerspectiveVolumeCS, FGlobalShader);
 
-	using FPermutationDomain = TShaderPermutationDomain<FSampleCloudSkyAO, FSecondAtmosphereLight, FSampleOpaqueShadow, FSampleCloudShadow, FSeparateMieAndRayleighScattering>;
+	using FPermutationDomain = TShaderPermutationDomain<FSampleCloudSkyAO, FSecondAtmosphereLight, FSampleOpaqueShadow, FSampleCloudShadow, FSeparateMieAndRayleighScattering, FRealTimeReflectionLUT>;
 
 public:
 	const static uint32 GroupSize = 4;
@@ -957,6 +997,7 @@ public:
 		SHADER_PARAMETER_STRUCT_REF(FAtmosphereUniformShaderParameters, Atmosphere)
 		SHADER_PARAMETER_STRUCT_REF(FSkyAtmosphereInternalCommonParameters, SkyAtmosphere)
 		SHADER_PARAMETER_STRUCT_REF(FViewUniformShaderParameters, ViewUniformBuffer)
+		SHADER_PARAMETER_STRUCT_REF(FSkyAtmosphereRealTimeReflectionLUTParameters, SkyAtmosphereRealTimeReflectionLUTUniformBuffer)
 		SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture3D<float4>, CameraAerialPerspectiveVolumeUAV)
 		SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture3D<float4>, CameraAerialPerspectiveVolumeMieOnlyUAV)
 		SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture3D<float4>, CameraAerialPerspectiveVolumeRayOnlyUAV)
@@ -1176,6 +1217,8 @@ void InitSkyAtmosphereForScene(FRHICommandListImmediate& RHICmdList, FRDGBuilder
 		EPixelFormat TextureLUTFormat = GetSkyLutTextureFormat(Scene->GetFeatureLevel());
 		EPixelFormat TextureLUTSmallFormat = GetSkyLutSmallTextureFormat();
 
+		bool bCachedLUTsResourcesAreTheSame = true;
+
 		//
 		// Initialise per scene/atmosphere resources
 		//
@@ -1187,7 +1230,7 @@ void InitSkyAtmosphereForScene(FRHICommandListImmediate& RHICmdList, FRDGBuilder
 			Desc = FPooledRenderTargetDesc::Create2DDesc(
 				FIntPoint(TransmittanceLutWidth, TransmittanceLutHeight),
 				TranstmittanceLUTUseSmallFormat ? TextureLUTSmallFormat : TextureLUTFormat, FClearValueBinding::None, TexCreate_None, TexCreate_ShaderResource | TexCreate_UAV, false);
-			GRenderTargetPool.FindFreeElement(RHICmdList, Desc, TransmittanceLutTexture, TEXT("SkyAtmosphere.TransmittanceLut"));
+			bCachedLUTsResourcesAreTheSame = GRenderTargetPool.FindFreeElement(RHICmdList, Desc, TransmittanceLutTexture, TEXT("SkyAtmosphere.TransmittanceLut")) && bCachedLUTsResourcesAreTheSame;
 		}
 		else
 		{
@@ -1198,7 +1241,13 @@ void InitSkyAtmosphereForScene(FRHICommandListImmediate& RHICmdList, FRDGBuilder
 		Desc = FPooledRenderTargetDesc::Create2DDesc(
 			FIntPoint(MultiScatteredLuminanceLutWidth, MultiScatteredLuminanceLutHeight),
 			TextureLUTFormat, FClearValueBinding::None, TexCreate_None, TexCreate_ShaderResource | TexCreate_UAV, false);
-		GRenderTargetPool.FindFreeElement(RHICmdList, Desc, MultiScatteredLuminanceLutTexture, TEXT("SkyAtmosphere.MultiScatteredLuminanceLut"));
+		bCachedLUTsResourcesAreTheSame = GRenderTargetPool.FindFreeElement(RHICmdList, Desc, MultiScatteredLuminanceLutTexture, TEXT("SkyAtmosphere.MultiScatteredLuminanceLut")) && bCachedLUTsResourcesAreTheSame;
+
+		// If the resources have changed, we must recache them.
+		if (!bCachedLUTsResourcesAreTheSame)
+		{
+			Scene->SetCachedTransmittanceAndMultiScatteringLUTsVersion(0);
+		}
 
 		if (CVarSkyAtmosphereDistantSkyLightLUT.GetValueOnRenderThread() > 0)
 		{
@@ -1361,10 +1410,23 @@ void FSceneRenderer::RenderSkyAtmosphereLookUpTables(FRDGBuilder& GraphBuilder, 
 
 	ERDGPassFlags PassFlag = CVarSkyAtmosphereAsyncCompute.GetValueOnAnyThread() ? ERDGPassFlags::AsyncCompute : ERDGPassFlags::Compute;
 
+	bool bEvaluateTransmittanceAndMultiScatteringLUTs = false;
+	const FAtmosphereSetup& AtmosphereSetup = SkyAtmosphereSceneProxy.GetAtmosphereSetup();
+	const uint32 IncomingTransmittanceAndMultiScatteringLUTsVersion = AtmosphereSetup.GetTransmittanceAndMultiScatteringLUTsVersion();
+	uint32 CachedTransmittanceAndMultiScatteringLUTsVersion = Scene->GetCachedTransmittanceAndMultiScatteringLUTsVersion();
+	if (CachedTransmittanceAndMultiScatteringLUTsVersion==0 
+		|| IncomingTransmittanceAndMultiScatteringLUTsVersion != CachedTransmittanceAndMultiScatteringLUTsVersion
+		|| CVarSkyAtmosphereStateVersioning.GetValueOnAnyThread() == false)
+	{
+		bEvaluateTransmittanceAndMultiScatteringLUTs = true;
+		Scene->SetCachedTransmittanceAndMultiScatteringLUTsVersion(IncomingTransmittanceAndMultiScatteringLUTsVersion);
+	}
+
 	// Transmittance LUT
 	FGlobalShaderMap* GlobalShaderMap = GetGlobalShaderMap(FeatureLevel);
-	if (CVarSkyAtmosphereTransmittanceLUT.GetValueOnRenderThread() > 0)
+	if (bEvaluateTransmittanceAndMultiScatteringLUTs && CVarSkyAtmosphereTransmittanceLUT.GetValueOnRenderThread() > 0)
 	{
+		RDG_EVENT_SCOPE(GraphBuilder, "SkyAtmosphere::TransmittanceLut");
 		TShaderMapRef<FRenderTransmittanceLutCS> ComputeShader(GlobalShaderMap);
 
 		FRenderTransmittanceLutCS::FParameters * PassParameters = GraphBuilder.AllocParameters<FRenderTransmittanceLutCS::FParameters>();
@@ -1379,7 +1441,9 @@ void FSceneRenderer::RenderSkyAtmosphereLookUpTables(FRDGBuilder& GraphBuilder, 
 	}
 
 	// Multi-Scattering LUT
+	if(bEvaluateTransmittanceAndMultiScatteringLUTs)
 	{
+		RDG_EVENT_SCOPE(GraphBuilder, "SkyAtmosphere::MultiScatteringLut");
 		FRenderMultiScatteredLuminanceLutCS::FPermutationDomain PermutationVector;
 		PermutationVector.Set<FHighQualityMultiScatteringApprox>(bHighQualityMultiScattering);
 		TShaderMapRef<FRenderMultiScatteredLuminanceLutCS> ComputeShader(GlobalShaderMap, PermutationVector);
@@ -1402,6 +1466,7 @@ void FSceneRenderer::RenderSkyAtmosphereLookUpTables(FRDGBuilder& GraphBuilder, 
 	// Distant Sky Light LUT
 	if(CVarSkyAtmosphereDistantSkyLightLUT.GetValueOnRenderThread() > 0)
 	{
+		RDG_EVENT_SCOPE(GraphBuilder, "SkyAtmosphere::DistantSkyLightLut");
 		FRDGBufferRef DistantSkyLightLutBuffer = GraphBuilder.RegisterExternalBuffer(SkyInfo.GetDistantSkyLightLutBuffer());
 		FRDGBufferUAVRef DistantSkyLightLutBufferUAV = GraphBuilder.CreateUAV(FRDGBufferUAVDesc(DistantSkyLightLutBuffer, PF_A32B32G32R32F));
 		FRDGBufferRef MobileDistantSkyLightLutBuffer = GraphBuilder.RegisterExternalBuffer(SkyInfo.GetMobileDistantSkyLightLutBuffer());
@@ -1469,48 +1534,39 @@ void FSceneRenderer::RenderSkyAtmosphereLookUpTables(FRDGBuilder& GraphBuilder, 
 	const bool bRealTimeReflectionCapture360APLutTexture = Views.Num() > 0 && Scene->SkyLight && Scene->SkyLight->bRealTimeCaptureEnabled && (Views[0].bSceneHasSkyMaterial || Scene->HasVolumetricCloud());
 	if (bRealTimeReflectionCaptureSkyAtmosphereViewLutTexture || bRealTimeReflectionCapture360APLutTexture)
 	{
-		FViewInfo& View = Views[0];
-		const float AerialPerspectiveStartDepthInCm = GetValidAerialPerspectiveStartDepthInCm(View, SkyAtmosphereSceneProxy);
-
-		FViewUniformShaderParameters ReflectionViewParameters = *View.CachedViewUniformShaderParameters;
-		FViewMatrices ViewMatrices = View.ViewMatrices;
-		ViewMatrices.HackRemoveTemporalAAProjectionJitter();
-		ViewMatrices.UpdateViewMatrix(Scene->SkyLight->CapturePosition, FRotator(EForceInit::ForceInitToZero));
-		View.SetupCommonViewUniformBufferParameters(
-			ReflectionViewParameters,
-			View.ViewRect.Size(), 1,
-			View.ViewRect,
-			ViewMatrices,
-			ViewMatrices
-		);
-
-		// LUTs still need to be pre-exposed as usual so we set reflection to 0.
-		ReflectionViewParameters.RealTimeReflectionCapture = 0.0f;
+		FViewInfo& ViewForReflection = Views[0];
+		const float AerialPerspectiveStartDepthInCm = GetValidAerialPerspectiveStartDepthInCm(ViewForReflection, SkyAtmosphereSceneProxy);
 
 		// Setup a constant referential for each of the faces of the dynamic reflection capture.
-		const FAtmosphereSetup& AtmosphereSetup = SkyAtmosphereSceneProxy.GetAtmosphereSetup();
 		const FVector3f SkyViewLutReferentialForward = FVector3f(1.0f, 0.0f, 0.0f);
 		const FVector3f SkyViewLutReferentialRight = FVector3f(0.0f, 1.0f, 0.0f);
 		FVector3f SkyCameraTranslatedWorldOrigin;
 		FMatrix44f SkyViewLutReferential;
 		FVector4f TempSkyPlanetData;
 		AtmosphereSetup.ComputeViewData(
-			Scene->SkyLight->CapturePosition, View.ViewMatrices.GetPreViewTranslation(), SkyViewLutReferentialForward, SkyViewLutReferentialRight,
+			Scene->SkyLight->CapturePosition, ViewForReflection.ViewMatrices.GetPreViewTranslation(), SkyViewLutReferentialForward, SkyViewLutReferentialRight,
 			SkyCameraTranslatedWorldOrigin, TempSkyPlanetData, SkyViewLutReferential);
-		ReflectionViewParameters.SkyPlanetTranslatedWorldCenterAndViewHeight = TempSkyPlanetData;
-		ReflectionViewParameters.SkyCameraTranslatedWorldOrigin = SkyCameraTranslatedWorldOrigin;
-		ReflectionViewParameters.SkyViewLutReferential = SkyViewLutReferential;
+
+		// Here, it would be convenient to create a new ViewUB using Scene->SkyLight->CapturePosition,
+		// while setting up correct view parameters such as SkyPlanetTranslatedWorldCenterAndViewHeight, SkyViewLutReferential, etc.
+		// But this is expenssive and can increase the cost of that function by 3 on low end platform.
+		// As an optimisation to avoid creating a new View UB, shaders will fetch from constants what they need.
+		FSkyAtmosphereRealTimeReflectionLUTParameters Parameters;
+		Parameters.SkyViewLutReferential = SkyViewLutReferential;
+		Parameters.SkyPlanetTranslatedWorldCenterAndViewHeight = TempSkyPlanetData;
+		Parameters.SkyCameraTranslatedWorldOrigin = SkyCameraTranslatedWorldOrigin;
+		Parameters.RealTimeReflectionCapture = 0.0f;
+		TUniformBufferRef<FSkyAtmosphereRealTimeReflectionLUTParameters> SkyAtmosphereRealTimeReflectionLUTUB = TUniformBufferRef<FSkyAtmosphereRealTimeReflectionLUTParameters>::CreateUniformBufferImmediate(Parameters, UniformBuffer_SingleFrame);
 
 		FVolumetricCloudRenderSceneInfo* CloudInfo = Scene->GetVolumetricCloudSceneInfo();
 		FCloudShadowAOData CloudShadowAOData;
-		GetCloudShadowAOData(CloudInfo, View, GraphBuilder, CloudShadowAOData);
+		GetCloudShadowAOData(CloudInfo, ViewForReflection, GraphBuilder, CloudShadowAOData);
 		const bool bShouldSampleCloudShadow = CloudShadowAOData.bShouldSampleCloudShadow && (CloudShadowOnAtmosphereStrength0 > 0.0f || CloudShadowOnAtmosphereStrength1 > 0.0f);
-
-		TUniformBufferRef<FViewUniformShaderParameters> ReflectionViewUniformBuffer = TUniformBufferRef<FViewUniformShaderParameters>::CreateUniformBufferImmediate(ReflectionViewParameters, UniformBuffer_SingleFrame);
 
 		if (bRealTimeReflectionCaptureSkyAtmosphereViewLutTexture)
 		{
-			FIntVector SkyViewLutSize = View.SkyAtmosphereViewLutTexture->GetDesc().GetSize();
+			RDG_EVENT_SCOPE(GraphBuilder, "SkyAtmosphere::RealTimeCaptureSkyViewLut");
+			FIntVector SkyViewLutSize = ViewForReflection.SkyAtmosphereViewLutTexture->GetDesc().GetSize();
 			FRDGTextureRef RealTimeReflectionCaptureSkyAtmosphereViewLutTexture = GraphBuilder.CreateTexture(
 				FRDGTextureDesc::Create2D(FIntPoint(SkyViewLutSize.X, SkyViewLutSize.Y), GetSkyLutTextureFormat(Scene->GetFeatureLevel()), FClearValueBinding::None,
 					TexCreate_ShaderResource | TexCreate_UAV), TEXT("SkyAtmosphere.RealTimeSkyCapViewLut"));
@@ -1521,12 +1577,14 @@ void FSceneRenderer::RenderSkyAtmosphereLookUpTables(FRDGBuilder& GraphBuilder, 
 			PermutationVector.Set<FSecondAtmosphereLight>(bSecondAtmosphereLightEnabled);
 			PermutationVector.Set<FSampleOpaqueShadow>(false); // bShouldSampleOpaqueShadow); Off for now to not have to generate Light0Shadow and Light1Shadow
 			PermutationVector.Set<FSampleCloudShadow>(bShouldSampleCloudShadow);
-			TShaderMapRef<FRenderSkyViewLutCS> ComputeShader(View.ShaderMap, PermutationVector);
+			PermutationVector.Set<FRealTimeReflectionLUT>(true);
+			TShaderMapRef<FRenderSkyViewLutCS> ComputeShader(ViewForReflection.ShaderMap, PermutationVector);
 
 			FRenderSkyViewLutCS::FParameters* PassParameters = GraphBuilder.AllocParameters<FRenderSkyViewLutCS::FParameters>();
 			PassParameters->Atmosphere = Scene->GetSkyAtmosphereSceneInfo()->GetAtmosphereUniformBuffer();
 			PassParameters->SkyAtmosphere = SkyInfo.GetInternalCommonParametersUniformBuffer();
-			PassParameters->ViewUniformBuffer = ReflectionViewUniformBuffer;
+			PassParameters->ViewUniformBuffer = ViewForReflection.ViewUniformBuffer;
+			PassParameters->SkyAtmosphereRealTimeReflectionLUTUniformBuffer = SkyAtmosphereRealTimeReflectionLUTUB;
 			PassParameters->TransmittanceLutTextureSampler = SamplerLinearClamp;
 			PassParameters->MultiScatteredLuminanceLutTextureSampler = SamplerLinearClamp;
 			PassParameters->VolumetricCloudShadowMapTexture0Sampler = SamplerLinearClamp;
@@ -1556,7 +1614,8 @@ void FSceneRenderer::RenderSkyAtmosphereLookUpTables(FRDGBuilder& GraphBuilder, 
 
 		if (bRealTimeReflectionCapture360APLutTexture)
 		{
-			FIntVector CameraAPLutSize = View.SkyAtmosphereCameraAerialPerspectiveVolume->GetDesc().GetSize();
+			RDG_EVENT_SCOPE(GraphBuilder, "SkyAtmosphere::RealTimeCaptureCamera360VolumeLut");
+			FIntVector CameraAPLutSize = ViewForReflection.SkyAtmosphereCameraAerialPerspectiveVolume->GetDesc().GetSize();
 			EPixelFormat TextureAerialLUTFormat = (CVarSkyAtmosphereLUT32.GetValueOnAnyThread() != 0) ? PF_A32B32G32R32F : PF_FloatRGBA;
 			FRDGTextureRef RealTimeReflectionCaptureCamera360APLutTexture = GraphBuilder.CreateTexture(
 				FRDGTextureDesc::Create3D(CameraAPLutSize, TextureAerialLUTFormat, FClearValueBinding::None, 
@@ -1569,12 +1628,14 @@ void FSceneRenderer::RenderSkyAtmosphereLookUpTables(FRDGBuilder& GraphBuilder, 
 			PermutationVector.Set<FSampleOpaqueShadow>(false); // bShouldSampleOpaqueShadow); Off for now to not have to generate Light0Shadow and Light1Shadow
 			PermutationVector.Set<FSampleCloudShadow>(bShouldSampleCloudShadow);
 			PermutationVector.Set<FSeparateMieAndRayleighScattering>(false);	// Not for reflections for now
-			TShaderMapRef<FRenderCameraAerialPerspectiveVolumeCS> ComputeShader(View.ShaderMap, PermutationVector);
+			PermutationVector.Set<FRealTimeReflectionLUT>(true);
+			TShaderMapRef<FRenderCameraAerialPerspectiveVolumeCS> ComputeShader(ViewForReflection.ShaderMap, PermutationVector);
 
 			FRenderCameraAerialPerspectiveVolumeCS::FParameters* PassParameters = GraphBuilder.AllocParameters<FRenderCameraAerialPerspectiveVolumeCS::FParameters>();
 			PassParameters->Atmosphere = Scene->GetSkyAtmosphereSceneInfo()->GetAtmosphereUniformBuffer();
 			PassParameters->SkyAtmosphere = SkyInfo.GetInternalCommonParametersUniformBuffer();
-			PassParameters->ViewUniformBuffer = ReflectionViewUniformBuffer;
+			PassParameters->ViewUniformBuffer = ViewForReflection.ViewUniformBuffer;
+			PassParameters->SkyAtmosphereRealTimeReflectionLUTUniformBuffer = SkyAtmosphereRealTimeReflectionLUTUB;
 			PassParameters->TransmittanceLutTextureSampler = SamplerLinearClamp;
 			PassParameters->MultiScatteredLuminanceLutTextureSampler = SamplerLinearClamp;
 			PassParameters->VolumetricCloudShadowMapTexture0Sampler = SamplerLinearClamp;
@@ -1641,17 +1702,20 @@ void FSceneRenderer::RenderSkyAtmosphereLookUpTables(FRDGBuilder& GraphBuilder, 
 
 		// Sky View LUT
 		{
+			RDG_EVENT_SCOPE(GraphBuilder, "SkyAtmosphere::SkyViewLut");
 			FRenderSkyViewLutCS::FPermutationDomain PermutationVector;
 			PermutationVector.Set<FSampleCloudSkyAO>(CloudShadowAOData.bShouldSampleCloudSkyAO);
 			PermutationVector.Set<FSecondAtmosphereLight>(bSecondAtmosphereLightEnabled);
 			PermutationVector.Set<FSampleOpaqueShadow>(bShouldSampleOpaqueShadow);
 			PermutationVector.Set<FSampleCloudShadow>(bShouldSampleCloudShadow);
+			PermutationVector.Set<FRealTimeReflectionLUT>(false);
 			TShaderMapRef<FRenderSkyViewLutCS> ComputeShader(View.ShaderMap, PermutationVector);
 
 			FRenderSkyViewLutCS::FParameters * PassParameters = GraphBuilder.AllocParameters<FRenderSkyViewLutCS::FParameters>();
 			PassParameters->Atmosphere = Scene->GetSkyAtmosphereSceneInfo()->GetAtmosphereUniformBuffer();
 			PassParameters->SkyAtmosphere = SkyInfo.GetInternalCommonParametersUniformBuffer();
 			PassParameters->ViewUniformBuffer = View.ViewUniformBuffer;
+			PassParameters->SkyAtmosphereRealTimeReflectionLUTUniformBuffer = GetDefaultSkyAtmosphereRealTimeReflectionLUTUniformBuffer();
 			PassParameters->TransmittanceLutTextureSampler = SamplerLinearClamp;
 			PassParameters->MultiScatteredLuminanceLutTextureSampler = SamplerLinearClamp;
 			PassParameters->VolumetricCloudShadowMapTexture0Sampler = SamplerLinearClamp;
@@ -1684,18 +1748,21 @@ void FSceneRenderer::RenderSkyAtmosphereLookUpTables(FRDGBuilder& GraphBuilder, 
 
 		// Camera Atmosphere Volume
 		{
+			RDG_EVENT_SCOPE(GraphBuilder, "SkyAtmosphere::CameraVolumeLut");
 			FRenderCameraAerialPerspectiveVolumeCS::FPermutationDomain PermutationVector;
 			PermutationVector.Set<FSampleCloudSkyAO>(CloudShadowAOData.bShouldSampleCloudSkyAO);
 			PermutationVector.Set<FSecondAtmosphereLight>(bSecondAtmosphereLightEnabled);
 			PermutationVector.Set<FSampleOpaqueShadow>(bShouldSampleOpaqueShadow);
 			PermutationVector.Set<FSampleCloudShadow>(bShouldSampleCloudShadow);
 			PermutationVector.Set<FSeparateMieAndRayleighScattering>(bSeparatedAtmosphereMieRayLeigh);
+			PermutationVector.Set<FRealTimeReflectionLUT>(false);
 			TShaderMapRef<FRenderCameraAerialPerspectiveVolumeCS> ComputeShader(View.ShaderMap, PermutationVector);
 
 			FRenderCameraAerialPerspectiveVolumeCS::FParameters * PassParameters = GraphBuilder.AllocParameters<FRenderCameraAerialPerspectiveVolumeCS::FParameters>();
 			PassParameters->Atmosphere = Scene->GetSkyAtmosphereSceneInfo()->GetAtmosphereUniformBuffer();
 			PassParameters->SkyAtmosphere = SkyInfo.GetInternalCommonParametersUniformBuffer();
 			PassParameters->ViewUniformBuffer = View.ViewUniformBuffer;
+			PassParameters->SkyAtmosphereRealTimeReflectionLUTUniformBuffer = GetDefaultSkyAtmosphereRealTimeReflectionLUTUniformBuffer();
 			PassParameters->TransmittanceLutTextureSampler = SamplerLinearClamp;
 			PassParameters->MultiScatteredLuminanceLutTextureSampler = SamplerLinearClamp;
 			PassParameters->VolumetricCloudShadowMapTexture0Sampler = SamplerLinearClamp;
@@ -1776,6 +1843,7 @@ void FSkyAtmospherePendingRDGResources::CommitToSceneAndViewUniformBuffers(FRDGB
 		View.SkyAtmosphereCameraAerialPerspectiveVolume = ConvertToExternalAccessTexture(GraphBuilder, ExternalAccessQueue, ViewResources[ViewIndex].SkyAtmosphereCameraAerialPerspectiveVolume, ERHIAccess::SRVMask, ERHIPipeline::All);
 	}
 
+	// We always need to run the conversion even if TransmittanceLut has not been written to, as long as RegisterExternalTexture has been called on it. This in order to finish any asynchronous resource transition.
 	check(TransmittanceLut);
 	SkyInfo.GetTransmittanceLutTexture() = ConvertToExternalAccessTexture(GraphBuilder, ExternalAccessQueue, TransmittanceLut, ERHIAccess::SRVMask, ERHIPipeline::All);
 }

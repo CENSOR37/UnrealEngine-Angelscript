@@ -2,6 +2,8 @@
 
 #include "PCGTextureReadback.h"
 
+#include "PCGComputeModule.h"
+
 #include "GlobalShader.h"
 #include "RHIGPUReadback.h"
 #include "RenderGraphUtils.h"
@@ -40,6 +42,7 @@ IMPLEMENT_GLOBAL_SHADER(FPCGTextureReadbackCS, "/PCGComputeShaders/PCGTextureRea
 
 void FPCGTextureReadbackInterface::Dispatch_RenderThread(FRHICommandListImmediate& RHICmdList, const FPCGTextureReadbackDispatchParams& Params, const TFunction<void(void* OutBuffer, int32 ReadbackWidth, int32 ReadbackHeight)>& AsyncCallback)
 {
+	LLM_SCOPE_BYTAG(PCGCompute);
 	check(Params.SourceTexture && Params.SourceSampler);
 
 	const bool bIsTextureArray = Params.SourceTexture->GetDesc().Dimension == ETextureDimension::Texture2DArray;
@@ -54,7 +57,7 @@ void FPCGTextureReadbackInterface::Dispatch_RenderThread(FRHICommandListImmediat
 			FRHITextureCreateDesc::Create2D(TEXT("PCGDummyTexture"), 1, 1, PF_G8)
 			.SetFlags(ETextureCreateFlags::ShaderResource);
 
-		FTextureRHIRef DummyTexture = RHICreateTexture(DummyTextureDesc);
+		FTextureRHIRef DummyTexture = RHICmdList.CreateTexture(DummyTextureDesc);
 
 		{
 			uint32 DestStride;
@@ -73,7 +76,7 @@ void FPCGTextureReadbackInterface::Dispatch_RenderThread(FRHICommandListImmediat
 			FRHITextureCreateDesc::Create2DArray(TEXT("PCGDummyTextureArray"), 1, 1, 1, PF_G8)
 			.SetFlags(ETextureCreateFlags::ShaderResource);
 
-		FTextureRHIRef DummyTexture = RHICreateTexture(DummyTextureDesc);
+		FTextureRHIRef DummyTexture = RHICmdList.CreateTexture(DummyTextureDesc);
 
 		{
 			uint32 DestStride;
@@ -99,7 +102,7 @@ void FPCGTextureReadbackInterface::Dispatch_RenderThread(FRHICommandListImmediat
 	check(TargetTextureDesc.IsValid());
 	
 	// Create temporary output texture
-	FTextureRHIRef OutputTexture = RHICreateTexture(TargetTextureDesc);
+	FTextureRHIRef OutputTexture = RHICmdList.CreateTexture(TargetTextureDesc);
 	PassParameters.OutputTexture = RHICmdList.CreateUnorderedAccessView(OutputTexture, FRHIViewDesc::CreateTextureUAV().SetDimensionFromTexture(OutputTexture));
 
 	TShaderMapRef<FPCGTextureReadbackCS> ComputeShader(GetGlobalShaderMap(GMaxRHIFeatureLevel));
@@ -138,6 +141,8 @@ void FPCGTextureReadbackInterface::Dispatch_RenderThread(FRHICommandListImmediat
 
 	auto RunnerFunc = [GPUTextureReadBackPtr = GPUTextureReadback.Release(), AsyncCallback, ExecuteAsync](auto&& RunnerFunc) -> void
 	{
+		LLM_SCOPE_BYTAG(PCGCompute);
+
 		if (GPUTextureReadBackPtr->IsReady())
 		{
 			int32 ReadbackWidth = 0, ReadbackHeight = 0;

@@ -12,7 +12,7 @@ using Log = EpicGames.Core.Log;
 
 namespace AutomatedPerfTest
 {
-	public class AutomatedPerfTestConfigBase : UnrealTestConfiguration
+	public class AutomatedPerfTestConfigBase : EpicGameTestConfig
 	{
 		/// <summary>
 		/// Used to override the test controller portion of the data source name
@@ -65,6 +65,18 @@ namespace AutomatedPerfTest
 		public bool DoFPSChart;
 
 		/// <summary>
+		/// Whether to wait for a debugger to attach to an APT launched test
+		/// </summary>
+		[AutoParamWithNames(false, "AutomatedPerfTest.WaitForAttach")]
+		public bool WaitForAttach;
+
+		/// <summary>
+		/// List of '+' separated platforms on which to use the null online subsystem service
+		/// </summary>
+		[AutoParamWithNames("AutomatedPerfTest.NullOSSPlatforms")]
+		public string NullOSSPlatforms;
+
+		/// <summary>
 		/// Whether to run the test with -llm
 		/// </summary>
 		[AutoParamWithNames(false, "AutomatedPerfTest.DoLLM")]
@@ -81,6 +93,12 @@ namespace AutomatedPerfTest
 		/// </summary>
 		[AutoParamWithNames(false, "AutomatedPerfTest.DoGPUReshape")]
 		public bool DoGPUReshape;
+
+		/// <summary>
+		/// The assigned GPU Reshape workspace
+		/// </summary>
+		[AutoParamWithNames("BasicWorkspace", "AutomatedPerfTest.GPUReshapeWorkspace")]
+		public string GPUReshapeWorkspace;
 
 		/// <summary>
 		/// Whether to lock dynamic resolution. This is applied automatically when GPUPerf test is run.
@@ -120,6 +138,13 @@ namespace AutomatedPerfTest
 		public bool UseShippingInsights;
 
 		/// <summary>
+		/// If true, this will pass `-WaitForDebugger` to Client command line parameters. This is helpful for local 
+		/// testing and local dev iteration. 
+		/// </summary>
+		[AutoParamWithNames(false, "AutomatedPerfTest.WaitForDebugger")]
+		public bool WaitForDebugger;
+
+		/// <summary>
 		/// Used to find the report type and report graph xmls for generating local reports
 		/// Defaults to those provided in the AutomatedPerfTesting plugin
 		/// </summary>
@@ -155,6 +180,38 @@ namespace AutomatedPerfTest
 		[AutoParamWithNames("", "AutomatedPerfTest.TestConfigName")]
 		public string TestConfigName = "";
 
+		/// <summary>
+		/// Overrides test build version. If empty, default build version will be used. 
+		/// </summary>
+		[AutoParamWithNames("", "AutomatedPerfTest.TestBuildVersion")]
+		public string TestBuildVersion = "";
+
+		/// <summary>
+		/// Overrides build version. If empty, default build version will be used. 
+		/// </summary>
+		[AutoParamWithNames("", "AutomatedPerfTest.BuildVersion")]
+		public string BuildVersion = "";
+
+		/// <summary>
+		/// Comma separated list of Bridges which will be initialized and invoked during configuration.
+		/// </summary>
+		[AutoParamWithNames("AutomatedPerfTest.NullBridge", "AutomatedPerfTest.ConfigBridges")]
+		public string ConfigBridges = "";
+
+		/// <summary>
+		/// Overrides managed account pool instance with the one provided. 
+		/// </summary>
+		[AutoParamWithNames("", "AutomatedPerfTest.ManagedAccountPool")]
+		public string ManagedAcountPool;
+
+		/// <summary>
+		/// Overrides default artifact output path by passing the artifact path to the client instance. 
+		/// This is useful if the project has set the artifact to output to a non-standard default output 
+		/// path causing report generation to fail because of missing CSV artifacts.
+		/// </summary>
+		[AutoParamWithNames(false, "AutomatedPerfTest.OverrideArtifactPath")]
+		public bool OverrideArtifactOutputPath;
+
 		public string DataSourceName;
 
 		/// <summary>
@@ -186,6 +243,10 @@ namespace AutomatedPerfTest
 
 		public override void ApplyToConfig(UnrealAppConfig AppConfig, UnrealSessionRole ConfigRole, IEnumerable<UnrealSessionRole> OtherRoles)
 		{
+			// disable MCP login
+			NoMCP = true;
+			RequiresLogin = false;
+
 			base.ApplyToConfig(AppConfig, ConfigRole, OtherRoles);
 
 			// Let the app know if we need to use extra debug memory before we 
@@ -223,5 +284,60 @@ namespace AutomatedPerfTest
 	
 	public class AutomatedMaterialPerfTestConfig : AutomatedPerfTestConfigBase
 	{
+	}
+	/// <summary>
+	/// ProfileGo Test config
+	/// </summary>
+	public class ProfileGoConfig 
+	{
+		[AutoParamWithNames("", "ProfileGoCmd")]
+		public string ProfileGoCommand;
+
+		[AutoParamWithNames("", "ProfileGo.Config")]
+		public string ConfigFile;
+
+		[AutoParamWithNames("Default", "ProfileGo")]
+		public string Scenario;
+
+		[AutoParamWithNames("", "ProfileGo.Precmds")]
+		public string PreCmds;
+
+		[AutoParamWithNames("", "ProfileGo.Run")]
+		public string RunCommands;
+
+		[AutoParamWithNames("", "ProfileGo.RunFirst")]
+		public string RunFirstCommands;
+
+		[AutoParamWithNames("", "ProfileGo.RunLast")]
+		public string RunLastCommands;
+
+		[AutoParamWithNames("", "ProfileGo.ExtraArgs")]
+		public string ExtraArgs;
+
+		[AutoParamWithNames(false, "ProfileGo.Uncapped")]
+		public bool bUncapped;
+
+		[AutoParamWithNames(true, "ProfileGo.Exit")]
+		public bool bExit;
+
+		[AutoParamWithNames(-1.0f, "ProfileGo.Settle")]
+		public float Settle;
+
+		[AutoParamWithNames(false, "ProfileGo.SkipSettle")]
+		public bool bSkipSettle;
+
+		[AutoParamWithNames(false, "ProfileGo.RetraceZ")]
+		public bool bRetraceZ;
+
+		[AutoParamWithNames(false, "ProfileGo.DisablePlayerInput")]
+		public bool bDisablePlayerInput;
+	}
+
+	/// <summary>
+	/// ProfileGo Test config
+	/// </summary>
+	public class AutomatedProfileGoTestConfig : AutomatedPerfTestConfigBase
+	{
+		public ProfileGoConfig ProfileGoConfig;
 	}
 }

@@ -6,6 +6,8 @@
 #include "DMEDefs.h"
 #include "Editor.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(DMBuildRequestSubsystem)
+
 UDMBuildRequestSubsystem* UDMBuildRequestSubsystem::Get()
 {
 	if (!GEditor)
@@ -96,7 +98,7 @@ void UDMBuildRequestSubsystem::ProcessBuildRequestList()
 
 	for (const FDMBuildRequestEntry& ToBuild : BuildRequestListLocal)
 	{
-		if (UObject* Object = FindObject<UObject>(nullptr, *ToBuild.AssetPath, false))
+		if (UObject* Object = FindObject<UObject>(nullptr, *ToBuild.AssetPath, EFindObjectFlags::None))
 		{
 			ProcessBuildRequest(Object, ToBuild.bDirtyAssets);
 		}

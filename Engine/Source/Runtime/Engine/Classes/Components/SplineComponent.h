@@ -5,11 +5,16 @@
 #include "CoreMinimal.h"
 #include "UObject/ObjectMacros.h"
 #include "Components/PrimitiveComponent.h"
-PRAGMA_DISABLE_INTERNAL_WARNINGS
-#include "Curves/Spline.h"
-PRAGMA_ENABLE_INTERNAL_WARNINGS
 #include "Math/InterpCurve.h"
+#include "BoxTypes.h"
+
+PRAGMA_DISABLE_EXPERIMENTAL_WARNINGS
+#include "Curves/Spline.h"
+PRAGMA_ENABLE_EXPERIMENTAL_WARNINGS
+
 #include "SplineComponent.generated.h"
+
+PRAGMA_DISABLE_EXPERIMENTAL_WARNINGS
 
 class FPrimitiveSceneProxy;
 class FPrimitiveDrawInterface;
@@ -40,6 +45,14 @@ namespace ESplineCoordinateSpace
 	};
 }
 
+UENUM()
+enum class ELastAuthority : uint8
+{
+	Unset,
+	Spline,
+	SplineCurves
+};
+
 UCLASS(Abstract, MinimalAPI)
 class USplineMetadata : public UObject
 {
@@ -47,21 +60,31 @@ class USplineMetadata : public UObject
 
 public:
 	/** Insert point before index, lerping metadata between previous and next key values */
-	ENGINE_API virtual void InsertPoint(int32 Index, float t, bool bClosedLoop) PURE_VIRTUAL(USplineMetadata::InsertPoint, );
+	virtual void InsertPoint(int32 Index, float t, bool bClosedLoop) PURE_VIRTUAL(USplineMetadata::InsertPoint, );
 	/** Update point at index by lerping metadata between previous and next key values */
-	ENGINE_API virtual void UpdatePoint(int32 Index, float t, bool bClosedLoop) PURE_VIRTUAL(USplineMetadata::UpdatePoint, );
-	ENGINE_API virtual void AddPoint(float InputKey) PURE_VIRTUAL(USplineMetadata::AddPoint, );
-	ENGINE_API virtual void RemovePoint(int32 Index) PURE_VIRTUAL(USplineMetadata::RemovePoint, );
-	ENGINE_API virtual void DuplicatePoint(int32 Index) PURE_VIRTUAL(USplineMetadata::DuplicatePoint, );
-	ENGINE_API virtual void CopyPoint(const USplineMetadata* FromSplineMetadata, int32 FromIndex, int32 ToIndex) PURE_VIRTUAL(USplineMetadata::CopyPoint, );
-	ENGINE_API virtual void Reset(int32 NumPoints) PURE_VIRTUAL(USplineMetadata::Reset, );
-	ENGINE_API virtual void Fixup(int32 NumPoints, USplineComponent* SplineComp) PURE_VIRTUAL(USplineMetadata::Fixup, );
+	virtual void UpdatePoint(int32 Index, float t, bool bClosedLoop) PURE_VIRTUAL(USplineMetadata::UpdatePoint, );
+	virtual void AddPoint(float InputKey) PURE_VIRTUAL(USplineMetadata::AddPoint, );
+	virtual void RemovePoint(int32 Index) PURE_VIRTUAL(USplineMetadata::RemovePoint, );
+	virtual void DuplicatePoint(int32 Index) PURE_VIRTUAL(USplineMetadata::DuplicatePoint, );
+	virtual void CopyPoint(const USplineMetadata* FromSplineMetadata, int32 FromIndex, int32 ToIndex) PURE_VIRTUAL(USplineMetadata::CopyPoint, );
+	virtual void Reset(int32 NumPoints) PURE_VIRTUAL(USplineMetadata::Reset, );
+	virtual void Fixup(int32 NumPoints, USplineComponent* SplineComp) PURE_VIRTUAL(USplineMetadata::Fixup, );
 };
 
 USTRUCT()
 struct FSplineCurves
 {
 	GENERATED_BODY()
+
+	static FSplineCurves FromSplineInterface(const FSpline& InProxy)
+	{
+		FSplineCurves NewCurve;
+		NewCurve.Position = InProxy.GetSplinePointsPosition();
+		NewCurve.Rotation = InProxy.GetSplinePointsRotation();
+		NewCurve.Scale = InProxy.GetSplinePointsScale();
+		NewCurve.UpdateSpline(NewCurve.Position.bIsLooped, false);
+		return NewCurve;
+	}
 	
 	/** Spline built from position data. */
 	UPROPERTY()
@@ -200,18 +223,21 @@ class USplineComponent : public UPrimitiveComponent
 {
 	GENERATED_UCLASS_BODY()
 
-private:
+protected:
 
-PRAGMA_DISABLE_INTERNAL_WARNINGS
-	UPROPERTY(Transient, DuplicateTransient, EditAnywhere, Category=Points)
+	UPROPERTY(EditAnywhere, Category=Points)
 	FSpline Spline;
-PRAGMA_ENABLE_INTERNAL_WARNINGS
 	
 public:
 
-	// Gives the name of the backing spline property to allow users
-	// the ability to correctly trigger property change events.
+	UFUNCTION(CallInEditor, Category="Spline")
+	void PopulateFromLegacy();
+
+	/** Return the name of the authoritative spline property. */
 	ENGINE_API static FName GetSplinePropertyName();
+
+	/** Return the set of names of the backing spline properties. */
+	ENGINE_API static TSet<FName> GetSplinePropertyNames();
 	
 	UPROPERTY(EditAnywhere, Replicated, Category=Points)
 	FSplineCurves SplineCurves;
@@ -281,9 +307,30 @@ private:
 	UPROPERTY(EditAnywhere, Replicated, Category = Spline, meta=(EditCondition="bLoopPositionOverride"))
 	float LoopPosition;
 
+private:
+	
+	/** Material used for rendering spline segments. */
+	UPROPERTY(Transient)
+	TSoftObjectPtr<UMaterialInterface> LineMaterial = nullptr;
+
+	/** Material used for rendering spline points. */
+	UPROPERTY(Transient)
+	TSoftObjectPtr<UMaterialInterface> PointMaterial = nullptr;
+
+	/** Holds a strong reference to LineMaterial once loaded. */
+	UPROPERTY(Transient)
+	TObjectPtr<UMaterialInterface> LineMaterialLifetimePtr = nullptr;
+
+	/** Holds a strong reference to PointMaterial once loaded. */
+	UPROPERTY(Transient)
+	TObjectPtr<UMaterialInterface> PointMaterialLifetimePtr = nullptr;
+
+	int32 LineMaterialLoadID = INDEX_NONE;
+	int32 PointMaterialLoadID = INDEX_NONE;
+	
 public:
 	/** Default up vector in local space to be used when calculating transforms along the spline */
-	UPROPERTY(EditAnywhere, Replicated, BlueprintReadWrite, Category = Spline)
+	UPROPERTY(EditAnywhere, Replicated, BlueprintReadWrite, Category = Spline, meta=(Spatial))
 	FVector DefaultUpVector;
 
 #if WITH_EDITORONLY_DATA
@@ -324,9 +371,11 @@ public:
 	ENGINE_API virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
 	ENGINE_API virtual void Serialize(FArchive& Ar) override;
 	ENGINE_API virtual void PostLoad() override;
+	ENGINE_API virtual void OnRegister() override;
 	ENGINE_API virtual bool GetIgnoreBoundsForEditorFocus() const override;
 #if WITH_EDITOR
 	ENGINE_API virtual void PostEditChangeChainProperty(FPropertyChangedChainEvent& PropertyChangedEvent) override;
+	ENGINE_API virtual void PostTransacted(const FTransactionObjectEvent& TransactionEvent) override;
 #endif
 	//~ End UObject Interface
 
@@ -336,6 +385,7 @@ public:
 
 #if UE_ENABLE_DEBUG_DRAWING
 	//~ Begin UPrimitiveComponent Interface.
+	ENGINE_API virtual void GetUsedMaterials(TArray<UMaterialInterface*>& OutMaterials, bool bGetDebugMaterials = false) const override;
 	ENGINE_API virtual FPrimitiveSceneProxy* CreateSceneProxy() override;
 #endif
 	
@@ -354,7 +404,21 @@ public:
 
 	// Safe for caching spline data in the legacy format. Will auto convert data if necessary.
 	ENGINE_API FSplineCurves GetSplineCurves() const;
+	ENGINE_API FSpline GetSpline() const;
+	ENGINE_API void SetSpline(const FSpline& InSpline);
 	ENGINE_API void SetSpline(const FSplineCurves& InSplineCurves);
+
+	UE_EXPERIMENTAL(5.7, "Spline change notifications are experimental while the API is under active development.")
+	FSimpleMulticastDelegate& GetOnSplineChanged() { return OnSplineChanged; }
+
+	UE_EXPERIMENTAL(5.7, "Spline update notifications are experimental while the API is under active development.")
+	FSimpleMulticastDelegate& GetOnSplineUpdated() { return OnSplineUpdated; }
+
+	UE_EXPERIMENTAL(5.7, "Spline display setting change notifications are experimental while the API is under active development.")
+	FSimpleMulticastDelegate& GetOnSplineDisplayChanged() { return OnSplineDisplayChanged; }
+	
+	/** Reset all spline data to match the current state of SplineCurves */
+	void SynchronizeSplines() { SetSpline(WarninglessSplineCurves()); }
 
 	ENGINE_API int32 GetVersion() const;
 	ENGINE_API const FInterpCurveVector& GetSplinePointsPosition() const;
@@ -379,10 +443,12 @@ public:
 	virtual bool AllowsSplinePointLeaveTangentEditing() const { return true; }
 
 	ENGINE_API void ApplyComponentInstanceData(struct FSplineInstanceData* ComponentInstanceData, const bool bPostUCS);
+	ENGINE_API void ApplyComponentInstanceData(struct FSplineComponentInstanceData* ComponentInstanceData, const bool bPostUCS);
 	
 	/** Reset the spline to its default shape (a spline of two points) */
 	ENGINE_API void ResetToDefault();
 	ENGINE_API bool CanResetToDefault() const;
+	ENGINE_API static FSpline GetDefaultSpline();
 
 	/** Update the spline tangents and SplineReparamTable */
 	UFUNCTION(BlueprintCallable, Category = Spline)
@@ -647,6 +713,10 @@ public:
 	UFUNCTION(BlueprintCallable, Category = Spline)
 	ENGINE_API FVector GetDefaultUpVector(ESplineCoordinateSpace::Type CoordinateSpace) const;
 
+	/** Convert a time value (in the range [0, Duration]) to an input key. */
+	UFUNCTION(BlueprintCallable, Category = Spline)
+	ENGINE_API float GetInputKeyValueAtTime(float Time) const;
+
 	/** Given a distance along the length of this spline, return the corresponding input key at that point */
 	/** This method has been deprecated because it was incorrectly returning the input key at time. To maintain the same behavior,
 	 *  replace it with GetTimeAtDistanceAlongSpline. To actually get the input key, instead call GetInputKeyValueAtDistanceAlongSpline. */
@@ -842,6 +912,42 @@ public:
 	/** Given a threshold and start and end time range, returns a list of vertices along the spline that, treated as a list of segments (polyline), matches the spline shape in that range. Also fills a list of corresponding distances along the spline for each point. */
 	UFUNCTION(BlueprintPure = false, Category = Spline)
 	ENGINE_API bool ConvertSplineToPolyline_InTimeRange(ESplineCoordinateSpace::Type CoordinateSpace, const float MaxSquareDistanceFromSpline, float StartTimeAlongSpline, float EndTimeAlongSpline, bool bUseConstantVelocity, TArray<FVector>& OutPoints, TArray<double>& OutDistancesAlongSpline, bool bAllowWrappingIfClosed = true) const;
+
+	/* ---- Metadata API ---- */
+	
+	/**
+	 * @return True if this component currently supports arbitrary attribute channels, false otherwise.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Spline|Metadata")
+	ENGINE_API bool SupportsAttributes() const;
+
+	/**
+	 * Remove an attribute channel.
+	 * @param PropertyName The name of the channel to remove.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Spline|Metadata")
+	ENGINE_API bool RemovePropertyChannel(FName PropertyName);
+	
+	/**
+	 * Get the number of attribute values in a specified attribute channel.
+	 * @param PropertyName The name of the attribute channel.
+	 * @return The number of attribute values in the specified channel.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Spline|Metadata")
+	ENGINE_API int32 GetNumberOfPropertyValues(FName PropertyName) const;
+		
+	/**
+	 * @return An array of all float attribute channel names.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Spline|Metadata")
+	ENGINE_API TArray<FName> GetFloatPropertyChannels() const;
+
+	/**
+	 * Create a float attribute channel.
+	 * @param PropertyName The desired name of the new attribute channel.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Spline|Metadata")
+	ENGINE_API void CreateFloatPropertyChannel(FName PropertyName);
 	
 	/**
 	 * Get a float attribute value by parameter.
@@ -853,13 +959,59 @@ public:
 	ENGINE_API float GetFloatPropertyAtSplineInputKey(float InKey, FName PropertyName) const;
 
 	/**
-	 * Get a vector attribute value by parameter.
-	 * @param InKey The parameter to use when evaluating the specified attribute channel.
-	 * @param PropertyName The name of the attribute channel to evaluate.
+	 * Add a float attribute value by parameter.
+	 * @param InKey The desired attribute parameter.
+	 * @param Value The desired attribute value.
+	 * @param PropertyName The name of the attribute channel that will contain the new attribute value.
+	 * @return The index of the new attribute.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Spline|Metadata")
+	ENGINE_API int32 SetFloatPropertyAtSplineInputKey(float InKey, float Value, FName PropertyName) const;
+	
+	/**
+	 * Get a float attribute parameter by index.
+	 * @param Index The index of the specified attribute.
+	 * @param PropertyName The name of the attribute channel containing the specified attribute.
+	 * @return The attribute parameter.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Spline|Metadata")
+	ENGINE_API float GetFloatPropertyInputKeyAtIndex(int32 Index, FName PropertyName) const;
+
+	/**
+	 * Set a float attribute parameter by index.
+	 * @param Index The index of the specified attribute.
+	 * @param InKey The desired attribute parameter.
+	 * @param PropertyName The name of the attribute channel containing the specified attribute.
+	 * @return The index of the specified attribute after changing the attribute parameter (it can change).
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Spline|Metadata")
+	ENGINE_API int32 SetFloatPropertyInputKeyAtIndex(int32 Index, float InKey, FName PropertyName);
+
+	/**
+	 * Get a float attribute value by index.
+	 * @param Index The index of the specified attribute.
+	 * @param PropertyName The name of the attribute channel containing the specified attribute.
 	 * @return The attribute value.
 	 */
 	UFUNCTION(BlueprintCallable, Category = "Spline|Metadata")
-	ENGINE_API FVector GetVectorPropertyAtSplineInputKey(float InKey, FName PropertyName) const;
+	ENGINE_API float GetFloatPropertyAtIndex(int32 Index, FName PropertyName) const;
+
+	/**
+	 * Set a float attribute value by index.
+	 * @param Index The index of the specified attribute.
+	 * @param Value The desired attribute value.
+	 * @param PropertyName The name of the attribute channel containing the specified attribute.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Spline|Metadata")
+	ENGINE_API void SetFloatPropertyAtIndex(int32 Index, float Value, FName PropertyName);
+
+	/**
+	 * Remove an attribute value by index.
+	 * @param Index The index of the specified attribute.
+	 * @param PropertyName The name of the attribute channel containing the specified attribute.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Spline|Metadata")
+	ENGINE_API void RemovePropertyAtIndex(int32 Index, FName PropertyName);
 
 	// todo: deprecate
 	FInterpCurveVector& GetSplinePointsPosition() { return WarninglessSplineCurves().Position; }
@@ -870,8 +1022,20 @@ protected:
 
 	/** Returns the length of the specified spline segment up to the parametric value given */
 	ENGINE_API float GetSegmentLength(const int32 Index, const float Param = 1.0f) const;
+
+	/** Delegate broadcast any time the spline has potentially been mutated. */
+	FSimpleMulticastDelegate OnSplineChanged;
+
+	/** Delegate broadcast any time UpdateSpline is called (regardless of whether or not the spline has changed). */
+	FSimpleMulticastDelegate OnSplineUpdated;
+
+	/** Delegate broadcast any time the spline's visualization properties have changed. */
+	FSimpleMulticastDelegate OnSplineDisplayChanged;
 	
 private:
+	
+	/** Returns an interval representing the full range of valid input keys, or an empty interval if the spline is empty. */
+	UE::Geometry::FInterval1f GetInputKeyRange() const;
 	
 	/**
 	 * This function takes on the roles of the previously existing functions GetPositionPointSafe, GetRotationPointSafe, and GetScalePointSafe.
@@ -908,6 +1072,12 @@ PRAGMA_DISABLE_DEPRECATION_WARNINGS
 PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	}
 
+	UPROPERTY()
+	ELastAuthority LastAuthority = ELastAuthority::Unset;
+	
+	/** Checks for consistency between Spline and SplineCurves. */
+	bool Validate() const;
+	
 	/** Set the SplineCurves with the default shape i.e. a spline of two points (Used by default constructor) */
 	ENGINE_API void SetDefaultSpline();
 
@@ -962,6 +1132,50 @@ public:
 	FSplineCurves SplineCurvesPreUCS;
 };
 
+/** Used to store spline data during RerunConstructionScripts */
+USTRUCT()
+struct FSplineComponentInstanceData : public FSceneComponentInstanceData
+{
+	GENERATED_BODY()
+public:
+	FSplineComponentInstanceData()
+		: bSplineHasBeenEdited(false)
+	{}
+	explicit FSplineComponentInstanceData(const USplineComponent* SourceComponent)
+		: FSceneComponentInstanceData(SourceComponent)
+		, bSplineHasBeenEdited(false)
+	{}
+	explicit FSplineComponentInstanceData(const USplineComponent* SourceComponent, const FSpline& SourceSpline)
+		: FSceneComponentInstanceData(SourceComponent)
+		, bSplineHasBeenEdited(false)
+		, Spline(SourceSpline)
+	{}
+	virtual ~FSplineComponentInstanceData() = default;
+
+	virtual bool ContainsData() const override
+	{
+		return Super::ContainsData() || bSplineHasBeenEdited;
+	}
+
+	virtual void ApplyToComponent(UActorComponent* Component, const ECacheApplyPhase CacheApplyPhase) override
+	{
+		Super::ApplyToComponent(Component, CacheApplyPhase);
+		CastChecked<USplineComponent>(Component)->ApplyComponentInstanceData(this, (CacheApplyPhase == ECacheApplyPhase::PostUserConstructionScript));
+	}
+
+	UPROPERTY()
+	bool bSplineHasBeenEdited;
+
+	UPROPERTY()
+	FSpline Spline;
+
+	UPROPERTY()
+	bool bClosedLoop = false;
+
+	UPROPERTY()
+	FSpline SplinePreUCS;
+};
+
 ENGINE_API EInterpCurveMode ConvertSplinePointTypeToInterpCurveMode(ESplinePointType::Type SplinePointType);
 ENGINE_API ESplinePointType::Type ConvertInterpCurveModeToSplinePointType(EInterpCurveMode InterpCurveMode);
 
@@ -980,3 +1194,5 @@ inline FRotator USplineComponent::GetWorldRotationAtDistanceAlongSpline(float Di
 inline FVector USplineComponent::GetWorldLocationAtTime(float Time, bool bUseConstantVelocity) const { return GetLocationAtTime(Time, ESplineCoordinateSpace::World, bUseConstantVelocity); }
 inline FVector USplineComponent::GetWorldDirectionAtTime(float Time, bool bUseConstantVelocity) const { return GetDirectionAtTime(Time, ESplineCoordinateSpace::World, bUseConstantVelocity); }
 inline FRotator USplineComponent::GetWorldRotationAtTime(float Time, bool bUseConstantVelocity) const { return GetRotationAtTime(Time, ESplineCoordinateSpace::World, bUseConstantVelocity); }
+
+PRAGMA_ENABLE_EXPERIMENTAL_WARNINGS

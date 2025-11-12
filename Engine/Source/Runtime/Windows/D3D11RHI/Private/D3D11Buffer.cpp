@@ -136,11 +136,13 @@ void FD3D11DynamicRHI::FinalizeCreateBufferInternal(FD3D11Buffer* Buffer, TConst
 		}
 	}
 
-	if (FName BufferName = Buffer->GetName(); BufferName != NAME_None)
+#if RHI_USE_RESOURCE_DEBUG_NAME
+	if (const FName BufferName = Buffer->GetName(); BufferName != NAME_None)
 	{
 		const FAnsiString BufferNameString(BufferName.ToString());
-		BufferResource->SetPrivateData(WKPDID_D3DDebugObjectName, BufferNameString.Len() + 1, *BufferNameString);
+		SetD3D11ObjectName(BufferResource, BufferNameString);
 	}
+#endif
 
 	Buffer->Resource = BufferResource;
 
@@ -201,7 +203,7 @@ FRHIBufferInitializer FD3D11DynamicRHI::RHICreateBufferInitializer(FRHICommandLi
 		void* UploadMemory = FMemory::Malloc(CreateDesc.Size, 16);
 
 		return UE::RHICore::FCustomBufferInitializer(RHICmdList, Buffer, UploadMemory, CreateDesc.Size,
-			[this, Buffer = TRefCountPtr<FD3D11Buffer>(Buffer), UploadMemory = UE::RHICore::FScopedMemory(UploadMemory)](FRHICommandListBase& RHICmdList) mutable
+			[this, Buffer = TRefCountPtr<FD3D11Buffer>(Buffer), UploadMemory = UE::RHICore::FInitializerScopedMemory(UploadMemory)](FRHICommandListBase& RHICmdList) mutable
 			{
 				FinalizeCreateBufferInternal(Buffer, TConstArrayView<uint8>(reinterpret_cast<const uint8*>(UploadMemory.Pointer), Buffer->GetDesc().Size));
 				return TRefCountPtr<FRHIBuffer>(MoveTemp(Buffer));
@@ -366,14 +368,11 @@ void FD3D11DynamicRHI::RHIReplaceResources(FRHICommandListBase& RHICmdList, TArr
 
 void FD3D11DynamicRHI::RHIBindDebugLabelName(FRHICommandListBase& RHICmdList, FRHIBuffer* BufferRHI, const TCHAR* Name)
 {
-	check(BufferRHI);
-	FName DebugName(Name);
-	BufferRHI->SetName(DebugName);
 #if RHI_USE_RESOURCE_DEBUG_NAME
-	FD3D11Buffer* BufferD3D = ResourceCast(BufferRHI);
-	if (BufferD3D->Resource != nullptr)
-	{
-		BufferD3D->Resource->SetPrivateData(WKPDID_D3DDebugObjectName, FCString::Strlen(Name) + 1, TCHAR_TO_ANSI(Name));
-	}
+	check(BufferRHI);
+
+	BufferRHI->SetName(Name);
+
+	SetD3D11ResourceName(ResourceCast(BufferRHI), Name);
 #endif
 }

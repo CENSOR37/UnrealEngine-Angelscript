@@ -2,7 +2,7 @@ Availability: NoPublish
 Title: Build Configuration Properties Page
 Crumbs:
 Description: This is a procedurally generated markdown page.
-Version: 5.6
+Version: 5.7
 
 ### Read-Only Properties
 
@@ -26,9 +26,21 @@ $ DebugInfoLineTablesOnlyModules (HashSet&lt;String&gt;): Modules that should em
 
 $ DebugInfoLineTablesOnlyPlugins (HashSet&lt;String&gt;): Plugins that should emit line number tables instead of full debug information for compilers that support doing so. Overrides DisableDebugInfoPlugins
 
+$ DebugInfoInlineLineTablesModules (HashSet&lt;String&gt;): Modules that should include line number tables for inline functions for compilers that support doing so, even if DebugInfoNoInlineLineTables would otherwise remove them.
+
+$ DebugInfoInlineLineTablesPlugins (HashSet&lt;String&gt;): Modules that should include line number tables for inline functions for compilers that support doing so, even if DebugInfoNoInlineLineTables would otherwise remove them.
+
+$ DebugInfoSimpleTemplateNamesModules (HashSet&lt;String&gt;): Modules for which template type names should be simplified to reduce the size of debug info for compilers that support doing so.
+
+$ DebugInfoSimpleTemplateNamesPlugins (HashSet&lt;String&gt;): Plugins for which template type names should be simplified to reduce the size of debug info for compilers that support doing so.
+
+$ MergeAdditionalCommonModules (HashSet&lt;String&gt;): Experimental: List of modules to exclude from Engine to be placed in Common
+
 $ MergePlugins (List&lt;String&gt;): Experimental: List of plugins (and their dependencies) to each merge into separate libraries. Requires bMergeModules to be enabled
 
 $ MergePluginsIgnored (List&lt;String&gt;): Experimental: List of plugins (and their dependencies) to ignore when processing merged libraries. Requires bMergeModules to be enabled Ignored plugins will still be compiled, but if they're kept in the base executable, their dependencies will not be forced out of merged library with them. This should be used carefully, for organisational plugins known to have dependencies they don't actually need at runtime.
+
+$ MergePluginsExcluded (List&lt;String&gt;): Experimental: List of plugins (and their dependencies) to explicitly exclude when processing merged libraries. Requires bMergeModules to be enabled Ignored plugins will still be compiled but forced into the executable.
 
 $ MergePluginsShared (Dictionary&lt;String, HashSet&lt;String&gt;&gt;): Experimental: List of merged plugins to move common dependencies to a shared library, requires MergePlugins. Can be chained
 
@@ -37,6 +49,8 @@ $ MergePluginsLaunch (List&lt;String&gt;): Experimental: List of merged plugins 
 $ GlobalDefinitions (List&lt;String&gt;): Macros to define globally across the whole target.
 
 $ ProjectDefinitions (List&lt;String&gt;): Macros to define across all macros in the project.
+
+$ AdditionalProperties (AdditionalProperties): Environment variables. Should be used instead of Environment.Set/GetEnvironmentVariable in .build.cs
 
 $ ExtraModuleNames (List&lt;String&gt;): List of additional modules to be compiled into the target.
 
@@ -88,8 +102,6 @@ $ OptimizeForSizeModules (String[]): List of modules to optimize for size. This 
 
 $ OptimizeForSizeAndSpeedModules (String[]): List of modules to optimize for size and speed. This allows the target to override module optimization level Note that this may disable PCH usage if a private PCH is not provided
 
-$ OptedInModulePlatforms (UnrealTargetPlatform[]): If this is non-null, then any platforms NOT listed will not be allowed to have modules in their directories be created
-
 $ Name (String): The name of this target
 
 $ Logger (ILogger): Logger for output relating to this target. Set before the constructor is run from
@@ -120,8 +132,6 @@ $ IncludeOrderVersion (EngineIncludeOrderVersion): What version of include order
 
 $ OutputFile (String): Path to the output file for the main executable, relative to the Engine or project directory. This setting is only typically useful for non-UE programs, since the engine uses paths relative to the executable to find other known folders (eg. Content).
 
-$ bUsesSteam (Boolean): Whether the target uses Steam.
-
 $ bUsesCEF3 (Boolean): Whether the target uses CEF3.
 
 $ bUsesSlate (Boolean): Whether the project uses visual Slate UI (as opposed to the low level windowing/messaging, which is always available).
@@ -145,8 +155,6 @@ $ VSTestRunSettingsFile (FileReference): Set this to reference a VSTest run sett
 $ bRuntimeDependenciesComeFromBuildPlugins (Boolean): If this is true, then the BuildPlugins list will be used to populate RuntimeDependencies, rather than EnablePlugins
 
 $ bAllowEnginePluginsEnabledByDefault (Boolean): If false, suppress loading "enabled by default" engine plugins not explicitly enabled by the project or target files.
-
-$ DisablePluginsConflictWarningLevel (WarningLevel): How to treat conflicts when a disabled plugin is being enabled by another plugin referencing it
 
 $ PakSigningKeysFile (String): Path to the set of pak signing keys to embed in the executable.
 
@@ -180,31 +188,17 @@ $ bAutoRTFMVerify (Boolean): Whether to run LLVM verification after the AutoRTFM
 
 $ bAutoRTFMClosedStaticLinkage (Boolean): Whether to link closed function declarations statically.
 
-$ bCompileChaos (Boolean): Whether to compile the Chaos physics plugin.
-
-$ bUseChaos (Boolean): Whether to use the Chaos physics interface. This overrides the physx flags to disable APEX and NvCloth
-
 $ bUseChaosChecked (Boolean): Whether to compile in checked chaos features for debugging
 
 $ bUseChaosMemoryTracking (Boolean): Whether to compile in chaos memory tracking features
 
 $ bCompileChaosVisualDebuggerSupport (Boolean): Whether to compile in Chaos Visual Debugger (CVD) support features to record the state of the physics simulation
 
-$ bCustomSceneQueryStructure (Boolean): Whether scene query acceleration is done by UE. The physx scene query structure is still created, but we do not use it.
-
-$ bCompilePhysX (Boolean): Whether to include PhysX support.
-
-$ bCompileAPEX (Boolean): Whether to include PhysX APEX support.
-
-$ bCompileNvCloth (Boolean): Whether to include NvCloth.
-
 $ bCompileICU (Boolean): Whether to include ICU unicode/i18n support in Core.
 
 $ bCompileCEF3 (Boolean): Whether to compile CEF3 support.
 
 $ bCompileISPC (Boolean): Whether to compile using ISPC.
-
-$ bCompileIntelMetricsDiscovery (Boolean): Whether to compile IntelMetricsDiscovery.
 
 $ bCompilePython (Boolean): Whether to compile in python support
 
@@ -213,8 +207,6 @@ $ bUseGameplayDebugger (Boolean): Whether to compile with WITH_GAMEPLAY_DEBUGGER
 $ bUseGameplayDebuggerCore (Boolean): Set to true when bUseGameplayDebugger is false but GameplayDebugger's core parts are required.
 
 $ bCompileIoStoreOnDemand (Boolean): Whether to use I/O store on-demand
-
-$ bUseIris (Boolean): Whether to use Iris.
 
 $ bTrackRHIResourceInfoForTest (Boolean): Whether to track owner (asset name) of RHI resource for Test configuration. Useful for ListShaderMaps and ListShaderLibraries commands.
 
@@ -243,6 +235,8 @@ $ bUseCacheFreedOSAllocs (Boolean): Whether to utilize cache freed OS allocs wit
 $ bCompileAgainstEngine (Boolean): Enabled for all builds that include the engine project.  Disabled only when building standalone apps that only link with Core.
 
 $ bCompileAgainstCoreUObject (Boolean): Enabled for all builds that include the CoreUObject project.  Disabled only when building standalone apps that only link with Core.
+
+$ bEnableConstInitUObject (Boolean): Enable compilation of UClass and related reflection objects as statically initialized global variables.
 
 $ bCompileAgainstApplicationCore (Boolean): Enabled for builds that need to initialize the ApplicationCore module. Command line utilities do not normally need this.
 
@@ -296,8 +290,6 @@ $ bWithLiveCoding (Boolean): Whether to enable support for live coding
 
 $ bUseDebugLiveCodingConsole (Boolean): Whether to enable support for live coding
 
-$ bWithDirectXMath (Boolean): Obsolete: whether to enable support for DirectX Math Not compatible with LWC so has been disabled since UE 5.
-
 $ bWithFixedTimeStepSupport (Boolean): Whether to enable the support for FixedTimeStep in the engine
 
 $ bUseLoggingInShipping (Boolean): Whether to turn on logging for test/shipping builds.
@@ -322,9 +314,9 @@ $ bCompileFreeType (Boolean): True if we need FreeType support.
 
 $ bUseExecCommandsInShipping (Boolean): Whether to turn allow exec commands for shipping builds.
 
-$ bCompileForSize (Boolean): True if we want to favor optimizing size over speed.
-
 $ OptimizationLevel (OptimizationMode): Allows to fine tune optimizations level for speed and\or code size
+
+$ bDefineForceInlineHintToInline (Boolean): By default UE_FORCEINLINE_HINT is defined to FORCEINLINE. If this flag is true it will instead be defined to 'inline'. This flag should only be true for targets where code size is a concern and/or is being compiled with PGO or LTO. Note that if this flag is true when PGOOptimize is enabled, it should also be true when PGOProfile is enabled.
 
 $ FPSemantics (FPSemanticsMode): Allows setting the FP semantics.
 
@@ -368,8 +360,6 @@ $ bForceUnityBuild (Boolean): Whether to force C++ source files to be combined i
 
 $ bAlwaysUseUnityForGeneratedFiles (Boolean): Whether to force generated files to be placed in a unity file even when unity files are otherwise disabled. It is not recommended to disable this unless debugging issues with UHT file generation.
 
-$ bMergeModuleAndGeneratedUnityFiles (Boolean): Whether to merge module and generated unity files for faster compilation.
-
 $ bUseAdaptiveUnityBuild (Boolean): Use a heuristic to determine which files are currently being iterated on and exclude them from unity blobs. This results in faster incremental compile times. For Perforce repositories, the current implementation uses the read-only flag to distinguish the working set, assuming that files will be made writable by the source control system if they are being modified. For Git repositories, the implementation uses the git status command. Source code archives downloaded from Git as .zip files are not supported.
 
 $ bAdaptiveUnityDisablesOptimizations (Boolean): Disable optimization for files that are in the adaptive non-unity working set.
@@ -394,27 +384,9 @@ $ bRequireObjectPtrForAddReferencedObjects (Boolean): Require TObjectPtr for FRe
 
 $ bValidateFormatStrings (Boolean): Emits compilation errors for incorrect UE_LOG format strings.
 
-$ DeprecationWarningLevel (WarningLevel): Level to report deprecation warnings as errors
-
 $ CppCompileWarningSettings (CppCompileWarnings): C++ Warnings settings object used by the target
 
-$ ShadowVariableWarningLevel (WarningLevel): Forces shadow variable warnings to be treated as errors on platforms that support it.
-
 $ bWarningsAsErrors (Boolean): Whether to enable all warnings as errors. UE enables most warnings as errors already, but disables a few (such as deprecation warnings).
-
-$ UnsafeTypeCastWarningLevel (WarningLevel): Indicates what warning/error level to treat unsafe type casts as on platforms that support it (e.g., double->float or int64->int32)
-
-$ bUndefinedIdentifierErrors (Boolean): Forces the use of undefined identifiers in conditional expressions to be treated as errors.
-
-$ UndefinedIdentifierWarningLevel (WarningLevel): Indicates what warning/error level to treat undefined identifiers in conditional expressions.
-
-$ PCHPerformanceIssueWarningLevel (WarningLevel): Indicates what warning/error level to treat potential PCH performance issues.
-
-$ ModuleIncludePathWarningLevel (WarningLevel): How to treat general module include path validation messages
-
-$ ModuleIncludePrivateWarningLevel (WarningLevel): How to treat private module include path validation messages, where a module is adding an include path that exposes private headers
-
-$ ModuleIncludeSubdirectoryWarningLevel (WarningLevel): How to treat unnecessary module sub-directory include path validation messages
 
 $ bRetainFramePointers (Boolean): Forces frame pointers to be retained this is usually required when you want reliable callstacks e.g. mallocframeprofiler
 
@@ -428,15 +400,15 @@ $ bDisableModuleNumIncludedBytesPerUnityCPPOverride (Boolean): Disables override
 
 $ bStressTestUnity (Boolean): Whether to stress test the C++ unity build robustness by including all C++ files files in a project from a single unified file.
 
-$ bDetailedUnityFiles (Boolean): Whether to add additional information to the unity files, such as '_of_X' in the file name. Not recommended.
-
 $ bForceDebugInfo (Boolean): Whether to force debug info to be generated.
-
-$ bDisableDebugInfo (Boolean): Whether to globally disable debug info generation; Obsolete, please use TargetRules.DebugInfoMode instead
 
 $ DebugInfo (DebugInfoMode): How much debug info should be generated. See DebugInfoMode enum for more details
 
 $ DebugInfoLineTablesOnly (DebugInfoMode): True if only debug line number tables should be emitted in debug information for compilers that support doing so. Overrides TargetRules.DebugInfo See https://clang.llvm.org/docs/UsersManual.html#cmdoption-gline-tables-only for more information
+
+$ DebugInfoNoInlineLineTables (DebugInfoMode): True if debug line number tables should be omitted in debug information for inline functions, compilers that support doing so.
+
+$ DebugInfoSimpleTemplateNames (DebugInfoMode): True if template type names should be simplified to reduce the size of debug info for compilers that support doing so.
 
 $ bDisableDebugInfoForGeneratedCode (Boolean): Whether to disable debug info generation for generated files. This improves link times and reduces pdb size for modules that have a lot of generated glue code.
 
@@ -450,13 +422,13 @@ $ bDeterministic (Boolean): Set flags require for deterministic compiling and li
 
 $ bUseVFS (Boolean): Experimental work in progress: Set flags to use toolchain virtual file system support, to generate consistent pathing in outputs
 
+$ CacheSalt (String): Salt value to modify cache bucket calculation, can be used to invalidate cached actions outputs
+
 $ bChainPCHs (Boolean): Whether PCHs should be chained when compiling with clang.
 
 $ bForceIncludePCHHeadersForGenCppFilesWhenPCHIsDisabled (Boolean): Whether PCH headers should be force included for gen.cpp files when PCH is disabled.
 
 $ bPreprocessOnly (Boolean): Whether to just preprocess source files for this target, and skip compilation
-
-$ bPreprocessDepends (Boolean): Generate dependency files by preprocessing. This is only recommended when distributing builds as it adds additional overhead.
 
 $ bWithAssembly (Boolean): Whether to generate assembly data while compiling this target. Works exclusively on MSVC for now.
 
@@ -488,6 +460,8 @@ $ ThinLTOCacheDirectory (String): Directory where to put the ThinLTO cache on su
 
 $ ThinLTOCachePruningArguments (String): Arguments that will be applied to prune the ThinLTO cache on supported platforms. Arguments will only be applied if ThinLTOCacheDirectory is set.
 
+$ bThinLTODistributed (Boolean): When ThinLTO is enabled we use distributed linking if supported This can save a lot of time for large binaries
+
 $ bPGOProfile (Boolean): Whether to enable Profile Guided Optimization (PGO) instrumentation in this build.
 
 $ bPGOOptimize (Boolean): Whether to optimize this build with Profile Guided Optimization (PGO).
@@ -502,11 +476,7 @@ $ bCompressDebugFile (Boolean): If we want to compress the debug files
 
 $ bEnableCppModules (Boolean): Whether to enable support for C++20 modules
 
-$ bEnableCppCoroutinesForEvaluation (Boolean): Whether to enable support for C++20 coroutines This option is provided to facilitate evaluation of the feature. Expect the name of the option to change. Use of coroutines in with UE is untested and unsupported.
-
 $ bEnableProcessPriorityControl (Boolean): Whether to enable engine's ability to set process priority on runtime. This option requires some environment setup on Linux, that's why it's disabled by default. Project has to opt-in this feature as it has to guarantee correct setup.
-
-$ bUseMallocProfiler (Boolean): If true, then enable memory profiling in the build (defines USE_MALLOC_PROFILER=1 and forces bOmitFramePointers=false).
 
 $ bShaderCompilerWorkerTrace (Boolean): If true, then enable Unreal Insights (utrace) profiling in the build for the Shader Compiler Worker (defines USE_SHADER_COMPILER_WORKER_TRACE=1).
 
@@ -519,8 +489,6 @@ $ bUseCheckedPhysXLibraries (Boolean): True if Development and Release builds sh
 $ bCheckLicenseViolations (Boolean): Tells the UBT to check if module currently being built is violating EULA.
 
 $ bBreakBuildOnLicenseViolation (Boolean): Tells the UBT to break build if module currently being built is violating EULA.
-
-$ bUseFastPDBLinking (Nullable&lt;Boolean&gt;): Whether to use the :FASTLINK option when building with /DEBUG to create local PDBs on Windows. Fast, but currently seems to have problems finding symbols in the debugger.
 
 $ bCreateMapFile (Boolean): Outputs a map file as part of the build.
 
@@ -556,7 +524,7 @@ $ bParseTimingInfoForTracing (Boolean): Whether to parse timing data into a trac
 
 $ bPublicSymbolsByDefault (Boolean): Whether to expose all symbols as public by default on POSIX platforms
 
-$ bDisableInliningGenCpps (Boolean): Disable supports for inlining gen.cpps
+$ bIdenticalCodeFolding (Boolean): Enables Identical Code Folding (Clang toolchains)
 
 $ ToolChainName (String): Allows overriding the toolchain to be created for this target. This must match the name of a class declared in the UnrealBuildTool assembly.
 
@@ -592,6 +560,12 @@ $ bStripExports (Boolean): Experimental: Strip unused exports from libraries. On
 
 $ bMergeModules (Boolean): Experimental: Merge modular modules into combined libraries. Sets LinkType to Modular and enables bStripExports
 
+$ bCheckDelegateLifetime (Boolean): Experimental: Check lifetimes for delegate instances. Recommended for merged modules testing
+
+$ bMergeOnlyGameFeatures (Boolean): Experimental: Whether to merge only game feature plugins, ignoring regular plugins.
+
+$ bReportModuleMergingData (Boolean): Experimental: Whether to report module merging data to the game target.
+
 $ LaunchModuleName (String): Specifies the name of the launch module. For modular builds, this is the module that is compiled into the target's executable.
 
 $ ExportPublicHeader (String): Specifies the path to write a header containing public definitions for this target. Useful when building a DLL to be consumed by external build processes.
@@ -610,6 +584,64 @@ $ MemoryPerActionGB (Double): Max amount of memory that each compile action may 
 
 $ GeneratedProjectName (String): When generating project files, specifies the name of the project file to use when there are multiple targets of the same type.
 
+$ OptedInModulePlatforms (UnrealTargetPlatform[]): If this is non-null, then any platforms NOT listed will not be allowed to have modules in their directories be created
+
 $ StaticAllocator (StaticAllocatorType): Statically selected allocator to use
+
+$ bUsesSteam (Boolean): Whether the target uses Steam.
+
+$ bCompileChaos (Boolean): Whether to compile the Chaos physics plugin.
+
+$ bUseChaos (Boolean): Whether to use the Chaos physics interface. This overrides the physx flags to disable APEX and NvCloth
+
+$ bCustomSceneQueryStructure (Boolean): Whether scene query acceleration is done by UE. The physx scene query structure is still created, but we do not use it.
+
+$ bCompilePhysX (Boolean): Whether to include PhysX support.
+
+$ bCompileAPEX (Boolean): Whether to include PhysX APEX support.
+
+$ bCompileNvCloth (Boolean): Whether to include NvCloth.
+
+$ bCompileIntelMetricsDiscovery (Boolean): Whether to compile IntelMetricsDiscovery.
+
+$ bWithDirectXMath (Boolean): Obsolete: whether to enable support for DirectX Math Not compatible with LWC so has been disabled since UE 5.
+
+$ bCompileForSize (Boolean): True if we want to favor optimizing size over speed.
+
+$ bMergeModuleAndGeneratedUnityFiles (Boolean): Whether to merge module and generated unity files for faster compilation.
+
+$ bDetailedUnityFiles (Boolean): Whether to add additional information to the unity files, such as '_of_X' in the file name. Not recommended.
+
+$ bUseFastPDBLinking (Nullable&lt;Boolean&gt;): Whether to use the :FASTLINK option when building with /DEBUG to create local PDBs on Windows. No longer recommended.
+
+$ bDisableDebugInfo (Boolean): Whether to globally disable debug info generation; Obsolete, please use TargetRules.DebugInfoMode instead
+
+$ bPreprocessDepends (Boolean): Generate dependency files by preprocessing. Obsolete.
+
+$ bEnableCppCoroutinesForEvaluation (Boolean): Whether to enable support for C++20 coroutines This option is provided to facilitate evaluation of the feature. Expect the name of the option to change. Use of coroutines in with UE is untested and unsupported.
+
+$ bUseMallocProfiler (Boolean): If true, then enable memory profiling in the build (defines USE_MALLOC_PROFILER=1 and forces bOmitFramePointers=false).
+
+$ bDisableInliningGenCpps (Boolean): Disable supports for inlining gen.cpps
+
+$ DisablePluginsConflictWarningLevel (WarningLevel): How to treat conflicts when a disabled plugin is being enabled by another plugin referencing it
+
+$ DeprecationWarningLevel (WarningLevel): Level to report deprecation warnings as errors
+
+$ ShadowVariableWarningLevel (WarningLevel): Forces shadow variable warnings to be treated as errors on platforms that support it.
+
+$ UnsafeTypeCastWarningLevel (WarningLevel): Indicates what warning/error level to treat unsafe type casts as on platforms that support it (e.g., double->float or int64->int32)
+
+$ bUndefinedIdentifierErrors (Boolean): Forces the use of undefined identifiers in conditional expressions to be treated as errors.
+
+$ UndefinedIdentifierWarningLevel (WarningLevel): Indicates what warning/error level to treat undefined identifiers in conditional expressions.
+
+$ PCHPerformanceIssueWarningLevel (WarningLevel): Indicates what warning/error level to treat potential PCH performance issues.
+
+$ ModuleIncludePathWarningLevel (WarningLevel): How to treat general module include path validation messages
+
+$ ModuleIncludePrivateWarningLevel (WarningLevel): How to treat private module include path validation messages, where a module is adding an include path that exposes private headers
+
+$ ModuleIncludeSubdirectoryWarningLevel (WarningLevel): How to treat unnecessary module sub-directory include path validation messages
 
 

@@ -4,15 +4,17 @@
 
 #include "Audio/AudioTimingLog.h"
 #include "AudioDefines.h"
-#include "AudioMixerSourceBuffer.h"
+#include "AudioMixer.h"
+#include "AudioMixerCVars.h"
 #include "AudioMixerDevice.h"
+#include "AudioMixerSourceBuffer.h"
 #include "AudioMixerSourceVoice.h"
 #include "AudioMixerSubmix.h"
 #include "AudioMixerTrace.h"
+#include "AudioRenderScheduler.h"
 #include "AudioThread.h"
 #include "DSP/FloatArrayMath.h"
 #include "IAudioExtensionPlugin.h"
-#include "AudioMixer.h"
 #include "Sound/SoundModulationDestination.h"
 #include "SoundFieldRendering.h"
 #include "ProfilingDebugging/CsvProfiler.h"
@@ -20,7 +22,10 @@
 #include "ProfilingDebugging/CountersTrace.h"
 #include "HAL/PlatformStackWalk.h"
 #include "Stats/Stats.h"
+#include "Tasks/Task.h"
 #include "Trace/Trace.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(AudioMixerSourceManager)
 
 #if WITH_AUDIO_MIXER_THREAD_COMMAND_DEBUG
 	#define AUDIO_MIXER_THREAD_COMMAND_STRING(X) (X)
@@ -30,11 +35,12 @@
 
 // Link to "Audio" profiling category
 CSV_DECLARE_CATEGORY_MODULE_EXTERN(AUDIOMIXERCORE_API, Audio);
-static int32 DisableParallelSourceProcessingCvar = 1;
+
+static int32 DisableParallelSourceProcessingCvar = 0;
 FAutoConsoleVariableRef CVarDisableParallelSourceProcessing(
 	TEXT("au.DisableParallelSourceProcessing"),
 	DisableParallelSourceProcessingCvar,
-	TEXT("Disables using async tasks for processing sources.\n")
+	TEXT("Disables using  tasks for processing sources.\n")
 	TEXT("0: Not Disabled, 1: Disabled"),
 	ECVF_Default);
 
@@ -157,6 +163,14 @@ FAutoConsoleVariableRef CVarFloatCompareMaxScale(
 	TEXT("Maximum parameter float compare tolerance"),
 	ECVF_Default);
 
+
+static bool bDumpCallstackOnStallDiagnostics = true;
+FAutoConsoleVariableRef CVarDumpCallstackOnStallDiagnostics(
+	TEXT("au.DumpCallstackOnStallDiagnostics"),
+	bDumpCallstackOnStallDiagnostics,
+	TEXT("Whether to dump the callstack to the log as part of stall diagnostics (default = true)"),
+	ECVF_Default);
+
 // +/- 4 Octaves (default)
 static float MaxModulationPitchRangeFreqCVar = 16.0f;
 static float MinModulationPitchRangeFreqCVar = 0.0625f;
@@ -179,13 +193,15 @@ static FAutoConsoleCommand GModulationSetMaxPitchRange(
 	)
 );
 
-static int32 PerSourceResampling = 0;
+static int32 PerSourceResampling = 1;
 FAutoConsoleVariableRef CVarAudioMixerPerSourceResampling(
 	TEXT("au.PerSourceResampling"),
 	PerSourceResampling,
 	TEXT("Use new source rendering code path, with each source getting a dedicated resampler if needed.\n")
 	TEXT("0: Disabled, 1: Enabled"),
 	ECVF_Default);
+
+
 
 #define ENVELOPE_TAIL_THRESHOLD (1.58489e-5f) // -96 dB
 
@@ -220,7 +236,7 @@ DEFINE_STAT(STAT_AudioMixerSourceOutputBuffers);
 
 #if UE_AUDIO_PROFILERTRACE_ENABLED
 // Mixer Source messages
-UE_TRACE_EVENT_BEGIN(Audio, MixerSourceVolume)
+UE_TRACE_EVENT_BEGIN(Audio, SoundVolume)
 	UE_TRACE_EVENT_FIELD(uint32, DeviceId)
 	UE_TRACE_EVENT_FIELD(uint64, Timestamp)
 	UE_TRACE_EVENT_FIELD(uint32, PlayOrder)
@@ -228,14 +244,15 @@ UE_TRACE_EVENT_BEGIN(Audio, MixerSourceVolume)
 	UE_TRACE_EVENT_FIELD(float, Volume)
 UE_TRACE_EVENT_END()
 
-UE_TRACE_EVENT_BEGIN(Audio, MixerSourceDistanceAttenuation)
+UE_TRACE_EVENT_BEGIN(Audio, SoundDistanceAttenuation)
 	UE_TRACE_EVENT_FIELD(uint32, DeviceId)
 	UE_TRACE_EVENT_FIELD(uint64, Timestamp)
 	UE_TRACE_EVENT_FIELD(uint32, PlayOrder)
+	UE_TRACE_EVENT_FIELD(uint32, ActiveSoundPlayOrder)
 	UE_TRACE_EVENT_FIELD(float, DistanceAttenuation)
 UE_TRACE_EVENT_END()
 
-UE_TRACE_EVENT_BEGIN(Audio, MixerSourcePitch)
+UE_TRACE_EVENT_BEGIN(Audio, SoundPitch)
 	UE_TRACE_EVENT_FIELD(uint32, DeviceId)
 	UE_TRACE_EVENT_FIELD(uint64, Timestamp)
 	UE_TRACE_EVENT_FIELD(uint32, PlayOrder)
@@ -243,15 +260,16 @@ UE_TRACE_EVENT_BEGIN(Audio, MixerSourcePitch)
 	UE_TRACE_EVENT_FIELD(float, Pitch)
 UE_TRACE_EVENT_END()
 
-UE_TRACE_EVENT_BEGIN(Audio, MixerSourceFilters)
+UE_TRACE_EVENT_BEGIN(Audio, SoundSourceFilters)
 	UE_TRACE_EVENT_FIELD(uint32, DeviceId)
 	UE_TRACE_EVENT_FIELD(uint64, Timestamp)
 	UE_TRACE_EVENT_FIELD(uint32, PlayOrder)
+	UE_TRACE_EVENT_FIELD(uint32, ActiveSoundPlayOrder)
 	UE_TRACE_EVENT_FIELD(float, LPFFrequency)
 	UE_TRACE_EVENT_FIELD(float, HPFFrequency)
 UE_TRACE_EVENT_END()
 
-UE_TRACE_EVENT_BEGIN(Audio, MixerSourceEnvelope)
+UE_TRACE_EVENT_BEGIN(Audio, SoundSourceEnvelope)
 	UE_TRACE_EVENT_FIELD(uint32, DeviceId)
 	UE_TRACE_EVENT_FIELD(uint64, Timestamp)
 	UE_TRACE_EVENT_FIELD(uint32, PlayOrder)
@@ -260,24 +278,39 @@ UE_TRACE_EVENT_BEGIN(Audio, MixerSourceEnvelope)
 UE_TRACE_EVENT_END()
 
 // Audio Bus messages
-UE_TRACE_EVENT_BEGIN(Audio, AudioBusActivate)
+UE_TRACE_EVENT_BEGIN(Audio, AudioBusStart)
 	UE_TRACE_EVENT_FIELD(uint32, DeviceId)
 	UE_TRACE_EVENT_FIELD(uint32, AudioBusId)
-	UE_TRACE_EVENT_FIELD(double, Timestamp)
+	UE_TRACE_EVENT_FIELD(uint64, Timestamp)
 	UE_TRACE_EVENT_FIELD(UE::Trace::WideString, Name)
+	UE_TRACE_EVENT_FIELD(int32, NumChannels)
 UE_TRACE_EVENT_END()
 
-UE_TRACE_EVENT_BEGIN(Audio, AudioBusDeactivate)
+UE_TRACE_EVENT_BEGIN(Audio, AudioBusStop)
 	UE_TRACE_EVENT_FIELD(uint32, DeviceId)
 	UE_TRACE_EVENT_FIELD(uint32, AudioBusId)
-	UE_TRACE_EVENT_FIELD(double, Timestamp)
+	UE_TRACE_EVENT_FIELD(uint64, Timestamp)
 UE_TRACE_EVENT_END()
 
 UE_TRACE_EVENT_BEGIN(Audio, AudioBusHasActivity)
 	UE_TRACE_EVENT_FIELD(uint32, DeviceId)
 	UE_TRACE_EVENT_FIELD(uint32, AudioBusId)
-	UE_TRACE_EVENT_FIELD(double, Timestamp)
+	UE_TRACE_EVENT_FIELD(uint64, Timestamp)
 	UE_TRACE_EVENT_FIELD(bool, HasActivity)
+UE_TRACE_EVENT_END()
+
+UE_TRACE_EVENT_BEGIN(Audio, AudioBusEnvelopeFollowerEnabled)
+	UE_TRACE_EVENT_FIELD(uint32, DeviceId)
+	UE_TRACE_EVENT_FIELD(uint32, AudioBusId)
+	UE_TRACE_EVENT_FIELD(uint64, Timestamp)
+	UE_TRACE_EVENT_FIELD(bool, EnvelopeFollowerEnabled)
+UE_TRACE_EVENT_END()
+
+UE_TRACE_EVENT_BEGIN(Audio, AudioBusEnvelopeValues)
+	UE_TRACE_EVENT_FIELD(uint32, DeviceId)
+	UE_TRACE_EVENT_FIELD(uint32, AudioBusId)
+	UE_TRACE_EVENT_FIELD(uint64, Timestamp)
+	UE_TRACE_EVENT_FIELD(float[], EnvelopeValues)
 UE_TRACE_EVENT_END()
 #endif // UE_AUDIO_PROFILERTRACE_ENABLED
 
@@ -340,6 +373,34 @@ namespace Audio
 		return bIsSilent;
 	}
 
+#if UE_AUDIO_PROFILERTRACE_ENABLED
+	void TraceAudioBusStartMessage(const uint32 InDeviceId, const uint32 InObjectId, const FString& InAudioBusName, const int32 InNumChannels)
+	{
+		const bool bChannelEnabled = UE_TRACE_CHANNELEXPR_IS_ENABLED(AudioMixerChannel);
+		if (bChannelEnabled)
+		{
+			UE_TRACE_LOG(Audio, AudioBusStart, AudioChannel)
+				<< AudioBusStart.DeviceId(InDeviceId)
+				<< AudioBusStart.AudioBusId(InObjectId)
+				<< AudioBusStart.Timestamp(FPlatformTime::Cycles64())
+				<< AudioBusStart.Name(InAudioBusName.IsEmpty() ? *FString::Printf(TEXT("%d"), InObjectId) : *InAudioBusName)
+				<< AudioBusStart.NumChannels(InNumChannels);
+		}
+	}
+
+	void TraceAudioBusStopMessage(const uint32 InDeviceId, const uint32 InObjectId)
+	{
+		const bool bChannelEnabled = UE_TRACE_CHANNELEXPR_IS_ENABLED(AudioMixerChannel);
+		if (bChannelEnabled)
+		{
+			UE_TRACE_LOG(Audio, AudioBusStop, AudioChannel)
+				<< AudioBusStop.DeviceId(InDeviceId)
+				<< AudioBusStop.AudioBusId(InObjectId)
+				<< AudioBusStop.Timestamp(FPlatformTime::Cycles64());
+		}
+	}
+#endif // UE_AUDIO_PROFILERTRACE_ENABLED
+
 	/*************************************************************************
 	* FMixerSourceManager
 	**************************************************************************/
@@ -350,7 +411,6 @@ namespace Audio
 		, NumTotalSources(0)
 		, NumOutputFrames(0)
 		, NumOutputSamples(0)
-		, NumSourceWorkers(4)
 		, bInitialized(false)
 		, bUsingSpatializationPlugin(false)
 		, bUsingSourceDataOverridePlugin(false)
@@ -369,19 +429,146 @@ namespace Audio
 
 	FMixerSourceManager::~FMixerSourceManager()
 	{
-		if (SourceWorkers.Num() > 0)
-		{
-			for (int32 i = 0; i < SourceWorkers.Num(); ++i)
-			{
-				delete SourceWorkers[i];
-				SourceWorkers[i] = nullptr;
-			}
-
-			SourceWorkers.Reset();
-		}
+#if UE_AUDIO_PROFILERTRACE_ENABLED
+		FTraceAuxiliary::OnTraceStarted.RemoveAll(this);
+		UnregisterAudioBusEnvelopeFollowerCVars();
+#endif // UE_AUDIO_PROFILERTRACE_ENABLED
 
 		FPlatformProcess::ReturnSynchEventToPool(CommandsProcessedEvent);
 	}
+
+#if UE_AUDIO_PROFILERTRACE_ENABLED
+	void FMixerSourceManager::OnTraceStarted(FTraceAuxiliary::EConnectionType TraceType, const FString& TraceDestination)
+	{
+		for (const auto& [AudioBusKey, AudioBus] : AudioBuses)
+		{
+			if (AudioBus.IsValid())
+			{
+ 				TraceAudioBusStartMessage(MixerDevice->DeviceID, AudioBusKey.ObjectId, AudioBus->BusName, AudioBus->GetNumChannels());
+			}
+		}
+	}
+
+	void FMixerSourceManager::RegisterAudioBusEnvelopeFollowerCVars()
+	{
+		// StartAudioBusEnvelopeFollowerCVar
+		StartAudioBusEnvelopeFollowerCVar = IConsoleManager::Get().RegisterConsoleVariable(
+			*FString::Printf(TEXT("au.StartAudioBusEnvelopeFollower_AD%d"), MixerDevice->DeviceID),
+			FString(),
+			TEXT("Starts an audio bus envelope follower (args= audio bus id)\n"),
+			ECVF_Default
+		);
+
+		if (StartAudioBusEnvelopeFollowerCVar)
+		{
+			StartAudioBusEnvelopeFollowerCVar->SetOnChangedCallback(FConsoleVariableDelegate::CreateRaw(this, &FMixerSourceManager::OnStartAudioBusEnvelopeFollowerCVarChanged));
+		}
+
+		// StopAudioBusEnvelopeFollowerCVar
+		StopAudioBusEnvelopeFollowerCVar = IConsoleManager::Get().RegisterConsoleVariable(
+			*FString::Printf(TEXT("au.StopAudioBusEnvelopeFollower_AD%d"), MixerDevice->DeviceID),
+			FString(),
+			TEXT("Stops an audio bus envelope follower (args= audio bus id)\n"),
+			ECVF_Default
+		);
+
+		if (StopAudioBusEnvelopeFollowerCVar)
+		{
+			StopAudioBusEnvelopeFollowerCVar->SetOnChangedCallback(FConsoleVariableDelegate::CreateRaw(this, &FMixerSourceManager::OnStopAudioBusEnvelopeFollowerCVarChanged));
+		}
+	}
+
+	void FMixerSourceManager::UnregisterAudioBusEnvelopeFollowerCVars()
+	{
+		IConsoleManager::Get().UnregisterConsoleObject(StartAudioBusEnvelopeFollowerCVar);
+		IConsoleManager::Get().UnregisterConsoleObject(StopAudioBusEnvelopeFollowerCVar);
+	}
+
+	void FMixerSourceManager::OnStartAudioBusEnvelopeFollowerCVarChanged(IConsoleVariable* InStartAudioBusEnvelopeFollowerCVar)
+	{
+		ensure(IsInGameThread());
+
+		if (InStartAudioBusEnvelopeFollowerCVar)
+		{
+			uint32 AudioBusId = INDEX_NONE;
+			LexFromString(AudioBusId, *InStartAudioBusEnvelopeFollowerCVar->GetString());
+
+			FAudioThread::RunCommandOnAudioThread([this, AudioBusId]()
+			{
+				StartAudioBusEnvelopeFollowerFromCVar(AudioBusId);
+			});
+		}
+	}
+
+	void FMixerSourceManager::OnStopAudioBusEnvelopeFollowerCVarChanged(IConsoleVariable* InStopAudioBusEnvelopeFollowerCVar)
+	{
+		ensure(IsInGameThread());
+
+		if (InStopAudioBusEnvelopeFollowerCVar)
+		{
+			uint32 AudioBusId = INDEX_NONE;
+			LexFromString(AudioBusId, *InStopAudioBusEnvelopeFollowerCVar->GetString());
+
+			FAudioThread::RunCommandOnAudioThread([this, AudioBusId]()
+			{
+				StopAudioBusEnvelopeFollowerFromCVar(AudioBusId);
+			});
+		}
+	}
+
+	void FMixerSourceManager::StartAudioBusEnvelopeFollowerFromCVar(const uint32 InAudioBusId)
+	{
+		ensure(IsInAudioThread());
+
+		constexpr float AttackTime  = 10.0f;
+		constexpr float ReleaseTime = 500.0f;
+
+		for (auto& [AudioBusKey, AudioBus] : AudioBuses)
+		{
+			if (AudioBusKey.ObjectId == InAudioBusId && AudioBus.IsValid())
+			{
+				AudioBus->StartEnvelopeFollower(AttackTime, ReleaseTime, MixerDevice->GetSampleRate());
+
+				const bool bChannelEnabled = UE_TRACE_CHANNELEXPR_IS_ENABLED(AudioChannel);
+				if (bChannelEnabled && AudioBus->bIsEnvelopeFollowing)
+				{
+					UE_TRACE_LOG(Audio, AudioBusEnvelopeFollowerEnabled, AudioChannel)
+						<< AudioBusEnvelopeFollowerEnabled.DeviceId(MixerDevice->DeviceID)
+						<< AudioBusEnvelopeFollowerEnabled.AudioBusId(AudioBusKey.ObjectId)
+						<< AudioBusEnvelopeFollowerEnabled.Timestamp(FPlatformTime::Cycles64())
+						<< AudioBusEnvelopeFollowerEnabled.EnvelopeFollowerEnabled(true);
+				}
+
+				break;
+			}
+		}
+	}
+
+	void FMixerSourceManager::StopAudioBusEnvelopeFollowerFromCVar(const uint32 InAudioBusId)
+	{
+		ensure(IsInAudioThread());
+
+		for (auto& [AudioBusKey, AudioBus] : AudioBuses)
+		{
+			if (AudioBusKey.ObjectId == InAudioBusId && AudioBus.IsValid())
+			{
+				AudioBus->StopEnvelopeFollower();
+
+				const bool bChannelEnabled = UE_TRACE_CHANNELEXPR_IS_ENABLED(AudioChannel);
+				if (bChannelEnabled && !AudioBus->bIsEnvelopeFollowing)
+				{
+					UE_TRACE_LOG(Audio, AudioBusEnvelopeFollowerEnabled, AudioChannel)
+						<< AudioBusEnvelopeFollowerEnabled.DeviceId(MixerDevice->DeviceID)
+						<< AudioBusEnvelopeFollowerEnabled.AudioBusId(AudioBusKey.ObjectId)
+						<< AudioBusEnvelopeFollowerEnabled.Timestamp(FPlatformTime::Cycles64())
+						<< AudioBusEnvelopeFollowerEnabled.EnvelopeFollowerEnabled(false);
+				}
+
+				break;
+			}
+		}
+	}
+#endif // UE_AUDIO_PROFILERTRACE_ENABLED
 
 	void FMixerSourceManager::Init(const FSourceManagerInitParams& InitParams)
 	{
@@ -414,6 +601,7 @@ namespace Audio
 		{
 			FSourceInfo& SourceInfo = SourceInfos[i];
 
+			SourceInfo.SourceManager = this;
 			SourceInfo.MixerSourceBuffer = nullptr;
 
 			SourceInfo.VolumeSourceStart = -1.0f;
@@ -516,22 +704,6 @@ namespace Audio
 			SourceInfo.AudioPluginOutputData.AudioBuffer.Reset(NumOutputFrames * 2);
 		}
 
-		// Setup the source workers
-		SourceWorkers.Reset();
-		if (NumSourceWorkers > 0)
-		{
-			const int32 NumSourcesPerWorker = FMath::Max(NumTotalSources / NumSourceWorkers, 1);
-			int32 StartId = 0;
-			int32 EndId = 0;
-			while (EndId < NumTotalSources)
-			{
-				EndId = FMath::Min(StartId + NumSourcesPerWorker, NumTotalSources);
-				SourceWorkers.Add(new FAsyncTask<FAudioMixerSourceWorker>(this, StartId, EndId));
-				StartId = EndId;
-			}
-		}
-		NumSourceWorkers = SourceWorkers.Num();
-
 		// Cache the spatialization plugin
 		bUsingSpatializationPlugin = false;
 		SpatialInterfaceInfo = MixerDevice->GetCurrentSpatializationPluginInterfaceInfo();
@@ -594,6 +766,11 @@ namespace Audio
 
 		bInitialized = true;
 		bPumpQueue = false;
+
+#if UE_AUDIO_PROFILERTRACE_ENABLED
+		RegisterAudioBusEnvelopeFollowerCVars();
+		FTraceAuxiliary::OnTraceStarted.AddRaw(this, &FMixerSourceManager::OnTraceStarted);
+#endif // UE_AUDIO_PROFILERTRACE_ENABLED
 	}
 
 	void FMixerSourceManager::Update(bool bTimedOut)
@@ -705,8 +882,12 @@ namespace Audio
 			if (AudioBusPtr.IsValid())
 			{
 				// If this audio bus was automatically created via source bus playback, this this audio bus can be removed
-				if (AudioBusPtr->RemoveInstanceId(SourceId))
+				if (AudioBusPtr->RemoveInstanceId(SourceId, SourceInfo.MixerSourceBuffer->GetInstanceID()))
 				{
+#if UE_AUDIO_PROFILERTRACE_ENABLED
+					TraceAudioBusStopMessage(MixerDevice->DeviceID, SourceInfo.AudioBusId);
+#endif // UE_AUDIO_PROFILERTRACE_ENABLED
+
 					// Only automatic buses will be getting removed here. Otherwise they need to be manually removed from the source manager.
 					ensure(AudioBusPtr->IsAutomatic());
 					AudioBuses.Remove(SourceInfo.AudioBusId);
@@ -725,6 +906,10 @@ namespace Audio
 				{
 					if (AudioBusPtr->RemoveSend((EBusSendType)AudioBusSendType, SourceId))
 					{
+#if UE_AUDIO_PROFILERTRACE_ENABLED
+						TraceAudioBusStopMessage(MixerDevice->DeviceID, AudioBusId);
+#endif // UE_AUDIO_PROFILERTRACE_ENABLED
+
 						ensure(AudioBusPtr->IsAutomatic());
 						AudioBuses.Remove(AudioBusId);
 					}
@@ -740,6 +925,10 @@ namespace Audio
 		// Free the mixer source buffer data
 		if (SourceInfo.MixerSourceBuffer.IsValid())
 		{
+			if (AudioMixerCVars::UseRenderScheduler)
+			{
+				RemoveBusPatchDependencies(SourceInfo.MixerSourceBuffer->GetInstanceID());
+			}
 			PendingSourceBuffers.Add(SourceInfo.MixerSourceBuffer);
 			SourceInfo.MixerSourceBuffer = nullptr;
 		}
@@ -1157,21 +1346,18 @@ namespace Audio
 						SourceInfo.SourceBusDurationFrames = InitParams.SourceBusDuration * MixerDevice->GetSampleRate();
 					}
 
-					// Register this bus as an instance
-					TSharedPtr<FMixerAudioBus> AudioBusPtr = AudioBuses.FindRef(SourceInfo.AudioBusId);
-					if (AudioBusPtr.IsValid())
-					{
-						// If this bus is already registered, add this as a source id
-						AudioBusPtr->AddInstanceId(SourceId, InitParams.NumInputChannels);
-					}
-					else
-					{
-						// If the bus is not registered, make a new entry. This will default to an automatic audio bus until explicitly made manual later.
-						TSharedPtr<FMixerAudioBus> NewAudioBus = TSharedPtr<FMixerAudioBus>(new FMixerAudioBus(this, true, InitParams.AudioBusChannels));
-						NewAudioBus->AddInstanceId(SourceId, InitParams.NumInputChannels);
+					// If the bus is not registered, make a new entry. This will default to an automatic audio bus until explicitly made manual later.
+					bool bAlreadyExisted = false;
+					TSharedRef<FMixerAudioBus> AudioBusPtr = FindOrAddAudioBus(SourceInfo.AudioBusId, InitParams.AudioBusChannels, true, &bAlreadyExisted);
+					AudioBusPtr->AddInstanceId(SourceId, SourceInfo.MixerSourceBuffer->GetInstanceID(), InitParams.NumInputChannels);
 
-						AudioBuses.Add(InitParams.AudioBusId, NewAudioBus);
+#if UE_AUDIO_PROFILERTRACE_ENABLED
+					if (!bAlreadyExisted)
+					{
+						AudioBusPtr->BusName = InitParams.AudioBusName;
+						TraceAudioBusStartMessage(MixerDevice->DeviceID, InitParams.AudioBusId, InitParams.AudioBusName, InitParams.AudioBusChannels);
 					}
+#endif // UE_AUDIO_PROFILERTRACE_ENABLED
 				}
 
 			}
@@ -1185,27 +1371,23 @@ namespace Audio
 					// New struct to map which source (SourceId) is sending to the bus
 					FAudioBusSend NewAudioBusSend;
 					NewAudioBusSend.SourceId = SourceId;
+					NewAudioBusSend.TransmitterID = SourceInfo.MixerSourceBuffer->GetInstanceID();
 					NewAudioBusSend.SendLevel = AudioBusSend.SendLevel;
 
-					// Get existing BusId and add the send, or create new bus registration
-					TSharedPtr<FMixerAudioBus> AudioBusPtr = AudioBuses.FindRef(AudioBusSend.AudioBusId);
-					if (AudioBusPtr.IsValid())
+					// Get existing BusId and add the send, or create new bus registration. A newly created bus won't output audio, but 
+					// we register the send anyway in the event that this bus does play, we'll know to send this
+					// source's audio to it.
+					bool bAlreadyExisted = false;
+					TSharedRef<FMixerAudioBus> AudioBusPtr = FindOrAddAudioBus(AudioBusSend.AudioBusId, AudioBusSend.BusChannels, true, &bAlreadyExisted);
+					AudioBusPtr->AddSend((EBusSendType)BusSendType, NewAudioBusSend);
+#if UE_AUDIO_PROFILERTRACE_ENABLED
+					if (!bAlreadyExisted)
 					{
-						AudioBusPtr->AddSend((EBusSendType)BusSendType, NewAudioBusSend);
+						AudioBusPtr->BusName = AudioBusSend.AudioBusName;
+						TraceAudioBusStartMessage(MixerDevice->DeviceID, AudioBusSend.AudioBusId, AudioBusSend.AudioBusName, AudioBusSend.BusChannels);
 					}
-					else
-					{
-						// If the bus is not registered, make a new entry. This will default to an automatic audio bus until explicitly made manual later.
-						TSharedPtr<FMixerAudioBus> NewAudioBus(new FMixerAudioBus(this, true, AudioBusSend.BusChannels));
-
-						// Add a send to it. This will not have a bus instance id (i.e. won't output audio), but 
-						// we register the send anyway in the event that this bus does play, we'll know to send this
-						// source's audio to it.
-						NewAudioBus->AddSend((EBusSendType)BusSendType, NewAudioBusSend);
-
-						AudioBuses.Add(AudioBusSend.AudioBusId, NewAudioBus);
-					}
-
+#endif // UE_AUDIO_PROFILERTRACE_ENABLED
+					
 					// Store on this source, which buses its sending its audio to
 					SourceInfo.AudioBusSends[BusSendType].Add(AudioBusSend.AudioBusId);
 				}
@@ -1263,6 +1445,11 @@ namespace Audio
 
 			SourceSubmixOutputBuffer.Reset(SourceSubmixOutputResetSettings);
 
+			if (AudioMixerCVars::UseRenderScheduler)
+			{
+				MixerDevice->GetRenderScheduler().AddStep(FAudioRenderStepId::FromTransmitterID(SourceInfo.MixerSourceBuffer->GetInstanceID()), &SourceInfo);
+			}
+
 #if AUDIO_MIXER_ENABLE_DEBUG_MODE
 			AUDIO_MIXER_CHECK(!SourceInfo.bIsDebugMode);
 			SourceInfo.bIsDebugMode = InitParams.bIsDebugMode;
@@ -1300,6 +1487,13 @@ namespace Audio
 		{
 			AUDIO_MIXER_CHECK_AUDIO_PLAT_THREAD(MixerDevice);
 
+			if (AudioMixerCVars::UseRenderScheduler)
+			{
+				FSourceInfo& SourceInfo = SourceInfos[SourceId];
+				check(SourceInfo.MixerSourceBuffer.IsValid());
+				MixerDevice->GetRenderScheduler().RemoveStep(FAudioRenderStepId::FromTransmitterID(SourceInfo.MixerSourceBuffer->GetInstanceID()));
+			}
+
 			ReleaseSource(SourceId);
 		});
 	}
@@ -1319,18 +1513,15 @@ namespace Audio
 		AudioBusKeys_AudioThread.Add(InAudioBusKey);
 
 #if UE_AUDIO_PROFILERTRACE_ENABLED
-		UE_TRACE_LOG(Audio, AudioBusActivate, AudioChannel)
-			<< AudioBusActivate.DeviceId(MixerDevice->DeviceID)
-			<< AudioBusActivate.AudioBusId(InAudioBusKey.ObjectId)
-			<< AudioBusActivate.Timestamp(FPlatformTime::Cycles64())
-			<< AudioBusActivate.Name(*InAudioBusName);
+		TraceAudioBusStartMessage(MixerDevice->DeviceID, InAudioBusKey.ObjectId, InAudioBusName, InNumChannels);
 #endif
 
-		AudioMixerThreadCommand([this, InAudioBusKey, InNumChannels, bInIsAutomatic]()
+		AudioMixerThreadCommand([this, InAudioBusKey, InNumChannels, bInIsAutomatic, InAudioBusName]()
 		{
 			// If this audio bus id already exists, set it to not be automatic and return it
-			TSharedPtr<FMixerAudioBus> AudioBusPtr = AudioBuses.FindRef(InAudioBusKey);
-			if (AudioBusPtr.IsValid())
+			bool bAlreadyExisted = false;
+			TSharedRef<FMixerAudioBus> AudioBusPtr = FindOrAddAudioBus(InAudioBusKey, InNumChannels, bInIsAutomatic, &bAlreadyExisted);
+			if (bAlreadyExisted)
 			{
 				// If this audio bus already existed, make sure the num channels lines up
 				ensure(AudioBusPtr->GetNumChannels() == InNumChannels);
@@ -1338,10 +1529,9 @@ namespace Audio
 			}
 			else
 			{
-				// If the bus is not registered, make a new entry.
-				TSharedPtr<FMixerAudioBus> NewBusData(new FMixerAudioBus(this, bInIsAutomatic, InNumChannels));
-
-				AudioBuses.Add(InAudioBusKey, NewBusData);
+#if UE_AUDIO_PROFILERTRACE_ENABLED
+				AudioBusPtr->BusName = InAudioBusName;
+#endif
 			}
 		}, AUDIO_MIXER_THREAD_COMMAND_STRING("StartAudioBus()"));
 	}
@@ -1356,10 +1546,7 @@ namespace Audio
 		AudioBusKeys_AudioThread.Remove(InAudioBusKey);
 
 #if UE_AUDIO_PROFILERTRACE_ENABLED
-		UE_TRACE_LOG(Audio, AudioBusDeactivate, AudioChannel)
-			<< AudioBusDeactivate.DeviceId(MixerDevice->DeviceID)
-			<< AudioBusDeactivate.AudioBusId(InAudioBusKey.ObjectId)
-			<< AudioBusDeactivate.Timestamp(FPlatformTime::Cycles64());
+		TraceAudioBusStopMessage(MixerDevice->DeviceID, InAudioBusKey.ObjectId);
 #endif
 
 		AudioMixerThreadCommand([this, InAudioBusKey]()
@@ -1997,41 +2184,36 @@ namespace Audio
 		}, AUDIO_MIXER_THREAD_COMMAND_STRING("ClearSubmixSendInfo()"));
 	}
 
-	void FMixerSourceManager::SetBusSendInfo(const int32 SourceId, EBusSendType InAudioBusSendType, uint32 AudioBusId, float BusSendLevel)
+	void FMixerSourceManager::SetBusSendInfo(const int32 SourceId, EBusSendType InAudioBusSendType, uint32 AudioBusId, float BusSendLevel, const FString& InBusName)
 	{
 		AUDIO_MIXER_CHECK(SourceId < NumTotalSources);
 		AUDIO_MIXER_CHECK(GameThreadInfo.bIsBusy[SourceId]);
 		AUDIO_MIXER_CHECK_GAME_THREAD(MixerDevice);
 
-		AudioMixerThreadCommand([this, SourceId, InAudioBusSendType, AudioBusId, BusSendLevel]()
+		AudioMixerThreadCommand([this, SourceId, InAudioBusSendType, AudioBusId, BusSendLevel, InBusName]()
 		{
+			FSourceInfo& SourceInfo = SourceInfos[SourceId];
+
 			// Create mapping of source id to bus send level
 			FAudioBusSend BusSend;
 			BusSend.SourceId = SourceId;
+			BusSend.TransmitterID = SourceInfo.MixerSourceBuffer->GetInstanceID();
 			BusSend.SendLevel = BusSendLevel;
 
-			FSourceInfo& SourceInfo = SourceInfos[SourceId];
+			// Retrieve the bus we want to send audio to. A newly created bus won't output audio, but 
+			// we register the send anyway in the event that this bus does play, we'll know to send this
+			// source's audio to it.
+			bool bAlreadyExisted = false;
+			TSharedRef<FMixerAudioBus> AudioBusPtr = FindOrAddAudioBus(AudioBusId, SourceInfo.NumInputChannels, true, &bAlreadyExisted);
+			AudioBusPtr->AddSend(InAudioBusSendType, BusSend);
 
-			// Retrieve the bus we want to send audio to
-			TSharedPtr<FMixerAudioBus>* AudioBusPtr = AudioBuses.Find(AudioBusId);
-
-			// If we already have a bus, we update the amount of audio we want to send to it
-			if (AudioBusPtr)
+#if UE_AUDIO_PROFILERTRACE_ENABLED
+			if (!bAlreadyExisted)
 			{
-				(*AudioBusPtr)->AddSend(InAudioBusSendType, BusSend);
+				AudioBusPtr->BusName = InBusName;
+				TraceAudioBusStartMessage(MixerDevice->DeviceID, AudioBusId, InBusName, SourceInfo.NumInputChannels);
 			}
-			else
-			{
-				// If the bus is not registered, make a new entry on the send
-				TSharedPtr<FMixerAudioBus> NewBusData(new FMixerAudioBus(this, true, SourceInfo.NumInputChannels));
-
-				// Add a send to it. This will not have a bus instance id (i.e. won't output audio), but 
-				// we register the send anyway in the event that this bus does play, we'll know to send this
-				// source's audio to it.
-				NewBusData->AddSend(InAudioBusSendType, BusSend);
-
-				AudioBuses.Add(AudioBusId, NewBusData);
-			}
+#endif // UE_AUDIO_PROFILERTRACE_ENABLED
 
 			// Check to see if we need to create new bus data. If we are not playing a bus with this id, then we
 			// need to create a slot for it such that when a bus does play, it'll start rendering audio from this source
@@ -2341,12 +2523,12 @@ namespace Audio
 			const bool bChannelEnabled = UE_TRACE_CHANNELEXPR_IS_ENABLED(AudioMixerChannel);
 			if (bChannelEnabled)
 			{
-				UE_TRACE_LOG(Audio, MixerSourcePitch, AudioMixerChannel)
-					<< MixerSourcePitch.DeviceId(MixerDevice->DeviceID)
-					<< MixerSourcePitch.Timestamp(FPlatformTime::Cycles64())
-					<< MixerSourcePitch.PlayOrder(SourceInfo.PlayOrder)
-					<< MixerSourcePitch.ActiveSoundPlayOrder(SourceInfo.ActiveSoundPlayOrder)
-					<< MixerSourcePitch.Pitch(FinalPitch);
+				UE_TRACE_LOG(Audio, SoundPitch, AudioMixerChannel)
+					<< SoundPitch.DeviceId(MixerDevice->DeviceID)
+					<< SoundPitch.Timestamp(FPlatformTime::Cycles64())
+					<< SoundPitch.PlayOrder(SourceInfo.PlayOrder)
+					<< SoundPitch.ActiveSoundPlayOrder(SourceInfo.ActiveSoundPlayOrder)
+					<< SoundPitch.Pitch(FinalPitch);
 			}
 #endif // UE_AUDIO_PROFILERTRACE_ENABLED
 
@@ -2467,7 +2649,7 @@ namespace Audio
 							}
 
 							// If we're out of audio in our queue, we're done
-							if (SourceInfo.MixerSourceBuffer->GetNumBuffersQueued() == 0)
+							if (SourceInfo.MixerSourceBuffer->IsEndOfAudio())
 							{
 								SourceInfo.bIsLastBuffer = true;
 								break;
@@ -2480,6 +2662,13 @@ namespace Audio
 							if (!ensure(SourceInfo.CurrentPCMBuffer.IsValid()))
 							{
 								break;
+							}
+
+							if (CurrentChunkFrames == 0)
+							{
+								// A source can return an empty buffer at the end of its input. In this case
+								//  we just ask again for a buffer and it will report it's done.
+								continue;
 							}
 						}
 
@@ -2550,27 +2739,41 @@ namespace Audio
 			int32 NumChannels = PendingAudioBusConnection->NumChannels;
 			bool bIsAutomatic = PendingAudioBusConnection->bIsAutomatic;
 
-			// If this audio bus id already exists, set it to not be automatic and return it
-			TSharedPtr<FMixerAudioBus> AudioBusPtr = AudioBuses.FindRef(AudioBusKey);
-			if (AudioBusPtr.IsValid())
+			bool bAlreadyExisted = false;
+			TSharedRef<FMixerAudioBus> AudioBusPtr = FindOrAddAudioBus(AudioBusKey, NumChannels, bIsAutomatic, &bAlreadyExisted);
+			if (bAlreadyExisted)
 			{
 				// If this audio bus already existed, make sure the num channels lines up
 				ensure(AudioBusPtr->GetNumChannels() == NumChannels);
 				AudioBusPtr->SetAutomatic(bIsAutomatic);
 			}
-			else
-			{
-				// If the bus is not registered, make a new entry.
-				AudioBusPtr = TSharedPtr<FMixerAudioBus>(new FMixerAudioBus(this, bIsAutomatic, NumChannels));
-				AudioBuses.Add(AudioBusKey, AudioBusPtr);
-			}
 
 			switch (PendingAudioBusConnection->PatchVariant.GetIndex())
 			{
 			case FPendingAudioBusConnection::FPatchVariant::IndexOfType<FPatchInput>():
+				if (AudioMixerCVars::UseRenderScheduler)
+				{
+					const uint64 InstanceID = PendingAudioBusConnection->InstanceID;
+					if (InstanceID != INDEX_NONE)
+					{
+						FAudioRenderStepId FirstStep = FAudioRenderStepId::FromTransmitterID(InstanceID);
+						FAudioRenderStepId SecondStep = FAudioRenderStepId::FromAudioBusKey(AudioBusKey);
+						AddBusPatchDependency(InstanceID, FirstStep, SecondStep);
+					}
+				}
 				AudioBusPtr->AddNewPatchInput(PendingAudioBusConnection->PatchVariant.Get<FPatchInput>());
 				break;
 			case FPendingAudioBusConnection::FPatchVariant::IndexOfType<FPatchOutputStrongPtr>():
+				if (AudioMixerCVars::UseRenderScheduler)
+				{
+					const uint64 InstanceID = PendingAudioBusConnection->InstanceID;
+					if (InstanceID != INDEX_NONE)
+					{
+						FAudioRenderStepId FirstStep = FAudioRenderStepId::FromAudioBusKey(AudioBusKey);
+						FAudioRenderStepId SecondStep = FAudioRenderStepId::FromTransmitterID(InstanceID);
+						AddBusPatchDependency(InstanceID, FirstStep, SecondStep);
+					}
+				}
 				AudioBusPtr->AddNewPatchOutput(PendingAudioBusConnection->PatchVariant.Get<FPatchOutputStrongPtr>());
 				break;
 			}
@@ -2584,9 +2787,13 @@ namespace Audio
 		ConnectBusPatches();
 
 		// Loop through the bus registry and mix source audio
-		for (auto& Entry : AudioBuses)
+		for (auto& [AudioBusKey, AudioBus] : AudioBuses)
 		{
-			TSharedPtr<FMixerAudioBus>& AudioBus = Entry.Value;
+			if (!AudioBus.IsValid())
+			{
+				continue;
+			}
+
 			AudioBus->MixBuffer();
 		}
 	}
@@ -2595,23 +2802,69 @@ namespace Audio
 	{
 		RenderThreadPhase = ESourceManagerRenderThreadPhase::UpdateBusses;
 
+#if UE_AUDIO_PROFILERTRACE_ENABLED
+		const bool bChannelEnabled = UE_TRACE_CHANNELEXPR_IS_ENABLED(AudioMixerChannel);
+#endif // UE_AUDIO_PROFILERTRACE_ENABLED
+
 		// Update the bus states post mixing. This flips the current/previous buffer indices.
 		for (auto& [AudioBusKey, AudioBus] : AudioBuses)
 		{
+			if (!AudioBus.IsValid())
+			{
+				continue;
+			}
+
 			AudioBus->Update();
 			
 #if UE_AUDIO_PROFILERTRACE_ENABLED
-			const float* AudioBuffer = AudioBus->GetCurrentBusBuffer();
-			const int32 NumSamples   = AudioBus->NumChannels * AudioBus->NumFrames;
+			if (bChannelEnabled)
+			{
+				const float* AudioBuffer = AudioBus->GetCurrentBusBuffer();
+				const int32 NumSamples   = AudioBus->NumChannels * AudioBus->NumFrames;
 
-			const bool bIsAudioBufferSilent = IsAudioBufferSilent(AudioBuffer, NumSamples);
+				const bool bIsAudioBufferSilent = IsAudioBufferSilent(AudioBuffer, NumSamples);
 
-			UE_TRACE_LOG(Audio, AudioBusHasActivity, AudioChannel)
-				<< AudioBusHasActivity.DeviceId(MixerDevice->DeviceID)
-				<< AudioBusHasActivity.AudioBusId(AudioBusKey.ObjectId)
-				<< AudioBusHasActivity.Timestamp(FPlatformTime::Cycles64())
-				<< AudioBusHasActivity.HasActivity(!bIsAudioBufferSilent);
+				UE_TRACE_LOG(Audio, AudioBusHasActivity, AudioChannel)
+					<< AudioBusHasActivity.DeviceId(MixerDevice->DeviceID)
+					<< AudioBusHasActivity.AudioBusId(AudioBusKey.ObjectId)
+					<< AudioBusHasActivity.Timestamp(FPlatformTime::Cycles64())
+					<< AudioBusHasActivity.HasActivity(!bIsAudioBufferSilent);
+
+				if (AudioBus->bIsEnvelopeFollowing)
+				{
+					UE_TRACE_LOG(Audio, AudioBusEnvelopeValues, AudioChannel)
+						<< AudioBusEnvelopeValues.DeviceId(MixerDevice->DeviceID)
+						<< AudioBusEnvelopeValues.AudioBusId(AudioBusKey.ObjectId)
+						<< AudioBusEnvelopeValues.Timestamp(FPlatformTime::Cycles64())
+						<< AudioBusEnvelopeValues.EnvelopeValues(AudioBus->EnvelopeValues, AudioBus->GetNumChannels());
+				}
+			}
 #endif // UE_AUDIO_PROFILERTRACE_ENABLED
+		}
+	}
+
+	void FMixerSourceManager::AddBusPatchDependency(const uint64 InstanceID, const FAudioRenderStepId FirstStep, const FAudioRenderStepId SecondStep)
+	{
+		check(AudioMixerCVars::UseRenderScheduler);
+		if (FirstStep.IsValid() && SecondStep.IsValid())
+		{
+			GetRenderScheduler().AddDependency(FirstStep, SecondStep);
+			BusPatchDependencies.Add(InstanceID, { FirstStep, SecondStep });
+		}
+	}
+
+	void FMixerSourceManager::RemoveBusPatchDependencies(const uint64 InstanceID)
+	{
+		check(AudioMixerCVars::UseRenderScheduler);
+		TArray<TPair<FAudioRenderStepId, FAudioRenderStepId>> Dependencies;
+		BusPatchDependencies.MultiFind(InstanceID, Dependencies, false);
+		if (!Dependencies.IsEmpty())
+		{
+			for (TPair<FAudioRenderStepId, FAudioRenderStepId>& Dependency : Dependencies)
+			{
+				GetRenderScheduler().RemoveDependency(Dependency.Get<0>(), Dependency.Get<1>());
+			}
+			BusPatchDependencies.Remove(InstanceID);
 		}
 	}
 
@@ -2875,346 +3128,342 @@ namespace Audio
 		}
 	}
 
-	void FMixerSourceManager::ComputePostSourceEffectBufferForIdRange(bool bGenerateBuses, const int32 SourceIdStart, const int32 SourceIdEnd)
+	void FMixerSourceManager::ComputePostSourceEffectBuffer(const bool bGenerateBuses, const int32 SourceId)
 	{
 		CSV_SCOPED_TIMING_STAT(Audio, SourceEffectsBuffers);
-		CONDITIONAL_SCOPE_CYCLE_COUNTER(STAT_AudioMixerSourceEffectBuffers, (SourceIdStart < SourceIdEnd));
+		SCOPE_CYCLE_COUNTER(STAT_AudioMixerSourceEffectBuffers);
 
 		const bool bIsDebugModeEnabled = DebugSoloSources.Num() > 0;
 
-		for (int32 SourceId = SourceIdStart; SourceId < SourceIdEnd; ++SourceId)
+		FSourceInfo& SourceInfo = SourceInfos[SourceId];
+
+		if (!SourceInfo.bIsBusy || !SourceInfo.bIsPlaying || SourceInfo.bIsPaused || SourceInfo.bIsPausedForQuantization || (SourceInfo.bIsDone && SourceInfo.bEffectTailsDone))
 		{
-			FSourceInfo& SourceInfo = SourceInfos[SourceId];
+			return;
+		}
 
-			if (!SourceInfo.bIsBusy || !SourceInfo.bIsPlaying || SourceInfo.bIsPaused || SourceInfo.bIsPausedForQuantization || (SourceInfo.bIsDone && SourceInfo.bEffectTailsDone))
+		const bool bIsSourceBus = SourceInfo.AudioBusId != INDEX_NONE;
+		if ((bGenerateBuses && !bIsSourceBus) || (!bGenerateBuses && bIsSourceBus))
+		{
+			return;
+		}
+
+		// Copy and store the current state of the pre-distance attenuation buffer before we feed it through our source effects
+		// This is used by pre-effect sends
+		if (SourceInfo.AudioBusSends[(int32)EBusSendType::PreEffect].Num() > 0)
+		{
+			SourceInfo.PreEffectBuffer.Reset();
+			SourceInfo.PreEffectBuffer.Reserve(SourceInfo.PreDistanceAttenuationBuffer.Num());
+
+			FMemory::Memcpy(SourceInfo.PreEffectBuffer.GetData(), SourceInfo.PreDistanceAttenuationBuffer.GetData(), sizeof(float) * SourceInfo.PreDistanceAttenuationBuffer.Num());
+		}
+
+		float* PreDistanceAttenBufferPtr = SourceInfo.PreDistanceAttenuationBuffer.GetData();
+		const int32 NumSamples = SourceInfo.PreDistanceAttenuationBuffer.Num();
+
+		TArrayView<float> PreDistanceAttenBufferView(PreDistanceAttenBufferPtr, NumSamples);
+
+		// Update volume fade information if we're stopping
+		{
+			float VolumeStart = 1.0f;
+			float VolumeDestination = 1.0f;
+			if (SourceInfo.bIsStopping)
 			{
-				continue;
-			}
+				int32 NumFadeFrames = FMath::Min(SourceInfo.VolumeFadeNumFrames - SourceInfo.VolumeFadeFramePosition, NumOutputFrames);
 
-			const bool bIsSourceBus = SourceInfo.AudioBusId != INDEX_NONE;
-			if ((bGenerateBuses && !bIsSourceBus) || (!bGenerateBuses && bIsSourceBus))
-			{
-				continue;
-			}
+				SourceInfo.VolumeFadeFramePosition += NumFadeFrames;
+				SourceInfo.VolumeSourceDestination = SourceInfo.VolumeFadeSlope * (float)SourceInfo.VolumeFadeFramePosition + SourceInfo.VolumeFadeStart;
 
-			// Copy and store the current state of the pre-distance attenuation buffer before we feed it through our source effects
-			// This is used by pre-effect sends
-			if (SourceInfo.AudioBusSends[(int32)EBusSendType::PreEffect].Num() > 0)
-			{
-				SourceInfo.PreEffectBuffer.Reset();
-				SourceInfo.PreEffectBuffer.Reserve(SourceInfo.PreDistanceAttenuationBuffer.Num());
-
-				FMemory::Memcpy(SourceInfo.PreEffectBuffer.GetData(), SourceInfo.PreDistanceAttenuationBuffer.GetData(), sizeof(float)*SourceInfo.PreDistanceAttenuationBuffer.Num());
-			}
-
-			float* PreDistanceAttenBufferPtr = SourceInfo.PreDistanceAttenuationBuffer.GetData();
-			const int32 NumSamples = SourceInfo.PreDistanceAttenuationBuffer.Num();
-
-			TArrayView<float> PreDistanceAttenBufferView(PreDistanceAttenBufferPtr, NumSamples);
-
-			// Update volume fade information if we're stopping
-			{
-				float VolumeStart = 1.0f;
-				float VolumeDestination = 1.0f;
-				if (SourceInfo.bIsStopping)
+				if (FMath::IsNearlyZero(SourceInfo.VolumeSourceDestination, KINDA_SMALL_NUMBER))
 				{
-					int32 NumFadeFrames = FMath::Min(SourceInfo.VolumeFadeNumFrames - SourceInfo.VolumeFadeFramePosition, NumOutputFrames);
-
-					SourceInfo.VolumeFadeFramePosition += NumFadeFrames;
-					SourceInfo.VolumeSourceDestination = SourceInfo.VolumeFadeSlope * (float)SourceInfo.VolumeFadeFramePosition + SourceInfo.VolumeFadeStart;
-
-					if (FMath::IsNearlyZero(SourceInfo.VolumeSourceDestination, KINDA_SMALL_NUMBER))
-					{
-						SourceInfo.VolumeSourceDestination = 0.0f;
-					}
-
-					const int32 NumFadeSamples = NumFadeFrames * SourceInfo.NumInputChannels;
-
-					VolumeStart = SourceInfo.VolumeSourceStart;
-					VolumeDestination = SourceInfo.VolumeSourceDestination;
-					if (MixerDevice->IsModulationPluginEnabled() && MixerDevice->ModulationInterface.IsValid())
-					{
-						const bool bHasProcessed = SourceInfo.VolumeModulation.GetHasProcessed();
-						const float ModVolumeStart = SourceInfo.VolumeModulation.GetValue();
-						SourceInfo.VolumeModulation.ProcessControl(SourceInfo.VolumeModulationBase);
-						const float ModVolumeEnd = SourceInfo.VolumeModulation.GetValue();
-						if (bHasProcessed)
-						{
-							VolumeStart *= ModVolumeStart;
-						}
-						else
-						{
-							VolumeStart *= ModVolumeEnd;
-						}
-						VolumeDestination *= ModVolumeEnd;
-						GameThreadInfo.ModulationVolume[SourceId] = ModVolumeEnd;
-					}
-
-					TArrayView<float> PreDistanceAttenBufferFadeSamplesView(PreDistanceAttenBufferPtr, NumFadeSamples);
-					Audio::ArrayFade(PreDistanceAttenBufferFadeSamplesView, VolumeStart, VolumeDestination);
-
-					// Zero the rest of the buffer
-					if (NumFadeFrames < NumOutputFrames)
-					{
-						int32 SamplesLeft = NumSamples - NumFadeSamples;
-
-						// Protect memzero call with some sanity checking on the inputs.
-						if (SamplesLeft > 0 && NumFadeSamples >= 0 && NumFadeSamples < NumSamples)
-						{
-							FMemory::Memzero(&PreDistanceAttenBufferPtr[NumFadeSamples], sizeof(float) * SamplesLeft);
-						}
-					}
-				}
-				else
-				{
-					VolumeStart = SourceInfo.VolumeSourceStart;
-					VolumeDestination = SourceInfo.VolumeSourceDestination;
-					if (MixerDevice->IsModulationPluginEnabled() && MixerDevice->ModulationInterface.IsValid())
-					{
-						const bool bHasProcessed = SourceInfo.VolumeModulation.GetHasProcessed();
-						const float ModVolumeStart = SourceInfo.VolumeModulation.GetValue();
-						SourceInfo.VolumeModulation.ProcessControl(SourceInfo.VolumeModulationBase);
-						const float ModVolumeEnd = SourceInfo.VolumeModulation.GetValue();
-						if (bHasProcessed)
-						{
-							VolumeStart *= ModVolumeStart;
-						}
-						else
-						{
-							VolumeStart *= ModVolumeEnd;
-						}
-						VolumeDestination *= ModVolumeEnd;
-						GameThreadInfo.ModulationVolume[SourceId] = ModVolumeEnd;
-					}
-
-					Audio::ArrayFade(PreDistanceAttenBufferView, VolumeStart, VolumeDestination);
+					SourceInfo.VolumeSourceDestination = 0.0f;
 				}
 
-#if UE_AUDIO_PROFILERTRACE_ENABLED
-				const bool bChannelEnabled = UE_TRACE_CHANNELEXPR_IS_ENABLED(AudioMixerChannel);
-				if (bChannelEnabled)
+				const int32 NumFadeSamples = NumFadeFrames * SourceInfo.NumInputChannels;
+
+				VolumeStart = SourceInfo.VolumeSourceStart;
+				VolumeDestination = SourceInfo.VolumeSourceDestination;
+				if (MixerDevice->IsModulationPluginEnabled() && MixerDevice->ModulationInterface.IsValid())
 				{
-					UE_TRACE_LOG(Audio, MixerSourceVolume, AudioMixerChannel)
-						<< MixerSourceVolume.DeviceId(MixerDevice->DeviceID)
-						<< MixerSourceVolume.Timestamp(FPlatformTime::Cycles64())
-						<< MixerSourceVolume.PlayOrder(SourceInfo.PlayOrder)
-						<< MixerSourceVolume.ActiveSoundPlayOrder(SourceInfo.ActiveSoundPlayOrder)
-						<< MixerSourceVolume.Volume(VolumeDestination);
-
-					UE_TRACE_LOG(Audio, MixerSourceDistanceAttenuation, AudioMixerChannel)
-						<< MixerSourceDistanceAttenuation.DeviceId(MixerDevice->DeviceID)
-						<< MixerSourceDistanceAttenuation.Timestamp(FPlatformTime::Cycles64())
-						<< MixerSourceDistanceAttenuation.PlayOrder(SourceInfo.PlayOrder)
-						<< MixerSourceDistanceAttenuation.DistanceAttenuation(SourceInfo.DistanceAttenuationSourceDestination);
-				}
-#endif // UE_AUDIO_PROFILERTRACE_ENABLED
-			}
-
-			SourceInfo.VolumeSourceStart = SourceInfo.VolumeSourceDestination;
-
-			// Now process the effect chain if it exists
-			if (!DisableSourceEffectsCvar && SourceInfo.SourceEffects.Num() > 0)
-			{
-				// Prepare this source's effect chain input data
-				SourceInfo.SourceEffectInputData.CurrentVolume = SourceInfo.VolumeSourceDestination;
-
-				const float Pitch = Audio::GetFrequencyMultiplier(SourceInfo.PitchModulation.GetValue());
-				SourceInfo.SourceEffectInputData.CurrentPitch = SourceInfo.PitchSourceParam.GetValue() * Pitch;
-				SourceInfo.SourceEffectInputData.AudioClock = MixerDevice->GetAudioClock();
-				if (SourceInfo.NumInputFrames > 0)
-				{
-					SourceInfo.SourceEffectInputData.CurrentPlayFraction = (float)SourceInfo.NumFramesPlayed / SourceInfo.NumInputFrames;
-				}
-				SourceInfo.SourceEffectInputData.SpatParams = SourceInfo.SpatParams;
-
-				// Get a ptr to pre-distance attenuation buffer ptr
-				float* OutputSourceEffectBufferPtr = SourceInfo.SourceEffectScratchBuffer.GetData();
-
-				SourceInfo.SourceEffectInputData.InputSourceEffectBufferPtr = SourceInfo.PreDistanceAttenuationBuffer.GetData();
-				SourceInfo.SourceEffectInputData.NumSamples = NumSamples;
-
-				// Loop through the effect chain passing in buffers
-				FScopeLock ScopeLock(&EffectChainMutationCriticalSection);
-				{
-					for (TSoundEffectSourcePtr& SoundEffectSource : SourceInfo.SourceEffects)
+					const bool bHasProcessed = SourceInfo.VolumeModulation.GetHasProcessed();
+					const float ModVolumeStart = SourceInfo.VolumeModulation.GetValue();
+					SourceInfo.VolumeModulation.ProcessControl(SourceInfo.VolumeModulationBase);
+					const float ModVolumeEnd = SourceInfo.VolumeModulation.GetValue();
+					if (bHasProcessed)
 					{
-						bool bPresetUpdated = false;
-						if (SoundEffectSource->IsActive())
-						{
-							bPresetUpdated = SoundEffectSource->Update();
-						}
+						VolumeStart *= ModVolumeStart;
+					}
+					else
+					{
+						VolumeStart *= ModVolumeEnd;
+					}
+					VolumeDestination *= ModVolumeEnd;
+					GameThreadInfo.ModulationVolume[SourceId] = ModVolumeEnd;
+				}
 
-						if (SoundEffectSource->IsActive())
-						{
-							SoundEffectSource->ProcessAudio(SourceInfo.SourceEffectInputData, OutputSourceEffectBufferPtr);
+				TArrayView<float> PreDistanceAttenBufferFadeSamplesView(PreDistanceAttenBufferPtr, NumFadeSamples);
+				Audio::ArrayFade(PreDistanceAttenBufferFadeSamplesView, VolumeStart, VolumeDestination);
 
-							// Copy output to input
-							FMemory::Memcpy(SourceInfo.SourceEffectInputData.InputSourceEffectBufferPtr, OutputSourceEffectBufferPtr, sizeof(float) * NumSamples);
-						}
+				// Zero the rest of the buffer
+				if (NumFadeFrames < NumOutputFrames)
+				{
+					int32 SamplesLeft = NumSamples - NumFadeSamples;
+
+					// Protect memzero call with some sanity checking on the inputs.
+					if (SamplesLeft > 0 && NumFadeSamples >= 0 && NumFadeSamples < NumSamples)
+					{
+						FMemory::Memzero(&PreDistanceAttenBufferPtr[NumFadeSamples], sizeof(float) * SamplesLeft);
 					}
 				}
-			}
-
-			const bool bWasEffectTailsDone = SourceInfo.bEffectTailsDone;
-
-			if (!DisableEnvelopeFollowingCvar)
-			{
-				// Compute the source envelope using pre-distance attenuation buffer
-				float AverageSampleValue = Audio::ArrayGetAverageAbsValue(PreDistanceAttenBufferView);
-				SourceInfo.SourceEnvelopeValue = SourceInfo.SourceEnvelopeFollower.ProcessSample(AverageSampleValue);
-				SourceInfo.SourceEnvelopeValue = FMath::Clamp(SourceInfo.SourceEnvelopeValue, 0.f, 1.f);
-
-				SourceInfo.bEffectTailsDone = SourceInfo.bEffectTailsDone || SourceInfo.SourceEnvelopeValue < ENVELOPE_TAIL_THRESHOLD;
 			}
 			else
 			{
-				SourceInfo.bEffectTailsDone = true;
+				VolumeStart = SourceInfo.VolumeSourceStart;
+				VolumeDestination = SourceInfo.VolumeSourceDestination;
+				if (MixerDevice->IsModulationPluginEnabled() && MixerDevice->ModulationInterface.IsValid())
+				{
+					const bool bHasProcessed = SourceInfo.VolumeModulation.GetHasProcessed();
+					const float ModVolumeStart = SourceInfo.VolumeModulation.GetValue();
+					SourceInfo.VolumeModulation.ProcessControl(SourceInfo.VolumeModulationBase);
+					const float ModVolumeEnd = SourceInfo.VolumeModulation.GetValue();
+					if (bHasProcessed)
+					{
+						VolumeStart *= ModVolumeStart;
+					}
+					else
+					{
+						VolumeStart *= ModVolumeEnd;
+					}
+					VolumeDestination *= ModVolumeEnd;
+					GameThreadInfo.ModulationVolume[SourceId] = ModVolumeEnd;
+				}
+
+				Audio::ArrayFade(PreDistanceAttenBufferView, VolumeStart, VolumeDestination);
 			}
-
-			if (!bWasEffectTailsDone && SourceInfo.bEffectTailsDone)
-			{
-				SourceInfo.SourceListener->OnEffectTailsDone();
-			}
-
-			const bool bModActive = MixerDevice->IsModulationPluginEnabled() && MixerDevice->ModulationInterface.IsValid();
-			bool bUpdateModFilters = bModActive && (SourceInfo.bModFiltersUpdated || SourceInfo.LowpassModulation.IsActive() || SourceInfo.HighpassModulation.IsActive());
-
-			if (SourceInfo.IsRenderingToSubmixes() || bUpdateModFilters)
-			{
-				// Only scale with distance attenuation and send to source audio to plugins if we're not in output-to-bus only mode
-				const int32 NumOutputSamplesThisSource = NumOutputFrames * SourceInfo.NumInputChannels;
-
-				if (!SourceInfo.IsRenderingToSubmixes())
-				{
-					SourceInfo.LowpassModulation.ProcessControl(SourceInfo.LowpassModulationBase);
-					SourceInfo.LowPassFilter.StartFrequencyInterpolation(SourceInfo.LowpassModulation.GetValue(), NumOutputFrames);
-
-					SourceInfo.HighpassModulation.ProcessControl(SourceInfo.HighpassModulationBase);
-					SourceInfo.HighPassFilter.StartFrequencyInterpolation(SourceInfo.HighpassModulation.GetValue(), NumOutputFrames);
-				}
-				else if (bUpdateModFilters)
-				{
-					const float LowpassFreq = FMath::Min(SourceInfo.LowpassModulationBase, SourceInfo.LowPassFreq);
-					SourceInfo.LowpassModulation.ProcessControl(LowpassFreq);
-					SourceInfo.LowPassFilter.StartFrequencyInterpolation(SourceInfo.LowpassModulation.GetValue(), NumOutputFrames);
-
-					const float HighpassFreq = FMath::Max(SourceInfo.HighpassModulationBase, SourceInfo.HighPassFreq);
-					SourceInfo.HighpassModulation.ProcessControl(HighpassFreq);
-					SourceInfo.HighPassFilter.StartFrequencyInterpolation(SourceInfo.HighpassModulation.GetValue(), NumOutputFrames);
-				}
-
-				const bool bBypassLPF = DisableFilteringCvar || (SourceInfo.LowPassFilter.GetCutoffFrequency() >= (MAX_FILTER_FREQUENCY - KINDA_SMALL_NUMBER));
-				const bool bBypassHPF = DisableFilteringCvar || DisableHPFilteringCvar || (SourceInfo.HighPassFilter.GetCutoffFrequency() <= (MIN_FILTER_FREQUENCY + KINDA_SMALL_NUMBER));
-
-				float* SourceBuffer = SourceInfo.SourceBuffer.GetData();
-				float* HpfInputBuffer = PreDistanceAttenBufferPtr; // assume bypassing LPF (HPF uses input buffer as input)
-
-				if (!bBypassLPF)
-				{
-					// Not bypassing LPF, so tell HPF to use LPF output buffer as input
-					HpfInputBuffer = SourceBuffer;
-
-					// process LPF audio block
-					SourceInfo.LowPassFilter.ProcessAudioBuffer(PreDistanceAttenBufferPtr, SourceBuffer, NumOutputSamplesThisSource);
-				}
-
-				if (!bBypassHPF)
-				{
-					// process HPF audio block
-					SourceInfo.HighPassFilter.ProcessAudioBuffer(HpfInputBuffer, SourceBuffer, NumOutputSamplesThisSource);
-				}
 
 #if UE_AUDIO_PROFILERTRACE_ENABLED
-				const bool bChannelEnabled = UE_TRACE_CHANNELEXPR_IS_ENABLED(AudioMixerChannel);
-				if (bChannelEnabled)
+			const bool bChannelEnabled = UE_TRACE_CHANNELEXPR_IS_ENABLED(AudioMixerChannel);
+			if (bChannelEnabled)
+			{
+				UE_TRACE_LOG(Audio, SoundVolume, AudioMixerChannel)
+					<< SoundVolume.DeviceId(MixerDevice->DeviceID)
+					<< SoundVolume.Timestamp(FPlatformTime::Cycles64())
+					<< SoundVolume.PlayOrder(SourceInfo.PlayOrder)
+					<< SoundVolume.ActiveSoundPlayOrder(SourceInfo.ActiveSoundPlayOrder)
+					<< SoundVolume.Volume(VolumeDestination);
+
+				UE_TRACE_LOG(Audio, SoundDistanceAttenuation, AudioMixerChannel)
+					<< SoundDistanceAttenuation.DeviceId(MixerDevice->DeviceID)
+					<< SoundDistanceAttenuation.Timestamp(FPlatformTime::Cycles64())
+					<< SoundDistanceAttenuation.PlayOrder(SourceInfo.PlayOrder)
+					<< SoundDistanceAttenuation.ActiveSoundPlayOrder(SourceInfo.ActiveSoundPlayOrder)
+					<< SoundDistanceAttenuation.DistanceAttenuation(SourceInfo.DistanceAttenuationSourceDestination);
+			}
+#endif // UE_AUDIO_PROFILERTRACE_ENABLED
+		}
+
+		SourceInfo.VolumeSourceStart = SourceInfo.VolumeSourceDestination;
+
+		// Now process the effect chain if it exists
+		if (!DisableSourceEffectsCvar && SourceInfo.SourceEffects.Num() > 0)
+		{
+			// Prepare this source's effect chain input data
+			SourceInfo.SourceEffectInputData.CurrentVolume = SourceInfo.VolumeSourceDestination;
+
+			const float Pitch = Audio::GetFrequencyMultiplier(SourceInfo.PitchModulation.GetValue());
+			SourceInfo.SourceEffectInputData.CurrentPitch = SourceInfo.PitchSourceParam.GetValue() * Pitch;
+			SourceInfo.SourceEffectInputData.AudioClock = MixerDevice->GetAudioClock();
+			if (SourceInfo.NumInputFrames > 0)
+			{
+				SourceInfo.SourceEffectInputData.CurrentPlayFraction = (float)SourceInfo.NumFramesPlayed / SourceInfo.NumInputFrames;
+			}
+			SourceInfo.SourceEffectInputData.SpatParams = SourceInfo.SpatParams;
+
+			// Get a ptr to pre-distance attenuation buffer ptr
+			float* OutputSourceEffectBufferPtr = SourceInfo.SourceEffectScratchBuffer.GetData();
+
+			SourceInfo.SourceEffectInputData.InputSourceEffectBufferPtr = SourceInfo.PreDistanceAttenuationBuffer.GetData();
+			SourceInfo.SourceEffectInputData.NumSamples = NumSamples;
+
+			// Loop through the effect chain passing in buffers
+			FScopeLock ScopeLock(&EffectChainMutationCriticalSection);
+			{
+				for (TSoundEffectSourcePtr& SoundEffectSource : SourceInfo.SourceEffects)
 				{
-					float LPFFrequency = MAX_FILTER_FREQUENCY;
-					if (!bBypassLPF)
+					bool bPresetUpdated = false;
+					if (SoundEffectSource->IsActive())
 					{
-						LPFFrequency = SourceInfo.LowpassModulation.GetValue();
+						bPresetUpdated = SoundEffectSource->Update();
 					}
 
-					float HPFFrequency = MIN_FILTER_FREQUENCY;
-					if (!bBypassHPF)
+					if (SoundEffectSource->IsActive())
 					{
-						HPFFrequency = SourceInfo.HighpassModulation.GetValue();
-					}
+						SoundEffectSource->ProcessAudio(SourceInfo.SourceEffectInputData, OutputSourceEffectBufferPtr);
 
-					UE_TRACE_LOG(Audio, MixerSourceFilters, AudioMixerChannel)
-						<< MixerSourceFilters.DeviceId(MixerDevice->DeviceID)
-						<< MixerSourceFilters.Timestamp(FPlatformTime::Cycles64())
-						<< MixerSourceFilters.PlayOrder(SourceInfo.PlayOrder)
-						<< MixerSourceFilters.HPFFrequency(HPFFrequency)
-						<< MixerSourceFilters.LPFFrequency(LPFFrequency);
-					UE_TRACE_LOG(Audio, MixerSourceEnvelope, AudioMixerChannel)
-						<< MixerSourceEnvelope.DeviceId(MixerDevice->DeviceID)
-						<< MixerSourceEnvelope.Timestamp(FPlatformTime::Cycles64())
-						<< MixerSourceEnvelope.PlayOrder(SourceInfo.PlayOrder)
-						<< MixerSourceEnvelope.ActiveSoundPlayOrder(SourceInfo.ActiveSoundPlayOrder)
-						<< MixerSourceEnvelope.Envelope(SourceInfo.SourceEnvelopeValue);
+						// Copy output to input
+						FMemory::Memcpy(SourceInfo.SourceEffectInputData.InputSourceEffectBufferPtr, OutputSourceEffectBufferPtr, sizeof(float) * NumSamples);
+					}
 				}
+			}
+		}
+
+		const bool bWasEffectTailsDone = SourceInfo.bEffectTailsDone;
+
+		if (!DisableEnvelopeFollowingCvar)
+		{
+			// Compute the source envelope using pre-distance attenuation buffer
+			float AverageSampleValue = Audio::ArrayGetAverageAbsValue(PreDistanceAttenBufferView);
+			SourceInfo.SourceEnvelopeValue = SourceInfo.SourceEnvelopeFollower.ProcessSample(AverageSampleValue);
+			SourceInfo.SourceEnvelopeValue = FMath::Clamp(SourceInfo.SourceEnvelopeValue, 0.f, 1.f);
+
+			SourceInfo.bEffectTailsDone = SourceInfo.bEffectTailsDone || SourceInfo.SourceEnvelopeValue < ENVELOPE_TAIL_THRESHOLD;
+		}
+		else
+		{
+			SourceInfo.bEffectTailsDone = true;
+		}
+
+		if (!bWasEffectTailsDone && SourceInfo.bEffectTailsDone)
+		{
+			SourceInfo.SourceListener->OnEffectTailsDone();
+		}
+
+		const bool bModActive = MixerDevice->IsModulationPluginEnabled() && MixerDevice->ModulationInterface.IsValid();
+		bool bUpdateModFilters = bModActive && (SourceInfo.bModFiltersUpdated || SourceInfo.LowpassModulation.IsActive() || SourceInfo.HighpassModulation.IsActive());
+
+		if (SourceInfo.IsRenderingToSubmixes() || bUpdateModFilters)
+		{
+			// Only scale with distance attenuation and send to source audio to plugins if we're not in output-to-bus only mode
+			const int32 NumOutputSamplesThisSource = NumOutputFrames * SourceInfo.NumInputChannels;
+
+			if (!SourceInfo.IsRenderingToSubmixes())
+			{
+				SourceInfo.LowpassModulation.ProcessControl(SourceInfo.LowpassModulationBase);
+				SourceInfo.LowPassFilter.StartFrequencyInterpolation(SourceInfo.LowpassModulation.GetValue(), NumOutputFrames);
+
+				SourceInfo.HighpassModulation.ProcessControl(SourceInfo.HighpassModulationBase);
+				SourceInfo.HighPassFilter.StartFrequencyInterpolation(SourceInfo.HighpassModulation.GetValue(), NumOutputFrames);
+			}
+			else if (bUpdateModFilters)
+			{
+				const float LowpassFreq = FMath::Min(SourceInfo.LowpassModulationBase, SourceInfo.LowPassFreq);
+				SourceInfo.LowpassModulation.ProcessControl(LowpassFreq);
+				SourceInfo.LowPassFilter.StartFrequencyInterpolation(SourceInfo.LowpassModulation.GetValue(), NumOutputFrames);
+
+				const float HighpassFreq = FMath::Max(SourceInfo.HighpassModulationBase, SourceInfo.HighPassFreq);
+				SourceInfo.HighpassModulation.ProcessControl(HighpassFreq);
+				SourceInfo.HighPassFilter.StartFrequencyInterpolation(SourceInfo.HighpassModulation.GetValue(), NumOutputFrames);
+			}
+
+			const bool bBypassLPF = DisableFilteringCvar || (SourceInfo.LowPassFilter.GetCutoffFrequency() >= (MAX_FILTER_FREQUENCY - KINDA_SMALL_NUMBER));
+			const bool bBypassHPF = DisableFilteringCvar || DisableHPFilteringCvar || (SourceInfo.HighPassFilter.GetCutoffFrequency() <= (MIN_FILTER_FREQUENCY + KINDA_SMALL_NUMBER));
+
+			float* SourceBuffer = SourceInfo.SourceBuffer.GetData();
+			float* HpfInputBuffer = PreDistanceAttenBufferPtr; // assume bypassing LPF (HPF uses input buffer as input)
+
+			if (!bBypassLPF)
+			{
+				// Not bypassing LPF, so tell HPF to use LPF output buffer as input
+				HpfInputBuffer = SourceBuffer;
+
+				// process LPF audio block
+				SourceInfo.LowPassFilter.ProcessAudioBuffer(PreDistanceAttenBufferPtr, SourceBuffer, NumOutputSamplesThisSource);
+			}
+
+			if (!bBypassHPF)
+			{
+				// process HPF audio block
+				SourceInfo.HighPassFilter.ProcessAudioBuffer(HpfInputBuffer, SourceBuffer, NumOutputSamplesThisSource);
+			}
+
+#if UE_AUDIO_PROFILERTRACE_ENABLED
+			const bool bChannelEnabled = UE_TRACE_CHANNELEXPR_IS_ENABLED(AudioMixerChannel);
+			if (bChannelEnabled)
+			{
+				float LPFFrequency = MAX_FILTER_FREQUENCY;
+				if (!bBypassLPF)
+				{
+					LPFFrequency = SourceInfo.LowpassModulation.GetValue();
+				}
+
+				float HPFFrequency = MIN_FILTER_FREQUENCY;
+				if (!bBypassHPF)
+				{
+					HPFFrequency = SourceInfo.HighpassModulation.GetValue();
+				}
+
+				UE_TRACE_LOG(Audio, SoundSourceFilters, AudioMixerChannel)
+					<< SoundSourceFilters.DeviceId(MixerDevice->DeviceID)
+					<< SoundSourceFilters.Timestamp(FPlatformTime::Cycles64())
+					<< SoundSourceFilters.PlayOrder(SourceInfo.PlayOrder)
+					<< SoundSourceFilters.ActiveSoundPlayOrder(SourceInfo.ActiveSoundPlayOrder)
+					<< SoundSourceFilters.HPFFrequency(HPFFrequency)
+					<< SoundSourceFilters.LPFFrequency(LPFFrequency);
+				UE_TRACE_LOG(Audio, SoundSourceEnvelope, AudioMixerChannel)
+					<< SoundSourceEnvelope.DeviceId(MixerDevice->DeviceID)
+					<< SoundSourceEnvelope.Timestamp(FPlatformTime::Cycles64())
+					<< SoundSourceEnvelope.PlayOrder(SourceInfo.PlayOrder)
+					<< SoundSourceEnvelope.ActiveSoundPlayOrder(SourceInfo.ActiveSoundPlayOrder)
+					<< SoundSourceEnvelope.Envelope(SourceInfo.SourceEnvelopeValue);
+			}
 #endif // UE_AUDIO_PROFILERTRACE_ENABLED
 
-				// We manually reset interpolation to avoid branches in filter code
-				SourceInfo.LowPassFilter.StopFrequencyInterpolation();
-				SourceInfo.HighPassFilter.StopFrequencyInterpolation();
+			// We manually reset interpolation to avoid branches in filter code
+			SourceInfo.LowPassFilter.StopFrequencyInterpolation();
+			SourceInfo.HighPassFilter.StopFrequencyInterpolation();
 
-				if (bBypassLPF && bBypassHPF)
-				{
-					FMemory::Memcpy(SourceBuffer, PreDistanceAttenBufferPtr, NumSamples * sizeof(float));
-				}
-			}
-
-			if (SourceInfo.IsRenderingToSubmixes() || SpatialInterfaceInfo.bSpatializationIsExternalSend || SourceInfo.AudioLink.IsValid())
+			if (bBypassLPF && bBypassHPF)
 			{
-				// Apply distance attenuation
-				ApplyDistanceAttenuation(SourceInfo, NumSamples);
-
-				FMixerSourceSubmixOutputBuffer& SourceSubmixOutputBuffer = SourceSubmixOutputBuffers[SourceId];
-
-				// Send source audio to plugins
-				ComputePluginAudio(SourceInfo, SourceSubmixOutputBuffer, SourceId, NumSamples);
+				FMemory::Memcpy(SourceBuffer, PreDistanceAttenBufferPtr, NumSamples * sizeof(float));
 			}
+		}
 
-			// Check the source effect tails condition
-			if (SourceInfo.bIsLastBuffer && SourceInfo.bEffectTailsDone)
-			{
-				// If we're done and our tails our done, clear everything out
-				SourceInfo.CurrentFrameValues.Reset();
-				SourceInfo.NextFrameValues.Reset();
-				SourceInfo.CurrentPCMBuffer = nullptr;
-			}
+		if (SourceInfo.IsRenderingToSubmixes() || SpatialInterfaceInfo.bSpatializationIsExternalSend || SourceInfo.AudioLink.IsValid())
+		{
+			// Apply distance attenuation
+			ApplyDistanceAttenuation(SourceInfo, NumSamples);
+
+			FMixerSourceSubmixOutputBuffer& SourceSubmixOutputBuffer = SourceSubmixOutputBuffers[SourceId];
+
+			// Send source audio to plugins
+			ComputePluginAudio(SourceInfo, SourceSubmixOutputBuffer, SourceId, NumSamples);
+		}
+
+		// Check the source effect tails condition
+		if (SourceInfo.bIsLastBuffer && SourceInfo.bEffectTailsDone)
+		{
+			// If we're done and our tails our done, clear everything out
+			SourceInfo.CurrentFrameValues.Reset();
+			SourceInfo.NextFrameValues.Reset();
+			SourceInfo.CurrentPCMBuffer = nullptr;
 		}
 	}
 
-	void FMixerSourceManager::ComputeOutputBuffersForIdRange(const bool bGenerateBuses, const int32 SourceIdStart, const int32 SourceIdEnd)
+	void FMixerSourceManager::ComputeOutputBuffers(const bool bGenerateBuses, const int32 SourceId)
 	{
 		CSV_SCOPED_TIMING_STAT(Audio, SourceOutputBuffers);
-		CONDITIONAL_SCOPE_CYCLE_COUNTER(STAT_AudioMixerSourceOutputBuffers, (SourceIdStart < SourceIdEnd));
+		SCOPE_CYCLE_COUNTER(STAT_AudioMixerSourceOutputBuffers);
 
-		for (int32 SourceId = SourceIdStart; SourceId < SourceIdEnd; ++SourceId)
+		FSourceInfo& SourceInfo = SourceInfos[SourceId];
+
+		// Don't need to compute anything if the source is not playing or paused (it will remain at 0.0 volume)
+		// Note that effect chains will still be able to continue to compute audio output. The source output 
+		// will simply stop being read from.
+		if (!SourceInfo.bIsBusy || !SourceInfo.bIsPlaying || (SourceInfo.bIsDone && SourceInfo.bEffectTailsDone))
 		{
-			FSourceInfo& SourceInfo = SourceInfos[SourceId];
-
-			// Don't need to compute anything if the source is not playing or paused (it will remain at 0.0 volume)
-			// Note that effect chains will still be able to continue to compute audio output. The source output 
-			// will simply stop being read from.
-			if (!SourceInfo.bIsBusy || !SourceInfo.bIsPlaying || (SourceInfo.bIsDone && SourceInfo.bEffectTailsDone))
-			{
-				continue;
-			}
-
-			// If we're in generate buses mode and not a bus, or vice versa, or if we're set to only output audio to buses.
-			// If set to output buses, no need to do any panning for the source. The buses will do the panning.
-			const bool bIsSourceBus = SourceInfo.AudioBusId != INDEX_NONE;
-			if ((bGenerateBuses && !bIsSourceBus) || (!bGenerateBuses && bIsSourceBus) || !SourceInfo.IsRenderingToSubmixes())
-			{
-				continue;
-			}
-
-			FMixerSourceSubmixOutputBuffer& SourceSubmixOutputBuffer = SourceSubmixOutputBuffers[SourceId];
-			SourceSubmixOutputBuffer.ComputeOutput(SourceInfo.SpatParams);
+			return;
 		}
+
+		// If we're in generate buses mode and not a bus, or vice versa, or if we're set to only output audio to buses.
+		// If set to output buses, no need to do any panning for the source. The buses will do the panning.
+		const bool bIsSourceBus = SourceInfo.AudioBusId != INDEX_NONE;
+		if ((bGenerateBuses && !bIsSourceBus) || (!bGenerateBuses && bIsSourceBus) || !SourceInfo.IsRenderingToSubmixes())
+		{
+			return;
+		}
+
+		FMixerSourceSubmixOutputBuffer& SourceSubmixOutputBuffer = SourceSubmixOutputBuffers[SourceId];
+		SourceSubmixOutputBuffer.ComputeOutput(SourceInfo.SpatParams);
 	}
 
 	void FMixerSourceManager::GenerateSourceAudio(const bool bGenerateBuses, const int32 SourceIdStart, const int32 SourceIdEnd)
@@ -3227,10 +3476,16 @@ namespace Audio
 		}
 
 		// Compute the audio source buffers after their individual effect chain processing
-		ComputePostSourceEffectBufferForIdRange(bGenerateBuses, SourceIdStart, SourceIdEnd);
+		for (int32 SourceId = SourceIdStart; SourceId < SourceIdEnd; ++SourceId)
+		{
+			ComputePostSourceEffectBuffer(bGenerateBuses, SourceId);
+		}
 
 		// Get the audio for the output buffers
-		ComputeOutputBuffersForIdRange(bGenerateBuses, SourceIdStart, SourceIdEnd);
+		for (int32 SourceId = SourceIdStart; SourceId < SourceIdEnd; ++SourceId)
+		{
+			ComputeOutputBuffers(bGenerateBuses, SourceId);
+		}
 	}
 
 	void FMixerSourceManager::GenerateSourceAudio(const bool bGenerateBuses)
@@ -3245,21 +3500,29 @@ namespace Audio
 			return;
 		}
 
-		if (NumSourceWorkers > 0 && !DisableParallelSourceProcessingCvar)
+		if (!DisableParallelSourceProcessingCvar)
 		{
-			AUDIO_MIXER_CHECK(SourceWorkers.Num() == NumSourceWorkers);
-			for (int32 i = 0; i < SourceWorkers.Num(); ++i)
-			{
-				FAudioMixerSourceWorker& Worker = SourceWorkers[i]->GetTask();
-				Worker.SetGenerateBuses(bGenerateBuses);
+			auto RenderAll = [this, bGenerateBuses]()
+				{
+					for (int SourceId = 0; SourceId < NumTotalSources; ++SourceId)
+					{
+						// Skip launching a task if there's nothing to do for this source
+						const FSourceInfo& SourceInfo = SourceInfos[SourceId];
+						const bool bIsSourceBus = SourceInfo.AudioBusId != INDEX_NONE;
+						if (!SourceInfo.bIsPlaying || !SourceInfo.bIsBusy || bGenerateBuses != bIsSourceBus)
+							continue;
 
-				SourceWorkers[i]->StartBackgroundTask();
-			}
+						// Add a nested task to render this source
+						auto RenderOne = [this, SourceId]()
+							{
+								RenderSource(SourceId);
+							};
+						UE::Tasks::AddNested(UE::Tasks::Launch(TEXT("Render Audio Source"), MoveTemp(RenderOne), LowLevelTasks::ETaskPriority::High));
+					}
+				};
 
-			for (int32 i = 0; i < SourceWorkers.Num(); ++i)
-			{
-				SourceWorkers[i]->EnsureCompletion();
-			}
+			// Launch a single task to do all the rendering, and block on its completion
+			UE::Tasks::Launch(TEXT("Render All Audio Sources"), MoveTemp(RenderAll), LowLevelTasks::ETaskPriority::High).Wait();
 		}
 		else
 		{
@@ -3282,9 +3545,18 @@ namespace Audio
 		}
 	}
 
+	void FMixerSourceManager::RenderSource(const int32 SourceId)
+	{
+		const bool bIsBus = SourceInfos[SourceId].AudioBusId != INDEX_NONE;
+		ComputeSourceBuffer(bIsBus, SourceId);
+		ComputePostSourceEffectBuffer(bIsBus, SourceId);
+		ComputeOutputBuffers(bIsBus, SourceId);
+	}
+
 	void FMixerSourceManager::Get2DChannelMap(const int32 SourceId, int32 InNumOutputChannels, Audio::FAlignedFloatBuffer& OutChannelMap)
 	{
-		AUDIO_MIXER_CHECK_AUDIO_PLAT_THREAD(MixerDevice);
+		// This check had to be disabled for now. It is safe to call this both directly from the render thread and also from render tasks.
+		// AUDIO_MIXER_CHECK_AUDIO_PLAT_THREAD(MixerDevice);
 
 		const FSourceInfo& SourceInfo = SourceInfos[SourceId];
 		MixerDevice->Get2DChannelMap(SourceInfo.bIsVorbis, SourceInfo.NumInputChannels, InNumOutputChannels, SourceInfo.bIsCenterChannelOnly, OutChannelMap);
@@ -3538,17 +3810,27 @@ namespace Audio
 		// Update pending tasks and release them if they're finished
 		UpdatePendingReleaseData();
 
-		// First generate non-bus audio (bGenerateBuses = false)
-		GenerateSourceAudio(false);
+		if (AudioMixerCVars::UseRenderScheduler)
+		{
+			ConnectBusPatches();
 
-		// Now mix in the non-bus audio into the buses
-		ComputeBuses();
+			RenderThreadPhase = ESourceManagerRenderThreadPhase::RunScheduledRenderSteps;
+			MixerDevice->GetRenderScheduler().RenderBlock(DisableParallelSourceProcessingCvar != 0);
+		}
+		else
+		{
+			// First generate non-bus audio (bGenerateBuses = false)
+			GenerateSourceAudio(false);
 
-		// Now generate bus audio (bGenerateBuses = true)
-		GenerateSourceAudio(true);
+			// Now mix in the non-bus audio into the buses
+			ComputeBuses();
 
-		// Update the buses now
-		UpdateBuses();
+			// Now generate bus audio (bGenerateBuses = true)
+			GenerateSourceAudio(true);
+
+			// Update the buses now
+			UpdateBuses();
+		}
 
 		// Let the plugin know we finished processing all sources
 		if (bUsingSpatializationPlugin)
@@ -3871,7 +4153,10 @@ namespace Audio
 	{
 		LogRenderThreadStall();
 		LogInflightAsyncTasks();
-		LogCallstacks();
+		if (bDumpCallstackOnStallDiagnostics)
+		{
+			LogCallstacks();
+		}
 	}
 
 	void FMixerSourceManager::LogRenderThreadStall()
@@ -3933,6 +4218,22 @@ namespace Audio
 		LogCallstack(AudioRenderThreadId);
 	}
 
+	TSharedRef<FMixerAudioBus> FMixerSourceManager::FindOrAddAudioBus(const FAudioBusKey BusKey, const int32 InNumChannels, const bool bIsAutomatic, bool* bOutAlreadyExisted)
+	{
+		TSharedPtr<FMixerAudioBus> AudioBusPtr = AudioBuses.FindRef(BusKey);
+		if (bOutAlreadyExisted != nullptr)
+		{
+			*bOutAlreadyExisted = AudioBusPtr.IsValid();
+		}
+		if (!AudioBusPtr.IsValid())
+		{
+			AudioBusPtr = MakeShared<FMixerAudioBus>(this, bIsAutomatic, InNumChannels, BusKey);
+			AudioBuses.Add(BusKey, AudioBusPtr);
+		}
+
+		return AudioBusPtr.ToSharedRef();
+	}
+
 	void FMixerSourceManager::LogCallstack(uint32 InThreadId)
 	{
 		if (InThreadId != INVALID_AUDIO_RENDER_THREAD_ID)
@@ -3942,5 +4243,20 @@ namespace Audio
 			FPlatformStackWalk::ThreadStackWalkAndDump(StackTrace, StackTraceSize, 0, InThreadId);
 			UE_LOG(LogAudioMixer, Warning, TEXT("***** ThreadStackWalkAndDump for ThreadId(%lu) ******\n%s"), InThreadId, ANSI_TO_TCHAR(StackTrace));
 		}
+	}
+
+	void FMixerSourceManager::FSourceInfo::DoRenderStep()
+	{
+		const int32 SourceId = this - SourceManager->SourceInfos.GetData();
+		SourceManager->RenderSource(SourceId);
+	}
+
+	const TCHAR* FMixerSourceManager::FSourceInfo::GetRenderStepName()
+	{
+#if AUDIO_MIXER_ENABLE_DEBUG_MODE
+		return *DebugName;
+#else
+		return TEXT("Render mixer source");
+#endif
 	}
 }

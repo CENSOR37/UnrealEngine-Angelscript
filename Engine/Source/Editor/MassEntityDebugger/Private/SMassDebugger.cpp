@@ -6,6 +6,8 @@
 #include "SMassProcessingView.h"
 #include "SMassArchetypesView.h"
 #include "SMassEntitiesView.h"
+#include "SMassFragmentsView.h"
+#include "SMassQueryEditorView.h"
 #include "MassDebuggerModel.h"
 #include "Engine/Engine.h"
 #include "CoreGlobals.h"
@@ -32,12 +34,14 @@ void FMassDebuggerCommands::RegisterCommands()
 
 namespace UE::Mass::Debugger::Private
 {
-	const FName ToolbarTabId("Toolbar");
-	const FName BreakpointsTabId("Breakpoints");
-	const FName ProcessorsTabId("Processors");
-	const FName ProcessingGraphTabId("Processing Graphs");
-	const FName ArchetypesTabId("Archetypes");
-	const FName EntitiesTabId("Entities");
+	const FLazyName ToolbarTabId("Toolbar");
+	const FLazyName BreakpointsTabId("Breakpoints");
+	const FLazyName ProcessorsTabId("Processors");
+	const FLazyName ProcessingGraphTabId("Processing Graphs");
+	const FLazyName FragmentsTabId("Fragments");
+	const FLazyName ArchetypesTabId("Archetypes");
+	const FLazyName EntitiesTabId("Entities");
+	const FLazyName QueryEditorTabId("QueryEditor");
 
 	bool IsSupportedWorldType(const EWorldType::Type WorldType)
 	{
@@ -47,6 +51,13 @@ namespace UE::Mass::Debugger::Private
 			WorldType == EWorldType::PIE;
 	}
 }
+
+static TAutoConsoleVariable<bool> CVarMassDebuggerAutoSwitchToNewEnvironments(
+	TEXT("MassDebugger.AutoSwitchToNewEnvironments"),
+	false,
+	TEXT("If enabled, the Mass Debugger will automatically switch to newly registered environments."),
+	ECVF_Default
+);
 
 //----------------------------------------------------------------------//
 // SMassDebugger
@@ -64,6 +75,11 @@ SMassDebugger::~SMassDebugger()
 	FMassDebugger::OnEntityManagerDeinitialized.Remove(OnEntityManagerDeinitializedHandle);
 	FMassDebugger::OnProcessorProviderRegistered.Remove(OnProcessorProviderRegisteredHandle);
 #endif // WITH_MASSENTITY_DEBUG
+}
+
+bool SMassDebugger::IsAutoSwitchEnvironmentsEnabled()
+{
+	return CVarMassDebuggerAutoSwitchToNewEnvironments.GetValueOnAnyThread();
 }
 
 void SMassDebugger::Construct(const FArguments& InArgs, const TSharedRef<SDockTab>& ConstructUnderMajorTab, const TSharedPtr<SWindow>& ConstructUnderWindow)
@@ -95,6 +111,10 @@ void SMassDebugger::Construct(const FArguments& InArgs, const TSharedRef<SDockTa
 		.SetDisplayName(LOCTEXT("ProcessingTabTitle", "Processing Graphs"))
 		.SetGroup(AppMenuGroup);
 
+	TabManager->RegisterTabSpawner(FragmentsTabId, FOnSpawnTab::CreateRaw(this, &SMassDebugger::SpawnFragmentsTab))
+		.SetDisplayName(LOCTEXT("FragmentsTabTitle", "Fragments"))
+		.SetGroup(AppMenuGroup);
+
 	TabManager->RegisterTabSpawner(ArchetypesTabId, FOnSpawnTab::CreateRaw(this, &SMassDebugger::SpawnArchetypesTab))
 		.SetDisplayName(LOCTEXT("ArchetypesTabTitle", "Archetypes"))
 		.SetGroup(AppMenuGroup);
@@ -105,6 +125,10 @@ void SMassDebugger::Construct(const FArguments& InArgs, const TSharedRef<SDockTa
 
 	TabManager->RegisterTabSpawner(EntitiesTabId, FOnSpawnTab::CreateRaw(this, &SMassDebugger::SpawnEntitiesTab))
 		.SetDisplayName(LOCTEXT("EntitiesTabTitle", "Entities"))
+		.SetGroup(AppMenuGroup);
+
+	TabManager->RegisterTabSpawner(QueryEditorTabId, FOnSpawnTab::CreateRaw(this, &SMassDebugger::SpawnQueryEditorTab))
+		.SetDisplayName(LOCTEXT("QueryEditorTabTitle", "Query Editor"))
 		.SetGroup(AppMenuGroup);
 
 	// Default Layout
@@ -135,7 +159,7 @@ void SMassDebugger::Construct(const FArguments& InArgs, const TSharedRef<SDockTa
 TSharedRef<FTabManager::FLayout> SMassDebugger::CreateDefaultLayout()
 {
 	using namespace UE::Mass::Debugger::Private;
-	TSharedRef<FTabManager::FLayout> Layout = FTabManager::NewLayout("MassDebuggerLayout_v1.2")
+	TSharedRef<FTabManager::FLayout> Layout = FTabManager::NewLayout("MassDebuggerLayout_v1.3")
 		->AddArea
 		(
 			FTabManager::NewPrimaryArea()
@@ -159,13 +183,15 @@ TSharedRef<FTabManager::FLayout> SMassDebugger::CreateDefaultLayout()
 						FTabManager::NewStack()
 						->AddTab(ProcessorsTabId, ETabState::OpenedTab)
 						->AddTab(ProcessingGraphTabId, ETabState::OpenedTab)
-						->SetForegroundTab(ProcessorsTabId)
+						->AddTab(FragmentsTabId, ETabState::OpenedTab)
+						->AddTab(QueryEditorTabId, ETabState::OpenedTab)
+						->SetForegroundTab(ProcessorsTabId.Resolve())
 					)
 					->Split
 					(
 						FTabManager::NewStack()
 						->AddTab(BreakpointsTabId, ETabState::OpenedTab)
-						->SetForegroundTab(BreakpointsTabId)
+						->SetForegroundTab(BreakpointsTabId.Resolve())
 					)
 				)
 				->Split
@@ -173,7 +199,7 @@ TSharedRef<FTabManager::FLayout> SMassDebugger::CreateDefaultLayout()
 					FTabManager::NewStack()
 					->AddTab(ArchetypesTabId, ETabState::OpenedTab)
 					->AddTab(EntitiesTabId, ETabState::OpenedTab)
-					->SetForegroundTab(ArchetypesTabId)
+					->SetForegroundTab(ArchetypesTabId.Resolve())
 				)
 			)
 		);
@@ -212,6 +238,27 @@ TSharedRef<SDockTab> SMassDebugger::SpawnToolbar(const FSpawnTabArgs& Args)
 		[
 			ToolBarBuilder.MakeWidget()
 		]
+		+ SHorizontalBox::Slot()
+		.HAlign(HAlign_Right)
+		.VAlign(VAlign_Center)
+		.Padding(2.f)
+		.AutoWidth()
+		[
+			SNew(SCheckBox)
+			.IsChecked_Lambda([this]()
+			{
+				return CVarMassDebuggerAutoSwitchToNewEnvironments.GetValueOnAnyThread()
+					? ECheckBoxState::Checked : ECheckBoxState::Unchecked;
+			})
+			.OnCheckStateChanged_Lambda([this](ECheckBoxState NewState)
+			{
+				CVarMassDebuggerAutoSwitchToNewEnvironments->Set(NewState == ECheckBoxState::Checked, ECVF_SetByConsole);
+			})
+			.ToolTipText(LOCTEXT("AutoSwitchEnvironments_Tooltip", "Automatically switch to new environments as they are registered"))
+			[
+				SNew(STextBlock).Text(LOCTEXT("AutoSwitchEnvironments_Label", "Auto-Switch"))
+			]
+		]
 		+SHorizontalBox::Slot()
 		.HAlign(HAlign_Right)
 		.VAlign(VAlign_Center)
@@ -244,16 +291,20 @@ TSharedRef<SWidget> SMassDebugger::GenerateWindowMenu()
 	FUIAction ProcessorsUIAction(FExecuteAction::CreateSP(this, &SMassDebugger::ShowProcessorView));
 	FUIAction ArchetypesUIAction(FExecuteAction::CreateSP(this, &SMassDebugger::ShowArchetypesView));
 	FUIAction ProcessingGraphsUIAction(FExecuteAction::CreateSP(this, &SMassDebugger::ShowProcessingGraphsView));
+	FUIAction FragmentsUIAction(FExecuteAction::CreateSP(this, &SMassDebugger::ShowFragmentsView));
 	FUIAction BreakpointsUIAction(FExecuteAction::CreateSP(this, &SMassDebugger::ShowBreakpointsView));
 	FUIAction EntitesUIAction(FExecuteAction::CreateSP(this, &SMassDebugger::ShowEntitesView));
+	FUIAction QueryEditorUIAction(FExecuteAction::CreateSP(this, &SMassDebugger::ShowQueryEditorView));
 	FUIAction ResetLayoutUIAction(FExecuteAction::CreateSP(this, &SMassDebugger::ResetLayout));
 
 	MenuBuilder.BeginSection(TEXT("Tabs"));
 	MenuBuilder.AddMenuEntry(LOCTEXT("ProcessorsTabLabel", "Processors"), LOCTEXT("ProcessorsTabTooltip", "Show Processors Tab"), FSlateIcon(), ProcessorsUIAction);
 	MenuBuilder.AddMenuEntry(LOCTEXT("ArchetypesTabLabel", "Archetypes"), LOCTEXT("ArchtypesTabTooltip", "Show Archtypes Tab"), FSlateIcon(), ArchetypesUIAction);
 	MenuBuilder.AddMenuEntry(LOCTEXT("ProcessingGraphsTabLabel", "Processing Graphs"), LOCTEXT("ProcessingGraphsTabTooltip", "Show Processing Graphs Tab"), FSlateIcon(), ProcessingGraphsUIAction);
+	MenuBuilder.AddMenuEntry(LOCTEXT("FragmentsTabLabel", "Fragments"), LOCTEXT("FragmentsTabTooltip", "Show Fragments"), FSlateIcon(), FragmentsUIAction);
 	MenuBuilder.AddMenuEntry(LOCTEXT("BreakpointsTabLabel", "Breakpoints"), LOCTEXT("BreakpointsTabTooltip", "Show Breakpoints Tab"), FSlateIcon(), BreakpointsUIAction);
 	MenuBuilder.AddMenuEntry(LOCTEXT("EntitiesTabLabel", "Entities"), LOCTEXT("EntitiesTabTooltip", "Show Entities Tab"), FSlateIcon(), EntitesUIAction);
+	MenuBuilder.AddMenuEntry(LOCTEXT("QueryEditorTabLabel", "Query Editor"), LOCTEXT("QueryEditoTabTooltip", "Show Query Editor Tab"), FSlateIcon(), QueryEditorUIAction);
 	MenuBuilder.AddSeparator();
 	MenuBuilder.AddMenuEntry(LOCTEXT("ResetLayoutLabel", "Reset Layout"), LOCTEXT("ResetLayoutTooltip", "Reset the Mass Debugger Layout"), FSlateIcon(), ResetLayoutUIAction);
 
@@ -265,10 +316,15 @@ void SMassDebugger::OnEntityManagerInitialized(const FMassEntityManager& EntityM
 	const UWorld* World = EntityManager.GetWorld();
 	if (World && UE::Mass::Debugger::Private::IsSupportedWorldType(World->WorldType))
 	{
-		EnvironmentsList.Add(MakeShareable(new FMassDebuggerEnvironment(EntityManager.AsShared())));
+		const int32 Index = EnvironmentsList.Add(MakeShareable(new FMassDebuggerEnvironment(EntityManager.AsShared())));
 		if (EnvironmentComboBox.IsValid())
 		{
 			EnvironmentComboBox->RefreshOptions();
+			if (IsAutoSwitchEnvironmentsEnabled())
+			{
+				EnvironmentComboBox->SetSelectedItem(EnvironmentsList[Index]);
+				HandleEnvironmentChanged(EnvironmentsList[Index], ESelectInfo::Type::Direct);
+			}
 		}
 	}
 }
@@ -382,6 +438,17 @@ TSharedRef<SDockTab> SMassDebugger::SpawnProcessingTab(const FSpawnTabArgs& Args
 	return MajorTab;
 }
 
+TSharedRef<SDockTab> SMassDebugger::SpawnFragmentsTab(const FSpawnTabArgs& Args)
+{
+	const TSharedRef<SDockTab> MajorTab = SNew(SDockTab)
+		.TabRole(ETabRole::PanelTab);
+
+	TSharedPtr<SWidget> TabContent = SNew(UE::MassDebugger::FragmentsView::SFragmentsView, DebuggerModel);
+	MajorTab->SetContent(TabContent.ToSharedRef());
+
+	return MajorTab;
+}
+
 TSharedRef<SDockTab> SMassDebugger::SpawnArchetypesTab(const FSpawnTabArgs& Args)
 {
 	const TSharedRef<SDockTab> MajorTab = SNew(SDockTab)
@@ -415,6 +482,17 @@ TSharedRef<SDockTab> SMassDebugger::SpawnEntitiesTab(const FSpawnTabArgs& Args)
 	return MajorTab;
 }
 
+TSharedRef<SDockTab> SMassDebugger::SpawnQueryEditorTab(const FSpawnTabArgs& Args)
+{
+	const TSharedRef<SDockTab> MajorTab = SNew(SDockTab)
+		.TabRole(ETabRole::PanelTab);
+
+	TSharedPtr<SWidget> TabContent = SNew(UE::MassDebugger::SQueryEditorView, DebuggerModel);
+	MajorTab->SetContent(TabContent.ToSharedRef());
+
+	return MajorTab;
+}
+
 bool SMassDebugger::CanRefreshData()
 {
 	return DebuggerModel->HasEnvironmentSelected();
@@ -432,27 +510,37 @@ void SMassDebugger::RefreshData()
 
 void SMassDebugger::ShowProcessorView() const
 {
-	TabManager->TryInvokeTab(UE::Mass::Debugger::Private::ProcessorsTabId);
+	TabManager->TryInvokeTab(UE::Mass::Debugger::Private::ProcessorsTabId.Resolve());
 }
 
 void SMassDebugger::ShowArchetypesView() const
 {
-	TabManager->TryInvokeTab(UE::Mass::Debugger::Private::ArchetypesTabId);
+	TabManager->TryInvokeTab(UE::Mass::Debugger::Private::ArchetypesTabId.Resolve());
 }
 
 void SMassDebugger::ShowBreakpointsView() const
 {
-	TabManager->TryInvokeTab(UE::Mass::Debugger::Private::BreakpointsTabId);
+	TabManager->TryInvokeTab(UE::Mass::Debugger::Private::BreakpointsTabId.Resolve());
 }
 
 void SMassDebugger::ShowProcessingGraphsView() const
 {
-	TabManager->TryInvokeTab(UE::Mass::Debugger::Private::ProcessingGraphTabId);
+	TabManager->TryInvokeTab(UE::Mass::Debugger::Private::ProcessingGraphTabId.Resolve());
+}
+
+void SMassDebugger::ShowFragmentsView() const
+{
+	TabManager->TryInvokeTab(UE::Mass::Debugger::Private::FragmentsTabId.Resolve());
 }
 
 void SMassDebugger::ShowEntitesView() const
 {
-	TabManager->TryInvokeTab(UE::Mass::Debugger::Private::EntitiesTabId);
+	TabManager->TryInvokeTab(UE::Mass::Debugger::Private::EntitiesTabId.Resolve());
+}
+
+void SMassDebugger::ShowQueryEditorView() const
+{
+	TabManager->TryInvokeTab(UE::Mass::Debugger::Private::QueryEditorTabId.Resolve());
 }
 
 void SMassDebugger::ResetLayout()
@@ -469,7 +557,6 @@ void SMassDebugger::ShowSelectedView() const
 {
 	
 }
-
 
 void SMassDebugger::BindDelegates()
 {

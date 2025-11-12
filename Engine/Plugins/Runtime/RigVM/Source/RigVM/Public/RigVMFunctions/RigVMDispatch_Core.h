@@ -26,13 +26,13 @@ public:
 		FactoryScriptStruct = StaticStruct();
 	}
 
-	RIGVM_API virtual FName GetArgumentNameForOperandIndex(int32 InOperandIndex, int32 InTotalOperands) const override;
-	RIGVM_API virtual const TArray<FRigVMTemplateArgumentInfo>& GetArgumentInfos() const override;
-	RIGVM_API virtual FRigVMTemplateTypeMap OnNewArgumentType(const FName& InArgumentName, TRigVMTypeIndex InTypeIndex) const override;
+	RIGVM_API virtual FName GetArgumentNameForOperandIndex(int32 InOperandIndex, int32 InTotalOperands, FRigVMRegistryHandle& InRegistry) const override;
+	RIGVM_API virtual const TArray<FRigVMTemplateArgumentInfo>& GetArgumentInfos(FRigVMRegistryHandle& InRegistry) const override;
+	RIGVM_API virtual FRigVMTemplateTypeMap OnNewArgumentType(const FName& InArgumentName, TRigVMTypeIndex InTypeIndex, FRigVMRegistryHandle& InRegistry) const override;
 
 protected:
 
-	RIGVM_API virtual FRigVMFunctionPtr GetDispatchFunctionImpl(const FRigVMTemplateTypeMap& InTypes) const override;
+	RIGVM_API virtual FRigVMFunctionPtr GetDispatchFunctionImpl(const FRigVMTemplateTypeMap& InTypes, const FRigVMRegistryHandle& InRegistry) const override;
 	static RIGVM_API bool AdaptResult(bool bResult, const FRigVMExtendedExecuteContext& InContext);
 	static RIGVM_API void Execute(FRigVMExtendedExecuteContext& InContext, FRigVMMemoryHandleArray Handles, FRigVMPredicateBranchArray Predicates);
 
@@ -42,9 +42,9 @@ protected:
 		check(Handles[0].IsType<T>());
 		check(Handles[1].IsType<T>());
 		check(Handles[2].IsBool());
-		const T& A = *(const T*)Handles[0].GetData();
-		const T& B = *(const T*)Handles[1].GetData();
-		bool& Result = *(bool*)Handles[2].GetData();
+		const T& A = *(const T*)Handles[0].GetInputData();
+		const T& B = *(const T*)Handles[1].GetInputData();
+		bool& Result = *(bool*)Handles[2].GetOutputData();
 		Result = AdaptResult(A == B, InContext);
 	}
 
@@ -53,9 +53,9 @@ protected:
 		check(Handles[0].IsType<FName>());
 		check(Handles[1].IsType<FName>());
 		check(Handles[2].IsBool());
-		const FName& A = *(const FName*)Handles[0].GetData();
-		const FName& B = *(const FName*)Handles[1].GetData();
-		bool& Result = *(bool*)Handles[2].GetData();
+		const FName& A = *(const FName*)Handles[0].GetInputData();
+		const FName& B = *(const FName*)Handles[1].GetInputData();
+		bool& Result = *(bool*)Handles[2].GetOutputData();
 		Result = AdaptResult(A.IsEqual(B, ENameCase::CaseSensitive), InContext);
 	}
 
@@ -64,9 +64,9 @@ protected:
 		check(Handles[0].IsType<FString>());
 		check(Handles[1].IsType<FString>());
 		check(Handles[2].IsBool());
-		const FString& A = *(const FString*)Handles[0].GetData();
-		const FString& B = *(const FString*)Handles[1].GetData();
-		bool& Result = *(bool*)Handles[2].GetData();
+		const FString& A = *(const FString*)Handles[0].GetInputData();
+		const FString& B = *(const FString*)Handles[1].GetInputData();
+		bool& Result = *(bool*)Handles[2].GetOutputData();
 		Result = AdaptResult(A.Equals(B, ESearchCase::CaseSensitive), InContext);
 	}
 
@@ -76,9 +76,9 @@ protected:
 		check(Handles[0].IsType<T>());
 		check(Handles[1].IsType<T>());
 		check(Handles[2].IsBool());
-		const T& A = *(const T*)Handles[0].GetData();
-		const T& B = *(const T*)Handles[1].GetData();
-		bool& Result = *(bool*)Handles[2].GetData();
+		const T& A = *(const T*)Handles[0].GetInputData();
+		const T& B = *(const T*)Handles[1].GetInputData();
+		bool& Result = *(bool*)Handles[2].GetOutputData();
 		Result = AdaptResult(A.Equals(B), InContext);
 	}
 
@@ -100,7 +100,7 @@ struct FRigVMDispatch_CoreNotEquals : public FRigVMDispatch_CoreEquals
 		FactoryScriptStruct = StaticStruct();
 	}
 
-	RIGVM_API virtual const TArray<FRigVMTemplateArgumentInfo>& GetArgumentInfos() const override;
+	RIGVM_API virtual const TArray<FRigVMTemplateArgumentInfo>& GetArgumentInfos(FRigVMRegistryHandle& InRegistry) const override;
 
 	// we are inheriting everything from the equals dispatch,
 	// and due to the check of the factory within FRigVMDispatch_CoreEquals::Execute we can

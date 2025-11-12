@@ -245,6 +245,27 @@ void UDisplayClusterICVFXCameraComponent::TickComponent(float DeltaTime, ELevelT
 	}
 }
 
+bool UDisplayClusterICVFXCameraComponent::IsICVFXEnabled() const
+{
+	if (!GDisplayCluster)
+	{
+		return false;
+	}
+
+	if (const ADisplayClusterRootActor* const RootActor = Cast<ADisplayClusterRootActor>(GetOwner()))
+	{
+		if (const IDisplayClusterViewportConfiguration* const Configuration = RootActor->GetViewportConfiguration())
+	{
+			if (const UDisplayClusterConfigurationData* const ConfigurationData = Configuration->GetConfigurationData())
+			{
+				return GetCameraSettingsICVFX().IsICVFXEnabled(*ConfigurationData, Configuration->GetClusterNodeId());
+			}
+		}
+	}
+
+	return false;
+}
+
 const FDisplayClusterConfigurationICVFX_CameraSettings& UDisplayClusterICVFXCameraComponent::GetCameraSettingsICVFX() const
 {
 	return CameraSettings;

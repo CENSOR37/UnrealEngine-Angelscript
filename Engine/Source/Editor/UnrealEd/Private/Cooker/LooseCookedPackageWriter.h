@@ -18,21 +18,25 @@ namespace UE::Cook { class FCookSandbox; }
 namespace UE::Cook { struct FCookSandboxConvertCookedPathToPackageNameContext; }
 
 /** A CookedPackageWriter that saves cooked packages in separate .uasset,.uexp,.ubulk files in the Saved\Cooked\[Platform] directory. */
-class FLooseCookedPackageWriter : public TPackageWriterToSharedBuffer<ICookedPackageWriter>
+class FLooseCookedPackageWriter : public TPackageWriterToSharedBuffer<FBaseCookedPackageWriter>
 {
 public:
-	using Super = TPackageWriterToSharedBuffer<ICookedPackageWriter>;
+	using Super = TPackageWriterToSharedBuffer<FBaseCookedPackageWriter>;
 
 	FLooseCookedPackageWriter(const FString& OutputPath, const FString& MetadataDirectoryPath,
 		const ITargetPlatform* TargetPlatform, FAsyncIODelete& InAsyncIODelete,
-		UE::Cook::FCookSandbox& InSandboxFile, FBeginCacheCallback&& InBeginCacheCallback,
-		FRegisterDeterminismHelperCallback&& InRegisterDeterminismHelperCallback, TSharedRef<FLooseFilesCookArtifactReader> CookArtifactReader);
+		UE::Cook::FCookSandbox& InSandboxFile, TSharedRef<FLooseFilesCookArtifactReader> CookArtifactReader);
 	~FLooseCookedPackageWriter();
+
+	virtual void SetCooker(UE::PackageWriter::Private::ICookerInterface* CookerInterface) override
+	{
+		Cooker = CookerInterface;
+	}
 
 	virtual FCapabilities GetCapabilities() const override
 	{
 		FCapabilities Result = Super::GetCapabilities();
-		Result.bDeterminismDebug = (bool)RegisterDeterminismHelperCallback;
+		Result.bDeterminismDebug = Cooker ? Cooker->IsDeterminismDebug() : false;
 		return Result;
 	}
 
@@ -57,11 +61,12 @@ public:
 	virtual void GetOplogAttachments(TArrayView<FName> PackageNames,
 		TArrayView<FUtf8StringView> AttachmentKeys,
 		TUniqueFunction<void(FName PackageName, FUtf8StringView AttachmentKey, FCbObject&& Attachment)>&& Callback) override;
+	virtual void GetBaseGameOplogAttachments(TArrayView<FName> PackageNames,
+		TArrayView<FUtf8StringView> AttachmentKeys,
+		TUniqueFunction<void(FName PackageName, FUtf8StringView AttachmentKey, FCbObject&& Attachment)>&& Callback) override;
 	virtual ECommitStatus GetCommitStatus(FName PackageName) override;
 	virtual void RemoveCookedPackages(TArrayView<const FName> PackageNamesToRemove) override;
 	virtual void RemoveCookedPackages() override;
-	virtual void UpdatePackageModificationStatus(FName PackageName, bool bIncrementallyUnmodified,
-		bool& bInOutShouldIncrementallySkip) override;
 	virtual TFuture<FCbObject> WriteMPCookMessageForPackage(FName PackageName) override;
 	virtual bool TryReadMPCookMessageForPackage(FName PackageName, FCbObjectView Message) override;
 	virtual bool GetPreviousCookedBytes(const FPackageInfo& Info, FPreviousCookedBytesData& OutData) override;
@@ -117,8 +122,7 @@ private:
 	TMap<FName, FOplogPackageInfo> Oplog;
 	UE::Cook::FCookSandbox& SandboxFile;
 	FAsyncIODelete& AsyncIODelete;
-	FBeginCacheCallback BeginCacheCallback;
-	FRegisterDeterminismHelperCallback RegisterDeterminismHelperCallback;
+	UE::PackageWriter::Private::ICookerInterface* Cooker = nullptr;
 	bool bLegacyIterativeSharedBuild = false;
 	bool bProvidePerPackageResults = false;
 };

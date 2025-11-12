@@ -1,5 +1,6 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
+using System;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.Text;
@@ -80,18 +81,6 @@ namespace EpicGames.UHT.Types
 		}
 
 		/// <inheritdoc/>
-		public override void CollectReferencesInternal(IUhtReferenceCollector collector, bool templateProperty)
-		{
-			ValueProperty.CollectReferencesInternal(collector, true);
-		}
-
-		/// <inheritdoc/>
-		public override string? GetForwardDeclarations()
-		{
-			return ValueProperty.GetForwardDeclarations();
-		}
-
-		/// <inheritdoc/>
 		public override IEnumerable<UhtType> EnumerateReferencedTypes()
 		{
 			foreach (UhtType type in ValueProperty.EnumerateReferencedTypes())
@@ -123,7 +112,7 @@ namespace EpicGames.UHT.Types
 		/// <inheritdoc/>
 		public override StringBuilder AppendMetaDataDecl(StringBuilder builder, IUhtPropertyMemberContext context, string name, string nameSuffix, int tabs)
 		{
-			builder.AppendMetaDataDecl(ValueProperty, context, name, GetNameSuffix(nameSuffix, "_ElementProp"), tabs);
+			ValueProperty.AppendMetaDataDecl(builder, context, name, GetNameSuffix(nameSuffix, "_ElementProp"), tabs);
 			return base.AppendMetaDataDecl(builder, context, name, nameSuffix, tabs);
 		}
 
@@ -132,6 +121,13 @@ namespace EpicGames.UHT.Types
 		{
 			builder.AppendMemberDecl(ValueProperty, context, name, GetNameSuffix(nameSuffix, "_ElementProp"), tabs);
 			return AppendMemberDecl(builder, context, name, nameSuffix, tabs, "FSetPropertyParams");
+		}
+
+		/// <inheritdoc/>
+		public override StringBuilder AppendConstInitMemberDecl(StringBuilder builder, IUhtPropertyMemberContext context, string name, string nameSuffix, int tabs)
+		{
+			builder.AppendConstInitMemberDecl(ValueProperty, context, name, GetNameSuffix(nameSuffix, "_ElementProp"), tabs);
+			return base.AppendConstInitMemberDecl(builder, context, name, nameSuffix, tabs);
 		}
 
 		/// <inheritdoc/>
@@ -144,14 +140,37 @@ namespace EpicGames.UHT.Types
 				builder
 					.AppendTabs(tabs)
 					.Append("static_assert(TModels_V<CGetTypeHashable, ")
-					.Append(structProperty.ScriptStruct.SourceName)
+					.Append(structProperty.ScriptStruct.FullyQualifiedSourceName)
 					.Append(">, \"The structure '")
-					.Append(structProperty.ScriptStruct.SourceName)
+					.Append(structProperty.ScriptStruct.FullyQualifiedSourceName)
 					.Append("' is used in a TSet but does not have a GetValueTypeHash defined\");\r\n");
 			}
 
 			AppendMemberDefStart(builder, context, name, nameSuffix, offset, tabs, "FSetPropertyParams", "UECodeGen_Private::EPropertyGenFlags::Set");
 			AppendMemberDefEnd(builder, context, name, nameSuffix);
+			return builder;
+		}
+
+		/// <inheritdoc/>
+		public override StringBuilder AppendConstInitMemberDef(StringBuilder builder, IUhtPropertyMemberContext context, string name, string nameSuffix, Action<StringBuilder>? outerFunc, string? offset, int tabs)
+		{
+			builder.AppendConstInitMemberDef(ValueProperty, context, name, GetNameSuffix(nameSuffix, "_ElementProp"), 
+				(builder) => builder.AppendConstInitMemberPtr(this, context, name, nameSuffix, tabs, ""), "0", tabs);
+			if (ValueProperty is UhtStructProperty structProperty)
+			{
+				builder
+					.AppendTabs(tabs)
+					.Append("static_assert(TModels_V<CGetTypeHashable, ")
+					.Append(structProperty.ScriptStruct.FullyQualifiedSourceName)
+					.Append(">, \"The structure '")
+					.Append(structProperty.ScriptStruct.FullyQualifiedSourceName)
+					.Append("' is used in a TSet but does not have a GetValueTypeHash defined\");\r\n");
+			}
+			AppendConstInitMemberDefStart(builder, context, name, nameSuffix, outerFunc, offset, tabs);
+			ValueProperty.AppendConstInitMemberPtr(builder, context, name, GetNameSuffix(nameSuffix, "_ElementProp"), tabs).Append(", ");
+			builder.Append("sizeof(").AppendPropertyText(ValueProperty, UhtPropertyTextType.Generic).Append("), ");
+			builder.Append("alignof(").AppendPropertyText(ValueProperty, UhtPropertyTextType.Generic).Append("), ");
+			AppendConstInitMemberDefEnd(builder, context);
 			return builder;
 		}
 

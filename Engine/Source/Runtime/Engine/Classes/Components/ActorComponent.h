@@ -34,6 +34,12 @@ class UPrimitiveComponent;
 struct FSimpleMemberReference;
 struct FAsyncRegisterLevelContext;
 class IPrimitiveComponent;
+class UEngineReplicationBridge;
+
+namespace UE::Net
+{
+	struct FReplicationSystemUtil;
+}
 
 ENGINE_API extern int32 GEnableDeferredPhysicsCreation;
 
@@ -118,7 +124,7 @@ constexpr inline EUpdateTransformFlags operator ~(EUpdateTransformFlags Value)
 }
 
 /** Converts legacy bool into the SkipPhysicsUpdate bitflag */
-FORCEINLINE EUpdateTransformFlags SkipPhysicsToEnum(bool bSkipPhysics){ return bSkipPhysics ? EUpdateTransformFlags::SkipPhysicsUpdate : EUpdateTransformFlags::None; }
+inline EUpdateTransformFlags SkipPhysicsToEnum(bool bSkipPhysics){ return bSkipPhysics ? EUpdateTransformFlags::SkipPhysicsUpdate : EUpdateTransformFlags::None; }
 
 class FSceneInterface;
 extern ENGINE_API void UpdateAllPrimitiveSceneInfosForSingleComponent(UActorComponent* InComponent, TSet<FSceneInterface*>* InScenesToUpdateAllPrimitiveSceneInfosForBatching = nullptr);
@@ -179,7 +185,16 @@ protected:
 
 private:
 	/** Used for fast removal of end of frame update */
-	int32 MarkedForEndOfFrameUpdateArrayIndex;
+	int32 MarkedForEndOfFrameUpdateArrayIndex : 28;
+
+	/** Tracks whether the component has been added to one of the world's end of frame update lists */
+	uint8 MarkedForEndOfFrameUpdateState : 2;
+
+	/** Tracks whether the component supports an early end of frame update. */
+	uint8 bReadyForEarlyEndOfFrameUpdate : 1;
+
+	/** Tracks whether the component is currently being updated or is scheduled for an async update. */
+	uint8 bRenderStateUpdating : 1;
 
 	/** Populated when the component is created and tracks the often used order of creation on a per archetype/per actor basis */
 	UPROPERTY()
@@ -372,9 +387,6 @@ private:
 	/** True if this component was owned by a net startup actor during level load. */
 	uint8 bIsNetStartupComponent : 1;
 
-	/** Tracks whether the component has been added to one of the world's end of frame update lists */
-	uint8 MarkedForEndOfFrameUpdateState:2;
-
 	/** Tracks whether the component has been added to the world's pre end of frame sync list */
 	uint8 bMarkedForPreEndOfFrameSync : 1;
 
@@ -418,6 +430,24 @@ public:
 private:
 	/** Calculate the UCS serialization index for a component that was saved before we started saving this data */
 	ENGINE_API void DetermineUCSSerializationIndexForLegacyComponent();
+
+#if WITH_EDITOR
+	/**
+	 * Creates an uninitialized component descriptor from this component. Meant to be called on the class CDO.
+	 */
+	ENGINE_API virtual TUniquePtr<class FWorldPartitionComponentDesc> CreateClassComponentDesc() const;
+
+public:
+	/**
+	 * Creates an initialized component descriptor from this component.
+	 */
+	ENGINE_API TUniquePtr<class FWorldPartitionComponentDesc> CreateComponentDesc() const;
+
+	/**
+	 * Creates an uninitialized component descriptor from a specific class.
+	 */
+	static ENGINE_API TUniquePtr<class FWorldPartitionComponentDesc> StaticCreateClassComponentDesc(const TSubclassOf<UActorComponent>& ComponentClass);
+#endif
 
 public:
 
@@ -587,7 +617,7 @@ public:
 	ENGINE_API void SetIsReplicated(bool ShouldReplicate);
 
 	/** Returns whether replication is enabled or not. */
-	FORCEINLINE bool GetIsReplicated() const
+	inline bool GetIsReplicated() const
 	{
 		return bReplicates;
 	}
@@ -714,18 +744,34 @@ public:
 	/** Allows components to wait on outstanding tasks prior to sending EOF update data. Executed on Game Thread and may await tasks. */
 	virtual void OnPreEndOfFrameSync() {}
 
-#if UE_WITH_IRIS
 	/** Register all replication fragments */
 	ENGINE_API virtual void RegisterReplicationFragments(UE::Net::FFragmentRegistrationContext& Context, UE::Net::EFragmentRegistrationFlags RegistrationFlags) override;
 	
+	struct FOnReplicationStartedParams
+	{
+	};
+
+	/** Called when we start replicating this component with iris, Do not be call explicitly. */
+	ENGINE_API virtual void OnReplicationStartedForIris(const FOnReplicationStartedParams&);
+
+	struct FOnStopReplicationParams
+	{
+	};
+	/** Called before we end replicating this component with ris, Do not be call explicitly. */
+	ENGINE_API virtual void OnStopReplicationForIris(const FOnStopReplicationParams&);
+
 	/** Called when we want to start replicating this component, should not be called explicitly.*/
+	UE_DEPRECATED(5.7, "This is being deprecated as part of iris beta. Override OnReplicationStartedForIris instead.")
 	ENGINE_API virtual void BeginReplication();
 
 	/** Tell component to end replication, should not be called explicitly. */
+	UE_DEPRECATED(5.7, "This is being deprecated as part of iris beta. Override OnStopReplicationForIris instead.")
 	ENGINE_API virtual void EndReplication();
-#endif // UE_WITH_IRIS
 
 private:
+
+	//ENGINE_API static void StartReplicatingForIris(UActorComponent* ActorComponent);
+	//ENGINE_API static void StopReplicatingForIris(UActorComponent* ActorComponent);
 
 	/** If WorldPrivate isn't set this will determine the world from outers */
 	ENGINE_API UWorld* GetWorld_Uncached() const;
@@ -1076,11 +1122,16 @@ public:
 	/** Marks the instances as dirty - changes to instance transforms/custom data will be sent to the render thread at the end of the frame*/
 	ENGINE_API void MarkRenderInstancesDirty();
 
-	/** If we belong to a world, mark this for a deferred update, otherwise do it now. */
-	ENGINE_API void MarkForNeededEndOfFrameUpdate();
+	/** If we belong to a world, mark this for a deferred update, otherwise do it now. If bReadyForEarlyUpdate is true we may launch an async update ASAP. */
+	ENGINE_API void MarkForNeededEndOfFrameUpdate(bool bReadyForEarlyUpdate = false);
 
 	/** If we belong to a world, mark this for a deferred update, otherwise do it now. */
 	ENGINE_API void MarkForNeededEndOfFrameRecreate();
+
+	inline bool IsReadyForEarlyEndOfFrameUpdate() const
+	{
+		return bReadyForEarlyEndOfFrameUpdate;
+	}
 
 	/** If we belong to a world, clear the request to do a deferred update. */
 	void ClearNeedEndOfFrameUpdate();
@@ -1119,6 +1170,11 @@ public:
 	bool IsPhysicsStateCreated() const
 	{
 		return bPhysicsStateCreated;
+	}
+
+	bool IsRenderStateUpdating() const
+	{
+		return bRenderStateUpdating;
 	}
 
 	/** Returns the rendering scene associated with this component */
@@ -1216,34 +1272,34 @@ public:
 	ENGINE_API bool IsOwnerRunningUserConstructionScript() const;
 
 	/** See if this component is currently pre-registering */
-	FORCEINLINE bool IsPreRegistering() const
+	inline bool IsPreRegistering() const
 	{
 		return RegistrationState == EComponentRegistrationState::PreRegistering;
 	}
 
 	/** See if this component is currently pre-registered */
-	FORCEINLINE bool IsPreRegistered() const
+	inline bool IsPreRegistered() const
 	{
 		return RegistrationState == EComponentRegistrationState::PreRegistered;
 	}
 
 	/** See if this component is currently pre-unregistering */
-	FORCEINLINE bool IsPreUnregistering() const
+	inline bool IsPreUnregistering() const
 	{
 		return RegistrationState == EComponentRegistrationState::PreUnregistering;
 	}
 
 	/** See if this component is currently pre-unregistered */
-	FORCEINLINE bool IsPreUnregistered() const
+	inline bool IsPreUnregistered() const
 	{
 		return RegistrationState == EComponentRegistrationState::PreUnregistered;
 	}
 
 	/** See if this component is currently registered */
-	FORCEINLINE bool IsRegistered() const { return bRegistered; }
+	inline bool IsRegistered() const { return bRegistered; }
 
 	/** Check whether the component class allows reregistration during ReregisterAllComponents */
-	FORCEINLINE bool AllowReregistration() const { return bAllowReregistration; }
+	inline bool AllowReregistration() const { return bAllowReregistration; }
 
 	/** Register this component, creating any rendering/physics state. Will also add itself to the outer Actor's Components array, if not already present. */
 	ENGINE_API void RegisterComponent();
@@ -1377,6 +1433,7 @@ private:
 	friend class FComponentReregisterContextBase;
 	friend class FComponentRecreateRenderStateContext;
 	friend struct FActorComponentTickFunction;
+	friend struct UE::Net::FReplicationSystemUtil;
 #if WITH_EDITOR
 	friend struct SkeletalMeshUCSModifiedDataCleanupHelper;
 #endif
@@ -1427,17 +1484,17 @@ protected:
 //////////////////////////////////////////////////////////////////////////
 // UActorComponent inlines
 
-FORCEINLINE bool UActorComponent::CanEverAffectNavigation() const
+inline bool UActorComponent::CanEverAffectNavigation() const
 {
 	return bCanEverAffectNavigation;
 }
 
-FORCEINLINE_DEBUGGABLE bool UActorComponent::IsNetSimulating() const
+inline bool UActorComponent::IsNetSimulating() const
 {
 	return GetIsReplicated() && GetOwnerRole() != ROLE_Authority;
 }
 
-FORCEINLINE_DEBUGGABLE ENetMode UActorComponent::GetNetMode() const
+inline ENetMode UActorComponent::GetNetMode() const
 {
 	// IsRunningDedicatedServer() is a compile-time check in optimized non-editor builds.
 	if (IsRunningDedicatedServer())
@@ -1448,7 +1505,7 @@ FORCEINLINE_DEBUGGABLE ENetMode UActorComponent::GetNetMode() const
 	return InternalGetNetMode();
 }
 
-FORCEINLINE_DEBUGGABLE bool UActorComponent::IsNetMode(ENetMode Mode) const
+inline bool UActorComponent::IsNetMode(ENetMode Mode) const
 {
 #if UE_EDITOR
 	// Editor builds are special because of PIE, which can run a dedicated server without the app running with -server.
@@ -1466,7 +1523,7 @@ FORCEINLINE_DEBUGGABLE bool UActorComponent::IsNetMode(ENetMode Mode) const
 #endif // UE_EDITOR
 }
 
-FORCEINLINE void UActorComponent::ClearNeedEndOfFrameUpdate()
+inline void UActorComponent::ClearNeedEndOfFrameUpdate()
 {
 	if (MarkedForEndOfFrameUpdateState != 0)
 	{
@@ -1474,7 +1531,7 @@ FORCEINLINE void UActorComponent::ClearNeedEndOfFrameUpdate()
 	}
 }
 
-FORCEINLINE_DEBUGGABLE AActor* UActorComponent::GetOwner() const
+inline AActor* UActorComponent::GetOwner() const
 {
 #if WITH_EDITOR
 	// During undo/redo the cached owner is unreliable so just used GetTypedOuter

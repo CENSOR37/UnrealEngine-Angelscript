@@ -78,8 +78,8 @@ struct FRasterContext
 
 	bool				VisualizeActive;
 	bool				VisualizeModeOverdraw;
-
 	bool				bCustomPass;
+	bool				bEnableAssemblyMeta;
 };
 
 struct FRasterResults
@@ -96,6 +96,8 @@ struct FRasterResults
 
 	FRDGBufferRef	ViewsBuffer			= nullptr;
 	FRDGBufferRef	VisibleClustersSWHW	= nullptr;
+	FRDGBufferRef	AssemblyTransforms	= nullptr;
+	FRDGBufferRef	AssemblyMeta		= nullptr;
 	FRDGBufferRef	RasterBinMeta		= nullptr;
 
 	FRDGTextureRef	VisBuffer64			= nullptr;
@@ -134,13 +136,15 @@ FRasterContext InitRasterContext(
 	FRDGTextureRef ExternalDepthBuffer = nullptr,
 	bool bCustomPass = false,
 	bool bVisualize = false,
-	bool bVisualizeOverdraw = false
+	bool bVisualizeOverdraw = false,
+	bool bEnableAssemblyMeta = false
 );
 
 struct FConfiguration
 {
 	uint32 bTwoPassOcclusion : 1;
 	uint32 bUpdateStreaming : 1;
+	uint32 bDrawOnlyRayTracingFarField : 1;
 	uint32 bSupportsMultiplePasses : 1;
 	uint32 bForceHWRaster : 1;
 	uint32 bPrimaryContext : 1;
@@ -161,6 +165,16 @@ struct FConfiguration
 	void SetViewFlags(const FViewInfo& View);
 };
 
+/**
+ * Used to supply an explicit list of chunks of draws.
+ */
+struct FExplicitChunkDrawInfo
+{
+	uint32 NumChunks = 0;
+	FRDGBufferRef ExplicitChunkDraws = nullptr; // Buffer of FInstanceCullingGroupWork
+	FRDGBufferRef InstanceIds = nullptr; // Buffer of instance ids indexed by ExplicitChunkDraws elements.
+};
+
 class IRenderer
 {
 public:
@@ -173,7 +187,7 @@ public:
 		const FRasterContext&	RasterContext,
 		const FConfiguration&	Configuration,
 		const FIntRect&			ViewRect,
-		const TRefCountPtr<IPooledRenderTarget>& PrevHZB,
+		const FRDGTextureRef	PrevHZB,
 		FVirtualShadowMapArray*	VirtualShadowMapArray = nullptr );
 
 	IRenderer() = default;
@@ -187,7 +201,8 @@ public:
 		FRDGBufferRef InViewDrawRanges,
 		int32 NumViews,
 		FSceneInstanceCullingQuery* OptionalSceneInstanceCullingQuery,
-		const TConstArrayView<FInstanceDraw>* OptionalInstanceDraws) = 0;
+		const TConstArrayView<FInstanceDraw>* OptionalInstanceDraws,
+		const FExplicitChunkDrawInfo* OptionalExplicitChunkDrawInfo) = 0;
 
 	/**
 	* Draw scene geometry with a CPU-provided view array

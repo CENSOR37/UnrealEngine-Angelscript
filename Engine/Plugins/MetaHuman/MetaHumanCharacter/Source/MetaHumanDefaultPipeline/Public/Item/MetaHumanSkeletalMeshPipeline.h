@@ -2,6 +2,7 @@
 
 #pragma once
 
+#include "MetaHumanGeometryRemovalTypes.h"
 #include "MetaHumanItemPipeline.h"
 #include "MetaHumanPaletteItemKey.h"
 
@@ -19,6 +20,15 @@ struct FMetaHumanSkeletalMeshPipelineBuildOutput
 {
 	GENERATED_BODY()
 
+public:
+	UPROPERTY()
+	TObjectPtr<USkeletalMesh> Mesh;
+
+	UPROPERTY()
+	UE::MetaHuman::GeometryRemoval::FHiddenFaceMapTexture HeadHiddenFaceMap;
+
+	UPROPERTY()
+	UE::MetaHuman::GeometryRemoval::FHiddenFaceMapTexture BodyHiddenFaceMap;
 };
 
 USTRUCT()
@@ -26,9 +36,6 @@ struct FMetaHumanSkeletalMeshPipelineAssemblyInput
 {
 	GENERATED_BODY()
 
-public:
-	UPROPERTY()
-	TObjectPtr<USkeletalMesh> TargetMesh;
 };
 
 USTRUCT(BlueprintType)
@@ -42,6 +49,12 @@ public:
 
 	UPROPERTY()
 	TSoftObjectPtr<UAnimBlueprint> AnimBlueprintToUse;
+
+	UPROPERTY()
+	UE::MetaHuman::GeometryRemoval::FHiddenFaceMapTexture HeadHiddenFaceMap;
+
+	UPROPERTY()
+	UE::MetaHuman::GeometryRemoval::FHiddenFaceMapTexture BodyHiddenFaceMap;
 
 	UPROPERTY()
 	TMap<FName, TObjectPtr<UMaterialInterface>> OverrideMaterials;

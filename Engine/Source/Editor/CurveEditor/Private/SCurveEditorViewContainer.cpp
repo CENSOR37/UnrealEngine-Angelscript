@@ -45,6 +45,13 @@ class FWidgetStyle;
 
 #define LOCTEXT_NAMESPACE "SCurveEditorViewContainer"
 
+#if WITH_EDITOR
+#include "Editor/EditorEngine.h"
+#include "EngineUtils.h"
+
+extern UNREALED_API UEditorEngine* GEditor;
+#endif // WITH_EDITOR
+
 void SCurveEditorViewContainer::Construct(const FArguments& InArgs, TSharedRef<FCurveEditor> InCurveEditor)
 {
 	SetCanTick(true);
@@ -169,13 +176,22 @@ bool SCurveEditorViewContainer::IsScrubTimeKeyEvent(const FKeyEvent& InKeyEvent)
 	{
 		EMultipleKeyBindingIndex ChordIndex = static_cast<EMultipleKeyBindingIndex>(i);
 		const FInputChord& Chord = *Commands.ScrubTime->GetActiveChord(ChordIndex);
-		const bool bIsMovingTimeSlider = Chord.IsValidChord() && InKeyEvent.GetKey() == Chord.Key;
+		const bool bIsMovingTimeSlider = Chord.IsValidChord() && InKeyEvent.GetKey() == Chord.Key &&
+			(Chord.NeedsAlt() ? InKeyEvent.IsAltDown() : !InKeyEvent.IsAltDown()) &&
+			(Chord.NeedsShift() ? InKeyEvent.IsShiftDown() : !InKeyEvent.IsShiftDown()) &&
+			(Chord.NeedsControl() ? InKeyEvent.IsControlDown() : !InKeyEvent.IsControlDown());
+
 		if (bIsMovingTimeSlider)
 		{
 			return true;
 		}
 	}
 	return false;
+}
+
+void SCurveEditorViewContainer::BroadcastOnCurveHasChangedExternally(const FCurveModelID& InCurveModelId) const
+{
+	OnCurveHasChangedExternallyDelegate.Broadcast(InCurveModelId);
 }
 
 FReply SCurveEditorViewContainer::OnKeyDown(const FGeometry& MyGeometry, const FKeyEvent& InKeyEvent)
@@ -189,7 +205,7 @@ FReply SCurveEditorViewContainer::OnKeyDown(const FGeometry& MyGeometry, const F
 	if (!ToolReply.IsEventHandled() &&
 		InKeyEvent.GetKey() == EKeys::Escape && DragOperation.IsSet())
 	{
-		DragOperation->DragImpl->CancelDrag();
+		DragOperation->Cancel();
 		DragOperation.Reset();
 		return FReply::Handled();
 	}
@@ -218,7 +234,7 @@ FReply SCurveEditorViewContainer::OnKeyUp(const FGeometry& MyGeometry, const FKe
 		bIsScrubbingTime = false;
 		if (DragOperation.IsSet())
 		{
-			DragOperation->DragImpl->CancelDrag();
+			DragOperation->Cancel();
 			DragOperation.Reset();
 			return FReply::Handled();
 		}
@@ -256,6 +272,8 @@ FReply SCurveEditorViewContainer::OnMouseButtonDown(const FGeometry& MyGeometry,
 			DragOperation = FCurveEditorDelayedDrag(MousePixel, MouseEvent.GetEffectingButton());
 			DragOperation->DragImpl = MakeUnique<FCurveEditorDragOperation_Marquee>(CurveEditor.Get());
 		}
+		const FVector2D InitialPosition = DragOperation->GetInitialPosition();
+		DragOperation->DragImpl->MouseButtonDown(InitialPosition, MyGeometry, MouseEvent);
 		return FReply::Handled();
 	}
 	// Middle Click + Alt Pan
@@ -265,16 +283,20 @@ FReply SCurveEditorViewContainer::OnMouseButtonDown(const FGeometry& MyGeometry,
 		{
 			DragOperation = FCurveEditorDelayedDrag(MousePixel, MouseEvent.GetEffectingButton());
 			DragOperation->DragImpl = MakeUnique<FCurveEditorDragOperation_PanInput>(CurveEditor.Get());
+			const FVector2D InitialPosition = DragOperation->GetInitialPosition();
+			DragOperation->DragImpl->MouseButtonDown(InitialPosition, MyGeometry, MouseEvent);
 			return FReply::Handled();
 		}
 	}
-	else if (MouseEvent.GetEffectingButton() == EKeys::RightMouseButton)
+	else if (CurveEditor->GetSettings()->AllowMousePan(MouseEvent))
 	{
 		// Zoom Timeline
 		if (MouseEvent.IsAltDown())
 		{
 			DragOperation = FCurveEditorDelayedDrag(MousePixel, MouseEvent.GetEffectingButton());
 			DragOperation->DragImpl = MakeUnique<FCurveEditorDragOperation_Zoom>(CurveEditor.Get(), nullptr);
+			const FVector2D InitialPosition = DragOperation->GetInitialPosition();
+			DragOperation->DragImpl->MouseButtonDown(InitialPosition, MyGeometry, MouseEvent);
 			return FReply::Handled();
 		}
 		// Pan Timeline
@@ -282,6 +304,8 @@ FReply SCurveEditorViewContainer::OnMouseButtonDown(const FGeometry& MyGeometry,
 		{
 			DragOperation = FCurveEditorDelayedDrag(MousePixel, MouseEvent.GetEffectingButton());
 			DragOperation->DragImpl = MakeUnique<FCurveEditorDragOperation_PanInput>(CurveEditor.Get());
+			const FVector2D InitialPosition = DragOperation->GetInitialPosition();
+			DragOperation->DragImpl->MouseButtonDown(InitialPosition, MyGeometry, MouseEvent);
 			return FReply::Handled();
 		}
 	}
@@ -354,7 +378,10 @@ FReply SCurveEditorViewContainer::OnMouseButtonUp(const FGeometry& MyGeometry, c
 	FVector2D MousePosition = MyGeometry.AbsoluteToLocal(MouseEvent.GetScreenSpacePosition());
 
 	FReply Reply = FReply::Unhandled();
-
+	if (DragOperation.IsSet())
+	{
+		DragOperation->DragImpl->MouseButtonUp(MyGeometry, MouseEvent);
+	}
 	if (DragOperation.IsSet() && DragOperation->IsDragging())
 	{
 		FVector2D InitialPosition = DragOperation->GetInitialPosition();
@@ -370,7 +397,7 @@ FReply SCurveEditorViewContainer::OnMouseButtonUp(const FGeometry& MyGeometry, c
 	{
 		if (!MouseEvent.IsShiftDown() && !MouseEvent.IsAltDown() && !MouseEvent.IsControlDown())
 		{
-			const UE::CurveEditor::FScopedSelectionTransaction Transaction(CurveEditor, LOCTEXT("ClearSelection", "Clear selection"));
+			const UE::CurveEditor::FScopedSelectionChange Transaction(CurveEditor, LOCTEXT("ClearSelection", "Clear selection"));
 			CurveEditor->GetSelection().Clear();
 			Reply = FReply::Handled();
 		}
@@ -381,6 +408,23 @@ FReply SCurveEditorViewContainer::OnMouseButtonUp(const FGeometry& MyGeometry, c
 	return Reply.ReleaseMouseCapture();
 }
 
+void SCurveEditorViewContainer::OnMouseCaptureLost(const FCaptureLostEvent& CaptureLostEvent)
+{
+#if WITH_EDITOR
+	if (!DragOperation.IsSet())
+	{
+		return;
+	}
+	GEditor->GetTimerManager()->SetTimerForNextTick([this]()
+		{
+			if (!HasMouseCapture())
+			{
+				DragOperation->Cancel();
+				DragOperation.Reset();
+			}
+		});
+#endif
+}
 FCursorReply SCurveEditorViewContainer::OnCursorQuery(const FGeometry& MyGeometry, const FPointerEvent& CursorEvent) const
 {
 	// Override the cursor while the Marquee select is happening. Ideally we'd be able to do a "+" and "-" while holding
@@ -398,7 +442,7 @@ void SCurveEditorViewContainer::OnFocusLost(const FFocusEvent& InFocusEvent)
 {
 	if (DragOperation.IsSet())
 	{
-		DragOperation->DragImpl->CancelDrag();
+		DragOperation->Cancel();
 		DragOperation.Reset();
 	}
 
@@ -418,7 +462,7 @@ void SCurveEditorViewContainer::OnCurveEditorToolChanged(FCurveEditorToolID InTo
 	if (DragOperation.IsSet())
 	{
 		// We have to cancel it instead of ending it because ending it needs mouse position and some other stuff.
-		DragOperation->DragImpl->CancelDrag();
+		DragOperation->Cancel();
 		DragOperation.Reset();
 	}
 }
@@ -478,10 +522,17 @@ void SCurveEditorViewContainer::AddView(TSharedRef<SCurveEditorView> ViewToAdd)
 	}
 
 	ViewToAdd->SetRetainerWidget(RetainerWidget);
+
+	ViewToAdd->OnCurveHasChangedExternally().AddRaw(this, &SCurveEditorViewContainer::BroadcastOnCurveHasChangedExternally);
 }
 
 void SCurveEditorViewContainer::Clear()
 {
+	for (const TSharedPtr<SCurveEditorView>& View : Views)
+	{
+		View->OnCurveHasChangedExternally().RemoveAll(this);
+	}
+	
 	Views.Reset();
 	ClearChildren();
 }

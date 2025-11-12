@@ -18,6 +18,11 @@
 #include "ImageUtils.h"
 #include "Templates/SharedPointer.h"
 #include "HAL/IConsoleManager.h"
+#include "Algo/Compare.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(MetaHumanCharacter)
+
+#define LOCTEXT_NAMESPACE "MetaHumanCharacter"
 
 namespace UE::MetaHuman
 {
@@ -66,63 +71,6 @@ namespace UE::MetaHuman
 
 		return PayloadData;
 	}
-
-	template<typename TEnum>
-	static TMap<TEnum, TObjectPtr<UTexture2D>> LoadTextures(const TMap<TEnum, TSoftObjectPtr<UTexture2D>>& InSoftTextures)
-	{
-		TMap<TEnum, TObjectPtr<UTexture2D>> LoadedTextures;
-		for (const TPair<TEnum, TSoftObjectPtr<UTexture2D>>& SoftTexturePair : InSoftTextures)
-		{
-			const TEnum TextureType = SoftTexturePair.Key;
-			const TSoftObjectPtr<UTexture2D> Texture = SoftTexturePair.Value;
-
-			if (!Texture.IsNull())
-			{
-				LoadedTextures.Add(TextureType, Texture.LoadSynchronous());
-			}
-		}
-		return LoadedTextures;
-	}
-}
-
-bool FMetaHumanCharacterGeneratedAssets::RemoveAssetMetadata(TNotNull<const UObject*> InAsset)
-{
-	const int NumRemoved = Metadata.RemoveAll(
-		[InAsset](const FMetaHumanGeneratedAssetMetadata& Candidate)
-		{
-			return Candidate.Object == InAsset;
-		}
-	);
-	return NumRemoved > 0;
-}
-
-void FMetaHumanCharacterSkinTextureSet::Append(const FMetaHumanCharacterSkinTextureSet& InOther)
-{
-	Face.Append(InOther.Face);
-	Body.Append(InOther.Body);
-}
-
-FMetaHumanCharacterSkinTextureSet FMetaHumanCharacterSkinTextureSoftSet::LoadTextureSet() const
-{
-	return FMetaHumanCharacterSkinTextureSet
-	{
-		.Face = UE::MetaHuman::LoadTextures(Face),
-		.Body = UE::MetaHuman::LoadTextures(Body)
-	};
-}
-
-FMetaHumanCharacterSkinTextureSet FMetaHumanCharacterSkinSettings::GetFinalSkinTextureSet(const FMetaHumanCharacterSkinTextureSet& InSkinTextureSet) const
-{
-	FMetaHumanCharacterSkinTextureSet FinalSkinTextureSet = InSkinTextureSet;
-
-	if (bEnableTextureOverrides)
-	{
-		FMetaHumanCharacterSkinTextureSet LoadedOverrides = TextureOverrides.LoadTextureSet();
-
-		FinalSkinTextureSet.Append(LoadedOverrides);
-	}
-
-	return FinalSkinTextureSet;
 }
 
 UMetaHumanCharacter::UMetaHumanCharacter()
@@ -254,8 +202,9 @@ void UMetaHumanCharacter::SetFaceDNABuffer(TConstArrayView<uint8> InFaceDNABuffe
 {
 	FaceDNABulkData.UpdatePayload(FSharedBuffer::MakeView(InFaceDNABuffer.GetData(), InFaceDNABuffer.Num()));
 	bHasFaceDNABlendshapes = bInHasFaceDNABlendshapes;
+
 #if WITH_EDITOR
-	OnRiggingStateChanged.Broadcast();
+	NotifyRiggingStateChanged();
 #endif
 }
 
@@ -392,6 +341,48 @@ FInt32Point UMetaHumanCharacter::GetSynthesizedFaceTexturesResolution(EFaceTextu
 		return FInt32Point(Info->SizeX, Info->SizeY);
 	}
 	return FInt32Point(0, 0);
+}
+
+bool UMetaHumanCharacter::NeedsToDownloadTextureSources() const
+{
+	const FInt32Point FaceAlbedoResolution = GetSynthesizedFaceTexturesResolution(EFaceTextureType::Basecolor);
+	const FInt32Point FaceNormalResolution = GetSynthesizedFaceTexturesResolution(EFaceTextureType::Normal);
+	const FInt32Point FaceCavityResolution = GetSynthesizedFaceTexturesResolution(EFaceTextureType::Cavity);
+	const FInt32Point FaceAnimMapsResolutions = GetSynthesizedFaceTexturesResolution(EFaceTextureType::Basecolor_Animated_CM1);
+
+	const FInt32Point BodyAlbedoResolution = GetSynthesizedBodyTexturesResolution(EBodyTextureType::Body_Basecolor);
+	const FInt32Point BodyNormalResolution = GetSynthesizedBodyTexturesResolution(EBodyTextureType::Body_Normal);
+	const FInt32Point BodyCavityResolution = GetSynthesizedBodyTexturesResolution(EBodyTextureType::Body_Cavity);
+	const FInt32Point BodyMasksResolution = GetSynthesizedBodyTexturesResolution(EBodyTextureType::Body_Underwear_Mask);
+
+	const TStaticArray<int32, 8> CurrentResolutionsList =
+	{
+		FaceAlbedoResolution.X,
+		FaceNormalResolution.X,
+		FaceCavityResolution.X,
+		FaceAnimMapsResolutions.X,
+		BodyAlbedoResolution.X,
+		BodyNormalResolution.X,
+		BodyCavityResolution.X,
+		BodyMasksResolution.X
+	};
+
+	const FMetaHumanCharacterTextureSourceResolutions& DesiredResolutions = SkinSettings.DesiredTextureSourcesResolutions;
+
+	const TStaticArray<int32, 8> DesiredResolutionsList =
+	{
+		(int32) DesiredResolutions.FaceAlbedo,
+		(int32) DesiredResolutions.FaceNormal,
+		(int32) DesiredResolutions.FaceCavity,
+		(int32) DesiredResolutions.FaceAnimatedMaps,
+		(int32) DesiredResolutions.BodyAlbedo,
+		(int32) DesiredResolutions.BodyNormal,
+		(int32) DesiredResolutions.BodyCavity,
+		(int32) DesiredResolutions.BodyMasks,
+	};
+
+	const bool bIsUpToDate = Algo::Compare(CurrentResolutionsList, DesiredResolutionsList);
+	return !bIsUpToDate;
 }
 
 TMap<EFaceTextureType, TObjectPtr<UTexture2D>> UMetaHumanCharacter::GetValidFaceTextures() const
@@ -622,6 +613,11 @@ void UMetaHumanCharacter::ConfigureCollection()
 	InternalCollection->GetMutableDefaultInstance()->SetSingleSlotSelection(UE::MetaHuman::CharacterPipelineSlots::Character, InternalCollectionKey);
 }
 
+void UMetaHumanCharacter::NotifyRiggingStateChanged() const
+{
+	OnRiggingStateChanged.Broadcast();
+}
+
 FName UMetaHumanCharacter::GetThumbnailPathInPackage(const FString& InCharacterAssetPath, EMetaHumanCharacterThumbnailCameraPosition InThumbnailPosition)
 {
 	static const TMap<EMetaHumanCharacterThumbnailCameraPosition, FString> AuxSubobjectNames =
@@ -642,3 +638,5 @@ FName UMetaHumanCharacter::GetThumbnailPathInPackage(const FString& InCharacterA
 }
 
 #endif // WITH_EDITOR
+
+#undef LOCTEXT_NAMESPACE

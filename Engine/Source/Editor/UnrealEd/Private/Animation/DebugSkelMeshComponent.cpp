@@ -22,7 +22,7 @@
 #include "Rendering/SkeletalMeshModel.h"
 
 #include "ClothingAsset.h"
-#include "ClothingSimulation.h"
+#include "ClothingSimulationInstance.h"  // UE_DEPRECATED(5.7, "Use GetClothingSimulationInstances instead.")
 #include "Utils/ClothingMeshUtils.h"
 #include "DynamicMeshBuilder.h"
 #include "SkeletalDebugRendering.h"
@@ -31,6 +31,8 @@
 
 //////////////////////////////////////////////////////////////////////////
 // UDebugSkelMeshComponent
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(DebugSkelMeshComponent)
 
 UDebugSkelMeshComponent::UDebugSkelMeshComponent(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
@@ -512,7 +514,7 @@ bool UDebugSkelMeshComponent::IsTrackingAttachedLOD() const
 
 FPrimitiveSceneProxy* UDebugSkelMeshComponent::CreateSceneProxy()
 {
-	FDebugSkelMeshSceneProxy* Result = nullptr;
+	FPrimitiveSceneProxy* Result = nullptr;
 	ERHIFeatureLevel::Type SceneFeatureLevel = GetWorld()->GetFeatureLevel();
 	FSkeletalMeshRenderData* SkelMeshRenderData = GetSkeletalMeshAsset() ? GetSkeletalMeshAsset()->GetResourceForRendering() : nullptr;
 
@@ -523,7 +525,14 @@ FPrimitiveSceneProxy* UDebugSkelMeshComponent::CreateSceneProxy()
 		!bHideSkin &&
 		MeshObject)
 	{
-		Result = ::new FDebugSkelMeshSceneProxy(this, SkelMeshRenderData, WireframeMeshOverlayColor);
+		if (MeshObject->IsNaniteMesh())
+		{
+			Result = ::new FDebugSkelMeshSceneProxyNanite(*MeshObject->GetNaniteMaterials(), this, SkelMeshRenderData, WireframeMeshOverlayColor);
+		}
+		else
+		{
+			Result = ::new FDebugSkelMeshSceneProxy(this, SkelMeshRenderData, WireframeMeshOverlayColor);
+		}
 	}
 
 	return Result;
@@ -720,7 +729,7 @@ bool UDebugSkelMeshComponent::ShouldCPUSkin() const
 
 bool UDebugSkelMeshComponent::ShouldNaniteSkin()
 {
-	return false;
+	return !IsDisplayingNaniteFallback() && USkinnedMeshComponent::ShouldNaniteSkin();
 }
 
 void UDebugSkelMeshComponent::PostInitMeshObject(FSkeletalMeshObject* InMeshObject)
@@ -845,11 +854,20 @@ void UDebugSkelMeshComponent::SendRenderDynamicData_Concurrent()
 	if (SceneProxy)
 	{
 		FDebugSkelMeshDynamicData* NewDynamicData = new FDebugSkelMeshDynamicData(this);
-
-		FDebugSkelMeshSceneProxy* TargetProxy = (FDebugSkelMeshSceneProxy*)SceneProxy;
-
+		
+		const bool bNaniteProxy = MeshObject && MeshObject->IsNaniteMesh();
+		FDebugSkelMeshSceneProxyCommon* TargetProxy;
+		if (bNaniteProxy)
+		{
+			TargetProxy = static_cast<FDebugSkelMeshSceneProxyNanite*>(SceneProxy);
+		}
+		else
+		{
+			TargetProxy = static_cast<FDebugSkelMeshSceneProxy*>(SceneProxy);
+		}
+		
 		ENQUEUE_RENDER_COMMAND(DebugSkelMeshObjectUpdateDataCommand)(
-			[TargetProxy, NewDynamicData](FRHICommandListImmediate& RHICommandList)
+			[NewDynamicData, TargetProxy, bNaniteProxy](FRHICommandListImmediate& RHICommandList)
 		{
 			if (TargetProxy->DynamicData)
 			{
@@ -1143,75 +1161,6 @@ void UDebugSkelMeshComponent::ResetMeshSectionVisibility()
 	}
 }
 
-void UDebugSkelMeshComponent::RebuildClothingSectionsFixedVerts(bool bInvalidateDerivedDataCache)
-{
-	// TODO: There is no need to rebuild all section/LODs at once.
-	//       It should only do the section associated to the current cloth asset being
-	//        painted instead, and only when the MaxDistance mask changes.
-	FScopedSkeletalMeshPostEditChange ScopedSkeletalMeshPostEditChange(GetSkeletalMeshAsset());
-
-	GetSkeletalMeshAsset()->PreEditChange(nullptr);
-
-	TIndirectArray<FSkeletalMeshLODModel>& LODModels = GetSkeletalMeshAsset()->GetImportedModel()->LODModels;
-
-	for (int32 LODIndex = 0; LODIndex < LODModels.Num(); ++LODIndex)
-	{
-		for (int32 SectionIndex = 0; SectionIndex < LODModels[LODIndex].Sections.Num(); ++SectionIndex)
-		{
-			PRAGMA_DISABLE_DEPRECATION_WARNINGS
-			RebuildClothingSectionFixedVerts(LODIndex, SectionIndex);
-			PRAGMA_ENABLE_DEPRECATION_WARNINGS
-		}
-	}
-
-	if (bInvalidateDerivedDataCache)
-	{
-		GetSkeletalMeshAsset()->InvalidateDeriveDataCacheGUID();  // Dirty the DDC key unless previewing
-	}
-
-	ReregisterComponent();
-}
-
-void UDebugSkelMeshComponent::RebuildClothingSectionFixedVerts(int32 LODIndex, int32 SectionIndex)
-{
-	FSkeletalMeshModel* const SkeletalMeshModel = GetSkeletalMeshAsset()->GetImportedModel();
-	if (!ensure(SkeletalMeshModel && LODIndex < SkeletalMeshModel->LODModels.Num()))
-	{
-		return;
-	}
-
-	TIndirectArray<FSkeletalMeshLODModel>& LODModels = SkeletalMeshModel->LODModels;
-	if (!ensure(SectionIndex < LODModels[LODIndex].Sections.Num()))
-	{
-		return;
-	}
-
-	FSkelMeshSection& UpdatedSection = LODModels[LODIndex].Sections[SectionIndex];
-	if (!UpdatedSection.HasClothingData() || !UpdatedSection.ClothingData.IsValid())
-	{
-		return;
-	}
-
-	const UClothingAssetCommon* const ClothingAsset = Cast<UClothingAssetCommon>(GetSkeletalMeshAsset()->GetClothingAsset(UpdatedSection.ClothingData.AssetGuid));
-	check(ClothingAsset);  // Must have a valid clothing asset at this point, or something has gone terribly wrong
-
-	const FClothLODDataCommon& ClothLODData = ClothingAsset->LodData[UpdatedSection.ClothingData.AssetLodIndex];
-	const FPointWeightMap* const MaxDistances = ClothLODData.PhysicalMeshData.FindWeightMap(EWeightMapTargetCommon::MaxDistance);
-
-	// Iterate through all LOD sections that might contain mapping to the updated clothing asset (can only be higher or same LOD)
-	for (int32 BiasedLODIndex = LODIndex; BiasedLODIndex < LODModels.Num(); ++BiasedLODIndex)
-	{
-		const int32 LODBias = BiasedLODIndex - LODIndex;
-
-		FSkelMeshSection& BiasedSection = LODModels[BiasedLODIndex].Sections[SectionIndex];
-		if (LODBias < BiasedSection.ClothMappingDataLODs.Num() && BiasedSection.ClothMappingDataLODs[LODBias].Num())
-		{
-			// Update vertex contributions for this LOD bias
-			ClothingMeshUtils::ComputeVertexContributions(BiasedSection.ClothMappingDataLODs[LODBias], MaxDistances, ClothLODData.bSmoothTransition, ClothLODData.bUseMultipleInfluences);
-		}
-	}
-}
-
 void UDebugSkelMeshComponent::CheckClothTeleport()
 {
 	// do nothing to avoid clothing reset while modifying properties
@@ -1287,38 +1236,39 @@ void UDebugSkelMeshComponent::TickComponent(float DeltaTime, enum ELevelTick Tic
 
 void UDebugSkelMeshComponent::RefreshSelectedClothingSkinnedPositions()
 {
-	if(GetSkeletalMeshAsset() && SelectedClothingGuidForPainting.IsValid())
+	if (GetSkeletalMeshAsset() && SelectedClothingGuidForPainting.IsValid())
 	{
-		auto* Asset = GetSkeletalMeshAsset()->GetMeshClothingAssets().FindByPredicate([&](UClothingAssetBase* Item)
-		{
-			return Item && SelectedClothingGuidForPainting == Item->GetAssetGuid();
-		});
-
-		if(Asset)
-		{
-			UClothingAssetCommon* ConcreteAsset = Cast<UClothingAssetCommon>(*Asset);
-
-			if(ConcreteAsset->LodData.IsValidIndex(SelectedClothingLodForPainting))
+		const TObjectPtr<UClothingAssetBase>* const Asset = GetSkeletalMeshAsset()->GetMeshClothingAssets().FindByPredicate(
+			[this](const TObjectPtr<UClothingAssetBase>& Item) -> bool
 			{
-				SkinnedSelectedClothingPositions.Reset();
-				SkinnedSelectedClothingNormals.Reset();
+				return Item && Item->GetAssetGuid() == SelectedClothingGuidForPainting;
+			});
 
+		if (const UClothingAssetCommon* const ConcreteAsset = Cast<const UClothingAssetCommon>(Asset ? *Asset : nullptr))
+		{
+			if (ConcreteAsset->LodData.IsValidIndex(SelectedClothingLodForPainting))
+			{
 				TArray<FMatrix44f> RefToLocals;
-				// Pass LOD0 to collect all bones
-				GetCurrentRefToLocalMatrices(RefToLocals, 0);
+				GetCurrentRefToLocalMatrices(RefToLocals, 0);  // Pass LOD0 to collect all bones
 
 				const FClothLODDataCommon& LodData = ConcreteAsset->LodData[SelectedClothingLodForPainting];
 
-				ClothingMeshUtils::SkinPhysicsMesh(ConcreteAsset->UsedBoneIndices, LodData.PhysicalMeshData, FTransform::Identity, RefToLocals.GetData(), RefToLocals.Num(), SkinnedSelectedClothingPositions, SkinnedSelectedClothingNormals);
+				ClothingMeshUtils::SkinPhysicsMesh(
+					ConcreteAsset->UsedBoneIndices,
+					LodData.PhysicalMeshData,
+					FTransform::Identity,
+					RefToLocals.GetData(),
+					RefToLocals.Num(),
+					SkinnedSelectedClothingPositions,
+					SkinnedSelectedClothingNormals);
+
 				RebuildCachedClothBounds();
+				return;
 			}
 		}
 	}
-	else
-	{
-		SkinnedSelectedClothingNormals.Reset();
-		SkinnedSelectedClothingPositions.Reset();
-	}
+	SkinnedSelectedClothingNormals.Reset();
+	SkinnedSelectedClothingPositions.Reset();
 }
 
 void UDebugSkelMeshComponent::GetUsedMaterials(TArray<UMaterialInterface *>& OutMaterials, bool bGetDebugMaterials /*= false*/) const
@@ -1334,10 +1284,23 @@ void UDebugSkelMeshComponent::GetUsedMaterials(TArray<UMaterialInterface *>& Out
 	}
 }
 
+
+// UE_DEPRECATED(5.7, "Use GetClothingSimulationInstances instead.")
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 IClothingSimulation* UDebugSkelMeshComponent::GetMutableClothingSimulation()
 {
-	return ClothingSimulation;
+	if (GetClothingSimulationInstances().Num())
+	{
+		// This function seems unused, and therefore a const_cast is probably a better idea than compromising the const version of GetClothingSimulation()
+		if (IClothingSimulationInterface* const ClothingSimulation =
+			const_cast<IClothingSimulationInterface*>(GetClothingSimulationInstances()[0].GetClothingSimulation()))
+		{
+			return ClothingSimulation->DynamicCastToIClothingSimulation();
+		}
+	}
+	return nullptr;
 }
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 void UDebugSkelMeshComponent::RebuildCachedClothBounds()
 {
@@ -1365,48 +1328,23 @@ bool UDebugSkelMeshComponent::IsReferencePoseShown() const
 }
 
 /***************************************************
- * FDebugSkelMeshSceneProxy 
+ * FDebugSkelMeshSceneProxyCommon
  ***************************************************/
-FDebugSkelMeshSceneProxy::FDebugSkelMeshSceneProxy(const UDebugSkelMeshComponent* InComponent, FSkeletalMeshRenderData* InSkelMeshRenderData, FLinearColor InWireframeOverlayColor /*= FLinearColor::White*/) :
-	FSkeletalMeshSceneProxy(InComponent, InSkelMeshRenderData)
-	, bSelectable(false)
+void FDebugSkelMeshSceneProxyCommon::GetDynamicMeshElements(
+	const FPrimitiveSceneProxy* SceneProxy,
+	const FSkeletalMeshObject* MeshObject,
+	const TArray<const FSceneView*>& Views,
+	const FSceneViewFamily& ViewFamily,
+	uint32 VisibilityMap,
+	FMeshElementCollector& Collector) const
 {
-	DynamicData = nullptr;
-	SetWireframeColor(InWireframeOverlayColor);
-
-	if(GEngine->ClothPaintMaterial)
-	{
-		MaterialRelevance |= GEngine->ClothPaintMaterial->GetRelevance_Concurrent(GetScene().GetFeatureLevel());
-	}
-
-	if(InComponent)
-	{
-		bSelectable = InComponent->bSelectable;
-	}
-}
-
-SIZE_T FDebugSkelMeshSceneProxy::GetTypeHash() const
-{
-	static size_t UniquePointer;
-	return reinterpret_cast<size_t>(&UniquePointer);
-}
-
-void FDebugSkelMeshSceneProxy::GetDynamicMeshElements(const TArray<const FSceneView*>& Views, const FSceneViewFamily& ViewFamily, uint32 VisibilityMap, FMeshElementCollector& Collector) const
-{
-	FRHICommandListBase& RHICmdList = Collector.GetRHICommandList();
-
-	if(!DynamicData || DynamicData->bDrawMesh)
-	{
-		GetMeshElementsConditionallySelectable(Views, ViewFamily, bSelectable, VisibilityMap, Collector);
-	}
-
-	if(MeshObject && DynamicData && (DynamicData->bDrawNormals || DynamicData->bDrawTangents || DynamicData->bDrawBinormals))
+	if (MeshObject && DynamicData && (DynamicData->bDrawNormals || DynamicData->bDrawTangents || DynamicData->bDrawBinormals))
 	{
 		for(int32 ViewIndex = 0; ViewIndex < Views.Num(); ViewIndex++)
 		{
 			if(VisibilityMap & (1 << ViewIndex))
 			{
-				MeshObject->DrawVertexElements(Collector.GetPDI(ViewIndex), GetLocalToWorld(), DynamicData->bDrawNormals, DynamicData->bDrawTangents, DynamicData->bDrawBinormals);
+				MeshObject->DrawVertexElements(Collector.GetPDI(ViewIndex), SceneProxy->GetLocalToWorld(), DynamicData->bDrawNormals, DynamicData->bDrawTangents, DynamicData->bDrawBinormals);
 			}
 		}
 	}
@@ -1477,14 +1415,68 @@ void FDebugSkelMeshSceneProxy::GetDynamicMeshElements(const TArray<const FSceneV
 					for (int32 ViewIndex = 0; ViewIndex < NumViews; ++ViewIndex)
 					{
 						const FSceneView* View = Views[ViewIndex];
-						MeshBuilderSurface.GetMesh(GetLocalToWorld(), MatProxySurface, SDPG_Foreground, false, false, ViewIndex, Collector);
-						MeshBuilderWireframe.GetMesh(GetLocalToWorld(), MatProxyWireframe, SDPG_Foreground, false, false, ViewIndex, Collector);
+						MeshBuilderSurface.GetMesh(SceneProxy->GetLocalToWorld(), MatProxySurface, SDPG_Foreground, false, false, ViewIndex, Collector);
+						MeshBuilderWireframe.GetMesh(SceneProxy->GetLocalToWorld(), MatProxyWireframe, SDPG_Foreground, false, false, ViewIndex, Collector);
 					}
 				}
 			}
 		}
 	}
 }
+
+/***************************************************
+ * FDebugSkelMeshSceneProxy
+ ***************************************************/
+FDebugSkelMeshSceneProxy::FDebugSkelMeshSceneProxy(const UDebugSkelMeshComponent* InComponent, FSkeletalMeshRenderData* InSkelMeshRenderData, FLinearColor InWireframeOverlayColor)
+	: FSkeletalMeshSceneProxy(InComponent, InSkelMeshRenderData)
+{
+	SetWireframeColor(InWireframeOverlayColor);
+
+	if (GEngine->ClothPaintMaterial)
+	{
+		MaterialRelevance |= GEngine->ClothPaintMaterial->GetRelevance_Concurrent(GetScene().GetShaderPlatform());
+	}
+}
+
+SIZE_T FDebugSkelMeshSceneProxy::GetTypeHash() const
+{
+	static size_t UniquePointer;
+	return reinterpret_cast<size_t>(&UniquePointer);
+}
+
+void FDebugSkelMeshSceneProxy::GetDynamicMeshElements(const TArray<const FSceneView*>& Views, const FSceneViewFamily& ViewFamily, uint32 VisibilityMap, FMeshElementCollector& Collector) const
+{
+	if (!DynamicData || DynamicData->bDrawMesh)
+	{
+		GetMeshElementsConditionallySelectable(Views, ViewFamily, IsSelectable(), VisibilityMap, Collector);
+	}
+	FDebugSkelMeshSceneProxyCommon::GetDynamicMeshElements(this, GetMeshObject(), Views, ViewFamily, VisibilityMap, Collector);
+}
+
+/***************************************************
+ * FDebugSkelMeshSceneProxyNanite
+ ***************************************************/
+FDebugSkelMeshSceneProxyNanite::FDebugSkelMeshSceneProxyNanite(const Nanite::FMaterialAudit& Materials, const UDebugSkelMeshComponent* InComponent, FSkeletalMeshRenderData* InSkelMeshRenderData, FLinearColor InWireframeOverlayColor)
+	: Nanite::FSkinnedSceneProxy(Materials, InComponent, InSkelMeshRenderData)
+{
+	SetWireframeColor(InWireframeOverlayColor);
+}
+
+SIZE_T FDebugSkelMeshSceneProxyNanite::GetTypeHash() const
+{
+	static size_t UniquePointer;
+	return reinterpret_cast<size_t>(&UniquePointer);
+}
+
+void FDebugSkelMeshSceneProxyNanite::GetDynamicMeshElements(const TArray<const FSceneView*>& Views, const FSceneViewFamily& ViewFamily, uint32 VisibilityMap, FMeshElementCollector& Collector) const
+{
+	if (!DynamicData || DynamicData->bDrawMesh)
+	{
+		Nanite::FSkinnedSceneProxy::GetDynamicMeshElements(Views, ViewFamily, VisibilityMap, Collector);
+	}
+	FDebugSkelMeshSceneProxyCommon::GetDynamicMeshElements(this, GetMeshObject(), Views, ViewFamily, VisibilityMap, Collector);
+}
+
 
 FDebugSkelMeshDynamicData::FDebugSkelMeshDynamicData(UDebugSkelMeshComponent* InComponent)
 	: bDrawMesh(InComponent->bDrawMesh)

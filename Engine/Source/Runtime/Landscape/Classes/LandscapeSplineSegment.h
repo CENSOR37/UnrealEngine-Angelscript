@@ -16,6 +16,7 @@ class UStaticMesh;
 
 //Forward declarations
 class ULandscapeSplineControlPoint;
+class ULandscapeSplinesComponent;
 
 USTRUCT()
 struct FLandscapeSplineInterpPoint
@@ -362,6 +363,12 @@ public:
 
 	virtual void FindNearest(const FVector& InLocation, float& t, FVector& OutLocation, FVector& OutTangent);
 
+	/** Return the key interval for the segment curve points */
+	LANDSCAPE_API FFloatInterval GetKeyInterval() const;
+
+	/** Evaluate the output for an arbitrary input value. For keys outside the range, the first/last key value is assumed. */
+	LANDSCAPE_API FVector Evaluate(const float Key, const FVector& Default = FVector::ZeroVector) const;
+
 	//~ Begin UObject Interface
 	virtual void Serialize(FArchive& Ar) override;
 	virtual void PostLoad() override;
@@ -377,6 +384,12 @@ private:
 	void UpdateMeshCollisionProfile(USplineMeshComponent* MeshComponent);
 public:
 	//~ End UObject Interface
+
+	/** Use GetOuterSafe instead of GetOuterULandscapeSplinesComponent if there is any danger that this segment has been deleted (via DeleteSplinePoints).
+	  * This will return nullptr in that case, because the outer is no longer a ULandscapeSplinesComponent */
+	LANDSCAPE_API ULandscapeSplinesComponent* GetOuterSafe() const;
+	/** Use GetOuterChecked when the call is always expected to succeed.  Will assert if it fails. */
+	LANDSCAPE_API ULandscapeSplinesComponent* GetOuterChecked() const;
 
 	friend class FLandscapeToolSplines;
 	friend class ULandscapeInfo;

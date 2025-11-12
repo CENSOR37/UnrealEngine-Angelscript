@@ -38,19 +38,23 @@ namespace PCGAttributeAccessorHelpers
 
 			if constexpr (PCG::Private::IsOfTypes<AccessorType, FVector2D, FVector, FVector4>())
 			{
-				return PCGAttributeExtractor::CreateVectorExtractor<AccessorType>(std::move(Accessor), Name, bOutSuccess);
+				return PCGAttributeExtractor::CreateVectorExtractor<AccessorType>(MoveTemp(Accessor), Name, bOutSuccess);
 			}
 			else if constexpr (PCG::Private::IsOfTypes<AccessorType, FTransform>())
 			{
-				return PCGAttributeExtractor::CreateTransformExtractor(std::move(Accessor), Name, bOutSuccess);
+				return PCGAttributeExtractor::CreateTransformExtractor(MoveTemp(Accessor), Name, bOutSuccess);
 			}
 			else if constexpr (PCG::Private::IsOfTypes<AccessorType, FQuat>())
 			{
-				return PCGAttributeExtractor::CreateQuatExtractor(std::move(Accessor), Name, bOutSuccess);
+				return PCGAttributeExtractor::CreateQuatExtractor(MoveTemp(Accessor), Name, bOutSuccess);
 			}
 			else if constexpr (PCG::Private::IsOfTypes<AccessorType, FRotator>())
 			{
-				return PCGAttributeExtractor::CreateRotatorExtractor(std::move(Accessor), Name, bOutSuccess);
+				return PCGAttributeExtractor::CreateRotatorExtractor(MoveTemp(Accessor), Name, bOutSuccess);
+			}
+			else if constexpr (PCG::Private::IsOfTypes<AccessorType, FString, FName, FSoftObjectPath, FSoftClassPath>())
+			{
+				return PCGAttributeExtractor::CreateStringExtractor<AccessorType>(MoveTemp(Accessor), Name, bOutSuccess);
 			}
 			else
 			{
@@ -345,6 +349,19 @@ bool PCGAttributeAccessorHelpers::IsPropertyAccessorChainSupported(const TArray<
 	return PCGAttributeAccessorHelpers::GetPropertyChain(InPropertyNames, InStruct, PropertyChain) &&
 		!PropertyChain.IsEmpty() &&
 		PCGAttributeAccessorHelpers::IsPropertyAccessorSupported(PropertyChain.Last());
+}
+
+EPCGMetadataTypes PCGAttributeAccessorHelpers::GetMetadataTypeForProperty(const FProperty* InProperty)
+{
+	bool bFound = false;
+	const EPCGMetadataTypes Result = PCGAttributeAccessorHelpers::DispatchPropertyTypes(InProperty, [&bFound](auto SignatureDummy, const auto* TypedProperty) -> EPCGMetadataTypes
+	{
+		bFound = true;
+		using TypedAccessor = typename decltype(SignatureDummy)::Type;
+		return static_cast<EPCGMetadataTypes>(PCG::Private::MetadataTypes<typename TypedAccessor::Type>::Id);
+	});
+
+	return bFound ? Result : EPCGMetadataTypes::Unknown;
 }
 
 TUniquePtr<IPCGAttributeAccessor> PCGAttributeAccessorHelpers::CreateExtraAccessor(EPCGExtraProperties InExtraProperties)

@@ -5,7 +5,6 @@
 #include "ActiveGameplayEffectHandle.h"
 #include "CoreMinimal.h"
 #include "GameplayEffectAttributeCaptureDefinition.h"
-#include "UObject/ObjectMacros.h"
 #include "UObject/Object.h"
 #include "UObject/Class.h"
 #include "Templates/SubclassOf.h"
@@ -13,6 +12,7 @@
 #include "GameFramework/Actor.h"
 #include "GameplayTagContainer.h"
 #include "AttributeSet.h"
+#include "Net/Serialization/FastArraySerializer.h"
 #include "PhysicalMaterials/PhysicalMaterial.h"
 #include "GameplayEffectTypes.generated.h"
 
@@ -35,8 +35,10 @@ struct FGameplayEffectModCallbackData;
 struct FGameplayEffectSpec;
 struct FHitResult;
 struct FMinimalReplicationTagCountMapForNetSerializer;
+struct FNetGameplayTagCountContainerStateForNetSerialize;
 namespace UE::Net
 {
+	struct FGameplayTagCountContainerNetSerializer;
 	struct FGameplayEffectContextHandleAccessorForNetSerializer;
 	class FMinimalReplicationTagCountMapReplicationFragment;
 }
@@ -46,7 +48,6 @@ GAMEPLAYABILITIES_API FString EGameplayModOpToString(int32 Type);
 GAMEPLAYABILITIES_API FString EGameplayModToString(int32 Type);
 GAMEPLAYABILITIES_API FString EGameplayModEffectToString(int32 Type);
 GAMEPLAYABILITIES_API FString EGameplayCueEventToString(int32 Type);
-
 
 /** Valid gameplay modifier evaluation channels; Displayed and renamed via game-specific aliases and options */
 UENUM()
@@ -171,16 +172,18 @@ namespace GameplayEffectUtilities
 	GAMEPLAYABILITIES_API float ComputeStackedModifierMagnitude(float BaseComputedMagnitude, int32 StackCount, EGameplayModOp::Type ModOp);
 }
 
-/** Enumeration for ways a single GameplayEffect asset can stack. */
+/** Defines how multiple instances of the same GameplayEffect definition stack when applied (non-instant GE's). */
 UENUM()
 enum class EGameplayEffectStackingType : uint8
 {
-	/** No stacking. Multiple applications of this GameplayEffect are treated as separate instances. */
-	None,
-	/** Each caster has its own stack. */
-	AggregateBySource,
-	/** Each target has its own stack. */
-	AggregateByTarget,
+	/** No stacking. Each application is a separate instance. */
+	None UMETA(DisplayName = "No Stacking"),
+
+	/** Stacks only when the same source reapplies the effect. */
+	AggregateBySource UMETA(DisplayName = "Stack Per Source"),
+
+	/** Stacks only when the effect is reapplied to the same target. */
+	AggregateByTarget UMETA(DisplayName = "Stack Per Target"),
 };
 
 
@@ -816,6 +819,10 @@ struct FGameplayEffectRemovalInfo
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category="Removal")
 	bool bPrematureRemoval = false;
 
+	/** True when the effect is being removed due to prediction rejection */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category="Removal")
+	bool bPredictionRejected = false;
+
 	/** Number of Stacks this gameplay effect had before it was removed. */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category="Removal")
 	int32 StackCount = 0;
@@ -823,7 +830,7 @@ struct FGameplayEffectRemovalInfo
 	/** Actor this gameplay effect was targeting. */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category="Removal")
 	FGameplayEffectContextHandle EffectContext;
-
+	
 	/** The Effect being Removed */
 	const FActiveGameplayEffect* ActiveEffect = nullptr;
 };
@@ -1036,15 +1043,64 @@ namespace EGameplayTagEventType
 }
 
 /**
+ * Enum to describe replication rules for each tag
+ * Any state besides "None" must be added on the server and can be predicted on clients.
+ */
+UENUM()
+enum class EGameplayTagReplicationState : uint8
+{
+	None,				// Tag will not replicate
+	TagOnly,			// Tag will replicate to all without count
+	CountToOwner,		// Tag will replicate to all and Count will replicate to owner, Functions same as TagAndCountToAll with Iris
+	TagAndCountToAll	// Tag and Count will replicate to all
+};
+
+USTRUCT()
+struct FGameplayTagCountItem
+{
+	GENERATED_USTRUCT_BODY()
+	
+	FGameplayTagCountItem()
+	: Tag(FGameplayTag())
+	, Count(0)
+	, ReplicationState(EGameplayTagReplicationState::None)
+	{}
+
+	FGameplayTagCountItem(const FGameplayTag& InTag, const int32 InCount = 1, EGameplayTagReplicationState TagRepState = EGameplayTagReplicationState::None)
+	: Tag(InTag)
+	, Count(InCount)
+	, ReplicationState(TagRepState)
+	{}
+
+	UPROPERTY()
+	FGameplayTag Tag;
+
+	UPROPERTY()
+	int32 Count;
+
+	EGameplayTagReplicationState ReplicationState;
+
+	bool operator == (const FGameplayTagCountItem& Other) const
+	{
+		return Tag.MatchesTagExact(Other.Tag);
+	}
+
+	bool operator == (const FGameplayTag& OtherTag) const
+	{
+		return Tag.MatchesTagExact(OtherTag);
+	}
+};
+
+/**
  * Struct that tracks the number/count of tag applications within it. Explicitly tracks the tags added or removed,
  * while simultaneously tracking the count of parent tags as well. Events/delegates are fired whenever the tag counts
  * of any tag (explicit or parent) are modified.
  */
+USTRUCT()
 struct FGameplayTagCountContainer
-{	
-	FGameplayTagCountContainer()
-	{}
-
+{
+	GENERATED_BODY()
+	
 	/**
 	 * Check if the count container has a gameplay tag that matches against the specified tag (expands to include parents of asset tags)
 	 * 
@@ -1052,7 +1108,7 @@ struct FGameplayTagCountContainer
 	 * 
 	 * @return True if the count container has a gameplay tag that matches, false if not
 	 */
-	FORCEINLINE bool HasMatchingGameplayTag(FGameplayTag TagToCheck) const
+	inline bool HasMatchingGameplayTag(FGameplayTag TagToCheck) const
 	{
 		return GameplayTagCountMap.FindRef(TagToCheck) > 0;
 	}
@@ -1064,7 +1120,7 @@ struct FGameplayTagCountContainer
 	 * 
 	 * @return True if the count container matches all of the gameplay tags
 	 */
-	FORCEINLINE bool HasAllMatchingGameplayTags(const FGameplayTagContainer& TagContainer) const
+	inline bool HasAllMatchingGameplayTags(const FGameplayTagContainer& TagContainer) const
 	{
 		// if the TagContainer count is 0 return bCountEmptyAsMatch;
 		if (TagContainer.Num() == 0)
@@ -1091,7 +1147,7 @@ struct FGameplayTagCountContainer
 	 * 
 	 * @return True if the count container matches any of the gameplay tags
 	 */
-	FORCEINLINE bool HasAnyMatchingGameplayTags(const FGameplayTagContainer& TagContainer) const
+	inline bool HasAnyMatchingGameplayTags(const FGameplayTagContainer& TagContainer) const
 	{
 		if (TagContainer.Num() == 0)
 		{
@@ -1116,7 +1172,7 @@ struct FGameplayTagCountContainer
 	 * @param Container		Container of tags to update
 	 * @param CountDelta	Delta of the tag count to apply
 	 */
-	FORCEINLINE void UpdateTagCount(const FGameplayTagContainer& Container, int32 CountDelta)
+	inline void UpdateTagCount(const FGameplayTagContainer& Container, int32 CountDelta)
 	{
 		if (CountDelta != 0)
 		{
@@ -1124,7 +1180,7 @@ struct FGameplayTagCountContainer
 			TArray<FDeferredTagChangeDelegate> DeferredTagChangeDelegates;
 			for (auto TagIt = Container.CreateConstIterator(); TagIt; ++TagIt)
 			{
-				bUpdatedAny |= UpdateTagMapDeferredParentRemoval_Internal(*TagIt, CountDelta, DeferredTagChangeDelegates);
+				bUpdatedAny |= UpdateTagMapDeferredParentRemoval_Internal(*TagIt, CountDelta, DeferredTagChangeDelegates, EGameplayTagReplicationState::None);
 			}
 
 			if (bUpdatedAny && CountDelta < 0)
@@ -1147,11 +1203,11 @@ struct FGameplayTagCountContainer
 	 * 
 	 * @return True if tag was *either* added or removed. (E.g., we had the tag and now dont. or didnt have the tag and now we do. We didn't just change the count (1 count -> 2 count would return false).
 	 */
-	FORCEINLINE bool UpdateTagCount(const FGameplayTag& Tag, int32 CountDelta)
+	inline bool UpdateTagCount(const FGameplayTag& Tag, int32 CountDelta, EGameplayTagReplicationState TagRepState)
 	{
 		if (Tag.IsValid() && CountDelta != 0)
 		{
-			return UpdateTagMap_Internal(Tag, CountDelta);
+			return UpdateTagMap_Internal(Tag, CountDelta, TagRepState);
 		}
 
 		return false;
@@ -1167,11 +1223,11 @@ struct FGameplayTagCountContainer
 	 * 
 	 * @return True if tag was *either* added or removed. (E.g., we had the tag and now dont. or didnt have the tag and now we do. We didn't just change the count (1 count -> 2 count would return false).
 	 */
-	FORCEINLINE bool UpdateTagCount_DeferredParentRemoval(const FGameplayTag& Tag, int32 CountDelta, TArray<FDeferredTagChangeDelegate>& DeferredTagChangeDelegates)
+	inline bool UpdateTagCount_DeferredParentRemoval(const FGameplayTag& Tag, int32 CountDelta, TArray<FDeferredTagChangeDelegate>& DeferredTagChangeDelegates)
 	{
 		if (CountDelta != 0)
 		{
-			return UpdateTagMapDeferredParentRemoval_Internal(Tag, CountDelta, DeferredTagChangeDelegates);
+			return UpdateTagMapDeferredParentRemoval_Internal(Tag, CountDelta, DeferredTagChangeDelegates, EGameplayTagReplicationState::None);
 		}
 
 		return false;
@@ -1182,10 +1238,11 @@ struct FGameplayTagCountContainer
 	 * 
 	 * @param Tag			Tag to update
 	 * @param Count			New count of the tag
+	 * @param TagRepState	The replication state for the tag, if it is being added it will be added with this state
 	 * 
 	 * @return True if tag was *either* added or removed. (E.g., we had the tag and now dont. or didnt have the tag and now we do. We didn't just change the count (1 count -> 2 count would return false).
 	 */
-	FORCEINLINE bool SetTagCount(const FGameplayTag& Tag, int32 NewCount)
+	inline bool SetTagCount(const FGameplayTag& Tag, int32 NewCount, EGameplayTagReplicationState TagRepState = EGameplayTagReplicationState::None)
 	{
 		if (!Tag.IsValid())
 		{
@@ -1193,15 +1250,16 @@ struct FGameplayTagCountContainer
 		}
 
 		int32 ExistingCount = 0;
-		if (int32* Ptr  = ExplicitTagCountMap.Find(Tag))
+		const int32 Idx  = Items.Find(Tag);
+		if (Idx != INDEX_NONE)
 		{
-			ExistingCount = *Ptr;
+			ExistingCount = Items[Idx].Count;
 		}
 
 		int32 CountDelta = NewCount - ExistingCount;
 		if (CountDelta != 0)
 		{
-			return UpdateTagMap_Internal(Tag, CountDelta);
+			return UpdateTagMap_Internal(Tag, CountDelta, TagRepState);
 		}
 
 		return false;
@@ -1215,7 +1273,7 @@ struct FGameplayTagCountContainer
 	*
 	* @return the count of the passed in tag
 	*/
-	FORCEINLINE int32 GetTagCount(const FGameplayTag& Tag) const
+	inline int32 GetTagCount(const FGameplayTag& Tag) const
 	{
 		if (const int32* Ptr = GameplayTagCountMap.Find(Tag))
 		{
@@ -1233,14 +1291,21 @@ struct FGameplayTagCountContainer
 	*
 	* @return the count of the passed in tag
 	*/
-	FORCEINLINE int32 GetExplicitTagCount(const FGameplayTag& Tag) const
+	inline int32 GetExplicitTagCount(const FGameplayTag& Tag) const
 	{
-		if (const int32* Ptr = ExplicitTagCountMap.Find(Tag))
+		const int32 Idx  = Items.Find(Tag);
+		if (Idx != INDEX_NONE)
 		{
-			return *Ptr;
+			return Items[Idx].Count;
 		}
 
 		return 0;
+	}
+
+	/** Fills in ParentTags from GameplayTags */
+	void FillParentTags()
+	{
+		ExplicitTags.FillParentTags();
 	}
 
 	/**
@@ -1281,13 +1346,34 @@ struct FGameplayTagCountContainer
 	 */
 	UE_API void Reset(bool bResetCallbacks = true);
 
-	/** Fills in ParentTags from GameplayTags */
-	void FillParentTags()
+	bool NetDeltaSerialize(FNetDeltaSerializeInfo& DeltaParams);
+
+	UE_API void SetOwner(UAbilitySystemComponent* ASC);
+
+	bool operator==(const FGameplayTagCountContainer& Other) const
 	{
-		ExplicitTags.FillParentTags();
+		if (Items.Num() != Other.Items.Num())
+		{
+			return false;
+		}
+
+		int32 Idx = INDEX_NONE;
+		for (const FGameplayTagCountItem& Item : Items)
+		{
+			Idx = Other.Items.Find(Item);
+			if (Idx == INDEX_NONE || Item.Count != Other.Items[Idx].Count)
+			{
+				return false;
+			}
+		}
+
+		return true;
 	}
 
 private:
+
+	friend UE::Net::FGameplayTagCountContainerNetSerializer;
+	friend FNetGameplayTagCountContainerStateForNetSerialize;
 
 	struct FDelegateInfo
 	{
@@ -1295,14 +1381,14 @@ private:
 		FOnGameplayEffectTagCountChanged	OnAnyChange;
 	};
 
+	/** Array of explicit tags and their count */
+	TArray<FGameplayTagCountItem> Items;
+
 	/** Map of tag to delegate that will be fired when the count for the key tag changes to or away from zero */
 	TMap<FGameplayTag, FDelegateInfo> GameplayTagEventMap;
 
 	/** Map of tag to active count of that tag */
 	TMap<FGameplayTag, int32> GameplayTagCountMap;
-
-	/** Map of tag to explicit count of that tag. Cannot share with above map because it's not safe to merge explicit and generic counts */	
-	TMap<FGameplayTag, int32> ExplicitTagCountMap;
 
 	/** Delegate fired whenever any tag's count changes to or away from zero */
 	FOnGameplayEffectTagCountChanged OnAnyTagChangeDelegate;
@@ -1310,19 +1396,31 @@ private:
 	/** Container of tags that were explicitly added */
 	FGameplayTagContainer ExplicitTags;
 
+	/** We want to track the owner for the container so that we can give valuable logging about tag replication mismatches. */
+	UPROPERTY()
+	TObjectPtr<class UAbilitySystemComponent> Owner;
+
 	/** Internal helper function to adjust the explicit tag list & corresponding maps/delegates/etc. as necessary */
-	UE_API bool UpdateTagMap_Internal(const FGameplayTag& Tag, int32 CountDelta);
+	UE_API bool UpdateTagMap_Internal(const FGameplayTag& Tag, int32 CountDelta, EGameplayTagReplicationState TagRepState = EGameplayTagReplicationState::None);
 
 	/** Internal helper function to adjust the explicit tag list & corresponding maps/delegates/etc. as necessary. This does not call FillParentTags or any of the tag change delegates. These delegates are returned and must be executed by the caller. */
-	UE_API bool UpdateTagMapDeferredParentRemoval_Internal(const FGameplayTag& Tag, int32 CountDelta, TArray<FDeferredTagChangeDelegate>& DeferredTagChangeDelegates);
+	UE_API bool UpdateTagMapDeferredParentRemoval_Internal(const FGameplayTag& Tag, int32 CountDelta, TArray<FDeferredTagChangeDelegate>& DeferredTagChangeDelegates, EGameplayTagReplicationState TagRepState = EGameplayTagReplicationState::None);
 
 	/** Internal helper function to adjust the explicit tag list & corresponding map. */
-	UE_API bool UpdateExplicitTags(const FGameplayTag& Tag, int32 CountDelta, bool bDeferParentTagsOnRemove);
+	UE_API bool UpdateExplicitTags(const FGameplayTag& Tag, int32 CountDelta, bool bDeferParentTagsOnRemove, EGameplayTagReplicationState TagRepState = EGameplayTagReplicationState::None);
 
 	/** Internal helper function to collect the delegates that need to be called when Tag has its count changed by CountDelta. */
-	UE_API bool GatherTagChangeDelegates(const FGameplayTag& Tag, int32 CountDelta, TArray<FDeferredTagChangeDelegate>& TagChangeDelegates);
+	UE_API bool GatherTagChangeDelegates(const FGameplayTag& Tag, int32 CountDelta, TArray<FDeferredTagChangeDelegate>& TagChangeDelegates, EGameplayTagReplicationState TagRepState);
 };
 
+template<>
+struct TStructOpsTypeTraits< FGameplayTagCountContainer > : public TStructOpsTypeTraitsBase2< FGameplayTagCountContainer >
+{
+	enum 
+	{
+		WithNetDeltaSerializer = true,
+   };
+};
 
 /**
  * Struct used to update a blueprint property with a gameplay tag count.

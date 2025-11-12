@@ -22,12 +22,21 @@ class SLocationListView;
 class STableViewBase;
 class USlateWidgetStyleAsset;
 
+struct FNavigationBarComboOption
+{
+	FNavigationBarComboOption() = default;
+	FNavigationBarComboOption(const FText& InDisplayPath, const FString& InPath);
+
+	FText DisplayPath;
+	FString Path;
+};
+
 using FOnPathClicked = TDelegate<void(const FString&)>;
 using FGetPathMenuContent = TDelegate<TSharedRef<SWidget>(const FString&)>;
-using FGetComboOptions = TDelegate<TArray<FString>(void)>;
-using FOnCompletePrefix = TDelegate<TArray<FString>(const FString&)>;
+using FGetComboOptions = TDelegate<TArray<FNavigationBarComboOption>(void)>;
+using FOnCompletePrefix = TDelegate<TArray<FNavigationBarComboOption>(const FString&)>;
 using FOnNavigateToPath = TDelegate<void(const FString&)>;
-using FCanEditPathAsText = TDelegate<bool(const FString&)>;
+using FGetEditPathAsText = TDelegate<FText(const FString&)>;
 
 // Private class for internal list view, stores a full possible location to nagivate to.
 struct FLocationItem;
@@ -84,11 +93,8 @@ public:
 		/** Called to get suggested text completion values for the currently edit text */
 		SLATE_EVENT(FOnCompletePrefix, OnCompletePrefix)
 		
-		/** 
-		 * Called to check if a path (e.g. the last breadcrumb) can be edited as text 
-		 * If not, when editing this location the text box will be emptied
-		 */
-		SLATE_EVENT(FCanEditPathAsText, OnCanEditPathAsText)
+		/** Called to get the edit location of a path (e.g. the last breadcrumb) as text */
+		SLATE_EVENT(FGetEditPathAsText, OnGetEditPathAsText)
 
     SLATE_END_ARGS()
     
@@ -152,7 +158,7 @@ private:
 	FOnNavigateToPath OnNavigateToPath;
 	FGetComboOptions OnGetComboOptions;
 	FOnCompletePrefix OnCompletePrefix;	
-	FCanEditPathAsText OnCanEditPathAsText;
+	FGetEditPathAsText OnGetEditPathAsText;
 	FOnPathClicked OnPathClicked;
 	FGetPathMenuContent OnGetPathMenuContent;
 };

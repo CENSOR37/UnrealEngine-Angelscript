@@ -77,11 +77,7 @@ void FControlRigControlPose::PastePoseInternal(UControlRig* ControlRig, bool bDo
 	FRigControlModifiedContext Context;
 	Context.SetKey = bDoKey ? EControlRigSetKey::Always : EControlRigSetKey::DoNotCare;
 	FControlRigPoseMirrorTable MirrorTable;
-	if (bDoMirror)
-	{
-		MirrorTable.SetUpMirrorTable(ControlRig);
-	}
-
+	
 	TArray<FRigControlElement*> SortedControls;
 	ControlRig->GetControlsInOrder(SortedControls);
 	
@@ -95,7 +91,7 @@ void FControlRigControlPose::PastePoseInternal(UControlRig* ControlRig, bool bDo
 			continue;
 		}
 		
-		FRigControlCopy* CopyRigControl = MirrorTable.GetControl(*this, ControlElement->GetFName());
+		FRigControlCopy* CopyRigControl = MirrorTable.GetControl(ControlRig, *this, ControlElement->GetFName(), bDoMirror);
 		if (CopyRigControl)
 		{
 			//if not in default parent space we need to move it to default parent space first and then reset the global transforms
@@ -132,7 +128,7 @@ void FControlRigControlPose::PastePoseInternal(UControlRig* ControlRig, bool bDo
 				{
 					FTransform GlobalTransform;
 					FTransform LocalTransform;
-					bool bIsMatched = MirrorTable.IsMatched(CopyRigControl->Name);
+					bool bIsMatched = MirrorTable.IsMatched(ControlRig, CopyRigControl->Name);
 					MirrorTable.GetMirrorTransform(*CopyRigControl, bDoLocal,bIsMatched,GlobalTransform,LocalTransform);
 					SetControlMirrorTransform(bDoLocal,ControlRig, ControlElement->GetFName(), bIsMatched, GlobalTransform,LocalTransform,true,Context,bSetupUndo);
 				}				
@@ -214,10 +210,6 @@ void FControlRigControlPose::BlendWithInitialPoses(FControlRigControlPose& Initi
 	FRigControlModifiedContext Context;
 	Context.SetKey = bDoKey ? EControlRigSetKey::Always : EControlRigSetKey::DoNotCare;
 	FControlRigPoseMirrorTable MirrorTable;
-	if (bDoMirror)
-	{
-		MirrorTable.SetUpMirrorTable(ControlRig);
-	}
 
 	TArray<FRigControlElement*> SortedControls;
 	ControlRig->GetControlsInOrder(SortedControls);
@@ -230,7 +222,7 @@ void FControlRigControlPose::BlendWithInitialPoses(FControlRigControlPose& Initi
 		{
 			continue;
 		}
-		FRigControlCopy* CopyRigControl = MirrorTable.GetControl(*this, ControlElement->GetFName());
+		FRigControlCopy* CopyRigControl = MirrorTable.GetControl(ControlRig,*this, ControlElement->GetFName(),bDoMirror);
 		if (CopyRigControl)
 		{
 			FRigControlCopy* InitialFound = nullptr;
@@ -276,7 +268,7 @@ void FControlRigControlPose::BlendWithInitialPoses(FControlRigControlPose& Initi
 					{
 						FTransform GlobalTransform;
 						FTransform LocalTransform;
-						bool bIsMatched = MirrorTable.IsMatched(CopyRigControl->Name);
+						bool bIsMatched = MirrorTable.IsMatched(ControlRig, CopyRigControl->Name);
 						MirrorTable.GetMirrorTransform(*CopyRigControl, bDoLocal, bIsMatched, GlobalTransform, LocalTransform);
 						
 						BlendTransforms(InitialFound->GlobalTransform, GlobalTransform);
@@ -364,6 +356,10 @@ void UControlRigPoseAsset::PostLoad()
 
 void UControlRigPoseAsset::SavePose(UControlRig* InControlRig, bool bUseAll)
 {
+	if (!InControlRig)
+	{
+		return;
+	}
 	Pose.SavePose(InControlRig,bUseAll);
 }
 
@@ -390,6 +386,11 @@ void UControlRigPoseAsset::PastePose(UControlRig* InControlRig, bool bDoKey, boo
 
 void UControlRigPoseAsset::SelectControls(UControlRig* InControlRig, bool bDoMirror, bool bClearSelection)
 {
+	if (!InControlRig)
+	{
+		return;
+	}
+	
 #if WITH_EDITOR
 	FScopedTransaction ScopedTransaction(LOCTEXT("SelectControlTransaction", "Select Control"));
 	InControlRig->Modify();
@@ -403,14 +404,13 @@ void UControlRigPoseAsset::SelectControls(UControlRig* InControlRig, bool bDoMir
 	FControlRigControlPose TempPose;
 	if (bDoMirror)
 	{
-		MirrorTable.SetUpMirrorTable(InControlRig);
 		TempPose.SavePose(InControlRig, true);
 	}
 	for (const FName& Name : Controls)
 	{
 		if (bDoMirror)
 		{
-			FRigControlCopy* CopyRigControl = MirrorTable.GetControl(TempPose, Name);
+			FRigControlCopy* CopyRigControl = MirrorTable.GetControl(InControlRig, TempPose, Name, bDoMirror);
 			if (CopyRigControl)
 			{
 				InControlRig->SelectControl(CopyRigControl->Name, true);
@@ -429,6 +429,10 @@ void UControlRigPoseAsset::SelectControls(UControlRig* InControlRig, bool bDoMir
 
 void UControlRigPoseAsset::GetCurrentPose(UControlRig* InControlRig, FControlRigControlPose& OutPose)
 {
+	if (!InControlRig)
+	{
+		return;
+	}
 	OutPose.SavePose(InControlRig, true);
 }
 
@@ -436,7 +440,10 @@ void UControlRigPoseAsset::GetCurrentPose(UControlRig* InControlRig, FControlRig
 TArray<FRigControlCopy> UControlRigPoseAsset::GetCurrentPose(UControlRig* InControlRig) 
 {
 	FControlRigControlPose TempPose;
-	TempPose.SavePose(InControlRig,true);
+	if (InControlRig)
+	{
+		TempPose.SavePose(InControlRig,true);
+	}
 	return TempPose.GetPoses();
 }
 
@@ -455,11 +462,9 @@ void UControlRigPoseAsset::ReplaceControlName(const FName& CurrentName, const FN
 	Pose.ReplaceControlName(CurrentName, NewName);
 }
 
-bool UControlRigPoseAsset::DoesMirrorMatch(UControlRig* ControlRig, const FName& ControlName) const
+bool UControlRigPoseAsset::DoesMirrorMatch(UControlRig* ControlRig, const FName& ControlName) 
 {
-	FControlRigPoseMirrorTable MirrorTable;
-	MirrorTable.SetUpMirrorTable(ControlRig);
-	return (MirrorTable.IsMatched(ControlName));
+	return (MirrorMatchTable.IsMatched(ControlRig,ControlName));
 }
 
 

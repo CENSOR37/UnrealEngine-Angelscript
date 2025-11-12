@@ -12,6 +12,7 @@
 class FSkeletalMeshRenderData;
 class FSkinnedAssetCompilationContext;
 class UDataflow;
+class UActorComponent;
 struct FChaosClothSimulationModel;
 struct FManagedArrayCollection;
 
@@ -32,31 +33,31 @@ public:
 
 	//~ Begin UChaosClothAssetBase interface
 	/** Return whether the asset has any valid cloth simulation models and is simulation enabled. */
-	UE_API virtual bool HasValidClothSimulationModels() const
+	virtual bool HasValidClothSimulationModels() const
 	PURE_VIRTUAL(UChaosClothAssetBase::HasValidClothSimulationModels, return false;);
 
 	/** Return the number of cloth simulation models in this asset. */
-	UE_API virtual int32 GetNumClothSimulationModels() const
+	virtual int32 GetNumClothSimulationModels() const
 	PURE_VIRTUAL(UChaosClothAssetBase::GetNumClothSimulationModels, return 0;);
 
 	/** Return the simulation model physical data. */
-	UE_API virtual TSharedPtr<const FChaosClothSimulationModel> GetClothSimulationModel(int32 ModelIndex) const
+	virtual TSharedPtr<const FChaosClothSimulationModel> GetClothSimulationModel(int32 ModelIndex) const
 	PURE_VIRTUAL(UChaosClothAssetBase::GetClothSimulationModel, return nullptr;);
 
 	/** Return the name of the specified cloth simulation models in this asset. */
-	UE_API virtual FName GetClothSimulationModelName(int32 ModelIndex) const
+	virtual FName GetClothSimulationModelName(int32 ModelIndex) const
 	PURE_VIRTUAL(UChaosClothAssetBase::GetClothSimulationModelName, return NAME_None;);
 
 	/** Return the collections for this asset model (one per LOD). */
-	UE_API virtual const TArray<TSharedRef<const FManagedArrayCollection>>& GetCollections(int32 ModelIndex) const
+	virtual const TArray<TSharedRef<const FManagedArrayCollection>>& GetCollections(int32 ModelIndex) const
 	PURE_VIRTUAL(UChaosClothAssetBase::GetCollections, static const TArray<TSharedRef<const FManagedArrayCollection>> EmptyArray; return EmptyArray;);
 
 	/** Return the physics asset used for the simulation by this asset model. */
-	UE_API virtual const UPhysicsAsset* GetPhysicsAssetForModel(int32 ModelIndex) const
+	virtual const UPhysicsAsset* GetPhysicsAssetForModel(int32 ModelIndex) const
 	PURE_VIRTUAL(UChaosClothAssetBase::GetPhysicsAssetForModel, return nullptr;);
 
 	/** Return the asset GUID used to match the render sections for this asset model. */
-	UE_API virtual FGuid GetAssetGuid(int32 ModelIndex) const
+	virtual FGuid GetAssetGuid(int32 ModelIndex) const
 	PURE_VIRTUAL(UChaosClothAssetBase::GetAssetGuid, return FGuid(););
 
 #if WITH_EDITOR
@@ -275,8 +276,34 @@ public:
 #endif
 
 protected:
+	/** Update all properties for components currently using this asset. */
+	UE_API void OnPropertyChanged() const;
+
+	/** Update all components currently using this asset. */
+	UE_API void OnAssetChanged(const bool bReregisterComponents = true) const;
+
 	/** Reregister all components using this asset to reset the simulation in case anything has changed. */
-	UE_API void ReregisterComponents();
+	UE_DEPRECATED(5.7, "Use OnAssetChanged instead.")
+	UE_API void ReregisterComponents() const;
+
+	/** Return all components currently using this asset. */
+	UE_API TArray<UActorComponent*> GetDependentComponents() const;
+
+	/** Lock properties that should not be modified/accessed during async build. */
+	template <typename EnumType UE_REQUIRES(TIsEnum<EnumType>::Value)>
+	void AcquireAsyncProperty(const EnumType AsyncProperties, ESkinnedAssetAsyncPropertyLockType LockType = ESkinnedAssetAsyncPropertyLockType::ReadWrite)
+	{
+		checkf((uint64)AsyncProperties <= (uint64)TNumericLimits<uint32>::Max(), TEXT("Cannot have more than 32 async properties per derived class."));
+		Super::AcquireAsyncProperty((uint64)AsyncProperties << 32ull, LockType);
+	}
+
+	/** Release properties that should not be modified/accessed during async build. */
+	template <typename EnumType UE_REQUIRES(TIsEnum<EnumType>::Value)>
+	void ReleaseAsyncProperty(const EnumType AsyncProperties, ESkinnedAssetAsyncPropertyLockType LockType = ESkinnedAssetAsyncPropertyLockType::ReadWrite)
+	{
+		checkf((uint64)AsyncProperties <= (uint64)TNumericLimits<uint32>::Max(), TEXT("Cannot have more than 32 async properties per derived class."));
+		Super::ReleaseAsyncProperty((uint64)AsyncProperties << 32ull, LockType);
+	}
 
 	/**
 	 * Wait for the asset to finish compilation to protect internal skinned asset data from race conditions during async build.
@@ -374,6 +401,20 @@ private:
 	enum class EAsyncProperties : uint32;
 	FRIEND_ENUM_CLASS_FLAGS(EAsyncProperties);
 
+	/** Lock properties that should not be modified/accessed during async build. */
+	template <>
+	void AcquireAsyncProperty<EAsyncProperties>(const EAsyncProperties AsyncProperties, ESkinnedAssetAsyncPropertyLockType LockType)
+	{
+		Super::AcquireAsyncProperty((uint64)AsyncProperties, LockType);
+	}
+
+	/** Release properties that should not be modified/accessed during async build. */
+	template <>
+	void ReleaseAsyncProperty<EAsyncProperties>(const EAsyncProperties  AsyncProperties, ESkinnedAssetAsyncPropertyLockType LockType)
+	{
+		Super::ReleaseAsyncProperty((uint64)AsyncProperties, LockType);
+	}
+
 	/**
 	 * Wait for the asset to finish compilation to protect internal skinned asset data from race conditions during async build.
 	 * This should be called before accessing all async accessible properties.
@@ -383,6 +424,9 @@ private:
 	{
 		WaitUntilAsyncPropertyReleasedInternal((uint64)AsyncProperties, LockType);
 	}
+
+	/** Update simulation actor/components from the asset data */
+	void UpdateSimulationActor(TObjectPtr<AActor>& SimulationActor) const;
 
 #if WITH_EDITORONLY_DATA
 	// The following PreviewScene properties are modeled after PreviewSkeletalMesh in USkeleton

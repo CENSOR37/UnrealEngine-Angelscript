@@ -11,6 +11,7 @@
 #include "AnimationStateMachineSchema.h"
 #include "AnimGraphNode_StateMachine.h"
 #include "Kismet2/KismetEditorUtilities.h"
+#include "K2Node_AnimGetter.h"
 #include "AnimBlueprintCompiler.h"
 #include "AnimStateNode.h"
 #include "AnimStateTransitionNode.h"
@@ -31,9 +32,12 @@
 #include "IAnimBlueprintCompilationContext.h"
 #include "Animation/AnimNode_Inertialization.h"
 #include "AnimStateAliasNode.h"
+#include "EdGraphUtilities.h"
 
 /////////////////////////////////////////////////////
 // FAnimStateMachineNodeNameValidator
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(AnimGraphNode_StateMachineBase)
 
 class FAnimStateMachineNodeNameValidator : public FStringSetNameValidator
 {
@@ -604,10 +608,45 @@ void UAnimGraphNode_StateMachineBase::OnProcessDuringCompilation(IAnimBlueprintC
 		// Add aliased state transitions to transition list
 		TArray<int32> StateAliasIndices;
 		Oven.StateIndexToStateAliasNodeIndices.MultiFind(StateIndex, StateAliasIndices);
+
+		// Clone any alias transitions. Alias nodes share a single transition graph for all alias states. But we need a clone per alias state to allow
+		// for each alias transition graph to have correct hardcoded state index pin values. Note: Alias's are simply decompiled into multiple connections.
+		TMap<UAnimStateTransitionNode*, UEdGraph*> AliasTransitionGraphClones;
+
 		for (const int32 AliasIndex : StateAliasIndices)
 		{
+			// Operate on a separate list to avoid re-processing nodes in the final list.
+			TArray<UAnimStateTransitionNode*> AliasTransitionList;
+
 			// Let the final transition list do the sort.
-			Oven.StateAliasNodes[AliasIndex]->GetTransitionList(TransitionList, /*bWantSortedList=*/ false);
+			Oven.StateAliasNodes[AliasIndex]->GetTransitionList(AliasTransitionList, /*bWantSortedList=*/ false);
+
+			for (UAnimStateTransitionNode* AliasTransitionNode : AliasTransitionList)
+			{
+				if (UEdGraph* AliasTransitionGraph = AliasTransitionNode->BoundGraph)
+				{
+					UEdGraph* AliasTransitionGraphClone = FEdGraphUtilities::CloneGraph(AliasTransitionGraph, InCompilationContext.GetConsolidatedEventGraph(), &InCompilationContext.GetMessageLog(), true);
+
+					// Note: We do this here instead of in `UAnimBlueprintExtension_StateMachine::AutoWireAnimGetter` since we have the context of correct state index.
+					for (UEdGraphNode* Node : AliasTransitionGraphClone->Nodes)
+					{
+						if (UK2Node_AnimGetter* GetterNode = Cast<UK2Node_AnimGetter>(Node))
+						{
+							for (UEdGraphPin* Pin : GetterNode->Pins)
+							{
+								if (Pin->PinName == TEXT("StateIndex"))
+								{
+									Pin->DefaultValue = FString::FromInt(StateIndex);
+								}
+							}
+						}
+					}
+
+					AliasTransitionGraphClones.Add(AliasTransitionNode, MoveTemp(AliasTransitionGraphClone));
+				}
+			}
+
+			TransitionList.Append(MoveTemp(AliasTransitionList));
 		}
 		
 		StateNode->GetTransitionList(/*out*/ TransitionList, /*bWantSortedList=*/ true);
@@ -633,7 +672,9 @@ void UAnimGraphNode_StateMachineBase::OnProcessDuringCompilation(IAnimBlueprintC
 			BakedTransition.BlendMode = TransitionNode->BlendMode;
 			BakedTransition.CustomCurve = TransitionNode->CustomBlendCurve;
 			BakedTransition.BlendProfile = TransitionNode->BlendProfileWrapper.GetBlendProfile();
+			BakedTransition.MinTimeBeforeReentry = TransitionNode->MinTimeBeforeReentry;
 			BakedTransition.LogicType = TransitionNode->LogicType;
+			BakedTransition.bAllowInertializationForSelfTransitions = TransitionNode->bAllowInertializationForSelfTransitions;
 
 			UAnimStateNodeBase* PreviousState = StateNode;
 			UAnimStateNodeBase* NextState = TransitionNode->GetNextState();
@@ -687,7 +728,13 @@ void UAnimGraphNode_StateMachineBase::OnProcessDuringCompilation(IAnimBlueprintC
 
 			Rule.TransitionIndex = TransitionIndex;
 			
-			if (UAnimGraphNode_TransitionResult* TransitionResultNode = CastChecked<UAnimationTransitionGraph>(TransitionNode->BoundGraph)->GetResultNode())
+			UEdGraph* TransitionGraph = TransitionNode->BoundGraph;
+			if (UEdGraph** AliasTransitionGraphClone = AliasTransitionGraphClones.Find(TransitionNode))
+			{
+				TransitionGraph = *AliasTransitionGraphClone;
+			}
+
+			if (UAnimGraphNode_TransitionResult* TransitionResultNode = CastChecked<UAnimationTransitionGraph>(TransitionGraph)->GetResultNode())
 			{
 				if (int32* pIndex = AlreadyMergedTransitionList.Find(TransitionResultNode))
 				{
@@ -695,13 +742,13 @@ void UAnimGraphNode_StateMachineBase::OnProcessDuringCompilation(IAnimBlueprintC
 				}
 				else
 				{
-					Rule.CanTakeDelegateIndex = Extension->ExpandGraphAndProcessNodes(TransitionNode->BoundGraph, TransitionResultNode, InCompilationContext, OutCompiledData, TransitionNode);
+					Rule.CanTakeDelegateIndex = Extension->ExpandGraphAndProcessNodes(TransitionGraph, TransitionResultNode, InCompilationContext, OutCompiledData, TransitionNode);
 					AlreadyMergedTransitionList.Add(TransitionResultNode, Rule.CanTakeDelegateIndex);
 				}
 
 				if (TransitionNode->bAutomaticRuleBasedOnSequencePlayerInState)
 				{
-					if (UAnimationTransitionGraph* TransGraph = Cast<UAnimationTransitionGraph>(TransitionNode->BoundGraph))
+					if (UAnimationTransitionGraph* TransGraph = Cast<UAnimationTransitionGraph>(TransitionGraph))
 					{
 						if (UAnimGraphNode_TransitionResult* ResultNode = TransGraph->GetResultNode())
 						{

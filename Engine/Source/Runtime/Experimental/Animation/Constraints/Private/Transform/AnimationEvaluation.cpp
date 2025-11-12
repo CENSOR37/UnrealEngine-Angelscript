@@ -9,6 +9,7 @@
 #include "Engine/SkeletalMesh.h"
 #include "GameFramework/Actor.h"
 #include "Logging/LogMacros.h"
+#include "UObject/FastReferenceCollector.h"
 
 namespace UE::Anim
 {
@@ -76,9 +77,20 @@ void FAnimationEvaluator::Update(const bool bRefreshBoneTransforms)
 	}
 }
 
-bool FAnimationEvaluator::IsValid() const
+bool FAnimationEvaluator::IsValid(const bool bForTransform) const
 {
-	return SkeletalMeshComponent.IsValid() && Context.SkeletalMesh && !Context.ComponentSpaceTransforms.IsEmpty();
+	if  (!SkeletalMeshComponent.IsValid() || Context.ComponentSpaceTransforms.IsEmpty())
+	{
+		return false;
+	}
+
+	if (bForTransform)
+	{
+		const TArray<FTransform>& ComponentSpaceTransforms = SkeletalMeshComponent->GetComponentSpaceTransforms();
+		return Context.ComponentSpaceTransforms.Num() == ComponentSpaceTransforms.Num();
+	}
+	
+	return Context.SkeletalMesh != nullptr;
 }
 
 FTransform FAnimationEvaluator::GetGlobalTransform(const FName InSocketName) const
@@ -88,29 +100,90 @@ FTransform FAnimationEvaluator::GetGlobalTransform(const FName InSocketName) con
 	{
 		return FTransform::Identity;
 	}
-	
-	if (IsValid() && InSocketName != NAME_None)
+
+	USceneComponent* Parent = RawSkeletalMeshComponent->GetAttachParent();
+	FName AttachSocket = RawSkeletalMeshComponent->GetAttachSocketName();
+	if (!Parent)
 	{
-		// TODO socket
-		const int32 BoneIndex = Context.SkeletalMesh->GetRefSkeleton().FindBoneIndex(InSocketName);
-		if (ensure(BoneIndex != INDEX_NONE && Context.ComponentSpaceTransforms.IsValidIndex(BoneIndex)))
-		{
-			return Context.ComponentSpaceTransforms[BoneIndex] * RawSkeletalMeshComponent->GetComponentTransform();
-		}
+		return GetRelativeTransform(InSocketName);
 	}
-	
-	return RawSkeletalMeshComponent->GetSocketTransform(InSocketName);
+
+	FTransform Global = GetRelativeTransform(InSocketName);
+	while (Parent)
+	{
+		if (USkeletalMeshComponent* ParentSkeletalMeshComponent = Cast<USkeletalMeshComponent>(Parent))
+		{
+			const FAnimationEvaluator& ParentEvaluator = FAnimationEvaluationCache::Get().GetEvaluator(ParentSkeletalMeshComponent);
+			Global = Global * ParentEvaluator.GetRelativeTransform(AttachSocket);
+		}
+		else
+		{
+			Global = Global * Parent->GetRelativeTransform();	
+		}
+		
+		AttachSocket = Parent->GetAttachSocketName();
+		Parent = Parent->GetAttachParent();
+	}
+
+	return Global;
 }
 
-void FAnimationEvaluator::AddPostEvaluationTask(const FAnimationEvaluationTask& InTask)
+FTransform FAnimationEvaluator::GetRelativeTransform(const FName InSocketName) const
+{
+	USkeletalMeshComponent* RawSkeletalMeshComponent = SkeletalMeshComponent.Get();
+	if (!RawSkeletalMeshComponent)
+	{
+		return FTransform::Identity;
+	}
+
+	
+	USkeletalMesh* SkeletalMesh = IsValid() ? Context.SkeletalMesh : RawSkeletalMeshComponent->GetSkeletalMeshAsset();
+	auto GetSocketTransform = [InSocketName, RawSkeletalMeshComponent, SkeletalMesh](const TArray<FTransform>& ComponentSpaceTransforms)
+	{
+		FTransform SocketTransform;
+		int32 BoneIndex = INDEX_NONE;
+
+		if (RawSkeletalMeshComponent->GetSocketInfoByName(InSocketName, SocketTransform, BoneIndex))
+		{
+			if (ensure(BoneIndex != INDEX_NONE && ComponentSpaceTransforms.IsValidIndex(BoneIndex)))
+			{
+				return SocketTransform * ComponentSpaceTransforms[BoneIndex];
+			}
+		}
+
+		if (SkeletalMesh)
+		{
+			BoneIndex = SkeletalMesh->GetRefSkeleton().FindBoneIndex(InSocketName);
+			if (ensure(BoneIndex != INDEX_NONE && ComponentSpaceTransforms.IsValidIndex(BoneIndex)))
+			{
+				return ComponentSpaceTransforms[BoneIndex];
+			}
+		}
+
+		return FTransform::Identity;
+	};
+	
+	const FTransform& RelativeTransform = RawSkeletalMeshComponent->GetRelativeTransform();
+
+	constexpr bool bValidForTransforms = true;
+	const TArray<FTransform>& ComponentSpaceTransforms = IsValid(bValidForTransforms) ?
+		Context.ComponentSpaceTransforms : RawSkeletalMeshComponent->GetComponentSpaceTransforms();
+	
+	return InSocketName == NAME_None ? RelativeTransform : GetSocketTransform(ComponentSpaceTransforms) * RelativeTransform;
+}
+
+bool FAnimationEvaluator::AddPostEvaluationTask(const FAnimationEvaluationTask& InTask)
 {
 	if (USkeletalMeshComponent* RawSkeletalMeshComponent = SkeletalMeshComponent.Get())
 	{
-		if (InTask.IsValid(RawSkeletalMeshComponent))
+		if (InTask.IsValid(RawSkeletalMeshComponent) && !PostEvaluationTasks.Contains(InTask.Guid))
 		{
 			PostEvaluationTasks.FindOrAdd(InTask.Guid, InTask);
+			return true;
 		}
 	}
+	
+	return false;
 }
 	
 void FAnimationEvaluator::UpdateContext()
@@ -292,17 +365,8 @@ void FAnimationEvaluator::BoneTransformsFinalized()
 		}
 		else
 		{
-			if (bLogNewEvaluation)
-			{
-				UE_LOG(LogTemp, Warning, TEXT("FinalizeTask %s"), *PostEvaluationTask.Guid.ToString() );
-			}
 			PostEvaluationTask.PostEvaluationFunction();
 		}
-	}
-	
-	if (bLogNewEvaluation && bFinalized)
-	{
-		UE_LOG(LogTemp, Warning, TEXT("Finalized %s's evaluator."), *GetComponentName(SkeletalMeshComponent.Get()));
 	}
 }
 	
@@ -390,7 +454,7 @@ const FAnimationEvaluator& FAnimationEvaluationCache::GetEvaluator(USkeletalMesh
 
 	if (FAnimationEvaluator* Found = PerSkeletalMeshEvaluator.Find(InSkeletalMeshComponent))
 	{
-		Found->AddPostEvaluationTask(InTask);
+		const bool bAdded = Found->AddPostEvaluationTask(InTask);
 		if (!Found->IsValid())
 		{
 			if (bLogNewEvaluation)
@@ -398,6 +462,10 @@ const FAnimationEvaluator& FAnimationEvaluationCache::GetEvaluator(USkeletalMesh
 				UE_LOG(LogTemp, Warning, TEXT("Update %s's evaluator for evaluation."), *GetComponentName(InSkeletalMeshComponent));
 			}
 			Found->Update(bRefreshBones);
+		}
+		else if (bAdded && InTask.IsValid(InSkeletalMeshComponent))
+		{
+			InTask.PostEvaluationFunction();
 		}
 		return *Found;
 	}
@@ -416,23 +484,24 @@ const FAnimationEvaluator& FAnimationEvaluationCache::GetEvaluator(USkeletalMesh
 
 void FAnimationEvaluationCache::RegisterNotifications()
 {
-	FConstraintsManagerController& Controller = FConstraintsManagerController::Get(nullptr);
-	ConstraintsNotificationHandle =
-		Controller.GetNotifyDelegate().AddLambda([this](EConstraintsManagerNotifyType InNotifyType, UObject* InObject)
+	if (!ConstraintsNotificationHandle.IsValid())
 	{
-		if (InNotifyType == EConstraintsManagerNotifyType::GraphUpdated)
-		{
-			PerSkeletalMeshEvaluator.Reset();
-		}
-	});
+		ConstraintsNotificationHandle =
+		   FConstraintsManagerController::GetNotifyDelegate().AddLambda([this](EConstraintsManagerNotifyType InNotifyType, UObject* InObject)
+	   {
+		   if (InNotifyType == EConstraintsManagerNotifyType::GraphUpdated)
+		   {
+			   PerSkeletalMeshEvaluator.Reset();
+		   }
+	   });
+	}
 }
 
 void FAnimationEvaluationCache::UnregisterNotifications()
 {
 	if (ConstraintsNotificationHandle.IsValid())
 	{
-		FConstraintsManagerController& Controller = FConstraintsManagerController::Get(nullptr);
-		Controller.GetNotifyDelegate().Remove(ConstraintsNotificationHandle);
+		FConstraintsManagerController::GetNotifyDelegate().Remove(ConstraintsNotificationHandle);
 		ConstraintsNotificationHandle.Reset();
 	}
 }

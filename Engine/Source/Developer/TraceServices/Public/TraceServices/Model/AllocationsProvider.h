@@ -11,6 +11,8 @@
 
 #include <new>
 
+#define UE_API TRACESERVICES_API
+
 namespace TraceServices
 {
 
@@ -49,7 +51,56 @@ public:
 		//A_xor_B, // live either at A or at B; ({aAf} U {aBf}) \ {aABf}
 	};
 
-	struct TRACESERVICES_API FQueryParams
+	enum class ETimelineU64
+	{
+		// The Minimum Total Allocated Memory
+		MinTotalAllocatedMemory,
+
+		// The Maximum Total Allocated Memory
+		MaxTotalAllocatedMemory,
+
+		// The Minimum Total Swap Memory
+		MinTotalSwapMemory,
+
+		// The Maximum Total Swap Memory
+		MaxTotalSwapMemory,
+
+		// The Minimum Total Compressed Swap Memory
+		MinTotalCompressedSwapMemory,
+
+		// The Maximum Total Compressed Swap Memory
+		MaxTotalCompressedSwapMemory,
+
+		Count
+	};
+
+	enum class ETimelineU32
+	{
+		// The Minimum Number of Live Allocations
+		MinLiveAllocations,
+
+		// The Maximum Number of Live Allocations
+		MaxLiveAllocations,
+
+		// The Number of Alloc Events
+		AllocEvents,
+
+		// The Number of Free Events
+		FreeEvents,
+
+		// The Number of Page In Events
+		PageInEvents,
+
+		// The Number of Page Out Events
+		PageOutEvents,
+
+		// The Number of Swap Free Events
+		SwapFreeEvents,
+
+		Count
+	};
+
+	struct FQueryParams
 	{
 		EQueryRule Rule;
 		double TimeA;
@@ -58,32 +109,32 @@ public:
 		double TimeD;
 	};
 
-	struct TRACESERVICES_API FAllocation
+	struct FAllocation
 	{
-		uint32 GetStartEventIndex() const;
-		uint32 GetEndEventIndex() const;
-		double GetStartTime() const;
-		double GetEndTime() const;
-		uint64 GetAddress() const;
-		uint64 GetSize() const;
-		uint32 GetAlignment() const;
-		uint32 GetAllocThreadId() const;
-		uint32 GetFreeThreadId() const;
-		uint32 GetAllocCallstackId() const;
-		uint32 GetFreeCallstackId() const;
-		uint32 GetMetadataId() const;
-		TagIdType GetTag() const;
-		HeapId GetRootHeap() const;
-		bool IsHeap() const;
-		bool IsSwap() const;
+		UE_API uint32 GetStartEventIndex() const;
+		UE_API uint32 GetEndEventIndex() const;
+		UE_API double GetStartTime() const;
+		UE_API double GetEndTime() const;
+		UE_API uint64 GetAddress() const;
+		UE_API uint64 GetSize() const;
+		UE_API uint32 GetAlignment() const;
+		UE_API uint32 GetAllocThreadId() const;
+		UE_API uint32 GetFreeThreadId() const;
+		UE_API uint32 GetAllocCallstackId() const;
+		UE_API uint32 GetFreeCallstackId() const;
+		UE_API uint32 GetMetadataId() const;
+		UE_API TagIdType GetTag() const;
+		UE_API HeapId GetRootHeap() const;
+		UE_API bool IsHeap() const;
+		UE_API bool IsSwap() const;
 	};
 
-	class TRACESERVICES_API FAllocations
+	class FAllocations
 	{
 	public:
-		void operator delete (void* Address);
-		uint32 Num() const;
-		const FAllocation* Get(uint32 Index) const;
+		UE_API void operator delete (void* Address);
+		UE_API uint32 Num() const;
+		UE_API const FAllocation* Get(uint32 Index) const;
 	};
 
 	typedef TUniquePtr<const FAllocations> FQueryResult;
@@ -96,15 +147,15 @@ public:
 		Available,
 	};
 
-	struct TRACESERVICES_API FQueryStatus
+	struct FQueryStatus
 	{
-		FQueryResult NextResult() const;
+		UE_API FQueryResult NextResult() const;
 
 		EQueryStatus Status;
 		mutable UPTRINT Handle;
 	};
 
-	struct TRACESERVICES_API FHeapSpec
+	struct FHeapSpec
 	{
 		HeapId Id;
 		FHeapSpec* Parent;
@@ -124,6 +175,12 @@ public:
 
 	virtual bool IsInitialized() const = 0;
 
+	// Returns true if provider has processed at least one Alloc, Free or Heap event.
+	virtual bool HasAllocationEvents() const = 0;
+
+	// Returns true if provider has processed at least one Swap Op event.
+	virtual bool HasSwapOpEvents() const = 0;
+
 	// Enumerates the discovered tags.
 	virtual void EnumerateTags(TFunctionRef<void(const TCHAR*, const TCHAR*, TagIdType, TagIdType)> Callback) const = 0;
 
@@ -142,44 +199,91 @@ public:
 	// Index values are in range { -1, 0, .. , N-1, N }, where N = GetTimelineNumPoints().
 	virtual void GetTimelineIndexRange(double StartTime, double EndTime, int32& StartIndex, int32& EndIndex) const = 0;
 
-	// Enumerates the Min Total Allocated Memory timeline points in the inclusive index interval [StartIndex, EndIndex].
-	virtual void EnumerateMinTotalAllocatedMemoryTimeline(int32 StartIndex, int32 EndIndex, TFunctionRef<void(double Time, double Duration, uint64 Value)> Callback) const = 0;
+#if 1 // deprecated API
+	UE_DEPRECATED(5.7, "Use EnumerateTimeline(ETimelineUInt64, ...) instead")
+	virtual void EnumerateMinTotalAllocatedMemoryTimeline(int32 StartIndex, int32 EndIndex, TFunctionRef<void(double Time, double Duration, uint64 Value)> Callback) const
+	{
+		EnumerateTimeline(ETimelineU64::MinTotalAllocatedMemory, StartIndex, EndIndex, Callback);
+	}
 
-	// Enumerates the Max Total Allocated Memory timeline points in the inclusive index interval [StartIndex, EndIndex].
-	virtual void EnumerateMaxTotalAllocatedMemoryTimeline(int32 StartIndex, int32 EndIndex, TFunctionRef<void(double Time, double Duration, uint64 Value)> Callback) const = 0;
+	UE_DEPRECATED(5.7, "Use EnumerateTimeline(ETimelineUInt64, ...) instead")
+	virtual void EnumerateMaxTotalAllocatedMemoryTimeline(int32 StartIndex, int32 EndIndex, TFunctionRef<void(double Time, double Duration, uint64 Value)> Callback) const
+	{
+		EnumerateTimeline(ETimelineU64::MaxTotalAllocatedMemory, StartIndex, EndIndex, Callback);
+	}
 
-	// Enumerates the Min Live Allocations timeline points in the inclusive index interval [StartIndex, EndIndex].
-	virtual void EnumerateMinLiveAllocationsTimeline(int32 StartIndex, int32 EndIndex, TFunctionRef<void(double Time, double Duration, uint32 Value)> Callback) const = 0;
+	UE_DEPRECATED(5.7, "Use EnumerateTimeline(ETimelineUInt32, ...) instead")
+	virtual void EnumerateMinLiveAllocationsTimeline(int32 StartIndex, int32 EndIndex, TFunctionRef<void(double Time, double Duration, uint32 Value)> Callback) const
+	{
+		EnumerateTimeline(ETimelineU32::MinLiveAllocations, StartIndex, EndIndex, Callback);
+	}
 
-	// Enumerates the Max Live Allocations timeline points in the inclusive index interval [StartIndex, EndIndex].
-	virtual void EnumerateMaxLiveAllocationsTimeline(int32 StartIndex, int32 EndIndex, TFunctionRef<void(double Time, double Duration, uint32 Value)> Callback) const = 0;
+	UE_DEPRECATED(5.7, "Use EnumerateTimeline(ETimelineUInt32, ...) instead")
+	virtual void EnumerateMaxLiveAllocationsTimeline(int32 StartIndex, int32 EndIndex, TFunctionRef<void(double Time, double Duration, uint32 Value)> Callback) const
+	{
+		EnumerateTimeline(ETimelineU32::MaxLiveAllocations, StartIndex, EndIndex, Callback);
+	}
 
-	// Enumerates the Min Total Swap Memory timeline points in the inclusive index interval [StartIndex, EndIndex].
-	virtual void EnumerateMinTotalSwapMemoryTimeline(int32 StartIndex, int32 EndIndex, TFunctionRef<void(double Time, double Duration, uint64 Value)> Callback) const = 0;
+	UE_DEPRECATED(5.7, "Use EnumerateTimeline(ETimelineUInt64, ...) instead")
+	virtual void EnumerateMinTotalSwapMemoryTimeline(int32 StartIndex, int32 EndIndex, TFunctionRef<void(double Time, double Duration, uint64 Value)> Callback) const
+	{
+		EnumerateTimeline(ETimelineU64::MinTotalSwapMemory, StartIndex, EndIndex, Callback);
+	}
 
-	// Enumerates the Max Total Swap Memory timeline points in the inclusive index interval [StartIndex, EndIndex].
-	virtual void EnumerateMaxTotalSwapMemoryTimeline(int32 StartIndex, int32 EndIndex, TFunctionRef<void(double Time, double Duration, uint64 Value)> Callback) const = 0;
+	UE_DEPRECATED(5.7, "Use EnumerateTimeline(ETimelineUInt64, ...) instead")
+	virtual void EnumerateMaxTotalSwapMemoryTimeline(int32 StartIndex, int32 EndIndex, TFunctionRef<void(double Time, double Duration, uint64 Value)> Callback) const
+	{
+		EnumerateTimeline(ETimelineU64::MaxTotalSwapMemory, StartIndex, EndIndex, Callback);
+	}
 
-	// Enumerates the Min Total Compressed Swap Memory timeline points in the inclusive index interval [StartIndex, EndIndex].
-	virtual void EnumerateMinTotalCompressedSwapMemoryTimeline(int32 StartIndex, int32 EndIndex, TFunctionRef<void(double Time, double Duration, uint64 Value)> Callback) const = 0;
+	UE_DEPRECATED(5.7, "Use EnumerateTimeline(ETimelineUInt64, ...) instead")
+	virtual void EnumerateMinTotalCompressedSwapMemoryTimeline(int32 StartIndex, int32 EndIndex, TFunctionRef<void(double Time, double Duration, uint64 Value)> Callback) const
+	{
+		EnumerateTimeline(ETimelineU64::MinTotalCompressedSwapMemory, StartIndex, EndIndex, Callback);
+	}
 
-	// Enumerates the Max Total Compressed Swap Memory timeline points in the inclusive index interval [StartIndex, EndIndex].
-	virtual void EnumerateMaxTotalCompressedSwapMemoryTimeline(int32 StartIndex, int32 EndIndex, TFunctionRef<void(double Time, double Duration, uint64 Value)> Callback) const = 0;
+	UE_DEPRECATED(5.7, "Use EnumerateTimeline(ETimelineUInt64, ...) instead")
+	virtual void EnumerateMaxTotalCompressedSwapMemoryTimeline(int32 StartIndex, int32 EndIndex, TFunctionRef<void(double Time, double Duration, uint64 Value)> Callback) const
+	{
+		EnumerateTimeline(ETimelineU64::MaxTotalCompressedSwapMemory, StartIndex, EndIndex, Callback);
+	}
 
-	// Enumerates the Alloc Events timeline points in the inclusive index interval [StartIndex, EndIndex].
-	virtual void EnumerateAllocEventsTimeline(int32 StartIndex, int32 EndIndex, TFunctionRef<void(double Time, double Duration, uint32 Value)> Callback) const = 0;
+	UE_DEPRECATED(5.7, "Use EnumerateTimeline(ETimelineUInt32, ...) instead")
+	virtual void EnumerateAllocEventsTimeline(int32 StartIndex, int32 EndIndex, TFunctionRef<void(double Time, double Duration, uint32 Value)> Callback) const
+	{
+		EnumerateTimeline(ETimelineU32::AllocEvents, StartIndex, EndIndex, Callback);
+	}
 
-	// Enumerates the Free Events timeline points in the inclusive index interval [StartIndex, EndIndex].
-	virtual void EnumerateFreeEventsTimeline(int32 StartIndex, int32 EndIndex, TFunctionRef<void(double Time, double Duration, uint32 Value)> Callback) const = 0;
+	UE_DEPRECATED(5.7, "Use EnumerateTimeline(ETimelineUInt32, ...) instead")
+	virtual void EnumerateFreeEventsTimeline(int32 StartIndex, int32 EndIndex, TFunctionRef<void(double Time, double Duration, uint32 Value)> Callback) const
+	{
+		EnumerateTimeline(ETimelineU32::FreeEvents, StartIndex, EndIndex, Callback);
+	}
 
-	// Enumerates the Page In Events timeline points in the inclusive index interval [StartIndex, EndIndex].
-	virtual void EnumeratePageInEventsTimeline(int32 StartIndex, int32 EndIndex, TFunctionRef<void(double Time, double Duration, uint32 Value)> Callback) const = 0;
+	UE_DEPRECATED(5.7, "Use EnumerateTimeline(ETimelineUInt32, ...) instead")
+	virtual void EnumeratePageInEventsTimeline(int32 StartIndex, int32 EndIndex, TFunctionRef<void(double Time, double Duration, uint32 Value)> Callback) const
+	{
+		EnumerateTimeline(ETimelineU32::PageInEvents, StartIndex, EndIndex, Callback);
+	}
 
-	// Enumerates the Page Out Events timeline points in the inclusive index interval [StartIndex, EndIndex].
-	virtual void EnumeratePageOutEventsTimeline(int32 StartIndex, int32 EndIndex, TFunctionRef<void(double Time, double Duration, uint32 Value)> Callback) const = 0;
+	UE_DEPRECATED(5.7, "Use EnumerateTimeline(ETimelineUInt32, ...) instead")
+	virtual void EnumeratePageOutEventsTimeline(int32 StartIndex, int32 EndIndex, TFunctionRef<void(double Time, double Duration, uint32 Value)> Callback) const
+	{
+		EnumerateTimeline(ETimelineU32::PageOutEvents, StartIndex, EndIndex, Callback);
+	}
 
-	// Enumerates the Swap Free Events timeline points in the inclusive index interval [StartIndex, EndIndex].
-	virtual void EnumerateSwapFreeEventsTimeline(int32 StartIndex, int32 EndIndex, TFunctionRef<void(double Time, double Duration, uint32 Value)> Callback) const = 0;
+	UE_DEPRECATED(5.7, "Use EnumerateTimeline(ETimelineUInt32, ...) instead")
+	virtual void EnumerateSwapFreeEventsTimeline(int32 StartIndex, int32 EndIndex, TFunctionRef<void(double Time, double Duration, uint32 Value)> Callback) const
+	{
+		EnumerateTimeline(ETimelineU32::SwapFreeEvents, StartIndex, EndIndex, Callback);
+	}
+#endif
+
+	// Enumerates points (time-value pairs) of a UInt64 timeline, in the inclusive index interval [StartIndex, EndIndex].
+	virtual void EnumerateTimeline(ETimelineU64 Timeline, int32 StartIndex, int32 EndIndex, TFunctionRef<void(double Time, double Duration, uint64 Value)> Callback) const = 0;
+
+	// Enumerates points (time-value pairs) of a UInt32 timeline, in the inclusive index interval [StartIndex, EndIndex].
+	virtual void EnumerateTimeline(ETimelineU32 Timeline, int32 StartIndex, int32 EndIndex, TFunctionRef<void(double Time, double Duration, uint32 Value)> Callback) const = 0;
 
 	virtual FQueryHandle StartQuery(const FQueryParams& Params) const = 0;
 	virtual void CancelQuery(FQueryHandle Query) const = 0;
@@ -192,3 +296,5 @@ TRACESERVICES_API FName GetAllocationsProviderName();
 TRACESERVICES_API const IAllocationsProvider* ReadAllocationsProvider(const IAnalysisSession& Session);
 
 } // namespace TraceServices
+
+#undef UE_API

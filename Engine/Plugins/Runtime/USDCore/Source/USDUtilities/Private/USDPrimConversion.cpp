@@ -103,6 +103,7 @@
 #include "pxr/usd/usdGeom/xformCommonAPI.h"
 #include "pxr/usd/usdLux/diskLight.h"
 #include "pxr/usd/usdLux/distantLight.h"
+#include "pxr/usd/usdLux/domeLight.h"
 #include "pxr/usd/usdLux/lightAPI.h"
 #include "pxr/usd/usdLux/rectLight.h"
 #include "pxr/usd/usdLux/shadowAPI.h"
@@ -536,7 +537,13 @@ bool UsdToUnreal::ConvertGeomCamera(const UE::FUsdPrim& Prim, UCineCameraCompone
 
 	if (pxr::UsdAttribute Attr = GeomCamera.GetFStopAttr(); Attr.HasAuthoredValue())
 	{
-		CameraComponent.SetCurrentAperture(UsdUtils::GetUsdValue<float>(Attr, UsdTimeCode));
+		const float UsdFStop = UsdUtils::GetUsdValue<float>(Attr, UsdTimeCode);
+		CameraComponent.SetCurrentAperture(UsdFStop);
+
+		if (FMath::IsNearlyZero(UsdFStop))
+		{
+			CameraComponent.FocusSettings.FocusMethod = ECameraFocusMethod::Disable;
+		}
 	}
 
 	if (pxr::UsdAttribute Attr = GeomCamera.GetHorizontalApertureAttr(); Attr.HasAuthoredValue())
@@ -1858,6 +1865,41 @@ UsdToUnreal::FPropertyTrackReader UsdToUnreal::CreatePropertyTrackReader(
 						if (IntensityAttr.Get<float>(&UsdIntensity, UsdTimeCode) && ExposureAttr.Get<float>(&UsdExposure, UsdTimeCode))
 						{
 							Result = UsdToUnreal::ConvertDistantLightIntensityAttr(UsdIntensity, UsdExposure);
+						}
+
+						return Result;
+					};
+					return Reader;
+				}
+			}
+		}
+		else if (pxr::UsdLuxDomeLight DomeLight{UsdPrim})
+		{
+			if (PropertyPath == UnrealIdentifiers::IntensityPropertyName)
+			{
+				pxr::UsdAttribute IntensityAttr = SphereLight.GetIntensityAttr();
+				pxr::UsdAttribute ExposureAttr = SphereLight.GetExposureAttr();
+
+				if (IntensityAttr && ExposureAttr)
+				{
+					// Default values directly from pxr/usd/usdLux/schema.usda
+					float DefaultUsdIntensity = 1.0f;
+					float DefaultUsdExposure = 0.0f;
+
+					IntensityAttr.Get<float>(&DefaultUsdIntensity);
+					ExposureAttr.Get<float>(&DefaultUsdExposure);
+
+					float Default = UsdToUnreal::ConvertLightIntensityAttr(DefaultUsdIntensity, DefaultUsdExposure);
+
+					Reader.FloatReader = [IntensityAttr, ExposureAttr, Default, StageInfo](double UsdTimeCode)
+					{
+						float Result = Default;
+
+						float UsdIntensity = 1.0f;
+						float UsdExposure = 0.0f;
+						if (IntensityAttr.Get<float>(&UsdIntensity, UsdTimeCode) && ExposureAttr.Get<float>(&UsdExposure, UsdTimeCode))
+						{
+							Result = UsdToUnreal::ConvertLightIntensityAttr(UsdIntensity, UsdExposure);
 						}
 
 						return Result;
@@ -6428,7 +6470,7 @@ TArray<UE::FUsdAttribute> UsdUtils::GetAttributesForProperty(const UE::FUsdPrim&
 				UE::FUsdAttribute{UsdPrim.GetAttribute(pxr::UsdLuxTokens->inputsRadius)}
 			};
 		}
-		else if (UsdPrim.IsA<pxr::UsdLuxDistantLight>())
+		else if (UsdPrim.IsA<pxr::UsdLuxDistantLight>() || UsdPrim.IsA<pxr::UsdLuxDomeLight>())
 		{
 			return {
 				UE::FUsdAttribute{UsdPrim.GetAttribute(pxr::UsdLuxTokens->inputsIntensity)},

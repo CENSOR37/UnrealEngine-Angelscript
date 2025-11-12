@@ -226,19 +226,29 @@ void FNiagaraEmitterHandle::SetEmitterMode(UNiagaraSystem& InOwningSystem, ENiag
 }
 #endif
 
-FVersionedNiagaraEmitter FNiagaraEmitterHandle::GetInstance() const
+const FVersionedNiagaraEmitter FNiagaraEmitterHandle::GetInstance() const
 {
 	return VersionedInstance;
 }
 
-FVersionedNiagaraEmitter& FNiagaraEmitterHandle::GetInstance()
+void FNiagaraEmitterHandle::SetInstance(const FVersionedNiagaraEmitter& VersionedData)
 {
-	return VersionedInstance;
+	VersionedInstance = VersionedData;
+}
+
+void FNiagaraEmitterHandle::SetInstanceVersion(const FGuid& InVersion)
+{
+	VersionedInstance.Version = InVersion;
 }
 
 FVersionedNiagaraEmitterData* FNiagaraEmitterHandle::GetEmitterData() const
 {
-	return VersionedInstance.GetEmitterData();
+	return EmitterMode == ENiagaraEmitterMode::Standard	? VersionedInstance.GetEmitterData() : nullptr;
+}
+
+UNiagaraEmitterBase* FNiagaraEmitterHandle::GetEmitterBase() const
+{
+	return EmitterMode == ENiagaraEmitterMode::Stateless ? StaticCast<UNiagaraEmitterBase*>(StatelessEmitter.Get()) : StaticCast<UNiagaraEmitterBase*>(VersionedInstance.Emitter.Get());
 }
 
 FString FNiagaraEmitterHandle::GetUniqueInstanceName() const
@@ -256,20 +266,38 @@ FString FNiagaraEmitterHandle::GetUniqueInstanceName() const
 	return FString();
 }
 
+void FNiagaraEmitterHandle::ForEachEnabledRendererWithIndex(TFunction<void(const class UNiagaraRendererProperties*, int32)> Delegate) const
+{
+	if (EmitterMode == ENiagaraEmitterMode::Standard)
+	{
+		if (FVersionedNiagaraEmitterData* EmitterData = VersionedInstance.GetEmitterData())
+		{
+			EmitterData->ForEachEnabledRendererWithIndex(Delegate);
+		}
+	}
+	else if (StatelessEmitter)
+	{
+		StatelessEmitter->ForEachEnabledRendererWithIndex(Delegate);
+	}
+}
+
 #if WITH_EDITORONLY_DATA
 
 bool FNiagaraEmitterHandle::NeedsRecompile() const
 {
 	if (GetIsEnabled())
 	{
-		TArray<UNiagaraScript*> Scripts;
-		VersionedInstance.GetEmitterData()->GetScripts(Scripts);
-
-		for (UNiagaraScript* Script : Scripts)
+		if (FVersionedNiagaraEmitterData* EmitterData = VersionedInstance.GetEmitterData())
 		{
-			if (Script->IsCompilable() && !Script->AreScriptAndSourceSynchronized())
+			TArray<UNiagaraScript*> Scripts;
+			EmitterData->GetScripts(Scripts);
+
+			for (UNiagaraScript* Script : Scripts)
 			{
-				return true;
+				if (Script->IsCompilable() && !Script->AreScriptAndSourceSynchronized())
+				{
+					return true;
+				}
 			}
 		}
 	}
@@ -327,6 +355,10 @@ void FNiagaraEmitterHandle::ConditionalPostLoad(int32 NiagaraCustomVersion)
 			}
 		}
 	}
+	if (StatelessEmitter != nullptr)
+	{
+		StatelessEmitter->ConditionalPostLoad();
+	}
 }
 
 bool FNiagaraEmitterHandle::UsesEmitter(const FVersionedNiagaraEmitter& InEmitter) const
@@ -345,9 +377,14 @@ bool FNiagaraEmitterHandle::UsesEmitter(const FVersionedNiagaraEmitter& InEmitte
 	return false;
 }
 
-bool FNiagaraEmitterHandle::UsesEmitter(const UNiagaraEmitter& InEmitter) const
+bool FNiagaraEmitterHandle::UsesEmitter(const FVersionedNiagaraEmitterBase& InEmitter) const
 {
-	return VersionedInstance.Emitter == &InEmitter || (VersionedInstance.GetEmitterData() && VersionedInstance.GetEmitterData()->UsesEmitter(InEmitter));
+	return FNiagaraEmitterHandle::UsesEmitter(*InEmitter.Emitter);
+}
+
+bool FNiagaraEmitterHandle::UsesEmitter(const UNiagaraEmitterBase& InEmitter) const
+{
+	return VersionedInstance.Emitter == &InEmitter || (VersionedInstance.GetEmitterData() && VersionedInstance.GetEmitterData()->UsesEmitter(static_cast<const UNiagaraEmitter&>(InEmitter)));
 }
 
 void FNiagaraEmitterHandle::ClearEmitter()

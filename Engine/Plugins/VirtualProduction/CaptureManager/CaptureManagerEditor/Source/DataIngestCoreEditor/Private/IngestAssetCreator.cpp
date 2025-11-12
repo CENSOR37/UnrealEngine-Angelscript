@@ -13,6 +13,9 @@
 #include "ObjectTools.h"
 #include "ImageSequenceUtils.h"
 
+#include "Editor.h"
+#include "Subsystems/EditorAssetSubsystem.h"
+
 #include "Utils/ParseTakeUtils.h"
 
 #include "Logging/LogMacros.h"
@@ -64,7 +67,8 @@ void FIngestAssetCreator::CreateTakeAssets_GameThread(const TArray<FCreateAssets
 	FScopedSlowTask CreateAssetsProgress(InOutCreateAssetsData.Num(), LOCTEXT("CreateAssetsTask", "Creating assets for ingested takes"));
 	CreateAssetsProgress.MakeDialog();
 
-	TMap<TObjectPtr<UAssetImportTask>, FTakeAssetImportTaskInfo> ImportTasksMap;
+	// Strong ptrs to prevent the import tasks being garbage collected until the end of this function
+	TMap<TStrongObjectPtr<UAssetImportTask>, FTakeAssetImportTaskInfo> ImportTasksMap;
 
 	for (int32 Index = 0; Index < InOutCreateAssetsData.Num(); ++Index)
 	{
@@ -93,26 +97,35 @@ void FIngestAssetCreator::CreateTakeAssets_GameThread(const TArray<FCreateAssets
 			
 			if (AudioAsset == nullptr)
 			{
-				// Need to import it from the WAVFilePath
-				UAssetImportTask* ImportTask = NewObject<UAssetImportTask>();
-				ImportTask->bAutomated = true;
-				ImportTask->bReplaceExisting = true;
-				ImportTask->bSave = false;
-				ImportTask->DestinationPath = CreateAssetData.PackagePath;
-				ImportTask->DestinationName = Audio.AssetName;
-				ImportTask->Filename = Audio.WAVFile;
+				// If audio is disabled, USoundWave asset cannot be created as the required decoder will not be available
+				if (FApp::CanEverRenderAudio())
+				{
+					// Need to import it from the WAVFilePath
+					TStrongObjectPtr<UAssetImportTask> ImportTask(NewObject<UAssetImportTask>());
+					ImportTask->bAutomated = true;
+					ImportTask->bReplaceExisting = true;
+					ImportTask->bSave = false;
+					ImportTask->DestinationPath = CreateAssetData.PackagePath;
+					ImportTask->DestinationName = Audio.AssetName;
+					ImportTask->Filename = Audio.WAVFile;
 
-				FTakeAssetImportTaskInfo ImportTaskInfo;
-				ImportTaskInfo.TakeEntryIndex = Index;
-				ImportTaskInfo.AudioClipIndex = AudioClipIndex;
-				ImportTasksMap.Emplace(ImportTask, MoveTemp(ImportTaskInfo));
+					FTakeAssetImportTaskInfo ImportTaskInfo;
+					ImportTaskInfo.TakeEntryIndex = Index;
+					ImportTaskInfo.AudioClipIndex = AudioClipIndex;
+					ImportTasksMap.Emplace(MoveTemp(ImportTask), MoveTemp(ImportTaskInfo));
+				}
+				else
+				{
+					FText ErrorText = FText::Format(LOCTEXT("IngestAssetCreatorError_AudioDisabled", "Failed to create USoundWave '{0}' at package path '{1}'.\nAudio is disabled in UE. If this is not intentional, please check command line arguments for \"-nosound\"."), FText::FromString(Audio.AssetName), FText::FromString(CreateAssetData.PackagePath));
+					FPerTakeResult AudioResult = FPerTakeResult(CreateAssetData.TakeId, MakeError(FAssetCreationError(ErrorText)));
+					InPerTakeCallback(MoveTemp(AudioResult));
+				}
 			}
 			else
 			{
 				FText ErrorText = FText::Format(LOCTEXT("IngestAssetCreatorError_SoundWaveAlreadyExists", "Failed to create USoundWave '{0}'. Asset with name '{1}' already exists at package path '{2}'"), FText::FromString(Audio.AssetName), FText::FromString(Audio.AssetName), FText::FromString(CreateAssetData.PackagePath));
 				FPerTakeResult AudioResult = FPerTakeResult(CreateAssetData.TakeId, MakeError(FAssetCreationError(ErrorText)));
 				InPerTakeCallback(MoveTemp(AudioResult));
-				continue;
 			}
 		}
 
@@ -145,17 +158,32 @@ void FIngestAssetCreator::CreateTakeAssets_GameThread(const TArray<FCreateAssets
 
 	// Run all the import asset tasks in a bundle
 	IAssetTools& AssetTools = FModuleManager::GetModuleChecked<FAssetToolsModule>(TEXT("AssetTools")).Get();
-	TArray<TObjectPtr<UAssetImportTask>> ImportTasks;
-	ImportTasksMap.GetKeys(ImportTasks);
-	AssetTools.ImportAssetTasks(ImportTasks);
+
+	{
+		// Convert the strong object ptrs into an array of non-owning ptrs for the import call
+		TArray<UAssetImportTask*> ImportTasks;
+		ImportTasks.Reserve(ImportTasksMap.Num());
+
+		for (const TPair<TStrongObjectPtr<UAssetImportTask>, FTakeAssetImportTaskInfo>& ImportTasksEntry : ImportTasksMap)
+		{
+			ImportTasks.Add(ImportTasksEntry.Key.Get());
+		}
+
+		AssetTools.ImportAssetTasks(ImportTasks);
+	}
 
 	// Map import results back to the takes
 	for (int32 Index = 0; Index < OutTakes.Num(); ++Index)
 	{
-		TMap<TObjectPtr<UAssetImportTask>, FTakeAssetImportTaskInfo> TakeTasks = ImportTasksMap.FilterByPredicate([Index](const TPair<TObjectPtr<UAssetImportTask>, FTakeAssetImportTaskInfo>& InImportTaskPair)
+		TMap<UAssetImportTask*, FTakeAssetImportTaskInfo> TakeTasks;
+
+		for (const TPair<TStrongObjectPtr<UAssetImportTask>, FTakeAssetImportTaskInfo>& ImportTasksEntry : ImportTasksMap)
 		{
-			return InImportTaskPair.Value.TakeEntryIndex == Index;
-		});
+			if (ImportTasksEntry.Value.TakeEntryIndex == Index)
+			{
+				TakeTasks.Emplace(ImportTasksEntry.Key.Get(), ImportTasksEntry.Value);
+			}
+		}
 
 		FCaptureDataAssetInfo& Take = OutTakes[Index];
 
@@ -175,7 +203,7 @@ void FIngestAssetCreator::CreateTakeAssets_GameThread(const TArray<FCreateAssets
 		TArray<FAssetCreationResult> TakeResults;
 		TakeResults.Reserve(TakeTasks.Num());
 
-		for (const TPair<TObjectPtr<UAssetImportTask>, FTakeAssetImportTaskInfo>& TakeImportTask : TakeTasks)
+		for (const TPair<UAssetImportTask*, FTakeAssetImportTaskInfo>& TakeImportTask : TakeTasks)
 		{
 			const FTakeAssetImportTaskInfo& ImportTaskInfo = TakeImportTask.Value;
 			const TObjectPtr<UAssetImportTask> ImportTask = TakeImportTask.Key;
@@ -279,6 +307,12 @@ TValueOrError<TObjectPtr<UImgMediaSource>, FText> FIngestAssetCreator::CreateIma
 	ImageSequenceAsset->SetTokenizedSequencePath(InImageSequenceData.SequenceDirectory);
 	ImageSequenceAsset->FrameRateOverride = InImageSequenceData.FrameRate;
 	ImageSequenceAsset->StartTimecode = InImageSequenceData.Timecode;
+
+	// Add MetaData
+	if (UPackage* AssetPackage = ImageSequenceAsset->GetPackage())
+	{
+		AssetPackage->GetMetaData().SetValue(ImageSequenceAsset, TEXT("CameraId"), *InImageSequenceData.Name);
+	}
 
 	return MakeValue(MoveTemp(ImageSequenceAsset));
 }
@@ -509,6 +543,41 @@ void FIngestAssetCreator::VerifyIngestedData_GameThread(const TArray<FCreateAsse
 			InPerTakeCallback(MoveTemp(TakeResult));
 
 			continue;
+		}
+		
+		// If we have both calibrations and image sequences we should check that the camera names in the calibration
+		// correspond to camera names for the image sequences. This is not a firm requirement but the general expectation
+		// is for the ingested calibrations to map to the ingested image sequences. If we do not have a corresponding image
+		// sequence for each calibration, we warn the user.
+		// 
+		// Note: If we have additional image sequences that do not correspond to a calibration, this is not considered an error case
+		if (!AssetsData.Calibrations.IsEmpty() && !AssetsData.ImageSequences.IsEmpty())
+		{
+			TArray<FString> ImageSequenceNames;
+			for (const FCreateAssetsData::FImageSequenceData& ImageSequenceInfo : AssetsData.ImageSequences)
+			{
+				ImageSequenceNames.Emplace(ImageSequenceInfo.Name);
+			}
+			FString ImageSequenceNamesString = FString::Join(ImageSequenceNames, TEXT(", "));
+
+			for (const FCreateAssetsData::FCalibrationData& CalibAssetData : AssetsData.Calibrations)
+			{
+				for (const FCameraCalibration& Calib : CalibAssetData.CameraCalibrations)
+				{
+					// Check if we have a corresponding image sequence
+					bool bHasCorrespondence = AssetsData.ImageSequences.ContainsByPredicate([&](const FCreateAssetsData::FImageSequenceData& item)
+						{
+							return item.Name == Calib.CameraId;
+						}
+					);
+
+					if (!bHasCorrespondence)
+					{
+						UE_LOG(LogIngestAssetCreator, Warning, TEXT("The ingested Camera Calibration contains a CameraId \"%s\" which does not correspond to any of the ingested Image Sequences.\n"
+						"Expected: \"%s\", Found: \"%s\""), *Calib.CameraId, *Calib.CameraId, *ImageSequenceNamesString);
+					}
+				}
+			}
 		}
 
 		FPerTakeResult TakeResult = FPerTakeResult(AssetsData.TakeId, Result);

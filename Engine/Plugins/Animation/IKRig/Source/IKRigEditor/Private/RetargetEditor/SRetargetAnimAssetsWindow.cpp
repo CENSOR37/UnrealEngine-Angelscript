@@ -37,6 +37,8 @@
 #include "UObject/SavePackage.h"
 #include "Widgets/Input/SEditableTextBox.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(SRetargetAnimAssetsWindow)
+
 #define LOCTEXT_NAMESPACE "RetargetAnimAssetWindow"
 
 void SBatchExportPathDialog::Construct(const FArguments& InArgs)
@@ -679,7 +681,7 @@ void FProceduralRetargetAssets::AutoGenerateIKRetargetAsset()
 	// use only exact chain mapping in the auto-retarget (default is fuzzy which can map toes to fingers and other chaos)
 	FIKRetargetFKChainsOp* FKChainOp = RetargetController->GetFirstRetargetOpOfType<FIKRetargetFKChainsOp>();
 	constexpr bool bForceRemap = true;
-	FKChainOp->ChainMapping.AutoMapChains(EAutoMapChainType::Exact, bForceRemap);
+	FKChainOp->Settings.ChainMapping.AutoMapChains(EAutoMapChainType::Exact, bForceRemap);
 
 	// reset and regenerate the target retarget pose
 	const FName TargetRetargetPoseName = RetargetController->GetCurrentRetargetPoseName(ERetargetSourceOrTarget::Target);
@@ -753,11 +755,6 @@ TSharedRef<FEditorViewportClient> SRetargetPoseViewport::MakeEditorViewportClien
 	EditorViewportClient->SetViewMode(VMI_Lit);
 
 	return EditorViewportClient.ToSharedRef();
-}
-
-TSharedPtr<SWidget> SRetargetPoseViewport::MakeViewportToolbar()
-{
-	return nullptr;
 }
 
 UBatchRetargetSettings* UBatchRetargetSettings::GetInstance()

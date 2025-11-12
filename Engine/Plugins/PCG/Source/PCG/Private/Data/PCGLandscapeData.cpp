@@ -33,6 +33,8 @@ namespace PCGLandscapeDataConstants
 	const FName ComponentYAttribute = TEXT("ComponentY");
 }
 
+PCG_DEFINE_TYPE_INFO(FPCGDataTypeInfoLandscape, UPCGLandscapeData)
+
 void UPCGLandscapeData::Initialize(const TArray<TWeakObjectPtr<ALandscapeProxy>>& InLandscapes, const FBox& InBounds, const FPCGLandscapeDataProps& InDataProps)
 {
 	TSet<ALandscapeProxy*> LandscapesToIgnore;
@@ -341,7 +343,7 @@ bool UPCGLandscapeData::ProjectPoint(const FTransform& InTransform, const FBox& 
 	const FVector LocalPoint = LandscapeTransform.InverseTransformPosition(InTransform.GetLocation());
 	const FIntPoint ComponentMapKey(FMath::FloorToInt(LocalPoint.X / LandscapeInfo->ComponentSizeQuads), FMath::FloorToInt(LocalPoint.Y / LandscapeInfo->ComponentSizeQuads));
 
-	const FPCGLandscapeCacheEntry* LandscapeCacheEntry = LandscapeCache->GetCacheEntry(LandscapeInfo, ComponentMapKey);
+	TSharedPtr<const FPCGLandscapeCacheEntry> LandscapeCacheEntry = LandscapeCache->GetCacheEntry(LandscapeInfo, ComponentMapKey);
 
 	if (!LandscapeCacheEntry)
 	{
@@ -358,6 +360,9 @@ bool UPCGLandscapeData::ProjectPoint(const FTransform& InTransform, const FBox& 
 	{
 		LandscapeCacheEntry->GetInterpolatedPoint(ComponentLocalPoint, OutPoint, DataProps.bGetLayerWeights ? OutMetadata : nullptr);
 	}
+
+	// Not needed anymore
+	LandscapeCacheEntry.Reset();
 
 	ULandscapeHeightfieldCollisionComponent* LandscapeCollisionComponent = LandscapeInfo->XYtoCollisionComponentMap.FindRef(ComponentMapKey);
 
@@ -468,7 +473,7 @@ const UPCGBasePointData* UPCGLandscapeData::CreateBasePointData(FPCGContext* Con
 	}
 
 	// @todo_pcg: for now this method does not write out all the selected attributes (see UseMetaData())
-	UPCGMetadata* OutMetadata = DataProps.bGetLayerWeights ? Data->Metadata : nullptr;
+	UPCGMetadata* OutMetadata = DataProps.bGetLayerWeights ? Data->Metadata.Get() : nullptr;
 	if (OutMetadata)
 	{
 		PropertiesToAllocate |= EPCGPointNativeProperties::MetadataEntry;
@@ -527,7 +532,7 @@ const UPCGBasePointData* UPCGLandscapeData::CreateBasePointData(FPCGContext* Con
 			{
 				FIntPoint ComponentMapKey(ComponentX, ComponentY);
 
-				const FPCGLandscapeCacheEntry* LandscapeCacheEntry = LandscapeCache->GetCacheEntry(LandscapeInfo, ComponentMapKey);
+				const TSharedPtr<const FPCGLandscapeCacheEntry> LandscapeCacheEntry = LandscapeCache->GetCacheEntry(LandscapeInfo, ComponentMapKey);
 
 				if (!LandscapeCacheEntry)
 				{
@@ -629,6 +634,11 @@ TArray<FPCGTaskId> UPCGLandscapeData::PrepareForSpatialQuery(FPCGContext* InCont
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(UPCGLandscapeData::PrepareForSpatialQuery);
 	if (!PCGSpatialData::CVarEnablePrepareForSpatialQuery.GetValueOnAnyThread())
+	{
+		return {};
+	}
+
+	if (!LandscapeCache)
 	{
 		return {};
 	}

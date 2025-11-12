@@ -3,6 +3,8 @@
 #include "LandscapeEdMode.h"
 
 #include "Algo/Accumulate.h"
+#include "Algo/Transform.h"
+#include "Algo/Find.h"
 #include "MaterialDomain.h"
 #include "Materials/Material.h"
 #include "SceneView.h"
@@ -108,7 +110,6 @@ FEdModeLandscape::FEdModeLandscape()
 	, PendingRenameTargetLayerIndex(INDEX_NONE)
 	, NewLandscapePreviewMode(ENewLandscapePreviewMode::None)
 	, ImportExportMode(EImportExportMode::Import)
-	, CurrentGizmoActor(nullptr)
 	, CopyPasteTool(nullptr)
 	, SplinesTool(nullptr)
 	, TargetLayerStartingIndex(0)
@@ -133,7 +134,6 @@ FEdModeLandscape::FEdModeLandscape()
 	InitializeTool_Erosion();
 	InitializeTool_HydraErosion();
 	InitializeTool_Noise();
-	InitializeTool_Retopologize();
 	InitializeTool_NewLandscape();
 	InitializeTool_ResizeLandscape();
 	InitializeTool_ImportExport();
@@ -212,7 +212,7 @@ void FEdModeLandscape::UpdateToolModes()
 
 	LandscapeToolModes.Reset();
 	
-	FLandscapeToolMode* ToolMode_Manage = new(LandscapeToolModes)FLandscapeToolMode(TEXT("ToolMode_Manage"), ELandscapeToolTargetTypeMask::NA);
+	FLandscapeToolMode* ToolMode_Manage = new(LandscapeToolModes)FLandscapeToolMode(TEXT("ToolMode_Manage"), ELandscapeToolTargetTypeFlags::None);
 	ToolMode_Manage->ValidTools.Add(TEXT("NewLandscape"));
 	ToolMode_Manage->ValidTools.Add(TEXT("Select"));
 	ToolMode_Manage->ValidTools.Add(TEXT("AddComponent"));
@@ -221,10 +221,7 @@ void FEdModeLandscape::UpdateToolModes()
 	ToolMode_Manage->ValidTools.Add(TEXT("ResizeLandscape"));
 	ToolMode_Manage->ValidTools.Add(TEXT("Splines"));
 	ToolMode_Manage->ValidTools.Add(TEXT("ImportExport"));
-	if (CanHaveLandscapeLayersContent())
-	{
-		ToolMode_Manage->ValidTools.Add(TEXT("BlueprintBrush"));
-	}
+	ToolMode_Manage->ValidTools.Add(TEXT("BlueprintBrush"));
 	
 	// Restore
 	FName* PreviousToolName = PreviousTools.Find(ToolMode_Manage->ToolModeName);
@@ -234,19 +231,15 @@ void FEdModeLandscape::UpdateToolModes()
 	ToolMode_Manage->CurrentTargetLayerName = PreviousTargetLayerName ? *PreviousTargetLayerName : NAME_None;
 		
 
-	FLandscapeToolMode* ToolMode_Sculpt = new(LandscapeToolModes)FLandscapeToolMode(TEXT("ToolMode_Sculpt"), ELandscapeToolTargetTypeMask::Heightmap | ELandscapeToolTargetTypeMask::Visibility);
+	FLandscapeToolMode* ToolMode_Sculpt = new(LandscapeToolModes)FLandscapeToolMode(TEXT("ToolMode_Sculpt"), ELandscapeToolTargetTypeFlags::Heightmap | ELandscapeToolTargetTypeFlags::Visibility);
 	ToolMode_Sculpt->ValidTools.Add(TEXT("Sculpt"));
-	if (CanHaveLandscapeLayersContent())
-	{
-		ToolMode_Sculpt->ValidTools.Add(TEXT("Erase"));
-	}
+	ToolMode_Sculpt->ValidTools.Add(TEXT("Erase"));
 	ToolMode_Sculpt->ValidTools.Add(TEXT("Smooth"));
 	ToolMode_Sculpt->ValidTools.Add(TEXT("Flatten"));
 	ToolMode_Sculpt->ValidTools.Add(TEXT("Ramp"));
 	ToolMode_Sculpt->ValidTools.Add(TEXT("Noise"));
 	ToolMode_Sculpt->ValidTools.Add(TEXT("Erosion"));
 	ToolMode_Sculpt->ValidTools.Add(TEXT("HydraErosion"));
-	ToolMode_Sculpt->ValidTools.Add(TEXT("Retopologize"));
 	ToolMode_Sculpt->ValidTools.Add(TEXT("Visibility"));
 
 	ToolMode_Sculpt->ValidTools.Add(TEXT("Mask"));
@@ -260,7 +253,7 @@ void FEdModeLandscape::UpdateToolModes()
 	PreviousTargetLayerName = PreviousTargetLayerNames.Find(ToolMode_Sculpt->ToolModeName);
 	ToolMode_Sculpt->CurrentTargetLayerName = PreviousTargetLayerName ? *PreviousTargetLayerName : NAME_None;
 
-	FLandscapeToolMode* ToolMode_Paint = new(LandscapeToolModes)FLandscapeToolMode(TEXT("ToolMode_Paint"), ELandscapeToolTargetTypeMask::Weightmap);
+	FLandscapeToolMode* ToolMode_Paint = new(LandscapeToolModes)FLandscapeToolMode(TEXT("ToolMode_Paint"), ELandscapeToolTargetTypeFlags::Weightmap);
 	ToolMode_Paint->ValidTools.Add(TEXT("Paint"));
 	ToolMode_Paint->ValidTools.Add(TEXT("Smooth"));
 	ToolMode_Paint->ValidTools.Add(TEXT("Flatten"));
@@ -290,12 +283,6 @@ TSharedRef<FUICommandList> FEdModeLandscape::GetUICommandList() const
 {
 	check(Toolkit.IsValid());
 	return Toolkit->GetToolkitCommands();
-}
-
-void FEdModeLandscape::OnCanHaveLayersContentChanged()
-{
-	RefreshDetailPanel();
-	UpdateToolModes();
 }
 
 void FEdModeLandscape::PostUpdateLayerContent()
@@ -349,7 +336,7 @@ void FEdModeLandscape::SetLandscapeInfo(ULandscapeInfo* InLandscapeInfo)
 
 			// Only update the selected edit layer index for the initial landscape, 
 			// this avoids setting the last saved index to 0 when switching between existing landscapes
-			if (bIsInitialLandscapeInfo && CanHaveLandscapeLayersContent())
+			if (bIsInitialLandscapeInfo)
 			{
 				SetSelectedEditLayer(0);
 			}
@@ -474,17 +461,18 @@ void FEdModeLandscape::Enter()
 		ALandscapeGizmoActiveActor* GizmoActor = *It;
 		if (GizmoActor->HasAnyFlags(RF_Transient))
 		{
-			CurrentGizmoActor = *It;
+			UISettings->CurrentGizmoActor = *It;
 			break;
 		}
 	}
 
-	if (!CurrentGizmoActor.IsValid())
+
+	if (!UISettings->CurrentGizmoActor.IsValid())
 	{
 		FActorSpawnParameters SpawnParams;
 		SpawnParams.ObjectFlags |= RF_Transient;
-		CurrentGizmoActor = GetWorld()->SpawnActor<ALandscapeGizmoActiveActor>(SpawnParams);
-		CurrentGizmoActor->ImportFromClipboard();
+		UISettings->CurrentGizmoActor = GetWorld()->SpawnActor<ALandscapeGizmoActiveActor>(SpawnParams);
+		UISettings->CurrentGizmoActor->ImportFromClipboard();
 	}
 
 	// Update list of landscapes and layers
@@ -506,14 +494,12 @@ void FEdModeLandscape::Enter()
 		if (ALandscape* Landscape = GetLandscape())
 		{
 			Landscape->OnBlueprintBrushChangedDelegate().AddRaw(this, &FEdModeLandscape::RefreshDetailPanel);
-			if (Landscape->HasLayersContent())
-			{
-				Landscape->RequestSplineLayerUpdate();
-				Landscape->RequestLayersContentUpdateForceAll();
-			}
+			Landscape->RequestSplineLayerUpdate();
+			Landscape->RequestLayersContentUpdateForceAll();
 		}
 	}
 
+	TWeakObjectPtr<ALandscapeGizmoActiveActor> CurrentGizmoActor = UISettings->CurrentGizmoActor;
 	if (CurrentGizmoActor.IsValid())
 	{
 		CurrentGizmoActor->SetTargetLandscape(CurrentToolTarget.LandscapeInfo.Get());
@@ -756,7 +742,7 @@ void FEdModeLandscape::Exit()
 	GLandscapeEditRenderMode = ELandscapeEditRenderMode::None;
 	GLandscapeEditModeActive = false;
 
-	CurrentGizmoActor = nullptr;
+	UISettings->CurrentGizmoActor = nullptr;
 
 	GEditor->SelectNone(false, true);
 
@@ -868,7 +854,7 @@ void FEdModeLandscape::Tick(FEditorViewportClient* ViewportClient, float DeltaTi
 					CurrentBrush->Tick(ViewportClient, DeltaTime);
 				}
 			
-				if (CurrentBrush != GizmoBrush && CurrentGizmoActor.IsValid() && GizmoBrush && (GLandscapeEditRenderMode & ELandscapeEditRenderMode::Gizmo))
+				if (CurrentBrush != GizmoBrush && UISettings->CurrentGizmoActor.IsValid() && GizmoBrush && (GLandscapeEditRenderMode & ELandscapeEditRenderMode::Gizmo))
 				{
 					GizmoBrush->Tick(ViewportClient, DeltaTime);
 				}
@@ -938,6 +924,13 @@ bool FEdModeLandscape::MouseMove(FEditorViewportClient* InViewportClient, FViewp
 		int32 MouseXDelta = MouseX - InViewportClient->GetCachedMouseX();
 		int32 MouseYDelta = MouseY - InViewportClient->GetCachedMouseY();
 
+		const FLandscapeEditorCommands& LandscapeActions = FLandscapeEditorCommands::Get();
+		const bool bIsDragChordBrushSizeAndFalloffPressed = InViewportClient->IsCommandChordPressed(LandscapeActions.DragBrushSizeAndFalloff);
+		const bool bIsDragChordBrushSizeOnlyPressed = InViewportClient->IsCommandChordPressed(LandscapeActions.DragBrushSize);
+		const bool bIsDragChordBrushFalloffOnlyPressed = InViewportClient->IsCommandChordPressed(LandscapeActions.DragBrushFalloff);
+		const bool bIsDragChordStrengthPressed = InViewportClient->IsCommandChordPressed(LandscapeActions.DragBrushStrength);
+		const bool bIsDragChordPressed = bIsDragChordBrushSizeAndFalloffPressed || bIsDragChordBrushSizeOnlyPressed || bIsDragChordBrushFalloffOnlyPressed || bIsDragChordStrengthPressed;
+
 		if (FMath::Abs(MouseXDelta) > 0 || FMath::Abs(MouseYDelta) > 0)
 		{
 			const bool bHorizontallyDominant = FMath::Abs(MouseXDelta) >= FMath::Abs(MouseYDelta);
@@ -946,8 +939,7 @@ bool FEdModeLandscape::MouseMove(FEditorViewportClient* InViewportClient, FViewp
 				MouseYDelta < 0; // The way y position is stored here is inverted relative to expected mouse movement to change brush size
 
 			// Are we altering something about the brush?
-			const FLandscapeEditorCommands& LandscapeActions = FLandscapeEditorCommands::Get();
-			if (InViewportClient->IsCommandChordPressed(LandscapeActions.DragBrushSizeAndFalloff))
+			if (bIsDragChordBrushSizeAndFalloffPressed)
 			{
 				// If a chord controlling both Size and Falloff is specified, control Size when moving mostly left-right and Falloff when moving mostly up/down
 				if (bHorizontallyDominant)
@@ -961,19 +953,19 @@ bool FEdModeLandscape::MouseMove(FEditorViewportClient* InViewportClient, FViewp
 				return true;
 			}
 
-			if (InViewportClient->IsCommandChordPressed(LandscapeActions.DragBrushSize))
+			if (bIsDragChordBrushSizeOnlyPressed)
 			{
 				ChangeBrushSize(bIncrease);
 				return true;
 			}
 
-			if (InViewportClient->IsCommandChordPressed(LandscapeActions.DragBrushFalloff))
+			if (bIsDragChordBrushFalloffOnlyPressed)
 			{
 				ChangeBrushFalloff(bIncrease);
 				return true;
 			}
 
-			if (InViewportClient->IsCommandChordPressed(LandscapeActions.DragBrushStrength))
+			if (bIsDragChordStrengthPressed)
 			{
 				ChangeBrushStrength(bIncrease);
 				return true;
@@ -983,15 +975,19 @@ bool FEdModeLandscape::MouseMove(FEditorViewportClient* InViewportClient, FViewp
 		// Require Ctrl or not as per user preference
 		const ELandscapeFoliageEditorControlType LandscapeEditorControlType = GetDefault<ULevelEditorViewportSettings>()->LandscapeEditorControlType;
 
-		if (ToolActiveViewport != InViewport ||
-			!InViewport->KeyState(EKeys::LeftMouseButton) ||
-			(LandscapeEditorControlType == ELandscapeFoliageEditorControlType::RequireCtrl && !IsCtrlDown(InViewport)))
+		if ((ToolActiveViewport != InViewport)
+			|| !InViewport->KeyState(EKeys::LeftMouseButton)
+			|| (LandscapeEditorControlType == ELandscapeFoliageEditorControlType::RequireCtrl && !IsCtrlDown(InViewport)))
 		{
 			if (CurrentTool->IsToolActive())
 			{
 				CurrentTool->EndTool(InViewportClient);
 			}
-			InViewport->CaptureMouse(false);
+			// Don't let go of the mouse capture while using one the drag shortcuts in order to maintain the cursor updated every frame : 
+			if (!bIsDragChordPressed)
+			{
+				InViewport->CaptureMouse(false);
+			}
 			ToolActiveViewport = nullptr;
 		}
 	}
@@ -1115,7 +1111,7 @@ bool FEdModeLandscape::StartTracking(FEditorViewportClient* InViewportClient, FV
 {
 	using namespace UE::Landscape::Editor::Private;
 
-	if (CurrentGizmoActor.IsValid() && CurrentGizmoActor->IsSelected() && GLandscapeEditRenderMode & ELandscapeEditRenderMode::Gizmo)
+	if (UISettings->CurrentGizmoActor.IsValid() && UISettings->CurrentGizmoActor->IsSelected() && GLandscapeEditRenderMode & ELandscapeEditRenderMode::Gizmo)
 	{
 		GIsGizmoDragging = true;
 		return true;
@@ -1461,13 +1457,13 @@ EEditAction::Type FEdModeLandscape::GetActionEditDelete()
 		if (Result == EEditAction::Skip)
 		{
 			// Prevent deleting Gizmo during LandscapeEdMode
-			if (CurrentGizmoActor.IsValid())
+			if (UISettings->CurrentGizmoActor.IsValid())
 			{
-				if (CurrentGizmoActor->IsSelected())
+				if (UISettings->CurrentGizmoActor->IsSelected())
 				{
 					if (GEditor->GetSelectedActors()->Num() > 1)
 					{
-						GEditor->GetSelectedActors()->Deselect(CurrentGizmoActor.Get());
+						GEditor->GetSelectedActors()->Deselect(UISettings->CurrentGizmoActor.Get());
 						Result = EEditAction::Skip;
 					}
 					else
@@ -1519,7 +1515,7 @@ EEditAction::Type FEdModeLandscape::GetActionEditCopy()
 		{
 			if (GLandscapeEditRenderMode & ELandscapeEditRenderMode::Gizmo || GLandscapeEditRenderMode & (ELandscapeEditRenderMode::Select))
 			{
-				if (CurrentGizmoActor.IsValid() && GizmoBrush && CurrentGizmoActor->TargetLandscapeInfo)
+				if (UISettings->CurrentGizmoActor.IsValid() && GizmoBrush && UISettings->CurrentGizmoActor->TargetLandscapeInfo.IsValid())
 				{
 					Result = EEditAction::Process;
 				}
@@ -1545,7 +1541,7 @@ EEditAction::Type FEdModeLandscape::GetActionEditPaste()
 		{
 			if (GLandscapeEditRenderMode & ELandscapeEditRenderMode::Gizmo || GLandscapeEditRenderMode & (ELandscapeEditRenderMode::Select))
 			{
-				if (CurrentGizmoActor.IsValid() && GizmoBrush && CurrentGizmoActor->TargetLandscapeInfo)
+				if (UISettings->CurrentGizmoActor.IsValid() && GizmoBrush && UISettings->CurrentGizmoActor->TargetLandscapeInfo.IsValid())
 				{
 					Result = EEditAction::Process;
 				}
@@ -1646,15 +1642,15 @@ bool FEdModeLandscape::ProcessEditCopy()
 
 			if (!CurrentlySelectedBPBrush)
 			{
-				bool IsSlowTask = IsSlowSelect(CurrentGizmoActor->TargetLandscapeInfo);
+				bool IsSlowTask = IsSlowSelect(UISettings->CurrentGizmoActor->TargetLandscapeInfo.Get());
 				if (IsSlowTask)
 				{
 					GWarn->BeginSlowTask(LOCTEXT("BeginFitGizmoAndCopy", "Fit Gizmo to Selected Region and Copy Data..."), true);
 				}
 
 				FScopedTransaction Transaction(LOCTEXT("LandscapeGizmo_Copy", "Copy landscape data to Gizmo"));
-				CurrentGizmoActor->Modify();
-				CurrentGizmoActor->FitToSelection();
+				UISettings->CurrentGizmoActor->Modify();
+				UISettings->CurrentGizmoActor->FitToSelection();
 				CopyDataToGizmo();
 				SetCurrentTool(FName("CopyPaste"));
 
@@ -1715,7 +1711,7 @@ bool FEdModeLandscape::ProcessEditPaste()
 
 			if (!CurrentlySelectedBPBrush)
 			{
-				bool IsSlowTask = IsSlowSelect(CurrentGizmoActor->TargetLandscapeInfo);
+				bool IsSlowTask = IsSlowSelect(UISettings->CurrentGizmoActor->TargetLandscapeInfo.Get());
 				if (IsSlowTask)
 				{
 					GWarn->BeginSlowTask(LOCTEXT("BeginPasteGizmoDataTask", "Paste Gizmo Data..."), true);
@@ -1980,12 +1976,12 @@ bool FEdModeLandscape::InputKey(FEditorViewportClient* ViewportClient, FViewport
 					 (LandscapeEditorControlType == ELandscapeFoliageEditorControlType::RequireCtrl   && IsCtrlDown(Viewport)) ||
 					 (LandscapeEditorControlType == ELandscapeFoliageEditorControlType::RequireNoCtrl && !IsCtrlDown(Viewport)))))
 			{
-				if (CurrentTool && (CurrentTool->GetSupportedTargetTypes() == ELandscapeToolTargetTypeMask::NA || CurrentToolTarget.TargetType != ELandscapeToolTargetType::Invalid))
+				if (CurrentTool && (CurrentTool->GetSupportedTargetTypes() == ELandscapeToolTargetTypeFlags::None || CurrentToolTarget.TargetType != ELandscapeToolTargetType::Invalid))
 				{
 					FVector HitLocation;
 					if (LandscapeMouseTrace(ViewportClient, HitLocation))
 					{
-						if (CurrentTool->AffectsEditLayers() && !CanEditTargetLayer(&ErrorReasonOnMouseUp))
+						if (CurrentTool->AffectsEditLayers() && !CanEditSelectedTargetLayer(&ErrorReasonOnMouseUp))
 						{
 							return true;
 						}
@@ -2012,7 +2008,7 @@ bool FEdModeLandscape::InputKey(FEditorViewportClient* ViewportClient, FViewport
 				return true;
 			}
 
-			if (CurrentGizmoActor.IsValid() && CurrentGizmoActor->IsSelected() && (GLandscapeEditRenderMode & ELandscapeEditRenderMode::Gizmo) && IsAltDown(Viewport))
+			if (UISettings->CurrentGizmoActor.IsValid() && UISettings->CurrentGizmoActor->IsSelected() && (GLandscapeEditRenderMode & ELandscapeEditRenderMode::Gizmo) && IsAltDown(Viewport))
 			{ 
 				// When manipulating the gizmo with Alt down, don't do anything but return true to indicate it's on purpose and prevent the editor from doing the usual thing
 				//  (alt-drag is usually "duplicate actor" and we want to prevent duplicating the gizmo actor) 
@@ -2106,25 +2102,25 @@ void FEdModeLandscape::SetCurrentToolMode(FName ToolModeName, bool bRestoreCurre
 {
 	if (CurrentToolMode == nullptr || ToolModeName != CurrentToolMode->ToolModeName)
 	{
-		for (int32 i = 0; i < LandscapeToolModes.Num(); ++i)
+		if (FLandscapeToolMode* NewToolMode = Algo::FindBy(LandscapeToolModes, ToolModeName, &FLandscapeToolMode::ToolModeName))
 		{
-			if (LandscapeToolModes[i].ToolModeName == ToolModeName)
+			// Save current tool mode before changing
+			LastActiveToolModeName = CurrentToolMode ? CurrentToolMode->ToolModeName : FName("ToolMode_Sculpt");
+
+			CurrentToolMode = NewToolMode;
+
+			if (bRestoreCurrentTool)
 			{
-				CurrentToolMode = &LandscapeToolModes[i];
-				if (bRestoreCurrentTool)
+				if (CurrentToolMode->CurrentToolName.IsNone())
 				{
-					if (CurrentToolMode->CurrentToolName == NAME_None)
-					{
-						CurrentToolMode->CurrentToolName = CurrentToolMode->ValidTools[0];
-						CurrentToolMode->CurrentTargetLayerName = NAME_None;
-					}
-					SetCurrentTool(CurrentToolMode->CurrentToolName, CurrentToolMode->CurrentTargetLayerName);
+					CurrentToolMode->CurrentToolName = CurrentToolMode->ValidTools[0];
+					CurrentToolMode->CurrentTargetLayerName = NAME_None;
 				}
-				if (Toolkit.IsValid())
-				{
-					Toolkit->SetCurrentPalette(ToolModeName);
-				}
-				break;
+				SetCurrentTool(CurrentToolMode->CurrentToolName, CurrentToolMode->CurrentTargetLayerName);
+			}
+			if (Toolkit.IsValid())
+			{
+				Toolkit->SetCurrentPalette(ToolModeName);
 			}
 		}
 	}
@@ -2142,7 +2138,7 @@ void FEdModeLandscape::SetCurrentTool(FName ToolName, FName TargetLayerName)
 		FLandscapeTool* Tool = LandscapeTools[i].Get();
 		if (ToolName == Tool->GetToolName())
 		{
-			if ((Tool->GetSupportedTargetTypes() & CurrentToolMode->SupportedTargetTypes) != 0)
+			if (EnumHasAnyFlags(Tool->GetSupportedTargetTypes(), CurrentToolMode->SupportedTargetTypes))
 			{
 				ToolIndex = i;
 				break;
@@ -2177,6 +2173,9 @@ void FEdModeLandscape::SetCurrentTargetLayer(FName TargetLayerName, TWeakObjectP
 
 void FEdModeLandscape::SetCurrentTool(int32 ToolIndex, FName TargetLayerName)
 {
+	// Save current tool name before changing
+	LastActiveToolName = CurrentTool ? CurrentTool->GetToolName() : FName("Sculpt");
+
 	if (CurrentTool)
 	{
 		CurrentTool->PreviousBrushIndex = CurrentBrushSetIndex;
@@ -2185,24 +2184,22 @@ void FEdModeLandscape::SetCurrentTool(int32 ToolIndex, FName TargetLayerName)
 	}
 	CurrentToolIndex = LandscapeTools.IsValidIndex(ToolIndex) ? ToolIndex : 0;
 	FLandscapeTool* NewTool = LandscapeTools[CurrentToolIndex].Get();
+
 	if (!CurrentToolMode->ValidTools.Contains(NewTool->GetToolName()))
 	{
-		// if tool isn't valid for this mode then automatically switch modes
-		// this mostly happens with shortcut keys
-		bool bFoundValidMode = false;
-		for (int32 i = 0; i < LandscapeToolModes.Num(); ++i)
-		{
-			if (LandscapeToolModes[i].ValidTools.Contains(NewTool->GetToolName()))
+		// if tool isn't valid for this mode then automatically switch modes. this mostly happens with shortcut keys
+		FLandscapeToolMode* BackupToolMode = LandscapeToolModes.FindByPredicate([NewToolName = NewTool->GetToolName()](const FLandscapeToolMode& ToolMode)
 			{
-				SetCurrentToolMode(LandscapeToolModes[i].ToolModeName, false);
-				bFoundValidMode = true;
-				break;
-			}
+				return ToolMode.ValidTools.Contains(NewToolName);
+			});
+
+		// if no valid mode is found, keep the mode and fallback to the first valid tool
+		if (BackupToolMode != nullptr)
+		{
+			SetCurrentToolMode(BackupToolMode->ToolModeName, false);
 		}
-		
-		// default to first valid tool of current mode
-		if (!bFoundValidMode)
-		{		
+		else
+		{
 			SetCurrentTool(CurrentToolMode->ValidTools[0]);
 			return;
 		}
@@ -2212,19 +2209,19 @@ void FEdModeLandscape::SetCurrentTool(int32 ToolIndex, FName TargetLayerName)
 	CurrentTool = NewTool;
 
 	// Set target type appropriate for tool
-	if (CurrentTool->GetSupportedTargetTypes() == ELandscapeToolTargetTypeMask::NA)
+	if (CurrentTool->GetSupportedTargetTypes() == ELandscapeToolTargetTypeFlags::None)
 	{
 		CurrentToolTarget.TargetType = ELandscapeToolTargetType::Invalid;
 		SetCurrentTargetLayer(NAME_None, nullptr);
 	}
 	else
 	{
-		const uint8 TargetTypeMask = CurrentToolMode->SupportedTargetTypes & CurrentTool->GetSupportedTargetTypes();
-		checkSlow(TargetTypeMask != 0);
-
-		if ((TargetTypeMask & ELandscapeToolTargetTypeMask::FromType(CurrentToolTarget.TargetType)) == 0)
+		const ELandscapeToolTargetTypeFlags TargetTypeMask = CurrentTool->GetSupportedTargetTypes();
+		checkSlow(TargetTypeMask != ELandscapeToolTargetTypeFlags::None);
+		// GetLandscapeToolTargetTypeAsFlags does not support ELandscapeToolTargetType::Invalid so explicitly check this first 
+		if (CurrentToolTarget.TargetType == ELandscapeToolTargetType::Invalid || !EnumHasAnyFlags(UE::Landscape::GetLandscapeToolTargetTypeAsFlags(CurrentToolTarget.TargetType), TargetTypeMask))
 		{
-			auto filter = [TargetTypeMask, TargetLayerName](const TSharedRef<FLandscapeTargetListInfo>& Target){ return (TargetTypeMask & ELandscapeToolTargetTypeMask::FromType(Target->TargetType)) != 0 && (TargetLayerName == NAME_None || TargetLayerName == Target->LayerName); };
+			auto filter = [TargetTypeMask, TargetLayerName](const TSharedRef<FLandscapeTargetListInfo>& Target) { return (EnumHasAnyFlags(UE::Landscape::GetLandscapeToolTargetTypeAsFlags(Target->TargetType), TargetTypeMask)) && (TargetLayerName == NAME_None || TargetLayerName == Target->LayerName); };
 			const TSharedRef<FLandscapeTargetListInfo>* Target = LandscapeTargetList.FindByPredicate(filter);
 			if (Target != nullptr)
 			{
@@ -2258,9 +2255,9 @@ void FEdModeLandscape::SetCurrentTool(int32 ToolIndex, FName TargetLayerName)
 	}
 
 	// Update GizmoActor Landscape Target (is this necessary?)
-	if (CurrentGizmoActor.IsValid() && CurrentToolTarget.LandscapeInfo.IsValid())
+	if (UISettings->CurrentGizmoActor.IsValid() && CurrentToolTarget.LandscapeInfo.IsValid())
 	{
-		CurrentGizmoActor->SetTargetLandscape(CurrentToolTarget.LandscapeInfo.Get());
+		UISettings->CurrentGizmoActor->SetTargetLandscape(CurrentToolTarget.LandscapeInfo.Get());
 	}
 
 	if (Toolkit.IsValid())
@@ -2398,7 +2395,7 @@ int32 FEdModeLandscape::UpdateLandscapeList()
 		return FirstLevelEditor && Actor && FirstLevelEditor->GetEditorModeManager().IsEditingDisallowed(Actor);
 	};
 
-	if (!CurrentGizmoActor.IsValid())
+	if (!UISettings->CurrentGizmoActor.IsValid())
 	{
 		ALandscapeGizmoActiveActor* GizmoActor = nullptr;
 		if (TActorIterator<ALandscapeGizmoActiveActor> It(GetWorld()); It)
@@ -2430,9 +2427,9 @@ int32 FEdModeLandscape::UpdateLandscapeList()
 					CurrentIndex = Index;
 
 					// Update GizmoActor Landscape Target (is this necessary?)
-					if (CurrentGizmoActor.IsValid())
+					if (UISettings->CurrentGizmoActor.IsValid())
 					{
-						CurrentGizmoActor->SetTargetLandscape(LandscapeInfo);
+						UISettings->CurrentGizmoActor->SetTargetLandscape(LandscapeInfo);
 					}
 				}
 
@@ -2489,6 +2486,7 @@ int32 FEdModeLandscape::UpdateLandscapeList()
 			FName CurrentToolName = CurrentTool != nullptr ? CurrentTool->GetToolName() : FName();
 			SetLandscapeInfo(LandscapeList[0].Info);
 			CurrentIndex = 0;
+			SetSelectedEditLayer(0);
 
 			UpdateLayerUsageInformation();
 						
@@ -2505,10 +2503,6 @@ int32 FEdModeLandscape::UpdateLandscapeList()
 			SetCurrentTool("NewLandscape");
 		}
 	}
-	else if (!HasValidLandscapeEditLayerSelection())
-	{
-		SetSelectedEditLayer(0);
-	}
 
 	if (!CanEditCurrentTarget())
 	{
@@ -2522,11 +2516,6 @@ int32 FEdModeLandscape::UpdateLandscapeList()
 bool FEdModeLandscape::IsGridBased() const
 {
 	return GetWorld()->GetSubsystem<ULandscapeSubsystem>()->IsGridBased();
-}
-
-bool FEdModeLandscape::HasValidLandscapeEditLayerSelection() const
-{
-	return !CanHaveLandscapeLayersContent() || GetCurrentEditLayerConst();
 }
 
 void FEdModeLandscape::SetTargetLandscape(const TWeakObjectPtr<ULandscapeInfo>& InLandscapeInfo)
@@ -2548,9 +2537,9 @@ void FEdModeLandscape::SetTargetLandscape(const TWeakObjectPtr<ULandscapeInfo>& 
 	SetLandscapeInfo(InLandscapeInfo.Get());
 	// force a Leave and Enter the current tool, in case it has something about the current landscape cached
 	SetCurrentTool(CurrentToolIndex);
-	if (CurrentGizmoActor.IsValid())
+	if (UISettings->CurrentGizmoActor.IsValid())
 	{
-		CurrentGizmoActor->SetTargetLandscape(CurrentToolTarget.LandscapeInfo.Get());
+		UISettings->CurrentGizmoActor->SetTargetLandscape(CurrentToolTarget.LandscapeInfo.Get());
 	}
 
 	// register to new one
@@ -2583,20 +2572,16 @@ bool FEdModeLandscape::CanEditCurrentTarget(FText* Reason) const
 	{
 		if (!Proxy)
 		{
-            LocalReason = NSLOCTEXT("UnrealEd", "LandscapeNotFound", "No Landscape found.");
-			return false;
-		}
-		
-		if (Proxy->HasLayersContent())
-		{
-			LocalReason = NSLOCTEXT("UnrealEd", "LandscapeActorNotLoaded", "Landscape actor is not loaded. It is needed to do layer editing.");
+           		LocalReason = NSLOCTEXT("UnrealEd", "LandscapeNotFound", "No Landscape found.");
 			return false;
 		}
 
+		LocalReason = NSLOCTEXT("UnrealEd", "LandscapeActorNotLoaded", "Landscape actor is not loaded. An edit layer landscape is required for editing.");
+		return false;
 	}
 	
 	// To edit a Landscape with layers all components need to be registered
-	if(Proxy && Proxy->HasLayersContent() && !CurrentToolTarget.LandscapeInfo->AreAllComponentsRegistered())
+	if(Proxy && !CurrentToolTarget.LandscapeInfo->AreAllComponentsRegistered())
 	{
 		LocalReason = NSLOCTEXT("UnrealEd", "LandscapeMissingComponents", "Landscape has some unregistered components (hidden levels).");
 		return false;
@@ -2685,7 +2670,7 @@ void FEdModeLandscape::UpdateTargetList(bool bRegenerateThumbnails)
 
 			UISettings->TargetDisplayOrder = Landscape->TargetDisplayOrder;
 
-			UpdateTargetLayerDisplayOrder(UISettings->TargetDisplayOrder);
+			UpdateTargetLayerDisplayOrder(UISettings->TargetDisplayOrder, UISettings->bTargetDisplayOrdersAscending);
 		}
 	}
 
@@ -2694,7 +2679,7 @@ void FEdModeLandscape::UpdateTargetList(bool bRegenerateThumbnails)
 	UpdateLayerUsageInformation();
 }
 
-void FEdModeLandscape::UpdateTargetLayerDisplayOrder(ELandscapeLayerDisplayMode InTargetDisplayOrder)
+void FEdModeLandscape::UpdateTargetLayerDisplayOrder(ELandscapeLayerDisplayMode InTargetDisplayOrder, bool bInIsAscendingOrder)
 {
 	if (!CurrentToolTarget.LandscapeInfo.IsValid())
 	{
@@ -2794,7 +2779,79 @@ void FEdModeLandscape::UpdateTargetLayerDisplayOrder(ELandscapeLayerDisplayMode 
 			}
 		}
 		break;
+
+		case ELandscapeLayerDisplayMode::ByBlendMethod:
+		{
+			SavedTargetNameList.Empty();
+
+			TArray<TSharedRef<FLandscapeTargetListInfo>> SortedTargetList;
+			// Add only layers to be able to sort them by blend type
+			for (int32 i = GetTargetLayerStartingIndex(); i < LandscapeTargetList.Num(); ++i)
+			{
+				SortedTargetList.Add(LandscapeTargetList[i]);
+			}
+
+			SortedTargetList.Sort([](const TSharedRef<FLandscapeTargetListInfo>& InLHS, const TSharedRef<FLandscapeTargetListInfo>& InRHS)
+				{
+					// Put invalid layers at the end : 
+					if (InLHS->LayerInfoObj == nullptr)
+					{
+						return (InRHS->LayerInfoObj == nullptr) ? InLHS->LayerName.LexicalLess(InRHS->LayerName) : false;
+					}
+					else if (InRHS->LayerInfoObj == nullptr)
+					{
+						return true;
+					}
+
+					if (InLHS->LayerInfoObj->GetBlendMethod() == InRHS->LayerInfoObj->GetBlendMethod())
+					{
+						// For a given blend method, sort by blend group 
+						if (InLHS->LayerInfoObj->GetBlendGroup() != InRHS->LayerInfoObj->GetBlendGroup())
+						{
+							// But put empty group first (most frequent case)
+							if (InLHS->LayerInfoObj->GetBlendGroup().IsNone())
+							{
+								return true;
+							}
+							else if (InRHS->LayerInfoObj->GetBlendGroup().IsNone())
+							{
+								return false;
+							}
+							
+							return InLHS->LayerInfoObj->GetBlendGroup().LexicalLess(InRHS->LayerInfoObj->GetBlendGroup());
+						}
+
+						return InLHS->LayerName.LexicalLess(InRHS->LayerName);
+					}
+					else
+					{
+						static constexpr int32 BlendMethodSortOrder[static_cast<int32>(ELandscapeTargetLayerBlendMethod::Count)] = 
+						{
+							2, /* ELandscapeTargetLayerBlendMethod::None */
+							1, /* ELandscapeTargetLayerBlendMethod::FinalWeightBlending */
+							0, /* ELandscapeTargetLayerBlendMethod::PremultipliedAlphaBlending */
+						};
+
+						return (BlendMethodSortOrder[static_cast<int32>(InLHS->LayerInfoObj->GetBlendMethod())] < BlendMethodSortOrder[static_cast<int32>(InRHS->LayerInfoObj->GetBlendMethod())]);
+					}
+				});
+			Algo::Transform(SortedTargetList, SavedTargetNameList, [](const TSharedRef<FLandscapeTargetListInfo>& InTargetListInfo) { return InTargetListInfo->GetLayerName(); });
+
+			// Then insert the non layer target that shouldn't be sorted
+			for (int32 i = 0; i < GetTargetLayerStartingIndex(); ++i)
+			{
+				SavedTargetNameList.Insert(LandscapeTargetList[i]->LayerName, i);
+			}
+
+			DetailPanelRefreshRequired = true;
+		}
+		break;
 	}	
+
+	if (!bInIsAscendingOrder)
+	{
+		Algo::Reverse(SavedTargetNameList);
+	}
 
 	if (DetailPanelRefreshRequired)
 	{
@@ -2811,11 +2868,6 @@ void FEdModeLandscape::OnLandscapeMaterialChangedDelegate(ALandscapeProxy* InPro
 void FEdModeLandscape::RequestUpdateLayerUsageInformation()
 {
 	bNeedsUpdateLayerUsageInformation = true;
-
-	if (CurrentToolTarget.LandscapeInfo.IsValid() && !CurrentToolTarget.LandscapeInfo->CanHaveLayersContent())
-	{
-		UpdateLayerUsageInformation(); // do it synchronously when not in edit layers mode
-	}
 }
 
 void FEdModeLandscape::UpdateLayerUsageInformation(TWeakObjectPtr<ULandscapeLayerInfoObject>* LayerInfoObjectThatChanged)
@@ -2862,11 +2914,13 @@ void FEdModeLandscape::UpdateLayerUsageInformation(TWeakObjectPtr<ULandscapeLaye
 		if (ULandscapeLayerInfoObject* LayerInfo = LayerInfoObj.Get())
 		{
 			bool bUsed = UsedLayerInfos.Contains(LayerInfo);
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 			if (LayerInfo->IsReferencedFromLoadedData != bUsed)
 			{
 				LayerInfo->IsReferencedFromLoadedData = bUsed;
 				DetailPanelRefreshRequired = true;
 			}
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		}
 	}
 	
@@ -2893,7 +2947,9 @@ bool FEdModeLandscape::ShouldShowLayer(TSharedRef<FLandscapeTargetListInfo> Targ
 		return false;
 	}
 
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	if (!UISettings->ShowUnusedLayers && (!Target->LayerInfoObj.IsValid() || !Target->LayerInfoObj.Get()->IsReferencedFromLoadedData))
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	{
 		return false;
 	}
@@ -3037,7 +3093,7 @@ bool FEdModeLandscape::UsesTransformWidget() const
 		return true;
 	}
 
-	return (CurrentGizmoActor.IsValid() && CurrentGizmoActor->IsSelected() && (GLandscapeEditRenderMode & ELandscapeEditRenderMode::Gizmo));
+	return (UISettings->CurrentGizmoActor.IsValid() && UISettings->CurrentGizmoActor->IsSelected() && (GLandscapeEditRenderMode & ELandscapeEditRenderMode::Gizmo));
 }
 
 bool FEdModeLandscape::ShouldDrawWidget() const
@@ -3076,16 +3132,16 @@ FVector FEdModeLandscape::GetWidgetLocation() const
 		return UISettings->NewLandscape_Location;
 	}
 
-	if (CurrentGizmoActor.IsValid() && (GLandscapeEditRenderMode & ELandscapeEditRenderMode::Gizmo) && CurrentGizmoActor->IsSelected())
+	if (UISettings->CurrentGizmoActor.IsValid() && (GLandscapeEditRenderMode & ELandscapeEditRenderMode::Gizmo) && UISettings->CurrentGizmoActor->IsSelected())
 	{
-		if (CurrentGizmoActor->TargetLandscapeInfo && CurrentGizmoActor->TargetLandscapeInfo->GetLandscapeProxy())
+		if (UISettings->CurrentGizmoActor->TargetLandscapeInfo.IsValid() && UISettings->CurrentGizmoActor->TargetLandscapeInfo->GetLandscapeProxy())
 		{
 			// Apply Landscape transformation when it is available
-			ULandscapeInfo* LandscapeInfo = CurrentGizmoActor->TargetLandscapeInfo;
-			return CurrentGizmoActor->GetActorLocation()
-				+ FQuatRotationMatrix(LandscapeInfo->GetLandscapeProxy()->GetActorQuat()).TransformPosition(FVector(0, 0, CurrentGizmoActor->GetLength()));
+			ULandscapeInfo* LandscapeInfo = UISettings->CurrentGizmoActor->TargetLandscapeInfo.Get();
+			return UISettings->CurrentGizmoActor->GetActorLocation()
+				+ FQuatRotationMatrix(LandscapeInfo->GetLandscapeProxy()->GetActorQuat()).TransformPosition(FVector(0, 0, UISettings->CurrentGizmoActor->GetLength()));
 		}
-		return CurrentGizmoActor->GetActorLocation();
+		return UISettings->CurrentGizmoActor->GetActorLocation();
 	}
 
 	// Override Widget for Splines Tool
@@ -3198,10 +3254,10 @@ bool FEdModeLandscape::IsSelectionAllowed(AActor* InActor, bool bInSelection) co
 /** FEdMode: Called when the currently selected actor has changed */
 void FEdModeLandscape::ActorSelectionChangeNotify()
 {
-	if (CurrentGizmoActor.IsValid() && CurrentGizmoActor->IsSelected() && (GEditor->GetSelectedActors()->CountSelections<AActor>() != 1))
+	if (UISettings->CurrentGizmoActor.IsValid() && UISettings->CurrentGizmoActor->IsSelected() && (GEditor->GetSelectedActors()->CountSelections<AActor>() != 1))
 	{
 		GEditor->SelectNone(false, true);
-		GEditor->SelectActor(CurrentGizmoActor.Get(), true, false, true);
+		GEditor->SelectActor(UISettings->CurrentGizmoActor.Get(), true, false, true);
 	}
 }
 
@@ -3355,7 +3411,7 @@ void FEdModeLandscape::ImportWeightData(ULandscapeInfo* LandscapeInfo, const FGu
 
 			FScopedTransaction Transaction(LOCTEXT("Undo_ImportWeightmap", "Importing Landscape Layer"));
 
-			FAlphamapAccessor<false, false> AlphamapAccessor(LandscapeInfo, LayerInfo);
+			TAlphamapAccessor</*bInUseInterp = */false> AlphamapAccessor(LandscapeInfo, LayerInfo);
 			AlphamapAccessor.SetData(MinX, MinY, MaxX, MaxY, Data.GetData(), PaintRestriction);
 		});
 	}
@@ -3554,14 +3610,6 @@ void FEdModeLandscape::DeleteLandscapeComponents(ULandscapeInfo* LandscapeInfo, 
 			}
 		}
 
-		if (Component->XYOffsetmapTexture)
-		{
-			Component->XYOffsetmapTexture->SetFlags(RF_Transactional);
-			Component->XYOffsetmapTexture->Modify();
-			Component->XYOffsetmapTexture->MarkPackageDirty();
-			Component->XYOffsetmapTexture->ClearFlags(RF_Standalone);
-		}
-
 		ULandscapeHeightfieldCollisionComponent* CollisionComp = Component->GetCollisionComponent();
 		if (CollisionComp)
 		{
@@ -3713,51 +3761,38 @@ ALandscape* FEdModeLandscape::ChangeComponentSetting(int32 NumComponentsX, int32
 					}
 				};
 
-				if (HasLandscapeLayersContent())
+				int32 HeightCount = 0;
+
+				for (const ULandscapeEditLayerBase* OldEditLayer : OldLandscape->GetEditLayersConst())
 				{
-					int32 HeightCount = 0;
+					FScopedSetLandscapeEditingLayer Scope(OldLandscape, OldEditLayer->GetGuid());
 
-					for (const ULandscapeEditLayerBase* OldEditLayer : OldLandscape->GetEditLayersConst())
-					{
-						FScopedSetLandscapeEditingLayer Scope(OldLandscape, OldEditLayer->GetGuid());
-
-						TArray<uint16> HeightData;
-						TArray<FLandscapeImportLayerInfo> ImportMaterialLayerInfos;
-
-						ExtractHeightmapWeightmapContent(HeightData, ImportMaterialLayerInfos);
-
-						HeightCount = FMath::Max(HeightCount, HeightData.Num());
-						HeightDataPerLayers.Add(OldEditLayer->GetGuid(), MoveTemp(HeightData));
-						ImportMaterialLayerInfosPerLayers.Add(OldEditLayer->GetGuid(), MoveTemp(ImportMaterialLayerInfos));
-					}
-
-					TArray<uint16> DefaultHeightData;
-					DefaultHeightData.AddUninitialized(HeightCount);
-
-					uint16 DefaultValue = LandscapeDataAccess::GetTexHeight(0.f);
-
-					// Initialize blank heightmap data
-					for (int32 i = 0; i < DefaultHeightData.Num(); i++)
-					{
-						DefaultHeightData[i] = DefaultValue;
-					}
-
-					HeightDataPerLayers.Add(FGuid(), DefaultHeightData);
-
-					TArray<FLandscapeImportLayerInfo> EmptyImportLayer;
-					ImportMaterialLayerInfosPerLayers.Add(FGuid(), EmptyImportLayer);
-				}
-				else
-				{
 					TArray<uint16> HeightData;
 					TArray<FLandscapeImportLayerInfo> ImportMaterialLayerInfos;
 
 					ExtractHeightmapWeightmapContent(HeightData, ImportMaterialLayerInfos);
 
-					HeightDataPerLayers.Add(FGuid(), MoveTemp(HeightData));
-					ImportMaterialLayerInfosPerLayers.Add(FGuid(), MoveTemp(ImportMaterialLayerInfos));
+					HeightCount = FMath::Max(HeightCount, HeightData.Num());
+					HeightDataPerLayers.Add(OldEditLayer->GetGuid(), MoveTemp(HeightData));
+					ImportMaterialLayerInfosPerLayers.Add(OldEditLayer->GetGuid(), MoveTemp(ImportMaterialLayerInfos));
 				}
 
+				TArray<uint16> DefaultHeightData;
+				DefaultHeightData.AddUninitialized(HeightCount);
+
+				uint16 DefaultValue = LandscapeDataAccess::GetTexHeight(0.f);
+
+				// Initialize blank heightmap data
+				for (int32 i = 0; i < DefaultHeightData.Num(); i++)
+				{
+					DefaultHeightData[i] = DefaultValue;
+				}
+
+				HeightDataPerLayers.Add(FGuid(), DefaultHeightData);
+
+				TArray<FLandscapeImportLayerInfo> EmptyImportLayer;
+				ImportMaterialLayerInfosPerLayers.Add(FGuid(), EmptyImportLayer);
+				
 				if (!bResample)
 				{
 					NewMinX = 0;
@@ -3773,7 +3808,6 @@ ALandscape* FEdModeLandscape::ChangeComponentSetting(int32 NumComponentsX, int32
 			FActorSpawnParameters SpawnParams;
 			SpawnParams.OverrideLevel = OldLandscape->GetLevel();
 			NewLandscape = OldLandscape->GetWorld()->SpawnActor<ALandscape>(Location, OldLandscape->GetActorRotation(), SpawnParams);
-			NewLandscape->bCanHaveLayersContent = OldLandscape->bCanHaveLayersContent;
 			NewLandscape->bAreNewLandscapeActorsSpatiallyLoaded = OldLandscape->bAreNewLandscapeActorsSpatiallyLoaded;
 			NewLandscape->bIncludeGridSizeInNameForLandscapeActors = OldLandscape->bIncludeGridSizeInNameForLandscapeActors;
 			NewLandscape->bUseGeneratedLandscapeSplineMeshesActors = OldLandscape->bUseGeneratedLandscapeSplineMeshesActors;
@@ -3793,10 +3827,7 @@ ALandscape* FEdModeLandscape::ChangeComponentSetting(int32 NumComponentsX, int32
  			NewLandscape->SetLandscapeGuid(FGuid(), /* bValidateGuid= */ false);
 
 			TArrayView<const FLandscapeLayer> LandscapeLayers;
-			if (CanHaveLandscapeLayersContent())
-			{
-				LandscapeLayers = OldLandscape->GetLayersConst();
-			} 
+			LandscapeLayers = OldLandscape->GetLayersConst();
 			NewLandscape->Import(FGuid::NewGuid(), NewMinX, NewMinY, NewMaxX, NewMaxY, NumSubsections, SubsectionSizeQuads, HeightDataPerLayers, *OldLandscape->ReimportHeightmapFilePath, ImportMaterialLayerInfosPerLayers, ELandscapeImportAlphamapType::Additive, LandscapeLayers);
 
 			ULandscapeInfo* NewLandscapeInfo = NewLandscape->GetLandscapeInfo();
@@ -3978,28 +4009,6 @@ ELandscapeEditingState FEdModeLandscape::GetEditingState() const
 	return ELandscapeEditingState::Enabled;
 }
 
-bool FEdModeLandscape::CanHaveLandscapeLayersContent() const
-{
-	ALandscape* Landscape = GetLandscape();
-	return Landscape != nullptr ? Landscape->CanHaveLayersContent() : false;
-}
-
-bool FEdModeLandscape::HasLandscapeLayersContent() const
-{
-	ALandscape* Landscape = GetLandscape();	
-	return Landscape != nullptr ? Landscape->HasLayersContent() : false;
-}
-
-bool FEdModeLandscape::HasSplinesEditLayer() const
-{
-	if (ALandscape* Landscape = GetLandscape(); Landscape != nullptr && CanHaveLandscapeLayersContent())
-	{
-		const ULandscapeEditLayerBase* SplinesLayer = Landscape->FindEditLayerOfTypeConst(ULandscapeEditLayerSplines::StaticClass());
-		return SplinesLayer != nullptr;
-	}
-	return false;
-}
-
 int32 FEdModeLandscape::GetLayerCount() const
 {
 	ALandscape* Landscape = GetLandscape();
@@ -4012,19 +4021,34 @@ void FEdModeLandscape::SetSelectedEditLayer(int32 InLayerIndex)
 	{
 		Landscape->Modify(false);
 		Landscape->SetSelectedEditLayerIndex(InLayerIndex);
-		const ULandscapeEditLayerBase* EditLayer = Landscape->GetEditLayerConst(InLayerIndex);
-
-		if (Landscape->HasLayersContent() 
-			&& ensure(EditLayer)
-			&& EditLayer->IsA<ULandscapeEditLayerSplines>())
-		{
-			SetCurrentToolMode("ToolMode_Manage", false);
-			SetCurrentTool(FName("Splines"));
-		}
 	}
 
 	RefreshDetailPanel();
 	RequestLayersContentUpdateForceAll(ELandscapeLayerUpdateMode::Update_Client_Editing);
+}
+
+void FEdModeLandscape::ToggleSplinesTool(const ULandscapeEditLayerBase* InEditLayer)
+{
+	const ALandscape* Landscape = GetLandscape();
+	 
+	if (Landscape == nullptr || InEditLayer == nullptr)
+	{
+		return;
+	}
+ 
+	// Enters spline mode or toggles to the last active landscape edit mode (LastActive defaults to Sculpt mode/tool)
+	if (InEditLayer->IsA<ULandscapeEditLayerSplines>() && CurrentTool && CurrentTool->GetToolName() != FName("Splines"))
+	{
+		SetCurrentToolMode("ToolMode_Manage", false);
+		SetCurrentTool(FName("Splines"));
+	}
+	else
+	{
+		SetCurrentToolMode(LastActiveToolModeName, false);
+		SetCurrentTool(LastActiveToolName);
+	}
+
+	SetSelectedEditLayer(Landscape->GetLayerIndex(InEditLayer->GetGuid()));
 }
 
 int32 FEdModeLandscape::GetSelectedEditLayerIndex() const
@@ -4156,7 +4180,7 @@ const ULandscapeEditLayerBase* FEdModeLandscape::GetCurrentEditLayerConst() cons
 
 void FEdModeLandscape::AutoUpdateDirtyLandscapeSplines()
 {
-	if (HasLandscapeLayersContent() && GEditor->IsTransactionActive())
+	if (GEditor->IsTransactionActive())
 	{
 		// Only auto-update if a layer is reserved for landscape splines
 		ALandscape* Landscape = GetLandscape();
@@ -4170,64 +4194,53 @@ void FEdModeLandscape::AutoUpdateDirtyLandscapeSplines()
 
 bool FEdModeLandscape::CanEditLayer(FText* Reason /*=nullptr*/, const ULandscapeEditLayerBase* InLayer /*= nullptr*/)
 {
-	if (CanHaveLandscapeLayersContent())
+	ALandscape* Landscape = GetLandscape();
+	const ULandscapeEditLayerBase* TargetLayer = InLayer ? InLayer : GetCurrentEditLayerConst();
+	if (!TargetLayer)
 	{
-		ALandscape* Landscape = GetLandscape();
-		const ULandscapeEditLayerBase* TargetLayer = InLayer ? InLayer : GetCurrentEditLayerConst();
-		if (!TargetLayer)
+		if (Reason)
 		{
-			if (Reason)
-			{
-				*Reason = NSLOCTEXT("UnrealEd", "LandscapeInvalidLayer", "No layer selected. You must first chose a layer to work on.");
-			}
-			return false;
+			*Reason = NSLOCTEXT("UnrealEd", "LandscapeInvalidLayer", "No layer selected. You must first chose a layer to work on.");
 		}
+		return false;
+	}
 
-		check(TargetLayer != nullptr);
-		if (!TargetLayer->IsVisible())
+	check(TargetLayer != nullptr);
+	if (!TargetLayer->IsVisible())
+	{
+		if (Reason)
 		{
-			if (Reason)
-			{
-				*Reason = NSLOCTEXT("UnrealEd", "LandscapeLayerHidden", "Painting or sculpting in a hidden layer is not allowed.");
-			}
-			return false;
+			*Reason = NSLOCTEXT("UnrealEd", "LandscapeLayerHidden", "Painting or sculpting in a hidden layer is not allowed.");
 		}
-		else if (TargetLayer->IsLocked())
+		return false;
+	}
+	else if (TargetLayer->IsLocked())
+	{
+		if (Reason)
 		{
-			if (Reason)
-			{
-				*Reason = NSLOCTEXT("UnrealEd", "LandscapeLayerLocked", "This layer is locked. You must unlock it before you can work on this layer.");
-			}
-			return false;
+			*Reason = NSLOCTEXT("UnrealEd", "LandscapeLayerLocked", "This layer is locked. You must unlock it before you can work on this layer.");
 		}
-		else if (CurrentTool)
+		return false;
+	}
+	else if (CurrentTool)
+	{
+		// Special case for the splines tool, which is supported on the splines layer : 
+		if (CurrentTool != (FLandscapeTool*)SplinesTool)
 		{
-			// Special case for the splines tool, which is supported on the splines layer : 
-			if (CurrentTool != (FLandscapeTool*)SplinesTool)
-			{
-				if (Landscape && (TargetLayer == Landscape->FindEditLayerOfTypeConst(ULandscapeEditLayerSplines::StaticClass())))
-				{
-					if (Reason)
-					{
-						*Reason = NSLOCTEXT("UnrealEd", "LandscapeLayerReservedForSplines", "This layer is reserved for Landscape Splines.");
-					}
-					return false;
-				}
-
-				if (!TargetLayer->SupportsEditingTools())
-				{
-					if (Reason)
-					{
-						*Reason = FText::Format(NSLOCTEXT("UnrealEd", "LandscapeLayerEditLayerDoesntSupportEditing", "This layer's type ({0}) doesn't support direct editing."), TargetLayer->GetClass()->GetDisplayNameText());
-					}
-					return false;
-				}
-			}
-			if (CurrentTool->GetToolName() == FName("Retopologize"))
+			if (Landscape && (TargetLayer == Landscape->FindEditLayerOfTypeConst(ULandscapeEditLayerSplines::StaticClass())))
 			{
 				if (Reason)
 				{
-					*Reason = FText::Format(NSLOCTEXT("UnrealEd", "LandscapeLayersNoSupportForRetopologize", "{0} Tool is not available with the Landscape Edit Layer System and will be entirely deprecated for all landscape types in UE5.6."), CurrentTool->GetDisplayName());
+					*Reason = NSLOCTEXT("UnrealEd", "LandscapeLayerReservedForSplines", "This layer is reserved for Landscape Splines.");
+				}
+				return false;
+			}
+
+			if (!TargetLayer->SupportsEditingTools())
+			{
+				if (Reason)
+				{
+					*Reason = FText::Format(NSLOCTEXT("UnrealEd", "LandscapeLayerEditLayerDoesntSupportEditing", "This layer's type ({0}) doesn't support direct editing."), TargetLayer->GetClass()->GetDisplayNameText());
 				}
 				return false;
 			}
@@ -4237,7 +4250,12 @@ bool FEdModeLandscape::CanEditLayer(FText* Reason /*=nullptr*/, const ULandscape
 	return true;
 }
 
-bool FEdModeLandscape::CanEditTargetLayer(FText* Reason /*=nullptr*/, const ULandscapeEditLayerBase* InLayer /*= nullptr*/)
+bool FEdModeLandscape::CanEditSelectedTargetLayer(FText* Reason /*=nullptr*/, const ULandscapeEditLayerBase* InLayer /*= nullptr*/)
+{
+	return CanEditTargetLayer(Reason, CurrentToolTarget.LayerInfo.Get(), InLayer);
+}
+
+bool FEdModeLandscape::CanEditTargetLayer(FText* Reason /*=nullptr*/, const ULandscapeLayerInfoObject* InLayerInfo  /*=nullptr*/, const ULandscapeEditLayerBase* InLayer /*= nullptr*/)
 {
 	// Target layer is only editable when the edit layer is
 	if (!CanEditLayer(Reason, InLayer))
@@ -4245,7 +4263,7 @@ bool FEdModeLandscape::CanEditTargetLayer(FText* Reason /*=nullptr*/, const ULan
 		return false;
 	}
 
-	if (CurrentToolTarget.TargetType == ELandscapeToolTargetType::Weightmap && CurrentToolTarget.LayerInfo == nullptr)
+	if (CurrentToolTarget.TargetType == ELandscapeToolTargetType::Weightmap && InLayerInfo == nullptr)
 	{
 		if (Reason)
 		{
@@ -4254,25 +4272,6 @@ bool FEdModeLandscape::CanEditTargetLayer(FText* Reason /*=nullptr*/, const ULan
 		return false;
 	}
 	return true;
-}
-
-void FEdModeLandscape::UpdateLandscapeSplines(bool bUpdateOnlySelected /* = false*/)
-{
-	if (HasLandscapeLayersContent())
-	{
-		ALandscape* Landscape = GetLandscape();
-		if (Landscape)
-		{
-			Landscape->UpdateLandscapeSplines(GetCurrentLayerGuid(), bUpdateOnlySelected);
-		}
-	}
-	else
-	{
-		if (CurrentToolTarget.LandscapeInfo.IsValid())
-		{
-			CurrentToolTarget.LandscapeInfo->ApplySplines(bUpdateOnlySelected);
-		}
-	}
 }
 
 FGuid FEdModeLandscape::GetCurrentLayerGuid() const
@@ -4331,7 +4330,7 @@ void FEdModeLandscape::OnLevelActorRemoved(AActor* InActor)
 
 bool LandscapeEditorUtils::SetHeightmapData(ALandscapeProxy* Landscape, const TArray<uint16>& Data)
 {
-	FIntRect ComponentsRect = Landscape->GetBoundingRect() + Landscape->LandscapeSectionOffset;
+	FIntRect ComponentsRect = Landscape->GetBoundingRect() + Landscape->GetSectionBase();
 
 	if (Data.Num() == (1 + ComponentsRect.Width())*(1 + ComponentsRect.Height()))
 	{
@@ -4345,11 +4344,11 @@ bool LandscapeEditorUtils::SetHeightmapData(ALandscapeProxy* Landscape, const TA
 
 bool LandscapeEditorUtils::SetWeightmapData(ALandscapeProxy* Landscape, ULandscapeLayerInfoObject* LayerObject, const TArray<uint8>& Data)
 {
-	FIntRect ComponentsRect = Landscape->GetBoundingRect() + Landscape->LandscapeSectionOffset;
+	FIntRect ComponentsRect = Landscape->GetBoundingRect() + Landscape->GetSectionBase();
 
 	if (Data.Num() == (1 + ComponentsRect.Width())*(1 + ComponentsRect.Height()))
 	{
-		FAlphamapAccessor<false, false> AlphamapAccessor(Landscape->GetLandscapeInfo(), LayerObject);
+		TAlphamapAccessor</*bInUseInterp = */false> AlphamapAccessor(Landscape->GetLandscapeInfo(), LayerObject);
 		AlphamapAccessor.SetData(ComponentsRect.Min.X, ComponentsRect.Min.Y, ComponentsRect.Max.X, ComponentsRect.Max.Y, Data.GetData(), ELandscapeLayerPaintingRestriction::None);
 		return true;
 	}
@@ -4359,7 +4358,7 @@ bool LandscapeEditorUtils::SetWeightmapData(ALandscapeProxy* Landscape, ULandsca
 
 FName FLandscapeTargetListInfo::GetLayerName() const
 {
-	return LayerInfoObj.IsValid() ? LayerInfoObj->LayerName : LayerName;
+	return LayerInfoObj.IsValid() ? LayerInfoObj->GetLayerName() : LayerName;
 }
 
 #undef LOCTEXT_NAMESPACE

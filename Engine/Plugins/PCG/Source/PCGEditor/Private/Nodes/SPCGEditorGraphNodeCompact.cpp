@@ -2,8 +2,8 @@
 
 #include "SPCGEditorGraphNodeCompact.h"
 
-#include "PCGEditorGraphNode.h"
-#include "PCGEditorGraphNodeBase.h"
+#include "Nodes/PCGEditorGraphNode.h"
+#include "Nodes/PCGEditorGraphNodeBase.h"
 #include "PCGEditorStyle.h"
 
 #include "GraphEditorSettings.h"
@@ -219,10 +219,13 @@ void SPCGEditorGraphNodeCompact::UpdateGraphNode()
 	const TSharedRef<SVerticalBox> InnerVerticalBox =
 		SNew(SVerticalBox)
 		+ SVerticalBox::Slot()
-		.MinHeight(Constants::CompactNodeSize)
-		.MaxHeight(Constants::CompactNodeSize)
+		.AutoHeight()
 		[
-			NodeContentOverlay
+			SNew(SBox)
+			.MinDesiredHeight(Constants::CompactNodeSize)
+			[
+				NodeContentOverlay
+			]
 		];
 
 	// Enabled state bar

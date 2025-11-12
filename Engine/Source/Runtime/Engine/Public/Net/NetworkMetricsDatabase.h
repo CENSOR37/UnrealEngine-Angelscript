@@ -7,6 +7,11 @@
 
 #define UE_API ENGINE_API
 
+struct FNetworkMetricsMutator;
+
+template<typename BaseStructT>
+struct [[nodiscard]] TInstancedStruct;
+
 namespace UE::Net
 {
 
@@ -47,6 +52,8 @@ public:
 	UE_API bool SetMinFloat(const FName MetricName, float Value);
 	/* Set the value of a floating point metric if it's bigger than the existing value. */
 	UE_API bool SetMaxFloat(const FName MetricName, float Value);
+	/** Get the value of an existing floating point metric. */
+	UE_API float GetFloat(const FName MetricName);
 	/* Set the value of an existing integer metric. */
 	UE_API bool SetInt(const FName MetricName, int64 Value);
 	/* Set the value of an integer metric if it's smaller than the existing value. */
@@ -55,6 +62,8 @@ public:
 	UE_API bool SetMaxInt(const FName MetricName, int64 Value);
 	/* Increment the value of an existing integer metric. */
 	UE_API bool IncrementInt(const FName MetricName, int64 Value);
+	/** Get the value of an existing integer metric. */
+	UE_API int64 GetInt(const FName MetricName);
 	/* Returns true if a metric has been created in the database. */
 	UE_API bool Contains(const FName MetricName) const;
 
@@ -62,15 +71,22 @@ public:
 	UE_API void ProcessListeners();
 	/* Remove all registered metrics and listeners. */
 	UE_API void Reset();
+	/* Remove all registered listeners. */
+	UE_API void ResetListeners();
 
 	/* Register a listener to be called for a given metric. */
 	UE_API void Register(const FName MetricName, TWeakObjectPtr<UNetworkMetricsBaseListener> Reporter);
 
+	/* Register a mutator with a listener. */
+	UE_API void RegisterMutator(TWeakObjectPtr<UNetworkMetricsBaseListener> Listener, const TInstancedStruct<FNetworkMetricsMutator>& Mutator);
+
 private:
-	/* Return true if the report interval time for a listener has elapsed. */
+	/* Return true if the report interval time for a listener has elapsed, and update its last reported time if it has. */
 	bool HasReportIntervalPassed(double CurrentTimeSeconds, UNetworkMetricsBaseListener* Listener);
 
 	enum class EMetricType { Integer, Float };
+
+	void AddMetricToSnapshot(UE::Net::FNetworkMetricSnapshot& Snapshot, const FName MetricName, const EMetricType MetricType);
 
 	TMap<FName, EMetricType> MetricTypes;
 
@@ -82,6 +98,7 @@ private:
 	/* The time, in seconds, metrics were reported to a listener. */
 	TMap<TWeakObjectPtr<UNetworkMetricsBaseListener>, double> LastReportListener;
 
+	// Map of listeners to metrics registered with them. A listener may have an entry with an empty set if it has no metrics but some mutators registered. */
 	TMap<TWeakObjectPtr<UNetworkMetricsBaseListener>, TSet<FNameAndType>> ListenersToMetrics;
 };
 
@@ -141,7 +158,7 @@ class UNetworkMetricsBaseListener : public UObject
 
 public:
 	UE_API UNetworkMetricsBaseListener();
-	virtual ~UNetworkMetricsBaseListener() = default;
+	virtual ~UNetworkMetricsBaseListener();
 
 	/* Set the interval, in seconds, between calling Report(). */
 	void SetInterval(double Seconds)
@@ -158,11 +175,49 @@ public:
 		return IntervalSeconds;
 	}
 
+	const TArray<TInstancedStruct<FNetworkMetricsMutator>>& GetMutators() const
+	{
+		return Mutators;
+	}
+
+	TArray<TInstancedStruct<FNetworkMetricsMutator>>& GetMutators()
+	{
+		return Mutators;
+	}
+
 	virtual void Report(const UE::Net::FNetworkMetricSnapshot& Snapshot) {};
 
 private:
 	UPROPERTY(Config)
 	double IntervalSeconds;
+
+	/** List of optional mutators for this listener. Configure them via UNetworkMetricsConfig. */
+	UPROPERTY()
+	TArray<TInstancedStruct<FNetworkMetricsMutator>> Mutators;
+};
+
+/** 
+ * A metrics listener that prints stats to a log statement at a fixed frequency to the LogNetworkMetrics log category.
+ *
+ * To use UNetworkMetricsLog in a configuration file, the class must be used when registering a listener:
+ * 
+ * [/Script/Engine.NetworkMetricsConfig]
+ * +Listeners=(MetricName=ExampleMetric, ClassName=/Script/Engine.NetworkMetricsLog)
+ *
+ * Additionally, the following log category must be set:
+ *
+ * [Core.Log]
+ * LogNetworkMetrics=Log
+ */
+UCLASS(MinimalAPI)
+class UNetworkMetricsLog : public UNetworkMetricsBaseListener
+{
+	GENERATED_BODY()
+
+public:
+	virtual ~UNetworkMetricsLog() = default;
+
+	UE_API virtual void Report(const UE::Net::FNetworkMetricSnapshot& Snapshot);
 };
 
 /**
@@ -211,6 +266,21 @@ public:
 
 private:
 	int32 CategoryIndex;
+};
+
+/** A metrics listener that writes a metric to the 'Replication' CSV category. */
+UCLASS(MinimalAPI)
+class UNetworkMetricsCSV_Replication : public UNetworkMetricsCSV
+{
+	GENERATED_BODY()
+
+public:
+	UNetworkMetricsCSV_Replication()
+	{
+		SetCategory("Replication");
+	}
+
+	virtual ~UNetworkMetricsCSV_Replication() = default;
 };
 
 /**

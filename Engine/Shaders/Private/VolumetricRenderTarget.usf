@@ -372,11 +372,35 @@ void ReconstructVolumetricRenderTargetPS(
 			}
 			else if (bValidPreviousUVs)
 			{
-				RGBA = SafeSamplePreviousFrameVolumetricTexture(PrevScreenUVs);
-				RGBA2 = SafeSamplePreviousFrameVolumetricSecondaryTexture(PrevScreenUVs);
-				DepthData = HistoryDepthData;
+				float4 ReprojRGBA = SafeSamplePreviousFrameVolumetricTexture(PrevScreenUVs);
+				float4 ReprojRGBA2 = SafeSamplePreviousFrameVolumetricSecondaryTexture(PrevScreenUVs);
+				FDepthData ReprojDepthData = HistoryDepthData;
 
-				if (!(all(IsFinite(RGBA)) && all(IsFinite(float2(DepthData.CloudFrontDepthFromViewKm, DepthData.SceneDepthFromViewKm)))))
+				// Min and Max the reprojected data to avoid reprojection issues. But this is too much constraint to use only the new sample as it causes jittering...
+				//if(false)
+				//{
+				//	float4 MinRGBA = min(NewRGBA, NewRGBA2);
+				//	float4 MaxRGBA = max(NewRGBA, NewRGBA2);
+				//	ReprojRGBA = clamp(ReprojRGBA, MinRGBA, MaxRGBA);
+				//	ReprojRGBA2 = clamp(ReprojRGBA2, MinRGBA, MaxRGBA);
+				//}
+
+				// Ignore reprojected samples with too large of a min depth difference that have been missed by dissoclusion.
+				// Those samples are considered as an edge so we skip because it might reproject bad bilinearly filtered data over the background and use the new incoming data.
+				// This is an attempt to fix missing cloud over sky background around close moving meshes. 
+				// It should hopefully not disrupt forced bilinear filtering of background clouds (when depth is > MinimumDistanceKmToDisableDisoclusion).
+				if (abs(NewDepthData.MinMaxViewDepthKm.x - HistoryDepthData.MinMaxViewDepthKm.x) > 1.0f)
+				{
+					ReprojRGBA = NewRGBA;// +float4(0.2, 0, 0, 0);
+					ReprojRGBA2 = NewRGBA2;
+					ReprojDepthData = NewDepthData;
+				}
+
+				RGBA = ReprojRGBA;
+				RGBA2 = ReprojRGBA2;
+				DepthData = ReprojDepthData;
+
+				if (!(all(IsFinite(RGBA)) && all(IsFinite(RGBA2)) && all(IsFinite(float2(DepthData.CloudFrontDepthFromViewKm, DepthData.SceneDepthFromViewKm)))))
 				{
 					RGBA = float4(0.0f, 0.0f, 0.0f, 1.0f);
 					RGBA2 = float4(0.0f, 0.0f, 0.0f, 1.0f);
@@ -671,7 +695,7 @@ float4 ApplyFogToCloudSampleFromVPosAndDepth(float2 SVPos, float DepthKilometer,
 #endif
 
 #if PERMUTATION_APPLY_LOCAL_FOG_VOLUME
-	uint2 TilePos = SVPosition / LFVTilePixelSize.xx;
+	uint2 TilePos = (SVPosition - View.ViewRectMin.xy) / LFVTilePixelSize.xx; // Remove view rect min as we take the view pixel to sample the tiled LFV culling result
 	float4 LFVContribution = GetLFVContribution(PrimaryView, TilePos, FogSampleWorldPositionRelativeToCameraCm);
 	if (LFVRenderInVolumetricFog > 0)
 	{
@@ -1020,7 +1044,7 @@ void ComposeVolumetricRTOverScenePS(
 
 	// We only want to run the special "cloud over water" code path on actual water pixels, otherwise depth threshold can cause visual issues.
 	// However, with Forward Shading, we do not have access to the gbuffer: so we still run that simple water depth test to occlude cloud on forrground meshes. Not the perfect but it will work in most cases.
-#if SUBTRATE_GBUFFER_FORMAT==1
+#if SUBSTRATE_GBUFFER_FORMAT==1
 	FSubstrateAddressing SubstrateAddressing = GetSubstratePixelDataByteOffset(PixelPos, uint2(View.BufferSizeAndInvSize.xy), Substrate.MaxBytesPerPixel);
 	FSubstratePixelHeader SubstratePixelHeader = UnpackSubstrateHeaderIn(Substrate.MaterialTextureArray, SubstrateAddressing, Substrate.TopLayerTexture);
 	const bool bIsWaterPixel = SubstratePixelHeader.IsSingleLayerWater();

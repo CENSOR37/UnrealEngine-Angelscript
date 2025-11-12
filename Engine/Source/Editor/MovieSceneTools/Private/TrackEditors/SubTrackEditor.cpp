@@ -550,7 +550,7 @@ bool FSubTrackEditor::HandleAssetAdded(UObject* Asset, const FGuid& TargetObject
 		return true;
 	}
 
-	FNotificationInfo Info(FText::Format( LOCTEXT("InvalidSequence", "Invalid level sequence {0}. There could be a circular dependency."), Sequence->GetDisplayName()));	
+	FNotificationInfo Info(FText::Format( LOCTEXT("InvalidSequence", "Invalid level sequence {0}. There could be a circular dependency or the sequences are not compatible."), Sequence->GetDisplayName()));	
 	Info.bUseLargeFont = false;
 	FSlateNotificationManager::Get().AddNotification(Info);
 
@@ -730,6 +730,12 @@ void FSubTrackEditor::OnRelease()
 	{
 		GLevelEditorModeTools().DeactivateMode(FSubTrackEditorMode::ModeName);
 	}
+
+	if (!GetSequencer())
+	{
+		return;
+	}
+	
 	GetSequencer()->GetViewModel()->GetSelection()->TrackArea.OnChanged.RemoveAll(this);
 
 	SectionsWithPreviews.Empty();
@@ -1354,10 +1360,6 @@ void FSubTrackEditor::UpdateOrigin(FVector InPosition, FRotator InRotation)
 	
 	// @todo Sequencer - The sequencer probably should have taken care of this
 	MovieSceneSequence->SetFlags(RF_Transactional);
-	
-	// Create a transaction record because we are about to add keys
-	const bool bShouldActuallyTransact = !GIsTransacting;		// Don't transact if we're recording in a PIE world.  That type of keyframe capture cannot be undone.
-	FScopedTransaction AutoKeyTransaction( NSLOCTEXT("AnimatablePropertyTool", "PropertyChanged", "Animatable Property Changed"), bShouldActuallyTransact);
 
 	TArray<UMovieSceneSubSection*> SectionsToKey;
 
@@ -1400,22 +1402,19 @@ void FSubTrackEditor::UpdateOrigin(FVector InPosition, FRotator InRotation)
 void FSubTrackEditor::ResetSectionPreviews()
 {
 	bool bSectionReverted = false;
-
-	// Create a transaction record because we are about to add keys
-	const bool bShouldActuallyTransact = !GIsTransacting;		// Don't transact if we're recording in a PIE world.  That type of keyframe capture cannot be undone.
-	FScopedTransaction OriginPreviewResetTransaction( NSLOCTEXT("AnimatablePropertyTool", "PropertyChanged", "Animatable Property Changed"), bShouldActuallyTransact);
 	
-	for(UMovieSceneSubSection* SubSection : SectionsWithPreviews)
+	for (UMovieSceneSubSection* SubSection : SectionsWithPreviews)
 	{
-		if(!SubSection)
+		if (SubSection && (SubSection->GetKeyPreviewPosition().IsSet() || SubSection->GetKeyPreviewRotation().IsSet()))
 		{
-			continue;
+			SubSection->ResetKeyPreviewRotationAndLocation();
+			SubSection->Modify(false);
+			SubSection->MarkAsChanged();
+			bSectionReverted = true;
 		}
-		SubSection->ResetKeyPreviewRotationAndLocation();
-		SubSection->Modify(false);
-		SubSection->MarkAsChanged();
-		bSectionReverted = true;
 	}
+
+	SectionsWithPreviews.Empty();
 
 	FSubTrackEditorMode* EditorMode = static_cast<FSubTrackEditorMode*>(GLevelEditorModeTools().GetActiveMode(FSubTrackEditorMode::ModeName));
 
@@ -1424,7 +1423,7 @@ void FSubTrackEditor::ResetSectionPreviews()
 		EditorMode->ClearCachedCoordinates();
 	}
 	
-	if(bSectionReverted)
+	if (bSectionReverted)
 	{
 		GetSequencer()->NotifyMovieSceneDataChanged(EMovieSceneDataChangeType::TrackValueChanged);		
 	}
@@ -1695,7 +1694,7 @@ FKeyPropertyResult FSubTrackEditor::AddKeyInternal(FFrameNumber KeyTime, UMovieS
 		return KeyPropertyResult;
 	}
 
-	FNotificationInfo Info(FText::Format( LOCTEXT("InvalidSequence", "Invalid level sequence {0}. There could be a circular dependency."), InMovieSceneSequence->GetDisplayName()));
+	FNotificationInfo Info(FText::Format( LOCTEXT("InvalidSequence", "Invalid level sequence {0}. There could be a circular dependency or the sequences are not compatible."), InMovieSceneSequence->GetDisplayName()));
 	Info.bUseLargeFont = false;
 	FSlateNotificationManager::Get().AddNotification(Info);
 

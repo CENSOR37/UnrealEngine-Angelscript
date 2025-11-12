@@ -3,12 +3,11 @@
 #include <tuple>
 #include <type_traits>
 #include <utility>
-#include "Templates/IsConst.h"
 #include "Templates/UnrealTypeTraits.h"
+#include "DataStorage/Queries/Description.h"
+#include "DataStorage/Queries/Types.h"
 #include "Elements/Interfaces/TypedElementDataStorageCompatibilityInterface.h"
 #include "Elements/Interfaces/TypedElementQueryStorageInterfaces.h"
-#include "Elements/Common/TypedElementQueryDescription.h"
-#include "Elements/Common/TypedElementQueryTypes.h"
 
 namespace UE::Editor::DataStorage::Queries
 {
@@ -35,7 +34,7 @@ namespace UE::Editor::DataStorage::Queries
 		constexpr EQueryAccessType GetAccessType()
 		{
 			using BaseType = typename std::remove_reference_t<Type>;
-			if constexpr (TIsConst<BaseType>::Value)
+			if constexpr (std::is_const_v<BaseType>)
 			{
 				return EQueryAccessType::ReadOnly;
 			}
@@ -60,7 +59,7 @@ namespace UE::Editor::DataStorage::Queries
 			{
 				EnumAddFlags(Result, EQueryDependencyFlags::AlwaysRefresh);
 			}
-			if constexpr (TIsConst<BaseType>::Value)
+			if constexpr (std::is_const_v<BaseType>)
 			{
 				EnumAddFlags(Result, EQueryDependencyFlags::ReadOnly);
 			}
@@ -229,7 +228,7 @@ namespace UE::Editor::DataStorage::Queries
 
 	void FQueryContextForwarder::PushCommand(void(* CommandFunction)(void*), void* CommandData)
 	{
-    		return ParentContext.PushCommand(CommandFunction, CommandData);
+		return ParentContext.PushCommand(CommandFunction, CommandData);
 	}
 
 	//
@@ -1035,7 +1034,7 @@ namespace UE::Editor::DataStorage::Queries
 			Query.Callback.Phase = Processor.Phase;
 			Query.Callback.Group = Processor.Group;
 			Query.Callback.ActivationName = Processor.ActivationName;
-			Query.Callback.ActivationCount = Processor.ActivationName.IsNone() ? 255 : 0;
+			Query.Callback.Active = Processor.ActivationName.IsNone();
 			if (!Processor.BeforeGroup.IsNone())
 			{
 				Query.Callback.BeforeGroups.Add(Processor.BeforeGroup);
@@ -1061,7 +1060,7 @@ namespace UE::Editor::DataStorage::Queries
 				break;
 			}
 			Query.Callback.ActivationName = Observer.ActivationName;
-			Query.Callback.ActivationCount = Observer.ActivationName.IsNone() ? 255 : 0;
+			Query.Callback.Active = Observer.ActivationName.IsNone();
 			Query.Callback.MonitoredType = Observer.Monitor;
 			Query.Callback.ExecutionMode = Observer.ExecutionMode;
 		}
@@ -1078,7 +1077,7 @@ namespace UE::Editor::DataStorage::Queries
 				break;
 			}
 			Query.Callback.ActivationName = PhaseAmble.ActivationName;
-			Query.Callback.ActivationCount = PhaseAmble.ActivationName.IsNone() ? 255 : 0;
+			Query.Callback.Active = PhaseAmble.ActivationName.IsNone();
 			Query.Callback.Phase = PhaseAmble.Phase;
 			Query.Callback.ExecutionMode = PhaseAmble.ExecutionMode;
 		}
@@ -1306,3 +1305,7 @@ e.g. void(ISubqueryContext& Context, RowHandle Row, ColumnType0& ColumnA, const 
 		};
 	}
 } // namespace UE::Editor::DataStorage::Queries
+
+#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_7
+#include "Templates/IsConst.h"
+#endif

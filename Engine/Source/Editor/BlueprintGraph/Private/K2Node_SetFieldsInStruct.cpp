@@ -35,6 +35,8 @@
 #include "UObject/StructOnScope.h"
 #include "UObject/UnrealType.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(K2Node_SetFieldsInStruct)
+
 class FBlueprintActionDatabaseRegistrar;
 struct FLinearColor;
 
@@ -90,9 +92,22 @@ public:
 		}
 	}
 
-	virtual void RegisterNets(FKismetFunctionContext& Context, UEdGraphNode* Node) override
+	virtual void RegisterNets(FKismetFunctionContext& Context, UEdGraphNode* InNode) override
 	{
-		FKCHandler_MakeStruct::RegisterNets(Context, Node);
+		UK2Node_SetFieldsInStruct* Node = CastChecked<UK2Node_SetFieldsInStruct>(InNode);
+		if (nullptr == Node->StructType)
+		{
+			CompilerContext.MessageLog.Error(*LOCTEXT("MakeStruct_UnknownStructure_Error", "Unknown structure to break for @@").ToString(), Node);
+			return;
+		}
+	
+		if (!UEdGraphSchema_K2::IsAllowableBlueprintVariableType(Node->StructType, Node->IsIntermediateNode()))
+		{
+			CompilerContext.MessageLog.Error(*LOCTEXT("MakeStruct_Error", "The structure @@ is not declared as BlueprintType - consider USTRUCT(BlueprintType) in C++ or resaving the asset").ToString(), Node);
+			return;
+		}
+
+		FKCHandler_MakeStruct::RegisterNetsImpl(Context, Node);
 
 		if (UEdGraphPin* ReturnPin = Node->FindPin(SetFieldsInStructHelper::StructOutPinName()))
 		{
@@ -243,7 +258,18 @@ void UK2Node_SetFieldsInStruct::ValidateNodeDuringCompilation(FCompilerResultsLo
 			{
 				if (FProperty* BoundProperty = GetterNode->GetPropertyForVariable())
 				{
-					if (BoundProperty->HasAnyPropertyFlags(CPF_BlueprintReadOnly))
+					const bool bIsFunctionInput =
+						!BoundProperty->HasAnyPropertyFlags(CPF_ReturnParm) &&
+						(!BoundProperty->HasAnyPropertyFlags(CPF_OutParm) || BoundProperty->HasAnyPropertyFlags(CPF_ReferenceParm))
+					;
+
+					const bool bIsReadOnly =
+						BoundProperty->HasAnyPropertyFlags(CPF_BlueprintReadOnly)
+					;
+
+					// Function input parameters generally get tagged as readonly by the compiler.
+					// If they're actually input/ouput reference parameters, then we can make an exception here.
+					if (bIsReadOnly && !bIsFunctionInput)
 					{
 						// TODO, This should REALLY be an error, but too much code may have been written not following this standard.
 						FText ErrorMessage = LOCTEXT("SetStructFields_StructIsConst", "The @@ is a Read Only property and can not be modified directly.");

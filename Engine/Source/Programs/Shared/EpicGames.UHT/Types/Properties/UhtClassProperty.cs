@@ -1,5 +1,6 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
+using System;
 using System.Text;
 using EpicGames.Core;
 using EpicGames.UHT.Tables;
@@ -37,9 +38,13 @@ namespace EpicGames.UHT.Types
 		}
 
 		/// <inheritdoc/>
-		public override string? GetForwardDeclarations()
+		public override void CollectReferencesInternal(IUhtReferenceCollector collector, bool addForwardDeclarations, bool isTemplateProperty)
 		{
-			return MetaClass != null ? $"class {MetaClass.SourceName};" : null;
+			base.CollectReferencesInternal(collector, addForwardDeclarations, isTemplateProperty);
+			if (addForwardDeclarations && MetaClass != null)
+			{
+				collector.AddForwardDeclaration(MetaClass);
+			}
 		}
 
 		/// <inheritdoc/>
@@ -96,7 +101,7 @@ namespace EpicGames.UHT.Types
 					}
 					else
 					{
-						builder.Append(Class.SourceName);
+						builder.Append(Class.Namespace.FullSourceName).Append(Class.SourceName);
 					}
 					break;
 
@@ -114,20 +119,74 @@ namespace EpicGames.UHT.Types
 		/// <inheritdoc/>
 		public override StringBuilder AppendMemberDecl(StringBuilder builder, IUhtPropertyMemberContext context, string name, string nameSuffix, int tabs)
 		{
-			return AppendMemberDecl(builder, context, name, nameSuffix, tabs, "FClassPropertyParams");
+			return AppendMemberDecl(builder, context, name, nameSuffix, tabs, IsVerseClassType(CppForm) ? "FVerseClassPropertyParams" : "FClassPropertyParams");
 		}
 
 		/// <inheritdoc/>
 		public override StringBuilder AppendMemberDef(StringBuilder builder, IUhtPropertyMemberContext context, string name, string nameSuffix, string? offset, int tabs)
 		{
-			string paramsGenFlags = CppForm == UhtObjectCppForm.TObjectPtrClass
-				? "UECodeGen_Private::EPropertyGenFlags::Class | UECodeGen_Private::EPropertyGenFlags::ObjectPtr"
-				: "UECodeGen_Private::EPropertyGenFlags::Class";
-			AppendMemberDefStart(builder, context, name, nameSuffix, offset, tabs, "FClassPropertyParams", paramsGenFlags);
-			AppendMemberDefRef(builder, context, Class, false);
-			AppendMemberDefRef(builder, context, MetaClass, false);
+			string paramsGenFlags = CppForm switch
+			{
+				UhtObjectCppForm.NativeClass or
+				UhtObjectCppForm.TSoftClassPtr or
+				UhtObjectCppForm.TSubclassOf
+					=> "UECodeGen_Private::EPropertyGenFlags::Class",
+
+				UhtObjectCppForm.TObjectPtrClass
+					=> "UECodeGen_Private::EPropertyGenFlags::Class | UECodeGen_Private::EPropertyGenFlags::ObjectPtr",
+
+				UhtObjectCppForm.VerseType or
+				UhtObjectCppForm.VerseSubtype or
+				UhtObjectCppForm.VerseCastableType or
+				UhtObjectCppForm.VerseCastableSubtype or
+				UhtObjectCppForm.VerseConcreteType or
+				UhtObjectCppForm.VerseConcreteSubtype
+					=> "UECodeGen_Private::EPropertyGenFlags::VerseType",
+
+				UhtObjectCppForm.NativeObject or
+				UhtObjectCppForm.TObjectPtrObject or
+				UhtObjectCppForm.TSoftObjectPtr or
+				UhtObjectCppForm.TInterfaceInstance or
+				_
+					=> throw new NotImplementedException(),
+			};
+
+			bool isVerseClassTypeProperty = IsVerseClassType(CppForm);
+			AppendMemberDefStart(builder, context, name, nameSuffix, offset, tabs, isVerseClassTypeProperty ? "FVerseClassPropertyParams" : "FClassPropertyParams", paramsGenFlags);
+			AppendMemberDefRef(builder, context, Class, Exporters.CodeGen.UhtSingletonType.Unregistered);
+			AppendMemberDefRef(builder, context, MetaClass, Exporters.CodeGen.UhtSingletonType.Unregistered);
+
+			if (isVerseClassTypeProperty)
+			{
+				string requiresConcreteValue = CppForm == UhtObjectCppForm.VerseConcreteType || CppForm == UhtObjectCppForm.VerseConcreteSubtype ? "true" : "false";
+				string requiresCastableValue = CppForm == UhtObjectCppForm.VerseCastableType || CppForm == UhtObjectCppForm.VerseCastableSubtype ? "true" : "false";
+				builder.Append($"{requiresConcreteValue}, ");
+				builder.Append($"{requiresCastableValue}, ");
+			}
+
 			AppendMemberDefEnd(builder, context, name, nameSuffix);
 			return builder;
+		}
+
+		/// <inheritdoc/>
+		public override StringBuilder AppendConstInitMemberDef(StringBuilder builder, IUhtPropertyMemberContext context, string name, string nameSuffix, Action<StringBuilder>? outerFunc, string? offset, int tabs)
+		{
+			AppendConstInitMemberDefStart(builder, context, name, nameSuffix, outerFunc, offset, tabs);
+			AppendMemberDefRef(builder, context, Class, Exporters.CodeGen.UhtSingletonType.ConstInit);
+			AppendMemberDefRef(builder, context, MetaClass, Exporters.CodeGen.UhtSingletonType.ConstInit);
+			AppendConstInitMemberDefEnd(builder, context);
+			return builder;
+		}
+
+		private static bool IsVerseClassType(UhtObjectCppForm cppForm)
+		{
+			return cppForm == UhtObjectCppForm.VerseConcreteType
+				|| cppForm == UhtObjectCppForm.VerseConcreteSubtype
+				|| cppForm == UhtObjectCppForm.VerseCastableType
+				|| cppForm == UhtObjectCppForm.VerseCastableSubtype
+				|| cppForm == UhtObjectCppForm.VerseType
+				|| cppForm == UhtObjectCppForm.VerseSubtype;
+
 		}
 
 		/// <inheritdoc/>

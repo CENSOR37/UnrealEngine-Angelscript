@@ -9,6 +9,8 @@
 #include "StateTreeEditorNode.h"
 #include "StateTreeEditorPropertyBindings.generated.h"
 
+#define UE_API STATETREEEDITORMODULE_API
+
 enum class EStateTreeNodeFormatting : uint8;
 class IStateTreeEditorPropertyBindingsOwner;
 enum class EStateTreeVisitor : uint8;
@@ -17,7 +19,7 @@ enum class EStateTreeVisitor : uint8;
  * Editor representation of all property bindings in a StateTree
  */
 USTRUCT()
-struct STATETREEEDITORMODULE_API FStateTreeEditorPropertyBindings : public FPropertyBindingBindingCollection
+struct FStateTreeEditorPropertyBindings : public FPropertyBindingBindingCollection
 {
 	GENERATED_BODY()
 
@@ -40,16 +42,34 @@ struct STATETREEEDITORMODULE_API FStateTreeEditorPropertyBindings : public FProp
 	}
 
 	//~ Begin FPropertyBindingBindingCollection overrides
-	virtual int32 GetNumBindableStructDescriptors() const override;
-	virtual const FPropertyBindingBindableStructDescriptor* GetBindableStructDescriptorFromHandle(FConstStructView InSourceHandleView) const override;
+	UE_API virtual int32 GetNumBindableStructDescriptors() const override;
+	UE_API virtual const FPropertyBindingBindableStructDescriptor* GetBindableStructDescriptorFromHandle(FConstStructView InSourceHandleView) const override;
 
-	virtual int32 GetNumBindings() const override;
-	virtual void ForEachBinding(TFunctionRef<void(const FPropertyBindingBinding& Binding)> InFunction) const override;
-	virtual void ForEachBinding(FPropertyBindingIndex16 InBegin, FPropertyBindingIndex16 InEnd, TFunctionRef<void(const FPropertyBindingBinding& Binding, const int32 BindingIndex)> InFunction) const override;
-	virtual void ForEachMutableBinding(TFunctionRef<void(FPropertyBindingBinding& Binding)> InFunction) override;
-	virtual void VisitBindings(TFunctionRef<EVisitResult(const FPropertyBindingBinding& Binding)> InFunction) const override;
-	virtual void VisitMutableBindings(TFunctionRef<EVisitResult(FPropertyBindingBinding& Binding)> InFunction) override;
+	UE_API virtual int32 GetNumBindings() const override;
+	UE_API virtual void ForEachBinding(TFunctionRef<void(const FPropertyBindingBinding& Binding)> InFunction) const override;
+	UE_API virtual void ForEachBinding(FPropertyBindingIndex16 InBegin, FPropertyBindingIndex16 InEnd, TFunctionRef<void(const FPropertyBindingBinding& Binding, const int32 BindingIndex)> InFunction) const override;
+	UE_API virtual void ForEachMutableBinding(TFunctionRef<void(FPropertyBindingBinding& Binding)> InFunction) override;
+	UE_API virtual void VisitBindings(TFunctionRef<EVisitResult(const FPropertyBindingBinding& Binding)> InFunction) const override;
+	UE_API virtual void VisitMutableBindings(TFunctionRef<EVisitResult(FPropertyBindingBinding& Binding)> InFunction) override;
 	//~ End FPropertyBindingBindingCollection overrides
+
+	/**
+	 * Adds binding between PropertyFunction of the provided type and destination path.
+	 * @param InPropertyFunctionNodeStruct Struct of PropertyFunction.
+	 * @param InSourcePathSegments Binding source property path segments.
+	 * @param InTargetPath Binding target property path.
+	 * @return Constructed binding source property path.
+	 */
+	UE_API FPropertyBindingPath AddFunctionBinding(const UScriptStruct* InPropertyFunctionNodeStruct, TConstArrayView<FPropertyBindingPathSegment> InSourcePathSegments, const FPropertyBindingPath& InTargetPath);
+
+	/**
+	 * Adds an output binding between source and target path.
+	 * Output Binding will copy value from target to source
+	 * @param InSourcePath Binding source property path segments.
+	 * @param InTargetPath Binding target property path.
+	 * @return Constructed Binding.
+	 */
+	UE_API const FStateTreePropertyPathBinding* AddOutputBinding(const FPropertyBindingPath& InSourcePath, const FPropertyBindingPath& InTargetPath);
 
 PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	/**
@@ -72,14 +92,7 @@ PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	{
 	}
 
-	/**
-	 * Adds binding between PropertyFunction of the provided type and destination path.
-	 * @param InPropertyFunctionNodeStruct Struct of PropertyFunction.
-	 * @param InSourcePathSegments Binding source property path segments.
-	 * @param InTargetPath Binding target property path.
-	 * @return Constructed binding source property path.
-	 */
-	FPropertyBindingPath AddFunctionBinding(const UScriptStruct* InPropertyFunctionNodeStruct, TConstArrayView<FPropertyBindingPathSegment> InSourcePathSegments, const FPropertyBindingPath& InTargetPath);
+	
 	UE_DEPRECATED(5.6, "Use AddFunctionBinding taking FPropertyBindingPath instead")
 	FStateTreePropertyPath AddFunctionPropertyBinding(const UScriptStruct* InPropertyFunctionNodeStruct, TConstArrayView<FPropertyBindingPathSegment> InSourcePathSegments, const FStateTreePropertyPath& InTargetPath)
 	{
@@ -106,12 +119,11 @@ PRAGMA_DISABLE_DEPRECATION_WARNINGS
 		return HasBinding(TargetPath, SearchMode);
 	}
 
-	/**
-	 * @return binding to the target path.
-	 */
-	const FStateTreePropertyPathBinding* FindPropertyBinding(const FPropertyBindingPath& TargetPath, ESearchMode SearchMode = ESearchMode::Exact) const;
-	UE_DEPRECATED(5.6, "Use the version taking FPropertyBindingPath instead")
-	const FStateTreePropertyPathBinding* FindPropertyBinding(const FStateTreePropertyPath& TargetPath, ESearchMode SearchMode = ESearchMode::Exact) const;
+	UE_DEPRECATED(5.6, "Use FindBinding taking FPropertyBindingPath instead")
+	UE_API const FStateTreePropertyPathBinding* FindPropertyBinding(const FStateTreePropertyPath& TargetPath, ESearchMode SearchMode = ESearchMode::Exact) const
+	{
+		return static_cast<const FStateTreePropertyPathBinding*>(FindBinding(TargetPath, SearchMode));
+	}
 
 	/**
 	 * @return Source path for given target path, or null if binding does not exists.
@@ -140,18 +152,15 @@ PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	void RemoveUnusedBindings(const TMap<FGuid, const FStateTreeDataView>& ValidStructs)
 	{
 	}
-
-	UE_DEPRECATED(5.5, "Use GetPropertyBindingsFor returning pointers instead.")
-	void GetPropertyBindingsFor(const FGuid StructID, TArray<FStateTreePropertyPathBinding>& OutBindings) const;
 PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 protected:
 	//~ Begin FPropertyBindingBindingCollection overrides
 	virtual FPropertyBindingBinding* AddBindingInternal(const FPropertyBindingPath& InSourcePath, const FPropertyBindingPath& InTargetPath) override;
-	virtual void CopyBindingsInternal(const FGuid InFromStructID, const FGuid InToStructID) override;
-	virtual void RemoveBindingsInternal(TFunctionRef<bool(FPropertyBindingBinding&)> InPredicate) override;
-	virtual bool HasBindingInternal(TFunctionRef<bool(const FPropertyBindingBinding&)> InPredicate) const override;
-	virtual const FPropertyBindingBinding* FindBindingInternal(TFunctionRef<bool(const FPropertyBindingBinding&)> InPredicate) const override;
+	UE_API virtual void CopyBindingsInternal(const FGuid InFromStructID, const FGuid InToStructID) override;
+	UE_API virtual void RemoveBindingsInternal(TFunctionRef<bool(FPropertyBindingBinding&)> InPredicate) override;
+	UE_API virtual bool HasBindingInternal(TFunctionRef<bool(const FPropertyBindingBinding&)> InPredicate) const override;
+	UE_API virtual const FPropertyBindingBinding* FindBindingInternal(TFunctionRef<bool(const FPropertyBindingBinding&)> InPredicate) const override;
 	//~ Begin FPropertyBindingBindingCollection overrides
 
 private:
@@ -179,7 +188,7 @@ struct UE_DEPRECATED(5.6, "Use FPropertyCreationDesc instead") FStateTreeEditorP
 	const void* SourceContainerAddress = nullptr;
 };
 
-class STATETREEEDITORMODULE_API IStateTreeEditorPropertyBindingsOwner : public IPropertyBindingBindingCollectionOwner
+class IStateTreeEditorPropertyBindingsOwner : public IPropertyBindingBindingCollectionOwner
 {
 	GENERATED_BODY()
 
@@ -251,15 +260,17 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 // Currently FStateTreeEditorPropertyBindings is meant to be used as a member for just to store things,
 // IStateTreeEditorPropertyBindingsOwner is meant return model specific stuff,
 // and IStateTreeBindingLookup is used in non-editor code and it cannot be in FStateTreeEditorPropertyBindings because bindings don't know about the owner.
-struct STATETREEEDITORMODULE_API FStateTreeBindingLookup : public IStateTreeBindingLookup
+struct FStateTreeBindingLookup : public IStateTreeBindingLookup
 {
-	FStateTreeBindingLookup(const IStateTreeEditorPropertyBindingsOwner* InBindingOwner);
+	UE_API FStateTreeBindingLookup(const IStateTreeEditorPropertyBindingsOwner* InBindingOwner);
 
 	const IStateTreeEditorPropertyBindingsOwner* BindingOwner = nullptr;
 
-	virtual const FPropertyBindingPath* GetPropertyBindingSource(const FPropertyBindingPath& InTargetPath) const override;
-	virtual FText GetPropertyPathDisplayName(const FPropertyBindingPath& InTargetPath, EStateTreeNodeFormatting Formatting) const override;
-	virtual FText GetBindingSourceDisplayName(const FPropertyBindingPath& InTargetPath, EStateTreeNodeFormatting Formatting) const override;
-	virtual const FProperty* GetPropertyPathLeafProperty(const FPropertyBindingPath& InPath) const override;
+	UE_API virtual const FPropertyBindingPath* GetPropertyBindingSource(const FPropertyBindingPath& InTargetPath) const override;
+	UE_API virtual FText GetPropertyPathDisplayName(const FPropertyBindingPath& InTargetPath, EStateTreeNodeFormatting Formatting) const override;
+	UE_API virtual FText GetBindingSourceDisplayName(const FPropertyBindingPath& InTargetPath, EStateTreeNodeFormatting Formatting) const override;
+	UE_API virtual const FProperty* GetPropertyPathLeafProperty(const FPropertyBindingPath& InPath) const override;
 
 };
+
+#undef UE_API

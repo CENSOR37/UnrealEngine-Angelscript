@@ -3,7 +3,7 @@
 #include "InterchangeMaterialXPipeline.h"
 
 #include "InterchangeImportModule.h"
-#include "InterchangeMaterialDefinitions.h"
+#include "MaterialX/InterchangeMaterialXDefinitions.h"
 #include "InterchangeMaterialFactoryNode.h"
 #include "InterchangePipelineLog.h"
 
@@ -11,12 +11,16 @@
 #include "Materials/MaterialFunction.h"
 #include "Misc/PackageName.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(InterchangeMaterialXPipeline)
+
 #define MATERIALX_FUNCTIONS_SUBSTRATE_PATH(Name)  \
 	constexpr const TCHAR* Name##FunctionsPath = TEXT("/InterchangeAssets/Functions/") TEXT("MX_") TEXT(#Name) TEXT(".") TEXT("MX_") TEXT(#Name);  \
 	constexpr const TCHAR* Name##SubstratePath = TEXT("/InterchangeAssets/Substrate/") TEXT("MX_") TEXT(#Name) TEXT(".") TEXT("MX_") TEXT(#Name);
 
 #define MATERIALX_MATERIALFUNCTION_PATH(Name) \
 	!MaterialXSettings->bIsSubstrateEnabled ? Name##FunctionsPath : Name##SubstratePath
+
+namespace mx = MaterialX;
 
 namespace
 {
@@ -36,15 +40,21 @@ namespace
 	constexpr const TCHAR* DisplacementFunctionsPath = TEXT("/InterchangeAssets/Functions/MX_Displacement.MX_Displacement");
 	constexpr const TCHAR* DisplacementSubstratePath = TEXT("/InterchangeAssets/Functions/MX_Displacement.MX_Displacement");
 	
+	// will act differently, we have 2 different volumes depending on the setting in the pipeline
+	constexpr const TCHAR* SimpleVolumeSlabSubstratePath = TEXT("/InterchangeAssets/Substrate/MX_SimpleVolume.MX_SimpleVolume");
+	constexpr const TCHAR* FOGCloudVolumeSlabSubstratePath = TEXT("/InterchangeAssets/Substrate/MX_VolumetricFogCloud.MX_VolumetricFogCloud");
+	constexpr const TCHAR* VolumeFunctionsPath = SimpleVolumeSlabSubstratePath;
+	constexpr const TCHAR* VolumeSubstratePath = SimpleVolumeSlabSubstratePath;
+	
 	MATERIALX_FUNCTIONS_SUBSTRATE_PATH(OrenNayarBSDF);
 	MATERIALX_FUNCTIONS_SUBSTRATE_PATH(BurleyDiffuseBSDF);
 	MATERIALX_FUNCTIONS_SUBSTRATE_PATH(DielectricBSDF);
 	MATERIALX_FUNCTIONS_SUBSTRATE_PATH(ConductorBSDF);
 	MATERIALX_FUNCTIONS_SUBSTRATE_PATH(SheenBSDF);
 	MATERIALX_FUNCTIONS_SUBSTRATE_PATH(SubsurfaceBSDF);
-	MATERIALX_FUNCTIONS_SUBSTRATE_PATH(ThinFilmBSDF);
 	MATERIALX_FUNCTIONS_SUBSTRATE_PATH(GeneralizedSchlickBSDF);
 	MATERIALX_FUNCTIONS_SUBSTRATE_PATH(TranslucentBSDF);
+	MATERIALX_FUNCTIONS_SUBSTRATE_PATH(ChiangHairBSDF);
 	
 	MATERIALX_FUNCTIONS_SUBSTRATE_PATH(UniformEDF);
 	MATERIALX_FUNCTIONS_SUBSTRATE_PATH(ConicalEDF);
@@ -60,7 +70,7 @@ TMap<EInterchangeMaterialXSettings, TPair<TSet<FName>, TSet<FName>>> UMaterialXP
 #endif // WITH_EDITOR
 
 UMaterialXPipelineSettings::UMaterialXPipelineSettings()
-{
+{	
 	using namespace UE::Interchange::Materials;
 #if WITH_EDITOR
 	if(HasAnyFlags(EObjectFlags::RF_ClassDefaultObject))
@@ -74,41 +84,47 @@ UMaterialXPipelineSettings::UMaterialXPipelineSettings()
 				{
 				// OpenPBRSurface Inputs
 				TSet<FName>{
-					OpenPBRSurface::Parameters::BaseWeight,
-					OpenPBRSurface::Parameters::BaseColor,
-					OpenPBRSurface::Parameters::BaseRoughness,
-					OpenPBRSurface::Parameters::BaseMetalness,
-					OpenPBRSurface::Parameters::SpecularWeight,
-					OpenPBRSurface::Parameters::SpecularColor,
-					OpenPBRSurface::Parameters::SpecularRoughness,
-					OpenPBRSurface::Parameters::SpecularIOR,
-					OpenPBRSurface::Parameters::SpecularIORLevel,
-					OpenPBRSurface::Parameters::SpecularAnisotropy,
-					OpenPBRSurface::Parameters::SpecularRotation,
-					OpenPBRSurface::Parameters::SubsurfaceWeight,
-					OpenPBRSurface::Parameters::SubsurfaceColor,
-					OpenPBRSurface::Parameters::SubsurfaceRadius,
-					OpenPBRSurface::Parameters::SubsurfaceRadiusScale,
-					OpenPBRSurface::Parameters::SubsurfaceAnisotropy,
-					OpenPBRSurface::Parameters::FuzzWeight,
-					OpenPBRSurface::Parameters::FuzzColor,
-					OpenPBRSurface::Parameters::FuzzRoughness,
-					OpenPBRSurface::Parameters::CoatWeight,
-					OpenPBRSurface::Parameters::CoatColor,
-					OpenPBRSurface::Parameters::CoatRoughness,
-					OpenPBRSurface::Parameters::CoatAnisotropy,
-					OpenPBRSurface::Parameters::CoatRotation,
-					OpenPBRSurface::Parameters::CoatIOR,
-					OpenPBRSurface::Parameters::CoatIORLevel,
-					OpenPBRSurface::Parameters::GeometryCoatNormal,
-					OpenPBRSurface::Parameters::ThinFilmThickness,
-					OpenPBRSurface::Parameters::ThinFilmIOR,
-					OpenPBRSurface::Parameters::EmissionLuminance,
-					OpenPBRSurface::Parameters::EmissionColor,
-					OpenPBRSurface::Parameters::GeometryNormal,
-					OpenPBRSurface::Parameters::GeometryTangent,
-					OpenPBRSurface::Parameters::GeometryOpacity,
-					OpenPBRSurface::Parameters::GeometryThinWalled,
+					mx::OpenPBRSurface::Input::BaseWeight,
+					mx::OpenPBRSurface::Input::BaseColor,
+					mx::OpenPBRSurface::Input::BaseDiffuseRoughness,
+					mx::OpenPBRSurface::Input::BaseMetalness,
+					mx::OpenPBRSurface::Input::SpecularWeight,
+					mx::OpenPBRSurface::Input::SpecularColor,
+					mx::OpenPBRSurface::Input::SpecularRoughness,
+					mx::OpenPBRSurface::Input::SpecularIOR,
+					mx::OpenPBRSurface::Input::SpecularRoughnessAnisotropy,
+					mx::OpenPBRSurface::Input::TransmissionWeight,
+					mx::OpenPBRSurface::Input::TransmissionColor,
+					mx::OpenPBRSurface::Input::TransmissionDepth,
+					mx::OpenPBRSurface::Input::TransmissionScatter,
+					mx::OpenPBRSurface::Input::TransmissionScatterAnisotropy,
+					mx::OpenPBRSurface::Input::TransmissionDispersionScale,
+					mx::OpenPBRSurface::Input::TransmissionDispersionAbbeNumber,
+					mx::OpenPBRSurface::Input::SubsurfaceWeight,
+					mx::OpenPBRSurface::Input::SubsurfaceColor,
+					mx::OpenPBRSurface::Input::SubsurfaceRadius,
+					mx::OpenPBRSurface::Input::SubsurfaceRadiusScale,
+					mx::OpenPBRSurface::Input::SubsurfaceScatterAnisotropy,
+					mx::OpenPBRSurface::Input::FuzzWeight,
+					mx::OpenPBRSurface::Input::FuzzColor,
+					mx::OpenPBRSurface::Input::FuzzRoughness,
+					mx::OpenPBRSurface::Input::CoatWeight,
+					mx::OpenPBRSurface::Input::CoatColor,
+					mx::OpenPBRSurface::Input::CoatRoughness,
+					mx::OpenPBRSurface::Input::CoatRoughnessAnisotropy,
+					mx::OpenPBRSurface::Input::CoatIOR,
+					mx::OpenPBRSurface::Input::CoatDarkening,
+					mx::OpenPBRSurface::Input::ThinFilmWeight,
+					mx::OpenPBRSurface::Input::ThinFilmThickness,
+					mx::OpenPBRSurface::Input::ThinFilmIOR,
+					mx::OpenPBRSurface::Input::EmissionLuminance,
+					mx::OpenPBRSurface::Input::EmissionColor,
+					mx::OpenPBRSurface::Input::GeometryOpacity,
+					mx::OpenPBRSurface::Input::GeometryThinWalled,
+					mx::OpenPBRSurface::Input::GeometryNormal,
+					mx::OpenPBRSurface::Input::GeometryCoatNormal,
+					mx::OpenPBRSurface::Input::GeometryTangent,
+					mx::OpenPBRSurface::Input::GeometryCoatTangent,
 				},
 				// OpenPBRSurface Outputs
 				!bIsSubstrateEnabled ?
@@ -140,43 +156,47 @@ UMaterialXPipelineSettings::UMaterialXPipelineSettings()
 				{
 					// OpenPBRSurfaceTransmission Inputs
 					TSet<FName>{
-						OpenPBRSurface::Parameters::BaseWeight,
-						OpenPBRSurface::Parameters::BaseColor,
-						OpenPBRSurface::Parameters::BaseRoughness,
-						OpenPBRSurface::Parameters::BaseMetalness,
-						OpenPBRSurface::Parameters::SpecularWeight,
-						OpenPBRSurface::Parameters::SpecularColor,
-						OpenPBRSurface::Parameters::SpecularRoughness,
-						OpenPBRSurface::Parameters::SpecularIOR,
-						OpenPBRSurface::Parameters::SpecularIORLevel,
-						OpenPBRSurface::Parameters::SpecularAnisotropy,
-						OpenPBRSurface::Parameters::SpecularRotation,
-						OpenPBRSurface::Parameters::TransmissionWeight,
-						OpenPBRSurface::Parameters::TransmissionColor,
-						OpenPBRSurface::Parameters::TransmissionDepth,
-						OpenPBRSurface::Parameters::TransmissionDispersionScale,
-						OpenPBRSurface::Parameters::TransmissionDispersionAbbeNumber,
-						OpenPBRSurface::Parameters::TransmissionScatter,
-						OpenPBRSurface::Parameters::TransmissionScatterAnisotropy,
-						OpenPBRSurface::Parameters::FuzzWeight,
-						OpenPBRSurface::Parameters::FuzzColor,
-						OpenPBRSurface::Parameters::FuzzRoughness,
-						OpenPBRSurface::Parameters::CoatWeight,
-						OpenPBRSurface::Parameters::CoatColor,
-						OpenPBRSurface::Parameters::CoatRoughness,
-						OpenPBRSurface::Parameters::CoatAnisotropy,
-						OpenPBRSurface::Parameters::CoatRotation,
-						OpenPBRSurface::Parameters::CoatIOR,
-						OpenPBRSurface::Parameters::CoatIORLevel,
-						OpenPBRSurface::Parameters::GeometryCoatNormal,
-						OpenPBRSurface::Parameters::ThinFilmThickness,
-						OpenPBRSurface::Parameters::ThinFilmIOR,
-						OpenPBRSurface::Parameters::EmissionLuminance,
-						OpenPBRSurface::Parameters::EmissionColor,
-						OpenPBRSurface::Parameters::GeometryNormal,
-						OpenPBRSurface::Parameters::GeometryTangent,
-						OpenPBRSurface::Parameters::GeometryOpacity,
-						OpenPBRSurface::Parameters::GeometryThinWalled,
+						mx::OpenPBRSurface::Input::BaseWeight,
+						mx::OpenPBRSurface::Input::BaseColor,
+						mx::OpenPBRSurface::Input::BaseDiffuseRoughness,
+						mx::OpenPBRSurface::Input::BaseMetalness,
+						mx::OpenPBRSurface::Input::SpecularWeight,
+						mx::OpenPBRSurface::Input::SpecularColor,
+						mx::OpenPBRSurface::Input::SpecularRoughness,
+						mx::OpenPBRSurface::Input::SpecularIOR,
+						mx::OpenPBRSurface::Input::SpecularRoughnessAnisotropy,
+						mx::OpenPBRSurface::Input::TransmissionWeight,
+						mx::OpenPBRSurface::Input::TransmissionColor,
+						mx::OpenPBRSurface::Input::TransmissionDepth,
+						mx::OpenPBRSurface::Input::TransmissionScatter,
+						mx::OpenPBRSurface::Input::TransmissionScatterAnisotropy,
+						mx::OpenPBRSurface::Input::TransmissionDispersionScale,
+						mx::OpenPBRSurface::Input::TransmissionDispersionAbbeNumber,
+						mx::OpenPBRSurface::Input::SubsurfaceWeight,
+						mx::OpenPBRSurface::Input::SubsurfaceColor,
+						mx::OpenPBRSurface::Input::SubsurfaceRadius,
+						mx::OpenPBRSurface::Input::SubsurfaceRadiusScale,
+						mx::OpenPBRSurface::Input::SubsurfaceScatterAnisotropy,
+						mx::OpenPBRSurface::Input::FuzzWeight,
+						mx::OpenPBRSurface::Input::FuzzColor,
+						mx::OpenPBRSurface::Input::FuzzRoughness,
+						mx::OpenPBRSurface::Input::CoatWeight,
+						mx::OpenPBRSurface::Input::CoatColor,
+						mx::OpenPBRSurface::Input::CoatRoughness,
+						mx::OpenPBRSurface::Input::CoatRoughnessAnisotropy,
+						mx::OpenPBRSurface::Input::CoatIOR,
+						mx::OpenPBRSurface::Input::CoatDarkening,
+						mx::OpenPBRSurface::Input::ThinFilmWeight,
+						mx::OpenPBRSurface::Input::ThinFilmThickness,
+						mx::OpenPBRSurface::Input::ThinFilmIOR,
+						mx::OpenPBRSurface::Input::EmissionLuminance,
+						mx::OpenPBRSurface::Input::EmissionColor,
+						mx::OpenPBRSurface::Input::GeometryOpacity,
+						mx::OpenPBRSurface::Input::GeometryThinWalled,
+						mx::OpenPBRSurface::Input::GeometryNormal,
+						mx::OpenPBRSurface::Input::GeometryCoatNormal,
+						mx::OpenPBRSurface::Input::GeometryTangent,
+						mx::OpenPBRSurface::Input::GeometryCoatTangent,
 					},
 					// OpenPBRSurfaceTransmission Outputs
 					!bIsSubstrateEnabled ?
@@ -204,40 +224,48 @@ UMaterialXPipelineSettings::UMaterialXPipelineSettings()
 				{
 					// StandardSurface Inputs
 					TSet<FName>{
-						StandardSurface::Parameters::Base,
-						StandardSurface::Parameters::BaseColor,
-						StandardSurface::Parameters::DiffuseRoughness,
-						StandardSurface::Parameters::Metalness,
-						StandardSurface::Parameters::Specular,
-						StandardSurface::Parameters::SpecularRoughness,
-						StandardSurface::Parameters::SpecularIOR,
-						StandardSurface::Parameters::SpecularAnisotropy,
-						StandardSurface::Parameters::SpecularRotation,
-						StandardSurface::Parameters::Subsurface,
-						StandardSurface::Parameters::SubsurfaceColor,
-						StandardSurface::Parameters::SubsurfaceRadius,
-						StandardSurface::Parameters::SubsurfaceScale,
-						StandardSurface::Parameters::Sheen,
-						StandardSurface::Parameters::SheenColor,
-						StandardSurface::Parameters::SheenRoughness,
-						StandardSurface::Parameters::Coat,
-						StandardSurface::Parameters::CoatColor,
-						StandardSurface::Parameters::CoatRoughness,
-						StandardSurface::Parameters::CoatNormal,
-						StandardSurface::Parameters::ThinFilmThickness,
-						StandardSurface::Parameters::ThinFilmIOR,
-						StandardSurface::Parameters::Emission,
-						StandardSurface::Parameters::EmissionColor,
-						StandardSurface::Parameters::Normal,
-						StandardSurface::Parameters::Tangent,
-						StandardSurface::Parameters::ThinWalled,
-						bIsSubstrateEnabled ? StandardSurface::Parameters::SpecularColor : FName{},
-						StandardSurface::Parameters::CoatIOR,
-						bIsSubstrateEnabled ? StandardSurface::Parameters::CoatAnisotropy : FName{},
-						bIsSubstrateEnabled ? StandardSurface::Parameters::CoatRotation : FName{},
-						bIsSubstrateEnabled ? StandardSurface::Parameters::ThinFilmIOR : FName{},
-						bIsSubstrateEnabled ? StandardSurface::Parameters::Opacity : FName{},
-						bIsSubstrateEnabled ? StandardSurface::Parameters::SubsurfaceAnisotropy : FName{}
+						mx::StandardSurface::Input::Base,
+						mx::StandardSurface::Input::BaseColor,
+						mx::StandardSurface::Input::DiffuseRoughness,
+						mx::StandardSurface::Input::Metalness,
+						mx::StandardSurface::Input::Specular,
+						mx::StandardSurface::Input::SpecularColor,
+						mx::StandardSurface::Input::SpecularRoughness,
+						mx::StandardSurface::Input::SpecularIOR,
+						mx::StandardSurface::Input::SpecularAnisotropy,
+						mx::StandardSurface::Input::SpecularRotation,
+						mx::StandardSurface::Input::Transmission,
+						mx::StandardSurface::Input::TransmissionColor,
+						mx::StandardSurface::Input::TransmissionDepth,
+						mx::StandardSurface::Input::TransmissionScatter,
+						mx::StandardSurface::Input::TransmissionScatterAnisotropy,
+						mx::StandardSurface::Input::TransmissionDispersion,
+						mx::StandardSurface::Input::TransmissionExtraRoughness,
+						mx::StandardSurface::Input::Subsurface,
+						mx::StandardSurface::Input::SubsurfaceColor,
+						mx::StandardSurface::Input::SubsurfaceRadius,
+						mx::StandardSurface::Input::SubsurfaceScale,
+						mx::StandardSurface::Input::SubsurfaceAnisotropy,
+						mx::StandardSurface::Input::Sheen,
+						mx::StandardSurface::Input::SheenColor,
+						mx::StandardSurface::Input::SheenRoughness,
+						mx::StandardSurface::Input::Coat,
+						mx::StandardSurface::Input::CoatColor,
+						mx::StandardSurface::Input::CoatRoughness,
+						mx::StandardSurface::Input::CoatAnisotropy,
+						mx::StandardSurface::Input::CoatRotation,
+						mx::StandardSurface::Input::CoatIOR,
+						mx::StandardSurface::Input::CoatNormal,
+						mx::StandardSurface::Input::CoatAffectColor,
+						mx::StandardSurface::Input::CoatAffectRoughness,
+						mx::StandardSurface::Input::ThinFilmThickness,
+						mx::StandardSurface::Input::ThinFilmIOR,
+						mx::StandardSurface::Input::Emission,
+						mx::StandardSurface::Input::EmissionColor,
+						mx::StandardSurface::Input::Opacity,
+						mx::StandardSurface::Input::ThinWalled,
+						mx::StandardSurface::Input::Normal,
+						mx::StandardSurface::Input::Tangent,
 					},
 					// StandardSurface Outputs
 					!bIsSubstrateEnabled ?
@@ -269,45 +297,48 @@ UMaterialXPipelineSettings::UMaterialXPipelineSettings()
 				{
 					// StandardSurfaceTransmission Inputs
 					TSet<FName>{
-						StandardSurface::Parameters::Base,
-						StandardSurface::Parameters::BaseColor,
-						StandardSurface::Parameters::DiffuseRoughness,
-						StandardSurface::Parameters::Metalness,
-						StandardSurface::Parameters::Specular,
-						bIsSubstrateEnabled ? StandardSurface::Parameters::SpecularColor : FName{},
-						StandardSurface::Parameters::SpecularRoughness,
-						StandardSurface::Parameters::SpecularIOR,
-						StandardSurface::Parameters::SpecularAnisotropy,
-						StandardSurface::Parameters::SpecularRotation,
-						StandardSurface::Parameters::Transmission,
-						StandardSurface::Parameters::TransmissionColor,
-						StandardSurface::Parameters::TransmissionDepth,
-						StandardSurface::Parameters::TransmissionScatter,
-						StandardSurface::Parameters::TransmissionScatterAnisotropy,
-						StandardSurface::Parameters::TransmissionDispersion,
-						StandardSurface::Parameters::TransmissionExtraRoughness,
-						!bIsSubstrateEnabled ? StandardSurface::Parameters::Subsurface : FName{},
-						!bIsSubstrateEnabled ? StandardSurface::Parameters::SubsurfaceColor : FName{},
-						!bIsSubstrateEnabled ? StandardSurface::Parameters::SubsurfaceRadius : FName{},
-						!bIsSubstrateEnabled ? StandardSurface::Parameters::SubsurfaceScale : FName{},
-						StandardSurface::Parameters::Sheen,
-						StandardSurface::Parameters::SheenColor,
-						StandardSurface::Parameters::SheenRoughness,
-						StandardSurface::Parameters::Coat,
-						StandardSurface::Parameters::CoatColor,
-						StandardSurface::Parameters::CoatRoughness,
-						bIsSubstrateEnabled ? StandardSurface::Parameters::CoatAnisotropy : FName{},
-						bIsSubstrateEnabled ? StandardSurface::Parameters::CoatRotation : FName{},
-						StandardSurface::Parameters::CoatIOR,
-						StandardSurface::Parameters::CoatNormal,
-						StandardSurface::Parameters::ThinFilmThickness,
-						StandardSurface::Parameters::ThinFilmIOR,
-						bIsSubstrateEnabled ? StandardSurface::Parameters::ThinFilmIOR : FName{},
-						StandardSurface::Parameters::Emission,
-						StandardSurface::Parameters::EmissionColor,
-						bIsSubstrateEnabled ? StandardSurface::Parameters::Opacity : FName{},
-						StandardSurface::Parameters::Normal,
-						StandardSurface::Parameters::Tangent
+						mx::StandardSurface::Input::Base,
+						mx::StandardSurface::Input::BaseColor,
+						mx::StandardSurface::Input::DiffuseRoughness,
+						mx::StandardSurface::Input::Metalness,
+						mx::StandardSurface::Input::Specular,
+						mx::StandardSurface::Input::SpecularColor,
+						mx::StandardSurface::Input::SpecularRoughness,
+						mx::StandardSurface::Input::SpecularIOR,
+						mx::StandardSurface::Input::SpecularAnisotropy,
+						mx::StandardSurface::Input::SpecularRotation,
+						mx::StandardSurface::Input::Transmission,
+						mx::StandardSurface::Input::TransmissionColor,
+						mx::StandardSurface::Input::TransmissionDepth,
+						mx::StandardSurface::Input::TransmissionScatter,
+						mx::StandardSurface::Input::TransmissionScatterAnisotropy,
+						mx::StandardSurface::Input::TransmissionDispersion,
+						mx::StandardSurface::Input::TransmissionExtraRoughness,
+						mx::StandardSurface::Input::Subsurface,
+						mx::StandardSurface::Input::SubsurfaceColor,
+						mx::StandardSurface::Input::SubsurfaceRadius,
+						mx::StandardSurface::Input::SubsurfaceScale,
+						mx::StandardSurface::Input::SubsurfaceAnisotropy,
+						mx::StandardSurface::Input::Sheen,
+						mx::StandardSurface::Input::SheenColor,
+						mx::StandardSurface::Input::SheenRoughness,
+						mx::StandardSurface::Input::Coat,
+						mx::StandardSurface::Input::CoatColor,
+						mx::StandardSurface::Input::CoatRoughness,
+						mx::StandardSurface::Input::CoatAnisotropy,
+						mx::StandardSurface::Input::CoatRotation,
+						mx::StandardSurface::Input::CoatIOR,
+						mx::StandardSurface::Input::CoatNormal,
+						mx::StandardSurface::Input::CoatAffectColor,
+						mx::StandardSurface::Input::CoatAffectRoughness,
+						mx::StandardSurface::Input::ThinFilmThickness,
+						mx::StandardSurface::Input::ThinFilmIOR,
+						mx::StandardSurface::Input::Emission,
+						mx::StandardSurface::Input::EmissionColor,
+						mx::StandardSurface::Input::Opacity,
+						mx::StandardSurface::Input::ThinWalled,
+						mx::StandardSurface::Input::Normal,
+						mx::StandardSurface::Input::Tangent,
 					},
 					// StandardSurfaceTransmission Outputs
 					!bIsSubstrateEnabled ?
@@ -324,7 +355,10 @@ UMaterialXPipelineSettings::UMaterialXPipelineSettings()
 						PBRMR::Parameters::Refraction,
 						ThinTranslucent::Parameters::TransmissionColor
 					}	:
-					TSet<FName>{StandardSurface::SubstrateMaterial::Outputs::Translucent}
+					TSet<FName>{
+						StandardSurface::SubstrateMaterial::Outputs::Opaque, // It should be named Translucent, but it got renamed somehow
+						StandardSurface::SubstrateMaterial::Outputs::Opacity,
+					}
 				}
 			},
 			{
@@ -415,7 +449,22 @@ UMaterialXPipelineSettings::UMaterialXPipelineSettings()
 						TEXT("scale"),
 					},
 					// Displacement Outputs
-					TSet<FName>{TEXT("Displacement")}
+					TSet<FName>{
+						TEXT("Displacement"),
+						TEXT("Normal"), // Not part of the spec, but we have to recompute them
+					}
+				}
+			},
+			{
+				UMaterialXPipelineSettings::ToEnumKey(EInterchangeMaterialXShaders::Volume),
+				{
+					// Volume Inputs
+					TSet<FName>{
+						TEXT("vdf"),
+						TEXT("edf"),
+					},
+					// Volume Outputs
+					TSet<FName>{TEXT("Volume")},
 				}
 			},
 			// BSDF
@@ -427,7 +476,8 @@ UMaterialXPipelineSettings::UMaterialXPipelineSettings()
 						TEXT("weight"),
 						TEXT("color"),
 						TEXT("roughness"),
-						TEXT("normal")
+						TEXT("normal"),
+						TEXT("energy_compensation"),
 					},
 					// OrenNayarDiffuse Outputs
 					TSet<FName>{
@@ -475,8 +525,12 @@ UMaterialXPipelineSettings::UMaterialXPipelineSettings()
 						TEXT("tint"),
 						TEXT("ior"),
 						TEXT("roughness"),
+						TEXT("thinfilm_thickness"),
+						TEXT("thinfilm_ior"),
 						TEXT("normal"),
-						TEXT("tangent")
+						TEXT("tangent"),
+						TEXT("distribution"),
+						TEXT("scatter_mode"),
 					},
 					// Dielectric Outputs
 					TSet<FName>{
@@ -539,6 +593,29 @@ UMaterialXPipelineSettings::UMaterialXPipelineSettings()
 				}
 			},
 			{
+				UMaterialXPipelineSettings::ToEnumKey(EInterchangeMaterialXBSDF::ChiangHair),
+				{
+					// ChiangHair Inputs
+					TSet<FName>{
+						TEXT("tint_R"),
+						TEXT("tint_TT"),
+						TEXT("tint_TRT"),
+						TEXT("ior"),
+						TEXT("roughness_R"),
+						TEXT("roughness_TT"),
+						TEXT("roughness_TRT"),
+						TEXT("cuticle_angle"),
+						TEXT("absorption_coefficient"),
+						TEXT("normal"),
+						TEXT("curve_direction"),
+					},
+					// ChiangHair Outputs
+					TSet<FName>{
+						TEXT("Output")
+					}
+				}
+			},
+			{
 				UMaterialXPipelineSettings::ToEnumKey(EInterchangeMaterialXBSDF::Sheen),
 				{
 					// Sheen Inputs
@@ -549,20 +626,6 @@ UMaterialXPipelineSettings::UMaterialXPipelineSettings()
 						TEXT("normal")
 					},
 					// Sheen Outputs
-					TSet<FName>{
-						TEXT("Output")
-					}
-				}
-			},
-			{
-				UMaterialXPipelineSettings::ToEnumKey(EInterchangeMaterialXBSDF::ThinFilm),
-				{
-					// ThinFilm Inputs
-					TSet<FName>{
-						TEXT("thickness"),
-						TEXT("ior")
-					},
-					// ThinFilm Outputs
 					TSet<FName>{
 						TEXT("Output")
 					}
@@ -622,9 +685,7 @@ UMaterialXPipelineSettings::UMaterialXPipelineSettings()
 						TEXT("absorption")
 					},
 					// Absorption Outputs
-					TSet<FName>{
-						TEXT("Output")
-					}
+					TSet<FName>{TEXT("Output")}
 				}
 			},
 			{
@@ -637,9 +698,7 @@ UMaterialXPipelineSettings::UMaterialXPipelineSettings()
 						TEXT("anisotropy"),
 					},
 					// Anisotropic Outputs
-					TSet<FName>{
-						TEXT("Output")
-					}
+					TSet<FName>{TEXT("Output")}
 				}
 			}
 		};
@@ -650,33 +709,34 @@ UMaterialXPipelineSettings::UMaterialXPipelineSettings()
 UInterchangeMaterialXPipeline::UInterchangeMaterialXPipeline()
 	: MaterialXSettings(UMaterialXPipelineSettings::StaticClass()->GetDefaultObject<UMaterialXPipelineSettings>())
 {
-	if(HasAnyFlags(EObjectFlags::RF_ClassDefaultObject))
+	if (HasAnyFlags(EObjectFlags::RF_ClassDefaultObject))
 	{
 #if WITH_EDITOR
-		PathToEnumMapping =	{
+		PathToEnumMapping = {
 			{MATERIALX_MATERIALFUNCTION_PATH(OpenPBRSurface),		      UMaterialXPipelineSettings::ToEnumKey(EInterchangeMaterialXShaders::OpenPBRSurface)},
 			{MATERIALX_MATERIALFUNCTION_PATH(OpenPBRTransmissionSurface), UMaterialXPipelineSettings::ToEnumKey(EInterchangeMaterialXShaders::OpenPBRSurfaceTransmission)},
 			{MATERIALX_MATERIALFUNCTION_PATH(StandardSurface),			  UMaterialXPipelineSettings::ToEnumKey(EInterchangeMaterialXShaders::StandardSurface)},
 			{MATERIALX_MATERIALFUNCTION_PATH(TransmissionSurface),		  UMaterialXPipelineSettings::ToEnumKey(EInterchangeMaterialXShaders::StandardSurfaceTransmission)},
 			{MATERIALX_MATERIALFUNCTION_PATH(SurfaceUnlit),				  UMaterialXPipelineSettings::ToEnumKey(EInterchangeMaterialXShaders::SurfaceUnlit)},
 			{MATERIALX_MATERIALFUNCTION_PATH(Surface),					  UMaterialXPipelineSettings::ToEnumKey(EInterchangeMaterialXShaders::Surface)},
+			{MATERIALX_MATERIALFUNCTION_PATH(Volume),					  UMaterialXPipelineSettings::ToEnumKey(EInterchangeMaterialXShaders::Volume)},
 			{MATERIALX_MATERIALFUNCTION_PATH(UsdPreviewSurface),		  UMaterialXPipelineSettings::ToEnumKey(EInterchangeMaterialXShaders::UsdPreviewSurface)},
 			{MATERIALX_MATERIALFUNCTION_PATH(Displacement),				  UMaterialXPipelineSettings::ToEnumKey(EInterchangeMaterialXShaders::Displacement)},
-																		  
+
 			{MATERIALX_MATERIALFUNCTION_PATH(OrenNayarBSDF),			  UMaterialXPipelineSettings::ToEnumKey(EInterchangeMaterialXBSDF::OrenNayarDiffuse)},
 			{MATERIALX_MATERIALFUNCTION_PATH(BurleyDiffuseBSDF),		  UMaterialXPipelineSettings::ToEnumKey(EInterchangeMaterialXBSDF::BurleyDiffuse)},
 			{MATERIALX_MATERIALFUNCTION_PATH(DielectricBSDF),			  UMaterialXPipelineSettings::ToEnumKey(EInterchangeMaterialXBSDF::Dielectric)},
 			{MATERIALX_MATERIALFUNCTION_PATH(ConductorBSDF),			  UMaterialXPipelineSettings::ToEnumKey(EInterchangeMaterialXBSDF::Conductor)},
 			{MATERIALX_MATERIALFUNCTION_PATH(SheenBSDF),				  UMaterialXPipelineSettings::ToEnumKey(EInterchangeMaterialXBSDF::Sheen)},
 			{MATERIALX_MATERIALFUNCTION_PATH(SubsurfaceBSDF),			  UMaterialXPipelineSettings::ToEnumKey(EInterchangeMaterialXBSDF::Subsurface)},
-			{MATERIALX_MATERIALFUNCTION_PATH(ThinFilmBSDF),				  UMaterialXPipelineSettings::ToEnumKey(EInterchangeMaterialXBSDF::ThinFilm)},
 			{MATERIALX_MATERIALFUNCTION_PATH(GeneralizedSchlickBSDF),	  UMaterialXPipelineSettings::ToEnumKey(EInterchangeMaterialXBSDF::GeneralizedSchlick)},
 			{MATERIALX_MATERIALFUNCTION_PATH(TranslucentBSDF),			  UMaterialXPipelineSettings::ToEnumKey(EInterchangeMaterialXBSDF::Translucent)},
-																		  
+			{MATERIALX_MATERIALFUNCTION_PATH(ChiangHairBSDF),			  UMaterialXPipelineSettings::ToEnumKey(EInterchangeMaterialXBSDF::ChiangHair)},
+
 			{MATERIALX_MATERIALFUNCTION_PATH(UniformEDF),				  UMaterialXPipelineSettings::ToEnumKey(EInterchangeMaterialXEDF::Uniform)},
 			{MATERIALX_MATERIALFUNCTION_PATH(ConicalEDF),				  UMaterialXPipelineSettings::ToEnumKey(EInterchangeMaterialXEDF::Conical)},
 			{MATERIALX_MATERIALFUNCTION_PATH(MeasuredEDF),				  UMaterialXPipelineSettings::ToEnumKey(EInterchangeMaterialXEDF::Measured)},
-																		  
+
 			{MATERIALX_MATERIALFUNCTION_PATH(AbsorptionVDF),			  UMaterialXPipelineSettings::ToEnumKey(EInterchangeMaterialXVDF::Absorption)},
 			{MATERIALX_MATERIALFUNCTION_PATH(AnisotropicVDF),			  UMaterialXPipelineSettings::ToEnumKey(EInterchangeMaterialXVDF::Anisotropic)},
 		};
@@ -684,7 +744,6 @@ UInterchangeMaterialXPipeline::UInterchangeMaterialXPipeline()
 		MaterialXSettings->InitPredefinedAssets();
 #endif // WITH_EDITOR
 	}
-
 
 	for (const TPair<EInterchangeMaterialXShaders, FSoftObjectPath>& Entry : MaterialXSettings->PredefinedSurfaceShaders)
 	{
@@ -722,6 +781,27 @@ void UInterchangeMaterialXPipeline::ExecutePipeline(UInterchangeBaseNodeContaine
 	Super::ExecutePipeline(NodeContainer, InSourceDatas, ContentBasePath);
 
 #if WITH_EDITOR
+
+	// we only override the volume shader if it's not a data-driven path
+	if (bVolumetricMaterial)
+	{
+		PathToEnumMapping.FindOrAdd(FOGCloudVolumeSlabSubstratePath, UMaterialXPipelineSettings::ToEnumKey(EInterchangeMaterialXShaders::Volume));
+		FSoftObjectPath& VolumePath = MaterialXSettings->PredefinedSurfaceShaders.FindChecked(EInterchangeMaterialXShaders::Volume);
+		if (VolumePath.ToString() == SimpleVolumeSlabSubstratePath)
+		{
+			VolumePath = FOGCloudVolumeSlabSubstratePath;
+		}
+	}
+	else
+	{
+		PathToEnumMapping.FindOrAdd(SimpleVolumeSlabSubstratePath, UMaterialXPipelineSettings::ToEnumKey(EInterchangeMaterialXShaders::Volume));
+		FSoftObjectPath& VolumePath = MaterialXSettings->PredefinedSurfaceShaders.FindChecked(EInterchangeMaterialXShaders::Volume);
+		if (VolumePath.ToString() == FOGCloudVolumeSlabSubstratePath)
+		{
+			VolumePath = SimpleVolumeSlabSubstratePath;
+		}
+	}
+
 	auto UpdateMaterialXNodes = [this, NodeContainer](const FString& NodeUid, UInterchangeMaterialFunctionCallExpressionFactoryNode* FactorNode)
 	{
 		const FString MaterialFunctionMemberName = GET_MEMBER_NAME_CHECKED(UMaterialExpressionMaterialFunctionCall, MaterialFunction).ToString();
@@ -817,7 +897,9 @@ bool UMaterialXPipelineSettings::AreRequiredPackagesLoaded()
 		return bAllLoaded;
 	};
 
-	return ArePackagesLoaded(PredefinedSurfaceShaders) && ArePackagesLoaded(PredefinedBSDF) && ArePackagesLoaded(PredefinedEDF) && ArePackagesLoaded(PredefinedVDF);
+	// ensure to load the FOGCloudVolumetric Material Function, we only need to load it once compared to the other shaders
+	static bool bFOGCloudVolumetricAsset = ArePackagesLoaded(TMap<EInterchangeMaterialXShaders, FSoftObjectPath>{ { { EInterchangeMaterialXShaders::Volume, FSoftObjectPath{ FOGCloudVolumeSlabSubstratePath } } } });
+	return ArePackagesLoaded(PredefinedSurfaceShaders) && ArePackagesLoaded(PredefinedBSDF) && ArePackagesLoaded(PredefinedEDF) && ArePackagesLoaded(PredefinedVDF) && bFOGCloudVolumetricAsset;
 }
 
 #if WITH_EDITOR
@@ -830,7 +912,7 @@ void UMaterialXPipelineSettings::InitPredefinedAssets()
 			{UMaterialXPipelineSettings::ToEnumKey(EInterchangeMaterialXShaders::OpenPBRSurface), OpenPBRSurfaceFunctionsPath, OpenPBRSurfaceSubstratePath},
 			{UMaterialXPipelineSettings::ToEnumKey(EInterchangeMaterialXShaders::OpenPBRSurfaceTransmission), OpenPBRTransmissionSurfaceFunctionsPath, OpenPBRTransmissionSurfaceSubstratePath},
 			{UMaterialXPipelineSettings::ToEnumKey(EInterchangeMaterialXShaders::Surface), SurfaceFunctionsPath, SurfaceSubstratePath},
-			{UMaterialXPipelineSettings::ToEnumKey(EInterchangeMaterialXShaders::Surface), SurfaceFunctionsPath, SurfaceSubstratePath},
+			{UMaterialXPipelineSettings::ToEnumKey(EInterchangeMaterialXShaders::Volume), VolumeFunctionsPath, VolumeSubstratePath},
 			{UMaterialXPipelineSettings::ToEnumKey(EInterchangeMaterialXShaders::StandardSurface), StandardSurfaceFunctionsPath, StandardSurfaceSubstratePath},
 			{UMaterialXPipelineSettings::ToEnumKey(EInterchangeMaterialXShaders::StandardSurfaceTransmission), TransmissionSurfaceFunctionsPath, TransmissionSurfaceSubstratePath},
 			{UMaterialXPipelineSettings::ToEnumKey(EInterchangeMaterialXShaders::SurfaceUnlit), SurfaceUnlitFunctionsPath, SurfaceUnlitSubstratePath},
@@ -843,9 +925,9 @@ void UMaterialXPipelineSettings::InitPredefinedAssets()
 			{UMaterialXPipelineSettings::ToEnumKey(EInterchangeMaterialXBSDF::Conductor), ConductorBSDFFunctionsPath, ConductorBSDFSubstratePath},
 			{UMaterialXPipelineSettings::ToEnumKey(EInterchangeMaterialXBSDF::Sheen), SheenBSDFFunctionsPath, SheenBSDFSubstratePath},
 			{UMaterialXPipelineSettings::ToEnumKey(EInterchangeMaterialXBSDF::Subsurface), SubsurfaceBSDFFunctionsPath, SubsurfaceBSDFSubstratePath},
-			{UMaterialXPipelineSettings::ToEnumKey(EInterchangeMaterialXBSDF::ThinFilm), ThinFilmBSDFFunctionsPath, ThinFilmBSDFSubstratePath},
 			{UMaterialXPipelineSettings::ToEnumKey(EInterchangeMaterialXBSDF::GeneralizedSchlick), GeneralizedSchlickBSDFFunctionsPath, GeneralizedSchlickBSDFSubstratePath},
 			{UMaterialXPipelineSettings::ToEnumKey(EInterchangeMaterialXBSDF::Translucent), TranslucentBSDFFunctionsPath, TranslucentBSDFSubstratePath},
+			{UMaterialXPipelineSettings::ToEnumKey(EInterchangeMaterialXBSDF::ChiangHair), ChiangHairBSDFFunctionsPath, ChiangHairBSDFSubstratePath},
 
 			{UMaterialXPipelineSettings::ToEnumKey(EInterchangeMaterialXEDF::Uniform), UniformEDFFunctionsPath, UniformEDFSubstratePath},
 			{UMaterialXPipelineSettings::ToEnumKey(EInterchangeMaterialXEDF::Conical), ConicalEDFFunctionsPath, ConicalEDFSubstratePath},

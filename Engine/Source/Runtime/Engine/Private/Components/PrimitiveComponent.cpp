@@ -47,6 +47,7 @@
 #include "UObject/FortniteMainBranchObjectVersion.h"
 #include "UObject/UE5SpecialProjectStreamObjectVersion.h"
 #include "UObject/ObjectSaveContext.h"
+#include "UObject/Package.h"
 #include "Engine/DamageEvents.h"
 #include "MeshUVChannelInfo.h"
 #include "PrimitiveSceneDesc.h"
@@ -58,6 +59,9 @@
 #include "Physics/Experimental/PhysScene_Chaos.h"
 #include "PhysicsProxy/SingleParticlePhysicsProxy.h"
 #include "PrimitiveComponentHelper.h"
+#include "Materials/MaterialInterface.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(PrimitiveComponent)
 
 #if WITH_EDITOR
 #include "Engine/LODActor.h"
@@ -135,6 +139,11 @@ namespace PrimitiveComponentCVars
 		TEXT("p.EnableFastOverlapCheck"),
 		bEnableFastOverlapCheck,
 		TEXT("Enable fast overlap check against sweep hits, avoiding UpdateOverlaps (for the swept component)."));
+
+	static TAutoConsoleVariable<bool> CVarDisplayExcludeFromHLODLevelsProperty(
+		TEXT("p.DisplayExcludeFromHLODLevelsProperty"),
+		false,
+		TEXT("Enable display of the legacy UPrimitiveComponent::ExcludeFromHLODLevels property in the editor."));
 }
 
 namespace PhysicsReplicationCVars
@@ -361,6 +370,7 @@ UPrimitiveComponent::UPrimitiveComponent(const FObjectInitializer& ObjectInitial
 	RayTracingGroupId = FPrimitiveSceneProxy::InvalidRayTracingGroupId;
 	RayTracingGroupCullingPriority = ERayTracingGroupCullingPriority::CP_4_DEFAULT;
 	bRayTracingFarField = false;
+	bLumenHeightfield = false;
 
 	LDMaxDrawDistance = 0.f;
 	CachedMaxDrawDistance = 0.f;
@@ -380,9 +390,6 @@ UPrimitiveComponent::UPrimitiveComponent(const FObjectInitializer& ObjectInitial
 	bIsBeingMovedByEditor = false;
 
 	SetGenerateOverlapEvents(true);
-#if WITH_EDITORONLY_DATA
-	bHiddenEdTemporary = false;
-#endif // WITH_EDITORONLY_DATA 
 	bMultiBodyOverlap = false;
 	bReturnMaterialOnMove = false;
 	bCanEverAffectNavigation = false;
@@ -620,7 +627,7 @@ void UPrimitiveComponent::GetUsedTextures(TArray<UTexture*>& OutTextures, EMater
 			auto World = GetWorld();
 
 			UsedTextures.Reset();
-			UsedMaterials[MatIndex]->GetUsedTextures(UsedTextures, QualityLevel, false, World ? World->GetFeatureLevel() : GMaxRHIFeatureLevel, false);
+			UsedMaterials[MatIndex]->GetUsedTextures(UsedTextures, QualityLevel, World ? GetFeatureLevelShaderPlatform_Checked(World->GetFeatureLevel()) : GetMaxShaderPlatformChecked());
 
 			for( int32 TextureIndex=0; TextureIndex<UsedTextures.Num(); TextureIndex++ )
 			{
@@ -898,7 +905,7 @@ void UPrimitiveComponent::OnCreatePhysicsState()
 #if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
 			if ((BodyInstance.GetCollisionEnabled() != ECollisionEnabled::NoCollision) && (FMath::IsNearlyZero(BodyScale.X) || FMath::IsNearlyZero(BodyScale.Y) || FMath::IsNearlyZero(BodyScale.Z)))
 			{
-				UE_LOG(LogPhysics, Warning, TEXT("Scale for %s has a component set to zero, which will result in a bad body instance. Scale:%s"), *GetPathNameSafe(this), *BodyScale.ToString());
+				UE_LOG(LogPhysics, Warning, TEXT("Scale for %s has a component set to zero, which will result in a bad body instance. Scale:%s Package:%s"), *GetPathNameSafe(this), *BodyScale.ToString(), *GetPackage()->GetName());
 				
 				// User warning has been output - fix up the scale to be valid for physics
 				BodyTransform.SetScale3D(FVector(
@@ -1697,6 +1704,11 @@ void UPrimitiveComponent::UpdateCollisionProfile()
 }
 #endif // WITH_EDITOR
 
+void UPrimitiveComponent::RecreateInstanceBody(int32 InstanceBodyIndex)
+{ 
+	RecreatePhysicsState();
+}
+
 void UPrimitiveComponent::ReceiveComponentDamage(float DamageAmount, FDamageEvent const& DamageEvent, AController* EventInstigator, AActor* DamageCauser)
 {
 	if (bApplyImpulseOnDamage)
@@ -1988,15 +2000,12 @@ bool UPrimitiveComponent::ShouldComponentAddToScene() const
 #if WITH_EDITOR
 	AActor* Owner = GetOwner();
 	const bool bIsHiddenInEditor = GIsEditor && Owner && Owner->IsHiddenEd();
-
-	constexpr bool bIncludeParent = false;
-	const bool bIsTemporarilyHiddenInEditor = IsTemporarilyHiddenInEditor(bIncludeParent);
 #else
 	const bool bIsHiddenInEditor = false;
 	const bool bIsTemporarilyHiddenInEditor = false;
 #endif
 
-	return bSceneAdd && !bIsTemporarilyHiddenInEditor && (ShouldRender() || (bCastHiddenShadow && !bIsHiddenInEditor) || bAffectIndirectLightingWhileHidden || bRayTracingFarField);
+	return bSceneAdd && (ShouldRender() || (CastShadow && bCastHiddenShadow && !bIsHiddenInEditor) || bAffectIndirectLightingWhileHidden || bRayTracingFarField);
 }
 
 bool UPrimitiveComponent::ShouldCreatePhysicsState() const
@@ -2018,8 +2027,7 @@ bool UPrimitiveComponent::ShouldCreatePhysicsState() const
 				const ECollisionEnabled::Type CollisionEnabled = GetCollisionEnabled();
 				if (CollisionEnabled == ECollisionEnabled::NoCollision || CollisionEnabled == ECollisionEnabled::QueryOnly)
 				{
-					FMessageLog("PIE").Warning(FText::Format(LOCTEXT("InvalidSimulateOptions", "Invalid Simulate Options: Body ({0}) is set to simulate physics but Collision Enabled is incompatible"),
-						FText::FromString(GetReadableName())));
+					UE_LOG(LogPhysics, Warning, TEXT("Invalid Simulate Options: Body (%s) is set to simulate physics but Collision Enabled is incompatible"), *GetReadableName());
 				}
 			}
 		}
@@ -2269,30 +2277,6 @@ uint64 UPrimitiveComponent::GetHiddenEditorViews() const
 {
 	const AActor* OwnerActor = GetOwner();
 	return OwnerActor ? OwnerActor->HiddenEditorViews : 0;
-}
-
-bool UPrimitiveComponent::IsTemporarilyHiddenInEditor(const bool bIncludeParent) const
-{
-	if (bHiddenEdTemporary)
-	{
-		return true;
-	}
-
-	if (bIncludeParent)
-	{
-		return GetOwner() && GetOwner()->IsTemporarilyHiddenInEditor(true);
-	}
-
-	return false;
-}
-
-void UPrimitiveComponent::SetIsTemporarilyHiddenInEditor(const bool bInIsHidden)
-{
-	if (bHiddenEdTemporary != bInIsHidden)
-	{
-		bHiddenEdTemporary = bInIsHidden;
-		MarkRenderStateDirty();
-	}
 }
 
 void UPrimitiveComponent::SetIsBeingMovedByEditor(bool bIsBeingMoved)
@@ -4354,7 +4338,7 @@ bool UPrimitiveComponent::UpdateOverlapsImpl(const TOverlapArrayView* NewPending
 							const bool bCheckOverlapFlags = false; // Already checked above
 							if (!ShouldIgnoreOverlapResult(MyWorld, MyActor, *this, Result.OverlapObjectHandle, *HitComp, bCheckOverlapFlags))
 							{
-								OverlapMultiResult.Emplace(HitComp, Result.ItemIndex);		// don't need to add unique unless the overlap check can return dupes
+								OverlapMultiResult.Emplace(HitComp, Result.GetItemIndex());		// don't need to add unique unless the overlap check can return dupes
 							}
 						}
 					}
@@ -4971,7 +4955,7 @@ void UPrimitiveComponent::SetLODParentPrimitive(UPrimitiveComponent * InLODParen
 
 bool UPrimitiveComponent::AllowHLODLevelsExclusion() const
 {
-	return bEnableAutoLODGeneration && !UWorld::IsPartitionedWorld(GetWorld());
+	return bEnableAutoLODGeneration && (!UWorld::IsPartitionedWorld(GetWorld()) || PrimitiveComponentCVars::CVarDisplayExcludeFromHLODLevelsProperty.GetValueOnAnyThread());
 }
 
 UPrimitiveComponent* UPrimitiveComponent::GetLODParentPrimitive() const
@@ -5108,7 +5092,7 @@ void UPrimitiveComponent::SetupPrecachePSOParams(FPSOPrecacheParams& Params)
 	GetUsedMaterials(UsedMaterials);
 	for (const UMaterialInterface* MaterialInterface : UsedMaterials)
 	{
-		if (MaterialInterface && MaterialInterface->IsUsingWorldPositionOffset_Concurrent(GMaxRHIFeatureLevel))
+		if (MaterialInterface && MaterialInterface->IsUsingWorldPositionOffset_Concurrent(GMaxRHIShaderPlatform))
 		{
 			Params.bAnyMaterialHasWorldPositionOffset = true;
 			break;
@@ -5166,7 +5150,11 @@ struct FPSOPrecacheFinishedTask
 			QUICK_SCOPE_CYCLE_COUNTER(STAT_PSOPrecacheFinishedTask);
 			int32 CurrJobSetCompleted = PC->LatestPSOPrecacheJobSetCompleted.load();
 			while (CurrJobSetCompleted < JobSetThatJustCompleted && !PC->LatestPSOPrecacheJobSetCompleted.compare_exchange_weak(CurrJobSetCompleted, JobSetThatJustCompleted)){}
-			PC->MarkRenderStateDirty();
+
+			if (PC->GetWorld())
+			{
+				PC->GetWorld()->AddPrimitiveComponentPSOPrecacheCompleted(PC);
+			}
 		}
 	}
 
@@ -5242,9 +5230,15 @@ bool UPrimitiveComponent::CheckPSOPrecachingAndBoostPriority(EPSOPrecachePriorit
 #endif
 }
 
+// Deprecated in 5.7
 FPrimitiveMaterialPropertyDescriptor UPrimitiveComponent::GetUsedMaterialPropertyDesc(ERHIFeatureLevel::Type FeatureLevel) const
 {
-	return FPrimitiveComponentHelper::GetUsedMaterialPropertyDesc(*this, FeatureLevel);
+	return GetUsedMaterialPropertyDesc(GetFeatureLevelShaderPlatform_Checked(FeatureLevel));
+}
+
+FPrimitiveMaterialPropertyDescriptor UPrimitiveComponent::GetUsedMaterialPropertyDesc(EShaderPlatform InShaderPlatform) const
+{
+	return FPrimitiveComponentHelper::GetUsedMaterialPropertyDesc(*this, InShaderPlatform);
 }
 
 #if WITH_EDITOR
@@ -5328,15 +5322,17 @@ void UPrimitiveComponent::ComputeHLODHash(FHLODHashBuilder& HashBuilder) const
 {
 	Super::ComputeHLODHash(HashBuilder);
 
-	FHLODHashScope HashScope(HashBuilder, TEXT("UPrimitiveComponent"));
+	HashBuilder.HashField(GetComponentTransform(), TEXT("TransformHash"));
+	HashBuilder.HashField(HLODBatchingPolicy, GET_MEMBER_NAME_CHECKED(UPrimitiveComponent, HLODBatchingPolicy));
+	HashBuilder.HashField(CastShadow, GET_MEMBER_NAME_CHECKED(UPrimitiveComponent, CastShadow));
+	HashBuilder.HashField(bCastStaticShadow, GET_MEMBER_NAME_CHECKED(UPrimitiveComponent, bCastStaticShadow));
+	HashBuilder.HashField(bCastDynamicShadow, GET_MEMBER_NAME_CHECKED(UPrimitiveComponent, bCastDynamicShadow));
+	HashBuilder.HashField(bCastFarShadow, GET_MEMBER_NAME_CHECKED(UPrimitiveComponent, bCastFarShadow));
 
-	HashBuilder << GetComponentTransform() << FHLODHashContext(TEXT("Transform"));
-	HashBuilder << HLODBatchingPolicy << FHLODHashContext(GET_MEMBER_NAME_CHECKED(UPrimitiveComponent, HLODBatchingPolicy));
-	HashBuilder << CastShadow << FHLODHashContext(GET_MEMBER_NAME_CHECKED(UPrimitiveComponent, CastShadow));
-	HashBuilder << bCastStaticShadow << FHLODHashContext(GET_MEMBER_NAME_CHECKED(UPrimitiveComponent, bCastStaticShadow));
-	HashBuilder << bCastDynamicShadow << FHLODHashContext(GET_MEMBER_NAME_CHECKED(UPrimitiveComponent, bCastDynamicShadow));
-	HashBuilder << bCastFarShadow << FHLODHashContext(GET_MEMBER_NAME_CHECKED(UPrimitiveComponent, bCastFarShadow));
-	HashBuilder << GetCustomPrimitiveData() << FHLODHashContext(TEXT("CustomPrimitiveData"));
+	if (!GetCustomPrimitiveData().Data.IsEmpty())
+	{
+		HashBuilder.HashField(GetCustomPrimitiveData(), TEXT("CustomPrimitiveData"));
+	}
 	
 	// Materials
 	const int32 NumMaterials = GetNumMaterials();
@@ -5357,7 +5353,7 @@ void UPrimitiveComponent::AssignSceneProxy(FPrimitiveSceneProxy* InSceneProxy)
 	check(SceneProxy == nullptr && SceneData.SceneProxy == nullptr);
 	SceneProxy = InSceneProxy;
 	SceneData.SceneProxy = InSceneProxy;
-	if (SceneProxy)
+	if (SceneData.SceneProxy)
 	{
 		SceneData.bAlwaysVisible = SceneProxy->IsAlwaysVisible();
 		SceneData.OwnerLastRenderTimePtr = FActorLastRenderTime::GetPtr(GetOwner());
@@ -5437,7 +5433,7 @@ void FActorPrimitiveComponentInterface::GetUsedMaterials(TArray<UMaterialInterfa
 
 void FActorPrimitiveComponentInterface::GetStreamableRenderAssetInfo(TArray<FStreamingRenderAssetPrimitiveInfo>& StreamableRenderAssets) const
 {
-	FStreamingTextureLevelContext LevelContext{EMaterialQualityLevel::Num,UPrimitiveComponent::GetPrimitiveComponent(this)}; 
+	FStreamingTextureLevelContext LevelContext{GetCurrentMaterialQualityLevelChecked(),UPrimitiveComponent::GetPrimitiveComponent(this)};
 	UPrimitiveComponent::GetPrimitiveComponent(this)->GetStreamingRenderAssetInfo(LevelContext, StreamableRenderAssets);
 }
 

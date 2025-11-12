@@ -36,6 +36,13 @@ static FAutoConsoleVariableRef CVarRuntimeValidationEnterExitState(
 		"Test that if a node get a ExitState, it did receive an EnterState before.")
 );
 
+bool bRuntimeValidationInstanceData = false;
+static FAutoConsoleVariableRef CVarRuntimeValidationInstanceData(
+	TEXT("StateTree.RuntimeValidation.InstanceData"),
+	bRuntimeValidationInstanceData,
+	TEXT("Test if the state tree instance data and shared instance data are valid.")
+);
+
 FString NodeToString(const UObject* Obj, FGuid Id)
 {
 	TStringBuilderWithBuffer<TCHAR, 128> Buffer;
@@ -64,13 +71,13 @@ FRuntimeValidationInstanceData::~FRuntimeValidationInstanceData()
 	}
 }
 
-void FRuntimeValidationInstanceData::SetContext(const UObject* InNewOwner, const UStateTree* InNewStateTree)
+void FRuntimeValidationInstanceData::SetContext(const UObject* InNewOwner, const UStateTree* InNewStateTree, bool bInInstanceDataWriteAccessAcquired)
 {
 	TWeakObjectPtr<const UStateTree> NewStateTree = InNewStateTree;
 	TWeakObjectPtr<const UObject> NewOwner = InNewOwner;
 	if (Private::bRuntimeValidationContext)
 	{
-		if (StateTree.IsValid() && StateTree != NewStateTree)
+		if (StateTree.IsValid() && StateTree != NewStateTree && bInstanceDataWriteAccessAcquired)
 		{
 			ensureAlwaysMsgf(false, TEXT("StateTree runtime check failed: The StateTree '%s' is different from the previously set '%s'.\n"
 				"Make sure you initialize FStateTreeExecutionContext with the same value every time.\n"
@@ -88,10 +95,12 @@ void FRuntimeValidationInstanceData::SetContext(const UObject* InNewOwner, const
 		}
 	}
 
-	ValidatesTreeNodes(InNewStateTree);
+	ValidateTreeNodes(InNewStateTree);
+	ValidateInstanceData(InNewStateTree);
 
 	StateTree = NewStateTree;
 	Owner = NewOwner;
+	bInstanceDataWriteAccessAcquired |= bInInstanceDataWriteAccessAcquired;
 }
 
 void FRuntimeValidationInstanceData::NodeEnterState(FGuid NodeID, FActiveFrameID FrameID)
@@ -143,7 +152,7 @@ void FRuntimeValidationInstanceData::NodeExitState(FGuid NodeID, FActiveFrameID 
 	}
 }
 
-void FRuntimeValidationInstanceData::ValidatesTreeNodes(const UStateTree* InNewStateTree) const
+void FRuntimeValidationInstanceData::ValidateTreeNodes(const UStateTree* InNewStateTree) const
 {
 	if (Private::bRuntimeValidationDoesNewerVersionExists)
 	{
@@ -215,6 +224,31 @@ void FRuntimeValidationInstanceData::ValidatesTreeNodes(const UStateTree* InNewS
 		}
 	}
 }
+
+void FRuntimeValidationInstanceData::ValidateInstanceData(const UStateTree* NewStateTree)
+{
+	if (Private::bRuntimeValidationInstanceData)
+	{
+		if (NewStateTree)
+		{
+			if (!NewStateTree->GetDefaultInstanceData().GetStorage().AreAllInstancesValid())
+			{
+				ensureAlwaysMsgf(false, TEXT("The instance data has invalid data."));
+				Private::bRuntimeValidationInstanceData = false;
+			}
+
+			TSharedPtr<FStateTreeInstanceData> SharedPtr = NewStateTree->GetSharedInstanceData();
+			if (ensureMsgf(SharedPtr, TEXT("The shared instance data is invalid")))
+			{
+				if (!SharedPtr->GetStorage().AreAllInstancesValid())
+				{
+					ensureAlwaysMsgf(false, TEXT("The shared instance data has invalid data."));
+					Private::bRuntimeValidationInstanceData = false;
+				}
+			}
+		}
+	}
+}
 #endif //WITH_STATETREE_DEBUG
 
 /**
@@ -233,17 +267,17 @@ FRuntimeValidationInstanceData* FRuntimeValidation::GetInstanceData() const
 	return RuntimeValidationData;
 }
 
-void FRuntimeValidation::SetContext(const UObject* Owner, const UStateTree* StateTree) const
+void FRuntimeValidation::SetContext(const UObject* Owner, const UStateTree* StateTree, bool bInstanceDataWriteAccessAcquired) const
 {
 	if (RuntimeValidationData)
 	{
-		RuntimeValidationData->SetContext(Owner, StateTree);
+		RuntimeValidationData->SetContext(Owner, StateTree, bInstanceDataWriteAccessAcquired);
 	}
 }
 
 #else
 
-void FRuntimeValidation::SetContext(const UObject*, const UStateTree*) const
+void FRuntimeValidation::SetContext(const UObject*, const UStateTree*, bool) const
 {
 }
 

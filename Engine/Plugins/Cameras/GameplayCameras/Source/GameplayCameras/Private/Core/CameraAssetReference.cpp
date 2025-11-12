@@ -4,7 +4,7 @@
 
 #include "Core/CameraAsset.h"
 #include "Core/CameraNodeEvaluator.h"
-#include "Helpers/CameraAssetParameterOverrideEvaluator.h"
+#include "Helpers/CameraObjectInterfaceParameterOverrideHelper.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(CameraAssetReference)
 
@@ -17,45 +17,34 @@ FCameraAssetReference::FCameraAssetReference(UCameraAsset* InCameraAsset)
 {
 }
 
-void FCameraAssetReference::ApplyParameterOverrides(UE::Cameras::FCameraNodeEvaluationResult& OutResult, bool bDrivenOverridesOnly)
+void FCameraAssetReference::ApplyParameterOverrides(UE::Cameras::FCameraNodeEvaluationResult& OutResult, bool bDrivenOnly) const
 {
 	using namespace UE::Cameras;
-	FCameraAssetParameterOverrideEvaluator OverrideEvaluator(*this);
-	OverrideEvaluator.ApplyParameterOverrides(OutResult.VariableTable, OutResult.ContextDataTable, bDrivenOverridesOnly);
+	if (CameraAsset)
+	{
+		FCameraObjectInterfaceParameterOverrideHelper Helper(&OutResult.VariableTable, &OutResult.ContextDataTable);
+		Helper.ApplyParameterOverrides(CameraAsset, CameraAsset->GetParameterDefinitions(), Parameters, bDrivenOnly);
+	}
+}
+
+void FCameraAssetReference::ApplyParameterOverrides(const FInstancedPropertyBag& CachedParameters, UE::Cameras::FCameraNodeEvaluationResult& OutResult) const
+{
+	using namespace UE::Cameras;
+	if (CameraAsset)
+	{
+		FCameraObjectInterfaceParameterOverrideHelper Helper(&OutResult.VariableTable, &OutResult.ContextDataTable);
+		Helper.ApplyParameterOverrides(CameraAsset, CameraAsset->GetParameterDefinitions(), Parameters, CachedParameters);
+	}
 }
 
 bool FCameraAssetReference::IsParameterOverridden(const FGuid PropertyID) const
 {
-	return ParameterOverrideGuids.Contains(PropertyID);
+	return Parameters.IsPropertyOverriden(PropertyID);
 }
 
 void FCameraAssetReference::SetParameterOverridden(const FGuid PropertyID, bool bIsOverridden)
 {
-	if (bIsOverridden)
-	{
-		ParameterOverrideGuids.AddUnique(PropertyID);
-	}
-	else
-	{
-		ParameterOverrideGuids.Remove(PropertyID);
-	}
-}
-
-bool FCameraAssetReference::IsParameterAnimated(const FGuid PropertyID) const
-{
-	return ParameterAnimatedGuids.Contains(PropertyID);
-}
-
-void FCameraAssetReference::SetParameterAnimated(const FGuid PropertyID, bool bIsAnimated)
-{
-	if (bIsAnimated)
-	{
-		ParameterAnimatedGuids.AddUnique(PropertyID);
-	}
-	else
-	{
-		ParameterAnimatedGuids.Remove(PropertyID);
-	}
+	Parameters.SetPropertyOverriden(PropertyID, bIsOverridden);
 }
 
 bool FCameraAssetReference::NeedsRebuildParameters() const
@@ -92,19 +81,7 @@ void FCameraAssetReference::RebuildParameters()
 {
 	if (CameraAsset)
 	{
-		Parameters.MigrateToNewBagInstanceWithOverrides(CameraAsset->GetDefaultParameters(), ParameterOverrideGuids);
-		
-		// Remove overrides for parameters that don't exist anymore.
-		if (const UPropertyBag* ParametersType = Parameters.GetPropertyBagStruct())
-		{
-			for (TArray<FGuid>::TIterator It = ParameterOverrideGuids.CreateIterator(); It; ++It)
-			{
-				if (!ParametersType->FindPropertyDescByID(*It))
-				{
-					It.RemoveCurrentSwap();
-				}
-			}
-		}
+		Parameters.MigrateToNewBagInstanceWithOverrides(CameraAsset->GetDefaultParameters());
 	}
 	else
 	{
@@ -122,5 +99,19 @@ bool FCameraAssetReference::SerializeFromMismatchedTag(FPropertyTag const& Tag, 
 		return true;
 	}
 	return false;
+}
+
+void FCameraAssetReference::PostSerialize(const FArchive& Ar)
+{
+	if (Ar.IsLoading())
+	{
+		PRAGMA_DISABLE_DEPRECATION_WARNINGS
+		for (const FGuid& Guid : ParameterOverrideGuids_DEPRECATED)
+		{
+			Parameters.SetPropertyOverriden(Guid, true);
+		}
+		ParameterOverrideGuids_DEPRECATED.Reset();
+		PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	}
 }
 

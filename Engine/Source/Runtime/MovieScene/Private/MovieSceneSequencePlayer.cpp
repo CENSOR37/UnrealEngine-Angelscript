@@ -26,10 +26,8 @@
 #include "Algo/BinarySearch.h"
 #include "UniversalObjectLocatorResolveParameterBuffer.inl"
 
-#if UE_WITH_IRIS
 #include "Iris/ReplicationSystem/ReplicationFragmentUtil.h"
 #include "Net/Iris/ReplicationSystem/ReplicationSystemUtil.h"
-#endif // UE_WITH_IRIS
 #include "MovieSceneObjectBindingID.h"
 
 
@@ -175,7 +173,7 @@ UMovieSceneSequencePlayer::UMovieSceneSequencePlayer(const FObjectInitializer& I
 	, Status(EMovieScenePlayerStatus::Stopped)
 	, bReversePlayback(false)
 	, bPendingOnStartedPlaying(false)
-	, bIsTimeControllerReadyToPlay(true)
+	, TimeControllerState(ETimeControllerState::ReadyToPlay)
 	, bIsAsyncUpdate(false)
 	, bSkipNextUpdate(false)
 	, bUpdateNetSync(false)
@@ -316,7 +314,7 @@ void UMovieSceneSequencePlayer::PlayInternal()
 		return;
 	}
 
-	if (!IsPlaying() && Sequence && CanPlay() && bIsTimeControllerReadyToPlay)
+	if (!IsPlaying() && Sequence && CanPlay() && TimeControllerState == ETimeControllerState::ReadyToPlay)
 	{
 		const FString SequenceName = GetSequenceName(true);
 		UE_LOG(LogMovieScene, Verbose, TEXT("PlayInternal - %s (current status: %s)"), *SequenceName, *UEnum::GetValueAsString(Status));
@@ -352,11 +350,11 @@ void UMovieSceneSequencePlayer::PlayInternal()
 		if (TimeController->IsReadyToPlay())
 		{
 			StartTimeControllerAndBroadcastPlayState();
-			bIsTimeControllerReadyToPlay = true;
+			TimeControllerState = ETimeControllerState::ReadyToPlay;
 		}
 		else
 		{
-			bIsTimeControllerReadyToPlay = false;
+			TimeControllerState = ETimeControllerState::PreparingToPlay;
 		}
 	}
 }
@@ -455,9 +453,9 @@ void UMovieSceneSequencePlayer::StopInternal(FFrameTime TimeToResetTo)
 	UE_LOG(LogMovieScene, Verbose, TEXT("StopInternal - %s (at: %s, current status: %s)"), *SequenceName, *LexToString(TimeToResetTo), *UEnum::GetValueAsString(Status));
 
 	// We may have been waiting for our time controller to tell us it was ready to play,
-	// so bIsTimeControllerReadyToPlay may be false. Here we reset that back to its
-	// initialized state of true.
-	bIsTimeControllerReadyToPlay = true;
+	// so TimeControllerState may be ETimeControllerState::PreparingToPlay. Here we reset that back to its
+	// initialized state of ETimeControllerState::ReadyToPlay.
+	TimeControllerState = ETimeControllerState::ReadyToPlay;
 
 	if (IsPlaying() || IsPaused())
 	{
@@ -867,6 +865,25 @@ TOptional<TRange<FFrameTime>> UMovieSceneSequencePlayer::GetPauseRange(const FFr
 	return TOptional<TRange<FFrameTime>>();
 }
 
+TOptional<FFrameTime> UMovieSceneSequencePlayer::GetPauseTimeForNewPosition(const FFrameTime& NewPosition) const
+{
+	TOptional<TRange<FFrameTime>> PauseRange = GetPauseRange(NewPosition);
+
+	if (PauseRange.IsSet())
+	{
+		if (bReversePlayback)
+		{
+			return PauseRange.GetValue().GetLowerBoundValue();
+		}
+		else
+		{
+			return PauseRange.GetValue().GetUpperBoundValue();
+		}
+	}
+
+	return TOptional<FFrameTime>();
+}
+
 UMovieSceneEntitySystemLinker* UMovieSceneSequencePlayer::ConstructEntitySystemLinker()
 {
 	if (ensure(TickManager && RegisteredTickInterval.IsSet()) && !EnumHasAnyFlags(Sequence->GetFlags(), EMovieSceneSequenceFlags::BlockingEvaluation))
@@ -1065,13 +1082,13 @@ void UMovieSceneSequencePlayer::Update(const float DeltaSeconds)
 
 	UpdateNetworkSync();
 
-	if (!bIsTimeControllerReadyToPlay && TimeController->IsReadyToPlay())
+	if (TimeControllerState == ETimeControllerState::PreparingToPlay && TimeController->IsReadyToPlay())
 	{
 		StartTimeControllerAndBroadcastPlayState();
-		bIsTimeControllerReadyToPlay = true;
+		TimeControllerState = ETimeControllerState::ReadyToPlay;
 	}
 
-	if (bIsTimeControllerReadyToPlay && IsPlaying())
+	if (TimeControllerState == ETimeControllerState::ReadyToPlay && IsPlaying())
 	{
 		// Delta seconds has already been multiplied by GetEffectiveTimeDilation at this point, so don't pass that through to Tick
 		float PlayRate = bReversePlayback ? -PlaybackSettings.PlayRate : PlaybackSettings.PlayRate;
@@ -1238,8 +1255,8 @@ void UMovieSceneSequencePlayer::UpdateTimeCursorPosition_Internal(FFrameTime New
 	}
 
 	// If we should pause during this evaluation, we'll handle that below.
-	const TOptional<TRange<FFrameTime>> PauseRange = GetPauseRange(NewPosition);
-	if (!PauseRange.IsSet() && Method == EUpdatePositionMethod::Play && ShouldStopOrLoop(NewPosition))
+	const TOptional<FFrameTime> PauseAtTime = GetPauseTimeForNewPosition(NewPosition);
+	if (!PauseAtTime.IsSet() && Method == EUpdatePositionMethod::Play && ShouldStopOrLoop(NewPosition))
 	{
 		// The actual start time taking into account reverse playback
 		FFrameTime StartTimeWithReversed = bReversePlayback ? GetLastValidTime() : StartTime;
@@ -1305,7 +1322,8 @@ void UMovieSceneSequencePlayer::UpdateTimeCursorPosition_Internal(FFrameTime New
 			FMovieSceneEvaluationRange Range = PlayPosition.PlayTo(StartTimeWithReversed + NewFrameOffset);
 
 			const bool bHasJumped = true;
-			UpdateMovieSceneInstance(Range, StatusOverride, bHasJumped);
+			const bool bHasLooped = true;
+			UpdateMovieSceneInstance(Range, StatusOverride, bHasJumped, bHasLooped);
 
 			// Use the exact time here rather than a frame locked time to ensure we don't skip the amount that was overplayed in the time controller
 			FQualifiedFrameTime ExactCurrentTime(StartTimeWithReversed + NewFrameOffset, PlayPosition.GetInputRate());
@@ -1359,10 +1377,15 @@ void UMovieSceneSequencePlayer::UpdateTimeCursorPosition_Internal(FFrameTime New
 	}
 	else
 	{
-		// If the desired evaluation will take us past where we want to go we need to use a clipped range provided by the PauseRange, otherwise use the normal one.
-		FMovieSceneEvaluationRange Range = PauseRange.IsSet() 
-			? FMovieSceneEvaluationRange(PauseRange.GetValue(), PlayPosition.GetOutputRate(), bReversePlayback ? EPlayDirection::Backwards : EPlayDirection::Forwards)
-			: UpdatePlayPosition(PlayPosition, NewPosition, Method, bReversePlayback);
+		// If the desired evaluation will take us past where we want to go we need to use a clipped range provided by PauseAtTime, otherwise use the normal one.
+		FFrameTime ActualNewPosition = PauseAtTime.IsSet() ?
+			FFrameRate::TransformTime(PauseAtTime.GetValue(), PlayPosition.GetOutputRate(), PlayPosition.GetInputRate()) :
+			NewPosition;
+		FMovieSceneEvaluationRange Range = UpdatePlayPosition(
+				PlayPosition,
+				ActualNewPosition,
+				Method,
+				bReversePlayback);
 
 		UMovieSceneSequence* MovieSceneSequence = RootTemplateInstance.GetSequence(MovieSceneSequenceID::Root);
 		const bool bIsSequenceBlocking = MovieSceneSequence ? EnumHasAnyFlags(MovieSceneSequence->GetFlags(), EMovieSceneSequenceFlags::BlockingEvaluation) : false;
@@ -1381,7 +1404,7 @@ void UMovieSceneSequencePlayer::UpdateTimeCursorPosition_Internal(FFrameTime New
 		// Now that the evaluation has taken place we call Pause (to trigger delegates, etc.), however if we're running the evaluation
 		// as async we actually need to queue a latent action to do it so that it happens after the data is actually updated. We can't
 		// use the QueueLatentAction inside of Pause() because IsEvaluating() is only set during actual evaluation so it won't be set yet.
-		if (PauseRange.IsSet())
+		if (PauseAtTime.IsSet())
 		{
 			if (Args.bIsAsync)
 			{
@@ -1400,10 +1423,11 @@ void UMovieSceneSequencePlayer::UpdateTimeCursorPosition_Internal(FFrameTime New
 	// block... see `UpdateNetworkSyncProperties` as an example.
 }
 
-void UMovieSceneSequencePlayer::UpdateMovieSceneInstance(FMovieSceneEvaluationRange InRange, EMovieScenePlayerStatus::Type PlayerStatus, bool bHasJumped)
+void UMovieSceneSequencePlayer::UpdateMovieSceneInstance(FMovieSceneEvaluationRange InRange, EMovieScenePlayerStatus::Type PlayerStatus, bool bHasJumped, bool bHasLooped)
 {
 	FMovieSceneUpdateArgs Args;
 	Args.bHasJumped = bHasJumped;
+	Args.bHasLooped = bHasLooped;
 	UpdateMovieSceneInstance(InRange, PlayerStatus, Args);
 }
 
@@ -1445,6 +1469,7 @@ void UMovieSceneSequencePlayer::UpdateMovieSceneInstance(FMovieSceneEvaluationRa
 
 	FMovieSceneContext Context(InRange, PlayerStatus);
 	Context.SetHasJumped(Args.bHasJumped);
+	Context.SetHasLooped(Args.bHasLooped);
 
 	TSharedPtr<FMovieSceneEntitySystemRunner> Runner = RootTemplateInstance.GetRunner();
 	if (Runner)
@@ -1517,7 +1542,7 @@ FString UMovieSceneSequencePlayer::GetSequenceName(bool bAddClientInfo) const
 {
 	if (Sequence)
 	{
-		FString SequenceName = Sequence->GetName();
+		FString SequenceName = GetNameSafe(Sequence);
 		if (bAddClientInfo)
 		{
 			AActor* Actor = GetTypedOuter<AActor>();
@@ -2203,12 +2228,10 @@ bool UMovieSceneSequencePlayer::CallRemoteFunction(UFunction* Function, void* Pa
 	return false;
 }
 
-#if UE_WITH_IRIS
 void UMovieSceneSequencePlayer::RegisterReplicationFragments(UE::Net::FFragmentRegistrationContext& Context, UE::Net::EFragmentRegistrationFlags RegistrationFlags)
 {
 	UE::Net::FReplicationFragmentUtil::CreateAndRegisterFragmentsForObject(this, Context, RegistrationFlags);
 }
-#endif
 
 bool UMovieSceneSequencePlayer::NeedsQueueLatentAction() const
 {

@@ -3,8 +3,6 @@
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(EngineReplicationBridge)
 
-#if UE_WITH_IRIS
-
 #include "Net/Iris/ReplicationSystem/NetActorFactory.h"
 #include "Net/Iris/ReplicationSystem/NetSubObjectFactory.h"
 
@@ -54,6 +52,8 @@
 #include "Net/Core/Trace/NetDebugName.h"
 #include "Net/NetSubObjectRegistryGetter.h"
 
+#include "Net/Iris/ReplicationSystem/ReplicationSystemUtil.h"
+
 #include "ProfilingDebugging/AssetMetadataTrace.h"
 
 #include "Templates/Casts.h"
@@ -62,12 +62,17 @@
 
 #include <limits>
 
-#define UE_LOG_ACTORREPLICATIONBRIDGE(Category, Format, ...)	UE_LOG(LogIrisBridge, Category, TEXT("ActorReplicationBridge(%u)::") Format, GetReplicationSystem()->GetId(), ##__VA_ARGS__)
-
 extern bool GDefaultUseSubObjectReplicationList;
 
 namespace UE::Net::Private
 {
+
+static bool bAlwaysCreateLevelFilteringGroupsForPersistentLevels = true;
+static FAutoConsoleVariableRef CVarAlwaysCreateLevelFilteringGroupsForPersistentLevels(
+	TEXT("net.Iris.AlwaysCreateLevelFilteringGroupsForPersistentLevels"),
+	bAlwaysCreateLevelFilteringGroupsForPersistentLevels,
+	TEXT("When true a world's persistent level will have a filter group created such that replication of objects therein can be enabled and disabled at any point in time. This is required for seamless travel but otherwise an unnecessary overhead.")
+);
 
 static bool bEnableActorLevelChanges = true;
 static FAutoConsoleVariableRef CVarEnableActorLevelChanges(
@@ -88,7 +93,7 @@ bool IsActorValidForIrisReplication(const AActor* Actor)
 	return IsValid(Actor) && !Actor->IsActorBeingDestroyed() && !Actor->IsUnreachable();
 }
 
-void ActorReplicationBridgePreUpdateFunction(TArrayView<UObject*> Instances, const UReplicationBridge* Bridge)
+void ActorReplicationBridgePreUpdateFunction(TArrayView<UObject*> Instances, const UObjectReplicationBridge* Bridge)
 {
 	UNetDriver* NetDriver = CastChecked<const UEngineReplicationBridge>(Bridge)->GetNetDriver();
 	for (UObject* Instance : Instances)
@@ -110,12 +115,99 @@ bool ShouldIncludeRootObjectInLevelGroups(const UObject* RootObject)
 
 } // end namespace UE::Net::Private
 
+namespace UE::Net
+{
+
+const TCHAR* LexToString(UE::Net::EStopReplicatingReason Reason)
+{
+	using namespace UE::Net;
+	switch (Reason)
+	{
+		case EStopReplicatingReason::Destroyed:
+		{
+			return TEXT("Destroyed");
+			break;
+		}
+		case EStopReplicatingReason::LevelTransition:
+		{
+			return TEXT("LevelTransition");
+			break;
+		}
+		case EStopReplicatingReason::EndPlayInEditor:
+		{
+			return TEXT("EndPlayInEditor");
+			break;
+		}
+		case EStopReplicatingReason::RemovedFromWorld:
+		{
+			return TEXT("RemovedFromWorld");
+			break;
+		}
+		case EStopReplicatingReason::Quit:
+		{
+			return TEXT("Quit");
+			break;
+		}
+		default:
+		{
+			return TEXT("Invalid");
+			break;
+		}
+	}
+}
+
+}
+
+FStopReplicatingActorParams::FStopReplicatingActorParams(EEndPlayReason::Type InEndPlayReason)
+{
+	using namespace UE::Net;
+
+	EndPlayReason = InEndPlayReason;
+
+	switch (EndPlayReason)
+	{
+		case EEndPlayReason::Type::Destroyed:
+		{
+			StopReplicatingReason = EStopReplicatingReason::Destroyed;
+			break;
+		}
+		case EEndPlayReason::Type::LevelTransition:
+		{
+			StopReplicatingReason = EStopReplicatingReason::LevelTransition;
+			break;
+		}
+		case EEndPlayReason::Type::EndPlayInEditor:
+		{
+			StopReplicatingReason = EStopReplicatingReason::EndPlayInEditor;
+			break;
+		}
+		case EEndPlayReason::Type::RemovedFromWorld:
+		{
+			StopReplicatingReason = EStopReplicatingReason::RemovedFromWorld;
+			break;
+		}
+		case EEndPlayReason::Type::Quit:
+		{
+			StopReplicatingReason = EStopReplicatingReason::Quit;
+			break;
+		}
+		default:
+		{
+			check(false);
+			break;
+		}
+	}
+}
+
 UEngineReplicationBridge::UEngineReplicationBridge()
 : UObjectReplicationBridge()
 , ActorFactoryId(UE::Net::InvalidNetObjectFactoryId)
 , SubObjectFactoryId(UE::Net::InvalidNetObjectFactoryId)
 {
 	SetInstancePreUpdateFunction(UE::Net::Private::ActorReplicationBridgePreUpdateFunction);
+
+	ActorFactoryName = UNetActorFactory::GetFactoryName();
+	SubObjectFactoryName = UNetSubObjectFactory::GetFactoryName();
 }
 
 void UEngineReplicationBridge::Initialize(UReplicationSystem* InReplicationSystem)
@@ -126,11 +218,11 @@ void UEngineReplicationBridge::Initialize(UReplicationSystem* InReplicationSyste
 
 	ensureMsgf(GDefaultUseSubObjectReplicationList, TEXT("Iris requires replicated actors to use registered subobjectslists. Add \n[SystemSettings]\nnet.SubObjects.DefaultUseSubObjectReplicationList=1\n to your DefaultEngine.ini"));
 
-	ActorFactoryId = FNetObjectFactoryRegistry::GetFactoryIdFromName(UNetActorFactory::GetFactoryName());
-	checkf(ActorFactoryId != InvalidNetObjectFactoryId, TEXT("UNetActorFactory with name %s was not registered"), ToCStr(UNetActorFactory::GetFactoryName().ToString()));
+	ActorFactoryId = FNetObjectFactoryRegistry::GetFactoryIdFromName(ActorFactoryName);
+	checkf(ActorFactoryId != InvalidNetObjectFactoryId, TEXT("UNetActorFactory with name %s was not registered"), ToCStr(ActorFactoryName.ToString()));
 
-	SubObjectFactoryId = FNetObjectFactoryRegistry::GetFactoryIdFromName(UNetSubObjectFactory::GetFactoryName());
-	checkf(SubObjectFactoryId != InvalidNetObjectFactoryId, TEXT("UNetSubObjectFactory with name %s was not registered"), ToCStr(UNetSubObjectFactory::GetFactoryName().ToString()));
+	SubObjectFactoryId = FNetObjectFactoryRegistry::GetFactoryIdFromName(SubObjectFactoryName);
+	checkf(SubObjectFactoryId != InvalidNetObjectFactoryId, TEXT("UNetSubObjectFactory with name %s was not registered"), ToCStr(SubObjectFactoryName.ToString()));
 
 	{
 		auto ShouldSpatialize = [](const UClass* Class)
@@ -191,7 +283,13 @@ void UEngineReplicationBridge::Deinitialize()
 	ObjectReferencePackageMap = nullptr;
 }
 
-UE::Net::FNetRefHandle UEngineReplicationBridge::StartReplicatingActor(AActor* Actor, const FActorReplicationParams& ActorParams )
+void UEngineReplicationBridge::OnPreSeamlessTravelGarbageCollect()
+{
+	Super::OnPreSeamlessTravelGarbageCollect();
+	ensureMsgf(UE::Net::Private::bAlwaysCreateLevelFilteringGroupsForPersistentLevels, TEXT("Seamless travel requires setting cvar net.Iris.AlwaysCreateLevelFilteringGroupsForPersistentLevels to true"));
+}
+
+UE::Net::FNetRefHandle UEngineReplicationBridge::StartReplicatingActor(AActor* Actor)
 {
 	using namespace UE::Net;
 
@@ -203,56 +301,56 @@ UE::Net::FNetRefHandle UEngineReplicationBridge::StartReplicatingActor(AActor* A
 	const bool bIsNetActor = ULevel::IsNetActor(Actor);
 	if (!bIsNetActor)
 	{
-		UE_LOG_ACTORREPLICATIONBRIDGE(VeryVerbose, TEXT("Actor %s doesn't have a NetRole."), ToCStr(GetFullNameSafe(Actor)));
+		UE_LOG_BRIDGEID(LogIris, VeryVerbose, TEXT("Actor %s doesn't have a NetRole."), ToCStr(GetFullNameSafe(Actor)));
 		return FNetRefHandle::GetInvalid();
 	}
 
 	if (Actor->GetLocalRole() != ROLE_Authority)
 	{
-		UE_LOG_ACTORREPLICATIONBRIDGE(VeryVerbose, TEXT("Actor %s NetRole isn't Authority."), ToCStr(GetFullNameSafe(Actor)));
+		UE_LOG_BRIDGEID(LogIris, VeryVerbose, TEXT("Actor %s NetRole isn't Authority."), ToCStr(GetFullNameSafe(Actor)));
 		return FNetRefHandle::GetInvalid();
 	}
 
 	if (Actor->IsActorBeingDestroyed() || !IsValid(Actor) || Actor->IsUnreachable())
 	{
-		UE_LOG_ACTORREPLICATIONBRIDGE(Verbose, TEXT("Actor %s is being destroyed or unreachable and can't be replicated."), ToCStr(GetFullNameSafe(Actor)));
+		UE_LOG_BRIDGEID(LogIris, Verbose, TEXT("Actor %s is being destroyed or unreachable and can't be replicated."), ToCStr(GetFullNameSafe(Actor)));
 		return FNetRefHandle::GetInvalid();
 	}
 
 	if (!Actor->GetIsReplicated())
 	{
-		UE_LOG_ACTORREPLICATIONBRIDGE(Verbose, TEXT("Actor %s is not supposed to be replicated."), ToCStr(GetFullNameSafe(Actor)));
+		UE_LOG_BRIDGEID(LogIris, Verbose, TEXT("Actor %s is not supposed to be replicated."), ToCStr(GetFullNameSafe(Actor)));
 		return FNetRefHandle::GetInvalid();
 	}
 
 	if (Actor->GetTearOff())
 	{
-		UE_LOG_ACTORREPLICATIONBRIDGE(Verbose, TEXT("Actor %s is torn off and should not be replicated."), ToCStr(GetFullNameSafe(Actor)));
+		UE_LOG_BRIDGEID(LogIris, Verbose, TEXT("Actor %s is torn off and should not be replicated."), ToCStr(GetFullNameSafe(Actor)));
 		return FNetRefHandle::GetInvalid();
 	}
 
 	if (!Actor->IsActorInitialized())
 	{
-		UE_LOG_ACTORREPLICATIONBRIDGE(Warning, TEXT("Actor %s is not initialized and won't be replicated."), ToCStr(GetFullNameSafe(Actor)));
+		UE_LOG_BRIDGEID(LogIris, Warning, TEXT("Actor %s is not initialized and won't be replicated."), ToCStr(GetFullNameSafe(Actor)));
 		return FNetRefHandle::GetInvalid();
 	}
 
-	if (!ensureMsgf(Actor->HasActorBegunPlay() || Actor->IsActorBeginningPlay(), TEXT("Actor %s hasn't begun or isn't beginning play in BeginReplication."), ToCStr(GetFullNameSafe(Actor))))
+	if (!ensureMsgf(Actor->HasActorBegunPlay() || Actor->IsActorBeginningPlay(), TEXT("Actor %s hasn't begun or isn't beginning play in OnReplicationStartedForIris."), ToCStr(GetFullNameSafe(Actor))))
 	{
-		UE_LOG_ACTORREPLICATIONBRIDGE(Error, TEXT("Actor %s hasn't begun or isn't beginning play in BeginReplication."), ToCStr(GetFullNameSafe(Actor)));
+		UE_LOG_BRIDGEID(LogIris, Error, TEXT("Actor %s hasn't begun or isn't beginning play in OnReplicationStartedForIris."), ToCStr(GetFullNameSafe(Actor)));
 		return FNetRefHandle::GetInvalid();
 	}
 
 	if (!NetDriver)
 	{
-		UE_LOG_ACTORREPLICATIONBRIDGE(VeryVerbose, TEXT("There's no NetDriver so nothing can be replicated."));
+		UE_LOG_BRIDGEID(LogIris, VeryVerbose, TEXT("There's no NetDriver so nothing can be replicated."));
 		return FNetRefHandle::GetInvalid();
 	}
 
 
 	if (!NetDriver->ShouldReplicateActor(Actor))
 	{
-		UE_LOG_ACTORREPLICATIONBRIDGE(VeryVerbose, TEXT("Actor %s doesn't want to replicate with NetDriver %s."), ToCStr(GetFullNameSafe(Actor)), ToCStr(NetDriver->GetName()));
+		UE_LOG_BRIDGEID(LogIris, VeryVerbose, TEXT("Actor %s doesn't want to replicate with NetDriver %s."), ToCStr(GetFullNameSafe(Actor)), ToCStr(NetDriver->GetName()));
 		return FNetRefHandle::GetInvalid();
 	}
 
@@ -273,8 +371,12 @@ UE::Net::FNetRefHandle UEngineReplicationBridge::StartReplicatingActor(AActor* A
 	{
 		// Ensure the first time to get attention!
 		ensureMsgf(false, TEXT("Actor %s does not replicate subobjects using the registered SubObjectsLists, SubObjects will not replicate properly"), ToCStr(GetFullNameSafe(Actor)));
-		UE_LOG_ACTORREPLICATIONBRIDGE(Warning, TEXT("Actor %s does not replicate subobjects using the registered SubObjectsLists, SubObjects will not replicate properly"), ToCStr(GetFullNameSafe(Actor)));
+		UE_LOG_BRIDGEID(LogIris, Warning, TEXT("Actor %s does not replicate subobjects using the registered SubObjectsLists, SubObjects will not replicate properly"), ToCStr(GetFullNameSafe(Actor)));
 	}
+
+	FActorReplicationParams ActorParams;
+	AActor::FFillReplicationParamsContext Context;
+	Actor->FillReplicationParams(Context, ActorParams);
 
 	// Create handles for the registered fragments
 	Super::FRootObjectReplicationParams RootObjectParams = 
@@ -307,14 +409,22 @@ UE::Net::FNetRefHandle UEngineReplicationBridge::StartReplicatingActor(AActor* A
 				break;
 		}
 	}
-	
-
 
 #if !UE_BUILD_SHIPPING
 	ensureMsgf(!(Actor->bAlwaysRelevant || Actor->bOnlyRelevantToOwner) || RootObjectParams.StaticPriority >= 1.0f, TEXT("Very low NetPriority %.02f for always relevant or owner relevant Actor %s. Set it to 1.0f or higher."), Actor->NetPriority, ToCStr(Actor->GetName()));
 #endif
 
-	FNetRefHandle ActorRefHandle = StartReplicatingRootObject(Actor, RootObjectParams, ActorFactoryId);
+	// Find the factory ID if this actor does not use the default one.
+	FNetObjectFactoryId FactoryId = ActorFactoryId;
+	if (ActorParams.NetFactoryName != NAME_None)
+	{
+		const FNetObjectFactoryId CustomFactoryId = FNetObjectFactoryRegistry::GetFactoryIdFromName(ActorParams.NetFactoryName);
+		ensureMsgf(CustomFactoryId != InvalidNetObjectFactoryId, TEXT("Could not find Factory: %s for Actor: %s"), *ActorParams.NetFactoryName.ToString(), *GetNameSafe(Actor));
+
+		FactoryId = CustomFactoryId != InvalidNetObjectFactoryId ? CustomFactoryId : ActorFactoryId;
+	}
+
+	FNetRefHandle ActorRefHandle = StartReplicatingRootObject(Actor, RootObjectParams, FactoryId);
 
 	if (!ActorRefHandle.IsValid())
 	{
@@ -322,7 +432,7 @@ UE::Net::FNetRefHandle UEngineReplicationBridge::StartReplicatingActor(AActor* A
 		return FNetRefHandle::GetInvalid();
 	}
 
-    UE_CLOG(Actor->bAlwaysRelevant, LogIrisBridge, Verbose, TEXT("StartReplicatingActor of AlwaysRelevant actor %s"), *PrintObjectFromNetRefHandle(ActorRefHandle));
+    UE_CLOG(Actor->bAlwaysRelevant, LogIris, Verbose, TEXT("StartReplicatingActor of AlwaysRelevant actor %s"), *PrintObjectFromNetRefHandle(ActorRefHandle));
 
 	// Set owning connection filtering if actor is only relevant to owner
 	{
@@ -385,9 +495,7 @@ UE::Net::FNetRefHandle UEngineReplicationBridge::StartReplicatingActor(AActor* A
 		{
 			if (IsValid(RepComponentInfo.Component) && RepComponentInfo.NetCondition != ELifetimeCondition::COND_Never)
 			{
-				UActorComponent* ReplicatedComponent = RepComponentInfo.Component;
-				ReplicatedComponent->BeginReplication();
-				// NetCondition is set by replicated component
+				FReplicationSystemUtil::StartReplicatingActorComponent(Actor, RepComponentInfo.Component);
 			}
 		}
 	}
@@ -422,7 +530,7 @@ UE::Net::FNetRefHandle UEngineReplicationBridge::StartReplicatingComponent(FNetR
 
 		if (!SubObject->IsUsingRegisteredSubObjectList())
 		{
-			UE_LOG_ACTORREPLICATIONBRIDGE(Warning, TEXT("ActorComponent %s does not replicate subobjects using the registered SubObjectsLists, SubObjects might not replicate properly."), ToCStr(GetFullNameSafe(SubObject)));
+			UE_LOG_BRIDGEID(LogIris, Warning, TEXT("ActorComponent %s does not replicate subobjects using the registered SubObjectsLists, SubObjects might not replicate properly."), ToCStr(GetFullNameSafe(SubObject)));
 		}
 
 		if (RepComponentInfo == nullptr || RepComponentInfo->NetCondition == ELifetimeCondition::COND_Never)
@@ -437,7 +545,6 @@ UE::Net::FNetRefHandle UEngineReplicationBridge::StartReplicatingComponent(FNetR
 
 	if (!ReplicatedComponentHandle.IsValid())
 	{
-		ensureMsgf(false, TEXT("Failed to create or find NetRefHandle for ActorComponent Named %s"), ToCStr(SubObject->GetName()));
 		return FNetRefHandle::GetInvalid();
 	}
 
@@ -475,7 +582,7 @@ UE::Net::FNetRefHandle UEngineReplicationBridge::StartReplicatingSubObject(UObje
 	return Super::StartReplicatingSubObject(SubObject, Params, SubObjectFactoryId);
 }
 
-void UEngineReplicationBridge::StopReplicatingActor(AActor* Actor, EEndPlayReason::Type EndPlayReason)
+void UEngineReplicationBridge::StopReplicatingActor(AActor* Actor, const FStopReplicatingActorParams& Params)
 {
 	using namespace UE::Net;
 
@@ -486,26 +593,26 @@ void UEngineReplicationBridge::StopReplicatingActor(AActor* Actor, EEndPlayReaso
 		return;
 	}
 
-	UE_LOG(LogIrisBridge, Verbose, TEXT("StopReplicatingActor %s. Reason %s "), *PrintObjectFromNetRefHandle(RefHandle), *UEnum::GetValueAsString(TEXT("Engine.EEndPlayReason"), EndPlayReason));
+	UE_LOG(LogIris, Verbose, TEXT("StopReplicatingActor %s. Reason %s "), *PrintObjectFromNetRefHandle(RefHandle), LexToString(Params.StopReplicatingReason));
 	ensureMsgf(IsValid(Actor), TEXT("StopReplicatingActor called on invalid actor tied to handle: %s."), *PrintObjectFromNetRefHandle(RefHandle));
 
 	const bool bIsServer = GetReplicationSystem()->IsServer();
-	const bool bIsObjectDestroyed = EndPlayReason == EEndPlayReason::Destroyed;
+	const bool bIsObjectDestroyed = Params.StopReplicatingReason == EStopReplicatingReason::Destroyed;
 
 	// Store destruction info of static actors so their destruction can be replicated when a client loads their level in the future.
 	if (bIsServer && bIsObjectDestroyed && RefHandle.IsStatic())
 	{
-		const UObjectReplicationBridge::FDestructionParameters EndReplicationParameters
+		const UE::Net::FDestructionParameters DestructionParameters
 		{
 			.Location = Actor->GetActorLocation(),
 			.Level = Actor->GetLevel(),
 			.bUseDistanceBasedPrioritization = (Actor->bAlwaysRelevant == false),
 			.NetFactoryId = ActorFactoryId,
 		};
-		StoreDestructionInfo(RefHandle, EndReplicationParameters);
+		StoreDestructionInfo(RefHandle, DestructionParameters);
 	}
 		
-	EEndReplicationFlags Flags = ConvertEndPlayIntoEndReplication(EndPlayReason);
+	EEndReplicationFlags Flags = ConvertToEndReplicationFlags(Params.StopReplicatingReason);
 	if (Actor->bNetTemporary)
 	{
 		Flags |= EEndReplicationFlags::SkipPendingEndReplicationValidation;
@@ -513,19 +620,21 @@ void UEngineReplicationBridge::StopReplicatingActor(AActor* Actor, EEndPlayReaso
 	StopReplicatingNetRefHandle(RefHandle, Flags);
 }
 
-EEndReplicationFlags UEngineReplicationBridge::ConvertEndPlayIntoEndReplication(EEndPlayReason::Type EndPlayReason) const
+EEndReplicationFlags UEngineReplicationBridge::ConvertToEndReplicationFlags(UE::Net::EStopReplicatingReason StopReplicatingReason) const
 {
+	using namespace UE::Net;
+
 	EEndReplicationFlags EndReplicationFlags = EEndReplicationFlags::None;
-	if (EndPlayReason == EEndPlayReason::Destroyed)
+	if (StopReplicatingReason == EStopReplicatingReason::Destroyed)
 	{
 		EndReplicationFlags |= EEndReplicationFlags::Destroy | EEndReplicationFlags::DestroyNetHandle | EEndReplicationFlags::ClearNetPushId;
 	}
 
 	// If we are shutting down we do not need to validate that we are not detaching remote instances by accident.
-	const bool bIsShuttingDown = (EndPlayReason == EEndPlayReason::EndPlayInEditor) || (EndPlayReason == EEndPlayReason::Quit) || NetDriver->GetPendingDestruction();
+	const bool bIsShuttingDown = (StopReplicatingReason == EStopReplicatingReason::EndPlayInEditor) || (StopReplicatingReason == EStopReplicatingReason::Quit) || NetDriver->GetPendingDestruction();
 
 	// Streaming out a level can happen prior to all actors in it being destroyed/ending replication through replication so we don't want to validate they're detached by accident.
-	const bool bIsStreamingOutLevel = (EndPlayReason == EEndPlayReason::RemovedFromWorld);
+	const bool bIsStreamingOutLevel = (StopReplicatingReason == EStopReplicatingReason::RemovedFromWorld);
 
 	if (bIsShuttingDown || bIsStreamingOutLevel)
 	{
@@ -542,7 +651,7 @@ void UEngineReplicationBridge::StopReplicatingComponent(UActorComponent* ActorCo
 	FNetRefHandle ComponentHandle = GetReplicatedRefHandle(ActorComponent, EGetRefHandleFlags::EvenIfGarbage);
 	if (ComponentHandle.IsValid())
 	{
-		UE_LOG(LogIrisBridge, Verbose, TEXT("StopReplicatingComponent for %s %s."), *GetNameSafe(ActorComponent), *ComponentHandle.ToString());
+		UE_LOG(LogIris, Verbose, TEXT("StopReplicatingComponent for %s %s."), *GetNameSafe(ActorComponent), *ComponentHandle.ToString());
 		ensureMsgf(IsValid(ActorComponent), TEXT("StopReplicatingActor called on invalid component tied to handle: %s."), *ComponentHandle.ToString());
 		
 		StopReplicatingNetRefHandle(ComponentHandle, EndReplicationFlags);
@@ -712,18 +821,6 @@ bool UEngineReplicationBridge::CanCreateDestructionInfo() const
 	return false;
 }
 
-float UEngineReplicationBridge::GetPollFrequencyOfRootObject(const UObject* ReplicatedObject) const
-{
-	if (const AActor* ReplicatedActor = Cast<AActor>(ReplicatedObject))
-	{
-		float PollFrequency = ReplicatedActor->GetNetUpdateFrequency();
-		GetClassPollFrequency(ReplicatedActor->GetClass(), PollFrequency);
-		return PollFrequency;
-	}
-	//TODO: Ask NetObjectFactory for this value instead
-	return 100.0f;
-}
-
 bool UEngineReplicationBridge::IsClassReplicatedByDefault(const UClass* Class) const
 {
 	if (Class && Class->IsChildOf(AActor::StaticClass()))
@@ -792,7 +889,7 @@ void UEngineReplicationBridge::OnProtocolMismatchReported(FNetRefHandle RefHandl
 			if (UNetConnection* ClientConnection = NetDriver->GetConnectionByHandle(UE::Net::FConnectionHandle(ConnectionId)))
 			{
 				FString ErrorMsg = FString::Printf(TEXT("Protocol mismatch: %s:%s. Class: %s"), *RefHandle.ToString(), *GetNameSafe(ReplicatedObject), *GetNameSafe(ObjectClass));
-				UE_LOG(LogIrisBridge, Error, TEXT("%s: Closing connection due to: %s"), ToCStr(ClientConnection->Describe()), ToCStr(ErrorMsg));
+				UE_LOG(LogIris, Error, TEXT("%s: Closing connection due to: %s"), ToCStr(ClientConnection->Describe()), ToCStr(ErrorMsg));
 				{
 					UE::Net::FNetCloseResult CloseReason = ENetCloseResult::IrisProtocolMismatch;
 					ClientConnection->SendCloseReason(MoveTemp(CloseReason));
@@ -810,23 +907,7 @@ void UEngineReplicationBridge::OnProtocolMismatchReported(FNetRefHandle RefHandl
 	}
 }
 
-void UEngineReplicationBridge::SendErrorWithNetRefHandle(UE::Net::ENetRefHandleError ErrorType, FNetRefHandle RefHandle, uint32 ConnectionId)
-{
-	if (NetDriver)
-	{
-		if (UNetConnection* ClientConnection = NetDriver->GetConnectionByHandle(UE::Net::FConnectionHandle(ConnectionId)))
-		{
-			uint64 RawHandleId = RefHandle.GetId();
-			FNetControlMessage<NMT_IrisNetRefHandleError>::Send(ClientConnection, ErrorType, RawHandleId);
-		}
-		else
-		{
-			UE_LOG(LogIrisBridge, Error, TEXT("UEngineReplicationBridge::SendErrorWithNetRefHandle could not find Connection for id:%u"), ConnectionId);
-		}
-	}
-}
-
-void UEngineReplicationBridge::SendErrorWithNetRefHandle(UE::Net::ENetRefHandleError ErrorType, FNetRefHandle RefHandle, uint32 ConnectionId, const TArray<FNetRefHandle>& ExtraNetRefHandle)
+void UEngineReplicationBridge::SendErrorWithNetRefHandle(UE::Net::ENetRefHandleError ErrorType, FNetRefHandle RefHandle, uint32 ConnectionId, TConstArrayView<const FNetRefHandle> ExtraNetRefHandle)
 {
 	if (NetDriver)
 	{
@@ -836,16 +917,16 @@ void UEngineReplicationBridge::SendErrorWithNetRefHandle(UE::Net::ENetRefHandleE
 
 			TArray<uint64> ArrayIds;
 			ArrayIds.Reserve(ExtraNetRefHandle.Num());
-			for(FNetRefHandle ExtraHandle : ExtraNetRefHandle)
+			for(const FNetRefHandle ExtraHandle : ExtraNetRefHandle)
 			{
 				ArrayIds.Emplace(ExtraHandle.GetId());
 			}
 
-			FNetControlMessage<NMT_IrisNetRefHandleErrorWithArray>::Send(ClientConnection, ErrorType, HandleId, ArrayIds);
+			FNetControlMessage<NMT_IrisNetRefHandleError>::Send(ClientConnection, ErrorType, HandleId, ArrayIds);
 		}
 		else
 		{
-			UE_LOG(LogIrisBridge, Error, TEXT("UEngineReplicationBridge::SendErrorWithNetRefHandle could not find Connection for id:%u"), ConnectionId);
+			UE_LOG(LogIris, Error, TEXT("UEngineReplicationBridge::SendErrorWithNetRefHandle could not find Connection for id:%u"), ConnectionId);
 		}
 	}
 }
@@ -857,7 +938,7 @@ void UEngineReplicationBridge::ActorChangedLevel(const AActor* Actor, const ULev
 		return;
 	}
 
-	UE_LOG_ACTORREPLICATIONBRIDGE(Verbose, TEXT("ActorChangedLevel: Actor %s from PreviousLevel %s"), *GetFullNameSafe(Actor), *GetFullNameSafe(PreviousLevel));
+	UE_LOG_BRIDGEID(LogIris, Verbose, TEXT("ActorChangedLevel: Actor %s from PreviousLevel %s"), *GetFullNameSafe(Actor), *GetFullNameSafe(PreviousLevel));
 
 	if (!UE::Net::Private::ShouldIncludeRootObjectInLevelGroups(Actor))
 	{
@@ -865,9 +946,7 @@ void UEngineReplicationBridge::ActorChangedLevel(const AActor* Actor, const ULev
 	}
 
 	// Remove from previous level group
-	const bool bPreviousLevelIsPersistentLevel = PreviousLevel && (PreviousLevel->IsPersistentLevel() || (PreviousLevel == NetDriver->GetWorld()->PersistentLevel));
-	
-	if (PreviousLevel && !bPreviousLevelIsPersistentLevel)
+	if (PreviousLevel)
 	{
 		const UPackage* const PreviousLevelPackage = PreviousLevel->GetOutermost();
 		const FName PreviousLevelPackageName = PreviousLevelPackage->GetFName();
@@ -876,12 +955,12 @@ void UEngineReplicationBridge::ActorChangedLevel(const AActor* Actor, const ULev
 		UE::Net::FNetObjectGroupHandle PreviousLevelGroup = GetLevelGroup(PreviousLevel);
 		if (GetReplicationSystem()->IsInGroup(PreviousLevelGroup, ActorRefHandle))
 		{
-			UE_LOG_ACTORREPLICATIONBRIDGE(Verbose, TEXT("ActorChangedLevel: removing %s from GroupIndex: %u PreviousLevel: %s"), *ActorRefHandle.ToString(), PreviousLevelGroup.GetGroupIndex(), ToCStr(PreviousLevelPackageName.ToString()));
+			UE_LOG_BRIDGEID(LogIris, Verbose, TEXT("ActorChangedLevel: removing %s from GroupIndex: %u PreviousLevel: %s"), *ActorRefHandle.ToString(), PreviousLevelGroup.GetGroupIndex(), ToCStr(PreviousLevelPackageName.ToString()));
 			GetReplicationSystem()->RemoveFromGroup(PreviousLevelGroup, ActorRefHandle);
 		}
-		else
+		else if (PreviousLevelGroup.IsValid())
 		{
-			UE_LOG_ACTORREPLICATIONBRIDGE(Warning, TEXT("ActorChangedLevel: %s not found in GroupIndex: %u PreviousLevel: %s"), *ActorRefHandle.ToString(), PreviousLevelGroup.GetGroupIndex(), ToCStr(PreviousLevelPackageName.ToString()));
+			UE_LOG_BRIDGEID(LogIris, Warning, TEXT("ActorChangedLevel: %s not found in GroupIndex: %u PreviousLevel: %s"), *ActorRefHandle.ToString(), PreviousLevelGroup.GetGroupIndex(), ToCStr(PreviousLevelPackageName.ToString()));
 		}
 	}
 
@@ -908,18 +987,29 @@ void UEngineReplicationBridge::AddRootObjectToLevelGroup(const UObject* RootObje
 		return;
 	}
 	
-	// Don't filter out actors in the persistent level
-	if (Level && (!Level->IsPersistentLevel() || (Level != NetDriver->GetWorld()->PersistentLevel)))
+	// For seamless travel we need to maintain a level group for all kinds of levels, including persistent ones.
+	if (Level && (UE::Net::Private::bAlwaysCreateLevelFilteringGroupsForPersistentLevels || !Level->IsPersistentLevel() || (Level != NetDriver->GetWorld()->PersistentLevel)))
 	{
 		const UPackage* const LevelPackage = Level->GetOutermost();
-		const FName PackageName = LevelPackage->GetFName();
+		const FString PackageName = LevelPackage->GetName();
 
 		UE::Net::FNetObjectGroupHandle LevelGroup = GetLevelGroup(Level);
 		if (!LevelGroup.IsValid())
 		{
-			LevelGroup = CreateLevelGroup(Level, PackageName);
+			// When a level is unloaded and reloaded immediately and when LevelStreaming.ShouldReuseUnloadedButStillAroundLevels is false, 
+			// we can end up with 2 different sets of level pointers that are have the same original package name.
+			// Make the package name unique so a new group gets assigned to it.
+			FString LevelGroupPackageUniqueName = PackageName;
+			int32 Index = 0;
+			while (GetReplicationSystem()->FindGroup(*LevelGroupPackageUniqueName).IsValid())
+			{
+				++Index;
+				LevelGroupPackageUniqueName = FString::Printf(TEXT("%s_%d"), *PackageName, Index);
+			}
 
-			UE_LOG_ACTORREPLICATIONBRIDGE(Verbose, TEXT("Created new GroupIndex: %u for Level: %s"), LevelGroup.GetGroupIndex(), ToCStr(PackageName.ToString()));
+			LevelGroup = CreateLevelGroup(Level, *LevelGroupPackageUniqueName);
+
+			UE_LOG_BRIDGEID(LogIris, Verbose, TEXT("Created new GroupIndex: %u for Level: %s using Package Unique Name: %s"), LevelGroup.GetGroupIndex(), ToCStr(PackageName), ToCStr(LevelGroupPackageUniqueName));
 
 			// Update the filtering status of the group based on current level visibility for all connections
 			NetDriver->UpdateGroupFilterStatusForLevel(Level, LevelGroup);
@@ -928,7 +1018,7 @@ void UEngineReplicationBridge::AddRootObjectToLevelGroup(const UObject* RootObje
 		const UE::Net::FNetRefHandle RootObjectRefHandle = GetReplicatedRefHandle(RootObject);
 
 		// Add object to group
-		UE_LOG_ACTORREPLICATIONBRIDGE(Verbose, TEXT("Added %s to GroupIndex: %u Level: %s"), *RootObjectRefHandle.ToString(), LevelGroup.GetGroupIndex(), ToCStr(PackageName.ToString()));
+		UE_LOG_BRIDGEID(LogIris, Verbose, TEXT("Added %s to GroupIndex: %u Level: %s"), *RootObjectRefHandle.ToString(), LevelGroup.GetGroupIndex(), ToCStr(PackageName));
 		GetReplicationSystem()->AddToGroup(LevelGroup, RootObjectRefHandle);
 	}
 }
@@ -996,10 +1086,3 @@ void UEngineReplicationBridge::ConsumeNetMetrics(TArray<FAnalyticsEventAttribute
 
 	GetReplicationSystem()->ResetNetMetrics();
 }
-
-#else //!UE_WITH_IRIS
-
-UEngineReplicationBridge::UEngineReplicationBridge() = default;
-UEngineReplicationBridge::~UEngineReplicationBridge() = default;
-
-#endif

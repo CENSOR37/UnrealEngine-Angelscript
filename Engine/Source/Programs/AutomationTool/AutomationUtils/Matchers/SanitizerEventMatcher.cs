@@ -64,12 +64,12 @@ namespace AutomationUtils.Matchers
 		// TSAN: SUMMARY: ThreadSanitizer: data race /some/path.cpp:169:33 in MyType::Foo()
 		public static readonly Regex SummaryPattern = new Regex(
 			@"^[\s\t]*SUMMARY:\s+(?<SanitizerName>\w+)Sanitizer:\s*" +
-			@"(?<SummaryReason>.+)\s" +
-			@"((\(?(?<SourceFile>(\/|\w:|eboot).+?)\)?" +
-			@"(\s+\(BuildId:\s.+\))?" +
+			@"(?<SummaryReason>[\w\s\-\(\)]+)\s" +
+			@"\(?(?<SourceFile>(\/|\w:)?.+?)(\+0[xX][a-fA-F0-9]+)?\)?" +
 			@"(:(?<Line>\d+?))?" +
-			@"(:(?<Column>\d+?))?))\s+?" +
-			@"(in\s+?(?<Symbol>.+)|at\s+?\(?(?<Symbol>.+)\)?.+)$", RegexOptions.Multiline | RegexOptions.ExplicitCapture);
+			@"(:(?<Column>\d+?))?" +
+			@"(\s+\(BuildId:\s+[0-9a-f]+\))?" +
+			@"(\s+(in|at)\s+(\((?<Symbol>.+)\)|(?<Symbol>.+)))?$", RegexOptions.Multiline | RegexOptions.ExplicitCapture);	
 
 		/// <summary>
 		/// Convert SanitizerName to EventId

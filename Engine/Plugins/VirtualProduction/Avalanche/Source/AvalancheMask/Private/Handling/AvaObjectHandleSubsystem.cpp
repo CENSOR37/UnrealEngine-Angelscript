@@ -19,10 +19,13 @@
 #include "Materials/MaterialInterface.h"
 #include "UObject/UObjectIterator.h"
 
+FString UAvaObjectHandleSubsystem::DefaultMaterialPath = TEXT("/Avalanche/MaskResources/M_AvalancheMaskDefaultTranslucent.M_AvalancheMaskDefaultTranslucent");
+
 void UAvaObjectHandleSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 {
 	Super::Initialize(Collection);
 
+	DefaultMaterial = TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(DefaultMaterialPath));
 	FindObjectHandleFactories();
 }
 

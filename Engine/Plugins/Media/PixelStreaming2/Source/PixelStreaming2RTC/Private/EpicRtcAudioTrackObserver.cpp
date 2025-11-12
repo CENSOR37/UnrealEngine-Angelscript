@@ -2,6 +2,8 @@
 
 #include "EpicRtcAudioTrackObserver.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(EpicRtcAudioTrackObserver)
+
 namespace UE::PixelStreaming2
 {
 	FEpicRtcAudioTrackObserver::FEpicRtcAudioTrackObserver(TObserverVariant<IPixelStreaming2AudioTrackObserver> UserObserver)
@@ -22,14 +24,6 @@ namespace UE::PixelStreaming2
 		if (UserObserver)
 		{
 			UserObserver->OnAudioTrackFrame(AudioTrack, Frame);
-		}
-	}
-
-	void FEpicRtcAudioTrackObserver::OnAudioTrackRemoved(EpicRtcAudioTrackInterface* AudioTrack)
-	{
-		if (UserObserver)
-		{
-			UserObserver->OnAudioTrackRemoved(AudioTrack);
 		}
 	}
 

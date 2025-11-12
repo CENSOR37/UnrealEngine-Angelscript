@@ -447,7 +447,7 @@ public:
 	 * returns nullptr if the Subsystem cannot be found or the GameInstance is null
 	 */
 	template <typename TSubsystemClass>
-	static FORCEINLINE TSubsystemClass* GetSubsystem(const UGameInstance* GameInstance)
+	static inline TSubsystemClass* GetSubsystem(const UGameInstance* GameInstance)
 	{
 		if (GameInstance)
 		{
@@ -457,21 +457,7 @@ public:
 	}
 
 	/**
-	 * Get all Subsystem of specified type, this is only necessary for interfaces that can have multiple implementations instanced at a time.
-	 *
-	 * Do not hold onto this Array reference unless you are sure the lifetime is less than that of UGameInstance
-	 */
-	template <typename TSubsystemClass>
-	UE_DEPRECATED(5.4, "This function is unsafe for re-entrancy and has been deprecated. Use GetSubsystemArrayCopy or ForEachSubsystem instead")
-	const TArray<TSubsystemClass*>& GetSubsystemArray() const
-	{
-		return SubsystemCollection.GetSubsystemArray<TSubsystemClass>(TSubsystemClass::StaticClass());
-	}
-
-	/**
-	 * Get all Subsystem of specified type, this is only necessary for interfaces that can have multiple implementations instanced at a time.
-	 *
-	 * Do not hold onto this Array reference unless you are sure the lifetime is less than that of UGameInstance
+	 * Get all Subsystems of specified type, this is only necessary for interfaces that can have multiple implementations instanced at a time.
 	 */
 	template <typename TSubsystemClass>
 	TArray<TSubsystemClass*> GetSubsystemArrayCopy() const
@@ -480,7 +466,7 @@ public:
 	}
 
 	/**
-	 * Performs an operation on all all Subsystem of specified type, this is only necessary for interfaces that can have multiple implementations instanced at a time.
+	 * Performs an operation on all Subsystems of specified type, this is only necessary for interfaces that can have multiple implementations instanced at a time.
 	 */
 	template <typename TSubsystemClass>
 	void ForEachSubsystem(TFunctionRef<void(TSubsystemClass*)> Operation) const
@@ -514,6 +500,14 @@ public:
 	 * @return True if the replay began successfully.
 	 */
 	ENGINE_API virtual bool PlayReplay(const FString& InName, UWorld* WorldOverride = nullptr, const TArray<FString>& AdditionalOptions = TArray<FString>());
+
+	/**
+	 * If given replay playback was deferred and has not started playback yet, this will return true.
+	 * 
+	 * @param ReplayName Name of the replay file.
+	 * @return True if replay playback was deferred
+	 */
+	ENGINE_API virtual bool IsReplayDeferred(const FString& ReplayName) const;
 
 	/**
 	 * Start playing back a playlist of previously recorded replays.

@@ -9,7 +9,9 @@
 #include "Data/PCGPointArrayData.h"
 #include "Data/PCGProjectionData.h"
 #include "Data/PCGUnionData.h"
+#include "Elements/PCGCollapseElement.h"
 #include "Elements/PCGExecuteBlueprint.h"
+#include "Elements/PCGMakeConcreteElement.h"
 
 #include "Serialization/ArchiveCrc32.h"
 
@@ -34,6 +36,48 @@ FPCGInitializeFromDataParams::FPCGInitializeFromDataParams(const UPCGSpatialData
 {
 }
 
+PCG_DEFINE_TYPE_INFO(FPCGDataTypeInfoSpatial, UPCGSpatialData)
+
+bool FPCGDataTypeInfoSpatial::SupportsConversionTo(const FPCGDataTypeIdentifier& ThisType, const FPCGDataTypeIdentifier& OutputType, TSubclassOf<UPCGSettings>* OptionalOutConversionSettings, FText* OptionalOutCompatibilityMessage) const
+{
+	// Spatial can convert to points.
+	if (OutputType.IsSameType(EPCGDataType::Point))
+	{
+		if (OptionalOutConversionSettings)
+		{
+			*OptionalOutConversionSettings = UPCGCollapseSettings::StaticClass();
+		}
+
+		return true;
+	}
+	else
+	{
+		return FPCGDataTypeInfo::SupportsConversionTo(ThisType, OutputType, OptionalOutConversionSettings, OptionalOutCompatibilityMessage);
+	}
+}
+
+PCG_DEFINE_TYPE_INFO_WITHOUT_CLASS(FPCGDataTypeInfoConcrete)
+
+bool FPCGDataTypeInfoConcrete::SupportsConversionFrom(const FPCGDataTypeIdentifier& InputType, const FPCGDataTypeIdentifier& ThisType, TSubclassOf<UPCGSettings>* OptionalOutConversionSettings, FText* OptionalOutCompatibilityMessage) const
+{
+	if (ThisType.IsSameType(EPCGDataType::Concrete) && (InputType.IsSameType(FPCGDataTypeInfo::AsId()) || InputType.IsSameType(FPCGDataTypeInfoSpatial::AsId()) || InputType.IsSameType(FPCGDataTypeInfoComposite::AsId())))
+	{
+		if (OptionalOutConversionSettings)
+		{
+			*OptionalOutConversionSettings = UPCGMakeConcreteSettings::StaticClass();
+		}
+
+		return true;
+	}
+	else
+	{
+		return FPCGDataTypeInfoSpatial::SupportsConversionFrom(InputType, ThisType, OptionalOutConversionSettings, OptionalOutCompatibilityMessage);
+	}
+}
+
+
+PCG_DEFINE_TYPE_INFO_WITHOUT_CLASS(FPCGDataTypeInfoComposite)
+
 UPCGSpatialData::UPCGSpatialData(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
 {
@@ -51,6 +95,20 @@ const UPCGBasePointData* UPCGSpatialData::ToBasePointData(FPCGContext* Context, 
 	{
 		return ToPointData(Context, InBounds);
 	}
+}
+
+const UPCGBasePointData* UPCGSpatialData::ToBasePointDataWithContext(const FPCGBlueprintContextHandle& ContextHandle) const
+{
+	if (TSharedPtr<FPCGContextHandle> NativeContextHandle = ContextHandle.Handle.Pin())
+	{
+		if (FPCGContext* Context = NativeContextHandle->GetContext())
+		{
+			return ToBasePointData(Context);
+		}
+	}
+
+	UE_LOG(LogPCG, Error, TEXT("UPCGSpatialData::ToBasePointDataWithContext:: Invalid context handle"));
+	return nullptr;
 }
 
 const UPCGPointArrayData* UPCGSpatialData::ToPointArrayData(FPCGContext* Context, const FBox& InBounds) const
@@ -255,7 +313,7 @@ void UPCGSpatialData::ProjectPoints(const TArrayView<const TPair<FTransform, FBo
 
 UPCGIntersectionData* UPCGSpatialData::K2_IntersectWith(const UPCGSpatialData* InOther) const
 {
-	return IntersectWith(UPCGBlueprintElement::ResolveContext(), InOther);
+	return IntersectWith(UPCGBlueprintBaseElement::ResolveContext(), InOther);
 }
 
 UPCGIntersectionData* UPCGSpatialData::IntersectWith(FPCGContext* InContext, const UPCGSpatialData* InOther) const
@@ -268,7 +326,7 @@ UPCGIntersectionData* UPCGSpatialData::IntersectWith(FPCGContext* InContext, con
 
 UPCGSpatialData* UPCGSpatialData::K2_ProjectOn(const UPCGSpatialData* InOther, const FPCGProjectionParams& InParams) const
 {
-	return ProjectOn(UPCGBlueprintElement::ResolveContext(), InOther, InParams);
+	return ProjectOn(UPCGBlueprintBaseElement::ResolveContext(), InOther, InParams);
 }
 
 UPCGSpatialData* UPCGSpatialData::ProjectOn(FPCGContext* InContext, const UPCGSpatialData* InOther, const FPCGProjectionParams& InParams) const
@@ -301,7 +359,7 @@ UPCGSpatialData* UPCGSpatialData::ProjectOn(FPCGContext* InContext, const UPCGSp
 
 UPCGUnionData* UPCGSpatialData::K2_UnionWith(const UPCGSpatialData* InOther) const
 {
-	return UnionWith(UPCGBlueprintElement::ResolveContext(), InOther);
+	return UnionWith(UPCGBlueprintBaseElement::ResolveContext(), InOther);
 }
 
 UPCGUnionData* UPCGSpatialData::UnionWith(FPCGContext* InContext, const UPCGSpatialData* InOther) const
@@ -314,7 +372,7 @@ UPCGUnionData* UPCGSpatialData::UnionWith(FPCGContext* InContext, const UPCGSpat
 
 UPCGDifferenceData* UPCGSpatialData::K2_Subtract(const UPCGSpatialData* InOther) const
 {
-	return Subtract(UPCGBlueprintElement::ResolveContext(), InOther);
+	return Subtract(UPCGBlueprintBaseElement::ResolveContext(), InOther);
 }
 
 UPCGDifferenceData* UPCGSpatialData::Subtract(FPCGContext* InContext, const UPCGSpatialData* InOther) const

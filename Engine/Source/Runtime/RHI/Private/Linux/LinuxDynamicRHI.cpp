@@ -30,6 +30,13 @@ static TOptional<ERHIFeatureLevel::Type> GetForcedFeatureLevel()
 		ForcedFeatureLevel = ERHIFeatureLevel::SM6;
 	}
 
+#if WITH_EDITOR
+	if (TOptional<ERHIBindlessConfiguration> ForcedConfig = RHIGetForcedBindlessConfiguration(); ForcedConfig && ForcedConfig != ERHIBindlessConfiguration::Disabled)
+	{
+		ForcedFeatureLevel = ERHIFeatureLevel::SM6;
+	}
+#endif
+
 	return ForcedFeatureLevel;
 }
 
@@ -54,6 +61,7 @@ FDynamicRHI* PlatformCreateDynamicRHI()
 	}
 
 	bool bVulkanFailed = false;
+	bool bVulkanSMFailed = false;
 	bool bOpenGLFailed = false;
 
 	IDynamicRHIModule* DynamicRHIModule = nullptr;
@@ -113,6 +121,7 @@ FDynamicRHI* PlatformCreateDynamicRHI()
 							UE_LOG(LogRHI, Display, TEXT("Skipping %s..."), *ShaderFormatName.ToString());
 
 							bVulkanFailed = true;
+							bVulkanSMFailed = true;
 						}
 					}
 
@@ -171,7 +180,14 @@ FDynamicRHI* PlatformCreateDynamicRHI()
 		{
 			if (bVulkanFailed)
 			{
-				FMessageDialog::Open(EAppMsgType::Ok, NSLOCTEXT("LinuxDynamicRHI", "RequiredVulkan", "Vulkan Driver is required to run the engine."));
+				if (bVulkanSMFailed)
+				{
+					FMessageDialog::Open(EAppMsgType::Ok, NSLOCTEXT("LinuxDynamicRHI", "ForcedVulkanSM", "Forced Vulkan device could not be created at the project's supported feature levels (see log for details)."));
+				}
+				else
+				{
+					FMessageDialog::Open(EAppMsgType::Ok, NSLOCTEXT("LinuxDynamicRHI", "RequiredVulkan", "Vulkan Driver is required to run the engine."));
+				}
 			}
 			else
 			{
@@ -207,7 +223,14 @@ FDynamicRHI* PlatformCreateDynamicRHI()
 			{
 				if (bVulkanFailed)
 				{
-					FMessageDialog::Open(EAppMsgType::Ok, NSLOCTEXT("LinuxDynamicRHI", "NoVulkanDriver", "Failed to load Vulkan Driver which is required to run the engine.\nThe engine no longer fallbacks to OpenGL4 which has been deprecated."));
+					if (bVulkanSMFailed)
+					{
+						FMessageDialog::Open(EAppMsgType::Ok, NSLOCTEXT("LinuxDynamicRHI", "SupportedVulkanSM", "Vulkan device could not be created at the project's supported feature levels (see log for details)."));
+					}
+					else
+					{
+						FMessageDialog::Open(EAppMsgType::Ok, NSLOCTEXT("LinuxDynamicRHI", "NoVulkanDriver", "Failed to load Vulkan Driver which is required to run the engine.\nThe engine no longer fallbacks to OpenGL4 which has been deprecated."));
+					}
 				}
 				else if (bOpenGLFailed)
 				{

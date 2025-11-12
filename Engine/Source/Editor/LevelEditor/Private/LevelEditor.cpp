@@ -85,6 +85,25 @@ const FName LevelEditorTabIds::LevelEditorHierarchicalLODOutliner(TEXT("LevelEdi
 const FName LevelEditorTabIds::OutputLog(TEXT("OutputLog"));
 const FName LevelEditorTabIds::LevelEditorEnvironmentLightingViewer(TEXT("LevelEditorEnvironmentLightingViewer"));
 
+namespace UE::Editor::LevelEditor::Private
+{
+	void OnPostEngineInit()
+	{
+		if (GEditor)
+		{
+			if (UPanelExtensionSubsystem* PanelExtensionSubsystem = GEditor->GetEditorSubsystem<UPanelExtensionSubsystem>())
+			{
+				FText DeprecationMessage = NSLOCTEXT("UnrealEditor", "LevelViewportToolbarPanelExtensionDeprecationMessage", "Please extend the \"LevelEditor.ViewportToolbar\" Tool Menus menu instead.");
+			
+				PanelExtensionSubsystem->MarkDeprecatedExtension("LevelViewportToolBar.LeftExtension", DeprecationMessage);
+				PanelExtensionSubsystem->MarkDeprecatedExtension("LevelViewportToolBar.MiddleExtension", DeprecationMessage);
+				PanelExtensionSubsystem->MarkDeprecatedExtension("LevelViewportToolBar.RightExtension", DeprecationMessage);
+				PanelExtensionSubsystem->MarkDeprecatedExtension("LevelViewportToolBar.RightmostExtension", DeprecationMessage);
+			}
+		}
+	}
+}
+
 FLevelEditorModule::FLevelEditorModule()
 	: ToggleImmersiveConsoleCommand(
 	TEXT( "LevelEditor.ToggleImmersive" ),
@@ -311,6 +330,8 @@ void FLevelEditorModule::StartupModule()
 	OutlinerSettings = MakeShared<FLevelEditorOutlinerSettings>();
 	OutlinerSettings->Initialize();
 	OutlinerSettings->SetupBuiltInCategories();
+	
+	FCoreDelegates::OnPostEngineInit.AddStatic(&UE::Editor::LevelEditor::Private::OnPostEngineInit);
 }
 
 /**
@@ -1081,12 +1102,38 @@ void FLevelEditorModule::BindGlobalLevelEditorCommands()
 
 	ActionList.MapAction(
 		Commands.ShowSelected,
-		FExecuteAction::CreateStatic( &FLevelEditorActionCallbacks::ExecuteExecCommand, FString( TEXT("ACTOR UNHIDE SELECTED") ) )
+		FExecuteAction::CreateStatic( &FLevelEditorActionCallbacks::ExecuteExecCommand, FString( TEXT("ACTOR UNHIDE SELECTED") ) ),
+		FCanExecuteAction::CreateStatic( &FLevelEditorActionCallbacks::CanShowSelectedActors )
 		);
 
 	ActionList.MapAction(
 		Commands.HideSelected,
-		FExecuteAction::CreateStatic( &FLevelEditorActionCallbacks::ExecuteExecCommand, FString( TEXT("ACTOR HIDE SELECTED") ) )
+		FExecuteAction::CreateStatic( &FLevelEditorActionCallbacks::ExecuteExecCommand, FString( TEXT("ACTOR HIDE SELECTED") ) ),
+		FCanExecuteAction::CreateStatic( &FLevelEditorActionCallbacks::CanHideSelectedActors )
+		);
+		
+	ActionList.MapAction(
+		Commands.ToggleSelectedVisibility,
+		FExecuteAction::CreateStatic( &FLevelEditorActionCallbacks::ExecuteExecCommand, FString( TEXT("ACTOR TOGGLE SELECTED VISIBILITY") ) ),
+		FCanExecuteAction::CreateStatic( &FLevelEditorActionCallbacks::CanToggleSelectedActorsVisibility )
+		);
+
+	ActionList.MapAction(
+		Commands.ShowSelectedHierarchy,
+		FExecuteAction::CreateStatic( &FLevelEditorActionCallbacks::ExecuteExecCommand, FString( TEXT("ACTOR UNHIDE SELECTED HIERARCHY") ) ),
+		FCanExecuteAction::CreateStatic( &FLevelEditorActionCallbacks::CanShowSelectedActors )
+		);
+
+	ActionList.MapAction(
+		Commands.HideSelectedHierarchy,
+		FExecuteAction::CreateStatic( &FLevelEditorActionCallbacks::ExecuteExecCommand, FString( TEXT("ACTOR HIDE SELECTED HIERARCHY") ) ),
+		FCanExecuteAction::CreateStatic( &FLevelEditorActionCallbacks::CanHideSelectedActors )
+		);
+
+	ActionList.MapAction(
+		Commands.ToggleSelectedHierarchyVisibility,
+		FExecuteAction::CreateStatic( &FLevelEditorActionCallbacks::ExecuteExecCommand, FString( TEXT("ACTOR TOGGLE SELECTED VISIBILITY HIERARCHY") ) ),
+		FCanExecuteAction::CreateStatic( &FLevelEditorActionCallbacks::CanToggleSelectedActorsVisibility )
 		);
 
 	ActionList.MapAction(
@@ -1103,6 +1150,16 @@ void FLevelEditorModule::BindGlobalLevelEditorCommands()
 		Commands.HideSelectedStartup,
 		FExecuteAction::CreateStatic( &FLevelEditorActionCallbacks::ExecuteExecCommand, FString( TEXT("ACTOR HIDE SELECTED STARTUP") ) )
 		);
+
+	ActionList.MapAction(
+		Commands.ShowSelectedHierarchyStartup,
+		FExecuteAction::CreateStatic( &FLevelEditorActionCallbacks::ExecuteExecCommand, FString( TEXT("ACTOR UNHIDE SELECTED STARTUP HIERARCHY") ) )
+		);
+		
+	ActionList.MapAction(
+        Commands.HideSelectedHierarchyStartup,
+        FExecuteAction::CreateStatic( &FLevelEditorActionCallbacks::ExecuteExecCommand, FString( TEXT("ACTOR HIDE SELECTED STARTUP HIERARCHY") ) )
+        );
 
 	ActionList.MapAction(
 		Commands.CycleNavigationDataDrawn,
@@ -1904,7 +1961,7 @@ void FLevelEditorModule::BindGlobalLevelEditorCommands()
 				}
 
 				const ERHIFeatureLevel::Type FeatureLevel = GetMaxSupportedFeatureLevel(ShaderPlatform);
-				return FPreviewPlatformInfo(FeatureLevel, ShaderPlatform, Item.PlatformName, Item.ShaderFormat, Item.DeviceProfileName, true, Item.PreviewShaderPlatformName, Item.OptionalFriendlyNameOverride);
+				return FPreviewPlatformInfo(FeatureLevel, ShaderPlatform, Item.PlatformName, Item.ShaderFormat, Item.DeviceProfileName, true, Item.PreviewShaderPlatformName);
 			};
 
 			FPreviewPlatformInfo PreviewFeatureLevelInfo = GetPreviewFeatureLevelInfo();

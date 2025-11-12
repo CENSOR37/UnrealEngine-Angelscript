@@ -13,16 +13,19 @@
 class UTexture2D;
 class UAnimInstance;
 class USkeletalMesh;
-namespace mu
+struct FMutableCompilationContext;
+
+namespace UE::Mutable::Private
 {
 	class FImage;
+	class FMesh;
 }
 
 struct FMutableSourceTextureData
 {
 	FMutableSourceTextureData() = default;
 	
-	UE_API FMutableSourceTextureData(const UTexture& Texture);
+	UE_API FMutableSourceTextureData(const UTexture2D& Texture);
 	
 	UE_API FTextureSource& GetSource();
 	
@@ -58,8 +61,14 @@ enum class EMutableMeshConversionFlags : uint32
 	// Ignore Morphs
 	IgnoreMorphs = 1 << 2,
 
+	// Ignore Texture coordinates
+	IgnoreTexCoords = 1 << 3,
+
+	// Ignore AssetUserData
+	IgnoreAUD = 1 << 4,
+
 	// Prevent this mesh generation from adding per mesh metadata. 
-	DoNotCreateMeshMetadata = 1 << 3
+	DoNotCreateMeshMetadata = 1 << 5
 };
 
 ENUM_CLASS_FLAGS(EMutableMeshConversionFlags)
@@ -80,7 +89,8 @@ struct FMutableSourceMeshData
 	/** Assets involved in the conversion. */
 	TSoftObjectPtr<UStreamableRenderAsset> Mesh;
 	TSoftClassPtr<UAnimInstance> AnimInstance;
-	TSoftObjectPtr<const USkeletalMesh> TableReferenceSkeletalMesh;
+	TSoftObjectPtr<UStreamableRenderAsset> TableReferenceSkeletalMesh;
+
 	FName Component = NAME_None;
 
 	/** */
@@ -91,9 +101,9 @@ struct FMutableSourceMeshData
 	FMutableSourceSurfaceMetadata Metadata;
 
 	/** Selection of the mesh section*/
-	uint8 LODIndex=0;
-	uint8 SectionIndex=0;
-	bool bMeshMustExist=false;
+	int8 BaseLODIndex = INDEX_NONE;
+	int8 BaseSectionIndex = INDEX_NONE;
+	int8 LODOffset = INDEX_NONE;
 
 	/** Required mesh properties. */
 	EMutableMeshConversionFlags Flags = EMutableMeshConversionFlags::None;
@@ -102,8 +112,16 @@ struct FMutableSourceMeshData
 	bool bUseAllRealTimeMorphs = false;
 	TArray<FString> UsedRealTimeMorphTargetNames;
 
+	/** */
+	int32 SocketPriority = 0;
+
+	/** */
+	bool bOnlyConnectedLOD = false;
+
 	/** Context for log messages. */
 	const UObject* MessageContext = nullptr;
+
+	FString OptionalMessageInfo;
 
 	bool operator==(const FMutableSourceMeshData&) const = default;
 };
@@ -112,8 +130,11 @@ struct FMutableSourceMeshData
 inline uint32 GetTypeHash(const FMutableSourceMeshData& Key)
 {
 	uint32 GuidHash = GetTypeHash(Key.Mesh);
-	GuidHash = HashCombineFast(GuidHash, GetTypeHash(Key.LODIndex));
-	GuidHash = HashCombineFast(GuidHash, GetTypeHash(Key.SectionIndex));
+	GuidHash = HashCombineFast(GuidHash, GetTypeHash(Key.BaseLODIndex));
+	GuidHash = HashCombineFast(GuidHash, GetTypeHash(Key.BaseSectionIndex));
+	GuidHash = HashCombineFast(GuidHash, GetTypeHash(Key.LODOffset));
+	GuidHash = HashCombineFast(GuidHash, GetTypeHash(Key.SocketPriority));
+	GuidHash = HashCombineFast(GuidHash, GetTypeHash(Key.bOnlyConnectedLOD));
 	GuidHash = HashCombineFast(GuidHash, GetTypeHash(Key.Component));
 	GuidHash = HashCombineFast(GuidHash, GetTypeHash(Key.Flags));
 	return GuidHash;
@@ -128,7 +149,27 @@ enum class EUnrealToMutableConversionError
     Unknown
 };
 
-CUSTOMIZABLEOBJECT_API EUnrealToMutableConversionError ConvertTextureUnrealSourceToMutable(mu::FImage* OutResult, FMutableSourceTextureData&, uint8 MipmapsToSkip);
+UE_API EUnrealToMutableConversionError ConvertTextureUnrealSourceToMutable(UE::Mutable::Private::FImage* OutResult, FMutableSourceTextureData&, uint8 MipmapsToSkip);
+
+/** Mesh conversion context. */
+class FMeshConversionContext
+{
+public:
+	FMeshConversionContext() = default;
+
+public:
+
+	// Source Data
+	FMutableSourceMeshData Source;
+	FString MorphName;
+
+	TSharedPtr<FMutableCompilationContext> CompilationContext;
+
+	// Keep strong references to meshes and other UObjects involved in the conversion
+	TArray<TStrongObjectPtr<UObject>> ReferencedObjects;
+
+	TSharedPtr<UE::Mutable::Private::FMesh> Result;
+};
 
 #endif
 

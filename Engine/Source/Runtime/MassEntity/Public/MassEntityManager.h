@@ -6,20 +6,29 @@
 #include "Containers/StaticArray.h"
 #include "MassEntityTypes.h"
 #include "MassProcessingTypes.h"
+#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_7
 #include "MassEntityQuery.h"
+#endif
 #if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_5
 #include "StructUtils/InstancedStruct.h"
 #include "StructUtils/StructUtilsTypes.h"
 #endif
 #include "MassObserverManager.h"
 #include "Containers/MpscQueue.h"
+#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_7
 #include "MassRequirementAccessDetector.h"
+#endif // UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_7
 #include "Templates/FunctionFwd.h"
 #include "MassEntityManagerStorage.h"
 #include "MassArchetypeGroup.h"
+#include "MassRelationManager.h"
+#include "MassEntityRelations.h"
 
 #if WITH_MASSENTITY_DEBUG
 #include "Misc/EnumClassFlags.h"
+#include "MassRequirementAccessDetector.h"
+#else
+struct FMassRequirementAccessDetector;
 #endif
 
 #define UE_API MASSENTITY_API
@@ -32,12 +41,14 @@ struct FMassCommandBuffer;
 struct FMassArchetypeEntityCollection;
 class FOutputDevice;
 struct FMassDebugger;
+struct FMassFragmentRequirements;
 enum class EMassFragmentAccess : uint8;
 enum class EForkProcessRole : uint8;
 namespace UE::Mass
 {
 	struct FEntityBuilder;
 	struct FTypeManager;
+	struct FTypeHandle;
 	namespace Private
 	{
 		struct FEntityStorageInitializer;
@@ -282,7 +293,7 @@ public:
 	 * @return a creation context that will notify all the interested observers about newly created fragments once the context is released */
 	UE_API TSharedRef<FEntityCreationContext> BatchCreateReservedEntities(const FMassArchetypeHandle& ArchetypeHandle,
 		const FMassArchetypeSharedFragmentValues& SharedFragmentValues, TConstArrayView<FMassEntityHandle> ReservedEntities);
-	FORCEINLINE TSharedRef<FEntityCreationContext> BatchCreateReservedEntities(const FMassArchetypeHandle& ArchetypeHandle,
+	inline TSharedRef<FEntityCreationContext> BatchCreateReservedEntities(const FMassArchetypeHandle& ArchetypeHandle,
 		TConstArrayView<FMassEntityHandle> OutEntities)
 	{
 		return BatchCreateReservedEntities(ArchetypeHandle, FMassArchetypeSharedFragmentValues(), OutEntities);
@@ -295,7 +306,7 @@ public:
 	 * @param InOutEntities the newly created entities are appended to given array, i.e. the pre-existing content of OutEntities won't be affected by the call
 	 * @return a creation context that will notify all the interested observers about newly created fragments once the context is released */
 	UE_API TSharedRef<FEntityCreationContext> BatchCreateEntities(const FMassArchetypeHandle& ArchetypeHandle, const FMassArchetypeSharedFragmentValues& SharedFragmentValues, const int32 Count, TArray<FMassEntityHandle>& InOutEntities);
-	FORCEINLINE TSharedRef<FEntityCreationContext> BatchCreateEntities(const FMassArchetypeHandle& ArchetypeHandle, const int32 Count, TArray<FMassEntityHandle>& InOutEntities)
+	inline TSharedRef<FEntityCreationContext> BatchCreateEntities(const FMassArchetypeHandle& ArchetypeHandle, const int32 Count, TArray<FMassEntityHandle>& InOutEntities)
 	{
 		return BatchCreateEntities(ArchetypeHandle, FMassArchetypeSharedFragmentValues(), Count, InOutEntities);
 	}
@@ -365,7 +376,7 @@ public:
 	 * Fetches FArchetypeGroupType instance (copy) associated with the given GroupName. A new group type
 	 * is created if GroupName has not been used in the past.
 	 */
-	UE_API UE::Mass::FArchetypeGroupType FinOrAddArchetypeGroupType(const FName GroupName);
+	UE_API UE::Mass::FArchetypeGroupType FindOrAddArchetypeGroupType(const FName GroupName);
 
 	UE_API const UE::Mass::FArchetypeGroups& GetGroupsForArchetype(const FMassArchetypeHandle& ArchetypeHandle) const;
 
@@ -385,6 +396,33 @@ public:
 	UE_API void AddTagToEntity(FMassEntityHandle EntityHandle, const UScriptStruct* TagType);
 	UE_API void RemoveTagFromEntity(FMassEntityHandle EntityHandle, const UScriptStruct* TagType);
 	UE_API void SwapTagsForEntity(FMassEntityHandle EntityHandle, const UScriptStruct* FromFragmentType, const UScriptStruct* ToFragmentType);
+
+	/**
+	 * Adds ElementType to the entities, treating it accordingly based on which element type it represents (i.e. Fragment or Tag).
+	 * The function will assert on unhandled types.
+	 */
+	void AddElementToEntities(TConstArrayView<FMassEntityHandle> Entities, TNotNull<const UScriptStruct*> ElementType);
+
+	/**
+	 * Adds ElementType to the entity, treating it accordingly based on which element type it represents (i.e. Fragment or Tag).
+	 * The function will assert on unhandled types.
+	 */
+	void AddElementToEntity(FMassEntityHandle Entity, TNotNull<const UScriptStruct*> ElementType);
+
+	/*
+	 * Removes ElementType from the entities, treating it accordingly based on which element type it represents (i.e. Fragment or Tag).
+	 * The function will assert on unhandled types.
+	 */
+	void RemoveElementFromEntities(TConstArrayView<FMassEntityHandle> Entities, TNotNull<const UScriptStruct*> ElementType);
+
+	/*
+	 * Removes ElementType from the entity, treating it accordingly based on which element type it represents (i.e. Fragment or Tag).
+	 * The function will assert on unhandled types.
+	 */
+	void RemoveElementFromEntity(FMassEntityHandle Entity, TNotNull<const UScriptStruct*> ElementType);
+
+	/** @return whether Entity has an element of ElementType */
+	bool DoesEntityHaveElement(FMassEntityHandle Entity, TNotNull<const UScriptStruct*> ElementType) const;
 
 	/** 
 	 * Adds a new const shared fragment to the given entity. Note that it only works if the given entity doesn't have
@@ -494,10 +532,7 @@ public:
 	 * @return whether the given handle represents a valid and built entity
 	 *	 (i.e., the handle is valid and the entity represent has been constructed already)
 	 */
-	bool IsEntityActive(FMassEntityHandle EntityHandle) const 
-	{
-		return IsEntityValid(EntityHandle) && IsEntityBuilt(EntityHandle);
-	}
+	UE_API bool IsEntityActive(FMassEntityHandle EntityHandle) const;
 
 	/**
 	 * @return whether the given entity handle is valid, i.e. it points
@@ -515,24 +550,34 @@ public:
 	UE_API bool IsEntityReserved(FMassEntityHandle EntityHandle) const;
 
 	/** Asserts that IsEntityValid */
-	UE_API void CheckIfEntityIsValid(FMassEntityHandle EntityHandle) const;
+	inline void CheckIfEntityIsValid(FMassEntityHandle EntityHandle) const
+	{
+		checkf(IsEntityValid(EntityHandle), TEXT("Invalid entity (ID: %d, SN:%d, %s)"), EntityHandle.Index, EntityHandle.SerialNumber,
+			   (EntityHandle.Index == 0) ? TEXT("was never initialized") : TEXT("already destroyed"));
+	}
 
 	/** Asserts that IsEntityBuilt */
-	UE_API void CheckIfEntityIsActive(FMassEntityHandle EntityHandle) const;
+	inline void CheckIfEntityIsActive(FMassEntityHandle EntityHandle) const
+	{
+		checkf(IsEntityBuilt(EntityHandle), TEXT("Entity not yet created(ID: %d, SN:%d)"), EntityHandle.Index, EntityHandle.SerialNumber);
+	}
+
+	/**
+	 * Generate valid, up-to-date entity handle for the entity at given index.
+	 */
+	UE_API FMassEntityHandle CreateEntityIndexHandle(const int32 EntityIndex) const;
 
 	template<typename FragmentType>
 	FragmentType& GetFragmentDataChecked(FMassEntityHandle EntityHandle) const
 	{
-		static_assert(UE::Mass::CFragment<FragmentType>
-			, "Given struct doesn't represent a valid fragment type. Make sure to inherit from FMassFragment or one of its child-types.");
+		static_assert(UE::Mass::CFragment<FragmentType>, MASS_INVALID_FRAGMENT_MSG);
 		return *((FragmentType*)InternalGetFragmentDataChecked(EntityHandle, FragmentType::StaticStruct()));
 	}
 
 	template<typename FragmentType>
 	FragmentType* GetFragmentDataPtr(FMassEntityHandle EntityHandle) const
 	{
-		static_assert(UE::Mass::CFragment<FragmentType>
-			, "Given struct doesn't represent a valid fragment type. Make sure to inherit from FMassFragment or one of its child-types.");
+		static_assert(UE::Mass::CFragment<FragmentType>, MASS_INVALID_FRAGMENT_MSG);
 		return (FragmentType*)InternalGetFragmentDataPtr(EntityHandle, FragmentType::StaticStruct());
 	}
 
@@ -712,6 +757,9 @@ public:
 	}
 #endif
 
+	//-----------------------------------------------------------------------------
+	// Shared fragments
+	//-----------------------------------------------------------------------------
 	template<typename T, typename... TArgs>
 	UE_DEPRECATED(5.5, "This method will no longer be exposed. Use GetOrCreateSharedFragment instead.")
 	const FSharedStruct& GetOrCreateSharedFragmentByHash(const uint32 Hash, TArgs&&... InArgs)
@@ -724,7 +772,7 @@ public:
 	 * Returns or creates a shared struct associated to a given shared fragment set of values
 	 * identified internally by a CRC.
 	 * Use this overload when an instance of the desired const shared fragment type is available and
-	 * that can be used directly to compute a CRC (i.e., UE::StructUtils::GetStructCrc32)
+	 * that can be used directly to compute a CRC (i.e., UE::StructUtils::GetStructInstanceCrc32)
 	 *	e.g.,
 	 *	USTRUCT()
 	 *	struct FIntConstSharedFragment : public FMassConstSharedFragment
@@ -747,7 +795,7 @@ public:
 	{
 		static_assert(UE::Mass::CConstSharedFragment<T>,
 			"Given struct doesn't represent a valid const shared fragment type. Make sure to inherit from FMassConstSharedFragment or one of its child-types.");
-		const uint32 Hash = UE::StructUtils::GetStructCrc32(FConstStructView::Make(Fragment));
+		const uint32 Hash = UE::StructUtils::GetStructInstanceCrc32(FConstStructView::Make(Fragment));
 PRAGMA_DISABLE_DEPRECATION_WARNINGS
 		return GetOrCreateConstSharedFragmentByHash(Hash, Fragment);
 PRAGMA_ENABLE_DEPRECATION_WARNINGS
@@ -757,7 +805,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	 * Returns or creates a shared struct associated to a given shared fragment set of values
 	 * identified internally by a CRC.
 	 * Use this overload when an instance of the desired shared fragment type is available and
-	 * that can be used directly to compute a CRC (i.e., UE::StructUtils::GetStructCrc32)
+	 * that can be used directly to compute a CRC (i.e., UE::StructUtils::GetStructInstanceCrc32)
 	 *	e.g.,
 	 *	USTRUCT()
 	 *	struct FIntSharedFragment : public FMassSharedFragment
@@ -780,7 +828,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	{
 		static_assert(UE::Mass::CSharedFragment<T>,
 			"Given struct doesn't represent a valid shared fragment type. Make sure to inherit from FMassSharedFragment or one of its child-types.");
-		const uint32 Hash = UE::StructUtils::GetStructCrc32(FConstStructView::Make(Fragment));
+		const uint32 Hash = UE::StructUtils::GetStructInstanceCrc32(FConstStructView::Make(Fragment));
 		return GetOrCreateSharedFragmentByHash(Hash, Fragment);
 	}
 
@@ -788,7 +836,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	 * Returns or creates a shared struct associated to a given shared fragment set of values
 	 * identified internally by a CRC.
 	 * Use this overload when values can be provided as constructor arguments for the desired const shared fragment type and
-	 * that can be used directly to compute a CRC (i.e., UE::StructUtils::GetStructCrc32)
+	 * that can be used directly to compute a CRC (i.e., UE::StructUtils::GetStructInstanceCrc32)
  	 *	e.g.,
 	 *	USTRUCT()
 	 *	struct FIntConstSharedFragment : public FMassConstSharedFragment
@@ -812,7 +860,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		static_assert(UE::Mass::CConstSharedFragment<T>,
 			"Given struct doesn't represent a valid const shared fragment type. Make sure to inherit from FMassConstSharedFragment or one of its child-types.");
 		T Struct(Forward<TArgs>(InArgs)...);
-		const uint32 Hash = UE::StructUtils::GetStructCrc32(FConstStructView::Make(Struct));
+		const uint32 Hash = UE::StructUtils::GetStructInstanceCrc32(FConstStructView::Make(Struct));
 PRAGMA_DISABLE_DEPRECATION_WARNINGS
 		return GetOrCreateConstSharedFragmentByHash(Hash, MoveTemp(Struct));
 PRAGMA_ENABLE_DEPRECATION_WARNINGS
@@ -822,7 +870,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	 * Returns or creates a shared struct associated to a given shared fragment set of values
 	 * identified internally by a CRC.
 	 * Use this overload when values can be provided as constructor arguments for the desired shared fragment type and
-	 * that can be used directly to compute a CRC (i.e., UE::StructUtils::GetStructCrc32)
+	 * that can be used directly to compute a CRC (i.e., UE::StructUtils::GetStructInstanceCrc32)
  	 *	e.g.,
 	 *	USTRUCT()
 	 *	struct FIntSharedFragment : public FMassSharedFragment
@@ -846,7 +894,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		static_assert(UE::Mass::CSharedFragment<T>,
 			"Given struct doesn't represent a valid shared fragment type. Make sure to inherit from FMassSharedFragment or one of its child-types.");
 		T Struct(Forward<TArgs>(InArgs)...);
-		const uint32 Hash = UE::StructUtils::GetStructCrc32(FConstStructView::Make(Struct));
+		const uint32 Hash = UE::StructUtils::GetStructInstanceCrc32(FConstStructView::Make(Struct));
 		return GetOrCreateSharedFragmentByHash(Hash, MoveTemp(Struct));
 	}
 
@@ -854,7 +902,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	 * Returns or creates a shared struct associated to a given shared fragment set of values
 	 * identified internally by a CRC.
 	 * Use this overload when the reflection data and the memory of an instance of the desired const shared fragment type
-	 * is available and that can be used directly to compute a CRC (i.e., UE::StructUtils::GetStructCrc32)
+	 * is available and that can be used directly to compute a CRC (i.e., UE::StructUtils::GetStructInstanceCrc32)
 	 * e.g.,
 	 * FSharedStruct SharedStruct = EntityManager.GetOrCreateConstSharedFragment(*StructView.GetScriptStruct(), StructView.GetMemory());
 	 *
@@ -866,7 +914,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	{
 		checkf(InScriptStruct.IsChildOf(TBaseStructure<FMassConstSharedFragment>::Get()),
 			TEXT("Given struct doesn't represent a valid const shared fragment type. Make sure to inherit from FMassConstSharedFragment or one of its child-types."));
-		const uint32 Hash = UE::StructUtils::GetStructCrc32(InScriptStruct, InStructMemory);
+		const uint32 Hash = UE::StructUtils::GetStructInstanceCrc32(InScriptStruct, InStructMemory);
 		return GetOrCreateConstSharedFragmentByHash(Hash, &InScriptStruct, InStructMemory);
 	}
 
@@ -874,7 +922,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	 * Returns or creates a shared struct associated to a given shared fragment set of values
 	 * identified internally by a CRC.
 	 * Use this overload when the reflection data and the memory of an instance of the desired shared fragment type
-	 * is available and that can be used directly to compute a CRC (i.e., UE::StructUtils::GetStructCrc32)
+	 * is available and that can be used directly to compute a CRC (i.e., UE::StructUtils::GetStructInstanceCrc32)
 	 * e.g.,
 	 * FSharedStruct SharedStruct = EntityManager.GetOrCreateSharedFragment(*StructView.GetScriptStruct(), StructView.GetMemory());
 	 *
@@ -886,14 +934,14 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	{
 		checkf(InScriptStruct.IsChildOf(TBaseStructure<FMassSharedFragment>::Get()),
 			TEXT("Given struct doesn't represent a valid shared fragment type. Make sure to inherit from FMassSharedFragment or one of its child-types."));
-		const uint32 Hash = UE::StructUtils::GetStructCrc32(InScriptStruct, InStructMemory);
+		const uint32 Hash = UE::StructUtils::GetStructInstanceCrc32(InScriptStruct, InStructMemory);
 		return GetOrCreateSharedFragmentByHash(Hash, &InScriptStruct, InStructMemory);
 	}
 
 	/**
 	 * Returns or creates a shared struct associated to a given shared fragment set of values
 	 * identified internally by a CRC.
-	 * Use this overload when a different struct should be used to compute a CRC (i.e., UE::StructUtils::GetStructCrc32)
+	 * Use this overload when a different struct should be used to compute a CRC (i.e., UE::StructUtils::GetStructInstanceCrc32)
 	 * and values can be provided as constructor arguments for the desired const shared fragment type
 	 *	e.g.,
 	 *
@@ -921,7 +969,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	 *	FIntConstSharedFragmentParams Params(123);
 	 *	const FConstSharedStruct SharedStruct = EntityManager.GetOrCreateConstSharedFragment<FIntConstSharedFragment>(FConstStructView::Make(Params), Params);
 	 *
-	 * @params HashingHelperStruct Struct view passed to UE::StructUtils::GetStructCrc32 to compute the CRC
+	 * @params HashingHelperStruct Struct view passed to UE::StructUtils::GetStructInstanceCrc32 to compute the CRC
 	 * @params InArgs List of arguments provided to the constructor of the desired fragment type
 	 * @return FConstSharedStruct to the matching, or newly created shared fragment
 	 */
@@ -931,7 +979,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		static_assert(UE::Mass::CConstSharedFragment<T>,
 			"Given struct doesn't represent a valid const shared fragment type. Make sure to inherit from FMassConstSharedFragment or one of its child-types.");
 		T Fragment(Forward<TArgs>(InArgs)...);
-		const uint32 Hash = UE::StructUtils::GetStructCrc32(HashingHelperStruct);
+		const uint32 Hash = UE::StructUtils::GetStructInstanceCrc32(HashingHelperStruct);
 PRAGMA_DISABLE_DEPRECATION_WARNINGS
 		return GetOrCreateConstSharedFragmentByHash(Hash, MoveTemp(Fragment));
 PRAGMA_ENABLE_DEPRECATION_WARNINGS
@@ -940,7 +988,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	/**
 	 * Returns or creates a shared struct associated to a given shared fragment set of values
 	 * identified internally by a CRC.
-	 * Use this overload when a different struct should be used to compute a CRC (i.e., UE::StructUtils::GetStructCrc32)
+	 * Use this overload when a different struct should be used to compute a CRC (i.e., UE::StructUtils::GetStructInstanceCrc32)
 	 * and values can be provided as constructor arguments for the desired shared fragment type
 	 *	e.g.,
 	 *
@@ -968,7 +1016,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	 *	FIntSharedFragmentParams Params(123);
 	 *	const FSharedStruct SharedStruct = EntityManager.GetOrCreateSharedFragment<FIntSharedFragment>(FConstStructView::Make(Params), Params);
 	 *
-	 * @params HashingHelperStruct Struct view passed to UE::StructUtils::GetStructCrc32 to compute the CRC
+	 * @params HashingHelperStruct Struct view passed to UE::StructUtils::GetStructInstanceCrc32 to compute the CRC
 	 * @params InArgs List of arguments provided to the constructor of the desired fragment type
 	 * @return FSharedStruct to the matching, or newly created shared fragment
 	 */
@@ -978,7 +1026,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		static_assert(UE::Mass::CSharedFragment<T>,
 			"Given struct doesn't represent a valid shared fragment type. Make sure to inherit from FMassSharedFragment or one of its child-types.");
 		T Fragment(Forward<TArgs>(InArgs)...);
-		const uint32 Hash = UE::StructUtils::GetStructCrc32(HashingHelperStruct);
+		const uint32 Hash = UE::StructUtils::GetStructInstanceCrc32(HashingHelperStruct);
 		return GetOrCreateSharedFragmentByHash(Hash, MoveTemp(Fragment));
 	}
 
@@ -994,8 +1042,32 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	template<UE::Mass::CConstSharedFragment T>
 	void ForEachConstSharedFragmentConditional(TFunctionRef< bool(const T& /*ConstSharedFragment*/) > ConditionFunction, TFunctionRef< void(const T& /*ConstSharedFragment*/) > ExecuteFunction);
 
+	//-----------------------------------------------------------------------------
+	// Relations
+	//-----------------------------------------------------------------------------
+	UE::Mass::FRelationManager& GetRelationManager();
+
+	template<UE::Mass::CRelation T>
+	bool BatchCreateRelations(TArrayView<FMassEntityHandle> Subjects, TArrayView<FMassEntityHandle> Objects);
+	UE_API bool BatchCreateRelations(const UE::Mass::FTypeHandle RelationTypeHandle, TArrayView<FMassEntityHandle> Subjects, TArrayView<FMassEntityHandle> Objects);
+
+	//-----------------------------------------------------------------------------
+	// Type management
+	//-----------------------------------------------------------------------------
+	void OnNewTypeRegistered(UE::Mass::FTypeHandle RegisteredTypeHandle);
+
+protected:
+	void OnRelationTypeRegistered(UE::Mass::FTypeHandle RegisteredTypeHandle, const UE::Mass::FRelationTypeTraits& RelationTypeTraits);
+
+public:
+	//-----------------------------------------------------------------------------
+	// Entity Builder
+	//-----------------------------------------------------------------------------
 	[[nodiscard]] UE_API UE::Mass::FEntityBuilder MakeEntityBuilder();
 
+	//-----------------------------------------------------------------------------
+	// Sub-Managers
+	//-----------------------------------------------------------------------------
 	const UE::Mass::FTypeManager& GetTypeManager() const;
 	UE::Mass::FTypeManager& GetTypeManager();
 
@@ -1023,6 +1095,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	UE_API void DebugRemoveAllEntities();
 	UE_API void DebugForceArchetypeDataVersionBump();
 	UE_API void DebugGetArchetypeStrings(const FMassArchetypeHandle& Archetype, TArray<FName>& OutFragmentNames, TArray<FName>& OutTagNames);
+	UE_DEPRECATED(5.7, "Using CreateEntityIndexHandle instead.")
 	UE_API FMassEntityHandle DebugGetEntityIndexHandle(const int32 EntityIndex) const;
 	UE_API const FString& DebugGetName() const;
 
@@ -1164,22 +1237,41 @@ private:
 
 		TSharedStructType& FindOrAdd(const uint32 Hash, const UScriptStruct* Type, const uint8* Data)
 		{
-			int32& Index = HashToInstanceIndexMap.FindOrAddByHash(Hash, Hash, INDEX_NONE);
-			if (Index == INDEX_NONE)
+			for (TMultiMap<uint32, int32>::TConstKeyIterator It = HashToInstanceIndexMap.CreateConstKeyIterator(Hash); It; ++It)
 			{
-				Index = Add(TSharedStructType::Make(Type, Data));
+				TSharedStructType& Instance = Instances[It.Value()];
+
+				if (Instance.GetScriptStruct() == Type
+					&& Type->CompareScriptStruct(Instance.GetMemory(), Data, PPF_None))
+				{
+					return Instance;
+				}
 			}
+
+			int32 Index = Add(TSharedStructType::Make(Type, Data));
+			HashToInstanceIndexMap.Add(Hash, Index);
 			return Instances[Index];
 		}
 
 		template<typename T, typename... TArgs>
 		TSharedStructType& FindOrAdd(const uint32 Hash, TArgs&&... InArgs)
 		{
-			int32& Index = HashToInstanceIndexMap.FindOrAddByHash(Hash, Hash, INDEX_NONE);
-			if (Index == INDEX_NONE)
+			// Need to actually construct the struct to make proper comparison to possible existing instance
+			TSharedStructType TempInstance = Make<T>(Forward<TArgs>(InArgs)...);
+
+			for (TMultiMap<uint32, int32>::TConstKeyIterator It = HashToInstanceIndexMap.CreateConstKeyIterator(Hash); It; ++It)
 			{
-				Index = Add(TSharedStructType::template Make<T>(Forward<TArgs>(InArgs)...));
+				TSharedStructType& Instance = Instances[It.Value()];
+
+				if (Instance.GetScriptStruct() == T::StaticStruct()
+					&& T::StaticStruct()->CompareScriptStruct(Instance.GetMemory(), TempInstance.GetMemory(), PPF_None))
+				{
+					return Instance;
+				}
 			}
+
+			int32 Index = Add(MoveTemp(TempInstance));
+			HashToInstanceIndexMap.Add(Hash, Index);
 			return Instances[Index];
 		}
 
@@ -1206,7 +1298,7 @@ private:
 
 		TArray<TSharedStructType> Instances;
 		// Hash/Index in array pair
-		TMap<uint32, int32> HashToInstanceIndexMap;
+		TMultiMap<uint32, int32> HashToInstanceIndexMap;
 		// Maps specific struct type to a collection of FSharedStruct instances of that type
 		TMap<const UScriptStruct*, TArray<TSharedStructType>> TypeToInstanceMap;
 	};
@@ -1217,6 +1309,7 @@ private:
 	FMassObserverManager ObserverManager;
 
 	TSharedRef<UE::Mass::FTypeManager> TypeManager;
+	UE::Mass::FRelationManager RelationManager;
 
 	TMap<const FName, const int32> GroupNameToTypeIndex;
 	// @todo we'll probably have some "GroupTypeInformation" here in the future
@@ -1369,4 +1462,15 @@ inline TSharedRef<FMassObserverManager::FObserverLock> FMassEntityManager::GetOr
 	return ObserverManager.GetOrMakeObserverLock();
 }
 
-#undef UE_API 
+inline UE::Mass::FRelationManager& FMassEntityManager::GetRelationManager()
+{
+	return RelationManager;
+}
+
+template<UE::Mass::CRelation T>
+bool FMassEntityManager::BatchCreateRelations(TArrayView<FMassEntityHandle> Subjects, TArrayView<FMassEntityHandle> Objects)
+{
+	return BatchCreateRelations(UE::Mass::FTypeManager::MakeTypeHandle(T::StaticStruct()), Subjects, Objects);
+}
+
+#undef UE_API

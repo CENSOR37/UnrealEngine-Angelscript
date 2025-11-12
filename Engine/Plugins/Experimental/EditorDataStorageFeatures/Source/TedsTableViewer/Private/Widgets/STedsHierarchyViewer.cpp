@@ -4,11 +4,12 @@
 
 #include "TedsTableViewerColumn.h"
 #include "Columns/SlateDelegateColumns.h"
+#include "DataStorage/Features.h"
 #include "Elements/Columns/TypedElementHiearchyColumns.h"
 #include "Elements/Columns/TypedElementUIColumns.h"
-#include "Elements/Common/EditorDataStorageFeatures.h"
 #include "Elements/Framework/TypedElementAttributeBinding.h"
 #include "Elements/Framework/TypedElementDataStorageWidget.h"
+#include "QueryStack/TopLevelRowsNode.h"
 #include "Widgets/STedsTableViewerRow.h"
 #include "Widgets/Views/SListView.h"
 #include "Widgets/Text/STextBlock.h"
@@ -18,17 +19,27 @@
 
 namespace UE::Editor::DataStorage
 {
-	void SHierarchyViewer::Construct(const FArguments& InArgs)
+	void SHierarchyViewer::Construct(
+		const FArguments& InArgs,
+		TSharedPtr<IHierarchyViewerDataInterface> InHierarchyInterface)
 	{
+		HierarchyInterface = MoveTemp(InHierarchyInterface);
 		OnSelectionChanged = InArgs._OnSelectionChanged;
 		EmptyRowsMessage = InArgs._EmptyRowsMessage;
+		DefaultExpansionState = InArgs._DefaultExpansionState;
 		
-		IUiProvider::FPurposeID CellWigetPurpose = InArgs._CellWidgetPurpose;
+		IUiProvider::FPurposeID CellWidgetPurpose = InArgs._CellWidgetPurpose;
 
-		if (!CellWigetPurpose.IsSet())
+		IUiProvider* StorageUi = GetMutableDataStorageFeature<IUiProvider>(UiFeatureName);
+
+		if (!ensureMsgf(StorageUi, TEXT("Cannot use SHierarchyVIewer without TEDS UI being initialized")))
 		{
-			IUiProvider* StorageUi = GetMutableDataStorageFeature<IUiProvider>(UiFeatureName);
-			CellWigetPurpose = StorageUi->GetGeneralWidgetPurposeID();
+			return;
+		}
+
+		if (!CellWidgetPurpose.IsSet())
+		{
+			CellWidgetPurpose = StorageUi->GetGeneralWidgetPurposeID();
 		}
 
 		IUiProvider::FPurposeID HeaderWidgetPurpose = InArgs._HeaderWidgetPurpose;
@@ -38,30 +49,24 @@ namespace UE::Editor::DataStorage
 			HeaderWidgetPurpose = IUiProvider::FPurposeInfo("General", "Header", NAME_None).GeneratePurposeID();
 		}
 
-		Model = MakeShared<FTedsTableViewerModel>(InArgs._QueryStack, InArgs._Columns, CellWigetPurpose, HeaderWidgetPurpose,
+		Model = MakeShared<FTedsTableViewerModel>(InArgs._AllNodeProvider, InArgs._Columns, CellWidgetPurpose, HeaderWidgetPurpose,
 			FTedsTableViewerModel::FIsItemVisible::CreateSP(this, &SHierarchyViewer::IsItemVisible));
-
-		constexpr bool bRowsShouldHaveColumn = false;
-		HierarchyNode = MakeUnique<QueryStack::FRowFilterNode<FTableRowParentColumn>>(Model->GetDataStorageInterface(), InArgs._QueryStack, bRowsShouldHaveColumn);
+		
+		TopLevelRowsNode = MakeShared<QueryStack::FTopLevelRowsNode>(Model->GetDataStorageInterface(), HierarchyInterface, Model->GetRowNode());
 		
 		HeaderRowWidget = SNew( SHeaderRow )
 							.CanSelectGeneratedColumn(true);
 		
-		IUiProvider* StorageUi = Model->GetDataStorageUiProvider();
-
-		if (ensure(StorageUi))
-		{
-			TedsWidget = StorageUi->CreateContainerTedsWidget(InvalidRowHandle);
+		TedsWidget = StorageUi->CreateContainerTedsWidget(InvalidRowHandle);
 			
-			ChildSlot
-			[
-				TedsWidget->AsWidget()
-			];
-		}
+		ChildSlot
+		[
+			TedsWidget->AsWidget()
+		];
 		
 		AddWidgetColumns();
 
-		TreeView = SNew(STedsTreeView, STedsTreeView::FOnGetParent::CreateSP(this, &SHierarchyViewer::GetParentRow))
+		TreeView = SNew(STedsTreeView, STedsTreeView::FOnGetParent::CreateSP(this, &SHierarchyViewer::GetParentRow), GetWidgetRowHandle())
 			.HeaderRow(HeaderRowWidget)
 			.TopLevelRowsSource(&TopLevelRows)
 			.RowsSource(&Model->GetItems())
@@ -85,9 +90,12 @@ namespace UE::Editor::DataStorage
 	{
 		TopLevelRows.Empty();
 
-		HierarchyNode->Update();
+		// The current logic relies on the query stack to invalidate and cause a model refresh when the hierarchy changes since we don't have a
+		// generic way of detecting hierarchy changes. If the model isn't refreshed on hierarchy change the top level rows will still use the old
+		// hierarchy
+		TopLevelRowsNode->Update();
 		
-		FRowHandleArrayView Rows = HierarchyNode->GetRows();
+		FRowHandleArrayView Rows(TopLevelRowsNode->GetRows());
 
 		for(const RowHandle RowHandle : Rows)
 		{
@@ -100,6 +108,11 @@ namespace UE::Editor::DataStorage
 		
 		TreeView->RequestListRefresh();
 		CreateInternalWidget();
+	}
+
+	TSharedPtr<FTedsTableViewerModel> SHierarchyViewer::GetModel() const
+	{
+		return Model;
 	}
 
 	void SHierarchyViewer::AddWidgetColumns()
@@ -119,12 +132,14 @@ namespace UE::Editor::DataStorage
 
 	TableViewerItemPtr SHierarchyViewer::GetParentRow(TableViewerItemPtr InItem) const
 	{
-		if (FTableRowParentColumn* ParentColumn = Model->GetDataStorageInterface()->GetColumn<FTableRowParentColumn>(InItem))
+		// To work around unreliable query stack update timings, in case the widget queries parents before the top level rows node has updated
+		// but after the hierarchies themselves have updated since HierarchyInterface directly queries TEDS. 
+		if (TopLevelRows.Contains(InItem) || !HierarchyInterface)
 		{
-			return FTedsRowHandle{.RowHandle = ParentColumn->Parent};
+			return FTedsRowHandle(InvalidRowHandle);
 		}
-
-		return FTedsRowHandle{.RowHandle = InvalidRowHandle};
+		
+		return FTedsRowHandle(HierarchyInterface->GetParent(*Model->GetDataStorageInterface(), InItem));
 	}
 
 	void SHierarchyViewer::CreateInternalWidget()
@@ -187,9 +202,9 @@ namespace UE::Editor::DataStorage
 		RefreshColumnWidgets();
 	}
 
-	void SHierarchyViewer::AddCustomColumn(const TSharedRef<FTedsTableViewerColumn>& InColumn)
+	void SHierarchyViewer::AddCustomRowWidget(const TSharedRef<FTedsTableViewerColumn>& InColumn)
 	{
-		Model->AddCustomColumn(InColumn);
+		Model->AddCustomRowWidget(InColumn);
 		RefreshColumnWidgets();
 	}
 
@@ -249,7 +264,10 @@ namespace UE::Editor::DataStorage
 
 	TSharedRef<ITableRow> SHierarchyViewer::MakeTableRowWidget(TableViewerItemPtr InItem, const TSharedRef<STableViewBase>& OwnerTable) const
 	{
+		TreeView->SetItemExpansion(InItem, DefaultExpansionState.Get() == EExpansionState::Expanded);
+
 		return SNew(SHierarchyViewerRow, OwnerTable, Model.ToSharedRef())
+				.Padding(FMargin(0))
 				.Item(InItem);
 	}
 } // namespace UE::Editor::DataStorage

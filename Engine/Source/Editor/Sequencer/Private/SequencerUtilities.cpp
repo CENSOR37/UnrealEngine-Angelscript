@@ -1,10 +1,13 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "SequencerUtilities.h"
+#include "ActorForWorldTransforms.h"
 #include "AnimatedRange.h"
+#include "BakingAnimationKeySettings.h"
 #include "CineCameraActor.h"
 #include "CameraRig_Rail.h"
 #include "CameraRig_Crane.h"
+#include "Components/SkeletalMeshComponent.h"
 #include "Components/SplineComponent.h"
 #include "Containers/ArrayBuilder.h"
 #include "Editor/EditorEngine.h"
@@ -36,8 +39,12 @@
 #include "MovieSceneTimeHelpers.h"
 #include "MovieSceneToolHelpers.h"
 #include "MovieSceneTrack.h"
+#include "Sections/MovieScene3DConstraintSection.h"
 #include "Tracks/MovieScene3DAttachTrack.h"
+#include "Tracks/MovieScene3DConstraintTrack.h"
+#include "Tracks/MovieScene3DTransformTrack.h"
 #include "Tracks/MovieSceneCameraCutTrack.h"
+#include "Tracks/MovieSceneCameraShakeTrack.h"
 #include "Tracks/MovieSceneSpawnTrack.h"
 #include "Compilation/MovieSceneCompiledDataManager.h"
 #include "Framework/MultiBox/MultiBoxBuilder.h"
@@ -85,6 +92,8 @@
 #include "UObject/UObjectIterator.h"
 #include "ObjectTools.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(SequencerUtilities)
+
 #define LOCTEXT_NAMESPACE "FSequencerUtilities"
 
 static void ResetCopiedTracksFlags(UMovieSceneTrack* Track)
@@ -92,7 +101,11 @@ static void ResetCopiedTracksFlags(UMovieSceneTrack* Track)
 	Track->ClearFlags(RF_Transient);
 
 	ForEachObjectWithOuter(Track, [](UObject* InObject) {
-		InObject->ClearFlags(RF_Transient);
+
+		if (!InObject->GetClass() || !InObject->GetClass()->HasAnyClassFlags(CLASS_Transient))
+		{
+			InObject->ClearFlags(RF_Transient);
+		}
 	});
 
 	for (UMovieSceneSection* Section : Track->GetAllSections())
@@ -100,6 +113,46 @@ static void ResetCopiedTracksFlags(UMovieSceneTrack* Track)
 		Section->PostPaste();
 	}
 }
+
+namespace UE::Sequencer
+{
+
+	bool IteratePathToObject(UObject* CurrentObject, TFunctionRef<void(UObject*, const IObjectSchema&)> InCallback)
+	{
+		static ISequencerModule& Module = FModuleManager::Get().LoadModuleChecked<ISequencerModule>("Sequencer");
+		if (!CurrentObject)
+		{
+			return false;
+		}
+
+		TSharedPtr<IObjectSchema> Schema = Module.FindObjectSchema(CurrentObject);
+		if (Schema)
+		{
+			CurrentObject = Schema->GetRedirectedBoundObject(CurrentObject);
+
+			// Add the parent first
+			UObject* ParentObject = Schema->GetParentObject(CurrentObject);
+			if (ParentObject && !IteratePathToObject(ParentObject, InCallback))
+			{
+				return false;
+			}
+
+			InCallback(CurrentObject, *Schema);
+			return true;
+		}
+		return false;
+	}
+
+
+	bool GetPathToObject(UObject* InObject, TArray<UObject*>& OutObjectPath)
+	{
+		return IteratePathToObject(InObject, [&](UObject* CurrentObject, const IObjectSchema& Schema)
+		{
+			OutObjectPath.Add(CurrentObject);
+		});
+	}
+
+} // namespace UE::Sequencer
 
 TSharedRef<SWidget> FSequencerUtilities::MakeAddButton(FText HoverText, FOnGetContent MenuContent, const TAttribute<bool>& HoverState, TWeakPtr<ISequencer> InSequencer)
 {
@@ -1279,10 +1332,12 @@ FMovieScenePossessable* FSequencerUtilities::ConvertToPossessable(TSharedRef<ISe
 		return CreatedPossessable;
 	}
 
+	const FMovieSceneBindingReferences* BindingReferences = Sequence->GetBindingReferences();
+
 	FMovieScenePossessable* ExistingPossessable = MovieScene->FindPossessable(BindingGuid);
-	if (ExistingPossessable)
+	if (ExistingPossessable && BindingReferences)
 	{
-		if (const FMovieSceneBindingReference* ExistingReference = Sequence->GetBindingReferences()->GetReference(BindingGuid, BindingIndex))
+		if (const FMovieSceneBindingReference* ExistingReference = BindingReferences->GetReference(BindingGuid, BindingIndex))
 		{
 			if (!ExistingReference->CustomBinding)
 			{
@@ -1292,8 +1347,9 @@ FMovieScenePossessable* FSequencerUtilities::ConvertToPossessable(TSharedRef<ISe
 		}
 	}
 
-	UObject* BoundObject = MovieSceneHelpers::GetSingleBoundObject(Sequence, BindingGuid, Sequencer->GetSharedPlaybackState(), BindingIndex);
-	UObject* ObjectToConvert = BoundObject;
+	// For now, just get the first bound object to convert
+	TArray<UObject*> BoundObjects = MovieSceneHelpers::GetBoundObjects(Sequencer->GetFocusedTemplateID(), BindingGuid, Sequencer->GetSharedPlaybackState(), BindingIndex);
+	UObject* ObjectToConvert = BoundObjects.Num() > 0 ? BoundObjects[0] : nullptr;
 
 	// If we have an old-style spawnable, use the template as the object to convert instead.
 	bool bConvertFromSpawnable = MovieSceneHelpers::IsBoundToSpawnable(Sequence, BindingGuid, Sequencer->GetSharedPlaybackState(), BindingIndex);
@@ -1308,7 +1364,7 @@ FMovieScenePossessable* FSequencerUtilities::ConvertToPossessable(TSharedRef<ISe
 	FTransform DefaultTransform = SpawnableActorTemplate ? SpawnableActorTemplate->GetActorTransform() : FTransform();
 	// Prefer the transform at the current time over the spawnable actor template's transform because that's most likely 0. 
 	// This makes it so that the object will return to the current position on restore state.
-	AActor* Actor = Cast<AActor>(BoundObject);
+	AActor* Actor = Cast<AActor>(ObjectToConvert);
 	if (Actor)
 	{
 		if (Actor->GetRootComponent())
@@ -1345,7 +1401,7 @@ FMovieScenePossessable* FSequencerUtilities::ConvertToPossessable(TSharedRef<ISe
 		SpawnInfo.Template = SpawnableActorTemplate;
 
 		UWorld* World = GCurrentLevelEditingViewportClient ? GCurrentLevelEditingViewportClient->GetWorld() : nullptr;
-		AActor* PossessedActor = World->SpawnActor(ObjectToConvert->GetClass(), &DefaultTransform, SpawnInfo);
+		AActor* PossessedActor = World->SpawnActor(Actor->GetClass(), &DefaultTransform, SpawnInfo);
 
 		if (!PossessedActor)
 		{
@@ -1359,7 +1415,7 @@ FMovieScenePossessable* FSequencerUtilities::ConvertToPossessable(TSharedRef<ISe
 		}
 		else if (ExistingPossessable)
 		{
-			if (const FMovieSceneBindingReferences* BindingReferences = Sequence->GetBindingReferences())
+			if (BindingReferences)
 			{
 				// If we don't have multiple bound objects, use the Possessable name instead of the template label
 				if (BindingReferences->GetReferences(BindingGuid).Num() == 1)
@@ -1392,8 +1448,8 @@ FMovieScenePossessable* FSequencerUtilities::ConvertToPossessable(TSharedRef<ISe
 	// Create or replace the binding
 	FGuid NewPossessableGuid = CreateOrReplaceBinding(Sequencer, Sequence, PossessedObject, CreateBindingParams);
 
-	TArrayView<const FMovieSceneBindingReference> BindingReferences = Sequence->GetBindingReferences()->GetReferences(BindingGuid);
-	bool bAnySpawnablesLeft = Algo::AnyOf(BindingReferences, [](const FMovieSceneBindingReference& BindingReference) { return BindingReference.CustomBinding && BindingReference.CustomBinding->IsA<UMovieSceneSpawnableBindingBase>(); });
+	TArrayView<const FMovieSceneBindingReference> References = BindingReferences ? BindingReferences->GetReferences(BindingGuid) : TArrayView<const FMovieSceneBindingReference>();
+	bool bAnySpawnablesLeft = Algo::AnyOf(References, [](const FMovieSceneBindingReference& BindingReference) { return BindingReference.CustomBinding && BindingReference.CustomBinding->IsA<UMovieSceneSpawnableBindingBase>(); });
 
 	// If we're converting from a spawnable and none of the other bindings on the guid are spawnable, we'll need to remove the spawn track
 	if (bConvertFromSpawnable && !bAnySpawnablesLeft)
@@ -1503,7 +1559,8 @@ FMovieScenePossessable* FSequencerUtilities::ConvertToCustomBinding(TSharedRef<I
 		return CreatedPossessable;
 	}
 
-	UObject* ObjectToConvert = MovieSceneHelpers::GetSingleBoundObject(Sequence, BindingGuid, Sequencer->GetSharedPlaybackState(), BindingIndex);
+	TArray<UObject*> BoundObjects = MovieSceneHelpers::GetBoundObjects(Sequencer->GetFocusedTemplateID(), BindingGuid, Sequencer->GetSharedPlaybackState(), BindingIndex);
+	UObject* ObjectToConvert = BoundObjects.Num() > 0 ? BoundObjects[0] : nullptr;
 
 	bool bConvertFromSpawnable = false;
 
@@ -1663,16 +1720,19 @@ void ExportObjectsToText(const TArray<UObject*>& ObjectsToExport, FString& Expor
 
 	for (UObject* ObjectToExport : ObjectsToExport)
 	{
-		// The nodes should all be from the same scope
-		UObject* ThisOuter = ObjectToExport->GetOuter();
-		if (LastOuter != nullptr && ThisOuter != LastOuter)
+		if (ObjectToExport)
 		{
-			UE_LOG(LogSequencer, Error, TEXT("Cannot copy objects from different outers. Only copying from %s"), *LastOuter->GetName());
-			continue;
-		}
-		LastOuter = ThisOuter;
+			// The nodes should all be from the same scope
+			UObject* ThisOuter = ObjectToExport->GetOuter();
+			if (LastOuter != nullptr && ThisOuter != LastOuter)
+			{
+				UE_LOG(LogSequencer, Error, TEXT("Cannot copy objects from different outers. Only copying from %s"), *LastOuter->GetName());
+				continue;
+			}
+			LastOuter = ThisOuter;
 
-		UExporter::ExportToOutputDevice(&Context, ObjectToExport, nullptr, Archive, TEXT("copy"), 0, PPF_ExportsNotFullyQualified | PPF_Copy | PPF_Delimited, false, ThisOuter);
+			UExporter::ExportToOutputDevice(&Context, ObjectToExport, nullptr, Archive, TEXT("copy"), 0, PPF_ExportsNotFullyQualified | PPF_Copy | PPF_Delimited, false, ThisOuter);
+		}
 	}
 
 	ExportedText = Archive;
@@ -1710,6 +1770,22 @@ void FSequencerUtilities::CopyFolders(const TArray<UMovieSceneFolder*>& Folders,
 	ExportObjectsToText(Objects, /*out*/ ExportedText);
 }
 
+void GatherChildBindings(UMovieSceneSequence* Sequence, const FGuid& ObjectBinding, TArray<FMovieSceneBindingProxy>& Bindings)
+{
+	UMovieScene* MovieScene = Sequence->GetMovieScene();
+
+	for (int32 Index = 0; Index < MovieScene->GetPossessableCount(); ++Index)
+	{
+		const FMovieScenePossessable& Possessable = MovieScene->GetPossessable(Index);
+		if (Possessable.GetParent() == ObjectBinding)
+		{
+			Bindings.AddUnique(FMovieSceneBindingProxy(Possessable.GetGuid(), Sequence));
+
+			GatherChildBindings(Sequence, Possessable.GetGuid(), Bindings);
+		}
+	}
+}
+
 void GatherFolderContents(UMovieSceneFolder* Folder, TArray<UMovieSceneFolder*>& Folders, TArray<UMovieSceneTrack*>& Tracks, TArray<FMovieSceneBindingProxy>& Bindings)
 {
 	if (!Folder)
@@ -1726,6 +1802,8 @@ void GatherFolderContents(UMovieSceneFolder* Folder, TArray<UMovieSceneFolder*>&
 	for (const FGuid& ObjectBinding : Folder->GetChildObjectBindings())
 	{
 		Bindings.AddUnique(FMovieSceneBindingProxy(ObjectBinding, Sequence));
+
+		GatherChildBindings(Sequence, ObjectBinding, Bindings);
 	}
 
 	for (UMovieSceneTrack* ChildTrack : Folder->GetChildTracks())
@@ -2363,6 +2441,11 @@ void ExportObjectBindingsToText(const TArray<UMovieSceneCopyableBinding*>& Objec
 
 	for (UMovieSceneCopyableBinding* ObjectToExport : ObjectsToExport)
 	{
+		if (!ObjectToExport)
+		{
+			continue;
+		}
+
 		// The nodes should all be from the same scope
 		UObject* ThisOuter = ObjectToExport->GetOuter();
 		check((LastOuter == ThisOuter) || (LastOuter == nullptr));
@@ -2423,7 +2506,10 @@ void ExportObjectBindingsToText(const TArray<UMovieSceneCopyableBinding*>& Objec
 
 		for (UMovieSceneCustomBinding* CustomBinding : ObjectToExport->CustomBindings)
 		{
-			UExporter::ExportToOutputDevice(&Context, CustomBinding, nullptr, Archive, TEXT("copy"), 0, PPF_ExportsNotFullyQualified | PPF_Copy | PPF_Delimited);
+			if (CustomBinding)
+			{
+				UExporter::ExportToOutputDevice(&Context, CustomBinding, nullptr, Archive, TEXT("copy"), 0, PPF_ExportsNotFullyQualified | PPF_Copy | PPF_Delimited);
+			}
 		}
 
 		// Restore replaceable references now that we've exported them
@@ -2458,7 +2544,10 @@ void ExportObjectBindingsToText(const TArray<UMovieSceneCopyableBinding*>& Objec
 		// We manually export the object templates for the same private-ownership reason as above. Templates need to be re-created anyways as each Spawnable contains its own copy of the template.
 		for (UObject* ObjectTemplate : ObjectToExport->SpawnableObjectTemplates)
 		{
-			UExporter::ExportToOutputDevice(&Context, ObjectTemplate, nullptr, Archive, TEXT("copy"), 0, PPF_ExportsNotFullyQualified | PPF_Copy | PPF_Delimited);
+			if (ObjectTemplate)
+			{
+				UExporter::ExportToOutputDevice(&Context, ObjectTemplate, nullptr, Archive, TEXT("copy"), 0, PPF_ExportsNotFullyQualified | PPF_Copy | PPF_Delimited);
+			}
 		}
 	}
 }
@@ -2517,9 +2606,14 @@ void FSequencerUtilities::CopyBindings(TSharedRef<ISequencer> Sequencer, const T
 							}
 						}
 					}
-					else if (UObject* RuntimeObject = MovieSceneHelpers::GetSingleBoundObject(ObjectBinding.Sequence, ObjectBinding.BindingID, Sequencer->GetSharedPlaybackState(), BindingIndex))
+					else
 					{
-						CopyableBinding->BoundObjectNames.Add(RuntimeObject->GetPathName(World));
+						TArray<UObject*> BoundObjects = MovieSceneHelpers::GetBoundObjects(Sequencer->GetFocusedTemplateID(), ObjectBinding.BindingID, Sequencer->GetSharedPlaybackState(), BindingIndex);
+						if (BoundObjects.Num() > 0)
+						{
+							CopyableBinding->BoundObjectNames.Add(BoundObjects[0]->GetPathName(World));
+						}
+
 					}
 					BindingIndex++;
 				}
@@ -2701,7 +2795,7 @@ FGuid TryCreateCustomBinding(TSharedPtr<ISequencer> Sequencer, UObject* CustomBi
 
 	if (InParams.CustomBinding)
 	{
-		const FMovieSceneBindingReference* PreviousBindingReference = BindingReferences->GetReference(InParams.ReplacementGuid, InParams.BindingIndex);
+		const FMovieSceneBindingReference* PreviousBindingReference = BindingReferences ? BindingReferences->GetReference(InParams.ReplacementGuid, InParams.BindingIndex) : nullptr;
 		// We've been provided a custom binding pre-created. Ensure it supports the object given
 		if (CustomBindingObject == nullptr 
 			|| InParams.CustomBinding->SupportsBindingCreationFromObject(CustomBindingObject)
@@ -2789,7 +2883,10 @@ FGuid TryCreateCustomBinding(TSharedPtr<ISequencer> Sequencer, UObject* CustomBi
 		}
 
 		// Add the custom binding
-		BindingReferences->AddOrReplaceBinding(NewID, NewCustomBinding, InParams.BindingIndex);
+		if (BindingReferences)
+		{
+			BindingReferences->AddOrReplaceBinding(NewID, NewCustomBinding, InParams.BindingIndex);
+		}
 
 		UObject* SpawnedObject = nullptr;
 
@@ -2927,38 +3024,24 @@ FGuid CreateGenericBinding(TSharedPtr<ISequencer> Sequencer, UMovieSceneSequence
 	
 	// Otherwise, create a possessable.
 
-	TArray<TPair<UObject*, FString>> ObjectsToPossess;
 
-	// Build up the list of child->parent bindings required for this object
+
+
+	TArray<TPair<UObject*, const IObjectSchema*>> ObjectsToPossess;
+	auto Iterator = [&ObjectsToPossess, &InParams](UObject* CurrentObject, const IObjectSchema& Schema)
+	{
+		ObjectsToPossess.Add(MakeTuple(CurrentObject, &Schema));
+	};
+
 	if (!InObject)
 	{
-		ObjectsToPossess.Add(MakeTuple(InObject, InParams.BindingNameOverride.IsEmpty() ? TEXT("EmptyBinding") : InParams.BindingNameOverride));
+		ObjectsToPossess.Add(MakeTuple(InObject, nullptr));
 	}
-	else
+	else if (!IteratePathToObject(InObject, Iterator))
 	{
-		UObject* CurrentObject = InObject;
-		while (CurrentObject)
-		{
-			TSharedPtr<IObjectSchema> Schema = Module.FindObjectSchema(CurrentObject);
-			if (Schema)
-			{
-				if (ObjectsToPossess.Num() == 0 && InParams.BindingNameOverride.Len() != 0)
-				{
-					ObjectsToPossess.Add(MakeTuple(CurrentObject, InParams.BindingNameOverride));
-				}
-				else
-				{
-					ObjectsToPossess.Add(MakeTuple(CurrentObject, Schema->GetPrettyName(CurrentObject).ToString()));
-				}
-
-				CurrentObject = Schema->GetParentObject(CurrentObject);
-			}
-			else
-			{
-				break;
-			}
-		}
+		return FGuid();
 	}
+
 
 	// Nothing to possess?
 	if (ObjectsToPossess.Num() == 0)
@@ -2975,15 +3058,15 @@ FGuid CreateGenericBinding(TSharedPtr<ISequencer> Sequencer, UMovieSceneSequence
 
 	FGuid ParentID;
 
-	// Iterate in reverse (parent -> child)
-	for (int32 Index = ObjectsToPossess.Num() - 1; Index >= 0; --Index)
+	for (int32 Index = 0; Index < ObjectsToPossess.Num(); ++Index)
 	{
-		UObject* CurrentObject = ObjectsToPossess[Index].Key;
+		UObject*             CurrentObject = ObjectsToPossess[Index].Key;
+		const IObjectSchema* Schema        = ObjectsToPossess[Index].Value;
 
 		// If we're not purposefully replacing a binding, then check to see if we already have one, and use that
-		if (Sequencer && !InParams.ReplacementGuid.IsValid())
+		if (Sequencer && !InParams.ReplacementGuid.IsValid() && CurrentObject)
 		{
-			FGuid    ObjectGuid = Sequencer->GetHandleToObject(CurrentObject, false);
+			FGuid    ObjectGuid = Sequencer->FindCachedObjectId(*CurrentObject, Sequencer->GetFocusedTemplateID());
 
 			// If the object already has a binding, use that and move on
 			if (ObjectGuid.IsValid())
@@ -2997,9 +3080,8 @@ FGuid CreateGenericBinding(TSharedPtr<ISequencer> Sequencer, UMovieSceneSequence
 			}
 		}
 
-		// Create a new binding for this object
-		FString CurrentName = MoveTemp(ObjectsToPossess[Index].Value);
 
+		// Create a new binding for this object
 		FMovieScenePossessable* NewPossessable = nullptr;
 		FGuid NewID;
 		if (InParams.ReplacementGuid.IsValid() && !ParentID.IsValid())
@@ -3009,7 +3091,12 @@ FGuid CreateGenericBinding(TSharedPtr<ISequencer> Sequencer, UMovieSceneSequence
 		}
 		if (!NewPossessable)
 		{
-			NewID = OwnerMovieScene->AddPossessable(CurrentName, CurrentObject ? CurrentObject->GetClass() : UObject::StaticClass());
+			FString CurrentName = (Index == ObjectsToPossess.Num()-1 && InParams.BindingNameOverride.Len() != 0)
+				? InParams.BindingNameOverride
+				: CurrentObject ? Schema->GetPrettyName(CurrentObject).ToString() : TEXT("EmptyBinding");
+			UClass* CurrentClass = CurrentObject ? CurrentObject->GetClass() : UObject::StaticClass();
+
+			NewID = OwnerMovieScene->AddPossessable(CurrentName, CurrentClass);
 			NewPossessable = OwnerMovieScene->FindPossessable(NewID);
 		}
 
@@ -3025,7 +3112,10 @@ FGuid CreateGenericBinding(TSharedPtr<ISequencer> Sequencer, UMovieSceneSequence
 
 			if (InParams.ReplacementGuid.IsValid() && !ParentID.IsValid())
 			{
-				BindingReferences->AddOrReplaceBinding(NewID, MoveTemp(Locator), InParams.BindingIndex);
+				if (BindingReferences)
+				{
+					BindingReferences->AddOrReplaceBinding(NewID, MoveTemp(Locator), InParams.BindingIndex);
+				}
 				if (Sequencer)
 				{
 					Sequencer->GetEvaluationState()->Invalidate(NewID, Sequencer->GetFocusedTemplateID());
@@ -3033,8 +3123,14 @@ FGuid CreateGenericBinding(TSharedPtr<ISequencer> Sequencer, UMovieSceneSequence
 			}
 			else
 			{
-				BindingReferences->AddBinding(NewID, MoveTemp(Locator));
+				if (BindingReferences)
+				{
+					BindingReferences->AddBinding(NewID, MoveTemp(Locator));
+				}
 			}
+
+			// Fixup the possessed class in case the bound object is actually different than the one we tried to possess
+			NewPossessable->FixupPossessedObjectClass(OwnerSequence, Context);
 		}
 
 		if (ParentID.IsValid())
@@ -3058,7 +3154,7 @@ FGuid CreateGenericBinding(TSharedPtr<ISequencer> Sequencer, UMovieSceneSequence
 		}
 
 		// If this is the last one
-		if (Index == 0)
+		if (Index == ObjectsToPossess.Num()-1)
 		{
 			if (Sequencer)
 			{
@@ -3073,7 +3169,7 @@ FGuid CreateGenericBinding(TSharedPtr<ISequencer> Sequencer, UMovieSceneSequence
 		}
 	}
 
-	// Should never get here - we should always hit the Index == 0 condition inside the loop
+	// Should never get here - we should always hit the Index == ObjectsToPossess.Num()-1 condition inside the loop
 	return FGuid();
 }
 
@@ -3101,7 +3197,6 @@ bool FSequencerUtilities::PasteBindings(const FString& TextToImport, TSharedRef<
 
 	TMap<FGuid, FGuid> OldToNewGuidMap;
 	TArray<FGuid> PossessableGuids;
-	TArray<TArray<FString> > PossessableObjectNames;
 	TArray<FGuid> SpawnableGuids;
 	TMap<FGuid, UMovieSceneFolder*> GuidToFolderMap;
 
@@ -3202,27 +3297,27 @@ bool FSequencerUtilities::PasteBindings(const FString& TextToImport, TSharedRef<
 				}
 				else
 				{
-					FMovieScenePossessable NewPossessable = CopyableBinding->Possessable;
-					NewPossessable.SetGuid(FGuid::NewGuid());
-					MovieScene->AddPossessable(NewPossessable, FMovieSceneBinding(NewPossessable.GetGuid(), NewPossessable.GetName()));
-					NewGuid = NewPossessable.GetGuid();
+					NewGuid = MovieScene->AddPossessable(CopyableBinding->Possessable.GetName(), (UClass*)CopyableBinding->Possessable.GetLoadedPossessedObjectClass());
+					FMovieScenePossessable* Possessable = MovieScene->FindPossessable(NewGuid);
+					Possessable->SetParent(CopyableBinding->Possessable.GetParent(), MovieScene);
 				}
-					
-				FMovieSceneBinding NewBinding(NewGuid, CopyableBinding->Binding.GetName(), CopyableBinding->Tracks);
+
+				FMovieSceneBinding* NewBinding = MovieScene->FindBinding(NewGuid);
+				NewBinding->SetTracks(TArray<UMovieSceneTrack*>(CopyableBinding->Tracks), nullptr);
 				FMovieScenePossessable* Possessable = MovieScene->FindPossessable(NewGuid);
 
 				// Clear the transient flags on the copyable binding before assigning to the new possessable
-				for (UMovieSceneTrack* Track : NewBinding.GetTracks())
+				for (UMovieSceneTrack* Track : NewBinding->GetTracks())
 				{
 					ResetCopiedTracksFlags(Track);
 				}
 
 				// Replace the auto-generated binding with our deserialized bindings (which has our tracks)
-				MovieScene->ReplaceBinding(NewGuid, NewBinding);
+				MovieScene->ReplaceBinding(NewGuid, *NewBinding);
 
 				OldToNewGuidMap.Add(CopyableBinding->Possessable.GetGuid(), NewGuid);
 
-				BindingsPasted.Add(NewBinding);
+				BindingsPasted.Add(*NewBinding);
 
 				PossessableGuids.Add(NewGuid);
 
@@ -3335,10 +3430,8 @@ bool FSequencerUtilities::PasteBindings(const FString& TextToImport, TSharedRef<
 						AddObjectsToBinding(Sequencer, ObjectsToBind, FMovieSceneBindingProxy(NewGuid, Sequence), ResolutionContext);
 					}
 				}
-
-				PossessableObjectNames.Add(CopyableBinding->BoundObjectNames);
 			}
-			else if (CopyableBinding->Spawnable.GetGuid().IsValid())
+			else if (CopyableBinding->Spawnable.GetGuid().IsValid() && !CopyableBinding->SpawnableObjectTemplates.IsEmpty())
 			{
 				// We need to let the sequence create the spawnable so that it has everything set up properly internally.
 				// This is required to get spawnables with the correct references to object templates, object templates with
@@ -3347,40 +3440,26 @@ bool FSequencerUtilities::PasteBindings(const FString& TextToImport, TSharedRef<
 				// an object template based off of our (transient package owned) template, then find the newly created binding
 				// and update it.
 
-				FGuid NewGuid;
-				if (!CopyableBinding->SpawnableObjectTemplates.IsEmpty())
-				{
-					NewGuid = MakeNewSpawnable(Sequencer, *CopyableBinding->SpawnableObjectTemplates[0], nullptr, false, FName(*CopyableBinding->Spawnable.GetName()));
-				}
-				else
-				{
-					FMovieSceneSpawnable NewSpawnable{};
-					NewSpawnable.SetGuid(FGuid::NewGuid());
-					NewSpawnable.SetName(CopyableBinding->Spawnable.GetName());
-
-					MovieScene->AddSpawnable(NewSpawnable, FMovieSceneBinding(NewSpawnable.GetGuid(), NewSpawnable.GetName()));
-
-					NewGuid = NewSpawnable.GetGuid();
-				}
-
-				FMovieSceneBinding NewBinding(NewGuid, CopyableBinding->Binding.GetName(), CopyableBinding->Tracks);
+				FGuid NewGuid = MakeNewSpawnable(Sequencer, *CopyableBinding->SpawnableObjectTemplates[0], nullptr, false, FName(*CopyableBinding->Spawnable.GetName()));
+				FMovieSceneBinding* NewBinding = MovieScene->FindBinding(NewGuid);
+				NewBinding->SetTracks(TArray<UMovieSceneTrack*>(CopyableBinding->Tracks), nullptr);
 				FMovieSceneSpawnable* Spawnable = MovieScene->FindSpawnable(NewGuid);
 
 				// Copy the name of the original spawnable too.
 				Spawnable->SetName(CopyableBinding->Spawnable.GetName());
 
 				// Clear the transient flags on the copyable binding before assigning to the new spawnable
-				for (auto Track : NewBinding.GetTracks())
+				for (auto Track : NewBinding->GetTracks())
 				{
 					ResetCopiedTracksFlags(Track);
 				}
 
 				// Replace the auto-generated binding with our deserialized bindings (which has our tracks)
-				MovieScene->ReplaceBinding(NewGuid, NewBinding);
+				MovieScene->ReplaceBinding(NewGuid, *NewBinding);
 
 				OldToNewGuidMap.Add(CopyableBinding->Spawnable.GetGuid(), NewGuid);
 
-				BindingsPasted.Add(NewBinding);
+				BindingsPasted.Add(*NewBinding);
 
 				SpawnableGuids.Add(NewGuid);
 
@@ -3402,88 +3481,6 @@ bool FSequencerUtilities::PasteBindings(const FString& TextToImport, TSharedRef<
 		}
 	}
 
-	// Fix possessable actor bindings
-	for (int32 PossessableGuidIndex = 0; PossessableGuidIndex < PossessableGuids.Num(); ++PossessableGuidIndex)
-	{
-		if (BindingReferences && Algo::AnyOf(BindingReferences->GetReferences(PossessableGuids[PossessableGuidIndex]), [](const FMovieSceneBindingReference& Reference) {return Reference.CustomBinding; }))
-		{
-			continue;
-		}
-		FMovieScenePossessable* Possessable = MovieScene->FindPossessable(PossessableGuids[PossessableGuidIndex]);
-		if (Possessable && World)
-		{
-			auto AddActor = [&](AActor* Actor)
-			{
-				FGuid ExistingGuid = Sequencer->FindObjectId(*Actor, Sequencer->GetFocusedTemplateID());
-
-				if (!ExistingGuid.IsValid())
-				{
-					FGuid NewGuid = AssignActor(Sequencer, Actor, Possessable->GetGuid());
-
-					// If assigning produces a new guid, update the possessable guids and the bindings pasted data
-					if (NewGuid.IsValid())
-					{
-						for (auto BindingPasted : BindingsPasted)
-						{
-							if (BindingPasted.GetObjectGuid() == PossessableGuids[PossessableGuidIndex])
-							{
-								BindingPasted.SetObjectGuid(NewGuid);
-							}
-						}
-
-						if (GuidToFolderMap.Contains(PossessableGuids[PossessableGuidIndex]))
-						{
-							GuidToFolderMap.Add(NewGuid, GuidToFolderMap[PossessableGuids[PossessableGuidIndex]]);
-							GuidToFolderMap.Remove(PossessableGuids[PossessableGuidIndex]);
-						}
-
-						for (TPair<FGuid, FGuid>& OldToNewGuid : OldToNewGuidMap)
-						{
-							if (OldToNewGuid.Value == PossessableGuids[PossessableGuidIndex])
-							{
-								OldToNewGuid.Value = NewGuid;
-							}
-						}
-
-						PossessableGuids[PossessableGuidIndex] = NewGuid;
-					}
-				}
-			};
-			
-			for (TActorIterator<AActor> ActorItr(World); ActorItr; ++ActorItr)
-			{
-				AActor* Actor = *ActorItr;
-				FString ActorName = Actor ? Actor->GetName() : TEXT("");
-				if (Actor && PossessableGuidIndex < PossessableObjectNames.Num() && PossessableObjectNames[PossessableGuidIndex].Contains(Actor->GetName()))
-				{
-					AddActor(Actor);
-				}
-			}
-
-			// If pasted actors have been provided, go through those as well
-			for (const TPair<FName, TObjectPtr<AActor>>& PastedActorPair : PasteBindingsParams.PastedActors)
-			{
-				if (PastedActorPair.Value && PossessableGuidIndex < PossessableObjectNames.Num())
-				{
-					FString PastedActorPairName = ObjectTools::SanitizeObjectPath(PastedActorPair.Key.ToString());
-					if (Algo::AnyOf(PossessableObjectNames[PossessableGuidIndex], [&PastedActorPairName] (const FString& PathName) 
-					{ 
-						FString SanitizedObjectPath = ObjectTools::SanitizeObjectPath(PathName);
-						int32 LastPeriod = INDEX_NONE;
-						if (SanitizedObjectPath.FindLastChar('.', LastPeriod))
-						{
-							return SanitizedObjectPath.RightChop(LastPeriod+1) == PastedActorPairName;
-						}
-						return SanitizedObjectPath == PastedActorPairName;
-					}))
-					{
-						AddActor(PastedActorPair.Value.Get());
-					}
-				}
-			}
-		}
-	}
-	
 	// Fix up parent guids
 	for (auto PossessableGuid : PossessableGuids)
 	{
@@ -3550,24 +3547,7 @@ bool FSequencerUtilities::PasteBindings(const FString& TextToImport, TSharedRef<
 							}
 						}
 					}
-
-					if (!bBound)
-					{
-						if (PossessableGuidIndex < PossessableObjectNames.Num())
-						{
-							for (const FString& BoundObjectPath : PossessableObjectNames[PossessableGuidIndex])
-							{
-								if (UObject* FoundObject = FindObject<UObject>(WeakObject.Get(), *BoundObjectPath))
-								{
-									Sequence->BindPossessableObject(PossessableGuid, *FoundObject, WeakObject.Get());
-									bBound = true;
-									break;
-								}
-							}
-						}
-					}
 				}
-				
 
 				// If the parent doesn't actually exist, clear it.
 				FMovieScenePossessable* PossessableParent = MovieScene->FindPossessable(ParentGuid);
@@ -4362,6 +4342,463 @@ void FSequencerUtilities::RemoveActorsFromBinding(TSharedRef<ISequencer> Sequenc
 	Sequencer->NotifyMovieSceneDataChanged(EMovieSceneDataChangeType::MovieSceneStructureItemsChanged);
 }
 
+struct FBakeData
+{
+	TArray<FVector> Locations;
+	TArray<FRotator> Rotations;
+	TArray<FVector> Scales;
+	TSortedMap<FFrameNumber, FFrameNumber> KeyTimes;
+};
+
+void CalculateFramesPerGuid(TSharedRef<ISequencer> Sequencer, const FBakingAnimationKeySettings& InSettings, TMap<FGuid, FBakeData>& OutBakeDataMap, TSortedMap<FFrameNumber, FFrameNumber>& OutFrameMap)
+{
+	OutFrameMap.Reset();
+	TArray<FFrameNumber> Frames;
+	//we get all frames since we need to get the Actor PER FRAME in order to handle spanwables
+	MovieSceneToolHelpers::CalculateFramesBetween(Sequencer->GetFocusedMovieSceneSequence()->GetMovieScene(), InSettings.StartFrame, InSettings.EndFrame, InSettings.FrameIncrement, Frames);
+	if (InSettings.BakingKeySettings == EBakingKeySettings::AllFrames)
+	{
+		for (FFrameNumber& Frame : Frames)
+		{
+			OutFrameMap.Add(Frame, Frame);
+		}
+		for (TPair<FGuid, FBakeData>& BakeData : OutBakeDataMap)
+		{
+			BakeData.Value.KeyTimes.Reset();
+			BakeData.Value.KeyTimes = OutFrameMap;
+		}
+	}
+	else
+	{
+		for (TPair<FGuid, FBakeData>& BakeData : OutBakeDataMap)
+		{
+			FActorForWorldTransforms ActorForWorldTransforms;
+			FGuid Guid = BakeData.Key;
+
+			for (TWeakObjectPtr<> RuntimeObject : Sequencer->FindObjectsInCurrentSequence(Guid))
+			{
+				UActorComponent* ActorComponent = nullptr;
+				AActor* Actor = Cast<AActor>(RuntimeObject.Get());
+				if (!Actor)
+				{
+					ActorComponent = Cast<UActorComponent>(RuntimeObject.Get());
+					if (ActorComponent)
+					{
+						Actor = ActorComponent->GetOwner();
+					}
+				}
+				ActorForWorldTransforms.Actor = Actor;
+				ActorForWorldTransforms.Component = Cast<USceneComponent>(ActorComponent);
+				BakeData.Value.KeyTimes.Reset();
+				MovieSceneToolHelpers::GetActorsAndParentsKeyFrames(&Sequencer.Get(), ActorForWorldTransforms,
+					InSettings.StartFrame, InSettings.EndFrame, BakeData.Value.KeyTimes);
+				OutFrameMap.Append(BakeData.Value.KeyTimes);
+			}
+		}
+	}
+}
+
+bool FSequencerUtilities::BakeTransform(TSharedRef<ISequencer> Sequencer, const TArray<FMovieSceneBindingProxy>& ObjectBindings, const FBakingAnimationKeySettings& InSettings)
+{
+	UMovieScene* FocusedMovieScene = Sequencer->GetFocusedMovieSceneSequence()->GetMovieScene();
+	if (!FocusedMovieScene)
+	{
+		UE_LOG(LogSequencer, Warning, TEXT("Bake Transform failed."));
+		return false;
+	}
+
+	if (FocusedMovieScene->IsReadOnly())
+	{
+		UE_LOG(LogSequencer, Warning, TEXT("Bake Transform failed."));
+		FSequencerUtilities::ShowReadOnlyError();
+		return false;
+	}
+
+	if (ObjectBindings.Num() == 0)
+	{
+		UE_LOG(LogSequencer, Warning, TEXT("Bake Transform failed."));
+		return false;
+	}
+
+	FScopedTransaction BakeTransform(LOCTEXT("BakeTransform", "Bake Transform"));
+
+	FocusedMovieScene->Modify();
+
+	FQualifiedFrameTime ResetTime = Sequencer->GetLocalTime();
+
+	FFrameRate TickResolution = FocusedMovieScene->GetTickResolution();
+	FFrameRate DisplayRate = FocusedMovieScene->GetDisplayRate();
+
+	TSortedMap<FFrameNumber, FFrameNumber> TotalFrameMap;
+	TMap<FGuid, FBakeData> BakeDataMap;
+	for (const FMovieSceneBindingProxy& ObjectBinding : ObjectBindings)
+	{
+		BakeDataMap.Add(ObjectBinding.BindingID);
+	}
+	CalculateFramesPerGuid(Sequencer, InSettings, BakeDataMap, TotalFrameMap);
+
+	FMovieSceneInverseSequenceTransform LocalToRootTransform = Sequencer->GetFocusedMovieSceneSequenceTransform().Inverse();
+
+	TArray<FFrameNumber> AllFrames;
+	TotalFrameMap.GenerateKeyArray(AllFrames);
+
+	UWorld* PlaybackContext = Sequencer->GetPlaybackContext()->GetWorld();
+	ensure(PlaybackContext);
+	const FConstraintsManagerController& Controller = FConstraintsManagerController::Get(PlaybackContext);
+
+	TArray<FFrameNumber> RemappedTimes;
+	for (FFrameNumber KeyTime : AllFrames)
+	{
+		TOptional<FFrameTime> NewGlobalTime = LocalToRootTransform.TryTransformTime(KeyTime);
+		if (!NewGlobalTime)
+		{
+			continue;
+		}
+
+		Sequencer->SetGlobalTime(NewGlobalTime.GetValue());
+		Controller.EvaluateAllConstraints();
+
+		if (InSettings.bTimeWarp)
+		{
+			FQualifiedFrameTime RemappedTime = Sequencer->GetUnwarpedLocalTime();
+			RemappedTimes.Add(RemappedTime.Time.FrameNumber);
+		}
+		else
+		{
+			RemappedTimes.Add(KeyTime);
+		}
+
+		for (const FMovieSceneBindingProxy& ObjectBinding : ObjectBindings)
+		{
+			FGuid Guid = ObjectBinding.BindingID;
+
+			for (TWeakObjectPtr<> RuntimeObject : Sequencer->FindObjectsInCurrentSequence(Guid))
+			{
+				const FFrameNumber* Number = BakeDataMap[Guid].KeyTimes.FindKey(KeyTime);
+				if (Number == nullptr)
+				{
+					continue;
+				}
+				AActor* Actor = Cast<AActor>(RuntimeObject.Get());
+				if (!Actor)
+				{
+					UActorComponent* ActorComponent = Cast<UActorComponent>(RuntimeObject.Get());
+					if (ActorComponent)
+					{
+						Actor = ActorComponent->GetOwner();
+					}
+				}
+
+				if (!Actor)
+				{
+					continue;
+				}
+
+				UCameraComponent* CameraComponent = MovieSceneHelpers::CameraComponentFromRuntimeObject(RuntimeObject.Get());
+
+				// Cache transforms
+				USceneComponent* Parent = nullptr;
+				if (CameraComponent)
+				{
+					Parent = CameraComponent->GetAttachParent();
+				}
+				else if (Actor->GetRootComponent())
+				{
+					Parent = Actor->GetRootComponent()->GetAttachParent();
+				}
+
+				// The CameraRig_rail updates the spline position tick, so it needs to be ticked manually while baking the frames
+				while (Parent && Parent->GetOwner())
+				{
+					Parent->GetOwner()->Tick(0.03f);
+					if (USkeletalMeshComponent* SkeletalMeshComponent = Cast<USkeletalMeshComponent>(Parent))
+					{
+						SkeletalMeshComponent->TickAnimation(0.f, false);
+
+						SkeletalMeshComponent->RefreshBoneTransforms();
+						SkeletalMeshComponent->RefreshFollowerComponents();
+						SkeletalMeshComponent->UpdateComponentToWorld();
+						SkeletalMeshComponent->FinalizeBoneTransform();
+						SkeletalMeshComponent->MarkRenderTransformDirty();
+						SkeletalMeshComponent->MarkRenderDynamicDataDirty();
+					}
+					Parent = Parent->GetAttachParent();
+				}
+
+				if (CameraComponent)
+				{
+					FTransform AdditiveOffset;
+					float AdditiveFOVOffset;
+					CameraComponent->GetAdditiveOffset(AdditiveOffset, AdditiveFOVOffset);
+
+					FTransform Transform(Actor->GetActorRotation(), Actor->GetActorLocation());
+					FTransform TransformWithAdditiveOffset = AdditiveOffset * Transform;
+					FVector LocalTranslation = TransformWithAdditiveOffset.GetTranslation();
+					FRotator LocalRotation = TransformWithAdditiveOffset.GetRotation().Rotator();
+
+					BakeDataMap[Guid].Locations.Add(LocalTranslation);
+					BakeDataMap[Guid].Rotations.Add(LocalRotation);
+					BakeDataMap[Guid].Scales.Add(FVector::OneVector);
+				}
+				else
+				{
+					BakeDataMap[Guid].Locations.Add(Actor->GetActorLocation());
+					BakeDataMap[Guid].Rotations.Add(Actor->GetActorRotation());
+					BakeDataMap[Guid].Scales.Add(Actor->GetActorScale());
+				}
+
+			}
+		}
+	}
+
+	const bool bDisableSectionsAfterBaking = Sequencer->GetSequencerSettings()->GetDisableSectionsAfterBaking();
+
+	for (TPair<FGuid, FBakeData>& BakeData : BakeDataMap)
+	{
+		FGuid Guid = BakeData.Key;
+		TArray<FFrameNumber> KeyTimes = RemappedTimes;
+		
+		// Disable or delete any constraint (attach/path) tracks
+		AActor* AttachParentActor = nullptr;
+		for (UMovieSceneTrack* Track : FocusedMovieScene->FindTracks(UMovieScene3DConstraintTrack::StaticClass(), Guid))
+		{
+			if (UMovieScene3DConstraintTrack* ConstraintTrack = Cast<UMovieScene3DConstraintTrack>(Track))
+			{
+				for (UMovieSceneSection* ConstraintSection : ConstraintTrack->GetAllSections())
+				{
+					FMovieSceneObjectBindingID ConstraintBindingID = (Cast<UMovieScene3DConstraintSection>(ConstraintSection))->GetConstraintBindingID();
+					if (auto BoundObjectsView = ConstraintBindingID.ResolveBoundObjects(Sequencer->GetFocusedTemplateID(), *Sequencer); BoundObjectsView.Num() > 0)
+					{
+						TWeakObjectPtr<> ParentObject = BoundObjectsView[0];
+						AttachParentActor = Cast<AActor>(ParentObject.Get());
+					}
+				}
+
+				if (bDisableSectionsAfterBaking)
+				{
+					for (UMovieSceneSection* ConstraintSection : ConstraintTrack->GetAllSections())
+					{
+						ConstraintSection->Modify();
+						ConstraintSection->SetIsActive(false);
+					}
+				}
+				else
+				{
+					FocusedMovieScene->RemoveTrack(*ConstraintTrack);
+				}
+			}
+		}
+
+		// Disable or delete any transform tracks
+		for (UMovieSceneTrack* Track : FocusedMovieScene->FindTracks(UMovieScene3DTransformTrack::StaticClass(), Guid))
+		{
+			if (UMovieScene3DTransformTrack* TransformTrack = Cast<UMovieScene3DTransformTrack>(Track))
+			{
+				if (bDisableSectionsAfterBaking)
+				{
+					for (UMovieSceneSection* TransformSection : TransformTrack->GetAllSections())
+					{
+						TransformSection->Modify();
+						TransformSection->SetIsActive(false);
+					}
+				}
+				else
+				{
+					FocusedMovieScene->RemoveTrack(*TransformTrack);
+				}
+			}
+		}
+
+		// Disable or delete any camera shake tracks
+		for (UMovieSceneTrack* Track : FocusedMovieScene->FindTracks(UMovieSceneCameraShakeTrack::StaticClass(), Guid))
+		{
+			if (UMovieSceneCameraShakeTrack* CameraShakeTrack = Cast<UMovieSceneCameraShakeTrack>(Track))
+			{
+				if (bDisableSectionsAfterBaking)
+				{
+					for (UMovieSceneSection* CameraShakeSection : CameraShakeTrack->GetAllSections())
+					{
+						CameraShakeSection->Modify();
+						CameraShakeSection->SetIsActive(false);
+					}
+				}
+				else
+				{
+					FocusedMovieScene->RemoveTrack(*CameraShakeTrack);
+				}
+			}
+		}
+
+		// Reset position
+		Sequencer->SetLocalTimeDirectly(ResetTime.Time);
+		Sequencer->ForceEvaluate();
+
+		FVector DefaultLocation = FVector::ZeroVector;
+		FVector DefaultRotation = FVector::ZeroVector;
+		FVector DefaultScale = FVector::OneVector;
+
+		for (TWeakObjectPtr<> RuntimeObject : Sequencer->FindObjectsInCurrentSequence(Guid))
+		{
+			AActor* Actor = Cast<AActor>(RuntimeObject.Get());
+			if (!Actor)
+			{
+				UActorComponent* ActorComponent = Cast<UActorComponent>(RuntimeObject.Get());
+				if (ActorComponent)
+				{
+					Actor = ActorComponent->GetOwner();
+				}
+			}
+
+			if (!Actor)
+			{
+				continue;
+			}
+
+			DefaultLocation = Actor->GetActorLocation();
+			DefaultRotation = Actor->GetActorRotation().Euler();
+			DefaultScale = Actor->GetActorScale();
+
+			// Always detach from any existing parent
+			Actor->DetachFromActor(FDetachmentTransformRules::KeepRelativeTransform);
+		}
+
+		// Create new transform track and section
+		UMovieScene3DTransformTrack* TransformTrack = Cast<UMovieScene3DTransformTrack>(FocusedMovieScene->AddTrack(UMovieScene3DTransformTrack::StaticClass(), Guid));
+
+		if (TransformTrack)
+		{
+			UMovieScene3DTransformSection* TransformSection = CastChecked<UMovieScene3DTransformSection>(TransformTrack->CreateNewSection());
+			TransformTrack->AddSection(*TransformSection);
+
+			TransformSection->SetRange(TRange<FFrameNumber>::All());
+
+			TArrayView<FMovieSceneDoubleChannel*> DoubleChannels = TransformSection->GetChannelProxy().GetChannels<FMovieSceneDoubleChannel>();
+			DoubleChannels[0]->SetDefault(DefaultLocation.X);
+			DoubleChannels[1]->SetDefault(DefaultLocation.Y);
+			DoubleChannels[2]->SetDefault(DefaultLocation.Z);
+			DoubleChannels[3]->SetDefault(DefaultRotation.X);
+			DoubleChannels[4]->SetDefault(DefaultRotation.Y);
+			DoubleChannels[5]->SetDefault(DefaultRotation.Z);
+			DoubleChannels[6]->SetDefault(DefaultScale.X);
+			DoubleChannels[7]->SetDefault(DefaultScale.Y);
+			DoubleChannels[8]->SetDefault(DefaultScale.Z);
+
+			TArray<FVector> LocalTranslations, LocalRotations, LocalScales;
+			LocalTranslations.SetNum(KeyTimes.Num());
+			LocalRotations.SetNum(KeyTimes.Num());
+			LocalScales.SetNum(KeyTimes.Num());
+
+			for (int32 Counter = 0; Counter < KeyTimes.Num(); ++Counter)
+			{
+				FVector LocalTranslation = DefaultLocation;
+				FVector LocalScale = DefaultScale;
+				FRotator LocalRotation = DefaultRotation.Rotation();
+
+				if (Counter < BakeData.Value.Locations.Num())
+				{
+					LocalTranslation = BakeData.Value.Locations[Counter];
+				}
+				if (Counter < BakeData.Value.Rotations.Num())
+				{
+					LocalRotation = BakeData.Value.Rotations[Counter];
+				}
+				if (Counter < BakeData.Value.Scales.Num())
+				{
+					LocalScale = BakeData.Value.Scales[Counter];
+				}
+
+				FTransform LocalTransform(LocalRotation, LocalTranslation, LocalScale);
+				LocalTranslations[Counter] = LocalTransform.GetTranslation();
+				LocalRotations[Counter] = LocalTransform.GetRotation().Euler();
+				LocalScales[Counter] = LocalTransform.GetScale3D();
+			}
+
+			// Euler filter
+			for (int32 Counter = 0; Counter < LocalRotations.Num() - 1; ++Counter)
+			{
+				FMath::WindRelativeAnglesDegrees(LocalRotations[Counter].X, LocalRotations[Counter + 1].X);
+				FMath::WindRelativeAnglesDegrees(LocalRotations[Counter].Y, LocalRotations[Counter + 1].Y);
+				FMath::WindRelativeAnglesDegrees(LocalRotations[Counter].Z, LocalRotations[Counter + 1].Z);
+			}
+			if (InSettings.BakingKeySettings == EBakingKeySettings::KeysOnly)
+			{
+				const EMovieSceneKeyInterpolation KeyInterpolation = Sequencer->GetSequencerSettings()->GetKeyInterpolation();
+
+				for (int32 Counter = 0; Counter < KeyTimes.Num(); ++Counter)
+				{
+					int ChannelIndex = 0;
+					FFrameNumber KeyTime = KeyTimes[Counter];
+					{
+						TMovieSceneChannelData<FMovieSceneDoubleValue> ChannelData = DoubleChannels[ChannelIndex++]->GetData();
+						MovieSceneToolHelpers::SetOrAddKey(ChannelData, KeyTime, LocalTranslations[Counter].X);
+					}
+					{
+						TMovieSceneChannelData<FMovieSceneDoubleValue> ChannelData = DoubleChannels[ChannelIndex++]->GetData();
+						MovieSceneToolHelpers::SetOrAddKey(ChannelData, KeyTime, LocalTranslations[Counter].Y);
+					}
+					{
+						TMovieSceneChannelData<FMovieSceneDoubleValue> ChannelData = DoubleChannels[ChannelIndex++]->GetData();
+						MovieSceneToolHelpers::SetOrAddKey(ChannelData, KeyTime, LocalTranslations[Counter].Z);
+					}
+					{
+						TMovieSceneChannelData<FMovieSceneDoubleValue> ChannelData = DoubleChannels[ChannelIndex++]->GetData();
+						MovieSceneToolHelpers::SetOrAddKey(ChannelData, KeyTime, LocalRotations[Counter].X);
+					}
+					{
+						TMovieSceneChannelData<FMovieSceneDoubleValue> ChannelData = DoubleChannels[ChannelIndex++]->GetData();
+						MovieSceneToolHelpers::SetOrAddKey(ChannelData, KeyTime, LocalRotations[Counter].Y);
+
+					}
+					{
+						TMovieSceneChannelData<FMovieSceneDoubleValue> ChannelData = DoubleChannels[ChannelIndex++]->GetData();
+						MovieSceneToolHelpers::SetOrAddKey(ChannelData, KeyTime, LocalRotations[Counter].Z);
+					}
+					{
+						TMovieSceneChannelData<FMovieSceneDoubleValue> ChannelData = DoubleChannels[ChannelIndex++]->GetData();
+						MovieSceneToolHelpers::SetOrAddKey(ChannelData, KeyTime, LocalScales[Counter].X);
+					}
+					{
+						TMovieSceneChannelData<FMovieSceneDoubleValue> ChannelData = DoubleChannels[ChannelIndex++]->GetData();
+						MovieSceneToolHelpers::SetOrAddKey(ChannelData, KeyTime, LocalScales[Counter].Y);
+					}
+					{
+						TMovieSceneChannelData<FMovieSceneDoubleValue> ChannelData = DoubleChannels[ChannelIndex++]->GetData();
+						MovieSceneToolHelpers::SetOrAddKey(ChannelData, KeyTime, LocalScales[Counter].Z);
+					}
+				}
+			}
+			else
+			{
+				for (int32 Counter = 0; Counter < KeyTimes.Num(); ++Counter)
+				{
+					FFrameNumber KeyTime = KeyTimes[Counter];
+					DoubleChannels[0]->AddLinearKey(KeyTime, LocalTranslations[Counter].X);
+					DoubleChannels[1]->AddLinearKey(KeyTime, LocalTranslations[Counter].Y);
+					DoubleChannels[2]->AddLinearKey(KeyTime, LocalTranslations[Counter].Z);
+					DoubleChannels[3]->AddLinearKey(KeyTime, LocalRotations[Counter].X);
+					DoubleChannels[4]->AddLinearKey(KeyTime, LocalRotations[Counter].Y);
+					DoubleChannels[5]->AddLinearKey(KeyTime, LocalRotations[Counter].Z);
+					DoubleChannels[6]->AddLinearKey(KeyTime, LocalScales[Counter].X);
+					DoubleChannels[7]->AddLinearKey(KeyTime, LocalScales[Counter].Y);
+					DoubleChannels[8]->AddLinearKey(KeyTime, LocalScales[Counter].Z);
+				}
+				if (InSettings.bReduceKeys == true)
+				{
+					FKeyDataOptimizationParams Param;
+					Param.bAutoSetInterpolation = true;
+					Param.Tolerance = InSettings.Tolerance;
+					TRange<FFrameNumber> Range(InSettings.StartFrame, InSettings.EndFrame);
+					Param.Range = Range;
+					MovieSceneToolHelpers::OptimizeSection(Param, TransformSection);
+				}
+			}
+		}
+	}
+
+	Sequencer->NotifyMovieSceneDataChanged(EMovieSceneDataChangeType::MovieSceneStructureItemsChanged);
+	return true;
+}
+
 void FSequencerUtilities::ShowReadOnlyError()
 {
 	FNotificationInfo Info(LOCTEXT("SequenceReadOnly", "Sequence is read only."));
@@ -4589,13 +5026,18 @@ bool FSequencerUtilities::CanConvertToCustomBinding(TSharedRef<ISequencer> Seque
 			{
 				UE::UniversalObjectLocator::FResolveParams LocatorResolveParams(ResolutionContext);
 				FMovieSceneBindingResolveParams BindingResolveParams{ Sequence, BindingGuid, Sequencer->GetFocusedTemplateID(), ResolutionContext };
-				UObject* CurrentBoundObject = BindingReferences->ResolveSingleBinding(BindingResolveParams, BindingIndex, LocatorResolveParams, Sequencer->GetSharedPlaybackState());
-				if (CustomBindingType
-					&& (!CurrentBindingReference->CustomBinding
-						|| CurrentBindingReference->CustomBinding->GetClass() != CustomBindingType)
-					&& CustomBindingType->GetDefaultObject<UMovieSceneCustomBinding>()->SupportsConversionFromBinding(*CurrentBindingReference, CurrentBoundObject))
+				TArray<UObject*, TInlineAllocator<1>> CurrentBoundObjects;
+				BindingReferences->ResolveSingleBinding(BindingResolveParams, BindingIndex, LocatorResolveParams, Sequencer->GetSharedPlaybackState(), CurrentBoundObjects);
+
+				for (UObject* CurrentBoundObject : CurrentBoundObjects)
 				{
-					return true;
+					if (CustomBindingType
+						&& (!CurrentBindingReference->CustomBinding
+							|| CurrentBindingReference->CustomBinding->GetClass() != CustomBindingType)
+						&& CustomBindingType->GetDefaultObject<UMovieSceneCustomBinding>()->SupportsConversionFromBinding(*CurrentBindingReference, CurrentBoundObject))
+					{
+						return true;
+					}
 				}
 			}
 		}

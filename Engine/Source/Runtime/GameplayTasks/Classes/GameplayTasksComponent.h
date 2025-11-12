@@ -82,9 +82,6 @@ protected:
 		return SimulatedTasks;
 	}
 
-	UE_DEPRECATED(5.1, "This will be removed in future versions. Use AddSimulatedTask or RemoveSimulatedTask to modify the array")
-	GAMEPLAYTASKS_API TArray<TObjectPtr<UGameplayTask>>& GetSimulatedTasks_Mutable();
-
 	/** Remove all current tasks and register the one in the passed array. It's optimal to use Add/Remove of single tasks directly if possible.*/
 	GAMEPLAYTASKS_API void SetSimulatedTasks(const TArray<UGameplayTask*>& NewSimulatedTasks);
 
@@ -118,7 +115,7 @@ public:
 	GAMEPLAYTASKS_API UGameplayTasksComponent(const FObjectInitializer& ObjectInitializer);
 	
 	UFUNCTION()
-	GAMEPLAYTASKS_API void OnRep_SimulatedTasks(const TArray<UGameplayTask*>& PreviousSimulatedTasks);
+	GAMEPLAYTASKS_API void OnRep_SimulatedTasks();
 
 	GAMEPLAYTASKS_API virtual void GetLifetimeReplicatedProps(TArray< FLifetimeProperty >& OutLifetimeProps) const override;
 	GAMEPLAYTASKS_API virtual bool ReplicateSubobjects(UActorChannel *Channel, FOutBunch* Bunch, FReplicationFlags* RepFlags) override;
@@ -144,7 +141,7 @@ public:
 
 	GAMEPLAYTASKS_API bool HasActiveTasks(UClass* TaskClass) const;
 
-	FORCEINLINE FGameplayResourceSet GetCurrentlyUsedResources() const { return CurrentlyClaimedResources; }
+	inline FGameplayResourceSet GetCurrentlyUsedResources() const { return CurrentlyClaimedResources; }
 
 	// BEGIN IGameplayTaskOwnerInterface
 	virtual UGameplayTasksComponent* GetGameplayTasksComponent(const UGameplayTask& Task) const { return const_cast<UGameplayTasksComponent*>(this); }
@@ -202,13 +199,16 @@ private:
 	GAMEPLAYTASKS_API void AddTaskToPriorityQueue(UGameplayTask& NewTask);
 	GAMEPLAYTASKS_API void RemoveTaskFromPriorityQueue(UGameplayTask& Task);
 
-	FORCEINLINE bool CanProcessEvents() const { return !bInEventProcessingInProgress && (EventLockCounter == 0); }
+	inline bool CanProcessEvents() const { return !bInEventProcessingInProgress && (EventLockCounter == 0); }
 
 	GAMEPLAYTASKS_API void SetSimulatedTasksNetDirty();
 
 	/** Tasks that run on simulated proxies */
-	UPROPERTY(ReplicatedUsing = OnRep_SimulatedTasks)
+	UPROPERTY(Transient, ReplicatedUsing = OnRep_SimulatedTasks)
 	TArray<TObjectPtr<UGameplayTask>> SimulatedTasks;
+
+	/** Previously replicated tasks that run on simulated proxies */
+	TArray<TWeakObjectPtr<UGameplayTask>> PreviousOnRepSimulatedTasks;
 
 };
 

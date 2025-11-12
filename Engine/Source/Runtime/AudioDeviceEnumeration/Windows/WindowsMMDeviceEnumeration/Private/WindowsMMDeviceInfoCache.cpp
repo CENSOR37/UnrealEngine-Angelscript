@@ -451,6 +451,12 @@ namespace Audio
 
 	void FWindowsMMDeviceCache::EnumerateDefaults()
 	{
+		if (!DeviceEnumerator.IsValid())
+		{
+			UE_LOG(LogAudioEnumeration, Warning, TEXT("FWindowsMMDeviceCache::EnumerateDefaults() NULL device enumerator"));
+			return;
+		}
+		
 		auto GetDefaultDeviceID = [this](EDataFlow InDataFlow, ERole InRole, FName& OutDeviceId) -> bool
 		{
 			// Mark default device.
@@ -458,11 +464,18 @@ namespace Audio
 			TComPtr<IMMDevice> DefaultDevice;
 			if (SUCCEEDED(DeviceEnumerator->GetDefaultAudioEndpoint(InDataFlow, InRole, &DefaultDevice)))
 			{
-				Audio::FScopeComString DeviceIdString;
-				if (SUCCEEDED(DefaultDevice->GetId(&DeviceIdString.StringPtr)) && DeviceIdString)
+				if (DefaultDevice.IsValid())
 				{
-					OutDeviceId = DeviceIdString.Get();
-					bSuccess = true;
+					Audio::FScopeComString DeviceIdString;
+					if (SUCCEEDED(DefaultDevice->GetId(&DeviceIdString.StringPtr)) && DeviceIdString)
+					{
+						OutDeviceId = DeviceIdString.Get();
+						bSuccess = true;
+					}
+				}
+				else
+				{
+					UE_LOG(LogAudioEnumeration, Display, TEXT("FWindowsMMDeviceCache::EnumerateDefaults() NULL default device for InDataFlow: %d InRole: %d"), InDataFlow, InRole);
 				}
 			}
 			return bSuccess;
@@ -476,12 +489,12 @@ namespace Audio
 			FName DeviceIdName;
 			if (GetDefaultDeviceID(eRender, static_cast<ERole>(i), DeviceIdName))
 			{
-				UE_CLOG(!DeviceIdName.IsNone(), LogAudioEnumeration, Verbose, TEXT("FWindowsMMDeviceCache: Default Render Role='%s', Device='%s'"), ToString((EAudioDeviceRole)i), *GetFriendlyName(DeviceIdName));
+				UE_CLOG(!DeviceIdName.IsNone(), LogAudioEnumeration, Display, TEXT("FWindowsMMDeviceCache: Default Render Role='%s', Device='%s'"), ToString((EAudioDeviceRole)i), *GetFriendlyName(DeviceIdName));
 				DefaultRenderId[i] = DeviceIdName;
 			}
 			if (GetDefaultDeviceID(eCapture, static_cast<ERole>(i), DeviceIdName))
 			{
-				UE_CLOG(!DeviceIdName.IsNone(), LogAudioEnumeration, Verbose, TEXT("FWindowsMMDeviceCache: Default Capture Role='%s', Device='%s'"), ToString((EAudioDeviceRole)i), *GetFriendlyName(DeviceIdName));
+				UE_CLOG(!DeviceIdName.IsNone(), LogAudioEnumeration, Display, TEXT("FWindowsMMDeviceCache: Default Capture Role='%s', Device='%s'"), ToString((EAudioDeviceRole)i), *GetFriendlyName(DeviceIdName));
 				DefaultCaptureId[i] = DeviceIdName;
 			}
 		}
@@ -506,8 +519,15 @@ namespace Audio
 		if (TOptional<FCacheEntry> NewDeviceEntry = BuildCacheEntry(DeviceId))
 		{
 			FWriteScopeLock WriteLock(CacheMutationLock);
-			check(!Cache.Contains(NewDeviceEntry->DeviceId));
-			Cache.Emplace(NewDeviceEntry->DeviceId, MoveTemp(*NewDeviceEntry));
+			if (FCacheEntry* Entry = Cache.Find(NewDeviceEntry->DeviceId))
+			{
+				*Entry = MoveTemp(*NewDeviceEntry);
+				UE_LOG(LogAudioEnumeration, Warning, TEXT("FWindowsMMDeviceCache::OnDeviceAdded: Device already in cache. Replacing entry for DeviceID='%s'"), *DeviceId);
+			}
+			else
+			{
+				Cache.Emplace(NewDeviceEntry->DeviceId, MoveTemp(*NewDeviceEntry));
+			}
 		}
 		else
 		{

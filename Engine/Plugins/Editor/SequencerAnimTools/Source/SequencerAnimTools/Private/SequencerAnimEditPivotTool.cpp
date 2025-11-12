@@ -315,10 +315,9 @@ void USequencerPivotTool::Setup()
 	OnEditorSelectionChangedHandle = USelection::SelectionChangedEvent.AddUObject(this, &USequencerPivotTool::OnEditorSelectionChanged);
 
 	SaveLastSelected();
+	SavePivotTransforms();
 
 	CommandBindings = MakeShareable(new FUICommandList);
-
-	FEditPivotCommands::Register();
 
 	const FEditPivotCommands& Commands = FEditPivotCommands::Get();
 
@@ -414,7 +413,6 @@ void USequencerPivotTool::UpdateTransformAndSelectionOnEntering()
 		}
 		SetGizmoBasedOnSelection(!bShiftPressedWhenStarted && !bCtrlPressedWhenStarted);
 	}
-	SavePivotTransforms();
 }
 
 bool USequencerPivotTool::ProcessCommandBindings(const FKey Key, const bool bRepeat) const
@@ -960,16 +958,37 @@ void USequencerPivotTool::UpdateGizmoVisibility()
 
 void USequencerPivotTool::UpdateGizmoTransform()
 {
+	FEditorModeTools& ModeManager = GLevelEditorModeTools(); //mz need to fix for persona/ animation edit mode
+	/* This should work but doesn't. It affects the 'highlighting' correctly but it doesn't render correctly
+	#jira UE-306751
+	const double Scale = (double)ModeManager.GetWidgetScale();
+	const FVector3d ScaleVector(Scale, Scale, Scale);
+	FTransform GizmoTransformWithScale(GizmoTransform);
+	GizmoTransformWithScale.SetScale3D(ScaleVector);
+	*/
 	if (TransformGizmo)
 	{
+		//TransformGizmo->ReinitializeGizmoTransform(GizmoTransformWithScale);
 		TransformGizmo->ReinitializeGizmoTransform(GizmoTransform);
 	}
 
 	if (TRSGizmo)
 	{
+		UInteractiveToolManager* ToolManager = GetToolManager();
+		const IToolsContextQueriesAPI* ToolsContextQueries = ToolManager ? ToolManager->GetContextQueriesAPI() : nullptr;
+		const bool bWorld = ToolsContextQueries ? ToolsContextQueries->GetCurrentCoordinateSystem() == EToolContextCoordinateSystem::World : false;
+
 		// note: this is a trick to avoid cycling notifications... (cf. UCombinedTransformGizmo::ReinitializeGizmoTransform)
 		TGuardValue<bool> PivotModeGuard(TransformProxy->bSetPivotMode, true);
-		TransformProxy->SetTransform(GizmoTransform);
+		if (bWorld)
+		{
+			const FTransform TransformNoRot(FQuat::Identity, GizmoTransform.GetTranslation(), GizmoTransform.GetScale3D());
+			TransformProxy->SetTransform(TransformNoRot);			
+		}
+		else
+		{
+			TransformProxy->SetTransform(GizmoTransform);
+		}
 	}
 
 }
@@ -1031,12 +1050,26 @@ void USequencerPivotTool::OnPropertyModified(UObject* PropertySet, FProperty* Pr
 
 void USequencerPivotTool::Render(IToolsContextRenderAPI* RenderAPI)
 {
+	if (RenderAPI == nullptr)
+	{
+		return;
+	}
 	if (bPickingPivotLocation == false )
 	{
 		FPrimitiveDrawInterface* PDI = RenderAPI->GetPrimitiveDrawInterface();
 
 		const bool bHitTesting = PDI && PDI->IsHitTesting();
-		const float KeySize = 20.0f;
+		float KeySize = 20.0f;
+		//hack for PDI->DrawPoint not scaling perspective keys see FViewElementPDI::DrawPoint
+		if (RenderAPI->GetSceneView())
+		{
+			const bool bIsPerspective = (RenderAPI->GetSceneView()->ViewMatrices.GetProjectionMatrix().M[3][3] < 1.0f) ? true : false;
+			if (bIsPerspective)
+			{
+				const float ZoomFactor = FMath::Min<float>(RenderAPI->GetSceneView()->ViewMatrices.GetProjectionMatrix().M[0][0], RenderAPI->GetSceneView()->ViewMatrices.GetProjectionMatrix().M[1][1]);
+				KeySize = KeySize / ZoomFactor;
+			}
+		}
 		const FLinearColor Color = FLinearColor(1.0f, 0.0f, 0.0f);
 		if (bHitTesting)
 		{
@@ -1332,4 +1365,5 @@ void USequencerPivotTool::UpdatePivotOverlayLocation(const FVector2D InLocation,
 
 
 #undef LOCTEXT_NAMESPACE
+
 

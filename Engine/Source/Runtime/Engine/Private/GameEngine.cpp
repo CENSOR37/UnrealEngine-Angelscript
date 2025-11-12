@@ -781,6 +781,11 @@ void UGameEngine::RedrawViewports( bool bShouldPresent /*= true*/ )
 		GameViewport->LayoutPlayers();
 		if ( GameViewport->Viewport != NULL )
 		{
+			// Make sure we don't attempt to render a frame in parallel with the loading screen, which might deadlock because of interleaving two different frames.
+			// It could happen because the Game thread invokes RedrawViewports right after blocking loads when the loading thread is still spinning.
+			FSlateRenderer* SlateRenderer = FSlateApplication::Get().GetRenderer();
+			FScopeLock ScopeLock(SlateRenderer->GetResourceCriticalSection());
+
 			GameViewport->Viewport->Draw(bShouldPresent);
 		}
 	}
@@ -1956,6 +1961,14 @@ void UGameEngine::Tick( float DeltaSeconds, bool bIdleMode )
 	}
 #endif
 
+	for (FWorldContext& Context : WorldList)
+	{
+		if (Context.World())
+		{
+			Context.World()->StartAsyncSendAllEndOfFrameUpdates();
+		}
+	}
+
 	// Tick the viewport
 	if ( GameViewport != NULL && !bIdleMode )
 	{
@@ -1991,6 +2004,14 @@ void UGameEngine::Tick( float DeltaSeconds, bool bIdleMode )
 	if (bIsRenderingScene && !bRenderingSuspended)
 	{
 		RedrawViewports();
+	}
+
+	for (FWorldContext& Context : WorldList)
+	{
+		if (Context.World())
+		{
+			Context.World()->FinishAsyncSendAllEndOfFrameUpdates();
+		}
 	}
 
 	if (GUseUnifiedTimeBudgetForStreaming)

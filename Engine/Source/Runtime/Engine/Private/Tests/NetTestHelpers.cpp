@@ -4,6 +4,8 @@
 
 #include "CoreGlobals.h"
 #include "Engine/NetworkObjectList.h"
+#include "Engine/NetConnection.h"
+#include "Engine/ChildConnection.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
@@ -20,10 +22,8 @@
 #include "Settings/LevelEditorPlaySettings.h"
 #endif
 
-#if UE_WITH_IRIS
 #include "Iris/ReplicationSystem/ReplicationSystem.h"
 #include "Iris/ReplicationSystem/ObjectReplicationBridge.h"
-#endif
 
 #include "UObject/UObjectGlobals.h"
 #include "UObject/Package.h"
@@ -32,6 +32,55 @@
 
 namespace UE::Net
 {
+
+bool IsClientConnected(FTestWorldInstance& Instance)
+{
+	UNetDriver* NetDriver = Instance.GetNetDriver();
+	if (NetDriver && NetDriver->ServerConnection)
+	{
+		if (NetDriver->ServerConnection->GetConnectionState() == USOCK_Open)
+		{
+			return true;
+		}
+
+		for (UChildConnection* ChildConnection : NetDriver->ServerConnection->Children)
+		{
+			if (ChildConnection->GetConnectionState() != USOCK_Open)
+			{
+				return false;
+			}
+		}
+	}
+
+	return false;
+}
+
+bool IsServerConnected(FTestWorldInstance& Instance)
+{
+	UNetDriver* NetDriver = Instance.GetNetDriver();
+	if (NetDriver)
+	{
+		for (UNetConnection* Connection : NetDriver->ClientConnections)
+		{
+			if (Connection->GetConnectionState() != USOCK_Open)
+			{
+				return false;
+			}
+
+			for (UChildConnection* ChildConnection : Connection->Children)
+			{
+				if (ChildConnection->GetConnectionState() != USOCK_Open)
+				{
+					return false;
+				}
+			}
+		}
+
+		return true;
+	}
+
+	return false;
+}
 
 FTestWorldInstance FTestWorldInstance::CreateServer(const TCHAR* InURL, const EReplicationSystem ReplicationSystem)
 {
@@ -70,7 +119,7 @@ FTestWorldInstance FTestWorldInstance::CreateServer(const TCHAR* InURL, const ER
 	return NewInstance;
 }
 
-FTestWorldInstance FTestWorldInstance::CreateClient(int32 ServerPort)
+FTestWorldInstance FTestWorldInstance::CreateClient(int32 ServerPort, int32 NumLocalPlayers)
 {
 	FGameInstancePIEParameters ClientParams;
 	ClientParams.bSimulateInEditor = false;
@@ -99,6 +148,12 @@ FTestWorldInstance FTestWorldInstance::CreateClient(int32 ServerPort)
 	FURL ClientURL(nullptr, *ClientURLString, TRAVEL_Absolute);
 	FString ClientBrowseError;
 	GEngine->Browse(*ClientWorldContext, ClientURL, ClientBrowseError);
+
+	for (int32 LocalPlayerIndex = 1; LocalPlayerIndex < NumLocalPlayers; LocalPlayerIndex++)
+	{
+		FString Error;
+		NewInstance.GameInstance->CreateLocalPlayer(LocalPlayerIndex, Error, true);
+	}
 
 	return NewInstance;
 }
@@ -201,19 +256,15 @@ int32 FTestWorldInstance::FindUnusedPIEInstance()
 
 FTestWorldInstance::FContext FTestWorldInstance::GetTestContext() const
 {
-#if UE_WITH_IRIS
 	UReplicationSystem* RepSystem = GetNetDriver() ? GetNetDriver()->GetReplicationSystem() : nullptr;
-	UObjectReplicationBridge* RepBridge  = RepSystem ? RepSystem->GetReplicationBridgeAs<UObjectReplicationBridge>() : nullptr;
-#endif
+	UObjectReplicationBridge* RepBridge  = RepSystem ? RepSystem->GetReplicationBridge() : nullptr;
 
 	return FContext
 	{ 
 		.World = GetWorld(),
 		.NetDriver = GetNetDriver(),
-#if UE_WITH_IRIS
 		.IrisRepSystem = RepSystem,
 		.IrisRepBridge = RepBridge,
-#endif
 	};
 }
 
@@ -332,6 +383,13 @@ bool FTestWorlds::CreateAndConnectClient()
 	Clients.Emplace(FTestWorldInstance::CreateClient(Server.GetPort()));
 	const bool bConnected = WaitForClientConnect(Clients.Last());
 	return bConnected;
+}
+
+int32 FTestWorlds::ConnectNewClient()
+{
+	Clients.Emplace(FTestWorldInstance::CreateClient(Server.GetPort()));
+	const bool bConnected = WaitForClientConnect(Clients.Last());
+	return bConnected ? (Clients.Num()-1) : INDEX_NONE;
 }
 
 bool FTestWorlds::WaitForClientConnect(FTestWorldInstance& Client)
@@ -506,7 +564,6 @@ UObject* FTestWorlds::FindReplicatedObjectOnClient(UObject* ServerObject, uint32
 
 	if (ServerContext.NetDriver->IsUsingIrisReplication())
 	{
-#if UE_WITH_IRIS
 		const FNetRefHandle NetHandle = ServerContext.IrisRepBridge->GetReplicatedRefHandle(ServerObject);
 
 		if (!NetHandle.IsValid())
@@ -516,10 +573,6 @@ UObject* FTestWorlds::FindReplicatedObjectOnClient(UObject* ServerObject, uint32
 		}
 
 		return ClientContext.IrisRepBridge->GetReplicatedObject(NetHandle);
-
-#else
-		return nullptr;
-#endif
 	}
 	else
 	{
@@ -554,12 +607,8 @@ bool FTestWorlds::IsServerObjectReplicated(const UObject* ServerObject) const
 	
 	if (ServerContext.NetDriver->IsUsingIrisReplication())
 	{
-#if UE_WITH_IRIS
 		const FNetRefHandle NetHandle = ServerContext.IrisRepBridge->GetReplicatedRefHandle(ServerObject);
 		return NetHandle.IsValid();
-#else
-		return false;
-#endif
 	}
 	else
 	{

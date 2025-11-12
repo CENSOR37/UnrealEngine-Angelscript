@@ -2,10 +2,16 @@
 
 #pragma once
 
-#include "CoreMinimal.h"
 #include "Audio.h"
+#include "AudioBusSubsystem.h"
+#include "AudioMixerTrace.h"
 #include "DSP/MultithreadedPatching.h"
+#include "IAudioMixerRenderStep.h"
 #include "Sound/AudioSettings.h"
+
+#if UE_AUDIO_PROFILERTRACE_ENABLED
+#include "DSP/EnvelopeFollower.h"
+#endif // UE_AUDIO_PROFILERTRACE_ENABLED
 
 namespace Audio
 {
@@ -15,13 +21,23 @@ namespace Audio
 	struct FAudioBusSend
 	{
 		int32 SourceId = INDEX_NONE;
+		uint64 TransmitterID = INDEX_NONE;
 		float SendLevel = 0.0f;
 	};
 
 	// Bus instance data. Holds source id bus instances and bus sends data
-	class FMixerAudioBus
+	class FMixerAudioBus : public IAudioMixerRenderStep
 	{
 	public:
+		// Creates an audio bus.
+		// SourceManager		The owning source manager object.
+		// bInIsAutomatic	Whether or not this audio bus was created automatically via source buses.
+		// InNumChannels	The number of channels of the source bus.
+		// InBusKey         The unique key used to identify this bus.
+		FMixerAudioBus(FMixerSourceManager* SourceManager, bool bInIsAutomatic, int32 InNumChannels, const FAudioBusKey InBusKey);
+
+		~FMixerAudioBus();
+
 		// Allow anybody to add a pre-existing patch output object to the audio bus
 		void AddNewPatchOutput(const FPatchOutputStrongPtr& InPatchOutputStrongPtr);
 
@@ -32,14 +48,7 @@ namespace Audio
 		void RemovePatchInput(const FPatchInput& InPatchInput);
 
 	private:
-
-		// Creates an audio bus.
-		// SourceMnager		The owning source manager object.
-		// bInIsAutomatic	Whether or not this audio bus was created automatically via source buses.
-		// InNumChannels	The number of channels of the source bus.
-		// InNumFrames		The number of frames to mix per mix buffer call. I.e. source manager render size.
-		FMixerAudioBus(FMixerSourceManager* SourceManager, bool bInIsAutomatic, int32 InNumChannels);
-		
+	
 		// Sets whether or not this audio bus is automatic.
 		void SetAutomatic(bool bInIsAutomatic) { bIsAutomatic = bInIsAutomatic; }
 
@@ -53,10 +62,10 @@ namespace Audio
 		void Update();
 
 		// Adds a source id for instances of this bus
-		void AddInstanceId(const int32 InSourceInstanceId, int32 InNumOutputChannels);
+		void AddInstanceId(const int32 InSourceInstanceId, const uint64 InTransmitterID, int32 InNumOutputChannels);
 
 		// Removes the source id from this bus. Returns true if there are no more instances or sends.
-		bool RemoveInstanceId(const int32 InSourceId);
+		bool RemoveInstanceId(const int32 InSourceId, const uint64 InTransmitterID);
 
 		// Adds a bus send to the bus
 		void AddSend(EBusSendType BusSendType, const FAudioBusSend& InBusSend);
@@ -80,6 +89,16 @@ namespace Audio
 		// If this bus was constructed before
 		void SetNumOutputChannels(int32 InNumOutputChannels);
 
+		// IAudioMixerRenderStep interface
+		virtual void DoRenderStep() override;
+		virtual const TCHAR* GetRenderStepName() override;
+
+#if UE_AUDIO_PROFILERTRACE_ENABLED
+		void StartEnvelopeFollower(const float InAttackTime, const float InReleaseTime, const float InSampleRate);
+		void StopEnvelopeFollower();
+		void ProcessEnvelopeFollower(const float* InBuffer);
+#endif // UE_AUDIO_PROFILERTRACE_ENABLED
+
 		// Array of instance ids. These are sources which are instances of this.
 		// It's possible for this data to have bus sends but no instance ids.
 		// This means a source would send its audio to the bus if the bus had an instance.
@@ -102,15 +121,29 @@ namespace Audio
 		// The number of output frames
 		int32 NumFrames;
 
-		// Owning soruce manager
+		// Owning source manager
 		FMixerSourceManager* SourceManager;
 
 		// Multiple places can produce and consume from audio buses
 		Audio::FPatchMixer PatchMixer;
 		Audio::FPatchSplitter PatchSplitter;
 
+		// Unique bus identifier
+		FAudioBusKey BusKey;
+
 		// Was created manually, not via source buses.
 		bool bIsAutomatic;
+
+#if ENABLE_AUDIO_DEBUG
+		FString BusName;
+#endif // if ENABLE_AUDIO_DEBUG
+
+#if UE_AUDIO_PROFILERTRACE_ENABLED
+		Audio::FEnvelopeFollower EnvelopeFollower;
+		float EnvelopeValues[AUDIO_MIXER_MAX_OUTPUT_CHANNELS];
+		int32 EnvelopeNumChannels = 0;
+		bool bIsEnvelopeFollowing = false;
+#endif // UE_AUDIO_PROFILERTRACE_ENABLED
 
 		friend FMixerSourceManager;
 		friend FMixerSubmix;

@@ -50,86 +50,10 @@ void FMathStructProxyCustomization::MakeHeaderRow( TSharedRef<class IPropertyHan
 
 }
 
-template<typename ProxyType, typename NumericType>
-TSharedRef<SWidget> FMathStructProxyCustomization::MakeNumericProxyWidget(
-	TSharedRef<IPropertyHandle>& StructPropertyHandle,
-	TSharedRef< TProxyProperty<ProxyType, NumericType> >& ProxyValue,
-	const FText& Label,
-	bool bRotationInDegrees,
-	const FLinearColor& LabelBackgroundColor)
-{
-	TWeakPtr<IPropertyHandle> WeakHandlePtr = StructPropertyHandle;
-
-	return
-		SNew(SNumericEntryBox<NumericType>)
-		.IsEnabled(this, &FMathStructProxyCustomization::IsValueEnabled, WeakHandlePtr)
-		.Value(this, &FMathStructProxyCustomization::OnGetValue<ProxyType, NumericType>, WeakHandlePtr, ProxyValue)
-		.Font(IDetailLayoutBuilder::GetDetailFont())
-		.UndeterminedString(NSLOCTEXT("PropertyEditor", "MultipleValues", "Multiple Values"))
-		.OnValueCommitted(this, &FMathStructProxyCustomization::OnValueCommitted<ProxyType, NumericType>, WeakHandlePtr, ProxyValue)
-		.OnValueChanged(this, &FMathStructProxyCustomization::OnValueChanged<ProxyType, NumericType>, WeakHandlePtr, ProxyValue)
-		.OnBeginSliderMovement(this, &FMathStructProxyCustomization::OnBeginSliderMovement)
-		.OnEndSliderMovement(this, &FMathStructProxyCustomization::OnEndSliderMovement<ProxyType, NumericType>, WeakHandlePtr, ProxyValue)
-		// Only allow spin on handles with one object.  Otherwise it is not clear what value to spin
-		.AllowSpin(StructPropertyHandle->GetNumOuterObjects() == 1)
-		.MinValue(TOptional<NumericType>())
-		.MaxValue(TOptional<NumericType>())
-		.MaxSliderValue(bRotationInDegrees ? 360.0f : TOptional<NumericType>())
-		.MinSliderValue(bRotationInDegrees ? 0.0f : TOptional<NumericType>())
-		.LabelPadding(FMargin(3))
-		.ToolTipTextFormat(this, &FMathStructProxyCustomization::OnGetValueToolTipTextFormat, Label)
-		.LabelLocation(SNumericEntryBox<NumericType>::ELabelLocation::Inside)
-		.Label()
-		[
-			SNumericEntryBox<NumericType>::BuildNarrowColorLabel(LabelBackgroundColor)
-		];
-}
-
-
-template<typename ProxyType, typename NumericType>
-TOptional<NumericType> FMathStructProxyCustomization::OnGetValue( TWeakPtr<IPropertyHandle> WeakHandlePtr, TSharedRef< TProxyProperty<ProxyType, NumericType> > ProxyValue ) const
-{
-	if(CacheValues(WeakHandlePtr))
-	{
-		return ProxyValue->Get();
-	}
-	return TOptional<NumericType>();
-}
-
-template<typename ProxyType, typename NumericType>
-void FMathStructProxyCustomization::OnValueCommitted( NumericType NewValue, ETextCommit::Type CommitType, TWeakPtr<IPropertyHandle> WeakHandlePtr, TSharedRef< TProxyProperty<ProxyType, NumericType> > ProxyValue )
-{
-	if (!bIsUsingSlider && !GIsTransacting)
-	{
-		ProxyValue->Set(NewValue);
-		FlushValues(WeakHandlePtr);
-	}
-}	
-
-template<typename ProxyType, typename NumericType>
-void FMathStructProxyCustomization::OnValueChanged( NumericType NewValue, TWeakPtr<IPropertyHandle> WeakHandlePtr, TSharedRef< TProxyProperty<ProxyType, NumericType> > ProxyValue )
-{
-	if( bIsUsingSlider )
-	{
-		ProxyValue->Set(NewValue);
-		FlushValues(WeakHandlePtr);
-	}
-}
-
 void FMathStructProxyCustomization::OnBeginSliderMovement()
 {
 	bIsUsingSlider = true;
 }
-
-template<typename ProxyType, typename NumericType>
-void FMathStructProxyCustomization::OnEndSliderMovement( NumericType NewValue, TWeakPtr<IPropertyHandle> WeakHandlePtr, TSharedRef< TProxyProperty<ProxyType, NumericType> > ProxyValue )
-{
-	bIsUsingSlider = false;
-
-	ProxyValue->Set(NewValue);
-	FlushValues(WeakHandlePtr);
-}
-
 
 template <typename ProxyType, typename NumericType>
 FText FMathStructProxyCustomization::OnGetValueToolTip(TWeakPtr<IPropertyHandle> WeakHandlePtr, TSharedRef<TProxyProperty<ProxyType, NumericType>> ProxyValue, FText Label) const
@@ -237,7 +161,7 @@ void FMatrixStructCustomization<T>::CustomizeLocation(TSharedRef<class IProperty
 }
 
 template<typename T>
-void FMatrixStructCustomization<T>::CustomizeRotation(TSharedRef<class IPropertyHandle> StructPropertyHandle, FDetailWidgetRow& Row)
+void FMatrixStructCustomization<T>::CustomizeRotation(TSharedRef<class IPropertyHandle> StructPropertyHandle, FDetailWidgetRow& Row, TOptional<FText> OverrideName)
 {
 	TWeakPtr<IPropertyHandle> WeakHandlePtr = StructPropertyHandle;
 
@@ -291,7 +215,7 @@ void FMatrixStructCustomization<T>::CustomizeRotation(TSharedRef<class IProperty
 	.PasteAction(FUIAction(FExecuteAction::CreateSP(this, &FMatrixStructCustomization<T>::OnPaste, FTransformField::Rotation, WeakHandlePtr)))
 	.NameContent()
 	[
-		StructPropertyHandle->CreatePropertyNameWidget(LOCTEXT("RotationLabel", "Rotation"))
+		StructPropertyHandle->CreatePropertyNameWidget(OverrideName.IsSet() ? OverrideName.GetValue() : LOCTEXT("RotationLabel", "Rotation"))
 	]
 	.ValueContent()
 	.MinDesiredWidth(375.0f)
@@ -377,8 +301,8 @@ void FMatrixStructCustomization<T>::CustomizeChildren(TSharedRef<class IProperty
 		AxisDisplayInfo::GetAxisDisplayCoordinateSystem() == EAxisList::LeftUpForward
 		&& !StructPropertyHandle->GetProperty()->HasAnyPropertyFlags(CPF_BlueprintVisible | CPF_BlueprintReadOnly);
 
-	CustomizeLocation(StructPropertyHandle, StructBuilder.AddCustomRow(LOCTEXT("RotationLabel", "Rotation")));
-	CustomizeRotation(StructPropertyHandle, StructBuilder.AddCustomRow(LOCTEXT("LocationLabel", "Location")));
+	CustomizeLocation(StructPropertyHandle, StructBuilder.AddCustomRow(LOCTEXT("LocationLabel", "Location")));
+	CustomizeRotation(StructPropertyHandle, StructBuilder.AddCustomRow(LOCTEXT("RotationLabel", "Rotation")));
 	CustomizeScale(StructPropertyHandle, StructBuilder.AddCustomRow(LOCTEXT("ScaleLabel", "Scale")));
 }
 
@@ -858,7 +782,7 @@ TSharedRef<IPropertyTypeCustomization> FQuatStructCustomization<T>::MakeInstance
 template<typename T>
 void FQuatStructCustomization<T>::MakeHeaderRow(TSharedRef<class IPropertyHandle>& InStructPropertyHandle, FDetailWidgetRow& Row)
 {
-	this->CustomizeRotation(InStructPropertyHandle, Row);
+	this->CustomizeRotation(InStructPropertyHandle, Row, InStructPropertyHandle->GetPropertyDisplayName());
 }
 
 template<typename T>

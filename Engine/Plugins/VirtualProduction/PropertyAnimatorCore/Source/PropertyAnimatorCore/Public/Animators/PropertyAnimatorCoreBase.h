@@ -23,7 +23,9 @@ enum class EPropertyAnimatorPropertySupport : uint8
 
 struct FPropertyAnimatorCoreMetadata
 {
-	FName Name;
+	FName Name = NAME_None;
+	FText DisplayName = FText::GetEmpty();
+	FText Description = FText::GetEmpty();
 	FName Category = TEXT("Default");
 };
 
@@ -83,7 +85,7 @@ public:
 	PROPERTYANIMATORCORE_API static FName GetAnimatorEnabledPropertyName();
 	PROPERTYANIMATORCORE_API static FName GetLinkedPropertiesPropertyName();
 #endif
-
+	
 	PROPERTYANIMATORCORE_API UPropertyAnimatorCoreBase();
 
 	PROPERTYANIMATORCORE_API AActor* GetAnimatorActor() const;
@@ -121,10 +123,8 @@ public:
 		return AnimatorDisplayName;
 	}
 
-	PROPERTYANIMATORCORE_API FName GetAnimatorCategory() const;
-
-	/** Gets the Animator original name */
-	PROPERTYANIMATORCORE_API FName GetAnimatorOriginalName() const;
+	/** Gets the animator metadata */
+	PROPERTYANIMATORCORE_API TSharedRef<const FPropertyAnimatorCoreMetadata> GetAnimatorMetadata() const;
 
 	/** Get all linked properties within this animator */
 	PROPERTYANIMATORCORE_API TSet<FPropertyAnimatorCoreData> GetLinkedProperties() const;
@@ -326,7 +326,7 @@ private:
 	PROPERTYANIMATORCORE_API static FOnAnimatorPropertyUpdated OnAnimatorPropertyUnlinkedDelegate;
 
 	/** Restore modified properties to original state */
-	void RestoreProperties(bool bInForce = false);
+	void RestoreProperties();
 
 	/** Allocate and saves properties in the property bag */
 	void SaveProperties();
@@ -339,6 +339,9 @@ private:
 #if WITH_EDITOR
 	/** Needed to restore properties and stop animation before world is saved */
 	void OnPreSaveWorld(UWorld* InWorld, FObjectPreSaveContext InContext);
+
+	/** Needed to restore properties and reset animation before PIE is started */
+	void OnPreBeginPIE(bool bInSimulating);
 #endif
 
 	void OnAnimatorEnabledChanged(EPropertyAnimatorCoreUpdateEvent InType);
@@ -375,7 +378,7 @@ private:
 	bool bOverrideTimeSource = true;
 
 	/** The time source to use */
-	UPROPERTY(EditInstanceOnly, Setter, Getter, Category="Animator", meta=(GetOptions="GetTimeSourceNames", EditCondition="bOverrideTimeSource"))
+	UPROPERTY(EditInstanceOnly, Setter, Getter, Category="Animator", meta=(GetOptions="GetTimeSourceNames", EditCondition="bOverrideTimeSource", NoResetToDefault))
 	FName TimeSourceName = NAME_None;
 
 	/** Active time source with its options, determined by its name */

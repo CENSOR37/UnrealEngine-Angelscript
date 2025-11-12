@@ -16,13 +16,19 @@
 	#define CHAOS_VISUAL_DEBUGGER_ENABLED WITH_CHAOS_VISUAL_DEBUGGER
 #endif
 
+#ifndef CHAOS_VISUAL_DEBUGGER_WITHOUT_TRACE
+	#define CHAOS_VISUAL_DEBUGGER_WITHOUT_TRACE 0
+#endif
+
 #include "Chaos/Framework/PhysicsSolverBase.h"
 #include "ChaosVisualDebugger/ChaosVDTraceMacros.h"
 
 #if WITH_CHAOS_VISUAL_DEBUGGER
 
+#include "Chaos/ChaosDebugNameDefines.h"
 #include "ChaosVDMemWriterReader.h"
 #include "ChaosVDRuntimeModule.h"
+#include "Containers/StripedMap.h"
 #include "DataWrappers/ChaosVDImplicitObjectDataWrapper.h"
 #include "Trace/Trace.h"
 #include "Trace/Trace.inl"
@@ -36,103 +42,108 @@ class FPBDConstraintContainer;
 class FPBDJointConstraints;
 }
 
-UE_TRACE_CHANNEL_EXTERN(ChaosVDChannel, CHAOS_API)
+UE_TRACE_MINIMAL_CHANNEL_EXTERN(ChaosVDChannel, CHAOS_API)
 
-UE_TRACE_EVENT_BEGIN_EXTERN(ChaosVDLogger, ChaosVDSolverFrameStart)
-	UE_TRACE_EVENT_FIELD(int32, SolverID)
-	UE_TRACE_EVENT_FIELD(uint64, Cycle)
-	UE_TRACE_EVENT_FIELD(UE::Trace::WideString, DebugName)
-	UE_TRACE_EVENT_FIELD(bool, IsKeyFrame)
-	UE_TRACE_EVENT_FIELD(bool, IsReSimulated)
-	UE_TRACE_EVENT_FIELD(int32, CurrentFrameNumber)
-UE_TRACE_EVENT_END()
+UE_TRACE_MINIMAL_EVENT_BEGIN_EXTERN(ChaosVDLogger, ChaosVDSolverFrameStart)
+	UE_TRACE_MINIMAL_EVENT_FIELD(int32, SolverID)
+	UE_TRACE_MINIMAL_EVENT_FIELD(uint64, Cycle)
+	UE_TRACE_MINIMAL_EVENT_FIELD(UE::Trace::WideString, DebugName)
+	UE_TRACE_MINIMAL_EVENT_FIELD(bool, IsKeyFrame)
+	UE_TRACE_MINIMAL_EVENT_FIELD(bool, IsReSimulated)
+	UE_TRACE_MINIMAL_EVENT_FIELD(int32, CurrentFrameNumber)
+UE_TRACE_MINIMAL_EVENT_END()
 
-UE_TRACE_EVENT_BEGIN_EXTERN(ChaosVDLogger, ChaosVDSolverFrameEnd)
-	UE_TRACE_EVENT_FIELD(int32, SolverID)
-	UE_TRACE_EVENT_FIELD(uint64, Cycle)
-UE_TRACE_EVENT_END()
+UE_TRACE_MINIMAL_EVENT_BEGIN_EXTERN(ChaosVDLogger, ChaosVDSolverFrameEnd)
+	UE_TRACE_MINIMAL_EVENT_FIELD(int32, SolverID)
+	UE_TRACE_MINIMAL_EVENT_FIELD(uint64, Cycle)
+UE_TRACE_MINIMAL_EVENT_END()
 
-UE_TRACE_EVENT_BEGIN_EXTERN(ChaosVDLogger, ChaosVDParticleCreated)
-	UE_TRACE_EVENT_FIELD(int32, SolverID)
-	UE_TRACE_EVENT_FIELD(uint64, Cycle)
-	UE_TRACE_EVENT_FIELD(int32, ParticleID)
-UE_TRACE_EVENT_END()
+UE_TRACE_MINIMAL_EVENT_BEGIN_EXTERN(ChaosVDLogger, ChaosVDParticleCreated)
+	UE_TRACE_MINIMAL_EVENT_FIELD(int32, SolverID)
+	UE_TRACE_MINIMAL_EVENT_FIELD(uint64, Cycle)
+	UE_TRACE_MINIMAL_EVENT_FIELD(int32, ParticleID)
+UE_TRACE_MINIMAL_EVENT_END()
 
-UE_TRACE_EVENT_BEGIN_EXTERN(ChaosVDLogger, ChaosVDParticleDestroyed)
-	UE_TRACE_EVENT_FIELD(int32, SolverID)
-	UE_TRACE_EVENT_FIELD(uint64, Cycle)
-	UE_TRACE_EVENT_FIELD(int32, ParticleID)
-UE_TRACE_EVENT_END()
+UE_TRACE_MINIMAL_EVENT_BEGIN_EXTERN(ChaosVDLogger, ChaosVDParticleDestroyed)
+	UE_TRACE_MINIMAL_EVENT_FIELD(int32, SolverID)
+	UE_TRACE_MINIMAL_EVENT_FIELD(uint64, Cycle)
+	UE_TRACE_MINIMAL_EVENT_FIELD(int32, ParticleID)
+UE_TRACE_MINIMAL_EVENT_END()
 
-UE_TRACE_EVENT_BEGIN_EXTERN(ChaosVDLogger, ChaosVDSolverStepStart)
-	UE_TRACE_EVENT_FIELD(int32, SolverID)
-	UE_TRACE_EVENT_FIELD(uint64, Cycle)
-	UE_TRACE_EVENT_FIELD(UE::Trace::WideString, StepName)
-UE_TRACE_EVENT_END()
+UE_TRACE_MINIMAL_EVENT_BEGIN_EXTERN(ChaosVDLogger, ChaosVDSolverStepStart)
+	UE_TRACE_MINIMAL_EVENT_FIELD(int32, SolverID)
+	UE_TRACE_MINIMAL_EVENT_FIELD(uint64, Cycle)
+	UE_TRACE_MINIMAL_EVENT_FIELD(UE::Trace::WideString, StepName)
+UE_TRACE_MINIMAL_EVENT_END()
 
-UE_TRACE_EVENT_BEGIN_EXTERN(ChaosVDLogger, ChaosVDSolverStepEnd)
-	UE_TRACE_EVENT_FIELD(int32, SolverID)
-	UE_TRACE_EVENT_FIELD(uint64, Cycle)
-	UE_TRACE_EVENT_FIELD(uint32, StepNumber)
-UE_TRACE_EVENT_END()
+UE_TRACE_MINIMAL_EVENT_BEGIN_EXTERN(ChaosVDLogger, ChaosVDSolverStepEnd)
+	UE_TRACE_MINIMAL_EVENT_FIELD(int32, SolverID)
+	UE_TRACE_MINIMAL_EVENT_FIELD(uint64, Cycle)
+	UE_TRACE_MINIMAL_EVENT_FIELD(uint32, StepNumber)
+UE_TRACE_MINIMAL_EVENT_END()
 
-UE_TRACE_EVENT_BEGIN_EXTERN(ChaosVDLogger, ChaosVDBinaryDataStart)
-	UE_TRACE_EVENT_FIELD(uint64, Cycle)
-	UE_TRACE_EVENT_FIELD(UE::Trace::WideString, TypeName)
-	UE_TRACE_EVENT_FIELD(int32, DataID)
-	UE_TRACE_EVENT_FIELD(uint32, DataSize)
-	UE_TRACE_EVENT_FIELD(uint32, OriginalSize)
-	UE_TRACE_EVENT_FIELD(bool, IsCompressed)
-UE_TRACE_EVENT_END()
+UE_TRACE_MINIMAL_EVENT_BEGIN_EXTERN(ChaosVDLogger, ChaosVDBinaryDataStart)
+	UE_TRACE_MINIMAL_EVENT_FIELD(uint64, Cycle)
+	UE_TRACE_MINIMAL_EVENT_FIELD(UE::Trace::WideString, TypeName)
+	UE_TRACE_MINIMAL_EVENT_FIELD(int32, DataID)
+	UE_TRACE_MINIMAL_EVENT_FIELD(uint32, DataSize)
+	UE_TRACE_MINIMAL_EVENT_FIELD(uint32, OriginalSize)
+	UE_TRACE_MINIMAL_EVENT_FIELD(bool, IsCompressed)
+UE_TRACE_MINIMAL_EVENT_END()
 
-UE_TRACE_EVENT_BEGIN_EXTERN(ChaosVDLogger, ChaosVDBinaryDataContent)
-	UE_TRACE_EVENT_FIELD(uint64, Cycle)
-	UE_TRACE_EVENT_FIELD(int32, DataID)
-	UE_TRACE_EVENT_FIELD(uint8[], RawData)
-UE_TRACE_EVENT_END()
+UE_TRACE_MINIMAL_EVENT_BEGIN_EXTERN(ChaosVDLogger, ChaosVDBinaryDataContent)
+	UE_TRACE_MINIMAL_EVENT_FIELD(uint64, Cycle)
+	UE_TRACE_MINIMAL_EVENT_FIELD(int32, DataID)
+	UE_TRACE_MINIMAL_EVENT_FIELD(uint8[], RawData)
+UE_TRACE_MINIMAL_EVENT_END()
 
-UE_TRACE_EVENT_BEGIN_EXTERN(ChaosVDLogger, ChaosVDBinaryDataEnd)
-	UE_TRACE_EVENT_FIELD(uint64, Cycle)
-	UE_TRACE_EVENT_FIELD(int32, DataID)
-UE_TRACE_EVENT_END()
+UE_TRACE_MINIMAL_EVENT_BEGIN_EXTERN(ChaosVDLogger, ChaosVDBinaryDataEnd)
+	UE_TRACE_MINIMAL_EVENT_FIELD(uint64, Cycle)
+	UE_TRACE_MINIMAL_EVENT_FIELD(int32, DataID)
+UE_TRACE_MINIMAL_EVENT_END()
 
-UE_TRACE_EVENT_BEGIN_EXTERN(ChaosVDLogger, ChaosVDSolverSimulationSpace)
-	UE_TRACE_EVENT_FIELD(int32, SolverID)
-	UE_TRACE_EVENT_FIELD(uint64, Cycle)
+UE_TRACE_MINIMAL_EVENT_BEGIN_EXTERN(ChaosVDLogger, ChaosVDSolverSimulationSpace)
+	UE_TRACE_MINIMAL_EVENT_FIELD(int32, SolverID)
+	UE_TRACE_MINIMAL_EVENT_FIELD(uint64, Cycle)
 	CVD_DEFINE_TRACE_VECTOR(Chaos::FReal, Position)
 	CVD_DEFINE_TRACE_ROTATOR(Chaos::FReal, Rotation)
-UE_TRACE_EVENT_END()
+UE_TRACE_MINIMAL_EVENT_END()
 
-UE_TRACE_EVENT_BEGIN_EXTERN(ChaosVDLogger, ChaosVDNonSolverLocation)
-	UE_TRACE_EVENT_FIELD(uint64, Cycle)
+UE_TRACE_MINIMAL_EVENT_BEGIN_EXTERN(ChaosVDLogger, ChaosVDNonSolverLocation)
+	UE_TRACE_MINIMAL_EVENT_FIELD(uint64, Cycle)
 	CVD_DEFINE_TRACE_VECTOR(Chaos::FReal, Position)
-	UE_TRACE_EVENT_FIELD(UE::Trace::WideString, DebugName)
-UE_TRACE_EVENT_END()
+	UE_TRACE_MINIMAL_EVENT_FIELD(UE::Trace::WideString, DebugName)
+UE_TRACE_MINIMAL_EVENT_END()
 
-UE_TRACE_EVENT_BEGIN_EXTERN(ChaosVDLogger, ChaosVDNonSolverTransform)
-	UE_TRACE_EVENT_FIELD(uint64, Cycle)
+UE_TRACE_MINIMAL_EVENT_BEGIN_EXTERN(ChaosVDLogger, ChaosVDNonSolverTransform)
+	UE_TRACE_MINIMAL_EVENT_FIELD(uint64, Cycle)
 	CVD_DEFINE_TRACE_VECTOR(Chaos::FReal, Position)
 	CVD_DEFINE_TRACE_VECTOR(Chaos::FReal, Scale)
 	CVD_DEFINE_TRACE_ROTATOR(Chaos::FReal, Rotation)
-	UE_TRACE_EVENT_FIELD(UE::Trace::WideString, DebugName)
-UE_TRACE_EVENT_END()
+	UE_TRACE_MINIMAL_EVENT_FIELD(UE::Trace::WideString, DebugName)
+UE_TRACE_MINIMAL_EVENT_END()
 
-UE_TRACE_EVENT_BEGIN_EXTERN(ChaosVDLogger, ChaosVDNetworkTickOffset)
-	UE_TRACE_EVENT_FIELD(int32, Offset)
-	UE_TRACE_EVENT_FIELD(int32, SolverID)
-UE_TRACE_EVENT_END()
+UE_TRACE_MINIMAL_EVENT_BEGIN_EXTERN(ChaosVDLogger, ChaosVDNetworkTickOffset)
+	UE_TRACE_MINIMAL_EVENT_FIELD(int32, Offset)
+	UE_TRACE_MINIMAL_EVENT_FIELD(int32, SolverID)
+UE_TRACE_MINIMAL_EVENT_END()
 
-UE_TRACE_EVENT_BEGIN_EXTERN(ChaosVDLogger, ChaosVDRolledBackDataID)
-	UE_TRACE_EVENT_FIELD(int32, DataID)
-UE_TRACE_EVENT_END()
+UE_TRACE_MINIMAL_EVENT_BEGIN_EXTERN(ChaosVDLogger, ChaosVDRolledBackDataID)
+	UE_TRACE_MINIMAL_EVENT_FIELD(int32, DataID)
+UE_TRACE_MINIMAL_EVENT_END()
 
-UE_TRACE_EVENT_BEGIN_EXTERN(ChaosVDLogger, ChaosVDUsesAutoRTFM)
-	UE_TRACE_EVENT_FIELD(bool, bUsingAutoRTFM)
-UE_TRACE_EVENT_END()
+UE_TRACE_MINIMAL_EVENT_BEGIN_EXTERN(ChaosVDLogger, ChaosVDUsesAutoRTFM)
+	UE_TRACE_MINIMAL_EVENT_FIELD(bool, bUsingAutoRTFM)
+UE_TRACE_MINIMAL_EVENT_END()
 
-UE_TRACE_EVENT_BEGIN_EXTERN(ChaosVDLogger, ChaosVDDummyEvent)
-	UE_TRACE_EVENT_FIELD(int32, SolverID)
-UE_TRACE_EVENT_END()
+UE_TRACE_MINIMAL_EVENT_BEGIN_EXTERN(ChaosVDLogger, ChaosVDTraceRelevancyVolume)
+	CVD_DEFINE_TRACE_VECTOR(Chaos::FReal, BoxMin)
+	CVD_DEFINE_TRACE_VECTOR(Chaos::FReal, BoxMax)
+UE_TRACE_MINIMAL_EVENT_END()
+
+UE_TRACE_MINIMAL_EVENT_BEGIN_EXTERN(ChaosVDLogger, ChaosVDDummyEvent)
+	UE_TRACE_MINIMAL_EVENT_FIELD(int32, SolverID)
+UE_TRACE_MINIMAL_EVENT_END()
 
 struct FChaosVDContext;
 struct FChaosVDQueryVisitStep;
@@ -178,6 +189,104 @@ enum class EChaosVDTraceBinaryDataOptions
 	ForceTrace = 1 << 0
 };
 ENUM_CLASS_FLAGS(EChaosVDTraceBinaryDataOptions)
+
+struct FChaosVDParticleMetadata;
+
+namespace Chaos::VD
+{
+	template<typename TObjectID>
+	class FCachedObjectTraceIDByPtr
+	{
+	public:
+
+		template<typename ObjectType, typename HashProducer>
+		TObjectID FindOrProduceTraceObjectID(const ObjectType* ObjectPtr, const HashProducer& InHashProducer, bool& OutWasAlreadyCached)
+		{
+			if (ObjectPtr == nullptr)
+			{
+				return 0;
+			}
+
+			bool bHasCachedID = true;
+			TObjectID FoundID = CachedIDsByPtr.FindOrProduce(reinterpret_cast<const void*>(ObjectPtr), [&InHashProducer, &bHasCachedID]()
+			{
+				bHasCachedID = false;
+				return InHashProducer();
+			});
+
+			if (bHasCachedID)
+			{
+				OutWasAlreadyCached = true;
+				return FoundID;
+			}
+
+			return FoundID;
+		}
+
+		template<typename ObjectType>
+		void RemoveCachedTraceObjectID(const ObjectType* Implicit)
+		{
+			if (Implicit == nullptr)
+			{
+				return;
+			}
+
+			CachedIDsByPtr.Remove(reinterpret_cast<const void*>(Implicit));
+		}
+
+		void Reset()
+		{
+			CachedIDsByPtr.Reset();
+		}
+
+	private:
+
+		static constexpr int32 StripCount = 32;
+		TStripedMap<StripCount, const void*, TObjectID> CachedIDsByPtr;
+	};
+
+	struct FRecordingSessionState
+	{
+		FRecordingSessionState();
+
+		DECLARE_DELEGATE_RetVal_TwoParams(FChaosVDParticleMetadata, FParticleMetaDataGeneratorDelegate, const IPhysicsProxyBase*, const Chaos::FGeometryParticleHandle* ParticleHandle)
+		FParticleMetaDataGeneratorDelegate ExternalParticleMetadataGenerator;
+
+		FDelegateHandle RecordingStartedDelegateHandle;
+		FDelegateHandle RecordingStoppedDelegateHandle;
+		FDelegateHandle RecordingFullCaptureRequestedHandle;
+
+		TSet<int32> SolverIDsForDeltaRecording;
+		TSet<int32> RequestedFullCaptureSolverIDs;
+		TSharedRef<FChaosVDSerializableNameTable> CVDNameTable;
+
+		FBox TraceRelevancyVolume;
+
+		std::atomic<bool> bIsTracing;
+
+		FCachedObjectTraceIDByPtr<uint32> TracedGeometryHashCache;
+
+		FCachedObjectTraceIDByPtr<uint64> ParticleMetadataIDsCache;
+
+		FRWLock DeltaRecordingStatesLock;
+
+		uint64 GenerateUniqueID()
+		{
+			uint64 NewID = 0;
+			UE_AUTORTFM_OPEN
+			{
+				NewID = InternalGenericIDCounter++;
+			};
+
+			return NewID;
+		}
+
+		static constexpr uint64 InvalidUniqueID = 0; 
+
+		private:
+		std::atomic<uint64> InternalGenericIDCounter;
+	};
+}
 
 /** Class containing  all the Tracing logic to record data for the Chaos Visual Debugger tool */
 class FChaosVisualDebuggerTrace
@@ -263,13 +372,36 @@ public:
 	 * The trace event is not tied to a particular Solver Frame/Step
 	 *  @param WrappedGeometryData Wrapper containing a ptr to the implicit and its ID
 	 */
+	UE_DEPRECATED(5.7, "Use the TraceImplicitObject version that takes a ptr to the implicit object itself")
 	static CHAOS_API void TraceImplicitObject(FChaosVDImplicitObjectWrapper WrappedGeometryData);
+
+	/**
+	 * Serializes a implicit object
+	 * The trace event is not tied to a particular Solver Frame/Step
+	 * @param GeometryPtr Geometry instance to trace
+	 * @return Hash of the traced geometry that will be used when the recording is loaded to match it to the correct piece of data
+	 */
+	static CHAOS_API uint32 TraceImplicitObject(Chaos::FImplicitObject* GeometryPtr);
+
+	/**
+	 * Gathers and serializes the debug name and other metadata for the provider particle once. Any subsequent calls will only return the existing hash for the debug name
+	 * The trace event is not tied to a particular Solver Frame/Step
+	 * @param InParticleHandle Handle to the particle from which we want to trace its debug name
+	 * @return Id of the traced particle metadata that will be used when the recording is loaded to match it to the correct piece of data
+	 */
+	static CHAOS_API uint64 TraceParticleMetadata(Chaos::FGeometryParticleHandle* InParticleHandle);
 
 	/**
 	 * Removes an implicit object from the serialized geometry IDs cache, to ensure we re-serialize it with any new changes
 	 *  @param CachedGeometryToInvalidate Ptr to the Geometry we want to invalidate from the cache
 	 */
 	static CHAOS_API void InvalidateGeometryFromCache(const Chaos::FImplicitObject* CachedGeometryToInvalidate);
+
+	/**
+	 * Removes the associated metadata id for a particle from the traced data IDs cache, to ensure we re-serialize it with any new changes
+	 *  @param InParticleToInvalidate Ptr to the particle we want to invalidate from the cache
+	 */
+	static CHAOS_API void InvalidateParticleMetadataFromCache(Chaos::FGeometryParticleHandle* InParticleToInvalidate);
 
 	/** Records a visit step of a scene query. This needs to me called within the scope of an inflight scene query
 	 * @param InputGeometry : Geometry used as input to perform the query we are recording
@@ -345,6 +477,105 @@ public:
 	 */
 	static CHAOS_API void TraceDebugDrawImplicitObject(const Chaos::FImplicitObject* Implicit, const FTransform& InParentTransform, FName Tag = NAME_None, FColor Color = FColor::Blue, int32 SolverID = INDEX_NONE);
 
+	/**
+	 * Sets a bounding box to be used to filter out particles and other data outside of it.
+	 * @param InTraceRelevancyVolume Volume within which object's data should be traced
+	 */
+	static CHAOS_API void SetTraceRelevancyVolume(const FBox& InTraceRelevancyVolume);
+
+	/*
+	 * Returns the currently bounding box used to determine if we should trace data or not, for objects that can be applied to.
+	 */
+	static FBox GetTraceRelevancyVolume()
+	{
+		return SessionState.TraceRelevancyVolume;
+	}
+
+	/**
+	 * Evaluates the provided bounds to see if it is withing the current relevancy volume, if any.
+	 * @param InChaosBounds Bounds to evaluate
+	 * @return Returns true if the bounds are relevant or if there is no relevancy volume configured
+	 */
+	static bool IsInRelevancyVolume(const Chaos::FAABB3& InChaosBounds)
+	{
+		if (!SessionState.TraceRelevancyVolume.IsValid)
+		{
+			// An invalid volume means we want to trace everything
+			return true;
+		}
+
+		return SessionState.TraceRelevancyVolume.Intersect(FBox(InChaosBounds.Min(), InChaosBounds.Max()));
+	}
+
+	/**
+	 * Evaluates the provided bounds to see if it is withing the current relevancy volume, if any.
+	 * @param InBounds Bounds to evaluate
+	 * @return Returns true if the bounds are relevant or if there is no relevancy volume configured
+	 */
+	static bool IsInRelevancyVolume(const FBox& InBounds)
+	{
+		if (!SessionState.TraceRelevancyVolume.IsValid)
+		{
+			// An invalid volume means we want to trace everything
+			return true;
+		}
+
+		return SessionState.TraceRelevancyVolume.Intersect(InBounds);
+	}
+
+	/**
+	 * Evaluates the provided sphere to see if it is withing the current relevancy volume, if any.
+	 * @param Center Center of the sphere
+	 * @param Radius Radius of the Sphere
+	 * @return Returns true if the sphere is relevant or if there is no relevancy volume configured
+	 */
+	static bool IsInRelevancyVolume(const FVector& Center, double Radius)
+	{
+		if (!SessionState.TraceRelevancyVolume.IsValid)
+		{
+			// An invalid volume means we want to trace everything
+			return true;
+		}
+	
+		return FMath::SphereAABBIntersection(Center, Radius * Radius, SessionState.TraceRelevancyVolume);
+	}
+
+	/**
+	 * Evaluates the provided point to see if it is withing the current relevancy volume, if any.
+	 * @param InPosition point to evaluate
+	 * @return Returns true if the point is relevant or if there is no relevancy volume configured
+	 */
+	static bool IsInRelevancyVolume(const Chaos::FVec3& InPosition)
+	{
+		if (!SessionState.TraceRelevancyVolume.IsValid)
+		{
+			// An invalid volume means we want to trace everything
+			return true;
+		}
+
+		return FMath::PointBoxIntersection(InPosition, SessionState.TraceRelevancyVolume);
+	}
+
+	/**
+	 * Evaluates the provided line to see if it is withing the current relevancy volume, if any.
+	 * @param InStartPoint Start point of the line to evaluate
+	 * @param InEndPoint End point of the line to evaluate
+	 * @return Returns true if the line is relevant or if there is no relevancy volume configured
+	 */
+	static bool IsInRelevancyVolume(const Chaos::FVec3& InStartPoint, const Chaos::FVec3& InEndPoint)
+	{
+		if (!SessionState.TraceRelevancyVolume.IsValid)
+		{
+			// An invalid volume means we want to trace everything
+			return true;
+		}
+
+		return SessionState.TraceRelevancyVolume.Intersect(FBox(FVector::Min(InStartPoint, InEndPoint), FVector::Max(InStartPoint, InEndPoint)));
+	}
+
+	static bool IsInRelevancyVolume(const Chaos::FGeometryParticleHandle* InParticleHandle);
+	static bool IsInRelevancyVolume(const Chaos::FImplicitObject* Geometry, const Chaos::FRigidTransform3& InTransform);
+
 	/** Returns the ID of the main solver of the provided world
 	 * @param World Ptr to the world we want to get the solverID from
 	 */
@@ -384,6 +615,14 @@ public:
 	static void UnregisterEventHandlers();
 
 	static CHAOS_API TSharedRef<FChaosVDSerializableNameTable>& GetNameTableInstance();
+
+	/**
+	 * If the provided array is not empty, all data channels that are not in the list and can be disabled, will be disabled
+	 * @param EnabledDataChannelsOverrideList List of the only channels that should be enabled by default
+	 */
+	static CHAOS_API void OverrideDefaultEnabledDataChannels(TConstArrayView<FString> EnabledDataChannelsOverrideList);
+
+	static CHAOS_API void RegisterExternalParticleDebugNameGenerator(const Chaos::VD::FRecordingSessionState::FParticleMetaDataGeneratorDelegate& InCallback);
 
 private:
 
@@ -439,17 +678,7 @@ private:
 	/** Setups the current Solver frame for a full capture if needed */
 	static void SetupForFullCaptureIfNeeded(int32 SolverID, bool& bOutFullCaptureRequested);
 
-	static FDelegateHandle RecordingStartedDelegateHandle;
-	static FDelegateHandle RecordingStoppedDelegateHandle;
-	static FDelegateHandle RecordingFullCaptureRequestedHandle;
-
-	static TSet<int32> SolverIDsForDeltaRecording;
-	static TSet<int32> RequestedFullCaptureSolverIDs;
-	static TSharedRef<FChaosVDSerializableNameTable> CVDNameTable;
-
-	static std::atomic<bool> bIsTracing;
-
-	static FRWLock DeltaRecordingStatesLock;
+	static Chaos::VD::FRecordingSessionState SessionState;
 
 	friend class FChaosEngineModule;
 };
@@ -501,7 +730,7 @@ void FChaosVisualDebuggerTrace::GetCVDContext(T& ObjectWithContext, FChaosVDCont
 template <typename T>
 FString FChaosVisualDebuggerTrace::GetDebugName(T& ObjectWithDebugName)
 {
-#if CHAOS_DEBUG_NAME
+#if CHAOS_SOLVER_DEBUG_NAME
 	return ObjectWithDebugName.GetDebugName().ToString();
 #else
 	return FString("COMPILED OUT");

@@ -21,7 +21,7 @@
 
 #include <inttypes.h> // Required for 64-bit printf macros
 
-namespace mu
+namespace UE::Mutable::Private
 {
 
 	/** Proxy class for a temporary resource while compiling. 
@@ -232,10 +232,13 @@ namespace mu
 
 
 	//-------------------------------------------------------------------------------------------------
-	//-------------------------------------------------------------------------------------------------
-	//-------------------------------------------------------------------------------------------------
-	void ASTOpConstantResource::ForEachChild(const TFunctionRef<void(ASTChild&)>)
+	void ASTOpConstantResource::ForEachChild(const TFunctionRef<void(ASTChild&)> f)
 	{
+		/** Image Parameters are evaluated at runtime. */
+		for (TPair<FName, ASTChild >& Element : ImageOperations)
+		{
+			f(Element.Value);
+		}
 	}
 
 
@@ -247,21 +250,28 @@ namespace mu
 			const ASTOpConstantResource* Other = static_cast<const ASTOpConstantResource*>(&OtherUntyped);
 			return Type == Other->Type && ValueHash == Other->ValueHash &&
 				LoadedValue == Other->LoadedValue && Proxy == Other->Proxy
-				&& SourceDataDescriptor == Other->SourceDataDescriptor;
+				&& SourceDataDescriptor == Other->SourceDataDescriptor
+				&& ImageOperations == Other->ImageOperations;
 		}
 		return false;
 	}
 
 
 	//-------------------------------------------------------------------------------------------------
-	mu::Ptr<ASTOp> ASTOpConstantResource::Clone(MapChildFuncRef) const
+	UE::Mutable::Private::Ptr<ASTOp> ASTOpConstantResource::Clone(MapChildFuncRef MapChild) const
 	{
 		Ptr<ASTOpConstantResource> n = new ASTOpConstantResource();
 		n->Type = Type;
 		n->Proxy = Proxy;
 		n->LoadedValue = LoadedValue;
 		n->ValueHash = ValueHash;
-		n->SourceDataDescriptor = SourceDataDescriptor; 
+		n->SourceDataDescriptor = SourceDataDescriptor;
+
+		for (const TPair<FName, ASTChild>& ImageOperation : ImageOperations)
+		{
+			n->ImageOperations.Add(ImageOperation.Key, ASTChild(n, MapChild(ImageOperation.Value.child())));
+		}
+		
 		return n;
 	}
 
@@ -364,7 +374,8 @@ namespace mu
 			// PhysicsMeshData
 			{
 				const EMeshCopyFlags PhysicsDataCopyFlags = 
-						EMeshCopyFlags::WithAdditionalPhysics;
+						EMeshCopyFlags::WithAdditionalPhysics |
+						EMeshCopyFlags::WithPhysicsBody;
 
 				TSharedPtr<FMesh> MeshPhysicsData = MeshData->Clone(PhysicsDataCopyFlags);
 			
@@ -455,125 +466,144 @@ namespace mu
 			return Program.ConstantMeshes.Add(MeshContentRange);
 		}   
 
-
 		/** Adds a constant image data to a program and returns its constant index. */
-		uint32 AddConstantImage(FProgram& Program, const TSharedPtr<const FImage>& pImage, FLinkerOptions& Options)
+		uint32 AddConstantImage(FProgram& Program, const TSharedPtr<const FImage>& Image, FLinkerOptions& Options)
 		{
 			MUTABLE_CPUPROFILER_SCOPE(AddConstantImage);
 
-			check(pImage->GetSizeX() * pImage->GetSizeY() > 0);
-			
-			// Mips to store
-			int32 MipsToStore = 1;
-
-			int32 FirstLODIndexIndex = Program.ConstantImageLODIndices.Num();
-
+			check(Image->GetSizeX() * Image->GetSizeY() > 0);
+		
 			FImageOperator& ImOp = Options.ImageOperator;
-			TSharedPtr<const FImage> pMip;
 
 			if (!Options.bSeparateImageMips)
-			{
-				pMip = pImage;
+			{	
+				// Use a map-based deduplication only if we are splitting mips.
+				int32 ImageIndex = Program.ConstantImageLODsPermanent.Add(Image);
+				Options.ImageConstantMipMap.Add(Image, ImageIndex);
+				
+				FImageLODRange LODRange
+				{
+					.FirstIndex    = Program.ConstantImageLODIndices.Add({ uint32(ImageIndex), 0 }),
+					.ImageSizeX    = Image->GetSizeX(),
+					.ImageSizeY    = Image->GetSizeY(),
+					.LODCount      = (uint8)Image->GetLODCount(),
+					.NumLODsInTail = (uint8)Image->GetLODCount(),
+					.Flags         = Image->Flags,
+					.ImageFormat   = Image->GetFormat(),
+				};
+
+				return Program.ConstantImages.Add(LODRange);
 			}
-			else
+
+			auto AddImageToProgram = [&Program, &Options](const TSharedPtr<FImage>& Image) -> int32
 			{
-				// We may want the full mipmaps for fragments of images, regardless of the resident mip size, for intermediate operations.
-				// \TODO: Calculate the mip ranges that makes sense to store.
-				int32 MaxMipmaps = FImage::GetMipmapCount(pImage->GetSizeX(), pImage->GetSizeY());
-				MipsToStore = MaxMipmaps;
-
-				// Some images cannot be resized or mipmaped
-				bool bCannotBeScaled = pImage->Flags & FImage::IF_CANNOT_BE_SCALED;
-				if (bCannotBeScaled)
+				MUTABLE_CPUPROFILER_SCOPE(Deduplicate);
+				const int32* FoundStoreIndex = Options.ImageConstantMipMap.Find(Image);
+				if (FoundStoreIndex)
 				{
-					// Store only the mips that we have already calculated. We assume we have calculated them correctly.
-					MipsToStore = pImage->GetLODCount();
-				}
-
-				if (pImage->GetLODCount() == 1)
-				{
-					pMip = pImage;
+					return Program.ConstantImageLODIndices.Add({ uint32(*FoundStoreIndex), 0 });
 				}
 				else
 				{
-					pMip = ImOp.ExtractMip(pImage.Get(), 0);
+					int32 StoreIndex = Program.ConstantImageLODsPermanent.Add(Image);
+					Options.ImageConstantMipMap.Add(Image, StoreIndex);
+
+					return Program.ConstantImageLODIndices.Add({ uint32(StoreIndex), 0 });
 				}
-			}
+			};
 
-			// Temporary uncompressed version of the image, if we need to generate the mips and the source is compressed.
-			TSharedPtr<const FImage> UncompressedMip;
-			EImageFormat UncompressedFormat = GetUncompressedFormat( pMip->GetFormat() );
+			
+			// Compute number of LODs to store.
+			const int32 LODsToStore = Image->Flags & FImage::IF_CANNOT_BE_SCALED 
+					? Image->GetLODCount()
+					: FImage::GetMipmapCount(Image->GetSizeX(), Image->GetSizeY());
 
-			for (int32 Mip = 0; Mip < MipsToStore; ++Mip)
+			// If the image cannot be scaled prevent from storing LODs that are not present.
+			const int32 FirstLODToStoreInTail = 
+					FMath::Min(LODsToStore, Image->DataStorage.ComputeFirstCompactedTailLOD());
+
+			FImageLODRange LODRange
 			{
-				check(pMip->GetFormat() == pImage->GetFormat());
+				.FirstIndex    = Program.ConstantImageLODIndices.Num(),
+				.ImageSizeX    = Image->GetSizeX(),
+				.ImageSizeY    = Image->GetSizeY(),
+				.LODCount      = (uint8)LODsToStore,
+				.NumLODsInTail = (uint8)FMath::Max(0, LODsToStore - FirstLODToStoreInTail),
+				.Flags         = Image->Flags,
+				.ImageFormat   = Image->GetFormat(),
+			};
 
-				// Ensure unique at mip level
-				int32 MipIndex = -1;
+			constexpr int32 MaxQuality = 4;
 
-				// Use a map-based deduplication only if we are splitting mips.
-				if (Options.bSeparateImageMips)
-				{
-					MUTABLE_CPUPROFILER_SCOPE(Deduplicate);
+			int32 LOD = 0;
 
-					const int32* IndexPtr = Options.ImageConstantMipMap.Find(pMip);
-					if (IndexPtr)
-					{
-						MipIndex = *IndexPtr;
-					}
-				}
-
-				if (MipIndex<0)
-				{
-					MipIndex = Program.ConstantImageLODsPermanent.Add(pMip);
-					Options.ImageConstantMipMap.Add(pMip, MipIndex);
-				}
-
-				Program.ConstantImageLODIndices.Add({ uint32(MipIndex), 0 });
-
-				// Generate next mip if necessary
-				if (Mip + 1 < MipsToStore)
-				{
-					TSharedPtr<FImage> NewMip;
-					if (Mip+1 < pImage->GetLODCount())
-					{
-						// Extract directly from source image
-						NewMip = ImOp.ExtractMip(pImage.Get(), Mip + 1);
-					}
-					else
-					{
-						// Generate from the last mip.
-						if (UncompressedFormat!=pMip->GetFormat())
-						{
-							int32 Quality = 4; // TODO
-
-							if (!UncompressedMip)
-							{
-								UncompressedMip = ImOp.ImagePixelFormat(Quality, pMip.Get(), UncompressedFormat);
-							}
-
-							UncompressedMip = ImOp.ExtractMip(UncompressedMip.Get(), 1);
-							NewMip = ImOp.ImagePixelFormat(Quality, UncompressedMip.Get(), pMip->GetFormat());
-						}
-						else
-						{
-							NewMip = ImOp.ExtractMip(pMip.Get(), 1);
-						}
-					}
-					check(NewMip);
-
-					pMip = NewMip;
-				}
+			// Special case for the LODs available in Image that will be stored as a single rom per LOD, just a copy. 
+			for (; LOD < FirstLODToStoreInTail && LOD < Image->GetLODCount(); ++LOD)
+			{
+				AddImageToProgram(ImOp.ExtractMip(Image.Get(), LOD));
 			}
 
-			FImageLODRange LODRange;
-			LODRange.FirstIndex = FirstLODIndexIndex;
-			LODRange.LODCount = MipsToStore;
-			LODRange.ImageFormat = pImage->GetFormat();
-			LODRange.ImageSizeX = pImage->GetSizeX();
-			LODRange.ImageSizeY = pImage->GetSizeY();
-			uint32 ImageIndex = Program.ConstantImages.Add(LODRange);
-			return ImageIndex;
+			EImageFormat ImageUnCompressedFormat = GetUncompressedFormat(Image->GetFormat());
+
+			// Extract Mip does not support RGB images if it needs to resize.
+			ImageUnCompressedFormat = ImageUnCompressedFormat == EImageFormat::RGB_UByte
+					? EImageFormat::RGBA_UByte
+					: ImageUnCompressedFormat;
+
+			TSharedPtr<const FImage> RawImage = Image;
+			if (ImageUnCompressedFormat != Image->GetFormat())
+			{
+				int32 FirstLODToDecompress = FMath::Min(Image->GetLODCount() - 1, LOD);
+				RawImage = ImOp.ImagePixelFormat(MaxQuality, RawImage.Get(), ImageUnCompressedFormat, FirstLODToDecompress);
+				RawImage = ImOp.ExtractMip(RawImage.Get(), LOD - FirstLODToDecompress);
+			}
+			else
+			{
+				RawImage = ImOp.ExtractMip(RawImage.Get(), LOD);
+			}
+
+			// Store LODs that will be stored as a single rom per LOD and need to be generated.
+			for (; LOD < FirstLODToStoreInTail; ++LOD)
+			{
+				AddImageToProgram(ImOp.ImagePixelFormat(MaxQuality, RawImage.Get(), Image->GetFormat()));
+
+				// This is wrong, we are losing signal, but compilation performance gets badly affected on
+				// models with lots of images if we scale down from the original image.  
+				RawImage = ImOp.ExtractMip(RawImage.Get(), 1);
+			}
+
+			// Store LODs that will be stored together in a single rom.
+			const int32 RawImageLOD = LOD;
+			if (LOD < LODsToStore)
+			{
+				TSharedPtr<FImage> ImageToStore = ImOp.ExtractMip(RawImage.Get(), LOD - RawImageLOD);
+				ImageToStore->DataStorage.SetNumLODs(LODRange.NumLODsInTail);
+				++LOD;
+				
+				for (; LOD < LODsToStore; ++LOD)
+				{
+					TSharedPtr<FImage> SrcLODImage = ImOp.ExtractMip(RawImage.Get(), LOD - RawImageLOD);
+
+					const int32 DestLOD = LOD - FirstLODToStoreInTail;
+					
+					// Some formats that are not block based will not allocate data when setting the number of LODs.
+					// NOTE: We are working with uncompressed formats, probably this is not needed.
+					if (ImageToStore->DataStorage.GetLOD(DestLOD).IsEmpty())
+					{
+						ImageToStore->DataStorage.ResizeLOD(DestLOD, SrcLODImage->DataStorage.GetLOD(0).Num());
+					}
+					
+					TArrayView<uint8> SrcView  = SrcLODImage->DataStorage.GetLOD(0);
+					TArrayView<uint8> DestView = ImageToStore->DataStorage.GetLOD(DestLOD);
+
+					check(DestView.Num() == SrcView.Num());
+					FMemory::Memcpy(DestView.GetData(), SrcView.GetData(), DestView.Num());	
+				}
+
+				AddImageToProgram(ImOp.ImagePixelFormat(MaxQuality, ImageToStore.Get(), Image->GetFormat()));
+			}
+
+			return Program.ConstantImages.Add(LODRange);
 		}
 	}
 
@@ -597,13 +627,6 @@ namespace mu
 				{
 					Args.Skeleton = Program.AddConstant(MeshSkeleton);
 					MeshValue->SetSkeleton(nullptr);
-				}
-
-				Args.PhysicsBody = -1;
-				if (TSharedPtr<const FPhysicsBody> MeshPhysicsBody = MeshValue->GetPhysicsBody())
-				{
-					Args.PhysicsBody = Program.AddConstant(MeshPhysicsBody);
-					MeshValue->SetPhysicsBody(nullptr);
 				}
 
 				Args.Value = AddConstantMesh(Program, MeshValue, *Options);
@@ -651,6 +674,24 @@ namespace mu
 					Args.value = Program.AddConstant(pTyped);
 					break;
 				}
+				case EOpType::MI_CONSTANT:
+				{
+					TSharedPtr<FMaterial> MaterialValue = StaticCastSharedPtr<const FMaterial>(GetValue())->Clone();
+					check(MaterialValue);
+
+					// Store linked child images into the material constant
+					for (const TPair<FName, ASTChild>& ImageOperation : ImageOperations)
+					{
+						TVariant<OP::ADDRESS, TSharedPtr<const FImage>> NewImage;
+						NewImage.Set<OP::ADDRESS>(ImageOperation.Value->linkedAddress);
+
+						MaterialValue->ImageParameters.Add(FName(ImageOperation.Key), NewImage);
+					}
+
+					Args.value = Program.AddConstant(MaterialValue);
+					
+					break;
+				}
 				default:
 					check(false);
 				}
@@ -689,6 +730,13 @@ namespace mu
 			Result.m_format = ConstImage->GetFormat();
 			Result.m_lods = ConstImage->GetLODCount();
 			Result.m_size = ConstImage->GetSize();
+		}
+		else if (Type == EOpType::MI_CONSTANT)
+		{
+			if (TMap<FName, ASTChild>::TConstIterator Iterator = ImageOperations.CreateConstIterator())
+			{
+				Result = Iterator.Value()->GetImageDesc();
+			}
 		}
 		else
 		{
@@ -920,6 +968,23 @@ namespace mu
 			LoadedValue = Resource;
 			break;
 		}
+		
+		case EOpType::MI_CONSTANT:
+		{
+			TSharedPtr<const FMaterial> Resource = StaticCastSharedPtr<const FMaterial>(Value);
+
+			FOutputHashStream stream;
+			{
+				MUTABLE_CPUPROFILER_SCOPE(Serialize);
+				FOutputArchive arch(&stream);
+				FMaterial::Serialise(Resource.Get(), arch);
+			}
+
+			ValueHash = stream.GetHash();
+			LoadedValue = Resource;
+
+			break;
+		}
 
 		default:
 			LoadedValue = Value;
@@ -928,7 +993,7 @@ namespace mu
 	}
 
 
-	mu::Ptr<ImageSizeExpression> ASTOpConstantResource::GetImageSizeExpression() const
+	UE::Mutable::Private::Ptr<ImageSizeExpression> ASTOpConstantResource::GetImageSizeExpression() const
 	{
 		if (Type==EOpType::IM_CONSTANT)
 		{

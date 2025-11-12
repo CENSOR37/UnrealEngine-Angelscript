@@ -7,11 +7,12 @@
 #include "Containers/Map.h"
 #include "Containers/Deque.h"
 #include "Containers/MpscQueue.h"
-#include "Elements/Common/TypedElementHandles.h"
-#include "Elements/Common/TypedElementMapKey.h"
+#include "DataStorage/Handles.h"
+#include "DataStorage/MapKey.h"
 #include "Elements/Interfaces/TypedElementQueryStorageInterfaces.h"
 #include "GlobalLock.h"
 #include "Misc/Timespan.h"
+#include "Templates/UniquePtr.h"
 
 class UEditorDataStorage;
 
@@ -26,26 +27,20 @@ namespace UE::Editor::DataStorage
 	{
 	public:
 		explicit FMappingTable(UEditorDataStorage& DataStorage);
+		~FMappingTable();
 
-		RowHandle Lookup(EGlobalLockScope LockScope, const FMapKeyView& Key) const;
-		void Map(EGlobalLockScope LockScope, FMapKey Key, RowHandle Row);
-		void BatchMap(EGlobalLockScope LockScope, TArrayView<TPair<FMapKey, RowHandle>> MapRowPairs);
-		void Remap(EGlobalLockScope LockScope, const FMapKeyView& OriginalKey, FMapKey NewKey);
-		void Remove(EGlobalLockScope LockScope, const FMapKeyView& Key);
+		RowHandle Lookup(EGlobalLockScope LockScope, const FName& Domain, const FMapKeyView& Key) const;
+		void Map(EGlobalLockScope LockScope, const FName& Domain, FMapKey Key, RowHandle Row);
+		void BatchMap(EGlobalLockScope LockScope, const FName& Domain, TArrayView<TPair<FMapKey, RowHandle>> MapRowPairs);
+		void Remap(EGlobalLockScope LockScope, const FName& Domain, const FMapKeyView& OriginalKey, FMapKey NewKey);
+		void Remove(EGlobalLockScope LockScope, const FName& Domain, const FMapKeyView& Key);
 
 		void MarkDirty();
-		void RemoveInvalidRows();
 
 	private:
 		struct FCleanUpInfo final
 		{
-			// The number of row indices to store on the stack before allocating memory on the heap.
-			static constexpr uint32 StackReservationCount = 1024;
-
-			using InvalidRowContainer = TArray<int32, TInlineAllocator<StackReservationCount>>;
-
-			// The target amount of time that should be spend per frame on cleaning up old rows.
-			static const FTimespan TargetDuration;
+			using InvalidRowContainer = TArray<int32>;
 
 			// If less than this time is available after running jobs in a frame, reduce the number of jobs.
 			static const FTimespan JobShrinkThreshold;
@@ -98,29 +93,52 @@ namespace UE::Editor::DataStorage
 			int32 RemainingJobs = 0;
 		};
 		
-		using IndexLookupMapType = TMultiMap<uint64, int32>;
-		IndexLookupMapType IndexLookupMap;
-		TArray<RowHandle> Rows;
-		TArray<FMapKey> Keys;
-		TDeque<int32> FreeList;
+		struct FDomain
+		{
+			using IndexLookupMapType = TMultiMap<uint64, int32>;
+			
+			IndexLookupMapType IndexLookupMap;
+			TArray<RowHandle> Rows;
+			TArray<FMapKey> Keys;
+			TDeque<int32> FreeList;
 
-		FCleanUpInfo CleanUpInfo;
+			TUniquePtr<FCleanUpInfo> CleanUpInfo = MakeUnique<FCleanUpInfo>();
+
+
+			int32 FindIndexUnguarded(const FMapKey& Key) const;
+			int32 FindIndexUnguarded(uint64 Hash, const FMapKey& Key) const;
+			int32 FindIndexUnguarded(const FMapKeyView& Key) const;
+			int32 FindIndexUnguarded(uint64 Hash, const FMapKeyView& Key) const;
+
+			void IndexRowUnguarded(UEditorDataStorage& DataStorage, FMapKey&& Key, RowHandle Row, bool bIsDirty);
+
+			enum class ERemoveInvalidRowsResult
+			{
+				NoWork,
+				HasRemainingWork,
+				CompletedWork
+			};
+			ERemoveInvalidRowsResult RemoveInvalidRows(const FName& DomainName, UEditorDataStorage& DataStorage, FTimespan& RemainingTime);
+
+			void InspectRowBlockForCleanUp(UEditorDataStorage& DataStorage, int32 Block);
+			void DrainDeletionQueue(FTimespan RemainingFrameTime);
+			void ClearRow(int32 Index);
+			void AdjustJobCount(FTimespan RemainingFrameTime);
+			void AdjustBatchSize(int32 JobCount);
+		};
+		using DomainMap = TMap<FName, FDomain>;
+		DomainMap Domains;
+
+		int32 RemainingUnverifiedDomains = 0;
+		// The number of frames to wait to start the cleanup. This delay is added as several operations in the editor do a delete spread out of over
+		// a few frames.
+		static constexpr int8 DefaultCleanUpFrameDelay = 5;
+		std::atomic<int8> CleanUpFrameDelay = 0;
+		std::atomic<bool> DirtyDueToRemoval = false;
 		
 		UEditorDataStorage& DataStorage;
-		std::atomic<bool> DirtyDueToRemoval = false;
-
-		int32 FindIndexUnguarded(const FMapKey& Key) const;
-		int32 FindIndexUnguarded(uint64 Hash, const FMapKey& Key) const;
-		int32 FindIndexUnguarded(const FMapKeyView& Key) const;
-		int32 FindIndexUnguarded(uint64 Hash, const FMapKeyView& Key) const;
-
-		bool IsDirty() const;
-		void IndexRowUnguarded(FMapKey&& Key, RowHandle Row);
 		
-		void InspectRowBlockForCleanUp(int32 Block);
-		void DrainDeletionQueue(FTimespan RemainingFrameTime);
-		void ClearRow(int32 Index);
-		void AdjustJobCount(FTimespan RemainingFrameTime);
-		void AdjustBatchSize(int32 JobCount);
+		void RemoveInvalidRows(FTimespan RemainingTime); 
+		bool IsDirty() const;
 	};
 } // namespace UE::Editor::DataStorage

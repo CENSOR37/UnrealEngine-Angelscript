@@ -13,6 +13,7 @@
 #include "MetasoundDocumentBuilderRegistry.h"
 #include "MetasoundDocumentInterface.h"
 #include "MetasoundFrontendDocumentBuilder.h"
+#include "MetasoundFrontendModuleRegistrationMacros.h"
 #include "MetasoundGlobals.h"
 #include "MetasoundLog.h"
 #include "MetasoundOutputSubsystem.h"
@@ -113,8 +114,8 @@ namespace Metasound::Engine
 		RegisterInterfaces();
 		RegisterInternalInterfaceBindings();
 
-		// Flush node registration queue
-		FMetasoundFrontendRegistryContainer::Get()->RegisterPendingNodes();
+		// Register objects statically associated with this module.
+		METASOUND_REGISTER_ITEMS_IN_MODULE
 
 		// Register Analyzers
 		// TODO: Determine if we can move this registration to Frontend where it likely belongs
@@ -170,6 +171,7 @@ namespace Metasound::Engine
 
 	void FModule::FModule::ShutdownModule()
 	{
+		METASOUND_UNREGISTER_ITEMS_IN_MODULE
 #if WITH_EDITOR
 		ShutdownAssetClassRegistry();
 #endif // WITH_EDITOR
@@ -193,6 +195,14 @@ namespace Metasound::Engine
 		// report the failed load of the class.
 		const UClass* AssetClass = InAssetData.GetClass();
 		if (!AssetClass || !IMetasoundUObjectRegistry::Get().IsRegisteredClass(*AssetClass))
+		{
+			return;
+		}
+
+		// Ignore requests to prime on assets with AccessFlag 'Referenceable' unset, deffering
+		// registration to initial execution if existing reference from another asset requires it.
+		const FMetaSoundAssetClassInfo ClassInfo(InAssetData);
+		if (!EnumHasAnyFlags(ClassInfo.AccessFlags, EMetasoundFrontendClassAccessFlags::Referenceable))
 		{
 			return;
 		}
@@ -436,4 +446,5 @@ namespace Metasound::Engine
 #endif // WITH_EDITOR
 } // namespace Metasound::Engine
 
+METASOUND_IMPLEMENT_MODULE_REGISTRATION_LIST
 IMPLEMENT_MODULE(Metasound::Engine::FModule, MetasoundEngine);

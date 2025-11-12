@@ -13,16 +13,18 @@ namespace UE
 		private const string StatisticsShownKey = "Statistics of cooked packets are shown";
 		private const string PacketsSkippedKey =
 			"The number of cooked packets at the first pass is equal to the number of iteratively skipped packets at the second pass";
+		private const string DiffTotalKey = "The number of different packages is zero";
 		private const string PacketsStatisticsPattern = "Total Packages";
-		private const string DetailedPacketsStatisticsPattern = @"Packages Cooked: (\d+), Packages Iteratively Skipped: (\d+)";
+		private const string DetailedPacketsStatisticsPattern = @"Packages Cooked: (\d+), Packages Incrementally Skipped: (\d+)";
 		private const string IterativePattern = "IsIterativeCook=true";
+		private const string DiffTotalPattern = "NumberOfDifferentPackages=0";
 
 		private List<(string Cooked, string Skipped)> PacketsStatistics;
 
 		public IterativeCookByTheBook(UnrealTestContext InContext) : base(InContext)
 		{
 			PacketsStatistics = [];
-			BaseEditorCommandLine += " -cookcultures=en -IgnoreIniSettingsOutOfDate -iterate";
+			BaseEditorCommandLine += " -cookcultures=en -IgnoreIniSettingsOutOfDate -legacyiterative";
 		}
 
 		protected override void InitTest()
@@ -31,6 +33,7 @@ namespace UE
 
 			Checker.AddValidation(IterativeCookKey, IsIterativeCook);
 			Checker.AddValidation(StatisticsShownKey, ArePacketStatisticsShown);
+			Checker.AddValidation(DiffTotalKey, IsNumberOfDifferentPackagesZero);
 		}
 
 		public override void TickTest()
@@ -86,6 +89,11 @@ namespace UE
 		private bool IsIterativeCook()
 		{
 			return EditorLogParser.GetLogLinesContaining(IterativePattern).Any();
+		}
+
+		private bool IsNumberOfDifferentPackagesZero()
+		{
+			return EditorLogParser.GetLogLinesContaining(DiffTotalPattern).Any();
 		}
 	}
 }

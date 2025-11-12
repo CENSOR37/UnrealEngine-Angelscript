@@ -29,7 +29,7 @@ UAssetImportData* UsdUnreal::ObjectUtils::GetBaseAssetImportData(UObject* Asset)
 #if WITH_EDITORONLY_DATA
 	if (UStaticMesh* Mesh = Cast<UStaticMesh>(Asset))
 	{
-		ImportData = Mesh->AssetImportData;
+		ImportData = Mesh->GetAssetImportData();
 	}
 	else if (USkeleton* Skeleton = Cast<USkeleton>(Asset))
 	{
@@ -109,7 +109,7 @@ void UsdUnreal::ObjectUtils::SetAssetImportData(UObject* Asset, UAssetImportData
 #if WITH_EDITOR
 	if (UStaticMesh* Mesh = Cast<UStaticMesh>(Asset))
 	{
-		Mesh->AssetImportData = ImportData;
+		Mesh->SetAssetImportData(ImportData);
 	}
 	else if (USkeletalMesh* SkelMesh = Cast<USkeletalMesh>(Asset))
 	{
@@ -403,29 +403,4 @@ bool UsdUnreal::ObjectUtils::RemoveNumberedSuffix(FString& Prefix)
 	Prefix.Shrink();
 
 	return bRemoved;
-}
-
-FString UsdUnreal::ObjectUtils::GetUniqueName(FString Name, const TSet<FString>& UsedNames)
-{
-	if (!UsedNames.Contains(Name))
-	{
-		return Name;
-	}
-
-	const bool bRemoved = RemoveNumberedSuffix(Name);
-
-	// Its possible that removing the suffix made it into a unique name already
-	if (bRemoved && !UsedNames.Contains(Name))
-	{
-		return Name;
-	}
-
-	int32 Suffix = 0;
-	FString Result;
-	do
-	{
-		Result = FString::Printf(TEXT("%s_%d"), *Name, Suffix++);
-	} while (UsedNames.Contains(Result));
-
-	return Result;
 }

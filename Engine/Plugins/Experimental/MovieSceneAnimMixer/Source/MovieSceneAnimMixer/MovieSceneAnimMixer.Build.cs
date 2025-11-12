@@ -12,11 +12,13 @@ namespace UnrealBuildTool.Rules
 					"Core",
 					"CoreUObject",
 					"Engine",
+					"DeveloperSettings",
+					"Settings",
 					"MovieScene",
 					"MovieSceneTracks",
 					"AnimGraphRuntime",
-					"AnimNext",
-					"AnimNextAnimGraph"
+					"UAF",
+					"UAFAnimGraph"
 				}
 			);
 
@@ -32,7 +34,7 @@ namespace UnrealBuildTool.Rules
 				PrivateDependencyModuleNames.AddRange(new string[]
 					{
 						"EditorFramework",
-						"UnrealEd"
+						"UnrealEd",
 					});
 			}
 		}

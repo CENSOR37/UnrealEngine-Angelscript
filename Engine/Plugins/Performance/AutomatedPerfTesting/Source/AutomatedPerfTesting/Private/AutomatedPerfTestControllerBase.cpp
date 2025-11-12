@@ -5,6 +5,7 @@
 #include "AutomatedPerfTesting.h"
 #include "DeviceProfiles/DeviceProfileManager.h"
 #include "GameFramework/GameModeBase.h"
+#include "Engine/LocalPlayer.h"
 #include "AutomatedPerfTestInterface.h"
 #include "AutomatedPerfTestProjectSettings.h"
 #include "Misc/App.h"
@@ -20,6 +21,9 @@
 #include "ProfilingDebugging/TraceScreenshot.h"
 #include "UnrealClient.h"
 #include "UnrealEngine.h"
+#include "GauntletModule.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(AutomatedPerfTestControllerBase)
 
 DEFINE_LOG_CATEGORY(LogAutomatedPerfTest)
 CSV_DEFINE_CATEGORY(AutomatedPerfTest, true);
@@ -115,6 +119,8 @@ UAutomatedPerfTestControllerBase::UAutomatedPerfTestControllerBase(const FObject
 	, bRequestsCSVProfiler(false)
 	, bRequestsVideoCapture(false)
 	, bRequestsLockedDynRes(false)
+	, InsightsRegionID(0)
+	, ArtifactOutputPath()
     , CSVOutputMode(EAutomatedPerfTestCSVOutputMode::Single)
 {
 	// cache this off once, so that it's consistent throughout a session
@@ -199,10 +205,11 @@ bool UAutomatedPerfTestControllerBase::TryStopInsightsTrace()
 
 bool UAutomatedPerfTestControllerBase::TryStartCSVProfiler()
 {
-	return TryStartCSVProfiler(GetCSVFilename());
+	const FString DestinationFolder = ArtifactOutputPath.IsEmpty() ? FString() : FPaths::Combine(ArtifactOutputPath, "CSV");
+	return TryStartCSVProfiler(GetCSVFilename(), DestinationFolder);
 }
 
-bool UAutomatedPerfTestControllerBase::TryStartCSVProfiler(FString CSVFileName)
+bool UAutomatedPerfTestControllerBase::TryStartCSVProfiler(FString CSVFileName, const FString& DestinationFolder, int32 Frames)
 {
 #if CSV_PROFILER
 	if(FCsvProfiler* const CsvProfiler = FCsvProfiler::Get())
@@ -218,8 +225,11 @@ bool UAutomatedPerfTestControllerBase::TryStartCSVProfiler(FString CSVFileName)
 		CsvProfiler->SetMetadata(TEXT("Datetime"), *TestDatetime);
 		CsvProfiler->SetMetadata(TEXT("ResX"), *FString::FromInt(GSystemResolution.ResX));
 		CsvProfiler->SetMetadata(TEXT("ResY"), *FString::FromInt(GSystemResolution.ResY));
+
+		UE_LOG(LogGauntlet, Log, TEXT("CSV Profiler Destination Filename: %s, Destination Folder: %s"), 
+				*CSVFileName, DestinationFolder.IsEmpty()? TEXT("<Default>") : *DestinationFolder);
 		
-		CsvProfiler->BeginCapture(-1, FString(), CSVFileName);
+		CsvProfiler->BeginCapture(Frames, DestinationFolder, CSVFileName);
 		CsvProfiler->SetDeviceProfileName(GetDeviceProfile());
 		
 		return CsvProfiler->IsCapturing();
@@ -234,8 +244,12 @@ bool UAutomatedPerfTestControllerBase::TryStopCSVProfiler()
 #if CSV_PROFILER
 	if(FCsvProfiler* const CsvProfiler = FCsvProfiler::Get())
 	{
-		const FGraphEventRef AutomatedPerfTestEndEvent = FGraphEvent::CreateGraphEvent();
-		CsvProfiler->EndCapture(AutomatedPerfTestEndEvent);
+		const bool bSafeToStopCsvProfiler = CsvProfiler->IsCapturing() && !CsvProfiler->IsEndCapturePending();
+		if (bSafeToStopCsvProfiler)
+		{
+			const FGraphEventRef AutomatedPerfTestEndEvent = FGraphEvent::CreateGraphEvent();
+			CsvProfiler->EndCapture(AutomatedPerfTestEndEvent);
+		}
 		return true;
 	}
 #endif
@@ -334,86 +348,30 @@ bool UAutomatedPerfTestControllerBase::TryFinalizingVideoCapture(const bool bSto
 void UAutomatedPerfTestControllerBase::SetupTest()
 {
 	UE_LOG(LogAutomatedPerfTest, Log, TEXT("Base:: SetupTest"));
-	if(RequestsInsightsTrace())
-	{
-		TryStartInsightsTrace();
-	}
 
-	if(RequestsCSVProfiler() && CSVOutputMode ==  EAutomatedPerfTestCSVOutputMode::Single)
-	{
-		TryStartCSVProfiler();
-	}
-
-	if(RequestsFPSChart())
-	{
-		TryStartFPSChart();
-	}
-
-	if(RequestsVideoCapture())
-	{
-		TryStartVideoCapture();
-	}
-	
 	SetupGameModeInstance();
 
 	// Subclasses should implement their own transitions from SetupTest to RunTest depending on their needs
 
 	UE_LOG(LogAutomatedPerfTest, Log, TEXT("CSV Output Mode: %s"), *UEnum::GetValueAsString(CSVOutputMode))
+	UE_LOG(LogGauntlet, Log, TEXT("Setup Test: %s"), *GetTestID());
 }
 
 void UAutomatedPerfTestControllerBase::RunTest()
 {
 	UE_LOG(LogAutomatedPerfTest, Log, TEXT("Base:: RunTest"));
-	if(RequestsInsightsTrace())
-	{
-		TRACE_BEGIN_REGION(*GetOverallRegionName());
-	}
 
-	if(RequestsCSVProfiler())
-	{
-		if(CSVOutputMode == EAutomatedPerfTestCSVOutputMode::Separate)
-		{
-			TryStartCSVProfiler();
-		}
-		CSV_EVENT(AutomatedPerfTest, TEXT("START"), *GetOverallRegionName())
-	}
-	
 	if(GameMode && GameMode->GetClass()->ImplementsInterface(UAutomatedPerfTestInterface::StaticClass()))
 	{
 		IAutomatedPerfTestInterface::Execute_RunTest(GameMode);
 	}
+
+	UE_LOG(LogGauntlet, Log, TEXT("Running Test: %s"), *GetTestID());
 }
 
 void UAutomatedPerfTestControllerBase::TeardownTest(bool bExitAfterTeardown)
 {
 	UE_LOG(LogAutomatedPerfTest, Log, TEXT("Base:: TeardownTest"));
-	
-	if(RequestsInsightsTrace())
-	{
-		TRACE_END_REGION(*GetOverallRegionName());
-	}
-	
-	if(RequestsCSVProfiler())
-	{
-		CSV_EVENT(AutomatedPerfTest, TEXT("END"), *GetOverallRegionName())
-		if(CSVOutputMode == EAutomatedPerfTestCSVOutputMode::Separate)
-		{
-			TryStopCSVProfiler();
-		}
-	}
-
-	if(RequestsFPSChart())
-	{
-		TryStopFPSChart();
-	}
-
-	if(RequestsVideoCapture())
-	{
-		if(!TryFinalizingVideoCapture())
-		{
-			UE_LOG(LogAutomatedPerfTest, Warning, TEXT("Attempted to finalize requested video capture, but failed."))
-		}
-	}
 
 	if(GameMode && GameMode->GetClass()->ImplementsInterface(UAutomatedPerfTestInterface::StaticClass()))
 	{
@@ -424,31 +382,31 @@ void UAutomatedPerfTestControllerBase::TeardownTest(bool bExitAfterTeardown)
 	{
 		TriggerExitAfterDelay();
 	}
+
+	UE_LOG(LogGauntlet, Log, TEXT("Teardown Test: %s"), *GetTestID());
 }
 
 void UAutomatedPerfTestControllerBase::TriggerExitAfterDelay()
 {
-	FTimerHandle UnusedHandle;
-	
-	GetWorld()->GetTimerManager().SetTimer(UnusedHandle, this, &UAutomatedPerfTestControllerBase::Exit, 1.0, false, GetDefault<UAutomatedPerfTestProjectSettings>()->TeardownToExitDelay);	
+	const float Delay = GetDefault<UAutomatedPerfTestProjectSettings>()->TeardownToExitDelay;
+
+	// Gauntlet test controllers are UObject types.
+	TObjectPtr<UAutomatedPerfTestControllerBase> ControllerInstance(this);
+	FTSTicker::GetCoreTicker().AddTicker(TEXT("ReplayComplete"), Delay, [ControllerInstance](float)
+	{
+		// Capturing this here is safe as this controller is only destroyed after 
+		// Exit is called below and the Gauntlet test ends. When running Gauntlet 
+		// tests, the controller instances are owned by the Gauntlet Module 
+		if(ControllerInstance)
+		{
+			ControllerInstance->Exit();
+		}
+		return false;
+	});
 }
 
 void UAutomatedPerfTestControllerBase::Exit()
 {
-	if(RequestsInsightsTrace())
-	{
-		TryStopInsightsTrace();
-	}
-
-	if(RequestsCSVProfiler())
-	{
-		CSV_EVENT(AutomatedPerfTest, TEXT("END"), *GetOverallRegionName())
-		if(CSVOutputMode == EAutomatedPerfTestCSVOutputMode::Single)
-		{
-			TryStopCSVProfiler();
-		}
-	}
-
 	if(GameMode && GameMode->GetClass()->ImplementsInterface(UAutomatedPerfTestInterface::StaticClass()))
 	{
 		IAutomatedPerfTestInterface::Execute_Exit(GameMode);
@@ -506,6 +464,123 @@ void UAutomatedPerfTestControllerBase::SetupGameModeInstance()
 	}
 }
 
+APlayerController* UAutomatedPerfTestControllerBase::GetPlayerController()
+{
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return nullptr;
+	}
+
+	if (ULocalPlayer* Player = GEngine->GetLocalPlayerFromControllerId(World, 0))
+	{
+		FLocalPlayerContext Context(Player);
+		if (APlayerController* Controller = Context.GetPlayerController())
+		{
+			return Controller;
+		}
+	}
+
+	return nullptr;
+}
+
+void UAutomatedPerfTestControllerBase::SetupProfiling()
+{
+
+	if (RequestsCSVProfiler() && CSVOutputMode == EAutomatedPerfTestCSVOutputMode::Single)
+	{
+		TryStartCSVProfiler();
+	}
+
+	if (RequestsFPSChart())
+	{
+		TryStartFPSChart();
+	}
+
+	if (RequestsVideoCapture())
+	{
+		TryStartVideoCapture();
+	}
+}
+
+void UAutomatedPerfTestControllerBase::InitializeInsights()
+{
+	if (RequestsInsightsTrace())
+	{
+		TryStartInsightsTrace();
+	}
+}
+
+void UAutomatedPerfTestControllerBase::ShutdownInsights()
+{
+	if (RequestsInsightsTrace())
+	{
+		TryStopInsightsTrace();
+	}
+}
+
+void UAutomatedPerfTestControllerBase::MarkProfilingStart()
+{
+	if (RequestsInsightsTrace())
+	{
+		InsightsRegionID = TRACE_BEGIN_REGION_WITH_ID(*GetOverallRegionName(), TEXT("AutomatedPerfTest"));
+	}
+
+	if (RequestsCSVProfiler())
+	{
+		if (CSVOutputMode == EAutomatedPerfTestCSVOutputMode::Separate)
+		{
+			TryStartCSVProfiler();
+		}
+		CSV_EVENT(AutomatedPerfTest, TEXT("START"), *GetOverallRegionName())
+	}
+}
+
+void UAutomatedPerfTestControllerBase::TeardownProfiling()
+{
+	if (RequestsCSVProfiler())
+	{
+		CSV_EVENT(AutomatedPerfTest, TEXT("END"), *GetOverallRegionName())
+		if (CSVOutputMode == EAutomatedPerfTestCSVOutputMode::Single)
+		{
+			TryStopCSVProfiler();
+		}
+	}
+
+	if (RequestsFPSChart())
+	{
+		TryStopFPSChart();
+	}
+
+	if (RequestsVideoCapture())
+	{
+		if (!TryFinalizingVideoCapture())
+		{
+			UE_LOG(LogAutomatedPerfTest, Warning, TEXT("Attempted to finalize requested video capture, but failed."))
+		}
+	}
+}
+
+void UAutomatedPerfTestControllerBase::MarkProfilingEnd()
+{
+	if (RequestsInsightsTrace())
+	{
+		if (InsightsRegionID != 0)
+		{
+			TRACE_END_REGION_WITH_ID(InsightsRegionID);
+		}
+	}
+
+	if (RequestsCSVProfiler())
+	{
+		CSV_EVENT(AutomatedPerfTest, TEXT("END"), *GetOverallRegionName())
+		if (CSVOutputMode == EAutomatedPerfTestCSVOutputMode::Separate)
+		{
+			TryStopCSVProfiler();
+		}
+	}
+}
+
 FString UAutomatedPerfTestControllerBase::GetInsightsFilename()
 {
 	return GetTestID();
@@ -558,8 +633,16 @@ void UAutomatedPerfTestControllerBase::OnInit()
 		UE_LOG(LogAutomatedPerfTest, Log, TEXT("Locking dynamic res requested"))
 		bRequestsLockedDynRes = true;
 	}
+	if (FParse::Value(FCommandLine::Get(), TEXT("AutomatedPerfTest.ArtifactOutputPath="), ArtifactOutputPath))
+	{
+		UE_LOG(LogAutomatedPerfTest, Log, TEXT("Artifact Output Path: %s"), *ArtifactOutputPath)
+	}
 	
 	FWorldDelegates::OnPreWorldInitialization.AddUObject(this, &ThisClass::OnPreWorldInitializeInternal);
+
+	InitializeInsights();
+
+	UE_LOG(LogGauntlet, Log, TEXT("Initializing Test: %s"), *GetTestID());
 }
 
 void UAutomatedPerfTestControllerBase::OnTick(float TimeDelta)
@@ -589,6 +672,7 @@ void UAutomatedPerfTestControllerBase::BeginDestroy()
 void UAutomatedPerfTestControllerBase::EndAutomatedPerfTest(const int32 ExitCode)
 {
 	UnbindAllDelegates();
+	ShutdownInsights();
 
 	UE_LOG(LogAutomatedPerfTest, Log, TEXT("Test ID %s completed, requesting exit..."), *GetTestID());
 	
@@ -648,4 +732,14 @@ void UAutomatedPerfTestControllerBase::UnbindAllDelegates()
 EAutomatedPerfTestCSVOutputMode UAutomatedPerfTestControllerBase::GetCSVOutputMode() const
 {
 	return CSVOutputMode;
+}
+
+void UAutomatedPerfTestControllerBase::ConsoleCommand(const TCHAR* Cmd)
+{
+	if (APlayerController* Controller = GetPlayerController())
+	{
+		Controller->ConsoleCommand(Cmd);
+	}
+
+	UE_LOG(LogAutomatedPerfTest, Display, TEXT("Issued ConsoleCommand '%s'"), Cmd);
 }

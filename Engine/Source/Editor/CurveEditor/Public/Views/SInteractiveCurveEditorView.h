@@ -26,6 +26,8 @@
 #include "Widgets/SCompoundWidget.h"
 #include "CurveEditorSettings.h"
 
+#define UE_API CURVEEDITOR_API
+
 class FCurveEditor;
 class FCurveModel;
 class FMenuBuilder;
@@ -80,7 +82,7 @@ namespace CurveViewConstants
 
 /**
  */
-class CURVEEDITOR_API SInteractiveCurveEditorView : public SCurveEditorView
+class SInteractiveCurveEditorView : public SCurveEditorView
 {
 public:
 
@@ -100,71 +102,74 @@ public:
 
 	SLATE_END_ARGS()
 
-	void Construct(const FArguments& InArgs, TWeakPtr<FCurveEditor> InCurveEditor);
+	UE_API void Construct(const FArguments& InArgs, TWeakPtr<FCurveEditor> InCurveEditor);
 
-	virtual void GetGridLinesX(TSharedRef<const FCurveEditor> CurveEditor, TArray<float>& MajorGridLines, TArray<float>& MinorGridLines, TArray<FText>* MajorGridLabels = nullptr) const override;
-	virtual void GetGridLinesY(TSharedRef<const FCurveEditor> CurveEditor, TArray<float>& MajorGridLines, TArray<float>& MinorGridLines, TArray<FText>* MajorGridLabels = nullptr) const override;
+	UE_API virtual void GetGridLinesX(TSharedRef<const FCurveEditor> CurveEditor, TArray<float>& MajorGridLines, TArray<float>& MinorGridLines, TArray<FText>* MajorGridLabels = nullptr) const override;
+	UE_API virtual void GetGridLinesY(TSharedRef<const FCurveEditor> CurveEditor, TArray<float>& MajorGridLines, TArray<float>& MinorGridLines, TArray<FText>* MajorGridLabels = nullptr) const override;
 
-	virtual void BuildContextMenu(FMenuBuilder& MenuBuilder, TOptional<FCurvePointHandle> ClickedPoint, TOptional<FCurveModelID> HoveredCurveID);
+	UE_API virtual void BuildContextMenu(FMenuBuilder& MenuBuilder, TOptional<FCurvePointHandle> ClickedPoint, TOptional<FCurveModelID> HoveredCurveID);
 
 protected:
 
 	// ~SCurveEditorView Interface
-	virtual bool GetPointsWithinWidgetRange(const FSlateRect& WidgetRectangle, TArray<FCurvePointHandle>* OutPoints) const override;
-	virtual bool GetCurveWithinWidgetRange(const FSlateRect& WidgetRectangle, TArray<FCurvePointHandle>* OutPoints) const override;
-	virtual TOptional<FCurveModelID> GetHoveredCurve() const override;
+	UE_API virtual bool GetPointsWithinWidgetRange(const FSlateRect& WidgetRectangle, TArray<FCurvePointHandle>* OutPoints) const override;
+	UE_API virtual bool GetCurveWithinWidgetRange(const FSlateRect& WidgetRectangle, TArray<FCurvePointHandle>* OutPoints) const override;
+	UE_API virtual TOptional<FCurveModelID> GetHoveredCurve() const override;
 
-	virtual FText FormatToolTipCurveName(const FCurveModel& CurveModel) const;
-	virtual FText FormatToolTipTime(const FCurveModel& CurveModel, double EvaluatedTime) const;
-	virtual FText FormatToolTipValue(const FCurveModel& CurveModel, double EvaluatedValue) const;
+	UE_API virtual FText FormatToolTipCurveName(const FCurveModel& CurveModel) const;
+	UE_API virtual FText FormatToolTipTime(const FCurveModel& CurveModel, double EvaluatedTime) const;
+	UE_API virtual FText FormatToolTipValue(const FCurveModel& CurveModel, double EvaluatedValue) const;
 
-	virtual void PaintView(const FPaintArgs& Args, const FGeometry& AllottedGeometry, const FSlateRect& MyCullingRect, FSlateWindowElementList& OutDrawElements, int32 BaseLayerId, const FWidgetStyle& InWidgetStyle, bool bParentEnabled) const;
+	UE_API virtual void PaintView(const FPaintArgs& Args, const FGeometry& AllottedGeometry, const FSlateRect& MyCullingRect, FSlateWindowElementList& OutDrawElements, int32 BaseLayerId, const FWidgetStyle& InWidgetStyle, bool bParentEnabled) const;
 
 protected:
 
 	// SWidget Interface
-	virtual void Tick(const FGeometry& AllottedGeometry, const double InCurrentTime, const float InDeltaTime) override;
-	virtual int32 OnPaint(const FPaintArgs& Args, const FGeometry& AllottedGeometry, const FSlateRect& MyCullingRect, FSlateWindowElementList& OutDrawElements, int32 BaseLayerId, const FWidgetStyle& InWidgetStyle, bool bParentEnabled) const override;
-	virtual void OnMouseEnter(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent) override;
-	virtual void OnMouseLeave(const FPointerEvent& MouseEvent) override;
-	virtual FReply OnMouseMove(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent) override;
-	virtual void OnFinishedPointerInput() override;
-	virtual FReply OnMouseWheel(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent) override;
-	virtual FReply OnMouseButtonUp(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent) override;
-	virtual FReply OnMouseButtonDown(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent) override;
+	UE_API virtual void Tick(const FGeometry& AllottedGeometry, const double InCurrentTime, const float InDeltaTime) override;
+	UE_API virtual int32 OnPaint(const FPaintArgs& Args, const FGeometry& AllottedGeometry, const FSlateRect& MyCullingRect, FSlateWindowElementList& OutDrawElements, int32 BaseLayerId, const FWidgetStyle& InWidgetStyle, bool bParentEnabled) const override;
+	UE_API virtual void OnMouseEnter(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent) override;
+	UE_API virtual void OnMouseLeave(const FPointerEvent& MouseEvent) override;
+	UE_API virtual FReply OnMouseMove(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent) override;
+	UE_API virtual void OnFinishedPointerInput() override;
+	UE_API virtual FReply OnMouseWheel(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent) override;
+	UE_API virtual FReply OnMouseButtonUp(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent) override;
+	UE_API virtual FReply OnMouseButtonDown(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent) override;
+
+public:
+	UE_API virtual void OnMouseCaptureLost(const FCaptureLostEvent& CaptureLostEvent) override;
 	// ~SWidget Interface
 
 protected:
 
-	void DrawBackground(const FGeometry& AllottedGeometry, FSlateWindowElementList& OutDrawElements, int32 BaseLayerId, ESlateDrawEffect DrawEffects) const;
-	void DrawGridLines(TSharedRef<FCurveEditor> CurveEditor, const FGeometry& AllottedGeometry, FSlateWindowElementList& OutDrawElements, int32 BaseLayerId, ESlateDrawEffect DrawEffects) const;
-	void DrawCurves(TSharedRef<FCurveEditor> CurveEditor, const FGeometry& AllottedGeometry, const FSlateRect& MyCullingRect, FSlateWindowElementList& OutDrawElements, int32 BaseLayerId, const FWidgetStyle& InWidgetStyle, ESlateDrawEffect DrawEffects) const;
-	void DrawBufferedCurves(TSharedRef<FCurveEditor> CurveEditor, const FGeometry& AllottedGeometry, const FSlateRect& MyCullingRect, FSlateWindowElementList& OutDrawElements, int32 BaseLayerId, const FWidgetStyle& InWidgetStyle, ESlateDrawEffect DrawEffects) const;
-	void DrawValueIndicatorLines(TSharedRef<FCurveEditor> InCurveEditor, const FGeometry& InAllottedGeometry, FSlateWindowElementList& OutDrawElements, int32 InBaseLayerId) const;
-	
+	UE_API void DrawBackground(const FGeometry& AllottedGeometry, FSlateWindowElementList& OutDrawElements, int32 BaseLayerId, ESlateDrawEffect DrawEffects) const;
+	UE_API void DrawGridLines(TSharedRef<FCurveEditor> CurveEditor, const FGeometry& AllottedGeometry, FSlateWindowElementList& OutDrawElements, int32 BaseLayerId, ESlateDrawEffect DrawEffects) const;
+	UE_API void DrawCurves(TSharedRef<FCurveEditor> CurveEditor, const FGeometry& AllottedGeometry, const FSlateRect& MyCullingRect, FSlateWindowElementList& OutDrawElements, int32 BaseLayerId, const FWidgetStyle& InWidgetStyle, ESlateDrawEffect DrawEffects) const;
+	UE_API void DrawBufferedCurves(TSharedRef<FCurveEditor> CurveEditor, const FGeometry& AllottedGeometry, const FSlateRect& MyCullingRect, FSlateWindowElementList& OutDrawElements, int32 BaseLayerId, const FWidgetStyle& InWidgetStyle, ESlateDrawEffect DrawEffects) const;
+	UE_API void DrawValueIndicatorLines(TSharedRef<FCurveEditor> InCurveEditor, const FGeometry& InAllottedGeometry, FSlateWindowElementList& OutDrawElements, int32 InBaseLayerId) const;
+
 	/** Updates the keys that will be drawn with value indicator lines. */
-	void UpdatedKeysWithValueIndicatorLines(const FCurveEditor& InCurveEditor) const;
+	UE_API void UpdatedKeysWithValueIndicatorLines(const FCurveEditor& InCurveEditor) const;
 	/** Picks which keys will have value indicator lines drawn for them. Returns true if the selection. */
-	bool PickPointsToPlaceValueIndicatorLinesOn(const FCurveModel& InCurveModel, const FKeyHandleSet& InUserSelectedKeys, FKeyHandle& OutMinKey, FKeyHandle& OutMaxKey) const;
-	
-	FSlateColor GetCurveCaptionColor() const;
-	FText GetCurveCaption() const;
+	UE_API bool PickPointsToPlaceValueIndicatorLinesOn(const FCurveModel& InCurveModel, const FKeyHandleSet& InUserSelectedKeys, FKeyHandle& OutMinKey, FKeyHandle& OutMaxKey) const;
+
+	UE_API FSlateColor GetCurveCaptionColor() const;
+	UE_API FText GetCurveCaption() const;
 
 private:
-	
-	void HandleDirectKeySelectionByMouse(TSharedPtr<FCurveEditor> CurveEditor, const FPointerEvent& MouseEvent, TOptional<FCurvePointHandle> MouseDownPoint);
 
-	void CreateContextMenu(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent);
+	UE_API void HandleDirectKeySelectionByMouse(TSharedPtr<FCurveEditor> CurveEditor, const FPointerEvent& MouseEvent, TOptional<FCurvePointHandle> MouseDownPoint);
 
-	/** Updates our distance to all of the curves we represent. */
-	void UpdateCurveProximities(FVector2D MousePixel);
+	UE_API void CreateContextMenu(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent);
 
-	TOptional<FCurvePointHandle> HitPoint(FVector2D MousePixel) const;
+	/** Updates our distance to the curve neareast to the cursor. */
+	UE_API void UpdateCurveProximities(FVector2D MousePixel);
 
-	bool IsToolTipEnabled() const;
-	FText GetToolTipCurveName() const;
-	FText GetToolTipTimeText() const;
-	FText GetToolTipValueText() const;
+	UE_API TOptional<FCurvePointHandle> HitPoint(FVector2D MousePixel) const;
+
+	UE_API bool IsToolTipEnabled() const;
+	UE_API FText GetToolTipCurveName() const;
+	UE_API FText GetToolTipTimeText() const;
+	UE_API FText GetToolTipValueText() const;
 
 	/**
 	 * Returns the proper tangent value so we can keep the curve remain the original shape
@@ -175,32 +180,32 @@ private:
 	 * @param DeltaTime		Negative to get the left tangent, positive for right. Remember to use FMath::Abs() when needed
 	 * @return				The tangent value relatives to the DeltaTime upon mouse click's position
 	 */
-	double GetTangentValue(const double InTime, const double InValue, FCurveModel* CurveToAddTo, double DeltaTime) const;
+	UE_API double GetTangentValue(const double InTime, const double InValue, FCurveModel* CurveToAddTo, double DeltaTime) const;
 
 	/*~ Command binding callbacks */
-	void AddKeyAtScrubTime(TSet<FCurveModelID> ForCurves);
-	void AddKeyAtMousePosition(TSet<FCurveModelID> ForCurves);
-	void AddKeyAtTime(const TSet<FCurveModelID>& ToCurves, double InTime);
-	void PasteKeys(TSet<FCurveModelID> ToCurves);
+	UE_API void AddKeyAtScrubTime(TSet<FCurveModelID> ForCurves);
+	UE_API void AddKeyAtMousePosition(TSet<FCurveModelID> ForCurves);
+	UE_API void AddKeyAtTime(const TSet<FCurveModelID>& ToCurves, double InTime);
+	UE_API void PasteKeys(TSet<FCurveModelID> ToCurves);
 
-	void OnCurveEditorToolChanged(FCurveEditorToolID InToolId);
-	void OnShowValueIndicatorsChanged();
+	UE_API void OnCurveEditorToolChanged(FCurveEditorToolID InToolId);
+	UE_API void OnShowValueIndicatorsChanged();
 
 	/**
 	 * Rebind contextual command mappings that rely on the mouse position
 	 */
-	void RebindContextualActions(FVector2D InMousePosition);
+	UE_API void RebindContextualActions(FVector2D InMousePosition);
 
 	/** Copy the curves from this view and set them as the Curve Editor's buffered curve support. */
-	void BufferCurves();
+	UE_API void BufferCurves();
 	/** Attempt to apply the previously buffered curves to the currently selected curves. */
-	void ApplyBufferCurves(const bool bSwapBufferCurves);
+	UE_API void ApplyBufferCurves(const bool bSwapBufferCurves);
 	/** Check if it's legal to buffer any of our selected curves. */
-	bool CanBufferedCurves() const;
+	UE_API bool CanBufferedCurves() const;
 	/** Check if it's legal to apply any of the buffered curves to our currently selected curves. */
-	bool CanApplyBufferedCurves() const;
+	UE_API bool CanApplyBufferedCurves() const;
 	/** Returns interpolation mode and tangent mode based on neighbours or default curve editor if no neighbours . */
-	FKeyAttributes GetDefaultKeyAttributesForCurveTime(const FCurveEditor& CurveEditor, const FCurveModel& CurveModel, double EvalTime) const;
+	UE_API FKeyAttributes GetDefaultKeyAttributesForCurveTime(const FCurveEditor& CurveEditor, const FCurveModel& CurveModel, double EvalTime) const;
 
 protected:
 
@@ -225,10 +230,10 @@ private:
 
 	TOptional<FCachedToolTipData> CachedToolTipData;
 
-	/** Array of curve proximities in slate units that's updated on mouse move */
+	/** Array of curve proximities in slate units that's updated on mouse move. Does not necessarily hold all curves. */
 	TArray<TTuple<FCurveModelID, float>> CurveProximities;
 
-	/** Track if we have a context menu active. Used to supress hover updates as it causes flickers in the CanExecute bindings. */
+	/** Track if we have a context menu active. Used to suppress hover updates as it causes flickers in the CanExecute bindings. */
 	TWeakPtr<IMenu> ActiveContextMenu;
 
 	/** Cached location of the mouse relative to this widget each tick. This is so that command bindings related to the mouse cursor can create them at the right time. */
@@ -241,7 +246,7 @@ private:
 	mutable FSlateColor CachedCurveCaptionColor;
 
 	mutable bool bNeedsRefresh = false;
-	
+
 	struct FValueIndicatorLineData
 	{
 		/** The curve for which the value indicator lines are being drawn. */
@@ -263,10 +268,12 @@ private:
 	 * Requirements:
 	 * - Only draw value indicator line if 1 curve is selected. More curves selected = no line.
 	 * - The value indicator lines are drawn through the min and max value keys in the selected range.
-	 * - If only 1 key is selected, only draw 1 line (obviously). 
+	 * - If only 1 key is selected, only draw 1 line (obviously).
 	 * The per-curve upper limit of value indicator lines that are drawn is configured in UCurveEditorSettings::MaxNumHorizontalSelectionLinesPerCurve.
 	 *
 	 * This is called in OnPaint, which is const. Mutable is a workaround.
 	 */
 	mutable TOptional<FValueIndicatorLineData> ValueIndicatorLineDrawData;
 };
+
+#undef UE_API

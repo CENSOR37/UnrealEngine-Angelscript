@@ -32,8 +32,14 @@ public:
 	// Mark this volume as "unready"
 	SPATIALREADINESS_API void MarkUnready();
 
-	// Optional override to MakeUnready() which adjusts the bounds
-	SPATIALREADINESS_API void MarkUnready(FBox& NewBounds);
+	// Optional overrides to MakeUnready() for adjusting bounds and/or description
+	SPATIALREADINESS_API void MarkUnready(const FBox& NewBounds);
+	SPATIALREADINESS_API void MarkUnready(const FString& NewDescription);
+	SPATIALREADINESS_API void MarkUnready(const FBox& NewBounds, const FString& NewDescription);
+
+	// Set properties, updating internals if necessary
+	SPATIALREADINESS_API void SetDescription(const FString& NewDescription);
+	SPATIALREADINESS_API void SetBounds(const FBox& NewBounds);
 
 	// Get the description of this handle - will be empty string if
 	// the WITH_SPATIAL_READINESS_DESCRIPTIONS macro is 0
@@ -47,9 +53,6 @@ public:
 	// When a handle is destroyed, it will make the corresponding volume as ready
 	SPATIALREADINESS_API ~FSpatialReadinessVolume();
 
-	// The default constructor will create an invalid handle
-	SPATIALREADINESS_API FSpatialReadinessVolume() = default;
-
 	// Readiness handles are unique and cannot be copied
 	FSpatialReadinessVolume(const FSpatialReadinessVolume&) = delete;
 	FSpatialReadinessVolume& operator=(const FSpatialReadinessVolume&) = delete;
@@ -59,6 +62,8 @@ public:
 	SPATIALREADINESS_API FSpatialReadinessVolume& operator=(FSpatialReadinessVolume&& Other);
 
 private:
+
+	void MarkUnready_Internal(bool bRecreateState);
 
 	// We keep the constructor private and befriend the API object to restrict
 	// the means by which a handle can be created.

@@ -17,6 +17,10 @@ class UAnimGraphNode_ChooserPlayer : public UAnimGraphNode_BlendStack_Base, publ
 
 public:
 
+	// UObject interface
+	virtual void Serialize(FArchive& Ar) override;
+	// End of UObject
+
 	UPROPERTY(EditAnywhere, Category=Settings)
 	FAnimNode_ChooserPlayer Node;
 
@@ -26,6 +30,7 @@ public:
 	
 	// UEdGraphNode interface
 	virtual void PostPlacedNewNode() override;
+	virtual void PostPasteNode() override;
 	virtual FLinearColor GetNodeTitleColor() const override;
 	virtual FText GetTooltipText() const override;
 	virtual FText GetNodeTitle(ENodeTitleType::Type TitleType) const override;

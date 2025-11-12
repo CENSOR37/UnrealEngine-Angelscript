@@ -57,7 +57,7 @@ UMediaPlayer::UMediaPlayer(const FObjectInitializer& ObjectInitializer)
 	, HorizontalFieldOfView(90.0f)
 	, VerticalFieldOfView(60.0f)
 	, ViewRotation(FRotator::ZeroRotator)
-	, PlayerGuid(FGuid::NewGuid())
+	, PlayerGuid(IsTemplate() ? FGuid() : FGuid::NewGuid())
 	, PlayOnNext(false)
 	, RegisteredWithMediaModule(false)
 #if WITH_EDITORONLY_DATA
@@ -825,7 +825,8 @@ void UMediaPlayer::SetBlockOnTime(const FTimespan& Time)
 
 void UMediaPlayer::SetBlockOnTimeRange(const TRange<FTimespan>& TimeRange)
 {
-	UE_LOG(LogMediaAssets, VeryVerbose, TEXT("%s.SetBlockOnRange %s"), *GetFName().ToString(), *TimeRange.GetLowerBoundValue().ToString(TEXT("%h:%m:%s.%t")));
+	UE_LOG(LogMediaAssets, VeryVerbose, TEXT("%s.SetBlockOnRange [%s, %s]"), *GetFName().ToString(),
+		*TimeRange.GetLowerBoundValue().ToString(TEXT("%h:%m:%s.%t")), *TimeRange.GetUpperBoundValue().ToString(TEXT("%h:%m:%s.%t")));
 	return PlayerFacade->SetBlockOnTimeRange(TimeRange);
 }
 
@@ -936,6 +937,8 @@ TRange<FTimespan> UMediaPlayer::GetPlaybackTimeRange(EMediaTimeRangeType InRange
 
 bool UMediaPlayer::SetPlaybackTimeRange(const TRange<FTimespan>& InTimeRange)
 {
+	UE_LOG(LogMediaAssets, VeryVerbose, TEXT("%s.SetPlaybackTimeRange [%s, %s]"), *GetFName().ToString(),
+		*InTimeRange.GetLowerBoundValue().ToString(TEXT("%h:%m:%s.%t")), *InTimeRange.GetUpperBoundValue().ToString(TEXT("%h:%m:%s.%t")));
 	return PlayerFacade->SetPlaybackTimeRange(InTimeRange);
 }
 

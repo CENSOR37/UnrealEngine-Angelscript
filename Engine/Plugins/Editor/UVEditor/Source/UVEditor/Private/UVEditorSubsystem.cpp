@@ -137,6 +137,11 @@ void UUVEditorSubsystem::Deinitialize()
 	ToolTargetManager = nullptr;
 }
 
+bool UUVEditorSubsystem::IsObjectValidTarget(const TObjectPtr<UObject> InObject) const
+{
+	return InObject && ToolTargetManager->CanBuildTarget(InObject, UUVEditorMode::GetToolTargetRequirements());
+}
+
 bool UUVEditorSubsystem::AreObjectsValidTargets(const TArray<UObject*>& InObjects) const
 {
 	if (InObjects.IsEmpty())
@@ -146,7 +151,7 @@ bool UUVEditorSubsystem::AreObjectsValidTargets(const TArray<UObject*>& InObject
 
 	for (UObject* Object : InObjects)
 	{
-		if (!ToolTargetManager->CanBuildTarget(Object, UUVEditorMode::GetToolTargetRequirements()))
+		if (!IsObjectValidTarget(Object))
 		{
 			return false;
 		}
@@ -155,13 +160,8 @@ bool UUVEditorSubsystem::AreObjectsValidTargets(const TArray<UObject*>& InObject
 	return true;
 }
 
-bool UUVEditorSubsystem::AreAssetsValidTargets(const TArray<FAssetData>& InAssets) const
+bool UUVEditorSubsystem::IsAssetValidTarget(const FAssetData& InAsset) const
 {
-	if (InAssets.IsEmpty())
-	{
-		return false;
-	}
-
 	// Currently our tool target factories don't evaluate FAssetData to figure out whether they can
 	// build a tool target (they only work on UObjects directly), so for now we do corresponding checks
 	// here ourselves.
@@ -178,9 +178,19 @@ bool UUVEditorSubsystem::AreAssetsValidTargets(const TArray<FAssetData>& InAsset
 		return AssetData.GetClass() == USkeletalMesh::StaticClass();
 	};
 
+	return IsValidStaticMeshAsset(InAsset) || IsValidSkeletalMeshAsset(InAsset);
+}
+
+bool UUVEditorSubsystem::AreAssetsValidTargets(const TArray<FAssetData>& InAssets) const
+{
+	if (InAssets.IsEmpty())
+	{
+		return false;
+	}
+
 	for (const FAssetData& AssetData : InAssets)
 	{
-		if (!IsValidStaticMeshAsset(AssetData) && !IsValidSkeletalMeshAsset(AssetData))
+		if (!IsAssetValidTarget(AssetData))
 		{
 			return false;
 		}
@@ -190,16 +200,56 @@ bool UUVEditorSubsystem::AreAssetsValidTargets(const TArray<FAssetData>& InAsset
 }
 
 void UUVEditorSubsystem::BuildTargets(const TArray<TObjectPtr<UObject>>& ObjectsIn, 
-	const FToolTargetTypeRequirements& TargetRequirements, TArray<TObjectPtr<UToolTarget>>& TargetsOut)
+	const FToolTargetTypeRequirements& TargetRequirements, TArray<TObjectPtr<UToolTarget>>& TargetsOut,
+	TArray<int32>* ObjectToTargetMapOut)
 {
 	TargetsOut.Reset();
-
-	for (UObject* Object : ObjectsIn)
+	if (ObjectToTargetMapOut)
 	{
-		UToolTarget* Target = ToolTargetManager->BuildTarget(Object, TargetRequirements);
-		if (Target)
+		ObjectToTargetMapOut->SetNum(ObjectsIn.Num());
+	}
+
+	// Map from Object to Index into Target Array
+	TMap<UObject*, uint32> TargetAssets;
+
+	for (int32 ObjectIndex = 0; ObjectIndex < ObjectsIn.Num(); ++ObjectIndex)
+	{
+		UObject* Object = ObjectsIn[ObjectIndex];
+
+		if (UToolTarget* Target = ToolTargetManager->BuildTarget(Object, TargetRequirements))
 		{
-			TargetsOut.Add(Target);
+			// If this is an asset backed target, only add it if the asset is not already added to the list.
+			if (IAssetBackedTarget* AssetTarget = Cast<IAssetBackedTarget>(Target))
+			{
+				UObject* SourceData = AssetTarget->GetSourceData();
+				if (!TargetAssets.Contains(SourceData))
+				{
+					TargetsOut.Add(Target);
+					TargetAssets.Add(SourceData, TargetsOut.Num()-1);
+				}
+
+				if (ObjectToTargetMapOut)
+				{
+					(*ObjectToTargetMapOut)[ObjectIndex] = TargetAssets[SourceData];
+				}
+			}
+			else
+			{
+				TargetsOut.Add(Target);
+				if (ObjectToTargetMapOut)
+				{
+					(*ObjectToTargetMapOut)[ObjectIndex] = (TargetsOut.Num() - 1);
+				}
+			}
+
+
+		}
+		else
+		{
+			if (ObjectToTargetMapOut)
+			{
+				(*ObjectToTargetMapOut)[ObjectIndex] = -1;
+			}
 		}
 	}
 }

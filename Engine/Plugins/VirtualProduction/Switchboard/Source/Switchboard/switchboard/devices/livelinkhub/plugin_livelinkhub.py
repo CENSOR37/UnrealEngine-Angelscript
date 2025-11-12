@@ -56,6 +56,13 @@ class DeviceLiveLinkHub(DeviceUnreal):
             tool_tip='When checked, retrieves logs after Live Link Hub terminates',
             category='General Settings',
         ),
+        'disable_crash_recovery': BoolSetting(
+            attr_name='disable_crash_recovery',
+            nice_name='Disable Crash Recovery',
+            value=False,
+            tool_tip='Stops Live Link Hub from prompting to recover after an unclean shutdown.',
+            category='General Settings',
+        ),
         'port': DeviceUnreal.csettings['port'],
     }
 
@@ -171,6 +178,13 @@ class DeviceLiveLinkHub(DeviceUnreal):
         if self.session_path:
             command_line_args += f' -SessionPath="{self.session_path}"'
 
+        if DeviceLiveLinkHub.csettings['disable_crash_recovery'].get_value():
+            command_line_args += (
+                ' -ini:Engine:'
+                '[/Script/LiveLinkHub.LiveLinkHubSettings]:'
+                'bEnableCrashRecovery=false'
+            )
+
         return command_line_args
 
     #@override
@@ -224,12 +238,14 @@ class DeviceLiveLinkHub(DeviceUnreal):
         *,
         program_name: str,
         returncode: int,
-        get_stdout_str: Callable[[], str]
+        get_stdout_str: Callable[[], str],
+        get_stderr_str: Callable[[], str],
     ):
         super().do_program_ended_update(
             program_name=program_name,
             returncode=returncode,
             get_stdout_str=get_stdout_str,
+            get_stderr_str=get_stderr_str
         )
 
         if program_name == self.LLH_PROG_NAME:

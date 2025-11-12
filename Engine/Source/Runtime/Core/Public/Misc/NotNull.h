@@ -3,6 +3,8 @@
 #pragma once
 
 #include "CoreTypes.h"
+#include "Misc/IntrusiveUnsetOptionalState.h"
+#include "Misc/UEOps.h"
 #include "Templates/Requires.h"
 #include "Templates/TypeHash.h"
 #include "Traits/IsImplicitlyConstructible.h"
@@ -72,7 +74,7 @@
 		template <typename T>
 		inline constexpr bool TSupportsNotOperator_V = TSupportsNotOperator<T>::Value;
 
-		[[noreturn]] CORE_API void ReportNotNullPtr();
+		[[noreturn]] CA_NO_RETURN CORE_API void ReportNotNullPtr();
 		CORE_API void CheckLoadingNotNullPtr(FArchive& Ar);
 #endif // DO_CHECK
 
@@ -99,15 +101,11 @@
 			// Allow implicit conversion to the wrapped value, for compatibility with non-TNotNull APIs
 			operator T() const&
 			{
-				T Result = ((Sub*)this)->Val;
-				UE_ASSUME(Result);
-				return Result;
+				return ((Sub*)this)->Val;
 			}
 			operator T() &&
 			{
-				T Result = (T&&)((Sub*)this)->Val;
-				UE_ASSUME(Result);
-				return Result;
+				return (T&&)((Sub*)this)->Val;
 			}
 
 			// Allow dereferencing, if it's supported
@@ -127,9 +125,7 @@
 			operator T*() const
 		UE_NOTNULL_FUNCTION_NON_NULL_RETURN_END
 			{
-				T* Result = ((Sub*)this)->Val;
-				UE_ASSUME(Result);
-				return Result;
+				return ((Sub*)this)->Val;
 			}
 
 			// Allow dereferencing, if it's supported
@@ -162,14 +158,9 @@
 		~TNotNull() = default;
 
 		// Allow direct construction of the inner value
-		template <
-			typename... ArgTypes
-			UE_REQUIRES(std::is_constructible_v<T, ArgTypes...> && !UE::Core::Private::TIsTNotNullParam_V<std::decay_t<ArgTypes>...>)
-		>
-#if defined(__cpp_conditional_explicit)
-		explicit(!TIsImplicitlyConstructible_V<T, ArgTypes...>)
-#endif
-		TNotNull(ArgTypes&&... Args)
+		template <typename... ArgTypes>
+			requires (std::is_constructible_v<T, ArgTypes...> && !UE::Core::Private::TIsTNotNullParam_V<std::decay_t<ArgTypes>...>)
+		explicit(!TIsImplicitlyConstructible_V<T, ArgTypes...>) TNotNull(ArgTypes&&... Args)
 			: Val((ArgTypes&&)Args...)
 		{
 #if DO_CHECK
@@ -182,6 +173,26 @@
 			}
 #endif
 		}
+
+		/////////////////////////////////////////////////
+		// Start - intrusive TOptional<TNotNull> state //
+		/////////////////////////////////////////////////
+		static constexpr bool bHasIntrusiveUnsetOptionalState = HasIntrusiveUnsetOptionalState<T>();
+		using IntrusiveUnsetOptionalStateType = TNotNull;
+
+		UE_NODEBUG [[nodiscard]] TNotNull(FIntrusiveUnsetOptionalState Tag)
+			requires(bHasIntrusiveUnsetOptionalState)
+			: Val(Tag)
+		{
+		}
+		UE_NODEBUG [[nodiscard]] bool operator==(FIntrusiveUnsetOptionalState Tag) const
+			requires(bHasIntrusiveUnsetOptionalState)
+		{
+			return Val == Tag;
+		}
+		///////////////////////////////////////////////
+		// End - intrusive TOptional<TNotNull> state //
+		///////////////////////////////////////////////
 
 		// Allow conversions
 		template <
@@ -220,7 +231,6 @@
 		template <typename... ArgTypes>
 		auto operator()(ArgTypes&&... Args) const -> decltype(this->Val((ArgTypes&&)Args...))
 		{
-			UE_ASSUME(Val);
 			return Val((ArgTypes&&)Args...);
 		}
 
@@ -229,6 +239,22 @@
 		{
 			return GetTypeHashHelper(NotNull.Val);
 		}
+
+		// Allow comparison, if it's supported
+		template <typename U>
+		[[nodiscard]] auto UEOpEquals(const TNotNull<U>& Rhs) const -> decltype(Val == Rhs.Val)
+		{
+			return Val == Rhs.Val;
+		}
+		template <typename U>
+		[[nodiscard]] auto UEOpEquals(const U& Rhs) const -> decltype(Val == Rhs)
+		{
+			static_assert(!std::is_same_v<U, TYPE_OF_NULLPTR>, "Comparing a TNotNull to nullptr is illegal");
+			return Val == Rhs;
+		}
+
+		// Disallow comparison against nullptr
+		bool UEOpEquals(TYPE_OF_NULLPTR Rhs) const = delete;
 	};
 
 	// Allow serialization, if it's supported
@@ -260,45 +286,17 @@
 		}
 	}
 
-	// Allow comparison, if it's supported
-	template <typename T, typename U>
-	[[nodiscard]] auto operator==(const TNotNull<T>& Lhs, const TNotNull<U>& Rhs) -> decltype((T)Lhs == (U)Rhs)
-	{
-		return (T)Lhs == (U)Rhs;
-	}
-	template <typename T, typename U>
-	[[nodiscard]] auto operator==(const TNotNull<T>& Lhs, const U& Rhs) -> decltype((T)Lhs == Rhs)
-	{
-		static_assert(!std::is_same_v<U, TYPE_OF_NULLPTR>, "Comparing a TNotNull to nullptr is illegal");
-		return (T)Lhs == Rhs;
-	}
-
-	// Disallow comparison against nullptr
+	// Gets the inner value of a TNotNull without requiring a cast and repeat its inner type.
 	template <typename T>
-	bool operator==(const TNotNull<T>& Lhs, TYPE_OF_NULLPTR Rhs) = delete;
-
-#if !PLATFORM_COMPILER_HAS_GENERATED_COMPARISON_OPERATORS
-	template <typename T, typename U>
-	[[nodiscard]] auto operator!=(const TNotNull<T>& Lhs, const TNotNull<U>& Rhs) -> decltype(!(Lhs == Rhs))
+	[[nodiscard]] T NotNullGet(const TNotNull<T>& NotNull)
 	{
-		return !(Lhs == Rhs);
+		return NotNull;
 	}
-	template <typename T, typename U>
-	[[nodiscard]] auto operator!=(const TNotNull<T>& Lhs, const U& Rhs) -> decltype(!(Lhs == Rhs))
+	template <typename T>
+	[[nodiscard]] T NotNullGet(TNotNull<T>&& NotNull)
 	{
-		return !(Lhs == Rhs);
+		return (TNotNull<T>&&)NotNull;
 	}
-	template <typename T, typename U>
-	[[nodiscard]] auto operator==(const U& Lhs, const TNotNull<T>& Rhs) -> decltype(Rhs == Lhs)
-	{
-		return Rhs == Lhs;
-	}
-	template <typename T, typename U>
-	[[nodiscard]] auto operator!=(const U& Lhs, const TNotNull<T>& Rhs) -> decltype(!(Rhs == Lhs))
-	{
-		return !(Rhs == Lhs);
-	}
-#endif // !PLATFORM_COMPILER_HAS_GENERATED_COMPARISON_OPERATORS
 
 #undef UE_NOTNULL_FUNCTION_NON_NULL_RETURN_END
 #undef UE_NOTNULL_FUNCTION_NON_NULL_RETURN_START
@@ -307,5 +305,12 @@
 
 	template <typename T>
 	using TNotNull = T;
+
+	// Gets the inner value of a TNotNull without requiring a cast and repeat its inner type.
+	template <typename T>
+	[[nodiscard]] T&& NotNullGet(T&& NotNull)
+	{
+		return (T&&)NotNull;
+	}
 
 #endif // !UE_ENABLE_NOTNULL_WRAPPER

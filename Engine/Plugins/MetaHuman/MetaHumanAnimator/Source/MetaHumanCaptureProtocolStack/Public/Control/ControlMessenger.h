@@ -19,6 +19,8 @@
 #include "Async/Async.h"
 #include "Containers/Ticker.h"
 
+#define UE_API METAHUMANCAPTUREPROTOCOLSTACK_API
+
 class FKeepAliveCounter
 {
 public:
@@ -33,30 +35,37 @@ private:
 	std::atomic<uint16> Counter;
 };
 
-class METAHUMANCAPTUREPROTOCOLSTACK_API FControlMessenger final
+class UE_DEPRECATED(5.7, "MetaHumanAnimator/MetaHumanCaptureProtocolStack is deprecated. This functionality is now available in the CaptureManagerCore/CaptureProtocolStack module")
+	FControlMessenger final
 {
 public:
 
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
     template<class RequestType>
     using FOnControlResponse = TDelegate<void(TProtocolResult<typename RequestType::ResponseType> InResult)>;
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 	DECLARE_DELEGATE_OneParam(FOnDisconnect, const FString& InCause);
 
     static constexpr int32 ResponseWaitTime = 3; // Seconds
     static constexpr int32 KeepAliveInterval = 5; // Seconds
-    static const TCHAR* HandshakeSessionId;
+    static UE_API const TCHAR* HandshakeSessionId;
 
-    FControlMessenger();
-    ~FControlMessenger();
+    UE_API FControlMessenger();
+    UE_API ~FControlMessenger();
     
-    void RegisterUpdateHandler(FString InAddressPath, FControlUpdate::FOnUpdateMessage InUpdateHandler);
-	void RegisterDisconnectHandler(FOnDisconnect InOnDisconnectHandler);
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+    UE_API void RegisterUpdateHandler(FString InAddressPath, FControlUpdate::FOnUpdateMessage InUpdateHandler);
+	UE_API void RegisterDisconnectHandler(FOnDisconnect InOnDisconnectHandler);
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
-	TProtocolResult<void> Start(const FString& InServerIp, const uint16 InServerPort);
-	TProtocolResult<void> Stop();
+	UE_API TProtocolResult<void> Start(const FString& InServerIp, const uint16 InServerPort);
+	UE_API TProtocolResult<void> Stop();
 
-	TProtocolResult<void> StartSession();
-    TProtocolResult<FGetServerInformationResponse> GetServerInformation();
+	UE_API TProtocolResult<void> StartSession();
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+    UE_API TProtocolResult<FGetServerInformationResponse> GetServerInformation();
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
     template<class RequestType>
 	TProtocolResult<typename RequestType::ResponseType> SendRequest(RequestType InRequest)
@@ -81,7 +90,9 @@ public:
         }
 
         TPromise<TProtocolResult<FControlMessage>> Promise;
+		PRAGMA_DISABLE_DEPRECATION_WARNINGS
         TFuture<TProtocolResult<FControlMessage>> Future = Promise.GetFuture();
+		PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
         {
             FScopeLock Lock(&RequestsMutex);
@@ -136,6 +147,7 @@ public:
         return Response;
     }
 
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
     template<class RequestType>
     void SendAsyncRequest(RequestType InRequest, FOnControlResponse<RequestType> InOnResponse)
     {
@@ -146,12 +158,14 @@ public:
 			OnResponse.ExecuteIfBound(MoveTemp(Result));
 		}));
     }
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 private:
 	DECLARE_DELEGATE(FAsyncRequestDelegate)
 
     struct FRequestContext
     {
+		PRAGMA_DISABLE_DEPRECATION_WARNINGS
         FRequestContext(FControlMessage InRequest, TPromise<TProtocolResult<FControlMessage>> InPromise)
             : Request(MoveTemp(InRequest))
             , Promise(MoveTemp(InPromise))
@@ -159,21 +173,21 @@ private:
         }
 
         FControlMessage Request;
-
         TPromise<TProtocolResult<FControlMessage>> Promise;
+		PRAGMA_ENABLE_DEPRECATION_WARNINGS
     };
 
-    void SendPacket(FControlPacket InPacket);
-    void KeepAlive();
-    void MessageHandler(FControlPacket InPacket);
+    UE_API void SendPacket(FControlPacket InPacket);
+    UE_API void KeepAlive();
+    UE_API void MessageHandler(FControlPacket InPacket);
 
-	uint32 GenerateTransactionId() const;
-	uint64 GetTimestamp() const;
+	UE_API uint32 GenerateTransactionId() const;
+	UE_API uint64 GetTimestamp() const;
 
-    void StartKeepAliveTimer();
-    void StopKeepAliveTimer();
+    UE_API void StartKeepAliveTimer();
+    UE_API void StopKeepAliveTimer();
 
-	void OnAsyncRequestProcess(FAsyncRequestDelegate InAsyncDelegate);
+	UE_API void OnAsyncRequestProcess(FAsyncRequestDelegate InAsyncDelegate);
 
     FControlCommunication Communication;
 
@@ -184,7 +198,9 @@ private:
     TMap<uint32, TUniquePtr<FRequestContext>> RequestContexts;
 
     FCriticalSection UpdatesMutex;
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
     TMap<FString, FControlUpdate::FOnUpdateMessage> UpdateHandlers;
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 	FTSTicker::FDelegateHandle KeepAliveTimer;
 	FKeepAliveCounter KeepAliveFailures;
@@ -194,3 +210,5 @@ private:
 
 	FRandomStream RandomStream;
 };
+
+#undef UE_API

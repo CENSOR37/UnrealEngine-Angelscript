@@ -3,6 +3,7 @@
 #include "AudioBusSubsystem.h"
 #include "AudioDevice.h"
 #include "DSP/AlignedBuffer.h"
+#include "DSP/FloatArrayMath.h"
 #include "Internationalization/Text.h"
 #include "Sound/AudioBus.h"
 
@@ -183,14 +184,25 @@ namespace Metasound
 				}
 			}
 
+			// If still not ready, output silence and bail
 			if (InterleavedBuffer.IsEmpty())
 			{
+				for (uint32 ChannelIndex = 0; ChannelIndex < NumChannels; ++ChannelIndex)
+				{
+					AudioOutputs[ChannelIndex]->Zero();
+				}
 				return;
 			}
 
 			// Pop off the interleaved data from the audio bus
-			int32 NumSamplesToPop = BlockSizeFrames * AudioBusChannels;
+			int32 FramesToPop = BlockSizeFrames;
+			int32 NumSamplesToPop = FramesToPop * AudioBusChannels;
 			int32 SamplesPopped = -1;
+
+			if (InterleavedBuffer.Num() < NumSamplesToPop)
+			{
+				InterleavedBuffer.SetNumUninitialized(NumSamplesToPop);
+			}
 
 			if (ResampledPatchOutput.IsValid())
 			{
@@ -201,19 +213,70 @@ namespace Metasound
 				SamplesPopped = AudioBusPatchOutput->PopAudio(InterleavedBuffer.GetData(), NumSamplesToPop, false);
 			}
 
-			if (SamplesPopped < NumSamplesToPop && !bWasUnderrunReported)
+			const uint32 MinChannels = FMath::Min(NumChannels, AudioBusChannels);
+			SamplesPopped = FMath::Max(SamplesPopped, 0);
+
+			// Copy the data that was actually popped into the output buffer	
+			int32 FramesPopped = FMath::Clamp(SamplesPopped / AudioBusChannels, 0, FramesToPop);
+			if (FramesPopped > 0)
 			{
-				UE_LOG(LogMetaSound, Warning, TEXT("Underrun detected in audio bus reader node."));
-				bWasUnderrunReported = true;
+				for (uint32 ChannelIndex = 0; ChannelIndex < MinChannels; ++ChannelIndex)
+				{
+					float* RESTRICT AudioOutputBufferPtr = AudioOutputs[ChannelIndex]->GetData();
+					for (int32 FrameIndex = 0; FrameIndex < FramesPopped; ++FrameIndex)
+					{
+						const int32 InterleavedIdx = FrameIndex * AudioBusChannels + (int32)ChannelIndex;
+						AudioOutputBufferPtr[FrameIndex] = InterleavedBuffer[InterleavedIdx];
+					}
+				}
 			}
 
-			const uint32 MinChannels = FMath::Min(NumChannels, AudioBusChannels);
-			for (uint32 ChannelIndex = 0; ChannelIndex < MinChannels; ++ChannelIndex)
+			// If we popped less than we requested, do a fade out and zero remainder
+			if (SamplesPopped < NumSamplesToPop)
 			{
-				float* AudioOutputBufferPtr = AudioOutputs[ChannelIndex]->GetData();
-				for (int32 FrameIndex = 0; FrameIndex < BlockSizeFrames; ++FrameIndex)
+				if (!bWasUnderrunReported)
 				{
-					AudioOutputBufferPtr[FrameIndex] = InterleavedBuffer[FrameIndex * AudioBusChannels + ChannelIndex];
+					UE_LOG(LogMetaSound, Warning, TEXT("Underrun detected in audio bus reader node. Check to see if bus was stopped."));
+					bWasUnderrunReported = true;
+				}
+
+				// If we have popped some frames then use those and fade out to prevent discontinutiies
+				if (FramesPopped > 0)
+				{
+					const int32 NumFramesToZero = FramesToPop - FramesPopped;
+					for (uint32 ChannelIndex = 0; ChannelIndex < MinChannels; ++ChannelIndex)
+					{
+						float* RESTRICT AudioOutputBufferPtr = AudioOutputs[ChannelIndex]->GetData();
+						TArrayView<float> FadeView(AudioOutputBufferPtr, FramesPopped);
+						Audio::ArrayFade(FadeView, 1.0f, 0.0f);
+
+						// zero out the remainder of the buffer
+						if (NumFramesToZero > 0)
+						{
+							FMemory::Memzero(AudioOutputBufferPtr + FramesPopped, sizeof(float) * NumFramesToZero);
+						}
+					}
+				}
+				// If we have not popped any, just make sure our buffers are zero'd
+				else
+				{
+					for (uint32 ChannelIndex = 0; ChannelIndex < MinChannels; ++ChannelIndex)
+					{
+						AudioOutputs[ChannelIndex]->Zero();
+					}
+				}
+			}
+			else
+			{
+				bWasUnderrunReported = false;
+			}
+
+			// Zero out channels higher than our min channels here
+			if (NumChannels > MinChannels)
+			{
+				for (uint32 ChannelIndex = MinChannels; ChannelIndex < NumChannels; ++ChannelIndex)
+				{
+					AudioOutputs[ChannelIndex]->Zero();
 				}
 			}
 		}

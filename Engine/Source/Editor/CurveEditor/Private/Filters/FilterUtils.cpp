@@ -3,9 +3,10 @@
 #include "FilterUtils.h"
 
 #include "Filters/CurveEditorFilterBase.h"
-#include "Modification/Utils/ScopedSelectionTransaction.h"
+#include "Modification/Utils/ScopedSelectionChange.h"
 
 #include "Containers/Map.h"
+#include "Modification/Utils/ScopedCurveChange.h"
 #include "Templates/SharedPointer.h"
 
 namespace UE::CurveEditor::FilterUtils
@@ -21,10 +22,15 @@ namespace UE::CurveEditor::FilterUtils
 		const TMap<FCurveModelID, FKeyHandleSet>& InSelectedKeys
 		)
 	{
-		TMap<FCurveModelID, FKeyHandleSet> OutKeysToSelect;
-		InFilter.ApplyFilter(InCurveEditor, InSelectedKeys, OutKeysToSelect);
+		using namespace UE::CurveEditor;
 		
-		const FScopedSelectionTransaction Transaction(InCurveEditor);
+		TMap<FCurveModelID, FKeyHandleSet> OutKeysToSelect;
+		{
+			const FScopedCurveChange KeyChange(FCurvesSnapshotBuilder(InCurveEditor, InSelectedKeys));
+			InFilter.ApplyFilter(InCurveEditor, InSelectedKeys, OutKeysToSelect);
+		}
+		
+		const FScopedSelectionChange Transaction(InCurveEditor);
 		// Clear their selection and then set it to the keys the filter thinks you should have selected.
 		InCurveEditor->GetSelection().Clear();
 

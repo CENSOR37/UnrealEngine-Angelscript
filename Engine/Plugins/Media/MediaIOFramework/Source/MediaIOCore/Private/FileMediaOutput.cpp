@@ -103,6 +103,20 @@ EMediaCaptureConversionOperation UFileMediaOutput::GetConversionOperation(EMedia
 	}
 }
 
+#if WITH_EDITOR
+FString UFileMediaOutput::GetDescriptionString() const
+{
+	return FilePath.Path;
+}
+
+void UFileMediaOutput::GetDetailsPanelInfoElements(TArray<FInfoElement>& OutInfoElements) const
+{
+	OutInfoElements.Add(FInfoElement(
+		NSLOCTEXT("FileMediaOutput", "MediaConfigurationHeader", "Media Configuration"),
+		NSLOCTEXT("FileMediaOutput", "FilePathLabel", "File Path"),
+		FText::FromString(FilePath.Path)));
+}
+#endif //WITH_EDITOR
 
 UMediaCapture* UFileMediaOutput::CreateMediaCaptureImpl()
 {

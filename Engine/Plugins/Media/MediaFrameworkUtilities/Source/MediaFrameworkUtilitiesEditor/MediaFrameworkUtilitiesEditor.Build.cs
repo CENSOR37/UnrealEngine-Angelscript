@@ -9,9 +9,11 @@ namespace UnrealBuildTool.Rules
 			PrivateDependencyModuleNames.AddRange(
 				new string[]
 				{
+					"ApplicationCore",
 					"AssetRegistry",
 					"AssetTools",
 					"ClassViewer",
+					"CommonMenuExtensions",
 					"Core",
 					"CoreUObject",
 					"EditorFramework",
@@ -35,6 +37,7 @@ namespace UnrealBuildTool.Rules
 					"SlateCore",
 					"TimeManagement",
 					"ToolMenus",
+					"ToolWidgets",
 					"UnrealEd",
 					"WorkspaceMenuStructure",
 				});

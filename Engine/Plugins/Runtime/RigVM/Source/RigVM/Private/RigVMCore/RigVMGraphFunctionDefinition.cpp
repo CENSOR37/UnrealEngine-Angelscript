@@ -38,6 +38,11 @@ FRigVMExternalVariable FRigVMGraphFunctionArgument::GetExternalVariable() const
 	return Variable;
 }
 
+bool FRigVMGraphFunctionArgument::IsValid() const
+{
+	return !CPPType.IsNone() || IsCPPTypeObjectValid();
+}
+
 bool FRigVMGraphFunctionArgument::IsCPPTypeObjectValid() const
 {
 	if(!CPPTypeObject.IsValid())
@@ -771,7 +776,25 @@ bool FRigVMGraphFunctionData::PatchSharedArgumentOperandsIfRequired()
 			}
 		}
 
-		// step 5: add copy operations at the end of the byte code
+#if WITH_EDITOR
+		// step 5: update the input and output operand maps
+		for (TArray<FRigVMOperand>& InputOperands : CompilationData.ByteCode.InputOperandsPerInstruction)
+		{
+			for (FRigVMOperand& Operand : InputOperands)
+			{
+				UpdateOperand(Operand);
+			}
+		}
+		for (TArray<FRigVMOperand>& OutputOperands : CompilationData.ByteCode.OutputOperandsPerInstruction)
+		{
+			for (FRigVMOperand& Operand : OutputOperands)
+			{
+				UpdateOperand(Operand);
+			}
+		}
+#endif
+
+		// step 6: add copy operations at the end of the byte code
 		CompilationData.ByteCode.AddCopyOp(SourceOperand, TargetOperand);
 	}
 	

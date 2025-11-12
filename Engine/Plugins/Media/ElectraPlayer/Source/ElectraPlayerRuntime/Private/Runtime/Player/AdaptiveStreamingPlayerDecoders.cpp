@@ -3,6 +3,7 @@
 #include "PlayerCore.h"
 #include "Player/AdaptiveStreamingPlayerInternal.h"
 #include "Player/AdaptivePlayerOptionKeynames.h"
+#include "Player/AdaptivePlayerMetadataKeynames.h"
 #include "Decoder/SubtitleDecoder.h"
 #include "Decoder/AudioDecoder.h"
 #include "Utilities/Utilities.h"
@@ -14,8 +15,6 @@ namespace Electra
 namespace DecoderOptionKeys
 {
 static const FName SendEmptySubtitleDuringGaps(TEXT("sendEmptySubtitleDuringGaps"));
-static const FName MaxResolutionY(TEXT("max_resoY"));
-static const FName MaxResolutionYAbove30FPS(TEXT("max_resoY_above_30fps"));
 }
 
 // AU memory
@@ -259,6 +258,7 @@ int32 FAdaptiveStreamingPlayer::CreateDecoder(EStreamType type)
 				{
 					VideoDecoder.CurrentCodecInfo = AccessUnit->AUCodecData->ParsedInfo;
 					VideoDecoder.LastSentAUCodecData = AccessUnit->AUCodecData;
+					GetMediaInfoDictionary().Set(MediaInfoVideoBitrateCurrent.Resolve(), FVariantValue((int64)VideoDecoder.CurrentCodecInfo.GetBitrate()));
 					DispatchEvent(FMetricEvent::ReportCodecFormatChange(VideoDecoder.CurrentCodecInfo));
 				}
 				FAccessUnit::Release(AccessUnit);
@@ -286,10 +286,8 @@ int32 FAdaptiveStreamingPlayer::CreateDecoder(EStreamType type)
 					// Attach video decoder buffer monitor.
 					VideoDecoder.Decoder->SetAUInputBufferListener(&VideoDecoder);
 					VideoDecoder.Decoder->SetReadyBufferListener(&VideoDecoder);
-					// Have the video decoder send its output to the video renderer
-					VideoDecoder.Decoder->SetRenderer(VideoRender.Renderer);
-					// Hand it (may be nullptr) a delegate for platform for resource queries
-					VideoDecoder.Decoder->SetVideoResourceDelegate(VideoDecoderResourceDelegate);
+					// Where the video decoder shall send its output to
+					VideoDecoder.Decoder->SetOutputHandler(VideoOutput.OutputHandler);
 					// Open the decoder after having set all listeners.
 					VideoDecoder.Decoder->Open(VideoDecoder.LastSentAUCodecData, PlayerOptions.GetDictionary(), &HighestStream);
 				}
@@ -326,6 +324,7 @@ int32 FAdaptiveStreamingPlayer::CreateDecoder(EStreamType type)
 				{
 					AudioDecoder.CurrentCodecInfo = AccessUnit->AUCodecData->ParsedInfo;
 					AudioDecoder.LastSentAUCodecData = AccessUnit->AUCodecData;
+					GetMediaInfoDictionary().Set(MediaInfoAudioBitrateCurrent.Resolve(), FVariantValue((int64)AudioDecoder.CurrentCodecInfo.GetBitrate()));
 					DispatchEvent(FMetricEvent::ReportCodecFormatChange(AudioDecoder.CurrentCodecInfo));
 				}
 				FAccessUnit::Release(AccessUnit);
@@ -339,8 +338,8 @@ int32 FAdaptiveStreamingPlayer::CreateDecoder(EStreamType type)
 					// Attach buffer monitors.
 					AudioDecoder.Decoder->SetAUInputBufferListener(&AudioDecoder);
 					AudioDecoder.Decoder->SetReadyBufferListener(&AudioDecoder);
-					// Have to audio decoder send its output to the audio renderer
-					AudioDecoder.Decoder->SetRenderer(AudioRender.Renderer);
+					// Where the audio decoder shall send its output to
+					AudioDecoder.Decoder->SetOutputHandler(AudioOutput.OutputHandler);
 					// Open the decoder after having set all listeners.
 					AudioDecoder.Decoder->Open(AudioDecoder.LastSentAUCodecData);
 				}
@@ -633,13 +632,17 @@ void FAdaptiveStreamingPlayer::FeedDecoder(EStreamType Type, IAccessUnitBufferIn
 			if (!bEODSet && !bEOTSet && FromMultistreamBuffer->Num() == 0 && PushedDuration >= MinPushedDuration)
 			{
 				int32 NumEnqueuedSamples = 0;
-				if (Type == EStreamType::Video && VideoRender.Renderer.IsValid())
+				if (Type == EStreamType::Video && VideoOutput.OutputHandler.IsValid())
 				{
-					NumEnqueuedSamples = VideoRender.Renderer->GetNumEnqueuedSamples(nullptr);
+					TArray<IOutputHandlerBase::FEnqueuedSampleInfo> sampleInfos;
+					VideoOutput.OutputHandler->GetEnqueuedSampleInfo(sampleInfos);
+					NumEnqueuedSamples = sampleInfos.Num();
 				}
-				else if (Type == EStreamType::Audio && AudioRender.Renderer.IsValid())
+				else if (Type == EStreamType::Audio && AudioOutput.OutputHandler.IsValid())
 				{
-					NumEnqueuedSamples = AudioRender.Renderer->GetNumEnqueuedSamples(nullptr);
+					TArray<IOutputHandlerBase::FEnqueuedSampleInfo> sampleInfos;
+					AudioOutput.OutputHandler->GetEnqueuedSampleInfo(sampleInfos);
+					NumEnqueuedSamples = sampleInfos.Num();
 				}
 				if (NumEnqueuedSamples <= 1)
 				{
@@ -747,15 +750,32 @@ void FAdaptiveStreamingPlayer::FeedDecoder(EStreamType Type, IAccessUnitBufferIn
 					}
 				}
 
-				// If there is any pertinent format change, emit an event.
-				if (AccessUnit->AUCodecData.IsValid() && LastSentAUCodecData && LastSentAUCodecData->IsValid() && *LastSentAUCodecData != AccessUnit->AUCodecData)
+				// Check for format changes.
+				if (AccessUnit->AUCodecData.IsValid() && LastSentAUCodecData && LastSentAUCodecData->IsValid())
 				{
-					bool bFormatChanged = AccessUnit->AUCodecData->ParsedInfo.GetBitrate() != (*LastSentAUCodecData)->ParsedInfo.GetBitrate() || !AccessUnit->AUCodecData->ParsedInfo.Equals((*LastSentAUCodecData)->ParsedInfo);
-					if (bFormatChanged)
+					const bool bBitrateChanged = AccessUnit->AUCodecData->ParsedInfo.GetBitrate() != (*LastSentAUCodecData)->ParsedInfo.GetBitrate();
+					// If there is any pertinent format change, emit an event.
+					if (*LastSentAUCodecData != AccessUnit->AUCodecData)
 					{
-						DispatchEvent(FMetricEvent::ReportCodecFormatChange(AccessUnit->AUCodecData->ParsedInfo));
+						bool bFormatChanged = bBitrateChanged || !AccessUnit->AUCodecData->ParsedInfo.Equals((*LastSentAUCodecData)->ParsedInfo);
+						if (bFormatChanged)
+						{
+							DispatchEvent(FMetricEvent::ReportCodecFormatChange(AccessUnit->AUCodecData->ParsedInfo));
+						}
+						*LastSentAUCodecData = AccessUnit->AUCodecData;
 					}
-					*LastSentAUCodecData = AccessUnit->AUCodecData;
+					// Record the currently active bitrate.
+					if (bBitrateChanged)
+					{
+						if (Type == EStreamType::Video)
+						{
+							GetMediaInfoDictionary().Set(MediaInfoVideoBitrateCurrent.Resolve(), FVariantValue((int64)((*LastSentAUCodecData)->ParsedInfo.GetBitrate())));
+						}
+						else if (Type == EStreamType::Audio)
+						{
+							GetMediaInfoDictionary().Set(MediaInfoAudioBitrateCurrent.Resolve(), FVariantValue((int64)((*LastSentAUCodecData)->ParsedInfo.GetBitrate())));
+						}
+					}
 				}
 
 				// Check for presence of encoder latency and store it.
@@ -830,15 +850,15 @@ void FAdaptiveStreamingPlayer::Deprecate_InternalInitializeDecoderLimits()
 	// compared against these limits and those that exceed the limit will not be considered for playback.
 
 	// Maximum allowed vertical resolution specified?
-	if (PlayerOptions.HaveKey(DecoderOptionKeys::MaxResolutionY))
+	if (PlayerOptions.HaveKey(OptionKeyMaxVerticalResolution))
 	{
 		PlayerConfig.H264LimitUpto30fps.MaxResolution.Height =
-		PlayerConfig.H264LimitAbove30fps.MaxResolution.Height = (int32)PlayerOptions.GetValue(DecoderOptionKeys::MaxResolutionY).GetInt64();
+		PlayerConfig.H264LimitAbove30fps.MaxResolution.Height = (int32)PlayerOptions.GetValue(OptionKeyMaxVerticalResolution).GetInt64();
 	}
 	// A limit in vertical resolution for streams with more than 30fps?
-	if (PlayerOptions.HaveKey(DecoderOptionKeys::MaxResolutionYAbove30FPS))
+	if (PlayerOptions.HaveKey(OptionKeyMaxVerticalResolutionAbove30fps))
 	{
-		PlayerConfig.H264LimitAbove30fps.MaxResolution.Height = (int32)PlayerOptions.GetValue(DecoderOptionKeys::MaxResolutionYAbove30FPS).GetInt64();
+		PlayerConfig.H264LimitAbove30fps.MaxResolution.Height = (int32)PlayerOptions.GetValue(OptionKeyMaxVerticalResolutionAbove30fps).GetInt64();
 	}
 }
 

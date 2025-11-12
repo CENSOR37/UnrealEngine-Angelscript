@@ -24,7 +24,6 @@
 #include "Misc/ConfigCacheIni.h"
 #include "Misc/ConfigContext.h"
 #include "Misc/FileHelper.h"
-#include "Misc/MonitoredProcess.h"
 #include "Misc/Paths.h"
 #include "Misc/PathViews.h"
 #include "Misc/ScopedSlowTask.h"
@@ -42,6 +41,7 @@
 #	include "Windows/AllowWindowsPlatformTypes.h"
 #	include <Windows.h>
 #	include "Windows/HideWindowsPlatformTypes.h"
+#	include <dbghelp.h>
 #endif
 
 #define ALLOW_SETTINGS_OVERRIDE_FROM_COMMANDLINE			(UE_SERVER || !(UE_BUILD_SHIPPING))
@@ -50,6 +50,34 @@ namespace UE::Zen
 {
 
 DEFINE_LOG_CATEGORY_STATIC(LogZenServiceInstance, Log, All);
+
+FZenServiceEndpoint::FZenServiceEndpoint(FStringView InName, uint16 InPort)
+: Name(InName)
+, Port(InPort)
+{
+	if (InName.EndsWith(TEXT(".sock")))
+	{
+		checkf(Port == 0, TEXT("Host name appears to be a Unix socket path (contains slashes) and therefore port should be 0"));
+		SocketType = ESocketType::Unix;
+	}
+}
+
+FStringView FZenServiceEndpoint::GetHostName() const
+{
+	return (GetSocketType() == ESocketType::Tcp) ? Name : TEXTVIEW("localhost");
+}
+
+FString FZenServiceEndpoint::GetURL() const
+{
+	TStringBuilder<128> Builder;
+	Builder << TEXTVIEW("http://");
+	Builder << GetHostName();
+	if (Port > 0)
+	{
+		Builder << TEXT(":") << Port;
+	}
+	return FString(Builder);
+}
 
 struct FZenServiceLink
 {
@@ -154,9 +182,57 @@ GetUtilityExecutableName()
 }
 
 static FString
+GetSystemInstallPath(const FSystemServiceSettings& InSettings)
+{
+	FString InstallPath = InSettings.InstallPath.IsEmpty() ? FPaths::Combine(FPlatformProcess::ApplicationSettingsDir(), TEXT("Zen/")) : InSettings.InstallPath;
+	return FPaths::ConvertRelativePathToFull(InstallPath);
+}
+
+static FString
+GetSystemServiceInstallPath(const FSystemServiceSettings& InSettings)
+{
+	return FPaths::ConvertRelativePathToFull(GetSystemInstallPath(InSettings), GetServiceExecutableName());
+}
+
+static FString
+GetSystemUtilityInstallPath(const FSystemServiceSettings& InSettings)
+{
+	return FPaths::ConvertRelativePathToFull(GetSystemInstallPath(InSettings), GetUtilityExecutableName());
+}
+
+static FString
+GetSystemServiceVersionCachePath(const FSystemServiceSettings& InSettings)
+{
+	FString InstallUtilityPath = GetSystemUtilityInstallPath(InSettings);
+	FString InstallVersionCache = FPaths::SetExtension(InstallUtilityPath, TEXT("version"));
+	return InstallVersionCache;
+}
+
+namespace Private
+{
+// For testing purposes. See comments on GetLocalInstallPathOverride() in ZenServerInterface.h.
+static FString LocalInstallPathOverride;
+
+void
+SetLocalInstallPathOverride(const FString& Path)
+{
+	checkf(LocalInstallPathOverride.IsEmpty() || Path.IsEmpty(), TEXT("Local Zen install path override already set to %s"), *LocalInstallPathOverride);
+	UE_LOG(LogZenServiceInstance, Display, TEXT("Setting local install path override to %s"), *Path);
+	LocalInstallPathOverride = Path;
+}
+
+FString
+GetLocalInstallPathOverride()
+{
+	return LocalInstallPathOverride;
+}
+
+}
+
+static FString
 GetLocalInstallPath()
 {
-	return FPaths::ConvertRelativePathToFull(FPaths::Combine(GetLocalZenRootPath(), TEXT("Zen\\Install")));
+	return Private::GetLocalInstallPathOverride().IsEmpty() ? FPaths::ConvertRelativePathToFull(FPaths::Combine(GetLocalZenRootPath(), TEXT("Zen\\Install"))) : Private::GetLocalInstallPathOverride();
 }
 
 static FString
@@ -248,61 +324,227 @@ GetInstallCrashpadHandlerFilePath(const FString& InTreePath)
 	return FPaths::ConvertRelativePathToFull(FPaths::Combine(GetLocalInstallPath(), FString(FPathViews::GetCleanFilename(InTreePath))));
 }
 
+#if PLATFORM_WINDOWS
+
+FString WriteMiniDump(HANDLE ProcessHandle, const FString& ExeName, const FString& OutputFolderPath)
+{
+	time_t rawtime;
+	struct tm timeinfo;
+
+	time(&rawtime);
+	localtime_s(&timeinfo, &rawtime);
+
+	FString FileName;
+	FileName.Appendf(TEXT("%s_Dump_%04d%02d%02d_%02d%02d%02d.dmp"),
+		*ExeName, timeinfo.tm_year + 1900, timeinfo.tm_mon, timeinfo.tm_mday, timeinfo.tm_hour, timeinfo.tm_min, timeinfo.tm_sec);
+
+	FString DumpPath = FPaths::Combine(OutputFolderPath, FileName);
+
+	HANDLE FileHandle = ::CreateFile(*DumpPath, GENERIC_WRITE, FILE_SHARE_WRITE, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+	if (FileHandle != INVALID_HANDLE_VALUE)
+	{
+		MINIDUMP_TYPE MinidumpType = (MINIDUMP_TYPE)(MiniDumpWithFullMemory | MiniDumpWithFullMemoryInfo | MiniDumpWithHandleData | MiniDumpWithThreadInfo);
+
+		const BOOL Result = MiniDumpWriteDump(ProcessHandle, GetProcessId(ProcessHandle), FileHandle, MinidumpType, NULL, NULL, NULL);
+		CloseHandle(FileHandle);
+		if (Result)
+		{
+			return DumpPath;
+		}
+	}
+	return FString{};
+}
+
+#endif // PLATFORM_WINDOWS
+
+static bool RunZenUtility(const FString& UtilityPath, const FString& CommandLine, FString& Output, int& ReturnCode)
+{
+	FString AbsoluteUtilityPath = UtilityPath;
+
+	// If we're running zen on Linux/Mac using 'sudo' or 'pkexec' we don't want to make those paths relative.
+	// In that case UtilityPath is 'pkexec'/'sudo' and the full path to the zen binary is already part of
+	// CommandLine.
+	if (AbsoluteUtilityPath.StartsWith(TEXT("zen")))
+	{
+		AbsoluteUtilityPath = FPaths::ConvertRelativePathToFull(UtilityPath);
+		FPaths::MakePlatformFilename(AbsoluteUtilityPath);
+	}
+
+	bool bLaunchDetached = true;
+	bool bLaunchHidden = true;
+	bool bLaunchReallyHidden = true;
+	uint32* OutProcessID = nullptr;
+	int32 PriorityModifier = 0;
+	void* PipeWriteChild = nullptr;
+	void* PipeReadChild = nullptr;
+
+	UE_LOG(LogZenServiceInstance, Display, TEXT("Launching zen utility '%s %s'."), *AbsoluteUtilityPath, *CommandLine);
+
+	if (!FPlatformProcess::CreatePipe(PipeReadChild, PipeWriteChild))
+	{
+		UE_LOG(LogZenServiceInstance, Warning, TEXT("Failed to create pipes for Zen child process - output may be incomplete"));
+	}
+
+	FProcHandle ZenUtilProc = FPlatformProcess::CreateProc(
+		*AbsoluteUtilityPath,
+		*CommandLine,
+		bLaunchDetached,
+		bLaunchHidden,
+		bLaunchReallyHidden,
+		OutProcessID,
+		PriorityModifier,
+		nullptr,
+		PipeWriteChild);
+
+	if (!ZenUtilProc.IsValid())
+	{
+		UE_LOG(LogZenServiceInstance, Warning, TEXT("Failed to launch zen utility '%s %s'"), *AbsoluteUtilityPath, *CommandLine);
+		return false;
+	}
+
+	bool DumpWritten = false;
+
+	double MaxWaitDuration = FApp::IsUnattended() ? 25.0 : 8.0;
+
+#if PLATFORM_LINUX
+	// Linux can require interactive password entry when installing system services, so increase the timeout
+	// if we're running this under 'sudo' or 'pkexec' rather than directly shelling out to zen
+	MaxWaitDuration = (UtilityPath.StartsWith("zen") ? MaxWaitDuration : 30.0);
+#endif
+
+	const uint64 StartTime = FPlatformTime::Cycles64();
+	while (FPlatformProcess::IsProcRunning(ZenUtilProc))
+	{
+		double Duration = FPlatformTime::ToSeconds64(FPlatformTime::Cycles64() - StartTime);
+		if (Duration >= 2.0)
+		{
+			if (Duration > 15.0)
+			{
+#if PLATFORM_WINDOWS
+				if (!DumpWritten)
+				{
+					const FString ZenExeName = FPaths::GetBaseFilename(UtilityPath);
+					const FString AutomationToolSavedDir = FPaths::Combine(FPaths::ConvertRelativePathToFull(FPaths::EngineDir()), TEXT("Programs"), TEXT("AutomationTool"), TEXT("Saved"), TEXT("Logs"));
+					const FString DumpPath = WriteMiniDump(ZenUtilProc.Get(), ZenExeName, AutomationToolSavedDir);
+					if (DumpPath.IsEmpty())
+					{
+						UE_LOG(LogZenServiceInstance, Warning, TEXT("Zen utility process has been running for %.1lf seconds without completing, failed to write minidump for zen utility to %s"), Duration, *AutomationToolSavedDir);
+					}
+					else
+					{
+						UE_LOG(LogZenServiceInstance, Warning, TEXT("Zen utility process has been running for %.1lf seconds without completing, wrote minidump for zen utility to %s"), Duration, *DumpPath);
+					}
+					DumpWritten = true;
+				}
+#endif // PLATFORM_WINDOWS
+			}
+
+			if (Duration >= MaxWaitDuration)
+			{
+				UE_LOG(LogZenServiceInstance, Warning, TEXT("Zen utility process has been running for %.1lf seconds without completing, aborting."), Duration);
+				FPlatformProcess::TerminateProc(ZenUtilProc);
+				FPlatformProcess::CloseProc(ZenUtilProc);
+				return false;
+			}
+			UE_LOG(LogZenServiceInstance, Display, TEXT("Zen utility process has been running for %.1lf seconds without completing, still waiting..."), Duration);
+			FPlatformProcess::Sleep(1.0f);
+		}
+		else if (Duration >= 0.2f)
+		{
+			FPlatformProcess::Sleep(0.1f);
+		}
+		else
+		{
+			FPlatformProcess::Sleep(0.05f);
+		}
+	}
+
+	double Duration = FPlatformTime::ToSeconds64(FPlatformTime::Cycles64() - StartTime);
+
+	bool GetReturnCodeSucceeded = FPlatformProcess::GetProcReturnCode(ZenUtilProc, &ReturnCode);
+	Output = FPlatformProcess::ReadPipe(PipeReadChild);
+
+	if (Output.IsEmpty())
+	{
+		UE_LOG(LogZenServiceInstance, Warning, TEXT("Zen utility process completed after %.3lf seconds but no output was available"), Duration);
+	}
+
+	FPlatformProcess::CloseProc(ZenUtilProc);
+
+	if (GetReturnCodeSucceeded)
+	{
+		return true;
+	}
+	else
+	{
+		UE_LOG(LogZenServiceInstance, Warning, TEXT("Zen utility process completed after %.3lf seconds but failed to fetch return code of process"), Duration);
+		return false;
+	}
+}
+
+static bool RunZenUtilityElevated(const FString& UtilityPath, const FString& CommandLine, FString& Output, int& ReturnCode)
+{
+	FString ElevatedCommandLine;
+	FString ElevatedUtilityPath;
+
+#if PLATFORM_WINDOWS
+	ElevatedUtilityPath = UtilityPath;
+	ElevatedCommandLine = TEXT("--allow-elevation ") + CommandLine;
+#endif
+#if PLATFORM_LINUX
+	ElevatedCommandLine = UtilityPath + TEXT(" ") + CommandLine;
+	ElevatedUtilityPath = TEXT("pkexec");
+#endif
+
+	return RunZenUtility(ElevatedUtilityPath, ElevatedCommandLine, Output, ReturnCode);
+}
 
 static bool GetZenVersion(const FString& UtilityPath, const FString& ServicePath, FZenVersion& OutVersion)
 {
-	FString AbsoluteUtilityPath = FPaths::ConvertRelativePathToFull(UtilityPath);
-	FMonitoredProcess MonitoredUtilityProcess(AbsoluteUtilityPath, TEXT("version --detailed"), FPaths::GetPath(UtilityPath), true);
+	FString TempOutputFilePath = FPaths::CreateTempFilename(FPlatformProcess::UserTempDir(), TEXT("zenversion"));
+	FPaths::MakePlatformFilename(TempOutputFilePath);
 
-	bool bLaunched = MonitoredUtilityProcess.Launch();
-	if (!bLaunched)
+	ON_SCOPE_EXIT
 	{
-		UE_LOG(LogZenServiceInstance, Warning, TEXT("Failed to launch zen utility to gather version data: '%s'."), *UtilityPath);
+		IFileManager& FileManager = IFileManager::Get();
+		bool DeleteResult = FileManager.Delete(*TempOutputFilePath, false, false, true);
+	};
+
+	TStringBuilder<512> Args;
+	Args << TEXTVIEW("version --detailed --output-path \"");
+	Args << TempOutputFilePath;
+	Args << TEXTVIEW("\"");
+
+	FString Output;
+	int ReturnCode;
+	if (!RunZenUtility(UtilityPath, *Args, Output, ReturnCode) || ReturnCode != 0)
+	{
+		UE_LOG(LogZenServiceInstance, Warning, TEXT("Zen utility process completed but failed with error code %d"), ReturnCode);
 		return false;
 	}
 
-	const uint64 StartTime = FPlatformTime::Cycles64();
-	while (MonitoredUtilityProcess.Update())
+	if (!FPaths::FileExists(TempOutputFilePath))
 	{
-		double Duration = FPlatformTime::ToSeconds64(FPlatformTime::Cycles64() - StartTime);
-		if (Duration > 10.0)
-		{
-			MonitoredUtilityProcess.Cancel(true);
-			UE_LOG(LogZenServiceInstance, Warning, TEXT("Cancelled launch of zen utility for gathering version data: '%s' due to timeout."), *UtilityPath);
-
-			// Wait for execution to be terminated
-			while (MonitoredUtilityProcess.Update())
-			{
-				Duration = FPlatformTime::ToSeconds64(FPlatformTime::Cycles64() - StartTime);
-				if (Duration > 15.0)
-				{
-					UE_LOG(LogZenServiceInstance, Warning, TEXT("Cancelled launch of zen utility for gathering version data: '%s'. Failed waiting for termination."), *UtilityPath);
-					break;
-				}
-				FPlatformProcess::Sleep(0.2f);
-			}
-
-			FString OutputString = MonitoredUtilityProcess.GetFullOutputWithoutDelegate();
-			UE_LOG(LogZenServiceInstance, Warning, TEXT("Launch of zen utility for gathering version data: '%s' failed. Output: '%s'"), *UtilityPath, *OutputString);
-			return false;
-		}
-		FPlatformProcess::Sleep(0.1f);
-	}
-
-	FString OutputString = MonitoredUtilityProcess.GetFullOutputWithoutDelegate();
-	if (MonitoredUtilityProcess.GetReturnCode() != 0)
-	{
-		UE_LOG(LogZenServiceInstance, Warning, TEXT("Unexpected return code after launch of zen utility for gathering version data: '%s' (%d). Output: '%s'"), *UtilityPath, MonitoredUtilityProcess.GetReturnCode(), *OutputString);
+		UE_LOG(LogZenServiceInstance, Warning, TEXT("Zen utility process completed successfully but failed to produce an output file to '%s'"), *TempOutputFilePath);
 		return false;
 	}
 
-	FString VersionOutputString = OutputString.TrimStartAndEnd();
+	FString VersionString;
+	if (!FFileHelper::LoadFileToString(VersionString, *TempOutputFilePath))
+	{
+		UE_LOG(LogZenServiceInstance, Warning, TEXT("Zen utility process completed successfully but failed to read output file at '%s'"), *TempOutputFilePath);
+		return false;
+	}
+
+	FString VersionOutputString = VersionString.TrimStartAndEnd();
 
 	if (!OutVersion.TryParse(*VersionOutputString))
 	{
-		UE_LOG(LogZenServiceInstance, Warning, TEXT("Invalid version information after launch of zen utility for gathering version data: '%s' (`%s`)"), *UtilityPath, *VersionOutputString);
+		UE_LOG(LogZenServiceInstance, Warning, TEXT("Zen utility process completed successfully but output file is malformed : '%s'"), *VersionString);
 		return false;
 	}
+
+	UE_LOG(LogZenServiceInstance, Display, TEXT("Zen utility process completed successfully, version: '%s'"), *VersionString);
 	return true;
 }
 
@@ -325,19 +567,24 @@ GetZenVersion(const FString& UtilityPath, const FString& ServicePath, const FStr
 			FZenVersion CachedVersion;
 			if (CachedVersion.TryParse(*VersionFileContents))
 			{
+				UE_LOG(LogZenServiceInstance, Display, TEXT("Read zen version cache file from '%s', version: '%s'"), *VersionCachePath, *VersionFileContents);
 				return CachedVersion;
 			}
 		}
 	}
-	auto GetFallbackVersion = [UtilityExecutableModificationTime, ServiceExecutableModificationTime]()
+	auto GetFallbackVersion = [UtilityExecutableModificationTime, ServiceExecutableModificationTime, &UtilityPath]()
 		{
 			FZenVersion FallbackVersion;
 			if (UtilityExecutableModificationTime > ServiceExecutableModificationTime)
 			{
 				FallbackVersion.Details = UtilityExecutableModificationTime.ToString();
-				return FallbackVersion;
 			}
-			FallbackVersion.Details = ServiceExecutableModificationTime.ToString();
+			else
+			{
+				FallbackVersion.Details = ServiceExecutableModificationTime.ToString();
+			}
+			FString VersionString = FallbackVersion.ToString();
+			UE_LOG(LogZenServiceInstance, Display, TEXT("Using legacy zen version for '%s', version: '%s'"), *UtilityPath, *VersionString);
 			return FallbackVersion;
 		};
 
@@ -345,12 +592,8 @@ GetZenVersion(const FString& UtilityPath, const FString& ServicePath, const FStr
 	FZenVersion Version;
 	if (!GetZenVersion(UtilityPath, ServicePath, Version))
 	{
-		UE_LOG(LogZenServiceInstance, Warning, TEXT("Unable to determine version using zen utility executable path: '%s'. Retrying..."), *UtilityPath);
-		if (!GetZenVersion(UtilityPath, ServicePath, Version))
-		{
-			checkf(false, TEXT("Unable to determine version using zen utility executable path: '%s'."), *UtilityPath);
-			Version = GetFallbackVersion();
-		}
+		UE_LOG(LogZenServiceInstance, Warning, TEXT("Unable to determine version using zen utility executable path: '%s'. Using legacy version check."), *UtilityPath);
+		Version = GetFallbackVersion();
 	}
 	FFileHelper::SaveStringToFile(Version.ToString(), *VersionCachePath);
 	return Version;
@@ -375,7 +618,7 @@ PromptUserToSyncInTreeVersion(const FString& ServerFilePath)
 }
 
 static bool
-IsInstallVersionOutOfDate(const FString& InTreeUtilityPath, const FString& InstallUtilityPath, const FString& InTreeServicePath, const FString& InstallServicePath, const FString& InTreeVersionCache, const FString& InstallVersionCache)
+IsInstallVersionOutOfDate(const FString& InTreeUtilityPath, const FString& InstallUtilityPath, const FString& InTreeServicePath, const FString& InstallServicePath, const FString& InTreeVersionCache, const FString& InstallVersionCache, FZenVersion& OutWantedVersion)
 {
 	IFileManager& FileManager = IFileManager::Get();
 	if (!FileManager.FileExists(*InTreeUtilityPath) || !FileManager.FileExists(*InTreeServicePath))
@@ -392,6 +635,7 @@ IsInstallVersionOutOfDate(const FString& InTreeUtilityPath, const FString& Insta
 	if (!FileManager.FileExists(*InstallUtilityPath) || !FileManager.FileExists(*InstallServicePath))
 	{
 		UE_LOG(LogZenServiceInstance, Log, TEXT("No installation found at '%s'"), *InstallServicePath);
+		OutWantedVersion = InTreeVersion;
 		return true;
 	}
 	FZenVersion InstallVersion = GetZenVersion(InstallUtilityPath, InstallServicePath, InstallVersionCache);
@@ -400,11 +644,13 @@ IsInstallVersionOutOfDate(const FString& InTreeUtilityPath, const FString& Insta
 	if (InstallVersion < InTreeVersion)
 	{
 		UE_LOG(LogZenServiceInstance, Log, TEXT("Installed version at '%s' (%s) is older than '%s' (%s)"), *InstallServicePath, *InstallVersion.ToString(), *InTreeServicePath, *InTreeVersion.ToString());
+		OutWantedVersion = InTreeVersion;
 		return true;
 	}
 	if (FParse::Param(FCommandLine::Get(), TEXT("ForceZenInstall")))
 	{
 		UE_LOG(LogZenServiceInstance, Display, TEXT("Forcing install from '%s' (%s) over '%s' (%s)"), *InTreeServicePath, *InTreeVersion.ToString(), *InstallServicePath, *InstallVersion.ToString());
+		OutWantedVersion = InTreeVersion;
 		return true;
 	}
 	return false;
@@ -719,6 +965,25 @@ PromptUserUnableToDetermineValidDataPath()
 }
 
 static void
+PromptUserInvalidSystemServiceDataPath()
+{
+#if !IS_PROGRAM
+	if (!FApp::IsUnattended() && !IsRunningCommandlet() && !GIsRunningUnattendedScript)
+	{
+		FString LogDirPath = FPaths::ConvertRelativePathToFull(FPaths::ProjectLogDir());
+		FText ZenInvalidDataPathPromptTitle = NSLOCTEXT("Zen", "Zen_InvalidDataPathPromptTitle", "No Valid Data Path Configuration");
+		FText ZenInvalidDataPathPromptText = FText::Format(NSLOCTEXT("Zen", "Zen_InvalidSystemServiceDataPathPromptText", "Unreal Zen Storage Server can not determine a valid data path.\nPlease check the log in '{0}' for details.\nFalling back to Zen AutoLaunch or ConnectExisting settings."), FText::FromString(LogDirPath));
+		FPlatformMisc::MessageBoxExt(EAppMsgType::Ok, *ZenInvalidDataPathPromptText.ToString(), *ZenInvalidDataPathPromptTitle.ToString());
+	}
+	else
+#endif
+	{
+		// Just log as there is no one to show a message
+		UE_LOG(LogZenServiceInstance, Warning, TEXT("Unreal Zen Storage Server is unable to determine a valid data path for the system service."));
+	}
+}
+
+static void
 PromptUserAboutInvalidValidDataPathConfiguration(const FString& UsedDataPath)
 {
 #if !IS_PROGRAM
@@ -913,6 +1178,32 @@ void FServicePluginSettings::WriteToCompactBinary(FCbWriter& Writer) const
 	Writer.EndObject();
 }
 
+static TOptional<FSystemServiceSettings> ReadSystemServiceSettingsFromConfig()
+{
+	const TCHAR* SystemServiceConfigSection = TEXT("Zen.SystemService");
+	FSystemServiceSettings SystemServiceSettings;
+	bool bHasInvalidPathConfigurations = false;
+	bool bIsDefaultDataPath = false;
+
+	if (!DetermineDataPath(SystemServiceConfigSection, SystemServiceSettings.DataPath, bHasInvalidPathConfigurations, bIsDefaultDataPath))
+	{
+		PromptUserInvalidSystemServiceDataPath();
+		return {};
+	}
+	else if (bHasInvalidPathConfigurations)
+	{
+		PromptUserAboutInvalidValidDataPathConfiguration(SystemServiceSettings.DataPath);
+	}
+
+	GConfig->GetString(SystemServiceConfigSection, TEXT("InstallPath"), SystemServiceSettings.InstallPath, GEngineIni);
+	GConfig->GetString(SystemServiceConfigSection, TEXT("ExtraArgs"), SystemServiceSettings.ExtraArgs, GEngineIni);
+	GConfig->GetBool(SystemServiceConfigSection, TEXT("AllowRemoteNetworkService"), SystemServiceSettings.bAllowRemoteNetworkService, GEngineIni);
+	EnsureEditorSettingsConfigLoaded();
+	GConfig->GetBool(TEXT("/Script/UnrealEd.CrashReportsPrivacySettings"), TEXT("bSendUnattendedBugReports"), SystemServiceSettings.bSendUnattendedBugReports, GEditorSettingsIni);
+
+	return TOptional<FSystemServiceSettings>(SystemServiceSettings);
+}
+
 bool
 FServiceSettings::ReadFromConfig()
 {
@@ -920,6 +1211,17 @@ FServiceSettings::ReadFromConfig()
 	const TCHAR* ConfigSection = TEXT("Zen");
 	bool bAutoLaunch = true;
 	GConfig->GetBool(ConfigSection, TEXT("AutoLaunch"), bAutoLaunch, GEngineIni);
+	GConfig->GetBool(ConfigSection, TEXT("SystemService"), bSystemService, GEngineIni);
+
+	if (bSystemService)
+	{
+		TOptional<FSystemServiceSettings> Settings = ReadSystemServiceSettingsFromConfig();
+		if (Settings)
+		{
+			bSystemService = true;
+			SystemServiceSettings = *Settings;
+		}
+	}
 
 	if (bAutoLaunch)
 	{
@@ -1016,6 +1318,21 @@ FServiceSettings::ReadFromCompactBinary(FCbFieldView Field)
 {
 	if (Field.IsObject())
 	{
+		if (bool bSystemServiceValue = Field["bSystemService"].AsBool())
+		{
+			bSystemService = true;
+
+			if (FCbObjectView SystemSettingsObject = Field["SystemServiceSettings"].AsObjectView())
+			{
+				SystemServiceSettings.DataPath = FString(SystemSettingsObject["DataPath"].AsString());
+				SystemServiceSettings.ExtraArgs = FString(SystemSettingsObject["ExtraArgs"].AsString());
+				SystemServiceSettings.DesiredPort = SystemSettingsObject["DesiredPort"].AsInt16();
+				SystemServiceSettings.InstallPath = FString(SystemSettingsObject["InstallPath"].AsString());
+				SystemServiceSettings.bAllowRemoteNetworkService = SystemSettingsObject["AllowRemoteNetworkService"].AsBool();
+				SystemServiceSettings.bSendUnattendedBugReports = SystemSettingsObject["SendUnattendedBugReports"].AsBool();
+			}
+		}
+
 		if (bool bAutoLaunchValue = Field["bAutoLaunch"].AsBool())
 		{
 			if (!TryApplyAutoLaunchOverride())
@@ -1078,6 +1395,14 @@ FServiceSettings::ReadFromURL(FStringView InstanceURL)
 		InstanceURL.RightChopInline(7);
 	}
 
+	// Is the given URL perhaps a Unix domain socket path?
+	if (InstanceURL.EndsWith(TEXT(".sock")))
+	{
+		ConnectExistingSettings.HostName = InstanceURL;
+		ConnectExistingSettings.Port = 0;
+		return true;
+	}
+
 	int32 PortDelimIndex = INDEX_NONE;
 	InstanceURL.FindLastChar(TEXT(':'), PortDelimIndex);
 	if (PortDelimIndex != INDEX_NONE)
@@ -1098,6 +1423,20 @@ FServiceSettings::WriteToCompactBinary(FCbWriter& Writer) const
 {
 	bool bAutoLaunch = IsAutoLaunch();
 	Writer << "bAutoLaunch" << bAutoLaunch;
+	Writer << "bSystemService" << IsSystemService();
+
+	if (bSystemService)
+	{
+		Writer.BeginObject("SystemServiceSettings");
+		Writer << "DataPath" << SystemServiceSettings.DataPath;
+		Writer << "ExtraArgs" << SystemServiceSettings.ExtraArgs;
+		Writer << "DesiredPort" << SystemServiceSettings.DesiredPort;
+		Writer << "InstallPath" << SystemServiceSettings.InstallPath;
+		Writer << "SendUnattendedBugReports" << SystemServiceSettings.bSendUnattendedBugReports;
+		Writer << "AllowRemoteNetworkService" << SystemServiceSettings.bAllowRemoteNetworkService;
+		Writer.EndObject();
+	}
+
 	if (bAutoLaunch)
 	{
 		const FServiceAutoLaunchSettings& AutoLaunchSettings = SettingsVariant.Get<FServiceAutoLaunchSettings>();
@@ -1325,7 +1664,7 @@ static bool ShutDownZenServerProcessLockingDataDir(const FString& DataPath, doub
 				}
 				else
 				{
-					UE_LOG(LogZenServiceInstance, Warning, TEXT("Timed out waiting for shut down of zensever process using lock file '%s' with effective port %u"), *LockFilePath, EffectivePort);
+					UE_LOG(LogZenServiceInstance, Warning, TEXT("Timed out waiting for shut down of zenserver process using lock file '%s' with effective port %u"), *LockFilePath, EffectivePort);
 					break;
 				}
 			}
@@ -1387,23 +1726,29 @@ IsZenProcessUsingDataDir(const TCHAR* LockFilePath, ZenLockFileData* OutLockFile
 }
 
 static FString
-DetermineCmdLineWithoutTransientComponents(const FServiceAutoLaunchSettings& InSettings, int16 OverrideDesiredPort)
+DetermineCmdLineWithoutTransientComponents(const FString& DataPath, const FString& ExtraArgs, const TArray<FServicePluginSettings>& Plugins, bool bSendUnattendedBugReports, bool bAllowRemoteNetworkService, int16 OverrideDesiredPort)
 {
-	FString PlatformDataPath(InSettings.DataPath);
+	FString PlatformDataPath(DataPath);
 	FPaths::MakePlatformFilename(PlatformDataPath);
 
+	int32 SpaceIndex = INDEX_NONE;
+	if (PlatformDataPath.FindChar(' ', SpaceIndex))
+	{
+		PlatformDataPath = TEXT("\"") + PlatformDataPath + TEXT("\"");
+	}
+
 	FString Parms;
-	Parms.Appendf(TEXT("--port %d --data-dir \"%s\""),
+	Parms.Appendf(TEXT("--port %d --data-dir %s"),
 		OverrideDesiredPort,
 		*PlatformDataPath);
 
-	if (!InSettings.ExtraArgs.IsEmpty())
+	if (!ExtraArgs.IsEmpty())
 	{
 		Parms.AppendChar(TEXT(' '));
-		Parms.Append(InSettings.ExtraArgs);
+		Parms.Append(ExtraArgs);
 	}
 
-	if (!InSettings.Plugins.IsEmpty())
+	if (!Plugins.IsEmpty())
 	{
 		Parms.AppendChar(TEXT(' '));
 		Parms.Appendf(TEXT("--plugins-config \"%s\""),
@@ -1430,12 +1775,12 @@ DetermineCmdLineWithoutTransientComponents(const FServiceAutoLaunchSettings& InS
 		}
 	}
 
-	if (!InSettings.bSendUnattendedBugReports)
+	if (!bSendUnattendedBugReports)
 	{
 		Parms.Append(TEXT(" --no-sentry"));
 	}
 
-	if (!InSettings.bAllowRemoteNetworkService)
+	if (!bAllowRemoteNetworkService)
 	{
 		Parms.Append(TEXT(" --http-forceloopback"));
 	}
@@ -1625,6 +1970,27 @@ StartLocalService(const FZenLocalServiceRunContext& Context, FStringView Transie
 		int32 PriorityModifier = 0;
 		void* PipeWriteChild = nullptr;
 		void* PipeReadChild = nullptr;
+#if PLATFORM_MAC
+		int devnullfd = open("/dev/null", O_WRONLY);
+		void* NullPipe = [[NSFileHandle alloc] initWithFileDescriptor: devnullfd];
+		PipeWriteChild = NullPipe;
+		ON_SCOPE_EXIT
+		{
+			close([(NSFileHandle*)NullPipe fileDescriptor]);
+			[(NSFileHandle*)NullPipe release];
+			close(devnullfd);
+		};
+#elif PLATFORM_UNIX
+		int devnullfd = open("/dev/null", O_WRONLY);
+		void* NullPipe = new FPipeHandle(devnullfd, devnullfd);
+		PipeWriteChild = NullPipe;
+		ON_SCOPE_EXIT
+		{
+			FPipeHandle * PipeHandle = reinterpret_cast< FPipeHandle* >(NullPipe);
+			delete PipeHandle;
+			close(devnullfd);
+		};
+#endif
 		Proc = FPlatformProcess::CreateProc(
 			*Context.GetExecutable(),
 			*Parms,
@@ -1653,6 +2019,9 @@ StartLocalService(const FZenLocalServiceRunContext& Context)
 		return false;
 	}
 	TransientParms.Appendf(TEXT(" --child-id %s"), *StartupEventName);
+#if PLATFORM_MAC || PLATFORM_UNIX
+	TransientParms.Append(TEXT(" --detach"));
+#endif
 
 	FProcHandle Proc = StartLocalService(Context, TransientParms);
 	if (Proc.IsValid())
@@ -1889,13 +2258,13 @@ const FString FZenServiceInstance::GetPath() const
 	{
 		return Settings.SettingsVariant.Get<FServiceAutoLaunchSettings>().DataPath;
 	}
-	return GetURL();
+	return GetEndpoint().GetURL();
 }
 
 bool
 FZenServiceInstance::IsServiceRunning()
 {
-	return !Settings.IsAutoLaunch() || bHasLaunchedLocal;
+	return !Settings.IsAutoLaunch() || bHasLaunchedLocal || bHasLaunchedSystemService;
 }
 
 bool
@@ -1912,14 +2281,12 @@ FZenServiceInstance::PingService(uint32_t AttemptCount)
 	{
 		Attempt++;
 
-		TStringBuilder<128> ZenDomain;
-		ZenDomain << HostName << TEXT(":") << Port;
-		Zen::FZenHttpRequest Request(ZenDomain, false, 500);
+		Zen::FZenHttpRequest Request(Endpoint, false, 500);
 		Zen::FZenHttpRequest::Result Result = Request.PerformBlockingDownload(TEXTVIEW("health/ready"), nullptr, Zen::EContentType::Text);
 		
 		if (Result == Zen::FZenHttpRequest::Result::Success && Zen::IsSuccessCode(Request.GetResponseCode()))
 		{
-			UE_LOGFMT(LogZenServiceInstance, Display, "Unreal Zen Storage Server HTTP service at {Domain} status: {Response}.", ZenDomain, Request.GetResponseAsString());
+			UE_LOGFMT(LogZenServiceInstance, Display, "Unreal Zen Storage Server HTTP service at {Domain} status: {Response}.", Endpoint.GetURL(), Request.GetResponseAsString());
 			return true;
 		}
 
@@ -1927,13 +2294,13 @@ FZenServiceInstance::PingService(uint32_t AttemptCount)
 		{
 			if (Attempt == AttemptCount)
 			{
-				UE_LOGFMT(LogZenServiceInstance, Warning, "Unable to reach Unreal Zen Storage Server HTTP service at {Domain}. Status: {Code}. Response: {Response}", ZenDomain, Request.GetResponseCode(), Request.GetResponseAsString());
+				UE_LOGFMT(LogZenServiceInstance, Warning, "Unable to reach Unreal Zen Storage Server HTTP service at {Domain}. Status: {Code}. Response: {Response}", Endpoint.GetURL(), Request.GetResponseCode(), Request.GetResponseAsString());
 				break;
 			}
 		}
 		else
 		{
-			UE_LOGFMT(LogZenServiceInstance, Display, "Unable to reach Unreal Zen Storage Server HTTP service at {Domain}. Status: {Code}. Response: {Response}", ZenDomain, Request.GetResponseCode(), Request.GetResponseAsString());
+			UE_LOGFMT(LogZenServiceInstance, Display, "Unable to reach Unreal Zen Storage Server HTTP service at {Domain}. Status: {Code}. Response: {Response}", Endpoint.GetURL(), Request.GetResponseCode(), Request.GetResponseAsString());
 			break;
 		}
 	}
@@ -1981,6 +2348,8 @@ FZenServiceInstance::TryRecovery()
 			{
 				UE_LOG(LogZenServiceInstance, Display, TEXT("Local ZenServer recovery being attempted..."));
 
+				uint16 Port = GetEndpoint().GetPort();
+
 				bool bShutdownExistingInstance = true;
 				{
 					const ZenServerState ServerState(/* ReadOnly */true);
@@ -1999,7 +2368,8 @@ FZenServiceInstance::TryRecovery()
 					return false;
 				}
 
-				AutoLaunch(Settings.SettingsVariant.Get<FServiceAutoLaunchSettings>(), ExecutablePath, ExecutionContextFilePath, HostName, Port);
+				AutoLaunch(Settings.SettingsVariant.Get<FServiceAutoLaunchSettings>(), ExecutablePath, ExecutionContextFilePath, Endpoint);
+				Port = GetEndpoint().GetPort();
 
 				FDateTime StartedWaitingForHealth = FDateTime::UtcNow();
 				bLastRecoveryResult = PingService(1);
@@ -2015,7 +2385,7 @@ FZenServiceInstance::TryRecovery()
 					FPlatformProcess::Sleep(0.5f);
 					if (!IsZenProcessUsingEffectivePort(Port))
 					{
-						AutoLaunch(Settings.SettingsVariant.Get<FServiceAutoLaunchSettings>(), ExecutablePath, ExecutionContextFilePath, HostName, Port);
+						AutoLaunch(Settings.SettingsVariant.Get<FServiceAutoLaunchSettings>(), ExecutablePath, ExecutionContextFilePath, Endpoint);
 					}
 					bLastRecoveryResult = PingService(1);
 				}
@@ -2039,6 +2409,7 @@ FZenServiceInstance::TryRecovery()
 bool
 FZenServiceInstance::AddSponsorProcessIDs(TArrayView<uint32> SponsorProcessIDs)
 {
+	uint16 Port = GetEndpoint().GetPort();
 	ZenServerState State(/*bReadOnly*/ false);
 	ZenServerState::ZenServerEntry* Entry = State.LookupByEffectiveListenPort(Port);
 	if (Entry)
@@ -2062,9 +2433,62 @@ FZenServiceInstance::GetAutoLaunchedPort()
 	return AutoLaunchedPort;
 }
 
+static bool UninstallSystemService(FString UtilityPath);
+static void PromptUserOfFailedSystemServiceUninstall();
+
+static bool IsDefaultInstanceSystemService()
+{
+	check(GConfig && GConfig->IsReadyForUse());
+	const TCHAR* ConfigSection = TEXT("Zen");
+	bool bSystemService = false;
+	GConfig->GetBool(ConfigSection, TEXT("SystemService"), bSystemService, GEngineIni);
+
+	return bSystemService;
+}
+
+static bool IsDefaultInstanceAutoLaunch()
+{
+	check(GConfig && GConfig->IsReadyForUse());
+	const TCHAR* ConfigSection = TEXT("Zen");
+	bool bAutoLaunch = false;
+	GConfig->GetBool(ConfigSection, TEXT("AutoLaunch"), bAutoLaunch, GEngineIni);
+
+	return bAutoLaunch;
+}
+
 void
 FZenServiceInstance::Initialize()
 {
+	if (Settings.IsSystemService())
+	{
+		if (ConditionalUpdateSystemServiceInstall(Settings.SystemServiceSettings))
+		{
+			return;
+		}
+
+		Settings.bSystemService = false;
+	}
+
+	// Creating a FSystemWideCriticalSection can sometimes fail if we haven't created
+	// ApplicationSettingsDir, as it attempts to take a file lock on a file in that
+	// directory. So we ensure it's created here before using FSystemWideCriticalSection.
+	IFileManager& FileManager = IFileManager::Get();
+	FileManager.MakeDirectory(FPlatformProcess::ApplicationSettingsDir());
+
+	if (!IsDefaultInstanceSystemService() && IsDefaultInstanceAutoLaunch())
+	{
+		FSystemWideCriticalSection InstallCriticalSection(TEXT("ZenServerInstall"), FTimespan::FromSeconds(FApp::IsUnattended() ? 30.0 : 10.0));
+		if (!InstallCriticalSection.IsValid())
+		{
+			PromptUserOfFailedSystemServiceUninstall();
+		}
+
+		if (!UninstallSystemService(GetInTreeUtilityPath()))
+		{
+			PromptUserOfFailedSystemServiceUninstall();
+		}
+	}
+
 	if (Settings.IsAutoLaunch())
 	{
 		uint64 ZenAutoLaunchStartTime = FPlatformTime::Cycles64();
@@ -2076,20 +2500,23 @@ FZenServiceInstance::Initialize()
 			const FString ExecutionContextFilePath = GetServiceRunContextPath();
 
 			int LaunchAttempts = 0;
-			const FTimespan MaximumWaitForHealth = FTimespan::FromSeconds(20);
+			const FTimespan MaximumWaitForHealth = FTimespan::FromSeconds(30);
 
 			FDateTime StartedWaitingForHealth = FDateTime::UtcNow();
 			while (true)
 			{
 				{
-					FSystemWideCriticalSection RecoveryCriticalSection(TEXT("ZenServerLaunch"), FTimespan::FromSeconds(5));
+					FSystemWideCriticalSection RecoveryCriticalSection(TEXT("ZenServerLaunch"), FTimespan::FromSeconds(FApp::IsUnattended() ? 15.0 : 5.0));
 					if (!RecoveryCriticalSection.IsValid())
 					{
-						UE_LOG(LogZenServiceInstance, Warning, TEXT("Local ZenServer AutoLaunch initialization timed out waiting for other process to complete startup/recovery"));
+						FTimespan WaitForRecovery = FDateTime::UtcNow() - StartedWaitingForHealth;
+						UE_LOG(LogZenServiceInstance, Display, TEXT("Local ZenServer AutoLaunch initialization still waiting for other process to complete startup/recovery, waited %.3lf seconds"), WaitForRecovery.GetTotalSeconds());
 					}
 					else
 					{
-						bHasLaunchedLocal = AutoLaunch(AutoLaunchSettings, ExecutablePath, ExecutionContextFilePath, HostName, Port);
+						uint16 Port = GetEndpoint().GetPort();
+
+						bHasLaunchedLocal = AutoLaunch(AutoLaunchSettings, ExecutablePath, ExecutionContextFilePath, Endpoint);
 						if (bHasLaunchedLocal)
 						{
 							const ZenServerState State(/*ReadOnly*/true);
@@ -2098,7 +2525,7 @@ FZenServiceInstance::Initialize()
 							{
 								AutoLaunchedPid = RunningEntry->Pid.load(std::memory_order_relaxed);
 							}
-							AutoLaunchedPort = Port;
+							AutoLaunchedPort = GetEndpoint().GetPort();
 							bIsRunningLocally = true;
 							if (PingService(2))
 							{
@@ -2110,14 +2537,14 @@ FZenServiceInstance::Initialize()
 
 				++LaunchAttempts;
 				FTimespan WaitForHealth = FDateTime::UtcNow() - StartedWaitingForHealth;
-				if ((WaitForHealth > MaximumWaitForHealth) && (LaunchAttempts > 1))
+				if ((WaitForHealth > MaximumWaitForHealth) && (LaunchAttempts > 2))
 				{
 					bHasLaunchedLocal = false;
 					bIsRunningLocally = false;
-					UE_LOG(LogZenServiceInstance, Warning, TEXT("Local ZenServer AutoLaunch initialization timed out waiting for service to become healthy"));
+					UE_LOG(LogZenServiceInstance, Warning, TEXT("Local ZenServer AutoLaunch initialization timed out waiting for service to become healthy, waited %.3lf seconds"), WaitForHealth.GetTotalSeconds());
 					break;
 				}
-				UE_LOG(LogZenServiceInstance, Log, TEXT("Awaiting ZenServer readiness"));
+				UE_LOG(LogZenServiceInstance, Log, TEXT("Awaiting ZenServer readiness, waited for %.3lf seconds"), WaitForHealth.GetTotalSeconds());
 				FPlatformProcess::Sleep(0.5f);
 			}
 		}
@@ -2127,11 +2554,27 @@ FZenServiceInstance::Initialize()
 	else
 	{
 		const FServiceConnectSettings& ConnectExistingSettings = Settings.SettingsVariant.Get<FServiceConnectSettings>();
-		HostName = ConnectExistingSettings.HostName;
-		Port = ConnectExistingSettings.Port;
-		bIsRunningLocally = IsLocalHost(HostName);
+		bIsRunningLocally = IsLocalHost(ConnectExistingSettings.HostName);
+		Endpoint = FZenServiceEndpoint(ConnectExistingSettings.HostName, ConnectExistingSettings.Port);
 	}
-	URL = WriteToString<64>(TEXT("http://"), HostName, TEXT(":"), Port, TEXT("/"));
+}
+
+static void
+PromptUserNeedsElevatedPermissions()
+{
+#if !IS_PROGRAM
+	if (!FApp::IsUnattended() && !IsRunningCommandlet() && !GIsRunningUnattendedScript)
+	{
+		FText ZenPermissionsPromptTitle = NSLOCTEXT("Zen", "Zen_PermissionsPromptTitle", "Administrator permissions required");
+		FText ZenPermissionsPromptText = NSLOCTEXT("Zen", "Zen_PermissionsPromptText", "Unable to update Unreal Zen Storage Server. Updating the installed system service requires administrator privileges.");
+		FPlatformMisc::MessageBoxExt(EAppMsgType::Ok, *ZenPermissionsPromptText.ToString(), *ZenPermissionsPromptTitle.ToString());
+	}
+	else
+#endif
+	{
+		// Just log as there is no one to show a message
+		UE_LOG(LogZenServiceInstance, Warning, TEXT("Unable to update Unreal Zen Storage Server. Updating the installed system service requires administrator privileges."));
+	}
 }
 
 static void
@@ -2186,6 +2629,384 @@ PromptUserOfFailedShutDownOfExistingProcess(uint16 Port)
 		// Just log as there is no one to show a message
 		UE_LOG(LogZenServiceInstance, Warning, TEXT("Unreal Zen Storage Server Failed to auto launch, failed to shut down currently running service using port %u"), Port);
 	}
+}
+
+static void
+PromptUserOfFailedSystemServiceInstall()
+{
+#if !IS_PROGRAM
+	if (!FApp::IsUnattended() && !IsRunningCommandlet() && !GIsRunningUnattendedScript)
+	{
+		FText ZenInstallSystemServiceFailurePromptTitle = NSLOCTEXT("Zen", "Zen_SystemServiceInstallFailurePromptTitle", "Failed to install system service");
+		FText ZenInstallSystemServiceFailurePromptText = NSLOCTEXT("Zen", "Zen_SystemServiceInstallFailurePromptText", "Unreal Zen Storage Server failed to install as a system service. Zen will run using AutoLaunch or ConnectExisting settings.");
+		FPlatformMisc::MessageBoxExt(EAppMsgType::Ok, *ZenInstallSystemServiceFailurePromptText.ToString(), *ZenInstallSystemServiceFailurePromptTitle.ToString());
+	}
+	else
+#endif
+	{
+		// Just log as there is no one to show a message
+		UE_LOG(LogZenServiceInstance, Warning, TEXT("Unreal Zen Storage Server failed to install as a system service. Zen will run using AutoLaunch or ConnectExisting settings."));
+	}
+}
+
+static void
+PromptUserOfFailedSystemServiceUninstall()
+{
+#if !IS_PROGRAM
+	if (!FApp::IsUnattended() && !IsRunningCommandlet() && !GIsRunningUnattendedScript)
+	{
+		FText ZenUninstallSystemServiceFailurePromptTitle = NSLOCTEXT("Zen", "Zen_SystemServiceUninstallFailurePromptTitle", "Failed to uninstall system service");
+		FText ZenUninstallSystemServiceFailurePromptText = NSLOCTEXT("Zen", "Zen_SystemServiceUninstallFailurePromptText", "Unreal Zen Storage Server was unable to uninstall a running system service instance. Zen AutoLaunch or ConnectExisting settings may fail to function correctly.");
+		FPlatformMisc::MessageBoxExt(EAppMsgType::Ok, *ZenUninstallSystemServiceFailurePromptText.ToString(), *ZenUninstallSystemServiceFailurePromptTitle.ToString());
+	}
+	else
+#endif
+	{
+		// Just log as there is no one to show a message
+		UE_LOG(LogZenServiceInstance, Warning, TEXT("Unreal Zen Storage Server was unable to uninstall a running system service instance. Zen AutoLaunch settings may fail to function correctly."));
+	}
+}
+
+static void
+PromptUserOfMismatchedSystemServiceConfiguration(const FString& DesiredCommandLine, const FString& ActualCommandLine)
+{
+#if !IS_PROGRAM
+	if (!FApp::IsUnattended() && !IsRunningCommandlet() && !GIsRunningUnattendedScript)
+	{
+		FText ZenMismatchedSystemServiceConfigurationPromptTitle = NSLOCTEXT("Zen", "Zen_SystemServiceMismatchedConfigurationPromptTitle", "Mismatched configuration for Unreal Zen Storage Server");
+		FText ZenMismatchedSystemServiceConfigurationPromptText = FText::Format(NSLOCTEXT("Zen", "Zen_SystemServiceMismatchedConfigurationPromptText", "Unreal Zen Storage Server detected mismatched configuration for system service installation.\n  Your configuration requested the following command line: '{0}'.\n  The installed system service is running with the command line: '{1}'\n. To force an update to the system service configuration, use -ForceZenInstall on the command line."), FText::FromString(DesiredCommandLine), FText::FromString(ActualCommandLine));
+		FPlatformMisc::MessageBoxExt(EAppMsgType::Ok, *ZenMismatchedSystemServiceConfigurationPromptText.ToString(), *ZenMismatchedSystemServiceConfigurationPromptTitle.ToString());
+	}
+	else
+#endif
+	{
+		// Just log as there is no one to show a message
+		UE_LOG(LogZenServiceInstance, Warning, TEXT("Unreal Zen Storage Server detected mismatched configuration for system service installation. Zen will run using the existing system service configuration. To force an update to the system service configuration, use -ForceZenInstall on the command line."));
+	}
+}
+
+static void
+PromptUserUnableToUpdateSystemServiceBinaries(const FString& InstallPath)
+{
+#if !IS_PROGRAM
+	if (!FApp::IsUnattended() && !IsRunningCommandlet() && !GIsRunningUnattendedScript)
+	{
+		FText ZenUnableToUpdateBinariesPromptTitle = NSLOCTEXT("Zen", "Zen_SystemServiceUnableToUpdateBinariesPromptTitle", "Failed to update Unreal Zen Storage Server binaries");
+		FText ZenUnableToUpdateBinariesPromptText = FText::Format(NSLOCTEXT("Zen", "Zen_SystemServiceUnableToUpdateBinariesPromptText", "Unreal Zen Storage Server was unable to update the binaries at '%s'. Zen will run using AutoLaunch or ConnectExisting settings."), FText::FromString(InstallPath));
+		FPlatformMisc::MessageBoxExt(EAppMsgType::Ok, *ZenUnableToUpdateBinariesPromptTitle.ToString(), *ZenUnableToUpdateBinariesPromptText.ToString());
+	}
+	else
+#endif
+	{
+		// Just log as there is no one to show a message
+		UE_LOG(LogZenServiceInstance, Warning, TEXT("Unreal Zen Storage Server was unable to update the binaries at '%s'.Zen will run using AutoLaunch or ConnectExisting settings."), *InstallPath);
+	}
+}
+
+static bool IsDirectoryWriteable(const FString& Directory)
+{
+	IFileManager& FileManager = IFileManager::Get();
+	FString NormalizedDirectory = FPaths::ConvertRelativePathToFull(Directory);
+	FPaths::NormalizeDirectoryName(NormalizedDirectory);
+	FFileStatData StatData = FileManager.GetStatData(*NormalizedDirectory);
+
+	if (StatData.bIsValid && StatData.bIsDirectory)
+	{
+		FString TestFilePath = NormalizedDirectory / FString::Printf(TEXT(".zen-startup-test-file-%d"), FPlatformProcess::GetCurrentProcessId());
+		FArchive* TestFile = FileManager.CreateFileWriter(*TestFilePath, FILEWRITE_Silent);
+		if (!TestFile)
+		{
+			return false;
+		}
+
+		TestFile->Close();
+		delete TestFile;
+		FileManager.Delete(*TestFilePath);
+	}
+	else if (!FileManager.MakeDirectory(*NormalizedDirectory, true))
+	{
+		return false;
+	}
+
+	return true;
+}
+
+static bool UpdateServiceBinaries(const FString& InTreeUtilityPath, const FString& InstalledUtilityPath, const FString& InTreeServicePath, const FString& InstalledServicePath, const FString& InTreeVersionCache, const FString& InstalledVersionCache)
+{
+	// Even after waiting for the process to shut down we have a tolerance for failure when overwriting the target files
+	if (!AttemptFileCopyWithRetries(*InstalledServicePath, *InTreeServicePath, 5.0))
+	{
+		return false;
+	}
+
+	if (!AttemptFileCopyWithRetries(*InstalledUtilityPath, *InTreeUtilityPath, 5.0))
+	{
+		return false;
+	}
+
+	AttemptFileCopyWithRetries(*InstalledVersionCache, *InTreeVersionCache, 5.0);
+	return true;
+}
+
+static bool DetermineSystemServiceInfo(const FString UtilityPath, FString& OutExecutable, FString& OutCommandLine, uint16& OutPort)
+{
+	FString CommandLine = TEXT("service status");
+	FString Output;
+	int ReturnCode;
+
+	if (!RunZenUtility(UtilityPath, CommandLine, Output, ReturnCode) || ReturnCode != 0)
+	{
+		return false;
+	}
+
+	// Versions of zen that don't know about the service command will still return 0 for 'service status', leading to warnings
+	// later on in this code when we fail to find the info in the output.
+	if (Output.StartsWith("Unknown command"))
+	{
+		return false;
+	}
+
+	FString CommandLineOptionsSubstring = TEXT("CommandLineOptions:");
+	int32 ArgsIndex = Output.Find(CommandLineOptionsSubstring);
+	if (ArgsIndex == INDEX_NONE)
+	{
+		UE_LOG(LogZenServiceInstance, Warning, TEXT("Failed to determine command line options for running Unreal Zen Storage Server instance"));
+		return false;
+	}
+
+	ArgsIndex += CommandLineOptionsSubstring.Len();
+	int32 ArgsEnd = Output.Find("\n", ESearchCase::IgnoreCase, ESearchDir::FromStart, ArgsIndex);
+	if (ArgsEnd == INDEX_NONE)
+	{
+		UE_LOG(LogZenServiceInstance, Warning, TEXT("Failed to determine command line options for running Unreal Zen Storage Server instance"));
+		return false;
+	}
+
+	OutCommandLine = Output.Mid(ArgsIndex, ArgsEnd - ArgsIndex).TrimStartAndEnd();
+
+	FString PortSubstring = TEXT("--port ");
+	int32 PortIndex = OutCommandLine.Find(PortSubstring);
+	if (PortIndex == INDEX_NONE)
+	{
+		UE_LOG(LogZenServiceInstance, Warning, TEXT("Failed to determine port for running Unreal Zen Storage Server instance"));
+		return false;
+	}
+	PortIndex += PortSubstring.Len();
+
+	int32 PortEnd = OutCommandLine.Find(" ", ESearchCase::IgnoreCase, ESearchDir::FromStart, PortIndex);
+	if (PortEnd == INDEX_NONE)
+	{
+		UE_LOG(LogZenServiceInstance, Warning, TEXT("Failed to determine port for running Unreal Zen Storage Server instance"));
+		return false;
+	}
+
+	if (!LexTryParseString(OutPort, *OutCommandLine.Mid(PortIndex, PortEnd - PortIndex)))
+	{
+		UE_LOG(LogZenServiceInstance, Warning, TEXT("Failed to determine port for running Unreal Zen Storage Server instance"));
+		return false;
+	}
+
+	FString ExecutableSubstring = TEXT("Executable:");
+	int32 ExecutableIndex = Output.Find(ExecutableSubstring);
+	if (ExecutableIndex == INDEX_NONE)
+	{
+		UE_LOG(LogZenServiceInstance, Warning, TEXT("Failed to determine executable for running Unreal Zen Storage Server instance"));
+		return false;
+	}
+	ExecutableIndex += ExecutableSubstring.Len();
+
+	int32 ExecutableEnd = Output.Find("\n", ESearchCase::IgnoreCase, ESearchDir::FromStart, ExecutableIndex);
+	if (ExecutableEnd == INDEX_NONE)
+	{
+		UE_LOG(LogZenServiceInstance, Warning, TEXT("Failed to determine executable for running Unreal Zen Storage Server instance"));
+		return false;
+	}
+
+	OutExecutable = Output.Mid(ExecutableIndex, ExecutableEnd - ExecutableIndex).TrimStartAndEnd();
+
+	return true;
+}
+
+static
+bool AddCurrentProcessAsSponsor(uint16 DesiredPort)
+{
+	ZenServerState State(/*ReadOnly*/ false);
+	ZenServerState::ZenServerEntry* RunningEntry = State.LookupByDesiredListenPort(DesiredPort);
+	if (RunningEntry)
+	{
+		RunningEntry->AddSponsorProcess(FPlatformProcess::GetCurrentProcessId());
+		return true;
+	}
+	else
+	{
+		return false;
+	}
+}
+
+static
+bool UninstallSystemService(FString UtilityPath)
+{
+	FString RunningExecutable;
+	FString RunningCommandLine;
+	uint16 RunningPort;
+
+	bool bIsServiceRunning = DetermineSystemServiceInfo(UtilityPath, RunningExecutable, RunningCommandLine, RunningPort);
+
+	FString Output;
+	int32 ReturnCode;
+
+	if (bIsServiceRunning)
+	{
+		const ZenServerState State(/*ReadOnly*/ true);
+		const ZenServerState::ZenServerEntry* Entry = State.LookupByEffectiveListenPort(RunningPort);
+
+		if (!Entry)
+		{
+			UE_LOG(LogZenServiceInstance, Warning, TEXT("Failed to look up running service info to determine active users of service, assuming it is not running"));
+			return false;
+		}
+
+		if (!RunZenUtilityElevated(UtilityPath, TEXT("service stop"), Output, ReturnCode))
+		{
+			PromptUserOfFailedSystemServiceUninstall();
+			return false;
+		}
+
+		if (ReturnCode == -1)
+		{
+			PromptUserNeedsElevatedPermissions();
+			return false;
+		}
+	}
+
+	if (!RunZenUtility(UtilityPath, TEXT("service status"), Output, ReturnCode))
+	{
+		PromptUserOfFailedSystemServiceUninstall();
+		return false;
+	}
+
+	// Versions of zen that don't know about the service command will still return 0 for 'service status', leading to warnings
+	// later on in this code when we try to uninstall.
+	if (Output.StartsWith("Unknown command"))
+	{
+		return true;
+	}
+
+	// zen returns 1 for status of a service that's not installed
+	if (ReturnCode == 1)
+	{
+		return true;
+	}
+
+	if (!RunZenUtilityElevated(UtilityPath, TEXT("service uninstall"), Output, ReturnCode))
+	{
+		PromptUserOfFailedSystemServiceUninstall();
+		return false;
+	}
+
+	if (ReturnCode != 0)
+	{
+		PromptUserNeedsElevatedPermissions();
+		return false;
+	}
+
+	return true;
+}
+
+bool FZenServiceInstance::ConditionalUpdateSystemServiceInstall(const FSystemServiceSettings &InSettings)
+{
+	FString SystemServiceInstallPath = GetSystemServiceInstallPath(InSettings);
+	FString SystemUtilityInstallPath = GetSystemUtilityInstallPath(InSettings);
+	FString SystemVersionCache = GetSystemServiceVersionCachePath(InSettings);
+
+	FString InTreeUtilityPath = GetInTreeUtilityPath();
+	FString InTreeServicePath = GetInTreeServicePath();
+	FString InTreeVersionCache = GetInTreeVersionCache();
+
+	FString Output;
+	int ReturnCode;
+
+	FSystemWideCriticalSection InstallCriticalSection(TEXT("ZenServerInstall"), FTimespan::FromSeconds(FApp::IsUnattended() ? 30.0 : 10.0));
+	if (!InstallCriticalSection.IsValid())
+	{
+		PromptUserOfFailedSystemServiceInstall();
+		return false;
+	}
+
+	FString RunningExecutable;
+	FString RunningCommandLine;
+	uint16 RunningPort;
+
+	TArray<FServicePluginSettings> Plugins;
+	FString DesiredCommandLine = DetermineCmdLineWithoutTransientComponents(InSettings.DataPath, InSettings.ExtraArgs, Plugins, InSettings.bSendUnattendedBugReports, InSettings.bAllowRemoteNetworkService, InSettings.DesiredPort);
+
+	FZenVersion Version;
+	bool bIsServiceRunning = DetermineSystemServiceInfo(InTreeUtilityPath, RunningExecutable, RunningCommandLine, RunningPort);
+	bool bServiceNeedsUpdate = !bIsServiceRunning
+		|| RunningCommandLine != DesiredCommandLine
+		|| IsInstallVersionOutOfDate(InTreeUtilityPath, SystemUtilityInstallPath, InTreeServicePath, SystemServiceInstallPath, InTreeVersionCache, SystemVersionCache, Version);
+
+	if (bServiceNeedsUpdate)
+	{
+		const ZenServerState State(/*ReadOnly*/true);
+		const ZenServerState::ZenServerEntry* RunningEntry = State.LookupByDesiredListenPort(InSettings.DesiredPort);
+		bool bIsServiceRunningOnPort = (bIsServiceRunning && RunningEntry && RunningEntry->EffectiveListenPort == RunningPort);
+		// If an existing system service install is running on this port, 'service install' will handle
+		// shutdown for us. Otherwise, we need to request that the non-system-service zen shut down manually.
+		if (RunningEntry != nullptr && !bIsServiceRunningOnPort)
+		{
+			if (!ShutdownZenServerProcess(RunningEntry->Pid))
+			{
+				PromptUserOfFailedShutDownOfExistingProcess(InSettings.DesiredPort);
+				return false;
+			}
+		}
+
+		FString ServiceInstallCommandLine;
+		ServiceInstallCommandLine.Appendf(TEXT("service install --full --install-path \"%s\""), *GetSystemInstallPath(InSettings));
+#if PLATFORM_LINUX
+		ServiceInstallCommandLine.Appendf(TEXT(" --user %s"), FPlatformProcess::UserName(false));
+#endif
+		ServiceInstallCommandLine.Appendf(TEXT(" -- %s"), *DesiredCommandLine);
+
+		if (!RunZenUtilityElevated(InTreeUtilityPath, ServiceInstallCommandLine, Output, ReturnCode))
+		{
+			PromptUserOfFailedSystemServiceInstall();
+			return false;
+		}
+
+		if (ReturnCode != 0)
+		{
+			PromptUserNeedsElevatedPermissions();
+			return false;
+		}
+
+		bIsServiceRunning = DetermineSystemServiceInfo(SystemUtilityInstallPath, RunningExecutable, RunningCommandLine, RunningPort);
+	}
+
+	if (!bIsServiceRunning)
+	{
+		UE_LOG(LogZenServiceInstance, Warning, TEXT("Unknown error starting Unreal Zen Storage Server"));
+		return false;
+	}
+
+	AddCurrentProcessAsSponsor(RunningPort);
+
+	Endpoint = FZenServiceEndpoint(TEXT("[::1]"), RunningPort);
+
+	FZenLocalServiceRunContext EffectiveRunContext;
+	EffectiveRunContext.Executable = RunningExecutable;
+	EffectiveRunContext.CommandlineArguments = RunningCommandLine;
+	EffectiveRunContext.WorkingDirectory = SystemServiceInstallPath;
+	EffectiveRunContext.DataPath = InSettings.DataPath;
+	EffectiveRunContext.bShowConsole = false;
+	EffectiveRunContext.bLimitProcessLifetime = false;
+
+	EffectiveRunContext.WriteToJsonFile(*GetServiceRunContextPath());
+
+	bHasLaunchedSystemService = true;
+
+	return true;
 }
 
 bool
@@ -2314,6 +3135,8 @@ FZenServiceInstance::ConditionalUpdateLocalInstall(FServiceAutoLaunchSettings::E
 				UE_LOG(LogZenServiceInstance, Log, TEXT("Failed cleaning up file {%s} (not critical)"), *FileToCleanUp);
 			}
 		}
+
+		UE_LOG(LogZenServiceInstance, Display, TEXT("Installed service link '%s' to '%s', version %s"), *LinkPath, *InTreeServicePath, *InTreeVersion.ToString(false));
 		return true;
 	}
 	else if (InstallMode == FServiceAutoLaunchSettings::EInstallMode::Copy)
@@ -2326,12 +3149,14 @@ FZenServiceInstance::ConditionalUpdateLocalInstall(FServiceAutoLaunchSettings::E
 		FString InstallServicePath = GetServiceCopyInstallPath();
 		FString InstallVersionCache = GetInstallVersionCachePath();
 
+		FZenVersion VersionToInstall;
+
 		IFileManager& FileManager = IFileManager::Get();
 
 		bool bMainExecutablesUpdated = false;
-		if (IsInstallVersionOutOfDate(InTreeUtilityPath, InstallUtilityPath, InTreeServicePath, InstallServicePath, InTreeVersionCache, InstallVersionCache))
+		if (IsInstallVersionOutOfDate(InTreeUtilityPath, InstallUtilityPath, InTreeServicePath, InstallServicePath, InTreeVersionCache, InstallVersionCache, VersionToInstall))
 		{
-			UE_LOG(LogZenServiceInstance, Display, TEXT("Installing service from '%s' to '%s'"), *InTreeServicePath, *InstallServicePath);
+			UE_LOG(LogZenServiceInstance, Display, TEXT("Installing service version '%s', from '%s' to '%s'"), *VersionToInstall.ToString(), *InTreeServicePath, *InstallServicePath);
 			if (!ShutDownZenServerProcessExecutable(InstallServicePath))
 			{
 				PromptUserToStopRunningServerInstanceForUpdate(InstallServicePath);
@@ -2356,6 +3181,12 @@ FZenServiceInstance::ConditionalUpdateLocalInstall(FServiceAutoLaunchSettings::E
 			WriteLocalPluginsConfig();
 
 			bMainExecutablesUpdated = true;
+
+			UE_LOG(LogZenServiceInstance, Display, TEXT("Installed service version '%s' from '%s' to '%s'"), *VersionToInstall.ToString(), *InTreeServicePath, *InstallServicePath);
+		}
+		else
+		{
+			UE_LOG(LogZenServiceInstance, Display, TEXT("Installed service at '%s' is up to date"), *InstallServicePath);
 		}
 
 #if PLATFORM_WINDOWS
@@ -2448,7 +3279,7 @@ FZenServiceInstance::WriteLocalPluginsConfig()
 }
 
 bool
-FZenServiceInstance::AutoLaunch(const FServiceAutoLaunchSettings& InSettings, const FString& ExecutablePath, const FString& ExecutionContextFilePath, FString& OutHostName, uint16& OutPort)
+FZenServiceInstance::AutoLaunch(const FServiceAutoLaunchSettings& InSettings, const FString& ExecutablePath, const FString& ExecutionContextFilePath, FZenServiceEndpoint& OutEndpoint)
 {
 	IFileManager& FileManager = IFileManager::Get();
 	const FString LockFilePath = FPaths::Combine(InSettings.DataPath, TEXT(".lock"));
@@ -2456,17 +3287,21 @@ FZenServiceInstance::AutoLaunch(const FServiceAutoLaunchSettings& InSettings, co
 	FString WorkingDirectory = FPaths::GetPath(ExecutablePath);
 
 	ZenLockFileData LockFileState;
-	uint64 ZenWaitForRunningProcessReadyStartTime = FPlatformTime::Cycles64();
-	while (IsZenProcessUsingDataDir(*LockFilePath, &LockFileState) && LockFileState.IsValid && !LockFileState.IsReady)
 	{
-		// Server is starting up, wait for it to get ready
-		double ZenWaitDuration = FPlatformTime::ToSeconds64(FPlatformTime::Cycles64() - ZenWaitForRunningProcessReadyStartTime);
-		if (ZenWaitDuration > 5.0)
+		const double MaxWaitDuration = 30;	// Same wait time as recovery timeout
+
+		uint64 ZenWaitForRunningProcessReadyStartTime = FPlatformTime::Cycles64();
+		while (IsZenProcessUsingDataDir(*LockFilePath, &LockFileState) && LockFileState.IsValid && !LockFileState.IsReady)
 		{
-			break;
+			// Server is starting up, wait for it to get ready
+			double ZenWaitDuration = FPlatformTime::ToSeconds64(FPlatformTime::Cycles64() - ZenWaitForRunningProcessReadyStartTime);
+			if (ZenWaitDuration > MaxWaitDuration)
+			{
+				break;
+			}
+			FPlatformProcess::Sleep(0.1f);
+			LockFileState = ZenLockFileData();
 		}
-		FPlatformProcess::Sleep(0.1f);
-		LockFileState = ZenLockFileData();
 	}
 
 	bool bShutDownExistingInstanceForDataPath = true;
@@ -2487,7 +3322,7 @@ FZenServiceInstance::AutoLaunch(const FServiceAutoLaunchSettings& InSettings, co
 			{
 				FZenLocalServiceRunContext DesiredRunContext;
 				DesiredRunContext.Executable = ExecutablePath;
-				DesiredRunContext.CommandlineArguments = DetermineCmdLineWithoutTransientComponents(InSettings, InSettings.DesiredPort);
+				DesiredRunContext.CommandlineArguments = DetermineCmdLineWithoutTransientComponents(InSettings.DataPath, InSettings.ExtraArgs, InSettings.Plugins, InSettings.bSendUnattendedBugReports, InSettings.bAllowRemoteNetworkService, InSettings.DesiredPort);
 				DesiredRunContext.WorkingDirectory = WorkingDirectory;
 				DesiredRunContext.DataPath = InSettings.DataPath;
 				DesiredRunContext.bShowConsole = InSettings.bShowConsole;
@@ -2595,7 +3430,7 @@ FZenServiceInstance::AutoLaunch(const FServiceAutoLaunchSettings& InSettings, co
 			}
 		}
 
-		FString ParmsWithoutTransients = DetermineCmdLineWithoutTransientComponents(InSettings, InSettings.DesiredPort);
+		FString ParmsWithoutTransients = DetermineCmdLineWithoutTransientComponents(InSettings.DataPath, InSettings.ExtraArgs, InSettings.Plugins, InSettings.bSendUnattendedBugReports, InSettings.bAllowRemoteNetworkService, InSettings.DesiredPort);
 
 		FZenLocalServiceRunContext EffectiveRunContext;
 		EffectiveRunContext.Executable = ExecutablePath;
@@ -2638,9 +3473,8 @@ FZenServiceInstance::AutoLaunch(const FServiceAutoLaunchSettings& InSettings, co
 		GConfig->SetString(TEXT("/Script/UnrealEd.ZenServerSettings"), TEXT("InUseDefaultDataPath"), *InSettings.DataPath, GEditorSettingsIni);
 	}
 
-	OutHostName = TEXT("[::1]");
-	// Default to assuming that we get to run on the port we want
-	OutPort = InSettings.DesiredPort;
+	FStringView HostName = TEXT("[::1]");
+	OutEndpoint = FZenServiceEndpoint(HostName, InSettings.DesiredPort);
 
 	ZenLockFileData RunningLockFileState = ZenLockFileData::ReadCbLockFile(*LockFilePath);
 	if (!RunningLockFileState.IsValid)
@@ -2651,7 +3485,8 @@ FZenServiceInstance::AutoLaunch(const FServiceAutoLaunchSettings& InSettings, co
 	{
 		return false;
 	}
-	OutPort = RunningLockFileState.EffectivePort;
+
+	OutEndpoint = FZenServiceEndpoint(HostName, RunningLockFileState.EffectivePort);
 	return true;
 }
 
@@ -2682,18 +3517,15 @@ FZenServiceInstance::GetCacheStats(FZenCacheStats& Stats)
 		}
 	}
 
-	TStringBuilder<128> ZenDomain;
-	ZenDomain << HostName << TEXT(":") << Port;
-
 #if WITH_EDITOR
 	EAsyncExecution ThreadPool = EAsyncExecution::LargeThreadPool;
 #else
 	EAsyncExecution ThreadPool = EAsyncExecution::ThreadPool;
 #endif
 		// We've not got any requests in flight and we've met a given time requirement for requests
-	CacheStatsRequest = Async(ThreadPool, [ZenDomain = FString(ZenDomain)]
+	CacheStatsRequest = Async(ThreadPool, [&Endpoint = Endpoint]
 		{
-			UE::Zen::FZenHttpRequest Request(ZenDomain, false);
+			UE::Zen::FZenHttpRequest Request(Endpoint, false, 500);
 
 			TArray64<uint8> GetBuffer;
 			FZenHttpRequest::Result Result = Request.PerformBlockingDownload(TEXTVIEW("/stats/z$"), &GetBuffer, Zen::EContentType::CbObject);
@@ -2739,18 +3571,15 @@ FZenServiceInstance::GetProjectStats(FZenProjectStats& Stats)
 		}
 	}
 
-	TStringBuilder<128> ZenDomain;
-	ZenDomain << HostName << TEXT(":") << Port;
-
 #if WITH_EDITOR
 	EAsyncExecution ThreadPool = EAsyncExecution::LargeThreadPool;
 #else
 	EAsyncExecution ThreadPool = EAsyncExecution::ThreadPool;
 #endif
 			// We've not got any requests in flight and we've met a given time requirement for requests
-	ProjectStatsRequest = Async(ThreadPool, [ZenDomain = FString(ZenDomain)]
+	ProjectStatsRequest = Async(ThreadPool, [&Endpoint = Endpoint]
 		{
-			UE::Zen::FZenHttpRequest Request(ZenDomain, false);
+			UE::Zen::FZenHttpRequest Request(Endpoint, false, 500);
 
 			TArray64<uint8> GetBuffer;
 			FZenHttpRequest::Result Result = Request.PerformBlockingDownload(TEXTVIEW("/stats/prj"), &GetBuffer, Zen::EContentType::CbObject);
@@ -2800,13 +3629,10 @@ FZenServiceInstance::GetGCStatus(FGCStatus& Status)
 #else
 		EAsyncExecution ThreadPool = EAsyncExecution::ThreadPool;
 #endif
-		TStringBuilder<128> ZenDomain;
-		ZenDomain << HostName << TEXT(":") << Port;
-
 		// We've not got any requests in flight and we've met a given time requirement for requests
-		GCStatusRequest = Async(ThreadPool, [this, ZenDomain = FString(ZenDomain)]
+		GCStatusRequest = Async(ThreadPool, [this]
 			{
-				UE::Zen::FZenHttpRequest Request(ZenDomain, false);
+				UE::Zen::FZenHttpRequest Request(Endpoint, false, 500);
 
 				TArray64<uint8> GetBuffer;
 				FZenHttpRequest::Result Result = Request.PerformBlockingDownload(TEXTVIEW("/admin/gc"), &GetBuffer, Zen::EContentType::CbObject);
@@ -2831,7 +3657,7 @@ FZenServiceInstance::GetGCStatus(FGCStatus& Status)
 bool 
 FZenServiceInstance::RequestGC(const bool* OverrideCollectSmallObjects, const uint32* OverrideMaxCacheDuration)
 {
-	UE::Zen::FZenHttpRequest Request(WriteToString<128>(HostName, ':', Port), /*bLogErrors*/ false);
+	UE::Zen::FZenHttpRequest Request(Endpoint, /*bLogErrors*/ false);
 
 	TCHAR Separators[] = {TEXT('?'), TEXT('&')};
 	int32 SeparatorIndex = 0;
@@ -3118,18 +3944,15 @@ FZenServiceInstance::GatherAnalytics(TArray<FAnalyticsEventAttribute>& Attribute
 bool
 FZenServiceInstance::GetWorkspaces(FZenWorkspaces& Workspaces) const
 {
-	TStringBuilder<128> ZenDomain;
-	ZenDomain << HostName << TEXT(":") << Port;
-
 #if WITH_EDITOR
 	EAsyncExecution ThreadPool = EAsyncExecution::LargeThreadPool;
 #else
 	EAsyncExecution ThreadPool = EAsyncExecution::ThreadPool;
 #endif
 
-	WorkspacesRequest = Async(ThreadPool, [ZenDomain = FString(ZenDomain)]
+	WorkspacesRequest = Async(ThreadPool, [&Endpoint = Endpoint]
 	{
-		UE::Zen::FZenHttpRequest Request(ZenDomain, false);
+		UE::Zen::FZenHttpRequest Request(Endpoint, false, 500);
 
 		FZenHttpRequest::Result Result = Request.PerformBlockingDownload(TEXTVIEW("/ws"), nullptr, Zen::EContentType::CbObject);
 

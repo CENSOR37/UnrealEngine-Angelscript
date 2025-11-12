@@ -2,6 +2,7 @@
 
 #pragma once
 #include "StateTree.h"
+#include "StateTreeExecutionContextTypes.h"
 #include "StateTreeInstanceData.h"
 
 #define UE_API STATETREEMODULE_API
@@ -34,10 +35,10 @@ namespace UE::StateTree::Async
 
 		const FStateTreeNodeBase& GetNode() const;
 
-		const FStateTreeExecutionFrame* Frame = nullptr;
-		const FStateTreeExecutionFrame* ParentFrame = nullptr;
-		const FStateTreeStateHandle StateHandle;
-		const FStateTreeIndex16 NodeIndex;
+		FStateTreeExecutionFrame* Frame = nullptr;
+		FStateTreeExecutionFrame* ParentFrame = nullptr;
+		FStateTreeStateHandle StateHandle;
+		FStateTreeIndex16 NodeIndex;
 	};
 }
 
@@ -146,11 +147,11 @@ struct TStateTreeStrongExecutionContext
 	bool UpdateScheduledTickRequest(UE::StateTree::FScheduledTickHandle Handle, FStateTreeScheduledTick ScheduledTick) const;
 
 	/**
-	 * Get the Instance Data of recorded node.
+	 * Get the Instance Data of recorded node. Only callable on lvalue because it would have lost the access track.
 	 * @return nullptr if the frame or state containing the node is no longer active.
 	 */
 	template<typename T>
-	std::conditional_t<bWithWriteAccess, T*, const T*> GetInstanceDataPtr() const
+	std::conditional_t<bWithWriteAccess, T*, const T*> GetInstanceDataPtr() const&
 	{
 		FStateTreeDataView DataView = GetInstanceDataPtrInternal();
 		if (DataView.IsValid() && ensure(DataView.GetStruct() == T::StaticStruct()))
@@ -160,6 +161,9 @@ struct TStateTreeStrongExecutionContext
 
 		return nullptr;
 	}
+
+	template<typename T>
+	std::conditional_t<bWithWriteAccess, T*, const T*> GetInstanceDataPtr() const&& = delete;
 
 	/**
 	 * Get the info of active frame, state and node this Context is based on
@@ -187,11 +191,12 @@ private:
 	UE_API FStateTreeDataView GetInstanceDataPtrInternal() const;
 
 	template<bool bWriteAccess = bWithWriteAccess UE_REQUIRES(bWriteAccess)>
-	static void ScheduleNextTick(TNotNull<UObject*> Owner, TNotNull<const UStateTree*> RootStateTree, FStateTreeInstanceStorage& Storage);
+	static void ScheduleNextTick(TNotNull<UObject*> Owner, TNotNull<const UStateTree*> RootStateTree, FStateTreeInstanceStorage& Storage, UE::StateTree::ETickReason Reason);
 
 	TStrongObjectPtr<UObject> Owner;
 	TStrongObjectPtr<const UStateTree> StateTree;
 	TSharedPtr<FStateTreeInstanceStorage> Storage;
+	TSharedPtr<UE::StateTree::ExecutionContext::ITemporaryStorage> TemporaryStorage;
 
 	UE::StateTree::FActiveFrameID FrameID;
 	UE::StateTree::FActiveStateID StateID;
@@ -241,12 +246,12 @@ public:
 		return StateTree.Pin();
 	}
 
-	FStateTreeStrongReadOnlyExecutionContext MakeStrongReadOnlyExecutionContext() const
+	[[nodiscard]] FStateTreeStrongReadOnlyExecutionContext MakeStrongReadOnlyExecutionContext() const
 	{
 		return FStateTreeStrongReadOnlyExecutionContext(*this);
 	}
 
-	FStateTreeStrongExecutionContext MakeStrongExecutionContext() const
+	[[nodiscard]] FStateTreeStrongExecutionContext MakeStrongExecutionContext() const
 	{
 		return FStateTreeStrongExecutionContext(*this);
 	}
@@ -322,6 +327,7 @@ private:
 	TWeakObjectPtr<UObject> Owner;
 	TWeakObjectPtr<const UStateTree> StateTree;
 	TWeakPtr<FStateTreeInstanceStorage> Storage;
+	TWeakPtr<UE::StateTree::ExecutionContext::ITemporaryStorage> TemporaryStorage;
 
 	UE::StateTree::FActiveFrameID FrameID;
 	UE::StateTree::FActiveStateID StateID;

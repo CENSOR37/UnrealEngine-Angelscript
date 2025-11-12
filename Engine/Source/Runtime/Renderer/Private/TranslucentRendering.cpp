@@ -312,13 +312,13 @@ public:
 
 	static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters)
 	{
-		return IsFeatureLevelSupported(Parameters.Platform, ERHIFeatureLevel::SM5);
+		return IsFeatureLevelSupported(Parameters.Platform, ERHIFeatureLevel::SM5) || MobileSupportsSM5MaterialNodes(Parameters.Platform);
 	}
 };
 
 IMPLEMENT_GLOBAL_SHADER(FCopySceneColorPS, "/Engine/Private/TranslucentLightingShaders.usf", "CopySceneColorMain", SF_Pixel);
 
-static FRDGTextureRef AddCopySceneColorPass(FRDGBuilder& GraphBuilder, TArrayView<const FViewInfo> Views, FRDGTextureMSAA SceneColor,bool WithAlpha = false)
+FRDGTextureRef AddCopySceneColorPass(FRDGBuilder& GraphBuilder, TArrayView<const FViewInfo> Views, FRDGTextureMSAA SceneColor, bool WithAlpha, bool bSkipIfUnderwater)
 {
 	FRDGTextureRef SceneColorCopyTexture = nullptr;
 	ERenderTargetLoadAction LoadAction = ERenderTargetLoadAction::ENoAction;
@@ -329,7 +329,7 @@ static FRDGTextureRef AddCopySceneColorPass(FRDGBuilder& GraphBuilder, TArrayVie
 	{
 		const FViewInfo& View = Views[ViewIndex];
 
-		if (View.IsUnderwater())
+		if (View.IsUnderwater() && bSkipIfUnderwater)
 		{
 			continue;
 		}
@@ -343,6 +343,7 @@ static FRDGTextureRef AddCopySceneColorPass(FRDGBuilder& GraphBuilder, TArrayVie
 				break;
 			}
 		}
+		bNeedsResolve = bNeedsResolve || (MobileSupportsSM5MaterialNodes(View.GetShaderPlatform()) && View.bHasSingleLayerWaterMaterial);
 
 		if (bNeedsResolve)
 		{
@@ -392,7 +393,7 @@ static FRDGTextureRef AddCopySceneColorPass(FRDGBuilder& GraphBuilder, TArrayVie
 	return SceneColorCopyTexture;
 }
 
-static void AddCopySceneColorAlphaPass(FRDGBuilder& GraphBuilder, TArrayView<const FViewInfo> Views, FRDGTextureRef SourceTexture, FRDGTextureRef TargetTexture)
+static void AddCopySceneColorAlphaPass(FRDGBuilder& GraphBuilder, TArrayView<const FViewInfo> Views, FRDGTextureRef SourceTexture, FRDGTextureRef TargetTexture, bool bSkipIfUnderwater)
 {
 	ERenderTargetLoadAction LoadAction = ERenderTargetLoadAction::ENoAction;
 
@@ -402,7 +403,7 @@ static void AddCopySceneColorAlphaPass(FRDGBuilder& GraphBuilder, TArrayView<con
 	{
 		const FViewInfo& View = Views[ViewIndex];
 
-		if (View.IsUnderwater())
+		if (View.IsUnderwater() && bSkipIfUnderwater)
 		{
 			continue;
 		}
@@ -1703,7 +1704,6 @@ void FDeferredShadingSceneRenderer::RenderTranslucencyInner(
 			 */
 			FRDGTextureMSAA SeparateTranslucencyColorTexture = SharedColorTexture;
 
-			if (NumProcessedViews == 0 || View.Family->bMultiGPUForkAndJoin)
 			{
 				FTranslucencyPassResources& TranslucencyPassResources = OutTranslucencyResourceMap->Get(ViewIndex, TranslucencyPass);
 				FIntRect CopyRect = TranslucencyPassResources.ViewRect == FIntRect(0,0,0,0) ?  View.ViewRect : TranslucencyPassResources.ViewRect;
@@ -1864,7 +1864,7 @@ void FDeferredShadingSceneRenderer::RenderTranslucency(
 
 	if (EnumHasAnyFlags(ViewsToRender, ETranslucencyView::AboveWater))
 	{
-		SceneColorCopyTexture = AddCopySceneColorPass(GraphBuilder, InViews, SceneTextures.Color, /*WithAlpha*/ bIsTranslucentHoldoutEnabled);
+		SceneColorCopyTexture = AddCopySceneColorPass(GraphBuilder, InViews, SceneTextures.Color, /*WithAlpha*/ bIsTranslucentHoldoutEnabled, /*bSkipIfUnderwater*/ true);
 	}
 
 	// Create a shared depth texture at the correct resolution.

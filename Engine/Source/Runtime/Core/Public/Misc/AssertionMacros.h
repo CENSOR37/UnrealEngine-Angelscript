@@ -6,12 +6,12 @@
 #include "HAL/Platform.h"
 #include "HAL/PlatformMisc.h"
 #include "HAL/PreprocessorHelpers.h"
+#include "Misc/VarArgs.h"
+#include "String/FormatStringSan.h"
 #include "Templates/EnableIf.h"
 #include "Templates/IsArrayOrRefOfTypeByPredicate.h"
 #include "Templates/IsValidVariadicFunctionArg.h"
 #include "Traits/IsCharEncodingCompatibleWith.h"
-#include "Misc/VarArgs.h"
-#include "String/FormatStringSan.h"
 
 #include <atomic>
 
@@ -31,19 +31,6 @@
 	// Consider using UE_COLD instead.
 	#define UE_DEBUG_SECTION
 #endif // DO_CHECK || DO_GUARD_SLOW
-#endif
-
-// Lite ensures use an alternate implementation that avoid lambdas which are expensive in the amount of
-// debug information generated. However, this comes at the cost of ensures breaking inside an implementation
-// function rather than on the line that the ensure is on. On Clang, this limitation can be mitigated by
-// using UE_NODEBUG, so that the break happens where the code is inlined rather than where it is defined,
-// but no such option exists for MSVC, so we disable lite ensures by default on that compiler.
-#ifndef UE_USE_LITE_ENSURES
-	#ifdef __clang__
-		#define UE_USE_LITE_ENSURES 1
-	#else
-		#define UE_USE_LITE_ENSURES 0
-	#endif
 #endif
 
 namespace ELogVerbosity
@@ -374,7 +361,6 @@ RetType UE_COLD UE_DEBUG_SECTION DispatchCheckVerify (InnerType&& Inner, ArgType
  */
 
 #if DO_ENSURE && !USING_CODE_ANALYSIS // The Visual Studio 2013 analyzer doesn't understand these complex conditionals
-
 	namespace UE::Assert::Private
 	{
 	
@@ -403,67 +389,74 @@ RetType UE_COLD UE_DEBUG_SECTION DispatchCheckVerify (InnerType&& Inner, ArgType
 		}
 	};
 
-	CORE_API bool UE_COLD UE_DEBUG_SECTION VARARGS EnsureFailed(std::atomic<bool>& bExecuted, const FStaticEnsureRecord* Ensure, ...);
-	CORE_API bool UE_COLD UE_DEBUG_SECTION EnsureFailedV(std::atomic<bool>& bExecuted, const FStaticEnsureRecord* Ensure, void* ProgramCounter, va_list Args);
-
-	CORE_API bool UE_COLD UE_DEBUG_SECTION ExecCheckImplInternal(std::atomic<bool>& bExecuted, bool bAlways, const ANSICHAR* File, int32 Line, const ANSICHAR* Expr);
+	CORE_API bool UE_COLD UE_DEBUG_SECTION VARARGS CheckEnsureFailed(bool bAlways, const std::atomic<uint8>& bExecuted);
+	CORE_API bool UE_COLD UE_DEBUG_SECTION VARARGS EnsureFailed(std::atomic<uint8>& bExecuted, const FStaticEnsureRecord* Ensure, ...);
+	CORE_API bool UE_COLD UE_DEBUG_SECTION ExecCheckImplInternal(std::atomic<uint8>& bExecuted, bool bAlways, const ANSICHAR* File, int32 Line, const ANSICHAR* Expr);
 
 	} // UE::Assert::Private
 
 	template <uint64 Uid>
-	std::atomic<bool> bGEnsureHasExecuted = false;
+	std::atomic<uint8> bGEnsureHasExecuted = false;
 
-	UE_NODEBUG constexpr uint32 FileHashForEnsure(const char* Filename)
+	UE_NODEBUG constexpr uint64 FileLineHashForEnsure(const char* Filename, uint32 Line)
 	{
 		// Based on djb2
 		uint32 Result = 5381;
-		for (;;)
+		while (char Ch = *Filename++)
 		{
-			char Ch = *Filename++;
-			if (!Ch)
-			{
-				return Result;
-			}
 			Result = ((Result << 5) + Result) + Ch;
 		}
+		return ((uint64)Result << 32) | (uint64)Line;
 	}
 
-#if UE_USE_LITE_ENSURES
-	UE_NODEBUG FORCEINLINE bool BreakAndReturnFalse()
-	{
-		// This is tagged with UE_NODEBUG and FORCEINLINE to ensure that the break happens at the usage of ensure(), not inside this function.
-		PLATFORM_BREAK();
-		return false;
-	}
-
-	#define UE_ENSURE_IMPL(Always, InExpression) \
-		(LIKELY(!!(InExpression)) \
-			|| (::UE::Assert::Private::ExecCheckImplInternal(::bGEnsureHasExecuted<((uint64)FileHashForEnsure(__FILE__) << 32) | (uint64)__LINE__>, Always, __FILE__, __LINE__, #InExpression) \
-			&& BreakAndReturnFalse()))
+// UE_BREAK_AND_RETURN_FALSE() - an expression which breaks into the debugger and returns false.
+#if PLATFORM_BREAK_IS_EXPRESSION
+	// If PLATFORM_BREAK is also an expression, it can be used directly.
+	#define UE_BREAK_AND_RETURN_FALSE() (PLATFORM_BREAK(), false)
+#elif defined(__clang__) || defined(__GNUC__)
+	// Clang and GCC support 'statement expressions' which allows the expansion of statements in an
+	// expression context.
+	#define UE_BREAK_AND_RETURN_FALSE() ({ PLATFORM_BREAK(); false; })
 #else
-	#define UE_ENSURE_IMPL(Always, InExpression) \
-		(LIKELY(!!(InExpression)) \
-			|| (::UE::Assert::Private::ExecCheckImplInternal(::bGEnsureHasExecuted<((uint64)FileHashForEnsure(__FILE__) << 32) | (uint64)__LINE__>, Always, __FILE__, __LINE__, #InExpression) \
-			&& [](){ PLATFORM_BREAK(); return false; }()))
+	// Fallback to using a lambda if there is no other choice, which generates more debug information.
+	#define UE_BREAK_AND_RETURN_FALSE() [](){ PLATFORM_BREAK(); return false; }()
 #endif
 
-	#define UE_ENSURE_IMPL2(Capture, Always, InExpression, InFormat, ...) \
-		(LIKELY(!!(InExpression)) || ([Capture] () UE_COLD UE_DEBUG_SECTION \
-		{ \
-			UE_VALIDATE_FORMAT_STRING(InFormat, ##__VA_ARGS__); \
-			static std::atomic<bool> ENSURE_bExecuted = false; \
-			static constexpr ::UE::Assert::Private::FStaticEnsureRecord ENSURE_Static(InFormat, #InExpression, __builtin_FILE(), __builtin_LINE(), Always); \
-			if ((Always || !ENSURE_bExecuted.load(std::memory_order_relaxed)) && FPlatformMisc::IsEnsureAllowed() && ::UE::Assert::Private::EnsureFailed(ENSURE_bExecuted, &ENSURE_Static, ##__VA_ARGS__)) \
-			{ \
-				PLATFORM_BREAK(); \
-			} \
-			return false; \
-		} ()))
+	#define UE_ENSURE_IMPL(Always, InExpression) \
+		( \
+			LIKELY(!!(InExpression)) || \
+			( \
+				::UE::Assert::Private::ExecCheckImplInternal( \
+					::bGEnsureHasExecuted<FileLineHashForEnsure(__FILE__, __LINE__)>, \
+					Always, \
+					__FILE__, \
+					__LINE__, \
+					#InExpression \
+				) && \
+				UE_BREAK_AND_RETURN_FALSE() \
+			) \
+		)
 
-	#define ensure(           InExpression                ) UE_ENSURE_IMPL (   false, InExpression)
-	#define ensureMsgf(       InExpression, InFormat, ... ) UE_ENSURE_IMPL2(&, false, InExpression, InFormat, ##__VA_ARGS__)
-	#define ensureAlways(     InExpression                ) UE_ENSURE_IMPL (   true,  InExpression)
-	#define ensureAlwaysMsgf( InExpression, InFormat, ... ) UE_ENSURE_IMPL2(&, true,  InExpression, InFormat, ##__VA_ARGS__)
+	#define UE_ENSURE_IMPL2(Always, InExpression, InFormat, ...) \
+		( \
+			LIKELY(!!(InExpression)) || \
+			[&]() UE_COLD UE_DEBUG_SECTION \
+			{ \
+				UE_VALIDATE_FORMAT_STRING(InFormat, ##__VA_ARGS__); \
+				std::atomic<uint8>& bEnsureHasExecuted = ::bGEnsureHasExecuted < FileLineHashForEnsure(__FILE__, __LINE__) >; \
+				static constexpr ::UE::Assert::Private::FStaticEnsureRecord ENSURE_Static(InFormat, #InExpression, __builtin_FILE(), __builtin_LINE(), Always); \
+				if (::UE::Assert::Private::CheckEnsureFailed(Always, bEnsureHasExecuted) && ::UE::Assert::Private::EnsureFailed(bEnsureHasExecuted, &ENSURE_Static, ##__VA_ARGS__)) \
+				{ \
+					PLATFORM_BREAK(); \
+				} \
+				return false; \
+			}() \
+		)
+
+	#define ensure(           InExpression                ) UE_ENSURE_IMPL (false, InExpression)
+	#define ensureMsgf(       InExpression, InFormat, ... ) UE_ENSURE_IMPL2(false, InExpression, InFormat, ##__VA_ARGS__)
+	#define ensureAlways(     InExpression                ) UE_ENSURE_IMPL (true,  InExpression)
+	#define ensureAlwaysMsgf( InExpression, InFormat, ... ) UE_ENSURE_IMPL2(true,  InExpression, InFormat, ##__VA_ARGS__)
 
 
 #else // DO_ENSURE && !USING_CODE_ANALYSIS
@@ -486,9 +479,9 @@ namespace UEAsserts_Private
 	bool GetMemberNameCheckedJunk(R(*)(Args...));
 }
 
-// Returns FName(TEXT("EnumeratorName")), while statically verifying that the enumerator exists in the enum
+// Returns FName(TEXTVIEW("EnumeratorName")), while statically verifying that the enumerator exists in the enum
 #define GET_ENUMERATOR_NAME_CHECKED(EnumName, EnumeratorName) \
-	((void)sizeof(UEAsserts_Private::GetMemberNameCheckedJunk(EnumName::EnumeratorName)), FName(TEXT(#EnumeratorName)))
+	(FName(GET_ENUMERATOR_NAME_STRING_VIEW_CHECKED(EnumName, EnumeratorName)))
 
 #define GET_ENUMERATOR_NAME_STRING_CHECKED(EnumName, EnumeratorName) \
 	((void)sizeof(UEAsserts_Private::GetMemberNameCheckedJunk(EnumName::EnumeratorName)), TEXT(#EnumeratorName))
@@ -496,9 +489,9 @@ namespace UEAsserts_Private
 #define GET_ENUMERATOR_NAME_STRING_VIEW_CHECKED(EnumName, EnumeratorName) \
 	((void)sizeof(UEAsserts_Private::GetMemberNameCheckedJunk(EnumName::EnumeratorName)), TEXTVIEW(#EnumeratorName))
 
-// Returns FName(TEXT("MemberName")), while statically verifying that the member exists in ClassName
+// Returns FName(TEXTVIEW("MemberName")), while statically verifying that the member exists in ClassName
 #define GET_MEMBER_NAME_CHECKED(ClassName, MemberName) \
-	((void)sizeof(UEAsserts_Private::GetMemberNameCheckedJunk(((ClassName*)0)->MemberName)), FName(TEXT(#MemberName)))
+	(FName(GET_MEMBER_NAME_STRING_VIEW_CHECKED(ClassName, MemberName)))
 
 #define GET_MEMBER_NAME_STRING_CHECKED(ClassName, MemberName) \
 	((void)sizeof(UEAsserts_Private::GetMemberNameCheckedJunk(((ClassName*)0)->MemberName)), TEXT(#MemberName))
@@ -506,9 +499,9 @@ namespace UEAsserts_Private
 #define GET_MEMBER_NAME_STRING_VIEW_CHECKED(ClassName, MemberName) \
 	((void)sizeof(UEAsserts_Private::GetMemberNameCheckedJunk(((ClassName*)0)->MemberName)), TEXTVIEW(#MemberName))
 
-// Returns FName(TEXT("FunctionName")), while statically verifying that the function exists in ClassName
+// Returns FName(TEXTVIEW("FunctionName")), while statically verifying that the function exists in ClassName
 #define GET_FUNCTION_NAME_CHECKED(ClassName, FunctionName) \
-	((void)sizeof(&ClassName::FunctionName), FName(TEXT(#FunctionName)))
+	(FName(GET_FUNCTION_NAME_STRING_VIEW_CHECKED(ClassName, FunctionName)))
 
 #define GET_FUNCTION_NAME_STRING_CHECKED(ClassName, FunctionName) \
 	((void)sizeof(&ClassName::FunctionName), TEXT(#FunctionName))
@@ -519,16 +512,16 @@ namespace UEAsserts_Private
 // Returns FName(TEXT("FunctionName")), while statically verifying that the function exists in ClassName
 // Handles overloaded functions by specifying the argument of the overload to use
 #define GET_FUNCTION_NAME_CHECKED_OneParam(ClassName, FunctionName, ArgType) \
-	((void)sizeof((std::declval<ClassName&>().FunctionName(std::declval<PREPROCESSOR_REMOVE_OPTIONAL_PARENS(ArgType)>()), (int)0)), FName(TEXT(#FunctionName)))
+	(FName(GET_FUNCTION_NAME_STRING_CHECKED_OneParam(ClassName, FunctionName, ArgType)))
 
 #define GET_FUNCTION_NAME_CHECKED_TwoParams(ClassName, FunctionName, ArgType1, ArgType2) \
-	((void)sizeof((std::declval<ClassName&>().FunctionName(std::declval<PREPROCESSOR_REMOVE_OPTIONAL_PARENS(ArgType1)>(), std::declval<PREPROCESSOR_REMOVE_OPTIONAL_PARENS(ArgType2)>()), (int)0)), FName(TEXT(#FunctionName)))
+	(FName(GET_FUNCTION_NAME_STRING_CHECKED_TwoParams(ClassName, FunctionName, ArgType1, ArgType2)))
 
 #define GET_FUNCTION_NAME_CHECKED_ThreeParams(ClassName, FunctionName, ArgType1, ArgType2, ArgType3) \
-	((void)sizeof((std::declval<ClassName&>().FunctionName(std::declval<PREPROCESSOR_REMOVE_OPTIONAL_PARENS(ArgType1)>(), std::declval<PREPROCESSOR_REMOVE_OPTIONAL_PARENS(ArgType2)>(), std::declval<PREPROCESSOR_REMOVE_OPTIONAL_PARENS(ArgType3)>()), (int)0)), FName(TEXT(#FunctionName)))
+	(FName(GET_FUNCTION_NAME_STRING_CHECKED_ThreeParams(ClassName, FunctionName, ArgType1, ArgType2, ArgType3)))
 
 #define GET_FUNCTION_NAME_CHECKED_FourParams(ClassName, FunctionName, ArgType1, ArgType2, ArgType3, ArgType4) \
-	((void)sizeof((std::declval<ClassName&>().FunctionName(std::declval<PREPROCESSOR_REMOVE_OPTIONAL_PARENS(ArgType1)>(), std::declval<PREPROCESSOR_REMOVE_OPTIONAL_PARENS(ArgType2)>(), std::declval<PREPROCESSOR_REMOVE_OPTIONAL_PARENS(ArgType3)>(), std::declval<PREPROCESSOR_REMOVE_OPTIONAL_PARENS(ArgType4)>()), (int)0)), FName(TEXT(#FunctionName)))
+	(FName(GET_FUNCTION_NAME_STRING_CHECKED_FourParams(ClassName, FunctionName, ArgType1, ArgType2, ArgType3, ArgType4)))
 
 #define GET_FUNCTION_NAME_STRING_CHECKED_OneParam(ClassName, FunctionName, ArgType) \
 	((void)sizeof((std::declval<ClassName&>().FunctionName(std::declval<PREPROCESSOR_REMOVE_OPTIONAL_PARENS(ArgType)>()), (int)0)), TEXT(#FunctionName))
@@ -546,12 +539,20 @@ namespace UEAsserts_Private
 	Low level error macros
 ----------------------------------------------------------------------------*/
 
-/** low level fatal error handler. */
-CORE_API void UE_COLD UE_DEBUG_SECTION VARARGS LowLevelFatalErrorHandler (const ANSICHAR* File, int32 Line, const TCHAR* Format=TEXT(""), ... );
+namespace UE::Assert::Private
+{
+	CORE_API void UE_COLD UE_DEBUG_SECTION VARARGS ProcessLowLevelFatalError(const ANSICHAR* File, int32 Line, const TCHAR* Format, ...);
+} // UE::Assert::Private
+
+template <typename... ArgTypes>
+UE_DEPRECATED(5.7, "Use LowLevelFatalError.")
+UE_REWRITE void LowLevelFatalErrorHandler(const ANSICHAR* File, int32 Line, const TCHAR* Format = TEXT(""), ArgTypes... Args)
+{
+	UE::Assert::Private::ProcessLowLevelFatalError(File, Line, Format, Args...);
+}
 
 #define LowLevelFatalError(Format, ...) \
 	{ \
-		static_assert(TIsArrayOrRefOfTypeByPredicate<decltype(Format), TIsCharEncodingCompatibleWithTCHAR>::Value, "Formatting string must be a TCHAR array."); \
-		LowLevelFatalErrorHandler(__FILE__, __LINE__, (const TCHAR*)Format, ##__VA_ARGS__); \
+		UE_VALIDATE_FORMAT_STRING(Format, ##__VA_ARGS__); \
+		::UE::Assert::Private::ProcessLowLevelFatalError(__FILE__, __LINE__, Format, ##__VA_ARGS__); \
 	}
-

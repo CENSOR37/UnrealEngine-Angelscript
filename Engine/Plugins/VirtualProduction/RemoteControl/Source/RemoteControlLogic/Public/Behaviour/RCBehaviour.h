@@ -36,7 +36,7 @@ class REMOTECONTROLLOGIC_API URCBehaviour : public UObject
 public:
 	URCBehaviour();
 
-	/** Initialize behaviour functionality */
+	/** Initialize behaviour functionality. Called just once when created by a controller. */
 	virtual void Initialize() {}
 
 	/** Execute the behaviour */
@@ -56,6 +56,8 @@ public:
 
 	/** Get number of action associated with behaviour */
 	int32 GetNumActions() const;
+
+	bool HasAction(const URCAction* InAction) const;
 
 	/** Whether we can create an action pertaining to a given remote control field for the current behaviour */
 	virtual bool CanHaveActionForField(const TSharedPtr<FRemoteControlField> InRemoteControlField) const;
@@ -103,6 +105,8 @@ public:
 	 * Or just return cached one
 	 */
 	URCBehaviourNode* GetBehaviourNode();
+	
+	void UpdateEntityUsage(const URCController* InController, TMap<FGuid, TSet<UObject*>>& InEntityToBehavior) const;
 
 protected:
 	/** Execute all the action if not provided a valid Action otherwise will only execute the given action */

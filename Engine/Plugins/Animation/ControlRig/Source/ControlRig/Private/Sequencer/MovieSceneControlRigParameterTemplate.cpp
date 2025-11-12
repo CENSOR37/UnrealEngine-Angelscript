@@ -24,6 +24,7 @@
 #include "Rigs/RigHierarchy.h"
 #include "Transform/TransformConstraint.h"
 #include "Transform/TransformableHandle.h"
+#include "Transform/TransformableHandleUtils.h"
 #include "AnimationCoreLibrary.h"
 #include "Constraints/ControlRigTransformableHandle.h"
 #include "Misc/ScopeLock.h"
@@ -1050,6 +1051,13 @@ struct FControlRigParameterPreAnimatedTokenProducer : IMovieScenePreAnimatedToke
 					}
 					case ERigControlType::EulerTransform:
 					{
+						FMovieSceneControlRigSpaceBaseKey SpaceValue;
+						//@helge how can we get the correct current space here? this is for restoring it.
+						//for now just using parent space
+						//FRigElementKey DefaultParent = RigHierarchy->GetFirstParent(ControlElement->GetKey());
+						SpaceValue.ControlRigElement = ControlElement->GetKey();
+						SpaceValue.SpaceType = EMovieSceneControlRigSpaceType::Parent;
+						Token.SpaceValues.Add(FControlSpaceAndValue(ControlElement->GetFName(), SpaceValue));
 						FEulerTransform EulerTransform = 
 							ControlRig
 							->GetControlValue(ControlElement, ERigControlValueType::Current).Get<FRigControlValue::FEulerTransform_Float>().ToTransform();
@@ -1206,10 +1214,9 @@ static UTickableConstraint* CreateConstraintIfNeeded(UWorld* InWorld, const FCon
 	// it's possible that we have it but it's not in the manager, due to manager not being saved with it (due to spawning or undo/redo).
 	if (InWorld)
 	{
-		const FConstraintsManagerController& Controller = FConstraintsManagerController::Get(InWorld);
-		if (Controller.GetConstraint(Constraint->ConstraintID) == nullptr)
+		if (!FConstraintsManagerController::Get(InWorld).GetConstraint(Constraint->ConstraintID))
 		{
-			Controller.AddConstraint(InConstraintValue.Constraint.Get());
+			FConstraintsManagerController::Get(InWorld).AddConstraint(InConstraintValue.Constraint.Get());
 			//need to reconstuct channels here.. note this is now lazy and so will recreate it next time view requests it
 			//but only do it if the control rig has a valid world it may not for example in PIE
 			if (InSection->GetControlRig() && InSection->GetControlRig()->GetWorld())
@@ -1341,19 +1348,7 @@ struct FControlRigParameterExecutionToken : IMovieSceneExecutionToken
 								}
 							});
 							
-							auto UnregisteredLambda = USkeletalMeshComponent::FOnSkeletalMeshUnregisteredDelegate::CreateLambda([WeakSkeletalMeshComponentPtr](const USkeletalMeshComponent* InMeshComponent)
-							{
-								const TStrongObjectPtr<USkeletalMeshComponent> PinnedSkeletalMeshComponent = WeakSkeletalMeshComponentPtr.Pin();
-								if (PinnedSkeletalMeshComponent && InMeshComponent == PinnedSkeletalMeshComponent.Get())
-								{
-									FAnimCustomInstanceHelper::UnbindFromSkeletalMeshComponent<UControlRigLayerInstance>(PinnedSkeletalMeshComponent.Get());
-								}
-							});
-
-							FDelegateHandle SkeletalMeshUnregisteredHandle = SkeletalMeshComponent->RegisterOnSkeletalMeshUnregistered(UnregisteredLambda);
-
 							Template->PreCompileHandles.Add(PreCompileHandle);
-							Template->MeshUnregisteredHandles.Add({SkeletalMeshUnregisteredHandle, SkeletalMeshComponent});
 						}
 						
 #endif
@@ -1474,12 +1469,23 @@ struct FControlRigParameterExecutionToken : IMovieSceneExecutionToken
 
 						if (ConstraintValue.Constraint.IsValid())
 						{
-							if (UTickableTransformConstraint* TransformConstraint = Cast<UTickableTransformConstraint>(ConstraintValue.Constraint))
+							UTickableTransformConstraint* TransformConstraint = Cast<UTickableTransformConstraint>(ConstraintValue.Constraint);
+							if (TransformConstraint)
 							{
 								TransformConstraint->InitConstraint(BoundObjectWorld);
 							}
 							ConstraintValue.Constraint->ResolveBoundObjects(Operand.SequenceID, SharedPlaybackState, ControlRig);
 							ConstraintValue.Constraint->SetActive(ConstraintValue.Value);
+
+							if (TransformConstraint && ConstraintValue.Value && TransformableHandleUtils::SkipTicking())
+							{
+								if (UTransformableComponentHandle* ParentHandle = Cast<UTransformableComponentHandle>(TransformConstraint->ParentTRSHandle))
+								{
+									constexpr bool bRecursive = true;
+									USceneComponent* ParentComponent = TransformableHandleUtils::GetTarget<USceneComponent>(TransformConstraint->ParentTRSHandle);
+									TransformableHandleUtils::MarkComponentForEvaluation(ParentComponent, bRecursive);
+								}
+							}
 						}
 					}
 
@@ -1978,6 +1984,10 @@ void FMovieSceneControlRigParameterTemplate::Evaluate(const FMovieSceneEvaluatio
 			{
 				UWorld* GameWorld =  BoundObjects[0].Get()->GetWorld();
 				ControlRig = Section->GetControlRig(GameWorld);
+				if (ControlRig == nullptr)
+				{
+					return;
+				}
 			}
 		}
 
@@ -2508,14 +2518,6 @@ FMovieSceneControlRigParameterTemplate::~FMovieSceneControlRigParameterTemplate(
 		for (FDelegateHandle& Handle : PreCompileHandles)
 		{
 			GEditor->OnBlueprintPreCompile().Remove(Handle);
-		}
-
-		for (TTuple<FDelegateHandle, TWeakObjectPtr<USkeletalMeshComponent>>& HandlePair : MeshUnregisteredHandles)
-		{
-			if (TStrongObjectPtr<USkeletalMeshComponent> SkeletalMeshComponent = HandlePair.Value.Pin())
-			{
-				SkeletalMeshComponent->UnregisterOnSkeletalMeshUnregistered(HandlePair.Key);
-			}
 		}
 	}
 }

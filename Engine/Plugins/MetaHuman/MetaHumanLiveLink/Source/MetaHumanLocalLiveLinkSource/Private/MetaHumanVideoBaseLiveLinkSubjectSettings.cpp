@@ -14,6 +14,13 @@ UMetaHumanVideoBaseLiveLinkSubjectSettings::UMetaHumanVideoBaseLiveLinkSubjectSe
 	bHeadOrientation = DefaultSettings->bHeadOrientation;
 	bHeadTranslation = DefaultSettings->bHeadTranslation;
 	MonitorImage = DefaultSettings->MonitorImage;
+
+	// Width of the image monitor widget is somewhat arbitrary since it is always
+	// placed in a layout which fills the horizontal space available to it.
+	// That "fill to width" layout takes precedence over the desired width of the
+	// widget we are setting here. If the image monitor widget were to be placed 
+	// in a horizontally scrolling layout this would no longer work.
+	MonitorImageSize = FVector2D(1, DefaultSettings->MonitorImageHeight); 
 }
 
 #if WITH_EDITOR
@@ -57,10 +64,75 @@ void UMetaHumanVideoBaseLiveLinkSubjectSettings::PostEditChangeProperty(struct F
 }
 #endif
 
-void UMetaHumanVideoBaseLiveLinkSubjectSettings::CaptureNeutralHeadTranslation()
+void UMetaHumanVideoBaseLiveLinkSubjectSettings::CaptureNeutralHeadPose()
 {
 	FMetaHumanVideoBaseLiveLinkSubject* VideoSubject = (FMetaHumanVideoBaseLiveLinkSubject*) Subject;
 	VideoSubject->MarkNeutralFrame();
 
-	Super::CaptureNeutralHeadTranslation();
+	Super::CaptureNeutralHeadPose();
+}
+
+void UMetaHumanVideoBaseLiveLinkSubjectSettings::SetHeadOrientation(bool bInHeadOrientation)
+{
+	bHeadOrientation = bInHeadOrientation;
+
+	FMetaHumanVideoBaseLiveLinkSubject* VideoSubject = (FMetaHumanVideoBaseLiveLinkSubject*) Subject;
+	VideoSubject->SetHeadOrientation(bHeadOrientation);
+}
+
+void UMetaHumanVideoBaseLiveLinkSubjectSettings::GetHeadOrientation(bool& bOutHeadOrientation) const
+{
+	bOutHeadOrientation = bHeadOrientation;
+}
+
+void UMetaHumanVideoBaseLiveLinkSubjectSettings::SetHeadTranslation(bool bInHeadTranslation)
+{
+	bHeadTranslation = bInHeadTranslation;
+
+	FMetaHumanVideoBaseLiveLinkSubject* VideoSubject = (FMetaHumanVideoBaseLiveLinkSubject*) Subject;
+	VideoSubject->SetHeadTranslation(bHeadTranslation);
+}
+
+void UMetaHumanVideoBaseLiveLinkSubjectSettings::GetHeadTranslation(bool& bOutHeadTranslation) const
+{
+	bOutHeadTranslation = bHeadTranslation;
+}
+
+void UMetaHumanVideoBaseLiveLinkSubjectSettings::SetHeadStabilization(bool bInHeadStabilization)
+{
+	bHeadStabilization = bInHeadStabilization;
+
+	FMetaHumanVideoBaseLiveLinkSubject* VideoSubject = (FMetaHumanVideoBaseLiveLinkSubject*) Subject;
+	VideoSubject->SetHeadStabilization(bHeadStabilization);
+}
+
+void UMetaHumanVideoBaseLiveLinkSubjectSettings::GetHeadStabilization(bool& bOutHeadStabilization) const
+{
+	bOutHeadStabilization = bHeadStabilization;
+}
+
+void UMetaHumanVideoBaseLiveLinkSubjectSettings::SetMonitorImage(EHyprsenseRealtimeNodeDebugImage InMonitorImage)
+{
+	MonitorImage = InMonitorImage;
+
+	FMetaHumanVideoBaseLiveLinkSubject* VideoSubject = (FMetaHumanVideoBaseLiveLinkSubject*) Subject;
+	VideoSubject->SetMonitorImage(MonitorImage);
+}
+
+void UMetaHumanVideoBaseLiveLinkSubjectSettings::GetMonitorImage(EHyprsenseRealtimeNodeDebugImage& OutMonitorImage) const
+{
+	OutMonitorImage = MonitorImage;
+}
+
+void UMetaHumanVideoBaseLiveLinkSubjectSettings::SetRotation(EMetaHumanVideoRotation InRotation)
+{
+	Rotation = InRotation;
+
+	FMetaHumanVideoBaseLiveLinkSubject* VideoSubject = (FMetaHumanVideoBaseLiveLinkSubject*) Subject;
+	VideoSubject->SetRotation(Rotation);
+}
+
+void UMetaHumanVideoBaseLiveLinkSubjectSettings::GetRotation(EMetaHumanVideoRotation& OutRotation) const
+{
+	OutRotation = Rotation;
 }

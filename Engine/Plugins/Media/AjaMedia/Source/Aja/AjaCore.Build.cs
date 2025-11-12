@@ -14,7 +14,8 @@ public class AjaCore : ModuleRules
 		PrivateDependencyModuleNames.AddRange(
 			new string[]
 			{
-				"GPUTextureTransfer"
+				"GPUTextureTransfer",
+				"RenderCore"
 			});
 			
 		
@@ -44,7 +45,7 @@ public class AjaCore : ModuleRules
 				//LibName = "libajantv2d.lib";
 			}
 
-			string LibPath = Path.Combine(AjaThirdPartyPath, "ntv2lib-deploy", "lib", LibName);
+			string LibPath = Path.Combine(AjaThirdPartyPath, "ntv2lib-deploy", "lib", Target.Architecture.WindowsLibDir, LibName);
 			PublicAdditionalLibraries.Add(LibPath);
 			PublicSystemLibraries.Add("shlwapi.lib");
 			PublicSystemLibraries.Add("wbemuuid.lib");

@@ -18,6 +18,8 @@
 #include "UObject/Class.h"
 #include "UObject/UObjectGlobals.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(InternationalizationExportCommandlet)
+
 DEFINE_LOG_CATEGORY_STATIC(LogInternationalizationExportCommandlet, Log, All);
 namespace InternationalizationExportCommandlet
 {
@@ -169,10 +171,7 @@ int32 UInternationalizationExportCommandlet::Main(const FString& Params)
 		}
 	}
 
-	bool bDoImport = false;
 	GetBoolFromConfig(*SectionName, TEXT("bImportLoc"), bDoImport, ConfigPath);
-
-	bool bDoExport = false;
 	GetBoolFromConfig(*SectionName, TEXT("bExportLoc"), bDoExport, ConfigPath);
 
 	if (!bDoImport && !bDoExport)
@@ -243,4 +242,58 @@ int32 UInternationalizationExportCommandlet::Main(const FString& Params)
 	}
 
 	return 0;
+}
+
+bool UInternationalizationExportCommandlet::ConfigurePhase(const FString& Params)
+{
+	TArray<FString> Tokens;
+	TArray<FString> Switches;
+	TMap<FString, FString> ParamVals;
+	UCommandlet::ParseCommandLine(*Params, Tokens, Switches, ParamVals);
+
+	// Set config
+	FString ConfigPath;
+	if (const FString* ConfigParamVal = ParamVals.Find(FString(TEXT("Config"))))
+	{
+		ConfigPath = *ConfigParamVal;
+	}
+	else
+	{
+		UE_LOGFMT(LogInternationalizationExportCommandlet, Error, "No config specified.",
+			("id", InternationalizationExportCommandlet::LocalizationLogIdentifier)
+		);
+		return false;
+	}
+
+	// Set config section
+	FString SectionName;
+	if (const FString* ConfigSectionParamVal = ParamVals.Find(FString(TEXT("Section"))))
+	{
+		SectionName = *ConfigSectionParamVal;
+	}
+	else
+	{
+		UE_LOGFMT(LogInternationalizationExportCommandlet, Error, "No config section specified.",
+			("id", InternationalizationExportCommandlet::LocalizationLogIdentifier)
+		);
+		return false;
+	}
+
+	GetBoolFromConfig(*SectionName, TEXT("bImportLoc"), bDoImport, ConfigPath);
+	GetBoolFromConfig(*SectionName, TEXT("bExportLoc"), bDoExport, ConfigPath);
+
+	return true;
+}
+
+EGatherTextCommandletPhase UInternationalizationExportCommandlet::GetPhase() const
+{
+	if (bDoImport)
+	{
+		return EGatherTextCommandletPhase::Import;
+	}
+	if (bDoExport)
+	{
+		return EGatherTextCommandletPhase::Export;
+	}
+	return EGatherTextCommandletPhase::Undefined;
 }

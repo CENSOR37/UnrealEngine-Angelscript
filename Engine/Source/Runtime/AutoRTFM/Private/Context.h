@@ -4,23 +4,24 @@
 
 #if (defined(__AUTORTFM) && __AUTORTFM)
 
+#include "CallNest.h"
 #include "IntrusivePool.h"
 #include "OpenHashThrottler.h"
+#include "Pool.h"
 #include "StackRange.h"
 #include "TaskArray.h"
 #include "ThreadID.h"
 #include "Transaction.h"
+#include "Utils.h"
 
 namespace AutoRTFM
 {
 
-class FLineLock;
-class FCallNest;
-
-class FContext final
+class AUTORTFM_DISABLE FContext final
 {
 	using FTaskPool = typename TTaskArray<TTask<void()>>::FEntryPool;
 	using FTransactionPool = TIntrusivePool<FTransaction, 16>;
+	using FCallNestPool = TPool<FCallNest, 16>;
 
 public:
 	static FContext* Create();
@@ -32,21 +33,21 @@ public:
 	EContextStatus CallClosedNest(void (*ClosedFunction)(void* Arg), void* Arg);
 
 	void AbortByRequestAndThrow();
-	void AbortByRequestWithoutThrowing();
 
 	// Open API - no throw
 	void StartTransaction(EMemoryValidationLevel MemoryValidationLevel);
 
 	// No throw
-	ETransactionResult RollbackTransaction(EContextStatus NewStatus);
+	void RollbackTransaction(EContextStatus NewStatus);
 
 	ETransactionResult CommitTransaction();
-	void AbortTransaction(EContextStatus NewStatus);
-	void AbortTransactionWithPostAbortCallback(EContextStatus NewStatus, TTask<void()>&& InCallback);
+	[[noreturn]] void AbortTransaction(EContextStatus NewStatus);
 	void ClearTransactionStatus();
-	bool IsAborting() const;
+	inline bool IsAborting() const { return IsStatusAborting(Status); }
 	bool IsTransactional() const;
+	bool IsCommitting() const;
 	bool IsCommittingOrAborting() const;
+	bool IsRetrying() const;
 
     // Record that a write is about to occur at the given LogicalAddress of Size bytes.
     void RecordWrite(void* LogicalAddress, size_t Size);
@@ -79,25 +80,14 @@ public:
 	{
 		return CurrentTransaction;
 	}
-	inline FTransaction* GetCurrentTransactionAssumingNoMaterialization()
-	{
-		AUTORTFM_ASSERT(!MustMaterializeDeferredTransactions());
-		return CurrentTransaction;
-	}
 
 	inline FCallNest* GetCurrentNest() const { return CurrentNest; }
 	inline EContextStatus GetStatus() const { return CurrentThreadId == FThreadID::GetCurrent() ? Status : EContextStatus::Idle; }
 	[[noreturn]] void Throw();
 
-	// Returns the starting stack address of the innermost call to Closed(), or
-	// nullptr if there is no call to Closed. Used to assert that a stack memory
-	// write is safe to record.
-	// See FTransaction::ShouldRecordWrite()
-	inline const void* GetClosedStackAddress() const { return ClosedStackAddress; }
-
 	inline FOpenHashThrottler& GetOpenHashThrottler() { return OpenHashThrottler; }
 
-    void DumpState() const;
+	void DumpState() const;
 
 	inline void EnteringStaticLocalInitializer()
 	{
@@ -142,7 +132,7 @@ public:
 	inline FTransactionPool& GetTransactionPool() { return TransactionPool; }
 
 private:
-	static FContext* Instance;
+	UE_AUTORTFM_API static FContext* Instance;
 
 	FContext() { Reset(); }
     FContext(const FContext&) = delete;
@@ -171,13 +161,12 @@ private:
 	FCallNest* CurrentNest{nullptr};
 
     FStackRange Stack;
-	void* ClosedStackAddress = nullptr;
     EContextStatus Status{EContextStatus::Idle};
 	FThreadID CurrentThreadId;
 	uint32_t StackLocalInitializerDepth = 0;
-	TTask<void()> PostAbortCallback;
 	FTaskPool TaskPool;
 	FTransactionPool TransactionPool;
+	FCallNestPool CallNestPool;
 	FOpenHashThrottler OpenHashThrottler{
 		/* LogInterval            */ 10,   // Log every 10 seconds.
 		/* AdjustThrottleInterval */ 0.5,  // Adjust throttling probabilities every 500ms.

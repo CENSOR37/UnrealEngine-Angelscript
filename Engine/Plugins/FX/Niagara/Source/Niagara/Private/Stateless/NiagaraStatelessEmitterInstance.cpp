@@ -694,11 +694,12 @@ void FNiagaraStatelessEmitterInstance::InitSpawnInfosForLoop(float Initializatio
 	for (FActiveSpawnRate& SpawnInfo : ActiveSpawnRates)
 	{
 		// Unlike stateful emitters we evaluate the spawn probability & rate per loop
+		float SpawnProbability = 1.0f;
 		if (SpawnInfo.SpawnProbability.IsSet())
 		{
-			float SpawnProbability = EvaluateDistribution(SpawnInfo.SpawnProbability.GetValue(), RandomStream, RendererBindings, DefaultSpawnProbability);
+			SpawnProbability = EvaluateDistribution(SpawnInfo.SpawnProbability.GetValue(), RandomStream, RendererBindings, DefaultSpawnProbability);
 			SpawnProbability = FMath::Clamp(SpawnProbability, 0.0f, 1.0f);
-			if (SpawnProbability < RandomStream.FRand())
+			if (FMath::IsNearlyZero(SpawnProbability))
 			{
 				continue;
 			}
@@ -733,8 +734,9 @@ void FNiagaraStatelessEmitterInstance::InitSpawnInfosForLoop(float Initializatio
 				if ( (ExistingInfo.Type == ENiagaraStatelessSpawnInfoType::Rate) &&
 					 (ExistingInfo.Rate == SpawnRate) &&
 					 (ExistingInfo.SpawnTimeEnd == SpawnAgeStart) &&
-					 (ExistingInfo.LifetimeMin == LifetimeMin) &&
-					 (ExistingInfo.LifetimeMax == LifetimeMax)
+					 FMath::IsNearlyEqual(ExistingInfo.Probability, SpawnProbability) &&
+					 FMath::IsNearlyEqual(ExistingInfo.LifetimeMin, LifetimeMin) &&
+					 FMath::IsNearlyEqual(ExistingInfo.LifetimeMax, LifetimeMax)
 				)
 				{
 					if (ExistingInfo.UniqueOffset + ExistingInfo.Amount == UniqueIndexOffset)
@@ -756,6 +758,7 @@ void FNiagaraStatelessEmitterInstance::InitSpawnInfosForLoop(float Initializatio
 				NewSpawnInfo.SpawnTimeEnd	= SpawnAgeEnd;
 				NewSpawnInfo.Rate			= SpawnRate;
 				NewSpawnInfo.Amount			= NumSpawned;
+				NewSpawnInfo.Probability	= SpawnProbability;	
 				NewSpawnInfo.LifetimeMin	= LifetimeMin;
 				NewSpawnInfo.LifetimeMax	= LifetimeMax;
 			}
@@ -961,40 +964,53 @@ void FNiagaraStatelessEmitterInstance::InitEmitterData()
 	}
 }
 
-void FNiagaraStatelessEmitterInstance::CaptureForDebugging(FNiagaraDataBuffer* DataBuffer) const
+void FNiagaraStatelessEmitterInstance::EnqueueParticleDataBufferReadback(FNiagaraDataBuffer* DataBuffer, TFunction<void()> OnReadbackComplete) const
 {
+	check(IsInGameThread());
 	check(DataBuffer);
 
 	// Set instances to zero to handle any early outs
 	DataBuffer->SetNumInstances(0);
 	if (!bCanEverExecute || IsComplete())
 	{
+		OnReadbackComplete();
 		return;
 	}
 
-	// Capture the data based on Sim Target
+	// If we target the CPU we can copy the data
 	if (SimTarget == ENiagaraSimTarget::CPUSim)
 	{
 		if (FNiagaraDataBuffer* CurrentDataBuffer = ParticleDataSet->GetCurrentData())
 		{
 			CurrentDataBuffer->CopyTo(*DataBuffer, 0, 0, INDEX_NONE);
 		}
+		OnReadbackComplete();
 	}
+	// If we target the GPU then we need to generate the data
 	else
 	{
 		ENQUEUE_RENDER_COMMAND(CaptureStatelessForDebugging)(
-			[RenderThreadData=RenderThreadDataPtr.Get(), DataBuffer](FRHICommandListImmediate& RHICmdList)
+			[RenderThreadData=RenderThreadDataPtr.Get(), DataBuffer, OnReadbackComplete_RT=MoveTemp(OnReadbackComplete)](FRHICommandListImmediate& RHICmdList)
 			{
-				// No compute manager then we can not do anything
-				if ( !RenderThreadData->ComputeManager )
+				if ( RenderThreadData->ComputeManager )
 				{
-					return;
+					RenderThreadData->ComputeManager->GenerateDataBufferForDebugging(RHICmdList, DataBuffer, RenderThreadData);
 				}
-
-				RenderThreadData->ComputeManager->GenerateDataBufferForDebugging(RHICmdList, DataBuffer, RenderThreadData);
+				OnReadbackComplete_RT();
 			}
 		);
+	}
+}
 
+void FNiagaraStatelessEmitterInstance::CaptureForDebugging(FNiagaraDataBuffer* DataBuffer) const
+{
+	bool bIsComplete = false;
+
+	EnqueueParticleDataBufferReadback(DataBuffer, [&bIsComplete]() { bIsComplete = true; } );
+
+	if (bIsComplete == false)
+	{
 		FlushRenderingCommands();
+		check(bIsComplete == true);
 	}
 }

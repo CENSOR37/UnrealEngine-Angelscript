@@ -1130,6 +1130,11 @@ static FShaderCommonCompileJob* CloneJob_Single(const FShaderCompileJob* SrcJob)
 		Job->InputHash = SrcJob->InputHash;
 		Job->bInputHashSet = true;
 	}
+	if (SrcJob->SecondaryPreprocessOutput.IsValid())
+	{
+		Job->SecondaryPreprocessOutput = MakeUnique<FShaderPreprocessOutput>();
+		*Job->SecondaryPreprocessOutput = *SrcJob->SecondaryPreprocessOutput;
+	}
 	ensure(Job->bInputHashSet == SrcJob->bInputHashSet);
 	return Job;
 }
@@ -1547,6 +1552,9 @@ void FShaderJobCache::SubmitJobs(const TArray<FShaderCommonCompileJobPtr>& InJob
 					}
 					else // if preprocessing ran and failed, finish the job immediately
 					{
+						JobLock.WriteLock();
+						Unlink(*Job); // from PendingSubmitJobTaskJobs
+						JobLock.WriteUnlock();
 						ProcessFinishedJob(Job, EShaderCompileJobStatus::Skipped);
 					}
 
@@ -1563,20 +1571,15 @@ double FShaderJobCache::ProcessFinishedJob(FShaderCommonCompileJob* FinishedJob,
 
 	FinishedJob->UpdateStatus(Status);
 
-	bool bCompilationSkipped =
-		FinishedJob->JobStatusPtr->GetIsDuplicate() ||
-		(Status == EShaderCompileJobStatus::Skipped) ||
-		(Status == EShaderCompileJobStatus::CompleteFoundInCache) ||
-		(Status == EShaderCompileJobStatus::CompleteFoundInDDC);
-								
-	if (!bCompilationSkipped)
+	FShaderDebugDataContext Ctx;
+	FinishedJob->OnComplete(Ctx);
+
+	if (!FinishedJob->JobStatusPtr->WasCompilationSkipped())
 	{
 		AddToCacheAndProcessPending(FinishedJob);
 	}
 
-	FinishedJob->OnComplete();
-
-	GShaderCompilerStats->RegisterFinishedJob(*FinishedJob, bCompilationSkipped);
+	GShaderCompilerStats->RegisterFinishedJob(*FinishedJob);
 
 	{
 		// Need to protect writes to FShaderMapCompileResults
@@ -1644,7 +1647,7 @@ void FShaderJobCache::AddToCacheAndProcessPending(FShaderCommonCompileJob* Finis
 
 		if (FinishedJob->bSucceeded)
 		{
-			const bool bAddToDDC = GShaderCompilerPerShaderDDCGlobal || !(FinishedJob->bIsDefaultMaterial || FinishedJob->bIsGlobalShader);
+			const bool bAddToDDC = !FinishedJob->bBypassCache && (GShaderCompilerPerShaderDDCGlobal || !(FinishedJob->bIsDefaultMaterial || FinishedJob->bIsGlobalShader));
 			// we only cache jobs that succeded
 			AddJobOutput(JobData, FinishedJob, InputHash, SaveContext, FinishedDuplicateJobs.Num(), bAddToDDC);
 		}

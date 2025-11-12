@@ -704,6 +704,10 @@ public:
 	UPROPERTY(EditAnywhere, AdvancedDisplay, BlueprintReadWrite, Category=SkeletalMesh)
 	float StreamingDistanceMultiplier;
 
+	/** Used to forcefully disable pixel programmable rasterization of Nanite when the mesh is further than a given distance from the camera. */
+	UPROPERTY(EditAnywhere, AdvancedDisplay, BlueprintReadOnly, Category=Rendering)
+	float NanitePixelProgrammableDistance;
+
 protected:
 	/** Non-URO-based interpolation alpha */
 	float ExternalInterpolationAlpha;
@@ -1209,7 +1213,8 @@ public:
 
 	ENGINE_API bool IsSkinCacheAllowed(int32 LodIdx) const;
 
-	bool HasMeshDeformer() const { return GetActiveMeshDeformers().Deformers.Num() > 0; }
+	ENGINE_API bool HasMeshDeformer() const;
+	ENGINE_API bool HasMeshDeformer(int32 LodIdx) const;
 
 	UE_DEPRECATED(5.5, "This is no longer relevant. Dynamic data is always updated immediately.")
 	bool GetForceUpdateDynamicDataImmediately() const { return true; }
@@ -1406,7 +1411,7 @@ public:
 	/** Return the skinning matrices used for rendering. */
 	ENGINE_API void GetCurrentRefToLocalMatrices(TArray<FMatrix44f>& OutRefToLocals, int32 InLodIdx, const TArray<FBoneIndexType>* ExtraRequiredBoneIndices = nullptr) const;
 
-	FORCEINLINE	const USkinnedMeshComponent* GetBaseComponent()const
+	inline	const USkinnedMeshComponent* GetBaseComponent()const
 	{
 		return LeaderPoseComponent.IsValid() ? LeaderPoseComponent.Get() : this;
 	}
@@ -1523,7 +1528,7 @@ public:
 	 * @param TickFunction Supplied as non null if we are running in a tick, allows us to create graph tasks for parallelism
 	 * 
 	 */
-	ENGINE_API virtual void RefreshBoneTransforms(FActorComponentTickFunction* TickFunction = nullptr) PURE_VIRTUAL(USkinnedMeshComponent::RefreshBoneTransforms, );
+	virtual void RefreshBoneTransforms(FActorComponentTickFunction* TickFunction = nullptr) PURE_VIRTUAL(USkinnedMeshComponent::RefreshBoneTransforms, );
 
 protected:
 	/** 

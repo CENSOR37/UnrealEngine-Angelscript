@@ -11,6 +11,7 @@
 #include "RewindDebuggerAnimation.h"
 #include "Subsystems/AssetEditorSubsystem.h"
 #include "IAnimationBlueprintEditor.h"
+#include "RewindDebuggerModule.h"
 #include "Insights/IUnrealInsightsModule.h"
 #include "ToolMenus.h"
 
@@ -69,10 +70,10 @@ static bool OpenAnimBlueprintAndAttachDebugger(const TraceServices::IAnalysisSes
 
 bool FAnimInstanceDoubleClickHandler::HandleDoubleClick(IRewindDebugger* RewindDebugger)
 {
-	TSharedPtr<FDebugObjectInfo> SelectedObject = RewindDebugger->GetSelectedComponent();
+	TSharedPtr<FDebugObjectInfo> SelectedObject = RewindDebugger->GetSelectedObject();
 	if (SelectedObject.IsValid())
 	{
-		return OpenAnimBlueprintAndAttachDebugger(RewindDebugger->GetAnalysisSession(), SelectedObject->ObjectId);
+		return OpenAnimBlueprintAndAttachDebugger(RewindDebugger->GetAnalysisSession(), SelectedObject->GetUObjectId());
 	}
 	return false;
 }
@@ -86,21 +87,21 @@ FName FAnimInstanceDoubleClickHandler::GetTargetTypeName() const
 void FAnimInstanceMenu::Register()
 {
 #if OBJECT_TRACE_ENABLED
-	UToolMenu* Menu = UToolMenus::Get()->FindMenu("RewindDebugger.ComponentContextMenu");
+	UToolMenu* Menu = UToolMenus::Get()->FindMenu(FRewindDebuggerModule::TrackContextMenuName);
 	FToolMenuSection& Section = Menu->FindOrAddSection("Blueprint");
-	FToolMenuEntry& Entry = Section.AddDynamicEntry("DebugAnimInstanceEntry", FNewToolMenuSectionDelegate::CreateLambda([](FToolMenuSection& InSection)
+	Section.AddDynamicEntry("DebugAnimInstanceEntry", FNewToolMenuSectionDelegate::CreateLambda([](FToolMenuSection& InSection)
 	{
-		UComponentContextMenuContext* Context = InSection.FindContext<UComponentContextMenuContext>();
+		URewindDebuggerTrackContextMenuContext* Context = InSection.FindContext<URewindDebuggerTrackContextMenuContext>();
 		if (Context && Context->SelectedObject.IsValid() && Context->TypeHierarchy.Contains("AnimInstance"))
 		{
 			InSection.AddMenuEntry(NAME_None,
 						LOCTEXT("Open AnimBP", "Open/Debug AnimGraph"),
 							LOCTEXT("Open AnimBP ToolTip", "Open this Animation Blueprint and attach the debugger to this instance"),
 							FSlateIcon(),
-							FExecuteAction::CreateLambda([ObjectId = Context->SelectedObject->ObjectId]()
+							FExecuteAction::CreateLambda([ObjectId = Context->SelectedObject->GetUObjectId()]()
 							{
-								IUnrealInsightsModule& UnrealInsightsModule = FModuleManager::LoadModuleChecked<IUnrealInsightsModule>("TraceInsights");
-								TSharedPtr<const TraceServices::IAnalysisSession> Session = UnrealInsightsModule.GetAnalysisSession();
+								const IUnrealInsightsModule& UnrealInsightsModule = FModuleManager::LoadModuleChecked<IUnrealInsightsModule>("TraceInsights");
+								const TSharedPtr<const TraceServices::IAnalysisSession> Session = UnrealInsightsModule.GetAnalysisSession();
 								OpenAnimBlueprintAndAttachDebugger(Session.Get(), ObjectId);
 							}));
 		}

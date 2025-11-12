@@ -170,6 +170,9 @@ void UNiagaraRibbonRendererProperties::PostLoad()
 	
 	PostLoadBindings(ENiagaraRendererSourceDataMode::Particles);
 
+	// Fix up these bindings from their loaded source bindings
+	SetPreviousBindings(FVersionedNiagaraEmitterBase());
+
 	if ( Material )
 	{
 		Material->ConditionalPostLoad();
@@ -280,7 +283,7 @@ bool UNiagaraRibbonRendererProperties::PopulateRequiredBindings(FNiagaraParamete
 
 void UNiagaraRibbonRendererProperties::UpdateSourceModeDerivates(ENiagaraRendererSourceDataMode InSourceMode, bool bFromPropertyEdit)
 {
-	UNiagaraEmitter* SrcEmitter = GetTypedOuter<UNiagaraEmitter>();
+	UNiagaraEmitterBase* SrcEmitter = GetTypedOuter<UNiagaraEmitterBase>();
 	if (SrcEmitter)
 	{
 		for (FNiagaraMaterialAttributeBinding& MaterialParamBinding : MaterialParameters.AttributeBindings)
@@ -373,10 +376,10 @@ void UNiagaraRibbonRendererProperties::InitBindings()
 		V1RangeOverrideBinding = FNiagaraConstants::GetAttributeDefaultBinding(SYS_PARAM_PARTICLES_RIBBONV1RANGEOVERRIDE);
 	}
 
-	SetPreviousBindings(FVersionedNiagaraEmitter());
+	SetPreviousBindings(FVersionedNiagaraEmitterBase());
 }
 
-void UNiagaraRibbonRendererProperties::SetPreviousBindings(const FVersionedNiagaraEmitter& SrcEmitter)
+void UNiagaraRibbonRendererProperties::SetPreviousBindings(const FVersionedNiagaraEmitterBase& SrcEmitter)
 {
 	PrevPositionBinding.SetAsPreviousValue(PositionBinding, SrcEmitter, ENiagaraRendererSourceDataMode::Particles);
 	PrevRibbonWidthBinding.SetAsPreviousValue(RibbonWidthBinding, SrcEmitter, ENiagaraRendererSourceDataMode::Particles);
@@ -640,8 +643,6 @@ void UNiagaraRibbonRendererProperties::GetRendererFeedback(const FVersionedNiaga
 {
 	Super::GetRendererFeedback(InEmitter, OutErrors, OutWarnings, OutInfo);
 
-	GetMaterialUsageFeedback(MATUSAGE_NiagaraRibbons, OutWarnings);
-
 	const FVersionedNiagaraEmitterData* EmitterData = InEmitter.GetEmitterData();
 
 	// If this is a renderer made before we used UniqueID give the user an option to switch into the new mode
@@ -708,7 +709,13 @@ void UNiagaraRibbonRendererProperties::GetRendererFeedback(const FVersionedNiaga
 	}
 }
 
-void UNiagaraRibbonRendererProperties::RenameVariable(const FNiagaraVariableBase& OldVariable, const FNiagaraVariableBase& NewVariable, const FVersionedNiagaraEmitter& InEmitter)
+void UNiagaraRibbonRendererProperties::GetRendererMaterialUsageFeedback(TArray<FNiagaraRendererFeedback>& OutFeedback) const
+{
+	Super::GetRendererMaterialUsageFeedback(OutFeedback);
+	GetMaterialUsageFeedback(MATUSAGE_NiagaraRibbons, OutFeedback);
+}
+
+void UNiagaraRibbonRendererProperties::RenameVariable(const FNiagaraVariableBase& OldVariable, const FNiagaraVariableBase& NewVariable, const FVersionedNiagaraEmitterBase& InEmitter)
 {
 	Super::RenameVariable(OldVariable, NewVariable, InEmitter);
 #if WITH_EDITORONLY_DATA
@@ -716,7 +723,7 @@ void UNiagaraRibbonRendererProperties::RenameVariable(const FNiagaraVariableBase
 #endif
 }
 
-void UNiagaraRibbonRendererProperties::RemoveVariable(const FNiagaraVariableBase& OldVariable, const FVersionedNiagaraEmitter& InEmitter)
+void UNiagaraRibbonRendererProperties::RemoveVariable(const FNiagaraVariableBase& OldVariable, const FVersionedNiagaraEmitterBase& InEmitter)
 {
 	Super::RemoveVariable(OldVariable, InEmitter);
 #if WITH_EDITORONLY_DATA

@@ -7,11 +7,18 @@
 #include "PCGNode.h"
 #include "Elements/PCGReroute.h"
 #include "Elements/PCGUserParameterGet.h"
+#include "PCGEditorUtils.h"
 
 #include "Misc/MessageDialog.h"
+#include "Framework/Application/SlateApplication.h"
+#include "Framework/Docking/TabManager.h"
 #include "StructUtils/PropertyBag.h"
 
 #include "SPCGEditorGraphNodeCompact.h"
+
+#include "Widgets/Input/SCheckBox.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(PCGEditorGraphNodeGetUserParameter)
 
 enum class EPropertyBagAlterationResult : uint8;
 
@@ -23,12 +30,48 @@ void UPCGEditorGraphGetUserParameter::OnRenameNode(const FString& NewName)
 	const UPCGUserParameterGetSettings* Settings = Cast<UPCGUserParameterGetSettings>(GetSettings());
 	if (ensure(Graph && Settings) && NewName != Settings->PropertyName.ToString())
 	{
-		const FText DialogMessage = FText::Format(LOCTEXT("RenameGraphParameterConfirmationMessage", "Rename from '{0}' to '{1}'?"), FText::FromName(Settings->PropertyName), FText::FromString(NewName));
-		const FText DialogTitle = LOCTEXT("RenameGraphParameterConfirmationTitle", "Rename Graph Parameter");
+		FText DialogMessage = FText::Format(LOCTEXT("RenameGraphParameterConfirmationMessage", "Confirm renaming node from '{0}' to '{1}'?"), FText::FromName(Settings->PropertyName), FText::FromString(NewName));
+		FText CheckBoxMessage = LOCTEXT("RenameGraphParameterConfirmationCheckBoxMessage", "Disable this notification. Re-enable via user preferences.");
 
 		if (GetDefault<UPCGEditorSettings>()->bConfirmLocalGraphParameterNameChanges)
 		{
-			if (EAppReturnType::Ok != FMessageDialog::Open(EAppMsgCategory::Info, EAppMsgType::OkCancel, std::move(DialogMessage), std::move(DialogTitle)))
+			TSharedPtr<SCheckBox> CheckBox = SNew(SCheckBox);
+			TSharedRef<SWidget> DisableNotificationWidget =
+				SNew(SHorizontalBox)
+				+ SHorizontalBox::Slot()
+				.HAlign(HAlign_Left)
+				.AutoWidth()
+				.Padding(4, 4, 0, 4)
+				[
+					CheckBox.ToSharedRef()
+				]
+				+ SHorizontalBox::Slot()
+				.HAlign(HAlign_Left)
+				.AutoWidth()
+				.Padding(4, 6, 0, 4)
+				[
+					SNew(STextBlock)
+					.Font(FAppStyle::Get().GetFontStyle("SmallFontBold"))
+					.Text(MoveTemp(CheckBoxMessage))
+				];
+
+			bool bConfirmClicked = false;
+			auto OnConfirm = [&bConfirmClicked, WeakCheckBox = CheckBox.ToWeakPtr()]
+			{
+				if (TSharedPtr<SCheckBox> CheckBoxPtr = WeakCheckBox.Pin())
+				{
+					if (CheckBoxPtr->IsChecked())
+					{
+						GetMutableDefault<UPCGEditorSettings>()->bConfirmLocalGraphParameterNameChanges = false;
+					}
+				}
+
+				bConfirmClicked = true;
+			};
+
+			PCGEditorUtils::OpenConfirmationDialog(DialogMessage, OnConfirm, /*OnCancel=*/[] {}, DisableNotificationWidget);
+
+			if (!bConfirmClicked)
 			{
 				return;
 			}
@@ -61,7 +104,7 @@ void UPCGEditorGraphGetUserParameter::OnRenameNode(const FString& NewName)
 		}
 
 		const FString NodeTitle = GetNodeTitle(ENodeTitleType::FullTitle).ToString();
-		PCGNode->NodeTitle = FName(NodeTitle);
+		PCGNode->SetNodeTitle(FName(NodeTitle));
 		Super::OnRenameNode(NodeTitle);
 	}
 }

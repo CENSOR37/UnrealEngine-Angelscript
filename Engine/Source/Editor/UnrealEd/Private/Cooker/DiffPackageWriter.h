@@ -7,13 +7,26 @@
 #include "Cooker/DiffWriterArchive.h"
 #include "Serialization/PackageWriter.h"
 
-namespace UE::DiffWriter { struct FAccumulatorGlobals; }
+class UCookOnTheFlyServer;
+namespace UE::DiffWriter { struct FAccumulatorGlobals; class FDiffPackageWriterMPCollector; }
 
 /** A CookedPackageWriter that diffs output from the current cook with the file that was saved in the previous cook. */
 class FDiffPackageWriter : public ICookedPackageWriter
 {
 public:
-	FDiffPackageWriter(TUniquePtr<ICookedPackageWriter>&& InInner, UE::Cook::FDeterminismManager* InDeterminismManager);
+	enum class EReportingMode {
+		OutputPackageSummary,
+		NoPackageSummary
+	};
+
+	FDiffPackageWriter(UCookOnTheFlyServer& InCOTFS, TUniquePtr<ICookedPackageWriter>&& InInner, 
+		UE::Cook::FDeterminismManager* InDeterminismManager, EReportingMode ReportMode);
+	virtual ~FDiffPackageWriter();
+
+	virtual void SetCooker(UE::PackageWriter::Private::ICookerInterface* CookerInterface) override
+	{
+		// Nothing to do, our Inner has the Cooker interface, we don't use it directly
+	}
 
 	// IPackageWriter
 	virtual FCapabilities GetCapabilities() const override
@@ -78,10 +91,7 @@ public:
 	{
 		Inner->BeginCook(Info);
 	}
-	virtual void EndCook(const FCookInfo& Info) override
-	{
-		Inner->EndCook(Info);
-	}
+	virtual void EndCook(const FCookInfo& Info) override;
 	virtual TUniquePtr<FAssetRegistryState> LoadPreviousAssetRegistry() override
 	{
 		return Inner->LoadPreviousAssetRegistry();
@@ -96,6 +106,13 @@ public:
 	{
 		return Inner->GetOplogAttachments(PackageNames, AttachmentKeys, MoveTemp(Callback));
 	}
+	virtual void GetBaseGameOplogAttachments(TArrayView<FName> PackageNames,
+		TArrayView<FUtf8StringView> AttachmentKeys,
+		TUniqueFunction<void(FName PackageName, FUtf8StringView AttachmentKey, FCbObject&& Attachment)>&& Callback) override
+	{
+		return Inner->GetBaseGameOplogAttachments(PackageNames, AttachmentKeys, MoveTemp(Callback));
+	}
+
 	virtual ECommitStatus GetCommitStatus(FName PackageName) override
 	{
 		return Inner->GetCommitStatus(PackageName);
@@ -108,10 +125,9 @@ public:
 	{
 		Inner->RemoveCookedPackages();
 	}
-	virtual void UpdatePackageModificationStatus(FName PackageName, bool bIncrementallyUnmodified,
-		bool& bInOutShouldIncrementallySkip) override
+	virtual void UpdatePackageModifiedStatus(FUpdatePackageModifiedStatusContext& Context) override
 	{
-		Inner->UpdatePackageModificationStatus(PackageName, bIncrementallyUnmodified, bInOutShouldIncrementallySkip);
+		Inner->UpdatePackageModifiedStatus(Context);
 	}
 	virtual EPackageWriterResult BeginCacheForCookedPlatformData(FBeginCacheForCookedPlatformDataInfo& Info) override
 	{
@@ -133,6 +149,22 @@ public:
 	}
 
 protected:
+	// Stores differences found for a particular package
+	struct FPackageDiffStats
+	{
+		FName AssetClass;						// Top-level asset class for this package
+		int64 TotalSizeDifferenceBytes = 0;		// Total size difference between old + new asset
+		int64 TotalDifferences = 0;				// Total count of data differences in this asset 
+	};
+
+	// Accumulated diff stats for an entire asset class
+	struct FPackageDiffAssetClassSummary
+	{
+		int64 TotalPackageCount = 0;				// Total packages saved of this asset class
+		int64 TotalPackagesWithDifferences = 0;		// Total packages with detected differences
+		int64 TotalDifferenceCount = 0;				// Total detected differences across all packages
+	};
+
 	void ParseCmds();
 	void ParseDumpObjList(FString InParams);
 	void ParseDumpObjects(FString InParams);
@@ -145,13 +177,27 @@ protected:
 	FString ResolveText(FStringView Message);
 	UE::DiffWriter::FAccumulator& ConstructAccumulator(FName PackageName, UObject* Asset, uint16 MultiOutputIndex);
 	bool IsPackageDiffAllowed() const;
+	void LogAssetClassDiffSummary() const;
+	TMap<FName, FPackageDiffAssetClassSummary> GetAssetClassDifferenceSummaries() const;
 
+	/** 
+	 * When BeginPackage is called, CommitPackage must be called as well. But sometimes we don't want or don't need to do all this and we just want to
+	 * initialize the internal variables as if BeginPackage was called. That's what BeginPackageDiff does.
+	 * For example FIncrementalValidatePackageWriter can use an internal writer so FDiffPackageWriter::BeginPackage/CommitPackage will not be called, but to
+	 * make sure the internal variables are correct and the object behaves as expected, BeginPackageDiff is called instead.
+	*/
+	void BeginPackageDiff(const FBeginPackageInfo& Info);
+
+	TMap<FName, FPackageDiffStats> PackageDiffStats;
+	TRefCountPtr<UE::DiffWriter::FDiffPackageWriterMPCollector> DiffStatCollector;
 	TRefCountPtr<UE::DiffWriter::FAccumulator> Accumulators[2];
 	FBeginPackageInfo BeginInfo;
 	TSet<FTopLevelAssetPath> CompareDenyListClasses;
 	TUniquePtr<ICookedPackageWriter> Inner;
 	TUniquePtr<UE::DiffWriter::FAccumulatorGlobals> AccumulatorGlobals;
 	UE::Cook::FDeterminismManager* DeterminismManager = nullptr;
+	UCookOnTheFlyServer& COTFS;
+
 	/** Only non-null between BeginPackage and CommitPackage. */
 	UPackage* Package = nullptr;
 	const TCHAR* Indent = nullptr;
@@ -168,4 +214,7 @@ protected:
 	bool bDumpObjList = false;
 	bool bDumpObjects = false;
 	bool bDumpObjectsSorted = false;
+	bool bCollectDiffStats = false;
+
+	friend class UE::DiffWriter::FDiffPackageWriterMPCollector;
 };

@@ -511,7 +511,6 @@ struct FVoronoiFractureDataflowNode_v2 : public FDataflowNode
 {
 	GENERATED_USTRUCT_BODY()
 	DATAFLOW_NODE_DEFINE_INTERNAL(FVoronoiFractureDataflowNode_v2, "VoronoiFracture", "GeometryCollection|Fracture", "")
-	DATAFLOW_NODE_RENDER_TYPE("SurfaceRender", FGeometryCollection::StaticType(), "Collection")
 
 public:
 	/** Collection to fracture */
@@ -708,7 +707,6 @@ struct FPlaneCutterDataflowNode_v2 : public FDataflowNode
 {
 	GENERATED_USTRUCT_BODY()
 	DATAFLOW_NODE_DEFINE_INTERNAL(FPlaneCutterDataflowNode_v2, "PlaneCutter", "GeometryCollection|Fracture", "")
-	DATAFLOW_NODE_RENDER_TYPE("SurfaceRender", FGeometryCollection::StaticType(), "Collection")
 
 public:
 	/** Collection to fracture */
@@ -723,13 +721,17 @@ public:
 	UPROPERTY(meta = (DataflowInput, DataflowOutput, DataflowPassthrough = "TransformSelection", DisplayName = "TransformSelection"))
 	FDataflowTransformSelection TransformSelection;
 
-	/** Transform to apply to cut planes */
-	UPROPERTY(meta = (DataflowInput, DisplayName = "Transform"))
+	/** Transform to bring the collection into the space of the cutting planes */
+	UPROPERTY(meta = (DataflowInput, DisplayName = "Transform Collection to Plane Space"))
 	FTransform Transform = FTransform::Identity;
+	
+	/** Cutting planes to use. The cut plane normal is aligned to the Z-up of the transform. */
+	UPROPERTY(EditAnywhere, Category = "Plane Cut", meta = (DataflowInput))
+	TArray<FTransform> CutPlanes;
 
-	/** Number of cutting planes */
-	UPROPERTY(EditAnywhere, Category = "Plane Cut", meta = (DataflowInput, DisplayName = "Number of Cuts", UIMin = 1))
-	int32 NumPlanes = 1;
+	/** Number of random cutting planes to add, in addition to those specified in the Cut Planes array */
+	UPROPERTY(EditAnywhere, Category = "Plane Cut", meta = (DataflowInput, DisplayName = "Add Random Cuts", ClampMin = 0))
+	int32 NumPlanes = 0;
 
 	/** Seed for random */
 	UPROPERTY(EditAnywhere, Category = "Common Fracture", meta = (DataflowInput, UIMin = "0"))
@@ -820,6 +822,7 @@ public:
 		RegisterInputConnection(&TransformSelection);
 		RegisterInputConnection(&Transform) .SetCanHidePin(true).SetPinIsHidden(true);
 		RegisterInputConnection(&NumPlanes) .SetCanHidePin(true).SetPinIsHidden(true);
+		RegisterInputConnection(&CutPlanes) .SetCanHidePin(true).SetPinIsHidden(true);
 		RegisterInputConnection(&RandomSeed) .SetCanHidePin(true).SetPinIsHidden(true);
 		RegisterInputConnection(&ChanceToFracture) .SetCanHidePin(true).SetPinIsHidden(true);
 		RegisterInputConnection(&Grout) .SetCanHidePin(true).SetPinIsHidden(true);
@@ -857,7 +860,6 @@ struct FExplodedViewDataflowNode : public FDataflowNode
 {
 	GENERATED_USTRUCT_BODY()
 	DATAFLOW_NODE_DEFINE_INTERNAL(FExplodedViewDataflowNode, "ExplodedView", "GeometryCollection|Fracture|Utilities", "")
-	DATAFLOW_NODE_RENDER_TYPE("SurfaceRender",FGeometryCollection::StaticType(),  "Collection")
 
 public:
 	/** Collection to explode */
@@ -910,7 +912,6 @@ struct FSliceCutterDataflowNode : public FDataflowNode
 {
 	GENERATED_USTRUCT_BODY()
 	DATAFLOW_NODE_DEFINE_INTERNAL(FSliceCutterDataflowNode, "SliceCutter", "GeometryCollection|Fracture", "")
-	DATAFLOW_NODE_RENDER_TYPE("SurfaceRender", FGeometryCollection::StaticType(), "Collection")
 
 public:
 	/** Collection to fracture */
@@ -1048,7 +1049,6 @@ struct FBrickCutterDataflowNode : public FDataflowNode
 {
 	GENERATED_USTRUCT_BODY()
 	DATAFLOW_NODE_DEFINE_INTERNAL(FBrickCutterDataflowNode, "BrickCutter", "GeometryCollection|Fracture", "")
-	DATAFLOW_NODE_RENDER_TYPE("SurfaceRender", FGeometryCollection::StaticType(), "Collection")
 
 public:
 	/** Collection to cut */
@@ -1185,7 +1185,6 @@ struct FMeshCutterDataflowNode : public FDataflowNode
 {
 	GENERATED_USTRUCT_BODY()
 	DATAFLOW_NODE_DEFINE_INTERNAL(FMeshCutterDataflowNode, "MeshCutter", "GeometryCollection|Fracture", "")
-	DATAFLOW_NODE_RENDER_TYPE("SurfaceRender", FGeometryCollection::StaticType(), "Collection")
 
 public:
 	/** Collection to cut */
@@ -1345,7 +1344,6 @@ struct FUniformFractureDataflowNode : public FDataflowNode
 {
 	GENERATED_USTRUCT_BODY()
 	DATAFLOW_NODE_DEFINE_INTERNAL(FUniformFractureDataflowNode, "UniformFracture", "GeometryCollection|Fracture", "")
-	DATAFLOW_NODE_RENDER_TYPE("SurfaceRender", FGeometryCollection::StaticType(), "Collection")
 
 private:
 	/** Collection to fracture */
@@ -1490,7 +1488,6 @@ struct FVisualizeFractureDataflowNode : public FDataflowNode
 {
 	GENERATED_USTRUCT_BODY()
 	DATAFLOW_NODE_DEFINE_INTERNAL(FVisualizeFractureDataflowNode, "VisualizeFracture", "GeometryCollection|Fracture|Utilities", "")
-	DATAFLOW_NODE_RENDER_TYPE("SurfaceRender", FGeometryCollection::StaticType(), "Collection")
 
 private:
 	/** Collection to visualize */
@@ -1573,7 +1570,6 @@ struct FSetFloatAttributeDataflowNode : public FDataflowNode
 {
 	GENERATED_USTRUCT_BODY()
 	DATAFLOW_NODE_DEFINE_INTERNAL(FSetFloatAttributeDataflowNode, "SetFloatAttribute", "GeometryCollection|Utilities", "")
-	DATAFLOW_NODE_RENDER_TYPE("SurfaceRender", FGeometryCollection::StaticType(), "Collection")
 
 private:
 	/** Collection to visualize */

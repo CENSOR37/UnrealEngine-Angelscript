@@ -114,7 +114,10 @@ public:
 	bool HasAnyRunningCameraRig(TSharedPtr<const FCameraEvaluationContext> InContext) const;
 
 #if UE_GAMEPLAY_CAMERAS_DEBUG
-	FBlendStackCameraDebugBlock* BuildDetailedDebugBlock(const FCameraDebugBlockBuildParams& Params, FCameraDebugBlockBuilder& Builder);
+	FBlendStackCameraDebugBlock* BuildDetailedDebugBlock(
+			const FCameraDebugBlockBuildParams& Params,
+			const FLinearColor& StartColor, const FLinearColor& EndColor,
+			FCameraDebugBlockBuilder& Builder);
 #endif  // UE_GAMEPLAY_CAMERAS_DEBUG
 
 public:
@@ -127,6 +130,7 @@ protected:
 	// FCameraNodeEvaluator interface
 	virtual FCameraNodeEvaluatorChildrenView OnGetChildren() override;
 	virtual void OnInitialize(const FCameraNodeEvaluatorInitializeParams& Params, FCameraNodeEvaluationResult& OutResult) override;
+	virtual void OnExecuteOperation(const FCameraOperationParams& Params, FCameraOperation& Operation) override;
 	virtual void OnAddReferencedObjects(FReferenceCollector& Collector) override;
 	virtual void OnSerialize(const FCameraNodeEvaluatorSerializeParams& Params, FArchive& Ar) override;
 
@@ -185,7 +189,7 @@ protected:
 		bool bIsActiveEntry = false;
 	};
 
-	void ResolveEntries(TArray<FResolvedEntry>& OutResolvedEntries);
+	void ResolveEntries(const FCameraNodeEvaluationParams& Params, TArray<FResolvedEntry>& OutResolvedEntries);
 	void OnRunFinished(FCameraNodeEvaluationResult& OutResult);
 
 protected:
@@ -249,6 +253,7 @@ protected:
 
 #if WITH_EDITOR
 	TMap<TWeakObjectPtr<const UPackage>, int32> AllListenedPackages;
+	TSet<TWeakObjectPtr<const UCameraRigAsset>> BuiltCameraRigs;
 #endif  // WITH_EDITOR
 
 #if UE_GAMEPLAY_CAMERAS_DEBUG
@@ -277,32 +282,21 @@ private:
 
 	int32 NumEntries;
 	ECameraBlendStackType BlendStackType;
+	ECameraRigLayer BlendStackLayer;
 };
 
 class FBlendStackCameraDebugBlock : public FCameraDebugBlock
 {
 	UE_DECLARE_CAMERA_DEBUG_BLOCK(GAMEPLAYCAMERAS_API, FBlendStackCameraDebugBlock)
 
-public:
-
-	FBlendStackCameraDebugBlock();
-	FBlendStackCameraDebugBlock(const FBlendStackCameraNodeEvaluator& InEvaluator);
-	
 protected:
 
-	virtual void OnDebugDraw(const FCameraDebugBlockDrawParams& Params, FCameraDebugRenderer& Renderer) override;
 	virtual void OnSerialize(FArchive& Ar) override;
 
 private:
 
-	struct FEntryDebugInfo
-	{
-		FString CameraRigName;
-	};
-
-	TArray<FEntryDebugInfo> Entries;
-
-	friend FArchive& operator<< (FArchive&, FEntryDebugInfo&);
+	using FBlendStackStartEndColors = TTuple<FLinearColor, FLinearColor>;
+	FBlendStackStartEndColors StartEndColors;
 };
 
 #endif  // UE_GAMEPLAY_CAMERAS_DEBUG

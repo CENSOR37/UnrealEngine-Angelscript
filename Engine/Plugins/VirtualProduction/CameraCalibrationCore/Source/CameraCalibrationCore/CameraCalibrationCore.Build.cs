@@ -14,6 +14,7 @@ namespace UnrealBuildTool.Rules
 					"CoreUObject",
 					"DeveloperSettings",
 					"Engine",
+					"GameplayCameras",
 					"RenderCore",
 					"RHI",
 					"Slate",
@@ -25,6 +26,7 @@ namespace UnrealBuildTool.Rules
 			PrivateDependencyModuleNames.AddRange(
 				new string[]
                 {
+					"Json",
 					"LiveLinkInterface",
                     "Projects",
 					"Renderer",

@@ -520,6 +520,11 @@ namespace HordeServer.Jobs.TestData
 		string? ErrorFingerprint { get; }
 
 		/// <summary>
+		/// The tags associated with the phase session
+		/// </summary>
+		IReadOnlyList<TestTagId>? Tags { get; }
+
+		/// <summary>
 		/// The associated stream
 		/// </summary>
 		StreamId StreamId { get; }
@@ -584,6 +589,11 @@ namespace HordeServer.Jobs.TestData
 		/// The commit that contained the data
 		/// </summary>
 		CommitIdWithOrder CommitId { get; }
+
+		/// <summary>
+		/// The preflight commit id if any
+		/// </summary>
+		CommitId? PreflightCommitId { get; }
 
 		/// <summary>
 		/// Key used to identify the particular data

@@ -2,6 +2,7 @@
 
 #include "NaniteShared.h"
 #include "RHI.h"
+#include "RenderUtils.h"
 #include "SceneUtils.h"
 #include "ScenePrivate.h"
 #include "Rendering/NaniteStreamingManager.h"
@@ -69,6 +70,14 @@ FAutoConsoleVariableRef CVarNaniteMaxVisiblePatches(
 	TEXT("r.Nanite.MaxVisiblePatches"),
 	GNaniteMaxVisiblePatches,
 	TEXT("Maximum number of visible Nanite patches."),
+	ECVF_RenderThreadSafe
+);
+
+int32 GNaniteMaxVisibleAssemblyParts = 256 * 1024;
+FAutoConsoleVariableRef CVarNaniteMaxVisibleAssemblyParts(
+	TEXT("r.Nanite.MaxVisibleAssemblyParts"),
+	GNaniteMaxVisibleAssemblyParts,
+	TEXT("Maximum number of visible Nanite assembly parts."),
 	ECVF_RenderThreadSafe
 );
 
@@ -157,6 +166,17 @@ FPackedView CreatePackedView( const FPackedViewParams& Params )
 	PackedView.PrevPreViewTranslationHigh	= PrevPreViewTranslation.High;
 	PackedView.PrevPreViewTranslationLow	= PrevPreViewTranslation.Low;
 
+	if (Params.bUseCurrentPreTranslationForHZB)
+	{
+		PackedView.PrevPreViewTranslationHZBHigh	= AbsolutePreViewTranslation.High;
+		PackedView.PrevPreViewTranslationHZBLow		= AbsolutePreViewTranslation.Low;
+	}
+	else
+	{
+		PackedView.PrevPreViewTranslationHZBHigh	= PrevPreViewTranslation.High;
+		PackedView.PrevPreViewTranslationHZBLow		= PrevPreViewTranslation.Low;
+	}
+
 	PackedView.ViewRect = FIntVector4(ViewRect.Min.X, ViewRect.Min.Y, ViewRect.Max.X, ViewRect.Max.Y);
 	PackedView.ViewSizeAndInvSize = ViewSizeAndInvSize;
 
@@ -204,6 +224,13 @@ FPackedView CreatePackedView( const FPackedViewParams& Params )
 	PackedView.FirstPersonTransformRowsExceptRow2Z.Z =	uint32(FFloat16(FirstPersonTransform.M[1][1]).Encoded) | (uint32(FFloat16(FirstPersonTransform.M[1][2]).Encoded) << 16u);	// Row1 YZ
 	PackedView.FirstPersonTransformRowsExceptRow2Z.W =	uint32(FFloat16(FirstPersonTransform.M[2][0]).Encoded) | (uint32(FFloat16(FirstPersonTransform.M[2][1]).Encoded) << 16u);	// Row2 XY
 	PackedView.FirstPersonTransformRow2Z =				uint32(FFloat16(FirstPersonTransform.M[2][2]).Encoded);																		// Row2 Z
+
+	const FMatrix& PrevFirstPersonTransform = Params.PrevViewMatrices.GetFirstPersonTransform();
+	PackedView.PrevFirstPersonTransformRowsExceptRow2Z.X = uint32(FFloat16(PrevFirstPersonTransform.M[0][0]).Encoded) | (uint32(FFloat16(PrevFirstPersonTransform.M[0][1]).Encoded) << 16u);	// Row0 XY
+	PackedView.PrevFirstPersonTransformRowsExceptRow2Z.Y = uint32(FFloat16(PrevFirstPersonTransform.M[0][2]).Encoded) | (uint32(FFloat16(PrevFirstPersonTransform.M[1][0]).Encoded) << 16u);	// Row0 Z and Row1 X
+	PackedView.PrevFirstPersonTransformRowsExceptRow2Z.Z = uint32(FFloat16(PrevFirstPersonTransform.M[1][1]).Encoded) | (uint32(FFloat16(PrevFirstPersonTransform.M[1][2]).Encoded) << 16u);	// Row1 YZ
+	PackedView.PrevFirstPersonTransformRowsExceptRow2Z.W = uint32(FFloat16(PrevFirstPersonTransform.M[2][0]).Encoded) | (uint32(FFloat16(PrevFirstPersonTransform.M[2][1]).Encoded) << 16u);	// Row2 XY
+	PackedView.PrevFirstPersonTransformRow2Z = uint32(FFloat16(PrevFirstPersonTransform.M[2][2]).Encoded);																						// Row2 Z
 	
 	PackedView.SceneRendererPrimaryViewId = Params.SceneRendererPrimaryViewId;
 	PackedView.DynamicDepthCullRange = Params.DynamicDepthCullRange;
@@ -241,7 +268,7 @@ FPackedViewArray* FPackedViewArray::CreateWithSetupTask(FRDGBuilder& GraphBuilde
 	return ViewArray;
 }
 
-FPackedView CreatePackedViewFromViewInfo
+FPackedViewParams CreateViewParamsFromViewInfo
 (
 	const FViewInfo& View,
 	FIntPoint RasterContextSize,
@@ -252,7 +279,6 @@ FPackedView CreatePackedViewFromViewInfo
 	const FIntRect* InHZBTestViewRect
 )
 {
-	TRACE_CPUPROFILER_EVENT_SCOPE(CreatePackedViewFromViewInfo);
 	FPackedViewParams Params;
 	Params.ViewMatrices = View.ViewMatrices;
 	Params.PrevViewMatrices = View.PrevViewInfo.ViewMatrices;
@@ -268,6 +294,26 @@ FPackedView CreatePackedViewFromViewInfo
 	Params.GlobalClippingPlane = View.GlobalClippingPlane;
 	Params.SceneRendererPrimaryViewId = View.SceneRendererPrimaryViewId;
 
+	return Params;
+}
+
+FPackedView CreatePackedViewFromViewInfo
+(
+	const FViewInfo& View,
+	FIntPoint RasterContextSize,
+	uint32 Flags,
+	uint32 StreamingPriorityCategory,
+	float MinBoundsRadius,
+	float MaxPixelsPerEdgeMultipler,
+	const FIntRect* InHZBTestViewRect,
+	bool bUseCurrentPreTranslationForHZB
+)
+{
+	TRACE_CPUPROFILER_EVENT_SCOPE(CreatePackedViewFromViewInfo);
+
+	FPackedViewParams Params = CreateViewParamsFromViewInfo(View, RasterContextSize, Flags, StreamingPriorityCategory, MinBoundsRadius, MaxPixelsPerEdgeMultipler, InHZBTestViewRect);
+
+	Params.bUseCurrentPreTranslationForHZB = bUseCurrentPreTranslationForHZB;
 	return CreatePackedView(Params);
 }
 
@@ -300,7 +346,8 @@ void FGlobalResources::ReleaseRHI()
 		MainPassBuffers.StatsRasterizeArgsSWHWBuffer.SafeRelease();
 		PostPassBuffers.StatsRasterizeArgsSWHWBuffer.SafeRelease();
 
-		MainAndPostNodesAndClusterBatchesBuffer.Buffer.SafeRelease();
+		CandidateNodesBuffer.SafeRelease();
+		ClusterBatchesBuffer.SafeRelease();
 
 		StatsBuffer.SafeRelease();
 		ShadingBinDataBuffer.SafeRelease();
@@ -351,6 +398,42 @@ uint32 FGlobalResources::GetMaxCandidatePatches()
 uint32 FGlobalResources::GetMaxVisiblePatches()
 {
 	return GNaniteMaxVisiblePatches;
+}
+
+uint32 FGlobalResources::GetMaxVisibleAssemblyParts()
+{
+	return FMath::Min(GNaniteMaxVisibleAssemblyParts, NANITE_MAX_ASSEMBLY_TRANSFORMS);
+}
+
+uint32 FGlobalResources::GetFixedFunctionBinMask()
+{
+	// NOTE: This must match NANITE_FIXED_FUNCTION_BIN_MASK in shaders!
+	return NaniteVoxelsSupported() ? 0x1Fu : 0xFu;
+}
+
+bool FGlobalResources::UseExtendedClusterSize()
+{
+	// If we have to support assemblies or voxels, we must use the extended cluster size
+	return NaniteAssembliesSupported() || NaniteVoxelsSupported();
+}
+
+uint32 FGlobalResources::GetCandidateNodeSize(bool bPostPass)
+{
+	// NOTE: must match NANITE_CANDIDATE_NODE_SIZE_DWORDS in shaders!
+	const uint32 NodeSizeDwords = (bPostPass ? 3u : 2u) + (NaniteAssembliesSupported() ? 1u : 0u);
+	return NodeSizeDwords * 4;
+}
+
+uint32 FGlobalResources::GetCandidateClusterSize()
+{
+	// NOTE: must match NANITE_CANDIDATE_CLUSTER_SIZE_DWORDS in shaders!
+	static const uint32 ClusterSizeDwords = UseExtendedClusterSize() ? 3 : 2;
+	return ClusterSizeDwords * 4;
+}
+
+uint32 FGlobalResources::GetMaxVisibleClusterSize()
+{
+	return GetCandidateClusterSize() + 4;
 }
 
 TGlobalResource< FGlobalResources > GGlobalResources;

@@ -77,6 +77,26 @@ bool UseWeightmapTextureArray(EShaderPlatform InPlatform)
 {
 	return IsMobilePlatform(InPlatform) && (LandscapeMobileWeightTextureArray != 0);	
 }
+
+void CreateLandscapeComponentLayerDataDuplicate(const FLandscapeLayerComponentData& InSourceComponentData, FLandscapeLayerComponentData& OutDestComponentData)
+{
+	// Duplicate Heightmap Texture
+	OutDestComponentData.HeightmapData.Texture = DuplicateObject(InSourceComponentData.HeightmapData.Texture, InSourceComponentData.HeightmapData.Texture->GetOuter());
+	OutDestComponentData.HeightmapData.Texture->PostEditChange();
+
+	// Duplicate Weightmap Textures - avoid duplicating WeightmapTextureUsage since it can be regenerated based on the textures + allocations
+	OutDestComponentData.WeightmapData.Textures.Reset(InSourceComponentData.WeightmapData.Textures.Num());
+	for (TObjectPtr<UTexture2D> Texture : InSourceComponentData.WeightmapData.Textures)
+	{
+		TObjectPtr<UTexture2D> WeightmapTextureCopy = DuplicateObject(Texture, Texture->GetOuter());
+		WeightmapTextureCopy->PostEditChange();
+		OutDestComponentData.WeightmapData.Textures.Add(WeightmapTextureCopy);
+	}
+
+	// Copy Layer Allocations
+	OutDestComponentData.WeightmapData.LayerAllocations = InSourceComponentData.WeightmapData.LayerAllocations;
+}
+
 #endif //!WITH_EDITOR
 
 FIntPoint FLandscapeComponent2DIndexerKeyFuncs::GetKey(ULandscapeComponent* InComponent)
@@ -90,5 +110,73 @@ FLandscapeComponent2DIndexer CreateLandscapeComponent2DIndexer(const ULandscapeI
 	InInfo->XYtoComponentMap.GenerateValueArray(AllValidComponents);
 	return FLandscapeComponent2DIndexer(AllValidComponents);
 }
+
+template<typename DestType, typename ConvertFromColorType>
+static int32 BlitRGChannelsToSingleTmpl(DestType* DestBuffer, const FBlitBuffer2DDesc& Dest, uint32* SrcBuffer, const FBlitBuffer2DDesc& Src, FIntRect ClipRect, ConvertFromColorType ConvertFromColor)
+{
+	check(Dest.Rect.Height() * Dest.Stride <= Dest.BufferSize);
+	check(Src.Rect.Height() * Src.Stride <= Src.BufferSize);
+	FIntRect BlitRect = Dest.Rect;
+	BlitRect.Clip(Src.Rect);
+	BlitRect.Clip(ClipRect);
+	if (BlitRect.Area() <= 0)
+	{
+		return 0;
+	}
+
+	FIntPoint ReadOffset = BlitRect.Min - Src.Rect.Min;
+	FIntPoint WriteOffset = BlitRect.Min - Dest.Rect.Min;
+	FIntPoint BlitSize = BlitRect.Size();
+
+	for (int32 Y = BlitRect.Min.Y; Y < BlitRect.Max.Y; ++Y)
+	{
+		// Set up the pointers that describe the start and end of each scanline to copy.
+		int32 SrcY = Y - Src.Rect.Min.Y;
+		uint32* Read = SrcBuffer + (SrcY * Src.Stride) + ReadOffset.X;
+		uint32* ReadEnd = Read + BlitSize.X;
+		int32 DestY = Y - Dest.Rect.Min.Y;
+		DestType* Write = DestBuffer + (DestY * Dest.Stride) + WriteOffset.X;
+		DestType* WriteEnd = Write + BlitSize.X;
+
+		check(Read >= SrcBuffer);
+		check(ReadEnd <= SrcBuffer + Src.BufferSize);
+		check(Read <= ReadEnd);
+		check(Write >= DestBuffer);
+		check(WriteEnd <= DestBuffer + Dest.BufferSize);
+		check(Write <= WriteEnd);
+
+		for (; Read < ReadEnd && Write < WriteEnd; ++Read, ++Write)
+		{
+			FColor Color(*Read);
+			DestType Value = ConvertFromColor(Color);
+			*Write = Value;
+		}
+		check(Read == ReadEnd && Write == WriteEnd);
+	}
+	return BlitRect.Area();
+}
+
+
+int32 BlitHeightChannelsToUint16(uint16* DestBuffer, const FBlitBuffer2DDesc& Dest, uint32* SrcBuffer, const FBlitBuffer2DDesc& Src, FIntRect ClipRect)
+{
+	// Get 16 bit height value from R and G channels
+	auto GetHeight = [](const FColor& HeightAndNormal) { return (static_cast<uint16>(HeightAndNormal.R) << 8) | static_cast<uint16>(HeightAndNormal.G); };
+
+	return BlitRGChannelsToSingleTmpl(DestBuffer, Dest, SrcBuffer, Src, ClipRect, GetHeight);
+};
+
+int32 BlitWeightChannelsToUint8(uint8* DestBuffer, const FBlitBuffer2DDesc& Dest, uint32* SrcBuffer, const FBlitBuffer2DDesc& Src, FIntRect ClipRect)
+{
+	// 16 bit weight value in R and G channels represents 0..1.  65535 maps to 255.
+	auto GetWeight = [](const FColor& HeightAndNormal)
+		{
+			uint32 Weight = (static_cast<uint16>(HeightAndNormal.R) << 8) | static_cast<uint16>(HeightAndNormal.G);
+			Weight = Weight * 255 / 65535;
+			check(Weight <= 255);
+			return static_cast<uint8>(Weight);
+		};
+
+	return BlitRGChannelsToSingleTmpl(DestBuffer, Dest, SrcBuffer, Src, ClipRect, GetWeight);
+};
 
 } // end namespace UE::Landscape::Private

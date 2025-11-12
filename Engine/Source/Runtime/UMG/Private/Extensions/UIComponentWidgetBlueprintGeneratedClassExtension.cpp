@@ -11,6 +11,8 @@
 #include "Extensions/UIComponentUserWidgetExtension.h"
 #include "UObject/UnrealType.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(UIComponentWidgetBlueprintGeneratedClassExtension)
+
 UUIComponentContainer* UUIComponentWidgetBlueprintGeneratedClassExtension::DuplicateContainer(UUserWidget* UserWidget) const
 {
 	check(ComponentContainer);
@@ -56,6 +58,13 @@ bool UUIComponentWidgetBlueprintGeneratedClassExtension::VerifyContainer(const U
 }
 
 #if WITH_EDITOR
+
+void UUIComponentWidgetBlueprintGeneratedClassExtension::InitializeInEditor(UUserWidget* UserWidget)
+{
+	// We simply call the Initialize function as we need the same code to execute in Editor.
+	Initialize(UserWidget);
+}
+
 bool UUIComponentWidgetBlueprintGeneratedClassExtension::VerifyAllWidgetsExists(const UWidgetTree* WidgetTree) const
 {	
 	TSet<FName> Targets;
@@ -82,6 +91,23 @@ void UUIComponentWidgetBlueprintGeneratedClassExtension::InitializeContainer(UUI
 	ComponentContainer = InComponentContainer;
 }
 
+void UUIComponentWidgetBlueprintGeneratedClassExtension::Initialize(UUserWidget* UserWidget)
+{
+	UUIComponentUserWidgetExtension* UserWidgetExtension = UserWidget->GetExtension<UUIComponentUserWidgetExtension>();
+	if (!UserWidgetExtension)
+	{
+		UserWidgetExtension = UserWidget->AddExtension<UUIComponentUserWidgetExtension>();
+	}
+    // Since some Widget can be duplicated manually, we could end up not Adding the Extension but still need to Initialize it.
+    // When we are in UMG Designer preview widget, it will be initialized by the UUIComponentWidgetBlueprintExtension, in that case, no
+	// need to Initialize it.
+	if (!UserWidgetExtension->IsContainerInitialized())
+	{
+		UserWidgetExtension->InitializeContainer(DuplicateContainer(UserWidget));
+	}
+}
+
+
 void UUIComponentWidgetBlueprintGeneratedClassExtension::PreConstruct(UUserWidget* UserWidget, bool IsDesignTime)
 {
 	// This is where we can add the UserWidgetExtension and Duplicate the Component Container from the GeneratedClassExtension
@@ -104,7 +130,7 @@ void UUIComponentWidgetBlueprintGeneratedClassExtension::PreConstruct(UUserWidge
 	if (!IsDesignTime)
 	{
 		// Set the component object in the corresponding property on the userwidget.
-		ComponentContainer->ForEachComponentTarget([UserWidget](const FUIComponentTarget& ComponentTarget) {
+		ComponentContainer->ForEachComponentTarget([UserWidgetExtension, UserWidget](const FUIComponentTarget& ComponentTarget) {
 			FName ComponentPropertyName = UUIComponentContainer::GetPropertyNameForComponent(ComponentTarget.GetComponent(), ComponentTarget.GetTargetName());
 
 			FObjectPropertyBase* FoundPanelObjectProperty = FindFProperty<FObjectPropertyBase>(UserWidget->GetClass(), ComponentPropertyName);
@@ -113,7 +139,8 @@ void UUIComponentWidgetBlueprintGeneratedClassExtension::PreConstruct(UUserWidge
 			{
 				if (ensure(FoundPanelObjectProperty->PropertyClass == ComponentTarget.GetComponent()->GetClass()))
 				{
-					FoundPanelObjectProperty->SetObjectPropertyValue_InContainer(UserWidget, ComponentTarget.GetComponent());
+					UUIComponent* UserWidgetComponent = UserWidgetExtension->GetComponent(FoundPanelObjectProperty->PropertyClass, ComponentTarget.GetTargetName());
+					FoundPanelObjectProperty->SetObjectPropertyValue_InContainer(UserWidget, UserWidgetComponent);
 				}
 			}
 			});

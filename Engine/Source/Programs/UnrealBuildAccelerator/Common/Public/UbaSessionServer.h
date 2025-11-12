@@ -48,8 +48,14 @@ namespace uba
 		// Callback that is called when process is returned. This could be because a client unexpectedly disconnected or is running out of memory
 		void SetRemoteProcessReturnedEvent(const Function<void(Process&)>& remoteProcessReturnedEvent);
 
+		// Callback that is called when process is returned. This could be because a client unexpectedly disconnected or is running out of memory
+		void SetNativeProcessCreatedFunc(const Function<void(ProcessImpl&)>& func);
+
 		// Wait for all queued up/active tasks to finish
 		void WaitOnAllTasks();
+
+		// Wait for all clients to disconnect.
+		void WaitOnAllClients();
 
 		// Can be used to hint the session how many processes (that can run remotely that are left.. session can then start disabling remote execution on clients not needed anymore
 		void SetMaxRemoteProcessCount(u32 count);
@@ -73,14 +79,19 @@ namespace uba
 		NetworkServer& GetServer();
 
 		// Additional network traffic provider. Can be used to add more network stats to trace
-		using NetworkTrafficProvider = Function<void(u64& outSent, u64& outReceive)>;
-		void RegisterNetworkTrafficProvider(const NetworkTrafficProvider& provider);
+		using NetworkTrafficProvider = Function<void(u64& outSent, u64& outReceive, u32& outConnectionCount)>;
+		void RegisterNetworkTrafficProvider(u64 key, const NetworkTrafficProvider& provider);
+		void UnregisterNetworkTrafficProvider(u64 key);
 
 		// Register mappings for cross architecture helpers (helpers with different architecture will use the mapping)
 		void RegisterCrossArchitectureMapping(const tchar* from, const tchar* to);
 
 		void SetOuterScheduler(Scheduler* scheduler);
 		Scheduler* GetOuterScheduler();
+
+		bool GetRemoteTraceEnabled();
+
+		ProcessHandle GetNewestLocalProcess();
 
 	protected:
 		struct ClientSession;
@@ -94,8 +105,6 @@ namespace uba
 		bool WriteDirectoryTable(ClientSession& session, BinaryReader& reader, BinaryWriter& writer);
 		bool WriteNameToHashTable(BinaryReader& reader, BinaryWriter& writer, u32 requestedSize);
 
-		void ThreadMemoryCheckLoop();
-
 		class RemoteProcess;
 
 		RemoteProcess* DequeueProcess(ClientSession& session, u32 sessionId, u32 clientId);
@@ -105,7 +114,7 @@ namespace uba
 		ProcessHandle GetProcess(u32 processId);
 		TString GetProcessDescription(u32 processId);
 
-		virtual bool PrepareProcess(ProcessImpl& process, bool isChild, StringBufferBase& outRealApplication, const tchar*& outRealWorkingDir) override final;
+		virtual bool ProcessNativeCreated(ProcessImpl& process) override;
 		virtual bool CreateFileForRead(CreateFileResponse& out, TrackWorkScope& tws, const StringView& fileName, const StringKey& fileNameKey, ProcessImpl& process, const ApplicationRules& rules) override final;
 		virtual bool GetOutputFileSizeInternal(u64& outSize, const StringKey& fileNameKey, StringView filePath) override;
 		virtual bool GetOutputFileDataInternal(void* outData, const StringKey& fileNameKey, StringView filePath, bool deleteInternalMapping) override;
@@ -113,7 +122,8 @@ namespace uba
 		virtual void FileEntryAdded(StringKey fileNameKey, u64 lastWritten, u64 size) override final;
 		virtual bool RunSpecialProgram(ProcessImpl& process, BinaryReader& reader, BinaryWriter& writer) override final;
 		virtual void PrintSessionStats(Logger& logger) override final;
-		virtual void TraceSessionUpdate() override final;
+		
+		void TraceSessionUpdate();
 
 		void WriteRemoteEnvironmentVariables(BinaryWriter& writer);
 		bool InitializeNameToHashTable();
@@ -135,6 +145,8 @@ namespace uba
 
 		ReaderWriterLock m_remoteProcessReturnedEventLock;
 		Function<void(Process&)> m_remoteProcessReturnedEvent;
+
+		Function<void(ProcessImpl&)> m_nativeProcessCreatedFunc;
 
 		CriticalSection m_remoteProcessAndSessionLock; // Can be re-entrant.
 		List<ProcessHandle> m_queuedRemoteProcesses;
@@ -194,24 +206,13 @@ namespace uba
 		struct ApplicationData { Futex lock; Vector<u8> bytes; };
 		UnorderedMap<StringKey, ApplicationData> m_applicationData;
 
-		NetworkTrafficProvider m_provider;
+		struct NetworkTrafficProviderRec { u64 key; NetworkTrafficProvider provider; };
+		Vector<NetworkTrafficProviderRec> m_providers;
 
 		ReaderWriterLock m_crossArchitectureMappingsLock;
 		struct CrossArchitectureMapping { TString from; TString to; };
 		Vector<CrossArchitectureMapping> m_crossArchitectureMappings;
 
-		Event m_memoryThreadEvent;
-		Thread m_memoryThread;
-		Atomic<u64> m_memAvail;
-		u64 m_memTotal = 0;
-		u64 m_memRequiredToSpawn = 0;
-		u8 m_memKillLoadPercent = 0;
-		struct WaitingProcess { Event event; WaitingProcess* next = nullptr; };
-		WaitingProcess* m_oldestWaitingProcess = nullptr;
-		WaitingProcess* m_newestWaitingProcess = nullptr;
-		Futex m_waitingProcessesLock;
-		bool m_allowWaitOnMem = false;
-		bool m_allowKillOnMem = false;
 		bool m_remoteLogEnabled = false;
 		bool m_remoteTraceEnabled = false;
 		bool m_traceIOEnabled = false;

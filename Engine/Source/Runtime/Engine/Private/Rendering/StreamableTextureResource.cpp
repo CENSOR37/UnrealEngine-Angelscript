@@ -200,7 +200,7 @@ void FStreamableTextureResource::DecrementTextureStats() const
 }
 #endif
 
-void FStreamableTextureResource::InitRHI(FRHICommandListBase&)
+void FStreamableTextureResource::InitRHI(FRHICommandListBase& RHICmdList)
 {
 	SCOPED_LOADTIMER(FStreamableTextureResource_InitRHI);
 
@@ -216,23 +216,19 @@ void FStreamableTextureResource::InitRHI(FRHICommandListBase&)
 	check(CVarReducedMode);
 	if (bUsePartiallyResidentMips && (!CVarReducedMode->GetValueOnRenderThread() || State.NumRequestedLODs > State.NumNonStreamingLODs))
 	{
-		CreatePartiallyResidentTexture();
+		CreatePartiallyResidentTexture(RHICmdList);
 	}
 	else
 	{
-		CreateTexture();
+		CreateTexture(RHICmdList);
 	}
 
 	// Update mip-level fading.
 	MipBiasFade.SetNewMipCount( State.NumRequestedLODs, State.NumRequestedLODs, LastRenderTime, MipFadeSetting );
 
-	TextureRHI->SetOwnerName(GetOwnerName());
-	TextureRHI->SetName(TextureName);
-	RHIBindDebugLabelName(TextureRHI, *TextureName.ToString());
-
 	if (ensure(TextureReferenceRHI.IsValid()))
 	{
-		RHIUpdateTextureReference(TextureReferenceRHI, TextureRHI);
+		RHICmdList.UpdateTextureReference(TextureReferenceRHI, TextureRHI);
 	}
 }
 
@@ -242,14 +238,14 @@ void FStreamableTextureResource::ReleaseRHI()
 
 	if (ensure(TextureReferenceRHI.IsValid()))
 	{
-		RHIUpdateTextureReference(TextureReferenceRHI, nullptr);
+		RHIClearTextureReference(TextureReferenceRHI);
 	}
 
 	TextureRHI.SafeRelease();
 	FTextureResource::ReleaseRHI();
 }
 
-void FStreamableTextureResource::FinalizeStreaming(FRHITexture* InTextureRHI)
+void FStreamableTextureResource::FinalizeStreaming(FRHICommandListBase& RHICmdList, FRHITexture* InTextureRHI)
 {
 	checkSlow(IsInRenderingThread() && InTextureRHI);
 
@@ -270,9 +266,14 @@ void FStreamableTextureResource::FinalizeStreaming(FRHITexture* InTextureRHI)
 	TextureRHI->SetOwnerName(GetOwnerName());
 	if (ensure(TextureReferenceRHI.IsValid()))
 	{
-		RHIUpdateTextureReference(TextureReferenceRHI, TextureRHI);
+		RHICmdList.UpdateTextureReference(TextureReferenceRHI, TextureRHI);
 	}
 	State.NumResidentLODs = State.NumRequestedLODs;
+}
+
+void FStreamableTextureResource::FinalizeStreaming(FRHITexture* InTextureRHI)
+{
+	FinalizeStreaming(FRHICommandListImmediate::Get(), InTextureRHI);
 }
 
 // Recreate the sampler states (used when updating mip map lod bias offset)

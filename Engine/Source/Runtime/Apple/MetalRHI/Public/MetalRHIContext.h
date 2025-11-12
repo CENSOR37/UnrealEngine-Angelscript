@@ -12,8 +12,8 @@
 #include "MetalCommandList.h"
 #include "MetalCommandEncoder.h"
 #include "MetalRHIRenderQuery.h"
+#include "MetalBindlessDescriptors.h"
 #include "RHICore.h"
-#include "Containers/DynamicRHIResourceArray.h"
 
 class FMetalEventNode;
 
@@ -63,7 +63,7 @@ public:
 	void EndBlitEncoder();
 	
 	/** Get the profiler pointer */
-	FORCEINLINE class FMetalProfiler* GetProfiler() const { return Profiler; }
+	inline class FMetalProfiler* GetProfiler() const { return Profiler; }
 
 	virtual void RHISetComputePipelineState(FRHIComputePipelineState* ComputePipelineState) override;
 	
@@ -83,15 +83,12 @@ public:
 	virtual void RHICopyTexture(FRHITexture* SourceTextureRHI, FRHITexture* DestTextureRHI, const FRHICopyTextureInfo& CopyInfo) final override;
 	virtual void RHICopyBufferRegion(FRHIBuffer* DstBufferRHI, uint64 DstOffset, FRHIBuffer* SrcBufferRHI, uint64 SrcOffset, uint64 NumBytes) final override;
 
+#if (RHI_NEW_GPU_PROFILER == 0)
     virtual void RHICalibrateTimers(FRHITimestampCalibrationQuery* CalibrationQuery) final override;
+#endif
     
 	virtual void RHIBeginRenderQuery(FRHIRenderQuery* RenderQuery) final override;
 	virtual void RHIEndRenderQuery(FRHIRenderQuery* RenderQuery) final override;
-
-	virtual void RHIDiscardRenderTargets(bool Depth, bool Stencil, uint32 ColorBitMask) final override;
-	
-	// This method is queued with an RHIThread, otherwise it will flush after it is queued; without an RHI thread there is no benefit to queuing this frame advance commands
-	virtual void RHIBeginDrawingViewport(FRHIViewport* Viewport, FRHITexture* RenderTargetRHI) override;
 	
 	// This method is queued with an RHIThread, otherwise it will flush after it is queued; without an RHI thread there is no benefit to queuing this frame advance commands
 	virtual void RHIEndDrawingViewport(FRHIViewport* Viewport, bool bPresent, bool bLockToVsync) override;
@@ -175,30 +172,30 @@ public:
 	virtual void RHIBindAccelerationStructureMemory(FRHIRayTracingScene* Scene, FRHIBuffer* Buffer, uint32 BufferOffset) final override;
 	virtual void RHIBuildAccelerationStructures(TConstArrayView<FRayTracingGeometryBuildParams> Params, const FRHIBufferRange& ScratchBufferRange) final override;
 	virtual void RHIBuildAccelerationStructures(TConstArrayView<FRayTracingSceneBuildParams> Params) final override;
-	virtual void RHIClearRayTracingBindings(FRHIRayTracingScene* Scene) final override;
 	virtual void RHIClearShaderBindingTable(FRHIShaderBindingTable* SBT) final override;
 	virtual void RHIRayTraceDispatch(FRHIRayTracingPipelineState* RayTracingPipelineState, FRHIRayTracingShader* RayGenShader,
-		FRHIRayTracingScene* Scene,
-		const FRayTracingShaderBindings& GlobalResourceBindings,
-		uint32 Width, uint32 Height) final override;
-	virtual void RHIRayTraceDispatch(FRHIRayTracingPipelineState* RayTracingPipelineState, FRHIRayTracingShader* RayGenShader,
-		FRHIShaderBindingTable* SBT, const FRayTracingShaderBindings& GlobalResourceBindings,
-		uint32 Width, uint32 Height) final override;
-	virtual void RHIRayTraceDispatchIndirect(FRHIRayTracingPipelineState* RayTracingPipelineState, FRHIRayTracingShader* RayGenShader,
-		FRHIRayTracingScene* Scene,
-		const FRayTracingShaderBindings& GlobalResourceBindings,
-		FRHIBuffer* ArgumentBuffer, uint32 ArgumentOffset) final override;
-	virtual void RHIRayTraceDispatchIndirect(FRHIRayTracingPipelineState* RayTracingPipelineState, FRHIRayTracingShader* RayGenShader,
-		FRHIShaderBindingTable* SBT, const FRayTracingShaderBindings& GlobalResourceBindings,
-		FRHIBuffer* ArgumentBuffer, uint32 ArgumentOffset) final override;
-	virtual void RHISetRayTracingBindings(
-		FRHIRayTracingScene* Scene, FRHIRayTracingPipelineState* Pipeline,
-		uint32 NumBindings, const FRayTracingLocalShaderBindings* Bindings,
-		ERayTracingBindingType BindingType) final override;
+									 FRHIShaderBindingTable* SBT, const FRayTracingShaderBindings& GlobalResourceBindings,
+									 uint32 Width, uint32 Height) final override;
+	
+	virtual void RHIRayTraceDispatchIndirect(FRHIRayTracingPipelineState* InRayTracingPipelineState, FRHIRayTracingShader* InRayGenShader,
+											 FRHIShaderBindingTable* InSBT, const FRayTracingShaderBindings& GlobalResourceBindings,
+											 FRHIBuffer* ArgumentBuffer, uint32 ArgumentOffset) final override;
 	virtual void RHISetBindingsOnShaderBindingTable(
 		FRHIShaderBindingTable* SBT, FRHIRayTracingPipelineState* Pipeline,
 		uint32 NumBindings, const FRayTracingLocalShaderBindings* Bindings,
 		ERayTracingBindingType BindingType) final override;
+	
+	void RHICommitShaderBindingTable(FRHIShaderBindingTable* InSBT, FRHIBuffer* InlineBindingDataBuffer);
+	
+	void WriteCompactedAccelerationStructureSize(MTLAccelerationStructurePtr AccelerationStructure, FMetalBufferPtr CompactedStructureSizeBuffer, uint32_t Offset);
+	void CopyAndCompactAccelerationStructure(MTLAccelerationStructurePtr AccelerationStructureSrc, MTLAccelerationStructurePtr AccelerationStructureDest);
+	
+	void BuildAccelerationStructure(FMetalBufferPtr CurInstanceBuffer, uint32_t InstanceBufferOffset, FMetalBufferPtr ScratchBuffer, 
+									uint32_t ScratchBufferOffset, FMetalBufferPtr HitGroupContributionsBuffer, uint32_t HitGroupContributionsBufferOffset, uint32_t MaxNumInstances, FMetalAccelerationStructure* AS);
+	void BuildAccelerationStructure(MTLAccelerationStructurePtr AS, MTL::AccelerationStructureDescriptor* Descriptor,
+									FMetalBufferPtr ScratchBuffer, uint32_t ScratchBufferOffset);
+	
+	void RefitAccelerationStructure(MTLAccelerationStructurePtr SrcBLAS, MTLAccelerationStructurePtr DstBLAS, MTL::PrimitiveAccelerationStructureDescriptor* Descriptor, MTL::Buffer* ScratchBufferRes, uint32_t ScratchOffset);
 #endif // METAL_RHI_RAYTRACING
 
 	void FillBuffer(MTL::Buffer* Buffer, NS::Range Range, uint8 Value);
@@ -216,14 +213,14 @@ public:
 	void Finalize(TArray<FMetalPayload*>& OutPayloads);
 	
 #if PLATFORM_SUPPORTS_BINDLESS_RENDERING
-	void EnqueueDescriptorUpdate(IRDescriptorTableEntry Entry, uint32_t Index)
+	void EnqueueDescriptorUpdate(FRHIDescriptorHandle InHandle, const IRDescriptorTableEntry& InDescriptor)
 	{
-		ComputeDescriptorEntries.Add(Entry);
-		ComputeDescriptorIndices.Add(Index);
+		PendingDescriptorUpdates.Add(InHandle, InDescriptor);
 	}
 #endif
 	
 	void PushDescriptorUpdates();
+	void InsertComputeMemoryBarrier();
 	
 	enum class EPhase
 	{
@@ -389,8 +386,7 @@ protected:
 	FMetalParallelRenderPassInfo* ParallelRenderPassInfo;
 	
 #if PLATFORM_SUPPORTS_BINDLESS_RENDERING
-	TResourceArray<IRDescriptorTableEntry>    ComputeDescriptorEntries;
-	TResourceArray<uint32_t>                  ComputeDescriptorIndices;
+	FMetalPendingDescriptorUpdates PendingDescriptorUpdates;
 #endif
 	
 private:

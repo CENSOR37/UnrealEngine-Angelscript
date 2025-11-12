@@ -14,6 +14,7 @@ namespace uLang
 {
 
 class CAstNode;
+struct SIndexedSourceText;
 
 /**
  * The severity of a diagnostic.
@@ -69,6 +70,8 @@ enum class EDiagnosticSeverity : uint8_t
     v(2301, Warning, WarnParser_SpaceBetweenEqualsAndUnary,         "") \
     v(2302, Warning, WarnSemantic_UnreachableCases,                 "") \
     v(2303, Warning, WarnSemantic_RedundantAttribute,               "") \
+    v(2304, Warning, WarnSemantic_UseOfExperimentalDefinition,      "Please note using experimental features in your project will prevent you from publishing that project.") \
+    v(2306, Warning, WarnSemantic_CaseInsensitiveNames,             "") \
     /* Errors (3000+) */ \
     v(3000, Error,   ErrSystem_CannotReadText,                      "Error reading text file") \
     v(3001, Error,   ErrSystem_CannotReadVst,                       "Error reading text file") \
@@ -253,7 +256,7 @@ enum class EDiagnosticSeverity : uint8_t
     v(3654, Error,   ErrSemantic_InvalidQualifierCombination,       "") \
     v(3655, Error,   ErrSemantic_TooLongIdentifier,                  "Identifier is too long") \
     v(3656, Error,   ErrSemantic_MutuallyExclusiveEffects,          "") \
-  /*v(3657, Error,   ErrSemantic_Unused,        "")*/ \
+    v(3657, Error,   ErrSemantic_NonNativeTypeInNativeMember,       "") \
     v(3658, Error,   ErrSemantic_BreakInFailureContext,             "`break` may not be used in a failure context.") \
     v(3659, Error,   ErrSemantic_UnknownIdentifier_WithUsing,       "Unknown identifier %s in '%s'. Did you forget to specify using { %s }?") \
     v(3660, Error,   ErrSemantic_LogicWithoutExpression,            "Empty logic{} is not allowed, need at least one expression.") \
@@ -279,6 +282,14 @@ enum class EDiagnosticSeverity : uint8_t
     v(3680, Error,   ErrSemantic_MissingAttribute,         	        "") \
     v(3681, Error,   ErrSemantic_DuplicateAttributeNotAllowed,      "") \
     v(3682, Error,   ErrSemantic_SetExprUsedOutsideAssignment,      "") \
+    v(3683, Error,   ErrSemantic_MayNotSkipOutOfWhen,              "May not skip out of `when`.") \
+    v(3684, Error,   ErrSemantic_MayNotSkipOutOfUpon,              "May not skip out of `upon`.") \
+    v(3685, Error,   ErrSemantic_MayNotSkipOutOfSetLive,           "May not skip out of `set live`.") \
+    v(3686, Error,   ErrSemantic_MayNotSkipOutOfVarLive,           "May not skip out of `var live`.") \
+    v(3687, Error,   ErrSemantic_CustomClassVarAccessorNonBareIdentifier,   "") \
+    v(3688, Error,   ErrSemantic_CustomClassVarAccessorNonInstanceAccessor,   "") \
+    v(3689, Error,   ErrSemantic_NonModuleLeaderboardInstantiation,"Leaderboards can only be declared at module scope.") \
+    v(3690, Error,   ErrSemantic_FieldInitializerAfterConstructorInvocation, "All field initializers must come before constructor calls in archetype instantiation.") \
     /* Assembler errors */ \
     v(9000, Error,   ErrAssembler_Internal,                         "Assembler encountered an internal error") \
     v(9001, Error,   ErrAssembler_Unsupported,                      "Assembler cannot generate code because target architecture does not allow it") \
@@ -410,8 +421,10 @@ struct SGlitch : public CSharedMix
 
 /** Convert a Row/Col offset to a byte offset from beginning of 'Source' */
 VERSECOMPILER_API TOptional<int32_t> ScanToRowCol(CUTF8StringView const& Source, const STextPosition& Position);
+VERSECOMPILER_API TOptional<int32_t> ScanToRowCol(const SIndexedSourceText& SourceText, const STextPosition& Position);
 
 /** Given a 'Range', return a corresponding string subview of 'Source' */
 VERSECOMPILER_API CUTF8StringView TextRangeToStringView(CUTF8StringView const& Source, STextRange const& Range);
+VERSECOMPILER_API CUTF8StringView TextRangeToStringView(const SIndexedSourceText& SourceText, STextRange const& Range);
 
 }  // namespace uLang

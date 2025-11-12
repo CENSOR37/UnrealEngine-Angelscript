@@ -224,7 +224,8 @@ static TAutoConsoleVariable<int32> CVarDefaultAntiAliasing(
 	TEXT(" 1: Fast Approximate Anti-Aliasing (FXAA)\n")
 	TEXT(" 2: Temporal Anti-Aliasing (TAA)\n")
 	TEXT(" 3: Multisample Anti-Aliasing (MSAA, Only available on the desktop forward renderer)\n")
-	TEXT(" 4: Temporal Super-Resolution (TSR, Default)"),
+	TEXT(" 4: Temporal Super-Resolution (TSR, Default)\n")
+	TEXT(" 5: Subpixel Morphological Anti-Aliasing (SMAA)"),
 	ECVF_RenderThreadSafe);
 
 // see ELightUnits
@@ -376,7 +377,7 @@ bool GetHairStrandsDepthOfFieldUseHairDepth()
 	return GHairStrandsComposeDOFDepth > 0 ? 1 : 0;
 }
 
-#if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
+#if !(UE_BUILD_SHIPPING)
 
 static TAutoConsoleVariable<float> CVarOverrideTimeMaterialExpressions(
 	TEXT("r.Test.OverrideTimeMaterialExpressions"), -1.0f,
@@ -1627,6 +1628,7 @@ void FSceneView::OverridePostProcessSettings(const FPostProcessSettings& Src, fl
 		LERP_PP(SceneFringeIntensity);
 		LERP_PP(ChromaticAberrationStartOffset);
 		LERP_PP(BloomIntensity);
+		LERP_PP(BloomGaussianIntensity);
 		LERP_PP(BloomThreshold);
 		LERP_PP(Bloom1Tint);
 		LERP_PP(BloomSizeScale);
@@ -1643,6 +1645,7 @@ void FSceneView::OverridePostProcessSettings(const FPostProcessSettings& Src, fl
 		LERP_PP(Bloom6Size);
 		LERP_PP(BloomDirtMaskIntensity);
 		LERP_PP(BloomDirtMaskTint);
+		LERP_PP(BloomConvolutionIntensity);
 		LERP_PP(BloomConvolutionScatterDispersion);
 		LERP_PP(BloomConvolutionSize);
 		LERP_PP(BloomConvolutionCenterUV);
@@ -2363,6 +2366,11 @@ void FSceneView::EndFinalPostprocessSettings(const FSceneViewInitOptions& ViewIn
 	}
 #endif // WITH_EDITOR
 
+	if (State != nullptr)
+	{
+		State->SetExposureCompensationCurve(FinalPostProcessSettings.AutoExposureBiasCurve);
+	}
+
 #if DO_CHECK || USING_CODE_ANALYSIS
 	check(VerifyMembersChecks());
 #endif
@@ -2588,7 +2596,7 @@ void SetupViewRectUniformBufferParameters(
 		ViewUniformShaderParameters.TanAndInvTanHalfFOV = TanAndInvTanFOV;
 		ViewUniformShaderParameters.PrevTanAndInvTanHalfFOV = InPrevViewMatrices.GetTanAndInvTanHalfFOV();
 		ViewUniformShaderParameters.FirstPersonTanAndInvTanHalfFOV = InViewMatrices.GetFirstPersonTanAndInvTanHalfFOV();
-		ViewUniformShaderParameters.PrevTanAndInvTanHalfFOV = InPrevViewMatrices.GetFirstPersonTanAndInvTanHalfFOV();
+		ViewUniformShaderParameters.PrevFirstPersonTanAndInvTanHalfFOV = InPrevViewMatrices.GetFirstPersonTanAndInvTanHalfFOV();
 
 		if (InViewMatrices.IsPerspectiveProjection())
 		{
@@ -2787,7 +2795,7 @@ void SetupCommonViewUniformBufferParameters(
 	ViewUniformShaderParameters.UnlitViewmodeMask = Inputs.EngineShowFlags && ((!Inputs.EngineShowFlags->Lighting && Inputs.EngineShowFlags->UnlitViewmode) || Inputs.EngineShowFlags->PathTracing) ? 1 : 0;
 	ViewUniformShaderParameters.OutOfBoundsMask = Inputs.EngineShowFlags && Inputs.EngineShowFlags->VisualizeOutOfBoundsPixels ? 1 : 0;
 
-#if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
+#if !(UE_BUILD_SHIPPING)
 	float OverrideTimeMaterialExpression = CVarOverrideTimeMaterialExpressions.GetValueOnRenderThread();
 	if (OverrideTimeMaterialExpression >= 0.0f)
 	{
@@ -2852,17 +2860,6 @@ void FSceneView::SetupCommonViewUniformBufferParameters(
 	::SetupCommonViewUniformBufferParameters(ViewUniformShaderParameters, BufferSize, NumMSAASamples, EffectiveViewRect, InViewMatrices, InPrevViewMatrices, FSetupViewUniformParametersInputs::Create(*this));
 }
 
-bool FSceneView::HasValidEyeAdaptationTexture() const
-{
-	if (EyeAdaptationViewState)
-	{
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-		return EyeAdaptationViewState->HasValidEyeAdaptationTexture();
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
-	}
-	return false;
-}
-
 bool FSceneView::HasValidEyeAdaptationBuffer() const
 {
 	if (EyeAdaptationViewState)
@@ -2870,18 +2867,6 @@ bool FSceneView::HasValidEyeAdaptationBuffer() const
 		return EyeAdaptationViewState->HasValidEyeAdaptationBuffer();
 	}
 	return false;
-}
-
-IPooledRenderTarget* FSceneView::GetEyeAdaptationTexture() const
-{
-	checkf(FeatureLevel > ERHIFeatureLevel::ES3_1, TEXT("EyeAdaptation Texture is only available on SM5 and above."));
-	if (EyeAdaptationViewState)
-	{
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-		return EyeAdaptationViewState->GetCurrentEyeAdaptationTexture();
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
-	}
-	return nullptr;
 }
 
 FRDGPooledBuffer* FSceneView::GetEyeAdaptationBuffer() const
@@ -2899,6 +2884,16 @@ float FSceneView::GetLastEyeAdaptationExposure() const
 	if (EyeAdaptationViewState)
 	{
 		return EyeAdaptationViewState->GetLastEyeAdaptationExposure();
+	}
+	return 0.0f;
+}
+
+/** Returns the eye adaptation luminance or 0.0f if it doesn't exist. */
+float FSceneView::GetLastAverageSceneLuminance() const
+{
+	if (EyeAdaptationViewState)
+	{
+		return EyeAdaptationViewState->GetLastAverageSceneLuminance();
 	}
 	return 0.0f;
 }
@@ -3008,14 +3003,10 @@ FSceneViewFamily::FSceneViewFamily(const ConstructionValues& CVS)
 #endif
 
 #if WITH_DEBUG_VIEW_MODES
-	DebugViewShaderMode = ChooseDebugViewShaderMode();
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	ViewModeParam = CVS.ViewModeParam;
 	ViewModeParamName = CVS.ViewModeParamName;
-
-	if (!AllowDebugViewShaderMode(DebugViewShaderMode, GetShaderPlatform(), GetFeatureLevel()))
-	{
-		DebugViewShaderMode = DVSM_None;
-	}
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 #endif
 
 	bCurrentlyBeingEdited = false;
@@ -3114,23 +3105,20 @@ ERHIFeatureLevel::Type FSceneViewFamily::GetFeatureLevel() const
 
 bool FSceneViewFamily::SupportsScreenPercentage() const
 {
+	if (Views.Num() && Views[0]->PrimaryScreenPercentageMethod == EPrimaryScreenPercentageMethod::RawOutput)
+	{
+		return true;
+	}
+
 	if (Scene != nullptr)
 	{
-		EShadingPath ShadingPath = Scene->GetShadingPath();
-
-		// The deferred shading renderer supports screen percentage when used normally
-		if (Scene->GetShadingPath() == EShadingPath::Deferred)
+		if (GetFeatureLevelShadingPath(Scene->GetFeatureLevel()) == EShadingPath::Mobile)
 		{
-			return true;
-		}
+			const EShaderPlatform ShaderPlatform = Scene->GetShaderPlatform();
+			const UE::StereoRenderUtils::FStereoShaderAspects Aspects(ShaderPlatform);
 
-		// Mobile renderer does not support screen percentage with LDR unless we are using dynamic resolution + OpenXR compositor.
-		static const auto CVar = IConsoleManager::Get().FindTConsoleVariableDataBool(TEXT("xr.MobileLDRDynamicResolution"));
-		const bool bMobileLDRDynamicResolution = CVar && CVar->GetValueOnAnyThread() && GEngine && GEngine->IsStereoscopic3D();
-
-		if (GetFeatureLevel() <= ERHIFeatureLevel::ES3_1 && !IsMobileHDR() && !bMobileLDRDynamicResolution)
-		{
-			return false;
+			// Normal post-processing is disabled when using Mobile LDR or the mobile tonemap subpass
+			return IsMobileHDR() && !IsMobileTonemapSubpassEnabled(ShaderPlatform, Aspects.IsMobileMultiViewEnabled());
 		}
 
 		return true;
@@ -3204,7 +3192,28 @@ EDebugViewShaderMode FSceneViewFamily::ChooseDebugViewShaderMode() const
 	{
 		return DVSM_LWCComplexity;
 	}
+	else if (EngineShowFlags.VisualizeShadowCasters)
+	{
+		return DVSM_ShadowCasters;
+	}
 	return DVSM_None;
+}
+
+EDebugViewShaderMode FSceneViewFamily::GetDebugViewShaderMode() const
+{
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	if (DebugViewShaderMode == DVSM_MAX)
+	{
+		DebugViewShaderMode = ChooseDebugViewShaderMode();
+		
+		if (!AllowDebugViewShaderMode(DebugViewShaderMode, GetShaderPlatform(), GetFeatureLevel()))
+		{
+			DebugViewShaderMode = DVSM_None;
+		}
+	}
+
+	return DebugViewShaderMode;
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 }
 
 #endif // WITH_DEBUG_VIEW_MODES

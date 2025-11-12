@@ -36,6 +36,7 @@ void SEditableText::Construct( const FArguments& InArgs )
 	bAllowContextMenu = InArgs._AllowContextMenu;
 	OnContextMenuOpening = InArgs._OnContextMenuOpening;
 	OnIsTypedCharValid = InArgs._OnIsTypedCharValid;
+	OnBeginTextEditCallback = InArgs._OnBeginTextEdit;
 	OnTextChangedCallback = InArgs._OnTextChanged;
 	OnTextCommittedCallback = InArgs._OnTextCommitted;
 	MinDesiredWidth = InArgs._MinDesiredWidth;
@@ -664,6 +665,11 @@ TSharedPtr<SWidget> SEditableText::BuildContextMenuContent() const
 	return EditableTextLayout->BuildDefaultContextMenu(MenuExtender);
 }
 
+void SEditableText::OnBeginTextEdit(const FText& InText)
+{
+	OnBeginTextEditCallback.ExecuteIfBound(InText);
+}
+
 void SEditableText::OnTextChanged(const FText& InText)
 {
 	OnTextChangedCallback.ExecuteIfBound(InText);
@@ -700,3 +706,11 @@ TOptional<FText> SEditableText::GetDefaultAccessibleText(EAccessibleType Accessi
 	return GetHintText();
 }
 #endif
+
+void SEditableText::ToggleVirtualKeyboard(bool bShow, const int32 UserIndex)
+{
+	if (EditableTextLayout.IsValid())
+	{
+		EditableTextLayout->ToggleVirtualKeyboard(bShow, UserIndex);
+	}
+}

@@ -6,6 +6,8 @@
 #include "Dataflow/DataflowSubGraphNodes.h"
 #include "GraphEditAction.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(DataflowSubGraph)
+
 namespace UE::Dataflow::DataflowSubGraph::Private
 {
 	template<typename T>
@@ -36,7 +38,7 @@ FDataflowSubGraphDelegates::FOnDataflowSubGraphLoaded FDataflowSubGraphDelegates
 
 UDataflowSubGraph::UDataflowSubGraph(class FObjectInitializer const& ObjectInitializer)
 	: UEdGraph(ObjectInitializer)
-	, SubGraphGuid(FGuid::NewGuid())
+	, SubGraphGuid(IsTemplate() ? FGuid() : FGuid::NewGuid())
 	, bIsLoaded(false)
 {}
 

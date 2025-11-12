@@ -91,10 +91,11 @@ static MTL::BlendOperation TranslateBlendOp(EBlendOperation BlendOp)
 {
 	switch(BlendOp)
 	{
-		case BO_Subtract:	return MTL::BlendOperationSubtract;
-		case BO_Min:		return MTL::BlendOperationMin;
-		case BO_Max:		return MTL::BlendOperationMax;
-		default:			return MTL::BlendOperationAdd;
+		case BO_Subtract:			return MTL::BlendOperationSubtract;
+		case BO_Min:				return MTL::BlendOperationMin;
+		case BO_Max:				return MTL::BlendOperationMax;
+		case BO_ReverseSubtract:	return MTL::BlendOperationReverseSubtract;
+		default:					return MTL::BlendOperationAdd;
 	};
 }
 
@@ -135,10 +136,11 @@ static EBlendOperation TranslateBlendOp(MTL::BlendOperation BlendOp)
 {
 	switch(BlendOp)
 	{
-        case MTL::BlendOperationSubtract:		return BO_Subtract;
-        case MTL::BlendOperationMin:			return BO_Min;
-        case MTL::BlendOperationMax:			return BO_Max;
-        case MTL::BlendOperationAdd: default:	return BO_Add;
+        case MTL::BlendOperationSubtract:			return BO_Subtract;
+        case MTL::BlendOperationMin:				return BO_Min;
+        case MTL::BlendOperationMax:				return BO_Max;
+		case MTL::BlendOperationReverseSubtract: 	return BO_ReverseSubtract;
+        case MTL::BlendOperationAdd: default:		return BO_Add;
 	};
 }
 
@@ -278,12 +280,10 @@ static MTL::SamplerState* FindOrCreateSamplerState(FMetalDevice& Device, const F
 #if PLATFORM_MAC
 		Desc->setBorderColor(Initializer.BorderColor == 0 ? MTL::SamplerBorderColorTransparentBlack : MTL::SamplerBorderColorOpaqueWhite);
 #endif
-#if !METAL_USE_METAL_SHADER_CONVERTER
-		if (Device.SupportsFeature(EMetalFeaturesIABs))
+		
+#if METAL_USE_METAL_SHADER_CONVERTER
+		Desc->setSupportArgumentBuffers(true);
 #endif
-		{
-			Desc->setSupportArgumentBuffers(true);
-		}
 		
 		State = Device.GetDevice()->newSamplerState(Desc);
         Desc->release();
@@ -311,8 +311,7 @@ FMetalSamplerState::FMetalSamplerState(FMetalDevice& MetalDevice, const FSampler
 
 	if(IsMetalBindlessEnabled())
 	{
-		BindlessHandle = BindlessDescriptorManager->ReserveDescriptor(ERHIDescriptorHeapType::Sampler);
-		BindlessDescriptorManager->BindSampler(BindlessHandle, State);
+		BindlessHandle = BindlessDescriptorManager->AllocateDescriptor(State);
 	}
 #endif
 }

@@ -19,6 +19,7 @@ class FViewInfo;
 struct FLumenSceneFrameTemporaries;
 struct FSceneTextures;
 enum class EDiffuseIndirectMethod;
+enum class EReflectionsMethod;
 enum class ERDGPassFlags : uint16;
 
 namespace LumenRadianceCache
@@ -32,10 +33,11 @@ namespace LumenReflections
 		SHADER_PARAMETER(float, MaxRoughnessToTrace)
 		SHADER_PARAMETER(float, MaxRoughnessToTraceForFoliage)
 		SHADER_PARAMETER(float, InvRoughnessFadeLength)
+		SHADER_PARAMETER(float, ReflectionSmoothBias)
 	END_SHADER_PARAMETER_STRUCT()
 
-	void SetupCompositeParameters(const FViewInfo& View, LumenReflections::FCompositeParameters& OutParameters);
-	bool UseAsyncCompute(const FViewFamilyInfo& ViewFamily, EDiffuseIndirectMethod DiffuseIndirectMethod);
+	void SetupCompositeParameters(const FViewInfo& View, EReflectionsMethod ReflectionsMethod, LumenReflections::FCompositeParameters& OutParameters);
+	bool UseAsyncCompute(const FViewFamilyInfo& ViewFamily, EDiffuseIndirectMethod DiffuseIndirectMethod, EReflectionsMethod ReflectionsMethod);
 }
 
 BEGIN_SHADER_PARAMETER_STRUCT(FLumenReflectionsVisualizeTracesParameters, )
@@ -51,7 +53,6 @@ BEGIN_SHADER_PARAMETER_STRUCT(FLumenReflectionTracingParameters, )
 	SHADER_PARAMETER(FIntPoint, ReflectionTracingBufferSize)
 	SHADER_PARAMETER(FVector2f, ReflectionTracingBufferInvSize)
 	SHADER_PARAMETER(float, MaxRayIntensity)
-	SHADER_PARAMETER(float, ReflectionSmoothBias)
 	SHADER_PARAMETER(uint32, ReflectionPass)
 	SHADER_PARAMETER(uint32, UseJitter)
 	SHADER_PARAMETER(uint32, UseHighResSurface)
@@ -90,12 +91,14 @@ BEGIN_SHADER_PARAMETER_STRUCT(FLumenReflectionTracingParameters, )
 END_SHADER_PARAMETER_STRUCT()
 
 BEGIN_SHADER_PARAMETER_STRUCT(FLumenReflectionTileParameters, )
-	SHADER_PARAMETER_RDG_TEXTURE(Texture2DArray<uint>, ResolveTileUsed)
+	SHADER_PARAMETER_RDG_TEXTURE(Texture2DArray<uint>, LumenTileBitmask)
 	SHADER_PARAMETER_RDG_BUFFER_SRV(Buffer<uint>, ReflectionClearTileData)
 	SHADER_PARAMETER_RDG_BUFFER_SRV(Buffer<uint>, ReflectionResolveTileData)
+	SHADER_PARAMETER_RDG_BUFFER_SRV(Buffer<uint>, ReflectionClearUnusedTracingTileData)
 	SHADER_PARAMETER_RDG_BUFFER_SRV(Buffer<uint>, ReflectionTracingTileData)
 	RDG_BUFFER_ACCESS(ClearIndirectArgs, ERHIAccess::IndirectArgs)
 	RDG_BUFFER_ACCESS(ResolveIndirectArgs, ERHIAccess::IndirectArgs)
+	RDG_BUFFER_ACCESS(ClearUnusedTracingTileIndirectArgs, ERHIAccess::IndirectArgs)
 	RDG_BUFFER_ACCESS(TracingIndirectArgs, ERHIAccess::IndirectArgs)
 END_SHADER_PARAMETER_STRUCT()
 
@@ -114,7 +117,7 @@ namespace LumenReflections
 	bool IsHitLightingForceEnabled(const FViewInfo& View, EDiffuseIndirectMethod DiffuseIndirectMethod);
 	bool UseSurfaceCacheFeedback();
 	bool UseScreenTraces(const FViewInfo& View);
-	bool UseDistantScreenTraces(const FViewInfo& View);
+	bool UseDistantScreenTraces(const FViewInfo& View, bool bUseFarField, bool bUseRadianceCache);
 	float GetDistantScreenTraceStepOffsetBias();
 	bool UseRadianceCache();
 	bool UseRadianceCacheSkyVisibility();

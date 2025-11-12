@@ -5,6 +5,8 @@
 
 #if ENABLE_LOW_LEVEL_MEM_TRACKER
 
+#include "Async/SharedLock.h"
+#include "Async/UniqueLock.h"
 #include "HAL/LowLevelMemStats.h"
 #include "HAL/FileManager.h"
 #include "HAL/IConsoleManager.h"
@@ -27,6 +29,13 @@
 #include "ProfilingDebugging/CsvProfiler.h"
 #include "Templates/Atomic.h"
 #include "Trace/Trace.inl"
+
+static_assert(static_cast<uint32>(ELLMTagSet::Max) == 4, "You added a new TagSet, please update the #ifs bellow");
+#if LLM_ALLOW_ASSETS_TAGS
+#define LLM_TAGSET_MAX 3
+#else
+#define LLM_TAGSET_MAX 2
+#endif
 
 // Enable to allow memory tracking to be passed through to external tools without the extra overhead of LLM also tracking allocations.
 #define UE_ONLY_USE_PLATFORM_TRACKER 0
@@ -919,7 +928,7 @@ uint8 LlmGetActiveTag()
 
 #endif  // UE_ENABLE_ARRAY_SLACK_TRACKING
 
-UE_TRACE_CHANNEL(MemTagChannel, "Memory overview", true)
+UE_TRACE_CHANNEL(MemTagChannel, "Memory overview")
 
 UE_TRACE_EVENT_BEGIN(LLM, TagsSpec, NoSync|Important)
 	UE_TRACE_EVENT_FIELD(const void*, TagId)
@@ -1314,7 +1323,7 @@ private:
 		UE::LLM::ESizeParams SizeParams);
 
 	FConstTagDataArray Columns;
-	TFastPointerLLMSet<const FTagData*> ExistingColumns;
+	TLLMSet<const FTagData*> ExistingColumns;
 	FArchive* Archive;
 	double LastWriteTime;
 	int32 WriteCount;
@@ -1338,7 +1347,7 @@ private:
 	void SendTagDeclaration(const FTagData* TagData);
 
 	ELLMTracker Tracker;
-	TFastPointerLLMSet<const FTagData*> DeclaredTags;
+	TLLMSet<const FTagData*> DeclaredTags;
 	bool bTrackerSpecSent = false;
 	bool bTagSetSpecSent = false;
 };
@@ -1357,7 +1366,7 @@ protected:
 	void RecordTagToCsv(int32 CsvCategoryIndex, const FTagData* TagData, int64 TagSize);
 #if LLM_CSV_PROFILER_WRITER_ENABLED 
 	ELLMTracker Tracker;
-	TFastPointerLLMMap<const FTagData*, FName> TagDataToCsvStatName;
+	TLLMMap<const FTagData*, FName> TagDataToCsvStatName;
 #endif
 };
 
@@ -1454,6 +1463,33 @@ public:
 #endif
 		}
 
+		FORCEINLINE static int32 GetIndexFromTagSet(ELLMTagSet InTagSet)
+		{
+			static_assert(static_cast<int32>(ELLMTagSet::Max) == 4,
+				"You added a new tagset, please update the code bellow");
+
+#if LLM_ALLOW_ASSETS_TAGS
+			switch (InTagSet)
+			{
+				case ELLMTagSet::None: return 0;
+				case ELLMTagSet::Assets: return 1;
+				case ELLMTagSet::AssetClasses: return 2;
+				default: 
+					LLMCheck(false);
+					return 0;
+			}
+#elif LLM_ALLOW_UOBJECTCLASSES_TAGS
+			switch (InTagSet)
+			{
+				case ELLMTagSet::None: return 0;
+				case ELLMTagSet::UObjectClasses: return 1; 
+				default: 
+					LLMCheck(false);
+					return 0;
+			}
+#endif
+		}
+
 		void SetTag(const FTagData* InTag, FLowLevelMemTracker& InLLMRef
 #if LLM_ALLOW_ASSETS_TAGS || LLM_ALLOW_UOBJECTCLASSES_TAGS
 		, ELLMTagSet InTagSet = ELLMTagSet::None
@@ -1464,7 +1500,8 @@ public:
 #if !LLM_ALLOW_ASSETS_TAGS && !LLM_ALLOW_UOBJECTCLASSES_TAGS
 			Tag = InTag->GetIndex();
 #else
-			Tag[static_cast<int32>(InTagSet)] = InTag ? InTag->GetIndex() : InvalidCompressedTagValue;
+			int32 TagSetIndex = GetIndexFromTagSet(InTagSet);
+			Tag[TagSetIndex] = InTag ? InTag->GetIndex() : InvalidCompressedTagValue;
 #endif //!LLM_ALLOW_ASSETS_TAGS
 #else
 			Tag = InTag->GetEnumTag();
@@ -1478,11 +1515,12 @@ public:
 		) const
 		{
 #if LLM_ENABLED_FULL_TAGS
-			FReadScopeLock TagDataScopeLock(InLLMRef.TagDataLock);
+			UE::TSharedLock TagDataScopeLock(InLLMRef.TagDataMutex);
 #if !LLM_ALLOW_ASSETS_TAGS && !LLM_ALLOW_UOBJECTCLASSES_TAGS
 			return (*InLLMRef.TagDatas)[Tag];
 #else
-			return Tag[static_cast<int32>(InTagSet)] >= 0 ? (*InLLMRef.TagDatas)[Tag[static_cast<int32>(InTagSet)]] : nullptr;
+			int32 TagSetIndex = GetIndexFromTagSet(InTagSet);
+			return Tag[TagSetIndex] >= 0 ? (*InLLMRef.TagDatas)[Tag[TagSetIndex]] : nullptr;
 #endif
 #else
 			return InLLMRef.FindTagData(Tag);
@@ -1495,7 +1533,8 @@ public:
 #if !LLM_ALLOW_ASSETS_TAGS && !LLM_ALLOW_UOBJECTCLASSES_TAGS
 			return (InTagSet == ELLMTagSet::None) ? Tag : InvalidCompressedTagValue;
 #else
-			return Tag[static_cast<int32>(InTagSet)];
+			int32 TagSetIndex = GetIndexFromTagSet(InTagSet);
+			return Tag[TagSetIndex];
 #endif
 		}
 
@@ -1507,7 +1546,8 @@ public:
 				Tag = InTag;
 			}
 #else
-			Tag[static_cast<int32>(InTagSet)] = InTag;
+			int32 TagSetIndex = GetIndexFromTagSet(InTagSet);
+			Tag[TagSetIndex] = InTag;
 #endif
 		}
 #else
@@ -1522,13 +1562,11 @@ public:
 #if !LLM_ALLOW_ASSETS_TAGS && !LLM_ALLOW_UOBJECTCLASSES_TAGS
 		int32 Tag = 0;
 #else
-		int32 Tag[static_cast<int32>(ELLMTagSet::Max)];
-#if LLM_ALLOW_ASSETS_TAGS
-#define TAG_SET_MAX 3
-#else
-#define TAG_SET_MAX 2
-#endif
-		static_assert(static_cast<uint32>(ELLMTagSet::Max) <= TAG_SET_MAX, "Every new TagSet enum adds 4 bytes of LLM overhead memory for every active allocation. Do not add them without measuring the cost of the overhead in the cook and runtime of large projects.");
+		int32 Tag[LLM_TAGSET_MAX];
+
+		static_assert(LLM_TAGSET_MAX <= 3, 
+			"Incrementing the maximum amount of TagSet enums that can be defined at the same time adds 4 bytes of LLM overhead memory FOR EVERY ACTIVE ALLOCATION (e.g. 10 million * 4 == 40 million bytes). "
+			"Do not add them without measuring the cost of the overhead in the cook and runtime of large projects.");
 #endif // LLM_ALLOW_ASSETS_TAGS
 #else
 		ELLMTag Tag = ELLMTag::Untagged;
@@ -1564,7 +1602,7 @@ public:
 	{
 		if (EnumHasAnyFlags(SizeParams, UE::LLM::ESizeParams::RelativeToSnapshot))
 		{
-			return FMath::Clamp<int64>(TrackedTotal - TrackedTotalInSnapshot, 0, INT64_MAX);
+			return FMath::Clamp<int64>(TrackedTotal - TrackedTotalInSnapshot, 0, INT64_MAX); //-V569
 		}
 		return TrackedTotal;
 	}
@@ -1860,7 +1898,7 @@ void FLowLevelMemTracker::BootstrapInitialise()
 	{
 		return;
 	}
-	FScopeLock BootstrapScopeLock(&BootstrapLock);
+	UE::TUniqueLock BootstrapLock(BootstrapMutex);
 	if (bInitialisedTracking)
 	{
 		return;
@@ -1948,7 +1986,7 @@ void FLowLevelMemTracker::UpdateStatsPerFrame(const TCHAR* LogName)
 		{
 			// UpdateStatsPerFrame is usually called from the game thread, but can sometimes be called from the
 			// async loading thread, so enter a lock for it
-			FScopeLock UpdateScopeLock(&UpdateLock);
+			UE::TUniqueLock UpdateLock(UpdateMutex);
 			if (bFirstTimeUpdating)
 			{
 				// Write the saved overhead value to the stats system; this allows us to see the overhead that is
@@ -1963,7 +2001,7 @@ void FLowLevelMemTracker::UpdateStatsPerFrame(const TCHAR* LogName)
 
 	// UpdateStatsPerFrame is usually called from the game thread, but can sometimes be called from the
 	// async loading thread, so enter a lock for it
-	FScopeLock UpdateScopeLock(&UpdateLock);
+	UE::TUniqueLock UpdateLock(UpdateMutex);
 	BootstrapInitialise();
 
 	if (bFirstTimeUpdating)
@@ -1989,7 +2027,7 @@ void FLowLevelMemTracker::Tick()
 	}
 	// TickInternal is usually called from the game thread, but can sometimes be called from the async loading thread,
 	// so enter a lock for it.
-	FScopeLock UpdateScopeLock(&UpdateLock);
+	UE::TUniqueLock UpdateLock(UpdateMutex);
 	TickInternal();
 }
 
@@ -2029,6 +2067,8 @@ void FLowLevelMemTracker::TickInternal()
 	// On some Android devices total used mem (VmRss + VmSwap) does not include GPU memory allocations
 	// and so it's going to be lower than TrackedTotal
 	const int64 PlatformProcessMemory = FMath::Max((int64)PlatformStats.UsedPhysical, TrackedTotal);
+
+	PlatformTracker.SetTagAmountInUpdate(FindOrAddTagData(ELLMTag::PlatformMMIO), (int64)PlatformStats.RssFile, false);
 #else
 	const int64 PlatformProcessMemory = static_cast<int64>(PlatformStats.UsedPhysical);
 #endif
@@ -2092,7 +2132,7 @@ void FLowLevelMemTracker::UpdateTags()
 	bTagAdded = false;
 	bool bNeedsResort = false;
 	{
-		FReadScopeLock ScopeLock(TagDataLock);
+		UE::TSharedLock Lock(TagDataMutex);
 		// Cannot use a ranged-for because FinishConstruct can drop our lock and add elements to TagDatas
 		// Check the valid-index condition on every loop iteration
 		for (int32 TagIndex = 0; TagIndex < TagDatas->Num(); ++TagIndex)
@@ -2115,7 +2155,7 @@ void FLowLevelMemTracker::UpdateTags()
 		}
 
 		FTagDataArray* OldTagDatas;
-		FWriteScopeLock ScopeLock(TagDataLock);
+		UE::TUniqueLock Lock(TagDataMutex);
 		SortTags(OldTagDatas);
 
 		for (int32 TrackerIndex = 0; TrackerIndex < static_cast<int32>(ELLMTracker::Max); TrackerIndex++)
@@ -2132,7 +2172,7 @@ void FLowLevelMemTracker::SortTags(UE::LLMPrivate::FTagDataArray*& OutOldTagData
 {
 	using namespace UE::LLMPrivate;
 
-	// Caller is responsible for holding a WriteLock on TagDataLock
+	// Caller is responsible for holding a UniqueLock on TagDataMutex
 	OutOldTagDatas = TagDatas;
 	TagDatas = Allocator.New<FTagDataArray>();
 	FTagDataArray& LocalTagDatas = *TagDatas;
@@ -2231,6 +2271,8 @@ void FLowLevelMemTracker::PublishDataPerFrame(const TCHAR* LogName)
 
 void FLowLevelMemTracker::InitialiseProgramSize()
 {
+	// On Android we report ProgramSize via AndroidMemoryProbeTick
+#if !PLATFORM_ANDROID
 	if (!ProgramSize)
 	{
 		FPlatformMemoryStats Stats = FPlatformMemory::GetStats();
@@ -2239,6 +2281,7 @@ void FLowLevelMemTracker::InitialiseProgramSize()
 		GetTracker(ELLMTracker::Platform)->TrackMemory(ELLMTag::ProgramSizePlatform, ProgramSize, ELLMAllocType::System);
 		GetTracker(ELLMTracker::Default)->TrackMemory(ELLMTag::ProgramSize, ProgramSize, ELLMAllocType::System);
 	}
+#endif
 }
 
 void FLowLevelMemTracker::SetProgramSize(uint64 InProgramSize)
@@ -2349,8 +2392,7 @@ void FLowLevelMemTracker::ProcessCommandLine(const TCHAR* CmdLine)
 
 	// activate tag sets (we ignore None set, it's always on)
 	FString SetList;
-	static_assert((uint8)ELLMTagSet::Max == TAG_SET_MAX,
-		"You added a tagset, without updating FLowLevelMemTracker::ProcessCommandLine");
+	static_assert(static_cast<uint8>(ELLMTagSet::Max) == 4, "You added a tagset, without updating FLowLevelMemTracker::ProcessCommandLine");
 	if (FParse::Value(CmdLine, TEXT("LLMTAGSETS="), SetList, false /* bShouldStopOnSeparator */))
 	{
 		TArray<FString> Sets;
@@ -2567,7 +2609,7 @@ bool FLowLevelMemTracker::Exec(const TCHAR* Cmd, FOutputDevice& Ar)
 		{
 			CSV_EVENT_GLOBAL(TEXT("LLM_REMEMBER"));
 
-			FScopeLock UpdateScopeLock(&UpdateLock);
+			UE::TUniqueLock UpdateLock(UpdateMutex);
 			// Go through all the tags and REMEMBER the current recorded size values
 			for (int32 TrackerIndex = 0; TrackerIndex < static_cast<int32>(ELLMTracker::Max); TrackerIndex++)
 			{
@@ -2579,7 +2621,7 @@ bool FLowLevelMemTracker::Exec(const TCHAR* Cmd, FOutputDevice& Ar)
 		{
 			CSV_EVENT_GLOBAL(TEXT("LLM_FORGET"));
 
-			FScopeLock UpdateScopeLock(&UpdateLock);
+			UE::TUniqueLock UpdateLock(UpdateMutex);
 			// Go through all tags and make them forget their current size values
 			for (int32 TrackerIndex = 0; TrackerIndex < static_cast<int32>(ELLMTracker::Max); TrackerIndex++)
 			{
@@ -2694,7 +2736,7 @@ void FLowLevelMemTracker::BootstrapTagDatas()
 	// While bootstrapping we are not allowed to construct any FNames because the FName system may not yet have been
 	// constructed. Construct not-fully-initialized TagDatas for the central list of ELLMTags.
 	{
-		FWriteScopeLock ScopeLock(TagDataLock);
+		UE::TUniqueLock Lock(TagDataMutex);
 		bIsBootstrapping = true;
 
 		TagDatas = Allocator.New<FTagDataArray>();
@@ -2783,7 +2825,7 @@ void FLowLevelMemTracker::InitialiseTagDatas_FinishRegister()
 
 	// Record the central list of ELLMTags in TagDataNameMap, and mark that bootstrapping is complete
 	{
-		FWriteScopeLock ScopeLock(TagDataLock);
+		UE::TUniqueLock Lock(TagDataMutex);
 
 #define FINISH_REGISTER(Enum,Str,Stat,Group,ParentTag) \
 		{ \
@@ -2838,7 +2880,7 @@ void FLowLevelMemTracker::ClearTagDatas()
 {
 	using namespace UE::LLMPrivate;
 
-	FWriteScopeLock ScopeLock(TagDataLock);
+	UE::TUniqueLock Lock(TagDataMutex);
 	FLLMTagDeclaration::ClearCreationCallbacks();
 
 	Allocator.Free(TagDataEnumMap, sizeof(FTagData*) * LLM_TAG_COUNT);
@@ -2947,7 +2989,7 @@ UE::LLMPrivate::FTagData& FLowLevelMemTracker::RegisterTagData(FName Name, FName
 		}
 	}
 
-	FWriteScopeLock ScopeLock(TagDataLock);
+	UE::TUniqueLock Lock(TagDataMutex);
 	FTagData*& TagDataForName = TagDataNameMap->FindOrAdd(FTagDataNameKey(Name, TagSet), nullptr);
 	if (TagDataForName)
 	{
@@ -3056,7 +3098,7 @@ void FLowLevelMemTracker::FinishConstruct(UE::LLMPrivate::FTagData* TagData,
 	UE::LLMPrivate::ETagReferenceSource ReferenceSource)
 {
 	using namespace UE::LLMPrivate;
-	// Caller is responsible for holding a ReadLock (NOT a WriteLock) on TagDataLock
+	// Caller is responsible for holding a SharedLock (NOT a UniqueLock) on TagDataMutex
 
 	LLMCheck(TagData);
 	if (TagData->IsFinishConstructed())
@@ -3081,11 +3123,11 @@ void FLowLevelMemTracker::FinishConstruct(UE::LLMPrivate::FTagData* TagData,
 			FTagData** ParentDataPtr = TagDataNameMap->Find(FTagDataNameKey(ParentName, TagData->GetTagSet()));
 			if (!ParentDataPtr)
 			{
-				// We have to drop the ReadLock to call RegisterTagData, which takes a WriteLock.
-				TagDataLock.ReadUnlock();
+				// We have to drop the SharedLock to call RegisterTagData, which takes a UniqueLock.
+				TagDataMutex.UnlockShared();
 				FTagData* ParentTagData = &RegisterTagData(ParentName, NAME_None, NAME_None, NAME_None, NAME_None,
 					false, ELLMTag::CustomName,false, ETagReferenceSource::ImplicitParent, TagData->GetTagSet());
-				TagDataLock.ReadLock();
+				TagDataMutex.LockShared();
 				if (TagData->IsFinishConstructed())
 				{
 					// Another thread got in and finished construction while we were outside of the lock.
@@ -3113,16 +3155,16 @@ void FLowLevelMemTracker::FinishConstruct(UE::LLMPrivate::FTagData* TagData,
 	// possibly have registered. Subscribers must instead read those from GetTrackedTags.
 	if (!TagData->HasEnumTag() || TagData->GetEnumTag() >= ELLMTag::GenericTagCount)
 	{
-		// Leave the critical section while calling the callback, since the callback could be arbitrary
+		// Leave the shared mutex while calling the callback, since the callback could be arbitrary
 		// code that calls back into LLM. The TagData pointer is immutable so we do not have to worry about
 		// it disappearing out from under us.
-		TagDataLock.ReadUnlock();
+		TagDataMutex.UnlockShared();
 		for (const TPair<UE::LLMPrivate::FTagCreationCallback, UPTRINT>& Callback :
 			UE::LLMPrivate::GetTagCreationCallbacks())
 		{
 			Callback.Key(TagData, Callback.Value);
 		}
-		TagDataLock.ReadLock();
+		TagDataMutex.LockShared();
 	}
 }
 
@@ -3137,9 +3179,10 @@ TArray<const UE::LLMPrivate::FTagData*> FLowLevelMemTracker::GetTrackedTags(ELLM
 
 	BootstrapInitialise();
 
-	FReadScopeLock TagDataScopeLock(TagDataLock);
+	UE::TSharedLock Lock(TagDataMutex);
 	
-	TArray<const FTagData*> FoundResults(TagDatas->FilterByPredicate([TagSet](const FTagData* InTagData){
+	TArray<const FTagData*> FoundResults(TagDatas->FilterByPredicate([TagSet](const FTagData* InTagData)
+	{
 		return InTagData != nullptr && InTagData->GetTagSet() == TagSet;
 	}));
 
@@ -3157,7 +3200,7 @@ TArray<const UE::LLMPrivate::FTagData*> FLowLevelMemTracker::GetTrackedTags(ELLM
 	
 	BootstrapInitialise();
 
-	FScopeLock UpdateScopeLock(&UpdateLock); // uses of TagSizes are guarded by the UpdateLock
+	UE::TUniqueLock UpdateLock(UpdateMutex); // uses of TagSizes are guarded by the UpdateLock
 	return GetTracker(Tracker)->GetTagDatas(TagSet);
 }
 
@@ -3172,7 +3215,7 @@ void FLowLevelMemTracker::GetTrackedTagsNamesWithAmount(TMap<FName, uint64>& Tag
 
 	BootstrapInitialise();
 
-	FScopeLock UpdateScopeLock(&UpdateLock);
+	UE::TUniqueLock UpdateLock(UpdateMutex);
 	GetTracker(Tracker)->GetTagsNamesWithAmount(TagsNamesWithAmount, TagSet);
 }
 
@@ -3187,7 +3230,7 @@ void FLowLevelMemTracker::GetTrackedTagsNamesWithAmountFiltered(TMap<FName, uint
 
 	BootstrapInitialise();
 
-	FScopeLock UpdateScopeLock(&UpdateLock);
+	UE::TUniqueLock UpdateLock(UpdateMutex);
 	GetTracker(Tracker)->GetTagsNamesWithAmountFiltered(TagsNamesWithAmount, TagSet, Filters);
 }
 
@@ -3204,7 +3247,7 @@ bool FLowLevelMemTracker::FindTagByName( const TCHAR* Name, uint64& OutTag, ELLM
 
 	if (Name != nullptr)
 	{
-		FReadScopeLock ScopeLock(TagDataLock);
+		UE::TSharedLock Lock(TagDataMutex);
 
 		// Search by Name
 		FName SearchName(Name);
@@ -3356,7 +3399,7 @@ int64 FLowLevelMemTracker::GetTagAmountForTracker(ELLMTracker Tracker, const UE:
 		return 0;
 	}
 
-	FScopeLock UpdateScopeLock(&UpdateLock); // uses of TagSizes are guarded by the UpdateLock
+	UE::TUniqueLock UpdateLock(UpdateMutex); // uses of TagSizes are guarded by the UpdateLock
 	return GetTracker(Tracker)->GetTagAmount(TagData, SizeParams);
 }
 
@@ -3396,7 +3439,7 @@ void FLowLevelMemTracker::SetTagAmountForTracker(ELLMTracker Tracker, ELLMTag Ta
 	BootstrapInitialise();
 	const FTagData* TagData = FindOrAddTagData(Tag);
 
-	FScopeLock UpdateScopeLock(&UpdateLock); // uses of TagSizes are guarded by the UpdateLock
+	UE::TUniqueLock UpdateLock(UpdateMutex); // uses of TagSizes are guarded by the UpdateLock
 	GetTracker(Tracker)->SetTagAmountExternal(TagData, Amount, bAddToTotal);
 }
 
@@ -3411,7 +3454,7 @@ void FLowLevelMemTracker::SetTagAmountForTracker(ELLMTracker Tracker, FName Tag,
 	BootstrapInitialise();
 	const FTagData* TagData = FindOrAddTagData(Tag, TagSet);
 
-	FScopeLock UpdateScopeLock(&UpdateLock); // uses of TagSizes are guarded by the UpdateLock
+	UE::TUniqueLock UpdateLock(UpdateMutex); // uses of TagSizes are guarded by the UpdateLock
 	GetTracker(Tracker)->SetTagAmountExternal(TagData, Amount, bAddToTotal);
 }
 
@@ -3471,7 +3514,7 @@ const UE::LLMPrivate::FTagData* FLowLevelMemTracker::FindOrAddTagData(ELLMTag En
 	LLMCheckf(0 <= Index && Index < LLM_TAG_COUNT, TEXT("Out of range ELLMTag %d"), Index);
 
 	{
-		FReadScopeLock ScopeLock(TagDataLock);
+		UE::TSharedLock Lock(TagDataMutex);
 		FTagData* TagData = TagDataEnumMap[Index];
 		if (TagData)
 		{
@@ -3495,7 +3538,7 @@ const UE::LLMPrivate::FTagData* FLowLevelMemTracker::FindOrAddTagData(ELLMTag En
 	{
 		FTagData* TagData = &RegisterTagData(TagName, NAME_None, NAME_None, NAME_None, NAME_None, true, EnumTag,
 			false, ReferenceSource);
-		FReadScopeLock ScopeLock(TagDataLock);
+		UE::TSharedLock Lock(TagDataMutex);
 		FinishConstruct(TagData, ReferenceSource);
 		return TagData;
 	}
@@ -3513,7 +3556,7 @@ const UE::LLMPrivate::FTagData* FLowLevelMemTracker::FindOrAddTagData(FName TagN
 	using namespace UE::LLMPrivate;
 
 	{
-		FReadScopeLock ScopeLock(TagDataLock);
+		UE::TSharedLock Lock(TagDataMutex);
 		FTagData** TagDataPtr = TagDataNameMap->Find(FTagDataNameKey(TagName, TagSet));
 		if (TagDataPtr)
 		{
@@ -3538,7 +3581,7 @@ const UE::LLMPrivate::FTagData* FLowLevelMemTracker::FindOrAddTagData(FName TagN
 	FTagData* TagData = &RegisterTagData(TagName, NAME_None, NAME_None, StatName, NAME_None, false,
 		ELLMTag::CustomName, bIsStatTag, ReferenceSource, TagSet);
 	{
-		FReadScopeLock ScopeLock(TagDataLock);
+		UE::TSharedLock Lock(TagDataMutex);
 		FinishConstruct(TagData, ReferenceSource);
 		return TagData;
 	}
@@ -3552,7 +3595,7 @@ const UE::LLMPrivate::FTagData* FLowLevelMemTracker::FindTagData(ELLMTag EnumTag
 	int32 Index = static_cast<int32>(EnumTag);
 	LLMCheckf(0 <= Index && Index < LLM_TAG_COUNT, TEXT("Out of range ELLMTag %d"), Index);
 
-	FReadScopeLock ScopeLock(TagDataLock);
+	UE::TSharedLock Lock(TagDataMutex);
 	FTagData* TagData = TagDataEnumMap[Index];
 	if (TagData)
 	{
@@ -3570,7 +3613,7 @@ const UE::LLMPrivate::FTagData* FLowLevelMemTracker::FindTagData(FName TagName, 
 {
 	using namespace UE::LLMPrivate;
 
-	FReadScopeLock ScopeLock(TagDataLock);
+	UE::TSharedLock Lock(TagDataMutex);
 
 	FTagData** TagDataPtr = TagDataNameMap->Find(FTagDataNameKey(TagName, TagSet));
 	if (TagDataPtr)
@@ -3758,6 +3801,9 @@ bool FLLMScopeDynamic::TryAddTagAndActivate(FName TagName, const ILLMDynamicTagC
 				StatFullName = FDynamicStats::CreateMemoryStatId<FStatGroup_STATGROUP_LLMAssets>(
 					StatConstructorName).GetName();
 				break;
+			case ELLMTagSet::UObjectClasses:
+				StatFullName = FDynamicStats::CreateMemoryStatId<FStatGroup_STATGROUP_LLMUObjects>(
+					StatConstructorName).GetName();
 			default:
 				checkNoEntry();
 				break;
@@ -3920,16 +3966,23 @@ FLLMScopeFromPtr::FLLMScopeFromPtr(void* Ptr, ELLMTracker InTracker)
 
 	Tracker = InTracker;
 
-	for (int32 TagSetIndex = 0; TagSetIndex < static_cast<int32>(ELLMTagSet::Max); TagSetIndex++)
+	for (int32 TagSetAsInteger = 0; TagSetAsInteger < static_cast<int32>(ELLMTagSet::Max); TagSetAsInteger++)
 	{
-		if (Tags[TagSetIndex])
+		if (!LLMRef.IsTagSetActive(static_cast<ELLMTagSet>(TagSetAsInteger)))
 		{
-			bEnabled[TagSetIndex] = true;
-			TrackerData->PushTag(Tags[TagSetIndex], static_cast<ELLMTagSet>(TagSetIndex));
+			bEnabled[TagSetAsInteger] = false;
+
+			continue;
+		}
+
+		if (Tags[TagSetAsInteger])
+		{
+			bEnabled[TagSetAsInteger] = true;
+			TrackerData->PushTag(Tags[TagSetAsInteger], static_cast<ELLMTagSet>(TagSetAsInteger));
 		}
 		else
 		{
-			bEnabled[TagSetIndex] = false;
+			bEnabled[TagSetAsInteger] = false;
 		}
 	}
 }
@@ -3937,11 +3990,11 @@ FLLMScopeFromPtr::FLLMScopeFromPtr(void* Ptr, ELLMTracker InTracker)
 FLLMScopeFromPtr::~FLLMScopeFromPtr()
 {
 	FLowLevelMemTracker& LLMRef = FLowLevelMemTracker::Get();
-	for (int32 TagSetIndex = 0; TagSetIndex < static_cast<int32>(ELLMTagSet::Max); TagSetIndex++)
+	for (int32 TagSetAsInteger = 0; TagSetAsInteger < static_cast<int32>(ELLMTagSet::Max); TagSetAsInteger++)
 	{
-		if (bEnabled[TagSetIndex])
+		if (bEnabled[TagSetAsInteger])
 		{
-			LLMRef.GetTracker(Tracker)->PopTag(static_cast<ELLMTagSet>(TagSetIndex));
+			LLMRef.GetTracker(Tracker)->PopTag(static_cast<ELLMTagSet>(TagSetAsInteger));
 		}
 	}
 }
@@ -4244,7 +4297,7 @@ void* FLLMAllocator::Alloc(size_t Size)
 		return nullptr;
 	}
 	int32 BinIndex = GetBinIndex(Size);
-	FScopeLock Lock(&CriticalSection);
+	UE::TUniqueLock Lock(Mutex);
 	if (BinIndex == NumBins)
 	{
 		return AllocPages(Size);
@@ -4259,7 +4312,7 @@ void FLLMAllocator::Free(void* Ptr, size_t Size)
 	if (Ptr != nullptr)
 	{
 		int32 BinIndex = GetBinIndex(Size);
-		FScopeLock Lock(&CriticalSection);
+		UE::TUniqueLock Lock(Mutex);
 		if (BinIndex == NumBins)
 		{
 			FreePages(Ptr, Size);
@@ -4293,7 +4346,7 @@ void* FLLMAllocator::Realloc(void* Ptr, size_t OldSize, size_t NewSize)
 
 int64 FLLMAllocator::GetTotal() const
 {
-	FScopeLock Lock((FCriticalSection*)&CriticalSection);
+	UE::TUniqueLock Lock(const_cast<UE::FPlatformRecursiveMutex&>(Mutex));
 	return Total;
 }
 
@@ -5322,7 +5375,7 @@ bool FLLMTracker::DumpForkedAllocationInfo()
 
 	
 	// We cannot call GetTag to find the Tag from the Allocation when we are within AllocationMap, because GetTag
-	// locks the TagDataLock and TagDataLock has to be entered before entering AllocationMap.LockAll.
+	// locks the TagDataMutex and TagDataMutex has to be entered before entering AllocationMap.LockAll.
 	// So for the TagIdentifier use the CompressedTag rather than calling GetTag.
 #if LLM_ENABLED_FULL_TAGS
 	TMap<int32, FCounts> CountsPerTag;
@@ -5331,7 +5384,7 @@ bool FLLMTracker::DumpForkedAllocationInfo()
 #endif
 	int32 NumTags;
 	{
-		FReadScopeLock TagDataScopeLock(LLMRef.TagDataLock);
+		UE::TSharedLock Lock(LLMRef.TagDataMutex);
 		NumTags = LLMRef.TagDatas->Num();
 	}
 
@@ -5563,12 +5616,17 @@ void FLLMTracker::OnTagsResorted(FTagDataArray& OldTagDatas)
 		AllocationMap.LockAll();
 		for (const FLLMAllocMap::FTuple& Tuple : AllocationMap)
 		{
-			for (int32 TagSetIndex = 0; TagSetIndex < static_cast<int32>(ELLMTagSet::Max); TagSetIndex++)
+			for (int32 TagSetAsInteger = 0; TagSetAsInteger < static_cast<int32>(ELLMTagSet::Max); TagSetAsInteger++)
 			{
-				const int32 OldTagIndex = Tuple.Value2.GetCompressedTag(static_cast<ELLMTagSet>(TagSetIndex));
+				if (!LLMRef.IsTagSetActive(static_cast<ELLMTagSet>(TagSetAsInteger))) 
+				{
+					continue;
+				}
+
+				const int32 OldTagIndex = Tuple.Value2.GetCompressedTag(static_cast<ELLMTagSet>(TagSetAsInteger));
 				if (OldTagIndex >= 0)
 				{
-					Tuple.Value2.SetCompressedTag(OldTagDatas[OldTagIndex]->GetIndex(), static_cast<ELLMTagSet>(TagSetIndex));
+					Tuple.Value2.SetCompressedTag(OldTagDatas[OldTagIndex]->GetIndex(), static_cast<ELLMTagSet>(TagSetAsInteger));
 				}
 			}
 		}
@@ -5635,7 +5693,7 @@ void FLLMTracker::GetTagsNamesWithAmount(TMap<FName, uint64>& OutTagsNamesWithAm
 void FLLMTracker::GetTagsNamesWithAmountFiltered(TMap<FName, uint64>& OutTagsNamesWithAmount, ELLMTagSet TagSet /* = ELLMTagSet::None */, TArray<FLLMTagSetAllocationFilter>& Filters)
 {
 	// We cannot call GetTag to find the Tag from the Allocation when we are within AllocationMap, because GetTag
-	// locks the TagDataLock and TagDataLock has to be entered before entering AllocationMap.LockAll.
+	// locks the TagDataMutex and TagDataMutex has to be entered before entering AllocationMap.LockAll.
 	// So for the TagIdentifier use the CompressedTag rather than calling GetTag.
 	struct FLocalTagData
 	{
@@ -5644,7 +5702,7 @@ void FLLMTracker::GetTagsNamesWithAmountFiltered(TMap<FName, uint64>& OutTagsNam
 	};
 	TArray<FLocalTagData> TagDataCached;
 	{
-		FReadScopeLock TagDataScopeLock(LLMRef.TagDataLock);
+		UE::TSharedLock Lock(LLMRef.TagDataMutex);
 		const int32 NumTags = LLMRef.TagDatas->Num();
 		TagDataCached.Init(FLocalTagData{}, NumTags);
 		for (FTagData* TagData : (*LLMRef.TagDatas))
@@ -5732,9 +5790,16 @@ bool FLLMTracker::FindTagsForPtr(void* InPtr, TArray<const FTagData *, TInlineAl
 
 	OutTags.SetNumUninitialized(static_cast<int32>(ELLMTagSet::Max));
 #if LLM_ALLOW_ASSETS_TAGS || LLM_ALLOW_UOBJECTCLASSES_TAGS
-	for (int32 TagSetIndex = 0; TagSetIndex < static_cast<int32>(ELLMTagSet::Max); TagSetIndex++)
+	for (int32 TagSetAsInteger = 0; TagSetAsInteger < static_cast<int32>(ELLMTagSet::Max); TagSetAsInteger++)
 	{
-		OutTags[TagSetIndex] = AllocInfoPtr.GetTag(LLMRef, static_cast<ELLMTagSet>(TagSetIndex));
+		// Calling GetTag with an ELLMTagSet that is compiled-out is illegal and will cause an assertion.
+		// We rely on IsTagSetActive to be false for compiled-out ELLMTagSet, and use that to avoid calling GetTag.
+		if (!LLMRef.IsTagSetActive(static_cast<ELLMTagSet>(TagSetAsInteger)))
+		{
+			continue;
+		} 
+		
+		OutTags[TagSetAsInteger] = AllocInfoPtr.GetTag(LLMRef, static_cast<ELLMTagSet>(TagSetAsInteger));
 	}
 #else
 	OutTags[static_cast<int32>(ELLMTagSet::None)] = AllocInfoPtr.GetTag(LLMRef);
@@ -5797,9 +5862,9 @@ FLLMThreadState::FLLMThreadState()
 
 void FLLMThreadState::Clear()
 {
-	for (int32 TagSetIndex = 0; TagSetIndex < static_cast<int32>(ELLMTagSet::Max); TagSetIndex++)
+	for (int32 TagSetAsInteger = 0; TagSetAsInteger < static_cast<int32>(ELLMTagSet::Max); TagSetAsInteger++)
 	{
-		TagStack[TagSetIndex].Empty();
+		TagStack[TagSetAsInteger].Empty();
 	}
 	Allocations.Empty();
 	ClearAllocTypeAmounts();
@@ -5824,7 +5889,12 @@ void FLLMThreadState::PopTag(ELLMTagSet TagSet)
 
 const FTagData* FLLMThreadState::GetTopTag(ELLMTagSet TagSet)
 {
-	return TagStack[static_cast<int32>(TagSet)].Num() ? TagStack[static_cast<int32>(TagSet)].Last() : nullptr;
+	if (TagStack[static_cast<int32>(TagSet)].Num() == 0)
+	{
+		return nullptr;
+	}
+
+	return TagStack[static_cast<int32>(TagSet)].Last();
 }
 
 void FLLMThreadState::IncrTag(const FTagData* TagData, int64 Amount)
@@ -6367,18 +6437,13 @@ void FLLMTraceWriter::Publish(FLowLevelMemTracker& LLMRef, const FTrackerTagSize
 		bTagSetSpecSent = true;
 		FAnsiStringView TagSetNames[] = { 
 			"System", 
-#if LLM_ALLOW_ASSETS_TAGS
-			"Assets", "AssetClasses", 
-#elif LLM_ALLOW_UOBJECTCLASSES_TAGS
+			"Assets", 
+			"AssetClasses", 
 			"UObjectClasses" 
-#endif // LLM_ALLOW_UOBJECTCLASSES_TAGS
 		};
-#if LLM_ALLOW_ASSETS_TAGS
 		static_assert((int)ELLMTagSet::Assets == 1, "");
 		static_assert((int)ELLMTagSet::AssetClasses == 2, "");
-#elif LLM_ALLOW_UOBJECTCLASSES_TAGS
-		static_assert((int)ELLMTagSet::UObjectClasses == 1, "");
-#endif // LLM_ALLOW_UOBJECTCLASSES_TAGS
+		static_assert((int)ELLMTagSet::UObjectClasses == 3, "");
 		static_assert(UE_ARRAY_COUNT(TagSetNames) == (int)ELLMTagSet::Max, "");
 		for (uint8 TagSet = 0; TagSet < (uint8)ELLMTagSet::Max; ++TagSet)
 		{

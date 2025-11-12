@@ -37,19 +37,6 @@ const FViewInfo* CreateCompositePrimitiveView(const FViewInfo& ParentView, FIntR
 	return View;
 }
 
-FRDGTextureRef CreateCompositeDepthTexture(FRDGBuilder& GraphBuilder, FIntPoint Extent, uint32 NumMSAASamples)
-{
-	const FRDGTextureDesc DepthDesc = FRDGTextureDesc::Create2D(
-		Extent,
-		PF_DepthStencil,
-		FClearValueBinding::DepthFar,
-		TexCreate_ShaderResource | TexCreate_DepthStencilTargetable,
-		1,
-		NumMSAASamples);
-
-	return GraphBuilder.CreateTexture(DepthDesc, TEXT("Composite.PrimitivesDepth"));
-}
-
 class FTemporalUpsampleDepthPS : public FGlobalShader
 {
 public:
@@ -289,8 +276,11 @@ void PopulateDepthPass(FRDGBuilder& GraphBuilder,
 	PassParameters->DepthTexture = InSceneDepth.Texture;
 	PassParameters->DepthSampler = PointClampSampler;
 	PassParameters->DepthTextureJitter = SceneDepthJitter;
-	const ERenderTargetLoadAction ColorLoadAction = View.IsPrimarySceneView() ? ERenderTargetLoadAction::ENoAction : ERenderTargetLoadAction::ELoad;
-	PassParameters->RenderTargets[0] = FRenderTargetBinding(OutPopColor, ColorLoadAction);
+	if (OutPopColor)
+	{
+		const ERenderTargetLoadAction ColorLoadAction = View.IsPrimarySceneView() ? ERenderTargetLoadAction::ENoAction : ERenderTargetLoadAction::ELoad;
+		PassParameters->RenderTargets[0] = FRenderTargetBinding(OutPopColor, ColorLoadAction);
+	}
 	PassParameters->RenderTargets.DepthStencil = FDepthStencilBinding(OutPopDepth, ERenderTargetLoadAction::EClear, ERenderTargetLoadAction::EClear, FExclusiveDepthStencil::DepthWrite_StencilWrite);
 
 	FPopulateCompositeDepthPS::FPermutationDomain PermutationVector;

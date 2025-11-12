@@ -52,7 +52,8 @@ static TAutoConsoleVariable<int32> CVarVulkanDiagnosticBuffer(
 	TEXT("r.Vulkan.DiagnosticBuffer"),
 	1,
 	TEXT("0: Disable the diagnostic buffer\n")
-	TEXT("1: Enable the diagnostic buffer (default)"),
+	TEXT("1: Enable the diagnostic buffer with less perf impact (default)")
+	TEXT("2: Enable the diagnostic buffer with more precision"),
 	ECVF_ReadOnly
 );
 
@@ -65,15 +66,15 @@ FVulkanQueue::FVulkanQueue(FVulkanDevice& InDevice, uint32 InFamilyIndex, EVulka
 	, Device(InDevice)
 	, bUseTimelineSemaphores(InDevice.GetOptionalExtensions().HasKHRTimelineSemaphore&& GAllowTimelineSemaphores)
 {
-	VulkanRHI::vkGetDeviceQueue(Device.GetInstanceHandle(), FamilyIndex, QueueIndex, &Queue);
+	VulkanRHI::vkGetDeviceQueue(Device.GetHandle(), FamilyIndex, QueueIndex, &Queue);
 
 	FillSupportedStageBits();
 
 	if (bUseTimelineSemaphores)
 	{
 		// Use ImmediateDeletion for the timeline since it's deleted after the deferrered deletion queue
-		const VulkanRHI::EVulkanSemaphoreFlags SemaphoreFlags = VulkanRHI::EVulkanSemaphoreFlags::Timeline | VulkanRHI::EVulkanSemaphoreFlags::ImmediateDeletion;
-		TimelineSempahore = new VulkanRHI::FSemaphore(InDevice, SemaphoreFlags, CompletedTimelineSemaphoreValue);
+		const EVulkanSemaphoreFlags SemaphoreFlags = EVulkanSemaphoreFlags::Timeline | EVulkanSemaphoreFlags::ImmediateDeletion;
+		TimelineSempahore = new FVulkanSemaphore(InDevice, SemaphoreFlags, CompletedTimelineSemaphoreValue);
 		TimelineSempahore->AddRef();
 	}
 }
@@ -95,12 +96,84 @@ FVulkanQueue::~FVulkanQueue()
 	}
 }
 
+
+void FVulkanQueue::BindSparseResources(FVulkanPayload& Payload)
+{
+	TArray<TArray<VkSparseMemoryBind>, TInlineAllocator<1>> SparseMemoryBinds;
+	TArray<VkSparseBufferMemoryBindInfo, TInlineAllocator<1>> BufferMemoryBindInfo;
+	TArray<VkSparseImageOpaqueMemoryBindInfo, TInlineAllocator<1>> ImageMemoryBindInfo;
+	for (const FVulkanCommitReservedResourceDesc& CommitDesc : Payload.ReservedResourcesToCommit)
+	{
+		if (CommitDesc.Resource->GetType() == RRT_Buffer)
+		{
+			FVulkanBuffer* Buffer = ResourceCast(static_cast<FRHIBuffer*>(CommitDesc.Resource.GetReference()));
+			TArray<VkSparseMemoryBind> BufferSparseMemoryBinds = Buffer->CommitReservedResource(CommitDesc.CommitSizeInBytes);
+			if (BufferSparseMemoryBinds.Num())
+			{
+				VkSparseBufferMemoryBindInfo BindInfo;
+				BindInfo.buffer = Buffer->GetHandle();
+				BindInfo.bindCount = BufferSparseMemoryBinds.Num();
+				BindInfo.pBinds = BufferSparseMemoryBinds.GetData();
+				BufferMemoryBindInfo.Emplace(BindInfo);
+
+				SparseMemoryBinds.Emplace(MoveTemp(BufferSparseMemoryBinds));
+			}
+		}
+		else if (CommitDesc.Resource->GetType() == RRT_Texture)
+		{
+			FVulkanTexture* Texture = ResourceCast(static_cast<FRHITexture*>(CommitDesc.Resource.GetReference()));
+			TArray<VkSparseMemoryBind> ImageSparseMemoryBinds = Texture->CommitReservedResource(CommitDesc.CommitSizeInBytes);
+			if (ImageSparseMemoryBinds.Num())
+			{
+				VkSparseImageOpaqueMemoryBindInfo BindInfo;
+				BindInfo.image = Texture->Image;
+				BindInfo.bindCount = ImageSparseMemoryBinds.Num();
+				BindInfo.pBinds = ImageSparseMemoryBinds.GetData();
+				ImageMemoryBindInfo.Emplace(BindInfo);
+
+				SparseMemoryBinds.Emplace(MoveTemp(ImageSparseMemoryBinds));
+			}
+		}
+		else
+		{
+			checkNoEntry();
+		}
+	}
+
+	if (SparseMemoryBinds.Num())
+	{
+		TArray<VkSemaphore> SemaphoreHandles;
+		SemaphoreHandles.Reserve(Payload.WaitSemaphores.Num());
+		for (FVulkanSemaphore* Semaphore : Payload.WaitSemaphores)
+		{
+			SemaphoreHandles.Add(Semaphore->GetHandle());
+		}
+		Payload.WaitSemaphores.Reset();
+
+		VkBindSparseInfo BindSparseInfo;
+		ZeroVulkanStruct(BindSparseInfo, VK_STRUCTURE_TYPE_BIND_SPARSE_INFO);
+		BindSparseInfo.waitSemaphoreCount = SemaphoreHandles.Num();
+		BindSparseInfo.pWaitSemaphores = SemaphoreHandles.GetData();
+		BindSparseInfo.bufferBindCount = BufferMemoryBindInfo.Num();
+		BindSparseInfo.pBufferBinds = BufferMemoryBindInfo.GetData();
+		BindSparseInfo.imageOpaqueBindCount = ImageMemoryBindInfo.Num();
+		BindSparseInfo.pImageOpaqueBinds = ImageMemoryBindInfo.GetData();
+		VERIFYVULKANRESULT(VulkanRHI::vkQueueBindSparse(Queue, 1, &BindSparseInfo, VK_NULL_HANDLE));
+
+		if (GWaitForIdleOnSubmit != 0)
+		{
+			VERIFYVULKANRESULT(VulkanRHI::vkDeviceWaitIdle(Device.GetHandle()));
+		}
+	}
+}
+
+
 int32 FVulkanQueue::SubmitQueuedPayloads(TMap<VkSemaphore, FBinarySemaphoreSignalInfo>& SignaledSemas)
 {
 	auto CanBeProcessed = [&SignaledSemas, &Device=Device](FVulkanPayload* Payload)
 	{
-		const TArray<VulkanRHI::FSemaphore*>& WaitSemas = Payload->WaitSemaphores;
-		for (VulkanRHI::FSemaphore* WaitSema : WaitSemas)
+		const TArray<FVulkanSemaphore*>& WaitSemas = Payload->WaitSemaphores;
+		for (FVulkanSemaphore* WaitSema : WaitSemas)
 		{
 			const VkSemaphore SemaphoreHandle = WaitSema->GetHandle();
 			if (!WaitSema->IsExternallySignaled() && !SignaledSemas.Contains(SemaphoreHandle))
@@ -112,7 +185,7 @@ int32 FVulkanQueue::SubmitQueuedPayloads(TMap<VkSemaphore, FBinarySemaphoreSigna
 #if RHI_NEW_GPU_PROFILER
 		// Find the maximum timeline value to wait on for each queue
 		uint64 MaxTimelineWaitValue[(int32)EVulkanQueueType::Count] = {};
-		for (VulkanRHI::FSemaphore* WaitSema : WaitSemas)
+		for (FVulkanSemaphore* WaitSema : WaitSemas)
 		{
 			if (!WaitSema->IsExternallySignaled())
 			{
@@ -139,7 +212,7 @@ int32 FVulkanQueue::SubmitQueuedPayloads(TMap<VkSemaphore, FBinarySemaphoreSigna
 #endif
 
 		// We can only remove them from the list if they are all present
-		for (VulkanRHI::FSemaphore* WaitSema : WaitSemas)
+		for (FVulkanSemaphore* WaitSema : WaitSemas)
 		{
 			if (!WaitSema->IsExternallySignaled())
 			{
@@ -209,6 +282,40 @@ void FVulkanQueue::SubmitPayloads(TArrayView<FVulkanPayload*> Payloads, TMap<VkS
 	CommandBufferStorage.Reserve(NumCommandBuffers);
 	SubmitInfos.Reserve(NumPayloads);
 
+	if (Device.UseMinimalSubmits())
+	{
+		for (int32 PayloadIndex = Payloads.Num()-1; PayloadIndex >= 1; PayloadIndex--)
+		{
+			FVulkanPayload* PreviousPayload = Payloads[PayloadIndex - 1];
+			FVulkanPayload* CurrentPayload = Payloads[PayloadIndex];
+
+			// We can't merge if we have syncs or action that need to happen between the command buffers
+			if (CurrentPayload->WaitSemaphores.IsEmpty() && 
+				!CurrentPayload->PreExecuteCallback &&
+				PreviousPayload->SignalSemaphores.IsEmpty() &&
+				PreviousPayload->ReservedResourcesToCommit.IsEmpty() &&
+				!PreviousPayload->Timing.IsSet())
+			{
+				bool bMovableSyncs = true;
+				for (FVulkanSyncPointRef& SyncPoint : PreviousPayload->SyncPoints)
+				{
+					if (SyncPoint->GetType() != EVulkanSyncPointType::Context)
+					{
+						bMovableSyncs = false;
+						break;
+					}
+				}
+
+				if (!bMovableSyncs)
+				{
+					continue;
+				}
+
+				PreviousPayload->CommandBuffers.Append(MoveTemp(CurrentPayload->CommandBuffers));
+			}
+		}
+	}
+
 	const uint64 SubmitTime = FPlatformTime::Cycles64();
 
 	for (FVulkanPayload* Payload : Payloads)
@@ -216,6 +323,12 @@ void FVulkanQueue::SubmitPayloads(TArrayView<FVulkanPayload*> Payloads, TMap<VkS
 		Payload->PreExecute();
 
 #if RHI_NEW_GPU_PROFILER
+		const bool bHasExternalGPUTime = Payload->ExternalGPUTime.IsSet();
+		if (bHasExternalGPUTime)
+		{
+			Payload->EventStream.Emplace<UE::RHI::GPUProfiler::FEvent::FFrameTime>(*Payload->ExternalGPUTime);
+		}
+
 		if (Payload->EndFrameEvent.IsSet())
 		{
 			Payload->EndFrameEvent->CPUTimestamp = SubmitTime;
@@ -233,11 +346,23 @@ void FVulkanQueue::SubmitPayloads(TArrayView<FVulkanPayload*> Payloads, TMap<VkS
 #endif // RHI_NEW_GPU_PROFILER
 
 		// Some payloads have nothing to submit because they are only used to trigger CPU events
-		if (!Payload->WaitSemaphores.Num() && !Payload->CommandBuffers.Num() && !Payload->SignalSemaphores.Num())
+		if (!Payload->WaitSemaphores.Num() && !Payload->CommandBuffers.Num() && !Payload->SignalSemaphores.Num() && !Payload->ReservedResourcesToCommit.Num())
 		{
 			// Consider complete when previous workload is done
 			Payload->TimelineSemaphoreValue = NextTimelineSemaphoreValue - 1;
 			continue;
+		}
+
+		// Bind memory for sparse resources
+		if (Payload->ReservedResourcesToCommit.Num())
+		{
+			if (SubmitInfos.Num() > 0)
+			{
+				Submit(SubmitInfos, nullptr);
+				SubmitInfos.Reset();
+			}
+
+			BindSparseResources(*Payload);
 		}
 
 		VkSubmitInfo& SubmitInfo = SubmitInfos.AddZeroed_GetRef();
@@ -251,11 +376,11 @@ void FVulkanQueue::SubmitPayloads(TArrayView<FVulkanPayload*> Payloads, TMap<VkS
 			SubmitInfo.pNext = TimelineInfo;
 		}
 
-		// Wait Sempahores
+		// Wait Semaphores
 		if (Payload->WaitSemaphores.Num())
 		{
 			const int32 FirstSempahoreIndex = SemaphoreStorage.Num();
-			for (VulkanRHI::FSemaphore* Semaphore : Payload->WaitSemaphores)
+			for (FVulkanSemaphore* Semaphore : Payload->WaitSemaphores)
 			{
 				SemaphoreStorage.Add(Semaphore->GetHandle());
 			}
@@ -273,6 +398,10 @@ void FVulkanQueue::SubmitPayloads(TArrayView<FVulkanPayload*> Payloads, TMap<VkS
 				CommandBufferStorage.Add(CommandBuffer->GetHandle());
 #if RHI_NEW_GPU_PROFILER
 				CommandBuffer->FlushProfilerEvents(Payload->EventStream, SubmitTime);
+				for (FVulkanCommandBuffer* SecondaryCommandBuffer : CommandBuffer->ExecutedSecondaryCommandBuffers)
+				{
+					SecondaryCommandBuffer->FlushProfilerEvents(Payload->EventStream, SubmitTime);
+				}
 #endif // RHI_NEW_GPU_PROFILER
 				CommandBuffer->SetSubmitted();
 			}
@@ -284,7 +413,7 @@ void FVulkanQueue::SubmitPayloads(TArrayView<FVulkanPayload*> Payloads, TMap<VkS
 		if (Payload->SignalSemaphores.Num())
 		{
 			const int32 FirstSempahoreIndex = SemaphoreStorage.Num();
-			for (VulkanRHI::FSemaphore* Semaphore : Payload->SignalSemaphores)
+			for (FVulkanSemaphore* Semaphore : Payload->SignalSemaphores)
 			{
 				SemaphoreStorage.Add(Semaphore->GetHandle());
 				SignaledSemas.Add(Semaphore->GetHandle(), { NextTimelineSemaphoreValue, QueueType });
@@ -353,16 +482,17 @@ void FVulkanQueue::SubmitPayloads(TArrayView<FVulkanPayload*> Payloads, TMap<VkS
 }
 
 
-void FVulkanQueue::Submit(TArrayView<VkSubmitInfo> InSubmitInfos, VulkanRHI::FFence* Fence)
+void FVulkanQueue::Submit(TArrayView<VkSubmitInfo> InSubmitInfos, FVulkanFence* Fence)
 {
 	SCOPE_CYCLE_COUNTER(STAT_VulkanQueueSubmit);
+	SCOPED_NAMED_EVENT(VulkanQueueSubmit, FColor::Purple);
 
 	const VkFence FenceHandle = Fence ? Fence->GetHandle() : VK_NULL_HANDLE;
 	VERIFYVULKANRESULT(VulkanRHI::vkQueueSubmit(Queue, InSubmitInfos.Num(), InSubmitInfos.GetData(), FenceHandle));
 
 	if (GWaitForIdleOnSubmit != 0)
 	{
-		VERIFYVULKANRESULT(VulkanRHI::vkDeviceWaitIdle(Device.GetInstanceHandle()));
+		VERIFYVULKANRESULT(VulkanRHI::vkDeviceWaitIdle(Device.GetHandle()));
 
 		if (Fence)
 		{
@@ -597,7 +727,7 @@ FVulkanDiagnosticBuffer::FVulkanDiagnosticBuffer(FVulkanDevice& InDevice, FVulka
 	ZeroVulkanStruct(CreateInfo, VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO);
 	CreateInfo.size = SizeInBytes;
 	CreateInfo.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-	VERIFYVULKANRESULT(VulkanRHI::vkCreateBuffer(Device.GetInstanceHandle(), &CreateInfo, VULKAN_CPU_ALLOCATOR, &Buffer));
+	VERIFYVULKANRESULT(VulkanRHI::vkCreateBuffer(Device.GetHandle(), &CreateInfo, VULKAN_CPU_ALLOCATOR, &Buffer));
 
 	const VulkanRHI::EVulkanAllocationFlags MemoryFlags =
 		VulkanRHI::EVulkanAllocationFlags::Dedicated |
@@ -623,7 +753,7 @@ FVulkanDiagnosticBuffer::~FVulkanDiagnosticBuffer()
 {
 	if (Buffer != VK_NULL_HANDLE)
 	{
-		VulkanRHI::vkDestroyBuffer(Device.GetInstanceHandle(), Buffer, VULKAN_CPU_ALLOCATOR);
+		VulkanRHI::vkDestroyBuffer(Device.GetHandle(), Buffer, VULKAN_CPU_ALLOCATOR);
 		Buffer = VK_NULL_HANDLE;
 	}
 
@@ -634,10 +764,32 @@ FVulkanDiagnosticBuffer::~FVulkanDiagnosticBuffer()
 }
 
 #if WITH_RHI_BREADCRUMBS
+static void ManuallyWriteMarker(const VkCommandBuffer CommandBufferHandle, const VkBuffer BufferHandle, const uint64 WriteOffset, const uint32 BreadcrumbID)
+{
+	// When using precise barriers, make sure any work before or after can't overlap with the marker's write.
+	// When aiming for minimal cost, use a single barrier before the writing the marker (the fact we write markers on in and out should mean we're never more than off by one)
+	const bool bUsePreciseBarriers = (CVarVulkanDiagnosticBuffer->GetInt() > 1);
+	const VkPipelineStageFlags DestStage = bUsePreciseBarriers ? VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT : VK_PIPELINE_STAGE_TRANSFER_BIT;
+	VulkanDynamicAPI::vkCmdPipelineBarrier(CommandBufferHandle, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, DestStage, 0, 0, nullptr, 0, nullptr, 0, nullptr);
+
+	VulkanDynamicAPI::vkCmdFillBuffer(CommandBufferHandle, BufferHandle, WriteOffset, sizeof(BreadcrumbID), BreadcrumbID);
+
+	if (bUsePreciseBarriers)
+	{
+		VulkanDynamicAPI::vkCmdPipelineBarrier(CommandBufferHandle, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, DestStage, 0, 0, nullptr, 0, nullptr, 0, nullptr);
+	}
+
+}
+
 void FVulkanDiagnosticBuffer::WriteMarkerIn(FVulkanCommandBuffer& CommandBuffer, FRHIBreadcrumbNode* Breadcrumb) const
 {
 	const VkCommandBuffer CommandBufferHandle = CommandBuffer.GetHandle();
 	const uint64 WriteOffset = offsetof(FQueue, MarkerIn);
+
+	if (!Breadcrumb)
+	{
+		Breadcrumb = FRHIBreadcrumbNode::Sentinel;
+	}
 
 	if (Device.GetOptionalExtensions().HasAMDBufferMarker)
 	{
@@ -648,9 +800,7 @@ void FVulkanDiagnosticBuffer::WriteMarkerIn(FVulkanCommandBuffer& CommandBuffer,
 		// Buffer writes cannot be recorded inside of a render pass
 		if (CommandBuffer.IsOutsideRenderPass())
 		{
-			VulkanDynamicAPI::vkCmdPipelineBarrier(CommandBufferHandle, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0, 0, nullptr, 0, nullptr, 0, nullptr);
-			VulkanDynamicAPI::vkCmdFillBuffer(CommandBufferHandle, Buffer, WriteOffset, sizeof(Breadcrumb->ID), Breadcrumb->ID);
-			VulkanDynamicAPI::vkCmdPipelineBarrier(CommandBufferHandle, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0, 0, nullptr, 0, nullptr, 0, nullptr);
+			ManuallyWriteMarker(CommandBufferHandle, Buffer, WriteOffset, Breadcrumb->ID);
 		}
 	}
 
@@ -667,6 +817,11 @@ void FVulkanDiagnosticBuffer::WriteMarkerOut(FVulkanCommandBuffer& CommandBuffer
 	const VkCommandBuffer CommandBufferHandle = CommandBuffer.GetHandle();
 	const uint64 WriteOffset = offsetof(FQueue, MarkerOut);
 
+	if (!Breadcrumb)
+	{
+		Breadcrumb = FRHIBreadcrumbNode::Sentinel;
+	}
+
 	if (Device.GetOptionalExtensions().HasAMDBufferMarker)
 	{
 		VulkanDynamicAPI::vkCmdWriteBufferMarkerAMD(CommandBufferHandle, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, Buffer, WriteOffset, Breadcrumb->ID);
@@ -676,9 +831,7 @@ void FVulkanDiagnosticBuffer::WriteMarkerOut(FVulkanCommandBuffer& CommandBuffer
 		// Buffer writes cannot be recorded inside of a render pass
 		if (CommandBuffer.IsOutsideRenderPass())
 		{
-			VulkanDynamicAPI::vkCmdPipelineBarrier(CommandBufferHandle, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0, 0, nullptr, 0, nullptr, 0, nullptr);
-			VulkanDynamicAPI::vkCmdFillBuffer(CommandBufferHandle, Buffer, WriteOffset, sizeof(Breadcrumb->ID), Breadcrumb->ID);
-			VulkanDynamicAPI::vkCmdPipelineBarrier(CommandBufferHandle, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0, 0, nullptr, 0, nullptr, 0, nullptr);
+			ManuallyWriteMarker(CommandBufferHandle, Buffer, WriteOffset, Breadcrumb->ID);
 		}
 	}
 

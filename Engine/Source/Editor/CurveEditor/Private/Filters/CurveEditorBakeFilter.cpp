@@ -20,6 +20,8 @@
 #include "Templates/Tuple.h"
 #include "Templates/UnrealTemplate.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(CurveEditorBakeFilter)
+
 
 void UCurveEditorBakeFilter::InitializeFilter_Impl(TSharedRef<FCurveEditor> InCurveEditor)
 {
@@ -176,9 +178,7 @@ void UCurveEditorBakeFilter::ApplyFilter_Impl(TSharedRef<FCurveEditor> InCurveEd
 			++KeyIndex;
 		}
 
-		int32 NumKeysToAdd = bUseSeconds ? FMath::RoundToInt((SampleMaxKey - SampleMinKey) / Interval) + 1 :
-			(MaxInDisplayFrames.FrameNumber.Value - MinInDisplayFrames.FrameNumber.Value)  + 1;
-
+		int32 NumKeysToAdd = FMath::RoundToInt((SampleMaxKey - SampleMinKey) / Interval) + 1;
 	
 		NewKeyPositions.Reset(NumKeysToAdd);
 		NewKeyAttributes.Reset(NumKeysToAdd);
@@ -192,16 +192,20 @@ void UCurveEditorBakeFilter::ApplyFilter_Impl(TSharedRef<FCurveEditor> InCurveEd
 		for (; KeyIndex < NumKeysToAdd; ++KeyIndex)
 		{
 			double NewTime = SampleMinKey + KeyIndex * Interval;
-
-			FKeyPosition CurrentKey(NewTime, 0.0);
-			if (Curve->Evaluate(CurrentKey.InputValue, CurrentKey.OutputValue))
+			if (NewTime <= SampleMaxKey)
 			{
-				NewKeyPositions.Add(CurrentKey);
-				NewKeyAttributes.Add(DefaultKeyAttribute);
+				FKeyPosition CurrentKey(NewTime, 0.0);
+				if (Curve->Evaluate(CurrentKey.InputValue, CurrentKey.OutputValue))
+				{
+					NewKeyPositions.Add(CurrentKey);
+					NewKeyAttributes.Add(DefaultKeyAttribute);
+				}
+			}
+			else
+			{
+				break;
 			}
 		}
-
-		Curve->Modify();
 
 		// We want to store the newly added ones so we can add them to the users selection to mimic
 		// their selection pre-baking.

@@ -27,6 +27,8 @@
 #include "PhysicsEngine/PhysicsAsset.h"
 #include "SceneInterface.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(ThumbnailHelpers)
+
 /*
 ***************************************************************
   FThumbnailPreviewScene
@@ -212,7 +214,7 @@ FParticleSystemThumbnailScene::FParticleSystemThumbnailScene()
 
 FParticleSystemThumbnailScene::~FParticleSystemThumbnailScene()
 {
-	FFXSystemInterface::Destroy( ThumbnailFXSystem );
+	FFXSystemInterface::MarkPendingKill( ThumbnailFXSystem );
 }
 
 void FParticleSystemThumbnailScene::SetParticleSystem(UParticleSystem* ParticleSystem)
@@ -402,7 +404,7 @@ void FMaterialThumbnailScene::SetMaterialInterface(UMaterialInterface* InMateria
 
 bool FMaterialThumbnailScene::ShouldSetSeparateTranslucency(class UMaterialInterface* InMaterial) const
 {
-	return InMaterial->GetMaterialResource(GMaxRHIFeatureLevel) != nullptr ? InMaterial->GetMaterialResource(GMaxRHIFeatureLevel)->IsTranslucencyAfterDOFEnabled() : false;
+	return InMaterial->GetMaterialResource(GMaxRHIShaderPlatform) != nullptr ? InMaterial->GetMaterialResource(GMaxRHIShaderPlatform)->IsTranslucencyAfterDOFEnabled() : false;
 }
 
 void FMaterialThumbnailScene::GetViewMatrixParameters(const float InFOVDegrees, FVector& OutOrigin, float& OutOrbitPitch, float& OutOrbitYaw, float& OutOrbitZoom) const
@@ -595,7 +597,7 @@ void FStaticMeshThumbnailScene::GetViewMatrixParameters(const float InFOVDegrees
 	const float BoundsZOffset = GetBoundsZOffset(PreviewActor->GetStaticMeshComponent()->Bounds);
 	const float TargetDistance = HalfMeshSize / FMath::Tan(HalfFOVRadians);
 
-	USceneThumbnailInfo* ThumbnailInfo = Cast<USceneThumbnailInfo>(PreviewActor->GetStaticMeshComponent()->GetStaticMesh()->ThumbnailInfo);
+	USceneThumbnailInfo* ThumbnailInfo = Cast<USceneThumbnailInfo>(PreviewActor->GetStaticMeshComponent()->GetStaticMesh()->GetThumbnailInfo());
 	if ( ThumbnailInfo )
 	{
 		if ( TargetDistance + ThumbnailInfo->OrbitZoom < 0 )
@@ -1122,9 +1124,9 @@ void FClassActorThumbnailScene::SpawnPreviewActor(UClass* InClass)
 		{
 			const FBoxSphereBounds Bounds = GetPreviewActorBounds();
 			const float BoundsZOffset = GetBoundsZOffset(Bounds);
-			const FTransform Transform(-Bounds.Origin + FVector(0, 0, BoundsZOffset));
+			const FVector TargetLocation(-Bounds.Origin + FVector(0, 0, BoundsZOffset));
 
-			PreviewActor->SetActorTransform(Transform);
+			PreviewActor->SetActorLocation(TargetLocation);
 		}
 	}
 }
@@ -1227,7 +1229,7 @@ FBlueprintThumbnailScene::FBlueprintThumbnailScene()
 void FBlueprintThumbnailScene::SetBlueprint(UBlueprint* Blueprint)
 {
 	CurrentBlueprint = Blueprint;
-	UClass* BPClass = (Blueprint ? Blueprint->GeneratedClass : nullptr);
+	UClass* BPClass = (Blueprint ? *Blueprint->GeneratedClass : nullptr);
 	SpawnPreviewActor(BPClass);
 }
 
@@ -1235,7 +1237,7 @@ void FBlueprintThumbnailScene::BlueprintChanged(UBlueprint* Blueprint)
 {
 	if (CurrentBlueprint == Blueprint)
 	{
-		UClass* BPClass = (Blueprint ? Blueprint->GeneratedClass : nullptr);
+		UClass* BPClass = (Blueprint ? *Blueprint->GeneratedClass : nullptr);
 		SpawnPreviewActor(BPClass);
 	}
 }

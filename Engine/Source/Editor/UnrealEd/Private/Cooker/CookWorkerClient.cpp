@@ -103,8 +103,8 @@ void FCookWorkerClient::TickFromSchedulerThread(FTickStackData& StackData)
 		PumpReceiveMessages();
 		if (ConnectStatus == EConnectStatus::Connected)
 		{
-			SendPendingResults();
-			PumpSendMessages();
+			SendPendingMessages();
+			PumpSendBuffer();
 			TickCollectors(StackData, false /* bFlush */);
 		}
 	}
@@ -339,6 +339,14 @@ void FCookWorkerClient::ReportLogMessage(const FReplicatedLogData& LogData)
 	LogMessageHandler->ClientReportLogMessage(LogData);
 }
 
+void FCookWorkerClient::ReportFileTransfer(FStringView TempFileName, FStringView TargetFileName)
+{
+	FScopeLock FileTransferScopeLock(&FileTransferLock);
+	FFileTransferMessage& Message = PendingFileTransfers.Emplace_GetRef();
+	Message.TempFileName = TempFileName;
+	Message.TargetFileName = TargetFileName;
+}
+
 void FCookWorkerClient::ReportGeneratorQueuedGeneratedPackages(FGenerationHelper& GenerationHelper)
 {
 	PendingGeneratorEvents.Add(FGeneratorEventMessage(EGeneratorEvent::QueuedGeneratedPackages,
@@ -368,6 +376,9 @@ void FCookWorkerClient::HandleGeneratorMessage(FGeneratorEventMessage&& Generato
 		{
 			switch (GeneratorMessage.Event)
 			{
+			case EGeneratorEvent::SkipSaveExistingGenerator:
+				GenerationHelper->OnSkipSaveExistingGenerator();
+				break;
 			case EGeneratorEvent::QueuedGeneratedPackagesFencePassed:
 				GenerationHelper->OnQueuedGeneratedPackagesFencePassed(COTFS);
 				break;
@@ -630,7 +641,7 @@ void FCookWorkerClient::LogConnected()
 	UE_LOG(LogCook, Display, TEXT("Connection to CookDirector successful."));
 }
 
-void FCookWorkerClient::PumpSendMessages()
+void FCookWorkerClient::PumpSendBuffer()
 {
 	UE::CompactBinaryTCP::EConnectionStatus Status = UE::CompactBinaryTCP::TryFlushBuffer(ServerSocket, SendBuffer);
 	UpdateSocketSendDiagnostics(Status);
@@ -642,8 +653,9 @@ void FCookWorkerClient::PumpSendMessages()
 	}
 }
 
-void FCookWorkerClient::SendPendingResults()
+void FCookWorkerClient::SendPendingMessages()
 {
+	TArray<UE::CompactBinaryTCP::FMarshalledMessage> LocalCopyQueuedMessages;
 	FPackageResultsMessage Message;
 	{
 		FScopeLock PendingResultsScopeLock(&PendingResultsLock);
@@ -656,6 +668,8 @@ void FCookWorkerClient::SendPendingResults()
 			}
 			PendingResults.Reset();
 		}
+		LocalCopyQueuedMessages = MoveTemp(QueuedMessages);
+		QueuedMessages.Empty();
 	}
 	if (!Message.Results.IsEmpty())
 	{
@@ -678,6 +692,21 @@ void FCookWorkerClient::SendPendingResults()
 			SendMessage(GeneratorMessage);
 		}
 		PendingGeneratorEvents.Reset();
+	}
+
+	TArray<FFileTransferMessage> LocalPendingFileTransfers;
+	{
+		FScopeLock FileTransferScopeLock(&FileTransferLock);
+		Swap(LocalPendingFileTransfers, PendingFileTransfers);
+	}
+	for (FFileTransferMessage& FileTransferMessage : LocalPendingFileTransfers)
+	{
+		SendMessage(FileTransferMessage);
+	}
+
+	for (UE::CompactBinaryTCP::FMarshalledMessage& QueuedMessage: LocalCopyQueuedMessages)
+	{
+		SendMessage(MoveTemp(QueuedMessage));
 	}
 }
 
@@ -844,7 +873,7 @@ void FCookWorkerClient::PumpDisconnect(FTickStackData& StackData)
 			PumpReceiveMessages();
 			if (ConnectStatus == EConnectStatus::WaitForAbortAcknowledge)
 			{
-				PumpSendMessages();
+				PumpSendBuffer();
 
 				constexpr float WaitForDisconnectTimeout = 60.f;
 				if (FPlatformTime::Seconds() - ConnectStartTimeSeconds > WaitForDisconnectTimeout
@@ -884,9 +913,19 @@ void FCookWorkerClient::PumpDisconnect(FTickStackData& StackData)
 
 void FCookWorkerClient::SendMessage(const IMPCollectorMessage& Message)
 {
-	using namespace UE::CompactBinaryTCP;
-	EConnectionStatus Status = TryWritePacket(ServerSocket, SendBuffer, MarshalToCompactBinaryTCP(Message));
+	SendMessage(MarshalToCompactBinaryTCP(Message));
+}
+
+void FCookWorkerClient::SendMessage(UE::CompactBinaryTCP::FMarshalledMessage&& Message)
+{
+	UE::CompactBinaryTCP::EConnectionStatus Status = TryWritePacket(ServerSocket, SendBuffer, MoveTemp(Message));
 	UpdateSocketSendDiagnostics(Status);
+}
+
+void FCookWorkerClient::QueueMessage(UE::CompactBinaryTCP::FMarshalledMessage&& Message)
+{
+	FScopeLock PendingResultsScopeLock(&PendingResultsLock);
+	QueuedMessages.Add(MoveTemp(Message));
 }
 
 void FCookWorkerClient::SendToState(EConnectStatus TargetStatus)
@@ -965,7 +1004,8 @@ void FCookWorkerClient::AssignPackages(FAssignPackagesMessage& Message)
 				PackageData.SetGenerated(AssignData.ParentGenerator);
 				PackageData.SetDoesGeneratedRequireGenerator(AssignData.DoesGeneratedRequireGenerator);
 			}
-			if (!AssignData.GeneratorPerPlatformPreviousGeneratedPackages.IsEmpty())
+			if (!AssignData.GeneratorPerPlatformPreviousGeneratedPackages.IsEmpty() ||
+				AssignData.bSkipSaveExistingGenerator || AssignData.bQueuedGeneratedPackagesFencePassed)
 			{
 				TRefCountPtr<FGenerationHelper> GenerationHelper = PackageData.CreateUninitializedGenerationHelper();
 				for (TPair<uint8, TMap<FName, FAssetPackageData>>& PlatformPair
@@ -973,6 +1013,16 @@ void FCookWorkerClient::AssignPackages(FAssignPackagesMessage& Message)
 				{
 					const ITargetPlatform* TargetPlatform = OrderedSessionPlatforms[PlatformPair.Key];
 					GenerationHelper->SetPreviousGeneratedPackages(TargetPlatform, MoveTemp(PlatformPair.Value));
+				}
+				if (AssignData.bSkipSaveExistingGenerator)
+				{
+					// Should be called before OnQueuedGeneratedPackagesFencePassed because Generators wait for
+					// OnQueuedGeneratedPackagesFencePassed and then execute code that uses this value if set.
+					GenerationHelper->OnSkipSaveExistingGenerator();
+				}
+				if (AssignData.bQueuedGeneratedPackagesFencePassed)
+				{
+					GenerationHelper->OnQueuedGeneratedPackagesFencePassed(COTFS);
 				}
 			}
 			if (!AssignData.PerPackageCollectorMessages.IsEmpty())
@@ -1187,9 +1237,15 @@ void FCookWorkerClient::HandleRetractionMessage(FMPCollectorClientMessageContext
 	UE_LOG(LogCook, Display, TEXT("Retraction message received from director. %d packages retracted."),
 		PackageNames.Num());
 
+	// Queue the message for sending rather than sending it immediately. We need it to be processed on the director
+	// AFTER any PendingResults or GeneratorEvent messages. Most notably, if we have sent
+	// EGeneratorEvent::QueuedGeneratedPackages for a retracted generator package, we need the director to process
+	// that before it processes the retraction message, otherwise it might assign the generator to itself, finish the
+	// save of the generator package, and then receive our QueuedGeneratedPackages and call
+	// EndQueueGeneratedPackagesOnDirector, which is invalid to receive after a generator package has finished saving.
 	FRetractionResultsMessage ResultsMessage;
 	ResultsMessage.ReturnedPackages = MoveTemp(PackageNames);
-	SendMessage(ResultsMessage);
+	QueueMessage(MarshalToCompactBinaryTCP(ResultsMessage));
 }
 
 void FCookWorkerClient::HandleHeartbeatMessage(FMPCollectorClientMessageContext& Context, bool bReadSuccessful,

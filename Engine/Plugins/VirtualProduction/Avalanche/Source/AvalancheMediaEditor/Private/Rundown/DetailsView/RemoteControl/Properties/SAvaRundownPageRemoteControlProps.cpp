@@ -1,13 +1,14 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "SAvaRundownPageRemoteControlProps.h"
+
+#include "Controller/RCCustomControllerUtilities.h"
+#include "IAvaMediaModule.h"
 #include "Item/AvaRundownRCFieldItem.h"
-#include "Modules/ModuleManager.h"
 #include "Playable/AvaPlayableRemoteControl.h"
 #include "Playable/AvaPlayableRemoteControlPresetInfo.h"
 #include "Playable/AvaPlayableRemoteControlValues.h"
 #include "Playback/AvaPlaybackUtils.h"
-#include "PropertyEditorModule.h"
 #include "RemoteControlEntity.h"
 #include "RemoteControlPreset.h"
 #include "Rundown/AvaRundownEditor.h"
@@ -18,7 +19,6 @@
 #include "Rundown/DetailsView/RemoteControl/Properties/AvaRundownPagePropertyContextMenu.h"
 #include "Rundown/DetailsView/SAvaRundownPageDetails.h"
 #include "SAvaRundownRCPropertyItemRow.h"
-#include "SlateOptMacros.h"
 #include "UObject/NameTypes.h"
 #include "Widgets/Views/ITableRow.h"
 #include "Widgets/Views/STableViewBase.h"
@@ -231,7 +231,9 @@ void SAvaRundownPageRemoteControlProps::Refresh(const TArray<int32>& InSelectedP
 			if (FAvaRundownPage* ActivePage = GetActivePage())
 			{
 				using namespace UE::AvaRundownEditor::Utils;
-				ManagedInstances = GetManagedInstancesForPage(Rundown, *ActivePage);
+				// Note: we don't use the handles api here because we are not acquiring the events.
+				// Todo: the managed instances should be more unified between the Entity/Prop and Controller panels.
+				ManagedInstances = IAvaMediaModule::Get().GetManagedInstanceCache().GetManagedInstancesForPage(Rundown, *ActivePage);
 
 				for (const TSharedPtr<FAvaRundownManagedInstance>& ManagedInstance : ManagedInstances)
 				{
@@ -494,7 +496,7 @@ void SAvaRundownPageRemoteControlProps::OnRemoteControlControllerModified(URemot
 	TSet<FGuid> EntityIds;
 	for (const FGuid& ControllerId : InModifiedControllerIds)
 	{
-		UE::AvaPlayableRemoteControl::GetEntitiesControlledByController(InPreset, InPreset->GetController(ControllerId), EntityIds);
+		UE::RCCustomControllers::GetEntitiesControlledByController(InPreset, InPreset->GetController(ControllerId), EntityIds);
 	}
 
 	// If a controller changed, we need to propagate the refresh of the field's widgets.

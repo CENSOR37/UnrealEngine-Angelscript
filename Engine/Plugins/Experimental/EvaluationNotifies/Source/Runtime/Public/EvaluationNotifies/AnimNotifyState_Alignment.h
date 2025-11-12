@@ -3,6 +3,7 @@
 #pragma once
 
 #include "AnimNode_EvaluationNotifies.h"
+#include "Variables/AnimNextVariableReference.h"
 #include "AnimNotifyState_Alignment.generated.h"
 
 UENUM()
@@ -84,14 +85,28 @@ class UNotifyState_AlignmentBase : public UAnimNotifyState
 
 	UPROPERTY(EditAnywhere, Category = Blending)
 	FAlignmentWarpCurve TranslationWarpingCurve;
+
+	
+	UPROPERTY(EditAnywhere, Category = Blending, Meta = (EditCondition="!bUseSeparateTranslationCurves"))
+	bool bSeparateTranslationCurves;
+
+	// curve for warping translation in direction of movement
+	UPROPERTY(EditAnywhere, Category = Blending, Meta = (EditCondition="bUseSeparateTranslationCurves"))
+	FAlignmentWarpCurve TranslationWarpingCurve_InMovementDirection;
+	UPROPERTY(EditAnywhere, Category = Blending, Meta = (EditCondition="bUseSeparateTranslationCurves"))
+	FAlignmentWarpCurve TranslationWarpingCurve_OutOfMovementDirection;
 	
 	UPROPERTY(EditAnywhere, Category = Blending)
 	FAlignmentWarpCurve RotationWarpingCurve = { };
 	
-
 	// Offset from Root (or AlignBone) to Align to the target transform
 	UPROPERTY(EditAnywhere, Category = TargetTransform)
 	FTransform AlignOffset;
+
+	// only allow Yaw in the target transform (remove other rotations before warping)
+	UPROPERTY(EditAnywhere, Category = TargetTransform)
+	bool bForceTargetTransformUpright;
+	
 
 #if WITH_EDITOR
 	// For automating setting the AlignOffset at the end of the NotifyState
@@ -171,6 +186,9 @@ class UNotifyState_AlignToGround : public UNotifyState_AlignmentBase
 {
 	GENERATED_BODY()
 
+	// UObject interface
+	virtual void Serialize(FArchive& Ar) override;
+
 	public:
 	
 	UPROPERTY(EditAnywhere, Category = "Trace Settings")
@@ -181,16 +199,30 @@ class UNotifyState_AlignToGround : public UNotifyState_AlignmentBase
 	
 	UPROPERTY(EditAnywhere, Category = "Trace Settings")
 	float TraceEndOffset = 100;
+
+	// vertical offset added to the raycast hit result height
+	UPROPERTY(EditAnywhere, Category = "Trace Settings")
+	float GroundHeightOffset = 0;
 	
 	UPROPERTY(EditAnywhere, Category = "Trace Settings")
 	TEnumAsByte<ETraceTypeQuery> TraceChannel = TraceTypeQuery1;
-	
+
+#if WITH_EDITORONLY_DATA
 	// Variable to output playback rate modifier to
-	UPROPERTY(EditAnywhere, Category = PlaybackRate)
-	FName PlaybackRateOutputVariable;
-	
+	UPROPERTY()
+	FName PlaybackRateOutputVariable_DEPRECATED;
+#endif
+
+	// Variable to output playback rate modifier to
+	UPROPERTY(EditAnywhere, DisplayName = "Playback Rate Output Variable", Category = PlaybackRate)
+	FAnimNextVariableReference PlaybackRateOutputVariableReference;
+
 	UPROPERTY(EditAnywhere, Category = PlaybackRate)
 	float MinPlaybackRateModifier = 0.5;
 	UPROPERTY(EditAnywhere, Category = PlaybackRate)
 	float MaxPlaybackRateModifier = 1.0;
+
+	// only allow Yaw in the starting root transform when computing the future root motion
+	UPROPERTY(EditAnywhere, Category = TraceSettings)
+	bool bForceStartTransformUpright;
 };

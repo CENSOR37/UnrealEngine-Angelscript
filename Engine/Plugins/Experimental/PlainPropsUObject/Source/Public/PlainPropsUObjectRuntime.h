@@ -42,29 +42,9 @@ private:
 	void									ReserveFlags(uint32 Idx);
 };
 
-// Temporary implementation for numeral structs
-class FNumeralGenerator
-{
-	TArray<FMemberId>			Cache; // 0, 1, 2, ..
-
-	FMemberId					Grow(int32 Max);
-
-public:
-	inline FMemberId			Make(uint16 Numeral)
-	{
-		return int32(Numeral) < Cache.Num() ? Cache[Numeral] : Grow(Numeral);
-	}
-	
-	TConstArrayView<FMemberId>	MakeRange(uint16 Numerals)
-	{
-		Make(Numerals);
-		return MakeArrayView(Cache.GetData(), Numerals);
-	}
-};
-
 struct FCommonScopeIds
 {
-	explicit FCommonScopeIds(TIdIndexer<FName>& Names);
+	explicit FCommonScopeIds(TIdIndexer<FSensitiveName>& Names);
 	
 	FScopeId					Core;
 	FScopeId					CoreUObject;
@@ -72,7 +52,7 @@ struct FCommonScopeIds
 
 struct FCommonTypenameIds
 {
-	explicit FCommonTypenameIds(TIdIndexer<FName>& Names);
+	explicit FCommonTypenameIds(TIdIndexer<FSensitiveName>& Names);
 	
 	FConcreteTypenameId			Optional;
 	FConcreteTypenameId			Map;
@@ -93,7 +73,7 @@ struct FCommonTypenameIds
 
 struct FCommonStructIds
 {
-	explicit FCommonStructIds(const FCommonScopeIds& Scopes, TIdIndexer<FName>& Names);
+	explicit FCommonStructIds(const FCommonScopeIds& Scopes, TIdIndexer<FSensitiveName>& Names);
 	
 	FDualStructId			Name;
 	FDualStructId			Text;
@@ -117,7 +97,7 @@ struct FCommonStructIds
 
 struct FCommonMemberIds
 {
-	explicit FCommonMemberIds(TIdIndexer<FName>& Names);
+	explicit FCommonMemberIds(TIdIndexer<FSensitiveName>& Names);
 	
 	FMemberId					Key;
 	FMemberId					Value;
@@ -136,8 +116,8 @@ struct FGlobals
 {
 	FGlobals();
 
-	TIdIndexer<FName>			Names;
-	FDeclarations				Types;
+	TIdIndexer<FSensitiveName>	Names;
+	FEnumDeclarations			Enums;
 	FSchemaBindings				Schemas;
 	FCustomBindingsBottom		Customs;
 	FDefaultStructs				Defaults;
@@ -146,6 +126,7 @@ struct FGlobals
 	FCommonTypenameIds			Typenames;
 	FCommonMemberIds			Members;
 	FNumeralGenerator			Numerals;
+	//Upgrade::FHistory			Upgrades;
 	FDebugIds					Debug;
 };
 PLAINPROPSUOBJECT_API extern FGlobals GUE;
@@ -166,7 +147,7 @@ struct FDefaultRuntime
 	using Ids = FRuntimeIds;
 	template<class T> using CustomBindings = TCustomBind<T>;
 
-	static FDeclarations&		GetTypes()			{ return GUE.Types; }
+	static FEnumDeclarations&	GetEnums()			{ return GUE.Enums; }
 	static FSchemaBindings&		GetSchemas()		{ return GUE.Schemas; }
 	static FCustomBindings&		GetCustoms()		{ return GUE.Customs; }
 	static IDefaultStructs*		GetDefaults()		{ return nullptr; }
@@ -179,6 +160,8 @@ struct FDeltaRuntime : FDefaultRuntime
 	static IDefaultStructs*		GetDefaults()		{ return &GUE.Defaults; }
 };
 
+template<uint32 N>
+using TPropertySpecifier = TCustomSpecifier<FRuntimeIds, N>;
 
 //////////////////////////////////////////////////////////////////////////
 
@@ -187,7 +170,7 @@ struct FFieldPathBinding : ICustomBinding
 	using Type = FFieldPath;
 	const FMemberId MemberIds[2];
 
-	FFieldPathBinding(TCustomInit<FRuntimeIds>) : MemberIds{GUE.Members.Path, GUE.Members.Owner} {}
+	FFieldPathBinding(TPropertySpecifier<2>& Spec);
 
 	void			Save(FMemberBuilder& Dst, const Type& Src, const Type* Default, const FSaveContext&) const;
 	void			Load(Type& Dst, FStructLoadView Src, ECustomLoadMethod Method) const;
@@ -199,8 +182,8 @@ struct FDelegateBinding : ICustomBinding
 	using Type = FScriptDelegate;
 	const FMemberId MemberIds[2];
 
-	FDelegateBinding(TCustomInit<FRuntimeIds>) : MemberIds{GUE.Members.Object, GUE.Members.Function} {}
-
+	FDelegateBinding(TPropertySpecifier<2>& Spec);
+	
 	void			Save(FMemberBuilder& Dst, const Type& Src, const Type* Default, const FSaveContext&) const;
 	void			Load(Type& Dst, FStructLoadView Src, ECustomLoadMethod Method) const;
 	static bool		Diff(const Type& A, const Type& B, const FBindContext&);
@@ -211,8 +194,8 @@ struct FMulticastInlineDelegateBinding : ICustomBinding
 	using Type = FMulticastScriptDelegate;
 	const FMemberId MemberIds[1];
 
-	FMulticastInlineDelegateBinding(TCustomInit<FRuntimeIds>) : MemberIds{GUE.Members.Invocations} {}
-
+	FMulticastInlineDelegateBinding(TPropertySpecifier<1>& Spec);
+	
 	void			Save(FMemberBuilder& Dst, const Type& Src, const Type* Default, const FSaveContext&) const;
 	void			Load(Type& Dst, FStructLoadView Src, ECustomLoadMethod Method) const;
 	static bool		Diff(const Type& A, const Type& B, const FBindContext&);
@@ -225,8 +208,8 @@ struct FVerseFunctionBinding : ICustomBinding
 	using Type =  FVerseFunction;
 	const FMemberId MemberIds[1];
 
-	FVerseFunctionBinding(TCustomInit<FRuntimeIds>) : MemberIds{GUE.Members.Value} {}
-
+	FVerseFunctionBinding(TPropertySpecifier<1>& Spec);
+	
 	void			Save(FMemberBuilder& Dst, const Type& Src, const Type* Default, const FSaveContext&) const;
 	void			Load(Type& Dst, FStructLoadView Src, ECustomLoadMethod Method) const;
 	static bool		Diff(const Type& A, const Type& B, const FBindContext&);
@@ -237,21 +220,20 @@ struct FDynamicallyTypedValueBinding : ICustomBinding
 	using Type = ::UE::FDynamicallyTypedValue;
 	const FMemberId MemberIds[1];
 
-	FDynamicallyTypedValueBinding(TCustomInit<FRuntimeIds>) : MemberIds{GUE.Members.Value} {}
-
+	FDynamicallyTypedValueBinding(TPropertySpecifier<1>& Spec);
+	
 	void			Save(FMemberBuilder& Dst, const Type& Src, const Type* Default, const FSaveContext&) const;
 	void			Load(Type& Dst, FStructLoadView Src, ECustomLoadMethod Method) const;
 	static bool		Diff(const Type& A, const Type& B, const FBindContext&);
 };
-
 
 struct FReferencePropertyBinding : ICustomBinding
 {
 	using Type = FReferencePropertyValue;
 	const FMemberId MemberIds[1];
 
-	FReferencePropertyBinding(TCustomInit<FRuntimeIds>) : MemberIds{GUE.Members.Value} {}
-
+	FReferencePropertyBinding(TPropertySpecifier<1>& Spec);
+	
 	void			Save(FMemberBuilder& Dst, const Type& Src, const Type* Default, const FSaveContext&) const;
 	void			Load(Type& Dst, FStructLoadView Src, ECustomLoadMethod Method) const;
 	static bool		Diff(const Type& A, const Type& B, const FBindContext&);

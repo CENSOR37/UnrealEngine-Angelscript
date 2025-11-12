@@ -20,6 +20,8 @@
 #include "Misc/Paths.h"
 #include "Misc/PackageName.h"
 
+const FString InterchangeGltfMaterialAttributeIdentifier = TEXT("Gltf_MI_AttributeIdentifier_");
+
 namespace UE::Interchange::GLTFMaterials
 {
 
@@ -83,7 +85,7 @@ namespace UE::Interchange::GLTFMaterials
 		}
 
 		ensure(false);
-		return ShadingModelToMaterialInformation.begin()->Value.MaterialFunctionPath;
+		return ShadingModelToMaterialInformation.FindArbitraryElement()->Value.MaterialFunctionPath;
 	}
 
 	TArray<FString> GetOutputs(EShadingModel ShadingModel)
@@ -94,7 +96,7 @@ namespace UE::Interchange::GLTFMaterials
 		}
 
 		ensure(false);
-		return ShadingModelToMaterialInformation.begin()->Value.MaterialFunctionOutputs;
+		return ShadingModelToMaterialInformation.FindArbitraryElement()->Value.MaterialFunctionOutputs;
 	}
 
 	//Precedence order based on the logic in the InterchangeGenericMaterialPipeline: ClearCoat > Sheen > unlit

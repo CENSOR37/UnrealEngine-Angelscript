@@ -33,13 +33,13 @@ namespace UE::Insights
 	class SAsyncOperationStatus;
 }
 
-class FTimingGraphTrack;
-
 namespace UE::Insights::TimingProfiler
 {
 
+enum class ESelectEventType : uint32;
 class SFrameTrack;
 class FTimerAggregator;
+class FTimingGraphTrack;
 class STimingView;
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -169,6 +169,22 @@ private:
 	void OpenSourceFileInIDE(FTimerNodePtr InNode) const;
 
 	//////////////////////////////////////////////////
+	// Generate and Edit Timer Colors
+
+	bool ContextMenu_GenerateNewColor_CanExecute() const;
+	void ContextMenu_GenerateNewColor_Execute() const;
+
+	bool ContextMenu_EditColor_CanExecute() const;
+	void ContextMenu_EditColor_Execute();
+
+	void SetColorToNode(FTimerNode& TimerNode, FLinearColor CustomColor) const;
+	void SetRandomColorToNode(FTimerNode& TimerNode) const;
+
+	FLinearColor GetEditableColor() const;
+	void SetEditableColor(FLinearColor NewColor);
+	void ColorPickerCancelled(FLinearColor OriginalColor);
+
+	//////////////////////////////////////////////////
 	// Plot (Graph Series)
 
 	void TreeView_BuildPlotTimerMenu(FMenuBuilder& MenuBuilder);
@@ -179,10 +195,15 @@ private:
 	void TreeView_FindMenu(FMenuBuilder& MenuBuilder);
 
 	bool ContextMenu_FindInstance_CanExecute() const;
-	void ContextMenu_FindInstance_Execute(bool bFindMax) const;
+	void ContextMenu_FindInstance_Execute(ESelectEventType EventType) const;
 
 	bool ContextMenu_FindInstanceInSelection_CanExecute() const;
-	void ContextMenu_FindInstanceInSelection_Execute(bool bFindMax) const;
+	void ContextMenu_FindInstanceInSelection_Execute(ESelectEventType EventType) const;
+
+	//////////////////////////////////////////////////
+	// Settings
+
+	void TreeView_BuildSettingsMenu(FMenuBuilder& MenuBuilder);
 
 	////////////////////////////////////////////////////////////////////////////////////////////////////
 	// Tree View - Columns' Header
@@ -209,6 +230,9 @@ private:
 	void TreeView_OnSelectionChanged(FTimerNodePtr SelectedItem, ESelectInfo::Type SelectInfo);
 
 	FTimerNodePtr GetSingleSelectedTimerNode() const;
+
+	/** Checks validity of one or more selected nodes*/
+	bool AreSelectedTimerNodesValid() const;
 
 	/** Called by STreeView when a tree item is double clicked. */
 	void TreeView_OnMouseButtonDoubleClick(FTimerNodePtr TreeNode);
@@ -242,6 +266,13 @@ private:
 
 	bool SearchBox_IsEnabled() const;
 	void SearchBox_OnTextChanged(const FText& InFilterText);
+
+	////////////////////////////////////////////////////////////////////////////////////////////////////
+	// Aggregation Performance
+
+	double GetMinimumThreadRatio() const;
+	FText GetThreadRatio() const;
+	void OnThreadRatioCommited(double InNewValue);
 
 	////////////////////////////////////////////////////////////////////////////////////////////////////
 	// Grouping
@@ -376,6 +407,9 @@ private:
 
 	void SetTimingViewFrameType();
 
+	FText SetSourceFileSearchPaths_GetTooltip() const;
+	void  SetSourceFileSearchPaths_Execute();
+
 	TSharedPtr<STimingView> GetTimingView() const;
 
 private:
@@ -386,6 +420,9 @@ private:
 	TSharedPtr<const TraceServices::IAnalysisSession> Session;
 
 	TSharedPtr<FUICommandList> CommandList;
+
+	/** Eye-Dropper selected color for graphing.*/
+	FLinearColor EditableColorValue;
 
 	//////////////////////////////////////////////////
 	// Tree View, Columns
@@ -442,6 +479,9 @@ private:
 
 	/** The filter collection. */
 	TSharedPtr<FTimerNodeFilterCollection> Filters;
+
+	/** Holds the enabled state of each timer type. */
+	bool bTimerTypeIsEnabled[static_cast<int>(ETimerNodeType::InvalidOrMax)];
 
 	/** Holds the visibility of each timer type. */
 	bool bTimerTypeIsVisible[static_cast<int>(ETimerNodeType::InvalidOrMax)];

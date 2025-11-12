@@ -93,9 +93,9 @@ void FODSCClientData::KeepClientPersistentData(const void* ConnectionPtr, const 
 	{
 		for (int32 QualityLevelIndex = 0; QualityLevelIndex <= EMaterialQualityLevel::Num; ++QualityLevelIndex)
 		{
-			for (int32 FeatureLevelIndex = 0; FeatureLevelIndex <= ERHIFeatureLevel::Num; ++FeatureLevelIndex)
+			for (int32 ShaderPlatformIndex = 0; ShaderPlatformIndex < EShaderPlatform::SP_NumPlatforms; ++ShaderPlatformIndex)
 			{
-				const FMaterialResource* MaterialResource = MaterialInterface->GetMaterialResource((ERHIFeatureLevel::Type)FeatureLevelIndex, (EMaterialQualityLevel::Type)QualityLevelIndex);
+				const FMaterialResource* MaterialResource = MaterialInterface->GetMaterialResource((EShaderPlatform)ShaderPlatformIndex, (EMaterialQualityLevel::Type)QualityLevelIndex);
 				if (!MaterialResource)
 				{
 					continue;
@@ -130,8 +130,11 @@ void FODSCClientData::CleanupWorldPartitionAssets()
 	for (auto Iter = WorldPartitionAssets.CreateIterator(); Iter; ++Iter)
 	{
 		FWorldPartitionAssets& DynamicMaterialData = Iter.Value();
-		PackagesToUnloadSet.FindOrAdd(DynamicMaterialData.PackagePtr);
-		DynamicMaterialData.PackagePtr = nullptr;
+		if (DynamicMaterialData.PackagePtr.IsValid())
+		{
+			PackagesToUnloadSet.FindOrAdd(DynamicMaterialData.PackagePtr.Get());
+			DynamicMaterialData.PackagePtr = nullptr;
+		}
 	}
 
 	TArray<UPackage*> PackagesToUnloadArray;
@@ -322,7 +325,7 @@ UMaterialInterface* FODSCClientData::TryFindWorldPartitionMaterial(const FSoftOb
 	if (!DynamicMaterialData->PackagePtr)
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE_TEXT(*FString::Printf(TEXT("FODSCClientData_LoadPackage %s"), *DynamicMaterialData->PackageName));
-		DynamicMaterialData->PackagePtr = LoadPackage(nullptr, *DynamicMaterialData->PackageName, LOAD_None);
+		DynamicMaterialData->PackagePtr = TStrongObjectPtr<UPackage>(LoadPackage(nullptr, *DynamicMaterialData->PackageName, LOAD_None));
 	}
 
 	TArray<FString> MaterialPathsToTry;

@@ -14,6 +14,10 @@
 
 #define MAX_RECT_ATLAS_MIP			32
 
+#ifndef MOBILE_SHADING_PATH_SUPPORT_CAPSULE_LIGHT
+#define MOBILE_SHADING_PATH_SUPPORT_CAPSULE_LIGHT 0
+#endif
+
 ///////////////////////////////////////////////////////////////////////////////////////////////////
 // Rect light texture data
 struct FRectTexture
@@ -74,7 +78,7 @@ struct FForwardLightData
 {
 	// Raw value form light buffers
 	float4 LightPositionAndInvRadius;
-	float4 LightColorAndIdAndFalloffExponent;
+	float4 LightColorAndIdAndFalloffExponentAndRayEndBias;
 	float4 SpotAnglesAndSourceRadiusPacked;
 	float4 LightDirectionAndSceneInfoExtraDataPacked;
 	float4 LightTangentAndIESDataAndSpecularScale;
@@ -250,7 +254,7 @@ float3 UnpackLightColor(float2 In)
 
 float3 UnpackLightColor(FForwardLightData In)
 {
-	return UnpackLightColor(In.LightColorAndIdAndFalloffExponent.xy);
+	return UnpackLightColor(In.LightColorAndIdAndFalloffExponentAndRayEndBias.xy);
 }
 
 float3 UnpackLightColor(FLocalLightData In)
@@ -260,12 +264,22 @@ float3 UnpackLightColor(FLocalLightData In)
 
 float UnpackLightFalloffExponent(FForwardLightData In)
 {
-	return In.LightColorAndIdAndFalloffExponent.w;
+	return f16tof32(asuint(In.LightColorAndIdAndFalloffExponentAndRayEndBias.w) & 0xFFFF);
 }
 
 float UnpackLightFalloffExponent(FLocalLightData In)
 {
 	return UnpackLightFalloffExponent(In.Internal);
+}
+
+float UnpackLightRayEndBias(FForwardLightData In)
+{
+	return f16tof32(asuint(In.LightColorAndIdAndFalloffExponentAndRayEndBias.w) >> 16);
+}
+
+float UnpackLightRayEndBias(FLocalLightData In)
+{
+	return UnpackLightRayEndBias(In.Internal);
 }
 
 float4 UnpackShadowMapChannelMask(uint In)
@@ -274,9 +288,9 @@ float4 UnpackShadowMapChannelMask(uint In)
 	return float4((In & 0x1), (In & 0x2) >> 1, (In & 0x4) >> 2, (In & 0x8) >> 3);
 }
 
-uint UnpackLightingChannelMask(uint In)
+uint UnpackLightingChannelMask(uint InLightSceneInfoExtraDataPacked)
 {
-	return (In >> 8) & LIGHTING_CHANNEL_MASK;
+	return (InLightSceneInfoExtraDataPacked >> LIGHT_EXTRA_DATA_BIT_OFFSET_LIGHTING_CHANNEL_MASK) & LIGHTING_CHANNEL_MASK;
 }
 
 uint UnpackLightingChannelMask(FForwardLightData In)
@@ -292,17 +306,12 @@ uint UnpackLightingChannelMask(FLocalLightData In)
 
 uint UnpackLightType(uint InLightSceneInfoExtraDataPacked)
 {
-	return (InLightSceneInfoExtraDataPacked >> 16) & 0x3;
+	return (InLightSceneInfoExtraDataPacked >> LIGHT_EXTRA_DATA_BIT_OFFSET_LIGHT_TYPE) & 0x3;
 }
 
 bool UnpackCastShadow(uint InLightSceneInfoExtraDataPacked)
 {
-	return ((InLightSceneInfoExtraDataPacked >> 18) & 0x1) != 0;
-}
-
-bool UnpackCastVolumetricShadow(uint InLightSceneInfoExtraDataPacked)
-{
-	return ((InLightSceneInfoExtraDataPacked >> 31) & 0x1) != 0;
+	return ((InLightSceneInfoExtraDataPacked >> LIGHT_EXTRA_DATA_BIT_OFFSET_CAST_SHADOW) & 0x1) != 0;
 }
 
 bool UnpackCastShadow(FForwardLightData In)
@@ -311,20 +320,30 @@ bool UnpackCastShadow(FForwardLightData In)
 	return UnpackCastShadow(LightSceneInfoExtraDataPacked);
 }
 
+bool UnpackCastShadow(FLocalLightData In)
+{
+	return UnpackCastShadow(In.Internal);
+}
+
+bool UnpackCastVolumetricShadow(uint InLightSceneInfoExtraDataPacked)
+{
+	return ((InLightSceneInfoExtraDataPacked >> LIGHT_EXTRA_DATA_BIT_OFFSET_CAST_VOLUMETRIC_SHADOWS) & 0x1) != 0;
+}
+
 bool UnpackCastVolumetricShadow(FForwardLightData In)
 {
 	const uint LightSceneInfoExtraDataPacked = asuint(In.LightDirectionAndSceneInfoExtraDataPacked.w);
 	return UnpackCastVolumetricShadow(LightSceneInfoExtraDataPacked);
 }
 
-bool UnpackCastShadow(FLocalLightData In)
+bool UnpackCastVolumetricShadow(FLocalLightData In)
 {
-	return UnpackCastShadow(In.Internal);
+	return UnpackCastVolumetricShadow(In.Internal);
 }
 
 bool UnpackHasLightFunction(uint InLightSceneInfoExtraDataPacked)
 {
-	return ((InLightSceneInfoExtraDataPacked >> 19) & 0x1) != 0;
+	return ((InLightSceneInfoExtraDataPacked >> LIGHT_EXTRA_DATA_BIT_OFFSET_HAS_LIGHT_FUNCTION) & 0x1) != 0;
 }
 
 bool UnpackHasLightFunction(FForwardLightData In)
@@ -340,7 +359,7 @@ bool UnpackHasLightFunction(FLocalLightData In)
 
 uint UnpackLightFunctionAtlasIndex(uint InLightSceneInfoExtraDataPacked)
 {
-	return ((InLightSceneInfoExtraDataPacked >> 20) & 0xFF);
+	return ((InLightSceneInfoExtraDataPacked >> LIGHT_EXTRA_DATA_BIT_OFFSET_LIGHT_FUNCTION_ATLAS_LIGHT_INDEX) & 0xFF);
 }
 
 uint UnpackLightFunctionAtlasIndex(FForwardLightData In)
@@ -354,25 +373,25 @@ uint UnpackLightFunctionAtlasIndex(FLocalLightData In)
 	return UnpackLightFunctionAtlasIndex(In.Internal);
 }
 
-uint UnpackAffectsTranslucentLighting(uint InLightSceneInfoExtraDataPacked)
+bool UnpackAffectsTranslucentLighting(uint InLightSceneInfoExtraDataPacked)
 {
-	return ((InLightSceneInfoExtraDataPacked >> 28) & 0x1);
+	return ((InLightSceneInfoExtraDataPacked >> LIGHT_EXTRA_DATA_BIT_OFFSET_AFFECT_TRANSLUCENT_LIGHTING) & 0x1) != 0;
 }
 
-uint UnpackAffectsTranslucentLighting(FForwardLightData In)
+bool UnpackAffectsTranslucentLighting(FForwardLightData In)
 {
 	const uint LightSceneInfoExtraDataPacked = asuint(In.LightDirectionAndSceneInfoExtraDataPacked.w);
 	return UnpackAffectsTranslucentLighting(LightSceneInfoExtraDataPacked);
 }
 
-uint UnpackAffectsTranslucentLighting(FLocalLightData In)
+bool UnpackAffectsTranslucentLighting(FLocalLightData In)
 {
 	return UnpackAffectsTranslucentLighting(In.Internal);
 }
 
 uint UnpackIsHandledByMegaLights(uint InLightSceneInfoExtraDataPacked)
 {
-	return ((InLightSceneInfoExtraDataPacked >> 29) & 0x1);
+	return ((InLightSceneInfoExtraDataPacked >> LIGHT_EXTRA_DATA_BIT_OFFSET_MEGA_LIGHT) & 0x1);
 }
 
 uint UnpackIsHandledByMegaLights(FForwardLightData In)
@@ -388,7 +407,7 @@ uint UnpackIsHandledByMegaLights(FLocalLightData In)
 
 uint UnpackIsClusteredDeferredSupported(uint InLightSceneInfoExtraDataPacked)
 {
-	return ((InLightSceneInfoExtraDataPacked >> 30) & 0x1);
+	return ((InLightSceneInfoExtraDataPacked >> LIGHT_EXTRA_DATA_BIT_OFFSET_CLUSTERED_DEFERRED_SUPPORTED) & 0x1);
 }
 
 uint UnpackIsClusteredDeferredSupported(FForwardLightData In)
@@ -464,7 +483,9 @@ float2 GetLightSpotAngles(FLocalLightData In)
 
 float UnpackLightSpecularScale(FForwardLightData In)
 {
-	return UnpackUnorm10(asuint(In.LightTangentAndIESDataAndSpecularScale.w));
+	float SpecularScale = UnpackUnorm10(asuint(In.LightTangentAndIESDataAndSpecularScale.w));
+	bool bRcpEncoded = (asuint(In.LightTangentAndIESDataAndSpecularScale.w) & 0x40000000) != 0;
+	return bRcpEncoded ? rcp(SpecularScale) : SpecularScale;
 }
 
 float UnpackLightSpecularScale(FLocalLightData In)
@@ -474,7 +495,9 @@ float UnpackLightSpecularScale(FLocalLightData In)
 
 float UnpackLightDiffuseScale(FForwardLightData In)
 {
-	return UnpackUnorm10(asuint(In.LightTangentAndIESDataAndSpecularScale.w)>>10);
+	float DiffuseScale = UnpackUnorm10(asuint(In.LightTangentAndIESDataAndSpecularScale.w)>>10);
+	bool bRcpEncoded = (asuint(In.LightTangentAndIESDataAndSpecularScale.w) & 0x80000000) != 0;
+	return bRcpEncoded ? rcp(DiffuseScale) : DiffuseScale;
 }
 
 float UnpackLightDiffuseScale(FLocalLightData In)
@@ -485,7 +508,7 @@ float UnpackLightDiffuseScale(FLocalLightData In)
 float UnpackLigthIESAtlasIndex(FForwardLightData In)
 {
 	// Offset IESAtlasIndex here in order to preserve INDEX_NONE = -1 after encoding
-	return int(asuint(In.LightTangentAndIESDataAndSpecularScale.w) >> 20) - 1;
+	return int(BitFieldExtractU32(asuint(In.LightTangentAndIESDataAndSpecularScale.w), 10, 20)) - 1;
 }
 
 float UnpackLigthIESAtlasIndex(FLocalLightData In)
@@ -519,8 +542,8 @@ FDeferredLightData ConvertToDeferredLight(
 
 	Out.TranslatedWorldPosition = In.LightPositionAndInvRadius.xyz;
 	Out.InvRadius				= In.LightPositionAndInvRadius.w;
-	Out.Color					= UnpackLightColor(In.LightColorAndIdAndFalloffExponent.xy);
-	Out.FalloffExponent			= In.LightColorAndIdAndFalloffExponent.w;
+	Out.Color					= UnpackLightColor(In);
+	Out.FalloffExponent			= UnpackLightFalloffExponent(In);
 	Out.Direction				= In.LightDirectionAndSceneInfoExtraDataPacked.xyz;
 	Out.SpotAngles				= GetLightSpotAngles(In);
 	Out.SourceRadius			= UnpackLightSourceRadius(In);
@@ -586,6 +609,9 @@ FDeferredLightData ConvertToDeferredLight(const FLocalLightData In)
 
 FDeferredLightData ConvertToDeferredLight_Mobile(const FLocalLightData In)
 {
+#if MOBILE_SHADING_PATH_SUPPORT_CAPSULE_LIGHT
+	return ConvertToDeferredLight(In);
+#else
 	half4 OutPreviewShadowMapChannelMask = 0;
 	uint OutLightingChannelMask = LIGHTING_CHANNEL_MASK;
 	FDeferredLightData Out = ConvertToDeferredLight(In, 1.0f, OutPreviewShadowMapChannelMask, OutLightingChannelMask);	
@@ -594,6 +620,7 @@ FDeferredLightData ConvertToDeferredLight_Mobile(const FLocalLightData In)
 	Out.SoftSourceRadius= 0;
 	Out.SpecularScale = 1.0f; // If enabled -> UnpackLightSpecularScale(In);
 	Out.DiffuseScale  = 1.0f; // If enabled -> UnpackLightDiffuseScale(In);
+
 #if RECT_LIGHT_AS_SPOTLIGHT
 	// Render RectLight approximately as SpotLight
 	Out.bSpotLight	= Out.bSpotLight || Out.bRectLight;
@@ -609,6 +636,7 @@ FDeferredLightData ConvertToDeferredLight_Mobile(const FLocalLightData In)
 	}
 
 	return Out;
+#endif // MOBILE_SHADING_PATH_SUPPORT_CAPSULE_LIGHT
 }
 
 FLightShaderParameters ConvertToLightShaderParameters(FDeferredLightData In)
@@ -639,8 +667,8 @@ FLightShaderParameters ConvertFromForward(const FForwardLightData In)
 	FLightShaderParameters Out	= (FLightShaderParameters)0;
 	Out.TranslatedWorldPosition	= In.LightPositionAndInvRadius.xyz;
 	Out.InvRadius				= In.LightPositionAndInvRadius.w;
-	Out.Color					= UnpackLightColor(In.LightColorAndIdAndFalloffExponent.xy);
-	Out.FalloffExponent			= In.LightColorAndIdAndFalloffExponent.w;
+	Out.Color					= UnpackLightColor(In);
+	Out.FalloffExponent			= UnpackLightFalloffExponent(In);
 	Out.Direction				= In.LightDirectionAndSceneInfoExtraDataPacked.xyz;
 	Out.Tangent					= In.LightTangentAndIESDataAndSpecularScale.xyz;
 	Out.SpotAngles				= GetLightSpotAngles(In);
@@ -788,8 +816,8 @@ FSimpleDeferredLightData ConvertToSimpleLight(FLocalLightData In)
 	FSimpleDeferredLightData Out = (FSimpleDeferredLightData)0;
 	Out.TranslatedWorldPosition = In.Internal.LightPositionAndInvRadius.xyz;
 	Out.InvRadius				= In.Internal.LightPositionAndInvRadius.w;
-	Out.Color					= UnpackLightColor(In.Internal.LightColorAndIdAndFalloffExponent.xy);
-	Out.FalloffExponent			= In.Internal.LightColorAndIdAndFalloffExponent.w;
+	Out.Color					= UnpackLightColor(In);
+	Out.FalloffExponent			= UnpackLightFalloffExponent(In);
 	Out.bInverseSquared			= Out.FalloffExponent == 0;
 	return Out;
 }

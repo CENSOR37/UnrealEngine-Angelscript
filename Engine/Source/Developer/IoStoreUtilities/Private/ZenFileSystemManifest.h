@@ -2,12 +2,19 @@
 
 #pragma once
 
-#include "CoreMinimal.h"
+#include "Containers/Array.h"
+#include "Containers/ArrayView.h"
+#include "Containers/Map.h"
+#include "Containers/UnrealString.h"
+#include "CoreTypes.h"
 #include "IO/IoDispatcher.h"
 #include "Misc/Optional.h"
+#include "Serialization/PackageWriter.h"
 
 class ITargetPlatform;
 class FArchive;
+namespace UE::ZenFileSystemManifest { class FFileFilter; }
+namespace UE::ZenFileSystemManifest { class FManifestGenerator; }
 
 struct FZenFileSystemManifestEntry
 {
@@ -26,7 +33,9 @@ public:
 	 * present in the manifest. Files in the manifest do not contain any payload data, so no update is necessary
 	 * for Entries that already exist. Returns the number of new entries.
 	 */
-	int32 Generate();
+	int32 Generate(const FString& MetadataDirectoryPath,
+		const TOptional<ICookedPackageWriter::FReferencedPluginsInfo>& ReferencedPlugins
+			= TOptional<ICookedPackageWriter::FReferencedPluginsInfo>());
 
 	const FZenFileSystemManifestEntry& CreateManifestEntry(const FString& Filename);
 	
@@ -61,8 +70,6 @@ public:
 	}
 
 private:
-	static void GetExtensionDirs(TArray<FString>& OutExtensionDirs, const TCHAR* BaseDir, const TCHAR* SubDir, const TArray<FString>& PlatformDirectoryNames);
-
 	const ITargetPlatform& TargetPlatform;
 	FString CookDirectory;
 	FString ServerRoot;
@@ -74,4 +81,7 @@ private:
 #endif
 
 	static const FZenFileSystemManifestEntry InvalidEntry;
+
+	friend UE::ZenFileSystemManifest::FFileFilter;
+	friend UE::ZenFileSystemManifest::FManifestGenerator;
 };

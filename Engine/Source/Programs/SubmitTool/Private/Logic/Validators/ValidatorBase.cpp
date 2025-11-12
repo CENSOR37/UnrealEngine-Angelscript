@@ -5,11 +5,14 @@
 #include "Internationalization/Regex.h"
 #include "Misc/Paths.h"
 #include "Misc/Timespan.h"
+#include "Misc/StringOutputDevice.h"
 #include "AnalyticsEventAttribute.h"
+#include "CommandLine/CmdLineParameters.h"
 #include "Configuration/Configuration.h"
 #include "Logic/TagService.h"
 #include "Logic/Services/Interfaces/ICacheDataService.h"
 #include "Logic/Services/Interfaces/ISTSourceControlService.h"
+#include "SubmitToolUtils.h"
 
 FValidatorBase::FValidatorBase(const FName& InNameId, const FSubmitToolParameters& InParameters, TWeakPtr<FSubmitToolServiceProvider> InServiceProvider, const FString& InDefinition) :
 	ValidatorNameID(InNameId),
@@ -49,6 +52,12 @@ FValidatorBase::~FValidatorBase()
 
 void FValidatorBase::StartValidation()
 {
+	if (Definition->bIsDisabled)
+	{
+		State = EValidationStates::Disabled;
+		return;
+	}
+
 	RunTime = 0;
 	Start = FDateTime::UtcNow();
 	State = EValidationStates::Running;
@@ -66,6 +75,11 @@ void FValidatorBase::StartValidation()
 
 	if(bAppliesToCL)
 	{
+		if (FilteredFiles.Num() > 0)
+		{
+			UE_LOG(LogSubmitToolDebug, Log, TEXT("[%s] Validating files:\n - %s"), *ValidatorName, *FString::JoinBy(FilteredFiles, TEXT("\n - "), [](const FSourceControlStateRef& FileRef) { return FileRef->GetFilename(); }));
+		}
+
 		if (!bIsValidSetup)
 		{
 			// Try to recover if things have changed since startup
@@ -121,6 +135,22 @@ void FValidatorBase::StartValidation()
 	}
 }
 
+void FValidatorBase::ToggleEnabled()
+{
+	FValidatorDefinition* ModifiableDefinition = const_cast<FValidatorDefinition*>(Definition.Get());
+	ModifiableDefinition->bIsDisabled = !ModifiableDefinition->bIsDisabled;
+
+	CancelValidation();
+
+	if(ModifiableDefinition->bIsDisabled)
+	{
+		State = EValidationStates::Disabled;
+	}
+	else
+	{
+		State = EValidationStates::Not_Run;
+	}
+}
 
 void FValidatorBase::Tick(float InDeltaTime)
 {
@@ -269,6 +299,20 @@ void FValidatorBase::ValidationFinished(const bool bHasPassed)
 bool FValidatorBase::EvaluateTagSkip()
 {
 	TSharedPtr<FChangelistService> ChangelistService = ServiceProvider.Pin()->GetService<FChangelistService>();
+	if (Definition->SkipForbiddenFiles.Num() > 0)
+	{
+		for (const FString& File : Definition->SkipForbiddenFiles)
+		{
+			for (const FSourceControlStateRef& SCCFile : ChangelistService->GetFilesInCL())
+			{
+				if (FPaths::GetCleanFilename(SCCFile->GetFilename()).Contains(File))
+				{
+					return false;
+				}
+			}
+		}
+	}
+
 	if(Definition->SkipForbiddenTags.Num() > 0)
 	{
 		for(const FString& Tag : Definition->SkipForbiddenTags)
@@ -280,6 +324,14 @@ bool FValidatorBase::EvaluateTagSkip()
 				return false;
 			}
 		}
+	}
+
+	if (Definition->bSkipWhenCalledFromEditor && FCmdLineParameters::Get().Contains(FSubmitToolCmdLine::EditorFlag))
+	{
+		UE_LOG(LogValidators, Log, TEXT("[%s] Submit tool has been called from the editor %s doesn't need to run."), *ValidatorName, *ValidatorName);
+		Start = FDateTime::UtcNow();
+		State = EValidationStates::Skipped;
+		return true;
 	}
 
 	if(Definition->bSkipWhenAddendumInDescription && !Definition->ChangelistDescriptionAddendum.IsEmpty())
@@ -373,14 +425,20 @@ bool FValidatorBase::AppliesToFile(const FSourceControlStateRef InFile, bool Inb
 		// For validators that do not work on local files, we always apply
 		return true;
 	}
-	
 
+	FString Filename = InFile->GetFilename();
+	FPaths::NormalizeFilename(Filename);
+	uint32 FileHash = GetTypeHash(InFile->GetFilename());
+
+	if (FileHashes.Contains(FileHash))
+	{
+		bIncluded = FileHashes[FileHash];
+	}
+	else
+	{
 	if(!InFile->IsDeleted()
 		|| (InFile->IsDeleted() && Definition->bAcceptDeletedFiles))
 	{
-		FString Filename = InFile->GetFilename();
-		FPaths::NormalizeFilename(Filename);
-
 		if (!Definition->AppliesToCLRegex.IsEmpty())
 		{
 			const FString RegexPat = FConfiguration::Substitute(Definition->AppliesToCLRegex);
@@ -437,34 +495,33 @@ bool FValidatorBase::AppliesToFile(const FSourceControlStateRef InFile, bool Inb
 			}
 		}
 
-		if(bIncluded && (!Definition->RequireFileInHierarchy.IsEmpty() || !Definition->ExcludeWhenFileInHierarchy.IsEmpty()))
+		if(bIncluded)
 		{
-			bIncluded = Definition->RequireFileInHierarchy.IsEmpty();
-			FString CurrentDir = FPaths::GetPath(Filename);
-
-			while (!CurrentDir.IsEmpty() && IFileManager::Get().DirectoryExists(*CurrentDir))
+			if (!Definition->RequireFileInHierarchy.IsEmpty())
 			{
-				TArray<FString> IncludeFilesFound;
-				IFileManager::Get().FindFiles(IncludeFilesFound, *(CurrentDir / Definition->RequireFileInHierarchy), true, false);
-
-				TArray<FString> ExcludeFilesFound;
-				IFileManager::Get().FindFiles(ExcludeFilesFound, *(CurrentDir / Definition->ExcludeWhenFileInHierarchy), true, false);
-
-
-				if (IncludeFilesFound.Num() > 0 || ExcludeFilesFound.Num() > 0)
-				{		
-					bIncluded = ExcludeFilesFound.Num() == 0;
-					break;
+				if (!FSubmitToolUtils::IsFileInHierarchy(Definition->RequireFileInHierarchy, Filename))
+				{
+					bIncluded = false;
 				}
-				
-				CurrentDir = FPaths::GetPath(CurrentDir);
+			}
+
+			if (!Definition->ExcludeWhenFileInHierarchy.IsEmpty())
+			{
+				if (FSubmitToolUtils::IsFileInHierarchy(Definition->ExcludeWhenFileInHierarchy, Filename))
+				{
+					bIncluded = false;
+				}
 			}
 		}
+		}
+
+		FileHashes.FindOrAdd(FileHash, bIncluded);
+	}
 
 		if(InbAllowIncremental && bIncluded)
 		{
 			FFileManagerGeneric FileManager;
-			FDateTime LastValidation = ServiceProvider.Pin()->GetService<ICacheDataService>()->GetLastValidationDate(ServiceProvider.Pin()->GetService<FChangelistService>()->GetCLID(), GetValidatorNameId(), GetValidationConfigId(), InFile->GetFilename());
+		FDateTime LastValidation = ServiceProvider.Pin()->GetService<ICacheDataService>()->GetLastValidationDate(ServiceProvider.Pin()->GetService<FChangelistService>()->GetCLID(), GetValidatorNameId(), GetValidationConfigId(), Filename);
 			FFileStatData FileModifiedDate = FileManager.GetStatData(*Filename);
 			if(LastValidation != FDateTime::MinValue() && FileModifiedDate.ModificationTime < LastValidation)
 			{
@@ -473,14 +530,17 @@ bool FValidatorBase::AppliesToFile(const FSourceControlStateRef InFile, bool Inb
 			}
 		}
 
-	}
-
 	return bIncluded;
 }
 
-
 bool FValidatorBase::AppliesToCL(const FString& InCLDescription, const TArray<FSourceControlStateRef>& FilesInCL, const TArray<const FTag*>& Tags, TArray<FSourceControlStateRef>& OutFilteredFiles, TArray<FSourceControlStateRef>& OutIncrementalSkips, bool InbAllowIncremental) const
 {
+	if ((Definition->TaskArea & ETaskArea::LocalFiles) == ETaskArea::None)
+	{
+		// For validators that do not work on files, we always apply
+		return true;
+	}
+
 	for(const FSourceControlStateRef& File : FilesInCL)
 	{
 		bool bIsIncrementalSkip;

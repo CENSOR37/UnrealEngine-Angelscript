@@ -73,7 +73,11 @@ FCurveStructCustomization::~FCurveStructCustomization()
 	}
 
 	DestroyPopOutWindow();
-	GEditor->UnregisterForUndo(this);
+
+	if (GEditor)
+	{
+		GEditor->UnregisterForUndo(this);
+	}
 }
 
 FCurveStructCustomization::FCurveStructCustomization()
@@ -281,6 +285,17 @@ TArray<FRichCurveEditInfoConst> FCurveStructCustomization::GetCurves() const
 	}
 	Curves.Add(CurveEditInfo);
 	return Curves;
+}
+
+void FCurveStructCustomization::GetCurves(TAdderReserverRef<FRichCurveEditInfoConst> Curves) const
+{
+	FRichCurveEditInfoConst CurveEditInfo = FRichCurveEditInfoConst(&RuntimeCurve->EditorCurveData);
+	if (StructPropertyHandle.IsValid())
+	{
+		// Use the DisplayName of the property in place of the CurveName (which is None after creation above)
+		CurveEditInfo.CurveName = FName(StructPropertyHandle->GetPropertyDisplayName().ToString());
+	}
+	Curves.Add(CurveEditInfo);
 }
 
 TArray<FRichCurveEditInfo> FCurveStructCustomization::GetCurves()

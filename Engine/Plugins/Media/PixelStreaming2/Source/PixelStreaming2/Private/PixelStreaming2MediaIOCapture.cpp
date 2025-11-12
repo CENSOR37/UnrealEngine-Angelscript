@@ -5,11 +5,9 @@
 #include "Logging.h"
 #include "MediaShaders.h"
 #include "PixelCaptureInputFrameRHI.h"
-#include "RenderGraphUtils.h"
-#include "RHI.h"
 #include "ScreenPass.h"
-#include "ScreenRendering.h"
-#include "Slate/SceneViewport.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(PixelStreaming2MediaIOCapture)
 
 void UPixelStreaming2MediaIOCapture::OnRHIResourceCaptured_RenderingThread(
 	FRHICommandListImmediate& /* RHICmdList */,
@@ -33,7 +31,7 @@ void UPixelStreaming2MediaIOCapture::OnCustomCapture_RenderingThread(
 	FGPUFenceRHIRef Fence = GDynamicRHI->RHICreateGPUFence(TEXT("UPixelStreaming2MediaIOCapture Fence"));
 	if (UseExperimentalScheduling() && ShouldCaptureRHIResource())
 	{
-		Fences.PushLast(Fence);
+		Fences.Add(reinterpret_cast<uintptr_t>(OutputTexture->GetRHI()), Fence);
 	}
 
 	bool bRequiresFormatConversion = InSourceTexture->Desc.Format != OutputTexture->Desc.Format;
@@ -160,8 +158,9 @@ ETextureCreateFlags UPixelStreaming2MediaIOCapture::GetOutputTextureFlags() cons
 void UPixelStreaming2MediaIOCapture::WaitForGPU(FRHITexture* InRHITexture)
 {
 	FGPUFenceRHIRef Fence;
-	if (!Fences.TryPopFirst(Fence))
+	if (!Fences.RemoveAndCopyValue(reinterpret_cast<uintptr_t>(InRHITexture), Fence))
 	{
+		UE_LOGFMT(LogPixelStreaming2, Error, "UPixelStreaming2MediaIOCapture::WaitForGPU: No associating fence!");
 		return;
 	}
 

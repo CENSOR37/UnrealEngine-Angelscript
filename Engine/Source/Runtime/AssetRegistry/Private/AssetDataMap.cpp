@@ -159,6 +159,11 @@ int32 FAssetDataMap::Remove(const FCachedAssetKey& Key)
 	return 1;
 }
 
+void FAssetDataMap::Shrink()
+{
+	AssetDatas.Shrink();
+}
+
 int32 FAssetDataMap::RemoveOnlyKeyLookup(const FCachedAssetKey& Key)
 {
 	uint32 HashKey = GetTypeHash(Key);
@@ -190,6 +195,22 @@ TArray<FAssetData*> FAssetDataMap::Array() const
 		Result.Add(AssetData);
 	}
 	return Result;
+}
+
+int32 FAssetDataMap::GetMaxIndex() const
+{
+	return AssetDatas.Num();
+}
+
+bool FAssetDataMap::IsValidId(FSetElementId SetId) const
+{
+	int32 Index = SetId.AsInteger();
+	return 0 <= Index && Index < AssetDatas.Num() && IsInUse(AssetDatas[Index]);
+}
+
+FAssetData* FAssetDataMap::Get(FSetElementId SetId) const
+{
+	return AssetDatas[SetId.AsInteger()];
 }
 
 bool FAssetDataMap::Contains(const FCachedAssetKey& Key) const
@@ -492,6 +513,11 @@ void FIndirectAssetDataArrays::Empty()
 	Arrays.Empty();
 }
 
+void FIndirectAssetDataArrays::Shrink()
+{
+	Arrays.Shrink();
+}
+
 int32 FIndirectAssetDataArrays::AllocateArrayIndex()
 {
 	int32 Index;
@@ -609,6 +635,11 @@ void FAssetPackageNameMap::Empty(int32 ReservedSize)
 	AssetOrArrayByPackageName->Empty(ReservedSize);
 }
 
+void FAssetPackageNameMap::Shrink()
+{
+	AssetOrArrayByPackageName->ResizeToTargetSize();
+}
+
 void FAssetPackageNameMap::Add(FName PackageName, FAssetDataPtrIndex AssetIndex)
 {
 	uint32 PackageNameTypeHash = GetTypeHash(PackageName);
@@ -640,7 +671,7 @@ void FAssetPackageNameMap::Add(FName PackageName, FAssetDataPtrIndex AssetIndex)
 	}
 }
 
-void FAssetPackageNameMap::Remove(FName PackageName, FAssetDataPtrIndex AssetIndex)
+int32 FAssetPackageNameMap::Remove(FName PackageName, FAssetDataPtrIndex AssetIndex)
 {
 	uint32 PackageNameTypeHash = GetTypeHash(PackageName);
 	const FAssetDataOrArrayIndex* OldPtr = AssetOrArrayByPackageName->FindByHash(PackageNameTypeHash, PackageName);
@@ -656,8 +687,10 @@ void FAssetPackageNameMap::Remove(FName PackageName, FAssetDataPtrIndex AssetInd
 			{
 				AssetOrArrayByPackageName->AddByHash(PackageNameTypeHash, NewStoredValue);
 			}
+			return 1;
 		}
 	}
+	return 0;
 }
 
 int32 FAssetPackageNameMap::Num() const

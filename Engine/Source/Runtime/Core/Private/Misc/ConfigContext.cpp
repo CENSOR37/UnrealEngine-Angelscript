@@ -432,7 +432,17 @@ bool FConfigContext::PrepareForLoad(bool& bPerformLoad)
 		// FPaths::GeneratedConfigDir() will permanently cache the value
 		if (GeneratedConfigDir.IsEmpty())
 		{
-			GeneratedConfigDir = FPaths::GeneratedConfigDir();
+			// Use the engine directory for editor settings
+			if (BaseIniName == TEXT("EditorSettings") ||
+				BaseIniName == TEXT("EditorKeyBindings") ||
+				BaseIniName == TEXT("EditorLayout"))
+			{
+				GeneratedConfigDir = FPaths::EngineEditorSettingsDir();
+			}
+			else
+			{
+				GeneratedConfigDir = FPaths::GeneratedConfigDir();
+			}
 		}
 
 		// calculate where this file will be saved/generated to (or at least the key to look up in the ConfigSystem)
@@ -1000,14 +1010,27 @@ bool FConfigContext::LoadIniFileHierarchy()
 	
 	// LogVariables(*BaseIniName, Platform);
 
+#if ALLOW_INI_OVERRIDE_FROM_COMMANDLINE
+	// if we have a commandline overrides, then we need to know now, because we can't 
+	// use NoReplay mode safely
+	FConfigFile::OverrideFromCommandline(&Branch->CommandLineOverrides, BaseIniName);
+	if (Branch->CommandLineOverrides.Num() > 0 && Branch->ReplayMethod == EBranchReplayMethod::NoReplay)
+	{
+		UE_LOG(LogConfig, Display, TEXT("Branch %s had commandline override(s), so override NoReplay mode. This will use a bit more memory, but is needed for plugin/GFP handling."), *BaseIniName);
+		Branch->ReplayMethod = EBranchReplayMethod::DynamicLayerReplay;
+	}
+#endif
+
+
+
 	bool bReadAnyFile = false;
 
 	TRACE_CPUPROFILER_EVENT_SCOPE(LoadIniFileHierarchy);
 	// Traverse ini list back to front, merging along the way.
-	for (const TPair<int32, FString>& HierarchyIt : Branch->Hierarchy)
+	for (const TPair<int32, FUtf8String>& HierarchyIt : Branch->Hierarchy)
 	{
 		const int KeyWithoutFlags = HierarchyIt.Key & ~((1 << NumFlagsBits) - 1);
-		const FString& IniFileName = HierarchyIt.Value;
+		const FString IniFileName = FString(HierarchyIt.Value);
 
 		const bool bDoCombine = (KeyWithoutFlags != 0);
 		const bool bUseStagedGlobalCache = ConfigSystem != nullptr && (HierarchyIt.Key & KeyFlag_UseGlobalCache) != 0;
@@ -1207,6 +1230,7 @@ bool FConfigContext::GenerateDestIniFile()
 		// process any commandline overrides
 		FConfigFile::OverrideFromCommandline(&Branch->CommandLineOverrides, BaseIniName);
 		// and push it into the current values
+		Branch->FinalCombinedLayers.ApplyFile(&Branch->CommandLineOverrides);
 		Branch->InMemoryFile.ApplyFile(&Branch->CommandLineOverrides);
 #endif
 
@@ -1253,7 +1277,7 @@ int32 FConfigFileHierarchy::GenerateDynamicKey()
 int32 FConfigFileHierarchy::AddStaticLayer(const FString& Filename, int32 LayerIndex, int32 ExpansionIndex /*= 0*/, int32 PlatformIndex /*= 0*/, int32 Flags)
 {
 	int32 Key = GetStaticKey(LayerIndex, ExpansionIndex, PlatformIndex, Flags);
-	Emplace(Key, Filename);
+	Emplace(Key, FUtf8String(Filename));
 	return Key;
 }
 

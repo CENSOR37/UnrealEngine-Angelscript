@@ -790,10 +790,13 @@ namespace uba
 			void* decoderMem = malloc(decoredMemSize);
 			auto mg = MakeGuard([decoderMem]() { free(decoderMem); });
 
+			u32 blockCounter = 0;
 			while (reader.GetLeft())
 			{
 				u32 compressedBlockSize = reader.ReadU32();
 				u32 decompressedBlockSize = reader.ReadU32();
+
+				logger.Info(TC("Decompressing block %u. %u bytes to %u bytes"), blockCounter++, compressedBlockSize, decompressedBlockSize);
 
 				OO_SINTa decompLen = OodleLZ_Decompress(reader.GetPositionData(), (OO_SINTa)compressedBlockSize, destMem, (OO_SINTa)decompressedBlockSize, OodleLZ_FuzzSafe_Yes, OodleLZ_CheckCRC_No, OodleLZ_Verbosity_None, NULL, 0, NULL, NULL, decoderMem, decoredMemSize);
 				if (decompLen != decompressedBlockSize)
@@ -1034,7 +1037,7 @@ namespace uba
 		if (logToFile)
 		{
 			logFile.count = GetFullPathNameW(g_rootDir.data, logFile.capacity, logFile.data, nullptr);
-			logFile.EnsureEndsWithSlash().Append(TCV("DebugLog.log"));
+			logFile.EnsureEndsWithSlash().Append(TCV("debuglog.log"));
 			logger.Info(TC("Logging to file: %s"), logFile.data);
 		}
 
@@ -1315,6 +1318,7 @@ namespace uba
 
 			CacheClient* cacheClients[] = { cacheClient };
 			SchedulerCreateInfo info(sessionServer);
+			info.Apply(config);
 			info.forceRemote = isRemote;
 			info.forceNative = commandType == CommandType_Native;
 			info.maxLocalProcessors = maxProcessCount;

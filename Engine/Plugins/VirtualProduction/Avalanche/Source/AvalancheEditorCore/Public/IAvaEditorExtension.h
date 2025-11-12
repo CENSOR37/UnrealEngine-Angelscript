@@ -51,6 +51,10 @@ public:
 
 	virtual void BindCommands(const TSharedRef<FUICommandList>& InCommandList) {}
 
+	/** Called when the scene object has been created */
+	virtual void OnSceneObjectCreated(UObject* InSceneObject) {}
+
+	/** Called when the scene object has been changed/replaced*/
 	virtual void OnSceneObjectChanged(UObject* InOldSceneObject, UObject* InNewSceneObject) {}
 
 	virtual void RegisterTabSpawners(const TSharedRef<IAvaEditor>& InEditor) const {}
@@ -60,6 +64,9 @@ public:
 
 	/** Extend the Level Editor Layout (only called when instancing for Level Editor) */
 	virtual void ExtendLevelEditorLayout(FLayoutExtender& InExtender) const {}
+
+	/** Opportunity for an extension to add to the create scene options menu */
+	virtual void ExtendCreateSceneOptions(UToolMenu* InMenu) {}
 
 	/**
 	 * Name of the category this Extension belongs in.

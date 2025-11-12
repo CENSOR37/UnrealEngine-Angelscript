@@ -145,7 +145,7 @@ class _Tool(_FlowObject):
         return self._data["version"]
 
     def get_bin_paths(self):
-        return self._data["bin_paths"]
+        return tuple(x[0] for x in self._data["bin_paths"])
 
 
 
@@ -223,12 +223,3 @@ class System(object):
     def get_channel(self, index):
         manifest = self._get_manifest()
         return _Channel(self, manifest["channels"][index])
-
-    def is_path_stale(self, path):
-        manifest_path = self.get_working_dir() + "manifest"
-        try:
-            self._mtime = self._mtime or os.path.getmtime(manifest_path)
-            test_mtime = os.path.getmtime(path)
-            return test_mtime <= self._mtime
-        except FileNotFoundError:
-            return True

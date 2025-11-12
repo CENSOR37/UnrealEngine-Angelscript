@@ -306,7 +306,7 @@ struct FZenPackageSummary
 	uint32 HeaderSize;
 	FMappedName Name;
 	uint32 PackageFlags;
-	uint32 CookedHeaderSize;
+	uint32 _Unused; // Was CookedHeaderSize
 	int32 ImportedPublicExportHashesOffset;
 	int32 ImportMapOffset;
 	int32 ExportMapOffset;
@@ -434,4 +434,4 @@ COREUOBJECT_API void FindAllRuntimeScriptPackages(FRuntimeScriptPackages& OutPac
  *
  * @return The async package loader.
  */
-IAsyncPackageLoader* MakeAsyncPackageLoader2(FIoDispatcher& InIoDispatcher, IAsyncPackageLoader* UncookedPackageLoader = nullptr);
+IAsyncPackageLoader* MakeAsyncPackageLoader2(FIoDispatcher& InIoDispatcher);

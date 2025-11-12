@@ -12,6 +12,7 @@
 #include "Misc/App.h"
 #include "Modules/ModuleManager.h"
 #include "InputCoreModule.h"
+#include "Input/NavigationMetadata.h"
 #include "Layout/LayoutUtils.h"
 #include "Sound/ISlateSoundDevice.h"
 #include "Sound/NullSlateSoundDevice.h"
@@ -49,6 +50,8 @@
 #include "Trace/SlateTrace.h"
 #include "Styling/StarshipCoreStyle.h"
 #include "Styling/UMGCoreStyle.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(SlateApplication)
 
 #ifndef SLATE_HAS_WIDGET_REFLECTOR
 	#define SLATE_HAS_WIDGET_REFLECTOR !(UE_BUILD_TEST || UE_BUILD_SHIPPING) && PLATFORM_DESKTOP
@@ -520,6 +523,61 @@ struct FEventRouter::Translate<FPointerEvent>
 	}
 };
 
+//////////////////////////////////////////////////////////////////////////
+
+struct FScopedNavigationTransition
+{
+	FScopedNavigationTransition(EUINavigation NavigationType, TSharedPtr<FSlateUser> User)
+		: NavigationType(NavigationType)
+		, User(User)
+	{
+		OldFocusedWidget = GetFocusedWidget();
+	}
+
+	~FScopedNavigationTransition()
+	{
+		NewFocusedWidget = GetFocusedWidget();
+
+		ExecuteNavigationTransition(OldFocusedWidget, ENavigationTransitionDirection::Outgoing);
+		ExecuteNavigationTransition(NewFocusedWidget, ENavigationTransitionDirection::Incoming);
+	}
+
+	TWeakPtr<SWidget> GetFocusedWidget()
+	{
+		if (User.IsValid() && User->GetWeakFocusPath().IsValid())
+		{
+			return User->GetWeakFocusPath().GetLastWidget().Pin();
+		}
+		return nullptr;
+	}
+
+	void ExecuteNavigationTransition(TWeakPtr<SWidget> Widget, const ENavigationTransitionDirection& Direction)
+	{
+		// No transition occurred.
+		if (OldFocusedWidget == NewFocusedWidget)
+		{
+			return;
+		}
+		// Notify widget hierarchy of navigation event
+		while(Widget.IsValid())
+		{
+			TSharedPtr<SWidget> PinnedWidget = Widget.Pin();
+			if (TSharedPtr<FNavigationTransitionMetadata> Metadata = PinnedWidget->GetMetaData<FNavigationTransitionMetadata>())
+			{
+				const FNavigationTransition Transition(NavigationType, OldFocusedWidget, NewFocusedWidget, Direction);
+				Metadata->OnNavigationTransition.ExecuteIfBound(Transition);
+			}
+			Widget = PinnedWidget->GetParentWidget();
+		}
+	}
+
+	EUINavigation NavigationType;
+	TSharedPtr<FSlateUser> User;
+	TWeakPtr<SWidget> OldFocusedWidget; 
+	TWeakPtr<SWidget> NewFocusedWidget; 
+};
+
+
 DECLARE_CYCLE_STAT( TEXT("Message Tick Time"), STAT_SlateMessageTick, STATGROUP_Slate );
 DECLARE_CYCLE_STAT( TEXT("Slate App Input"), STAT_SlateApplicationInput, STATGROUP_Slate );
 DECLARE_CYCLE_STAT( TEXT("Total Slate Tick Time"), STAT_SlateTickTime, STATGROUP_Slate );
@@ -782,6 +840,11 @@ void FSlateApplication::Shutdown(bool bShutdownPlatform)
 		CurrentApplication->OnPreShutdown().Broadcast();
 
 		FAsyncTaskNotificationFactory::Get().UnregisterFactory(TEXT("Slate"));
+		
+		PlatformApplication->SetMessageHandler(MakeShareable(new FGenericApplicationMessageHandler()));
+#if WITH_ACCESSIBILITY
+		PlatformApplication->SetAccessibleMessageHandler(MakeShareable(new FGenericAccessibleMessageHandler()));
+#endif
 
 		CurrentApplication->OnShutdown();
 		CurrentApplication->DestroyRenderer();
@@ -807,6 +870,7 @@ FSlateApplication::FSlateApplication()
 	, Scale( 1.0f )
 	, DragTriggerDistance( 0 )
 	, CursorRadius( 0.0f )
+	, DrawId(0)
 	, LastUserInteractionTime( 0.0 )
 	, LastUserInteractionTimeForThrottling( 0.0 )
 	, LastMouseMoveTime( 0.0 )
@@ -1739,6 +1803,8 @@ void FSlateApplication::TickAndDrawWidgets(float DeltaTime)
 		GetAccessibleMessageHandler()->ProcessAccessibleTasks();
 	}
 #endif
+
+	++DrawId;
 
 	UE_TRACE_SLATE_APPLICATION_TICK_AND_DRAW_WIDGETS(GetDeltaTime());
 }
@@ -2816,6 +2882,11 @@ const void* FSlateApplication::FindBestParentWindowHandleForDialogs(const TShare
 	return ParentWindowWindowHandle;
 }
 
+uint32 FSlateApplication::GetCurrentDrawId() const
+{
+	return DrawId;
+}
+
 const TSet<FKey>& FSlateApplication::GetPressedMouseButtons() const
 {
 	return PressedMouseButtons;
@@ -3290,7 +3361,7 @@ void FSlateApplication::ProcessReply( const FWidgetPath& CurrentEventPath, const
 		}
 	}
 
-	if (TheReply.ShouldEndDragDrop())
+	if ((bDisableLastDragOnDragEnter && bStartingDragDrop && SlateUser->IsDragDropping()) || TheReply.ShouldEndDragDrop())
 	{
 		SlateUser->CancelDragDrop();
 	}
@@ -3466,7 +3537,7 @@ void FSlateApplication::ProcessReply( const FWidgetPath& CurrentEventPath, const
 		{
 			// If the mouse is being captured or released, toggle high precision raw input if requested by the reply.
 			// Raw input is only used with mouse capture
-			if (TheReply.ShouldUseHighPrecisionMouse())
+			if (TheReply.ShouldUseHighPrecisionMouse() && !PlatformApplication->IsUsingHighPrecisionMouseMode())
 			{
 				const TSharedRef< SWindow> Window = CurrentEventPath.GetWindow();
 				PlatformApplication->SetCapture(Window->GetNativeWindow());
@@ -3503,7 +3574,8 @@ void FSlateApplication::ProcessReply( const FWidgetPath& CurrentEventPath, const
 		{
 			if ( PlatformApplication->IsUsingHighPrecisionMouseMode() )
 			{
-				PlatformApplication->SetHighPrecisionMouseMode(false, nullptr);
+				const TSharedRef< SWindow> Window = CurrentEventPath.GetWindow();
+				PlatformApplication->SetHighPrecisionMouseMode(false, Window->GetNativeWindow());
 				PlatformApplication->SetCapture(nullptr);
 
 #if WITH_SLATE_DEBUGGING
@@ -3543,6 +3615,8 @@ void FSlateApplication::ProcessReply( const FWidgetPath& CurrentEventPath, const
 			}
 			else if (TheReply.GetNavigationDestination().IsValid())
 			{
+				FScopedNavigationTransition ScopedNavigationTransition(TheReply.GetNavigationType(), SlateUser);
+
 				const bool bAlwaysHandleNavigationAttempt = false;
 				ExecuteNavigation(NavigationSource, TheReply.GetNavigationDestination(), UserIndex, bAlwaysHandleNavigationAttempt);
 			}
@@ -3712,6 +3786,24 @@ void FSlateApplication::EnterDebuggingMode()
 		static volatile bool bDoDebugBreak = true;
 		if (bDoDebugBreak)
 		{
+			//The application was not able to enter debugging mode.
+			//The user will see a notification, but Blueprint breakpoint will not stop the execution.
+			//We detected that the debugging mode would prevent the editor from ticking.
+			//Entering debugging mode could make the application unresponsive or corrupt the application's message stack.
+			// 
+			//This can occur when you are debugging an editor blueprint that is executed inside a modal.
+			//ie.
+			// Engine::Tick
+			//   RenamePrompt. ShowModal that blocks execution until the user presses a button.
+			//    Inside the rename modal window, code executes that triggers a blueprint.
+			// 
+			//This can occur when you are debugging a Widget that is painting.
+			//Game widgets are sadly included in the editor paint. It is related to how Slate rendering works.
+			//ie.
+			// World::Tick (no problem here)
+			// SlateApplication::TickAndPaint
+			//  SWindow::Paint // paint the editor
+			//    SMyWidget::Paint (includes OnPaint, Tick, and other callbacks).
 			UE_DEBUG_BREAK();
 		}
 	};
@@ -3892,6 +3984,16 @@ bool FSlateApplication::HasTraveledFarEnoughToTriggerDrag(const FPointerEvent& P
 void FSlateApplication::SetDragTriggerDistance( float ScreenPixels )
 {
 	DragTriggerDistance = ScreenPixels;
+}
+
+void FSlateApplication::ToggleDisableLastDragOnDragEnter( bool bInDisableLastDragOnDragEnter )
+{
+	bDisableLastDragOnDragEnter = bInDisableLastDragOnDragEnter;
+}
+
+bool FSlateApplication::IsLastDragOnDragEnterDisabled() const
+{
+	return bDisableLastDragOnDragEnter;
 }
 
 bool FSlateApplication::RegisterInputPreProcessor(TSharedPtr<IInputProcessor> InputProcessor)
@@ -4108,6 +4210,11 @@ void FSlateApplication::ShowVirtualKeyboard( bool bShow, int32 UserIndex, TShare
 
 	if (!SlateTextField.IsValid())
 	{
+		SlateTextField = IPlatformTextFieldFactory::TryCreateInstance();
+	}
+
+	if (!SlateTextField.IsValid())
+	{
 		SlateTextField = MakeUnique<FPlatformTextField>();
 	}
 
@@ -4116,6 +4223,11 @@ void FSlateApplication::ShowVirtualKeyboard( bool bShow, int32 UserIndex, TShare
 
 bool FSlateApplication::AllowMoveCursor()
 {
+	if (!SlateTextField.IsValid())
+	{
+		SlateTextField = IPlatformTextFieldFactory::TryCreateInstance();
+	}
+
 	if (!SlateTextField.IsValid())
 	{
 		SlateTextField = MakeUnique<FPlatformTextField>();
@@ -6205,7 +6317,7 @@ bool FSlateApplication::OnCursorSet()
 	return true;
 }
 
-void FSlateApplication::NavigateToWidget(const uint32 UserIndex, const TSharedPtr<SWidget>& NavigationDestination, ENavigationSource NavigationSource)
+void FSlateApplication::NavigateToWidget(const uint32 UserIndex, const TSharedPtr<SWidget>& NavigationDestination, ENavigationSource NavigationSource, EUINavigation NavigationType)
 {
 	if (NavigationDestination.IsValid())
 	{
@@ -6221,6 +6333,8 @@ void FSlateApplication::NavigateToWidget(const uint32 UserIndex, const TSharedPt
 
 		if (NavigationSourceWP.IsValid())
 		{
+			FScopedNavigationTransition ScopedNavigationTransition(NavigationType, GetUser(UserIndex));
+
 			bool bAlwaysHandleNavigationAttempt = false;
 			ExecuteNavigation(NavigationSourceWP, NavigationDestination, UserIndex, bAlwaysHandleNavigationAttempt);
 		}
@@ -6372,6 +6486,8 @@ bool FSlateApplication::AttemptNavigation(const FWidgetPath& NavigationSource, c
 #if WITH_SLATE_DEBUGGING
 	FSlateDebugging::BroadcastAttemptNavigation(NavigationEvent, NavigationReply, NavigationSource, DestinationWidget, NavigationMethod);
 #endif
+
+	FScopedNavigationTransition ScopedNavigationTransition(NavigationType, GetUser(NavigationEvent.GetUserIndex()));
 
 	return ExecuteNavigation(NavigationSource, DestinationWidget, NavigationEvent.GetUserIndex(), bAlwaysHandleNavigationAttempt);
 }

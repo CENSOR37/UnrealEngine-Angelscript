@@ -306,17 +306,39 @@ public:
 		}
 	};
 
-	FGPUBaseSkinVertexFactory(ERHIFeatureLevel::Type InFeatureLevel, uint32 InNumBones, uint32 InNumVertices, uint32 InBaseVertexIndex, bool bInUsedForPassthroughVertexFactory);
+	struct FInitializer
+	{
+		ERHIFeatureLevel::Type FeatureLevel = ERHIFeatureLevel::Num;
+		uint32 NumBones = 0;
+		uint32 BoneOffset = 0;
+		uint32 NumVertices = 0;
+		uint32 BaseVertexIndex = 0;
+		bool bUsedForPassthroughVertexFactory = false;
+	};
+
+	FGPUBaseSkinVertexFactory(const FInitializer& Initializer);
+
+	UE_DEPRECATED(5.7, "Use FInitializer instead")
+	FGPUBaseSkinVertexFactory(ERHIFeatureLevel::Type InFeatureLevel, uint32 InNumBones, uint32 InNumVertices, uint32 InBaseVertexIndex, bool bInUsedForPassthroughVertexFactory)
+		: FGPUBaseSkinVertexFactory(FInitializer
+		{
+			  .FeatureLevel    = InFeatureLevel
+			, .NumBones        = InNumBones
+			, .NumVertices     = InNumVertices
+			, .BaseVertexIndex = InBaseVertexIndex
+			, .bUsedForPassthroughVertexFactory = bInUsedForPassthroughVertexFactory
+		})
+	{}
 
 	virtual ~FGPUBaseSkinVertexFactory() {}
 
 	/** accessor */
-	FORCEINLINE FShaderDataType& GetShaderData()
+	inline FShaderDataType& GetShaderData()
 	{
 		return ShaderData;
 	}
 
-	FORCEINLINE const FShaderDataType& GetShaderData() const
+	inline const FShaderDataType& GetShaderData() const
 	{
 		return ShaderData;
 	}
@@ -339,6 +361,11 @@ public:
 	uint32 GetNumBones() const
 	{
 		return NumBones;
+	}
+
+	uint32 GetBoneOffset() const
+	{
+		return BoneOffset;
 	}
 
 	uint32 GetNumVertices() const
@@ -464,6 +491,7 @@ protected:
 
 private:
 	uint32 NumBones;
+	uint32 BoneOffset;
 	uint32 BoneBufferSize;
 	uint32 NumVertices;
 	uint32 BaseVertexIndex;
@@ -478,17 +506,21 @@ class TGPUSkinVertexFactory : public FGPUBaseSkinVertexFactory
 	DECLARE_VERTEX_FACTORY_TYPE(TGPUSkinVertexFactory<BoneInfluenceType>);
 
 public:
-	/**
-	 * Constructor presizing bone matrices array to used amount.
-	 *
-	 * @param	InBoneMatrices	Reference to shared bone matrices array.
-	 */
+	TGPUSkinVertexFactory(const FInitializer& Initializer)
+		: FGPUBaseSkinVertexFactory(Initializer)
+	{}
+
+	UE_DEPRECATED(5.7, "Use FInitializer instead")
 	TGPUSkinVertexFactory(ERHIFeatureLevel::Type InFeatureLevel, uint32 InNumBones, uint32 InNumVertices, uint32 InBaseVertexIndex, bool bInUsedForPassthroughVertexFactory)
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
 		: FGPUBaseSkinVertexFactory(InFeatureLevel, InNumBones, InNumVertices, InBaseVertexIndex, bInUsedForPassthroughVertexFactory)
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	{}
 
 	virtual GPUSkinBoneInfluenceType GetBoneInfluenceType() const override
-	{ return BoneInfluenceType; }
+	{
+		return BoneInfluenceType;
+	}
 
 	static void ModifyCompilationEnvironment(const FVertexFactoryShaderPermutationParameters& Parameters, FShaderCompilerEnvironment& OutEnvironment);
 	static bool ShouldCompilePermutation(const FVertexFactoryShaderPermutationParameters& Parameters);
@@ -516,6 +548,7 @@ protected:
 class FGPUBaseSkinAPEXClothVertexFactory
 {
 public:
+
 	struct ClothShaderType
 	{
 		ClothShaderType()
@@ -600,12 +633,12 @@ public:
 	virtual ~FGPUBaseSkinAPEXClothVertexFactory() {}
 
 	/** accessor */
-	FORCEINLINE ClothShaderType& GetClothShaderData()
+	inline ClothShaderType& GetClothShaderData()
 	{
 		return ClothShaderData;
 	}
 
-	FORCEINLINE const ClothShaderType& GetClothShaderData() const
+	inline const ClothShaderType& GetClothShaderData() const
 	{
 		return ClothShaderData;
 	}
@@ -668,14 +701,17 @@ public:
 		return 0;
 	}
 
-	/**
-	 * Constructor presizing bone matrices array to used amount.
-	 *
-	 * @param	InBoneMatrices	Reference to shared bone matrices array.
-	 */
+	TGPUSkinAPEXClothVertexFactory(const FGPUBaseSkinVertexFactory::FInitializer& Initializer, uint32 NumInfluencesPerVertex)
+		: FGPUBaseSkinAPEXClothVertexFactory(NumInfluencesPerVertex)
+		, TGPUSkinVertexFactory<BoneInfluenceType>(Initializer)
+	{}
+
+	UE_DEPRECATED(5.7, "Use FInitializer instead")
 	TGPUSkinAPEXClothVertexFactory(ERHIFeatureLevel::Type InFeatureLevel, uint32 InNumBones, uint32 InNumVertices, uint32 InBaseVertexIndex, uint32 InNumInfluencesPerVertex, bool bInUsedForPassthroughVertexFactory)
 		: FGPUBaseSkinAPEXClothVertexFactory(InNumInfluencesPerVertex)
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 		, TGPUSkinVertexFactory<BoneInfluenceType>(InFeatureLevel, InNumBones, InNumVertices, InBaseVertexIndex, bInUsedForPassthroughVertexFactory)
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	{}
 
 	/**
@@ -743,7 +779,7 @@ END_GLOBAL_SHADER_PARAMETER_STRUCT()
 /**
  * Vertex factory with vertex stream components for GPU-skinned streams.
  * This enables Passthrough mode where vertices have been pre-skinned.
- * Individual vertex attributes can be flagged so that they can be overriden by externally owned buffers.
+ * Individual vertex attributes can be flagged so that they can be overridden by externally owned buffers.
  */
 class FGPUSkinPassthroughVertexFactory : public FLocalVertexFactory
 {
@@ -776,7 +812,12 @@ public:
 		Color    = 1 << EVertexAttribute::VertexColor,
 	};
 
-	FGPUSkinPassthroughVertexFactory(ERHIFeatureLevel::Type InFeatureLevel, EVertexAttributeFlags InVertexAttributeMask);
+	UE_DEPRECATED(5.7, "FGPUSkinPassthroughVertexFactory now requires NumVertices.")
+	FGPUSkinPassthroughVertexFactory(ERHIFeatureLevel::Type InFeatureLevel, EVertexAttributeFlags InVertexAttributeMask)
+		: FGPUSkinPassthroughVertexFactory(InFeatureLevel, InVertexAttributeMask, 0)
+	{}
+
+	FGPUSkinPassthroughVertexFactory(ERHIFeatureLevel::Type InFeatureLevel, EVertexAttributeFlags InVertexAttributeMask, uint32 InNumVertices);
 	
 	/** Structure used for calls to SetVertexAttributes(). */
 	struct FAddVertexAttributeDesc
@@ -810,6 +851,10 @@ public:
 
 	EPixelFormat GetTangentFormat() const { return TangentFormat; }
 
+	uint32 GetNumVertices() const { return NumVertices; }
+
+	static ENGINE_API void GetVertexElements(ERHIFeatureLevel::Type FeatureLevel, EVertexInputStreamType InputStreamType, bool bSupportsManualVertexFetch, FDataType& Data, FVertexDeclarationElementList& Elements);
+
 public:
 	TUniformBufferRef<FGPUSkinPassThroughFactoryLooseParameters> LooseParametersUniformBuffer;
 
@@ -828,6 +873,7 @@ private:
 	TStaticArray<FRHIShaderResourceView*, EShaderResource::NumShaderResources> SRVs{ InPlace, nullptr };
 	FRHIShaderResourceView* PreSkinnedTangentSRV = nullptr;
 	uint32 UpdatedFrameNumber = ~0u;
+	uint32 NumVertices;
 	EVertexAttributeFlags VertexAttributesRequested;
 	EVertexAttributeFlags VertexAttributesToBind = EVertexAttributeFlags::None;
 	EPixelFormat TangentFormat = PF_Unknown;

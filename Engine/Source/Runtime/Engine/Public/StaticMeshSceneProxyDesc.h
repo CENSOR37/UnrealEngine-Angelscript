@@ -3,71 +3,51 @@
 #pragma once
 
 #include "PrimitiveSceneProxyDesc.h"
-
-#include "StaticMeshSceneProxy.h"
-#include "Components/StaticMeshComponent.h"
-#include "Engine/StaticMesh.h"
-#include "Materials/Material.h"
-#include "Engine/Engine.h"
-#include "StaticMeshComponentLODInfo.h"
-#include "Rendering/NaniteResources.h"
+#include "Components/StaticMeshComponent.h" // STATICMESH_ENABLE_DEBUG_RENDERING
 
 class UBodySetup;
+class FTextureResource;
+struct FStaticMeshComponentLODInfo;
 
 struct FStaticMeshSceneProxyDesc : public FPrimitiveSceneProxyDesc
 {
-	FStaticMeshSceneProxyDesc()
-	{
-		CastShadow = true;
-		bUseAsOccluder = true;
-
-		// bitfields init (until we switch to c++20)
-		bReverseCulling = false;
-#if STATICMESH_ENABLE_DEBUG_RENDERING
-		bDrawMeshCollisionIfComplex = false;
-		bDrawMeshCollisionIfSimple = false;
-#endif
-		bEvaluateWorldPositionOffset = true;
-		bOverrideMinLOD = false;
-
-		bCastDistanceFieldIndirectShadow = false;
-		bOverrideDistanceFieldSelfShadowBias = false;
-		bEvaluateWorldPositionOffsetInRayTracing = false;
-		bSortTriangles = false;
-
-		bDisplayNaniteFallbackMesh = false;
-		bDisallowNanite = false;
-		bForceDisableNanite = false;
-		bForceNaniteForMasked = false;
-
-		bUseProvidedMaterialRelevance = false;
-	}
-
+	ENGINE_API FStaticMeshSceneProxyDesc();
 	ENGINE_API FStaticMeshSceneProxyDesc(const UStaticMeshComponent*);
+	ENGINE_API ~FStaticMeshSceneProxyDesc();
 
 	ENGINE_API void InitializeFromStaticMeshComponent(const UStaticMeshComponent*);
 
-	UE_DEPRECATED(5.5, "Use InitializeFromStaticMeshComponent instead.")
-	void InitializeFrom(const UStaticMeshComponent* InComponent) { InitializeFromStaticMeshComponent(InComponent); }
+	TArrayView<TObjectPtr<UMaterialInterface>>	OverrideMaterials;
+	TArray<TObjectPtr<UMaterialInterface>> MaterialSlotsOverlayMaterial;
+	TArray<UMaterialCacheVirtualTexture*> MaterialCacheTextures;
 
-	FORCEINLINE bool IsReverseCulling() const { return bReverseCulling; }
-	FORCEINLINE bool IsDisallowNanite() const { return bDisallowNanite; }
-	FORCEINLINE bool IsForceDisableNanite() const { return bForceDisableNanite; }
-	FORCEINLINE bool IsForceNaniteForMasked() const { return bForceNaniteForMasked; }
-	FORCEINLINE int32 GetForcedLodModel() const { return ForcedLodModel; }
-	FORCEINLINE bool IsDisplayNaniteFallbackMesh() const { return bDisplayNaniteFallbackMesh; }
+	TArrayView<FStaticMeshComponentLODInfo> LODData;
 
 	UStaticMesh* StaticMesh = nullptr;
-	TArrayView<TObjectPtr<UMaterialInterface>>	OverrideMaterials;
-	TObjectPtr<class UMaterialInterface> OverlayMaterial;
+	UBodySetup* BodySetup = nullptr;
+	UObject* LODParentPrimitive = nullptr;
+	UTexture* MeshPaintTexture = nullptr;
+	const Nanite::FResources* NaniteResources = nullptr;
+
+	TObjectPtr<UMaterialInterface> OverlayMaterial;
+	FMaterialRelevance MaterialRelevance;
+
 	float OverlayMaterialMaxDrawDistance = 0.0f;
-	TArray<TObjectPtr<UMaterialInterface>> MaterialSlotsOverlayMaterial;
+	float NanitePixelProgrammableDistance = 0.0f;
+
+	float DistanceFieldSelfShadowBias = 0;
+	float DistanceFieldIndirectShadowMinVisibility = 0.1f;
 
 	int32 ForcedLodModel = 0;
 	int32 MinLOD = 0;
 	int32 WorldPositionOffsetDisableDistance = 0;
-	float NanitePixelProgrammableDistance = 0.0f;
-	
+	int32 StaticLightMapResolution = 0;
+	int32 MeshPaintTextureCoordinateIndex = 0;
+	int32 MaterialCacheTextureCoordinateIndex = 0;
+
+	//@todo: share color selection logic according to mobility with USMC?
+	FColor	WireframeColor = FColor(0, 255, 255, 255);
+
 	uint32 bReverseCulling : 1 = false;
 #if STATICMESH_ENABLE_DEBUG_RENDERING
 	uint32 bDrawMeshCollisionIfComplex : 1;
@@ -78,20 +58,18 @@ struct FStaticMeshSceneProxyDesc : public FPrimitiveSceneProxyDesc
 
 	uint32 bCastDistanceFieldIndirectShadow : 1;
 	uint32 bOverrideDistanceFieldSelfShadowBias : 1;
-	uint32 bEvaluateWorldPositionOffsetInRayTracing :1;
-	uint32 bSortTriangles :1;
+	uint32 bEvaluateWorldPositionOffsetInRayTracing : 1;
+	uint32 bSortTriangles : 1;
 
 	uint32 bDisplayNaniteFallbackMesh : 1;
 	uint32 bDisallowNanite : 1;
 	uint32 bForceDisableNanite : 1;
 	uint32 bForceNaniteForMasked : 1;
 
-	uint32 bUseProvidedMaterialRelevance:1;
-	uint32 bUseProvidedCollisionResponseContainer:1;
+	uint32 bUseProvidedMaterialRelevance : 1;
+	uint32 bUseProvidedCollisionResponseContainer : 1;
 
-	float DistanceFieldSelfShadowBias = 0;
-	float DistanceFieldIndirectShadowMinVisibility = 0.1f;
-	int32 StaticLightMapResolution = 0;
+	TOptional<FCollisionResponseContainer> CollisionResponseContainer;
 
 	ELightmapType LightmapType = ELightmapType::Default;
 
@@ -106,92 +84,113 @@ struct FStaticMeshSceneProxyDesc : public FPrimitiveSceneProxyDesc
 	float TextureStreamingTransformScale = 1.0f;
 #endif
 
-	const Nanite::FResources*	NaniteResources = nullptr;
-
-	TArrayView<struct FStaticMeshComponentLODInfo> LODData;
-	FMaterialRelevance MaterialRelevance;
-
-	UTexture* MeshPaintTexture = nullptr;
-	int32 MeshPaintTextureCoordinateIndex = 0;
-
-	UTexture* MaterialCacheTexture = nullptr;
-
-	UStaticMesh* GetStaticMesh() const { return StaticMesh; }
-
-	UBodySetup* BodySetup = nullptr;
-	UBodySetup* GetBodySetup() const
+	bool IsReverseCulling() const
 	{
-		if (BodySetup)
-		{
-			return BodySetup;
-		}
-
-		if (GetStaticMesh())
-		{
-			return GetStaticMesh()->GetBodySetup();
-		}
-
-		return nullptr;
+		return bReverseCulling;
 	}
 
-	TOptional<FCollisionResponseContainer> CollisionResponseContainer;
-	
-	UObject* LODParentPrimitive = nullptr;
-	UObject* GetLODParentPrimitive() const { return LODParentPrimitive; }
+	bool IsDisallowNanite() const
+	{
+		return bDisallowNanite;
+	}
 
-	const Nanite::FResources* GetNaniteResources() const { return NaniteResources; }
-	
-	ENGINE_API bool HasValidNaniteData() const;
+	bool IsForceDisableNanite() const
+	{
+		return bForceDisableNanite;
+	}
 
-	int32 GetNumMaterials() const { return GetStaticMesh() ? GetStaticMesh()->GetStaticMaterials().Num() : 0; }
+	bool IsForceNaniteForMasked() const
+	{
+		return bForceNaniteForMasked;
+	}
 
-	UMaterialInterface* GetOverlayMaterial() const { return OverlayMaterial; }
-	float GetOverlayMaterialMaxDrawDistance() const { return OverlayMaterialMaxDrawDistance; }
-	void GetMaterialSlotsOverlayMaterial(TArray<TObjectPtr<UMaterialInterface>>& OutMaterialSlotsOverlayMaterial) const { OutMaterialSlotsOverlayMaterial = MaterialSlotsOverlayMaterial; }
+	int32 GetForcedLodModel() const
+	{
+		return ForcedLodModel;
+	}
+
+	bool IsDisplayNaniteFallbackMesh() const
+	{
+		return bDisplayNaniteFallbackMesh;
+	}
+
+	UStaticMesh* GetStaticMesh() const
+	{
+		return StaticMesh;
+	}
+
+	UObject* GetLODParentPrimitive() const
+	{
+		return LODParentPrimitive;
+	}
+
+	const Nanite::FResources* GetNaniteResources() const
+	{
+		return NaniteResources;
+	}
+
+	UMaterialInterface* GetOverlayMaterial() const
+	{
+		return OverlayMaterial;
+	}
+
+	float GetOverlayMaterialMaxDrawDistance() const
+	{
+		return OverlayMaterialMaxDrawDistance;
+	}
+
+	int32 GetStaticLightMapResolution() const
+	{
+		return StaticLightMapResolution;
+	}
+
+	UObject* GetObjectForPropertyColoration() const
+	{
+		return Component;
+	}
+
+	FColor GetWireframeColor() const
+	{
+		return WireframeColor;
+	}
+
+	// Begin FPrimitiveSceneProxyDesc interface
+	ENGINE_API virtual void GetUsedMaterials(TArray<UMaterialInterface*>& OutMaterials, bool bGetDebugMaterials = false) const override;
+	// End FPrimitiveSceneProxyDesc interface
 
 	ENGINE_API UMaterialInterface* GetMaterial(int32 MaterialIndex, bool bDoingNaniteMaterialAudit = false, bool bIgnoreNaniteOverrideMaterials = false) const;
-	
+	ENGINE_API int32 GetNumMaterials() const;
+
+	bool ShouldCreateMaterialCacheProxy() const;
+
+	ENGINE_API const UStaticMeshComponent* GetUStaticMeshComponent() const;
+	ENGINE_API void GetMaterialSlotsOverlayMaterial(TArray<TObjectPtr<UMaterialInterface>>& OutMaterialSlotsOverlayMaterial) const;
+
+	ENGINE_API void SetMaterialRelevance(const FMaterialRelevance& InRelevance);
+	ENGINE_API FMaterialRelevance GetMaterialRelevance(EShaderPlatform ShaderPlatform) const;
+
+	UE_DEPRECATED(5.7, "Please use GetMaterialRelevance with EShaderPlatform argument and not ERHIFeatureLevel::Type")
+	ENGINE_API FMaterialRelevance GetMaterialRelevance(ERHIFeatureLevel::Type InFeatureLevel) const;
+
+	FTextureResource* GetMeshPaintTextureResource() const;
+
+	ENGINE_API UBodySetup* GetBodySetup() const;
+
+	ENGINE_API bool HasValidNaniteData() const;
 	ENGINE_API bool ShouldCreateNaniteProxy(Nanite::FMaterialAudit* OutNaniteMaterials = nullptr) const;
 	ENGINE_API bool UseNaniteOverrideMaterials(bool bDoingMaterialAudit) const;
-	
-	UMaterialInterface* GetNaniteAuditMaterial(int32 MaterialIndex) const
-	{
-		return GetMaterial(MaterialIndex, true);
-	}
+	ENGINE_API UMaterialInterface* GetNaniteAuditMaterial(int32 MaterialIndex) const;
 
-	void SetMaterialRelevance(const FMaterialRelevance& InRelevance) { MaterialRelevance = InRelevance; bUseProvidedMaterialRelevance = true; }
-	ENGINE_API FMaterialRelevance GetMaterialRelevance(ERHIFeatureLevel::Type InFeatureLevel) const;
-	int32 GetStaticLightMapResolution() const { return StaticLightMapResolution; }
-	
-	FTextureResource* GetMeshPaintTextureResource() const;
-	
-	FTextureResource* GetMaterialCacheTextureResource() const;
+	ENGINE_API void SetCollisionResponseToChannels(const FCollisionResponseContainer& InContainer);
+	ENGINE_API const FCollisionResponseContainer& GetCollisionResponseToChannels() const;
 
-	void SetCollisionResponseToChannels(const FCollisionResponseContainer& InContainer) 
-	{ 
-		if (&InContainer != &FCollisionResponseContainer::GetDefaultResponseContainer())
-		{
-			CollisionResponseContainer = InContainer;
-		}
-	}
-
-	const FCollisionResponseContainer& GetCollisionResponseToChannels() const
-	{
-		if (CollisionResponseContainer.IsSet())
-		{
-			return *CollisionResponseContainer;
-		}
-
-		return FCollisionResponseContainer::GetDefaultResponseContainer();
-	}
-
-	UObject* GetObjectForPropertyColoration() const { return Component; }
-
-	//@todo: share color selection logic according to mobility with USMC?
-	FColor	WireframeColor = FColor(0, 255, 255, 255);
-	FColor GetWireframeColor() const { return WireframeColor; }
-
-	ENGINE_API virtual void GetUsedMaterials(TArray<UMaterialInterface*>& OutMaterials, bool bGetDebugMaterials = false) const override;
-
-	const UStaticMeshComponent* GetUStaticMeshComponent() const { return Cast<UStaticMeshComponent>(Component); }
 };
+
+#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_7
+#include "StaticMeshSceneProxy.h"
+#include "Engine/StaticMesh.h"
+#include "Materials/Material.h"
+#include "Engine/Engine.h"
+#include "StaticMeshComponentLODInfo.h"
+#include "Rendering/NaniteResources.h"
+#endif

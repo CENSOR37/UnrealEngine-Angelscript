@@ -19,4 +19,24 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Editor Subsystems", meta = (BlueprintInternalUseOnly = "true"))
 	static UNREALED_API UEditorSubsystem* GetEditorSubsystem(TSubclassOf<UEditorSubsystem> Class);
 
+	UFUNCTION()
+	TArray<FName> GetPreviewPlatformOptions() const;
+	
+	/**
+	 * Toggle the Preview Platform.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Editor")
+	static UNREALED_API void TogglePreviewPlatform();
+
+	/**
+	 * Sets the Preview Platform
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Editor")
+	static UNREALED_API void SetPreviewPlatform(UPARAM(meta = (GetOptions = "GetPreviewPlatformOptions")) FName PreviewShaderPlatformName);
+
+	/**
+	 * Disable the Preview Platform.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Editor")
+	static UNREALED_API void DisablePreviewPlatform();
 };

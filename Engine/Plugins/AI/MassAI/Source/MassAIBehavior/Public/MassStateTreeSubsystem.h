@@ -5,7 +5,10 @@
 #include "MassStateTreeTypes.h"
 #include "MassSubsystemBase.h"
 #include "StateTreeExecutionContext.h"
+#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_7
 #include "MassExternalSubsystemTraits.h"
+#endif // UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_7
+#include "Misc/MTTransactionallySafeAccessDetector.h"
 #include "UObject/ObjectKey.h"
 #include "MassStateTreeSubsystem.generated.h"
 
@@ -63,12 +66,14 @@ public:
 	/** @return Pointer to instance data held by the handle, or nullptr if handle is not valid. */
 	FStateTreeInstanceData* GetInstanceData(const FMassStateTreeInstanceHandle Handle)
 	{
+		UE_MT_SCOPED_READ_ACCESS(InstanceDataMTDetector);
 		return IsValidHandle(Handle) ? &InstanceDataArray[Handle.GetIndex()].InstanceData : nullptr;
 	}
 
 	/** @return True if the handle points to active instance data. */
 	bool IsValidHandle(const FMassStateTreeInstanceHandle Handle) const
 	{
+		UE_MT_SCOPED_READ_ACCESS(InstanceDataMTDetector);
 		return InstanceDataArray.IsValidIndex(Handle.GetIndex()) && InstanceDataArray[Handle.GetIndex()].Generation == Handle.GetGeneration();
 	}
 	
@@ -84,6 +89,14 @@ protected:
 
 	UPROPERTY(Transient)
 	TArray<FMassStateTreeInstanceDataItem> InstanceDataArray;
+
+	/**
+	 * Multithread access detector to prevent attempts to allocate new instance data
+	 * from multiple threads, which is not supported by the current implementation.
+	 * @see AllocateInstanceData, FreeInstanceData, CreateProcessorForStateTree
+	 * @todo Instance data creation needs to be refactored in order to allow parallelization of StateTree activations
+	 */
+	UE_MT_DECLARE_TS_RW_ACCESS_DETECTOR(InstanceDataMTDetector);
 
 	/**
 	 * The relevant Entity Manager. Needed to build processing requirements for dynamic processors.

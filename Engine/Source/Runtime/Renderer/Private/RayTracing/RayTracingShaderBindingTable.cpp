@@ -84,13 +84,19 @@ uint32 FRayTracingSBTAllocation::GetRecordIndex(ERayTracingShaderBindingLayer La
 	LayerMask = (uint32)AllocatedLayers & LayerMask;
 	uint32 RecordTypeBaseOffset = FMath::CountBits(LayerMask) * RecordsPerLayer;
 
-	check(RecordTypeBaseOffset + SegmentIndex * RAY_TRACING_NUM_SHADER_SLOTS + RAY_TRACING_NUM_SHADER_SLOTS <= NumRecords);
+	// Cast SegmentIndex to uint64 so the check still works when SegmentIndex == UINT32_MAX
+	check(RecordTypeBaseOffset + uint64(SegmentIndex) * RAY_TRACING_NUM_SHADER_SLOTS + RAY_TRACING_NUM_SHADER_SLOTS <= NumRecords);
 	return BaseRecordIndex + RecordTypeBaseOffset + SegmentIndex * RAY_TRACING_NUM_SHADER_SLOTS;
 }
 
 int32 FRayTracingSBTAllocation::GetSegmentCount() const
 {
 	return NumRecords / RAY_TRACING_NUM_SHADER_SLOTS;
+}
+
+int32 FRayTracingSBTAllocation::GetUniqueId() const
+{
+	return BaseRecordIndex;
 }
 
 FRayTracingShaderBindingTable::FRayTracingShaderBindingTable() : NumShaderSlotsPerGeometrySegment(RAY_TRACING_NUM_SHADER_SLOTS), StaticRangeAllocator(true /*bInGrowOnly*/)
@@ -154,9 +160,11 @@ void FRayTracingShaderBindingTable::EndFrame()
 	ResetMissAndCallableShaders();
 }
 
-FRayTracingShaderBindingDataOneFrameArray FRayTracingShaderBindingTable::GetDirtyBindings(const FRayTracingShaderBindingDataOneFrameArray& VisibleBindings, bool bForceNonPersistent)
+FRayTracingShaderBindingDataOneFrameArray FRayTracingShaderBindingTable::GetDirtyBindings(TConstArrayView<FRayTracingShaderBindingData> VisibleBindings, bool bForceNonPersistent)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(FRayTracingShaderBindingTable::GetDirtyBindings);
+	
+	ensure(bStaticAllocationsLocked);
 
 	FRayTracingShaderBindingDataOneFrameArray DirtyBindings;
 
@@ -182,11 +190,15 @@ FRayTracingShaderBindingDataOneFrameArray FRayTracingShaderBindingTable::GetDirt
 			}
 			else
 			{
-				FBitReference RecordIndex = ValidPersistentRecords[VisibleBinding.SBTRecordIndex];
-				if (!RecordIndex || VisibleBinding.BindingType == ERayTracingLocalShaderBindingType::Transient)
+				check(VisibleBinding.BindingType!= ERayTracingLocalShaderBindingType::Persistent || SetPersistentRecords[VisibleBinding.SBTRecordIndex]);
+
+				FBitReference DirtyRecordIndex = DirtyPersistentRecords[VisibleBinding.SBTRecordIndex];
+				if (DirtyRecordIndex || VisibleBinding.BindingType == ERayTracingLocalShaderBindingType::Transient)
 				{
 					DirtyBindings.Add(VisibleBinding);
-					RecordIndex = true;
+					DirtyRecordIndex = false;
+
+					//UE_LOG(LogRenderer, Log, TEXT("Marking SBT Record %d NOT dirty anymore"), VisibleBinding.SBTRecordIndex);
 				}
 				else if (GValidatePersistentBindings)
 				{
@@ -220,6 +232,8 @@ void FRayTracingShaderBindingTable::AllocatePersistentShaderBindingTable(FRHICom
 	
 FRayTracingPersistentShaderBindingTableID FRayTracingShaderBindingTable::AllocatePersistentSBTID(FRHICommandListBase& RHICmdList, ERayTracingShaderBindingMode ShaderBindingMode)
 {
+	ensure(bStaticAllocationsLocked);
+
 	FRayTracingPersistentShaderBindingTableID ResultID = INDEX_NONE;
 	for (int32 Index = 0; Index < PersistentSBTs.Num(); ++Index)
 	{
@@ -247,13 +261,15 @@ FRayTracingPersistentShaderBindingTableID FRayTracingShaderBindingTable::Allocat
 	PersistentSBTs[ResultID].ShaderBindingMode = ShaderBindingMode;
 	AllocatePersistentShaderBindingTable(RHICmdList, ResultID, ShaderBindingMode);
 
-	ValidPersistentRecords.Init(false, PersistentSBTInitializer.NumGeometrySegments * PersistentSBTInitializer.NumShaderSlotsPerGeometrySegment);
+	DirtyPersistentRecords.Init(true, PersistentSBTInitializer.NumGeometrySegments * PersistentSBTInitializer.NumShaderSlotsPerGeometrySegment);
 
 	return ResultID;
 }
 
 void FRayTracingShaderBindingTable::CheckPersistentRHI(FRHICommandListBase& RHICmdList, uint32 LocalBindingDataSize)
 {		
+	ensure(bStaticAllocationsLocked);
+
 	uint32 NumPersistentStaticGeometrySegments = FMath::Max(uint32(GMinStaticGeometrySegments), FMath::RoundUpToPowerOfTwo(GetMaxAllocatedStaticSegmentCount()));
 	uint32 NumPersistentDynamicGeometrySegments = FMath::Max(uint32(GMinDynamicGeometrySegments), FMath::RoundUpToPowerOfTwo(MaxNumDynamicGeometrySegments));
 	uint32 NumMissShaderSlotsAligned = FMath::RoundUpToPowerOfTwo(NumMissShaderSlots);
@@ -324,7 +340,7 @@ void FRayTracingShaderBindingTable::CheckPersistentRHI(FRHICommandListBase& RHIC
 				AllocatePersistentShaderBindingTable(RHICmdList, Index, PersistentSBTs[Index].ShaderBindingMode);
 			}
 		}
-		ValidPersistentRecords.Init(false, NewSBTInitializer.NumGeometrySegments * NewSBTInitializer.NumShaderSlotsPerGeometrySegment);
+		DirtyPersistentRecords.Init(true, NewSBTInitializer.NumGeometrySegments * NewSBTInitializer.NumShaderSlotsPerGeometrySegment);
 	}
 }
 
@@ -355,20 +371,42 @@ uint32 FRayTracingShaderBindingTable::GetNumGeometrySegments() const
 
 uint32 FRayTracingShaderBindingTable::GetMaxAllocatedStaticSegmentCount() const
 {
-	//ensure(bStaticAllocationsLocked);
 	return StaticRangeAllocator.GetMaxSize() / NumShaderSlotsPerGeometrySegment;
 }
 
 void FRayTracingShaderBindingTable::MarkDirty(FRayTracingSBTAllocation* SBTAllocation)
 {
 	int32 MaxRecordIndex = SBTAllocation->BaseRecordIndex + SBTAllocation->NumRecords;
-	if (ValidPersistentRecords.Num() < MaxRecordIndex)
+	if (DirtyPersistentRecords.Num() < MaxRecordIndex)
 	{
-		ValidPersistentRecords.SetNum(FMath::RoundUpToPowerOfTwo(MaxRecordIndex), false);
+		DirtyPersistentRecords.SetNum(FMath::RoundUpToPowerOfTwo(MaxRecordIndex), true);
 	}
 	for (uint32 Index = 0; Index < SBTAllocation->NumRecords; ++Index)
 	{
-		ValidPersistentRecords[SBTAllocation->BaseRecordIndex + Index] = false;
+		DirtyPersistentRecords[SBTAllocation->BaseRecordIndex + Index] = true;
+		//UE_LOG(LogRenderer, Log, TEXT("Marking SBT Record %d dirty"), SBTAllocation->BaseRecordIndex + Index);
+	}
+}
+
+void FRayTracingShaderBindingTable::MarkSet(FRayTracingSBTAllocation* SBTAllocation, bool bValue)
+{
+	int32 MaxRecordIndex = SBTAllocation->BaseRecordIndex + SBTAllocation->NumRecords;
+	if (SetPersistentRecords.Num() < MaxRecordIndex)
+	{
+		SetPersistentRecords.SetNum(FMath::RoundUpToPowerOfTwo(MaxRecordIndex), false);
+		PersistentRecordsToClear.SetNum(FMath::RoundUpToPowerOfTwo(MaxRecordIndex), false);
+	}
+	for (uint32 Index = 0; Index < SBTAllocation->NumRecords; ++Index)
+	{
+		uint32 RecordIndex = SBTAllocation->BaseRecordIndex + Index;
+		check(SetPersistentRecords[RecordIndex] != bValue);
+		SetPersistentRecords[RecordIndex] = bValue;
+
+		// Mark record to clear and validate that it's not marked for clear when we are trying to clear it out (double clear?)
+		check(bValue || !PersistentRecordsToClear[RecordIndex]);
+		PersistentRecordsToClear[RecordIndex] = !bValue;
+
+		//UE_LOG(LogRenderer, Log, TEXT("Update set SBT record data for RecordIndex %d with new value: %d"), RecordIndex, bValue ? 1 : 0);
 	}
 }
 
@@ -390,6 +428,7 @@ FRayTracingSBTAllocation* FRayTracingShaderBindingTable::AllocateStaticRangeInte
 	Allocation->InitStatic(AllocatedLayers, BaseIndex, RecordsPerLayer, RecordCount, Geometry, Flags);
 
 	MarkDirty(Allocation);
+	MarkSet(Allocation, true);
 
 	AllocatedStaticSegmentCount += SegmentCount * LayersCount;
 	
@@ -398,6 +437,7 @@ FRayTracingSBTAllocation* FRayTracingShaderBindingTable::AllocateStaticRangeInte
 
 FRayTracingSBTAllocation* FRayTracingShaderBindingTable::AllocateStaticRange(uint32 SegmentCount, const FRHIRayTracingGeometry* Geometry, FRayTracingCachedMeshCommandFlags Flags)
 {
+	ensure(!bStaticAllocationsLocked);
 	check(Geometry != nullptr);
 
 	// No allocation if we are not rendering decals and all segments are decals
@@ -468,11 +508,14 @@ void FRayTracingShaderBindingTable::FreeStaticRange(const FRayTracingSBTAllocati
 
 		if (RefAllocation->RefCount == 0)
 		{
-			StaticRangeAllocator.Free(RefAllocation->Allocation->BaseRecordIndex, RefAllocation->Allocation->NumRecords);
 			AllocatedStaticSegmentCount -= (RefAllocation->Allocation->NumRecords / NumShaderSlotsPerGeometrySegment);
-		
+
+			// Already mark unused but only defer the free on the free range allocator until the clear op is actually processed
+			// so the free can happen free threaded while the static allocations are still locked			
+			MarkSet(RefAllocation->Allocation, false);
+			PendingStaticAllocationsToFree.Add(RefAllocation->Allocation);
+
 			TrackedAllocationMap.Remove(Key);
-			PersistentAllocationsToClear.Add(RefAllocation->Allocation);
 		}
 	}
 	else
@@ -485,6 +528,8 @@ void FRayTracingShaderBindingTable::FreeStaticRange(const FRayTracingSBTAllocati
 
 FRayTracingSBTAllocation* FRayTracingShaderBindingTable::AllocateDynamicRange(ERayTracingShaderBindingLayerMask AllocatedLayers, uint32 SegmentCount)
 {	
+	ensure(bStaticAllocationsLocked);
+
 	// Don't need lock right now because all dynamic allocation are allocated linearly on the same thread
 	// So the FreeDynamicAllocationPool can't be shared with the static allocations right now because those would require a lock
 	FRayTracingSBTAllocation* Allocation = FreeDynamicAllocationPool.IsEmpty() ? nullptr : FreeDynamicAllocationPool.Pop(EAllowShrinking::No);
@@ -513,7 +558,7 @@ FRayTracingSBTAllocation* FRayTracingShaderBindingTable::AllocateDynamicRange(ER
 
 bool FRayTracingShaderBindingTable::IsDirty(uint32 RecordIndex) const
 {
-	return !ValidPersistentRecords[RecordIndex];
+	return DirtyPersistentRecords[RecordIndex];
 }
 
 bool FRayTracingShaderBindingTable::IsPersistent() const
@@ -528,34 +573,9 @@ void FRayTracingShaderBindingTable::FlushAllocationsToClear(FRHICommandList& RHI
 	// Don't clear outside of current allocated range - could have allocated and cleared ranges before calling CheckPersistentRHI
 	// and then the RHI SBT doesn't have those new ranges allocated yet
 	uint32 MaxNumValidRecords = PersistentSBTInitializer.NumGeometrySegments * PersistentSBTInitializer.NumShaderSlotsPerGeometrySegment;
-	check(MaxNumValidRecords <= (uint32)ValidPersistentRecords.Num());
-
-	// Build bit array if records to clear (make sure we don't clear the same record twice)
-	TBitArray<> PersistentRecordsToClear;
-	PersistentRecordsToClear.Init(false, MaxNumValidRecords);
+	check(MaxNumValidRecords <= (uint32)DirtyPersistentRecords.Num());
 	
-	uint32 TotalRecordsToClear = 0;
-	for (const FRayTracingSBTAllocation* Allocation : PersistentAllocationsToClear)
-	{
-		for (uint32 RangeIndex = 0; RangeIndex < Allocation->NumRecords; ++RangeIndex)
-		{
-			uint32 RecordIndex = Allocation->BaseRecordIndex + RangeIndex;
-			if (RecordIndex < MaxNumValidRecords)
-			{
-				FBitReference RecordFlag = PersistentRecordsToClear[RecordIndex];
-				if (!RecordFlag)
-				{
-					TotalRecordsToClear++;
-					RecordFlag = true;
-				}
-			}
-		}
-
-		// TODO: pool static allocations as well?
-		delete Allocation;
-	}
-	PersistentAllocationsToClear.Reset(PersistentAllocationsToClear.Num());
-
+	uint32 TotalRecordsToClear = PersistentRecordsToClear.CountSetBits();
 	if (TotalRecordsToClear == 0)
 	{
 		return;
@@ -570,10 +590,14 @@ void FRayTracingShaderBindingTable::FlushAllocationsToClear(FRHICommandList& RHI
 	uint32 LocalBindingIndex = 0;
 	for (TConstSetBitIterator<> It(PersistentRecordsToClear); It; ++It)
 	{
-		FRayTracingLocalShaderBindings& RecordBindingToClear = LocalBindings[LocalBindingIndex++];
-		RecordBindingToClear = FRayTracingLocalShaderBindings();
-		RecordBindingToClear.RecordIndex = It.GetIndex();
-		RecordBindingToClear.BindingType = ERayTracingLocalShaderBindingType::Clear;
+		uint32 RecordIndexToClear = It.GetIndex();
+		if (RecordIndexToClear < MaxNumValidRecords)
+		{
+			FRayTracingLocalShaderBindings& RecordBindingToClear = LocalBindings[LocalBindingIndex++];
+			RecordBindingToClear = FRayTracingLocalShaderBindings();
+			RecordBindingToClear.RecordIndex = RecordIndexToClear;
+			RecordBindingToClear.BindingType = ERayTracingLocalShaderBindingType::Clear;
+		}
 	}
 
 	const bool bCopyDataToInlineStorage = false; // Storage is already allocated from RHICmdList, no extra copy necessary
@@ -584,11 +608,26 @@ void FRayTracingShaderBindingTable::FlushAllocationsToClear(FRHICommandList& RHI
 			RHICmdList.SetBindingsOnShaderBindingTable(
 				PersistentSBT.ShaderBindingTable,
 				nullptr,
-				TotalRecordsToClear, LocalBindings,
+				LocalBindingIndex, LocalBindings,
 				ERayTracingBindingType::HitGroup,
 				bCopyDataToInlineStorage);
 		}
 	}
+
+	PersistentRecordsToClear.Init(false, PersistentRecordsToClear.Num());
+
+	// Only makr ranges as free now on the SBT after the clear ops have been processed by the RHI SBT
+	// to make sure we don't reuse records which haven't been freed yet (due to out of order freeing of records)
+	uint32 FreedRecords = 0;
+	for (FRayTracingSBTAllocation* AllocationToFree : PendingStaticAllocationsToFree)
+	{
+		FreedRecords += AllocationToFree->NumRecords;
+		StaticRangeAllocator.Free(AllocationToFree->BaseRecordIndex, AllocationToFree->NumRecords);
+		// TODO: pool static allocations as well?
+		delete AllocationToFree;
+	}
+	check(FreedRecords == TotalRecordsToClear);
+	PendingStaticAllocationsToFree.Reset();
 }
 
 #endif // RHI_RAYTRACING

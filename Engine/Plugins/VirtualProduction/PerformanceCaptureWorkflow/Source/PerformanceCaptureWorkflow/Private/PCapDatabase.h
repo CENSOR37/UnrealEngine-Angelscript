@@ -25,6 +25,7 @@ class UIKRetargeter;
 class ULiveLinkInstance;
 class UDataLayerAsset;
 class USkeletalMesh;
+class UPCapPropComponent;
 
 /// Database structs ///
 
@@ -371,8 +372,9 @@ public:
 	TSoftObjectPtr<UPCapPerformerDataAsset> SourcePerformerAsset;
 
 	/** Character actor Class */
-	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category="Performance Capture Character")
-	TSoftClassPtr<ACaptureCharacter>  CaptureCharacterClass;
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Performance Capture Character",
+		meta = (GetAllowedClasses = "GetAllowedCaptureCharacterActorClasses", GetDisallowedClasses = "GetDisallowedCaptureCharacterActorClasses"))
+	TSoftClassPtr<ASkeletalMeshActor>  CaptureCharacterClass;
 
 	/** Main Skeletal Mesh Asset. This will be the root component of any characters spawned.
 	 * A character will not be spawned if this asset reference is null or not valid.
@@ -388,9 +390,19 @@ public:
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category="Performance Capture Character")
 	TSoftObjectPtr<UIKRetargeter> Retargeter;
 
+#if WITH_EDITORONLY_DATA
 	/** Array of additional skeleltal mesh assets that will be spawned and parented to the root skeleteal mesh asset*/
-	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category="Performance Capture Character", meta=(DisplayName="Additional Meshes", ToolTip="Additional meshes that will be added as child components"))
-	TArray<TSoftObjectPtr<USkeletalMesh>> AdditionalMeshes;
+	UE_DEPRECATED(5.7, "AdditionalMeshes is no longer used. Create a SkeletalMeshActor class with the required meshes and components instead.")
+	UPROPERTY(meta=(DeprecatedProperty, DeprecationMessage = "Create a SkeletalMeshActor class with the required meshes and components instead."))
+	TArray<TSoftObjectPtr<USkeletalMesh>> AdditionalMeshes_DEPRECATED;
+#endif // WITH_EDITORONLY_DATA
+
+private:
+	UFUNCTION()
+	static TArray<UClass*> GetAllowedCaptureCharacterActorClasses();
+
+	UFUNCTION()
+	static TArray<UClass*> GetDisallowedCaptureCharacterActorClasses();
 };
 
 /**  Prop DataAsset*/
@@ -414,6 +426,10 @@ public:
 	/** Static Mesh Offset Transform **/
 	UPROPERTY(BlueprintReadWrite, EditDefaultsOnly, Category="Performance Capture Prop")
 	FTransform PropOffsetTransform;
+
+	/** Prop Component - select a customized prop component if required, otherwise base C++ class will be used*/
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category="Performance Capture Prop", meta=(DisplayName="Prop Component Class"), NoClear)
+	TSoftClassPtr<UPCapPropComponent> PropComponentClass;
 	
 	/** Prop Static - if this is left blank the mocap static mesh will be used*/
 	UPROPERTY(BlueprintReadWrite, EditDefaultsOnly, Category="Performance Capture Prop", meta=(DisplayName="Static Mesh", EditCondition="bCanSetStaticMesh", HideEditConditionToggle))

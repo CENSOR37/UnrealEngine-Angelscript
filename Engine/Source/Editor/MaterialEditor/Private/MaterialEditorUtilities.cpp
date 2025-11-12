@@ -14,6 +14,7 @@
 #include "Materials/MaterialExpressionStaticBoolParameter.h"
 #include "Materials/MaterialExpressionStaticBool.h"
 #include "Materials/MaterialExpressionStaticSwitch.h"
+#include "Materials/MaterialExpressionCollectionParameter.h"
 #include "Materials/MaterialExpressionComment.h"
 #include "Materials/MaterialExpressionComposite.h"
 #include "Materials/MaterialExpressionTextureCollectionParameter.h"
@@ -123,7 +124,25 @@ FText FMaterialEditorUtilities::GetOriginalObjectName(const class UEdGraph* Grap
 	{
 		return MaterialEditor->GetOriginalObjectName();
 	}
+
+	// When diffing Material, there might not be any MaterialEditor opened for the Material
+	// So we have to get the MaterialGraph's name another way
+	if (UMaterial* GraphMaterial = Cast<UMaterial>(Graph->GetOuter()))
+	{
+		return FText::FromString(GraphMaterial->GetName());
+	}
+	
 	return FText::GetEmpty();
+}
+
+TSharedPtr<IAssetReferenceFilter> FMaterialEditorUtilities::MakeMaterialAssetReferenceFilter(const UEdGraph* Graph)
+{
+	if (TSharedPtr<IMaterialEditor> MaterialEditor = GetIMaterialEditorForObject(Graph))
+	{
+		return MaterialEditor->MakeAssetReferenceFilter();
+	}
+
+	return {};
 }
 
 void FMaterialEditorUtilities::UpdateMaterialAfterGraphChange(const class UEdGraph* Graph)
@@ -461,6 +480,7 @@ void FMaterialEditorUtilities::GetVisibleMaterialParametersFromExpression(
 	UMaterialExpressionRuntimeVirtualTextureSampleParameter* RuntimeVirtualTexParam = Cast<UMaterialExpressionRuntimeVirtualTextureSampleParameter>(MaterialExpressionKey.Expression);
 	UMaterialExpressionSparseVolumeTextureSampleParameter* SparseVolumeTexParam = Cast<UMaterialExpressionSparseVolumeTextureSampleParameter>(MaterialExpressionKey.Expression);
 	UMaterialExpressionFontSampleParameter* FontParam = Cast<UMaterialExpressionFontSampleParameter>( MaterialExpressionKey.Expression );
+	UMaterialExpressionCollectionParameter* ParameterCollectionParam = Cast<UMaterialExpressionCollectionParameter>(MaterialExpressionKey.Expression);
 
 	if (Param)
 	{
@@ -486,8 +506,12 @@ void FMaterialEditorUtilities::GetVisibleMaterialParametersFromExpression(
 	{
 		ParameterInfo.Name = FontParam->ParameterName;
 	}
+	else if (ParameterCollectionParam)
+	{
+		ParameterInfo.Name = ParameterCollectionParam->ParameterName;
+	}
 		
-	if (Param || TexParam || TextureCollectionParam || FontParam || RuntimeVirtualTexParam || SparseVolumeTexParam)
+	if (Param || TexParam || TextureCollectionParam || FontParam || RuntimeVirtualTexParam || SparseVolumeTexParam || ParameterCollectionParam)
 	{
 		VisibleExpressions.AddUnique(ParameterInfo);
 	}
@@ -569,13 +593,6 @@ void FMaterialEditorUtilities::GetVisibleMaterialParametersFromExpression(
 				TArray<TObjectPtr<UMaterialExpressionMaterialFunctionCall>>& LayerCallers = LayersExpression->LayerCallers;
 				TArray<TObjectPtr<UMaterialExpressionMaterialFunctionCall>>& BlendCallers = LayersExpression->BlendCallers;
 				
-				if(Substrate::IsMaterialLayeringSupportEnabled())
-				{
-					TSharedPtr< FMaterialLayersFunctionsRuntimeGraphCache > LayerRuntimeTree = LayersValue.RuntimeGraphCache;
-					LayerCallers = LayerRuntimeTree->LayerCallers;
-					BlendCallers = LayerRuntimeTree->BlendCallers;
-				}
-
 				for (auto& Layer : LayerCallers)
 				{
 					// Possible that Layer->FunctionOutputs will be empty if this is a newly create layer
@@ -692,10 +709,10 @@ void FMaterialEditorUtilities::AddMaterialExpressionCategory(FGraphActionMenuBui
 void FMaterialEditorUtilities::AddMaterialExpressionCategory(FGraphActionMenuBuilder& ActionMenuBuilder, FText CategoryName, TArray<struct FMaterialExpression>* MaterialExpressions, const UObject* MaterialOrFunction)
 {
 	// Get type of dragged pin
-	uint32 FromPinType = 0;
+	EMaterialValueType FromPinType{};
 	if (ActionMenuBuilder.FromPin)
 	{
-		FromPinType = UMaterialGraphSchema::GetMaterialValueType(ActionMenuBuilder.FromPin);
+		FromPinType = UMaterialGraphSchema::GetMaterialIOValueType(ActionMenuBuilder.FromPin);
 	}
 
 	bool bMaterialFunction = Cast<UMaterialFunction>(MaterialOrFunction) != nullptr;
@@ -741,6 +758,11 @@ void FMaterialEditorUtilities::AddMaterialExpressionCategory(FGraphActionMenuBui
 }
 
 bool FMaterialEditorUtilities::HasCompatibleConnection(UClass* ExpressionClass, uint32 TestType, EEdGraphPinDirection TestDirection, bool bMaterialFunction)
+{
+	return HasCompatibleConnection(ExpressionClass, static_cast<EMaterialValueType>(TestType), TestDirection, bMaterialFunction);
+}
+
+bool FMaterialEditorUtilities::HasCompatibleConnection(UClass* ExpressionClass, EMaterialValueType TestType, EEdGraphPinDirection TestDirection, bool bMaterialFunction)
 {
 	if (TestType != 0)
 	{
@@ -796,6 +818,7 @@ void FMaterialEditorUtilities::BuildTextureStreamingData(UMaterialInterface* Upd
 {
 	const EMaterialQualityLevel::Type QualityLevel = EMaterialQualityLevel::High;
 	const ERHIFeatureLevel::Type FeatureLevel = GMaxRHIFeatureLevel;
+	const EShaderPlatform ShaderPlatform = GMaxRHIShaderPlatform;
 
 	if (UpdatedMaterial)
 	{
@@ -818,10 +841,10 @@ void FMaterialEditorUtilities::BuildTextureStreamingData(UMaterialInterface* Upd
 
 			if (CompileDebugViewModeShaders(DVSM_OutputMaterialTextureScales, QualityLevel, FeatureLevel, Materials, &SlowTask))
 			{
-				FMaterialUtilities::FExportErrorManager ExportErrors(FeatureLevel);
+				FMaterialUtilities::FExportErrorManager ExportErrors(ShaderPlatform);
 				for (UMaterialInterface* MaterialInterface : Materials)
 				{
-					FMaterialUtilities::ExportMaterialUVDensities(MaterialInterface, QualityLevel, FeatureLevel, ExportErrors);
+					FMaterialUtilities::ExportMaterialUVDensities(MaterialInterface, QualityLevel, ShaderPlatform, ExportErrors);
 				}
 				ExportErrors.OutputToLog();
 

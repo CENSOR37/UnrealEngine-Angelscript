@@ -11,7 +11,6 @@ class UMaterialInterface;
 class UMetaHumanCharacter;
 class UMetaHumanCharacterInstance;
 class USkeletalMesh;
-class USkeletalMeshComponent;
 
 UENUM(BlueprintType)
 enum class EMetaHumanHairVisibilityState : uint8
@@ -26,6 +25,19 @@ enum class EMetaHumanClothingVisibilityState : uint8
 	Shown,
 	UseOverrideMaterial,
 	Hidden
+};
+
+/**
+ * How the actor should handle animation playback
+ */
+UENUM(BlueprintType)
+enum class EMetaHumanActorDrivingAnimationMode : uint8
+{
+	// Animation will be handled by a retargeting component
+	FromRetargetSource,
+	
+	// Animation will be played directly in the components
+	Manual,
 };
 
 /**
@@ -104,7 +116,26 @@ public:
 	/** Returns the component that the Body mesh is assigned to */
 	virtual TNotNull<const USkeletalMeshComponent*> GetBodyComponent() const = 0;
 
-	/** Follow and retarget from the pose of the driving skeletal mesh. */
+	/**
+	 * @brief Sets how the actor should handle animation playback.
+	 *
+	 * Determines how the actor handles animation playback. FromRetargetSource tells the actor
+	 * that animation will handled by an IK retargeter, i.e., animation is played in an
+	 * invisible actor and then retargeted to this actor. The driving skeletal mesh is set
+	 * using SetDrivingSkeletalMesh. Manual means that animation will be played back directly in the actor,
+	 * being it using animation sequences or sequencer.
+	 *
+	 * @param InMode the animation mode to set
+	 */
+	virtual void SetActorDrivingAnimationMode(EMetaHumanActorDrivingAnimationMode InDrivingAnimationMode) = 0;
+
+	/**
+	 * @brief Follow and retarget from the pose of the driving skeletal mesh.
+	 * 
+	 * Automatically switches the animation mode to RetargetFromSource
+	 * 
+	 * @param DrivingSkelMeshComponent The skeleletal mesh component that will be the retargeting source
+	 */
 	virtual void SetDrivingSkeletalMesh(USkeletalMeshComponent* DrivingSkelMeshComponent) = 0;
 
 	/** 
@@ -125,6 +156,7 @@ public:
 	 * Disable animation.
 	 * Disconnects anim instances and reset the skeletal meshes to their reference pose.
 	 **/
+	UE_DEPRECATED(5.7, "Disabling animation is now handled internally by the actors and this function is not needed anymore")
 	virtual void ResetAnimation() = 0;
 
 	/**
@@ -152,4 +184,18 @@ public:
 	 * The original materials should be restored on the next time the state is changed.
 	 */
 	virtual void SetClothingVisibilityState(EMetaHumanClothingVisibilityState State, UMaterialInterface* OverrideMaterial = nullptr) = 0;
+
+
+	/**
+	* Called when turning on debug options for face/body skeletal mesh component 
+	*/
+
+	virtual void SetShowNormalsOnFace(const bool InShowNormals) = 0;
+	virtual void SetShowNormalsOnBody(const bool InShowNormals) = 0;
+
+	virtual void SetShowTangentsOnFace(const bool InShowNormals) = 0;
+	virtual void SetShowTangentsOnBody(const bool InShowNormals) = 0;
+
+	virtual void SetShowBinormalsOnFace(const bool InShowBinormals) = 0;
+	virtual void SetShowBinormalsOnBody(const bool InShowBinormals) = 0;
 };

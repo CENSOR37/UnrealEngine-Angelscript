@@ -7,17 +7,19 @@
 
 #include "DataValidationSettings.generated.h"
 
+#define UE_API DATAVALIDATION_API
+
 /**
  * Project-wide settings for data validation
  */
-UCLASS(config = Editor)
-class DATAVALIDATION_API UDataValidationSettings : public UDeveloperSettings
+UCLASS(MinimalAPI, config = Editor)
+class UDataValidationSettings : public UDeveloperSettings
 {
 	GENERATED_BODY()
 
 public:
 	/** Default constructor that sets up CDO properties */
-	UDataValidationSettings();
+	UE_API UDataValidationSettings();
 
 	/** Whether or not to validate assets on save */
 	UPROPERTY(EditAnywhere, Config, Category="Data Validation")
@@ -32,7 +34,12 @@ public:
 
 	UPROPERTY(Config)
 	bool bMaterialValidationAllowCompilingShaders = true;
+	
+	UPROPERTY(Config)
+	bool bMaterialValidationShowWarningsWhenNotCompilingShaders = true;
 
 	UPROPERTY(EditAnywhere, Config, Category="Data Validation", meta=(EditCondition="bEnableMaterialValidation"))
 	TArray<FMaterialEditorValidationPlatform> MaterialValidationPlatforms;
 };
+
+#undef UE_API

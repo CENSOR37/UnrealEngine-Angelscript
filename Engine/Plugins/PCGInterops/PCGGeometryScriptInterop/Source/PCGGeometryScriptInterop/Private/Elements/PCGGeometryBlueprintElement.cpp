@@ -8,10 +8,12 @@
 #include "EdGraph/EdGraph.h"
 #include "Engine/Blueprint.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(PCGGeometryBlueprintElement)
+
 #define LOCTEXT_NAMESPACE "PCGGeometryBlueprintElement"
 
 UPCGGeometryBlueprintElement::UPCGGeometryBlueprintElement()
-	: UPCGBlueprintElement()
+	: UPCGBlueprintBaseElement()
 {
 	// Setup the element for basic dynamic mesh processing
 	bIsCacheable = false;
@@ -22,38 +24,22 @@ UPCGGeometryBlueprintElement::UPCGGeometryBlueprintElement()
 	CustomOutputPins.Emplace(PCGPinConstants::DefaultOutputLabel, EPCGDataType::DynamicMesh);
 }
 
-void UPCGGeometryBlueprintElement::ExecuteWithContext_Implementation(FPCGContext& InContext, const FPCGDataCollection& Input, FPCGDataCollection& Output)
+void UPCGGeometryBlueprintElement::Execute_Implementation(const FPCGDataCollection& Input, FPCGDataCollection& Output)
 {
 	// Verify that we are in the right setup
 	const bool bHasASingleInputPin = (bHasDefaultInPin && CustomInputPins.IsEmpty()) || (!bHasDefaultInPin && CustomInputPins.Num() == 1);
 	const bool bHasASingleOutputPin = (bHasDefaultOutPin && CustomOutputPins.IsEmpty()) || (!bHasDefaultOutPin && CustomOutputPins.Num() == 1);
 
-#if WITH_EDITOR
-	const UBlueprint* Blueprint = Cast<UBlueprint>(GetClass()->ClassGeneratedBy);
-	auto IsFunctionOverridden = [Blueprint](const FName FunctionName)
+	const bool bIsProcessDynMeshOverridden =  GetClass()->IsFunctionImplementedInScript(GET_FUNCTION_NAME_CHECKED(UPCGGeometryBlueprintElement, ProcessDynamicMesh));
+	if (!bIsProcessDynMeshOverridden)
 	{
-		return Blueprint && Blueprint->FunctionGraphs.ContainsByPredicate([FunctionName](const TObjectPtr<UEdGraph>& Graph) { return Graph->GetFName() == FunctionName;});
-	};
-	
-	const bool bIsExecuteOverridden = IsFunctionOverridden(GET_FUNCTION_NAME_CHECKED(UPCGBlueprintElement, Execute));
-	const bool bIsProcessDynMeshOverridden = IsFunctionOverridden(GET_FUNCTION_NAME_CHECKED(UPCGGeometryBlueprintElement, ProcessDynamicMesh));
-#else
-	// We can't know in runtime build as the functions are compiled.
-	const bool bIsExecuteOverridden = false;
-	const bool bIsProcessDynMeshOverridden = false;
-#endif // WITH_EDITOR
-	
-	if (!bHasASingleInputPin || !bHasASingleOutputPin || bIsExecuteOverridden)
+		return;
+	}
+
+	if (!bHasASingleInputPin || !bHasASingleOutputPin)
 	{
 		// Make sure to throw a warning if we are in this case and Process Dynamic Mesh is overridden to warn the user their function won't be called
-		if (bIsProcessDynMeshOverridden)
-		{
-			PCGLog::LogWarningOnGraph(LOCTEXT("DynMeshOverridenButNotCalled", "Process Dynamic Mesh was overridden, but we don't have the expected setup (single input and output pin)"
-				" or Execute is also overriden. Process Dynamic Mesh won't be called."), &GetContext());
-		}
-		
-		// If we have not the right number of pins, or Execute is overriden, just call the parent function.
-		UPCGBlueprintElement::ExecuteWithContext_Implementation(InContext, Input, Output);
+		PCGLog::LogWarningOnGraph(LOCTEXT("DynMeshOverridenButNotCalled", "Process Dynamic Mesh was overridden, but we don't have the expected setup (single input and output pin). Process Dynamic Mesh won't be called."), CurrentContext);
 		return;
 	}
 
@@ -83,12 +69,12 @@ UPCGDynamicMeshData* UPCGGeometryBlueprintElement::CopyOrStealInputData(const FP
 	{
 		// Verification that the user didn't change default settings
 		PCGLog::LogWarningOnGraph(LOCTEXT("SettingsDifferent", "In PCG Geometry Blueprint Element, the default settings were changed (not cacheable and not verifying outputs used multiple times)."
-			"Use the normal BP element if you want this behavior. Will always copy and never steal."), &GetContext());
+			"Use the normal BP element if you want this behavior. Will always copy and never steal."), CurrentContext);
 		const UPCGDynamicMeshData* InData = Cast<const UPCGDynamicMeshData>(InTaggedData.Data);
-		return InData ? CastChecked<UPCGDynamicMeshData>(InData->DuplicateData(&GetContext())) : nullptr;
+		return InData ? CastChecked<UPCGDynamicMeshData>(InData->DuplicateData(CurrentContext)) : nullptr;
 	}
 	
-	return IPCGDynamicMeshBaseElement::CopyOrSteal(InTaggedData, &GetContext());
+	return IPCGDynamicMeshBaseElement::CopyOrSteal(InTaggedData, CurrentContext);
 }
 
 #undef LOCTEXT_NAMESPACE

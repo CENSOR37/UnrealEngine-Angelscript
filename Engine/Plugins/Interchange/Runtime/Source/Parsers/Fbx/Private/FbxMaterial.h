@@ -9,8 +9,7 @@
 /** Forward declarations */
 class UInterchangeBaseNode;
 class UInterchangeBaseNodeContainer;
-class UInterchangeShaderGraphNode;
-class UInterchangeShaderNode;
+class UInterchangeMaterialInstanceNode;
 class UInterchangeTexture2DNode;
 class UInterchangeSceneNode;
 
@@ -21,6 +20,23 @@ namespace UE
 		namespace Private
 		{
 			class FFbxParser;
+
+			// same enum as the one in EngineTypes, required because InterchangeWorker does not compile with Engine
+			enum EBlendMode : int
+			{
+				BLEND_Opaque,
+				BLEND_Masked,
+				BLEND_Translucent,
+				BLEND_Additive,
+				BLEND_Modulate,
+				BLEND_AlphaComposite,
+				BLEND_AlphaHoldout,
+				BLEND_TranslucentColoredTransmittance, /*Substrate only */
+				BLEND_MAX,
+				// Renamed blend modes. These blend modes are remapped onto legacy ones and kept hidden for not confusing users in legacy mode, while allowing to use the new blend mode names into code.
+				BLEND_TranslucentGreyTransmittance = BLEND_Translucent, /*Substrate only */
+				BLEND_ColoredTransmittanceOnly = BLEND_Modulate, /*Substrate only */
+			};
 
 			class FFbxMaterial
 			{
@@ -52,15 +68,14 @@ namespace UE
 				void AddAllNodeMaterials(UInterchangeSceneNode* SceneNode, FbxNode* ParentFbxNode, UInterchangeBaseNodeContainer& NodeContainer);
 
 			protected:
-				UInterchangeShaderGraphNode* CreateShaderGraphNode(UInterchangeBaseNodeContainer& NodeContainer, const FString& NodeUID, const FString& NodeName);
+				UInterchangeMaterialInstanceNode* CreateMaterialInstanceNode(UInterchangeBaseNodeContainer& NodeContainer, const FString& NodeUID, const FString& NodeName);
 				const UInterchangeTexture2DNode* CreateTexture2DNode(UInterchangeBaseNodeContainer& NodeContainer, const FString& TextureFilePath);
-				bool ConvertPropertyToShaderNode(UInterchangeBaseNodeContainer& NodeContainer, UInterchangeShaderGraphNode* ShaderGraphNode,
-												 FbxProperty& Property, float Factor, FName PropertyName, const TVariant<FLinearColor, float>& DefaultValue, bool bInverse = false);
+				const UInterchangeTexture2DNode* CreateTexture2DNode(FbxFileTexture* FbxTexture, UInterchangeBaseNodeContainer& NodeContainer, UInterchangeMaterialInstanceNode* MaterialInstanceNode);
+				bool ConvertPropertyToMaterialInstanceNode(UInterchangeBaseNodeContainer& NodeContainer, UInterchangeMaterialInstanceNode* MaterialInstanceNode,
+														   FbxProperty& Property, float Factor, FName InputName, const TVariant<FLinearColor, float>& DefaultValue, bool bInverse = false);
 
 			private:
-				const UInterchangeShaderGraphNode* AddShaderGraphNode(FbxSurfaceMaterial* SurfaceMaterial, UInterchangeBaseNodeContainer& NodeContainer);
-				void ConvertShininessToShaderNode(FbxSurfaceMaterial& SurfaceMaterial, UInterchangeBaseNodeContainer& NodeContainer, UInterchangeShaderGraphNode* ShaderGraphNode);
-				const UInterchangeShaderNode* CreateTextureSampler(FbxFileTexture* FbxTexture, UInterchangeBaseNodeContainer& NodeContainer, const FString& ShaderUniqueID, const FString& InputName);
+				const UInterchangeMaterialInstanceNode* AddMaterialInstanceNode(FbxSurfaceMaterial* SurfaceMaterial, UInterchangeBaseNodeContainer& NodeContainer);
 
 				FFbxParser& Parser;
 			};

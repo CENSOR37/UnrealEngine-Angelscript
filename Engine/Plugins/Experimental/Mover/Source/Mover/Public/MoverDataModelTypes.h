@@ -42,11 +42,14 @@ struct FCharacterDefaultInputs : public FMoverDataStructBase
 	EMoveInputType GetMoveInputType() const { return MoveInputType; }
 
 protected:
-	UPROPERTY(VisibleAnywhere, BlueprintReadWrite, Category = Mover)
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = Mover)
 	EMoveInputType MoveInputType;
 
-	// Representing the directional move input for this frame. Must be interpreted according to MoveInputType. Relative to MovementBase if set, world space otherwise. Will be truncated to match network serialization precision.
-	UPROPERTY(VisibleAnywhere, BlueprintReadWrite, Category = Mover)
+	/**
+	 * Representing the directional move input for this frame. Must be interpreted according to MoveInputType. Relative to MovementBase if set, world space otherwise. Will be truncated to match network serialization precision.
+	 * Note: Use SetDirectionalInput or SetVelocityInput to set MoveInput and MoveInputType
+	 */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = Mover)
 	FVector MoveInput;
 
 public:
@@ -158,6 +161,10 @@ protected:
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Mover)
 	FVector Velocity;
 
+	// Angular velocity, degrees per second, relative to MovementBase if set, world space otherwise.
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Mover)
+	FVector AngularVelocityDegrees;
+
 public:
 	// Movement intent direction relative to MovementBase if set, world space otherwise. Magnitude of range (0-1)
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Mover)
@@ -184,6 +191,7 @@ public:
 		: Location(ForceInitToZero)
 		, Orientation(ForceInitToZero)
 		, Velocity(ForceInitToZero)
+		, AngularVelocityDegrees(ForceInitToZero)
 		, MoveDirectionIntent(ForceInitToZero)
 		, MovementBase(nullptr)
 		, MovementBaseBoneName(NAME_None)
@@ -207,7 +215,10 @@ public:
 
 	UE_API virtual void Interpolate(const FMoverDataStructBase& From, const FMoverDataStructBase& To, float Pct) override;
 
+	UE_DEPRECATED(5.7, "Use the SetTransforms_WorldSpace with an angular velocity")
 	UE_API void SetTransforms_WorldSpace(FVector WorldLocation, FRotator WorldOrient, FVector WorldVelocity, UPrimitiveComponent* Base=nullptr, FName BaseBone = NAME_None);
+	
+	UE_API void SetTransforms_WorldSpace(FVector WorldLocation, FRotator WorldOrient, FVector WorldVelocity, FVector WorldAngularVelocityDegrees, UPrimitiveComponent* Base=nullptr, FName BaseBone = NAME_None);
 
 	// Returns whether the base setting succeeded
 	UE_API bool SetMovementBase(UPrimitiveComponent* Base, FName BaseBone=NAME_None);
@@ -216,6 +227,8 @@ public:
 	UE_API bool UpdateCurrentMovementBase();
 
 	// Queries
+	bool IsNearlyEqual(const FMoverDefaultSyncState& Other) const;
+
 	UPrimitiveComponent* GetMovementBase() const { return MovementBase.Get(); }
 	FName GetMovementBaseBoneName() const { return MovementBaseBoneName; }
 	FVector GetCapturedMovementBasePos() const { return MovementBasePos; }
@@ -235,6 +248,9 @@ public:
 
 	UE_API FTransform GetTransform_WorldSpace() const;
 	UE_API FTransform GetTransform_BaseSpace() const;
+
+	UE_API FVector GetAngularVelocityDegrees_WorldSpace() const;
+	UE_API FVector GetAngularVelocityDegrees_BaseSpace() const;
 };
 
 template<>
@@ -258,9 +274,13 @@ class UMoverDataModelBlueprintLibrary : public UBlueprintFunctionLibrary
 
 public:	// FCharacterDefaultInputs
 
-	/** Sets move inputs from worldspace intent, as a per-axis magnitude in the range [-1,1] Zero vector indicates intent to stop. */
+	/** Sets move input from a unit length vector representing directional intent */
 	UFUNCTION(BlueprintCallable, Category = Mover)
-	static UE_API void SetMoveIntent(UPARAM(Ref) FCharacterDefaultInputs& Inputs, const FVector& WorldDirectionIntent);
+	static UE_API void SetDirectionalInput(UPARAM(Ref) FCharacterDefaultInputs& Inputs, const FVector& DirectionInput);
+	
+	/** Sets move input from a vector representing desired velocity c/m^2 */
+	UFUNCTION(BlueprintCallable, Category = Mover)
+	static UE_API void SetVelocityInput(UPARAM(Ref) FCharacterDefaultInputs& Inputs, const FVector& VelocityInput = FVector::ZeroVector);
 
 	/** Returns the move direction intent, if any, in world space */
 	UFUNCTION(BlueprintCallable, Category = Mover)
@@ -280,6 +300,10 @@ public:	// FMoverDefaultSyncState
 	/** Returns the velocity in world space */
 	UFUNCTION(BlueprintCallable, Category = Mover)
 	static UE_API FVector GetVelocityFromSyncState(const FMoverDefaultSyncState& SyncState);
+
+	/** Returns the angular velocity in world space, in degrees per second */
+	UFUNCTION(BlueprintCallable, Category = Mover)
+	static UE_API FVector GetAngularVelocityDegreesFromSyncState(const FMoverDefaultSyncState& SyncState);
 
 	/** Returns the orientation in world space */
 	UFUNCTION(BlueprintCallable, Category = Mover)

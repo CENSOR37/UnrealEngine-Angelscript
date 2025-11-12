@@ -7,7 +7,6 @@
 #include "IAudioInsightsEditorModule.h"
 #include "Templates/SharedPointer.h"
 #include "Views/DashboardViewFactory.h"
-#include "Views/MixerSourceMuteSoloFilter.h"
 #include "Views/VirtualLoopsDebugDraw.h"
 #include "Widgets/Docking/SDockTab.h"
 
@@ -17,8 +16,12 @@ namespace UE::Audio::Insights
 	{
 	public:
 		FAudioInsightsEditorModule() = default;
-
 		virtual ~FAudioInsightsEditorModule() = default;
+
+		FAudioInsightsEditorModule(const FAudioInsightsEditorModule&) = delete;
+		FAudioInsightsEditorModule& operator=(const FAudioInsightsEditorModule&) = delete;
+		FAudioInsightsEditorModule(FAudioInsightsEditorModule&&) = delete;
+		FAudioInsightsEditorModule& operator=(FAudioInsightsEditorModule&&) = delete;
 
 		virtual void StartupModule() override;
 		virtual void ShutdownModule() override;
@@ -26,12 +29,16 @@ namespace UE::Audio::Insights
 		virtual void UnregisterDashboardViewFactory(FName InName) override;
 		virtual ::Audio::FDeviceId GetDeviceId() const override;
 
-		TSharedRef<FEditorDashboardFactory> GetDashboardFactory();
-		const TSharedRef<FEditorDashboardFactory> GetDashboardFactory() const;
+		TSharedPtr<FEditorDashboardFactory> GetDashboardFactory();
+		const TSharedPtr<FEditorDashboardFactory> GetDashboardFactory() const;
 
 		static bool IsModuleLoaded();
 		static FAudioInsightsEditorModule& GetChecked();
 		virtual IAudioInsightsTraceModule& GetTraceModule() override;
+
+#if WITH_EDITOR
+		virtual class FAudioInsightsCacheManager& GetCacheManager() override;
+#endif // WITH_EDITOR
 
 	private:
 		void RegisterMenus();
@@ -42,6 +49,5 @@ namespace UE::Audio::Insights
 		TSharedPtr<FEditorDashboardFactory> DashboardFactory;
 		
 		FVirtualLoopsDebugDraw VirtualLoopsDebugDraw;
-		FMuteSoloFilter MuteSoloFilter;
 	};
 } // namespace UE::Audio::Insights

@@ -4,6 +4,7 @@
 #include "SimModule/SimModulesInclude.h"
 #include "VehicleUtility.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(VehicleSimEngineComponent)
 
 UVehicleSimEngineComponent::UVehicleSimEngineComponent()
 {
@@ -42,4 +43,9 @@ Chaos::ISimulationModuleBase* UVehicleSimEngineComponent::CreateNewCoreModule() 
 
 	Chaos::ISimulationModuleBase* Engine = new Chaos::FEngineSimModule(Settings);
 	return Engine;
+}
+
+void UVehicleSimEngineComponent::OnOutputReady(const Chaos::FSimOutputData* OutputData)
+{
+
 }

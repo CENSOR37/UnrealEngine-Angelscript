@@ -318,13 +318,15 @@ void UTexture::ReleaseResource()
 		CachedSRRState.Clear();
 
 		// Free the resource.
-		ENQUEUE_RENDER_COMMAND(DeleteResource)([this, ToDelete = PrivateResource](FRHICommandListImmediate& RHICmdList)
+		FTextureResource* ToDelete = PrivateResource;
+		PrivateResource = nullptr;
+
+		ENQUEUE_RENDER_COMMAND(DeleteResource)([this, ToDelete](FRHICommandListImmediate& RHICmdList)
 		{
 			PrivateResourceRenderThread = nullptr;
 			ToDelete->ReleaseResource();
 			delete ToDelete;
 		});
-		PrivateResource = nullptr;
 	}
 }
 
@@ -692,23 +694,11 @@ void UTexture::ValidateSettingsAfterImportOrEdit(bool * pRequiresNotifyMaterials
 			// longlat cube always generates pow2 output
 			bIsPowerOfTwo = true;
 		}
+		// ?? bug ?? bIsPowerOfTwo does not consider ResizeDuringBuildX
 
-		// Downscale can violate IsPow2, but it only acts when NoMipMaps, so it's moot
-
-		if ( ! bIsPowerOfTwo )
-		{
-			// streaming only supports power of 2 mips
-			// due to failure to compensate for the GPU row pitch
-			// it only works for mips that naturally have the required 256 pitch
-			// so mip levels >= 256 and power of 2 only
-			// (this used to be in Texture2D.cpp)
-			// see WarnRequiresTightPackedMip
-			// there are other issues with streaming non-pow2
-			//  all streamable levels must be valid textures, so block-of-4 alignment for BCN
-			//  is easiest to guarantee if the source is pow2
-			NeverStream = true;	
-		}
-	
+		// note: NeverStream used to be turned on here if !bIsPowerOfTwo
+		//	now we leave it off to reflect artist intent, and rely on it being set at runtime by IsPossibleToStream
+		
 		const int32 LargerSourceDimension = FMath::Max( Source.GetSizeX() , Source.GetSizeY() );
 		bool bLargeTextureMustBeVT = LargerSourceDimension > GetMaximumDimensionOfNonVT();
 
@@ -945,6 +935,13 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		}
 		else if ( PropertyName == CompositeTextureName )
 		{
+			PRAGMA_DISABLE_DEPRECATION_WARNINGS
+			if (CompositeTexture && CompositeTexture->CompositeTexture == this)
+			{
+				UE_LOG(LogTexture, Warning, TEXT("Cycle detected: Requested composite texture has this texture as its composite texture!"));
+				CompositeTexture = nullptr;
+			}
+			PRAGMA_ENABLE_DEPRECATION_WARNINGS
 			NotifyIfCompositeTextureChanged();
 		}
 #endif //WITH_EDITORONLY_DATA
@@ -1717,6 +1714,13 @@ void UTexture::SetDeterministicLightingGuid()
 #endif // WITH_EDITORONLY_DATA
 }
 
+#if WITH_EDITORONLY_DATA
+FGuid UTexture::BuildLightingGuid()
+{
+	return FGuid::NewGuid();
+}
+#endif
+
 UEnum* UTexture::GetPixelFormatEnum()
 {
 	// Lookup the pixel format enum so that the pixel format can be serialized by name.
@@ -1817,9 +1821,51 @@ const TArray<UAssetUserData*>* UTexture::GetAssetUserDataArray() const
 
 bool UTexture::IsPossibleToStream() const
 {
+	// user flags requesting non-streaming :
 	if ( NeverStream || LODGroup == TEXTUREGROUP_UI )
 	{
 		return false;
+	}
+
+	// we can only stream pow2 textures at the moment, check for that :
+
+	if ( FApp::CanEverRender() ) // don't do this branch during Cook
+	{
+		// previously NeverStream was always set in the Editor for nonpow2 textures
+		// now it is only set if user wants it
+		// but nonpow2 textures must still not stream, so detect it here on the cooked data :
+		FTexturePlatformData** PtrPlatformData = const_cast<UTexture *>(this)->GetRunningPlatformData();
+		if ( PtrPlatformData && *PtrPlatformData )
+		{
+			FTexturePlatformData * PlatformData = *PtrPlatformData;
+
+			bool bIsAsyncWorkComplete = true;
+			#if WITH_EDITOR
+			bIsAsyncWorkComplete = PlatformData->IsAsyncWorkComplete() && ! IsDefaultTexture();
+			#endif
+
+			// PlatformData->Mips.Num() == 0 during Cook
+			if( bIsAsyncWorkComplete && PlatformData->Mips.Num() > 0 )
+			{
+				if ( PlatformData->Mips.Num() == 1 )
+				{
+					return false;
+				}
+
+				uint32 SizeX = PlatformData->SizeX;
+				uint32 SizeY = PlatformData->SizeY;
+				uint32 SizeZ = PlatformData->GetNumSlices(); // == 6 for cubes
+				if ( !FMath::IsPowerOfTwo(SizeX) || !FMath::IsPowerOfTwo(SizeY) )
+				{
+					return false;
+				}
+				if ( GetTextureClass() == ETextureClass::Volume && !FMath::IsPowerOfTwo(SizeZ) )
+				{
+					// Arrays can stream with no constraint on SizeZ
+					return false;
+				}
+			}
+		}
 	}
 
 	#if WITH_EDITORONLY_DATA
@@ -1837,14 +1883,13 @@ bool UTexture::IsPossibleToStream() const
 	
 	if ( Source.IsValid() )
 	{
-		// should have set NeverStream for nonpow2
-		// note: this is not the case for all old textures
-		// ValidateSettingsAfterImportOrEdit makes sure this is true
-		//check( Source.IsPowerOfTwo() || PowerOfTwoMode != ETexturePowerOfTwoSetting::None )
-		
-		// duplicate the checks done for NeverStream :
+		// turn off streaming for non-pow2 sources :
 
-		// IsPowerOfTwo only checks XY :
+		// note: this replicates the legacy logic, but it is not actually correct
+		//	for example it does not account for options like ResizeToSpecific
+		// more correct would be to use GetBuiltTextureSize here.
+
+		// AreAllBlocksPowerOfTwo only checks XY :
 		bool bIsPowerOfTwo = Source.AreAllBlocksPowerOfTwo();
 		if ( ! FMath::IsPowerOfTwo(Source.GetVolumeSizeZ()) )
 		{
@@ -1853,6 +1898,7 @@ bool UTexture::IsPossibleToStream() const
 		if ( PowerOfTwoMode != ETexturePowerOfTwoSetting::None )
 		{
 			bIsPowerOfTwo = true;
+			// @@ not correct for ETexturePowerOfTwoSetting::ResizeToSpecificResolution
 		}
 		if ( Source.IsLongLatCubemap() )
 		{
@@ -1861,7 +1907,6 @@ bool UTexture::IsPossibleToStream() const
 		}
 		if ( ! bIsPowerOfTwo )
 		{
-			// NeverStream should have been set
 			return false;
 		}
 	}
@@ -1886,6 +1931,30 @@ bool UTexture::IsCandidateForTextureStreamingOnPlatformDuringCook(const ITargetP
 	return false;
 }
 #endif
+
+
+ETextureStreamingMethod UTexture::GetTextureStreamingMethod() const
+{
+	// returns the streaming method currently in use on this platform
+	//	is not a general property of the texture
+	//	can vary during texture lifetime (eg. PostInit streaming setup)
+
+	if ( IsCurrentlyVirtualTextured() )
+	{
+		return TSM_VirtualStreamed;
+	}
+	else if ( IsStreamable() )
+	{
+		// StreamableRenderAsset.h
+		// this will only be true after GetResourcePostInitState sets up lods
+		//	see also IsPossibleToStream
+		return TSM_Streamed;
+	}
+	else
+	{
+		return TSM_NotStreamed;
+	}
+}
 
 FStreamableRenderResourceState UTexture::GetResourcePostInitState(const FTexturePlatformData* PlatformData, bool bAllowStreaming, int32 MinRequestMipCount, int32 MaxMipCount, bool bSkipCanBeLoaded) const
 {

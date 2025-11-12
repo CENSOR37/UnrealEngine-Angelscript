@@ -427,7 +427,7 @@ namespace UnrealBuildBase
 					try
 					{
 						BuildRecord = JsonSerializer.Deserialize<CsProjBuildRecord>(FileReference.ReadAllText(JsonFile));
-						Logger.LogDebug("Loaded script module build record {JsonFile}", JsonFile);
+						Logger.LogTrace("Loaded script module build record {JsonFile}", JsonFile);
 					}
 					catch (Exception Ex)
 					{
@@ -455,6 +455,8 @@ namespace UnrealBuildBase
 
 		private static bool ValidateGlobbedFiles(DirectoryReference ProjectDirectory, List<CsProjBuildRecord.Glob> Globs, HashSet<string> Dependencies, out string ValidationFailureMessage)
 		{
+			string[] AllFiles = [..Directory.EnumerateFiles(ProjectDirectory.FullName, "*", SearchOption.AllDirectories)];
+			
 			// First, evaluate globs
 
 			// Files are grouped by ItemType (e.g. Compile, EmbeddedResource) to ensure that Exclude and
@@ -478,7 +480,17 @@ namespace UnrealBuildBase
 				{
 					matcher.AddExcludePatterns(Glob.Exclude);
 				}
-				TypedFiles.UnionWith(matcher.GetResultsInFullPath(ProjectDirectory.FullName).Select(x => Path.GetRelativePath(ProjectDirectory.FullName, x)));
+				
+				// Not using GetResultsInFullPath, as internally it's super slow
+				// Match returns filenames separated with '/'
+				if (OperatingSystem.IsWindows())
+				{
+					TypedFiles.UnionWith(matcher.Match(ProjectDirectory.FullName, AllFiles).Files.Select(x => x.Path.Replace('/', Path.DirectorySeparatorChar)));
+				}
+				else
+				{
+					TypedFiles.UnionWith(matcher.Match(ProjectDirectory.FullName, AllFiles).Files.Select(x => x.Path));
+				}
 
 				if (Glob.Remove?.Count > 0)
 				{
@@ -493,10 +505,11 @@ namespace UnrealBuildBase
 			// Then, validation that our evaluation matches what we're comparing against
 
 			// Look for extra files that were found.
-			IEnumerable<string> newFiles = Files.Values.SelectMany(x => x).Distinct().Except(Dependencies).Order();
-			ValidationFailureMessage = newFiles.Any() ? $"Found additional files: {String.Join(Environment.NewLine, newFiles)}" : String.Empty;
+			HashSet<string> newFiles = [..Files.Values.SelectMany(x => x)];
+			newFiles.ExceptWith(Dependencies);
+			ValidationFailureMessage = newFiles.Count > 0 ? $"Found additional files: {String.Join(Environment.NewLine, newFiles.Order())}" : String.Empty;
 
-			return !newFiles.Any();
+			return newFiles.Count == 0;
 		}
 
 		private static bool ValidateBuildRecord(CsProjBuildRecord BuildRecord, DirectoryReference ProjectDirectory, out string ValidationFailureMessage, CsProjBuildHook Hook)
@@ -555,7 +568,7 @@ namespace UnrealBuildBase
 			// Was a build record loaded for this project path? (relevant when considering referenced projects)
 			if (!BuildRecords.TryGetValue(ProjectPath, out CsProjBuildRecordEntry? Entry))
 			{
-				Logger.LogDebug("Found project {ProjectPath} with no existing build record", ProjectPath);
+				Logger.LogTrace("Found project {ProjectPath} with no existing build record", ProjectPath);
 				return;
 			}
 
@@ -580,7 +593,7 @@ namespace UnrealBuildBase
 			if (!ValidateBuildRecord(Entry.BuildRecord, ProjectPath.Directory, out string ValidationFailureMessage, Hook))
 			{
 				string ProjectRelativePath = Path.GetRelativePath(Unreal.EngineDirectory.FullName, ProjectPath.FullName);
-				Logger.LogDebug("[{ProjectRelativePath}] {ValidationFailureMessage}", ProjectRelativePath, ValidationFailureMessage);
+				Logger.LogTrace("[{ProjectRelativePath}] {ValidationFailureMessage}", ProjectRelativePath, ValidationFailureMessage);
 				Entry.Status = CsProjBuildRecordStatus.Invalid;
 				return;
 			}
@@ -595,7 +608,7 @@ namespace UnrealBuildBase
 				{
 					string ProjectRelativePath = Path.GetRelativePath(Unreal.EngineDirectory.FullName, ProjectPath.FullName);
 					string DependencyRelativePath = Path.GetRelativePath(Unreal.EngineDirectory.FullName, FullProjectPath.FullName);
-					Logger.LogDebug("[{ProjectRelativePath}] Existing output is not valid because dependency {DependencyRelativePath} could not be found", ProjectRelativePath, DependencyRelativePath);
+					Logger.LogTrace("[{ProjectRelativePath}] Existing output is not valid because dependency {DependencyRelativePath} could not be found", ProjectRelativePath, DependencyRelativePath);
 					Entry.Status = CsProjBuildRecordStatus.Invalid;
 					return;
 				}
@@ -604,7 +617,7 @@ namespace UnrealBuildBase
 				{
 					string ProjectRelativePath = Path.GetRelativePath(Unreal.EngineDirectory.FullName, ProjectPath.FullName);
 					string DependencyRelativePath = Path.GetRelativePath(Unreal.EngineDirectory.FullName, FullProjectPath.FullName);
-					Logger.LogDebug("[{ProjectRelativePath}] Existing output is not valid because dependency {DependencyRelativePath} is not valid", ProjectRelativePath, DependencyRelativePath);
+					Logger.LogTrace("[{ProjectRelativePath}] Existing output is not valid because dependency {DependencyRelativePath} is not valid", ProjectRelativePath, DependencyRelativePath);
 					Entry.Status = CsProjBuildRecordStatus.Invalid;
 					return;
 				}
@@ -616,7 +629,7 @@ namespace UnrealBuildBase
 					{
 						string ProjectRelativePath = Path.GetRelativePath(Unreal.EngineDirectory.FullName, ProjectPath.FullName);
 						string DependencyRelativePath = Path.GetRelativePath(Unreal.EngineDirectory.FullName, FullProjectPath.FullName);
-						Logger.LogDebug("[{ProjectRelativePath}] Existing output is not valid because dependency {DependencyRelativePath} is newer", ProjectRelativePath, DependencyRelativePath);
+						Logger.LogTrace("[{ProjectRelativePath}] Existing output is not valid because dependency {DependencyRelativePath} is newer", ProjectRelativePath, DependencyRelativePath);
 						Entry.Status = CsProjBuildRecordStatus.Invalid;
 						return;
 					}
@@ -627,7 +640,7 @@ namespace UnrealBuildBase
 					{
 						string ProjectRelativePath = Path.GetRelativePath(Unreal.EngineDirectory.FullName, ProjectPath.FullName);
 						string DependencyRelativePath = Path.GetRelativePath(Unreal.EngineDirectory.FullName, FullProjectPath.FullName);
-						Logger.LogDebug("[{ProjectRelativePath}] Existing dependency output time stamp for {DependencyRelativePath} does not match expected value", ProjectRelativePath, DependencyRelativePath);
+						Logger.LogTrace("[{ProjectRelativePath}] Existing dependency output time stamp for {DependencyRelativePath} does not match expected value", ProjectRelativePath, DependencyRelativePath);
 						Entry.Status = CsProjBuildRecordStatus.Invalid;
 						return;
 					}

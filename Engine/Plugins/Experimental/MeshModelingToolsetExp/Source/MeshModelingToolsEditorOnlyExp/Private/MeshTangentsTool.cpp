@@ -123,6 +123,11 @@ void UMeshTangentsTool::Setup()
 	Settings = NewObject<UMeshTangentsToolProperties>(this);
 	Settings->RestoreProperties(this);
 	AddToolPropertySource(Settings);
+	UVChannelProperties = NewObject<UMeshUVChannelProperties>(this);
+	UVChannelProperties->RestoreProperties(this);
+	PreviewMesh->ProcessMesh([&](const FDynamicMesh3& ReadMesh) { UVChannelProperties->Initialize(&ReadMesh, false); });
+	UVChannelProperties->ValidateSelection(true);
+	AddToolPropertySource(UVChannelProperties);
 
 	Settings->WatchProperty(Settings->CalculationMethod, [this](EMeshTangentsType) { Compute->InvalidateResult(); });
 	Settings->WatchProperty(Settings->LineLength, [this](float) { bLengthDirty = true; });
@@ -130,6 +135,7 @@ void UMeshTangentsTool::Setup()
 	Settings->WatchProperty(Settings->bShowTangents, [this](bool) { bVisibilityChanged = true; });
 	Settings->WatchProperty(Settings->bShowNormals, [this](bool) { bVisibilityChanged = true; });
 	Settings->WatchProperty(Settings->bCompareWithMikkt, [this](bool) { ComputeMikkTDeviations(ComputeDegenerateTris()); });
+	UVChannelProperties->WatchProperty(UVChannelProperties->UVChannel, [this](const FString& NewValue) { Compute->InvalidateResult(); });
 
 	if (InputGeometrySelection.IsEmpty() == false)
 	{
@@ -227,6 +233,7 @@ void UMeshTangentsTool::OnShutdown(EToolShutdownType ShutdownType)
 	PreviewMesh->Disconnect();
 
 	Settings->SaveProperties(this);
+	UVChannelProperties->SaveProperties(this);
 
 	if (GeometrySelectionViz)
 	{
@@ -328,6 +335,7 @@ TUniquePtr<TGenericDataOperator<FMeshTangentsd>> UMeshTangentsTool::MakeNewOpera
 	TangentsOp->SourceMesh = InputMesh;
 	TangentsOp->SourceTangents = InitialTangents;
 	TangentsOp->CalculationMethod = Settings->CalculationMethod;
+	TangentsOp->TargetUVLayer = UVChannelProperties->GetSelectedChannelIndex(true /*use 0 on failure*/);
 
 	return TangentsOp;
 }
@@ -473,7 +481,8 @@ TSet<int32> UMeshTangentsTool::ComputeDegenerateTris() const
 	if (!Settings->bShowDegenerates || (Settings->bCompareWithMikkt && Settings->CalculationMethod != EMeshTangentsType::MikkTSpace))
 	{
 		FMeshTangentsd DegenTangents(InputMesh.Get());
-		DegenTangents.ComputeTriangleTangents(InputMesh->Attributes()->GetUVLayer(0));
+		int32 UVLayer = UVChannelProperties->GetSelectedChannelIndex(true /*use 0 on failure*/);
+		DegenTangents.ComputeTriangleTangents(InputMesh->Attributes()->GetUVLayer(UVLayer));
 		DegenerateTris = TSet<int32>(DegenTangents.GetDegenerateTris());
 	}
 	return DegenerateTris;
@@ -486,16 +495,20 @@ void UMeshTangentsTool::ComputeMikkTDeviations(const TSet<int32>& DegenerateTris
 	Deviations.Reset();
 	if (Settings->bCompareWithMikkt && Settings->CalculationMethod == EMeshTangentsType::FastMikkTSpace)
 	{
+		int32 UVLayer = UVChannelProperties->GetSelectedChannelIndex(true /*use 0 on failure*/);
+		
 		FProgressCancel TmpCancel;
 		FCalculateTangentsOp MikktOp;
 		MikktOp.SourceMesh = InputMesh;
 		MikktOp.CalculationMethod = EMeshTangentsType::MikkTSpace;
+		MikktOp.TargetUVLayer = UVLayer;
 		MikktOp.CalculateResult(&TmpCancel);
 		TUniquePtr<FMeshTangentsd> MikktTangents = MikktOp.ExtractResult();
 
 		FCalculateTangentsOp NewOp;
 		NewOp.SourceMesh = InputMesh;
 		NewOp.CalculationMethod = EMeshTangentsType::FastMikkTSpace;
+		NewOp.TargetUVLayer = UVLayer;
 		NewOp.CalculateResult(&TmpCancel);
 		TUniquePtr<FMeshTangentsd> NewTangents = NewOp.ExtractResult();
 

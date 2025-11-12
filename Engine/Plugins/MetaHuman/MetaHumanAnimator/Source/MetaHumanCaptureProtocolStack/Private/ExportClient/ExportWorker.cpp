@@ -13,7 +13,7 @@ FExportQueue::FExportQueue()
 	: Semaphore(0, MaxNumberOfElements) {
 }
 
-
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 TProtocolResult<void> FExportQueue::Add(const uint32 InTaskId, TUniquePtr<FExportTakeTask> InElement)
 {
 	{
@@ -144,3 +144,4 @@ void FExportWorker::Stop()
 
 	Queue.Add(0, nullptr);
 }
+PRAGMA_ENABLE_DEPRECATION_WARNINGS

@@ -8,6 +8,8 @@
 #include "AnimMixerComponentTypes.h"
 #include "Channels/MovieSceneChannelProxy.h"
 #include "DecompressionTools.h"
+#include "MovieScene.h"
+#include "MovieSceneSequence.h"
 #include "EntitySystem/BuiltInComponentTypes.h"
 #include "EvaluationVM/EvaluationVM.h"
 #include "EvaluationVM/KeyframeState.h"
@@ -49,9 +51,9 @@ namespace UE::MovieScene
 	};
 } // namespace UE::MovieScene
 
-void FMovieSceneStitchAnimEvaluationTask::Execute(UE::AnimNext::FEvaluationVM& VM) const
+void FMovieSceneStitchAnimEvaluationTask::Execute(UE::UAF::FEvaluationVM& VM) const
 {
-	using namespace UE::AnimNext;
+	using namespace UE::UAF;
 	using namespace UE::MovieScene;
 	using namespace UE::PoseSearch;
 	using namespace UE::Anim;
@@ -118,23 +120,25 @@ void FMovieSceneStitchAnimEvaluationTask::Execute(UE::AnimNext::FEvaluationVM& V
 
 			const UObject* StitchDatabaseObj = StitchData.StitchDatabase.Get();
 			const UObject* AnimContext = ContextObject.Get();
-			const FSearchResult SearchResult = UPoseSearchLibrary::MotionMatch(MakeArrayView(&AnimContext, 1),
-				MakeArrayView(&DefaultRole, 1), MakeArrayView(&PoseHistory, 1), MakeArrayView(&StitchDatabaseObj, 1), ContinuingProperties, TimeToTarget, FPoseSearchEvent());
-
+			FSearchResults_Single SearchResults;
+			UPoseSearchLibrary::MotionMatch(MakeArrayView(&AnimContext, 1), MakeArrayView(&DefaultRole, 1), MakeArrayView(&PoseHistory, 1),
+				MakeArrayView(&StitchDatabaseObj, 1), ContinuingProperties, TimeToTarget, FPoseSearchEvent(), SearchResults);
+				
+			const FSearchResult SearchResult = SearchResults.GetBestResult();
 			if (const FSearchIndexAsset* SearchIndexAsset = SearchResult.GetSearchIndexAsset())
 			{
 				const UPoseSearchDatabase* Database = SearchResult.Database.Get();
-				if (const FPoseSearchDatabaseAnimationAssetBase* DatabaseAnimationAssetBase = Database->GetDatabaseAnimationAsset<FPoseSearchDatabaseAnimationAssetBase>(*SearchIndexAsset))
+				if (const FPoseSearchDatabaseAnimationAssetBase* DatabaseAnimationAssetBase = Database->GetDatabaseAnimationAsset(*SearchIndexAsset))
 				{
 					MatchedAsset = Cast<UAnimationAsset>(DatabaseAnimationAssetBase->GetAnimationAsset());
-					MatchedAssetTime = SearchResult.AssetTime;
+					MatchedAssetTime = SearchResult.GetAssetTime();
 
 					// TODO: Add mirroring support
 					//ProviderResult.bMirrored = SearchIndexAsset->IsMirrored();
 
-					// figuring out the WantedPlayRate
-					MatchedAssetPlayRate = 1.f;
-					if (StitchData.TargetPoseAsset && TimeToTarget > 0.f)
+					// figuring out the actual interval time (that will impact the animation play rate, since we'll be extracting poses using the parametric time along the duration of the stitch)
+					MatchedAssetActualIntervalTime = TimeToTarget;
+					if (StitchData.TargetPoseAsset)
 					{
 						if (const UPoseSearchFeatureChannel_PermutationTime* PermutationTimeChannel = Database->Schema->FindFirstChannelOfType<UPoseSearchFeatureChannel_PermutationTime>())
 						{
@@ -142,8 +146,7 @@ void FMovieSceneStitchAnimEvaluationTask::Execute(UE::AnimNext::FEvaluationVM& V
 							if (!SearchIndex.IsValuesEmpty())
 							{
 								TConstArrayView<float> ResultData = Database->GetSearchIndex().GetPoseValues(SearchResult.PoseIdx);
-								const float ActualIntervalTime = PermutationTimeChannel->GetPermutationTime(ResultData);
-								MatchedAssetPlayRate = ActualIntervalTime / TimeToTarget;
+								MatchedAssetActualIntervalTime = PermutationTimeChannel->GetPermutationTime(ResultData);
 							}
 						}
 					}
@@ -172,17 +175,24 @@ void FMovieSceneStitchAnimEvaluationTask::Execute(UE::AnimNext::FEvaluationVM& V
 		return;
 	}
 
-	const float AnimationTime = MatchedAssetTime + ((CurrentTime - InitialTime) * MatchedAssetPlayRate);
-	const float PreviousAnimationTime = AnimationTime - ((CurrentTime - PreviousTime) * MatchedAssetPlayRate);
-
 	// Calculate the root transform by warping linearly the animation root transforms to the target StitchData.TargetTransform (after converting it to the correct animation space in MeshComponent space)
-	const float BlendWeightDenominator = TimeToTarget + CurrentTime - InitialTime;
-	const float BlendWeight = FMath::IsNearlyZero(BlendWeightDenominator) ? 1.f : (CurrentTime - InitialTime) / BlendWeightDenominator;
+	const float TotalTime = TimeToTarget + CurrentTime - InitialTime;
+	float CurrentBlendWeight = 1.f;
+	float PreviousBlendWeight = 1.f;
+	if (TotalTime > UE_SMALL_NUMBER)
+	{
+		CurrentBlendWeight = (CurrentTime - InitialTime) / TotalTime;
+		PreviousBlendWeight = (PreviousTime - InitialTime) / TotalTime;
+	}
+
+	const float AnimationTime =  MatchedAssetTime + CurrentBlendWeight * MatchedAssetActualIntervalTime;
+	const float PreviousAnimationTime = MatchedAssetTime + PreviousBlendWeight * MatchedAssetActualIntervalTime;
+	const float AnimationTargetTime = MatchedAssetTime + MatchedAssetActualIntervalTime;
 
 	// mesh space animation transforms associate to the beginning of the stitch track AnimSpaceInitial, end AnimSpaceTarget, and current AnimSpaceCurrent
 	const FTransform AnimSpaceInitial = AnimSequence->ExtractRootTrackTransform(FAnimExtractContext((double)MatchedAssetTime), nullptr);
 	const FTransform AnimSpaceCurrent = AnimSequence->ExtractRootTrackTransform(FAnimExtractContext((double)AnimationTime), nullptr);
-	const FTransform AnimSpaceTarget = AnimSequence->ExtractRootTrackTransform(FAnimExtractContext((double)(AnimationTime + (TimeToTarget * MatchedAssetPlayRate))), nullptr);
+	const FTransform AnimSpaceTarget = AnimSequence->ExtractRootTrackTransform(FAnimExtractContext((double)AnimationTargetTime), nullptr);
 
 	// local delta transforms from the beginning of the animation to the end (InitialToTarget), and current playback time (InitialToCurrent)
 	const FTransform InitialToTarget = AnimSpaceTarget.GetRelativeTransform(AnimSpaceInitial);
@@ -201,7 +211,7 @@ void FMovieSceneStitchAnimEvaluationTask::Execute(UE::AnimNext::FEvaluationVM& V
 	const FTransform AlignmentError = FinalMeshTransform.GetRelativeTransform(FinalAnimationTransform);
 	// blending the AlignmentError by BlendWeight
 	FTransform BlendedAlignmentError;
-	BlendedAlignmentError.Blend(FTransform::Identity, AlignmentError, BlendWeight);
+	BlendedAlignmentError.Blend(FTransform::Identity, AlignmentError, CurrentBlendWeight);
 	// calculating where the mesh want to be with after applying the animation AND the blended portion from the alignement error (BlendedAlignmentError)
 	const FTransform CurrentMeshTransform = BlendedAlignmentError * CurrentAnimationTransform;
 	// converting CurrentMeshTransform to world actor space so we can set it to the FTransformAnimationAttribute
@@ -238,8 +248,11 @@ void FMovieSceneStitchAnimEvaluationTask::Execute(UE::AnimNext::FEvaluationVM& V
 		FFloatAnimationAttribute* RootMotionWeightAttribute = Keyframe.Attributes.FindOrAdd<FFloatAnimationAttribute>(AnimMixerComponents->RootTransformWeightAttributeId);
 		RootMotionWeightAttribute->Value = 1.f;
 
-		FIntegerAnimationAttribute* RootMotionIsAuthoritativeAttribute = Keyframe.Attributes.FindOrAdd<FIntegerAnimationAttribute>(AnimMixerComponents->RootTransformIsAuthoritativeAttributeId);
-		RootMotionIsAuthoritativeAttribute->Value = 1;
+		if (StitchData.bAuthoritativeRootMotion)
+		{
+			FIntegerAnimationAttribute* RootMotionIsAuthoritativeAttribute = Keyframe.Attributes.FindOrAdd<FIntegerAnimationAttribute>(AnimMixerComponents->RootTransformIsAuthoritativeAttributeId);
+			RootMotionIsAuthoritativeAttribute->Value = 1;
+		}
 	}
 
 	VM.PushValue(KEYFRAME_STACK_NAME, MakeUnique<FKeyframeState>(MoveTemp(Keyframe)));
@@ -274,6 +287,19 @@ UMovieSceneStitchAnimSection::UMovieSceneStitchAnimSection(const FObjectInitiali
 	: Super(ObjectInitializer)
 {
 	BlendType = EMovieSceneBlendType::Absolute;
+
+	UMovieSceneSequence* OuterSequence = GetTypedOuter<UMovieSceneSequence>();
+
+	if (OuterSequence)
+	{
+		FFrameRate TickResolution = GetTypedOuter<UMovieSceneSequence>()->GetMovieScene()->GetTickResolution();
+		FFrameRate DisplayRate = GetTypedOuter<UMovieSceneSequence>()->GetMovieScene()->GetDisplayRate();
+
+		FFrameTime EndTime = ConvertFrameTime(FFrameTime(5), DisplayRate, TickResolution);
+
+		SectionRange.Value = TRange<FFrameNumber>(FFrameNumber(0), EndTime.FrameNumber);
+	}
+	
 }
 
 EMovieSceneChannelProxyType UMovieSceneStitchAnimSection::CacheChannelProxy()
@@ -333,6 +359,7 @@ void UMovieSceneStitchAnimSection::ImportEntityImpl(UMovieSceneEntitySystemLinke
 	StitchData.StartFrame = GetInclusiveStartFrame();
 	StitchData.EndFrame = GetExclusiveEndFrame();
 	StitchData.TargetTransformSpace = TargetTransformSpace;
+	StitchData.bAuthoritativeRootMotion = bAuthoritativeRootMotion;
 	
 	// Make a default eval task. This will be filled out more by the stitch system
 	TSharedPtr<FMovieSceneStitchAnimEvaluationTask> EvalTask = MakeShared<FMovieSceneStitchAnimEvaluationTask>();

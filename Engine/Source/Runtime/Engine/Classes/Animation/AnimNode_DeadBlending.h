@@ -28,9 +28,13 @@
  * More specifically they specify the "half-life" - or how it takes for the velocities to be decayed by half.
  */
 USTRUCT(BlueprintInternalUseOnly)
-struct FAnimNode_DeadBlending : public FAnimNode_Base, public IBoneReferenceSkeletonProvider
+struct FAnimNode_DeadBlending : public FAnimNode_Base
+#if CPP
+	, public IBoneReferenceSkeletonProvider
+#endif
 {
 	GENERATED_BODY()
+	friend class UAnimGraphNode_DeadBlending;
 
 	// Input Pose
 	UPROPERTY(EditAnywhere, Category = Links)
@@ -57,7 +61,7 @@ private:
 
 	// Default blend mode to use when no blend mode is supplied with the inertialization request.
 	UPROPERTY(EditAnywhere, Category = Blending, DisplayName = "Default Blend Mode")
-	EAlphaBlendOption DefaultBlendMode = EAlphaBlendOption::Linear;
+	EAlphaBlendOption DefaultBlendMode = UE::Anim::DefaultBlendOption;
 
 	// Default custom blend curve to use along with the default blend mode.
 	UPROPERTY(EditAnywhere, Category = Blending)

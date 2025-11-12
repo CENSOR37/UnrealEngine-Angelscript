@@ -157,7 +157,7 @@ FInstallBundleSourceBulk::FInstallBundleSourceBulk()
 
 FInstallBundleSourceBulk::~FInstallBundleSourceBulk()
 {
-	FTSTicker::GetCoreTicker().RemoveTicker(TickHandle);
+	FTSTicker::RemoveTicker(TickHandle);
 	TickHandle.Reset();
 
 	InstallBundleUtil::CleanupInstallBundleAsyncIOTasks(InitAsyncTasks);
@@ -622,6 +622,8 @@ void FInstallBundleSourceBulk::RequestUpdateContent(FRequestUpdateContentBundleC
 		ResultInfo.ContentPaths = *BundleFileList;
 	}
 
+	FilterContentBundlePaths(Context, ResultInfo.ContentPaths);
+
 	for (const FString& Path : ResultInfo.ContentPaths)
 	{
 		if (Path.EndsWith(TEXTVIEW(".uondemandtoc")))
@@ -632,6 +634,8 @@ void FInstallBundleSourceBulk::RequestUpdateContent(FRequestUpdateContentBundleC
 			MountArgs->TocRelativeUrl = GetOnDemandTocRelativeURL();
 			MountArgs->FilePath = Path;
 			MountArgs->Options = UE::IoStore::EOnDemandMountOptions::InstallOnDemand;
+			// IAX content on the BPS CDN's does not require https
+			MountArgs->Options |= UE::IoStore::EOnDemandMountOptions::ForceNonSecureHttp;
 
 			if (OnDemandMountOptions.bWithSoftReferences)
 			{

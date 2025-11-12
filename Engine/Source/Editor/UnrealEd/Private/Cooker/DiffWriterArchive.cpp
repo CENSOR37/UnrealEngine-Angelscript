@@ -46,7 +46,7 @@ class FPackageHeaderData
 public:
 	FPackageHeaderData(const TCHAR* InName, bool bInReadFromPackageStore,
 		const FString& InAssetFilename, const FPackageData& InPackageData, EPackageHeaderFormat InFormat,
-		FAccumulatorGlobals& InGlobals, FMessageCallback& InMessageCallback);
+		FAccumulatorGlobals& InGlobals, FDiffOutputRecorder& InDiffOutputRecorder);
 	~FPackageHeaderData();
 	void Initialize();
 
@@ -55,7 +55,7 @@ public:
 	const FPackageData& GetPackageData() const;
 	EPackageHeaderFormat GetFormat() const;
 	FAccumulatorGlobals& GetGlobals() const;
-	FMessageCallback& GetMessageCallback() const;
+	FDiffOutputRecorder& GetDiffOutputRecorder() const;
 
 	FDiffWriterZenHeader& GetZenHeader() const;
 	FLinkerLoad* GetLinker() const;
@@ -68,7 +68,7 @@ private:
 	const FString& AssetFilename;
 	const FPackageData& PackageData;
 	FAccumulatorGlobals& Globals;
-	FMessageCallback& MessageCallback;
+	FDiffOutputRecorder& DiffOutputRecorder;
 	EPackageHeaderFormat Format = EPackageHeaderFormat::PackageFileSummary;
 	bool bReadFromPackageStore = false;
 	bool bInitialized = false;
@@ -94,7 +94,7 @@ private:
 
 /** Logs any mismatching header data. */
 void DumpPackageHeaderDiffs(FPackageHeaderData& SourceHeaderData, FPackageHeaderData& DestHeaderData,
-	const int32 MaxDiffsToLog);
+	const int32 MaxDiffsToLog, UE::DiffWriter::FDiffOutputRecorder& DiffOutputRecorder);
 
 /** Returns a new linker for loading the specified package. */
 FLinkerLoad* CreateLinkerForPackage(
@@ -104,18 +104,12 @@ FLinkerLoad* CreateLinkerForPackage(
 	const FPackageData& PackageData);
 
 
-FCallstacks::FCallstackData::FCallstackData(TUniquePtr<ANSICHAR[]>&& InCallstack, UObject* InSerializedObject, FProperty* InSerializedProperty)
+FCallstacks::FCallstackData::FCallstackData(TUniquePtr<ANSICHAR[]>&& InCallstack, uint32 InCppCallstackHash, UObject* InSerializedObject, FProperty* InSerializedProperty)
 	: Callstack(MoveTemp(InCallstack))
+	, SerializedObject(InSerializedObject)
 	, SerializedProp(InSerializedProperty)
+	, CppCallstackHash(InCppCallstackHash)
 {
-	if (InSerializedObject)
-	{
-		SerializedObjectName = InSerializedObject->GetFullName();
-	}
-	if (InSerializedProperty)
-	{
-		SerializedPropertyName = InSerializedProperty->GetFullName();
-	}
 }
 
 FString FCallstacks::FCallstackData::ToString(const TCHAR* CallstackCutoffText) const
@@ -154,88 +148,106 @@ FString FCallstacks::FCallstackData::ToString(const TCHAR* CallstackCutoffText) 
 		HumanReadableString += NewLineToken;
 	}
 
-	if (!SerializedObjectName.IsEmpty())
+	FString ObjectName = GetObjectName();
+	if (!ObjectName.IsEmpty())
 	{
 		HumanReadableString += NewLineToken;
 		HumanReadableString += IndentToken;
 		HumanReadableString += TEXT("Serialized Object: ");
-		HumanReadableString += SerializedObjectName;
+		HumanReadableString += ObjectName;
 		HumanReadableString += NewLineToken;
 	}
-	if (!SerializedPropertyName.IsEmpty())
+	FString PropertyName = GetPropertyName();
+	if (!PropertyName.IsEmpty())
 	{
-		if (SerializedObjectName.IsEmpty())
+		if (ObjectName.IsEmpty())
 		{
 			HumanReadableString += NewLineToken;
 		}
 		HumanReadableString += IndentToken;
 		HumanReadableString += TEXT("Serialized Property: ");
-		HumanReadableString += SerializedPropertyName;
+		HumanReadableString += PropertyName;
 		HumanReadableString += NewLineToken;
 	}
 	return HumanReadableString;
 }
 
-FCallstacks::FCallstackData FCallstacks::FCallstackData::Clone() const
+TRefCountPtr<FCallstacks::FCallstackData> FCallstacks::FCallstackData::Clone() const
 {
 	TUniquePtr<ANSICHAR[]> CallstackCopy;
-	if (const int32 Len = FCStringAnsi::Strlen(Callstack.Get()); Len > 0)
+	if (Callstack)
 	{
-		CallstackCopy = MakeUnique<ANSICHAR[]>(Len + 1);
-		FMemory::Memcpy(CallstackCopy.Get(), Callstack.Get(), Len + 1);
+		if (const int32 Len = FCStringAnsi::Strlen(Callstack.Get()); Len > 0)
+		{
+			CallstackCopy = MakeUnique<ANSICHAR[]>(Len + 1);
+			FMemory::Memcpy(CallstackCopy.Get(), Callstack.Get(), Len + 1);
+		}
 	}
 
-	FCallstackData Clone(MoveTemp(CallstackCopy), nullptr, SerializedProp);
-	Clone.SerializedObjectName = SerializedObjectName;
+	TRefCountPtr<FCallstackData> Clone = new FCallstackData(MoveTemp(CallstackCopy),
+		CppCallstackHash, SerializedObject, SerializedProp);
 
 	return Clone;
 }
 
+FCallstackKey FCallstacks::FCallstackData::GetKey() const
+{
+	return FCallstackKey{ SerializedObject, SerializedProp, CppCallstackHash };
+}
+
+FString FCallstacks::FCallstackData::GetObjectName() const
+{
+	return SerializedObject ? SerializedObject->GetFullName() : FString();
+}
+
+FString FCallstacks::FCallstackData::GetPropertyName() const
+{
+	return SerializedProp ? SerializedProp->GetFullName() : FString();
+}
+
 FCallstacks::FCallstacks()
-	: bCallstacksDirty(true)
-	, StackTraceSize(65535)
-	, LastSerializeCallstack(nullptr)
+	: StackTraceSize(65535)
+	, PreviousCppCallstackHash(MAX_uint32)
+	, bCppCallstackDirty(true)
 	, EndOffset(0)
 {
 	StackTrace = MakeUnique<ANSICHAR[]>(StackTraceSize);
 	StackTrace[0] = 0;
+	// We create one entry in CallstackAtOffsetMap for every Serialize call,
+	// and one entry in UniqueCallstacks for every unique callstack key in those Serialize calls.
+	// This adds up to hundreds or thousands of entries for most packages. Reserve a large constant
+	// initial size to avoid the reallocation costs on the first 1000 entries.
+	CallstackAtOffsetMap.Reserve(1000);
+	UniqueCallstacks.Reserve(1000);
 }
 
 void FCallstacks::Reset()
 {
 	CallstackAtOffsetMap.Reset();
 	UniqueCallstacks.Reset();
-	bCallstacksDirty = true;
-	LastSerializeCallstack = nullptr;
+	bCppCallstackDirty = true;
+	PreviousCppCallstackHash = MAX_uint32;
 	StackTrace[0] = 0;
 	EndOffset = 0;
 }
 
-ANSICHAR* FCallstacks::AddUniqueCallstack(bool bIsCollectingCallstacks, UObject* SerializedObject, FProperty* SerializedProperty, uint32& OutCallstackCRC)
+TRefCountPtr<FCallstacks::FCallstackData> FCallstacks::AddUniqueCallstack(const FCallstackKey& Key)
 {
 	ANSICHAR* Callstack = nullptr;
-	if (bIsCollectingCallstacks)
+	TRefCountPtr<FCallstackData>& Existing = UniqueCallstacks.FindOrAdd(Key);
+	if (!Existing)
 	{
-		OutCallstackCRC = FCrc::StrCrc32(StackTrace.Get());
-
-		if (FCallstackData* ExistingCallstack = UniqueCallstacks.Find(OutCallstackCRC))
-		{
-			Callstack = ExistingCallstack->Callstack.Get();
-		}
-		else
+		TUniquePtr<ANSICHAR[]> NewCallstack;
+		if (StackTrace.Get()[0] != '\0')
 		{
 			const int32 Len = FCStringAnsi::Strlen(StackTrace.Get()) + 1;
-			TUniquePtr<ANSICHAR[]> NewCallstack = MakeUnique<ANSICHAR[]>(Len);
+			NewCallstack = MakeUnique<ANSICHAR[]>(Len);
 			FCStringAnsi::Strncpy(NewCallstack.Get(), StackTrace.Get(), Len);
-			FCallstackData& NewEntry = UniqueCallstacks.Add(OutCallstackCRC, FCallstackData(MoveTemp(NewCallstack), SerializedObject, SerializedProperty));
-			Callstack = NewEntry.Callstack.Get();
 		}
+		Existing = new FCallstackData(MoveTemp(NewCallstack), Key.CppCallstackHash,
+			Key.SerializedObject, Key.SerializedProperty);
 	}
-	else
-	{
-		OutCallstackCRC = 0;
-	}
-	return Callstack;
+	return Existing;
 }
 
 void FCallstacks::Add(
@@ -288,118 +300,129 @@ void FCallstacks::Add(
 				bIsIndenting = !bIsPropertyLabel;
 			}
 		}
-		// Make sure we compare the new stack trace with the last one in the next if statement
-		bCallstacksDirty = true;
+		bCppCallstackDirty = true;
+	}
+	else
+	{
+		bCppCallstackDirty = StackTrace[0] != '\0';
+		StackTrace[0] = '\0';
 	}
 
-	if (LastSerializeCallstack == nullptr || (bCallstacksDirty && FCStringAnsi::Strcmp(LastSerializeCallstack, StackTrace.Get()) != 0))
+	FCallstackKey CallstackKey;
+	CallstackKey.SerializedObject = SerializedObject;
+	CallstackKey.SerializedProperty = SerializedProperty;
+	if (bCppCallstackDirty)
 	{
-		uint32 CallstackCRC = 0;
-		bool bSuppressLogging = UE::ArchiveStackTrace::ShouldIgnoreDiff();
-		LastSerializeCallstack = AddUniqueCallstack(bIsCollectingCallstacks, SerializedObject, SerializedProperty, CallstackCRC);
-		check(CallstackCRC != 0 || !bShouldCollectCallstack);
-		FCallstackAtOffset NewBlock{ CurrentOffset, Length, CurrentOffset, Length, CallstackCRC, bSuppressLogging };
+		CallstackKey.CppCallstackHash = FCrc::StrCrc32(StackTrace.Get());
+		bCppCallstackDirty = false;
+		PreviousCppCallstackHash = CallstackKey.CppCallstackHash;
+	}
+	else
+	{
+		CallstackKey.CppCallstackHash = PreviousCppCallstackHash;
+	}
+	TRefCountPtr<FCallstackData> CallstackData = AddUniqueCallstack(CallstackKey);
 
-		FCallstackAtOffset* LastBlock = CallstackAtOffsetMap.Num() ? &CallstackAtOffsetMap.Last() : nullptr;
-		if (!LastBlock || CurrentOffset >= LastBlock->Offset + LastBlock->Length)
+	bool bSuppressLogging = UE::ArchiveStackTrace::ShouldIgnoreDiff();
+	FCallstackAtOffset NewBlock{ CurrentOffset, Length, CurrentOffset, Length, CallstackData, bSuppressLogging };
+	FCallstackAtOffset* LastBlock = CallstackAtOffsetMap.Num() ? &CallstackAtOffsetMap.Last() : nullptr;
+	if (!LastBlock || CurrentOffset >= LastBlock->Offset + LastBlock->Length)
+	{
+		// New block serialized at the end of archive buffer
+		CallstackAtOffsetMap.Add(NewBlock);
+	}
+	else
+	{
+		// This happens after a Seek(). We need to modify or replace the old block that covered the range written
+		// by this new Serialize call.
+		const int32 OldBlockIndex = GetCallstackIndexAtOffset(CurrentOffset);
+		check(OldBlockIndex != -1);
+
+		FCallstackAtOffset* OldBlock = &CallstackAtOffsetMap[OldBlockIndex];
+
+		int64 OldEnd = OldBlock->Offset + OldBlock->Length;
+		int64 NewEnd = NewBlock.Offset + NewBlock.Length;
+		if (OldEnd <= NewEnd)
 		{
-			// New block serialized at the end of archive buffer
-			CallstackAtOffsetMap.Add(NewBlock);
-		}
-		else
-		{
-			// This happens after a Seek(). We need to modify or replace the old block that covered the range written
-			// by this new Serialize call.
-			const int32 OldBlockIndex = GetCallstackIndexAtOffset(CurrentOffset);
-			check(OldBlockIndex != -1);
-
-			FCallstackAtOffset* OldBlock = &CallstackAtOffsetMap[OldBlockIndex];
-
-			int64 OldEnd = OldBlock->Offset + OldBlock->Length;
-			int64 NewEnd = NewBlock.Offset + NewBlock.Length;
-			if (OldEnd <= NewEnd)
+			// The new block overwrites the end of the old block, and possibly overwrites blocks after it
+			check(OldBlock->Offset <= NewBlock.Offset); // GetCallstackIndexAtOffset guarantees this
+			bool bNewEntirelyContainsOld = OldBlock->Offset == NewBlock.Offset;
+			int32 StartRemoveIndex;
+			if (bNewEntirelyContainsOld)
 			{
-				// The new block overwrites the end of the old block, and possibly overwrites blocks after it
-				check(OldBlock->Offset <= NewBlock.Offset); // GetCallstackIndexAtOffset guarantees this
-				bool bNewEntirelyContainsOld = OldBlock->Offset == NewBlock.Offset;
-				int32 StartRemoveIndex;
-				if (bNewEntirelyContainsOld)
+				// The new block completely overwrites the old block; delete the old block and replace it with the
+				// the new block. Still need to check whether new also overwrites old blocks after the first.
+				*OldBlock = NewBlock;
+				StartRemoveIndex = OldBlockIndex + 1;
+			}
+			else
+			{
+				// The new block does not overwrite the old block, so keep the old block, clamp it to end at the
+				// new block, and add the new block after it. Still need to check whether new also overwrites old
+				// blocks after the first.
+				// There might be a gap in between the end of old block and the beginning of the new block. This
+				// can occur when we are not recording every serialize call. Leave the old block unmodified in
+				// that case.
+				if (OldEnd > NewBlock.Offset)
 				{
-					// The new block completely overwrites the old block; delete the old block and replace it with the
-					// the new block. Still need to check whether new also overwrites old blocks after the first.
-					*OldBlock = NewBlock;
-					StartRemoveIndex = OldBlockIndex + 1;
+					OldBlock->Length = NewBlock.Offset - OldBlock->Offset;
+				}
+				CallstackAtOffsetMap.Insert(NewBlock, OldBlockIndex + 1);
+				OldBlock = nullptr; // Our pointer for OldBlock is now possibly invalidated by reallocation.
+				StartRemoveIndex = OldBlockIndex + 2;
+			}
+			int32 EndRemoveIndex = StartRemoveIndex;
+			while (EndRemoveIndex < CallstackAtOffsetMap.Num())
+			{
+				OldBlock = &CallstackAtOffsetMap[EndRemoveIndex];
+				if (OldBlock->Offset >= NewEnd)
+				{
+					break;
+				}
+				OldEnd = OldBlock->Offset + OldBlock->Length;
+				if (OldEnd > NewEnd)
+				{
+					// The beginning of this followup block is overwritten by the new block; shorten it
+					OldBlock->Length = OldEnd - NewEnd;
+					OldBlock->Offset = NewEnd;
+					break;
 				}
 				else
 				{
-					// The new block does not overwrite the old block, so keep the old block, clamp it to end at the
-					// new block, and add the new block after it. Still need to check whether new also overwrites old
-					// blocks after the first.
-					// There might be a gap in between the end of old block and the beginning of the new block. This
-					// can occur when we are not recording every serialize call. Leave the old block unmodified in
-					// that case.
-					if (OldEnd > NewBlock.Offset)
-					{
-						OldBlock->Length = NewBlock.Offset - OldBlock->Offset;
-					}
-					CallstackAtOffsetMap.Insert(NewBlock, OldBlockIndex + 1);
-					OldBlock = nullptr; // Our pointer for OldBlock is now possibly invalidated by reallocation.
-					StartRemoveIndex = OldBlockIndex + 2;
-				}
-				int32 EndRemoveIndex = StartRemoveIndex;
-				while (EndRemoveIndex < CallstackAtOffsetMap.Num())
-				{
-					OldBlock = &CallstackAtOffsetMap[EndRemoveIndex];
-					if (OldBlock->Offset >= NewEnd)
-					{
-						break;
-					}
-					OldEnd = OldBlock->Offset + OldBlock->Length;
-					if (OldEnd > NewEnd)
-					{
-						// The beginning of this followup block is overwritten by the new block; shorten it
-						OldBlock->Length = OldEnd - NewEnd;
-						OldBlock->Offset = NewEnd;
-						break;
-					}
-					else
-					{
-						// This followup block is completely inside the new block; mark it for delete and move to next.
-						++EndRemoveIndex;
-					}
-				}
-				if (EndRemoveIndex > StartRemoveIndex)
-				{
-					CallstackAtOffsetMap.RemoveAt(StartRemoveIndex, EndRemoveIndex - StartRemoveIndex,
-						EAllowShrinking::No);
+					// This followup block is completely inside the new block; mark it for delete and move to next.
+					++EndRemoveIndex;
 				}
 			}
-			else // OldEnd > NewEnd
+			if (EndRemoveIndex > StartRemoveIndex)
 			{
-				// The new block is completely inside the old block, which extends after it. Shorten the beginning of
-				// the old block, and add an additional new block containing the portion of the old block that extends
-				// after the new block.
-				FCallstackAtOffset SegmentAfterNewBlock = *OldBlock;
-				SegmentAfterNewBlock.Offset = NewEnd;
-				SegmentAfterNewBlock.Length = OldEnd - NewEnd;
-				OldBlock->Length = NewBlock.Offset - OldBlock->Offset;
-				CallstackAtOffsetMap.Insert(NewBlock, OldBlockIndex + 1);
-				CallstackAtOffsetMap.Insert(SegmentAfterNewBlock, OldBlockIndex + 2);
-				OldBlock = nullptr; // Our pointer for OldBlock is now possibly invalidated by reallocation.
+				CallstackAtOffsetMap.RemoveAt(StartRemoveIndex, EndRemoveIndex - StartRemoveIndex,
+					EAllowShrinking::No);
 			}
 		}
-	}
-	else if (LastSerializeCallstack)
-	{
-		// Skip callstack comparison on next serialize call unless we grab a stack trace
-		bCallstacksDirty = false;
+		else // OldEnd > NewEnd
+		{
+			// The new block is completely inside the old block, which extends after it. Shorten the beginning of
+			// the old block, and add an additional new block containing the portion of the old block that extends
+			// after the new block.
+			FCallstackAtOffset SegmentAfterNewBlock = *OldBlock;
+			SegmentAfterNewBlock.Offset = NewEnd;
+			SegmentAfterNewBlock.Length = OldEnd - NewEnd;
+			OldBlock->Length = NewBlock.Offset - OldBlock->Offset;
+			CallstackAtOffsetMap.Insert(NewBlock, OldBlockIndex + 1);
+			CallstackAtOffsetMap.Insert(SegmentAfterNewBlock, OldBlockIndex + 2);
+			OldBlock = nullptr; // Our pointer for OldBlock is now possibly invalidated by reallocation.
+		}
 	}
 }
 
-int32 FCallstacks::GetCallstackIndexAtOffset(int64 Offset, int32 MinOffsetIndex) const
+int32 FCallstacks::GetCallstackIndexAtOffset(int64 Offset, int32 MinOffsetIndex, int64* OutOffsetEnd) const
 {
 	if (Offset < 0 || Offset >= EndOffset || MinOffsetIndex >= CallstackAtOffsetMap.Num())
 	{
+		if (OutOffsetEnd)
+		{
+			(*OutOffsetEnd) = -1;
+		}
 		return -1;
 	}
 
@@ -446,6 +469,18 @@ int32 FCallstacks::GetCallstackIndexAtOffset(int64 Offset, int32 MinOffsetIndex)
 		}
 	}
 
+	if (OutOffsetEnd)
+	{
+		if (OffsetForCallstackIndex != -1)
+		{
+			(*OutOffsetEnd) = CallstackAtOffsetMap[OffsetForCallstackIndex].Offset + CallstackAtOffsetMap[OffsetForCallstackIndex].Length - 1;
+		}
+		else
+		{
+			(*OutOffsetEnd) = -1;
+		}
+	}
+
 	return OffsetForCallstackIndex;
 }
 
@@ -464,25 +499,22 @@ void FCallstacks::Append(const FCallstacks& Other, int64 OtherStartOffset)
 		FCallstackAtOffset& New = CallstackAtOffsetMap.Add_GetRef(OtherOffset);
 		New.Offset += OtherStartOffset;
 		New.SerializeCallOffset += OtherStartOffset;
+		if (New.Callstack)
+		{
+			FCallstackKey Key = New.Callstack->GetKey();
+			TRefCountPtr<FCallstackData>& Existing = UniqueCallstacks.FindOrAdd(Key);
+			if (!Existing)
+			{
+				Existing = New.Callstack->Clone();
+			}
+			New.Callstack = Existing;
+		}
 	}
 
 	CallstackAtOffsetMap.Sort([](const FCallstackAtOffset& LHS,const FCallstackAtOffset& RHS)
 	{
 		return LHS.Offset < RHS.Offset;
 	});
-
-	for (const TPair<uint32, FCallstackData>& Kv : Other.UniqueCallstacks)
-	{
-		if (FCallstackData* Existing = UniqueCallstacks.Find(Kv.Key))
-		{
-			if (LastSerializeCallstack == Existing->Callstack.Get())
-			{
-				LastSerializeCallstack = nullptr;
-			}
-			UniqueCallstacks.Remove(Kv.Key);
-		}
-		UniqueCallstacks.Emplace(Kv.Key, Kv.Value.Clone());
-	}
 
 	EndOffset = FMath::Max(EndOffset, Other.EndOffset + OtherStartOffset);
 }
@@ -637,13 +669,275 @@ void FAccumulatorGlobals::Initialize(EPackageHeaderFormat InFormat)
 	}
 }
 
+FDiffOutputRecorder::FDiffOutputRecorder( FMessageCallback&& InMessageCallback, IDetailRecorder* InDetailRecorder )
+	: MessageCallback(MoveTemp(InMessageCallback))
+	, DetailRecorder(InDetailRecorder)
+{
+}
+
+void FDiffOutputRecorder::RecordHeaderSizeMismatch( const TCHAR* Filename, int64 FirstHeaderSize, int64 SecondHeaderSize )
+{
+	MessageCallback(ELogVerbosity::Warning, FString::Printf(
+		TEXT("%s: Indeterministic header size. When saving the package twice into memory, first header size %" INT64_FMT " != second header size %" INT64_FMT ". Callstacks for indeterminism in the exports will be incorrect.")
+		TEXT("\n\tDumping differences from first and second memory saves."),
+		Filename, FirstHeaderSize, SecondHeaderSize));
+}
+
+void FDiffOutputRecorder::RecordUndiagnosedHeaderDifference( const TCHAR* Filename )
+{
+	MessageCallback(ELogVerbosity::Warning, FString::Printf(
+		TEXT("%s: headers are different, but DumpPackageHeaderDiffs does not yet implement describing the difference."),
+		Filename
+		));
+
+	if (DetailRecorder != nullptr)
+	{
+		DetailRecorder->RecordUndiagnosedDiff();
+	}
+
+}
+
+void FDiffOutputRecorder::RecordTableDifferences(const TCHAR* Filename, const TCHAR* ItemName, int32 SourceTableNum, 
+	int32 DestTableNum, const TCHAR* HumanReadableString)
+{
+	//SourceContext.LogMessage(ELogVerbosity::Warning, FString::Printf(
+	MessageCallback(ELogVerbosity::Warning, FString::Printf(
+		TEXT("%s: %sMap is different (%d %ss in source package vs %d %ss in dest package):%s%s"),		
+		Filename,
+		ItemName,
+		SourceTableNum,
+		ItemName,
+		DestTableNum,
+		ItemName,
+		NewLineToken,
+		HumanReadableString));
+
+	if (DetailRecorder != nullptr)
+	{
+		DetailRecorder->RecordTableDifferences(ItemName, HumanReadableString);
+	}
+}
+
+void FDiffOutputRecorder::RecordTableDifferences(const TCHAR* Filename, const TCHAR* ItemName, 
+	const TCHAR* HumanReadableString)
+{
+	//LogMessage(ELogVerbosity::Warning, FString::Printf(
+	MessageCallback(ELogVerbosity::Warning, FString::Printf(
+		TEXT("%s: %sMap is different:%s%s"),
+		Filename,
+		ItemName,
+		NewLineToken,
+		HumanReadableString));
+
+	if (DetailRecorder != nullptr)
+	{
+		DetailRecorder->RecordTableDifferences(ItemName, HumanReadableString);
+	}
+}
+
+void FDiffOutputRecorder::RecordSectionSizeMismatch(const TCHAR* SectionFilename, int64 SourceSize, int64 DestSize)
+{
+	MessageCallback(ELogVerbosity::Warning, FString::Printf(
+		TEXT("%s: Size mismatch: on disk: %lld vs memory: %lld"), SectionFilename, SourceSize, DestSize));
+}
+
+void FDiffOutputRecorder::RecordDiff(const TCHAR* SectionFilename, int64 LocalOffset, int64 DestAbsoluteOffset, 
+	uint8 SourceByte, uint8 DestByte, bool bHasOptimizedHeader)
+{
+	if (bHasOptimizedHeader)
+	{
+		MessageCallback(ELogVerbosity::Warning, FString::Printf(
+			TEXT("%s: Difference at offset %lld (Combined/DiffBreak Offset: %" INT64_FMT "): OnDisk %d != %d InMemory.%s")
+			TEXT("Callstack is unknown because the offset is in the header and the header has been optimized. See the output of DumpPackageHeaderDiffs to debug this difference."),
+			SectionFilename, LocalOffset, DestAbsoluteOffset, SourceByte, DestByte, NewLineToken
+		));
+	}
+	else
+	{
+		MessageCallback(ELogVerbosity::Warning, FString::Printf(
+			TEXT("%s: Difference at offset %lld (Combined/DiffBreak Offset: %" INT64_FMT "): OnDisk %d != %d InMemory.%s")
+			TEXT("Callstack is unknown."),
+			SectionFilename, LocalOffset, DestAbsoluteOffset, SourceByte, DestByte, NewLineToken
+		));
+	}
+
+	if (DetailRecorder != nullptr)
+	{
+		DetailRecorder->RecordDiff(LocalOffset, nullptr);
+	}
+}
+
+void FDiffOutputRecorder::RecordDiff(const TCHAR* SectionFilename, int64 LocalOffset, int64 DestAbsoluteOffset, 
+	uint8 SourceByte, uint8 DestByte, int64 DifferenceOffset, const TCHAR* LastDifferenceCallstackDataText, 
+	const FString& BeforePropertyVal, const FString& AfterPropertyVal, 
+	const FCallstacks::FCallstackData& DifferenceCallstackData)
+{
+	FString DiffValues;
+	if (BeforePropertyVal != AfterPropertyVal)
+	{
+		DiffValues = FString::Printf(TEXT("\r\n%sBefore: %s\r\n%sAfter:  %s"),
+			IndentToken, *BeforePropertyVal,
+			IndentToken, *AfterPropertyVal);
+	}
+
+
+	FString DebugDataStackText;
+	//check for a debug data stack as part of the unique stack entry, and log it out if we find it.
+	FString FullStackText = DifferenceCallstackData.Callstack.Get();
+	int32 DebugDataIndex = FullStackText.Find(ANSI_TO_TCHAR(DebugDataStackMarker), ESearchCase::CaseSensitive);
+	if (DebugDataIndex > 0)
+	{
+		DebugDataStackText = FString::Printf(TEXT("\r\n%s"), IndentToken)
+			+ FullStackText.RightChop(DebugDataIndex + 2);
+	}
+
+	MessageCallback(ELogVerbosity::Warning, FString::Printf(
+		TEXT("%s: Difference at offset %lld (Combined/DiffBreak Offset: %" INT64_FMT "): OnDisk %d != %d InMemory.%s")
+			TEXT("Difference occurs at index %lld within Serialize call at callstack:%s%s%s%s"),
+		SectionFilename, LocalOffset, DestAbsoluteOffset, SourceByte, DestByte, NewLineToken,
+		DifferenceOffset, NewLineToken,
+		LastDifferenceCallstackDataText, *DiffValues, *DebugDataStackText
+	));
+
+	if (DetailRecorder != nullptr)
+	{
+		DetailRecorder->RecordDiff(LocalOffset, &DifferenceCallstackData);
+	}
+}
+
+void FDiffOutputRecorder::ExtendPreviousDiff(int64 LocalOffset)
+{
+	if (DetailRecorder != nullptr)
+	{
+		DetailRecorder->ExtendPreviousDiff(LocalOffset);
+	}
+}
+
+void FDiffOutputRecorder::IncrementPreviousDiff()
+{
+	if (DetailRecorder != nullptr)
+	{
+		DetailRecorder->IncrementPreviousDiff();
+	}
+}
+
+void FDiffOutputRecorder::RecordDiffBytes(const TCHAR* SectionFilename, int32 BytesToLog, int64 LocalOffset, 
+	const FPackageData& SourcePackage, const FPackageData& DestPackage)
+{
+	MessageCallback(ELogVerbosity::Display, FString::Printf(
+		TEXT("%s: Logging %d bytes around offset: %" INT64_FMT " (%016" INT64_X_FMT ") in the OnDisk package:"),
+		SectionFilename,
+		BytesToLog, LocalOffset, LocalOffset
+	));
+	TArray<FString> HexDumpLines = FCompressionUtil::HexDumpLines(SourcePackage.Data + SourcePackage.StartOffset,
+		SourcePackage.Size - SourcePackage.StartOffset,
+		LocalOffset - BytesToLog / 2, LocalOffset + BytesToLog / 2);
+	for (FString& Line : HexDumpLines)
+	{
+		MessageCallback(ELogVerbosity::Display, Line);
+	}
+
+	MessageCallback(ELogVerbosity::Display, FString::Printf(
+		TEXT("%s: Logging %d bytes around offset: %" INT64_FMT " (%016" INT64_X_FMT ") in the InMemory package:"),
+		SectionFilename, BytesToLog, LocalOffset, LocalOffset
+	));
+	HexDumpLines = FCompressionUtil::HexDumpLines(DestPackage.Data + DestPackage.StartOffset,
+		DestPackage.Size - DestPackage.StartOffset,
+		LocalOffset - BytesToLog / 2, LocalOffset + BytesToLog / 2);
+	for (FString& Line : HexDumpLines)
+	{
+		MessageCallback(ELogVerbosity::Display, Line);
+	}
+
+}
+
+void FDiffOutputRecorder::RecordUnreportedDiffs(const TCHAR* SectionFilename, int32 NumUnreportedDiffs, 
+	int32 FirstUnreportedDiffIndex)
+{
+	MessageCallback(ELogVerbosity::Warning, FString::Printf(
+		TEXT("%s: %lld difference(s) not logged (first at offset: %lld)."),
+		SectionFilename,NumUnreportedDiffs, FirstUnreportedDiffIndex));
+
+	if (DetailRecorder != nullptr)
+	{
+		DetailRecorder->RecordUnreportedDiffs(NumUnreportedDiffs);
+	}
+}
+
+void FDiffOutputRecorder::RecordDeterminismDiagnostics(const FString& DeterminismLines)
+{
+	if (!DeterminismLines.IsEmpty())
+	{
+		if (DetailRecorder != nullptr)
+		{
+			DetailRecorder->RecordDetermismDiagnostics(*DeterminismLines);
+		}
+
+		MessageCallback(ELogVerbosity::Display, FString(TEXT("DeterminismHelper Diagnostics:\n") + DeterminismLines));
+	}
+}
+
+void FDiffOutputRecorder::RecordNewPackage(const TCHAR* Filename)
+{
+	MessageCallback(ELogVerbosity::Warning, FString::Printf(TEXT("New package: %s"), Filename));
+}
+
+void FDiffOutputRecorder::BeginPackage(const TCHAR* Filename, const TCHAR* Classname)
+{
+	MessageCallback(ELogVerbosity::Display, FString::Printf(TEXT("Comparing: %s"), Filename));
+	MessageCallback(ELogVerbosity::Warning, FString::Printf(TEXT("Asset class: %s"), Classname));
+
+	if (DetailRecorder != nullptr)
+	{
+		DetailRecorder->BeginPackage();
+	}
+}
+void FDiffOutputRecorder::BeginSection(const TCHAR* SectionFilename, EDiffWriterSectionType SectionType, 
+	const FPackageData& SourceSection, const FPackageData& DestSection)
+{
+	if (DetailRecorder != nullptr)
+	{
+		DetailRecorder->BeginSection(SectionFilename, SectionType, SourceSection, DestSection);
+	}
+}
+void FDiffOutputRecorder::EndSection()
+{
+	if (DetailRecorder != nullptr)
+	{
+		DetailRecorder->EndSection();
+	}
+}
+void FDiffOutputRecorder::EndPackage(const TCHAR* Filename, const FPackageData& SourcePackage, const FPackageData& DestPackage, 
+	const TCHAR* ClassName)
+{
+	if (DetailRecorder != nullptr)
+	{
+		DetailRecorder->EndPackage(Filename, SourcePackage, DestPackage, ClassName);
+	}
+}
+
+
+
+const FMessageCallback& FDiffOutputRecorder::GetMessageCallback() const
+{
+	return MessageCallback;
+}
+
+IDetailRecorder* FDiffOutputRecorder::GetDetailRecorder() const
+{
+	return DetailRecorder;
+}
+
+
+
+
 FAccumulator::FAccumulator(FAccumulatorGlobals& InGlobals, UObject* InAsset, FName InPackageName,
-	int32 InMaxDiffsToLog, bool bInIgnoreHeaderDiffs, FMessageCallback&& InMessageCallback,
+	int32 InMaxDiffsToLog, bool bInIgnoreHeaderDiffs, TSharedPtr<FDiffOutputRecorder> InDiffOutputRecorder,
 	EPackageHeaderFormat InPackageHeaderFormat)
 	: LinkerCallstacks()
 	, ExportsCallstacks()
 	, Globals(InGlobals)
-	, MessageCallback(MoveTemp(InMessageCallback))
+	, DiffOutputRecorder(InDiffOutputRecorder)
 	, PackageName(InPackageName)
 	, Asset(InAsset)
 	, MaxDiffsToLog(InMaxDiffsToLog)
@@ -727,11 +1021,6 @@ void FAccumulator::OnSecondSaveComplete(int64 InHeaderSize)
 	check(bFirstSaveComplete); // Should have been set in OnFirstSaveComplete
 	if (HeaderSize != InHeaderSize)
 	{
-		MessageCallback(ELogVerbosity::Error, FString::Printf(
-			TEXT("%s: Indeterministic header size. When saving the package twice into memory, first header size %" INT64_FMT " != second header size %" INT64_FMT ". Callstacks for indeterminism in the exports will be incorrect.")
-			TEXT("\n\tDumping differences from first and second memory saves."),
-			*this->Filename, HeaderSize, InHeaderSize));
-
 		check(bFirstSaveComplete);
 		check(FirstSaveLinkerData.Num() >= HeaderSize);
 		check(LinkerArchive && LinkerArchive->TotalSize() >= InHeaderSize);
@@ -741,21 +1030,25 @@ void FAccumulator::OnSecondSaveComplete(int64 InHeaderSize)
 		int32 NumHeaderDiffMessages = 0;
 		FMessageCallback HeaderMessageCallback = [&NumHeaderDiffMessages, this](ELogVerbosity::Type Verbosity, FStringView Message)
 			{
-				MessageCallback(Verbosity, Message);
+				DiffOutputRecorder->GetMessageCallback()(Verbosity, Message);
 				++NumHeaderDiffMessages;
 			};
-		FPackageHeaderData FirstSaveHeader(TEXT("source"), false /* bReadFromPackageStore */, Filename,
-			FirstSaveHeaderSegment, PackageHeaderFormat, Globals, HeaderMessageCallback);
-		FPackageHeaderData SecondSaveHeader(TEXT("dest"), false /* bReadFromPackageStore */, Filename,
-			SecondSaveHeaderSegment, PackageHeaderFormat, Globals, HeaderMessageCallback);
+        // Note: we do not record to the DetailRecorder when reporting the header differences between the first and second save.
+        // The DetailRecorder is reporting the differences between the first save and the previous cook's save.
+		FDiffOutputRecorder HeaderDiffOutputRecorder(MoveTemp(HeaderMessageCallback), nullptr);
 
-		DumpPackageHeaderDiffs(FirstSaveHeader, SecondSaveHeader, MaxDiffsToLog);
+		HeaderDiffOutputRecorder.RecordHeaderSizeMismatch(*this->Filename, HeaderSize, InHeaderSize);
+
+		FPackageHeaderData FirstSaveHeader(TEXT("source"), false /* bReadFromPackageStore */, Filename,
+			FirstSaveHeaderSegment, PackageHeaderFormat, Globals, HeaderDiffOutputRecorder);
+		FPackageHeaderData SecondSaveHeader(TEXT("dest"), false /* bReadFromPackageStore */, Filename,
+			SecondSaveHeaderSegment, PackageHeaderFormat, Globals, HeaderDiffOutputRecorder);
+
+		DumpPackageHeaderDiffs(FirstSaveHeader, SecondSaveHeader, MaxDiffsToLog, HeaderDiffOutputRecorder);
 		// Suppress static analysis warning V547: Expression 'NumHeaderDiffMessages == 0' is always true
 		if (NumHeaderDiffMessages == 0) // -V547
 		{
-			MessageCallback(ELogVerbosity::Warning, FString::Printf(
-				TEXT("%s: headers are different, but DumpPackageHeaderDiffs does not yet implement describing the difference."),
-				*Filename));
+			HeaderDiffOutputRecorder.RecordUndiagnosedHeaderDifference(*Filename);
 		}
 	}
 
@@ -900,14 +1193,6 @@ void FAccumulator::CompareWithPreviousForSection(const FPackageData& SourcePacka
 	const int64 SizeToCompare = FMath::Min(SourceSize, DestSize);
 	const FName AssetClass = GetAssetClass();
 	
-	if (SourceSize != DestSize)
-	{
-		MessageCallback(ELogVerbosity::Warning, FString::Printf(
-			TEXT("%s: Size mismatch: on disk: %lld vs memory: %lld"), *SectionFilename, SourceSize, DestSize));
-		int64 SizeDiff = DestPackage.Size - SourcePackage.Size;
-		OutStats.FindOrAdd(AssetClass).DiffSize += SizeDiff;
-	}
-
 	FString LastDifferenceCallstackDataText;
 	int32 LastDifferenceCallstackOffsetIndex = -1;
 	int64 NumDiffsLocal = 0;
@@ -915,10 +1200,46 @@ void FAccumulator::CompareWithPreviousForSection(const FPackageData& SourcePacka
 	int64 NumDiffsLoggedLocal = 0;
 	int64 FirstUnreportedDiffIndex = -1;
 
+    // When we discover the first byte difference within a serialize call, we record the offset of the
+    // end of the serialize call so we can record what range of bytes within the serialize call was
+    // different.
+    // We record some variables about the offset in the Local reference frame (from the beginning of the
+    // current Section), and some in the Absolute reference frame (from the beginning of the Package that
+    // contains all of the Sections).
+
+    /**
+     * If non-negative, we have found a diff and this is the offset to the end of the current serialize call. */
+	int64 DestAbsoluteEndOffsetForActiveDiff = -1;
+
+   /**
+     * If non-negative, we have found a diff. The diff spans one or more bytes. This is the offset to the last byte
+     * we have reached that was different, so we can record the range of bytes that differed. We reset this and start
+     * a new diff report when we reach the end of the Serialize call in which we found the diff.
+     */
+	int64 ActiveDiffLocalOffset = -1;
+
+    /**
+     * If non-negative, we have found a diff and the diff has the same callstack repeated from the previous diff,
+     * but the callstack was called repeatededly and we recorded a diff in the repeated call. This is the offset
+     * to the end of the current serialize call for the repeated callstack.
+     */
+	int64 DestAbsoluteEndOffsetForDuplicateDiff = -1;
+
 	for (int64 LocalOffset = 0; LocalOffset < SizeToCompare; ++LocalOffset)
 	{
 		const int64 SourceAbsoluteOffset = LocalOffset + SourcePackage.StartOffset;
 		const int64 DestAbsoluteOffset = LocalOffset + DestPackage.StartOffset;
+		if (DestAbsoluteEndOffsetForActiveDiff != -1 && DestAbsoluteOffset > DestAbsoluteEndOffsetForActiveDiff)
+		{
+			DiffOutputRecorder->ExtendPreviousDiff(ActiveDiffLocalOffset);
+			DestAbsoluteEndOffsetForActiveDiff = -1;
+			ActiveDiffLocalOffset = -1;
+		}
+		if (DestAbsoluteEndOffsetForDuplicateDiff != -1 && DestAbsoluteOffset > DestAbsoluteEndOffsetForDuplicateDiff)
+		{
+			DiffOutputRecorder->IncrementPreviousDiff();
+			DestAbsoluteEndOffsetForDuplicateDiff = -1;
+		}
 
 		const uint8 SourceByte = SourcePackage.Data[SourceAbsoluteOffset];
 		const uint8 DestByte   = DestPackage  .Data[DestAbsoluteOffset];
@@ -926,10 +1247,12 @@ void FAccumulator::CompareWithPreviousForSection(const FPackageData& SourcePacka
 		{
 			continue;
 		}
+		ActiveDiffLocalOffset = LocalOffset;
 
 		constexpr int BytesToLog = 128;
+		int64 DestAbsoluteEndOffset = -1;
 		int32 DifferenceCallstackOffsetIndex = Callstacks.GetCallstackIndexAtOffset(DestAbsoluteOffset,
-			LastDifferenceCallstackOffsetIndex < 0 ? 0 : LastDifferenceCallstackOffsetIndex);
+			LastDifferenceCallstackOffsetIndex < 0 ? 0 : LastDifferenceCallstackOffsetIndex, &DestAbsoluteEndOffset);
 
 		// Skip reporting the difference if we are still within the same Serialize call, or for any bytes after
 		// the first different byte if we don't know the callstack.
@@ -949,11 +1272,12 @@ void FAccumulator::CompareWithPreviousForSection(const FPackageData& SourcePacka
 			CallstackAtOffsetPtr = &Callstacks.GetCallstack(DifferenceCallstackOffsetIndex);
 			bCallstackSuppressLogging = CallstackAtOffsetPtr->bSuppressLogging;
 
-			DifferenceCallstackDataPtr = &Callstacks.GetCallstackData(*CallstackAtOffsetPtr);
+			DifferenceCallstackDataPtr = Callstacks.GetCallstackData(*CallstackAtOffsetPtr).GetReference();
 			DifferenceCallstackDataText = DifferenceCallstackDataPtr->ToString(CallstackCutoffText);
 			if (NumDiffsLocal > 0 && 
 				LastDifferenceCallstackDataText.Compare(DifferenceCallstackDataText, ESearchCase::CaseSensitive) == 0)
 			{
+				DestAbsoluteEndOffsetForDuplicateDiff = DestAbsoluteEndOffset;
 				continue;
 			}
 		}
@@ -997,22 +1321,8 @@ void FAccumulator::CompareWithPreviousForSection(const FPackageData& SourcePacka
 
 		if (DifferenceCallstackOffsetIndex < 0)
 		{
-			if (IsWriterUsingPostSaveTransforms() && DestAbsoluteOffset < HeaderSize)
-			{
-				MessageCallback(ELogVerbosity::Warning, FString::Printf(
-					TEXT("%s: Difference at offset %lld (Combined/DiffBreak Offset: %" INT64_FMT "): OnDisk %d != %d InMemory.%s")
-					TEXT("Callstack is unknown because the offset is in the header and the header has been optimized. See the output of DumpPackageHeaderDiffs to debug this difference."),
-					*SectionFilename, LocalOffset, DestAbsoluteOffset, SourceByte, DestByte, NewLineToken
-				));
-			}
-			else
-			{
-				MessageCallback(ELogVerbosity::Warning, FString::Printf(
-					TEXT("%s: Difference at offset %lld (Combined/DiffBreak Offset: %" INT64_FMT "): OnDisk %d != %d InMemory.%s")
-					TEXT("Callstack is unknown."),
-					*SectionFilename, LocalOffset, DestAbsoluteOffset, SourceByte, DestByte, NewLineToken
-				));
-			}
+			const bool bHasOptimizedHeader = (IsWriterUsingPostSaveTransforms() && DestAbsoluteOffset < HeaderSize);
+			DiffOutputRecorder->RecordDiff(*SectionFilename, LocalOffset, DestAbsoluteOffset, SourceByte, DestByte, bHasOptimizedHeader);
 		}
 		else
 		{
@@ -1021,7 +1331,7 @@ void FAccumulator::CompareWithPreviousForSection(const FPackageData& SourcePacka
 			const FCallstacks::FCallstackData& DifferenceCallstackData = *DifferenceCallstackDataPtr;
 			if (DeterminismManager)
 			{
-				DeterminismManager->RecordExportModified(DifferenceCallstackData.SerializedObjectName);
+				DeterminismManager->RecordExportModified(DifferenceCallstackData.GetObjectName());
 			}
 
 			FString BeforePropertyVal;
@@ -1053,7 +1363,7 @@ void FAccumulator::CompareWithPreviousForSection(const FPackageData& SourcePacka
 							break;
 						}
 						const FCallstacks::FCallstackAtOffset& PreviousCallstack = Callstacks.GetCallstack(CallstackIndex);
-						const FCallstacks::FCallstackData& PreviousCallstackData = Callstacks.GetCallstackData(PreviousCallstack);
+						const FCallstacks::FCallstackData& PreviousCallstackData = *Callstacks.GetCallstackData(PreviousCallstack);
 						if (PreviousCallstackData.SerializedProp != SerProp)
 						{
 							break;
@@ -1083,64 +1393,36 @@ void FAccumulator::CompareWithPreviousForSection(const FPackageData& SourcePacka
 				}
 			}
 
-			FString DiffValues;
-			if (BeforePropertyVal != AfterPropertyVal)
-			{
-				DiffValues = FString::Printf(TEXT("\r\n%sBefore: %s\r\n%sAfter:  %s"),
-					IndentToken, *BeforePropertyVal,
-					IndentToken, *AfterPropertyVal);
-			}
-
-			FString DebugDataStackText;
-			//check for a debug data stack as part of the unique stack entry, and log it out if we find it.
-			FString FullStackText = DifferenceCallstackData.Callstack.Get();
-			int32 DebugDataIndex = FullStackText.Find(ANSI_TO_TCHAR(DebugDataStackMarker), ESearchCase::CaseSensitive);
-			if (DebugDataIndex > 0)
-			{
-				DebugDataStackText = FString::Printf(TEXT("\r\n%s"), IndentToken)
-					+ FullStackText.RightChop(DebugDataIndex + 2);
-			}
-
-			MessageCallback(ELogVerbosity::Warning, FString::Printf(
-				TEXT("%s: Difference at offset %lld (Combined/DiffBreak Offset: %" INT64_FMT "): OnDisk %d != %d InMemory.%s")
-					TEXT("Difference occurs at index %lld within Serialize call at callstack:%s%s%s%s"),
-				*SectionFilename, LocalOffset, DestAbsoluteOffset, SourceByte, DestByte, NewLineToken,
-				DestAbsoluteOffset - CallstackAtOffset.SerializeCallOffset, NewLineToken,
-				*LastDifferenceCallstackDataText, *DiffValues, *DebugDataStackText
-			));
+			DiffOutputRecorder->RecordDiff(*SectionFilename, LocalOffset, DestAbsoluteOffset, SourceByte, DestByte,
+				DestAbsoluteOffset - CallstackAtOffset.SerializeCallOffset,
+				*LastDifferenceCallstackDataText, BeforePropertyVal, AfterPropertyVal, DifferenceCallstackData);
+			DestAbsoluteEndOffsetForActiveDiff = DestAbsoluteEndOffset;
 		}
 
-		MessageCallback(ELogVerbosity::Display, FString::Printf(
-			TEXT("%s: Logging %d bytes around offset: %" INT64_FMT " (%016" INT64_X_FMT ") in the OnDisk package:"),
-			*SectionFilename,
-			BytesToLog, LocalOffset, LocalOffset
-		));
-		TArray<FString> HexDumpLines = FCompressionUtil::HexDumpLines(SourcePackage.Data + SourcePackage.StartOffset,
-			SourcePackage.Size - SourcePackage.StartOffset,
-			LocalOffset - BytesToLog / 2, LocalOffset + BytesToLog / 2);
-		for (FString& Line : HexDumpLines)
-		{
-			MessageCallback(ELogVerbosity::Display, Line);
-		}
+		DiffOutputRecorder->RecordDiffBytes(*SectionFilename, BytesToLog, LocalOffset, SourcePackage, DestPackage);
+	}
 
-		MessageCallback(ELogVerbosity::Display, FString::Printf(
-			TEXT("%s: Logging %d bytes around offset: %" INT64_FMT " (%016" INT64_X_FMT ") in the InMemory package:"),
-			*SectionFilename, BytesToLog, LocalOffset, LocalOffset
-		));
-		HexDumpLines = FCompressionUtil::HexDumpLines(DestPackage.Data + DestPackage.StartOffset,
-			DestPackage.Size - DestPackage.StartOffset,
-			LocalOffset - BytesToLog / 2, LocalOffset + BytesToLog / 2);
-		for (FString& Line : HexDumpLines)
-		{
-			MessageCallback(ELogVerbosity::Display, Line);
-		}
+	if (DestAbsoluteEndOffsetForActiveDiff != -1)
+	{
+		DiffOutputRecorder->ExtendPreviousDiff(ActiveDiffLocalOffset);
+	}
+	if (DestAbsoluteEndOffsetForDuplicateDiff != -1)
+	{
+		DiffOutputRecorder->IncrementPreviousDiff();
+	}
+
+	if (SourceSize != DestSize)
+	{
+		DiffOutputRecorder->RecordSectionSizeMismatch(*SectionFilename, SourceSize, DestSize);
+		int64 SizeDiff = DestPackage.Size - SourcePackage.Size;
+		OutStats.FindOrAdd(AssetClass).DiffSize += SizeDiff;
+		OutStats.FindOrAdd(AssetClass).NumDiffs++;
+		InOutDiffsLogged++;
 	}
 
 	if (MaxDiffsToLog >= 0 && NumDiffsForLogStatLocal > NumDiffsLoggedLocal)
 	{
-		MessageCallback(ELogVerbosity::Warning, FString::Printf(
-			TEXT("%s: %lld difference(s) not logged (first at offset: %lld)."),
-			*SectionFilename, NumDiffsForLogStatLocal - NumDiffsLoggedLocal, FirstUnreportedDiffIndex));
+		DiffOutputRecorder->RecordUnreportedDiffs(*SectionFilename, NumDiffsForLogStatLocal - NumDiffsLoggedLocal, FirstUnreportedDiffIndex);
 	}
 }
 
@@ -1155,7 +1437,7 @@ void FAccumulator::CompareWithPrevious(const TCHAR* CallstackCutoffText, TMap<FN
 	OutStats.FindOrAdd(AssetClass).NewFileTotalSize = LinkerArchive->TotalSize();
 	if (PreviousPackageData.Size == 0)
 	{
-		MessageCallback(ELogVerbosity::Warning, FString::Printf(TEXT("New package: %s"), *Filename));
+		DiffOutputRecorder->RecordNewPackage(*Filename);
 		OutStats.FindOrAdd(AssetClass).DiffSize = OutStats.FindOrAdd(AssetClass).NewFileTotalSize;
 		return;
 	}
@@ -1172,8 +1454,7 @@ void FAccumulator::CompareWithPrevious(const TCHAR* CallstackCutoffText, TMap<FN
 	DestPackage.HeaderSize = HeaderSize;
 	DestPackage.StartOffset = 0;
 
-	MessageCallback(ELogVerbosity::Display, FString::Printf(TEXT("Comparing: %s"), *Filename));
-	MessageCallback(ELogVerbosity::Warning, FString::Printf(TEXT("Asset class: %s"), *AssetClass.ToString()));
+	DiffOutputRecorder->BeginPackage(*Filename, *AssetClass.ToString());
 	if (DeterminismManager)
 	{
 		DeterminismManager->RecordPackageModified(Asset);
@@ -1194,27 +1475,30 @@ void FAccumulator::CompareWithPrevious(const TCHAR* CallstackCutoffText, TMap<FN
 	int32 NumHeaderDiffMessages = 0;
 	FMessageCallback HeaderMessageCallback = [&NumHeaderDiffMessages, this](ELogVerbosity::Type Verbosity, FStringView Message)
 		{
-			MessageCallback(Verbosity, Message);
+			DiffOutputRecorder->GetMessageCallback()(Verbosity, Message);
 			++NumHeaderDiffMessages;
 		};
-	FPackageHeaderData SourceHeader(TEXT("source"), true /* bReadFromPackageStore */, Filename, SourcePackage,
-		PackageHeaderFormat, Globals, HeaderMessageCallback);
-	FPackageHeaderData DestHeader(TEXT("dest"), false /* bReadFromPackageStore */, Filename, DestPackage,
-		PackageHeaderFormat, Globals, HeaderMessageCallback);
+	FDiffOutputRecorder HeaderDiffOutputRecorder(MoveTemp(HeaderMessageCallback), DiffOutputRecorder->GetDetailRecorder());
 
+	FPackageHeaderData SourceHeader(TEXT("source"), true /* bReadFromPackageStore */, Filename, SourcePackage,
+		PackageHeaderFormat, Globals, HeaderDiffOutputRecorder);
+	FPackageHeaderData DestHeader(TEXT("dest"), false /* bReadFromPackageStore */, Filename, DestPackage,
+		PackageHeaderFormat, Globals, HeaderDiffOutputRecorder);
+
+	DiffOutputRecorder->BeginSection(*Filename, EDiffWriterSectionType::Header, SourceHeaderSegment, DestHeaderSegment);
 	CompareWithPreviousForSection(SourceHeaderSegment, DestHeaderSegment, SourceHeader, DestHeader,
 		CallstackCutoffText, NumLoggedDiffs, OutStats, Filename);
 	if (HeaderSize > 0 && OutStats.FindOrAdd(AssetClass).NumDiffs > 0)
 	{
-		DumpPackageHeaderDiffs(SourceHeader, DestHeader, MaxDiffsToLog);
+		DumpPackageHeaderDiffs(SourceHeader, DestHeader, MaxDiffsToLog, *DiffOutputRecorder.Get());
 		// Suppress static analysis warning V547: Expression 'NumHeaderDiffMessages == 0' is always true
 		if (NumHeaderDiffMessages == 0) // -V547
 		{
-			MessageCallback(ELogVerbosity::Warning, FString::Printf(
-				TEXT("%s: headers are different, but DumpPackageHeaderDiffs does not yet implement describing the difference."),
-				*Filename));
+			DiffOutputRecorder->RecordUndiagnosedHeaderDifference(*Filename);
 		}
 	}
+	DiffOutputRecorder->EndSection();
+
 
 	FPackageData SourcePackageExports = SourcePackage;
 	SourcePackageExports.HeaderSize = 0;
@@ -1234,18 +1518,18 @@ void FAccumulator::CompareWithPrevious(const TCHAR* CallstackCutoffText, TMap<FN
 		ExportsFilename = Filename;
 	}
 
+	
+	DiffOutputRecorder->BeginSection(*ExportsFilename, EDiffWriterSectionType::Exports, SourcePackageExports, DestPackageExports);
 	CompareWithPreviousForSection(SourcePackageExports, DestPackageExports, SourceHeader, DestHeader,
 		CallstackCutoffText, NumLoggedDiffs, OutStats, ExportsFilename);
+	DiffOutputRecorder->EndSection();
+
 
 	// Log comparison of the DeterminismHelper diagnostics, if we have any
 	if (DeterminismManager)
 	{
 		FString DeterminismLines = DeterminismManager->GetCurrentPackageDiagnosticsAsText();
-		if (!DeterminismLines.IsEmpty())
-		{
-			DeterminismLines = FString(TEXT("DeterminismHelper Diagnostics:\n") + DeterminismLines);
-			MessageCallback(ELogVerbosity::Display, MoveTemp(DeterminismLines));
-		}
+		DiffOutputRecorder->RecordDeterminismDiagnostics(DeterminismLines);
 	}
 
 	// Optionally save out any differences we detected.
@@ -1310,11 +1594,12 @@ void FAccumulator::CompareWithPrevious(const TCHAR* CallstackCutoffText, TMap<FN
 			}
 			else
 			{
-				MessageCallback(ELogVerbosity::Warning,
+				DiffOutputRecorder->GetMessageCallback()(ELogVerbosity::Warning,
 					FString::Printf(TEXT("Package '%s' doesn't seem to be writing to the Saved directory - skipping writing diff"), *OutputFilename));
 			}
 		}
 	}
+	DiffOutputRecorder->EndPackage(*Filename, SourcePackage, DestPackage, *AssetClass.ToString());
 }
 
 void FAccumulator::GenerateDiffMapForSection(const FPackageData& SourcePackage, const FPackageData& DestPackage,
@@ -1495,6 +1780,123 @@ struct TTableItem
 	}
 };
 
+static bool Equal(const TOptional<FZenPackageVersioningInfo>& SourceInfo, const TOptional<FZenPackageVersioningInfo>& DestInfo)
+{
+	TStringBuilder<256> Message;
+	if (SourceInfo.IsSet() != DestInfo.IsSet())
+	{
+		return false;
+	}
+	else if (!SourceInfo.IsSet())
+	{
+		return true;
+	}
+	else
+	{
+		if (SourceInfo->ZenVersion != DestInfo->ZenVersion)
+		{
+			return false;
+		}
+		if (SourceInfo->PackageVersion != DestInfo->PackageVersion)
+		{
+			return false;
+		}
+		if (SourceInfo->LicenseeVersion != DestInfo->LicenseeVersion)
+		{
+			return false;
+		}
+		for (const FCustomVersion& SrcVersion : SourceInfo->CustomVersions.GetAllVersions())
+		{
+			const FCustomVersion* DestVersion = DestInfo->CustomVersions.GetVersion(SrcVersion.Key);
+			if (!DestVersion)
+			{
+				return false;
+			}
+			else if (SrcVersion.Version != DestVersion->Version)
+			{
+				return false;
+			}
+		}
+		for (const FCustomVersion& DestVersion : DestInfo->CustomVersions.GetAllVersions())
+		{
+			const FCustomVersion* SrcVersion = SourceInfo->CustomVersions.GetVersion(DestVersion.Key);
+			if (!SrcVersion)
+			{
+				return false;
+			}
+		}
+		return true;
+	}
+}
+
+template <typename ContextProvider>
+static void DumpDifferences(ContextProvider& SourceContext, const TCHAR* AssetFilename,
+	const TOptional<FZenPackageVersioningInfo>& SourceInfo, const TOptional<FZenPackageVersioningInfo>& DestInfo)
+{
+	TStringBuilder<256> Message;
+	if (SourceInfo.IsSet() != DestInfo.IsSet())
+	{
+		Message << NewLineToken << TEXT("VersioningInfo present in source package vs not present in dest package.");
+	}
+	else if (SourceInfo.IsSet())
+	{
+		if (SourceInfo->ZenVersion != DestInfo->ZenVersion)
+		{
+			Message << NewLineToken << IndentToken;
+			Message.Appendf(TEXT("-ZenVersion: %u"), (uint32)SourceInfo->ZenVersion);
+			Message << NewLineToken << IndentToken;
+			Message.Appendf(TEXT("+ZenVersion: %u"), (uint32)DestInfo->ZenVersion);
+		}
+		if (SourceInfo->PackageVersion != DestInfo->PackageVersion)
+		{
+			Message << NewLineToken << IndentToken;
+			Message.Appendf(TEXT("-PackageVersion: %d"), (uint32)SourceInfo->PackageVersion.ToValue());
+			Message << NewLineToken << IndentToken;
+			Message.Appendf(TEXT("+PackageVersion: %d"), (uint32)DestInfo->PackageVersion.ToValue());
+		}
+		if (SourceInfo->LicenseeVersion != DestInfo->LicenseeVersion)
+		{
+			Message << NewLineToken << IndentToken;
+			Message.Appendf(TEXT("-LicenseeVersion: %d"), (uint32)SourceInfo->LicenseeVersion);
+			Message << NewLineToken << IndentToken;
+			Message.Appendf(TEXT("+LicenseeVersion: %d"), (uint32)DestInfo->LicenseeVersion);
+		}
+		for (const FCustomVersion& SrcVersion : SourceInfo->CustomVersions.GetAllVersions())
+		{
+			const FCustomVersion* DestVersion = DestInfo->CustomVersions.GetVersion(SrcVersion.Key);
+			if (!DestVersion)
+			{
+				Message << NewLineToken << IndentToken;
+				Message.Appendf(TEXT("-CustomVersion: %s == %d"), *SrcVersion.Key.ToString(), SrcVersion.Version);
+			}
+			else if (SrcVersion.Version != DestVersion->Version)
+			{
+				Message << NewLineToken << IndentToken;
+				Message.Appendf(TEXT("-CustomVersion: %s == %d"), *SrcVersion.Key.ToString(), SrcVersion.Version);
+				Message << NewLineToken << IndentToken;
+				Message.Appendf(TEXT("+CustomVersion: %s == %d"), *DestVersion->Key.ToString(), DestVersion->Version);
+			}
+		}
+		for (const FCustomVersion& DestVersion : DestInfo->CustomVersions.GetAllVersions())
+		{
+			const FCustomVersion* SrcVersion = SourceInfo->CustomVersions.GetVersion(DestVersion.Key);
+			if (!SrcVersion)
+			{
+				Message << NewLineToken << IndentToken;
+				Message.Appendf(TEXT("+CustomVersion: %s == %d"), *DestVersion.Key.ToString(), DestVersion.Version);
+			}
+		}
+	}
+
+	if (Message.Len() == 0)
+	{
+		Message << NewLineToken << IndentToken << TEXT("<Unknown Difference>");
+	}
+	SourceContext.LogMessage(ELogVerbosity::Warning, FString::Printf(
+		TEXT("%s: VersioningInfo is different:%s"),
+		AssetFilename, *Message));
+}
+
 /** Dumps differences between Linker tables */
 template <typename T, typename ContextProvider>
 static void DumpTableDifferences(
@@ -1504,7 +1906,8 @@ static void DumpTableDifferences(
 	TConstArrayView<T> DestTable,
 	const TCHAR* AssetFilename,
 	const TCHAR* ItemName,
-	const int32 MaxDiffsToLog
+	const int32 MaxDiffsToLog,
+	UE::DiffWriter::FDiffOutputRecorder& DiffOutputRecorder
 )
 {
 	FString HumanReadableString;
@@ -1575,16 +1978,8 @@ static void DumpTableDifferences(
 		HumanReadableString += NewLineToken;
 	}
 
-	SourceContext.LogMessage(ELogVerbosity::Warning, FString::Printf(
-		TEXT("%s: %sMap is different (%d %ss in source package vs %d %ss in dest package):%s%s"),		
-		AssetFilename,
-		ItemName,
-		SourceTable.Num(),
-		ItemName,
-		DestTable.Num(),
-		ItemName,
-		NewLineToken,
-		*HumanReadableString));
+
+	DiffOutputRecorder.RecordTableDifferences(AssetFilename, ItemName, SourceTable.Num(), DestTable.Num(), *HumanReadableString);
 }
 
 static void DumpOrderedArrayDifferences(
@@ -1596,7 +1991,8 @@ static void DumpOrderedArrayDifferences(
 	TFunctionRef<void(ELogVerbosity::Type, FString)> LogMessage,
 	const TCHAR* AssetFilename,
 	const TCHAR* ItemName,
-	const int32 MaxDiffsToLog
+	const int32 MaxDiffsToLog,
+	UE::DiffWriter::FDiffOutputRecorder& DiffOutputRecorder
 )
 {
 	FString HumanReadableString;
@@ -1651,16 +2047,11 @@ static void DumpOrderedArrayDifferences(
 		HumanReadableString += NewLineToken;
 	}
 
-	LogMessage(ELogVerbosity::Warning, FString::Printf(
-		TEXT("%s: %sMap is different:%s%s"),
-		AssetFilename,
-		ItemName,
-		NewLineToken,
-		*HumanReadableString));
+	DiffOutputRecorder.RecordTableDifferences(AssetFilename, ItemName, *HumanReadableString);
 }
 
 void DumpPackageHeaderDiffs_LinkerLoad(FPackageHeaderData& SourceHeaderData, FPackageHeaderData& DestHeaderData,
-	const int32 MaxDiffsToLog)
+	const int32 MaxDiffsToLog, UE::DiffWriter::FDiffOutputRecorder& DiffOutputRecorder)
 {
 	SourceHeaderData.Initialize();
 	DestHeaderData.Initialize();
@@ -1672,30 +2063,30 @@ void DumpPackageHeaderDiffs_LinkerLoad(FPackageHeaderData& SourceHeaderData, FPa
 		return;
 	}
 
-	FDiffWriterLinkerLoadHeader SourceContext(SourceLinker, SourceHeaderData.GetMessageCallback());
-	FDiffWriterLinkerLoadHeader DestContext(DestLinker, SourceHeaderData.GetMessageCallback());
+	FDiffWriterLinkerLoadHeader SourceContext(SourceLinker, SourceHeaderData.GetDiffOutputRecorder());
+	FDiffWriterLinkerLoadHeader DestContext(DestLinker, SourceHeaderData.GetDiffOutputRecorder());
 
 	if (SourceLinker->NameMap != DestLinker->NameMap)
 	{
 		DumpTableDifferences<FNameEntryId>(SourceContext, DestContext, SourceLinker->NameMap, DestLinker->NameMap,
-			*AssetFilename, TEXT("Name"), MaxDiffsToLog);
+			*AssetFilename, TEXT("Name"), MaxDiffsToLog, DiffOutputRecorder);
 	}
 
 	if (!SourceContext.IsImportMapIdentical(DestContext))
 	{
 		DumpTableDifferences<FObjectImport>(SourceContext, DestContext, SourceLinker->ImportMap, DestLinker->ImportMap,
-			*AssetFilename, TEXT("Import"), MaxDiffsToLog);
+			*AssetFilename, TEXT("Import"), MaxDiffsToLog, DiffOutputRecorder);
 	}
 
 	if (!SourceContext.IsExportMapIdentical(DestContext))
 	{
 		DumpTableDifferences<FObjectExport>(SourceContext, DestContext, SourceLinker->ExportMap, DestLinker->ExportMap,
-			*AssetFilename, TEXT("Export"), MaxDiffsToLog);
+			*AssetFilename, TEXT("Export"), MaxDiffsToLog, DiffOutputRecorder);
 	}
 }
 
 void DumpPackageHeaderDiffs_ZenPackage(FPackageHeaderData& SourceHeaderData,
-	FPackageHeaderData& DestHeaderData, const int32 MaxDiffsToLog)
+	FPackageHeaderData& DestHeaderData, const int32 MaxDiffsToLog, UE::DiffWriter::FDiffOutputRecorder& DiffOutputRecorder)
 {
 	SourceHeaderData.Initialize();
 	DestHeaderData.Initialize();
@@ -1732,19 +2123,24 @@ void DumpPackageHeaderDiffs_ZenPackage(FPackageHeaderData& SourceHeaderData,
 	Algo::Sort(SourceNames, StringSortByNoCaseThenCase);
 	Algo::Sort(DestNames, StringSortByNoCaseThenCase);
 
+	if (!Equal(SourceHeader.GetPackageHeader().VersioningInfo, DestHeader.GetPackageHeader().VersioningInfo))
+	{
+		DumpDifferences(SourceHeader, *AssetFilename, SourceHeader.GetPackageHeader().VersioningInfo,
+			DestHeader.GetPackageHeader().VersioningInfo);
+	}
 	bool bFoundDifferenceInLinkerTableData = false;
 	if (!SourceHeader.IsNameMapIdentical(DestHeader, SourceNames, DestNames))
 	{
 		bFoundDifferenceInLinkerTableData = true;
 		DumpTableDifferences<FString>(SourceHeader, DestHeader, SourceNames, DestNames,
-			*AssetFilename, TEXT("Name"), MaxDiffsToLog);
+			*AssetFilename, TEXT("Name"), MaxDiffsToLog, DiffOutputRecorder);
 	}
 
 	if (!SourceHeader.IsImportMapIdentical(DestHeader))
 	{
 		bFoundDifferenceInLinkerTableData = true;
 		DumpTableDifferences<FPackageObjectIndex>(SourceHeader, DestHeader, SourceHeader.GetPackageHeader().ImportMap,
-			DestHeader.GetPackageHeader().ImportMap, *AssetFilename, TEXT("Import"), MaxDiffsToLog);
+			DestHeader.GetPackageHeader().ImportMap, *AssetFilename, TEXT("Import"), MaxDiffsToLog, DiffOutputRecorder);
 	}
 
 	if (!SourceHeader.IsExportMapIdentical(DestHeader))
@@ -1765,7 +2161,7 @@ void DumpPackageHeaderDiffs_ZenPackage(FPackageHeaderData& SourceHeaderData,
 			DestIndices.Add(FZenHeaderIndexIntoExportMap{ N });
 		}
 		DumpTableDifferences<FZenHeaderIndexIntoExportMap>(SourceHeader, DestHeader, SourceIndices, DestIndices,
-			*AssetFilename, TEXT("Export"), MaxDiffsToLog);
+			*AssetFilename, TEXT("Export"), MaxDiffsToLog, DiffOutputRecorder);
 	}
 
 	// Don't show differences in the dependency data if we found differences in the names/imports/exports data,
@@ -1793,7 +2189,7 @@ void DumpPackageHeaderDiffs_ZenPackage(FPackageHeaderData& SourceHeaderData,
 				{
 					SourceHeader.LogMessage(Verbosity, Message);
 				},
-				*AssetFilename, TEXT("ExportBundles"), MaxDiffsToLog);
+				*AssetFilename, TEXT("ExportBundles"), MaxDiffsToLog, DiffOutputRecorder);
 		}
 		if (!SourceHeader.IsDependencyBundlesIdentical(DestHeader))
 		{
@@ -1815,21 +2211,21 @@ void DumpPackageHeaderDiffs_ZenPackage(FPackageHeaderData& SourceHeaderData,
 				{
 					SourceHeader.LogMessage(Verbosity, Message);
 				},
-				*AssetFilename, TEXT("DependencyBundles"), MaxDiffsToLog);
+				*AssetFilename, TEXT("DependencyBundles"), MaxDiffsToLog, DiffOutputRecorder);
 		}
 	}
 }
 
 void DumpPackageHeaderDiffs(FPackageHeaderData& SourceHeaderData, FPackageHeaderData& DestHeaderData,
-	const int32 MaxDiffsToLog)
+	const int32 MaxDiffsToLog, UE::DiffWriter::FDiffOutputRecorder& DiffOutputRecorder)
 {
 	switch (SourceHeaderData.GetFormat())
 	{
 	case EPackageHeaderFormat::PackageFileSummary:
-		DumpPackageHeaderDiffs_LinkerLoad(SourceHeaderData, DestHeaderData, MaxDiffsToLog);
+		DumpPackageHeaderDiffs_LinkerLoad(SourceHeaderData, DestHeaderData, MaxDiffsToLog, DiffOutputRecorder);
 		break;
 	case EPackageHeaderFormat::ZenPackageSummary:
-		DumpPackageHeaderDiffs_ZenPackage(SourceHeaderData, DestHeaderData, MaxDiffsToLog);
+		DumpPackageHeaderDiffs_ZenPackage(SourceHeaderData, DestHeaderData, MaxDiffsToLog, DiffOutputRecorder);
 		break;
 	default:
 		unimplemented();
@@ -1838,12 +2234,12 @@ void DumpPackageHeaderDiffs(FPackageHeaderData& SourceHeaderData, FPackageHeader
 
 FPackageHeaderData::FPackageHeaderData(const TCHAR* InName, bool bInReadFromPackageStore,
 	const FString& InAssetFilename, const FPackageData& InPackageData, EPackageHeaderFormat InFormat,
-	FAccumulatorGlobals& InGlobals, FMessageCallback& InMessageCallback)
+	FAccumulatorGlobals& InGlobals, FDiffOutputRecorder& InDiffOutputRecorder)
 	: Name(InName)
 	, AssetFilename(InAssetFilename)
 	, PackageData(InPackageData)
 	, Globals(InGlobals)
-	, MessageCallback(InMessageCallback)
+	, DiffOutputRecorder(InDiffOutputRecorder)
 	, Format(InFormat)
 	, bReadFromPackageStore(bInReadFromPackageStore)
 {
@@ -1897,7 +2293,7 @@ void FPackageHeaderData::Initialize()
 		break;
 	}
 	case EPackageHeaderFormat::ZenPackageSummary:
-		ZenHeader = MakeUnique<FDiffWriterZenHeader>(Globals, MessageCallback, bReadFromPackageStore, PackageData,
+		ZenHeader = MakeUnique<FDiffWriterZenHeader>(Globals, DiffOutputRecorder, bReadFromPackageStore, PackageData,
 			AssetFilename, Name);
 		break;
 	default:
@@ -1931,9 +2327,9 @@ FAccumulatorGlobals& FPackageHeaderData::GetGlobals() const
 	return Globals;
 }
 
-FMessageCallback& FPackageHeaderData::GetMessageCallback() const
+FDiffOutputRecorder& FPackageHeaderData::GetDiffOutputRecorder() const
 {
-	return MessageCallback;
+	return DiffOutputRecorder;
 }
 
 FDiffWriterZenHeader& FPackageHeaderData::GetZenHeader() const

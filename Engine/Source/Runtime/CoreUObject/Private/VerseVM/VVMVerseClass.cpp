@@ -7,12 +7,14 @@
 #include "Logging/LogMacros.h"
 #include "UObject/AssetRegistryTagsContext.h"
 #include "UObject/CoreRedirects.h"
+#include "UObject/ObjectInstancingGraph.h"
 #include "UObject/ObjectSaveContext.h"
 #include "UObject/PropertyOptional.h"
 #include "UObject/UObjectThreadContext.h"
 #include "UObject/UnrealType.h"
 #include "VerseVM/VVMCVars.h"
 #include "VerseVM/VVMEngineEnvironment.h"
+#include "VerseVM/VVMInstantiationContext.h"
 #include "VerseVM/VVMNames.h"
 #include "VerseVM/VVMPackageName.h"
 #include "VerseVM/VVMVerse.h"
@@ -52,7 +54,7 @@ const FName UVerseClass::PackageVersePathTagName("PackageVersePath");
 const FName UVerseClass::PackageRelativeVersePathTagName("PackageRelativeVersePath");
 const FName UVerseClass::InitCDOFunctionName(TEXT("$InitCDO"));
 const FName UVerseClass::StructPaddingDummyName(TEXT("$StructPaddingDummy"));
-UVerseClass::FOnPropertyRemoved UVerseClass::OnPropertyRemoved;
+const FTopLevelAssetPath UVerseClass::VerseClassTopLevelAssetPath(FName("/Script/CoreUObject"), FName("VerseClass"));
 
 UVerseClass::UVerseClass(
 	EStaticConstructor,
@@ -133,26 +135,12 @@ void UVerseClass::Link(FArchive& Ar, bool bRelinkExistingProperties)
 
 	// Properties which represent native C++ members need to be removed from the
 	// destruct chain, as they will be destructed by the native C++ destructor.
-	bool bPropertiesChanged = false;
-
 	UEProperty_Private::FPropertyListBuilderDestructorLink DestructorLinkBuilder(&DestructorLink);
-	for (FProperty* Prop = DestructorLinkBuilder.GetListStart(); Prop;)
-	{
-		FProperty* NextProp = DestructorLinkBuilder.GetNext(*Prop);
-
+	bool bPropertiesChanged = DestructorLinkBuilder.RemoveAll([](FProperty* Prop) {
 		const UVerseClass* SolOwnerClass = Cast<UVerseClass>(Prop->GetOwnerClass());
-		if (SolOwnerClass && (SolOwnerClass->SolClassFlags & VCLASS_NativeBound) != EVerseClassFlags::VCLASS_None)
-		{
-			// property should be removed from linked list
-			DestructorLinkBuilder.Remove(*Prop);
-			bPropertiesChanged = true;
-		}
+		return SolOwnerClass && SolOwnerClass->IsNativeBound();
+	}) != 0;
 
-		Prop = NextProp;
-	}
-
-	// Only do this for classes we're loading from disk/file -- in-memory generated ones
-	// have these functions executed for them via Verse::FUObjectGenerator or FVerseVMAssembler
 	if (HasAnyFlags(RF_WasLoaded))
 	{
 #if WITH_VERSE_BPVM
@@ -171,13 +159,25 @@ void UVerseClass::Link(FArchive& Ar, bool bRelinkExistingProperties)
 
 #if WITH_VERSE_VM || defined(__INTELLISENSE__)
 		Verse::FAllocationContext Context = Verse::FAllocationContextPromise{};
-		Class->CreateShapeForExistingUStruct(Context);
-#endif
 
+		V_DIE_UNLESS_MSG(Class, "Missing VClass for %s. This class should have been created in-memory from a VClass, not loaded from a cooked package.", *GetFullName());
+		SetShape(Context, Class->CreateShapeForExistingUStruct(Context));
+
+		V_DIE_UNLESS(ConstructedDefaultObject.CanDefQuickly());
+		ConstructedDefaultObject.Set(Context, GetDefaultObject());
+#endif
+	}
+
+#if WITH_VERSE_BPVM
+	// Only do this for classes we're loading from disk/file -- in-memory generated ones
+	// do this in Verse::FUObjectGenerator
+	if (HasAnyFlags(RF_WasLoaded))
+#endif
+	{
 		// For native classes, we need to bind them explicitly here -- we need to do it
 		// after Super::Link() (so it can find named properties/functions), but before
 		// CDO creation (since binding can affect property offsets and class size).
-		if ((SolClassFlags & VCLASS_NativeBound) != EVerseClassFlags::VCLASS_None)
+		if (IsNativeBound())
 		{
 			Verse::IEngineEnvironment* Environment = Verse::VerseVM::GetEngineEnvironment();
 			ensure(Environment);
@@ -203,7 +203,6 @@ void UVerseClass::Link(FArchive& Ar, bool bRelinkExistingProperties)
 #endif
 	}
 
-#if WITH_VERSE_BPVM
 	// Manually build token stream for Solaris classes but only when linking cooked classes or
 	// when linking a duplicated class during class reinstancing.
 	// However, when classes are first created (from script source) this happens in
@@ -212,21 +211,37 @@ void UVerseClass::Link(FArchive& Ar, bool bRelinkExistingProperties)
 	{
 		AssembleReferenceTokenStream(bPropertiesChanged || bRelinkExistingProperties);
 	}
-#endif
+
+	// Default to the CVar setting for whether or not this class should use dynamic instancing.
+	// Note that for backwards compatibility with existing live projects, we may need to disable
+	// this below, depending on whether the class was compiled using instanced reference semantics.
+	bNeedsDynamicSubobjectInstancing = Verse::CVarUseDynamicSubobjectInstancing.GetValueOnAnyThread();
+
+	// This trait is set if the class is using explicit instanced reference semantics on its
+	// generated object properties. Note that this differs from 'CLASS_HasInstancedReference'
+	// which is used by engine code to signal the class *may* reference an instanced subobject.
+	//
+	// If this type was generated using explicit instanced reference semantics, disallow dynamic
+	// subobject instancing at runtime to ensure backwards compatibility with legacy script code.
+	const bool bHasInstancedPropertySemantics = HasInstancedSemantics();
+	if (bHasInstancedPropertySemantics
+		&& bNeedsDynamicSubobjectInstancing)
+	{
+		bNeedsDynamicSubobjectInstancing = false;
+	}
 
 	// If a class is compiled w/ support for dynamic references, but dynamic subobject instancing is disabled
 	// for Verse types at runtime, fall back to forcing explicit instancing flags on all reference properties.
 	// This makes it possible to patch dynamic instancing off at link time to avoid re-cooking engine content.
 	if (HasAnyFlags(RF_WasLoaded))
 	{
-		const bool bHasDynamicInstancedReferenceSupport = SupportsDynamicInstancedReference();
-		const bool bIsDynamicSubobjectInstancingEnabled = Verse::CVarUseDynamicSubobjectInstancing.GetValueOnAnyThread();
+		const bool bHasDynamicInstancedReferenceSupport = !bHasInstancedPropertySemantics;
 		if (bHasDynamicInstancedReferenceSupport
-			&& !bIsDynamicSubobjectInstancingEnabled)
+			&& !bNeedsDynamicSubobjectInstancing)
 		{
 			DisableDynamicInstancedReferenceSupport();
 		}
-#if WITH_EDITOR
+#if WITH_EDITOR && !UE_BUILD_SHIPPING
 		else
 		{
 			// In this case, dynamic subobject instancing is enabled, but the (cooked) class may have been packaged
@@ -234,7 +249,7 @@ void UVerseClass::Link(FArchive& Ar, bool bRelinkExistingProperties)
 			// Note: This is restricted to the editor context, because we only need it to support testing/iteration,
 			// where we might be running the editor against engine data (e.g. VNI types) cooked w/ the CVar turned off.
 			if (!bHasDynamicInstancedReferenceSupport
-				&& bIsDynamicSubobjectInstancingEnabled)
+				&& bNeedsDynamicSubobjectInstancing)
 			{
 				EnableDynamicInstancedReferenceSupport();
 			}
@@ -259,12 +274,6 @@ void UVerseClass::PreloadChildren(FArchive& Ar)
 #endif
 }
 
-FProperty* UVerseClass::CustomFindProperty(const FName InName) const
-{
-	OnPropertyRemoved.Broadcast(this, InName);
-	return nullptr;
-}
-
 FString UVerseClass::GetAuthoredNameForField(const FField* Field) const
 {
 	if (Field)
@@ -284,17 +293,6 @@ FString UVerseClass::GetAuthoredNameForField(const FField* Field) const
 	}
 
 	return Super::GetAuthoredNameForField(Field);
-}
-
-bool UVerseClass::SupportsDynamicInstancedReference() const
-{
-	// This trait is set if the class is using explicit instanced reference semantics on its
-	// generated object properties. Note that this differs from 'CLASS_HasInstancedReference'
-	// which is used by engine code to signal the class may reference an instanced subobject.
-	//
-	// If this type was generated using explicit instanced reference semantics, disallow dynamic
-	// subobject instancing at runtime to ensure backwards compatibility with legacy script code.
-	return !HasInstancedSemantics();
 }
 
 bool UVerseClass::IsAsset() const
@@ -322,7 +320,7 @@ void UVerseClass::GetPreloadDependencies(TArray<UObject*>& OutDeps)
 	// For natively-bound classes, we need their coroutine objects serialized first,
 	// because we bind on Link() (called during Serialize()) and native binding
 	// for a class will binds its coroutine task objects at the same time.
-	if ((SolClassFlags & VCLASS_NativeBound) != EVerseClassFlags::VCLASS_None)
+	if (IsNativeBound())
 	{
 		for (UVerseClass* TaskClass : TaskClasses)
 		{
@@ -395,15 +393,13 @@ void UVerseClass::PostInitInstance(UObject* InObj, FObjectInstancingGraph* Insta
 
 	if (NeedsInit(InObj))
 	{
-		// #jira SOL-6303: What should we do with a failing transaction?
-		AutoRTFM::Transact([this, InObj, InstanceGraph] {
-			CallInitInstanceFunctions(InObj, InstanceGraph);
-		});
-
+		CallInitInstanceFunctions(InObj, InstanceGraph);
 		AddSessionVars(InObj);
 	}
 
+#if WITH_VERSE_BPVM
 	AddPersistentVars(InObj);
+#endif
 }
 
 void UVerseClass::PostLoadInstance(UObject* InObj)
@@ -418,12 +414,8 @@ void UVerseClass::PostLoadInstance(UObject* InObj)
 	// For VerseVM: The loaded object should already contain everything it needs
 	// and additionally calling the constructor should not be necessary
 #if WITH_VERSE_BPVM
-	// #jira SOL-6303: What should we do with a failing transaction?
-	AutoRTFM::Transact([this, InObj] {
-		CallInitInstanceFunctions(InObj, nullptr);
-	});
+	CallInitInstanceFunctions(InObj, nullptr);
 #endif
-
 	AddSessionVars(InObj);
 }
 
@@ -565,6 +557,7 @@ const TCHAR* UVerseClass::GetPrefixCPP() const
 	return TEXT("");
 }
 
+#if WITH_VERSE_BPVM
 void UVerseClass::AddPersistentVars(UObject* InObj)
 {
 	// UHT generated types will need to be constructed prior to the engine environment.  So only call if we have these vars
@@ -575,6 +568,7 @@ void UVerseClass::AddPersistentVars(UObject* InObj)
 		Environment->AddPersistentVars(InObj, PersistentVars);
 	}
 }
+#endif
 
 void UVerseClass::AddSessionVars(UObject* InObj)
 {
@@ -624,14 +618,18 @@ void UVerseClass::PreSave(FObjectPreSaveContext ObjectSaveContext)
 
 void UVerseClass::CallInitInstanceFunctions(UObject* InObj, FObjectInstancingGraph* InstanceGraph)
 {
+	if (!Verse::FInstantiationScope::Context.bCallInitInstanceFunctions)
+	{
+		return;
+	}
+
 #if WITH_EDITOR
 	InObj->SetFlags(RF_Transactional);
 #endif
 
-	if (InObj->HasAnyFlags(RF_ClassDefaultObject | RF_ArchetypeObject | RF_BeingRegenerated))
+	if (InObj->HasAnyFlags(RF_ClassDefaultObject | RF_ArchetypeObject))
 	{
 		// The construction of the CDO should not invoke class blocks.
-		// RF_BeingRegenerated being set means that this object is constructed via the interpreter loop which will take care of initialization itself.
 		return;
 	}
 	if (InstanceGraph && InObj == InstanceGraph->GetDestinationRoot())
@@ -655,29 +653,51 @@ void UVerseClass::CallInitInstanceFunctions(UObject* InObj, FObjectInstancingGra
 
 		// DANGER ZONE: We're allowing VM code to potentially run during post load so fingers crossed it has no side effects
 		TGuardValue<bool> GuardIsRoutingPostLoad(FUObjectThreadContext::Get().IsRoutingPostLoad, false);
-		InObj->ProcessEvent(InitInstanceFunction, nullptr);
+		if (AutoRTFM::IsClosed())
+		{
+			InObj->ProcessEvent(InitInstanceFunction, nullptr);
+		}
+		else
+		{
+			// Ideally we would assert !AutoRTFM::IsTransactional() here, but some systems (predicts, persistence/session tests)
+			// create UObjects in the open during transactions. Starting a new transaction for those particular cases works.
+
+			// #jira SOL-6303: What should we do with a failing transaction?
+			UE_AUTORTFM_TRANSACT
+			{
+				InObj->ProcessEvent(InitInstanceFunction, nullptr);
+			};
+		}
 	}
 
 	CallPropertyInitInstanceFunctions(InObj, InstanceGraph);
-#else
-	// DANGER ZONE: We're allowing VM code to potentially run during post load so fingers crossed it has no side effects
-	Verse::FRunningContext Context = Verse::FRunningContextPromise{};
+#endif
+#if WITH_VERSE_VM || defined(__INTELLISENSE__)
 	Verse::FOpResult OpResult{Verse::FOpResult::Error};
-	if (Class)
-	{
-		AutoRTFM::Open([&] {
-			Context.EnterVM([&] {
-				Verse::VNativeConstructorWrapper& WrappedObject = Verse::VNativeConstructorWrapper::New(Context, *InObj);
-				OpResult = Class->GetConstructor().InvokeWithSelf(Context, Verse::VValue(WrappedObject), {/*SkipSupers = */ {}, /*SkipBlocks = */ {}});
-			});
+	AutoRTFM::Open([&] {
+		Verse::FRunningContext Context = Verse::FRunningContextPromise{};
+		Context.EnterVM([&] {
+			Verse::VNativeConstructorWrapper& WrappedObject = Verse::VNativeConstructorWrapper::New(Context, *InObj);
+			Verse::VShape& ClassShape = Shape.Get(Context).StaticCast<Verse::VShape>();
+			Verse::VBitMap CreatedFields(Context, ClassShape.Fields.GetMaxIndex());
+			for (auto It = ClassShape.CreateFieldsIterator(); It; ++It)
+			{
+				if (It->Value.IsProperty())
+				{
+					CreatedFields.SetBit(Context, ClassShape.GetFieldIndex(It->Key));
+				}
+			}
+			WrappedObject.SetEmergentType(Context, Verse::VEmergentType::New(Context, WrappedObject.GetEmergentType(), &CreatedFields));
+			Verse::VFunction::Args Arguments{
+				/*CreateFieldToken = */ Verse::VValue::CreateFieldMarker(),
+				/*OutConstructedToken = */ Verse::VValue::ConstructedMarker(),
+				/*InConstructedToken = */ Verse::VValue::ConstructedMarker(),
+				/*SkipBlocks = */ {},
+				/*InitSuper = */ {}};
+			OpResult = Class->GetConstructor().InvokeWithSelf(Context, Verse::VValue(WrappedObject), MoveTemp(Arguments));
 		});
-		ensure(OpResult.IsReturn());
-	}
-	else
-	{
-		// Only instances of UClasses are allowed to not have a VClass
-		ensure(InObj->IsA<UClass>());
-	}
+	});
+	ensure(OpResult.IsReturn());
 #endif
 }
 
@@ -692,7 +712,21 @@ void UVerseClass::CallPropertyInitInstanceFunctions(UObject* InObj, FObjectInsta
 			UVerseStruct* SolarisStruct = Cast<UVerseStruct>(StructProperty->Struct);
 			if (SolarisStruct && SolarisStruct->InitFunction && SolarisStruct->ModuleClass && (!InstanceGraph || !InstanceGraph->IsPropertyInSubobjectExclusionList(Property)))
 			{
-				SolarisStruct->ModuleClass->GetDefaultObject()->ProcessEvent(SolarisStruct->InitFunction, StructProperty->ContainerPtrToValuePtr<void>(InObj));
+				UObject* ModuleCDO = SolarisStruct->ModuleClass->GetDefaultObject();
+				void* Data = StructProperty->ContainerPtrToValuePtr<void>(InObj);
+				if (AutoRTFM::IsClosed())
+				{
+					ModuleCDO->ProcessEvent(SolarisStruct->InitFunction, Data);
+				}
+				else
+				{
+					// #jira SOL-6303: What should we do with a failing transaction?
+					check(!AutoRTFM::IsTransactional());
+					UE_AUTORTFM_TRANSACT
+					{
+						ModuleCDO->ProcessEvent(SolarisStruct->InitFunction, Data);
+					};
+				}
 			}
 		}
 	}
@@ -738,7 +772,7 @@ void GenerateSubobjectName(FString& OutName, const FString& InPrefix, const FPro
 void RenameSubobject(UObject* Subobject, const FString& InName)
 {
 	const ERenameFlags RenameFlags = REN_DoNotDirty | REN_DontCreateRedirectors | REN_NonTransactional;
-	UObject* ExistingSubobject = StaticFindObjectFast(UObject::StaticClass(), Subobject->GetOuter(), *InName, false);
+	UObject* ExistingSubobject = StaticFindObjectFast(UObject::StaticClass(), Subobject->GetOuter(), *InName, EFindObjectFlags::None);
 	if (ExistingSubobject && ExistingSubobject != Subobject)
 	{
 		// ExistingSubobject is an object with the same name and outer as the subobject currently assigned to the property we're traversing
@@ -902,6 +936,118 @@ void TraverseSubobjectsInternal(UObject* InObject, void* ContainerPtr, FProperty
 			TraverseSubobjectsInternal(InObject, ValueAddress, ValueProp, NewPrefix, Operation, Flags);
 		}
 	}
+#if WITH_VERSE_VM || defined(__INTELLISENSE__)
+	else if (FVRestValueProperty* ValueProp = CastField<FVRestValueProperty>(RefProperty))
+	{
+		Verse::FRunningContext Context = Verse::FRunningContextPromise{};
+
+		auto TraverseValue = [InObject, &Operation, Flags, bShouldGenerateSubobjectName, ValueProp, Context](
+								 auto& TraverseValue, const FString& Prefix, int32 Index, Verse::VValue Value) -> void {
+			if (UObject* Subobject = Value.ExtractUObject())
+			{
+				if (Subobject->GetOuter() == InObject)
+				{
+					FString CanonicalSubobjectName;
+
+					if (bShouldGenerateSubobjectName)
+					{
+						GenerateSubobjectName(CanonicalSubobjectName, Prefix, ValueProp, Index);
+					}
+
+					Operation(Subobject, CanonicalSubobjectName);
+				}
+			}
+			else if (Verse::VArrayBase* Array = Value.DynamicCast<Verse::VArrayBase>())
+			{
+				for (int32 ElementIndex = 0; ElementIndex < Array->Num(); ++ElementIndex)
+				{
+					FString NewPrefix;
+
+					if (bShouldGenerateSubobjectName)
+					{
+						GenerateSubobjectName(NewPrefix, Prefix, ValueProp, ElementIndex);
+					}
+
+					TraverseValue(TraverseValue, NewPrefix, 0, Array->GetValue(ElementIndex));
+				}
+			}
+			else if (Verse::VMapBase* Map = Value.DynamicCast<Verse::VMapBase>())
+			{
+				int32 ElementIndex = 0;
+				for (TPair<Verse::VValue, Verse::VValue> Pair : *Map)
+				{
+					FString NewPrefix;
+
+					if (bShouldGenerateSubobjectName)
+					{
+						GenerateSubobjectName(NewPrefix, Prefix, ValueProp, ElementIndex);
+					}
+
+					TraverseValue(TraverseValue, NewPrefix + TEXT("_Key"), 0, Pair.Key);
+					TraverseValue(TraverseValue, NewPrefix + TEXT("_Value"), 0, Pair.Value);
+
+					++ElementIndex;
+				}
+			}
+			else if (Verse::VNativeStruct* NativeStruct = Value.DynamicCast<Verse::VNativeStruct>())
+			{
+				FString NewPrefix;
+
+				if (bShouldGenerateSubobjectName)
+				{
+					GenerateSubobjectName(NewPrefix, Prefix, ValueProp, Index);
+				}
+
+				void* StructAddress = NativeStruct->GetStruct();
+				UScriptStruct* ScriptStruct = Verse::VNativeStruct::GetUScriptStruct(*NativeStruct->GetEmergentType());
+				TraverseSubobjectsInternal(InObject, StructAddress, ScriptStruct, NewPrefix, Operation, Flags);
+			}
+			else if (Verse::VValueObject* Struct = Value.DynamicCast<Verse::VValueObject>(); Struct && Struct->IsStruct())
+			{
+				FString NewPrefix;
+
+				if (bShouldGenerateSubobjectName)
+				{
+					GenerateSubobjectName(NewPrefix, Prefix, ValueProp, Index);
+				}
+
+				Verse::VEmergentType& EmergentType = *Struct->GetEmergentType();
+				for (auto It = EmergentType.Shape->CreateFieldsIterator(); It; ++It)
+				{
+					Verse::FOpResult LoadResult = Struct->LoadField(Context, *It->Key);
+					V_DIE_UNLESS(LoadResult.IsReturn());
+
+					// TODO: Compute the property name for It->Key and incorporate it into NewPrefix.
+					TraverseValue(TraverseValue, NewPrefix, 0, LoadResult.Value);
+				}
+			}
+			else if (Verse::VOption* Option = Value.DynamicCast<Verse::VOption>())
+			{
+				FString NewPrefix;
+
+				if (bShouldGenerateSubobjectName)
+				{
+					GenerateSubobjectName(NewPrefix, Prefix, ValueProp, Index);
+				}
+
+				TraverseValue(TraverseValue, NewPrefix, 0, Option->GetValue());
+			}
+		};
+
+		for (int32 Index = 0; Index < ValueProp->ArrayDim; ++Index)
+		{
+			void* Address = ValueProp->ContainerPtrToValuePtr<void>(ContainerPtr, Index);
+			Verse::VRestValue RestValue = ValueProp->GetPropertyValue(Address);
+			Verse::VValue Value = RestValue.Get(Context);
+			if (Verse::VRef* Ref = Value.DynamicCast<Verse::VRef>())
+			{
+				Value = Ref->Get(Context).Follow();
+			}
+
+			TraverseValue(TraverseValue, Prefix, Index, Value);
+		}
+	}
+#endif
 }
 
 void TraverseSubobjectsInternal(UObject* InObject, void* ContainerPtr, UStruct* Struct, const FString& Prefix, const TFunctionRef<void(UObject* /*Subobject*/, const FString& /*CanonicalSubobjectName*/)> Operation, ETraverseSubobjectsFlag Flags)
@@ -1040,11 +1186,22 @@ FVerseFunctionDescriptor UVerseClass::FindVerseFunctionByDisplayName(UObject* Ob
 #endif // WITH_VERSE_BPVM
 
 #if WITH_VERSE_VM || defined(__INTELLISENSE__)
+void UVerseClass::SetShape(Verse::FAllocationContext Context, Verse::VShape* InShape)
+{
+	V_DIE_UNLESS(Shape.CanDefQuickly());
+	if (GUObjectArray.IsDisregardForGC(this))
+	{
+		InShape->AddRef(Context);
+	}
+	Shape.Set(Context, *InShape);
+}
+
 void UVerseClass::AddReferencedObjects(UObject* InThis, FReferenceCollector& Collector)
 {
 	Super::AddReferencedObjects(InThis, Collector);
 	UVerseClass* This = static_cast<UVerseClass*>(InThis);
 	Collector.AddReferencedVerseValue(This->Shape);
+	Collector.AddReferencedVerseValue(This->ConstructedDefaultObject);
 }
 #endif
 
@@ -1220,7 +1377,7 @@ void ClearInstancedObjectPropertyFlags(FProperty* RefProp)
 void UVerseClass::EnableDynamicInstancedReferenceSupport()
 {
 	// Nothing to do if already enabled.
-	if (SupportsDynamicInstancedReference())
+	if (!HasInstancedSemantics())
 	{
 		return;
 	}
@@ -1234,14 +1391,17 @@ void UVerseClass::EnableDynamicInstancedReferenceSupport()
 		}
 	}
 
-	// Signal that this class no longer has explicitly-instanced properties and now supports dynamic instancing.
+	// Signal that this class no longer has instanced semantics.
 	SolClassFlags &= ~VCLASS_HasInstancedSemantics;
+
+	// This class now requires dynamic instancing.
+	bNeedsDynamicSubobjectInstancing = true;
 }
 
 void UVerseClass::DisableDynamicInstancedReferenceSupport()
 {
 	// Nothing to do if already disabled.
-	if (!SupportsDynamicInstancedReference())
+	if (HasInstancedSemantics())
 	{
 		return;
 	}
@@ -1255,13 +1415,21 @@ void UVerseClass::DisableDynamicInstancedReferenceSupport()
 		}
 	}
 
-	// Signal that this class now has explicitly-instanced properties and no longer supports dynamic instancing.
+	// Signal that this class now has explicitly-instanced properties.
 	SolClassFlags |= VCLASS_HasInstancedSemantics;
+
+	// This class no longer requires dynamic instancing.
+	bNeedsDynamicSubobjectInstancing = false;
 }
 
 UVerseClass::FStaleClassInfo UVerseClass::ResetUHTNative()
 {
 	check(IsUHTNative());
+
+#if WITH_VERSE_VM || defined(__INTELLISENSE__)
+	Shape.Reset(0);
+	ConstructedDefaultObject.Reset(0);
+#endif
 
 	FStaleClassInfo StaleState;
 	StaleState.SourceClass = this;
@@ -1352,8 +1520,7 @@ void UVerseClass::BindVerseCoroClass(const char* DecoratedFunctionName, FNativeF
 #if WITH_VERSE_VM || defined(__INTELLISENSE__)
 void UVerseClass::SetVerseCallableThunks(const FVerseCallableThunk* InThunks, uint32 NumThunks)
 {
-	VerseCallableThunks.Empty();
-	VerseCallableThunks.Append(InThunks, NumThunks);
+	VerseCallableThunks = TConstArrayView<FVerseCallableThunk>(InThunks, NumThunks);
 }
 #endif
 

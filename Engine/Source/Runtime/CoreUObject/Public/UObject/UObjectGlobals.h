@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include "Concepts/SameAs.h"
 #include "Containers/Array.h"
 #include "Containers/ArrayView.h"
 #include "Containers/ContainerAllocationPolicies.h"
@@ -36,6 +37,7 @@
 #include "Templates/UnrealTemplate.h"
 #include "Templates/IsTObjectPtr.h"
 #include "Traits/IsCharEncodingCompatibleWith.h"
+#include "UObject/FindObjectFlags.h"
 #include "UObject/NameTypes.h"
 #include "UObject/ObjectMacros.h"
 #include "UObject/ObjectHandle.h"
@@ -252,6 +254,7 @@ COREUOBJECT_API TArray<const TCHAR*> ParsePropertyFlags(EPropertyFlags Flags);
 
 /** Returns the transient top-level package, which is useful for temporarily storing objects that should never be saved */
 COREUOBJECT_API UPackage* GetTransientPackage();
+COREUOBJECT_API UObject* GetTransientPackageAsObject();
 
 /** Returns an object in the transient package which respects the rules of Within */
 COREUOBJECT_API UObject* GetTransientOuterForRename(UClass* ForClass);
@@ -301,30 +304,19 @@ COREUOBJECT_API int32 UpdateSuffixForNextNewObject(UObject* Parent, const UClass
  * @param	Class			The to be found object's class
  * @param	InOuter			Outer object to look inside, if null this will only look for top level packages
  * @param	InName			Object name to look for relative to InOuter
- * @param	bExactClass		Whether to require an exact match with the passed in class
- * @param	bAnyPackage		Whether to look in any package
+ * @param	Flags			Flags which control the search
  * @param	ExclusiveFlags	Ignores objects that contain any of the specified exclusive flags
  * @param	ExclusiveInternalFlags  Ignores objects that contain any of the specified internal exclusive flags
  *
  * @return	Returns a pointer to the found object or null if none could be found
  */
-UE_DEPRECATED(5.1, "Support for searching for objects in ANY_PACKAGE has been deprecated. Please provide the actual Outer of an object you want to find.")
-COREUOBJECT_API UObject* StaticFindObjectFast(UClass* Class, UObject* InOuter, FName InName, bool bExactClass, bool bAnyPackage, EObjectFlags ExclusiveFlags = RF_NoFlags, EInternalObjectFlags ExclusiveInternalFlags = EInternalObjectFlags::None);
-
-/**
- * Fast version of StaticFindObject that relies on the passed in FName being the object name without any group/package qualifiers.
- * This will only find top level packages or subobjects nested directly within a passed in outer.
- *
- * @param	Class			The to be found object's class
- * @param	InOuter			Outer object to look inside, if null this will only look for top level packages
- * @param	InName			Object name to look for relative to InOuter
- * @param	bExactClass		Whether to require an exact match with the passed in class
- * @param	ExclusiveFlags	Ignores objects that contain any of the specified exclusive flags
- * @param	ExclusiveInternalFlags  Ignores objects that contain any of the specified internal exclusive flags
- *
- * @return	Returns a pointer to the found object or null if none could be found
- */
-COREUOBJECT_API UObject* StaticFindObjectFast(UClass* Class, UObject* InOuter, FName InName, bool bExactClass = false, EObjectFlags ExclusiveFlags = RF_NoFlags, EInternalObjectFlags ExclusiveInternalFlags = EInternalObjectFlags::None);
+COREUOBJECT_API UObject* StaticFindObjectFast(UClass* Class, UObject* InOuter, FName InName, EFindObjectFlags Flags = EFindObjectFlags::None, EObjectFlags ExclusiveFlags = RF_NoFlags, EInternalObjectFlags ExclusiveInternalFlags = EInternalObjectFlags::None);
+template <UE::CSameAs<bool> ExactClassType>
+UE_EXACTCLASS_BOOL_DEPRECATED("StaticFindObjectFast")
+UE_NODEBUG UE_FORCEINLINE_HINT UObject* StaticFindObjectFast(UClass* Class, UObject* InOuter, FName InName, ExactClassType bExactClass, EObjectFlags ExclusiveFlags = RF_NoFlags, EInternalObjectFlags ExclusiveInternalFlags = EInternalObjectFlags::None)
+{
+	return StaticFindObjectFast(Class, InOuter, InName, bExactClass ? EFindObjectFlags::ExactClass : EFindObjectFlags::None, ExclusiveFlags, ExclusiveInternalFlags);
+}
 
 /**
  * Fast and safe version of StaticFindObject that relies on the passed in FName being the object name without any group/package qualifiers.
@@ -334,32 +326,19 @@ COREUOBJECT_API UObject* StaticFindObjectFast(UClass* Class, UObject* InOuter, F
  * @param	Class			The to be found object's class
  * @param	InOuter			Outer object to look inside, if null this will only look for top level packages
  * @param	InName			Object name to look for relative to InOuter
- * @param	bExactClass		Whether to require an exact match with the passed in class
- * @param	bAnyPackage		Whether to look in any package
+ * @param	Flags			Flags which control the search
  * @param	ExclusiveFlags	Ignores objects that contain any of the specified exclusive flags
  * @param	ExclusiveInternalFlags  Ignores objects that contain any of the specified internal exclusive flags
  *
  * @return	Returns a pointer to the found object or null if none could be found
  */
-UE_DEPRECATED(5.1, "Support for searching for objects in ANY_PACKAGE has been deprecated. Please provide the actual Outer of an object you want to find.")
-COREUOBJECT_API UObject* StaticFindObjectFastSafe(UClass* Class, UObject* InOuter, FName InName, bool bExactClass, bool bAnyPackage, EObjectFlags ExclusiveFlags = RF_NoFlags, EInternalObjectFlags ExclusiveInternalFlags = EInternalObjectFlags::None);
-
-
-/**
- * Fast and safe version of StaticFindObject that relies on the passed in FName being the object name without any group/package qualifiers.
- * It will not assert on GIsSavingPackage or IsGarbageCollectingAndLockingUObjectHashTables(). If called from within package saving code or GC, will return nullptr
- * This will only find top level packages or subobjects nested directly within a passed in outer.
- *
- * @param	Class			The to be found object's class
- * @param	InOuter			Outer object to look inside, if null this will only look for top level packages
- * @param	InName			Object name to look for relative to InOuter
- * @param	bExactClass		Whether to require an exact match with the passed in class
- * @param	ExclusiveFlags	Ignores objects that contain any of the specified exclusive flags
- * @param	ExclusiveInternalFlags  Ignores objects that contain any of the specified internal exclusive flags
- *
- * @return	Returns a pointer to the found object or null if none could be found
- */
-COREUOBJECT_API UObject* StaticFindObjectFastSafe(UClass* Class, UObject* InOuter, FName InName, bool bExactClass = false, EObjectFlags ExclusiveFlags = RF_NoFlags, EInternalObjectFlags ExclusiveInternalFlags = EInternalObjectFlags::None);
+COREUOBJECT_API UObject* StaticFindObjectFastSafe(UClass* Class, UObject* InOuter, FName InName, EFindObjectFlags Flags = EFindObjectFlags::None, EObjectFlags ExclusiveFlags = RF_NoFlags, EInternalObjectFlags ExclusiveInternalFlags = EInternalObjectFlags::None);
+template <UE::CSameAs<bool> ExactClassType>
+UE_EXACTCLASS_BOOL_DEPRECATED("StaticFindObjectFastSafe")
+UE_NODEBUG UE_FORCEINLINE_HINT UObject* StaticFindObjectFastSafe(UClass* Class, UObject* InOuter, FName InName, ExactClassType bExactClass, EObjectFlags ExclusiveFlags = RF_NoFlags, EInternalObjectFlags ExclusiveInternalFlags = EInternalObjectFlags::None)
+{
+	return StaticFindObjectFastSafe(Class, InOuter, InName, bExactClass ? EFindObjectFlags::ExactClass : EFindObjectFlags::None, ExclusiveFlags, ExclusiveInternalFlags);
+}
 
 /**
  * Tries to find an object in memory. This will handle fully qualified paths of the form /path/packagename.object:subobject and resolve references for you.
@@ -367,28 +346,52 @@ COREUOBJECT_API UObject* StaticFindObjectFastSafe(UClass* Class, UObject* InOute
  * @param	Class			The to be found object's class
  * @param	InOuter			Outer object to look inside. If this is null then InName should start with a package name
  * @param	InName			The object path to search for an object, relative to InOuter
- * @param	ExactClass		Whether to require an exact match with the passed in class
+ * @param	Flags			Flags which control the search
  *
  * @return	Returns a pointer to the found object or nullptr if none could be found
  */
-COREUOBJECT_API UObject* StaticFindObject( UClass* Class, UObject* InOuter, const TCHAR* Name, bool ExactClass=false );
+COREUOBJECT_API UObject* StaticFindObject( UClass* Class, UObject* InOuter, FStringView Name, EFindObjectFlags Flags = EFindObjectFlags::None );
+template <UE::CSameAs<bool> ExactClassType>
+UE_EXACTCLASS_BOOL_DEPRECATED("StaticFindObject")
+UE_NODEBUG UE_FORCEINLINE_HINT UObject* StaticFindObject( UClass* Class, UObject* InOuter, FStringView Name, ExactClassType bExactClass )
+{
+	return StaticFindObject(Class, InOuter, Name, bExactClass ? EFindObjectFlags::ExactClass : EFindObjectFlags::None);
+}
 
 /**
  * Tries to find an object in memory. This version uses FTopLevelAssetPath to find the object.
  *
  * @param	Class			The to be found object's class
  * @param	ObjectPath		FName pair representing the outer package object and the inner top level object (asset)
- * @param	ExactClass		Whether to require an exact match with the passed in class
+ * @param	Flags			Flags which control the search
  *
  * @return	Returns a pointer to the found object or nullptr if none could be found
  */
-COREUOBJECT_API UObject* StaticFindObject(UClass* Class, FTopLevelAssetPath ObjectPath, bool ExactClass /*= false*/);
+COREUOBJECT_API UObject* StaticFindObject(UClass* Class, FTopLevelAssetPath ObjectPath, EFindObjectFlags Flags = EFindObjectFlags::None);
+template <UE::CSameAs<bool> ExactClassType>
+UE_EXACTCLASS_BOOL_DEPRECATED("StaticFindObject")
+UE_NODEBUG UE_FORCEINLINE_HINT UObject* StaticFindObject(UClass* Class, FTopLevelAssetPath ObjectPath, ExactClassType bExactClass)
+{
+	return StaticFindObject(Class, ObjectPath, bExactClass ? EFindObjectFlags::ExactClass : EFindObjectFlags::None);
+}
 
 /** Version of StaticFindObject() that will assert if the object is not found */
-COREUOBJECT_API UObject* StaticFindObjectChecked( UClass* Class, UObject* InOuter, const TCHAR* Name, bool ExactClass=false );
+COREUOBJECT_API UObject* StaticFindObjectChecked( UClass* Class, UObject* InOuter, FStringView Name, EFindObjectFlags Flags = EFindObjectFlags::None );
+template <UE::CSameAs<bool> ExactClassType>
+UE_EXACTCLASS_BOOL_DEPRECATED("StaticFindObjectChecked")
+UE_NODEBUG UE_FORCEINLINE_HINT UObject* StaticFindObjectChecked( UClass* Class, UObject* InOuter, FStringView Name, ExactClassType bExactClass)
+{
+	return StaticFindObjectChecked(Class, InOuter, Name, bExactClass ? EFindObjectFlags::ExactClass : EFindObjectFlags::None);
+}
 
 /** Internal version of StaticFindObject that will not assert on GIsSavingPackage or IsGarbageCollectingAndLockingUObjectHashTables() */
-COREUOBJECT_API UObject* StaticFindObjectSafe( UClass* Class, UObject* InOuter, const TCHAR* Name, bool ExactClass=false );
+COREUOBJECT_API UObject* StaticFindObjectSafe( UClass* Class, UObject* InOuter, FStringView Name, EFindObjectFlags Flags = EFindObjectFlags::None );
+template <UE::CSameAs<bool> ExactClassType>
+UE_EXACTCLASS_BOOL_DEPRECATED("StaticFindObjectSafe")
+UE_NODEBUG UE_FORCEINLINE_HINT UObject* StaticFindObjectSafe( UClass* Class, UObject* InOuter, FStringView Name, ExactClassType bExactClass )
+{
+	return StaticFindObjectSafe(Class, InOuter, Name, bExactClass ? EFindObjectFlags::ExactClass : EFindObjectFlags::None);
+}
 
 /**
  * Tries to find an object in memory. This version uses FTopLevelAssetPath to find the object.
@@ -396,11 +399,17 @@ COREUOBJECT_API UObject* StaticFindObjectSafe( UClass* Class, UObject* InOuter, 
  *
  * @param	Class			The to be found object's class
  * @param	ObjectPath		FName pair representing the outer package object and the inner top level object (asset)
- * @param	ExactClass		Whether to require an exact match with the passed in class
+ * @param	Flags			Flags which control the search
  *
  * @return	Returns a pointer to the found object or nullptr if none could be found
  */
-COREUOBJECT_API UObject* StaticFindObjectSafe(UClass* Class, FTopLevelAssetPath ObjectPath, bool ExactClass /*= false*/);
+COREUOBJECT_API UObject* StaticFindObjectSafe(UClass* Class, FTopLevelAssetPath ObjectPath, EFindObjectFlags Flags = EFindObjectFlags::None);
+template <UE::CSameAs<bool> ExactClassType>
+UE_EXACTCLASS_BOOL_DEPRECATED("StaticFindObjectSafe")
+UE_NODEBUG UE_FORCEINLINE_HINT UObject* StaticFindObjectSafe(UClass* Class, FTopLevelAssetPath ObjectPath, ExactClassType bExactClass)
+{
+	return StaticFindObjectSafe(Class, ObjectPath, bExactClass ? EFindObjectFlags::ExactClass : EFindObjectFlags::None);
+}
 
 /**
  * Fast version of StaticFindAllObjects that relies on the passed in FName being the object name without any group/package qualifiers.
@@ -409,13 +418,19 @@ COREUOBJECT_API UObject* StaticFindObjectSafe(UClass* Class, FTopLevelAssetPath 
  * @param	OutFoundObjects	Array of objects matching the search parameters
  * @param	ObjectClass		The to be found object's class
  * @param	ObjectName		Object name to look for relative to InOuter
- * @param	ExactClass		Whether to require an exact match with the passed in class
+ * @param	Flags			Flags which control the search
  * @param	ExclusiveFlags	Ignores objects that contain any of the specified exclusive flags
  * @param	ExclusiveInternalFlags  Ignores objects that contain any of the specified internal exclusive flags
  *
  * @return	Returns true if any objects were found, false otherwise
  */
-COREUOBJECT_API bool StaticFindAllObjectsFast(TArray<UObject*>& OutFoundObjects, UClass* ObjectClass, FName ObjectName, bool ExactClass = false, EObjectFlags ExclusiveFlags = RF_NoFlags, EInternalObjectFlags ExclusiveInternalFlags = EInternalObjectFlags::None);
+COREUOBJECT_API bool StaticFindAllObjectsFast(TArray<UObject*>& OutFoundObjects, UClass* ObjectClass, FName ObjectName, EFindObjectFlags Flags = EFindObjectFlags::None, EObjectFlags ExclusiveFlags = RF_NoFlags, EInternalObjectFlags ExclusiveInternalFlags = EInternalObjectFlags::None);
+template <UE::CSameAs<bool> ExactClassType>
+UE_EXACTCLASS_BOOL_DEPRECATED("StaticFindAllObjectsFast")
+UE_NODEBUG UE_FORCEINLINE_HINT bool StaticFindAllObjectsFast(TArray<UObject*>& OutFoundObjects, UClass* ObjectClass, FName ObjectName, ExactClassType bExactClass, EObjectFlags ExclusiveFlags = RF_NoFlags, EInternalObjectFlags ExclusiveInternalFlags = EInternalObjectFlags::None)
+{
+	return StaticFindAllObjectsFast(OutFoundObjects, ObjectClass, ObjectName, bExactClass ? EFindObjectFlags::ExactClass : EFindObjectFlags::None, ExclusiveFlags, ExclusiveInternalFlags);
+}
 
 /**
  * Fast version of StaticFindAllObjects that relies on the passed in FName being the object name without any group/package qualifiers.
@@ -425,38 +440,56 @@ COREUOBJECT_API bool StaticFindAllObjectsFast(TArray<UObject*>& OutFoundObjects,
  * @param	OutFoundObjects	Array of objects matching the search parameters
  * @param	ObjectClass		The to be found object's class
  * @param	ObjectName		Object name to look for relative to InOuter
- * @param	ExactClass		Whether to require an exact match with the passed in class
+ * @param	Flags			Flags which control the search
  * @param	ExclusiveFlags	Ignores objects that contain any of the specified exclusive flags
  * @param	ExclusiveInternalFlags  Ignores objects that contain any of the specified internal exclusive flags
  *
  * @return	Returns true if any objects were found, false otherwise
  */
-COREUOBJECT_API bool StaticFindAllObjectsFastSafe(TArray<UObject*>& OutFoundObjects, UClass* ObjectClass, FName ObjectName, bool ExactClass = false, EObjectFlags ExclusiveFlags = RF_NoFlags, EInternalObjectFlags ExclusiveInternalFlags = EInternalObjectFlags::None);
+COREUOBJECT_API bool StaticFindAllObjectsFastSafe(TArray<UObject*>& OutFoundObjects, UClass* ObjectClass, FName ObjectName, EFindObjectFlags Flags = EFindObjectFlags::None, EObjectFlags ExclusiveFlags = RF_NoFlags, EInternalObjectFlags ExclusiveInternalFlags = EInternalObjectFlags::None);
+template <UE::CSameAs<bool> ExactClassType>
+UE_EXACTCLASS_BOOL_DEPRECATED("StaticFindAllObjectsFastSafe")
+UE_NODEBUG UE_FORCEINLINE_HINT bool StaticFindAllObjectsFastSafe(TArray<UObject*>& OutFoundObjects, UClass* ObjectClass, FName ObjectName, ExactClassType bExactClass, EObjectFlags ExclusiveFlags = RF_NoFlags, EInternalObjectFlags ExclusiveInternalFlags = EInternalObjectFlags::None)
+{
+	return StaticFindAllObjectsFastSafe(OutFoundObjects, ObjectClass, ObjectName, bExactClass ? EFindObjectFlags::ExactClass : EFindObjectFlags::None, ExclusiveFlags, ExclusiveInternalFlags);
+}
 
 /**
- * Tries to find all objects matching the search paramters in memory. This will handle fully qualified paths of the form /path/packagename.object:subobject and resolve references for you.
+ * Tries to find all objects matching the search parameters in memory. This will handle fully qualified paths of the form /path/packagename.object:subobject and resolve references for you.
  *
  * @param	OutFoundObjects	Array of objects matching the search parameters
  * @param	Class			The to be found object's class
  * @param	Name			The object path to search for an object, relative to InOuter
- * @param	ExactClass		Whether to require an exact match with the passed in class
+ * @param	Flags			Flags which control the search
  *
  * @return	Returns true if any objects were found, false otherwise
  */
-COREUOBJECT_API bool StaticFindAllObjects(TArray<UObject*>& OutFoundObjects, UClass* Class, const TCHAR* Name, bool ExactClass = false);
+COREUOBJECT_API bool StaticFindAllObjects(TArray<UObject*>& OutFoundObjects, UClass* Class, const TCHAR* Name, EFindObjectFlags Flags = EFindObjectFlags::None);
+template <UE::CSameAs<bool> ExactClassType>
+UE_EXACTCLASS_BOOL_DEPRECATED("StaticFindAllObjects")
+UE_NODEBUG UE_FORCEINLINE_HINT bool StaticFindAllObjects(TArray<UObject*>& OutFoundObjects, UClass* Class, const TCHAR* Name, ExactClassType bExactClass)
+{
+	return StaticFindAllObjects(OutFoundObjects, Class, Name, bExactClass ? EFindObjectFlags::ExactClass : EFindObjectFlags::None);
+}
 
 /**
- * Tries to find all objects matching the search paramters in memory. This will handle fully qualified paths of the form /path/packagename.object:subobject and resolve references for you.
+ * Tries to find all objects matching the search parameters in memory. This will handle fully qualified paths of the form /path/packagename.object:subobject and resolve references for you.
  * This version of StaticFindAllObjects will not assert on GIsSavingPackage or IsGarbageCollecting()
  * 
  * @param	OutFoundObjects	Array of objects matching the search parameters
  * @param	Class			The to be found object's class
  * @param	Name			The object path to search for an object, relative to InOuter
- * @param	ExactClass		Whether to require an exact match with the passed in class
+ * @param	Flags			Flags which control the search
  *
  * @return	Returns true if any objects were found, false otherwise
  */
-COREUOBJECT_API bool StaticFindAllObjectsSafe(TArray<UObject*>& OutFoundObjects, UClass* Class, const TCHAR* Name, bool ExactClass = false);
+COREUOBJECT_API bool StaticFindAllObjectsSafe(TArray<UObject*>& OutFoundObjects, UClass* Class, const TCHAR* Name, EFindObjectFlags Flags = EFindObjectFlags::None);
+template <UE::CSameAs<bool> ExactClassType>
+UE_EXACTCLASS_BOOL_DEPRECATED("StaticFindAllObjectsSafe")
+UE_NODEBUG UE_FORCEINLINE_HINT bool StaticFindAllObjectsSafe(TArray<UObject*>& OutFoundObjects, UClass* Class, const TCHAR* Name, ExactClassType bExactClass)
+{
+	return StaticFindAllObjectsSafe(OutFoundObjects, Class, Name, bExactClass ? EFindObjectFlags::ExactClass : EFindObjectFlags::None);
+}
 
 
 enum class EFindFirstObjectOptions
@@ -469,7 +502,7 @@ enum class EFindFirstObjectOptions
 ENUM_CLASS_FLAGS(EFindFirstObjectOptions);
 
 /**
- * Tries to find the first object matching the search paramters in memory. This will handle fully qualified paths of the form /path/packagename.object:subobject and resolve references for you.
+ * Tries to find the first object matching the search parameters in memory. This will handle fully qualified paths of the form /path/packagename.object:subobject and resolve references for you.
  * If multiple objects share the same name the returned object is random and not based on its time of creation unless otherwise specified in Options (see EFindFirstObjectOptions::NativeFirst)
  * This function is slow and should not be used in performance critical situations.
  * 
@@ -481,10 +514,10 @@ ENUM_CLASS_FLAGS(EFindFirstObjectOptions);
  *
  * @return	Returns a pointer to an object if found, null otherwise
  */
-COREUOBJECT_API UObject* StaticFindFirstObject(UClass* Class, const TCHAR* Name, EFindFirstObjectOptions Options = EFindFirstObjectOptions::None, ELogVerbosity::Type AmbiguousMessageVerbosity = ELogVerbosity::NoLogging, const TCHAR* InCurrentOperation = nullptr);
+COREUOBJECT_API UObject* StaticFindFirstObject(UClass* Class, FStringView Name, EFindFirstObjectOptions Options = EFindFirstObjectOptions::None, ELogVerbosity::Type AmbiguousMessageVerbosity = ELogVerbosity::NoLogging, const TCHAR* InCurrentOperation = nullptr);
 
 /**
- * Tries to find the first objects matching the search paramters in memory. This will handle fully qualified paths of the form /path/packagename.object:subobject and resolve references for you.
+ * Tries to find the first objects matching the search parameters in memory. This will handle fully qualified paths of the form /path/packagename.object:subobject and resolve references for you.
  * This version of StaticFindFirstObject will not assert on GIsSavingPackage or IsGarbageCollecting()
  * If multiple objects share the same name the returned object is random and not based on its time of creation unless otherwise specified in Options (see EFindFirstObjectOptions::NativeFirst)
  * This function is slow and should not be used in performance critical situations.
@@ -497,7 +530,7 @@ COREUOBJECT_API UObject* StaticFindFirstObject(UClass* Class, const TCHAR* Name,
  *
  * @return	Returns a pointer to an object if found, null otherwise
  */
-COREUOBJECT_API UObject* StaticFindFirstObjectSafe(UClass* Class, const TCHAR* Name, EFindFirstObjectOptions Options = EFindFirstObjectOptions::None, ELogVerbosity::Type AmbiguousMessageVerbosity = ELogVerbosity::NoLogging, const TCHAR* InCurrentOperation = nullptr);
+COREUOBJECT_API UObject* StaticFindFirstObjectSafe(UClass* Class, FStringView Name, EFindFirstObjectOptions Options = EFindFirstObjectOptions::None, ELogVerbosity::Type AmbiguousMessageVerbosity = ELogVerbosity::NoLogging, const TCHAR* InCurrentOperation = nullptr);
 
 /** Loading policy to use with ParseObject */
 enum class EParseObjectLoadingPolicy : uint8
@@ -542,10 +575,10 @@ inline bool ParseObject( const TCHAR* Stream, const TCHAR* Match, UClass* Class,
  *
  * @return The object that was loaded or found. nullptr for a failure.
  */
-COREUOBJECT_API UObject* StaticLoadObject( UClass* Class, UObject* InOuter, const TCHAR* Name, const TCHAR* Filename = nullptr, uint32 LoadFlags = LOAD_None, UPackageMap* Sandbox = nullptr, bool bAllowObjectReconciliation = true, const FLinkerInstancingContext* InstancingContext = nullptr);
+COREUOBJECT_API UObject* StaticLoadObject( UClass* Class, UObject* InOuter, FStringView Name, FStringView Filename = {}, uint32 LoadFlags = LOAD_None, UPackageMap* Sandbox = nullptr, bool bAllowObjectReconciliation = true, const FLinkerInstancingContext* InstancingContext = nullptr);
 
 /** Version of StaticLoadObject() that will load classes */
-COREUOBJECT_API UClass* StaticLoadClass(UClass* BaseClass, UObject* InOuter, const TCHAR* Name, const TCHAR* Filename = nullptr, uint32 LoadFlags = LOAD_None, UPackageMap* Sandbox = nullptr);
+COREUOBJECT_API UClass* StaticLoadClass(UClass* BaseClass, UObject* InOuter, FStringView Name, FStringView Filename = {}, uint32 LoadFlags = LOAD_None, UPackageMap* Sandbox = nullptr);
 
 /**
  * Find or load an object that is one of the top level assets in a package.
@@ -686,9 +719,7 @@ enum class EAsyncLoadingProgress : uint32
 	/** Package has finished its serialization phase. */
 	Serialized,
 	/** Package has finished all loading phase successfully */
-	FullyLoaded,
-	/** Async loading was canceled */
-	Canceled
+	FullyLoaded
 };
 
 /** The type that represents an async loading priority */
@@ -713,8 +744,6 @@ struct FLoadPackageAsyncProgressParams
 	const UPackage* LoadedPackage { nullptr };
 	/* Progress of async loading. */
 	const EAsyncLoadingProgress ProgressType { EAsyncLoadingProgress::Failed };
-	/* Whether the current delegate should be released or destroyed when not required anymore. */
-	bool bReleaseDelegate { false };
 };
 
 /**
@@ -763,7 +792,7 @@ struct FLoadPackageAsyncOptionalParams
 	/** Non Thread-safe delegate to be invoked from game-thread on completion. **/
 	TUniquePtr<FLoadPackageAsyncDelegate> CompletionDelegate;
 	/** Thread-safe delegate to be invoked at different state of progress for the given package. **/
-	TUniquePtr<FLoadPackageAsyncProgressDelegate> ProgressDelegate;
+	TSharedPtr<FLoadPackageAsyncProgressDelegate> ProgressDelegate;
 	/** Package flags used to construct loaded package in memory. **/
 	EPackageFlags PackageFlags { PKG_None };
 	/** Play in Editor instance ID. **/
@@ -851,6 +880,8 @@ DECLARE_DELEGATE_ThreeParams(FLoadAssetAsyncDelegate, const FTopLevelAssetPath& 
  */
 struct FLoadAssetAsyncOptionalParams
 {
+	/** Thread-safe delegate to be invoked at different state of progress for the given package. **/
+	TSharedPtr<FLoadPackageAsyncProgressDelegate> ProgressDelegate;
 	/** Loading priority. **/
 	int32 PackagePriority { 0 };
 	/** Additional context to map object names to their instanced counterpart when loading an instanced package. **/
@@ -877,13 +908,6 @@ COREUOBJECT_API int32 LoadAssetAsync(FTopLevelAssetPath InAssetPath, FLoadAssetA
 COREUOBJECT_API void CancelAsyncLoading();
 
 /**
-* Returns true if the event driven loader is enabled in cooked builds
-*/
-UE_DEPRECATED(5.0, "Any call to IsEventDrivenLoaderEnabledInCookedBuilds can be removed. "
-		"Cooked packages are always split into different files/segments and headers will always contain preload dependencies.")
-COREUOBJECT_API bool IsEventDrivenLoaderEnabledInCookedBuilds();
-
-/**
 * Returns true if the event driven loader is enabled in the current build
 */
 COREUOBJECT_API bool IsEventDrivenLoaderEnabled();
@@ -896,12 +920,6 @@ COREUOBJECT_API bool IsEventDrivenLoaderEnabled();
  * @return	Async load percentage if package is currently being loaded, -1 otherwise
  */
 COREUOBJECT_API float GetAsyncLoadPercentage( const FName& PackageName );
-
-/**
-* Whether we are running on the Garbage Collector Thread
-*/
-UE_DEPRECATED(5.5, "IsInGarbageCollectorThread() is now equivalent to calling IsInGameThread()")
-COREUOBJECT_API bool IsInGarbageCollectorThread();
 
 /** 
  * Deletes all unreferenced objects, keeping objects that have any of the passed in KeepFlags set. Will wait for other threads to unlock GC.
@@ -916,6 +934,8 @@ COREUOBJECT_API void CollectGarbage(EObjectFlags KeepFlags, bool bPerformFullPur
 *
 * @param	KeepFlags			objects with those flags will be kept regardless of being referenced or not
 * @param	bPerformFullPurge	if true, perform a full purge after the mark pass
+*
+* @return true if an actual attempt at garbage collection occurred
 */
 COREUOBJECT_API bool TryCollectGarbage(EObjectFlags KeepFlags, bool bPerformFullPurge = true);
 
@@ -988,6 +1008,22 @@ enum class EUniqueObjectNameOptions
 	UniversallyUnique	= 1 << 2	// Whether to make the object name unique universally (across all objects that currently exist in all sessions)
 };
 ENUM_CLASS_FLAGS(EUniqueObjectNameOptions);
+
+
+#if WITH_EDITOR
+/**
+ * Renames a uniquely named objects obtained by MakeUniqueObjectName and 
+ * attempts to lower the arbitrary per-class suffix used to make names unique if possible.
+ * 
+ * This is intended to allow code to recreate sequences of uniquely named objects with identical  
+ * names.
+ *
+ * @param	Object		The objects to rename 
+ */
+
+
+COREUOBJECT_API void ReleaseUniquelyNamedObject(UObject* Object);
+#endif
 
 /**
  * Create a unique name by combining a base name and an arbitrary number string.
@@ -1244,7 +1280,6 @@ enum class EObjectInitializerOptions
 	None							= 0,
 	CopyTransientsFromClassDefaults = 1 << 0, // copy transient from the class defaults instead of the pass in archetype ptr
 	InitializeProperties			= 1 << 1, // initialize property values with the archetype values
-	SkipPostConstructInit     = 1 << 2
 };
 ENUM_CLASS_FLAGS(EObjectInitializerOptions)
 
@@ -1270,17 +1305,14 @@ public:
 	 */
 	COREUOBJECT_API FObjectInitializer(UObject* InObj, UObject* InObjectArchetype, EObjectInitializerOptions InOptions, struct FObjectInstancingGraph* InInstanceGraph = nullptr);
 
-	UE_DEPRECATED(5.0, "Use version that takes EObjectInitializerOptions")
-	FObjectInitializer(UObject* InObj, UObject* InObjectArchetype, bool bInCopyTransientsFromClassDefaults, bool bInShouldInitializeProps, struct FObjectInstancingGraph* InInstanceGraph = nullptr)
-		: FObjectInitializer(InObj, InObjectArchetype, 
-			(bInCopyTransientsFromClassDefaults ? EObjectInitializerOptions::CopyTransientsFromClassDefaults : EObjectInitializerOptions::None) |
-			(bInShouldInitializeProps ? EObjectInitializerOptions::InitializeProperties : EObjectInitializerOptions::None),
-			InInstanceGraph)
+	/** Special constructor for static construct object internal that passes along the params block directly */
+	COREUOBJECT_API FObjectInitializer(UObject* InObj, const FStaticConstructObjectParameters& StaticConstructParams);
+
+	UE_DEPRECATED(5.7, "FObjectInitializer constructor that takes remote object overrides is deprecated. Use FRemoteObjectConstructionOverridesScope instead.")
+	FObjectInitializer(UObject* InObj, const FStaticConstructObjectParameters& StaticConstructParams, UE::RemoteObject::Serialization::FRemoteObjectConstructionOverrides* RemoteObjectOverides)
+		: FObjectInitializer(InObj, StaticConstructParams)
 	{
 	}
-
-	/** Special constructor for static construct object internal that passes along the params block directly */
-	COREUOBJECT_API FObjectInitializer(UObject* InObj, const FStaticConstructObjectParameters& StaticConstructParams, UE::RemoteObject::Serialization::FRemoteObjectConstructionOverrides* RemoteObjectOverides = nullptr);
 
 private:
 	/** Helper for the common behaviors in the constructors */
@@ -1292,7 +1324,7 @@ public:
 	/** 
 	 * Return the archetype that this object will copy properties from later
 	**/
-	FORCEINLINE UObject* GetArchetype() const
+	UE_FORCEINLINE_HINT UObject* GetArchetype() const
 	{
 		return ObjectArchetype;
 	}
@@ -1300,17 +1332,17 @@ public:
 	/**
 	* Return the object that is being constructed
 	**/
-	FORCEINLINE UObject* GetObj() const
+	UE_FORCEINLINE_HINT UObject* GetObj() const
 	{
 		return Obj;
 	}
 
-	FORCEINLINE struct FObjectInstancingGraph* GetInstancingGraph()
+	UE_FORCEINLINE_HINT struct FObjectInstancingGraph* GetInstancingGraph()
 	{
 		return InstanceGraph;
 	}
 
-	FORCEINLINE void AddPropertyPostInitCallback(TFunction<void()>&& Callback)
+	UE_FORCEINLINE_HINT void AddPropertyPostInitCallback(TFunction<void()>&& Callback)
 	{
 		PropertyPostInitCallbacks.Add(MoveTemp(Callback));
 	}
@@ -1501,7 +1533,7 @@ public:
 	 **/
 	static COREUOBJECT_API void AssertIfInConstructor(UObject* Outer, const TCHAR* ErrorMessage);
 
-	FORCEINLINE void FinalizeSubobjectClassInitialization()
+	UE_FORCEINLINE_HINT void FinalizeSubobjectClassInitialization()
 	{
 		bSubobjectClassInitializationAllowed = false;
 	}
@@ -1673,7 +1705,6 @@ private:
 	bool bCopyTransientsFromClassDefaults;
 	/**  If true, initialize the properties **/
 	bool bShouldInitializePropsFromArchetype;
-	bool bShouldSkipPostConstructInit{false};
 	/**  Only true until ObjectInitializer has not reached the base UObject class */
 	bool bSubobjectClassInitializationAllowed = true;
 #if USE_CIRCULAR_DEPENDENCY_LOAD_DEFERRING
@@ -1710,13 +1741,11 @@ private:
 #endif // WITH_EDITORONLY_DATA
 
 #if UE_WITH_REMOTE_OBJECT_HANDLE
-	/** Existing remote id for the object */
-	UE::RemoteObject::Serialization::FRemoteObjectConstructionOverrides* RemoteSubObjectOverrides = nullptr;
-
 public:
+	UE_DEPRECATED(5.7, "Use FRemoteObjectConstructionOverridesScope instead.")
 	UE::RemoteObject::Serialization::FRemoteObjectConstructionOverrides* GetRemoteSubObjectOverrides() const
 	{
-		return RemoteSubObjectOverrides;
+		return nullptr;
 	}
 #endif // UE_WITH_REMOTE_OBJECT_HANDLE
 };
@@ -1770,6 +1799,7 @@ struct FStaticConstructObjectParameters
 	/** Existing remote id for the object */
 	FRemoteObjectId RemoteId;
 
+	UE_DEPRECATED(5.7, "Use FRemoteObjectConstructionOverridesScope instead.")
 	UE::RemoteObject::Serialization::FRemoteObjectConstructionOverrides* RemoteSubObjectOverrides = nullptr;
 #endif // UE_WITH_REMOTE_OBJECT_HANDLE
 
@@ -1886,7 +1916,7 @@ FUNCTION_NON_NULL_RETURN_END
 
 template< class T >
 FUNCTION_NON_NULL_RETURN_START
-	T* NewObject(UObject* Outer = (UObject*)GetTransientPackage())
+	T* NewObject(UObject* Outer = GetTransientPackageAsObject())
 FUNCTION_NON_NULL_RETURN_END
 {
 	// Name is always None for this case
@@ -1981,27 +2011,20 @@ inline bool ParseObject( const TCHAR* Stream, const TCHAR* Match, T*& Obj, UObje
 	return ParseObject( Stream, Match, T::StaticClass(), (UObject*&)Obj, Outer, EParseObjectLoadingPolicy::Find, bInvalidObject );
 }
 
-/** 
- * Find an optional object, relies on the name being unqualified 
- * @see StaticFindObjectFast()
- */
-template< class T > 
-UE_DEPRECATED(5.1, "Support for searching for objects in ANY_PACKAGE has been deprecated. Please provide the actual Outer of an object you want to find.")
-inline T* FindObjectFast( UObject* Outer, FName Name, bool ExactClass, bool AnyPackage, EObjectFlags ExclusiveFlags=RF_NoFlags )
-{
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	return (T*)StaticFindObjectFast( T::StaticClass(), Outer, Name, ExactClass, AnyPackage, ExclusiveFlags );
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
-}
-
 /**
  * Find an optional object, relies on the name being unqualified
  * @see StaticFindObjectFast()
  */
 template< class T >
-inline T* FindObjectFast(UObject* Outer, FName Name, bool ExactClass = false, EObjectFlags ExclusiveFlags = RF_NoFlags)
+inline T* FindObjectFast(UObject* Outer, FName Name, EFindObjectFlags Flags = EFindObjectFlags::None, EObjectFlags ExclusiveFlags = RF_NoFlags)
 {
-	return (T*)StaticFindObjectFast(T::StaticClass(), Outer, Name, ExactClass, ExclusiveFlags);
+	return (T*)StaticFindObjectFast(T::StaticClass(), Outer, Name, Flags, ExclusiveFlags);
+}
+template <typename T, UE::CSameAs<bool> ExactClassType>
+UE_EXACTCLASS_BOOL_DEPRECATED("FindObjectFast")
+UE_NODEBUG UE_FORCEINLINE_HINT T* FindObjectFast(UObject* Outer, FName Name, ExactClassType bExactClass, EObjectFlags ExclusiveFlags = RF_NoFlags)
+{
+	return FindObjectFast<T>(Outer, Name, bExactClass ? EFindObjectFlags::ExactClass : EFindObjectFlags::None, ExclusiveFlags);
 }
 
 /**
@@ -2009,9 +2032,15 @@ inline T* FindObjectFast(UObject* Outer, FName Name, bool ExactClass = false, EO
  * @see StaticFindObject()
  */
 template< class T > 
-inline T* FindObject( UObject* Outer, const TCHAR* Name, bool ExactClass=false )
+inline T* FindObject( UObject* Outer, FStringView Name, EFindObjectFlags Flags = EFindObjectFlags::None )
 {
-	return (T*)StaticFindObject( T::StaticClass(), Outer, Name, ExactClass );
+	return (T*)StaticFindObject( T::StaticClass(), Outer, Name, Flags );
+}
+template <typename T, UE::CSameAs<bool> ExactClassType>
+UE_EXACTCLASS_BOOL_DEPRECATED("FindObject")
+UE_NODEBUG UE_FORCEINLINE_HINT T* FindObject(UObject* Outer, FStringView Name, ExactClassType bExactClass)
+{
+	return FindObject<T>(Outer, Name, bExactClass ? EFindObjectFlags::ExactClass : EFindObjectFlags::None);
 }
 
 /**
@@ -2019,9 +2048,15 @@ inline T* FindObject( UObject* Outer, const TCHAR* Name, bool ExactClass=false )
  * @see StaticFindObject()
  */
 template< class T >
-inline T* FindObject(FTopLevelAssetPath InPath, bool ExactClass = false)
+inline T* FindObject(FTopLevelAssetPath InPath, EFindObjectFlags Flags = EFindObjectFlags::None)
 {
-	return (T*)StaticFindObject(T::StaticClass(), InPath, ExactClass);
+	return (T*)StaticFindObject(T::StaticClass(), InPath, Flags);
+}
+template <typename T, UE::CSameAs<bool> ExactClassType>
+UE_EXACTCLASS_BOOL_DEPRECATED("FindObject")
+UE_NODEBUG UE_FORCEINLINE_HINT T* FindObject(FTopLevelAssetPath InPath, ExactClassType bExactClass)
+{
+	return FindObject<T>(InPath, bExactClass ? EFindObjectFlags::ExactClass : EFindObjectFlags::None);
 }
 
 /**
@@ -2029,9 +2064,15 @@ inline T* FindObject(FTopLevelAssetPath InPath, bool ExactClass = false)
  * @see StaticFindObjectChecked()
  */
 template< class T > 
-inline T* FindObjectChecked( UObject* Outer, const TCHAR* Name, bool ExactClass=false )
+inline T* FindObjectChecked( UObject* Outer, FStringView Name, EFindObjectFlags Flags = EFindObjectFlags::None )
 {
-	return (T*)StaticFindObjectChecked( T::StaticClass(), Outer, Name, ExactClass );
+	return (T*)StaticFindObjectChecked( T::StaticClass(), Outer, Name, Flags );
+}
+template <typename T, UE::CSameAs<bool> ExactClassType>
+UE_EXACTCLASS_BOOL_DEPRECATED("FindObjectChecked")
+UE_NODEBUG UE_FORCEINLINE_HINT T* FindObjectChecked( UObject* Outer, FStringView Name, ExactClassType bExactClass )
+{
+	return FindObjectChecked<T>(Outer, Name, bExactClass ? EFindObjectFlags::ExactClass : EFindObjectFlags::None);
 }
 
 /**
@@ -2039,9 +2080,15 @@ inline T* FindObjectChecked( UObject* Outer, const TCHAR* Name, bool ExactClass=
  * @see StaticFindObjectSafe()
  */
 template< class T > 
-inline T* FindObjectSafe( UObject* Outer, const TCHAR* Name, bool ExactClass=false )
+inline T* FindObjectSafe( UObject* Outer, FStringView Name, EFindObjectFlags Flags = EFindObjectFlags::None )
 {
-	return (T*)StaticFindObjectSafe( T::StaticClass(), Outer, Name, ExactClass );
+	return (T*)StaticFindObjectSafe( T::StaticClass(), Outer, Name, Flags );
+}
+template <typename T, UE::CSameAs<bool> ExactClassType>
+UE_EXACTCLASS_BOOL_DEPRECATED("FindObjectSafe")
+UE_NODEBUG UE_FORCEINLINE_HINT T* FindObjectSafe( UObject* Outer, FStringView Name, ExactClassType bExactClass )
+{
+	return FindObjectSafe<T>(Outer, Name, bExactClass ? EFindObjectFlags::ExactClass : EFindObjectFlags::None);
 }
 
 /**
@@ -2049,9 +2096,15 @@ inline T* FindObjectSafe( UObject* Outer, const TCHAR* Name, bool ExactClass=fal
  * @see StaticFindObject()
  */
 template< class T >
-inline T* FindObjectSafe(FTopLevelAssetPath InPath, bool ExactClass = false)
+inline T* FindObjectSafe(FTopLevelAssetPath InPath, EFindObjectFlags Flags = EFindObjectFlags::None)
 {
-	return (T*)StaticFindObjectSafe(T::StaticClass(), InPath, ExactClass);
+	return (T*)StaticFindObjectSafe(T::StaticClass(), InPath, Flags);
+}
+template <typename T, UE::CSameAs<bool> ExactClassType>
+UE_EXACTCLASS_BOOL_DEPRECATED("FindObjectSafe")
+UE_NODEBUG UE_FORCEINLINE_HINT T* FindObjectSafe(FTopLevelAssetPath InPath, ExactClassType bExactClass)
+{
+	return FindObjectSafe<T>(InPath, bExactClass ? EFindObjectFlags::ExactClass : EFindObjectFlags::None);
 }
 
 /**
@@ -2059,7 +2112,7 @@ inline T* FindObjectSafe(FTopLevelAssetPath InPath, bool ExactClass = false)
  * @see StaticFindFirstObject()
  */
 template< class T >
-inline T* FindFirstObject(const TCHAR* Name, EFindFirstObjectOptions Options = EFindFirstObjectOptions::None, ELogVerbosity::Type AmbiguousMessageVerbosity = ELogVerbosity::NoLogging, const TCHAR* CurrentOperation = nullptr)
+inline T* FindFirstObject(FStringView Name, EFindFirstObjectOptions Options = EFindFirstObjectOptions::None, ELogVerbosity::Type AmbiguousMessageVerbosity = ELogVerbosity::NoLogging, const TCHAR* CurrentOperation = nullptr)
 {
 	return (T*)StaticFindFirstObject(T::StaticClass(), Name, Options, AmbiguousMessageVerbosity, CurrentOperation);
 }
@@ -2069,7 +2122,7 @@ inline T* FindFirstObject(const TCHAR* Name, EFindFirstObjectOptions Options = E
  * @see StaticFindFirstObject()
  */
 template< class T >
-inline T* FindFirstObjectSafe(const TCHAR* Name, EFindFirstObjectOptions Options = EFindFirstObjectOptions::None, ELogVerbosity::Type AmbiguousMessageVerbosity = ELogVerbosity::NoLogging, const TCHAR* CurrentOperation = nullptr)
+inline T* FindFirstObjectSafe(FStringView Name, EFindFirstObjectOptions Options = EFindFirstObjectOptions::None, ELogVerbosity::Type AmbiguousMessageVerbosity = ELogVerbosity::NoLogging, const TCHAR* CurrentOperation = nullptr)
 {
 	return (T*)StaticFindFirstObjectSafe(T::StaticClass(), Name, Options, AmbiguousMessageVerbosity, CurrentOperation);
 }
@@ -2079,7 +2132,7 @@ inline T* FindFirstObjectSafe(const TCHAR* Name, EFindFirstObjectOptions Options
  * @see StaticLoadObject()
  */
 template< class T > 
-inline T* LoadObject( UObject* Outer, const TCHAR* Name, const TCHAR* Filename=nullptr, uint32 LoadFlags=LOAD_None, UPackageMap* Sandbox=nullptr, const FLinkerInstancingContext* InstancingContext=nullptr )
+inline T* LoadObject( UObject* Outer, FStringView Name, FStringView Filename={}, uint32 LoadFlags=LOAD_None, UPackageMap* Sandbox=nullptr, const FLinkerInstancingContext* InstancingContext=nullptr )
 {
 	return (T*)StaticLoadObject( T::StaticClass(), Outer, Name, Filename, LoadFlags, Sandbox, true, InstancingContext );
 }
@@ -2089,7 +2142,7 @@ inline T* LoadObject( UObject* Outer, const TCHAR* Name, const TCHAR* Filename=n
  * @see StaticLoadClass
  */
 template< class T > 
-inline UClass* LoadClass( UObject* Outer, const TCHAR* Name, const TCHAR* Filename=nullptr, uint32 LoadFlags=LOAD_None, UPackageMap* Sandbox=nullptr )
+inline UClass* LoadClass( UObject* Outer, FStringView Name, FStringView Filename={}, uint32 LoadFlags=LOAD_None, UPackageMap* Sandbox=nullptr )
 {
 	return StaticLoadClass( T::StaticClass(), Outer, Name, Filename, LoadFlags, Sandbox );
 }
@@ -2109,7 +2162,7 @@ inline const T* GetDefault()
  * @see Class.h
  */
 template< class T > 
-inline const T* GetDefault(UClass *Class);
+inline const T* GetDefault(const UClass* Class);
 
 /** Version of GetDefault() that allows modification */
 template< class T >
@@ -2139,19 +2192,18 @@ COREUOBJECT_API UFunction* FindDelegateSignature(FName DelegateSignatureName);
  *
  * @param	ObjectArray		the array to search - must be an array of pointers to instances of a UObject-derived class
  * @param	ClassToCheck	the object class to search for
- * @param	bExactClass		true to consider only those objects that have the class specified, or false to consider objects
- *							of classes derived from the specified SearhClass as well
+ * @param	Flags			Flags which control the search
  * @param	out_Objects		if specified, any objects that match the SearchClass will be added to this array
  */
 template <class T>
-bool ContainsObjectOfClass( const TArray<T*>& ObjectArray, UClass* ClassToCheck, bool bExactClass=false, TArray<T*>* out_Objects=nullptr )
+bool ContainsObjectOfClass( const TArray<T*>& ObjectArray, UClass* ClassToCheck, EFindObjectFlags Flags = EFindObjectFlags::None, TArray<T*>* out_Objects=nullptr )
 {
 	bool bResult = false;
 	for ( int32 ArrayIndex = 0; ArrayIndex < ObjectArray.Num(); ArrayIndex++ )
 	{
 		if ( ObjectArray[ArrayIndex] != nullptr )
 		{
-			bool bMatchesSearchCriteria = bExactClass
+			bool bMatchesSearchCriteria = !!(Flags & EFindObjectFlags::ExactClass)
 				? ObjectArray[ArrayIndex]->GetClass() == ClassToCheck
 				: ObjectArray[ArrayIndex]->IsA(ClassToCheck);
 
@@ -2172,6 +2224,12 @@ bool ContainsObjectOfClass( const TArray<T*>& ObjectArray, UClass* ClassToCheck,
 	}
 
 	return bResult;
+}
+template <typename T, UE::CSameAs<bool> ExactClassType>
+UE_EXACTCLASS_BOOL_DEPRECATED("ContainsObjectOfClass")
+UE_NODEBUG UE_FORCEINLINE_HINT bool ContainsObjectOfClass( const TArray<T*>& ObjectArray, UClass* ClassToCheck, ExactClassType bExactClass, TArray<T*>* out_Objects=nullptr )
+{
+	return ContainsObjectOfClass(ObjectArray, ClassToCheck, bExactClass ? EFindObjectFlags::ExactClass : EFindObjectFlags::None, out_Objects );
 }
 
 /**
@@ -2247,28 +2305,34 @@ public:
 		* @param	InClass			if non-null, will only iterate on items IsA this class
 		* @param	InbExactClass	if true, will only iterate on exact matches
 		*/
-	FORCEINLINE TObjectArrayIterator( TArray<TObjectClass*>& InArray, UClass* InClassToCheck = nullptr, bool InbExactClass = false) :	
+	inline TObjectArrayIterator( TArray<TObjectClass*>& InArray, UClass* InClassToCheck = nullptr, EFindObjectFlags InFlags = EFindObjectFlags::None) :	
 		Array(InArray),
 		Index(-1),
 		ClassToCheck(InClassToCheck),
-		bExactClass(InbExactClass)
+		Flags(InFlags)
 	{
 		Advance();
+	}
+	template <UE::CSameAs<bool> ExactClassType>
+	UE_EXACTCLASS_BOOL_DEPRECATED("TObjectArrayIterator")
+	UE_NODEBUG UE_FORCEINLINE_HINT TObjectArrayIterator( TArray<TObjectClass*>& InArray, UClass* InClassToCheck, ExactClassType bInExactClass)
+		: TObjectArrayIterator(InArray, InClassToCheck, bInExactClass ? EFindObjectFlags::ExactClass : EFindObjectFlags::None)
+	{
 	}
 	/**
 		* Iterator advance
 		*/
-	FORCEINLINE void operator++()
+	UE_FORCEINLINE_HINT void operator++()
 	{
 		Advance();
 	}
 	/** conversion to "bool" returning true if the iterator is valid. */
-	FORCEINLINE explicit operator bool() const
+	UE_FORCEINLINE_HINT explicit operator bool() const
 	{ 
 		return Index < Array.Num(); 
 	}
 	/** inverse of the "bool" operator */
-	FORCEINLINE bool operator !() const 
+	UE_FORCEINLINE_HINT bool operator !() const 
 	{
 		return !(bool)*this;
 	}
@@ -2277,7 +2341,7 @@ public:
 		* Dereferences the iterator 
 		* @return	the UObject at the iterator
 	*/
-	FORCEINLINE TObjectClass& operator*() const
+	inline TObjectClass& operator*() const
 	{
 		checkSlow(GetObject());
 		return *GetObject();
@@ -2286,7 +2350,7 @@ public:
 		* Dereferences the iterator 
 		* @return	the UObject at the iterator
 	*/
-	FORCEINLINE TObjectClass* operator->() const
+	inline TObjectClass* operator->() const
 	{
 		checkSlow(GetObject());
 		return GetObject();
@@ -2296,7 +2360,7 @@ public:
 	  * Removes the current element from the array, slower, but preserves the order. 
 	  * Iterator is decremented for you so a loop will check all items.
 	*/
-	FORCEINLINE void RemoveCurrent()
+	UE_FORCEINLINE_HINT void RemoveCurrent()
 	{
 		Array.RemoveAt(Index--);
 	}
@@ -2304,7 +2368,7 @@ public:
 	  * Removes the current element from the array, faster, but does not preserves the array order. 
 	  * Iterator is decremented for you so a loop will check all items.
 	*/
-	FORCEINLINE void RemoveCurrentSwap()
+	UE_FORCEINLINE_HINT void RemoveCurrentSwap()
 	{
 		Array.RemoveSwap(Index--);
 	}
@@ -2314,7 +2378,7 @@ protected:
 		* Dereferences the iterator with an ordinary name for clarity in derived classes
 		* @return	the UObject at the iterator
 	*/
-	FORCEINLINE TObjectClass* GetObject() const 
+	UE_FORCEINLINE_HINT TObjectClass* GetObject() const 
 	{ 
 		return Array(Index);
 	}
@@ -2322,7 +2386,7 @@ protected:
 		* Iterator advance with ordinary name for clarity in subclasses
 		* @return	true if the iterator points to a valid object, false if iteration is complete
 	*/
-	FORCEINLINE bool Advance()
+	inline bool Advance()
 	{
 		while(++Index < Array.Num())
 		{
@@ -2330,7 +2394,7 @@ protected:
 			if (
 				IsValid(At) && 
 				(!ClassToCheck ||
-					(bExactClass
+					(!!(Flags & EFindObjectFlags::ExactClass)
 						? At->GetClass() == ClassToCheck
 						: At->IsA(ClassToCheck)))
 				)
@@ -2344,11 +2408,11 @@ private:
 	/** The array that we are iterating on */
 	TArray<TObjectClass*>&	Array;
 	/** Index of the current element in the object array */
-	int32						Index;
+	int32					Index;
 	/** Class using as a criteria */
 	UClass*					ClassToCheck;
-	/** Flag to require exact class matches */
-	bool					bExactClass;
+	/** Flag to control the iteration */
+	EFindObjectFlags		Flags;
 };
 
 /** Reference collecting archive created by FReferenceCollector::GetVerySlowReferenceCollectorArchive() */
@@ -2362,7 +2426,7 @@ class FReferenceCollectorArchive : public FArchiveUObject
 	class FReferenceCollector& Collector;
 
 protected:
-	FORCEINLINE class FReferenceCollector& GetCollector()
+	UE_FORCEINLINE_HINT class FReferenceCollector& GetCollector()
 	{
 		return Collector;
 	}
@@ -2439,7 +2503,7 @@ public:
 	COREUOBJECT_API virtual void AddStableReferenceSet(TSet<TObjectPtr<UObject>>* Objects);
 
 	template <typename KeyType, typename ValueType, typename Allocator, typename KeyFuncs>
-	FORCEINLINE_DEBUGGABLE void AddStableReferenceMap(TMapBase<KeyType, ValueType, Allocator, KeyFuncs>& Map)
+	inline void AddStableReferenceMap(TMapBase<KeyType, ValueType, Allocator, KeyFuncs>& Map)
 	{
 #if UE_REFERENCE_COLLECTOR_REQUIRE_OBJECTPTR
 		static constexpr bool bKeyReference = TIsTObjectPtr<KeyType>::Value;
@@ -2480,7 +2544,7 @@ public:
 	
 	template<class UObjectType>
 	UE_REFERENCE_COLLECTOR_REQUIRE_OBJECTPTR_DEPRECATED()	
-	FORCEINLINE void AddStableReference(UObjectType** Object)
+	inline void AddStableReference(UObjectType** Object)
 	{
 		static_assert(sizeof(UObjectType) > 0, "Element must be a pointer to a fully-defined type");
 		static_assert(std::is_convertible_v<UObjectType*, const UObjectBase*>, "Element must be a pointer to a type derived from UObject");
@@ -2489,7 +2553,7 @@ public:
 
 	template<class UObjectType>
 	UE_REFERENCE_COLLECTOR_REQUIRE_OBJECTPTR_DEPRECATED()		
-	FORCEINLINE void AddStableReferenceArray(TArray<UObjectType*>* Objects)
+	inline void AddStableReferenceArray(TArray<UObjectType*>* Objects)
 	{
 		static_assert(sizeof(UObjectType) > 0, "Element must be a pointer to a fully-defined type");
 		static_assert(std::is_convertible_v<UObjectType*, const UObjectBase*>, "Element must be a pointer to a type derived from UObject");
@@ -2498,7 +2562,7 @@ public:
 
 	template<class UObjectType>
 	UE_REFERENCE_COLLECTOR_REQUIRE_OBJECTPTR_DEPRECATED()		
-	FORCEINLINE void AddStableReferenceSet(TSet<UObjectType*>* Objects)
+	inline void AddStableReferenceSet(TSet<UObjectType*>* Objects)
 	{
 		static_assert(sizeof(UObjectType) > 0, "Element must be a pointer to a fully-defined type");
 		static_assert(std::is_convertible_v<UObjectType*, const UObjectBase*>, "Element must be a pointer to a type derived from UObject");
@@ -2506,19 +2570,19 @@ public:
 	}
 
 	template<class UObjectType>
-	FORCEINLINE void AddStableReference(TObjectPtr<UObjectType>* Object)
+	UE_FORCEINLINE_HINT void AddStableReference(TObjectPtr<UObjectType>* Object)
 	{
 		AddStableReferenceFwd(reinterpret_cast<FObjectPtr*>(Object));
 	}
 
 	template<class UObjectType>
-	FORCEINLINE void AddStableReferenceArray(TArray<TObjectPtr<UObjectType>>* Objects)
+	UE_FORCEINLINE_HINT void AddStableReferenceArray(TArray<TObjectPtr<UObjectType>>* Objects)
 	{
 		AddStableReferenceArrayFwd(reinterpret_cast<TArray<FObjectPtr>*>(Objects));
 	}
 
 	template<class UObjectType>
-	FORCEINLINE void AddStableReferenceSet(TSet<TObjectPtr<UObjectType>>* Objects)
+	UE_FORCEINLINE_HINT void AddStableReferenceSet(TSet<TObjectPtr<UObjectType>>* Objects)
 	{
 		AddStableReferenceSetFwd(reinterpret_cast<TSet<FObjectPtr>*>(Objects));
 	}
@@ -2631,7 +2695,7 @@ public:
 	template<class UObjectType>
 	void AddReferencedObject(TObjectPtr<UObjectType>& Object, const UObject* ReferencingObject = nullptr, const FProperty* ReferencingProperty = nullptr)
 	{
-		if (IsObjectHandleResolved_ForGC(*reinterpret_cast<FObjectHandle*>(&Object)))
+		if (IsObjectHandleResolved_ForGC(Object.GetHandle()))
 		{
 			HandleObjectReference(*reinterpret_cast<UObject**>(&Object), ReferencingObject, ReferencingProperty);
 		}
@@ -2649,7 +2713,7 @@ public:
 	{
 		static_assert(sizeof(UObjectType) > 0, "AddReferencedObject: Element must be a pointer to a fully-defined type");
 		static_assert(TPointerIsConvertibleFromTo<UObjectType, const UObjectBase>::Value, "AddReferencedObject: Element must be a pointer to a type derived from UObject");
-		if (Object.IsResolved())
+		if (IsObjectHandleResolved_ForGC(Object.GetHandle()))
 		{
 			HandleObjectReference(*reinterpret_cast<UObject**>(&Object), ReferencingObject, ReferencingProperty);
 		}
@@ -2665,6 +2729,15 @@ public:
 	 */
 	template<class VCellType>
 	void AddReferencedVerseValue(Verse::TWriteBarrier<VCellType>& Value, const UObject* ReferencingObject = nullptr, const FProperty* ReferencingProperty = nullptr);
+
+	/**
+	 * Adds Verse value reference. Defined in VVMRestValue.h.
+	 *
+	 * @param Value Referenced value.
+	 * @param ReferencingObject Referencing object (if available).
+	 * @param ReferencingProperty Referencing property (if available).
+	 */
+	void AddReferencedVerseValue(Verse::VRestValue& Value, const UObject* ReferencingObject = nullptr, const FProperty* ReferencingProperty = nullptr);
 #endif
 
 	/**
@@ -2715,7 +2788,7 @@ public:
 		static_assert(TPointerIsConvertibleFromTo<UObjectType, const UObjectBase>::Value, "AddReferencedObjects: Elements must be pointers to a type derived from UObject");
 		for (auto& Object : ObjectSet)
 		{
-			if (Object.IsResolved())
+			if (IsObjectHandleResolved_ForGC(Object.GetHandle()))
 			{
 				HandleObjectReference(*reinterpret_cast<UObject**>(&Object), ReferencingObject, ReferencingProperty);
 			}
@@ -2738,7 +2811,7 @@ public:
 									!(std::is_pointer_v<ValueType> && std::is_convertible_v<ValueType, const UObjectBase*>));
 		for (auto& It : Map)
 		{
-			if (It.Key.IsResolved())
+			if (IsObjectHandleResolved_ForGC(It.Key.GetHandle()))
 			{
 				HandleObjectReference(*reinterpret_cast<UObject**>(&It.Key), ReferencingObject, ReferencingProperty);
 			}
@@ -2753,7 +2826,7 @@ public:
 									!(std::is_pointer_v<KeyType> && std::is_convertible_v<KeyType, const UObjectBase*>));
 		for (auto& It : Map)
 		{
-			if (It.Value.IsResolved())
+			if (IsObjectHandleResolved_ForGC(It.Value.GetHandle()))
 			{
 				HandleObjectReference(*reinterpret_cast<UObject**>(&It.Value), ReferencingObject, ReferencingProperty);
 			}
@@ -2768,11 +2841,11 @@ public:
 		static_assert(TPointerIsConvertibleFromTo<ValueType, const UObjectBase>::Value, "AddReferencedObjects: Values must be pointers to a type derived from UObject");
 		for (auto& It : Map)
 		{
-			if (It.Key.IsResolved())
+			if (IsObjectHandleResolved_ForGC(It.Key.GetHandle()))
 			{
 				HandleObjectReference(*reinterpret_cast<UObject**>(&It.Key), ReferencingObject, ReferencingProperty);
 			}
-			if (It.Value.IsResolved())
+			if (IsObjectHandleResolved_ForGC(It.Value.GetHandle()))
 			{
 				HandleObjectReference(*reinterpret_cast<UObject**>(&It.Value), ReferencingObject, ReferencingProperty);
 			}
@@ -3184,6 +3257,10 @@ struct FCoreUObjectDelegates
 	DECLARE_MULTICAST_DELEGATE_TwoParams(FOnPreObjectPropertyChanged, UObject*, const class FEditPropertyChain&);
 	static COREUOBJECT_API FOnPreObjectPropertyChanged OnPreObjectPropertyChanged;
 
+	/** Callback for object property modifications, called by UObject::PostEditChangeChainProperty with a full property changed chain event */
+	DECLARE_MULTICAST_DELEGATE_TwoParams(FOnPostObjectPropertyChanged, UObject*, const struct FPropertyChangedChainEvent&);
+	static COREUOBJECT_API FOnPostObjectPropertyChanged OnPostObjectPropertyChanged;
+
 	/** Called when an object is registered for change with UObject::Modify. This gets called in both the editor and standalone game editor builds, for every object modified */
 	DECLARE_MULTICAST_DELEGATE_OneParam(FOnObjectModified, UObject*);
 	static COREUOBJECT_API FOnObjectModified OnObjectModified;
@@ -3202,7 +3279,7 @@ struct FCoreUObjectDelegates
 	}
 
 	/** Called when an object is renamed this gets called in both the editor and standalone game editor builds, for every object renamed */
-	DECLARE_MULTICAST_DELEGATE_ThreeParams(FOnObjectRenamed, UObject*, UObject*, FName);
+	DECLARE_TS_MULTICAST_DELEGATE_ThreeParams(FOnObjectRenamed, UObject*, UObject*, FName);
 	static COREUOBJECT_API FOnObjectRenamed OnObjectRenamed;
 
 	/** Broadcast OnObjectRenamed event */
@@ -3243,12 +3320,8 @@ struct FCoreUObjectDelegates
 	 * This is called when the CDO and its associated class structure have been fully generated and populated, and allows the assignment of cached/derived data,
 	 * eg) caching the name/count of properties of a certain type, or inspecting the properties on the class and using their meta-data and CDO default values to derive game data.
 	 */
-	DECLARE_MULTICAST_DELEGATE_TwoParams(FOnObjectPostCDOCompiled, UObject*, const FObjectPostCDOCompiledContext&);
+	DECLARE_TS_MULTICAST_DELEGATE_TwoParams(FOnObjectPostCDOCompiled, UObject*, const FObjectPostCDOCompiledContext&);
 	static COREUOBJECT_API FOnObjectPostCDOCompiled OnObjectPostCDOCompiled;
-
-	DECLARE_MULTICAST_DELEGATE_OneParam(FOnObjectSaved, UObject*);
-	UE_DEPRECATED(5.0, "Use OnObjectPreSave instead.")
-	static COREUOBJECT_API FOnObjectSaved OnObjectSaved;
 
 	/** Callback for when an asset is saved. This is called from UObject::PreSave before it is actually written to disk, for every object saved */
 	DECLARE_MULTICAST_DELEGATE_TwoParams(FOnObjectPreSave, UObject*, FObjectPreSaveContext);
@@ -3264,11 +3337,6 @@ struct FCoreUObjectDelegates
 	/** Callback when packages end loading in LoadPackage or AsyncLoadPackage. All packages loaded recursively due to imports are included in the single call of the explicitly-loaded package. It is called in all `WITH_EDITOR` cases, including -game. But it is not called in the runtime game compiled without WITH_EDITOR. This difference in behavior between the two game configurations is necessary because WITH_EDITOR uses a different loading mechanism than runtime game. */
 	DECLARE_MULTICAST_DELEGATE_OneParam(FOnEndLoadPackage, const FEndLoadPackageContext&);
 	static COREUOBJECT_API FOnEndLoadPackage OnEndLoadPackage;
-
-	/** Delegate used by SavePackage() to create the package backup */
-	DECLARE_DELEGATE_RetVal_OneParam(bool, FAutoPackageBackupDelegate, const UPackage&);
-	UE_DEPRECATED(5.1, "Backups are no longer used in Unreal Package Saves")
-	static COREUOBJECT_API FAutoPackageBackupDelegate AutoPackageBackupDelegate;
 #endif // WITH_EDITOR
 
 	/** Called when new sparse class data has been created (and the base data initialized) for the given class */
@@ -3299,20 +3367,13 @@ struct FCoreUObjectDelegates
 	DECLARE_MULTICAST_DELEGATE_OneParam(FReloadCompleteDelegate, EReloadCompleteReason);
 	static COREUOBJECT_API FReloadCompleteDelegate ReloadCompleteDelegate;
 
-	/** Delegate for registering hot-reloaded classes that have been added  */
-	DECLARE_MULTICAST_DELEGATE_OneParam(FRegisterHotReloadAddedClassesDelegate, const TArray<UClass*>&);
-	UE_DEPRECATED(5.0, "RegisterHotReloadAddedClassesDelegate has been deprecated, use ReloadAddedClassesDelegate.")
-	static COREUOBJECT_API FRegisterHotReloadAddedClassesDelegate RegisterHotReloadAddedClassesDelegate;
-
 	/** Delegate for registering hot-reloaded classes that changed after hot-reload for reinstancing */
-	DECLARE_MULTICAST_DELEGATE_ThreeParams(FRegisterClassForHotReloadReinstancingDelegate, UClass*, UClass*, EHotReloadedClassFlags);
-	UE_DEPRECATED(5.0, "RegisterClassForHotReloadReinstancingDelegate has been deprecated, use FReload for class re-instancing.")
-	static COREUOBJECT_API FRegisterClassForHotReloadReinstancingDelegate RegisterClassForHotReloadReinstancingDelegate;
+	UE_DEPRECATED(all, "RegisterClassForHotReloadReinstancingDelegate is for internal use only.")
+	static COREUOBJECT_API TMulticastDelegate<void(UClass* OldClass, UClass* NewClass, EHotReloadedClassFlags Flags)> RegisterClassForHotReloadReinstancingDelegate;
 
 	/** Delegate for reinstancing hot-reloaded classes */
-	DECLARE_MULTICAST_DELEGATE(FReinstanceHotReloadedClassesDelegate);
-	UE_DEPRECATED(5.0, "ReinstanceHotReloadedClassesDelegate has been deprecated, use FReload for class re-instancing or ReloadReinstancingCompleteDelegate for notification")
-	static COREUOBJECT_API FReinstanceHotReloadedClassesDelegate ReinstanceHotReloadedClassesDelegate;
+	UE_DEPRECATED(all, "ReinstanceHotReloadedClassesDelegate is for internal use only")
+	static COREUOBJECT_API TMulticastDelegate<void()> ReinstanceHotReloadedClassesDelegate;
 
 	/** 
 	 * Delegate invoked when requests are made to process pending UObject registrations.  This will be invoked during the loading of modules
@@ -3323,6 +3384,10 @@ struct FCoreUObjectDelegates
 	 */
 	DECLARE_MULTICAST_DELEGATE_TwoParams(FCompiledInUObjectsRegisteredDelegate, FName /*Package*/, ECompiledInUObjectsRegisteredStatus Status);
 	static COREUOBJECT_API FCompiledInUObjectsRegisteredDelegate CompiledInUObjectsRegisteredDelegate;
+
+	/* Multicast delegate that is executed when any UObjects in packages need destroying before modules are unloaded. */
+	DECLARE_MULTICAST_DELEGATE_OneParam(FCompiledInUObjectsRemovedDelegate, TConstArrayView<UPackage*>);
+	static COREUOBJECT_API FCompiledInUObjectsRemovedDelegate CompiledInUObjectsRemovedDelegate;
 
 	/** Sent at the very beginning of LoadMap */
 	DECLARE_MULTICAST_DELEGATE_OneParam(FPreLoadMapDelegate, const FString& /* MapName */);
@@ -3347,10 +3412,6 @@ struct FCoreUObjectDelegates
 
 	/** Delegate type for reachability analysis external roots callback. First parameter is FGarbageCollectionTracer to use for tracing, second is flags with which objects should be kept alive regardless, third is whether to force single threading */
 	DECLARE_MULTICAST_DELEGATE_ThreeParams(FTraceExternalRootsForReachabilityAnalysisDelegate, FGarbageCollectionTracer&, EObjectFlags, bool);
-
-	/** Called as last phase of reachability analysis. Allow external systems to add UObject roots *after* first reachability pass has been done */
-	UE_DEPRECATED(5.2, "Ability to inject extra root objects will be removed to reduce GC complexity")
-	static COREUOBJECT_API FTraceExternalRootsForReachabilityAnalysisDelegate TraceExternalRootsForReachabilityAnalysis;
 
 	/** Called after reachability analysis, before any purging */
 	static COREUOBJECT_API FSimpleMulticastDelegate PostReachabilityAnalysis;
@@ -3519,8 +3580,6 @@ enum class EEditorOnlyObjectResult
  * - if bCheckRecursive is true, if its class, super struct, outer, or archetypes are editor only
  */
 COREUOBJECT_API bool IsEditorOnlyObject(const UObject* InObject, bool bCheckRecursive = true);
-UE_DEPRECATED(5.3, "bCheckMarks argument is no longer supported because we are transitioning away from using ObjectMarks during saving");
-COREUOBJECT_API bool IsEditorOnlyObject(const UObject* InObject, bool bCheckRecursive, bool bCheckMarks);
 COREUOBJECT_API bool IsEditorOnlyObject(const UObject* InObject, bool bCheckRecursive,
 	TFunctionRef<UE::SavePackageUtilities::EEditorOnlyObjectResult(const UObject* Object)> LookupInCache,
 	TFunctionRef<void(const UObject* Object, bool bEditorOnly)> AddToCache);
@@ -3582,6 +3641,7 @@ namespace UECodeGen_Private
 		AnsiStr           = 0x24,
 		VerseString       = 0x25,
 		VerseCell         = 0x26,
+		VerseType         = 0x27,
 
 		// Property-specific flags
 		NativeBool        = 0x40,
@@ -3773,6 +3833,27 @@ namespace UECodeGen_Private
 #if WITH_METADATA
 		uint16                              NumMetaData;
 		const FMetaDataPairParam*           MetaDataArray;
+#endif
+	};
+
+	struct FVerseClassPropertyParams // : FClassPropertyParams
+	{
+		const char* NameUTF8;
+		const char* RepNotifyFuncUTF8;
+		EPropertyFlags      PropertyFlags;
+		EPropertyGenFlags   Flags;
+		EObjectFlags     ObjectFlags;
+		SetterFuncPtr  SetterFunc;
+		GetterFuncPtr  GetterFunc;
+		uint16           ArrayDim;
+		uint16           Offset;
+		UClass* (*ClassFunc)();
+		UClass* (*MetaClassFunc)();
+		bool			bRequiresConcrete;
+		bool			bRequiresCastable;
+#if WITH_METADATA
+		uint16                              NumMetaData;
+		const FMetaDataPairParam* MetaDataArray;
 #endif
 	};
 
@@ -4089,7 +4170,9 @@ namespace UECodeGen_Private
 
 	struct FVerseClassParams : FClassParams
 	{
+		const char*									PackageRelativeVersePath;
 		const char*									MangledPackageVersePath;
+		uint32										VerseClassFlags;
 	};
 
 	COREUOBJECT_API void ConstructUFunction(UFunction** SingletonPtr, const FFunctionParams& Params);
@@ -4109,6 +4192,13 @@ namespace UECodeGen_Private
 	#define METADATA_PARAMS(x, y)
 #endif
 
+// IF_WITH_METADATA expands to its contents if WITH_METADATA is set, otherwise expands to nothing
+#if WITH_METADATA
+	#define IF_WITH_METADATA(...) __VA_ARGS__
+#else
+	#define IF_WITH_METADATA(...)
+#endif
+
 // IF_WITH_EDITOR(x, y) expands to x if WITH_EDITOR is set, otherwise expands to y
 #if WITH_EDITOR
 	#define IF_WITH_EDITOR(x, y) x
@@ -4121,6 +4211,13 @@ namespace UECodeGen_Private
 	#define IF_WITH_EDITORONLY_DATA(x, y) x
 #else
 	#define IF_WITH_EDITORONLY_DATA(x, y) y
+#endif
+
+// IF_WITH_VERSE_VM(x, y) expands to x if WITH_VERSE_VM is set, otherwise expands to y
+#if WITH_VERSE_VM
+	#define IF_WITH_VERSE_VM(x, y) x
+#else
+	#define IF_WITH_VERSE_VM(x, y) y
 #endif
 
 /** Enum used by DataValidation plugin to see if an asset has been validated for correctness */
@@ -4143,3 +4240,211 @@ enum class EDataValidationResult : uint8
  * @return	Returns the combined data validation result
  */
 COREUOBJECT_API EDataValidationResult CombineDataValidationResults(EDataValidationResult Result1, EDataValidationResult Result2);
+
+// Types used by both constinit and non-constinit UHT codegen
+namespace UE::CodeGen
+{
+	struct FClassNativeFunction
+	{
+		const UTF8CHAR* NameUTF8;
+		void (*Pointer)(UObject* Context, FFrame& TheStack, RESULT_DECL);
+	};
+}
+
+#if UE_WITH_CONSTINIT_UOBJECT
+class FStructBaseChain;
+struct ICppStructOps;
+struct FVerseCallableThunk;
+
+namespace UE::CodeGen::ConstInit
+{
+#if WITH_METADATA
+	struct FMetaData
+	{
+		const UTF8CHAR* NameUTF8;
+		const UTF8CHAR* ValueUTF8;
+	};
+#endif
+
+	// Parameter wrapper for FField* or UObject* which can be used as a parameter in a constexpr context
+	struct FFieldOwnerParam
+	{
+		union FValue
+		{
+			UObject* Object;
+			FField* Field;
+		} Value;
+		bool bIsObject;
+
+		constexpr FFieldOwnerParam()
+		{
+			Value.Object = nullptr;
+			bIsObject = true;
+		}
+		// Implicit construction from UObject*
+		constexpr FFieldOwnerParam(UObject* InObject)
+		{
+			Value.Object = InObject;
+			bIsObject = true;
+		}
+		// Implicit construction from FField*
+		constexpr FFieldOwnerParam(FField* InField)
+		{
+			Value.Field = InField;
+			bIsObject = false;
+		}
+	};
+
+	// Shared parameters for all properties for constant-initialization
+	struct FPropertyParams
+	{
+		FFieldClass*		FieldClass;
+		FFieldOwnerParam 	Owner;
+		FProperty* 	    	NextProperty; // Next property in this exact struct, no link to inherited properties
+		const UTF8CHAR* NameUTF8;
+		const UTF8CHAR* RepNotifyFuncUTF8;
+		EPropertyFlags 		PropertyFlags;
+		EObjectFlags   		ObjectFlags;
+		uint16         		ArrayDim;
+		uint16         		Offset;
+		int32				ElementSize;
+#if WITH_METADATA
+		TConstArrayView<FMetaData> MetaData;
+#endif
+
+		// Helper to initialize element size during delegating constructor call 
+		consteval FPropertyParams& SetElementSize(int32 InSize)
+		{
+			ElementSize = InSize;
+			return *this;
+		}
+	};
+
+
+	// Param structures for initialization of constinit UObjects in generated code
+	// Intended to be passed directly to consteval constructors as as aggregate initialization 
+	// expressions using designated initializers and not stored in the binary as variables themselves
+	struct FObjectParams	
+	{
+		EObjectFlags Flags 		= RF_NoFlags;
+		// UObject* rather than UClass* because consteval constructors must be inlined and TObjectPtr
+		// cannot see inheritance hierarchy in definition of UObjectBase
+		UObject* Class 			= nullptr; 
+		const UTF8CHAR* NameUTF8 = nullptr;
+		UObject* Outer 			= nullptr;
+
+		consteval FObjectParams& SetClassIfUnset(UObject* InClass)
+		{ 
+			Class = InClass;
+			return *this;
+		}
+	};
+
+	struct FPackageParams
+	{
+		FObjectParams Object;
+		EPackageFlags Flags = PKG_None;
+#if WITH_METADATA
+		TConstArrayView<FMetaData> MetaData;
+#endif
+		uint32 BodiesHash = 0;
+		uint32 DeclarationsHash = 0;
+	};
+
+	struct FUFieldParams
+	{
+		UField* Next;
+	};
+
+	struct FStructParams
+	{
+		UStruct* Super;
+		UField* FirstChild;
+		TArrayView<const FStructBaseChain*> BaseChain;
+		FField* ChildProperties;
+		int32 PropertiesSize;
+		int16 MinAlignment;
+#if WITH_METADATA
+		TConstArrayView<FMetaData> MetaData;
+#endif
+	};
+
+	struct FClassImplementedInterface
+	{
+		UClass* Class;
+		int32 PointerOffset;
+		bool bImplementedByK2;
+		bool bVerseDirectInterface;
+	};
+
+	struct FClassParams
+	{
+		const TCHAR* ConfigName;
+		void (*ClassConstructor)(const FObjectInitializer&);
+		UObject* (*ClassVTableHelperCtorCaller)(FVTableHelper& Helper);
+		FUObjectCppClassStaticFunctions CppClassStaticFunctions;
+		EClassFlags ClassFlags;
+		EClassCastFlags ClassCastFlags;
+		const FCppClassTypeInfoStatic* CppClassTypeInfo;
+		TConstArrayView<FClassNativeFunction> NativeFunctions;
+		UClass* ClassWithin;
+		TConstArrayView<FClassImplementedInterface> Interfaces;
+		UScriptStruct* SparseClassDataStruct;
+	};
+
+	struct FVerseClassParams
+	{
+		const UTF8CHAR*	PackageRelativeVersePath;
+		const UTF8CHAR*	MangledPackageVersePath;
+#if WITH_VERSE_VM
+		TConstArrayView<FVerseCallableThunk> VerseCallableThunks;
+#endif
+	};
+
+	struct FVerseStructParams
+	{
+		uint32 GuidA;
+		uint32 GuidB;
+		uint32 GuidC;
+		uint32 GuidD;
+		const UTF8CHAR* QualifiedName;
+	};
+
+	struct FEnumParams
+	{
+		const UTF8CHAR* CppTypeStaticUTF8;
+		TConstArrayView<const UTF8CHAR*> StaticNamesUTF8;
+		TArrayView<int64> EnumValues;
+		uint8 CppForm;
+		EEnumFlags EnumFlags;
+		FText (*DisplayNameFn)(int32);
+#if WITH_METADATA
+		TConstArrayView<FMetaData> MetaData;
+#endif
+	};
+
+	struct FVerseEnumParams
+	{
+		const UTF8CHAR* QualifiedName;
+	};
+
+	struct FFunctionParams
+	{
+		void (*NativeFunction)(UObject* Context, FFrame& TheStack, RESULT_DECL);
+		EFunctionFlags FunctionFlags;
+		int16 RPCId;
+		int16 RPCResponseId;
+	};
+
+	struct FVerseFunctionParams
+	{
+		const UTF8CHAR* AlternateNameUTF8;
+	};
+
+	struct FSparseDelegateParams
+	{
+		const UTF8CHAR* SparseOwningClassNameUTF8;
+		const UTF8CHAR* SparseDelegateNameUTF8;
+	};
+}
+#endif // UE_WITH_CONSTINIT_UOBJECT

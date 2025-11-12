@@ -17,13 +17,17 @@
 #include "MetaHumanCollectionPipeline.h"
 #include "MetaHumanCollectionEditorPipeline.h"
 #include "MetaHumanCharacterEditorSubsystem.h"
+#include "Verification/MetaHumanCharacterValidation.h"
 #include "ProjectUtilities/MetaHumanProjectUtilities.h"
 
 #include "DNACalibDNAReader.h"
+#include "DynamicMeshEditor.h"
+#include "DynamicMesh/MeshIndexMappings.h"
 #include "Commands/DNACalibSetLODsCommand.h"
 #include "Framework/Notifications/NotificationManager.h"
 #include "IMessageLogListing.h"
 #include "Logging/MessageLog.h"
+#include "Logging/StructuredLog.h"
 #include "MessageLogModule.h"
 #include "Widgets/Notifications/SNotificationList.h"
 #include "Engine/AssetManager.h"
@@ -51,6 +55,7 @@
 #include "ObjectTools.h"
 #include "Misc/MessageDialog.h"
 #include "Misc/EngineVersion.h"
+#include "MeshDescriptionToDynamicMesh.h"
 #include "BlueprintCompilationManager.h"
 #include "AssetCompilingManager.h"
 #include "LevelSequenceEditorBlueprintLibrary.h"
@@ -98,11 +103,11 @@ namespace UE::MetaHuman::Build
 
 		if (InState == SNotificationItem::ECompletionState::CS_Fail)
 		{
-			UE_LOG(LogMetaHumanCharacterEditor, Error, TEXT("%s"), *InMessage.ToString());
+			UE_LOGFMT(LogMetaHumanCharacterEditor, Error, "{0}", InMessage.ToString());
 		}
 		else
 		{
-			UE_LOG(LogMetaHumanCharacterEditor, Display, TEXT("%s"), *InMessage.ToString());
+			UE_LOGFMT(LogMetaHumanCharacterEditor, Display, "{0}", InMessage.ToString());
 		}
 
 		return NotificationItem;
@@ -169,16 +174,43 @@ namespace UE::MetaHuman::Build
 		TNotNull<USkeletalMesh*> InFaceMesh,
 		TNotNull<USkeletalMesh*> InBodyMesh,
 		UObject* InOuter,
-		const FString& InAssetPathAndName)
+		const FString& InAssetPathAndName,
+		ELodUpdateOption InLodUpdateOption,
+		UE::MetaHuman::FMergedMeshMapping* OutMeshMapping)
 	{
-		const TArray<TPair<int32, int32>> BodyFaceLodPairing =
+		TArray<TPair<int32, int32>, TFixedAllocator<4>> BodyFaceLodPairing;
+		switch (InLodUpdateOption)
 		{
-			{ 0, 1 },
-			{ 1, 3 },
-			{ 2, 5 },
-			{ 3, 7 },
-		};
+			case ELodUpdateOption::LOD0Only:
+				BodyFaceLodPairing = 		
+				{
+					{ 0, 1 },
+				};
+				break;
 
+			case ELodUpdateOption::LOD1AndHigher:
+				BodyFaceLodPairing = 		
+				{
+					{ 1, 3 },
+					{ 2, 5 },
+					{ 3, 7 },
+				};
+				break;
+
+			case ELodUpdateOption::All:
+				BodyFaceLodPairing = 		
+				{
+					{ 0, 1 },
+					{ 1, 3 },
+					{ 2, 5 },
+					{ 3, 7 },
+				};
+				break;
+
+			default:
+				checkNoEntry();
+		}
+	
 		const int32 FaceLODCount = InFaceMesh->GetLODNum();
 		const int32 BodyLODCount = InBodyMesh->GetLODNum();
 
@@ -192,29 +224,25 @@ namespace UE::MetaHuman::Build
 		}
 
 		// Creates dynamic from a skeletal mesh
-		auto SkelMeshToDynamic = [](TNotNull<USkeletalMesh*> SkelMesh, int32 LOD) -> UDynamicMesh*
+		auto SkelMeshToDynamic = [](TNotNull<USkeletalMesh*> SkelMesh, int32 LOD, TArray<FVertexID>* OutVertexMap) -> UDynamicMesh*
 			{
-				UDynamicMesh* DynamicMesh = NewObject<UDynamicMesh>();
-
-				FGeometryScriptCopyMeshFromAssetOptions AssetOptions;
-
-				FGeometryScriptMeshReadLOD RequestedLOD;
-				RequestedLOD.LODType = EGeometryScriptLODType::SourceModel;
-				RequestedLOD.LODIndex = LOD;
-
-				EGeometryScriptOutcomePins Result;
-
-				UGeometryScriptLibrary_StaticMeshFunctions::CopyMeshFromSkeletalMesh(
-					SkelMesh,
-					DynamicMesh,
-					AssetOptions,
-					RequestedLOD,
-					Result
-				);
-
-				if (Result != EGeometryScriptOutcomePins::Success)
+				if (!SkelMesh->HasMeshDescription(LOD))
 				{
 					return nullptr;
+				}
+
+				UDynamicMesh* DynamicMesh = NewObject<UDynamicMesh>();
+
+				FDynamicMesh3 NewMesh;
+				FMeshDescriptionToDynamicMesh Converter;
+				const bool bCopyTangents = true;
+				Converter.Convert(SkelMesh->GetMeshDescription(LOD), NewMesh, bCopyTangents);
+
+				DynamicMesh->SetMesh(MoveTemp(NewMesh));
+
+				if (OutVertexMap)
+				{
+					*OutVertexMap = MoveTemp(Converter.VertIDMap);
 				}
 
 				return DynamicMesh;
@@ -226,11 +254,28 @@ namespace UE::MetaHuman::Build
 		// List of merged dynamic meshes per LOD
 		TArray<UDynamicMesh*> MergedLODs;
 
-		// Create merged dynamic mesh for each face - body LOD pair
-		for (const TPair<int32, int32>& Pair : BodyFaceLodPairing)
+		TArray<TArray<FVertexID>> BodyDynamicToMeshDescVertexMap;
+		TArray<TArray<FVertexID>> FaceDynamicToMeshDescVertexMap;
+		if (OutMeshMapping)
 		{
+			const int32 NumOriginalBodyLODs = 4;
+			const int32 NumOriginalFaceLODs = 8;
+			OutMeshMapping->InitFromBodyFaceLODPairing(BodyFaceLodPairing, NumOriginalBodyLODs, NumOriginalFaceLODs);
+
+			BodyDynamicToMeshDescVertexMap.Empty(BodyFaceLodPairing.Num());
+			BodyDynamicToMeshDescVertexMap.AddDefaulted(BodyFaceLodPairing.Num());
+
+			FaceDynamicToMeshDescVertexMap.Empty(BodyFaceLodPairing.Num());
+			FaceDynamicToMeshDescVertexMap.AddDefaulted(BodyFaceLodPairing.Num());
+		}
+
+		// Create merged dynamic mesh for each face - body LOD pair
+		for (int32 LODPairIndex = 0; LODPairIndex < BodyFaceLodPairing.Num(); LODPairIndex++)
+		{
+			const TPair<int32, int32>& Pair = BodyFaceLodPairing[LODPairIndex];
+
 			// Body mesh for this LOD
-			UDynamicMesh* BodyMeshLOD = SkelMeshToDynamic(InBodyMesh, Pair.Key);
+			UDynamicMesh* BodyMeshLOD = SkelMeshToDynamic(InBodyMesh, Pair.Key, OutMeshMapping ? &BodyDynamicToMeshDescVertexMap[LODPairIndex] : nullptr);
 
 			if (!BodyMeshLOD)
 			{
@@ -238,7 +283,7 @@ namespace UE::MetaHuman::Build
 			}
 			
 			// Face mesh for this LOD
-			UDynamicMesh* FaceMeshLOD = SkelMeshToDynamic(InFaceMesh, Pair.Value);
+			UDynamicMesh* FaceMeshLOD = SkelMeshToDynamic(InFaceMesh, Pair.Value, OutMeshMapping ? &FaceDynamicToMeshDescVertexMap[LODPairIndex] : nullptr);
 
 			if (!FaceMeshLOD)
 			{
@@ -324,17 +369,56 @@ namespace UE::MetaHuman::Build
 			// Remove joints from the face mesh
 			FaceMeshLOD = UGeometryScriptLibrary_MeshBoneWeightFunctions::DiscardBonesFromMesh(FaceMeshLOD);
 
-			FGeometryScriptAppendMeshOptions AppendOptions;
+			// Append the face onto the body mesh. Overlapping verts will not be combined.
+			UE::Geometry::FMeshIndexMappings FaceMeshToMergedMeshMappings;
+			BodyMeshLOD->EditMesh([&FaceMeshLOD, &FaceMeshToMergedMeshMappings](FDynamicMesh3& BodyMeshLOD)
+			{
+				FaceMeshLOD->ProcessMesh([&BodyMeshLOD, &FaceMeshToMergedMeshMappings](const FDynamicMesh3& FaceMeshLOD)
+				{
+					FGeometryScriptAppendMeshOptions AppendOptions;
+					AppendOptions.UpdateAttributesForCombineMode(BodyMeshLOD, FaceMeshLOD);
 
-			// Combine body and face meshes
-			UDynamicMesh* MergedLOD = UGeometryScriptLibrary_MeshBasicEditFunctions::AppendMesh(
-				BodyMeshLOD,
-				FaceMeshLOD,
-				FTransform::Identity,
-				false,
-				AppendOptions);
+					UE::Geometry::FDynamicMeshEditor Editor(&BodyMeshLOD);
+					Editor.AppendMesh(&FaceMeshLOD, FaceMeshToMergedMeshMappings);
+				});
+			});
 
-			MergedLODs.Add(MergedLOD);
+			// Generate mappings from the original face and body mesh verts to the merged mesh verts
+			if (OutMeshMapping)
+			{
+				// Body
+				{
+					const int32 NumBodyMeshDescVerts = InBodyMesh->GetMeshDescription(Pair.Key)->Vertices().Num();
+					TArray<FVertexID>& OriginalMeshToMergedMesh = OutMeshMapping->BodyVertexMap.OriginalLODVertexMap[Pair.Key].OriginalMeshToMergedMesh;
+					OriginalMeshToMergedMesh.Empty(NumBodyMeshDescVerts);
+					OriginalMeshToMergedMesh.AddZeroed(NumBodyMeshDescVerts);
+
+					for (int32 DynamicVertIndex = 0; DynamicVertIndex < BodyDynamicToMeshDescVertexMap[LODPairIndex].Num(); DynamicVertIndex++)
+					{
+						const FVertexID MeshDescVertexID = BodyDynamicToMeshDescVertexMap[LODPairIndex][DynamicVertIndex];
+						ensure(MeshDescVertexID.GetValue() < NumBodyMeshDescVerts);
+						OriginalMeshToMergedMesh[MeshDescVertexID.GetValue()] = DynamicVertIndex;
+					}
+				}
+
+				// Face
+				{
+					const int32 NumFaceMeshDescVerts = InFaceMesh->GetMeshDescription(Pair.Value)->Vertices().Num();
+					TArray<FVertexID>& OriginalMeshToMergedMesh = OutMeshMapping->FaceVertexMap.OriginalLODVertexMap[Pair.Value].OriginalMeshToMergedMesh;
+					OriginalMeshToMergedMesh.Empty(NumFaceMeshDescVerts);
+					OriginalMeshToMergedMesh.AddZeroed(NumFaceMeshDescVerts);
+
+					for (const TPair<int32, int32>& MergedMeshToFaceMeshPair : FaceMeshToMergedMeshMappings.GetVertexMap().GetReverseMap())
+					{
+						const int32 FaceDynamicVertIndex = MergedMeshToFaceMeshPair.Value;
+						const FVertexID MeshDescVertexID = FaceDynamicToMeshDescVertexMap[LODPairIndex][FaceDynamicVertIndex];
+						ensure(MeshDescVertexID.GetValue() < NumFaceMeshDescVerts);
+						OriginalMeshToMergedMesh[MeshDescVertexID.GetValue()] = MergedMeshToFaceMeshPair.Key;
+					}
+				}
+			}
+
+			MergedLODs.Add(BodyMeshLOD);
 		}
 
 		// Resulting skel mesh
@@ -402,11 +486,58 @@ namespace UE::MetaHuman::Build
 		return MergedSkelMesh;
 	}
 
+	static bool ConfirmUpdateCommonAssets(const FString& InQuixelMetaHumans, const FString& InOldMetaHumans)
+	{
+		// Nothing to warn about
+		if (InQuixelMetaHumans.IsEmpty() && InOldMetaHumans.IsEmpty())
+		{
+			return true;
+		}
+
+		FText Message;
+
+		if (!InQuixelMetaHumans.IsEmpty() && InOldMetaHumans.IsEmpty())
+		{
+			// Quixel-only
+			Message = FText::Format(
+				LOCTEXT("MetaHumanCommonAssetsWarning_QuixelOnly",
+					"You’re about to overwrite MetaHuman Common assets that were imported via Quixel Bridge.\n"
+					"This may break functionality for these MetaHumans:\n\n{0}\n\nDo you want to continue?"),
+				FText::FromString(InQuixelMetaHumans));
+		}
+		else if (InQuixelMetaHumans.IsEmpty() && !InOldMetaHumans.IsEmpty())
+		{
+			// Old-only
+			Message = FText::Format(
+				LOCTEXT("MetaHumanCommonAssetsWarning_OldOnly",
+					"The following MetaHumans were assembled with a previous Unreal Engine version.\n"
+					"Any manual changes to their Common assets will be lost:\n\n{0}\n\nDo you want to continue?"),
+				FText::FromString(InOldMetaHumans));
+		}
+		else
+		{
+			// Both Quixel + Old
+			Message = FText::Format(
+				LOCTEXT("MetaHumanCommonAssetsWarning_BothFinal",
+					"You’re about to update MetaHuman Common assets. This will:\n"
+					"Potentially break functionality for MetaHumans imported via Quixel Bridge\n"
+					"Overwrite manual changes for MetaHumans assembled with a previous engine version\n\n"
+					"Quixel (Bridge) MetaHumans:\n{0}\n\n"
+					"Old-version MetaHumans:\n{1}\n\n"
+					"Do you want to continue?"),
+				FText::FromString(InQuixelMetaHumans),
+				FText::FromString(InOldMetaHumans));
+		}
+
+		const EAppReturnType::Type Result = FMessageDialog::Open(EAppMsgType::OkCancel, Message);
+		return Result == EAppReturnType::Ok;
+	}
+
 	// Check if the pipeline is about to overwrite pre 5.6 MH Common assets in the given 
 	static bool ShouldWriteInTargetFolders(const FString& InRootPath, const FString& InCommonAssetsPath)
 	{
 		FString PathToMHCommonSkeleton = TEXT("/Game/MetaHumans/Common/Female/Medium/NormalWeight/Body/metahuman_base_skel.metahuman_base_skel");
-		const UObject* CommonSkeletonAsset = LoadObject<UObject>(nullptr, *PathToMHCommonSkeleton);
+		const UObject* CommonSkeletonAsset = LoadObject<UObject>(nullptr, *PathToMHCommonSkeleton, nullptr, LOAD_NoWarn);
 		if (!CommonSkeletonAsset)
 		{
 			return true;
@@ -421,47 +552,51 @@ namespace UE::MetaHuman::Build
 		const TArray<FInstalledMetaHuman> DefaultInstalledMetaHumans = FMetaHumanProjectUtilities::GetInstalledMetaHumans();
 		if (!DefaultInstalledMetaHumans.IsEmpty())
 		{
-			// Find any pre 5.6 MHs
-			TArray<FInstalledMetaHuman> OldMetaHumans;
+			FString OldMetaHumans, QuixelMetaHumans;
 			for (const FInstalledMetaHuman& InstalledMH : DefaultInstalledMetaHumans)
 			{
 				if (const UObject* Asset = LoadObject<UObject>(nullptr, *InstalledMH.GetRootAsset(), nullptr, LOAD_Quiet | LOAD_EditorOnly))
 				{
-					if (!FMetaHumanCharacterEditorBuild::MetaHumanAssetMetadataVersionIsCompatible(TNotNull<const UObject*>(Asset)))
+					if (InstalledMH.GetCommonAssetPath() == InCommonAssetsPath)
 					{
-						OldMetaHumans.Add(InstalledMH);
+						FMetaHumanAssetVersion AssetVersion = FMetaHumanCharacterEditorBuild::GetMetaHumanAssetVersion(Asset);
+						if (AssetVersion < FMetaHumanCharacterEditorBuild::GetFirstMetaHumanCompatibleVersion())
+						{
+							QuixelMetaHumans += InstalledMH.GetRootPackage().ToString() + TEXT("\n");
+						}
+						else
+						{
+							OldMetaHumans += InstalledMH.GetRootPackage().ToString() + TEXT("\n");
+						}
 					}
 				}
 			}
 
-			if (!OldMetaHumans.IsEmpty())
-			{
-				FString OldMetaHumansList;
-				for (const FInstalledMetaHuman& OldMetaHuman : OldMetaHumans)
-				{
-					if (OldMetaHuman.GetCommonAssetPath() == InCommonAssetsPath)
-					{
-						OldMetaHumansList += OldMetaHuman.GetRootPackage().ToString() + TEXT("\n");
-					}
-				}
-
-				if (!OldMetaHumansList.IsEmpty())
-				{
-					FFormatNamedArguments Args;
-					Args.Add(TEXT("OldMetaHumansList"), FText::FromString(OldMetaHumansList));
-					const FText Message = FText::Format(
-						LOCTEXT("OldMetaHumanCommonAssetsWarning", "The assembly is about to write over MetaHuman Common assets which have been imported to the project using Quixel Bridge. "
-							"Continuing may break functionality on these existing MetaHumans. Do you wish to continue?\n\n{OldMetaHumansList}"),
-						Args
-					);
-
-					const EAppReturnType::Type Result = FMessageDialog::Open(EAppMsgType::OkCancel, Message);
-					return Result == EAppReturnType::Ok;
-				}
-			}
+			return ConfirmUpdateCommonAssets(QuixelMetaHumans, OldMetaHumans);
 		}
 
 		return true;
+	}
+}
+
+namespace UE::MetaHuman
+{
+	void FMergedMeshMapping::InitFromBodyFaceLODPairing(TConstArrayView<TPair<int32, int32>> BodyFaceLODPairing, int32 NumOriginalBodyLODs, int32 NumOriginalFaceLODs)
+	{
+		BodyVertexMap.OriginalLODVertexMap.Empty(NumOriginalBodyLODs);
+		BodyVertexMap.OriginalLODVertexMap.AddDefaulted(NumOriginalBodyLODs);
+
+		FaceVertexMap.OriginalLODVertexMap.Empty(NumOriginalFaceLODs);
+		FaceVertexMap.OriginalLODVertexMap.AddDefaulted(NumOriginalFaceLODs);
+
+		int32 MergedMeshLODIndex = 0;
+		for (const TPair<int32, int32>& Pair : BodyFaceLODPairing)
+		{
+			BodyVertexMap.OriginalLODVertexMap[Pair.Key].MergedMeshLODIndex = MergedMeshLODIndex;
+			FaceVertexMap.OriginalLODVertexMap[Pair.Value].MergedMeshLODIndex = MergedMeshLODIndex;
+
+			MergedMeshLODIndex++;
+		}
 	}
 }
 
@@ -653,6 +788,15 @@ void FMetaHumanCharacterEditorBuild::CollectDependencies(const TArray<UObject*>&
 	AllowedMountPoints.Add(UE_PLUGIN_NAME);
 	AllowedMountPoints.Add(TEXT("Game"));
 	AllowedMountPoints.Append(InAllowedMountPoints);
+	
+	if (IModularFeatures::Get().IsModularFeatureAvailable(IMetaHumanCharacterBuildExtender::FeatureName))
+	{
+		TArray<IMetaHumanCharacterBuildExtender*> Extenders = IModularFeatures::Get().GetModularFeatureImplementations<IMetaHumanCharacterBuildExtender>(IMetaHumanCharacterBuildExtender::FeatureName);
+		for (IMetaHumanCharacterBuildExtender* Extender : Extenders)
+		{
+			AllowedMountPoints.Append(Extender->GetMountPoints());
+		}
+	}
 
 	// Initialize with the root object
 	TArray<UObject*> PendingRefs;
@@ -693,14 +837,38 @@ void FMetaHumanCharacterEditorBuild::CollectDependencies(const TArray<UObject*>&
 	}
 }
 
+UE::MetaHuman::FMetaHumanAssetVersion FMetaHumanCharacterEditorBuild::GetMetaHumanAssetVersion(TNotNull<const UObject*> InAsset)
+{
+	if (const TMap<FName, FString>* Metadata = FMetaData::GetMapForObject(InAsset))
+	{
+		if (const FString* AssetMetaHumanVersionStr = Metadata->Find(TEXT("MHAssetVersion")))
+		{
+			return UE::MetaHuman::FMetaHumanAssetVersion(*AssetMetaHumanVersionStr);
+		}
+	}
+
+	return UE::MetaHuman::FMetaHumanAssetVersion(0, 0);
+}
+
 UE::MetaHuman::FMetaHumanAssetVersion FMetaHumanCharacterEditorBuild::GetMetaHumanAssetVersion()
 {
 	return UE::MetaHuman::FMetaHumanAssetVersion(FEngineVersion::Current().GetMajor(), FEngineVersion::Current().GetMinor());
 }
 
+UE::MetaHuman::FMetaHumanAssetVersion FMetaHumanCharacterEditorBuild::GetCurrentMetaHumanAssetVersion()
+{
+	return UE::MetaHuman::FMetaHumanAssetVersion(FEngineVersion::Current().GetMajor(), FEngineVersion::Current().GetMinor());
+}
+
+METAHUMANCHARACTEREDITOR_API UE::MetaHuman::FMetaHumanAssetVersion FMetaHumanCharacterEditorBuild::GetFirstMetaHumanCompatibleVersion()
+{
+	static constexpr const TCHAR* FirstEngineVersion = TEXT("5.6");
+	return UE::MetaHuman::FMetaHumanAssetVersion(FirstEngineVersion);
+}
+
 bool FMetaHumanCharacterEditorBuild::MetaHumanAssetMetadataVersionIsCompatible(TNotNull<const UObject*> InAsset)
 {
-	const UE::MetaHuman::FMetaHumanAssetVersion CurrentMetaHumanAssetVersion = FMetaHumanCharacterEditorBuild::GetMetaHumanAssetVersion();
+	const UE::MetaHuman::FMetaHumanAssetVersion CurrentMetaHumanAssetVersion = FMetaHumanCharacterEditorBuild::GetCurrentMetaHumanAssetVersion();
 	const FName VersionTag("MHAssetVersion");
 	if (const TMap<FName, FString>* Metadata = FMetaData::GetMapForObject(InAsset))
 	{
@@ -723,7 +891,7 @@ void FMetaHumanCharacterEditorBuild::SetMetaHumanVersionMetadata(TNotNull<UObjec
 	FMetaData& DestMetadata = DestPackage->GetMetaData();
 
 	const FName VersionTag("MHAssetVersion");
-	const UE::MetaHuman::FMetaHumanAssetVersion VersionValue = FMetaHumanCharacterEditorBuild::GetMetaHumanAssetVersion();
+	const UE::MetaHuman::FMetaHumanAssetVersion VersionValue = FMetaHumanCharacterEditorBuild::GetCurrentMetaHumanAssetVersion();
 	DestMetadata.SetValue(InObject, VersionTag, *(VersionValue.AsString()));
 }
 
@@ -764,7 +932,8 @@ void FMetaHumanCharacterEditorBuild::DuplicateDepedenciesToNewRoot(
 
 		if (UObject* FoundObject = FindObject<UObject>(TargetPackage, *DependencyAsset->GetName()))
 		{
-			if (UBlueprint* FoundBlueprint = Cast<UBlueprint>(FoundObject))
+			UBlueprint* FoundBlueprint = Cast<UBlueprint>(FoundObject);
+			if (FoundBlueprint)
 			{
 				// Skip any blueprints that fail to load
 				if (FoundBlueprint->GeneratedClass == nullptr)
@@ -774,7 +943,7 @@ void FMetaHumanCharacterEditorBuild::DuplicateDepedenciesToNewRoot(
 			}
 
 			const FName VersionTag("MHAssetVersion");
-			UE::MetaHuman::FMetaHumanAssetVersion CurrentMetaHumanVersion = GetMetaHumanAssetVersion();
+			UE::MetaHuman::FMetaHumanAssetVersion CurrentMetaHumanVersion = GetCurrentMetaHumanAssetVersion();
 			if (const TMap<FName, FString>* Metadata = FMetaData::GetMapForObject(FoundObject))
 			{
 				if (const FString* AssetMetaHumanVersionStr = Metadata->Find(VersionTag))
@@ -786,6 +955,23 @@ void FMetaHumanCharacterEditorBuild::DuplicateDepedenciesToNewRoot(
 						continue;
 					}
 				}
+			}
+
+			if (FoundBlueprint)
+			{
+				// Rename any existing object out of the way
+				if (!FoundBlueprint->Rename(nullptr, GetTransientPackage(), REN_DontCreateRedirectors | REN_SkipGeneratedClasses))
+				{
+					continue;
+				}
+
+				// Rename the generated classes away to ensure duplicate object can replace the principal
+				// asset without issues. This can be a problem if duplicating on top of an old control rig
+				// asset, as the generated class will be of type URigVMBlueprintGeneratedClass and the new
+				// one will be UControlRigBlueprintGeneratedClass, which will cause a crash during the call to
+				// duplicate object.
+				const FName UniqueName = MakeUniqueObjectName(GetTransientPackage(), FoundBlueprint->StaticClass());
+				FoundBlueprint->RenameGeneratedClasses(*UniqueName.ToString(), GetTransientPackage(), REN_DontCreateRedirectors);
 			}
 		}
 
@@ -863,6 +1049,54 @@ void FMetaHumanCharacterEditorBuild::DuplicateDepedenciesToNewRoot(
 	}
 }
 
+TSoftClassPtr<UMetaHumanCollectionPipeline> FMetaHumanCharacterEditorBuild::GetDefaultPipelineClass(EMetaHumanDefaultPipelineType InPipelineType, EMetaHumanQualityLevel InQualityLevel)
+{
+	TSoftClassPtr<UMetaHumanCollectionPipeline> OutPipelineClass;
+	
+	if (const UMetaHumanCharacterPaletteProjectSettings* Settings = GetDefault<UMetaHumanCharacterPaletteProjectSettings>())
+	{
+		switch (InPipelineType)
+		{
+			case EMetaHumanDefaultPipelineType::Cinematic:
+			{
+				// When the pipeline type is cinematic, quality level is always cinematic
+				if (const TSoftClassPtr<UMetaHumanCollectionPipeline>* FoundPipeline = Settings->DefaultCharacterLegacyPipelines.Find(EMetaHumanQualityLevel::Cinematic))
+				{
+					OutPipelineClass = *FoundPipeline;
+				}
+				break;
+			}
+			case EMetaHumanDefaultPipelineType::Optimized:
+			{
+				// Make sure quality level is valid for the selected pipeline type
+				if (InQualityLevel == EMetaHumanQualityLevel::Cinematic)
+				{
+					InQualityLevel = EMetaHumanQualityLevel::High;
+				}
+
+				if (const TSoftClassPtr<UMetaHumanCollectionPipeline>* FoundPipeline = Settings->DefaultCharacterLegacyPipelines.Find(InQualityLevel))
+				{
+					OutPipelineClass = *FoundPipeline;
+				}
+				break;
+			}
+			case EMetaHumanDefaultPipelineType::UEFN:
+			{
+				if (const TSoftClassPtr<UMetaHumanCollectionPipeline>* FoundPipeline = Settings->DefaultCharacterUEFNPipelines.Find(InQualityLevel))
+				{
+					OutPipelineClass = *FoundPipeline;
+				}
+				break;
+			}
+			
+			default:
+				break;
+		}
+	}
+
+	return OutPipelineClass;
+}
+
 void FMetaHumanCharacterEditorBuild::ReportMessageLogErrors(bool bWasSuccessful, const FText& InSuccessMessageText, const FText& FailureMessageText)
 {
 	FMessageLogModule& MessageLogModule = FModuleManager::LoadModuleChecked<FMessageLogModule>("MessageLog");
@@ -918,9 +1152,21 @@ void FMetaHumanCharacterEditorBuild::BuildMetaHumanCharacter(TNotNull<UMetaHuman
 	const FString CharacterName = InParams.NameOverride.IsEmpty() ? InMetaHumanCharacter->GetName() : InParams.NameOverride;
 	const FString CharacterPath = InMetaHumanCharacter->GetPathName();
 
-	FString TargetBuildPath = InParams.AbsoluteBuildPath.IsEmpty()
+	const FString TargetBuildPath = InParams.AbsoluteBuildPath.IsEmpty()
 		? InMetaHumanCharacter->GetInternalCollection()->GetUnpackFolder()
 		: InParams.AbsoluteBuildPath;
+
+	// Check that the target path is a valid place to put a MetaHuman by checking that it begins 
+	// with a valid mount point, such as /Game, /SomePlugin, etc.
+	{
+		const bool bWithoutSlashes = false;
+		const FName TargetMountPoint = FPackageName::GetPackageMountPoint(TargetBuildPath, bWithoutSlashes);
+		if (!FPackageName::MountPointExists(TargetMountPoint.ToString()))
+		{
+			ShowNotification(LOCTEXT("ErrorInvalidRootDirectory", "The Root Directory in the Assembly settings must be set to a valid directory, e.g. /Game/MetaHumans"), SNotificationItem::ECompletionState::CS_Fail);
+			return;
+		}
+	}
 
 	// Path to location the MetaHuman assets will be stored
 	const FString AbsBuildPath = TargetBuildPath / CharacterName;
@@ -975,6 +1221,19 @@ void FMetaHumanCharacterEditorBuild::BuildMetaHumanCharacter(TNotNull<UMetaHuman
 		ShowNotification(LOCTEXT("ErrorCharacterNotInCollection", "The generated MetaHuman Collection has no Character with the expected item key"), SNotificationItem::ECompletionState::CS_Fail);
 		return;
 	}
+	
+	TUniquePtr<UMetaHumanCharacterValidationContext::FScopedReport> ScopedValidationReport;
+
+	if (InParams.bEnableWardrobeItemValidation)
+	{
+		UMetaHumanCharacterValidationContext::FBeginReportParams ReportParams;
+		ReportParams.ObjectToValidate = InMetaHumanCharacter;
+
+		ScopedValidationReport = MakeUnique<UMetaHumanCharacterValidationContext::FScopedReport>(ReportParams);
+
+		// Set the validation context in the pipeline
+		Collection->GetMutablePipeline()->GetMutableEditorPipeline()->SetValidationContext(ScopedValidationReport->Context.Get());
+	}	
 
 	// Use absolute path for every pipeline other than the default
 	if (!bGenerateCollectionAndInstanceAssets)
@@ -1044,7 +1303,13 @@ void FMetaHumanCharacterEditorBuild::BuildMetaHumanCharacter(TNotNull<UMetaHuman
 		TGCObjectsScopeGuard<UObject> GCGuard_InstanceAndPallete({ Instance, Collection });
 
 		const FString BlueprintShortName = FString::Format(TEXT("BP_{0}"), { CharacterName });
-		UBlueprint* GeneratedBlueprint = Collection->GetEditorPipeline()->WriteActorBlueprint(Collection->GetUnpackFolder() / BlueprintShortName);
+
+		UMetaHumanCollectionEditorPipeline::FWriteBlueprintSettings WriteBlueprintSettings;
+		WriteBlueprintSettings.BlueprintPath = Collection->GetUnpackFolder() / BlueprintShortName;
+		WriteBlueprintSettings.QualityLevel = InParams.PipelineQuality;
+		WriteBlueprintSettings.AnimationSystemName = InParams.AnimationSystemName;
+
+		UBlueprint* GeneratedBlueprint = Collection->GetEditorPipeline()->WriteActorBlueprint(WriteBlueprintSettings);
 
 		if (!GeneratedBlueprint)
 		{
@@ -1092,18 +1357,40 @@ void FMetaHumanCharacterEditorBuild::BuildMetaHumanCharacter(TNotNull<UMetaHuman
 								CollectUObjectReferencesFromStruct(AssemblyOutput.GetScriptStruct(), AssemblyOutput.GetMemory(), RootObjects);
 								RootObjects.Add(GeneratedBlueprint);
 
+								// Gather additional root objects required by the registered extenders. 
+								if (IModularFeatures::Get().IsModularFeatureAvailable(IMetaHumanCharacterBuildExtender::FeatureName))
+								{
+									TArray<IMetaHumanCharacterBuildExtender*> Extenders = IModularFeatures::Get().GetModularFeatureImplementations<IMetaHumanCharacterBuildExtender>(IMetaHumanCharacterBuildExtender::FeatureName);
+									for (IMetaHumanCharacterBuildExtender* Extender : Extenders)
+									{
+										Extender->SetCommonPath(InParams.CommonFolderPath);
+										RootObjects.Append(Extender->GetRootObjects(InParams));
+									}
+								}
+
 								TSet<UObject*> AllAssetDependencies;
 								CollectDependencies(RootObjects, {}, AllAssetDependencies);
 
 								TSet<UObject*> PluginDependencies;
 								TSet<UObject*> UnpackedDependencies;
 
+								// Collect package root paths to copy assets from.
+								TSet<FName> PackageRootsToCopyFrom = { UE_PLUGIN_NAME };
+								if (IModularFeatures::Get().IsModularFeatureAvailable(IMetaHumanCharacterBuildExtender::FeatureName))
+								{
+									TArray<IMetaHumanCharacterBuildExtender*> Extenders = IModularFeatures::Get().GetModularFeatureImplementations<IMetaHumanCharacterBuildExtender>(IMetaHumanCharacterBuildExtender::FeatureName);
+									for (IMetaHumanCharacterBuildExtender* Extender : Extenders)
+									{
+										PackageRootsToCopyFrom.Append(Extender->GetPackageRootsToCopyFrom());
+									}
+								}
+
 								// Select the packages of the objects that are in the plugin content
 								Algo::CopyIf(AllAssetDependencies, PluginDependencies,
-									[](const UObject* Obj) -> bool
+									[&PackageRootsToCopyFrom](const UObject* Obj) -> bool
 									{
 										const FName PackageRoot = FPackageName::GetPackageMountPoint(Obj->GetPackage()->GetName());
-										return PackageRoot == UE_PLUGIN_NAME;
+										return PackageRootsToCopyFrom.Contains(PackageRoot);
 									});
 
 								// Select the packages of the objects that are in the plugin content
@@ -1327,7 +1614,18 @@ void FMetaHumanCharacterEditorBuild::DownsizeTexture(TNotNull<class UTexture*> I
 
 	int32 BeforeSizeX;
 	int32 BeforeSizeY;
-	InTexture->GetBuiltTextureSize(InTargetPlatform, BeforeSizeX, BeforeSizeY);
+
+	if (InTexture->Source.IsValid())
+	{
+		// When the source is available, use its size
+		BeforeSizeX = InTexture->Source.GetSizeX();
+		BeforeSizeY = InTexture->Source.GetSizeY();
+	}
+	else
+	{
+		// Fallback to the built size (platform data)
+		InTexture->GetBuiltTextureSize(InTargetPlatform, BeforeSizeX, BeforeSizeY);
+	}
 
 	const FIntPoint BeforeSourceSize = InTexture->Source.GetLogicalSize();
 
@@ -1352,25 +1650,33 @@ void FMetaHumanCharacterEditorBuild::DownsizeTexture(TNotNull<class UTexture*> I
 USkeletalMesh* FMetaHumanCharacterEditorBuild::MergeHeadAndBody_CreateAsset(
 	TNotNull<class USkeletalMesh*> InFaceMesh,
 	TNotNull<class USkeletalMesh*> InBodyMesh,
-	const FString& InAssetPathAndName)
+	const FString& InAssetPathAndName,
+	ELodUpdateOption InLodUpdateOption,
+	UE::MetaHuman::FMergedMeshMapping* OutMeshMapping)
 {
 	return UE::MetaHuman::Build::MergeHeadAndBody(
 		InFaceMesh,
 		InBodyMesh,
 		nullptr,
-		InAssetPathAndName);
+		InAssetPathAndName,
+		InLodUpdateOption,
+		OutMeshMapping);
 }
 
 USkeletalMesh* FMetaHumanCharacterEditorBuild::MergeHeadAndBody_CreateTransient(
 	TNotNull<USkeletalMesh*> InFaceMesh,
 	TNotNull<USkeletalMesh*> InBodyMesh,
-	UObject* InOuter)
+	UObject* InOuter,
+	ELodUpdateOption InLodUpdateOption,
+	UE::MetaHuman::FMergedMeshMapping* OutMeshMapping)
 {
 	USkeletalMesh* MergedSkelMesh = UE::MetaHuman::Build::MergeHeadAndBody(
 		InFaceMesh,
 		InBodyMesh,
 		InOuter,
-		TEXT(""));
+		TEXT(""),
+		InLodUpdateOption,
+		OutMeshMapping);
 
 	return MergedSkelMesh;
 }

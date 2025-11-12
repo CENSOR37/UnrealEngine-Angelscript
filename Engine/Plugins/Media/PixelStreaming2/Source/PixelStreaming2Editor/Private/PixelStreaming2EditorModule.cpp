@@ -8,30 +8,26 @@
 #include "Engine/GameViewportClient.h"
 #include "UtilsCore.h"
 #include "Editor/EditorPerformanceSettings.h"
-#include "Framework/Application/SlateApplication.h"
-#include "IPixelStreaming2RTCModule.h"
-#include "IPixelStreaming2Streamer.h"
 #include "VideoProducerBackBufferComposited.h"
 #include "VideoProducerPIEViewport.h"
-#include "VideoProducerViewport.h"
+#include "VideoProducerLevelEditor.h"
 #include "PixelStreaming2PluginSettings.h"
 #include "UnrealEngine.h"
+#include "Engine/Engine.h"
 #include "Interfaces/IMainFrameModule.h"
 #include "PixelStreaming2Utils.h"
 #include "GenericPlatform/GenericPlatformHttp.h"
 #include "LevelEditorViewport.h"
 #include "Slate/SceneViewport.h"
 #include "SLevelViewport.h"
-#include "PixelStreaming2InputEnums.h"
-#include "IPixelStreaming2InputModule.h"
 #include "IPixelStreaming2InputHandler.h"
-#include "IPixelStreaming2DataProtocol.h"
 #include "PixelStreaming2Delegates.h"
 #include "Framework/Notifications/NotificationManager.h"
 #include "Widgets/Notifications/SNotificationList.h"
 #include "Logging.h"
 #include "IPixelStreaming2Module.h"
 #include "UtilsAsync.h"
+#include "LevelEditor.h"
 
 #define LOCTEXT_NAMESPACE "PixelStreaming2EditorModule"
 
@@ -148,11 +144,11 @@ namespace UE::EditorPixelStreaming2
 		}
 
 		StopStreaming();
+		StopSignalling(true);
 	}
 
 	void FPixelStreaming2EditorModule::InitEditorStreaming(IPixelStreaming2RTCModule& Module)
 	{
-		FString EditorStreamerID;
 		if (!FParse::Value(FCommandLine::Get(), TEXT("PixelStreamingID="), EditorStreamerID))
 		{
 			EditorStreamerID = "Editor";
@@ -276,7 +272,7 @@ namespace UE::EditorPixelStreaming2
 				InputHandler->SetTargetViewport(SceneViewport->GetViewportWidget());
 				InputHandler->SetTargetWindow(SceneViewport->FindWindow());
 				InputHandler->SetInputType(EPixelStreaming2InputType::RouteToWindow);
-				EditorStreamer->SetVideoProducer(FVideoProducerViewport::Create(EditorStreamer));
+				EditorStreamer->SetVideoProducer(FVideoProducerLevelEditor::Create());
 			}
 			break;
 			case EPixelStreaming2EditorStreamTypes::Editor:
@@ -319,23 +315,12 @@ namespace UE::EditorPixelStreaming2
 
 	void FPixelStreaming2EditorModule::StopStreaming()
 	{
-		if (!EditorStreamer.IsValid())
+		if (EditorStreamer)
 		{
-			return;
+			EditorStreamer->StopStreaming();
 		}
-
-		if (!UPixelStreaming2PluginSettings::CVarEditorUseRemoteSignallingServer.GetValueOnAnyThread())
-		{
-			StopSignalling();
-		}
-
-		if (TSharedPtr<IPixelStreaming2InputHandler> InputHandler = EditorStreamer->GetInputHandler().Pin())
-		{
-			InputHandler->SetTargetViewport(nullptr);
-			InputHandler->SetTargetWindow(nullptr);
-		}
-
-		EditorStreamer->StopStreaming();
+		
+		StopSignalling(false);
 	}
 
 	void FPixelStreaming2EditorModule::StartSignalling()
@@ -355,7 +340,7 @@ namespace UE::EditorPixelStreaming2
 			if (DownloadProcess.IsValid())
 			{
 				DownloadProcess->OnCompleted().BindLambda([this](int ExitCode) {
-					StopSignalling();
+					StopSignalling(true);
 					StartSignalling();
 				});
 
@@ -377,13 +362,23 @@ namespace UE::EditorPixelStreaming2
 		SignallingServer->Launch(LaunchArgs);
 	}
 
-	void FPixelStreaming2EditorModule::StopSignalling()
+	void FPixelStreaming2EditorModule::StopSignalling(bool bForce)
 	{
-		if (SignallingServer.IsValid())
+		if (!SignallingServer.IsValid() || !SignallingServer->HasLaunched())
+		{
+			return;
+		}
+
+		// Force stop and reset the signalling server if desired
+		if (bForce)
 		{
 			SignallingServer->Stop();
 			SignallingServer.Reset();
+			return;
 		}
+
+		// If we're not force stopping signalling, we delay 2 frames to make sure all disconnect messages have been received
+		StopSignallingAfterFrames(2);
 	}
 
 	TSharedPtr<UE::PixelStreaming2Servers::IServer> FPixelStreaming2EditorModule::GetSignallingServer()
@@ -419,6 +414,7 @@ namespace UE::EditorPixelStreaming2
 	{
 		SSLCertificatePath = Path;
 	}
+
 	void FPixelStreaming2EditorModule::SetSSLPrivateKeyPath(const FString& Path)
 	{
 		SSLPrivateKeyPath = Path;
@@ -476,7 +472,7 @@ namespace UE::EditorPixelStreaming2
 		{
 			bool UserSpecifiedWidth = FParse::Value(FCommandLine::Get(), TEXT("EditorPixelStreamingResX="), ResolutionX);
 			bool UserSpecifiedHeight = FParse::Value(FCommandLine::Get(), TEXT("EditorPixelStreamingResY="), ResolutionY);
-			bSuccess = UserSpecifiedWidth | UserSpecifiedHeight;
+			bSuccess = UserSpecifiedWidth || UserSpecifiedHeight;
 
 			const float AspectRatio = 16.0 / 9.0;
 			if (UserSpecifiedWidth && !UserSpecifiedHeight)
@@ -537,9 +533,44 @@ namespace UE::EditorPixelStreaming2
 		}
 	}
 
+	void FPixelStreaming2EditorModule::StopSignallingAfterFrames(uint8 FrameDelay)
+	{
+		// NOTE (william.belcher): Because the signalling server websockets are ticked, we have to wait two frames before calling StopSignalling as
+		// otherwise the server will still report having this PIEStreamer connected
+		TWeakPtr<UE::PixelStreaming2Servers::IServer> WeakServer = SignallingServer; // Use a weak pointer to the signalling server to track module validity
+		uint8 NumFramesToWait = FrameDelay;
+		FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([this, WeakServer, NumFramesToWait](float) mutable {
+			NumFramesToWait--;
+			if (NumFramesToWait > 0)
+			{
+				// If we still have frames to wait, return true to continue ticking
+				return true;
+			}
+
+			if (WeakServer.IsValid())
+			{
+				// A `this` capture is safe here because the lambda is called synchronously before the function returns
+				this->SignallingServer->GetNumStreamers([this](uint16 NumStreamers) mutable {
+					if (NumStreamers == 0)
+					{
+						this->SignallingServer->Stop();
+						this->SignallingServer.Reset();
+					}
+				});
+			}
+
+			return false;
+		}));
+	}
+
 #if WITH_EDITOR
 	void FPixelStreaming2EditorModule::OnBeginPIE(bool bIsSimulating)
 	{
+		if (!UPixelStreaming2PluginSettings::CVarAutoStreamPIE.GetValueOnAnyThread())
+		{
+			return;
+		}
+
 		IPixelStreaming2Module& Module = IPixelStreaming2Module::Get();
 		PIEStreamer = Module.CreateStreamer(Module.GetDefaultStreamerID());
 		// Give the PIE streamer the default url if the user hasn't specified one when launching the editor
@@ -547,6 +578,11 @@ namespace UE::EditorPixelStreaming2
 		{
 			// No URL was passed on the command line, initialize defaults
 			PIEStreamer->SetConnectionURL(FString::Printf(TEXT("%s:%d"), *SignallingDomain, StreamerPort));
+		}
+
+		if (!UPixelStreaming2PluginSettings::CVarEditorUseRemoteSignallingServer.GetValueOnAnyThread())
+		{
+			StartSignalling();
 		}
 
 		// Bind to start/stop streaming so we disable/restore relevant editor settings
@@ -568,21 +604,27 @@ namespace UE::EditorPixelStreaming2
 			return;
 		}
 
-		FWorldContext* PIEWorldContext = GEditor->GetPIEWorldContext();
-		if (!PIEWorldContext)
+		UGameViewportClient* Viewport = nullptr;
+		// Iterate through world contexts to get the first PIE viewport that is for a client or a standalone game
+		for (const FWorldContext& Context : GEditor->GetWorldContexts())
 		{
-			UE_LOGFMT(LogPixelStreaming2Editor, Warning, "Failed to get editor PIE world context. PIE streamer will not stream!");
+			if (Context.WorldType == EWorldType::PIE && Context.World())
+			{
+				ENetMode NetMode = Context.World()->GetNetMode();
+        		if (NetMode == NM_Client || NetMode == NM_Standalone)
+        		{
+            		Viewport = Context.GameViewport;
+            		break;
+        		}
+			}
+		}
+
+		if (!Viewport)
+		{
+			UE_LOGFMT(LogPixelStreaming2Editor, Warning, "Failed to get PIE viewport. PIE streamer will not stream!");
 			return;
 		}
 
-		UWorld* World = PIEWorldContext->World();
-		if (!World)
-		{
-			UE_LOGFMT(LogPixelStreaming2Editor, Warning, "Failed to get editor PIE world. PIE streamer will not stream!");
-			return;
-		}
-
-		UGameViewportClient* Viewport = World->GetGameViewport();
 		InputHandler->SetTargetViewport(Viewport->GetGameViewportWidget());
 		InputHandler->SetTargetWindow(Viewport->GetWindow());
 		InputHandler->SetInputType(EPixelStreaming2InputType::RouteToWindow);
@@ -591,14 +633,15 @@ namespace UE::EditorPixelStreaming2
 
 	void FPixelStreaming2EditorModule::OnEndPIE(bool bIsSimulating)
 	{
-		if (!PIEStreamer)
+		if (PIEStreamer)
 		{
-			return;
+			PIEStreamer->StopStreaming();
+			
+			// Remove from the module so that the PIE streamer doesn't pollute the toolbar
+			IPixelStreaming2Module::Get().DeleteStreamer(PIEStreamer);
 		}
-		
-		PIEStreamer->StopStreaming();
 
-		IPixelStreaming2Module::Get().DeleteStreamer(PIEStreamer);
+		StopSignalling(false);
 	}
 #endif
 } // namespace UE::EditorPixelStreaming2

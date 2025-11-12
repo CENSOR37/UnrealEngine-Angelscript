@@ -194,9 +194,16 @@ struct FCustomizableObjectCustomVersion
 			
 		EnableMutableMacrosNewVersion,
 
-		
+		BaseObjectNodeNamePin,
+
 		FixMaterialNodeMaterialPinIncorrectLocalization,
+
+		FixStaticMeshNodeLODMaterialDataInvalidation,
+
+		FixStaticMeshNodeLODMaterialDataInvalidationBackOut,
 		
+		SetDisplayNamePropertyAsPinNameOfTableNodes2,			// Added in order to apply the same fix for cases where the version was skipped
+
 		// -----<new versions can be added above this line>-------------------------------------------------
 		VersionPlusOne,
 		LatestVersion = VersionPlusOne - 1

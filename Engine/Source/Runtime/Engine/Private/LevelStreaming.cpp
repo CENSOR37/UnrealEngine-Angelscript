@@ -34,6 +34,7 @@
 #include "Streaming/LevelStreamingDelegates.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "WorldPartition/WorldPartition.h"
+#include "Misc/ScopeRWLock.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(LevelStreaming)
 
@@ -47,11 +48,7 @@ namespace LevelStreamingCVars
 	// There are cases where we might have multiple visibility requests (and data) in flight leading to the server 
 	// starting to replicate data based on an older visibility/streamingstatus update which can lead to broken channels
 	// to mitigate this problem we assign a TransactionId to each request/update to make sure that we are acting on the correct data
-#if UE_WITH_IRIS
 	static bool bDefaultAllowClientUseMakingInvisibleTransactionRequests = true;
-#else
-	static bool bDefaultAllowClientUseMakingInvisibleTransactionRequests = false;
-#endif
 	FAutoConsoleVariableRef CVarDefaultAllowClientUseMakingInvisibleTransactionRequests(
 		TEXT("LevelStreaming.DefaultAllowClientUseMakingInvisibleTransactionRequests"),
 		bDefaultAllowClientUseMakingInvisibleTransactionRequests,
@@ -69,11 +66,7 @@ namespace LevelStreamingCVars
 		TEXT("0: Disable, 1: Enable"),
 		ECVF_Default);
 
-#if UE_WITH_IRIS
 	static bool bShouldServerUseMakingVisibleTransactionRequest = true;
-#else
-	static bool bShouldServerUseMakingVisibleTransactionRequest = false;
-#endif
 	FAutoConsoleVariableRef CVarShouldServerUseMakingVisibleTransactionRequest(
 		TEXT("LevelStreaming.ShouldServerUseMakingVisibleTransactionRequest"),
 		bShouldServerUseMakingVisibleTransactionRequest,
@@ -589,10 +582,20 @@ void ULevelStreaming::OnLevelRemoved()
 	SetCurrentState(ELevelStreamingState::Removed);
 }
 
+ELevelStreamingState ULevelStreaming::GetLevelStreamingState() const
+{
+	UE::TReadScopeLock ReadLock(CurrentStateLock);
+	return CurrentState;
+}
+
 void ULevelStreaming::SetCurrentState(ELevelStreamingState NewState)
 {
-	ELevelStreamingState OldState = CurrentState;
-	CurrentState = NewState;
+	ELevelStreamingState OldState;
+	{
+		UE::TWriteScopeLock WriteLock(CurrentStateLock);
+		OldState = CurrentState;
+		CurrentState = NewState;
+	}
 
 	if (OldState != NewState)
 	{
@@ -1599,7 +1602,7 @@ bool ULevelStreaming::RequestLevel(UWorld* PersistentWorld, bool bAllowLevelLoad
 
 	// Try to find the [to be] loaded package.
 	UWorld* World = nullptr;
-	UPackage* LevelPackage = (UPackage*)StaticFindObjectFast(UPackage::StaticClass(), nullptr, DesiredPackageName, /*bExactClass=*/false, RF_NoFlags, EInternalObjectFlags::Garbage);
+	UPackage* LevelPackage = (UPackage*)StaticFindObjectFast(UPackage::StaticClass(), nullptr, DesiredPackageName, EFindObjectFlags::None, RF_NoFlags, EInternalObjectFlags::Garbage);
 	
 	if (LevelPackage)
 	{
@@ -1683,12 +1686,20 @@ bool ULevelStreaming::RequestLevel(UWorld* PersistentWorld, bool bAllowLevelLoad
 				return false;
 			}
 #endif
-			if (!ensure(ULevelStreaming::ShouldReuseUnloadedButStillAroundLevels(World->PersistentLevel)))
+			// Here, if the level should not be re-used, trash the package.
+			// This can happen in the case where a streaming level is first removed inside the World Tick,
+			// FLevelStreamingGCHelper::RequestUnload will not call PrepareStreamedOutLevelForGC right away 
+			// and will process the level in FLevelStreamingGCHelper::OnWorldTickEnd.
+			// If we are insde a BlockTillLevelStreamingCompleted (still in the World Tick), the target
+			// state of the Level can change to be loaded by a subsystem like UWorldPartitionSubsystem::OnUpdateStreamingState.
+			// In this scenario, a request to load the level will happen and the level package will be found in memory.
+			if (!ULevelStreaming::ShouldReuseUnloadedButStillAroundLevels(World->PersistentLevel))
 			{
-				UE_LOG(LogLevelStreaming, Log, TEXT("Trying to reuse level %s but ShouldReuseUnloadedButStillAroundLevels returns false. Trash the current package and reload"), *LevelPackage->GetName())
+				UE_LOG(LogLevelStreaming, Verbose, TEXT("Trying to reuse level %s but ShouldReuseUnloadedButStillAroundLevels returns false. Trash the current package and reload."), *LevelPackage->GetName());
 				FLevelStreamingGCHelper::TrashPackage(LevelPackage);
 				return false;
 			}
+
 			if (World->PersistentLevel != LoadedLevel)
 			{
 				// Level already exists but may have the wrong type due to being inactive before, so copy data over
@@ -2402,21 +2413,23 @@ bool ULevelStreaming::IsValidStreamingLevel() const
 
 EStreamingStatus ULevelStreaming::GetLevelStreamingStatus() const
 {
-	if (CurrentState == ELevelStreamingState::FailedToLoad)
+	// This function can be called from an async task (when wp.runtime.UpdateStreaming.EnableAsyncUpdate = true)
+	ELevelStreamingState LocalState = GetLevelStreamingState();
+	if (LocalState == ELevelStreamingState::FailedToLoad)
 	{
 		return LEVEL_FailedToLoad;
 	}
-	else if (CurrentState == ELevelStreamingState::MakingInvisible)
+	else if (LocalState == ELevelStreamingState::MakingInvisible)
 	{
 		return LEVEL_MakingInvisible;
 	}
 	else if (LoadedLevel)
 	{
-		if (CurrentState == ELevelStreamingState::LoadedVisible)
+		if (LocalState == ELevelStreamingState::LoadedVisible)
 		{
 			return LEVEL_Visible;
 		}
-		else if ((CurrentState == ELevelStreamingState::MakingVisible) && (GetWorld()->IsLevelMakingVisible(LoadedLevel)))
+		else if ((LocalState == ELevelStreamingState::MakingVisible) && (GetWorld()->IsLevelMakingVisible(LoadedLevel)))
 		{
 			return LEVEL_MakingVisible;
 		}
@@ -2424,12 +2437,12 @@ EStreamingStatus ULevelStreaming::GetLevelStreamingStatus() const
 	}
 	else
 	{
-		if (CurrentState == ELevelStreamingState::Loading)
+		if (LocalState == ELevelStreamingState::Loading)
 		{
 			return LEVEL_Loading;
 		}
 
-		check(CurrentState == ELevelStreamingState::Removed || CurrentState == ELevelStreamingState::Unloaded);
+		check(LocalState == ELevelStreamingState::Removed || LocalState == ELevelStreamingState::Unloaded);
 
 		// We can't use FindObjectFast() while the GC is running... Let's treat the level as unloaded at this point.
 		if (IsGarbageCollecting())

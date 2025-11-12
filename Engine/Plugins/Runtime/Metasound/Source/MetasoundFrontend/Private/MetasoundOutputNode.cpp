@@ -150,6 +150,13 @@ namespace Metasound
 	{
 	}
 
+	FOutputNode::FOutputNode(const FVertexName& InVertexName, const FGuid& InInstanceID, const FVertexName& InInstanceName, const FName& InDataTypeName, EVertexAccessType InVertexAccessType)
+	: FOutputNode(InVertexName,
+		FNodeData{InInstanceName, InInstanceID, CreateVertexInterface(InVertexName, InDataTypeName, InVertexAccessType)},
+		MakeShared<FNodeClassMetadata>(CreateNodeClassMetadata(InVertexName, InDataTypeName, InVertexAccessType)))
+	{
+	}
+
 	TSharedRef<IOperatorFactory, ESPMode::ThreadSafe> FOutputNode::GetDefaultOperatorFactory() const
 	{
 		return Factory;

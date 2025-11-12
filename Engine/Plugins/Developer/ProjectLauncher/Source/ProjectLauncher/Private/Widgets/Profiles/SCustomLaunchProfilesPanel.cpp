@@ -14,6 +14,7 @@
 #include "Widgets/Input/SButton.h"
 #include "Widgets/Input/SComboButton.h"
 #include "Widgets/Input/SCheckBox.h"
+#include "Widgets/Input/SHyperlink.h"
 #include "Widgets/Shared/SCustomLaunchProjectCombo.h"
 #include "Widgets/Shared/SCustomLaunchBuildTargetCombo.h"
 #include "Widgets/Profiles/SCustomLaunchCustomProfileSelector.h"
@@ -25,6 +26,7 @@
 #include "ITargetDeviceProxy.h"
 #include "Modules/ModuleManager.h"
 #include "Framework/Docking/TabManager.h"
+#include "Framework/MultiBox/MultiBoxBuilder.h"
 #include "PlatformInfo.h"
 
 
@@ -175,13 +177,32 @@ TSharedRef<SWidget> SCustomLaunchProfilesPanel::CreateProfilesPanel()
 			.VAlign(VAlign_Center)
 			.Padding(2,0)
 			[
-				SNew(SCustomLaunchBuildTargetCombo)
+				SNew(SCustomLaunchBuildTargetCombo, Model.ToSharedRef())
 				.OnSelectionChanged(this, &SCustomLaunchProfilesPanel::SetDefaultBuildTarget)
 				.SelectedBuildTarget(this, &SCustomLaunchProfilesPanel::GetDefaultBuildTarget)
 				.SelectedProject(this, &SCustomLaunchProfilesPanel::GetDefaultProjectPath)
 				.Visibility(ProjectLauncher::bUseFriendlyBuildTargetSelection ? EVisibility::Collapsed : EVisibility::Visible)
 			]
-		];		
+
+			// Spacing
+			+SHorizontalBox::Slot()
+			.FillWidth(1)
+			[
+				SNew(SSpacer)
+			]
+
+			// Link to legacy Project Launcher
+			+SHorizontalBox::Slot()
+			.AutoWidth()
+			.VAlign(VAlign_Center)
+			.Padding(4,0)
+			[
+				SNew(SHyperlink)
+				.OnNavigate_Lambda([]() { FGlobalTabmanager::Get()->TryInvokeTab(FTabId("LegacyProjectLauncher")); } )
+				.Text(LOCTEXT("OpenLegacyProjectLauncher","Open Legacy Project Launcher"))
+				.ToolTipText(LOCTEXT("OpenLegacyProjectLauncherTip", "Opens the legacy Project Launcher tab"))
+			]
+		];
 	}
 
 	// main profile banner
@@ -332,32 +353,53 @@ TSharedRef<SWidget> SCustomLaunchProfilesPanel::CreateProfileEditorWidget()
 		]
 	]
 
-	// hide properties buttom button
+	// extensions button bar
 	+SVerticalBox::Slot()
 	.AutoHeight()
 	[
 		SNew(SBorder)
 		.BorderImage(FAppStyle::GetBrush("Brushes.Header"))
-		.Visibility_Lambda( [this]() { return IsProfileEditorVisible() ? EVisibility::Visible : EVisibility::Collapsed; } )
+		.Visibility(this, &SCustomLaunchProfilesPanel::GetExtensionsBarVisibility)
 		[
 			SNew(SHorizontalBox)
+
+			+SHorizontalBox::Slot()
+			.AutoWidth()
+			.VAlign(VAlign_Center)
+			.HAlign(HAlign_Left)
+			.Padding(4,4)
+			[
+				SNew(SComboButton)
+				.ComboButtonStyle(FAppStyle::Get(), "SimpleComboButton")
+				.ToolTipText(LOCTEXT("ExtensionsToolTip", "Select launcher extensions."))
+				.OnGetMenuContent(PropertyEditor.ToSharedRef(), &SCustomLaunchCustomProfileEditor::MakeExtensionsMenu)
+				.MenuPlacement(MenuPlacement_ComboBoxRight)
+				.ButtonContent()
+				[
+					SNew(SHorizontalBox)
+					+SHorizontalBox::Slot()
+					.AutoWidth()
+					.Padding(2, 0)
+					[
+						SNew(SImage)
+						.Image(FProjectLauncherStyle::Get().GetBrush("Icons.Plugins"))
+						.ColorAndOpacity(FSlateColor::UseForeground())
+					]
+					+SHorizontalBox::Slot()
+					.AutoWidth()
+					.Padding(2, 0)
+					[
+						SNew(STextBlock)
+						.Text(LOCTEXT("ExtensionsLabel", "Extensions"))
+						.ColorAndOpacity(FSlateColor::UseForeground())
+					]
+				]
+			]
 
 			+SHorizontalBox::Slot()
 			.FillWidth(1)
 			[
 				SNew(SSpacer)
-			]
-
-			+SHorizontalBox::Slot()
-			.AutoWidth()
-			.VAlign(VAlign_Center)
-			.HAlign(HAlign_Right)
-			.Padding(4,4)
-			[
-				SNew(SButton)
-				.OnClicked_Lambda( [this]() { SetProfileEditorVisible(false); return FReply::Handled();} )
-				.ButtonStyle(FAppStyle::Get(), "Button")
-				.Text(LOCTEXT("HidePropertiesLabel", "Hide Properties"))
 			]
 		]
 	]
@@ -520,6 +562,18 @@ TSharedRef<SWidget> SCustomLaunchProfilesPanel::CreateAdvancedProfileWarningWidg
 END_SLATE_FUNCTION_BUILD_OPTIMIZATION
 
 
+EVisibility SCustomLaunchProfilesPanel::GetExtensionsBarVisibility() const
+{
+	if (IsProfileEditorVisible() && Model->AreExtensionsEnabled())
+	{
+		return EVisibility::Visible;
+	}
+	else
+	{
+		return EVisibility::Collapsed; 
+	}
+}
+
 
 void SCustomLaunchProfilesPanel::OnProfileEdit(const ILauncherProfilePtr& Profile)
 {
@@ -612,7 +666,7 @@ bool SCustomLaunchProfilesPanel::IsLaunchButtonEnabled() const
 FText SCustomLaunchProfilesPanel::GetLaunchButtonToolTipText() const
 {
 	ILauncherProfilePtr Profile = Model->GetSelectedProfile();
-	return ProjectLauncher::GetProfileLaunchErrorMessage(Profile);
+	return ProjectLauncher::GetProfileLaunchErrorMessage(Profile, true);
 }
 
 const FSlateBrush* SCustomLaunchProfilesPanel::GetLaunchButtonImage() const
@@ -622,6 +676,10 @@ const FSlateBrush* SCustomLaunchProfilesPanel::GetLaunchButtonImage() const
 	if (!IsLaunchButtonEnabled())
 	{
 		return FAppStyle::Get().GetBrush("Icons.Error");
+	}
+	else if (Profile->GetAutomatedTests().Num() > 0)
+	{
+		return FProjectLauncherStyle::Get().GetBrush("Icons.Task.TestAutomation");
 	}
 	else if (Profile->GetLaunchMode() != ELauncherProfileLaunchModes::DoNotLaunch)
 	{

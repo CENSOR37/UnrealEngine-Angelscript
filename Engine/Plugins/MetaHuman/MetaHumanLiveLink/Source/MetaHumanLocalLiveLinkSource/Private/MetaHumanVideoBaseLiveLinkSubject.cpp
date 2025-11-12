@@ -131,17 +131,7 @@ void FMetaHumanVideoBaseLiveLinkSubject::ExtractPipelineData(TSharedPtr<UE::Meta
 	int32 SolverState = InPipelineData->GetData<int32>(RealtimeMonoSolver->Name + TEXT(".State Out"));
 	SolverStates[SolverState]++;
 
-	if (InPipelineData->GetData<bool>(VideoSource->Name + TEXT(".Dropped Frame Out")))
-	{
-		DroppedFrames++;
-	}
-
 	Animation = InPipelineData->MoveData<FFrameAnimationData>(RealtimeMonoSolver->Name + TEXT(".Animation Out"));
-
-	if (!bHeadOrientation)
-	{
-		Animation.Pose.SetRotation(FRotator(0, 90, 0).Quaternion());
-	}
 
 	bIsNeutralFrame = InPipelineData->GetData<bool>(NeutralFrame->Name + TEXT(".Neutral Frame Out"));
 	if (bIsNeutralFrame)
@@ -156,7 +146,17 @@ void FMetaHumanVideoBaseLiveLinkSubject::ExtractPipelineData(TSharedPtr<UE::Meta
 		}
 	}
 
-	HeadPoseMode = bHeadTranslation ? 1 : 0;
+	HeadPoseMode = EMetaHumanLiveLinkHeadPoseMode::None;
+
+	if (bHeadTranslation)
+	{
+		HeadPoseMode |= EMetaHumanLiveLinkHeadPoseMode::CameraRelativeTranslation;
+	}
+
+	if (bHeadOrientation)
+	{
+		HeadPoseMode |= EMetaHumanLiveLinkHeadPoseMode::Orientation;
+	}
 
 	HeadControlSwitch = (bHeadOrientation || bHeadTranslation) ? 1 : 0;
 
@@ -201,6 +201,7 @@ void FMetaHumanVideoBaseLiveLinkSubject::AddVideoSample(FVideoSample&& InVideoSa
 	PipelineVideoSample.Image.Data = MoveTemp(InVideoSample.Data);
 	PipelineVideoSample.Time = InVideoSample.Time;
 	PipelineVideoSample.TimeSource = InVideoSample.TimeSource;
+	PipelineVideoSample.NumDropped = InVideoSample.NumDropped;
 
 	VideoSource->AddVideoSample(MoveTemp(PipelineVideoSample));
 }

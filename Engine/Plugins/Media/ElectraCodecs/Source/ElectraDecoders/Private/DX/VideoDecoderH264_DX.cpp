@@ -12,17 +12,18 @@
 #include "IElectraDecoderFeaturesAndOptions.h"
 #include "IElectraDecoderOutputVideo.h"
 
-#include "IElectraDecoderResourceDelegate.h"
 #include "ElectraDecodersModule.h"
+#include "PixelFormat.h"
 
-#include COMPILED_PLATFORM_HEADER(ElectraDecoderGPUBufferHelpers.h)
+#include "ElectraDecodersPlatformResources.h"
+#include COMPILED_PLATFORM_HEADER(ElectraTextureSampleGPUBufferHelper.h)
 #include COMPILED_PLATFORM_HEADER(PlatformHeaders_Video_DX.h)
 
 #include "Stats/Stats.h"
 #include "HAL/IConsoleManager.h"
+#include "ID3D12DynamicRHI.h"
 
 /*********************************************************************************************************************/
-#include COMPILED_PLATFORM_HEADER(PlatformHeaders_Video_DX.h)
 
 #define VERIFY_HR(FNcall, Msg, Code)	\
 Result = FNcall;						\
@@ -54,15 +55,6 @@ static TAutoConsoleVariable<int32> CVarElectraWindowsH264UseOldOutputPath(
 /*********************************************************************************************************************/
 /*********************************************************************************************************************/
 /*********************************************************************************************************************/
-
-class FElectraDecoderDefaultVideoOutputFormatH264_DX : public IElectraDecoderDefaultVideoOutputFormat
-{
-public:
-	virtual ~FElectraDecoderDefaultVideoOutputFormatH264_DX()
-	{ }
-
-};
-
 
 class FElectraVideoDecoderOutputH264_DX : public IElectraDecoderVideoOutput
 #if ELECTRA_HAVE_IMAGEBUFFERS
@@ -108,27 +100,28 @@ public:
 		{
 #if ELECTRA_HAVE_IMAGEBUFFERS
 			case EElectraDecoderPlatformOutputHandleType::ImageBuffers:
-				if (!MFSample.IsValid())
-				{
-					if (InTypeOfHandle == EElectraDecoderPlatformOutputHandleType::ImageBuffers)	//-V547
-					{
-						return static_cast<IElectraDecoderVideoOutputImageBuffers*>(const_cast<FElectraVideoDecoderOutputH264_DX*>(this));
-					}
-				}
-				return nullptr;
+			{
+				return !MFSample.IsValid() ? static_cast<IElectraDecoderVideoOutputImageBuffers*>(const_cast<FElectraVideoDecoderOutputH264_DX*>(this)) : nullptr;
+			}
 #endif
 			case EElectraDecoderPlatformOutputHandleType::MFSample:
+			{
 				return MFSample.GetReference();
+			}
 			case EElectraDecoderPlatformOutputHandleType::DXDevice:
+			{
 				return Ctx.DxDevice.GetReference();
+			}
 			case EElectraDecoderPlatformOutputHandleType::DXDeviceContext:
+			{
 				return Ctx.DxDeviceContext.GetReference();
+			}
 			default:
+			{
 				return nullptr;
+			}
 		}
 	}
-	IElectraDecoderVideoOutputTransferHandle* GetTransferHandle() const override
-	{ return nullptr; }
 	IElectraDecoderVideoOutput::EImageCopyResult CopyPlatformImage(IElectraDecoderVideoOutputCopyResources* InCopyResources) const override
 	{ return IElectraDecoderVideoOutput::EImageCopyResult::NotSupported; }
 
@@ -138,26 +131,26 @@ public:
 	//
 
 	// Return the 4cc of the codec.
-	virtual uint32 GetCodec4CC() const override
+	uint32 GetCodec4CC() const override
 	{
 		return *(uint32*)"h264";
 	}
 
 	// Returns the number of separate image buffers making up the frame.
-	virtual int32 GetNumberOfBuffers() const override
+	int32 GetNumberOfBuffers() const override
 	{
 		return 1;
 	}
 
 	// Returns the n'th image buffer as CPU data buffer.
-	virtual TSharedPtr<TArray<uint8>, ESPMode::ThreadSafe> GetBufferDataByIndex(int32 InBufferIndex) const override
+	TSharedPtr<TArray64<uint8>, ESPMode::ThreadSafe> GetBufferDataByIndex(int32 InBufferIndex) const override
 	{
 		// For now CPU side buffers use the old style MFSample way to return data
 		return nullptr;
 	}
 
 	// Returns the n'th image buffer as GPU texture resource.
-	virtual void* GetBufferTextureByIndex(int32 InBufferIndex) const override
+	void* GetBufferTextureByIndex(int32 InBufferIndex) const override
 	{
 		if (InBufferIndex == 0)
 		{
@@ -166,7 +159,7 @@ public:
 		return nullptr;
 	}
 
-	virtual bool GetBufferTextureSyncByIndex(int32 InBufferIndex, FElectraDecoderOutputSync& SyncObject) const override
+	bool GetBufferTextureSyncByIndex(int32 InBufferIndex, FElectraDecoderOutputSync& SyncObject) const override
 	{
 		if (InBufferIndex == 0)
 		{
@@ -182,27 +175,27 @@ public:
 	}
 
 	// Returns the n'th image buffer format
-	virtual EElectraDecoderPlatformPixelFormat GetBufferFormatByIndex(int32 InBufferIndex) const override
+	EPixelFormat GetBufferFormatByIndex(int32 InBufferIndex) const override
 	{
 		if (InBufferIndex == 0)
 		{
-			return (EElectraDecoderPlatformPixelFormat)ElectraDecodersUtil::GetVariantValueSafeU64(ExtraValues, TEXT("pixfmt"), (uint64)EElectraDecoderPlatformPixelFormat::INVALID);
+			return (EPixelFormat)ElectraDecodersUtil::GetVariantValueSafeU64(ExtraValues, TEXT("pixfmt"), (uint64)EPixelFormat::PF_Unknown);
 		}
-		return EElectraDecoderPlatformPixelFormat::INVALID;
+		return EPixelFormat::PF_Unknown;
 	}
 
 	// Returns the n'th image buffer encoding
-	virtual EElectraDecoderPlatformPixelEncoding GetBufferEncodingByIndex(int32 InBufferIndex) const override
+	EElectraTextureSamplePixelEncoding GetBufferEncodingByIndex(int32 InBufferIndex) const override
 	{
 		if (InBufferIndex == 0)
 		{
-			return (EElectraDecoderPlatformPixelEncoding)ElectraDecodersUtil::GetVariantValueSafeU64(ExtraValues, TEXT("pixenc"), (uint64)EElectraDecoderPlatformPixelEncoding::Native);
+			return (EElectraTextureSamplePixelEncoding)ElectraDecodersUtil::GetVariantValueSafeU64(ExtraValues, TEXT("pixenc"), (uint64)EElectraTextureSamplePixelEncoding::Native);
 		}
-		return EElectraDecoderPlatformPixelEncoding::Native;
+		return EElectraTextureSamplePixelEncoding::Native;
 	}
 
 	// Returns the n'th image buffer pitch
-	virtual int32 GetBufferPitchByIndex(int32 InBufferIndex) const override
+	int32 GetBufferPitchByIndex(int32 InBufferIndex) const override
 	{
 		if (InBufferIndex == 0)
 		{
@@ -240,7 +233,7 @@ public:
 	} Buffer;
 #else
 	FElectraMediaDecoderOutputBufferPool_DX12::FOutputData Buffer;
-	TSharedPtr<IElectraDecoderResourceDelegateWindows::IAsyncConsecutiveTaskSync, ESPMode::ThreadSafe> Buffer_TaskSync;
+	TSharedPtr<FElectraDecodersPlatformResources::FAsyncConsecutiveTaskSync, ESPMode::ThreadSafe> Buffer_TaskSync;
 #endif
 };
 
@@ -249,7 +242,7 @@ public:
 class FElectraVideoDecoderH264_DX : public IElectraVideoDecoderH264_DX
 {
 public:
-	FElectraVideoDecoderH264_DX(const TMap<FString, FVariant>& InOptions, TSharedPtr<IElectraDecoderResourceDelegate, ESPMode::ThreadSafe> InResourceDelegate);
+	FElectraVideoDecoderH264_DX(const TMap<FString, FVariant>& InOptions);
 
 	virtual ~FElectraVideoDecoderH264_DX();
 
@@ -263,8 +256,6 @@ public:
 	void Close() override;
 	IElectraDecoder::ECSDCompatibility IsCompatibleWith(const TMap<FString, FVariant>& CSDAndAdditionalOptions) override;
 	bool ResetToCleanStart() override;
-
-	TSharedPtr<IElectraDecoderDefaultOutputFormat, ESPMode::ThreadSafe> GetDefaultOutputFormatFromCSD(const TMap<FString, FVariant>& CSDAndAdditionalOptions) override;
 
 	EDecoderError DecodeAccessUnit(const FInputAccessUnit& InInputAccessUnit, const TMap<FString, FVariant>& InAdditionalOptions) override;
 	EDecoderError SendEndOfData() override;
@@ -362,8 +353,6 @@ private:
 	bool ConvertDecoderOutput();
 	static void CopyBufferData(TRefCountPtr<IMF2DBuffer> Buffer2D, TRefCountPtr<ID3D12Resource> BufferResource, TRefCountPtr<ID3D12Fence> BufferFence, uint64 BufferFenceValue, uint32 BufferPitch, int32 DecodedHeight);
 
-	TWeakPtr<IElectraDecoderResourceDelegate, ESPMode::ThreadSafe> ResourceDelegate;
-
 	IElectraDecoder::FError LastError;
 
 	TUniquePtr<FDecoderOutputBuffer> CurrentDecoderOutputBuffer;
@@ -383,8 +372,8 @@ private:
 	uint32 MaxWidth;
 	uint32 MaxHeight;
 #if !ALLOW_MFSAMPLE_WITH_DX12
-	mutable TSharedPtr<FElectraMediaDecoderOutputBufferPool_DX12> D3D12ResourcePool;
-	mutable TSharedPtr<IElectraDecoderResourceDelegateBase::IAsyncConsecutiveTaskSync> TaskSync;
+	mutable TSharedPtr<FElectraMediaDecoderOutputBufferPool_DX12, ESPMode::ThreadSafe> D3D12ResourcePool;
+	mutable TSharedPtr<FElectraDecodersPlatformResources::FAsyncConsecutiveTaskSync, ESPMode::ThreadSafe> TaskSync;
 #endif
 
 	static const GUID MFTms_AVLowLatencyMode;
@@ -394,20 +383,15 @@ const GUID FElectraVideoDecoderH264_DX::MFTms_AVLowLatencyMode = { 0x9c27891a, 0
 
 
 
-TSharedPtr<IElectraDecoder, ESPMode::ThreadSafe> IElectraVideoDecoderH264_DX::Create(const TMap<FString, FVariant>& InOptions, TSharedPtr<IElectraDecoderResourceDelegate, ESPMode::ThreadSafe> InResourceDelegate)
+TSharedPtr<IElectraDecoder, ESPMode::ThreadSafe> IElectraVideoDecoderH264_DX::Create(const TMap<FString, FVariant>& InOptions)
 {
-	if (InResourceDelegate.IsValid())
-	{
-		TSharedPtr<FElectraVideoDecoderH264_DX, ESPMode::ThreadSafe> New = MakeShared<FElectraVideoDecoderH264_DX>(InOptions, InResourceDelegate);
-		return New;
-	}
-	return nullptr;
+	TSharedPtr<FElectraVideoDecoderH264_DX, ESPMode::ThreadSafe> New = MakeShared<FElectraVideoDecoderH264_DX>(InOptions);
+	return New;
 }
 
 
-FElectraVideoDecoderH264_DX::FElectraVideoDecoderH264_DX(const TMap<FString, FVariant>& InOptions, TSharedPtr<IElectraDecoderResourceDelegate, ESPMode::ThreadSafe> InResourceDelegate)
-	: ResourceDelegate(InResourceDelegate)
-	, InitialCreationOptions(InOptions)
+FElectraVideoDecoderH264_DX::FElectraVideoDecoderH264_DX(const TMap<FString, FVariant>& InOptions)
+	: InitialCreationOptions(InOptions)
 {
 	MaxWidth = Align((uint32)ElectraDecodersUtil::GetVariantValueSafeU64(InOptions, TEXT("max_width"), 1920), 16u);
 	MaxHeight = Align((uint32)ElectraDecodersUtil::GetVariantValueSafeU64(InOptions, TEXT("max_height"), 1080), 16u);
@@ -502,12 +486,6 @@ bool FElectraVideoDecoderH264_DX::ResetToCleanStart()
 	bRequireDiscontinuity = true;
 
 	return !LastError.IsSet();
-}
-
-
-TSharedPtr<IElectraDecoderDefaultOutputFormat, ESPMode::ThreadSafe> FElectraVideoDecoderH264_DX::GetDefaultOutputFormatFromCSD(const TMap<FString, FVariant>& CSDAndAdditionalOptions)
-{
-	return nullptr;
 }
 
 
@@ -817,7 +795,7 @@ bool FElectraVideoDecoderH264_DX::InternalDecoderCreate(const TMap<FString, FVar
 
 	// Create decoder transform
 	TMap<FString, FVariant> NoOptions;
-	LastError = PlatformCreateMFDecoderTransform(&DecoderPlatformHandle, ResourceDelegate.Pin(), NoOptions);
+	LastError = PlatformCreateMFDecoderTransform(&DecoderPlatformHandle, NoOptions);
 	if (LastError.IsSet())
 	{
 		return false;
@@ -997,9 +975,15 @@ void FElectraVideoDecoderH264_DX::CopyBufferData(TRefCountPtr<IMF2DBuffer> Buffe
 	HRESULT Res = Buffer2D->Lock2D(&Data, &Pitch);
 	check(SUCCEEDED(Res));
 
+	ID3D12DynamicRHI* const D3D12RHI = GetID3D12DynamicRHI();
+	ID3D12Device* const Device = static_cast<ID3D12Device*>(D3D12RHI->RHIGetNativeDevice());
+
 	void* BufferAddr;
 	Res = BufferResource->Map(0, nullptr, &BufferAddr);
-	check(SUCCEEDED(Res));
+	if (FAILED(Res))
+	{
+		D3D12RHI->RHIVerifyResult(Device, Res, "FElectraVideoDecoderH264_DX::CopyBufferData Map", __FILE__, __LINE__);
+	}
 
 	FElectraMediaDecoderOutputBufferPool_DX12::CopyWithPitchAdjust((uint8*)BufferAddr, BufferPitch, Data, Pitch, DecodedHeight * 3 / 2);
 
@@ -1007,7 +991,11 @@ void FElectraVideoDecoderH264_DX::CopyBufferData(TRefCountPtr<IMF2DBuffer> Buffe
 
 	Buffer2D->Unlock2D();
 
-	BufferFence->Signal(BufferFenceValue);
+	Res = BufferFence->Signal(BufferFenceValue);
+	if (FAILED(Res))
+	{
+		D3D12RHI->RHIVerifyResult(Device, Res, "FElectraVideoDecoderH264_DX::CopyBufferData Signal", __FILE__, __LINE__);
+	}
 };
 #endif
 
@@ -1030,6 +1018,7 @@ bool FElectraVideoDecoderH264_DX::ConvertDecoderOutput()
 	}
 
 	HRESULT Result;
+	FString ResultMsg;
 	LONGLONG llTimeStamp = 0;
 	VERIFY_HR(DecodedOutputSample->GetSampleTime(&llTimeStamp), TEXT("Failed to get video decoder output sample timestamp"), ERRCODE_INTERNAL_FAILED_TO_CONVERT_OUTPUT_SAMPLE);
 	FTimespan TimeStamp((int64) llTimeStamp);
@@ -1146,17 +1135,16 @@ bool FElectraVideoDecoderH264_DX::ConvertDecoderOutput()
 	NewOutput->ExtraValues.Emplace(TEXT("dxversion"), FVariant((int64) DecoderPlatformHandle->GetDXVersionTimes1000()));
 	NewOutput->ExtraValues.Emplace(TEXT("sw"), FVariant(DecoderPlatformHandle->IsSoftware()));
 	NewOutput->ExtraValues.Emplace(TEXT("codec"), FVariant(TEXT("avc")));
-	NewOutput->ExtraValues.Emplace(TEXT("pixfmt"), FVariant((int64)EElectraDecoderPlatformPixelFormat::NV12));
-	NewOutput->ExtraValues.Emplace(TEXT("pixenc"), FVariant((int64)EElectraDecoderPlatformPixelEncoding::Native));
+	NewOutput->ExtraValues.Emplace(TEXT("pixfmt"), FVariant((int64)EPixelFormat::PF_NV12));
+	NewOutput->ExtraValues.Emplace(TEXT("pixenc"), FVariant((int64)EElectraTextureSamplePixelEncoding::Native));
 
 #if ELECTRA_HAVE_IMAGEBUFFERS
 	void* PlatformDevice = nullptr;
 	int32 PlatformDeviceVersion = 0;
 	bool bUseGPUBuffers = false;
-	auto PinnedResourceDelegate = ResourceDelegate.Pin();
-	if (PinnedResourceDelegate.IsValid() && CVarElectraWindowsH264UseOldOutputPath.GetValueOnAnyThread() == 0)
+	if (CVarElectraWindowsH264UseOldOutputPath.GetValueOnAnyThread() == 0)
 	{
-		PinnedResourceDelegate->GetD3DDevice(&PlatformDevice, &PlatformDeviceVersion);
+		FElectraDecodersPlatformResources::GetD3DDeviceAndVersion(&PlatformDevice, &PlatformDeviceVersion);
 		bUseGPUBuffers = (PlatformDevice && PlatformDeviceVersion >= 12000);
 	}
 
@@ -1166,15 +1154,18 @@ bool FElectraVideoDecoderH264_DX::ConvertDecoderOutput()
 		DWORD BuffersNum = 0;
 		if ((Result = DecodedOutputSample->GetBufferCount(&BuffersNum)) != S_OK)
 		{
+			PostError(Result, TEXT("Failed to get buffer count"), ERRCODE_INTERNAL_FAILED_TO_CONVERT_OUTPUT_SAMPLE);
 			return false;
 		}
 		if (BuffersNum != 1)
 		{
+			PostError(0, TEXT("Invalid buffer count"), ERRCODE_INTERNAL_FAILED_TO_CONVERT_OUTPUT_SAMPLE);
 			return false;
 		}
 		TRefCountPtr<IMFMediaBuffer> Buffer;
 		if ((Result = DecodedOutputSample->GetBufferByIndex(0, Buffer.GetInitReference())) != S_OK)
 		{
+			PostError(Result, TEXT("Failed to get buffer by index"), ERRCODE_INTERNAL_FAILED_TO_CONVERT_OUTPUT_SAMPLE);
 			return false;
 		}
 
@@ -1193,29 +1184,31 @@ bool FElectraVideoDecoderH264_DX::ConvertDecoderOutput()
 		// Create a tasksync instance so we can have our own async jobs run in consecutive order
 		if (!TaskSync.IsValid())
 		{
-			TaskSync = PinnedResourceDelegate->CreateAsyncConsecutiveTaskSync();
+			TaskSync = FElectraDecodersPlatformResources::CreateAsyncConsecutiveTaskSync();
 		}
 
 		// Get data from MFSample...
 		TRefCountPtr<IMF2DBuffer> Buffer2D;
 		if ((Result = Buffer->QueryInterface(__uuidof(IMF2DBuffer), (void**)Buffer2D.GetInitReference())) != S_OK)
 		{
+			PostError(Result, TEXT("Failed to get 2d buffer from buffer"), ERRCODE_INTERNAL_FAILED_TO_CONVERT_OUTPUT_SAMPLE);
 			return false;
 		}
 
 		// Request resource and fence...
 		uint32 BufferPitch;
-		if (!D3D12ResourcePool->AllocateOutputDataAsBuffer(NewOutput->Buffer, BufferPitch))
+		if (!D3D12ResourcePool->AllocateOutputDataAsBuffer(Result, ResultMsg, NewOutput->Buffer, BufferPitch))
 		{
+			PostError(Result, FString::Printf(TEXT("Failed to allocate D3D12 data buffer (%s)"), *ResultMsg), ERRCODE_INTERNAL_FAILED_TO_CONVERT_OUTPUT_SAMPLE);
 			return false;
 		}
 
 		NewOutput->Pitch = BufferPitch;
 
-		if (PinnedResourceDelegate->RunCodeAsync([DecodedOutputSample, Buffer2D, BufferResource = NewOutput->Buffer.Resource, BufferFence = NewOutput->Buffer.Fence, BufferFenceValue = NewOutput->Buffer.FenceValue, BufferPitch, DecodedHeight = NewOutput->DecodedHeight]()
+		if (FElectraDecodersPlatformResources::RunCodeAsync([DecodedOutputSample, Buffer2D, BufferResource = NewOutput->Buffer.Resource, BufferFence = NewOutput->Buffer.Fence, BufferFenceValue = NewOutput->Buffer.FenceValue, BufferPitch, DecodedHeight = NewOutput->DecodedHeight]()
 			{
 				CopyBufferData(Buffer2D, BufferResource, BufferFence, BufferFenceValue, BufferPitch, DecodedHeight);
-			}, TaskSync.Get()))
+			}, TaskSync))
 		{
 			NewOutput->Buffer_TaskSync = TaskSync;
 		}

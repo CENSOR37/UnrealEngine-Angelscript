@@ -13,6 +13,7 @@ Name | Description
 `downtime` | [ScheduledDowntime](#scheduleddowntime)`[]`<br>List of scheduled downtime
 `plugins` | [GlobalPluginsConfig](#globalpluginsconfig)<br>Plugin config objects
 `parameters` | `object`<br>General parameters for other tools. Can be queried through the api/v1/parameters endpoint.
+`resolveSecrets` | `boolean`<br>Whether to enable resolving secrets in config properties
 `acl` | [AclConfig](#aclconfig)<br>Access control list
 
 ## ConfigInclude
@@ -281,6 +282,17 @@ Name | Description
 `responseBucketId` | `string`<br>Name of the output bucket
 `condition` | `string`<br>Filter for agents to include
 `acl` | [AclConfig](#aclconfig)<br>Access control list
+`uba` | [UbaComputeClusterConfig](#ubacomputeclusterconfig)<br>Configuration settings for Unreal Build Accelerator (UBA) for a compute cluster
+
+## UbaComputeClusterConfig
+
+Configuration settings for Unreal Build Accelerator (UBA) for a compute cluster Contains cache server connectivity and other UBA-related settings. Ensure all cache related fields are non-null to activate use of cache.
+
+Name | Description
+---- | -----------
+`cacheEndpoint` | `string`<br>Host and port for connecting to the UBA cache server (host:port format) As specified with `-port=[PORT]` to UBA cache process. Serves all cache requests and must be accessible to both agents and initiators running UBA / Unreal Build Tool.
+`cacheHttpEndpoint` | `string`<br>Host and port for HTTP management of UBA cache server (host:port format) As specified with `-http=[PORT]` to UBA cache process. This port is used by Horde to manage the UBA cache, such as adding new cache session keys for initiators For improved security, only allow Horde server to access this port
+`cacheHttpCrypto` | `string`<br>AES encryption key used for secure Horde-to-cache-server communication As specified with `-httpcrypto=[KEY]` to UBA cache process.
 
 ## PoolConfig
 
@@ -306,7 +318,7 @@ Name | Description
 `fleetManagers` | [FleetManagerInfo](#fleetmanagerinfo)`[]`<br>List of fleet managers for this pool. The first strategy with a matching condition will be picked. If empty or no conditions match, a default fleet manager will be used.
 `leaseUtilizationSettings` | [LeaseUtilizationSettings](#leaseutilizationsettings)<br>Settings for lease utilization pool sizing strategy (if used)
 `jobQueueSettings` | [JobQueueSettings](#jobqueuesettings)<br>Settings for job queue pool sizing strategy (if used)
-`computeQueueAwsMetricSettings` | [ComputeQueueAwsMetricSettings](#computequeueawsmetricsettings)<br>Settings for job queue pool sizing strategy (if used)
+`computeQueueAwsMetricSettings` | [ComputeQueueAwsMetricSettings](#computequeueawsmetricsettings)<br>
 
 ## PoolColor (Enum)
 
@@ -481,6 +493,7 @@ Name | Description
 `name` | `string`<br>Name of the secret provider config
 `provider` | `string`<br>Name of the provider
 `hcpVault` | [HcpVaultConfig](#hcpvaultconfig)<br>Configuration for HCP Vault
+`azureKeyVault` | [AzureKeyVaultConfig](#azurekeyvaultconfig)<br>Configuration for Azure Key Vault
 
 ## HcpVaultConfig
 
@@ -503,6 +516,14 @@ Name | Description
 ---- | -----------
 `PreSharedKey` | Use a pre-shared token provided by Vault for authentication.
 `AwsAuth` | Use AWS IAM credentials to authenticate against the Vault server.
+
+## AzureKeyVaultConfig
+
+Configuration for Azure Key Vault secrets.
+
+Name | Description
+---- | -----------
+`vaultUri` | `string`<br>The Uri to the Azure Key Vault.
 
 ## StorageConfig
 

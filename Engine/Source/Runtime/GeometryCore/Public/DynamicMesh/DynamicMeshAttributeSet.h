@@ -52,6 +52,9 @@ typedef TDynamicMeshScalarTriangleAttribute<int32> FDynamicMeshPolygroupAttribut
 /** Per-vertex scalar float weight */
 typedef TDynamicMeshVertexAttribute<float, 1> FDynamicMeshWeightAttribute;
 
+/** Per-vertex 3-element float morph target*/
+typedef TDynamicMeshVertexAttribute<float, 3> FDynamicMeshMorphTargetAttribute;
+
 /** Forward declarations */
 template<typename ParentType>
 class TDynamicVertexSkinWeightsAttribute;
@@ -334,6 +337,14 @@ public:
 	/** @return the weight layer at the given Index */
 	GEOMETRYCORE_API const FDynamicMeshWeightAttribute* GetWeightLayer(int Index) const;
 
+	/**
+	 * Make the weight layers 1:1 with those of the ToMatch attribute set, 
+	 * adding any missing layers and re-ordering existing layers to match the reference name ordering 
+	 * @param ToMatch Reference attribute set whose weight layer names / ordering we must match
+	 * @param bDiscardUnmatched Whether to remove unmatched weight layers. Otherwise, they will be left at the end of the weight attribute array.
+	 */
+	GEOMETRYCORE_API void EnableMatchingWeightLayersByNames(const FDynamicMeshAttributeSet* ToMatch, bool bDiscardUnmatched);
+
 
 
 	//
@@ -369,6 +380,9 @@ public:
 	/// Remove a skin weights attribute matching the given profile name.
 	GEOMETRYCORE_API void RemoveSkinWeightsAttribute(FName InProfileName);
 
+	/// Remove all skin weights attributes
+	GEOMETRYCORE_API void RemoveAllSkinWeightsAttributes();
+
 	/// Returns true if the list of skin weight attributes includes the given profile name.
 	bool HasSkinWeightsAttribute(FName InProfileName) const
 	{
@@ -395,7 +409,43 @@ public:
 		return SkinWeightAttributes;
 	}
 
+	/** Morph Targets */
+	
+	/// Create a new morph target attribute with a given name. If an attribute already exists with
+	/// that name, that existing attribute will be deleted.
+	GEOMETRYCORE_API void AttachMorphTargetAttribute(FName InMorphTargetName, FDynamicMeshMorphTargetAttribute* InAttribute);
 
+	/// Remove a morph target attribute matching the given name.
+	GEOMETRYCORE_API void RemoveMorphTargetAttribute(FName InMorphTargetName);
+	
+	/// Remove all morph target attributes
+	GEOMETRYCORE_API void RemoveAllMorphTargetAttributes();
+
+	/// Returns true if the morph target attribute exists.
+	bool HasMorphTargetAttribute(FName InMorphTargetName) const
+	{
+		return MorphTargetAttributes.Contains(InMorphTargetName);
+	}
+
+	/// Returns a pointer to a morph target attribute of the given name. If the attribute
+	/// does not exist, a nullptr is returned.
+	FDynamicMeshMorphTargetAttribute* GetMorphTargetAttribute(FName InMorphTargetName) const
+	{
+		if (const TUniquePtr<FDynamicMeshMorphTargetAttribute>* AttributePtr = MorphTargetAttributes.Find(InMorphTargetName))
+		{
+			return AttributePtr->Get();
+		}
+		else
+		{
+			return nullptr;
+		}
+	}
+	
+	/// Returns a map of all morph target attributes.
+	const TMap<FName, TUniquePtr<FDynamicMeshMorphTargetAttribute>>& GetMorphTargetAttributes() const
+	{
+		return MorphTargetAttributes;
+	}
 
 	//
 	// Bone Attributes
@@ -571,7 +621,7 @@ public:
 	 * @param Set Attribute set to serialize.
 	 * @returns Passing down serializing archive.
 	 */
-	friend GEOMETRYCORE_API FArchive& operator<<(FArchive& Ar, FDynamicMeshAttributeSet& Set)
+	friend FArchive& operator<<(FArchive& Ar, FDynamicMeshAttributeSet& Set)
 	{
 		Set.Serialize(Ar, nullptr, false);
 		return Ar;
@@ -604,6 +654,9 @@ protected:
 
 	using SkinWeightAttributesMap = TMap<FName, TUniquePtr<FDynamicMeshVertexSkinWeightsAttribute>>;
 	SkinWeightAttributesMap SkinWeightAttributes;
+
+	using MorphTargetAttributesMap = TMap<FName, TUniquePtr<FDynamicMeshMorphTargetAttribute>>;
+	MorphTargetAttributesMap MorphTargetAttributes;
 
 	// Bone attributes
 	TUniquePtr<FDynamicMeshBoneNameAttribute> BoneNameAttrib;

@@ -76,6 +76,15 @@ namespace UE::NNE::RuntimeBasic
 			KaimingUniform = 1,
 		};
 
+		/** Padding Mode for Convolutions */
+		enum class EPaddingMode : uint8
+		{
+			// The input will be padded with zeroes on both sides
+			Zeros = 0, 
+			// The input will be padded with wrap around values
+			Circular = 1,
+		};
+
 		/*
 		 * There is a clang compiler bug that requires the following classes to declare a default constructor in the cpp file as a workaround:
 		 * 
@@ -87,7 +96,7 @@ namespace UE::NNE::RuntimeBasic
 		struct FWeightInitializationSettings
 		{
 			// Workaround for clang compiler bug...
-			FWeightInitializationSettings();
+			UE_API FWeightInitializationSettings();
 
 			// Type of initialization to use
 			EWeightInitializationType Type = EWeightInitializationType::KaimingGaussian;
@@ -405,6 +414,34 @@ namespace UE::NNE::RuntimeBasic
 			const FLinearLayerSettings& LinearLayerSettings = FLinearLayerSettings());
 
 		/**
+		 * Make a new GRU Cell layer.
+		 *
+		 * @param InputNum					Number of inputs to the model.
+		 * @param OutputNum					Number of outputs from the model. Will also be the memory size.
+		 * @param RememberLayer				Layer used for the Remember Gate.
+		 * @param UpdateLayer				Layer used for the Update Gate.
+		 * @param ActivationLayer			Layer used for producing the Activation values.
+		 */
+		UE_API FModelBuilderElement MakeGRUCell(
+			const uint32 InputNum,
+			const uint32 OutputNum,
+			const FModelBuilderElement& RememberLayer,
+			const FModelBuilderElement& UpdateLayer,
+			const FModelBuilderElement& ActivationLayer);
+
+		/**
+		 * Make a new GRU Cell layer with the given linear layer settings.
+		 *
+		 * @param InputNum				Number of inputs to the model.
+		 * @param OutputNum				Number of outputs from the model. Will also be the memory size.
+		 * @param LinearLayerSettings	Settings for the linear layers in the Memory Cell.
+		 */
+		UE_API FModelBuilderElement MakeGRUCellLayer(
+			const uint32 InputNum,
+			const uint32 OutputNum,
+			const FLinearLayerSettings& LinearLayerSettings = FLinearLayerSettings());
+
+		/**
 		 * Make a new Memory Backbone layer.
 		 *
 		 * @param MemoryNum				The size of the memory vector used by the model
@@ -520,6 +557,58 @@ namespace UE::NNE::RuntimeBasic
 			const FModelBuilderElement& Prefix,
 			const FModelBuilderElement& Condition,
 			const FModelBuilderElement& Postfix);
+		
+		/**
+		 * Make a new 1D Convolution Layer.
+		 *
+		 * @param InputLength			Length of 1 dimensional input
+		 * @param InChannels			Number of channels in the input
+		 * @param OutChannels			Number of channels produced by the convolution
+		 * @param KernelSize			Size of the convolving kernel
+		 * @param Padding				The amount of padding added to both sides of the input
+		 * @param PaddingMode			"Zeros" or "Circular"
+		 * @param Weights				Convolutional layer weights
+		 * @param Biases				Convolutional layer biases
+		 * @param SubLayer				The sublayer to evaluate on the input
+		 */
+		UE_API FModelBuilderElement MakeConv1d(
+			const uint32 InputLength,
+			const uint32 InChannels,
+			const uint32 OutChannels,
+			const uint32 KernelSize,
+			const uint32 Padding, 
+			const EPaddingMode PaddingMode,
+			const TConstArrayView<float> Weights,
+			const TConstArrayView<float> Biases,
+			const FModelBuilderElement& SubLayer);
+
+		/**
+		* Make a new 2D Convolution Layer.
+		*
+		* @param InputHeight			Height of the 2d flat buffer input
+		* @param InputWidth				Width of the 2d flat buffer input
+		* @param InChannels				Number of channels in the input
+		* @param OutChannels			Number of channels produced by the convolution
+		* @param KernelSize				Size of the convolving kernel
+		* @param Stride					The stride of the cross correlation 
+		* @param Padding				The amount of padding added to both sides of the input
+		* @param PaddingMode			"Zeros" or "Circular"
+		* @param Weights				Convolutional layer weights
+		* @param Biases					Convolutional layer biases
+		* @param SubLayer				The sublayer to evaluate on the input
+		*/
+		UE_API FModelBuilderElement MakeConv2d(
+			const uint32 InputHeight,
+			const uint32 InputWidth,
+			const uint32 InChannels,
+			const uint32 OutChannels,
+			const uint32 KernelSize,
+			const uint32 Stride,
+			const uint32 Padding,
+			const EPaddingMode PaddingMode,
+			const TConstArrayView<float> Weights,
+			const TConstArrayView<float> Biases,
+			const FModelBuilderElement& SubLayer);
 
 	public:
 

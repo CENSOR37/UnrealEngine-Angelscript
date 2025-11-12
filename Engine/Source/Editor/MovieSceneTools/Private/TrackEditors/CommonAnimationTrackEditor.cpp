@@ -250,7 +250,7 @@ void SAnimSequenceOptionsWindow::Construct(const FArguments& InArgs)
 		[
 			SNew(SButton)
 			.HAlign(HAlign_Center)
-			.Text(LOCTEXT("AnimExportOptionsWindow_Export", "Export To Animation Sequence"))
+			.Text(LOCTEXT("AnimExportOptionsWindow_Export", "Export"))
 			.OnClicked(this, &SAnimSequenceOptionsWindow::OnExport)
 		]
 	   + SUniformGridPanel::Slot(2, 0)
@@ -870,8 +870,10 @@ void FCommonAnimationSection::BeginResizeSection()
 		return;
 	}
 
+	const bool bClampToOuterRange = false; // When resizing, we want to be able to go outside of the section range.
+	const bool bForceLoop = true; // Similarly, when resizing, we want to be able to start looping even if the section isn't looping right now.
 	const FFrameRate FrameRate = Section->GetTypedOuter<UMovieScene>()->GetTickResolution();
-	InitialDragTransform = MakeUnique<FMovieSceneSequenceTransform>(Section->Params.MakeTransform(FrameRate, Section->GetRange()));
+	InitialDragTransform = MakeUnique<FMovieSceneSequenceTransform>(Section->Params.MakeTransform(FrameRate, Section->GetRange(), nullptr, bClampToOuterRange, bForceLoop));
 }
 
 void FCommonAnimationSection::ResizeSection(ESequencerSectionResizeMode ResizeMode, FFrameNumber ResizeTime)

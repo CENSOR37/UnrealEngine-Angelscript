@@ -1,6 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "IasCache.h"
+#include "DiskCacheGovernor.h"
 #include "IO/IoStoreOnDemand.h"
 #include "Statistics.h"
 
@@ -134,6 +135,7 @@ public:
 	const FIoBuffer*Get(uint64 Key) const;
 	bool			Put(uint64 Key, FIoBuffer&& Data);
 	bool			Evict(uint64 Key, bool bAlways);
+	void			Drop();
 	int32			Peel(int32 PeelThreshold, PeelItems& Out);
 	uint32			DebugVisit(void* Param, FDebugCacheEntry::Callback* Callback);
 
@@ -230,6 +232,15 @@ bool FMemCache::Evict(uint64 Key, bool bAlways)
 	}
 
 	return bEviction;
+}
+
+////////////////////////////////////////////////////////////////////////////////
+void FMemCache::Drop()
+{
+	UE_LOG(LogIas, Display, TEXT("Dropping FMemCache"));
+
+	Items.Empty();
+	UsedSize = 0;
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -476,7 +487,14 @@ void FDiskJournal::Drop()
 	GetPath(JrnPath);
 
 	IPlatformFile& Ipf = IPlatformFile::GetPlatformPhysical();
-	Ipf.DeleteFile(*JrnPath);
+	if (!Ipf.DeleteFile(*JrnPath))
+	{
+		const uint32 SystemError = FPlatformMisc::GetLastError();
+		TCHAR SystemErrorMsg[MAX_SPRINTF] = { 0 };
+		FPlatformMisc::GetSystemErrorMessage(SystemErrorMsg, UE_ARRAY_COUNT(SystemErrorMsg), SystemError);
+
+		UE_LOG(LogIas, Error, TEXT("Failed to delete '%s' for FDiskJournal ('%d' - '%s'"), *JrnPath, SystemError, SystemErrorMsg);
+	}
 
 	Cursor = 0;
 	Entries.Reset();
@@ -492,9 +510,15 @@ void FDiskJournal::OpenJrnFile()
 
 	IPlatformFile& Ipf = IPlatformFile::GetPlatformPhysical();
 
-	IFileHandle* Handle = Ipf.OpenWrite(*JrnPath, true, true);
-	UE_CLOG(Handle == nullptr, LogIas, Error, TEXT("Failed to open '%s' for FDiskJournal"), *JrnPath);
-	JrnHandle.Reset(Handle);
+	FFileOpenResult Result = Ipf.OpenWrite(*JrnPath, IPlatformFile::EOpenWriteFlags::Append | IPlatformFile::EOpenWriteFlags::AllowRead);
+	if (Result.IsValid())
+	{
+		JrnHandle = Result.StealValue();
+	}
+	else
+	{
+		UE_LOG(LogIas, Error, TEXT("Failed to open '%s' for FDiskJournal (%s)"), *JrnPath, *Result.GetError().GetMessage());
+	}
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -621,7 +645,6 @@ public:
 	void					Drop();
 	uint64					RemainingUntilWrap();
 	uint32					DebugVisit(void* Param, FDebugCacheEntry::Callback* Callback);
-	void					Usage(uint64& OutMappedBytes, uint64& OutMaxSize);
 
 private:
 	struct FMapEntry
@@ -931,6 +954,8 @@ int32 FDiskCache::Flush()
 ////////////////////////////////////////////////////////////////////////////////
 void FDiskCache::Drop()
 {
+	UE_LOG(LogIas, Display, TEXT("Dropping FDiskCache"));
+
 	DataHandle.Reset();
 
 	IPlatformFile& Ipf = IPlatformFile::GetPlatformPhysical();
@@ -942,6 +967,8 @@ void FDiskCache::Drop()
 	OverRemoval = 0;
 	MappedBytes = 0;
 	DataMap.Reset();
+
+	FOnDemandIoBackendStats::Get()->OnCachePersistedBytes(MappedBytes);
 
 	OpenDataFile();
 }
@@ -987,15 +1014,6 @@ uint32 FDiskCache::DebugVisit(void* Param, FDebugCacheEntry::Callback* Callback)
 	return DataMap.Num();
 }
 
-////////////////////////////////////////////////////////////////////////////////
-void FDiskCache::Usage(uint64& OutMappedBytes, uint64& OutMaxSize)
-{
-	FReadScopeLock _(Lock);
-
-	OutMappedBytes	= MappedBytes;
-	OutMaxSize		= MaxDataSize;
-}
-
 // {{{1 loader .................................................................
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -1030,6 +1048,14 @@ static int32 LoadCache(FDiskCache& DiskCache)
 	}
 
 	UE_LOG(LogIas, VeryVerbose, TEXT("JournaledCache: %u byte journal found"), DataSize);
+	
+	uint64 BootTimestamp = FPlatformTime::Cycles64();
+	ON_SCOPE_EXIT
+	{
+		BootTimestamp = FPlatformTime::Cycles64() - BootTimestamp;
+		uint64 TimeMs = uint64(FPlatformTime::ToMilliseconds64(BootTimestamp));
+		FOnDemandIoBackendStats::Get()->OnCacheBootMs(TimeMs);
+	};
 
 	struct FParagraph
 	{
@@ -1202,22 +1228,38 @@ static int32 LoadCache(FDiskCache& DiskCache)
 		return false;
 	};
 
-	for (; BasisIndex < Paragraphs.Num(); ++BasisIndex)
+	// Find the first good paragraph.
 	{
-		const FParagraph& Stock = Paragraphs[BasisIndex];
+		enum { SearchDepth = 14 };
+		int32 Last = BasisIndex + (1 << SearchDepth);
+		Last = FMath::Min(Last, Paragraphs.Num());
 
-		uint64 DataBase = Stock.Phrase->DataCursor;
-		if (DataBase + Stock.DataSize > DiskCache.MaxDataSize)
+		for (int32 End = Last; BasisIndex < End;)
 		{
-			DataBase = 0;
+			int32 Mid = BasisIndex + ((End - BasisIndex) >> 1);
+
+			const FParagraph& Stock = Paragraphs[Mid];
+
+			uint64 DataBase = Stock.Phrase->DataCursor;
+			if (DataBase + Stock.DataSize > DiskCache.MaxDataSize)
+			{
+				DataBase = 0;
+			}
+
+			uint32 Hash;
+			const uint32 Seed = uint32(Stock.Phrase->Marker);
+			if (ReadHash(DataBase, Hash, Stock.DataSize, Seed) && (Hash == Stock.Phrase->Hash))
+			{
+				End = Mid;
+				continue;
+			}
+
+			BasisIndex = Mid + 1;
 		}
 
-		uint32 Hash;
-		const uint32 Seed = uint32(Stock.Phrase->Marker);
-		// There could be a phrase with only one very short data entry. Make sure we don't hash too much.
-		if (ReadHash(DataBase, Hash, Stock.DataSize, Seed) && (Hash == Stock.Phrase->Hash))
+		if (BasisIndex == Last)
 		{
-			break;
+			BasisIndex = Paragraphs.Num();
 		}
 	}
 
@@ -1300,7 +1342,6 @@ public:
 	uint32			Flush();
 	uint32			WriteMemToDisk(int32 Allowance);
 	uint32			DebugVisit(void* Param, FDebugCacheEntry::Callback* Callback);
-	void			GetDiskUsage(uint64& OutDiskUsage, uint64& OutMaxDiskSize);
 
 private:
 	struct FPartial
@@ -1352,6 +1393,13 @@ bool FCache::Load()
 void FCache::Drop()
 {
 	DiskCache.Drop();
+
+	{
+		FWriteScopeLock _(MemLock);
+		MemCache.Drop();
+	}
+
+	Partial = FPartial();
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -1584,174 +1632,6 @@ uint32 FCache::DebugVisit(void* Param, FDebugCacheEntry::Callback* Callback)
 	return Count;
 }
 
-////////////////////////////////////////////////////////////////////////////////
-void FCache::GetDiskUsage(uint64& OutDiskUsage, uint64& OutMaxDiskSize)
-{
-	DiskCache.Usage(OutDiskUsage, OutMaxDiskSize);
-}
-
-
-// {{{1 governor ...............................................................
-
-////////////////////////////////////////////////////////////////////////////////
-class FGovernor
-{
-public:
-			FGovernor();
-	void	Set(uint32 Allowance, uint32 Ops, uint32 Seconds);
-	void	SetDemands(uint32 Threshold, uint32 Boost, uint32 SuperBoost);
-	int32	BeginAllowance(uint32 DemandPercent);
-	int32	EndAllowance(uint32 UnusedAllowance);
-
-private:
-	enum class EState : uint8
-	{
-		Waiting,
-		Rolling,
-	};
-
-	int32	GetMaxWaitCycles() const;
-	void	Set(uint32 Allowance, uint32 Ops, uint32 Seconds, int64 CycleFreq);
-	int32	BeginInternal(uint32 Demand, int64 Cycle);
-	int64	OpInterval;
-	int64	PrevCycles;
-	uint32	RunOff = 0;
-	uint32	OpCount = 0;
-	uint32	MaxOpCount;
-	uint32	OpAllowance;
-	uint8	DemandThreshold = 30;
-	uint8	DemandBoost = 60;
-	uint8	DemandSuperBoost = 87;
-	EState	State = EState::Waiting;
-};
-
-////////////////////////////////////////////////////////////////////////////////
-FGovernor::FGovernor()
-{
-	Set(1, 1, 86400);
-}
-
-////////////////////////////////////////////////////////////////////////////////
-void FGovernor::Set(uint32 Allowance, uint32 Ops, uint32 Seconds)
-{
-	int64 CycleFreq	= int64(1.0 / FPlatformTime::GetSecondsPerCycle64());
-	return Set(Allowance, Ops, Seconds, CycleFreq);
-}
-
-////////////////////////////////////////////////////////////////////////////////
-void FGovernor::Set(uint32 Allowance, uint32 Ops, uint32 Seconds, int64 CycleFreq)
-{
-	int32 CommitBufferSize = JournaledCache::GetWriteCommitThreshold();
-	if (CommitBufferSize == 0)
-	{
-		OpAllowance = Allowance / Ops;
-		OpInterval = (CycleFreq * Seconds) / Ops;
-		MaxOpCount = 4;
-		return;
-	}
-
-	// A small commit buffer will make us op bound
-	if (uint32 CommitWidth = CommitBufferSize * Ops; CommitWidth < Allowance)
-	{
-		OpAllowance = CommitBufferSize;
-		OpInterval = (Seconds * CycleFreq * 3) / Ops;
-		MaxOpCount = 1;
-		return;
-	}
-
-	// Allowance bound.
-	int32 BlockCount = FMath::Max<int32>(1, Allowance / CommitBufferSize);
-	int32 CommitOpCost = BlockCount * 3;
-	MaxOpCount = (Ops - CommitOpCost) / BlockCount;
-
-	OpAllowance = CommitBufferSize / MaxOpCount;
-	OpInterval = (Seconds * CycleFreq) / (BlockCount * (MaxOpCount - 1));
-}
-
-////////////////////////////////////////////////////////////////////////////////
-void FGovernor::SetDemands(uint32 Threshold, uint32 Boost, uint32 SuperBoost)
-{
-	DemandThreshold = uint8(Threshold);
-	DemandBoost = uint8(Boost);
-	DemandSuperBoost = uint8(SuperBoost);
-}
-
-////////////////////////////////////////////////////////////////////////////////
-int32 FGovernor::BeginInternal(uint32 Demand, int64 Cycles)
-{
-	int64 Interval = OpInterval;
-	Interval >>= int32(Demand >= DemandBoost);
-	Interval >>= int32(Demand >= DemandSuperBoost);
-	Interval <<= int32(Demand <= DemandThreshold);
-
-	int64 Delta = Cycles - PrevCycles;
-	bool bNotYet = (Delta < Interval);
-
-	// Calculate how much time we are into the shortest poll interval
-	int64 Remainder = Delta;
-	Interval = GetMaxWaitCycles();
-	for (; Remainder > Interval; Remainder -= Interval);
-
-	if (bNotYet)
-	{
-		// We haven't hit the current interval length but might be drawn in if
-		// demand increases. So we return a wait that takes us to that.
-		return int32(Remainder - Interval);
-	}
-
-	// PrevCycles is adjusted so we do not lose any left over time
-	PrevCycles = Cycles - Remainder;
-
-	OpCount++;
-	return OpAllowance + RunOff;
-}
-
-////////////////////////////////////////////////////////////////////////////////
-int32 FGovernor::BeginAllowance(uint32 DemandPercent)
-{
-	// A return of >=0 is the allowance of bytes that can be read. Otherwise the
-	// value is number of cycles to wait until allowance may be ready.
-
-	if (State == EState::Rolling)
-	{
-		int64 Cycles = FPlatformTime::Cycles64();
-		return BeginInternal(DemandPercent, Cycles);
-	}
-
-	if (DemandPercent < DemandThreshold)
-	{
-		return 0 - GetMaxWaitCycles();
-	}
-
-	State = EState::Rolling;
-	PrevCycles = FPlatformTime::Cycles64();
-	OpCount = 1;
-	RunOff = 0;
-	return OpAllowance;
-}
-
-////////////////////////////////////////////////////////////////////////////////
-int32 FGovernor::EndAllowance(uint32 UnusedAllowance)
-{
-	RunOff = UnusedAllowance;
-
-	if (OpCount >= MaxOpCount)
-	{
-		State = EState::Waiting;
-		return 0 - GetMaxWaitCycles();
-	}
-
-	return GetMaxWaitCycles();
-}
-
-////////////////////////////////////////////////////////////////////////////////
-int32 FGovernor::GetMaxWaitCycles() const
-{
-	// ">> 2" so we check at four times the speed in case of a S.U.P.E.R BOOST
-	return int32(OpInterval >> 2);
-}
-
-
 
 // {{{1 service-thread .........................................................
 
@@ -1779,11 +1659,11 @@ public:
 							~FServiceThread();
 	void					RegisterCache(TUniquePtr<FCache> Cache);
 	void					UnregisterCache(FCache* Cache);
-	void					SetGovernorRate(uint32 Allowance, uint32 Ops, uint32 Seconds);
-	void					SetGovernorDemand(uint32 Threshold, uint32 Boost, uint32 SuperBoost);
+	void					SetGovernor(FDiskCacheGovernor* Governor);
 	uint32					ClaimReadId();
 	void					BeginRead(const FCache* Cache, const FReadRequest& Request);
 	void					CancelRead(const FIoBuffer* GivenDest);
+	void					Drop();
 
 private:
 	union FWork
@@ -1791,10 +1671,10 @@ private:
 		enum {
 			Work_Register,
 			Work_Unregister,
-			Work_GovDemand,
-			Work_GovRate,
+			Work_Gov,
 			Work_Read,
 			Work_Cancel,
+			Work_Drop,
 		};
 
 		template <typename Type>
@@ -1815,17 +1695,9 @@ private:
 			TField<FReadSink*>	Sink;
 			TField<FIoBuffer*>	Dest;
 		};
-		struct {				// rate
+		struct {				// governor
 			uint16				_What0;
-			uint16				Ops;
-			uint16				Seconds;
-			TField<uint32>		Allowance;
-		};
-		struct {				// demand
-			uint16				_What1;
-			uint16				Threshold;
-			uint16				Boost;
-			uint16				SuperBoost;
+			TField<FDiskCacheGovernor*> Gov;
 		};
 	};
 	static_assert(sizeof(FWork) == sizeof(uint16) * 9);
@@ -1839,7 +1711,7 @@ private:
 	void						ReceiveWork();
 	TUniquePtr<FRunnableThread> Thread;
 	FEventRef					WakeEvent;
-	FGovernor					Governor;
+	FDiskCacheGovernor*			Governor = nullptr;
 	TArray<TUniquePtr<FCache>>	Caches;
 	std::atomic_int				RunCount = 0;
 	FCriticalSection			Lock;
@@ -1915,30 +1787,12 @@ void FServiceThread::UnregisterCache(FCache* Cache)
 	}
 }
 
-////////////////////////////////////////////////////////////////////////////////
-void FServiceThread::SetGovernorRate(uint32 Allowance, uint32 Ops, uint32 Seconds)
+void FServiceThread::SetGovernor(FDiskCacheGovernor* Gov)
 {
 	FWork Work;
-	Work.What = FWork::Work_GovRate;
-	Work.Allowance = Allowance;
-	Work.Ops = uint16(Ops);
-	Work.Seconds = uint16(Seconds);
+	Work.What = FWork::Work_Gov;
+	Work.Gov = Gov;
 	SubmitWork(&Work, 1);
-
-	check(Work.Ops == Ops && Work.Seconds == Seconds);
-}
-
-////////////////////////////////////////////////////////////////////////////////
-void FServiceThread::SetGovernorDemand(uint32 Threshold, uint32 Boost, uint32 SuperBoost)
-{
-	FWork Work;
-	Work.What = FWork::Work_GovDemand;
-	Work.Threshold = uint16(Threshold);
-	Work.Boost = uint16(Boost);
-	Work.SuperBoost = uint16(SuperBoost);
-	SubmitWork(&Work, 1);
-
-	check(Work.Threshold == Threshold && Work.Boost == Boost && Work.SuperBoost == SuperBoost);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -1970,6 +1824,14 @@ void FServiceThread::CancelRead(const FIoBuffer* GivenData)
 	FWork Work;
 	Work.What = FWork::Work_Cancel;
 	Work.Dest = GivenData;
+	SubmitWork(&Work, 1);
+}
+
+////////////////////////////////////////////////////////////////////////////////
+void FServiceThread::Drop()
+{
+	FWork Work;
+	Work.What = FWork::Work_Drop;
 	SubmitWork(&Work, 1);
 }
 
@@ -2032,11 +1894,14 @@ int32 FServiceThread::Update()
 
 	// Update caches
 	uint32 CycleSlice = MAX_uint32;
-	for (TUniquePtr<FCache>& Item : Caches)
+	if (ensureMsgf(Governor != nullptr, TEXT("Trying to update the streaming cache without a valid disk governor")))
 	{
-		FCache* Cache = Item.Get();
-		uint32 CyclesTillActive = UpdateCache(Cache);
-		CycleSlice = FMath::Min(CyclesTillActive, CycleSlice);
+		for (TUniquePtr<FCache>& Item : Caches)
+		{
+			FCache* Cache = Item.Get();
+			uint32 CyclesTillActive = UpdateCache(Cache);
+			CycleSlice = FMath::Min(CyclesTillActive, CycleSlice);
+		}
 	}
 
 	// Early out
@@ -2103,9 +1968,16 @@ void FServiceThread::ReceiveWork()
 	PendingPrev = PendingLoad;
 
 	// Unregisters first
+	bool bDropCache = false;
+
 	for (uint32 i = 0, n = InboundWork.Num(); i < n; ++i)
 	{
 		const FWork& Work = InboundWork[i];
+
+		if (Work.What == FWork::Work_Drop)
+		{
+			bDropCache = true;
+		}
 
 		if (Work.What != FWork::Work_Unregister)
 		{
@@ -2146,7 +2018,7 @@ void FServiceThread::ReceiveWork()
 	{
 		const FWork& Work = InboundWork[i];
 
-		if (Work.What == FWork::Work_Unregister || Work.What == FWork::Work_Cancel)
+		if (Work.What == FWork::Work_Unregister || Work.What == FWork::Work_Cancel || Work.What == FWork::Work_Drop)
 		{
 			continue;
 		}
@@ -2159,15 +2031,9 @@ void FServiceThread::ReceiveWork()
 			continue;
 		}
 
-		if (Work.What == FWork::Work_GovRate)
+		if (Work.What == FWork::Work_Gov)
 		{
-			Governor.Set(Work.Allowance, Work.Ops, Work.Seconds);
-			continue;
-		}
-
-		if (Work.What == FWork::Work_GovDemand)
-		{
-			Governor.SetDemands(Work.Threshold, Work.Boost, Work.SuperBoost);
+			Governor = Work.Gov;
 			continue;
 		}
 
@@ -2198,6 +2064,21 @@ void FServiceThread::ReceiveWork()
 		}
 	}
 
+	// lastly if there were one ore more requests to drop the cache
+	if (bDropCache)
+	{
+		for (TUniquePtr<FCache>& Cache : Caches)
+		{
+			Cache->Drop();
+		}
+
+		// cancel all active reads
+		for (uint32 j = 1, m = ActiveReads.Num(); j < m; j += 2)
+		{
+			ActiveReads[j].Dest = nullptr;
+		}
+	}
+
 	check((ActiveReads.Num() & 1) == 0);
 }
 
@@ -2205,7 +2086,7 @@ void FServiceThread::ReceiveWork()
 uint32 FServiceThread::UpdateCache(FCache* Cache)
 {
 	uint32 Demand = Cache->GetDemand();
-	int32 Allowance = Governor.BeginAllowance(Demand);
+	int32 Allowance = Governor->TryBeginWriteToStreamingCache(Demand);
 	if (Allowance <= 0)
 	{
 		return -Allowance;
@@ -2222,7 +2103,7 @@ uint32 FServiceThread::UpdateCache(FCache* Cache)
 	TRACE_COUNTER_SET(IasAllowance, Unused);
 	TRACE_COUNTER_ADD(IasOpCount, 1);
 
-	int32 WaitCycles = Governor.EndAllowance(Unused);
+	int32 WaitCycles = Governor->EndWriteToStreamingCache(Unused);
 	if (WaitCycles < 0)
 	{
 		WaitCycles = -WaitCycles;
@@ -2253,16 +2134,16 @@ class FJournaledCache final
 	, public JournaledCache::FServiceThread::FReadSink
 {
 public:
-								FJournaledCache() = default;
+								FJournaledCache(FDiskCacheGovernor& DiskCacheGovernor);
 								~FJournaledCache();
 	bool						Initialize(const TCHAR* RootDir, const FIasCacheConfig& Config);
 	virtual void				Abandon() override;
+	virtual void				Drop() override;
 	virtual bool				ContainsChunk(const FIoHash& Key) const override;
 	virtual EIoErrorCode		Get(const FIoHash& Key, FIoBuffer& OutData) override;
 	virtual void				Materialize(const FIoHash& Key, FIoBuffer& Dest, EIoErrorCode& Status, UE::Tasks::FTaskEvent DoneEvent) override;
 	virtual void				Cancel(FIoBuffer& GivenDest) override;
 	virtual FIoStatus			Put(const FIoHash& Key, FIoBuffer& Data) override;
-	virtual void				GetCacheUsage(uint64& OutDiskSize, uint64& OutMaxDiskSize) const override;
 	virtual FIoStatus			Evict(const FIoHash& Key) override;
 
 private:
@@ -2274,11 +2155,18 @@ private:
 
 	virtual void				OnRead(const FReadResult* Results, int32 Num) override;
 	static uint64				ReduceKey(const FIoHash& Key);
+	FDiskCacheGovernor&			DiskCacheGovernor;
 	JournaledCache::FCache*		Cache = nullptr;
 	UE::Tasks::FPipe			GetPipe = UE::Tasks::FPipe(TEXT("IasCacheGetPipe"));
 	FCriticalSection			Lock;
 	TMap<int32, FMaterialOp>	PendingMaterializes;
 };
+
+////////////////////////////////////////////////////////////////////////////////
+FJournaledCache::FJournaledCache(FDiskCacheGovernor& InDiskCacheGovernor)
+	: DiskCacheGovernor(InDiskCacheGovernor)
+{
+}
 
 ////////////////////////////////////////////////////////////////////////////////
 FJournaledCache::~FJournaledCache()
@@ -2287,6 +2175,7 @@ FJournaledCache::~FJournaledCache()
 	{
 		JournaledCache::FServiceThread::Get().UnregisterCache(Cache);
 	}
+	JournaledCache::FServiceThread::Get().SetGovernor(nullptr);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -2316,6 +2205,21 @@ bool FJournaledCache::Initialize(const TCHAR* RootDir, const FIasCacheConfig& Co
 	FCache::FConfig EventualConfig;
 	static_cast<FIasCacheConfig&>(EventualConfig) = Config;
 	EventualConfig.Path = CachePath;
+
+	const FIasCacheConfig::FRate& WriteRate = Config.WriteRate;
+	const FIasCacheConfig::FDemand& Demand = Config.Demand;
+
+	// Configure the governor
+	FDiskCacheGovernor::FConfig Cfg;
+	Cfg.Allowance.Bytes		= WriteRate.Allowance;
+	Cfg.Allowance.Ops		= WriteRate.Ops;
+	Cfg.Allowance.Seconds	= WriteRate.Seconds;
+	Cfg.Demand.Threshold	= Demand.Threshold;
+	Cfg.Demand.Boost		= Demand.Boost;
+	Cfg.Demand.SuperBoost	= Demand.SuperBoost;
+	Cfg.CommitBufferSize	= JournaledCache::GetWriteCommitThreshold();
+	DiskCacheGovernor.ConfigureStreamingCache(Cfg);
+
 	TUniquePtr<FCache> NewCache = MakeUnique<FCache>(MoveTemp(EventualConfig));
 
 	if (uint32 Ailments = NewCache->GetAilments(); Ailments != 0)
@@ -2326,13 +2230,9 @@ bool FJournaledCache::Initialize(const TCHAR* RootDir, const FIasCacheConfig& Co
 
 	Cache = NewCache.Get();
 
-	const FIasCacheConfig::FRate& WriteRate = Config.WriteRate;
-	const FIasCacheConfig::FDemand& Demand = Config.Demand;
-
 	FServiceThread& ServiceThread = FServiceThread::Get();
+	ServiceThread.SetGovernor(&DiskCacheGovernor);
 	ServiceThread.RegisterCache(MoveTemp(NewCache));
-	ServiceThread.SetGovernorRate(WriteRate.Allowance, WriteRate.Ops, WriteRate.Seconds);
-	ServiceThread.SetGovernorDemand(Demand.Threshold, Demand.Boost, Demand.SuperBoost);
 
 	return true;
 }
@@ -2344,6 +2244,12 @@ void FJournaledCache::Abandon()
 
 	Cache->Drop();
 	delete this;
+}
+
+////////////////////////////////////////////////////////////////////////////////
+void FJournaledCache::Drop()
+{
+	JournaledCache::FServiceThread::Get().Drop();
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -2433,12 +2339,6 @@ FIoStatus FJournaledCache::Put(const FIoHash& Key, FIoBuffer& Data)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-void FJournaledCache::GetCacheUsage(uint64& OutDiskSize, uint64& OutMaxDiskSize) const
-{
-	Cache->GetDiskUsage(OutDiskSize, OutMaxDiskSize);
-}
-
-////////////////////////////////////////////////////////////////////////////////
 FIoStatus FJournaledCache::Evict(const FIoHash& Key)
 {
 	uint64 InnerKey = ReduceKey(Key);
@@ -2460,11 +2360,11 @@ uint64 FJournaledCache::ReduceKey(const FIoHash& Key)
 
 
 ////////////////////////////////////////////////////////////////////////////////
-TUniquePtr<IIasCache> MakeIasCache(const TCHAR* RootPath, const FIasCacheConfig& Config)
+TUniquePtr<IIasCache> MakeIasCache(const TCHAR* RootPath, const FIasCacheConfig& Config, FDiskCacheGovernor& Governor)
 {
 	LLM_SCOPE_BYTAG(Ias);
 
-	FJournaledCache* Cache = new FJournaledCache();
+	FJournaledCache* Cache = new FJournaledCache(Governor);
 	if (Cache->Initialize(RootPath, Config))
 	{
 		return TUniquePtr<IIasCache>(Cache);
@@ -3174,7 +3074,8 @@ static void MiscTests(FSupport& Support)
 
 	{ // Benign
 		Support.CleanFs();
-		auto Jc = MakeIasCache(*Support.TestDir, Config);
+		FDiskCacheGovernor Gov;
+		auto Jc = MakeIasCache(*Support.TestDir, Config, Gov);
 		check(Jc.IsValid());
 		Jc.Reset();
 	}
@@ -3185,7 +3086,8 @@ static void MiscTests(FSupport& Support)
 		{
 			const TCHAR* TestName = TEXT("m/i/s/c");
 			Config.Name = TestName + i;
-			auto Jc = MakeIasCache(*Support.TestDir, Config);
+			FDiskCacheGovernor Gov;
+			auto Jc = MakeIasCache(*Support.TestDir, Config, Gov);
 			check(Jc.IsValid());
 			Jc.Reset();
 		}
@@ -3211,7 +3113,8 @@ static void MiscTests(FSupport& Support)
 			IFileManager& Ifm = IFileManager::Get();
 			check(Ifm.MakeDirectory(*Blocker, true));
 
-			auto Jc = MakeIasCache(*Support.TestDir, Config);
+			FDiskCacheGovernor Gov;
+			auto Jc = MakeIasCache(*Support.TestDir, Config, Gov);
 			check(!Jc.IsValid())
 		}
 	}

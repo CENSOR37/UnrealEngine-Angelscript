@@ -5,10 +5,11 @@ import * as p4util from '../common/p4util';
 
 import { ContextualLogger } from "../common/logger";
 import { Recipients } from "../common/mailer";
-import { Change, coercePerforceWorkspace, ConflictedResolveNFile, EdgeServer, EditChangeOpts, ExclusiveFileDetails, EXCLUSIVE_CHECKOUT_REGEX, getRootDirectoryForBranch, IntegrationSource, IntegrationTarget, isExecP4Error, PerforceContext } from "../common/perforce";
+import { Change, coercePerforceWorkspace, ConflictedResolveNFile, EdgeServer, EditChangeOpts, ExclusiveFileDetails, EXCLUSIVE_CHECKOUT_REGEX } from "../common/perforce";
+import { getRootDirectoryForBranch, IntegrationSource, IntegrationTarget, isExecP4Error, PerforceContext } from "../common/perforce";
 import { VersionReader } from "../common/version";
 import { EdgeBotInterface, IPCControls, ReconsiderArgs } from "./bot-interfaces";
-import { AlreadyIntegrated, Branch, ChangeInfo, ConflictingFile, Failure, MergeAction, PendingChange } from "./branch-interfaces";
+import { AlreadyIntegrated, Branch, ChangeInfo, ConflictingFile, Failure, GetStompVerificationResult, MergeAction, MergeConflictAdditionalInformation, PendingChange, ResolveResultAdditionalInfo } from "./branch-interfaces";
 import { EdgeOptions, IntegrationMethod } from "./branchdefs";
 import { PersistentConflict } from "./conflict-interfaces";
 import { BotEventTriggers } from "./events";
@@ -16,7 +17,7 @@ import { Gate } from "./gate";
 import { NodeBot } from "./nodebot";
 import { isUserAKnownBot, postMessageToChannel } from "./notifications";
 import { PerforceStatefulBot } from "./perforce-stateful-bot";
-import { getExclusiveLockOpenedsToRun } from "./roboargs";
+import { RoboArgs } from "./roboargs";
 import { Context } from "./settings";
 import { SlackMessageStyles } from "./slack";
 import { PauseState } from "./state-interfaces";
@@ -267,7 +268,7 @@ class EdgeBotImpl extends PerforceStatefulBot {
 		for (const err of errors) {
 			const match = err.match(EXCLUSIVE_CHECKOUT_REGEX)
 			if (match) {
-				if (paths.length < getExclusiveLockOpenedsToRun()) {
+				if (paths.length < RoboArgs.getExclusiveLockOpenedsToRun()) {
 					paths.push({depotPath: match[1] + match[2], name: match[2]})
 				} else {
 					results.push({depotPath: match[1] + match[2], name: match[2], user: "", client: ""})
@@ -741,13 +742,37 @@ class EdgeBotImpl extends PerforceStatefulBot {
 
 		const edgeServerAddress = pending.change.edgeServerToHostShelf && pending.change.edgeServerToHostShelf.address
 
-		const result = await this.p4.resolve(
+		let result = await this.p4.resolve(
 			pending.change.targetWorkspace,
 			pending.newCl,
-			pending.action.mergeMode,
+			pending.change.forceStompChanges ? 'normal' : pending.action.mergeMode,
 			false, // detail === 'quick',
 			edgeServerAddress
+		)
+
+		if (pending.change.forceStompChanges && result.hasConflict()) {
+			const additionalInfo: MergeConflictAdditionalInformation = {
+				resolveResult: new ResolveResultAdditionalInfo(result),
+				describeResult: await this.p4.describe(pending.newCl),
+				client: pending.change.targetWorkspace
+			}
+			const verifyResult = await this.sourceNode._evaluateConflictForStomp(pending.newCl, this.targetBranch, additionalInfo)
+			const operationResult = GetStompVerificationResult(verifyResult)
+			if (!operationResult.success) {
+				const failure: Failure = {
+					kind: 'Integration error',
+					description: operationResult.message
+				}
+				return new EdgeIntegrationDetails('error', `${failure.kind}: ${failure.description}`)
+			}
+			result = await this.p4.resolve(
+				pending.change.targetWorkspace,
+				pending.newCl,
+				'clobber',
+				false, // detail === 'quick',
+				edgeServerAddress
 			)
+		}
 
 		if (pending.action.flags.has('manual') || pending.change.forceCreateAShelf) {
 			// the user requested manual merge
@@ -763,7 +788,12 @@ class EdgeBotImpl extends PerforceStatefulBot {
 		let failure: Failure | null = null
 		if (result.hasConflict()) {
 			failure = {
-				kind: 'Merge conflict', description: result.getConflictsText()
+				kind: 'Merge conflict', description: result.getConflictsText(), 
+				additionalInfo: {
+					resolveResult: new ResolveResultAdditionalInfo(result),
+					describeResult: await this.p4.describe(pending.newCl),
+					client: pending.change.targetWorkspace
+				}
 			}
 
 			const conflicts = this.analyzeConflict(result.getConflicts())
@@ -798,6 +828,7 @@ class EdgeBotImpl extends PerforceStatefulBot {
 				}
 				
 				if (!foundDiff) {
+					await this.p4.revert(pending.change.targetWorkspace, pending.newCl, [], edgeServerAddress)
 					return await this.SkipIntegration(
 						pending,
 						edgeServerAddress,
@@ -1097,6 +1128,7 @@ class EdgeBotImpl extends PerforceStatefulBot {
 		status.rootPath = this.targetBranch.rootPath
 
 		status.last_cl = this.lastCl
+		status.serverID = this.p4.serverID
 		status.swarmURL = this.p4.swarmURL
 		
 		status.is_active = this.isActive

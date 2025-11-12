@@ -5,9 +5,15 @@
 #include "PCGComponent.h"
 #include "PCGContext.h"
 #include "PCGPin.h"
+#include "Compute/PCGComputeKernel.h"
+#include "Compute/PCGKernelHelpers.h"
+#include "Compute/Elements/PCGCullPointsOutsideActorBoundsKernel.h"
 #include "Data/PCGBasePointData.h"
+#include "Graph/PCGGPUGraphCompilationContext.h"
 #include "Helpers/PCGAsync.h"
 #include "Helpers/PCGHelpers.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(PCGCullPointsOutsideActorBounds)
 
 #define LOCTEXT_NAMESPACE "PCGCullPointsOutsideActorBoundsElement"
 
@@ -20,6 +26,14 @@ FText UPCGCullPointsOutsideActorBoundsSettings::GetDefaultNodeTitle() const
 FText UPCGCullPointsOutsideActorBoundsSettings::GetNodeTooltipText() const
 {
 	return LOCTEXT("NodeTooltip", "Culls points that lie outside the current actor bounds.");
+}
+
+void UPCGCullPointsOutsideActorBoundsSettings::CreateKernels(FPCGGPUCompilationContext& InOutContext, UObject* InObjectOuter, TArray<UPCGComputeKernel*>& OutKernels, TArray<FPCGKernelEdge>& OutEdges) const
+{
+	PCGKernelHelpers::FCreateKernelParams CreateParams(InObjectOuter, this);
+	PCGKernelHelpers::CreateKernel<UPCGCullPointsOutsideActorBoundsKernel>(InOutContext, CreateParams, OutKernels, OutEdges);
+
+	// @todo_pcg: Inject a compaction kernel to automatically compact after culling. Perhaps with a threshold to only compact if 10%+ of points were culled?
 }
 #endif
 

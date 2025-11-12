@@ -230,7 +230,7 @@ public:
 	/**
 	 * An event should return a FReply::Handled() to let the system know that an event was handled.
 	 */
-	static FReply Handled( )
+	[[nodiscard]] static FReply Handled( )
 	{
 		return FReply(true);
 	}
@@ -238,40 +238,24 @@ public:
 	/**
 	 * An event should return a FReply::Unhandled() to let the system know that an event was unhandled.
 	 */
-	static FReply Unhandled( )
+	[[nodiscard]] static FReply Unhandled( )
 	{
 		return FReply(false);
 	}
+
+public:
+	/** Default copy constructor. */
+	SLATECORE_API FReply(const FReply&);
+
+	/** Default copy-assignment operator. */
+	SLATECORE_API FReply& operator=(const FReply&);
 
 private:
 
 	/**
 	 * Hidden default constructor.
 	 */
-	FReply( bool bIsHandled )
-		: TReplyBase<FReply>(bIsHandled)
-		, RequestedMousePos()
-		, EventHandler(nullptr)
-		, MouseCaptor(nullptr)
-		, FocusRecipient(nullptr)
-		, MouseLockWidget(nullptr)
-		, DetectDragForWidget(nullptr)
-		, NavigationDestination(nullptr)
-		, DragDropContent(nullptr)
-		, FocusChangeReason(EFocusCause::SetDirectly)
-		, NavigationType(EUINavigation::Invalid)
-		, NavigationGenesis(ENavigationGenesis::User)
-		, NavigationSource(ENavigationSource::FocusedWidget)
-		, bReleaseMouseCapture(false)
-		, bSetUserFocus(false)
-		, bReleaseUserFocus(false)
-		, bAllUsers(false)
-		, bShouldReleaseMouseLock(false)
-		, bUseHighPrecisionMouse(false)
-		, bPreventThrottling(false)
-		, bEndDragDrop(false)
-	{ }
-		
+	SLATECORE_API FReply( bool bIsHandled );
 
 private:
 	friend class FSlateApplication;

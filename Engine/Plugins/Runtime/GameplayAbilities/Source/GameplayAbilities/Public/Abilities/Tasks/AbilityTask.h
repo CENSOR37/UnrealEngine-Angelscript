@@ -93,6 +93,12 @@ class UAbilityTask : public UGameplayTask
 
 	UE_API virtual void OnDestroy(bool bInOwnerFinished) override;
 	UE_API virtual void BeginDestroy() override;
+
+	/**
+	 * Clears potential dangling pointers. Added to prevent dangling pointer to GameplayAbility that issued the task.
+	 * When overriding use EndTask() instead.
+	 */
+	UE_API virtual void PreDestroyFromReplication() override;
 	
 	/** Returns spec handle for owning ability */
 	UE_API FGameplayAbilitySpecHandle GetAbilitySpecHandle() const;
@@ -148,7 +154,7 @@ class UAbilityTask : public UGameplayTask
 
 	// this function has been added to make sure AbilityTasks don't use this method
 	template <class T>
-	FORCEINLINE static T* NewTask(UObject* WorldContextObject, FName InstanceName = FName())
+	inline static T* NewTask(UObject* WorldContextObject, FName InstanceName = FName())
 	{
 		static_assert(DelayedFalse<T>(), "UAbilityTask::NewTask should never be used. Use NewAbilityTask instead");
 		return nullptr;

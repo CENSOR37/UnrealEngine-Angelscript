@@ -30,19 +30,51 @@ namespace UE::ControlRigEditor
 		WeakProxyManager = ProxyManager;
 		WeakPropertyHandle = InPropertyHandle;
 
+		CheckBox = SNew(SCheckBox)
+			.Type(ESlateCheckBoxType::CheckBox)
+			.IsChecked(this, &SAnimDetailsValueBoolean::GetCheckState)
+			.OnCheckStateChanged(this, &SAnimDetailsValueBoolean::OnCheckStateChanged);
+
 		ChildSlot
 		[
-			SAssignNew(SelectionBorder, SAnimDetailsPropertySelectionBorder, InPropertyHandle)
+			SAssignNew(SelectionBorder, SAnimDetailsPropertySelectionBorder, *ProxyManager, InPropertyHandle)
 			.RequiresModifierKeys(true)
 			[
-				SNew(SCheckBox)
-				.Type(ESlateCheckBoxType::CheckBox)
-				.IsChecked(this, &SAnimDetailsValueBoolean::GetCheckState)
-				.OnCheckStateChanged(this, &SAnimDetailsValueBoolean::OnCheckStateChanged)
+				CheckBox.ToSharedRef()
 			]
 		];
 
+		NavigableWidgetRegistrar.RegisterAsNavigable(*ProxyManager, AsShared(), CheckBox.ToSharedRef());
+
 		FAnimDetailsMultiEditUtil::Get().Join(ProxyManager, InPropertyHandle);
+	}
+
+	FNavigationReply SAnimDetailsValueBoolean::OnNavigation(const FGeometry& MyGeometry, const FNavigationEvent& InNavigationEvent)
+	{
+		if (InNavigationEvent.GetNavigationType() != EUINavigation::Next)
+		{
+			return SCompoundWidget::OnNavigation(MyGeometry, InNavigationEvent);
+		}
+		else
+		{
+			return FNavigationReply::Custom(FNavigationDelegate::CreateLambda([WeakThis = AsWeak(), this](EUINavigation UINaviagation)
+				{
+					if (!WeakThis.IsValid() ||
+						!WeakProxyManager.IsValid() ||
+						!CheckBox.IsValid())
+					{
+						return SNullWidget::NullWidget;
+					}
+
+					const TSharedPtr<SWidget> NextWidget = WeakProxyManager->GetNavigableWidgetRegistry().GetNext(AsShared());
+					if (!NextWidget.IsValid())
+					{
+						return SNullWidget::NullWidget;
+					}
+
+					return NextWidget.ToSharedRef();
+				}));
+		}
 	}
 
 	ECheckBoxState SAnimDetailsValueBoolean::GetCheckState() const
@@ -62,7 +94,7 @@ namespace UE::ControlRigEditor
 		if (WeakProxyManager.IsValid() && WeakPropertyHandle.IsValid())
 		{
 			const bool bEnabled = CheckBoxState == ECheckBoxState::Checked;
-			UE::ControlRigEditor::FAnimDetailsMultiEditUtil::Get().MultiEditSet<bool>(*WeakProxyManager.Get(), bEnabled, WeakPropertyHandle.Pin().ToSharedRef());
+			UE::ControlRigEditor::FAnimDetailsMultiEditUtil::Get().MultiEditSet(*WeakProxyManager.Get(), bEnabled, WeakPropertyHandle.Pin().ToSharedRef());
 		}
 	}
 }

@@ -482,7 +482,7 @@ void AGameMode::InitSeamlessTravelPlayer(AController* NewController)
 
 void AGameMode::SetSeamlessTravelViewTarget(APlayerController* PC)
 {
-	PC->SetViewTarget(PC);
+	PC->SetViewTarget(PC); //-V678
 }
 
 void AGameMode::PlayerSwitchedToSpectatorOnly(APlayerController* PC)
@@ -635,13 +635,29 @@ void AGameMode::AddInactivePlayer(APlayerState* PlayerState, APlayerController* 
 					InactivePlayerArray.RemoveAt(Idx, 1);
 					Idx--;
 				}
-				else if ( (!bUseUniqueIdCheck && bHasValidNetworkAddress && (CurrentPlayerState->SavedNetworkAddress == NewPlayerState->SavedNetworkAddress))
-						|| (bUseUniqueIdCheck && (CurrentPlayerState->GetUniqueId() == NewPlayerState->GetUniqueId())) )
+				else 
 				{
-					// destroy the playerstate, then remove it from the tracking
-					CurrentPlayerState->Destroy();
-					InactivePlayerArray.RemoveAt(Idx, 1);
-					Idx--;
+					bool bDestroyPlayerState = false;
+					if (!bUseUniqueIdCheck)
+					{
+						if (bHasValidNetworkAddress && CurrentPlayerState->SavedNetworkAddress == NewPlayerState->SavedNetworkAddress)
+						{
+							bDestroyPlayerState = true;
+						}
+					}
+					else if (CurrentPlayerState->GetUniqueId() == NewPlayerState->GetUniqueId())
+					{
+						bDestroyPlayerState = true;
+					}
+
+					if (bDestroyPlayerState)
+					{
+						// destroy the playerstate, then remove it from the tracking
+						CurrentPlayerState->Destroy();
+						InactivePlayerArray.RemoveAt(Idx, 1);
+						Idx--;
+					}
+					
 				}
 			}
 			InactivePlayerArray.Add(NewPlayerState);

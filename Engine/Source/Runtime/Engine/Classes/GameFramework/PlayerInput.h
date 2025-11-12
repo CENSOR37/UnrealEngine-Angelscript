@@ -270,8 +270,8 @@ struct FInputAxisKeyMapping
  *
  * @see https://docs.unrealengine.com/latest/INT/Gameplay/Input/index.html
  */
-USTRUCT( BlueprintType )
-struct FInputActionSpeechMapping
+USTRUCT(BlueprintType)
+struct UE_DEPRECATED(5.7, "Speech mappings are deprecated. These were only used by a now deprecated platform.") FInputActionSpeechMapping
 {
 	GENERATED_USTRUCT_BODY()
 
@@ -301,6 +301,7 @@ private:
 	FName SpeechKeyword;
 public:
 
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	bool operator==(const FInputActionSpeechMapping& Other) const
 	{
 		return (   ActionName == Other.ActionName
@@ -325,6 +326,14 @@ public:
 		: ActionName(InActionName)
 		, SpeechKeyword(InSpeechKeyword)
 	{}
+	
+	~FInputActionSpeechMapping() = default;
+	FInputActionSpeechMapping(const FInputActionSpeechMapping&) = default;
+	FInputActionSpeechMapping(FInputActionSpeechMapping&&) = default;
+	FInputActionSpeechMapping& operator=(const FInputActionSpeechMapping&) = default;
+	FInputActionSpeechMapping& operator=(FInputActionSpeechMapping&&) = default;
+	
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 };
 
 /** Paramaters to be considered when calling UPlayerInput::InputKey. */
@@ -466,7 +475,12 @@ public:
 	UFUNCTION(exec)
 	void SetMouseSensitivity(const float Sensitivity) { SetMouseSensitivity(Sensitivity, Sensitivity); }
 
-	/** Exec function to add a debug exec command */
+	/** Exec function to add a debug exec command.
+	* Use + to addmodifiers; do not include any spaces between modifiers, so that it is not conflated with the command to be bound.
+	* example usage: 
+	* SetBind k serverexec slomo 0.1
+	* SetBind shift+k serverexec slomo 1
+	*/
 	UFUNCTION(exec)
 	ENGINE_API void SetBind(FName BindName, const FString& Command);
 
@@ -651,6 +665,26 @@ protected:
 	 * This should only be called from UPlayerInput::ProcessInputStack
 	 */
 	ENGINE_API virtual void EvaluateInputDelegates(const TArray<UInputComponent*>& InputComponentStack, const float DeltaTime, const bool bGamePaused, const TArray<TPair<FKey, FKeyState*>>& KeysWithEvents);
+
+	/** 
+	* Called just before iteration every input component on the stack to process their bound listener delegates.
+	* This provides an extension point to handle modifying the current input state before determining which input delegates should be fired.
+	*/
+	virtual void PrepareInputDelegatesForEvaluation(const TArray<UInputComponent*>& InputComponentStack, const float DeltaTime, const bool bGamePaused, const TArray<TPair<FKey, FKeyState*>>& KeysWithEvents) {}
+
+	/**
+	 * Evaluates a single input component on the component stack and executes its bound delegates.
+	 * 
+	 * @return True if this input component should BLOCK the rest of the input stack, preventing further components from evaluating their delegates.
+	 */
+	ENGINE_API virtual bool EvaluateInputComponentDelegates(UInputComponent* const IC, const TArray<TPair<FKey, FKeyState*>>& KeysWithEvents, const float DeltaTime, const bool bGamePaused);
+	
+	/** 
+	* Called on any input component which was not evaluated due to the input being blocked by another component earlier in the stack.
+	* These input components will not have had the EvaluateInputComponentDelegates flow executed, because they are blocked.
+	* This is a good spot to reset any delegate values if desired to reflect that they didn't execute for next frame.
+	*/
+	ENGINE_API virtual void EvaluateBlockedInputComponent(UInputComponent* InputComponent);
 	
 public:
 
@@ -737,10 +771,10 @@ public:
 #endif
 
 	/** Returns the list of keys mapped to the specified Action Name */
-	ENGINE_API const TArray<FInputActionKeyMapping>& GetKeysForAction(const FName ActionName) const;
+	ENGINE_API virtual const TArray<FInputActionKeyMapping>& GetKeysForAction(const FName ActionName) const;
 
 	/** Returns the list of keys mapped to the specified Axis Name */
-	ENGINE_API const TArray<FInputAxisKeyMapping>& GetKeysForAxis(const FName AxisName) const;
+	ENGINE_API virtual const TArray<FInputAxisKeyMapping>& GetKeysForAxis(const FName AxisName) const;
 
 	static const TArray<FInputActionKeyMapping>& GetEngineDefinedActionMappings() { return EngineDefinedActionMappings; }
 	static const TArray<FInputAxisKeyMapping>& GetEngineDefinedAxisMappings() { return EngineDefinedAxisMappings; }
@@ -811,7 +845,7 @@ private:
 	ENGINE_API float DetermineAxisValue(const FInputAxisBinding& AxisBinding, const bool bGamePaused, TArray<FKey>& KeysToConsume, OUT bool& bHadAnyNonConsumedKeys) const;
 
 	/** Utility function to ensure the key mapping cache maps are built */
-	FORCEINLINE void ConditionalBuildKeyMappings() const
+	inline void ConditionalBuildKeyMappings() const
 	{
 		if (!bKeyMapsBuilt)
 		{

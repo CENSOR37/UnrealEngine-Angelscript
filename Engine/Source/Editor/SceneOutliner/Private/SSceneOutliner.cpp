@@ -86,8 +86,9 @@ void SSceneOutliner::Construct(const FArguments& InArgs, const FSceneOutlinerIni
 	bSelectionDirty = true;
 	SortOutlinerTimer = 0.0f;
 	bPendingFocusNextFrame = InInitOptions.bFocusSearchBoxWhenOpened;
+	PrimaryColumnName = InInitOptions.PrimaryColumnName;
 	
-	SortByColumn = FSceneOutlinerBuiltInColumnTypes::Label();
+	SortByColumn = PrimaryColumnName;
 	SortMode = EColumnSortMode::Ascending;
 
 	UOutlinerConfig::Initialize();
@@ -1792,6 +1793,11 @@ void SSceneOutliner::DuplicateFoldersHierarchy()
 	}
 }
 
+FName SSceneOutliner::GetPrimaryColumnName() const
+{
+	return PrimaryColumnName;
+}
+
 void SSceneOutliner::DeleteFoldersBegin()
 {
 	CacheFoldersDelete.Empty();
@@ -2337,6 +2343,8 @@ void SSceneOutliner::Tick(const FGeometry& AllottedGeometry, const double InCurr
 {	
 	TRACE_CPUPROFILER_EVENT_SCOPE(SSceneOutliner::Tick);
 
+	Mode->Tick();
+
 	for (auto& Pair : Columns)
 	{
 		Pair.Value->Tick(InCurrentTime, InDeltaTime);
@@ -2389,6 +2397,12 @@ void SSceneOutliner::Tick(const FGeometry& AllottedGeometry, const double InCurr
 			{
 				bExecuteSort = true;
 			}
+		}
+
+		// If the column is doing any work to prepare the sort, make sure it is ready before actually sorting the items
+		if (TSharedPtr<ISceneOutlinerColumn> Column = Columns.FindRef(SortByColumn))
+		{
+			bExecuteSort &= Column->IsSortReady();
 		}
 
 		if (bExecuteSort)
@@ -2457,10 +2471,17 @@ void SSceneOutliner::OnColumnSortModeChanged( const EColumnSortPriority::Type So
 void SSceneOutliner::RequestSort()
 {
 	bSortDirty = true;
+
+	if (TSharedPtr<ISceneOutlinerColumn> Column = Columns.FindRef(SortByColumn))
+	{
+		Column->OnSortRequested(EColumnSortPriority::Primary, SortMode);
+	}
 }
 
 void SSceneOutliner::SortItems(TArray<FSceneOutlinerTreeItemPtr>& Items) const
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(SSceneOutliner::SortItems);
+
 	auto Column = Columns.FindRef(SortByColumn);
 	if (Column.IsValid())
 	{
@@ -2682,6 +2703,60 @@ void SSceneOutliner::AddSourceControlMenuOptions(UToolMenu* Menu)
 {
 	TArray<FSceneOutlinerTreeItemPtr> SelectedItems = GetTree().GetSelectedItems();
 	SourceControlHandler->AddSourceControlMenuOptions(Menu, SelectedItems);
+}
+
+void SSceneOutliner::FilterByType(TSharedPtr<FCustomClassFilterData> CustomClassFilterData)
+{
+	if (FilterBar)
+	{
+		FilterBar->FilterByType(CustomClassFilterData);
+	}
+}
+
+void SSceneOutliner::FilterByTypeCategory(TSharedPtr<FFilterCategory> TypeCategory, TArray<TSharedPtr<FCustomClassFilterData>> Classes)
+{
+	if (FilterBar)
+	{
+		FilterBar->FilterByTypeCategory(TypeCategory, Classes);
+	}
+}
+
+bool SSceneOutliner::NeedsRefresh() const
+{
+	return bNeedsRefresh || bFullRefresh;
+}
+
+void SSceneOutliner::CreateCustomTextFilter(const FCustomTextFilterData& InFilterData, bool bApplyFilter)
+{
+	if (FilterBar)
+	{
+		if (TSharedPtr<SSceneOutlinerFilterBar> OutlinerFilterBar = StaticCastSharedPtr<SSceneOutlinerFilterBar>(FilterBar))
+		{
+			OutlinerFilterBar->OnCreateCustomTextFilter(InFilterData, bApplyFilter);
+		}
+	}
+}
+
+void SSceneOutliner::ModifyCustomTextFilter(const FCustomTextFilterData& InFilterData, const TSharedPtr<ICustomTextFilter<SceneOutliner::FilterBarType>>& InFilter)
+{
+	if (FilterBar)
+	{
+		if (TSharedPtr<SSceneOutlinerFilterBar> OutlinerFilterBar = StaticCastSharedPtr<SSceneOutlinerFilterBar>(FilterBar))
+		{
+			OutlinerFilterBar->OnModifyCustomTextFilter(InFilterData, InFilter);
+		}
+	}
+}
+
+void SSceneOutliner::DeleteCustomTextFilter(const TSharedPtr<ICustomTextFilter<SceneOutliner::FilterBarType>>& InFilter)
+{
+	if (FilterBar)
+	{
+		if (TSharedPtr<SSceneOutlinerFilterBar> OutlinerFilterBar = StaticCastSharedPtr<SSceneOutlinerFilterBar>(FilterBar))
+		{
+			OutlinerFilterBar->OnDeleteCustomTextFilter(InFilter);
+		}
+	}
 }
 
 void SSceneOutliner::OnFilterBarFilterChanged()

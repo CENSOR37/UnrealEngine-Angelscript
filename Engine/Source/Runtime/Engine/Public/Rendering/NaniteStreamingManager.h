@@ -23,27 +23,29 @@ class FRDGBuilder;
 namespace Nanite
 {
 
+class FFixupChunk;
+
 struct FPageKey
 {
 	uint32 RuntimeResourceID	= INDEX_NONE;
 	uint32 PageIndex			= INDEX_NONE;
 
-	friend FORCEINLINE uint32 GetTypeHash(const FPageKey& Key)
+	friend inline uint32 GetTypeHash(const FPageKey& Key)
 	{
 		return Key.RuntimeResourceID * 0xFC6014F9u + Key.PageIndex * 0x58399E77u;
 	}
 
-	FORCEINLINE bool operator==(const FPageKey& Other) const 
+	inline bool operator==(const FPageKey& Other) const 
 	{
 		return RuntimeResourceID == Other.RuntimeResourceID && PageIndex == Other.PageIndex;
 	}
 
-	FORCEINLINE bool operator!=(const FPageKey& Other) const
+	inline bool operator!=(const FPageKey& Other) const
 	{
 		return !(*this == Other);
 	}
 
-	FORCEINLINE bool operator<(const FPageKey& Other) const
+	inline bool operator<(const FPageKey& Other) const
 	{
 		return RuntimeResourceID != Other.RuntimeResourceID ? RuntimeResourceID < Other.RuntimeResourceID : PageIndex < Other.PageIndex;
 	}
@@ -54,7 +56,7 @@ struct FStreamingRequest
 	FPageKey	Key;
 	uint32		Priority;
 	
-	FORCEINLINE bool operator<(const FStreamingRequest& Other) const 
+	inline bool operator<(const FStreamingRequest& Other) const 
 	{
 		return Key != Other.Key ? Key < Other.Key : Priority > Other.Priority;
 	}
@@ -74,10 +76,13 @@ public:
 	void	Add(FResources* Resources);
 	void	Remove(FResources* Resources);
 
-	ENGINE_API void BeginAsyncUpdate(FRDGBuilder& GraphBuilder);			// Called once per frame before any Nanite rendering has occurred. Must be called before EndUpdate.
-	ENGINE_API void EndAsyncUpdate(FRDGBuilder& GraphBuilder);				// Called once per frame before any Nanite rendering has occurred. Must be called after BeginUpdate.
+	ENGINE_API void BeginAsyncUpdate(FRDGBuilder& GraphBuilder);			// Should be called at least once per frame. Must be called before any Nanite rendering when new meshes are added.
+	ENGINE_API void EndAsyncUpdate(FRDGBuilder& GraphBuilder);				// Must be called after BeginAsyncUpdate and before any Nanite rendering.
 	ENGINE_API bool IsAsyncUpdateInProgress();
-	ENGINE_API void	SubmitFrameStreamingRequests(FRDGBuilder& GraphBuilder);		// Called once per frame after the last request has been added.
+	ENGINE_API bool IsSafeForRendering() const;
+
+	UE_DEPRECATED(5.7, "SubmitFrameStreamingRequests should no longer be called.")
+	ENGINE_API void	SubmitFrameStreamingRequests(FRDGBuilder& GraphBuilder);
 
 	ENGINE_API FRDGBuffer* GetStreamingRequestsBuffer(FRDGBuilder& GraphBuilder) const;
 	ENGINE_API FRDGBufferSRV* GetHierarchySRV(FRDGBuilder& GraphBuilder) const;
@@ -120,6 +125,8 @@ public:
 
 private:
 	friend class FStreamingUpdateTask;
+	
+	static constexpr uint16 INVALID_RESIDENT_PAGE_INDEX = 0xFFFFu;
 
 	struct FResourcePrefetch
 	{
@@ -131,7 +138,7 @@ private:
 	{
 		struct FGPUStreamingRequest*	GPUStreamingRequestsPtr = nullptr;
 		uint32							NumGPUStreamingRequests = 0;
-		uint32							NumReadyPages = 0;
+		uint32							NumReadyOrSkippedPages = 0;
 		bool							bUpdateActive = false;
 		bool							bBuffersTransitionedToWrite = false;
 	};
@@ -149,14 +156,15 @@ private:
 			Memory,
 			Disk,
 		} State = EState::None;
-		uint32					RetryCount = 0;
 #endif
 		FIoBuffer				RequestBuffer;
 		FBulkDataBatchReadRequest Request;
 
 		uint32					GPUPageIndex = INDEX_NONE;
 		FPageKey				InstallKey;
+		uint32					RingBufferAllocationSize = 0;
 		uint32					BytesLeftToStream = 0;
+		uint32					RetryCount = 0;
 	};
 
 	struct FHeapBuffer
@@ -173,15 +181,19 @@ private:
 		}
 	};
 
-	struct FVirtualPage
+	struct FRegisteredVirtualPage
 	{
 		uint32 Priority				= 0u;						// Priority != 0u means referenced this frame
 		uint32 RegisteredPageIndex	= INDEX_NONE;
 
-		FORCEINLINE bool operator==(const FVirtualPage& Other) const
-		{
-			return Priority == Other.Priority && RegisteredPageIndex == Other.RegisteredPageIndex;
-		}
+		bool operator==(const FRegisteredVirtualPage&) const = default;
+	};
+
+	struct FResidentVirtualPage
+	{
+		uint16 ResidentPageIndex = INVALID_RESIDENT_PAGE_INDEX;
+
+		bool operator==(const FResidentVirtualPage&) const = default;
 	};
 
 	struct FNewPageRequest
@@ -205,17 +217,21 @@ private:
 
 	struct FRootPageInfo
 	{
-		FResources* Resources = nullptr;
-		uint32		RuntimeResourceID = INDEX_NONE;
-		uint32		VirtualPageRangeStart = INDEX_NONE;
-		uint16		NumClusters = 0u;
-		uint8		MaxHierarchyDepth = 0xFF;
-	};
+		FFixupChunk*	FixupChunk				= nullptr;
+		uint8			MaxHierarchyDepth		= 0xFF;
 
-	struct FHierarchyUpdate
-	{
-		uint32 Offset = INDEX_NONE;
-		uint32 Value = 0u;
+		// Per-resource properties.
+		// This could be moved to a separate struct, but probably isn't worth the indirection as there is typically one root page per resource.
+		FResources*		Resources				= nullptr;
+		uint32			RuntimeResourceID		= INDEX_NONE;
+		uint32			VirtualPageRangeStart	= INDEX_NONE;	// Points to virtual address of this root page, not the first one
+		uint32			NumRootPages			= INDEX_NONE;
+		uint32			NumTotalPages			= INDEX_NONE;
+
+		uint32			bInvalidResource : 1	= 0;	// Crude defensive measure against invalid DDC data and IO errors.
+														// Instead of just crashing on invalid data, emit an error and stop streaming from the resource.
+
+		bool operator==(const FRootPageInfo&) const = default;
 	};
 
 	TArray<FRootPageInfo>	RootPageInfos;
@@ -224,8 +240,9 @@ private:
 	FHeapBuffer				ClusterPageData;	// FPackedCluster*, GeometryData { Index, Position, TexCoord, TangentX, TangentZ }*
 	FHeapBuffer				Hierarchy;
 	FHeapBuffer				ImposterData;
-	TArray<uint32>			ClusterLeafFlagUpdates;
-	TArray<FHierarchyUpdate> HierarchyUpdates;
+
+	TPimplPtr<class FOrderedScatterUpdater>	ClusterScatterUpdates;
+	TPimplPtr<class FOrderedScatterUpdater>	HierarchyScatterUpdates;
 	
 	TPimplPtr<class FHierarchyDepthManager>	HierarchyDepthManager;
 	uint32					MaxHierarchyLevels = 0;
@@ -253,6 +270,7 @@ private:
 	float					StatStreamingPoolPercentage = 0.0f;
 	
 	uint64					PrevUpdateTick = 0;
+	uint64					PrevUpdateFrameNumber = ~0ull;
 
 	TArray<FResources*>					PendingAdds;
 
@@ -261,7 +279,7 @@ private:
 	TMap<uint32, uint32>				ModifiedResources;					// Key = RuntimeResourceID, Value = NumResidentClusters
 
 	FSpanAllocator						VirtualPageAllocator;
-	TArray<FVirtualPage>				RegisteredVirtualPages;
+	TArray<FRegisteredVirtualPage>		RegisteredVirtualPages;
 
 	typedef TArray<uint32, TInlineAllocator<16>> FRegisteredPageDependencies;
 	TArray<FRegisteredPage>				RegisteredPages;
@@ -272,7 +290,7 @@ private:
 
 	TArray<FResidentPage>				ResidentPages;
 	TArray<FFixupChunk*>				ResidentPageFixupChunks;			// Fixup information for resident streaming pages. We need to keep this around to be able to uninstall pages.
-	TMap<FPageKey, uint32>				ResidentPageMap;					// This update is deferred to the point where the page has been loaded and committed to memory.
+	TArray<FResidentVirtualPage>		ResidentVirtualPages;
 
 	TArray<FNewPageRequest>				RequestedNewPages;
 	TArray<uint32>						RequestedRegisteredPages;
@@ -324,23 +342,20 @@ private:
 	void CompactLRU();
 	void VerifyLRU();
 
-	void ApplyFixups(const FFixupChunk& FixupChunk, const FResources& Resources, bool bIsUninstall);
+	void ApplyFixups(const FFixupChunk& FixupChunk, const FResources& Resources, const TSet<uint32>* NoWriteGPUPages, uint32 NumStreamingPages, uint32 PageToExclude, uint32 VirtualPageRangeStart, bool bUninstall, bool bAllowReconsider, bool bAllowReinstall);
+	void VerifyFixupState();
 
-	bool ArePageDependenciesCommitted(uint32 RuntimeResourceID, uint32 DependencyPageStart, uint32 DependencyPageNum);
+	bool ArePageDependenciesCommitted(const FResources& Resources, FPageRangeKey PageRangeKey, uint32 PageToExclude, uint32 VirtualPageRangeStart);
 
 	void ProcessNewResources(FRDGBuilder& GraphBuilder, FRDGBuffer* ClusterPageDataBuffer);
 	FRDGBuffer* ResizePoolAllocationIfNeeded(FRDGBuilder& GraphBuilder);
 	
-	uint32 DetermineReadyPages(uint32& TotalPageSize);
-	void InstallReadyPages(uint32 NumReadyPages);
-	void UninstallGPUPage(uint32 GPUPageIndex, bool bApplyFixup);
-
-	void AddClusterLeafFlagUpdate(uint32 MaxStreamingPages, uint32 GPUPageIndex, uint32 ClusterIndex, uint32 NumClusters, bool bReset, bool bUninstall);
-	void FlushClusterLeafFlagUpdates(FRDGBuilder& GraphBuilder, FRDGBuffer* ClusterPageDataBuffer);
-
-	void AddHierarchyUpdate(uint32 BufferOffset, uint32 Value);
-	void FlushHierarchyUpdates(FRDGBuilder& GraphBuilder);
-
+	uint32 DetermineReadyOrSkippedPages(uint32& TotalPageSize);
+	void InstallReadyPages(uint32 NumReadyOrSkippedPages);
+	
+	void UninstallResidentPage(uint32 GPUPageIndex, uint32 NumStreamingPages, const TSet<uint32>* NoWriteGPUPages, bool bApplyFixup);
+	void UninstallAllResidentPages(uint32 NumStreamingPages);
+	
 	void ResetStreamingStateCPU();
 	void UpdatePageConfiguration();
 	

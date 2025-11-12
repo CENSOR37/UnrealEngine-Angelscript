@@ -79,8 +79,8 @@ void UChaosFlyingMode::GenerateMove_Implementation(const FMoverTickStartData& St
 	Params.PriorOrientation = StartingSyncState->GetOrientation_WorldSpace();
 	Params.TurningRate = SharedSettings->TurningRate;
 	Params.TurningBoost = SharedSettings->TurningBoost;
-	Params.MaxSpeed = SharedSettings->MaxSpeed;
-	Params.Acceleration = SharedSettings->Acceleration;
+	Params.MaxSpeed = GetMaxSpeed();
+	Params.Acceleration = GetAcceleration();
 	Params.Deceleration = SharedSettings->Deceleration;
 	Params.DeltaSeconds = DeltaSeconds;
 	Params.WorldToGravityQuat = WorldToGravityTransform;
@@ -120,20 +120,18 @@ void UChaosFlyingMode::SimulationTick_Implementation(const FSimulationTickParams
 
 	const float DeltaSeconds = Params.TimeStep.StepMs * 0.001f;
 
-	FRotator TargetOrient = StartingSyncState->GetOrientation_WorldSpace();
-	if (!UMovementUtils::IsAngularVelocityZero(ProposedMove.AngularVelocity))
-	{
-		TargetOrient += (ProposedMove.AngularVelocity * DeltaSeconds);
-	}
+	const FRotator TargetOrient = UMovementUtils::ApplyAngularVelocityToRotator(StartingSyncState->GetOrientation_WorldSpace(), ProposedMove.AngularVelocityDegrees, DeltaSeconds);
 
 	// The physics simulation applies Z-only gravity acceleration via physics volumes, so we need to account for it here 
 	FVector TargetVel = ProposedMove.LinearVelocity - DefaultSimInputs->PhysicsObjectGravity * FVector::UpVector * DeltaSeconds;
 	FVector TargetPos = StartingSyncState->GetLocation_WorldSpace() + TargetVel * DeltaSeconds;
 
 	OutputState.MovementEndState.RemainingMs = 0.0f;
+	OutputState.MovementEndState.NextModeName = Params.StartState.SyncState.MovementMode;
 	OutputSyncState.MoveDirectionIntent = ProposedMove.bHasDirIntent ? ProposedMove.DirectionIntent : FVector::ZeroVector;
 	OutputSyncState.SetTransforms_WorldSpace(
 		TargetPos,
 		TargetOrient,
-		TargetVel);
+		TargetVel,
+		ProposedMove.AngularVelocityDegrees);
 }

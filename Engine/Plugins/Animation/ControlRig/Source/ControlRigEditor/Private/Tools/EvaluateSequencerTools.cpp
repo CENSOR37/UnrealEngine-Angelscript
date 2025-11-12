@@ -7,6 +7,7 @@
 #include "MovieSceneSequence.h"
 #include "MovieScene.h"
 #include "MovieSceneToolHelpers.h"
+#include "EntitySystem/MovieSceneSharedPlaybackState.h"
 #include "ControlRigObjectBinding.h"
 #include "Evaluation/MovieSceneEvaluationTemplateInstance.h"
 #include "ILevelSequenceEditorToolkit.h"
@@ -29,6 +30,15 @@
 #include "Constraints/TransformConstraintChannelInterface.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Transform/TransformConstraintUtil.h"
+#include "EditMode/ControlRigEditMode.h"
+#include "MVVM/Selection/Selection.h"
+#include "MVVM/TrackRowModelStorageExtension.h"
+#include "MVVM/ViewModels/TrackModel.h"
+#include "MVVM/ViewModels/SectionModel.h"
+#include "MVVM/ViewModels/TrackRowModel.h"
+#include "MVVM/ViewModels/SequencerEditorViewModel.h"
+#include "MVVM/ViewModels/SequencerOutlinerViewModel.h"
+#include "MVVM/ViewModels/ObjectBindingModel.h"
 
 class UControlRig;
 
@@ -109,8 +119,7 @@ namespace AIE
 			while (Parent)
 			{
 				TArray<USkeletalMeshComponent*> MeshComps;
-				Parent->GetComponents(MeshComps, true);
-
+				Parent->GetComponents(MeshComps, true);	
 				for (USkeletalMeshComponent* MeshComp : MeshComps)
 				{
 					MeshComp->TickAnimation(0.0f, false);
@@ -189,11 +198,47 @@ namespace AIE
 		}
 		OutTransform = ControlRig->GetControlGlobalTransform(ControlName) * ParentTransform;
 		return true;
+
 	}
 
+	bool FEvalHelpers::EvaluateSequencer(UWorld* World, ISequencer* Sequencer, const TSet<const UMovieSceneTrack*>& RelevantTracks)
+	{
+		if (World == nullptr || Sequencer == nullptr || Sequencer->GetFocusedMovieSceneSequence() == nullptr
+			|| Sequencer->GetFocusedMovieSceneSequence()->GetMovieScene() == nullptr)
+		{
+			return false;
+		}
+		
+		FAllSpawnableRestoreState SpawnableRestoreState(Sequencer->GetSharedPlaybackState().ToSharedPtr());
+
+		const FQualifiedFrameTime QFrameTime = Sequencer->GetGlobalTime();
+		FMovieSceneContext Context = FMovieSceneContext(FMovieSceneEvaluationRange(QFrameTime.Time, QFrameTime.Rate), Sequencer->GetPlaybackStatus()).SetHasJumped(true);
+
+		//have no way to just evaluate specific tracks in Sequencer so do all of them.
+		Sequencer->GetEvaluationTemplate().EvaluateSynchronousBlocking(Context);
+		const FConstraintsManagerController& Controller = FConstraintsManagerController::Get(World);
+		Controller.EvaluateAllConstraints();
+
+		for (const UMovieSceneTrack* Track : RelevantTracks)
+		{
+			if (const UMovieSceneControlRigParameterTrack* CRTrack = Cast<UMovieSceneControlRigParameterTrack>(Track))
+			{
+				if (UControlRig* ControlRig = CRTrack->GetControlRig())
+				{
+					ControlRig->Evaluate_AnyThread();
+					if (ControlRig->GetObjectBinding())
+					{
+						ControlRig->EvaluateSkeletalMeshComponent(0.0);
+					}
+				}
+			}
+		}
+		return true;
+	}
+
+
 	bool FEvalHelpers::CalculateWorldTransforms(UWorld* World, ISequencer* Sequencer, const UE::AIE::FFrameTimeByIndex& FrameTimeByIndex,
-		const TArray<int32>& Indices, TArray<UE::AIE::FActorAndWorldTransforms>& Actors, TMap<UControlRig*, UE::AIE::FControlRigAndWorldTransforms>& ControlRigs,
-		const TSet<const UMovieSceneTrack*>& DependentTracks)
+		const TArray<int32>& Indices, TArray<UE::AIE::FActorAndWorldTransforms>& Actors, TMap<UControlRig*, UE::AIE::FControlRigAndWorldTransforms>& ControlRigs)
 	{
 		if (World == nullptr || Sequencer == nullptr || Sequencer->GetFocusedMovieSceneSequence() == nullptr
 			|| Sequencer->GetFocusedMovieSceneSequence()->GetMovieScene() == nullptr)
@@ -208,12 +253,25 @@ namespace AIE
 		FFrameRate TickResolution = MovieScene->GetTickResolution();
 		FFrameRate DisplayRate = MovieScene->GetDisplayRate();
 
+		TOptional<TRange<FFrameNumber>> OptionalRange = Sequencer->GetSubSequenceRange();
+		const FFrameNumber StartFrame = OptionalRange.IsSet() ? OptionalRange.GetValue().GetLowerBoundValue() : MovieScene->GetPlaybackRange().GetLowerBoundValue();
+		const FFrameNumber EndFrame = OptionalRange.IsSet() ? OptionalRange.GetValue().GetUpperBoundValue() : MovieScene->GetPlaybackRange().GetUpperBoundValue();
+
+		FAllSpawnableRestoreState SpawnableRestoreState(Sequencer->GetSharedPlaybackState().ToSharedPtr());
 
 		TSet<UControlRig*> ControlsToRevalaute;
-		
+		FControlRigEditMode::FTurnOffPosePoseUpdate  TurnOff; //stop flashing
 		for (int32 Index : Indices)
 		{
-			const FFrameNumber FrameNumber = FrameTimeByIndex.CalculateFrame(Index);
+			FFrameNumber FrameNumber = FrameTimeByIndex.CalculateFrame(Index);
+			if (FrameNumber < StartFrame || FrameNumber > EndFrame)
+			{
+				continue; //if out of range bail
+			}
+			if (FrameNumber == EndFrame && FrameNumber != StartFrame) //if on end boundary subtract one tick to handle subsequence eval issues
+			{
+				--FrameNumber;
+			}
 			FFrameTime GlobalTime = LocalToRootTransform.TryTransformTime(FrameNumber).Get(FrameNumber); //player evals in root time so need to go back to it.
 
 			FMovieSceneContext Context = FMovieSceneContext(FMovieSceneEvaluationRange(GlobalTime, TickResolution), Sequencer->GetPlaybackStatus()).SetHasJumped(true);
@@ -226,7 +284,7 @@ namespace AIE
 				FTransform& Transform = Actor.WorldTransforms->Transforms[Index];
 				FTransform& ParentTransform = Actor.ParentTransforms->Transforms[Index];
 
-				GetActorWorldTransform(Actor.Actor, Transform,ParentTransform);
+				GetActorWorldTransform(Actor.Actor, Transform, ParentTransform);
 			}
 
 			const float DeltaTime = 0.033f;
@@ -256,26 +314,6 @@ namespace AIE
 				}
 			}
 		}
-		
-		Sequencer->ForceEvaluate();
-		//we now need to make sure the control rigs are back up to date.
-		//we do this by going through the control rig tracks that the actors/rigs are dependent up
-
-		for (const UMovieSceneTrack* Track : DependentTracks)
-		{
-			if (const UMovieSceneControlRigParameterTrack* CRTrack = Cast<UMovieSceneControlRigParameterTrack>(Track))
-			{
-				if (UControlRig* ControlRig = CRTrack->GetControlRig())
-				{
-					ControlRig->Evaluate_AnyThread();
-					if (ControlRig->GetObjectBinding())
-					{
-						ControlRig->EvaluateSkeletalMeshComponent(0.0);
-					}
-				}
-			}
-		}
-		
 		return true;
 	}
 
@@ -429,6 +467,7 @@ namespace AIE
 		const FConstraintsManagerController& Controller = FConstraintsManagerController::Get(Actor->GetWorld());
 		TArrayView<FMovieSceneDoubleChannel*> Channels = TransformSection->GetChannelProxy().GetChannels<FMovieSceneDoubleChannel>();
 		const bool bhasContraint = TransformSection->GetConstraintsChannels().Num() > 0;
+		FControlRigEditMode::FTurnOffPosePoseUpdate  TurnOff; //stop flashing
 
 		for (int32 Index = 0; Index < Frames.Num(); ++Index)
 		{
@@ -494,7 +533,7 @@ namespace AIE
 
 	FMovieSceneBinding FSequencerTransformDependencies::GetBindingFromTrack(UMovieScene* InMovieScene, UMovieSceneTrack* Track)
 	{
-		const TArray<FMovieSceneBinding>& Bindings = InMovieScene->GetBindings();
+		const TArray<FMovieSceneBinding>& Bindings = ((const UMovieScene*)InMovieScene)->GetBindings();
 		for (const FMovieSceneBinding& Binding : Bindings)
 		{
 			for (UMovieSceneTrack* PossibleTrack : Binding.GetTracks())
@@ -728,6 +767,154 @@ namespace AIE
 			Tracks.Add(InTrack, InTrack->GetSignature());
 			CalculateTrackDependents(InSequencer, InTrack);
 		}
+	}
+
+	TArray<FGuid> FSequencerSelected::GetSelectedOutlinerGuids(ISequencer* SequencerPtr)
+	{
+		using namespace UE::Sequencer;
+		TArray<FGuid> SelectedObjects;// = SequencerPtr->GetViewModel()->GetSelection()->GetBoundObjectsGuids(); //this is not exposed :(
+
+		for (TViewModelPtr<FObjectBindingModel> ObjectBindingNode : SequencerPtr->GetViewModel()->GetSelection()->Outliner.Filter<FObjectBindingModel>())
+		{
+			FGuid Guid = ObjectBindingNode->GetObjectGuid();
+			SelectedObjects.Add(Guid);
+		}
+		return SelectedObjects;
+	}
+
+	void FSequencerSelected::GetSelectedControlRigsAndBoundObjects(ISequencer* SequencerPtr, TArray<FControlRigAndControlsAndTrack>& OutSelectedCRs, TArray<FObjectAndTrack>& OutBoundObjects)
+	{
+		if (SequencerPtr == nullptr || SequencerPtr->GetViewModel() == nullptr)
+		{
+			return;
+		}
+		ULevelSequence* LevelSequence = Cast<ULevelSequence>(SequencerPtr->GetFocusedMovieSceneSequence());
+		if (LevelSequence == nullptr)
+		{
+			return;
+		}
+
+		using namespace UE::Sequencer;
+		TArray<FGuid> SelectedObjects = GetSelectedOutlinerGuids(SequencerPtr);;// = SequencerPtr->GetViewModel()->GetSelection()->GetBoundObjectsGuids();
+
+		const UMovieScene* MovieScene = LevelSequence->GetMovieScene();
+		if (MovieScene)
+		{
+			const TArray<FMovieSceneBinding>& Bindings = MovieScene->GetBindings();
+			for (const FMovieSceneBinding& Binding : Bindings)
+			{
+				bool bHaveControlRig = false;
+				TArray<UMovieSceneTrack*> CRTracks = MovieScene->FindTracks(UMovieSceneControlRigParameterTrack::StaticClass(), Binding.GetObjectGuid(), NAME_None);
+				for (UMovieSceneTrack* AnyOleTrack : CRTracks)
+				{
+					if (UMovieSceneControlRigParameterTrack* Track = Cast<UMovieSceneControlRigParameterTrack>(AnyOleTrack))
+					{
+						if (UControlRig* ControlRig = Track->GetControlRig())
+						{
+							FControlRigAndControlsAndTrack CRControls;
+							CRControls.ControlRig = ControlRig;
+							CRControls.Track = Track;
+							CRControls.Controls = ControlRig->CurrentControlSelection();
+							if (CRControls.Controls.Num() > 0)
+							{
+								bHaveControlRig = true;
+								OutSelectedCRs.Add(CRControls);
+							}
+						}
+					}
+				}
+				//if we have control rig controls don't add the base skel mesh for now
+				if (bHaveControlRig == false && SelectedObjects.Contains(Binding.GetObjectGuid()))
+				{
+					TArray<UMovieSceneTrack*> Tracks = MovieScene->FindTracks(UMovieScenePropertyTrack::StaticClass(), Binding.GetObjectGuid(), NAME_None);
+					if (Tracks.Num() < 1)
+					{
+						continue;
+					}
+					const FMovieSceneSequenceID& SequenceID = SequencerPtr->GetEvaluationState()->FindSequenceId(LevelSequence);
+
+					for (UMovieSceneTrack* AnyOleTrack : Tracks)
+					{
+						if (UMovieScenePropertyTrack* Track = Cast<UMovieScenePropertyTrack>(AnyOleTrack))
+						{
+							const FMovieSceneBlendTypeField SupportedBlendTypes = Track->GetSupportedBlendTypes();
+							if (SupportedBlendTypes.Num() == 0)
+							{
+								continue;
+							}
+							const TArrayView<TWeakObjectPtr<UObject>>& BoundObjects = SequencerPtr->FindBoundObjects(Binding.GetObjectGuid(), SequenceID);
+							for (const TWeakObjectPtr<UObject> CurrentBoundObject : BoundObjects)
+							{
+								if (UObject* BoundObject = CurrentBoundObject.Get())
+								{
+									FObjectAndTrack ObjectAndTrack;
+									ObjectAndTrack.BoundObject = BoundObject;
+									ObjectAndTrack.Track = Track;
+									ObjectAndTrack.SequencerGuid = Binding.GetObjectGuid();
+									OutBoundObjects.Add(ObjectAndTrack);
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+
+
+	bool FControlRigKeys::GetStartEndIndicesForControl(UMovieSceneControlRigParameterSection* BaseSection, const FRigControlElement* ControlElement, int& OutStartIndex, int& OutEndIndex)
+	{
+		if (FChannelMapInfo* pChannelIndex = BaseSection->ControlChannelMap.Find(ControlElement->GetFName()))
+		{
+			const int32 ChannelIndex = pChannelIndex->ChannelIndex;
+			switch (ControlElement->Settings.ControlType)
+			{
+
+			case ERigControlType::Float:
+			case ERigControlType::ScaleFloat:
+			{
+				OutStartIndex = ChannelIndex;
+				OutEndIndex = ChannelIndex;
+				break;
+			}
+			case ERigControlType::Vector2D:
+			{
+				OutStartIndex = ChannelIndex;
+				OutEndIndex = ChannelIndex + 1;
+				break;
+			}
+			case ERigControlType::Position:
+			case ERigControlType::Scale:
+			case ERigControlType::Rotator:
+			{
+				OutStartIndex = ChannelIndex;
+				OutEndIndex = ChannelIndex + 2;
+				break;
+			}
+
+			case ERigControlType::Transform:
+			case ERigControlType::TransformNoScale:
+			case ERigControlType::EulerTransform:
+			{
+				if (ControlElement->Settings.ControlType == ERigControlType::TransformNoScale)
+				{
+					OutStartIndex = ChannelIndex;
+					OutEndIndex = ChannelIndex + 5;
+
+				}
+				else
+				{
+					OutStartIndex = ChannelIndex;
+					OutEndIndex = ChannelIndex + 8;
+				}
+				break;
+			}
+			default:
+				break;
+			}
+			return true;
+		}
+		return false;
 	}
 
 } // namespace AIE

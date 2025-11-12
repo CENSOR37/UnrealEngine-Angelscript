@@ -221,11 +221,19 @@ void AActor::DestroyConstructedComponents()
 		GetPackage()->MarkPackageDirty();
 	}
 
-	// When a constructed component is destroyed, it is removed from this set. We compact the set to ensure any newly-constructed components
-	// will get added back into the set contiguously, so that the iteration order remains stable after re-running actor construction scripts.
+	// When a constructed component is destroyed, it is removed from this set. We rebuild it from the original set to compact
+	// the set and ensure that the iteration order remains stable after re-running actor construction scripts.
 	if (PreviouslyAttachedComponents.Num() > OwnedComponents.Num())
 	{
-		OwnedComponents.CompactStable();
+		TSet<TObjectPtr<UActorComponent>> OldComponents = MoveTemp(OwnedComponents);
+		OwnedComponents.Reserve(OldComponents.Num());
+		for (UActorComponent* Component : PreviouslyAttachedComponents)
+		{
+			if (OldComponents.Contains(Component))
+			{
+				OwnedComponents.Add(Component);
+			}
+		}
 	}
 }
 
@@ -573,6 +581,14 @@ void AActor::RerunConstructionScripts()
 		// Reset random streams
 		ResetPropertiesForConstruction();
 
+		// Cleanup any bindings from this actor to other objects, like bindings to referenced level actors.
+		// This is intended to only cleanup bindings by engine code that correspond to user nodes, like
+		// Event nodes in blueprint graphs for another actor's events dispatchers. If those nodes still exist
+		// the bindings will be rebound on ExecuteConstruction.
+#if WITH_EDITOR
+		UBlueprintGeneratedClass::UnbindDynamicDelegates(GetClass(), this);
+#endif
+
 		// Exchange net roles before running construction scripts
 		UWorld *OwningWorld = GetWorld();
 		if (OwningWorld && OwningWorld->IsNetMode(NM_Client))
@@ -768,6 +784,13 @@ void AActor::RerunConstructionScripts()
 			GEditor->NotifyToolsOfObjectReplacement(OldToNewComponentMapping);
 		}
 
+		// NotifyToolsOfObjectReplacement works only with UEditorEngine
+		// OnComponentsReplaced delegate broadcasts in standalone editor as well
+		if (OldToNewComponentMapping.Num() > 0)
+		{
+			OnComponentsReplaced.Broadcast(OldToNewComponentMapping);
+		}
+
 		if (bErrorFree)
 		{
 			CurrentTransactionAnnotation = nullptr;
@@ -792,9 +815,7 @@ namespace
 
 bool AActor::ExecuteConstruction(const FTransform& Transform, const FRotationConversionCache* TransformRotationCache, const FComponentInstanceDataCache* InstanceDataCache, bool bIsDefaultTransform, ESpawnActorScaleMethod TransformScaleMethod)
 {
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	check(IsThisNotNull(this, "AActor::ExecuteConstruction") && IsValidChecked(this));
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	check(IsValidChecked(this));
 	check(!HasAnyFlags(RF_BeginDestroyed|RF_FinishDestroyed));
 
 #if WITH_EDITOR

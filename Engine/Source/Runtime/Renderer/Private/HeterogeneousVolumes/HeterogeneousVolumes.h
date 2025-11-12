@@ -6,6 +6,7 @@
 #include "ConvexVolume.h"
 #include "RendererInterface.h"
 #include "ShaderParameterMacros.h"
+#include "SceneTexturesConfig.h"
 #include "HeterogeneousVolumeInterface.h"
 
 class FLightSceneInfo;
@@ -87,12 +88,19 @@ namespace HeterogeneousVolumes
 	EScalabilityMode GetScalabilityMode();
 
 	// Shadow generation
-	enum class EShadowMode
+	enum class EShadowType : uint8
+	{
+		AdaptiveVolumetricShadowMap,
+		BeerShadowMap
+	};
+	EShadowType GetShadowType();
+
+	enum class EShadowPipeline
 	{
 		LiveShading,
 		VoxelGrid
 	};
-	EShadowMode GetShadowMode();
+	EShadowPipeline GetShadowPipeline();
 	FIntPoint GetShadowMapResolution();
 	float GetShadingRateForShadows();
 	float GetOutOfFrustumShadingRateForShadows();
@@ -113,13 +121,7 @@ namespace HeterogeneousVolumes
 	EIndirectLightingMode GetIndirectLightingMode();
 
 	// Translucency compositing
-	enum class ETranslucencyCompositingMode
-	{
-		Disabled,
-		VolumetricShadowMap,
-		BeerShadowMap
-	};
-	ETranslucencyCompositingMode GetTranslucencyCompositingMode();
+	EShadowType GetTranslucencyCompositingMode();
 
 	int32 GetMipLevel();
 	int32 GetDebugMode();
@@ -145,6 +147,7 @@ namespace HeterogeneousVolumes
 	bool UseLightingCacheForInscattering();
 	bool UseLightingCacheForTransmittance();
 	bool UseAdaptiveVolumetricShadowMapForSelfShadowing(const FPrimitiveSceneProxy* PrimitiveSceneProxy);
+	bool ShouldDepthSort();
 	bool ShouldApplyHeightFog();
 	bool ShouldApplyVolumetricFog();
 	bool SupportsOverlappingVolumes();
@@ -153,7 +156,18 @@ namespace HeterogeneousVolumes
 	bool UseAnalyticDerivatives();
 	bool SupportsLightType(uint32 LightType);
 	bool SupportsShadowForLightType(uint32 LightType);
-
+	bool SupportsCascadeShadowsForDirectionalLight();
+	
+	enum class ECascadeShadowMode
+	{
+		Disabled,
+		Frustums,
+		Clipmaps,
+		Autofit
+	};
+	ECascadeShadowMode GetCascadeShadowMode();
+	int32 GetCascadeShadowsQuantizationUnit();
+	
 	enum class EFogMode
 	{
 		Disabled,
@@ -463,8 +477,9 @@ struct FAVSMSamplePackedData
 
 BEGIN_UNIFORM_BUFFER_STRUCT(FAdaptiveVolumetricShadowMapUniformBufferParameters, )
 	SHADER_PARAMETER_ARRAY(FMatrix44f, TranslatedWorldToShadow, [6])
-	SHADER_PARAMETER(FVector3f, TranslatedWorldOrigin)
-	SHADER_PARAMETER(FVector4f, TranslatedWorldPlane)
+	SHADER_PARAMETER_ARRAY(FVector4f, TranslatedWorldOrigin, [6])
+	SHADER_PARAMETER_ARRAY(FVector4f, TranslatedWorldPlane, [6])
+	SHADER_PARAMETER_ARRAY(FVector4f, SplitDepths, [6])
 
 	SHADER_PARAMETER(FIntPoint, Resolution)
 	SHADER_PARAMETER(int32, NumShadowMatrices)
@@ -483,8 +498,9 @@ END_UNIFORM_BUFFER_STRUCT()
 
 BEGIN_SHADER_PARAMETER_STRUCT(FAdaptiveVolumetricShadowMapParameters, RENDERER_API)
 	SHADER_PARAMETER_ARRAY(FMatrix44f, TranslatedWorldToShadow, [6])
-	SHADER_PARAMETER(FVector3f, TranslatedWorldOrigin)
-	SHADER_PARAMETER(FVector4f, TranslatedWorldPlane)
+	SHADER_PARAMETER_ARRAY(FVector4f, TranslatedWorldOrigin, [6])
+	SHADER_PARAMETER_ARRAY(FVector4f, TranslatedWorldPlane, [6])
+	SHADER_PARAMETER_ARRAY(FVector4f, SplitDepths, [6])
 
 	SHADER_PARAMETER(FIntPoint, Resolution)
 	SHADER_PARAMETER(int32, NumShadowMatrices)
@@ -505,6 +521,42 @@ BEGIN_UNIFORM_BUFFER_STRUCT(FAdaptiveVolumetricShadowMaps, )
 	SHADER_PARAMETER_STRUCT(FAdaptiveVolumetricShadowMapParameters, AVSM)
 	SHADER_PARAMETER_STRUCT(FAdaptiveVolumetricShadowMapParameters, CameraAVSM)
 END_UNIFORM_BUFFER_STRUCT()
+
+BEGIN_UNIFORM_BUFFER_STRUCT(FBeerShadowMapUniformBufferParameters, )
+	SHADER_PARAMETER_ARRAY(FMatrix44f, TranslatedWorldToShadow, [6])
+	SHADER_PARAMETER_ARRAY(FVector4f, TranslatedWorldOrigin, [6])
+	SHADER_PARAMETER_ARRAY(FVector4f, TranslatedWorldPlane, [6])
+	SHADER_PARAMETER_ARRAY(FVector4f, SplitDepths, [6])
+
+	SHADER_PARAMETER(FIntPoint, Resolution)
+	SHADER_PARAMETER(int32, NumShadowMatrices)
+	SHADER_PARAMETER(int32, MaxSampleCount)
+	SHADER_PARAMETER(int32, bIsEmpty)
+	SHADER_PARAMETER(int32, bIsDirectionalLight)
+	SHADER_PARAMETER(float, DownsampleFactor)
+
+	SHADER_PARAMETER_RDG_TEXTURE_SRV(Texture2D, BeerShadowMapTexture)
+	SHADER_PARAMETER_RDG_TEXTURE_SRV(Texture2D, RadianceTexture)
+	SHADER_PARAMETER_SAMPLER(SamplerState, TextureSampler)
+END_UNIFORM_BUFFER_STRUCT()
+
+BEGIN_SHADER_PARAMETER_STRUCT(FBeerShadowMapParameters, RENDERER_API)
+	SHADER_PARAMETER_ARRAY(FMatrix44f, TranslatedWorldToShadow, [6])
+	SHADER_PARAMETER_ARRAY(FVector4f, TranslatedWorldOrigin, [6])
+	SHADER_PARAMETER_ARRAY(FVector4f, TranslatedWorldPlane, [6])
+	SHADER_PARAMETER_ARRAY(FVector4f, SplitDepths, [6])
+
+	SHADER_PARAMETER(FIntPoint, Resolution)
+	SHADER_PARAMETER(int32, NumShadowMatrices)
+	SHADER_PARAMETER(int32, MaxSampleCount)
+	SHADER_PARAMETER(int32, bIsEmpty)
+	SHADER_PARAMETER(int32, bIsDirectionalLight)
+	SHADER_PARAMETER(float, DownsampleFactor)
+
+	SHADER_PARAMETER_RDG_TEXTURE_SRV(Texture2D, BeerShadowMapTexture)
+	SHADER_PARAMETER_RDG_TEXTURE_SRV(Texture2D, RadianceTexture)
+	SHADER_PARAMETER_SAMPLER(SamplerState, TextureSampler)
+END_SHADER_PARAMETER_STRUCT()
 
 namespace HeterogeneousVolumes {
 	TRDGUniformBufferRef<FAdaptiveVolumetricShadowMapUniformBufferParameters> GetAdaptiveVolumetricShadowMapUniformBuffer(
@@ -528,6 +580,20 @@ namespace HeterogeneousVolumes {
 	);
 
 	TRDGUniformBufferRef<FAdaptiveVolumetricShadowMapUniformBufferParameters> CreateEmptyAdaptiveVolumetricShadowMapUniformBuffer(
+		FRDGBuilder& GraphBuilder
+	);
+
+	TRDGUniformBufferRef<FBeerShadowMapUniformBufferParameters> GetBeerShadowMapUniformBuffer(
+		FRDGBuilder& GraphBuilder,
+		FSceneViewState* ViewState,
+		const FLightSceneInfo* LightSceneInfo
+	);
+
+	void DestroyBeerShadowMapUniformBuffer(
+		TRDGUniformBufferRef<FBeerShadowMapUniformBufferParameters>& BeerShadowMapUniformBuffer
+	);
+
+	TRDGUniformBufferRef<FBeerShadowMapUniformBufferParameters> CreateEmptyBeerShadowMapUniformBuffer(
 		FRDGBuilder& GraphBuilder
 	);
 
@@ -629,6 +695,24 @@ void RenderAdaptiveVolumetricShadowMapWithLiveShading(
 	TArray<FVisibleLightInfo, SceneRenderingAllocator>& VisibleLightInfos
 );
 
+bool ShouldRenderVolumetricShadowMaskForLight(
+	FRDGBuilder& GraphBuilder,
+	const TConstArrayView<FViewInfo>& Views,
+	const FLightSceneInfo* LightSceneInfo
+);
+
+void RenderVolumetricShadowMaskForLight(
+	FRDGBuilder& GraphBuilder,
+	// Scene data
+	const FSceneTexturesConfig& Config,
+	const TConstArrayView<FViewInfo>& Views,
+	// Light data
+	uint32 LightType,
+	const FLightSceneInfo* LightSceneInfo,
+	// Resultant shadow mask
+	FRDGTextureRef& ScreenShadowMaskTexture
+);
+
 void RenderAdaptiveVolumetricCameraMapWithVoxelGrid(
 	FRDGBuilder& GraphBuilder,
 	// Scene data
@@ -686,11 +770,25 @@ void ConvertBeerLawShadowMapToVolumetricShadowMap(
 	FRDGBufferRef& VolumetricShadowTransmittanceBuffer
 );
 
+void ConvertVolumetricShadowMapToBeerLawShadowMap(
+	FRDGBuilder& GraphBuilder,
+	const FSceneTextures& SceneTextures,
+	FViewInfo& View,
+	// Input
+	const FString& ShadowMapName,
+	FIntPoint ShadowMapResolution,
+	FIntVector GroupCount,
+	FRDGBufferRef VolumetricShadowLinkedListBuffer,
+	// Output
+	FRDGTextureRef& BeerShadowMapTexture
+);
+
 void CreateAdaptiveVolumetricShadowMapUniformBufferParameters(
 	FRDGBuilder& GraphBuilder,
-	const FVector3f& TranslatedWorldOrigin,
-	const FVector4f& TranslatedWorldPlane,
+	const FVector3f* TranslatedWorldOrigin,
+	const FVector4f* TranslatedWorldPlane,
 	const FMatrix44f* TranslatedWorldToShadow,
+	const FVector4f* SplitDepths,
 	FIntPoint VolumetricShadowMapResolution,
 	float VolumetricShadowMapDownsampleFactor,
 	int32 NumShadowMatrices,
@@ -704,9 +802,10 @@ void CreateAdaptiveVolumetricShadowMapUniformBufferParameters(
 
 void CreateAdaptiveVolumetricShadowMapUniformBuffer(
 	FRDGBuilder& GraphBuilder,
-	const FVector3f& TranslatedWorldOrigin,
-	const FVector4f& TranslatedWorldPlane,
+	const FVector3f* TranslatedWorldOrigin,
+	const FVector4f* TranslatedWorldPlane,
 	const FMatrix44f* TranslatedWorldToShadow,
+	const FVector4f* SplitDepths,
 	FIntPoint VolumetricShadowMapResolution,
 	float VolumetricShadowMapDownsampleFactor,
 	int32 NumShadowMatrices,
@@ -716,6 +815,38 @@ void CreateAdaptiveVolumetricShadowMapUniformBuffer(
 	FRDGBufferRef VolumetricShadowMapIndirectionBuffer,
 	FRDGBufferRef VolumetricShadowMapSampleBuffer,
 	TRDGUniformBufferRef<FAdaptiveVolumetricShadowMapUniformBufferParameters>& AdaptiveVolumetricShadowMapUniformBuffer
+);
+
+void CreateBeerShadowMapUniformBufferParameters(
+	FRDGBuilder& GraphBuilder,
+	const FVector3f* TranslatedWorldOrigin,
+	const FVector4f* TranslatedWorldPlane,
+	const FMatrix44f* TranslatedWorldToShadow,
+	const FVector4f* SplitDepths,
+	FIntPoint VolumetricShadowMapResolution,
+	float VolumetricShadowMapDownsampleFactor,
+	int32 NumShadowMatrices,
+	uint32 VolumetricShadowMapMaxSampleCount,
+	bool bIsDirectionalLight,
+	FRDGBufferRef VolumetricShadowMapLinkedListBuffer,
+	FRDGBufferRef VolumetricShadowMapIndirectionBuffer,
+	FRDGBufferRef VolumetricShadowMapSampleBuffer,
+	FBeerShadowMapUniformBufferParameters*& BeerShadowMapUniformBufferParameters
+);
+
+void CreateBeerShadowMapUniformBuffer(
+	FRDGBuilder& GraphBuilder,
+	const FVector3f* TranslatedWorldOrigin,
+	const FVector4f* TranslatedWorldPlane,
+	const FMatrix44f* TranslatedWorldToShadow,
+	const FVector4f* SplitDepths,
+	FIntPoint VolumetricShadowMapResolution,
+	float VolumetricShadowMapDownsampleFactor,
+	int32 NumShadowMatrices,
+	uint32 VolumetricShadowMapMaxSampleCount,
+	bool bIsDirectionalLight,
+	FRDGTextureRef BeerShadowMapTexture,
+	TRDGUniformBufferRef<FBeerShadowMapUniformBufferParameters>& BeerShadowMapUniformBuffer
 );
 
 void RenderSingleScatteringWithVoxelGrid(
@@ -801,6 +932,18 @@ void DilateExistenceMask(
 	FRDGTextureRef& DilatedExistenceTexture
 );
 
+void VisualizeCascades(
+	FRDGBuilder& GraphBuilder,
+	// Scene data
+	const FSceneTextures& SceneTextures,
+	const FScene* Scene,
+	const FViewInfo& View,
+	// Light data
+	const FLightSceneInfo* LightSceneInfo,
+	// Output
+	FRDGTextureRef& VisualizationTexture
+);
+
 void RenderAmbientOcclusionWithLiveShading(
 	FRDGBuilder& GraphBuilder,
 	// Scene data
@@ -837,7 +980,7 @@ void GenerateRayTracingScene(
 	FRDGBuilder& GraphBuilder,
 	// Scene data
 	const FScene* Scene,
-	const FViewInfo& View,
+	FViewInfo& View,
 	// Ray tracing data
 	TConstArrayView<FRayTracingGeometryRHIRef> RayTracingGeometries,
 	TConstArrayView<FMatrix> RayTracingTransforms,

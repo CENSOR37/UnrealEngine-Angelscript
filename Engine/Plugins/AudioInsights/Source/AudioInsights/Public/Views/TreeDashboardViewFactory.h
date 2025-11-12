@@ -8,6 +8,8 @@
 #include "Widgets/Views/STableRow.h"
 #include "Widgets/Views/STreeView.h"
 
+#define UE_API AUDIOINSIGHTS_API
+
 class SHeaderRow;
 class SSearchBox;
 class STableViewBase;
@@ -17,15 +19,13 @@ namespace UE::Audio::Insights
 	/**
 	 * Tree view entries can inherit from this class to implement extra UObject functionality (ex: open, browse, edit, etc.) 
 	 */
-	class AUDIOINSIGHTS_API IObjectTreeDashboardEntry : public IDashboardDataTreeViewEntry
+	class IObjectTreeDashboardEntry : public IDashboardDataTreeViewEntry
 	{
 	public:
 		virtual ~IObjectTreeDashboardEntry() = default;
 
 		virtual TObjectPtr<UObject> GetObject() = 0;
 		virtual const TObjectPtr<UObject> GetObject() const = 0;
-
-		virtual FText GetDisplayName() const = 0;
 	};
 
 	/** 
@@ -33,11 +33,11 @@ namespace UE::Audio::Insights
 	 * It contains a search textbox, filters can be optionally be implemented via GetFilterBarWidget and GetFilterBarButtonWidget.
 	 * Item actions can be done via OnSelectionChanged, OnDataRowKeyInput, OnConstructContextMenu (for right click)
 	 */
-	class AUDIOINSIGHTS_API FTraceTreeDashboardViewFactory : public FTraceDashboardViewFactoryBase, public TSharedFromThis<FTraceTreeDashboardViewFactory>
+	class FTraceTreeDashboardViewFactory : public FTraceDashboardViewFactoryBase, public TSharedFromThis<FTraceTreeDashboardViewFactory>
 	{
 	public:
-		FTraceTreeDashboardViewFactory();
-		virtual ~FTraceTreeDashboardViewFactory();
+		UE_API FTraceTreeDashboardViewFactory();
+		UE_API virtual ~FTraceTreeDashboardViewFactory();
 
 		enum class EProcessReason : uint8
 		{
@@ -49,20 +49,26 @@ namespace UE::Audio::Insights
 	protected:
 		struct SRowWidget : public SMultiColumnTableRow<TSharedPtr<IDashboardDataTreeViewEntry>>
 		{
-			SLATE_BEGIN_ARGS(SRowWidget){}
+			SLATE_BEGIN_ARGS(SRowWidget) 
+				: _RenderOpacity(1.0f)
+			{}
+				SLATE_ATTRIBUTE(float, RenderOpacity)
 			SLATE_END_ARGS()
 
 			void Construct(const FArguments& InArgs, const TSharedRef<STableViewBase>& InOwnerTable, TSharedPtr<IDashboardDataTreeViewEntry> InData, TSharedRef<FTraceTreeDashboardViewFactory> InFactory);
 			virtual TSharedRef<SWidget> GenerateWidgetForColumn(const FName& Column) override;
+			virtual void Tick(const FGeometry& AllottedGeometry, const double InCurrentTime, const float InDeltaTime) override;
 
 			TSharedPtr<IDashboardDataTreeViewEntry> Data;
 			TSharedPtr<FTraceTreeDashboardViewFactory> Factory;
+			TAttribute<float> RenderOpacity;
 		};
 
 		struct FHeaderRowColumnData
 		{
 			const FText DisplayName;
 			const FName IconName;
+			const FText TooltipText = FText::GetEmpty();
 			const bool bShowDisplayName = true;
 			const bool bDefaultHidden = false;
 			const float FillWidth = 1.0f;
@@ -76,31 +82,37 @@ namespace UE::Audio::Insights
 			const TFunction<FSlateColor(const IDashboardDataTreeViewEntry&)> GetTextColorValue;
 		};
 
-		virtual TSharedPtr<SWidget> GetFilterBarWidget();
-		virtual TSharedPtr<SWidget> GetFilterBarButtonWidget();
+		UE_API virtual TSharedPtr<SWidget> GetFilterBarWidget();
+		UE_API virtual TSharedPtr<SWidget> GetFilterBarButtonWidget();
 
-		virtual TSharedRef<SWidget> MakeWidget(TSharedRef<SDockTab> OwnerTab, const FSpawnTabArgs& SpawnTabArgs);
+		UE_API virtual TSharedRef<SWidget> MakeWidget(TSharedRef<SDockTab> OwnerTab, const FSpawnTabArgs& SpawnTabArgs);
 
 		virtual TSharedRef<SWidget> GenerateWidgetForColumn(const TSharedRef<FTraceTreeDashboardViewFactory::SRowWidget>& InRowWidget, const TSharedRef<IDashboardDataTreeViewEntry>& InRowData, const FName& Column) = 0;
 		
-		virtual TSharedRef<ITableRow> OnGenerateRow(TSharedPtr<IDashboardDataTreeViewEntry> Item, const TSharedRef<STableViewBase>& OwnerTable);
+		UE_API virtual TSharedRef<ITableRow> OnGenerateRow(TSharedPtr<IDashboardDataTreeViewEntry> Item, const TSharedRef<STableViewBase>& OwnerTable);
 
-		virtual TSharedPtr<SWidget> OnConstructContextMenu();
+		UE_API virtual TSharedPtr<SWidget> OnConstructContextMenu();
 
-		virtual void OnSelectionChanged(TSharedPtr<IDashboardDataTreeViewEntry> SelectedItem, ESelectInfo::Type SelectInfo);
-		virtual FReply OnDataRowKeyInput(const FGeometry& Geometry, const FKeyEvent& KeyEvent) const;
+		UE_API virtual void OnSelectionChanged(TSharedPtr<IDashboardDataTreeViewEntry> SelectedItem, ESelectInfo::Type SelectInfo);
+		UE_API virtual FReply OnDataRowKeyInput(const FGeometry& Geometry, const FKeyEvent& KeyEvent) const;
 
-		const FText& GetSearchFilterText() const;
+		UE_API const FText& GetSearchFilterText() const;
 
-		virtual void RefreshFilteredEntriesListView();
+		UE_API virtual void RefreshFilteredEntriesListView();
 
 		virtual const TMap<FName, FHeaderRowColumnData>& GetHeaderRowColumns() const = 0;
+		virtual void OnHiddenColumnsListChanged() {};
 		virtual const TMap<FName, FColumnData>& GetColumns() const = 0;
 
 		virtual void ProcessEntries(EProcessReason Reason) = 0;
 		virtual void SortTable() = 0;
+		virtual bool IsColumnSortable(const FName& ColumnId) const { return true; }
 
 		virtual TArray<TSharedPtr<IDashboardDataTreeViewEntry>>& GetTreeItemsSource() { return DataViewEntries; }
+
+		virtual int32 GetDisplayedTreeDepth() const { return 0; }
+
+		virtual bool ShouldAutoExpand(const TSharedPtr<IDashboardDataTreeViewEntry>& Item) const { return true; }
 
 		virtual bool ResetTreeData()
 		{
@@ -113,7 +125,7 @@ namespace UE::Audio::Insights
 			return false;
 		}
 
-		void Tick(float InElapsed);
+		UE_API void Tick(float InElapsed);
 
 #if WITH_EDITOR
 		virtual bool IsDebugDrawEnabled() const { return false; }
@@ -141,7 +153,18 @@ namespace UE::Audio::Insights
 						return InPredicate(*Pair.Value);
 					};
 
-					Algo::TransformIf(*DeviceData, DataViewEntries, FilterEntry, TransformEntry);
+					const int32 DepthToDisplay = GetDisplayedTreeDepth();
+					if (DepthToDisplay == 0)
+					{
+						Algo::TransformIf(*DeviceData, DataViewEntries, FilterEntry, TransformEntry);
+					}
+					else
+					{
+						for (const typename TableProviderType::FEntryPair& Pair : *DeviceData)
+						{
+							TransformDataRecursive(TransformEntry(Pair), InPredicate, DepthToDisplay);
+						}
+					}
 
 					// Sort list
 					RequestSort();
@@ -171,15 +194,19 @@ namespace UE::Audio::Insights
 		EColumnSortMode::Type SortMode = EColumnSortMode::None;
 
 	private:
-		TSharedRef<SHeaderRow> MakeHeaderRowWidget();
-		void SetSearchBoxFilterText(const FText& NewText);
+		UE_API TSharedRef<SHeaderRow> MakeHeaderRowWidget();
+		UE_API void SetSearchBoxFilterText(const FText& NewText);
 
-		EColumnSortMode::Type GetColumnSortMode(const FName InColumnId) const;
-		void RequestSort();
-		void OnColumnSortModeChanged(const EColumnSortPriority::Type InSortPriority, const FName& InColumnId, const EColumnSortMode::Type InSortMode);
-		void HandleRecursiveExpansion(TSharedPtr<IDashboardDataTreeViewEntry> Item, bool bIsItemExpanded);
+		UE_API EColumnSortMode::Type GetColumnSortMode(const FName InColumnId) const;
+		UE_API void RequestSort();
+		UE_API void OnColumnSortModeChanged(const EColumnSortPriority::Type InSortPriority, const FName& InColumnId, const EColumnSortMode::Type InSortMode);
+		UE_API void HandleRecursiveExpansion(TSharedPtr<IDashboardDataTreeViewEntry> Item, bool bIsItemExpanded);
+
+		void TransformDataRecursive(const TSharedPtr<IDashboardDataTreeViewEntry>& OriginalEntry, TFunctionRef<bool(IDashboardDataTreeViewEntry&)> FilterPredicate, const int32 DepthToDisplayFrom, const bool bParentPassedFilter = true);
 
 		TSharedPtr<SSearchBox> SearchBoxWidget;
 		FText SearchBoxFilterText;
 	};
 } // namespace UE::Audio::Insights
+
+#undef UE_API

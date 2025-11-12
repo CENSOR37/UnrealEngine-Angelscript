@@ -12,7 +12,9 @@
 
 class FUICommandInfo;
 
-class SEQUENCER_API FSequencerCommands : public TCommands<FSequencerCommands>
+UE_DECLARE_TCOMMANDS(class FSequencerCommands, SEQUENCER_API)
+
+class FSequencerCommands : public TCommands<FSequencerCommands>
 {
 
 public:
@@ -141,6 +143,9 @@ public:
 
 	/** When enabled, all blendable tracks will always cache their initial values to ensure that they are able to correctly blend in/out when dynamic weights are being used. */
 	TSharedPtr< FUICommandInfo > ToggleDynamicWeighting;
+
+	/** When enabled, the sequence considers looping as a jump/cut. When disabled, the sequence considers looping to be seamless. */
+	TSharedPtr< FUICommandInfo > ToggleLoopCuts;
 
 	/** Toggle resetting the playhead when navigating in and out of subsequences */
 	TSharedPtr< FUICommandInfo > ToggleResetPlayheadWhenNavigating;
@@ -319,6 +324,9 @@ public:
 	/** Toggle the visibility of the stretch box. */
 	TSharedPtr< FUICommandInfo > ToggleShowStretchBox;
 
+	/** Bake transform tracks */
+	TSharedPtr< FUICommandInfo > BakeTransform;
+
 	/** Opens the director blueprint for a sequence. */
 	TSharedPtr< FUICommandInfo > OpenDirectorBlueprint;
 
@@ -348,9 +356,6 @@ public:
 
 	/** Toggles whether or not sections should snap to other elements. */
 	TSharedPtr< FUICommandInfo > ToggleSnapSectionTimesToElements;
-
-	/** Toggle constraining keys and sections in the play range */
-	TSharedPtr< FUICommandInfo > ToggleSnapKeysAndSectionsToPlayRange;
 
 	/** Toggles whether or not snap to key times while scrubbing. */
 	TSharedPtr< FUICommandInfo > ToggleSnapPlayTimeToKeys;
@@ -502,5 +507,5 @@ public:
 	/**
 	 * Initialize commands
 	 */
-	virtual void RegisterCommands() override;
+	SEQUENCER_API virtual void RegisterCommands() override;
 };

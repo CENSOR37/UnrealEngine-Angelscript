@@ -3,12 +3,16 @@
 #include "Elements/PCGReroute.h"
 
 #include "PCGContext.h"
+#include "PCGEdge.h"
 #include "PCGGraph.h"
 #include "PCGModule.h"
 #include "PCGNode.h"
 #include "PCGPin.h"
-#include "Compute/PCGDataForGPU.h"
+#include "Compute/PCGDataDescription.h"
 #include "Helpers/PCGConversion.h"
+#include "Helpers/PCGSettingsHelpers.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(PCGReroute)
 
 #define LOCTEXT_NAMESPACE "PCGRerouteElement"
 
@@ -42,6 +46,25 @@ UPCGRerouteSettings::UPCGRerouteSettings()
 	bEnabled = true;
 	bDebug = false;
 #endif
+}
+
+FPCGDataTypeIdentifier UPCGRerouteSettings::GetCurrentPinTypesID(const UPCGPin* InPin) const
+{
+	// Since we can have only a single input pin, just forward the type (with its potential subtype)
+	if (InPin && InPin->IsOutputPin())
+	{		
+		const UPCGNode* Node = Cast<const UPCGNode>(GetOuter());
+		const UPCGPin* FirstPin = Node && !Node->GetInputPins().IsEmpty() ? Node->GetInputPins()[0] : nullptr;
+
+		if (const UPCGPin* OtherPin = (FirstPin && !FirstPin->Edges.IsEmpty() && FirstPin->Edges[0]) ? FirstPin->Edges[0]->InputPin : nullptr)
+		{
+			// Use the scope to avoid recomputing it multiple times
+			PCGSettingsHelpers::FPinTypeScopeHelper PinTypeHelper;
+			return PinTypeHelper.GetCurrentPinTypeID(OtherPin);
+		}
+	}
+	
+	return Super::GetCurrentPinTypesID(InPin);
 }
 
 TOptional<FName> UPCGRerouteSettings::GetCollisionFreeNodeName(const UPCGGraph* InGraph, FName BaseName)
@@ -246,10 +269,10 @@ TArray<FPCGPinProperties> UPCGNamedRerouteUsageSettings::InputPinProperties() co
 	return PinProperties;
 }
 
-EPCGDataType UPCGNamedRerouteUsageSettings::GetCurrentPinTypes(const UPCGPin* InPin) const
+FPCGDataTypeIdentifier UPCGNamedRerouteUsageSettings::GetCurrentPinTypesID(const UPCGPin* InPin) const
 {
 	// Defer to declaration if possible
-	return Declaration ? Declaration->GetCurrentPinTypes(InPin) : Super::GetCurrentPinTypes(InPin);
+	return Declaration ? Declaration->GetCurrentPinTypesID(InPin) : Super::GetCurrentPinTypesID(InPin);
 }
 
 bool FPCGRerouteElement::ExecuteInternal(FPCGContext* Context) const

@@ -4,17 +4,22 @@
 
 #include "PCGGraph.h"
 
+#include "PCGDefaultExecutionSource.h"
 #include "PCGEditorCommon.h"
 #include "PCGEditorStyle.h"
 #include "PCGGraphFactory.h"
+#include "Subsystems/PCGEngineSubsystem.h"
 
 #include "ContentBrowserMenuContexts.h"
+#include "Editor.h"
 #include "IAssetTools.h"
 #include "ToolMenu.h"
 #include "ToolMenuEntry.h"
 #include "ToolMenuSection.h"
 #include "ToolMenus.h"
 #include "Misc/DelayedAutoRegister.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(AssetDefinition_PCGGraphInterface)
 
 #define LOCTEXT_NAMESPACE "AssetDefinition_PCGGraphInterface"
 
@@ -73,6 +78,49 @@ namespace MenuExtension_PCGGraphInterface
 					const FToolMenuExecuteAction UIAction = FToolMenuExecuteAction::CreateStatic(&ExecuteNewPCGGraphInstance);
 
 					InSection.AddMenuEntry("PCGGraph_NewInstance", Label, ToolTip, FSlateIcon(FPCGEditorStyle::Get().GetStyleSetName(), "ClassIcon.PCGGraphInstance"), UIAction);
+				}
+			}));
+
+			Section.AddDynamicEntry(NAME_None, FNewToolMenuSectionDelegate::CreateLambda([](FToolMenuSection& InSection)
+			{
+				const UContentBrowserAssetContextMenuContext* CBContext = UContentBrowserAssetContextMenuContext::FindContextWithAssets(InSection);
+
+				const bool bStandaloneGraphSelected = CBContext->SelectedAssets.ContainsByPredicate([](const FAssetData& InAsset)
+				{
+					return UPCGGraphInterface::IsStandaloneGraphAsset(InAsset);
+				});
+
+				if (bStandaloneGraphSelected)
+				{
+					const TAttribute<FText> Label = LOCTEXT("GenerateStandaloneGraphsMenuLabel", "Generate Standalone Graph(s)");
+					const TAttribute<FText> ToolTip = LOCTEXT("GenerateStandaloneGraphsMenuToolTip", "Will generate every standalone graph in the selection.");
+					const FSlateIcon Icon = FSlateIcon(FPCGEditorStyle::Get().GetStyleSetName(), "ClassIcon.PCGGraph");
+
+					FToolUIAction UIAction;
+					UIAction.ExecuteAction.BindLambda([](const FToolMenuContext& InContext)
+					{
+						const UContentBrowserAssetContextMenuContext* CBContext = UContentBrowserAssetContextMenuContext::FindContextWithAssets(InContext);
+
+						if (UPCGEngineSubsystem* EngineSubsystem = UPCGEngineSubsystem::Get())
+						{
+							for (const FAssetData& AssetData : CBContext->SelectedAssets)
+							{
+								bool bTagValue = false;
+								const bool bIsStandaloneGraph = UPCGGraphInterface::IsStandaloneGraphAsset(AssetData);
+								const bool bExportAssetActionAvailable = AssetData.IsInstanceOf<UPCGGraphInterface>() && AssetData.GetTagValue(GET_MEMBER_NAME_CHECKED(UPCGGraphInterface, bExposeGenerationInAssetExplorer), bTagValue) && bTagValue;
+								if (!bIsStandaloneGraph || !bExportAssetActionAvailable)
+								{
+									continue;
+								}
+
+								if (UPCGGraphInterface* GraphInterface = Cast<UPCGGraphInterface>(AssetData.GetAsset()))
+								{
+									EngineSubsystem->GenerateGraph({ GraphInterface });
+								}
+							}
+						}
+					});
+					InSection.AddMenuEntry("GenerateStandaloneGraphsMenu", Label, ToolTip, Icon, UIAction);
 				}
 			}));
 		}));

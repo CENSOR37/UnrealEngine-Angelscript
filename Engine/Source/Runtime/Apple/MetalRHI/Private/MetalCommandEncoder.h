@@ -426,7 +426,7 @@ public:
 	 * @param AccelerationStructure The acceleration structure to bind or nullptr to clear.
 	 * @param Index The index to modify.
 	 */
-	void SetShaderAccelerationStructure(MTL::FunctionType const FunctionType, MTL::AccelerationStructure * AccelerationStructure, NS::UInteger const Index);
+	void SetShaderAccelerationStructure(MTL::FunctionType const FunctionType, MTLAccelerationStructurePtr AccelerationStructure, NS::UInteger const Index);
 #endif // METAL_RHI_RAYTRACING
 	
 	/*
@@ -598,9 +598,6 @@ public:
 	FMetalDevice& Device;
 	FMetalCommandList& CommandList;
 
-    // Cache Queue feature
-    bool bSupportsMetalFeaturesSetBytes;
-    
 	FMetalBufferBindings ShaderBuffers[int(MTL::FunctionTypeObject)+1];
 	
     MTL::StoreAction ColorStoreActions[MaxSimultaneousRenderTargets];

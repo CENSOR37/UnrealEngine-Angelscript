@@ -13,15 +13,15 @@ namespace Audio
 		explicit FSimpleLinearAllocator(const TArrayView<uint8> InPage)
 			: Page(InPage)
 		{
-			check(SimpleAllocBasePrivate::IsAligned(InPage.GetData(),SimpleAllocBasePrivate::GetDefaultSizeToAlignment(InPage.Num())));
+			check(IsAligned(InPage.GetData(), SimpleAllocBasePrivate::GetDefaultSizeToAlignment(InPage.Num())));
 		}
 	
-		virtual void* Malloc(const SIZE_T InSizeBytes, const uint32 InAlignment=DEFAULT_ALIGNMENT) override
+		virtual void* Malloc(const SIZE_T InSizeBytes, const uint32 InAlignment = DEFAULT_ALIGNMENT) override
 		{
 			const uint32 Alignment = InAlignment == DEFAULT_ALIGNMENT ? SimpleAllocBasePrivate::GetDefaultSizeToAlignment(InSizeBytes) : InAlignment;
-			const uint32 AlignedNewTop = SimpleAllocBasePrivate::RoundUpToAlignment(Top, Alignment);
+			const uint32 AlignedNewTop = Align(Top, Alignment);
 		
-			if (AlignedNewTop+InSizeBytes < Page.Num())
+			if (AlignedNewTop + InSizeBytes < Page.Num())
 			{
 				Top = AlignedNewTop;
 				void* Ret = Page.GetData() + Top;
@@ -30,6 +30,9 @@ namespace Audio
 			}
 			return nullptr;
 		}
+
+		virtual void Free(void*) override {}
+
 		virtual uint32 GetCurrentLifetime() const override
 		{
 			return CurrentLifetime;
@@ -50,15 +53,12 @@ namespace Audio
 	class FSimpleLinearAllocatorFromHeap final : public FSimpleLinearAllocator
 	{
 	public:
-		explicit FSimpleLinearAllocatorFromHeap(const SIZE_T InPageSize, const uint32 InPageAlignment = DEFAULT_ALIGNMENT, FMalloc& InHeap = *UE::Private::GMalloc)
-			: FSimpleLinearAllocator(MakeArrayView(static_cast<uint8*>(InHeap.Malloc(InPageSize,InPageAlignment)), IntCastChecked<int32>(InPageSize)))
-			, Heap(InHeap)
+		explicit FSimpleLinearAllocatorFromHeap(const SIZE_T InPageSize, const uint32 InPageAlignment = DEFAULT_ALIGNMENT)
+			: FSimpleLinearAllocator(MakeArrayView(static_cast<uint8*>(FMemory::Malloc(InPageSize,InPageAlignment)), IntCastChecked<int32>(InPageSize)))
 		{}
 		virtual ~FSimpleLinearAllocatorFromHeap() override
 		{
-			Heap.Free(Page.GetData());
+			FMemory::Free(Page.GetData());
 		}
-	private:
-		FMalloc& Heap;
 	};
 }

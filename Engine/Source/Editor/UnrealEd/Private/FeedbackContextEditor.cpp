@@ -450,6 +450,14 @@ void FFeedbackContextEditor::StartSlowTask( const FText& Task, bool bShowCancelB
 
 	if (GEditor)
 	{
+		// Don't show a dialog in the middle of a drag/drop operation, as it will cause reentrancy into user
+		// drag operations:
+		if(FSlateApplication::Get().IsDragDropping())
+		{
+			UE_LOG(LogSlate, Log, TEXT("Slow task dialog suppressed because a drag operation is in progress"));
+			return;
+		}
+
 		// reset the cancellation flag
 		HasTaskBeenCancelled = false;
 
@@ -468,18 +476,18 @@ void FFeedbackContextEditor::StartSlowTask( const FText& Task, bool bShowCancelB
 			}
 		}
 
-		// Attempt to parent the slow task window to the slate main frame
+		// Attempt to parent the slow task window to the current active window
+		// This is more likely to show the slow task window where it's relevant and the user is already looking, then return focus appropriately when destroyed
+		if (!ParentWindow.IsValid())
+		{
+			ParentWindow = FSlateApplicationBase::Get().GetActiveTopLevelRegularWindow();
+		}
+
+		// If we still don't have a valid window, attempt to parent the slow task window to the slate main frame
 		if (!ParentWindow.IsValid() && FModuleManager::Get().IsModuleLoaded("MainFrame"))
 		{
 			IMainFrameModule& MainFrame = FModuleManager::LoadModuleChecked<IMainFrameModule>("MainFrame");
 			ParentWindow = MainFrame.GetParentWindow();
-		}
-
-		// If we still don't have a valid window, attempt to parent the slow task window to the top level window of the application
-		// This might be a program compiling against (and acting as) editor, but that does not use the Mainframe module
-		if (!ParentWindow.IsValid() && FPlatformProperties::IsProgram())
-		{
-			ParentWindow = FSlateApplication::Get().GetActiveTopLevelWindow();
 		}
 
 		if (ParentWindow.IsValid())

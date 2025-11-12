@@ -12,6 +12,8 @@
 #include "ProfilingDebugging/CsvProfiler.h"
 #include "Engine/Level.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(MassActorSpawnerSubsystem)
+
 
 CSV_DEFINE_CATEGORY(MassActors, true);
 
@@ -578,13 +580,4 @@ void UMassActorSpawnerSubsystem::ReleaseAllResources()
 	NumActorPooled = 0;
 	CSV_CUSTOM_STAT(MassActors, NumSpawned, NumActorSpawned, ECsvCustomStatOp::Accumulate);
 	CSV_CUSTOM_STAT(MassActors, NumPooled, NumActorPooled, ECsvCustomStatOp::Accumulate);
-}
-
-//-----------------------------------------------------------------------------
-// DEPRECATED
-//-----------------------------------------------------------------------------
-FMassActorSpawnRequestHandle UMassActorSpawnerSubsystem::GetNextRequestToSpawn() const
-{
-	int32 DummyIndex = 0;
-	return GetNextRequestToSpawn(DummyIndex);
 }

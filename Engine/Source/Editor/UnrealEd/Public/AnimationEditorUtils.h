@@ -34,9 +34,11 @@ class SCreateAnimationAssetDlg : public SWindow
 {
 public:
 	SLATE_BEGIN_ARGS(SCreateAnimationAssetDlg)
+		: _PrioritizeLastPathUsed(false)
 	{
 	}
 		SLATE_ARGUMENT(FText, DefaultAssetPath)
+		SLATE_ARGUMENT(bool, PrioritizeLastPathUsed)
 	SLATE_END_ARGS()
 
 		SCreateAnimationAssetDlg()
@@ -245,7 +247,7 @@ namespace AnimationEditorUtils
 					// @TODO: this doesn't work
 					//FString LongPackagePath = FPackageName::GetLongPackagePath(PackageName);
 					UObject* 	Parent = FindPackage(NULL, *PackageName);
-					UObject* NewAsset = FindObject<UObject>(Parent, *Name, false);
+					UObject* NewAsset = FindObject<UObject>(Parent, *Name, EFindObjectFlags::None);
 					if(NewAsset)
 					{
 						TArray<UObject*> NewAssets;

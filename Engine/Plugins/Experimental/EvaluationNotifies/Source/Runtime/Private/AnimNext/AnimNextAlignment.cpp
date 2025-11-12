@@ -7,6 +7,7 @@
 
 #include "Animation/AnimRootMotionProvider.h"
 #include "Animation/AnimSequence.h"
+#include "Engine/World.h"
 #include "EvaluationNotifies/AnimNotifyState_Alignment.h"
 #include "EvaluationVM/EvaluationVM.h"
 #include "EvaluationVM/KeyframeState.h"
@@ -19,7 +20,7 @@ void FEvaluationNotify_AlignmentInstance::Start()
 	bFirstFrame = true;
 }
 
-namespace AnimNextAlignment
+namespace UE::UAF::Alignment
 {
 	constexpr float FrameTime = 1.0f/30.0f;
 	
@@ -60,21 +61,27 @@ float FEvaluationNotify_AlignmentInstance::GetWeight(float Time, const FAlignmen
 
 	if (WarpCurve.CurveType == EAlignmentWeightCurveType::FromRootMotionTranslation && !AnimTrajectoryData.TranslationCurve.IsEmpty())
 	{
-		const float Duration = (EndTime - StartTime);
+		const float Duration = (RoundedEndTime - StartTime);
 		const float StartCurveSampleTime = FMath::Max(WarpCurve.StartRatio * Duration, ActualStartTime) - ActualStartTime;
-		return AnimNextAlignment::SampleCurve(Time - ActualStartTime, StartCurveSampleTime, WarpCurve.EndRatio * Duration - ActualStartTime, AnimTrajectoryData.TranslationCurve);
+		return UE::UAF::Alignment::SampleCurve(Time - ActualStartTime, StartCurveSampleTime, WarpCurve.EndRatio * Duration - ActualStartTime, AnimTrajectoryData.TranslationCurve);
 	}
 	else if (WarpCurve.CurveType == EAlignmentWeightCurveType::FromRootMotionRotation && !AnimTrajectoryData.RotationCurve.IsEmpty())
 	{
-		const float Duration = (EndTime - StartTime);
+		const float Duration = (RoundedEndTime - StartTime);
 		const float StartCurveSampleTime = FMath::Max(WarpCurve.StartRatio * Duration, ActualStartTime) - ActualStartTime;
-		return AnimNextAlignment::SampleCurve(Time - ActualStartTime, StartCurveSampleTime, WarpCurve.EndRatio * Duration - ActualStartTime, AnimTrajectoryData.RotationCurve);
+		return UE::UAF::Alignment::SampleCurve(Time - ActualStartTime, StartCurveSampleTime, WarpCurve.EndRatio * Duration - ActualStartTime, AnimTrajectoryData.RotationCurve);
 	}
 	else
 	{
-		const float StartTimeWithRatio = FMath::Max(FMath::Lerp(StartTime, EndTime, WarpCurve.StartRatio), ActualStartTime);
-		const float EndTimeWithRatio = FMath::Lerp(StartTime, EndTime, WarpCurve.EndRatio);
-			
+		const float StartTimeWithRatio = FMath::Max(FMath::Lerp(StartTime, RoundedEndTime, WarpCurve.StartRatio), ActualStartTime);
+		const float EndTimeWithRatio = FMath::Lerp(StartTime, RoundedEndTime, WarpCurve.EndRatio);
+
+		if(EndTimeWithRatio<=StartTimeWithRatio)
+		{
+			// the animation likely started late, and the blend ratio is finished so we should snap
+			return 1.0f;
+		}
+		
 		const float CurrentRelativeTime = FMath::Clamp((Time-StartTimeWithRatio)/(EndTimeWithRatio-StartTimeWithRatio), 0,1);
 		
 		switch(WarpCurve.CurveType)
@@ -103,22 +110,29 @@ float FEvaluationNotify_AlignmentInstance::GetWeight(float Time, const FAlignmen
 	return Weight;
 }
 
-void FEvaluationNotify_AlignToGroundInstance::End(UE::AnimNext::FEvaluationNotifiesTrait::FInstanceData& TraitInstanceData)
+void FEvaluationNotify_AlignToGroundInstance::End(UE::UAF::FEvaluationNotifiesTrait::FInstanceData& TraitInstanceData)
 {
 	FEvaluationNotify_AlignmentInstance::End(TraitInstanceData);
 	
 	const UNotifyState_AlignToGround* AlignToGroundNotify = CastChecked<UNotifyState_AlignToGround>(AnimNotify);
-	TraitInstanceData.DataInterface->SetVariable(AlignToGroundNotify->PlaybackRateOutputVariable, 1.0);
+	TraitInstanceData.Instance->SetVariable(AlignToGroundNotify->PlaybackRateOutputVariableReference, 1.0);
 }
 
-bool FEvaluationNotify_AlignToGroundInstance::GetTargetTransform(UE::AnimNext::FEvaluationNotifiesTrait::FInstanceData& TraitInstanceData, FTransform& Transform)
+bool FEvaluationNotify_AlignToGroundInstance::GetTargetTransform(UE::UAF::FEvaluationNotifiesTrait::FInstanceData& TraitInstanceData, FTransform& Transform)
 {
 	const UNotifyState_AlignToGround* AlignToGroundNotify = CastChecked<UNotifyState_AlignToGround>(AnimNotify);
 	const FCollisionShape CollisionShape = FCollisionShape::MakeSphere(AlignToGroundNotify->TraceRadius);
 
 	FTransform StartTransform = TraitInstanceData.RootBoneTransform;
+	if (AlignToGroundNotify->bForceStartTransformUpright)
+	{
+		FRotator Rotation = StartTransform.GetRotation().Rotator();
+		Rotation.Roll = 0;
+		Rotation.Pitch = 0;
+		StartTransform.SetRotation(Rotation.Quaternion());
+	}
 	
-	const float PredictionDelta = FMath::Max(EndTime - CurrentTime, 0);
+	const float PredictionDelta = FMath::Max(RoundedEndTime - CurrentTime, 0);
 	FTransform PredictedRootMotion = TraitInstanceData.OnExtractRootMotionAttribute.Execute(CurrentTime, PredictionDelta, false);
 	FTransform EndTransform = PredictedRootMotion * StartTransform;
 
@@ -152,12 +166,12 @@ bool FEvaluationNotify_AlignToGroundInstance::GetTargetTransform(UE::AnimNext::F
 		if (bHit)
 		{
 			Transform = EndTransform;
-			Transform.SetLocation(HitResult.ImpactPoint);
+			Transform.SetLocation(HitResult.ImpactPoint + FVector(0,0,AlignToGroundNotify->GroundHeightOffset));
 		
 			static const FBox UnitBox(FVector(-10, -10, -10), FVector(10, 10, 10));
 			UE_VLOG_OBOX(TraitInstanceData.HostObject, "AlignToGround", Display, UnitBox, Transform.ToMatrixWithScale(), FColor::Red, TEXT(""));
 
-			if (!AlignToGroundNotify->PlaybackRateOutputVariable.IsNone())
+			if (!AlignToGroundNotify->PlaybackRateOutputVariableReference.IsNone())
 			{
 				float AnimatedFallDistance = StartTransform.GetTranslation().Z - EndTransform.GetTranslation().Z;
 				
@@ -174,7 +188,7 @@ bool FEvaluationNotify_AlignToGroundInstance::GetTargetTransform(UE::AnimNext::F
 				
 					float PlaybackRate = FMath::Clamp(PredictionDelta / ModifiedTime, AlignToGroundNotify->MinPlaybackRateModifier, AlignToGroundNotify->MaxPlaybackRateModifier);
 				
-					TraitInstanceData.DataInterface->SetVariable(AlignToGroundNotify->PlaybackRateOutputVariable, (double)PlaybackRate);
+					TraitInstanceData.Instance->SetVariable(AlignToGroundNotify->PlaybackRateOutputVariableReference, (double)PlaybackRate);
 				}
 			}
 			
@@ -185,7 +199,7 @@ bool FEvaluationNotify_AlignToGroundInstance::GetTargetTransform(UE::AnimNext::F
 	return false;
 }
 
-FTransform GetModelSpaceTransform(const UE::AnimNext::FLODPoseStack& Pose, FBoneIndexType SkeletonBoneIndex)
+FTransform GetModelSpaceTransform(const UE::UAF::FLODPoseStack& Pose, FBoneIndexType SkeletonBoneIndex)
 {
 	const TArrayView<const FBoneIndexType> SkeletonToPoseIndexMap = Pose.GetSkeletonBoneIndexToLODBoneIndexMap();
 	const FBoneIndexType PoseIndex = SkeletonToPoseIndexMap[SkeletonBoneIndex];
@@ -202,14 +216,16 @@ FTransform GetModelSpaceTransform(const UE::AnimNext::FLODPoseStack& Pose, FBone
 	return BoneTransform;
 }
 
-bool FEvaluationNotify_AlignmentInstance::GetTargetTransform(UE::AnimNext::FEvaluationNotifiesTrait::FInstanceData& TraitInstanceData, FTransform& Transform)
+bool FEvaluationNotify_AlignmentInstance::GetTargetTransform(UE::UAF::FEvaluationNotifiesTrait::FInstanceData& TraitInstanceData, FTransform& Transform)
 {
 	const UNotifyState_Alignment* AlignmentNotify = CastChecked<UNotifyState_Alignment>(AnimNotify);
-	
-	return TraitInstanceData.DataInterface->GetVariable(AlignmentNotify->TransformName, Transform) == EPropertyBagResult::Success;
+	// TODO: this should be a proper variable reference held on the notify, but currently this uses a 'named transform' system too. Needs resolving
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	return TraitInstanceData.Instance->GetVariable(FAnimNextVariableReference(AlignmentNotify->TransformName), Transform) == EPropertyBagResult::Success;
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 }
 
-void FEvaluationNotify_AlignmentInstance::Update(UE::AnimNext::FEvaluationNotifiesTrait::FInstanceData& TraitInstanceData, UE::AnimNext::FEvaluationVM& VM)
+void FEvaluationNotify_AlignmentInstance::Update(UE::UAF::FEvaluationNotifiesTrait::FInstanceData& TraitInstanceData, UE::UAF::FEvaluationVM& VM)
 {
 	if (bDisabled)
 	{
@@ -218,7 +234,7 @@ void FEvaluationNotify_AlignmentInstance::Update(UE::AnimNext::FEvaluationNotifi
 	
 	UNotifyState_AlignmentBase* AlignmentNotify = CastChecked<UNotifyState_AlignmentBase>(AnimNotify);
 
-	if (const TUniquePtr<UE::AnimNext::FKeyframeState>* Keyframe = VM.PeekValue<TUniquePtr<UE::AnimNext::FKeyframeState>>(UE::AnimNext::KEYFRAME_STACK_NAME, 0))
+	if (const TUniquePtr<UE::UAF::FKeyframeState>* Keyframe = VM.PeekValue<TUniquePtr<UE::UAF::FKeyframeState>>(UE::UAF::KEYFRAME_STACK_NAME, 0))
 	{
 		if (bFirstFrame)
 		{
@@ -226,7 +242,9 @@ void FEvaluationNotify_AlignmentInstance::Update(UE::AnimNext::FEvaluationNotifi
 			
 			if (AlignmentNotify->Disable != NAME_None)
 			{
-				TraitInstanceData.DataInterface->GetVariable(AlignmentNotify->Disable, bDisabled);
+				PRAGMA_DISABLE_DEPRECATION_WARNINGS
+				TraitInstanceData.Instance->GetVariable(FAnimNextVariableReference(AlignmentNotify->Disable), bDisabled);
+				PRAGMA_ENABLE_DEPRECATION_WARNINGS
 				
 				if (bDisabled)
 				{
@@ -235,8 +253,9 @@ void FEvaluationNotify_AlignmentInstance::Update(UE::AnimNext::FEvaluationNotifi
 			}
 			
 			ActualStartTime = CurrentTime;
-
-			const UE::AnimNext::FLODPoseStack& Pose = Keyframe->Get()->Pose;
+			RoundedEndTime = ActualStartTime + FMath::CeilToDouble((EndTime - ActualStartTime) / UE::UAF::Alignment::FrameTime) * UE::UAF::Alignment::FrameTime;
+			
+			const UE::UAF::FLODPoseStack& Pose = Keyframe->Get()->Pose;
 			AlignBone.Initialize(Pose.GetSkeletonAsset());
 
 			if (GetTargetTransform(TraitInstanceData, TargetTransform))
@@ -245,7 +264,7 @@ void FEvaluationNotify_AlignmentInstance::Update(UE::AnimNext::FEvaluationNotifi
 				UE_VLOG_OBOX(TraitInstanceData.HostObject, "Alignment", Display, UnitBox, TargetTransform.ToMatrixWithScale(), FColor::Blue, TEXT(""));
 			
 				// get alignment transform
-				const float PredictionDelta = EndTime - CurrentTime;
+				const float PredictionDelta = RoundedEndTime - CurrentTime;
 
 				if (AlignBone.HasValidSetup())
 				{
@@ -259,12 +278,20 @@ void FEvaluationNotify_AlignmentInstance::Update(UE::AnimNext::FEvaluationNotifi
 				 }
 			
 				TargetTransform = AlignmentNotify->AlignOffset * TargetTransform;
+
+				if (AlignmentNotify->bForceTargetTransformUpright)
+				{
+					FRotator Rotation = TargetTransform.GetRotation().Rotator();
+					Rotation.Roll = 0;
+					Rotation.Pitch = 0;
+					TargetTransform.SetRotation(Rotation.Quaternion());
+				}
 			
 				StartingRootTransform = TraitInstanceData.RootBoneTransform;
 			
 				// extract root motion trajectory todo: this should be cached and reused
 			
-				int NumFrames = 1 + (EndTime - CurrentTime) / AnimNextAlignment::FrameTime;
+				int NumFrames = 1 + (RoundedEndTime - ActualStartTime) / UE::UAF::Alignment::FrameTime;
 
 				if (NumFrames <= 0)
 				{
@@ -279,26 +306,21 @@ void FEvaluationNotify_AlignmentInstance::Update(UE::AnimNext::FEvaluationNotifi
 			
 				FTransform PredictedTransform;
 				float PredictionTime = CurrentTime;
+				
+				AnimTrajectoryData.Trajectory[0] = PredictedTransform;
+				PredictionTime += UE::UAF::Alignment::FrameTime;
+				AnimTrajectoryData.TranslationCurve[0] = 0;
 
-				for(int i=0;i<NumFrames; i++)
+				for(int i=1;i<NumFrames; i++)
 				{
-					FTransform RootMotionThisFrame = TraitInstanceData.OnExtractRootMotionAttribute.Execute(PredictionTime, AnimNextAlignment::FrameTime, false);
+					FTransform RootMotionThisFrame = TraitInstanceData.OnExtractRootMotionAttribute.Execute(PredictionTime, UE::UAF::Alignment::FrameTime, false);
 				
 					PredictedTransform = RootMotionThisFrame * PredictedTransform;
 					AnimTrajectoryData.Trajectory[i] = PredictedTransform;
-					PredictionTime += AnimNextAlignment::FrameTime;
+					PredictionTime += UE::UAF::Alignment::FrameTime;
 
-					AnimTrajectoryData.TranslationCurve[i] = RootMotionThisFrame.GetTranslation().Length();
-					if (i>0)
-					{
-						AnimTrajectoryData.TranslationCurve[i] += AnimTrajectoryData.TranslationCurve[i-1]; 
-					}
-				
-					AnimTrajectoryData.RotationCurve[i] = fabs(RootMotionThisFrame.GetRotation().GetAngle());
-					if (i>0)
-					{
-						AnimTrajectoryData.RotationCurve[i] += AnimTrajectoryData.RotationCurve[i-1]; 
-					}
+					AnimTrajectoryData.TranslationCurve[i] = RootMotionThisFrame.GetTranslation().Length() + AnimTrajectoryData.TranslationCurve[i-1]; 
+					AnimTrajectoryData.RotationCurve[i] = fabs(RootMotionThisFrame.GetRotation().GetAngle()) + AnimTrajectoryData.RotationCurve[i-1]; 
 				}
 
 				// normalize curves;
@@ -345,21 +367,39 @@ void FEvaluationNotify_AlignmentInstance::Update(UE::AnimNext::FEvaluationNotifi
 				}
 
 				WarpedTrajectory.SetNum(AnimTrajectoryData.Trajectory.Num());
+				
+				FVector MovementDirection = TraitInstanceData.RootBoneTransform.GetRotation().GetRightVector(); // todo, get this from translation over first few frames or based on some setting?
 			
 				FTransform InverseLastFrame = AnimTrajectoryData.Trajectory.Last().Inverse();
 				// Translation warping + steering
 				for(int i=0;i<NumFrames; i++)
 				{
-					float Weight = GetWeight(ActualStartTime + AnimNextAlignment::FrameTime * (i+1), AlignmentNotify->TranslationWarpingCurve);
-
 					FTransform TransformFromRoot = AnimTrajectoryData.Trajectory[i] * TraitInstanceData.RootBoneTransform;
 					FTransform TransformFromTarget = AnimTrajectoryData.Trajectory[i] * InverseLastFrame * TargetTransform;
 				
 					FVector OldPosition = TransformFromRoot.GetTranslation();
 					FVector UnWarpedDelta = OldPosition - UnWarpedPreviousPosition;
 					UnWarpedPreviousPosition = OldPosition;
-				
-					FVector NewPosition = FMath::Lerp(OldPosition, TransformFromTarget.GetTranslation(), Weight);
+
+					FVector NewPosition = OldPosition;
+					
+					if (AlignmentNotify->bSeparateTranslationCurves)
+					{
+						float InMovementDirectionWeight = GetWeight(ActualStartTime + UE::UAF::Alignment::FrameTime*i, AlignmentNotify->TranslationWarpingCurve_InMovementDirection);
+						float OutOfMovementDirectionWeight = GetWeight(ActualStartTime + UE::UAF::Alignment::FrameTime*i, AlignmentNotify->TranslationWarpingCurve_OutOfMovementDirection);
+	
+						FVector Delta = TransformFromTarget.GetTranslation() - OldPosition;
+						FVector InMovementDirectionDelta = MovementDirection * Delta.Dot(MovementDirection);
+						FVector OutOfMovementDirectionDelta = Delta - InMovementDirectionDelta;
+	
+						NewPosition = OldPosition + InMovementDirectionDelta * InMovementDirectionWeight + OutOfMovementDirectionDelta * OutOfMovementDirectionWeight;
+					}
+					else
+					{
+						float Weight = GetWeight(ActualStartTime + UE::UAF::Alignment::FrameTime*i, AlignmentNotify->TranslationWarpingCurve);
+						NewPosition = FMath::Lerp(OldPosition, TransformFromTarget.GetTranslation(), Weight);
+					}
+
 					FVector WarpedDelta = NewPosition - WarpedPreviousPosition;
 					WarpedPreviousPosition = NewPosition;
 
@@ -369,7 +409,7 @@ void FEvaluationNotify_AlignmentInstance::Update(UE::AnimNext::FEvaluationNotifi
 					if (i > 0 && AlignmentNotify->bEnableSteering)
 					{
 						FQuat OldRotation = TransformFromRoot.GetRotation();
-						FQuat DirectionChange = FQuat::FindBetweenVectors(UnWarpedDelta, WarpedDelta);
+						FQuat DirectionChange = FQuat::FindBetweenVectors(FVector(UnWarpedDelta.X, UnWarpedDelta.Y, 0) , FVector(WarpedDelta.X, WarpedDelta.Y, 0));
 
 						if (AlignmentNotify->SteeringSettings.bEnableSmoothing)
 						{
@@ -397,7 +437,7 @@ void FEvaluationNotify_AlignmentInstance::Update(UE::AnimNext::FEvaluationNotifi
 				// Rotation warping
 				for(int i=0;i<NumFrames; i++)
 				{
-					float Weight = GetWeight(ActualStartTime + AnimNextAlignment::FrameTime*i, AlignmentNotify->RotationWarpingCurve);
+					float Weight = GetWeight(ActualStartTime + UE::UAF::Alignment::FrameTime*i, AlignmentNotify->RotationWarpingCurve);
 				
 					FQuat OldRotation = WarpedTrajectory[i].GetRotation();
 					FTransform TransformFromTarget = AnimTrajectoryData.Trajectory[i] * InverseLastFrame * TargetTransform;
@@ -410,53 +450,71 @@ void FEvaluationNotify_AlignmentInstance::Update(UE::AnimNext::FEvaluationNotifi
 	
 		const UE::Anim::IAnimRootMotionProvider* RootMotionProvider = UE::Anim::IAnimRootMotionProvider::Get();
 		ensureMsgf(RootMotionProvider, TEXT("Alignment expected a valid root motion delta provider interface."));
-	
     		
 		if (RootMotionProvider && !WarpedTrajectory.IsEmpty())
 		{
-			float Frame = (CurrentTime - ActualStartTime) / AnimNextAlignment::FrameTime;
-			FTransform WorldTransform;
-			AnimNextAlignment::GetTransformForFrame(Frame, WarpedTrajectory, WorldTransform);
+			float Frame = (CurrentTime + TraitInstanceData.DeltaTime - ActualStartTime) / UE::UAF::Alignment::FrameTime;
+			
+			if (PreviousFrame < WarpedTrajectory.Num() - 1)
+			{
+				FTransform WorldTransform;
+				
+				if (Frame > WarpedTrajectory.Num()-1)
+				{
+					float PostAlignmentTime = (Frame - (WarpedTrajectory.Num() - 1)) * UE::UAF::Alignment::FrameTime;
+					FTransform PostAlignmentRootMotion = TraitInstanceData.OnExtractRootMotionAttribute.Execute(RoundedEndTime, PostAlignmentTime, false);
+					UE::UAF::Alignment::GetTransformForFrame(Frame, WarpedTrajectory, WorldTransform);
+					WorldTransform = PostAlignmentRootMotion * TargetTransform;
+				}
+				else
+				{
+					UE::UAF::Alignment::GetTransformForFrame(Frame, WarpedTrajectory, WorldTransform);
+				}
 
-			if(AlignmentNotify->UpdateMode == EAlignmentUpdateMode::World)
-			{
-				RootMotionProvider->OverrideRootMotion(WorldTransform.GetRelativeTransform(TraitInstanceData.RootBoneTransform), Keyframe->Get()->Attributes);
-			}
-			else // relative mode
-			{
-				FTransform PrevTransform;
-				AnimNextAlignment::GetTransformForFrame(PreviousFrame, WarpedTrajectory, PrevTransform);
-				RootMotionProvider->OverrideRootMotion(WorldTransform.GetRelativeTransform(PrevTransform), Keyframe->Get()->Attributes);
+				if(AlignmentNotify->UpdateMode == EAlignmentUpdateMode::World)
+				{
+					RootMotionProvider->OverrideRootMotion(WorldTransform.GetRelativeTransform(TraitInstanceData.RootBoneTransform), Keyframe->Get()->Attributes);
+				}
+				else // relative mode
+				{
+					FTransform PrevTransform;
+					UE::UAF::Alignment::GetTransformForFrame(PreviousFrame, WarpedTrajectory, PrevTransform);
+					RootMotionProvider->OverrideRootMotion(WorldTransform.GetRelativeTransform(PrevTransform), Keyframe->Get()->Attributes);
+				}
+		
+				// unwarped trajectory relative to starting transform
+				FTransform PreviousTransform = AnimTrajectoryData.Trajectory[0] * StartingRootTransform;
+				for(int i=1;i<AnimTrajectoryData.Trajectory.Num(); i++)
+				{
+					FTransform TransformFromRoot = AnimTrajectoryData.Trajectory[i] * StartingRootTransform;
+					UE_VLOG_SEGMENT(TraitInstanceData.HostObject, "Alignment", Display, PreviousTransform.GetLocation(), TransformFromRoot.GetLocation(), i%2 == 0 ? FColor::Yellow : FColor::Red, TEXT(""));
+					PreviousTransform = TransformFromRoot;
+				}
+		
+				// unwarped trajectory relative to target transform
+				FTransform InverseLastFrame = AnimTrajectoryData.Trajectory.Last().Inverse();
+				PreviousTransform = AnimTrajectoryData.Trajectory[0] * InverseLastFrame * TargetTransform;
+				for(int i=1;i<AnimTrajectoryData.Trajectory.Num(); i++)
+				{
+					FTransform TransformFromTarget = AnimTrajectoryData.Trajectory[i] * InverseLastFrame * TargetTransform;
+					UE_VLOG_SEGMENT(TraitInstanceData.HostObject, "Alignment", Display, PreviousTransform.GetLocation(), TransformFromTarget.GetLocation(), i%2 == 0 ? FColor::Yellow : FColor::Red, TEXT(""));
+					PreviousTransform = TransformFromTarget;
+				}
+		
+				// the warped trajectory
+				for(int i=1; i<WarpedTrajectory.Num(); i++)
+				{
+					UE_VLOG_SEGMENT(TraitInstanceData.HostObject, "Alignment", Display, WarpedTrajectory[i-1].GetLocation(), WarpedTrajectory[i].GetLocation(), i%2 == 0 ? FColor::Green : FColor::Blue, TEXT(""));
+				}
+
+				// a dot representing our current root position
+				UE_VLOG_SPHERE(TraitInstanceData.HostObject, "Alignment", Display, TraitInstanceData.RootBoneTransform.GetLocation(),  1, FColor::Green, TEXT(""));
+				
+				// a dot representing our current target position on the trajectory 
+				UE_VLOG_SPHERE(TraitInstanceData.HostObject, "Alignment", Display, WorldTransform.GetLocation(),  1, FColor::Red, TEXT(""));
+				
 				PreviousFrame = Frame;
 			}
-		
-			// unwarped trajectory relative to starting transform
-			FTransform PreviousTransform = AnimTrajectoryData.Trajectory[0] * StartingRootTransform;
-			for(int i=1;i<AnimTrajectoryData.Trajectory.Num(); i++)
-			{
-				FTransform TransformFromRoot = AnimTrajectoryData.Trajectory[i] * StartingRootTransform;
-				UE_VLOG_SEGMENT(TraitInstanceData.HostObject, "Alignment", Display, PreviousTransform.GetLocation(), TransformFromRoot.GetLocation(), i%2 == 0 ? FColor::Yellow : FColor::Red, TEXT(""));
-				PreviousTransform = TransformFromRoot;
-			}
-		
-			// unwarped trajectory relative to target transform
-			FTransform InverseLastFrame = AnimTrajectoryData.Trajectory.Last().Inverse();
-			PreviousTransform = AnimTrajectoryData.Trajectory[0] * InverseLastFrame * TargetTransform;
-			for(int i=1;i<AnimTrajectoryData.Trajectory.Num(); i++)
-			{
-				FTransform TransformFromTarget = AnimTrajectoryData.Trajectory[i] * InverseLastFrame * TargetTransform;
-				UE_VLOG_SEGMENT(TraitInstanceData.HostObject, "Alignment", Display, PreviousTransform.GetLocation(), TransformFromTarget.GetLocation(), i%2 == 0 ? FColor::Yellow : FColor::Red, TEXT(""));
-				PreviousTransform = TransformFromTarget;
-			}
-		
-			// the warped trajectory
-			for(int i=1; i<WarpedTrajectory.Num(); i++)
-			{
-				UE_VLOG_SEGMENT(TraitInstanceData.HostObject, "Alignment", Display, WarpedTrajectory[i-1].GetLocation(), WarpedTrajectory[i].GetLocation(), i%2 == 0 ? FColor::Green : FColor::Blue, TEXT(""));
-			}
-
-			// a dot representing our current position on the trajectory 
-			UE_VLOG_SPHERE(TraitInstanceData.HostObject, "Alignment", Display, WorldTransform.GetLocation(),  1, FColor::Red, TEXT(""));
 		}
 	}
 }

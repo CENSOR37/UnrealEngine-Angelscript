@@ -2,10 +2,12 @@
 
 #include "InterchangeUSDPipeline.h"
 
+#include "InterchangeGeometryCacheFactoryNode.h"
 #include "InterchangeHeterogeneousVolumeActorFactoryNode.h"
 #include "InterchangeMaterialDefinitions.h"
 #include "InterchangeMaterialFactoryNode.h"
 #include "InterchangeMaterialInstanceNode.h"
+#include "InterchangeMeshActorFactoryNode.h"
 #include "InterchangeMeshFactoryNode.h"
 #include "InterchangeMeshNode.h"
 #include "InterchangeSceneNode.h"
@@ -20,12 +22,14 @@
 #include "DynamicMeshToMeshDescription.h"
 #include "Engine/StaticMesh.h"
 #include "Materials/Material.h"
+#include "Materials/MaterialExpressionSparseVolumeTextureSample.h"
 #include "Materials/MaterialExpressionTextureBase.h"
 #include "Materials/MaterialExpressionTextureSample.h"
 #include "MeshDescriptionToDynamicMesh.h"
 #include "Parameterization/PatchBasedMeshUVGenerator.h"
 #include "Sampling/MeshMapBaker.h"
 #include "Sampling/MeshPropertyMapEvaluator.h"
+#include "SparseVolumeTexture/SparseVolumeTexture.h"
 #include "StaticMeshAttributes.h"
 
 #include "UnrealUSDWrapper.h"
@@ -46,7 +50,7 @@ namespace UE::InterchangeUsdPipeline::Private
 #if USE_USD_SDK
 	const FString& GetPseudoRootTranslatedNodeUid()
 	{
-		const static FString Result = UE::FSdfPath::AbsoluteRootPath().GetString();
+		const static FString Result = UE::Interchange::USD::MakeNodeUid(UE::FSdfPath::AbsoluteRootPath().GetString());
 		return Result;
 	}
 
@@ -301,6 +305,17 @@ namespace UE::InterchangeUsdPipeline::Private
 				}
 			}
 		}
+
+		int32 NumberPrimvar = 0;
+		VolumeNode->GetInt32Attribute(Primvar::Number, NumberPrimvar);
+		FactoryNode->AddInt32Attribute(Primvar::Number, NumberPrimvar);
+		for (int32 Index = 0; Index < NumberPrimvar; ++Index)
+		{
+			FString PrimvarName;
+			FString Attribute = Primvar::ShaderNodeSparseVolumeTextureSample + FString::FromInt(Index);
+			VolumeNode->GetStringAttribute(Attribute, PrimvarName);
+			FactoryNode->AddStringAttribute(Attribute, PrimvarName);
+		}
 	}
 
 	void ProcessHeterogeneousVolumeSceneNode(const UInterchangeSceneNode* SceneNode, UInterchangeBaseNodeContainer& NodeContainer)
@@ -488,32 +503,33 @@ namespace UE::InterchangeUsdPipeline::Private
 		using namespace UE::Interchange;
 		using namespace UE::Interchange::USD;
 
-		TMap<const UInterchangeSceneNode*, const UInterchangeVolumeNode*> SceneNodeToFirstVolume;
+		TSet<const UInterchangeSceneNode*> VolumeSceneNodes;
 		TMap<const UInterchangeVolumeNode*, UInterchangeSparseVolumeTextureFactoryNode*> FirstVolumeToFactoryNode;
 
-		// Collect all the node pairings we need
-		NodeContainer.IterateNodesOfType<UInterchangeSparseVolumeTextureFactoryNode>(
-			[&SceneNodeToFirstVolume,
-			 &NodeContainer,
-			 &FirstVolumeToFactoryNode](const FString& FactoryNodeUid, UInterchangeSparseVolumeTextureFactoryNode* FactoryNode)
+		NodeContainer.IterateNodes(
+			[&NodeContainer, &FirstVolumeToFactoryNode, &VolumeSceneNodes](const FString& FactoryNodeUid, UInterchangeBaseNode* BaseNode)
 			{
-				FString FirstVolumeUid = UInterchangeFactoryBaseNode::BuildTranslatedNodeUid(FactoryNodeUid);
-
-				const UInterchangeVolumeNode* FirstVolume = Cast<const UInterchangeVolumeNode>(NodeContainer.GetNode(FirstVolumeUid));
-				ensure(FirstVolume);
-
-				FirstVolumeToFactoryNode.Add(FirstVolume, FactoryNode);
-
-				// Find our scene node too
-				TArray<FString> TargetNodeUids;
-				FirstVolume->GetTargetNodeUids(TargetNodeUids);
-				for (const FString& TargetNodeUid : TargetNodeUids)
+				if (UInterchangeSparseVolumeTextureFactoryNode* VolumeFactoryNode = Cast<UInterchangeSparseVolumeTextureFactoryNode>(BaseNode))
 				{
-					const UInterchangeBaseNode* BaseNode = NodeContainer.GetNode(TargetNodeUid);
-					if (const UInterchangeSceneNode* SceneNode = Cast<const UInterchangeSceneNode>(BaseNode))
+					FString FirstVolumeUid = UInterchangeFactoryBaseNode::BuildTranslatedNodeUid(FactoryNodeUid);
+
+					const UInterchangeVolumeNode* FirstVolume = Cast<const UInterchangeVolumeNode>(NodeContainer.GetNode(FirstVolumeUid));
+					ensure(FirstVolume);
+
+					FirstVolumeToFactoryNode.Add(FirstVolume, VolumeFactoryNode);
+				}
+				else if (UInterchangeSceneNode* SceneNode = Cast<UInterchangeSceneNode>(BaseNode))
+				{
+					TArray<FString> TargetAssetUids;
+					SceneNode->GetTargetNodeUids(TargetAssetUids);
+
+					for (const FString& TargetUid : TargetAssetUids)
 					{
-						SceneNodeToFirstVolume.Add(SceneNode, FirstVolume);
-						break;
+						if (const UInterchangeVolumeNode* Volume = Cast<const UInterchangeVolumeNode>(NodeContainer.GetNode(TargetUid)))
+						{
+							VolumeSceneNodes.Add(SceneNode);
+							break;
+						}
 					}
 				}
 			}
@@ -526,9 +542,8 @@ namespace UE::InterchangeUsdPipeline::Private
 			MoveCustomAttributesToVolumeFactoryNode(VolumeNode, FactoryNode);
 		}
 
-		for (const TPair<const UInterchangeSceneNode*, const UInterchangeVolumeNode*>& Pair : SceneNodeToFirstVolume)
+		for (const UInterchangeSceneNode* SceneNode : VolumeSceneNodes)
 		{
-			const UInterchangeSceneNode* SceneNode = Pair.Key;
 			ProcessHeterogeneousVolumeSceneNode(SceneNode, NodeContainer);
 		}
 	}
@@ -823,14 +838,30 @@ namespace UE::InterchangeUsdPipeline::Private
 	// Makes sure that all materials in the MeshNode's SlotDependencies array are primvar-compatible
 	// with the primvar to UV index mapping of the mesh, creating new materials and reassigning them to the
 	// SlotDependencies custom attribute if needed.
+	template<typename NodeType>
 	void GeneratePrimvarCompatibleMaterials(
 		const UInterchangeMeshNode* InMeshNode,
-		UInterchangeMeshFactoryNode* InMeshFactoryNode,
+		NodeType* InMeshFactoryNode,
 		UInterchangeBaseNodeContainer* InNodeContainer,
 		TMap<FString, FMaterialPrimvarInfo>& InOutFactoryNodeUidToInfo
 	)
 	{
 		using namespace UE::Interchange;
+
+		// TODO: This doesn't work yet, and would produce a ton of extra broken "compatible" materials if unchecked.
+		// The root issue being that the PrimvarToUVIndex map made for the Mesh prim doesn't consider how the mesh data
+		// will be combined into a single Static/SkeletalMesh asset. Different Mesh prims may claim different mappings,
+		// and it could be that none match the final PrimvarToUVIndex layout we actually end up with...
+		//
+		// Even more concerning: For now, Interchange currently will combine meshes without caring about their PrimvarToUVIndex
+		// layout in general, so two cubes may have different primvars assigned to UV0, that end up merged together.
+		// Now a material that wants to read this primvar will read unwanted data on half the combined mesh! On legacy USD
+		// we did a pre-pass to organize which primvar belonged to which UV index in the combined mesh. On Interchange
+		// this doesn't make sense, as the combining is dictated by (potentially custom) pipelines that will run only later
+		if (InMeshNode->IsSkinnedMesh())
+		{
+			return;
+		}
 
 		// Rebuild the mesh's primvar to UV index map
 		TMap<FString, int32> MeshPrimvarToUVIndex;
@@ -945,45 +976,110 @@ namespace UE::InterchangeUsdPipeline::Private
 		}
 	}
 
-	void ProcessMeshNodes(UInterchangeBaseNodeContainer* NodeContainer, bool bGenerateCompatibleMaterials, EInterchangeUsdPrimvar ImportPrimvar)
+	void ProcessMeshNodes(
+		UInterchangeBaseNodeContainer* NodeContainer,
+		bool bGenerateCompatibleMaterials,
+		EInterchangeUsdPrimvar ImportPrimvar,
+		int32 SubdivisionLevel
+	)
 	{
 		using namespace UE::Interchange;
 
 		// Collect the nodes in a separate container because GeneratePrimvarCompatibleMaterials may add additional nodes
 		// to the node container itself, which we can't do while we iterate over it
-		TMap<const UInterchangeMeshNode*, UInterchangeMeshFactoryNode*> MeshNodeToFactoryNode;
+		TMap<const UInterchangeMeshNode*, UInterchangeMeshFactoryNode*> MeshNodeToMeshFactoryNode;
+		TMap<const UInterchangeMeshNode*, UInterchangeMeshActorFactoryNode*> MeshNodeToMeshActorFactoryNode;
 
-		NodeContainer->IterateNodesOfType<UInterchangeMeshNode>(
-			[NodeContainer, &MeshNodeToFactoryNode, ImportPrimvar](const FString& NodeUid, UInterchangeMeshNode* MeshNode)
+		NodeContainer->IterateNodes(
+			[NodeContainer,
+			 &MeshNodeToMeshFactoryNode,
+			 ImportPrimvar,
+			 SubdivisionLevel,
+			 bGenerateCompatibleMaterials,
+			 &MeshNodeToMeshActorFactoryNode](const FString& NodeUid, UInterchangeBaseNode* BaseNode)
 			{
-				const FString FactoryNodeUid = UInterchangeFactoryBaseNode::BuildFactoryNodeUid(NodeUid);
-				UInterchangeMeshFactoryNode* MeshFactoryNode = Cast<UInterchangeMeshFactoryNode>(NodeContainer->GetFactoryNode(FactoryNodeUid));
-				if (!MeshFactoryNode)
+				if (UInterchangeMeshNode* MeshNode = Cast<UInterchangeMeshNode>(BaseNode))
 				{
-					return;
-				}
+					const FString FactoryNodeUid = UInterchangeFactoryBaseNode::BuildFactoryNodeUid(NodeUid);
+					UInterchangeMeshFactoryNode* MeshFactoryNode = Cast<UInterchangeMeshFactoryNode>(NodeContainer->GetFactoryNode(FactoryNodeUid));
+					if (!MeshFactoryNode)
+					{
+						return;
+					}
 
-				MeshFactoryNode->AddPayloadKeyInt32Attribute(UE::Interchange::USD::Primvar::Import, int32(ImportPrimvar));
+					if (bGenerateCompatibleMaterials)
+					{
+						MeshNodeToMeshFactoryNode.Add(MeshNode, MeshFactoryNode);
+					}
 
-				MeshNodeToFactoryNode.Add(MeshNode, MeshFactoryNode);
+					if (SubdivisionLevel != 0)
+					{
+						MeshFactoryNode->AddPayloadKeyInt32Attribute(UE::Interchange::USD::SubdivisionLevelAttributeKey, SubdivisionLevel);
+					}
 
 #if WITH_EDITORONLY_DATA
-				if(ImportPrimvar != EInterchangeUsdPrimvar::Standard)
-				{
-					AddPrimvarAttributesToFactoryNodes(MeshNode, MeshFactoryNode, NodeContainer);
-				}
+					MeshFactoryNode->AddPayloadKeyInt32Attribute(UE::Interchange::USD::Primvar::Import, int32(ImportPrimvar));
+					if (ImportPrimvar != EInterchangeUsdPrimvar::Standard)
+					{
+						AddPrimvarAttributesToFactoryNodes(MeshNode, MeshFactoryNode, NodeContainer);
+					}
 #endif	  // WITH_EDITORONLY_DATA
+				}
+				else if (UInterchangeGeometryCacheFactoryNode* GeometryCacheNode = Cast<UInterchangeGeometryCacheFactoryNode>(BaseNode))
+				{
+					if (SubdivisionLevel != 0) 
+					{
+						GeometryCacheNode->AddPayloadKeyInt32Attribute(UE::Interchange::USD::SubdivisionLevelAttributeKey, SubdivisionLevel);
+					}
+				}
+				else if (UInterchangeMeshActorFactoryNode* MeshActorFactoryNode = Cast<UInterchangeMeshActorFactoryNode>(BaseNode))
+				{
+					// Also search through our mesh actor factory nodes: We may have added material overrides that also need to be made compatible.
+					if (bGenerateCompatibleMaterials)
+					{
+						TMap<FString, FString> MaterialDependencies;
+						MeshActorFactoryNode->GetSlotMaterialDependencies(MaterialDependencies);
+						if (MaterialDependencies.Num() == 0)
+						{
+							return;
+						}
+
+						FString MeshFactoryNodeUid;
+						MeshActorFactoryNode->GetCustomInstancedAssetFactoryNodeUid(MeshFactoryNodeUid);
+						UInterchangeMeshFactoryNode* AssignedMeshFactoryNode = Cast<UInterchangeMeshFactoryNode>(
+							NodeContainer->GetFactoryNode(MeshFactoryNodeUid)
+						);
+						if (!AssignedMeshFactoryNode)
+						{
+							return;
+						}
+
+						TArray<FString> MeshFactoryNodeTargetUids;
+						AssignedMeshFactoryNode->GetTargetNodeUids(MeshFactoryNodeTargetUids);
+						for (const FString& TargetUid : MeshFactoryNodeTargetUids)
+						{
+							if (const UInterchangeMeshNode* AssignedMeshNode = Cast<const UInterchangeMeshNode>(NodeContainer->GetNode(TargetUid)))
+							{
+								MeshNodeToMeshActorFactoryNode.Add(AssignedMeshNode, MeshActorFactoryNode);
+							}
+						}
+					}
+				}
 			}
 		);
 
 		if (bGenerateCompatibleMaterials)
 		{
-			// Build this map to prevent us from reparsing the same material in case multiple meshes
-			// are using them
+			// Build this map to prevent us from reparsing the same material in case multiple meshes are using them
 			TMap<FString, FMaterialPrimvarInfo> MaterialFactoryNodeUidToInfo;
-			for (const TPair<const UInterchangeMeshNode*, UInterchangeMeshFactoryNode*>& MeshPair : MeshNodeToFactoryNode)
+
+			for (const TPair<const UInterchangeMeshNode*, UInterchangeMeshFactoryNode*>& MeshPair : MeshNodeToMeshFactoryNode)
 			{
 				GeneratePrimvarCompatibleMaterials(MeshPair.Key, MeshPair.Value, NodeContainer, MaterialFactoryNodeUidToInfo);
+			}
+			for (const TPair<const UInterchangeMeshNode*, UInterchangeMeshActorFactoryNode*>& ActorPair : MeshNodeToMeshActorFactoryNode)
+			{
+				GeneratePrimvarCompatibleMaterials(ActorPair.Key, ActorPair.Value, NodeContainer, MaterialFactoryNodeUidToInfo);
 			}
 		}
 	}
@@ -1068,6 +1164,7 @@ namespace UE::InterchangeUsdPipeline::Private
 				FVertexInstanceAttributesVertexColorsRefGuard VertexColorsGuard{ VertexColors };
 				FVertexInstanceAttributesNormalsRefGuard NormalsGuard{ Normals };
 
+				bool bConverted = false;
 				for (int32 Index = 0; Index < NumberOfPrimvar; ++Index)
 				{
 					UMaterialExpressionTextureSample* TextureSampleExpression = GetMaterialExpressionTextureSample(Index);
@@ -1083,7 +1180,7 @@ namespace UE::InterchangeUsdPipeline::Private
 					FactoryNode->GetBooleanAttribute(USD::Primvar::TangentSpace + FString::FromInt(Index), bTangentSpace);
 
 					MeshDescriptionPrimvar.VertexInstanceAttributes().ForEach(
-					[this, &PrimvarName, &VertexColors, &Normals, TextureSampleExpression, &MeshDescriptionPrimvar, &DynamicMesh, bTangentSpace]
+					[this, &PrimvarName, &VertexColors, &Normals, TextureSampleExpression, &MeshDescriptionPrimvar, &DynamicMesh, bTangentSpace, &bConverted]
 					(const FName AttributeName, auto AttributesConstRef)
 					{
 						if (AttributeName != PrimvarName)
@@ -1165,17 +1262,20 @@ namespace UE::InterchangeUsdPipeline::Private
 						TextureSampleExpression->ConstCoordinate = UVChannel;
 
 						MaterialExpressionTextureSamples.Add(TextureSampleExpression);
+						bConverted = true;
 					});
 				}
 
 				VertexColorsGuard.Reset();
 				NormalsGuard.Reset();
 
-				FDynamicMeshToMeshDescription Converter;
-				// convert back to the mesh description so it's also adding the new UV set
-				// though this conversion unfortunately doesn't preserve the primvars, do we need them after all that?
-				Converter.Convert(&DynamicMesh, *StaticMeshAsset->GetMeshDescription(0));
-
+				if (bConverted)
+				{
+					FDynamicMeshToMeshDescription Converter;
+					// convert back to the mesh description so it's also adding the new UV set
+					// though this conversion unfortunately doesn't preserve the primvars, do we need them after all that?
+					Converter.Convert(&DynamicMesh, *StaticMeshAsset->GetMeshDescription(0));
+				}
 				UpdateMaterials();
 			}
 		}
@@ -1191,9 +1291,7 @@ namespace UE::InterchangeUsdPipeline::Private
 
 			FString ShaderNodeTextureSampleUID;
 			FactoryNode->GetStringAttribute(USD::Primvar::ShaderNodeTextureSample + FString::FromInt(IndexPrimvar), ShaderNodeTextureSampleUID);
-			if (UInterchangeMaterialExpressionFactoryNode* TextureSampleExpressionFactoryNode = Cast<UInterchangeMaterialExpressionFactoryNode>(
-					NodeContainer->GetFactoryNode(ShaderNodeTextureSampleUID)
-				))
+			if (UInterchangeMaterialExpressionFactoryNode* TextureSampleExpressionFactoryNode = Cast<UInterchangeMaterialExpressionFactoryNode>(NodeContainer->GetFactoryNode(ShaderNodeTextureSampleUID)))
 			{
 				if (FString ExpressionPath;
 					TextureSampleExpressionFactoryNode->GetStringAttribute(Factory::Expression::Path.ToString(), ExpressionPath))
@@ -1312,6 +1410,7 @@ namespace UE::InterchangeUsdPipeline::Private
 
 UInterchangeUsdPipeline::UInterchangeUsdPipeline()
 	: GeometryPurpose((int32)(EUsdPurpose::Default | EUsdPurpose::Proxy | EUsdPurpose::Render | EUsdPurpose::Guide))
+	, SubdivisionLevel(0)
 	, bImportPseudoRoot(true)
 	, bGeneratePrimvarCompatibleMaterials(true)
 {
@@ -1345,6 +1444,70 @@ void UInterchangeUsdPipeline::ExecutePostFactoryPipeline(
 			Baker.Bake();
 		}
 	}
+
+	// Assign the right SVT asset to the corresponding SVT material expression
+	if (USparseVolumeTexture* SparseVolumeAsset = Cast<USparseVolumeTexture>(CreatedAsset))
+	{
+		using namespace UE::Interchange::USD;
+		using namespace UE::Interchange::Materials;
+
+		TArray<UMaterialExpression*> MaterialExpressions;
+		TSet<UMaterial*> Materials;
+		TSet<FString> VolumePrimvars; // if one of the names is the same as the attribute in the ShaderNode then we'll assign the SVT asset
+
+		int32 Number = 0;
+		FactoryNode->GetInt32Attribute(Primvar::Number, Number);
+		VolumePrimvars.Reserve(Number);
+		for (int32 Index = 0; Index < Number; ++Index)
+		{
+			FString SVTSampleName;
+			FactoryNode->GetStringAttribute(Primvar::ShaderNodeSparseVolumeTextureSample + FString::FromInt(Index), SVTSampleName);
+			VolumePrimvars.Emplace(SVTSampleName);
+		}
+
+		using UMaterialExpressionSVTSample = UMaterialExpressionSparseVolumeTextureSampleParameter;
+
+		BaseNodeContainer->BreakableIterateNodesOfType<UInterchangeShaderNode>(
+			[BaseNodeContainer, SparseVolumeAsset, &MaterialExpressions, &VolumePrimvars](const FString&, UInterchangeShaderNode* ShaderNode)
+			{
+				if (FString SparseVolumeName; ShaderNode->GetStringAttribute(Primvar::ShaderNodeSparseVolumeTextureSample, SparseVolumeName))
+				{
+					if (VolumePrimvars.Contains(SparseVolumeName))
+					{
+						if (UInterchangeMaterialExpressionFactoryNode* MaterialExpressionFactoryNode =
+							Cast<UInterchangeMaterialExpressionFactoryNode>(BaseNodeContainer->GetFactoryNode(UInterchangeFactoryBaseNode::BuildFactoryNodeUid(ShaderNode->GetUniqueID()))))
+						{
+							FString ExpressionPath;
+							MaterialExpressionFactoryNode->GetStringAttribute(Factory::Expression::Path.ToString(), ExpressionPath);
+
+							if (UMaterialExpressionSVTSample* SparseVolumeSample =
+								Cast<UMaterialExpressionSVTSample>(FSoftObjectPath{ ExpressionPath }.TryLoad()))
+							{
+								SparseVolumeSample->SparseVolumeTexture = SparseVolumeAsset;
+								MaterialExpressions.Emplace(SparseVolumeSample);
+								return true;
+							}
+						}
+					}
+				}
+				return false;
+			});
+
+		// Update materials and material expressions rendering
+		for (UMaterialExpression* Expression : MaterialExpressions)
+		{
+			Materials.FindOrAdd(Expression->Material);
+			Expression->PostEditChange();
+			Expression->Modify();
+		}
+
+		for (UMaterial* Material : Materials)
+		{
+			Material->PostEditChange();
+			Material->ForceRecompileForRendering();
+			Material->MarkPackageDirty();
+		}
+	}
 #endif	  // USE_USD_SDK && WITH_EDITORONLY_DATA
 }
 
@@ -1375,7 +1538,7 @@ void UInterchangeUsdPipeline::ExecutePipeline(
 		RemovePseudoRootFactoryNode(*NodeContainer);
 	}
 
-	ProcessMeshNodes(NodeContainer, bGeneratePrimvarCompatibleMaterials, ImportPrimvars);
+	ProcessMeshNodes(NodeContainer, bGeneratePrimvarCompatibleMaterials, ImportPrimvars, SubdivisionLevel);
 #endif	  // USE_USD_SDK
 }
 

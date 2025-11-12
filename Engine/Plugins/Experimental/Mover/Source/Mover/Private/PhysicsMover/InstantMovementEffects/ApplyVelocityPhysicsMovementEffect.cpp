@@ -9,6 +9,8 @@
 #include "MoveLibrary/MoverBlackboard.h"
 #include "PhysicsMover/PhysicsMovementUtils.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(ApplyVelocityPhysicsMovementEffect)
+
 FApplyVelocityPhysicsEffect::FApplyVelocityPhysicsEffect()
 	: VelocityToApply(FVector::ZeroVector)
 	, bAdditiveVelocity(false)
@@ -22,15 +24,18 @@ bool FApplyVelocityPhysicsEffect::ApplyMovementEffect(FApplyMovementEffectParams
 	// If not there, get from the particle corresponding to the updated component
 	FVector Position;
 	FRotator Orientation;
+	FVector AngularVelocityDegrees = FVector::ZeroVector;
 	if (const FMoverDefaultSyncState* CurrentSyncState = OutputState.SyncStateCollection.FindDataByType<FMoverDefaultSyncState>())
 	{
 		Position = CurrentSyncState->GetLocation_WorldSpace();
 		Orientation = CurrentSyncState->GetOrientation_WorldSpace();
+		AngularVelocityDegrees = CurrentSyncState->GetAngularVelocityDegrees_WorldSpace();
 	}
 	else if (Chaos::FPBDRigidParticleHandle* ParticleHandle = UPhysicsMovementUtils::GetRigidParticleHandleFromComponent(ApplyEffectParams.UpdatedPrimitive))
 	{
 		Position = ParticleHandle->GetX();
 		Orientation = FRotator(ParticleHandle->GetR());
+		AngularVelocityDegrees = FMath::RadiansToDegrees(ParticleHandle->GetW());
 	}
 	else
 	{
@@ -60,6 +65,7 @@ bool FApplyVelocityPhysicsEffect::ApplyMovementEffect(FApplyMovementEffectParams
 		Position,
 		Orientation,
 		Velocity,
+		AngularVelocityDegrees,
 		MovementBaseInfo.MovementBase.Get(),
 		MovementBaseInfo.BoneName);
 

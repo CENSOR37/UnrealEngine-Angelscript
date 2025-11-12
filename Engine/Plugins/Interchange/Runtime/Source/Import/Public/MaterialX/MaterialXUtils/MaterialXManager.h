@@ -17,6 +17,16 @@ class UInterchangeShaderNode;
 class FMaterialXSurfaceShaderAbstract;
 class UInterchangeTranslatorBase;
 
+#endif // WITH_EDITOR
+
+namespace UE::Interchange::MaterialX
+{
+	// Load necessary material functions, this function can only be called in the Game Thread
+	INTERCHANGEIMPORT_API bool AreMaterialFunctionPackagesLoaded();
+}
+
+#if WITH_EDITOR
+
 class FMaterialXManager
 {
 public:
@@ -55,6 +65,8 @@ public:
 	INTERCHANGEIMPORT_API void RegisterMaterialXInstance(const FString& CategoryShader, FOnGetMaterialXInstance MaterialXInstanceDelegate);
 	
 	INTERCHANGEIMPORT_API bool IsSubstrateEnabled() const;
+
+	INTERCHANGEIMPORT_API bool IsSubstrateAdaptiveGBufferEnabled() const;
 
 	/** Return true if the node category should be filtered out during the flattening of the subgraphs*/
 	INTERCHANGEIMPORT_API bool FilterNodeGraph(MaterialX::NodePtr Node) const;
@@ -99,12 +111,12 @@ private:
 			, Type{ std::forward<TypeString>(Type) }
 		{}
 
-		[[nodiscard]] FORCEINLINE bool operator==(const FKeyExpression& Rhs) const
+		[[nodiscard]] inline bool operator==(const FKeyExpression& Rhs) const
 		{
 			return Category == Rhs.Category && NodeGroup == Rhs.NodeGroup && Type == Rhs.Type;
 		}
 
-		friend FORCEINLINE uint32 GetTypeHash(const FKeyExpression& Key)
+		friend inline uint32 GetTypeHash(const FKeyExpression& Key)
 		{
 			return HashCombine(HashCombine(GetTypeHash(Key.Category), GetTypeHash(Key.NodeGroup)), GetTypeHash(Key.Type));
 		}
@@ -119,8 +131,15 @@ private:
 	/** Helper function that returns the input as a string by also adding it in the MaterialExpressionInputs container*/
 	INTERCHANGEIMPORT_API const TCHAR* ExpressionInput(const TCHAR* Input);
 
+	/** Helper function that returns the material function package path as a string by also adding it in the MaterialFunctionsToLoad container,
+	  * in order to centralize material functions that need to be loaded in the Game Thread by AreMaterialFunctionPackagesLoaded function*/
+	INTERCHANGEIMPORT_API const TCHAR* MaterialFunctionPackage(const TCHAR* Input);
+
 	/** The different inputs of material expression that we may encounter, the MaterialX Document is modified consequently regarding those*/
 	TSet<FString> MaterialExpressionInputs;
+
+	/** List of material functions packages to load in the Game Thread. */
+	TSet<FString> MaterialFunctionsToLoad;
 
 	/** Given a MaterialX node (category (optionally a nodegroup) - input), return the UE/Interchange input name.*/
 	TMap<TPair<FKeyExpression, FString>, FString> MatchingInputNames;
@@ -152,11 +171,9 @@ private:
 	std::unordered_map<std::string, std::vector<std::string>> NodeInputsToRemove;
 
 	bool bIsSubstrateEnabled;
-};
-#endif
 
-namespace UE::Interchange::MaterialX
-{
-	// Load necessary material functions, this function can only be called in the Game Thread
-	INTERCHANGEIMPORT_API bool AreMaterialFunctionPackagesLoaded();
-}
+	bool bIsSubstrateAdaptiveGBufferEnabled;
+
+	friend bool UE::Interchange::MaterialX::AreMaterialFunctionPackagesLoaded();
+};
+#endif // WITH_EDITOR

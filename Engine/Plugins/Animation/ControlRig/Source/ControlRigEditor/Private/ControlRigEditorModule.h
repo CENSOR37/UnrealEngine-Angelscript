@@ -8,6 +8,7 @@
 #include "IControlRigModule.h"
 #include "IAnimationEditor.h"
 #include "IAnimationEditorModule.h"
+#include "RigDependencyGraph/RigDependencyGraphPanelNodeFactory.h"
 
 class IControlRigBaseEditor;
 class UBlueprint;
@@ -33,9 +34,11 @@ public:
 	virtual void ShutdownModule() override;
 
 	/** FRigVMEditorModule interface */
-	virtual UClass* GetRigVMBlueprintClass() const override;
-	virtual void GetNodeContextMenuActions(IRigVMClientHost* RigVMClientHost, const URigVMEdGraphNode* EdGraphNode, URigVMNode* ModelNode, UToolMenu* Menu) const override;
-	virtual void GetPinContextMenuActions(IRigVMClientHost* RigVMClientHost, const UEdGraphPin* EdGraphPin, URigVMPin* ModelPin, UToolMenu* Menu) const override;
+	virtual UClass* GetRigVMAssetClass() const override;
+	virtual UClass* GetRigVMEdGraphSchemaClass() const override;
+	virtual UScriptStruct* GetRigVMExecuteContextStruct() const override;
+	virtual void GetNodeContextMenuActions(TScriptInterface<IRigVMClientHost> RigVMClientHost, const URigVMEdGraphNode* EdGraphNode, URigVMNode* ModelNode, UToolMenu* Menu) const override;
+	virtual void GetPinContextMenuActions(TScriptInterface<IRigVMClientHost> RigVMClientHost, const UEdGraphPin* EdGraphPin, URigVMPin* ModelPin, UToolMenu* Menu) const override;
 	virtual bool AssetsPublicFunctionsAllowed(const FAssetData& InAssetData) const override;
 
 	/** IControlRigEditorModule interface */
@@ -47,7 +50,7 @@ public:
 	void ToggleIsDrivenByLevelSequence(UAnimSequence* AnimSequence)const;
 	bool IsDrivenByLevelSequence(UAnimSequence* AnimSequence)const;
 	void EditWithFKControlRig(UAnimSequence* AnimSequence, USkeletalMesh* SkelMesh, USkeleton* InSkeleton);
-	void BakeToControlRig(UClass* InClass,UAnimSequence* AnimSequence, USkeletalMesh* SkelMesh,USkeleton* InSkeleton);
+	CONTROLRIGEDITOR_API void BakeToControlRig(UClass* InClass,UAnimSequence* AnimSequence, USkeletalMesh* SkelMesh,USkeleton* InSkeleton);
 	static void OpenLevelSequence(UAnimSequence* AnimSequence);
 	static void UnLinkLevelSequence(UAnimSequence* AnimSequence);
 	void ExtendAnimSequenceMenu();
@@ -75,4 +78,6 @@ private:
 
 	/** Handles for all registered workflows */
 	TArray<int32> WorkflowHandles;
+	
+	TSharedPtr<FRigDependencyGraphPanelNodeFactory> RigDependencyGraphPanelNodeFactory;
 };

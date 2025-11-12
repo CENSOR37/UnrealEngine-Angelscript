@@ -5,6 +5,8 @@
 #include "GroomComponent.h"
 #include "GroomSolverComponent.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(DeformerGroomDomainsSource)
+
 #define LOCTEXT_NAMESPACE "DeformersGroomDomainsSource"
 
 FName UOptimusGroomAssetComponentSource::FStrandsExecutionDomains::Edges("StrandsEdges");
@@ -85,9 +87,11 @@ FName UOptimusGroomSolverComponentSource::FSolverExecutionDomains::Points("Solve
 
 FName UOptimusGroomSolverComponentSource::FDynamicExecutionDomains::Points("DynamicPoints");
 FName UOptimusGroomSolverComponentSource::FDynamicExecutionDomains::Curves("DynamicCurves");
+FName UOptimusGroomSolverComponentSource::FDynamicExecutionDomains::Edges("DynamicEdges");
 
 FName UOptimusGroomSolverComponentSource::FKinematicExecutionDomains::Points("KinematicPoints");
 FName UOptimusGroomSolverComponentSource::FKinematicExecutionDomains::Curves("KinematicCurves");
+FName UOptimusGroomSolverComponentSource::FKinematicExecutionDomains::Edges("KinematicEdges");
 
 FText UOptimusGroomSolverComponentSource::GetDisplayName() const
 {
@@ -107,7 +111,8 @@ bool UOptimusGroomSolverComponentSource::IsUsableAsPrimarySource() const
 TArray<FName> UOptimusGroomSolverComponentSource::GetExecutionDomains() const
 {
 	return {FSolverExecutionDomains::Points, FSolverExecutionDomains::Edges, FSolverExecutionDomains::Curves, FSolverExecutionDomains::Objects,
-		FDynamicExecutionDomains::Points, FDynamicExecutionDomains::Curves, FKinematicExecutionDomains::Points, FKinematicExecutionDomains::Curves};
+		FDynamicExecutionDomains::Points, FDynamicExecutionDomains::Curves, FKinematicExecutionDomains::Points, FKinematicExecutionDomains::Curves,
+	FDynamicExecutionDomains::Edges, FKinematicExecutionDomains::Edges};
 }
 
 int32 UOptimusGroomSolverComponentSource::GetLodIndex(const UActorComponent* InComponent) const
@@ -147,7 +152,7 @@ bool UOptimusGroomSolverComponentSource::GetComponentElementCountsForExecutionDo
 		}
 		else if (DomainName == FSolverExecutionDomains::Points)
 		{
-			TotalCount = UE::Groom::Private::GetGroomInvocationElementCounts(GroomComponents, UOptimusGroomAssetComponentSource::FGuidesExecutionDomains::Points, LocalElementCounts, GroupSize);
+			TotalCount = UE::Groom::Private::GetGroomInvocationElementCounts(GroomComponents, UOptimusGroomAssetComponentSource::FGuidesExecutionDomains::Points, LocalElementCounts);
 		}
 		else if (DomainName == FDynamicExecutionDomains::Curves)
 		{
@@ -157,6 +162,10 @@ bool UOptimusGroomSolverComponentSource::GetComponentElementCountsForExecutionDo
 		{
 			TotalCount = GroomSolver->GetSolverSettings().PointDynamicIndices.Num();
 		}
+		else if (DomainName == FDynamicExecutionDomains::Edges)
+		{
+			TotalCount = GroomSolver->GetSolverSettings().PointDynamicIndices.Num() - GroomSolver->GetSolverSettings().CurveDynamicIndices.Num();
+		}
 		else if (DomainName == FKinematicExecutionDomains::Curves)
 		{
 			TotalCount = GroomSolver->GetSolverSettings().CurveKinematicIndices.Num();
@@ -165,9 +174,87 @@ bool UOptimusGroomSolverComponentSource::GetComponentElementCountsForExecutionDo
 		{
 			TotalCount = GroomSolver->GetSolverSettings().PointKinematicIndices.Num();
 		}
+		else if (DomainName == FKinematicExecutionDomains::Edges)
+		{
+			TotalCount = GroomSolver->GetSolverSettings().PointKinematicIndices.Num() - GroomSolver->GetSolverSettings().CurveKinematicIndices.Num();
+		}
 		TotalCount = FMath::Max(TotalCount, 1u);
 		InvocationElementCounts.Init(TotalCount,1);
 		return TotalCount != 0;
+	}
+	return false;
+}
+
+FName UOptimusGroomCollisionComponentSource::FCollisionExecutionDomains::Vertices("CollisionVertices");
+FName UOptimusGroomCollisionComponentSource::FCollisionExecutionDomains::Triangles("CollisionTriangles");
+
+FText UOptimusGroomCollisionComponentSource::GetDisplayName() const
+{
+	return LOCTEXT("GroomCollisionComponent", "Groom Collision Component");
+}
+
+TSubclassOf<UActorComponent> UOptimusGroomCollisionComponentSource::GetComponentClass() const
+{
+	return UGroomSolverComponent::StaticClass();
+}
+
+bool UOptimusGroomCollisionComponentSource::IsUsableAsPrimarySource() const
+{
+	return GetComponentClass()->IsChildOf<UGroomSolverComponent>();
+}
+
+TArray<FName> UOptimusGroomCollisionComponentSource::GetExecutionDomains() const
+{
+	return {FCollisionExecutionDomains::Vertices, FCollisionExecutionDomains::Triangles};
+}
+
+int32 UOptimusGroomCollisionComponentSource::GetLodIndex(const UActorComponent* InComponent) const
+{
+	int32 LODIndex = 0;
+	if(const UGroomSolverComponent* GroomSolver = Cast<UGroomSolverComponent>(InComponent))
+	{
+		int32 LODCount = 1;
+		for(const TPair<TObjectPtr<UMeshComponent>, int32>& CollisionComponent : GroomSolver->GetCollisionComponents())
+		{
+			if (USkinnedMeshComponent* SkinnedMeshComponent = Cast<USkinnedMeshComponent>(CollisionComponent.Key))
+			{
+				LODIndex += SkinnedMeshComponent->GetPredictedLODLevel() * LODCount;
+				LODCount *= SkinnedMeshComponent->GetNumLODs();
+			}
+		}
+	}
+	
+	return LODIndex;
+}
+
+uint32 UOptimusGroomCollisionComponentSource::GetDefaultNumInvocations(const UActorComponent* ActorComponent, int32 LodIndex) const
+{
+	if(const UGroomSolverComponent* GroomSolver = Cast<UGroomSolverComponent>(ActorComponent))
+	{
+		TArray<TPair<TObjectPtr<UMeshComponent>, int32>> CollisionComponents;
+		for(const TPair<TObjectPtr<UMeshComponent>, int32>& CollisionComponent : GroomSolver->GetCollisionComponents())
+		{
+			CollisionComponents.Add(CollisionComponent);
+		}
+		return UE::Groom::Private::GetCollisionNumInvocations(CollisionComponents);
+	}
+	
+	return 0;
+}
+
+bool UOptimusGroomCollisionComponentSource::GetComponentElementCountsForExecutionDomain(
+	FName DomainName,const UActorComponent* ActorComponent, int32 LodIndex, TArray<int32>& InvocationElementCounts) const
+{
+	if(const UGroomSolverComponent* GroomSolver = Cast<UGroomSolverComponent>(ActorComponent))
+	{
+		TArray<TPair<TObjectPtr<UMeshComponent>, int32>> CollisionComponents;
+		for(const TPair<TObjectPtr<UMeshComponent>, int32>& CollisionComponent : GroomSolver->GetCollisionComponents())
+		{
+			CollisionComponents.Add(CollisionComponent);
+		}
+		InvocationElementCounts.Reset();
+		const uint32 TotalCount = UE::Groom::Private::GetCollisionInvocationElementCounts(CollisionComponents, DomainName, InvocationElementCounts);
+		return true;
 	}
 	return false;
 }

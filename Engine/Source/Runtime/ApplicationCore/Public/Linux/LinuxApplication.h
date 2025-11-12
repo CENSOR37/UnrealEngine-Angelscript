@@ -19,6 +19,7 @@
 #include "Linux/LinuxCursor.h"
 
 class IInputDevice;
+class IModularFeature;
 
 class FLinuxApplication : public GenericApplication, public FSelfRegisteringExec, public IInputInterface
 {
@@ -103,7 +104,7 @@ public:
  	virtual TSharedPtr<FGenericWindow> GetWindowUnderCursor() override;
 
 	/** Returns true if this application is foreground */
-	FORCEINLINE bool IsForeground()
+	inline bool IsForeground()
 	{
 		// if there are no windows, consider ourselves foreground so servers and commandlets aren't impacted
 		return (Windows.Num() > 0) ? bActivateApp : true;
@@ -160,8 +161,6 @@ public:
 private:
 
 	FLinuxApplication();
-
-	TCHAR ConvertChar( SDL_Keysym Keysym );
 
 	/**
 	 * Finds a window associated with the event (if there is such an association).
@@ -231,8 +230,10 @@ public:
 	virtual void ResetLightColor(int32 ControllerId) override { }
 
 private:
-	void AddGameController(int Index);
+	void AddGameController(SDL_JoystickID Id);
 	void RemoveGameController(SDL_JoystickID Id);
+
+	void OnInputDeviceModuleRegistered(const FName& Type, IModularFeature* ModularFeature);
 
 	/** Stores context information about a currently active touch. */
 	struct FTouchContext
@@ -256,7 +257,7 @@ private:
 	struct SDLControllerState
 	{
 		/** SDL controller */
-		SDL_GameController* Controller;
+		SDL_Gamepad* Controller;
 
 		/** Tracks whether the "button" was previously pressed so we don't generate extra events */
 		bool AnalogOverThreshold[10];

@@ -36,16 +36,20 @@ struct FRuntimePartitionHLODSetup
 
 #if WITH_EDITORONLY_DATA
 	/** Associated HLOD Layer objects */
-	UPROPERTY(EditAnywhere, Category = RuntimeSettings)
+	UPROPERTY(EditAnywhere, Category = RuntimeSettings, DisplayName = "HLOD Layers To Include")
 	TArray<TObjectPtr<const UHLODLayer>> HLODLayers;
+
+	/** Used as the "TitlePropery" when showing as an array item */
+	UPROPERTY(Transient, VisibleAnywhere, Category = RuntimeSettings)
+	FName RowDisplayName;
 #endif
 
-	/** whether this HLOD setup is spatially loaded or not */
-	UPROPERTY(EditAnywhere, Category = RuntimeSettings)
-	bool bIsSpatiallyLoaded = true;
-
-	UPROPERTY(VisibleAnywhere, Category = RuntimeSettings, Instanced, Meta = (EditCondition = "bIsSpatiallyLoaded", HideEditConditionToggle, NoResetToDefault, TitleProperty = "Name"))
+	UPROPERTY(EditAnywhere, Category = RuntimeSettings, Instanced, Meta = (NoResetToDefault))
 	TObjectPtr<URuntimePartition> PartitionLayer;
+
+	/** Whether this HLOD setup is spatially loaded or not */
+	UPROPERTY()
+	bool bIsSpatiallyLoaded = true;
 };
 
 /** Holds settings for a runtime partition instance. */
@@ -55,19 +59,20 @@ struct FRuntimePartitionDesc
 	GENERATED_USTRUCT_BODY()
 
 	/** Name for this partition, used to map actors to it through the Actor.RuntimeGrid property  */
-	UPROPERTY(EditAnywhere, Category = RuntimeSettings, Meta = (EditCondition = "Class != nullptr", HideEditConditionToggle))
+	UPROPERTY(EditAnywhere, Category = RuntimeSettings, Meta = (EditCondition = "MainLayer != nullptr", HideEditConditionToggle))
 	FName Name;
 
 	/** Partition class */
-	UPROPERTY(EditAnywhere, Category = RuntimeSettings)
+	//UE_DEPRECATED(5.7, "This property isn't used anymore")
+	UPROPERTY()
 	TSubclassOf<URuntimePartition> Class;
 
 	/** Main partition object */
-	UPROPERTY(VisibleAnywhere, Category = RuntimeSettings, Instanced, Meta = (EditCondition = "Class != nullptr", HideEditConditionToggle, NoResetToDefault, TitleProperty = "Name"))
+	UPROPERTY(EditAnywhere, Category = RuntimeSettings, Instanced, Meta = (DisplayName = "Main Partition", NoResetToDefault))
 	TObjectPtr<URuntimePartition> MainLayer;
 
 	/** HLOD setups used by this partition, one for each layers in the hierarchy */
-	UPROPERTY(EditAnywhere, Category = RuntimeSettings, Meta = (EditCondition = "Class != nullptr", HideEditConditionToggle, ForceInlineRow))
+	UPROPERTY(EditAnywhere, Category = RuntimeSettings, Meta = (DisplayName = "HLOD Partitions", EditCondition = "MainLayer != nullptr", HideEditConditionToggle, TitleProperty="RowDisplayName"))
 	TArray<FRuntimePartitionHLODSetup> HLODSetups;
 
 #if WITH_EDITOR
@@ -162,7 +167,9 @@ public:
 	ENGINE_API virtual bool Draw2D(FWorldPartitionDraw2DContext& DrawContext) const override;
 	ENGINE_API virtual void Draw3D(const TArray<FWorldPartitionStreamingSource>& Sources) const override;
 	ENGINE_API virtual const FGuid* GetStandaloneHLODActorSourceCellOverride(const FGuid& InActorGuid) const override;
+	ENGINE_API virtual const FGuid* GetCustomHLODActorSourceCellOverride(const FGuid& InActorGuid) const override;
 	ENGINE_API void ForEachHLODLayer(TFunctionRef<bool(FName, FName, int32)> Func) const; // RuntimePartitionName, HLODSetupName, HLODSetupIndex
+	ENGINE_API int32 ComputeHLODHierarchyDepth() const;
 
 #if WITH_EDITOR
 	// Streaming generation interface
@@ -230,10 +237,12 @@ private:
 public:
 	ENGINE_API const URuntimePartition* ResolveRuntimePartition(FName GridName, bool bMainPartitionLayer = false) const;
 
-private:
 	const URuntimePartition* ResolveRuntimePartitionForHLODLayer(FName GridName, const FSoftObjectPath& HLODLayerPath) const;
 
+private:
 	void FixupHLODSetup(FRuntimePartitionDesc& RuntimePartition);
+
+	void RemoveIrrelevantCells(FRuntimePartitionStreamingData& StreamingData);
 
 	/** Array of runtime partition descriptors */
 	UPROPERTY(EditAnywhere, Category = RuntimeSettings, Meta = (TitleProperty = "Name"))
@@ -248,9 +257,14 @@ private:
 	UPROPERTY()
 	TMap<FGuid, FGuid> StandaloneHLODActorToSourceCellsMap;
 
+	UPROPERTY()
+	TMap<FGuid, FGuid> CustomHLODActorToSourceCellsMap;
+
 	// Optimized data
 	TMap<FName, TArray<const FRuntimePartitionStreamingData*>> RuntimeSpatiallyLoadedDataGridMap;
 	TArray<const FRuntimePartitionStreamingData*> RuntimeNonSpatiallyLoadedDataGridList;
+
+	friend class FWorldPartitionRuntimeHashSetDetails;
 };
 
 #undef UE_API

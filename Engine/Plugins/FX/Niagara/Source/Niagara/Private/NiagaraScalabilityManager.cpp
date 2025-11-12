@@ -76,8 +76,18 @@ static int32 GetMaxUpdatesPerFrame(const UNiagaraEffectType* EffectType, int32 I
 	return ItemsRemaining;
 }
 
+FNiagaraScalabilityManager::FNiagaraScalabilityManager(FNiagaraWorldManager* InOwner)
+	: WorldMan(InOwner)
+	, EffectType(nullptr)
+	, LastUpdateTime(0.0)
+	, bRefreshCachedSystemData(false)
+{
+
+}
+
 FNiagaraScalabilityManager::FNiagaraScalabilityManager()
-	: EffectType(nullptr)
+	: WorldMan(nullptr)
+	, EffectType(nullptr)
 	, LastUpdateTime(0.0)
 	, bRefreshCachedSystemData(false)
 {
@@ -195,7 +205,7 @@ void FNiagaraScalabilityManager::UnregisterAt(int32 IndexToRemove)
 
 // Note that this function may unregister elements in the ManagedComponents array (if the Component or System are no longer valid).
 // Returns false if there was a problem evaluating the specified index and something had to be unregistered
-bool FNiagaraScalabilityManager::EvaluateCullState(FNiagaraWorldManager* WorldMan, FComponentIterationContext& Context, int32 ComponentIndex, int32& UpdateCounter)
+bool FNiagaraScalabilityManager::EvaluateCullState(FComponentIterationContext& Context, int32 ComponentIndex, int32& UpdateCounter)
 {
 	check(ManagedComponents.IsValidIndex(ComponentIndex));
 	UNiagaraComponent* Component = ManagedComponents[ComponentIndex];
@@ -265,7 +275,7 @@ bool FNiagaraScalabilityManager::EvaluateCullState(FNiagaraWorldManager* WorldMa
 	return true;
 }
 
-void FNiagaraScalabilityManager::ProcessSignificance(FNiagaraWorldManager* WorldMan, UNiagaraSignificanceHandler* SignificanceHandler, FComponentIterationContext& Context)
+void FNiagaraScalabilityManager::ProcessSignificance(UNiagaraSignificanceHandler* SignificanceHandler, FComponentIterationContext& Context)
 {
 	// it would be good to get a better estimate for how many indices we're going to need to process
 	Context.SignificanceIndices.Reset(ManagedComponents.Num());
@@ -288,6 +298,13 @@ void FNiagaraScalabilityManager::ProcessSignificance(FNiagaraWorldManager* World
 
 	int32 EffectTypeActiveInstances = 0;
 
+	struct FCullProxyCreateDestroyTask
+	{
+		UNiagaraComponent* Component = nullptr;
+		bool bCreate = false;
+	};
+
+	TArray<FCullProxyCreateDestroyTask, TInlineAllocator<64>> CullProxyTasks;
 	for (int32 SortedIt = 0; SortedIt < Context.SignificanceIndices.Num(); ++SortedIt)
 	{
 		int32 SortedIdx = Context.SignificanceIndices[SortedIt];
@@ -318,9 +335,12 @@ void FNiagaraScalabilityManager::ProcessSignificance(FNiagaraWorldManager* World
 			Context.bHasDirtyState |= CompState.IsDirty();
 		}
 
-		//Handle cull proxy creation here so that it can be done in significance order
+		//Gather list of cull proxies to create/destroy. Move outside of this loop as in some code paths we can have components register/unregister and invalidate the SortedIdx.
 		if (ScalabilitySettings.CullProxyMode != ENiagaraCullProxyMode::None)
 		{
+			FCullProxyCreateDestroyTask& NewCullProxyTask = CullProxyTasks.AddDefaulted_GetRef();			
+			NewCullProxyTask.Component = Component;			
+			NewCullProxyTask.bCreate = false;
 			if (CompState.bCulled)
 			{
 				bool bEnableCullProxy = SysData.CullProxyCount < ScalabilitySettings.MaxSystemProxies
@@ -329,17 +349,25 @@ void FNiagaraScalabilityManager::ProcessSignificance(FNiagaraWorldManager* World
 				if (bEnableCullProxy)
 				{
 					++SysData.CullProxyCount;
-					Component->CreateCullProxy(true);
+					NewCullProxyTask.bCreate = true;
 				}
-				else
-				{
-					Component->DestroyCullProxy();
-				}
+			}
+		}
+	}
+
+	//Process any cull proxy creation / destruction here so as to not invalidate the ManagedComponents/SortedIdx as we process.
+	for(FCullProxyCreateDestroyTask& CullProxyTask : CullProxyTasks)
+	{
+		if(IsValid(CullProxyTask.Component))
+		{
+			if (CullProxyTask.bCreate)
+			{
+				CullProxyTask.Component->CreateCullProxy(true);
 			}
 			else
 			{
-				Component->DestroyCullProxy();
-			}		
+				CullProxyTask.Component->DestroyCullProxy();
+			}
 		}
 	}
 }
@@ -386,24 +414,33 @@ bool FNiagaraScalabilityManager::ApplyScalabilityState(int32 ComponentIndex, ENi
 		Component->DebugCachedScalabilityState = CompState;
 #endif
 
+		UNiagaraSystem* System = Component->GetAsset();
+		check(System);
+
 		if (CompState.bCulled)
 		{
 			CompState.Apply();
 
+			bool bKilled = false;
 			switch (CullReaction)
 			{
-			case ENiagaraCullReaction::Deactivate:					Component->DeactivateInternal(false); bContinueIteration = false; break;//We don't increment CompIdx here as this call will remove an entry from ManagedObjects;
-			case ENiagaraCullReaction::DeactivateImmediate:			Component->DeactivateImmediateInternal(false); bContinueIteration = false;  break; //We don't increment CompIdx here as this call will remove an entry from ManagedObjects;
+			case ENiagaraCullReaction::Deactivate:					Component->DeactivateInternal(false); bKilled = true; break;//We don't increment CompIdx here as this call will remove an entry from ManagedObjects;
+			case ENiagaraCullReaction::DeactivateImmediate:			Component->DeactivateImmediateInternal(false); bKilled = true;  break; //We don't increment CompIdx here as this call will remove an entry from ManagedObjects;
 			case ENiagaraCullReaction::DeactivateResume:			Component->DeactivateInternal(true); break;
 			case ENiagaraCullReaction::DeactivateImmediateResume:	Component->DeactivateImmediateInternal(true); break;
 			case ENiagaraCullReaction::PauseResume:					Component->SetPausedInternal(true,true); break;
 			};
+
+			if (bKilled)
+			{
+				bContinueIteration = false;
+#if WITH_NIAGARA_DEBUGGER
+				WorldMan->GetSystemScalabilityKillCounts(System).Add(Component->DebugCachedScalabilityState);
+#endif
+			}
 		}
 		else
 		{
-			UNiagaraSystem* System = Component->GetAsset();
-			check(System);
-			
 			int32 SystemInstanceMax = 0;
 			int32 EffectTypeInstanceMax = 0;
 
@@ -443,14 +480,14 @@ bool FNiagaraScalabilityManager::ApplyScalabilityState(int32 ComponentIndex, ENi
 	return bContinueIteration;
 }
 
-void FNiagaraScalabilityManager::UpdateInternal(FNiagaraWorldManager* WorldMan, FComponentIterationContext& Context)
+void FNiagaraScalabilityManager::UpdateInternal(FComponentIterationContext& Context)
 {
 	int32 UpdateCount = 0;
 	if (Context.bProcessAllComponents)
 	{
 		for (int32 ComponentIt = 0; ComponentIt < ManagedComponents.Num();)
 		{
-			if (EvaluateCullState(WorldMan, Context, ComponentIt, UpdateCount))
+			if (EvaluateCullState(Context, ComponentIt, UpdateCount))
 			{
 				++ComponentIt;
 			}
@@ -462,7 +499,7 @@ void FNiagaraScalabilityManager::UpdateInternal(FNiagaraWorldManager* WorldMan, 
 		{
 			Context.ComponentRequiresUpdate[ComponentIt.GetIndex()] = false;
 
-			if (EvaluateCullState(WorldMan, Context, ComponentIt.GetIndex(), UpdateCount))
+			if (EvaluateCullState(Context, ComponentIt.GetIndex(), UpdateCount))
 			{
 				++ComponentIt;
 			}
@@ -474,7 +511,7 @@ void FNiagaraScalabilityManager::UpdateInternal(FNiagaraWorldManager* WorldMan, 
 		bool bProcessSignificance = Context.bRequiresGlobalSignificancePass && EffectType->SignificanceHandler;
 		if (bProcessSignificance)
 		{
-			ProcessSignificance(WorldMan, EffectType->SignificanceHandler, Context);
+			ProcessSignificance(EffectType->SignificanceHandler, Context);
 		}
 
 		if (Context.bHasDirtyState)
@@ -520,7 +557,7 @@ void FNiagaraScalabilityManager::UpdateInternal(FNiagaraWorldManager* WorldMan, 
 	}
 }
 
-void FNiagaraScalabilityManager::Update(FNiagaraWorldManager* WorldMan, float DeltaSeconds, bool bNewOnly)
+void FNiagaraScalabilityManager::Update(float DeltaSeconds, bool bNewOnly)
 {
 	if (bRefreshCachedSystemData)
 	{	
@@ -566,7 +603,7 @@ void FNiagaraScalabilityManager::Update(FNiagaraWorldManager* WorldMan, float De
 		EffectType->bNewSystemsSinceLastScalabilityUpdate = false;
 		NewComponentContext.WorstGlobalBudgetUse = WorstGlobalBudgetUse;
 
-		UpdateInternal(WorldMan, NewComponentContext);
+		UpdateInternal(NewComponentContext);
 		return;
 	}
 	else if (EffectType->UpdateFrequency == ENiagaraScalabilityUpdateFrequency::SpawnOnly)
@@ -627,7 +664,7 @@ void FNiagaraScalabilityManager::Update(FNiagaraWorldManager* WorldMan, float De
 
 	DefaultContext.WorstGlobalBudgetUse = WorstGlobalBudgetUse;
 
-	UpdateInternal(WorldMan, DefaultContext);
+	UpdateInternal(DefaultContext);
 	
 	bRefreshOwnerAllowsScalability = false;
 }

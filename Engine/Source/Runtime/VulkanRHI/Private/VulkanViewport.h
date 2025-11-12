@@ -13,6 +13,7 @@ class FVulkanDynamicRHI;
 class FVulkanSwapChain;
 class FVulkanQueue;
 class FVulkanViewport;
+class FVulkanSemaphore;
 
 namespace VulkanRHI
 {
@@ -39,12 +40,12 @@ private:
 };
 
 
-class FVulkanViewport : public FRHIViewport, public VulkanRHI::FDeviceChild
+class FVulkanViewport : public FRHIViewport
 {
 public:
 	enum { NUM_BUFFERS = 3 };
 
-	FVulkanViewport(FVulkanDevice* InDevice, void* InWindowHandle, uint32 InSizeX,uint32 InSizeY,bool bInIsFullscreen, EPixelFormat InPreferredPixelFormat);
+	FVulkanViewport(FVulkanDevice& InDevice, void* InWindowHandle, uint32 InSizeX,uint32 InSizeY,bool bInIsFullscreen, EPixelFormat InPreferredPixelFormat);
 	~FVulkanViewport();
 
 	FTextureRHIRef GetBackBuffer(FRHICommandListImmediate& RHICmdList);
@@ -71,7 +72,7 @@ public:
 
 	virtual void Tick(float DeltaTime) override final;
 	
-	bool Present(FVulkanCommandListContext& Context, FVulkanQueue* PresentQueue, bool bLockToVsync);
+	bool Present(FVulkanCommandListContext& Context, bool bLockToVsync);
 
 	inline uint32 GetPresentCount() const
 	{
@@ -105,16 +106,17 @@ public:
 		return SwapChain;
 	}
 
-	VkFormat GetSwapchainImageFormat() const;
 	inline void* GetWindowHandle() { return WindowHandle; }
 
 	void DestroySwapchain(struct FVulkanSwapChainRecreateInfo* RecreateInfo);
 	void RecreateSwapchain(FVulkanCommandListContext& Context, FVulkanPlatformWindowContext& WindowContext);
 
 protected:
+	FVulkanDevice& Device;
+
 	// NUM_BUFFERS don't have to match exactly as the driver can require a minimum number larger than NUM_BUFFERS. Provide some slack
 	TArray<TRefCountPtr<FVulkanTexture>, TInlineAllocator<NUM_BUFFERS*2>> BackBufferImages;
-	TArray<VulkanRHI::FSemaphore*, TInlineAllocator<NUM_BUFFERS*2>> RenderingDoneSemaphores;
+	TArray<FVulkanSemaphore*, TInlineAllocator<NUM_BUFFERS*2>> RenderingDoneSemaphores;
 	TIndirectArray<FVulkanView, TInlineAllocator<NUM_BUFFERS*2>> TextureViews;
 	TRefCountPtr<FVulkanBackBuffer> RHIBackBuffer;
 
@@ -137,7 +139,7 @@ protected:
 	int8 LockToVsync;
 
 	// Just a pointer, not owned by this class
-	VulkanRHI::FSemaphore* AcquiredSemaphore;
+	FVulkanSemaphore* AcquiredSemaphore;
 
 	FCustomPresentRHIRef CustomPresent;
 
@@ -157,7 +159,7 @@ protected:
 	}
 	void Resize(FRHICommandListImmediate& RHICmdList, uint32 InSizeX, uint32 InSizeY, bool bIsFullscreen, EPixelFormat PreferredPixelFormat, FVulkanPlatformWindowContext& WindowContext);
 
-	bool DoCheckedSwapChainJob(FVulkanCommandListContext& Context, TFunction<int32(FVulkanViewport*)> SwapChainJob);
+	bool DoCheckedSwapChainJob(FVulkanCommandListContext& Context);
 	bool SupportsStandardSwapchain();
 	bool RequiresRenderingBackBuffer();
 	EPixelFormat GetPixelFormatForNonDefaultSwapchain();

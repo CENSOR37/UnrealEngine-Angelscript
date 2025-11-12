@@ -19,6 +19,11 @@ namespace ECastRayTracedShadow
 	enum Type : int;
 };
 
+namespace StochasticLighting
+{
+	enum class EMaterialSource;
+}
+
 class FMegaLightsVolume
 {
 public:
@@ -51,14 +56,28 @@ namespace MegaLights
 	bool UseHardwareRayTracing(const FSceneViewFamily& ViewFamily);
 	bool UseInlineHardwareRayTracing(const FSceneViewFamily& ViewFamily);
 	bool ShouldCompileShaders(EShaderPlatform ShaderPlatform);
+	bool ShouldCompileShadersForReferenceMode(EShaderPlatform ShaderPlatform);
 
 	bool UseFarField(const FSceneViewFamily& ViewFamily);
 
 	bool UseVolume();
+
 	bool UseTranslucencyVolume();
+	bool IsTranslucencyVolumeSpatialFilterEnabled();
+	bool IsTranslucencyVolumeTemporalFilterEnabled();
+
+	bool IsMarkingVSMPages();
 
 	uint32 GetSampleMargin();
 
 	bool HasWarning(const FSceneViewFamily& ViewFamily);
 	void WriteWarnings(const FSceneViewFamily& ViewFamily, FScreenMessageWriter& Writer);
+
+	BEGIN_SHADER_PARAMETER_STRUCT(FTileClassifyParameters, )
+		SHADER_PARAMETER(uint32, EnableTexturedRectLights)
+	END_SHADER_PARAMETER_STRUCT()
+
+	void SetupTileClassifyParameters(const FViewInfo& View, MegaLights::FTileClassifyParameters& OutParameters);
+
+	FIntPoint GetDownsampleFactorXY(StochasticLighting::EMaterialSource MaterialSource, EShaderPlatform ShaderPlatform);
 };

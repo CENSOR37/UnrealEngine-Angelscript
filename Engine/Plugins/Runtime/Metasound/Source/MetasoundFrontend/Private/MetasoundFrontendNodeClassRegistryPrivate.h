@@ -4,7 +4,7 @@
 
 #include "Containers/Array.h"
 #include "Containers/Map.h"
-#include "HAL/CriticalSection.h"
+#include "Misc/TransactionallySafeCriticalSection.h"
 #include "Tasks/Pipe.h"
 
 #include "MetasoundFrontendDataTypeRegistry.h"
@@ -84,8 +84,23 @@ namespace Metasound::Frontend
 		 * @return True on success.
 		 */
 		virtual FNodeClassRegistryKey RegisterNode(TUniquePtr<Metasound::Frontend::INodeClassRegistryEntry>&& InEntry) override;
-
 		virtual bool UnregisterNode(const FNodeClassRegistryKey& InKey) override;
+
+#if WITH_EDITORONLY_DATA
+		virtual bool RegisterNodeMigration(const FNodeMigrationInfo& InMigrationInfo) override;
+		virtual bool UnregisterNodeMigration(const FNodeMigrationInfo& InMigrationInfo) override;
+
+		virtual bool RegisterNodeUpdateTransform(const FNodeClassRegistryKey& InNodeUpdateTransformKey, const TSharedRef<const INodeUpdateTransform>& InNodeUpdateTransform) override;
+		virtual bool RegisterNodeUpdateTransform(const TArray<const FNodeClassRegistryKey>& InNodeUpdateTransformKeys, const TSharedRef<const INodeUpdateTransform>& InNodeUpdateTransform) override;
+
+		// Unregister the association between a class name and version and a node update transform. 
+		// If other class name/versions are still associated with the transform, it will remain in the registry with that association 
+		virtual bool UnregisterNodeUpdateTransform(const FNodeClassRegistryKey& InNodeUpdateTransformKey) override;
+		virtual bool UnregisterNodeUpdateTransform(const TArray<const FNodeClassRegistryKey>& InNodeUpdateTransformKeys) override;
+
+		virtual TSharedPtr<const INodeUpdateTransform> FindNodeUpdateTransform(const FNodeClassRegistryKey& InUpdateKey) const override;
+#endif // if WITH_EDITORONLY_DATA
+
 		virtual bool IsNodeRegistered(const FNodeClassRegistryKey& InKey) const override;
 		virtual bool IsGraphRegistered(const FGraphRegistryKey& InKey) const override;
 
@@ -97,6 +112,8 @@ namespace Metasound::Frontend
 		virtual bool FindDefaultVertexInterface(const FNodeClassRegistryKey& InKey, FVertexInterface& OutVertexInterface) const override;
 		
 		virtual bool FindFrontendClassFromRegistered(const FNodeClassRegistryKey& InKey, FMetasoundFrontendClass& OutClass) const override;
+
+		virtual bool IsCompatibleNodeConfiguration(const FNodeClassRegistryKey& InKey, TConstStructView<FMetaSoundFrontendNodeConfiguration> InNodeConfiguration) const override;
 		virtual TInstancedStruct<FMetaSoundFrontendNodeConfiguration> CreateFrontendNodeConfiguration(const FNodeClassRegistryKey& InKey) const override;
 
 		virtual bool FindImplementedInterfacesFromRegistered(const Metasound::Frontend::FNodeClassRegistryKey& InKey, TSet<FMetasoundFrontendVersion>& OutInterfaceVersions) const override;
@@ -117,7 +134,7 @@ namespace Metasound::Frontend
 		virtual TArray<FConverterNodeInfo> GetPossibleConverterNodes(const FName& FromDataType, const FName& ToDataType) override;
 
 		// Register a graph from an IMetaSoundDocumentInterface
-		FGraphRegistryKey RegisterGraph(const TScriptInterface<IMetaSoundDocumentInterface>& InDocumentInterface);
+		FGraphRegistryKey RegisterGraph(const TScriptInterface<IMetaSoundDocumentInterface>& InDocumentInterface, TArrayView<const FGuid> InPageOrder);
 
 		// Unregister a graph
 		bool UnregisterGraph(const FGraphRegistryKey& InRegistryKey, const TScriptInterface<IMetaSoundDocumentInterface>& InDocumentInterface);
@@ -135,12 +152,13 @@ namespace Metasound::Frontend
 			FNodeClassRegistryTransaction::ETransactionType TransactionType = FNodeClassRegistryTransaction::ETransactionType::NodeRegistration;
 			UE::Tasks::FTask Task;
 			FTopLevelAssetPath AssetPath;
+			int32 RegistrationTaskID = 0;
 		};
 
-		void BuildAndRegisterGraphFromDocument(const FMetasoundFrontendDocument& InDocument, const FProxyDataCache& InProxyDataCache, FNodeClassInfo&& InNodeClassInfo, const FTopLevelAssetPath& AssetPath);
+		void BuildAndRegisterGraphFromDocument(const FMetasoundFrontendDocument& InDocument, const FProxyDataCache& InProxyDataCache, FNodeClassInfo&& InNodeClassInfo, const FGraphRegistryKey& InGraphRegistryKey, TArrayView<const FGuid> InPageOrder);
 
 		void AddRegistrationTask(const FGraphRegistryKey& InKey, FActiveRegistrationTaskInfo&& TaskInfo);
-		void RemoveRegistrationTask(const FGraphRegistryKey& InKey, FNodeClassRegistryTransaction::ETransactionType TransactionType);
+		void RemoveRegistrationTask(const FGraphRegistryKey& InKey, int32 InRegistrationTaskID, FNodeClassRegistryTransaction::ETransactionType TransactionType);
 
 		// Adds reference to document's owning UObject to internal ObjectReferencer,
 		// indicating async registration/unregistration task(s) are depending on it.
@@ -182,6 +200,11 @@ namespace Metasound::Frontend
 		// Registry in which we keep all information about nodes implemented in C++.
 		TMultiMap<FNodeClassRegistryKey, TSharedRef<INodeClassRegistryEntry, ESPMode::ThreadSafe>> RegisteredNodes;
 
+#if WITH_EDITORONLY_DATA
+		TMultiMap<FNodeClassRegistryKey, FNodeMigrationInfo> NodeMigrations;
+		TMap<FNodeClassRegistryKey, TSharedRef<const INodeUpdateTransform>> NodeUpdateTransforms;
+#endif
+
 		// Registry in which we keep all information about dynamically-generated templated nodes via in C++.
 		TMap<FNodeClassRegistryKey, TSharedRef<INodeTemplateRegistryEntry, ESPMode::ThreadSafe>> RegisteredNodeTemplates;
 
@@ -193,11 +216,12 @@ namespace Metasound::Frontend
 
 		TSharedRef<FNodeClassRegistryTransactionBuffer> TransactionBuffer;
 
-		mutable FCriticalSection RegistryMapsCriticalSection;
-		mutable FCriticalSection ActiveRegistrationTasksCriticalSection;
-		mutable FCriticalSection ObjectReferencerCriticalSection;
+		mutable FTransactionallySafeCriticalSection RegistryMapsCriticalSection;
+		mutable FTransactionallySafeCriticalSection ActiveRegistrationTasksCriticalSection;
+		mutable FTransactionallySafeCriticalSection ObjectReferencerCriticalSection;
 
 		UE::Tasks::FPipe AsyncRegistrationPipe;
+		int32 RegistrationTaskCntr = 0;
 		TMap<FNodeClassRegistryKey, TArray<FActiveRegistrationTaskInfo>> ActiveRegistrationTasks;
 		TUniquePtr<INodeClassRegistry::IObjectReferencer> ObjectReferencer;
 	};

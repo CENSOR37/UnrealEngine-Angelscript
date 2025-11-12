@@ -7,6 +7,8 @@
 #include "SlateOptMacros.h"
 #include "Textures/SlateIcon.h"
 #include "Widgets/Layout/SScrollBox.h"
+#include "Widgets/Layout/SSeparator.h"
+#include "Widgets/SToolTip.h"
 #include "Widgets/Text/STextBlock.h"
 
 // TraceServices
@@ -75,11 +77,12 @@ public:
 	FText GetDiscoveredAsText() const
 	{
 		// Discovered != Cached + Resolved + Failed ?
-		if (GetDiscoveredSymbolCount() != Module->Stats.Cached + Module->Stats.Resolved + Module->Stats.Failed)
+		const uint32 DiscoveredSymbolCount = GetDiscoveredSymbolCount();
+		if (DiscoveredSymbolCount != Module->Stats.Cached + Module->Stats.Resolved + Module->Stats.Failed)
 		{
-			return FText::Format(LOCTEXT("DiscoveredStarredFmt", "{0} (!)"), FText::AsNumber(Module->Stats.Discovered + Module->Stats.Cached));
+			return FText::Format(LOCTEXT("DiscoveredStarredFmt", "{0} (!)"), FText::AsNumber(DiscoveredSymbolCount));
 		}
-		return FText::AsNumber(GetDiscoveredSymbolCount());
+		return FText::AsNumber(DiscoveredSymbolCount);
 	}
 
 	inline uint32 GetCachedSymbolCount() const
@@ -112,6 +115,16 @@ public:
 		return FText::AsNumber(GetFailedSymbolCount());
 	}
 
+	inline uint32 GetAvailableSymbolCount() const
+	{
+		return Module->Stats.Available;
+	}
+
+	FText GetAvailableAsText() const
+	{
+		return FText::AsNumber(GetAvailableSymbolCount());
+	}
+
 	FText GetStatusText() const
 	{
 		return FText::FromStringView(ModuleStatusToString(Module->Status.load()));
@@ -123,7 +136,7 @@ public:
 	}
 
 	FText GetToolTipText() const { return FText(); }
-	
+
 	inline uint32 GetSize() const
 	{
 		return Module->Size;
@@ -237,6 +250,16 @@ public:
 					SNew(STextBlock)
 					.ColorAndOpacity(this, &SModuleRow::GetFailedColor)
 					.Text(this, &SModuleRow::GetFailedAsText)
+				];
+		}
+		else if (ColumnName == ModulesViewColumns::AvailableColumnName)
+		{
+			return SNew(SBox)
+				.Padding(FMargin(4.0, 0.0))
+				[
+					SNew(STextBlock)
+					.ColorAndOpacity(this, &SModuleRow::GetStatusColor)
+					.Text(this, &SModuleRow::GetAvailableAsText)
 				];
 		}
 		else if (ColumnName == ModulesViewColumns::StatusColumnName)
@@ -366,6 +389,19 @@ public:
 		}
 	}
 
+	FText GetAvailableAsText() const
+	{
+		const TSharedPtr<FModule> ModulePin = WeakModule.Pin();
+		if (ModulePin.IsValid())
+		{
+			return ModulePin->GetAvailableAsText();
+		}
+		else
+		{
+			return FText();
+		}
+	}
+
 	FText GetStatus() const
 	{
 		TSharedPtr<FModule> ModulePin = WeakModule.Pin();
@@ -404,7 +440,7 @@ public:
 			return FText();
 		}
 	}
-	
+
 	FText GetSizeAsText() const
 	{
 		const TSharedPtr<FModule> ModulePin = WeakModule.Pin();
@@ -574,7 +610,7 @@ public:
 			return GetBlackColor();
 		}
 	}
-	
+
 	FSlateColor GetSizeColor() const
 	{
 		return GetWhileColor();
@@ -666,7 +702,7 @@ void SModulesView::Construct(const FArguments& InArgs)
 							.InitialSortMode(EColumnSortMode::Ascending)
 							.SortMode(this, &SModulesView::GetSortModeForColumn, ModulesViewColumns::AddressRangeColumnName)
 							.OnSort(this, &SModulesView::OnSortModeChanged)
-							
+
 							+ SHeaderRow::Column(ModulesViewColumns::SizeColumnName)
 							.ManualWidth(80.0f)
 							.HAlignHeader(HAlign_Right)
@@ -688,7 +724,7 @@ void SModulesView::Construct(const FArguments& InArgs)
 							.HAlignHeader(HAlign_Right)
 							.HAlignCell(HAlign_Right)
 							.DefaultLabel(LOCTEXT("DiscoveredColumn", "Discovered"))
-							.DefaultTooltip(LOCTEXT("DiscoveredColumnTooltip", "The total number of symbols discovered in the trace.\nDiscovered = Cached + Resolved + Failed"))
+							.DefaultTooltip(LOCTEXT("DiscoveredColumnTooltip", "The total number of symbols discovered (used) in the trace.\nDiscovered = Cached + Resolved + Failed"))
 							.InitialSortMode(EColumnSortMode::Descending)
 							.SortMode(this, &SModulesView::GetSortModeForColumn, ModulesViewColumns::DiscoveredColumnName)
 							.OnSort(this, &SModulesView::OnSortModeChanged)
@@ -698,7 +734,7 @@ void SModulesView::Construct(const FArguments& InArgs)
 							.HAlignHeader(HAlign_Right)
 							.HAlignCell(HAlign_Right)
 							.DefaultLabel(LOCTEXT("CachedColumn", "Cached"))
-							.DefaultTooltip(LOCTEXT("CachedColumnTooltip", "The number of symbols loaded (pre-resolved) from the cache (*.ucache file)."))
+							.DefaultTooltip(LOCTEXT("CachedColumnTooltip", "The number of discovered symbols loaded from the cache (*.ucache file)."))
 							.InitialSortMode(EColumnSortMode::Descending)
 							.SortMode(this, &SModulesView::GetSortModeForColumn, ModulesViewColumns::CachedColumnName)
 							.OnSort(this, &SModulesView::OnSortModeChanged)
@@ -708,7 +744,7 @@ void SModulesView::Construct(const FArguments& InArgs)
 							.HAlignHeader(HAlign_Right)
 							.HAlignCell(HAlign_Right)
 							.DefaultLabel(LOCTEXT("ResolvedColumn", "Resolved"))
-							.DefaultTooltip(LOCTEXT("ResolvedColumnTooltip", "The number of symbols successfully resolved in the current analysis session."))
+							.DefaultTooltip(LOCTEXT("ResolvedColumnTooltip", "The number of discovered symbols successfully resolved in the current analysis session."))
 							.InitialSortMode(EColumnSortMode::Descending)
 							.SortMode(this, &SModulesView::GetSortModeForColumn, ModulesViewColumns::ResolvedColumnName)
 							.OnSort(this, &SModulesView::OnSortModeChanged)
@@ -718,9 +754,19 @@ void SModulesView::Construct(const FArguments& InArgs)
 							.HAlignHeader(HAlign_Right)
 							.HAlignCell(HAlign_Right)
 							.DefaultLabel(LOCTEXT("FailedColumn", "Failed"))
-							.DefaultTooltip(LOCTEXT("FailedColumnTooltip", "The number of symbols failed to resolve."))
+							.DefaultTooltip(LOCTEXT("FailedColumnTooltip", "The number of discovered symbols that failed to resolve."))
 							.InitialSortMode(EColumnSortMode::Descending)
 							.SortMode(this, &SModulesView::GetSortModeForColumn, ModulesViewColumns::FailedColumnName)
+							.OnSort(this, &SModulesView::OnSortModeChanged)
+
+							+ SHeaderRow::Column(ModulesViewColumns::AvailableColumnName)
+							.ManualWidth(76.0f)
+							.HAlignHeader(HAlign_Right)
+							.HAlignCell(HAlign_Right)
+							.DefaultLabel(LOCTEXT("AvailableColumn", "Available"))
+							.DefaultTooltip(LOCTEXT("AvailableColumnTooltip", "The total number of symbols available in the loaded symbols file."))
+							.InitialSortMode(EColumnSortMode::Descending)
+							.SortMode(this, &SModulesView::GetSortModeForColumn, ModulesViewColumns::AvailableColumnName)
 							.OnSort(this, &SModulesView::OnSortModeChanged)
 
 							+ SHeaderRow::Column(ModulesViewColumns::StatusColumnName)
@@ -732,7 +778,7 @@ void SModulesView::Construct(const FArguments& InArgs)
 
 							+ SHeaderRow::Column(ModulesViewColumns::SymbolsFileColumnName)
 							.ManualWidth(800.0f)
-							.DefaultLabel(LOCTEXT("SymbolsFileColumn", "Symbols"))
+							.DefaultLabel(LOCTEXT("SymbolsFileColumn", "Symbols File"))
 							.InitialSortMode(EColumnSortMode::Ascending)
 							.SortMode(this, &SModulesView::GetSortModeForColumn, ModulesViewColumns::SymbolsFileColumnName)
 							.OnSort(this, &SModulesView::OnSortModeChanged)
@@ -759,6 +805,7 @@ void SModulesView::Construct(const FArguments& InArgs)
 		[
 			SNew(SHorizontalBox)
 
+			// Module stats
 			+ SHorizontalBox::Slot()
 			.VAlign(VAlign_Center)
 			.Padding(2.0f, 0.0f)
@@ -766,6 +813,66 @@ void SModulesView::Construct(const FArguments& InArgs)
 			[
 				SNew(STextBlock)
 				.Text(this, &SModulesView::GetStatsText)
+			]
+
+			// Search Path Information
+			+ SHorizontalBox::Slot()
+			.VAlign(VAlign_Center)
+			.HAlign(HAlign_Right)
+			.Padding(2.0f, 0.0f)
+			.FillWidth(1)
+			[
+				SNew(SHorizontalBox)
+				.ToolTip(
+					SNew(SToolTip)
+					[
+						SNew(SVerticalBox)
+
+						+ SVerticalBox::Slot()
+						.AutoHeight()
+						.Padding(4.0f, 4.0f)
+						[
+							SNew(STextBlock)
+							.Text(this, &SModulesView::GetSymbolSearchPaths)
+						]
+
+						+ SVerticalBox::Slot()
+						.AutoHeight()
+						.Padding(4.0f, 4.0f)
+						[
+							SNew(SSeparator)
+							.Orientation(Orient_Horizontal)
+						]
+
+						+ SVerticalBox::Slot()
+						.AutoHeight()
+						.Padding(4.0f, 4.0f)
+						[
+							SNew(STextBlock)
+							.Text(LOCTEXT("TT_SymbolDirectoryWarning", ".EXE/.DLL and .PDB files must all be located in the same folder."))
+						]
+					]
+				)
+
+				+ SHorizontalBox::Slot()
+				.VAlign(VAlign_Center)
+				.HAlign(HAlign_Center)
+				.Padding(2.0f, 0.0f)
+				.AutoWidth()
+				[
+					SNew(SImage)
+					.Image(FInsightsStyle::GetBrush("Icons.Hint.TreeItem"))
+				]
+
+				+ SHorizontalBox::Slot()
+				.VAlign(VAlign_Center)
+				.HAlign(HAlign_Center)
+				.Padding(2.0f, 0.0f)
+				.AutoWidth()
+				[
+					SNew(STextBlock)
+					.Text(LOCTEXT("SearchPaths", "Search Paths"))
+				]
 			]
 		]
 	];
@@ -804,6 +911,7 @@ void SModulesView::Tick(const FGeometry& AllottedGeometry, const double InCurren
 		if (Modules.Num() != ModuleCount)
 		{
 			UpdateSorting();
+			ListView->RequestListRefresh();
 		}
 	}
 }
@@ -859,6 +967,31 @@ FSlateColor SModulesView::GetStatsTextColor() const
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
+FText SModulesView::GetSymbolSearchPaths() const
+{
+	const TSharedPtr<const TraceServices::IAnalysisSession> Session = FInsightsManager::Get()->GetSession();
+	if (Session.IsValid())
+	{
+		if (const TraceServices::IModuleProvider* ModuleProvider = Session->ReadProvider<TraceServices::IModuleProvider>("ModuleProvider"))
+		{
+			TStringBuilder<2048> PathsListStr;
+			ModuleProvider->EnumerateSymbolSearchPaths([&](FStringView Path) { PathsListStr << TEXT("\n \u2022 ") << Path; });
+			if (PathsListStr.Len())
+			{
+				return FText::Format(LOCTEXT("SymbolResolutionPaths", "Symbol search paths (in order of precedence): {0}"),
+					FText::FromStringView(PathsListStr));
+			}
+			else
+			{
+				return LOCTEXT("SymbolResolutionNoPaths", "No symbol paths has been setup.\nUse configuration file, UE_INSIGHTS_SYMBOL_PATH environment variable or manually select a file or directory from the Modules view.");
+			}
+		}
+	}
+	return FText::GetEmpty();
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
 TSharedPtr<SWidget> SModulesView::ListView_GetContextMenu()
 {
 	TSharedPtr<FModule> SelectedModule = GetSelectedModule();
@@ -871,7 +1004,7 @@ TSharedPtr<SWidget> SModulesView::ListView_GetContextMenu()
 		{
 			MenuBuilder.AddMenuEntry(
 				TAttribute<FText>(this, &SModulesView::LoadSymbolsFile_Label),
-				LOCTEXT("LoadSymbolsFile_TooltipReady", "Load symbols for a module by specifying a file. If succesful, tries to load other failed modules from the same directory."),
+				LOCTEXT("LoadSymbolsFile_TooltipReady", "Load symbols for a module by specifying a file.\nIf successful, tries to load other failed modules from the same directory."),
 				FSlateIcon(),
 				FUIAction(FExecuteAction::CreateSP(this, &SModulesView::LoadSymbols_Execute, SelectedModule, true),
 				          FCanExecuteAction::CreateSP(this, &SModulesView::LoadSymbols_CanExecute),
@@ -881,7 +1014,7 @@ TSharedPtr<SWidget> SModulesView::ListView_GetContextMenu()
 			);
 			MenuBuilder.AddMenuEntry(
 				TAttribute<FText>(this, &SModulesView::LoadSymbolsDirectory_Label),
-				LOCTEXT("LoadSymbolsDirectory_TooltipReady", "Load symbols for a module by specifying a directory. If succesful, tries to load other failed modules from the same directory."),
+				LOCTEXT("LoadSymbolsDirectory_TooltipReady", "Load symbols for a module by specifying a directory.\nIf successful, tries to load other failed modules from the same directory."),
 				FSlateIcon(),
 				FUIAction(FExecuteAction::CreateSP(this, &SModulesView::LoadSymbols_Execute, SelectedModule, false),
 				          FCanExecuteAction::CreateSP(this, &SModulesView::LoadSymbols_CanExecute),
@@ -1097,6 +1230,19 @@ void SModulesView::UpdateSorting()
 		{
 			Modules.Sort([](const TSharedPtr<FModule>& A, const TSharedPtr<FModule>& B)
 				{ return A->GetFailedSymbolCount() > B->GetFailedSymbolCount(); });
+		}
+	}
+	else if (SortColumn == ModulesViewColumns::AvailableColumnName)
+	{
+		if (SortMode == EColumnSortMode::Ascending)
+		{
+			Modules.Sort([](const TSharedPtr<FModule>& A, const TSharedPtr<FModule>& B)
+				{ return A->GetAvailableSymbolCount() < B->GetAvailableSymbolCount(); });
+		}
+		else
+		{
+			Modules.Sort([](const TSharedPtr<FModule>& A, const TSharedPtr<FModule>& B)
+				{ return A->GetAvailableSymbolCount() > B->GetAvailableSymbolCount(); });
 		}
 	}
 	else if (SortColumn == ModulesViewColumns::StatusColumnName)

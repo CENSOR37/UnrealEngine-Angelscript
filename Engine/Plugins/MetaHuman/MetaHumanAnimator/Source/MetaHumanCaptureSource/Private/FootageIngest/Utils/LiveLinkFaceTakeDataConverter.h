@@ -40,7 +40,9 @@ class FLiveLinkFaceTakeDataConverter
 {
 public:
 	DECLARE_DELEGATE_OneParam(FOnProgress, const float);
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	using FOnFinished = TDelegate<void(TResult<void, FMetaHumanCaptureError>)>;
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 	virtual ~FLiveLinkFaceTakeDataConverter() {}
 
@@ -117,7 +119,9 @@ protected:
 								const TArray<TPair<double, bool>>& InDepthFrameTimeInSeconds);
 
 	void NotifyProgress(float InProgress);
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	void NotifyFailure(FMetaHumanCaptureError InError);
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	void NotifySuccess();
 
 	void OnAsyncTaskProgressUpdate(const FIngestTask& InTask, float InAsyncTaskProgress);

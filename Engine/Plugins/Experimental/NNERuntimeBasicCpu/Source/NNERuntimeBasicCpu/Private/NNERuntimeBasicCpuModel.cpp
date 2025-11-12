@@ -29,9 +29,11 @@
 #endif
 
 #if NNE_RUNTIME_BASIC_ENABLE_ALIASING_CHECK
-#define NNE_RUNTIME_BASIC_CHECK_ALIASING(X, Y) check((!X && !Y) || (X != Y));
+#define NNE_RUNTIME_BASIC_CHECK_ALIASING_SIZE(X, Y, Size) check(X == nullptr || Y == nullptr || Size == 0 || (X != Y));
+#define NNE_RUNTIME_BASIC_CHECK_ALIASING_SIZES(X, Y, XSize, YSize) check(X == nullptr || Y == nullptr || XSize == 0 || YSize == 0 || (X != Y));
 #else
-#define NNE_RUNTIME_BASIC_CHECK_ALIASING(...)
+#define NNE_RUNTIME_BASIC_CHECK_ALIASING_SIZE(...)
+#define NNE_RUNTIME_BASIC_CHECK_ALIASING_SIZES(...)
 #endif
 
 namespace UE::NNE::RuntimeBasic
@@ -227,7 +229,7 @@ namespace UE::NNE::RuntimeBasic
 		{
 			NNE_RUNTIME_BASIC_TRACE_SCOPE(NNE::RuntimeBasic::Private::OperatorCopy);
 
-			NNE_RUNTIME_BASIC_CHECK_ALIASING(Output, Input);
+			NNE_RUNTIME_BASIC_CHECK_ALIASING_SIZE(Output, Input, InputOutputSize);
 
 #if NNE_RUNTIME_BASIC_ENABLE_ISPC
 			ispc::NNERuntimeBasicCPUOperatorCopy(
@@ -258,7 +260,7 @@ namespace UE::NNE::RuntimeBasic
 		{
 			NNE_RUNTIME_BASIC_TRACE_SCOPE(NNE::RuntimeBasic::Private::OperatorAddInplace);
 
-			NNE_RUNTIME_BASIC_CHECK_ALIASING(Output, Input);
+			NNE_RUNTIME_BASIC_CHECK_ALIASING_SIZE(Output, Input, InputOutputSize);
 
 #if NNE_RUNTIME_BASIC_ENABLE_ISPC
 			ispc::NNERuntimeBasicCPUOperatorAddInplace(
@@ -290,7 +292,7 @@ namespace UE::NNE::RuntimeBasic
 		{
 			NNE_RUNTIME_BASIC_TRACE_SCOPE(NNE::RuntimeBasic::Private::OperatorTile);
 
-			NNE_RUNTIME_BASIC_CHECK_ALIASING(Output, Input);
+			NNE_RUNTIME_BASIC_CHECK_ALIASING_SIZES(Output, Input, Repeats * InputSize, InputSize);
 
 #if NNE_RUNTIME_BASIC_ENABLE_ISPC
 			ispc::NNERuntimeBasicCPUOperatorTile(
@@ -327,7 +329,7 @@ namespace UE::NNE::RuntimeBasic
 		{
 			NNE_RUNTIME_BASIC_TRACE_SCOPE(NNE::RuntimeBasic::Private::OperatorNormalize);
 
-			NNE_RUNTIME_BASIC_CHECK_ALIASING(Output, Input);
+			NNE_RUNTIME_BASIC_CHECK_ALIASING_SIZE(Output, Input, InputOutputSize);
 
 #if NNE_RUNTIME_BASIC_ENABLE_ISPC
 			ispc::NNERuntimeBasicCPUOperatorNormalize(
@@ -362,7 +364,7 @@ namespace UE::NNE::RuntimeBasic
 		{
 			NNE_RUNTIME_BASIC_TRACE_SCOPE(NNE::RuntimeBasic::Private::OperatorDenormalize);
 
-			NNE_RUNTIME_BASIC_CHECK_ALIASING(Output, Input);
+			NNE_RUNTIME_BASIC_CHECK_ALIASING_SIZE(Output, Input, InputOutputSize);
 
 #if NNE_RUNTIME_BASIC_ENABLE_ISPC
 			ispc::NNERuntimeBasicCPUOperatorDenormalize(
@@ -397,7 +399,7 @@ namespace UE::NNE::RuntimeBasic
 		{
 			NNE_RUNTIME_BASIC_TRACE_SCOPE(NNE::RuntimeBasic::Private::OperatorClamp);
 
-			NNE_RUNTIME_BASIC_CHECK_ALIASING(Output, Input);
+			NNE_RUNTIME_BASIC_CHECK_ALIASING_SIZE(Output, Input, InputOutputSize);
 
 #if NNE_RUNTIME_BASIC_ENABLE_ISPC
 			ispc::NNERuntimeBasicCPUOperatorClamp(
@@ -420,6 +422,189 @@ namespace UE::NNE::RuntimeBasic
 #endif
 		}
 
+		static inline void OperatorConv1d(
+			float* RESTRICT Output, 
+			const float* RESTRICT Input,
+			const float* RESTRICT Weights,
+			const float* RESTRICT Biases,
+			const uint32 BatchSize,
+			const uint32 InChannels,
+			const uint32 OutChannels,
+			const uint32 InputLength,
+			const uint32 KernelSize,
+			const uint32 Padding,
+			const FModelBuilder::EPaddingMode PaddingMode,
+			const uint32 OutputStride,
+			const uint32 InputStride)
+		{
+			NNE_RUNTIME_BASIC_TRACE_SCOPE(NNE::RuntimeBasic::Private::OperatorConv1d);
+			NNE_RUNTIME_BASIC_CHECK_ALIASING_SIZES(Output, Input, (InputLength + 2 * Padding - KernelSize + 1) * OutChannels, InputLength * InChannels);
+
+#if NNE_RUNTIME_BASIC_ENABLE_ISPC
+			ispc::NNERuntimeBasicCPUOperatorConv1d(
+				Output,
+				Input,
+				Weights,
+				Biases,
+				BatchSize,
+				InChannels,
+				OutChannels,
+				InputLength,
+				KernelSize,
+				Padding,
+				static_cast<uint32>(PaddingMode),
+				OutputStride,
+				InputStride);
+#else
+			check(KernelSize <= InputLength + 2 * Padding);
+			const uint32 OutputLength = InputLength + 2 * Padding - KernelSize + 1;
+			for (uint32 BatchIdx = 0; BatchIdx < BatchSize; BatchIdx++)
+			{
+				const float* InputItr = Input + BatchIdx * InputStride;
+				float* OutputItr = Output + BatchIdx * OutputStride;
+				
+				for (uint32 OutChannelsIdx = 0; OutChannelsIdx < OutChannels; OutChannelsIdx++)
+				{
+					const float* WeightsItr = Weights + OutChannelsIdx * InChannels * KernelSize;
+					float* OutChannelsItr = OutputItr + OutChannelsIdx * OutputLength;
+					
+					for (uint32 OutputIdx = 0; OutputIdx < OutputLength; OutputIdx++)
+					{
+						float Sum = Biases[OutChannelsIdx];
+
+						for (uint32 InChannelsIdx = 0; InChannelsIdx < InChannels; InChannelsIdx++)
+						{
+							const float* WeightsInChannelsItr = WeightsItr + InChannelsIdx * KernelSize;
+							const float* InChannelsItr = InputItr + InChannelsIdx * InputLength;
+							
+							for (uint32 KernelIdx = 0; KernelIdx < KernelSize; KernelIdx++)
+							{
+								int32 Idx = static_cast<int32_t>(OutputIdx) + static_cast<int32_t>(KernelIdx) - static_cast<int32_t>(Padding);
+								float Val;
+
+								switch (PaddingMode)
+								{
+								case FModelBuilder::EPaddingMode::Circular:
+								{
+									Idx = Idx % static_cast<int32_t>(InputLength);
+									if (Idx < 0)
+									{
+										Idx += static_cast<int32_t>(InputLength);
+									}
+									Val = InChannelsItr[Idx];
+									break;
+								}
+								case FModelBuilder::EPaddingMode::Zeros:
+								{
+									if (Idx < 0 or Idx >= static_cast<int32_t>(InputLength))
+									{
+										Val = 0.f;
+									}
+									else
+									{
+										Val = InChannelsItr[Idx];
+									}
+									break;
+								}
+								default:
+								{
+									checkNoEntry();
+								}
+								}
+								Sum += Val * WeightsInChannelsItr[KernelIdx];
+							}
+						}
+						OutChannelsItr[OutputIdx] = Sum;
+					}
+				}
+			}
+#endif
+		}
+
+		static inline void OperatorConv2d(
+			float* RESTRICT Output,
+			const float* RESTRICT Input,
+			const float* RESTRICT Weights,
+			const float* RESTRICT Biases,
+			const uint32 BatchSize,
+			const uint32 InChannels,
+			const uint32 OutChannels,
+			const uint32 InputHeight,
+			const uint32 InputWidth,
+			const uint32 KernelSize,
+			const uint32 Stride,
+			const uint32 Padding,
+			const FModelBuilder::EPaddingMode PaddingMode,
+			const uint32 OutputStride,
+			const uint32 InputStride)
+		{
+			NNE_RUNTIME_BASIC_TRACE_SCOPE(NNE::RuntimeBasic::Private::OperatorConv2d);
+			NNE_RUNTIME_BASIC_CHECK_ALIASING_SIZES(Output, Input, ((InputHeight + 2 * Padding - KernelSize) / Stride + 1) * ((InputWidth + 2 * Padding - KernelSize) / Stride + 1) * OutChannels, InputHeight * InputWidth * InChannels);
+
+			check(PaddingMode == FModelBuilder::EPaddingMode::Zeros);
+
+#if NNE_RUNTIME_BASIC_ENABLE_ISPC
+			ispc::NNERuntimeBasicCPUOperatorConv2d(
+				Output,
+				Input,
+				Weights,
+				Biases,
+				BatchSize,
+				InChannels,
+				OutChannels,
+				InputHeight,
+				InputWidth,
+				KernelSize,
+				Stride,
+				Padding,
+				static_cast<uint32>(PaddingMode),
+				OutputStride,
+				InputStride);
+#else
+			const uint32 OutputHeight = (InputHeight + 2 * Padding - KernelSize) / Stride + 1;
+			const uint32 OutputWidth = (InputWidth + 2 * Padding - KernelSize) / Stride + 1;
+
+			for (uint32 BatchIdx = 0; BatchIdx < BatchSize; BatchIdx++)
+			{
+				const float* InputBatchItr = Input + BatchIdx * InputStride;
+				float* OutputBatchItr = Output + BatchIdx * OutputStride;
+
+				for (uint32 OutChannelsIdx = 0; OutChannelsIdx < OutChannels; OutChannelsIdx++)
+				{
+					const float Bias = Biases[OutChannelsIdx];
+					const float* WeightsItr = Weights + OutChannelsIdx * InChannels * KernelSize * KernelSize;
+
+					for (uint32 OutputHeightIdx = 0; OutputHeightIdx < OutputHeight; OutputHeightIdx++)
+					{
+						for (uint32 OutputWidthIdx = 0; OutputWidthIdx < OutputWidth; OutputWidthIdx++)
+						{	
+							float Sum = Bias;
+
+							for (uint32 InChannelsIdx = 0; InChannelsIdx < InChannels; InChannelsIdx++)
+							{
+								const float* WeightsInChannelsItr = WeightsItr + InChannelsIdx * KernelSize * KernelSize;
+								const float* InChannelsItr = InputBatchItr + InChannelsIdx * InputHeight * InputWidth;
+
+								for (uint32 KernelHeightIdx = 0; KernelHeightIdx < KernelSize; KernelHeightIdx++)
+								{
+									for (uint32 KernelWidthIdx = 0; KernelWidthIdx < KernelSize; KernelWidthIdx++)
+									{
+										int32 HeightIdx = OutputHeightIdx * Stride + KernelHeightIdx - Padding;
+										int32 WidthIdx = OutputWidthIdx * Stride + KernelWidthIdx - Padding;
+
+										float Val = InChannelsItr[HeightIdx * InputWidth + WidthIdx];
+										Sum += Val * WeightsInChannelsItr[KernelHeightIdx * KernelSize + KernelWidthIdx];
+									}
+								}
+							}
+							OutputBatchItr[OutChannelsIdx * OutputHeight * OutputWidth + OutputHeightIdx * OutputWidth + OutputWidthIdx] = Sum;
+						}
+					}
+				}
+			}
+#endif
+		}
+
 		static inline void OperatorLinear(
 			float* RESTRICT Output,
 			const float* RESTRICT Input,
@@ -433,7 +618,7 @@ namespace UE::NNE::RuntimeBasic
 		{
 			NNE_RUNTIME_BASIC_TRACE_SCOPE(NNE::RuntimeBasic::Private::OperatorLinear);
 
-			NNE_RUNTIME_BASIC_CHECK_ALIASING(Output, Input);
+			NNE_RUNTIME_BASIC_CHECK_ALIASING_SIZES(Output, Input, OutputSize, InputSize);
 
 #if NNE_RUNTIME_BASIC_ENABLE_ISPC
 			ispc::NNERuntimeBasicCPUOperatorLinear(
@@ -488,7 +673,7 @@ namespace UE::NNE::RuntimeBasic
 		{
 			NNE_RUNTIME_BASIC_TRACE_SCOPE(NNE::RuntimeBasic::Private::OperatorCompressedLinear);
 
-			NNE_RUNTIME_BASIC_CHECK_ALIASING(Output, Input);
+			NNE_RUNTIME_BASIC_CHECK_ALIASING_SIZES(Output, Input, OutputSize, InputSize);
 
 #if NNE_RUNTIME_BASIC_ENABLE_ISPC
 			ispc::NNERuntimeBasicCPUOperatorCompressedLinear(
@@ -547,7 +732,7 @@ namespace UE::NNE::RuntimeBasic
 		{
 			NNE_RUNTIME_BASIC_TRACE_SCOPE(NNE::RuntimeBasic::Private::OperatorMultiLinear);
 
-			NNE_RUNTIME_BASIC_CHECK_ALIASING(Output, Input);
+			NNE_RUNTIME_BASIC_CHECK_ALIASING_SIZES(Output, Input, OutputSize, InputSize);
 
 			// For this function ispc generates slightly less efficient code than the naive C++ implementation so we
 			// don't bother calling out to the ispc version even if it is available
@@ -593,7 +778,7 @@ namespace UE::NNE::RuntimeBasic
 		{
 			NNE_RUNTIME_BASIC_TRACE_SCOPE(NNE::RuntimeBasic::Private::OperatorReLU);
 
-			NNE_RUNTIME_BASIC_CHECK_ALIASING(Output, Input);
+			NNE_RUNTIME_BASIC_CHECK_ALIASING_SIZE(Output, Input, InputOutputSize);
 
 #if NNE_RUNTIME_BASIC_ENABLE_ISPC
 			ispc::NNERuntimeBasicCPUOperatorReLU(
@@ -624,7 +809,7 @@ namespace UE::NNE::RuntimeBasic
 		{
 			NNE_RUNTIME_BASIC_TRACE_SCOPE(NNE::RuntimeBasic::Private::OperatorELU);
 
-			NNE_RUNTIME_BASIC_CHECK_ALIASING(Output, Input);
+			NNE_RUNTIME_BASIC_CHECK_ALIASING_SIZE(Output, Input, InputOutputSize);
 
 #if NNE_RUNTIME_BASIC_ENABLE_ISPC
 			ispc::NNERuntimeBasicCPUOperatorELU(
@@ -661,7 +846,7 @@ namespace UE::NNE::RuntimeBasic
 		{
 			NNE_RUNTIME_BASIC_TRACE_SCOPE(NNE::RuntimeBasic::Private::OperatorGELU);
 
-			NNE_RUNTIME_BASIC_CHECK_ALIASING(Output, Input);
+			NNE_RUNTIME_BASIC_CHECK_ALIASING_SIZE(Output, Input, InputOutputSize);
 
 #if NNE_RUNTIME_BASIC_ENABLE_ISPC
 			ispc::NNERuntimeBasicCPUOperatorGELU(
@@ -692,7 +877,7 @@ namespace UE::NNE::RuntimeBasic
 		{
 			NNE_RUNTIME_BASIC_TRACE_SCOPE(NNE::RuntimeBasic::Private::OperatorTanH);
 
-			NNE_RUNTIME_BASIC_CHECK_ALIASING(Output, Input);
+			NNE_RUNTIME_BASIC_CHECK_ALIASING_SIZE(Output, Input, InputOutputSize);
 
 #if NNE_RUNTIME_BASIC_ENABLE_ISPC
 			ispc::NNERuntimeBasicCPUOperatorTanH(
@@ -724,7 +909,7 @@ namespace UE::NNE::RuntimeBasic
 		{
 			NNE_RUNTIME_BASIC_TRACE_SCOPE(NNE::RuntimeBasic::Private::OperatorPReLU);
 
-			NNE_RUNTIME_BASIC_CHECK_ALIASING(Output, Input);
+			NNE_RUNTIME_BASIC_CHECK_ALIASING_SIZE(Output, Input, InputOutputSize);
 
 #if NNE_RUNTIME_BASIC_ENABLE_ISPC
 			ispc::NNERuntimeBasicCPUOperatorPReLU(
@@ -761,9 +946,9 @@ namespace UE::NNE::RuntimeBasic
 		{
 			NNE_RUNTIME_BASIC_TRACE_SCOPE(NNE::RuntimeBasic::Private::OperatorMemoryCellUpdateMemory);
 
-			NNE_RUNTIME_BASIC_CHECK_ALIASING(Output, RememberGate);
-			NNE_RUNTIME_BASIC_CHECK_ALIASING(Output, Memory);
-			NNE_RUNTIME_BASIC_CHECK_ALIASING(Output, Update);
+			NNE_RUNTIME_BASIC_CHECK_ALIASING_SIZE(Output, RememberGate, MemorySize);
+			NNE_RUNTIME_BASIC_CHECK_ALIASING_SIZE(Output, Memory, MemorySize);
+			NNE_RUNTIME_BASIC_CHECK_ALIASING_SIZE(Output, Update, MemorySize);
 
 #if NNE_RUNTIME_BASIC_ENABLE_ISPC
 			ispc::NNERuntimeBasicCPUOperatorMemoryCellUpdateMemory(
@@ -806,9 +991,9 @@ namespace UE::NNE::RuntimeBasic
 		{
 			NNE_RUNTIME_BASIC_TRACE_SCOPE(NNE::RuntimeBasic::Private::OperatorMemoryCellUpdateOutput);
 
-			NNE_RUNTIME_BASIC_CHECK_ALIASING(Output, PassthroughGate);
-			NNE_RUNTIME_BASIC_CHECK_ALIASING(Output, MemoryUpdate);
-			NNE_RUNTIME_BASIC_CHECK_ALIASING(Output, InputUpdate);
+			NNE_RUNTIME_BASIC_CHECK_ALIASING_SIZE(Output, PassthroughGate, OutputSize);
+			NNE_RUNTIME_BASIC_CHECK_ALIASING_SIZE(Output, MemoryUpdate, OutputSize);
+			NNE_RUNTIME_BASIC_CHECK_ALIASING_SIZE(Output, InputUpdate, OutputSize);
 
 #if NNE_RUNTIME_BASIC_ENABLE_ISPC
 			ispc::NNERuntimeBasicCPUOperatorMemoryCellUpdateOutput(
@@ -837,6 +1022,102 @@ namespace UE::NNE::RuntimeBasic
 #endif
 		}
 
+		static inline void OperatorGRUMaskInput(
+			float* RESTRICT Masked,
+			const float* RESTRICT InputMemory,
+			const float* RESTRICT RememberGate,
+			const uint32 BatchSize,
+			const uint32 OutputSize,
+			const uint32 InputSize,
+			const uint32 MaskedStride,
+			const uint32 InputMemoryStride,
+			const uint32 RememberGateStride)
+		{
+			NNE_RUNTIME_BASIC_TRACE_SCOPE(NNE::RuntimeBasic::Private::OperatorGRUMaskInput);
+
+			NNE_RUNTIME_BASIC_CHECK_ALIASING_SIZE(Masked, InputMemory, InputSize + OutputSize);
+			NNE_RUNTIME_BASIC_CHECK_ALIASING_SIZES(Masked, RememberGate, InputSize + OutputSize, OutputSize);
+
+#if NNE_RUNTIME_BASIC_ENABLE_ISPC
+			ispc::NNERuntimeBasicCPUOperatorGRUMaskInput(
+				Masked,
+				InputMemory,
+				RememberGate,
+				BatchSize,
+				OutputSize,
+				InputSize,
+				MaskedStride,
+				InputMemoryStride,
+				RememberGateStride);
+#else
+			for (uint32 BatchIdx = 0; BatchIdx < BatchSize; BatchIdx++)
+			{
+				for (uint32 Idx = 0; Idx < InputSize; Idx++)
+				{
+					Masked[BatchIdx * MaskedStride + Idx] = InputMemory[BatchIdx * InputMemoryStride + Idx];
+				}
+
+				for (uint32 Idx = 0; Idx < OutputSize; Idx++)
+				{
+					Masked[BatchIdx * MaskedStride + InputSize + Idx] = 
+						Sigmoid(RememberGate[BatchIdx * RememberGateStride + Idx]) * 
+						InputMemory[BatchIdx * InputMemoryStride + InputSize + Idx];
+				}
+			}
+#endif
+
+		}
+
+
+		static inline void OperatorGRUCellUpdateOutput(
+			float* RESTRICT OutputMemory,
+			const float* RESTRICT InputMemory,
+			const float* RESTRICT UpdateGate ,
+			const float* RESTRICT ActivationGate,
+			const uint32 BatchSize,
+			const uint32 OutputSize,
+			const uint32 InputSize,
+			const uint32 OutputMemoryStride,
+			const uint32 InputMemoryStride,
+			const uint32 UpdateGateStride,
+			const uint32 ActivationGateStride)
+		{
+			NNE_RUNTIME_BASIC_TRACE_SCOPE(NNE::RuntimeBasic::Private::OperatorGRUCellUpdateOutput);
+
+			NNE_RUNTIME_BASIC_CHECK_ALIASING_SIZES(OutputMemory, InputMemory, OutputSize + OutputSize, InputSize + OutputSize);
+			NNE_RUNTIME_BASIC_CHECK_ALIASING_SIZES(OutputMemory, UpdateGate, OutputSize + OutputSize, OutputSize);
+			NNE_RUNTIME_BASIC_CHECK_ALIASING_SIZES(OutputMemory, ActivationGate, OutputSize + OutputSize, OutputSize);
+
+#if NNE_RUNTIME_BASIC_ENABLE_ISPC
+			ispc::NNERuntimeBasicCPUOperatorGRUCellUpdateOutput(
+				OutputMemory,
+				InputMemory,
+				UpdateGate,
+				ActivationGate,
+				BatchSize,
+				OutputSize,
+				InputSize,
+				OutputMemoryStride,
+				InputMemoryStride,
+				UpdateGateStride,
+				ActivationGateStride);
+#else
+			for (uint32 BatchIdx = 0; BatchIdx < BatchSize; BatchIdx++)
+			{
+				for (uint32 Idx = 0; Idx < OutputSize; Idx++)
+				{
+					const float MemoryValue = InputMemory[BatchIdx * InputMemoryStride + InputSize + Idx];
+					const float UpdateGateValue = Sigmoid(UpdateGate[BatchIdx * UpdateGateStride + Idx]);
+					const float ActivationGateValue = FMath::Tanh(ActivationGate[BatchIdx * ActivationGateStride + Idx]);
+					const float OutputValue = (1.0f - UpdateGateValue) * MemoryValue + UpdateGateValue * ActivationGateValue;
+
+					OutputMemory[BatchIdx * OutputMemoryStride + Idx] = OutputValue;
+					OutputMemory[BatchIdx * OutputMemoryStride + OutputSize + Idx] = OutputValue;
+				}
+			}
+#endif
+		}
+
 		static inline void OperatorAggregateGatherElements(
 			float* RESTRICT OutputBuffer,
 			const float* RESTRICT InputBuffer,
@@ -848,7 +1129,7 @@ namespace UE::NNE::RuntimeBasic
 		{
 			NNE_RUNTIME_BASIC_TRACE_SCOPE(NNE::RuntimeBasic::Private::OperatorAggregateGatherElements);
 
-			NNE_RUNTIME_BASIC_CHECK_ALIASING(OutputBuffer, InputBuffer);
+			NNE_RUNTIME_BASIC_CHECK_ALIASING_SIZE(OutputBuffer, InputBuffer, ElementSize);
 
 #if NNE_RUNTIME_BASIC_ENABLE_ISPC
 			ispc::NNERuntimeBasicCPUOperatorAggregateGatherElements(
@@ -961,11 +1242,11 @@ namespace UE::NNE::RuntimeBasic
 		{
 			NNE_RUNTIME_BASIC_TRACE_SCOPE(NNE::RuntimeBasic::Private::OperatorAggregateGatherFromSubLayers);
 
-			NNE_RUNTIME_BASIC_CHECK_ALIASING(QueryBuffer, KeyBuffer);
-			NNE_RUNTIME_BASIC_CHECK_ALIASING(QueryBuffer, ValueBuffer);
-			NNE_RUNTIME_BASIC_CHECK_ALIASING(KeyBuffer, ValueBuffer);
-			NNE_RUNTIME_BASIC_CHECK_ALIASING(ElementAccum, ElementNums);
-			NNE_RUNTIME_BASIC_CHECK_ALIASING(ElementAccum, ElementOffsets);
+			NNE_RUNTIME_BASIC_CHECK_ALIASING_SIZES(QueryBuffer, KeyBuffer, QuerySize, KeySize);
+			NNE_RUNTIME_BASIC_CHECK_ALIASING_SIZES(QueryBuffer, ValueBuffer, QuerySize, ValueSize);
+			NNE_RUNTIME_BASIC_CHECK_ALIASING_SIZES(KeyBuffer, ValueBuffer, KeySize, ValueSize);
+			NNE_RUNTIME_BASIC_CHECK_ALIASING_SIZE(ElementAccum, ElementNums, BatchSize);
+			NNE_RUNTIME_BASIC_CHECK_ALIASING_SIZE(ElementAccum, ElementOffsets, BatchSize);
 
 			const uint32 SubLayerNum = SubLayerBatchIndices.Num();
 
@@ -1039,8 +1320,8 @@ namespace UE::NNE::RuntimeBasic
 		{
 			NNE_RUNTIME_BASIC_TRACE_SCOPE(NNE::RuntimeBasic::Private::OperatorAggregateDotProductAttention);
 
-			check(Attention != Queries);
-			check(Attention != Keys);
+			NNE_RUNTIME_BASIC_CHECK_ALIASING_SIZE(Attention, Queries, AttentionEncodingSize);
+			NNE_RUNTIME_BASIC_CHECK_ALIASING_SIZE(Attention, Keys, AttentionEncodingSize);
 
 #if NNE_RUNTIME_BASIC_ENABLE_ISPC
 			ispc::NNERuntimeBasicCPUOperatorAggregateDotProductAttention(
@@ -1094,9 +1375,9 @@ namespace UE::NNE::RuntimeBasic
 		{
 			NNE_RUNTIME_BASIC_TRACE_SCOPE(NNE::RuntimeBasic::Private::OperatorAggregateSoftmaxPlusOneInplace);
 
-			NNE_RUNTIME_BASIC_CHECK_ALIASING(AttentionMaxs, AttentionDenoms);
-			NNE_RUNTIME_BASIC_CHECK_ALIASING(AttentionMaxs, Attention);
-			NNE_RUNTIME_BASIC_CHECK_ALIASING(Attention, AttentionDenoms);
+			NNE_RUNTIME_BASIC_CHECK_ALIASING_SIZE(AttentionMaxs, AttentionDenoms, AttentionHeadNum);
+			NNE_RUNTIME_BASIC_CHECK_ALIASING_SIZE(AttentionMaxs, Attention, AttentionHeadNum);
+			NNE_RUNTIME_BASIC_CHECK_ALIASING_SIZE(Attention, AttentionDenoms, AttentionHeadNum);
 
 			// Numerically stable soft-max computation using subtraction of the (positive) max value
 			// 
@@ -1165,8 +1446,8 @@ namespace UE::NNE::RuntimeBasic
 		{
 			NNE_RUNTIME_BASIC_TRACE_SCOPE(NNE::RuntimeBasic::Private::OperatorAggregateAttentionSum);
 
-			NNE_RUNTIME_BASIC_CHECK_ALIASING(Output, Attention);
-			NNE_RUNTIME_BASIC_CHECK_ALIASING(Output, Values);
+			NNE_RUNTIME_BASIC_CHECK_ALIASING_SIZES(Output, Attention, EncodingSize, AttentionHeadNum);
+			NNE_RUNTIME_BASIC_CHECK_ALIASING_SIZE(Output, Values, EncodingSize);
 
 #if NNE_RUNTIME_BASIC_ENABLE_ISPC
 			ispc::NNERuntimeBasicCPUOperatorAggregateAttentionSum(
@@ -1223,7 +1504,7 @@ namespace UE::NNE::RuntimeBasic
 		{
 			NNE_RUNTIME_BASIC_TRACE_SCOPE(NNE::RuntimeBasic::Private::OperatorGather);
 
-			NNE_RUNTIME_BASIC_CHECK_ALIASING(OutputBuffer, InputBuffer);
+			NNE_RUNTIME_BASIC_CHECK_ALIASING_SIZE(OutputBuffer, InputBuffer, InputOutputSize);
 
 #if NNE_RUNTIME_BASIC_ENABLE_ISPC
 			ispc::NNERuntimeBasicCPUOperatorGather(
@@ -1257,7 +1538,7 @@ namespace UE::NNE::RuntimeBasic
 		{
 			NNE_RUNTIME_BASIC_TRACE_SCOPE(NNE::RuntimeBasic::Private::OperatorScatter);
 
-			NNE_RUNTIME_BASIC_CHECK_ALIASING(OutputBuffer, InputBuffer);
+			NNE_RUNTIME_BASIC_CHECK_ALIASING_SIZE(OutputBuffer, InputBuffer, InputOutputSize);
 
 #if NNE_RUNTIME_BASIC_ENABLE_ISPC
 			ispc::NNERuntimeBasicCPUOperatorScatter(
@@ -1352,9 +1633,9 @@ namespace UE::NNE::RuntimeBasic
 		{
 			NNE_RUNTIME_BASIC_TRACE_SCOPE(NNE::RuntimeBasic::Private::OperatorGatherTopTwoSubLayerBatchIndices);
 
-			NNE_RUNTIME_BASIC_CHECK_ALIASING(BatchSubLayerIndex0, BatchSubLayerIndex1);
-			NNE_RUNTIME_BASIC_CHECK_ALIASING(BatchSubLayerWeight0, BatchSubLayerWeight1);
-			NNE_RUNTIME_BASIC_CHECK_ALIASING(BatchSubLayerOutputIndex0, BatchSubLayerOutputIndex1);
+			NNE_RUNTIME_BASIC_CHECK_ALIASING_SIZE(BatchSubLayerIndex0, BatchSubLayerIndex1, BatchSize);
+			NNE_RUNTIME_BASIC_CHECK_ALIASING_SIZE(BatchSubLayerWeight0, BatchSubLayerWeight1, BatchSize);
+			NNE_RUNTIME_BASIC_CHECK_ALIASING_SIZE(BatchSubLayerOutputIndex0, BatchSubLayerOutputIndex1, BatchSize);
 
 			check(SubLayerGateSize >= 2);
 
@@ -1419,8 +1700,8 @@ namespace UE::NNE::RuntimeBasic
 		{
 			NNE_RUNTIME_BASIC_TRACE_SCOPE(NNE::RuntimeBasic::Private::OperatorGatherTopTwoFromSubLayers);
 
-			NNE_RUNTIME_BASIC_CHECK_ALIASING(OutputBuffer, BatchSubLayerWeight0);
-			NNE_RUNTIME_BASIC_CHECK_ALIASING(OutputBuffer, BatchSubLayerWeight1);
+			NNE_RUNTIME_BASIC_CHECK_ALIASING_SIZES(OutputBuffer, BatchSubLayerWeight0, OutputBufferSize, BatchSize);
+			NNE_RUNTIME_BASIC_CHECK_ALIASING_SIZES(OutputBuffer, BatchSubLayerWeight1, OutputBufferSize, BatchSize);
 
 			for (uint32 BatchIdx = 0; BatchIdx < BatchSize; BatchIdx++)
 			{
@@ -1434,8 +1715,8 @@ namespace UE::NNE::RuntimeBasic
 				const float* RESTRICT SubLayerOutputBuffer0 = SubLayerOutputBuffer[SubLayerIndex0].GetData();
 				const float* RESTRICT SubLayerOutputBuffer1 = SubLayerOutputBuffer[SubLayerIndex1].GetData();
 
-				NNE_RUNTIME_BASIC_CHECK_ALIASING(OutputBuffer, SubLayerOutputBuffer0);
-				NNE_RUNTIME_BASIC_CHECK_ALIASING(OutputBuffer, SubLayerOutputBuffer1);
+				NNE_RUNTIME_BASIC_CHECK_ALIASING_SIZE(OutputBuffer, SubLayerOutputBuffer0, OutputBufferSize);
+				NNE_RUNTIME_BASIC_CHECK_ALIASING_SIZE(OutputBuffer, SubLayerOutputBuffer1, OutputBufferSize);
 
 				for (uint32 OutputIdx = 0; OutputIdx < OutputBufferSize; OutputIdx++)
 				{
@@ -1459,7 +1740,7 @@ namespace UE::NNE::RuntimeBasic
 		{
 			NNE_RUNTIME_BASIC_TRACE_SCOPE(NNE::RuntimeBasic::Private::OperatorLayerNorm);
 
-			NNE_RUNTIME_BASIC_CHECK_ALIASING(Output, Input);
+			NNE_RUNTIME_BASIC_CHECK_ALIASING_SIZE(Output, Input, InputOutputSize);
 
 #if NNE_RUNTIME_BASIC_ENABLE_ISPC
 			ispc::NNERuntimeBasicCPUOperatorLayerNorm(
@@ -1506,7 +1787,7 @@ namespace UE::NNE::RuntimeBasic
 		{
 			NNE_RUNTIME_BASIC_TRACE_SCOPE(NNE::RuntimeBasic::Private::OperatorLayerFiLM);
 
-			NNE_RUNTIME_BASIC_CHECK_ALIASING(InputOutput, Condition);
+			NNE_RUNTIME_BASIC_CHECK_ALIASING_SIZE(InputOutput, Condition, InputOutputSize);
 
 #if NNE_RUNTIME_BASIC_ENABLE_ISPC
 			ispc::NNERuntimeBasicCPUOperatorLayerFiLM(
@@ -1565,6 +1846,9 @@ namespace UE::NNE::RuntimeBasic
 			Slice = 25,
 			Residual = 26,
 			FiLM = 27,
+			GRUCell = 28,
+			Conv1d = 29,
+			Conv2d = 30,
 		};
 
 		//--------------------------------------------------------------------------
@@ -1581,6 +1865,9 @@ namespace UE::NNE::RuntimeBasic
 
 			/** Indicate to this layer instance what the maximum batchsize is going to be when performing inference. */
 			virtual void SetMaxBatchSize(const uint32 MaxBatchSize) = 0;
+
+			/** Gets the type of layer this is an instance for */
+			virtual ELayerType GetLayerType() const = 0;
 		};
 
 		/**
@@ -1646,6 +1933,7 @@ namespace UE::NNE::RuntimeBasic
 			FSequenceLayerInstance(const FSequenceLayer& InSequenceLayer);
 
 			virtual void SetMaxBatchSize(const uint32 MaxBatchSize) override final;
+			virtual ELayerType GetLayerType() const override final { return ELayerType::Sequence; }
 
 			const FSequenceLayer& SequenceLayer;
 			uint32 ActivationStride = 0;
@@ -1702,13 +1990,13 @@ namespace UE::NNE::RuntimeBasic
 				NNE_RUNTIME_BASIC_TRACE_SCOPE(NNE::RuntimeBasic::Private::FSequenceLayer::Evaluate);
 				check(OutputBufferSize == GetOutputSize() && InputBufferSize == GetInputSize());
 				check(OutputBufferStride >= GetOutputSize() && InputBufferStride >= GetInputSize());
+				check(Instance && Instance->GetLayerType() == GetLayerType());
+
+				FSequenceLayerInstance* SequenceInstance = StaticCast<FSequenceLayerInstance*>(Instance);
+
 				OperatorNanCheck(InputBuffer, BatchSize, InputBufferSize, InputBufferStride);
 
 				const uint32 LayerNum = Layers.Num();
-				check(LayerNum > 0);
-
-				FSequenceLayerInstance* SequenceInstance = StaticCast<FSequenceLayerInstance*>(Instance);
-				check(SequenceInstance);
 
 				// If we just have one layer then evaluate layer directly without using intermediate storage
 
@@ -2459,6 +2747,7 @@ namespace UE::NNE::RuntimeBasic
 			FMemoryCellInstance(const FMemoryCellLayer& InMemoryCellLayer);
 
 			virtual void SetMaxBatchSize(const uint32 MaxBatchSize) override final;
+			virtual ELayerType GetLayerType() const override final { return ELayerType::MemoryCell; }
 
 			const FMemoryCellLayer& MemoryCellLayer;
 			TSharedPtr<ILayerInstance> RememberInstance;
@@ -2529,9 +2818,9 @@ namespace UE::NNE::RuntimeBasic
 				NNE_RUNTIME_BASIC_TRACE_SCOPE(NNE::RuntimeBasic::Private::FMemoryCellLayer::Evaluate);
 				check(OutputBufferSize == GetOutputSize() && InputBufferSize == GetInputSize());
 				check(OutputBufferStride >= GetOutputSize() && InputBufferStride >= GetInputSize());
+				check(Instance && Instance->GetLayerType() == GetLayerType());
 
 				FMemoryCellInstance* MemoryCellInstance = StaticCast<FMemoryCellInstance*>(Instance);
-				check(MemoryCellInstance);
 				
 				OperatorNanCheck(InputBuffer, BatchSize, InputBufferSize, InputBufferStride);
 
@@ -2640,10 +2929,10 @@ namespace UE::NNE::RuntimeBasic
 			: MemoryCellLayer(InMemoryCellLayer)
 		{
 			RememberInstance = MemoryCellLayer.RememberLayer->MakeInstance();
-			PassthroughInstance = MemoryCellLayer.RememberLayer->MakeInstance();
-			MemoryUpdateInstance = MemoryCellLayer.RememberLayer->MakeInstance();
-			OutputInputUpdateInstance = MemoryCellLayer.RememberLayer->MakeInstance();
-			OutputMemoryUpdateInstance = MemoryCellLayer.RememberLayer->MakeInstance();
+			PassthroughInstance = MemoryCellLayer.PassthroughLayer->MakeInstance();
+			MemoryUpdateInstance = MemoryCellLayer.MemoryUpdateLayer->MakeInstance();
+			OutputInputUpdateInstance = MemoryCellLayer.OutputInputUpdateLayer->MakeInstance();
+			OutputMemoryUpdateInstance = MemoryCellLayer.OutputMemoryUpdateLayer->MakeInstance();
 		}
 
 		void FMemoryCellInstance::SetMaxBatchSize(const uint32 MaxBatchSize)
@@ -2724,7 +3013,8 @@ namespace UE::NNE::RuntimeBasic
 		{
 			FConcatLayerInstance(const FConcatLayer& InConcatLayer);
 
-			void SetMaxBatchSize(const uint32 MaxBatchSize) override final;
+			virtual void SetMaxBatchSize(const uint32 MaxBatchSize) override final;
+			virtual ELayerType GetLayerType() const override final { return ELayerType::Concat; }
 
 			const FConcatLayer& ConcatLayer;
 			TArray<TSharedPtr<ILayerInstance>, TInlineAllocator<32>> Instances;
@@ -2794,9 +3084,9 @@ namespace UE::NNE::RuntimeBasic
 				NNE_RUNTIME_BASIC_TRACE_SCOPE(NNE::RuntimeBasic::Private::FConcatLayer::Evaluate);
 				check(OutputBufferSize == GetOutputSize() && InputBufferSize == GetInputSize());
 				check(OutputBufferStride >= GetOutputSize() && InputBufferStride >= GetInputSize());
+				check(Instance && Instance->GetLayerType() == GetLayerType());
 
 				FConcatLayerInstance* ConcatInstance = StaticCast<FConcatLayerInstance*>(Instance);
-				check(ConcatInstance);
 
 				OperatorNanCheck(InputBuffer, BatchSize, InputBufferSize, InputBufferStride);
 
@@ -2866,7 +3156,8 @@ namespace UE::NNE::RuntimeBasic
 		{
 			FArrayLayerInstance(const FArrayLayer& InArrayLayer);
 
-			void SetMaxBatchSize(const uint32 MaxBatchSize) override final;
+			virtual void SetMaxBatchSize(const uint32 MaxBatchSize) override final;
+			virtual ELayerType GetLayerType() const override final { return ELayerType::Array; }
 
 			const FArrayLayer& ArrayLayer;
 			TSharedPtr<ILayerInstance> Instance;
@@ -2918,9 +3209,9 @@ namespace UE::NNE::RuntimeBasic
 				NNE_RUNTIME_BASIC_TRACE_SCOPE(NNE::RuntimeBasic::Private::FArrayLayer::Evaluate);
 				check(OutputBufferSize == GetOutputSize() && InputBufferSize == GetInputSize());
 				check(OutputBufferStride >= GetOutputSize() && InputBufferStride >= GetInputSize());
+				check(Instance && Instance->GetLayerType() == GetLayerType());
 
 				FArrayLayerInstance* ArrayInstance = StaticCast<FArrayLayerInstance*>(Instance);
-				check(ArrayInstance);
 
 				OperatorNanCheck(InputBuffer, BatchSize, InputBufferSize, InputBufferStride);
 
@@ -3010,7 +3301,8 @@ namespace UE::NNE::RuntimeBasic
 		{
 			FAggregateSetLayerInstance(const FAggregateSetLayer& InAggregateSetLayer);
 
-			void SetMaxBatchSize(const uint32 MaxBatchSize) override final;
+			virtual void SetMaxBatchSize(const uint32 MaxBatchSize) override final;
+			virtual ELayerType GetLayerType() const override final { return ELayerType::AggregateSet; }
 
 			const FAggregateSetLayer& AggregateSetLayer;
 			TSharedPtr<ILayerInstance> SubLayerInstance;
@@ -3094,9 +3386,9 @@ namespace UE::NNE::RuntimeBasic
 				NNE_RUNTIME_BASIC_TRACE_SCOPE(NNE::RuntimeBasic::Private::FAggregateSetLayer::Evaluate);
 				check(OutputBufferSize == GetOutputSize() && InputBufferSize == GetInputSize());
 				check(OutputBufferStride >= GetOutputSize() && InputBufferStride >= GetInputSize());
+				check(Instance && Instance->GetLayerType() == GetLayerType());
 
 				FAggregateSetLayerInstance* AggregateSetInstance = StaticCast<FAggregateSetLayerInstance*>(Instance);
-				check(AggregateSetInstance);
 
 				OperatorNanCheck(InputBuffer, BatchSize, InputBufferSize, InputBufferStride);
 
@@ -3265,7 +3557,8 @@ namespace UE::NNE::RuntimeBasic
 		{
 			FAggregateOrExclusiveLayerInstance(const FAggregateOrExclusiveLayer& InAggregateOrExclusiveLayer);
 
-			void SetMaxBatchSize(const uint32 MaxBatchSize) override final;
+			virtual void SetMaxBatchSize(const uint32 MaxBatchSize) override final;
+			virtual ELayerType GetLayerType() const override final { return ELayerType::AggregateOrExclusive; }
 
 			const FAggregateOrExclusiveLayer& AggregateOrExclusiveLayer;
 			TArray<TSharedPtr<ILayerInstance>, TInlineAllocator<32>> SubLayerInstances;
@@ -3341,9 +3634,9 @@ namespace UE::NNE::RuntimeBasic
 				NNE_RUNTIME_BASIC_TRACE_SCOPE(NNE::RuntimeBasic::Private::FAggregateOrExclusiveLayer::Evaluate);
 				check(OutputBufferSize == GetOutputSize() && InputBufferSize == GetInputSize());
 				check(OutputBufferStride >= GetOutputSize() && InputBufferStride >= GetInputSize());
+				check(Instance && Instance->GetLayerType() == GetLayerType());
 
 				FAggregateOrExclusiveLayerInstance* AggregateOrExclusiveInstance = StaticCast<FAggregateOrExclusiveLayerInstance*>(Instance);
-				check(AggregateOrExclusiveInstance);
 
 				OperatorNanCheck(InputBuffer, BatchSize, InputBufferSize, InputBufferStride);
 
@@ -3473,7 +3766,8 @@ namespace UE::NNE::RuntimeBasic
 		{
 			FAggregateOrInclusiveLayerInstance(const FAggregateOrInclusiveLayer& InAggregateOrInclusiveLayer);
 
-			void SetMaxBatchSize(const uint32 MaxBatchSize) override final;
+			virtual void SetMaxBatchSize(const uint32 MaxBatchSize) override final;
+			virtual ELayerType GetLayerType() const override final { return ELayerType::AggregateOrInclusive; }
 
 			const FAggregateOrInclusiveLayer& AggregateOrInclusiveLayer;
 			TArray<TSharedPtr<ILayerInstance>, TInlineAllocator<32>> SubLayerInstances;
@@ -3581,9 +3875,9 @@ namespace UE::NNE::RuntimeBasic
 				NNE_RUNTIME_BASIC_TRACE_SCOPE(NNE::RuntimeBasic::Private::FAggregateOrInclusiveLayer::Evaluate);
 				check(OutputBufferSize == GetOutputSize() && InputBufferSize == GetInputSize());
 				check(OutputBufferStride >= GetOutputSize() && InputBufferStride >= GetInputSize());
+				check(Instance && Instance->GetLayerType() == GetLayerType());
 
 				FAggregateOrInclusiveLayerInstance* AggregateOrInclusiveInstance = StaticCast<FAggregateOrInclusiveLayerInstance*>(Instance);
-				check(AggregateOrInclusiveInstance);
 
 				OperatorNanCheck(InputBuffer, BatchSize, InputBufferSize, InputBufferStride);
 
@@ -3875,7 +4169,8 @@ namespace UE::NNE::RuntimeBasic
 		{
 			FSparseMixtureOfExpertsLayerInstance(const FSparseMixtureOfExpertsLayer& InSparseMixtureOfExpertsLayer);
 
-			void SetMaxBatchSize(const uint32 MaxBatchSize) override final;
+			virtual void SetMaxBatchSize(const uint32 MaxBatchSize) override final;
+			virtual ELayerType GetLayerType() const override final { return ELayerType::SparseMixtureOfExperts; }
 
 			const FSparseMixtureOfExpertsLayer& SparseMixtureOfExpertsLayer;
 			TSharedPtr<ILayerInstance> GatingInstance;
@@ -3942,9 +4237,9 @@ namespace UE::NNE::RuntimeBasic
 				NNE_RUNTIME_BASIC_TRACE_SCOPE(NNE::RuntimeBasic::Private::FSparseMixtureOfExpertsLayer::Evaluate);
 				check(OutputBufferSize == GetOutputSize() && InputBufferSize == GetInputSize());
 				check(OutputBufferStride >= GetOutputSize() && InputBufferStride >= GetInputSize());
+				check(Instance && Instance->GetLayerType() == GetLayerType());
 
 				FSparseMixtureOfExpertsLayerInstance* SparseMixtureOfExpertsInstance = StaticCast<FSparseMixtureOfExpertsLayerInstance*>(Instance);
-				check(SparseMixtureOfExpertsInstance);
 
 				OperatorNanCheck(InputBuffer, BatchSize, InputBufferSize, InputBufferStride);
 
@@ -4282,7 +4577,8 @@ namespace UE::NNE::RuntimeBasic
 		{
 			FSpreadLayerInstance(const FSpreadLayer& InSpreadLayer);
 
-			void SetMaxBatchSize(const uint32 MaxBatchSize) override final;
+			virtual void SetMaxBatchSize(const uint32 MaxBatchSize) override final;
+			virtual ELayerType GetLayerType() const override final { return ELayerType::Spread; }
 
 			const FSpreadLayer& SpreadLayer;
 			TArray<TSharedPtr<ILayerInstance>, TInlineAllocator<32>> Instances;
@@ -4348,9 +4644,9 @@ namespace UE::NNE::RuntimeBasic
 				NNE_RUNTIME_BASIC_TRACE_SCOPE(NNE::RuntimeBasic::Private::FSpreadLayer::Evaluate);
 				check(OutputBufferSize == GetOutputSize() && InputBufferSize == GetInputSize());
 				check(OutputBufferStride >= GetOutputSize() && InputBufferStride >= GetInputSize());
+				check(Instance && Instance->GetLayerType() == GetLayerType());
 
 				FSpreadLayerInstance* SpreadInstance = StaticCast<FSpreadLayerInstance*>(Instance);
-				check(SpreadInstance);
 
 				OperatorNanCheck(InputBuffer, BatchSize, InputBufferSize, InputBufferStride);
 
@@ -4551,6 +4847,7 @@ namespace UE::NNE::RuntimeBasic
 			FFiLMInstance(const FFiLMLayer& InFiLMLayer);
 
 			virtual void SetMaxBatchSize(const uint32 MaxBatchSize) override final;
+			virtual ELayerType GetLayerType() const override final { return ELayerType::FiLM; }
 
 			const FFiLMLayer& FiLMLayer;
 			TSharedPtr<ILayerInstance> PrefixInstance;
@@ -4621,9 +4918,9 @@ namespace UE::NNE::RuntimeBasic
 				check(OutputBufferStride >= GetOutputSize() && InputBufferStride >= GetInputSize());
 				check(PrefixOutputSize * 2 == ConditionOutputSize);
 				check(PostfixInputSize == PrefixOutputSize);
+				check(Instance && Instance->GetLayerType() == GetLayerType());
 
 				FFiLMInstance* FiLMInstance = StaticCast<FFiLMInstance*>(Instance);
-				check(FiLMInstance);
 
 				OperatorNanCheck(InputBuffer, BatchSize, InputBufferSize, InputBufferStride);
 
@@ -4700,6 +4997,462 @@ namespace UE::NNE::RuntimeBasic
 			ConditionBuffer.SetNumUninitialized(MaxBatchSize * FiLMLayer.ConditionOutputSize, EAllowShrinking::No);
 		}
 
+
+		//--------------------------------------------------------------------------
+
+		struct FGRUCellLayer;
+
+		struct FGRUCellInstance : public ILayerInstance
+		{
+			FGRUCellInstance(const FGRUCellLayer& InGRUCellLayer);
+
+			virtual void SetMaxBatchSize(const uint32 MaxBatchSize) override final;
+			virtual ELayerType GetLayerType() const override final { return ELayerType::GRUCell; }
+
+			const FGRUCellLayer& GRUCellLayer;
+			TSharedPtr<ILayerInstance> RememberInstance;
+			TSharedPtr<ILayerInstance> UpdateInstance;
+			TSharedPtr<ILayerInstance> ActivationInstance;
+			TArray<float> RememberGateBuffer;
+			TArray<float> UpdateGateBuffer;
+			TArray<float> ActivationGateBuffer;
+			TArray<float> InputMaskBuffer;
+		};
+
+		struct FGRUCellLayer : public ILayer
+		{
+			virtual TSharedPtr<ILayerInstance> MakeInstance() const { return MakeShared<FGRUCellInstance>(*this); };
+			virtual ELayerType GetLayerType() const override final { return ELayerType::GRUCell; }
+			virtual uint32 GetInputSize() const override final { return InputSize + OutputSize; }
+			virtual uint32 GetOutputSize() const override final { return OutputSize + OutputSize; }
+
+			virtual void SerializationSize(uint64& InOutOffset) const override final
+			{
+				Serialization::Size(InOutOffset, InputSize);
+				Serialization::Size(InOutOffset, OutputSize);
+				Serialization::Size(InOutOffset, RememberLayer);
+				Serialization::Size(InOutOffset, UpdateLayer);
+				Serialization::Size(InOutOffset, ActivationLayer);
+			}
+
+			virtual void SerializationLoad(uint64& InOutOffset, TConstArrayView<uint8> Data) override final
+			{
+				Serialization::Load(InOutOffset, InputSize, Data);
+				Serialization::Load(InOutOffset, OutputSize, Data);
+				Serialization::Load(InOutOffset, RememberLayer, Data);
+				Serialization::Load(InOutOffset, UpdateLayer, Data);
+				Serialization::Load(InOutOffset, ActivationLayer, Data);
+			}
+
+			virtual void SerializationSave(uint64& InOutOffset, TArrayView<uint8> Data) const override final
+			{
+				Serialization::Save(InOutOffset, InputSize, Data);
+				Serialization::Save(InOutOffset, OutputSize, Data);
+				Serialization::Save(InOutOffset, RememberLayer, Data);
+				Serialization::Save(InOutOffset, UpdateLayer, Data);
+				Serialization::Save(InOutOffset, ActivationLayer, Data);
+			}
+
+			virtual void Evaluate(
+				ILayerInstance* Instance,
+				float* OutputBuffer,
+				const float* InputBuffer,
+				const uint32 BatchSize,
+				const uint32 OutputBufferSize,
+				const uint32 InputBufferSize,
+				const uint32 OutputBufferStride,
+				const uint32 InputBufferStride) override final
+			{
+				NNE_RUNTIME_BASIC_TRACE_SCOPE(NNE::RuntimeBasic::Private::FGRUCellLayer::Evaluate);
+				check(OutputBufferSize == GetOutputSize() && InputBufferSize == GetInputSize());
+				check(OutputBufferStride >= GetOutputSize() && InputBufferStride >= GetInputSize());
+				check(Instance && Instance->GetLayerType() == GetLayerType());
+
+				FGRUCellInstance* GRUCellInstance = StaticCast<FGRUCellInstance*>(Instance);
+
+				OperatorNanCheck(InputBuffer, BatchSize, InputBufferSize, InputBufferStride);
+
+				// Remember Gate
+
+				RememberLayer->Evaluate(
+					GRUCellInstance->RememberInstance.Get(),
+					GRUCellInstance->RememberGateBuffer.GetData(),
+					InputBuffer,
+					BatchSize,
+					OutputSize,
+					InputBufferSize,
+					OutputSize,
+					InputBufferStride);
+
+				// Update Gate
+
+				UpdateLayer->Evaluate(
+					GRUCellInstance->UpdateInstance.Get(),
+					GRUCellInstance->UpdateGateBuffer.GetData(),
+					InputBuffer,
+					BatchSize,
+					OutputSize,
+					InputBufferSize,
+					OutputSize,
+					InputBufferStride);
+
+				// Mask Input
+
+				OperatorGRUMaskInput(
+					GRUCellInstance->InputMaskBuffer.GetData(),
+					InputBuffer,
+					GRUCellInstance->RememberGateBuffer.GetData(),
+					BatchSize,
+					OutputSize,
+					InputSize,
+					InputSize + OutputSize,
+					InputBufferStride,
+					OutputSize);
+
+				// Activation Gate
+
+				ActivationLayer->Evaluate(
+					GRUCellInstance->ActivationInstance.Get(),
+					GRUCellInstance->ActivationGateBuffer.GetData(),
+					GRUCellInstance->InputMaskBuffer.GetData(),
+					BatchSize,
+					OutputSize,
+					InputSize + OutputSize,
+					OutputSize,
+					InputSize + OutputSize);
+
+				// Compute Output
+
+				OperatorGRUCellUpdateOutput(
+					OutputBuffer,
+					InputBuffer,
+					GRUCellInstance->UpdateGateBuffer.GetData(),
+					GRUCellInstance->ActivationGateBuffer.GetData(),
+					BatchSize,
+					OutputSize,
+					InputSize,
+					OutputBufferStride,
+					InputBufferStride,
+					OutputSize,
+					OutputSize);
+
+				OperatorNanCheck(OutputBuffer, BatchSize, OutputBufferSize, OutputBufferStride);
+			}
+
+			uint32 InputSize = 0;
+			uint32 OutputSize = 0;
+			TSharedPtr<ILayer> RememberLayer;
+			TSharedPtr<ILayer> UpdateLayer;
+			TSharedPtr<ILayer> ActivationLayer;
+		};
+
+		FGRUCellInstance::FGRUCellInstance(const FGRUCellLayer& InGRUCellLayer)
+			: GRUCellLayer(InGRUCellLayer)
+		{
+			RememberInstance = GRUCellLayer.RememberLayer->MakeInstance();
+			UpdateInstance = GRUCellLayer.UpdateLayer->MakeInstance();
+			ActivationInstance = GRUCellLayer.ActivationLayer->MakeInstance();
+		}
+
+		void FGRUCellInstance::SetMaxBatchSize(const uint32 MaxBatchSize)
+		{
+			NNE_RUNTIME_BASIC_TRACE_SCOPE(NNE::RuntimeBasic::Private::FGRUCellInstance::SetMaxBatchSize);
+
+			if (RememberInstance) { RememberInstance->SetMaxBatchSize(MaxBatchSize); }
+			if (UpdateInstance) { UpdateInstance->SetMaxBatchSize(MaxBatchSize); }
+			if (ActivationInstance) { ActivationInstance->SetMaxBatchSize(MaxBatchSize); }
+
+			RememberGateBuffer.SetNumUninitialized(MaxBatchSize * GRUCellLayer.OutputSize, EAllowShrinking::No);
+			UpdateGateBuffer.SetNumUninitialized(MaxBatchSize * GRUCellLayer.OutputSize, EAllowShrinking::No);
+			ActivationGateBuffer.SetNumUninitialized(MaxBatchSize * GRUCellLayer.OutputSize, EAllowShrinking::No);
+			InputMaskBuffer.SetNumUninitialized(MaxBatchSize * (GRUCellLayer.InputSize + GRUCellLayer.OutputSize), EAllowShrinking::No);
+		}
+
+
+		//--------------------------------------------------------------------------
+
+		struct FConv1dLayer;
+
+		struct FConv1dInstance : public ILayerInstance
+		{
+			FConv1dInstance(const FConv1dLayer& InConv1dLayer);
+
+			void SetMaxBatchSize(const uint32 MaxBatchSize) override final;
+			virtual ELayerType GetLayerType() const override final { return ELayerType::Conv1d; }
+
+			const FConv1dLayer& Conv1dLayer;
+			TSharedPtr<ILayerInstance> SubLayerInstance;
+			TArray<float> SubLayerOutputBuffer;
+		};
+
+		struct FConv1dLayer : public ILayer
+		{
+			virtual TSharedPtr<ILayerInstance> MakeInstance() const { return MakeShared<FConv1dInstance>(*this); };
+			virtual ELayerType GetLayerType() const override final { return ELayerType::Conv1d; }
+			virtual uint32 GetInputSize() const override final { return SubLayer->GetInputSize(); }
+			virtual uint32 GetOutputSize() const override final 
+			{ 
+				uint32 OutputLength = InputLength + 2 * Padding - KernelSize + 1;
+				return OutputLength * OutChannels;
+			}
+			uint32 GetPaddingMode() const { return static_cast<uint32_t>(PaddingMode); }
+			
+			void SerializationLoadPaddingMode(uint64& InOutOffset, TConstArrayView<uint8> Data) 
+			{
+				uint32 LoadedMode;
+				Serialization::Load(InOutOffset, LoadedMode, Data);
+				PaddingMode = static_cast<FModelBuilder::EPaddingMode>(LoadedMode);
+			}
+
+			virtual void SerializationSize(uint64& InOutOffset) const override final
+			{
+				Serialization::Size(InOutOffset, InputLength);
+				Serialization::Size(InOutOffset, InChannels);
+				Serialization::Size(InOutOffset, OutChannels);
+				Serialization::Size(InOutOffset, KernelSize);
+				Serialization::Size(InOutOffset, Padding);
+				Serialization::Size(InOutOffset, GetPaddingMode());
+				Serialization::Size(InOutOffset, Weights);
+				Serialization::Size(InOutOffset, Biases);
+				Serialization::Size(InOutOffset, SubLayer);
+			}
+
+			virtual void SerializationLoad(uint64& InOutOffset, TConstArrayView<uint8> Data) override final
+			{
+				Serialization::Load(InOutOffset, InputLength, Data);
+				Serialization::Load(InOutOffset, InChannels, Data);
+				Serialization::Load(InOutOffset, OutChannels, Data);
+				Serialization::Load(InOutOffset, KernelSize, Data);
+				Serialization::Load(InOutOffset, Padding, Data);
+				SerializationLoadPaddingMode(InOutOffset, Data);
+				Serialization::Load(InOutOffset, Weights, Data, KernelSize * InChannels * OutChannels);
+				Serialization::Load(InOutOffset, Biases, Data, OutChannels);
+				Serialization::Load(InOutOffset, SubLayer, Data);
+			}
+
+			virtual void SerializationSave(uint64& InOutOffset, TArrayView<uint8> Data) const override final
+			{
+				Serialization::Save(InOutOffset, InputLength, Data);
+				Serialization::Save(InOutOffset, InChannels, Data);
+				Serialization::Save(InOutOffset, OutChannels, Data);
+				Serialization::Save(InOutOffset, KernelSize, Data);
+				Serialization::Save(InOutOffset, Padding, Data);
+				Serialization::Save(InOutOffset, GetPaddingMode(), Data);
+				Serialization::Save(InOutOffset, Weights, Data);
+				Serialization::Save(InOutOffset, Biases, Data);
+				Serialization::Save(InOutOffset, SubLayer, Data);
+			}
+
+			virtual void Evaluate(
+				ILayerInstance* Instance,
+				float* OutputBuffer,
+				const float* InputBuffer,
+				const uint32 BatchSize,
+				const uint32 OutputBufferSize,
+				const uint32 InputBufferSize,
+				const uint32 OutputBufferStride,
+				const uint32 InputBufferStride) override final
+			{
+				NNE_RUNTIME_BASIC_TRACE_SCOPE(NNE::RuntimeBasic::Private::FConv1dLayer::Evaluate);
+				check(OutputBufferSize == GetOutputSize() && InputBufferSize == GetInputSize());
+				check(OutputBufferStride >= GetOutputSize() && InputBufferStride >= GetInputSize());
+				check(Instance && Instance->GetLayerType() == GetLayerType());
+
+				FConv1dInstance* Conv1dLayerInstance = StaticCast<FConv1dInstance*>(Instance);
+
+				OperatorNanCheck(InputBuffer, BatchSize, InputBufferSize, InputBufferStride);
+
+				SubLayer->Evaluate(
+					Conv1dLayerInstance->SubLayerInstance.Get(),
+					Conv1dLayerInstance->SubLayerOutputBuffer.GetData(),
+					InputBuffer,
+					BatchSize,
+					SubLayer->GetOutputSize(),
+					SubLayer->GetInputSize(),
+					SubLayer->GetOutputSize(), 
+					SubLayer->GetInputSize());
+
+				OperatorConv1d(
+					OutputBuffer,
+					Conv1dLayerInstance->SubLayerOutputBuffer.GetData(),
+					Weights.GetData(),
+					Biases.GetData(),
+					BatchSize,
+					InChannels,
+					OutChannels,
+					InputLength,
+					KernelSize,
+					Padding,
+					PaddingMode,
+					OutputBufferStride,
+					InputLength * InChannels);
+
+				OperatorNanCheck(OutputBuffer, BatchSize, OutputBufferSize, OutputBufferStride);
+			}
+			uint32 InputLength = 0, InChannels = 0, OutChannels = 0, KernelSize = 0, Padding = 0;
+			FModelBuilder::EPaddingMode PaddingMode;
+			TConstArrayView<float> Weights, Biases;
+			TSharedPtr<ILayer> SubLayer;
+		};
+
+		FConv1dInstance::FConv1dInstance(const FConv1dLayer& InConv1dLayer) : Conv1dLayer(InConv1dLayer)
+		{
+			SubLayerInstance = Conv1dLayer.SubLayer->MakeInstance();
+		}
+
+		void FConv1dInstance::SetMaxBatchSize(const uint32 MaxBatchSize)
+		{
+			NNE_RUNTIME_BASIC_TRACE_SCOPE(NNE::RuntimeBasic::Private::FConv1dLayerInstance::SetMaxBatchSize);
+			SubLayerInstance->SetMaxBatchSize(MaxBatchSize);
+			SubLayerOutputBuffer.SetNumUninitialized(MaxBatchSize * Conv1dLayer.SubLayer->GetOutputSize(), EAllowShrinking::No);
+		}
+		//--------------------------------------------------------------------------
+
+		struct FConv2dLayer;
+
+		struct FConv2dInstance : public ILayerInstance
+		{
+			FConv2dInstance(const FConv2dLayer& InConv2dLayer);
+
+			void SetMaxBatchSize(const uint32 MaxBatchSize) override final;
+			virtual ELayerType GetLayerType() const override final { return ELayerType::Conv2d; }
+
+			const FConv2dLayer& Conv2dLayer;
+			TSharedPtr<ILayerInstance> SubLayerInstance;
+			TArray<float> SubLayerOutputBuffer;
+		};
+
+		struct FConv2dLayer : public ILayer
+		{
+			virtual TSharedPtr<ILayerInstance> MakeInstance() const { return MakeShared<FConv2dInstance>(*this); };
+			virtual ELayerType GetLayerType() const override final { return ELayerType::Conv2d; }
+			virtual uint32 GetInputSize() const override final { return SubLayer->GetInputSize(); }
+			virtual uint32 GetOutputSize() const override final
+			{
+				uint32 OutputHeight = (InputHeight + 2 * Padding - KernelSize) / Stride + 1;
+				uint32 OutputWidth = (InputWidth + 2 * Padding - KernelSize) / Stride + 1;
+				return OutputHeight * OutputWidth * OutChannels;
+			}
+			uint32 GetPaddingMode() const { return static_cast<uint32_t>(PaddingMode); }
+
+			void SerializationLoadPaddingMode(uint64& InOutOffset, TConstArrayView<uint8> Data)
+			{
+				uint32 LoadedMode;
+				Serialization::Load(InOutOffset, LoadedMode, Data);
+				PaddingMode = static_cast<FModelBuilder::EPaddingMode>(LoadedMode);
+			}
+
+			virtual void SerializationSize(uint64& InOutOffset) const override final
+			{
+				Serialization::Size(InOutOffset, InputHeight);
+				Serialization::Size(InOutOffset, InputWidth);
+				Serialization::Size(InOutOffset, InChannels);
+				Serialization::Size(InOutOffset, OutChannels);
+				Serialization::Size(InOutOffset, KernelSize);
+				Serialization::Size(InOutOffset, Stride);
+				Serialization::Size(InOutOffset, Padding);
+				Serialization::Size(InOutOffset, GetPaddingMode());
+				Serialization::Size(InOutOffset, Weights);
+				Serialization::Size(InOutOffset, Biases);
+				Serialization::Size(InOutOffset, SubLayer);
+			}
+
+			virtual void SerializationLoad(uint64& InOutOffset, TConstArrayView<uint8> Data) override final
+			{
+				Serialization::Load(InOutOffset, InputHeight, Data);
+				Serialization::Load(InOutOffset, InputWidth, Data);
+				Serialization::Load(InOutOffset, InChannels, Data);
+				Serialization::Load(InOutOffset, OutChannels, Data);
+				Serialization::Load(InOutOffset, KernelSize, Data);
+				Serialization::Load(InOutOffset, Stride, Data);
+				Serialization::Load(InOutOffset, Padding, Data);
+				SerializationLoadPaddingMode(InOutOffset, Data);
+				Serialization::Load(InOutOffset, Weights, Data, KernelSize * KernelSize * InChannels * OutChannels);
+				Serialization::Load(InOutOffset, Biases, Data, OutChannels);
+				Serialization::Load(InOutOffset, SubLayer, Data);
+			}
+
+			virtual void SerializationSave(uint64& InOutOffset, TArrayView<uint8> Data) const override final
+			{
+				Serialization::Save(InOutOffset, InputHeight, Data);
+				Serialization::Save(InOutOffset, InputWidth, Data);
+				Serialization::Save(InOutOffset, InChannels, Data);
+				Serialization::Save(InOutOffset, OutChannels, Data);
+				Serialization::Save(InOutOffset, KernelSize, Data);
+				Serialization::Save(InOutOffset, Stride, Data);
+				Serialization::Save(InOutOffset, Padding, Data);
+				Serialization::Save(InOutOffset, GetPaddingMode(), Data);
+				Serialization::Save(InOutOffset, Weights, Data);
+				Serialization::Save(InOutOffset, Biases, Data);
+				Serialization::Save(InOutOffset, SubLayer, Data);
+			}
+
+			virtual void Evaluate(
+				ILayerInstance* Instance,
+				float* OutputBuffer,
+				const float* InputBuffer,
+				const uint32 BatchSize,
+				const uint32 OutputBufferSize,
+				const uint32 InputBufferSize,
+				const uint32 OutputBufferStride,
+				const uint32 InputBufferStride) override final
+			{
+				NNE_RUNTIME_BASIC_TRACE_SCOPE(NNE::RuntimeBasic::Private::FConv2dLayer::Evaluate);
+				check(OutputBufferSize == GetOutputSize() && InputBufferSize == GetInputSize());
+				check(OutputBufferStride >= GetOutputSize() && InputBufferStride >= GetInputSize());
+				check(Instance && Instance->GetLayerType() == GetLayerType());
+
+				FConv2dInstance* Conv2dLayerInstance = StaticCast<FConv2dInstance*>(Instance);
+
+				OperatorNanCheck(InputBuffer, BatchSize, InputBufferSize, InputBufferStride);
+
+				SubLayer->Evaluate(
+					Conv2dLayerInstance->SubLayerInstance.Get(),
+					Conv2dLayerInstance->SubLayerOutputBuffer.GetData(),
+					InputBuffer,
+					BatchSize,
+					SubLayer->GetOutputSize(),
+					SubLayer->GetInputSize(),
+					SubLayer->GetOutputSize(),
+					SubLayer->GetInputSize());
+
+				OperatorConv2d(
+					OutputBuffer,
+					Conv2dLayerInstance->SubLayerOutputBuffer.GetData(),
+					Weights.GetData(),
+					Biases.GetData(),
+					BatchSize,
+					InChannels,
+					OutChannels,
+					InputHeight,
+					InputWidth,
+					KernelSize,
+					Stride,
+					Padding,
+					PaddingMode,
+					OutputBufferStride,
+					InputHeight * InputWidth * InChannels);
+
+				OperatorNanCheck(OutputBuffer, BatchSize, OutputBufferSize, OutputBufferStride);
+			}
+			uint32 InputHeight = 0, InputWidth = 0, InChannels = 0, OutChannels = 0, KernelSize = 0, Stride = 0, Padding = 0;
+			FModelBuilder::EPaddingMode PaddingMode;
+			TConstArrayView<float> Weights, Biases;
+			TSharedPtr<ILayer> SubLayer;
+		};
+
+		FConv2dInstance::FConv2dInstance(const FConv2dLayer& InConv2dLayer) : Conv2dLayer(InConv2dLayer)
+		{
+			SubLayerInstance = Conv2dLayer.SubLayer->MakeInstance();
+		}
+
+		void FConv2dInstance::SetMaxBatchSize(const uint32 MaxBatchSize)
+		{
+			NNE_RUNTIME_BASIC_TRACE_SCOPE(NNE::RuntimeBasic::Private::FConv2dLayerInstance::SetMaxBatchSize);
+			SubLayerInstance->SetMaxBatchSize(MaxBatchSize);
+			SubLayerOutputBuffer.SetNumUninitialized(MaxBatchSize * Conv2dLayer.SubLayer->GetOutputSize(), EAllowShrinking::No);
+		}
+
 		//--------------------------------------------------------------------------
 		// Layer Serialization
 		//--------------------------------------------------------------------------
@@ -4755,6 +5508,9 @@ namespace UE::NNE::RuntimeBasic
 					case ELayerType::Slice: OutLayer = MakeShared<FSliceLayer>(); break;
 					case ELayerType::Residual: OutLayer = MakeShared<FResidualLayer>(); break;
 					case ELayerType::FiLM: OutLayer = MakeShared<FFiLMLayer>(); break;
+					case ELayerType::GRUCell: OutLayer = MakeShared<FGRUCellLayer>(); break;
+					case ELayerType::Conv1d: OutLayer = MakeShared<FConv1dLayer>(); break;
+					case ELayerType::Conv2d: OutLayer = MakeShared<FConv2dLayer>(); break;
 					default: checkf(false, TEXT("Unknown Layer Id %i"), LayerTypeId);
 					}
 				}
@@ -5633,6 +6389,44 @@ namespace UE::NNE::RuntimeBasic
 			MakeLinearLayer(MemoryNum, OutputNum, LinearLayerSettings));
 	}
 
+
+	FModelBuilderElement FModelBuilder::MakeGRUCell(
+		const uint32 InputNum,
+		const uint32 OutputNum,
+		const FModelBuilderElement& RememberLayer,
+		const FModelBuilderElement& UpdateLayer,
+		const FModelBuilderElement& ActivationLayer)
+	{
+		check(RememberLayer.GetInputSize() == InputNum + OutputNum);
+		check(RememberLayer.GetOutputSize() == OutputNum);
+		check(UpdateLayer.GetInputSize() == InputNum + OutputNum);
+		check(UpdateLayer.GetOutputSize() == OutputNum);
+		check(ActivationLayer.GetInputSize() == InputNum + OutputNum);
+		check(ActivationLayer.GetOutputSize() == OutputNum);
+
+		TSharedPtr<Private::FGRUCellLayer> CellLayer = MakeShared<Private::FGRUCellLayer>();
+		CellLayer->InputSize = InputNum;
+		CellLayer->OutputSize = OutputNum;
+		CellLayer->RememberLayer = RememberLayer.Layer;
+		CellLayer->UpdateLayer = UpdateLayer.Layer;
+		CellLayer->ActivationLayer = ActivationLayer.Layer;
+
+		return StaticCastSharedPtr<Private::ILayer>(CellLayer);
+	}
+
+	FModelBuilderElement FModelBuilder::MakeGRUCellLayer(
+		const uint32 InputNum,
+		const uint32 OutputNum,
+		const FLinearLayerSettings& LinearLayerSettings)
+	{
+		return MakeGRUCell(
+			InputNum,
+			OutputNum,
+			MakeLinearLayer(InputNum + OutputNum, OutputNum, LinearLayerSettings),
+			MakeLinearLayer(InputNum + OutputNum, OutputNum, LinearLayerSettings),
+			MakeLinearLayer(InputNum + OutputNum, OutputNum, LinearLayerSettings));
+	}
+
 	FModelBuilderElement FModelBuilder::MakeMemoryBackbone(
 		const uint32 MemoryNum,
 		const FModelBuilderElement& Prefix,
@@ -5903,6 +6697,66 @@ namespace UE::NNE::RuntimeBasic
 		Layer->ConditionLayer = Condition.Layer;
 		Layer->PostfixLayer = Postfix.Layer;
 		return StaticCastSharedPtr<Private::ILayer>(Layer);
+	}
+
+	FModelBuilderElement FModelBuilder::MakeConv1d(
+		const uint32 InputLength,
+		const uint32 InChannels,
+		const uint32 OutChannels,
+		const uint32 KernelSize,
+		const uint32 Padding,
+		const EPaddingMode PaddingMode,
+		const TConstArrayView<float> Weights,
+		const TConstArrayView<float> Biases,
+		const FModelBuilderElement& SubLayer)
+	{
+		check(Weights.Num() == InChannels * OutChannels * KernelSize);
+		check(Biases.Num() == OutChannels);
+
+		const TSharedPtr<Private::FConv1dLayer> Conv1dLayer = MakeShared<Private::FConv1dLayer>();
+		Conv1dLayer->InputLength = InputLength;
+		Conv1dLayer->InChannels = InChannels;
+		Conv1dLayer->OutChannels = OutChannels;
+		Conv1dLayer->KernelSize = KernelSize;
+		Conv1dLayer->Padding = Padding;
+		Conv1dLayer->PaddingMode = PaddingMode;
+		Conv1dLayer->Weights = Weights;
+		Conv1dLayer->Biases = Biases;
+		Conv1dLayer->SubLayer = SubLayer.Layer;
+		
+		return StaticCastSharedPtr<Private::ILayer>(Conv1dLayer);
+	}
+
+	FModelBuilderElement FModelBuilder::MakeConv2d(
+		const uint32 InputHeight,
+		const uint32 InputWidth,
+		const uint32 InChannels,
+		const uint32 OutChannels,
+		const uint32 KernelSize,
+		const uint32 Stride,
+		const uint32 Padding,
+		const EPaddingMode PaddingMode,
+		const TConstArrayView<float> Weights,
+		const TConstArrayView<float> Biases,
+		const FModelBuilderElement& SubLayer)
+	{
+		check(Weights.Num() == InChannels * OutChannels * KernelSize * KernelSize);
+		check(Biases.Num() == OutChannels);
+
+		const TSharedPtr<Private::FConv2dLayer> Conv2dLayer = MakeShared<Private::FConv2dLayer>();
+		Conv2dLayer->InputHeight = InputHeight;
+		Conv2dLayer->InputWidth = InputWidth;
+		Conv2dLayer->InChannels = InChannels;
+		Conv2dLayer->OutChannels = OutChannels;
+		Conv2dLayer->KernelSize = KernelSize;
+		Conv2dLayer->Stride = Stride;
+		Conv2dLayer->Padding = Padding;
+		Conv2dLayer->PaddingMode = PaddingMode;
+		Conv2dLayer->Weights = Weights;
+		Conv2dLayer->Biases = Biases;
+		Conv2dLayer->SubLayer = SubLayer.Layer;
+
+		return StaticCastSharedPtr<Private::ILayer>(Conv2dLayer);
 	}
 
 	void FModelBuilder::Reset()

@@ -11,6 +11,8 @@
 #include "Misc/Paths.h"
 #include "VectorTypes.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(CameraCalibration)
+
 void UCameraCalibration::PostInitProperties()
 {
 	Super::PostInitProperties();
@@ -329,6 +331,14 @@ void UCameraCalibration::CreateLensFileForCalibration(const FCameraCalibration& 
 	CameraCalibration.LensFile->AddDistortionPoint(Focus, Zoom, DistortionInfo, FocalLengthInfo);
 	CameraCalibration.LensFile->AddImageCenterPoint(Focus, Zoom, ImageCenterInfo);
 	CameraCalibration.LensFile->AddNodalOffsetPoint(Focus, Zoom, NodalPointOffset);
+
+	// Add MetaData
+	if (UPackage* AssetPackage = CameraCalibration.LensFile->GetPackage())
+	{
+#if WITH_METADATA
+		AssetPackage->GetMetaData().SetValue(CameraCalibration.LensFile, TEXT("CameraId"), *InCalibration.CameraId);
+#endif
+	}
 
 	CameraCalibration.LensFile->MarkPackageDirty();
 	FAssetRegistryModule::AssetCreated(CameraCalibration.LensFile);

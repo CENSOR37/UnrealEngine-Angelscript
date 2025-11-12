@@ -23,7 +23,7 @@ bool FRigUnit_DynamicHierarchyBase::IsValidToRunInContext(
 
 	if(bAllowOnlyConstructionEvent)
 	{
-		if(!InExecuteContext.IsRunningConstructionEvent())
+		if(!InExecuteContext.IsRunningAConstructionEvent())
 		{
 			if(OutErrorMessage)
 			{
@@ -215,7 +215,7 @@ FRigUnit_SwitchParent_Execute()
 		default:
 		{
 			FString FailureReason;
-			static const FNoDependenciesProvider NoDependencyProvider;
+			static const FEmptyRigDependenciesProvider NoDependencyProvider;
 			if(!ExecuteContext.Hierarchy->SwitchToParent(ChildElement, ParentElement, false, true, NoDependencyProvider, &FailureReason))
 			{
 				if(!FailureReason.IsEmpty())
@@ -225,8 +225,8 @@ FRigUnit_SwitchParent_Execute()
 				return;
 			}
 
-			// during construction event also change the initial weights
-			if(ExecuteContext.IsRunningConstructionEvent())
+			// during construction and post-construction events also change the initial weights
+			if(ExecuteContext.IsRunningAConstructionEvent())
 			{
 				if(!ExecuteContext.Hierarchy->SwitchToParent(ChildElement, ParentElement, true, true, NoDependencyProvider, &FailureReason))
 				{
@@ -299,8 +299,8 @@ FRigUnit_HierarchySetParentWeights_Execute()
 
 	ExecuteContext.Hierarchy->SetParentWeightArray(ChildElement, Weights, false, true);
 
-	// during construction event also change the initial weights
-	if(ExecuteContext.IsRunningConstructionEvent())
+	// during construction and post-construction events also change the initial weights
+	if(ExecuteContext.IsRunningAConstructionEvent())
 	{
 		ExecuteContext.Hierarchy->SetParentWeightArray(ChildElement, Weights, true, true);
 	}
@@ -340,14 +340,16 @@ FRigUnit_HierarchyImportFromSkeleton_Execute()
 		
 		USkeleton* Skeleton = nullptr;
 		const FReferenceSkeleton* ReferenceSkeleton = nullptr;
+		USkeletalMesh* SkeletalMesh = nullptr;
 
 		const USkeletalMeshComponent* SkelMeshComponent = ExecuteContext.UnitContext.DataSourceRegistry->RequestSource<USkeletalMeshComponent>(UControlRig::OwnerComponent);
 		if (SkelMeshComponent != nullptr)
 		{
 			if (SkelMeshComponent->GetSkeletalMeshAsset())
 			{
-				Skeleton = SkelMeshComponent->GetSkeletalMeshAsset()->GetSkeleton();
-				ReferenceSkeleton = &SkelMeshComponent->GetSkeletalMeshAsset()->GetRefSkeleton();
+				SkeletalMesh = SkelMeshComponent->GetSkeletalMeshAsset();
+				Skeleton = SkeletalMesh->GetSkeleton();
+				ReferenceSkeleton = &SkeletalMesh->GetRefSkeleton();
 			}
 		}
 		else
@@ -390,16 +392,20 @@ FRigUnit_HierarchyImportFromSkeleton_Execute()
 				Items = Controller->ImportBones(FilteredBoneInfos, FilteredBoneTransforms, NameSpace, false, false, false, false);
 			}
 
-			if(bIncludeCurves && Skeleton != nullptr)
+			if(bIncludeCurves)
 			{
-				Items.Append(Controller->ImportCurves(Skeleton, NameSpace, false, false, false));
-			}
-			if(bIncludeMeshSockets && SkelMeshComponent != nullptr)
-			{
-				if(USkeletalMesh* SkeletalMesh = SkelMeshComponent->GetSkeletalMeshAsset())
+				if (SkeletalMesh)
 				{
-					Items.Append(Controller->ImportSocketsFromSkeletalMesh(SkeletalMesh, NameSpace, false, false, false));
+					Items.Append(Controller->ImportCurvesFromSkeletalMesh(SkeletalMesh, NameSpace, false, false, false));
 				}
+				else if (Skeleton)
+				{
+					Items.Append(Controller->ImportCurves(Skeleton, NameSpace, false, false, false));
+				}
+			}
+			if(bIncludeMeshSockets && SkeletalMesh != nullptr)
+			{
+				Items.Append(Controller->ImportSocketsFromSkeletalMesh(SkeletalMesh, NameSpace, false, false, false));
 			}
 		}
 	}
@@ -484,11 +490,13 @@ FTransform FRigUnit_HierarchyAddControlElement::ProjectOffsetTransform(const FTr
 void FRigUnit_HierarchyAddControl_Settings::ConfigureFrom(const FRigControlElement* InControlElement, const FRigControlSettings& InSettings)
 {
 	DisplayName = InSettings.DisplayName;
+	bSelectable = InSettings.AnimationType != ERigControlAnimationType::VisualCue;
 }
 
 void FRigUnit_HierarchyAddControl_Settings::Configure(FRigControlSettings& OutSettings) const
 {
 	OutSettings.DisplayName = DisplayName;
+	OutSettings.AnimationType = bSelectable ? ERigControlAnimationType::AnimationControl : ERigControlAnimationType::VisualCue;
 }
 
 void FRigUnit_HierarchyAddControl_ShapeSettings::ConfigureFrom(const FRigControlElement* InControlElement, const FRigControlSettings& InSettings)
@@ -516,7 +524,10 @@ void FRigUnit_HierarchyAddControl_ProxySettings::ConfigureFrom(const FRigControl
 
 void FRigUnit_HierarchyAddControl_ProxySettings::Configure(FRigControlSettings& OutSettings) const
 {
-	OutSettings.AnimationType = bIsProxy ? ERigControlAnimationType::ProxyControl : ERigControlAnimationType::AnimationControl;
+	if (bIsProxy)
+	{
+		OutSettings.AnimationType = ERigControlAnimationType::ProxyControl;
+	}
 	OutSettings.DrivenControls = DrivenControls;
 	OutSettings.ShapeVisibility = ShapeVisibility;
 }
@@ -1526,10 +1537,22 @@ FRigUnit_HierarchySetShapeSettings_Execute()
 	{
 		if(FRigControlElement* ControlElement = Hierarchy->Find<FRigControlElement>(Item))
 		{
-			ControlElement->Settings.bShapeVisible = Settings.bVisible;
-			ControlElement->Settings.ShapeColor = Settings.Color;
-			ControlElement->Settings.ShapeName = Settings.Name;
-			Hierarchy->Notify(ERigHierarchyNotification::ControlSettingChanged, ControlElement);
+			FRigControlSettings& CurrentSettings = ControlElement->Settings;
+
+			const bool bNotifySettingsChanged =
+				CurrentSettings.bShapeVisible != Settings.bVisible ||
+				CurrentSettings.ShapeColor != Settings.Color ||
+				CurrentSettings.ShapeName != Settings.Name;
+
+			CurrentSettings.bShapeVisible = Settings.bVisible;
+			CurrentSettings.ShapeColor = Settings.Color;
+			CurrentSettings.ShapeName = Settings.Name;
+
+			if (bNotifySettingsChanged)
+			{
+				Hierarchy->Notify(ERigHierarchyNotification::ControlSettingChanged, ControlElement);
+			}
+			
 			Hierarchy->SetControlShapeTransformByIndex(ControlElement->GetIndex(), Settings.Transform, true, false);
 			Hierarchy->SetControlShapeTransformByIndex(ControlElement->GetIndex(), Settings.Transform, false, false);
 		}

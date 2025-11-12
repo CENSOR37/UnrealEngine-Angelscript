@@ -1136,8 +1136,22 @@ bool UBlueprintGeneratedClass::BuildCustomArrayPropertyListForPostConstruction(F
 				*CurrentArrayNodePtr = new FCustomPropertyListNode(ArrayProperty, ArrayValueIndex);
 				CustomPropertyListForPostConstruction.Add(*CurrentArrayNodePtr);
 
-				// Recursively gather up all struct fields that differ and assign to the array item value node's sub property list.
-				if (BuildCustomPropertyListForPostConstruction((*CurrentArrayNodePtr)->SubPropertyList, InnerStructProperty->Struct, ArrayPropertyValue, DefaultArrayPropertyValue))
+				UScriptStruct::ICppStructOps* CppStructOps = nullptr;
+				if (InnerStructProperty->Struct)
+				{
+					CppStructOps = InnerStructProperty->Struct->GetCppStructOps();
+				}
+
+				// Check if we should initialize using the full value (e.g. a USTRUCT with one or more non-reflected fields).
+				bool bIsIdentical = false;
+				const uint32 PortFlags = 0;
+				if (!CppStructOps || !CppStructOps->HasIdentical() || !CppStructOps->Identical(ArrayPropertyValue, DefaultArrayPropertyValue, PortFlags, bIsIdentical))
+				{
+					// Recursively gather up all struct fields that differ and assign to the array item value node's sub property list.
+					bIsIdentical = !BuildCustomPropertyListForPostConstruction((*CurrentArrayNodePtr)->SubPropertyList, InnerStructProperty->Struct, ArrayPropertyValue, DefaultArrayPropertyValue);
+				}
+
+				if (!bIsIdentical)
 				{
 					// Advance to the next node in the list.
 					CurrentArrayNodePtr = &(*CurrentArrayNodePtr)->PropertyListNext;
@@ -1958,7 +1972,11 @@ void UBlueprintGeneratedClass::DestroyPersistentUberGraphFrame(UObject* Obj, boo
 	{
 		UClass* ParentClass = GetSuperClass();
 		checkSlow(ParentClass);
-		ParentClass->DestroyPersistentUberGraphFrame(Obj);
+
+		if (IsValid(ParentClass))
+		{
+			ParentClass->DestroyPersistentUberGraphFrame(Obj);
+		}
 	}
 }
 
@@ -2170,6 +2188,12 @@ UClass* UBlueprintGeneratedClass::RegenerateClass(UClass* ClassToRegenerate, UOb
 			InheritableComponentHandler->PreloadAll();
 		}
 
+		// Make BPGC from a cooked package standalone so it doesn't get GCed
+		if (GEditor && bCooked)
+		{
+			SetFlags(RF_Standalone);
+		}
+
 		// If this is a cooked class, warn about any uncooked classes appearing above it in the inheritance hierarchy.
 		if(bCooked)
 		{
@@ -2307,6 +2331,9 @@ void UBlueprintGeneratedClass::Link(FArchive& Ar, bool bRelinkExistingProperties
 	}
 
 	AssembleReferenceTokenStream(true);
+
+	// If our parent class needs dynamic instancing, this class should also inherit that trait.
+	bNeedsDynamicSubobjectInstancing = bSupportsDynamicInstancedReference || GetSuperClass()->ShouldUseDynamicSubobjectInstancing();
 }
 
 void UBlueprintGeneratedClass::PurgeClass(bool bRecompilingOnLoad)
@@ -2886,11 +2913,6 @@ bool UBlueprintGeneratedClass::ArePropertyGuidsAvailable() const
 	}
 
 	return false;
-}
-
-bool UBlueprintGeneratedClass::SupportsDynamicInstancedReference() const
-{
-	return bSupportsDynamicInstancedReference;
 }
 
 FName UBlueprintGeneratedClass::FindPropertyNameFromGuid(const FGuid& PropertyGuid) const

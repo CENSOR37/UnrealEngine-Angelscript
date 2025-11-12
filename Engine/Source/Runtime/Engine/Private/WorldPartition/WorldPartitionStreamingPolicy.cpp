@@ -110,6 +110,7 @@ void UWorldPartitionStreamingPolicy::UpdateStreamingSources(bool bCanOptimizeUpd
 	if (!WorldPartition->CanStream())
 	{
 		CurrentState.StreamingSources.Reset();
+		UpdateStreamingSourcesHash = 0;
 		return;
 	}
 
@@ -394,10 +395,9 @@ void UWorldPartitionStreamingPolicy::UpdateStreamingStateInternal(const FUpdateS
 
 	OutTargetState.bUpdateServerEpoch = false;
 
-	check(InParams.World);
-	check(InParams.World->IsGameWorld());
 	check(InParams.FrameActivateCells.IsEmpty());
 	check(InParams.FrameLoadCells.IsEmpty());
+	check(InParams.FrameAnalysePerformanceCells.IsEmpty());
 	check(OutTargetState.IsEmpty());
 
 	FWorldPartitionStreamingContext Context(InParams.DataLayersLogicOperator, InParams.GetWorldDataLayersEffectiveStates(), InParams.PolicyUpdateStreamingStateEpoch);
@@ -407,11 +407,12 @@ void UWorldPartitionStreamingPolicy::UpdateStreamingStateInternal(const FUpdateS
 		// Reset frame cells to avoid reallocation at every Update call
 		InParams.FrameActivateCells.Reset();
 		InParams.FrameLoadCells.Reset();
+		InParams.FrameAnalysePerformanceCells.Reset();
 	};
 
 	if (InParams.bCanStream)
 	{
-		if (!InParams.bIsServer || InParams.bIsServerStreamingEnabled || AWorldPartitionReplay::IsPlaybackEnabled(InParams.World))
+		if (!InParams.bIsServer || InParams.bIsServerStreamingEnabled || InParams.bIsPlaybackEnabled)
 		{
 			// When world partition can't stream, all cells must be unloaded
 			if (InParams.RuntimeHash)
@@ -658,7 +659,24 @@ void UWorldPartitionStreamingPolicy::UpdateStreamingStateInternal(const FUpdateS
 
 	if (InParams.RuntimeHash)
 	{
-		OutTargetState.StreamingPerformance = InParams.RuntimeHash->GetStreamingPerformance(InParams.FrameActivateCells, OutTargetState.bBlockOnSlowStreaming);
+		if (!InParams.bMatchStarted)
+		{
+			OutTargetState.StreamingPerformance = EWorldPartitionStreamingPerformance::Good;
+			OutTargetState.bBlockOnSlowStreaming = false;
+		}
+		else
+		{
+			TRACE_CPUPROFILER_EVENT_SCOPE(UWorldPartitionStreamingPolicy::GetStreamingPerformance);
+			const TSet<const UWorldPartitionRuntimeCell*>& PendingAddToWorldCells = InParams.CurrentState.ActivatedCells.GetPendingAddToWorldCells();
+			for (const UWorldPartitionRuntimeCell* Cell : InParams.FrameActivateCells)
+			{
+				if (PendingAddToWorldCells.Contains(Cell) || !InParams.CurrentState.ActivatedCells.Contains(Cell))
+				{
+					InParams.FrameAnalysePerformanceCells.Add(Cell);
+				}
+			}
+			OutTargetState.StreamingPerformance = InParams.RuntimeHash->GetStreamingPerformance(InParams.FrameAnalysePerformanceCells, OutTargetState.bBlockOnSlowStreaming);
+		}
 	}
 }
 
@@ -1259,6 +1277,8 @@ UWorldPartitionStreamingPolicy::FUpdateStreamingStateParams::FUpdateStreamingSta
 	, bIsServerStreamingEnabled(InPolicy->GetOuterUWorldPartition()->IsServerStreamingEnabled())
 	, bIsServerStreamingOutEnabled(InPolicy->GetOuterUWorldPartition()->IsServerStreamingOutEnabled())
 	, bIsBlockingCausedByBadStreamingPerformance(InPolicy->IsInBlockTillLevelStreamingCompleted(true))
+	, bIsPlaybackEnabled(AWorldPartitionReplay::IsPlaybackEnabled(InPolicy->GetWorld()))
+	, bMatchStarted(InPolicy->GetWorld()->bMatchStarted)
 	, bShouldMergeStreamingSourceInfo(InPolicy->bShouldMergeStreamingSourceInfo)
 	, PolicyUpdateStreamingStateEpoch(InPolicy->UpdateStreamingStateCounter)
 	, DataLayersLogicOperator(InPolicy->GetOuterUWorldPartition()->GetDataLayersLogicOperator())
@@ -1267,9 +1287,11 @@ UWorldPartitionStreamingPolicy::FUpdateStreamingStateParams::FUpdateStreamingSta
 	, ServerDisallowedStreamingOutDataLayers(InPolicy->GetServerDisallowedStreamingOutDataLayers())
 	, FrameActivateCells(InPolicy->FrameActivateCells)
 	, FrameLoadCells(InPolicy->FrameLoadCells)
+	, FrameAnalysePerformanceCells(InPolicy->FrameAnalysePerformanceCells)
 	, WorldDataLayersEffectiveStatesRef(FWorldDataLayersEffectiveStatesAccessor::Get(InPolicy->GetOuterUWorldPartition()->GetTypedOuter<UWorld>()->GetWorldDataLayers()))
 {
 	check(IsInGameThread());
+	check(World->IsGameWorld());
 }
 
 UWorldPartitionStreamingPolicy::FUpdateStreamingStateParams& UWorldPartitionStreamingPolicy::FUpdateStreamingStateParams::SetRequiredWorldDataLayersEffectiveStatesCopy(bool bInRequiredEffectiveStatesCopy)

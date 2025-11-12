@@ -18,14 +18,28 @@
 #include "Widgets/Text/STextBlock.h"
 #endif
 
-
 #define LOCTEXT_NAMESPACE "UNiagaraLightRendererProperties"
 
+namespace NiagaraLightRendererPropertiesPrivate
+{
+	static FLinearColor GDefaultColor = FLinearColor::White;
+	static float GDefaultRadius = 0.0f;
+	static float GDefaultVolumetricScattering = 0.0f;
+}
+
 TArray<TWeakObjectPtr<UNiagaraLightRendererProperties>> UNiagaraLightRendererProperties::LightRendererPropertiesToDeferredInit;
+
+namespace NiagaraLightRendererPropertiesPrivate
+{
+	static const FName NAME_UniqueID("UniqueID");
+	static FNiagaraVariableBase GetUniqueIDVariable() { return FNiagaraVariableBase(FNiagaraTypeDefinition::GetIntDef(), NAME_UniqueID); }
+}
 
 UNiagaraLightRendererProperties::UNiagaraLightRendererProperties()
 	: bUseInverseSquaredFalloff(1)
 	, bAffectsTranslucency(0)
+	, bAllowMegaLights(0)
+	, bMegaLightsCastShadows(0)
 	, bAlphaScalesBrightness(0)
 	, RadiusScale(1.0f)
 	, DefaultExponent(1.0f)
@@ -50,6 +64,7 @@ void UNiagaraLightRendererProperties::PostLoad()
 	Super::PostLoad();
 	
 #if WITH_EDITORONLY_DATA
+	SourceMode = ValidateSourceMode(SourceMode);
 	ChangeToPositionBinding(PositionBinding);
 #endif
 	PostLoadBindings(ENiagaraRendererSourceDataMode::Particles);
@@ -99,6 +114,7 @@ void UNiagaraLightRendererProperties::PostEditChangeProperty(struct FPropertyCha
 /** The bindings depend on variables that are created during the NiagaraModule startup. However, the CDO's are build prior to this being initialized, so we defer setting these values until later.*/
 void UNiagaraLightRendererProperties::InitCDOPropertiesAfterModuleStartup()
 {
+
 	UNiagaraLightRendererProperties* CDO = CastChecked<UNiagaraLightRendererProperties>(UNiagaraLightRendererProperties::StaticClass()->GetDefaultObject());
 	CDO->PositionBinding = FNiagaraConstants::GetAttributeDefaultBinding(SYS_PARAM_PARTICLES_POSITION);
 	CDO->ColorBinding = FNiagaraConstants::GetAttributeDefaultBinding(SYS_PARAM_PARTICLES_COLOR);
@@ -109,6 +125,10 @@ void UNiagaraLightRendererProperties::InitCDOPropertiesAfterModuleStartup()
 	CDO->RendererVisibilityTagBinding = FNiagaraConstants::GetAttributeDefaultBinding(SYS_PARAM_PARTICLES_VISIBILITY_TAG);
 	CDO->SpecularScaleBinding = FNiagaraConstants::GetAttributeDefaultBinding(SYS_PARAM_PARTICLES_LIGHT_SPECULAR_SCALE);
 	CDO->DiffuseScaleBinding = FNiagaraConstants::GetAttributeDefaultBinding(SYS_PARAM_PARTICLES_LIGHT_DIFFUSE_SCALE);
+
+	NiagaraLightRendererPropertiesPrivate::GDefaultColor = FNiagaraConstants::GetAttributeWithDefaultValue(SYS_PARAM_PARTICLES_COLOR).GetValue<FLinearColor>();
+	NiagaraLightRendererPropertiesPrivate::GDefaultRadius = FNiagaraConstants::GetAttributeWithDefaultValue(SYS_PARAM_PARTICLES_LIGHT_RADIUS).GetValue<float>();
+	NiagaraLightRendererPropertiesPrivate::GDefaultVolumetricScattering = FNiagaraConstants::GetAttributeWithDefaultValue(SYS_PARAM_PARTICLES_LIGHT_VOLUMETRIC_SCATTERING).GetValue<float>();
 
 	for (TWeakObjectPtr<UNiagaraLightRendererProperties>& WeakLightRendererProperties : LightRendererPropertiesToDeferredInit)
 	{
@@ -196,6 +216,8 @@ void UNiagaraLightRendererProperties::CacheFromCompiledData(const FNiagaraDataSe
 {
 	UpdateSourceModeDerivates(SourceMode);
 
+	LightIdAccessor.Init(CompiledData, NiagaraLightRendererPropertiesPrivate::NAME_UniqueID);
+
 	InitParticleDataSetAccessor(PositionDataSetAccessor, CompiledData, PositionBinding);
 	InitParticleDataSetAccessor(ColorDataSetAccessor, CompiledData, ColorBinding);
 	InitParticleDataSetAccessor(RadiusDataSetAccessor, CompiledData, RadiusBinding);
@@ -205,6 +227,21 @@ void UNiagaraLightRendererProperties::CacheFromCompiledData(const FNiagaraDataSe
 	InitParticleDataSetAccessor(RendererVisibilityTagAccessor, CompiledData, RendererVisibilityTagBinding);
 	InitParticleDataSetAccessor(SpecularScaleAccessor, CompiledData, SpecularScaleBinding);
 	InitParticleDataSetAccessor(DiffuseScaleAccessor, CompiledData, DiffuseScaleBinding);
+}
+
+FLinearColor UNiagaraLightRendererProperties::GetDefaultColor()
+{
+	return NiagaraLightRendererPropertiesPrivate::GDefaultColor;
+}
+
+float UNiagaraLightRendererProperties::GetDefaultRadius()
+{
+	return NiagaraLightRendererPropertiesPrivate::GDefaultRadius;
+}
+
+float UNiagaraLightRendererProperties::GetDefaultVolumetricScattering()
+{
+	return NiagaraLightRendererPropertiesPrivate::GDefaultVolumetricScattering;
 }
 
 void UNiagaraLightRendererProperties::UpdateSourceModeDerivates(ENiagaraRendererSourceDataMode InSourceMode, bool bFromPropertyEdit)
@@ -229,6 +266,16 @@ bool UNiagaraLightRendererProperties::PopulateRequiredBindings(FNiagaraParameter
 }
 
 #if WITH_EDITORONLY_DATA
+TArray<FNiagaraVariable> UNiagaraLightRendererProperties::GetBoundAttributes() const
+{
+	TArray<FNiagaraVariable> BoundAttributes = Super::GetBoundAttributes();
+
+	// UniqueID is needed by MegaLights to track light visibility
+	BoundAttributes.AddUnique(NiagaraLightRendererPropertiesPrivate::GetUniqueIDVariable());
+
+	return BoundAttributes;
+}
+
 const TArray<FNiagaraVariable>& UNiagaraLightRendererProperties::GetOptionalAttributes()
 {
 	static TArray<FNiagaraVariable> Attrs;

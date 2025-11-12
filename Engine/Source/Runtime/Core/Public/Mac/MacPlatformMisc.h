@@ -17,9 +17,8 @@ struct CORE_API FMacPlatformMisc : public FApplePlatformMisc
 	static void PlatformPreInit();
 	static void PlatformInit();
 	static void PlatformTearDown();
-	static void SetEnvironmentVar(const TCHAR* VariableName, const TCHAR* Value);
 
-	FORCEINLINE static constexpr int32 GetMaxPathLength()
+	UE_FORCEINLINE_HINT static constexpr int32 GetMaxPathLength()
 	{
 		return MAC_MAX_PATH;
 	}
@@ -39,7 +38,7 @@ struct CORE_API FMacPlatformMisc : public FApplePlatformMisc
 	static void NormalizePath(FString& InPath);
 	static void NormalizePath(FStringBuilderBase& InPath);
 	static FString GetPrimaryGPUBrand();
-	static struct FGPUDriverInfo GetGPUDriverInfo(const FString& DeviceDescription);
+	static struct FGPUDriverInfo GetGPUDriverInfo(const FString& DeviceDescription, bool bVerbose = true);
 	static void GetOSVersions( FString& out_OSVersionLabel, FString& out_OSSubVersionLabel );
 	static FString GetOSVersion();
 	static NSOperatingSystemVersion GetNSOperatingSystemVersion();
@@ -101,6 +100,11 @@ struct CORE_API FMacPlatformMisc : public FApplePlatformMisc
 	static bool IsRunningOnBattery();
 
 	static IPlatformChunkInstall* GetPlatformChunkInstall();
+
+	/**
+	 * Returns if A < B returns -1, if A > B returns 1, else A == B and returns 0.
+	 */
+	static int32 VersionCompare(const NSOperatingSystemVersion& VersionA, const NSOperatingSystemVersion& VersionB);
 
 	/**
 	 * Returns if current < target returns 1, if current > target returns 1, else current == target and returns 0.
@@ -230,7 +234,7 @@ struct CORE_API FMacPlatformMisc : public FApplePlatformMisc
 
 	static CGDisplayModeRef GetSupportedDisplayMode(CGDirectDisplayID DisplayID, uint32 Width, uint32 Height);
 
-	FORCEINLINE static void ChooseHDRDeviceAndColorGamut(uint32 DeviceId, uint32 DisplayNitLevel, EDisplayOutputFormat& OutputDevice, EDisplayColorGamut& ColorGamut)
+	inline static void ChooseHDRDeviceAndColorGamut(uint32 DeviceId, uint32 DisplayNitLevel, EDisplayOutputFormat& OutputDevice, EDisplayColorGamut& ColorGamut)
 	{
 		// ScRGB, 1000 or 2000 nits, DCI-P3
 		OutputDevice = DisplayNitLevel == 1000 ? EDisplayOutputFormat::HDR_ACES_1000nit_ScRGB : EDisplayOutputFormat::HDR_ACES_2000nit_ScRGB;

@@ -45,12 +45,16 @@
 #include "UObject/WeakObjectPtrTemplates.h"
 #include "UnrealEdGlobals.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(K2Node_GetSubsystem)
+
 class FArchive;
 class UEdGraph;
 
 // ************************************************************************************
 //    UK2Node_GetSubsystem
 // ************************************************************************************
+
+static FName SubsystemWorldContextPinName("WorldContext");
 
 void UK2Node_GetSubsystem::Serialize( FArchive& Ar )
 {
@@ -73,9 +77,9 @@ void UK2Node_GetSubsystem::Initialize( UClass* NodeClass )
 void UK2Node_GetSubsystem::AllocateDefaultPins()
 {
 	// If required add the world context pin
-	if (GetBlueprint()->ParentClass->HasMetaDataHierarchical(FBlueprintMetadata::MD_ShowWorldContextPin))
+	if (FBlueprintEditorUtils::ShouldShowWorldContextPin(GetBlueprint()))
 	{
-		CreatePin(EGPD_Input, UEdGraphSchema_K2::PC_Object, UObject::StaticClass(), TEXT("WorldContext"));
+		CreatePin(EGPD_Input, UEdGraphSchema_K2::PC_Object, UObject::StaticClass(), SubsystemWorldContextPinName);
 	}
 
 	// Add blueprint pin
@@ -88,6 +92,21 @@ void UK2Node_GetSubsystem::AllocateDefaultPins()
 	CreatePin(EGPD_Output, UEdGraphSchema_K2::PC_Object, (CustomClass ? (UClass*)CustomClass : USubsystem::StaticClass()), UEdGraphSchema_K2::PN_ReturnValue);
 
 	Super::AllocateDefaultPins();
+}
+
+FString UK2Node_GetSubsystem::GetPinMetaData(FName InPinName, FName InKey)
+{
+	FString MetaData = Super::GetPinMetaData(InPinName, InKey);
+
+	if (MetaData.IsEmpty())
+	{
+		if (InPinName == SubsystemWorldContextPinName && InKey == FBlueprintMetadata::MD_HidePinAssetPicker)
+		{
+			MetaData = TEXT("true");
+		}
+	}
+
+	return MetaData;
 }
 
 bool UK2Node_GetSubsystem::IsCompatibleWithGraph(const UEdGraph* TargetGraph) const
@@ -301,6 +320,7 @@ FText UK2Node_GetSubsystem::GetTooltipText() const
 	if (CustomClass)
 	{
 		FText SubsystemTypeText;
+		FText SubsystemNoteText;
 		if (CustomClass->IsChildOf<UGameInstanceSubsystem>())
 		{
 			SubsystemTypeText =  NSLOCTEXT("K2Node", "GetSubsystem_GameInstanceSubsystemTooltip", "GameInstance Subsystem");
@@ -315,12 +335,14 @@ FText UK2Node_GetSubsystem::GetTooltipText() const
 		}
 		else
 		{
-			SubsystemTypeText = NSLOCTEXT("K2Node", "GetSubsystem_LocalPlayerSubsystemTooltip", "LocalPlayer Subsystem");
+			SubsystemTypeText = NSLOCTEXT("K2Node", "GetSubsystem_LocalPlayerSubsystemTooltip_Label", "LocalPlayer Subsystem");
+			SubsystemNoteText = NSLOCTEXT("K2Node", "GetSubsystem_LocalPlayerSubsystemTooltip_Details", "\n\nNote: This will only be valid if there is an available local player to this object.");
 		}
-		return FText::FormatNamed(NSLOCTEXT("K2Node", "GetSubsystem_TooltipFormat", "Get {ClassName} ({SubsystemType})\n\n{ClassTooltip}"),
+		return FText::FormatNamed(NSLOCTEXT("K2Node", "GetSubsystem_TooltipFormat", "Get {ClassName} ({SubsystemType})\n\n{ClassTooltip}{SubsystemNote}"),
 			TEXT("ClassName"), CustomClass->GetDisplayNameText(),
 			TEXT("SubsystemType"), SubsystemTypeText,
-			TEXT("ClassTooltip"), CustomClass->GetToolTipText(/*bShortTooltip=*/ true));
+			TEXT("ClassTooltip"), CustomClass->GetToolTipText(/*bShortTooltip=*/ true),
+			TEXT("SubsystemNote"), SubsystemNoteText);
 	}
 
 	return NSLOCTEXT("K2Node", "GetSubsystem_InvalidSubsystemTypeTooltip", "Invalid Subsystem Type");
@@ -328,7 +350,7 @@ FText UK2Node_GetSubsystem::GetTooltipText() const
 
 UEdGraphPin* UK2Node_GetSubsystem::GetWorldContextPin() const
 {
-	UEdGraphPin* Pin = FindPin(TEXT("WorldContext"));
+	UEdGraphPin* Pin = FindPin(SubsystemWorldContextPinName);
 	check(Pin == NULL || Pin->Direction == EGPD_Input);
 	return Pin;
 }
@@ -492,7 +514,10 @@ FText UK2Node_GetSubsystemFromPC::GetTooltipText() const
 {
 	if (CustomClass)
 	{
-		return FText::FormatNamed(NSLOCTEXT("K2Node", "GetSubsystemFromPC_TooltipFormat", "Get {ClassName} from Player Controller"), TEXT("ClassName"), CustomClass->GetDisplayNameText());
+		return
+			FText::FormatNamed(NSLOCTEXT("K2Node", "GetSubsystemFromPC_TooltipFormat", "Get {ClassName} from Player Controller\n\n{ClassTooltip}"),
+			TEXT("ClassName"), CustomClass->GetDisplayNameText(),
+			TEXT("ClassTooltip"), CustomClass->GetToolTipText(/*bShortTooltip=*/ true));
 	}
 
 	return NSLOCTEXT("K2Node", "GetSubsystemFromPC_InvalidSubsystemTypeTooltip", "Invalid Subsystem Type");

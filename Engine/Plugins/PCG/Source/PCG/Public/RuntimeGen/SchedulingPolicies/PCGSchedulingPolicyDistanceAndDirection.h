@@ -8,6 +8,14 @@
 
 class IPCGGenSourceBase;
 
+UENUM()
+enum class EPCGSchedulingPolicyNetworkMode : uint8
+{
+	Client UMETA(ToolTip = "Considers generation sources that return true to IsLocal(). Can be used for standalone or listen server clients."),
+	Server UMETA(ToolTip = "Considers genration sources that return false to IsLocal(). Can be used for dedicated server only generation."),
+	All UMETA(ToolTip = "Considers all generation sources.")
+};
+
 /**
  * SchedulingPolicyDistanceAndDirection uses distance from the generating volume 
  * and alignment with view direction to choose the most important volumes to generate.
@@ -20,34 +28,26 @@ class UPCGSchedulingPolicyDistanceAndDirection : public UPCGSchedulingPolicyBase
 	GENERATED_BODY()
 
 public:
-	/** Calculate the runtime scheduling priority with respect to a Generation Source. Should return a value in the range [0, 1], where higher values will be scheduled sooner. */
+	//~ Begin UPCGSchedulingPolicyBase interface
 	virtual double CalculatePriority(const IPCGGenSourceBase* InGenSource, const FBox& GenerationBounds, bool bUse2DGrid) const override;
-
-	/** True if the generation source would consider the given bounds for generation. */
 	virtual bool ShouldGenerate(const IPCGGenSourceBase* InGenSource, const FBox& GenerationBounds, bool bUse2DGrid) const override;
-
-	/** True if the generation source would cull the given bounds. Only applies to bounds within the cleanup generation radius. */
 	virtual bool ShouldCull(const IPCGGenSourceBase* InGenSource, const FBox& GenerationBounds, bool bUse2DGrid) const override;
-
-	/** A SchedulingPolicy is equivalent to another SchedulingPolicy if they are the same (same ptr), or if they have the same type and parameter values. */
-	virtual bool IsEquivalent(const UPCGSchedulingPolicyBase* OtherSchedulingPolicy) const;
+	virtual bool CullsBasedOnDirection() const override { return bUseFrustumCulling; }
+	virtual bool IsEquivalent(const UPCGSchedulingPolicyBase* OtherSchedulingPolicy) const override;
+	//~ End UPCGSchedulingPolicyBase interface
 
 public:
 	/** Toggle whether or not distance is used to calculate the scheduling priority. */
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "RuntimeGeneration|Scheduling Policy Parameters", meta = (EditCondition = "bShouldDisplayProperties", EditConditionHides, HideEditConditionToggle))
 	bool bUseDistance = true;
 
-	/** Scalar value used to increase/decrease the impact of distance in the scheduling priority. */
-	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "RuntimeGeneration|Scheduling Policy Parameters", meta = (ClampMin = 0.0f, ClampMax = 1.0f, EditCondition = "bShouldDisplayProperties && bUseDistance", EditConditionHides))
-	float DistanceWeight = 1.0f;
-
 	/** Toggle whether or not direction is used to calculate the scheduling priority. */
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "RuntimeGeneration|Scheduling Policy Parameters", meta = (EditCondition = "bShouldDisplayProperties", EditConditionHides, HideEditConditionToggle))
 	bool bUseDirection = true;
 
 	/** Scalar value used to increase/decrease the impact of direction in the scheduling priority. */
-	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "RuntimeGeneration|Scheduling Policy Parameters", meta = (ClampMin = 0.0f, ClampMax = 1.0f, EditCondition = "bShouldDisplayProperties && bUseDirection", EditConditionHides))
-	float DirectionWeight = 0.0025f;
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "RuntimeGeneration|Scheduling Policy Parameters", meta = (ClampMin = 0.0f, UIMax = 1.0f, EditCondition = "bShouldDisplayProperties && bUseDirection", EditConditionHides))
+	float DirectionWeight = 1.0f;
 
 	/** With frustum culling enabled, only components whose bounds overlap the view frustum will be generated. */
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "RuntimeGeneration|Scheduling Policy Parameters", meta = (EditCondition = "bShouldDisplayProperties", EditConditionHides, HideEditConditionToggle))
@@ -60,4 +60,20 @@ public:
 	/** Multiplier to scale bounds by when comparing against the view frustum for clean up. */
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "RuntimeGeneration|Scheduling Policy Parameters", meta = (ClampMin = 1.0f, EditCondition = "bShouldDisplayProperties && bUseFrustumCulling", EditConditionHides))
 	float CleanupBoundsModifier = 1.2f;
+
+	/** Client/Server policy mode will determine which generation sources to consider. */
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "RuntimeGeneration|Scheduling Policy Parameters")
+	EPCGSchedulingPolicyNetworkMode NetworkMode = EPCGSchedulingPolicyNetworkMode::All;
+
+public:
+	UE_DEPRECATED(5.7, "Distance weight no longer in use, use DirectionWeight instead.")
+	UPROPERTY(BlueprintReadWrite, Category = "RuntimeGeneration|Scheduling Policy Parameters", meta = (DeprecatedProperty), BlueprintGetter = "GetDistanceWeight_DEPRECATED", BlueprintSetter = "SetDistanceWeight_DEPRECATED")
+	float DistanceWeight = 1.0f;
+
+private:
+	UFUNCTION(BlueprintPure, Category = "RuntimeGeneration|Scheduling Policy Parameters", meta = (DeprecatedFunction, DeprecationMessage = "Use Direction Weight instead."))
+	float GetDistanceWeight_DEPRECATED() const { return 0.0f; }
+
+	UFUNCTION(BlueprintCallable, Category = "RuntimeGeneration|Scheduling Policy Parameters", meta = (DeprecatedFunction, DeprecationMessage = "Use Direction Weight instead."))
+	void SetDistanceWeight_DEPRECATED(float Value) {}
 };

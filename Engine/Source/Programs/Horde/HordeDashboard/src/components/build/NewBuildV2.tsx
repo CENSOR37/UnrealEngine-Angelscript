@@ -1,5 +1,6 @@
+// Copyright Epic Games, Inc. All Rights Reserved.
+
 import { Checkbox, ComboBox, ContextualMenuItemType, DefaultButton, DirectionalHint, Dropdown, DropdownMenuItemType, IComboBoxOption, IContextualMenuItem, IContextualMenuProps, IDropdownOption, ITag, Icon, IconButton, Label, MessageBar, MessageBarType, Modal, Pivot, PivotItem, PrimaryButton, ScrollablePane, ScrollbarVisibility, Spinner, SpinnerSize, Stack, TagPicker, Text, TextField, TooltipHost, ValidationState } from "@fluentui/react";
-import { useConst } from '@fluentui/react-hooks';
 import { ITextField } from "@fluentui/react/lib-commonjs/TextField";
 import Markdown from "markdown-to-jsx";
 import { action, makeObservable, observable } from "mobx";
@@ -13,7 +14,7 @@ import { ProjectStore } from "../../backend/ProjectStore";
 import templateCache from "../../backend/TemplateCache";
 import { copyToClipboard } from "../../base/utilities/clipboard";
 import { getHordeStyling } from "../../styles/Styles";
-import ErrorHandler from "../ErrorHandler";
+import { errorDialogStore } from "../error/ErrorStore";
 import { NewBuild } from "../NewBuild";
 import { JobDetailsV2 } from "../jobDetailsV2/JobDetailsViewCommon";
 
@@ -64,6 +65,36 @@ class BuildOptions {
 
       this.init();
 
+   }
+
+   getQuotedArg(arg: string){
+      // Ignore args that don't follow "-set:XXX=YYY"
+      // Also prevents overquoting incorrectly recorded args 
+      // i.e., forgetting "" in -set:XXX=YYY ZZZ AAA BBB => -set:XXX="YYY" "ZZZ" "AAA" "BBB"
+      if(!arg.startsWith("-set")) return arg;
+
+      // Replace any existing quotes with escaped quotes
+      arg = arg.replace(/"/g, '\\"');
+      
+      // Split argument on space to extract left side assignment
+      const splitOnSpace = arg.split(" ");
+      
+      // Ignore args without spaces
+      if(splitOnSpace.length === 1) return arg;
+
+      // Split assignment on equals, getting the last = sign. Which equals sign doesn't necessarily matter.
+      // It looks best/is more semantic to do the inner most one, though.
+      const splitOnEquals = splitOnSpace[0].split("=");
+
+      // Add double quote just before value
+      splitOnEquals[splitOnEquals.length - 1] = `"${splitOnEquals[splitOnEquals.length - 1]}`;
+      
+      // Replace splitOnSpace[0], Restore string, and add " to end
+      splitOnSpace[0] = splitOnEquals.join("=");
+      let finalString = splitOnSpace.join(" ") + '"';
+      
+      // -set:XXX=YYY=AAA BBB CCC --> -set:XXX=YYY="AAA BBB CCC"
+      return finalString;
    }
 
    init() {
@@ -128,7 +159,7 @@ class BuildOptions {
 
       this.stream = stream;
 
-      this.advAdditionalArgs = jobDetails?.jobData?.additionalArguments?.join(" ");
+      this.advAdditionalArgs = jobDetails?.jobData?.additionalArguments?.map(this.getQuotedArg).join(" ");
 
       this.load();
 
@@ -160,6 +191,7 @@ class BuildOptions {
    advTargets?: string[];
 
    updateIssues?: boolean;
+   runAsScheduler?: boolean;
 
    parameters: Record<string, string> = {};
    disabledParameters: Set<string> = new Set();
@@ -899,7 +931,7 @@ class BuildOptions {
             }
 
             if (errorReason) {
-               ErrorHandler.set({
+               errorDialogStore.set({
                   reason: `${errorReason}`,
                   title: `Preflight Template Error`,
                   message: `There was an issue with the specified preflight template.\n\nReason: ${errorReason}\n\nTime: ${moment.utc().format("MMM Do, HH:mm z")}`
@@ -979,24 +1011,40 @@ class BuildOptions {
                   return;
                }
                templates.push(t);
-            });            
+            });
          }
 
          templates = templates.filter(t => !!t.canRun);
-         
+
       } else {
          const query = new URLSearchParams(window.location.search);
          const allowtemplatechange = query.get("allowtemplatechange") === "true";
-         if (allowtemplatechange) {
-            templates = [...this.allTemplates];
-         } else {
+         if (!allowtemplatechange) {
             const template = this.allTemplates.find(t => t.name === this.jobDetails?.template?.name);
             if (template) {
                templates = [template];
             }
-            templates = [...this.allTemplates];
-            console.error(`Unable to find job template ${this.jobDetails.template?.name}`)
          }
+
+         if (!templates.length) {
+            if (!this.showAllTemplates) {
+               const tab = this.stream.tabs.filter(t => t.type === TabType.Jobs).find(t => !!(t as JobsTabData).templates?.find(template => template === this.jobDetails?.template?.id));
+
+               (tab as JobsTabData | undefined)?.templates?.forEach(tid => {
+                  const t = this.allTemplates.find(t => t.id === tid);
+                  if (!t) {
+                     console.error(`Could not find template ${tid}`);
+                     return;
+                  }
+                  templates.push(t);
+               });
+            }
+         }
+
+         if (!templates.length) {
+            templates = [...this.allTemplates].sort((a, b) => a.name.localeCompare(b.name));
+         }
+
       }
 
       this.templates = templates;
@@ -1295,23 +1343,23 @@ const LongListParameter: React.FC<{ param: ListParameterData, disabled?: boolean
 
    const key = `parameter_key_${param.label}` + `_${options.currentRenderKey}`;
 
-   const allItems: Map<ITag['key'], PickerItem> = new Map( param.items.map( item => {
+   const allItems: Map<ITag['key'], PickerItem> = new Map(param.items.map(item => {
       return [
-         item.text, 
+         item.text,
          {
             itemData: item,
             key: item.text,
             name: item.text
          }
       ]
-   }) );
+   }));
 
-   const selectFilter = allowSelectFilter ?? (( item: PickerItem ) => {
-      return !(item.name.startsWith("**") && item.name.endsWith( "**" ));
+   const selectFilter = allowSelectFilter ?? ((item: PickerItem) => {
+      return !(item.name.startsWith("**") && item.name.endsWith("**"));
    });
    const selectedItems = allItems.values().filter(item => {
-         return options.parameters[item.itemData.id]?.toLowerCase() === "true" && selectFilter( item );
-      })
+      return options.parameters[item.itemData.id]?.toLowerCase() === "true" && selectFilter(item);
+   })
       .toArray();
 
    // tag picker
@@ -1323,39 +1371,39 @@ const LongListParameter: React.FC<{ param: ListParameterData, disabled?: boolean
          disabled={options.readOnly || disabled}
          onResolveSuggestions={(filter, selected) => {
             return allItems.values().filter(i => {
-                  return !selected?.find(s => i.key === s.key) && i.name.toLowerCase().indexOf(filter.toLowerCase()) !== -1;
-               })
+               return !selected?.find(s => i.key === s.key) && i.name.toLowerCase().indexOf(filter.toLowerCase()) !== -1;
+            })
                .toArray();
          }}
 
          onEmptyResolveSuggestions={(selected) => {
             return allItems.values().filter(i => {
-                  return !selected?.find(s => i.key === s.key);
-               })
+               return !selected?.find(s => i.key === s.key);
+            })
                .toArray();
          }}
 
          selectedItems={selectedItems}
 
          onChange={(item_tags?) => {
-            
-            if ( item_tags ) {
+
+            if (item_tags) {
 
                // Get the items for all selected tags for filtering 
-               const selected_items = item_tags.map( tag => allItems.get( tag.key ) ).filter( item => item !== undefined );
+               const selected_items = item_tags.map(tag => allItems.get(tag.key)).filter(item => item !== undefined);
 
-               let filtered_items = selected_items.filter( item => selectFilter( item ) );
-               if( !allowMultiple ) {
+               let filtered_items = selected_items.filter(item => selectFilter(item));
+               if (!allowMultiple) {
                   // Keep the last item which passed the filter list as it's most likely to be the newest (need more selection metadata to perform accurately)
-                  filtered_items = [ filtered_items[ filtered_items.length - 1 ] ];
+                  filtered_items = [filtered_items[filtered_items.length - 1]];
                }
 
                // Update all tags
-               for( const [key, item] of allItems ) {
-                  const was_selected    = filtered_items.find( selected_item => key === selected_item?.key ) !== undefined;
-                  const can_be_selected = selectFilter( item );
-                  
-                  options.onListItemChanged( item.itemData.id, was_selected && can_be_selected );
+               for (const [key, item] of allItems) {
+                  const was_selected = filtered_items.find(selected_item => key === selected_item?.key) !== undefined;
+                  const can_be_selected = selectFilter(item);
+
+                  options.onListItemChanged(item.itemData.id, was_selected && can_be_selected);
                }
             }
             options.onListItemsUpdated();
@@ -1369,7 +1417,7 @@ const ListParameter: React.FC<{ param: ListParameterData, disabled?: boolean }> 
    if (param.style === ListParameterStyle.TagPicker) {
       return <TagPickerParameter param={param} disabled={disabled} />
    } else if (param.items.length > LONG_LIST_PARAMETER_THRESHOLD) {
-      return <LongListParameter param={param} disabled={disabled} allowMultiple={param.style === ListParameterStyle.MultiList}/>
+      return <LongListParameter param={param} disabled={disabled} allowMultiple={param.style === ListParameterStyle.MultiList} />
    } else if (param.style === ListParameterStyle.MultiList) {
       return <MultiListParameter param={param} disabled={disabled} />
    } else if (param.style === ListParameterStyle.List) {
@@ -1570,9 +1618,9 @@ const TemplateSelector: React.FC = () => {
       templateOptions.push({ key: `show_all_templates_divider`, itemType: ContextualMenuItemType.Divider });
 
       if (!options.showAllTemplates) {
-         templateOptions.push({ key: `show_all_templates`, text: "Show All Templates", onClick: (ev) => { ev?.stopPropagation(); ev?.preventDefault(); options.setShowAllTemplates(true) } });
+         templateOptions.unshift({ key: `show_all_templates`, text: "Show All Templates", onClick: (ev) => { ev?.stopPropagation(); ev?.preventDefault(); options.setShowAllTemplates(true) } });
       } else {
-         templateOptions.push({ key: `show_all_templates`, text: "Filter Templates", onClick: (ev) => { ev?.stopPropagation(); ev?.preventDefault(); options.setShowAllTemplates(false) } });
+         templateOptions.unshift({ key: `show_all_templates`, text: "Filter Templates", onClick: (ev) => { ev?.stopPropagation(); ev?.preventDefault(); options.setShowAllTemplates(false) } });
       }
    }
 
@@ -1582,9 +1630,15 @@ const TemplateSelector: React.FC = () => {
       items: templateOptions,
    };
 
+   let templateName = options?.template?.name;
+   if (templateName && templateName?.length > 72) {
+      templateName = templateName.slice(0, 72);
+      templateName += "...";
+   }
+
    return <Stack>
       <Label>Template</Label>
-      <DefaultButton style={{ width: 280, textAlign: "left" }} disabled={options.readOnly} menuProps={templateMenuProps} text={options?.template?.name ?? "Error"} />
+      <DefaultButton style={{ width: 280, textAlign: "left" }} disabled={options.readOnly} menuProps={templateMenuProps} text={templateName ?? "Error"} />
    </Stack>
 }
 
@@ -1712,6 +1766,11 @@ const AdvancedPanel: React.FC = observer(() => {
       height = window.innerHeight - 360;
    }
 
+   // Run as scheduler
+   if (dashboard.hordeAdmin) {
+      height += 32;
+   }
+
    // target options for picker
    type TargetPickerItem = {
       key: string;
@@ -1751,6 +1810,14 @@ const AdvancedPanel: React.FC = observer(() => {
                      options.setChanged();
                   }} />
             </Stack>
+            {!options.readOnly && dashboard.hordeAdmin && <Stack>
+               <Checkbox key={`key_adv_run_as_scheduler_${options.currentRenderKey}`}
+                  label="Run As Scheduler"
+                  checked={options.runAsScheduler ?? false} onChange={(ev, checked) => {
+                     options.runAsScheduler = checked ?? false;
+                     options.setChanged();
+                  }} />
+            </Stack>}
             <Stack>
                <TextField key={`key_adv_job_name_${options.currentRenderKey}`} disabled={options.readOnly} spellCheck={false} defaultValue={options.advJobName} label="Job Name" onChange={(ev, newValue) => {
                   options.advJobName = newValue;
@@ -1821,17 +1888,7 @@ const AdvancedPanel: React.FC = observer(() => {
             </Stack>
             {showAdditionalArgs && <TextField key={`key_adv_add_args_${options.currentRenderKey}`} multiline style={{ height: 48 }} resizable={false} readOnly={options.readOnly} spellCheck={false} defaultValue={options.advAdditionalArgs} label="Additional Arguments" onChange={(ev, newValue) => options.advAdditionalArgs = newValue} />}
             {showArgumentClipboardButton && <DefaultButton text="Copy Job Arguments to Clipboard" style={{ width: 240 }} onClick={() => copyToClipboard(
-               options.jobDetails?.jobData?.arguments.map(arg => {
-                  if (arg.indexOf("=") !== -1) {
-                     const components = arg.split("=");
-                     if (components[1].indexOf(" ") === -1) {
-                        return arg;
-                     }
-                     return `${components[0]}="${components[1]}"`;
-                  } else {
-                     return arg;
-                  }
-               }).join(" ")
+               options.jobDetails?.jobData?.arguments.map(options.getQuotedArg).join(" ")
             )} />}
             {!!farguments && <TextField style={{ height: fargumentsHeight }} key={`key_adv_job_arguments_${options.currentRenderKey}`} defaultValue={farguments} readOnly={true} label="Job Arguments" multiline resizable={false} />}
             {!!fparameters && <TextField style={{ height: fparametersHeight }} key={`key_adv_job_parameters_${options.currentRenderKey}`} defaultValue={fparameters} readOnly={true} label="Job Parameters" multiline resizable={false} />}
@@ -1911,8 +1968,16 @@ const BuildModal: React.FC<{ setUseLegacyDialog: (value: boolean) => void }> = o
 
       let additionalArgs: string[] = [];
       if (options!.advAdditionalArgs) {
-         const argRegex = /"(\\"|[^"])*?"|[^ ]+/g;
-         options.advAdditionalArgs.trim().replaceAll("\n", " ").match(argRegex)?.forEach(arg => additionalArgs.push(arg.replace(/"/g, "")));
+         // Match either:
+         // 1. A key-value pair where the value is a quoted string that may contain escaped characters
+         //    - Starts with one or more non-whitespace chars followed by '='
+         //    - Then a quoted string starting and ending with "
+         //    - Inside the quotes, allow any characyer except " and \
+         //    - However, allow any escaped character
+         // 2. A standalone non-whitespace character sequence
+         const argRegex = /\S+="(?:[^"\\]|\\.)*"|\S+/g
+         // Match input with above regex, replacing any non-escaped quotes with nothing and escaped quotes with just a quote.
+         options.advAdditionalArgs.trim().replaceAll("\n", " ").match(argRegex)?.forEach(arg => additionalArgs.push(arg.replace(/(?<!\\)"/g, '').replace(/\\"/g, '"')));
       }
 
       // trim all parameters
@@ -1930,7 +1995,8 @@ const BuildModal: React.FC<{ setUseLegacyDialog: (value: boolean) => void }> = o
          parameters: parameters,
          additionalArguments: additionalArgs?.length ? additionalArgs : undefined,
          targets: options.advTargets,
-         updateIssues: options.updateIssues
+         updateIssues: options.updateIssues,
+         runAsScheduler: options.runAsScheduler
       };
 
       if (typeof (options.change) === 'number') {
@@ -1954,6 +2020,7 @@ const BuildModal: React.FC<{ setUseLegacyDialog: (value: boolean) => void }> = o
          if (!!import.meta.env.VITE_HORDE_DEBUG_NEW_JOB) {
 
             console.log("Debug Job Submit");
+            console.log(data);
             console.log(JSON.stringify(data));
             return;
          }
@@ -2000,7 +2067,7 @@ const BuildModal: React.FC<{ setUseLegacyDialog: (value: boolean) => void }> = o
                      errorReason += ".\nPerforce edge server replication for the change may be in progress. Please try again in a few minutes."
                   }
 
-                  ErrorHandler.set({
+                  errorDialogStore.set({
 
                      reason: `${errorReason}`,
                      title: `Error Creating Job`,
@@ -2170,7 +2237,7 @@ export const NewBuildV2: React.FC<{ streamId: string; show: boolean; onClose: (n
    </Stack>
 }
 
-export const ValidationErrorModal: React.FC<{ errors: ValidationError[], onClose: () => void }> = ({ errors, onClose }) => {
+const ValidationErrorModal: React.FC<{ errors: ValidationError[], onClose: () => void }> = ({ errors, onClose }) => {
 
    const { hordeClasses } = getHordeStyling();
 

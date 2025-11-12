@@ -1,6 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "SSequencer.h"
+#include "BakingAnimationKeySettings.h"
 #include "Engine/Blueprint.h"
 #include "Filters/Filters/SequencerTrackFilter_CustomText.h"
 #include "Filters/Filters/SequencerTrackFilters.h"
@@ -55,6 +56,8 @@
 #include "Widgets/Input/SSpinBox.h"
 #include "Widgets/Input/SCheckBox.h"
 #include "Widgets/Docking/SDockTab.h"
+#include "Widgets/Overlays/STopSliderAreaOverlay.h"
+#include "Widgets/Overlays/STrackAreaOverlay.h"
 #include "SPositiveActionButton.h"
 #include "Styling/AppStyle.h"
 #include "Kismet2/KismetEditorUtilities.h"
@@ -69,6 +72,7 @@
 #include "ScopedTransaction.h"
 #include "SequencerTimeSliderController.h"
 #include "SequencerToolMenuContext.h"
+#include "SSequencerBakeTransform.h"
 #include "SSequencerSectionOverlay.h"
 #include "STemporarilyFocusedSpinBox.h"
 #include "MVVM/Views/STrackAreaView.h"
@@ -142,6 +146,8 @@
 #include "IContentBrowserSingleton.h"
 #include "ContentBrowserModule.h"
 #include "Menus/SequencerToolbarUtils.h"
+#include "MVVM/Extensions/ITopTimeSliderOverlayExtension.h"
+#include "MVVM/Extensions/ITrackAreaOverlayExtension.h"
 #include "Settings/EditorExperimentalSettings.h"
 
 #define LOCTEXT_NAMESPACE "Sequencer"
@@ -710,7 +716,9 @@ TSharedRef<SGridPanel> SSequencer::ConstructTrackAreaGridPanel(const FArguments&
 			Ranges,
 			TimeSliderControllerRef,
 			TAttribute<EVisibility>(this, &SSequencer::GetTimeRangeVisibility),
-			MakeAttributeSP(SequencerRef, &FSequencer::GetNumericTypeInterface, UE::Sequencer::ENumericIntent::Position)
+			MakeAttributeSP(SequencerRef, &FSequencer::GetNumericTypeInterface, UE::Sequencer::ENumericIntent::Position),
+			GetSequencerSettings()->GetPlaybackRangeStartColor(),
+			GetSequencerSettings()->GetPlaybackRangeEndColor()
 		),
 		SequencerWidgets.CreateTimeRangeSlider(TimeSliderControllerRef)
 	);
@@ -725,7 +733,7 @@ TSharedRef<SGridPanel> SSequencer::ConstructTrackAreaGridPanel(const FArguments&
 
 	USequencerToolMenuContext* ContextObject = NewObject<USequencerToolMenuContext>();
 	ContextObject->WeakSequencer = SequencerRef;
-
+	
 	return SNew(SGridPanel)
 		.FillRow(2, 1.f)
 		.FillColumn(0, FillCoefficient_0)
@@ -967,10 +975,12 @@ TSharedRef<SGridPanel> SSequencer::ConstructTrackAreaGridPanel(const FArguments&
 			.Padding(0)
 			.Clipping(EWidgetClipping::ClipToBounds)
 			[
-				TopTimeSlider.ToSharedRef()
+				SNew(SOverlay)
+				+ SOverlay::Slot().ZOrder(1) [ SNew(STopSliderAreaOverlay, SequencerRef->GetViewModel()) ]
+				+ SOverlay::Slot().ZOrder(2) [ TopTimeSlider.ToSharedRef() ]
 			]
 		]
-
+		
 		// Overlay that draws the tick lines
 		+ SGridPanel::Slot(Column1, Row2, SGridPanel::Layer(10))
 		.Padding(ResizeBarPadding)
@@ -980,6 +990,13 @@ TSharedRef<SGridPanel> SSequencer::ConstructTrackAreaGridPanel(const FArguments&
 			.DisplayScrubPosition(false)
 			.DisplayTickLines(true)
 			.Clipping(EWidgetClipping::ClipToBounds)
+		]
+		
+		// Overlay that allows drawing over the (unpinned) track area
+		+ SGridPanel::Slot(Column1, Row2, SGridPanel::Layer(15))
+		.Padding(ResizeBarPadding)
+		[
+			SNew(STrackAreaOverlay, SequencerRef->GetViewModel())
 		]
 
 		// Overlay that draws the scrub position
@@ -1086,6 +1103,11 @@ void SSequencer::BindCommands(TSharedRef<FUICommandList> SequencerCommandBinding
 	SequencerCommandBindings->MapAction(
 		FSequencerCommands::Get().ToggleShowTransformBox,
 		FExecuteAction::CreateLambda([this] { TransformBox->ToggleVisibility(); })
+	);
+
+	SequencerCommandBindings->MapAction(
+		FSequencerCommands::Get().BakeTransform,
+		FExecuteAction::CreateSP(this, &SSequencer::BakeTransform)
 	);
 
 	// Allow jumping to the Sequencer tree search if you have Sequencer focused
@@ -1358,7 +1380,7 @@ TSharedRef<SWidget> SSequencer::ConstructSearchAndFilterRow()
 		SearchBox = SNew(SSequencerSearchBox, FilterBar)
 			.AddMetaData<FTagMetaData>(FTagMetaData(TEXT("SequencerFilterSearch")))
 			.HintText(LOCTEXT("FilterSearch", "Search..."))
-			.ToolTipText(LOCTEXT("FilterSearchHint", "Type here to search (pressing enter selects the results)"))
+			.ToolTipText(LOCTEXT("FilterSearchHint", "Type here to search"))
 			.OnTextChanged(this, &SSequencer::OnOutlinerSearchChanged)
 			.OnTextCommitted(this, &SSequencer::OnOutlinerSearchCommitted)
 			.OnSaveSearchClicked(this, &SSequencer::OnOutlinerSearchSaved);
@@ -1439,15 +1461,22 @@ TSharedRef<SWidget> SSequencer::ConstructSearchAndFilterRow()
 		];
 }
 
+namespace UE::Sequencer::ToolMenus
+{
+const FLazyName ToolbarMenuName("Sequencer.MainToolBar");
+const FLazyName ViewOptionsMenuName("Sequencer.MainToolBar.ViewOptions");
+}
+
 TSharedRef<SWidget> SSequencer::MakeToolBar()
 {
-	static const FName MenuName("Sequencer.MainToolBar");
+	using namespace UE::Sequencer::ToolMenus;
 	
-	if (!UToolMenus::Get()->IsMenuRegistered(MenuName))
+	if (!UToolMenus::Get()->IsMenuRegistered(ToolbarMenuName))
 	{
-		UToolMenu* Toolbar = UToolMenus::Get()->RegisterMenu(MenuName, NAME_None, EMultiBoxType::ToolBar);
+		UToolMenu* Toolbar = UToolMenus::Get()->RegisterMenu(ToolbarMenuName, NAME_None, EMultiBoxType::ToolBar);
 		Toolbar->AddDynamicSection("PopulateToolBar", FNewToolMenuDelegate::CreateStatic(&SSequencer::PopulateToolBar));
 	}
+	RegisterViewOptionsToolMenu();
 
 	TArray<TSharedPtr<FExtender>> AllExtenders;
 	ISequencerModule& SequencerModule = FModuleManager::GetModuleChecked<ISequencerModule>("Sequencer");
@@ -1466,7 +1495,7 @@ TSharedRef<SWidget> SSequencer::MakeToolBar()
 	// Allow any toolkits to initialize their menu context
 	OnInitToolMenuContext.ExecuteIfBound(Context);
 
-	return UToolMenus::Get()->GenerateWidget(MenuName, Context);
+	return UToolMenus::Get()->GenerateWidget(ToolbarMenuName, Context);
 }
 
 void SSequencer::PopulateToolBar(UToolMenu* InMenu)
@@ -1578,7 +1607,7 @@ void SSequencer::PopulateToolBar(UToolMenu* InMenu)
 		FToolMenuEntry ViewOptionsEntry = FToolMenuEntry::InitComboButton(
 			"ViewOptions",
 			FUIAction(),
-			FOnGetContent::CreateSP(SequencerWidget, &SSequencer::MakeViewMenu),
+			FNewToolMenuWidget::CreateSP(SequencerWidget, &SSequencer::MakeViewMenu),
 			LOCTEXT("ViewOptions", "View Options"),
 			LOCTEXT("ViewOptionsToolTip", "View Options"),
 			FSlateIcon(FAppStyle::Get().GetStyleSetName(), "Icons.Visibility")
@@ -1671,6 +1700,26 @@ void SSequencer::PopulateToolBar(UToolMenu* InMenu)
 	}
 }
 
+void SSequencer::RegisterViewOptionsToolMenu()
+{
+	using namespace UE::Sequencer::ToolMenus;
+	
+	if (!UToolMenus::Get()->IsMenuRegistered(ViewOptionsMenuName))
+	{
+		UToolMenu* ViewOptions = UToolMenus::Get()->RegisterMenu(ViewOptionsMenuName, NAME_None, EMultiBoxType::Menu);
+		ViewOptions->AddDynamicSection("Sequencer", FNewToolMenuDelegate::CreateLambda([](UToolMenu* Menu)
+		{
+			USequencerToolMenuContext* Context = Menu->FindContext<USequencerToolMenuContext>();
+			const TSharedPtr<ISequencer> SequencerPin = Context ? Context->WeakSequencer.Pin() : nullptr;
+			if (SequencerPin)
+			{
+				const TSharedRef<SSequencer> SequencerWidget = StaticCastSharedRef<SSequencer>(SequencerPin->GetSequencerWidget());
+				SequencerWidget->PopulateViewOptionMenu(Menu);
+			}
+		}));
+	}	
+}
+
 TSharedRef<SWidget> SSequencer::MakeAddMenu()
 {
 	using namespace UE::Sequencer;
@@ -1712,6 +1761,15 @@ TSharedRef<SWidget> SSequencer::MakeActionsMenu()
 	TSharedPtr<FExtender> Extender = FExtender::Combine(AllExtenders);
 	FMenuBuilder MenuBuilder(true, Sequencer->GetCommandBindings(), Extender);
 
+	if (Sequencer->GetHostCapabilities().bSupportsSaveMovieSceneAsset)
+	{
+		MenuBuilder.AddMenuEntry(
+			LOCTEXT("SaveAs", "Save As..."),
+			LOCTEXT("SaveAsTooltip", "Saves the current sequence under a different name"),
+			FSlateIcon(FAppStyle::Get().GetStyleSetName(), "Icons.Save"),
+			FUIAction(FExecuteAction::CreateRaw(this, &SSequencer::OnSaveMovieSceneAsClicked)));
+	}
+
 	MenuBuilder.BeginSection("SequenceOptions", LOCTEXT("SequenceOptionsHeader", "Sequence"));
 	{
 		UMovieSceneSequence* RootSequence = Sequencer->GetRootMovieSceneSequence();
@@ -1732,6 +1790,11 @@ TSharedRef<SWidget> SSequencer::MakeActionsMenu()
 
 	// transform actions
 	MenuBuilder.BeginSection("Transform", LOCTEXT("TransformHeader", "Transform"));
+	
+	if (SequencerPtr.Pin()->IsLevelEditorSequencer())
+	{
+		MenuBuilder.AddMenuEntry(FSequencerCommands::Get().BakeTransform);
+	}
 	
 	MenuBuilder.AddMenuEntry(FSequencerCommands::Get().ToggleShowTransformBox);
 	MenuBuilder.AddMenuEntry(FSequencerCommands::Get().ToggleShowStretchBox);
@@ -1877,74 +1940,70 @@ void SSequencer::FillAdvancedMenu(FMenuBuilder& MenuBuilder)
 			),
 			NAME_None,
 			EUserInterfaceActionType::ToggleButton);
-
-		MenuBuilder.AddMenuEntry(
-			LOCTEXT("VolatilityBlockingEvaluationLabel", "Blocking Evaluation"),
-			LOCTEXT("VolatilityBlockingEvaluationTooltip", "Indicates that a sequence must fully evaluate and apply its state every time it is updated, blocking until complete. Should be used sparingly as it will severely affect performance."),
-			FSlateIcon(),
-			FUIAction(
-				FExecuteAction::CreateLambda(ToggleVolatility, EMovieSceneSequenceFlags::BlockingEvaluation),
-				FCanExecuteAction(),
-				FIsActionChecked::CreateLambda(IsVolatilityChecked, EMovieSceneSequenceFlags::BlockingEvaluation)
-			),
-			NAME_None,
-			EUserInterfaceActionType::ToggleButton);
 	}
 	MenuBuilder.EndSection();
 }
 
-TSharedRef<SWidget> SSequencer::MakeViewMenu()
+TSharedRef<SWidget> SSequencer::MakeViewMenu(const FToolMenuContext& InContext)
 {
-	TSharedPtr<FSequencer> Sequencer = SequencerPtr.Pin();
+	// This was created by the toolbar builder...
+	USequencerToolMenuContext* RootContextObject = InContext.FindContext<USequencerToolMenuContext>();
 
+	// ... and passing along RootContextObject allows for external modules to add view options that depend on state of ISequencer.
+	const TSharedPtr<FSequencer> Sequencer = SequencerPtr.Pin();
+	FToolMenuContext Context(Sequencer->GetCommandBindings());
+	Context.AddObject(RootContextObject);
+
+	// We want to support the legacy FExtender API for now
 	TArray<TSharedPtr<FExtender>> AllExtenders;
 	ISequencerModule& SequencerModule = FModuleManager::GetModuleChecked<ISequencerModule>("Sequencer");
 	AllExtenders.Add(SequencerModule.GetViewMenuExtensibilityManager()->GetAllExtenders());
 	AllExtenders.Append(ViewMenuExtenders);
+	Context.AddExtender(FExtender::Combine(AllExtenders));
+	
+	return UToolMenus::Get()->GenerateWidget(UE::Sequencer::ToolMenus::ViewOptionsMenuName, Context);
+}
 
-	TSharedPtr<FExtender> Extender = FExtender::Combine(AllExtenders);
-	FMenuBuilder MenuBuilder(true, Sequencer->GetCommandBindings(), Extender);
+void SSequencer::PopulateViewOptionMenu(UToolMenu* InToolMenu)
+{
+	TSharedPtr<FSequencer> Sequencer = SequencerPtr.Pin();
 	
 	if (Sequencer->GetHostCapabilities().bSupportsSidebar)
 	{
-		MenuBuilder.AddMenuEntry( FSequencerCommands::Get().ToggleSidebarVisible );
+		InToolMenu->AddMenuEntry("Sidebar", FToolMenuEntry::InitMenuEntry(FSequencerCommands::Get().ToggleSidebarVisible));
 	}
 
 	if (Sequencer->IsLevelEditorSequencer())
 	{
-		MenuBuilder.BeginSection("PilotCamera", LOCTEXT("PilotCamera", "Pilot Camera"));
-		{
-			MenuBuilder.AddMenuEntry(FSequencerCommands::Get().TogglePilotCamera);
-			MenuBuilder.AddMenuEntry(FSequencerCommands::Get().ToggleRestoreOriginalViewportOnCameraCutUnlock);
-			MenuBuilder.AddMenuEntry(FSequencerCommands::Get().TogglePreviewCameraCutsInSimulate);
-		}
-		MenuBuilder.EndSection();
+		FToolMenuSection& PilotCameraSection = InToolMenu->AddSection("PilotCamera", LOCTEXT("PilotCamera", "Pilot Camera"));
+		PilotCameraSection.AddMenuEntry(FSequencerCommands::Get().TogglePilotCamera);
+		PilotCameraSection.AddMenuEntry(FSequencerCommands::Get().ToggleRestoreOriginalViewportOnCameraCutUnlock);
+		PilotCameraSection.AddMenuEntry(FSequencerCommands::Get().TogglePreviewCameraCutsInSimulate);
 	}
 
-	MenuBuilder.BeginSection("SequencerSettings", LOCTEXT("SequencerSettings", "Sequencer Settings"));
+	FToolMenuSection& SequencerSettingsSection = InToolMenu->AddSection("SequencerSettings", LOCTEXT("SequencerSettings", "Sequencer Settings"));
 	{
-		MenuBuilder.AddMenuEntry( FSequencerCommands::Get().ToggleAutoScroll );
-		MenuBuilder.AddMenuEntry( FSequencerCommands::Get().ToggleShowRangeSlider );
-		MenuBuilder.AddMenuEntry( FSequencerCommands::Get().ToggleLayerBars );
-		MenuBuilder.AddMenuEntry( FSequencerCommands::Get().ToggleKeyBars );
-		MenuBuilder.AddMenuEntry( FSequencerCommands::Get().ToggleChannelColors );
-		MenuBuilder.AddMenuEntry( FSequencerCommands::Get().ToggleShowInfoButton );
-		MenuBuilder.AddMenuEntry( FSequencerCommands::Get().ToggleShowPreAndPostRoll );
+		SequencerSettingsSection.AddMenuEntry( FSequencerCommands::Get().ToggleAutoScroll );
+		SequencerSettingsSection.AddMenuEntry( FSequencerCommands::Get().ToggleShowRangeSlider );
+		SequencerSettingsSection.AddMenuEntry( FSequencerCommands::Get().ToggleLayerBars );
+		SequencerSettingsSection.AddMenuEntry( FSequencerCommands::Get().ToggleKeyBars );
+		SequencerSettingsSection.AddMenuEntry( FSequencerCommands::Get().ToggleChannelColors );
+		SequencerSettingsSection.AddMenuEntry( FSequencerCommands::Get().ToggleShowInfoButton );
+		SequencerSettingsSection.AddMenuEntry( FSequencerCommands::Get().ToggleShowPreAndPostRoll );
 
-		MenuBuilder.AddSubMenu(LOCTEXT("ViewDensityMenuLabel", "View Density"), FText::GetEmpty(), FNewMenuDelegate::CreateRaw(this, &SSequencer::FillViewDensityMenu));
+		SequencerSettingsSection.AddSubMenu("ViewDensityMenu", LOCTEXT("ViewDensityMenuLabel", "View Density"), FText::GetEmpty(), FNewMenuDelegate::CreateRaw(this, &SSequencer::FillViewDensityMenu));
 
 		// Menu Entry for Outliner Column Visibilities
 		if (OutlinerColumnVisibilities.Num() > 0)
 		{
-			MenuBuilder.AddSubMenu(LOCTEXT("ColumnVisibilityHeader", "Columns"), FText::GetEmpty(), FNewMenuDelegate::CreateRaw(this, &SSequencer::FillColumnVisibilityMenu));
+			SequencerSettingsSection.AddSubMenu("ColumnVisibility", LOCTEXT("ColumnVisibilityHeader", "Columns"), FText::GetEmpty(), FNewMenuDelegate::CreateRaw(this, &SSequencer::FillColumnVisibilityMenu));
 		}
 
 		// Menu entry for zero padding
-		auto OnZeroPadChanged = [this](uint8 NewValue) {
+		const auto OnZeroPadChanged = [this](uint8 NewValue) {
 			GetSequencerSettings()->SetZeroPadFrames(NewValue);
 		};
-
-		MenuBuilder.AddWidget(
+		const TSharedRef<SWidget> ZeroPaddingWidget = 
 			SNew(SHorizontalBox)
 			+ SHorizontalBox::Slot()
 				[
@@ -1962,20 +2021,18 @@ TSharedRef<SWidget> SSequencer::MakeViewMenu()
 					.Value_Lambda([this]() -> uint8 {
 						return GetSequencerSettings()->GetZeroPadFrames();
 					})
-				],
-			LOCTEXT("ZeroPaddingText", "Zero Pad Frame Numbers"));
+				];
+		SequencerSettingsSection.AddEntry(
+			FToolMenuEntry::InitWidget("ZeroPadding", ZeroPaddingWidget, LOCTEXT("ZeroPaddingText", "Zero Pad Frame Numbers"))
+			);
 	}
-	MenuBuilder.EndSection();
 
-	MenuBuilder.BeginSection("MarkedFrames", LOCTEXT("MarkedFramesHeader", "Marked Frames"));
+	FToolMenuSection& MarkedFramesSection = InToolMenu->AddSection("MarkedFrames", LOCTEXT("MarkedFramesHeader", "Marked Frames"));
 	{
-		MenuBuilder.AddMenuEntry(FSequencerCommands::Get().ToggleShowMarkedFrames);
-		MenuBuilder.AddMenuEntry(FSequencerCommands::Get().ToggleShowMarkedFramesGlobally);
-		MenuBuilder.AddMenuEntry(FSequencerCommands::Get().ClearGlobalMarkedFrames);
+		MarkedFramesSection.AddMenuEntry(FSequencerCommands::Get().ToggleShowMarkedFrames);
+		MarkedFramesSection.AddMenuEntry(FSequencerCommands::Get().ToggleShowMarkedFramesGlobally);
+		MarkedFramesSection.AddMenuEntry(FSequencerCommands::Get().ClearGlobalMarkedFrames);
 	}
-	MenuBuilder.EndSection();
-
-	return MenuBuilder.MakeWidget();
 }
 
 void SSequencer::OpenTaggedBindingManager()
@@ -2393,6 +2450,7 @@ TSharedRef<SWidget> SSequencer::MakePlaybackMenu()
 
 		MenuBuilder.AddMenuEntry( FSequencerCommands::Get().ToggleAsyncEvaluation );
 		MenuBuilder.AddMenuEntry( FSequencerCommands::Get().ToggleDynamicWeighting );
+		MenuBuilder.AddMenuEntry( FSequencerCommands::Get().ToggleLoopCuts );
 	}
 	MenuBuilder.EndSection();
 
@@ -2513,7 +2571,6 @@ TSharedRef<SWidget> SSequencer::MakeSnapMenu()
 			FToolMenuSection& Section = Toolbar->AddSection( "KeyAndSectionsSnapping", LOCTEXT( "SnappingMenuKeyAndSectionsHeader", "Key and Sections Snapping" ) );
 			Section.AddMenuEntry( FSequencerCommands::Get().ToggleSnapKeyTimesToElements );
 			Section.AddMenuEntry( FSequencerCommands::Get().ToggleSnapSectionTimesToElements);
-			Section.AddMenuEntry( FSequencerCommands::Get().ToggleSnapKeysAndSectionsToPlayRange );
 		}
 
 		{
@@ -2560,8 +2617,9 @@ TSharedRef<SWidget> SSequencer::MakeTimeRange(const TSharedRef<SWidget>& InnerCo
 		ShowRange,
 		TimeSliderController.ToSharedRef(),
 		EVisibility::Visible,
-		MakeAttributeSP(SequencerPtr.Pin().Get(), &FSequencer::GetNumericTypeInterface, UE::Sequencer::ENumericIntent::Position)
-		);
+		MakeAttributeSP(SequencerPtr.Pin().Get(), &FSequencer::GetNumericTypeInterface, UE::Sequencer::ENumericIntent::Position),
+		GetSequencerSettings()->GetPlaybackRangeStartColor(),
+		GetSequencerSettings()->GetPlaybackRangeEndColor());
 	return SequencerWidgets.CreateTimeRange(Args, InnerContent);
 }
 
@@ -2680,15 +2738,14 @@ void SSequencer::UpdateLayoutTree()
 			NewNodePathsToIsolate.Empty();
 		}
 
+		// Local Mute/Solo state (transient, non dirtying, mute/solo evaluation)
 		if (Sequencer->GetFocusedMovieSceneSequence())
 		{
-			bool bAnyChanged = false;
-
-			TSharedPtr<FSharedViewModelData> SharedData = Sequencer->GetViewModel()->GetRootModel()->GetSharedData();
-			FOutlinerCacheExtension*           OutlinerCache = SharedData->CastThis<FOutlinerCacheExtension>();
-			FDeactiveStateCacheExtension* DeactiveState = SharedData->CastThis<FDeactiveStateCacheExtension>();
-			FMuteStateCacheExtension*          MuteState     = SharedData->CastThis<FMuteStateCacheExtension>();
-			FSoloStateCacheExtension*          SoloState     = SharedData->CastThis<FSoloStateCacheExtension>();
+			TSharedPtr<FSharedViewModelData> SharedData    = Sequencer->GetViewModel()->GetRootModel()->GetSharedData();
+			FOutlinerCacheExtension*         OutlinerCache = SharedData->CastThis<FOutlinerCacheExtension>();
+			FDeactiveStateCacheExtension*    DeactiveState = SharedData->CastThis<FDeactiveStateCacheExtension>();
+			FMuteStateCacheExtension*        MuteState     = SharedData->CastThis<FMuteStateCacheExtension>();
+			FSoloStateCacheExtension*        SoloState     = SharedData->CastThis<FSoloStateCacheExtension>();
 
 			check(OutlinerCache && DeactiveState && MuteState && SoloState);
 
@@ -2697,6 +2754,8 @@ void SSequencer::UpdateLayoutTree()
 			OutlinerCache->UpdateCachedFlags();
 
 			const bool bAnySoloNodes = EnumHasAnyFlags(SoloState->GetRootFlags(), ECachedSoloState::Soloed | ECachedSoloState::PartiallySoloedChildren);
+
+			bool bAnyChanged = false;
 
 			for (TViewModelPtr<ITrackExtension> TrackNode
 				: Sequencer->GetNodeTree()->GetRootNode()->GetDescendantsOfType<ITrackExtension>())
@@ -2713,25 +2772,35 @@ void SSequencer::UpdateLayoutTree()
 				const bool bIsMuted = EnumHasAnyFlags(MuteFlags, ECachedMuteState::Muted | ECachedMuteState::ImplicitlyMutedByParent);
 				const bool bIsSoloed = EnumHasAnyFlags(SoloFlags, ECachedSoloState::Soloed | ECachedSoloState::ImplicitlySoloedByParent);
 
-				const bool bLocalEvalDisabled = bIsMuted || (bAnySoloNodes && !bIsSoloed);
+				const bool bLocalEvalDisabled = bIsSoloed ? false : (bIsMuted || (bAnySoloNodes && !bIsSoloed));
 
 				if (const TViewModelPtr<FTrackRowModel> TrackRowModel = TrackNode.ImplicitCast())
 				{
-					// Mute/Solo state (local, non dirtying, mute/solo evaluation)
-					if (bLocalEvalDisabled != Track->IsLocalRowEvalDisabled(TrackNode->GetRowIndex()))
+					const int32 TrackRowIndex = TrackNode->GetRowIndex();
+					const bool bCurrentLocalRowEvalDisabled = Track->IsLocalRowEvalDisabled(TrackRowIndex);
+
+					if (bLocalEvalDisabled != bCurrentLocalRowEvalDisabled
+						|| (bIsSoloed && (bIsSoloed != bLocalEvalDisabled)))
 					{
 						Track->MarkAsChanged();
-						Track->SetLocalRowEvalDisabled(bLocalEvalDisabled, TrackNode->GetRowIndex());
+						if (!bLocalEvalDisabled)
+						{
+							Track->SetLocalEvalDisabled(false);
+						}
+						Track->SetLocalRowEvalDisabled(bLocalEvalDisabled, TrackRowIndex);
+
 						bAnyChanged = true;
 					}
 				}
 				else
 				{
-					// Mute/Solo state (local, non dirtying, mute/solo evaluation)
-					if (bLocalEvalDisabled != Track->IsLocalEvalDisabled())
+					const bool bCurrentLocalEvalDisabled = Track->IsLocalEvalDisabled();
+
+					if (bLocalEvalDisabled != bCurrentLocalEvalDisabled)
 					{
 						Track->MarkAsChanged();
 						Track->SetLocalEvalDisabled(bLocalEvalDisabled);
+
 						bAnyChanged = true;
 					}
 				}
@@ -2884,6 +2953,14 @@ FReply SSequencer::OnDragOver( const FGeometry& MyGeometry, const FDragDropEvent
 
 FReply SSequencer::OnDrop( const FGeometry& MyGeometry, const FDragDropEvent& DragDropEvent )
 {
+	TSharedPtr<FSequencer> Sequencer = SequencerPtr.Pin();
+
+	// Drop operation may not be supported
+	if (!Sequencer->GetHostCapabilities().bSupportsDragAndDrop)
+	{
+		return FReply::Unhandled();
+	}
+	
 	for (FOptionalOnDragDrop Delegate : OnReceivedDrop)
 	{
 		if (Delegate.IsBound())
@@ -3297,6 +3374,11 @@ TSharedPtr<UE::Sequencer::SOutlinerView> SSequencer::GetPinnedTreeView() const
 void SSequencer::OnSaveMovieSceneClicked()
 {
 	SequencerPtr.Pin()->SaveCurrentMovieScene();
+}
+
+void SSequencer::OnSaveMovieSceneAsClicked()
+{
+	SequencerPtr.Pin()->SaveCurrentMovieSceneAs();
 }
 
 float SSequencer::GetPinnedAreaMaxHeight() const
@@ -3747,6 +3829,51 @@ void SSequencer::OnSetSequenceReadOnly(ECheckBoxState CheckBoxState)
 
 		Sequencer->NotifyMovieSceneDataChanged(EMovieSceneDataChangeType::Unknown);
 	}
+}
+
+void SSequencer::BakeTransform()
+{
+	TSharedPtr<FSequencer> Sequencer = SequencerPtr.Pin();
+	if (!Sequencer)
+	{
+		return;
+	}
+
+	UMovieSceneSequence* Sequence = Sequencer->GetFocusedMovieSceneSequence();
+	UMovieScene* MovieScene = Sequence ? Sequence->GetMovieScene() : nullptr;
+	if (!MovieScene)
+	{
+		return;
+	}
+
+	TArray<FGuid> ObjectBindings;
+	Sequencer->GetSelectedObjects(ObjectBindings);
+
+	TArray<FMovieSceneBindingProxy> BindingProxies;
+	for (FGuid Guid : ObjectBindings)
+	{
+		BindingProxies.Add(FMovieSceneBindingProxy(Guid, Sequence));
+	}
+
+	static FBakingAnimationKeySettings Settings; //reuse the settings except for the range
+	Settings.StartFrame = UE::MovieScene::DiscreteInclusiveLower(MovieScene->GetPlaybackRange());
+	Settings.EndFrame = UE::MovieScene::DiscreteExclusiveUpper(MovieScene->GetPlaybackRange());
+
+	TSharedRef<SBakeTransformWidget> BakeWidget =
+		SNew(SBakeTransformWidget)
+		.Settings(Settings)
+		.Sequencer(Sequencer.Get())
+		.OnBake_Lambda([this, &BindingProxies, Sequencer](FBakingAnimationKeySettings InSettings)
+		{
+			if (FSequencerUtilities::BakeTransform(Sequencer.ToSharedRef(), BindingProxies, InSettings))
+			{
+				Settings = InSettings;
+			}
+			
+			return FReply::Handled();
+		});
+
+	BakeWidget->OpenDialog(true);
 }
 
 void SSequencer::SetPlayTimeClampedByWorkingRange(double Frame)

@@ -5,6 +5,9 @@
 #include "IPropertyTypeCustomization.h"
 
 #include "CineAssemblySchema.h"
+#include "LeadingZeroNumericTypeInterface.h"
+
+class SWidget;
 
 class FCineAssemblyMetadataCustomization : public IPropertyTypeCustomization
 {
@@ -17,6 +20,12 @@ public:
 	//~ End IDetailCustomization interface
 
 private:
+	/**
+	* Given a FAssemblyMetadataDesc, makes a STemplateStringEditableTextBox for a string default value that has bEvaluateTokens set to true,
+	* and a SMultiLineEditableTextBox for a string default value that has bEvaluateTokens set to false.
+	*/
+	TSharedRef<SWidget> MakeStringDefaultValueWidget(FAssemblyMetadataDesc& MetadataDesc, TSharedRef<IPropertyHandle> PropertyHandle);
+
 	/** Customizes the metadata desc Key property */
 	void CustomizeKeyProperty(TSharedRef<IPropertyHandle> PropertyHandle, IDetailChildrenBuilder& ChildBuilder, FAssemblyMetadataDesc& MetadataDesc);
 
@@ -32,4 +41,7 @@ private:
 
 	/** The array index of the metadata struct being customized */
 	int32 ArrayIndex;
+
+	/** Type interface for a numeric entry box that supports leading zeroes */
+	TSharedPtr<FLeadingZeroNumericTypeInterface> LeadingZeroTypeInterface;
 };

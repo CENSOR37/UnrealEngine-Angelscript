@@ -10,7 +10,7 @@
 FNiagaraStatelessEmitterData::~FNiagaraStatelessEmitterData()
 {
 	check(IsInRenderingThread());
-	StaticFloatBuffer.Release();
+	StaticDataBufferGpu.Release();
 
 	if (ParticleSimExecData)
 	{
@@ -25,19 +25,18 @@ void FNiagaraStatelessEmitterData::InitRenderResources()
 	(
 		[this](FRHICommandListImmediate& RHICmdList)
 		{
-			StaticFloatBuffer.Initialize(RHICmdList, TEXT("NiagaraStatelessEmitterData_StaticFloatBuffer"), sizeof(float), StaticFloatData.Num(), PF_R32_FLOAT, EBufferUsageFlags::Static);
-			void* BufferData = RHICmdList.LockBuffer(StaticFloatBuffer.Buffer, 0, StaticFloatBuffer.NumBytes, RLM_WriteOnly);
-			FMemory::Memcpy(BufferData, StaticFloatData.GetData(), StaticFloatBuffer.NumBytes);
-			RHICmdList.UnlockBuffer(StaticFloatBuffer.Buffer);
+			StaticDataBufferGpu.Initialize(RHICmdList, TEXT("NiagaraStatelessEmitterData_StaticDataBuffer"), StaticDataBufferCpu.Num(), EBufferUsageFlags::Static);
+			void* BufferData = RHICmdList.LockBuffer(StaticDataBufferGpu.Buffer, 0, StaticDataBufferGpu.NumBytes, RLM_WriteOnly);
+			FMemory::Memcpy(BufferData, StaticDataBufferCpu.GetData(), StaticDataBufferGpu.NumBytes);
+			RHICmdList.UnlockBuffer(StaticDataBufferGpu.Buffer);
 		}
 	);
 }
 
 TShaderRef<NiagaraStateless::FSimulationShader>	FNiagaraStatelessEmitterData::GetShader() const
 {
-	if (FApp::CanEverRender())
+	if (FApp::CanEverRender() && EmitterTemplate)
 	{
-		check(EmitterTemplate);
 		return EmitterTemplate->GetSimulationShader();
 	}
 	return TShaderRef<NiagaraStateless::FSimulationShader>();
@@ -124,6 +123,7 @@ uint32 FNiagaraStatelessEmitterData::CalculateActiveParticles(int32 InRandomSeed
 			GET_SCALAR_ARRAY_ELEMENT(SpawnParameters->SpawnInfo_UniqueOffset, GpuSpawnIndex)	= SpawnInfo.UniqueOffset;
 			GET_SCALAR_ARRAY_ELEMENT(SpawnParameters->SpawnInfo_Time, GpuSpawnIndex)			= SpawnTimeStart;
 			GET_SCALAR_ARRAY_ELEMENT(SpawnParameters->SpawnInfo_Rate, GpuSpawnIndex)			= SpawnRate;
+			GET_SCALAR_ARRAY_ELEMENT(SpawnParameters->SpawnInfo_Probability, GpuSpawnIndex)		= SpawnInfo.Probability;
 			GET_SCALAR_ARRAY_ELEMENT(SpawnParameters->SpawnInfo_LifetimeScale, GpuSpawnIndex)	= SpawnInfo.LifetimeMax - SpawnInfo.LifetimeMin;
 			GET_SCALAR_ARRAY_ELEMENT(SpawnParameters->SpawnInfo_LifetimeBias, GpuSpawnIndex)	= SpawnInfo.LifetimeMin;
 			++GpuSpawnIndex;
@@ -140,6 +140,7 @@ uint32 FNiagaraStatelessEmitterData::CalculateActiveParticles(int32 InRandomSeed
 			GET_SCALAR_ARRAY_ELEMENT(SpawnParameters->SpawnInfo_UniqueOffset, GpuSpawnIndex)	= 0;
 			GET_SCALAR_ARRAY_ELEMENT(SpawnParameters->SpawnInfo_Time, GpuSpawnIndex)			= 0.0f;
 			GET_SCALAR_ARRAY_ELEMENT(SpawnParameters->SpawnInfo_Rate, GpuSpawnIndex)			= 0.0f;
+			GET_SCALAR_ARRAY_ELEMENT(SpawnParameters->SpawnInfo_Probability, GpuSpawnIndex)		= 0.0f;
 			GET_SCALAR_ARRAY_ELEMENT(SpawnParameters->SpawnInfo_LifetimeScale, GpuSpawnIndex)	= 0.0f;
 			GET_SCALAR_ARRAY_ELEMENT(SpawnParameters->SpawnInfo_LifetimeBias, GpuSpawnIndex)	= 0.0f;
 			++GpuSpawnIndex;

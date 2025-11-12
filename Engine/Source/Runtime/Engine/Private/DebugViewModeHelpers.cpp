@@ -19,6 +19,7 @@
 #include "Misc/FeedbackContext.h"
 #include "RenderingThread.h"
 #include "ShaderCompiler.h"
+#include "RenderUtils.h"
 
 #define LOCTEXT_NAMESPACE "LogDebugViewMode"
 
@@ -52,6 +53,8 @@ const TCHAR* DebugViewShaderModeToString(EDebugViewShaderMode InShaderMode)
 		return TEXT("DVSM_VisualizeGPUSkinCache");
 	case DVSM_LWCComplexity:
 		return TEXT("DVSM_LWCComplexity");
+	case DVSM_ShadowCasters:
+		return TEXT("DVSM_ShadowCasters");
 	default:
 		return TEXT("DVSM_None");
 	}
@@ -67,18 +70,35 @@ bool IsDebugViewShaderModeODSCOnly()
 	return false;
 }
 
+bool SupportDebugViewModes()
+{
+	// Allow command line disable of debug view modes.
+	// This is intended only for a very specific commandlet case where we can demand debug view shaders through ODSC even when they are not actually needed.
+	// Setting this command line avoids _any_ potential overhead from debug shader compilation.
+	static const bool bForceDisableDebugViewModes = FParse::Param(FCommandLine::Get(), TEXT("forceDisableDebugViewModes"));
+	return !bForceDisableDebugViewModes;
+}
+
 bool SupportDebugViewShaderMode(EDebugViewShaderMode ShaderMode, EShaderPlatform Platform)
 {
-	// Quad modes don't compile/work on Metal or Playstation. 
+	if (!SupportDebugViewModes())
+	{
+		return false;
+	}
+
+	// Quad modes don't compile/work on Metal < SM6 or Playstation. 
 	const bool bSupportQuadComplexityModes =
 		!FDataDrivenShaderPlatformInfo::GetIsLanguageSony(Platform) && 
-		!FDataDrivenShaderPlatformInfo::GetIsLanguageMetal(Platform);
+		(!FDataDrivenShaderPlatformInfo::GetIsLanguageMetal(Platform) || IsMetalSM6Platform(Platform));
 	
 	switch (ShaderMode)
 	{
 	case DVSM_LODColoration:
 	case DVSM_VisualizeGPUSkinCache:
 		return true;
+
+	case DVSM_ShadowCasters:
+		return DoesPlatformSupportVirtualShadowMaps(Platform);
 
 	case DVSM_QuadComplexity:
 		return bSupportQuadComplexityModes;
@@ -320,7 +340,7 @@ bool CompileDebugViewModeShaders(EDebugViewShaderMode ShaderMode, EMaterialQuali
 		UMaterialInterface* MaterialInterface = *It;
 		check(MaterialInterface); // checked for null in GetTextureStreamingBuildMaterials
 		
-		FMaterial* Material = MaterialInterface->GetMaterialResource(FeatureLevel, QualityLevel);
+		FMaterial* Material = MaterialInterface->GetMaterialResource(Platform, QualityLevel);
 		if (!Material)
 		{
 			continue;
@@ -335,10 +355,10 @@ bool CompileDebugViewModeShaders(EDebugViewShaderMode ShaderMode, EMaterialQuali
 		
 		// If material needs the shaders for this platform cached, begin the operation.
 		if (Material->GetGameThreadShaderMap()
-			&& Material->ShouldCacheShaders(Platform, ShaderTypes, LocalVertexFactory)
+			&& Material->ShouldCacheShaders(ShaderTypes, LocalVertexFactory)
 			&& !Material->HasShaders(ShaderTypes, LocalVertexFactory))
 		{
-			Material->CacheShaders(Platform, EMaterialShaderPrecompileMode::Default);
+			Material->CacheShaders(EMaterialShaderPrecompileMode::Default);
 			PendingMaterials.Push(Material);
 		}
 	}

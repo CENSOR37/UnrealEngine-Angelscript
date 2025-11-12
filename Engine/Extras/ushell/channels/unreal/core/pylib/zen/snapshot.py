@@ -19,7 +19,7 @@ class BuildIndexException(Exception):
 #-------------------------------------------------------------------------------
 class BuildIndex(ABC):
     @abstractmethod
-    def get_available_changelists(self, project, platform, branch, runtime, flavor):
+    def get_available_changelists(self, project, platform, branch, runtime, flavor, buildtype = ""):
         pass
 
     @abstractmethod
@@ -112,8 +112,8 @@ class UnrealCloudDDCBuildIndex(BuildIndex):
 
         return results
 
-    def get_available_changelists(self, project, platform, branch, runtime, flavor):
-        builds = self.query_builds(project, platform, branch, runtime, flavor)
+    def get_available_changelists(self, project, platform, branch, runtime, flavor, buildtype):
+        builds = self.query_builds(project, platform, branch, runtime, flavor, buildtype)
         return list(map(lambda build : int(build["metadata"]["changelist"]), builds))
 
     def find_build(self, project, platform, branch, runtime, flavor, buildtype, changelist):
@@ -221,12 +221,27 @@ class FileshareBuildIndex(BuildIndex):
 
         return builds_dir
 
-    def get_available_changelists(self, project, platform, branch, runtime, flavor):
+    def get_available_changelists(self, project, platform, branch, runtime, flavor, buildtype):
         builds_dir = self.get_builds_dir(project, platform, branch, runtime)
         if builds_dir == None:
             return []
 
-        return [int(dir.name) for dir in os.scandir(builds_dir) if dir.name.isdecimal()]
+        builds = []
+
+        try:
+            changelists_unfiltered = os.scandir(builds_dir)
+            if buildtype:
+                for changelist in changelists_unfiltered:
+                    builds_for_changelist = os.scandir(os.path.join(builds_dir, changelist.name))
+                    build_name_lower = build.name.lower()
+                    if build_name_lower.startswith(buildtype.lower() and changelist.name.isdecimal()):
+                        builds.append(changelist.name)
+            else:
+                builds = [int(dir.name) for dir in changelists_unfiltered if dir.name.isdecimal()]
+        except:
+            pass
+
+        return builds
 
     def get_filtered_builds(self, project, platform, branch, runtime, buildtype, changelist):
         builds_dir_for_changelist = os.path.join(self.get_builds_dir(project, platform, branch, runtime), str(changelist))
@@ -310,6 +325,13 @@ class _Base(zen.cmd.ZenUtilityBaseCmd):
     buildtype   = flow.cmd.Opt("", "Specific build type to get like nightly, standard, etc... (defaults to any type available)")
     build_index = None
 
+    def get_cook_flavor(self):
+        effective_flavor = self.args.flavor
+        if not effective_flavor:
+            platform = self.get_platform(self.args.platform)
+            effective_flavor = platform.get_cook_flavor(self.args.runtime.lower())
+        return effective_flavor
+
     def get_build_index(self):
         if not self.build_index:
             if self.args.nofileshare:
@@ -336,22 +358,7 @@ class _Base(zen.cmd.ZenUtilityBaseCmd):
 
         return self.build_index
 
-    def complete_changelist(self, prefix):
-        context = self.get_unreal_context()
-        engine = context.get_engine()
-        version = engine.get_info()
-        if version:
-            branch_name = version["BranchName"]
-            project_name = context.get_project().get_name()
-
-            changelists = self.get_build_index().get_available_changelists(project_name, self.args.platform, branch_name, self.args.runtime, self.args.flavor)
-            for changelist in changelists:
-                yield changelist
-
-    def complete_runtime(self, prefix):
-        yield "client"
-        yield "server"
-        yield "game"
+    complete_runtime = ("client", "server", "game")
 
     def complete_platform(self, prefix):
         context = self.get_unreal_context()
@@ -409,7 +416,7 @@ class Find(_Base):
         branch = self.get_branch_name()
 
         try:
-            found_changelist, builds = self.get_build_index().find_build(project, self.args.platform, branch, self.args.runtime, self.args.flavor, self.args.buildtype, changelist)
+            found_changelist, builds = self.get_build_index().find_build(project, self.args.platform, branch, self.args.runtime, self.get_cook_flavor(), self.args.buildtype, changelist)
 
             if not builds:
                 self.print_error(f"No build found")
@@ -448,7 +455,7 @@ class Get(_Base):
         branch = self.get_branch_name()
 
         try:
-            found_changelist, snapshotdescriptor = self.get_build_index().get_snapshot_descriptor(project_name, self.args.platform, branch, self.args.runtime, self.args.flavor, self.args.buildtype, changelist)
+            found_changelist, snapshotdescriptor = self.get_build_index().get_snapshot_descriptor(project_name, self.args.platform, branch, self.args.runtime, self.get_cook_flavor(), self.args.buildtype, changelist)
 
             while found_changelist != changelist:
                 self.print_error(f"No snapshot found for the specified project({project_name}), branch({branch}), platform({self.args.platform}), runtime({self.args.runtime}), and changelist({changelist})")
@@ -461,7 +468,7 @@ class Get(_Base):
                 if choice == "p":
                     break
 
-                found_changelist, snapshotdescriptor = self.get_build_index().get_snapshot_descriptor(project_name, self.args.platform, version["BranchName"], self.args.runtime, self.args.flavor, self.args.buildtype, changelist)
+                found_changelist, snapshotdescriptor = self.get_build_index().get_snapshot_descriptor(project_name, self.args.platform, version["BranchName"], self.args.runtime, self.get_cook_flavor(), self.args.buildtype, changelist)
 
             if not snapshotdescriptor:
                 self.print_error(f"No build found")
@@ -506,7 +513,7 @@ class List(_Base):
         branch_name = self.get_branch_name()
 
         try:
-            changelists = self.get_build_index().get_available_changelists(project_name, self.args.platform, branch_name, self.args.runtime, self.args.flavor)
+            changelists = self.get_build_index().get_available_changelists(project_name, self.args.platform, branch_name, self.args.runtime, self.get_cook_flavor(), self.args.buildtype)
         except BuildIndexException as e:
             self.print_error(e)
             return []

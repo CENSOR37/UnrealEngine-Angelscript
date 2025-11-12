@@ -17,6 +17,7 @@
 #include "Materials/MaterialInterface.h"
 #include "GeometryCollection/Facades/CollectionUVFacade.h"
 #include "GeometryCollection/Facades/CollectionMeshFacade.h"
+#include "GeometryCollection/Facades/CollectionVertexBoneWeightsFacade.h"
 #include "UDynamicMesh.h"
 
 namespace UE::Dataflow
@@ -450,6 +451,26 @@ namespace UE::Dataflow
 				}
 			}
 
+			TArray<TArray<float>> RenderBoneWeights;
+			TArray<TArray<int32>> RenderBoneIndices;
+
+			using FVertexBoneWeightsFacade = GeometryCollection::Facades::FVertexBoneWeightsFacade;
+
+			const TManagedArray<TArray<float>>* BoneWeights = Collection.FindAttributeTyped<TArray<float>>(FVertexBoneWeightsFacade::BoneWeightsAttributeName, FGeometryCollection::VerticesGroup);
+			const TManagedArray<TArray<int32>>* BoneIndices = Collection.FindAttributeTyped<TArray<int32>>(FVertexBoneWeightsFacade::BoneIndicesAttributeName, FGeometryCollection::VerticesGroup);
+			if (BoneWeights && BoneIndices)
+			{
+				RenderBoneWeights.SetNum(Vertices.Num());
+				RenderBoneIndices.SetNum(Vertices.Num());
+
+				int32 LastVertIndex = VertexStart[Gdx] + VertexCount[Gdx];
+				for (int32 VertexIdx = VertexStart[Gdx], SrcVertexIdx = 0; VertexIdx < LastVertIndex; ++VertexIdx, ++SrcVertexIdx)
+				{
+					RenderBoneWeights[SrcVertexIdx] = (*BoneWeights)[VertexIdx];
+					RenderBoneIndices[SrcVertexIdx] = (*BoneIndices)[VertexIdx];
+				}
+			}
+
 			// Set the data on the RenderCollection
 			if (Vertices.Num() && Tris.Num())
 			{
@@ -460,6 +481,10 @@ namespace UE::Dataflow
 				}
 				int32 GeometryIndex = RenderCollection.StartGeometryGroup(GeometryName);
 				RenderCollection.AddSurface(MoveTemp(Vertices), MoveTemp(Tris), MoveTemp(VertexNormals), MoveTemp(VertexColors));
+				if (BoneWeights && BoneIndices)
+				{
+					RenderCollection.AddSurfaceBoneWeightsAndIndices(MoveTemp(RenderBoneWeights), MoveTemp(RenderBoneIndices));
+				}
 				RenderCollection.EndGeometryGroup(GeometryIndex);
 			}
 		}
@@ -799,6 +824,33 @@ namespace UE::Dataflow
 		}
 	};
 
+	class FBoxesSurfaceRenderCallbacks : public FRenderingFactory::ICallbackInterface
+	{
+		virtual UE::Dataflow::FRenderKey GetRenderKey() const override
+		{
+			return { "BoxesRender", FName("TArray<FBox>") };
+		}
+
+		virtual bool CanRender(const UE::Dataflow::IDataflowConstructionViewMode& ViewMode) const override
+		{
+			return (ViewMode.GetName() == FDataflowConstruction3DViewMode::Name);
+		}
+
+		virtual void Render(GeometryCollection::Facades::FRenderingFacade& RenderCollection, const FGraphRenderingState& State) override
+		{
+			if (State.GetRenderOutputs().Num())
+			{
+				FName PrimaryOutput = State.GetRenderOutputs()[0]; // "Box"
+
+				TArray<FBox> Default;
+				const TArray<FBox>& Boxes = State.GetValue<TArray<FBox>>(PrimaryOutput, Default);
+
+				int32 GeometryIndex = RenderCollection.StartGeometryGroup(State.GetGuid().ToString());
+				RenderCollection.AddBoxes(Boxes);
+				RenderCollection.EndGeometryGroup(GeometryIndex);
+			}
+		}
+	};
 
 	class FSphereSurfaceRenderCallbacks : public FRenderingFactory::ICallbackInterface
 	{
@@ -823,6 +875,34 @@ namespace UE::Dataflow
 
 				int32 GeometryIndex = RenderCollection.StartGeometryGroup(State.GetGuid().ToString());
 				RenderCollection.AddSphere(FVector3f(Sphere.Center), float(Sphere.W), FLinearColor(FDataflowEditorModule::SurfaceColor));
+				RenderCollection.EndGeometryGroup(GeometryIndex);
+			}
+		}
+	};
+
+	class FSpheresSurfaceRenderCallbacks : public FRenderingFactory::ICallbackInterface
+	{
+		virtual UE::Dataflow::FRenderKey GetRenderKey() const override
+		{
+			return { "SpheresRender", FName("TArray<FSphere>") };
+		}
+
+		virtual bool CanRender(const UE::Dataflow::IDataflowConstructionViewMode& ViewMode) const override
+		{
+			return (ViewMode.GetName() == FDataflowConstruction3DViewMode::Name);
+		}
+
+		virtual void Render(GeometryCollection::Facades::FRenderingFacade& RenderCollection, const FGraphRenderingState& State) override
+		{
+			if (State.GetRenderOutputs().Num())
+			{
+				FName PrimaryOutput = State.GetRenderOutputs()[0]; // "Spheres"
+
+				TArray<FSphere> Default;
+				const TArray<FSphere>& Spheres = State.GetValue<TArray<FSphere>>(PrimaryOutput, Default);
+
+				int32 GeometryIndex = RenderCollection.StartGeometryGroup(State.GetGuid().ToString());
+				RenderCollection.AddSpheres(Spheres, FLinearColor(FDataflowEditorModule::SurfaceColor));
 				RenderCollection.EndGeometryGroup(GeometryIndex);
 			}
 		}
@@ -919,34 +999,39 @@ namespace UE::Dataflow
 		const TManagedArray<int32>& TetrahedronStart = Collection.GetAttribute<int32>("TetrahedronStart", FGeometryCollection::GeometryGroup);
 		const TManagedArray<int32>& TetrahedronCount = Collection.GetAttribute<int32>("TetrahedronCount", FGeometryCollection::GeometryGroup);
 		const TManagedArray<FIntVector4>& Tetrahedrons = Collection.GetAttribute<FIntVector4>("Tetrahedron", "Tetrahedral");
+		const TManagedArray<int32>& GeometryToTransformIndex = Collection.GetAttribute<int32>("TransformIndex", FGeometryCollection::GeometryGroup);
 
-		TArray<FTransform> M;
-		GeometryCollectionAlgo::GlobalMatrices(Transforms, Parents, M);
+		TArray<FTransform> RootSpaceTransforms;
+		GeometryCollectionAlgo::GlobalMatrices(Transforms, Parents, RootSpaceTransforms);
 
 		for (int GeometryIdx = 0; GeometryIdx < Collection.NumElements(FGeometryCollection::GeometryGroup); GeometryIdx++)
 		{
 			TArray<FVector3f> VerticesInCollectionSpace; VerticesInCollectionSpace.AddUninitialized(VertexCount[GeometryIdx]);
 			TArray<FVector3f> SplitVertices;
 
+			const int32 TransformIndex = GeometryToTransformIndex[GeometryIdx];
+
 			// Transform vertices to Collection space
-			for (int32 VertexIdx = VertexStart[GeometryIdx]; VertexIdx < VertexStart[GeometryIdx] + VertexCount[GeometryIdx]; ++VertexIdx)
+			const int32 GlobalVertexOffset = VertexStart[GeometryIdx];
+			for (int32 LocalVertexIdx = 0; LocalVertexIdx < VertexCount[GeometryIdx]; ++LocalVertexIdx)
 			{
-				VerticesInCollectionSpace[VertexIdx] = ToF(M[GeometryIdx].TransformPosition(ToD(Vertex[VertexIdx])));
+				VerticesInCollectionSpace[LocalVertexIdx] = ToF(RootSpaceTransforms[TransformIndex].TransformPosition(ToD(Vertex[GlobalVertexOffset + LocalVertexIdx])));
 			}
 
 			TArray<FIntVector4> Tetras; Tetras.AddUninitialized(TetrahedronCount[GeometryIdx]);
 
-			for (int32 TetrahedronIdx = TetrahedronStart[GeometryIdx]; TetrahedronIdx < TetrahedronStart[GeometryIdx] + TetrahedronCount[GeometryIdx]; ++TetrahedronIdx)
+			const int32 GlobalTetrahedronOffset = TetrahedronStart[GeometryIdx];
+			for (int32 LocalTetrahedronIdx = 0; LocalTetrahedronIdx < TetrahedronCount[GeometryIdx]; ++LocalTetrahedronIdx)
 			{
-				const FIntVector4& Tetra = Tetrahedrons[TetrahedronIdx];
+				const FIntVector4& Tetra = Tetrahedrons[GlobalTetrahedronOffset + LocalTetrahedronIdx];
 				const int32 VtxStart = SplitVertices.Num();
 
-				SplitVertices.Add(VerticesInCollectionSpace[Tetra[0]]);
-				SplitVertices.Add(VerticesInCollectionSpace[Tetra[1]]);
-				SplitVertices.Add(VerticesInCollectionSpace[Tetra[2]]);
-				SplitVertices.Add(VerticesInCollectionSpace[Tetra[3]]);
+				SplitVertices.Add(VerticesInCollectionSpace[Tetra[0] - GlobalVertexOffset]);
+				SplitVertices.Add(VerticesInCollectionSpace[Tetra[1] - GlobalVertexOffset]);
+				SplitVertices.Add(VerticesInCollectionSpace[Tetra[2] - GlobalVertexOffset]);
+				SplitVertices.Add(VerticesInCollectionSpace[Tetra[3] - GlobalVertexOffset]);
 
-				Tetras[TetrahedronIdx] = { VtxStart, VtxStart + 1, VtxStart + 2, VtxStart + 3 };
+				Tetras[LocalTetrahedronIdx] = { VtxStart, VtxStart + 1, VtxStart + 2, VtxStart + 3 };
 			}
 
 			if (SplitVertices.Num() && Tetras.Num())
@@ -987,15 +1072,17 @@ namespace UE::Dataflow
 				const bool bFoundVertices = Collection.FindAttributeTyped<FVector3f>("Vertex", FGeometryCollection::VerticesGroup) != nullptr;
 				const bool bFoundTransforms = Collection.FindAttributeTyped<FTransform3f>(FTransformCollection::TransformAttribute, FTransformCollection::TransformGroup) != nullptr;
 				const bool bFoundBoneMap = Collection.FindAttributeTyped<int32>("BoneMap", FGeometryCollection::VerticesGroup) != nullptr;
+				const bool bFoundBoneNames = Collection.FindAttributeTyped<FString>("BoneName", FGeometryCollection::TransformGroup) != nullptr;
 				const bool bFoundParents = Collection.FindAttributeTyped<int32>(FTransformCollection::ParentAttribute, FTransformCollection::TransformGroup) != nullptr;
-				bool bFoundRenderData = bFoundIndices && bFoundVertices && bFoundTransforms && bFoundBoneMap && bFoundParents
+				bool bFoundRenderData = bFoundIndices && bFoundVertices && bFoundTransforms && bFoundBoneMap && bFoundBoneNames && bFoundParents
 					&& Collection.NumElements(FTransformCollection::TransformGroup) > 0;
 
 				const bool bFoundVertexStart = Collection.FindAttributeTyped<int32>("VertexStart", FGeometryCollection::GeometryGroup) != nullptr;
 				const bool bFoundVertexCount = Collection.FindAttributeTyped<int32>("VertexCount", FGeometryCollection::GeometryGroup) != nullptr;
-				const bool bFoundFaceStart = Collection.FindAttributeTyped<int32>("FaceStart", FGeometryCollection::GeometryGroup) != nullptr;
-				const bool bFoundFaceCount = Collection.FindAttributeTyped<int32>("FaceCount", FGeometryCollection::GeometryGroup) != nullptr;
-				bool bFoundGeometryAttributes = bFoundVertexStart && bFoundVertexCount && bFoundFaceStart && bFoundFaceCount
+				const bool bFoundTetrahedronStart = Collection.FindAttributeTyped<int32>("TetrahedronStart", FGeometryCollection::GeometryGroup) != nullptr;
+				const bool bFoundTetrahedronCount = Collection.FindAttributeTyped<int32>("TetrahedronCount", FGeometryCollection::GeometryGroup) != nullptr;
+				const bool bFoundTetrahedrons = Collection.FindAttributeTyped<FIntVector4>("Tetrahedron", "Tetrahedral") != nullptr;
+				bool bFoundGeometryAttributes = bFoundVertexStart && bFoundVertexCount && bFoundTetrahedronStart && bFoundTetrahedronCount && bFoundTetrahedrons
 					&& Collection.NumElements(FGeometryCollection::GeometryGroup) > 0;
 
 				if (bFoundRenderData && bFoundGeometryAttributes)
@@ -1075,7 +1162,9 @@ namespace UE::Dataflow
 		FRenderingFactory::GetInstance()->RegisterCallbacks(MakeUnique<FDynamicMesh3SurfaceRenderCallbacks>());
 		FRenderingFactory::GetInstance()->RegisterCallbacks(MakeUnique<FDataflowMeshSurfaceRenderCallbacks>());
 		FRenderingFactory::GetInstance()->RegisterCallbacks(MakeUnique<FBoxSurfaceRenderCallbacks>());
+		FRenderingFactory::GetInstance()->RegisterCallbacks(MakeUnique<FBoxesSurfaceRenderCallbacks>());
 		FRenderingFactory::GetInstance()->RegisterCallbacks(MakeUnique<FSphereSurfaceRenderCallbacks>());
+		FRenderingFactory::GetInstance()->RegisterCallbacks(MakeUnique<FSpheresSurfaceRenderCallbacks>());
 		FRenderingFactory::GetInstance()->RegisterCallbacks(MakeUnique<FPointRenderCallbacks>());
 		FRenderingFactory::GetInstance()->RegisterCallbacks(MakeUnique<FPointsRenderCallbacks>());
 		FRenderingFactory::GetInstance()->RegisterCallbacks(MakeUnique<FGeometryCollectionTetrahedronRenderCallbacks>());

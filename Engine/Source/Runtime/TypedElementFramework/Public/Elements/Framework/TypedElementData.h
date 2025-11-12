@@ -5,6 +5,7 @@
 #include "CoreMinimal.h"
 #include "Misc/ScopeLock.h"
 #include "Misc/ScopeRWLock.h"
+#include "Misc/TransactionallySafeRWLock.h"
 #include "HAL/PlatformStackWalk.h"
 #include "Containers/SparseArray.h"
 #include "Containers/ChunkedArray.h"
@@ -186,7 +187,19 @@ public:
 	{
 		Id.Private_DestroyNoRef();
 #if UE_TYPED_ELEMENT_HAS_REFCOUNTING
-		FPlatformAtomics::InterlockedExchange(&RefCount, 0);
+		FTypedElementRefCount OldRefCount = 0;
+		UE_AUTORTFM_OPEN
+		{
+			OldRefCount = FPlatformAtomics::InterlockedExchange(&RefCount, 0);
+		};
+		UE_AUTORTFM_ONABORT(this, OldRefCount)
+		{
+			FTypedElementRefCount RefCountDuringAbort = FPlatformAtomics::InterlockedAdd(&RefCount, OldRefCount);
+			// Is there a real-world scenario where rolling back a Reset() could yield a non-zero value here?
+			// Any further AddRefs would also be paired with an OnAbort handler, undoing its increment.
+			// Any ReleaseRefs would be inert until commit time.
+			ensure(RefCountDuringAbort == 0);
+		};
 #endif	// UE_TYPED_ELEMENT_HAS_REFCOUNTING
 #if UE_TYPED_ELEMENT_HAS_REFTRACKING
 		if (References)
@@ -196,17 +209,25 @@ public:
 #endif	// UE_TYPED_ELEMENT_HAS_REFTRACKING
 	}
 
-	FORCEINLINE const FTypedElementId& GetId() const
+	inline const FTypedElementId& GetId() const
 	{
 		return Id;
 	}
 
-	FORCEINLINE FTypedElementReferenceId AddRef(const bool bCanTrackReference) const
+	inline FTypedElementReferenceId AddRef(const bool bCanTrackReference) const
 	{
 		FTypedElementReferenceId ReferenceId = INDEX_NONE;
 #if UE_TYPED_ELEMENT_HAS_REFCOUNTING
 		checkSlow(RefCount < TNumericLimits<FTypedElementRefCount>::Max());
-		FPlatformAtomics::InterlockedIncrement(&RefCount);
+		UE_AUTORTFM_OPEN
+		{
+			FPlatformAtomics::InterlockedIncrement(&RefCount);
+		};
+		UE_AUTORTFM_ONABORT(this)
+		{
+			checkSlow(RefCount > 0);
+			FPlatformAtomics::InterlockedDecrement(&RefCount);
+		};
 #endif	// UE_TYPED_ELEMENT_HAS_REFCOUNTING
 #if UE_TYPED_ELEMENT_HAS_REFTRACKING
 		if (bCanTrackReference && References)
@@ -217,11 +238,15 @@ public:
 		return ReferenceId;
 	}
 
-	FORCEINLINE void ReleaseRef(const FTypedElementReferenceId InReferenceId) const
+	inline void ReleaseRef(const FTypedElementReferenceId InReferenceId) const
 	{
 #if UE_TYPED_ELEMENT_HAS_REFCOUNTING
 		checkSlow(RefCount > 0);
-		FPlatformAtomics::InterlockedDecrement(&RefCount);
+		UE_AUTORTFM_ONCOMMIT(this)
+		{
+			checkSlow(RefCount > 0);
+			FPlatformAtomics::InterlockedDecrement(&RefCount);
+		};
 #endif	// UE_TYPED_ELEMENT_HAS_REFCOUNTING
 #if UE_TYPED_ELEMENT_HAS_REFTRACKING
 		if (References)
@@ -231,7 +256,8 @@ public:
 #endif	// UE_TYPED_ELEMENT_HAS_REFTRACKING
 	}
 
-	FORCEINLINE FTypedElementRefCount GetRefCount() const
+	UE_AUTORTFM_ALWAYS_OPEN 
+	inline FTypedElementRefCount GetRefCount() const
 	{
 #if UE_TYPED_ELEMENT_HAS_REFCOUNTING
 		return FPlatformAtomics::AtomicRead(&RefCount);
@@ -307,12 +333,12 @@ public:
 		Data = ElementDataType();
 	}
 
-	FORCEINLINE const ElementDataType& GetData() const
+	inline const ElementDataType& GetData() const
 	{
 		return Data;
 	}
 
-	FORCEINLINE ElementDataType& GetMutableData()
+	inline ElementDataType& GetMutableData()
 	{
 		return Data;
 	}
@@ -403,7 +429,7 @@ public:
 		ControlBlock = nullptr;
 	}
 
-	FORCEINLINE const FTypedElementId& GetId() const
+	inline const FTypedElementId& GetId() const
 	{
 		if (ControlBlock)
 		{
@@ -416,7 +442,7 @@ public:
 		return FTypedElementId::Unset;
 	}
 
-	FORCEINLINE FTypedElementInternalData* GetInternalData() const
+	inline FTypedElementInternalData* GetInternalData() const
 	{
 		if (ControlBlock)
 		{
@@ -515,7 +541,7 @@ public:
 
 	TTypedElementInternalData<ElementDataType>& AddDataForElement(const FTypedHandleTypeId InTypeId, FTypedHandleElementId& InOutElementId)
 	{
-		FWriteScopeLock InternalDataLock(InternalDataRW);
+		UE::TWriteScopeLock InternalDataLock(InternalDataRW);
 
 		checkSlow(InOutElementId < 0);
 
@@ -537,7 +563,7 @@ public:
 			return *ScriptElementInternalData;
 		}
 
-		FReadScopeLock InternalDataLock(InternalDataRW);
+		UE::TReadScopeLock InternalDataLock(InternalDataRW);
 		checkSlow(InternalDataArray.IsValidIndex(InElementId));
 		return ScriptInternalDataMap.EmplaceByHash(Hash,InElementId, InternalDataArray[InElementId]);
 	}
@@ -550,7 +576,7 @@ public:
 
 	void RemoveDataForElement(const FTypedHandleElementId InElementId, const FTypedElementInternalData* InExpectedDataPtr)
 	{
-		FWriteScopeLock InternalDataLock(InternalDataRW);
+		UE::TWriteScopeLock InternalDataLock(InternalDataRW);
 
 		checkSlow(InternalDataArray.IsValidIndex(InElementId));
 		
@@ -563,30 +589,30 @@ public:
 
 	const TTypedElementInternalData<ElementDataType>& GetDataForElement(const FTypedHandleElementId InElementId) const
 	{
-		FReadScopeLock InternalDataLock(InternalDataRW);
+		UE::TReadScopeLock InternalDataLock(InternalDataRW);
 
 		checkSlow(InternalDataArray.IsValidIndex(InElementId));
 		return InternalDataArray[InElementId];
 	}
 
-	static FORCEINLINE void SetStaticDataTypeId(const FTypedHandleTypeId InTypeId)
+	static inline void SetStaticDataTypeId(const FTypedHandleTypeId InTypeId)
 	{
 		checkSlow(ElementDataType::Private_RegisteredTypeId == 0);
 		ElementDataType::Private_RegisteredTypeId = InTypeId;
 	}
 
-	static FORCEINLINE FTypedHandleTypeId StaticDataTypeId()
+	static inline FTypedHandleTypeId StaticDataTypeId()
 	{
 		return ElementDataType::StaticTypeId();
 	}
 
-	static FORCEINLINE FName StaticDataTypeName()
+	static inline FName StaticDataTypeName()
 	{
 		return ElementDataType::StaticTypeName();
 	}
 
 private:
-	mutable FRWLock InternalDataRW;
+	mutable FTransactionallySafeRWLock InternalDataRW;
 	TArray<int32> InternalDataFreeIndices;
 	TChunkedArray<TTypedElementInternalData<ElementDataType>> InternalDataArray;
 	TMap<FTypedHandleElementId, FScriptTypedElementInternalDataOwner> ScriptInternalDataMap;
@@ -604,7 +630,7 @@ public:
 
 	TTypedElementInternalData<void>& AddDataForElement(const FTypedHandleTypeId InTypeId, FTypedHandleElementId& InOutElementId)
 	{
-		FWriteScopeLock InternalDataLock(InternalDataRW);
+		UE::TWriteScopeLock InternalDataLock(InternalDataRW);
 
 		checkSlow(InOutElementId >= 0);
 		checkSlow(!ElementIdToArrayIndex.Contains(InOutElementId));
@@ -629,7 +655,7 @@ public:
 			return *ScriptElementInternalData;
 		}
 
-		FReadScopeLock InternalDataLock(InternalDataRW);
+		UE::TReadScopeLock InternalDataLock(InternalDataRW);
 		const int32 Index = ElementIdToArrayIndex.FindChecked(InElementId);
 		return ScriptInternalDataMap.EmplaceByHash(Hash, InElementId, InternalDataArray[Index]);
 	}
@@ -642,7 +668,7 @@ public:
 
 	void RemoveDataForElement(const FTypedHandleElementId InElementId, const FTypedElementInternalData* InExpectedDataPtr)
 	{
-		FWriteScopeLock InternalDataLock(InternalDataRW);
+		UE::TWriteScopeLock InternalDataLock(InternalDataRW);
 
 		int32 InternalDataArrayIndex = INDEX_NONE;
 		ElementIdToArrayIndex.RemoveAndCopyValue(InElementId, InternalDataArrayIndex);
@@ -658,29 +684,29 @@ public:
 
 	const TTypedElementInternalData<void>& GetDataForElement(const FTypedHandleElementId InElementId) const
 	{
-		FReadScopeLock InternalDataLock(InternalDataRW);
+		UE::TReadScopeLock InternalDataLock(InternalDataRW);
 
 		const int32* InternalDataArrayIndexPtr = ElementIdToArrayIndex.Find(InElementId);
 		checkSlow(InternalDataArrayIndexPtr && InternalDataArray.IsValidIndex(*InternalDataArrayIndexPtr));
 		return InternalDataArray[*InternalDataArrayIndexPtr];
 	}
 
-	static FORCEINLINE void SetStaticDataTypeId(const FTypedHandleTypeId InTypeId)
+	static inline void SetStaticDataTypeId(const FTypedHandleTypeId InTypeId)
 	{
 	}
 
-	static FORCEINLINE FTypedHandleTypeId StaticDataTypeId()
+	static inline FTypedHandleTypeId StaticDataTypeId()
 	{
 		return 0;
 	}
 
-	static FORCEINLINE FName StaticDataTypeName()
+	static inline FName StaticDataTypeName()
 	{
 		return FName();
 	}
 
 private:
-	mutable FRWLock InternalDataRW;
+	mutable FTransactionallySafeRWLock InternalDataRW;
 	TChunkedArray<TTypedElementInternalData<void>> InternalDataArray;
 	TArray<int32> InternalDataFreeIndices;
 	TMap<FTypedHandleElementId, int32> ElementIdToArrayIndex;

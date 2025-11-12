@@ -39,6 +39,8 @@
 #include "MaterialDomain.h"
 #include "RenderUtils.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(PreviewMaterial)
+
 /**
  * Class for rendering the material on the preview mesh in the Material Editor
  */
@@ -53,13 +55,12 @@ public:
 	 * Should the shader for this material with the given platform, shader type and vertex 
 	 * factory type combination be compiled
 	 *
-	 * @param Platform		The platform currently being compiled for
 	 * @param ShaderType	Which shader is being compiled
 	 * @param VertexFactory	Which vertex factory is being compiled (can be NULL)
 	 *
 	 * @return true if the shader should be compiled
 	 */
-	virtual bool ShouldCache(EShaderPlatform Platform, const FShaderType* ShaderType, const FVertexFactoryType* VertexFactoryType) const override
+	virtual bool ShouldCache(const FShaderType* ShaderType, const FVertexFactoryType* VertexFactoryType) const override
 	{
 		// only generate the needed shaders (which should be very restrictive for fast recompiling during editing)
 		// @todo: Add a FindShaderType by fname or something
@@ -314,28 +315,18 @@ void UMaterialEditorPreviewParameters::AssignParameterToGroup(UDEditorParameterV
 	{
 		ParameterGroupName = TEXT("None");
 	}
-	IMaterialEditorModule* MaterialEditorModule = &FModuleManager::LoadModuleChecked<IMaterialEditorModule>("MaterialEditor");
 	
-	// Material layers
-	UDEditorMaterialLayersParameterValue* MaterialLayerParam = Cast<UDEditorMaterialLayersParameterValue>(ParameterValue);
 	if (ParameterValue->ParameterInfo.Association == EMaterialParameterAssociation::GlobalParameter)
 	{
-		if (MaterialLayerParam)
+		FString AppendedGroupName = GlobalGroupPrefix.ToString();
+		if (ParameterGroupName != TEXT("None"))
 		{
-			ParameterGroupName = FMaterialPropertyHelpers::LayerParamName;
+			ParameterGroupName.AppendString(AppendedGroupName);
+			ParameterGroupName = FName(*AppendedGroupName);
 		}
 		else
 		{
-			FString AppendedGroupName = GlobalGroupPrefix.ToString();
-			if (ParameterGroupName != TEXT("None"))
-			{
-				ParameterGroupName.AppendString(AppendedGroupName);
-				ParameterGroupName = FName(*AppendedGroupName);
-			}
-			else
-			{
-				ParameterGroupName = TEXT("Global");
-			}
+			ParameterGroupName = TEXT("Global");
 		}
 	}
 
@@ -368,18 +359,6 @@ void UMaterialEditorPreviewParameters::RegenerateArrays()
 				UDEditorParameterValue* Parameter = UDEditorParameterValue::Create(this, ParameterType, It.Key, It.Value);
 				Parameter->bOverride = true;
 				AssignParameterToGroup(Parameter, It.Value.Group);
-			}
-		}
-
-		// Static Material Layers
-		{
-			FMaterialLayersFunctions MaterialLayers;
-			if (ParentMaterial->GetMaterialLayers(MaterialLayers))
-			{
-				UDEditorMaterialLayersParameterValue* ParameterValue = NewObject<UDEditorMaterialLayersParameterValue>(this);
-				ParameterValue->bOverride = true;
-				ParameterValue->ParameterValue = MoveTemp(MaterialLayers);
-				AssignParameterToGroup(ParameterValue, FName());
 			}
 		}
 	}
@@ -893,6 +872,19 @@ void UMaterialEditorInstanceConstant::ClearInvalidParameterOverrides()
 	}
 }
 
+TSoftObjectPtr<UObject> UMaterialEditorInstanceConstant::GetEnumerationObject(int32 Index) const
+{
+	if (EnumerationObjects.IsValidIndex(Index) && !EnumerationObjects[Index].IsNull())
+	{
+		return EnumerationObjects[Index];
+	}
+	if (UMaterialInstance* ParentInstance = Cast<UMaterialInstance>(Parent))
+	{
+		return ParentInstance->GetEnumerationObject(Index);
+	}
+	return TSoftObjectPtr<UObject>();
+}
+
 #endif
 
 void UMaterialEditorInstanceConstant::CopyToSourceInstance(const bool bForceStaticPermutationUpdate)
@@ -939,6 +931,7 @@ void UMaterialEditorInstanceConstant::CopyToSourceInstance(const bool bForceStat
 		SourceInstance->PhysMaterial = PhysMaterial;
 		SourceInstance->NaniteOverrideMaterial.bEnableOverride = bNaniteOverride;
 		SourceInstance->NaniteOverrideMaterial.OverrideMaterialEditor = NaniteOverrideMaterial;
+		SourceInstance->EnumerationObjects = EnumerationObjects;
 
 		// Copy the Lightmass settings...
 		SourceInstance->SetOverrideCastShadowAsMasked(LightmassSettings.CastShadowAsMasked.bOverride);
@@ -1025,7 +1018,6 @@ void UMaterialEditorInstanceConstant::ApplySourceFunctionChanges()
 		SourceFunction->SparseVolumeTextureParameterValues = SourceInstance->SparseVolumeTextureParameterValues;
 		SourceFunction->FontParameterValues = SourceInstance->FontParameterValues;
 
-		
 		SourceFunction->StaticSwitchParameterValues = SourceInstance->GetStaticParameters().StaticSwitchParameters;
 		const FStaticParameterSetEditorOnlyData& StaticParameters = SourceInstance->GetEditorOnlyStaticParameters();
 		SourceFunction->StaticComponentMaskParameterValues = StaticParameters.StaticComponentMaskParameters;
@@ -1045,6 +1037,7 @@ void UMaterialEditorInstanceConstant::SetSourceInstance(UMaterialInstanceConstan
 	PhysMaterial = SourceInstance->PhysMaterial;
 	bNaniteOverride = SourceInstance->NaniteOverrideMaterial.bEnableOverride;
 	NaniteOverrideMaterial = SourceInstance->NaniteOverrideMaterial.OverrideMaterialEditor;
+	EnumerationObjects = SourceInstance->EnumerationObjects;
 
 	CopyBasePropertiesFromParent();
 

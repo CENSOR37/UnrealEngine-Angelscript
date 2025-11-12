@@ -52,6 +52,8 @@
 #include "Utils.h"
 #include "WorldPartition/ContentBundle/ContentBundleActivationScope.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(EditorActorSubsystem)
+
 #define LOCTEXT_NAMESPACE "EditorActorUtilities"
 
 namespace InternalActorUtilitiesSubsystemLibrary
@@ -494,7 +496,7 @@ void UEditorActorSubsystem::SetActorSelectionState(AActor* Actor, bool bShouldBe
 
 AActor* UEditorActorSubsystem::GetActorReference(FString PathToActor)
 {
-	return Cast<AActor>(StaticFindObject(AActor::StaticClass(), GEditor->GetEditorWorldContext().World(), *PathToActor, false));
+	return Cast<AActor>(StaticFindObject(AActor::StaticClass(), GEditor->GetEditorWorldContext().World(), *PathToActor, EFindObjectFlags::None));
 }
 
 

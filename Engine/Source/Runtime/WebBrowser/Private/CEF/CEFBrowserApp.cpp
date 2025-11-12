@@ -5,6 +5,7 @@
 
 #if WITH_CEF3
 #include "WebBrowserLog.h"
+#include "CEF/CEFWebBrowserWindowRHIHelper.h"
 
 //#define DEBUG_CEFMESSAGELOOP_FRAMERATE 1 // uncomment this to have debug spew about the FPS we call the CefDoMessageLoopWork function
 
@@ -33,6 +34,16 @@ void FCEFBrowserApp::OnBeforeCommandLineProcessing(const CefString& ProcessType,
 		UE_LOG(LogCEFBrowser, Log, TEXT("CEF GPU acceleration enabled"));
 		CommandLine->AppendSwitch("enable-gpu");
 		CommandLine->AppendSwitch("enable-gpu-compositing");
+
+#if PLATFORM_WINDOWS
+		// Make sure CEF uses the same adapter as UE for shared textures to work,
+		// which requires using ANGLE's D3D11 backend
+		CommandLine->AppendSwitchWithValue("use-angle", "d3d11");
+		const uint64_t AdapterLuid = FCEFWebBrowserWindowRHIHelper::GetRHIAdapterLuid();
+		CommandLine->AppendSwitchWithValue("use-adapter-luid",
+			*FString::Printf(TEXT("%u,%u"), static_cast<uint32_t>(AdapterLuid >> 32), static_cast<uint32_t>(AdapterLuid & 0xFFFFFFFF)));
+#endif
+
 	}
 	else
 	{
@@ -43,9 +54,17 @@ void FCEFBrowserApp::OnBeforeCommandLineProcessing(const CefString& ProcessType,
 
 #if PLATFORM_LINUX
 	CommandLine->AppendSwitchWithValue("ozone-platform", "headless");
+	// Stick to the GL backend for Angle as the Vulkan backend is failing to initialize,
+	// likely due to the removal of the conflicting libvulkan.so.1 loader at CL43202912
+#if 0
 	CommandLine->AppendSwitchWithValue("use-gl", "angle");
 	CommandLine->AppendSwitchWithValue("use-angle", "vulkan");
-	CommandLine->AppendSwitch("use-vulkan");
+	CommandLine->AppendSwitchWithValue("use-vulkan", "native");
+	CommandLine->AppendSwitchWithValue("enable-features", "Vulkan");
+#else
+	CommandLine->AppendSwitchWithValue("use-gl", "angle");
+	CommandLine->AppendSwitchWithValue("use-angle", "gl");
+#endif
 #endif
 
 	CommandLine->AppendSwitch("enable-begin-frame-scheduling");
@@ -122,5 +141,13 @@ bool FCEFBrowserApp::TickMessagePump(float DeltaTime, bool bForce)
 	}
 	return false;
 }
+
+#if CEF_VERSION_MAJOR >= 128
+bool FCEFBrowserApp::OnAlreadyRunningAppRelaunch(CefRefPtr<CefCommandLine> CommandLine, const CefString& CurrentDirectory)
+{
+	// nothing to do, except report the relaunch as handled to prevent the default handler from opening a new browser window
+	return true;
+}
+#endif
 
 #endif

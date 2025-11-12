@@ -3,7 +3,7 @@
 #include "TedsAssetDataModule.h"
 
 #include "CB/TedsAssetDataCBDataSource.h"
-#include "Elements/Common/EditorDataStorageFeatures.h"
+#include "DataStorage/Features.h"
 #include "Elements/Interfaces/TypedElementDataStorageInterface.h"
 #include "HAL/IConsoleManager.h"
 #include "Modules/ModuleManager.h"
@@ -16,7 +16,7 @@ namespace UE::Editor::AssetData
 
 namespace Private
 {
-TAutoConsoleVariable<bool> CVarTEDSAssetDataStorage(TEXT("TEDS.AssetDataStorage"), false, TEXT("When true we will activate a wrapper that store the a copy of the asset data including the in memory change from the asset registry into TEDS.")
+TAutoConsoleVariable<bool> CVarTEDSAssetDataStorage(TEXT("TEDS.AssetDataStorage"), true, TEXT("When true we will activate a wrapper that store the a copy of the asset data including the in memory change from the asset registry into TEDS.")
 	, FConsoleVariableDelegate::CreateLambda([](IConsoleVariable* Variable)
 	{
 		const bool bIsEnabled = Variable->GetBool();
@@ -111,6 +111,8 @@ void FTedsAssetDataModule::InitAssetRegistryStorage()
 
 	AssetDataCBDataSource = MakeUnique<Private::FTedsAssetDataCBDataSource>(MutableDataStorage);
 	AssetRegistryStorage = MakeUnique<Private::FTedsAssetData>(MutableDataStorage);
+	
+	OnAssetRegistryStorageInitDelegate.Broadcast();
 }
 
 void FTedsAssetDataModule::EnableAssetDataMetadataStorage()
@@ -129,4 +131,8 @@ void FTedsAssetDataModule::DisableAssetDataMetadataStorage()
 	}
 }
 
+FSimpleMulticastDelegate& FTedsAssetDataModule::OnAssetRegistryStorageInit()
+{
+	return OnAssetRegistryStorageInitDelegate;
+}
 }// namespace UE::Editor::AssetData

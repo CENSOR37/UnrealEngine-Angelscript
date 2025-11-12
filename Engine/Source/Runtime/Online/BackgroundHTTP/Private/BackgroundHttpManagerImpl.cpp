@@ -220,8 +220,8 @@ void FBackgroundHttpManagerImpl::GatherTempFilesWithoutURLMappings(TArray<FStrin
 	TArray<FString>& FilesToCheckRef = *FileListToCheckPtr;
 	for (const FString& File : FilesToCheckRef)
 	{
-		const FString* FoundURL = GetFileHashHelper()->FindMappedURLForTempFilename(File);
-		if (nullptr == FoundURL)
+		FString FoundURL = {};
+		if (!GetFileHashHelper()->FindMappedURLForTempFilename(File, FoundURL))
 		{
 			OutTempFilesMissingURLMappings.Add(File);
 		}
@@ -364,7 +364,15 @@ bool FBackgroundHttpManagerImpl::AssociateWithAnyExistingRequest(const FBackgrou
 			//First send progress update for the file size so anything monitoring this download knows we are about to update this progress
 			Request->OnProgressUpdated().ExecuteIfBound(Request, ExistingFileSize, ExistingFileSize);
 
-			//Now complete with this completed response data
+			//Now complete with this response data.  Since we have no time data fill everything in with zeros
+			FBackgroundHttpRequestMetricsExtended MetricsExtended;
+
+			MetricsExtended.TotalBytesDownloaded = ExistingFileSize;
+			MetricsExtended.DownloadDuration = 0.0f;
+			MetricsExtended.FetchStartTimeUTC = FDateTime::FromUnixTimestamp(0);
+			MetricsExtended.FetchEndTimeUTC = FDateTime::FromUnixTimestamp(0);
+
+			Request->SetMetricsExtended(MetricsExtended);
 			Request->CompleteWithExistingResponseData(NewResponseWithExistingFile);
 		}
 	}
@@ -381,10 +389,10 @@ bool FBackgroundHttpManagerImpl::CheckForExistingCompletedDownload(const FBackgr
 	const TArray<FString>& URLList = Request->GetURLList();
 	for (const FString& URL : URLList)
 	{
-		const FString* FoundTempFilename = GetFileHashHelper()->FindTempFilenameMappingForURL(URL);
-		if (nullptr != FoundTempFilename)
+		FString FoundTempFilename = {};
+		if (GetFileHashHelper()->FindTempFilenameMappingForURL(URL, FoundTempFilename))
 		{
-			const FString& FileDestination = FBackgroundHttpFileHashHelper::GetFullPathOfTempFilename(*FoundTempFilename);
+			const FString& FileDestination = FBackgroundHttpFileHashHelper::GetFullPathOfTempFilename(FoundTempFilename);
 			if (PlatformFile.FileExists(*FileDestination))
 			{
 				bDidFindExistingDownload = true;

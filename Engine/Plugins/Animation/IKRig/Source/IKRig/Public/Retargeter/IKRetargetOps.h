@@ -1,6 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #pragma once
+#include "IKRigObjectVersion.h"
 
 #include "IKRetargetOps.generated.h"
 
@@ -16,6 +17,7 @@ struct FInstancedStruct;
 class USkeleton;
 struct FPoseContext;
 struct FRetargetChainMapping;
+enum class ERetargetSourceOrTarget : uint8;
 
 #if WITH_EDITOR
 class FPrimitiveDrawInterface;
@@ -43,8 +45,55 @@ struct FIKRetargetOpSettingsBase
 	
 	virtual ~FIKRetargetOpSettingsBase() {};
 
+	/** The maximum LOD that this Op is allowed to run at.
+	 * For example if you have LODThreshold of 2, the Op will run until LOD 2 (based on 0 index). When the component LOD becomes 3, it will stop running.
+	 * A value of -1 forces the Op to execute at all LOD levels. Default is -1. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Retarget Op")
+	int32 LODThreshold = INDEX_NONE;
+
+	/** toggle on/off all debug drawing on the op. */
+	UPROPERTY()
+	bool bDebugDraw = true;
+
 	/** (required) override to specify how settings should be applied in a way that will not require reinitialization (ie runtime compatible)*/
 	virtual void CopySettingsAtRuntime(const FIKRetargetOpSettingsBase* InSettingsToCopyFrom) { checkNoEntry(); };
+
+	// NOTE ON RETARGET OP POSTLOAD() / SERIALIZE() BEHAVIOR:
+	// If custom op settings require load-patching for backwards compatibility, it is NOT enough to rely on the archive
+	// being tagged with custom versioning from the UIKRetargeter itself. This is because these settings structs can be stored
+	// OUTSIDE of the retargeter (ie, in BP classes), which means they must take full control of their own back compatibility.
+	//
+	// BUT, because the settings are also stored as FInstancedStruct inside the retarget asset, and because these instanced structs
+	// do not run custom serialization, the patch must ALSO be applied explicitly from within FIKRetargetOpBase::PostLoad().
+	//
+	// This leads us to this recommended pattern for op settings that need serialization patches:
+	// 1. Override virtual FIKRetargetOpSettingsBase::PostLoad() in your custom settings struct.
+	//		This will be called by the retargeter to apply patching for any op settings stored in the asset.
+	// 2. Add the type trait WithSerializer and implement bool MyOp::Serialize().
+	// 3. Call SerializeOpWithVersion() within the custom MyOp::Serialize()
+	//		This will ensure the settings are saved with a custom version and it will call OpSettings::PostLoad() after loading
+	//
+	// Following this pattern ensures that op settings are properly patched both when they are stored in a retarget asset
+	// as an instanced struct AND if they are stored alone as a BP variable.
+	//
+	template <typename T>
+	static bool SerializeOpWithVersion(FArchive& Ar, T& Self)
+	{
+		Ar.UsingCustomVersion(FIKRigObjectVersion::GUID);
+		T::StaticStruct()->SerializeTaggedProperties(Ar, reinterpret_cast<uint8*>(&Self), T::StaticStruct(), nullptr, nullptr);
+
+		if (Ar.IsLoading())
+		{
+			const FIKRigObjectVersion::Type CustomVersion = static_cast<FIKRigObjectVersion::Type>(Ar.CustomVer(FIKRigObjectVersion::GUID));
+			Self.PostLoad(CustomVersion);
+		}
+		
+		return true;
+	}
+
+	/** (optional) called during the PostLoad of the owning asset. Can be used to apply patches to the data for backwards compatibility.
+	 * NOTE: see description above on correct setup for retarget op settings serialization patches */
+	virtual void PostLoad(const FIKRigObjectVersion::Type InVersion) {};
 	
 	/** (optional, but recommended) provide a custom controller type (deriving from UIKRetargetOpControllerBase) as an API for editing the op
 	 * NOTE: this type will automatically be lazy instantiated when/if the user calls GetController() on the op. */
@@ -72,8 +121,8 @@ public:
 	/** a reference to the skeletons for bone selector widgets (can return these from GetSkeleton) */
 	mutable const USkeleton* SourceSkeletonAsset;
 	mutable const USkeleton* TargetSkeletonAsset;
-	/** allow settings to provide a skeleton for any given FBoneReference widget */
-	virtual USkeleton* GetSkeleton(const FName InPropertyName) { return nullptr; };
+	/** allow settings to provide a skeleton for any given FBoneReference widget. Defaults to the target skeleton. */
+	virtual USkeleton* GetSkeleton(const FName InPropertyName) { return const_cast<USkeleton*>(TargetSkeletonAsset); };
 #endif
 };
 
@@ -115,9 +164,53 @@ public:
 		const FRetargetSkeleton& InSourceSkeleton,
 		const FTargetSkeleton& InTargetSkeleton,
 		FIKRigLogger& InLog) {};
+
+	/** (optional) called during the PostLoad of the owning asset. Can be used to apply patches to the data for backwards compatibility. */
+	UE_API virtual void PostLoad(const FIKRigObjectVersion::Type InVersion);
+
+	using FFrameValues = TArray<TArray<TOptional<float>>>;
+
+	struct FCurveData
+	{
+		TArray<FName> Names;
+		TArray<int32> Flags;
+		TArray<FLinearColor> Colors;
+	};
+
+	/** (optional) a function which can be used during batch processing to apply any operations to curve data for each frame of an anim sequence. By default, this just moves the input data to the output data*/
+	virtual void ProcessAnimSequenceCurves(FIKRetargetOpBase::FCurveData InCurveMetaData, FIKRetargetOpBase::FFrameValues InCurveFrameValues,
+		FIKRetargetOpBase::FCurveData& OutCurveMetaData, FIKRetargetOpBase::FFrameValues& OutCurveFrameValues) const
+	{
+		OutCurveMetaData = MoveTemp(InCurveMetaData);
+		OutCurveFrameValues = MoveTemp(InCurveFrameValues);
+	}
+
+	/** (optional) a function which returns true if the operation performs curve processing, false otherwise (default is false) */
+	virtual bool HasCurveProcessing() const 
+	{
+		return false; 
+	}
+
+	/** a function which allows the user to manually indicate whether to take source curves from the source anim instance, or from the current pose context, since only the first enabled curve processing node must take inputs from the source anim instance*/
+	void SetTakeInputCurvesFromSourceAnimInstance(bool bInTakeInputCurvesFromSourceAnimInstance)
+	{
+		bTakeInputCurvesFromSourceAnimInstance = bInTakeInputCurvesFromSourceAnimInstance;
+	}
+
+	/** a function which allows the user to manually indicate whether to take source curves from the source anim instance, or from the current pose context, since only the first enabled curve processing node must take inputs from the source anim instance */
+	bool GetTakeInputCurvesFromSourceAnimInstance() const
+	{
+		return bTakeInputCurvesFromSourceAnimInstance;
+	}
 	
 	/** (optional) override to automate initial setup after being added to the stack */
 	virtual void OnAddedToStack(const UIKRetargeter* InRetargetAsset, const FIKRetargetOpBase* InParentOp) {};
+
+	/** (optional) override to react after user assigns a new IK Rig to all ops
+	 * @param SourceOrTarget: whether the source or target IK Rig was changed
+	 * @param InIKRig: the IK rig asset to assign to this op (will be NULL if user cleared an IK Rig)
+	 * @param InParentOp: the parent for this op (may be null if unparented) */
+	virtual void OnAssignIKRig(const ERetargetSourceOrTarget SourceOrTarget, const UIKRigDefinition* InIKRig, const FIKRetargetOpBase* InParentOp) {};
 	
 	/** get if this op is enabled */
 	bool IsEnabled() const { return bIsEnabled; };
@@ -128,8 +221,12 @@ public:
 	/** return true if this op is initialized and ready to run */
 	bool IsInitialized() const { return bIsInitialized; };
 
-	/** (required) override and return a pointer to the settings struct used by this operation */ 
+	/** (required) override and return a pointer to the settings struct used by this operation
+	 * NOTE: it is not permitted to modify the settings from inside this getter. Treat as a const function. */ 
 	virtual FIKRetargetOpSettingsBase* GetSettings() { checkNoEntry(); return nullptr; };
+
+	/** const access to the settings */
+	const FIKRetargetOpSettingsBase* GetSettingsConst() const { return const_cast<FIKRetargetOpBase*>(this)->GetSettings(); }
 	
 	/** (optional) override to react when settings are applied at runtime
 	 * NOTE:
@@ -166,6 +263,24 @@ public:
 	/** (optional) ops can optionally behave as a 'child' where they can be parented to ops of the type returned by this function. */
 	virtual const UScriptStruct* GetParentOpType() const { return nullptr; };
 
+	/** (optional) override to give this op a chance to initialize before it's children are initialized
+	 * This is executed right after the previous op in the stack and right before the first child op Initialize() is called
+	 * NOTE: unless this is a parent op, this will have no effect */
+	virtual void InitializeBeforeChildren(
+		FIKRetargetProcessor& InProcessor,
+		const FRetargetSkeleton& InSourceSkeleton,
+		const FTargetSkeleton& InTargetSkeleton,
+		FIKRigLogger& Log) {};
+	
+	/** (optional) override to give this op a chance to do work before it's children are run
+	 * This is executed right after the previous op in the stack and right before the first child op Run() is called
+	 * NOTE: unless this is a parent op, this will have no effect */
+	virtual void RunBeforeChildren(
+		FIKRetargetProcessor& InProcessor,
+		const double InDeltaTime,
+		const TArray<FTransform>& InSourceGlobalPose,
+		TArray<FTransform>& OutTargetGlobalPose){};
+
 	/** (optional) return true to disallow multiple copies of this op in the stack */
 	virtual bool IsSingleton() const { return false; };
 
@@ -173,8 +288,12 @@ public:
 	 * NOTE: The retarget processor will resolve the bone chains in the rig so that they can be queried by the op. */
 	virtual const UIKRigDefinition* GetCustomTargetIKRig() const { return nullptr; };
 	
-	/** (optional) ops can optionally store their own chain mapping, this allows outside systems to query/edit it. */
+	/** (optional) ops can optionally store their own chain mapping, this allows outside systems to query/edit it.
+	 * NOTE: this is conceptually const and should not alter the op state, but only return the chain mapping! */
 	virtual FRetargetChainMapping* GetChainMapping() { return nullptr; };
+
+	/** wraps the non-const GetChainMapping() to provide const access */
+	const FRetargetChainMapping* GetChainMapping() const { return const_cast<FIKRetargetOpBase*>(this)->GetChainMapping(); };
 
 	/** (optional) implement this if the op stores chain settings by name to allow the settings to be maintained after a chain is renamed
 	 * NOTE: this is only called when the target IK Rig this op references has a chain that is renamed.
@@ -202,15 +321,31 @@ public:
 	/** (optional) override to draw debug info into the editor viewport when the Op is selected */
 	virtual void DebugDraw(
 		FPrimitiveDrawInterface* InPDI,
+		const FTransform& InSourceTransform,
 		const FTransform& InComponentTransform,
 		const double InComponentScale,
 		const FIKRetargetDebugDrawState& InEditorState) const {};
+
+	/** (required if using DebugDraw()) return true to display the debug draw toggle in the UI */
+	virtual bool HasDebugDrawing() { return false; }
 
 	/** (optional) override to support resetting all settings for a given chain */
 	virtual void ResetChainSettingsToDefault(const FName& InChainName) {};
 
 	/** (optional) override to support "Reset to Default" UI for chains */
 	virtual bool AreChainSettingsAtDefault(const FName& InChainName) { return true; };
+
+	/** the instance of this op currently running in the editor viewport */
+	mutable FIKRetargetOpBase* EditorInstance;
+
+	/** reset the running average execution time */
+	UE_API void ResetExecutionTime();
+	
+	/** set the latest execution time for profiling */
+	UE_API void SetLatestExecutionTime(const double InSeconds);
+
+	/** returns the current average execution time using a 30 frame exponential moving average */
+	UE_API double GetAverageExecutionTime() const;
 #endif
 
 	/** Get the name of this op (may be customized by user) */
@@ -241,6 +376,13 @@ public:
 		const TArray<FName>& InPropertiesToIgnore);
 
 private:
+
+#if WITH_EDITOR
+	/** profiling data; time in seconds of last execution */
+	double AverageExecutionTime = 0.0f;
+
+	
+#endif
 	
 	/** when false, execution of this op is skipped */
 	UPROPERTY()
@@ -253,6 +395,10 @@ private:
 	/** (optional) some ops are considered as a group, this is the name of the group parent */
 	UPROPERTY()
 	FName ParentOpName;
+
+	/** (optional) determines whether input curves are taken from the source anim instance or from the current pose context (for example when we have multiple nodes which process curves). Can be set on the fly */
+	UPROPERTY(Transient)
+	bool bTakeInputCurvesFromSourceAnimInstance = true;
 
 protected:
 	

@@ -2,6 +2,8 @@
 
 #include "Communication/UdpClient.h"
 
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+
 FUdpClient::FUdpClient() 
     : bRunning(false)
 {
@@ -106,4 +108,5 @@ TProtocolResult<int32> FUdpClient::SendMessage(const TArray<uint8>& InPayload, c
 
     return Sent;
 }
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 

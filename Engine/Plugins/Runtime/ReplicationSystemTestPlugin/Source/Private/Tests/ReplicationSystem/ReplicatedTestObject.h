@@ -386,6 +386,15 @@ public:
 	UPROPERTY(Transient, Replicated)
 	TSoftObjectPtr<UObject> SoftObjectPtrRef;
 
+	UPROPERTY(Transient, Replicated)
+	TObjectPtr<UTestReplicatedIrisObjectWithObjectReference> TypedRawObjectPtrRef;
+
+	UPROPERTY(Transient, Replicated)
+	TWeakObjectPtr<UTestReplicatedIrisObjectWithObjectReference> TypedWeakObjectPtrObjectRef;
+
+	UPROPERTY(Transient, Replicated)
+	TSoftObjectPtr<UTestReplicatedIrisObjectWithObjectReference> TypedSoftObjectPtrRef;
+
 public:
 	// Network data only for test
 	TArray<UE::Net::FReplicationFragment*> ReplicationFragments;
@@ -571,7 +580,19 @@ public:
 	void SetIntB(int32 InValue);
 	int32 GetIntB() const;
 
+	void SetInitialOnlyInt(int32 InValue);
+	int32 GetInitialOnlyInt() const;
+
+	void SetInitialOrOwnerInt(int32 InValue);
+	int32 GetInitialOrOwnerInt() const;
+
 private:
+	UPROPERTY(Transient, Replicated)
+	int32 InitialOnlyInt;
+
+	UPROPERTY(Transient, Replicated)
+	int32 InitialOrOwnerInt;
+	
 	UPROPERTY(Transient, Replicated)
 	int32 IntA;
 
@@ -602,7 +623,7 @@ public:
 	// In this example we have methods that directly uses UReplicatedTestObject;
 	FNetRefHandle BeginReplication(UReplicatedTestObject* Instance);
 	FNetRefHandle BeginReplication(UReplicatedTestObject* Instance, const UObjectReplicationBridge::FRootObjectReplicationParams& Params);
-	FNetRefHandle BeginReplication(FNetRefHandle OwnerHandle, UReplicatedTestObject* Instance, FNetRefHandle InsertRelativeToSubObjectHandle = FNetRefHandle::GetInvalid(), ESubObjectInsertionOrder InsertionOrder = UReplicationBridge::ESubObjectInsertionOrder::None);
+	FNetRefHandle BeginReplication(FNetRefHandle OwnerHandle, UReplicatedTestObject* Instance, FNetRefHandle InsertRelativeToSubObjectHandle = FNetRefHandle::GetInvalid(), UE::Net::ESubObjectInsertionOrder InsertionOrder = UE::Net::ESubObjectInsertionOrder::None);
 
 	void EndReplication(UReplicatedTestObject* Instance, EEndReplicationFlags Flags=EEndReplicationFlags::Destroy);
 
@@ -611,7 +632,7 @@ public:
 
 	void SetExternalWorldLocationUpdateFunctor(TFunction<void(FNetRefHandle NetHandle, const UObject* ReplicatedObject, FVector& OutLocation, float& OutCullDistance)> LocUpdateFunctor);
 
-	void SetExternalPreUpdateFunctor(TFunction<void(TArrayView<UObject*>, const UReplicationBridge*)> PreUpdateFunctor);
+	void SetExternalPreUpdateFunctor(TFunction<void(TArrayView<UObject*>, const UObjectReplicationBridge*)> PreUpdateFunctor);
 
 	float GetMaxTickRate() const { return Super::GetMaxTickRate(); }
 

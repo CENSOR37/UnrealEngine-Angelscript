@@ -24,6 +24,16 @@ namespace Chaos::Private
 {
 	class FPBDIslandMergeSet;
 
+	struct FPBDParticleMomentumSq
+	{
+		FPBDParticleMomentumSq(const FRealSingle Linear = 0.0f, const FRealSingle Angular = 0.0f)
+			: Linear(Linear)
+			, Angular(Angular)
+		{}
+		FRealSingle Linear;
+		FRealSingle Angular;
+	};
+
 	/**
 	* A particle in the constraint graph.
 	*/
@@ -87,6 +97,7 @@ namespace Chaos::Private
 				uint32 bNeedsResim : 1;
 				uint32 bWasUpdated : 1;
 				uint32 bWasProcessed : 1;
+				uint32 bWasTransformSetExplicitly : 1;
 			};
 
 		private:
@@ -331,6 +342,8 @@ namespace Chaos::Private
 			Iterations = InIterations;
 		}
 
+		bool IsPartialSleepEnabled() const;
+
 	private:
 		friend class FPBDIslandManager;
 
@@ -347,6 +360,9 @@ namespace Chaos::Private
 				uint32 bItemsAdded : 1;
 				uint32 bItemsRemoved : 1;
 				uint32 bIsSleepAllowed : 1;
+				uint32 bIsPartialSleepAllowedInAllNodes : 1;
+				uint32 bHasSleepingNode : 1;
+				uint32 bEnoughMotionlessNodesForPartialSleep : 1;
 				uint32 bIsSleeping : 1;
 				uint32 bWasSleeping : 1;
 				uint32 bCheckSleep : 1;
@@ -382,6 +398,10 @@ namespace Chaos::Private
 
 		// When DisableCounter hits a threshold the island particle will be disabled
 		int32 DisableCounter = 0;
+
+		// When SleepTypeSwitchCounter hits a threshold, the island sleep type (partial or full) 
+		// will change if CVars::bChaosSolverPartialIslandSleep == true.
+		int32 SleepTypeSwitchCounter = 0;
 
 		int32 ResimFrame = INDEX_NONE;
 
@@ -447,6 +467,9 @@ namespace Chaos::Private
 		CHAOS_API int32 GetParticleLevel(FGeometryParticleHandle* Particle) const;
 		CHAOS_API void WakeParticleIslands(FGeometryParticleHandle* Particle);
 		CHAOS_API void SleepParticle(FGeometryParticleHandle* Particle);
+		CHAOS_API void FlagParticleUpdated(const FGeometryParticleHandle* Particle);
+		CHAOS_API bool WasParticleTransformSetExplicitly(const FGeometryParticleHandle* Particle);
+		CHAOS_API void FlagParticleTransformSetExplicitly(const FGeometryParticleHandle* Particle);
 
 		// Constraint management
 		int32 GetNumConstraints() const { return Edges.Num(); }
@@ -553,7 +576,7 @@ namespace Chaos::Private
 		CHAOS_API void UpdateGraphNode(FPBDIslandParticle* Node);
 		CHAOS_API void UpdateGraphEdge(FPBDIslandConstraint* Edge);
 
-		// Island managament
+		// Island management
 		CHAOS_API FPBDIsland* CreateIsland();
 		CHAOS_API void DestroyIsland(FPBDIsland* Island);
 		CHAOS_API void AssignNodeIsland(FPBDIslandParticle* Node);
@@ -565,6 +588,9 @@ namespace Chaos::Private
 		CHAOS_API void RemoveEdgeFromIsland(FPBDIslandConstraint* Edge);
 		CHAOS_API void WakeNodeIslands(const FPBDIslandParticle* Node);
 		CHAOS_API void EnqueueIslandCheckSleep(FPBDIsland* Island, const bool bIsSleepAllowed);
+		CHAOS_API void UpdateIslandPartialSleepAllowed(FPBDIsland* Island, const FGeometryParticleHandle* Particle);
+		CHAOS_API void ResetIslandPartialSleepAllowed();
+		CHAOS_API void UpdateIslandHasSleepingNode(FPBDIsland* Island, const FGeometryParticleHandle* Particle);
 
 		// Island merge set management
 		CHAOS_API FPBDIsland* MergeNodeIslands(FPBDIslandParticle* Node0, FPBDIslandParticle* Node1);
@@ -601,18 +627,27 @@ namespace Chaos::Private
 		// Partial Island Sleeping
 		CHAOS_API void ProcessPartialIslandSleep(FPBDIsland* Island, const FRealSingle Dt);
 		CHAOS_API void SleepNonMovingParticles(FPBDIsland* Island, const FRealSingle Dt);
-		CHAOS_API void PropagateParticleSleepToConstraints(FPBDIsland* Island);
+		CHAOS_API bool RewakeConstraintsNotSupportingPartialSleep(FPBDIsland* Island);
+		CHAOS_API void SleepConstraintsBetweenNonAwakeParticles(FPBDIsland* Island);
+		CHAOS_API void PostStepPartialWake(FPBDIsland* Island);
+		CHAOS_API void SwitchIslandSleepType(FPBDIsland* Island, const int32 MotionlessCount);
+		CHAOS_API void ValidateConstraintSleepState(const FPBDIsland* Island);
 
 		// Partial Island Waking
-		CHAOS_API void ProcessPartialIslandWake(FPBDIsland* Island);
-		CHAOS_API bool PropagatePartialIslandWake(TArray<FPBDIslandParticle*>& NodeQueue, TArray<FGeometryParticleHandle*>& ParticlesToWakeUp, const int32 NumNodesConstraintWake, const bool bTriggerNodesAlwaysPropagate);
-		CHAOS_API bool ProcessTriggerParticle(FPBDIslandParticle* Node, TArray<FPBDIslandParticle*>& NodeQueue, const bool bAlwaysTrigger);
-		CHAOS_API bool ProcessParticleWake(FPBDIslandParticle* Node, const FPBDIslandParticle* OtherNode, TArray<FPBDIslandParticle*>& NodeQueue, TArray<FGeometryParticleHandle*>& WakeUpQueue, const bool bAlwaysPropagate);
+		CHAOS_API void ProcessPartialIslandWake(FPBDIsland* Island, const bool bProcessEdgeBasedWake);
+		CHAOS_API bool PropagatePartialIslandWake(TArray<FPBDIslandParticle*>& NodeQueue, TArray<FPBDParticleMomentumSq>& MomentumQueue,
+			TArray<FGeometryParticleHandle*>& ParticlesToWakeUp, const int32 NumNodesConstraintWake, const bool bTriggerNodesAlwaysPropagate);
+		CHAOS_API bool ProcessTriggerParticle(FPBDIslandParticle* Node, TArray<FPBDIslandParticle*>& NodeQueue, TArray<FPBDParticleMomentumSq>& MomentumQueue, const bool bAlwaysTrigger);
+		CHAOS_API bool ProcessParticleWake(FPBDIslandParticle* Node, const FPBDIslandParticle* OtherNode, const FPBDParticleMomentumSq* OtherMomentum,
+			TArray<FPBDIslandParticle*>& NodeQueue, TArray<FPBDParticleMomentumSq>& MomentumQueue,
+			TArray<FGeometryParticleHandle*>& WakeUpQueue, const bool bAlwaysPropagate);
 		CHAOS_API void SyncConstraintSleepStateToParticles(FPBDIsland* Island);
 		CHAOS_API void WakeUpParticles(TArray<FGeometryParticleHandle*>& ParticlesToWake, const bool bResetSleepCounter = true);
 		CHAOS_API void ResetParticleSleepCounter(FPBDIsland* Island);
 		CHAOS_API void ResetEdgeFlags(FPBDIsland* Island);
 		CHAOS_API void ResetNodeFlags(FPBDIsland* Island);
+		CHAOS_API void ResetEdgeFlags();
+		CHAOS_API void ResetNodeFlags();
 
 		// Disabling
 		CHAOS_API void ProcessDisable(TFunctionRef<void(FPBDRigidParticleHandle*)> ParticleDisableFunctor);

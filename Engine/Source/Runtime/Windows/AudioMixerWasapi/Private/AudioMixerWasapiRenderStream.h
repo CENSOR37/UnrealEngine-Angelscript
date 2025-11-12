@@ -6,6 +6,8 @@
 #include "IAudioMixerWasapiDeviceManager.h"
 #include "WasapiAudioFormat.h"
 
+#include <atomic>
+
 #include "Windows/AllowWindowsPlatformTypes.h"
 #include "Windows/AllowWindowsPlatformAtomics.h"
 
@@ -44,12 +46,16 @@ namespace Audio
 		virtual void SubmitBuffer(const uint8* Buffer, const SIZE_T InNumFrames) { }
 		virtual void SubmitDirectOutBuffer(const int32 InChannelIndex, const FAlignedFloatBuffer& InBuffer) { }
 
+		UE_DEPRECATED(5.7, "GetMinimumBufferSize() is deprecated. Please use GetDefaultDevicePeriod() in the future.")
 		static uint32 GetMinimumBufferSize(const uint32 InSampleRate);
 
 	protected:
 		
+		/** Returns the default callback period for as reported by the device. */
+		uint32 GetDefaultDevicePeriod() const { return DefaultDevicePeriod; }
+
 		/** COM pointer to the WASAPI audio client object. */
-		TComPtr<IAudioClient3> AudioClient;
+		TComPtr<IAudioClient2> AudioClient;
 
 		/** COM pointer to the WASAPI render client object. */
 		TComPtr<IAudioRenderClient> RenderClient;
@@ -58,10 +64,10 @@ namespace Audio
 		FWasapiAudioFormat AudioFormat;
 
 		/** Indicates if this object has been successfully initialized. */
-		bool bIsInitialized = false;
+		std::atomic<bool> bIsInitialized = false;
 
 		/** The state of the output audio stream. */
-		EAudioOutputStreamState::Type StreamState = EAudioOutputStreamState::Closed;
+		std::atomic<EAudioOutputStreamState::Type> StreamState = EAudioOutputStreamState::Closed;
 
 		/** Render output device info. */
 		FWasapiRenderStreamParams RenderStreamParams;
@@ -75,5 +81,16 @@ namespace Audio
 
 		/** Accumulates errors that occur in the audio callback. */
 		uint32 CallbackBufferErrors = 0;
+
+		/** Scratch buffer used for downmixing output. */
+		FAlignedFloatBuffer DownmixScratchBuffer;
+		
+		/** Per-channel gains used when downmixing. */
+		TArray<float> MixdownGainsMap;
+
+	private:
+		
+		/** Initializes the necessary data structures needed for downmixing audio buffers. */
+		void InitializeDownmixBuffers(const int32 InNumInputChannels, const int32 InNumFrames, const FWasapiAudioFormat& InAudioOutputFormat);
 	};
 }

@@ -2,6 +2,7 @@
 
 using System;
 using System.IO;
+using System.Linq;
 
 namespace UnrealBuildTool.Rules
 {
@@ -68,7 +69,9 @@ namespace UnrealBuildTool.Rules
 					}
 				);
 
-				if (Target.Platform == UnrealTargetPlatform.Win64)
+				if (Target.IsInPlatformGroup(UnrealPlatformGroup.Windows) ||
+					Target.IsInPlatformGroup(UnrealPlatformGroup.Unix) ||
+					Target.Platform == UnrealTargetPlatform.Mac)
 				{
 					PrivateDependencyModuleNames.AddRange(
 						new string[]
@@ -79,7 +82,7 @@ namespace UnrealBuildTool.Rules
 				}
 			}
 
-			PrivateDefinitions.Add("SUPPRESS_PER_MODULE_INLINE_FILE"); // This module does not use core's standard operator new/delete overloads
+			UnrealUSDWrapper.CheckAndSetupUsdSdk(Target, this);
 		}
 	}
 }

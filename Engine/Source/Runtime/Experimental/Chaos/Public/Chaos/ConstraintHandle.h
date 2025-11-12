@@ -166,8 +166,14 @@ namespace Chaos
 		// Does this constraint have the concept of sleep? (only really used for debug validation)
 		virtual bool SupportsSleeping() const { return false; }
 
+		// Can this constraint connect sleeping and active particles for partial island sleeping?
+		virtual bool SupportsPartialIslandSleeping() const { return false; }
+
 		virtual bool IsSleeping() const { return false; }
 		virtual void SetIsSleeping(const bool bInIsSleeping) {}
+
+		// Total net linear impulse applied by the velocity-based dynamics (VBD) solver (velocity iterations only).
+		virtual FVec3f GetNetLinearImpulse() const { return FVec3f(0); }
 		
 		virtual bool WasAwakened() const { return false; }
 		virtual void SetWasAwakened(const bool bInWasAwakened) {}

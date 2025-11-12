@@ -2,53 +2,221 @@
 
 #include "Net/Iris/ReplicationSystem/ReplicationSystemUtil.h"
 
-#if UE_WITH_IRIS
-
-#include "EngineUtils.h"
 #include "Engine/Engine.h"
+#include "Engine/GameInstance.h"
 #include "Engine/NetConnection.h"
 #include "Engine/NetDriver.h"
 #include "Engine/World.h"
+
+#include "EngineUtils.h"
+
+#include "GameFramework/PlayerController.h"
+
+#include "HAL/IConsoleManager.h"
+
+#include "Iris/Core/IrisLog.h"
 #include "Iris/Core/IrisProfiler.h"
+
 #include "Iris/ReplicationSystem/Filtering/NetObjectFilter.h"
 #include "Iris/ReplicationSystem/ReplicationSystem.h"
-#include "Iris/Core/IrisLog.h"
-#include "Net/Iris/ReplicationSystem/EngineReplicationBridge.h"
-#include "Net/NetSubObjectRegistryGetter.h"
-#include "HAL/IConsoleManager.h"
-#include "Templates/Casts.h"
-#include "Net/Subsystems/NetworkSubsystem.h"
+
 #include "Net/Core/Connection/ConnectionHandle.h"
 #include "Net/Core/Misc/NetConditionGroupManager.h"
 #include "Net/Core/NetHandle/NetHandleManager.h"
-#include "GameFramework/PlayerController.h"
+
+#include "Net/Iris/ReplicationSystem/EngineReplicationBridge.h"
+#include "Net/NetSubObjectRegistryGetter.h"
+#include "Net/Subsystems/NetworkSubsystem.h"
+
+#include "Templates/Casts.h"
 #include "Templates/Function.h"
 
+namespace UE::Net::Private
+{
+	bool DoesTypeMatch(FReplicationSystemUtil::EType Type, UReplicationSystem* System)
+	{
+		switch(Type)
+		{
+			case FReplicationSystemUtil::EType::Any:
+			{
+				return true;
+			} break;
+
+			case FReplicationSystemUtil::EType::Server:
+			{
+				return System->IsServer();
+			} break;
+
+			case FReplicationSystemUtil::EType::Client:
+			{
+				return !System->IsServer();
+			} break;
+
+			default:
+			{
+				ensureMsgf(false, TEXT("EType entry not handled"));
+				return false;
+			} break;
+		}
+	}
+}
 
 namespace UE::Net
 {
 
-void FReplicationSystemUtil::ForEachReplicationSystem(const UEngine* Engine, const UWorld* World, TFunctionRef<void(UReplicationSystem*)> Function)
-	{
-		if (Engine == nullptr || World == nullptr)
-		{
-			return;
-		}
+void FReplicationSystemUtil::ForEachBridge(const UWorld* World, TFunctionRef<void(UEngineReplicationBridge*)> Function, EType Type)
+{
+	using namespace UE::Net::Private;
 
-		if (const FWorldContext* Context = Engine->GetWorldContextFromWorld(World))
+	if (!World)
+	{
+		return;
+	}
+
+	UGameInstance* GameInstance = World->GetGameInstance();
+	if (!GameInstance)
+	{
+		return;
+	}
+
+	UEngine* Engine = GameInstance->GetEngine();
+	if (!Engine)
+	{
+		return;
+	}
+
+	const FWorldContext* Context = Engine->GetWorldContextFromWorld(World);
+	if (!Context)
+	{
+		return;
+	}
+
+	for (const FNamedNetDriver& NamedNetDriver : Context->ActiveNetDrivers)
+	{
+		if (UNetDriver* NetDriver = NamedNetDriver.NetDriver)
 		{
-			for (const FNamedNetDriver& NamedNetDriver : Context->ActiveNetDrivers)
+			if (UReplicationSystem* ReplicationSystem = NetDriver->GetReplicationSystem())
 			{
-				if (UNetDriver* NetDriver = NamedNetDriver.NetDriver)
+				if (DoesTypeMatch(Type, ReplicationSystem))
 				{
-					if (UReplicationSystem* ReplicationSystem = NetDriver->GetReplicationSystem())
-					{
-						Function(ReplicationSystem);
-					}
+					// There should always be a bridge attached to the system
+					UEngineReplicationBridge* ReplicationBridge = CastChecked<UEngineReplicationBridge>(ReplicationSystem->GetReplicationBridge());
+
+					Function(ReplicationBridge);
 				}
 			}
 		}
 	}
+}
+
+void FReplicationSystemUtil::ForEachSystem(const UWorld* World, TFunctionRef<void(UReplicationSystem*)> Function, EType Type)
+{
+	using namespace UE::Net::Private;
+
+	if (!World)
+	{
+		return;
+	}
+
+	UGameInstance* GameInstance = World->GetGameInstance();
+	if (!GameInstance)
+	{
+		return;
+	}
+
+	UEngine* Engine = GameInstance->GetEngine();
+	if (!Engine)
+	{
+		return;
+	}
+
+	const FWorldContext* Context = Engine->GetWorldContextFromWorld(World);
+	if (!Context)
+	{
+		return;
+	}
+
+	for (const FNamedNetDriver& NamedNetDriver : Context->ActiveNetDrivers)
+	{
+		if (UNetDriver* NetDriver = NamedNetDriver.NetDriver)
+		{
+			if (UReplicationSystem* ReplicationSystem = NetDriver->GetReplicationSystem())
+			{
+				if (DoesTypeMatch(Type, ReplicationSystem))
+				{
+					Function(ReplicationSystem);
+				}
+			}
+		}
+	}
+}
+
+void FReplicationSystemUtil::ForEachSystemAndBridge(const UWorld* World, TFunctionRef<void(UReplicationSystem*, UEngineReplicationBridge*)> Function, EType Type)
+{
+	using namespace UE::Net::Private;
+
+	if (!World)
+	{
+		return;
+	}
+
+	UGameInstance* GameInstance = World->GetGameInstance();
+	if (!GameInstance)
+	{
+		return;
+	}
+
+	UEngine* Engine = GameInstance->GetEngine();
+	if (!Engine)
+	{
+		return;
+	}
+
+	const FWorldContext* Context = Engine->GetWorldContextFromWorld(World);
+	if (!Context)
+	{
+		return;
+	}
+
+	for (const FNamedNetDriver& NamedNetDriver : Context->ActiveNetDrivers)
+	{
+		if (UNetDriver* NetDriver = NamedNetDriver.NetDriver)
+		{
+			if (UReplicationSystem* ReplicationSystem = NetDriver->GetReplicationSystem())
+			{
+				if (DoesTypeMatch(Type, ReplicationSystem))
+				{
+					// There should always be a bridge attached to the system
+					UEngineReplicationBridge* ReplicationBridge = CastChecked<UEngineReplicationBridge>(ReplicationSystem->GetReplicationBridge());
+
+					Function(ReplicationSystem, ReplicationBridge);
+				}
+			}
+		}
+	}
+}
+
+void FReplicationSystemUtil::ForEachReplicationSystem(const UEngine* Engine, const UWorld* World, TFunctionRef<void(UReplicationSystem*)> Function)
+{
+	if (Engine == nullptr || World == nullptr)
+	{
+		return;
+	}
+
+	if (const FWorldContext* Context = Engine->GetWorldContextFromWorld(World))
+	{
+		for (const FNamedNetDriver& NamedNetDriver : Context->ActiveNetDrivers)
+		{
+			if (UNetDriver* NetDriver = NamedNetDriver.NetDriver)
+			{
+				if (UReplicationSystem* ReplicationSystem = NetDriver->GetReplicationSystem())
+				{
+					Function(ReplicationSystem);
+				}
+			}
+		}
+	}
+}
 
 void FReplicationSystemUtil::ForEachReplicationSystem(TFunctionRef<void(UReplicationSystem*)> Function)
 	{
@@ -114,82 +282,75 @@ FNetHandle FReplicationSystemUtil::GetNetHandle(const UObject* ReplicatedObject)
 	return FNetHandleManager::GetNetHandle(ReplicatedObject);
 }
 
-void FReplicationSystemUtil::BeginReplication(AActor* Actor, const FActorReplicationParams& Params)
+void FReplicationSystemUtil::StartReplicatingActor(AActor* Actor)
 {
+	bool bCallReplicationStarted = false;
 	if (const UWorld* World = Actor->GetWorld())
 	{
-		ForEachReplicationSystem(GEngine, World, [Actor, &Params](UReplicationSystem* ReplicationSystem)
+		ForEachReplicationSystem(GEngine, World, [Actor, &bCallReplicationStarted](UReplicationSystem* ReplicationSystem)
 		{
 			if (ReplicationSystem->IsServer())
 			{
 				if (UEngineReplicationBridge* Bridge = Cast<UEngineReplicationBridge>(ReplicationSystem->GetReplicationBridge()))
 				{
-					Bridge->StartReplicatingActor(Actor, Params);
+					const FNetRefHandle ReplicatedNetRefHandle = Bridge->StartReplicatingActor(Actor);
+					if (ReplicatedNetRefHandle.IsValid())
+					{
+						bCallReplicationStarted = true;
+					}
 				}
 			}
 		});
 	}
+
+	if (bCallReplicationStarted)
+	{
+		AActor::FOnReplicationStartedParams Params;
+
+		Actor->OnReplicationStartedForIris(Params);	
+
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+		// TODO: Remove as soon as everything is submitted.
+		// Call old callback
+		Actor->BeginReplication();
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
+	}
 }
 
-void FReplicationSystemUtil::BeginReplication(AActor* Actor)
+void FReplicationSystemUtil::StopReplicatingActor(AActor* Actor, const FStopReplicatingActorParams& StopReplicatingParams)
 {
-	const FActorReplicationParams BeginReplicationParams;
-	return BeginReplication(Actor, BeginReplicationParams);
-}
+	if (!Actor)
+	{
+		return;
+	}
 
-void FReplicationSystemUtil::EndReplication(AActor* Actor, EEndPlayReason::Type EndPlayReason)
-{
+	// Invoke OnStopReplication before we destroy NetRefHandles etc.
+	AActor::FOnStopReplicationParams OnStopReplicationParams = { .StopReplicatingParams = StopReplicatingParams };
+	Actor->OnStopReplicationForIris(OnStopReplicationParams);
+
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	// TODO: Remove as soon as everything is submitted.
+	// Call old callback
+	Actor->EndReplication(StopReplicatingParams.EndPlayReason);
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
 	// If the call is coming from for example destroying an actor then a formerly associated NetRefHandle will no longer be valid.
 	// The bridge itself will verify that the actor is replicated by it so there's no reason to check that either.
-	ForEachReplicationSystem([Actor, EndPlayReason](UReplicationSystem* ReplicationSystem)
+	ForEachReplicationSystem([Actor, StopReplicatingParams](UReplicationSystem* ReplicationSystem)
 	{
 		if (UEngineReplicationBridge* Bridge = Cast<UEngineReplicationBridge>(ReplicationSystem->GetReplicationBridge()))
 		{
-			Bridge->StopReplicatingActor(Actor, EndPlayReason);
+			Bridge->StopReplicatingActor(Actor, StopReplicatingParams);
 		}
 	});
 }
 
-
-void FReplicationSystemUtil::BeginReplicationForActorComponent(FNetHandle ActorHandle, UActorComponent* ActorComp)
-{
-	if (!ActorHandle.IsValid())
-	{
-		return;
-	}
-
-	if (!ensure(ActorComp != nullptr))
-	{
-		return;
-	}
-
-	AActor* Actor = Cast<AActor>(ActorComp->GetOwner());
-	ensureMsgf(FNetHandleManager::GetNetHandle(Actor) == ActorHandle, TEXT("BeginReplicationForActorComponent received invalid owner handle %s for actual owner %s"), *ActorHandle.ToString(), *GetNameSafe(Actor));
-	if (Actor)
-	{
-		if (const UWorld* World = Actor->GetWorld())
-		{
-			ForEachReplicationSystem(GEngine, World, [ActorHandle, ActorComp](UReplicationSystem* ReplicationSystem)
-			{
-				if (ReplicationSystem->IsServer())
-				{
-					if (UEngineReplicationBridge* Bridge = Cast<UEngineReplicationBridge>(ReplicationSystem->GetReplicationBridge()))
-					{
-						const FNetRefHandle OwnerRefHandle = Bridge->GetReplicatedRefHandle(ActorHandle);
-						if (OwnerRefHandle.IsValid())
-						{
-							Bridge->StartReplicatingComponent(OwnerRefHandle, ActorComp);
-						}
-					}
-				}
-			});
-		}
-	}
-}
-
-void FReplicationSystemUtil::BeginReplicationForActorComponent(const AActor* Actor, UActorComponent* ActorComp)
+void FReplicationSystemUtil::StartReplicatingActorComponent(const AActor* Actor, UActorComponent* ActorComp)
 {
 	const FNetHandle ActorHandle = GetNetHandle(Actor);
+	bool bCallReplicationStarted = false;
+
 	// If the actor doesn't have a valid handle we assume it's not replicated by any ReplicationSystem
 	if (!ActorHandle.IsValid())
 	{
@@ -198,7 +359,7 @@ void FReplicationSystemUtil::BeginReplicationForActorComponent(const AActor* Act
 
 	if (const UWorld* World = Actor->GetWorld())
 	{
-		ForEachReplicationSystem(GEngine, World, [ActorHandle, ActorComp](UReplicationSystem* ReplicationSystem)
+		ForEachReplicationSystem(GEngine, World, [ActorHandle, ActorComp, &bCallReplicationStarted](UReplicationSystem* ReplicationSystem)
 		{
 			if (ReplicationSystem->IsServer())
 			{
@@ -207,15 +368,31 @@ void FReplicationSystemUtil::BeginReplicationForActorComponent(const AActor* Act
 					const FNetRefHandle ActorRefHandle = Bridge->GetReplicatedRefHandle(ActorHandle);
 					if (ActorRefHandle.IsValid())
 					{
-						Bridge->StartReplicatingComponent(ActorRefHandle, ActorComp);
+						const FNetRefHandle ComponentHandle = Bridge->StartReplicatingComponent(ActorRefHandle, ActorComp);
+						if (ComponentHandle.IsValid())
+						{
+							bCallReplicationStarted = true;
+						}
 					}
 				}
 			}
 		});
 	}
+
+	if (bCallReplicationStarted)
+	{
+		UActorComponent::FOnReplicationStartedParams Params;
+		ActorComp->OnReplicationStartedForIris(Params);
+
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+		// TODO: Remove as soon as everything is submitted.
+		// Call old callback
+		ActorComp->BeginReplication();
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	}
 }
 
-void FReplicationSystemUtil::BeginReplicationForActorSubObject(const AActor* Actor, UObject* ActorSubObject, ELifetimeCondition NetCondition)
+void FReplicationSystemUtil::StartReplicatingActorSubObject(const AActor* Actor, UObject* ActorSubObject, ELifetimeCondition NetCondition)
 {
 	if (NetCondition == ELifetimeCondition::COND_Never)
 	{
@@ -253,7 +430,7 @@ void FReplicationSystemUtil::BeginReplicationForActorSubObject(const AActor* Act
 	}
 }
 
-void FReplicationSystemUtil::BeginReplicationForActorComponentSubObject(UActorComponent* ActorComponent, UObject* SubObject, ELifetimeCondition NetCondition)
+void FReplicationSystemUtil::StartReplicatingActorComponentSubObject(UActorComponent* ActorComponent, UObject* SubObject, ELifetimeCondition NetCondition)
 {
 	const AActor* Actor = ActorComponent->GetOwner();
 	if (Actor && NetCondition != ELifetimeCondition::COND_Never)
@@ -280,7 +457,7 @@ void FReplicationSystemUtil::BeginReplicationForActorComponentSubObject(UActorCo
 							{ 
 								.RootObjectHandle = ActorRefHandle,
 								.InsertRelativeToSubObjectHandle = ActorComponentRefHandle,
-								.InsertionOrder = UReplicationBridge::ESubObjectInsertionOrder::ReplicateWith
+								.InsertionOrder = ESubObjectInsertionOrder::ReplicateWith
 							};
 							const FNetRefHandle SubObjectRefHandle = Bridge->StartReplicatingSubObject(SubObject, Params);
 							if (SubObjectRefHandle.IsValid() && NetCondition != ELifetimeCondition::COND_None)
@@ -295,8 +472,23 @@ void FReplicationSystemUtil::BeginReplicationForActorComponentSubObject(UActorCo
 	}
 }
 
-void FReplicationSystemUtil::EndReplicationForActorComponent(UActorComponent* ActorComponent)
+void FReplicationSystemUtil::StopReplicatingActorComponent(UActorComponent* ActorComponent)
 {
+	if (!ensure(ActorComponent))
+	{
+		return;
+	}
+
+	// Invoke OnStopReplication before we destroy NetRefHandles etc.
+	UActorComponent::FOnStopReplicationParams OnStopReplicationParams;
+	ActorComponent->OnStopReplicationForIris(OnStopReplicationParams);
+
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	// TODO: Remove as soon as everything is submitted.
+	// Call old callback
+	ActorComponent->EndReplication();
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
 	ForEachReplicationSystem([ActorComponent](UReplicationSystem* ReplicationSystem)
 	{
 		if (UEngineReplicationBridge* Bridge = Cast<UEngineReplicationBridge>(ReplicationSystem->GetReplicationBridge()))
@@ -307,7 +499,7 @@ void FReplicationSystemUtil::EndReplicationForActorComponent(UActorComponent* Ac
 	});
 }
 
-void FReplicationSystemUtil::EndReplicationForActorSubObject(const AActor* Actor, UObject* SubObject)
+void FReplicationSystemUtil::StopReplicatingActorSubObject(const AActor* Actor, UObject* SubObject)
 {
 	ForEachReplicationSystem([SubObject](UReplicationSystem* ReplicationSystem)
 	{
@@ -338,7 +530,7 @@ void FReplicationSystemUtil::SetNetConditionForActorSubObject(const AActor* Acto
 		{
 			if (ReplicationSystem->IsServer())
 			{
-				if (UObjectReplicationBridge* Bridge = ReplicationSystem->GetReplicationBridgeAs<UObjectReplicationBridge>())
+				if (UObjectReplicationBridge* Bridge = ReplicationSystem->GetReplicationBridge())
 				{
 					const FNetRefHandle SubObjectRefHandle = Bridge->GetReplicatedRefHandle(SubObject);
 					if (SubObjectRefHandle.IsValid())
@@ -351,9 +543,9 @@ void FReplicationSystemUtil::SetNetConditionForActorSubObject(const AActor* Acto
 	}
 }
 
-void FReplicationSystemUtil::EndReplicationForActorComponentSubObject(UActorComponent* ActorComponent, UObject* SubObject)
+void FReplicationSystemUtil::StopReplicatingActorComponentSubObject(UActorComponent* ActorComponent, UObject* SubObject)
 {
-	EndReplicationForActorSubObject(ActorComponent->GetOwner(), SubObject);
+	StopReplicatingActorSubObject(ActorComponent->GetOwner(), SubObject);
 }
 
 void FReplicationSystemUtil::AddDependentActor(const AActor* Parent, AActor* Child, EDependentObjectSchedulingHint SchedulingHint)
@@ -385,8 +577,8 @@ void FReplicationSystemUtil::AddDependentActor(const AActor* Parent, AActor* Chi
 					FNetRefHandle ChildRefHandle = Bridge->GetReplicatedRefHandle(Child);
 					if (!ChildRefHandle.IsValid())
 					{
-						const FActorReplicationParams BeginReplicationParams;
-						ChildRefHandle = Bridge->StartReplicatingActor(Child, BeginReplicationParams);
+						// Note: direct call to bridge, might be that it should call ReplicationUtil::StartReplicatingActor instead 
+						ChildRefHandle = Bridge->StartReplicatingActor(Child);
 					}
 					if (ensureMsgf(ChildRefHandle.IsValid(), TEXT("FReplicationSystemUtil::AddDependentActor Child %s is not replicated"), *GetPathNameSafe(Child)))
 					{
@@ -423,7 +615,7 @@ void FReplicationSystemUtil::RemoveDependentActor(const AActor* Parent, AActor* 
 	{
 		if (ReplicationSystem->IsServer())
 		{
-			if (UObjectReplicationBridge* Bridge = ReplicationSystem->GetReplicationBridgeAs<UObjectReplicationBridge>())
+			if (UObjectReplicationBridge* Bridge = ReplicationSystem->GetReplicationBridge())
 			{
 				const FNetRefHandle ParentRefHandle = Bridge->GetReplicatedRefHandle(ParentHandle);
 				if (ParentRefHandle.IsValid())
@@ -456,7 +648,7 @@ void FReplicationSystemUtil::SetNetConditionForActorComponent(const UActorCompon
 		{
 			if (ReplicationSystem->IsServer())
 			{
-				if (UObjectReplicationBridge* Bridge = ReplicationSystem->GetReplicationBridgeAs<UObjectReplicationBridge>())
+				if (UObjectReplicationBridge* Bridge = ReplicationSystem->GetReplicationBridge())
 				{
 					const FNetRefHandle ActorComponentRefHandle = Bridge->GetReplicatedRefHandle(ActorComponent);
 					if (ActorComponentRefHandle.IsValid())
@@ -469,7 +661,7 @@ void FReplicationSystemUtil::SetNetConditionForActorComponent(const UActorCompon
 	}
 }
 
-void FReplicationSystemUtil::BeginReplicationForActorsInWorldForNetDriver(UWorld* World, UNetDriver* NetDriver)
+void FReplicationSystemUtil::StartReplicatingActorsInWorldForNetDriver(UWorld* World, UNetDriver* NetDriver)
 {
 	// We only do this if the world already is initialized
 	// Normally we rely on Begin/EndPlay to control if an actor is replicated or not.
@@ -480,7 +672,7 @@ void FReplicationSystemUtil::BeginReplicationForActorsInWorldForNetDriver(UWorld
 			AActor* Actor = *Iter;
 			if (IsValid(Actor) && Actor->HasActorBegunPlay() && NetDriver->ShouldReplicateActor(Actor) && ULevel::IsNetActor(Actor))
 			{
-				Actor->BeginReplication();
+				StartReplicatingActor(Actor);
 			}
 		}
 	}
@@ -496,7 +688,7 @@ void FReplicationSystemUtil::NotifyActorDormancyChange(UReplicationSystem* Repli
 	const ENetDormancy Dormancy = Actor->NetDormancy;
 	const bool bIsPendingDormancy = (Dormancy > DORM_Awake);
 
-	if (UObjectReplicationBridge* Bridge = ReplicationSystem->GetReplicationBridgeAs<UObjectReplicationBridge>())
+	if (UObjectReplicationBridge* Bridge = ReplicationSystem->GetReplicationBridge())
 	{
 		const FNetRefHandle ActorRefHandle = Bridge->GetReplicatedRefHandle(Actor);
 		if (ActorRefHandle.IsValid())
@@ -528,20 +720,20 @@ void FReplicationSystemUtil::FlushNetDormancy(UReplicationSystem* ReplicationSys
 	// Handle DormInitial actors
 	if (bWasDormInitial && (Actor->HasActorBegunPlay() || Actor->IsActorBeginningPlay()))
 	{
-		// Call BeginReplication for DORM_Initial actors the first time their dormancy is flushed
+		// Start Replication for DORM_Initial actors the first time their dormancy is flushed
 		// (since it's not called when they BeginPlay).
 		// 
-		// We still don't want to call BeginReplication before BeginPlay though:
+		// We still don't want to call Start Replication before BeginPlay though:
 		// -The actor and its components/subobjects may not be completely set up for replication yet
-		// -If the actor is DormInitial, and is flushed before BeginPlay, its dormancy state will change to DormantAll and it will BeginReplication normally
+		// -If the actor is DormInitial, and is flushed before BeginPlay, its dormancy state will change to DormantAll and it will Start Replication normally
 
-		Actor->BeginReplication();
+		StartReplicatingActor(Actor);
 	}
 
 	const FNetHandle ActorHandle = GetNetHandle(Actor);
 	if (ActorHandle.IsValid())
 	{
-		if (UObjectReplicationBridge* Bridge = ReplicationSystem->GetReplicationBridgeAs<UObjectReplicationBridge>())
+		if (UObjectReplicationBridge* Bridge = ReplicationSystem->GetReplicationBridge())
 		{
 			const FNetRefHandle ActorRefHandle = Bridge->GetReplicatedRefHandle(ActorHandle);
 			if (ActorRefHandle.IsValid())
@@ -561,7 +753,7 @@ void FReplicationSystemUtil::UpdateSubObjectGroupMemberships(const UObject* SubO
 		{
 			if (ReplicationSystem->IsServer())
 			{
-				if (UObjectReplicationBridge* Bridge = ReplicationSystem->GetReplicationBridgeAs<UObjectReplicationBridge>())
+				if (UObjectReplicationBridge* Bridge = ReplicationSystem->GetReplicationBridge())
 				{
 					FNetRefHandle RefHandle = Bridge->GetReplicatedRefHandle(SubObject);
 					if (RefHandle.IsValid())
@@ -621,7 +813,7 @@ void FReplicationSystemUtil::SetReplicationCondition(FNetHandle NetHandle, ERepl
 	{
 		if (ReplicationSystem->IsServer())
 		{
-			if (UObjectReplicationBridge* Bridge = ReplicationSystem->GetReplicationBridgeAs<UObjectReplicationBridge>())
+			if (UObjectReplicationBridge* Bridge = ReplicationSystem->GetReplicationBridge())
 			{
 				FNetRefHandle RefHandle = Bridge->GetReplicatedRefHandle(NetHandle);
 				if (RefHandle.IsValid())
@@ -645,7 +837,7 @@ void FReplicationSystemUtil::SetStaticPriority(const AActor* Actor, float Priori
 	{
 		if (ReplicationSystem->IsServer())
 		{
-			if (UObjectReplicationBridge* Bridge = ReplicationSystem->GetReplicationBridgeAs<UObjectReplicationBridge>())
+			if (UObjectReplicationBridge* Bridge = ReplicationSystem->GetReplicationBridge())
 			{
 				const FNetRefHandle ActorRefHandle = Bridge->GetReplicatedRefHandle(ActorHandle);
 				ReplicationSystem->SetStaticPriority(ActorRefHandle, Priority);
@@ -666,7 +858,7 @@ void FReplicationSystemUtil::SetCullDistanceOverride(const AActor* Actor, float 
 	{
 		if (ReplicationSystem->IsServer())
 		{
-			if (UObjectReplicationBridge* Bridge = ReplicationSystem->GetReplicationBridgeAs<UObjectReplicationBridge>())
+			if (UObjectReplicationBridge* Bridge = ReplicationSystem->GetReplicationBridge())
 			{
 				FNetRefHandle RefHandle = Bridge->GetReplicatedRefHandle(ActorHandle);
 				if (RefHandle.IsValid())
@@ -690,7 +882,7 @@ void FReplicationSystemUtil::ClearCullDistanceOverride(const AActor* Actor)
 	{
 		if (ReplicationSystem->IsServer())
 		{
-			if (UObjectReplicationBridge* Bridge = ReplicationSystem->GetReplicationBridgeAs<UObjectReplicationBridge>())
+			if (UObjectReplicationBridge* Bridge = ReplicationSystem->GetReplicationBridge())
 			{
 				FNetRefHandle RefHandle = Bridge->GetReplicatedRefHandle(ActorHandle);
 				if (RefHandle.IsValid())
@@ -714,7 +906,7 @@ void FReplicationSystemUtil::SetPollFrequency(const UObject* Object, float PollF
 	{
 		if (ReplicationSystem->IsServer())
 		{
-			if (UObjectReplicationBridge* Bridge = ReplicationSystem->GetReplicationBridgeAs<UObjectReplicationBridge>())
+			if (UObjectReplicationBridge* Bridge = ReplicationSystem->GetReplicationBridge())
 			{
 				FNetRefHandle RefHandle = Bridge->GetReplicatedRefHandle(NetHandle);
 				if (RefHandle.IsValid())
@@ -726,6 +918,5 @@ void FReplicationSystemUtil::SetPollFrequency(const UObject* Object, float PollF
 	});
 }
 
-}
+} // end namespace UE::Net
 
-#endif

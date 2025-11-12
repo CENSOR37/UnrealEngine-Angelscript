@@ -418,10 +418,12 @@ static const FRHIResourceTypeName GRHIResourceTypeNames[] =
 	RHI_RESOURCE_TYPE_DEF(UniformBuffer),
 	RHI_RESOURCE_TYPE_DEF(Buffer),
 	RHI_RESOURCE_TYPE_DEF(Texture),
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	RHI_RESOURCE_TYPE_DEF(Texture2D),
 	RHI_RESOURCE_TYPE_DEF(Texture2DArray),
 	RHI_RESOURCE_TYPE_DEF(Texture3D),
 	RHI_RESOURCE_TYPE_DEF(TextureCube),
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	RHI_RESOURCE_TYPE_DEF(TextureReference),
 	RHI_RESOURCE_TYPE_DEF(TimestampCalibrationQuery),
 	RHI_RESOURCE_TYPE_DEF(GPUFence),
@@ -434,7 +436,6 @@ static const FRHIResourceTypeName GRHIResourceTypeNames[] =
 	RHI_RESOURCE_TYPE_DEF(StagingBuffer),
 	RHI_RESOURCE_TYPE_DEF(CustomPresent),
 	RHI_RESOURCE_TYPE_DEF(ShaderLibrary),
-	RHI_RESOURCE_TYPE_DEF(PipelineBinaryLibrary),
 	RHI_RESOURCE_TYPE_DEF(StreamSourceSlot)
 };
 
@@ -743,3 +744,47 @@ const TCHAR* GetShaderCodeResourceBindingTypeName(EShaderCodeResourceBindingType
 	}
 	return TEXT("");
 }
+
+bool GetBindlessConfigurationFromString(FStringView InString, ERHIBindlessConfiguration& OutBindlessConfiguration)
+{
+	if (InString.Equals(TEXT("Disabled"), ESearchCase::IgnoreCase))
+	{
+		OutBindlessConfiguration = ERHIBindlessConfiguration::Disabled;
+		return true;
+	}
+
+	if (InString.Equals(TEXT("RayTracing"), ESearchCase::IgnoreCase))
+	{
+		OutBindlessConfiguration = ERHIBindlessConfiguration::RayTracing;
+		return true;
+	}
+
+	if (InString.Equals(TEXT("Minimal"), ESearchCase::IgnoreCase))
+	{
+		OutBindlessConfiguration = ERHIBindlessConfiguration::Minimal;
+		return true;
+	}
+
+	if (InString.Equals(TEXT("All"), ESearchCase::IgnoreCase))
+	{
+		OutBindlessConfiguration = ERHIBindlessConfiguration::All;
+		return true;
+	}
+
+	return false;
+}
+
+const TCHAR* GetBindlessConfigurationString(ERHIBindlessConfiguration InBindlessConfiguration)
+{
+	switch (InBindlessConfiguration)
+	{
+	case ERHIBindlessConfiguration::Disabled:   return TEXT("Disabled");
+	case ERHIBindlessConfiguration::RayTracing: return TEXT("RayTracing");
+	case ERHIBindlessConfiguration::Minimal:    return TEXT("Minimal");
+	case ERHIBindlessConfiguration::All:        return TEXT("All");
+	default:
+		checkf(false, TEXT("Unknown Bindless Configuration: %d"), static_cast<uint32>(InBindlessConfiguration));
+		return TEXT("");
+	}
+}
+

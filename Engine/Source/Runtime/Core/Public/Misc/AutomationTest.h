@@ -43,6 +43,8 @@
 #include "Misc/SourceLocation.h"
 #include "Misc/TextFilterExpressionEvaluator.h"
 #include "Misc/Timespan.h"
+#include "Misc/TransactionallySafeCriticalSection.h"
+#include "Misc/TransactionallySafeRWLock.h"
 #include "Templates/Function.h"
 #include "Templates/SharedPointer.h"
 #include "Templates/UnrealTemplate.h"
@@ -103,9 +105,13 @@ enum class EAutomationTestFlags
 	// Test requires a user instigated session
 	RequiresUser = 0x00000200,
 
-	//~ One-off flag to allow for fast disabling of tests without commenting code out
-	// Temp disabled and never returns for a filter
+	//~ One-off flags
+	// Fast disable: turns off a test without commenting code out. Never returns for a filter.
 	Disabled = 0x00010000,
+
+	// When AutoRTFM is enabled, the test will be executed within a transaction that commits, 
+	// and within another transaction that aborts. (The test will also execute non-transactionally.)
+	SupportsAutoRTFM = 0x00020000,
 
 	//~ Priority of the test
 	// The highest priority possible. Showstopper/blocker.
@@ -706,7 +712,7 @@ struct FAutomationExpectedMessage
 
 };
 
-FORCEINLINE uint32 GetTypeHash(const FAutomationExpectedMessage& Object)
+UE_FORCEINLINE_HINT uint32 GetTypeHash(const FAutomationExpectedMessage& Object)
 {
 	return GetTypeHash(Object.MessagePatternString);
 }
@@ -730,6 +736,9 @@ struct FAutomationScreenshotData
 	FString Rhi;
 	FString FeatureLevel;
 	bool bIsStereo;
+
+	// Track if ScreenShotData was created with Substrate enabled or not
+	bool bIsSubstrate;
 
 	// Hardware Details
 	FString Vendor;
@@ -773,6 +782,7 @@ struct FAutomationScreenshotData
 		, Width(0)
 		, Height(0)
 		, bIsStereo(false)
+		, bIsSubstrate(false)
 		, ResolutionQuality(1.0f)
 		, ViewDistanceQuality(0)
 		, AntiAliasingQuality(0)
@@ -927,6 +937,11 @@ DECLARE_MULTICAST_DELEGATE_OneParam(FOnTestEvent, FAutomationTestBase*);
 
 DECLARE_MULTICAST_DELEGATE_OneParam(FOnTestSectionEvent, const FString& /*Section*/);
 
+DECLARE_DELEGATE_OneParam(FBeforeTagMappingConfigSaved, const FString& /*ConfigPath*/);
+
+DECLARE_DELEGATE_OneParam(FAfterTagMappingConfigSaved, const FString& /*ConfigPath*/);
+
+
 /** Class representing the main framework for running automation tests */
 class FAutomationTestFramework
 {
@@ -1014,11 +1029,11 @@ public:
 	 * 
 	 * @param	InTestNameToRegister	FullName of the test to associate with tags
 	 * @param	InTestTagsToRegister	Concatenated string of tags to register
+	 * @param   InImmutable				Whether tags are immutable. If false, merge with existing tags, keeping the immutable
 	 * 
-	 * @return	true if tags for the test successfully registered; false if tags were already registered for the test
-	 * @see FAutomationTestBase::GetTestFullName
+	 * @return	true if tags for the test successfully registered or overwritten; false if tags were already registered for the test
 	 */
-	CORE_API bool RegisterAutomationTestTags(const FString& InTestNameToRegister, const FString& InTestTagsToRegister);
+	CORE_API bool RegisterAutomationTestTags(const FString& InTestNameToRegister, const FString& InTestTagsToRegister, bool InImmutable = true);
 
 	/**
 	 * Unregister tags for a automation test from the framework.
@@ -1026,7 +1041,6 @@ public:
 	 * @param	InTestNameToUnregister	FullName of the test to remove tags from
 	 * 
 	 * @return true if test tags were successfully unregistered; false if tags for a test with that name was not found in the framework.
-	 * @see FAutomationTestBase::GetTestFullName
 	 */
 	CORE_API bool UnregisterAutomationTestTags(const FString& InTestNameToUnregister);
 
@@ -1041,6 +1055,10 @@ public:
 	 */
 	CORE_API bool RegisterComplexAutomationTestTags(const FAutomationTestBase* InTest, const FString& InBeautifiedTestName, const FString& InTestTagsToRegister);
 
+	CORE_API TSet<FString> GetAllExistingTags();
+
+	CORE_API bool IsTagImmutable(const FString& InTestName, const FString& InTag) const;
+
 	/**
 	 * Fetch the tags associated with a test
 	 * 
@@ -1049,6 +1067,15 @@ public:
 	 * @return	a string of all concatenated tags; empty string if test is not registered
 	 */
 	CORE_API FString GetTagsForAutomationTest(const FString& InTestName);
+
+	/**
+	 * Fetch the tags associated with a test as an array of strings
+	 *
+	 * @param	InTestName	Name of the test to find tags for
+	 *
+	 * @return	an array of tags; empty if test is not registered
+	 */
+	CORE_API TArray<FString> GetTagsForAutomationTestAsArray(const FString& InTestName);
 
 	/**
 	 * Enqueues a latent command for execution on a subsequent frame
@@ -1151,6 +1178,24 @@ public:
 	 * @see FAutomationTestBase::GetTestFullName
 	 */
 	CORE_API void GetTestFullNamesMatchingTagPattern(TArray<FString>& OutTestNames, const FString& TagPattern) const;
+
+	CORE_API void GetPossibleRestrictedPaths(const FString& BasePath, const TArray<FString>& RestrictedFolderNames, TArray<FString>& OutRestrictedFolders) const;
+
+	/**
+	 * Reads test tag mappings from all Tags.ini config files
+	 */
+	CORE_API void LoadTestTagMappings();
+
+	/**
+	 * Reads test tag mappings under a certain base path
+	 */
+	CORE_API void LoadTestTagMappings(const FString& BasePath, const bool RestrictedPathsOnly);
+
+
+	/**
+	 * Saves test tag mappings optionally invoking before / after events.
+	 */
+	CORE_API void SaveTestTagMappings(const TArray<FString>& TestFullNames, const TArray<FString>& TestFilePaths, const FBeforeTagMappingConfigSaved& BeforeConfigSaved, const FAfterTagMappingConfigSaved& AfterConfigSaved) const;
 
 	/**
 	 * Whether the testing framework should allow content to be tested or not.  Intended to block developer directories.
@@ -1380,7 +1425,7 @@ private:
 	 private:
 		 std::atomic<FAutomationTestBase*> CurTest;
 		 std::atomic<FFeedbackContext*> DestinationContext;
-		 FCriticalSection ActionCS;
+		 FTransactionallySafeCriticalSection ActionCS;
 	 };
 
 	friend class FAutomationTestOutputDevice;
@@ -1435,8 +1480,18 @@ private:
 	/** Mapping of automation test names to their respective object instances */
 	TMap<FString, FAutomationTestBase*> AutomationTestClassNameToInstanceMap;
 
-	/** Mapping of full test names to their registered tags */
+	/* Set of all tags whether they are code declared or through config file */
+	TSet<FString> AllExistingTags;
+
+	/**
+	 * Mapping of full test names to their registered tags.
+	 */
 	TMap<FString, FString> TestFullNameToTagDataMap;
+
+	/**
+	 * Map of immutable tags for each test. Code defined tags are immutable.
+	 */
+	TMap<FString, TSet<FString>> ImmutableTags;
 
 	/** Queue of deferred commands */
 	TQueue< TSharedPtr<IAutomationLatentCommand> > LatentCommands;
@@ -1893,7 +1948,7 @@ public:
 	/**
 	 * Enqueues a new latent command.
 	 */
-	FORCEINLINE void AddCommand(IAutomationLatentCommand* NewCommand)
+	inline void AddCommand(IAutomationLatentCommand* NewCommand)
 	{
 		TSharedRef<IAutomationLatentCommand> CommandPtr = MakeShareable(NewCommand);
 		FAutomationTestFramework::Get().EnqueueLatentCommand(CommandPtr);
@@ -1902,7 +1957,7 @@ public:
 	/**
 	 * Enqueues a new latent network command.
 	 */
-	FORCEINLINE void AddCommand(IAutomationNetworkCommand* NewCommand)
+	inline void AddCommand(IAutomationNetworkCommand* NewCommand)
 	{
 		TSharedRef<IAutomationNetworkCommand> CommandPtr = MakeShareable(NewCommand);
 		FAutomationTestFramework::Get().EnqueueNetworkCommand(CommandPtr);
@@ -2137,7 +2192,7 @@ public:
 	 * @see TestNotEqual
 	 */
 	template<typename ValueType> 
-	FORCEINLINE bool TestEqual(const TCHAR* What, const ValueType& Actual, const ValueType& Expected)
+	inline bool TestEqual(const TCHAR* What, const ValueType& Actual, const ValueType& Expected)
 	{
 		if (Actual != Expected)
 		{
@@ -2314,7 +2369,7 @@ public:
 	 * @see TestValid
 	 */
 	template<typename ValueType>
-	FORCEINLINE bool TestInvalid(const TCHAR* Description, const ValueType& Value)
+	inline bool TestInvalid(const TCHAR* Description, const ValueType& Value)
 	{
 		if (Value.IsValid())
 		{
@@ -2340,7 +2395,7 @@ public:
 	 * @see TestEqual
 	 */
 	template<typename ValueType>
-	FORCEINLINE bool TestNotEqual(const TCHAR* Description, const ValueType& Actual, const ValueType& Expected)
+	inline bool TestNotEqual(const TCHAR* Description, const ValueType& Actual, const ValueType& Expected)
 	{
 		if (Actual == Expected)
 		{
@@ -2377,7 +2432,7 @@ public:
 	 * @see TestNull
 	 */
 	template<typename ValueType>
-	FORCEINLINE bool TestNotNull(const TCHAR* What, const ValueType* Pointer)
+	inline bool TestNotNull(const TCHAR* What, const ValueType* Pointer)
 	{
 		if (Pointer == nullptr)
 		{
@@ -2402,7 +2457,7 @@ public:
 	 * @see TestSame, TestNotSamePtr
 	 */
 	template<typename ValueType>
-	FORCEINLINE bool TestNotSame(const TCHAR* Description, const ValueType& Actual, const ValueType& Expected)
+	inline bool TestNotSame(const TCHAR* Description, const ValueType& Actual, const ValueType& Expected)
 	{
 		if (&Actual == &Expected)
 		{
@@ -2427,7 +2482,7 @@ public:
 	 * @see TestNotSamePtr, TestSame
 	 */
 	template<typename ValueType>
-	FORCEINLINE bool TestNotSamePtr(const TCHAR* Description, const ValueType* Actual, const ValueType* Expected)
+	inline bool TestNotSamePtr(const TCHAR* Description, const ValueType* Actual, const ValueType* Expected)
 	{
 		if (nullptr == Actual)
 		{
@@ -2475,7 +2530,7 @@ public:
 	 * @see TestNotSame, TestSamePtr
 	 */
 	template<typename ValueType>
-	FORCEINLINE bool TestSame(const TCHAR* Description, const ValueType& Actual, const ValueType& Expected)
+	inline bool TestSame(const TCHAR* Description, const ValueType& Actual, const ValueType& Expected)
 	{
 		if (&Actual != &Expected)
 		{
@@ -2500,7 +2555,7 @@ public:
 	 * @see TestNotSamePtr, TestNotSame
 	 */
 	template<typename ValueType>
-	FORCEINLINE bool TestSamePtr(const TCHAR* Description, const ValueType* Actual, const ValueType* Expected)
+	inline bool TestSamePtr(const TCHAR* Description, const ValueType* Actual, const ValueType* Expected)
 	{
 		if (nullptr == Actual)
 		{
@@ -2550,7 +2605,7 @@ public:
 	 * @see TestInvalid
 	 */
 	template<typename ValueType>
-	FORCEINLINE bool TestValid(const TCHAR* Description, const ValueType& Value)
+	inline bool TestValid(const TCHAR* Description, const ValueType& Value)
 	{
 		if (!Value.IsValid())
 		{
@@ -2640,7 +2695,7 @@ private:
 	TSet<FAutomationExpectedMessage> ExpectedMessages;
 
 	/** Critical section lock */
-	FRWLock ActionCS;
+	FTransactionallySafeRWLock ActionCS;
 };
 
 class FBDDAutomationTestBase : public FAutomationTestBase
@@ -2963,7 +3018,7 @@ private:
 					return true;
 				}
 
-				FScopeLock CriticalSection(&ActionCS);
+				UE::TScopeLock CriticalSection(ActionCS);
 				bDone = false;
 				StartedRunning = FDateTime::UtcNow();
 				Future = Async(Execution, [this]() {
@@ -2990,7 +3045,7 @@ private:
 
 		void Done()
 		{
-			FScopeLock CriticalSection(&ActionCS);
+			UE::TScopeLock CriticalSection(ActionCS);
 			if (Future.IsValid())
 			{
 				bDone = true;
@@ -2999,7 +3054,7 @@ private:
 
 		void Reset()
 		{
-			FScopeLock CriticalSection(&ActionCS);
+			UE::TScopeLock CriticalSection(ActionCS);
 			// Reset the done for the next potential run of this command
 			bDone = false;
 			Future.Reset();
@@ -3016,7 +3071,7 @@ private:
 		FThreadSafeBool bDone;
 		FDateTime StartedRunning;
 		TFuture<void> Future;
-		FCriticalSection ActionCS;
+		FTransactionallySafeCriticalSection ActionCS;
 	};
 
 	class FAsyncLatentCommand : public IAutomationLatentCommand
@@ -3044,7 +3099,7 @@ private:
 					return true;
 				}
 
-				FScopeLock CriticalSection(&ActionCS);
+				UE::TScopeLock CriticalSection(ActionCS);
 				bDone = false;
 				StartedRunning = FDateTime::UtcNow();
 				Future = Async(Execution, [this]() {
@@ -3072,7 +3127,7 @@ private:
 
 		void Done()
 		{
-			FScopeLock CriticalSection(&ActionCS);
+			UE::TScopeLock CriticalSection(ActionCS);
 			if (Future.IsValid())
 			{
 				bDone = true;
@@ -3081,7 +3136,7 @@ private:
 
 		void Reset()
 		{
-			FScopeLock CriticalSection(&ActionCS);
+			UE::TScopeLock CriticalSection(ActionCS);
 			// Reset the done for the next potential run of this command
 			bDone = false;
 			Future.Reset();
@@ -3098,7 +3153,7 @@ private:
 		FThreadSafeBool bDone;
 		FDateTime StartedRunning;
 		TFuture<void> Future;
-		FCriticalSection ActionCS;
+		FTransactionallySafeCriticalSection ActionCS;
 	};
 
 	struct FSpecIt
@@ -3857,6 +3912,66 @@ class CommandName : public IAutomationLatentCommand \
 	private: \
 	ParamType0 ParamName0; \
 	ParamType1 ParamName1; \
+}
+
+#define DEFINE_EXPORTED_LATENT_AUTOMATION_COMMAND_THREE_PARAMETER(EXPORT_API, CommandName,ParamType0,ParamName0,ParamType1,ParamName1,ParamType2,ParamName2)	\
+class CommandName : public IAutomationLatentCommand \
+	{ \
+	public: \
+	CommandName(ParamType0 InputParam0, ParamType1 InputParam1, ParamType2 InputParam2) \
+	: ParamName0(InputParam0) \
+	, ParamName1(InputParam1) \
+	, ParamName2(InputParam2) \
+		{} \
+		virtual ~CommandName() \
+		{} \
+		EXPORT_API virtual bool Update() override; \
+	private: \
+	ParamType0 ParamName0; \
+	ParamType1 ParamName1; \
+	ParamType2 ParamName2; \
+}
+
+#define DEFINE_EXPORTED_LATENT_AUTOMATION_COMMAND_FOUR_PARAMETER(EXPORT_API, CommandName,ParamType0,ParamName0,ParamType1,ParamName1,ParamType2,ParamName2,ParamType3,ParamName3)	\
+class CommandName : public IAutomationLatentCommand \
+	{ \
+	public: \
+	CommandName(ParamType0 InputParam0, ParamType1 InputParam1, ParamType2 InputParam2, ParamType3 InputParam3) \
+	: ParamName0(InputParam0) \
+	, ParamName1(InputParam1) \
+	, ParamName2(InputParam2) \
+	, ParamName3(InputParam3) \
+		{} \
+		virtual ~CommandName() \
+		{} \
+		EXPORT_API virtual bool Update() override; \
+	private: \
+	ParamType0 ParamName0; \
+	ParamType1 ParamName1; \
+	ParamType2 ParamName2; \
+	ParamType3 ParamName3; \
+}
+
+#define DEFINE_EXPORTED_LATENT_AUTOMATION_COMMAND_FIVE_PARAMETER(EXPORT_API, CommandName,ParamType0,ParamName0,ParamType1,ParamName1,ParamType2,ParamName2,ParamType3,ParamName3,ParamType4,ParamName4)	\
+class CommandName : public IAutomationLatentCommand \
+	{ \
+	public: \
+	CommandName(ParamType0 InputParam0, ParamType1 InputParam1, ParamType2 InputParam2, ParamType3 InputParam3, ParamType4 InputParam4) \
+	: ParamName0(InputParam0) \
+	, ParamName1(InputParam1) \
+	, ParamName2(InputParam2) \
+	, ParamName3(InputParam3) \
+	, ParamName4(InputParam4) \
+		{} \
+		virtual ~CommandName() \
+		{} \
+		EXPORT_API virtual bool Update() override; \
+	private: \
+	ParamType0 ParamName0; \
+	ParamType1 ParamName1; \
+	ParamType2 ParamName2; \
+	ParamType3 ParamName3; \
+	ParamType4 ParamName4; \
 }
 
 #define DEFINE_ENGINE_LATENT_AUTOMATION_COMMAND(CommandName)	\

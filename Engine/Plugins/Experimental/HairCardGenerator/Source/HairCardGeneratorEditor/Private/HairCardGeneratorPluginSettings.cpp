@@ -100,8 +100,6 @@ namespace HairCardSettings_Helpers
 	void ResetSettingsFromTemplate(TObjectPtr<UObject> SettingsObject, TObjectPtr<const UObject> TemplateObject);
 	uint8 PipelineSettingsDiff(TObjectPtr<const UObject> SettingsObject, TObjectPtr<UObject> DiffObject);
 	bool IsWriteableSettingsProperty(FProperty* Property);
-
-    void GetStrandCardGroupInfo(TObjectPtr<const UGroomAsset> GroomAsset, TArray<FName>& OutGrpIds);
 };
 
 
@@ -235,9 +233,9 @@ bool HairCardSettings_Helpers::IsWriteableSettingsProperty(FProperty* Property)
 	return Property->HasAllPropertyFlags(CPF_BlueprintVisible);
 }
 
-void HairCardSettings_Helpers::GetStrandCardGroupInfo(TObjectPtr<const UGroomAsset> GroomAsset, TArray<FName>& OutGrpIds)
+void HairCardSettings_Helpers::GetStrandCardGroupInfo(TObjectPtr<const UGroomAsset> GroomAsset, TArray<FName>& OutGrpIds, TArray<int32>& OutGrpCount)
 {
-    TSet<FName> IdNames;
+    TMap<FName,int32> IdNames;
 
     FHairDescription HairDesc = GroomAsset->GetHairDescription();
 	FStrandAttributesRange TraverseStrands(HairDesc, FHairStrandAttribsConstIterator::IgnoreNone);
@@ -245,7 +243,15 @@ void HairCardSettings_Helpers::GetStrandCardGroupInfo(TObjectPtr<const UGroomAss
     {
 		for ( const FHairStrandAttribsRefProxy& StrandAttribs : TraverseStrands )
 		{
-			IdNames.Add(StrandAttribs.GetCardGroupName());
+			int32* NumStrands = IdNames.Find(StrandAttribs.GetCardGroupName());
+			if(!NumStrands)
+			{
+				IdNames.Add(StrandAttribs.GetCardGroupName(), 1);
+			}
+			else
+			{
+				(*NumStrands) += 1;
+			}
 		}
 
         // IdCountMap.KeySort([](FName a, FName b){return a < b;});
@@ -257,7 +263,8 @@ void HairCardSettings_Helpers::GetStrandCardGroupInfo(TObjectPtr<const UGroomAss
 		UE_LOG(LogHairCardGenerator, Warning, TEXT("Groom has groom_group_cards_id attribute, but some strands are empty (will be ignored)"));
 	}
 
-    OutGrpIds = IdNames.Array();
+	IdNames.GenerateKeyArray(OutGrpIds);
+	IdNames.GenerateValueArray(OutGrpCount);
 }
 
 
@@ -343,7 +350,8 @@ void UHairCardGeneratorPluginSettings::ResetFromSourceDescription(const FHairGro
 		DestinationPath.Path = HairCardSettings_Helpers::GetDefaultPathForHairCards(GroomAsset, LODIndex);
 	}
 
-	HairCardSettings_Helpers::GetStrandCardGroupInfo(GroomAsset, CardGroupIds);
+	TArray<int32> CardGroupCount;
+	HairCardSettings_Helpers::GetStrandCardGroupInfo(GroomAsset, CardGroupIds, CardGroupCount);
 
 	int GroupSettingsCount = FMath::Max(1, LastSettings->FilterGroupGenerationSettings.Num());
 	for ( int i=0; i < GroupSettingsCount; ++i )
@@ -395,7 +403,8 @@ void UHairCardGeneratorPluginSettings::ResetToDefault()
 	BaseFilename = HairCardSettings_Helpers::GetDefaultBaseNameForHairCards(GroomAsset, LODIndex);
 	DestinationPath.Path = HairCardSettings_Helpers::GetDefaultPathForHairCards(GroomAsset, LODIndex);
 
-	HairCardSettings_Helpers::GetStrandCardGroupInfo(GroomAsset, CardGroupIds);
+	TArray<int32> CardGroupCount;
+	HairCardSettings_Helpers::GetStrandCardGroupInfo(GroomAsset, CardGroupIds, CardGroupCount);
 
 	ResetFilterGroupSettings(0, UHairCardGeneratorGroupSettings::StaticClass()->GetDefaultObject<UHairCardGeneratorGroupSettings>());
 	ResetNumFilterGroups(1);

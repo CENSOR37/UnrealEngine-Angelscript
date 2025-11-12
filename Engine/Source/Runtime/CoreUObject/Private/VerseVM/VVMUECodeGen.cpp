@@ -10,6 +10,8 @@
 #include "VerseVM/VVMVerseFunction.h"
 #include "VerseVM/VVMVerseStruct.h"
 
+#if !UE_WITH_CONSTINIT_UOBJECT
+
 namespace Verse::CodeGen::Private
 {
 void ConstructUVerseClassNoInit(
@@ -100,11 +102,9 @@ void ConstructUVerseClass(UClass*& OutClass, const UECodeGen_Private::FVerseClas
 			}
 		}
 
-		if (!EnumHasAnyFlags(VerseClass->ClassFlags, CLASS_Interface))
-		{
-			VerseClass->PackageRelativeVersePath = VerseClass->GetFName().ToString();
-		}
+		VerseClass->PackageRelativeVersePath = UTF8_TO_TCHAR(Params.PackageRelativeVersePath);
 		VerseClass->MangledPackageVersePath = FName(UTF8_TO_TCHAR(Params.MangledPackageVersePath));
+		VerseClass->SolClassFlags |= Params.VerseClassFlags;
 	});
 }
 
@@ -117,3 +117,5 @@ COREUOBJECT_API void RegisterVerseCallableThunks(UClass* Class, const FVerseCall
 #endif
 
 } // namespace Verse::CodeGen::Private
+
+#endif // !UE_WITH_CONSTINIT_UOBJECT

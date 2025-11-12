@@ -203,7 +203,7 @@ public:
 	int32 GetNumNodes() const { return Octree.GetNumNodes(); }
 
 	UFUNCTION(BlueprintPure, Category = "Lidar Point Cloud")
-	FORCEINLINE float GetEstimatedPointSpacing() const { return Octree.GetEstimatedPointSpacing(); }
+	inline float GetEstimatedPointSpacing() const { return Octree.GetEstimatedPointSpacing(); }
 
 	/** Returns the amount of memory in MB used to store the point cloud. */
 	UFUNCTION(BlueprintPure, Category = "Lidar Point Cloud")
@@ -431,7 +431,10 @@ public:
 	void InvertSelection();
 	int64 NumSelectedPoints() const;
 	bool HasSelectedPoints() const;
-	void GetSelectedPointsAsCopies(TArray64<FLidarPointCloudPoint>& SelectedPoints, FTransform Transform) const;
+	template <typename T>
+	void GetSelectedPointsAsCopies_Internal(TArray<FLidarPointCloudPoint, T>& SelectedPoints, FTransform Transform) const;
+	void GetSelectedPointsAsCopies(TArray<FLidarPointCloudPoint>& SelectedPoints, const FTransform& Transform) const;
+	void GetSelectedPointsAsCopies(TArray64<FLidarPointCloudPoint>& SelectedPoints, const FTransform& Transform) const;
 	void CalculateNormalsForSelection();
 	void ClearSelection();
 	void BuildStaticMeshBuffersForSelection(float CellSize, LidarPointCloudMeshing::FMeshBuffers* OutMeshBuffers, const FTransform& Transform);

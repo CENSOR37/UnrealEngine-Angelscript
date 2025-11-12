@@ -28,17 +28,18 @@ struct VNamedType : VType
 	void AppendQualifiedName(FUtf8StringBuilderBase& Builder) const;
 	void AppendScopeName(FUtf8StringBuilderBase& Builder) const;
 	COREUOBJECT_API void AppendMangledName(FUtf8StringBuilderBase& Builder, UTF8CHAR Separator = UTF8CHAR('-')) const;
+	COREUOBJECT_API FUtf8String GetFullName(); // used by ToJSON
 
+	bool HasUEType() const { return !!NativeType; }
+	template <typename FieldType>
+	FieldType* GetUEType() const { return Cast<FieldType>(NativeType.Get().ExtractUObject()); }
+	template <typename FieldType>
+	FieldType* GetUETypeChecked() const { return CastChecked<FieldType>(NativeType.Get().AsUObject()); }
 	bool IsNativeBound() const { return bNativeBound; }
 
-	bool HasUEType() const { return !!AssociatedUEType; }
-	template <typename UFieldType>
-	UFieldType* GetUEType() const { return Cast<UFieldType>(AssociatedUEType.Get().ExtractUObject()); }
-	template <typename UFieldType>
-	UFieldType* GetUETypeChecked() const { return CastChecked<UFieldType>(AssociatedUEType.Get().AsUObject()); }
 	void AddRedirect(ECoreRedirectFlags Kind);
 
-	void AppendToStringImpl(FUtf8StringBuilderBase& Builder, FAllocationContext Context, EValueStringFormat Format, uint32 RecursionDepth);
+	COREUOBJECT_API void AppendToStringImpl(FAllocationContext Context, FUtf8StringBuilderBase& Builder, EValueStringFormat Format, TSet<const void*>& VisitedObjects, uint32 RecursionDepth);
 
 	void SerializeImpl(FAllocationContext Context, FStructuredArchiveVisitor& Visitor);
 
@@ -59,10 +60,10 @@ protected:
 	TWriteBarrier<VArray> AttributeIndices;
 	TWriteBarrier<VArray> Attributes;
 
-	bool bNativeBound;
+	/// A UField that represents this VNamedType when interacting with UE systems.
+	TWriteBarrier<VValue> NativeType;
 
-	/// An associated UClass/UScriptStruct/UEnum allows this VNamedType to create UObject/VNativeStruct/FEnumProperty instances
-	TWriteBarrier<VValue> AssociatedUEType;
+	bool bNativeBound;
 
 	friend class FInterpreter;
 };

@@ -36,6 +36,13 @@ void SRCPanelGroup::Tick(const FGeometry&, const double, const float)
 
 void SRCPanelGroup::Construct(const FArguments& InArgs, URemoteControlPreset* InPreset, FRCColumnSizeData InColumnSizeData)
 {
+	CommandList = MakeShared<FUICommandList>();
+
+	if (InArgs._CommandList.IsValid())
+	{
+		CommandList->Append(InArgs._CommandList.ToSharedRef());
+	}
+
 	Preset = InPreset;
 	
 	Id = InArgs._Id;
@@ -58,7 +65,8 @@ void SRCPanelGroup::Construct(const FArguments& InArgs, URemoteControlPreset* In
 		.AutoWidth()
 		[
 			SNew(SBorder)
-			.BorderImage(this, &SRCPanelGroup::HandleGroupColor)
+			.BorderImage(FAppStyle::Get().GetBrush("WhiteBrush"))
+			.BorderBackgroundColor(this, &SRCPanelGroup::GetGroupColor)
 		]
 		// Drag and drop handle
 		+ SHorizontalBox::Slot()
@@ -271,11 +279,11 @@ void SRCPanelGroup::OnLabelCommitted(const FText& InLabel, ETextCommit::Type InC
 	Preset->Layout.RenameGroup(Id, FName(*InLabel.ToString()));
 }
 
-const FSlateBrush* SRCPanelGroup::HandleGroupColor() const
+FSlateColor SRCPanelGroup::GetGroupColor() const
 {
-	check(Preset.IsValid());
-
-	return new FSlateColorBrush(Preset->Layout.GetTagColor(Id));
+	return Preset.IsValid()
+		? Preset->Layout.GetTagColor(Id)
+		: FLinearColor::White;
 }
 
 #undef LOCTEXT_NAMESPACE

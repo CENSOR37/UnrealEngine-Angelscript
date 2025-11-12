@@ -10,6 +10,7 @@
 #include "ICurveEditorDragOperation.h"
 #include "Math/Vector2D.h"
 #include "Misc/Optional.h"
+#include "Modification/Utils/ScopedCurveChange.h"
 
 class FCurveEditor;
 struct FPointerEvent;
@@ -34,7 +35,9 @@ private:
 	TOptional<FCurvePointHandle> CardinalPoint;
 
 	FVector2D LastMousePosition;
-private:
+
+	/** Transacts the moved keys. */
+	TOptional<UE::CurveEditor::FScopedCurveChange> ScopedKeyChange;
 
 	struct FKeyData
 	{

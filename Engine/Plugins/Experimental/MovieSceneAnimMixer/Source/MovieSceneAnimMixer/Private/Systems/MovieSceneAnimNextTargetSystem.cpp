@@ -10,6 +10,7 @@
 #include "EntitySystem/MovieSceneEntitySystemTask.h"
 #include "MovieSceneTracksComponentTypes.h"
 #include "SkeletalMeshRestoreState.h"
+#include "MovieSceneAnimMixerModule.h"
 
 #include "Evaluation/PreAnimatedState/IMovieScenePreAnimatedStorage.h"
 #include "Evaluation/PreAnimatedState/MovieScenePreAnimatedObjectStorage.h"
@@ -31,42 +32,45 @@
 #include "Animation/BuiltInAttributeTypes.h"
 #include "Systems/MovieSceneAnimMixerSystem.h"
 #include "AnimMixerComponentTypes.h"
+#include "MovieSceneAnimMixerSettings.h"
+#include "AnimMixerUtils.h"
 
 #include "Graph/AnimNext_LODPose.h"
 #include "Injection/InjectionUtils.h"
 #include "TraitInterfaces/IEvaluate.h"
 
 #include "PrimitiveSceneProxy.h"
-
+#include "Module/AnimNextModule.h"
+#include "UAF/Private/Component/AnimNextComponentWorldSubsystem.h"
+#include "UObject/FortniteMainBranchObjectVersion.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MovieSceneAnimNextTargetSystem)
 
 namespace UE::MovieScene
 {
-	FName GSequencerDefaultAnimNextInjectionSite = NAME_None;
-	FAutoConsoleVariableRef CVarDefaultAnimNextInjectionSite(
-		TEXT("Sequencer.AnimNext.DefaultInjectionSite"),
-		GSequencerDefaultAnimNextInjectionSite,
-		TEXT("(Default: None) Specifies the default injection site name for Sequencer Anim Next Targets that is used when none is specified on the target itself."),
-		ECVF_Default
-	);
 
 	/** Pre-animated state for skeletal animations */
 	struct FPreAnimatedAnimNextState
 	{
 		// Handle to the injection request instance (used to uninject when animation done)
-		UE::AnimNext::FInjectionRequestPtr InjectionHandle;
+		UE::UAF::FInjectionRequestPtr InjectionHandle;
 
 		TObjectPtr<UMovieSceneAnimNextTargetSystem> System;
+	
+		// Pointer to the UAF Component's module. Since the system sets the value on the component, this is a strong ptr to prevent GC. 	
+		TStrongObjectPtr<UAnimNextModule> PreAnimatedModule;
 
 		// Whether the anim next module started enabled or not.
 		bool bAnimNextModuleEnabled = false;
+
+		// Whether evaluation changed the module, and therefore needs to be reset.
+		bool bModuleReplaced = false;
 	};
 
 	/** Pre-animation traits for skeletal animations */
 	struct FPreAnimatedAnimNextMixedSkeletalAnimationTraits : FBoundObjectPreAnimatedStateTraits
 	{
-		using KeyType = TTuple<FObjectKey, FName>;
+		using KeyType = TTuple<FObjectKey, FAnimNextVariableReference>;
 		using StorageType = FPreAnimatedAnimNextState;
 
 		void RestorePreAnimatedValue(const KeyType& ObjectAndInjectionSite, StorageType& InOutCachedValue, const FRestoreStateParams& Params)
@@ -78,9 +82,22 @@ namespace UE::MovieScene
 				{
 					InOutCachedValue.System->CurrentTargets.RemoveAll([&InOutCachedValue](const FMovieSceneAnimNextTargetData& TargetData) { return TargetData.InjectionRequestHandle == InOutCachedValue.InjectionHandle;});
 				}
-				UE::AnimNext::FInjectionUtils::Uninject(InOutCachedValue.InjectionHandle);
+				UE::UAF::FInjectionUtils::Uninject(InOutCachedValue.InjectionHandle);
 			}
 
+			if (InOutCachedValue.bModuleReplaced)
+			{
+				if (UAnimNextComponent* AnimNextComponent = Cast<UAnimNextComponent>(ObjectAndInjectionSite.Key.ResolveObjectPtr()))
+				{
+					// TODO the animation needs to be updated, or the post needs to be reset to ref pose when restoring to a previous module.
+					// Currently there is no support for this in UAF.
+					// This is most pronounced in the editor, where the mesh stays in the same pose when the sequence is closed.
+					FAnimMixerUtils::UnregisterWithUAFSubsystem(AnimNextComponent);
+					FAnimMixerUtils::SetUAFComponentModule(AnimNextComponent, InOutCachedValue.PreAnimatedModule.Get());
+					FAnimMixerUtils::RegisterWithUAFSubsystem(AnimNextComponent);
+				}
+			}
+			
 			// Reset the anim next module back to not being enabled if applicable
 			if (!InOutCachedValue.bAnimNextModuleEnabled)
 			{
@@ -128,7 +145,7 @@ namespace UE::MovieScene
 	{
 		static TAutoRegisterPreAnimatedStorageID<FPreAnimatedAnimNextMixedSkeletalAnimationStorage> StorageID;
 
-		void BeginTrackingEntity(FMovieSceneEntityID EntityID, bool bWantsRestoreState, FRootInstanceHandle RootInstanceHandle, UAnimNextComponent* Component, FName InjectionSite)
+		void BeginTrackingEntity(FMovieSceneEntityID EntityID, bool bWantsRestoreState, FRootInstanceHandle RootInstanceHandle, UAnimNextComponent* Component, FAnimNextVariableReference InjectionSite)
 		{
 			if (!this->ParentExtension->IsCapturingGlobalState() && !bWantsRestoreState)
 			{
@@ -147,7 +164,7 @@ namespace UE::MovieScene
 		}
 
 		template<typename OnCacheValue /* StorageType(const KeyType&) */>
-		void CachePreAnimatedValue(UAnimNextComponent* Component, FName InjectionSite, OnCacheValue&& CacheCallback)
+		void CachePreAnimatedValue(UAnimNextComponent* Component, FAnimNextVariableReference InjectionSite, OnCacheValue&& CacheCallback)
 		{
 			EPreAnimatedCaptureSourceTracking TrackingMode = EPreAnimatedCaptureSourceTracking::CacheIfTracked;
 
@@ -222,6 +239,7 @@ namespace UE::MovieScene
 			UObject* BoundMesh = ObjectComponent.GetObject();
 			USkeletalMeshComponent* SkeletalMeshComponent = Cast<USkeletalMeshComponent>(BoundMesh);
 			UAnimNextComponent* AnimNextComponent = Cast<UAnimNextComponent>(BoundMesh);
+			bool bModuleReplaced = false;
 
 			if (!AnimNextComponent)
 			{
@@ -244,15 +262,29 @@ namespace UE::MovieScene
 
 			if (AnimNextComponent)
 			{
-				UE::AnimNext::FInjectionSite InjectionSite(InjectionTarget->InjectionSiteName);
-				if (InjectionSite.DesiredSiteName == NAME_None)
+				TObjectPtr<UAnimNextModule> PreAnimatedModulePtr = FAnimMixerUtils::GetUAFModule(AnimNextComponent);
+				TStrongObjectPtr<UAnimNextModule> PreAnimatedModule = TStrongObjectPtr<UAnimNextModule>(FAnimMixerUtils::GetUAFModule(AnimNextComponent));
+				if (!FAnimMixerUtils::IsUAFModuleValid(AnimNextComponent))
 				{
-					InjectionSite.DesiredSiteName = GSequencerDefaultAnimNextInjectionSite;
+					const UMovieSceneAnimMixerSettings* AnimMixerSettings = GetDefault<UMovieSceneAnimMixerSettings>();
+
+					FAnimMixerUtils::UnregisterWithUAFSubsystem(AnimNextComponent);
+					FAnimMixerUtils::SetUAFComponentModule(AnimNextComponent, AnimMixerSettings->DefaultUAFModule.LoadSynchronous());
+					FAnimMixerUtils::RegisterWithUAFSubsystem(AnimNextComponent);
+
+					bModuleReplaced = true;
+				}
+				UE::UAF::FInjectionSite InjectionSite(InjectionTarget->InjectionSite);
+				if (InjectionSite.DesiredSite.IsNone())
+				{
+					PRAGMA_DISABLE_DEPRECATION_WARNINGS
+					InjectionSite.DesiredSite = FAnimNextVariableReference(GSequencerDefaultAnimNextInjectionSite);
+					PRAGMA_ENABLE_DEPRECATION_WARNINGS
 					InjectionSite.bUseModuleFallback = true;
 				}
 
 				// If not currently injected, inject
-				FMovieSceneAnimNextTargetData* TargetData = System->CurrentTargets.FindByPredicate([AnimNextComponent, InjectionSite](const FMovieSceneAnimNextTargetData& Data) { return Data.AnimNextComponent == AnimNextComponent && Data.InjectionSite.DesiredSiteName == InjectionSite.DesiredSiteName;});
+				FMovieSceneAnimNextTargetData* TargetData = System->CurrentTargets.FindByPredicate([AnimNextComponent, InjectionSite](const FMovieSceneAnimNextTargetData& Data) { return Data.AnimNextComponent == AnimNextComponent && Data.InjectionSite.DesiredSite == InjectionSite.DesiredSite;});
 
 				if (!TargetData)
 				{
@@ -262,24 +294,26 @@ namespace UE::MovieScene
 					TargetData->Modifier = MakeShared<FMovieSceneAnimMixerEvaluationModifier>(MixerTask);
 
 					// Inject
-					TargetData->InjectionRequestHandle = UE::AnimNext::FInjectionUtils::InjectEvaluationModifier(AnimNextComponent, TargetData->Modifier.ToSharedRef(), TargetData->InjectionSite);
+					TargetData->InjectionRequestHandle = UE::UAF::FInjectionUtils::InjectEvaluationModifier(AnimNextComponent, TargetData->Modifier.ToSharedRef(), TargetData->InjectionSite);
 
 					// For now, we always restore state
-					PreAnimatedStorage->BeginTrackingEntity(EntityID, true, FRootInstanceHandle(), AnimNextComponent, InjectionSite.DesiredSiteName);
+					PreAnimatedStorage->BeginTrackingEntity(EntityID, true, FRootInstanceHandle(), AnimNextComponent, InjectionSite.DesiredSite);
 					PreAnimatedSkelMeshCompStorage->BeginTrackingEntity(EntityID, true, FRootInstanceHandle(), SkeletalMeshComponent);
 
 					bool bAnimNextModuleEnabled = AnimNextComponent->IsEnabled();
 
-					auto OnCacheAnimatedState = [this, TargetData, bAnimNextModuleEnabled](UAnimNextComponent*)
+					auto OnCacheAnimatedState = [this, TargetData, bAnimNextModuleEnabled, bModuleReplaced, PreAnimatedModule](UAnimNextComponent*)
 					{
 						FPreAnimatedAnimNextState State;
 						State.InjectionHandle = TargetData->InjectionRequestHandle;
 						State.System = this->System;
 						State.bAnimNextModuleEnabled = bAnimNextModuleEnabled;
+						State.bModuleReplaced = bModuleReplaced;
+						State.PreAnimatedModule = PreAnimatedModule;
 						return State;
 					};
 
-					PreAnimatedStorage->CachePreAnimatedValue(AnimNextComponent, InjectionSite.DesiredSiteName, OnCacheAnimatedState);
+					PreAnimatedStorage->CachePreAnimatedValue(AnimNextComponent, InjectionSite.DesiredSite, OnCacheAnimatedState);
 					PreAnimatedSkelMeshCompStorage->CachePreAnimatedValue(FCachePreAnimatedValueParams(), SkeletalMeshComponent);
 
 					// Force enable the anim next module if not currently enabled
@@ -300,13 +334,31 @@ namespace UE::MovieScene
 
 } // namespace UE::MovieScene
 
-void FMovieSceneAnimMixerEvaluationModifier::PostEvaluate(UE::AnimNext::FEvaluateTraversalContext& Context) const
+void FMovieSceneAnimMixerEvaluationModifier::PostEvaluate(UE::UAF::FEvaluateTraversalContext& Context) const
 {
 	if (TaskToInject.IsValid())
 	{
 		Context.AppendTaskPtr(TaskToInject);
 	}
 }
+
+#if WITH_EDITORONLY_DATA
+bool FMovieSceneAnimNextInjectionTarget::Serialize(FArchive& Ar)
+{
+	Ar.UsingCustomVersion(FFortniteMainBranchObjectVersion::GUID);
+	return false;
+}
+
+void FMovieSceneAnimNextInjectionTarget::PostSerialize(const FArchive& Ar)
+{
+	if (Ar.IsLoading() && Ar.CustomVer(FFortniteMainBranchObjectVersion::GUID) < FFortniteMainBranchObjectVersion::AnimNextVariableReferences)
+	{
+		PRAGMA_DISABLE_DEPRECATION_WARNINGS
+		InjectionSite = FAnimNextVariableReference(InjectionSiteName_DEPRECATED);
+		PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	}
+}
+#endif
 
 UMovieSceneAnimNextTargetSystem::UMovieSceneAnimNextTargetSystem(const FObjectInitializer& ObjInit)
 	: Super(ObjInit)
@@ -351,7 +403,7 @@ void UMovieSceneAnimNextTargetSystem::OnUnlink()
 		// Remove injection
 		if (TargetData.InjectionRequestHandle.IsValid())
 		{
-			UE::AnimNext::FInjectionUtils::Uninject(TargetData.InjectionRequestHandle);
+			UE::UAF::FInjectionUtils::Uninject(TargetData.InjectionRequestHandle);
 		}
 	}
 

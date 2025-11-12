@@ -92,7 +92,7 @@ FGeometryCacheSceneProxy::FGeometryCacheSceneProxy(UGeometryCacheComponent* Comp
 
 FGeometryCacheSceneProxy::FGeometryCacheSceneProxy(UGeometryCacheComponent* Component, TFunction<FGeomCacheTrackProxy*()> TrackProxyCreator)
 : FPrimitiveSceneProxy(Component)
-, MaterialRelevance(Component->GetMaterialRelevance(GetScene().GetFeatureLevel()))
+, MaterialRelevance(Component->GetMaterialRelevance(GetScene().GetShaderPlatform()))
 , CreateTrackProxy(TrackProxyCreator)
 {
 	const ERHIFeatureLevel::Type FeatureLevel = GetScene().GetFeatureLevel();
@@ -488,6 +488,16 @@ void FGeometryCacheSceneProxy::GetDynamicRayTracingInstances(FRayTracingInstance
 		return;
 	}
 
+	TConstArrayView<const FSceneView*> Views = Collector.GetViews();
+	const uint32 VisibilityMap = Collector.GetVisibilityMap();
+
+	// RT geometry will be generated based on first active view and then reused for all other views
+	// TODO: Expose a way for developers to control whether to reuse RT geometry or create one per-view
+	const int32 FirstActiveViewIndex = FMath::CountTrailingZeros(VisibilityMap);
+	checkf(Views.IsValidIndex(FirstActiveViewIndex), TEXT("There should be at least one active view when calling GetDynamicRayTracingInstances(...)."));
+
+	const FSceneView* FirstActiveView = Views[FirstActiveViewIndex];
+
 	for (FGeomCacheTrackProxy* TrackProxy : Tracks)
 	{
 		const FVisibilitySample& VisibilitySample = TrackProxy->GetVisibilitySample(Time, bLooping);
@@ -512,7 +522,7 @@ void FGeometryCacheSceneProxy::GetDynamicRayTracingInstances(FRayTracingInstance
 
 			const int32 MaterialIndex = TrackProxy->Materials.IsValidIndex(BatchInfo.MaterialIndex) ? BatchInfo.MaterialIndex : SegmentIndex;
 			MeshBatch.MaterialRenderProxy = TrackProxy->Materials[MaterialIndex]->GetRenderProxy();
-			MeshBatch.CastRayTracedShadow = IsShadowCast(Collector.GetReferenceView());
+			MeshBatch.CastRayTracedShadow = IsShadowCast(FirstActiveView);
 			MeshBatch.SegmentIndex = SegmentIndex;
 			MeshBatch.ReverseCulling = false; // RayTracing does not want the transform orientation baked in
 			RayTracingInstance.Materials.Add(MeshBatch);
@@ -520,7 +530,15 @@ void FGeometryCacheSceneProxy::GetDynamicRayTracingInstances(FRayTracingInstance
 
 		if (RayTracingInstance.Materials.Num() > 0)
 		{
-			Collector.AddRayTracingInstance(MoveTemp(RayTracingInstance));
+			for (int32 ViewIndex = 0; ViewIndex < Views.Num(); ViewIndex++)
+			{
+				if ((VisibilityMap & (1 << ViewIndex)) == 0)
+				{
+					continue;
+				}
+
+				Collector.AddRayTracingInstance(ViewIndex, RayTracingInstance);
+			}
 		}
 	}
 }
@@ -595,31 +613,32 @@ void FGeometryCacheSceneProxy::UpdateAnimation(FRHICommandListBase& RHICmdList, 
 				const FGeometryCacheMeshData* MeshData = Section->bNextFrameMeshDataSelected ? Section->NextFrameMeshData : Section->MeshData;
 				const uint32 IndexBufferNumTriangles = Section->IndexBuffer.NumValidIndices / 3;
 
-				TArray<FRayTracingGeometrySegment>& Segments = Section->RayTracingGeometry.Initializer.Segments;
-
 				// Check if a full RaytracingGeometry object needs to be recreated. 
 				// Recreate when:
 				// - index buffer changes (grew in size)
 				// - total primitive count changes
 				// - segment count or vertex count changed (change BLAS size)
 				bool bRequireRecreate = false;
-				bRequireRecreate = bRequireRecreate || Segments.Num() != MeshData->BatchesInfo.Num();				
+				bRequireRecreate = bRequireRecreate || Section->RayTracingGeometry.Initializer.IndexBuffer != Section->IndexBuffer.IndexBufferRHI;
+				bRequireRecreate = bRequireRecreate || Section->RayTracingGeometry.Initializer.Segments.Num() != MeshData->BatchesInfo.Num();
 
 				// Validate the max vertex count on all segments 
 				if (!bRequireRecreate)
 				{
-					for (int32 SegmentIndex = 0; SegmentIndex < Segments.Num(); ++SegmentIndex)
+					for (int32 SegmentIndex = 0; SegmentIndex < MeshData->BatchesInfo.Num(); ++SegmentIndex)
 					{
 						const FGeometryCacheMeshBatchInfo& BatchInfo = MeshData->BatchesInfo[SegmentIndex];
-						const FRayTracingGeometrySegment& Segment = Segments[SegmentIndex];
+						const FRayTracingGeometrySegment& Segment = Section->RayTracingGeometry.Initializer.Segments[SegmentIndex];
 
 						int32 MaxSegmentVertices = Section->PositionBuffers[PositionBufferIndex].GetSizeInBytes() / Segment.VertexBufferStride; // conservative estimate
 						bRequireRecreate = bRequireRecreate || Segment.MaxVertices != MaxSegmentVertices;
 					}
 				}
 
-				uint32 TotalPrimitiveCount = 0;				
-				Segments.Reset();
+				uint32 TotalPrimitiveCount = 0;
+				TArray<FRayTracingGeometrySegment> Segments;
+				Segments.Reserve(MeshData->BatchesInfo.Num());
+
 				for (const FGeometryCacheMeshBatchInfo& BatchInfo : MeshData->BatchesInfo)
 				{
 					FRayTracingGeometrySegment Segment;
@@ -642,18 +661,22 @@ void FGeometryCacheSceneProxy::UpdateAnimation(FRHICommandListBase& RHICmdList, 
 					TotalPrimitiveCount += Segment.NumPrimitives;
 				}
 
-				bRequireRecreate = bRequireRecreate || Section->RayTracingGeometry.Initializer.IndexBuffer != Section->IndexBuffer.IndexBufferRHI;
 				bRequireRecreate = bRequireRecreate || Section->RayTracingGeometry.Initializer.TotalPrimitiveCount != TotalPrimitiveCount;
-
-				Section->RayTracingGeometry.Initializer.IndexBuffer = Section->IndexBuffer.IndexBufferRHI;
-				Section->RayTracingGeometry.Initializer.TotalPrimitiveCount = TotalPrimitiveCount;
 
 				if (bRequireRecreate)
 				{
-					Section->RayTracingGeometry.UpdateRHI(RHICmdList);
+					Section->RayTracingGeometry.ReleaseRHI();
+
+					Section->RayTracingGeometry.Initializer.IndexBuffer = Section->IndexBuffer.IndexBufferRHI;
+					Section->RayTracingGeometry.Initializer.TotalPrimitiveCount = TotalPrimitiveCount;
+					Section->RayTracingGeometry.Initializer.Segments = MoveTemp(Segments);
+
+					Section->RayTracingGeometry.InitRHI(RHICmdList);
 				}
 				else if(Section->RayTracingGeometry.IsValid() && !Section->RayTracingGeometry.IsEvicted())
 				{
+					Section->RayTracingGeometry.Initializer.Segments = MoveTemp(Segments);
+
 					// Request full build on same geometry because data might have changed to much for update call?
 					FRayTracingGeometryBuildParams BuildParams;
 					BuildParams.Geometry = Section->RayTracingGeometry.GetRHI();
@@ -1432,7 +1455,9 @@ void FGeomCacheTrackProxy::InitRenderResources(FRHICommandListBase& RHICmdList, 
 	IndexBuffer.NumValidIndices = 0;
 
 	// Init vertex factory
-	VertexFactory.Init(RHICmdList, &PositionBuffers[0], &PositionBuffers[1], &TangentXBuffer, &TangentZBuffer, &TextureCoordinatesBuffer, &ColorBuffer);
+	FGeometryCacheVertexVertexFactory::FDataType Data;
+	FGeomCacheVertexFactory::InitComponentVF(&PositionBuffers[0], &PositionBuffers[1], &TangentXBuffer, &TangentZBuffer, &TextureCoordinatesBuffer, &ColorBuffer, Data);
+	VertexFactory.SetData(RHICmdList, Data);
 
 	// Enqueue initialization of render resource
 	PositionBuffers[0].InitResource(RHICmdList);
@@ -1497,18 +1522,48 @@ FGeomCacheVertexFactory::FGeomCacheVertexFactory(ERHIFeatureLevel::Type InFeatur
 
 }
 
+void FGeomCacheVertexFactory::InitDummyComponentVF(FGeometryCacheVertexVertexFactory::FDataType& OutData)
+{
+	OutData.bIsDummyData = true;
+	
+	// Provide empty buffers for all entries
+	FGeomCacheVertexBuffer PositionBuffers[2];
+	FGeomCacheTangentBuffer TangentXBuffer;
+	FGeomCacheTangentBuffer TangentZBuffer;
+	FGeomCacheVertexBuffer TextureCoordinatesBuffer;
+	FGeomCacheColorBuffer ColorBuffer;
+	InitComponentVF(&PositionBuffers[0], &PositionBuffers[1], &TangentXBuffer, &TangentZBuffer, &TextureCoordinatesBuffer, &ColorBuffer, OutData);
+
+	// Clear out the pointer entries in OutData again
+	OutData.PositionComponent.VertexBuffer = nullptr;
+	for (FVertexStreamComponent& TextureStreamComponent : OutData.TextureCoordinates)
+	{
+		TextureStreamComponent.VertexBuffer = nullptr;
+	}
+	OutData.TangentBasisComponents[0].VertexBuffer = nullptr;
+	OutData.TangentBasisComponents[1].VertexBuffer = nullptr;
+	OutData.ColorComponent.VertexBuffer = nullptr;
+	OutData.MotionBlurDataComponent.VertexBuffer = nullptr;
+}
+
+void FGeomCacheVertexFactory::InitComponentVF(const FVertexBuffer* PositionBuffer, const FVertexBuffer* MotionBlurDataBuffer, const FVertexBuffer* TangentXBuffer, const FVertexBuffer* TangentZBuffer, const FVertexBuffer* TextureCoordinateBuffer, const FVertexBuffer* ColorBuffer, FGeometryCacheVertexVertexFactory::FDataType& OutData)
+{
+	// Initialize the vertex factory's stream components.
+	OutData.PositionComponent = FVertexStreamComponent(PositionBuffer, 0, sizeof(FVector3f), VET_Float3);
+
+	OutData.TextureCoordinates.Empty();
+	OutData.TextureCoordinates.Add(FVertexStreamComponent(TextureCoordinateBuffer, 0, sizeof(FVector2f), VET_Float2));
+	OutData.TangentBasisComponents[0] = FVertexStreamComponent(TangentXBuffer, 0, sizeof(FPackedNormal), VET_PackedNormal);
+	OutData.TangentBasisComponents[1] = FVertexStreamComponent(TangentZBuffer, 0, sizeof(FPackedNormal), VET_PackedNormal);
+	OutData.ColorComponent = FVertexStreamComponent(ColorBuffer, 0, sizeof(FColor), VET_Color);
+	OutData.MotionBlurDataComponent = FVertexStreamComponent(MotionBlurDataBuffer, 0, sizeof(FVector3f), VET_Float3);
+}
+
 void FGeomCacheVertexFactory::Init(FRHICommandListBase& RHICmdList, const FVertexBuffer* PositionBuffer, const FVertexBuffer* MotionBlurDataBuffer, const FVertexBuffer* TangentXBuffer, const FVertexBuffer* TangentZBuffer, const FVertexBuffer* TextureCoordinateBuffer, const FVertexBuffer* ColorBuffer)
 {
 	// Initialize the vertex factory's stream components.
 	FDataType NewData;
-	NewData.PositionComponent = FVertexStreamComponent(PositionBuffer, 0, sizeof(FVector3f), VET_Float3);
-
-	NewData.TextureCoordinates.Add(FVertexStreamComponent(TextureCoordinateBuffer, 0, sizeof(FVector2f), VET_Float2));
-	NewData.TangentBasisComponents[0] = FVertexStreamComponent(TangentXBuffer, 0, sizeof(FPackedNormal), VET_PackedNormal);
-	NewData.TangentBasisComponents[1] = FVertexStreamComponent(TangentZBuffer, 0, sizeof(FPackedNormal), VET_PackedNormal);
-	NewData.ColorComponent = FVertexStreamComponent(ColorBuffer, 0, sizeof(FColor), VET_Color);
-	NewData.MotionBlurDataComponent = FVertexStreamComponent(MotionBlurDataBuffer, 0, sizeof(FVector3f), VET_Float3);
-
+	InitComponentVF(PositionBuffer, MotionBlurDataBuffer, TangentXBuffer, TangentZBuffer, TextureCoordinateBuffer, ColorBuffer, NewData);
 	SetData(RHICmdList, NewData);
 }
 
@@ -1680,6 +1735,9 @@ void FGeomCacheVertexBuffer::UpdateRaw(FRHICommandListBase& RHICmdList, const vo
 	int32 NewSizeInBytes = ItemSizeBytes * NumItems;
 	bool bCanMemcopy = ItemSizeBytes == ItemStrideBytes;
 
+	// Preserve SRV format if the SRV needs to be recreated
+	EPixelFormat Format = BufferSRV ? BufferSRV->GetDesc().Buffer.SRV.Format : PF_R32_FLOAT;
+
 	bool bReallocate = false;
 	if (NewSizeInBytes > SizeInBytes)
 	{
@@ -1714,7 +1772,7 @@ void FGeomCacheVertexBuffer::UpdateRaw(FRHICommandListBase& RHICmdList, const vo
 			VertexBufferRHI, 
 			FRHIViewDesc::CreateBufferSRV()
 				.SetType(FRHIViewDesc::EBufferType::Typed)
-				.SetFormat(PF_R32_FLOAT));
+				.SetFormat(Format));
 	}
 }
 

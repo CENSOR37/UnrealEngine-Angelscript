@@ -12,6 +12,8 @@
 #include "Trace/ChaosVDCombinedTraceFile.h"
 #include "Trace/ChaosVDTraceManager.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(ChaosVDEngine)
+
 void FChaosVDEngine::Initialize()
 {
 	if (bIsInitialized)
@@ -222,6 +224,11 @@ void FChaosVDEngine::LoadRecording_Internal(const TFunction<FString(const TShare
 
 void FChaosVDEngine::LoadRecording(const FString& FilePath, EChaosVDLoadRecordedDataMode LoadingMode)
 {
+	if (LoadingMode == EChaosVDLoadRecordedDataMode::SingleSource)
+	{
+		CloseActiveTraceSessions();
+	}
+
 	if (FilePath.EndsWith(TEXT("cvdmulti")))
 	{
 		LoadCombinedMultiRecording(FilePath);
@@ -239,6 +246,8 @@ void FChaosVDEngine::LoadRecording(const FString& FilePath, EChaosVDLoadRecorded
 
 void FChaosVDEngine::LoadCombinedMultiRecording(const FString& FilePath)
 {
+	CloseActiveTraceSessions();
+
 	if (!ensure(FilePath.EndsWith(TEXT("cvdmulti"))))
 	{
 		return;
@@ -272,6 +281,11 @@ void FChaosVDEngine::LoadCombinedMultiRecording(const FString& FilePath)
 
 bool FChaosVDEngine::ConnectToLiveSession(uint32 SessionID, const FString& InSessionAddress, EChaosVDLoadRecordedDataMode LoadingMode)
 {
+	if (LoadingMode == EChaosVDLoadRecordedDataMode::SingleSource)
+	{
+		CloseActiveTraceSessions();
+	}
+	
 	FChaosVDTraceSessionDescriptor NewSessionFromFileDescriptor;
 
 	NewSessionFromFileDescriptor.bIsLiveSession = true;
@@ -295,13 +309,69 @@ bool FChaosVDEngine::ConnectToLiveSession(uint32 SessionID, const FString& InSes
 	return bSuccess;
 }
 
-void FChaosVDEngine::OpenSession(const FChaosVDTraceSessionDescriptor& SessionDescriptor, EChaosVDLoadRecordedDataMode LoadingMode)
+bool FChaosVDEngine::ConnectToLiveSession_Direct(EChaosVDLoadRecordedDataMode LoadingMode)
 {
 	if (LoadingMode == EChaosVDLoadRecordedDataMode::SingleSource)
 	{
 		CloseActiveTraceSessions();
 	}
 
+	FChaosVDTraceSessionDescriptor NewSessionFromFileDescriptor;
+
+	NewSessionFromFileDescriptor.bIsLiveSession = true;
+	
+	TSharedPtr<FChaosVDRecording> ExistingRecordingInstance = nullptr;
+	if (LoadingMode == EChaosVDLoadRecordedDataMode::MultiSource && PlaybackController)
+	{
+		ExistingRecordingInstance = PlaybackController->GetCurrentRecording().Pin();
+	}
+
+	NewSessionFromFileDescriptor.SessionName = FChaosVDModule::Get().GetTraceManager()->ConnectToLiveSession_Direct(NewSessionFromFileDescriptor.SessionPort, ExistingRecordingInstance);
+
+	bool bSuccess = false;
+
+	if (NewSessionFromFileDescriptor.IsValid())
+	{
+		OpenSession(NewSessionFromFileDescriptor, LoadingMode);
+		bSuccess = true;
+	}
+
+	return bSuccess;
+}
+
+bool FChaosVDEngine::ConnectToLiveSession_Relay(FGuid RemoteSessionID, EChaosVDLoadRecordedDataMode LoadingMode)
+{
+	if (LoadingMode == EChaosVDLoadRecordedDataMode::SingleSource)
+	{
+		CloseActiveTraceSessions();
+	}
+
+	FChaosVDTraceSessionDescriptor NewSessionFromFileDescriptor;
+
+	NewSessionFromFileDescriptor.bIsLiveSession = true;
+	
+	TSharedPtr<FChaosVDRecording> ExistingRecordingInstance = nullptr;
+	if (LoadingMode == EChaosVDLoadRecordedDataMode::MultiSource && PlaybackController)
+	{
+		ExistingRecordingInstance = PlaybackController->GetCurrentRecording().Pin();
+	}
+
+	NewSessionFromFileDescriptor.RemoteSessionID = RemoteSessionID;
+	NewSessionFromFileDescriptor.SessionName = FChaosVDModule::Get().GetTraceManager()->ConnectToLiveSession_Relay(RemoteSessionID, ExistingRecordingInstance);
+
+	bool bSuccess = false;
+
+	if (NewSessionFromFileDescriptor.IsValid())
+	{
+		OpenSession(NewSessionFromFileDescriptor, LoadingMode);
+		bSuccess = true;
+	}
+
+	return bSuccess;
+}
+
+void FChaosVDEngine::OpenSession(const FChaosVDTraceSessionDescriptor& SessionDescriptor, EChaosVDLoadRecordedDataMode LoadingMode)
+{
 	CurrentSessionDescriptors.Emplace(SessionDescriptor);
 
 	if (CurrentSessionDescriptors.Num() <= 1)

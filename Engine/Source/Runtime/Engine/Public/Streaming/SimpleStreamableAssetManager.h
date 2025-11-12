@@ -1,4 +1,4 @@
-﻿// Copyright Epic Games, Inc. All Rights Reserved.
+// Copyright Epic Games, Inc. All Rights Reserved.
 
 #pragma once
 #include "CoreMinimal.h"
@@ -178,6 +178,35 @@ public:
 		{}
 	};
 
+	struct FUpdateLastRenderTime
+	{
+		TSharedPtr<int32, ESPMode::ThreadSafe> ObjectRegistrationIndex{};
+#if SIMPLE_STREAMABLE_ASSET_MANAGER_ALLOW_DEBUG_POINTER
+		union
+		{
+			UPTRINT ObjectKey = 0;
+			const FPrimitiveSceneProxy* SceneProxy_ForDebug;
+		};
+#endif
+		float LastRenderedTime = -1000.0f;
+		FUpdateLastRenderTime() = default;
+		FUpdateLastRenderTime(const FUpdateLastRenderTime&) = default;
+		FUpdateLastRenderTime& operator=(const FUpdateLastRenderTime&) = default;
+		FUpdateLastRenderTime(FUpdateLastRenderTime&&) = default;
+		FUpdateLastRenderTime& operator=(FUpdateLastRenderTime&&) = default;
+
+		FUpdateLastRenderTime(
+			const void* InObject,
+			const TSharedPtr<int32, ESPMode::ThreadSafe>& InObjectRegistrationIndex,
+			const float InLastRenderedTime)
+				: ObjectRegistrationIndex(InObjectRegistrationIndex)
+#if SIMPLE_STREAMABLE_ASSET_MANAGER_ALLOW_DEBUG_POINTER
+				, ObjectKey(reinterpret_cast<UPTRINT>(InObject))
+#endif
+				, LastRenderedTime(InLastRenderedTime)
+		{}
+	};
+
 	struct FUpdate
 	{
 		TSharedPtr<int32, ESPMode::ThreadSafe> ObjectRegistrationIndex{};
@@ -189,6 +218,7 @@ public:
 			const FPrimitiveSceneProxy* SceneProxy_ForDebug;
 		};
 #endif
+		float StreamingScaleFactor = 1.f;
 		float MinDistance = 0.0f;
 		float MaxDistance = FLT_MAX;
 		float LastRenderedTime = -1000.0f;
@@ -204,19 +234,20 @@ public:
 			const void* InObject,
 			const TSharedPtr<int32, ESPMode::ThreadSafe>& InObjectRegistrationIndex,
 			const FBoxSphereBounds& InBounds,
+			float InStreamingScaleFactor,
 			const float InMinDistance, const float InMaxDistance, const float InLastRenderedTime, bool InForceMipStreaming)
 				: ObjectRegistrationIndex(InObjectRegistrationIndex)
 				, ObjectBounds(InBounds)
 #if SIMPLE_STREAMABLE_ASSET_MANAGER_ALLOW_DEBUG_POINTER
 				, ObjectKey(reinterpret_cast<UPTRINT>(InObject))
 #endif
+				, StreamingScaleFactor(InStreamingScaleFactor)
 				, MinDistance(InMinDistance)
 				, MaxDistance(InMaxDistance)
 				, LastRenderedTime(InLastRenderedTime)
 				, bForceMipStreaming(InForceMipStreaming)
 		{}
 	};
-		
 	
 	struct FRegister : public FUpdate
 	{
@@ -247,6 +278,16 @@ public:
 		const UStreamableRenderAsset* StreamableRenderAsset_ForDebug = nullptr;
 #endif
 		friend bool operator==(const FAssetRecord& A, const FAssetRecord& B) { return A.AssetRegistrationIndex == B.AssetRegistrationIndex; }
+	};
+
+	struct FRemovedAssetRecord
+	{
+		TSharedPtr<int32, ESPMode::ThreadSafe> SimpleStreamableAssetManagerIndex  = nullptr;
+		int32 AssetElementIndex = INDEX_NONE; 
+#if SIMPLE_STREAMABLE_ASSET_MANAGER_ALLOW_DEBUG_POINTER
+		const UStreamableRenderAsset* StreamableRenderAsset_ForDebug = nullptr;
+#endif
+		friend bool operator==(const FRemovedAssetRecord& A, const FRemovedAssetRecord& B) { return A.SimpleStreamableAssetManagerIndex == B.SimpleStreamableAssetManagerIndex; }
 	};
 
 	struct FObjectBoundsRecord
@@ -320,14 +361,18 @@ private:
 
 	static FAutoConsoleVariableRef CVarUseSimpleStreamableAssetManagerEnsureAssetUniqueOnRegistration;
 	ENGINE_API static int32 GSimpleStreamableAssetManagerEnsureAssetUniqueOnRegistration;
+
+	static FAutoConsoleVariableRef CVarSimpleStreamableAssetManagerConsiderVisibility;
+	ENGINE_API static int32 GSimpleStreamableAssetManagerConsiderVisibility;
 	
 	static FSimpleStreamableAssetManager* Instance;
 	FCriticalSection CriticalSection;
 
-	TLocklessGrowingStorage<FAssetRecord> RemovedAssetsRecords;
+	TLocklessGrowingStorage<FRemovedAssetRecord> RemovedAssetsRecords;
 	TLocklessGrowingStorage<FRegister> RegisterRecords;
 	TLocklessGrowingStorage<FUnregister> UnregisterRecords;
 	TLocklessGrowingStorage<FUpdate> UpdateRecords;
+	TLocklessGrowingStorage<FUpdateLastRenderTime> UpdateLastRenderTimeRecords;
 
 	// ** Variables to manage Object registration ** //
 	int32 RegisteredObjectCount = 0;
@@ -340,10 +385,11 @@ private:
 
 	void RegisterRecord(FRegister& Record);
 	void UpdateRecord(FUpdate& Record);
+	void UpdateRecord(FUpdateLastRenderTime& Record);
 	void UnregisterRecord(FUnregister& Record);
 
 	// ** Variables to manage Bounds registration ** //
-	void SetBounds(int32 BoundsIndex, const FBoxSphereBounds& Bounds, uint32 PackedRelativeBox, float LastRenderTime, const FVector4& RangeOrigin, float MinDistanceSq, float MinRangeSq, float MaxRangeSq);
+	void SetBounds(int32 BoundsIndex, const FBoxSphereBounds& Bounds, uint32 PackedRelativeBox, float StreamingScaleFactor, float LastRenderTime, const FVector4& RangeOrigin, float MinDistanceSq, float MinRangeSq, float MaxRangeSq);
 	FBoxSphereBounds GetBounds(int32 BoundsIndex) const;
 
 	// ** Variables to manage Assets registration ** //
@@ -354,12 +400,15 @@ private:
 	void AddRenderAssetElements(const TArrayView<FStreamingRenderAssetPrimitiveInfo>& RenderAssetInstanceInfos, int32 ObjectRegistrationIndex, bool bForceMipStreaming);
 	void RemoveRenderAssetElements(int32 ObjectRegistrationIndex);
 
+	// Used to update last render time
+	void TrySetLastRenderTime(int32 BoundsIndex, float LastRenderTime);
+
 	// ** Background task data** //
 	TArray<FBoundsViewInfo> BoundsViewInfos;
 	
 	void GetRenderAssetScreenSize_Impl(
 		EStreamableRenderAssetType AssetType,
-		const UStreamableRenderAsset* InAsset,
+		const int32 InAssetIndex,
 		float& MaxSize,
 		float& MaxSize_VisibleOnly,
 		int32& MaxNumForcedLODs,
@@ -387,12 +436,14 @@ public:
 	ENGINE_API static void Register(FRegister&& Record);
 	ENGINE_API static void Unregister(FUnregister&& Record);
 	ENGINE_API static void Update(FUpdate&& Record);
-
+	ENGINE_API static void Update(FUpdateLastRenderTime&& Record);
+	
 	static bool IsEnabled() { return GUseSimpleStreamableAssetManager != 0; }
+	static bool ShouldConsiderVisibility() { return GSimpleStreamableAssetManagerConsiderVisibility != 0; }
 	static void Init();
 	static void Shutdown();
 	static void Process();
-	
+
 	static void UnregisterAsset(UStreamableRenderAsset* InAsset);
 
 	static uint32 GetAllocatedSize();
@@ -405,7 +456,7 @@ public:
 
 	static void GetRenderAssetScreenSize(
 		EStreamableRenderAssetType AssetType,
-		const UStreamableRenderAsset* InAsset,
+		const int32 InAssetIndex,
 		float& MaxSize,
 		float& MaxSize_VisibleOnly,
 		int32& MaxNumForcedLODs,
@@ -414,8 +465,16 @@ public:
 		const TCHAR* LogPrefix);
 
 	static void GetAssetReferenceBounds(const UStreamableRenderAsset* Asset, TArray<FBox>& AssetBoxes);
+
+	template<typename TObject>
+	static float GetStreamingScaleFactor(const TObject* Object, const FMatrix& LocalToWorld);
 };
 
+template<typename TObject>
+float FSimpleStreamableAssetManager::GetStreamingScaleFactor(const TObject* Object, const FMatrix& LocalToWorld)
+{
+	return Object->CanApplyStreamableRenderAssetScaleFactor() ? LocalToWorld.GetMaximumAxisScale() : 1.f;
+}
 
 template<typename TObject, typename TPrimitive>
 FSimpleStreamableAssetManager::FRegister::FRegister(const TObject* InObject, const TPrimitive* InPrimitive)
@@ -423,6 +482,7 @@ FSimpleStreamableAssetManager::FRegister::FRegister(const TObject* InObject, con
 		InObject,
 		InObject->SimpleStreamableAssetManagerIndex,
 		InPrimitive->Bounds,
+		FSimpleStreamableAssetManager::GetStreamingScaleFactor(InObject, InPrimitive->GetRenderMatrix()),
 		InObject->GetMinDrawDistance(),
 		InObject->GetMaxDrawDistance(),
 		InObject->GetPrimitiveSceneInfo()->LastRenderTime,

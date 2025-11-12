@@ -32,12 +32,12 @@
 
 namespace PCGTextureDataInterfaceConstants
 {
-	const TCHAR* EnableMultipleTextureObjectsPermutationName = TEXT("ENABLE_MULTIPLE_TEXTURE_OBJECTS");
+	const TCHAR* EnableMultipleTextureObjectsPermutationName = TEXT("PCG_ENABLE_MULTIPLE_TEXTURE_OBJECTS");
 }
 
 namespace PCGTextureDataInterfaceHelpers
 {
-	void GetSupportedShaderFunctions(TArray<FShaderFunctionDefinition>& OutFunctions)
+	void GetSharedFunctions(TArray<FShaderFunctionDefinition>& OutFunctions)
 	{
 		OutFunctions.AddDefaulted_GetRef()
 			.SetName(TEXT("GetNumData"))
@@ -54,6 +54,22 @@ namespace PCGTextureDataInterfaceHelpers
 			.AddParam(EShaderFundamentalType::Uint) // InThreadIndex
 			.AddParam(EShaderFundamentalType::Uint, 0, 0, EShaderParamModifier::Out) // OutDataIndex
 			.AddParam(EShaderFundamentalType::Uint, 2, 0, EShaderParamModifier::Out); // OutElementIndex
+
+		OutFunctions.AddDefaulted_GetRef()
+			.SetName(TEXT("GetTexCoords"))
+			.AddReturnType(EShaderFundamentalType::Float, 2)
+			.AddParam(EShaderFundamentalType::Uint) // InDataIndex
+			.AddParam(EShaderFundamentalType::Float, 3); // InWorldPos
+
+		OutFunctions.AddDefaulted_GetRef()
+			.SetName(TEXT("GetTexelSize"))
+			.AddReturnType(EShaderFundamentalType::Float, 2)
+			.AddParam(EShaderFundamentalType::Uint); // InDataIndex
+
+		OutFunctions.AddDefaulted_GetRef()
+			.SetName(TEXT("GetTexelSizeWorld"))
+			.AddReturnType(EShaderFundamentalType::Float, 2)
+			.AddParam(EShaderFundamentalType::Uint); // InDataIndex
 	}
 }
 
@@ -74,12 +90,16 @@ FPCGTextureBindingInfo::FPCGTextureBindingInfo(const UPCGBaseTextureData* InText
 		Size = Desc.Extent;
 		Dimension = Desc.Dimension;
 	}
+	else
+	{
+		UE_LOG(LogPCG, Error, TEXT("PCGTextureDataInterface: Texture data '%s' has an invalid texture."), InTextureData ? *InTextureData->GetName() : TEXT("NULL"));
+	}
 }
 
 FPCGTextureBindingInfo::FPCGTextureBindingInfo(const FPCGDataDesc& InDataDesc, const FTransform& InTransform)
 {
 	// @todo_pcg: Need to support other information here too, like format, slice index, resource type, etc.
-	Size = FIntPoint(FMath::Max(InDataDesc.ElementCount2D.X, 1), FMath::Max(InDataDesc.ElementCount2D.Y, 1));
+	Size = FIntPoint(FMath::Max(InDataDesc.GetElementCount().X, 1), FMath::Max(InDataDesc.GetElementCount().Y, 1));
 	Transform = InTransform;
 	TextureBounds = FBox(FVector(-1.0f, -1.0f, 0.0f), FVector(1.0f, 1.0f, 0.0f)).TransformBy(Transform);
 }
@@ -92,22 +112,22 @@ bool FPCGTextureBindingInfo::operator==(const FPCGTextureBindingInfo& Other) con
 		&& Size == Other.Size
 		&& Dimension == Other.Dimension
 		&& bPointSample == Other.bPointSample
-		&& Transform.Equals(Transform)
+		&& Transform.Equals(Other.Transform)
 		&& TextureBounds == Other.TextureBounds;
+}
+
+bool FPCGTextureBindingInfo::IsValid() const
+{
+	const int32 MaxTextureDimension = GetMax2DTextureDimension();
+
+	return ResourceType != EPCGTextureResourceType::Invalid && Size.X > 0 && Size.Y > 0 && Size.X <= MaxTextureDimension && Size.Y <= MaxTextureDimension;
 }
 
 void UPCGTextureDataInterface::GetSupportedInputs(TArray<FShaderFunctionDefinition>& OutFunctions) const
 {
 	// TODO: Support texture3d, etc. UNiagaraDataInterfaceRenderTarget2D and related are useful references.
 
-	PCGTextureDataInterfaceHelpers::GetSupportedShaderFunctions(OutFunctions);
-
-	OutFunctions.AddDefaulted_GetRef()
-		.SetName(TEXT("GetTexCoords"))
-		.AddReturnType(EShaderFundamentalType::Float, 2)
-		.AddParam(EShaderFundamentalType::Float, 2) // WorldPos
-		.AddParam(EShaderFundamentalType::Float, 2) // Min
-		.AddParam(EShaderFundamentalType::Float, 2); // Max
+	PCGTextureDataInterfaceHelpers::GetSharedFunctions(OutFunctions);
 
 	OutFunctions.AddDefaulted_GetRef()
 		.SetName(TEXT("Sample"))
@@ -119,7 +139,7 @@ void UPCGTextureDataInterface::GetSupportedInputs(TArray<FShaderFunctionDefiniti
 		.SetName(TEXT("SampleWorldPos"))
 		.AddReturnType(EShaderFundamentalType::Float, 4)
 		.AddParam(EShaderFundamentalType::Uint) // InDataIndex
-		.AddParam(EShaderFundamentalType::Float, 2); // WorldPos
+		.AddParam(EShaderFundamentalType::Float, 3); // WorldPos
 
 	OutFunctions.AddDefaulted_GetRef()
 		.SetName(TEXT("Load"))
@@ -127,23 +147,37 @@ void UPCGTextureDataInterface::GetSupportedInputs(TArray<FShaderFunctionDefiniti
 		.AddParam(EShaderFundamentalType::Uint) // InDataIndex
 		.AddParam(EShaderFundamentalType::Uint, 2); // InElementIndex
 
-	{
-		// Pseudo-deprecated. Assumes data index is 0.
-		OutFunctions.AddDefaulted_GetRef()
-			.SetName(TEXT("Sample"))
-			.AddReturnType(EShaderFundamentalType::Float, 4)
-			.AddParam(EShaderFundamentalType::Float, 2); // InTextureUV
+	// Deprecated 5.6. Assumes data index is 0.
+	OutFunctions.AddDefaulted_GetRef()
+		.SetName(TEXT("Sample"))
+		.AddReturnType(EShaderFundamentalType::Float, 4)
+		.AddParam(EShaderFundamentalType::Float, 2); // InTextureUV
 
-		OutFunctions.AddDefaulted_GetRef()
-			.SetName(TEXT("SampleWorldPos"))
-			.AddReturnType(EShaderFundamentalType::Float, 4)
-			.AddParam(EShaderFundamentalType::Float, 2); // WorldPos
-	}
+	// Deprecated 5.6. Assumes data index is 0.
+	OutFunctions.AddDefaulted_GetRef()
+		.SetName(TEXT("SampleWorldPos"))
+		.AddReturnType(EShaderFundamentalType::Float, 4)
+		.AddParam(EShaderFundamentalType::Float, 2); // WorldPos
+
+	// Deprecated 5.7. Does not take data index, and assumes axis-aligned Z projection.
+	OutFunctions.AddDefaulted_GetRef()
+		.SetName(TEXT("GetTexCoords"))
+		.AddReturnType(EShaderFundamentalType::Float, 2)
+		.AddParam(EShaderFundamentalType::Float, 2) // WorldPos
+		.AddParam(EShaderFundamentalType::Float, 2) // Min
+		.AddParam(EShaderFundamentalType::Float, 2); // Max
+
+	// Deprecated 5.7. Switch to using 3D world pos to support any texture orientation.
+	OutFunctions.AddDefaulted_GetRef()
+		.SetName(TEXT("SampleWorldPos"))
+		.AddReturnType(EShaderFundamentalType::Float, 4)
+		.AddParam(EShaderFundamentalType::Uint) // InDataIndex
+		.AddParam(EShaderFundamentalType::Float, 2); // WorldPos
 }
 
 void UPCGTextureDataInterface::GetSupportedOutputs(TArray<FShaderFunctionDefinition>& OutFunctions) const
 {
-	PCGTextureDataInterfaceHelpers::GetSupportedShaderFunctions(OutFunctions);
+	PCGTextureDataInterfaceHelpers::GetSharedFunctions(OutFunctions);
 
 	OutFunctions.AddDefaulted_GetRef()
 		.SetName(TEXT("Store"))
@@ -246,12 +280,6 @@ bool UPCGTextureDataProvider::PrepareForExecute_GameThread(UPCGDataBinding* InBi
 		return false;
 	}
 
-	// @todo_pcg: Check if the texture size is too large
-	//if (PCGComputeHelpers::IsBufferSizeTooLarge(PinDesc->ComputePackedSizeBytes()))
-	//{
-	//	PinDesc = nullptr;
-	//}
-
 	if (bInitializeFromDataCollection)
 	{
 		BuildInfosFromDataCollection(InBinding);
@@ -269,8 +297,8 @@ void UPCGTextureDataProvider::BuildInfosFromDataCollection(UPCGDataBinding* InBi
 	check(InBinding);
 
 	// Take any input pin label alias to obtain the data from the input data collection.
-	check(!DownstreamInputPinLabelAliases.IsEmpty());
-	const TArray<FPCGTaggedData> InputTaggedData = InBinding->InputDataCollection.GetInputsByPin(DownstreamInputPinLabelAliases[0]);
+	check(!GetDownstreamInputPinLabelAliases().IsEmpty());
+	const TArray<FPCGTaggedData> InputTaggedData = InBinding->GetInputDataCollection().GetInputsByPin(GetDownstreamInputPinLabelAliases()[0]);
 
 	for (int I = 0; I < InputTaggedData.Num(); ++I)
 	{
@@ -295,7 +323,7 @@ void UPCGTextureDataProvider::BuildInfosFromDataCollection(UPCGDataBinding* InBi
 			else
 			{
 				UE_LOG(LogPCG, Warning, TEXT("Texture data interface on pin '%s' received too many textures to bind. Only the first %d textures will be bound."),
-					*DownstreamInputPinLabelAliases[0].ToString(),
+					*GetDownstreamInputPinLabelAliases()[0].ToString(),
 					PCGTextureDataInterfaceConstants::MAX_NUM_SRV_BINDINGS);
 				continue;
 			}
@@ -310,9 +338,8 @@ void UPCGTextureDataProvider::BuildInfosFromDataCollection(UPCGDataBinding* InBi
 void UPCGTextureDataProvider::BuildInfosFromDataDescription(UPCGDataBinding* InBinding)
 {
 	check(InBinding);
-	check(PinDesc);
 
-	TSharedPtr<FPCGContextHandle> ContextHandle = InBinding->ContextHandle.Pin();
+	TSharedPtr<FPCGContextHandle> ContextHandle = InBinding->GetContextHandle().Pin();
 	FPCGContext* Context = ContextHandle ? ContextHandle->GetContext() : nullptr;
 
 	if (!ensure(Context))
@@ -320,21 +347,15 @@ void UPCGTextureDataProvider::BuildInfosFromDataDescription(UPCGDataBinding* InB
 		return;
 	}
 
-	// @todo_pcg: Instead of using this helper and relying on an actor (which may not exist for some cases), we should use the context execution source/state.
-	AActor* OriginalActor = UPCGBlueprintHelpers::GetOriginalComponent(*Context)->GetOwner();
-	if (!ensure(OriginalActor))
+	TSharedPtr<const FPCGDataCollectionDesc> PinDesc = GetPinDescription();
+	check(PinDesc);
+
+	const FBox OriginalLocalBounds = Context->ExecutionSource->GetExecutionState().GetOriginalLocalSpaceBounds();
+	FTransform Transform = Context->ExecutionSource->GetExecutionState().GetOriginalTransform();
+	Transform.SetScale3D(Transform.GetScale3D() * 0.5 * (OriginalLocalBounds.Max - OriginalLocalBounds.Min));
+
+	for (const FPCGDataDesc& DataDesc : PinDesc->GetDataDescriptions())
 	{
-		return;
-	}
-
-	const FBox OriginalActorLocalBounds = PCGHelpers::GetActorLocalBounds(OriginalActor);
-	FTransform Transform = OriginalActor->GetTransform();
-	Transform.SetScale3D(Transform.GetScale3D() * 0.5 * (OriginalActorLocalBounds.Max - OriginalActorLocalBounds.Min));
-
-	for (int DataIndex = 0; DataIndex < PinDesc->DataDescs.Num(); ++DataIndex)
-	{
-		const FPCGDataDesc& DataDesc = PinDesc->DataDescs[DataIndex];
-
 		FPCGTextureBindingInfo BindingInfo(DataDesc, Transform);
 		int32 BindingIndex = BindingInfos.Find(BindingInfo);
 
@@ -347,7 +368,7 @@ void UPCGTextureDataProvider::BuildInfosFromDataDescription(UPCGDataBinding* InB
 			else
 			{
 				UE_LOG(LogPCG, Warning, TEXT("Texture data interface on pin '%s' received too many texture UAVs to bind. Only the first %d texture UAVs will be bound."),
-					*OutputPinLabel.ToString(),
+					*GetOutputPinLabel().ToString(),
 					PCGTextureDataInterfaceConstants::MAX_NUM_UAV_BINDINGS);
 				continue;
 			}
@@ -367,27 +388,20 @@ FPCGTextureDataProviderProxy::FPCGTextureDataProviderProxy(TWeakObjectPtr<UPCGTe
 	BindingInfos = InDataProvider->GetBindingInfos();
 	TextureInfos = InDataProvider->GetTextureInfos();
 	ExportMode = InDataProvider->GetExportMode();
-	OutputPinLabel = InDataProvider->OutputPinLabel;
-	OutputPinLabelAlias = InDataProvider->OutputPinLabelAlias;
-	OriginatingGenerationCount = InDataProvider->GenerationCounter;
+	OutputPinLabel = InDataProvider->GetOutputPinLabel();
+	OutputPinLabelAlias = InDataProvider->GetOutputPinLabelAlias();
+	OriginatingGenerationCount = InDataProvider->GetGenerationCounter();
 	DataProviderWeakPtr_GT = InDataProvider;
-
-	if (InDataProvider->GetPinDescription())
-	{
-		TRACE_CPUPROFILER_EVENT_SCOPE(CopyDataDescription);
-
-		// @todo_pcg: Avoid costly copy of data description.
-		PinDesc = *InDataProvider->GetPinDescription();
-	}
+	PinDesc = InDataProvider->GetPinDescription();
 }
 
 bool FPCGTextureDataProviderProxy::IsValid(FValidationData const& InValidationData) const
 {
 	for (const FPCGTextureBindingInfo& BindingInfo : BindingInfos)
 	{
-		if (BindingInfo.ResourceType == EPCGTextureResourceType::Invalid)
+		if (!BindingInfo.IsValid())
 		{
-			UE_LOG(LogPCG, Warning, TEXT("FPCGTextureDataProviderProxy invalid due to invalid resource type."));
+			UE_LOG(LogPCG, Warning, TEXT("FPCGTextureDataProviderProxy invalid due to invalid texture binding."));
 			return false;
 		}
 	}
@@ -465,6 +479,8 @@ void FPCGTextureDataProviderProxy::GatherDispatchData(FDispatchData const& InDis
 
 void FPCGTextureDataProviderProxy::AllocateResources(FRDGBuilder& GraphBuilder, FAllocationData const& InAllocationData)
 {
+	LLM_SCOPE_BYTAG(PCG);
+
 	CreateDefaultTextures(GraphBuilder);
 	CreateTextures(GraphBuilder);
 	PackTextureInfos(GraphBuilder);
@@ -573,9 +589,13 @@ void FPCGTextureDataProviderProxy::CreateTextures(FRDGBuilder& GraphBuilder)
 
 void FPCGTextureDataProviderProxy::ExportTextureUAVs(const TArray<TRefCountPtr<IPooledRenderTarget>>& ExportedTextures)
 {
+	LLM_SCOPE_BYTAG(PCG);
+
 	// Export textures and pass a reference back to the main thread where it will be picked up by the compute graph element.
 	ExecuteOnGameThread(UE_SOURCE_LOCATION, [ExportedTextures=ExportedTextures, DataProviderWeakPtr=DataProviderWeakPtr_GT, PinDesc=PinDesc, OutputPinLabel=OutputPinLabel, ExportMode=ExportMode, OutputPinLabelAlias=OutputPinLabelAlias, GenerationCount=OriginatingGenerationCount]()
 	{
+		LLM_SCOPE_BYTAG(PCG);
+
 		// Obtain objects. No ensures added because a graph cancellation could feasibly destroy some or all of these.
 		UPCGTextureDataProvider* DataProvider = DataProviderWeakPtr.Get();
 		if (!DataProvider)
@@ -584,7 +604,7 @@ void FPCGTextureDataProviderProxy::ExportTextureUAVs(const TArray<TRefCountPtr<I
 			return;
 		}
 
-		if (DataProvider->GenerationCounter != GenerationCount)
+		if (DataProvider->GetGenerationCounter() != GenerationCount)
 		{
 			return;
 		}
@@ -592,6 +612,11 @@ void FPCGTextureDataProviderProxy::ExportTextureUAVs(const TArray<TRefCountPtr<I
 		if (DataProvider->bInitializeFromDataCollection)
 		{
 			DataProvider->OnDataExported_GameThread().Broadcast();
+			return;
+		}
+
+		if (!ensure(PinDesc))
+		{
 			return;
 		}
 
@@ -605,7 +630,7 @@ void FPCGTextureDataProviderProxy::ExportTextureUAVs(const TArray<TRefCountPtr<I
 			{
 				const FPCGTextureInfo& TextureInfo = TextureInfos_GT[TextureDataIndex];
 				check(ExportedTextures.IsValidIndex(TextureDataIndex));
-				check(PinDesc.DataDescs.IsValidIndex(TextureDataIndex))
+				check(PinDesc->GetDataDescriptions().IsValidIndex(TextureDataIndex))
 				check(BindingInfos_GT.IsValidIndex(TextureInfo.BindingIndex));
 
 				const FPCGTextureBindingInfo& BindingInfo = BindingInfos_GT[TextureInfo.BindingIndex];
@@ -619,7 +644,7 @@ void FPCGTextureDataProviderProxy::ExportTextureUAVs(const TArray<TRefCountPtr<I
 				ExportedData->Initialize(ExportedTextures[TextureDataIndex], TextureInfo.SliceIndex, TextureTransform, /*bInSkipReadbackToCPU=*/true);
 
 				TSet<FString> Tags;
-				for (const int32 TagStringKey : PinDesc.DataDescs[TextureDataIndex].TagStringKeys)
+				for (const int32 TagStringKey : PinDesc->GetDataDescriptions()[TextureDataIndex].GetTagStringKeys())
 				{
 					if (ensure(StringTable.IsValidIndex(TagStringKey)))
 					{
@@ -644,8 +669,8 @@ void FPCGTextureDataProviderProxy::PackTextureInfos(FRDGBuilder& GraphBuilder)
 	//   - uint32 - SliceIndex (aka TextureIndex if bound to a TextureArray, 0 otherwise.)
 	//   - uint32 - Dimension
 	//   - uint32 - Sampler
-	//   - uint32 - SizeX
-	//   - uint32 - SizeY
+	//   - uint32 - ResolutionX
+	//   - uint32 - ResolutionY
 	// - TextureInfo1
 	// - TextureInfo2
 	// - ...

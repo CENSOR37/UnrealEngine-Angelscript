@@ -4,19 +4,22 @@
 #if WITH_VERSE_VM || defined(__INTELLISENSE__)
 
 #include "UObject/VerseValueProperty.h"
+#include "VerseVM/VVMAccessor.h"
 #include "VerseVM/VVMFunction.h"
 #include "VerseVM/VVMLog.h"
+#include "VerseVM/VVMNativeConstructorWrapper.h"
 #include "VerseVM/VVMNativeConverter.h"
 #include "VerseVM/VVMNativeFunction.h"
 #include "VerseVM/VVMNativeRef.h"
 #include "VerseVM/VVMVerseClass.h"
 
-inline Verse::FOpResult UVerseClass::LoadField(Verse::FAllocationContext Context, UObject* Object, Verse::VUniqueString& FieldName)
+inline Verse::FOpResult UVerseClass::LoadField(Verse::FAllocationContext Context, UObject* Object, Verse::VUniqueString& FieldName, Verse::VNativeConstructorWrapper* Wrapper)
 {
 	using namespace Verse;
 
-	const UVerseClass* Class = CastChecked<UVerseClass>(Object->GetClass());
-	const VShape::VEntry* Field = Class->Shape->GetField(FieldName);
+	UVerseClass* Class = CastChecked<UVerseClass>(Object->GetClass());
+	VShape& Shape = Class->Shape.Get(Context).StaticCast<VShape>();
+	const VShape::VEntry* Field = Shape.GetField(FieldName);
 
 	switch (Field->Type)
 	{
@@ -25,11 +28,23 @@ inline Verse::FOpResult UVerseClass::LoadField(Verse::FAllocationContext Context
 		case EFieldType::FPropertyVar:
 			V_RETURN(VNativeRef::New(Context, Object, Field->UProperty));
 		case EFieldType::FVerseProperty:
-			V_RETURN(Field->UProperty->ContainerPtrToValuePtr<VRestValue>(Object)->Get(Context));
+		{
+			VRestValue& Slot = *Field->UProperty->ContainerPtrToValuePtr<VRestValue>(Object);
+
+			if (LIKELY(Slot.CanDefQuickly()) && GUObjectArray.IsDisregardForGC(Object))
+			{
+				VValue Placeholder = Slot.Get(Context);
+				Placeholder.AsPlaceholder().AddRef(Context);
+				V_RETURN(Placeholder);
+			}
+
+			V_RETURN(Slot.Get(Context));
+		}
 		case EFieldType::Constant:
 		{
 			VValue FieldValue = Field->Value.Get();
 			V_DIE_IF(FieldValue.IsCellOfType<VProcedure>());
+			// TODO: Bind to Wrapper?
 			if (VFunction* Function = FieldValue.DynamicCast<VFunction>(); Function && !Function->HasSelf())
 			{
 				// NOTE: (yiliang.siew) Update the function-without-`Self` to point to the current object instance.
@@ -41,10 +56,18 @@ inline Verse::FOpResult UVerseClass::LoadField(Verse::FAllocationContext Context
 			{
 				V_RETURN(NativeFunction->Bind(Context, Object));
 			}
-			else
+			else if (VAccessor* Accessor = FieldValue.DynamicCast<VAccessor>())
 			{
-				V_RETURN(FieldValue);
+				if (Wrapper)
+				{
+					V_RETURN(VAccessChain::New(Context, Accessor, *Wrapper));
+				}
+				else
+				{
+					V_RETURN(VAccessChain::New(Context, Accessor, Object));
+				}
 			}
+			V_RETURN(FieldValue);
 		}
 		case EFieldType::Offset:
 		default:

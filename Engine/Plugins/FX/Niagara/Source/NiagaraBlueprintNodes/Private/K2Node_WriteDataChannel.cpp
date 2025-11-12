@@ -4,13 +4,14 @@
 
 #include "BlueprintActionDatabaseRegistrar.h"
 #include "BlueprintNodeSpawner.h"
-#include "K2Node_ExecutionSequence.h"
 #include "K2Node_Self.h"
 #include "KismetCompiler.h"
 #include "NiagaraBlueprintUtil.h"
 #include "NiagaraDataChannel.h"
 #include "NiagaraDataChannelAccessor.h"
 #include "Kismet/KismetSystemLibrary.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(K2Node_WriteDataChannel)
 
 #define LOCTEXT_NAMESPACE "K2Node_WriteDataChannel"
 
@@ -19,19 +20,21 @@ UK2Node_WriteDataChannel::UK2Node_WriteDataChannel()
 	FunctionReference.SetExternalMember(GET_FUNCTION_NAME_CHECKED(UNiagaraDataChannelLibrary, WriteToNiagaraDataChannelSingle), UNiagaraDataChannelLibrary::StaticClass());
 }
 
-void UK2Node_WriteDataChannel::AllocateDefaultPins()
+void UK2Node_WriteDataChannel::AddNDCDerivedPins()
 {
-	Super::AllocateDefaultPins();
+	Super::AddNDCDerivedPins();
 
-	if (HasValidDataChannel())
+	if (UNiagaraDataChannel* NDC = GetDataChannel())
 	{
-		for (const FNiagaraDataChannelVariable& InVar : GetDataChannel()->GetVariables())
+		for (const FNiagaraDataChannelVariable& InVar : NDC->GetVariables())
 		{
 			if (IgnoredVariables.Contains(InVar.Version))
 			{
 				continue;
 			}
 			UEdGraphPin* NewPin = CreatePin(EGPD_Input, FNiagaraBlueprintUtil::TypeDefinitionToBlueprintType(InVar.GetType()), InVar.GetName());
+
+			NDCDerivedGeneratedPins.Add(NewPin);
 
 #if WITH_EDITORONLY_DATA
 			NewPin->PersistentGuid = InVar.Version;
@@ -40,37 +43,25 @@ void UK2Node_WriteDataChannel::AllocateDefaultPins()
 	}
 }
 
-void UK2Node_WriteDataChannel::GetMenuActions(FBlueprintActionDatabaseRegistrar& InActionRegistrar) const
-{
-	const UClass* ActionKey = GetClass();
-	if (InActionRegistrar.IsOpenForRegistration(ActionKey))
-	{
-		UBlueprintNodeSpawner* NodeSpawner = UBlueprintNodeSpawner::Create(GetClass());
-		InActionRegistrar.AddBlueprintAction(ActionKey, NodeSpawner);
-	}
-}
-
 void UK2Node_WriteDataChannel::ExpandNode(FKismetCompilerContext& CompilerContext, UEdGraph* SourceGraph)
 {
+	Super::ExpandNode(CompilerContext, SourceGraph);
+	
+	check(!SupportsDynamicDataChannel());
 	if (!HasValidDataChannel())
 	{
-		// replace function with a noop if we don't have a data channel
-		UK2Node_ExecutionSequence* NoopNode = CompilerContext.SpawnIntermediateNode<UK2Node_ExecutionSequence>(this, SourceGraph);
-		NoopNode->AllocateDefaultPins();
-		CompilerContext.MovePinLinksToIntermediate(*GetExecPin(), *NoopNode->GetExecPin());
-		CompilerContext.MovePinLinksToIntermediate(*GetThenPin(), *NoopNode->GetThenPinGivenIndex(0));
-		return;
+		return;//Compile error generated in base.
 	}
-	if (DataChannelVersion != GetDataChannel()->GetVersion())
-	{
-		CompilerContext.MessageLog.Error(*LOCTEXT("StaleNode", "Node is out of sync with the data channel asset, please refresh node to fix up the pins - @@").ToString(), this);
-		return;
-	}
-	ExpandSplitPins(CompilerContext, SourceGraph);
-	
+
 	// create function call node to init the writer object 
 	UK2Node_CallFunction* CreateWriterNode = CompilerContext.SpawnIntermediateNode<UK2Node_CallFunction>(this, SourceGraph);
-	CreateWriterNode->SetFromFunction(UNiagaraDataChannelLibrary::StaticClass()->FindFunctionByName(GET_FUNCTION_NAME_CHECKED(UNiagaraDataChannelLibrary, WriteToNiagaraDataChannel)));
+	if(CreateWriterNode == nullptr)
+	{
+		CompilerContext.MessageLog.Error(*LOCTEXT("FailedToCreateWriterNode", "Failed to create NDC write node. - @@").ToString(), this);
+		return;
+	}
+
+	CreateWriterNode->SetFromFunction(UNiagaraDataChannelLibrary::StaticClass()->FindFunctionByName(GetWriterFunctionName()));
 	CreateWriterNode->AllocateDefaultPins();
 
 #if WITH_NIAGARA_DEBUGGER
@@ -86,14 +77,17 @@ void UK2Node_WriteDataChannel::ExpandNode(FKismetCompilerContext& CompilerContex
 #endif
 
 	// transfer the input pins over
-	static TArray<TPair<FName, FName>> PinsToTransfer = { {"Channel", "Channel"}, {"SearchParams", "SearchParams"}, {"bVisibleToBlueprint", "bVisibleToGame"},
+	static TArray<TPair<FName, FName>> PinsToTransfer = { {"Channel", "Channel"}, {"SearchParams", "SearchParams"}, {"AccessContext", "AccessContext"}, {"bVisibleToBlueprint", "bVisibleToGame"},
 		{"bVisibleToNiagaraCPU", "bVisibleToCPU"}, {"bVisibleToNiagaraGPU", "bVisibleToGPU"}};
 	
 	for (TPair<FName, FName> Pair : PinsToTransfer)
 	{
-		UEdGraphPin* OrgInputPin = FindPinChecked(Pair.Key, EGPD_Input);
-		UEdGraphPin* NewInputPin = CreateWriterNode->FindPinChecked(Pair.Value, EGPD_Input);
-		CompilerContext.MovePinLinksToIntermediate(*OrgInputPin, *NewInputPin);
+		UEdGraphPin* OrgInputPin = FindPin(Pair.Key, EGPD_Input);
+		UEdGraphPin* NewInputPin = CreateWriterNode->FindPin(Pair.Value, EGPD_Input);
+		if(OrgInputPin && NewInputPin)
+		{	
+			CompilerContext.MovePinLinksToIntermediate(*OrgInputPin, *NewInputPin);
+		}
 	}
 	CreateWriterNode->FindPinChecked(FName("Count"))->DefaultValue = FString::FromInt(1);
 	if (FindPin(FName("WorldContextObject"), EGPD_Input) && CreateWriterNode->FindPin(FName("WorldContextObject")))

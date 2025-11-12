@@ -116,6 +116,49 @@ private:
 
 typedef TSharedPtr<FMetalBuffer, ESPMode::ThreadSafe> FMetalBufferPtr;
 
+#if METAL_RHI_RAYTRACING
+class FMetalAccelerationStructure
+{
+public:
+	FMetalAccelerationStructure(MTLAccelerationStructurePtr InAccelerationStructure, uint32_t InSize) :
+		AccelerationStructure(InAccelerationStructure),
+		Size(InSize)
+	{
+	}
+	
+	~FMetalAccelerationStructure();
+	
+	uint32_t GetSize() const
+	{
+		return Size;
+	}
+	
+	void SetLabel(const FString& Label)
+	{
+		IndirectArgumentBuffer->GetMTLBuffer()->setLabel(FStringToNSString(Label));
+		AccelerationStructure->setLabel(FStringToNSString(Label));
+	}
+	
+	void SetIndirectArgumentBuffer(FMetalBufferPtr IndirectArgs);
+	
+	FMetalBufferPtr GetIndirectArgumentBuffer()
+	{
+		return IndirectArgumentBuffer;
+	}
+	
+	MTLAccelerationStructurePtr GetAccelerationStructure()
+	{
+		return AccelerationStructure;
+	}
+	
+private:
+	MTLAccelerationStructurePtr AccelerationStructure; 
+	uint32_t Size;
+	
+	FMetalBufferPtr IndirectArgumentBuffer;
+};
+#endif
+
 struct FMetalTextureCreateDesc : public FRHITextureCreateDesc
 {
 	FMetalTextureCreateDesc(FMetalDevice& Device, FRHITextureCreateDesc const& CreateDesc);
@@ -162,16 +205,32 @@ inline uint32 GetTypeHash(const MTLTexturePtr& TexturePtr)
 class METALRHI_API FMetalSurface : public FRHITexture, public FMetalViewableResource
 {
 public:
-
 	/** 
 	 * Constructor that will create Texture and Color/DepthBuffers as needed
 	 */
-	FMetalSurface(FMetalDevice& Device, FRHICommandListBase* RHICmdList, FMetalTextureCreateDesc const& CreateDesc);
+	FMetalSurface(FMetalDevice& Device, FMetalTextureCreateDesc const& CreateDesc);
 	
 	/**
 	 * Destructor
 	 */
 	virtual ~FMetalSurface();
+	
+protected:
+	/** 
+	 * Constructor for derived classes
+	 */
+	FMetalSurface(FMetalDevice& MetalDevice, MTLTexturePtr InTexture, FRHITextureCreateDesc const& CreateDesc)
+		: FRHITexture		(CreateDesc)
+		, Device			(MetalDevice)
+		, FormatKey			(0)
+		, Texture			(InTexture)
+		, Viewport          (nullptr)
+		, TotalTextureSize	(0)
+	{}
+	
+public:
+
+	void Initialize(FRHICommandListBase& RHICmdList);
 
 	/** @returns A newly allocated buffer object large enough for the surface within the texture specified. */
 	MTL::Buffer* AllocSurface(const FRHILockTextureArgs& Arguments, uint32 MipBytes, uint32 DestStride);
@@ -221,32 +280,6 @@ public:
 
     MTLTexturePtr Reallocate(MTLTexturePtr Texture, MTL::TextureUsage UsageModifier);
 	void MakeAliasable(void);
-	
-	FMetalDevice& Device;
-	int16 volatile Written;
-	uint8 const FormatKey;
-
-	//texture used for store actions and binding to shader params
-    MTLTexturePtr Texture;
-	//if surface is MSAA, texture used to bind for RT
-    MTLTexturePtr MSAATexture;
-
-	//texture used for a resolve target.  Same as texture on iOS.  
-	//Dummy target on Mac where RHISupportsSeparateMSAAAndResolveTextures is true.	In this case we don't always want a resolve texture but we
-	//have to have one until renderpasses are implemented at a high level.
-	// Mac / RHISupportsSeparateMSAAAndResolveTextures == true
-	// iOS A9+ where depth resolve is available
-	// iOS < A9 where depth resolve is unavailable.
-    MTLTexturePtr MSAAResolveTexture;
-
-	// how much memory is allocated for this texture
-	uint64 TotalTextureSize;
-	
-	// Used for atomics
-	FMetalBufferPtr BackingBuffer;
-	
-	// For back-buffers, the owning viewport.
-	class FMetalViewport* Viewport;
 
 	virtual void* GetTextureBaseRHI() override final
 	{
@@ -261,29 +294,61 @@ public:
 #if PLATFORM_SUPPORTS_BINDLESS_RENDERING
     virtual FRHIDescriptorHandle GetDefaultBindlessHandle() const override final
     {
-#if PLATFORM_SUPPORTS_BINDLESS_RENDERING
-		check(!IsMetalBindlessEnabled() || BindlessHandle.IsValid());
-#endif
         return BindlessHandle;
     }
 #endif // PLATFORM_SUPPORTS_BINDLESS_RENDERING
 
+	FMetalDevice& Device;
+	uint8 FormatKey;
+
+	//texture used for store actions and binding to shader params
+	MTLTexturePtr Texture;
+	//if surface is MSAA, texture used to bind for RT
+	MTLTexturePtr MSAATexture;
+
+	//texture used for a resolve target.  Same as texture on iOS.  
+	//Dummy target on Mac where RHISupportsSeparateMSAAAndResolveTextures is true.	In this case we don't always want a resolve texture but we
+	//have to have one until renderpasses are implemented at a high level.
+	// Mac / RHISupportsSeparateMSAAAndResolveTextures == true
+	// iOS A9+ where depth resolve is available
+	// iOS < A9 where depth resolve is unavailable.
+	MTLTexturePtr MSAAResolveTexture;
+	
+	// Used for atomics
+	FMetalBufferPtr BackingBuffer;
+	
+	// For back-buffers, the owning viewport.
+	class FMetalViewport* Viewport;
+	
 private:
 	/** Safely releases the texture when not in use
 	 * @param MTLTexturePtr Texture from surface to be released
 	 */
 	void SafeRelease(MTLTexturePtr Texture);
 	
-	// The movie playback IOSurface/CVTexture wrapper to avoid page-off
-	CFTypeRef ImageSurfaceRef;
-
-	// Count of outstanding async. texture uploads
-	static volatile int64 ActiveUploads;
+	FCriticalSection DrawableMutex;
+	
+protected:
+	
+	// how much memory is allocated for this texture
+	uint64 TotalTextureSize;
 	
 #if PLATFORM_SUPPORTS_BINDLESS_RENDERING
 	FRHIDescriptorHandle 	BindlessHandle;
 #endif
-	FCriticalSection 		DrawableMutex;
+};
+
+/** 
+ * Derived class that can be used for creating surfaces with external textures 
+ */
+class METALRHI_API FMetalExternalSurface : public FMetalSurface
+{
+public:
+	FMetalExternalSurface(FMetalDevice& MetalDevice, MTLTexturePtr InTexture, FRHITextureCreateDesc const& CreateDesc, TUniqueFunction<void()>&& InOnDeleteFunction);
+	~FMetalExternalSurface();
+
+private:	
+	TUniqueFunction<void()> OnDeleteFunction;
 };
 
 class FMetalBufferData
@@ -311,15 +376,17 @@ public:
 	/**
 	 * Prepare a CPU accessible buffer for uploading to GPU memory
 	 */
-	void* Lock(FRHICommandListBase& RHICmdList, EResourceLockMode LockMode, uint32 Offset, uint32 Size=0, FMetalBufferPtr InTransferBuffer = nullptr);
+	void* Lock(FRHICommandListBase& RHICmdList, EResourceLockMode LockMode, uint32 Offset, uint32 Size);
 	
 	/**
 	 * Prepare a CPU accessible buffer for uploading to GPU memory
 	 */
 	void Unlock(FRHICommandListBase& RHICmdList);
 	
+	void UploadTransferBuffer(FRHICommandListBase& RHICmdList, FMetalBufferPtr&& InTransferBuffer, uint32 UploadSize);
+
 	// We need to allocate here because buffer backed textures can be created without an Allocated buffer
-	FMetalBufferPtr GetCurrentBuffer()
+	const FMetalBufferPtr& GetCurrentBuffer()
 	{
 		if(!CurrentBuffer)
 		{
@@ -328,17 +395,23 @@ public:
 		return CurrentBuffer;
 	}
 	
-	FMetalBufferPtr GetCurrentBufferOrNull()
+	const FMetalBufferPtr& GetCurrentBufferOrNull() const
 	{
 		return CurrentBuffer;
+	}
+	
+	// 16- or 32-bit; used for index buffers only.
+	MTL::IndexType GetIndexType() const
+	{
+		return GetStride() == 2 ? MTL::IndexTypeUInt16 : MTL::IndexTypeUInt32;
 	}
 	
 #if METAL_RHI_RAYTRACING
 	bool IsAccelerationStructure() const
 	{
-		return EnumHasAnyFlags(Usage, BUF_AccelerationStructure);
+		return AccelerationStructure != nullptr;
 	}
-    MTL::AccelerationStructure AccelerationStructureHandle;
+    FMetalAccelerationStructure* AccelerationStructure = nullptr;
 #endif // METAL_RHI_RAYTRACING
 
 	/**
@@ -348,44 +421,30 @@ public:
 	
     void TakeOwnership(FMetalRHIBuffer& Other);
     void ReleaseOwnership();
-    
+
 	FMetalDevice& Device;
-	
+
 	// A temporary shared/CPU accessible buffer for upload/download
-	FMetalBufferPtr TransferBuffer = nullptr;
-	
+	FMetalBufferPtr TransferBuffer;
 	FMetalBufferPtr CurrentBuffer;
-	
-	/** Buffer for small buffers < 4Kb to avoid heap fragmentation. */
-	FMetalBufferData* Data = nullptr;
-	
-	// Current lock mode. RLM_Num indicates this buffer is not locked.
-	uint16 CurrentLockMode = RLM_Num;
-	
-	// offset into the buffer (for lock usage)
-	uint32 LockOffset = 0;
-	
-	// Sizeof outstanding lock.
-	uint32 LockSize = 0;
-	
-	bool bIsFirstLock = true;
-	
+
 	// Initial buffer size.
 	uint32 Size;
-	
+
+	// offset into the buffer (for lock usage)
+	uint32 LockOffset = 0;
+
+	// Sizeof outstanding lock.
+	uint32 LockSize = 0;
+
 	// Storage mode
 	MTL::StorageMode Mode;
-	
-	// 16- or 32-bit; used for index buffers only.
-    MTL::IndexType GetIndexType() const
-	{
-		return GetStride() == 2
-			? MTL::IndexTypeUInt16
-			: MTL::IndexTypeUInt32;
-	}
 
-	static_assert((1 << 16) > RLM_Num, "Lock mode does not fit in bitfield");
+	// Current lock mode. RLM_Num indicates this buffer is not locked.
+	EResourceLockMode CurrentLockMode = RLM_Num;
 	
+	bool bIsFirstLock = true;
+
 #if ENABLE_LOW_LEVEL_MEM_TRACKER || UE_MEMORY_TRACE_ENABLED
 	void UpdateAllocationTags(); 
 #endif
@@ -403,40 +462,39 @@ public:
 		FMetalBufferPtr Buffer;
 		uint32 Offset;
 		uint32 Size;
-
+		
 		FBufferView(FMetalBufferPtr Buffer, uint32 Offset, uint32 Size)
-			: Buffer(Buffer)
-			, Offset(Offset)
-			, Size(Size)
+		: Buffer(Buffer)
+		, Offset(Offset)
+		, Size(Size)
 		{}
 	};
-    
-    struct FTextureBufferBacked
-    {
-        MTLTexturePtr Texture;
-        FMetalBufferPtr Buffer;
-        uint32 Offset;
-        uint32 Size;
-        EPixelFormat Format;
-        bool bIsBuffer;
 
-        FTextureBufferBacked(MTLTexturePtr Texture, FMetalBufferPtr Buffer, uint32 Offset, uint32 Size, EPixelFormat Format, bool bIsBuffer)
-            :
-              Texture(Texture)
-            , Buffer(Buffer)
-            , Offset(Offset)
-            , Size(Size)
-            , Format(Format)
-            , bIsBuffer(bIsBuffer)
-        {}
-    };
+	struct FTextureBufferBacked
+	{
+		MTLTexturePtr Texture;
+		FMetalBufferPtr Buffer;
+		uint32 Offset;
+		uint32 Size;
+		EPixelFormat Format;
+		bool bIsBuffer;
+		
+		FTextureBufferBacked(MTLTexturePtr Texture, FMetalBufferPtr Buffer, uint32 Offset, uint32 Size, EPixelFormat Format, bool bIsBuffer)
+		: Texture(Texture)
+		, Buffer(Buffer)
+		, Offset(Offset)
+		, Size(Size)
+		, Format(Format)
+		, bIsBuffer(bIsBuffer)
+		{}
+	};
 
 	typedef TVariant<FEmptyVariantState
-		, MTLTexturePtr
-		, FBufferView
-        , FTextureBufferBacked
+	, MTLTexturePtr
+	, FBufferView
+	, FTextureBufferBacked
 #if METAL_RHI_RAYTRACING
-		, MTL::AccelerationStructure
+	, FMetalAccelerationStructure*
 #endif
 	> TStorage;
 
@@ -445,16 +503,16 @@ public:
 		Null                  = TStorage::IndexOfType<FEmptyVariantState>(),
 		TextureView           = TStorage::IndexOfType<MTLTexturePtr>(),
 		BufferView            = TStorage::IndexOfType<FBufferView>(),
-        TextureBufferBacked   = TStorage::IndexOfType<FTextureBufferBacked>(),
+		TextureBufferBacked   = TStorage::IndexOfType<FTextureBufferBacked>(),
 #if METAL_RHI_RAYTRACING
-		AccelerationStructure = TStorage::IndexOfType<MTL::AccelerationStructure>()
+		AccelerationStructure  = TStorage::IndexOfType<FMetalAccelerationStructure*>()
 #endif
 	};
-	
+
 protected:
 	FMetalResourceViewBase(FMetalDevice& InDevice) : Device(InDevice)
 	{}
-	
+
 public:
 	virtual ~FMetalResourceViewBase();
 
@@ -463,29 +521,29 @@ public:
 		return static_cast<EMetalType>(Storage.GetIndex());
 	}
 
-    MTLTexturePtr const GetTextureView() const
+	const MTLTexturePtr& GetTextureView() const
 	{
 		check(GetMetalType() == EMetalType::TextureView);
 		return Storage.Get<MTLTexturePtr>();
 	}
 
-	FBufferView const& GetBufferView() const
+	const FBufferView& GetBufferView() const
 	{
 		check(GetMetalType() == EMetalType::BufferView);
 		return Storage.Get<FBufferView>();
 	}
-    
-    FTextureBufferBacked const& GetTextureBufferBacked() const
-    {
-        check(GetMetalType() == EMetalType::TextureBufferBacked);
-        return Storage.Get<FTextureBufferBacked>();
-    }
+
+	const FTextureBufferBacked& GetTextureBufferBacked() const
+	{
+		check(GetMetalType() == EMetalType::TextureBufferBacked);
+		return Storage.Get<FTextureBufferBacked>();
+	}
 
 #if METAL_RHI_RAYTRACING
-	MTL::AccelerationStructure const& GetAccelerationStructure() const
+	FMetalAccelerationStructure* const& GetAccelerationStructure() const
 	{
 		check(GetMetalType() == EMetalType::AccelerationStructure);
-		return Storage.Get<MTL::AccelerationStructure>();
+		return Storage.Get<FMetalAccelerationStructure*>();
 	}
 #endif
 
@@ -497,13 +555,17 @@ public:
 protected:
 	void InitAsTextureView(MTLTexturePtr);
 	void InitAsBufferView(FMetalBufferPtr Buffer, uint32 Offset, uint32 Size);
-    void InitAsTextureBufferBacked(MTLTexturePtr Texture, FMetalBufferPtr Buffer, uint32 Offset, uint32 Size, EPixelFormat Format, bool bIsBuffer);
+	void InitAsTextureBufferBacked(MTLTexturePtr Texture, FMetalBufferPtr Buffer, uint32 Offset, uint32 Size, EPixelFormat Format, bool bIsBuffer);
 
+#if METAL_RHI_RAYTRACING
+	void InitAsAccelerationStructure(FMetalAccelerationStructure* AccelerationStructure);
+#endif
+	
 	void Invalidate();
-
+	
 	FMetalDevice& Device;
 	bool bOwnsResource = true;
-
+	
 private:
 	TStorage Storage;
 };
@@ -586,6 +648,7 @@ class FMetalSuballocatedUniformBuffer;
 #if METAL_RHI_RAYTRACING
 class FMetalRayTracingScene;
 class FMetalRayTracingGeometry;
+class FMetalRayTracingShaderBindingTable;
 #endif // METAL_RHI_RAYTRACING
 #if PLATFORM_SUPPORTS_MESH_SHADERS
 class FMetalMeshShader;
@@ -686,5 +749,10 @@ template<>
 struct TMetalResourceTraits<FRHIRayTracingGeometry>
 {
 	typedef FMetalRayTracingGeometry TConcreteType;
+};
+template<>
+struct TMetalResourceTraits<FRHIShaderBindingTable>
+{
+	typedef FMetalRayTracingShaderBindingTable TConcreteType;
 };
 #endif // METAL_RHI_RAYTRACING

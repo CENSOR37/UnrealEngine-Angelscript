@@ -1,10 +1,25 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
+#include "AutoRTFM.h"
 #include "AutoRTFMTask.h"
 #include "Catch2Includes.h"
 #include "GenericPlatform/GenericPlatformMisc.h"
 #include "Templates/UnrealTemplate.h"
 #include <functional>
+
+namespace
+{
+
+// Helper for calling Task with the given arguments, which may be a
+// AUTORTFM_DISABLED annotated function.
+template<typename TASK, typename ... ARGS>
+auto CallTask(TASK&& Task, ARGS&& ... Args)
+{
+	AutoRTFM::UnreachableIfClosed();
+	return Task(std::forward<ARGS>(Args)...);
+}
+
+} // anonymous namespace
 
 TEST_CASE("TTask")
 {
@@ -81,7 +96,7 @@ TEST_CASE("TTask")
 				FTask Original(SmallLambda);
 				FTask Task(Original);
 				Original.Reset();
-				Task();
+				CallTask(Task);
 				REQUIRE(WasSmallLambdaCalled());
 			}
 			SECTION("Large")
@@ -89,7 +104,7 @@ TEST_CASE("TTask")
 				FTask Original(LargeLambda);
 				FTask Task(Original);
 				Original.Reset();
-				Task();
+				CallTask(Task);
 				REQUIRE(WasLargeLambdaCalled());
 			}
 			SECTION("Aligned")
@@ -97,7 +112,7 @@ TEST_CASE("TTask")
 				FTask Original(AlignedLambda);
 				FTask Task(Original);
 				Original.Reset();
-				Task();
+				CallTask(Task);
 				REQUIRE(WasAlignedLambdaCalled());
 			}
 		}
@@ -107,19 +122,19 @@ TEST_CASE("TTask")
 			SECTION("Small")
 			{
 				FTask Task(SmallLambda);
-				Task();
+				CallTask(Task);
 				REQUIRE(WasSmallLambdaCalled());
 			}
 			SECTION("Large")
 			{
 				FTask Task(LargeLambda);
-				Task();
+				CallTask(Task);
 				REQUIRE(WasLargeLambdaCalled());
 			}
 			SECTION("Aligned")
 			{
 				FTask Task(AlignedLambda);
-				Task();
+				CallTask(Task);
 				REQUIRE(WasAlignedLambdaCalled());
 			}
 		}
@@ -129,7 +144,7 @@ TEST_CASE("TTask")
 			TFunction<void()> Function(SmallLambda);
 			FTask Task(Function);
 			REQUIRE(Function.IsSet() == true);
-			Task();
+			CallTask(Task);
 			REQUIRE(WasSmallLambdaCalled());
 		}
 
@@ -138,7 +153,7 @@ TEST_CASE("TTask")
 			std::function<void()> Function(SmallLambda);
 			FTask Task(Function);
 			REQUIRE(static_cast<bool>(Function) == true);
-			Task();
+			CallTask(Task);
 			REQUIRE(WasSmallLambdaCalled());
 		}
 
@@ -157,7 +172,7 @@ TEST_CASE("TTask")
 				FTask Task;
 				Task = Original;
 				Original.Reset();
-				Task();
+				CallTask(Task);
 				REQUIRE(WasSmallLambdaCalled());
 			}
 			SECTION("Large")
@@ -166,7 +181,7 @@ TEST_CASE("TTask")
 				FTask Task;
 				Task = Original;
 				Original.Reset();
-				Task();
+				CallTask(Task);
 				REQUIRE(WasLargeLambdaCalled());
 			}
 			SECTION("Aligned")
@@ -175,7 +190,7 @@ TEST_CASE("TTask")
 				FTask Task;
 				Task = Original;
 				Original.Reset();
-				Task();
+				CallTask(Task);
 				REQUIRE(WasAlignedLambdaCalled());
 			}
 		}
@@ -186,21 +201,21 @@ TEST_CASE("TTask")
 			{
 				FTask Task;
 				Task = SmallLambda;
-				Task();
+				CallTask(Task);
 				REQUIRE(WasSmallLambdaCalled());
 			}
 			SECTION("Large")
 			{
 				FTask Task;
 				Task = LargeLambda;
-				Task();
+				CallTask(Task);
 				REQUIRE(WasLargeLambdaCalled());
 			}
 			SECTION("Aligned")
 			{
 				FTask Task;
 				Task = AlignedLambda;
-				Task();
+				CallTask(Task);
 				REQUIRE(WasAlignedLambdaCalled());
 			}
 		}
@@ -211,7 +226,7 @@ TEST_CASE("TTask")
 			FTask Task;
 			Task = Function;
 			REQUIRE(Function.IsSet() == true);
-			Task();
+			CallTask(Task);
 			REQUIRE(WasSmallLambdaCalled());
 		}
 
@@ -221,7 +236,7 @@ TEST_CASE("TTask")
 			FTask Task;
 			Task = Function;
 			REQUIRE(static_cast<bool>(Function) == true);
-			Task();
+			CallTask(Task);
 			REQUIRE(WasSmallLambdaCalled());
 		}
 
@@ -230,19 +245,19 @@ TEST_CASE("TTask")
 			SECTION("Small")
 			{
 				FTask Task(MoveTemp(SmallLambda));
-				Task();
+				CallTask(Task);
 				REQUIRE(WasSmallLambdaCalled());
 			}
 			SECTION("Large")
 			{
 				FTask Task(MoveTemp(LargeLambda));
-				Task();
+				CallTask(Task);
 				REQUIRE(WasLargeLambdaCalled());
 			}
 			SECTION("Aligned")
 			{
 				FTask Task(MoveTemp(AlignedLambda));
-				Task();
+				CallTask(Task);
 				REQUIRE(WasAlignedLambdaCalled());
 			}
 		}
@@ -254,7 +269,7 @@ TEST_CASE("TTask")
 				FTask Original(SmallLambda);
 				FTask Task(MoveTemp(Original));
 				REQUIRE(Original.IsSet() == false);
-				Task();
+				CallTask(Task);
 				REQUIRE(WasSmallLambdaCalled());
 			}
 			SECTION("Large")
@@ -262,7 +277,7 @@ TEST_CASE("TTask")
 				FTask Original(LargeLambda);
 				FTask Task(MoveTemp(Original));
 				REQUIRE(Original.IsSet() == false);
-				Task();
+				CallTask(Task);
 				REQUIRE(WasLargeLambdaCalled());
 			}
 			SECTION("Aligned")
@@ -270,7 +285,7 @@ TEST_CASE("TTask")
 				FTask Original(AlignedLambda);
 				FTask Task(MoveTemp(Original));
 				REQUIRE(Original.IsSet() == false);
-				Task();
+				CallTask(Task);
 				REQUIRE(WasAlignedLambdaCalled());
 			}
 		}
@@ -280,7 +295,7 @@ TEST_CASE("TTask")
 			TFunction<void()> Function(SmallLambda);
 			FTask Task(MoveTemp(Function));
 			REQUIRE(Function.IsSet() == false);
-			Task();
+			CallTask(Task);
 			REQUIRE(WasSmallLambdaCalled());
 		}
 
@@ -290,7 +305,7 @@ TEST_CASE("TTask")
 			FTask Task(MoveTemp(Function));
 			// Note: standard library implementations of std::function are not
 			// guaranteed to invalidate the function on move - hence no check.
-			Task();
+			CallTask(Task);
 			REQUIRE(WasSmallLambdaCalled());
 		}
 
@@ -300,21 +315,21 @@ TEST_CASE("TTask")
 			{
 				FTask Task;
 				Task = MoveTemp(SmallLambda);
-				Task();
+				CallTask(Task);
 				REQUIRE(WasSmallLambdaCalled());
 			}
 			SECTION("Large")
 			{
 				FTask Task;
 				Task = MoveTemp(LargeLambda);
-				Task();
+				CallTask(Task);
 				REQUIRE(WasLargeLambdaCalled());
 			}
 			SECTION("Aligned")
 			{
 				FTask Task;
 				Task = MoveTemp(AlignedLambda);
-				Task();
+				CallTask(Task);
 				REQUIRE(WasAlignedLambdaCalled());
 			}
 		}
@@ -327,7 +342,7 @@ TEST_CASE("TTask")
 				FTask Task;
 				Task = MoveTemp(Original);
 				REQUIRE(Original.IsSet() == false);
-				Task();
+				CallTask(Task);
 				REQUIRE(WasSmallLambdaCalled());
 			}
 			SECTION("Large")
@@ -336,7 +351,7 @@ TEST_CASE("TTask")
 				FTask Task;
 				Task = MoveTemp(Original);
 				REQUIRE(Original.IsSet() == false);
-				Task();
+				CallTask(Task);
 				REQUIRE(WasLargeLambdaCalled());
 			}
 			SECTION("Aligned")
@@ -345,7 +360,7 @@ TEST_CASE("TTask")
 				FTask Task;
 				Task = MoveTemp(Original);
 				REQUIRE(Original.IsSet() == false);
-				Task();
+				CallTask(Task);
 				REQUIRE(WasAlignedLambdaCalled());
 			}
 		}
@@ -356,7 +371,7 @@ TEST_CASE("TTask")
 			FTask Task;
 			Task = MoveTemp(Function);
 			REQUIRE(Function.IsSet() == false);
-			Task();
+			CallTask(Task);
 			REQUIRE(WasSmallLambdaCalled());
 		}
 
@@ -367,7 +382,7 @@ TEST_CASE("TTask")
 			Task = MoveTemp(Function);
 			// Note: standard library implementations of std::function are not
 			// guaranteed to invalidate the function on move - hence no check.
-			Task();
+			CallTask(Task);
 			REQUIRE(WasSmallLambdaCalled());
 		}
 
@@ -468,25 +483,25 @@ TEST_CASE("TTask")
 			SECTION("Small")
 			{
 				FTask Task(SmallLambda);
-				REQUIRE(Task(10, true) == 10);
+				REQUIRE(CallTask(Task, 10, true) == 10);
 				REQUIRE(WasSmallLambdaCalled(10));
-				REQUIRE(Task(20, false) == 20);
+				REQUIRE(CallTask(Task, 20, false) == 20);
 				REQUIRE(WasSmallLambdaCalled(-20));
 			}
 			SECTION("Large")
 			{
 				FTask Task(LargeLambda);
-				REQUIRE(Task(10, true) == 10);
+				REQUIRE(CallTask(Task, 10, true) == 10);
 				REQUIRE(WasLargeLambdaCalled(10));
-				REQUIRE(Task(20, false) == 20);
+				REQUIRE(CallTask(Task, 20, false) == 20);
 				REQUIRE(WasLargeLambdaCalled(-20));
 			}
 			SECTION("Aligned")
 			{
 				FTask Task(AlignedLambda);
-				REQUIRE(Task(10, true) == 10);
+				REQUIRE(CallTask(Task, 10, true) == 10);
 				REQUIRE(WasAlignedLambdaCalled(10));
-				REQUIRE(Task(20, false) == 20);
+				REQUIRE(CallTask(Task, 20, false) == 20);
 				REQUIRE(WasAlignedLambdaCalled(-20));
 			}
 		}
@@ -504,9 +519,9 @@ TEST_CASE("TTask")
 				FTask Original(SmallLambda);
 				FTask Task(Original);
 				Original.Reset();
-				REQUIRE(Task(10, true) == 10);
+				REQUIRE(CallTask(Task, 10, true) == 10);
 				REQUIRE(WasSmallLambdaCalled(10));
-				REQUIRE(Task(20, false) == 20);
+				REQUIRE(CallTask(Task, 20, false) == 20);
 				REQUIRE(WasSmallLambdaCalled(-20));
 			}
 			SECTION("Large")
@@ -514,9 +529,9 @@ TEST_CASE("TTask")
 				FTask Original(LargeLambda);
 				FTask Task(Original);
 				Original.Reset();
-				REQUIRE(Task(10, true) == 10);
+				REQUIRE(CallTask(Task, 10, true) == 10);
 				REQUIRE(WasLargeLambdaCalled(10));
-				REQUIRE(Task(20, false) == 20);
+				REQUIRE(CallTask(Task, 20, false) == 20);
 				REQUIRE(WasLargeLambdaCalled(-20));
 			}
 			SECTION("Aligned")
@@ -524,9 +539,9 @@ TEST_CASE("TTask")
 				FTask Original(AlignedLambda);
 				FTask Task(Original);
 				Original.Reset();
-				REQUIRE(Task(10, true) == 10);
+				REQUIRE(CallTask(Task, 10, true) == 10);
 				REQUIRE(WasAlignedLambdaCalled(10));
-				REQUIRE(Task(20, false) == 20);
+				REQUIRE(CallTask(Task, 20, false) == 20);
 				REQUIRE(WasAlignedLambdaCalled(-20));
 			}
 		}
@@ -536,25 +551,25 @@ TEST_CASE("TTask")
 			SECTION("Small")
 			{
 				FTask Task(MoveTemp(SmallLambda));
-				REQUIRE(Task(10, true) == 10);
+				REQUIRE(CallTask(Task, 10, true) == 10);
 				REQUIRE(WasSmallLambdaCalled(10));
-				REQUIRE(Task(20, false) == 20);
+				REQUIRE(CallTask(Task, 20, false) == 20);
 				REQUIRE(WasSmallLambdaCalled(-20));
 			}
 			SECTION("Large")
 			{
 				FTask Task(MoveTemp(LargeLambda));
-				REQUIRE(Task(10, true) == 10);
+				REQUIRE(CallTask(Task, 10, true) == 10);
 				REQUIRE(WasLargeLambdaCalled(10));
-				REQUIRE(Task(20, false) == 20);
+				REQUIRE(CallTask(Task, 20, false) == 20);
 				REQUIRE(WasLargeLambdaCalled(-20));
 			}
 			SECTION("Aligned")
 			{
 				FTask Task(MoveTemp(AlignedLambda));
-				REQUIRE(Task(10, true) == 10);
+				REQUIRE(CallTask(Task, 10, true) == 10);
 				REQUIRE(WasAlignedLambdaCalled(10));
-				REQUIRE(Task(20, false) == 20);
+				REQUIRE(CallTask(Task, 20, false) == 20);
 				REQUIRE(WasAlignedLambdaCalled(-20));
 			}
 		}
@@ -566,9 +581,9 @@ TEST_CASE("TTask")
 				FTask Original(SmallLambda);
 				FTask Task(MoveTemp(Original));
 				REQUIRE(Original.IsSet() == false);
-				REQUIRE(Task(10, true) == 10);
+				REQUIRE(CallTask(Task, 10, true) == 10);
 				REQUIRE(WasSmallLambdaCalled(10));
-				REQUIRE(Task(20, false) == 20);
+				REQUIRE(CallTask(Task, 20, false) == 20);
 				REQUIRE(WasSmallLambdaCalled(-20));
 			}
 			SECTION("Large")
@@ -576,9 +591,9 @@ TEST_CASE("TTask")
 				FTask Original(LargeLambda);
 				FTask Task(MoveTemp(Original));
 				REQUIRE(Original.IsSet() == false);
-				REQUIRE(Task(10, true) == 10);
+				REQUIRE(CallTask(Task, 10, true) == 10);
 				REQUIRE(WasLargeLambdaCalled(10));
-				REQUIRE(Task(20, false) == 20);
+				REQUIRE(CallTask(Task, 20, false) == 20);
 				REQUIRE(WasLargeLambdaCalled(-20));
 			}
 			SECTION("Aligned")
@@ -586,9 +601,9 @@ TEST_CASE("TTask")
 				FTask Original(AlignedLambda);
 				FTask Task(MoveTemp(Original));
 				REQUIRE(Original.IsSet() == false);
-				REQUIRE(Task(10, true) == 10);
+				REQUIRE(CallTask(Task, 10, true) == 10);
 				REQUIRE(WasAlignedLambdaCalled(10));
-				REQUIRE(Task(20, false) == 20);
+				REQUIRE(CallTask(Task, 20, false) == 20);
 				REQUIRE(WasAlignedLambdaCalled(-20));
 			}
 		}

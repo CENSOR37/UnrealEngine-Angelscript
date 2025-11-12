@@ -18,7 +18,7 @@
 #include <atomic>
 
 #ifndef STALL_DETECTOR
- #if WITH_EDITOR && ( PLATFORM_WINDOWS || PLATFORM_UNIX ) && !UE_BUILD_SHIPPING && COUNTERSTRACE_ENABLED
+ #if WITH_EDITOR && ( PLATFORM_WINDOWS || PLATFORM_UNIX ) && !UE_BUILD_SHIPPING && COUNTERSTRACE_ENABLED && !USING_THREAD_SANITISER
   #define STALL_DETECTOR 1
  #else
   #define STALL_DETECTOR 0
@@ -187,12 +187,12 @@ namespace UE
 
 	private:
 		// The number of times this callsite has been triggered
-		FCountersTrace::TCounter<int64, TraceCounterType_Int> TriggerCount;
 		TCHAR TriggerCountCounterName[StallDetectorStatNameBufferSize];
+		FCountersTrace::TCounter<int64, TraceCounterType_Int> TriggerCount;
 
 		// The cumulative overage time for this callsite
-		FCountersTrace::TCounter<double, TraceCounterType_Float> OverageSeconds;
 		TCHAR OverageSecondsCounterName[StallDetectorStatNameBufferSize];
+		FCountersTrace::TCounter<double, TraceCounterType_Float> OverageSeconds;
 
 		// Guards access to the stats from multiple threads, for coherency
 		mutable FCriticalSection StatsSection;

@@ -10,25 +10,63 @@
 #include "VulkanDevice.h"
 #include "VulkanSubmission.h"
 #include "VulkanQueue.h"
+#include "VulkanDescriptorSets.h"
 
 #include "HAL/Runnable.h"
 #include "HAL/RunnableThread.h"
 
 extern CORE_API bool GIsGPUCrashed;
 
+TLockFreePointerListUnordered<void, PLATFORM_CACHE_LINE_SIZE> FVulkanSyncPoint::MemoryPool;
+
+
+void FVulkanSyncPoint::Wait() const
+{
+	checkf(GraphEvent, TEXT("This sync point was not created with a CPU event. Cannot wait for completion on the CPU."));
+
+	if (!GraphEvent->IsComplete())
+	{
+		// Block the calling thread until the graph event is signaled by the interrupt thread.
+		SCOPED_NAMED_EVENT_TEXT("SyncPoint_Wait", FColor::Turquoise);
+		FVulkanDynamicRHI::Get().ProcessInterruptQueueUntil(GraphEvent);
+	}
+
+	check(GraphEvent->IsComplete());
+}
+
+
+
 FVulkanPayload::~FVulkanPayload()
 {
-	for (VulkanRHI::FSemaphore* Semaphore : WaitSemaphores)
+	for (FVulkanSemaphore* Semaphore : WaitSemaphores)
 	{
 		Semaphore->Release();
 	}
 
 	if (Fence)
 	{
-		Fence->GetOwner()->ReleaseFence(Fence);
+		Fence->GetOwner().ReleaseFence(Fence);
 	}
 }
 
+void FVulkanPayload::Merge(FVulkanPayload& OtherPayload)
+{
+	check(OtherPayload.SignalSemaphores.Num() == 0);
+	check(OtherPayload.WaitSemaphores.Num() == 0);
+
+	for (int32 QueryPoolTypeIndex = 0; QueryPoolTypeIndex < OtherPayload.QueryPools.Num(); ++QueryPoolTypeIndex)
+	{
+		QueryPools[QueryPoolTypeIndex].Append(MoveTemp(OtherPayload.QueryPools[QueryPoolTypeIndex]));
+	}
+
+	DescriptorPoolSetContainers.Append(MoveTemp(OtherPayload.DescriptorPoolSetContainers));
+
+	checkf(OtherPayload.CommandBuffers.IsEmpty() || (OtherPayload.CommandBuffers[0]->GetCommandBufferType() != EVulkanCommandBufferType::Primary),
+		TEXT("Merging payloads should only be used on Secondary or Parallel command buffers."));
+	CommandBuffers.Append(MoveTemp(OtherPayload.CommandBuffers));
+
+	SyncPoints.Append(MoveTemp(OtherPayload.SyncPoints));
+}
 
 
 class FVulkanThread final : private FRunnable
@@ -122,7 +160,7 @@ void FVulkanDynamicRHI::InitializeSubmissionPipe()
 	{
 		if (CVarVulkanUseInterruptThread.GetValueOnAnyThread())
 		{
-			CPUTimelineSemaphore = new VulkanRHI::FSemaphore(*Device, VulkanRHI::EVulkanSemaphoreFlags::Timeline | VulkanRHI::EVulkanSemaphoreFlags::ImmediateDeletion, CPUTimelineSemaphoreValue++);
+			CPUTimelineSemaphore = new FVulkanSemaphore(*Device, EVulkanSemaphoreFlags::Timeline | EVulkanSemaphoreFlags::ImmediateDeletion, CPUTimelineSemaphoreValue++);
 			InterruptThread = new FVulkanThread(TEXT("RHIInterruptThread"), TPri_Highest, this, &FVulkanDynamicRHI::WaitAndProcessInterruptQueue);
 		}
 
@@ -187,19 +225,19 @@ void FVulkanDynamicRHI::KickInterruptThread()
 		ZeroVulkanStruct(SignalInfo, VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO);
 		SignalInfo.semaphore = CPUTimelineSemaphore->GetHandle();
 		SignalInfo.value = (uint64_t)CPUTimelineSemaphoreValue++;
-		VERIFYVULKANRESULT(VulkanRHI::vkSignalSemaphoreKHR(Device->GetInstanceHandle(), &SignalInfo));
+		VERIFYVULKANRESULT(VulkanRHI::vkSignalSemaphoreKHR(Device->GetHandle(), &SignalInfo));
 
 		InterruptThread->Kick();
 	}
 }
 
-void FVulkanDynamicRHI::KickSubmissionThread()
+void FVulkanDynamicRHI::KickSubmissionThread(bool bForce)
 {
 	if (SubmissionThread)
 	{
 		SubmissionThread->Kick();
 	}
-	else
+	else if (bForce || !Device->UseMinimalSubmits())
 	{
 		FScopeLock Lock(&SubmissionCS);
 		while (ProcessSubmissionQueue()) {};
@@ -249,13 +287,39 @@ IRHIComputeContext* FVulkanDynamicRHI::RHIGetParallelCommandContext(FRHIParallel
 {
 	FVulkanParallelRenderPassInfo* VulkanParallelRenderPassInfo = (FVulkanParallelRenderPassInfo*)ParallelRenderPass.RHIPlatformData;
 	checkf(VulkanParallelRenderPassInfo, TEXT("Must begin parallel render pass on parent context before creating parallel contexts!"));
-	return new FVulkanCommandListContext(*Device, &Device->GetImmediateContext(), VulkanParallelRenderPassInfo);
+	FVulkanCommandListContext* ParallelCommandContext = new FVulkanCommandListContext(*Device, &Device->GetImmediateContext(), VulkanParallelRenderPassInfo);
+	ParallelCommandContext->RenderPassInfo = ParallelRenderPass;
+
+	if (Device->GetOptionalExtensions().HasKHRDynamicRendering)
+	{
+		check(VulkanParallelRenderPassInfo->DynamicRenderingInfo);
+
+		const int32 ContextIndex = VulkanParallelRenderPassInfo->NumParallelContexts++;
+		if (ContextIndex < 2)
+		{
+			// Make sure to create bookends (first context who only suspends, last context who only resumes)
+			VkRenderingInfo RenderingInfo = VulkanParallelRenderPassInfo->DynamicRenderingInfo->RenderingInfo;
+			RenderingInfo.flags = (ContextIndex == 0) ? VK_RENDERING_SUSPENDING_BIT : VK_RENDERING_RESUMING_BIT;
+			ParallelCommandContext->GetCommandBuffer().BeginDynamicRendering(RenderingInfo);
+		}
+		else
+		{
+			ParallelCommandContext->GetCommandBuffer().BeginDynamicRendering(VulkanParallelRenderPassInfo->DynamicRenderingInfo->RenderingInfo);
+		}
+	}
+
+	return ParallelCommandContext;
 }
 
 static FCriticalSection GSecondaryPayloadsCS;
 IRHIPlatformCommandList* FVulkanDynamicRHI::RHIFinalizeParallelContext(IRHIComputeContext* Context)
 {
 	FVulkanCommandListContext* VulkanContext = static_cast<FVulkanCommandListContext*>(Context);
+
+	if (Device->GetOptionalExtensions().HasKHRDynamicRendering)
+	{
+		VulkanContext->GetCommandBuffer().EndDynamicRendering();
+	}
 
 	// Call Finalize under this lock
 	{
@@ -355,11 +419,11 @@ bool FVulkanDynamicRHI::WaitAndProcessInterruptQueue()
 			// Figure out if we wait on Fences or TimelineSemaphores
 			if (NextPayloads[0]->Fence)
 			{
-				VulkanRHI::FFence* Fences[NumQueues];
+				FVulkanFence* Fences[NumQueues];
 				int32 NumFences = 0;
 				for (uint32 Index = 0; Index < NumSyncs; ++Index)
 				{
-					VulkanRHI::FFence* Fence = NextPayloads[Index]->Fence;
+					FVulkanFence* Fence = NextPayloads[Index]->Fence;
 					checkf(Fence, TEXT("Payloads should all use the same types of syncs!"));
 					if (!Fence->IsSignaled())
 					{
@@ -370,7 +434,7 @@ bool FVulkanDynamicRHI::WaitAndProcessInterruptQueue()
 				// if one of these fences is already signaled, then that guarantees progress (no wait necessary on this pass)
 				if (NumFences == NumSyncs)
 				{
-					Device->GetFenceManager().WaitForAnyFence(MakeArrayView<VulkanRHI::FFence*>(Fences, NumFences), Timeout);
+					Device->GetFenceManager().WaitForAnyFence(MakeArrayView<FVulkanFence*>(Fences, NumFences), Timeout);
 				}
 			}
 			else
@@ -406,7 +470,7 @@ bool FVulkanDynamicRHI::WaitAndProcessInterruptQueue()
 				WaitInfo.semaphoreCount = NumWaits;
 				WaitInfo.pSemaphores = Semaphores;
 				WaitInfo.pValues = Values;
-				VERIFYVULKANRESULT_EXPANDED(VulkanRHI::vkWaitSemaphoresKHR(Device->GetInstanceHandle(), &WaitInfo, (uint64_t)Timeout));
+				VERIFYVULKANRESULT_EXPANDED(VulkanRHI::vkWaitSemaphoresKHR(Device->GetHandle(), &WaitInfo, (uint64_t)Timeout));
 			}
 
 			// Some work completed and we made progress, or we stopped waiting because of CPUTimelineSemaphore
@@ -430,10 +494,16 @@ bool FVulkanDynamicRHI::ProcessInterruptQueue()
 
 	if (GIsGPUCrashed)
 	{
-		TerminateOnGPUCrash();
+		TerminateOnGPUCrash(TEXT("ProcessInterruptQueue"));
 	}
 
 	return bProgress;
+}
+
+void FVulkanDynamicRHI::ProcessInterruptQueueUntil(FVulkanSyncPointRef SyncPoint)
+{
+	checkf(SyncPoint.IsValid(), TEXT("Waiting on invalid sync point."));
+	ProcessInterruptQueueUntil(SyncPoint->GetGraphEvent());
 }
 
 void FVulkanDynamicRHI::ProcessInterruptQueueUntil(FGraphEvent* GraphEvent)
@@ -447,6 +517,11 @@ void FVulkanDynamicRHI::ProcessInterruptQueueUntil(FGraphEvent* GraphEvent)
 	}
 	else if (GraphEvent)
 	{
+		if (Device->UseMinimalSubmits())
+		{
+			KickSubmissionThread(true);
+		}
+
 		// If we're waiting for an event, accumulate the idle time
 		UE::Stats::FThreadIdleStats::FScopeIdle IdleScope;
 
@@ -513,9 +588,9 @@ void FVulkanDynamicRHI::EnqueueEndOfPipeTask(TUniqueFunction<void()> TaskFunc, T
 	{
 		FVulkanPayload* Payload = new FVulkanPayload(Queue);
 
-		FVulkanSyncPointRef SyncPoint = CreateVulkanSyncPoint();
+		FVulkanSyncPointRef SyncPoint = FVulkanSyncPoint::Create(EVulkanSyncPointType::GPUAndCPU, TEXT("VulkanEndOfPipeTask"));
 		Payload->SyncPoints.Add(SyncPoint);
-		Prereqs.Add(SyncPoint);
+		Prereqs.Add(SyncPoint->GetGraphEvent());
 
 		if (ModifyPayloadCallback)
 		{
@@ -549,7 +624,7 @@ void FVulkanDynamicRHI::RHIBlockUntilGPUIdle()
 		Device->ForEachQueue([&EndOfQueueEvent, &Payloads](FVulkanQueue& Queue)
 		{
 			FVulkanPayload* Payload = new FVulkanPayload(Queue);
-			FVulkanSyncPointRef SyncPoint = CreateVulkanSyncPoint();
+			FVulkanSyncPointRef SyncPoint = FVulkanSyncPoint::Create(EVulkanSyncPointType::GPUAndCPU, TEXT("BlockUntilGPUIdle"));
 			Payload->SyncPoints.Add(SyncPoint);
 			Payloads->Add(Payload);
 
@@ -575,6 +650,11 @@ void FVulkanDynamicRHI::CompletePayload(FVulkanPayload* Payload)
 	for (FVulkanCommandBuffer* CommandBuffer : Payload->CommandBuffers)
 	{
 		CommandBuffer->Reset();
+	}
+
+	for (FVulkanDescriptorPoolSetContainer* DescriptorPoolSetContainer : Payload->DescriptorPoolSetContainers)
+	{
+		Device->GetDescriptorPoolsManager().ReleasePoolSet(*DescriptorPoolSetContainer);
 	}
 
 	struct FQueryResult
@@ -610,10 +690,10 @@ void FVulkanDynamicRHI::CompletePayload(FVulkanPayload* Payload)
 			{
 				const VkQueryResultFlags QueryFlags = VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT;
 				Result = VulkanRHI::vkGetQueryPoolResults(
-					Device->GetInstanceHandle(),
+					Device->GetHandle(),
 					QueryPool->GetHandle(),
 					0,
-					QueryPool->CurrentQueryCount,
+					QueryPool->CurrentQueryCount * QueryPool->QueryStride,
 					TempResults.Num() * TempResults.GetTypeSize(),
 					(uint64_t*)TempResults.GetData(),
 					sizeof(FQueryResult),
@@ -627,7 +707,7 @@ void FVulkanDynamicRHI::CompletePayload(FVulkanPayload* Payload)
 				{
 					// The GPU is crashed and we are the current interrupt thread, 
 					// terminate right away if we crashed since no more progress is possible
-					TerminateOnGPUCrash();
+					TerminateOnGPUCrash(TEXT("CompletePayload"));
 				}
 				else
 				{
@@ -636,13 +716,42 @@ void FVulkanDynamicRHI::CompletePayload(FVulkanPayload* Payload)
 				}
 			}
 
+			// In multiview, one "query" occupies multiple slots, one for each view.
+			// For queries issued with vkCmdBeginQuery/vkCmdEndQuery, the slots contain
+			// implementation-defined values, but their sum is guaranteed to represent
+			// the total of the query over all views. For queries issued with
+			// vkCmdWriteTimestamp, either the total over all views is written to the
+			// first slot and all other slots are 0, or each slot contains the timestamp
+			// for its associated view. In those cases, we want the maximum timestamp
+			// across all views.
+			const bool bUseMaxValue = QueryPool->GetPoolType() == EVulkanQueryPoolType::Timestamp;
+
 			for (uint32 QueryIndex = 0; QueryIndex < QueryPool->CurrentQueryCount; ++QueryIndex)
 			{
-				if (TempResults[QueryIndex].Availability)
-				{
 					uint64* ResultPtr = QueryPool->QueryResults[QueryIndex];
 					if (ResultPtr)
 					{
+					uint64 QueryResult = 0;
+					for (uint32 ViewIndex = 0; ViewIndex < QueryPool->QueryStride; ++ViewIndex)
+					{
+						uint32 ResultIndex = QueryIndex * QueryPool->QueryStride + ViewIndex;
+						if (TempResults[ResultIndex].Availability)
+						{
+							if (bUseMaxValue)
+							{
+								QueryResult = FMath::Max(QueryResult, TempResults[ResultIndex].Result);
+							}
+							else
+							{
+								QueryResult += TempResults[ResultIndex].Result;
+							}
+						}
+						else
+						{
+							UE_LOG(LogVulkanRHI, Warning, TEXT("Could not read back query: [PoolType=%d, Index=%d, View=%d]"), (int32)QueryPool->GetPoolType(), QueryIndex, ViewIndex);
+						}
+					}
+
 #if RHI_NEW_GPU_PROFILER
 						if (QueryPool->GetPoolType() == EVulkanQueryPoolType::Timestamp)
 						{
@@ -654,7 +763,7 @@ void FVulkanDynamicRHI::CompletePayload(FVulkanPayload* Payload)
 							uint64 GPUCalibrationTimestamp = CurrentTiming->GPUTimestamp;
 
 							// NOTE: Adreno GPU calibration values aren't valid, create a fallback
-							if (bBypassTiming || (TempResults[QueryIndex].Result < GPUCalibrationTimestamp) || (GPUCalibrationTimestamp == 0))
+						if (bBypassTiming || (QueryResult < GPUCalibrationTimestamp) || (GPUCalibrationTimestamp == 0))
 							{
 								if (!bBypassTiming)
 								{
@@ -666,14 +775,14 @@ void FVulkanDynamicRHI::CompletePayload(FVulkanPayload* Payload)
 											TEXT("GPU timestamp can't be moved to CPU timeline.  ")
 											TEXT("Calibration data is invalid (Curr=%lld  Cal=%lld)!  ")
 											TEXT("CPU and GPU profiling data will not line up!"),
-											TempResults[QueryIndex].Result, GPUCalibrationTimestamp);
+										QueryResult, GPUCalibrationTimestamp);
 									}
 
 									const uint64 CurrentTimestamp = FPlatformTime::Cycles64();
 									ReferenceCPUTimestamp = ((CPUCalibrationTimestamp != 0) && 
 										(CPUCalibrationTimestamp < CurrentTimestamp)) ?
 										CPUCalibrationTimestamp : CurrentTimestamp;
-									ReferenceGPUTimestamp = TempResults[QueryIndex].Result;
+								ReferenceGPUTimestamp = QueryResult;
 									bBypassTiming = true;
 								}
 
@@ -681,25 +790,20 @@ void FVulkanDynamicRHI::CompletePayload(FVulkanPayload* Payload)
 								GPUCalibrationTimestamp = ReferenceGPUTimestamp;
 
 								// :todo: Clamp results within the imperfect calibration timestamps (to prevent negative values below)
-								TempResults[QueryIndex].Result = FMath::Max(TempResults[QueryIndex].Result, GPUCalibrationTimestamp);
+							QueryResult = FMath::Max(QueryResult, GPUCalibrationTimestamp);
 							}
 
-							const uint64 GPUDelta = TempResults[QueryIndex].Result - GPUCalibrationTimestamp;
+						const uint64 GPUDelta = QueryResult - GPUCalibrationTimestamp;
 							const uint64 CPUDelta = (GPUDelta * CurrentTiming->CPUFrequency) / CurrentTiming->GPUFrequency;
 							(*ResultPtr) = CPUCalibrationTimestamp + CPUDelta;
 						}
 						else
 #endif
 						{
-							(*ResultPtr) = TempResults[QueryIndex].Result;
+						(*ResultPtr) = QueryResult;
 						}
 					}
 				}
-				else
-				{
-					UE_LOG(LogVulkanRHI, Warning, TEXT("Could not read back query: [PoolType=%d, Index=%d]"), (int32)QueryPool->GetPoolType(), QueryIndex);
-				}
-			}
 
 			QueryPool->QueryRefs.Empty(QueryPool->GetMaxQueries());
 			Device->ReleaseQueryPool(QueryPool);
@@ -777,7 +881,7 @@ void FVulkanDynamicRHI::CompletePayload(FVulkanPayload* Payload)
 
 	for (FVulkanSyncPointRef& SyncPoint : Payload->SyncPoints)
 	{
-		SyncPoint->DispatchSubsequents();
+		SyncPoint->GetGraphEvent()->DispatchSubsequents();
 	}
 	Payload->SyncPoints.Empty();
 }
@@ -821,7 +925,7 @@ void FVulkanDynamicRHI::RHIRunOnQueue(EVulkanRHIRunOnQueueType QueueType, TFunct
 	}
 
 	PendingPayloadsForSubmission.Enqueue(Payloads);
-	KickSubmissionThread();
+	KickSubmissionThread(bWaitForSubmission);
 
 	// Use this opportunity to pump the interrupt queue
 	ProcessInterruptQueueUntil(nullptr);

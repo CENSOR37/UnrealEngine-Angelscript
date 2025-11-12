@@ -10,6 +10,7 @@
 #include "Materials/HLSLMaterialDerivativeAutogen.h"
 #include "Materials/MaterialExpressionViewProperty.h"
 #include "RHIDefinitions.h"
+#include "RHIFeatureLevel.h"
 
 #include "MaterialExternalCodeRegistry.generated.h"
 
@@ -22,6 +23,18 @@ enum class EMaterialShaderFrequency : uint8
 	Any     = Vertex | Pixel | Compute,
 };
 ENUM_CLASS_FLAGS(EMaterialShaderFrequency);
+
+UENUM()
+enum class EMaterialFeatureLevel : uint8
+{
+	ES2_REMOVED = ERHIFeatureLevel::ES2_REMOVED,
+	ES3_1 = ERHIFeatureLevel::ES3_1,
+	SM4_REMOVED = ERHIFeatureLevel::SM4_REMOVED,
+	SM5 = ERHIFeatureLevel::SM5,
+	SM6 = ERHIFeatureLevel::SM6,
+	Num
+};
+static_assert((uint8)ERHIFeatureLevel::Num == (uint8)EMaterialFeatureLevel::Num);
 
 /**
  * This has to be kept in sync with EMaterialValueType.
@@ -68,6 +81,9 @@ enum class EMaterialValueTypeBridge : uint64
 	UInt                = MCT_UInt UMETA(Hidden),
 	LWCType             = MCT_LWCType UMETA(Hidden),
 	Numeric             = MCT_Numeric UMETA(Hidden),
+	Float3x3  			= MCT_Float3x3,
+	Float4x4  			= MCT_Float4x4,
+	LWCMatrix 			= MCT_LWCMatrix,
 };
 
 /**
@@ -137,6 +153,10 @@ public:
 	UPROPERTY(Config)
 	TArray<FMaterialExternalCodeEnvironmentDefine> EnvironmentDefines;
 
+	/** Minimum required feature level for this external code. */
+	UPROPERTY(Config)
+	EMaterialFeatureLevel MinimumFeatureLevel = (EMaterialFeatureLevel)0;		// Default is lowest feature level (zero), whatever that is in the enum
+
 public:
 	/**
 	 * Function return type as material value type.
@@ -170,8 +190,8 @@ struct FMaterialExposedViewPropertyMeta
 {
 	EMaterialExposedViewProperty EnumValue;
 	EMaterialValueType Type;
-	const TCHAR* PropertyCode;
-	const TCHAR* InvPropertyCode;
+	FStringView PropertyCode;
+	FStringView InvPropertyCode;
 };
 
 /** Singleton class to register external HLSL function and input declarations for material IR modules. */

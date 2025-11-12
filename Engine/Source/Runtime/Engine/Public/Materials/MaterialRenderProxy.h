@@ -29,6 +29,7 @@ class USpecularProfile;
 class UNeuralProfile;
 class UTexture;
 class UTextureCollection;
+class UMaterialParameterCollection;
 
 struct FMaterialParameterValue;
 struct FMaterialRenderContext;
@@ -36,6 +37,10 @@ struct FMaterialRenderContext;
 struct FMemoryImageMaterialParameterInfo;
 using FHashedMaterialParameterInfo = FMemoryImageMaterialParameterInfo;
 
+namespace UE::Shader
+{
+	struct FValue;
+}
 
 /**
  * Cached uniform expression values.
@@ -167,6 +172,8 @@ public:
 	ENGINE_API bool GetTextureValue(const FHashedMaterialParameterInfo& ParameterInfo, const URuntimeVirtualTexture** OutValue, const FMaterialRenderContext& Context) const;
 	ENGINE_API bool GetTextureValue(const FHashedMaterialParameterInfo& ParameterInfo, const USparseVolumeTexture** OutValue, const FMaterialRenderContext& Context) const;
 	ENGINE_API bool GetTextureCollectionValue(const FHashedMaterialParameterInfo& ParameterInfo, const UTextureCollection** OutValue, const FMaterialRenderContext& Context) const;
+	ENGINE_API bool GetParameterCollectionValue(const FHashedMaterialParameterInfo& ParameterInfo, const UMaterialParameterCollection** OutValue, const FMaterialRenderContext& Context) const;
+	ENGINE_API bool GetParameterShaderValue(EMaterialParameterType Type, const FHashedMaterialParameterInfo& ParameterInfo, UE::Shader::FValue& OutValue, const FMaterialRenderContext& Context) const;
 	virtual bool GetParameterValue(EMaterialParameterType Type, const FHashedMaterialParameterInfo& ParameterInfo, FMaterialParameterValue& OutValue, const FMaterialRenderContext& Context) const = 0;
 	virtual bool GetUserSceneTextureOverride(FName& InOutValue) const { return false; }
 	ENGINE_API FName GetUserSceneTextureOutput(const FMaterial* Base) const;
@@ -218,6 +225,7 @@ public:
 	const USubsurfaceProfile* GetSubsurfaceProfileRT() const { return SubsurfaceProfileRT; }
 
 	// Subsurface profiles
+	void ClearSubsurfaceProfileRT() { SubsurfaceProfilesRT.Empty(); }
 	void AddSubsurfaceProfileRT(const USubsurfaceProfile* Ptr) { SubsurfaceProfilesRT.Add(Ptr); }
 	const USubsurfaceProfile* GetSubsurfaceProfileRT(uint32 Index) const { check(Index<uint32(SubsurfaceProfilesRT.Num())); return SubsurfaceProfilesRT[Index]; }
 	const uint32 NumSubsurfaceProfileRT() const { return SubsurfaceProfilesRT.Num(); }
@@ -242,6 +250,9 @@ public:
 	int32 GetExpressionCacheSerialNumber() const { return UniformExpressionCacheSerialNumber; }
 
 	const FString& GetMaterialName() const { return MaterialName; }
+
+protected:
+	ENGINE_API virtual void EvaluateParameterCollections(FRHICommandListBase& RHICmdList, FUniformExpressionCache& OutUniformExpressionCache, const FMaterialRenderContext& Context, FUniformExpressionCacheAsyncUpdater* Updater) const;
 
 private:
 	ENGINE_API IAllocatedVirtualTexture* GetPreallocatedVTStack(const FMaterialRenderContext& Context, const FUniformExpressionSet& UniformExpressionSet, const FMaterialVirtualTextureStack& VTStack) const;
@@ -269,6 +280,7 @@ private:
 	uint8 bMarkedTransient : 1;
 	/** If any VT producer destroyed callbacks have been registered */
 	mutable uint8 bHasVirtualTextureCallbacks : 1;
+	mutable uint8 bHasMaterialCacheCallbacks : 1;
 
 	/** Mutex for locking uniform expression invalidation / evaluation for this material. */
 	mutable UE::FMutex Mutex;

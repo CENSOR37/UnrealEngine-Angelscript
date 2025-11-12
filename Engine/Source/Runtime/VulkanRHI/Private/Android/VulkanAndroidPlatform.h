@@ -209,6 +209,10 @@ public:
 	static bool RequiresDepthStencilFullWrite() { return bRequiresDepthStencilFullWrite; }
 	static void SetupRequiresDepthStencilFullWriteWorkaround(const FVulkanDevice& Device);
 
+	// Does the platform require to avoid VkAttachmentDescriptionStencilLayout in favor of merged depth-stencil layouts
+	static bool RequiresMergedDepthStencilLayout() { return bRequiresMergedRenderPassDepthStencilLayout; }
+	static void SetupRequiresMergedDepthStencilLayoutWorkaround(const FVulkanDevice& Device);
+
 	static bool FramePace(FVulkanDevice& Device, void* WindowHandle, VkSwapchainKHR Swapchain, uint32 PresentID, VkPresentInfoKHR& Info);
 
 	static VkResult Present(VkQueue Queue, VkPresentInfoKHR& PresentInfo);
@@ -219,6 +223,8 @@ public:
 
 	// handle precompile of PSOs, send to an android specific precompile external process.
 	static VkPipelineCache PrecompilePSO(FVulkanDevice* Device, const TArrayView<uint8> OptionalPSOCacheData, FGraphicsPipelineStateInitializer::EPSOPrecacheCompileType PSOCompileType, const VkGraphicsPipelineCreateInfo* PipelineInfo, const FGfxPipelineDesc* GfxEntry, const FVulkanRenderTargetLayout* RTLayout, TArrayView<uint32_t> VS, TArrayView<uint32_t> PS, size_t& AfterSize, FString* FailureMessageOUT = nullptr);
+
+	static FString GetCompiledPSOCacheTopFolderPath();
 
 	static bool AreRemoteCompileServicesActive();
 	static bool StartRemoteCompileServices(int NumServices);
@@ -252,6 +258,8 @@ public:
 		return VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
 	}
 
+	static void OnGPUCrash(const TCHAR* Message);
+
 	static VkTimeDomainKHR GetTimeDomain() { return VK_TIME_DOMAIN_CLOCK_MONOTONIC_KHR; }
 
 #if USE_ANDROID_VULKAN_SWAPPY
@@ -281,6 +289,7 @@ protected:
 	static int32 ASTCWorkaroundOption;
 
 	static bool bRequiresDepthStencilFullWrite;
+	static bool bRequiresMergedRenderPassDepthStencilLayout;
 };
 
 #if VULKAN_SUPPORTS_GOOGLE_DISPLAY_TIMING

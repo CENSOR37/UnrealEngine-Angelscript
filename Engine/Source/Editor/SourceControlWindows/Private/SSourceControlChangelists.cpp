@@ -5,6 +5,7 @@
 #include "Editor.h"
 #include "Styling/AppStyle.h"
 #include "Algo/Transform.h"
+#include "Algo/Count.h"
 #include "Logging/MessageLog.h"
 
 #include "Widgets/DeclarativeSyntaxSupport.h"
@@ -40,6 +41,7 @@
 #include "Misc/MessageDialog.h"
 #include "Misc/PackageName.h"
 #include "Misc/ScopedSlowTask.h"
+#include "Misc/StringOutputDevice.h"
 #include "PackageSourceControlHelper.h"
 #include "Algo/AnyOf.h"
 #include "HAL/PlatformTime.h"
@@ -83,6 +85,19 @@ bool AreChangelistsEnabled()
 {
 	return AreControlledChangelistsEnabled() || AreUncontrolledChangelistsEnabled();
 };
+
+/** Returns true if world reloads are allowed. */
+bool AreWorldReloadsAllowed()
+{
+	if (IConsoleVariable* CVar = IConsoleManager::Get().FindConsoleVariable(TEXT("SourceControl.EnableWorldReload")); ensure(CVar))
+	{
+		return CVar->GetBool();
+	}
+	else
+	{
+		return false;
+	}
+}
 
 /**
  * Returns a new changelist description if needed, appending validation tag.
@@ -1523,7 +1538,7 @@ void SSourceControlChangelistsWidget::OnUncontrolledChangelistStateChanged()
 	OnRefreshUI(ERefreshFlags::UncontrolledChangelists);
 }
 
-FSourceControlChangelistStatePtr SSourceControlChangelistsWidget::GetCurrentChangelistState()
+FSourceControlChangelistStatePtr SSourceControlChangelistsWidget::GetCurrentChangelistState() const
 {
 	if (!ChangelistTreeView)
 	{
@@ -1613,7 +1628,7 @@ void SSourceControlChangelistsWidget::SetSelectedFiles(const TArray<FString>& Fi
 			{
 				if (ChildItem->GetTreeItemType() == IChangelistTreeItem::File)
 				{
-					const FString& ChildFilename = StaticCastSharedPtr<FFileTreeItem>(ChildItem)->FileState->GetFilename();
+					const FString& ChildFilename = StaticCastSharedPtr<FFileTreeItem>(ChildItem)->GetFullPathname();
 					if (ChildFilename.Compare(Filename, ESearchCase::IgnoreCase) == 0)
 					{
 						return Item;
@@ -1626,17 +1641,9 @@ void SSourceControlChangelistsWidget::SetSelectedFiles(const TArray<FString>& Fi
 		{
 			for (const TSharedPtr<IChangelistTreeItem>& ChildItem : Item->GetChildren())
 			{
-				if (ChildItem->GetTreeItemType() == IChangelistTreeItem::File)
+				if (ChildItem->GetTreeItemType() == IChangelistTreeItem::File || ChildItem->GetTreeItemType() == IChangelistTreeItem::OfflineFile)
 				{
-					const FString& ChildFilename = StaticCastSharedPtr<FFileTreeItem>(ChildItem)->FileState->GetFilename();
-					if (ChildFilename.Compare(Filename, ESearchCase::IgnoreCase) == 0)
-					{
-						return Item;
-					}
-				}
-				else if (ChildItem->GetTreeItemType() == IChangelistTreeItem::OfflineFile)
-				{
-					const FString& ChildFilename = StaticCastSharedPtr<FOfflineFileTreeItem>(ChildItem)->GetFilename();
+					const FString& ChildFilename = StaticCastSharedPtr<IFileViewTreeItem>(ChildItem)->GetFullPathname();
 					if (ChildFilename.Compare(Filename, ESearchCase::IgnoreCase) == 0)
 					{
 						return Item;
@@ -1672,18 +1679,9 @@ void SSourceControlChangelistsWidget::SetSelectedFiles(const TArray<FString>& Fi
 
 		for (const TSharedPtr<IChangelistTreeItem>& ChildItem : FoundChangelistTreeItem->GetChildren())
 		{
-			if (ChildItem->GetTreeItemType() == IChangelistTreeItem::File)
+			if (ChildItem->GetTreeItemType() == IChangelistTreeItem::File || ChildItem->GetTreeItemType() == IChangelistTreeItem::OfflineFile)
 			{
-				const FString& ChildFilename = StaticCastSharedPtr<FFileTreeItem>(ChildItem)->FileState->GetFilename().ToLower();
-				if (FilenamesLowerCase.Contains(ChildFilename))
-				{
-					GetActiveFileListView().SetItemSelection(ChildItem, /*bSelected*/true);
-					LastFoundItem = ChildItem;
-				}
-			}
-			else if (ChildItem->GetTreeItemType() == IChangelistTreeItem::OfflineFile)
-			{
-				const FString& ChildFilename = StaticCastSharedPtr<FOfflineFileTreeItem>(ChildItem)->GetFilename().ToLower();
+				const FString ChildFilename = StaticCastSharedPtr<IFileViewTreeItem>(ChildItem)->GetFullPathname().ToLower();
 				if (FilenamesLowerCase.Contains(ChildFilename))
 				{
 					GetActiveFileListView().SetItemSelection(ChildItem, /*bSelected*/true);
@@ -1791,12 +1789,12 @@ void SSourceControlChangelistsWidget::GetSelectedFiles(TArray<FString>& OutContr
 			{
 				if (Parent->GetTreeItemType() == IChangelistTreeItem::UncontrolledChangelist)
 				{
-					const FString& Filename = StaticCastSharedPtr<FOfflineFileTreeItem>(Item)->GetFilename();
+					const FString& Filename = StaticCastSharedPtr<FOfflineFileTreeItem>(Item)->GetFullPathname();
 					OutUncontrolledFiles.Add(Filename);
 				}
 				else if (Parent->GetTreeItemType() == IChangelistTreeItem::UnsavedAssets)
 				{
-					const FString& Filename = StaticCastSharedPtr<FOfflineFileTreeItem>(Item)->GetFilename();
+					const FString& Filename = StaticCastSharedPtr<FOfflineFileTreeItem>(Item)->GetFullPathname();
 					OutControlledFiles.Add(Filename);
 				}
 			}
@@ -2025,12 +2023,12 @@ void SSourceControlChangelistsWidget::OnDeleteChangelist()
 		}));
 }
 
-bool SSourceControlChangelistsWidget::CanDeleteChangelist()
+bool SSourceControlChangelistsWidget::CanDeleteChangelist() const
 {
 	return CanDeleteChangelist(/*OutFailureMessage*/nullptr);
 }
 
-bool SSourceControlChangelistsWidget::CanDeleteChangelist(FText* OutFailureMessage)
+bool SSourceControlChangelistsWidget::CanDeleteChangelist(FText* OutFailureMessage) const
 {
 	FSourceControlChangelistStatePtr ChangelistState = GetCurrentChangelistState();
 
@@ -2174,7 +2172,10 @@ void SSourceControlChangelistsWidget::OnRevert()
 
 			SSourceControlCommon::ExecuteChangelistOperationWithSlowTaskWrapper(LOCTEXT("Reverting_Files", "Reverting file(s)..."), [&PackageFiles, &NonPackageFiles]()
 			{
-				if ((PackageFiles.Num() == 0 || SourceControlHelpers::RevertAndReloadPackages(PackageFiles)) && (NonPackageFiles.Num() == 0 || SourceControlHelpers::RevertFiles(NonPackageFiles)))
+				const bool bRevertAll = false;
+				const bool bReloadWorld = AreWorldReloadsAllowed();
+			
+				if ((PackageFiles.Num() == 0 || SourceControlHelpers::RevertAndReloadPackages(PackageFiles, bRevertAll, bReloadWorld)) && (NonPackageFiles.Num() == 0 || SourceControlHelpers::RevertFiles(NonPackageFiles)))
 				{
 					SSourceControlCommon::DisplaySourceControlOperationNotification(LOCTEXT("Revert_Files_Succeeded", "The selected file(s) were reverted."), SNotificationItem::CS_Success);
 				}
@@ -2266,19 +2267,55 @@ void SSourceControlChangelistsWidget::OnShelve()
 
 void SSourceControlChangelistsWidget::OnUnshelve()
 {
-	TSharedRef<FUnshelve> UnshelveOperation = ISourceControlOperation::Create<FUnshelve>();
-	Execute(LOCTEXT("Unshelving_Files", "Unshelving file(s)..."), UnshelveOperation, GetChangelistFromSelection(), GetSelectedShelvedFiles(), EConcurrency::Synchronous, FSourceControlOperationComplete::CreateLambda(
-		[](const TSharedRef<ISourceControlOperation>& Operation, ECommandResult::Type InResult)
-		{
-			if (InResult == ECommandResult::Succeeded)
+	FSourceControlChangelistPtr Changelist = GetChangelistFromSelection();
+	TArray<FString> Files = GetSelectedShelvedFiles();
+
+	const FText TextMessage = FText::Format(LOCTEXT("Unshelving_Files", "Unshelving {0}|plural(one=file,other=files)..."), Files.Num());
+	const FText TextSucceeded = FText::Format(LOCTEXT("Unshelve_Files_Succeeded", "The selected {0}|plural(one=file,other=files) were unshelved."), Files.Num());
+	const FText TextFailed = FText::Format(LOCTEXT("Unshelve_Files_Failed", "Failed to unshelved the selected {0}|plural(one=file,other=files)."), Files.Num());
+
+	int32 NumPackageFiles = Algo::CountIf(Files, [](const FString& File) -> bool { return FPackageName::IsPackageFilename(File); });
+	if (NumPackageFiles > 0) // Use ApplyOperationAndReloadPackages to deal with editor file locks.
+	{
+		SSourceControlCommon::ExecuteChangelistOperationWithSlowTaskWrapper(TextMessage,
+			[TextSucceeded, TextFailed, Changelist, Files]()
 			{
-				SSourceControlCommon::DisplaySourceControlOperationNotification(LOCTEXT("Unshelve_Files_Succeeded", "The selected file(s) were unshelved."), SNotificationItem::CS_Success);
+				auto UnshelveOperation =
+					[Changelist, Files](const TArray<FString>& InFilenames) -> bool
+					{
+						return ISourceControlModule::Get().GetProvider().Execute(ISourceControlOperation::Create<FUnshelve>(), Changelist, Files) == ECommandResult::Succeeded;
+					};
+
+				const bool bReloadWorld = AreWorldReloadsAllowed();
+				const bool bInteractive = false;
+
+				if (SourceControlHelpers::ApplyOperationAndReloadPackages(Files, UnshelveOperation, bReloadWorld, bInteractive))
+				{
+					SSourceControlCommon::DisplaySourceControlOperationNotification(TextSucceeded, SNotificationItem::CS_Success);
+				}
+				else
+				{
+					SSourceControlCommon::DisplaySourceControlOperationNotification(TextFailed, SNotificationItem::CS_Fail);
+				}
 			}
-			else if (InResult == ECommandResult::Failed)
+		);
+	}
+	else
+	{
+		TSharedRef<FUnshelve> UnshelveOperation = ISourceControlOperation::Create<FUnshelve>();
+		Execute(TextMessage, UnshelveOperation, Changelist, Files, EConcurrency::Synchronous, FSourceControlOperationComplete::CreateLambda(
+			[TextSucceeded, TextFailed](const TSharedRef<ISourceControlOperation>& Operation, ECommandResult::Type InResult)
 			{
-				SSourceControlCommon::DisplaySourceControlOperationNotification(LOCTEXT("Unshelve_Files_Failed", "Failed to unshelved the selected file(s)."), SNotificationItem::CS_Fail);
-			}
-		}));
+				if (InResult == ECommandResult::Succeeded)
+				{
+					SSourceControlCommon::DisplaySourceControlOperationNotification(TextSucceeded, SNotificationItem::CS_Success);
+				}
+				else if (InResult == ECommandResult::Failed)
+				{
+					SSourceControlCommon::DisplaySourceControlOperationNotification(TextFailed, SNotificationItem::CS_Fail);
+				}
+			}));
+	}
 }
 
 void SSourceControlChangelistsWidget::OnDeleteShelvedFiles()
@@ -2300,7 +2337,7 @@ void SSourceControlChangelistsWidget::OnDeleteShelvedFiles()
 
 static bool GetChangelistValidationResult(FSourceControlChangelistPtr InChangelist, FString& OutValidationTitleText, FString& OutValidationWarningsText, FString& OutValidationErrorsText)
 {
-	FSourceControlPreSubmitDataValidationDelegate ValidationDelegate = ISourceControlModule::Get().GetRegisteredPreSubmitDataValidation();
+	FSourceControlPreSubmitChangelistValidationDelegate ValidationDelegate = ISourceControlModule::Get().GetRegisteredPreSubmitChangelistValidation();
 
 	EDataValidationResult ValidationResult = EDataValidationResult::NotValidated;
 	TArray<FText> ValidationErrors;
@@ -2328,35 +2365,41 @@ static bool GetChangelistValidationResult(FSourceControlChangelistPtr InChangeli
 			OutValidationTitleText = LOCTEXT("SourceControl.Submit.ChangelistValidationSuccess", "Changelist validation successful!").ToString();
 		}
 
-		auto AppendInfo = [](const TArray<FText>& Info, const FString& InfoType, FString& OutText)
-		{
-			const int32 MaxNumLinesDisplayed = 5;
-			int32 NumLinesDisplayed = 0;
-
-			if (Info.Num() > 0)
+		auto AppendInfo = [](const TArray<FText>& Info, const FText& HeaderFormat, const FText& OverflowFormat, FString& OutText)
 			{
-				OutText += LINE_TERMINATOR;
-				OutText += FString::Printf(TEXT("Encountered %d %s:"), Info.Num(), *InfoType);
+				const int32 MaxNumLinesDisplayed = 5;
+				int32 NumLinesDisplayed = 0;
 
-				for (const FText& Line : Info)
+				if (Info.Num() > 0)
 				{
-					if (NumLinesDisplayed >= MaxNumLinesDisplayed)
+					if (OutText.Len() > 0)
 					{
 						OutText += LINE_TERMINATOR;
-						OutText += FString::Printf(TEXT("See log for complete list of %s"), *InfoType);
-						break;
 					}
 
-					OutText += LINE_TERMINATOR;
-					OutText += Line.ToString();
+					FFormatNamedArguments Args;
+					Args.Add(TEXT("Count"), Info.Num());
+					OutText += FText::Format(HeaderFormat, Args).ToString();
 
-					++NumLinesDisplayed;
+					for (const FText& Line : Info)
+					{
+						if (NumLinesDisplayed >= MaxNumLinesDisplayed)
+						{
+							OutText += LINE_TERMINATOR;
+							OutText += OverflowFormat.ToString();
+							break;
+						}
+
+						OutText += LINE_TERMINATOR;
+						OutText += Line.ToString();
+
+						++NumLinesDisplayed;
+					}
 				}
-			}
-		};
+			};
 
-		AppendInfo(ValidationErrors, TEXT("errors"), OutValidationErrorsText);
-		AppendInfo(ValidationWarnings, TEXT("warnings"), OutValidationWarningsText);
+		AppendInfo(ValidationErrors, LOCTEXT("ValidationErrorsHeader", "Encountered {Count} {Count}|plural(one=error,other=errors):"), LOCTEXT("ValidationErrorsOverflow", "See log for complete list of errors"), OutValidationErrorsText);
+		AppendInfo(ValidationWarnings, LOCTEXT("ValidationWarningsHeader", "Encountered {Count} {Count}|plural(one=warning,other=warnings):"), LOCTEXT("ValidationWarningsOverflow", "See log for complete list of warnings"), OutValidationWarningsText);
 	}
 
 	return bValidationResult;
@@ -2467,9 +2510,9 @@ void SSourceControlChangelistsWidget::OnSubmitChangelist()
 	FText UserEditChangelistDescription = ChangelistDescriptionToSubmit;
 
 	TSharedRef<SWindow> NewWindow = SNew(SWindow)
-		.Title(NSLOCTEXT("SourceControl.ConfirmSubmit", "Title", "Confirm changelist submit"))
+		.Title(NSLOCTEXT("SourceControl.ConfirmSubmit", "Title", "Confirm Submit"))
 		.SizingRule(ESizingRule::UserSized)
-		.ClientSize(FVector2D(600, 400))
+		.ClientSize(FVector2D(800, 600))
 		.SupportsMaximize(true)
 		.SupportsMinimize(false);
 
@@ -2561,12 +2604,22 @@ void SSourceControlChangelistsWidget::OnSubmitChangelist()
 	}
 }
 
-bool SSourceControlChangelistsWidget::CanSubmitChangelist()
+FText SSourceControlChangelistsWidget::GetCanSubmitChangelistToolTip() const
+{
+	FText Error;
+	if (!CanSubmitChangelist(&Error))
+	{
+		return Error;
+	}
+	return LOCTEXT("SourceControl_SubmitChangeslit_Tooltip", "Submits a changelist");
+}
+
+bool SSourceControlChangelistsWidget::CanSubmitChangelist() const
 {
 	return CanSubmitChangelist(/*OutFailureMessage*/nullptr);
 }
 
-bool SSourceControlChangelistsWidget::CanSubmitChangelist(FText* OutFailureMessage)
+bool SSourceControlChangelistsWidget::CanSubmitChangelist(FText* OutFailureMessage) const
 {
 	FSourceControlChangelistStatePtr Changelist = GetCurrentChangelistState();
 
@@ -2586,7 +2639,33 @@ bool SSourceControlChangelistsWidget::CanSubmitChangelist(FText* OutFailureMessa
 		}
 		return false;
 	}
-	else if (Changelist->GetShelvedFilesStatesNum() > 0)
+	else if (ISourceControlWindowsModule::Get().CanSubmitOverrideDelegate.IsBound())
+	{
+		// save the changelist description from the widget to perforce
+		const FString Identifier = Changelist->GetChangelist()->GetIdentifier();
+
+		SSubmitOverrideParameters SubmitOverrideParameters;
+		SubmitOverrideParameters.Description = Changelist->GetDescriptionText().ToString();
+		SubmitOverrideParameters.ToSubmit.SetSubtype<FString>(Identifier);
+
+		FSubmitOverrideReply SubmitOverrideReply = ISourceControlWindowsModule::Get().CanSubmitOverrideDelegate.Execute(SubmitOverrideParameters, OutFailureMessage);
+
+		switch (SubmitOverrideReply)
+		{
+		case FSubmitOverrideReply::Handled:
+			return true;
+		case FSubmitOverrideReply::Error:
+			return false;
+
+			//////////////////////////////////////////////////////////
+		case FSubmitOverrideReply::ProviderNotSupported:
+		default:
+			// continue default flow
+			break;
+		}
+	}
+
+	if (Changelist->GetShelvedFilesStatesNum() > 0)
 	{
 		if (OutFailureMessage)
 		{
@@ -2623,13 +2702,13 @@ void SSourceControlChangelistsWidget::OnValidateChangelist()
 
 	Info.ExpireDuration = 8.0f;
 	Info.HyperlinkText = LOCTEXT("SCC_Validation_ShowLog", "Show Message Log");
-	Info.Hyperlink = FSimpleDelegate::CreateLambda([]() { FMessageLog("SourceControl").Open(EMessageSeverity::Info, true); });
+	Info.Hyperlink = FSimpleDelegate::CreateLambda([]() { FMessageLog("AssetCheck").Open(EMessageSeverity::Info, true); });
 
 	TSharedPtr<SNotificationItem> Notification = FSlateNotificationManager::Get().AddNotification(Info);
 	Notification->SetCompletionState(bValidationResult ? SNotificationItem::CS_Success : SNotificationItem::CS_Fail);
 }
 
-bool SSourceControlChangelistsWidget::CanValidateChangelist()
+bool SSourceControlChangelistsWidget::CanValidateChangelist() const
 {
 	FSourceControlChangelistStatePtr Changelist = GetCurrentChangelistState();
 	return Changelist != nullptr && Changelist->GetFilesStatesNum() > 0;
@@ -3050,12 +3129,20 @@ TSharedPtr<SWidget> SSourceControlChangelistsWidget::OnOpenContextMenu()
 				GetSelectedFiles(SelectedFiles, SelectedFiles);
 				
 				TArray<FString> PackageNames;
+				TArray<FString> PackageNamesToCheckout;
 				for (const FString& Filename : SelectedFiles)
 				{
-					PackageNames.Add(UPackageTools::FilenameToPackageName(Filename));
+					FString PackageName = UPackageTools::FilenameToPackageName(Filename);
+					PackageNames.Add(PackageName);
+
+					// If source control is disabled and the file does not exist then don't try to checkout.
+					if (PackageHelper.UseSourceControl() || IPlatformFile::GetPlatformPhysical().FileExists(*Filename))
+					{
+						PackageNamesToCheckout.Add(PackageName);
+					}
 				}
 				
-				if (!PackageHelper.Checkout(PackageNames))
+				if (!PackageHelper.Checkout(PackageNamesToCheckout))
 				{
 					return;
 				}
@@ -3101,7 +3188,7 @@ TSharedPtr<SWidget> SSourceControlChangelistsWidget::OnOpenContextMenu()
 		Section.AddMenuEntry(
 			"SubmitChangelist",
 			LOCTEXT("SourceControl_SubmitChangelist", "Submit Changelist..."),
-			LOCTEXT("SourceControl_SubmitChangeslit_Tooltip", "Submits a changelist"),
+			{ this, &SSourceControlChangelistsWidget::GetCanSubmitChangelistToolTip },
 			FSlateIcon(),
 			FUIAction(
 				FExecuteAction::CreateSP(this, &SSourceControlChangelistsWidget::OnSubmitChangelist),
@@ -3595,7 +3682,7 @@ FReply SSourceControlChangelistsWidget::OnUnsavedAssetsDragged(const FGeometry& 
 			if (InTreeItem->GetTreeItemType() == IChangelistTreeItem::OfflineFile)
 			{
 				TSharedRef<FOfflineFileTreeItem> FileTreeItem = StaticCastSharedRef<FOfflineFileTreeItem>(InTreeItem.ToSharedRef());
-				Operation->OfflineFiles.Emplace(FileTreeItem->GetFilename());
+				Operation->OfflineFiles.Emplace(FileTreeItem->GetFullPathname());
 			}
 		}
 
@@ -3630,14 +3717,9 @@ void SSourceControlChangelistsWidget::OnGetChangelistChildren(FChangelistTreeIte
 
 void SSourceControlChangelistsWidget::OnItemDoubleClicked(TSharedPtr<IChangelistTreeItem> Item)
 {
-	if (Item->GetTreeItemType() == IChangelistTreeItem::OfflineFile)
+	if (Item->GetTreeItemType() == IChangelistTreeItem::File || Item->GetTreeItemType() == IChangelistTreeItem::OfflineFile)
 	{
-		const FString& Filename = StaticCastSharedPtr<FOfflineFileTreeItem>(Item)->GetFilename();
-		ISourceControlWindowsModule::Get().OnChangelistFileDoubleClicked().Broadcast(Filename);
-	}
-	else if (Item->GetTreeItemType() == IChangelistTreeItem::File)
-	{
-		const FString& Filename = StaticCastSharedPtr<FFileTreeItem>(Item)->FileState->GetFilename();
+		const FString& Filename = StaticCastSharedPtr<IFileViewTreeItem>(Item)->GetFullPathname();
 		ISourceControlWindowsModule::Get().OnChangelistFileDoubleClicked().Broadcast(Filename);
 	}
 	else if (Item->GetTreeItemType() == IChangelistTreeItem::Changelist)

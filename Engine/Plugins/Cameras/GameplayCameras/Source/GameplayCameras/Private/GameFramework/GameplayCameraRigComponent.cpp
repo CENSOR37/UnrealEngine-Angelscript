@@ -2,10 +2,14 @@
 
 #include "GameFramework/GameplayCameraRigComponent.h"
 
+#include "Build/CameraAssetBuilder.h"
+#include "Build/CameraBuildLog.h"
 #include "Core/CameraAsset.h"
 #include "Core/CameraRigAsset.h"
 #include "Directors/SingleCameraDirector.h"
+#include "GameFramework/Actor.h"  // IWYU pragma: keep
 #include "GameplayCamerasDelegates.h"
+#include "Misc/EngineVersionComparison.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(GameplayCameraRigComponent)
 
@@ -46,26 +50,62 @@ UCameraAsset* UGameplayCameraRigComponent::GetCameraAsset()
 	{
 		USingleCameraDirector* SingleDirector = NewObject<USingleCameraDirector>(this, TEXT("GeneratedCameraDirector"), RF_Transient);
 		SingleDirector->CameraRig = CameraRigReference.GetCameraRig();
+		if (!SingleDirector->CameraRig)
+		{
+			UE_LOG(LogCameraSystem, Warning, 
+					TEXT("No camera rig specified on Gameplay Camera component '%s.%s', using a placeholder one."),
+					*GetNameSafe(GetOwner()), *GetNameSafe(this));
+
+			UCameraRigAsset* PlaceholderCameraRig = NewObject<UCameraRigAsset>();
+			SingleDirector->CameraRig = PlaceholderCameraRig;
+		}
 
 		GeneratedCameraAsset = NewObject<UCameraAsset>(this, TEXT("GeneratedCameraAsset"), RF_Transient);
 		GeneratedCameraAsset->SetCameraDirector(SingleDirector);
 
-		GeneratedCameraAsset->BuildCamera();
+		ensure(!bIsBuildingGeneratedCameraAsset);
+		BuildGeneratedCamera();
+		OnCameraRigAssetBuiltImpl();
 	}
 
 	return GeneratedCameraAsset;
 }
 
-bool UGameplayCameraRigComponent::OnValidateCameraEvaluationContextActivation()
+void UGameplayCameraRigComponent::BuildGeneratedCamera()
 {
-	const bool bIsValid = CameraRigReference.IsValid();
-	if (!bIsValid && !IsEditorWorld())
+	using namespace UE::Cameras;
+
+	if (GeneratedCameraAsset)
 	{
-		FFrame::KismetExecutionMessage(
-				TEXT("Can't activate gameplay camera rig component: no camera rig asset was set!"),
-				ELogVerbosity::Error);
+		TGuardValue<bool> ReentrancyGuard(bIsBuildingGeneratedCameraAsset, true);
+
+		// Build only the camera asset, not the referenced camera rigs... there's only one camera rig
+		// in this camera (ours) and it was just built, that's why we're in this callback in the
+		// first place.
+		const bool bBuildReferencedAssets = false;
+
+		FCameraBuildLog BuildLog;
+		BuildLog.SetForwardMessagesToLogging(true);
+		FCameraAssetBuilder Builder(BuildLog);
+		Builder.BuildCamera(GeneratedCameraAsset, bBuildReferencedAssets);
 	}
-	return bIsValid;
+}
+
+void UGameplayCameraRigComponent::OnCameraRigAssetBuiltImpl()
+{
+	using namespace UE::Cameras;
+
+	CameraRigReference.RebuildParametersIfNeeded();
+	if (HasCameraEvaluationContext())
+	{
+#if WITH_EDITOR
+		const UCameraRigAsset* CameraRigAsset = CameraRigReference.GetCameraRig();
+		const FCameraObjectAllocationInfo& AllocationInfo = CameraRigAsset->AllocationInfo;
+		ReinitializeCameraEvaluationContext(AllocationInfo.VariableTableInfo, AllocationInfo.ContextDataTableInfo);
+#endif  // WITH_EDITOR
+
+		UpdateCameraEvaluationContext(true);
+	}
 }
 
 void UGameplayCameraRigComponent::OnUpdateCameraEvaluationContext(bool bForceApplyParameterOverrides)
@@ -74,8 +114,36 @@ void UGameplayCameraRigComponent::OnUpdateCameraEvaluationContext(bool bForceApp
 
 	FCameraNodeEvaluationResult& InitialResult = GetEvaluationContext()->GetInitialResult();
 
-	const bool bApplyDrivenParametersOnly = !bForceApplyParameterOverrides;
-	CameraRigReference.ApplyParameterOverrides(InitialResult, bApplyDrivenParametersOnly);
+	if (bForceApplyParameterOverrides)
+	{
+		CameraRigReference.ApplyParameterOverrides(InitialResult, false);
+	}
+#if UE_VERSION_OLDER_THAN(5,7,0)
+	// Before 5.7.0, we don't have a notify callback from Sequencer to know that it's animating parameters,
+	// so we need to always re-apply values.
+	else
+	{
+		CameraRigReference.ApplyParameterOverrides(CachedParameterOverrides, InitialResult);
+	}
+
+	CachedParameterOverrides = CameraRigReference.GetParameters();
+#endif  // pre-5.7.0
+}
+
+void UGameplayCameraRigComponent::NotifyChangeCameraRigReference()
+{
+	using namespace UE::Cameras;
+
+	if (HasCameraEvaluationContext())
+	{
+		// Sequencer animated some of our parameters... look for those whose value changed, compared to our
+		// cached parameter bag, and re-apply them to the evaluation context.
+		// TODO: This isn't a very efficient process, but it's unclear how to reconcile the reference's parameters struct
+		//		 with the evaluation context's variable/context-data tables.
+		FCameraNodeEvaluationResult& InitialResult = GetEvaluationContext()->GetInitialResult();
+		CameraRigReference.ApplyParameterOverrides(CachedParameterOverrides, InitialResult);
+		CachedParameterOverrides = CameraRigReference.GetParameters();
+	}
 }
 
 #if WITH_EDITOR
@@ -91,18 +159,9 @@ void UGameplayCameraRigComponent::OnCameraRigAssetBuilt(const UCameraRigAsset* I
 
 	// If our camera rig asset was just built, it may have some new parameters. We need to rebuild
 	// our variable table and context data table, and re-apply overrides.
-	if (GeneratedCameraAsset)
-	{
-		TGuardValue<bool> ReentrancyGuard(bIsBuildingGeneratedCameraAsset, true);
-		GeneratedCameraAsset->BuildCamera();
-	}
-	CameraRigReference.RebuildParametersIfNeeded();
-	if (HasCameraEvaluationContext())
-	{
-		const FCameraObjectAllocationInfo& AllocationInfo = InCameraRigAsset->AllocationInfo;
-		ReinitializeCameraEvaluationContext(AllocationInfo.VariableTableInfo, AllocationInfo.ContextDataTableInfo);
-		UpdateCameraEvaluationContext(true);
-	}
+	BuildGeneratedCamera();
+	
+	OnCameraRigAssetBuiltImpl();
 }
 
 void UGameplayCameraRigComponent::PostEditChangeProperty( struct FPropertyChangedEvent& PropertyChangedEvent)

@@ -4,11 +4,45 @@
 
 #include "Misc/StringBuilder.h"
 
+#include "Containers/Array.h"
+#include "Containers/Set.h"
 #include "Containers/UnrealString.h"
 #include "String/Find.h"
 #include "TestHarness.h"
 
 #include <catch2/generators/catch_generators.hpp>
+
+namespace UE::Core::Private
+{
+
+template <typename T>
+	requires requires (FStringBuilderBase& Builder, const T& Value) { Builder << Value; }
+struct TAppendable
+{
+	T Value{};
+
+	inline bool operator==(const TAppendable& Other) const
+		requires requires (const T& V) { V == V; }
+	{
+		return Value == Other.Value;
+	}
+
+	friend uint32 GetTypeHash(const TAppendable& Appendable)
+		requires requires (const T& V) { GetTypeHash(V); }
+	{
+		return GetTypeHash(Appendable.Value);
+	}
+
+	friend FStringBuilderBase& operator<<(FStringBuilderBase& Builder, const TAppendable& Appendable)
+	{
+		return Builder << Appendable.Value;
+	}
+};
+
+template <typename T> TAppendable(const T&) -> TAppendable<T>;
+template <typename T> TAppendable(T&&) -> TAppendable<T>;
+
+} // UE::Core::Private
 
 TEST_CASE("Core::String::StringBuilder", "[Core][String][Smoke]")
 {
@@ -36,6 +70,7 @@ TEST_CASE("Core::String::StringBuilder", "[Core][String][Smoke]")
 		FStringBuilderBase Builder;
 		CHECK(Builder.Len() == 0);
 		CHECK(Builder == TEXTVIEW(""));
+		CHECK(**Builder == TEXT('\0'));
 	}
 
 	SECTION("Empty with Buffer")
@@ -51,6 +86,8 @@ TEST_CASE("Core::String::StringBuilder", "[Core][String][Smoke]")
 		Builder.AppendChar(TEXT('A'));
 		CHECK(Builder.Len() == 1);
 		CHECK(Builder == TEXTVIEW("A"));
+		CHECK_FALSE(Builder.GetData() == FStringBuilderBase().GetData());
+		CHECK(**Builder == TEXT('A'));
 	}
 
 	SECTION("Append Char")
@@ -281,6 +318,50 @@ TEST_CASE("Core::String::StringBuilder", "[Core][String][Smoke]")
 		// Remove start
 		Builder.RemoveAt(0, 2);
 		CHECK(Builder == ANSITEXTVIEW(""));
+	}
+
+	SECTION("Join")
+	{
+		using namespace UE::Core::Private;
+
+		TStringBuilder<64> Builder;
+		Builder.Join(TArray<TAppendable<int32>>{{1}, {2}, {3}}, TAppendable{", "});
+		CHECK(Builder == TEXTVIEW("1, 2, 3"));
+
+		Builder.Reset();
+		Builder.Join(TSet<TAppendable<int32>>{{1}, {2}, {3}}, TAppendable{", "});
+		CHECK(Builder == TEXTVIEW("1, 2, 3"));
+	}
+
+	SECTION("JoinQuoted")
+	{
+		using namespace UE::Core::Private;
+
+		TStringBuilder<64> Builder;
+		Builder.JoinQuoted(TArray<TAppendable<int32>>{{1}, {2}, {3}}, TAppendable{", "}, TAppendable{'"'});
+		CHECK(Builder == TEXTVIEW(R"("1", "2", "3")"));
+
+		Builder.Reset();
+		Builder.JoinQuoted(TSet<TAppendable<int32>>{{1}, {2}, {3}}, TAppendable{", "}, TAppendable{'"'});
+		CHECK(Builder == TEXTVIEW(R"("1", "2", "3")"));
+	}
+
+	SECTION("Appendf")
+	{
+		TStringBuilder<64> Builder;
+		const TCHAR* HexDigits = TEXT("0123456789abcdef");
+		Builder.Appendf(TEXT("%s%s%s%s%s%s%s%s"), HexDigits, HexDigits, HexDigits, HexDigits, HexDigits, HexDigits, HexDigits, HexDigits);
+		CHECK(Builder == TEXTVIEW("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"));
+	}
+
+	SECTION("NullTerminator")
+	{
+		// Validate that space for a null terminator is only allocated when null termination is requested.
+		TStringBuilder<16> Builder;
+		const TCHAR* ExpectedData = Builder.GetData();
+		Builder.Append(TEXTVIEW("0123456789abcdef"));
+		CHECK(Builder.GetData() == ExpectedData);
+		CHECK_FALSE(*Builder == ExpectedData);
 	}
 }
 

@@ -1135,7 +1135,7 @@ namespace UE::Niagara::TraversalCache::StackGraphUtilities
 void FNiagaraStackGraphUtilities::GetStackFunctionInputs(const UNiagaraNodeFunctionCall& FunctionCallNode, TArray<FNiagaraVariable>& OutInputVariables, TSet<FNiagaraVariable>& OutHiddenVariables, FCompileConstantResolver ConstantResolver, ENiagaraGetStackFunctionInputPinsOptions Options, bool bIgnoreDisabled)
 {
 	SCOPE_CYCLE_COUNTER(STAT_NiagaraEditor_StackGraphUtilities_GetStackFunctionInputs);
-	if (GbEnableTraversalCache == 0)
+	if (GbNiagaraEnableTraversalCache == 0)
 	{
 		GetStackFunctionInputsLegacy(FunctionCallNode, OutInputVariables, OutHiddenVariables, ConstantResolver, Options, bIgnoreDisabled);
 	}
@@ -1152,7 +1152,7 @@ void FNiagaraStackGraphUtilities::GetStackFunctionInputs(const UNiagaraNodeFunct
 void FNiagaraStackGraphUtilities::GetStackFunctionInputs(const UNiagaraNodeFunctionCall& FunctionCallNode, TArray<FNiagaraVariable>& OutInputVariables, FCompileConstantResolver ConstantResolver, ENiagaraGetStackFunctionInputPinsOptions Options, bool bIgnoreDisabled)
 {
 	SCOPE_CYCLE_COUNTER(STAT_NiagaraEditor_StackGraphUtilities_GetStackFunctionInputs);
-	if (GbEnableTraversalCache == 0)
+	if (GbNiagaraEnableTraversalCache == 0)
 	{
 		GetStackFunctionInputsLegacy(FunctionCallNode, OutInputVariables, ConstantResolver, Options, bIgnoreDisabled);
 	}
@@ -1173,7 +1173,7 @@ void FNiagaraStackGraphUtilities::GetStackFunctionInputs(
 	ENiagaraGetStackFunctionInputPinsOptions Options, bool bIgnoreDisabled)
 {
 	SCOPE_CYCLE_COUNTER(STAT_NiagaraEditor_StackGraphUtilities_GetStackFunctionInputs);
-	if (GbEnableTraversalCache == 0)
+	if (GbNiagaraEnableTraversalCache == 0)
 	{
 		GetStackFunctionInputsLegacy(FunctionCallNode, OutInputVariables, Options, bIgnoreDisabled);
 	}
@@ -1729,7 +1729,7 @@ void FNiagaraStackGraphUtilities::GetStackFunctionStaticSwitchPinsLegacy(const U
 void FNiagaraStackGraphUtilities::GetStackFunctionStaticSwitchPins(const UNiagaraNodeFunctionCall& FunctionCallNode, TArray<UEdGraphPin*>& OutInputPins, TSet<UEdGraphPin*>& OutHiddenPins, FCompileConstantResolver& ConstantResolver)
 {
 	SCOPE_CYCLE_COUNTER(STAT_NiagaraEditor_StackGraphUtilities_GetStackFunctionStaticSwitchPins);
-	if (GbEnableTraversalCache == 0)
+	if (GbNiagaraEnableTraversalCache == 0)
 	{
 		GetStackFunctionStaticSwitchPinsLegacy(FunctionCallNode, OutInputPins, OutHiddenPins, ConstantResolver);
 	}
@@ -4457,31 +4457,40 @@ void FNiagaraStackGraphUtilities::GetEmitterHandleAndCompiledScriptsForStackNode
 		}
 		else
 		{
-			OutEmitterHandle = OwningSystem.GetEmitterHandles().FindByPredicate([&StackNode](const FNiagaraEmitterHandle& EmitterHandle)
+			OutEmitterHandle = OwningSystem.GetEmitterHandles().FindByPredicate(
+				[&StackNode](const FNiagaraEmitterHandle& EmitterHandle)
 				{
-					return CastChecked<UNiagaraScriptSource>(EmitterHandle.GetEmitterData()->GraphSource)->NodeGraph == StackNode.GetNiagaraGraph();
-				});
+					FVersionedNiagaraEmitterData* EmitterData = EmitterHandle.GetEmitterData();
+					UNiagaraScriptSource* ScriptSource = EmitterData && EmitterData->GraphSource ? CastChecked<UNiagaraScriptSource>(EmitterData->GraphSource) : nullptr;
+					return ScriptSource ? ScriptSource->NodeGraph == StackNode.GetNiagaraGraph() : false;
+				}
+			);
 
 			if (OutEmitterHandle != nullptr)
 			{
 				switch (OutputNode->GetUsage())
 				{
-				case ENiagaraScriptUsage::EmitterSpawnScript:
-					OutCompiledScripts.Add(OwningSystem.GetSystemSpawnScript());
-					break;
-				case ENiagaraScriptUsage::EmitterUpdateScript:
-					OutCompiledScripts.Add(OwningSystem.GetSystemUpdateScript());
-					break;
-				case ENiagaraScriptUsage::ParticleSpawnScript:
-				case ENiagaraScriptUsage::ParticleUpdateScript:
-				case ENiagaraScriptUsage::ParticleEventScript:
-				case ENiagaraScriptUsage::ParticleSimulationStageScript:
-					OutCompiledScripts.Add(OutEmitterHandle->GetEmitterData()->GetScript(OutputNode->GetUsage(), OutputNode->GetUsageId()));
-					if (OutEmitterHandle->GetEmitterData()->SimTarget == ENiagaraSimTarget::GPUComputeSim)
+					case ENiagaraScriptUsage::EmitterSpawnScript:
+						OutCompiledScripts.Add(OwningSystem.GetSystemSpawnScript());
+						break;
+					case ENiagaraScriptUsage::EmitterUpdateScript:
+						OutCompiledScripts.Add(OwningSystem.GetSystemUpdateScript());
+						break;
+					case ENiagaraScriptUsage::ParticleSpawnScript:
+					case ENiagaraScriptUsage::ParticleUpdateScript:
+					case ENiagaraScriptUsage::ParticleEventScript:
+					case ENiagaraScriptUsage::ParticleSimulationStageScript:
 					{
-						OutCompiledScripts.Add(OutEmitterHandle->GetEmitterData()->GetScript(ENiagaraScriptUsage::ParticleGPUComputeScript, FGuid()));
+						if ( FVersionedNiagaraEmitterData* EmitterData = OutEmitterHandle->GetEmitterData() )
+						{
+							OutCompiledScripts.Add(EmitterData->GetScript(OutputNode->GetUsage(), OutputNode->GetUsageId()));
+							if (EmitterData->SimTarget == ENiagaraSimTarget::GPUComputeSim)
+							{
+								OutCompiledScripts.Add(EmitterData->GetScript(ENiagaraScriptUsage::ParticleGPUComputeScript, FGuid()));
+							}
+						}
+						break;
 					}
-					break;
 				}
 			}
 		}

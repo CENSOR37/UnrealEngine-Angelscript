@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "InputCoreTypes.h"
 #include "Materials/Material.h"
+#include "Algo/Transform.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInstanceConstant.h"
 #include "EngineUtils.h"
@@ -113,16 +114,20 @@ public:
 			return false;
 		}
 
-		if (!EdMode->CanEditTargetLayer())
+		if (!EdMode->CanEditSelectedTargetLayer())
 		{
 			return false;
 		}
 
 		for (const ULandscapeComponent* Component : InAffectedComponents)
 		{
-			const ALandscapeProxy* LandscapeProxy = Component->GetLandscapeProxy();
-			const ULandscapeLayerInfoObject* LayerInfo = EdMode->CurrentToolTarget.LayerInfo.Get();
+			const ALandscapeProxy* LandscapeProxy = Component ? Component->GetLandscapeProxy() : nullptr;
+			if (Component == nullptr || LandscapeProxy == nullptr)
+			{
+				return false;
+			}
 
+			const ULandscapeLayerInfoObject* LayerInfo = EdMode->CurrentToolTarget.LayerInfo.Get();
 			if (((EdMode->CurrentToolTarget.TargetType == ELandscapeToolTargetType::Weightmap) || (EdMode->CurrentToolTarget.TargetType == ELandscapeToolTargetType::Visibility))
 				&& (EdMode->UISettings->PaintingRestriction != ELandscapeLayerPaintingRestriction::None))
 			{
@@ -183,14 +188,10 @@ public:
 			bHasUnloadedComponents = LandscapeInfo->HasUnloadedComponentsInRegion(Bounds.Min.X, Bounds.Min.Y, Bounds.Max.X - 1, Bounds.Max.Y - 1);
 		}
 		
+		// Store components from the previous tick
 		TSet<ULandscapeComponent*> PreviousComponents;
-		for (TWeakObjectPtr<ULandscapeComponent> BrushMaterialComponent : BrushMaterialComponents)
-		{
-			if (ULandscapeComponent* Component = BrushMaterialComponent.Get())
-			{
-				PreviousComponents.Add(Component);
-			}
-		}
+		PreviousComponents.Reserve(BrushMaterialComponents.Num());
+		Algo::TransformIf(BrushMaterialComponents, PreviousComponents, [](TWeakObjectPtr<ULandscapeComponent> Component) { return Component.IsValid(); }, [](TWeakObjectPtr<ULandscapeComponent> Component) { return Component.Get(); });
 
 		// We're dealing with weak object ptrs. Now is a good time to remove the null entries (weak pointers can be invalidated) from our containers if any : 
 		// First, remove all components (the map's keys) that might have become stale (the map's value are also weak object ptrs to materials but they will be handled right after) :
@@ -252,12 +253,8 @@ public:
 			AddedComponent->UpdateEditToolRenderData();
 		}
 
-		BrushMaterialComponents.Empty();
-		for (ULandscapeComponent* BrushMaterialComponent : NewComponents)
-		{
-			BrushMaterialComponents.Add(TWeakObjectPtr<ULandscapeComponent>(BrushMaterialComponent));
-		}
-
+		BrushMaterialComponents.Empty(NewComponents.Num());
+		Algo::Transform(NewComponents, BrushMaterialComponents, [](ULandscapeComponent* Component) { return TWeakObjectPtr<ULandscapeComponent>(Component); });
 
 		// Set params for brush material.
 		FVector WorldLocation = Proxy->LandscapeActorToWorld().TransformPosition(FVector(LastMousePosition.X, LastMousePosition.Y, 0));
@@ -326,59 +323,64 @@ public:
 			InteractorPositions = InInteractorPositions;
 		}
 
-		FIntRect InclusiveBounds;
+		FIntRect ExclusiveBounds;
 		for (const FLandscapeToolInteractorPosition& InteractorPosition : InteractorPositions)
 		{
-			FIntRect SpotInclusiveBounds;
-			SpotInclusiveBounds.Min.X = FMath::FloorToInt32(InteractorPosition.Position.X - TotalRadius);
-			SpotInclusiveBounds.Min.Y = FMath::FloorToInt32(InteractorPosition.Position.Y - TotalRadius);
-			SpotInclusiveBounds.Max.X = FMath::CeilToInt32(InteractorPosition.Position.X + TotalRadius);
-			SpotInclusiveBounds.Max.Y = FMath::CeilToInt32(InteractorPosition.Position.Y + TotalRadius);
+			FIntRect SpotExclusiveBounds;
+			SpotExclusiveBounds.Min.X = FMath::FloorToInt32(InteractorPosition.Position.X - TotalRadius);
+			SpotExclusiveBounds.Min.Y = FMath::FloorToInt32(InteractorPosition.Position.Y - TotalRadius);
+			SpotExclusiveBounds.Max.X = FMath::CeilToInt32(InteractorPosition.Position.X + TotalRadius) + 1;
+			SpotExclusiveBounds.Max.Y = FMath::CeilToInt32(InteractorPosition.Position.Y + TotalRadius) + 1;
 
-			if (InclusiveBounds.IsEmpty())
+			if (ExclusiveBounds.IsEmpty())
 			{
-				InclusiveBounds = SpotInclusiveBounds;
+				ExclusiveBounds = SpotExclusiveBounds;
 			}
 			else
 			{
-				InclusiveBounds.Min = InclusiveBounds.Min.ComponentMin(SpotInclusiveBounds.Min);
-				InclusiveBounds.Max = InclusiveBounds.Max.ComponentMax(SpotInclusiveBounds.Max);
+				ExclusiveBounds.Union(SpotExclusiveBounds);
 			}
 		}
 
-		// Clamp to landscape bounds
+		// Clamp to landscape bounds.  GetLandscapeExtent provides inclusive bounds.
 		int32 MinX, MaxX, MinY, MaxY;
 		if (!ensure(LandscapeInfo->GetLandscapeExtent(MinX, MinY, MaxX, MaxY)))
 		{
 			// Landscape has no components somehow
 			return FLandscapeBrushData();
 		}
-		InclusiveBounds.Clip(FIntRect(MinX, MinY, MaxX, MaxY));
+		// Clip using exclusive bounds so we can detect empty result.
+		ExclusiveBounds.Clip(FIntRect(MinX, MinY, MaxX + 1, MaxY + 1));
+		if (ExclusiveBounds.Area() <= 0)
+		{
+			// Brush is completely outside the landscape extent
+			return FLandscapeBrushData();
+		}
 
 		// check if region to be modified overlaps with an unloaded component
-		// TODO [chris.tchou] : The +1 shouldn't be necessary, but without it, edges can be modified by the brush. Possibly a bug in the brush apply code.
-		bool bHasUnloadedComponents = LandscapeInfo->HasUnloadedComponentsInRegion(InclusiveBounds.Min.X, InclusiveBounds.Min.Y, InclusiveBounds.Max.X+1, InclusiveBounds.Max.Y+1);
+		// TODO [chris.tchou] : The exclusive bounds here (InclusiveMax+1) shouldn't be necessary since the code looks like it expects inclusive values.  Without it, edges can be modified by the brush. Possibly a bug in the brush apply code.
+		bool bHasUnloadedComponents = LandscapeInfo->HasUnloadedComponentsInRegion(ExclusiveBounds.Min.X, ExclusiveBounds.Min.Y, ExclusiveBounds.Max.X, ExclusiveBounds.Max.Y);
 		if (bHasUnloadedComponents)
 		{
 			return FLandscapeBrushData();
 		}
 
-		// FLandscapeBrushData requires exclusive bounds : 
-		FLandscapeBrushData BrushData(FIntRect(InclusiveBounds.Min, InclusiveBounds.Max + 1));
+		FLandscapeBrushData BrushData(ExclusiveBounds);
 
 		for (const FLandscapeToolInteractorPosition& InteractorPosition : InteractorPositions)
 		{
-			FIntRect SpotInclusiveBounds;
-			SpotInclusiveBounds.Min.X = FMath::Max(FMath::FloorToInt32(InteractorPosition.Position.X - TotalRadius), InclusiveBounds.Min.X);
-			SpotInclusiveBounds.Min.Y = FMath::Max(FMath::FloorToInt32(InteractorPosition.Position.Y - TotalRadius), InclusiveBounds.Min.Y);
-			SpotInclusiveBounds.Max.X = FMath::Min(FMath::CeilToInt32(InteractorPosition.Position.X + TotalRadius), InclusiveBounds.Max.X);
-			SpotInclusiveBounds.Max.Y = FMath::Min(FMath::CeilToInt32(InteractorPosition.Position.Y + TotalRadius), InclusiveBounds.Max.Y);
+			FIntRect SpotExclusiveBounds;
+			SpotExclusiveBounds.Min.X = FMath::FloorToInt32(InteractorPosition.Position.X - TotalRadius);
+			SpotExclusiveBounds.Min.Y = FMath::FloorToInt32(InteractorPosition.Position.Y - TotalRadius);
+			SpotExclusiveBounds.Max.X = FMath::CeilToInt32(InteractorPosition.Position.X + TotalRadius) + 1;
+			SpotExclusiveBounds.Max.Y = FMath::CeilToInt32(InteractorPosition.Position.Y + TotalRadius) + 1;
+			SpotExclusiveBounds.Clip(ExclusiveBounds);
 
-			for (int32 Y = SpotInclusiveBounds.Min.Y; Y <= SpotInclusiveBounds.Max.Y; Y++)
+			for (int32 Y = SpotExclusiveBounds.Min.Y; Y < SpotExclusiveBounds.Max.Y; Y++)
 			{
 				float* Scanline = BrushData.GetDataPtr(FIntPoint(0, Y));
 
-				for (int32 X = SpotInclusiveBounds.Min.X; X <= SpotInclusiveBounds.Max.X; X++)
+				for (int32 X = SpotExclusiveBounds.Min.X; X < SpotExclusiveBounds.Max.X; X++)
 				{
 					float PrevAmount = Scanline[X];
 					if (PrevAmount < 1.0f)
@@ -424,7 +426,7 @@ class FLandscapeBrushComponent : public FLandscapeBrush
 {
 	using Super = FLandscapeBrush;
 
-	TSet<TObjectPtr<ULandscapeComponent>> BrushMaterialComponents;
+	TSet<TWeakObjectPtr<ULandscapeComponent>, TWeakObjectPtrSetKeyFuncs<TWeakObjectPtr<ULandscapeComponent>>> BrushMaterialComponents;
 
 	virtual const TCHAR* GetBrushName() override { return TEXT("Component"); }
 	virtual FText GetDisplayName() override { return NSLOCTEXT("UnrealEd", "LandscapeMode_Brush_Component", "Component"); };
@@ -448,7 +450,6 @@ public:
 	// FGCObject interface
 	virtual void AddReferencedObjects(FReferenceCollector& Collector) override
 	{
-		Collector.AddReferencedObjects(BrushMaterialComponents);
 		Collector.AddReferencedObject(BrushMaterial);
 	}
 
@@ -475,7 +476,7 @@ public:
 
 	virtual void Tick(FEditorViewportClient* ViewportClient, float DeltaTime) override
 	{
-		TSet<ULandscapeComponent*> NewComponents;
+		TSet<TWeakObjectPtr<ULandscapeComponent>, TWeakObjectPtrSetKeyFuncs<TWeakObjectPtr<ULandscapeComponent>>> NewComponents;
 
 		// Adjusting the brush may use the same keybind as moving the camera as they can be user-set, so we need this second check.
 		if (!ViewportClient->IsMovingCamera() || EdMode->IsAdjustingBrush(ViewportClient))
@@ -516,26 +517,29 @@ public:
 				}
 
 				// Set brush material for components in new region
-				for (ULandscapeComponent* NewComponent : NewComponents)
+				for (TWeakObjectPtr<ULandscapeComponent> NewComponent : NewComponents)
 				{
-					NewComponent->EditToolRenderData.ToolMaterial = BrushMaterial;
-					NewComponent->UpdateEditToolRenderData();
+					if (NewComponent.IsValid())
+					{
+						NewComponent->EditToolRenderData.ToolMaterial = BrushMaterial;
+						NewComponent->UpdateEditToolRenderData();
+					}
 				}
 			}
 		}
 
 		// Remove the material from any old components that are no longer in the region
-		TSet<ULandscapeComponent*> RemovedComponents = ObjectPtrDecay(BrushMaterialComponents).Difference(NewComponents);
-		for (ULandscapeComponent* RemovedComponent : RemovedComponents)
+		TSet<TWeakObjectPtr<ULandscapeComponent>, TWeakObjectPtrSetKeyFuncs<TWeakObjectPtr<ULandscapeComponent>>> RemovedComponents = BrushMaterialComponents.Difference(NewComponents);
+		for (TWeakObjectPtr<ULandscapeComponent> RemovedComponent : RemovedComponents)
 		{
-			if (RemovedComponent != nullptr)
+			if (RemovedComponent.IsValid())
 			{
 				RemovedComponent->EditToolRenderData.ToolMaterial = nullptr;
 				RemovedComponent->UpdateEditToolRenderData();
 			}
 		}
 
-		BrushMaterialComponents = ObjectPtrWrap(MoveTemp(NewComponents));
+		BrushMaterialComponents = MoveTemp(NewComponents);
 	}
 
 	virtual void MouseMove(float LandscapeX, float LandscapeY) override
@@ -578,9 +582,9 @@ public:
 			}
 
 			// Get extent for all components
-			for (ULandscapeComponent* Component : BrushMaterialComponents)
+			for (TWeakObjectPtr<ULandscapeComponent> Component : BrushMaterialComponents)
 			{
-				if (ensure(Component))
+				if (ensure(Component.IsValid()))
 				{
 					Component->GetComponentExtent(ExclusiveBounds.Min.X, ExclusiveBounds.Min.Y, ExclusiveBounds.Max.X, ExclusiveBounds.Max.Y);
 				}
@@ -637,7 +641,7 @@ class FLandscapeBrushGizmo : public FLandscapeBrush
 {
 	using Super = FLandscapeBrush;
 
-	TSet<TObjectPtr<ULandscapeComponent>> BrushMaterialComponents;
+	TSet<TWeakObjectPtr<ULandscapeComponent>, TWeakObjectPtrSetKeyFuncs<TWeakObjectPtr<ULandscapeComponent>>> BrushMaterialComponents;
 
 	const TCHAR* GetBrushName() override { return TEXT("Gizmo"); }
 	virtual FText GetDisplayName() override { return NSLOCTEXT("UnrealEd", "LandscapeMode_Brush_Gizmo", "Gizmo"); };
@@ -658,7 +662,6 @@ public:
 	// FGCObject interface
 	virtual void AddReferencedObjects(FReferenceCollector& Collector) override
 	{
-		Collector.AddReferencedObjects(BrushMaterialComponents);
 		Collector.AddReferencedObject(BrushMaterial);
 	}
 
@@ -667,7 +670,7 @@ public:
 	virtual void EnterBrush() override
 	{
 		// Make sure gizmo actor is selected
-		ALandscapeGizmoActiveActor* Gizmo = EdMode->CurrentGizmoActor.Get();
+		ALandscapeGizmoActiveActor* Gizmo = EdMode->UISettings->CurrentGizmoActor.Get();
 		if (Gizmo)
 		{
 			GEditor->SelectNone(false, true);
@@ -692,11 +695,11 @@ public:
 	{
 		if (GLandscapeEditRenderMode & ELandscapeEditRenderMode::Gizmo || GLandscapeEditRenderMode & ELandscapeEditRenderMode::Select)
 		{
-			ALandscapeGizmoActiveActor* Gizmo = EdMode->CurrentGizmoActor.Get();
+			ALandscapeGizmoActiveActor* Gizmo = EdMode->UISettings->CurrentGizmoActor.Get();
 
-			if (Gizmo && Gizmo->TargetLandscapeInfo && (Gizmo->TargetLandscapeInfo == EdMode->CurrentToolTarget.LandscapeInfo.Get()) && Gizmo->GizmoTexture && Gizmo->GetRootComponent())
+			if (Gizmo && Gizmo->TargetLandscapeInfo.IsValid() && (Gizmo->TargetLandscapeInfo == EdMode->CurrentToolTarget.LandscapeInfo.Get()) && Gizmo->GizmoTexture && Gizmo->GetRootComponent())
 			{
-				ULandscapeInfo* LandscapeInfo = Gizmo->TargetLandscapeInfo;
+				ULandscapeInfo* LandscapeInfo = Gizmo->TargetLandscapeInfo.Get();
 				if (LandscapeInfo && LandscapeInfo->GetLandscapeProxy())
 				{
 					float ScaleXY = static_cast<float>(FMath::Abs(LandscapeInfo->DrawScale.X));
@@ -730,8 +733,8 @@ public:
 						);
 					BrushMaterial->SetVectorParameterValue(FName(TEXT("AlphaScaleBias")), AlphaScaleBias);
 
-					float Angle = static_cast<float>(-EdMode->CurrentGizmoActor->GetActorRotation().Euler().Z * PI / 180.0f);
-					FVector4 LandscapeLocation(EdMode->CurrentGizmoActor->GetActorLocation().X, EdMode->CurrentGizmoActor->GetActorLocation().Y, EdMode->CurrentGizmoActor->GetActorLocation().Z, Angle);
+					float Angle = static_cast<float>(-EdMode->UISettings->CurrentGizmoActor->GetActorRotation().Euler().Z * PI / 180.0f);
+					FVector4 LandscapeLocation(EdMode->UISettings->CurrentGizmoActor->GetActorLocation().X, EdMode->UISettings->CurrentGizmoActor->GetActorLocation().Y, EdMode->UISettings->CurrentGizmoActor->GetActorLocation().Z, Angle);
 
 					BrushMaterial->SetDoubleVectorParameterValue(FName(TEXT("LandscapeLocation")), LandscapeLocation);
 					BrushMaterial->SetTextureParameterValue(FName(TEXT("AlphaTexture")), DataTexture);
@@ -743,18 +746,23 @@ public:
 						NewComponent->UpdateEditToolRenderData();
 					}
 
+					// Convert NewComponents to TWeakObjectPtr TSet
+					TSet<TWeakObjectPtr<ULandscapeComponent>, TWeakObjectPtrSetKeyFuncs<TWeakObjectPtr<ULandscapeComponent>>> NewComponentsWeakSet;
+					NewComponentsWeakSet.Reserve(NewComponents.Num());
+					Algo::Transform(NewComponents, NewComponentsWeakSet, [](ULandscapeComponent* Component) { return TWeakObjectPtr<ULandscapeComponent>(Component); });
+
 					// Remove the material from any old components that are no longer in the region
-					TSet<ULandscapeComponent*> RemovedComponents = ObjectPtrDecay(BrushMaterialComponents).Difference(NewComponents);
-					for (ULandscapeComponent* RemovedComponent : RemovedComponents)
+					TSet<TWeakObjectPtr<ULandscapeComponent>, TWeakObjectPtrSetKeyFuncs<TWeakObjectPtr<ULandscapeComponent>>> RemovedComponents = BrushMaterialComponents.Difference(NewComponentsWeakSet);
+					for (TWeakObjectPtr<ULandscapeComponent> RemovedComponent : RemovedComponents)
 					{
-						if (RemovedComponent != nullptr)
+						if (RemovedComponent.IsValid())
 						{
 							RemovedComponent->EditToolRenderData.GizmoMaterial = nullptr;
 							RemovedComponent->UpdateEditToolRenderData();
 						}
 					}
 
-					BrushMaterialComponents = ObjectPtrWrap(MoveTemp(NewComponents));
+					BrushMaterialComponents = MoveTemp(NewComponentsWeakSet);
 				}
 			}
 		}
@@ -788,7 +796,7 @@ public:
 	virtual FLandscapeBrushData ApplyBrush(const TArray<FLandscapeToolInteractorPosition>& InteractorPositions) override
 	{
 		// Selection Brush only works for 
-		ALandscapeGizmoActiveActor* Gizmo = EdMode->CurrentGizmoActor.Get();
+		ALandscapeGizmoActiveActor* Gizmo = EdMode->UISettings->CurrentGizmoActor.Get();
 		ULandscapeInfo* LandscapeInfo = EdMode->CurrentToolTarget.LandscapeInfo.Get();
 
 		if (!Gizmo || !Gizmo->GetRootComponent())
@@ -806,9 +814,9 @@ public:
 
 		// Get extent for all components
 		FIntRect ExclusiveBounds(INT_MAX, INT_MAX, INT_MIN, INT_MIN);
-		for (ULandscapeComponent* Component : BrushMaterialComponents)
+		for (TWeakObjectPtr<ULandscapeComponent> Component : BrushMaterialComponents)
 		{
-			if (ensure(Component))
+			if (ensure(Component.IsValid()))
 			{
 				Component->GetComponentExtent(ExclusiveBounds.Min.X, ExclusiveBounds.Min.Y, ExclusiveBounds.Max.X, ExclusiveBounds.Max.Y);
 			}
@@ -1168,29 +1176,34 @@ public:
 		int32 SizeY = EdMode->UISettings->AlphaTextureSizeY;
 		check(EdMode->UISettings->HasValidAlphaTextureData() && (SizeX > 0) && (SizeY > 0)); // See CanPaint() above : if we can paint, these must all be valid
 
-		FIntRect InclusiveBounds;
-		InclusiveBounds.Min.X = FMath::FloorToInt(LastMousePosition.X - TotalRadius);
-		InclusiveBounds.Min.Y = FMath::FloorToInt(LastMousePosition.Y - TotalRadius);
-		InclusiveBounds.Max.X = FMath::CeilToInt(LastMousePosition.X + TotalRadius);
-		InclusiveBounds.Max.Y = FMath::CeilToInt(LastMousePosition.Y + TotalRadius);
+		FIntRect ExclusiveBounds;
+		ExclusiveBounds.Min.X = FMath::FloorToInt(LastMousePosition.X - TotalRadius);
+		ExclusiveBounds.Min.Y = FMath::FloorToInt(LastMousePosition.Y - TotalRadius);
+		ExclusiveBounds.Max.X = FMath::CeilToInt(LastMousePosition.X + TotalRadius) + 1;
+		ExclusiveBounds.Max.Y = FMath::CeilToInt(LastMousePosition.Y + TotalRadius) + 1;
 
-		// Clamp to landscape bounds
+		// Clamp to landscape bounds.  GetLandscapeExtent provides inclusive bounds.
 		int32 MinX, MaxX, MinY, MaxY;
 		if (!ensure(LandscapeInfo->GetLandscapeExtent(MinX, MinY, MaxX, MaxY)))
 		{
 			// Landscape has no components somehow
 			return FLandscapeBrushData();
 		}
-		InclusiveBounds.Clip(FIntRect(MinX, MinY, MaxX, MaxY));
+		// Clip using exclusive bounds so we can detect empty result.
+		ExclusiveBounds.Clip(FIntRect(MinX, MinY, MaxX + 1, MaxY + 1));
+		if (ExclusiveBounds.Area() <= 0)
+		{
+			// Brush is completely outside the landscape extent
+			return FLandscapeBrushData();
+		}
 
-		// FLandscapeBrushData requires exclusive bounds : 
-		FLandscapeBrushData BrushData(FIntRect(InclusiveBounds.Min, InclusiveBounds.Max + 1));
+		FLandscapeBrushData BrushData(ExclusiveBounds);
 
-		for (int32 Y = InclusiveBounds.Min.Y; Y <= InclusiveBounds.Max.Y; Y++)
+		for (int32 Y = ExclusiveBounds.Min.Y; Y < ExclusiveBounds.Max.Y; Y++)
 		{
 			float* Scanline = BrushData.GetDataPtr(FIntPoint(0, Y));
 
-			for (int32 X = InclusiveBounds.Min.X; X <= InclusiveBounds.Max.X; X++)
+			for (int32 X = ExclusiveBounds.Min.X; X < ExclusiveBounds.Max.X; X++)
 			{
 				float Angle;
 				FVector2D Scale;
@@ -1445,29 +1458,34 @@ public:
 			check(bIsValid && !FMath::IsNearlyZero(AlphaBrushScale) && !FMath::IsNearlyZero(Radius) && (SizeX > 0) && (SizeY > 0)); // See CanPaint() function above : if bCanPaint, AlphaBrushScale should be non-zero
 
 			const float BrushAngle = EdMode->UISettings->bAlphaBrushAutoRotate ? LastMouseAngle : FMath::DegreesToRadians(EdMode->UISettings->AlphaBrushRotation);
-			FIntRect InclusiveBounds;
-			InclusiveBounds.Min.X = FMath::FloorToInt(LastMousePosition.X - Radius);
-			InclusiveBounds.Min.Y = FMath::FloorToInt(LastMousePosition.Y - Radius);
-			InclusiveBounds.Max.X = FMath::CeilToInt(LastMousePosition.X + Radius);
-			InclusiveBounds.Max.Y = FMath::CeilToInt(LastMousePosition.Y + Radius);
+			FIntRect ExclusiveBounds;
+			ExclusiveBounds.Min.X = FMath::FloorToInt(LastMousePosition.X - Radius);
+			ExclusiveBounds.Min.Y = FMath::FloorToInt(LastMousePosition.Y - Radius);
+			ExclusiveBounds.Max.X = FMath::CeilToInt(LastMousePosition.X + Radius) + 1;
+			ExclusiveBounds.Max.Y = FMath::CeilToInt(LastMousePosition.Y + Radius) + 1;
 
-			// Clamp to landscape bounds
+			// Clamp to landscape bounds.  GetLandscapeExtent provides inclusive bounds.
 			int32 MinX, MaxX, MinY, MaxY;
 			if (!ensure(LandscapeInfo->GetLandscapeExtent(MinX, MinY, MaxX, MaxY)))
 			{
 				// Landscape has no components somehow
 				return FLandscapeBrushData();
 			}
-			InclusiveBounds.Clip(FIntRect(MinX, MinY, MaxX, MaxY));
+			// Clip using exclusive bounds so we can detect empty result.
+			ExclusiveBounds.Clip(FIntRect(MinX, MinY, MaxX + 1, MaxY + 1));
+			if (ExclusiveBounds.Area() <= 0)
+			{
+				// Brush is completely outside the landscape extent
+				return FLandscapeBrushData();
+			}
 
-			// FLandscapeBrushData requires exclusive bounds : 
-			FLandscapeBrushData BrushData(FIntRect(InclusiveBounds.Min, InclusiveBounds.Max + 1));
+			FLandscapeBrushData BrushData(FIntRect(ExclusiveBounds.Min, ExclusiveBounds.Max));
 
-			for (int32 Y = InclusiveBounds.Min.Y; Y <= InclusiveBounds.Max.Y; Y++)
+			for (int32 Y = ExclusiveBounds.Min.Y; Y < ExclusiveBounds.Max.Y; Y++)
 			{
 				float* Scanline = BrushData.GetDataPtr(FIntPoint(0, Y));
 
-				for (int32 X = InclusiveBounds.Min.X; X <= InclusiveBounds.Max.X; X++)
+				for (int32 X = ExclusiveBounds.Min.X; X < ExclusiveBounds.Max.X; X++)
 				{
 					// Find alphamap sample location
 					float ScaleSampleX = ((float)X - LastMousePosition.X) / AlphaBrushScale;

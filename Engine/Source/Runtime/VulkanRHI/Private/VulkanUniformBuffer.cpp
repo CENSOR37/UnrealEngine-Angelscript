@@ -10,6 +10,7 @@
 #include "ShaderParameterStruct.h"
 #include "RHIUniformBufferDataShared.h"
 #include "VulkanDescriptorSets.h"
+#include "VulkanBindlessDescriptorManager.h"
 
 static int32 GVulkanAllowUniformUpload = 1;
 static FAutoConsoleVariableRef CVarVulkanAllowUniformUpload(
@@ -245,8 +246,7 @@ FRHIDescriptorHandle FVulkanUniformBuffer::GetBindlessHandle()
 			Device->GetDeferredDeletionQueue().EnqueueBindlessHandle(BindlessHandle);
 		}
 
-		BindlessHandle = Device->GetBindlessDescriptorManager()->ReserveDescriptor(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER);
-		Device->GetBindlessDescriptorManager()->UpdateBuffer(BindlessHandle, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, CurrentAddress, GetSize(), true);
+		BindlessHandle = Device->GetBindlessDescriptorManager()->AllocateDescriptor(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, CurrentAddress, GetSize());
 
 		CachedDeviceAddress = CurrentAddress;
 	}
@@ -260,7 +260,7 @@ VkDeviceAddress FVulkanUniformBuffer::GetDeviceAddress() const
 	VkBufferDeviceAddressInfo BufferInfo;
 	ZeroVulkanStruct(BufferInfo, VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO);
 	BufferInfo.buffer = GetBufferHandle();
-	VkDeviceAddress BufferAddress = VulkanRHI::vkGetBufferDeviceAddressKHR(Device->GetInstanceHandle(), &BufferInfo);
+	VkDeviceAddress BufferAddress = VulkanRHI::vkGetBufferDeviceAddressKHR(Device->GetHandle(), &BufferInfo);
 	BufferAddress += GetOffset();
 	return BufferAddress;
 }

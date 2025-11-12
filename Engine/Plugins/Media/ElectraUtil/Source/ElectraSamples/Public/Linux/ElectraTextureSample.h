@@ -2,59 +2,50 @@
 
 #pragma once
 
-#include "CoreMinimal.h"
 #include "IElectraTextureSample.h"
-#include "MediaObjectPool.h"
 #include "RHI.h"
-#include "RHIUtilities.h"
+#include "RHIResources.h"
+#include "ShaderCore.h"
 
-#include "Linux/MediaVideoDecoderOutputLinux.h"
 
-class FRHITexture;
 
-class FElectraTextureSampleLinux
+class FElectraTextureSample
 	: public IElectraTextureSampleBase
 {
 public:
-	FElectraTextureSampleLinux() = default;
+	FElectraTextureSample() = default;
+	ELECTRASAMPLES_API ~FElectraTextureSample();
 
-	virtual	~FElectraTextureSampleLinux();
+	ELECTRASAMPLES_API bool FinishInitialization() override;
 
-public:
-	void Initialize(FVideoDecoderOutput* InVideoDecoderOutput)
-	{
-		IElectraTextureSampleBase::Initialize(InVideoDecoderOutput);
-		VideoDecoderOutputLinux = static_cast<FVideoDecoderOutputLinux*>(InVideoDecoderOutput);
-	}
-
-	const void* GetBuffer() override;
-	uint32 GetStride() const override;
-
-	EMediaTextureSampleFormat GetFormat() const override;
-
-	FRHITexture* GetTexture() const override
-	{
-		return Texture;
-	}
-
-    IMediaTextureSampleConverter* GetMediaTextureSampleConverter() override
-    {
-        return nullptr;
-    }
+	ELECTRASAMPLES_API const void* GetBuffer() override;
+	ELECTRASAMPLES_API uint32 GetStride() const override;
+	ELECTRASAMPLES_API EMediaTextureSampleFormat GetFormat() const override;
+	ELECTRASAMPLES_API FRHITexture* GetTexture() const override;
+    ELECTRASAMPLES_API IMediaTextureSampleConverter* GetMediaTextureSampleConverter() override;
 
 #if !UE_SERVER
-	void ShutdownPoolable() override;
+	ELECTRASAMPLES_API void ShutdownPoolable() override;
 #endif
 
-private:
-	/** The sample's texture resource. */
-	TRefCountPtr<FRHITexture> Texture;
-
-	/** Output data from video decoder. */
-	FVideoDecoderOutputLinux* VideoDecoderOutputLinux;
+	TSharedPtr<TArray64<uint8>, ESPMode::ThreadSafe> Buffer;
+	EMediaTextureSampleFormat SampleFormat = EMediaTextureSampleFormat::Undefined;
+	uint32 Stride = 0;
+	bool bCanUseSRGB = false;
 };
 
-using FElectraTextureSamplePtr = TSharedPtr<FElectraTextureSampleLinux, ESPMode::ThreadSafe>;
-using FElectraTextureSampleRef = TSharedRef<FElectraTextureSampleLinux, ESPMode::ThreadSafe>;
-using FElectraTextureSample = FElectraTextureSampleLinux;
-using FElectraTextureSamplePool = TMediaObjectPool<FElectraTextureSampleLinux>;
+using FElectraTextureSamplePtr = TSharedPtr<FElectraTextureSample, ESPMode::ThreadSafe>;
+using FElectraTextureSampleRef = TSharedRef<FElectraTextureSample, ESPMode::ThreadSafe>;
+
+class FElectraTextureSamplePool : public TMediaObjectPool<FElectraTextureSample, FElectraTextureSamplePool>
+{
+	using TextureSample = FElectraTextureSample;
+public:
+	FElectraTextureSamplePool()
+		: TMediaObjectPool<TextureSample, FElectraTextureSamplePool>(this)
+	{ }
+	~FElectraTextureSamplePool()
+	{ }
+	TextureSample *Alloc() const
+	{ return new TextureSample(); }
+};

@@ -146,6 +146,10 @@ namespace uba
 		// Not implemented
 	}
 
+	void NetworkBackendMemory::SetPriority(void* connection)
+	{
+	}
+
 	bool NetworkBackendMemory::StartListen(Logger& logger, u16 port, const tchar* ip, const ListenConnectedFunc& connectedFunc)
 	{
 		SCOPED_WRITE_LOCK(m_connectedFuncLock, l);
@@ -189,6 +193,14 @@ namespace uba
 	void NetworkBackendMemory::DeleteConnection(void* connection)
 	{
 		//delete m_connection;
+	}
+
+	void NetworkBackendMemory::SetSendBufferSize(void* connection, u32 bytes)
+	{
+	}
+
+	void NetworkBackendMemory::SetRecvBufferSize(void* connection, u32 bytes)
+	{
 	}
 
 	void NetworkBackendMemory::GetTotalSendAndRecv(u64& outSend, u64& outRecv)

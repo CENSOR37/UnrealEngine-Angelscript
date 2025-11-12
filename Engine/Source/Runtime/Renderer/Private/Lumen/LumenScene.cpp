@@ -6,6 +6,7 @@
 #include "MeshCardBuild.h"
 #include "ComponentRecreateRenderStateContext.h"
 #include "InstanceDataSceneProxy.h"
+#include "VT/RuntimeVirtualTextureSceneProxy.h"
 #include "Hash/xxhash.h"
 
 int32 GLumenSceneGlobalDFResolution = 252;
@@ -82,7 +83,7 @@ namespace Lumen
 
 	bool UseFarFieldOcclusionOnly()
 	{
-		return CVarLumenFarFieldOcclusionOnly.GetValueOnRenderThread() != 0;
+		return CVarLumenFarFieldOcclusionOnly.GetValueOnAnyThread() != 0;
 	}
 
 	float GetFarFieldMaxTraceDistance()
@@ -105,6 +106,93 @@ namespace Lumen
 		}
 
 		return SceneRadius;
+	}
+
+	bool SetLandscapeHeightSamplingParameters(const FVector& LumenSceneViewOrigin, const FScene* Scene, FLumenLandscapeHeightSamplingParameters& OutParameters)
+	{
+		bool bSetToDefault = true;
+		const FRuntimeVirtualTextureSceneProxy* HeightVirtualTextureProxy = nullptr;
+
+		if (Scene)
+		{
+			for (const FRuntimeVirtualTextureSceneProxy* VirtualTextureProxy : Scene->RuntimeVirtualTextures)
+			{
+				if (VirtualTextureProxy
+					&& VirtualTextureProxy->GetMaterialType() == ERuntimeVirtualTextureMaterialType::WorldHeight
+					&& VirtualTextureProxy->GetBounds().IsInsideXY(LumenSceneViewOrigin))
+				{
+					HeightVirtualTextureProxy = VirtualTextureProxy;
+					break;
+				}
+			}
+		}
+
+		if (HeightVirtualTextureProxy)
+		{
+			if (const IAllocatedVirtualTexture* AllocatedTexture = HeightVirtualTextureProxy->GetAllocatedVirtualTexture())
+			{
+				const uint32 LayerIndex = 0;
+				const uint32 PageTableIndex = 0;
+
+				if (FRHIShaderResourceView* PhysicalTextureSRV = AllocatedTexture->GetPhysicalTextureSRV(LayerIndex, false))
+				{
+					OutParameters.HeightVirtualTexture = PhysicalTextureSRV;
+					AllocatedTexture->GetPackedUniform(&OutParameters.HeightVirtualTextureUniforms, LayerIndex);
+				}
+
+				OutParameters.HeightVirtualTexturePageTable = PageTableIndex < AllocatedTexture->GetNumPageTableTextures() ?
+					AllocatedTexture->GetPageTableTexture(PageTableIndex) : nullptr;
+				OutParameters.HeightVirtualTexturePageTableIndirection = AllocatedTexture->GetPageTableIndirectionTexture();
+				OutParameters.HeightVirtualTextureAdaptive = HeightVirtualTextureProxy->IsAdaptive();
+				OutParameters.HeightVirtualTextureSampler = TStaticSamplerState<SF_Bilinear, AM_Clamp, AM_Clamp, AM_Clamp>::GetRHI();
+
+				if (OutParameters.HeightVirtualTexturePageTable)
+				{
+					FUintVector4 PageTableUniforms[2];
+					AllocatedTexture->GetPackedPageTableUniform(PageTableUniforms);
+
+					OutParameters.HeightVirtualTexturePackedUniform0 = PageTableUniforms[0];
+					OutParameters.HeightVirtualTexturePackedUniform1 = PageTableUniforms[1];
+
+					FVector4 WorldToUVParameters[4];
+					WorldToUVParameters[0] = HeightVirtualTextureProxy->GetUniformParameter(ERuntimeVirtualTextureShaderUniform_WorldToUVTransform0);
+					WorldToUVParameters[1] = HeightVirtualTextureProxy->GetUniformParameter(ERuntimeVirtualTextureShaderUniform_WorldToUVTransform1);
+					WorldToUVParameters[2] = HeightVirtualTextureProxy->GetUniformParameter(ERuntimeVirtualTextureShaderUniform_WorldToUVTransform2);
+					WorldToUVParameters[3] = HeightVirtualTextureProxy->GetUniformParameter(ERuntimeVirtualTextureShaderUniform_WorldHeightUnpack);
+
+					FLargeWorldRenderPosition HeightVirtualTextureOrigin(WorldToUVParameters[0]);
+					OutParameters.HeightVirtualTextureLWCTile = HeightVirtualTextureOrigin.GetTile();
+
+					OutParameters.HeightVirtualTextureWorldToUVTransform = FMatrix44f(
+						HeightVirtualTextureOrigin.GetOffset(),
+						FVector3f((FVector4f)WorldToUVParameters[1]),
+						FVector3f((FVector4f)WorldToUVParameters[2]),
+						FVector3f((FVector4f)WorldToUVParameters[3]));
+
+					OutParameters.HeightVirtualTextureEnabled = 1;
+				}
+
+				bSetToDefault = !OutParameters.HeightVirtualTexture
+					|| !OutParameters.HeightVirtualTexturePageTable
+					|| (OutParameters.HeightVirtualTextureAdaptive != 0 && !OutParameters.HeightVirtualTexturePageTableIndirection);
+			}
+		}
+
+		if (bSetToDefault)
+		{
+			OutParameters.HeightVirtualTexture = GBlackTextureWithSRV->ShaderResourceViewRHI;
+			OutParameters.HeightVirtualTexturePageTable = GBlackUintTexture->TextureRHI;
+			OutParameters.HeightVirtualTexturePageTableIndirection = GBlackUintTexture->TextureRHI;
+			OutParameters.HeightVirtualTextureAdaptive = 0;
+			OutParameters.HeightVirtualTextureLWCTile = FVector3f::ZeroVector;
+			OutParameters.HeightVirtualTextureWorldToUVTransform = FMatrix44f::Identity;
+			OutParameters.HeightVirtualTextureEnabled = 0;
+			OutParameters.HeightVirtualTexturePackedUniform0 = FUintVector4::ZeroValue;
+			OutParameters.HeightVirtualTexturePackedUniform1 = FUintVector4::ZeroValue;
+			OutParameters.HeightVirtualTextureUniforms = FUintVector4::ZeroValue;
+		}
+
+		return !bSetToDefault;
 	}
 }
 
@@ -765,7 +853,7 @@ void FLumenSceneData::ResetAndConsolidate()
 	PendingSurfaceCacheInvalidationOperations.Reserve(64);
 
 	// Batch consolidate SparseSpanArrays
-	PrimitiveGroups.Consolidate();
+	PrimitiveGroups.Shrink();
 	PrimitiveCullingInfos.Shrink();
 	InstanceCullingInfos.Consolidate();
 	Heightfields.Consolidate();
@@ -801,61 +889,74 @@ void UpdateLumenScenePrimitives(FRHIGPUMask GPUMask, FScene* Scene)
 		{
 			for (int32 PrimitiveGroupIndex : RemoveInfo.LumenPrimitiveGroupIndices)
 			{
-				FLumenPrimitiveGroup& PrimitiveGroup = LumenSceneData->PrimitiveGroups[PrimitiveGroupIndex];
-
-				if (PrimitiveGroup.bHeightfield)
+				if (LumenSceneData->PrimitiveGroups.IsAllocated(PrimitiveGroupIndex))
 				{
-					LumenSceneData->LandscapePrimitives.RemoveSingleSwap(RemoveInfo.Primitive);
-				}
+					FLumenPrimitiveGroup& PrimitiveGroup = LumenSceneData->PrimitiveGroups[PrimitiveGroupIndex];
+					bool bPrimitiveRemoved = false;
 
-				for (int32 PrimitiveIndex = 0; PrimitiveIndex < PrimitiveGroup.Primitives.Num(); ++PrimitiveIndex)
-				{
-					if (PrimitiveGroup.Primitives[PrimitiveIndex] == RemoveInfo.Primitive)
+					if (PrimitiveGroup.bLandscape)
 					{
-						PrimitiveGroup.Primitives.RemoveAtSwap(PrimitiveIndex, EAllowShrinking::No);
-						break;
+						LumenSceneData->LandscapePrimitives.RemoveSingleSwap(RemoveInfo.Primitive);
+					}
+
+					for (int32 PrimitiveIndex = 0; PrimitiveIndex < PrimitiveGroup.Primitives.Num(); ++PrimitiveIndex)
+					{
+						if (PrimitiveGroup.Primitives[PrimitiveIndex] == RemoveInfo.Primitive)
+						{
+							PrimitiveGroup.Primitives.RemoveAtSwap(PrimitiveIndex, EAllowShrinking::No);
+							bPrimitiveRemoved = true;
+							break;
+						}
+					}
+
+					// FPrimitiveSceneInfo::LumenPrimitiveGroupIndices may have primitive group indices from different Lumen scenes
+					// (e.g. a default one and another one for split screen) so make sure this primitive group actually contain the
+					// primitive being removed before removing the group
+					if (bPrimitiveRemoved)
+					{
+						if (PrimitiveGroup.RayTracingGroupMapElementId.IsValid())
+						{
+							// Removal of multi-component primitive groups are deferred because they may not be empty after the removal
+							PrimitiveGroupsToRemove.Add(PrimitiveGroupIndex);
+						}
+						else
+						{
+							check(PrimitiveGroup.Primitives.Num() == 0);
+							LumenSceneData->RemoveMeshCards(PrimitiveGroupIndex, /*bUpdateCullingInfo*/ false);
+							LumenSceneData->RemovePrimitiveGroupCullingInfo(PrimitiveGroup);
+							LumenSceneData->PrimitiveGroups.RemoveAt(PrimitiveGroupIndex);
+							LumenSceneData->PrimitiveGroupIndicesToUpdateInBuffer.Add(PrimitiveGroupIndex);
+						}
 					}
 				}
-
-				PrimitiveGroupsToRemove.Add(PrimitiveGroupIndex);
 			}
 		}
 
-		// Delete empty Primitive Groups
+		// Update multi-component primitive groups or remove them if they are empty
 		for (int32 PrimitiveGroupIndex : PrimitiveGroupsToRemove.Array)
 		{
 			FLumenPrimitiveGroup& PrimitiveGroup = LumenSceneData->PrimitiveGroups[PrimitiveGroupIndex];
+			check(PrimitiveGroup.RayTracingGroupMapElementId.IsValid());
 
 			LumenSceneData->RemoveMeshCards(PrimitiveGroupIndex, /*bUpdateCullingInfo*/ false);
 
-			if (PrimitiveGroup.RayTracingGroupMapElementId.IsValid())
+			if (PrimitiveGroup.Primitives.Num() == 0)
 			{
-				if (PrimitiveGroup.Primitives.Num() == 0)
-				{
-					LumenSceneData->RayTracingGroups.RemoveByElementId(PrimitiveGroup.RayTracingGroupMapElementId);
-					PrimitiveGroup.RayTracingGroupMapElementId = Experimental::FHashElementId();
-				}
-				else
-				{
-					// Update bounds
-					FBox WorldSpaceBoundingBox;
-					WorldSpaceBoundingBox.Init();
-					for (const FPrimitiveSceneInfo* Primitive : PrimitiveGroup.Primitives)
-					{
-						WorldSpaceBoundingBox += Primitive->Proxy->GetBounds().GetBox();
-					}
-					LumenSceneData->UpdatePrimitiveGroupCullingInfo(PrimitiveGroup, WorldSpaceBoundingBox);
-				}
+				LumenSceneData->RayTracingGroups.RemoveByElementId(PrimitiveGroup.RayTracingGroupMapElementId);
+				PrimitiveGroup.RayTracingGroupMapElementId = Experimental::FHashElementId();
+				LumenSceneData->RemovePrimitiveGroupCullingInfo(PrimitiveGroup);
+				LumenSceneData->PrimitiveGroups.RemoveAt(PrimitiveGroupIndex);
 			}
 			else
 			{
-				check(PrimitiveGroup.Primitives.Num() == 0);
-			}
-
-			if (PrimitiveGroup.Primitives.Num() == 0)
-			{
-				LumenSceneData->RemovePrimitiveGroupCullingInfo(PrimitiveGroup);
-				LumenSceneData->PrimitiveGroups.RemoveSpan(PrimitiveGroupIndex, 1);
+				// Update bounds
+				FBox WorldSpaceBoundingBox;
+				WorldSpaceBoundingBox.Init();
+				for (const FPrimitiveSceneInfo* Primitive : PrimitiveGroup.Primitives)
+				{
+					WorldSpaceBoundingBox += Primitive->Proxy->GetBounds().GetBox();
+				}
+				LumenSceneData->UpdatePrimitiveGroupCullingInfo(PrimitiveGroup, WorldSpaceBoundingBox);
 			}
 
 			LumenSceneData->PrimitiveGroupIndicesToUpdateInBuffer.Add(PrimitiveGroupIndex);
@@ -912,11 +1013,9 @@ void UpdateLumenScenePrimitives(FRHIGPUMask GPUMask, FScene* Scene)
 					{
 						FXxHash64Builder Hasher;
 
-						uint32 RuntimeResourceID;
-						uint32 HierarchyOffset;
-						uint32 AssemblyTransformOffset;
-						uint32 ImposterIndex;
-						SceneProxy->GetNaniteResourceInfo(RuntimeResourceID, HierarchyOffset, AssemblyTransformOffset, ImposterIndex);
+						check(SceneProxy->IsNaniteMesh());
+
+						uint32 RuntimeResourceID = static_cast<const Nanite::FSceneProxyBase*>(SceneProxy)->GetResourcePrimitiveInfo().ResourceID;
 						check(RuntimeResourceID != INDEX_NONE);
 
 						Hasher.Update(&RuntimeResourceID, sizeof(RuntimeResourceID));
@@ -963,7 +1062,7 @@ void UpdateLumenScenePrimitives(FRHIGPUMask GPUMask, FScene* Scene)
 					}
 					else
 					{
-						PrimitiveGroupIndex = LumenSceneData->PrimitiveGroups.AddSpan(1);
+						PrimitiveGroupIndex = LumenSceneData->PrimitiveGroups.AddDefaulted();
 						ScenePrimitiveInfo->LumenPrimitiveGroupIndices.Add(PrimitiveGroupIndex);
 						LumenSceneData->PrimitiveGroupIndicesToUpdateInBuffer.Add(PrimitiveGroupIndex);
 
@@ -1024,7 +1123,7 @@ void UpdateLumenScenePrimitives(FRHIGPUMask GPUMask, FScene* Scene)
 
 							if (SurfaceAreaRatio < GLumenMeshCardsMergeInstancesMaxSurfaceAreaRatio)
 							{
-								const int32 PrimitiveGroupIndex = LumenSceneData->PrimitiveGroups.AddSpan(1);
+								const int32 PrimitiveGroupIndex = LumenSceneData->PrimitiveGroups.AddDefaulted();
 								ScenePrimitiveInfo->LumenPrimitiveGroupIndices.Add(PrimitiveGroupIndex);
 								LumenSceneData->PrimitiveGroupIndicesToUpdateInBuffer.Add(PrimitiveGroupIndex);
 
@@ -1071,10 +1170,11 @@ void UpdateLumenScenePrimitives(FRHIGPUMask GPUMask, FScene* Scene)
 							FRenderBounds WorldSpaceBoundingBox;
 
 							const uint32 PrimitiveGroupOffset = ScenePrimitiveInfo->LumenPrimitiveGroupIndices.AddDefaulted(NumInstances);
+							const uint32 CustomId = GetCustomId();
 
 							for (int32 InstanceIndex = 0; InstanceIndex < NumInstances; ++InstanceIndex)
 							{
-								const int32 PrimitiveGroupIndex = LumenSceneData->PrimitiveGroups.AddSpan(1);
+								const int32 PrimitiveGroupIndex = LumenSceneData->PrimitiveGroups.AddDefaulted();
 								ScenePrimitiveInfo->LumenPrimitiveGroupIndices[PrimitiveGroupOffset + InstanceIndex] = PrimitiveGroupIndex;
 								LumenSceneData->PrimitiveGroupIndicesToUpdateInBuffer.Add(PrimitiveGroupIndex);
 
@@ -1093,7 +1193,7 @@ void UpdateLumenScenePrimitives(FRHIGPUMask GPUMask, FScene* Scene)
 								PrimitiveGroup.bOpaqueOrMasked = SceneProxy->IsOpaqueOrMasked();
 								PrimitiveGroup.Primitives.Reset();
 								PrimitiveGroup.Primitives.Add(ScenePrimitiveInfo);
-								PrimitiveGroup.CustomId = GetCustomId();
+								PrimitiveGroup.CustomId = CustomId;
 
 								const FRenderBounds InstanceBounds = InstanceData->GetInstanceWorldBounds(InstanceIndex);
 								WorldSpaceBoundingBox += InstanceBounds;
@@ -1105,7 +1205,7 @@ void UpdateLumenScenePrimitives(FRHIGPUMask GPUMask, FScene* Scene)
 					}
 					else
 					{
-						const int32 PrimitiveGroupIndex = LumenSceneData->PrimitiveGroups.AddSpan(1);
+						const int32 PrimitiveGroupIndex = LumenSceneData->PrimitiveGroups.AddDefaulted();
 						ScenePrimitiveInfo->LumenPrimitiveGroupIndices.Add(PrimitiveGroupIndex);
 						LumenSceneData->PrimitiveGroupIndicesToUpdateInBuffer.Add(PrimitiveGroupIndex);
 
@@ -1116,10 +1216,11 @@ void UpdateLumenScenePrimitives(FRHIGPUMask GPUMask, FScene* Scene)
 						PrimitiveGroup.HeightfieldIndex = -1;
 						PrimitiveGroup.bValidMeshCards = true;
 						PrimitiveGroup.bFarField = SceneProxy->IsRayTracingFarField();
-						PrimitiveGroup.bHeightfield = SceneProxy->SupportsHeightfieldRepresentation();
+						PrimitiveGroup.bHeightfield = SceneProxy->SupportsHeightfieldRepresentation() || SceneProxy->IsLumenHeightfield();
 						PrimitiveGroup.LightingChannelMask = SceneProxy->GetLightingChannelMask();
 						PrimitiveGroup.bEmissiveLightSource = SceneProxy->IsEmissiveLightSource();
 						PrimitiveGroup.bOpaqueOrMasked = SceneProxy->IsOpaqueOrMasked();
+						PrimitiveGroup.bLandscape = SceneProxy->IsLandscapeProxy();
 						PrimitiveGroup.Primitives.Reset();
 						PrimitiveGroup.Primitives.Add(ScenePrimitiveInfo);
 						PrimitiveGroup.CustomId = GetCustomId();
@@ -1129,7 +1230,7 @@ void UpdateLumenScenePrimitives(FRHIGPUMask GPUMask, FScene* Scene)
 						PrimitiveGroup.PrimitiveCullingInfoIndex = AllocInfo.Index;
 						new (AllocInfo.Pointer) FLumenPrimitiveGroupCullingInfo(WorldSpaceBoundingBox, PrimitiveGroup, PrimitiveGroupIndex);
 
-						if (PrimitiveGroup.bHeightfield)
+						if (PrimitiveGroup.bLandscape)
 						{
 							LumenSceneData->LandscapePrimitives.Add(ScenePrimitiveInfo);
 						}
@@ -1271,7 +1372,7 @@ void FLumenSceneData::RemoveAllMeshCards()
 	LLM_SCOPE_BYTAG(Lumen);
 	QUICK_SCOPE_CYCLE_COUNTER(RemoveAllCards);
 
-	for (int32 PrimitiveGroupIndex = 0; PrimitiveGroupIndex < PrimitiveGroups.Num(); ++PrimitiveGroupIndex)
+	for (int32 PrimitiveGroupIndex = 0; PrimitiveGroupIndex < PrimitiveGroups.GetMaxSize(); ++PrimitiveGroupIndex)
 	{
 		if (PrimitiveGroups.IsAllocated(PrimitiveGroupIndex))
 		{
@@ -1891,7 +1992,7 @@ bool FLumenSceneData::EvictOldestAllocation(uint32 MaxFramesSinceLastUsed, TSpar
 	return false;
 }
 
-void FLumenSceneData::DumpStats(const FDistanceFieldSceneData& DistanceFieldSceneData, bool bDumpMeshDistanceFields, bool bDumpPrimitiveGroups)
+void FLumenSceneData::DumpStats(const FDistanceFieldSceneData& DistanceFieldSceneData, bool bDumpMeshDistanceFields, bool bDumpPrimitiveCullingInfos, bool bDumpPrimitiveGroups)
 {
 	const FIntPoint PageAtlasSizeInPages = GetDesiredPhysicalAtlasSizeInPages(SurfaceCacheResolution);
 	const int32 NumPhysicalPages = PageAtlasSizeInPages.X * PageAtlasSizeInPages.Y;
@@ -2022,6 +2123,36 @@ void FLumenSceneData::DumpStats(const FDistanceFieldSceneData& DistanceFieldScen
 	if (bDumpMeshDistanceFields)
 	{
 		DistanceFieldSceneData.ListMeshDistanceFields(true);
+	}
+
+	if (bDumpPrimitiveCullingInfos)
+	{
+#if STATS
+		UE_LOG(LogRenderer, Log, TEXT("*** LumenScene PrimitiveCullingInfos ***"));
+
+		for (const FLumenPrimitiveGroupCullingInfo& CullingInfo : PrimitiveCullingInfos)
+		{
+			if (CullingInfo.PrimitiveGroupIndex > 0)
+			{
+				if (PrimitiveGroups.IsAllocated(CullingInfo.PrimitiveGroupIndex))
+				{
+					const FLumenPrimitiveGroup& PrimitiveGroup = PrimitiveGroups[CullingInfo.PrimitiveGroupIndex];
+					if (PrimitiveGroup.Primitives.Num() > 0)
+					{
+						const FPrimitiveSceneInfo* ScenePrimitive = PrimitiveGroup.Primitives[0];
+						if (ScenePrimitive && ScenePrimitive->Proxy)
+						{
+							UE_LOG(LogRenderer, Log, TEXT("NumInstances:%d FarField:%d Heightfield:%d %s"),
+								CullingInfo.NumInstances,
+								PrimitiveGroup.bFarField ? 1 : 0,
+								PrimitiveGroup.bHeightfield ? 1 : 0,
+								*ScenePrimitive->Proxy->GetStatId().GetName().ToString());
+						}
+					}
+				}
+			}
+		}
+#endif
 	}
 
 	if (bDumpPrimitiveGroups)

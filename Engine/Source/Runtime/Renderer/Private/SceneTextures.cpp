@@ -123,6 +123,25 @@ static TRefCountPtr<FRHITexture> FindStereoDepthTexture(uint32 bSupportsXRDepth,
 	return nullptr;
 }
 
+static bool FindStereoMotionVectorTexture(FIntPoint& OutVelocityTextureSize, FTextureRHIRef& OutVelocityTexture, FTextureRHIRef& OutVelocityDepthTexture)
+{
+	if (IStereoRenderTargetManager* StereoRenderTargetManager = FindStereoRenderTargetManager())
+	{
+		if (StereoRenderTargetManager->GetRecommendedMotionVectorTextureSize(OutVelocityTextureSize))
+		{
+			if (StereoRenderTargetManager->GetMotionVectorTexture(0, OutVelocityTextureSize, PF_FloatRGBA, 1, TexCreate_RenderTargetable | TexCreate_ResolveTargetable | TexCreate_ShaderResource | TexCreate_InputAttachmentRead, OutVelocityTexture))
+			{
+				StereoRenderTargetManager->GetMotionVectorDepthTexture(0, OutVelocityTextureSize, PF_DepthStencil, 1, TexCreate_DepthStencilTargetable | TexCreate_ShaderResource | TexCreate_InputAttachmentRead, OutVelocityDepthTexture);
+				return true;
+			}
+		}
+	}
+	
+	OutVelocityTexture = nullptr;
+	OutVelocityDepthTexture = nullptr;
+	return false;
+}
+
 /** Helper class used to track and compute a suitable scene texture extent for the renderer based on history / global configuration. */
 class FSceneTextureExtentState
 {
@@ -461,6 +480,8 @@ void FMinimalSceneTextures::InitializeViewFamily(FRDGBuilder& GraphBuilder, FVie
 	{
 		FRDGTextureDesc Desc = FRDGTextureDesc::CreateRenderTargetTextureDesc(SceneTextures.Config.Extent, PF_DepthStencil, Config.DepthClearValue, Config.DepthCreateFlags, Config.bRequireMultiView, Config.MobileMultiViewRenderTargetNumLayers);
 		Desc.NumSamples = Config.NumSamples;
+		Desc.AliasableFormats.Add(PF_X24_G8);
+
 		SceneTextures.Depth = GraphBuilder.CreateTexture(Desc, TEXT("SceneDepthZ"));
 
 		if (Desc.NumSamples > 1)
@@ -677,11 +698,6 @@ void FSceneTextures::InitializeViewFamily(FRDGBuilder& GraphBuilder, FViewFamily
 		const FRDGTextureDesc SmallDepthDesc(FRDGTextureDesc::Create2D(SmallDepthExtent, PF_DepthStencil, FClearValueBinding::None, TexCreate_DepthStencilTargetable | TexCreate_ShaderResource));
 		SceneTextures.SmallDepth = GraphBuilder.CreateTexture(SmallDepthDesc, TEXT("SmallDepthZ"));
 	}
-	else
-	{
-		// Mobile Screen Space Ambient Occlusion
-		SceneTextures.ScreenSpaceAO = CreateMobileScreenSpaceAOTexture(GraphBuilder, Config);
-	}
 
 	// Velocity
 	SceneTextures.Velocity = GraphBuilder.CreateTexture(FVelocityRendering::GetRenderTargetDesc(Config.ShaderPlatform, Config.Extent, Config.bRequireMultiView), TEXT("SceneVelocity"));
@@ -749,6 +765,21 @@ void FSceneTextures::InitializeViewFamily(FRDGBuilder& GraphBuilder, FViewFamily
 		Desc.NumSamples = Config.NumSamples;
 		SceneTextures.DepthAux = CreateTextureMSAA(GraphBuilder, Desc, TEXT("SceneDepthAuxMS"), TEXT("SceneDepthAux"));
 	}
+
+	if (ViewFamily.EngineShowFlags.StereoMotionVectors && PlatformSupportsOpenXRMotionVectors(ViewFamily.GetShaderPlatform()))
+	{
+		FTextureRHIRef StereoMotionVectorRHI, StereoMotionVectorDepthRHI;
+		FIntPoint StereoMotionVectorSize;
+		if (FindStereoMotionVectorTexture(StereoMotionVectorSize, StereoMotionVectorRHI, StereoMotionVectorDepthRHI))
+		{
+			SceneTextures.StereoMotionVectors = RegisterExternalTexture(GraphBuilder, StereoMotionVectorRHI, TEXT("ExternalStereoMotionVectors"));
+			if (StereoMotionVectorDepthRHI)
+			{
+				SceneTextures.StereoMotionVectorDepth = RegisterExternalTexture(GraphBuilder, StereoMotionVectorDepthRHI, TEXT("ExternalStereoMotionVectorDepth"));
+			}
+		}
+	}
+
 #if WITH_EDITOR
 	{
 		const FRDGTextureDesc ColorDesc(FRDGTextureDesc::Create2D(Config.Extent, PF_B8G8R8A8, FClearValueBinding::Transparent, TexCreate_ShaderResource | TexCreate_RenderTargetable, 1, Config.EditorPrimitiveNumSamples));
@@ -769,20 +800,42 @@ void FSceneTextures::InitializeViewFamily(FRDGBuilder& GraphBuilder, FViewFamily
 		SceneTextures.MobileLocalLightTextureB = GraphBuilder.CreateTexture(MobileLocalLightTextureBDesc, TEXT("MobileLocalLightTextureB"));
 	}
 
-#if WITH_DEBUG_VIEW_MODES
-	if (AllowDebugViewShaderMode(DVSM_QuadComplexity, Config.ShaderPlatform, Config.FeatureLevel))
+#if NANITE_USE_ANALYTIC_SGGX
+	if (DoesPlatformSupportNanite(Config.ShaderPlatform))
 	{
-		FIntPoint QuadOverdrawExtent;
-		QuadOverdrawExtent.X = 2 * FMath::Max<uint32>((Config.Extent.X + 1) / 2, 1); // The size is time 2 since left side is QuadDescriptor, and right side QuadComplexity.
-		QuadOverdrawExtent.Y =     FMath::Max<uint32>((Config.Extent.Y + 1) / 2, 1);
+		ETextureCreateFlags FlagsToAdd = TexCreate_None;
+		const FGBufferBindings& Bindings = Config.GBufferBindings[GBL_Default];
 
-		const FRDGTextureDesc QuadOverdrawDesc(FRDGTextureDesc::Create2D(QuadOverdrawExtent, PF_R32_UINT, FClearValueBinding::None, TexCreate_ShaderResource | TexCreate_RenderTargetable | TexCreate_UAV));
-		SceneTextures.QuadOverdraw = GraphBuilder.CreateTexture(QuadOverdrawDesc, TEXT("QuadOverdrawTexture"));
+		const FRDGTextureDesc Desc = FRDGTextureDesc::CreateRenderTargetTextureDesc(Config.Extent, PF_A2B10G10R10, FClearValueBinding::Black, Bindings.GBufferA.Flags | FlagsToAdd | GFastVRamConfig.GBufferA, Config.bRequireMultiView, Config.MobileMultiViewRenderTargetNumLayers);
+		SceneTextures.GBufferSGGX = GraphBuilder.CreateTexture(Desc, TEXT("GBufferSGGX"));
+	}
+#endif
+
+#if WITH_DEBUG_VIEW_MODES
+	{
+		FIntPoint DebugAuxTextureExtent { 1, 1 };
+		EPixelFormat DebugAuxTextureFormat = PF_R32_UINT;
+
+		EDebugViewShaderMode DebugViewMode = ViewFamily.GetDebugViewShaderMode();
+		if (DebugViewMode == DVSM_QuadComplexity || DebugViewMode == DVSM_ShaderComplexityContainedQuadOverhead)
+		{
+			DebugAuxTextureExtent.X = 2 * FMath::Max<uint32>((Config.Extent.X + 1) / 2, 1); // The size is time 2 since left side is QuadDescriptor, and right side QuadComplexity.
+			DebugAuxTextureExtent.Y =     FMath::Max<uint32>((Config.Extent.Y + 1) / 2, 1);
+		}
+		else if (DebugViewMode == DVSM_ShadowCasters)
+		{
+			DebugAuxTextureExtent = Config.Extent;
+		}
+
+		const FRDGTextureDesc DebugAuxTextureDesc(FRDGTextureDesc::Create2D(DebugAuxTextureExtent, DebugAuxTextureFormat, FClearValueBinding::None, TexCreate_ShaderResource | TexCreate_RenderTargetable | TexCreate_UAV));
+		SceneTextures.DebugAux = GraphBuilder.CreateTexture(DebugAuxTextureDesc, TEXT("DebugAuxTexture"));
 	}
 #endif
 
 #if SUPPORTS_VISUALIZE_TEXTURE
-	if (GVisualizeTexture.IsRequestedView())
+	// This function can be called for a Custom Render Pass view family.  Skip those, by checking if this is the
+	// main view family (the first view is the same as the first one in "AllViews").
+	if (GVisualizeTexture.IsRequestedView() && ViewFamily.Views[0] == ViewFamily.AllViews[0])
 	{
 		TArray<FIntRect> FamilyViewRects;
 		FamilyViewRects.SetNumUninitialized(ViewFamily.Views.Num());
@@ -883,7 +936,7 @@ static void AddTextureIfNonNull(const FRDGTextureMSAA& Texture, TArray<FRDGTextu
 TArray<FRDGTextureRef> FSceneTextures::EnumerateSceneTextures() const
 {
 	TArray<FRDGTextureRef> Results;
-	Results.Reserve(20);
+	Results.Reserve(21);
 
 	AddTextureIfNonNull(Color, Results);
 	AddTextureIfNonNull(Depth, Results);
@@ -896,12 +949,13 @@ TArray<FRDGTextureRef> FSceneTextures::EnumerateSceneTextures() const
 	AddTextureIfNonNull(GBufferD, Results);
 	AddTextureIfNonNull(GBufferE, Results);
 	AddTextureIfNonNull(GBufferF, Results);
+	AddTextureIfNonNull(GBufferSGGX, Results);
 	AddTextureIfNonNull(DepthAux, Results);
 	AddTextureIfNonNull(Velocity, Results);
 	AddTextureIfNonNull(MobileLocalLightTextureA, Results);
 	AddTextureIfNonNull(MobileLocalLightTextureB, Results);
 	AddTextureIfNonNull(ScreenSpaceAO, Results);
-	AddTextureIfNonNull(QuadOverdraw, Results);
+	AddTextureIfNonNull(DebugAux, Results);
 #if WITH_EDITOR
 	AddTextureIfNonNull(EditorPrimitiveColor, Results);
 	AddTextureIfNonNull(EditorPrimitiveDepth, Results);
@@ -995,6 +1049,7 @@ FRDGTextureRef GetSceneTexture(const FSceneTextures& SceneTextures, ESceneTextur
 	case ESceneTexture::GBufferD:       return SceneTextures.GBufferD;
 	case ESceneTexture::GBufferE:       return SceneTextures.GBufferE;
 	case ESceneTexture::GBufferF:       return SceneTextures.GBufferF;
+	case ESceneTexture::GBufferSGGX:	return SceneTextures.GBufferSGGX;
 	case ESceneTexture::SSAO:           return SceneTextures.ScreenSpaceAO;
 	case ESceneTexture::CustomDepth:	return SceneTextures.CustomDepth.Depth;
 	default:
@@ -1023,6 +1078,7 @@ void SetupSceneTextureUniformParameters(
 	SceneTextureParameters.GBufferETexture = SystemTextures.Black;
 	SceneTextureParameters.GBufferFTexture = SystemTextures.MidGrey;
 	SceneTextureParameters.GBufferVelocityTexture = SystemTextures.Black;
+	SceneTextureParameters.GBufferSGGXTexture = SystemTextures.Black;
 	SceneTextureParameters.ScreenSpaceAOTexture = GetScreenSpaceAOFallback(SystemTextures);
 	SceneTextureParameters.CustomDepthTexture = SystemTextures.DepthDummy;
 	SceneTextureParameters.CustomStencilTexture = SystemTextures.StencilDummySRV;
@@ -1083,6 +1139,11 @@ void SetupSceneTextureUniformParameters(
 		if (EnumHasAnyFlags(SetupMode, ESceneTextureSetupMode::SSAO) && HasBeenProduced(SceneTextures->ScreenSpaceAO))
 		{
 			SceneTextureParameters.ScreenSpaceAOTexture = SceneTextures->ScreenSpaceAO;
+		}
+
+		if (EnumHasAnyFlags(SetupMode, ESceneTextureSetupMode::SGGX) && HasBeenProduced(SceneTextures->GBufferSGGX))
+		{
+			SceneTextureParameters.GBufferSGGXTexture = SceneTextures->GBufferSGGX;
 		}
 
 		if (EnumHasAnyFlags(SetupMode, ESceneTextureSetupMode::CustomDepth))

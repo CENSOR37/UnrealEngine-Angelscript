@@ -6,6 +6,8 @@
 #include "ContentBrowserDataSubsystem.h"
 #include "ContentBrowserItemPath.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(ContentBrowserItem)
+
 #define LOCTEXT_NAMESPACE "ContentBrowserData"
 
 FContentBrowserItem::FContentBrowserItem(FContentBrowserItemData&& InItem)
@@ -411,6 +413,22 @@ FText FContentBrowserItem::GetDisplayName() const
 	return PrimaryItemData
 		? PrimaryItemData->GetDisplayName()
 		: FText();
+}
+
+bool FContentBrowserItem::GetItemAssetAccessSpecifier(EAssetAccessSpecifier& OutAssetAccessSpecifier) const
+{
+	const FContentBrowserItemData* PrimaryItemData = GetPrimaryInternalItem();
+	return PrimaryItemData
+		? PrimaryItemData->GetItemAssetAccessSpecifier(OutAssetAccessSpecifier)
+		: false;
+}
+
+bool FContentBrowserItem::CanModifyItemAssetAccessSpecifier() const
+{
+	const FContentBrowserItemData* PrimaryItemData = GetPrimaryInternalItem();
+	return PrimaryItemData
+		? PrimaryItemData->CanModifyItemAssetAccessSpecifier()
+		: false;
 }
 
 struct FContentBrowserItemHelper

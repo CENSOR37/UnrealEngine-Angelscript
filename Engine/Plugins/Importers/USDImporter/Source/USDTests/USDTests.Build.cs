@@ -2,6 +2,7 @@
 
 using System;
 using System.IO;
+using System.Linq;
 
 namespace UnrealBuildTool.Rules
 {
@@ -34,7 +35,7 @@ namespace UnrealBuildTool.Rules
 				);
 			}
 
-			PrivateDefinitions.Add("SUPPRESS_PER_MODULE_INLINE_FILE"); // This module does not use core's standard operator new/delete overloads
+			UnrealUSDWrapper.CheckAndSetupUsdSdk(Target, this);
 		}
 	}
 }

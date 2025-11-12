@@ -21,6 +21,8 @@
 #include "TypedElementDatabaseEnvironment.h"
 #include "TypedElementDataStorageProfilingMacros.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(TypedElementDatabaseCompatibility)
+
 DEFINE_LOG_CATEGORY_STATIC(LogTedsCompat, Log, All);
 
 namespace UE::Editor::DataStorage::Private
@@ -59,6 +61,36 @@ namespace UE::Editor::DataStorage::Private
 			"1 - summarize number of nops\n"
 			"2 - include nops"));
 
+	enum class EAsyncUObjectLoadStrategy : int32
+	{
+		// assert if object that is being asynchronously loaded is added
+		// This strategy will cause assertions to occur with -asyncloadingthread enabled
+		// as UObjects are added from the GameThread but are set with the AsyncLoading flags
+		// indicating that the object is not supposed to be visible for use
+		// Strategy has been provided to make it possible to better understand these situations
+		Assert = 0,
+		// defer registration of async loaded objects into TEDS
+		// This strategy will check UObjects for the presence of the AsyncLoading flags
+		// and will only make the UObject visible to TEDS if these flags are not present.
+		// Registration will be attempted at the next Compatibility tick
+		DeferRegistration = 1,
+		END
+	};
+	
+	int AsyncLoadedUObjectStrategy = 1;
+	FAutoConsoleVariableRef CVarAsyncLoadedObjectStrategy(
+		TEXT("TEDS.Feature.AsyncLoadedUObjectStrategy"),
+		AsyncLoadedUObjectStrategy,
+		TEXT("Strategy used to handle asynchronously loaded objects.\n"
+			 "0 - assert if object that is being asynchronously loaded is added\n"
+			 "1 - defer registration of async loaded objects into TEDS\n"));
+
+	static EAsyncUObjectLoadStrategy GetAsyncLoadStrategy()
+	{
+		checkf(AsyncLoadedUObjectStrategy >= 0 && AsyncLoadedUObjectStrategy < static_cast<int32>(EAsyncUObjectLoadStrategy::END), TEXT("Invalid value for TEDS.Feature.AsyncLoadedUObjectStrategy [%d]"), AsyncLoadedUObjectStrategy);
+		return static_cast<EAsyncUObjectLoadStrategy>(AsyncLoadedUObjectStrategy);
+	}
+
 	static const FName IntegrateWithGCName(TEXT("IntegrateWithGC"));
 	static const FName CompatibilityUsesCommandBufferExtensionName(TEXT("CompatiblityUsesCommandBuffer"));
 } // namespace UE::Editor::DataStorage::Private
@@ -85,11 +117,10 @@ void UEditorDataStorageCompatibility::Initialize(UEditorDataStorage* InStorage)
 	ObjectReinstancedDelegateHandle = FCoreUObjectDelegates::OnObjectsReinstanced.AddUObject(this, &UEditorDataStorageCompatibility::OnObjectReinstanced);
 	
 	PostGcUnreachableAnalysisHandle = FCoreUObjectDelegates::PostReachabilityAnalysis.AddUObject(this, &UEditorDataStorageCompatibility::OnPostGcUnreachableAnalysis);
-	// Used to get all the worlds and register the actor create/destroy handles on them.
-	PostWorldInitializationDelegateHandle = FWorldDelegates::OnPostWorldInitialization.AddUObject(this, &UEditorDataStorageCompatibility::OnPostWorldInitialization);
-	PreWorldFinishDestroyDelegateHandle = FWorldDelegates::OnPreWorldFinishDestroy.AddUObject(this, &UEditorDataStorageCompatibility::OnPreWorldFinishDestroy);
+}
 
-	ActorOuterChangedDelegateHandle = GEngine->OnLevelActorOuterChanged().AddUObject(this, &UEditorDataStorageCompatibility::OnActorOuterChanged);
+void UEditorDataStorageCompatibility::PostInitialize(UEditorDataStorage* InStorage)
+{
 }
 
 void UEditorDataStorageCompatibility::Deinitialize()
@@ -98,23 +129,20 @@ void UEditorDataStorageCompatibility::Deinitialize()
 
 	FScopedExclusiveLock Lock(EGlobalLockScope::Public);
 	
-	for (TPair<UWorld*, FDelegateHandle>& It : ActorDestroyedDelegateHandles)
-	{
-		It.Key->RemoveOnActorDestroyedHandler(It.Value);
-	}
-
-	GEngine->OnLevelActorOuterChanged().RemoveAll(this);
-
-	FWorldDelegates::OnPreWorldFinishDestroy.Remove(PreWorldFinishDestroyDelegateHandle);
-	FWorldDelegates::OnPostWorldInitialization.Remove(PostWorldInitializationDelegateHandle);
 	FCoreUObjectDelegates::PostReachabilityAnalysis.Remove(PostGcUnreachableAnalysisHandle);
 
 	FCoreUObjectDelegates::OnObjectsReinstanced.Remove(ObjectReinstancedDelegateHandle);
 	FCoreUObjectDelegates::OnObjectModified.Remove(ObjectModifiedDelegateHandle);
 	FCoreUObjectDelegates::OnObjectPropertyChanged.Remove(PostEditChangePropertyDelegateHandle);
 	FCoreUObjectDelegates::OnPreObjectPropertyChanged.Remove(PreEditChangePropertyDelegateHandle);
-	
-	Reset();
+
+	if (Storage)
+	{
+		Storage->OnUpdate().RemoveAll(this);
+	}
+
+	Environment.Reset();
+	Storage = nullptr;
 }
 
 void UEditorDataStorageCompatibility::RegisterRegistrationFilter(ObjectRegistrationFilter Filter)
@@ -232,7 +260,7 @@ UE::Editor::DataStorage::RowHandle UEditorDataStorageCompatibility::AddCompatibl
 	if (!Storage->IsRowAvailable(Result))
 	{
 		Result = Storage->ReserveRow();
-		Storage->MapRow(FMapKey(Object), Result);
+		Storage->MapRow(ICompatibilityProvider::ObjectMappingDomain, FMapKey(Object), Result);
 		if (Private::bUseCommandBuffer)
 		{
 			QueuedCommands.AddCommand(FAddCompatibleExternalObject{ .Object = Object, .TypeInfo = TypeInfo, .Row = Result });
@@ -264,7 +292,7 @@ void UEditorDataStorageCompatibility::RemoveCompatibleObjectExplicit(void* Objec
 	{
 		FScopedExclusiveLock Lock(EGlobalLockScope::Public);
 
-		RowHandle Row = Storage->LookupMappedRow(FMapKeyView(Object));
+		RowHandle Row = Storage->LookupMappedRow(ICompatibilityProvider::ObjectMappingDomain, FMapKeyView(Object));
 		if (Storage->IsRowAvailable(Row))
 		{
 			const FTypedElementScriptStructTypeInfoColumn* TypeInfoColumn = Storage->GetColumn<FTypedElementScriptStructTypeInfoColumn>(Row);
@@ -285,7 +313,7 @@ UE::Editor::DataStorage::RowHandle UEditorDataStorageCompatibility::FindRowWithC
 	{
 		FScopedSharedLock Lock(EGlobalLockScope::Public);
 
-		RowHandle Row = Storage->LookupMappedRow(FMapKeyView(Object));
+		RowHandle Row = Storage->LookupMappedRow(ICompatibilityProvider::ObjectMappingDomain, FMapKeyView(Object));
 		return Storage->IsRowAvailable(Row) ? Row : DealiasObject(Object);
 	}
 	return InvalidRowHandle;
@@ -297,7 +325,9 @@ UE::Editor::DataStorage::RowHandle UEditorDataStorageCompatibility::FindRowWithC
 
 	using namespace UE::Editor::DataStorage;
 
-	return (Object && Storage && Storage->IsAvailable()) ? Storage->LookupMappedRow(FMapKeyView(Object)) : InvalidRowHandle;
+	return (Object && Storage && Storage->IsAvailable()) 
+		? Storage->LookupMappedRow(ICompatibilityProvider::ObjectMappingDomain, FMapKeyView(Object)) 
+		: InvalidRowHandle;
 }
 
 bool UEditorDataStorageCompatibility::SupportsExtension(FName Extension) const
@@ -343,27 +373,13 @@ void UEditorDataStorageCompatibility::Prepare()
 	RegisterTypeInformationQueries();
 }
 
-void UEditorDataStorageCompatibility::Reset()
-{
-}
-
 void UEditorDataStorageCompatibility::CreateStandardArchetypes()
 {
 	// Thread-safe as this is only called from a function that has an exclusive lock.
 	using namespace UE::Editor::DataStorage;
-	StandardActorTable = Storage->RegisterTable(TTypedElementColumnTypeList<
-			FTypedElementUObjectColumn, FTypedElementUObjectIdColumn, FTypedElementClassTypeInfoColumn,
-			FTypedElementLabelColumn, FTypedElementLabelHashColumn, FTypedElementActorTag,
-			FTypedElementSyncFromWorldTag>(), 
-		FName("Editor_StandardActorTable"));
-
-	StandardActorWithTransformTable = Storage->RegisterTable(StandardActorTable,
-		TTypedElementColumnTypeList<FTypedElementLocalTransformColumn>(),
-		FName("Editor_StandardActorWithTransformTable"));
-
 	StandardUObjectTable = Storage->RegisterTable(TTypedElementColumnTypeList<
-			FTypedElementUObjectColumn, FTypedElementUObjectIdColumn, FTypedElementClassTypeInfoColumn,
-			FTypedElementSyncFromWorldTag>(), 
+			FTypedElementUObjectColumn, FTypedElementUObjectIdColumn, FUObjectIdNameColumn,
+			FTypedElementClassTypeInfoColumn, FTypedElementSyncFromWorldTag>(),
 		FName("Editor_StandardUObjectTable"));
 
 	StandardExternalObjectTable = Storage->RegisterTable(TTypedElementColumnTypeList<
@@ -371,7 +387,6 @@ void UEditorDataStorageCompatibility::CreateStandardArchetypes()
 			FTypedElementSyncFromWorldTag>(), 
 		FName("Editor_StandardExternalObjectTable"));
 
-	RegisterTypeTableAssociation(AActor::StaticClass(), StandardActorTable);
 	RegisterTypeTableAssociation(UObject::StaticClass(), StandardUObjectTable);
 }
 
@@ -404,7 +419,7 @@ bool UEditorDataStorageCompatibility::ShouldAddObject(const UObject* Object) con
 	FScopedSharedLock Lock(EGlobalLockScope::Public);
 
 	bool Include = true;
-	if (!Storage->IsRowAvailable(Storage->LookupMappedRow(FMapKeyView(Object))))
+	if (!Storage->IsRowAvailable(Storage->LookupMappedRow(ICompatibilityProvider::ObjectMappingDomain, FMapKeyView(Object))))
 	{
 		const ObjectRegistrationFilter* Filter = ObjectRegistrationFilters.GetData();
 		const ObjectRegistrationFilter* FilterEnd = Filter + ObjectRegistrationFilters.Num();
@@ -444,8 +459,17 @@ UE::Editor::DataStorage::RowHandle UEditorDataStorageCompatibility::AddCompatibl
 	RowHandle Result = FindRowWithCompatibleObjectExplicit(Object);
 	if (!Storage->IsRowAvailable(Result))
 	{
+		if (Private::GetAsyncLoadStrategy() == Private::EAsyncUObjectLoadStrategy::Assert)
+		{
+			EInternalObjectFlags Flags = Object->GetInternalFlags();
+			ensureMsgf(
+				!(Flags & EInternalObjectFlags_AsyncLoading),
+				TEXT("Cannot add object that is being asynchronously loaded to TEDS"));
+			return InvalidRowHandle;
+		}
+		
 		Result = Storage->ReserveRow();
-		Storage->MapRow(FMapKey(Object), Result);
+		Storage->MapRow(ICompatibilityProvider::ObjectMappingDomain, FMapKey(Object), Result);
 		if (Private::bUseCommandBuffer)
 		{
 			QueuedCommands.AddCommand(FAddCompatibleUObject{ .Object = Object, .Row = Result });
@@ -488,7 +512,7 @@ void UEditorDataStorageCompatibility::RemoveCompatibleObjectExplicitTransactiona
 	// non-buffered to reduce the additional locks/unlocks while the buffered version doesn't need any locking beyond the
 	// shared lock FindIndexedRow does. Not adding an exclusive here means some additional lock/unlocking but doesn't make
 	// the code thread unsafe.
-	RowHandle Row = Storage->LookupMappedRow(FMapKeyView(Object));
+	RowHandle Row = Storage->LookupMappedRow(ICompatibilityProvider::ObjectMappingDomain, FMapKeyView(Object));
 	if (Storage->IsRowAvailable(Row))
 	{
 		RemoveCompatibleObjectExplicitTransactionable<bEnableTransactions>(Object, Row);
@@ -742,6 +766,15 @@ void UEditorDataStorageCompatibility::PendingRegistration<AddressType>::ProcessE
 		if constexpr (std::is_same_v<AddressType, TWeakObjectPtr<UObject>>)
 		{
 			bIsValid = bIsValid && It->Address.IsValid();
+			if (bIsValid && Private::GetAsyncLoadStrategy() == Private::EAsyncUObjectLoadStrategy::Assert)
+			{
+				// Technically should never ensure due to this check being made when objects are added to the list
+				// but left here for completeness
+				ensureMsgf(
+					!It->Address->HasAnyInternalFlags(EInternalObjectFlags_AsyncLoading),
+					TEXT("UObject that is currently being asynchronously loaded has been queued to be registered with TEDS. Cannot process this entry"));
+				bIsValid = false;
+			}
 		}
 		else if constexpr (std::is_same_v<AddressType, ExternalObjectRegistration>)
 		{
@@ -767,12 +800,39 @@ void UEditorDataStorageCompatibility::PendingRegistration<AddressType>::ProcessE
 		{
 			if constexpr (std::is_same_v<AddressType, TWeakObjectPtr<UObject>>)
 			{
-				Entry.Table = Compatibility.FindBestMatchingTable(Entry.Address->GetClass());
-				checkf(Entry.Table != InvalidTableHandle, 
-					TEXT("The data storage could not find any matching tables for object of type '%s'. "
-					"This can mean that the object doesn't derive from UObject or that a table for UObject is no longer registered."), 
-					*Entry.Address->GetClass()->GetFName().ToString());
-
+				switch (Private::GetAsyncLoadStrategy())
+				{
+					case Private::EAsyncUObjectLoadStrategy::Assert:
+					{
+						Entry.Table = Compatibility.FindBestMatchingTable(Entry.Address->GetClass());
+						checkf(Entry.Table != InvalidTableHandle, 
+							TEXT("The data storage could not find any matching tables for object of type '%s'. "
+							"This can mean that the object doesn't derive from UObject or that a table for UObject is no longer registered."), 
+							*Entry.Address->GetClass()->GetFName().ToString());
+						break;
+					}
+					case Private::EAsyncUObjectLoadStrategy::DeferRegistration:
+					{
+						if (Entry.Address->HasAnyInternalFlags(EInternalObjectFlags_AsyncLoading))
+						{
+							// Do nothing, we will check the entry again next frame
+							Entry.Table = InvalidTableHandle;
+						}
+						else
+						{
+							Entry.Table = Compatibility.FindBestMatchingTable(Entry.Address->GetClass());
+							checkf(Entry.Table != InvalidTableHandle, 
+								TEXT("The data storage could not find any matching tables for object of type '%s'. "
+								"This can mean that the object doesn't derive from UObject or that a table for UObject is no longer registered."), 
+								*Entry.Address->GetClass()->GetFName().ToString());
+						}
+						break;
+					}
+					default:
+					{
+						checkf(false, TEXT("Unhandled async uobject load strategy"));
+					}
+				}
 			}
 			else if constexpr (std::is_same_v<AddressType, ExternalObjectRegistration>)
 			{
@@ -808,12 +868,27 @@ void UEditorDataStorageCompatibility::PendingRegistration<AddressType>::ProcessE
 		FEntry* End = Current + Entries.Num();
 		
 		FEntry* TableFront = Current;
+
+		// It is expected that InvalidTableHandle should always be sorted at the end
+		// This assertion ensures that we catch a change in this behaviour should the constant
+		// be modified. 
+		static_assert(InvalidTableHandle == TNumericLimits<TableHandle>::Max()); 
+		if (Entries[0].Table == InvalidTableHandle)
+		{
+			return;
+		}
 		TableHandle CurrentTable = Entries[0].Table;
+
+		Compatibility.RowScratchBuffer.Reset();
 		
 		for (; Current != End; ++Current)
 		{
 			if (Current->Table != CurrentTable)
 			{
+				if (CurrentTable == InvalidTableHandle)
+				{
+					break;
+				}
 				StorageInterface.BatchAddRow(CurrentTable, Compatibility.RowScratchBuffer,
 					[&SetupRowCallback, &TableFront](RowHandle Row)
 					{
@@ -826,21 +901,34 @@ void UEditorDataStorageCompatibility::PendingRegistration<AddressType>::ProcessE
 			}
 			Compatibility.RowScratchBuffer.Add(Current->Row);
 		}
-		StorageInterface.BatchAddRow(CurrentTable, Compatibility.RowScratchBuffer,
-			[&SetupRowCallback, &TableFront](RowHandle Row)
+		if (CurrentTable != InvalidTableHandle)
+		{
+			StorageInterface.BatchAddRow(CurrentTable, Compatibility.RowScratchBuffer,
+				[&SetupRowCallback, &TableFront](RowHandle Row)
+				{
+					SetupRowCallback(Row, TableFront->Address);
+					++TableFront;
+				});
+			// The last entry was able to be added to TEDS
+			// therefore none remain in the list.
+			Entries.Reset();
+		}
+		else
+		{
+			// There are some objects that couldn't be added this frame
+			// Return how many remain in the list, we will try again next frame
+			const int32 RemainingEntries = static_cast<int32>(End - Current);
+			// Shuffle all the remaining entries to the front of the list and then
+			// truncate the list
+			const int32 ProcessedEntries = Entries.Num() - RemainingEntries;
+			for (int32 Index = 0; Index < RemainingEntries; ++Index)
 			{
-				SetupRowCallback(Row, TableFront->Address);
-				++TableFront;
-			});
+				Entries[Index] = Entries[ProcessedEntries + Index];
+			}
+			Entries.SetNum(RemainingEntries, EAllowShrinking::No);
+		}
 		Compatibility.RowScratchBuffer.Reset();
 	}
-}
-
-template<typename AddressType>
-void UEditorDataStorageCompatibility::PendingRegistration<AddressType>::Reset()
-{
-	// Thread-safe as it's only called from functions that already lock using.
-	Entries.Reset();
 }
 
 void UEditorDataStorageCompatibility::TickPendingCommands()
@@ -914,8 +1002,6 @@ void UEditorDataStorageCompatibility::TickPendingUObjectRegistration()
 				Interface->AddColumn<FTypedElementSyncFromWorldTag>(Row);
 				TriggerOnObjectAdded(Object.Get(), Object->GetClass(), Row);
 			});
-
-		UObjectsPendingRegistration.Reset();
 	}
 }
 
@@ -935,8 +1021,6 @@ void UEditorDataStorageCompatibility::TickPendingExternalObjectRegistration()
 				Interface->AddColumn<FTypedElementSyncFromWorldTag>(Row);
 				TriggerOnObjectAdded(Object.Object, Object.TypeInfo.Get(), Row);
 			});
-
-		ExternalObjectsPendingRegistration.Reset();
 	}
 }
 
@@ -1164,49 +1248,6 @@ void UEditorDataStorageCompatibility::OnPostGcUnreachableAnalysis()
 	}
 }
 
-void UEditorDataStorageCompatibility::OnPostWorldInitialization(UWorld* World, const UWorld::InitializationValues InitializationValues)
-{
-	using namespace UE::Editor::DataStorage;
-
-	FScopedExclusiveLock Lock(EGlobalLockScope::Public);
-
-	FDelegateHandle Handle = World->AddOnActorDestroyedHandler(
-		FOnActorDestroyed::FDelegate::CreateUObject(this, &UEditorDataStorageCompatibility::OnActorDestroyed));
-	ActorDestroyedDelegateHandles.Add(World, Handle);
-}
-
-void UEditorDataStorageCompatibility::OnPreWorldFinishDestroy(UWorld* World)
-{
-	using namespace UE::Editor::DataStorage;
-
-	FScopedExclusiveLock Lock(EGlobalLockScope::Public);
-
-	FDelegateHandle Handle;
-	if (ActorDestroyedDelegateHandles.RemoveAndCopyValue(World, Handle))
-	{
-		World->RemoveOnActorDestroyedHandler(Handle);
-	}
-}
-
-void UEditorDataStorageCompatibility::OnActorDestroyed(AActor* Actor)
-{
-	// The only function called is already thread safe.
-	RemoveCompatibleObjectExplicit(Actor);
-}
-
-void UEditorDataStorageCompatibility::OnActorOuterChanged(AActor* Actor, UObject* Outer)
-{
-	// We only want to register actors outer'd to a level in TEDS - so if the outer changes we add/remove the object based on that status
-	if (Actor->GetLevel())
-	{
-		AddCompatibleObjectExplicit(Actor);
-	}
-	else
-	{
-		RemoveCompatibleObjectExplicit(Actor);
-	}
-}
-
 SIZE_T GetTypeHash(const UEditorDataStorageCompatibility::FSyncTagInfo& Column)
 {
 	// Thread safe as it only uses local data.
@@ -1231,7 +1272,7 @@ UEditorDataStorageCompatibility::FRegistrationCommandChange::~FRegistrationComma
 	
 	// If there has been no revert operation, there's also no memento.
 	if (UEditorDataStorageCompatibility* DataStorageCompat = Owner.Get(); 
-		DataStorageCompat && DataStorageCompat->Storage->IsRowAvailable(MementoRow))
+		DataStorageCompat && DataStorageCompat->Storage && DataStorageCompat->Storage->IsRowAvailable(MementoRow))
 	{
 		if (Private::bUseCommandBuffer)
 		{
@@ -1338,7 +1379,7 @@ UEditorDataStorageCompatibility::FDeregistrationCommandChange::~FDeregistrationC
 
 	// There's no memento row if target object was never registered with TEDS Compat.
 	if (UEditorDataStorageCompatibility* DataStorageCompat = Owner.Get();
-		DataStorageCompat && DataStorageCompat->Storage->IsRowAvailable(MementoRow))
+		DataStorageCompat && DataStorageCompat->Storage && DataStorageCompat->Storage->IsRowAvailable(MementoRow))
 	{
 		if (Private::bUseCommandBuffer)
 		{

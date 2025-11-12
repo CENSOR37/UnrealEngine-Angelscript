@@ -138,6 +138,14 @@ FAutoConsoleVariableRef CVarEnsureAlwaysEnabled(
 	TEXT("Set to false to turn ensureAlways into regular ensure"),
 	ECVF_Default);
 
+uint8 GEnsureResetState = 1;
+FAutoConsoleCommand CVarResetEnsureState(
+	TEXT("core.ResetEnsureState"),
+	TEXT("Reset all ensures so they will fire again"),
+	FConsoleCommandDelegate::CreateLambda([]()
+		{
+			++GEnsureResetState;
+		}));
 
 CORE_API void (*GPrintScriptCallStackFn)() = nullptr;
 
@@ -271,7 +279,7 @@ FORCENOINLINE void StaticFailDebugV(
 	FErrorHistWriter Writer;
 	Writer.Append(Error);
 	Writer.Append(Expression);
-	Writer.Appendf(TEXT(FILE_LINE_DESC_ANSI "\n"), File, Line);
+	Writer.Appendf(TEXT(FILE_LINE_DESC_ANSI "\n"), File ? File : "Unknown", Line);
 	if (Message)
 	{
 		Writer.Append(Message);
@@ -547,7 +555,11 @@ FORCENOINLINE void FDebug::EnsureFailed(const ANSICHAR* Expr, const ANSICHAR* Fi
 				TRACE_LOG_MESSAGE(LogOutputDevice, Warning, TEXT("%s"), ErrorMsg);
 			}
 #endif
-			
+			if (FParse::Param(FCommandLine::Get(), TEXT("nocrashreports")))
+			{
+				return;
+			}
+
 			// Submit the error report to the server! (and display a balloon in the system tray)
 			if (GEnsuresAreErrors)
 			{
@@ -599,6 +611,11 @@ FORCENOINLINE void FDebug::EnsureFailed(const ANSICHAR* Expr, const ANSICHAR* Fi
 		}
 		else
 		{
+			if (FParse::Param(FCommandLine::Get(), TEXT("nocrashreports")))
+			{
+				return;
+			}
+
 			// If we fail to generate the string to identify the crash we don't know if we should skip sending the report,
 			// so we will just send the report anyway.
 			bShouldSendNewReport = !!GEnsuresAreErrors;
@@ -785,7 +802,7 @@ FORCENOINLINE bool FDebug::OptionallyLogFormattedEnsureMessageReturningFalseImpl
 }
 #endif
 
-void UE_COLD UE_DEBUG_SECTION VARARGS LowLevelFatalErrorHandler(const ANSICHAR* File, int32 Line, const TCHAR* Format, ...)
+void UE_COLD UE_DEBUG_SECTION VARARGS UE::Assert::Private::ProcessLowLevelFatalError(const ANSICHAR* File, int32 Line, const TCHAR* Format, ...)
 {
 	va_list Args;
 	va_start(Args, Format);
@@ -834,7 +851,7 @@ FORCENOINLINE void FDebug::DumpStackTraceToLog(const TCHAR* Heading, const ELogV
 }
 
 #if DO_ENSURE && !USING_CODE_ANALYSIS
-bool UE_COLD UE_DEBUG_SECTION VARARGS CheckVerifyImpl(std::atomic<bool>& bExecuted, bool bAlways, const ANSICHAR* File, int32 Line, void* ProgramCounter, const ANSICHAR* Expr, const TCHAR* Format, va_list Args)
+bool UE_COLD UE_DEBUG_SECTION VARARGS CheckVerifyImpl(const ANSICHAR* File, int32 Line, void* ProgramCounter, const ANSICHAR* Expr, const TCHAR* Format, va_list Args)
 {
 	FDebug::OptionallyLogFormattedEnsureMessageReturningFalse(true, Expr, File, Line, ProgramCounter, Format, Args);
 
@@ -852,36 +869,42 @@ bool UE_COLD UE_DEBUG_SECTION VARARGS CheckVerifyImpl(std::atomic<bool>& bExecut
 }
 
 UE_AUTORTFM_ALWAYS_OPEN
-bool UE_COLD UE_DEBUG_SECTION UE::Assert::Private::ExecCheckImplInternal(std::atomic<bool>& bExecuted, bool bAlways, const ANSICHAR* File, int32 Line, const ANSICHAR* Expr)
+bool UE_COLD UE_DEBUG_SECTION UE::Assert::Private::ExecCheckImplInternal(std::atomic<uint8>& bExecuted, bool bAlways, const ANSICHAR* File, int32 Line, const ANSICHAR* Expr)
 {
-	if (((bAlways && GEnsureAlwaysEnabled) || !bExecuted.load(std::memory_order_relaxed)) && FPlatformMisc::IsEnsureAllowed())
+	if (((bAlways && GEnsureAlwaysEnabled) || bExecuted.load(std::memory_order_relaxed) != GEnsureResetState) && FPlatformMisc::IsEnsureAllowed())
 	{
-		if (bExecuted.exchange(true, std::memory_order_release) && !bAlways)
+		if (bExecuted.exchange(GEnsureResetState, std::memory_order_release) == GEnsureResetState && !bAlways)
 		{
 			return false;
 		}
 
 		va_list Args = {};
-		const bool bResult = CheckVerifyImpl(bExecuted, bAlways, File, Line, PLATFORM_RETURN_ADDRESS(), Expr, TEXT(""), Args);
+		const bool bResult = CheckVerifyImpl(File, Line, PLATFORM_RETURN_ADDRESS(), Expr, TEXT(""), Args);
 		return bResult;
 	}
 
 	return false;
 }
 
-UE_AUTORTFM_ALWAYS_OPEN
-bool UE_COLD UE_DEBUG_SECTION UE::Assert::Private::EnsureFailedV(std::atomic<bool>& bExecuted, const FStaticEnsureRecord* Ensure, void* ProgramCounter, va_list Args)
+// Check done separately so we don't evaluate the var args if we're not expecting to process the ensure
+bool UE_COLD UE_DEBUG_SECTION UE::Assert::Private::CheckEnsureFailed(bool bAlways, const std::atomic<uint8>& bExecuted)
 {
-	if (bExecuted.exchange(true, std::memory_order_release) && !(Ensure->bAlways && GEnsureAlwaysEnabled))
+	return ((bAlways && GEnsureAlwaysEnabled) || bExecuted.load(std::memory_order_relaxed) != GEnsureResetState) && FPlatformMisc::IsEnsureAllowed();
+}
+
+UE_AUTORTFM_ALWAYS_OPEN
+bool UE_COLD UE_DEBUG_SECTION EnsureFailedV(std::atomic<uint8>& bExecuted, const UE::Assert::Private::FStaticEnsureRecord* Ensure, void* ProgramCounter, va_list Args)
+{
+	if (bExecuted.exchange(GEnsureResetState, std::memory_order_release) == GEnsureResetState && !(Ensure->bAlways && GEnsureAlwaysEnabled))
 	{
 		return false;
 	}
 
-	const bool bResult = CheckVerifyImpl(bExecuted, Ensure->bAlways, Ensure->File, Ensure->Line, ProgramCounter, Ensure->Expression, Ensure->Format, Args);
+	const bool bResult = CheckVerifyImpl(Ensure->File, Ensure->Line, ProgramCounter, Ensure->Expression, Ensure->Format, Args);
 	return bResult;
 }
 
-bool UE_COLD UE_DEBUG_SECTION VARARGS UE::Assert::Private::EnsureFailed(std::atomic<bool>& bExecuted, const FStaticEnsureRecord* Ensure, ...)
+bool UE_COLD UE_DEBUG_SECTION VARARGS UE::Assert::Private::EnsureFailed(std::atomic<uint8>& bExecuted, const FStaticEnsureRecord* Ensure, ...)
 {
 	va_list Args;
 	va_start(Args, Ensure);

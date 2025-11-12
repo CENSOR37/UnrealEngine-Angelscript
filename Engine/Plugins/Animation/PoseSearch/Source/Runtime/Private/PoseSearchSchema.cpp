@@ -12,6 +12,8 @@
 #include "PoseSearch/PoseSearchFeatureChannel_Trajectory.h"
 #include "UObject/ObjectSaveContext.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(PoseSearchSchema)
+
 PRAGMA_DISABLE_DEPRECATION_WARNINGS
 FPoseSearchRoledSkeleton::FPoseSearchRoledSkeleton(const FPoseSearchRoledSkeleton&) = default;
 FPoseSearchRoledSkeleton& FPoseSearchRoledSkeleton::operator=(const FPoseSearchRoledSkeleton&) = default;
@@ -377,27 +379,6 @@ void UPoseSearchSchema::Finalize()
 void UPoseSearchSchema::PostLoad()
 {
 	Super::PostLoad();
-
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	if (Skeleton_DEPRECATED)
-	{
-		Skeletons.AddDefaulted_GetRef().Skeleton = Skeleton_DEPRECATED;
-		Skeleton_DEPRECATED = nullptr;
-	}
-
-	if (MirrorDataTable_DEPRECATED)
-	{
-		if (Skeletons.IsEmpty())
-		{
-			Skeletons.AddDefaulted_GetRef().MirrorDataTable = MirrorDataTable_DEPRECATED;
-		}
-		else
-		{
-			Skeletons[0].MirrorDataTable = MirrorDataTable_DEPRECATED;
-		}
-		MirrorDataTable_DEPRECATED = nullptr;
-	}
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 	for (FPoseSearchRoledSkeleton& Skeleton : Skeletons)
 	{

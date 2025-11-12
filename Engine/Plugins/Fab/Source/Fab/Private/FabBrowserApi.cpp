@@ -5,6 +5,8 @@
 #include "FabBrowser.h"
 #include "FabSettings.h"
 #include "FabLog.h"
+#include "FabWorkflowFactoryRegistry.h"
+
 #include "HAL/PlatformApplicationMisc.h"
 #include "Interfaces/IPluginManager.h"
 #include "Kismet/GameplayStatics.h"
@@ -15,6 +17,8 @@
 #include "Workflows/GenericDragDropWorkflow.h"
 #include "Workflows/MetaHumanImportWorkflow.h"
 #include "Workflows/QuixelDragDropWorkflow.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(FabBrowserApi)
 
 void UFabBrowserApi::CompleteWorkflow(const FString& Id)
 {
@@ -51,7 +55,8 @@ void UFabBrowserApi::AddToProject(const FString& DownloadUrl, const FFabAssetMet
 		const FString BaseUrls = FString::Join(AssetMetadata.DistributionPointBaseUrls, TEXT(","));
 		FAB_LOG("Base Url %s", *BaseUrls);
 
-		const TSharedPtr<FPackImportWorkflow> PackImportWorkflow = MakeShared<FPackImportWorkflow>(AssetMetadata.AssetId, AssetMetadata.AssetName, DownloadUrl, BaseUrls);
+		const TSharedPtr<FPackImportWorkflow> PackImportWorkflow = MakeShared<FPackImportWorkflow>(
+			AssetMetadata.AssetId, AssetMetadata.AssetName, DownloadUrl, BaseUrls);
 		PackImportWorkflow->OnFabWorkflowComplete().BindLambda(
 			[this, AssetId = AssetMetadata.AssetId]()
 			{
@@ -64,14 +69,20 @@ void UFabBrowserApi::AddToProject(const FString& DownloadUrl, const FFabAssetMet
 				CompleteWorkflow(AssetId);
 			}
 		);
-		PackImportWorkflow->Execute();
+		
+		AsyncTask(ENamedThreads::Type::GameThread, [PackImportWorkflow]() 
+	    {
+			PackImportWorkflow->Execute();
+		});
+		
 		this->ActiveWorkflows.Add(PackImportWorkflow);
 		return;
 	}
-	
+
 	if (AssetMetadata.IsQuixel)
 	{
-		const TSharedPtr<FQuixelImportWorkflow> QuixelImportWorkflow = MakeShared<FQuixelImportWorkflow>(AssetMetadata.AssetId, AssetMetadata.AssetName, DownloadUrl);
+		const TSharedPtr<FQuixelImportWorkflow> QuixelImportWorkflow = MakeShared<FQuixelImportWorkflow>(
+			AssetMetadata.AssetId, AssetMetadata.AssetName, DownloadUrl);
 		QuixelImportWorkflow->Execute();
 		QuixelImportWorkflow->OnFabWorkflowComplete().BindLambda(
 			[this, AssetId = AssetMetadata.AssetId]()
@@ -91,7 +102,8 @@ void UFabBrowserApi::AddToProject(const FString& DownloadUrl, const FFabAssetMet
 
 	if (AssetMetadata.AssetType == "gltf" || AssetMetadata.AssetType == "glb" || AssetMetadata.AssetType == "fbx")
 	{
-		const TSharedPtr<FGenericImportWorkflow> InterchangeImportWorkflow = MakeShared<FGenericImportWorkflow>(AssetMetadata.AssetId, AssetMetadata.AssetName, DownloadUrl);
+		const TSharedPtr<FGenericImportWorkflow> InterchangeImportWorkflow = MakeShared<FGenericImportWorkflow>(
+			AssetMetadata.AssetId, AssetMetadata.AssetName, DownloadUrl);
 		InterchangeImportWorkflow->OnFabWorkflowComplete().BindLambda(
 			[this, AssetId = AssetMetadata.AssetId]()
 			{
@@ -111,7 +123,8 @@ void UFabBrowserApi::AddToProject(const FString& DownloadUrl, const FFabAssetMet
 
 	if (AssetMetadata.AssetType == "metahuman")
 	{
-		const TSharedPtr<FMetaHumanImportWorkflow> MetaHumanImportWorkflow = MakeShared<FMetaHumanImportWorkflow>(AssetMetadata.AssetId, AssetMetadata.AssetName, DownloadUrl);
+		const TSharedPtr<FMetaHumanImportWorkflow> MetaHumanImportWorkflow = MakeShared<FMetaHumanImportWorkflow>(
+			AssetMetadata.AssetId, AssetMetadata.AssetName, DownloadUrl);
 		MetaHumanImportWorkflow->OnFabWorkflowComplete().BindLambda(
 			[this, AssetId = AssetMetadata.AssetId]()
 			{
@@ -126,6 +139,26 @@ void UFabBrowserApi::AddToProject(const FString& DownloadUrl, const FFabAssetMet
 		);
 		MetaHumanImportWorkflow->Execute();
 		this->ActiveWorkflows.Add(MetaHumanImportWorkflow);
+		return;
+	}
+
+	if (const TSharedPtr<IFabWorkflowFactory> ImportWorkflowFactory = FFabWorkflowFactoryRegistry::GetFactory(AssetMetadata.AssetType))
+	{
+		const TSharedPtr<IFabWorkflow> ImportWorkflow = ImportWorkflowFactory->Create(AssetMetadata, DownloadUrl);
+		ImportWorkflow->OnFabWorkflowComplete().BindLambda(
+			[this, AssetId = AssetMetadata.AssetId]()
+			{
+				CompleteWorkflow(AssetId);
+			}
+		);
+		ImportWorkflow->OnFabWorkflowCancel().BindLambda(
+			[this, AssetId = AssetMetadata.AssetId]()
+			{
+				CompleteWorkflow(AssetId);
+			}
+		);
+		ImportWorkflow->Execute();
+		this->ActiveWorkflows.Add(ImportWorkflow);
 		return;
 	}
 
@@ -172,7 +205,8 @@ void UFabBrowserApi::DragStart(const FFabAssetMetadata& AssetMetadata)
 	}
 	else
 	{
-		const TSharedPtr<FGenericDragDropWorkflow> DragDropWorkflow = MakeShared<FGenericDragDropWorkflow>(AssetMetadata.AssetId, AssetMetadata.AssetName);
+		const TSharedPtr<FGenericDragDropWorkflow> DragDropWorkflow = MakeShared<FGenericDragDropWorkflow>(
+			AssetMetadata.AssetId, AssetMetadata.AssetName);
 		DragDropWorkflow->OnFabWorkflowComplete().BindLambda(
 			[this, AssetId = AssetMetadata.AssetId]()
 			{
@@ -233,48 +267,48 @@ FFabFrontendSettings UFabBrowserApi::GetSettings()
 	FFabFrontendSettings FrontendSettings;
 	if (FabSettings->PreferredDefaultFormat == EFabPreferredFormats::GLTF)
 	{
-		FrontendSettings.PreferredFormat = "gltf";
+		FrontendSettings.preferredformat = "gltf";
 	}
 	else if (FabSettings->PreferredDefaultFormat == EFabPreferredFormats::FBX)
 	{
-		FrontendSettings.PreferredFormat = "fbx";
+		FrontendSettings.preferredformat = "fbx";
 	}
 	if (FabSettings->PreferredQualityTier == EFabPreferredQualityTier::Low)
 	{
-		FrontendSettings.PreferredQuality = "low";
+		FrontendSettings.preferredquality = "low";
 	}
 	else if (FabSettings->PreferredQualityTier == EFabPreferredQualityTier::Medium)
 	{
-		FrontendSettings.PreferredQuality = "medium";
+		FrontendSettings.preferredquality = "medium";
 	}
 	else if (FabSettings->PreferredQualityTier == EFabPreferredQualityTier::High)
 	{
-		FrontendSettings.PreferredQuality = "high";
+		FrontendSettings.preferredquality = "high";
 	}
 	else if (FabSettings->PreferredQualityTier == EFabPreferredQualityTier::Raw)
 	{
-		FrontendSettings.PreferredQuality = "raw";
+		FrontendSettings.preferredquality = "raw";
 	}
 
 	return FrontendSettings;
 }
 
-void UFabBrowserApi::SetPreferredQualityTier(const FString& PreferredQuality)
+void UFabBrowserApi::SetPreferredQualityTier(const FString& preferredquality)
 {
 	UFabSettings* FabSettings = GetMutableDefault<UFabSettings>();
-	if (PreferredQuality == "low")
+	if (preferredquality == "low")
 	{
 		FabSettings->PreferredQualityTier = EFabPreferredQualityTier::Low;
 	}
-	else if (PreferredQuality == "medium")
+	else if (preferredquality == "medium")
 	{
 		FabSettings->PreferredQualityTier = EFabPreferredQualityTier::Medium;
 	}
-	else if (PreferredQuality == "high")
+	else if (preferredquality == "high")
 	{
 		FabSettings->PreferredQualityTier = EFabPreferredQualityTier::High;
 	}
-	else if (PreferredQuality == "raw")
+	else if (preferredquality == "raw")
 	{
 		FabSettings->PreferredQualityTier = EFabPreferredQualityTier::Raw;
 	}
@@ -286,21 +320,21 @@ FFabApiVersion UFabBrowserApi::GetApiVersion()
 {
 	FFabApiVersion ApiVersion;
 	const FEngineVersion EngineVersion = FEngineVersion::Current();
-	const uint16 MajorVersion          = EngineVersion.GetMajor();
-	const uint16 MinorVersion          = EngineVersion.GetMinor();
+	const uint16 MajorVersion = EngineVersion.GetMajor();
+	const uint16 MinorVersion = EngineVersion.GetMinor();
 
-	ApiVersion.Ue  = FString::FromInt(MajorVersion) + "." + FString::FromInt(MinorVersion);
-	ApiVersion.Api = "1.0.0";
+	ApiVersion.ue = FString::FromInt(MajorVersion) + "." + FString::FromInt(MinorVersion);
+	ApiVersion.api = "1.0.0";
 
 	if (const TSharedPtr<IPlugin> Plugin = IPluginManager::Get().FindPlugin("Fab"); Plugin.IsValid())
 	{
 		const FPluginDescriptor& PluginDescriptor = Plugin->GetDescriptor();
 
 		const FString PluginVersion = PluginDescriptor.VersionName;
-		ApiVersion.PluginVersion = PluginVersion;
+		ApiVersion.pluginversion = PluginVersion;
 	}
 
-	ApiVersion.Platform = UGameplayStatics::GetPlatformName();
+	ApiVersion.platform = UGameplayStatics::GetPlatformName();
 
 	return ApiVersion;
 }

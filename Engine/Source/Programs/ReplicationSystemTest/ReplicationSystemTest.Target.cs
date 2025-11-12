@@ -33,17 +33,22 @@ public class ReplicationSystemTestTarget : TargetRules
 		bLegalToDistributeBinary = true;
 
 		// Always want logging so we can see the test results
-        bUseLoggingInShipping = true;
+		bUseLoggingInShipping = true;
 
 		// Network config
 		bWithPushModel = true;		
-		bUseIris = true;
 
 		bEnableTrace = true;
+
+		if (!bGenerateProjectFiles && (Target.Platform.IsInGroup(UnrealPlatformGroup.Linux) || Target.Platform == UnrealTargetPlatform.Win64))
+		{
+			//bUseAutoRTFMCompiler = true;
+		}
+		
 		GlobalDefinitions.Add("UE_NET_TEST_FAKE_REP_TAGS=1");
 		// Load time profiling brings object construction to a crawl.
 		GlobalDefinitions.Add("LOADTIMEPROFILERTRACE_ENABLED=0");
-		GlobalDefinitions.Add("UE_WITH_REMOTE_OBJECT_HANDLE=1");
+		GlobalDefinitions.Add("UE_WITH_REMOTE_OBJECT_HANDLE=0");
 	}
 }
 

@@ -116,12 +116,9 @@ protected:
 	UE_API virtual void OnRemovingAssetReference(TScriptInterface<IMetaSoundDocumentInterface> DocInterface) override;
 
 private:
-	static UE_API TOptional<Metasound::FAnyDataReference> CreateDataReference(const Metasound::FOperatorSettings& InOperatorSettings, FName DataType, const Metasound::FLiteral& InLiteral, Metasound::EDataReferenceAccessType AccessType);
-
 	UE_API const FMetasoundFrontendGraph& GetConstTargetPageGraphChecked() const;
 
-	UE_API const UMetaSoundSource& GetMetaSoundSource() const;
-	UE_API UMetaSoundSource& GetMetaSoundSource();
+	UE_API UMetaSoundSource& GetMetaSoundSource() const;
 
 	UE_API void InitTargetPageDelegates(Metasound::Frontend::FDocumentModifyDelegates& OutDocumentDelegates);
 
@@ -129,15 +126,24 @@ private:
 	UE_API void OnInputAdded(int32 InputIndex);
 	UE_API void OnLiveComponentFinished(UAudioComponent* AudioComponent);
 	UE_API void OnNodeAdded(int32 NodeIndex) const;
+	UE_API void OnNodeConfigurationUpdated(int32 NodeIndex) const;
 	UE_API void OnNodeInputLiteralSet(int32 NodeIndex, int32 VertexIndex, int32 LiteralIndex) const;
 	UE_API void OnOutputAdded(int32 OutputIndex) const;
 	UE_API void OnPageAdded(const Metasound::Frontend::FDocumentMutatePageArgs& InArgs);
+	UE_API void OnPresetStateChanged(const Metasound::Frontend::FDocumentPresetStateChangedArgs& InArgs) const;
 	UE_API void OnRemoveSwappingEdge(int32 SwapIndex, int32 LastIndex) const;
 	UE_API void OnRemovingInput(int32 InputIndex);
 	UE_API void OnRemoveSwappingNode(int32 SwapIndex, int32 LastIndex) const;
 	UE_API void OnRemovingNodeInputLiteral(int32 NodeIndex, int32 VertexIndex, int32 LiteralIndex) const;
 	UE_API void OnRemovingOutput(int32 OutputIndex) const;
 	UE_API void OnRemovingPage(const Metasound::Frontend::FDocumentMutatePageArgs& InArgs);
+
+	UE_API bool AddEdgeToTransactor(const FMetasoundFrontendEdge& NewEdge, Metasound::DynamicGraph::FDynamicOperatorTransactor& Transactor) const;
+	UE_API bool AddNodeInputLiteralToTransactor(
+		const FMetasoundFrontendNode& Node,
+		const FMetasoundFrontendVertex& Input,
+		const FMetasoundFrontendLiteral& InputDefault,
+		Metasound::DynamicGraph::FDynamicOperatorTransactor& Transactor) const;
 
 	using FAuditionableTransaction = TFunctionRef<bool(Metasound::DynamicGraph::FDynamicOperatorTransactor&)>;
 	UE_API bool ExecuteAuditionableTransaction(FAuditionableTransaction Transaction) const;
@@ -244,6 +250,13 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Audio|MetaSound|Builder", meta = (DisplayName = "Find Builder By MetaSound"))
 	UE_API UPARAM(DisplayName = "Builder") UMetaSoundBuilderBase* FindBuilderOfDocument(TScriptInterface<const IMetaSoundDocumentInterface> InMetaSound) const;
 
+	/**
+	 * Returns the builder associated with the given MetaSound preset's parent. If bFollowPresetChain is true, continues traversing up the preset chain to return the highest non-preset ancestor.
+	 * Returns nullptr if the given MetaSound is not a preset, or if the parent builder is not yet registered.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Audio|MetaSound|Builder", meta = (DisplayName = "Find Parent Builder of MetaSound Preset"))
+	UE_API UPARAM(DisplayName = "Builder") UMetaSoundBuilderBase* FindParentBuilderOfPreset(TScriptInterface<const IMetaSoundDocumentInterface> InMetaSoundPreset, bool bFollowPresetChain = true);
+
 	// Returns the patch builder manually registered with the MetaSound Builder Subsystem with the provided custom name (if previously registered)
 	UFUNCTION(BlueprintCallable, Category = "Audio|MetaSound|Builder")
 	UE_API UPARAM(DisplayName = "Patch Builder") UMetaSoundPatchBuilder* FindPatchBuilder(FName BuilderName);
@@ -276,7 +289,7 @@ public:
 	// If target page is not implemented (or cooked in a runtime build) for the active platform,
 	// uses order of cooked pages(see 'Page Settings' for order) falling back to lower index - ordered page
 	// implemented in MetaSound asset. If no fallback is found, uses default graph/input default.
-	UFUNCTION(BlueprintCallable, Category = "MetaSounds|Pages")
+	UFUNCTION(BlueprintCallable, Category = "Audio|MetaSound|Pages")
 	UE_API UPARAM(DisplayName = "TargetPageChanged") bool SetTargetPage(FName PageName);
 
 	UFUNCTION(BlueprintCallable, Category = "Audio|MetaSound|Builder")

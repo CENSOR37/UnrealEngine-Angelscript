@@ -3,6 +3,7 @@
 #include "ShaderFormatD3D.h"
 #include "ShaderPreprocessor.h"
 #include "ShaderCompilerCommon.h"
+#include "ShaderCompileWorkerUtil.h"
 #include "ShaderParameterParser.h"
 #include "D3D12RHI.h"
 #include "Misc/Paths.h"
@@ -45,12 +46,8 @@ THIRD_PARTY_INCLUDES_START
 THIRD_PARTY_INCLUDES_END
 
 #include "DXCUtils.inl"
+#include "HlslParserInternal.h"
 #include "D3DShaderCompiler.inl"
-
-FORCENOINLINE static void DXCFilterShaderCompileWarnings(const FString& CompileWarnings, TArray<FString>& FilteredWarnings)
-{
-	CompileWarnings.ParseIntoArray(FilteredWarnings, TEXT("\n"), true);
-}
 
 static bool IsGlobalConstantBufferSupported(const FShaderTarget& Target)
 {
@@ -63,25 +60,6 @@ static bool IsGlobalConstantBufferSupported(const FShaderTarget& Target)
 		return false;
 	default:
 		return true;
-	}
-}
-
-static uint32 GetAutoBindingSpace(const FShaderTarget& Target)
-{
-	switch (Target.Frequency)
-	{
-	case SF_RayGen:
-		return UE_HLSL_SPACE_RAY_TRACING_GLOBAL;
-	case SF_RayMiss:
-	case SF_RayHitGroup:
-	case SF_RayCallable:
-		return UE_HLSL_SPACE_RAY_TRACING_LOCAL;
-	case SF_WorkGraphRoot:
-		return UE_HLSL_SPACE_WORK_GRAPH_GLOBAL;
-	case SF_WorkGraphComputeNode:
-		return UE_HLSL_SPACE_WORK_GRAPH_LOCAL;
-	default:
-		return UE_HLSL_SPACE_DEFAULT;
 	}
 }
 
@@ -166,7 +144,7 @@ protected:
 	FString DumpDisasmFilename;
 	FString BatchBaseFilename;
 	FString DumpDebugInfoPath;
-	bool bKeepEmbeddedPDB = false;
+	bool bStripReflection = true;
 	bool bDump = false;
 
 	TArray<FString> ExtraArguments;
@@ -290,13 +268,16 @@ public:
 
 		// working around bindless conversion specific issue where globallycoherent on a function return type is flagged as ignored even though it is necessary.
 		// github issue: https://github.com/microsoft/DirectXShaderCompiler/issues/4537
-		if (Input.Environment.CompilerFlags.Contains(CFLAG_BindlessResources))
+		if (Input.IsBindlessEnabled())
 		{
 			ExtraArguments.Add(TEXT("-Wno-ignored-attributes"));
 		}
 
 		// @lh-todo: This fixes a loop unrolling issue that showed up in DOFGatherKernel with cs_6_6 with the latest DXC revision
 		ExtraArguments.Add(TEXT("-disable-lifetime-markers"));
+
+		// temporary change until nsight supports reconstructing reflection data from PDB; don't strip reflection if CFLAG_ExtraShaderData is specified
+		bStripReflection = !Input.Environment.CompilerFlags.Contains(CFLAG_ExtraShaderData);
 	}
 
 	FString GetDumpDebugInfoPath() const
@@ -307,6 +288,11 @@ public:
 	bool ShouldDump() const
 	{
 		return bDump;
+	}
+
+	bool ShouldStripReflectionData() const
+	{
+		return bStripReflection;
 	}
 
 	FString GetEntryPointName() const
@@ -702,10 +688,13 @@ static HRESULT D3DCompileToDxil(const char* SourceText, const FDxcArguments& Arg
 			DisassembleAndSave(Compiler, OutDxilBlob, DisasmFilename);
 		}
 
-		HRESULT ReflectionStripResult = RemoveReflectionData(DxcDllHelper, OutDxilBlob);
-		if (FAILED(ReflectionStripResult))
+		if (Arguments.ShouldStripReflectionData())
 		{
-			return ReflectionStripResult;
+			HRESULT ReflectionStripResult = RemoveReflectionData(DxcDllHelper, OutDxilBlob);
+			if (FAILED(ReflectionStripResult))
+			{
+				return ReflectionStripResult;
+			}
 		}
 	}
 
@@ -861,21 +850,19 @@ bool CompileAndProcessD3DShaderDXC(
 		Ar << DebugData;
 	}
 
-	TArray<FString> FilteredErrors;
 	if (DxcErrorBlob && DxcErrorBlob->GetBufferSize())
 	{
-		FString ErrorString = DxcBlobEncodingToFString(DxcErrorBlob);
-		DXCFilterShaderCompileWarnings(ErrorString, FilteredErrors);
+		FAnsiStringView ErrorsString(static_cast<ANSICHAR*>(DxcErrorBlob->GetBufferPointer()), DxcErrorBlob->GetBufferSize());
+		CrossCompiler::FShaderConductorContext::ConvertCompileErrors(ErrorsString, Output.Errors);
 	}
 
 	if (SUCCEEDED(D3DCompileToDxilResult))
 	{
 		// Gather reflection information
 		FD3DShaderCompileData CompileData;
-		CompileData.bBindlessResources = Input.Environment.CompilerFlags.Contains(CFLAG_BindlessResources);
-		CompileData.bBindlessSamplers = Input.Environment.CompilerFlags.Contains(CFLAG_BindlessSamplers);
+		CompileData.bBindlessEnabled = Input.IsBindlessEnabled();
 
-		if (CompileData.bBindlessSamplers)
+		if (Input.IsBindlessEnabled())
 		{
 			CompileData.MaxSamplers = D3D12_MAX_SHADER_VISIBLE_SAMPLER_HEAP_SIZE;
 		}
@@ -888,7 +875,7 @@ bool CompileAndProcessD3DShaderDXC(
 			CompileData.MaxSamplers = D3D12_COMMONSHADER_SAMPLER_REGISTER_COUNT;
 		}
 
-		if (Input.Environment.CompilerFlags.Contains(CFLAG_BindlessResources))
+		if (Input.IsBindlessEnabled())
 		{
 			CompileData.MaxSRVs = D3D12_MAX_SHADER_VISIBLE_DESCRIPTOR_HEAP_SIZE_TIER_2;
 		}
@@ -1081,12 +1068,9 @@ bool CompileAndProcessD3DShaderDXC(
 			// @todo - working around DXC issue https://github.com/microsoft/DirectXShaderCompiler/issues/4715
 			if (LibraryDesc.FunctionCount > 0)
 			{
-				if (CompileData.bBindlessResources)
+				if (CompileData.bBindlessEnabled)
 				{
 					ShaderRequiresFlags |= D3D_SHADER_REQUIRES_RESOURCE_DESCRIPTOR_HEAP_INDEXING;
-				}
-				if (CompileData.bBindlessSamplers)
-				{
 					ShaderRequiresFlags |= D3D_SHADER_REQUIRES_SAMPLER_DESCRIPTOR_HEAP_INDEXING;
 				}
 			}
@@ -1125,7 +1109,7 @@ bool CompileAndProcessD3DShaderDXC(
 						}
 					}
 
-					FilteredErrors.Add(ErrorString);
+					Output.Errors.Add(MoveTemp(ErrorString));
 					Output.bSucceeded = false;
 				}
 			}
@@ -1160,7 +1144,7 @@ bool CompileAndProcessD3DShaderDXC(
 				);
 		}
 
-		if (!ValidateResourceCounts(CompileData, FilteredErrors))
+		if (!ValidateResourceCounts(CompileData, Output.Errors))
 		{
 			Output.bSucceeded = false;
 		}
@@ -1310,20 +1294,17 @@ bool CompileAndProcessD3DShaderDXC(
 	else
 	{
 		// If we failed and didn't get any error messages back from the compile call try and get a system error message.
-		if (FilteredErrors.Num() == 0)
+		if (Output.Errors.Num() == 0)
 		{
 			TCHAR ErrorMsg[1024];
 			FPlatformMisc::GetSystemErrorMessage(ErrorMsg, UE_ARRAY_COUNT(ErrorMsg), (int)D3DCompileToDxilResult);
 			const bool bKnownError = ErrorMsg[0] != TEXT('\0');
 
 			FString ErrorString = FString::Printf(TEXT("D3DCompileToDxil failed. Error code: %s (0x%08X)."), bKnownError ? ErrorMsg : TEXT("Unknown error"), (int)D3DCompileToDxilResult);
-
-			FilteredErrors.Add(ErrorString);
+			Output.Errors.Add(MoveTemp(ErrorString));
 		}
 	}
 
-	// Move intermediate filtered errors into compiler context for unification.
-	CrossCompiler::FShaderConductorContext::ConvertCompileErrors(MoveTemp(FilteredErrors), Output.Errors);
 
 	return Output.bSucceeded;
 }

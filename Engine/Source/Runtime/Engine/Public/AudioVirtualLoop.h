@@ -16,6 +16,11 @@ private:
 	float TimeVirtualized;
 	float UpdateInterval;
 
+#if UE_AUDIO_PROFILERTRACE_ENABLED
+	float IsVirtualizedPingTimeSec = 0.0;
+	static constexpr float IsVirtualizedPingWaitTimeSec = 1.0;
+#endif // UE_AUDIO_PROFILERTRACE_ENABLED
+
 	FActiveSound* ActiveSound;
 
 	/**
@@ -23,6 +28,17 @@ private:
 	 * For sounds with multiple wave instance (e.g. Sound Cues), each WaveInstance needs its own Modulation Destination.
 	 */
 	TArray<Audio::FModulationDestination> VolumeConcurrencyDestinations;
+
+	struct FWaveInstanceData
+	{
+		float EffectivePitch;
+		Audio::FModulationDestination PitchModulationDestination;
+		USoundClass* SoundClass;
+		
+	};
+	
+	TSortedMap<UPTRINT, float> EffectivePlaybackTimes;
+	TSortedMap<UPTRINT, FWaveInstanceData> WaveInstanceData;
 
 	/**
 	  * Check if provided active sound is in audible range.
@@ -59,6 +75,12 @@ public:
 	 */
 	ENGINE_API float GetTimeVirtualized() const;
 
+	/**
+	 * Returns the effective start time for each wave instance that was virtualized, factoring in pitch multipliers.
+	 * This map will be empty if the sound was not virtualized with Seek Restart.
+	 */
+	const TSortedMap<UPTRINT, float>& GetEffectivePlaybackTimes();
+	
 	/**
 	 * Returns the wait interval being observed before next update
 	 */

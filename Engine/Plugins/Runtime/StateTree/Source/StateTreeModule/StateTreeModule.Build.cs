@@ -8,6 +8,8 @@ namespace UnrealBuildTool.Rules
 		{
 			CppCompileWarningSettings.UnsafeTypeCastWarningLevel = WarningLevel.Warning;
 
+			bAllowUETypesInNamespaces = true;
+
 			PublicIncludePaths.AddRange(
 				new string[] {
 				}
@@ -61,8 +63,8 @@ namespace UnrealBuildTool.Rules
 					}
 				);
 				
-				// Allow debugger trace analysis on editor platforms
-				if (Target.Platform.IsInGroup(UnrealPlatformGroup.Desktop) && Target.bBuildEditor)
+				// Allow debugger trace analysis on desktop platforms
+				if (Target.Platform.IsInGroup(UnrealPlatformGroup.Desktop))
 				{
 					PublicDefinitions.Add("WITH_STATETREE_TRACE_DEBUGGER=1");
 					PublicDependencyModuleNames.AddRange(

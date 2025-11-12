@@ -270,11 +270,7 @@ public:
 
 	ESlatePostRT GetResourceUpdatingPostBuffers() const { return ResourceUpdatingPostBuffers; }
 
-	ESlatePostRT GetSkipDefaultUpdatePostBuffers() const { return SkipDefaultUpdatePostBuffers; }
-
 	void SetResourceUpdatingPostBuffers(ESlatePostRT InResourceUpdatingPostBuffers) { ResourceUpdatingPostBuffers = InResourceUpdatingPostBuffers; }
-
-	void SetSkipDefaultUpdatePostBuffers(ESlatePostRT InSkipDefaultUpdatePostBuffers) { SkipDefaultUpdatePostBuffers = InSkipDefaultUpdatePostBuffers; }
 
 	void SetCompositeHDRViewports(bool bInCompositeHDRViewports) { bCompositeHDRViewports = bInCompositeHDRViewports; }
 
@@ -283,7 +279,7 @@ public:
 	 */
 	SLATECORE_API void ResetBatches();
 
-	FORCEINLINE FColor PackVertexColor(const FLinearColor& InLinearColor) const
+	inline FColor PackVertexColor(const FLinearColor& InLinearColor) const
 	{
 		//NOTE: Using pow(x,2) instead of a full sRGB conversion has been tried, but it ended up
 		// causing too much loss of data in the lower levels of black.
@@ -306,7 +302,7 @@ private:
 	 * @param InElementBatchReserver - Functor that reserves vertexes and indicies given an element range and list of elements
 	 */
 	template<typename ElementType, typename ElementAdder, typename ElementBatchParamCreator, typename ElementBatchReserver>
-	FORCEINLINE void GenerateIndexedVertexBatches(const FSlateDrawElementArray<ElementType>& DrawElements
+	inline void GenerateIndexedVertexBatches(const FSlateDrawElementArray<ElementType>& DrawElements
 		, ElementAdder&& InElementAdder
 		, ElementBatchParamCreator&& InElementBatchParamCreator
 		, ElementBatchReserver&& InElementBatchReserver);
@@ -527,7 +523,4 @@ private:
 
 	// true if a resource is updating a slate post buffer, if true we need to add a fence for the scene draw to complete before clearing unused post buffers
 	ESlatePostRT ResourceUpdatingPostBuffers;
-
-	// true if we should skip the default population of the post buffers with the scene & no UI.
-	ESlatePostRT SkipDefaultUpdatePostBuffers;
 };

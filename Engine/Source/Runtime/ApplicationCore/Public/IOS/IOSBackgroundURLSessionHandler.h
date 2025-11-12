@@ -7,6 +7,9 @@
 
 #include "BackgroundHttpFileHashHelper.h"
 
+//Included for FBackgroundHttpRequestMetricsExtended
+#include "BackgroundHttpMetrics.h"
+
 //Call backs called by the bellow FBackgroundURLSessionHandler so higher-level systems can respond to task updates.
 class UE_DEPRECATED(5.5, "Use new download methods in FBackgroundURLSessionHandler.") APPLICATIONCORE_API FIOSBackgroundDownloadCoreDelegates
 {
@@ -61,14 +64,23 @@ public:
 	static FOnDownloadCompleted OnDownloadCompleted;
 	
 	// Will be invoked from didFinishCollectingMetrics
+	UE_DEPRECATED(5.7, "FBackgroundURLSessionHandler::FOnDownloadMetrics is deprecated.  Use FOnDownloadMetricsExtended")
 	DECLARE_MULTICAST_DELEGATE_ThreeParams(FOnDownloadMetrics, const uint64 /*DownloadId*/, const int32 /*TotalBytesDownloaded*/, const float /*DownloadDuration*/)
+	UE_DEPRECATED(5.7, "FBackgroundURLSessionHandler::OnDownloadMetrics is deprecated.  Use OnDownloadMetricsExtended")
 	static FOnDownloadMetrics OnDownloadMetrics;
+
+	// Will be invoked from didFinishCollectingMetrics
+	DECLARE_MULTICAST_DELEGATE_TwoParams(FOnDownloadMetricsExtended, const uint64 /*DownloadId*/, const FBackgroundHttpRequestMetricsExtended /*MetricsExtended*/);
+	static FOnDownloadMetricsExtended OnDownloadMetricsExtended;
 
 	// Will be invoked from handleEventsForBackgroundURLSession application delegate. Needs to be registered very early, e.g. from static constructor.
 	// handleEventsForBackgroundURLSession is only invoked if app was killed by OS while in background and then relaunched to notify that downloads were completed.
 	// Is not invoked in any other scenario.
 	DECLARE_MULTICAST_DELEGATE_OneParam(FOnDownloadsCompletedWhileAppWasNotRunning, const bool /*bSuccess*/);
 	static FOnDownloadsCompletedWhileAppWasNotRunning OnDownloadsCompletedWhileAppWasNotRunning;
+
+	// Will be used by IOSAppDelegate and ApplePlatformHttp
+	static NSMutableDictionary<NSString*,void(^)()>* BackgroundSessionEventCompleteDelegateMap;
 
 	// Sets if cellular is allowed to be used for new downloads.
 	// Existing downloads will be recreated to reflect new setting value.
@@ -107,10 +119,10 @@ public:
 	// To be used by ApplePlatformBackgroundHttpManager
 	static void SaveBackgroundHttpFileHashHelperState();
 
-	// Returns an ordered list of CDNs used to issue actual downloads.
+	// Returns an ordered list of CDNs used to issue actual downloads, including AbosluteURL, ResponseTime (in ms) and Status
 	// A list of URLS provided to CreateOrFindDownload might change order if CDNReorderingTimeout > 0 to ensure better success rate.
 	// List is empty before first CreateOrFindDownload call.
-	static TArray<FString> GetCDNOrderArray();
+	static TArray<TTuple<FString, uint32, FString>> GetCDNAnalyticsData();
 
 #if !UE_BUILD_SHIPPING
 	static void GetDownloadDebugText(const uint64 DownloadId, TArray<FString>& Output);

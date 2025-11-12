@@ -6,6 +6,8 @@
 
 #include "CustomizableObjectNodeMaterialBase.generated.h"
 
+#define UE_API CUSTOMIZABLEOBJECTEDITOR_API
+
 class UCustomizableObjectLayout;
 class UCustomizableObjectNodeMaterial;
 class UEdGraphPin;
@@ -42,13 +44,13 @@ inline uint32 GetTypeHash(const FNodeMaterialParameterId& Key)
 }
 
 
-/** Equivalent to mu::NodeSurface but with limitations. Currently only nodes that generate a mu::NodeSurfaceNew inherit this (NodeMaterial and NodeCopyMaterial).
- * Nodes that generate mu::NodeSurfaceEdit (NodeEditMaterial, NodeExtendMaterial), mu::NodeSurfaceSwitch (NodeSwitchMaterial)... are excluded.
+/** Equivalent to UE::Mutable::Private::NodeSurface but with limitations. Currently only nodes that generate a UE::Mutable::Private::NodeSurfaceNew inherit this (NodeMaterial and NodeCopyMaterial).
+ * Nodes that generate UE::Mutable::Private::NodeSurfaceEdit (NodeEditMaterial, NodeExtendMaterial), UE::Mutable::Private::NodeSurfaceSwitch (NodeSwitchMaterial)... are excluded.
  *
  * WARNING: All methods in this class should be PURE_VIRTUAL!
  */
-UCLASS(abstract)
-class CUSTOMIZABLEOBJECTEDITOR_API UCustomizableObjectNodeMaterialBase : public UCustomizableObjectNode
+UCLASS(MinimalAPI, abstract)
+class UCustomizableObjectNodeMaterialBase : public UCustomizableObjectNode
 {
 public:
 	GENERATED_BODY()
@@ -62,12 +64,13 @@ public:
 		return const_cast<UCustomizableObjectNodeMaterial*>(ConstThis->GetMaterialNode());
 	}
 
+	// Max LOD to propagate this section to, when using automatic LODs.
+	UE_API int32 GetMeshSectionMaxLOD() const;
+
 	virtual TArray<UCustomizableObjectLayout*> GetLayouts() const PURE_VIRTUAL(UCustomizableObjectNodeMaterial::GetLayouts, return {}; );
 	
 	virtual UMaterialInterface* GetMaterial() const PURE_VIRTUAL(UCustomizableObjectNodeMaterial::GetMaterial, return {}; );
 	
-	virtual bool IsReuseMaterialBetweenLODs() const PURE_VIRTUAL(UCustomizableObjectNodeMaterial::IsReuseMaterialBetweenLODs, return {}; );
-		
 	virtual UEdGraphPin* GetMeshPin() const PURE_VIRTUAL(UCustomizableObjectNodeMaterial::GetMeshPin, return {}; );
 
 	virtual UEdGraphPin* GetMaterialAssetPin() const PURE_VIRTUAL(UCustomizableObjectNodeMaterial::GetMaterialAssetPin, return {}; );
@@ -153,6 +156,13 @@ public:
 	virtual bool RealMaterialDataHasChanged() const PURE_VIRTUAL(UCustomizableObjectNodeMaterial::OutputPin, return {}; );
 
 	// UEdGraphNode interface
-	virtual FLinearColor GetNodeTitleColor() const override;
+	UE_API virtual FLinearColor GetNodeTitleColor() const override;
+
+private:
+	
+	/* Max LOD to propagate this section to, when using automatic LODs. */
+	UPROPERTY(EditAnywhere, Category = AdvancedSettings)
+	int32 MaxLOD = INDEX_NONE;
 };
 
+#undef UE_API

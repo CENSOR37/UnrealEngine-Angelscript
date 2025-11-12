@@ -83,6 +83,9 @@ namespace UE::Private::WorldPartition
 			/** Streaming cells of this grid */
 			TArray<FStreamingCell> StreamingCells;
 
+			/** ExternalStreaming Objects for this grid */
+			TArray<FString> ExternalStreamingObjects;
+
 			void DumpStateLog(FHierarchicalLogArchive& Ar);
 		};
 
@@ -96,6 +99,17 @@ namespace UE::Private::WorldPartition
 
 		ENGINE_API void DumpStateLog(FHierarchicalLogArchive& Ar);
 		ENGINE_API static bool GenerateStreamingDescriptor(UWorld* InWorld, FStreamingDescriptor& OutStreamingDescriptor, const FStreamingDescriptorParams& Params = FStreamingDescriptorParams());
+
+		struct FGeneratedPackage
+		{
+			FName PackagePathName;
+			bool bIsLevelPackage = false;
+
+			bool operator==(const FGeneratedPackage&) const = default;
+			FString ToString() { return PackagePathName.ToString(); }
+		};
+
+		ENGINE_API static TMap<FName, TArray<FGeneratedPackage>> GenerateWorldPluginPackagesList(UWorld* InWorld);
 	};
 };
 

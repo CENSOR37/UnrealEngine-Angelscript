@@ -44,6 +44,12 @@ UTransformableHandle* GetHandle(UObject* InObject, const FName& InSocketName)
 
 	return nullptr;
 }
+
+UObject* GetTarget(const TObjectPtr<UTransformableHandle>& InHandle)
+{
+	return IsValid(InHandle) ? InHandle->GetTarget().Get() : nullptr;
+}
+
 	
 }
 
@@ -120,7 +126,7 @@ TOptional<FTransform> FConstraintsInteractionCache::GetParentTransform(const uin
 	if (ConstraintsIndex != INDEX_NONE)
 	{
 		UTickableTransformConstraint* Constraint = Cast<UTickableTransformConstraint>(TransformConstraints[ConstraintsIndex].Get());
-		if (Constraint && Constraint->ParentTRSHandle)
+		if (Constraint && IsValid(Constraint->ParentTRSHandle))
 		{
 			return Constraint->ParentTRSHandle->GetGlobalTransform();	
 		}
@@ -129,31 +135,142 @@ TOptional<FTransform> FConstraintsInteractionCache::GetParentTransform(const uin
 	static const TOptional<FTransform> Invalid;
 	return Invalid;
 }
+
+const TArray< TWeakObjectPtr<UTickableConstraint> >& FConstraintsInteractionCache::Get(UObject* InTarget, UWorld* InWorld)
+{
+	static const TArray< TWeakObjectPtr<UTickableConstraint> > Empty;
+	if (!InTarget)
+	{
+		return Empty;
+	}
+	
+	UWorld* World = InWorld ? InWorld : InTarget->GetWorld();
+	if (!World)
+	{
+		return Empty;
+	}
+
+	if (TArray< TWeakObjectPtr<UTickableConstraint> >* FoundConstraints = PerTargetConstraints.Find(InTarget))
+	{
+		return *FoundConstraints;
+	}
+
+	TArray< TWeakObjectPtr<UTickableConstraint> >& TransformConstraints = PerTargetConstraints.Add(InTarget);
+	
+	static constexpr bool bSorted = true;
+	const FConstraintsManagerController& Controller = FConstraintsManagerController::Get(World);
+	auto SameTargetPredicate = [InTarget](const TWeakObjectPtr<UTickableConstraint>& WeakConstraint)
+	{
+		if (const UTickableTransformConstraint* TransformConstraint = Cast<UTickableTransformConstraint>(WeakConstraint.Get()))
+		{
+			const UObject* Target = Private::GetTarget(TransformConstraint->ChildTRSHandle);
+			return Target && Target == InTarget;
+		}
+		return false;
+	};
+	TransformConstraints = Controller.GetConstraintsByPredicate(SameTargetPredicate, bSorted);
+
+	return TransformConstraints;
+}
+	
+bool FConstraintsInteractionCache::HasAnyActiveConstraint(UObject* InTarget, UWorld* InWorld)
+{
+	const TArray< TWeakObjectPtr<UTickableConstraint> >& TransformConstraints = Get(InTarget, InWorld);
+	return TransformConstraints.ContainsByPredicate([](const TWeakObjectPtr<UTickableConstraint>& InConstraint)
+	{
+	   if (const UTickableTransformConstraint* TransformConstraint = Cast<UTickableTransformConstraint>(InConstraint.Get()))
+	   {
+		   return TransformConstraint->Active;
+	   }
+	   return false;
+	});
+}
+
+bool FConstraintsInteractionCache::HasAnyDependency(UObject* InChild, UObject* InParent, UWorld* InWorld)
+{
+	TSet< UObject* > Visited;
+	return HasAnyDependencyInternal(InChild, InParent, InWorld, Visited);
+}
+
+bool FConstraintsInteractionCache::HasAnyDependencyInternal(UObject* InChild, UObject* InParent, UWorld* InWorld, TSet< UObject* >& Visited)
+{
+	if (!InChild || !InParent || !InWorld || InChild == InParent)
+	{
+		return false;
+	}
+	
+	if (!HasAnyActiveConstraint(InChild, InWorld))
+	{
+		return false;
+	}
+
+	const TArray< TWeakObjectPtr<UTickableConstraint> >& Constraints = Get(InChild, InWorld);
+	TSet< UObject* > Parents;
+	Parents.Reserve(Constraints.Num());
+	const bool bIsInParentAnActualParent = Constraints.ContainsByPredicate([InParent, &Parents](const TWeakObjectPtr<UTickableConstraint>& InConstraint)
+	{
+	   if (const UTickableTransformConstraint* TransformConstraint = Cast<UTickableTransformConstraint>(InConstraint.Get()))
+	   {
+		   if (UObject* Parent = Private::GetTarget(TransformConstraint->ParentTRSHandle))
+		   {
+			   Parents.Add(Parent);
+			   if (Parent == InParent && InConstraint->Active)
+			   {
+				   return true;
+			   }
+		   }
+	   }
+	   return false;
+	});
+
+	if (bIsInParentAnActualParent)
+	{
+		return true;
+	}
+
+	if (Visited.Contains(InChild))
+	{
+		return false;
+	}
+	Visited.Add(InChild);
+	
+	for (UObject* Parent: Parents)
+	{
+		if (HasAnyDependencyInternal(Parent, InParent, InWorld, Visited))
+		{
+			return true;
+		}
+	}
+		
+	return false;
+}
 	
 void FConstraintsInteractionCache::Reset()
 {
 	PerHandleConstraints.Reset();
+	PerTargetConstraints.Reset();
 }
 
-void FConstraintsInteractionCache::RegisterNotifications(UWorld* InWorld)
+void FConstraintsInteractionCache::RegisterNotifications()
 {
-	FConstraintsManagerController& Controller = FConstraintsManagerController::Get(InWorld);
-	ConstraintsNotificationHandle =
-		Controller.GetNotifyDelegate().AddLambda([this](EConstraintsManagerNotifyType InNotifyType, UObject* InObject)
+	if (!ConstraintsNotificationHandle.IsValid())
 	{
-		if (InNotifyType == EConstraintsManagerNotifyType::GraphUpdated)
-		{
-			Reset();
-		}
-	});
+		ConstraintsNotificationHandle =
+		   FConstraintsManagerController::GetNotifyDelegate().AddLambda([this](EConstraintsManagerNotifyType InNotifyType, UObject* InObject)
+	   {
+		   if (InNotifyType == EConstraintsManagerNotifyType::GraphUpdated)
+		   {
+			   Reset();
+		   }
+	   });
+	}
 }
 
-void FConstraintsInteractionCache::UnregisterNotifications(UWorld* InWorld)
+void FConstraintsInteractionCache::UnregisterNotifications()
 {
 	if (ConstraintsNotificationHandle.IsValid())
 	{
-		FConstraintsManagerController& Controller = FConstraintsManagerController::Get(InWorld);
-		Controller.GetNotifyDelegate().Remove(ConstraintsNotificationHandle);
+		FConstraintsManagerController::GetNotifyDelegate().Remove(ConstraintsNotificationHandle);
 		ConstraintsNotificationHandle.Reset();
 	}
 }
@@ -242,6 +359,11 @@ namespace Private
 // we suppose that both InParentHandle and InChildHandle are safe to use
 bool HasConstraintDependencyWith(UWorld* InWorld, const UTransformableHandle* InParentHandle, const UTransformableHandle* InChildHandle)
 {
+	if (!InWorld || !InParentHandle || !InChildHandle)
+	{
+		return false;
+	}
+	
 	using ConstraintPtr = TWeakObjectPtr<UTickableConstraint>;
 	using HandlePtr = TObjectPtr<UTransformableHandle>;
 
@@ -327,7 +449,8 @@ UTickableTransformConstraint* CreateAndAddFromObjects(
 	UObject* InChild, const FName& InChildSocketName,
 	const ETransformConstraintType InType,
 	const bool bMaintainOffset,
-	const bool bUseDefault)
+	const bool bUseDefault,
+	const TFunction<void()>& InValidDependencyFunction)
 {
 	static const TCHAR* ErrorPrefix = TEXT("TransformConstraintUtil::CreateAndAddFromActors");
 	
@@ -356,6 +479,11 @@ UTickableTransformConstraint* CreateAndAddFromObjects(
 		ChildHandle->MarkAsGarbage();
 		ParentHandle->MarkAsGarbage();
 		return nullptr;
+	}
+
+	if (InValidDependencyFunction)
+	{
+		InValidDependencyFunction();
 	}
 	
 	UTickableTransformConstraint* Constraint = CreateFromType(InWorld, InType, bUseDefault);
@@ -402,9 +530,21 @@ bool AddConstraint(UWorld* InWorld, UTransformableHandle* InParentHandle, UTrans
 		return false;
 	}
 
-	if (!bUseDefault)
+	bool bSetup = !bUseDefault; 
+	if (bUseDefault)
+	{
+		if (UTickableTransformConstraint* CDO = InNewConstraint->GetClass()->GetDefaultObject<UTickableTransformConstraint>())
+		{
+			bSetup = CDO->bUseCurrentOffset;
+		}
+	}
+	else
 	{
 		InNewConstraint->bMaintainOffset = bMaintainOffset;
+	}
+
+	if (bSetup)
+	{
 		InNewConstraint->Setup();
 	}
 	InNewConstraint->InitConstraint(InWorld);
@@ -555,7 +695,7 @@ TOptional<FTransform> GetRelativeTransform(UWorld* InWorld, const uint32 InHandl
 	}
 
 	// get relative transform
-	const UTickableTransformConstraint* Constraint = Cast<UTickableTransformConstraint>(Constraints[LastActiveIndex]);
+	const UTickableTransformConstraint* Constraint = Cast<UTickableTransformConstraint>(Constraints[LastActiveIndex].Get());
 	const FTransform ChildLocal = Constraint->GetChildLocalTransform();
 	const FTransform ChildGlobal = Constraint->GetChildGlobalTransform();
 	
@@ -580,7 +720,7 @@ TOptional<FTransform> GetConstraintsRelativeTransform(
 
 	// get relative transform
 	// if that constraint handles the entire transform then return the relative transform directly
-	const UTickableTransformConstraint* Constraint = Cast<UTickableTransformConstraint>(InConstraints[LastActiveIndex]);
+	const UTickableTransformConstraint* Constraint = Cast<UTickableTransformConstraint>(InConstraints[LastActiveIndex].Get());
 	if (EnumHasAllFlags(Constraint->GetChannelsToKey(), EMovieSceneTransformChannel::AllTransform))
 	{
 		const FTransform ParentGlobal = Constraint->GetParentGlobalTransform();
@@ -627,7 +767,7 @@ TOptional<FTransform> GetConstraintsRelativeTransform(
 	FTransform ChildLocal = InChildLocal;
 	for (const int32 SubConstraintIndex: SubTransformIndices)
 	{
-		const UTickableTransformConstraint* SubConstraint = Cast<UTickableTransformConstraint>(InConstraints[SubConstraintIndex]);
+		const UTickableTransformConstraint* SubConstraint = Cast<UTickableTransformConstraint>(InConstraints[SubConstraintIndex].Get());
 		const FTransform ParentGlobal = SubConstraint->GetParentGlobalTransform();
 		ChildLocal = ComputeRelativeTransform(ChildLocal, InChildWorld, ParentGlobal, SubConstraint);
 	}
@@ -733,6 +873,12 @@ void GetChildrenConstraints( UWorld* World, const UTickableTransformConstraint* 
 	const FConstraintsManagerController& Controller = FConstraintsManagerController::Get(World);
 	const TArray<ConstraintPtr> FilteredConstraints = Controller.GetConstraintsByPredicate(Predicate);
 	OutConstraints.Append(FilteredConstraints);
+}
+
+UTickableTransformConstraint* GetConfig(const UClass* InConstraintClass)
+{
+	UConstraintSubsystem* Subsystem = UConstraintSubsystem::Get();
+	return Subsystem && InConstraintClass ? Cast<UTickableTransformConstraint>(Subsystem->GetConfig(InConstraintClass)) : nullptr;
 }
 	
 }

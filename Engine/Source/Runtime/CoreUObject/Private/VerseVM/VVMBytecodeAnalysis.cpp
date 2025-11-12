@@ -5,17 +5,19 @@
 #include "VerseVM/VVMBytecodeAnalysis.h"
 
 #include "Algo/BinarySearch.h"
+
 #include "Misc/ReverseIterate.h"
+
 #include "VerseVM/Inline/VVMBytecodeInline.h"
 #include "VerseVM/VVMBytecodeDispatcher.h"
 #include "VerseVM/VVMBytecodesAndCaptures.h"
+#include "VerseVM/VVMOverloaded.h"
+#include "VerseVM/VVMProcedure.h"
 
 namespace Verse
 {
-
 namespace BytecodeAnalysis
 {
-
 static TSet<uint32> ComputeJumpTargets(VProcedure& Procedure)
 {
 	TSet<uint32> Targets;
@@ -39,9 +41,6 @@ static TSet<uint32> ComputeJumpTargets(VProcedure& Procedure)
 			case EOpcode::JumpIfInitialized:
 				static_cast<FOpJumpIfInitialized&>(CurrentOp).ForEachJump(AddOffset);
 				break;
-			case EOpcode::JumpIfArchetype:
-				static_cast<FOpJumpIfArchetype&>(CurrentOp).ForEachJump(AddOffset);
-				break;
 			case EOpcode::Switch:
 				static_cast<FOpSwitch&>(CurrentOp).ForEachJump([&](TOperandRange<FLabelOffset> LabelOffsets, const TCHAR* Name) {
 					for (uint32 I = 0; I < LabelOffsets.Num; ++I)
@@ -50,10 +49,47 @@ static TSet<uint32> ComputeJumpTargets(VProcedure& Procedure)
 					}
 				});
 				break;
+			case EOpcode::LtFastFail:
+				static_cast<FOpLtFastFail&>(CurrentOp).ForEachJump(AddOffset);
+				break;
+			case EOpcode::LteFastFail:
+				static_cast<FOpLteFastFail&>(CurrentOp).ForEachJump(AddOffset);
+				break;
+			case EOpcode::GtFastFail:
+				static_cast<FOpGtFastFail&>(CurrentOp).ForEachJump(AddOffset);
+				break;
+			case EOpcode::GteFastFail:
+				static_cast<FOpGteFastFail&>(CurrentOp).ForEachJump(AddOffset);
+				break;
+			case EOpcode::EqFastFail:
+				static_cast<FOpEqFastFail&>(CurrentOp).ForEachJump(AddOffset);
+				break;
+			case EOpcode::NeqFastFail:
+				static_cast<FOpNeqFastFail&>(CurrentOp).ForEachJump(AddOffset);
+				break;
+			case EOpcode::ArrayIndexFastFail:
+				static_cast<FOpArrayIndexFastFail&>(CurrentOp).ForEachJump(AddOffset);
+				break;
+			case EOpcode::TypeCastFastFail:
+				static_cast<FOpTypeCastFastFail&>(CurrentOp).ForEachJump(AddOffset);
+				break;
+			case EOpcode::QueryFastFail:
+				static_cast<FOpQueryFastFail&>(CurrentOp).ForEachJump(AddOffset);
+				break;
+			case EOpcode::CreateField:
+				static_cast<FOpCreateField&>(CurrentOp).ForEachJump(AddOffset);
+				break;
+			case EOpcode::CreateFieldICValueObjectConstant:
+			case EOpcode::CreateFieldICValueObjectField:
+			case EOpcode::CreateFieldICNativeStruct:
+			case EOpcode::CreateFieldICUObject:
+				static_cast<FOpCreateField&>(CurrentOp).ForEachJump(AddOffset);
+				break;
 			case EOpcode::BeginFailureContext:
 				// We treat the failure PC as a jump target.
 				static_cast<FOpBeginFailureContext&>(CurrentOp).ForEachJump(AddOffset);
 				break;
+			case EOpcode::EndFastFailureContext:
 			case EOpcode::EndFailureContext:
 				// The label for this opcode is just to branch around the then/else during leniency.
 				// We don't model this.
@@ -62,6 +98,12 @@ static TSet<uint32> ComputeJumpTargets(VProcedure& Procedure)
 				// The yield PC is jumped to by something, even though we don't know what will jump there.
 				static_cast<FOpBeginTask&>(CurrentOp).ForEachJump(AddOffset);
 				break;
+			case EOpcode::Yield:
+				static_cast<FOpYield&>(CurrentOp).ForEachJump(AddOffset);
+				break;
+			case EOpcode::BeginDefaultConstructor:
+				static_cast<FOpBeginDefaultConstructor&>(CurrentOp).ForEachJump(AddOffset);
+				break;
 			default:
 				bHandled = false;
 				break;
@@ -69,11 +111,16 @@ static TSet<uint32> ComputeJumpTargets(VProcedure& Procedure)
 
 		if (!bHandled)
 		{
-			CurrentOp.ForEachJump(Procedure, [](auto&, const TCHAR*) {
-				V_DIE("Jump should be handled above.");
+			CurrentOp.ForEachJump(Procedure, [Opcode](auto&, const TCHAR*) {
+				V_DIE("Jumps for opcode %hs should be handled above. Don't forget to also handle them below in `MakeBytecodeCFG`.", ToString(Opcode));
 			});
 		}
 	});
+
+	for (auto I = Procedure.GetUnwindEdgesBegin(), Last = Procedure.GetUnwindEdgesEnd(); I != Last; ++I)
+	{
+		Targets.Add(Procedure.BytecodeOffset(I->OnUnwind.GetLabeledPC()));
+	}
 
 	return Targets;
 }
@@ -81,8 +128,8 @@ static TSet<uint32> ComputeJumpTargets(VProcedure& Procedure)
 TUniquePtr<FCFG> MakeBytecodeCFG(VProcedure& Procedure)
 {
 	TSet<uint32> JumpTargets = ComputeJumpTargets(Procedure);
-	TUniquePtr<FCFG> CFG(new FCFG);
-	FBasicBlock* CurrentBlock = nullptr;
+	TUniquePtr<FCFG> CFG(new FCFG{});
+	TUniquePtr<FBasicBlock> CurrentBlock;
 	bool bNextInstructionStartsNewBlock = true; // 0 is the entrypoint.
 	DispatchOps(Procedure, [&](FOp& Op) {
 		uint32 Offset = Procedure.BytecodeOffset(Op);
@@ -90,9 +137,9 @@ TUniquePtr<FCFG> MakeBytecodeCFG(VProcedure& Procedure)
 		{
 			if (CurrentBlock)
 			{
-				CFG->Blocks.Push(TUniquePtr<FBasicBlock>(CurrentBlock));
+				CFG->Blocks.Push(::MoveTemp(CurrentBlock));
 			}
-			CurrentBlock = new FBasicBlock;
+			CurrentBlock = MakeUnique<FBasicBlock>();
 			bNextInstructionStartsNewBlock = false;
 		}
 
@@ -104,7 +151,7 @@ TUniquePtr<FCFG> MakeBytecodeCFG(VProcedure& Procedure)
 		}
 	});
 
-	CFG->Blocks.Push(TUniquePtr<FBasicBlock>(CurrentBlock));
+	CFG->Blocks.Push(::MoveTemp(CurrentBlock));
 
 	for (FBlockIndex I = 0; I < CFG->NumBlocks(); ++I)
 	{
@@ -143,9 +190,49 @@ TUniquePtr<FCFG> MakeBytecodeCFG(VProcedure& Procedure)
 				AppendSuccessor(FindBlock(static_cast<FOpJumpIfInitialized*>(LastOp)->JumpOffset.GetLabeledPC()));
 				AppendSuccessor(*CFG->Blocks[I + 1]); // Fall through to the next one.
 				break;
-			case EOpcode::JumpIfArchetype:
-				AppendSuccessor(FindBlock(static_cast<FOpJumpIfArchetype*>(LastOp)->JumpOffset.GetLabeledPC()));
-				AppendSuccessor(*CFG->Blocks[I + 1]); // Fall through to the next one.
+			case EOpcode::LtFastFail:
+				AppendSuccessor(FindBlock(static_cast<FOpLtFastFail*>(LastOp)->OnFailure.GetLabeledPC()));
+				AppendSuccessor(*CFG->Blocks[I + 1]);
+				break;
+			case EOpcode::LteFastFail:
+				AppendSuccessor(FindBlock(static_cast<FOpLteFastFail*>(LastOp)->OnFailure.GetLabeledPC()));
+				AppendSuccessor(*CFG->Blocks[I + 1]);
+				break;
+			case EOpcode::GtFastFail:
+				AppendSuccessor(FindBlock(static_cast<FOpGtFastFail*>(LastOp)->OnFailure.GetLabeledPC()));
+				AppendSuccessor(*CFG->Blocks[I + 1]);
+				break;
+			case EOpcode::GteFastFail:
+				AppendSuccessor(FindBlock(static_cast<FOpGteFastFail*>(LastOp)->OnFailure.GetLabeledPC()));
+				AppendSuccessor(*CFG->Blocks[I + 1]);
+				break;
+			case EOpcode::EqFastFail:
+				AppendSuccessor(FindBlock(static_cast<FOpEqFastFail*>(LastOp)->OnFailure.GetLabeledPC()));
+				AppendSuccessor(*CFG->Blocks[I + 1]);
+				break;
+			case EOpcode::NeqFastFail:
+				AppendSuccessor(FindBlock(static_cast<FOpNeqFastFail*>(LastOp)->OnFailure.GetLabeledPC()));
+				AppendSuccessor(*CFG->Blocks[I + 1]);
+				break;
+			case EOpcode::ArrayIndexFastFail:
+				AppendSuccessor(FindBlock(static_cast<FOpArrayIndexFastFail*>(LastOp)->OnFailure.GetLabeledPC()));
+				AppendSuccessor(*CFG->Blocks[I + 1]);
+				break;
+			case EOpcode::TypeCastFastFail:
+				AppendSuccessor(FindBlock(static_cast<FOpTypeCastFastFail*>(LastOp)->OnFailure.GetLabeledPC()));
+				AppendSuccessor(*CFG->Blocks[I + 1]);
+				break;
+			case EOpcode::QueryFastFail:
+				AppendSuccessor(FindBlock(static_cast<FOpQueryFastFail*>(LastOp)->OnFailure.GetLabeledPC()));
+				AppendSuccessor(*CFG->Blocks[I + 1]);
+				break;
+			case EOpcode::CreateField:
+			case EOpcode::CreateFieldICValueObjectConstant:
+			case EOpcode::CreateFieldICValueObjectField:
+			case EOpcode::CreateFieldICNativeStruct:
+			case EOpcode::CreateFieldICUObject:
+				AppendSuccessor(FindBlock(static_cast<FOpCreateField*>(LastOp)->OnFailure.GetLabeledPC()));
+				AppendSuccessor(*CFG->Blocks[I + 1]);
 				break;
 			case EOpcode::Switch:
 			{
@@ -157,6 +244,15 @@ TUniquePtr<FCFG> MakeBytecodeCFG(VProcedure& Procedure)
 				break;
 			}
 			case EOpcode::EndTask:
+				break;
+			case EOpcode::Yield:
+				// This isn't strictly true.  The jump is really to the enclosing task
+				// yield PC, then from some later PC to the `ResumeOffset`.
+				AppendSuccessor(FindBlock(static_cast<FOpYield*>(LastOp)->ResumeOffset.GetLabeledPC()));
+				break;
+			case EOpcode::BeginDefaultConstructor:
+				AppendSuccessor(FindBlock(static_cast<FOpBeginDefaultConstructor*>(LastOp)->OnDefaultSubObject.GetLabeledPC()));
+				AppendSuccessor(*CFG->Blocks[I + 1]); // Fall through to the next one.
 				break;
 			default:
 				if (MightFallThrough(LastOp->Opcode))
@@ -181,19 +277,20 @@ TUniquePtr<FCFG> MakeBytecodeCFG(VProcedure& Procedure)
 		TArray<FBasicBlock*> Worklist;
 		Worklist.Push(CFG->Blocks[0].Get());
 
-		TMap<FFailureContextId, FFailureContext*> AllocatedFailureContexts;
-
-		auto GetOrCreateFailureContext = [&](FFailureContextId Id, FOp* FailurePC, FFailureContext* Parent) -> FFailureContext* {
-			if (FFailureContext** Result = AllocatedFailureContexts.Find(Id))
+		auto GetOrCreateFailureContext = [&](FFailureContextId Id, FOp* FailurePC, FFailureContext* Parent) {
+			if (Id.Id >= CFG->FailureContexts.Num())
 			{
-				V_DIE_UNLESS((*Result)->Parent == Parent);
-				V_DIE_UNLESS((*Result)->FailurePC == FailurePC);
-				return *Result;
+				CFG->FailureContexts.SetNum(Id.Id + 1);
 			}
-			FFailureContext* Result = new FFailureContext{Id, FailurePC, Parent};
-			AllocatedFailureContexts.Add(Id, Result);
-			CFG->FailureContexts.Push(TUniquePtr<FFailureContext>(Result));
-			return Result;
+			TUniquePtr<FFailureContext>& FailureContext = CFG->FailureContexts[Id.Id];
+			if (FailureContext)
+			{
+				V_DIE_UNLESS(FailureContext->Parent == Parent);
+				V_DIE_UNLESS(FailureContext->FailurePC == FailurePC);
+				return FailureContext.Get();
+			}
+			FailureContext = MakeUnique<FFailureContext>(Id, FailurePC, Parent);
+			return FailureContext.Get();
 		};
 
 		auto MergeInto = [&](const TArray<FFailureContext*>& FailureContexts, FBasicBlock* Block) {
@@ -303,6 +400,9 @@ TUniquePtr<FCFG> MakeBytecodeCFG(VProcedure& Procedure)
 		});
 	}
 
+	CFG->FirstUnwindEdge = Procedure.GetUnwindEdgesBegin();
+	CFG->LastUnwindEdge = Procedure.GetUnwindEdgesEnd();
+
 	return CFG;
 }
 
@@ -330,6 +430,26 @@ FTask* FCFG::FindCurrentTask(uint32 BytecodeOffset)
 	return BytecodeOffsetToTask.Find(BytecodeOffset);
 }
 
+FOp* FCFG::FindCurrentUnwindPC(uint32 BytecodeOffset)
+{
+	auto NumUnwindEdges = static_cast<int32>(LastUnwindEdge - FirstUnwindEdge);
+	auto IsBytecodeOffsetLessThanUnwindEdge = [](uint32 BytecodeOffset, const FUnwindEdge& Edge) {
+		return BytecodeOffset <= Edge.Begin; // `FUnwindEdge` is exclusive on `Begin`.
+	};
+	auto IsUnwindEdgeLessThanBytecodeOffset = [](const FUnwindEdge& Edge, uint32 BytecodeOffset) {
+		return Edge.End < BytecodeOffset; // `FUnwindEdge` is inclusive on `End`.
+	};
+	auto I = Algo::BinarySearch(
+		TArrayView{FirstUnwindEdge, NumUnwindEdges},
+		BytecodeOffset,
+		FOverloaded{IsBytecodeOffsetLessThanUnwindEdge, IsUnwindEdgeLessThanBytecodeOffset});
+	if (I == INDEX_NONE)
+	{
+		return nullptr;
+	}
+	return FirstUnwindEdge[I].OnUnwind.GetLabeledPC();
+}
+
 template <typename FunctionType>
 static void ForEachDef(VProcedure& Procedure, FOp* Op, FunctionType&& Function)
 {
@@ -352,6 +472,56 @@ static void ForEachUse(VProcedure& Procedure, FOp* Op, FunctionType&& Function)
 	});
 }
 
+template <typename T>
+concept COpCall = std::is_same_v<T, FOpCall> || std::is_same_v<T, FOpCallWithSelf>;
+
+bool MaySuspend(FOp& Op)
+{
+	auto HandleOp = [](FOp&) {
+		return false;
+	};
+	auto HandleOpYield = [](FOpYield& Op) {
+		return true;
+	};
+	auto HandleOpCall = []<COpCall TOpCall>(TOpCall& Op) {
+		return Op.bSuspends;
+	};
+	return DispatchOp(Op, FOverloaded{HandleOp, HandleOpYield, HandleOpCall});
+}
+
+// Note, the `FBasicBlock`s passed to `F` represent successors prior to
+// `Op`, as opposed to `FBasicBlock::Successors`, which represent the succesors
+// after evaluating all bytecode of the block.  The transfer function at `Op`
+// should not yet be applied to the fact joined with the argument
+// `FBasicBlock`'s fact for forward analyses, but should be applied beforehand
+// for backward analyses.
+template <typename FunctionType>
+static void ForEachImplicitSuccessor(VProcedure& Procedure, FCFG& CFG, FOp& Op, FunctionType F)
+{
+	uint32 BytecodeOffset = Procedure.BytecodeOffset(Op);
+	if (FFailureContext* FailureContext = CFG.FindCurrentFailureContext(BytecodeOffset))
+	{
+		uint32 FailureOffset = Procedure.BytecodeOffset(FailureContext->FailurePC);
+		FBasicBlock& FailureBlock = CFG.GetJumpTarget(FailureOffset);
+		Invoke(F, FailureBlock);
+	}
+	if (MaySuspend(Op))
+	{
+		if (FTask* Task = CFG.FindCurrentTask(BytecodeOffset))
+		{
+			uint32 YieldOffset = Procedure.BytecodeOffset(Task->YieldPC);
+			FBasicBlock& YieldBlock = CFG.GetJumpTarget(YieldOffset);
+			Invoke(F, YieldBlock);
+		}
+		if (FOp* UnwindPC = CFG.FindCurrentUnwindPC(BytecodeOffset))
+		{
+			uint32 UnwindOffset = Procedure.BytecodeOffset(UnwindPC);
+			FBasicBlock& UnwindBlock = CFG.GetJumpTarget(UnwindOffset);
+			Invoke(F, UnwindBlock);
+		}
+	}
+}
+
 FLiveness::FLocalCalc::FLocalCalc(FLiveness* Liveness, FBasicBlock* Block, VProcedure& Procedure)
 	: Live(Liveness->LiveOut[Block->Index])
 	, Liveness(Liveness)
@@ -361,8 +531,6 @@ FLiveness::FLocalCalc::FLocalCalc(FLiveness* Liveness, FBasicBlock* Block, VProc
 
 void FLiveness::FLocalCalc::Step(FOp* Op)
 {
-	// TODO SOL-7792: We also need an implicit edge to the defer for any suspends calls.
-
 	ForEachDef(Procedure, Op, [&](FRegisterIndex Register) {
 		Live[Register] = false;
 	});
@@ -370,24 +538,16 @@ void FLiveness::FLocalCalc::Step(FOp* Op)
 		Live[Register] = true;
 	});
 
-	// Everything live at the failure PC is live throughout the body of the failure context.
-	if (FFailureContext* FailureContext = Liveness->CFG.FindCurrentFailureContext(Procedure.BytecodeOffset(Op)))
-	{
-		uint32 FailureBCOffset = Procedure.BytecodeOffset(FailureContext->FailurePC);
-		FBasicBlock& FailureBlock = Liveness->CFG.GetJumpTarget(FailureBCOffset);
-		Live.Union(Liveness->LiveIn[FailureBlock.Index]);
-	}
-	if (FTask* Task = Liveness->CFG.FindCurrentTask(Procedure.BytecodeOffset(Op)))
-	{
-		uint32 YieldBCOffset = Procedure.BytecodeOffset(Task->YieldPC);
-		FBasicBlock& YieldBlock = Liveness->CFG.GetJumpTarget(YieldBCOffset);
-		Live.Union(Liveness->LiveIn[YieldBlock.Index]);
-	}
+	// Everything live at the failure PC, yield PC, or unwind PC is live
+	// throughout the body of the failure context or task body.
+	ForEachImplicitSuccessor(Procedure, *Liveness->CFG, *Op, [&](FBasicBlock& Successor) {
+		Live.Union(Liveness->LiveIn[Successor.Index]);
+	});
 }
 
 TUniquePtr<FLiveness> ComputeBytecodeLiveness(FCFG& CFG, VProcedure& Procedure)
 {
-	TUniquePtr<FLiveness> Result(new FLiveness{CFG});
+	TUniquePtr<FLiveness> Result = MakeUnique<FLiveness>(&CFG);
 
 	Result->LiveOut.Init(FLiveSet(Procedure.NumRegisters), CFG.NumBlocks());
 	Result->LiveIn.Init(FLiveSet(Procedure.NumRegisters), CFG.NumBlocks());
@@ -442,18 +602,42 @@ struct FInterferenceGraph
 	}
 };
 
+TArray<FLiveRange> ComputeLiveRanges(VProcedure& Procedure, FLiveness& Liveness)
+{
+	FCFG* CFG = Liveness.CFG;
+
+	TArray<FLiveRange> Result;
+	Result.SetNum(Procedure.NumRegisters);
+
+	for (FBlockIndex BlockIndex = 0; BlockIndex < CFG->NumBlocks(); ++BlockIndex)
+	{
+		FBasicBlock* Block = CFG->Blocks[BlockIndex].Get();
+		FLiveness::FLocalCalc LocalCalc(&Liveness, Block, Procedure);
+		for (uint32 InstOffset : ReverseIterate(Block->Bytecodes))
+		{
+			FOp* Op = Procedure.GetPCForOffset(InstOffset);
+			LocalCalc.Step(Op);
+			LocalCalc.Live.ForEach([&](FRegisterIndex LiveRegister) {
+				Result[LiveRegister.Index].Join(InstOffset);
+			});
+		}
+	}
+
+	return Result;
+}
+
 struct FRegisterAllocator
 {
 	VProcedure& Procedure;
-	TUniquePtr<FCFG> CFG;
+	const FCFG* CFG;
 	TUniquePtr<FLiveness> Liveness;
 	FInterferenceGraph InterferenceGraph;
 	TArray<FRegisterIndex> RegisterAssignments;
 
-	FRegisterAllocator(VProcedure& Procedure)
+	FRegisterAllocator(VProcedure& Procedure, FCFG& CFG)
 		: Procedure(Procedure)
-		, CFG(MakeBytecodeCFG(Procedure))
-		, Liveness(ComputeBytecodeLiveness(*CFG, Procedure))
+		, CFG(&CFG)
+		, Liveness(ComputeBytecodeLiveness(CFG, Procedure))
 		, InterferenceGraph(Procedure)
 	{
 	}
@@ -589,24 +773,358 @@ struct FRegisterAllocator
 			}
 		}
 
+		// Calculate live ranges of the original register set before we rewrite the program.
+		TArray<FLiveRange> LiveRanges = BytecodeAnalysis::ComputeLiveRanges(Procedure, *Liveness);
+
 		Procedure.NumRegisters = MaxRegister + 1;
 
-		DispatchOps(Procedure, [&](FOp& Op) {
+		for (FRegisterName* RegisterName = Procedure.GetRegisterNamesBegin(); RegisterName != Procedure.GetRegisterNamesEnd(); ++RegisterName)
+		{
+			RegisterName->LiveRange = RegisterName->Index < PinnedEnd ? FLiveRange::Top() : LiveRanges[RegisterName->Index.Index];
+			RegisterName->Index = RegisterAssignments[RegisterName->Index.Index];
+		}
+
+		TArray<FLiveRange> AllocatedRegisterLiveRanges;
+		AllocatedRegisterLiveRanges.SetNum(MaxRegister + 1);
+		for (auto Start = RegisterAssignments.GetData(), Last = Start + RegisterAssignments.Num(), I = Start; I != Last; ++I)
+		{
+			AllocatedRegisterLiveRanges[I->Index].Join(LiveRanges[static_cast<int32>(I - Start)]);
+		}
+
+		auto HandleOp = [&](FOp& Op) {
 			Op.ForEachReg(Procedure, [&](EOperandRole, FRegisterIndex& Register) {
 				Register = RegisterAssignments[Register.Index];
 			});
-		});
+		};
+		auto HandleOpReset = [&](FOpReset& Op) {
+			HandleOp(Op);
+			// Update the live range after the register index has been updated.
+			// `Reset` rewrite requires live ranges accurate for the
+			// actual register mutated, as opposed to the live range of the
+			// register before register allocation.  See
+			// `LoopingSuspendInsideTransaction` in await.versetest for why.
+			Op.LiveRange = AllocatedRegisterLiveRanges[Op.Dest.Index];
+		};
+		DispatchOps(Procedure, FOverloaded{HandleOp, HandleOpReset});
 	}
 };
 
-void AllocateRegisters(VProcedure& Procedure)
+void AllocateRegisters(VProcedure& Procedure, FCFG& CFG)
 {
-	FRegisterAllocator Allocator(Procedure);
+	FRegisterAllocator Allocator{Procedure, CFG};
 	Allocator.Allocate();
 }
 
-} // namespace BytecodeAnalysis
+template <typename T>
+static decltype(auto) Pop(TArray<T>& Buffer, FBitArray& Set)
+{
+	auto Value = Buffer.Pop();
+	Set[Value] = false;
+	return Value;
+}
 
+template <typename T, typename U>
+static decltype(auto) Push(TArray<T>& Buffer, FBitArray& Set, U&& Value)
+{
+	if (Set[Value])
+	{
+		return;
+	}
+	Buffer.Emplace(::Forward<U>(Value));
+	Set[Value] = true;
+}
+
+template <typename TFact>
+concept CFact = requires(TFact& Left, const TFact& Right) {
+	static_cast<bool>(Join(Left, Right));
+};
+
+template <typename TAnalyze, typename TFact>
+concept CAnalyze = CFact<TFact> && requires(VProcedure& Procedure, FCFG& CFG, TAnalyze Analyze, FOp& Op, TFact& Fact) {
+	Analyze(Procedure, CFG, Op, Fact);
+};
+
+template <typename TTransform, typename TFact>
+concept CTransform = CFact<TFact> && requires(VProcedure& Procedure, FCFG& CFG, TTransform Transform, FOp& Op, const TFact& Fact) {
+	static_cast<bool>(Transform(Procedure, CFG, Op, Fact));
+};
+
+template <CFact TFact, CAnalyze<TFact> TAnalyze, CTransform<TFact> TTransform>
+static void ForwardAnalyzeAndTransform(
+	VProcedure& Procedure,
+	FCFG& CFG,
+	TAnalyze Analyze,
+	TTransform Transform)
+{
+	auto NumBlocks = CFG.NumBlocks();
+	TArray<TFact> Facts;
+	Facts.SetNum(NumBlocks);
+	struct FTransformedOp
+	{
+		uint32 BytecodeOffset;
+		TArray<std::byte> PrevOp;
+	};
+	TArray<TArray<FTransformedOp>> TransformedOps;
+	TransformedOps.SetNum(NumBlocks);
+	TArray<decltype(NumBlocks)> Buffer;
+	Buffer.Reserve(NumBlocks);
+	FBitArray Set{false, static_cast<int32>(NumBlocks)};
+	for (decltype(NumBlocks) I = NumBlocks, Last = 0; I != Last; --I)
+	{
+		Push(Buffer, Set, I - 1);
+	}
+	while (!Buffer.IsEmpty())
+	{
+		uint32 I = Pop(Buffer, Set);
+		FBasicBlock& Block = *CFG.Blocks[I];
+		TFact BlockFact = Facts[I];
+		TArray<FTransformedOp>& BlockTransformedOps = TransformedOps[I];
+		// Revert transforms performed using a fact too low on the lattice.
+		for (auto [BytecodeOffset, PrevOp] : BlockTransformedOps)
+		{
+			std::memcpy(Procedure.GetPCForOffset(BytecodeOffset), PrevOp.GetData(), PrevOp.Num());
+		}
+		BlockTransformedOps.Empty();
+		for (uint32 BytecodeOffset : Block.Bytecodes)
+		{
+			FOp* Op = Procedure.GetPCForOffset(BytecodeOffset);
+			ForEachImplicitSuccessor(Procedure, CFG, *Op, [&](FBasicBlock& Successor) {
+				if (Join(Facts[Successor.Index], static_cast<const TFact&>(BlockFact)))
+				{
+					Push(Buffer, Set, Successor.Index);
+				}
+			});
+			DispatchOp(*Op, [&](auto&& Op) {
+				auto PrevOp = Op;
+				if (Transform(Procedure, CFG, Op, static_cast<const TFact&>(BlockFact)))
+				{
+					// Store the untransformed `FOp` in the event the incoming
+					// fact is moved up the lattice and the transform needs to
+					// be reverted and reapplied using the now-higher fact.
+					BlockTransformedOps.Emplace(BytecodeOffset, TArray{BitCast<std::byte*>(&PrevOp), sizeof PrevOp});
+				}
+			});
+			// Analyze the (possibly transformed) `Op`.
+			Analyze(Procedure, CFG, *Op, BlockFact);
+		}
+		for (FBasicBlock* Successor : Block.Successors)
+		{
+			if (Join(Facts[Successor->Index], static_cast<const TFact&>(BlockFact)))
+			{
+				Push(Buffer, Set, Successor->Index);
+			}
+		}
+	}
+}
+
+// Resumptions, i.e. the instruction just after an instruction that suspends
+// that _may_ be evaluated before the current instruction.
+namespace ReachingResumptions
+{
+struct FFact
+{
+	TSet<uint32> BytecodeOffsets;
+};
+
+template <typename T>
+static bool Union(TSet<T>& Left, const TSet<T>& Right)
+{
+	auto Num = Left.Num();
+	Left.Append(Right);
+	return Num != Left.Num();
+}
+
+static bool Join(FFact& Left, const FFact& Right)
+{
+	return Union(Left.BytecodeOffsets, Right.BytecodeOffsets);
+}
+
+static bool Analyze(VProcedure& Procedure, FCFG&, FOp& Op, FFact& Fact)
+{
+	auto HandleOp = [](FOp&) {
+		return false;
+	};
+	auto HandleOpYield = [&](FOpYield& Op) {
+		Fact.BytecodeOffsets.Empty();
+		Fact.BytecodeOffsets.Add(Procedure.BytecodeOffset(Op.ResumeOffset.GetLabeledPC()));
+		return true;
+	};
+	auto HandleOpCall = [&]<COpCall TOpCall>(TOpCall& Op) {
+		if (!Op.bSuspends)
+		{
+			return false;
+		}
+		Fact.BytecodeOffsets.Add(Procedure.BytecodeOffset(&Op + 1));
+		return true;
+	};
+	return DispatchOp(Op, FOverloaded{HandleOp, HandleOpYield, HandleOpCall});
+}
+} // namespace ReachingResumptions
+
+// Destination of `Reset` instructions that _must_ be evaluated before
+// the current instruction.
+namespace DominatingResets
+{
+// Registers of dominating `Reset`s, partitioned by failure context.
+struct FFact
+{
+	ReachingResumptions::FFact ReachingResumptions;
+
+	// Indexed by failure context `Id`.  The `FBitArray` represents registers
+	// from dominating `Reset`s.
+	mutable TArray<FBitArray> Registers;
+
+	TArray<FBitArray>& GetRegisters(int32 Num)
+	{
+		if (Num > Registers.Num())
+		{
+			Registers.SetNum(Num);
+		}
+		return Registers;
+	}
+
+	int32 GetRegistersIndex(FFailureContextId Id) const
+	{
+		auto Index = Id.Id + 1;
+		if (Index >= Registers.Num())
+		{
+			Registers.SetNum(Index + 1);
+		}
+		return Index;
+	}
+
+	int32 GetRegistersIndex(const FFailureContext* FailureContext) const
+	{
+		uint32 Index;
+		if (FailureContext)
+		{
+			Index = FailureContext->Id.Id + 1;
+		}
+		else
+		{
+			Index = 0;
+		}
+		if (Index >= Registers.Num())
+		{
+			Registers.SetNum(Index + 1);
+		}
+		return Index;
+	}
+};
+
+static bool Intersection(FBitArray& Left, const FBitArray& Right)
+{
+	bool bChanged = false;
+	// See BitwiseOperatorImpl.  The passed function's parameters are flipped
+	// compared to BitwiseOperatorImpl's parameters.
+	UE::Core::Private::BitwiseOperatorImpl(Right, Left, EBitwiseOperatorFlags::MaxSize, [&](uint32 Left, uint32 Right) {
+		auto Result = Left & Right;
+		if (Result != Left)
+		{
+			bChanged = true;
+		}
+		return Result;
+	});
+	return bChanged;
+}
+
+static void Add(FBitArray& This, int32 Index)
+{
+	if (Index >= This.Num())
+	{
+		This.SetNum(Index + 1, false);
+	}
+	This[Index] = true;
+}
+
+static bool Contains(const FBitArray& This, int32 Index)
+{
+	return Index < This.Num() && This[Index];
+}
+
+static bool Join(FFact& Left, const FFact& Right)
+{
+	bool bChanged = false;
+	bChanged |= Join(Left.ReachingResumptions, Right.ReachingResumptions);
+	const auto& RightRegisters = Right.Registers;
+	auto Last = RightRegisters.Num();
+	auto& LeftRegisters = Left.GetRegisters(Last);
+	for (decltype(Last) I = 0; I != Last; ++I)
+	{
+		bChanged |= Intersection(LeftRegisters[I], RightRegisters[I]);
+	}
+	return bChanged;
+}
+
+static void Analyze(VProcedure& Procedure, FCFG& CFG, FOp& Op, FFact& Fact)
+{
+	int32 FailureContextIndex = Fact.GetRegistersIndex(CFG.FindCurrentFailureContext(Procedure.BytecodeOffset(Op)));
+	if (Analyze(Procedure, CFG, Op, Fact.ReachingResumptions))
+	{
+		// The following instruction represents a resumption point.
+		Fact.Registers[FailureContextIndex].Empty();
+	}
+	auto HandleOp = [](FOp&) {
+	};
+	// Add `Op.Dest` to this failure context's dominance information.
+	auto HandleOpReset = [&](FOpReset& Op) {
+		Add(Fact.Registers[FailureContextIndex], Op.Dest.Index);
+	};
+	// Commit out the dominance information from the ending failure context to
+	// the enclosing failure context.
+	auto HandleOpEndFailureContext = [&](FOpEndFailureContext& Op) {
+		int32 EndingFailureContextIndex = Fact.GetRegistersIndex(Op.Id);
+		Fact.Registers[FailureContextIndex] = Fact.Registers[EndingFailureContextIndex];
+	};
+	DispatchOp(Op, FOverloaded{HandleOp, HandleOpReset, HandleOpEndFailureContext});
+}
+
+// This transform assumes trailing need not occur before the mutation incurred
+// by a `Reset` if either of the following hold:
+// * a `Reset` dominates the current `Reset` instruction (with
+//   care taken to account for the possibility of reevaluating at a resumption
+//   point due to resuming in a failure context)
+// * No reaching resumption point falls within the live range of the reset
+//   register.  Put another way, the mutation due to this `ResetNonTrailed` may not be
+//   observed to have not backtracked (if the resumption occurs in a failure
+//   context and the failure context fails followed by resuming once more) by a
+//   read.
+// See `LoopingSuspendInsideTransaction` in await.versetest for an example
+// involving both criteria.
+static bool Transform(VProcedure& Procedure, FCFG& CFG, FOp& Op, const FFact& Fact)
+{
+	auto HandleOp = [](FOp& Op) {
+		return false;
+	};
+	auto HandleOpReset = [&](FOpReset& Op) {
+		FFailureContext* FailureContext = CFG.FindCurrentFailureContext(Procedure.BytecodeOffset(Op));
+		int32 FailureContextIndex = Fact.GetRegistersIndex(FailureContext);
+		if (!Contains(Fact.Registers[FailureContextIndex], Op.Dest.Index))
+		{
+			for (uint32 BytecodeOffset : Fact.ReachingResumptions.BytecodeOffsets)
+			{
+				if (Op.LiveRange.Contains(BytecodeOffset))
+				{
+					return false;
+				}
+			}
+		}
+		Op.Opcode = EOpcode::ResetNonTrailed;
+		return true;
+	};
+	return DispatchOp(Op, FOverloaded{HandleOp, HandleOpReset});
+}
+} // namespace DominatingResets
+
+void AnalyzeAndTransformResets(VProcedure& Procedure, FCFG& CFG)
+{
+	ForwardAnalyzeAndTransform<DominatingResets::FFact>(
+		Procedure,
+		CFG,
+		DominatingResets::Analyze,
+		DominatingResets::Transform);
+}
+} // namespace BytecodeAnalysis
 } // namespace Verse
 
 #endif // WITH_VERSE_VM || defined(__INTELLISENSE__)

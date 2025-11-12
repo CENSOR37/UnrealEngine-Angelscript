@@ -8,6 +8,8 @@
 #include "MuCOE/EdGraphSchema_CustomizableObject.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeExternalPin.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(CustomizableObjectNodeExposePin)
+
 class UCustomizableObjectNodeRemapPins;
 
 #define LOCTEXT_NAMESPACE "CustomizableObjectEditor"
@@ -68,8 +70,7 @@ FText UCustomizableObjectNodeExposePin::GetNodeTitle(ENodeTitleType::Type TitleT
 
 FLinearColor UCustomizableObjectNodeExposePin::GetNodeTitleColor() const
 {
-	const UEdGraphSchema_CustomizableObject* Schema = GetDefault<UEdGraphSchema_CustomizableObject>();
-	return Schema->GetPinTypeColor(PinType);
+	return UEdGraphSchema_CustomizableObject::GetPinTypeColor(PinType);
 }
 
 
@@ -109,7 +110,7 @@ void UCustomizableObjectNodeExposePin::BackwardsCompatibleFixup(int32 Customizab
 				Pin->PinName = TEXT("Component");
 				Pin->PinFriendlyName = LOCTEXT("Component_Pin_Category", "Component");
 			}
-			else if (PinType == UEdGraphSchema_CustomizableObject::PC_Material)
+			else if (PinType == UEdGraphSchema_CustomizableObject::PC_MeshSection)
 			{
 				Pin->PinName = TEXT("Material");
 				Pin->PinFriendlyName = LOCTEXT("MeshSection_Pin_Category", "Mesh Section");
@@ -124,17 +125,12 @@ void UCustomizableObjectNodeExposePin::BackwardsCompatibleFixup(int32 Customizab
 				Pin->PinName = TEXT("Mesh");
 				Pin->PinFriendlyName = LOCTEXT("Mesh_Pin_Category", "Mesh");
 			}
-			else if (PinType == UEdGraphSchema_CustomizableObject::PC_Layout)
-			{
-				Pin->PinName = TEXT("Layout");
-				Pin->PinFriendlyName = LOCTEXT("Layout_Pin_Category", "Layout");
-			}
-			else if (PinType == UEdGraphSchema_CustomizableObject::PC_Image)
+			else if (PinType == UEdGraphSchema_CustomizableObject::PC_Texture)
 			{
 				Pin->PinName = TEXT("Texture");
 				Pin->PinFriendlyName = LOCTEXT("Image_Pin_Category", "Texture");
 			}
-			else if (PinType == UEdGraphSchema_CustomizableObject::PC_PassThroughImage)
+			else if (PinType == UEdGraphSchema_CustomizableObject::PC_PassthroughTexture)
 			{
 				Pin->PinName = TEXT("PassThrough Texture");
 				Pin->PinFriendlyName = LOCTEXT("PassThrough_Image_Pin_Category", "PassThrough Texture");
@@ -174,7 +170,7 @@ void UCustomizableObjectNodeExposePin::BackwardsCompatibleFixup(int32 Customizab
 				Pin->PinName = TEXT("Stack");
 				Pin->PinFriendlyName = LOCTEXT("Stack_Pin_Category", "Stack");
 			}
-			else if (PinType == UEdGraphSchema_CustomizableObject::PC_MaterialAsset)
+			else if (PinType == UEdGraphSchema_CustomizableObject::PC_Material)
 			{
 				Pin->PinName = TEXT("Material");
 				Pin->PinFriendlyName = LOCTEXT("Material_Asset_Pin_Category", "Material");

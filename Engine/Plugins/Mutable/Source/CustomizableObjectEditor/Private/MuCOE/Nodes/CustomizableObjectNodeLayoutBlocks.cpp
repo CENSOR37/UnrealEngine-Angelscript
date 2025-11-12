@@ -9,6 +9,8 @@
 #include "MuCOE/Nodes/CustomizableObjectNodeSkeletalMesh.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeStaticMesh.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(CustomizableObjectNodeLayoutBlocks)
+
 class UCustomizableObjectNodeRemapPins;
 class UObject;
 struct FPropertyChangedEvent;
@@ -34,14 +36,6 @@ void UCustomizableObjectNodeLayoutBlocks::BackwardsCompatibleFixup(int32 Customi
 	}
 }
 
-
-void UCustomizableObjectNodeLayoutBlocks::AllocateDefaultPins(UCustomizableObjectNodeRemapPins* RemapPins)
-{
-	const UEdGraphSchema_CustomizableObject* Schema = GetDefault<UEdGraphSchema_CustomizableObject>();
-
-	UEdGraphPin* OutputPin = CustomCreatePin(EGPD_Output, Schema->PC_Layout, FName("Layout"));
-	OutputPin->bDefaultValueIsIgnored = true;
-}
 
 void UCustomizableObjectNodeLayoutBlocks::Serialize(FArchive& Ar)
 {

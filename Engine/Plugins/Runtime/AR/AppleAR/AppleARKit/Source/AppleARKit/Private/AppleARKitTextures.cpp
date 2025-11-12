@@ -16,6 +16,11 @@
 #include "Materials/MaterialRenderProxy.h"
 
 #if PLATFORM_APPLE
+	THIRD_PARTY_INCLUDES_START
+	#include "MetalInclude.h"
+	THIRD_PARTY_INCLUDES_END
+
+	#include "IMetalDynamicRHI.h"
 	#import <Metal/Metal.h>
 	#import <MetalPerformanceShaders/MetalPerformanceShaders.h>
 #endif
@@ -157,14 +162,14 @@ public:
 			FRHITextureCreateDesc::Create2D(TEXT("FARKitTextureResource"), Size, PF_B8G8R8A8)
 			.SetFlags(ETextureCreateFlags::ShaderResource);
 		
-		TextureRHI = RHICreateTexture(Desc);
+		TextureRHI = RHICmdList.CreateTexture(Desc);
 		
-		OnTextureUpdated();
+		OnTextureUpdated(RHICmdList);
 	}
 	
 	virtual void ReleaseRHI() override
 	{
-		RHIUpdateTextureReference(Owner->TextureReference.TextureReferenceRHI, nullptr);
+		RHIClearTextureReference(Owner->TextureReference.TextureReferenceRHI);
 		FTextureResource::ReleaseRHI();
 	}
 	
@@ -177,9 +182,9 @@ public:
 		}
 		CFRetain(CameraImage);
 		ENQUEUE_RENDER_COMMAND(UpdateCameraImage)
-		([this, CameraImage, PixelFormat, ColorSpace, BlurParams](FRHICommandListImmediate&)
+		([this, CameraImage, PixelFormat, ColorSpace, BlurParams](FRHICommandListImmediate& RHICmdList)
 		{
-			UpdateCameraImage_RenderThread(CameraImage, PixelFormat, ColorSpace, BlurParams);
+			UpdateCameraImage_RenderThread(RHICmdList, CameraImage, PixelFormat, ColorSpace, BlurParams);
 			CFRelease(CameraImage);
 		});
 	}
@@ -195,13 +200,13 @@ public:
 		ENQUEUE_RENDER_COMMAND(UpdateMetalTextureResource)
 		([this, MetalTexture, PixelFormat, ColorSpace](FRHICommandListImmediate& RHICmdList)
 		{
-			UpdateMetalTexture_RenderThread(MetalTexture, PixelFormat, ColorSpace);
+			UpdateMetalTexture_RenderThread(RHICmdList, MetalTexture, PixelFormat, ColorSpace);
 			CFRelease(MetalTexture);
 		});
 	}
 	
 protected:
-	void ConditionalRecreateTexture(uint32 Width, uint32 Height, EPixelFormat PixelFormat)
+	void ConditionalRecreateTexture(FRHICommandListImmediate& RHICmdList, uint32 Width, uint32 Height, EPixelFormat PixelFormat)
 	{
 		if (Size.X != Width || Size.Y != Height)
 		{
@@ -209,7 +214,7 @@ protected:
 			Size.Y = Height;
 			
 			// Let go of the last texture
-			RHIUpdateTextureReference(Owner->TextureReference.TextureReferenceRHI, nullptr);
+			RHICmdList.UpdateTextureReference(Owner->TextureReference.TextureReferenceRHI, nullptr);
 			TextureRHI.SafeRelease();
 			
 			// Create the target texture that we'll update into
@@ -217,11 +222,11 @@ protected:
 				FRHITextureCreateDesc::Create2D(TEXT("FARKitTextureResource"), Size, PixelFormat)
 				.SetFlags(ETextureCreateFlags::ShaderResource | ETextureCreateFlags::UAV);
 
-			TextureRHI = RHICreateTexture(Desc);
+			TextureRHI = RHICmdList.CreateTexture(Desc);
 		}
 	}
 	
-	void UpdateCameraImage_RenderThread(CVPixelBufferRef CameraImage, EPixelFormat PixelFormat, const CFStringRef ColorSpace, FImageBlurParams BlurParams)
+	void UpdateCameraImage_RenderThread(FRHICommandListImmediate& RHICmdList, CVPixelBufferRef CameraImage, EPixelFormat PixelFormat, const CFStringRef ColorSpace, FImageBlurParams BlurParams)
 	{
 		SCOPED_AUTORELEASE_POOL;
 		CGColorSpaceRef ColorSpaceRef = CGColorSpaceCreateWithName(ColorSpace);
@@ -253,7 +258,7 @@ protected:
 		CGRect ImageExtent = RotatedImage.extent;
 		
 		// Don't reallocate the texture if the sizes match
-		ConditionalRecreateTexture(ImageExtent.size.width, ImageExtent.size.height, PixelFormat);
+		ConditionalRecreateTexture(RHICmdList, ImageExtent.size.width, ImageExtent.size.height, PixelFormat);
 		
 		// Get the underlying metal texture so we can render to it
 		id<MTLTexture> UnderlyingMetalTexture = (id<MTLTexture>)TextureRHI->GetNativeResource();
@@ -276,10 +281,10 @@ protected:
 			ensure(ProcessedTexture == UnderlyingMetalTexture);
 		}
 		
-		OnTextureUpdated();
+		OnTextureUpdated(RHICmdList);
 	}
 	
-	void UpdateMetalTexture_RenderThread(id<MTLTexture> MetalTexture, EPixelFormat PixelFormat, const CFStringRef ColorSpace)
+	void UpdateMetalTexture_RenderThread(FRHICommandListImmediate& RHICmdList, id<MTLTexture> MetalTexture, EPixelFormat PixelFormat, const CFStringRef ColorSpace)
 	{
 		SCOPED_AUTORELEASE_POOL;
 		
@@ -310,7 +315,7 @@ protected:
 		
 		if (!TextureRHI || DesiredSize != Size)
 		{
-			ConditionalRecreateTexture(DesiredSize.X, DesiredSize.Y, PixelFormat);
+			ConditionalRecreateTexture(RHICmdList, DesiredSize.X, DesiredSize.Y, PixelFormat);
 		}
 		
 		if (TextureRHI)
@@ -325,7 +330,7 @@ protected:
 		[Image release];
 		CGColorSpaceRelease(ColorSpaceRef);
 		
-		OnTextureUpdated();
+		OnTextureUpdated(RHICmdList);
 	}
 	
 	CIContext* GetImageContext()
@@ -340,11 +345,10 @@ protected:
 #endif // PLATFORM_APPLE
 	
 protected:
-	void OnTextureUpdated()
+	void OnTextureUpdated(FRHICommandListBase& RHICmdList)
 	{
-		TextureRHI->SetName(Owner->GetFName());
-		RHIBindDebugLabelName(TextureRHI, *Owner->GetName());
-		RHIUpdateTextureReference(Owner->TextureReference.TextureReferenceRHI, TextureRHI);
+		RHICmdList.BindDebugLabelName(TextureRHI, *Owner->GetName());
+		RHICmdList.UpdateTextureReference(Owner->TextureReference.TextureReferenceRHI, TextureRHI);
 	}
 	
 protected:
@@ -500,61 +504,6 @@ void UAppleARKitEnvironmentCaptureProbeTexture::Init(float InTimestamp, id<MTLTe
 	}
 }
 
-/**
- * Passes a metaltexture through to the RHI to wrap in an RHI texture without traversing system memory.
- */
-class FAppleARKitMetalTextureResourceWrapper :
-	public FResourceBulkDataInterface
-{
-public:
-	FAppleARKitMetalTextureResourceWrapper(id<MTLTexture> InImageBuffer)
-		: ImageBuffer(InImageBuffer)
-	{
-		check(ImageBuffer);
-		CFRetain(ImageBuffer);
-	}
-	
-	virtual ~FAppleARKitMetalTextureResourceWrapper()
-	{
-		CFRelease(ImageBuffer);
-		ImageBuffer = nullptr;
-	}
-
-	/**
-	 * @return ptr to the resource memory which has been preallocated
-	 */
-	virtual const void* GetResourceBulkData() const override
-	{
-		return ImageBuffer;
-	}
-	
-	/**
-	 * @return size of resource memory
-	 */
-	virtual uint32 GetResourceBulkDataSize() const override
-	{
-		return 0;
-	}
-	
-	/**
-	 * @return the type of bulk data for special handling
-	 */
-	virtual EBulkDataType GetResourceType() const override
-	{
-		return EBulkDataType::MediaTexture;
-	}
-	
-	/**
-	 * Free memory after it has been used to initialize RHI resource
-	 */
-	virtual void Discard() override
-	{
-		delete this;
-	}
-	
-	id<MTLTexture> ImageBuffer;
-};
-
 class FARMetalResource :
 	public FTextureResource
 {
@@ -580,16 +529,18 @@ public:
 	 */
 	virtual void InitRHI(FRHICommandListBase& RHICmdList) override
 	{
+		const FString TextureName = Owner->GetName();
+
 		id<MTLTexture> MetalTexture = Owner->GetMetalTexture();
 		if (MetalTexture != nullptr)
 		{
 			Size.X = Size.Y = Owner->Size.X;
 
 			const FRHITextureCreateDesc Desc =
-				FRHITextureCreateDesc::CreateCube(TEXT("FARMetalResource"), Size.X, PF_B8G8R8A8)
+				FRHITextureCreateDesc::CreateCube(*TextureName, Size.X, PF_B8G8R8A8)
 				.SetFlags(ETextureCreateFlags::SRGB);
 
-			EnvCubemapTextureRHIRef = RHICreateTexture(Desc);
+			EnvCubemapTextureRHIRef = RHICmdList.CreateTexture(Desc);
 
 			/**
 			 * To map their texture faces into our space we need:
@@ -611,18 +562,15 @@ public:
 		{
 			Size.X = Size.Y = 1;
 
-			const FRHITextureCreateDesc Desc =
-				FRHITextureCreateDesc::CreateCube(TEXT("FARMetalResource"), Size.X, PF_B8G8R8A8);
+			const FRHITextureCreateDesc Desc = FRHITextureCreateDesc::CreateCube(*TextureName, Size.X, PF_B8G8R8A8);
 
 			// Start with a 1x1 texture
-			EnvCubemapTextureRHIRef = RHICreateTexture(Desc);
+			EnvCubemapTextureRHIRef = RHICmdList.CreateTexture(Desc);
 		}
 
 
 		TextureRHI = EnvCubemapTextureRHIRef;
-		TextureRHI->SetName(Owner->GetFName());
-		RHIBindDebugLabelName(TextureRHI, *Owner->GetName());
-		RHIUpdateTextureReference(Owner->TextureReference.TextureReferenceRHI, TextureRHI);
+		RHICmdList.UpdateTextureReference(Owner->TextureReference.TextureReferenceRHI, TextureRHI);
 
 		FSamplerStateInitializerRHI SamplerStateInitializer(SF_Bilinear, AM_Clamp, AM_Clamp, AM_Clamp);
 		SamplerStateRHI = RHICreateSamplerState(SamplerStateInitializer);
@@ -663,7 +611,7 @@ public:
 	
 	virtual void ReleaseRHI() override
 	{
-		RHIUpdateTextureReference(Owner->TextureReference.TextureReferenceRHI, nullptr);
+		RHIClearTextureReference(Owner->TextureReference.TextureReferenceRHI);
 		EnvCubemapTextureRHIRef.SafeRelease();
 		FTextureResource::ReleaseRHI();
 		FExternalTextureRegistry::Get().UnregisterExternalTexture(Owner->ExternalTextureGuid);
@@ -789,63 +737,6 @@ FTextureResource* UAppleARKitOcclusionTexture::CreateResource()
 #endif // PLATFORM_APPLE
 
 
-#if SUPPORTS_ARKIT_1_0
-/**
-* Passes a CVMetalTextureRef through to the RHI to wrap in an RHI texture without traversing system memory.
-* @see FAvfTexture2DResourceWrapper & FMetalSurface::FMetalSurface
-*/
-class FAppleARKitCameraTextureResourceWrapper : public FResourceBulkDataInterface
-{
-public:
-	FAppleARKitCameraTextureResourceWrapper(CFTypeRef InImageBuffer)
-		: ImageBuffer(InImageBuffer)
-	{
-		check(ImageBuffer);
-		CFRetain(ImageBuffer);
-	}
-
-	/**
-	* @return ptr to the resource memory which has been preallocated
-	*/
-	virtual const void* GetResourceBulkData() const override
-	{
-		return ImageBuffer;
-	}
-
-	/**
-	* @return size of resource memory
-	*/
-	virtual uint32 GetResourceBulkDataSize() const override
-	{
-		return 0;
-	}
-
-	/**
-	* @return the type of bulk data for special handling
-	*/
-	virtual EBulkDataType GetResourceType() const override
-	{
-		return EBulkDataType::MediaTexture;
-	}
-
-	/**
-	* Free memory after it has been used to initialize RHI resource
-	*/
-	virtual void Discard() override
-	{
-		delete this;
-	}
-
-	virtual ~FAppleARKitCameraTextureResourceWrapper()
-	{
-		CFRelease(ImageBuffer);
-		ImageBuffer = nullptr;
-	}
-
-	CFTypeRef ImageBuffer;
-};
-#endif
-
 class FComputeShaderYCbCrToRGB : public FGlobalShader
 {
 public:
@@ -904,15 +795,15 @@ public:
 				.SetFlags(ETextureCreateFlags::ShaderResource);
 
 			FScopeLock ScopeLock(&DecodedTextureLock);
-			DecodedTextureRef = RHICreateTexture(Desc);
+			DecodedTextureRef = RHICmdList.CreateTexture(Desc);
 		}
 		
-		UpdateTextureRHI();
+		UpdateTextureRHI(RHICmdList);
 	}
 	
 	virtual void ReleaseRHI() override
 	{
-		RHIUpdateTextureReference(Owner->TextureReference.TextureReferenceRHI, nullptr);
+		RHIClearTextureReference(Owner->TextureReference.TextureReferenceRHI);
 		DecodedTextureRef.SafeRelease();
 		FTextureResource::ReleaseRHI();
 	}
@@ -929,12 +820,11 @@ public:
 		return Size.Y;
 	}
 	
-	void UpdateTextureRHI()
+	void UpdateTextureRHI(FRHICommandListBase& RHICmdList)
 	{
 		TextureRHI = DecodedTextureRef;
-		TextureRHI->SetName(Owner->GetFName());
-		RHIBindDebugLabelName(TextureRHI, *Owner->GetName());
-		RHIUpdateTextureReference(Owner->TextureReference.TextureReferenceRHI, TextureRHI);
+		RHICmdList.BindDebugLabelName(TextureRHI, *Owner->GetName());
+		RHICmdList.UpdateTextureReference(Owner->TextureReference.TextureReferenceRHI, TextureRHI);
 	}
 	
 #if SUPPORTS_ARKIT_1_0
@@ -952,20 +842,13 @@ public:
 		}
 		
 		{
-			// Update the RHI texture wrapper for the Y and CbCr images
-			const FRHITextureCreateDesc YDesc =
-				FRHITextureCreateDesc::Create2D(TEXT("VideoTextureY"), CapturedYImageSize, PF_B8G8R8A8)
-				.SetFlags(ETextureCreateFlags::NoTiling | ETextureCreateFlags::ShaderResource)
-				.SetBulkData(new FAppleARKitCameraTextureResourceWrapper(CapturedYImage));
-
-			const FRHITextureCreateDesc cBcRDesc =
-				FRHITextureCreateDesc::Create2D(TEXT("VideoTextureCbCr"), CapturedCbCrImageSize, PF_B8G8R8A8)
-				.SetFlags(ETextureCreateFlags::NoTiling | ETextureCreateFlags::ShaderResource)
-				.SetBulkData(new FAppleARKitCameraTextureResourceWrapper(CapturedCbCrImage));
-
-			// pull the Y and CbCr textures out of the captured image planes (format is fake here, it will get the format from the FAppleARKitCameraTextureResourceWrapper)
-			VideoTextureY = RHICreateTexture(YDesc);
-			VideoTextureCbCr = RHICreateTexture(cBcRDesc);
+			IMetalDynamicRHI* MetalDynamicRHI = GetIMetalDynamicRHI();
+			
+			VideoTextureY = MetalDynamicRHI->RHICreateTexture2DFromCVMetalTexture(PF_B8G8R8A8, ETextureCreateFlags::NoTiling | ETextureCreateFlags::ShaderResource, FClearValueBinding::White, CapturedYImage);
+			CFRelease(CapturedYImage);
+	
+			VideoTextureCbCr = MetalDynamicRHI->RHICreateTexture2DFromCVMetalTexture(PF_B8G8R8A8, ETextureCreateFlags::NoTiling | ETextureCreateFlags::ShaderResource, FClearValueBinding::White, CapturedCbCrImage);
+			CFRelease(CapturedCbCrImage);
 
 			// todo: Add an update call to the registry instead of this unregister/re-register
 			FExternalTextureRegistry::Get().UnregisterExternalTexture(ARKitPassthroughCameraExternalTextureYGuid);
@@ -980,9 +863,7 @@ public:
 			//Make sure AR camera pass through materials are updated properly
 			FMaterialRenderProxy::UpdateDeferredCachedUniformExpressions();
 			
-			CFRelease(CapturedYImage);
 			CapturedYImage = nullptr;
-			CFRelease(CapturedCbCrImage);
 			CapturedCbCrImage = nullptr;
 		}
 		
@@ -1003,7 +884,7 @@ public:
 					.SetFlags(ETextureCreateFlags::ShaderResource | ETextureCreateFlags::UAV);
 
 				FScopeLock ScopeLock(&DecodedTextureLock);
-				DecodedTextureRef = RHICreateTexture(Desc);
+				DecodedTextureRef = RHICmdList.CreateTexture(Desc);
 			}
 			
 			DecodedTextureUAV = nullptr;
@@ -1061,7 +942,7 @@ public:
 			GraphBuilder.Execute();
 		}
 		
-		UpdateTextureRHI();
+		UpdateTextureRHI(RHICmdList);
 	}
 	
 	id<MTLTexture> GetMetalTexture()

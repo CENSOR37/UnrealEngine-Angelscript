@@ -12,6 +12,7 @@
 #include "Evaluation/MovieSceneEvaluationState.h"
 #include "Evaluation/MovieScenePlayback.h"
 #include "Evaluation/MovieSceneSequenceHierarchy.h"
+#include "Evaluation/SequenceDirectorPlaybackCapability.h"
 #include "MovieScene.h"
 #include "MovieSceneFwd.h"
 #include "MovieSceneLegacyPlayer.h"
@@ -57,13 +58,14 @@ namespace UE::UMG
 FWidgetAnimationState::FWidgetAnimationState()
 {
 	UserTag = NAME_None;
+	BlockedDeltaTimeCompensation = 0.f;
 	bRestoreState = false;
 	bIsBeginningPlay = false;
 	bIsStopping = false;
 	bIsPendingDelete = false;
 }
 
-void FWidgetAnimationState::Initialize(UWidgetAnimation* InAnimation, UUserWidget* InUserWidget, int32 InIndex, int32 InSerialNumber)
+void FWidgetAnimationState::Initialize(UWidgetAnimation* InAnimation, UUserWidget* InUserWidget)
 {
 	using namespace UE::UMG;
 	using namespace UE::MovieScene;
@@ -72,8 +74,6 @@ void FWidgetAnimationState::Initialize(UWidgetAnimation* InAnimation, UUserWidge
 
 	Animation = InAnimation;
 	WeakUserWidget = InUserWidget;
-	StateIndex = InIndex;
-	SerialNumber = InSerialNumber;
 
 	check(InUserWidget->AnimationTickManager);
 
@@ -95,6 +95,12 @@ void FWidgetAnimationState::Initialize(UWidgetAnimation* InAnimation, UUserWidge
 		WeakPlaybackState = SharedPlaybackState;
 
 		SharedPlaybackState->AddCapability<FMovieSceneEvaluationState>();
+
+		// The UUserWidget that owns us is its own Sequence Director Blueprint, so don't create a cycle of 
+		// strong GC references: create the cache right away and initialize it to use weak references.
+		const bool bUseStrongDirectorCache = false;
+		SharedPlaybackState->AddCapability<FSequenceDirectorPlaybackCapability>(bUseStrongDirectorCache);
+
 		if (bNeedsLegacyPlayer)
 		{
 			GetOrCreateLegacyPlayer();
@@ -115,8 +121,8 @@ void FWidgetAnimationState::Initialize(UWidgetAnimation* InAnimation, UUserWidge
 #if !NO_LOGGING
 	if (UE::UMG::GVarAnimationDetailedLogging)
 	{
-		UE_LOG(LogUMG, Log, TEXT("Animation: Initializing '%s' [%d], instance [%d]%s"), 
-				*GetNameSafe(Animation), StateIndex, RootInstanceHandle.InstanceID,
+		UE_LOG(LogUMG, Log, TEXT("Animation: Initializing '%s' playing on '%s' (%p), instance [%d]%s"), 
+				*GetNameSafe(Animation), *GetNameSafe(InUserWidget), InUserWidget, RootInstanceHandle.InstanceID,
 				(LegacyPlayer ? TEXT(", with legacy player") : TEXT("")));
 	}
 #endif
@@ -179,8 +185,8 @@ void FWidgetAnimationState::Tick(float InDeltaSeconds)
 #if !NO_LOGGING
 		if (UE::UMG::GVarAnimationDetailedLogging)
 		{
-			UE_LOG(LogUMG, Log, TEXT("Animation: Ticking '%s' [%d] aborted, invalid state."),
-					*GetNameSafe(Animation), StateIndex);
+			UE_LOG(LogUMG, Log, TEXT("Animation: Ticking '%s' on '%s' (%p) aborted, invalid state."),
+					*GetNameSafe(Animation), *GetNameSafe(UserWidget), UserWidget);
 		}
 #endif
 		return;
@@ -192,10 +198,21 @@ void FWidgetAnimationState::Tick(float InDeltaSeconds)
 #if !NO_LOGGING
 		if (UE::UMG::GVarAnimationDetailedLogging)
 		{
-			UE_LOG(LogUMG, Log, TEXT("Animation: Ticking '%s' [%d] aborted, shared playback state has no runner."),
-					*GetNameSafe(Animation), StateIndex);
+			UE_LOG(LogUMG, Log, TEXT("Animation: Ticking '%s' on '%s' (%p) aborted, shared playback state has no runner."),
+					*GetNameSafe(Animation), *GetNameSafe(UserWidget), UserWidget);
 		}
 #endif
+		return;
+	}
+
+	if (bIsStopping || bIsBeginningPlay)
+	{
+		return;
+	}
+
+	if (EntitySystemRunner->IsCurrentlyEvaluating())
+	{
+		BlockedDeltaTimeCompensation += InDeltaSeconds;
 		return;
 	}
 
@@ -225,13 +242,7 @@ void FWidgetAnimationState::Tick(float InDeltaSeconds)
 			ERunnerUpdateFlags UpdateFlags = ERunnerUpdateFlags::None;
 			if (bNeedsFinalUpdate && Index == TickContexts.Num() - 1)
 			{
-				// WARNING: widget animation states are held inside a TSparseArray by UUserWidget. As this array
-				// gets re-allocated, the states also get re-allocated. So we don't want to capture the "this"
-				// pointer in a callback that could be invoked when that pointer has moved. Instead, we use a
-				// static method as the callback, with our handle as an argument. This also handles the case of
-				// a callback invoked on a state that has been removed.
-				FWidgetAnimationHandle ThisHandle = GetAnimationHandle();
-				OnFlushDelegate = FSimpleDelegate::CreateStatic(&FWidgetAnimationState::OnStopped, ThisHandle);
+				OnFlushDelegate = FSimpleDelegate::CreateSP(this, &FWidgetAnimationState::OnStopped);
 				UpdateFlags = ERunnerUpdateFlags::Flush;
 				bIsStopping = true;
 			}
@@ -243,8 +254,8 @@ void FWidgetAnimationState::Tick(float InDeltaSeconds)
 #if !NO_LOGGING
 			if (UE::UMG::GVarAnimationDetailedLogging)
 			{
-				UE_LOG(LogUMG, Log, TEXT("Animation: Ticking '%s' [%d], Time=%s, Status=%s, Direction=%s (update %d)"),
-						*GetNameSafe(Animation), StateIndex, 
+				UE_LOG(LogUMG, Log, TEXT("Animation: Ticking '%s' on '%s' (%p), Time=%s, Status=%s, Direction=%s (update %d)"),
+						*GetNameSafe(Animation), *GetNameSafe(UserWidget), UserWidget,
 						*LexToString(TickContext.GetTime()),
 						*UEnum::GetValueAsString(TickContext.GetStatus()),
 						((TickContext.GetDirection() == EPlayDirection::Forwards) ? TEXT("Forwards") : TEXT("Backwards")),
@@ -256,8 +267,8 @@ void FWidgetAnimationState::Tick(float InDeltaSeconds)
 #if !NO_LOGGING
 		if (UE::UMG::GVarAnimationDetailedLogging)
 		{
-			UE_LOG(LogUMG, Log, TEXT("Animation: Ticking done '%s' [%d], NumLoopsCompleted=%d, PlaybackSpeed=%f"),
-					*GetNameSafe(Animation), StateIndex, 
+			UE_LOG(LogUMG, Log, TEXT("Animation: Ticking done '%s' on '%s' (%p), NumLoopsCompleted=%d, PlaybackSpeed=%f"),
+					*GetNameSafe(Animation), *GetNameSafe(UserWidget), UserWidget,
 					PlaybackManager.GetNumLoopsCompleted(),
 					PlaybackManager.GetPlayRate());
 		}
@@ -270,26 +281,10 @@ void FWidgetAnimationState::Tick(float InDeltaSeconds)
 #if !NO_LOGGING
 		if (UE::UMG::GVarAnimationDetailedLogging)
 		{
-			UE_LOG(LogUMG, Log, TEXT("Animation: Ticking '%s' [%d] skipped, state not playing."),
-					*GetNameSafe(Animation), StateIndex);
+			UE_LOG(LogUMG, Log, TEXT("Animation: Ticking '%s' on '%s' (%p) skipped, state not playing."),
+					*GetNameSafe(Animation), *GetNameSafe(UserWidget), UserWidget);
 		}
 #endif
-	}
-}
-
-void FWidgetAnimationState::OnBegunPlay(FWidgetAnimationHandle InHandle)
-{
-	if (FWidgetAnimationState* State = InHandle.GetAnimationState())
-	{
-		State->OnBegunPlay();
-	}
-}
-
-void FWidgetAnimationState::OnStopped(FWidgetAnimationHandle InHandle)
-{
-	if (FWidgetAnimationState* State = InHandle.GetAnimationState())
-	{
-		State->OnStopped();
 	}
 }
 
@@ -302,8 +297,9 @@ void FWidgetAnimationState::OnBegunPlay()
 #if !NO_LOGGING
 	if (UE::UMG::GVarAnimationDetailedLogging)
 	{
-		UE_LOG(LogUMG, Log, TEXT("Animation: OnBegunPlay '%s' [%d]"),
-				*GetNameSafe(Animation), StateIndex);
+		UUserWidget* UserWidget = WeakUserWidget.Get();
+		UE_LOG(LogUMG, Log, TEXT("Animation: OnBegunPlay '%s' on '%s' (%p)"),
+				*GetNameSafe(Animation), *GetNameSafe(UserWidget), UserWidget);
 	}
 #endif
 }
@@ -340,15 +336,14 @@ void FWidgetAnimationState::OnStopped()
 	if (UE::UMG::GVarAnimationDetailedLogging)
 	{
 		PRAGMA_DISABLE_DEPRECATION_WARNINGS
-		UE_LOG(LogUMG, Log, TEXT("Animation: OnStopped '%s' [%d]%s%s"),
-				*GetNameSafe(Animation), StateIndex,
+		UUserWidget* UserWidget = WeakUserWidget.Get();
+		UE_LOG(LogUMG, Log, TEXT("Animation: OnStopped '%s' on '%s' (%p) %s%s"),
+				*GetNameSafe(Animation), *GetNameSafe(UserWidget), UserWidget,
 				OnWidgetAnimationFinishedEvent.IsBound() ? TEXT(", OnWidgetAnimationFinishedEvent bound") : TEXT(""),
 				(LegacyPlayer && LegacyPlayer->OnSequenceFinishedPlaying().IsBound()) ? TEXT(", OnSequenceFinishedPlaying bound") : TEXT(""));
 		PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	}
 #endif
-
-	FWidgetAnimationHandle ThisHandle = GetAnimationHandle();
 
 	UUserWidget* UserWidget = WeakUserWidget.Get();
 	if (UserWidget)
@@ -361,18 +356,11 @@ void FWidgetAnimationState::OnStopped()
 		UserWidget->BroadcastAnimationFinishedPlaying(*this);
 	}
 
-	// WARNING
-	// Don't access any more member fields after this... the call to BroadcastAnimationFinishedPlaying
-	// may have started new animations, which might have reallocated our parent widget's ActiveAnimations
-	// array, and rendering us invalid.
-	if (FWidgetAnimationState* NewThis = ThisHandle.GetAnimationState())
-	{
-		NewThis->OnWidgetAnimationFinishedEvent.Broadcast(*NewThis);
+	OnWidgetAnimationFinishedEvent.Broadcast(*this);
 
-		if (NewThis->LegacyPlayer)
-		{
-			NewThis->LegacyPlayer->BroadcastSequenceFinishedPlaying();
-		}
+	if (LegacyPlayer)
+	{
+		LegacyPlayer->BroadcastSequenceFinishedPlaying();
 	}
 }
 
@@ -396,7 +384,8 @@ UUMGSequencePlayer* FWidgetAnimationState::GetLegacyPlayer() const
 
 FWidgetAnimationHandle FWidgetAnimationState::GetAnimationHandle() const
 {
-	return FWidgetAnimationHandle(WeakUserWidget.Get(), StateIndex, SerialNumber);
+	FWidgetAnimationState* MutableThis = const_cast<FWidgetAnimationState*>(this);
+	return FWidgetAnimationHandle(SharedThis(MutableThis));
 }
 
 bool FWidgetAnimationState::IsPlayingForward() const
@@ -467,6 +456,8 @@ void FWidgetAnimationState::Play(const FWidgetAnimationStatePlayParams& PlayPara
 		SharedPlaybackState->GetPreAnimatedState().EnableGlobalPreAnimatedStateCapture();
 	}
 
+	bIsBeginningPlay = true;
+
 	const FFrameRate DisplayRate = PlaybackManager.GetDisplayRate();
 
 	PlaybackManager.SetStartOffset(FFrameTime(0));
@@ -477,15 +468,17 @@ void FWidgetAnimationState::Play(const FWidgetAnimationStatePlayParams& PlayPara
 	}
 
 	PlaybackManager.SetEndOffset(FFrameTime(0));
-	if (PlayParams.EndAtTime.IsSet())
-	{
-		const FFrameTime EndFrameTime = DisplayRate.AsFrameTime(PlayParams.EndAtTime.GetValue());
-		PlaybackManager.SetEndOffsetAsTime(EndFrameTime);
-	}
 	if (PlayParams.EndOffset.IsSet())
 	{
 		const FFrameTime EndOffsetTime = DisplayRate.AsFrameTime(PlayParams.EndOffset.GetValue());
 		PlaybackManager.SetEndOffset(PlaybackManager.GetEndOffset() + EndOffsetTime);
+	}
+
+	PlaybackManager.ClearPlaybackEndTime();
+	if (PlayParams.EndAtTime.IsSet())
+	{
+		const FFrameTime EndFrameTime = DisplayRate.AsFrameTime(PlayParams.EndAtTime.GetValue());
+		PlaybackManager.SetPlaybackEndTime(EndFrameTime);
 	}
 
 	PlayMode = PlayParams.PlayMode;
@@ -541,21 +534,22 @@ void FWidgetAnimationState::Play(const FWidgetAnimationStatePlayParams& PlayPara
 	TSharedPtr<FMovieSceneEntitySystemRunner> Runner = SharedPlaybackState->GetRunner();
 	if (Runner)
 	{
-		// See WARNING in Tick() method.
-		FWidgetAnimationHandle ThisHandle = GetAnimationHandle();
-		const FMovieSceneContext FirstContext = PlaybackManager.UpdateAtCurrentTime();
+		// Use UpdateToNextTick here so that we don't re-evaluate the first tick a second time when
+		// we start calling Tick().
+		const FMovieSceneContext FirstContext = PlaybackManager.UpdateToNextTick();
+
 		Runner->QueueUpdate(
-				FirstContext, 
-				SharedPlaybackState->GetRootInstanceHandle(),
-				FSimpleDelegate::CreateStatic(&FWidgetAnimationState::OnBegunPlay, ThisHandle),
-				ERunnerUpdateFlags::Flush);
+			FirstContext,
+			SharedPlaybackState->GetRootInstanceHandle(),
+			FSimpleDelegate::CreateSP(this, &FWidgetAnimationState::OnBegunPlay),
+			ERunnerUpdateFlags::Flush);
 	}
 
 #if !NO_LOGGING
 	if (UE::UMG::GVarAnimationDetailedLogging)
 	{
-		UE_LOG(LogUMG, Log, TEXT("Animation: Play '%s' [%d], StartTime=%s, NumLoopsToPlay=%d, PlaybackSpeed=%f, PlayMode=%s%s"),
-				*GetNameSafe(Animation), StateIndex,
+		UE_LOG(LogUMG, Log, TEXT("Animation: Play '%s' on '%s' (%p), StartTime=%s, NumLoopsToPlay=%d, PlaybackSpeed=%f, PlayMode=%s%s"),
+				*GetNameSafe(Animation), *GetNameSafe(UserWidget), UserWidget,
 				*LexToString(PlaybackManager.GetCurrentTime()),
 				PlaybackManager.GetNumLoopsToPlay(),
 				PlaybackManager.GetPlayRate(),
@@ -578,8 +572,7 @@ void FWidgetAnimationState::Stop()
 
 	PlaybackManager.SetPlaybackStatus(EMovieScenePlayerStatus::Stopped);
 
-	// TODO: we should use PlaybackManager.GetEffectiveStartTime(), but the old behavior always used frame zero.
-	PlaybackManager.SetCurrentTime(0);
+	PlaybackManager.SetCurrentTimeOffset(0);
 
 	bool bFlushPrivateLinker = false;
 
@@ -592,13 +585,11 @@ void FWidgetAnimationState::Stop()
 		{
 			TSharedPtr<FMovieSceneEntitySystemRunner> Runner = SharedPlaybackState->GetRunner();
 
-			// See WARNING in Tick() method.
-			FWidgetAnimationHandle ThisHandle = GetAnimationHandle();
 			const FMovieSceneContext ReturnToStartContext = PlaybackManager.UpdateAtCurrentTime();
 			Runner->QueueUpdate(
 					ReturnToStartContext,
 					SharedPlaybackState->GetRootInstanceHandle(),
-					FSimpleDelegate::CreateStatic(&FWidgetAnimationState::OnStopped, ThisHandle),
+					FSimpleDelegate::CreateSP(this, &FWidgetAnimationState::OnStopped),
 					ERunnerUpdateFlags::Flush);
 
 			bIsStopping = true;
@@ -617,8 +608,9 @@ void FWidgetAnimationState::Stop()
 #if !NO_LOGGING
 	if (UE::UMG::GVarAnimationDetailedLogging)
 	{
-		UE_LOG(LogUMG, Log, TEXT("Animation: Stop '%s' [%d]"),
-				*GetNameSafe(Animation), StateIndex);
+		UUserWidget* UserWidget = WeakUserWidget.Get();
+		UE_LOG(LogUMG, Log, TEXT("Animation: Stop '%s' on '%s' (%p)"),
+				*GetNameSafe(Animation), *GetNameSafe(UserWidget), UserWidget);
 	}
 #endif
 
@@ -651,8 +643,9 @@ void FWidgetAnimationState::Pause()
 #if !NO_LOGGING
 	if (UE::UMG::GVarAnimationDetailedLogging)
 	{
-		UE_LOG(LogUMG, Log, TEXT("Animation: Pause '%s' [%d], PauseTime=%s"),
-				*GetNameSafe(Animation), StateIndex,
+		UUserWidget* UserWidget = WeakUserWidget.Get();
+		UE_LOG(LogUMG, Log, TEXT("Animation: Pause '%s' on '%s' (%p), PauseTime=%s"),
+				*GetNameSafe(Animation), *GetNameSafe(UserWidget), UserWidget,
 				*LexToString(PlaybackManager.GetCurrentTime()));
 	}
 #endif
@@ -695,8 +688,9 @@ void FWidgetAnimationState::RemoveEvaluationData()
 #if !NO_LOGGING
 	if (UE::UMG::GVarAnimationDetailedLogging)
 	{
-		UE_LOG(LogUMG, Log, TEXT("Animation: RemoveEvaluationData '%s' [%d]"),
-				*GetNameSafe(Animation), StateIndex);
+		UUserWidget* UserWidget = WeakUserWidget.Get();
+		UE_LOG(LogUMG, Log, TEXT("Animation: RemoveEvaluationData '%s' on '%s' (%p)"),
+				*GetNameSafe(Animation), *GetNameSafe(UserWidget), UserWidget);
 	}
 #endif
 }
@@ -733,8 +727,9 @@ void FWidgetAnimationState::TearDown()
 #if !NO_LOGGING
 	if (UE::UMG::GVarAnimationDetailedLogging)
 	{
-		UE_LOG(LogUMG, Log, TEXT("Animation: TearDown '%s' [%d]"),
-				*GetNameSafe(Animation), StateIndex);
+		UUserWidget* UserWidget = WeakUserWidget.Get();
+		UE_LOG(LogUMG, Log, TEXT("Animation: TearDown '%s' on '%s' (%p)"),
+				*GetNameSafe(Animation), *GetNameSafe(UserWidget), UserWidget);
 	}
 #endif
 }

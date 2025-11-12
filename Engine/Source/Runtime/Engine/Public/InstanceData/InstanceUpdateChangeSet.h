@@ -145,6 +145,42 @@ struct TDeltaSetup
 				}
 			}
 		}
+
+		void Gather(const FElement& SingleSourceElement)
+		{
+			if (!Setup.bIsEnabled)
+			{
+				return;
+			}
+
+			if (Setup.Delta.IsEmpty())
+			{
+				Setup.DeltaDataArray.Reset();
+			}
+			else 
+			{
+				const int32 TotalNumItems = Setup.Delta.GetNumItems() * Setup.ElementStride;
+				bool bIsFull = !Setup.Delta.IsDelta();
+
+				if (bIsFull)
+				{
+					// full update, bulk initialization
+					Setup.DeltaDataArray.Init(SingleSourceElement, TotalNumItems);
+				}
+				else
+				{
+					Setup.DeltaDataArray.Reset();
+					for (auto It = Setup.Delta.GetIterator(); It; ++It)
+					{
+						check(Setup.DeltaDataArray.Num() + Setup.ElementStride <= TotalNumItems);
+						for (int32 i = 0; i < Setup.ElementStride; ++i)
+						{
+							Setup.DeltaDataArray.Add(SingleSourceElement);
+						}
+					}
+				}
+			}
+		}
 	};
 
 	/**
@@ -262,17 +298,18 @@ class FInstanceUpdateChangeSet
 {
 public:
 	/**
-	 * Cosntruct a full change set, with no delta (which will collect all enabled data).
+	 * Construct a full change set, with no delta (which will collect all enabled data).
 	 */
 	FInstanceUpdateChangeSet(int32 InNumSourceInstances, FInstanceDataFlags InFlags) 
 		: bNeedFullUpdate(true) 
 		, Flags(InFlags)
+		, ForceFullFlags(InFlags)
 		, NumSourceInstances(InNumSourceInstances)
 	{
 	}
 
 	/**
-	 * Cosntruct a delta change set, but which can be forced to full using bInNeedFullUpdate.
+	 * Construct a delta change set, but which can be forced to full using bInNeedFullUpdate.
 	 */
 	FInstanceUpdateChangeSet(bool bInNeedFullUpdate, FInstanceAttributeTracker&& InInstanceAttributeTracker, int32 InNumSourceInstances) 
 		: InstanceAttributeTracker(MoveTemp(InInstanceAttributeTracker))
@@ -318,7 +355,7 @@ public:
 	// These setups define the mapping from a delta attribute bit in the tracker to the data array. 
 	// This is not a simple 1:1 mapping as we only track a few bits, and there is also special overrides to take into account.
 	auto GetTransformSetup()		{ return GetSetup<FInstanceAttributeTracker::EFlag::TransformChanged>(true, bUpdateAllInstanceTransforms, Transforms); }
-	auto GetPrevTransformSetup()	{ return GetSetup<FInstanceAttributeTracker::EFlag::TransformChanged>(Flags.bHasPerInstanceDynamicData, ForceFullFlags.bHasPerInstanceDynamicData, PrevTransforms); }
+	auto GetPrevTransformSetup()	{ return GetSetup<FInstanceAttributeTracker::EFlag::TransformChanged>(Flags.bHasPerInstanceDynamicData, bUpdateAllInstanceTransforms || ForceFullFlags.bHasPerInstanceDynamicData, PrevTransforms); }
 	auto GetCustomDataSetup()		{ return GetSetup<FInstanceAttributeTracker::EFlag::CustomDataChanged>(Flags.bHasPerInstanceCustomData, ForceFullFlags.bHasPerInstanceCustomData, PerInstanceCustomData, NumCustomDataFloats); }
 	// These use an identity delta, which means they send all or nothing.
 	auto GetLocalBoundsSetup()		{ return GetSetup(Flags.bHasPerInstanceLocalBounds, InstanceLocalBounds); }

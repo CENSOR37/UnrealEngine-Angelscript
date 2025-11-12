@@ -4,6 +4,7 @@
 
 #include "Algo/TopologicalSort.h"
 #include "ILiveLinkClient.h"
+#include "Misc/App.h"
 #include "Roles/LiveLinkAnimationRole.h"
 #include "Roles/LiveLinkAnimationTypes.h"
 
@@ -49,7 +50,14 @@ namespace LiveLinkAnimationVirtualSubjectUtils
 			// 2) Bones with a parent need and offset based on the current size of the buffer
 			if (BoneParent == INDEX_NONE)
 			{
-				BoneParents.Add(0);
+				if (BoneParents.Num())
+				{
+					BoneParents.Add(0);
+				}
+				else
+				{
+					BoneParents.Add(INDEX_NONE);
+				}
 			}
 			else
 			{
@@ -256,6 +264,20 @@ void ULiveLinkAnimationVirtualSubject::BuildFrame(const TArray<FLiveLinkSubjectF
 		for (const auto& MetaDatum : SubjectSnapShotData.FrameData.GetBaseData()->MetaData.StringMetaData)
 		{
 			NewSnapshotFrameData->MetaData.StringMetaData.Emplace(Subjects[Index], MetaDatum.Value);
+		}
+
+		if (SyncSubject == Subjects[Index])
+		{
+			// Assign timecode from the sync subject.
+			NewSnapshotFrameData->MetaData.SceneTime = SubjectSnapShotData.FrameData.GetBaseData()->MetaData.SceneTime;
+		}
+	}
+
+	if (NewSnapshotFrameData->MetaData.SceneTime.Time == 0)
+	{	
+		if (TOptional<FQualifiedFrameTime> FrameTime = FApp::GetCurrentFrameTime())
+		{
+			NewSnapshotFrameData->MetaData.SceneTime = *FrameTime;
 		}
 	}
 

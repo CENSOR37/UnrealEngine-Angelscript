@@ -18,6 +18,8 @@
 
 #include "GameFramework/ActorPrimitiveColorHandler.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(WorldPartitionRuntimeCellTransformerISM)
+
 #define LOCTEXT_NAMESPACE "WorldPartition"
 
 UWorldPartitionRuntimeCellTransformerISM::UWorldPartitionRuntimeCellTransformerISM(const FObjectInitializer& ObjectInitializer)
@@ -100,6 +102,12 @@ void UWorldPartitionRuntimeCellTransformerISM::Transform(ULevel* InLevel)
 				if (CanRemoveActor(*Actor))
 				{
 					*Actor = nullptr;
+				}
+				else if (USceneComponent* OldRootComponent = (*Actor)->GetRootComponent(); OldRootComponent && !IsValid(OldRootComponent))
+				{
+					USceneComponent* NewRootComponent = NewObject<USceneComponent>(*Actor);
+					NewRootComponent->SetRelativeTransform(OldRootComponent->GetRelativeTransform());
+					(*Actor)->SetRootComponent(NewRootComponent);
 				}
 			}
 		}
@@ -189,29 +197,15 @@ bool UWorldPartitionRuntimeCellTransformerISM::CanAutoInstanceActor(AActor* InAc
 
 bool UWorldPartitionRuntimeCellTransformerISM::CanRemoveActor(AActor* InActor) const
 {
-	uint32 NumRuntimeComponents = 0;
 	for (UActorComponent* Component : InActor->GetComponents())
 	{
-		if (!Component->IsEditorOnly())
+		if (!Component->IsEditorOnly() && !CanIgnoreComponent(Component))
 		{
-			NumRuntimeComponents++;
+			return false;
 		}
 	}
 		
-	if (!NumRuntimeComponents)
-	{
-		return true;
-	}
-
-	if (NumRuntimeComponents == 1)
-	{
-		if (InActor->GetRootComponent() && ExactCast<USceneComponent>(InActor->GetRootComponent()))
-		{
-			return true;
-		}
-	}
-
-	return false;
+	return true;
 }
 #endif
 

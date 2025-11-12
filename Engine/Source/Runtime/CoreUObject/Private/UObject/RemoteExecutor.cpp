@@ -6,6 +6,18 @@
 
 DEFINE_LOG_CATEGORY(LogRemoteExec);
 
+int32 GRemoteExecutorForcedNetPumpIterationCount = 0;
+static FAutoConsoleVariableRef CVarRemoteExecutorForcedNetPumpIterationCount(
+	TEXT("remoteexecutor.ForcedNetPumpIterationCount"),
+	GRemoteExecutorForcedNetPumpIterationCount,
+	TEXT("How many execution pumps can we perform before we force pump the network? 0 = disabled"));
+
+bool GRemoteExecutorNewNetPumpBehavior = true;
+static FAutoConsoleVariableRef CVarRemoteExecutorNewNetPumpBehavior(
+	TEXT("remoteexecutor.NewNetPumpBehavior"),
+	GRemoteExecutorNewNetPumpBehavior,
+	TEXT("Enable the 'new' net pump behavior"));
+
 namespace UE::RemoteExecutor
 {
 TDelegate<void()> TickNetworkDelegate;
@@ -17,9 +29,14 @@ TDelegate<void(FRemoteTransactionId, FRemoteServerId /*ServerId*/)> ReadyRemoteM
 TDelegate<void(FRemoteTransactionId, FRemoteServerId /*ServerId*/)> AbortRemoteMultiServerCommitDelegate;
 TDelegate<TOptional<TTuple<FName, FRemoteWorkPriority, bool, TFunction<void(void)>>>(void)> FetchNextDeferredRPCDelegate;
 
+TMulticastDelegate<void(FRemoteTransactionId, FName)> OnTransactionQueuedDelegate;
 TMulticastDelegate<void(FRemoteTransactionId, FName)> OnTransactionStartingDelegate;
-TMulticastDelegate<void(FRemoteTransactionId)> OnTransactionCompletedDelegate;
-TMulticastDelegate<void(FRemoteTransactionId)> OnTransactionAbortedDelegate;
+TMulticastDelegate<void(FRemoteTransactionId, uint32)> OnTransactionCompletedDelegate;
+TMulticastDelegate<void(FRemoteTransactionId, uint32, const FString&)> OnTransactionAbortedDelegate;
+TMulticastDelegate<void(FRemoteTransactionId)> OnTransactionReleasedDelegate;
+
+TDelegate<void(FName /*Text*/)> OnRegionBeginDelegate;
+TDelegate<void(const FString& /*Text*/)> OnRegionEndDelegate;
 }
 
 enum class ERemoteExecutorAbortReason : uint8
@@ -61,6 +78,13 @@ class FRemoteExecutor
 
 	TArray<FRemoteExecutorWork> PendingWorks;
 
+	// GRemoteExecutorForcedNetPumpIterationCount controls how many iterations
+	// we're allowed to go before we unconditionally try to pump the network
+	// (to reduce latency of servicing requests of other servers)
+	// Here we keep track of how many iterations it has been since the last
+	// network pump happened.
+	uint32 IterationsSinceNetworkPump = 0;
+
 public:
 	FRemoteExecutorWork* ExecutingWork = nullptr;
 
@@ -98,18 +122,45 @@ public:
 		NewWork.Work = InWork;
 		NewWork.bIsTransactional = bIsTransactional;
 		NewWork.RequestId = GenerateNextTransactionId();
+
+		if (bIsTransactional)
+		{
+			UE::RemoteExecutor::OnTransactionQueuedDelegate.Broadcast(NewWork.RequestId, NewWork.Name);
+		}
 	}
 
 	void ExecutePendingWork()
 	{
 		check(ExecutingWork == nullptr);
 
+		if (PendingWorks.Num() > 0)
+		{
+			UE_LOG(LogRemoteExec, VeryVerbose, TEXT("ExecutePendingWork BEGIN with %d enqueued work"), PendingWorks.Num());
+		}
+
 		double LastStallPrintTime = FPlatformTime::Seconds();
 
 		for (int32 LocalIterationNumber = 0; ; LocalIterationNumber++)
 		{
+			TRACE_CPUPROFILER_EVENT_SCOPE(ResumeExecutePendingWork)
+
 			double Now = FPlatformTime::Seconds();
 			bool bPrintStall = false;
+
+#if !UE_BUILD_SHIPPING && !NO_LOGGING
+			ELogVerbosity::Type InitialLogVerbosity = LogRemoteExec.GetVerbosity();
+			ON_SCOPE_EXIT
+			{
+				LogRemoteExec.SetVerbosity(InitialLogVerbosity);
+			};
+
+			constexpr int32 MaxIterationsBeforeStall = 100000;
+			if (LocalIterationNumber >= MaxIterationsBeforeStall && !(LocalIterationNumber % MaxIterationsBeforeStall))
+			{
+				bPrintStall = true;
+				UE_SET_LOG_VERBOSITY(LogRemoteExec, VeryVerbose);
+			}
+#endif
 
 			if ((Now - LastStallPrintTime) > 1.0)
 			{
@@ -117,28 +168,10 @@ public:
 				bPrintStall = true;
 			}
 
-			// pump the network
-			UE::RemoteExecutor::TickNetworkDelegate.ExecuteIfBound();
-
-			// fetch and enqueue all RPCs to execute from the network
-			for (;;)
+			if (!GRemoteExecutorNewNetPumpBehavior)
 			{
-				TOptional<TTuple<FName, FRemoteWorkPriority, bool, TFunction<void(void)>>> NewWorkOpt = UE::RemoteExecutor::FetchNextDeferredRPCDelegate.Execute();
-				if (NewWorkOpt.IsSet())
-				{
-					TTuple<FName, FRemoteWorkPriority, bool, TFunction<void(void)>>& NewWork = NewWorkOpt.GetValue();
-					EnqueueWork(NewWork.Get<0>(), NewWork.Get<1>(), NewWork.Get<2>(), NewWork.Get<3>());
-
-					UE_LOG(LogRemoteExec, VeryVerbose, TEXT("ExecutePendingWork[%d] enqueued deferred RPC '%s' %s %s"),
-						LocalIterationNumber,
-						*NewWork.Get<0>().ToString(),
-						*NewWork.Get<1>().ToString(),
-						NewWork.Get<2>() ? TEXT("(transactional)") :  TEXT("(non-transactional)"));
-				}
-				else
-				{
-					break;
-				}
+				// pump the network
+				UE::RemoteExecutor::TickNetworkDelegate.ExecuteIfBound();
 			}
 
 			// check if we're actively servicing a remote multi-server commit
@@ -155,8 +188,14 @@ public:
 						*ActiveRemoteMultiServerCommitRequestId.ToString());
 				}
 
-				// if we have an active remote multi-server commit that we are servicing, we pause executing any local work
-				// until that is complete
+				// if we have an active remote multi-server commit that we are servicing, we pump the network and 
+				// pause executing any local work until that is complete
+				if (GRemoteExecutorNewNetPumpBehavior)
+				{
+					IterationsSinceNetworkPump = 0;
+					UE::RemoteExecutor::TickNetworkDelegate.ExecuteIfBound();
+				}
+
 				continue;
 			}
 
@@ -175,6 +214,26 @@ public:
 				break;
 			}
 
+			if (GRemoteExecutorNewNetPumpBehavior)
+			{
+				IterationsSinceNetworkPump++;
+
+				// if GRemoteExecutorForcedNetPumpIterationCount is nonzero, we may need to unconditionally pump the network
+				bool bUnconditionallyPumpNetwork = false;
+			
+				if (GRemoteExecutorForcedNetPumpIterationCount)
+				{
+					bUnconditionallyPumpNetwork = (IterationsSinceNetworkPump % GRemoteExecutorForcedNetPumpIterationCount) == 0;
+				}
+
+				if ((LocalIterationNumber > 0) || bUnconditionallyPumpNetwork)
+				{
+					// pump the network
+					IterationsSinceNetworkPump = 0;
+					UE::RemoteExecutor::TickNetworkDelegate.ExecuteIfBound();
+				}
+			}
+			
 			for (int32 PendingWorkIndex = 0; PendingWorkIndex < PendingWorks.Num(); PendingWorkIndex++)
 			{
 				FRemoteExecutorWork& PendingWork = PendingWorks[PendingWorkIndex];
@@ -284,6 +343,8 @@ public:
 
 					ExecutingWork->ExecutionAttempts++;
 
+					TRACE_CPUPROFILER_EVENT_SCOPE_TEXT(ExecutingWork->Name)
+
 					FRemoteTransactionId RequestId = ExecutingWork->RequestId;
 					UE::RemoteExecutor::OnTransactionStartingDelegate.Broadcast(RequestId, ExecutingWork->Name);
 					AutoRTFM::ETransactionResult WorkTransactResult =
@@ -295,7 +356,7 @@ public:
 								const uint32 ExecutionAttempts = ExecutingWork->ExecutionAttempts;
 								UE_AUTORTFM_ONABORT(ExecutionAttempts)
 								{
-									constexpr uint32 MaxExecutionAttemptsBeforeLivelockWarning = 200;
+									constexpr uint32 MaxExecutionAttemptsBeforeLivelockWarning = 500;
 									if ((ExecutionAttempts >= MaxExecutionAttemptsBeforeLivelockWarning) && (ExecutionAttempts % MaxExecutionAttemptsBeforeLivelockWarning) == 0)
 									{
 										UE_LOG(LogRemoteExec, Display, TEXT("vvv Transaction Aborted %u Times. Dumping Callstack. vvv"), ExecutionAttempts);
@@ -308,6 +369,8 @@ public:
 
 								if (ExecutingWork->bRequiresMultiServerCommit)
 								{
+									TRACE_CPUPROFILER_EVENT_SCOPE(MultiServerCommit)
+
 									// we're done with the work and about to commit - 
 									// first we need to send borrowed objects back
 									// to their owner and ask them if they are ready
@@ -493,7 +556,7 @@ public:
 					{
 						bWorkTransactionAborted = true;
 
-						UE::RemoteExecutor::OnTransactionAbortedDelegate.Broadcast(RequestId);
+						UE::RemoteExecutor::OnTransactionAbortedDelegate.Broadcast(RequestId, ExecutingWork->ExecutionAttempts, AbortReasonDescription);
 
 						if (AbortReason == ERemoteExecutorAbortReason::RequiresDependencies) // -V547
 						{
@@ -517,6 +580,15 @@ public:
 								*ExecutingWork->RequestId.ToString(),
 								*AbortReasonDescription);
 						}
+
+						if (!bWorkComplete)
+						{
+							for (int32 SubsystemIndex = 0; SubsystemIndex < Subsystems.Num(); SubsystemIndex++)
+							{
+								FRemoteSubsystemBase* Subsystem = Subsystems[SubsystemIndex];
+								Subsystem->TickAbortedRequest();
+							}
+						}
 					}
 					else
 					{
@@ -526,7 +598,7 @@ public:
 							LocalIterationNumber,
 							*ExecutingWork->RequestId.ToString(),
 							ExecutingWork->ExecutionAttempts);
-						UE::RemoteExecutor::OnTransactionCompletedDelegate.Broadcast(RequestId);
+						UE::RemoteExecutor::OnTransactionCompletedDelegate.Broadcast(RequestId, ExecutingWork->ExecutionAttempts);
 
 						bWorkComplete = true;
 					}
@@ -549,6 +621,8 @@ public:
 							FRemoteSubsystemBase* Subsystem = Subsystems[SubsystemIndex];
 							Subsystem->DestroyRequest(ExecutingWork->RequestId);
 						}
+
+						UE::RemoteExecutor::OnTransactionReleasedDelegate.Broadcast(ExecutingWork->RequestId);
 
 						// remove this work from the list and do not increment PendingWorkIndex
 						PendingWorks.RemoveAt(PendingWorkIndex, EAllowShrinking::No);
@@ -588,8 +662,8 @@ void ExecuteTransactionalInternal(FName WorkName, FRemoteWorkPriority InWorkPrio
 #if UE_WITH_REMOTE_OBJECT_HANDLE
 	check(!AutoRTFM::IsClosed());
 
-	GRemoteExecutor.EnqueueWork(WorkName, InWorkPriority, true, [&InWork]() { InWork(); });
-	GRemoteExecutor.ExecutePendingWork();
+	UE::RemoteExecutor::EnqueueWorkWithExplicitPriority(WorkName, InWorkPriority, true, [&InWork]() { InWork(); });
+	UE::RemoteExecutor::ExecutePendingWork();
 #else
 	InWork();
 #endif
@@ -617,12 +691,14 @@ void AbortTransactionRequiresDependencies(FStringView Description)
 
 void RollbackTransactionRequiresDependencies(FStringView Description)
 {
-	check(!AutoRTFM::IsClosed());
+	AutoRTFM::UnreachableIfClosed();
 
 	GRemoteExecutor.AbortReason = ERemoteExecutorAbortReason::RequiresDependencies;
 	GRemoteExecutor.AbortReasonDescription = Description;
 
+#if UE_AUTORTFM
 	AutoRTFM::ForTheRuntime::RollbackTransaction();
+#endif
 }
 
 void AbortTransactionAndAbandonWork(FStringView Description)
@@ -865,13 +941,16 @@ void ReadyRemoteMultiServerCommit(FRemoteServerId ServerId, FRemoteTransactionId
 
 FRemoteWorkPriority CreateRootWorkPriority()
 {
-	FRemoteWorkPriority RootWorkPriority = FRemoteWorkPriority::CreateRootWorkPriority(UE::RemoteObject::GetGlobalServerId(), GRemoteExecutor.GenerateNextTransactionId());
+	FRemoteWorkPriority RootWorkPriority = FRemoteWorkPriority::CreateRootWorkPriority(FRemoteServerId::GetLocalServerId(), GRemoteExecutor.GenerateNextTransactionId());
 	return RootWorkPriority;
 }
 
 void ExecutePendingWork()
 {
+	static const FName FuncName{ __func__ };
+	UE::RemoteExecutor::OnRegionBeginDelegate.ExecuteIfBound(FuncName);
 	GRemoteExecutor.ExecutePendingWork();
+	UE::RemoteExecutor::OnRegionEndDelegate.ExecuteIfBound(FString());
 }
 
 void ExecuteTransactionalWithExplicitPriority(FName WorkName, FRemoteWorkPriority WorkPriority, const TFunctionRef<void(void)>& Work)
@@ -885,8 +964,24 @@ void ExecuteTransactionalWithExplicitPriority(FName WorkName, FRemoteWorkPriorit
 
 void ExecuteTransactional(FName WorkName, const TFunctionRef<void(void)>& Work)
 {
-	FRemoteWorkPriority RootWorkPriority = FRemoteWorkPriority::CreateRootWorkPriority(UE::RemoteObject::GetGlobalServerId(), GRemoteExecutor.GenerateNextTransactionId());
+	FRemoteWorkPriority RootWorkPriority = FRemoteWorkPriority::CreateRootWorkPriority(FRemoteServerId::GetLocalServerId(), GRemoteExecutor.GenerateNextTransactionId());
 	ExecuteTransactionalWithExplicitPriority(WorkName, RootWorkPriority, Work);
+}
+
+void EnqueueWorkWithExplicitPriority(FName WorkName, FRemoteWorkPriority WorkPriority, bool bIsTransactional, const TFunction<void(void)>& InWork)
+{
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+	GRemoteExecutor.EnqueueWork(WorkName, WorkPriority, bIsTransactional, InWork);
+#else
+	InWork();
+#endif
+}
+
+void EnqueueWork(FName WorkName, bool bIsTransactional, const TFunction<void(void)>& InWork)
+{
+	check(!AutoRTFM::IsClosed());
+	FRemoteWorkPriority RootWorkPriority = FRemoteWorkPriority::CreateRootWorkPriority(FRemoteServerId::GetLocalServerId(), GRemoteExecutor.GenerateNextTransactionId());
+	EnqueueWorkWithExplicitPriority(WorkName, RootWorkPriority, bIsTransactional, InWork);
 }
 
 } // namespace UE::RemoteExecutor
@@ -903,8 +998,7 @@ FRemoteWorkPriority FRemoteWorkPriority::CreateRootWorkPriority(FRemoteServerId 
 {
 	FRemoteWorkPriority Result{};
 
-	uint32 RawServerId = 0;
-	FMemory::Memcpy(&RawServerId, &ServerId, sizeof(FRemoteServerId));
+	uint32 RawServerId = ServerId.GetIdNumber();
 
 	uint32 RawTransactionId = 0;
 	FMemory::Memcpy(&RawTransactionId, &TransactionId, sizeof(FRemoteTransactionId));

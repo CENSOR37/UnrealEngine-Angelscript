@@ -17,6 +17,10 @@
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Modifiers/ActorModifierCoreStack.h"
 
+#if WITH_EDITOR
+#include "Editor.h"
+#endif
+
 #define LOCTEXT_NAMESPACE "AvaMask2DReadModifier"
 
 #if WITH_EDITOR
@@ -51,27 +55,42 @@ void UAvaMask2DReadModifier::OnMaterialCompiled(UMaterialInterface* InMaterial)
 		MarkModifierDirty();
 	}
 }
+
+void UAvaMask2DReadModifier::OnPIEEnded(bool bInIsSimulating)
+{
+	// Used to refresh mask canvas
+	MarkModifierDirty();
+}
 #endif
 
 void UAvaMask2DReadModifier::Apply()
 {
 	Super::Apply();
 
+	TArray<FText> FailReasons;
 	if (const UGeometryMaskCanvas* Canvas = GetCurrentCanvas())
 	{
 		for (TPair<TWeakObjectPtr<AActor>, FAvaMask2DActorData>& ActorDataPair : ActorData)
 		{
 			if (AActor* Actor = ActorDataPair.Key.Get())
 			{
-				if (!ApplyRead(Actor, ActorDataPair.Value))
+				FText FailReason;
+				if (!ApplyRead(Actor, ActorDataPair.Value, FailReason))
 				{
-					return;
-				}			
+					FailReasons.Add(MoveTemp(FailReason));
+				}
 			}
 		}
 	}
 
-	Next();
+	if (FailReasons.IsEmpty())
+	{
+		Next();
+	}
+	else
+	{
+		Fail(FText::Join(FText::FromStringView(TEXT(", ")), FailReasons));
+	}
 }
 
 EBlendMode UAvaMask2DReadModifier::GetBlendMode() const
@@ -80,6 +99,12 @@ EBlendMode UAvaMask2DReadModifier::GetBlendMode() const
 }
 
 bool UAvaMask2DReadModifier::ApplyRead(AActor* InActor, FAvaMask2DActorData& InActorData)
+{
+	FText FailReason;
+	return ApplyRead(InActor, InActorData, FailReason);
+}
+
+bool UAvaMask2DReadModifier::ApplyRead(AActor* InActor, FAvaMask2DActorData& InActorData, FText& OutFailReason)
 {
 	// Only add read/write component to actors with primitives
 	if (!ActorSupportsMaskReadWrite(InActor))
@@ -97,7 +122,7 @@ bool UAvaMask2DReadModifier::ApplyRead(AActor* InActor, FAvaMask2DActorData& InA
 				, InActor
 				, [this, InActor]()
 				{
-					return GetObjectHandleSubsystem()->MakeHandle<IAvaMaskMaterialCollectionHandle>(InActor, UE::AvaMask::Internal::HandleTag);
+					return GetObjectHandleSubsystem()->MakeCollectionHandle<IAvaMaskMaterialCollectionHandle>(InActor, UE::AvaMask::Internal::HandleTag);
 				});
 
 		const UTexture* CanvasTexture = TryResolveCanvasTexture(InActor, InActorData);
@@ -141,10 +166,8 @@ bool UAvaMask2DReadModifier::ApplyRead(AActor* InActor, FAvaMask2DActorData& InA
 		}
 
 		// Only check for valid materials here, after ApplyModifiedState has occured once
-		FText FailReason;
-		if (!MaterialCollectionHandle->ValidateMaterials(FailReason))
+		if (!MaterialCollectionHandle->ValidateMaterials(OutFailReason))
 		{
-			Fail(FailReason);
 			return false;
 		}
 	}
@@ -161,7 +184,7 @@ void UAvaMask2DReadModifier::OnModifierCDOSetup(FActorModifierCoreMetadata& InMe
 	InMetadata.DisallowAfter(TEXT("MaskWrite"));
 	InMetadata.DisallowBefore(TEXT("MaskWrite"));
 #if WITH_EDITOR
-	InMetadata.SetDisplayName(FText::FromString(TEXT("Masked Layer (Output)")));
+	InMetadata.SetDisplayName(LOCTEXT("ModifierDisplayName", "Masked Layer (Output)"));
 	InMetadata.SetDescription(LOCTEXT("ModifierDescription", "Reads from a canvas texture and uses it on materials"));
 #endif
 }
@@ -172,6 +195,7 @@ void UAvaMask2DReadModifier::OnModifierEnabled(EActorModifierCoreEnableReason In
 
 #if WITH_EDITOR
 	UMaterial::OnMaterialCompilationFinished().AddUObject(this, &UAvaMask2DReadModifier::OnMaterialCompiled);
+	FEditorDelegates::EndPIE.AddUObject(this, &UAvaMask2DReadModifier::OnPIEEnded);
 #endif
 }
 
@@ -181,6 +205,7 @@ void UAvaMask2DReadModifier::OnModifierDisabled(EActorModifierCoreDisableReason 
 
 #if WITH_EDITOR
 	UMaterial::OnMaterialCompilationFinished().RemoveAll(this);
+	FEditorDelegates::EndPIE.RemoveAll(this);
 #endif
 }
 

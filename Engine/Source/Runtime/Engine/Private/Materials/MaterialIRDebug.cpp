@@ -37,23 +37,28 @@ struct FDebugDumpIRUseGraphState
 			"edge [fontname=\"Consolas\"]\n\n"
 		));
 
-		for (int32 StageIndex = 0; StageIndex < MIR::NumStages; ++StageIndex)
+		for (int32 EntryPointIndex = 0; EntryPointIndex < Module.GetNumEntryPoints(); ++EntryPointIndex)
 		{
-			for (const FSetMaterialOutput* Output : Module.GetOutputs((MIR::EStage)StageIndex))
+			const FMaterialIRModule::FEntryPoint& EntryPoint = Module.GetEntryPoint(EntryPointIndex);
+
+			for (const FValue* Output : EntryPoint.Outputs)
 			{
-				ValueStack.Push(Output);
+				if (Output)
+				{
+					ValueStack.Push(Output);
+				}
 			}
 
 			while (!ValueStack.IsEmpty())
 			{
-				DumpValue((MIR::EStage)StageIndex, ValueStack.Pop());
+				DumpValue(EntryPointIndex, EntryPoint.Stage, ValueStack.Pop());
 			}
 		}
 
 		Out.Appendf(TEXT("\n}\n"));
 	}
 
-	void DumpValue(MIR::EStage Stage, const FValue* Value)
+	void DumpValue(uint32 EntryPointIndex, MIR::EStage Stage, const FValue* Value)
 	{
 		const bool bDumpInstructionSequence = CVarDumpMaterialIRUseGraph_EnableNext.GetValueOnAnyThread();
 
@@ -61,7 +66,7 @@ struct FDebugDumpIRUseGraphState
 		Out.Appendf(TEXT("\"%p\" [label=< <b>%s</b>  (%s) <br/> "),
 						Value,
 						LexToString(Value->Kind),
-						Value->Type ? Value->Type->GetSpelling().GetData() : TEXT("???"));
+						Value->Type ? *Value->Type.GetSpelling() : TEXT("???"));
 
 		DumpValueInfo(Value);
 
@@ -69,9 +74,9 @@ struct FDebugDumpIRUseGraphState
 		Out.Append(TEXT(">]\n"));
 
 		const FInstruction* Instr = AsInstruction(Value);
-		if (bDumpInstructionSequence && Instr && Instr->Next[Stage])
+		if (bDumpInstructionSequence && Instr && Instr->Linkage[EntryPointIndex].Next)
 		{
-			Out.Appendf(TEXT("\"%p\" -> \"%p\" [color=\"red\"]\n"), Instr, Instr->Next[Stage]);
+			Out.Appendf(TEXT("\"%p\" -> \"%p\" [color=\"red\"]\n"), Instr, Instr->Linkage[EntryPointIndex].Next);
 		}
 
 		int32 UseIndex = -1;
@@ -99,7 +104,7 @@ struct FDebugDumpIRUseGraphState
 			if (bDumpInstructionSequence && Instr)
 			{
 				const FInstruction* UseInstr = AsInstruction(Use);
-				if (UseInstr && UseInstr->Block[Stage] != Instr->Block[Stage])
+				if (UseInstr && UseInstr->Linkage[EntryPointIndex].Block != Instr->Linkage[EntryPointIndex].Block)
 				{
 					Out.Appendf(TEXT("\"%p\" -> \"%p\" [color=\"red\", style=\"dashed\"]\n"), UseInstr, Instr);
 				}
@@ -111,17 +116,22 @@ struct FDebugDumpIRUseGraphState
 	{
 		if (const FConstant* Constant = Value->As<FConstant>())
 		{
-			switch (Constant->Type->AsPrimitive()->ScalarKind)
+			switch (Constant->Type.GetPrimitive().ScalarKind)
 			{
-				case ScalarKind_Bool:	Out.Append(Constant->Boolean ? TEXT("true") : TEXT("false")); break;
-				case ScalarKind_Int:	Out.Appendf(TEXT("%lld"), Constant->Integer); break;
-				case ScalarKind_Float: Out.Appendf(TEXT("%f"), Constant->Float); break;
+				case EScalarKind::Bool:  Out.Append(Constant->Boolean ? TEXT("true") : TEXT("false")); break;
+				case EScalarKind::Int:	 Out.Appendf(TEXT("%lld"), Constant->Integer); break;
+				case EScalarKind::Float: Out.Appendf(TEXT("%f"), Constant->Float); break;
+				case EScalarKind::Double:   Out.Appendf(TEXT("%f"), Constant->Double); break;
 				default: UE_MIR_UNREACHABLE();
 			}
 		}
 		else if (const FExternalInput* ExternalInput = Value->As<FExternalInput>())
 		{
 			Out.Append(LexToString(ExternalInput->Id));
+			if (ExternalInput->Id == EExternalInput::DynamicParticleParameterIndex)
+			{
+				Out.Appendf(TEXT("[%u]"), ExternalInput->UserData);
+			}
 		}
 		else if (const FSetMaterialOutput* SetMaterailOutput = Value->As<FSetMaterialOutput>())
 		{
@@ -133,7 +143,7 @@ struct FDebugDumpIRUseGraphState
 		}
 		else if (const FSubscript* Subscript = Value->As<FSubscript>())
 		{
-			if (Subscript->Arg->Type->AsVector())
+			if (Subscript->Arg->Type.IsVector())
 			{
 				static const TCHAR* Suffix[] = { TEXT(".x"), TEXT(".y"), TEXT(".z"), TEXT(".w") };
 				check(Subscript->Index < 4); 
@@ -152,9 +162,9 @@ struct FDebugDumpIRUseGraphState
 
 	void DumpUseInfo(const FValue* Value, const FValue* Use, int32 UseIndex)
 	{
-		if (const FDimensional* Dimensional = Value->As<FDimensional>())
+		if (const FComposite* Composite = Value->As<FComposite>())
 		{
-			if (Dimensional->Type->AsPrimitive()->IsVector())
+			if (Composite->Type.IsVector())
 			{
 				check(UseIndex < 4);
 				Out.AppendChar(TEXT("xyzw")[UseIndex]);
@@ -197,35 +207,40 @@ static bool InstrHasVariableArgCount(MIR::EValueKind Kind)
 	return Kind == MIR::VK_Operator;
 }
 
-/// Helper struct to wrap the state used during IR to text dumping.
+// Helper struct to wrap the state used during IR to text dumping.
 struct FDebugDumpIRState
 {
-	/// The module we are printing the IR for.
+	// The module we are printing the IR for.
 	const FMaterialIRModule* Module{};
 
-	/// Output string containing the generated result.
-	FString Out; 
+	// Output string containing the generated result.
+	FString Out{}; 
 
-	/// String used for temporary operations. Clear before use.
-	FString Temp;
+	// String used for temporary operations. Clear before use.
+	FString Temp{};
 
-	/// Maps values to an incrementing id. Used to give values a "name" for future referencing (e.g. "%6")
-	TMap<const FValue*, uint32> ValueToIdMap;
+	// Maps values to an incrementing id. Used to give values a "name" for future referencing (e.g. "%6")
+	TMap<const FValue*, uint32> ValueToIdMap{};
 
-	/// Counter used to assign an id to encountered values.
-	uint32 InstrIdCounter = 0;
+	// Counter used to assign an id to encountered values.
+	uint32 InstrIdCounter{};
 
-	/// Array of encountered parameters. Used later on to generate the a recap of all referenced parameters.
-	TArray<TPair<uint32, const FValue*>> ReferencedParameters;
+	// Array of encountered parameters. Used later on to generate the a recap of all referenced parameters.
+	TArray<TPair<uint32, const FValue*>> ReferencedParameters{};
+	
+	// Array of encountered user HLSL functions.
+	TArray<const MIR::FFunctionHLSL*> ReferencedFunctionHLSLs{};
 
-	/// Stage we're currently emitting to.
-	MIR::EStage CurrentStage;
+	int32 CurrentEntryPointIndex{};
 
-	/// Prints a block of instructions to `Out`. Indentation indicates how many levels of indentation to put
-	/// to the left of printed instruction.
+	// Stage we're currently emitting to.
+	MIR::EStage CurrentStage{};
+
+	// Prints a block of instructions to `Out`. Indentation indicates how many levels of indentation to put
+	// to the left of printed instruction.
 	void AppendBlock(const FBlock& Block, int32 Indentation)
 	{
-		for (FInstruction* Instr = Block.Instructions; Instr; Instr = Instr->Next[CurrentStage])
+		for (FInstruction* Instr = Block.Instructions; Instr; Instr = Instr->GetNext(CurrentEntryPointIndex))
 		{
 			// Format the left column (e.g. "%4 = ") string if this instruction is referenceable.
 			Temp.Empty();
@@ -266,11 +281,11 @@ struct FDebugDumpIRState
 				}
 
 				// First the type...
-				Out.Appendf(TEXT("%s "), Use->Type->GetSpelling().GetData());
+				Out.Appendf(TEXT("%s "), *Use->Type.GetSpelling());
 
 				// If this use is in a block different from current's, dump the block in "{}" first.
-				const FBlock* UseBlock = Instr->GetDesiredBlockForUse(CurrentStage, UseIndex);
-				if (UseBlock != Instr->Block[CurrentStage] && UseBlock->Instructions)
+				const FBlock* UseBlock = Instr->GetTargetBlockForUse(CurrentEntryPointIndex, UseIndex);
+				if (UseBlock != Instr->GetBlock(CurrentEntryPointIndex) && UseBlock->Instructions)
 				{
 					Out.Append(TEXT("{\n"));
 					AppendBlock(*UseBlock, Indentation + 1);
@@ -293,7 +308,7 @@ struct FDebugDumpIRState
 		}
 	}
 
-	/// Appends extra information regarding the instruction.
+	// Appends extra information regarding the instruction.
 	void AppendInstructionProperties(const FInstruction* Instr)
 	{
 		if (const FSetMaterialOutput* SetMaterialOutput = Instr->As<FSetMaterialOutput>())
@@ -306,7 +321,7 @@ struct FDebugDumpIRState
 		}
 		else if (const FSubscript* Subscript = Instr->As<FSubscript>())
 		{
-			if (Subscript->Arg->Type->AsVector())
+			if (Subscript->Arg->Type.IsVector())
 			{
 				check(Subscript->Index < 4);
 				Out.Appendf(TEXT(" .%c"), TEXT("XYZW")[Subscript->Index]);
@@ -322,11 +337,16 @@ struct FDebugDumpIRState
 			Out.Appendf(TEXT(" SamplerSourceMode=\"%s\""), *StaticEnum<ESamplerSourceMode>()->GetDisplayNameTextByValue(TextureRead->SamplerSourceMode).ToString());
 			Out.Appendf(TEXT(" SamplerType=\"%s\""), *StaticEnum<EMaterialSamplerType>()->GetDisplayNameTextByValue(TextureRead->SamplerType).ToString());
 		}
+		else if (const FPreshaderParameter* PreshaderParameter = Instr->As<FPreshaderParameter>())
+		{
+			Out.Appendf(TEXT(" TextureIndex=%d"), PreshaderParameter->TextureIndex);
+			Out.Appendf(TEXT(" PreshaderOffset=%u"), PreshaderParameter->Analysis_PreshaderOffset);
+		}
 		else if (const FInlineHLSL* InlineHLSL = Instr->As<FInlineHLSL>())
 		{
 			if (InlineHLSL->HasFlags(EValueFlags::HasDynamicHLSLCode))
 			{
-				Out.Appendf(TEXT(" \"%s\""), InlineHLSL->Code);
+				Out.Appendf(TEXT(" \"%.*s\""), InlineHLSL->Code.Len, InlineHLSL->Code.Ptr);
 			}
 			else
 			{
@@ -337,10 +357,22 @@ struct FDebugDumpIRState
 		{
 			Out.Append(Derivative->Axis == MIR::EDerivativeAxis::X ? TEXT(" \"ddx\"") : TEXT(" \"ddy\""));
 		}
+		else if (const FCall* Call = Instr->As<FCall>())
+		{
+			if (Call->Function->Kind == MIR::FFunctionKind::HLSL)
+			{
+				ReferencedFunctionHLSLs.AddUnique(static_cast<const MIR::FFunctionHLSL*>(Call->Function));
+				Out.Appendf(TEXT(" FunctionHLSL=\"%s\""), Call->Function->Name.GetData());
+			}
+		}
+		else if (const FCallParameterOutput* CallOutput = Instr->As<FCallParameterOutput>())
+		{
+			Out.Appendf(TEXT(" Output=\"%s\""), *CallOutput->Call->As<FCall>()->Function->GetOutputParameter(CallOutput->Index).Name.ToString());
+		}
 	}
 
-	/// Appends a reference to the specified value. This will look like "%x" if Value is an
-	/// instruction, otherwise it will inline information regarding the value.
+	// Appends a reference to the specified value. This will look like "%x" if Value is an
+	// instruction, otherwise it will inline information regarding the value.
 	void AppendValueReference(const FValue* Value)
 	{
 		if (ValueToIdMap.Contains(Value))
@@ -355,17 +387,21 @@ struct FDebugDumpIRState
 		}
 		else if (const FConstant* Constant = Value->As<FConstant>())
 		{
-			if (Constant->IsBool())
+			if (Constant->Type.IsBoolScalar())
 			{
 				Out.Append(Constant->Boolean ? TEXT("true") : TEXT("false"));
 			}
-			else if (Constant->IsInteger())
+			else if (Constant->Type.IsInteger())
 			{
 				Out.Appendf(TEXT("%lld"), Constant->Integer);
 			}
-			else if (Constant->IsFloat())
+			else if (Constant->Type.IsFloat())
 			{
 				Out.Appendf(TEXT("%.5ff"), Constant->Float);
+			}
+			else if (Constant->Type.IsDouble())
+			{
+				Out.Appendf(TEXT("%.8f"), Constant->Double);
 			}
 			else
 			{
@@ -393,7 +429,7 @@ struct FDebugDumpIRState
 		}
 	}
 
-	/// Gets the instruction reference.
+	// Gets the instruction reference.
 	uint32 ReferenceInstruction(const FInstruction* Instr)
 	{
 		uint32 Id;
@@ -421,7 +457,7 @@ struct FDebugDumpIRState
 		Out += LeftColumn;
 	}
 
-	/// Prints the parameter recap section.
+	// Prints the parameter recap section.
 	void DumpReferencedParameters()
 	{
 		if (ReferencedParameters.IsEmpty())
@@ -457,6 +493,29 @@ struct FDebugDumpIRState
 			}
 		}
 	}
+
+	void DumpFunctionHLSLs()
+	{
+		if (ReferencedFunctionHLSLs.IsEmpty())
+		{
+			return;
+		}
+
+		Out.Append(TEXT("\n; Referenced user HLSL functions\n"));
+
+		for (const MIR::FFunctionHLSL* Function : ReferencedFunctionHLSLs)
+		{
+			Out.Appendf(TEXT("FunctionHLSL Name=\"C%d_%s\" ReturnType=\"%s\"\n"), Function->UniqueId, Function->Name.GetData(), *Function->ReturnType.GetSpelling());
+			for (int i = 0; i < Function->NumParameters; ++i)
+			{
+				const TCHAR* Keyword = (i < Function->NumInputOnlyParams) ? TEXT("In")
+					: (i < Function->NumInputAndOutputParams) ? TEXT("InOut")
+					: TEXT("Out");
+				
+				Out.Appendf(TEXT("\tParam %s Name=\"%s\" Type=\"%s\"\n"), Keyword, *Function->Parameters[i].Name.ToString(), *Function->Parameters[i].Type.GetSpelling());
+			}
+		}
+	}
 };
 
 FString DebugDumpIR(FStringView MaterialName, const FMaterialIRModule& Module)
@@ -468,16 +527,19 @@ FString DebugDumpIR(FStringView MaterialName, const FMaterialIRModule& Module)
 
 	// Dump the IR instructions in the root block.
 	static const TCHAR* Header = TEXT("; Material \"%s\" translated IR dump\n\n");
-	for (int32 StageIndex = 0; StageIndex < MIR::NumStages; ++StageIndex)
+	for (int32 EntryPointIndex = 0; EntryPointIndex < Module.GetNumEntryPoints(); ++EntryPointIndex)
 	{
-		State.CurrentStage = (MIR::EStage)StageIndex;
-		State.Out.Appendf(TEXT("\n; Stage %d \"%s\"\n"), StageIndex, MIR::LexToString(State.CurrentStage));
-		State.AppendBlock(Module.GetRootBlock((MIR::EStage)StageIndex), 0);
+		const FMaterialIRModule::FEntryPoint& EntryPoint = Module.GetEntryPoint(EntryPointIndex);
+		State.Out.Appendf(TEXT("\n; Entry Point %d \"%s\" (stage \"%s\")\n"), EntryPointIndex, EntryPoint.Name.GetData(), MIR::LexToString(EntryPoint.Stage));
+
+		State.CurrentEntryPointIndex = EntryPointIndex;
+		State.CurrentStage = EntryPoint.Stage;
+		State.AppendBlock(EntryPoint.RootBlock, 0);
 	}
 
 	// Print referenced material parameters recap if any
 	State.DumpReferencedParameters();
-
+	State.DumpFunctionHLSLs();
 	return State.Out;
 }
 

@@ -33,6 +33,16 @@ FZenCookArtifactReader::~FZenCookArtifactReader()
 {
 }
 
+void FZenCookArtifactReader::Initialize(bool bCleanBuild)
+{
+#if !UE_BUILD_SHIPPING
+	if (bCleanBuild && StorageServerPlatformFile)
+	{
+		StorageServerPlatformFile->UpdateFileList();
+	}
+#endif
+}
+
 bool FZenCookArtifactReader::FileExists(const TCHAR* Filename)
 {
 #if !UE_BUILD_SHIPPING
@@ -89,7 +99,7 @@ bool FZenCookArtifactReader::IterateDirectory(const TCHAR* Directory, IPlatformF
 		FString StandardDirectory;
 		if (MakeStorageServerPath(Directory, StandardDirectory))
 		{
-			return StorageServerPlatformFile->IterateDirectory(Directory, Visitor);
+			return StorageServerPlatformFile->IterateDirectory(*StandardDirectory, Visitor);
 		}
 	}
 #endif // !UE_BUILD_SHIPPING

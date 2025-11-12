@@ -13,6 +13,8 @@
 
 #if UE_WITH_TURNKEY_SUPPORT
 
+struct FToolMenuInsert;
+struct FToolMenuSection;
 class SWidget;
 
 enum class ETurnkeyPlatformSdkStatus : uint8
@@ -68,19 +70,14 @@ class ITurnkeySupportModule
 public:
 
 	/**
-	 * Make a Platforms menu in the given MenuSection
+	 * Make a Platforms menu in the given MenuSection at the specified InsertPosition
 	 */
-	virtual void MakeTurnkeyMenu(struct FToolMenuSection& MenuSection) const = 0;
+	virtual void MakeTurnkeyMenu(FToolMenuSection& MenuSection, const FToolMenuInsert& InsertPosition) const = 0;
 
 	/**
 	 * Make menu items for Quick Launch, so they can be added to the Play menu
 	 */
 	virtual void MakeQuickLaunchItems(class UToolMenu* Menu, FOnQuickLaunchSelected ExternalOnClickDelegate) const = 0;
-
-	/**
-	 * Make menu items for the Simulator submenu items, so they can be added to the Play menu
-	 */
-	virtual void MakeSimulatorItems(class UToolMenu* Menu, FOnQuickLaunchSelected ExternalOnClickDelegate) const = 0;
 
 	/**
 	 * Runs Turnkey to get the Sdk information for all known platforms

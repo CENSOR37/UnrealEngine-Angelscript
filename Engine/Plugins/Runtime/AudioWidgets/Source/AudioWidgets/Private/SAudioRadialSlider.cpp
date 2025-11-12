@@ -9,6 +9,8 @@
 #include "Widgets/Layout/SWidgetSwitcher.h"
 #include "Widgets/SOverlay.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(SAudioRadialSlider)
+
 const FVector2D SAudioRadialSlider::NormalizedLinearSliderRange = FVector2D(0.0f, 1.0f);
 
 SAudioRadialSlider::SAudioRadialSlider()
@@ -274,7 +276,7 @@ void SAudioRadialSlider::SetSliderThickness(const float Thickness)
 }
 
 // SAudioVolumeRadialSlider
-const float SAudioVolumeRadialSlider::MinDbValue = -160.0f;
+const float SAudioVolumeRadialSlider::MinDbValue = MIN_VOLUME_DECIBELS;
 const float SAudioVolumeRadialSlider::MaxDbValue = 770.0f;
 
 SAudioVolumeRadialSlider::SAudioVolumeRadialSlider()

@@ -20,7 +20,9 @@
 #include "MassObserverNotificationTypes.h"
 
 #define CHECK_SYNC_API() testableCheckf(IsProcessing() == false, TEXT("Synchronous API function %hs called during mass processing. Use asynchronous API instead."), __FUNCTION__)
-#define CHECK_SYNC_API_RETURN(ReturnValue) testableCheckfReturn(IsProcessing() == false, return ReturnValue, TEXT("Synchronous API function %hs called during mass processing. Use asynchronous API instead."), __FUNCTION__)
+#define CHECK_SYNC_API_RETURN(ReturnValue) testableCheckfReturn(IsProcessing() == false, ReturnValue , TEXT("Synchronous API function %hs called during mass processing. Use asynchronous API instead."), __FUNCTION__)
+#define CHECK_ELEMENT(ElementType) checkf(UE::Mass::Private::IsElement(ElementType), TEXT("%hs: Only tags and fragments are considered 'elements', type provided: %s") \
+		, __FUNCTION__ , *ElementType->GetName())
 
 const FMassEntityHandle FMassEntityManager::InvalidEntity;
 
@@ -46,6 +48,12 @@ namespace UE::Mass::Private
 			}
 		}
 	}
+
+	bool IsElement(TNotNull<const UScriptStruct*> ElementType)
+	{
+		return UE::Mass::IsA<FMassFragment>(ElementType)
+			|| UE::Mass::IsA<FMassTag>(ElementType);
+	}
 }
 
 //-----------------------------------------------------------------------------
@@ -54,6 +62,7 @@ namespace UE::Mass::Private
 FMassEntityManager::FMassEntityManager(UObject* InOwner)
 	: ObserverManager(*this)
 	, TypeManager(new UE::Mass::FTypeManager(*this))
+	, RelationManager(*this)
 	, Owner(InOwner)
 {
 #if WITH_MASSENTITY_DEBUG
@@ -172,7 +181,8 @@ void FMassEntityManager::Initialize(const FMassEntityManagerStorageInitParams& I
 		CommandBuffer = MakeShareable(new FMassCommandBuffer());
 	}
 
-	// if we get forked we need to update the command buffer's CurrentThreadID
+	// if we get forked we need to update the CurrentThreadID of things like command buffers
+	// and potentially active creation context
 	if (FForkProcessHelper::IsForkRequested())
 	{
 		OnPostForkHandle = FCoreDelegates::OnPostFork.AddSP(AsShared(), &FMassEntityManager::OnPostFork);
@@ -223,13 +233,14 @@ void FMassEntityManager::Initialize(const FMassEntityManagerStorageInitParams& I
 			}
 		}
 	}
+
+	InitializationState = EInitializationState::Initialized;
+	bFirstCommandFlush = true;
+
 #if WITH_MASSENTITY_DEBUG
 	RequirementAccessDetector.Initialize();
 	FMassDebugger::RegisterEntityManager(*this);
 #endif // WITH_MASSENTITY_DEBUG
-
-	InitializationState = EInitializationState::Initialized;
-	bFirstCommandFlush = true;
 }
 
 void FMassEntityManager::PostInitialize()
@@ -237,6 +248,17 @@ void FMassEntityManager::PostInitialize()
 	ensureMsgf(InitializationState == EInitializationState::Initialized,
 		TEXT("This needs to be done after all the subsystems have been initialized since some processors might want to access"
 			" them during processors' initialization"));
+
+	TypeManager->RegisterBuiltInTypes();
+	// now hook-in all relation observers
+	// note that we're doing it only after RegisterBuiltInTypes is done, as opposed to doing it on
+	// every type as it gets added, because there are ways to override the traits of built-in types.
+	// Once RegisterBuiltInTypes is done the traits are set in stone, and we can handle the types.
+	for (UE::Mass::FTypeManager::FTypeInfoConstIterator It = TypeManager->MakeIterator(); It; ++It)
+	{
+		OnNewTypeRegistered(It->Key);
+	}
+
 	ObserverManager.Initialize();
 }
 
@@ -343,8 +365,8 @@ FMassArchetypeHandle FMassEntityManager::GetOrCreateSuitableArchetype(const FMas
 		|| ConstSharedFragmentBitSet != ArchetypeData.GetConstSharedFragmentBitSet())
 	{
 		FMassArchetypeCompositionDescriptor NewDescriptor = ArchetypeData.GetCompositionDescriptor();
-		NewDescriptor.SharedFragments = SharedFragmentBitSet;
-		NewDescriptor.ConstSharedFragments = ConstSharedFragmentBitSet;
+		NewDescriptor.SetSharedFragments(SharedFragmentBitSet);
+		NewDescriptor.SetConstSharedFragments(ConstSharedFragmentBitSet);
 		return CreateArchetype(NewDescriptor, CreationParams);
 	}
 	return ArchetypeHandle;
@@ -408,11 +430,8 @@ FMassArchetypeHandle FMassEntityManager::InternalCreateSimilarArchetype(const TS
 {
 	checkSlow(SourceArchetype.IsValid());
 	const FMassArchetypeData& SourceArchetypeRef = *SourceArchetype.Get();
-	FMassArchetypeCompositionDescriptor NewComposition(SourceArchetypeRef.GetFragmentBitSet()
-		, OverrideTags
-		, SourceArchetypeRef.GetChunkFragmentBitSet()
-		, SourceArchetypeRef.GetSharedFragmentBitSet()
-		, SourceArchetypeRef.GetConstSharedFragmentBitSet());
+	FMassArchetypeCompositionDescriptor NewComposition(SourceArchetypeRef.GetCompositionDescriptor());
+	NewComposition.SetTags(OverrideTags);
 
 	return InternalCreateSimilarArchetype(SourceArchetypeRef, MoveTemp(NewComposition), SourceArchetypeRef.GetGroups());
 }
@@ -421,11 +440,8 @@ FMassArchetypeHandle FMassEntityManager::InternalCreateSimilarArchetype(const TS
 {
 	checkSlow(SourceArchetype.IsValid());
 	const FMassArchetypeData& SourceArchetypeRef = *SourceArchetype.Get();
-	FMassArchetypeCompositionDescriptor NewComposition(OverrideFragments
-		, SourceArchetypeRef.GetTagBitSet()
-		, SourceArchetypeRef.GetChunkFragmentBitSet()
-		, SourceArchetypeRef.GetSharedFragmentBitSet()
-		, SourceArchetypeRef.GetConstSharedFragmentBitSet());
+	FMassArchetypeCompositionDescriptor NewComposition(SourceArchetypeRef.GetCompositionDescriptor());
+	NewComposition.SetFragments(OverrideFragments);
 
 	return InternalCreateSimilarArchetype(SourceArchetypeRef, MoveTemp(NewComposition), SourceArchetypeRef.GetGroups());
 }
@@ -493,15 +509,15 @@ void FMassEntityManager::InternalAppendFragmentsAndTagsToArchetypeCompositionDes
 	{
 		if (UE::Mass::IsA<FMassFragment>(Type))
 		{
-			InOutComposition.Fragments.Add(*Type);
+			InOutComposition.GetFragments().Add(*Type);
 		}
 		else if (UE::Mass::IsA<FMassTag>(Type))
 		{
-			InOutComposition.Tags.Add(*Type);
+			InOutComposition.GetTags().Add(*Type);
 		}
 		else if (UE::Mass::IsA<FMassChunkFragment>(Type))
 		{
-			InOutComposition.ChunkFragments.Add(*Type);
+			InOutComposition.GetChunkFragments().Add(*Type);
 		}
 		else
 		{
@@ -566,8 +582,10 @@ void FMassEntityManager::DoEntityCompaction(const double TimeAllowed)
 
 FMassEntityHandle FMassEntityManager::CreateEntity(const FMassArchetypeHandle& ArchetypeHandle, const FMassArchetypeSharedFragmentValues& SharedFragmentValues)
 {
-	CHECK_SYNC_API_RETURN({});
+	CHECK_SYNC_API_RETURN(return {});
 	check(ArchetypeHandle.IsValid());
+	
+	MASS_BREAKPOINT(UE::Mass::Debug::FBreakpoint::CheckCreateEntityBreakpoints(ArchetypeHandle));
 
 	const FMassEntityHandle Entity = ReserveEntity();
 	InternalBuildEntity(Entity
@@ -579,7 +597,7 @@ FMassEntityHandle FMassEntityManager::CreateEntity(const FMassArchetypeHandle& A
 
 FMassEntityHandle FMassEntityManager::CreateEntity(TConstArrayView<FInstancedStruct> FragmentInstanceList, const FMassArchetypeSharedFragmentValues& SharedFragmentValues, const FMassArchetypeCreationParams& CreationParams)
 {
-	CHECK_SYNC_API_RETURN({});
+	CHECK_SYNC_API_RETURN(return {});
 	check(FragmentInstanceList.Num() > 0);
 
 	const FMassArchetypeHandle& ArchetypeHandle = CreateArchetype(FMassArchetypeCompositionDescriptor(FragmentInstanceList,
@@ -633,11 +651,11 @@ void FMassEntityManager::BuildEntity(FMassEntityHandle Entity, TConstArrayView<F
 	FMassArchetypeCompositionDescriptor Composition(FragmentInstanceList, FMassTagBitSet(), FMassChunkFragmentBitSet(), FMassSharedFragmentBitSet(), FMassConstSharedFragmentBitSet());
 	for (const FConstSharedStruct& SharedFragment : SharedFragmentValues.GetConstSharedFragments())
 	{
-		Composition.ConstSharedFragments.Add(*SharedFragment.GetScriptStruct());
+		Composition.GetConstSharedFragments().Add(*SharedFragment.GetScriptStruct());
 	}
 	for (const FSharedStruct& SharedFragment : SharedFragmentValues.GetSharedFragments())
 	{
-		Composition.SharedFragments.Add(*SharedFragment.GetScriptStruct());
+		Composition.GetSharedFragments().Add(*SharedFragment.GetScriptStruct());
 	}
 
 	const FMassArchetypeHandle& ArchetypeHandle = CreateArchetype(Composition);
@@ -670,17 +688,17 @@ int32 FMassEntityManager::BatchReserveEntities(TArrayView<FMassEntityHandle> InO
 TSharedRef<FMassEntityManager::FEntityCreationContext> FMassEntityManager::BatchBuildEntities(const FMassArchetypeEntityCollectionWithPayload& EncodedEntitiesWithPayload
 	, const FMassFragmentBitSet& FragmentsAffected, const FMassArchetypeSharedFragmentValues& SharedFragmentValues, const FMassArchetypeCreationParams& CreationParams)
 {
-	CHECK_SYNC_API_RETURN(FMassObserverManager::FCreationContext::DebugCreateDummyCreationContext());
+	CHECK_SYNC_API_RETURN(return FMassObserverManager::FCreationContext::DebugCreateDummyCreationContext());
 	check(SharedFragmentValues.IsSorted());
 
 	FMassArchetypeCompositionDescriptor Composition(FragmentsAffected, FMassTagBitSet(), FMassChunkFragmentBitSet(), FMassSharedFragmentBitSet(), FMassConstSharedFragmentBitSet());
 	for (const FConstSharedStruct& SharedFragment : SharedFragmentValues.GetConstSharedFragments())
 	{
-		Composition.ConstSharedFragments.Add(*SharedFragment.GetScriptStruct());
+		Composition.GetConstSharedFragments().Add(*SharedFragment.GetScriptStruct());
 	}
 	for (const FSharedStruct& SharedFragment : SharedFragmentValues.GetSharedFragments())
 	{
-		Composition.SharedFragments.Add(*SharedFragment.GetScriptStruct());
+		Composition.GetSharedFragments().Add(*SharedFragment.GetScriptStruct());
 	}
 
 	return BatchBuildEntities(EncodedEntitiesWithPayload, MoveTemp(Composition), SharedFragmentValues, CreationParams);
@@ -690,7 +708,7 @@ TSharedRef<FMassEntityManager::FEntityCreationContext> FMassEntityManager::Batch
 	, const FMassArchetypeCompositionDescriptor& Composition
 	, const FMassArchetypeSharedFragmentValues& SharedFragmentValues, const FMassArchetypeCreationParams& CreationParams)
 {
-	CHECK_SYNC_API_RETURN(FMassObserverManager::FCreationContext::DebugCreateDummyCreationContext());
+	CHECK_SYNC_API_RETURN(return FMassObserverManager::FCreationContext::DebugCreateDummyCreationContext());
 
 	TRACE_CPUPROFILER_EVENT_SCOPE(Mass_BatchBuildEntities);
 
@@ -746,7 +764,7 @@ TSharedRef<FMassEntityManager::FEntityCreationContext> FMassEntityManager::Batch
 TSharedRef<FMassEntityManager::FEntityCreationContext> FMassEntityManager::BatchCreateReservedEntities(const FMassArchetypeHandle& ArchetypeHandle
 	, const FMassArchetypeSharedFragmentValues& SharedFragmentValues, TConstArrayView<FMassEntityHandle> ReservedEntities)
 {
-	CHECK_SYNC_API_RETURN(FMassObserverManager::FCreationContext::DebugCreateDummyCreationContext());
+	CHECK_SYNC_API_RETURN(return FMassObserverManager::FCreationContext::DebugCreateDummyCreationContext());
 	checkf(!ReservedEntities.IsEmpty(), TEXT("No reserved entities given to batch create."));
 
 	TRACE_CPUPROFILER_EVENT_SCOPE(Mass_BatchCreateReservedEntities);
@@ -759,11 +777,13 @@ TSharedRef<FMassEntityManager::FEntityCreationContext> FMassEntityManager::Batch
 TSharedRef<FMassEntityManager::FEntityCreationContext> FMassEntityManager::BatchCreateEntities(const FMassArchetypeHandle& ArchetypeHandle
 	, const FMassArchetypeSharedFragmentValues& SharedFragmentValues, const int32 Count, TArray<FMassEntityHandle>& InOutEntities)
 {
-	CHECK_SYNC_API_RETURN(FMassObserverManager::FCreationContext::DebugCreateDummyCreationContext());
+	CHECK_SYNC_API_RETURN(return FMassObserverManager::FCreationContext::DebugCreateDummyCreationContext());
 	testableCheckfReturn(ArchetypeHandle.IsValid(), return FMassObserverManager::FCreationContext::DebugCreateDummyCreationContext()
 		, TEXT("%hs expecting a valid ArchetypeHandle"), __FUNCTION__);
 
 	TRACE_CPUPROFILER_EVENT_SCOPE(Mass_BatchCreateEntities);
+
+	MASS_BREAKPOINT(UE::Mass::Debug::FBreakpoint::CheckCreateEntityBreakpoints(ArchetypeHandle));
 
 	TConstArrayView<FMassEntityHandle> ReservedEntities = BatchReserveEntities(Count, InOutEntities);
 	
@@ -778,6 +798,8 @@ TSharedRef<FMassEntityManager::FEntityCreationContext> FMassEntityManager::Inter
 	// Functions calling into this one are required to verify that the archetype handle is valid
 	FMassArchetypeData* ArchetypeData = FMassArchetypeHelper::ArchetypeDataFromHandle(ArchetypeHandle);
 	checkf(ArchetypeData, TEXT("Functions calling into this one are required to verify that the archetype handle is valid"));
+
+	MASS_BREAKPOINT(UE::Mass::Debug::FBreakpoint::CheckCreateEntityBreakpoints(ArchetypeHandle));
 
 	for (FMassEntityHandle Entity : ReservedEntities)
 	{
@@ -804,6 +826,8 @@ void FMassEntityManager::DestroyEntity(FMassEntityHandle Entity)
 
 	FMassArchetypeData* Archetype = GetEntityStorageInterface().GetArchetype(Entity.Index);
 
+	MASS_BREAKPOINT(UE::Mass::Debug::FBreakpoint::CheckDestroyEntityBreakpoints(Entity));
+
 	if (Archetype)
 	{
 		ObserverManager.OnPreEntityDestroyed(Archetype->GetCompositionDescriptor(), Entity);
@@ -821,6 +845,8 @@ void FMassEntityManager::BatchDestroyEntities(TConstArrayView<FMassEntityHandle>
 	checkf(ObserverManager.IsLocked() == false, TEXT("%hs: Trying to destroy entities while observers are locked - remove-observers won't get triggered in time to read fragments being removed."), __FUNCTION__);
 
 	TRACE_CPUPROFILER_EVENT_SCOPE(Mass_BatchDestroyEntities);
+
+	MASS_BREAKPOINT(UE::Mass::Debug::FBreakpoint::CheckDestroyEntityBreakpoints(InEntities));
 
 	for (const FMassEntityHandle Entity : InEntities)
 	{
@@ -960,7 +986,7 @@ UE::Mass::FArchetypeGroupHandle FMassEntityManager::GetGroupForEntity(FMassEntit
 	return UE::Mass::FArchetypeGroupHandle();
 }
 
-UE::Mass::FArchetypeGroupType FMassEntityManager::FinOrAddArchetypeGroupType(const FName GroupName)
+UE::Mass::FArchetypeGroupType FMassEntityManager::FindOrAddArchetypeGroupType(const FName GroupName)
 {
 	LLM_SCOPE_BYNAME(TEXT("Mass/EntityManager"));
 	const int32* FoundGroupIndex = GroupNameToTypeIndex.Find(GroupName);
@@ -1037,8 +1063,8 @@ void FMassEntityManager::AddCompositionToEntity_GetDelta(FMassEntityHandle Entit
 
 	InOutDescriptor.Remove(OldArchetype->GetCompositionDescriptor());
 
-	ensureMsgf(InOutDescriptor.ChunkFragments.IsEmpty(), TEXT("Adding new chunk fragments is not supported"));
-	ensureMsgf(InOutDescriptor.SharedFragments.IsEmpty() 
+	ensureMsgf(InOutDescriptor.GetChunkFragments().IsEmpty(), TEXT("Adding new chunk fragments is not supported"));
+	ensureMsgf(InOutDescriptor.GetSharedFragments().IsEmpty() 
 		|| (AddedSharedFragmentValues && AddedSharedFragmentValues->DoesMatchComposition(InOutDescriptor))
 		, TEXT("When adding new shared fragments it's required to provide values for said fragments"));
 
@@ -1088,7 +1114,7 @@ void FMassEntityManager::RemoveCompositionFromEntity(FMassEntityHandle Entity, c
 		FMassArchetypeCompositionDescriptor NewDescriptor = OldArchetype->GetCompositionDescriptor();
 		NewDescriptor.Remove(InDescriptor);
 
-		ensureMsgf(InDescriptor.ChunkFragments.IsEmpty(), TEXT("Removing chunk fragments is not supported"));
+		ensureMsgf(InDescriptor.GetChunkFragments().IsEmpty(), TEXT("Removing chunk fragments is not supported"));
 
 		if (NewDescriptor.IsEquivalent(OldArchetype->GetCompositionDescriptor()) == false)
 		{
@@ -1101,7 +1127,7 @@ void FMassEntityManager::RemoveCompositionFromEntity(FMassEntityHandle Entity, c
 				// Move the entity over
 				FMassArchetypeData& NewArchetype = FMassArchetypeHelper::ArchetypeDataFromHandleChecked(NewArchetypeHandle);
 				NewArchetype.CopyDebugNamesFrom(*OldArchetype);
-				if (InDescriptor.SharedFragments.IsEmpty() && InDescriptor.ConstSharedFragments.IsEmpty())
+				if (InDescriptor.GetSharedFragments().IsEmpty() && InDescriptor.GetConstSharedFragments().IsEmpty())
 				{
 					OldArchetype->MoveEntityToAnotherArchetype(Entity, NewArchetype);
 				}
@@ -1311,9 +1337,86 @@ void FMassEntityManager::RemoveTagFromEntity(FMassEntityHandle Entity, const USc
 	}
 }
 
+bool FMassEntityManager::DoesEntityHaveElement(FMassEntityHandle Entity, TNotNull<const UScriptStruct*> ElementType) const
+{
+	CHECK_ELEMENT(ElementType);
+
+	CheckIfEntityIsActive(Entity);
+	const TSharedPtr<FMassArchetypeData>& CurrentArchetype = GetEntityStorageInterface().GetArchetypeAsShared(Entity.Index);
+	check(CurrentArchetype);
+	if (UE::Mass::IsA<FMassTag>(ElementType))
+	{
+		return CurrentArchetype->GetCompositionDescriptor().GetTags().Contains(*ElementType);
+	}
+	
+	return CurrentArchetype->GetCompositionDescriptor().GetFragments().Contains(*ElementType);
+}
+
+void FMassEntityManager::AddElementToEntities(TConstArrayView<FMassEntityHandle> Entities, TNotNull<const UScriptStruct*> ElementType)
+{
+	CHECK_ELEMENT(ElementType);
+
+	TArray<FMassArchetypeEntityCollection> EntityCollections;
+	UE::Mass::Utils::CreateEntityCollections(*this, Entities, FMassArchetypeEntityCollection::EDuplicatesHandling::FoldDuplicates, EntityCollections);
+
+	if (UE::Mass::IsA<FMassTag>(ElementType))
+	{
+		BatchChangeTagsForEntities(EntityCollections, FMassTagBitSet(*ElementType), {});
+	}
+	else
+	{
+		BatchChangeFragmentCompositionForEntities(EntityCollections, FMassFragmentBitSet(*ElementType), {});
+	}
+}
+
+void FMassEntityManager::AddElementToEntity(FMassEntityHandle Entity, TNotNull<const UScriptStruct*> ElementType)
+{
+	CHECK_ELEMENT(ElementType);
+
+	if (UE::Mass::IsA<FMassTag>(ElementType))
+	{
+		AddTagToEntity(Entity, ElementType);
+	}
+	else
+	{
+		AddFragmentToEntity(Entity, ElementType);
+	}
+}
+
+void FMassEntityManager::RemoveElementFromEntities(TConstArrayView<FMassEntityHandle> Entities, TNotNull<const UScriptStruct*> ElementType)
+{
+	CHECK_ELEMENT(ElementType);
+
+	TArray<FMassArchetypeEntityCollection> EntityCollections;
+	UE::Mass::Utils::CreateEntityCollections(*this, Entities, FMassArchetypeEntityCollection::EDuplicatesHandling::FoldDuplicates, EntityCollections);
+
+	if (UE::Mass::IsA<FMassTag>(ElementType))
+	{
+		BatchChangeTagsForEntities(EntityCollections, {}, FMassTagBitSet(*ElementType));
+	}
+	else
+	{
+		BatchChangeFragmentCompositionForEntities(EntityCollections, {}, FMassFragmentBitSet(*ElementType));
+	}
+}
+
+void FMassEntityManager::RemoveElementFromEntity(FMassEntityHandle Entity, TNotNull<const UScriptStruct*> ElementType)
+{
+	CHECK_ELEMENT(ElementType);
+
+	if (UE::Mass::IsA<FMassTag>(ElementType))
+	{
+		RemoveTagFromEntity(Entity, ElementType);
+	}
+	else
+	{
+		RemoveFragmentFromEntity(Entity, ElementType);
+	}
+}
+
 bool FMassEntityManager::AddConstSharedFragmentToEntity(const FMassEntityHandle Entity, const FConstSharedStruct& InConstSharedFragment)
 {
-	CHECK_SYNC_API_RETURN(false);
+	CHECK_SYNC_API_RETURN(return false);
 
 	if (!ensureMsgf(InConstSharedFragment.IsValid(), TEXT("%hs parameter Fragment is expected to be valid"), __FUNCTION__))
 	{
@@ -1327,7 +1430,7 @@ bool FMassEntityManager::AddConstSharedFragmentToEntity(const FMassEntityHandle 
 
 	const UScriptStruct* StructType = InConstSharedFragment.GetScriptStruct();
 	CA_ASSUME(StructType);
-	if (CurrentArchetype->GetCompositionDescriptor().ConstSharedFragments.Contains(*StructType))
+	if (CurrentArchetype->GetCompositionDescriptor().GetConstSharedFragments().Contains(*StructType))
 	{
 		const FMassArchetypeSharedFragmentValues& SharedFragmentValues = CurrentArchetype->GetSharedFragmentValues(Entity);
 		FConstSharedStruct ExistingConstSharedStruct = SharedFragmentValues.GetConstSharedFragmentStruct(StructType);
@@ -1341,7 +1444,7 @@ bool FMassEntityManager::AddConstSharedFragmentToEntity(const FMassEntityHandle 
 	}
 	
 	FMassArchetypeCompositionDescriptor NewComposition(CurrentArchetype->GetCompositionDescriptor());
-	NewComposition.ConstSharedFragments.Add(*StructType);
+	NewComposition.GetConstSharedFragments().Add(*StructType);
 	const FMassArchetypeHandle NewArchetypeHandle = CreateArchetype(NewComposition, FMassArchetypeCreationParams(*CurrentArchetype));
 	check(NewArchetypeHandle.IsValid());
 	FMassArchetypeData* NewArchetype = NewArchetypeHandle.DataPtr.Get();
@@ -1363,7 +1466,7 @@ bool FMassEntityManager::AddConstSharedFragmentToEntity(const FMassEntityHandle 
 
 bool FMassEntityManager::RemoveConstSharedFragmentFromEntity(const FMassEntityHandle Entity, const UScriptStruct& ConstSharedFragmentType)
 {
-	CHECK_SYNC_API_RETURN(false);
+	CHECK_SYNC_API_RETURN(return false);
 
 	if (!ensureMsgf(UE::Mass::IsA<FMassConstSharedFragment>(&ConstSharedFragmentType), TEXT("%hs parameter ConstSharedFragmentType is expected to be a FMassConstSharedFragment"), __FUNCTION__))
 	{
@@ -1375,14 +1478,14 @@ bool FMassEntityManager::RemoveConstSharedFragmentFromEntity(const FMassEntityHa
 	FMassArchetypeData* CurrentArchetype = GetEntityStorageInterface().GetArchetypeAsShared(Entity.Index).Get();
 	check(CurrentArchetype);
 	
-	if (!CurrentArchetype->GetCompositionDescriptor().ConstSharedFragments.Contains(ConstSharedFragmentType))
+	if (!CurrentArchetype->GetCompositionDescriptor().GetConstSharedFragments().Contains(ConstSharedFragmentType))
 	{
 		// Nothing to do. Returning false to indicate nothing has been removed, as per function's documentation 
 		return false;
 	}
 
 	FMassArchetypeCompositionDescriptor NewComposition(CurrentArchetype->GetCompositionDescriptor());
-	NewComposition.ConstSharedFragments.Remove(ConstSharedFragmentType);
+	NewComposition.GetConstSharedFragments().Remove(ConstSharedFragmentType);
 	const FMassArchetypeHandle NewArchetypeHandle = CreateArchetype(NewComposition);
 	check(NewArchetypeHandle.IsValid());
 	FMassArchetypeData* NewArchetype = NewArchetypeHandle.DataPtr.Get();
@@ -1406,7 +1509,7 @@ bool FMassEntityManager::RemoveConstSharedFragmentFromEntity(const FMassEntityHa
 
 bool FMassEntityManager::AddSharedFragmentToEntity(const FMassEntityHandle Entity, const FSharedStruct& InSharedFragment)
 {
-	CHECK_SYNC_API_RETURN(false);
+	CHECK_SYNC_API_RETURN(return false);
 
 	if (!ensureMsgf(InSharedFragment.IsValid(), TEXT("%hs parameter Fragment is expected to be valid"), __FUNCTION__))
 	{
@@ -1420,7 +1523,7 @@ bool FMassEntityManager::AddSharedFragmentToEntity(const FMassEntityHandle Entit
 
 	const UScriptStruct* StructType = InSharedFragment.GetScriptStruct();
 	CA_ASSUME(StructType);
-	if (CurrentArchetype->GetCompositionDescriptor().SharedFragments.Contains(*StructType))
+	if (CurrentArchetype->GetCompositionDescriptor().GetSharedFragments().Contains(*StructType))
 	{
 		const FMassArchetypeSharedFragmentValues& SharedFragmentValues = CurrentArchetype->GetSharedFragmentValues(Entity);
 		FConstSharedStruct ExistingSharedStruct = SharedFragmentValues.GetSharedFragmentStruct(StructType);
@@ -1434,7 +1537,7 @@ bool FMassEntityManager::AddSharedFragmentToEntity(const FMassEntityHandle Entit
 	}
 	
 	FMassArchetypeCompositionDescriptor NewComposition(CurrentArchetype->GetCompositionDescriptor());
-	NewComposition.SharedFragments.Add(*StructType);
+	NewComposition.GetSharedFragments().Add(*StructType);
 	const FMassArchetypeHandle NewArchetypeHandle = CreateArchetype(NewComposition, FMassArchetypeCreationParams(*CurrentArchetype));
 	check(NewArchetypeHandle.IsValid());
 	FMassArchetypeData* NewArchetype = NewArchetypeHandle.DataPtr.Get();
@@ -1456,7 +1559,7 @@ bool FMassEntityManager::AddSharedFragmentToEntity(const FMassEntityHandle Entit
 
 bool FMassEntityManager::RemoveSharedFragmentFromEntity(const FMassEntityHandle Entity, const UScriptStruct& SharedFragmentType)
 {
-	CHECK_SYNC_API_RETURN(false);
+	CHECK_SYNC_API_RETURN(return false);
 
 	if (!ensureMsgf(UE::Mass::IsA<FMassSharedFragment>(&SharedFragmentType), TEXT("%hs parameter SharedFragmentType is expected to be a FMassSharedFragment"), __FUNCTION__))
 	{
@@ -1468,14 +1571,14 @@ bool FMassEntityManager::RemoveSharedFragmentFromEntity(const FMassEntityHandle 
 	FMassArchetypeData* CurrentArchetype = GetEntityStorageInterface().GetArchetypeAsShared(Entity.Index).Get();
 	check(CurrentArchetype);
 	
-	if (!CurrentArchetype->GetCompositionDescriptor().SharedFragments.Contains(SharedFragmentType))
+	if (!CurrentArchetype->GetCompositionDescriptor().GetSharedFragments().Contains(SharedFragmentType))
 	{
 		// Nothing to do. Returning false to indicate nothing has been removed, as per function's documentation 
 		return false;
 	}
 
 	FMassArchetypeCompositionDescriptor NewComposition(CurrentArchetype->GetCompositionDescriptor());
-	NewComposition.SharedFragments.Remove(SharedFragmentType);
+	NewComposition.GetSharedFragments().Remove(SharedFragmentType);
 	const FMassArchetypeHandle NewArchetypeHandle = CreateArchetype(NewComposition);
 	check(NewArchetypeHandle.IsValid());
 	FMassArchetypeData* NewArchetype = NewArchetypeHandle.DataPtr.Get();
@@ -1513,11 +1616,11 @@ void FMassEntityManager::BatchChangeTagsForEntities(TConstArrayView<FMassArchety
 		if (ensure(CurrentArchetype) && CurrentArchetype->GetTagBitSet() != NewTagComposition)
 		{
 			FMassTagBitSet TagsAdded = TagsToAdd - CurrentArchetype->GetTagBitSet();
-			const bool bTagsAddedAreObserved = ObserverManager.HasObserversForBitSet(TagsAdded, EMassObservedOperation::Add);
+			const bool bTagsAddedAreObserved = ObserverManager.HasObserversForBitSet(TagsAdded, EMassObservedOperation::AddElement);
 			FMassTagBitSet TagsRemoved = TagsToRemove.GetOverlap(CurrentArchetype->GetTagBitSet());
 			if (TagsRemoved.IsEmpty() == false)
 			{
-				ObserverManager.OnCompositionChanged(Collection, MoveTemp(TagsRemoved), EMassObservedOperation::Remove);
+				ObserverManager.OnCompositionChanged(Collection, MoveTemp(TagsRemoved), EMassObservedOperation::RemoveElement);
 			}
 			
 			FMassArchetypeHandle NewArchetypeHandle = InternalCreateSimilarArchetype(Collection.GetArchetype().DataPtr, NewTagComposition);
@@ -1541,7 +1644,7 @@ void FMassEntityManager::BatchChangeTagsForEntities(TConstArrayView<FMassArchety
 				ObserverManager.OnCompositionChanged(
 					FMassArchetypeEntityCollection(NewArchetypeHandle, MoveTemp(NewArchetypeEntityRanges))
 					, MoveTemp(TagsAdded)
-					, EMassObservedOperation::Add);
+					, EMassObservedOperation::AddElement);
 			}
 		}
 	}
@@ -1565,12 +1668,12 @@ void FMassEntityManager::BatchChangeFragmentCompositionForEntities(TConstArrayVi
 			if (CurrentArchetype->GetFragmentBitSet() != NewFragmentComposition)
 			{
 				FMassFragmentBitSet FragmentsAdded = FragmentsToAdd - CurrentArchetype->GetFragmentBitSet();
-				const bool bFragmentsAddedAreObserved = ObserverManager.HasObserversForBitSet(FragmentsAdded, EMassObservedOperation::Add);
+				const bool bFragmentsAddedAreObserved = ObserverManager.HasObserversForBitSet(FragmentsAdded, EMassObservedOperation::AddElement);
 				FMassFragmentBitSet FragmentsRemoved = FragmentsToRemove.GetOverlap(CurrentArchetype->GetFragmentBitSet());
 				
 				if (FragmentsRemoved.IsEmpty() == false)
 				{
-					ObserverManager.OnCompositionChanged(Collection, MoveTemp(FragmentsRemoved), EMassObservedOperation::Remove);
+					ObserverManager.OnCompositionChanged(Collection, MoveTemp(FragmentsRemoved), EMassObservedOperation::RemoveElement);
 				}
 
 				FMassArchetypeHandle NewArchetypeHandle = InternalCreateSimilarArchetype(Collection.GetArchetype().DataPtr, NewFragmentComposition);
@@ -1594,7 +1697,7 @@ void FMassEntityManager::BatchChangeFragmentCompositionForEntities(TConstArrayVi
 					ObserverManager.OnCompositionChanged(
 						FMassArchetypeEntityCollection(NewArchetypeHandle, MoveTemp(NewArchetypeEntityRanges))
 						, MoveTemp(FragmentsAdded)
-						, EMassObservedOperation::Add);
+						, EMassObservedOperation::AddElement);
 				}
 			}
 		}
@@ -1639,7 +1742,7 @@ void FMassEntityManager::BatchAddFragmentInstancesForEntities(TConstArrayView<FM
 			if (CurrentArchetype->GetFragmentBitSet() != NewFragmentComposition)
 			{
 				FragmentsAdded = FragmentsAffected - CurrentArchetype->GetFragmentBitSet();
-				bFragmentsAddedAreObserved = ObserverManager.HasObserversForBitSet(FragmentsAdded, EMassObservedOperation::Add);
+				bFragmentsAddedAreObserved = ObserverManager.HasObserversForBitSet(FragmentsAdded, EMassObservedOperation::AddElement);
 
 				FMassArchetypeHandle NewArchetypeHandle = InternalCreateSimilarArchetype(TargetArchetypeHandle.DataPtr, NewFragmentComposition);
 				checkSlow(NewArchetypeHandle.IsValid());
@@ -1673,7 +1776,7 @@ void FMassEntityManager::BatchAddFragmentInstancesForEntities(TConstArrayView<FM
 				ObserverManager.OnCompositionChanged(
 					FMassArchetypeEntityCollection(TargetArchetypeHandle, MoveTemp(TargetArchetypeEntityRanges))
 					, MoveTemp(FragmentsAdded)
-					, EMassObservedOperation::Add);
+					, EMassObservedOperation::AddElement);
 			}
 		}
 		else 
@@ -1696,8 +1799,8 @@ void FMassEntityManager::BatchAddSharedFragmentsForEntities(TConstArrayView<FMas
 		testableCheckfReturn(CurrentArchetype, continue, TEXT("Adding shared fragments to archetype-less entities is not supported"));
 
 		FMassArchetypeCompositionDescriptor NewComposition(CurrentArchetype->GetCompositionDescriptor());
-		NewComposition.SharedFragments += AddedFragmentValues.GetSharedFragmentBitSet();
-		NewComposition.ConstSharedFragments += AddedFragmentValues.GetConstSharedFragmentBitSet();
+		NewComposition.GetSharedFragments() += AddedFragmentValues.GetSharedFragmentBitSet();
+		NewComposition.GetConstSharedFragments() += AddedFragmentValues.GetConstSharedFragmentBitSet();
 
 		const FMassArchetypeHandle NewArchetypeHandle = CreateArchetype(NewComposition, FMassArchetypeCreationParams(*CurrentArchetype));
 		check(NewArchetypeHandle.IsValid());
@@ -1735,13 +1838,13 @@ void FMassEntityManager::MoveEntityToAnotherArchetype(FMassEntityHandle Entity, 
 	check(CurrentArchetype);
 
 	FMassArchetypeCompositionDescriptor CompositionRemoved = CurrentArchetype->GetCompositionDescriptor().CalculateDifference(NewArchetype.GetCompositionDescriptor());
-	ObserverManager.OnCompositionChanged(Entity, MoveTemp(CompositionRemoved), EMassObservedOperation::Remove);
+	ObserverManager.OnCompositionChanged(Entity, MoveTemp(CompositionRemoved), EMassObservedOperation::RemoveElement);
 	
 	CurrentArchetype->MoveEntityToAnotherArchetype(Entity, NewArchetype, SharedFragmentValuesOverride);
 	GetEntityStorageInterface().SetArchetypeFromShared(Entity.Index, NewArchetypeHandle.DataPtr);
 
 	FMassArchetypeCompositionDescriptor CompositionAdded = NewArchetype.GetCompositionDescriptor().CalculateDifference(CurrentArchetype->GetCompositionDescriptor());
-	ObserverManager.OnCompositionChanged(Entity, MoveTemp(CompositionAdded), EMassObservedOperation::Add);
+	ObserverManager.OnCompositionChanged(Entity, MoveTemp(CompositionAdded), EMassObservedOperation::AddElement);
 }
 
 void FMassEntityManager::SetEntityFragmentValues(FMassEntityHandle Entity, TArrayView<const FInstancedStruct> FragmentInstanceList)
@@ -1798,7 +1901,6 @@ void* FMassEntityManager::InternalGetFragmentDataPtr(FMassEntityHandle Entity, c
 {
 	// note that FragmentType is guaranteed to be of valid type - it's either statically checked by the template versions
 	// or `checkf`ed by the non-template one
-	CheckIfEntityIsActive(Entity);
 	const FMassArchetypeData* CurrentArchetype = GetEntityStorageInterface().GetArchetype(Entity.Index);
 	check(CurrentArchetype);
 	return CurrentArchetype->GetFragmentDataForEntity(FragmentType, Entity.Index);
@@ -1808,7 +1910,6 @@ const FConstSharedStruct* FMassEntityManager::InternalGetConstSharedFragmentPtr(
 {
 	// note that ConstSharedFragmentType is guaranteed to be of valid type - it's either statically checked by the template versions
 	// or `checkf`ed by the non-template one
-	CheckIfEntityIsActive(Entity);
 	const FMassArchetypeData* CurrentArchetype = GetEntityStorageInterface().GetArchetype(Entity.Index);
 	check(CurrentArchetype);
 	const FConstSharedStruct* SharedFragment = CurrentArchetype->GetSharedFragmentValues(Entity).GetConstSharedFragments().FindByPredicate(FStructTypeEqualOperator(ConstSharedFragmentType));
@@ -1819,11 +1920,20 @@ const FSharedStruct* FMassEntityManager::InternalGetSharedFragmentPtr(FMassEntit
 {
 	// note that SharedFragmentType is guaranteed to be of valid type - it's either statically checked by the template versions
 	// or `checkf`ed by the non-template one
-	CheckIfEntityIsActive(Entity);
 	const FMassArchetypeData* CurrentArchetype = GetEntityStorageInterface().GetArchetype(Entity.Index);
 	check(CurrentArchetype);
 	const FSharedStruct* SharedFragment = CurrentArchetype->GetSharedFragmentValues(Entity).GetSharedFragments().FindByPredicate(FStructTypeEqualOperator(SharedFragmentType));
 	return SharedFragment;
+}
+
+bool FMassEntityManager::IsEntityActive(FMassEntityHandle Entity) const
+{
+	if (Entity.Index != UE::Mass::Private::InvalidEntityIndex)
+	{
+		const UE::Mass::FStorageType& EntityStorageInterface = GetEntityStorageInterface();
+		return EntityStorageInterface.IsEntityActive(Entity);
+	}
+	return false;
 }
 
 bool FMassEntityManager::IsEntityValid(FMassEntityHandle Entity) const
@@ -1846,15 +1956,12 @@ bool FMassEntityManager::IsEntityReserved(FMassEntityHandle EntityHandle) const
 	return GetEntityStorageInterface().GetEntityState(EntityHandle.Index) == UE::Mass::IEntityStorageInterface::EEntityState::Reserved;
 }
 
-void FMassEntityManager::CheckIfEntityIsValid(FMassEntityHandle Entity) const
+FMassEntityHandle FMassEntityManager::CreateEntityIndexHandle(const int32 EntityIndex) const
 {
-	checkf(IsEntityValid(Entity), TEXT("Invalid entity (ID: %d, SN:%d, %s)"), Entity.Index, Entity.SerialNumber,
-		   (Entity.Index == 0) ? TEXT("was never initialized") : TEXT("already destroyed"));
-}
-
-void FMassEntityManager::CheckIfEntityIsActive(FMassEntityHandle Entity) const
-{
-	checkf(IsEntityBuilt(Entity), TEXT("Entity not yet created(ID: %d, SN:%d)"), Entity.Index, Entity.SerialNumber);
+	return (GetEntityStorageInterface().IsValidIndex(EntityIndex)
+		&& GetEntityStorageInterface().GetEntityState(EntityIndex) == UE::Mass::IEntityStorageInterface::EEntityState::Created)
+		? FMassEntityHandle(EntityIndex, GetEntityStorageInterface().GetSerialNumber(EntityIndex))
+		: FMassEntityHandle();
 }
 
 void FMassEntityManager::GetMatchingArchetypes(const FMassFragmentRequirements& Requirements, TArray<FMassArchetypeHandle>& OutValidArchetypes, const uint32 FromArchetypeDataVersion) const
@@ -1981,6 +2088,35 @@ UE::Mass::FEntityBuilder FMassEntityManager::MakeEntityBuilder()
 	return UE::Mass::FEntityBuilder(AsShared());
 }
 
+void FMassEntityManager::OnNewTypeRegistered(UE::Mass::FTypeHandle RegisteredTypeHandle)
+{
+	const UE::Mass::FTypeInfo* NewTypeInfo = TypeManager->GetTypeInfo(RegisteredTypeHandle);
+	if (testableEnsureMsgf(NewTypeInfo, TEXT("%hs input handle doesn't represent a registered type"), __FUNCTION__))
+	{
+		if (const UE::Mass::FRelationTypeTraits* RelationTypeTraits = NewTypeInfo->GetAsRelationTraits())
+		{
+			OnRelationTypeRegistered(RegisteredTypeHandle, *RelationTypeTraits);
+		}
+	}
+}
+
+void FMassEntityManager::OnRelationTypeRegistered(UE::Mass::FTypeHandle RegisteredTypeHandle, const UE::Mass::FRelationTypeTraits& RelationTypeTraits)
+{
+	if (RelationTypeTraits.RegisterObserversDelegate.IsSet() == false
+		|| RelationTypeTraits.RegisterObserversDelegate(*this) == true)
+	{
+		RelationManager.OnRelationTypeRegistered(RegisteredTypeHandle, RelationTypeTraits);
+	}
+}
+
+bool FMassEntityManager::BatchCreateRelations(const UE::Mass::FTypeHandle RelationTypeHandle, TArrayView<FMassEntityHandle> Subjects, TArrayView<FMassEntityHandle> Objects)
+{
+	return RelationManager.CreateRelationInstances(RelationTypeHandle, Subjects, Objects).Num() > 0;
+}
+
+//-----------------------------------------------------------------------------
+// DEBUG stuff
+//-----------------------------------------------------------------------------
 bool FMassEntityManager::DebugDoCollectionsOverlapCreationContext(TConstArrayView<FMassArchetypeEntityCollection> EntityCollections) const
 {
 	if (TSharedPtr<FMassObserverManager::FCreationContext> AsSharedPtr = ObserverManager.GetCreationContext())
@@ -2050,7 +2186,7 @@ void FMassEntityManager::DebugGetArchetypeFragmentTypes(const FMassArchetypeHand
 	if (Archetype.IsValid())
 	{
 		const FMassArchetypeData& ArchetypeData = FMassArchetypeHelper::ArchetypeDataFromHandleChecked(Archetype);
-		ArchetypeData.GetCompositionDescriptor().Fragments.ExportTypes(InOutFragmentList);
+		ArchetypeData.GetCompositionDescriptor().GetFragments().ExportTypes(InOutFragmentList);
 	}
 }
 
@@ -2120,10 +2256,7 @@ void FMassEntityManager::DebugGetArchetypeStrings(const FMassArchetypeHandle& Ar
 
 FMassEntityHandle FMassEntityManager::DebugGetEntityIndexHandle(const int32 EntityIndex) const
 {
-	return (GetEntityStorageInterface().IsValidIndex(EntityIndex)
-		&& GetEntityStorageInterface().GetEntityState(EntityIndex) == UE::Mass::IEntityStorageInterface::EEntityState::Created)
-		? FMassEntityHandle(EntityIndex, GetEntityStorageInterface().GetSerialNumber(EntityIndex))
-		: FMassEntityHandle();
+	return CreateEntityIndexHandle(EntityIndex);
 }
 
 const FString& FMassEntityManager::DebugGetName() const
@@ -2192,3 +2325,5 @@ void FMassEntityManager::BatchSetEntityFragmentsValues(TConstArrayView<FMassArch
 }
 
 #undef CHECK_SYNC_API
+#undef CHECK_SYNC_API_RETURN
+#undef CHECK_ELEMENT

@@ -11,6 +11,8 @@
 
 #include "MovieSceneBlendType.generated.h"
 
+struct FMovieSceneBlendTypeFieldIterator;
+
 /** Movie scene blend type enumeration */
 UENUM(BlueprintType)
 enum class EMovieSceneBlendType : uint8
@@ -150,6 +152,9 @@ struct FMovieSceneBlendTypeField
 		return A.BlendTypeField != B.BlendTypeField;
 	}
 
+	friend MOVIESCENE_API FMovieSceneBlendTypeFieldIterator begin(const FMovieSceneBlendTypeField& Field);
+	friend MOVIESCENE_API FMovieSceneBlendTypeFieldIterator end(const FMovieSceneBlendTypeField& Field);
+
 private:
 	explicit FMovieSceneBlendTypeField(EMovieSceneBlendType InBlendTypeField) : BlendTypeField(InBlendTypeField) {}
 
@@ -163,11 +168,11 @@ public:
 	static FMovieSceneBlendTypeFieldIterator Begin(FMovieSceneBlendTypeField InField);
 	static FMovieSceneBlendTypeFieldIterator End(FMovieSceneBlendTypeField InField);
 
-	FORCEINLINE explicit operator bool() const 	{ return Offset >= 0 && Offset <= MaxValidOffset(); }
-	FORCEINLINE bool operator!() const 			{ return Offset < 0 || Offset > MaxValidOffset(); }
-	FORCEINLINE void operator++() 				{ IterateToNext(); }
-	FORCEINLINE bool operator==(const FMovieSceneBlendTypeFieldIterator& RHS) const { return Field == RHS.Field && Offset == RHS.Offset; }
-	FORCEINLINE bool operator!=(const FMovieSceneBlendTypeFieldIterator& RHS) const { return Field != RHS.Field || Offset != RHS.Offset; }
+	inline explicit operator bool() const 	{ return Offset >= 0 && Offset <= MaxValidOffset(); }
+	inline bool operator!() const 			{ return Offset < 0 || Offset > MaxValidOffset(); }
+	inline void operator++() 				{ IterateToNext(); }
+	inline bool operator==(const FMovieSceneBlendTypeFieldIterator& RHS) const { return Field == RHS.Field && Offset == RHS.Offset; }
+	inline bool operator!=(const FMovieSceneBlendTypeFieldIterator& RHS) const { return Field != RHS.Field || Offset != RHS.Offset; }
 
 	MOVIESCENE_API EMovieSceneBlendType operator*();
 
@@ -177,12 +182,9 @@ private:
 
 	MOVIESCENE_API void IterateToNext();
 
-	FORCEINLINE static int8 MaxValidOffset() { return (int8)(StaticEnum<EMovieSceneBlendType>()->NumEnums() - 2); }
+	inline static int8 MaxValidOffset() { return (int8)(StaticEnum<EMovieSceneBlendType>()->NumEnums() - 2); }
 
 	FMovieSceneBlendTypeField Field;
 	int8 Offset;
 };
 
-
-MOVIESCENE_API FMovieSceneBlendTypeFieldIterator begin(const FMovieSceneBlendTypeField& Field);
-MOVIESCENE_API FMovieSceneBlendTypeFieldIterator end(const FMovieSceneBlendTypeField& Field);

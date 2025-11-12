@@ -65,7 +65,7 @@ struct FCameraAssetAllocationInfo
 /**
  * A complete camera asset.
  */
-UCLASS(MinimalAPI)
+UCLASS(MinimalAPI, BlueprintType)
 class UCameraAsset 
 	: public UObject
 	, public IHasCameraBuildStatus
@@ -190,10 +190,6 @@ private:
 	/** Generated list of all the camera rigs' parameters. */
 	UPROPERTY()
 	TArray<FCameraObjectInterfaceParameterDefinition> ParameterDefinitions;
-
-	/** Owner rigs for each parameter definition. */
-	UPROPERTY()
-	TArray<TObjectPtr<const UCameraRigAsset>> ParameterOwners;
 
 	/** Allocation info for the camera asset. */
 	UPROPERTY()

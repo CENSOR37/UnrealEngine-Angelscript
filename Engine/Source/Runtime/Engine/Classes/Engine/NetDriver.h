@@ -7,7 +7,9 @@
 #include "CoreMinimal.h"
 #include "Engine/EngineBaseTypes.h"
 #include "Engine/EngineTypes.h"
+#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_7
 #include "Net/NetworkMetricsDatabase.h"
+#endif
 #include "HAL/IConsoleManager.h"
 #include "Math/RandomStream.h"
 #include "UObject/ObjectMacros.h"
@@ -23,9 +25,7 @@
 #include "Net/NetAnalyticsTypes.h"
 #include "Net/NetConnectionIdHandler.h"
 #include "HAL/LowLevelMemTracker.h"
-#if UE_WITH_IRIS
 #include "Templates/PimplPtr.h"
-#endif
 #include "NetDriver.generated.h"
 
 /**
@@ -334,6 +334,8 @@ class FReplicationChangelistMgr;
 class FVoicePacket;
 class StatelessConnectHandlerComponent;
 class UNetConnection;
+class UNetworkMetricsDatabase;
+class UNetworkMetricsBaseListener;
 class UReplicationDriver;
 struct FNetworkObjectInfo;
 class UChannel;
@@ -346,19 +348,17 @@ struct FReplicatedStaticActorDestructionInfo;
 
 enum class ECreateReplicationChangelistMgrFlags;
 enum class EEngineNetworkRuntimeFeatures : uint16;
-#if UE_WITH_IRIS
 class UReplicationSystem;
-class UReplicationBridge;
 namespace UE::Net
 {
 	class FNetObjectGroupHandle;
 }
-#endif // UE_WITH_IRIS
 
 namespace UE::Net
 {
 	class FNetTokenStore;
 	class FNetIDVariant;
+	struct FServerReplicateActors_ForConnectionParams;
 
 	class FScopedIgnoreStaticActorDestruction
 	{
@@ -572,6 +572,14 @@ struct FPacketSimulationSettings
 	UPROPERTY(EditAnywhere, Category = "Simulation Settings")
 	int32	PktIncomingFrameDelay = 0;
 
+	/** Time in milliseconds during which outgoing packets will get delayed before being sent all at once. */
+	UPROPERTY(EditAnywhere, Category = "Simulation Settings")
+	int32 PktBufferBloatInMS = 0;
+
+	/** Time in milliseconds during which incoming packets will get delayed before being processed all at once. */
+	UPROPERTY(EditAnywhere, Category = "Simulation Settings")
+	int32 PktIncomingBufferBloatInMS = 0;
+
 	/** reads in settings from the .ini file 
 	 * @note: overwrites all previous settings
 	 */
@@ -676,6 +684,13 @@ struct FNetDriverReplicationSystemConfig
 	/** Override the max group count. If 0 use the default system value. */
 	UPROPERTY()
 	uint32 MaxNetObjectGroupCount = 0;
+
+	/** 
+	*   When true, allow subsystems to run parallel workloads, such as the PollAndCopy step running several asynchronous tasks to speed up game thread execution time.
+	*   Only supported when bIsServer = true and bAllowObjectReplication = true
+	*/
+	UPROPERTY()
+	bool bAllowParallelTasks = false;	
 };
 
 //
@@ -700,7 +715,7 @@ struct FActorPriority
 
 struct FCompareFActorPriority
 {
-	FORCEINLINE bool operator()( const FActorPriority& A, const FActorPriority& B ) const
+	inline bool operator()( const FActorPriority& A, const FActorPriority& B ) const
 	{
 		return B.Priority < A.Priority;
 	}
@@ -778,21 +793,6 @@ enum class EProcessRemoteFunctionFlags : uint32
 								//! while processing the remote function.
 };
 ENUM_CLASS_FLAGS(EProcessRemoteFunctionFlags);
-
-/** A metrics listener that writes a metric to the 'Replication' CSV category. */
-UCLASS(MinimalAPI)
-class UNetworkMetricsCSV_Replication : public UNetworkMetricsCSV
-{
-	GENERATED_BODY()
-
-public:
-	UNetworkMetricsCSV_Replication()
-	{
-		SetCategory("Replication");
-	}
-
-	virtual ~UNetworkMetricsCSV_Replication() = default;
-};
 
 UCLASS(Abstract, customConstructor, transient, MinimalAPI, config=Engine)
 class UNetDriver : public UObject, public FExec
@@ -998,6 +998,9 @@ public:
 	TObjectPtr<UClass> NetConnectionClass;
 
 	UPROPERTY()
+	TObjectPtr<UClass> ChildNetConnectionClass;
+
+	UPROPERTY()
 	TObjectPtr<UClass> ReplicationDriverClass;
 
 	UPROPERTY(transient)
@@ -1022,7 +1025,7 @@ public:
 	TMap<FName, FChannelDefinition> ChannelDefinitionMap;
 
 	/** @return true if the specified channel definition exists. */
-	FORCEINLINE bool IsKnownChannelName(const FName& ChName) const
+	inline bool IsKnownChannelName(const FName& ChName) const
 	{
 		return ChannelDefinitionMap.Contains(ChName);
 	}
@@ -1032,6 +1035,29 @@ public:
 
 	/** Creates a channel of each type that is set as bIniitalServer for the given connection. */
 	ENGINE_API void CreateInitialServerChannels(UNetConnection* ClientConnection);
+	
+	/** 
+	 * Utility function that adds an object and, if an actor or component, their sub-objects to the driver's NetGUID cache.
+	 * 
+	 * Only currently supports generic replication.
+	 */
+	ENGINE_API void AddObjectToNetworkIdCache(UObject* Object);
+
+	/** 
+	 * Utility function that removes an object and, if an actor or component, their sub-objects from the driver's NetGUID cache.
+	 *
+	 * Only currently supports generic replication.
+	 */
+	ENGINE_API void RemoveObjectFromNetworkIdCache(UObject* Object);
+
+protected:
+	/** 
+	 * Register each metric used by the networking system. 
+	 *
+	 * If a sub-class needs to create new metrics, those metrics should be added to the metrics database in the sub-class
+	 * implementation of this function. Metrics should only be added to the database after calling Super::SetupNetworkMetrics().
+	 */
+	ENGINE_API virtual void SetupNetworkMetrics();
 
 private:
 
@@ -1053,11 +1079,8 @@ private:
 	UPROPERTY()
 	TMap<FName, TObjectPtr<UNetworkMetricsBaseListener>> NetworkMetricsListeners;
 
-	/** Register each metric used by the networking system. */
-	void SetupNetworkMetrics();
-
 	/** Register metric listeners provided by the *.ini file. */
-	void SetupNetworkMetricsListeners();
+	void SetupNetworkMetricsListeners(bool bIsClient);
 
 	/** Create an instance of UNetworkMetricsStats that is associated with a given Stat and cached with other listeners in NetworkMetricsListeners. */
 	void RegisterStatsListener(const FName MetricName, const FName StatName);
@@ -1474,6 +1497,9 @@ private:
 	bool bCallPreReplication = true;
 	bool bReplicatingAutonomousAsSimulated = false;
 
+	/** A set of replicators that have queued RPCs for transactions (server only) */
+	TSet< FObjectReplicator* > ReplicatorsWithPendingTransactions;
+
 public:
 
 	ENGINE_API ENetMode	GetNetMode() const;
@@ -1484,7 +1510,7 @@ public:
 	 *
 	 * @return true if available, false otherwise
 	 */
-	ENGINE_API virtual bool IsAvailable() const PURE_VIRTUAL( UNetDriver::IsAvailable, return false;)
+	virtual bool IsAvailable() const PURE_VIRTUAL( UNetDriver::IsAvailable, return false;)
 
 	/**
 	 * Common initialization between server and client connection setup
@@ -1508,7 +1534,7 @@ public:
 	 * 
 	 * @return true if successful, false otherwise (check Error parameter)
 	 */
-	ENGINE_API virtual bool InitConnect(class FNetworkNotify* InNotify, const FURL& ConnectURL, FString& Error ) PURE_VIRTUAL( UNetDriver::InitConnect, return true;);
+	virtual bool InitConnect(class FNetworkNotify* InNotify, const FURL& ConnectURL, FString& Error ) PURE_VIRTUAL( UNetDriver::InitConnect, return true;);
 
 	/**
 	 * Initialize the network driver in server mode (listener)
@@ -1520,7 +1546,7 @@ public:
 	 *
 	 * @return true if successful, false otherwise (check Error parameter)
 	 */
-	ENGINE_API virtual bool InitListen(class FNetworkNotify* InNotify, FURL& ListenURL, bool bReuseAddressAndPort, FString& Error) PURE_VIRTUAL( UNetDriver::InitListen, return true;);
+	virtual bool InitListen(class FNetworkNotify* InNotify, FURL& ListenURL, bool bReuseAddressAndPort, FString& Error) PURE_VIRTUAL( UNetDriver::InitListen, return true;);
 
 	/** Initialize the list of destroyed net startup actors from the current World */
 	ENGINE_API virtual void InitDestroyedStartupActors();
@@ -1543,10 +1569,8 @@ public:
 	/** Initialized the replication driver class to use for this driver */
 	ENGINE_API virtual bool InitReplicationDriverClass();
 
-#if UE_WITH_IRIS
 	/** Initialized the replication bridge class to use for this driver if using iris replication*/
 	ENGINE_API virtual bool InitReplicationBridgeClass();
-#endif
 	/** Shutdown all connections managed by this net driver */
 	ENGINE_API virtual void Shutdown();
 
@@ -1679,7 +1703,7 @@ public:
 	 * @param CountBits		The size of the packet data, in bits
 	 * @param Traits		Traits for the packet, if applicable
 	 */
-	ENGINE_API virtual void LowLevelSend(TSharedPtr<const FInternetAddr> Address, void* Data, int32 CountBits, FOutPacketTraits& Traits)
+	virtual void LowLevelSend(TSharedPtr<const FInternetAddr> Address, void* Data, int32 CountBits, FOutPacketTraits& Traits)
 		PURE_VIRTUAL(UNetDriver::LowLevelSend,);
 
 	/**
@@ -1754,7 +1778,7 @@ public:
 	ENGINE_API virtual void AddNetworkActor(AActor* Actor);
 
 	/** Called when a spawned actor is destroyed. */
-	ENGINE_API virtual void NotifyActorDestroyed( AActor* Actor, bool IsSeamlessTravel=false );
+	ENGINE_API virtual void NotifyActorDestroyed(AActor* Actor, bool IsSeamlessTravel = false, EChannelCloseReason CloseReason = EChannelCloseReason::Destroyed);
 
 	void NotifySubObjectDestroyed(UObject* SubObject);
 
@@ -1765,7 +1789,7 @@ public:
 	/** Called when an actor is renamed. */
 	ENGINE_API virtual void NotifyActorRenamed(AActor* Actor, UObject* PreviousOuter, FName PreviousName);
 
-	ENGINE_API void RemoveNetworkActor(AActor* Actor);
+	ENGINE_API virtual void RemoveNetworkActor(AActor* Actor);
 
 	/** Called when an authoritative actor wants to delete a replicated subobject on the clients it was already replicated to */
 	void DeleteSubObjectOnClients(AActor* Actor, UObject* SubObject);
@@ -1814,7 +1838,7 @@ public:
 	/**
 	 * Get the socket subsytem appropriate for this net driver
 	 */
-	ENGINE_API virtual class ISocketSubsystem* GetSocketSubsystem() PURE_VIRTUAL(UNetDriver::GetSocketSubsystem, return NULL;);
+	virtual class ISocketSubsystem* GetSocketSubsystem() PURE_VIRTUAL(UNetDriver::GetSocketSubsystem, return NULL;);
 
 	/**
 	 * Associate a world with this net driver. 
@@ -1835,7 +1859,7 @@ public:
 	ENGINE_API virtual void ResetGameWorldState();
 
 	/** @return true if the net resource is valid or false if it should not be used */
-	ENGINE_API virtual bool IsNetResourceValid(void) PURE_VIRTUAL(UNetDriver::IsNetResourceValid, return false;);
+	virtual bool IsNetResourceValid(void) PURE_VIRTUAL(UNetDriver::IsNetResourceValid, return false;);
 
 	bool NetObjectIsDynamic(const UObject *Object) const;
 
@@ -1931,19 +1955,14 @@ public:
 	UReplicationDriver* GetReplicationDriver() const { return ReplicationDriver; }
 
 	/** Returns if this netdriver is initialized to replicate using the Iris replication system or the Legacy replication system. */
-	FORCEINLINE bool IsUsingIrisReplication() const
+	inline bool IsUsingIrisReplication() const
 	{
-#if UE_WITH_IRIS
 		return bIsUsingIris;
-#else
-		return false;
-#endif //UE_WITH_IRIS
 	}
 
 	/** Returns the bitflag telling which network features are activated for this NetDriver. */
 	ENGINE_API EEngineNetworkRuntimeFeatures GetNetworkRuntimeFeatures() const;
 
-#if UE_WITH_IRIS
 	/**
 	 * Destroy and recreate the iris replication system for an active netdriver.
 	 * This will re-add all existing replicated actors back in the system.
@@ -1956,22 +1975,31 @@ public:
 
 	/** Create the Iris replication system after it got destroyed. */
 	ENGINE_API void RecreateIrisSystem();
-#endif // UE_WITH_IRIS
 
 	template<class T>
 	T* GetReplicationDriver() const { return Cast<T>(ReplicationDriver); }
 
-#if UE_WITH_IRIS
 	inline UReplicationSystem* GetReplicationSystem() { return ReplicationSystem; }
 	inline UReplicationSystem* GetReplicationSystem() const { return ReplicationSystem; }
 
 	void UpdateGroupFilterStatusForLevel(const ULevel* Level, UE::Net::FNetObjectGroupHandle LevelGroupHandle);
+	void DisallowReplicationOfAllLevelGroupsForConnection(UE::Net::FConnectionHandle Handle);
+	void UpdateGroupFilterStatusForAllLevelsForConnection(UE::Net::FConnectionHandle Handle);
+	void UpdateGroupFilterStatusForAllLevelsForAllConnections();
 
 	/** Returns NetTokenStore that is required to create and serialize NetTokens */
 	const UE::Net::FNetTokenStore* GetNetTokenStore() const { return NetTokenStore.Get(); }
 	UE::Net::FNetTokenStore* GetNetTokenStore() { return NetTokenStore.Get(); }
 	
 	DECLARE_MULTICAST_DELEGATE_OneParam(FOnNetTokenStoreReady, UNetDriver*);
+
+protected:
+	/** Return true if this driver should update network stats in UpdateNetworkStats(). */
+	ENGINE_API virtual bool ShouldUpdateStats() const;
+
+	/** Return true if this driver should register metrics database listeners based on UNetworkMetricsConfig ini configuration. */
+	ENGINE_API virtual bool ShouldRegisterMetricsDatabaseListeners() const;
+
 private:
 	FOnNetTokenStoreReady OnNetTokenStoreReadyDelegate;
 public:
@@ -1981,11 +2009,6 @@ public:
 		return OnNetTokenStoreReadyDelegate;
 	}
 
-#else
-	/** Returns NetTokenStore that is required to create and serialize NetTokens */
-	const UE::Net::FNetTokenStore* GetNetTokenStore() const { return nullptr; }
-	UE::Net::FNetTokenStore* GetNetTokenStore() { return nullptr; }
-#endif // UE_WITH_IRIS
 
 
 	ENGINE_API void RemoveClientConnection(UNetConnection* ClientConnectionToRemove);
@@ -2024,7 +2047,7 @@ public:
 	ENGINE_API virtual bool ShouldCallRemoteFunction(UObject* Object, UFunction* Function, const FReplicationFlags& RepFlags) const;
 
 	/** Returns true if clients should destroy the actor when the channel is closed. */
-	ENGINE_API virtual bool ShouldClientDestroyActor(AActor* Actor) const;
+	ENGINE_API virtual bool ShouldClientDestroyActor(AActor* Actor, EChannelCloseReason CloseReason = EChannelCloseReason::Destroyed) const;
 
 	/** Called when an actor channel is remotely opened for an actor. */
 	ENGINE_API virtual void NotifyActorChannelOpen(UActorChannel* Channel, AActor* Actor);
@@ -2120,6 +2143,12 @@ protected:
 
 	/** Update stats related to networking. */
 	void UpdateNetworkStats();
+
+private:
+	/** Reset all the per-frame net connection stats */
+	void ResetNetConnectionStats();
+
+protected:
 
 #if WITH_SERVER_CODE
 	/**
@@ -2317,11 +2346,19 @@ public:
 		bReplicateTransactionally = bInReplicateTransactionally;
 	}
 
+#if UE_WITH_REMOTE_OBJECT_HANDLE
 	/** Returns true if this driver should run certain operations via UE::RemoteExecutor::ExecuteTransactional */
 	bool ShouldReplicateTransactionally() const
 	{
 		return bReplicateTransactionally;
 	}
+#else
+	/** This function is not valid unless UE_WITH_REMOTE_OBJECT_HANDLE is set */ 
+	constexpr bool ShouldReplicateTransactionally() const
+	{
+		return false;
+	}
+#endif
 
 	void SetDeferTransactionalSend(bool bInDeferTransactionalSend)
 	{
@@ -2353,6 +2390,15 @@ public:
 
 	/** Enumerate all connections to find one that matches a particular player id. */
 	TObjectPtr<UNetConnection> FindConnection(struct FUniqueNetIdRepl& PlayerId);
+
+	/**
+	 * Used by UNetConnection after receiving a packet to determine whether to send an ack packet on the next
+	 * connection flush regardless of whether there's any other data to send. Set via the config property bSendImmediateAcks.
+	 */
+	bool IsSendingImmediateAcks() const
+	{
+		return bSendImmediateAcks;
+	}
 
 protected:
 	
@@ -2394,17 +2440,18 @@ private:
 
 	void RemoveDestroyedGuidsByLevel(const ULevel* Level, const TArray<FNetworkGUID>& RemovedGUIDs);
 
+	/** Private helper for ServerReplicateActors */
+	void ServerReplicateActors_ForConnection(UE::Net::FServerReplicateActors_ForConnectionParams& Params);
+
 	/** Handle to FNetDelegates::OnSyncLoadDetected delegate */
 	FDelegateHandle ReportSyncLoadDelegateHandle;
 
-#if UE_WITH_IRIS
 	void InitIrisSettings(FName NewDriverName);
 	void SetReplicationSystem(UReplicationSystem* ReplicationSystem);
 	void CreateReplicationSystem(bool bInitAsClient);
 	void UpdateIrisReplicationViews() const;
 	void SendClientMoveAdjustments();
 	void PostDispatchSendUpdate();
-#endif
 
 	/** Tell the registered NetAnalytics to send their analytics via the provider */
 	void SendNetAnalytics();
@@ -2433,23 +2480,24 @@ private:
 	UPROPERTY(transient)
 	TObjectPtr<UReplicationDriver> ReplicationDriver;
 
-#if UE_WITH_IRIS
 	TUniquePtr<UE::Net::FNetTokenStore> NetTokenStore;
 
 	UReplicationSystem* ReplicationSystem = nullptr;
 
 	/** When set this will skip registering all the network relevant actors when setting the World */
-	bool bSkipBeginReplicationForWorld = false;
+	bool bSkipStartReplicatingWorldForIris = false;
 
 	/** True when the NetDriver has been configured to run with the Iris replication system.*/
 	bool bIsUsingIris = false;
 
 	// For FindOrAddNetworkObjectInfo
 	TPimplPtr<FNetworkObjectInfo> DummyNetworkObjectInfo;
-#endif
 
 	/** Stores the list of objects to replicate into the replay stream. This should be a TUniquePtr, but it appears the generated.cpp file needs the full definition of the pointed-to type. */
 	TSharedPtr<FNetworkObjectList> NetworkObjects;
+
+	/** Transient ConsiderList only used inside ServerReplicateActors. It's a member so that it can be easily updated between transactions when bReplicateTransactionally is true to remove stale entries. */
+	TArray<FNetworkObjectInfo*> CurrentConsiderList;
 
 	/** Set to "Lagging" on the server when all client connections are near timing out. We are lagging on the client when the server connection is near timed out. */
 	ENetworkLagState::Type LagState;
@@ -2504,4 +2552,13 @@ private:
 
 	/** Server support for NMT_JoinNoPawn and NMT_JoinNoPawnSplit. */
 	bool bSupportNoPawnConnection = false;
+
+	/**
+	 * If true, after receiving a packet, send an ack packet on the next connection flush regardless of whether
+	 * there's any other data to send. This is the default.
+	 * If false, the ack won't be sent until other data is ready or the KeepAliveTime is reached. This can help
+	 * reduce the number of individual packets sent.
+	 */
+	UPROPERTY(Config)
+	bool bSendImmediateAcks = true;
 };

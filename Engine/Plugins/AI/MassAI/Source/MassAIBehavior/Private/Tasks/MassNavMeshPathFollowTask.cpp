@@ -44,6 +44,7 @@ bool FMassNavMeshPathFollowTask::RequestPath(FStateTreeExecutionContext& Context
 	
 	if (!NavData || !TargetLocation.EndOfPathPosition.IsSet())
 	{
+		MASSBEHAVIOR_LOG(Warning, TEXT("%s"), !NavData ? TEXT("Invalid NavData") : TEXT("EndOfPathPosition not set") );
 		return false;
 	}
 		
@@ -68,6 +69,8 @@ bool FMassNavMeshPathFollowTask::RequestPath(FStateTreeExecutionContext& Context
 
 	if (Result.IsSuccessful())
 	{
+		Result.Path->RemoveOverlappingPoints(FNavCorridor::OverlappingPointTolerance);
+		
 		// @todo: Investigate single point paths but for now, only move if we have more than one point.
 		if (Result.Path.Get()->GetPathPoints().Num() > 1)
 		{
@@ -80,6 +83,8 @@ bool FMassNavMeshPathFollowTask::RequestPath(FStateTreeExecutionContext& Context
 			FMassNavMeshCachedPathFragment& CachedPathFragment = Context.GetExternalData(CachedPathHandle);
 			CachedPathFragment.NavPath = Result.Path;
 
+			CachedPathFragment.PathSource = EMassNavigationPathSource::NavMesh;
+
 			// Build corridor
 			CachedPathFragment.Corridor = MakeShared<FNavCorridor>();
 			const FSharedConstNavQueryFilter NavQueryFilter = Query.QueryFilter ? Query.QueryFilter : NavData->GetDefaultQueryFilter();
@@ -88,6 +93,12 @@ bool FMassNavMeshPathFollowTask::RequestPath(FStateTreeExecutionContext& Context
 			CorridorParams.SetFromWidth(InstanceData.CorridorWidth);
 			CorridorParams.PathOffsetFromBoundaries = InstanceData.OffsetFromBoundaries;
 
+			MASSBEHAVIOR_LOG(Verbose, TEXT("FMassNavMeshPathFollowTask::RequestPath"));
+			MASSBEHAVIOR_LOG(Verbose, TEXT("Start: %s, End: %s"),
+				*CachedPathFragment.NavPath->GetPathPoints()[0].Location.ToCompactString(),
+				*CachedPathFragment.NavPath->GetPathPoints().Last().Location.ToCompactString());
+			MASSBEHAVIOR_LOG(Verbose, TEXT("Corridor params - %s"), *CorridorParams.ToString());
+			
 			CachedPathFragment.Corridor->BuildFromPath(*CachedPathFragment.NavPath, NavQueryFilter, CorridorParams);
 
 			// Update short path
@@ -116,6 +127,9 @@ bool FMassNavMeshPathFollowTask::RequestPath(FStateTreeExecutionContext& Context
 	
 		return true;
 	}
+
+	MASSBEHAVIOR_LOG(Warning, TEXT("Failed to find a path, result: %s (start: %s, end: %s"),
+		 *UEnum::GetValueAsString(Result.Result), *Query.StartLocation.ToCompactString(), *Query.EndLocation.ToCompactString());
 	
 	return false;
 }
@@ -158,7 +172,7 @@ EStateTreeRunStatus FMassNavMeshPathFollowTask::EnterState(FStateTreeExecutionCo
 		
 	if (!RequestPath(Context, InstanceData.TargetLocation))
 	{
-		MASSBEHAVIOR_LOG(Error, TEXT("Failed to request path."));
+		MASSBEHAVIOR_LOG(Warning, TEXT("Failed to request path."));
 		return EStateTreeRunStatus::Failed;
 	}
 

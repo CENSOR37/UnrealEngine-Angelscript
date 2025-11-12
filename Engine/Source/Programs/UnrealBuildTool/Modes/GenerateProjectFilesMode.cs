@@ -23,6 +23,7 @@ namespace UnrealBuildTool
 		/// Types of project files to generate
 		/// </summary>
 		[CommandLine("-ProjectFileFormat")]
+		[CommandLine("-VisualStudio", Value = nameof(ProjectFileFormat.VisualStudio))]
 		[CommandLine("-2022", Value = nameof(ProjectFileFormat.VisualStudio2022))] // + override compiler
 		[CommandLine("-Makefile", Value = nameof(ProjectFileFormat.Make))]
 		[CommandLine("-CMakefile", Value = nameof(ProjectFileFormat.CMake))]
@@ -32,10 +33,10 @@ namespace UnrealBuildTool
 		[CommandLine("-XCodeProjectFiles", Value = nameof(ProjectFileFormat.XCode))]
 		[CommandLine("-EddieProjectFiles", Value = nameof(ProjectFileFormat.Eddie))]
 		[CommandLine("-VSCode", Value = nameof(ProjectFileFormat.VisualStudioCode))]
-		[CommandLine("-VSMac", Value = nameof(ProjectFileFormat.VisualStudioMac))]
 		[CommandLine("-VSWorkspace", Value = nameof(ProjectFileFormat.VisualStudioWorkspace))]
 		[CommandLine("-CLion", Value = nameof(ProjectFileFormat.CLion))]
 		[CommandLine("-Rider", Value = nameof(ProjectFileFormat.Rider))]
+		[CommandLine("-AndroidStudio", Value = nameof(ProjectFileFormat.AndroidStudio))]
 #if __VPROJECT_AVAILABLE__
 		[CommandLine("-VProject", Value = nameof(ProjectFileFormat.VProject))]
 #endif
@@ -214,6 +215,9 @@ namespace UnrealBuildTool
 					case ProjectFileFormat.VisualStudio2022:
 						Generator = new VCProjectFileGenerator(ProjectFile, VCProjectFileFormat.VisualStudio2022, Arguments);
 						break;
+					case ProjectFileFormat.VisualStudio2026:
+						Generator = new VCProjectFileGenerator(ProjectFile, VCProjectFileFormat.VisualStudio2026, Arguments);
+						break;
 					case ProjectFileFormat.XCode:
 						Generator = new XcodeProjectFileGenerator(ProjectFile, Arguments);
 						break;
@@ -229,11 +233,11 @@ namespace UnrealBuildTool
 					case ProjectFileFormat.CLion:
 						Generator = new CLionGenerator(ProjectFile);
 						break;
-					case ProjectFileFormat.VisualStudioMac:
-						Generator = new VCMacProjectFileGenerator(ProjectFile, Arguments);
-						break;
 					case ProjectFileFormat.Rider:
 						Generator = new RiderProjectFileGenerator(ProjectFile, Arguments);
+						break;
+					case ProjectFileFormat.AndroidStudio:
+						Generator = new AndroidStudioFileGenerator(ProjectFile);
 						break;
 #if __VPROJECT_AVAILABLE__
 					case ProjectFileFormat.VProject:
@@ -241,7 +245,7 @@ namespace UnrealBuildTool
 						break;
 #endif
 					default:
-						throw new BuildException("Unhandled project file type '{0}", ProjectFileFormat);
+						throw new BuildException("Unhandled project file type '{0}'", ProjectFileFormat);
 				}
 				// remember if we only wanted a single target (similar to -game -project, except usable with progarms without uprojects)
 				Generator.SingleTargetName = SingleTargetName;

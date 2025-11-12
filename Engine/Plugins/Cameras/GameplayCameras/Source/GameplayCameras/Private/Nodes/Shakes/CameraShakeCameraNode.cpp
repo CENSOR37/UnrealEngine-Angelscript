@@ -7,7 +7,6 @@
 #include "Core/CameraNodeEvaluator.h"
 #include "Core/CameraSystemEvaluator.h"
 #include "Core/ShakeCameraNode.h"
-#include "Helpers/CameraObjectReferenceParameterOverrideEvaluator.h"
 #include "Services/CameraShakeService.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(CameraShakeCameraNode)
@@ -106,6 +105,7 @@ void FCameraShakeCameraNodeEvaluator::OnRun(const FCameraNodeEvaluationParams& P
 		FCameraNodeShakeParams ShakeParams(Params);
 		FCameraNodeShakeResult ShakeResult(OutResult);
 		CameraShakeRootEvaluator->ShakeResult(ShakeParams, ShakeResult);
+		ShakeResult.ApplyDelta(ShakeParams);
 	}
 	// If evaluating the shake later in the visual layer, keep requesting that the shake service
 	// maintains this shake alive. We already put the shake's parameters inside the variable table so
@@ -124,17 +124,13 @@ void FCameraShakeCameraNodeEvaluator::OnRun(const FCameraNodeEvaluationParams& P
 void FCameraShakeCameraNodeEvaluator::ApplyParameterOverrides(FCameraVariableTable& OutVariableTable, bool bDrivenOnly)
 {
 	const UCameraShakeCameraNode* PrefabNode = GetCameraNodeAs<UCameraShakeCameraNode>();
-
-	FCameraObjectReferenceParameterOverrideEvaluator OverrideEvaluator(PrefabNode->CameraShakeReference);
-	OverrideEvaluator.ApplyParameterOverrides(OutVariableTable, bDrivenOnly);
+	PrefabNode->CameraShakeReference.ApplyParameterOverrides(OutVariableTable, bDrivenOnly);
 }
 
 void FCameraShakeCameraNodeEvaluator::ApplyParameterOverrides(FCameraVariableTable& OutVariableTable, FCameraContextDataTable& OutContextDataTable, bool bDrivenOnly)
 {
 	const UCameraShakeCameraNode* PrefabNode = GetCameraNodeAs<UCameraShakeCameraNode>();
-
-	FCameraObjectReferenceParameterOverrideEvaluator OverrideEvaluator(PrefabNode->CameraShakeReference);
-	OverrideEvaluator.ApplyParameterOverrides(OutVariableTable, OutContextDataTable, bDrivenOnly);
+	PrefabNode->CameraShakeReference.ApplyParameterOverrides(OutVariableTable, OutContextDataTable, bDrivenOnly);
 }
 
 }  // namespace UE::Cameras
@@ -166,7 +162,17 @@ void UCameraShakeCameraNode::OnBuild(FCameraObjectBuildContext& BuildContext)
 
 	// Whatever allocations our inner camera shake needs for its evaluators and
 	// their camera variables, we add that to our camera shake's allocation info.
-	BuildContext.AllocationInfo.Append(CameraShake->AllocationInfo);
+	// If we're going to be running the shake in a deferred way, however, we need
+	// to make the variables public so that they propagate to it.
+	FCameraObjectAllocationInfo CameraShakeAllocationInfo(CameraShake->AllocationInfo);
+	if (EvaluationMode == ECameraShakeEvaluationMode::VisualLayer)
+	{
+		for (FCameraVariableDefinition& VariableDefinition : CameraShakeAllocationInfo.VariableTableInfo.VariableDefinitions)
+		{
+			VariableDefinition.bIsPrivate = false;
+		}
+	}
+	BuildContext.AllocationInfo.Append(CameraShakeAllocationInfo);
 }
 
 void UCameraShakeCameraNode::GetCustomCameraNodeParameters(FCustomCameraNodeParameterInfos& OutParameterInfos)

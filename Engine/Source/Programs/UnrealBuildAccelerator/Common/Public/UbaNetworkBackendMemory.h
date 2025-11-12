@@ -20,12 +20,16 @@ namespace uba
 		virtual void SetRecvTimeout(void* connection, u32 timeoutMs, void* context, RecvTimeoutCallback* callback) override;
 		virtual void SetDisconnectCallback(void* connection, void* context, DisconnectCallback* callback) override;
 		virtual void SetAllowLessThanBodySize(void* connection, bool allow) override;
+		virtual void SetPriority(void* connection) override;
 
 		virtual bool StartListen(Logger& logger, u16 port, const tchar* ip, const ListenConnectedFunc& connectedFunc) override;
 		virtual void StopListen() override;
 		virtual bool Connect(Logger& logger, const tchar* ip, const ConnectedFunc& connectedFunc, u16 port = DefaultPort, bool* timedOut = nullptr) override;
 		virtual bool Connect(Logger& logger, const sockaddr& remoteSocketAddr, const ConnectedFunc& connectedFunc, bool* timedOut = nullptr, const tchar* nameHint = nullptr) override;
 		virtual void DeleteConnection(void* connection) override;
+
+		virtual void SetSendBufferSize(void* connection, u32 bytes) override;
+		virtual void SetRecvBufferSize(void* connection, u32 bytes) override;
 
 		virtual void GetTotalSendAndRecv(u64& outSend, u64& outRecv) override;
 		virtual void Validate(Logger& logger, const Vector<void*>& connections, bool full) override;

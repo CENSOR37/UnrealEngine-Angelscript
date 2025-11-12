@@ -16,6 +16,7 @@ struct FPlatformMemoryStats : public FGenericPlatformMemoryStats
 	FGenericPlatformMemoryStats::EMemoryPressureStatus GetMemoryPressureStatus() const;
 	uint64 VMSwap = 0;
 	uint64 VMRss = 0;
+	uint64 RssFile = 0;
 };
 
 /**
@@ -52,27 +53,27 @@ struct FAndroidPlatformMemory : public FGenericPlatformMemory
 		void Decommit(size_t InOffset, size_t InSize);
 		void FreeVirtual();
 
-		FORCEINLINE void CommitByPtr(void *InPtr, size_t InSize)
+		UE_FORCEINLINE_HINT void CommitByPtr(void *InPtr, size_t InSize)
 		{
 			Commit(size_t(((uint8*)InPtr) - ((uint8*)Ptr)), InSize);
 		}
 
-		FORCEINLINE void DecommitByPtr(void *InPtr, size_t InSize)
+		UE_FORCEINLINE_HINT void DecommitByPtr(void *InPtr, size_t InSize)
 		{
 			Decommit(size_t(((uint8*)InPtr) - ((uint8*)Ptr)), InSize);
 		}
 
-		FORCEINLINE void Commit()
+		UE_FORCEINLINE_HINT void Commit()
 		{
 			Commit(0, GetActualSize());
 		}
 
-		FORCEINLINE void Decommit()
+		UE_FORCEINLINE_HINT void Decommit()
 		{
 			Decommit(0, GetActualSize());
 		}
 
-		FORCEINLINE size_t GetActualSize() const
+		UE_FORCEINLINE_HINT size_t GetActualSize() const
 		{
 			return VMSizeDivVirtualSizeAlignment * GetVirtualSizeAlignment();
 		}
@@ -100,6 +101,10 @@ struct FAndroidPlatformMemory : public FGenericPlatformMemory
 	// called when OS (via JNI) reports memory trouble, triggers MemoryWarningHandler callback on game thread if set.
 	enum class EOSMemoryStatusCategory { OSTrim };
 	static CORE_API void UpdateOSMemoryStatus(EOSMemoryStatusCategory OSMemoryStatusCategory, int value);
+
+	static void AndroidMemoryProbeStart();
+	static void AndroidMemoryProbeStop();
+	static void AndroidMemoryProbeTick();
 };
 
 typedef FAndroidPlatformMemory FPlatformMemory;

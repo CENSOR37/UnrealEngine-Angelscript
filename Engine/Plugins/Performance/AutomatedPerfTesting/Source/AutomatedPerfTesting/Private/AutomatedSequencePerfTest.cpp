@@ -13,6 +13,8 @@
 #include "Misc/CommandLine.h"
 #include "ProfilingDebugging/CsvProfiler.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(AutomatedSequencePerfTest)
+
 /*****
  * UAutomatedSequencePerfTestProjectSettings
  *****/
@@ -85,6 +87,9 @@ void UAutomatedSequencePerfTest::SetupTest()
 				UE_LOG(LogAutomatedPerfTest, Log, TEXT("SetupMapTest:: Scrubbing to start"));
 				SequencePlayer->PlayTo(PlaybackParams, PlayToParams);
 
+				// Setup profiling only when we are sure to run the sequence. 
+				SetupProfiling();
+
 				UE_LOG(LogAutomatedPerfTest, Verbose, TEXT("SetupMapTest:: Waiting for %f seconds before playing seqeuence"), Settings->SequenceStartDelay);
 				FTimerHandle UnusedHandle;
 				GetWorld()->GetTimerManager().SetTimer(UnusedHandle, this, &UAutomatedSequencePerfTest::RunTest, 1.0, false, Settings->SequenceStartDelay);
@@ -154,6 +159,7 @@ void UAutomatedSequencePerfTest::RunTest()
 	if(SequencePlayer)
 	{
 		UE_LOG(LogAutomatedPerfTest, Log, TEXT("RunTest::Valid Sequence Player, proceeding"));
+		MarkProfilingStart(); // Mark profiler start region on sequence start. 
 
 		// trigger a camera cut manually in order to start the region for the first camera cut
         SequencePlayer->Play();
@@ -185,6 +191,8 @@ void UAutomatedSequencePerfTest::TeardownTest(bool bExitAfterTeardown)
 {
 	UE_LOG(LogAutomatedPerfTest, Log, TEXT("AutomatedSequencePerfTest::TeardownTest"));
 	
+	MarkProfilingEnd();
+	TeardownProfiling();
 	Super::TeardownTest(bExitAfterTeardown);
 
 	UnbindAllDelegates();
@@ -203,7 +211,7 @@ void UAutomatedSequencePerfTest::Exit()
 	Super::Exit();
 }
 
-bool UAutomatedSequencePerfTest::TryStartCSVProfiler(FString CSVFileName)
+bool UAutomatedSequencePerfTest::TryStartCSVProfiler(FString CSVFileName, const FString& DestinationFolder, int32 Frames)
 {
 #if CSV_PROFILER
 	if(FCsvProfiler* const CsvProfiler = FCsvProfiler::Get())
@@ -216,7 +224,7 @@ bool UAutomatedSequencePerfTest::TryStartCSVProfiler(FString CSVFileName)
 		{
 			CsvProfiler->SetMetadata(TEXT("CameraCut"), *GetCameraCutID());
 		}
-		return Super::TryStartCSVProfiler(CSVFileName);
+		return Super::TryStartCSVProfiler(CSVFileName, DestinationFolder, Frames);
 	}
 #endif
 	UE_LOG(LogAutomatedPerfTest, Warning, TEXT("CSVProfiler Start requested, but not available."))

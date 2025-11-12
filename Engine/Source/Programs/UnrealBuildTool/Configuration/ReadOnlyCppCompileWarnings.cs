@@ -43,9 +43,13 @@ namespace UnrealBuildTool
 		public WarningLevel UndefinedIdentifierWarningLevel => _inner.UndefinedIdentifierWarningLevel;
 		public WarningLevel UnsafeTypeCastWarningLevel => _inner.UnsafeTypeCastWarningLevel;
 		public WarningLevel SwitchUnhandledEnumeratorWarningLevel => _inner.SwitchUnhandledEnumeratorWarningLevel;
+		public WarningLevel ShortenSizeTToIntWarningLevel => _inner.ShortenSizeTToIntWarningLevel;
 
 		#region -- Clang Compiler Disables --
 
+		public WarningLevel DeleteNonVirtualDtorWarningLevel => _inner.DeleteNonVirtualDtorWarningLevel;
+		public WarningLevel EnumConversionWarningLevel => _inner.EnumConversionWarningLevel;
+		public WarningLevel ClangBitfieldEnumConversion => _inner.ClangBitfieldEnumConversion;
 		public WarningLevel EnumEnumConversionWarningLevel => _inner.EnumEnumConversionWarningLevel;
 		public WarningLevel EnumFloatConversionWarningLevel => _inner.EnumFloatConversionWarningLevel;
 		public WarningLevel AmbiguousReversedOperatorWarningLevel => _inner.AmbiguousReversedOperatorWarningLevel;
@@ -120,7 +124,7 @@ namespace UnrealBuildTool
 		#region -- Intel Compiler Disables --
 
 		public WarningLevel FormatWarningLevel => _inner.FormatWarningLevel;
-		public WarningLevel ImplicitFloatSizeConversionWarningLevel => _inner.ImplicitFloatSizeConversionWarningLevel;
+		public WarningLevel ImplicitIntConversionWarningLevel => _inner.ImplicitIntConversionWarningLevel;
 		public WarningLevel SingleBitfieldConstantConversionWarningLevel => _inner.SingleBitfieldConstantConversionWarningLevel;
 		public WarningLevel UnusedCommandLineArgumentWarningLevel => _inner.UnusedCommandLineArgumentWarningLevel;
 		public WarningLevel CommentWarningLevel => _inner.CommentWarningLevel;

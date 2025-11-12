@@ -388,7 +388,12 @@ public:
 	{
 		FScopedTransaction Transaction(LOCTEXT("LandscapeSpline_DeleteSegment", "Delete Landscape Spline Segment"));
 
-		ULandscapeSplinesComponent* SplinesComponent = ToDelete->GetOuterULandscapeSplinesComponent();
+		ULandscapeSplinesComponent* SplinesComponent = ToDelete->GetOuterSafe();
+		if (!SplinesComponent)
+		{
+			// Segment is already deleted
+			return;
+		}
 		SplinesComponent->Modify();
 
 		ToDelete->Modify();
@@ -426,18 +431,30 @@ public:
 	{
 		FScopedTransaction Transaction(LOCTEXT("LandscapeSpline_DeleteControlPoint", "Delete Landscape Spline Control Point"));
 
-		ULandscapeSplinesComponent* SplinesComponent = ToDelete->GetOuterULandscapeSplinesComponent();
-		SplinesComponent->Modify();
+		ULandscapeSplinesComponent* SplinesComponent = ToDelete->GetOuterSafe();
+		if (!SplinesComponent)
+		{
+			// Point is already deleted
+			return;
+		}
 
+		// If needed, create prompt window before we start editing.  Creating the window can cause the selection code to touch the
+		// spline network when it updates hit proxies.  Don't let that code observe an incomplete state.
+		bool bConnectable = ToDelete->ConnectedSegments.Num() == 2 && ToDelete->ConnectedSegments[0].Segment != ToDelete->ConnectedSegments[1].Segment;
+		int32 ConnectChoice = EAppReturnType::No;
+		if (bConnectable)
+		{
+			ConnectChoice = FMessageDialog::Open(EAppMsgType::YesNoCancel, LOCTEXT("WantToJoinControlPoint", "Control point has two segments attached, do you want to join them?"));
+		}
+
+		SplinesComponent->Modify();
 		ToDelete->Modify();
 		ToDelete->DeleteSplinePoints();
 		SplineSelection->ResetNavigationPath();
 
-		if (ToDelete->ConnectedSegments.Num() == 2
-			&& ToDelete->ConnectedSegments[0].Segment != ToDelete->ConnectedSegments[1].Segment)
+		if (bConnectable)
 		{
-			int32 Result = FMessageDialog::Open(EAppMsgType::YesNoCancel, LOCTEXT("WantToJoinControlPoint", "Control point has two segments attached, do you want to join them?"));
-			switch (Result)
+			switch (ConnectChoice)
 			{
 			case EAppReturnType::Yes:
 			{
@@ -483,10 +500,16 @@ public:
 			Connection.Segment->DeleteSplinePoints();
 
 			// Get the control point at the *other* end of the segment and remove it from it
+			// Note: ULandscapeSplineControlPoint::UpdateSplinePoints is called for this case, but not for the "Yes, joint segments" case
+			// above.  It depends on the connected socket names only, not on the connected segment directions/values.
 			ULandscapeSplineControlPoint* OtherEnd = Connection.GetFarConnection().ControlPoint;
 			OtherEnd->Modify();
 			OtherEnd->ConnectedSegments.Remove(FLandscapeSplineConnection(Connection.Segment, 1 - Connection.End));
-			OtherEnd->UpdateSplinePoints();
+			// OtherEnd might already be DeleteSplinePoints-ed when batch-deleting multiple points.
+			if (OtherEnd->GetOuterSafe() != nullptr)
+			{
+				OtherEnd->UpdateSplinePoints();
+			}
 
 			SplinesComponent->Segments.Remove(Connection.Segment);
 
@@ -1957,6 +1980,7 @@ public:
 	{
 		TArray<ULandscapeSplineControlPoint*> SelectedSplineControlPoints = SplineSelection->GetSelectedSplineControlPoints();
 		TArray<ULandscapeSplineSegment*> SelectedSplineSegments = SplineSelection->GetSelectedSplineSegments();
+		TSet<ULandscapeSplinesComponent*> AffectedSplineComponents;
 
 		if (SelectedSplineControlPoints.Num() > 0 || SelectedSplineSegments.Num() > 0)
 		{
@@ -1964,13 +1988,24 @@ public:
 
 			for (ULandscapeSplineControlPoint* ControlPoint : SelectedSplineControlPoints)
 			{
+				AffectedSplineComponents.Add(ControlPoint->GetOuterSafe());
 				DeleteControlPoint(ControlPoint, bDeleteLooseEnds);
 			}
 			for (ULandscapeSplineSegment* Segment : SelectedSplineSegments)
 			{
+				AffectedSplineComponents.Add(Segment->GetOuterSafe());
 				DeleteSegment(Segment, bDeleteLooseEnds);
 			}
 			SplineSelection->ClearSelection();
+		}
+
+		for (ULandscapeSplinesComponent* Component : AffectedSplineComponents)
+		{
+			// Could have nulls here because deleting control points might have already deleted some segments.
+			if (Component)
+			{
+				Component->CheckSplinesValid();
+			}
 		}
 	}
 
@@ -2255,25 +2290,37 @@ void FEdModeLandscape::GetSelectedSplineOwners(TSet<AActor*>& SelectedSplineOwne
 	}
 }
 
-void FEdModeLandscape::SelectAllSplineControlPoints()
+void FEdModeLandscape::SelectAllSplineControlPoints(ESplineNavigationFlags Flags)
 {
+	check(EnumOnlyContainsFlags(Flags, ESplineNavigationFlags::AddToSelection));
+
 	FScopedTransaction Transaction(LOCTEXT("LandscapeSpline_SelectAllPoints", "Select All Landscape Spline Points"));
 
 	ULandscapeInfo* CurrentLandscapeInfo = CurrentToolTarget.LandscapeInfo.Get();
 	if (SplinesTool && CurrentLandscapeInfo)
 	{
+		if (!EnumHasAllFlags(Flags, ESplineNavigationFlags::AddToSelection))
+		{
+			SplinesTool->SplineSelection->ClearSelection();
+		}
 		SplinesTool->SplineSelection->SelectAllControlPoints(*CurrentLandscapeInfo);
 		SplinesTool->SplineSelection->UpdatePropertiesWindows();
 	}
 }
 
-void FEdModeLandscape::SelectAllSplineSegments()
+void FEdModeLandscape::SelectAllSplineSegments(ESplineNavigationFlags Flags)
 {
+	check(EnumOnlyContainsFlags(Flags, ESplineNavigationFlags::AddToSelection));
+
 	FScopedTransaction Transaction(LOCTEXT("LandscapeSpline_SelectAllSegments", "Select All Landscape Spline Segments"));
 
 	ULandscapeInfo* CurrentLandscapeInfo = CurrentToolTarget.LandscapeInfo.Get();
 	if (SplinesTool && CurrentLandscapeInfo)
 	{
+		if (!EnumHasAllFlags(Flags, ESplineNavigationFlags::AddToSelection))
+		{
+			SplinesTool->SplineSelection->ClearSelection();
+		}
 		SplinesTool->SplineSelection->SelectAllSplineSegments(*CurrentLandscapeInfo);
 		SplinesTool->SplineSelection->UpdatePropertiesWindows();
 	}

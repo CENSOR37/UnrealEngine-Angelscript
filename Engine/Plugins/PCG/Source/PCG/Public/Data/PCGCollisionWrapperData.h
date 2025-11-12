@@ -2,6 +2,7 @@
 
 #pragma once
 
+#include "PCGPrimitiveData.h"
 #include "PCGSpatialData.h"
 #include "Data/PCGBasePointData.h"
 #include "Metadata/PCGAttributePropertySelector.h"
@@ -71,7 +72,7 @@ public:
 	void FinalizeInitializationEx(const TArray<FSoftObjectPath>& InMeshPaths);
 
 	// ~Begin UPCGData Interface
-	virtual EPCGDataType GetDataType() const override { return EPCGDataType::Primitive; }
+	PCG_ASSIGN_DEFAULT_TYPE_INFO(FPCGDataTypeInfoPrimitive)
 	virtual FPCGCrc ComputeCrc(bool bFullDataCrc) const override;
 	virtual void AddToCrc(FArchiveCrc32& Ar, bool bFullDataCrc) const override;
 	virtual void GetResourceSizeEx(FResourceSizeEx& CumulativeResourceSize) override;
@@ -88,12 +89,17 @@ protected:
 	virtual UPCGSpatialData* CopyInternal(FPCGContext* Context) const override;
 	// ~End UPCGSpatialData interface
 
+public:
 	// For performance reasons, we keep a raw pointer to the point data in editor.
 #if WITH_EDITOR
 	inline const UPCGBasePointData* GetPointData() const { return RawPointData; }
 #else
 	inline const UPCGBasePointData* GetPointData() const { return PointData.Get(); }
 #endif
+
+	// Some helper functions when this is used in different contexts
+	EPCGCollisionQueryFlag GetCollisionFlag() const { return CollisionQueryFlag; }
+	const FPCGCollisionWrapper& GetCollisionWrapper() const { return CollisionWrapper; }
 
 private:
 	const PhysicsInterfaceTypes::FInlineShapeArray& GetCachedShapes(int32 EntryIndex) const;

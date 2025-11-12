@@ -4,6 +4,7 @@
 #include "HAL/Runnable.h"
 #include "HAL/Event.h"
 #include "HAL/RunnableThread.h"
+#include "HAL/PlatformProcess.h"
 #include "Logging/LogMacros.h"
 #include "Experimental/Containers/SherwoodHashTable.h"
 #include "Trace/Trace.h"
@@ -20,12 +21,33 @@ DEFINE_LOG_CATEGORY_STATIC(LogPlatformEvents, Log, All);
 
 namespace {
 
+struct FHandleScope
+{
+	FHandleScope(HANDLE InHandle)
+		: Handle(InHandle)
+	{}
+
+	FHandleScope()
+		: Handle(INVALID_HANDLE_VALUE)
+	{}
+
+	~FHandleScope()
+	{ 
+		CloseHandle(Handle); 
+	}
+
+	operator HANDLE() const { return Handle; }
+
+	HANDLE Handle;
+};
+
 class FPlatformEvents : public FRunnable
 {
 public:
 	FPlatformEvents(uint32 SamplingIntervalUsec);
 	~FPlatformEvents();
 
+	bool CanEnable(FPlatformEventsTrace::EEventType Event, const TCHAR** OutReason);
 	void Enable(FPlatformEventsTrace::EEventType Event);
 	void Disable(FPlatformEventsTrace::EEventType Event);
 
@@ -80,6 +102,7 @@ struct FContextSwitchEvent
 	uint8  OldThreadWaitIdealProcessor;	// 15
 	uint32 NewThreadWaitTime;			// 16
 	uint32 Reserved;					// 20
+	uint32 Reserved2;					// 24 (undocumented)
 };
 
 // https://docs.microsoft.com/en-us/windows/win32/etw/stackwalk-event
@@ -113,8 +136,12 @@ void FPlatformEvents::TraceEventCallback(PEVENT_RECORD Event)
 	{
 		const FContextSwitchEvent* Payload = (const FContextSwitchEvent*)Event->UserData;
 		
-		// On some platforms we are getting Event->UserDataLength > sizeof(FContextSwitchEvent), the delta in size is undocumented 
-		if (Payload == nullptr || Event->UserDataLength < sizeof(FContextSwitchEvent))
+		// Recent updates of ETW changes the size of the payload somewhat.
+		constexpr uint32 UserDataSizeOld = sizeof(FContextSwitchEvent) - 4;
+		constexpr uint32 UserDataSizeNew = sizeof(FContextSwitchEvent);
+		if (Payload == nullptr ||
+			(Event->UserDataLength != UserDataSizeOld &&
+			 Event->UserDataLength != UserDataSizeNew))
 		{
 			return;
 		}
@@ -173,15 +200,23 @@ void FPlatformEvents::TraceEventCallback(PEVENT_RECORD Event)
 	else if (Opcode == FStackWalkEvent::Type)
 	{
 		const FStackWalkEvent* Payload = (const FStackWalkEvent*)Event->UserData;
-		if (Payload == nullptr || Payload->ProcessId != CurrentProcessId || Event->UserDataLength < sizeof(FStackWalkEvent))
+		if (Payload == nullptr ||
+			Payload->ProcessId != CurrentProcessId ||
+			Event->UserDataLength < sizeof(FStackWalkEvent))
 		{
 			return;
 		}
 
 		uint32 Count = (Event->UserDataLength - sizeof(FStackWalkEvent)) / sizeof(uint64);
 
-		// sometimes stack walk from ETW gives a call-stack that is fully in kernel address space
-		// so if all addresses have a high bit set, then ignore this call stack
+		// Sometimes we get call stack with only one or two entries, which obviously is not very useful.
+		//if (Count <= 2)
+		//{
+		//	return;
+		//}
+
+		// Sometimes stack walk from ETW gives a call-stack that is fully in kernel address space.
+		// So, if all addresses have a high bit set, then ignore this call stack.
 		bool bValid = false;
 		for (uint32 Index = 0; Index < Count; Index++)
 		{
@@ -192,9 +227,7 @@ void FPlatformEvents::TraceEventCallback(PEVENT_RECORD Event)
 				break;
 			}
 		}
-
-		// sometimes we get call stack with only one or two entries, which obviously is not very useful
-		if (bValid && Count > 2)
+		if (bValid)
 		{
 			FPlatformEventsTrace::OutputStackSample(Payload->TimeStamp, Payload->ThreadId, Payload->Stack, Count);
 		}
@@ -218,6 +251,59 @@ FPlatformEvents::FPlatformEvents(uint32 SamplingIntervalUsec)
 FPlatformEvents::~FPlatformEvents()
 {
 	Stop();
+}
+
+/////////////////////////////////////////////////////////////////////
+bool FPlatformEvents::CanEnable(FPlatformEventsTrace::EEventType Event, const TCHAR** OutReason)
+{
+	// In order to control tracing the process must either run under
+	// elevated privileges OR the user has to be member of PERF_LOG_USERS
+	static const TCHAR* ErrProcAccess = TEXT("Cannot access process.");
+	static const TCHAR* ErrProcRights = TEXT("Process does not have privileges to start event tracing.");
+	
+#if PLATFORM_WINDOWS
+	FHandleScope CurrentProcToken;
+	if (!::OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &CurrentProcToken.Handle))
+	{
+		if (OutReason)
+		{
+			*OutReason = ErrProcAccess;
+		}
+		UE_LOG(LogCore, Log, TEXT("Unable to enable platform events: %s"), ErrProcAccess);
+		return false;
+	}
+
+	// Get the elevation token
+	TOKEN_ELEVATION ElevationToken;
+	DWORD ReturnSize = 0;
+	if (!::GetTokenInformation(CurrentProcToken, TokenElevation, &ElevationToken, sizeof(TOKEN_ELEVATION), &ReturnSize))
+	{
+		if (OutReason)
+		{
+			*OutReason = ErrProcAccess;
+		}
+		UE_LOG(LogCore, Log, TEXT("Unable to enable platform events: %s"), ErrProcAccess);
+		return false;
+	}
+	
+	// Check if the user is part of PERF_LOG_USERS
+	// todo: Implement
+
+	if (ElevationToken.TokenIsElevated /* || in perf log users */)
+	{
+		return true;
+	}
+	
+	if (OutReason)
+	{
+		*OutReason = ErrProcRights;
+	}
+	
+	UE_LOG(LogCore, Log, TEXT("Unable to enable platform events: %s"), ErrProcRights);
+	return false;
+#else
+	return true;
+#endif
 }
 
 /////////////////////////////////////////////////////////////////////
@@ -534,7 +620,18 @@ void FPlatformEvents::StopETW()
 
 void FPlatformEventsTrace::Init(uint32 SamplingIntervalUsec)
 {
+	FPlatformEventsTrace::OutputSettings(SamplingIntervalUsec);
+
 	GPlatformEvents = new FPlatformEvents(SamplingIntervalUsec);
+}
+
+bool FPlatformEventsTrace::CanEnable(FPlatformEventsTrace::EEventType Event, const TCHAR** OutReason)
+{
+	if (GPlatformEvents)
+	{
+		return GPlatformEvents->CanEnable(Event, OutReason);
+	}
+	return false;
 }
 
 void FPlatformEventsTrace::Enable(FPlatformEventsTrace::EEventType Event)

@@ -3,12 +3,14 @@
 #pragma once
 
 #include "GameplayTagContainer.h"
-#include "MuCOE/Nodes/CustomizableObjectNodeMesh.h"
+#include "MuCOE/Nodes/CustomizableObjectNodeMeshInterface.h"
 #include "MuCOE/CustomizableObjectEditor_Deprecated.h"
 #include "MuCOE/Nodes/SCustomizableObjectNode.h"
 #include "MuCOE/RemapPins/CustomizableObjectNodeRemapPinsByNameDefaultPin.h"
 
 #include "CustomizableObjectNodeSkeletalMesh.generated.h"
+
+#define UE_API CUSTOMIZABLEOBJECTEDITOR_API
 
 namespace ENodeTitleType { enum Type : int; }
 
@@ -176,8 +178,8 @@ private:
 
 
 
-UCLASS()
-class CUSTOMIZABLEOBJECTEDITOR_API UCustomizableObjectNodeSkeletalMesh : public UCustomizableObjectNodeMesh
+UCLASS(MinimalAPI)
+class UCustomizableObjectNodeSkeletalMesh : public UCustomizableObjectNode, public ICustomizableObjectNodeMeshInterface
 {
 public:
 	GENERATED_BODY()
@@ -214,47 +216,44 @@ public:
 	FGameplayTagContainer AnimationGameplayTags;
 
 	// UObject interface.
-	virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
+	UE_API virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
 	
 	// UEdGraphNode interface
-	virtual FText GetNodeTitle(ENodeTitleType::Type TitleType) const override;
-	virtual FLinearColor GetNodeTitleColor() const override;
-	virtual FText GetTooltipText() const override;
+	UE_API virtual FText GetNodeTitle(ENodeTitleType::Type TitleType) const override;
+	UE_API virtual FLinearColor GetNodeTitleColor() const override;
+	UE_API virtual FText GetTooltipText() const override;
 
 	// UCustomizableObjectNode interface
-	virtual void BackwardsCompatibleFixup(int32 CustomizableObjectCustomVersion) override;
-	virtual void AllocateDefaultPins(UCustomizableObjectNodeRemapPins* RemapPins) override;
-	virtual UCustomizableObjectNodeRemapPins* CreateRemapPinsDefault() const override;
-	virtual bool HasPinViewer() const override;
+	UE_API virtual void BackwardsCompatibleFixup(int32 CustomizableObjectCustomVersion) override;
+	UE_API virtual void AllocateDefaultPins(UCustomizableObjectNodeRemapPins* RemapPins) override;
+	UE_API virtual UCustomizableObjectNodeRemapPins* CreateRemapPinsDefault() const override;
+	UE_API virtual bool HasPinViewer() const override;
 	
 	// UCustomizableObjectNodeMesh interface
-	virtual UTexture2D* FindTextureForPin(const UEdGraphPin* Pin) const override;
-	virtual TArray<UCustomizableObjectLayout*> GetLayouts(const UEdGraphPin& MeshPin) const override;
-	virtual TSoftObjectPtr<UObject> GetMesh() const override;
-	virtual UEdGraphPin* GetMeshPin(int32 LOD, int32 SectionIndex) const override;
-	virtual void GetPinSection(const UEdGraphPin& Pin, int32& OutLODIndex, int32& OutSectionIndex, int32& OutLayoutIndex) const override;
+	UE_API virtual UTexture2D* FindTextureForPin(const UEdGraphPin* Pin) const override;
+	UE_API virtual TArray<UCustomizableObjectLayout*> GetLayouts(const UEdGraphPin& MeshPin) const override;
+	UE_API virtual TSoftObjectPtr<UStreamableRenderAsset> GetMesh() const override;
+	UE_API virtual UEdGraphPin* GetMeshPin(int32 LOD, int32 SectionIndex) const override;
+	UE_API virtual void GetPinSection(const UEdGraphPin& Pin, int32& OutLODIndex, int32& OutSectionIndex) const override;
 
 	// Own interface
 	
 	/** Returns the material associated to the given output pin. */
-	UMaterialInterface* GetMaterialFor(const UEdGraphPin* Pin) const;
-	FSkeletalMaterial* GetSkeletalMaterialFor(const UEdGraphPin& Pin) const;
-	int32 GetSkeletalMaterialIndexFor(const UEdGraphPin& Pin) const;
+	UE_API UMaterialInterface* GetMaterialFor(const UEdGraphPin* Pin) const;
+	UE_API FSkeletalMaterial* GetSkeletalMaterialFor(const UEdGraphPin& Pin) const;
+	UE_API int32 GetSkeletalMaterialIndexFor(const UEdGraphPin& Pin) const;
 
-	const FSkelMeshSection* GetSkeletalMeshSectionFor(const UEdGraphPin& Pin) const;
+	UE_API const FSkelMeshSection* GetSkeletalMeshSectionFor(const UEdGraphPin& Pin) const;
 
 
 	virtual bool ProvidesCustomPinRelevancyTest() const override { return true; }
-	virtual bool IsPinRelevant(const UEdGraphPin* Pin) const override;
+	UE_API virtual bool IsPinRelevant(const UEdGraphPin* Pin) const override;
 
-	virtual bool IsNodeOutDatedAndNeedsRefresh() override;
-	virtual FString GetRefreshMessage() const override;
+	UE_API virtual bool IsNodeOutDatedAndNeedsRefresh() override;
+	UE_API virtual FString GetRefreshMessage() const override;
 
 	// Creates the SGraph Node widget for the thumbnail
-	virtual TSharedPtr<SGraphNode> CreateVisualWidget() override;
-
-	/** Check if lower UV channels pins of the same LOD and Section are also linked to a Layout Node. */
-	bool CheckIsValidLayout(const UEdGraphPin* Pin, int32& LayoutIndex, FString& MaterialName);
+	UE_API virtual TSharedPtr<SGraphNode> CreateVisualWidget() override;
 
 	// Determines if the Node is collapsed or not
 	bool bCollapsed = true;
@@ -263,16 +262,18 @@ public:
 	TWeakPtr< SGraphNodeSkeletalMesh > GraphNodeSkeletalMesh;
 
 private:
-	UMaterialInterface* GetMaterialInterfaceFor(const int32 LODIndex, const int32 MaterialIndex) const;
-	FSkeletalMaterial* GetSkeletalMaterialFor(const int32 LODIndex, const int32 SectionIndex) const;
-	int32 GetSkeletalMaterialIndexFor(const int32 LODIndex, const int32 SectionIndex) const;
+	UE_API UMaterialInterface* GetMaterialInterfaceFor(const int32 LODIndex, const int32 MaterialIndex) const;
+	UE_API FSkeletalMaterial* GetSkeletalMaterialFor(const int32 LODIndex, const int32 SectionIndex) const;
+	UE_API int32 GetSkeletalMaterialIndexFor(const int32 LODIndex, const int32 SectionIndex) const;
 	
-	const FSkelMeshSection* GetSkeletalMeshSectionFor(const int32 LODIndex, const int32 SectionIndex) const;
+	UE_API const FSkelMeshSection* GetSkeletalMeshSectionFor(const int32 LODIndex, const int32 SectionIndex) const;
 
-	void LoadObjects();
+	UE_API void LoadObjects();
 	
 	// Deprecated
 	
 	UPROPERTY()
 	TArray<FCustomizableObjectNodeSkeletalMeshLOD> LODs_DEPRECATED;
 };
+
+#undef UE_API

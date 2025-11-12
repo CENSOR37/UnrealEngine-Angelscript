@@ -4,7 +4,7 @@
 
 #include "uLang/SourceProject/SourceProject.h"
 #include "uLang/SourceProject/IFileSystem.h"
-
+#include "uLang/SourceProject/IndexedSourceText.h"
 
 namespace uLang
 {
@@ -20,7 +20,9 @@ public:
     CSourceFileSnippet(CUTF8String&& FilePath, const TSRef<IFileSystem>& FileSystem)
         : _FilePath(Move(FilePath))
         , _FileSystem(FileSystem)
-    {}
+    {
+        ClearLineIndexCache();
+    }
 
     // This mimics what Unreal allows for package names, except that we allow periods in filenames as well.
     static constexpr char _InvalidSnippetCharacters[] = "\\:*?\"<>|' ,&!~\n\r\t@#";
@@ -42,12 +44,31 @@ public:
 
     operator const CUTF8String&() const { return _FilePath; } // For set/map lookup
 
+    TOptional<SIndexedSourceText> GetIndexedSourceText();
+
+    // DeadLine represents the first line we know is invalid.
+    // Lines before that are still ok for the offset cache.
+    void MarkDirty(int32_t MinDeadLine)
+    {
+        TruncateLineIndexCache(MinDeadLine);
+        _SnippetVersion++; 
+    }
+
+    bool IsSnippetValid(Verse::Vst::Snippet& Snippet) const override { return _SnippetVersion == Snippet._SnippetVersion; }
+    uint64_t GetSourceVersion() const override { return _SnippetVersion; }
+
 private:
-    CUTF8String            _FilePath;     // Path on disk
-    TOptional<CUTF8String> _ModifiedText; // Version of the file content that was edited in memory, if exists
+    void ClearLineIndexCache() { _LineIndexCache.SetNumZeroed(1, false); }
+    void TruncateLineIndexCache(int32_t DeadLine) { DeadLine = std::max(DeadLine, 1); if (DeadLine < _LineIndexCache.Num()) _LineIndexCache.SetNum(DeadLine, false); }
+
+    CUTF8String            _FilePath;              // Path on disk
+    TOptional<CUTF8String> _ModifiedText;          // Version of the file content that was edited in memory, if exists
     TSRef<IFileSystem>     _FileSystem;
 
     TOptional<TSRef<Verse::Vst::Snippet>> _Vst;
+    uint64_t               _SnippetVersion = 1;    // This is analogous to the LSP file version, but not the same thing. The protocol doesn't version file changes to closed files
+
+    TArray<int64_t>        _LineIndexCache;        // File offset cache for each line in the file. 
 };
 
 /**
@@ -128,7 +149,7 @@ public:
     /**
      * This ctor will create vproject given the path and packages
      */
-    VERSECOMPILER_API CSourceFileProject(const CUTF8String& Name, const TSRef<IFileSystem>& FileSystem, const TArray<SPackageDesc>& Packages, const TSRef<CDiagnostics>& Diagnostics);
+    VERSECOMPILER_API CSourceFileProject(const CUTF8String& Name, const TSRef<IFileSystem>& FileSystem, const TArray<SPackageDesc>& Packages, const TSRef<CDiagnostics>& Diagnostics, const bool bValkyrieSource);
 
     virtual const CUTF8String& GetFilePath() const override { return _FilePath; }
 

@@ -13,6 +13,7 @@
 #endif
 
 class FMenuBuilder;
+class FToolBarBuilder;
 
 namespace TraceServices { class IAnalysisSession; }
 namespace UE::Insights { class FFilterConfigurator; }
@@ -23,6 +24,19 @@ namespace UE::Insights::Timing
 class ITimingViewSession;
 
 extern TRACEINSIGHTS_API const FName TimingViewExtenderFeatureName;
+
+struct FTimingViewExtenderTickParams
+{
+	FTimingViewExtenderTickParams(ITimingViewSession& InSession, const TraceServices::IAnalysisSession* InAnalysisSession)
+		: Session(InSession)
+		, AnalysisSession(InAnalysisSession)
+	{}
+
+	ITimingViewSession& Session;
+	const TraceServices::IAnalysisSession* AnalysisSession;
+	double CurrentTime;
+	float DeltaTime;
+};
 
 class ITimingViewExtender : public IModularFeature
 {
@@ -36,7 +50,11 @@ public:
 	virtual void OnEndSession(ITimingViewSession& InSession) = 0;
 
 	/** Called each frame. If any new tracks are created they can be added via ITimingViewSession::Add*Track() */
-	virtual void Tick(ITimingViewSession& InSession, const TraceServices::IAnalysisSession& InAnalysisSession) = 0;
+	UE_DEPRECATED(5.7, "Use newer Tick overload taking TimingViewExtenderTickParams. Be advised that one can be called with a null AnalysisSession.")
+	virtual void Tick(ITimingViewSession& InSession, const TraceServices::IAnalysisSession& InAnalysisSession) {};
+
+	/** Called each frame. If any new tracks are created they can be added via ITimingViewSession::Add*Track() */
+	virtual void Tick(const FTimingViewExtenderTickParams& Params) {};
 
 	/** Extension hook for the 'CPU Tracks Filter' menu */
 	virtual void ExtendCpuTracksFilterMenu(ITimingViewSession& InSession, FMenuBuilder& InMenuBuilder) {}
@@ -53,6 +71,9 @@ public:
 
 	/** Allows extender to add filters to the Quick Find widget. */
 	virtual void AddQuickFindFilters(TSharedPtr<FFilterConfigurator> FilterConfigurator) {}
+
+	/** Allows extender to add functionality to the menu toolbars. */
+	virtual void ExtendMenuToolbars(ITimingViewSession& InSession, FToolBarBuilder& LeftToolbar, FToolBarBuilder& RightToolbar) {}
 };
 
 } // namespace UE::Insights::Timing

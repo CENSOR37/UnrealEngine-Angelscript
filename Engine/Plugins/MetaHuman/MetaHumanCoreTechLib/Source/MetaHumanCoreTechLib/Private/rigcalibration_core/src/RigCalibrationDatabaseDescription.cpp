@@ -263,52 +263,19 @@ bool RigCalibrationDatabaseDescription::Load(const std::string& inputFile, bool 
     else
     {
         LOG_INFO("Pca model database description does not contain neutral_fitting_configuration.");
-    }
-
-    if (json.Contains("neck_deformations"))
-    {
-        const JsonElement& jsonNeckDefConfig = json["neck_deformations"];
-
-        std::filesystem::path ref_dna = makeAbsolute(jsonNeckDefConfig["ref_dna"].String());
-        if (std::filesystem::exists(ref_dna)) {
-            m_neckDeformationRefDna = ref_dna.string();
-        }
-        else {
-            LOG_INFO("Ref dna path doesn't exist or is not valid: {}", ref_dna.string());
-        }
-
-        std::filesystem::path ref_rdf = makeAbsolute(jsonNeckDefConfig["ref_rdf"].String());
-        if (std::filesystem::exists(ref_rdf))
-        {
-            m_neckDeformationRefRdf = ref_rdf.string();
-        }
-        else {
-            LOG_INFO("Ref RDF file path doesn't exist or is not valid: {}", ref_rdf.string());
-        }
-
-        if (jsonNeckDefConfig["joint_names"].Array().size() != 0) {
-            m_neckDeformationDefaultJointNames.clear();
-
-            for (const auto& item : jsonNeckDefConfig["joint_names"].Array()) {
-                m_neckDeformationDefaultJointNames.push_back(item.Get<std::string>());
-            }
-        }
-        else {
-            LOG_INFO("No joint names found, using default neck_01, neck_02, head");
-        }
-    }
+    }   
 
     return true;
 }
 
-const std::string& RigCalibrationDatabaseDescription::GetRigDefinitionFilePath(bool rbf) const
+const std::string& RigCalibrationDatabaseDescription::GetRigDefinitionFilePath(bool withoutRbf) const
 {
-    return rbf ? m_rigDefinitionPath[1] : m_rigDefinitionPath[0];
+    return withoutRbf ? m_rigDefinitionPath[1] : m_rigDefinitionPath[0];
 }
 
-const std::string& RigCalibrationDatabaseDescription::GetArchetypeDnaFilePath(bool rbf) const
+const std::string& RigCalibrationDatabaseDescription::GetArchetypeDnaFilePath(bool withoutRbf) const
 {
-    return rbf ? m_archetypeDnaPath[1] : m_archetypeDnaPath[0];
+    return withoutRbf ? m_archetypeDnaPath[1] : m_archetypeDnaPath[0];
 }
 
 CARBON_NAMESPACE_END(TITAN_NAMESPACE)

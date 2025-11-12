@@ -9,7 +9,7 @@
 #include "Containers/Array.h"
 #include "Containers/UnrealString.h"
 #include "CoreTypes.h"
-#include "GenericPlatform/GenericPlatformProcess.h" // IWYU pragma: export
+#include "PosixOS/PosixOSPlatformProcess.h" // IWYU pragma: export
 #include "HAL/PlatformMisc.h"
 #include "Misc/AssertionMacros.h"
 #include "Unix/UnixSystemIncludes.h" // IWYU pragma: export
@@ -20,7 +20,7 @@ class Error;
 struct FProcState
 {
 	/** Default constructor. */
-	FORCEINLINE FProcState()
+	inline FProcState()
 		:	ProcessId(0)
 		,	bIsRunning(false)
 		,	bHasBeenWaitedFor(false)
@@ -36,7 +36,7 @@ struct FProcState
 	~FProcState();
 
 	/** Getter for process id */
-	FORCEINLINE pid_t GetProcessId() const
+	UE_FORCEINLINE_HINT pid_t GetProcessId() const
 	{
 		return ProcessId;
 	}
@@ -68,7 +68,7 @@ protected:  // the below is not a public API!
 	// FProcState should not be copyable since it breeds problems (e.g. one copy could have wait()ed, but another would not know it)
 
 	/** Copy constructor - should not be publicly accessible */
-	FORCEINLINE FProcState(const FProcState& Other)
+	inline FProcState(const FProcState& Other)
 		:	ProcessId(Other.ProcessId)
 		,	bIsRunning(Other.bIsRunning)  // assume it is
 		,	bHasBeenWaitedFor(Other.bHasBeenWaitedFor)
@@ -79,7 +79,7 @@ protected:  // the below is not a public API!
 	}
 
 	/** Assignment operator - should not be publicly accessible */
-	FORCEINLINE FProcState& operator=(const FProcState& Other)
+	inline FProcState& operator=(const FProcState& Other)
 	{
 		checkf(false, TEXT("FProcState should not be copied"));
 		return *this;
@@ -118,7 +118,7 @@ struct FProcHandle
 	  */
 	pid_t				OpenedPid;
 
-	FProcHandle()
+	constexpr FProcHandle()
 	:	ProcInfo(nullptr), OpenedPid(-1)
 	{
 	}
@@ -134,26 +134,26 @@ struct FProcHandle
 	}
 
 	/** Accessors. */
-	FORCEINLINE pid_t Get() const
+	UE_FORCEINLINE_HINT pid_t Get() const
 	{
 		return ProcInfo ? ProcInfo->GetProcessId() : OpenedPid;
 	}
 
 	/** Resets the handle to invalid */
-	FORCEINLINE void Reset()
+	inline void Reset()
 	{
 		ProcInfo = nullptr;
 		OpenedPid = -1;
 	}
 
 	/** Checks the validity of handle */
-	FORCEINLINE bool IsValid() const
+	UE_FORCEINLINE_HINT bool IsValid() const
 	{
 		return ProcInfo != nullptr || OpenedPid != -1;
 	}
 
 	// the below is not part of FProcHandle API and is specific to Unix implementation
-	FORCEINLINE FProcState* GetProcessInfo() const
+	UE_FORCEINLINE_HINT FProcState* GetProcessInfo() const
 	{
 		return ProcInfo;
 	}
@@ -168,7 +168,7 @@ struct FPipeHandle
 	{
 	}
 
-	~FPipeHandle();
+	CORE_API ~FPipeHandle();
 
 	/**
 	 * Reads until EOF.
@@ -205,7 +205,7 @@ protected:
 /**
  * Unix implementation of the Process OS functions
  */
-struct FUnixPlatformProcess : public FGenericPlatformProcess
+struct FUnixPlatformProcess : public FPosixOSPlatformProcess
 {
 	struct FProcEnumInfo;
 
@@ -294,7 +294,8 @@ struct FUnixPlatformProcess : public FGenericPlatformProcess
 	static CORE_API bool CanLaunchURL(const TCHAR* URL);
 	static CORE_API void LaunchURL(const TCHAR* URL, const TCHAR* Parms, FString* Error);
 	static CORE_API FProcHandle CreateProc(const TCHAR* URL, const TCHAR* Parms, bool bLaunchDetached, bool bLaunchHidden, bool bLaunchReallyHidden, uint32* OutProcessID, int32 PriorityModifier, const TCHAR* OptionalWorkingDirectory, void* PipeWriteChild, void* PipeReadChild = nullptr);
-	static CORE_API FProcHandle CreateProc(const TCHAR* URL, const TCHAR* Parms, bool bLaunchDetached, bool bLaunchHidden, bool bLaunchReallyHidden, uint32* OutProcessID, int32 PriorityModifier, const TCHAR* OptionalWorkingDirectory, void* PipeWriteChild, void* PipeReadChild , void* PipeStdErrChild);
+	static CORE_API FProcHandle CreateProc(const TCHAR* URL, const TCHAR* Parms, bool bLaunchDetached, bool bLaunchHidden, bool bLaunchReallyHidden, uint32* OutProcessID, int32 PriorityModifier, const TCHAR* OptionalWorkingDirectory, void* PipeWriteChild, void* PipeReadChild, void* PipeStdErrChild);
+	static CORE_API TTuple<FProcHandle, UE::HAL::EProcessId> CreateProc(const UE::HAL::FProcessStartInfo& StartInfo);
 	static CORE_API FProcHandle OpenProcess(uint32 ProcessID);
 	static CORE_API bool IsProcRunning( FProcHandle & ProcessHandle );
 	static CORE_API void WaitForProc( FProcHandle & ProcessHandle );
@@ -310,17 +311,12 @@ struct FUnixPlatformProcess : public FGenericPlatformProcess
 	static CORE_API bool ExecProcess(const TCHAR* URL, const TCHAR* Params, int32* OutReturnCode, FString* OutStdOut, FString* OutStdErr, const TCHAR* OptionalWorkingDirectory = NULL, bool bShouldEndWithParentProcess = false);
 	static CORE_API void ExploreFolder( const TCHAR* FilePath );
 	static CORE_API bool LaunchFileInDefaultExternalApplication( const TCHAR* FileName, const TCHAR* Parms = NULL, ELaunchVerb::Type Verb = ELaunchVerb::Open, bool bPromptToOpenOnFailure = true);
-	static CORE_API bool IsFirstInstance();
 	static CORE_API void OnChildEndFramePostFork();
 	static CORE_API int32 TranslateThreadPriority(EThreadPriority Priority);
 	static CORE_API void SetThreadNiceValue( uint32_t ThreadId, int32 NiceValue );
 	static CORE_API void SetThreadPriority( EThreadPriority NewPriority );
 	static CORE_API bool GetPerFrameProcessorUsage(uint32 ProcessId, float& ProcessUsageFraction, float& IdleUsageFraction);
 
-	/**
-	 * @brief Releases locks that we held for IsFirstInstance check
-	 */
-	static CORE_API void CeaseBeingFirstInstance();
 
 	/**
 	 * @brief Returns user home directory (i.e. $HOME).
@@ -328,4 +324,7 @@ struct FUnixPlatformProcess : public FGenericPlatformProcess
 	 * Like other directory functions, cannot return nullptr!
 	 */
 	static CORE_API const TCHAR* UserHomeDir();
+
+private:
+	static FProcHandle CreateProcInternal(const TCHAR* URL, const TCHAR* Parms, bool bLaunchDetached, bool bLaunchHidden, bool bLaunchReallyHidden, uint32* OutProcessID, int32 PriorityModifier, const TCHAR* OptionalWorkingDirectory, void* PipeWriteChild, void* PipeReadChild, void* PipeStdErrChild, bool bInheritHandles);
 };

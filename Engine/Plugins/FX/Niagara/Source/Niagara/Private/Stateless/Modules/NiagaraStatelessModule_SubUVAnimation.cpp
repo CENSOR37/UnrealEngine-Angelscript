@@ -6,6 +6,8 @@
 #include "Stateless/NiagaraStatelessModuleShaderParameters.h"
 #include "Stateless/NiagaraStatelessParticleSimContext.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(NiagaraStatelessModule_SubUVAnimation)
+
 namespace NSMSubUVAnimationPrivate
 {
 	using FParameters = NiagaraStateless::FSubUVAnimationModule_ShaderParameters;
@@ -162,7 +164,12 @@ void UNiagaraStatelessModule_SubUVAnimation::SetShaderParameters(const FNiagaraS
 
 
 #if WITH_EDITORONLY_DATA
-void UNiagaraStatelessModule_SubUVAnimation::GetOutputVariables(TArray<FNiagaraVariableBase>& OutVariables) const
+const TCHAR* UNiagaraStatelessModule_SubUVAnimation::GetShaderTemplatePath() const
+{
+	return TEXT("/Plugin/FX/Niagara/Private/Stateless/Modules/NiagaraStatelessModule_SubUVAnimation.ush");
+}
+
+void UNiagaraStatelessModule_SubUVAnimation::GetOutputVariables(TArray<FNiagaraVariableBase>& OutVariables, EVariableFilter Filter) const
 {
 	const FNiagaraStatelessGlobals& StatelessGlobals = FNiagaraStatelessGlobals::Get();
 	OutVariables.AddUnique(StatelessGlobals.SubImageIndexVariable);

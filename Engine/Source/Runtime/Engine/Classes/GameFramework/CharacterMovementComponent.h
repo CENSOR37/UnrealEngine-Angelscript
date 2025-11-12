@@ -253,10 +253,20 @@ public:
 	UPROPERTY(Category="Character Movement: Walking", EditAnywhere, BlueprintReadWrite, meta=(ClampMin="0", UIMin="0"))
 	float GroundFriction;
 
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+	/**
+	* An extra scaling factor on the impact physics force applied to pushing object when the component is doing substepping 
+	*/
+	float PhysicsForceSubsteppingFactor = 1.0f;
+#endif
+	
+
 	/** Saved location of object we are standing on, for UpdateBasedMovement() to determine if base moved in the last frame, and therefore pawn needs an update. */
+	UPROPERTY(Transient)
 	FQuat OldBaseQuat;
 
 	/** Saved location of object we are standing on, for UpdateBasedMovement() to determine if base moved in the last frame, and therefore pawn needs an update. */
+	UPROPERTY(Transient)
 	FVector OldBaseLocation;
 
 	/** The maximum ground speed when walking. Also determines maximum lateral speed when falling. */
@@ -712,7 +722,7 @@ public:
 	FVector GetLastUpdateVelocity() const { return LastUpdateVelocity; }
 
 	/** Get the value of ServerLastTransformUpdateTimeStamp. */
-	FORCEINLINE float GetServerLastTransformUpdateTimeStamp() const { return ServerLastTransformUpdateTimeStamp;  }
+	inline float GetServerLastTransformUpdateTimeStamp() const { return ServerLastTransformUpdateTimeStamp;  }
 
 	/**
 	 * Compute remaining time step given remaining time and current iterations.
@@ -1086,7 +1096,11 @@ protected:
 
 	/** Whether to raycast to underlying geometry to better conform navmesh-walking characters */
 	UPROPERTY(Category="Character Movement: NavMesh Movement", EditAnywhere, BlueprintReadOnly)
-	uint8 bProjectNavMeshWalking : 1;
+	uint8 bProjectNavMeshWalking : 1 = false;
+
+	/** Should we attempt to slide along a navmesh instead of projecting a point on the navmesh and moving to that */
+	UPROPERTY(Category="Character Movement: NavMesh Movement", EditAnywhere, BlueprintReadWrite)
+	uint8 bSlideAlongNavMeshEdge : 1 = false;
 
 	/** Use both WorldStatic and WorldDynamic channels for NavWalking geometry conforming */
 	UPROPERTY(Category = "Character Movement: NavMesh Movement", EditAnywhere, BlueprintReadOnly, AdvancedDisplay)
@@ -1590,6 +1604,9 @@ public:
 	/** Update the character state in PerformMovement after the position change. Some rotation updates happen after this. */
 	ENGINE_API virtual void UpdateCharacterStateAfterMovement(float DeltaSeconds);
 
+	/** Give one final chance to update the velocity right before doing the actual position change. */
+	virtual void UpdateVelocityBeforeMovement(float DeltaSeconds) {}
+
 	/** 
 	 * Handle start swimming functionality
 	 * @param OldLocation - Location on last tick
@@ -1900,7 +1917,7 @@ public:
 	ENGINE_API virtual bool IsWalkable(const FHitResult& Hit) const;
 
 	/** Get the max angle in degrees of a walkable surface for the character. */
-	FORCEINLINE float GetWalkableFloorAngle() const { return WalkableFloorAngle; }
+	inline float GetWalkableFloorAngle() const { return WalkableFloorAngle; }
 
 	/** Get the max angle in degrees of a walkable surface for the character. */
 	UFUNCTION(BlueprintCallable, Category="Pawn|Components|CharacterMovement", meta=(DisplayName = "GetWalkableFloorAngle", ScriptName = "GetWalkableFloorAngle"))
@@ -1911,7 +1928,7 @@ public:
 	ENGINE_API void SetWalkableFloorAngle(float InWalkableFloorAngle);
 
 	/** Get the Z component of the normal of the steepest walkable surface for the character. Any lower than this and it is not walkable. */
-	FORCEINLINE float GetWalkableFloorZ() const { return WalkableFloorZ; }
+	inline float GetWalkableFloorZ() const { return WalkableFloorZ; }
 
 	/** Get the Z component of the normal of the steepest walkable surface for the character. Any lower than this and it is not walkable. */
 	UFUNCTION(BlueprintCallable, Category="Pawn|Components|CharacterMovement", meta=(DisplayName = "GetWalkableFloorZ", ScriptName = "GetWalkableFloorZ"))
@@ -2867,17 +2884,17 @@ public:
 };
 
 
-FORCEINLINE ACharacter* UCharacterMovementComponent::GetCharacterOwner() const
+inline ACharacter* UCharacterMovementComponent::GetCharacterOwner() const
 {
 	return CharacterOwner;
 }
 
-FORCEINLINE_DEBUGGABLE bool UCharacterMovementComponent::IsWalking() const
+inline bool UCharacterMovementComponent::IsWalking() const
 {
 	return IsMovingOnGround();
 }
 
-FORCEINLINE uint32 UCharacterMovementComponent::PackYawAndPitchTo32(const float Yaw, const float Pitch)
+inline uint32 UCharacterMovementComponent::PackYawAndPitchTo32(const float Yaw, const float Pitch)
 {
 	const uint32 YawShort = FRotator::CompressAxisToShort(Yaw);
 	const uint32 PitchShort = FRotator::CompressAxisToShort(Pitch);
@@ -3255,6 +3272,8 @@ public:
 
 	/** Returns base time delta to use for a ServerMove, default calculation (no time discrepancy resolution) */
 	ENGINE_API float GetBaseServerMoveDeltaTime(float ClientTimeStamp, float ActorTimeDilation) const;
+
+	ENGINE_API virtual void Serialize(FArchive& Archive);
 
 };
 

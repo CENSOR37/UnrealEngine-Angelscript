@@ -9,6 +9,7 @@
 #include "EntitySystem/MovieSceneInitialValueCache.h"
 #include "EntitySystem/MovieScenePropertyRegistry.h"
 #include "EntitySystem/MovieSceneSequenceInstanceHandle.h"
+#include "EntitySystem/MovieSceneVariantPropertyTypeIndex.h"
 #include "Evaluation/Blending/MovieSceneBlendType.h"
 #include "Evaluation/IMovieSceneEvaluationHook.h"
 #include "Misc/Guid.h"
@@ -54,6 +55,7 @@ struct FMovieSceneFloatChannel;
 struct FMovieSceneIntegerChannel;
 struct FMovieSceneObjectPathChannel;
 struct FMovieSceneStringChannel;
+struct FMovieSceneTextChannel;
 struct FMovieScenePropertyBinding;
 
 
@@ -213,6 +215,22 @@ struct FSourceStringChannel
 	{}
 
 	const FMovieSceneStringChannel* Source;
+};
+
+/**
+ * The component data for evaluating a text channel
+ */
+struct FSourceTextChannel
+{
+	FSourceTextChannel()
+		: Source(nullptr)
+	{}
+
+	FSourceTextChannel(const FMovieSceneTextChannel* InSource)
+		: Source(InSource)
+	{}
+
+	const FMovieSceneTextChannel* Source;
 };
 
 struct FEvaluationHookFlags
@@ -641,10 +659,10 @@ public:
 	TComponentTypeID<FSourceIntegerChannel> IntegerChannel;
 
 	// An integer representing the output of an integer track or channel
-	TComponentTypeID<int32> IntegerResult;
+	TComponentTypeID<int64> IntegerResult;
 
 	// An integer representing the base value for the integer channel for the purposes of "additive from base" blending.
-	TComponentTypeID<int32> BaseInteger;
+	TComponentTypeID<int64> BaseInteger;
 
 	// An FMovieSceneBoolChannel
 	TComponentTypeID<FSourceBoolChannel> BoolChannel;
@@ -657,6 +675,9 @@ public:
 
 	// An FMovieSceneStringChannel
 	TComponentTypeID<FSourceStringChannel> StringChannel;
+
+	// An FMovieSceneTextChannel
+	TComponentTypeID<FSourceTextChannel> TextChannel;
 
 	// A cached interpolation structure relating to either float channels or double channels
 	TComponentTypeID<Interpolation::FCachedInterpolation> CachedInterpolation[9];
@@ -684,6 +705,9 @@ public:
 
 	// The result of an evaluated FMovieSceneStringChannel
 	TComponentTypeID<FString> StringResult;
+
+	// Result of an evaluated FMovieSceneTextChannel
+	TComponentTypeID<FText> TextResult;
 
 	// The result of an evaluated FMovieSceneObjectPathChannel
 	TComponentTypeID<FObjectComponent> ObjectResult;
@@ -734,6 +758,16 @@ public:
 
 	// A property binding that supports setters and notifications
 	TComponentTypeID<TSharedPtr<FTrackInstancePropertyBindings>> SlowProperty;
+
+	/**
+	 * Specifies an index that uniquely identifies the variant type of a property component by its position in
+	 *     either the compile-time list of variant types, or the dynamic list of variants registered at runtime.
+	 * 
+	 * For example: A TDynamicVariantPropertyTraits<FMyIntermediateType, double, float, int, int64> with 2 runtime-registered
+	 *              variants (FFloat16, and FFloat8) will represent the variants with the following indices:
+	 *              double: 0, float: 1, int: 2, int64: 3, FFloat16: 4, and; FFloat8: 5
+	 */
+	TComponentTypeID<FVariantPropertyTypeIndex> VariantPropertyTypeIndex;
 
 	struct
 	{
@@ -808,7 +842,7 @@ public:
 
 	static MOVIESCENE_API FBuiltInComponentTypes* Get();
 
-	FORCEINLINE static bool IsBoundObjectGarbage(UObject* InObject)
+	inline static bool IsBoundObjectGarbage(UObject* InObject)
 	{
 		return InObject == nullptr || !IsValidChecked(InObject) || InObject->IsUnreachable();
 	}

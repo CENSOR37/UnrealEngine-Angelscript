@@ -4,6 +4,7 @@
 
 #include "AssetRegistry/AssetData.h"
 #include "AssetRegistry/AssetRegistryModule.h"
+#include "InterchangeAssetImportData.h"
 #include "InterchangeGenericTexturePipeline.h"
 #include "InterchangeManager.h"
 #include "InterchangeMaterialDefinitions.h"
@@ -11,6 +12,7 @@
 #include "InterchangeMaterialInstanceNode.h"
 #include "InterchangeMaterialReferenceNode.h"
 #include "InterchangePipelineLog.h"
+#include "InterchangeSceneImportAsset.h"
 #include "InterchangeShaderGraphNode.h"
 #include "InterchangeSourceData.h"
 #include "InterchangeSparseVolumeTexturePipeline.h"
@@ -22,6 +24,7 @@
 #include "InterchangeTextureCubeNode.h"
 #include "InterchangeTextureFactoryNode.h"
 #include "InterchangeTextureNode.h"
+#include "InterchangeVolumeTextureNode.h"
 #include "Materials/Material.h"
 #include "Materials/MaterialExpressionAdd.h"
 #include "Materials/MaterialExpressionComponentMask.h"
@@ -38,6 +41,7 @@
 #include "Materials/MaterialExpressionRotator.h"
 #include "Materials/MaterialExpressionScalarParameter.h"
 #include "Materials/MaterialExpressionSine.h"
+#include "Materials/MaterialExpressionSparseVolumeTextureSample.h"
 #include "Materials/MaterialExpressionStaticBoolParameter.h"
 #include "Materials/MaterialExpressionSubstrate.h"
 #include "Materials/MaterialExpressionSwitch.h"
@@ -55,7 +59,6 @@
 #include "Materials/MaterialExpressionVectorParameter.h"
 #include "Materials/MaterialInstanceConstant.h"
 #include "Materials/MaterialInstanceDynamic.h"
-#include "MaterialX/MaterialExpressions/MaterialExpressionSwizzle.h"
 #include "MaterialX/MaterialExpressions/MaterialExpressionTextureSampleParameterBlur.h"
 #include "Misc/CoreMisc.h"
 #include "Misc/PackageName.h"
@@ -183,6 +186,9 @@ namespace UE::Interchange::InterchangeGenericMaterialPipeline::Private
 		const FName MaterialFunctionMemberName = GET_MEMBER_NAME_CHECKED(UMaterialExpressionMaterialFunctionCall, MaterialFunction);
 		UClass* CustomExpressionClass = UMaterialExpressionMaterialFunctionCall::StaticClass();
 
+		// load the material function in the Game Thread to avoid any potential crash in the Material Factory
+		FSoftObjectPath{ MaterialFunctionPath }.TryLoad();
+
 		FunctionCallExpression.SetCustomExpressionClassName(CustomExpressionClass->GetName());
 
 		FunctionCallExpression.AddStringAttribute(MaterialFunctionMemberName.ToString(), MaterialFunctionPath);
@@ -271,12 +277,11 @@ namespace UE::Interchange::InterchangeGenericMaterialPipeline::Private
 		}
 
 		//Search in memory
-		constexpr bool bExactClass = false;
 		UMaterialInterface* FoundMaterial = nullptr;
 		//We search only in memory for search in local folder.
 		if (SearchLocation == EInterchangeMaterialSearchLocation::Local)
 		{
-			FoundMaterial = FindObject<UMaterialInterface>(nullptr, *MaterialFullName, bExactClass);
+			FoundMaterial = FindObject<UMaterialInterface>(nullptr, *MaterialFullName, EFindObjectFlags::None);
 			if(FoundMaterial)
 			{
 				//Make sure the path of the material in memory is local
@@ -1007,6 +1012,11 @@ void UInterchangeGenericMaterialPipeline::ExecutePipeline(UInterchangeBaseNodeCo
 		const UClass* MaterialClass = (EditorUtilities && EditorUtilities->IsRuntimeOrPIE()) ? UMaterialInstanceDynamic::StaticClass() : UMaterialInstanceConstant::StaticClass();
 		MaterialFactoryNode->SetCustomInstanceClassName(MaterialClass->GetPathName());
 
+		if (EBlendMode BlendMode; MaterialNode->GetCustomBlendMode(reinterpret_cast<int&>(BlendMode)))
+		{
+			MaterialFactoryNode->SetCustomBlendMode(BlendMode);
+		}
+
 		UE::Interchange::InterchangeGenericMaterialPipeline::Private::AddSpecularProfileToFactoryNode(MaterialNode, MaterialFactoryNode, BaseNodeContainer);
 
 		TArray<FString> Inputs;
@@ -1102,22 +1112,44 @@ void UInterchangeGenericMaterialPipeline::ExecutePipeline(UInterchangeBaseNodeCo
 		FString MaterialName = BaseMaterialFactoryNode->GetDisplayLabel();
 		if (UMaterialInterface* ExistingMaterial = FindExistingMaterialFromSearchLocation(MaterialName, ContentBasePath, SearchLocation))
 		{
+			// Add the search location to notify other pipelines what to do about assets.
+			BaseMaterialFactoryNode->AddInt32Attribute(TEXT("SearchLocation"), int32(SearchLocation));
 			BaseMaterialFactoryNode->SetCustomReferenceObject(ExistingMaterial);
+
+			const bool bIsReimport = CacheContextParam.ReimportAsset != nullptr;
 
 			// We're reimporting the existing material we found: Enable the factory node if we can.
 			// TODO: Can this potentially lead to issues, since the existing material to reimport is discovered by name and search location?
-			if (CacheContextParam.ReimportAsset && CacheContextParam.ReimportAsset == ExistingMaterial)
+			if (bIsReimport && CacheContextParam.ReimportAsset == ExistingMaterial)
 			{
 				const bool bIsMaterial = BaseMaterialFactoryNode->IsA<UInterchangeMaterialFactoryNode>()
 											&& ExistingMaterial->IsA<UMaterial>();
 
 				const bool bIsMaterialinstance = BaseMaterialFactoryNode->IsA<UInterchangeMaterialInstanceFactoryNode>()
-													&& ExistingMaterial->IsA<UMaterialInstance>();
+					&& ExistingMaterial->IsA<UMaterialInstance>();
+
 
 				// Reimport can only be done on material instances
 				bEnableFactoryNode = !bIsMaterial && bIsMaterialinstance;
 			}
-			// Found an existing material on the search location during an import --> Just use it as-is
+#if WITH_EDITORONLY_DATA
+			// This is a scene reimport of a material instance
+			// check whether or not it is a reimport of the current material instance factory node 
+			else if (bIsReimport && CacheContextParam.ReimportAsset->IsA<UInterchangeSceneImportAsset>() && ExistingMaterial->IsA<UMaterialInstance>())
+			{
+				// Skip it if it is not a reimport of the current material instance factory node
+				bEnableFactoryNode = false;
+
+				if (const UInterchangeAssetImportData* AssetImportData = Cast<UInterchangeAssetImportData>(ExistingMaterial->AssetImportData))
+				{
+					const UInterchangeSceneImportAsset* SceneImportAsset = Cast<UInterchangeSceneImportAsset>(CacheContextParam.ReimportAsset);
+					if (SceneImportAsset->AssetImportData)
+					{
+						bEnableFactoryNode = AssetImportData->GetFirstFilename().Equals(SceneImportAsset->AssetImportData->GetFirstFilename());
+					}
+				}
+			}
+#endif
 			else
 			{
 				// Disabling the factory node here is important so that we don't overwrite the existing asset.
@@ -2236,13 +2268,17 @@ void UInterchangeGenericMaterialPipeline::HandleTextureSampleNode(const UInterch
 		{
 			ExpressionClassName = UMaterialExpressionTextureSampleParameter2DArray::StaticClass()->GetName();
 		}
-		else if(TextureNode->IsA<UInterchangeTextureBlurNode>())
+		else if (TextureNode->IsA<UInterchangeTextureBlurNode>())
 		{
 			ExpressionClassName = UMaterialExpressionMaterialXTextureSampleParameterBlur::StaticClass()->GetName();
 		}
 		else if (TextureNode->IsA<UInterchangeTexture2DNode>())
 		{
 			ExpressionClassName = UMaterialExpressionTextureSampleParameter2D::StaticClass()->GetName();
+		}
+		else if (TextureNode->IsA<UInterchangeVolumeTextureNode>())
+		{
+			ExpressionClassName = UMaterialExpressionSparseVolumeTextureSampleParameter::StaticClass()->GetName();
 		}
 		else
 		{
@@ -2895,29 +2931,6 @@ void UInterchangeGenericMaterialPipeline::HandleVectorNoiseNode(const UInterchan
 	}
 }
 
-void UInterchangeGenericMaterialPipeline::HandleSwizzleNode(const UInterchangeShaderNode* ShaderNode, UInterchangeBaseMaterialFactoryNode* MaterialFactoryNode, UInterchangeMaterialExpressionFactoryNode* SwizzleFactoryNode)
-{
-	using namespace UE::Interchange::Materials::Standard::Nodes;
-	SwizzleFactoryNode->SetCustomExpressionClassName(UMaterialExpressionMaterialXSwizzle::StaticClass()->GetName());
-	// Input
-	{
-		TTuple<UInterchangeMaterialExpressionFactoryNode*, FString> InputExpression =
-			CreateMaterialExpressionForInput(MaterialFactoryNode, ShaderNode, Swizzle::Inputs::Input.ToString(), SwizzleFactoryNode->GetUniqueID());
-		if(InputExpression.Get<0>())
-		{
-			UInterchangeShaderPortsAPI::ConnectOuputToInputByName(SwizzleFactoryNode, GET_MEMBER_NAME_CHECKED(UMaterialExpressionMaterialXSwizzle, Input).ToString(),
-																  InputExpression.Get<0>()->GetUniqueID(), InputExpression.Get<1>());
-		}
-	}
-	// Channels
-	if(FString Channels; ShaderNode->GetStringAttribute(Swizzle::Attributes::Channels.ToString(), Channels))
-	{
-		const FName ChannelsMemberName = GET_MEMBER_NAME_CHECKED(UMaterialExpressionMaterialXSwizzle, Channels);
-		SwizzleFactoryNode->AddStringAttribute(ChannelsMemberName.ToString(), Channels);
-		SwizzleFactoryNode->AddApplyAndFillDelegates<FString>(ChannelsMemberName.ToString(), UMaterialExpressionMaterialXSwizzle::StaticClass(), ChannelsMemberName);
-	}
-}
-
 void UInterchangeGenericMaterialPipeline::HandleSwitchNode(const UInterchangeShaderNode* ShaderNode, UInterchangeBaseMaterialFactoryNode* MaterialFactoryNode, UInterchangeMaterialExpressionFactoryNode* SwitchFactoryNode)
 {
 	using namespace UE::Interchange::Materials::Standard::Nodes;
@@ -3178,10 +3191,6 @@ UInterchangeMaterialExpressionFactoryNode* UInterchangeGenericMaterialPipeline::
 	else if (*ShaderType == Nodes::Switch::Name)
 	{
 		HandleSwitchNode(ShaderNode, MaterialFactoryNode, MaterialExpression);
-	}
-	else if(*ShaderType == Nodes::Swizzle::Name)
-	{
-		HandleSwizzleNode(ShaderNode, MaterialFactoryNode, MaterialExpression);
 	}
 	else if (*ShaderType == Nodes::TextureCoordinate::Name)
 	{

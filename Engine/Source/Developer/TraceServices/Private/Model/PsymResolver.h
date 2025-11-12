@@ -12,6 +12,8 @@
 #include "TraceServices/Model/AnalysisSession.h"
 #include "TraceServices/Model/Modules.h"
 
+DECLARE_LOG_CATEGORY_EXTERN(LogPsymResolver, Log, All);
+
 namespace TraceServices
 {
 ////////////////////////////////////////////////////////////////////////////////
@@ -21,14 +23,16 @@ class FPsymResolver : public FRunnable
 public:
 	typedef TArray<TTuple<uint64, FResolvedSymbol*>> SymbolArray;
 
-	void Start();
 	FPsymResolver(IAnalysisSession& InSession, IResolvedSymbolFilter& InSymbolFilter);
 	~FPsymResolver();
+
+	void Start();
 	void QueueModuleLoad(const uint8* ImageId, uint32 ImageIdSize, FModule* Module);
-	void QueueModuleReload(const FModule* Module, const TCHAR* Path, TFunction<void(SymbolArray&)> ResolveOnSuccess);
+	void QueueModuleReload(FModule* Module, const TCHAR* Path, TFunction<void(SymbolArray&)> ResolveOnSuccess);
 	void QueueSymbolResolve(uint64 Address, FResolvedSymbol* Symbol);
 	void OnAnalysisComplete();
 	void GetStats(IModuleProvider::FStats* OutStats) const;
+	bool HasFinishedResolving() const;
 	void EnumerateSymbolSearchPaths(TFunctionRef<void(FStringView Path)> Callback) const;
 
 private:
@@ -65,6 +69,7 @@ private:
 
 	void ResolveSymbol(uint64 Address, FResolvedSymbol& Target);
 	void LoadModuleSymbols(const FModule* Module, const TCHAR* Path, const TArrayView<const uint8> ImageId);
+	const FModuleEntry* GetEntryForModule(const FModule* Module) const;
 	const FModuleEntry* GetModuleForAddress(uint64 Address) const;
 
 	mutable FCriticalSection ModulesCs;
@@ -75,9 +80,13 @@ private:
 	std::atomic<uint32> ModulesDiscovered;
 	std::atomic<uint32> ModulesFailed;
 	std::atomic<uint32> ModulesLoaded;
+	std::atomic<uint32> AlreadyResolvedSymbols;
+	std::atomic<uint32> NoModuleSymbols;
 
-	mutable FCriticalSection SymbolSearchPathsLock;
-	TArray<FString> SymbolSearchPaths;
+	mutable FRWLock CustomSymbolSearchPathsLock;
+	TArray<FString> CustomSymbolSearchPaths; // search paths added by user from UI in the current session
+	TArray<FString> ConfigSymbolSearchPaths; // search paths specified in environment variables and config files
+
 	bool bRunWorkerThread;
 	bool bDrainThenStop;
 	UPTRINT Handle;

@@ -370,6 +370,14 @@ class FAssetViewItemCollection
 public: 
 	FAssetViewItemCollection()
 	{
+		bShowingContentVersePath = IAssetTools::Get().ShowingContentVersePath();
+
+		IPluginManager::Get().OnPluginEdited().AddRaw(this, &FAssetViewItemCollection::OnPluginEdited);
+	}
+
+	~FAssetViewItemCollection()
+	{
+		IPluginManager::Get().OnPluginEdited().RemoveAll(this);
 	}
 
 	/** Returns the number of items which were fetched and have not been removed. */
@@ -463,6 +471,17 @@ public:
 	bool PerformPriorityFiltering(FAssetViewFrontendFilterHelper& Helper,
 		TArray<TSharedPtr<FAssetViewItem>>& FilteredAssetItems);
 
+	bool GetShowingContentVersePath() const
+	{
+		return bShowingContentVersePath;
+	}
+
+	/**
+	 * Check if we need to update the path text of any items.
+	 * Returns true if the path text may have changed to indicate items need to be sorted and filtered again.
+	 */
+	bool UpdateShowingContentVersePath();
+
 private:
 	int32 CreateItem_Locked(FContentBrowserItemData&& InItem)
 	{
@@ -473,6 +492,11 @@ private:
 	{
 		uint32 Hash = HashItem(InItem);
 		TSharedPtr<FAssetViewItem> NewItem = MakeShared<FAssetViewItem>(Items.Num(), MoveTemp(InItem));
+		NewItem->ConfigureAssetPathText(bShowingContentVersePath);
+		if (TextFilterTask.IsValid() && bCompiledTextFilterRequiresVersePaths)
+		{
+			NewItem->CacheVersePathTextForTextFiltering();
+		}
 		Items.Add(MoveTemp(NewItem));
 		FilterState.AddZeroed(1);
 		++NumValidItems;
@@ -538,6 +562,12 @@ private:
 	 */
 	bool RefreshLookup();
 
+	void OnPluginEdited(IPlugin& InPlugin)
+	{
+		// The plugin's Verse path may have changed.  Recompute all Verse paths.
+		bShouldInvalidateVersePaths = true;
+	}
+
 private:
 	// Lock for access to the size and contents of Items - e.g. when text filtering is operating on a batch of items
 	// The size of Items may need to change or the ItemData object within items may need modification as data scanning progresses
@@ -566,6 +596,8 @@ private:
 
 	// Cached compiled text filter for the current filtering pass
 	TSharedPtr<FCompiledAssetTextFilter> CompiledTextFilter;
+	// True if the compiled text filter might need Verse path info.
+	bool bCompiledTextFilterRequiresVersePaths = false;
 
 	// Handle to ongoing task filtering Items by a text query. 
 	// Modifications during filtering are protected by the Lock in this class and otherwise yet-to-be-filtered items should not be
@@ -584,11 +616,16 @@ private:
 
 	// Some items have been marked for removal but their pointers have not been cleared yet because we need to compare against them
 	std::atomic<bool> bItemsPendingRemove = false;
+
+	// True if we should show Verse paths in the path column or include them when text filtering.
+	bool bShowingContentVersePath;
+	// True if a plugin descriptor might have changed in a way that affects Verse paths.
+	bool bShouldInvalidateVersePaths = false;
 };
 
 bool FAssetViewItemCollection::RefreshLookup()
 {
-	uint32 HashSize = TSetAllocator<>::GetNumberOfHashBuckets(Items.Num());
+	uint32 HashSize = FDefaultSparseSetAllocator::GetNumberOfHashBuckets(Items.Num());
 	if (Lookup.GetHashSize() < HashSize)
 	{
 		Lookup.Clear(HashSize, Items.Max());
@@ -794,15 +831,29 @@ void FAssetViewItemCollection::StartTextFiltering(TSharedPtr<FAssetTextFilter> T
 	if (!TextFilter.IsValid() || TextFilter->IsEmpty())
 	{
 		CompiledTextFilter.Reset();
+		bCompiledTextFilterRequiresVersePaths = false;
 		bAllItemsPassedTextFilter = true;
 		return;
 	}
 
 	CompiledTextFilter = TextFilter->Compile();
+	bCompiledTextFilterRequiresVersePaths = bShowingContentVersePath;
 	bAllItemsPassedTextFilter = false;
 
 	if (UE::AssetView::AllowAsync)
 	{
+		// Verse paths need to be computed on the game thread at the moment.
+		if (bCompiledTextFilterRequiresVersePaths)
+		{
+			for (const TSharedPtr<FAssetViewItem>& Item : Items)
+			{
+				if (Item.IsValid())
+				{
+					Item->CacheVersePathTextForTextFiltering();
+				}
+			}
+		}
+
 		const int32 MaxItemsPerTask = UE::AssetView::GetMaxTextFilterItemBatch();
 		TextFilterTask = UE::Tasks::Launch(UE_SOURCE_LOCATION, [this, MaxItemsPerTask]() {
 			return AsyncFilterText(0, MaxItemsPerTask);
@@ -832,7 +883,10 @@ FAssetViewItemCollection::FTextFilterResult FAssetViewItemCollection::AsyncFilte
 	};
 	auto DoWork = [&MergedResult, StartIndex, this](FCompiledAssetTextFilter& Filter, int32 TaskIndex) {
 		const TSharedPtr<FAssetViewItem>& Item = Items[StartIndex + TaskIndex];
-		bool bPasses = Item.IsValid() && Filter.PassesFilter(Item->GetItem());
+		bool bPasses = Item.IsValid() &&
+			(bCompiledTextFilterRequiresVersePaths ?
+			Filter.PassesFilter(Item->GetItem(), Item->GetVersePathTextForTextFiltering().ToString()) :
+			Filter.PassesFilter(Item->GetItem()));
 		if (bPasses)
 		{
 			MergedResult[TaskIndex].AtomicSet(true);
@@ -849,7 +903,7 @@ FAssetViewItemCollection::FTextFilterResult FAssetViewItemCollection::AsyncFilte
 	{
 		return FTextFilterResult{ StartIndex, MoveTemp(MergedResult),
 			UE::Tasks::Launch(
-				UE_SOURCE_LOCATION, [this, NextStartIndex, InMaxItems]() mutable { return AsyncFilterText(NextStartIndex, InMaxItems); }) };
+				UE_SOURCE_LOCATION, [this, NextStartIndex, InMaxItems]() { return AsyncFilterText(NextStartIndex, InMaxItems); }) };
 	}
 	else
 	{
@@ -923,8 +977,25 @@ void FAssetViewItemCollection::UpdateItemFiltering(
 				MergeTextFilterResult(MoveTemp(TextFilterTask.GetResult()));
 			}
 
+			auto CacheVersePathTextForTextFiltering = [this]()
+			{
+				// Verse paths need to be computed on the game thread at the moment.
+				if (bCompiledTextFilterRequiresVersePaths)
+				{
+					for (int32 Index = TextFilterProgress; Index < Items.Num(); ++Index)
+					{
+						if (Items[Index].IsValid())
+						{
+							Items[Index]->CacheVersePathTextForTextFiltering();
+						}
+					}
+				}
+			};
+
 			if (!TextFilterTask.IsValid() && TextFilterProgress < Items.Num() && UE::AssetView::AllowAsync)
 			{
+				CacheVersePathTextForTextFiltering();
+
 				// New elements were added after the text filter attempted to launch a continuation task
 				TextFilterTask = UE::Tasks::Launch(UE_SOURCE_LOCATION,
 					[this, StartIndex = TextFilterProgress]() {
@@ -935,6 +1006,8 @@ void FAssetViewItemCollection::UpdateItemFiltering(
 			// In case flag was flipped while filtering was running, wait til task ends before performing text filtering on the game thread.
 			if (!UE::AssetView::AllowAsync && !TextFilterTask.IsValid() && TextFilterProgress < Items.Num())
 			{
+				CacheVersePathTextForTextFiltering();
+
 				FTextFilterResult Result = AsyncFilterText(TextFilterProgress, UE::AssetView::GetMaxTextFilterItemBatch());
 				MergeTextFilterResult(Result);
 			}
@@ -1021,7 +1094,9 @@ bool FAssetViewItemCollection::PerformPriorityFiltering(FAssetViewFrontendFilter
 					continue;
 				}
 
-				bool bPassed = CompiledTextFilter->PassesFilter(Items[Index]->GetItem());
+				bool bPassed = bCompiledTextFilterRequiresVersePaths ?
+					CompiledTextFilter->PassesFilter(Items[Index]->GetItem(), Items[Index]->GetVersePathTextForTextFiltering().ToString()) :
+					CompiledTextFilter->PassesFilter(Items[Index]->GetItem());
 				FilterState[Index].PassedTextFilter = bPassed;
 			}
 		}
@@ -1072,6 +1147,46 @@ bool FAssetViewItemCollection::PerformPriorityFiltering(FAssetViewFrontendFilter
 		bItemsPendingRemove = false;
 	}
 	return PrevNum != FilteredAssetItems.Num();
+}
+
+bool FAssetViewItemCollection::UpdateShowingContentVersePath()
+{
+	bool bInvalidateAssetPathText = false;
+
+	const bool bNewShowingContentVersePath = IAssetTools::Get().ShowingContentVersePath();
+	if (bShowingContentVersePath != bNewShowingContentVersePath)
+	{
+		bShowingContentVersePath = bNewShowingContentVersePath;
+
+		bInvalidateAssetPathText = true;
+	}
+
+	if (bShouldInvalidateVersePaths)
+	{
+		bShouldInvalidateVersePaths = false;
+
+		if (bShowingContentVersePath)
+		{
+			bInvalidateAssetPathText = true;
+		}
+	}
+
+	if (bInvalidateAssetPathText)
+	{
+		// Lock since we may update a Verse path that the background text search is reading.
+		FWriteScopeLock Guard(Lock);
+		for (const TSharedPtr<FAssetViewItem>& Item : Items)
+		{
+			if (Item.IsValid())
+			{
+				Item->ConfigureAssetPathText(bShowingContentVersePath);
+				Item->BroadcastItemDataChanged();
+			}
+		}
+		return true;
+	}
+
+	return false;
 }
 
 /** 
@@ -1207,6 +1322,7 @@ void SAssetView::Construct( const FArguments& InArgs )
 
 	bShowPathInColumnView = InArgs._ShowPathInColumnView;
 	bShowTypeInColumnView = InArgs._ShowTypeInColumnView;
+	bShowAssetAccessSpecifier = InArgs._ShowAssetAccessSpecifier;
 	bSortByPathInColumnView = bShowPathInColumnView && InArgs._SortByPathInColumnView;
 	bShowTypeInTileView = InArgs._ShowTypeInTileView;
 	bForceShowEngineContent = InArgs._ForceShowEngineContent;
@@ -1770,6 +1886,7 @@ void SAssetView::BeginCreateDeferredItem()
 	if (DeferredItemToCreate.IsValid() && !DeferredItemToCreate->bWasAddedToView)
 	{
 		TSharedPtr<FAssetViewItem> NewItem = MakeShared<FAssetViewItem>(INDEX_NONE, DeferredItemToCreate->ItemContext.GetItem());
+		NewItem->ConfigureAssetPathText(Items->GetShowingContentVersePath());
 		AwaitingScrollIntoViewForRename = NewItem;
 		DeferredItemToCreate->bWasAddedToView = true;
 
@@ -2191,6 +2308,26 @@ void SAssetView::Tick( const FGeometry& AllottedGeometry, const double InCurrent
 {
 	using namespace UE::AssetView;
 
+	if (Items->UpdateShowingContentVersePath())
+	{
+		// A path may have changed, if sorting on the path column we need to resort.
+		if (bShowPathInColumnView)
+		{
+			for (int32 PriorityIdx = 0; PriorityIdx < EColumnSortPriority::Max; PriorityIdx++)
+			{
+				if (SortManager->GetSortColumnId(static_cast<EColumnSortPriority::Type>(PriorityIdx)) == FAssetViewSortManager::PathColumnId)
+				{
+					// Don't sync to selection if we are just going to do it below
+					SortList(!PendingSyncItems.Num());
+					break;
+				}
+			}
+		}
+
+		// A path may have changed, if filtering on a path we need to refilter.
+		bQuickFrontendListRefreshRequested = true;
+	}
+
 	// Adjust min and max thumbnail scale based on dpi
 	MinThumbnailScale = (0.2f * ThumbnailScaleRangeScalar)/AllottedGeometry.Scale;
 	MaxThumbnailScale = (1.9f * ThumbnailScaleRangeScalar)/AllottedGeometry.Scale;
@@ -2214,7 +2351,9 @@ void SAssetView::Tick( const FGeometry& AllottedGeometry, const double InCurrent
 
 	CalculateThumbnailHintColorAndOpacity();
 
-	if (bPendingUpdateThumbnails)
+	// Wait for any pending refresh to complete, otherwise VisibleItems will be out of date.
+	// If we sorted a long list that can cause us to update thousands of thumbnails.
+	if (bPendingUpdateThumbnails && !IsPendingRefresh())
 	{
 		UpdateThumbnails();
 		bPendingUpdateThumbnails = false;
@@ -2934,6 +3073,22 @@ TSharedRef<SAssetListView> SAssetView::CreateListView()
 		
 			NewListView->GetHeaderRow()->SetShowGeneratedColumn(SortManager->PathColumnId, bIsColumnVisible);
 		}
+
+		if (bShowAssetAccessSpecifier)
+		{
+			NewListView->GetHeaderRow()->AddColumn(
+				SHeaderRow::Column(SortManager->AssetAccessSpecifierColumnId)
+				.FillWidth(160)
+				.SortMode(TAttribute<EColumnSortMode::Type>::Create(TAttribute< EColumnSortMode::Type >::FGetter::CreateSP(this, &SAssetView::GetColumnSortMode, SortManager->AssetAccessSpecifierColumnId)))
+				.SortPriority(TAttribute<EColumnSortPriority::Type>::Create(TAttribute<EColumnSortPriority::Type>::FGetter::CreateSP(this, &SAssetView::GetColumnSortPriority, SortManager->AssetAccessSpecifierColumnId)))
+				.OnSort(FOnSortModeChanged::CreateSP(this, &SAssetView::OnSortColumnHeader))
+				.DefaultLabel(LOCTEXT("Column_AssetAccessSpecifier", "Asset Access Specifier"))
+			);
+
+			const bool bIsColumnVisible = !HiddenColumnNames.Contains(SortManager->AssetAccessSpecifierColumnId.ToString());
+
+			NewListView->GetHeaderRow()->SetShowGeneratedColumn(SortManager->AssetAccessSpecifierColumnId, bIsColumnVisible);
+		}
 	}
 	return NewListView.ToSharedRef();
 }
@@ -3022,6 +3177,22 @@ TSharedRef<SAssetColumnView> SAssetView::CreateColumnView()
 		const bool bIsColumnVisible = !HiddenColumnNames.Contains(SortManager->PathColumnId.ToString());
 		
 		NewColumnView->GetHeaderRow()->SetShowGeneratedColumn(SortManager->PathColumnId, bIsColumnVisible);
+	}
+
+	if (bShowAssetAccessSpecifier)
+	{
+		NewColumnView->GetHeaderRow()->AddColumn(
+			SHeaderRow::Column(SortManager->AssetAccessSpecifierColumnId)
+			.FillWidth(160)
+			.SortMode(TAttribute<EColumnSortMode::Type>::Create(TAttribute< EColumnSortMode::Type >::FGetter::CreateSP(this, &SAssetView::GetColumnSortMode, SortManager->AssetAccessSpecifierColumnId)))
+			.SortPriority(TAttribute<EColumnSortPriority::Type>::Create(TAttribute<EColumnSortPriority::Type>::FGetter::CreateSP(this, &SAssetView::GetColumnSortPriority, SortManager->AssetAccessSpecifierColumnId)))
+			.OnSort(FOnSortModeChanged::CreateSP(this, &SAssetView::OnSortColumnHeader))
+			.DefaultLabel(LOCTEXT("Column_AssetAccessSpecifier", "Asset Access Specifier"))
+		);
+
+		const bool bIsColumnVisible = !HiddenColumnNames.Contains(SortManager->AssetAccessSpecifierColumnId.ToString());
+
+		NewColumnView->GetHeaderRow()->SetShowGeneratedColumn(SortManager->AssetAccessSpecifierColumnId, bIsColumnVisible);
 	}
 
 	return NewColumnView.ToSharedRef();
@@ -3313,7 +3484,7 @@ void FAssetViewItemCollection::RefreshItemsFromBackend(const FAssetViewContentSo
 	bItemsPendingRemove = false;
 
 	// Create or recyle FAssetViewItem for each FContentBrowserItemData. Build new hashtable concurrently at the same time
-	uint32 HashSize = TSetAllocator<>::GetNumberOfHashBuckets(Items.Num());
+	uint32 HashSize = FDefaultSparseSetAllocator::GetNumberOfHashBuckets(Items.Num());
 	std::atomic<bool> bAnyFolders(false);
 	std::atomic<bool> bAnyRecycled(false);
 	Lookup.Clear(HashSize, Items.Num());
@@ -3366,7 +3537,9 @@ void FAssetViewItemCollection::RefreshItemsFromBackend(const FAssetViewContentSo
 				}
 
 				// Was not able to recycle an old item
-				Items[Index] = MakeShared<FAssetViewItem>(Index, MoveTemp(ItemData));
+				TSharedPtr<FAssetViewItem> NewItem = MakeShared<FAssetViewItem>(Index, MoveTemp(ItemData));
+				NewItem->ConfigureAssetPathText(bShowingContentVersePath);
+				Items[Index] = MoveTemp(NewItem);
 				Lookup.Add_Concurrent(Hash, Index);
 			}, UE::AssetView::AllowParallelism ? EParallelForFlags::None : EParallelForFlags::ForceSingleThread);
 	}
@@ -3466,6 +3639,7 @@ void FAssetViewItemCollection::RefreshItemsFromBackend(const FAssetViewContentSo
 	// Until we start filtering and get a compiled filter, initialize to no filtering
 	bAllItemsPassedTextFilter = true;
 	CompiledTextFilter.Reset();
+	bCompiledTextFilterRequiresVersePaths = false;
 }
 
 bool SAssetView::IsFilteringRecursively() const
@@ -3473,6 +3647,15 @@ bool SAssetView::IsFilteringRecursively() const
 	if (!bFilterRecursivelyWithBackendFilter)
 	{
 		return false;
+	}
+
+	// New CB Style has setting among asset filter options
+	if (UE::Editor::ContentBrowser::IsNewStyleEnabled())
+	{
+		if (TSharedPtr<SFilterList> FilterBarPinned = FilterBar.Pin())
+		{
+			return FilterBarPinned->IsFilteringPathsRecursively();
+		}
 	}
 
 	// In some cases we want to not filter recursively even if we have a backend filter (e.g. the open level window)
@@ -3721,13 +3904,14 @@ void SAssetView::ExecuteCopy(EAssetViewCopyType InCopyType) const
 
 void SAssetView::ExecuteCopyFolders(const TArray<FContentBrowserItem>& InSelectedFolders, FString& OutClipboardText) const
 {
-	if (InSelectedFolders.Num() > 0)
+	const FString FolderReferencesText = ContentBrowserUtils::GetFolderReferencesText(InSelectedFolders);
+	if (!FolderReferencesText.IsEmpty())
 	{
 		if (!OutClipboardText.IsEmpty())
 		{
 			OutClipboardText += LINE_TERMINATOR;
 		}
-		OutClipboardText += ContentBrowserUtils::GetFolderReferencesText(InSelectedFolders);
+		OutClipboardText += FolderReferencesText;
 	}
 }
 
@@ -3862,7 +4046,8 @@ void SAssetView::SetMajorityAssetType(FName NewMajorityAssetType)
 		const bool bIsFixedRevisionControlColumn = InColumnId == SortManager->RevisionControlColumnId;
 		const bool bIsFixedClassColumn = bShowTypeInColumnView && InColumnId == SortManager->ClassColumnId;
 		const bool bIsFixedPathColumn = bShowPathInColumnView && InColumnId == SortManager->PathColumnId;
-		return bIsFixedNameColumn || bIsFixedRevisionControlColumn || bIsFixedClassColumn || bIsFixedPathColumn;
+		const bool bIsFixedAssetAccessSpecifierColumn = bShowAssetAccessSpecifier && InColumnId == SortManager->AssetAccessSpecifierColumnId;
+		return bIsFixedNameColumn || bIsFixedRevisionControlColumn || bIsFixedClassColumn || bIsFixedPathColumn || bIsFixedAssetAccessSpecifierColumn;
 	};
 
 
@@ -3908,7 +4093,8 @@ void SAssetView::SetMajorityAssetType(FName NewMajorityAssetType)
 			{
 				const bool bSortRelevant = SortColumn == FAssetViewSortManager::NameColumnId
 					|| SortColumn == FAssetViewSortManager::ClassColumnId
-					|| SortColumn == FAssetViewSortManager::PathColumnId;
+					|| SortColumn == FAssetViewSortManager::PathColumnId
+					|| SortColumn == FAssetViewSortManager::AssetAccessSpecifierColumnId;
 				CurrentSortOrder.Add(FSortOrder(bSortRelevant, SortColumn));
 			}
 		}
@@ -4161,6 +4347,8 @@ bool SAssetView::PassesCurrentFrontendFilter(const FContentBrowserItem& Item) co
 
 void SAssetView::SortList(bool bSyncToSelection)
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(SAssetView::SortList);
+
 	if ( !IsRenamingAsset() )
 	{
 		SortManager->SortList(FilteredAssetItems, MajorityAssetType, CustomColumns);
@@ -4976,6 +5164,21 @@ void SAssetView::FocusList() const
 	}
 }
 
+bool SAssetView::IsPendingRefresh()
+{
+	switch (GetCurrentViewType())
+	{
+	case EAssetViewType::List:
+		return ListView->IsPendingRefresh();
+	case EAssetViewType::Tile:
+		return TileView->IsPendingRefresh();
+	case EAssetViewType::Column:
+		return ColumnView->IsPendingRefresh();
+	default:
+		return false;
+	}
+}
+
 void SAssetView::RefreshList()
 {
 	switch ( GetCurrentViewType() )
@@ -5090,6 +5293,7 @@ TSharedRef<ITableRow> SAssetView::MakeListViewWidget(TSharedPtr<FAssetViewItem> 
 					.OnItemDestroyed(this, &SAssetView::AssetItemWidgetDestroyed)
 					.ShouldAllowToolTip(this, &SAssetView::ShouldAllowToolTips)
 					.HighlightText(HighlightedText)
+					.ShowAssetAccessSpecifier(bShowAssetAccessSpecifier)
 			);
 	}
 	else
@@ -5129,6 +5333,7 @@ TSharedRef<ITableRow> SAssetView::MakeListViewWidget(TSharedPtr<FAssetViewItem> 
 					.OnGetCustomAssetToolTip(OnGetCustomAssetToolTip)
 					.OnVisualizeAssetToolTip(OnVisualizeAssetToolTip)
 					.OnAssetToolTipClosing(OnAssetToolTipClosing)
+					.ShowAssetAccessSpecifier(bShowAssetAccessSpecifier)
 			);
 	}
 }
@@ -5166,7 +5371,8 @@ TSharedRef<ITableRow> SAssetView::MakeTileViewWidget(TSharedPtr<FAssetViewItem> 
 			.HighlightText( HighlightedText )
 			.IsSelected(FIsSelected::CreateSP(TableRowWidget.Get(), &STableRow<TSharedPtr<FAssetViewItem>>::IsSelected))
 			.IsSelectedExclusively(FIsSelected::CreateSP(TableRowWidget.Get(), &STableRow<TSharedPtr<FAssetViewItem>>::IsSelectedExclusively))
-			.AddMetaData<FTagMetaData>(AssetItem->GetItem().GetItemName());
+			.AddMetaData<FTagMetaData>(AssetItem->GetItem().GetItemName())
+			.ShowAssetAccessSpecifier(bShowAssetAccessSpecifier);
 
 		TableRowWidget->SetContent(Item);
 
@@ -5213,6 +5419,7 @@ TSharedRef<ITableRow> SAssetView::MakeTileViewWidget(TSharedPtr<FAssetViewItem> 
 			.OnVisualizeAssetToolTip( OnVisualizeAssetToolTip )
 			.OnAssetToolTipClosing( OnAssetToolTipClosing )
 			.ShowType(bShowTypeInTileView)
+			.ShowAssetAccessSpecifier(bShowAssetAccessSpecifier)
 			.AddMetaData<FTagMetaData>(AssetItem->GetItem().GetItemName());
 		
 		TableRowWidget->SetContent(Item);
@@ -5248,6 +5455,7 @@ TSharedRef<ITableRow> SAssetView::MakeColumnViewWidget(TSharedPtr<FAssetViewItem
 				.OnGetCustomAssetToolTip(OnGetCustomAssetToolTip)
 				.OnVisualizeAssetToolTip( OnVisualizeAssetToolTip )
 				.OnAssetToolTipClosing( OnAssetToolTipClosing )
+				.ShowAssetAccessSpecifier(bShowAssetAccessSpecifier)
 		);
 }
 
@@ -5863,7 +6071,7 @@ void SAssetView::UpdateThumbnailSizeValue()
 	case EThumbnailSize::Tiny:
 		MinThumbnailSize = 64.f;
 		MaxThumbnailSize = 80.f;
-		ListViewItemHeight = 22.f;
+		ListViewItemHeight = 16.f;
 		break;
 	case EThumbnailSize::Small:
 		MinThumbnailSize = 80.f;
@@ -6007,7 +6215,7 @@ EColumnSortMode::Type SAssetView::GetColumnSortMode(const FName ColumnId) const
 		}
 	}
 
-	static constexpr EColumnSortMode::Type DefaultSortMode = EColumnSortMode::Ascending;
+	static constexpr EColumnSortMode::Type DefaultSortMode = EColumnSortMode::None;
 	return DefaultSortMode;
 }
 
@@ -6057,7 +6265,12 @@ void SAssetView::SetSortParameters(
 	}
 
 	// Use specified sort mode OR get from the ColumnId
-	const EColumnSortMode::Type SortMode = InNewSortMode.Get(GetColumnSortMode(ColumnId));
+	EColumnSortMode::Type DefaultSortMode = GetColumnSortMode(ColumnId);
+	if (DefaultSortMode == EColumnSortMode::None)
+	{
+		DefaultSortMode = EColumnSortMode::Ascending;
+	}
+	const EColumnSortMode::Type SortMode = InNewSortMode.Get(DefaultSortMode);
 
 	OnSortColumnHeader(SortPriority, ColumnId, SortMode);
 }

@@ -22,12 +22,7 @@ FCameraAssetBuilder::FCameraAssetBuilder(FCameraBuildLog& InBuildLog)
 {
 }
 
-void FCameraAssetBuilder::BuildCamera(UCameraAsset* InCameraAsset)
-{
-	BuildCamera(InCameraAsset, FCustomBuildStep::CreateLambda([](UCameraAsset*, FCameraBuildLog&) {}));
-}
-	
-void FCameraAssetBuilder::BuildCamera(UCameraAsset* InCameraAsset, FCustomBuildStep InCustomBuildStep)
+void FCameraAssetBuilder::BuildCamera(UCameraAsset* InCameraAsset, bool bBuildReferencedAssets)
 {
 	if (!ensure(InCameraAsset))
 	{
@@ -37,9 +32,7 @@ void FCameraAssetBuilder::BuildCamera(UCameraAsset* InCameraAsset, FCustomBuildS
 	CameraAsset = InCameraAsset;
 	BuildLog.SetLoggingPrefix(InCameraAsset->GetPathName() + TEXT(": "));
 	{
-		BuildCameraImpl();
-
-		InCustomBuildStep.ExecuteIfBound(CameraAsset, BuildLog);
+		BuildCameraImpl(bBuildReferencedAssets);
 	}
 	BuildLog.SetLoggingPrefix(FString());
 	UpdateBuildStatus();
@@ -47,67 +40,123 @@ void FCameraAssetBuilder::BuildCamera(UCameraAsset* InCameraAsset, FCustomBuildS
 	FGameplayCamerasDelegates::OnCameraAssetBuilt().Broadcast(CameraAsset);
 }
 
-void FCameraAssetBuilder::BuildCameraImpl()
+void FCameraAssetBuilder::BuildCameraImpl(bool bBuildReferencedAssets)
 {
-	TArray<UCameraRigAsset*> CameraRigs;
+	TSet<UCameraRigAsset*> AllCameraRigs;
+	TSet<UCameraRigProxyAsset*> AllCameraRigProxies;
 
 	// Build the camera director and get the list of camera rigs it references.
-	if (UCameraDirector* CameraDirector = CameraAsset->GetCameraDirector())
+	UCameraDirector* CameraDirector = CameraAsset->GetCameraDirector();
+	if (CameraDirector)
 	{
 		CameraDirector->BuildCameraDirector(BuildLog);
 
 		FCameraDirectorRigUsageInfo UsageInfo;
 		CameraDirector->GatherRigUsageInfo(UsageInfo);
-		CameraRigs = UsageInfo.CameraRigs;
+
+		AllCameraRigs.Append(UsageInfo.CameraRigs);
+		AllCameraRigProxies.Append(UsageInfo.CameraRigProxies);
 	}
 	else
 	{
 		BuildLog.AddMessage(EMessageSeverity::Error, LOCTEXT("MissingDirector", "Camera has no director set."));
 	}
 
-	if (CameraRigs.IsEmpty())
+	if (AllCameraRigs.IsEmpty() && AllCameraRigProxies.IsEmpty())
 	{
-		BuildLog.AddMessage(EMessageSeverity::Warning, LOCTEXT("MissingRigs", "Camera isn't using any camera rigs."));
+		BuildLog.AddMessage(EMessageSeverity::Warning, LOCTEXT("MissingRigs", "Camera director isn't using any camera rigs or proxies."));
 	}
 
-	// Build each of the camera rigs.
-	for (UCameraRigAsset* CameraRig : CameraRigs)
+	// Get also the rigs from the proxy table.
+	if (CameraDirector)
 	{
-		FCameraRigAssetBuilder CameraRigBuilder(BuildLog);
-		CameraRigBuilder.BuildCameraRig(CameraRig);
-	}
-
-	// Get the list of all the camera rigs' interface parameters, and cache some information
-	// about them.
-	TArray<FCameraObjectInterfaceParameterDefinition> ParameterDefinitions;
-	TArray<TObjectPtr<const UCameraRigAsset>> ParameterOwners;
-
-	for (const UCameraRigAsset* CameraRig : CameraRigs)
-	{
-		for (const FCameraObjectInterfaceParameterDefinition& Definition : CameraRig->GetParameterDefinitions())
+		for (const FCameraRigProxyRedirectTableEntry& Entry : CameraDirector->CameraRigProxyRedirectTable.Entries)
 		{
-			ParameterDefinitions.Add(Definition);
-			ParameterOwners.Add(CameraRig);
+			if (Entry.CameraRig)
+			{
+				AllCameraRigs.Add(Entry.CameraRig);
+			}
 		}
 	}
 
-	if (ParameterDefinitions != CameraAsset->ParameterDefinitions || ParameterOwners != CameraAsset->ParameterOwners)
+	if (bBuildReferencedAssets)
+	{
+		// Build each of the camera rigs.
+		for (UCameraRigAsset* CameraRig : AllCameraRigs)
+		{
+			FCameraRigAssetBuilder CameraRigBuilder(BuildLog);
+			CameraRigBuilder.BuildCameraRig(CameraRig);
+		}
+	}
+
+	// Get the list of all the camera rigs' interface parameters.
+	TMap<FName, TArray<const UCameraRigAsset*>> UsedParameterNames;
+	TMap<const UCameraRigAsset*, TArray<FCameraObjectInterfaceParameterDefinition>> DefinitionsByCameraRig;
+	for (const UCameraRigAsset* CameraRig : AllCameraRigs)
+	{
+		if (ensure(!DefinitionsByCameraRig.Contains(CameraRig)))
+		{
+			TArray<FCameraObjectInterfaceParameterDefinition>& DefinitionsForCameraRig = DefinitionsByCameraRig.Add(CameraRig);
+			DefinitionsForCameraRig.Append(CameraRig->GetParameterDefinitions());
+
+			for (const FCameraObjectInterfaceParameterDefinition& Definition : DefinitionsForCameraRig)
+			{
+				UsedParameterNames.FindOrAdd(Definition.ParameterName).Add(CameraRig);
+			}
+		}
+	}
+	// Resolve name conflicts.
+	// We can safely change the parameter definitions and property bag property names because the look-ups
+	// for setting the default values afterwards are using Guids.
+	for (const TPair<FName, TArray<const UCameraRigAsset*>>& Pair : UsedParameterNames)
+	{
+		const TArray<const UCameraRigAsset*>& ConflictCameraRigs(Pair.Value);
+		if (ConflictCameraRigs.Num() > 1)
+		{
+			const FName ConflictName(Pair.Key);
+			for (const UCameraRigAsset* CameraRig : ConflictCameraRigs)
+			{
+				TArray<FCameraObjectInterfaceParameterDefinition>& Definitions = DefinitionsByCameraRig.FindChecked(CameraRig);
+				FCameraObjectInterfaceParameterDefinition* ConflictDefinition = Definitions.FindByPredicate(
+						[ConflictName](FCameraObjectInterfaceParameterDefinition& Item)
+						{
+							return Item.ParameterName == ConflictName;
+						});
+				if (ensure(ConflictDefinition))
+				{
+					const FString NewName = FString::Format(TEXT("{0}_{1}"), { *GetNameSafe(CameraRig), *ConflictName.ToString() });
+					ConflictDefinition->ParameterName = FName(NewName);
+				}
+			}
+		}
+	}
+
+	// Build the final list of parameter definitions.
+	TArray<FCameraObjectInterfaceParameterDefinition> ParameterDefinitions;
+	for (const TPair<const UCameraRigAsset*, TArray<FCameraObjectInterfaceParameterDefinition>>& Pair : DefinitionsByCameraRig)
+	{
+		const TArray<FCameraObjectInterfaceParameterDefinition>& DefinitionsForCameraRig(Pair.Value);
+		for (const FCameraObjectInterfaceParameterDefinition& Definition : DefinitionsForCameraRig)
+		{
+			ParameterDefinitions.Add(Definition);
+		}
+	}
+
+	if (ParameterDefinitions != CameraAsset->ParameterDefinitions)
 	{
 		CameraAsset->Modify();
 		CameraAsset->ParameterDefinitions = ParameterDefinitions;
-		CameraAsset->ParameterOwners = ParameterOwners;
 	}
 
-	// Get the list of all the camera rigs' interface parameters, and rebuild our
-	// parameters property bag.
+	// Rebuild the default parameters property bag.
 	TArray<FPropertyBagPropertyDesc> DefaultParameterProperties;
-	for (const UCameraRigAsset* CameraRig : CameraRigs)
-	{
-		FCameraObjectInterfaceParameterBuilder::AppendDefaultParameterProperties(CameraRig, DefaultParameterProperties);
-	}
+	FCameraObjectInterfaceParameterBuilder::AppendDefaultParameterProperties(
+			CameraAsset->ParameterDefinitions, DefaultParameterProperties);
+
 	FInstancedPropertyBag DefaultParameters;
 	DefaultParameters.AddProperties(DefaultParameterProperties);
-	for (const UCameraRigAsset* CameraRig : CameraRigs)
+
+	for (const UCameraRigAsset* CameraRig : AllCameraRigs)
 	{
 		FCameraObjectInterfaceParameterBuilder::SetDefaultParameterValues(CameraRig, DefaultParameters);
 	}
@@ -121,7 +170,7 @@ void FCameraAssetBuilder::BuildCameraImpl()
 	// Accumulate all the camera rigs' allocation infos and store that on the asset.
 	FCameraAssetAllocationInfo AllocationInfo;
 
-	for (const UCameraRigAsset* CameraRig : CameraRigs)
+	for (const UCameraRigAsset* CameraRig : AllCameraRigs)
 	{
 		AllocationInfo.VariableTableInfo.Combine(CameraRig->AllocationInfo.VariableTableInfo);
 		AllocationInfo.ContextDataTableInfo.Combine(CameraRig->AllocationInfo.ContextDataTableInfo);

@@ -1,5 +1,268 @@
 # Release Notes
 
+## 2025-08-28
+
+* [Horde][BuildHealth][Dashboard] Minor UI enhancements for 5.7:
+  - Disable date anchors in headers for preflights. Changelist <> Dates can fall out of sync easily, causing date header anchor instability. (45280879)
+* Improve error message design for job view errors (45270337)
+* [Horde][BuildHealth][Dashboard] Topnav to have build health link. (45255816)
+* [Horde][BuildHealth][Dashboard] Filter option to prevent preflight data. (45255787)
+* [Horde][BuildHealth][Dashboard] UI improvements for 5.7:
+  - Max width for ultra wide monitors
+  - No data for current filter label
+  - Title that summarizes the filter (45255627)
+* [HordeDashboard] Enables modifying tags of a reserved device (45241906)
+* Horde Dashboard: Tweak job description display (45239969)
+* Horde Dashboard: Show job description in summary when available (45239842)
+* [Horde][BuildHealth][Dashboard] Memoization pass for render performance, minor highlighting improvements, and deletion of FluentUI table. (45238473)
+* [Horde][BuildHealth][Server] Expose DateUtc on GetCommitResponse (45237652)
+* Remove unused Password property from EpicGames.Horde.Streams.IWorkspaceType (45228808)
+* Horde Dashboard: Reduce JobDetails V1 QA Fixes (45220314)
+* Guard against multiple hang detection in same step and fix string decoding on signal (45203470)
+* Temporary fix for hung job steps on farm, catch log signal that outputs in cases where UAT or subprocesses are hanging. (45198954)
+* [Horde][BuildHleath][Dashboard] D3 StepOutcomeTable variant for improved render performance. (45197220)
+* Horde Dashboard: Reduce JobDetails V1 (45195387)
+* [Horde] Add GET endpoints for fetching devices to the Horde HTTP client (45127432)
+* Added issue audit logging to new World Leak issue handler (45116295)
+* Horde Dashboard: Add Epic copyright notice to files missing it (45110422)
+* Renamed Type structured logging field to avoid overlap with audit log channel. (45106576)
+* Pass down the interactive boolean to the request (45105852)
+* EpicGames.Perforce: Add more metrics to ManagedWorkspace (45101670)
+* [Horde][BuildHealth][Dashboard] Minor UI enhancements for:
+  - Drop downs in Build Health View
+  - Step Outcome Table tool-tips (45070406)
+
+## 2025-08-21
+
+* [Horde] Adds a PUT function for updating devices to the HordeHttpClient (45045274)
+* [Horde][BuildHeatlh][Dashboard] Issue Details in modal, and update cell styling to use Horde compliant colours. (45036254)
+* [Horde][BuildHealth][Dashboard] Multiple Stream selections, date headers, loading spinners on refreshes, URL query encoding fixes to include hierarchy, scroll-locking optimization, and various UI cleanup. (45035672)
+* Add max retries to agent delete (45021946)
+* Filter out anonymous pools in pools view (44988418)
+* Cloud DDC - Sending parts as uniform object as the validation code on the C++ side prefers this (its a more optimal format of this object). Implemented a very explicit support for writing uniform objects, fixing so that the writer converts to uniform types if appopriate required a much more intrusive change. (44981589)
+* Cloud DDC - Dispose of JsonDocument when converting CbObject to Json, was not aware it was disposable. Thank you static code analysis. (44981577)
+* Cloud DDC - Job metadata field serialization fix (ObjectId types was not converted correctly to json). Removed 1 of the 2 json conversation paths we had as the one we now have did not have this issue. Also fixed issues with serializing Guids to cb object. Lastly this adds support from serializing a json object into a CbObject, there is quite a lot of type loss going to json so this is not perfect but its handy to have in tests. (44928734)
+* Reduce the timeout when retrieving the system capabilities on macOS (44927820)
+* Add raw log event data, job/step information, and issue grouping details to issue audit log. (44907754)
+* Horde Agent: Fail step when AutomationTool process has a non-zero exit code (44901827)
+* Support new EC2 tag for identifying agent's pool ID
+  Older tag "Horde_Autoscale_Pool" identifying by name will still work but should be considered deprecated. (44854631)
+
+## 2025-08-14
+
+* Disable logging of UAT exit code in JobExecutor Reverts 44661300. (44854494)
+* [Horde][BuildHealth][Dashboard] Job History time span filter & removal of job count. (44837915)
+* Add logging to shutdown of disabled agents (44820850)
+* Fix duplicate key error in AddBlobAsync when converting shadow blobs
+  * Shadow blobs are placeholders for referenced but not-yet-uploaded blobs
+  * Upsert filter included Shadow=true condition, causing duplicate key errors when blob existed with Shadow=false
+  * Removed Shadow condition from filter to handle all cases (new blobs, shadow conversions, and updates)
+  * Added tests for race conditions and concurrent shadow conversions (44788210)
+* Remove unused setting for compute queue AWS metric in PoolConfig
+  This has since long moved into a separate strategy - ComputeQueueAwsMetricStrategy. (44775313)
+* [Horde][Analytics] Initial proof of concept for Build Health Dashboard View. (44772914)
+* Horde Dashboard: repopulate adv add arg quotes as escaped quotes (44755079)
+* Remove unused WithDatadog setting (44753720)
+* Add a named HTTP client for storage with retries
+  Under high load certain operations may fail against the storage backend (for example S3). "503 Slow down" is a common one which can be retried. (44750205)
+* Cloud DDC - Added conversion of float fields when converting compact binary into json (44746011)
+* [Horde] Update GetLegacyDeviceResponse to return device tags (44702624)
+* Ensure unhandled exceptions are logged from controllers (44699863)
+* Simplify running of health checks in Perforce load balancer (44695146)
+* [Horde Dashboard] Adds support for viewing and editing device tags on the horde dashboard's device editor (44669255)
+* [Horde] Adds configurable device tags
+  Device tags are small bits of metadata that can be attached to each device
+  When making a reservation, users can specify tags in a variety of ways
+  Required Tags - Devices that do not have this tag will not be reserved
+  Preferred Tags - Devices that have this tag will be selected over devices that do not, provided at least one is available
+  Undesired Tags - Devices that have this tag will be de-prioritized over devices that do not
+  Blocked Tags - Devices that have this tag will not be reserved (44669125)
+
+## 2025-08-07
+
+* Log an error when UAT terminates with a non-zero exit code
+  The JobExecutor in the agent detects and flags job steps as failed when Unreal Automation Tool (UAT) terminates with a non-zero exit code. However, when inspecting job step logs, this failure is not immediately apparent because no explicit error messages were logged previously.
+  This change adds an error log entry to make UAT failures more visible in the logs. (44661300)
+* Escape redirect URI in OAuth login form for Horde accounts (44659453)
+* Hydrate CachedCommitDoc objects created in fallback path (44597929)
+* Horde Dashboard: Adjust advanced additional arg parsing (44597533)
+* Copy StreamConfig tags to environment variables
+  The name of environment variable will be the tag's name in uppercase and prefixed with "UE_HORDE_STREAMTAG_". 
+  The value of environment variable will be either the string "True" or "False". (44554523)
+* Horde Dashboard: Resolve old query logic with new hook (44481989)
+
+## 2025-07-24
+
+* Horde Dashboard: Remove PrintException Component (44281453)
+* Horde Dashboard: Usage of ErrorModal vs ErrorBar (44281424)
+* Reduce verbosity of suspect addition/removal in audit log. Start using debug level logging in issue audit log. (44280236)
+* Add example of using Azure Key Vault to Secrets plugin. The Azure Key Vault Secrets Provider is provided as experimental and an example of how to implement a secret provider from another cloud provider. (44274851)
+* A node that is modified and skipped during a build graph update does not fail the whole build. If there is a modified node with a skipped state during a build graph update the whole graph would previously be marked as failed, instead allow the build to continue by marking dependent nodes as skipped/failed but still allow other independent subtrees to be run. (44273401)
+* Update code coverage to use JetBrains.dotCover.CommandLineTools. The previuous code coverage tool JetBrains.dotCover.GlobalTool has been deprecated. (44273037)
+* Horde Dashboard: Better handling of advanced additional arguments in NewBuildV2 (44207109)
+* Horde Dashboard: Put HelpModal back into top level nav (44142211)
+
+## 2025-07-17
+
+* Horde Dashboard: Clean up logic in LogRender.tsx (44106602)
+* API encounters ".NET type System.Text.Json.JsonElement cannot be mapped to a BsonValue" on swagger API invocations. (44078324)
+* Review change for LocalizationIssueHandler (44009728)
+* Added stream information to localization issues created by Horde (44002634)
+* Renamed the telemetry entry for the Arguments field in the Job event. This is to fix a problem where the format was being processed incorrectly causing entries to appear as null. It feels unecessary to deprecate the old name as these fields are not in wide use yet and it's better to keep things clean and only write out data once rather than have duplicate data. (43869880)
+* EpicGames.Perforce: Log if untracked files are removed (43864355)
+* Add filtering to Build Health Card in Summary tab
+  Make issues and unpromoted observable to ensure HealthPanelIssues only re-renders when they change. (43771480)
+* Skip client IP allow listing for allocated compute agents (43771211)
+* Expose pool IDs through agent's HTTP management server (43734454)
+* Add per-stream trace spans for ScheduleService.UpdateQueueAsync (43729468)
+* Truncate long template names in new build modal dropdown (43712812)
+* Remove legacy isSwarmTab variable and conditional displaying of job search button altogether (43704159)
+* Display job search button in presubmit tab (43702416)
+* Add missing capabilities data for Macs (43693319)
+* Add tags to the StreamConfig to control whether scheduled jobs are enabled (43687954)
+* Horde Dashboard: cancellation reason on user home (43655326)
+* Horde Dashboard: job status feedback (43651240)
+
+## 2025-06-19
+
+* Avoid issue service exceptions during suspect finding (43629946)
+* When a string cannot be resolved to a secret then throw an exception if the string contains the secret prefix (43615113)
+* Reassign Horde issue to Jira user when Jira and issue owners differ (43614130)
+* Change IPluginConfig.PostLoad to non-async (43610732)
+* Add method to compute client for allocating a UBA cache server session (43610555)
+* Horde Dashboard: portable search url inconsistency (43609394)
+* Changed Horde Analytics dashbaord category name from SubmitTool to Submit (43607713)
+* Fix broken UbaCrypto test (43607690)
+* Added an example of SubmitTool metric and dashboard category to Horde Analytics (43607541)
+* Add REST API endpoint for requesting a UBA cache server session (43581723)
+* Add ACL actions for read/write access to UBA cache server (43574053)
+* Use zeroed IV for UbaCrypto to match HTTP endpoint in UBA cache server (43554905)
+* Horde Dashboard: job search url parameters (43545493)
+* Horde Server: Fix v2 device reservation exception with unit test (43498441)
+* Horde Dashboard: A few tweaks to make the agent modal telemetry more consistent (43496811)
+* Add support in compute client for requesting a UBA cache server (43496230)
+* Horde Dashboard: Agent telemetry fixes and improvements for Agent and Log views (43495864)
+* Perforce passwords and tickets in the BuildConfig can be resolved to the value of a ISecret during post load replacing the need for them to be plain text values (43492230)
+* Update UbaCrypto to match C++ impl (43491786)
+* Use Win32 API for calculating memory telemetry on Windows
+* Use t alias to shorten URLs in JobHandler
+* Add shortened template alias to api/v1/jobs/streams/{streamId} endpoint (43433353)
+* Default to read/write access for UBA cache for now until per user permissions are added (43390743)
+* Horde Dashboard: Show "time to step" in trends panel (43350691)
+* Fix device checkout expiration link and clarify instructions (43350167)
+* Use new encrypted /addsession endpoint for allocating UBA cache sessions (43349167)
+* Adding Horde job/step metatagging (43276253)
+* Horde Server: Add job start time to JobStepRef response (43274814)
+* Add C# implementation of UBA crypto (43257937)
+* Horde Dashboard: Disable job step retries with expired TempStorage (43233123)
+* Fix sorting agents by status (43230711)
+* Support debugging jobs as scheduler (43229680)
+* Allow sessions to get job responses and post job metadata (43228360)
+* Add HTTP config values for UBA cache in compute cluster config (43225086)
+* Add API to resolve a string to a secret property value (43224431)
+* Update Secrets plugin with a new server configuration option WithAws that controls if the secret provider AwsParameterStore is to be enabled (43222303)
+* Adding capabilities to the warning defaults, cleaning up tests, adding more warning+error strings for easier long term adoption & toggling. (43196850)
+* Add a "No Suspects" emoji indication to build health slack threads that lack suspects (43191214)
+* Use preferred colors for device status, slightly increased brightness threshold (43187852)
+* Use code commit tag to get suspect CLs (43161937)
+
+## 2025-06-05
+
+* Add C# implementation of UBA crypto (43257937)
+* Horde Dashboard: Disable job step retries with expired TempStorage (43233123)
+* Fix sorting agents by status (43230711)
+* Support debugging jobs as scheduler (43229680)
+* Allow sessions to get job responses and post job metadata (43228360)
+* Add HTTP config values for UBA cache in compute cluster config (43225086)
+* Add API to resolve a string to a secret property value (43224431)
+* Update Secrets plugin with a new server configuration option WithAws that controls if the secret provider AwsParameterStore is to be enabled (43222303)
+* Adding capabilities to the warning defaults, cleaning up tests, adding more warning+error strings for easier long term adoption & toggling. (43196850)
+* Add a "No Suspects" emoji indication to build health slack threads that lack suspects (43191214)
+* Use preferred colors for device status
+  Slightly increased brightness threshold (43187852)
+* Use code commit tag to get suspect CLs (43161937)
+
+## 2025-06-02
+
+* Cloud DDC - Added cross bucket search endpoint (43145204)
+* Horde Dashboard: Improved modal warning for downloading artifacts (43112786)
+* Ensure clang and clang++ errors are matched (43108898)
+* Horde Dashboard: Error Retry Callback (43108710)
+* Use Razor template for /account (43107401)
+* Add support for allocating a UBA cache server session for compute resource requests (43103819)
+* Horde :  Fix ScheduledDowntime GetNext to return next or active downtime
+  If the downtime is active return the start and finish times for the active schedule.
+  If the downtime is not active return the start and finish times for the next day or next week schedule.
+  Downtime Service Tick ignores next times that are in the past, which is for downtime that are non-repeating. (43099696)
+* Fixed an exception that was occuring in the LocalizationIssueHandler (43075154)
+* [UBA] Fixed C# static analyzer error in SchedulerImpl.cs (43053139)
+* [UBA] Changed UbaExecutor to use Uba's scheduler. Reason is to be able to implement shadow processes and also dynamically add more processes when things like llvm pgo wants to distribute internal processes.  Moved logging out of ImmediateActionQueue and into base class ActionLogger. This made it possible to reuse logging logic for UbaExecutor (42998941)
+* Horde Dashboard: Fixed HistoryModal.tsx hot reload issue (42743008)
+* Horde Dashboard: Alt-text for project logos (42649235)
+* Horde Dashboard: Click-to-dimiss for modals (42648635)
+* Fix issue with agent modal not refreshing when modified, tweak disable comment attribution (42641626)
+* Horde Dashboard: Require agent disable reason and auto postpend username (42603556)
+* Horde Dashboard: Improve job template selection when on an exiting job (42596903)
+* Horde Server: Don't require a user from user collection when creating devices, for service accounts (42593578)
+* Display warning to surface rendering issues on large log files
+* Disable trace level logging of agent channel data (42527178)
+* Prevent per-cluster Perforce errors from aborting changelist replication loop.  With an invalid Perforce cluster or no available servers for that cluster, such an exception would bubble all the way up to the tick method. This lead to the replication loop restarting. (42483815)
+* Update Remote Shader Compilation Horde docs with the new ini configuration. (42451263)
+* Do not include steps with warnings in failed steps for job retries (42430419)
+* Horde Dashboard: allow option for UserSelect to autofocus (42397046)
+* Horde Dashboard: Fix autosubmit link when swarm url isn't defined (42384179)
+* Fix publishing step for Horde installer considerations (42375246)
+* Hprde Job Driver: Downgrade TempStorage retry error to warning, so it does not fail step (42342223)
+* Horde : Add missing properties to agent.  Add RAM size for all platforms.  Add core count for ARM based Macs (42333756)
+* Horde Storage: Downgrade a file missing exception to a warning as will retry and should not fail step (42299162)
+* add support for engine version comparisons as preprocessor conditions (42297433)
+* Make it so non-admin users can see, though not edit notices (42288524)
+* Fix issue with default incremental pcb artifact (42249038)
+* Ensure agent registration token is used in dedicated mode (42176590)
+* Horde Server: Marshal metadata job step id by string (42102607)
+* Horde Server: Adding job and step meta data tagging (42099956)
+* Horde Dashboard: Add support for multiple plugin mount points (42096956)
+* Add support for multiple report summaries (42058201)
+* Horde : The Notices API Get method will return the start and finish times when values are set (42048584)
+* Silence stderr from 'security' calls on Mac as these interfere with OidcToken --ResultToConsole. (42034179)
+* Add KnownLogEvents.Horde_BuildHealth_Ignore to suppress build health issue generation regardless of log level (41916679)
+
+## 2025-04-24
+
+* Pass telemetry store id to Epic Telemetry backend. (41897043)
+* Added IssueHandlersTests to Horde's unittests (starting with a LocalizationIssueHandler test) (41887180)
+* Improved LocalizationIssueHandler to cover more incoming edgecases (when changing from UE_LOG to UE_LOGFMT) (41886613)
+* Horde Storage: Do not throw errors for duplicate keys on shadow blobs as these are expected (41872054)
+* Downgrade unknown batch error due to missing shelved CL to a warning (41871559)
+* Horde Server: Downgrade issue escalation channel not existing to a warning (41871033)
+* Revert back to display field for Analytics (41861309)
+* Remove Microsoft.Management.Infrastructure from agent telemetry
+  Removes the NuGet dependency for both agent and JobDriver. Using CIM is slow and also adds dependencies incompatible with Wine. (41860782)
+* Remove use of Microsoft.Management.Infrastructure in agent service upgrade
+  Using CIM is slow and also adds dependencies incompatible with Wine. (41860494)
+* Horde Server: Adjust http timeouts and fix issue with storage backend and global http client timeout (41823434)
+* Horde : Add docs on how to create an external secret provider (41816354)
+* Add exception handling when reporting job metric so that it doesn't suppress notifications (41788849)
+* Horde issues now support the annotations AutoAssignToUser as a fallback to AutoAssign (41768375)
+* Add logging to debug job step warning/error notifcations coming through (41681308)
+* Add cloud url copy operation to artifact split button (41645110)
+* Add a new workstation mode to agent
+  * An agent in workstation mode is expected to authenticate as the current user, and not via a pre-shared token like in a buildfarm scenario
+  * Uses interactive auth via EpicGames.Oidc to authenticate (41643324)
+* Log reason when compute task allocation fails in compute client (41640994)
+* Test case-insensitivity for pool ID when matching resources for compute cluster (41640817)
+* Add pool ID argument to "compute run" in Horde CLI tool (41640803)
+* Skip executing conform leases if agent is running in workstation mode
+  Workstation agents only deal with stateless compute leases. (41640666)
+* Fix Commits Viewer and Robomerge links not appearing in slack messages (41612887)
+* Log server profile used during agent startup (41600533)
+* Log type of lease being executed in agent (41600484)
+* Stop disposing of supplied HTTP handler in HordeClient
+  When enabling interactive auth for the Horde agent, this error came up as the handler was improperly disposed.
+  This fix addreses that as lifetime should be managed by caller, in this case, the service provider/DI. (41569693)
+* Allow only compute tasks to be scheduled on workstation agents (41565320)
+* Add Horde's user claim when issuing JWT tokens for built-in Horde auth mode (41533085)
+
 ## 2025-04-10
 
 * Run tests for experimental plugin in Dockerfile builds (41526895)

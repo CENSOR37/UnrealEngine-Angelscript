@@ -173,24 +173,24 @@ void UpdatePhysicalPageAddresses(uint3 Index : SV_DispatchThreadID)
 	{
 		// Update virtual shadow map ID to the equivalent one this frame if present
 		// NOTE: We need a range check as we only add elements to this mapping if they exist this frame
-		int PrevVirtualShadowMapId = PrevMetaData.VirtualShadowMapId;
-		if (PrevVirtualShadowMapId != INDEX_NONE && PrevVirtualShadowMapId < NextVirtualShadowMapDataCount)
+		FVirtualShadowMapHandle PrevVirtualShadowMapHandle = FVirtualShadowMapHandle::MakeFromId(PrevMetaData.VirtualShadowMapId);
+		if (PrevVirtualShadowMapHandle.IsValid() && PrevVirtualShadowMapHandle.GetDataIndex() < NextVirtualShadowMapDataCount)
 		{
-			PrevGlobalPageOffset = CalcPageOffset(PrevVirtualShadowMapId, PrevMetaData.MipLevel, PrevMetaData.PageAddress);
+			PrevGlobalPageOffset = CalcPageOffset(PrevVirtualShadowMapHandle, PrevMetaData.MipLevel, PrevMetaData.PageAddress);
 
-			FNextVirtualShadowMapData NextData = NextVirtualShadowMapData[PrevVirtualShadowMapId];
-			int VirtualShadowMapId = NextData.NextVirtualShadowMapId;
-
+			FNextVirtualShadowMapData NextData = NextVirtualShadowMapData[PrevVirtualShadowMapHandle.GetDataIndex()];
+			
 			// Check if it maps to a valid virtual shadow map this frame
-			if (VirtualShadowMapId != INDEX_NONE)
+			if (NextData.Flags & VSM_NEXT_FLAG_VALID)
 			{
+				FVirtualShadowMapHandle VirtualShadowMapHandle = FVirtualShadowMapHandle::MakeFromId(NextData.NextVirtualShadowMapId);
 				// Clipmap panning; zeroed otherwise so safe
 				int2 TestPageAddress = int2(PrevMetaData.PageAddress) + NextData.PageAddressOffset;
 				if (IsVirtualShadowMapPageAddressValid(TestPageAddress, PrevMetaData.MipLevel))
 				{
 					// Valid physical page in the cache!
 					// It may still be invalidated by flags or over-written by new requests this frame, but for now we will maintain it
-					OutPhysicalPageMetaData[PhysicalPageIndex].VirtualShadowMapId = VirtualShadowMapId;
+					OutPhysicalPageMetaData[PhysicalPageIndex].VirtualShadowMapId = VirtualShadowMapHandle.Id;
 					OutPhysicalPageMetaData[PhysicalPageIndex].PageAddress = uint2(TestPageAddress);
 					// No changes to other fields
 					bKeepPage = true;
@@ -261,15 +261,15 @@ void UpdatePhysicalPages(uint3 Index : SV_DispatchThreadID)
 	{
 		FPhysicalPageMetaData PrevMetaData = OutPhysicalPageMetaData[PhysicalPageIndex];
 		uint MipLevel = PrevMetaData.MipLevel;
-			
+		
 		if (PrevMetaData.Flags != 0)
 		{
 			// Convenience
-			const int VirtualShadowMapId = PrevMetaData.VirtualShadowMapId;
+			const FVirtualShadowMapHandle VirtualShadowMapHandle = FVirtualShadowMapHandle::MakeFromId(PrevMetaData.VirtualShadowMapId);
 			const uint2 PageAddress = PrevMetaData.PageAddress;
 
 			// Look up the request flags for this frame to see if this page was requested again
-			const FVSMPageOffset GlobalPageOffset = CalcPageOffset(VirtualShadowMapId, MipLevel, PageAddress);
+			const FVSMPageOffset GlobalPageOffset = CalcPageOffset(VirtualShadowMapHandle, MipLevel, PageAddress);
 			const uint RequestFlags = PageRequestFlags[GlobalPageOffset.GetResourceAddress()];
 			const bool bRequestedThisFrame = RequestFlags != 0;
 
@@ -278,13 +278,13 @@ void UpdatePhysicalPages(uint3 Index : SV_DispatchThreadID)
 			// If the light is unreferenced we also allow its pages to live (unless reallocated) regardless of age for now
 			// since we won't be rendering into them so they don't do a lot of harm being present.
 			// TODO: Revisit this... probably make it just age-based now
-			const FVirtualShadowMapProjectionShaderData Projection = GetVirtualShadowMapProjectionData(VirtualShadowMapId);
+			const FVirtualShadowMapProjectionShaderData Projection = GetVirtualShadowMapProjectionData(VirtualShadowMapHandle);
 			if (bRequestedThisFrame || Projection.bUnreferenced || PhysicalPageRequestedAge <= MaxPageAgeSinceLastRequest)
 			{
 				const uint PrevPhysicalFlags = PrevMetaData.Flags;
 
 				// Update the mapping data for any valid cached pages so we don't lose it
-				OutPhysicalPageMetaData[PhysicalPageIndex].VirtualShadowMapId = VirtualShadowMapId;
+				OutPhysicalPageMetaData[PhysicalPageIndex].VirtualShadowMapId = VirtualShadowMapHandle.Id;
 				OutPhysicalPageMetaData[PhysicalPageIndex].PageAddress = PageAddress;
 
 				if (!bRequestedThisFrame || Projection.bUnreferenced)
@@ -306,9 +306,15 @@ void UpdatePhysicalPages(uint3 Index : SV_DispatchThreadID)
 				else
 				{
 					uint NextPageFlags = VSM_FLAG_ALLOCATED;
+					const uint RequestDetailGeometryFlag = (RequestFlags & VSM_FLAG_DETAIL_GEOMETRY);
+
+					bool bIsStaticInvalidated = (PrevPhysicalFlags & VSM_EXTENDED_FLAG_INVALIDATE_STATIC) != 0u;
+
+					bool bSkipDynamicInvalidations = VirtualShadowMapHandle.IsSinglePage() 
+						|| (RequestDetailGeometryFlag == 0u && Projection.bForceCacheDynamicCoarse && !bIsStaticInvalidated);
 
 					// Distant lights ignore invalidations as they are round-robin invalidated
-					if (bDynamicPageInvalidation && !IsSinglePageVirtualShadowMap(VirtualShadowMapId))
+					if (bDynamicPageInvalidation && !bSkipDynamicInvalidations)
 					{
 						if ((PrevPhysicalFlags & VSM_EXTENDED_FLAG_ANY_INVALIDATED) != 0)
 						{
@@ -343,7 +349,6 @@ void UpdatePhysicalPages(uint3 Index : SV_DispatchThreadID)
 						// If the detail geometry flag doesn't match the cached page we treat it as a full invalidation.
 						// TODO: This could potentially be a problem for interleaved multiview rendering;
 						// If the flag differs in the two views it will cause cache thrashing.									
-						const uint RequestDetailGeometryFlag = (RequestFlags & VSM_FLAG_DETAIL_GEOMETRY);
 						if (RequestDetailGeometryFlag != PhysicalPageDetailGeometryFlag)
 						{
 							NextPageFlags |= (VSM_FLAG_STATIC_UNCACHED | VSM_FLAG_DYNAMIC_UNCACHED);
@@ -372,6 +377,9 @@ void UpdatePhysicalPages(uint3 Index : SV_DispatchThreadID)
 							
 					const uint PhysicalFlags = (Projection.bUnCached ? VSM_EXTENDED_FLAG_VIEW_UNCACHED : 0U);
 					NextPhysicalFlags = NextPageFlags | PhysicalFlags;
+
+					// Maintain any previous initialized flags for this page
+					NextPhysicalFlags |= (PrevPhysicalFlags & VSM_EXTENDED_FLAG_ANY_INITIALIZED);
 
 					// If the page is going to be fully cached, but the VSM_EXTENDED_FLAG_FORCE_CACHED flag is on,
 					// we want to do something special here. We want to consider this page for any rendering in case
@@ -414,7 +422,7 @@ void UpdatePhysicalPages(uint3 Index : SV_DispatchThreadID)
 	SetPhysicalPageListItem(PHYSICAL_PAGE_LIST_LRU, PhysicalPageListIndex, bRemovedPageFromList ? INDEX_NONE : PhysicalPageIndex);
 }
 
-void AllocateNewPageMappings(uint VirtualShadowMapId, FVSMPageOffset GlobalPageOffset, uint MipLevel, uint2 PageAddress)
+void AllocateNewPageMappings(FVirtualShadowMapHandle VirtualShadowMapHandle, FVSMPageOffset GlobalPageOffset, uint MipLevel, uint2 PageAddress)
 {
 	const uint RequestFlags = PageRequestFlags[GlobalPageOffset.GetResourceAddress()];
 	if (RequestFlags != 0)
@@ -438,11 +446,13 @@ void AllocateNewPageMappings(uint VirtualShadowMapId, FVSMPageOffset GlobalPageO
 
 				// FIRST, check if there's a valid page already mapped to this physical page
 				// If so, we must go back and clear out its page table entry before we reallocate this page
+				uint PrevPhysicalFlags = 0;
 				{
 					FPhysicalPageMetaData PrevMetaData = OutPhysicalPageMetaData[PhysicalPageIndex];
-					if (PrevMetaData.Flags != 0)
+					PrevPhysicalFlags = PrevMetaData.Flags;
+					if (PrevPhysicalFlags & VSM_FLAG_ALLOCATED)
 					{
-						FVSMPageOffset PrevGlobalPageOffset = CalcPageOffset(PrevMetaData.VirtualShadowMapId, PrevMetaData.MipLevel, PrevMetaData.PageAddress);
+						FVSMPageOffset PrevGlobalPageOffset = CalcPageOffset(FVirtualShadowMapHandle::MakeFromId(PrevMetaData.VirtualShadowMapId), PrevMetaData.MipLevel, PrevMetaData.PageAddress);
 						OutPageTable[PrevGlobalPageOffset.GetResourceAddress()] = 0;
 						OutPageFlags[PrevGlobalPageOffset.GetResourceAddress()] = 0;
 					}
@@ -455,12 +465,16 @@ void AllocateNewPageMappings(uint VirtualShadowMapId, FVSMPageOffset GlobalPageO
 				OutPageTable[GlobalPageOffset.GetResourceAddress()] = ShadowEncodePageTable(PhysicalPageAddress, true);
 				OutPageFlags[GlobalPageOffset.GetResourceAddress()] = Flags;
 
-				const FVirtualShadowMapProjectionShaderData Projection = GetVirtualShadowMapProjectionData(VirtualShadowMapId);
-				const uint PhysicalFlags = (Projection.bUnCached ? VSM_EXTENDED_FLAG_VIEW_UNCACHED : 0U);
+				const FVirtualShadowMapProjectionShaderData Projection = GetVirtualShadowMapProjectionData(VirtualShadowMapHandle);
+				uint PhysicalFlags = (Projection.bUnCached ? VSM_EXTENDED_FLAG_VIEW_UNCACHED : 0U);
+
+				// NOTE: We cannot maintain the "initialized" flags in this path because initialized for dynamic pages
+				// can mean it has a copy of the static page data, which is not valid for a reused page.
+				// There may be some edge cases where we can avoid reclearing empty static pages, but they are rare.
 
 				OutPhysicalPageMetaData[PhysicalPageIndex].Flags = Flags | PhysicalFlags;
 				OutPhysicalPageMetaData[PhysicalPageIndex].LastRequestedSceneFrameNumber = VirtualShadowMap.SceneFrameNumber;
-				OutPhysicalPageMetaData[PhysicalPageIndex].VirtualShadowMapId = VirtualShadowMapId;
+				OutPhysicalPageMetaData[PhysicalPageIndex].VirtualShadowMapId = VirtualShadowMapHandle.Id;
 				OutPhysicalPageMetaData[PhysicalPageIndex].MipLevel = MipLevel;
 				OutPhysicalPageMetaData[PhysicalPageIndex].PageAddress = PageAddress;
 			}
@@ -511,7 +525,7 @@ struct FClearPageTableWorker
 	{
 		for (uint MipLevel = Setup.MipLevelStart; MipLevel < Setup.MipLevelEnd; ++MipLevel)
 		{
-			FVirtualSMLevelOffset LevelOffset = CalcPageTableLevelOffset(Setup.VirtualShadowMapId, MipLevel);
+			FVirtualSMLevelOffset LevelOffset = CalcPageTableLevelOffset(Setup.VirtualShadowMapHandle, MipLevel);
 
 			uint LoopEndXY = Setup.GetLoopEnd(MipLevel);
 			for (uint PageY = Setup.LoopStart.y; PageY < LoopEndXY; PageY += Setup.LoopStride)
@@ -593,8 +607,8 @@ struct FAllocateNewPageMappingsWorker
 			{
 				for (uint PageX = Setup.LoopStart.x; PageX < LoopEndXY; PageX += Setup.LoopStride)
 				{
-					const FVSMPageOffset PageOffset = CalcPageOffset(Setup.VirtualShadowMapId, MipLevel, uint2(PageX, PageY));
-					AllocateNewPageMappings(Setup.VirtualShadowMapId, PageOffset, MipLevel, uint2(PageX, PageY));
+					const FVSMPageOffset PageOffset = CalcPageOffset(Setup.VirtualShadowMapHandle, MipLevel, uint2(PageX, PageY));
+					AllocateNewPageMappings(Setup.VirtualShadowMapHandle, PageOffset, MipLevel, uint2(PageX, PageY));
 				}
 			}
 		}
@@ -769,6 +783,7 @@ void MergePhysicalPixel(uint2 PixelCoord)
 
 RWBuffer<uint> OutInitializePagesIndirectArgsBuffer;
 RWStructuredBuffer<uint> OutPhysicalPagesToInitialize;
+int bUseClearedFlags;
 
 void EmitPageToProcess(RWBuffer<uint> OutIndirectArgsBuffer, RWStructuredBuffer<uint> OutSelectedPhysicalIndexBuffer, uint PhysicalPageIndex)
 {
@@ -786,11 +801,10 @@ void SelectPagesToInitializeCS(uint PhysicalPageIndex : SV_DispatchThreadID)
 		return;
 	}
 
-	FPhysicalPageMetaData MetaData = PhysicalPageMetaData[PhysicalPageIndex];
+	FPhysicalPageMetaData MetaData = OutPhysicalPageMetaData[PhysicalPageIndex];
 
 	bool bUnreferenced = (MetaData.Flags & VSM_EXTENDED_FLAG_UNREFERENCED) != 0;
 	bool bFullyCached = (MetaData.Flags & VSM_FLAG_ANY_UNCACHED) == 0;
-	bool bStaticUncached = (MetaData.Flags & VSM_FLAG_STATIC_UNCACHED) != 0;
 	bool bForceCached = (MetaData.Flags & VSM_EXTENDED_FLAG_FORCE_CACHED) != 0;
 
 	if ((MetaData.Flags & VSM_FLAG_ALLOCATED) == 0)
@@ -804,19 +818,36 @@ void SelectPagesToInitializeCS(uint PhysicalPageIndex : SV_DispatchThreadID)
 	else
 	{
 		// At least one of the pages is uncached
-		// NOTE: Dynamic cached/static uncached is currently an invalid state
-		// Since we merge the static stuff over the dynamic stuff after rendering we can't
-		// actually maintain separate dynamic cached pages when "only" the (theoretically)
-		// static moved. Thus if not fully cached, we always regenerate the dynamic page.
-		EmitPageToProcess(OutInitializePagesIndirectArgsBuffer, OutPhysicalPagesToInitialize, PhysicalPageIndex);
-		StatsBufferInterlockedInc(VSM_STAT_NUM_PAGES_TO_CLEAR);
+		uint ClearedFlags = 0;
 
-		if (bStaticUncached &&
+		// Clear static page if needed and it is not already cleared
+		if ((MetaData.Flags & VSM_FLAG_STATIC_UNCACHED) &&
 			(MetaData.Flags & VSM_EXTENDED_FLAG_VIEW_UNCACHED) == 0U)
 		{
-			EmitPageToProcess(OutInitializePagesIndirectArgsBuffer, OutPhysicalPagesToInitialize, PhysicalPageIndex + VirtualShadowMap.MaxPhysicalPages);
-			StatsBufferInterlockedInc(VSM_STAT_NUM_PAGES_TO_CLEAR);
+			if (bUseClearedFlags == 0 || (MetaData.Flags & VSM_EXTENDED_FLAG_STATIC_INITIALIZED) == 0)
+			{
+				EmitPageToProcess(OutInitializePagesIndirectArgsBuffer, OutPhysicalPagesToInitialize, PhysicalPageIndex + VirtualShadowMap.MaxPhysicalPages);
+				StatsBufferInterlockedInc(VSM_STAT_NUM_PAGES_TO_CLEAR);
+				ClearedFlags |= VSM_EXTENDED_FLAG_STATIC_INITIALIZED | VSM_EXTENDED_FLAG_STATIC_DIRTY;
+			}
 		}
+
+		// Clear dynamic page if it is not already cleared
+		// Also clear it in all cases if we're clearing the static page, as that means our "initialized" data
+		// is also now out of date.
+		if (bUseClearedFlags == 0 ||
+			(MetaData.Flags & VSM_EXTENDED_FLAG_DYNAMIC_INITIALIZED) == 0 ||
+			ClearedFlags != 0)
+		{
+			EmitPageToProcess(OutInitializePagesIndirectArgsBuffer, OutPhysicalPagesToInitialize, PhysicalPageIndex);
+			StatsBufferInterlockedInc(VSM_STAT_NUM_PAGES_TO_CLEAR);
+			// NOTE: We also set DIRTY as we want to trigger anything related to this page changing,
+			// i.e. HZB calculation, merging as appropriate.
+			ClearedFlags |= VSM_EXTENDED_FLAG_DYNAMIC_INITIALIZED | VSM_EXTENDED_FLAG_DYNAMIC_DIRTY;
+		}
+
+		// Set cleared flags
+		OutPhysicalPageMetaData[PhysicalPageIndex].Flags = (MetaData.Flags | ClearedFlags);
 	}
 }
 
@@ -904,11 +935,11 @@ void SelectPagesToMergeCS(uint PhysicalPageIndex : SV_DispatchThreadID)
 
 	FPhysicalPageMetaData MetaData = PhysicalPageMetaData[PhysicalPageIndex];
 
-	// An uncached view is always exclusively renders into the dynamic pages, and thus require no merging.
+	// Merging is only needed if we wrote into the static page
 	if ((MetaData.Flags & VSM_FLAG_ALLOCATED) != 0U &&
+		(MetaData.Flags & VSM_EXTENDED_FLAG_UNREFERENCED) == 0U &&
 		(MetaData.Flags & VSM_EXTENDED_FLAG_VIEW_UNCACHED) == 0U &&
-		(MetaData.Flags & VSM_EXTENDED_FLAG_DIRTY) != 0U &&
-		(MetaData.Flags & VSM_EXTENDED_FLAG_UNREFERENCED) == 0U)
+		(MetaData.Flags & VSM_EXTENDED_FLAG_STATIC_DIRTY) != 0U)
 	{
 		StatsBufferInterlockedInc(VSM_STAT_NUM_PAGES_TO_MERGE);
 		EmitPageToProcess(OutMergePagesIndirectArgsBuffer, OutPhysicalPagesToMerge, PhysicalPageIndex);
@@ -937,26 +968,41 @@ RWStructuredBuffer<uint> DirtyPageFlagsInOut;
 // Returns updated physical page flags
 uint UpdateAndClearDirtyFlags(uint PhysicalPageIndex)
 {
-	bool bPageDirty = DirtyPageFlagsInOut[PhysicalPageIndex] != 0U;
-	bool bInvalidatesDynamic = DirtyPageFlagsInOut[PhysicalPageIndex + VirtualShadowMap.MaxPhysicalPages] != 0U;
-	bool bInvalidatesStatic = DirtyPageFlagsInOut[PhysicalPageIndex + 2U * VirtualShadowMap.MaxPhysicalPages] != 0U;
-	bool bWPOAllowed = DirtyPageFlagsInOut[PhysicalPageIndex + 3U * VirtualShadowMap.MaxPhysicalPages] != 0U;
+	bool bDynamicDirty 		 = DirtyPageFlagsInOut[PhysicalPageIndex + 0U * VirtualShadowMap.MaxPhysicalPages] != 0U;
+	bool bStaticDirty 		 = DirtyPageFlagsInOut[PhysicalPageIndex + 1U * VirtualShadowMap.MaxPhysicalPages] != 0U;
+	bool bInvalidatesDynamic = DirtyPageFlagsInOut[PhysicalPageIndex + 2U * VirtualShadowMap.MaxPhysicalPages] != 0U;
+	bool bInvalidatesStatic  = DirtyPageFlagsInOut[PhysicalPageIndex + 3U * VirtualShadowMap.MaxPhysicalPages] != 0U;
+	bool bWPOAllowed         = DirtyPageFlagsInOut[PhysicalPageIndex + 4U * VirtualShadowMap.MaxPhysicalPages] != 0U;
 
-	// clear the dirty/invalidation flags
-	DirtyPageFlagsInOut[PhysicalPageIndex] = 0U;
-	DirtyPageFlagsInOut[PhysicalPageIndex + VirtualShadowMap.MaxPhysicalPages] = 0U;
+	// Clear the dirty/invalidation flags
+	DirtyPageFlagsInOut[PhysicalPageIndex + 0U * VirtualShadowMap.MaxPhysicalPages] = 0U;
+	DirtyPageFlagsInOut[PhysicalPageIndex + 1U * VirtualShadowMap.MaxPhysicalPages] = 0U;
 	DirtyPageFlagsInOut[PhysicalPageIndex + 2U * VirtualShadowMap.MaxPhysicalPages] = 0U;
 	DirtyPageFlagsInOut[PhysicalPageIndex + 3U * VirtualShadowMap.MaxPhysicalPages] = 0U;
+	DirtyPageFlagsInOut[PhysicalPageIndex + 4U * VirtualShadowMap.MaxPhysicalPages] = 0U;
 
+	// Collect/compress them into physical page flags
 	uint Flags = OutPhysicalPageMetaData[PhysicalPageIndex].Flags;
+	
 	if (Flags != 0)
 	{
-		Flags |=
-			(bPageDirty ? VSM_EXTENDED_FLAG_DIRTY : 0U) |
-			(bInvalidatesStatic ? VSM_EXTENDED_FLAG_INVALIDATE_STATIC : 0U) |
-			(bInvalidatesDynamic ? VSM_EXTENDED_FLAG_INVALIDATE_DYNAMIC : 0U) |
-			(bWPOAllowed ? VSM_EXTENDED_FLAG_FORCE_CACHED : 0U);
+		// In this path it means we wrote something to the page, so no longer initialized
+		if (bDynamicDirty)
+		{
+			Flags &= ~(VSM_EXTENDED_FLAG_DYNAMIC_INITIALIZED);
+			Flags |= VSM_EXTENDED_FLAG_DYNAMIC_DIRTY;
+		}
+		if (bStaticDirty)
+		{
+			Flags &= ~(VSM_EXTENDED_FLAG_STATIC_INITIALIZED);
+			Flags |= VSM_EXTENDED_FLAG_STATIC_DIRTY;
+		}
 
+		Flags |=
+			(bInvalidatesDynamic ? VSM_EXTENDED_FLAG_INVALIDATE_DYNAMIC : 0U) |
+			(bInvalidatesStatic ? VSM_EXTENDED_FLAG_INVALIDATE_STATIC : 0U) |
+			(bWPOAllowed ? VSM_EXTENDED_FLAG_FORCE_CACHED : 0U);
+	
 		// Update the metadata on the page
 		OutPhysicalPageMetaData[PhysicalPageIndex].Flags = Flags;
 	}
@@ -991,22 +1037,19 @@ void SelectPagesForHZBAndUpdateDirtyFlagsCS(uint PhysicalPageIndex : SV_Dispatch
 	uint PhysicalPageFlags = UpdateAndClearDirtyFlags(PhysicalPageIndex);
 
 	if ((PhysicalPageFlags & VSM_FLAG_ALLOCATED) != 0)
-	{
-		bool bRebuildHZB = false;
-
-		const bool bHasSeparateDynamicHZB = VirtualShadowMap.StaticHZBArrayIndex != 0;
-
-		const bool bPageDirty = (PhysicalPageFlags & VSM_EXTENDED_FLAG_DIRTY) != 0u;
-		const bool bStaticUncached = (PhysicalPageFlags & VSM_FLAG_STATIC_UNCACHED) != 0u;
+	{	
+		const bool bStaticDirty  = (PhysicalPageFlags & VSM_EXTENDED_FLAG_STATIC_DIRTY) != 0u;
+		const bool bDynamicDirty = (PhysicalPageFlags & VSM_EXTENDED_FLAG_DYNAMIC_DIRTY) != 0u;		
 		const bool bUnreferenced = (PhysicalPageFlags & VSM_EXTENDED_FLAG_UNREFERENCED) != 0u;
-		const bool bNeedDynamicBuild = bHasSeparateDynamicHZB
-			&& (PhysicalPageFlags & VSM_FLAG_DYNAMIC_UNCACHED) != 0u;
+		const bool bViewUncached = (PhysicalPageFlags & VSM_EXTENDED_FLAG_VIEW_UNCACHED) != 0U;
+		const bool bHasSeparateDynamicHZB = VirtualShadowMap.StaticHZBArrayIndex != 0;
+		const bool bNeedDynamicBuild = (bViewUncached || bHasSeparateDynamicHZB) && bDynamicDirty;
 
 		// Skip it if it's not referenced; this is usually because we have already done
 		// the HZB rebuild but haven't yet cleared these flags, which happens the nexd time
 		// a page gets rendered.
 		// TODO: We should clear the relevant page flags immediately after doing HZB generation
-		bRebuildHZB = (bPageDirty || bStaticUncached || bNeedDynamicBuild) && !bUnreferenced;
+		bool bRebuildHZB = (bStaticDirty || bNeedDynamicBuild) && !bUnreferenced;
 
 		if (bForceFullHZBUpdate || bRebuildHZB)
 		{

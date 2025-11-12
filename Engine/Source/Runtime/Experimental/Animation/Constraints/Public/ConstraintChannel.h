@@ -30,7 +30,7 @@ struct FMovieSceneConstraintChannel : public FMovieSceneBoolChannel
 	 *
 	 * @return An object that is able to manipulate this channel's data
 	 */
-	virtual FORCEINLINE TMovieSceneChannelData<bool> GetData() override
+	virtual TMovieSceneChannelData<bool> GetData() override
 	{
 		return TMovieSceneChannelData<bool>(&Times, &Values, this, &KeyHandles);
 	}
@@ -40,7 +40,7 @@ struct FMovieSceneConstraintChannel : public FMovieSceneBoolChannel
 	 *
 	 * @return An object that is able to interrogate this channel's data
 	 */
-	virtual FORCEINLINE TMovieSceneChannelData<const bool> GetData() const override
+	virtual TMovieSceneChannelData<const bool> GetData() const override
 	{
 		return FMovieSceneBoolChannel::GetData();
 	}
@@ -54,6 +54,12 @@ struct FMovieSceneConstraintChannel : public FMovieSceneBoolChannel
 	 */
 	CONSTRAINTS_API virtual bool Evaluate(FFrameTime InTime, bool& OutValue) const override;
 
+	/**
+	 * Checks whether this constraint channel is infinite
+	 * @return true if there are no keys and the default value is set to true.
+	 */
+	CONSTRAINTS_API bool IsInfinite() const;
+	
 #if WITH_EDITOR
 	using ExtraLabelFunction = TFunction< FString() >;
 	ExtraLabelFunction ExtraLabel;

@@ -70,7 +70,7 @@ struct FPaintedVertex
 	{
 	}
 
-	FORCEINLINE friend FArchive& operator<<(FArchive& Ar, FPaintedVertex& PaintedVertex)
+	inline friend FArchive& operator<<(FArchive& Ar, FPaintedVertex& PaintedVertex)
 	{
 		Ar << PaintedVertex.Position;
 
@@ -366,8 +366,13 @@ public:
 	UPROPERTY(Transient)
 	TObjectPtr<UTexture> MeshPaintTextureOverride;
 
+	/** Number of tiles allocated to the material cache textures, may be modified by tag properties */
+	UPROPERTY(EditAnywhere, Experimental, BlueprintReadWrite, Category = "Material Cache")
+	FIntPoint MaterialCacheTileCount = FIntPoint(8, 8);
+
+	/** All allocated material cache textures */
 	UPROPERTY(Transient, Experimental)
-	TObjectPtr<UTexture> MaterialCacheTexture;
+	TArray<TObjectPtr<class UMaterialCacheVirtualTexture>> MaterialCacheTextures;
 
 	/** 
 	 * Controls how dark the dynamic indirect shadow can be.
@@ -786,8 +791,11 @@ public:
 	/** Whether or not the component supports default collision from its static mesh asset */
 	ENGINE_API virtual bool SupportsDefaultCollision();
 
-	/** Whether we can support dithered LOD transitions (default behavior checks all materials). Used for HISMC LOD. */
+	UE_DEPRECATED(5.7, "Please use SupportsDitheredLODTransitions with EShaderPlatform argument and not ERHIFeatureLevel::Type")
 	ENGINE_API virtual bool SupportsDitheredLODTransitions(ERHIFeatureLevel::Type FeatureLevel);
+
+	/** Whether we can support dithered LOD transitions (default behavior checks all materials). Used for HISMC LOD. */
+	ENGINE_API virtual bool SupportsDitheredLODTransitions(EShaderPlatform ShaderPlatform);
 
 	ENGINE_API UMaterialInterface* GetNaniteAuditMaterial(int32 MaterialIndex) const;
 
@@ -798,18 +806,22 @@ public:
 	/** Returns the size to use when creating a mesh paint texture on this component. */
 	ENGINE_API int32 GetMeshPaintTextureResolution() const;
 
-	FORCEINLINE bool IsReverseCulling() const { return bReverseCulling; }
-	FORCEINLINE bool IsDisallowNanite() const { return bDisallowNanite; }
-	FORCEINLINE bool IsForceDisableNanite() const { return bForceDisableNanite; }
-	FORCEINLINE bool IsForceNaniteForMasked() const { return bForceNaniteForMasked; }
-	FORCEINLINE int32 GetForcedLodModel() const { return ForcedLodModel; }
-	FORCEINLINE bool GetOverrideMinLOD() const { return bOverrideMinLOD; }
-	FORCEINLINE int32 GetMinLOD() const { return MinLOD; }
-	FORCEINLINE bool GetForceNaniteForMasked() const { return bForceNaniteForMasked; }
+	inline bool IsReverseCulling() const { return bReverseCulling; }
+	inline bool IsDisallowNanite() const { return bDisallowNanite; }
+	inline bool IsForceDisableNanite() const { return bForceDisableNanite; }
+	inline bool IsForceNaniteForMasked() const { return bForceNaniteForMasked; }
+	inline int32 GetForcedLodModel() const { return ForcedLodModel; }
+	inline bool GetOverrideMinLOD() const { return bOverrideMinLOD; }
+	inline int32 GetMinLOD() const { return MinLOD; }
+	inline bool GetForceNaniteForMasked() const { return bForceNaniteForMasked; }
 
 #if WITH_EDITORONLY_DATA
 	bool IsDisplayNaniteFallbackMesh() const { return bDisplayNaniteFallbackMesh; }
 #endif
+
+	ENGINE_API void UpdateMaterialCacheTextures();
+	ENGINE_API void ReleaseMaterialCacheTextures();
+	ENGINE_API UMaterialCacheVirtualTexture* GetMaterialCacheVirtualTexture(FGuid TagGuid) const;
 
 private:
 	/** Initializes the resources used by the static mesh component. */

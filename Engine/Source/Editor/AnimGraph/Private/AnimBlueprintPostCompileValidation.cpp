@@ -7,6 +7,8 @@
 #include "Animation/AnimInstance.h"
 #include "AnimGraphNode_Base.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(AnimBlueprintPostCompileValidation)
+
 UAnimBlueprintPostCompileValidation::UAnimBlueprintPostCompileValidation(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
 {
@@ -20,9 +22,9 @@ void UAnimBlueprintPostCompileValidation::DoPostCompileValidation(FAnimBPCompile
 // Ensures the specified object is preloaded.  ReferencedObject can be NULL.
 void UAnimBlueprintPostCompileValidation::PCV_PreloadObject(const UObject* const ReferencedObject)
 {
-	if ((ReferencedObject != nullptr) && ReferencedObject->HasAnyFlags(RF_NeedLoad))
+	if (ReferencedObject)
 	{
-		ReferencedObject->GetLinker()->Preload(const_cast<UObject*>(ReferencedObject));
+		const_cast<UObject*>(ReferencedObject)->ConditionalPreload();
 	}
 }
 

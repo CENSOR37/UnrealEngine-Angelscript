@@ -1,7 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "MuT/ASTOpMeshMaskDiff.h"
-#include "MuT/ASTOpMeshAddTags.h"
+#include "MuT/ASTOpMeshAddMetadata.h"
 #include "MuT/ASTOpSwitch.h"
 #include "MuT/ASTOpMeshPrepareLayout.h"
 #include "MuR/ModelPrivate.h"
@@ -9,7 +9,7 @@
 #include "MuR/Types.h"
 #include "HAL/PlatformMath.h"
 
-namespace mu
+namespace UE::Mutable::Private
 {
 
 	ASTOpMeshMaskDiff::ASTOpMeshMaskDiff()
@@ -81,25 +81,25 @@ namespace mu
 	}
 
 
-	mu::Ptr<ASTOp> ASTOpMeshMaskDiff::OptimiseSemantic(const FModelOptimizationOptions&, int32 Pass) const
+	UE::Mutable::Private::Ptr<ASTOp> ASTOpMeshMaskDiff::OptimiseSemantic(const FModelOptimizationOptions&, int32 Pass) const
 	{
 		if (!Fragment)
 		{
 			return nullptr;
 		}
 
-		mu::Ptr<ASTOp> ResultOp;
+		UE::Mutable::Private::Ptr<ASTOp> ResultOp;
 
 		EOpType FragmentType = Fragment->GetOpType();
 		switch (FragmentType)
 		{
 
-		case EOpType::ME_ADDTAGS:
+		case EOpType::ME_ADDMETADATA:
 		{
 			// Tags in the fragment can be ignored.
-			const ASTOpMeshAddTags* Add = static_cast<const ASTOpMeshAddTags*>(Fragment.child().get());
+			const ASTOpMeshAddMetadata* Add = static_cast<const ASTOpMeshAddMetadata*>(Fragment.child().get());
 
-			Ptr<ASTOpMeshMaskDiff> NewAt = mu::Clone<ASTOpMeshMaskDiff>(this);
+			Ptr<ASTOpMeshMaskDiff> NewAt = UE::Mutable::Private::Clone<ASTOpMeshMaskDiff>(this);
 			NewAt->Fragment = Add->Source.child();
 			ResultOp = NewAt;
 			break;
@@ -110,7 +110,7 @@ namespace mu
 			// Ignore the prepare op in the source: it doesn't contribute to the diff generation.
 			const ASTOpMeshPrepareLayout* Prepare = static_cast<const ASTOpMeshPrepareLayout*>(Source.child().get());
 
-			Ptr<ASTOpMeshMaskDiff> NewAt = mu::Clone<ASTOpMeshMaskDiff>(this);
+			Ptr<ASTOpMeshMaskDiff> NewAt = UE::Mutable::Private::Clone<ASTOpMeshMaskDiff>(this);
 			NewAt->Source = Prepare->Mesh.child();
 			ResultOp = NewAt;
 			break;
@@ -119,11 +119,11 @@ namespace mu
 		case EOpType::ME_SWITCH:
 		{
 			// Move the mask diff down all the paths
-			Ptr<ASTOpSwitch> NewOp = mu::Clone<ASTOpSwitch>(Fragment.child().get());
+			Ptr<ASTOpSwitch> NewOp = UE::Mutable::Private::Clone<ASTOpSwitch>(Fragment.child().get());
 
 			if (NewOp->Default)
 			{
-				Ptr<ASTOpMeshMaskDiff> defOp = mu::Clone<ASTOpMeshMaskDiff>(this);
+				Ptr<ASTOpMeshMaskDiff> defOp = UE::Mutable::Private::Clone<ASTOpMeshMaskDiff>(this);
 				defOp->Fragment = NewOp->Default.child();
 				NewOp->Default = defOp;
 			}
@@ -133,7 +133,7 @@ namespace mu
 			{
 				if (NewOp->Cases[v].Branch)
 				{
-					Ptr<ASTOpMeshMaskDiff> bOp = mu::Clone<ASTOpMeshMaskDiff>(this);
+					Ptr<ASTOpMeshMaskDiff> bOp = UE::Mutable::Private::Clone<ASTOpMeshMaskDiff>(this);
 					bOp->Fragment = NewOp->Cases[v].Branch.child();
 					NewOp->Cases[v].Branch = bOp;
 				}
@@ -154,12 +154,12 @@ namespace mu
 			switch (SourceType)
 			{
 
-			case EOpType::ME_ADDTAGS:
+			case EOpType::ME_ADDMETADATA:
 			{
 				// Tags in the source can be ignored for mask generation.
-				const ASTOpMeshAddTags* Add = static_cast<const ASTOpMeshAddTags*>(Source.child().get());
+				const ASTOpMeshAddMetadata* Add = static_cast<const ASTOpMeshAddMetadata*>(Source.child().get());
 
-				Ptr<ASTOpMeshMaskDiff> NewAt = mu::Clone<ASTOpMeshMaskDiff>(this);
+				Ptr<ASTOpMeshMaskDiff> NewAt = UE::Mutable::Private::Clone<ASTOpMeshMaskDiff>(this);
 				NewAt->Source = Add->Source.child();
 				ResultOp = NewAt;
 				break;
@@ -170,7 +170,7 @@ namespace mu
 				// Ignore the prepare op in the source: it doesn't contribute to the diff generation.
 				const ASTOpMeshPrepareLayout* Prepare = static_cast<const ASTOpMeshPrepareLayout*>(Source.child().get());
 
-				Ptr<ASTOpMeshMaskDiff> NewAt = mu::Clone<ASTOpMeshMaskDiff>(this);
+				Ptr<ASTOpMeshMaskDiff> NewAt = UE::Mutable::Private::Clone<ASTOpMeshMaskDiff>(this);
 				NewAt->Source = Prepare->Mesh.child();
 				ResultOp = NewAt;
 				break;

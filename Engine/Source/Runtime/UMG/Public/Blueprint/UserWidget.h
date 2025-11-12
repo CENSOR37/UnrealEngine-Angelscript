@@ -43,6 +43,7 @@ class UWidgetAnimation;
 class UWidgetBlueprintGeneratedClass;
 class UWidgetTree;
 class UNamedSlot;
+class UUserWidget;
 class UUserWidgetExtension;
 
 /** Describes overall action driving this animation transition. */
@@ -264,6 +265,9 @@ class UUserWidgetFunctionLibrary : public UBlueprintFunctionLibrary
 public:
 	UFUNCTION(BlueprintPure, Category = "UMG", meta = (BlueprintAutocast, DeprecatedFunction, DeprecatedMessage="UMGSequencePlayer is deprecated, please use FWidgetAnimationState"))
 	static UUMGSequencePlayer* Conv_UMGSequencePlayer(const FWidgetAnimationHandle& WidgetAnimationHandle);
+
+	UFUNCTION(BlueprintPure, Category = "UMG")
+	static UUserWidget* GetOuterUserWidget(const UWidget* Widget);
 };
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE(FOnConstructEvent);
@@ -959,9 +963,9 @@ protected:
 	UE_DEPRECATED(5.6, "UUMGSequencePlayer is deprecated")
 	UMG_API void BroadcastAnimationStateChange(const UUMGSequencePlayer& Player, EWidgetAnimationEvent AnimationEvent);
 
-	UMG_API void BroadcastAnimationStateChange(const FWidgetAnimationState& State, EWidgetAnimationEvent AnimationEvent);
-
 private:
+
+	UMG_API void BroadcastAnimationStateChange(const FWidgetAnimationState& State, EWidgetAnimationEvent AnimationEvent);
 
 	UMG_API void BroadcastAnimationStateChange(const UWidgetAnimation* Animation, FName UserTag, EWidgetAnimationEvent AnimationEvent);
 
@@ -1491,10 +1495,10 @@ public:
 private:
 
 	/** All the sequences currently playing */
-	TSparseArray<FWidgetAnimationState> ActiveAnimations;
+	TArray<TSharedRef<FWidgetAnimationState>> ActiveAnimations;
 
-	/** Next serial number for animation handles */
-	uint32 NextSerialNumber = 0;
+	/** True when we are ticking our active animations */
+	bool bIsTickingAnimations = false;
 
 private:
 
@@ -1579,7 +1583,7 @@ protected:
 	 */
 	UMG_API virtual int32 NativePaint(const FPaintArgs& Args, const FGeometry& AllottedGeometry, const FSlateRect& MyCullingRect, FSlateWindowElementList& OutDrawElements, int32 LayerId, const FWidgetStyle& InWidgetStyle, bool bParentEnabled ) const;
 
-	FORCEINLINE FVector2D GetMinimumDesiredSize() const { return MinimumDesiredSize; }
+	inline FVector2D GetMinimumDesiredSize() const { return MinimumDesiredSize; }
 	UMG_API void SetMinimumDesiredSize(FVector2D InMinimumDesiredSize);
 
 	UMG_API virtual bool NativeIsInteractable() const;
@@ -1635,9 +1639,9 @@ protected:
 
 	UMG_API void RemoveObsoleteBindings(const TArray<FName>& NamedSlots);
 
-	UMG_API const FWidgetAnimationState* GetAnimationState(const UWidgetAnimation* InAnimation) const;
-	UMG_API FWidgetAnimationState* GetAnimationState(const UWidgetAnimation* InAnimation);
-	UMG_API FWidgetAnimationState* GetOrAddAnimationState(UWidgetAnimation* InAnimation);
+	UMG_API TSharedPtr<const FWidgetAnimationState> GetAnimationState(const UWidgetAnimation* InAnimation) const;
+	UMG_API TSharedPtr<FWidgetAnimationState> GetAnimationState(const UWidgetAnimation* InAnimation);
+	UMG_API TSharedPtr<FWidgetAnimationState> GetOrAddAnimationState(UWidgetAnimation* InAnimation);
 
 	UMG_API void ExecuteQueuedAnimationTransitions();
 
@@ -1698,7 +1702,8 @@ protected:
 
 	UMG_API void OnInputAction( FOnInputAction Callback );
 
-	UMG_API virtual void InitializeInputComponent();
+	UE_DEPRECATED(5.7, "InitializeInputComponent is deprecated. bAutomaticallyRegisterInputOnConstruction will be set on compilation of this widget and automatically create the input component instead.")
+	UMG_API virtual void InitializeInputComponent() final;
 
 private:
 	FVector2D MinimumDesiredSize;
@@ -1715,8 +1720,47 @@ private:
 	FWidgetChild DesiredFocusWidget;
 
 protected:
+	
+	/**
+	 * Spawns the InputComponent and binds any script delegates if bAutomaticallyRegisterInputOnConstruction is true.
+	 * 
+	 * bAutomaticallyRegisterInputOnConstruction is true when there are input event nodes in the graph
+	 * of this widget, which would in turn need to be bound in order to receive their callbacks.
+	 *
+	 * This should only happen once per widget when it is spawned and initialized.
+	 */
+	UMG_API virtual void CreateInputComponent();
+
+	/**
+	 * Pushes the input component to the input stack and allows for any
+	 * script delegates on this widget to get called.
+	 */
+	UMG_API virtual void StartProcessingInputScriptDelegates();
+
+	/**
+	 * Removes this widget's input component from the input stack,
+	 * stopping any script delegates from being called.
+	 * 
+	 * This does not actually destroy or unbind any of the delegates yet, because the widget may be added 
+	 * to the viewport again the future, and the binding process can be expensive.
+	 */
+	UMG_API virtual void StopProcessingInputScriptDelegates();
+
+	/**
+	* Unbinds all script delegates that this widget has bound to on its input component,
+	* removes it from the input stack, and deletes the actual input component object.
+	*/
+	UMG_API virtual void DestroyInputComponent();
+	
 	UPROPERTY(Transient, DuplicateTransient)
 	TObjectPtr<class UInputComponent> InputComponent;
+
+	/**
+	 * A callback bound to this widget's owning local player which will fire when the player controller has changed.
+	 */
+	void HandleOwningLocalPlayerControllerChanged(APlayerController* NewPlayerController);
+	void StartListeningForPlayerControllerChanges();
+	void StopListeningForPlayerControllerChanges();
 
 protected:
 	UPROPERTY(Transient, DuplicateTransient)

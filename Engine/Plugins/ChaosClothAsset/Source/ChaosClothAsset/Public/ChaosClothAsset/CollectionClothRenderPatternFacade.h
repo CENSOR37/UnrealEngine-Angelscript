@@ -31,7 +31,13 @@ namespace UE::Chaos::ClothAsset
 		/** Return the render deformer number of influences for this pattern. */
 		UE_API int32 GetRenderDeformerNumInfluences() const;
 		/** Return the render material for this pattern. */
-		UE_API const FString& GetRenderMaterialPathName() const;
+		UE_API const FSoftObjectPath& GetRenderMaterialSoftObjectPathName() const;
+		UE_DEPRECATED(5.7, "Use GetRenderMaterialSoftObjectPathName instead")
+		const FString& GetRenderMaterialPathName() const
+		{
+			static const FString EmptyString;
+			return EmptyString;
+		}
 
 		//~ Render Vertices Group
 		// Note: Use the FCollectionClothConstFacade accessors instead of these for the array indices to match the RenderIndices values
@@ -70,12 +76,12 @@ namespace UE::Chaos::ClothAsset
 	protected:
 		friend class FCollectionClothRenderPatternFacade;  // For other instances access
 		friend class FCollectionClothConstFacade;
-		UE_API FCollectionClothRenderPatternConstFacade(const TSharedRef<const class FClothCollection>& InClothCollection, int32 InPatternIndex);
+		FCollectionClothRenderPatternConstFacade(const TSharedRef<const class FConstClothCollection>& InClothCollection, int32 InPatternIndex);
 
 		static constexpr int32 GetBaseElementIndex() { return 0; }
 		int32 GetElementIndex() const { return GetBaseElementIndex() + PatternIndex; }
 
-		TSharedRef<const class FClothCollection> ClothCollection;
+		TSharedRef<const class FConstClothCollection> ClothCollection;
 		int32 PatternIndex;
 	};
 
@@ -110,7 +116,9 @@ namespace UE::Chaos::ClothAsset
 		/** Set the render deformer number of influences for this pattern. */
 		UE_API void SetRenderDeformerNumInfluences(int32 NumInfluences);
 		/** Set the render material for this pattern. */
-		UE_API void SetRenderMaterialPathName(const FString& PathName);
+		UE_API void SetRenderMaterialSoftObjectPathName(const FSoftObjectPath& PathName);
+		UE_DEPRECATED(5.7, "Use SetRenderMaterialSoftObjectPathName instead")
+		void SetRenderMaterialPathName(const FString& PathName){}
 
 		//~ Render Vertices Group
 		// Note: Use the FCollectionClothFacade accessors instead of these for the array indices to match the RenderIndices values
@@ -139,13 +147,13 @@ namespace UE::Chaos::ClothAsset
 		UE_API void RemoveRenderFaces(const TArray<int32>& SortedDeletionList);
 		UE_API TArrayView<FIntVector3> GetRenderIndices();
 
-	protected:
+	private:
 		friend class FCollectionClothFacade;
-		UE_API FCollectionClothRenderPatternFacade(const TSharedRef<class FClothCollection>& InClothCollection, int32 InPatternIndex);
+		FCollectionClothRenderPatternFacade(const TSharedRef<class FClothCollection>& InClothCollection, int32 InPatternIndex);
 
-		UE_API void SetDefaults();
+		void SetDefaults();
 
-		TSharedRef<class FClothCollection> GetClothCollection() { return ConstCastSharedRef<class FClothCollection>(ClothCollection); }
+		TSharedRef<class FClothCollection> GetClothCollection();
 	};
 }  // End namespace UE::Chaos::ClothAsset
 

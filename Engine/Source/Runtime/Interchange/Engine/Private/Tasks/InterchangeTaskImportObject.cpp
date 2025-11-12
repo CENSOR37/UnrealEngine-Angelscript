@@ -301,8 +301,17 @@ void UE::Interchange::FTaskImportObject_GameThread::Execute()
 	UPackage* Pkg = nullptr;
 	FString PackageName;
 	FString AssetName;
+	UObject* ReimportObject = AsyncHelper->TaskData.ReimportObject;
 	Private::InternalGetPackageName(*AsyncHelper, SourceIndex, PackageBasePath, FactoryNode, PackageName, AssetName);
-	UObject* ObjectToReimport = FFactoryCommon::GetObjectToReimport(Factory, AsyncHelper->TaskData.ReimportObject, *FactoryNode, PackageName, AssetName);
+	UObject* ObjectToReimport = FFactoryCommon::GetObjectToReimport(Factory, ReimportObject, *FactoryNode, PackageName, AssetName);
+
+	// Skip factory node if conditions are not meant
+	if (!FFactoryCommon::CanProceedWithFactoryNode(*FactoryNode, ReimportObject, ObjectToReimport, PackageName, AssetName))
+	{
+		FactoryNode->SetSkipNodeImport();
+		return;
+	}
+
 	if (!ensure(!IsGarbageCollecting()))
 	{
 		//Skip this asset
@@ -357,18 +366,7 @@ void UE::Interchange::FTaskImportObject_GameThread::Execute()
 		};
 
 	//Check if the node reference a map
-	const bool bRefObjectIsMap = [this]()
-		{
-			FSoftObjectPath Reference;
-			if (FactoryNode->GetCustomReferenceObject(Reference))
-			{
-				if (UObject* RefObj = Reference.TryLoad())
-				{
-					return RefObj->IsA<UWorld>();
-				}
-			}
-			return false;
-		}();
+	const bool bRefObjectIsMap = FactoryNode->GetObjectClass()->IsChildOf<UWorld>();
 
 	//If the factory node is disable see if there is an existing UObject for it
 	if (!FactoryNode->IsEnabled())
@@ -376,7 +374,13 @@ void UE::Interchange::FTaskImportObject_GameThread::Execute()
 		Private::InternalGetPackageName(*AsyncHelper, SourceIndex, PackageBasePath, FactoryNode, PackageName, AssetName);
 		if (bRefObjectIsMap || !FPackageUtils::IsMapPackageAsset(PackageName))
 		{
+			//Try to find the package in memory
 			Pkg = FindPackage(nullptr, *PackageName);
+			if (!Pkg)
+			{
+				//Try to load the package from disk
+				Pkg = LoadPackage(nullptr, *PackageName, LOAD_NoWarn | LOAD_Quiet);
+			}
 			if (Pkg)
 			{
 				FollowRedirectorCode();
@@ -561,6 +565,8 @@ void UE::Interchange::FTaskImportObject_GameThread::Execute()
 		FactoryNode->SetCustomReferenceObject(FSoftObjectPath(ExistingAsset));
 		if (bSkipObjectNoReplace)
 		{
+			// #interchange_levelinstance_rework: Need better way to indicate that actors should not be added to level
+			FactoryNode->SetSkipNodeImport();
 			return;
 		}
 

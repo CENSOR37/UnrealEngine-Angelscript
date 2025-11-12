@@ -311,7 +311,7 @@ public:
 	{
 	}
 
-	FORCEINLINE TStatId GetStatId() const
+	inline TStatId GetStatId() const
 	{
 		RETURN_QUICK_DECLARE_CYCLE_STAT(FAsyncDistanceFieldTaskWorker, STATGROUP_ThreadPoolAsyncTasks);
 	}
@@ -330,6 +330,7 @@ public:
 
 #if WITH_EDITOR
 	TArray<FSignedDistanceFieldBuildSectionData> SectionData;
+	TArray<FSignedDistanceFieldBuildPartData> PartData;
 #endif
 	FSourceMeshDataForDerivedDataTask SourceMeshData;
 	UStaticMesh* StaticMesh;

@@ -23,6 +23,8 @@
 #include "Animation/AnimationSettings.h"
 #include "UObject/UE5MainStreamObjectVersion.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(AnimSequencerController)
+
 #define LOCTEXT_NAMESPACE "AnimSequencerController"
 
 void UAnimSequencerController::SetModel(TScriptInterface<IAnimationDataModel> InModel)
@@ -1186,12 +1188,16 @@ bool UAnimSequencerController::SetCurveKey(const FAnimationCurveIdentifier& Curv
 		FCurveChangedPayload Payload;
 		Payload.Identifier = CurveId;
 
-		auto SetControlCurve = [this, CurveId, Key](bool bUpdate)
+		auto SetControlCurve = [this, CurveId, Key](bool bUpdate, float& OutKeyTiming)
 		{
-			if(CurveId.CurveType == ERawCurveTrackTypes::RCT_Float && !SetCurveControlKey(CurveId.CurveName, Key, bUpdate))
+			// FMovieSceneFloatChannel stores keys along frames rather than time-based keying, this means Key.Time can be different than actual key set on the float-channel (max 240k fps). So adjust the timing using OutKeyTiming to match for undo/redo and rich key mirroring.
+			if(CurveId.CurveType == ERawCurveTrackTypes::RCT_Float && !SetCurveControlKey(CurveId.CurveName, Key, bUpdate, OutKeyTiming))
 			{
-				ReportError(LOCTEXT("FailedtoSetCurveControlKey", "Failed to set curve control key"));
-			}	
+				ReportError(LOCTEXT("FailedToSetCurveControlKey", "Failed to set curve control key"));
+				return false;
+			}
+
+			return true;
 		};
 
 		// Set or add rich curve value
@@ -1202,29 +1208,35 @@ bool UAnimSequencerController::SetCurveKey(const FAnimationCurveIdentifier& Curv
 			FTransaction Transaction = ConditionalTransaction(LOCTEXT("SetNamedCurveKey", "Setting Curve Key"), bShouldTransact);
 			// Cache old value for action
 			const FRichCurveKey CurrentKey = RichCurve->GetKey(Handle);
-			ConditionalAction<UE::Anim::FSetRichCurveKeyAction>(bShouldTransact,  CurveId, CurrentKey);
 
-			SetControlCurve(true);
-
-			// Set the new value
-			RichCurve->SetKeyValue(Handle, Key.Value);
-
-			Model->GetNotifier().Notify(EAnimDataModelNotifyType::CurveChanged, Payload);
+			float MovieSceneKeyTiming = Key.Time;
+			if (SetControlCurve(true, MovieSceneKeyTiming))
+			{
+				ConditionalAction<UE::Anim::FSetRichCurveKeyAction>(bShouldTransact,  CurveId, CurrentKey);
+				// Set the new value
+				RichCurve->SetKeyValue(Handle, Key.Value);
+				Model->GetNotifier().Notify(EAnimDataModelNotifyType::CurveChanged, Payload);
+				
+				return true;
+			}
 		}
 		else
 		{
+			IAnimationDataModel::FEvaluationAndModificationLock Lock(*ModelInterface);
 			FTransaction Transaction = ConditionalTransaction(LOCTEXT("AddNamedCurveKey", "Adding Curve Key"), bShouldTransact);
-			ConditionalAction<UE::Anim::FRemoveRichCurveKeyAction>(bShouldTransact,  CurveId, Key.Time);
 
-			SetControlCurve(false);
+			float MovieSceneKeyTiming = Key.Time;
+			if (SetControlCurve(false, MovieSceneKeyTiming))
+			{
+				ConditionalAction<UE::Anim::FRemoveRichCurveKeyAction>(bShouldTransact,  CurveId, MovieSceneKeyTiming);
+				// Add the new key
+				RichCurve->AddKey(MovieSceneKeyTiming, Key.Value);
 
-			// Add the new key
-			RichCurve->AddKey(Key.Time, Key.Value);
-
-			Model->GetNotifier().Notify(EAnimDataModelNotifyType::CurveChanged, Payload);
+				Model->GetNotifier().Notify(EAnimDataModelNotifyType::CurveChanged, Payload);
+				
+				return true;
+			}
 		}
-
-		return true;
 	}
 	else
 	{
@@ -1303,6 +1315,7 @@ bool UAnimSequencerController::SetCurveKeys(const FAnimationCurveIdentifier& Cur
 
 		if(CurveId.CurveType == ERawCurveTrackTypes::RCT_Float)
 		{
+			IAnimationDataModel::FEvaluationAndModificationLock Lock(*ModelInterface);
 			if (SetCurveControlKeys(CurveId.CurveName, CurveKeys))
 			{
 				bKeysSet = true;
@@ -1847,12 +1860,12 @@ bool UAnimSequencerController::AddAttribute(const FAnimationAttributeIdentifier&
 {
 	if (AttributeIdentifier.IsValid())
 	{
-		const bool bAttributeAlreadyExists = Model->AnimatedBoneAttributes.ContainsByPredicate([AttributeIdentifier](const FAnimatedBoneAttribute& Attribute) -> bool
+		const FAnimatedBoneAttribute* const ExistingAttribute = Model->AnimatedBoneAttributes.FindByPredicate([AttributeIdentifier](const FAnimatedBoneAttribute& Attribute) -> bool
 		{
-			return Attribute.Identifier == AttributeIdentifier;
+			return Attribute.Identifier.GetName() == AttributeIdentifier.GetName() && Attribute.Identifier.GetBoneName() == AttributeIdentifier.GetBoneName();
 		});
 
-		if (!bAttributeAlreadyExists)
+		if (!ExistingAttribute)
 		{
 			IAnimationDataModel::FEvaluationAndModificationLock Lock(*ModelInterface);
 			FTransaction Transaction = ConditionalTransaction(LOCTEXT("AddAttribute", "Adding Animated Bone Attribute"), bShouldTransact);
@@ -1872,8 +1885,11 @@ bool UAnimSequencerController::AddAttribute(const FAnimationAttributeIdentifier&
 		}
 		else
 		{
-			ReportErrorf(LOCTEXT("AttributeAlreadyExists", "Attribute identifier provided already exists: {0} {1} ({2}) {3}"),
-			FText::FromName(AttributeIdentifier.GetName()), FText::FromName(AttributeIdentifier.GetBoneName()), FText::AsNumber(AttributeIdentifier.GetBoneIndex()), FText::FromName(AttributeIdentifier.GetType()->GetFName()));
+			ReportErrorf(LOCTEXT("AttributeAlreadyExists", "Attribute identifier with matching name already exists: {0} {1} ({2}) {3}"),
+				FText::FromName(ExistingAttribute->Identifier.GetName()),
+				FText::FromName(ExistingAttribute->Identifier.GetBoneName()),
+				FText::AsNumber(ExistingAttribute->Identifier.GetBoneIndex()),
+				FText::FromName(ExistingAttribute->Identifier.GetType()->GetFName()));
 		}
 	}
 	else
@@ -2239,6 +2255,7 @@ void UAnimSequencerController::RemoveUnusedControlsAndCurves() const
 					return true;
 				});
 
+				IAnimationDataModel::FEvaluationAndModificationLock Lock(*ModelInterface);
 				for (const FRigElementKey& Key : ElementsToRemove)
 				{
 					Hierarchy->GetController()->RemoveElement(Key);
@@ -2255,6 +2272,7 @@ void UAnimSequencerController::UpdateWithSkeleton(USkeleton* TargetSkeleton, boo
 		OpenBracket(LOCTEXT("SettingNewskeleton", "Updating Skeleton for Animation Data Model"), bShouldTransact);
 		{
 			// Work out if any work has to be performed.
+			TArray<FName> BonesToBeAdded;
 			TArray<FName> BonesToBeRemoved;
 			TArray<FName> CurvesToBeRemoved;
 
@@ -2264,6 +2282,7 @@ void UAnimSequencerController::UpdateWithSkeleton(USkeleton* TargetSkeleton, boo
 			    IAnimationDataModel::FEvaluationAndModificationLock Lock(*ModelInterface);
 			    if (UMovieSceneControlRigParameterSection* Section = Model->GetFKControlRigSection())
 			    {
+			    	// find bones needing to be REMOVED
 				    const TArray<FTransformParameterNameAndCurves>& BoneTrackCurves = Section->GetTransformParameterNamesAndCurves();
 				    for (const FTransformParameterNameAndCurves& BoneCurve : BoneTrackCurves)
 				    {
@@ -2276,9 +2295,28 @@ void UAnimSequencerController::UpdateWithSkeleton(USkeleton* TargetSkeleton, boo
 					    }
 				    }
 
+			    	// find bones needing to be ADDED
+				    const TArray<FMeshBoneInfo>& RawRefBones = ReferenceSkeleton.GetRawRefBoneInfo();
+			    	for (const FMeshBoneInfo& RawRefBone : RawRefBones)
+			    	{
+			    		bool bFoundBoneTrack = false;
+			    		for (const FTransformParameterNameAndCurves& BoneCurve : BoneTrackCurves)
+			    		{
+			    			if (BoneCurve.ParameterName == RawRefBone.Name)
+			    			{
+			    				bFoundBoneTrack = true;
+			    				break;
+			    			}
+			    		}
+			    		if (!bFoundBoneTrack)
+			    		{
+			    			BonesToBeAdded.Add(RawRefBone.Name);
+			    		}
+			    	}
+
+			    	// find curves needing to be REMOVED
 				    TArray<FName> SkeletonCurveNames;
 				    TargetSkeleton->GetCurveMetaDataNames(SkeletonCurveNames);
-
 				    const TArray<FScalarParameterNameAndCurve>& SectionCurves = Section->GetScalarParameterNamesAndCurves();
 				    for (const FScalarParameterNameAndCurve& SectionCurve : SectionCurves)
 				    {
@@ -2292,7 +2330,7 @@ void UAnimSequencerController::UpdateWithSkeleton(USkeleton* TargetSkeleton, boo
 			    }
 			}
 
-			if (BonesToBeRemoved.Num() || CurvesToBeRemoved.Num())
+			if (BonesToBeAdded.Num() || BonesToBeRemoved.Num() || CurvesToBeRemoved.Num())
 			{
 				// (re-)generate the rig hierarchy
 				Model->InitializeFKControlRig(CastChecked<UFKControlRig>(Model->GetControlRig()), TargetSkeleton, true);
@@ -3439,7 +3477,7 @@ bool UAnimSequencerController::SetCurveControlKeys(const FName& CurveName, const
 	return false;
 }
 
-bool UAnimSequencerController::SetCurveControlKey(const FName& CurveName, const FRichCurveKey& Key, bool bUpdateKey) const
+bool UAnimSequencerController::SetCurveControlKey(const FName& CurveName, const FRichCurveKey& Key, bool bUpdateKey, float& OutKeyTiming) const
 {
 	if (UMovieSceneControlRigParameterSection* Section = Model->GetFKControlRigSection())
 	{
@@ -3495,6 +3533,8 @@ bool UAnimSequencerController::SetCurveControlKey(const FName& CurveName, const 
 					const FFrameNumber FrameNumber = ParameterCurvePair->ParameterCurve.GetTickResolution().AsFrameTime(Key.Time).RoundToFrame();
 					check(bUpdateKey || ParameterCurvePair->ParameterCurve.GetData().FindKey(FrameNumber) == INDEX_NONE);
 					const FKeyHandle KeyHandle = ParameterCurvePair->ParameterCurve.GetData().UpdateOrAddKey(FrameNumber, MovieSceneValue);
+					
+					OutKeyTiming = ParameterCurvePair->ParameterCurve.GetTickResolution().AsSeconds(FrameNumber);
 					return KeyHandle != FKeyHandle::Invalid();
 				}
 				else

@@ -89,7 +89,8 @@ FD3D12WorkGraphPipelineState::FD3D12WorkGraphPipelineState(FD3D12Device* Device,
 				const FString NodePathName = FString::Printf(TEXT("%s_%d"), *NodeName, NodeArrayIndex);
 
 				CD3DX12_DXIL_LIBRARY_SUBOBJECT* Lib = StateObjectDesc.CreateSubobject<CD3DX12_DXIL_LIBRARY_SUBOBJECT>();
-				CD3DX12_SHADER_BYTECODE LibCode(NodeShader->Code.GetData(), NodeShader->Code.Num());
+				D3D12_SHADER_BYTECODE LibCode = NodeShader->GetShaderBytecode();
+
 				Lib->SetDXILLibrary(&LibCode);
 				Lib->DefineExport(*NodePathName, *NodeShader->EntryPoint);
 
@@ -247,7 +248,9 @@ FD3D12WorkGraphPipelineState::FD3D12WorkGraphPipelineState(FD3D12Device* Device,
 	RootArgStrideInBytes = ((RootArgStrideInBytes + 15) & ~15);
 	MaxRootArgOffset = RootArgOffsets.Last();
 
+#if D3D12_SDK_VERSION < 616
 	WorkGraphSubobject->Finalize();
+#endif
 
 	ID3D12Device9* Device9 = (ID3D12Device9*)Device->GetDevice();
 	HRESULT HResult = Device9->CreateStateObject(StateObjectDesc, IID_PPV_ARGS(StateObject.GetInitReference()));
@@ -749,7 +752,7 @@ struct FD3D12BindlessConstantSetter
 		}
 	}
 
-	[[nodiscard]] void Finalize(FAllocatedConstantBuffer& OutConstantBuffer)
+	void Finalize(FAllocatedConstantBuffer& OutConstantBuffer)
 	{
 		OutConstantBuffer.ConstantBuffer = &ConstantBuffer;
 		ConstantBuffer.Version(OutConstantBuffer.ResourceLocation, false);
@@ -871,7 +874,7 @@ void FD3D12CommandContext::DispatchWorkGraphShaderBundle(
 	}
 
 	FD3D12ExplicitDescriptorCache TransientDescriptorCache(GetParentDevice(), MaxTasks /* Worker Count */);
-	TransientDescriptorCache.Init(0, NumViewDescriptors, NumSamplerDescriptors, ERHIBindlessConfiguration::AllShaders);
+	TransientDescriptorCache.Init(0, NumViewDescriptors, NumSamplerDescriptors, ERHIBindlessConfiguration::Minimal);
 
 	TArray<FShaderBundleBinderOps, TInlineAllocator<MaxWorkers>> BinderOps;
 	BinderOps.SetNum(MaxTasks);
@@ -933,7 +936,9 @@ void FD3D12CommandContext::DispatchWorkGraphShaderBundle(
 	SRVDesc.Buffer.Flags = D3D12_BUFFER_SRV_FLAG_RAW;
 
 	TSharedPtr<FD3D12ShaderResourceView> RecordArgBufferSRV;
-	RecordArgBufferSRV = MakeShared<FD3D12ShaderResourceView>(GetParentDevice(), nullptr); // Always single GPU object, so FirstLinkedObject is nullptr
+
+	// Always single GPU object, so FirstLinkedObject is nullptr
+	RecordArgBufferSRV = MakeShared<FD3D12ShaderResourceView>(GetParentDevice(), nullptr, ERHIDescriptorType::BufferSRV);
 	RecordArgBufferSRV->CreateView(RecordArgBufferPtr, SRVDesc, FD3D12ShaderResourceView::EFlags::None);
 
 	uint32 RecordArgBufferBindlessHandle = 0;
@@ -978,12 +983,12 @@ void FD3D12CommandContext::DispatchWorkGraphShaderBundle(
 			16,
 			CreateDesc,
 			ED3D12ResourceStateMode::MultiState,
-			D3D12_RESOURCE_STATE_COPY_DEST,
+			ED3D12Access::CopyDest,
 			true
 		);
 
 		BatchedSyncPoints.ToWait.Emplace(RootArgBuffer->UploadResourceDataViaCopyQueue(*this, &LocalRootArgs));
-		TransitionResource(RootArgBuffer->GetResource(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON, 0);
+		AddBarrier(RootArgBuffer->GetResource(), ED3D12Access::CopyDest, ED3D12Access::Common, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES);
 
 		NodeLocalRootArgumentsTable.StartAddress = RootArgBuffer->ResourceLocation.GetGPUVirtualAddress();
 		NodeLocalRootArgumentsTable.SizeInBytes = RootArgBuffer->ResourceLocation.GetSize();
@@ -1169,7 +1174,7 @@ void FD3D12CommandContext::DispatchWorkGraphShaderBundle(
 	}
 
 	FD3D12ExplicitDescriptorCache TransientDescriptorCache(GetParentDevice(), MaxTasks /* Worker Count */);
-	TransientDescriptorCache.Init(0, NumViewDescriptors, NumSamplerDescriptors, ERHIBindlessConfiguration::AllShaders);
+	TransientDescriptorCache.Init(0, NumViewDescriptors, NumSamplerDescriptors, ERHIBindlessConfiguration::Minimal);
 
 	TArray<FShaderBundleBinderOps, TInlineAllocator<MaxWorkers>> BinderOps;
 	BinderOps.SetNum(MaxTasks);
@@ -1286,7 +1291,8 @@ void FD3D12CommandContext::DispatchWorkGraphShaderBundle(
 	SRVDesc.Buffer.Flags = D3D12_BUFFER_SRV_FLAG_RAW;
 
 	TSharedPtr<FD3D12ShaderResourceView> RecordArgBufferSRV;
-	RecordArgBufferSRV = MakeShared<FD3D12ShaderResourceView>(GetParentDevice(), nullptr); // Always single GPU object, so FirstLinkedObject is nullptr
+	// Always single GPU object, so FirstLinkedObject is nullptr
+	RecordArgBufferSRV = MakeShared<FD3D12ShaderResourceView>(GetParentDevice(), nullptr, ERHIDescriptorType::BufferSRV);
 	RecordArgBufferSRV->CreateView(RecordArgBufferPtr, SRVDesc, FD3D12ShaderResourceView::EFlags::None);
 
 	// Gather root arguments for shader bundle entry node.
@@ -1336,12 +1342,12 @@ void FD3D12CommandContext::DispatchWorkGraphShaderBundle(
 			16,
 			CreateDesc,
 			ED3D12ResourceStateMode::MultiState,
-			D3D12_RESOURCE_STATE_COPY_DEST,
+			ED3D12Access::CopyDest,
 			true
 		);
 
 		BatchedSyncPoints.ToWait.Emplace(RootArgBuffer->UploadResourceDataViaCopyQueue(*this, &LocalRootArgs));
-		TransitionResource(RootArgBuffer->GetResource(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON, 0);
+		AddBarrier(RootArgBuffer->GetResource(), ED3D12Access::CopyDest, ED3D12Access::Common, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES);
 
 		NodeLocalRootArgumentsTable.StartAddress = RootArgBuffer->ResourceLocation.GetGPUVirtualAddress();
 		NodeLocalRootArgumentsTable.SizeInBytes = RootArgBuffer->ResourceLocation.GetSize();

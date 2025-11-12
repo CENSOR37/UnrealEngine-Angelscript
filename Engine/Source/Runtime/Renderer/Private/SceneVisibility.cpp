@@ -139,9 +139,23 @@ static int32 GVisualizeOccludedPrimitives = 0;
 static FAutoConsoleVariableRef CVarVisualizeOccludedPrimitives(
 	TEXT("r.VisualizeOccludedPrimitives"),
 	GVisualizeOccludedPrimitives,
-	TEXT("Draw boxes for all occluded primitives"),
+	TEXT("Draw boxes for all occluded primitives.\n")
+	TEXT(" 0: Do not draw bounding boxes for occluded primitives (default).\n")
+	TEXT(" 1: Draw the primitive bounding boxes for all occluded primitives.\n")
+	TEXT(" 2: Draw the primitive bounding boxes for all occluded primitives after expansion. See r.Expand*BBoxes* for expansion.\n"),
 	ECVF_RenderThreadSafe | ECVF_Cheat
-	);
+);
+
+static int32 GVisualizePrimitiveBBoxes = 0;
+static FAutoConsoleVariableRef CVarVisualizePrimitiveBBoxes(
+	TEXT("r.VisualizePrimitiveBBoxes"),
+	GVisualizePrimitiveBBoxes,
+	TEXT("Draw boxes for all primitives.\n")
+	TEXT(" 0: Do not draw bounding boxes for all primitives (default).\n")
+	TEXT(" 1: Draw bounding boxes only after expansion. See r.Expand*BBoxes for expansion.\n")
+	TEXT(" 2: Draw bounding boxes for both before expansion and after expansion."),
+	ECVF_RenderThreadSafe | ECVF_Cheat
+);
 
 static int32 GAllowSubPrimitiveQueries = 1;
 static FAutoConsoleVariableRef CVarAllowSubPrimitiveQueries(
@@ -222,7 +236,31 @@ static float GExpandAllTestedBBoxesAmount = 0.0f;
 static FAutoConsoleVariableRef CVarExpandAllTestedBBoxesAmount(
 	TEXT("r.ExpandAllOcclusionTestedBBoxesAmount"),
 	GExpandAllTestedBBoxesAmount,
-	TEXT("Amount to expand all occlusion test bounds by."),
+	TEXT("Amount to expand all occlusion test bounds by.\n")
+	TEXT("This variable can be applied in conjunction with r.ExpandNewlyOcclusionTestedBBoxesScreenSpace and r.ExpandAllOcclusionTestedBBoxesScreenSpace. This variable always applies before those two.\n"),
+	ECVF_RenderThreadSafe
+);
+
+// TODO: UE-273143 This is the start of a significant refactor in the way that objects get culled.
+// The previous implementation took cvars to determine how much all bounding boxes should expand in world space.
+// The current implementation extends this to expand by a screen space amount (in pixels).
+// The idealized ultimate solution would take into account camera positional and/or angular velocity, over the previous n frames,
+// and extrapolate to determine the size at which bboxes should expand (in the event that they are likely to become unoccluded in the next m frames).
+
+static float GExpandNewlyOcclusionTestedBBoxesScreenSpace = 0.0f;
+static FAutoConsoleVariableRef CVarExpandNewlyOcclusionTestedBBoxesScreenSpace(
+	TEXT("r.ExpandNewlyOcclusionTestedBBoxesScreenSpace"),
+	GExpandNewlyOcclusionTestedBBoxesScreenSpace,
+	TEXT("If we don't occlusion test a primitive for r.GFramesNotOcclusionTestedToExpandBBoxes frames, then we expand the BBox when we do occlusion test it for a few frames by this amount. See also r.FramesToExpandNewlyOcclusionTestedBBoxes, r.GFramesNotOcclusionTestedToExpandBBoxes."),
+	ECVF_RenderThreadSafe
+);
+
+static float GExpandAllTestedBBoxesScreenSpace = 0.0f;
+static FAutoConsoleVariableRef CVarExpandAllTestedBBoxesScreenSpace(
+	TEXT("r.ExpandAllOcclusionTestedBBoxesScreenSpace"),
+	GExpandAllTestedBBoxesScreenSpace,
+	TEXT("Screen space amount in pixels to increase the occlusion test of BBoxes by.\n")
+	TEXT("This variable can be applied in conjunction with r.ExpandNewlyOcclusionTestedBBoxesAmount and r.ExpandAllOcclusionTestedBBoxesAmount. This variable always applies after those two.\n"),
 	ECVF_RenderThreadSafe
 );
 
@@ -247,6 +285,14 @@ static FAutoConsoleVariableRef CVarCameraCutTranslationThreshold(
 	TEXT("r.CameraCutTranslationThreshold"),
 	GCameraCutTranslationThreshold,
 	TEXT("The maximum camera translation disatance in centimeters allowed between two frames before a camera cut is automatically inserted."),
+	ECVF_RenderThreadSafe
+);
+
+float GOverlayMaterialMaxDrawDistanceOverride = 0.0f;
+static FAutoConsoleVariableRef CVarGMaterialOverlayMaxDistanceOverride(
+	TEXT("r.OverlayMaterialMaxDrawDistanceOverride"),
+	GOverlayMaterialMaxDrawDistanceOverride,
+	TEXT("Override the max draw distance for an Overlay Material. Any value greater than 0 will trigger the override."),
 	ECVF_RenderThreadSafe
 );
 
@@ -351,9 +397,14 @@ static FAutoConsoleVariableRef CVarOcclusionCullEnable(
 	ECVF_RenderThreadSafe
 );
 
-bool FSceneRenderer::DoOcclusionQueries() const
+bool DoOcclusionQueries(const FSceneViewFamily& ViewFamily)
 {
 	return GOcclusionCullEnabled && !ViewFamily.EngineShowFlags.DisableOcclusionQueries;
+}
+
+bool FSceneRenderer::DoOcclusionQueries() const
+{
+	return ::DoOcclusionQueries(ViewFamily);
 }
 
 static int32 GRelevanceNumPrimitivesPerPacket = 0;
@@ -616,40 +667,6 @@ inline bool ShouldCullForRayTracing(const FScene& Scene, FViewInfo& View, int32 
 };
 #endif //RHI_RAYTRACING
 
-///////////////////////////////////////////////////////////////////////////////
-
-// (brad.blankenship): This is an initial prototype of the work for having objects cull themselves by
-// their projected screen size. It's very simple right now, only taking into account the r^2 vs. the cutoff. 
-// as part of the future work for the prototype we are looking at enabling a fade between visible and not visible
-// to reduce popin, as well as seeing what it would take to piggyback off of other features such as closeness to
-// screen center, view relevance, etc.
-float GMinScreenBoundsRadius = 0.0f;
-static FAutoConsoleVariableRef CVarFrustumCullMaxScreenSpaceBoundsRadius(
-	TEXT("r.MinScreenBoundsRadius.Experimental"),
-	GMinScreenBoundsRadius,
-	TEXT("Specifies a minimum value for the screen space radius of the projected bounding sphere for visibility tests. ")
-	TEXT("Value must be from 0.0 (disabled) to 1.0 (100% of the longest dimension of the screen). "),
-	ECVF_Scalability | ECVF_RenderThreadSafe
-);
-
-inline bool IsScreenSizeCulled(FViewInfo& View, const FPrimitiveBounds& Bounds)
-{
-	// Never cull if we do not specify the value OR
-	// if the radius is larger than the screen itself.
-	if (GMinScreenBoundsRadius <= 0.0f ||
-		GMinScreenBoundsRadius > 1.0f)
-	{
-		return false;
-	}
-
-	// Assuming the cvar is 0 to 1.0 (mapping as 0%^2 to 100%^2), calculate the bounds of the sphere.
-	const float MinScreenSpaceBoundsRadiusSquared = GMinScreenBoundsRadius * GMinScreenBoundsRadius;
-	const float ComputedScreenRadiusSquared = ComputeBoundsScreenRadiusSquared(Bounds.BoxSphereBounds.Origin, Bounds.BoxSphereBounds.SphereRadius, View);
-	return ComputedScreenRadiusSquared < MinScreenSpaceBoundsRadiusSquared;
-}
-
-///////////////////////////////////////////////////////////////////////////////
-
 inline void ComputeDistances(const FPrimitiveBounds& Bounds, const FVector& ViewOriginForDistanceCulling, float& OutClosestDistSq, float& OutFurthestDistSq)
 {
 	float Dist = (Bounds.BoxSphereBounds.Origin - ViewOriginForDistanceCulling).Length();
@@ -861,12 +878,6 @@ static int32 FrustumCull(const FScene& Scene, FViewInfo& View, FFrustumCullingFl
 
 						bIsVisible = !bPartiallyOutside || IsPrimitiveVisible(View, PermutedPlanePtr, ViewCullingFrustum, Bounds, VisibilityId, Flags);
 					}
-				}
-
-				// Screen size culling next
-				if (bIsVisible)
-				{
-					bIsVisible = !IsScreenSizeCulled(View, Bounds);
 				}
 
 				// Distance cull if frustum cull passed
@@ -1320,10 +1331,12 @@ void FRelevancePacket::Finalize()
 	WriteView.CustomDepthStencilValues.Append(CustomDepthStencilValues);
 	NaniteCustomDepthInstances.AppendTo(WriteView.NaniteCustomDepthInstances);
 	WriteView.bUsesCustomDepth |= bUsesCustomDepth;
+	WriteView.bUsesMotionVectorWorldOffset |= bUsesMotionVectorWorldOffset;
 	WriteView.bUsesCustomStencil |= bUsesCustomStencil;
 	WriteView.SubstrateViewData.MaxClosurePerPixel = FMath::Max(WriteView.SubstrateViewData.MaxClosurePerPixel, 8u - FMath::CountLeadingZeros8(SubstrateClosureCountMask));
 	WriteView.SubstrateViewData.MaxBytesPerPixel = FMath::Max(WriteView.SubstrateViewData.MaxBytesPerPixel, SubstrateUintPerPixel * 4u);
-	WriteView.SubstrateViewData.bUsesComplexSpecialRenderPath |= bUsesComplexSpecialRenderPath;
+	WriteView.SubstrateViewData.UsesTileTypeMask |= SubstrateTileTypeMask;
+	WriteView.SubstrateViewData.bUsesAnisotropy |= bUsesAnisotropy;
 	DirtyIndirectLightingCacheBufferPrimitives.AppendTo(WriteView.DirtyIndirectLightingCacheBufferPrimitives);
 
 	WriteView.VolumetricMeshBatches.Append(VolumetricMeshBatches);
@@ -1394,7 +1407,8 @@ void FRelevancePacket::ComputeRelevance(FDynamicPrimitiveIndexList& DynamicPrimi
 
 	CombinedShadingModelMask = 0;
 	SubstrateUintPerPixel = 0;
-	bUsesComplexSpecialRenderPath = false;
+	SubstrateTileTypeMask = 0;
+	bUsesAnisotropy = false;
 	SubstrateClosureCountMask = 0;
 	bSceneHasSkyMaterial = 0;
 	bHasSingleLayerWaterMaterial = 0;
@@ -1413,7 +1427,10 @@ void FRelevancePacket::ComputeRelevance(FDynamicPrimitiveIndexList& DynamicPrimi
 	const bool bMobileBasePassAlwaysUsesCSM = (ShadingPath == EShadingPath::Mobile) && MobileBasePassAlwaysUsesCSM(Scene.GetShaderPlatform());
 	const bool bVelocityPassWritesDepth = Scene.EarlyZPassMode == DDM_AllOpaqueNoVelocity;
 	const bool bIsTranslucentHoldoutEnabled = IsPrimitiveAlphaHoldoutEnabled(View);
+	const bool bIsTranslucentClippedDepthEnabled = NeedTSRThinGeometryDetectionPass(View);
 	const bool bHLODActive = Scene.SceneLODHierarchy.IsActive();
+	const bool bRenderCustomDepth = (ShadingPath == EShadingPath::Mobile) ? FMobileSceneRenderer::ShouldRenderCustomDepth(View) : true;
+	const bool bMobileSupportsSM5MaterialNodes = MobileSupportsSM5MaterialNodes(View.GetShaderPlatform());
 	const FHLODVisibilityState* const HLODState = bHLODActive && ViewState ? &ViewState->HLODVisibilityState : nullptr;
 	float MaxDrawDistanceScale = GetCachedScalabilityCVars().ViewDistanceScale;
 	MaxDrawDistanceScale *= GetCachedScalabilityCVars().CalculateFieldOfViewDistanceScale(View.DesiredFOV);
@@ -1534,7 +1551,7 @@ void FRelevancePacket::ComputeRelevance(FDynamicPrimitiveIndexList& DynamicPrimi
 				if (StaticMeshRelevance.bOverlayMaterial && !View.Family->EngineShowFlags.DistanceCulledPrimitives)
 				{
 					// Overlay mesh can have its own cull distance that is shorter than primitive cull distance
-					float OverlayMaterialMaxDrawDistance = StaticMeshRelevance.ScreenSize;
+					float OverlayMaterialMaxDrawDistance = GOverlayMaterialMaxDrawDistanceOverride > 0.0f ? GOverlayMaterialMaxDrawDistanceOverride : StaticMeshRelevance.ScreenSize;
 					if (OverlayMaterialMaxDrawDistance > 0.f && OverlayMaterialMaxDrawDistance != FLT_MAX)
 					{
 						if (DistanceSquared > FMath::Square(OverlayMaterialMaxDrawDistance * MaxDrawDistanceScale))
@@ -1614,10 +1631,15 @@ void FRelevancePacket::ComputeRelevance(FDynamicPrimitiveIndexList& DynamicPrimi
 									{
 										if (ViewRelevance.bVelocityRelevance &&
 											FOpaqueVelocityMeshProcessor::PrimitiveCanHaveVelocity(View.GetShaderPlatform(), PrimitiveSceneProxy) &&
-											FOpaqueVelocityMeshProcessor::PrimitiveHasVelocityForFrame(PrimitiveSceneProxy))
+											FOpaqueVelocityMeshProcessor::PrimitiveHasVelocityForFrame(View.GetShaderPlatform(), PrimitiveSceneProxy))
 										{
 											DrawCommandPacket.AddCommandsForMesh(PrimitiveIndex, PrimitiveSceneInfo, StaticMeshRelevance, StaticMesh, CullingPayloadFlags, Scene, bCanCache, EMeshPass::Velocity);
 											bIsMeshInVelocityPass = true;
+
+											if (PrimitiveSceneProxy->AnyMaterialUsesMotionVectorWorldOffset())
+											{
+												bUsesMotionVectorWorldOffset = true;
+											}
 										}
 
 										if (ViewRelevance.bOutputsTranslucentVelocity &&
@@ -1625,6 +1647,13 @@ void FRelevancePacket::ComputeRelevance(FDynamicPrimitiveIndexList& DynamicPrimi
 											FTranslucentVelocityMeshProcessor::PrimitiveHasVelocityForFrame(PrimitiveSceneProxy))
 										{
 											DrawCommandPacket.AddCommandsForMesh(PrimitiveIndex, PrimitiveSceneInfo, StaticMeshRelevance, StaticMesh, CullingPayloadFlags, Scene, bCanCache, EMeshPass::TranslucentVelocity);
+											
+											// Only Before DoF Translucency needs this pass
+											const bool bAnyMaterialUsesTemporalResponsiveness = PrimitiveSceneProxy->AnyMaterialUsesTemporalResponsiveness();
+											if (ViewRelevance.bNormalTranslucency && bIsTranslucentClippedDepthEnabled && bAnyMaterialUsesTemporalResponsiveness)
+											{
+												DrawCommandPacket.AddCommandsForMesh(PrimitiveIndex, PrimitiveSceneInfo, StaticMeshRelevance, StaticMesh, CullingPayloadFlags, Scene, bCanCache, EMeshPass::TranslucentVelocityClippedDepth);
+											}
 										}
 									}
 								}
@@ -1662,8 +1691,12 @@ void FRelevancePacket::ComputeRelevance(FDynamicPrimitiveIndexList& DynamicPrimi
 								// Specific logic for mobile packets
 								if (ShadingPath == EShadingPath::Mobile)
 								{
+									if (StaticMeshRelevance.bUseSingleLayerWaterMaterial && bMobileSupportsSM5MaterialNodes)
+									{
+										DrawCommandPacket.AddCommandsForMesh(PrimitiveIndex, PrimitiveSceneInfo, StaticMeshRelevance, StaticMesh, CullingPayloadFlags, Scene, bCanCache, EMeshPass::SingleLayerWaterPass);
+									}
 									// Skydome must not be added to base pass bucket
-									if (!StaticMeshRelevance.bUseSkyMaterial)
+									else if (!StaticMeshRelevance.bUseSkyMaterial)
 									{
 										DrawCommandPacket.AddCommandsForMesh(PrimitiveIndex, PrimitiveSceneInfo, StaticMeshRelevance, StaticMesh, CullingPayloadFlags, Scene, bCanCache, EMeshPass::BasePass);
 										if (!bMobileBasePassAlwaysUsesCSM)
@@ -1700,7 +1733,7 @@ void FRelevancePacket::ComputeRelevance(FDynamicPrimitiveIndexList& DynamicPrimi
 									DrawCommandPacket.AddCommandsForMesh(PrimitiveIndex, PrimitiveSceneInfo, StaticMeshRelevance, StaticMesh, CullingPayloadFlags, Scene, bCanCache, EMeshPass::AnisotropyPass);
 								}
 
-								if (ViewRelevance.bRenderCustomDepth)
+								if (ViewRelevance.bRenderCustomDepth && bRenderCustomDepth)
 								{
 									DrawCommandPacket.AddCommandsForMesh(PrimitiveIndex, PrimitiveSceneInfo, StaticMeshRelevance, StaticMesh, CullingPayloadFlags, Scene, bCanCache, EMeshPass::CustomDepth);
 								}
@@ -2029,8 +2062,9 @@ void FRelevancePacket::ComputeRelevance(FDynamicPrimitiveIndexList& DynamicPrimi
 		}
 
 		CombinedShadingModelMask |= ViewRelevance.ShadingModelMask;
-		SubstrateUintPerPixel = FMath::Max(SubstrateUintPerPixel, ViewRelevance.SubstrateUintPerPixel);
-		bUsesComplexSpecialRenderPath |= ViewRelevance.bUsesComplexSpecialRenderPath;
+		SubstrateUintPerPixel = FMath::Max(SubstrateUintPerPixel, uint8(ViewRelevance.SubstrateUintPerPixel));
+		SubstrateTileTypeMask |= ViewRelevance.SubstrateTileTypeMask;
+		bUsesAnisotropy |= ViewRelevance.bUsesAnisotropy;
 		SubstrateClosureCountMask |= ViewRelevance.SubstrateClosureCountMask;
 		bUsesGlobalDistanceField |= ViewRelevance.bUsesGlobalDistanceField;
 		bUsesLightingChannels |= ViewRelevance.bUsesLightingChannels;
@@ -2068,7 +2102,7 @@ void FRelevancePacket::ComputeRelevance(FDynamicPrimitiveIndexList& DynamicPrimi
 		PrimitiveSceneInfo->LastRenderTime = CurrentWorldTime;
 
 		// Update the last component render time only if we know for certain the primitive is un-occluded.
-		if (View.PrimitiveDefinitelyUnoccludedMap[BitIndex] || View.Family->EngineShowFlags.Wireframe)
+		if ((View.PrimitiveDefinitelyUnoccludedMap[BitIndex] || View.Family->EngineShowFlags.Wireframe) && !PrimitiveSceneProxy->IsAlwaysVisible())
 		{
 			const bool bUpdateLastRenderTimeOnScreen = true;
 			PrimitiveSceneInfo->UpdateComponentLastRenderTime(CurrentWorldTime, bUpdateLastRenderTimeOnScreen);
@@ -2247,7 +2281,8 @@ void FComputeAndMarkRelevance::Finalize()
 				WriteView.bUsesCustomStencil |= (CombinedRelevance.CustomDepthStencilUsageMask & (1 << 1)) > 0;
 				WriteView.SubstrateViewData.MaxClosurePerPixel = FMath::Max(WriteView.SubstrateViewData.MaxClosurePerPixel, 8u - FMath::CountLeadingZeros8(CombinedRelevance.SubstrateClosureCountMask));
 				WriteView.SubstrateViewData.MaxBytesPerPixel = FMath::Max(WriteView.SubstrateViewData.MaxBytesPerPixel, CombinedRelevance.SubstrateUintPerPixel * 4u);
-				WriteView.SubstrateViewData.bUsesComplexSpecialRenderPath |= CombinedRelevance.bUsesComplexSpecialRenderPath;
+				WriteView.SubstrateViewData.UsesTileTypeMask |= CombinedRelevance.SubstrateTileTypeMask;
+				WriteView.SubstrateViewData.bUsesAnisotropy |= CombinedRelevance.bUsesAnisotropy;
 			}
 		}
 	}
@@ -2332,7 +2367,8 @@ void FComputeAndMarkRelevance::Finalize()
 			SecondaryView->bUsesCustomStencil = View.bUsesCustomStencil;
 			SecondaryView->SubstrateViewData.MaxClosurePerPixel = View.SubstrateViewData.MaxClosurePerPixel;
 			SecondaryView->SubstrateViewData.MaxBytesPerPixel = View.SubstrateViewData.MaxClosurePerPixel;
-			SecondaryView->SubstrateViewData.bUsesComplexSpecialRenderPath = View.SubstrateViewData.bUsesComplexSpecialRenderPath;
+			SecondaryView->SubstrateViewData.UsesTileTypeMask = View.SubstrateViewData.UsesTileTypeMask;
+			SecondaryView->SubstrateViewData.bUsesAnisotropy = View.SubstrateViewData.bUsesAnisotropy;
 		}
 	}
 }
@@ -2351,6 +2387,7 @@ static void ComputeDynamicMeshRelevance(
 	const FPrimitiveBounds& Bounds)
 {
 	const int32 NumElements = MeshBatch.Mesh->Elements.Num();
+	const bool bIsTranslucentClippedDepthEnabled = NeedTSRThinGeometryDetectionPass(View);
 
 	if (ViewRelevance.bDrawRelevance && (ViewRelevance.bRenderInMainPass || ViewRelevance.bRenderCustomDepth || ViewRelevance.bRenderInDepthPass))
 	{
@@ -2424,12 +2461,23 @@ static void ComputeDynamicMeshRelevance(
 			{
 				PassMask.Set(EMeshPass::Velocity);
 				View.NumVisibleDynamicMeshElements[EMeshPass::Velocity] += NumElements;
+
+				if (MeshBatch.PrimitiveSceneProxy->AnyMaterialUsesMotionVectorWorldOffset())
+				{
+					View.bUsesMotionVectorWorldOffset = true;
+				}
 			}
 
 			if (ViewRelevance.bOutputsTranslucentVelocity)
 			{
 				PassMask.Set(EMeshPass::TranslucentVelocity);
 				View.NumVisibleDynamicMeshElements[EMeshPass::TranslucentVelocity] += NumElements;
+				const bool bAnyMaterialUsesTemporalResponsiveness = MeshBatch.PrimitiveSceneProxy->AnyMaterialUsesTemporalResponsiveness();
+				if (ViewRelevance.bNormalTranslucency && bIsTranslucentClippedDepthEnabled && bAnyMaterialUsesTemporalResponsiveness)
+				{
+					PassMask.Set(EMeshPass::TranslucentVelocityClippedDepth);
+					View.NumVisibleDynamicMeshElements[EMeshPass::TranslucentVelocityClippedDepth] += NumElements;
+				}
 			}
 
 			if (ViewRelevance.bUsesSingleLayerWaterMaterial)
@@ -2618,8 +2666,10 @@ FGPUOcclusionPacket::FGPUOcclusionPacket(FVisibilityViewPacket& InViewPacket, co
 	, PrimitiveProbablyVisibleTime(GEngine->PrimitiveProbablyVisibleTime)
 	, CurrentRealTime(View.Family->Time.GetRealTimeSeconds())
 	, NeverOcclusionTestDistanceSquared(GNeverOcclusionTestDistance* GNeverOcclusionTestDistance)
-	, bUseOcclusionFeedback(OcclusionFeedback.IsInitialized())
-	, bNewlyConsideredBBoxExpandActive(GExpandNewlyOcclusionTestedBBoxesAmount > 0.0f && GFramesToExpandNewlyOcclusionTestedBBoxes > 0 && GFramesNotOcclusionTestedToExpandBBoxes > 0)
+	, bUseOcclusionFeedback(View.FeatureLevel == ERHIFeatureLevel::ES3_1 && OcclusionFeedback.IsInitialized())
+	, bNewlyConsideredBBoxExpandActive(
+		GExpandNewlyOcclusionTestedBBoxesAmount > 0.0f && GExpandNewlyOcclusionTestedBBoxesScreenSpace > 0.0f &&
+		GFramesToExpandNewlyOcclusionTestedBBoxes > 0 && GFramesNotOcclusionTestedToExpandBBoxes > 0)
 {}
 
 template <bool bIsParallel, typename VisitorType>
@@ -2675,6 +2725,26 @@ bool FGPUOcclusionPacket::OcclusionCullPrimitive(VisitorType& Visitor, FOcclusio
 	bool bAllSubOcclusionStateIsDefinite = true;
 	bool bAllSubOccluded = true;
 	FPrimitiveComponentId PrimitiveId = Scene.PrimitiveComponentIds[Index];
+
+	// Presolve for screen space bbox expansion
+	FVector4 ExpansionWorldSpaceNewlyConsidered;
+	FVector4 ExpansionWorldSpaceNotNewlyConsidered;
+	FVector4 ViewProjectionHomogeneousVector;
+	if (GExpandAllTestedBBoxesScreenSpace > 0.0f || GExpandNewlyOcclusionTestedBBoxesScreenSpace > 0.0f)
+	{
+		const FMatrix& InvViewProjectionMatrix = View.ViewMatrices.GetInvViewProjectionMatrix();
+
+		float ExtentNewly = GExpandAllTestedBBoxesScreenSpace + GExpandNewlyOcclusionTestedBBoxesScreenSpace;
+		FVector4 ExpansionScreenSpaceNewlyConsidered = FVector4(ExtentNewly / View.ViewRect.Width(), ExtentNewly / View.ViewRect.Height(), 0.0f, 0.0f);
+		ExpansionWorldSpaceNewlyConsidered = InvViewProjectionMatrix.TransformFVector4(ExpansionScreenSpaceNewlyConsidered);
+
+		float ExtentNotNewly = GExpandAllTestedBBoxesScreenSpace;
+		FVector4 ExpansionScreenSpaceNotNewlyConsidered = FVector4(ExtentNotNewly / View.ViewRect.Width(), ExtentNotNewly / View.ViewRect.Height(), 0.0f, 0.0f);
+		ExpansionWorldSpaceNotNewlyConsidered = InvViewProjectionMatrix.TransformFVector4(ExpansionScreenSpaceNotNewlyConsidered);
+
+		const FMatrix& ViewProjectionMatrix = View.ViewMatrices.GetViewProjectionMatrix();
+		ViewProjectionHomogeneousVector = FVector4(ViewProjectionMatrix.M[0][3], ViewProjectionMatrix.M[1][3], ViewProjectionMatrix.M[2][3], ViewProjectionMatrix.M[3][3]);
+	}
 
 	for (int32 SubQuery = 0; SubQuery < NumSubQueries; SubQuery++)
 	{
@@ -2772,10 +2842,10 @@ bool FGPUOcclusionPacket::OcclusionCullPrimitive(VisitorType& Visitor, FOcclusio
 					}
 				}
 
-				if (GVisualizeOccludedPrimitives && bIsOccluded)
+				if (GVisualizeOccludedPrimitives == 1 && bIsOccluded)
 				{
 					const FBoxSphereBounds& Bounds = bSubQueries ? (*SubBounds)[SubQuery] : Scene.PrimitiveOcclusionBounds[Index];
-					Visitor.AddVisualizeQuery(Bounds.GetBox());
+					Visitor.AddVisualizeQuery(Bounds.GetBox(), FColor(50, 255, 50));
 				}
 			}
 		}
@@ -2799,8 +2869,48 @@ bool FGPUOcclusionPacket::OcclusionCullPrimitive(VisitorType& Visitor, FOcclusio
 				}
 			}
 
+			const FBoxSphereBounds PrimitiveOcclusionBounds = (bSubQueries ? (*SubBounds)[SubQuery] : Scene.PrimitiveOcclusionBounds[Index]);
+
+			// Print unexpanded bounding boxes in green if not already visualized by GVisualizeOccludedPrimitives
+			if (GVisualizePrimitiveBBoxes == 2 && !(GVisualizeOccludedPrimitives == 1 && bIsOccluded))
+			{
+				Visitor.AddVisualizeQuery(PrimitiveOcclusionBounds.GetBox(), FColor(0, 155, 0));
+			}
+
+			// scale occlusion bounds by GExpand*TestedBBoxesAmount in world space
+			FBoxSphereBounds WorldSpaceExpandedOcclusionBounds = PrimitiveOcclusionBounds;
+			if (GExpandAllTestedBBoxesAmount > 0.0f || GExpandNewlyOcclusionTestedBBoxesAmount > 0.0f)
+			{
+				WorldSpaceExpandedOcclusionBounds = WorldSpaceExpandedOcclusionBounds.ExpandBy(GExpandAllTestedBBoxesAmount + (bSkipNewlyConsidered ? GExpandNewlyOcclusionTestedBBoxesAmount : 0.0));
+			}
+			
+			// scale occlusion bounds by GExpand*TestedBBoxesScreenSpace in screen space
+			FBoxSphereBounds FinalOcclusionBounds = WorldSpaceExpandedOcclusionBounds;
+			if (GExpandAllTestedBBoxesScreenSpace > 0.0f || GExpandNewlyOcclusionTestedBBoxesScreenSpace > 0.0f)
+			{
+				FVector ExpansionWorldSpace = (bSkipNewlyConsidered) ? ExpansionWorldSpaceNewlyConsidered : ExpansionWorldSpaceNotNewlyConsidered;
+
+				const float BoundsScreenSpace_W = FVector::DotProduct(FinalOcclusionBounds.Origin, ViewProjectionHomogeneousVector) + ViewProjectionHomogeneousVector.W;
+
+				ExpansionWorldSpace *= BoundsScreenSpace_W;
+				ExpansionWorldSpace = FVector(abs(ExpansionWorldSpace.X), abs(ExpansionWorldSpace.Y), abs(ExpansionWorldSpace.Z));
+
+				FinalOcclusionBounds.BoxExtent = FinalOcclusionBounds.BoxExtent + ExpansionWorldSpace;
+				FinalOcclusionBounds.SphereRadius = FinalOcclusionBounds.BoxExtent.Length();
+			}
+
+			const FBoxSphereBounds OcclusionBounds = FinalOcclusionBounds;
+
+			if (GVisualizeOccludedPrimitives == 2 && bIsOccluded)
+			{
+				Visitor.AddVisualizeQuery(OcclusionBounds.GetBox(), FColor(50, 255, 50));
+			}
+			else if (GVisualizePrimitiveBBoxes > 0)
+			{
+				Visitor.AddVisualizeQuery(OcclusionBounds.GetBox(), FColor(155, 0, 0));
+			}
+
 			bool bAllowBoundsTest;
-			const FBoxSphereBounds OcclusionBounds = (bSubQueries ? (*SubBounds)[SubQuery] : Scene.PrimitiveOcclusionBounds[Index]).ExpandBy(GExpandAllTestedBBoxesAmount + (bSkipNewlyConsidered ? GExpandNewlyOcclusionTestedBBoxesAmount : 0.0));
 			if (FVector::DistSquared(ViewOrigin, OcclusionBounds.Origin) < NeverOcclusionTestDistanceSquared)
 			{
 				bAllowBoundsTest = false;
@@ -3101,7 +3211,8 @@ void FGPUOcclusion::Map(FRHICommandListImmediate& RHICmdListImmediate)
 {
 	SCOPED_NAMED_EVENT(MapOcclusionResults, FColor::Magenta);
 
-	if (ViewState.OcclusionFeedback.IsInitialized())
+	if (View.FeatureLevel == ERHIFeatureLevel::ES3_1 &&
+		ViewState.OcclusionFeedback.IsInitialized())
 	{
 		QUICK_SCOPE_CYCLE_COUNTER(STAT_OcclusionFeedback_ReadbackResults);
 		ViewState.OcclusionFeedback.ReadbackResults(RHICmdListImmediate);
@@ -3427,10 +3538,24 @@ FVisibilityTaskConfig::FVisibilityTaskConfig(const FScene& Scene, TConstArrayVie
 
 	if (Schedule == EVisibilityTaskSchedule::Parallel)
 	{
-		if (!FApp::ShouldUseThreadingForPerformance() || !GIsThreadedRendering || !GSupportsParallelOcclusionQueries || GVisualizeOccludedPrimitives > 0 || IsMobilePlatform(Scene.GetShaderPlatform()))
+		if (!FApp::ShouldUseThreadingForPerformance() || !GIsThreadedRendering || !GSupportsParallelOcclusionQueries || GVisualizeOccludedPrimitives > 0 || GVisualizePrimitiveBBoxes > 0 || IsMobilePlatform(Scene.GetShaderPlatform()))
 		{
 			Schedule = EVisibilityTaskSchedule::RenderThread;
 		}
+
+#if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
+		for (FViewInfo* View : Views)
+		{
+			auto* ViewState = static_cast<FSceneViewState*>(View->State);
+
+			// Frozen matrices require modifying the view matrices which does not support the async path.
+			if (ViewState && ViewState->bIsFrozen)
+			{
+				Schedule = EVisibilityTaskSchedule::RenderThread;
+				break;
+			}
+		}
+#endif
 	}
 
 	NumTestedPrimitives = uint32(Scene.Primitives.Num());
@@ -3556,7 +3681,7 @@ FVisibilityViewPacket::FVisibilityViewPacket(FVisibilityTaskData& InTaskData, FS
 	, ViewIndex(InViewIndex)
 	, ViewElementPDI(&View, nullptr, nullptr)
 {
-	if (ViewState && !View.Family->EngineShowFlags.Wireframe && GOcclusionCullEnabled)
+	if (ViewState && !View.Family->EngineShowFlags.Wireframe && DoOcclusionQueries(*View.Family))
 	{
 		if (TaskConfig.Schedule == EVisibilityTaskSchedule::Parallel)
 		{
@@ -3670,7 +3795,7 @@ void FVisibilityViewPacket::BeginInitVisibility()
 	// Allocate the view's visibility maps.
 	View.PrimitiveVisibilityMap.Init(!bShouldVisibilityCull, Scene.Primitives.Num());
 	View.PrimitiveRayTracingVisibilityMap.Init(false, Scene.Primitives.Num());
-	View.PrimitiveDefinitelyUnoccludedMap.Init(!GOcclusionCullEnabled, Scene.Primitives.Num());
+	View.PrimitiveDefinitelyUnoccludedMap.Init(!DoOcclusionQueries(*View.Family), Scene.Primitives.Num());
 	View.PotentiallyFadingPrimitiveMap.Init(false, Scene.Primitives.Num());
 	View.PrimitiveFadeUniformBuffers.AddZeroed(Scene.Primitives.Num());
 	View.PrimitiveFadeUniformBufferMap.Init(false, Scene.Primitives.Num());
@@ -4645,6 +4770,13 @@ void FVisibilityTaskData::ProcessRenderThreadTasks()
 	{
 		for (FVisibilityViewPacket& ViewPacket : ViewPackets)
 		{
+		#if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
+			if (ViewPacket.ViewState)
+			{
+				ViewPacket.ViewState->ActivateFrozenViewMatrices(ViewPacket.View);
+			}
+		#endif
+
 			ViewPacket.BeginInitVisibility();
 			UpdatePrimitiveFading(Scene, ViewPacket.View, ViewPacket.ViewState, PrimitiveRange);
 		}
@@ -4688,6 +4820,16 @@ void FVisibilityTaskData::ProcessRenderThreadTasks()
 
 		check(DynamicMeshElements.PrimitiveViewMasks);
 		GatherDynamicMeshElements(*DynamicMeshElements.PrimitiveViewMasks);
+
+	#if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
+		for (FVisibilityViewPacket& ViewPacket : ViewPackets)
+		{
+			if (ViewPacket.ViewState)
+			{
+				ViewPacket.ViewState->RestoreUnfrozenViewMatrices(ViewPacket.View);
+			}
+		}
+	#endif
 	}
 	else
 	{
@@ -4792,6 +4934,25 @@ static bool IsLargeCameraMovement(FSceneView& View, const FMatrix& PrevViewMatri
 
 void FSceneRenderer::PreVisibilityFrameSetup(FRDGBuilder& GraphBuilder)
 {
+	// Possible stencil dither optimization approach
+	for (FViewInfo& View : Views)
+	{
+		View.bAllowStencilDither = DepthPass.bDitheredLODTransitionsUseStencil;
+	}
+
+	// Initialize InstanceFactor. AllViews includes CustomRenderPass views, which might possibly also require InstanceFactor to be correctly assigned.
+	const int32 InstanceFactor = FMath::Max(1, GEngine->StereoRenderingDevice.IsValid() ? GEngine->StereoRenderingDevice->GetDesiredNumberOfViews(true) : 1);
+	if (InstanceFactor > 1)
+	{
+		for (FViewInfo* View : AllViews)
+		{
+			if (View->bIsInstancedStereoEnabled && IStereoRendering::IsStereoEyeView(*View))
+			{
+				View->InstanceFactor = InstanceFactor;
+			}
+		}
+	}
+	
 	FRHICommandListImmediate& RHICmdList = GraphBuilder.RHICmdList;
 	
 	if (GetRendererOutput() == ERendererOutput::FinalSceneColor)
@@ -4824,13 +4985,21 @@ void FSceneRenderer::PreVisibilityFrameSetup(FRDGBuilder& GraphBuilder)
 			}
 		}
 
-		if(Scene)
+		if (Scene)
 		{
 			for (IComputeTaskWorker* ComputeTaskWorker : Scene->ComputeTaskWorkers)
 			{
 				if (ComputeTaskWorker->HasWork(ComputeTaskExecutionGroup::BeginInitViews))
 				{
-					ComputeTaskWorker->SubmitWork(GraphBuilder, ComputeTaskExecutionGroup::BeginInitViews, FeatureLevel);
+					FComputeContext Context
+					{
+						.GraphBuilder = GraphBuilder,
+						.ExecutionGroupName = ComputeTaskExecutionGroup::BeginInitViews,
+						.FeatureLevel = FeatureLevel,
+						.Scene = Scene,
+					};
+
+					ComputeTaskWorker->SubmitWork(Context);
 				}
 			}
 		}
@@ -4891,19 +5060,12 @@ void FSceneRenderer::PreVisibilityFrameSetup(FRDGBuilder& GraphBuilder)
 #endif
 
 #if RHI_RAYTRACING
-		if (Scene && Views.Num())
+		if (Scene)
 		{
-			const int32 ReferenceViewIndex = 0;
-			const FViewInfo& ReferenceView = Views[ReferenceViewIndex];
-
-			Scene->RayTracingScene.InitPreViewTranslation(ReferenceView.ViewMatrices);
-			Scene->RayTracingScene.bNeedsInstanceExtraDataBuffer = IsRayTracingInstanceOverlapEnabled(ReferenceView);
-			Scene->RayTracingScene.bTracingFeedbackEnabled = IsRayTracingFeedbackEnabled(ViewFamily);
-
 			for (int32 ViewIndex = 0; ViewIndex < Views.Num(); ViewIndex++)
 			{
 				FViewInfo& View = Views[ViewIndex];
-				View.bRayTracingFeedbackEnabled = Scene->RayTracingScene.bTracingFeedbackEnabled;
+				View.bRayTracingFeedbackEnabled = Scene->RayTracingScene.IsRayTracingFeedbackEnabled();
 			}
 		}
 #endif
@@ -4972,7 +5134,7 @@ void FSceneRenderer::PrepareViewStateForVisibility(const FSceneTexturesConfig& S
 		const bool bIsHitTesting = ViewFamily.EngineShowFlags.HitProxies;
 		// Don't test occlusion queries in collision viewmode as they can be bigger then the rendering bounds.
 		const bool bCollisionView = ViewFamily.EngineShowFlags.CollisionVisibility || ViewFamily.EngineShowFlags.CollisionPawn;
-		if (GIsHighResScreenshot || !DoOcclusionQueries() || bIsHitTesting || bCollisionView || ViewFamily.EngineShowFlags.DisableOcclusionQueries)
+		if (GIsHighResScreenshot || !DoOcclusionQueries() || bIsHitTesting || bCollisionView)
 		{
 			View.bDisableQuerySubmissions = true;
 			View.bIgnoreExistingQueries = true;
@@ -5678,12 +5840,7 @@ void UpdateHairResources(FRDGBuilder& GraphBuilder, const FViewInfo& View);
 */
 void FDeferredShadingSceneRenderer::PreVisibilityFrameSetup(FRDGBuilder& GraphBuilder)
 {
-	// Possible stencil dither optimization approach
-	for (int32 ViewIndex = 0; ViewIndex < Views.Num(); ViewIndex++)
-	{
-		FViewInfo& View = Views[ViewIndex];
-		View.bAllowStencilDither = DepthPass.bDitheredLODTransitionsUseStencil;
-	}
+	
 
 	FSceneRenderer::PreVisibilityFrameSetup(GraphBuilder);
 }
@@ -5753,15 +5910,6 @@ void FDeferredShadingSceneRenderer::BeginInitViews(
 	{
 		InstanceCullingManager.InstanceOcclusionQueryBuffer = GraphBuilder.RegisterExternalBuffer(Scene->InstanceCullingOcclusionQueryRenderer->InstanceOcclusionQueryBuffer);
 		InstanceCullingManager.InstanceOcclusionQueryBufferFormat = Scene->InstanceCullingOcclusionQueryRenderer->InstanceOcclusionQueryBufferFormat;
-	}
-
-	// Create GPU-side representation of the view for instance culling.
-	for (FViewInfo* ViewInfo : AllViews)
-	{
-		uint32 InstanceFactor = ViewInfo->bIsInstancedStereoEnabled && IStereoRendering::IsStereoEyeView(*ViewInfo) && GEngine->StereoRenderingDevice.IsValid() ?
-			GEngine->StereoRenderingDevice->GetDesiredNumberOfViews(true) : 1;
-
-		ViewInfo->InstanceFactor = InstanceFactor > 0 ? InstanceFactor : 1;
 	}
 
 	LumenScenePDIVisualization();

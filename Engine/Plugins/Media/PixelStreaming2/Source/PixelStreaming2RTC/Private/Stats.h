@@ -7,7 +7,6 @@
 #include "UnrealEngine.h"
 #include "ConsoleSettings.h"
 #include "DebugGraph.h"
-#include "Misc/Optional.h"
 #include "PixelCaptureFrameMetadata.h"
 #include "IPixelStreaming2Stats.h"
 #include "RTCStatsCollector.h"
@@ -105,7 +104,7 @@ namespace UE::PixelStreaming2
 
 		double AddTimeStat(double Millis, const FString& Label);
 		double AddTimeDeltaStat(uint64 Millis1, uint64 Millis2, const FString& Label);
-		void   AddFrameTimingStats(const FPixelCaptureFrameMetadata& FrameMetadata);
+		void   AddFrameTimingStats(const FPixelCaptureFrameMetadata& FrameMetadata, FIntPoint Resolution);
 		void   AddCanvasTile(FName Name, const FCanvasTileItem& Tile);
 
 		// Begin IPixelStreaming2Stats interface

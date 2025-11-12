@@ -2,10 +2,13 @@
 
 #if WITH_VERSE_VM || defined(__INTELLISENSE__)
 #include "VerseVM/VVMContext.h"
+#include "AutoRTFM.h"
+#include "VerseVM/VVMCVars.h"
+#include "VerseVM/VVMContentScope.h"
 #include "VerseVM/VVMFailureContext.h"
 #include "VerseVM/VVMLog.h"
+#include "VerseVM/VVMRuntimeError.h"
 #include "VerseVM/VVMStoppedWorld.h"
-#include "VerseVM/VVMVerseException.h"
 
 namespace Verse
 {
@@ -50,19 +53,5 @@ FStopRequest FHandshakeContext::RequestStop() const
 	GetImpl()->RequestStop();
 	return FStopRequest(*this);
 }
-
-void FContext::RaiseVerseRuntimeError(const Verse::ERuntimeDiagnostic Diagnostic, const FText& ErrorMsg)
-{
-	FRunningContext RunningContext(FRunningContextPromise{});
-	FVerseExceptionReporter::OnVerseRuntimeError.Broadcast(Diagnostic, ErrorMsg);
-	VFailureContext* Failure = RunningContext.GetImpl()->NativeFrame()->FailureContext;
-	while (Failure->Parent)
-	{
-		Failure = Failure->Parent.Get();
-	}
-	Failure->Fail(RunningContext);
-	AutoRTFM::ForTheRuntime::CascadingRollbackTransaction();
-}
-
 } // namespace Verse
 #endif // WITH_VERSE_VM || defined(__INTELLISENSE__)

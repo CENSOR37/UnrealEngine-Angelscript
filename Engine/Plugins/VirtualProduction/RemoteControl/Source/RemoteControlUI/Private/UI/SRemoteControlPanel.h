@@ -43,11 +43,14 @@ class SBox;
 class SClassViewer;
 class SComboButton;
 class SRCActionPanel;
+class SRCBehaviourPanel;
+class SRCControllerPanel;
 class SRCLogicPanelBase;
 class SRCPanelDrawer;
 class SRCPanelExposedEntitiesList;
 class SRCPanelFilter;
 class SRCPanelFunctionPicker;
+class SRCSignaturePanel;
 class SRemoteControlPanel;
 class SSearchBox;
 class STextBlock;
@@ -100,12 +103,18 @@ public:
 	/**
 	 * @return The preset represented by the panel.
 	 */
-	URemoteControlPreset* GetPreset() { return Preset.Get(); }
+	URemoteControlPreset* GetPreset()
+	{
+		return PresetWeak.Get();
+	}
 
 	/**
 	 * @return The preset represented by the panel.
 	 */
-	const URemoteControlPreset* GetPreset() const { return Preset.Get(); }
+	const URemoteControlPreset* GetPreset() const
+	{
+		return PresetWeak.Get();
+	}
 
 	/**
 	 * @param InArgs extension arguments
@@ -203,6 +212,9 @@ private:
 
 	/** Called when PIE begins */
 	void PostPIEStarted(const bool bInIsSimulating);
+
+	/** Called at the end of LoadMap to keep the remote control preset panel up-to-date with current PIE world */
+	void PostLoadMapWithWorld(UWorld* InWorld);
 
 	/** Called when PIE ends */
 	void OnEndPIE(const bool bInIsSimulating);
@@ -384,12 +396,6 @@ private:
 	/** Update the panel for the new World */
 	void UpdatePanelForWorld(const UWorld* InWorld);
 
-	/** try to Open the given preset path */
-	void OpenEmbeddedPreset(const FSoftObjectPath& InPresetToOpenPath);
-
-	/** try to open the editor preset of the current Preset */
-	void OpenEditorEmbeddedPreset();
-
 	/** Handle the TargetWorld change for embedded presets */
 	void OpenPanelForEmbeddedPreset(const UWorld* World);
 
@@ -400,8 +406,8 @@ private:
 	static const FName DefaultRemoteControlPanelToolBarName;
 	static const FName AuxiliaryRemoteControlPanelToolBarName;
 	static const FName TargetWorldRemoteControlPanelMenuName;
-	/** Holds the preset asset. */
-	TStrongObjectPtr<URemoteControlPreset> Preset;
+	/** Holds a weak reference to the preset asset. */
+	TWeakObjectPtr<URemoteControlPreset> PresetWeak;
 	/** Command list of this panel */
 	TSharedPtr<FUICommandList> CommandList;
 	/** Delegate called when the live mode changes. */
@@ -463,13 +469,13 @@ private:
 	// ~ Remote Control Logic Panels ~
 
 	/** Controller panel UI widget for Remote Control Logic*/
-	TSharedPtr<class SRCControllerPanel> ControllerPanel;
+	TSharedPtr<SRCControllerPanel> ControllerPanel;
 	/** Behaviour panel UI widget for Remote Control Logic*/
-	TSharedPtr<class SRCBehaviourPanel> BehaviorPanel;
+	TSharedPtr<SRCBehaviourPanel> BehaviorPanel;
 	/** Action panel UI widget for Remote Control Logic*/
-	TSharedPtr<class SRCActionPanel> ActionPanel;
+	TSharedPtr<SRCActionPanel> ActionPanel;
 	/** Signature panel UI widget */
-	TSharedPtr<class SRCSignaturePanel> SignaturePanel;
+	TSharedPtr<SRCSignaturePanel> SignaturePanel;
 
 	/** LogicClipboardItems - Holds the items copied from a Logic panel
 	*

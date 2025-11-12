@@ -28,9 +28,11 @@ struct FBone
 	FRigidBody* Body = nullptr;
 	FBone* Parent = nullptr;
 	TArray<FBone*> Children;
+	int32 EffectorIndex = INDEX_NONE;
 	bool bIsSolverRoot = false;
 	bool bIsSolved = false;
 	bool bIsSubRoot = false;
+	bool bIsPartOfSolvedBranch = false;
 	float Length = 0.f;
 	// initialized
 
@@ -86,7 +88,6 @@ struct FRigidBody
 	FVector InputPosition;
 	FQuat InitialRotation;
 	FVector BoneLocalPosition;
-	TArray<FVector> ChildLocalPositions;
 
 	float InvMass = 0.f;
 	float Mass = 0.f;

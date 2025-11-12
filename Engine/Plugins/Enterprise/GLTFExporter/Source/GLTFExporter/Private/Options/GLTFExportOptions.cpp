@@ -2,6 +2,8 @@
 
 #include "Options/GLTFExportOptions.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(GLTFExportOptions)
+
 UGLTFExportOptions::UGLTFExportOptions(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
 {
@@ -32,6 +34,7 @@ void UGLTFExportOptions::ResetToDefault()
 	bExportVertexSkinWeights = true;
 	bMakeSkinnedMeshesRoot = true;
 	bUseMeshQuantization = false;
+	bExportMorphTargets = true;
 	bExportLevelSequences = true;
 	bExportAnimationSequences = true;
 	TextureImageFormat = EGLTFTextureImageFormat::PNG;

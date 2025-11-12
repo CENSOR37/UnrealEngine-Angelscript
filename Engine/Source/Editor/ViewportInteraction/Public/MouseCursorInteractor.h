@@ -7,29 +7,34 @@
 #include "ViewportInteractor.h"
 #include "MouseCursorInteractor.generated.h"
 
+#define UE_API VIEWPORTINTERACTION_API
+
 /**
  * Viewport interactor for a mouse cursor
  */
-UCLASS()
-class VIEWPORTINTERACTION_API UMouseCursorInteractor : public UViewportInteractor
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+UCLASS(MinimalAPI)
+class UE_DEPRECATED(5.7, "The ViewportInteraction module is being deprecated alongside VR Editor mode.") UMouseCursorInteractor : public UViewportInteractor
 {
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
 	GENERATED_BODY()
 
 public:
 
 	/** Default constructor. */
-	UMouseCursorInteractor();
+	UE_API UMouseCursorInteractor();
 
 	/** Initialize default values */
-	void Init();
+	UE_API void Init();
 
 	// ViewportInteractor overrides
-	virtual void PollInput() override;
-	virtual bool IsModifierPressed() const override;
+	UE_API virtual void PollInput() override;
+	UE_API virtual bool IsModifierPressed() const override;
 
 protected:
 
-	virtual bool AllowLaserSmoothing() const;
+	UE_API virtual bool AllowLaserSmoothing() const;
 
 private:
 
@@ -37,3 +42,5 @@ private:
 	bool bIsControlKeyPressed;
 
 };
+
+#undef UE_API

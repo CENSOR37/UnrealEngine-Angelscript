@@ -7,7 +7,6 @@
 #include "RHICommandList.h"
 #include "RHIUniformBufferLayoutInitializer.h"
 #include "Stats/Stats.h"
-#include "TextureProfiler.h"
 #include "RHIGlobals.h"
 
 UE::TConsumeAllMpmcQueue<FRHIResource*> PendingDeletes;
@@ -117,29 +116,33 @@ void FRHIResource::GatherResourcesToDelete(TArray<FRHIResource*>& OutResources, 
 	});
 }
 
-bool FRHIResource::Bypass()
+FRHIBuffer::FRHIBuffer(const FRHIBufferCreateDesc& CreateDesc)
+	: FRHIViewableResource(RRT_Buffer, CreateDesc.InitialState, CreateDesc.DebugName, CreateDesc.OwnerName)
+#if ENABLE_RHI_VALIDATION
+	, RHIValidation::FBufferResource(CreateDesc)
+#endif
+	, Desc(CreateDesc)
 {
-	return GRHICommandList.Bypass();
 }
 
-FRHITexture::FRHITexture(const FRHITextureCreateDesc& InDesc)
-	: FRHIViewableResource(RRT_Texture, InDesc.InitialState)
+FRHITexture::FRHITexture(const FRHITextureCreateDesc& CreateDesc)
+	: FRHIViewableResource(RRT_Texture, CreateDesc.InitialState, CreateDesc.DebugName, CreateDesc.OwnerName)
 #if ENABLE_RHI_VALIDATION
-	, RHIValidation::FTextureResource(InDesc)
+	, RHIValidation::FTextureResource(CreateDesc)
 #endif
-	, TextureDesc(InDesc)
+	, TextureDesc(CreateDesc)
 {
-	SetName(InDesc.DebugName);
-	SetOwnerName(InDesc.OwnerName);
+}
+
+FRHITexture::FRHITexture(ERHIResourceType InResourceType)
+	: FRHIViewableResource(InResourceType, ERHIAccess::Unknown, nullptr, NAME_None)
+{
+	check(InResourceType == RRT_TextureReference);
 }
 
 void FRHITexture::SetName(FName InName)
 {
 	Name = InName;
-
-#if TEXTURE_PROFILER_ENABLED
-	FTextureProfiler::Get()->UpdateTextureName(this);
-#endif
 }
 
 const TCHAR* FRHIViewDesc::GetBufferTypeString(FRHIViewDesc::EBufferType BufferType)
@@ -386,6 +389,13 @@ FRHIViewDesc::FTexture::FViewInfo FRHIViewDesc::FTexture::GetViewInfo(FRHITextur
 	Info.ArrayRange.First = ArrayRange.First;
 	Info.ArrayRange.Num = ArrayRange.Num == 0 ? AdjustedTextureArraySize : ArrayRange.Num;
 	Info.bAllSlices = Info.ArrayRange.First == 0 && Info.ArrayRange.Num == AdjustedTextureArraySize;
+
+	// Temporarily remove check while we fix issues.
+	/*checkf(Desc.Format == Format ||
+		Desc.UAVFormat == Format && EnumHasAnyFlags(Desc.Flags, TexCreate_UAV) ||
+		Desc.AliasableFormats.Contains(Format) ||
+		Format == PF_Unknown,
+		TEXT("Attempting to Alias texture format and texture %s's AliasbleFormat or UAVFormat does not contain %s"), *TargetTexture->GetName().ToString(), GPixelFormats[Format].Name);*/
 
 	return Info;
 }

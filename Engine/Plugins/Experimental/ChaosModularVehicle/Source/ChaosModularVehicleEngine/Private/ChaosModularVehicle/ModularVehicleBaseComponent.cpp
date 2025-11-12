@@ -19,6 +19,7 @@
 #include "GameFramework/Pawn.h"
 #include "Physics/Experimental/PhysScene_Chaos.h"
 #include "SimModule/SimModuleTree.h"
+#include "SimModule/SimulationModuleBase.h"
 #include "PhysicsProxy/SingleParticlePhysicsProxy.h"
 #include "PhysicsProxy/ClusterUnionPhysicsProxy.h"
 #include "GeometryCollection/GeometryCollectionComponent.h"
@@ -27,14 +28,13 @@
 
 #include "ChaosModularVehicle/ChaosSimModuleManagerAsyncCallback.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(ModularVehicleBaseComponent)
+
 DEFINE_LOG_CATEGORY(LogModularBase);
 
 
 bool bModularVehicle_SuspensionConstraint_Enabled = true;
 FAutoConsoleVariableRef CVarModularVehicleSuspensionConstraintEnabled(TEXT("p.ModularVehicle.SuspensionConstraint.Enabled"), bModularVehicle_SuspensionConstraint_Enabled, TEXT("Enable/Disable suspension constraint falling back to simple forces when constraint disabled (requires restart)."));
-
-bool bModularVehicle_DumpModuleTreeStructure_Enabled = false;
-FAutoConsoleVariableRef CVarModularVehicleDumpModuleTreeStructureEnabled(TEXT("p.ModularVehicle.DumpModuleTreeStructure.Enabled"), bModularVehicle_DumpModuleTreeStructure_Enabled, TEXT("Enable/Disable logging of module tree structure every time there is a change."));
 
 UModularVehicleBaseComponent::UModularVehicleBaseComponent(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
@@ -128,39 +128,6 @@ void UModularVehicleBaseComponent::ProduceInput(int32 PhysicsStep, int32 NumStep
 	}
 }
 
-//void UModularVehicleBaseComponent::GenerateInputModifiers(const TArray<FModuleInputSetup>& CombinedInputConfiguration)
-//{
-//	for (const FModuleInputSetup& InputSetup : CombinedInputConfiguration)
-//	{
-//		if (InputSetup.InputModifierClass != nullptr)
-//		{
-//			UDefaultModularVehicleInputModifier* NewPtr = NewObject<UDefaultModularVehicleInputModifier>(this, InputSetup.InputModifierClass);
-//			InputModifiers.Add(NewPtr);
-//		}
-//		else
-//		{
-//			InputModifiers.Add(nullptr);
-//		}
-//	}
-//}
-
-//void UModularVehicleBaseComponent::ApplyInputModifiers(float DeltaTime, const FModuleInputContainer& RawValue)
-//{
-//	check(InputModifiers.Num() == InputsContainer.GetNumInputs());
-//	for (int I = 0; I < InputsContainer.GetNumInputs(); I++)
-//	{
-//		if (InputModifiers[I] != nullptr)
-//		{
-//			InputsContainer.SetValueAtIndex(I, InputModifiers[I]->InterpInputValue(DeltaTime, InputsContainer.GetValueAtIndex(I), RawValue.GetValueAtIndex(I)));
-//		}
-//		else
-//		{
-//			InputsContainer.SetValueAtIndex(I, RawValue.GetValueAtIndex(I));
-//		}
-//	}
-//}
-
-
 void UModularVehicleBaseComponent::OnCreatePhysicsState()
 {
 	Super::OnCreatePhysicsState();
@@ -170,6 +137,7 @@ void UModularVehicleBaseComponent::OnCreatePhysicsState()
 		// piggyback on the Add/Remove component events from the cluster union to add/remove simulation modules
 		ClusterUnionComponent->OnComponentAddedNativeEvent.AddUObject(this, &UModularVehicleBaseComponent::AddComponentToSimulation);
 		ClusterUnionComponent->OnComponentRemovedNativeEvent.AddUObject(this, &UModularVehicleBaseComponent::RemoveComponentFromSimulation);
+
 
 		// #TODO: this doesn't appear to be working
 		if (bKeepVehicleAwake && ClusterUnionComponent->GetPhysicsProxy())
@@ -181,8 +149,13 @@ void UModularVehicleBaseComponent::OnCreatePhysicsState()
 		}
 	}
 
+	OnModuleAddedNativeEvent.AddUObject(this, &UModularVehicleBaseComponent::OnModuleInitialized);
+	OnModuleRemovedNativeEvent.AddUObject(this, &UModularVehicleBaseComponent::OnModuleRemoved);
+
 	// convert the game thread side UVehicleSimBaseComponent(s) to physics thread simulation ISimulationModuleBase(s)
 	CreateVehicleSim();
+
+	SetupInputConfiguration();
 
 	if (bUsingNetworkPhysicsPrediction)
 	{
@@ -216,6 +189,9 @@ void UModularVehicleBaseComponent::OnDestroyPhysicsState()
 		ClusterUnionComponent->OnComponentAddedNativeEvent.RemoveAll(this);
 		ClusterUnionComponent->OnComponentRemovedNativeEvent.RemoveAll(this);
 	}
+
+	OnModuleAddedNativeEvent.RemoveAll(this);
+	OnModuleRemovedNativeEvent.RemoveAll(this);
 
 	DestroyVehicleSim();
 
@@ -375,6 +351,8 @@ void UModularVehicleBaseComponent::CreateAssociatedSimComponents(USceneComponent
 		ComponentData.Guid = GenerateNewGuid();
 		NewModule->SetGuid(ComponentData.Guid);
 
+		PhysicsGuidToComponent.Add(ComponentData.Guid, AttachedComponent);
+
 		NewModule->SetInitialParticleTransform(InitialTransform);
 		NewModule->SetComponentTransform(ComponentTransform);
 
@@ -491,6 +469,8 @@ void UModularVehicleBaseComponent::CreateIndependentSimComponents(USceneComponen
 		FVehicleComponentData& ComponentData = ComponentToPhysicsObjects.FindOrAdd(AttachedComponent);
 		ComponentData.Guid = GenerateNewGuid();
 		NewModule->SetGuid(ComponentData.Guid);
+
+		PhysicsGuidToComponent.Add(ComponentData.Guid, AttachedComponent);
 
 		NewModule->SetInitialParticleTransform(InitialTransform);
 		NewModule->SetComponentTransform(ComponentTransform);
@@ -647,6 +627,7 @@ void UModularVehicleBaseComponent::BeginPlay()
 {
 	Super::BeginPlay();
 
+	// this only happens on the server - the client is setup from OnComponentAddedNativeEvent callback
 	const bool bHasAuthority = GetOwner()->HasAuthority();
 	if (bHasAuthority)
 	{
@@ -660,8 +641,10 @@ void UModularVehicleBaseComponent::BeginPlay()
 		}
 	}
 
-	//AddSimulationComponentsFromOwnedActor();
-	
+}
+
+void UModularVehicleBaseComponent::SetupInputConfiguration()
+{
 	// control input setup - unfortunately can't do this in OnCreatePhysics since RootComponent->GetChildrenComponents will not work 
 	// at that time and AssimilateComponentInputs will not find any controls in the component hierarchy
 	TArray<FModuleInputSetup> CombinedInputConfiguration;
@@ -674,7 +657,7 @@ void UModularVehicleBaseComponent::BeginPlay()
 
 	if (InputProducer)
 	{
-		InputProducer->InitializeContainer(CombinedInputConfiguration, InputNameMap);
+		InputProducer->InitializeContainer(CombinedInputConfiguration, InputNameMap, InputQuantizationType);
 		if (InputProducer->GetTestInputBuffer())
 		{
 			// deliberate deep copy rather than copy pointer
@@ -689,10 +672,10 @@ void UModularVehicleBaseComponent::BeginPlay()
 	{
 		ReplicatedState.Container = InputsContainer;
 	}
-	// #TODO reinstate ? GenerateInputModifiers(CombinedInputConfiguration);
 
 	if (VehicleSimulationPT)
 	{
+		VehicleSimulationPT->SetInputQuantizationType(InputQuantizationType);
 		VehicleSimulationPT->SetInputMappings(InputNameMap);
 		VehicleSimulationPT->SetStateMappings(StateNameMap);
 	}
@@ -784,8 +767,6 @@ void UModularVehicleBaseComponent::UpdateState(float DeltaTime)
 	// Should we remove input instead of relying on replicated state in that case?
 	if (bProcessLocally && PVehicleOutput)
 	{
-		//ApplyInputModifiers(DeltaTime, RawInputsContainer); #TODO: If we put this back where does it go
-
 		if (!bUsingNetworkPhysicsPrediction)
 		{
 			// and send to server - (ServerUpdateState_Implementation below)
@@ -927,6 +908,18 @@ IPhysicsProxyBase* UModularVehicleBaseComponent::GetPhysicsProxy() const
 	return nullptr;
 }
 
+Chaos::FSimOutputData* UModularVehicleBaseComponent::FindModuleOutputFromGuid(const FPhysicsVehicleOutput& OutputContainer, int Guid) const
+{
+	for (Chaos::FSimOutputData* DataPtr : OutputContainer.SimTreeOutputData)
+	{
+		if (DataPtr && (DataPtr->ModuleGuid == Guid))
+		{
+			return DataPtr;
+		}
+	}
+
+	return nullptr;
+}
 
 void UModularVehicleBaseComponent::SetClusterComponent(UClusterUnionComponent* InPhysicalComponent)
 {
@@ -943,6 +936,9 @@ void UModularVehicleBaseComponent::ParallelUpdate(float DeltaTime)
 		if (CurrentOutput->bValid && PVehicleOutput)
 		{
 			PVehicleOutput->Clean();
+
+			PVehicleOutput->NewlyCreatedModuleGuids = CurrentOutput->VehicleSimOutput.NewlyCreatedModuleGuids;
+
 			int NumItems = CurrentOutput->VehicleSimOutput.SimTreeOutputData.Num();
 			PVehicleOutput->SimTreeOutputData.Reserve(NumItems);
 
@@ -950,18 +946,16 @@ void UModularVehicleBaseComponent::ParallelUpdate(float DeltaTime)
 			{
 				for (int I = 0; I < NumItems; I++)
 				{
-					if (I < NextOutput->VehicleSimOutput.SimTreeOutputData.Num())
+					Chaos::FSimOutputData* CurrentSimData = CurrentOutput->VehicleSimOutput.SimTreeOutputData[I];
+					if (Chaos::FSimOutputData* NextSimData = FindModuleOutputFromGuid(NextOutput->VehicleSimOutput, CurrentSimData->ModuleGuid)) //NextOutput->VehicleSimOutput.SimTreeOutputData[I];
 					{
-						Chaos::FSimOutputData* CurrentSimData = CurrentOutput->VehicleSimOutput.SimTreeOutputData[I];
-						Chaos::FSimOutputData* NextSimData = NextOutput->VehicleSimOutput.SimTreeOutputData[I];
 						PVehicleOutput->SimTreeOutputData.EmplaceAt(I, CurrentSimData->MakeNewData());
 						PVehicleOutput->SimTreeOutputData[I]->Lerp(*CurrentSimData, *NextSimData, OutputInterpAlpha);
 					}
 					else
 					{
-						Chaos::FSimOutputData* CurrentSimData = CurrentOutput->VehicleSimOutput.SimTreeOutputData[I];
 						PVehicleOutput->SimTreeOutputData.EmplaceAt(I, CurrentSimData->MakeNewData());
-						*PVehicleOutput->SimTreeOutputData[I] = *CurrentSimData;
+						PVehicleOutput->SimTreeOutputData[I]->Lerp(*CurrentSimData, *CurrentSimData, 0);
 					}
 				}
 			}
@@ -971,13 +965,39 @@ void UModularVehicleBaseComponent::ParallelUpdate(float DeltaTime)
 				{
 					Chaos::FSimOutputData* CurrentSimData = CurrentOutput->VehicleSimOutput.SimTreeOutputData[I];
 					PVehicleOutput->SimTreeOutputData.EmplaceAt(I, CurrentSimData->MakeNewData());
-					*PVehicleOutput->SimTreeOutputData[I] = *CurrentSimData;
+					PVehicleOutput->SimTreeOutputData[I]->Lerp(*CurrentSimData, *CurrentSimData, 0);
 				}
 			}
 
 
 			for (int I = 0; I < NumItems; I++)
 			{
+				if (PVehicleOutput->SimTreeOutputData[I])
+				{
+					// pass output data to modules originating components
+					{
+						int32 Guid = PVehicleOutput->SimTreeOutputData[I]->ModuleGuid;
+
+						ensureMsgf(Guid != INDEX_NONE, TEXT("Output Module Guid is invalid, have you forgotten to call the base Chaos::FSimOutputData::Lerp in your module's Lerp function"));
+
+						// PhysicsGuidToComponent only applies to traditional actor component setups, not UEFN entity components
+						if (const TWeakObjectPtr<USceneComponent>* Component = PhysicsGuidToComponent.Find(Guid))
+						{
+							if (Component->IsValid())
+							{
+								if (UVehicleSimBaseSceneComponent* BaseSceneComponent = Cast<UVehicleSimBaseSceneComponent>(Component->Get()))
+								{
+									BaseSceneComponent->OnOutputReady(PVehicleOutput->SimTreeOutputData[I]);
+								}
+								else if (UVehicleSimBaseComponent* BaseComponent = Cast<UVehicleSimBaseComponent>(Component->Get()))
+								{
+									BaseComponent->OnOutputReady(PVehicleOutput->SimTreeOutputData[I]);
+								}
+							}
+						}
+					}
+				}
+				
 				// extract/cache some generally useful values as we go as trying to locate this data later requires a search
 				if (PVehicleOutput->SimTreeOutputData[I]->IsSimType<Chaos::FTransmissionSimModule>())
 				{
@@ -1063,6 +1083,35 @@ void UModularVehicleBaseComponent::Update(float DeltaTime)
 
 }
 
+void UModularVehicleBaseComponent::PostUpdate()
+{
+	ensure(PVehicleOutput);
+
+	// broadcast events
+	for (Chaos::FCreatedModules AddedModule : PVehicleOutput->NewlyCreatedModuleGuids)
+	{
+		BroadcastModuleAddedEvent(AddedModule.SimType, AddedModule.Guid, AddedModule.TreeIndex);
+	}
+
+	// Update replication structures
+	if (!PVehicleOutput->NewlyCreatedModuleGuids.IsEmpty())
+	{
+		if (NetworkPhysicsComponent)
+		{
+			TSharedPtr<Chaos::FBaseRewindHistory>& History = NetworkPhysicsComponent->GetStateHistory_Internal();
+			Chaos::TDataRewindHistory<FNetworkModularVehicleStates>* StateHistory = static_cast<Chaos::TDataRewindHistory<FNetworkModularVehicleStates>*>(History.Get());
+			if (StateHistory)
+			{
+				for (int I = 0; I < StateHistory->GetDataHistory().Num(); I++)
+				{
+					FNetworkModularVehicleStates& State = StateHistory->GetDataHistory()[I];
+					VehicleSimulationPT->GenerateReplicationStructure(State);
+				}
+			}
+		}
+	}
+}
+
 void UModularVehicleBaseComponent::FinalizeSimCallbackData(FChaosSimModuleManagerAsyncInput& Input)
 {
 	CurAsyncInput = nullptr;
@@ -1074,64 +1123,11 @@ const FTransform& UModularVehicleBaseComponent::GetComponentTransform() const
 	return MyComponent->GetComponentTransform();
 }
 
-
 void UModularVehicleBaseComponent::ActionTreeUpdates(Chaos::FSimTreeUpdates* NextTreeUpdates)
 {
-	if (IPhysicsProxyBase* Proxy = GetPhysicsProxy())
+	if (VehicleSimulationPT)
 	{
-		if (Chaos::FPBDRigidsSolver* Solver = Proxy->GetSolver<Chaos::FPBDRigidsSolver>())
-		{
-			Solver->EnqueueCommandImmediate([Proxy, this, NextTreeUpdates = *NextTreeUpdates]() mutable
-			{
-				if (IsValidChecked(this) && bPhysicsStateCreated && VehicleSimulationPT)
-				{
-					TUniquePtr<Chaos::FSimModuleTree>& SimModuleTree = VehicleSimulationPT->AccessSimComponentTree();
-					if(SimModuleTree.IsValid())
-					{
-						SimModuleTree->AppendTreeUpdates(NextTreeUpdates);
-						FModularVehicleBuilder::FixupTreeLinks(SimModuleTree);
-
-#if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
-						if (bModularVehicle_DumpModuleTreeStructure_Enabled)
-						{
-							UE_LOG(LogModularBase, Warning, TEXT("SimTreeModules:") );
-							for (int I = 0; I < SimModuleTree->GetNumNodes(); I++)
-							{
-								if (Chaos::ISimulationModuleBase* Module = SimModuleTree->GetNode(I).SimModule)
-								{
-									FString String;
-									Module->GetDebugString(String);
-									UE_LOG(LogModularBase, Warning, TEXT("..%s"), *String);
-								}
-							}
-						}
-#endif // !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
-
-						// Network replication data needs to be updated, this is currently studily slow
-						if (NetworkPhysicsComponent)
-						{
-							TSharedPtr<Chaos::FBaseRewindHistory>& History = NetworkPhysicsComponent->GetStateHistory_Internal();
-							Chaos::TDataRewindHistory<FNetworkModularVehicleStates>* StateHistory = static_cast<Chaos::TDataRewindHistory<FNetworkModularVehicleStates>*>(History.Get());
-							if (StateHistory)
-							{
-								// #TODO: we are rebuilding from scratch every time there is a single change, there must be a better way!
-								// not sure of it is safe to update the data at this time?
-								for (int I = 0; I < StateHistory->GetDataHistory().Num(); I++)
-								{
-									FNetworkModularVehicleStates& State = StateHistory->GetDataHistory()[I];
-									State.ModuleData.Empty();
-									TUniquePtr<Chaos::FSimModuleTree>& InnerSimModuleTree = VehicleSimulationPT->AccessSimComponentTree();
-									if(InnerSimModuleTree.IsValid())
-									{
-										InnerSimModuleTree->GenerateReplicationStructure(State.ModuleData);
-									}
-								}
-							}
-						}
-					}
-				}
-			});
-		}
+		VehicleSimulationPT->AppendTreeUpdates(NextTreeUpdates);
 	}
 }
 
@@ -1153,6 +1149,54 @@ int32 UModularVehicleBaseComponent::FindParentsLastSimComponent(const USceneComp
 
 	return INDEX_NONE;
 }
+
+
+void UModularVehicleBaseComponent::OnModuleInitialized(const FName& SimType, int Guid, int TreeIndex)
+{
+	if (const TWeakObjectPtr<USceneComponent>* Component = PhysicsGuidToComponent.Find(Guid))
+	{
+		if (Component->IsValid())
+		{
+			if (UVehicleSimBaseSceneComponent* BaseSceneComponent = Cast<UVehicleSimBaseSceneComponent>(Component->Get()))
+			{
+				BaseSceneComponent->OnAdded();
+			}
+			else if (UVehicleSimBaseComponent* BaseComponent = Cast<UVehicleSimBaseComponent>(Component->Get()))
+			{
+				BaseComponent->OnAdded();
+			}
+		}
+	}
+}
+
+void UModularVehicleBaseComponent::OnModuleRemoved(const FName& SimType, int Guid, int TreeIndex)
+{
+	if (const TWeakObjectPtr<USceneComponent>* Component = PhysicsGuidToComponent.Find(Guid))
+	{
+		if (Component->IsValid())
+		{
+			if (UVehicleSimBaseSceneComponent* BaseSceneComponent = Cast<UVehicleSimBaseSceneComponent>(Component->Get()))
+			{
+				BaseSceneComponent->OnRemoved();
+			}
+			else if (UVehicleSimBaseComponent* BaseComponent = Cast<UVehicleSimBaseComponent>(Component->Get()))
+			{
+				BaseComponent->OnRemoved();
+			}
+		}
+	}
+}
+
+const Chaos::FSimOutputData* UModularVehicleBaseComponent::GetOutputData(int ModuleGuid)
+{
+	if (PVehicleOutput)
+	{
+		return PVehicleOutput->GetOutputData(ModuleGuid);
+	}
+
+	return nullptr;
+}
+
 
 void UModularVehicleBaseComponent::AddComponentToSimulation(UPrimitiveComponent* InComponent, const TArray<FClusterUnionBoneData>& BonesData, const TArray<FClusterUnionBoneData>& RemovedBoneIDs, bool bIsNew)
 {
@@ -1250,6 +1294,9 @@ void UModularVehicleBaseComponent::RemoveComponentFromSimulationImpl(UPrimitiveC
 					{
 						if (SimModule->GetGuid() == TreeUpdate.Guid)
 						{
+							BroadcastModuleRemovedEvent(SimModule->GetSimType(), SimModule->GetGuid(), SimModule->GetTreeIndex());
+							PhysicsGuidToComponent.Remove(SimModule->GetGuid());
+
 							SimModule->SetAnimationEnabled(false);
 							SimModule->SetStateFlags(Chaos::eSimModuleState::Disabled);
 							SimModule->OnTermination_External();
@@ -1260,19 +1307,7 @@ void UModularVehicleBaseComponent::RemoveComponentFromSimulationImpl(UPrimitiveC
 			}
 		}
 
-		Chaos::FClusterUnionPhysicsProxy* Proxy = ClusterUnionComponent->GetPhysicsProxy();
-		Chaos::FPBDRigidsSolver* Solver = Proxy->GetSolver<Chaos::FPBDRigidsSolver>();
-		Solver->EnqueueCommandImmediate([Proxy, this, LatestTreeUpdates = LatestTreeUpdates]() mutable
-			{
-				if (IsValidChecked(this) && bPhysicsStateCreated && VehicleSimulationPT)
-				{
-					TUniquePtr<Chaos::FSimModuleTree>& SimModuleTree = VehicleSimulationPT->AccessSimComponentTree();
-					if(SimModuleTree.IsValid())
-					{
-						SimModuleTree->AppendTreeUpdates(LatestTreeUpdates);
-					}
-				}
-			});
+		ActionTreeUpdates(&LatestTreeUpdates);
 
 		NextTransformIndex--;
 	}
@@ -1338,6 +1373,8 @@ void UModularVehicleBaseComponent::CreateVehicleSim()
 	{
 		if (World->IsGameWorld())
 		{
+			UE_LOG(LogModularBase, Log, TEXT("UModularVehicleBaseComponent::CreateVehicleSim"));
+
 			// create the simulation class
 			VehicleSimulationPT = MakeUnique<FModularVehicleSimulation>(bUsingNetworkPhysicsPrediction, (int8)World->GetNetMode());
 
@@ -1363,6 +1400,8 @@ void UModularVehicleBaseComponent::DestroyVehicleSim()
 	UWorld* World = GetWorld();
 	if (World->IsGameWorld())
 	{
+		UE_LOG(LogModularBase, Log, TEXT("UModularVehicleBaseComponent::DestroyVehicleSim"));
+
 		FPhysScene* PhysScene = World->GetPhysicsScene();
 		check(PhysScene);
 
@@ -1378,11 +1417,17 @@ void UModularVehicleBaseComponent::DestroyVehicleSim()
 				PVehicleOutput.Reset(nullptr);
 			}
 
-			if (VehicleSimulationPT)
-			{
-				VehicleSimulationPT->Terminate();
-				VehicleSimulationPT.Reset(nullptr);
-			}
+			// postpone deletion of object while simultaneously setting it to null in the component (TUniquePtr)
+			LocalSolver->EnqueueCommandImmediate([Pointer = MoveTemp(VehicleSimulationPT)]() mutable
+				{
+					Pointer.Reset(nullptr);
+				});
+
+		}
+
+		if (bUsingNetworkPhysicsPrediction && NetworkPhysicsComponent)
+		{
+			NetworkPhysicsComponent->RemoveDataHistory();
 		}
 
 	}
@@ -1511,115 +1556,119 @@ void UModularVehicleBaseComponent::AddSimulationComponentsFromOwnedActor()
 	}
 }
 
-void UModularVehicleBaseComponent::SetInputProducerClass(TSubclassOf<UVehicleInputProducerBase> InInputProducerClass)
+void UModularVehicleBaseComponent::SetInputProducerClass(TSubclassOf<UVehicleInputProducerBase> InInputProducerClass, bool bForceNewInstance)
 {
 	InputProducerClass = InInputProducerClass;
-	if (!InputProducer)
-	{
-		InputProducer = NewObject<UVehicleInputProducerBase>(this, InputProducerClass);
-	}
-}
 
-void UModularVehicleBaseComponent::SetInputBool(const FName Name, const bool Value)
-{
-	if (InputProducer)
+	if (bForceNewInstance)
 	{
-		InputProducer->BufferInput(InputNameMap, Name, Value);
+		InputProducer = nullptr;
 	}
-}
-
-void UModularVehicleBaseComponent::SetInputInteger(const FName Name, const int32 Value)
-{
-	if (InputProducer)
-	{
-		InputProducer->BufferInput(InputNameMap, Name, Value);
-	}
+	
+	SetupInputConfiguration();
 }
 
 
-void UModularVehicleBaseComponent::SetInputAxis1D(const FName Name, const double Value)
+void UModularVehicleBaseComponent::SetInputBool(const FName Name, const bool Value, EModuleInputBufferActionType BufferAction)
 {
 	if (InputProducer)
 	{
-		InputProducer->BufferInput(InputNameMap, Name, Value);
+		InputProducer->BufferInput(InputNameMap, Name, Value, BufferAction);
 	}
 }
 
-void UModularVehicleBaseComponent::SetInputAxis2D(const FName Name, const FVector2D Value)
+void UModularVehicleBaseComponent::SetInputInteger(const FName Name, const int32 Value, EModuleInputBufferActionType BufferAction)
 {
 	if (InputProducer)
 	{
-		InputProducer->BufferInput(InputNameMap, Name, Value);
+		InputProducer->BufferInput(InputNameMap, Name, Value, BufferAction);
 	}
 }
 
-void UModularVehicleBaseComponent::SetInputAxis3D(const FName Name, const FVector Value)
+
+void UModularVehicleBaseComponent::SetInputAxis1D(const FName Name, const double Value, EModuleInputBufferActionType BufferAction)
 {
 	if (InputProducer)
 	{
-		InputProducer->BufferInput(InputNameMap, Name, Value);
+		InputProducer->BufferInput(InputNameMap, Name, Value, BufferAction);
 	}
 }
 
-void UModularVehicleBaseComponent::SetInput(const FName& Name, const bool Value)
+void UModularVehicleBaseComponent::SetInputAxis2D(const FName Name, const FVector2D Value, EModuleInputBufferActionType BufferAction)
 {
 	if (InputProducer)
 	{
-		InputProducer->BufferInput(InputNameMap, Name, Value);
+		InputProducer->BufferInput(InputNameMap, Name, Value, BufferAction);
 	}
 }
 
-void UModularVehicleBaseComponent::SetInput(const FName& Name, const double Value)
+void UModularVehicleBaseComponent::SetInputAxis3D(const FName Name, const FVector Value, EModuleInputBufferActionType BufferAction)
 {
 	if (InputProducer)
 	{
-		InputProducer->BufferInput(InputNameMap, Name, Value);
+		InputProducer->BufferInput(InputNameMap, Name, Value, BufferAction);
 	}
 }
 
-void UModularVehicleBaseComponent::SetInput(const FName& Name, const FVector2D& Value)
+void UModularVehicleBaseComponent::SetInput(const FName& Name, const bool Value, EModuleInputBufferActionType BufferAction)
 {
 	if (InputProducer)
 	{
-		InputProducer->BufferInput(InputNameMap, Name, Value);
+		InputProducer->BufferInput(InputNameMap, Name, Value, BufferAction);
 	}
 }
 
-void UModularVehicleBaseComponent::SetInput(const FName& Name, const FVector& Value)
+void UModularVehicleBaseComponent::SetInput(const FName& Name, const double Value, EModuleInputBufferActionType BufferAction)
 {
 	if (InputProducer)
 	{
-		InputProducer->BufferInput(InputNameMap, Name, Value);
+		InputProducer->BufferInput(InputNameMap, Name, Value, BufferAction);
+	}
+}
+
+void UModularVehicleBaseComponent::SetInput(const FName& Name, const FVector2D& Value, EModuleInputBufferActionType BufferAction)
+{
+	if (InputProducer)
+	{
+		InputProducer->BufferInput(InputNameMap, Name, Value, BufferAction);
+	}
+}
+
+void UModularVehicleBaseComponent::SetInput(const FName& Name, const FVector& Value, EModuleInputBufferActionType BufferAction)
+{
+	if (InputProducer)
+	{
+		InputProducer->BufferInput(InputNameMap, Name, Value, BufferAction);
 	}
 }
 
 void UModularVehicleBaseComponent::SetState(const FName& InName, const bool InValue)
 {
-	FInputInterface Inputs(StateNameMap, StateInputContainer);
+	FInputInterface Inputs(StateNameMap, StateInputContainer, InputQuantizationType);
 	Inputs.SetBool(InName, InValue);
 }
 
 void UModularVehicleBaseComponent::SetState(const FName& InName, const int32 InValue)
 {
-	FInputInterface Inputs(StateNameMap, StateInputContainer);
+	FInputInterface Inputs(StateNameMap, StateInputContainer, InputQuantizationType);
 	Inputs.SetInteger(InName, InValue);
 }
 
 void UModularVehicleBaseComponent::SetState(const FName& InName, const double InValue)
 {
-	FInputInterface Inputs(StateNameMap, StateInputContainer);
+	FInputInterface Inputs(StateNameMap, StateInputContainer, InputQuantizationType);
 	Inputs.SetFloat(InName, InValue);
 }
 
 void UModularVehicleBaseComponent::SetState(const FName& InName, const FVector2D& InValue)
 {
-	FInputInterface Inputs(StateNameMap, StateInputContainer);
+	FInputInterface Inputs(StateNameMap, StateInputContainer, InputQuantizationType);
 	Inputs.SetVector2D(InName, InValue);
 }
 
 void UModularVehicleBaseComponent::SetState(const FName& InName, const FVector& InValue)
 {
-	FInputInterface Inputs(StateNameMap, StateInputContainer);
+	FInputInterface Inputs(StateNameMap, StateInputContainer, InputQuantizationType);
 	Inputs.SetVector(InName, InValue);
 }
 
@@ -1637,6 +1686,36 @@ bool UModularVehicleBaseComponent::IsReversing()
 {
 	return (GetCurrentGear() < 0);
 }
+
+void UModularVehicleBaseComponent::BroadcastModuleAddedEvent(const FName& SimType, int Guid, int TreeIndex)
+{
+	if (OnModuleAddedEvent.IsBound())
+	{
+		OnModuleAddedEvent.Broadcast(SimType, Guid, TreeIndex);
+	}
+	if (OnModuleAddedNativeEvent.IsBound())
+	{
+		OnModuleAddedNativeEvent.Broadcast(SimType, Guid, TreeIndex);
+	}
+}
+
+void UModularVehicleBaseComponent::BroadcastModuleRemovedEvent(const FName& SimType, int Guid, int TreeIndex)
+{
+	if (OnModuleRemovedEvent.IsBound())
+	{
+		OnModuleRemovedEvent.Broadcast(SimType, Guid, TreeIndex);
+	}
+	if (OnModuleRemovedNativeEvent.IsBound())
+	{
+		OnModuleRemovedNativeEvent.Broadcast(SimType, Guid, TreeIndex);
+	}
+}
+
+void UModularVehicleBaseComponent::AddInput(FModuleInputSetup InputSetup)
+{
+	InputConfig.Add(InputSetup);
+}
+
 
 
 //-=====================================================

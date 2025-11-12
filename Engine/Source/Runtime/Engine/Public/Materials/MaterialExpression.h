@@ -27,6 +27,8 @@ class UMaterialExpression;
 class UMaterialExpressionComment;
 class FMaterialExpressionKey;
 
+class FFindInMaterialResult;
+
 enum EEdGraphPinDirection : int;
 enum class EMaterialParameterType : uint8;
 
@@ -189,9 +191,6 @@ class UMaterialExpression : public UObject
 	UPROPERTY(EditAnywhere, Category=MaterialExpression, meta=(MultiLine=true, DisplayAfter = "SortPriority"))
 	FString Desc;
 
-	/** Number of expressions connected to this expression's execution input */
-	int32 NumExecutionInputs;
-
 	/** Set to true by RecursiveUpdateRealtimePreview() if the expression's preview needs to be updated in realtime in the material editor. */
 	UPROPERTY()
 	uint32 bRealtimePreview:1;
@@ -268,7 +267,7 @@ class UMaterialExpression : public UObject
 	 * @param	Compiler - UMaterial compiler that knows how to handle this expression.
 	 * @return	Index to the new FMaterialCompiler::CodeChunk entry for this expression
 	 */	
-	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) { return INDEX_NONE; }
+	ENGINE_API virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex);
 	virtual int32 CompilePreview(class FMaterialCompiler* Compiler, int32 OutputIndex) { return Compile(Compiler, OutputIndex); }
 
 	ENGINE_API bool IsUsingNewHLSLGenerator() const;
@@ -366,6 +365,7 @@ class UMaterialExpression : public UObject
 		PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	}
 
+	virtual bool IsStaticExpression() const { return false; }
 	virtual bool CanUserDeleteExpression() const { return true; }
 
 	/** Find the property that is associated with the input pin. */
@@ -430,6 +430,15 @@ class UMaterialExpression : public UObject
 	 * @return true if the expression matches the search query
 	 */
 	ENGINE_API virtual bool MatchesSearchQuery( const TCHAR* SearchQuery );
+
+	/**
+	 * MatchesSearchQuery: Check this expression and, if applicable, it's subobjects,to see if it matches the search query.
+	 * Also provides an FFindInMaterialResult object to return additional data for the result. 
+	 * @param SearchQuery - User's search query (never blank)
+	 * @param SearchResult - Result data
+	 * @return true if the expression matches the search query
+	 */
+	ENGINE_API virtual bool DeepSearchQuery(const TCHAR* SearchQuery, TSharedPtr<FFindInMaterialResult> SearchResult);
 
 	/**
 	 * Copy the SrcExpressions into the specified material, preserving internal references.
@@ -520,6 +529,10 @@ class UMaterialExpression : public UObject
 	ENGINE_API void ValidateState();
 
 #if WITH_EDITOR
+
+	/** Returns whether or not this expression should show the preview widget */
+	ENGINE_API bool ShouldShowPreview() const;
+
 	/** Returns the keywords that should be used when searching for this expression */
 	virtual FText GetKeywords() const {return FText::GetEmpty();}
 

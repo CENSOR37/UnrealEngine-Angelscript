@@ -18,6 +18,8 @@
 #include "MuCOE/UnrealEditorPortabilityHelpers.h"
 #include "Widgets/Input/SCheckBox.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(CustomizableObjectNodeStaticMesh)
+
 class UCustomizableObjectNodeRemapPinsByName;
 class UObject;
 struct FSlateBrush;
@@ -140,7 +142,7 @@ void UCustomizableObjectNodeStaticMesh::AllocateDefaultPins(UCustomizableObjectN
 					for (int32 ImageIndex = 0; ImageIndex < ImageNames.Num(); ++ImageIndex)
 					{
 						FString ImageName = ImageNames[ImageIndex].Name.ToString();
-						Pin = CustomCreatePin(EGPD_Output, Schema->PC_Image, *ImageName);
+						Pin = CustomCreatePin(EGPD_Output, Schema->PC_Texture, *ImageName);
 						Pin->bDefaultValueIsIgnored = true;
 						LODs[i].Materials[MaterialIndex].ImagePinsRef.Add(Pin);
 					}
@@ -219,36 +221,14 @@ UTexture2D* UCustomizableObjectNodeStaticMesh::FindTextureForPin(const UEdGraphP
 }
 
 
-TArray<class UCustomizableObjectLayout*> UCustomizableObjectNodeStaticMesh::GetLayouts(const UEdGraphPin& OutPin) const
+TArray<UCustomizableObjectLayout*> UCustomizableObjectNodeStaticMesh::GetLayouts(const UEdGraphPin& OutPin) const
 {
-	TArray<class UCustomizableObjectLayout*> Result;
-
-	for (int LODIndex = 0; LODIndex<LODs.Num(); ++LODIndex)
-	{
-		for (int MaterialIndex = 0; MaterialIndex<LODs[LODIndex].Materials.Num(); ++MaterialIndex)
-		{
-			if (LODs[LODIndex].Materials[MaterialIndex].MeshPinRef.Get() == &OutPin)
-			{
-				if (UEdGraphPin* LayoutInPin = LODs[LODIndex].Materials[MaterialIndex].LayoutPinRef.Get())
-				{
-					if (const UEdGraphPin* ConnectedPin = FollowInputPin(*LayoutInPin))
-					{
-						const UCustomizableObjectNodeLayoutBlocks* LayoutNode = Cast<UCustomizableObjectNodeLayoutBlocks>(ConnectedPin->GetOwningNode());
-						if (LayoutNode && LayoutNode->Layout)
-						{
-							Result.Add(LayoutNode->Layout);
-						}
-					}
-				}
-			}
-		}
-	}
-
+	TArray<UCustomizableObjectLayout*> Result;
 	return Result;
 }
 
 
-TSoftObjectPtr<UObject> UCustomizableObjectNodeStaticMesh::GetMesh() const
+TSoftObjectPtr<UStreamableRenderAsset> UCustomizableObjectNodeStaticMesh::GetMesh() const
 {
 	return StaticMesh;
 }
@@ -378,10 +358,8 @@ FText UCustomizableObjectNodeStaticMesh::GetTooltipText() const
 }
 
 
-void UCustomizableObjectNodeStaticMesh::GetPinSection(const UEdGraphPin& Pin, int32& OutLODIndex, int32& OutSectionIndex, int32& OutLayoutIndex) const
+void UCustomizableObjectNodeStaticMesh::GetPinSection(const UEdGraphPin& Pin, int32& OutLODIndex, int32& OutSectionIndex) const
 {
-	OutLayoutIndex = 0; // Currently layouts different from 0 not supported for static mesh.
-	
 	for (OutLODIndex = 0; OutLODIndex < LODs.Num(); ++OutLODIndex)
 	{
 		const FCustomizableObjectNodeStaticMeshLOD& LOD = LODs[OutLODIndex];
@@ -424,8 +402,7 @@ UMaterialInterface* UCustomizableObjectNodeStaticMesh::GetMaterialFor(const UEdG
 		check(Pin);
 		int32 LODIndex;
 		int32 SectionIndex;
-		int32 LayoutIndex;
-		GetPinSection(*Pin, LODIndex, SectionIndex, LayoutIndex);
+		GetPinSection(*Pin, LODIndex, SectionIndex);
 
 		const int32 MaterialIndex = StaticMesh->GetRenderData()->LODResources[LODIndex].Sections[SectionIndex].MaterialIndex;
 

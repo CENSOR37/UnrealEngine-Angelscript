@@ -34,6 +34,7 @@
 #include "LevelViewportActions.h"
 #include "Styling/SlateIconFinder.h"
 #include "Toolkits/GlobalEditorCommonCommands.h"
+#include "Interfaces/ITurnkeySupportModule.h"
 
 #define LOCTEXT_NAMESPACE "LevelEditorMenu"
 
@@ -288,14 +289,15 @@ void FLevelEditorMenu::RegisterLevelEditorMenus()
 				// Making sure the separator exist - the one in Window menu might be missing if not on a Win build.
 				// See FMainMenu::RegisterWindowMenu().
 				LayoutSection.AddSeparator("FullscreenSeparator");
+				
+				FToolMenuInsert Insert("ToggleFullscreen", EToolMenuInsertType::Before);
+				Insert.Fallback = EToolMenuInsertFallback::Insert;
 
 				FToolMenuEntry& ToggleViewportToolbar = LayoutSection.AddMenuEntry(FLevelViewportCommands::Get().ToggleViewportToolbar);
-				ToggleViewportToolbar.InsertPosition.Position = EToolMenuInsertType::Before;
-				ToggleViewportToolbar.InsertPosition.Name = "ToggleFullscreen";
+				ToggleViewportToolbar.InsertPosition = Insert;
 				
 				FToolMenuEntry& ToggleUIEntry = LayoutSection.AddMenuEntry(FLevelEditorCommands::Get().ToggleHideViewportUI);
-				ToggleUIEntry.InsertPosition.Position = EToolMenuInsertType::Before;
-				ToggleUIEntry.InsertPosition.Name = "ToggleFullscreen";
+				ToggleUIEntry.InsertPosition = Insert;
 			}
 		}
 
@@ -354,6 +356,10 @@ void FLevelEditorMenu::RegisterLevelEditorMenus()
 					}));
 			
 			ActionsEntry.InsertPosition = FToolMenuInsert("Help", EToolMenuInsertType::Before);
+
+#if UE_WITH_TURNKEY_SUPPORT
+			ITurnkeySupportModule::Get().MakeTurnkeyMenu(Section, FToolMenuInsert("Select", EToolMenuInsertType::Before));
+#endif
 		}
 
 	};
@@ -670,7 +676,7 @@ void FLevelEditorMenu::RegisterBuildMenu()
 
 	// Add section for external build types
 	{
-		Menu->AddDynamicSection(NAME_None, FNewToolMenuDelegate::CreateLambda([](UToolMenu* InMenu)
+		Menu->AddDynamicSection("ExternalBuildTypes", FNewToolMenuDelegate::CreateLambda([](UToolMenu* InMenu)
 		{
 			TArray<FName> BuildTypeNames;
 			FEditorBuildUtils::GetBuildTypes(BuildTypeNames);
@@ -738,7 +744,7 @@ void FLevelEditorMenu::RegisterBuildMenu()
 	}
 
 	{
-		Menu->AddDynamicSection(NAME_None, FNewToolMenuDelegate::CreateLambda([](UToolMenu* InMenu)
+		Menu->AddDynamicSection("WorldPartitionBuildTypes", FNewToolMenuDelegate::CreateLambda([](UToolMenu* InMenu)
 		{
 			if (GWorld != nullptr && GWorld->GetWorldPartition() != nullptr)
 			{
@@ -752,7 +758,7 @@ void FLevelEditorMenu::RegisterBuildMenu()
 
 	{
 		// The day we only support World Partitioned worlds, we can remove this section.
-		Menu->AddDynamicSection(NAME_None, FNewToolMenuDelegate::CreateLambda([](UToolMenu* InMenu)
+		Menu->AddDynamicSection("NonWorldPartitionBuildTypes", FNewToolMenuDelegate::CreateLambda([](UToolMenu* InMenu)
 		{
 			if (GWorld != nullptr && GWorld->GetWorldPartition() == nullptr)
 			{

@@ -10,6 +10,8 @@
 #include "Compute/PCGComputeKernel.h"
 #include "Compute/PCGDataBinding.h"
 
+#include "ComputeFramework/ShaderParamTypeDefinition.h"
+
 #include UE_INLINE_GENERATED_CPP_BY_NAME(PCGComputeDataInterface)
 
 #if WITH_EDITOR
@@ -60,25 +62,28 @@ void UPCGComputeDataInterface::AddReferencedObjects(UObject* InThis, FReferenceC
 
 void UPCGComputeDataProvider::Initialize(const UComputeDataInterface* InDataInterface, UObject* InBinding, uint64 InInputMask, uint64 InOutputMask)
 {
+	Super::Initialize(InDataInterface, InBinding, InInputMask, InOutputMask);
+
 	// Bump counter so any async callbacks from previous usages of this provider will be invalidated.
 	++GenerationCounter;
 
-	Super::Initialize(InDataInterface, InBinding, InInputMask, InOutputMask);
-
 	const UPCGComputeDataInterface* DataInterface = CastChecked<UPCGComputeDataInterface>(InDataInterface);
-	ProducerKernel = DataInterface->ProducerKernel;
 	ResolvedProducerSettings = DataInterface->GetProducerSettings();
 	ProducerSettings = ResolvedProducerSettings;
+	bProducedByCPU = DataInterface->IsProducedByCPU();
+	GraphBindingIndex = DataInterface->GetGraphBindingIndex();
+	ProducerKernel = DataInterface->GetProducerKernel();
+	DownstreamInputPinLabelAliases = DataInterface->GetDownstreamInputPinLabelAliases();
 
-	GraphBindingIndex = DataInterface->GraphBindingIndex;
+	// Set data that is only relevant for data produced on GPU, mainly to help prevent misuse.
+	if (!bProducedByCPU)
+	{
+		// The original label is needed to store inspection data.
+		OutputPinLabel = DataInterface->GetOutputPinLabel();
 
-	// The original label is needed to store inspection data.
-	OutputPinLabel = DataInterface->OutputPinLabel;
-
-	// Use the aliased label for normal data output as this is the output from the compute graph.
-	OutputPinLabelAlias = DataInterface->OutputPinLabelAlias;
-
-	DownstreamInputPinLabelAliases = DataInterface->DownstreamInputPinLabelAliases;
+		// Use the aliased label for CPU data output as this is the output from the compute graph.
+		OutputPinLabelAlias = DataInterface->GetOutputPinLabelAlias();
+	}
 }
 
 void UPCGComputeDataProvider::Reset()
@@ -95,6 +100,7 @@ void UPCGComputeDataProvider::Reset()
 	OutputPinLabel = NAME_None;
 	OutputPinLabelAlias = NAME_None;
 	DownstreamInputPinLabelAliases.Empty();
+	bProducedByCPU = false;
 }
 
 const UPCGSettings* UPCGComputeDataProvider::GetProducerSettings() const
@@ -143,7 +149,7 @@ void UPCGComputeDataProvider::NotifyProducerUploadedData(UPCGDataBinding* InBind
 			}
 		}
 
-		TSharedPtr<FPCGContextHandle> ContextHandle = InBinding->ContextHandle.Pin();
+		TSharedPtr<FPCGContextHandle> ContextHandle = InBinding->GetContextHandle().Pin();
 		FPCGContext* Context = ContextHandle ? ContextHandle->GetContext() : nullptr;
 		if (ProducerNode && Context && Context->GetStack() && Context->ExecutionSource.IsValid())
 		{
@@ -156,31 +162,36 @@ void UPCGComputeDataProvider::NotifyProducerUploadedData(UPCGDataBinding* InBind
 void UPCGExportableDataProvider::Initialize(const UComputeDataInterface* InDataInterface, UObject* InBinding, uint64 InInputMask, uint64 InOutputMask)
 {
 	Super::Initialize(InDataInterface, InBinding, InInputMask, InOutputMask);
-	Binding = CastChecked<UPCGDataBinding>(InBinding);
 
 	const UPCGExportableDataInterface* DataInterface = CastChecked<UPCGExportableDataInterface>(InDataInterface);
+	Binding = CastChecked<UPCGDataBinding>(InBinding);
+
 	ExportMode = DataInterface->GetRequiresExport() ? EPCGExportMode::ComputeGraphOutput : EPCGExportMode::NoExport;
 
-#if WITH_EDITOR
-	// Some exportable data providers don't support inspect/debug because their producer settings are not available (e.g. GridLinkage).
-	const UPCGSettings* LocalProducerSettings = GetProducerSettings();
-	const bool bCanInspectOrDebug = LocalProducerSettings && (!ProducerKernel || !ProducerKernel->IsPinInternal(OutputPinLabel) || PCGComputeDataInterfaceHelpers::CVarEnableInternalKernelPinInspection.GetValueOnAnyThread());
-
-	if (bCanInspectOrDebug)
+	// Debug/inspection functionality for GPU-produced data.
+	if (!IsProducedByCPU())
 	{
-		const IPCGGraphExecutionSource* ExecutionSource = Binding->GetExecutionSource();
+#if WITH_EDITOR
+		// Some exportable data providers don't support inspect/debug because their producer settings are not available (e.g. GridLinkage).
+		const UPCGSettings* LocalProducerSettings = GetProducerSettings();
+		const bool bCanInspectOrDebug = LocalProducerSettings && (!GetProducerKernel() || !GetProducerKernel()->IsPinInternal(GetOutputPinLabel()) || PCGComputeDataInterfaceHelpers::CVarEnableInternalKernelPinInspection.GetValueOnAnyThread());
 
-		if (LocalProducerSettings->bIsInspecting && ExecutionSource && ExecutionSource->GetExecutionState().GetInspection().IsInspecting())
+		if (bCanInspectOrDebug)
 		{
-			ExportMode |= EPCGExportMode::Inspection;
-		}
+			const IPCGGraphExecutionSource* ExecutionSource = Binding->GetExecutionSource();
 
-		if (LocalProducerSettings->bDebug)
-		{
-			ExportMode |= EPCGExportMode::DebugVisualization;
+			if (LocalProducerSettings->bIsInspecting && ExecutionSource && ExecutionSource->GetExecutionState().GetInspection().IsInspecting())
+			{
+				ExportMode |= EPCGExportMode::Inspection;
+			}
+
+			if (LocalProducerSettings->bDebug)
+			{
+				ExportMode |= EPCGExportMode::DebugVisualization;
+			}
 		}
-	}
 #endif
+	}
 }
 
 void UPCGExportableDataProvider::Reset()
@@ -190,7 +201,7 @@ void UPCGExportableDataProvider::Reset()
 	ExportMode = EPCGExportMode::NoExport;
 	OnDataExported = {};
 	Binding.Reset();
-	PinDesc = nullptr;
+	PinDataDescription = nullptr;
 }
 
 bool UPCGExportableDataProvider::PrepareForExecute_GameThread(UPCGDataBinding* InBinding)
@@ -202,7 +213,40 @@ bool UPCGExportableDataProvider::PrepareForExecute_GameThread(UPCGDataBinding* I
 		return false;
 	}
 
-	PinDesc = InBinding->GetCachedKernelPinDataDesc(GraphBindingIndex);
+	if (!PinDataDescription)
+	{
+		PinDataDescription = InBinding->GetCachedKernelPinDataDesc(GetGraphBindingIndex());
+	}
 
 	return true;
 }
+
+void UPCGKernelParamsDataInterface::GetSupportedInputs(TArray<FShaderFunctionDefinition>& OutFunctions) const
+{
+	if (GetProducerKernel())
+	{
+		for (const FPCGKernelOverridableParam& OverridableParam : GetProducerKernel()->GetCachedOverridableParams())
+		{
+			// @todo_pcg: Broaden type support
+			OutFunctions.AddDefaulted_GetRef()
+				.SetName(FString::Format(TEXT("Get{0}Internal"), { OverridableParam.Label.ToString(), }))
+				.AddReturnType(FShaderValueType::Get(EShaderFundamentalType::Uint));
+		}
+	}
+}
+
+void UPCGKernelParamsDataInterface::GetHLSL(FString& OutHLSL, FString const& InDataInterfaceName) const
+{
+	if (GetProducerKernel())
+	{
+		for (const FPCGKernelOverridableParam& OverridableParam : GetProducerKernel()->GetCachedOverridableParams())
+		{
+			// @todo_pcg: Broaden type support.
+			OutHLSL += FString::Format(TEXT(
+				"uint {0}_{1};\n"
+				"uint Get{1}Internal_{0}() { return {0}_{1}; }\n"
+			), { InDataInterfaceName, OverridableParam.Label.ToString(), });
+		}
+	}
+}
+

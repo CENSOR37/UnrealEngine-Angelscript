@@ -3,6 +3,7 @@
 #include "Modules/ModuleManager.h"
 
 #include "HAL/FileManager.h"
+#include "HAL/IConsoleManager.h"
 #include "Internationalization/StringTableCore.h"
 #include "Logging/StructuredLog.h"
 #include "Misc/App.h"
@@ -30,7 +31,25 @@ DEFINE_LOG_CATEGORY_STATIC(LogModuleManager, Log, All);
 	CORE_API bool GIsHotReload = false;
 #endif // WITH_HOT_RELOAD
 
-#if UE_MERGED_MODULES && !UE_BUILD_SHIPPING
+#if UE_MERGED_MODULES
+
+	// Toggle switch for merged modules unloading
+	static bool GEnableMergedLibraryUnloading = true;
+	static FAutoConsoleVariableRef EnableMergedLibraryUnloadingCVar(
+		TEXT("Modules.EnableMergedLibraryUnloading"),
+		GEnableMergedLibraryUnloading,
+		TEXT("When set, enable the unloading of a merged library when none of its modules are loaded."),
+		ECVF_Default);
+
+	// Off switch for unloading specific merged libraries
+	static FString GPersistentMergedLibraries = "";
+	static FAutoConsoleVariableRef PersistentMergedLibrariesCVar(
+		TEXT("Modules.PersistentMergedLibraries"),
+		GPersistentMergedLibraries,
+		TEXT("List of comma-separated patterns of merged library names to never unload. The search rule matches any name containing one entry."),
+		ECVF_Default);
+
+#if !UE_BUILD_SHIPPING
 
 	// Log user modules of merged libraries
 	FAutoConsoleCommand LogMergedLibraryUsageCommand(
@@ -65,8 +84,8 @@ DEFINE_LOG_CATEGORY_STATIC(LogModuleManager, Log, All);
 			}
 		}));
 
-
-#endif // UE_MERGED_MODULES && !UE_BUILD_SHIPPING
+#endif // !UE_BUILD_SHIPPING
+#endif // UE_MERGED_MODULES
 
 #if WITH_ENGINE
 	TMap<UClass*, UClass*>& GetClassesToReinstanceForHotReload()
@@ -185,6 +204,7 @@ FModuleManager& FModuleManager::Get()
 FModuleManager::FModuleManager(FPrivateToken)
 	: bCanProcessNewlyLoadedObjects(false)
 	, bExtraBinarySearchPathsAdded(false)
+	, bIsLoadingDynamicLibrary(false)
 {
 	check(IsInGameThread());
 
@@ -532,8 +552,40 @@ void* FModuleManager::InternalLoadLibrary(FName ModuleName, const FString& Libra
 		<< FPlatformProcess_GetDllHandle.Name(*LibraryToLoad);
 #endif // CPUPROFILERTRACE_ENABLED
 
+#if UE_MERGED_MODULES
+
+	// Stop any delay unload for that library, and match the handle for the code module to the library path.
+	if (void** ExistingHandle = LibraryHandles.Find(LibraryToLoad))
+	{
+		UE_LOG(LogModuleManager, Verbose, TEXT("InternalLoadLibrary: already loaded library '%s'"), *LibraryToLoad);
+
+		DelayUnloadLibraries.Remove(LibraryToLoad);
+
+		return ExistingHandle;
+	}
+	DelayUnloadLibraries.Remove(LibraryToLoad);
+
+	// The plugin manager normally handles dependencies, but merged libraries introduce indirect dependencies.
+	// If we load plugin A that's merged with B, and B depends on C in another library...
+	// ... then we need to load C first, but the plugin manager cannot know that.
+	TArray<FName> Dependencies = GetAllSharedLibrariesForLibrary(LibraryToLoad);
+	for (FName Dependency : Dependencies)
+	{
+		if (LibraryHandles.Find(Dependency.ToString()) == nullptr)
+		{
+			UE_LOG(LogModuleManager, Verbose, TEXT("InternalLoadLibrary: loading dependency '%s'"), *Dependency.ToString());
+			InternalLoadLibrary(NAME_None, Dependency.ToString());
+		}
+	}
+
+#endif // UE_MERGED_MODULES
+
+	// Do the actual loading
 	const uint64_t InitialMemUsed = FPlatformMemory::GetMemoryUsedFast();
-	Handle = FPlatformProcess::GetDllHandle(*LibraryToLoad);
+	{
+		TGuardValue<bool> IsLoadingDynamicLibraryGuard(bIsLoadingDynamicLibrary, true);
+		Handle = FPlatformProcess::GetDllHandle(*LibraryToLoad);
+	}
 	const uint64_t FinalMemUsed = FPlatformMemory::GetMemoryUsedFast();
 
 #if UE_MERGED_MODULES
@@ -562,25 +614,78 @@ void FModuleManager::InternalFreeLibrary(FName ModuleName, void* Handle)
 	//     - Notify the UObject system to remove live classes in every module of that library
 	//     - Wait for garbage collection to be run
 	//     - In FModuleManager::OnObjectCleanup, after GC, actually do the removal using FreeDllHandle
+	//     - Afterwards, unused shared libraries will call InternalFreeLibrary
 
-	ModuleInfoRef ModuleInfo = Modules[ModuleName];
-	const FString LibraryToUnload = FPaths::ConvertRelativePathToFull(ModuleInfo->Filename);
-	const int32 ModuleCount = GetLibraryUsers(LibraryToUnload).Num();
-	UE_LOG(LogModuleManager, Verbose, TEXT("InternalFreeLibrary: library '%s' has %d users"), *LibraryToUnload, ModuleCount);
+	int32 ModuleCount = 0;
+	FString LibraryToUnload;
 
-	if (ModuleCount == 0)
+	// Explicit module: get the path and handle from there
+	if (ModuleName != NAME_None)
+	{
+		ModuleInfoRef ModuleInfo = Modules[ModuleName];
+		LibraryToUnload = FPaths::ConvertRelativePathToFull(ModuleInfo->Filename);
+		ModuleCount = GetLoadedModulesForLibrary(LibraryToUnload).Num();
+		UE_LOG(LogModuleManager, Verbose, TEXT("InternalFreeLibrary: library '%s' has %d users"), *LibraryToUnload, ModuleCount);
+	}
+
+	// Full library unload, when a shared library goes unused
+	else if (Handle)
+	{
+		for (const TPair<FString, void*>& LibraryNameAndHandle : LibraryHandles)
+		{
+			if (LibraryNameAndHandle.Value == Handle)
+			{
+				LibraryToUnload = LibraryNameAndHandle.Key;
+				UE_LOG(LogModuleManager, Verbose, TEXT("InternalFreeLibrary: library '%s' was explicitly requested"), *LibraryToUnload);
+				break;
+			}
+		}
+	}
+	else
+	{
+		UE_LOG(LogModuleManager, Fatal, TEXT("InternalFreeLibrary: no module name or valid handle was passed"))
+	}
+
+	// Safety feature: allow disabling of merged library unloading, either wholly, or for specific libraries
+	const auto CanUnloadLibrary = [&LibraryToUnload]()
+	{
+		if (!GEnableMergedLibraryUnloading)
+		{
+			return false;
+		}
+
+		if (GPersistentMergedLibraries.Len())
+		{
+			TArray<FString> PersistentLibraries;
+			GPersistentMergedLibraries.ParseIntoArray(PersistentLibraries, TEXT(","));
+
+			for (const FString& PersistentLibrary : PersistentLibraries)
+			{
+				if (LibraryToUnload.Contains(PersistentLibrary))
+				{
+					return false;
+				}
+			}
+		}
+
+		return true;
+	};
+
+	if (ModuleCount == 0 && CanUnloadLibrary())
 	{
 		UE_LOG(LogModuleManager, Log, TEXT("InternalFreeLibrary: preparing unload for library '%s'"), *LibraryToUnload);
 
 		TArray<FName> UnloadedModules;
 
-		// Remove statically linked initializer info, or the next module load for that library will crash on a dangling pointer
-		for (const TPair<FName, ModuleInfoRef>& OtherModuleNameAndInfo : Modules)
+		// Identify modules to unload by their statically linked identifier & their library path,
+		// then remove statically linked initializer info - if it exists it means the module needs cleanup
+		for (TPair<FName, FInitializeStaticallyLinkedModule> OtherModuleNameAndInfo : StaticallyLinkedModuleInitializers)
 		{
-			const ModuleInfoRef& OtherModuleInfo = OtherModuleNameAndInfo.Value;
-			const FString OtherModuleLibraryName = FPaths::ConvertRelativePathToFull(OtherModuleInfo->Filename);
+			TMap<FName, FString> OtherModulesPathMap;
+			FindModulePaths(*OtherModuleNameAndInfo.Key.ToString(), OtherModulesPathMap);
+			const FString* OtherModuleLibraryNamePtr = OtherModulesPathMap.Find(OtherModuleNameAndInfo.Key);
 
-			if (OtherModuleLibraryName == LibraryToUnload)
+			if (OtherModuleLibraryNamePtr && *OtherModuleLibraryNamePtr == LibraryToUnload)
 			{
 				UE_LOG(LogModuleManager, Verbose, TEXT("InternalFreeLibrary: cleaning up for module '%s'"),
 					*OtherModuleNameAndInfo.Key.ToString());
@@ -596,7 +701,26 @@ void FModuleManager::InternalFreeLibrary(FName ModuleName, void* Handle)
 
 		// If the module to unload has UObjects in it, then the UObject system need be informed.
 		// UObjects should be removed and garbage collection should run.
-		RemoveLoadedObjectsCallback.Broadcast(UnloadedModules);
+		OnModulesUnloadCallback.Broadcast(UnloadedModules);
+	}
+
+	// Some merged libraries are shared, meaning they are potentially depended on by multiple merged libraries; unload any that's unused.
+	// This is NOT done when ModuleName isn't set to avoid recursion; only non-shared, merged, dynamic libraries can have dependencies.
+	if (ModuleName != NAME_None)
+	{
+		for (const TPair<FString, void*>& LibraryNameAndHandle : LibraryHandles)
+		{
+			const FString LibraryName = FPaths::ConvertRelativePathToFull(LibraryNameAndHandle.Key);
+			const TArray<FName> LoadedModules = GetLoadedModulesForLibrary(LibraryName);
+			const TArray<FName> LoadedLibraries = GetLoadedLibrariesForSharedLibrary(LibraryName);
+
+			if (LoadedModules.IsEmpty() && LoadedLibraries.IsEmpty())
+			{
+				UE_LOG(LogModuleManager, Verbose, TEXT("InternalFreeLibrary: '%s' is now unused"), *LibraryName);
+
+				InternalFreeLibrary(NAME_None, LibraryNameAndHandle.Value);
+			}
+		}
 	}
 
 #else
@@ -606,20 +730,77 @@ void FModuleManager::InternalFreeLibrary(FName ModuleName, void* Handle)
 
 #if UE_MERGED_MODULES
 
-TArray<FName> FModuleManager::GetLibraryUsers(const FString& ModuleFile) const
+TArray<FName> FModuleManager::GetLoadedModulesForLibrary(const FString& LibraryFilename) const
 {
-	TArray<FName> MatchingModules;
+	TArray<FName> UsingModules;
 
 	for (const TPair<FName, ModuleInfoRef>& ModuleNameAndInfo : Modules)
 	{
 		const ModuleInfoRef& ModuleInfo = ModuleNameAndInfo.Value;
-		if (ModuleInfo->Module.IsValid() && ModuleFile == FPaths::ConvertRelativePathToFull(ModuleInfo->Filename))
+		if (ModuleInfo->Module.IsValid() && !ModuleInfo->Filename.IsEmpty() && LibraryFilename == FPaths::ConvertRelativePathToFull(ModuleInfo->Filename))
 		{
-			MatchingModules.Add(ModuleNameAndInfo.Key);
+			UsingModules.Add(ModuleNameAndInfo.Key);
 		}
 	}
 
-	return MatchingModules;
+	return UsingModules;
+}
+
+TArray<FName> FModuleManager::GetLoadedLibrariesForSharedLibrary(const FString& LibraryFilename) const
+{
+	TArray<FName> UsingLibraries;
+
+	// Walk over all dependency entries to find any loaded library directly depending on this one.
+	for (const TPair<FString, TArray<FString>>& LibraryAndDependenciesPair : LibraryDependencies)
+	{
+		// Find out if there's an active handle for this library.
+		// LibraryHandles use full filenames, but LibraryDependencies only has the filename, so we can't just Find() it.
+		FString OtherLibraryFilename;
+		for (const TPair<FString, void*>& LibraryHandlePair : LibraryHandles)
+		{
+			if (LibraryHandlePair.Key.EndsWith(LibraryAndDependenciesPair.Key))
+			{
+				OtherLibraryFilename = LibraryHandlePair.Key;
+				break;
+			}
+		}
+
+		// Find out if this other active library depends on the library we're looking for.
+		if (!OtherLibraryFilename.IsEmpty())
+		{
+			for (const FString& Dependency : LibraryAndDependenciesPair.Value)
+			{
+				if (LibraryFilename.EndsWith(Dependency))
+				{
+					UsingLibraries.Add(*OtherLibraryFilename);
+					break;
+				}
+			}
+		}
+	}
+
+	return UsingLibraries;
+}
+
+TArray<FName> FModuleManager::GetAllSharedLibrariesForLibrary(const FString& LibraryFilename) const
+{
+	TArray<FName> AllSharedLibraries;
+
+	for (const TPair<FString, TArray<FString>>& LibraryAndDependenciesPair : LibraryDependencies)
+	{
+		if (LibraryFilename.EndsWith(LibraryAndDependenciesPair.Key))
+		{
+			for (const FString& Dependency : LibraryAndDependenciesPair.Value)
+			{
+				const FString DependencyFilename = FPaths::Combine(FPlatformProcess::GetModulesDirectory(), Dependency);
+				AllSharedLibraries.AddUnique(*FPaths::ConvertRelativePathToFull(DependencyFilename));
+			}
+
+			break;
+		}
+	}
+
+	return AllSharedLibraries;
 }
 
 #endif // UE_MERGED_MODULES
@@ -628,26 +809,40 @@ TArray<FName> FModuleManager::GetLibraryUsers(const FString& ModuleFile) const
 
 void FModuleManager::LogMergedLibraryUsage()
 {
-	TMap<FString, TArray<FName>> LibraryUsageMap;
-
-	for (const TPair<FName, ModuleInfoRef>& ModuleNameAndInfo : Modules)
+	for (const TPair<FString, void*>& LibraryNameAndHandle : LibraryHandles)
 	{
-		const ModuleInfoRef& ModuleInfo = ModuleNameAndInfo.Value;
-		if (ModuleInfo->Module.IsValid() && !ModuleInfo->Filename.IsEmpty())
+		const FString LibraryName = FPaths::ConvertRelativePathToFull(LibraryNameAndHandle.Key);
+		const TArray<FName> LoadedModules = GetLoadedModulesForLibrary(LibraryName);
+		const TArray<FName> SharedLibraries = GetAllSharedLibrariesForLibrary(LibraryName);
+		const TArray<FName> LoadedLibraries = GetLoadedLibrariesForSharedLibrary(LibraryName);
+
+		UE_LOG(LogModuleManager, Log, TEXT("Merged library usage for '%s'"), *LibraryName);
+
+		if (LoadedModules.Num())
 		{
-			const FString LibraryName = FPaths::ConvertRelativePathToFull(ModuleInfo->Filename);
-			TArray<FName>& UsingModules = LibraryUsageMap.FindOrAdd(LibraryName);
-			UsingModules.Add(ModuleNameAndInfo.Key);
+			UE_LOG(LogModuleManager, Log, TEXT("  %d modules loaded for this library"), LoadedModules.Num());
+			for (const FName& Module : LoadedModules)
+			{
+				UE_LOG(LogModuleManager, Log, TEXT("    '%s'"), *Module.ToString());
+			}
 		}
-	}
 
-	for (TPair<FString, TArray<FName>>& LibraryAndModules : LibraryUsageMap)
-	{
-		UE_LOG(LogModuleManager, Log, TEXT("Modules loaded for library '%s' (%d)"), *LibraryAndModules.Key, LibraryAndModules.Value.Num());
-
-		for (const FName& Module : LibraryAndModules.Value)
+		if (SharedLibraries.Num())
 		{
-			UE_LOG(LogModuleManager, Log, TEXT("    '%s'"), *Module.ToString());
+			UE_LOG(LogModuleManager, Log, TEXT("  depends on %d other libraries"), SharedLibraries.Num());
+			for (const FName& Library : SharedLibraries)
+			{
+				UE_LOG(LogModuleManager, Log, TEXT("    '%s'"), *Library.ToString());
+			}
+		}
+
+		if (LoadedLibraries.Num())
+		{
+			UE_LOG(LogModuleManager, Log, TEXT("  %d other libraries depend on this library"), LoadedLibraries.Num());
+			for (const FName& Library : LoadedLibraries)
+			{
+				UE_LOG(LogModuleManager, Log, TEXT("    '%s'"), *Library.ToString());
+			}
 		}
 	}
 }
@@ -700,6 +895,7 @@ void FModuleManager::OnObjectCleanup()
 				const uint64_t FinalMemUsed = FPlatformMemory::GetMemoryUsedFast();
 
 				UE_LOG(LogModuleManager, Verbose, TEXT("OnObjectCleanup: freed about %llu KB"), (InitialMemUsed - FinalMemUsed) / 1024);
+				LibraryHandles.Remove(LibraryAndModulesIterator.Key());
 			}
 
 			LibraryAndModulesIterator.RemoveCurrent();
@@ -860,11 +1056,9 @@ IModuleInterface* FModuleManager::LoadModuleWithFailureReason(const FName InModu
 	// module instead of trying to load it directly.
 	checkf((!ModuleInfo->bWasUnloadedAtShutdown), TEXT("Attempted to load module '%s' that was already unloaded at shutdown.  FModuleManager::LoadModule() was called to load a module that was previously loaded, and was unloaded at shutdown time.  If this assert goes off, you're trying to load a module during the shutdown phase that was already cleaned up.  The easiest way to fix this is to change your code to query for an already-loaded module instead of trying to load it directly."), *InModuleName.ToString());
 
-	// Check if we're statically linked with the module.  Those modules register with the module manager using a static variable,
-	// so hopefully we already know about the name of the module and how to initialize it.
-	ProcessPendingStaticallyLinkedModuleInitializers();
-	const FInitializeStaticallyLinkedModule* ModuleInitializerPtr = StaticallyLinkedModuleInitializers.Find(InModuleName);
-	if (ModuleInitializerPtr != nullptr)
+	// Initialize a module that was registered with the module manager using the static initializer.
+	// In monolithic builds, we should know about this module before we get to load it; using merged modules this can be delayed until the library has been loaded.
+	const auto InitializeModule = [this, InModuleName, InLoadModuleFlags, &ModuleInfo, &LoadedModule, &OutFailureReason, &EnsureModuleFilename](const FInitializeStaticallyLinkedModule* ModuleInitializerPtr)
 	{
 		const FInitializeStaticallyLinkedModule& ModuleInitializer(*ModuleInitializerPtr);
 
@@ -913,6 +1107,13 @@ IModuleInterface* FModuleManager::LoadModuleWithFailureReason(const FName InModu
 
 			OutFailureReason = EModuleLoadResult::FailedToInitialize;
 		}
+	};
+
+	ProcessPendingStaticallyLinkedModuleInitializers();
+	const FInitializeStaticallyLinkedModule* ModuleInitializerPtr = StaticallyLinkedModuleInitializers.Find(InModuleName);
+	if (ModuleInitializerPtr != nullptr)
+	{
+		InitializeModule(ModuleInitializerPtr);
 	}
 #if IS_MONOLITHIC
 	else
@@ -973,6 +1174,18 @@ IModuleInterface* FModuleManager::LoadModuleWithFailureReason(const FName InModu
 			
 			if (ModuleInfo->Handle != nullptr)
 			{
+#if UE_MERGED_MODULES
+
+				// We just loaded a library and so we have a lot of pending initializers ready to go, including the one for our module
+				ProcessPendingStaticallyLinkedModuleInitializers();
+				const FInitializeStaticallyLinkedModule* MergedModuleInitializerPtr = StaticallyLinkedModuleInitializers.Find(InModuleName);
+				if (MergedModuleInitializerPtr != nullptr)
+				{
+					InitializeModule(MergedModuleInitializerPtr);
+				}
+
+#endif // UE_MERGED_MODULES
+
 				{
 					// Defer String Table find/load during CDO registration, as it may happen 
 					// before StartupModule has had a chance to load the String Table
@@ -1287,6 +1500,45 @@ IModuleInterface* FModuleManager::GetModule( const FName InModuleName )
 #endif
 
 	return nullptr;
+}
+
+bool FModuleManager::IsModuleSafeToUse(const FName InModuleName) const
+{
+	FScopeLock Lock(&ModulesCriticalSection);
+
+	if (bIsLoadingDynamicLibrary)
+	{
+		// Dynamic library loading triggers a lot of construction at a time where we don't have good bookkeeping on modules
+		return true;
+	}
+
+	if (!ModulePathsCache.Contains(InModuleName))
+	{
+		// Module is compiled-in
+		return true;
+	}
+
+	else
+	{
+#if UE_MERGED_MODULES
+
+		const FString& ModuleLibrary = ModulePathsCache[InModuleName];
+		if (LibraryHandles.Contains(ModuleLibrary))
+		{
+			// The merged library for this module is currently live
+			return true;
+		}
+
+#else
+
+		// Just check if the module is loaded
+		return IsModuleLoaded(InModuleName);
+
+#endif // UE_MERGED_MODULES
+	}
+
+	// Module is neither compiled-in, nor currently loaded
+	return false;
 }
 
 bool FModuleManager::Exec_Dev( UWorld* Inworld, const TCHAR* Cmd, FOutputDevice& Ar )
@@ -1676,6 +1928,10 @@ void FModuleManager::FindModulePathsInDirectory(const FString& InDirectoryName, 
 		{
 			if ((Manifest.BuildId == BuildId.GetValue() || SearchDirectoryName.Contains(TEXT("/Engine/Plugins/Bridge/"))))
 			{
+#if UE_MERGED_MODULES
+				LibraryDependencies = Manifest.LibraryDependencies;
+#endif // UE_MERGED_MODULES
+
 				for (const TPair<FString, FString>& Pair : Manifest.ModuleNameToFileName)
 				{
 					OutModulePaths.Add(FName(*Pair.Key), *FPaths::Combine(*SearchDirectoryName, *Pair.Value));
@@ -1704,6 +1960,9 @@ void FModuleManager::ProcessPendingStaticallyLinkedModuleInitializers() const
 
 	for (TPair<FLazyName, FInitializeStaticallyLinkedModule>& Module : PendingStaticallyLinkedModuleInitializers)
 	{
+		UE_LOG(LogModuleManager, VeryVerbose, TEXT("ProcessPendingStaticallyLinkedModuleInitializers: '%s'"),
+			*FName(Module.Key).ToString());
+
 		FName NameKey = FName(Module.Key);
 		checkf(!StaticallyLinkedModuleInitializers.Contains(NameKey), TEXT("Duplicate module '%s' registered"), *NameKey.ToString());
 		StaticallyLinkedModuleInitializers.Add(NameKey, Module.Value);
@@ -1820,6 +2079,11 @@ void FModuleManager::MakeUniqueModuleFilename( const FName InModuleName, FString
 const TCHAR *FModuleManager::GetUBTConfiguration()
 {
 	return LexToString(FApp::GetBuildConfiguration());
+}
+
+void FModuleManager::RegisterStaticallyLinkedModule(const FLazyName InModuleName, FInitializeStaticallyLinkedModuleRaw* InInitializer)
+{
+	Get().PendingStaticallyLinkedModuleInitializers.Emplace(InModuleName, FInitializeStaticallyLinkedModule::CreateStatic(InInitializer));
 }
 
 void FModuleManager::StartProcessingNewlyLoadedObjects()

@@ -24,15 +24,20 @@ public:
 	{
 		FRecord& Record;
 		const IPackageWriter::FCommitPackageInfo& Info;
-		TMap<FName, TRefCountPtr<FPackageHashes>>* AllPackageHashes;
-		FCriticalSection* PackageHashesLock;
-		bool bProvidePerPackageResult;
+		UE::PackageWriter::Private::ICookerInterface* Cooker = nullptr;
+		TMap<FName, TRefCountPtr<FPackageHashes>>* AllPackageHashes = nullptr;
+		FCriticalSection* PackageHashesLock = nullptr;
+		bool bProvidePerPackageResult = false;
 
+		UE_DEPRECATED(5.7, "Use constructor that takes only the non-null parameters, and set other parameters individually.")
 		FWritePackageParameters(FRecord& InRecord,
 			const IPackageWriter::FCommitPackageInfo& InInfo,
 			TMap<FName, TRefCountPtr<FPackageHashes>>* InAllPackageHashes,
 			FCriticalSection* InPackageHashesLock,
 			bool bInProvidePerPackageResult);
+
+		FWritePackageParameters(FRecord& InRecord,
+			const IPackageWriter::FCommitPackageInfo& InInfo);
 	};
 
 	static void WritePackage(FWritePackageParameters& Parameters);
@@ -46,28 +51,13 @@ private:
 		TArray<FFileRegion> Regions;
 	};
 
-	/**
-	 * The data needed to asynchronously write one of the files (.uasset, .uexp, .ubulk, any optional and any additional),
-	 * without reference back to other data on this writer.
-	 */
-	struct FWriteFileData
-	{
-		FString Filename;
-		FCompositeBuffer Buffer;
-		TArray<FFileRegion> Regions;
-		bool bIsSidecar;
-		bool bContributeToHash = true;
-		FIoChunkId ChunkId = FIoChunkId::InvalidChunkId;
-
-		void HashAndWrite(FMD5& AccumulatedHash, const TRefCountPtr<FPackageHashes>& PackageHashes, IPackageWriter::EWriteOptions WriteOptions) const;
-	};
-
 	/** Stack data for the helper functions of CommitPackageInternal. */
 	struct FCommitContext
 	{
 		const IPackageWriter::FCommitPackageInfo& Info;
 		TArray<TArray<FExportBuffer>> ExportsBuffers;
-		TArray<FWriteFileData> OutputFiles;
+		TArray<UE::PackageWriter::Private::FWriteFileData> OutputFiles;
+		UE::PackageWriter::Private::ICookerInterface* Cooker = nullptr;
 	};
 
 	static void AsyncSave(FWritePackageParameters& Parameters);
@@ -78,5 +68,7 @@ private:
 	static void CollectForSaveExportsFooter(FRecord& Record, FCommitContext& Context);
 	static void CollectForSaveExportsPackageTrailer(FRecord& Record, FCommitContext& Context);
 	static void CollectForSaveExportsBuffers(FRecord& Record, FCommitContext& Context);
-	static void AsyncSaveOutputFiles(FCommitContext& Context, TMap<FName, TRefCountPtr<FPackageHashes>>* AllPackageHashes, FCriticalSection* PackageHashesLock, bool bProvidePerPackageResult);
+	static void AsyncSaveOutputFiles(FCommitContext& Context,
+		TMap<FName,TRefCountPtr<FPackageHashes>>* AllPackageHashes, FCriticalSection* PackageHashesLock,
+		bool bProvidePerPackageResult);
 };

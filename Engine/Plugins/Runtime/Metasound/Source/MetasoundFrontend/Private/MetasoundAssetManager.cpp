@@ -8,6 +8,8 @@
 #include "MetasoundFrontendDocumentVersioning.h"
 #include "MetasoundFrontendRegistryKey.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(MetasoundAssetManager)
+
 
 namespace Metasound::Frontend
 {
@@ -302,11 +304,6 @@ namespace Metasound::Frontend
 	{
 		check(!AssetManagerPrivate::Instance.IsValid());
 		AssetManagerPrivate::Instance = MoveTemp(InInterface);
-	}
-
-	bool IMetaSoundAssetManager::IsTesting() const
-	{
-		return false;
 	}
 } // namespace Metasound::Frontend
 

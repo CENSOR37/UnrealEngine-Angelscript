@@ -22,6 +22,9 @@ class Writer;
 
 CARBON_NAMESPACE_BEGIN(TITAN_NAMESPACE)
 
+
+class DriverJointControls;
+
 /**
  * RigLogic implements rig logic including Jacobian.
  *
@@ -74,11 +77,6 @@ public:
     DiffData<T> EvaluateRawControls(const DiffData<T>& guiControls) const;
    
     /**
-     * Evaluate the raw controls given the input euler rbf controls. Throws an expection is the size is incorrect.
-     */
-    DiffData<T> EvaluateRawRBFControls(const DiffData<T>& eulerRBFControls) const;
-
-    /**
      * Evaluates the full controls from raw controls. Throws an expection is the size is incorrect.
      * Full controls contains [raw_controls, psd_controls, ml_controls]
      * You would typically call it with the output from EvaluateRawControls().
@@ -124,6 +122,11 @@ public:
     const std::vector<std::string>& RawControlNames() const;
 
     /**
+     * @return DriverJointControls used for evaluating directly 
+     */
+    const DriverJointControls& GetDriverJointControls() const;
+
+    /**
      * @return the names of the ML controls.
      */
     const std::vector<std::string>& MLControlNames() const;
@@ -138,13 +141,11 @@ public:
      */
     const std::vector<std::string>& RBFPoseControlNames() const;
 
-    /**
-     * @return the names of the RBF euler controls
-     */
-    const std::vector<std::string>& RBFEulerControlNames() const;
-
     //! @return the name of neural networks
     const std::vector<std::string>& MLNetworkNames() const;
+
+    //! @return the name of neural networks
+    const std::vector<std::string>& GetAllControlNames() const;
 
     /**
      * @return the range of the GUI controls

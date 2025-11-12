@@ -7,10 +7,12 @@
 #include "UnrealUSDWrapper.h"
 #include "USDConversionUtils.h"
 #include "USDGeomMeshConversion.h"
+#include "USDGroomConversion.h"
 #include "USDLayerUtils.h"
 #include "USDLightConversion.h"
 #include "USDLog.h"
 #include "USDMaterialXShaderGraph.h"
+#include "USDNaniteAssemblyUtils.h"
 #include "USDObjectUtils.h"
 #include "USDPrimConversion.h"
 #include "USDProjectSettings.h"
@@ -34,17 +36,23 @@
 #include "UsdWrappers/UsdStage.h"
 #include "UsdWrappers/UsdTyped.h"
 #include "UsdWrappers/UsdVariantSets.h"
+#include "UsdWrappers/VtValue.h"
 
+#include "InterchangeAudioSoundWaveNode.h"
 #include "InterchangeCameraNode.h"
+#include "InterchangeGroomNode.h"
 #include "InterchangeLightNode.h"
+#include "InterchangeMeshLODContainerNode.h"
 #include "InterchangeManager.h"
 #include "InterchangeMaterialDefinitions.h"
 #include "InterchangeMaterialInstanceNode.h"
 #include "InterchangeMaterialReferenceNode.h"
 #include "InterchangeMeshNode.h"
+#include "InterchangeSceneComponentNodes.h"
 #include "InterchangeSceneNode.h"
 #include "InterchangeShaderGraphNode.h"
 #include "InterchangeTexture2DNode.h"
+#include "InterchangeTextureCubeNode.h"
 #include "InterchangeTranslatorHelper.h"
 #include "InterchangeUsdContext.h"
 #include "InterchangeVolumeNode.h"
@@ -55,11 +63,12 @@
 #include "Volume/InterchangeVolumeDefinitions.h"
 #include "Volume/InterchangeVolumeTranslatorSettings.h"
 
-#include "MaterialX/MaterialXUtils/MaterialXBase.h"
+#include "MaterialX/InterchangeMaterialXTranslator.h"
 #include "MaterialX/MaterialXUtils/MaterialXManager.h"
 
 #include "Async/ParallelFor.h"
 #include "Components/HeterogeneousVolumeComponent.h"
+#include "GroomCacheData.h"
 #include "HAL/IConsoleManager.h"
 #include "Internationalization/Regex.h"
 #include "Modules/ModuleManager.h"
@@ -75,6 +84,7 @@
 #include "pxr/usd/usdGeom/tokens.h"
 #include "pxr/usd/usdLux/tokens.h"
 #include "pxr/usd/usdShade/tokens.h"
+#include "pxr/usd/usdMedia/tokens.h"
 #include "USDIncludesEnd.h"
 #endif	  // USE_USD_SDK
 
@@ -97,21 +107,34 @@ static FAutoConsoleVariableRef CVarInterchangeEnableUSDLevelImport(
 	TEXT("Whether support for USD level import is enabled.")
 );
 
+
+static bool GInterchangeEnableUSDAudioImport = true;
+static FAutoConsoleVariableRef CVarInterchangeEnableUSDAudioImport(
+	TEXT("Interchange.FeatureFlags.Import.USD.Audio"),
+	GInterchangeEnableUSDAudioImport,
+	TEXT("Whether support for USD Media Spatial Audio is enabled.")
+);
+
 namespace UE::InterchangeUsdTranslator::Private
 {
+	using namespace UE::Interchange::USD;
+
 #if USE_USD_SDK
 	const static FString AnimationPrefix = TEXT("\\Animation\\");
 	const static FString AnimationTrackPrefix = TEXT("\\AnimationTrack\\");
-	const static FString BonePrefix = TEXT("\\Bone\\");
 	const static FString CameraPrefix = TEXT("\\Camera\\");
+	const static FString GroomPrefix = TEXT("\\Groom\\");
 	const static FString LightPrefix = TEXT("\\Light\\");
-	const static FString VolumePrefix = TEXT("\\Volume\\");
 	const static FString LODPrefix = TEXT("\\LOD\\");
 	const static FString MaterialPrefix = TEXT("\\Material\\");
 	const static FString MaterialReferencePrefix = TEXT("\\MaterialReference\\");
 	const static FString MeshPrefix = TEXT("\\Mesh\\");
 	const static FString MorphTargetPrefix = TEXT("\\MorphTarget\\");
 	const static FString PrimitiveShapePrefix = TEXT("\\PrimitiveShape\\");
+	const static FString SpatialAudioPrefix = TEXT("\\SpatialAudio\\");
+	const static FString TexturePrefix = TEXT("\\Texture\\");
+	const static FString VolumePrefix = TEXT("\\Volume\\");
+	const static FString ComponentPrefix = TEXT("\\Component\\");
 
 	const static FString LODContainerSuffix = TEXT("LODContainer");
 	const static FString TwoSidedSuffix = TEXT("_TwoSided");
@@ -121,13 +144,21 @@ namespace UE::InterchangeUsdTranslator::Private
 	// Information intended to be passed down from parent to children (by value) as we traverse the stage
 	struct FTraversalInfo
 	{
+		using FNaniteAssemblyTraversalResult = UsdToUnreal::NaniteAssemblyUtils::FNaniteAssemblyTraversalResult;
+
 		UInterchangeBaseNode* ParentNode = nullptr;
+
+		FTransform SceneGlobalTransform;
 
 		TSharedPtr<UE::FUsdSkelCache> FurthestSkelCache;
 		TSharedPtr<FString> FurthestParentSkelRootPath;	   // Used to populate the skel cache
 		TSharedPtr<FString> ClosestParentSkelRootPath;
 		TSharedPtr<FString> BoundSkeletonPrimPath;
-		TSharedPtr<TArray<FString>> SkelJointNames;	   // Needed for skel mesh payloads
+		TSharedPtr<TArray<FString>> SkelJointUsdNames;	   // Needed for skel mesh payloads
+
+		// Nanite Assembly info
+		TSharedPtr<FString> ClosestNaniteAssemblySkelBindingPath;
+		TSharedPtr<const FNaniteAssemblyTraversalResult> NaniteAssemblyTraversalResult;
 
 		bool bVisible = true;
 		bool bInsideLOD = false;
@@ -136,10 +167,17 @@ namespace UE::InterchangeUsdTranslator::Private
 	public:
 		void UpdateWithCurrentPrim(const UE::FUsdPrim& CurrentPrim)
 		{
+			if (!CurrentPrim)
+			{
+				return;
+			}
+
 			bVisible = bVisible && UsdUtils::HasInheritedVisibility(CurrentPrim);
 
-			// Check this first so that we go bInsideLOD if our parent was a LODContainer
-			bInsideLOD = bInsideLOD || bIsLODContainer;
+			// Check this first so that we go bInsideLOD if our parent was a LODContainer.
+			// bInsideLOD is only set for the immediate children of the prim that sets bIsLODContainer,
+			// as we only handle LOD variant meshes that are direct children of the LOD container prim anyway
+			bInsideLOD = bIsLODContainer;
 
 			// We only want this to be true when we're traversing the exact prim that owns
 			// the LOD: Once we step into any of its children it should go back to false
@@ -176,6 +214,11 @@ namespace UE::InterchangeUsdTranslator::Private
 						}
 					}
 				}
+			}
+
+			if (CurrentPrim.HasAPI(*UsdToUnreal::ConvertToken(UnrealIdentifiers::NaniteAssemblySkelBindingAPI)))
+			{
+				ClosestNaniteAssemblySkelBindingPath = MakeShared<FString>(CurrentPrim.GetPrimPath().GetString());
 			}
 		}
 
@@ -285,7 +328,8 @@ namespace UE::InterchangeUsdTranslator::Private
 			UInterchangeUsdTranslatorSettings* TranslatorSettings,
 			UInterchangeBaseNodeContainer& NodeContainer,
 			const FTraversalInfo& Info,
-			bool bPrimitiveShape = false
+			bool bPrimitiveShape = false,
+			const TArray<FString>& AssemblyDependencies = {}
 		);
 
 		void AddLODMeshNodes(
@@ -298,9 +342,27 @@ namespace UE::InterchangeUsdTranslator::Private
 
 		TArray<FString> AddVolumeNodes(
 			const UE::FUsdPrim& InPrim,
+			UInterchangeUsdTranslatorSettings* TranslatorSettings,
 			UInterchangeBaseNodeContainer& InNodeContainer,
 			FString& OutMaterialInstanceUid,
 			bool& bOutNeedsFrameTrack
+		);
+
+		TOptional<FString> AddGroomNode(
+			const UE::FUsdPrim& Prim,
+			UInterchangeBaseNodeContainer& NodeContainer
+		);
+
+		FString AddSpatialAudioNode(
+			const UE::FUsdPrim& Prim,
+			UInterchangeBaseNodeContainer& NodeContainer
+		);
+
+		void AddSkeletonNodes(
+			const UE::FUsdPrim& Prim,
+			UInterchangeSceneNode& SkeletonPrimNode,
+			UInterchangeBaseNodeContainer& NodeContainer,
+			FTraversalInfo& Info
 		);
 
 		/**
@@ -314,6 +376,12 @@ namespace UE::InterchangeUsdTranslator::Private
 			UInterchangeBaseNodeContainer& NodeContainer,
 			TArray<FUsdMaterialXShaderGraph::FGeomProp>& OutGeomPropValues
 		);
+
+		void AddNaniteAssemblyHierarchy(const UE::FUsdPrim& Prim,
+			UInterchangeUsdTranslatorSettings* TranslatorSettings,
+			UInterchangeBaseNodeContainer& NodeContainer,
+			UInterchangeSceneNode* ParentSceneNode,
+			FTraversalInfo& Info);
 
 		/**
 		 * If we're not translating a decompressed USD root, returns TexturePathOnDisk.
@@ -338,6 +406,14 @@ namespace UE::InterchangeUsdTranslator::Private
 			UInterchangeBaseNodeContainer& NodeContainer,
 			const FTraversalInfo& Info,
 			const UInterchangeSceneNode* SceneNodeWithLODs
+		);
+
+		template<typename MeshOrSceneNode>
+		void SetSlotMaterialDependencies(
+			MeshOrSceneNode* MeshNode,
+			const UsdUtils::FUsdPrimMaterialAssignmentInfo& MaterialAssignments,
+			UInterchangeUsdTranslatorSettings* TranslatorSettings,
+			UInterchangeBaseNodeContainer& NodeContainer
 		);
 
 	public:
@@ -368,7 +444,7 @@ namespace UE::InterchangeUsdTranslator::Private
 		TMap<FString, UsdUtils::FUsdPrimMaterialAssignmentInfo> CachedMaterialAssignments;
 
 		// We fill this in while we're translating a LOD container so that we can do some post-processing inside FinalizeLODContainerTraversal
-		TArray<UInterchangeSceneNode*> CurrentLODSceneNodes;
+		TMap<UInterchangeSceneNode*, TArray<UInterchangeSceneNode*>> LODVariantSetNodeToLodMeshNodes;
 
 		// When traversing we'll generate FTraversalInfo objects. If we need to (e.g. for skinned meshes),
 		// we'll store the info for that translated node here, so we don't have to recompute it when returning
@@ -414,6 +490,367 @@ namespace UE::InterchangeUsdTranslator::Private
 		} while (NodeContainer.IsNodeUidValid(Result));
 
 		NodeUid = Result;
+	}
+
+	template<typename USDType, typename InterchangeType = USDType>
+	InterchangeType CoerceToInterchangeType(const USDType& USDValue)
+	{
+		if constexpr (std::is_same_v<USDType, FMatrix2D> && std::is_same_v<InterchangeType, FMatrix44d>)
+		{
+			FMatrix44d Result{ EForceInit::ForceInitToZero };
+			Result.M[0][0] = USDValue.Row0.X;
+			Result.M[0][1] = USDValue.Row0.Y;
+
+			Result.M[1][0] = USDValue.Row1.X;
+			Result.M[1][1] = USDValue.Row1.Y;
+			return Result;
+		}
+		else if constexpr (std::is_same_v<USDType, FMatrix3D> && std::is_same_v<InterchangeType, FMatrix44d>)
+		{
+			FMatrix44d Result{ EForceInit::ForceInitToZero };
+			Result.M[0][0] = USDValue.Row0.X;
+			Result.M[0][1] = USDValue.Row0.Y;
+			Result.M[0][2] = USDValue.Row0.Z;
+
+			Result.M[1][0] = USDValue.Row1.X;
+			Result.M[1][1] = USDValue.Row1.Y;
+			Result.M[1][2] = USDValue.Row1.Z;
+
+			Result.M[2][0] = USDValue.Row2.X;
+			Result.M[2][1] = USDValue.Row2.Y;
+			Result.M[2][2] = USDValue.Row2.Z;
+			return Result;
+		}
+		else
+		{
+			return (InterchangeType)USDValue;
+		}
+	};
+
+	template<typename USDType, typename InterchangeType = USDType>
+	void AddUserAttribute(const FString& KeyName, const UE::FVtValue& VtValue, UInterchangeSceneNode* Node)
+	{
+		const USDType USDValue = VtValue.Get<USDType>();
+		const TOptional<FString> PayloadKey;
+
+		if constexpr (std::is_same_v<InterchangeType, USDType>)
+		{
+			UInterchangeUserDefinedAttributesAPI::CreateUserDefinedAttribute(Node, KeyName, USDValue, PayloadKey);
+		}
+		else if constexpr (TIsTArray<USDType>::Value)
+		{
+			static_assert(TIsTArray<InterchangeType>::Value);
+
+			InterchangeType InterchangeArray;
+			InterchangeArray.SetNum(USDValue.Num());
+			for (int32 Index = 0; Index < USDValue.Num(); ++Index)
+			{
+				InterchangeArray[Index] = CoerceToInterchangeType<typename USDType::ElementType, typename InterchangeType::ElementType>(USDValue[Index]);
+			}
+
+			UInterchangeUserDefinedAttributesAPI::CreateUserDefinedAttribute(Node, KeyName, InterchangeArray, PayloadKey);
+		}
+		else
+		{
+			const InterchangeType InterchangeValue = CoerceToInterchangeType<USDType, InterchangeType>(USDValue);
+			UInterchangeUserDefinedAttributesAPI::CreateUserDefinedAttribute(Node, KeyName, InterchangeValue, PayloadKey);
+		}
+	};
+
+	// Note: We could have just used the Cpp type names here instead of the value type token, but doing the
+	// latter lets us handle the color types as FLinearColor, which is probably more useful
+	// References:
+	// - https://openusd.org/docs/api/_usd__page__datatypes.html
+	// - EAttributeTypes declaration
+	// - Engine/Source/Runtime/Interchange/Core/Private/Tests/StorageTest.cpp
+	using AddUserAttributeFunc = TFunction<void(const FString&, const UE::FVtValue&, UInterchangeSceneNode*)>;
+	static TMap<FName, AddUserAttributeFunc> AddUserAttributeFuncs = {
+		{TEXT("bool"),  					AddUserAttribute<bool>},
+
+		{TEXT("uchar"), 					AddUserAttribute<uint8>},
+		{TEXT("unsigned char"), 			AddUserAttribute<uint8>},
+		{TEXT("int"), 						AddUserAttribute<int32>},
+		{TEXT("unsigned int"), 				AddUserAttribute<uint32>},
+		{TEXT("uint"), 						AddUserAttribute<uint32>},
+		{TEXT("int64"), 					AddUserAttribute<int64>},
+		{TEXT("__int64"), 					AddUserAttribute<int64>},
+		{TEXT("unsigned __int64"), 			AddUserAttribute<uint64>},
+		{TEXT("uint64"), 					AddUserAttribute<uint64>},
+
+		{TEXT("half"),	 					AddUserAttribute<FFloat16>},
+		{TEXT("pxr_half::half"),	 		AddUserAttribute<FFloat16>},
+		{TEXT("float"), 					AddUserAttribute<float>},
+		{TEXT("double"), 					AddUserAttribute<double>},
+		{TEXT("timecode"), 					AddUserAttribute<FSdfTimeCode, double>},
+		{TEXT("SdfTimeCode"), 				AddUserAttribute<FSdfTimeCode, double>},
+
+		{TEXT("string"), 					AddUserAttribute<FString>},
+		{TEXT("token"), 					AddUserAttribute<FName>},
+		{TEXT("TfToken"), 					AddUserAttribute<FName>},
+		{TEXT("asset"), 					AddUserAttribute<FSdfAssetPath, FString>},
+		{TEXT("SdfAssetPath"), 				AddUserAttribute<FSdfAssetPath, FString>},
+
+		{TEXT("matrix2d"), 					AddUserAttribute<FMatrix2D, FMatrix44d>},
+		{TEXT("GfMatrix2d"), 				AddUserAttribute<FMatrix2D, FMatrix44d>},
+		{TEXT("matrix3d"), 					AddUserAttribute<FMatrix3D, FMatrix44d>},
+		{TEXT("GfMatrix3d"), 				AddUserAttribute<FMatrix3D, FMatrix44d>},
+		{TEXT("matrix4d"), 					AddUserAttribute<FMatrix44d>},
+		{TEXT("GfMatrix4d"), 				AddUserAttribute<FMatrix44d>},
+		{TEXT("frame4d"), 					AddUserAttribute<FMatrix44d>},
+
+		{TEXT("quath"), 					AddUserAttribute<FQuat4h, FQuat4f>},
+		{TEXT("GfQuath"), 					AddUserAttribute<FQuat4h, FQuat4f>},
+		{TEXT("quatf"), 					AddUserAttribute<FQuat4f>},
+		{TEXT("GfQuatf"), 					AddUserAttribute<FQuat4f>},
+		{TEXT("quatd"), 					AddUserAttribute<FQuat4d>},
+		{TEXT("GfQuatd"), 					AddUserAttribute<FQuat4d>},
+
+		{TEXT("half2"), 					AddUserAttribute<FVector2DHalf>},
+		{TEXT("GfVec2h"), 					AddUserAttribute<FVector2DHalf>},
+		{TEXT("float2"), 					AddUserAttribute<FVector2f>},
+		{TEXT("GfVec2f"), 					AddUserAttribute<FVector2f>},
+		{TEXT("double2"), 					AddUserAttribute<FVector2d>},
+		{TEXT("GfVec2d"), 					AddUserAttribute<FVector2d>},
+		{TEXT("int2"), 						AddUserAttribute<FIntPoint>},
+		{TEXT("GfVec2i"), 					AddUserAttribute<FIntPoint>},
+
+		{TEXT("half3"), 					AddUserAttribute<FVector3h, FVector3f>},
+		{TEXT("GfVec3h"), 					AddUserAttribute<FVector3h, FVector3f>},
+		{TEXT("point3h"), 					AddUserAttribute<FVector3h, FVector3f>},
+		{TEXT("normal3h"), 					AddUserAttribute<FVector3h, FVector3f>},
+		{TEXT("vector3h"), 					AddUserAttribute<FVector3h, FVector3f>},
+		{TEXT("color3h"), 					AddUserAttribute<FVector3h, FLinearColor>},
+
+		{TEXT("float3"), 					AddUserAttribute<FVector3f>},
+		{TEXT("GfVec3f"), 					AddUserAttribute<FVector3f>},
+		{TEXT("point3f"), 					AddUserAttribute<FVector3f>},
+		{TEXT("normal3f"), 					AddUserAttribute<FVector3f>},
+		{TEXT("vector3f"), 					AddUserAttribute<FVector3f>},
+		{TEXT("color3f"), 					AddUserAttribute<FVector3f, FLinearColor>},
+
+		{TEXT("double3"), 					AddUserAttribute<FVector3d>},
+		{TEXT("GfVec3d"), 					AddUserAttribute<FVector3d>},
+		{TEXT("point3d"), 					AddUserAttribute<FVector3d>},
+		{TEXT("normal3d"), 					AddUserAttribute<FVector3d>},
+		{TEXT("vector3d"), 					AddUserAttribute<FVector3d>},
+		{TEXT("color3d"), 					AddUserAttribute<FVector3d, FLinearColor>},
+
+		{TEXT("int3"), 						AddUserAttribute<FIntVector>},
+		{TEXT("GfVec3i"), 					AddUserAttribute<FIntVector>},
+
+		{TEXT("half4"), 					AddUserAttribute<FVector4h, FVector4f>},
+		{TEXT("GfVec4h"), 					AddUserAttribute<FVector4h, FVector4f>},
+		{TEXT("float4"), 					AddUserAttribute<FVector4f>},
+		{TEXT("GfVec4f"), 					AddUserAttribute<FVector4f>},
+		{TEXT("double4"), 					AddUserAttribute<FVector4d>},
+		{TEXT("GfVec4d"), 					AddUserAttribute<FVector4d>},
+		{TEXT("int4"), 						AddUserAttribute<FIntRect>},
+		{TEXT("GfVec4i"), 					AddUserAttribute<FIntRect>},
+		{TEXT("color4h"), 					AddUserAttribute<FVector4h, FLinearColor>},
+		{TEXT("color4f"), 					AddUserAttribute<FVector4f, FLinearColor>},
+		{TEXT("color4d"), 					AddUserAttribute<FVector4d, FLinearColor>},
+
+		{TEXT("bool[]"),  					AddUserAttribute<TArray<bool>>},
+		{TEXT("VtArray<bool>"),  			AddUserAttribute<TArray<bool>>},
+
+		{TEXT("uchar[]"), 					AddUserAttribute<TArray<uint8>>},
+		{TEXT("VtArray<unsigned char>"), 	AddUserAttribute<TArray<uint8>>},
+		{TEXT("int[]"), 					AddUserAttribute<TArray<int32>>},
+		{TEXT("VtArray<int>"), 				AddUserAttribute<TArray<int32>>},
+		{TEXT("uint[]"), 					AddUserAttribute<TArray<uint32>>},
+		{TEXT("VtArray<unsigned int>"), 	AddUserAttribute<TArray<uint32>>},
+		{TEXT("int64[]"), 					AddUserAttribute<TArray<int64>>},
+		{TEXT("VtArray<__int64>"), 			AddUserAttribute<TArray<int64>>},
+		{TEXT("uint64[]"), 					AddUserAttribute<TArray<uint64>>},
+		{TEXT("VtArray<unsigned __int64>"), AddUserAttribute<TArray<uint64>>},
+
+		{TEXT("half[]"),	 				AddUserAttribute<TArray<FFloat16>>},
+		{TEXT("VtArray<pxr_half::half>"),	AddUserAttribute<TArray<FFloat16>>},
+		{TEXT("float[]"), 					AddUserAttribute<TArray<float>>},
+		{TEXT("VtArray<float>"), 			AddUserAttribute<TArray<float>>},
+		{TEXT("double[]"), 					AddUserAttribute<TArray<double>>},
+		{TEXT("VtArray<double>"), 			AddUserAttribute<TArray<double>>},
+		{TEXT("timecode[]"), 				AddUserAttribute<TArray<FSdfTimeCode>, TArray<double>>},
+		{TEXT("VtArray<SdfTimeCode>"), 		AddUserAttribute<TArray<FSdfTimeCode>, TArray<double>>},
+
+		{TEXT("string[]"), 					AddUserAttribute<TArray<FString>>},
+		{TEXT("VtArray<string>"), 			AddUserAttribute<TArray<FString>>},
+		{TEXT("token[]"), 					AddUserAttribute<TArray<FName>>},
+		{TEXT("VtArray<TfToken>"), 			AddUserAttribute<TArray<FName>>},
+		{TEXT("asset[]"), 					AddUserAttribute<TArray<FSdfAssetPath>, TArray<FString>>},
+		{TEXT("VtArray<SdfAssetPath>"), 	AddUserAttribute<TArray<FSdfAssetPath>, TArray<FString>>},
+
+		{TEXT("matrix2d[]"), 				AddUserAttribute<TArray<FMatrix2D>, TArray<FMatrix44d>>},
+		{TEXT("VtArray<GfMatrix2d>"), 		AddUserAttribute<TArray<FMatrix2D>, TArray<FMatrix44d>>},
+		{TEXT("matrix3d[]"), 				AddUserAttribute<TArray<FMatrix3D>, TArray<FMatrix44d>>},
+		{TEXT("VtArray<GfMatrix3d>"), 		AddUserAttribute<TArray<FMatrix3D>, TArray<FMatrix44d>>},
+		{TEXT("matrix4d[]"), 				AddUserAttribute<TArray<FMatrix44d>>},
+		{TEXT("VtArray<GfMatrix4d>"), 		AddUserAttribute<TArray<FMatrix44d>>},
+		{TEXT("frame4d[]"), 				AddUserAttribute<TArray<FMatrix44d>>},
+
+		{TEXT("quath[]"), 					AddUserAttribute<TArray<FQuat4h>, TArray<FQuat4f>>},
+		{TEXT("VtArray<GfQuath>"), 			AddUserAttribute<TArray<FQuat4h>, TArray<FQuat4f>>},
+		{TEXT("quatf[]"), 					AddUserAttribute<TArray<FQuat4f>>},
+		{TEXT("VtArray<GfQuatf>"), 			AddUserAttribute<TArray<FQuat4f>>},
+		{TEXT("quatd[]"), 					AddUserAttribute<TArray<FQuat4d>>},
+		{TEXT("VtArray<GfQuatd>"), 			AddUserAttribute<TArray<FQuat4d>>},
+
+		{TEXT("half2[]"), 					AddUserAttribute<TArray<FVector2DHalf>>},
+		{TEXT("VtArray<GfVec2h>"), 			AddUserAttribute<TArray<FVector2DHalf>>},
+		{TEXT("float2[]"), 					AddUserAttribute<TArray<FVector2f>>},
+		{TEXT("VtArray<GfVec2f>"), 			AddUserAttribute<TArray<FVector2f>>},
+		{TEXT("double2[]"), 				AddUserAttribute<TArray<FVector2d>>},
+		{TEXT("VtArray<GfVec2d>"), 			AddUserAttribute<TArray<FVector2d>>},
+		{TEXT("int2[]"), 					AddUserAttribute<TArray<FIntPoint>>},
+		{TEXT("VtArray<GfVec2i>"), 			AddUserAttribute<TArray<FIntPoint>>},
+
+		{TEXT("half3[]"), 					AddUserAttribute<TArray<FVector3h>, TArray<FVector3f>>},
+		{TEXT("VtArray<GfVec3h>"), 			AddUserAttribute<TArray<FVector3h>, TArray<FVector3f>>},
+		{TEXT("point3h[]"), 				AddUserAttribute<TArray<FVector3h>, TArray<FVector3f>>},
+		{TEXT("normal3h[]"), 				AddUserAttribute<TArray<FVector3h>, TArray<FVector3f>>},
+		{TEXT("vector3h[]"), 				AddUserAttribute<TArray<FVector3h>, TArray<FVector3f>>},
+		{TEXT("color3h[]"), 				AddUserAttribute<TArray<FVector3h>, TArray<FLinearColor>>},
+
+		{TEXT("float3[]"), 					AddUserAttribute<TArray<FVector3f>>},
+		{TEXT("VtArray<GfVec3f>"), 			AddUserAttribute<TArray<FVector3f>>},
+		{TEXT("point3f[]"), 				AddUserAttribute<TArray<FVector3f>>},
+		{TEXT("normal3f[]"), 				AddUserAttribute<TArray<FVector3f>>},
+		{TEXT("vector3f[]"), 				AddUserAttribute<TArray<FVector3f>>},
+		{TEXT("color3f[]"), 				AddUserAttribute<TArray<FVector3f>, TArray<FLinearColor>>},
+
+		{TEXT("double3[]"), 				AddUserAttribute<TArray<FVector3d>>},
+		{TEXT("VtArray<GfVec3d>"), 			AddUserAttribute<TArray<FVector3d>>},
+		{TEXT("point3d[]"), 				AddUserAttribute<TArray<FVector3d>>},
+		{TEXT("normal3d[]"), 				AddUserAttribute<TArray<FVector3d>>},
+		{TEXT("vector3d[]"), 				AddUserAttribute<TArray<FVector3d>>},
+		{TEXT("color3d[]"), 				AddUserAttribute<TArray<FVector3d>, TArray<FLinearColor>>},
+
+		{TEXT("int3[]"), 					AddUserAttribute<TArray<FIntVector>>},
+		{TEXT("VtArray<GfVec3i>"), 			AddUserAttribute<TArray<FIntVector>>},
+
+		{TEXT("half4[]"), 					AddUserAttribute<TArray<FVector4h>, TArray<FVector4f>>},
+		{TEXT("VtArray<GfVec4h>"), 			AddUserAttribute<TArray<FVector4h>, TArray<FVector4f>>},
+		{TEXT("float4[]"), 					AddUserAttribute<TArray<FVector4f>>},
+		{TEXT("VtArray<GfVec4f>"), 			AddUserAttribute<TArray<FVector4f>>},
+		{TEXT("double4[]"), 				AddUserAttribute<TArray<FVector4d>>},
+		{TEXT("VtArray<GfVec4d>"), 			AddUserAttribute<TArray<FVector4d>>},
+		{TEXT("int4[]"), 					AddUserAttribute<TArray<FIntRect>>},
+		{TEXT("VtArray<GfVec4i>"), 			AddUserAttribute<TArray<FIntRect>>},
+		{TEXT("color4h[]"), 				AddUserAttribute<TArray<FVector4h>, TArray<FLinearColor>>},
+		{TEXT("color4f[]"), 				AddUserAttribute<TArray<FVector4f>, TArray<FLinearColor>>},
+		{TEXT("color4d[]"), 				AddUserAttribute<TArray<FVector4d>, TArray<FLinearColor>>},
+	};
+
+	void TranslateAttributes(const UE::FUsdPrim& Prim, UInterchangeSceneNode* Node, const FString& AllowedAttributeRegex)
+	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(TranslateAttributes)
+
+			FRegexPattern RegexPattern{ AllowedAttributeRegex };
+
+		for (const UE::FUsdAttribute& Attr : Prim.GetAttributes())
+		{
+			if (!Attr.HasAuthoredValue())
+			{
+				continue;
+			}
+
+			const FString AttrName = Attr.GetName().ToString();
+
+			FRegexMatcher RegexMatcher{ RegexPattern, AttrName };
+			if (!RegexMatcher.FindNext())
+			{
+				continue;
+			}
+
+			if (AddUserAttributeFunc Func = AddUserAttributeFuncs.FindRef(Attr.GetTypeName()))
+			{
+				UE::FVtValue Value;
+				if (Attr.Get(Value)) // Always check for an opinion on the default time code
+				{
+					Func(AttrName, Value, Node);
+				}
+			}
+		}
+	}
+
+	void TranslateMetadata(const UE::FUsdPrim& Prim, UInterchangeSceneNode* Node, const FString& AllowedMetadataRegex)
+	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(TranslateMetadata)
+
+			FRegexPattern RegexPattern{ AllowedMetadataRegex };
+
+		TFunction<void(const TMap<FString, UE::FVtValue>&, const FString&)> ParseMetadataMap;
+		ParseMetadataMap = [&ParseMetadataMap, &RegexPattern, Node](const TMap<FString, UE::FVtValue>& MetadataMap, const FString& ConcatParentKey)
+		{
+			for (const TPair<FString, UE::FVtValue>& Pair : MetadataMap)
+			{
+				const FString FullKey = ConcatParentKey.IsEmpty() ? Pair.Key : FString::Printf(TEXT("%s:%s"), *ConcatParentKey, *Pair.Key);
+				const FString TypeName = Pair.Value.GetTypeName();
+
+				if (TypeName == TEXT("VtDictionary"))
+				{
+					TMap<FString, UE::FVtValue> NestedMap = Pair.Value.Get<TMap<FString, UE::FVtValue>>();
+					ParseMetadataMap(NestedMap, FullKey);
+				}
+				else if (AddUserAttributeFunc Func = AddUserAttributeFuncs.FindRef(*TypeName))
+				{
+					// Only match when parsing leaf keys, because a key may not match just the parent nested map key directly and
+					// would have otherwise prevented us from stepping into it (e.g. the regex "customData:my" will not match 
+					// "customData", but it would match "customData:myNestedMap")
+					FRegexMatcher RegexMatcher{ RegexPattern, FullKey };
+					if (!RegexMatcher.FindNext())
+					{
+						continue;
+					}
+
+					Func(FullKey, Pair.Value, Node);
+				}
+			}
+		};
+
+		const FString ConcatParentKey;
+		ParseMetadataMap(Prim.GetAllAuthoredMetadata(), ConcatParentKey);
+	}
+
+	UInterchangeSceneNode* CreateSceneNode(
+		const UE::FUsdPrim& Prim, 
+		UInterchangeUsdTranslatorSettings* TranslatorSettings,
+		UInterchangeBaseNodeContainer& NodeContainer, 
+		const FString& SceneNodeUid, 
+		const FString& DisplayLabel,
+		const FString& ParentNodeUid
+	)
+	{
+		UInterchangeSceneNode* SceneNode = NewObject<UInterchangeSceneNode>(&NodeContainer);
+		NodeContainer.SetupNode(SceneNode, SceneNodeUid, DisplayLabel, EInterchangeNodeContainerType::TranslatedScene, ParentNodeUid);
+
+		// Store our purpose here to be filtered on the pipeline
+		const EUsdPurpose PrimPurpose = IUsdPrim::GetPurpose(Prim);
+		if (PrimPurpose != EUsdPurpose::Default)
+		{
+			SceneNode->AddInt32Attribute(UE::Interchange::USD::GeometryPurposeIdentifier, (int32)PrimPurpose);
+		}
+
+		// Store our prim kind as well, if we have any (this becomes the empty string if the prim has no authored kind)
+		const FString KindString = UsdToUnreal::ConvertToken(IUsdPrim::GetKind(Prim));
+		if (!KindString.IsEmpty())
+		{
+			const FString UserDefinedAttributeName = TEXT("kind");
+			TOptional<FString> PayloadKey;
+			UInterchangeUserDefinedAttributesAPI::CreateUserDefinedAttribute(SceneNode, UserDefinedAttributeName, KindString, PayloadKey);
+		}
+
+		if (TranslatorSettings->bTranslatePrimAttributes)
+		{
+			TranslateAttributes(Prim, SceneNode, TranslatorSettings->AttributeRegexFilter);
+		}
+
+		if (TranslatorSettings->bTranslatePrimMetadata)
+		{
+			TranslateMetadata(Prim, SceneNode, TranslatorSettings->MetadataRegexFilter);
+		}
+
+		return SceneNode;
 	}
 
 	bool IsValidLODName(const FString& PrimName)
@@ -555,7 +992,7 @@ namespace UE::InterchangeUsdTranslator::Private
 
 	FString GetMorphTargetMeshNodeUid(const FString& MeshPrimPath, int32 MeshBlendShapeIndex, const FString& InbetweenName = FString{})
 	{
-		return FString::Printf(TEXT("%s%s\\%d\\%s"), *MorphTargetPrefix, *MeshPrimPath, MeshBlendShapeIndex, *InbetweenName);
+		return MakeNodeUid(FString::Printf(TEXT("%s%s\\%d\\%s"), *MorphTargetPrefix, *MeshPrimPath, MeshBlendShapeIndex, *InbetweenName));
 	}
 
 	FString GetMorphTargetMeshPayloadKey(
@@ -820,6 +1257,12 @@ namespace UE::InterchangeUsdTranslator::Private
 		const ERichCurveInterpMode InterpMode = (UsdStage.GetInterpolationType() == EUsdInterpolationType::Linear)
 													? ERichCurveInterpMode::RCIM_Linear
 													: ERichCurveInterpMode::RCIM_Constant;
+		struct FHeadingHelper
+		{
+			FRotator Heading;
+			bool bHeadingSet = false;
+		};
+		FHeadingHelper HeadingHelper;
 
 		double LastTimeSample = TNumericLimits<double>::Lowest();
 		for (const double UsdTimeSample : UsdTimeSamples)
@@ -841,6 +1284,27 @@ namespace UE::InterchangeUsdTranslator::Private
 			FVector Location = UEValue.GetLocation();
 			FRotator Rotator = UEValue.Rotator();
 			FVector Scale = UEValue.GetScale3D();
+
+			if (HeadingHelper.bHeadingSet)
+			{
+				FMath::WindRelativeAnglesDegrees(HeadingHelper.Heading.Roll, Rotator.Roll);
+				FMath::WindRelativeAnglesDegrees(HeadingHelper.Heading.Pitch, Rotator.Pitch);
+				FMath::WindRelativeAnglesDegrees(HeadingHelper.Heading.Yaw, Rotator.Yaw);
+
+				FRotator OtherChoice = Rotator.GetEquivalentRotator().GetNormalized();
+				float FirstDiff = HeadingHelper.Heading.GetManhattanDistance(Rotator);
+				float SecondDiff = HeadingHelper.Heading.GetManhattanDistance(OtherChoice);
+				if (SecondDiff < FirstDiff)
+				{
+					Rotator = OtherChoice;
+				}
+			}
+			else
+			{
+				HeadingHelper.bHeadingSet = true;
+			}
+
+			HeadingHelper.Heading = Rotator;
 
 			FKeyHandle HandleTransX = TransXCurve.AddKey(FrameTimeSeconds, Location.X);
 			FKeyHandle HandleTransY = TransYCurve.AddKey(FrameTimeSeconds, Location.Y);
@@ -866,6 +1330,31 @@ namespace UE::InterchangeUsdTranslator::Private
 		return true;
 	}
 
+	bool ReadRawTransforms(
+		const UE::FUsdStage& UsdStage,
+		const TArray<double>& UsdTimeSamples,
+		const TFunction<FTransform(double)>& ReaderFunc,
+		Interchange::FAnimationPayloadData& OutPayloadData
+	)
+	{
+		OutPayloadData.Transforms.Reserve(UsdTimeSamples.Num());
+
+		double LastTimeSample = TNumericLimits<double>::Lowest();
+		for (const double UsdTimeSample : UsdTimeSamples)
+		{
+			// We never want to evaluate the same time twice
+			if (FMath::IsNearlyEqual(UsdTimeSample, LastTimeSample))
+			{
+				continue;
+			}
+			LastTimeSample = UsdTimeSample;
+
+			OutPayloadData.Transforms.Emplace(ReaderFunc(UsdTimeSample));
+		}
+
+		return true;
+	}
+
 	void AddTextureNode(
 		const UE::FUsdPrim& Prim,
 		const FString& NodeUid,
@@ -873,7 +1362,7 @@ namespace UE::InterchangeUsdTranslator::Private
 		UInterchangeBaseNodeContainer& NodeContainer
 	)
 	{
-		FString PrimPath = Prim.GetPrimPath().GetString();
+		FString PrimPath = UsdUtils::GetPrototypePrimPath(Prim).GetString();
 		FString NodeName{FPaths::GetCleanFilename(Value.TextureFilePath)};
 
 		// Check if Node already exist with this ID
@@ -916,12 +1405,40 @@ namespace UE::InterchangeUsdTranslator::Private
 		}
 	}
 
+	FString AddTextureCubeNode(const FString& TextureFilePath, UInterchangeBaseNodeContainer& NodeContainer)
+	{
+		const FString NodeUid = MakeNodeUid(FString::Printf(TEXT("%s%s"), *TexturePrefix, *TextureFilePath));
+
+		// If we created an actual TextureCubeNode here we'd be queried for the sliced payload later. Our HDR image is
+		// just a latlong 2d texture though, so we instead need to create a Texture2DNode and then set SetForceLongLatCubemap(),
+		// which will cause UInterchangeGenericTexturePipeline::HandleCreationOfTextureFactoryNode() to produce a
+		// UInterchangeTextureCubeFactoryNode from this translated node, producing our TextureCube
+		if (const UInterchangeTexture2DNode* Node = Cast<UInterchangeTexture2DNode>(NodeContainer.GetNode(NodeUid)))
+		{
+			return NodeUid;
+		}
+
+		FString NodeName{FPaths::GetCleanFilename(TextureFilePath)};
+
+		UInterchangeTexture2DNode* Node = NewObject<UInterchangeTexture2DNode>(&NodeContainer);
+		NodeContainer.SetupNode(Node, NodeUid, NodeName, EInterchangeNodeContainerType::TranslatedAsset);
+
+		Node->SetForceLongLatCubemap(true);
+
+		UsdToUnreal::FTextureParameterValue TextureParameter;
+		TextureParameter.TextureFilePath = TextureFilePath;
+		TextureParameter.Group = TextureGroup::TEXTUREGROUP_Skybox;
+		Node->SetPayLoadKey(EncodeTexturePayloadKey(TextureParameter));
+
+		return NodeUid;
+	}
+
 	FString AddDisplayColorMaterialInstanceNodeIfNeeded(UInterchangeBaseNodeContainer& NodeContainer, const UsdUtils::FUsdPrimMaterialSlot& Slot)
 	{
 		using namespace UsdUnreal::MaterialUtils;
 
 		FString DisplayColorDesc = Slot.MaterialSource;
-		FString NodeUid = MaterialPrefix + Slot.MaterialSource;
+		FString NodeUid = MakeNodeUid(MaterialPrefix + Slot.MaterialSource);
 
 		// We'll treat the DisplayColorDesc (something like "!DisplayColor_1_0") as the material instance UID here
 		const UInterchangeMaterialInstanceNode* Node = Cast<UInterchangeMaterialInstanceNode>(NodeContainer.GetNode(NodeUid));
@@ -954,7 +1471,7 @@ namespace UE::InterchangeUsdTranslator::Private
 		using namespace UsdUnreal::MaterialUtils;
 
 		// e.g. "\\MaterialReference\\/Game/MyFolder/Red.Red"
-		const FString NodeUid = MaterialReferencePrefix + ContentPath;
+		const FString NodeUid = MakeNodeUid(MaterialReferencePrefix + ContentPath);
 
 		const UInterchangeMaterialReferenceNode* Node = Cast<UInterchangeMaterialReferenceNode>(NodeContainer.GetNode(NodeUid));
 		if (Node)
@@ -985,13 +1502,27 @@ namespace UE::InterchangeUsdTranslator::Private
 			[&NodeContainer, &PrimName, &Result](const FString&, UInterchangeShaderGraphNode* ShaderGraphNode)
 			{
 				FString NodeUid = ShaderGraphNode->GetUniqueID();
-				if (FPaths::GetBaseFilename(NodeUid) == PrimName)
+				// Because USD allows having the same name between a parent and its child (unlike MaterialX)
+				// When building the shader graph we may end up with a name not totally equal to the USD one (MaterialX will append an index to the material name)
+				// e.g: prim -> mtlx_volume
+				//      mtlx -> mtlx_volume2
+				// see the egg_jade file from https://github.com/stehrani3d/MaterialEggs
+				FString BaseName = FPaths::GetBaseFilename(NodeUid);
+				if (BaseName == PrimName)
 				{
 					Result = NodeUid;
 					return true;
 				}
 				else
 				{
+					if (BaseName.StartsWith(PrimName, ESearchCase::CaseSensitive))
+					{
+						if (FString Suffix = BaseName.Mid(PrimName.Len()); Suffix.IsNumeric())
+						{
+							Result = NodeUid;
+							return true;
+						}
+					}
 					return false;
 				}
 			}
@@ -1049,7 +1580,7 @@ namespace UE::InterchangeUsdTranslator::Private
 	// Sets on the provided MeshNode custom attributes needed to bake the provided GeomPropValue geomprops / primvars
 	// into textures, for the provided MaterialNodeUid
 	void AddPrimvarBakingAttributes(
-		UInterchangeMeshNode* MeshNode,
+		UInterchangeBaseNode* BaseNode,
 		const FString& MaterialNodeUid,
 		UInterchangeBaseNodeContainer& NodeContainer,
 		const TArray<FUsdMaterialXShaderGraph::FGeomProp>& GeomPropValues
@@ -1058,6 +1589,25 @@ namespace UE::InterchangeUsdTranslator::Private
 #if WITH_EDITOR
 		using namespace UE::Interchange;
 
+		// TODO: Is it OK that this function is called repeatedly for the same Mesh? (e.g. from multiple material assignments,
+		// from multiple scene node instancing the same Mesh asset node, etc.)
+
+		UInterchangeMeshNode* MeshNode = Cast<UInterchangeMeshNode>(BaseNode);
+		if (!MeshNode)
+		{
+			// We also use this function when setting material overrides on scene nodes. In that case our scene node should have a
+			// Mesh asset node UID
+			if (UInterchangeSceneNode* SceneNode = Cast<UInterchangeSceneNode>(BaseNode))
+			{
+				FString AssetInstanceUid;
+				SceneNode->GetCustomAssetInstanceUid(AssetInstanceUid);
+
+				if (const UInterchangeMeshNode* SceneMeshNode = Cast<UInterchangeMeshNode>(NodeContainer.GetNode(AssetInstanceUid)))
+				{
+					MeshNode = const_cast<UInterchangeMeshNode*>(SceneMeshNode);
+				}
+			}
+		}
 		if (!MeshNode)
 		{
 			return;
@@ -1125,7 +1675,10 @@ namespace UE::InterchangeUsdTranslator::Private
 
 		// Check for any references of MaterialX
 #if WITH_EDITOR
-		if (RenderContext == UnrealIdentifiers::MaterialXRenderContext && UsdUtils::HasSurfaceOutput(Prim, UnrealIdentifiers::MaterialXRenderContext))
+		if (RenderContext == UnrealIdentifiers::MaterialXRenderContext &&
+			(UsdUtils::HasSurfaceOutput(Prim, UnrealIdentifiers::MaterialXRenderContext) ||
+			UsdUtils::HasVolumeOutput(Prim, UnrealIdentifiers::MaterialXRenderContext) ||
+			UsdUtils::HasDisplacementOutput(Prim, UnrealIdentifiers::MaterialXRenderContext)))
 		{
 			TArray<FString> FilePaths = UsdUtils::GetMaterialXFilePaths(Prim);
 			for (const FString& File : FilePaths)
@@ -1140,6 +1693,7 @@ namespace UE::InterchangeUsdTranslator::Private
 					// check on the Translator, it might return nullptr in case of reimport
 					if (Translator)
 					{
+						Translator->Results = ResultsContainer;
 						Translator->Translate(NodeContainer);
 						Translators.Emplace(File, Translator);
 					}
@@ -1151,8 +1705,8 @@ namespace UE::InterchangeUsdTranslator::Private
 				return true;
 			}
 
-			// Only enable the shader graph on Windows for the time being as it crashes on Linux cause of a probable double free
-#if PLATFORM_WINDOWS
+			// Conditionally enable the shader graph for the time being as it crashes on Linux cause of a probable double free
+#if ENABLE_USD_MATERIALX
 			bool bHasShaderGraph = false;
 			FUsdMaterialXShaderGraph ShaderGraph(Prim, *RenderContext.ToString());
 			GeomPropValues = ShaderGraph.GetGeomPropValueNames();
@@ -1160,7 +1714,7 @@ namespace UE::InterchangeUsdTranslator::Private
 			{
 				return FMaterialXManager::GetInstance().Translate(Document, NodeContainer);
 			}
-#endif	  // PLATFORM_WINDOWS
+#endif // ENABLE_USD_MATERIALX
 		}
 #endif	  // WITH_EDITOR
 		return false;
@@ -1212,7 +1766,8 @@ namespace UE::InterchangeUsdTranslator::Private
 			// Emit texture node itself (this is the main place where this happens)
 			// Note that the node name isn't just the texture path, as we may have multiple material users of this texture
 			// with different settings, and so we need separate translated nodes for each material and parameter
-			const FString TextureUid = FString::Printf(TEXT("Texture:%s:%s"), *Prim.GetPrimPath().GetString(), **BaseParameterName);
+			// TODO: Encode the different settings on the node uid as well to automatically deduplicate?
+			const FString TextureUid = FString::Printf(TEXT("%s%s:%s"), *TexturePrefix, *UsdUtils::GetPrototypePrimPath(Prim).GetString(), **BaseParameterName);
 			AddTextureNode(Prim, TextureUid, Value, NodeContainer);
 
 			// Actual texture assignment
@@ -1309,6 +1864,996 @@ namespace UE::InterchangeUsdTranslator::Private
 		const FString* BaseParameterName = nullptr;
 	};
 
+	// Helper to traverse a Nanite assembly root subtree (i.e. a prim with NaniteAssemblyRootAPI schema applied)
+	class FNaniteAssemblyTraversalHelper
+	{
+		using FNaniteAssemblyTraversalResult = UsdToUnreal::NaniteAssemblyUtils::FNaniteAssemblyTraversalResult;
+		using ENaniteAssemblyMeshType = UsdToUnreal::NaniteAssemblyUtils::ENaniteAssemblyMeshType;
+		using EMeshCategory = UsdToUnreal::NaniteAssemblyUtils::EMeshCategory;
+		using FPrimPrototypeEntry = UsdToUnreal::NaniteAssemblyUtils::FPrimPrototypeEntry;
+		using FMeshEntry = UsdToUnreal::NaniteAssemblyUtils::FMeshEntry;
+
+		UInterchangeUSDTranslatorImpl& TranslatorImpl;
+		UInterchangeBaseNodeContainer& NodeContainer;
+		UInterchangeUsdTranslatorSettings* TranslatorSettings;
+		UInterchangeSceneNode* ParentSceneNode;
+		const FString ParentSceneNodeUid;
+
+		// Our root assembly prim with the NaniteAssemblyRootAPI schema applied
+		UE::FUsdPrim AssemblyRootPrim;
+
+		// The type of assembly mesh - skeletal or static
+		ENaniteAssemblyMeshType AssemblyMeshType;
+
+		// Base skeleton path (required for skeletal mesh assemblies only)
+		UE::FSdfPath BaseSkeletonPrimPath;
+
+		// Base skeleton skel-root prim path.
+		UE::FSdfPath BaseSkelRootPrimPath;
+
+		// Computed traversal result that we'll attach to the base mesh's TraversalInfo
+		// and access again during mesh payload retrieval
+		TSharedPtr<FNaniteAssemblyTraversalResult> Result;
+
+		// The FTraversalInfo's for each base/part mesh
+		TMap<UE::FSdfPath, FTraversalInfo> TraversalInfoByCachedPrimPath;
+
+		// The USD implicit prototype path to generated mesh uid. We use this to work-around 
+		// interchange not currently handling instanced skeletal meshes too well.
+		TMap<UE::FSdfPath, FString> ImplicitPrototypePrimPathToCachedMeshUid;
+
+		// In the skeletal mesh case, parts must have the NaniteAssemblySkelBindingAPI applied. 
+		TArray<UE::FSdfPath> InvalidPartMeshNoSkelBindingPaths;
+
+	public:
+
+		FNaniteAssemblyTraversalHelper(
+			UInterchangeUSDTranslatorImpl& InTranslatorImpl,
+			UInterchangeBaseNodeContainer& InNodeContainer,
+			UInterchangeUsdTranslatorSettings* InTranslatorSettings,
+			UInterchangeSceneNode* InParentSceneNode)
+			: TranslatorImpl(InTranslatorImpl)
+			, NodeContainer(InNodeContainer)
+			, TranslatorSettings(InTranslatorSettings)
+			, ParentSceneNode(InParentSceneNode)
+			, ParentSceneNodeUid(ParentSceneNode->GetUniqueID())
+		{
+
+		}
+
+	private:
+
+		bool MeshTypeIs(ENaniteAssemblyMeshType MeshType) const
+		{
+			return MeshType == AssemblyMeshType;
+		}
+
+		bool IsCachableSkeletalMeshPrim(const UE::FUsdPrim& Prim, EMeshCategory Category)
+		{
+			return 
+				MeshTypeIs(ENaniteAssemblyMeshType::SkeletalMesh)
+				&& Category == EMeshCategory::Part
+				&& Prim.IsInstanceProxy();
+		}
+
+		bool GetCachedSkeletalMeshUid(const UE::FUsdPrim& Prim, EMeshCategory Category, FString& OutMeshUid)
+		{
+			if (IsCachableSkeletalMeshPrim(Prim, Category))
+			{
+				UE::FUsdPrim PrototypePrim = UsdUtils::GetPrototypePrim(Prim);
+				if (const FString* CachedMeshUid = ImplicitPrototypePrimPathToCachedMeshUid.Find(PrototypePrim.GetPrimPath()))
+				{
+					OutMeshUid = *CachedMeshUid;
+					return true;
+				}
+			}
+			return false;
+		}
+
+		void SetCachedSkeletalMeshUid(const UE::FUsdPrim& Prim, EMeshCategory Category, const FString& MeshUid)
+		{
+			if (IsCachableSkeletalMeshPrim(Prim, Category))
+			{
+				UE::FUsdPrim PrototypePrim = UsdUtils::GetPrototypePrim(Prim);
+				ImplicitPrototypePrimPathToCachedMeshUid.Add(PrototypePrim.GetPrimPath(), MeshUid);
+			}
+		}
+
+		FString CreateMeshNode(const UE::FSdfPath& Path, EMeshCategory Category, const TArray<FString>& AssemblyDependencies = {})
+		{
+			FTraversalInfo* Info = TraversalInfoByCachedPrimPath.Find(Path);
+			if (!ensure(Info))
+			{
+				return {};
+			}
+
+			const UE::FUsdPrim Prim = AssemblyRootPrim.GetStage().GetPrimAtPath(Path);
+			if (!ensure(Prim.IsA(TEXT("Mesh"))))
+			{
+				return {};
+			}
+
+			// If this is a repeated instanced skeletal mesh part, reuse the previously generated uid. This is
+			// a workaround for the current lack of instanced skeletal mesh support in Interchange.
+			if (FString CachedMeshUid; GetCachedSkeletalMeshUid(Prim, Category, CachedMeshUid))
+			{
+				return CachedMeshUid;
+			}
+
+			// If the mesh node we're creating has assembly dependencies, it must be the first base mesh, and so 
+            // attach the traversal result to our traversal info for retrieval during payload creation.
+			if (AssemblyDependencies.Num() > 0 && ensure(Result.IsValid()))
+			{
+				Info->NaniteAssemblyTraversalResult = Result;
+			}
+			
+			FString MeshUid = TranslatorImpl.AddMeshNode(Prim, TranslatorSettings, NodeContainer, *Info, false, AssemblyDependencies);
+
+			const FString SceneNodeUid = MakeNodeUid(Prim.GetPrimPath().GetString());
+			const FString DisplayLabel(Prim.GetName().ToString());
+			static const FString NoParentUid = TEXT("");
+			UInterchangeSceneNode* SceneNode = CreateSceneNode(Prim, TranslatorSettings, NodeContainer, SceneNodeUid, DisplayLabel, NoParentUid);
+
+			constexpr bool bResetCache = false;
+			SceneNode->SetCustomLocalTransform(&NodeContainer, FTransform::Identity, bResetCache);
+			SceneNode->SetCustomAssetInstanceUid(MeshUid);
+
+			// Store the mesh uid for the instanced skeletal mesh case
+			SetCachedSkeletalMeshUid(Prim, Category, MeshUid);
+
+			return MeshUid;
+		}
+
+		UE::FSdfPath GetSkelBindingPrimPathForPart(const UE::FUsdPrim& Prim, const FTraversalInfo& Info)
+		{
+			// This should only be called for skeletal mesh parts.
+			// 
+			// Check and get the path to the (possibly ancestor) prim holding skel binding data
+
+			UE::FSdfPath EmptyPath;
+			if (!MeshTypeIs(ENaniteAssemblyMeshType::SkeletalMesh))
+			{
+				return EmptyPath;
+			}
+
+			if (Info.ClosestNaniteAssemblySkelBindingPath)
+			{
+				const UE::FSdfPath SkelBindingPrimPath = UE::FSdfPath(**Info.ClosestNaniteAssemblySkelBindingPath);
+				if (SkelBindingPrimPath.IsPrimPath())
+				{
+					return SkelBindingPrimPath;
+				}
+			}
+
+			InvalidPartMeshNoSkelBindingPaths.Add(Prim.GetPrimPath());
+
+			return EmptyPath;
+		}
+
+		EMeshCategory GetMeshCategory(const UE::FUsdPrim& Prim, const FTraversalInfo& Info, TArray<FPrimPrototypeEntry>& PrototypeStack)
+		{
+			if (!Prim.IsA(TEXT("Mesh")))
+			{
+				return EMeshCategory::None;
+			}
+
+			// A mesh in a skeletal assembly must:
+			//  i: have a bound skeleton 
+			// ii: if it's a 'base' mesh (i.e. connected to the designated assembly root skeleton)
+			//      - must NOT be inside a pointinstancer
+			//      - must NOT be USD native instanced
+			//     or, if it's a 'part' mesh (i.e. attached to some other skeleton)
+			//      - may be inside a pointinstancer, but, not nested, or
+			//      - must be USD native instanced (because we don't want to encourage users to create tons of unique non-instanced parts) 
+			//
+			if (MeshTypeIs(ENaniteAssemblyMeshType::SkeletalMesh) && Info.BoundSkeletonPrimPath)
+			{
+				if (BaseSkeletonPrimPath.GetString() == **Info.BoundSkeletonPrimPath) // base skeleton mesh
+				{
+					if (PrototypeStack.IsEmpty() && !Prim.IsInstanceProxy())
+					{
+						return EMeshCategory::Base;
+					}
+				}
+				else // part skeleton mesh
+				{
+					if (PrototypeStack.Num() == 1 || Prim.IsInstanceProxy())
+					{
+						return EMeshCategory::Part;
+					}
+				}
+			}
+
+			// A part mesh in a static assembly must 
+			//  i: not have skel binding data
+			// ii: must be inside a pointinstancer prototype, or, be USD native instanced.
+			//
+			else if (MeshTypeIs(ENaniteAssemblyMeshType::StaticMesh))
+			{
+				if (!Prim.HasAPI(TEXT("SkelBindingAPI")) && (PrototypeStack.Num() > 0 || Prim.IsInstanceProxy()))
+				{
+					return EMeshCategory::Part;
+				}
+			}
+
+			// TODO: communicate all of the above to the user, somehow
+			return EMeshCategory::None;
+		}
+
+		void HandleOrIgnoreMesh(
+			const UE::FUsdPrim& Prim, 
+			FTraversalInfo Info, 
+			TArray<FTransform>& TransformStack, 
+			TArray<FPrimPrototypeEntry>& PrototypeStack)
+		{
+			if (!Prim.IsA(TEXT("Mesh")) || !Result.IsValid())
+			{
+				return;
+			}
+
+			EMeshCategory Category = GetMeshCategory(Prim, Info, PrototypeStack);
+			if (Category == EMeshCategory::None)
+			{
+				return;
+			}
+
+			// If this is a skeletal mesh part, check we have a prim with binding data
+			UE::FSdfPath SkelBindingPrimPath;
+			if (MeshTypeIs(ENaniteAssemblyMeshType::SkeletalMesh) && Category == EMeshCategory::Part)
+			{
+				SkelBindingPrimPath = GetSkelBindingPrimPathForPart(Prim, Info);
+				if (!SkelBindingPrimPath.IsPrimPath())
+				{
+					return;
+				}
+			}
+
+			ensure(
+				Result->AddEntry(MakeShared<FMeshEntry>(
+					Category, 
+					Prim.GetPrimPath(), 
+					SkelBindingPrimPath, 
+					TransformStack, 
+					PrototypeStack)));
+
+			TraversalInfoByCachedPrimPath.Add(Prim.GetPrimPath(), Info);
+		}
+
+		void HandleExternalAssetReference(
+			const UE::FUsdPrim& Prim,
+			FTraversalInfo Info,
+			TArray<FTransform>& TransformStack,
+			TArray<FPrimPrototypeEntry>& PrototypeStack,
+			const FString& AssetReference)
+		{
+			if (!Result.IsValid())
+			{
+				return;
+			}
+
+			UE::FSdfPath SkelBindingPrimPath;
+
+			// External asset references are only supported on parts.
+			EMeshCategory Category = EMeshCategory::Part;
+
+			if (MeshTypeIs(ENaniteAssemblyMeshType::SkeletalMesh))
+			{
+				// If we found the schema applied to a descendant of the base skelroot prim
+				// we should skip as we're not a part.
+				if (Prim.GetPrimPath().HasPrefix(BaseSkelRootPrimPath))
+				{
+					return;
+				}
+
+				// This is a skeletal mesh part - check we have prim with binding data
+				SkelBindingPrimPath = GetSkelBindingPrimPathForPart(Prim, Info);
+				if (!SkelBindingPrimPath.IsPrimPath())
+				{
+					return;
+				}
+			}
+
+			TSharedPtr<FMeshEntry> Entry = MakeShared<FMeshEntry>(
+				Category,
+				Prim.GetPrimPath(),
+				SkelBindingPrimPath,
+				TransformStack,
+				PrototypeStack);
+
+			if (!ensure(Result->AddEntry(Entry)))
+			{
+				return;
+			}
+			
+			Entry->NodeUid = AssetReference;
+
+			TraversalInfoByCachedPrimPath.Add(Prim.GetPrimPath(), Info);
+		}
+
+		void HandleSkeleton(const UE::FUsdPrim& Prim, FTraversalInfo Info, TArray<FTransform>& TransformStack) const
+		{
+			const bool bIsBaseSkeleton = Prim.GetPrimPath() == BaseSkeletonPrimPath;
+
+			const FString SceneNodeUid = MakeNodeUid(Prim.GetPrimPath().GetString());
+			const FString DisplayLabel(Prim.GetName().ToString());
+			const FString ThisParentSceneUid = bIsBaseSkeleton ? ParentSceneNodeUid : TEXT("");
+			UInterchangeSceneNode* SceneNode = CreateSceneNode(Prim, TranslatorSettings, NodeContainer, SceneNodeUid, DisplayLabel, ThisParentSceneUid);
+
+
+			const FTransform Transform = bIsBaseSkeleton ? TransformStack.Last() : FTransform::Identity;
+			constexpr bool bResetCache = false;
+			SceneNode->SetCustomLocalTransform(&NodeContainer, Transform, bResetCache);
+
+			TranslatorImpl.AddSkeletonNodes(Prim, *SceneNode, NodeContainer, Info);
+		}
+
+		bool FindAndSetBaseSkeleton()
+		{
+			if (!MeshTypeIs(ENaniteAssemblyMeshType::SkeletalMesh))
+			{
+				return true;
+			}
+
+			// Get the "base" skeleton prim as specified by the schemas "unreal:naniteAssembly:skeleton" relationship
+			
+			const UE::FUsdPrim SkelPrim = UsdToUnreal::NaniteAssemblyUtils::GetBaseSkeletonPrimForSkeletalMeshAssembly(AssemblyRootPrim);
+			if (!SkelPrim)
+			{
+				// Note reason for failure will have been logged by utility call above.
+				return false;
+			}
+			BaseSkeletonPrimPath = SkelPrim.GetPrimPath();
+
+			// We got the skeleton prim, so now check we have an ancestor SkelRoot prim before the assembly root prim in order to try
+			// detect weird or broken hierarchy configurations.
+
+			UE::FUsdPrim CurrentPrim = SkelPrim;
+			while (!CurrentPrim.IsPseudoRoot())
+			{
+				if (CurrentPrim.IsA(TEXT("SkelRoot")))
+				{
+					BaseSkelRootPrimPath = CurrentPrim.GetPrimPath();
+					break;
+				}
+				CurrentPrim = CurrentPrim.GetParent();
+			}
+
+			if (BaseSkelRootPrimPath.IsEmpty())
+			{
+				UE_LOG(LogUsd, Warning, 
+					TEXT("Failed to find SkelRoot prim for base Skeleton prim '%s' while processing NaniteAssemblyRoot prim '%s'")
+					, *BaseSkeletonPrimPath.GetString()
+					, *AssemblyRootPrim.GetPrimPath().GetString()
+				);
+				return false;
+			}
+			
+			return true;
+		}
+
+		bool ComputeTraversalResult(FTraversalInfo Info, const FTransform& ParentGlobalTransform)
+		{
+			Result = MakeShared<FNaniteAssemblyTraversalResult>(AssemblyMeshType, AssemblyRootPrim.GetPrimPath());
+
+			TArray<FTransform> TransformStack = { ParentGlobalTransform };
+			TArray<FPrimPrototypeEntry> PrototypeStack;
+
+			if (MeshTypeIs(ENaniteAssemblyMeshType::StaticMesh) && AssemblyRootPrim.IsA(TEXT("PointInstancer")))
+			{
+				TraversePointInstancerHierarchy(AssemblyRootPrim, Info, TransformStack, PrototypeStack);
+			}
+			else
+			{
+				constexpr bool bTraverseInstanceProxies = true;
+				for (const UE::FUsdPrim& ChildPrim : AssemblyRootPrim.GetFilteredChildren(bTraverseInstanceProxies))
+				{
+					TraverseImpl(ChildPrim, Info, TransformStack, PrototypeStack);
+				}
+			}
+
+			if (!ValidateTraversalResult())
+			{
+				Result.Reset();
+				return false;
+			}
+
+			return true;
+		}
+
+		void TraversePointInstancerHierarchy(
+			const UE::FUsdPrim& Prim,
+			FTraversalInfo Info,
+			TArray<FTransform> TransformStack,
+			TArray<FPrimPrototypeEntry>& PrototypeStack
+		)
+		{
+			const TArray<UE::FSdfPath> PrototypePaths = UsdToUnreal::NaniteAssemblyUtils::GetPointInstancerPrototypePaths(Prim);
+			if (PrototypePaths.IsEmpty())
+			{
+				return;
+			}
+
+			for (int32 PrototypeIndex = 0; PrototypeIndex < PrototypePaths.Num(); ++PrototypeIndex)
+			{
+				UE::FUsdPrim PrototypePrim = Prim.GetStage().GetPrimAtPath(PrototypePaths[PrototypeIndex]);
+				if (!PrototypePrim)
+				{
+					continue;
+				}
+
+				FTraversalInfo PrototypePrimInfo = Info;
+				PrototypePrimInfo.UpdateWithCurrentPrim(PrototypePrim);
+
+				// Push transforms and prototype before entering each pointinstancer prototype
+				TransformStack.Add(FTransform::Identity);
+				PrototypeStack.Emplace(Prim.GetPrimPath(), PrototypePrim.GetPrimPath(), PrototypeIndex, PrototypePaths.Num());
+
+				TraverseImpl(PrototypePrim, PrototypePrimInfo, TransformStack, PrototypeStack);
+
+				// Pop before entering the next
+				PrototypeStack.Pop();
+				TransformStack.Pop();
+			}
+		}
+
+		void TraverseImpl(const UE::FUsdPrim& Prim, FTraversalInfo Info, TArray<FTransform> TransformStack, TArray<FPrimPrototypeEntry>& PrototypeStack)
+		{
+			if (!ensure(TransformStack.Num() > 0))
+			{
+				return;
+			}
+
+			if (Prim.HasAPI(TEXT("NaniteAssemblyRootAPI")))
+			{
+				UE_LOG(LogUsd, Warning,
+					TEXT("Skipping nested NaniteAssemblyRootAPI prim '%s' found below current root '%s'")
+					, *Prim.GetPrimPath().GetString()
+					, *AssemblyRootPrim.GetPrimPath().GetString()
+				);
+				return;
+			}
+
+			if (Prim.IsA(TEXT("Material")))
+			{
+				return;
+			}
+
+			Info.UpdateWithCurrentPrim(Prim);
+
+			if (Prim.IsA(TEXT("Xformable")))
+			{
+				FTransform LocalTransform = FTransform::Identity;
+				bool bResetTransformStack = false;
+				UsdToUnreal::ConvertXformable(Prim.GetStage(), UE::FUsdTyped(Prim), LocalTransform, UsdUtils::GetEarliestTimeCode(), &bResetTransformStack);
+				
+				FTransform& CurrentTransform = TransformStack.Last();
+				CurrentTransform = LocalTransform * CurrentTransform;
+			}
+
+			if (FString AssetRef; UsdToUnreal::NaniteAssemblyUtils::GetExternalAssetReference(Prim, AssetRef))
+			{
+				HandleExternalAssetReference(Prim, Info, TransformStack, PrototypeStack, AssetRef);
+				// The user is mostly likely expecting the subtree below the prim with the external
+				// reference applied to be pruned, so we stop the traversal.
+				return;
+			}
+
+			if (Prim.IsA(TEXT("Mesh")))
+			{
+				HandleOrIgnoreMesh(Prim, Info, TransformStack, PrototypeStack);
+			}
+			else if (Prim.IsA(TEXT("PointInstancer")))
+			{
+				TraversePointInstancerHierarchy(Prim, Info, TransformStack, PrototypeStack);
+			}
+			else if (Prim.IsA(TEXT("Skeleton")))
+			{
+				HandleSkeleton(Prim, Info, TransformStack);
+			}
+			else
+			{
+				constexpr bool bTraverseInstanceProxies = true;
+				for (const UE::FUsdPrim& ChildPrim : Prim.GetFilteredChildren(bTraverseInstanceProxies))
+				{
+					TraverseImpl(ChildPrim, Info, TransformStack, PrototypeStack);
+				}
+			}
+		}
+
+		bool ValidateHierarchy(const FTraversalInfo& Info) const
+		{
+			if (AssemblyMeshType == ENaniteAssemblyMeshType::None)
+			{
+				return false;
+			}
+
+			// Nanite assemblies cannot be inside LODs.
+			if (Info.bInsideLOD || Info.bIsLODContainer)
+			{
+				UE_LOG(LogUsd, Warning,
+					TEXT("Ignoring NaniteAssemblyRootAPI prim '%s' which is inside an LOD (not supported).")
+					, *AssemblyRootPrim.GetPrimPath().GetString()
+				);
+				return false;
+			}
+
+			// Check ancestors for configurations that we know will cause problems:
+			
+			UE::FUsdPrim CurrentPrim = AssemblyRootPrim;
+
+			while (!CurrentPrim.IsPseudoRoot())
+			{
+				if (CurrentPrim != AssemblyRootPrim && CurrentPrim.IsA(TEXT("PointInstancer")))
+				{
+					UE_LOG(LogUsd, Warning,
+						TEXT("NaniteAssemblyRoot '%s' cannot currently be a descendant of a pointinstancer - '%s'")
+						, *AssemblyRootPrim.GetPrimPath().GetString()
+						, *CurrentPrim.GetPrimPath().GetString()
+					);
+					return false;
+				}
+				else if (CurrentPrim.HasAPI(*UsdToUnreal::ConvertToken(UnrealIdentifiers::LodSubtreeAPI)))
+				{
+					UE_LOG(LogUsd, Warning,
+						TEXT("NaniteAssemblyRoot '%s' cannot be nested inside an %s container.")
+						, *AssemblyRootPrim.GetPrimPath().GetString()
+						, *UsdToUnreal::ConvertToken(UnrealIdentifiers::LodSubtreeAPI)
+					);
+					return false;
+				}
+				CurrentPrim = CurrentPrim.GetParent();
+			}
+
+			return true;
+		}
+
+		bool ValidateTraversalResult() const
+		{
+			if (!Result)
+			{
+				return false;
+			}
+
+			// Report skel mesh parts that were dropped due to missing bindings
+			if (InvalidPartMeshNoSkelBindingPaths.Num() > 0)
+			{
+				FString Message = FString::Printf(
+					TEXT("Ignoring (%d) skeletal mesh prims missing joint binding data while generating parts for Nanite assembly ")
+					TEXT("prim '%s'.\nPlease check that the %s schema is applied to an ancestor prim and valid primvar data ")
+					TEXT("authored for attributes '%s' and '%s'...\n")
+					, InvalidPartMeshNoSkelBindingPaths.Num()
+					, *AssemblyRootPrim.GetPrimPath().GetString()
+					, *UsdToUnreal::ConvertToken(UnrealIdentifiers::NaniteAssemblySkelBindingAPI)
+					, *UsdToUnreal::ConvertToken(UnrealIdentifiers::PrimvarsUnrealNaniteAssemblyBindJoints)
+					, *UsdToUnreal::ConvertToken(UnrealIdentifiers::PrimvarsUnrealNaniteAssemblyBindJointWeights)
+				);
+				for (int32 Index = 0; Index < InvalidPartMeshNoSkelBindingPaths.Num(); ++Index)
+				{
+					// there might be a massive number of prims here, so only print the first few
+					int32 constexpr MaxEntries = 50;
+					if (Index < MaxEntries)
+					{
+						Message.Append(FString::Printf(TEXT("... %s\n"), *InvalidPartMeshNoSkelBindingPaths[Index].GetString()));
+					}
+					else
+					{
+						Message.Append(FString::Printf(TEXT("... (skipped %d more)"), InvalidPartMeshNoSkelBindingPaths.Num() - MaxEntries));
+						break;
+					}
+				}
+
+				UE_LOG(LogUsd, Warning, TEXT("%s"), *Message);
+			}
+
+			// Check we found some parts, and, if this is a skeletal mesh assembly, we also require at least one base mesh
+			const bool bHasBaseMeshes = Result->HasEntriesForCategory(EMeshCategory::Base);
+			const bool bHasPartMeshes = Result->HasEntriesForCategory(EMeshCategory::Part);
+			if (!bHasPartMeshes || (MeshTypeIs(ENaniteAssemblyMeshType::SkeletalMesh) && !bHasBaseMeshes))
+			{
+				UE_LOG(LogUsd, Warning,
+					TEXT("Failed to find any valid base/part meshes for NaniteAssemblyRootAPI prim '%s'")
+					, *AssemblyRootPrim.GetPrimPath().GetString()
+				);
+
+				return false;
+			}
+
+			return true;
+		}
+
+	public:
+
+		void Traverse(const UE::FUsdPrim& InAssemblyRootPrim, FTraversalInfo Info, const FTransform& ParentGlobalTransform)
+		{
+			AssemblyRootPrim = InAssemblyRootPrim;
+
+			if (!AssemblyRootPrim.HasAPI(TEXT("NaniteAssemblyRootAPI")))
+			{
+				return;
+			}
+
+			// Setup and initial validation
+
+			AssemblyMeshType = UsdToUnreal::NaniteAssemblyUtils::GetNaniteAssemblyMeshType(AssemblyRootPrim);
+
+			if (!ValidateHierarchy(Info) || !FindAndSetBaseSkeleton())
+			{
+				return;
+			}
+
+			// Compute the traversal result that will be attached to the traversal info object of
+			// the skeletal or static assembly base mesh. 
+			if (!ComputeTraversalResult(Info, ParentGlobalTransform) || !Result.IsValid())
+			{
+				return;
+			}
+			
+			// Now create mesh and scene nodes for parts. Do these first because we will need the resulting node 
+			// uids when creating the base meshes in a moment, in order to setup the correct dependencies.
+			for (TSharedPtr<FMeshEntry>& Entry : Result->GetEntriesForCategory(EMeshCategory::Part))
+			{
+				// Note that external asset ref part entries will have already set the uid to whatever asset.
+				if (Entry->NodeUid.IsEmpty()) 
+				{
+					// If create mesh fails here we'll wind up with an invalid/empty node uid for the entry.
+					// That's ok however because the payload processing will validate all entries anyway.
+					Entry->NodeUid = CreateMeshNode(Entry->PrimPath, Entry->Category);
+				}
+			}
+
+			// Skeletal mesh - now create base meshes and register dependencies on the parts we created
+			// above. Note also that we only need to apply the dependencies to one of the base meshes
+			// since Interchange will currently combine all the meshes anyway.
+			if (MeshTypeIs(ENaniteAssemblyMeshType::SkeletalMesh))
+			{
+				static const TArray<FString> EmptyDependencyArray;
+				bool bIsFirst = true;
+				for (TSharedPtr<FMeshEntry>& Entry : Result->GetEntriesForCategory(EMeshCategory::Base))
+				{
+					const TArray<FString> PartDependencies = bIsFirst 
+						? Result->GetMeshUidsForCategory(EMeshCategory::Part) 
+						: EmptyDependencyArray;
+
+					Entry->NodeUid = CreateMeshNode(Entry->PrimPath, Entry->Category, PartDependencies);
+
+					bIsFirst = false;
+				}
+			}
+			// Static mesh - the NaniteAssemblyRootAPI schema doesn't currently support specifying a base 
+			// mesh when in static mesh mode. So here we create a dummy mesh node that will result in an 
+			// empty mesh that the mesh factory can eventually add the assembly data to. 
+			else if (MeshTypeIs(ENaniteAssemblyMeshType::StaticMesh))
+			{
+				const FString MeshUid = MakeNodeUid(MeshPrefix + AssemblyRootPrim.GetPrimPath().GetString());
+				const FString NodeName(AssemblyRootPrim.GetPrimPath().GetName());
+
+				UInterchangeMeshNode* MeshNode = NewObject<UInterchangeMeshNode>(&NodeContainer);
+				NodeContainer.SetupNode(MeshNode, MeshUid, NodeName, EInterchangeNodeContainerType::TranslatedAsset);
+				MeshNode->SetAssetName(NodeName);
+				MeshNode->SetPayLoadKey(AssemblyRootPrim.GetPrimPath().GetString(), EInterchangeMeshPayLoadType::STATIC);
+
+				for (const FString& PartUid : Result->GetMeshUidsForCategory(EMeshCategory::Part))
+				{
+					MeshNode->AddAssemblyPartDependencyUid(PartUid);
+				}
+
+				ParentSceneNode->SetCustomAssetInstanceUid(MeshUid);
+
+				// Store the traversal result and cache the info for the mesh
+				Info.NaniteAssemblyTraversalResult = Result;
+				FWriteScopeLock ScopedInfoWriteLock{ TranslatorImpl.CachedTraversalInfoLock };
+				TranslatorImpl.NodeUidToCachedTraversalInfo.Add(MeshUid, Info);
+			}
+		}
+	};
+
+	void UInterchangeUSDTranslatorImpl::AddNaniteAssemblyHierarchy(
+		const UE::FUsdPrim& Prim,
+		UInterchangeUsdTranslatorSettings* TranslatorSettings,
+		UInterchangeBaseNodeContainer& NodeContainer,
+		UInterchangeSceneNode* ParentSceneNode,
+		FTraversalInfo& Info)
+	{
+		FNaniteAssemblyTraversalHelper NaniteAssemblyTraversalHelper(*this, NodeContainer, TranslatorSettings, ParentSceneNode);
+		NaniteAssemblyTraversalHelper.Traverse(Prim, Info, FTransform());
+	}
+
+	//Helper to traverse PointInstancer subhierarchy and process it into InstancedStaticMeshComponents (only).
+	struct FISMComponentTraversalHelper
+	{
+		UInterchangeUSDTranslatorImpl& TranslatorImpl;
+		UInterchangeBaseNodeContainer& NodeContainer;
+		UInterchangeUsdTranslatorSettings* TranslatorSettings;
+		UInterchangeSceneNode* ParentSceneNode;
+		const FString ParentSceneNodeUid;
+
+		//While we could lookup from the NodeContainer, 
+		// we are implementing a LookUp table specifically for ISMComponentNodes for speed:
+		TMap<FString, UInterchangeInstancedStaticMeshComponentNode*> UidToComponentNode;
+
+		FISMComponentTraversalHelper(
+			UInterchangeUSDTranslatorImpl& InTranslatorImpl,
+			UInterchangeBaseNodeContainer& InNodeContainer,
+			UInterchangeUsdTranslatorSettings* InTranslatorSettings,
+			UInterchangeSceneNode* InParentSceneNode)
+			: TranslatorImpl(InTranslatorImpl)
+			, NodeContainer(InNodeContainer)
+			, TranslatorSettings(InTranslatorSettings)
+			, ParentSceneNode(InParentSceneNode)
+			, ParentSceneNodeUid(ParentSceneNode->GetUniqueID())
+		{
+
+		}
+
+		UInterchangeInstancedStaticMeshComponentNode* CreateSceneComponent(const FString& MeshUid)
+		{
+			FString UniqueId = MakeNodeUid(ComponentPrefix + TEXT("\\") + ParentSceneNodeUid + TEXT("\\") + MeshUid);
+
+			UInterchangeInstancedStaticMeshComponentNode* ISMComponentNode = UidToComponentNode.FindRef(UniqueId);
+
+			if (ISMComponentNode)
+			{
+				return ISMComponentNode;
+			}
+
+			const UInterchangeBaseNode* MeshNodeOrLODContainer = NodeContainer.GetNode(MeshUid);
+			if (!MeshNodeOrLODContainer)
+			{
+				return nullptr;
+			}
+
+			ISMComponentNode = NewObject<UInterchangeInstancedStaticMeshComponentNode>(&NodeContainer);
+			FString DisplayLabel = MeshNodeOrLODContainer->GetDisplayLabel();
+
+			NodeContainer.SetupNode(ISMComponentNode, UniqueId, DisplayLabel, EInterchangeNodeContainerType::TranslatedScene, ParentSceneNode->GetUniqueID());
+
+			ParentSceneNode->AddComponentUid(ISMComponentNode->GetUniqueID());
+
+			UidToComponentNode.Add(UniqueId, ISMComponentNode);
+
+			return ISMComponentNode;
+		}
+
+		FString ConvertLodContainerPrim(const UE::FUsdPrim& Prim, FString& ActiveVariantUSDPrimPath, const FTraversalInfo& Info)
+		{
+			FString LODContainerUid = LODContainerSuffix + TEXT("\\") + Prim.GetPrimPath().GetString();
+			FString ComponentDisplayLabel(Prim.GetName().ToString());
+
+			UE::FUsdVariantSets VariantSets = Prim.GetVariantSets();
+			const UE::FUsdVariantSet LODVariantSet = VariantSets.GetVariantSet(LODString);
+			if (!LODVariantSet.IsValid())
+			{
+				return TEXT("");
+			}
+
+			const FString ActiveVariant = LODVariantSet.GetVariantSelection();
+			if (!IsValidLODName(ActiveVariant))
+			{
+				return TEXT("");
+			}
+
+			if (const UInterchangeBaseNode* Node = NodeContainer.GetNode(LODContainerUid))
+			{
+				if (UE::FUsdPrim ActiveLODMeshPrim = GetLODMesh(Prim, ActiveVariant))
+				{
+					ActiveVariantUSDPrimPath = ActiveLODMeshPrim.GetPrimPath().GetString();
+				}
+
+				return LODContainerUid;
+			}
+
+			UInterchangeMeshLODContainerNode* LODContainerComponentNode = NewObject<UInterchangeMeshLODContainerNode>(&NodeContainer);
+			NodeContainer.SetupNode(LODContainerComponentNode, LODContainerUid, ComponentDisplayLabel, EInterchangeNodeContainerType::TranslatedScene);
+
+			bool bSwitchedFromInitialVariant = false;
+			TArray<FString> VariantNames = LODVariantSet.GetVariantNames();
+			for (const FString& VariantName : VariantNames)
+			{
+				// The active variant will be parsed via regular traversal
+				if (!IsValidLODName(VariantName))
+				{
+					continue;
+				}
+
+				{
+					// For creating the scene nodes themselves we'll switch the active variant on the currently opened stage
+					// (still using the session layer to minimize impact to the actual layer). This mainly so that we can retrieve
+					// and fetch and cache the correct material bindings for the LOD meshes. Later on we'll use separate stages
+					// with population masks to read the LODs concurrently, and we won't be able to resolve material bindings
+					UE::FUsdEditContext Context{ TranslatorImpl.UsdStage, TranslatorImpl.UsdStage.GetSessionLayer() };
+
+					bool bSwitchedVariant = VariantSets.SetSelection(LODString, VariantName);
+					if (!bSwitchedVariant)
+					{
+						continue;
+					}
+					bSwitchedFromInitialVariant = true;
+				}
+
+				if (UE::FUsdPrim LODMeshPrim = GetLODMesh(Prim, VariantName))
+				{
+					LODContainerComponentNode->AddMeshLODNodeUid(TranslatorImpl.AddMeshNode(LODMeshPrim, TranslatorSettings, NodeContainer, Info));
+
+					if (VariantName == ActiveVariant)
+					{
+						ActiveVariantUSDPrimPath = LODMeshPrim.GetPrimPath().GetString();
+					}
+				}
+				else
+				{
+					UE_LOG(LogUsd, Warning, TEXT("Failed to parse a LOD Mesh from variant '%s' of prim '%s'. For automatic parsing of LODs, make sure there is a single Mesh prim within the variant, named exactly as the variant itself (e.g. 'LOD0', 'LOD1', etc.)"), *VariantName, *Prim.GetPrimPath().GetString());
+				}
+			}
+
+			// Put the active variant back to what it originally was
+			if (bSwitchedFromInitialVariant)
+			{
+				{
+					UE::FUsdEditContext Context{ TranslatorImpl.UsdStage, TranslatorImpl.UsdStage.GetSessionLayer() };
+
+					const bool bRestoredSelection = VariantSets.SetSelection(LODString, ActiveVariant);
+					ensure(bRestoredSelection);
+				}
+			}
+
+			return LODContainerUid;
+		}
+
+		void TraverseNestedPointInstancerHierarchy(
+			const UE::FUsdPrim& Prim,
+			FTraversalInfo Info,
+			const FTransform& ParentGlobalTransform
+		)
+		{
+			const FUsdStageInfo StageInfo(Prim.GetStage());
+
+			FTransform xFormTransform = FTransform::Identity;
+			bool bResetTransformStack = false;
+			UsdToUnreal::ConvertXformable(Prim.GetStage(), UE::FUsdTyped(Prim), xFormTransform, UsdUtils::GetEarliestTimeCode(), &bResetTransformStack);
+
+			Info.UpdateWithCurrentPrim(Prim);
+
+			FTransform CurrentGlobalTransform = xFormTransform * ParentGlobalTransform;
+
+			if (Prim.IsA(TEXT("PointInstancer")))
+			{
+				TraversePointInstancerHierarchy(Prim, Info, CurrentGlobalTransform);
+			}
+			else if (Info.bIsLODContainer)
+			{
+				FString ActiveVariantUSDPrimPath;
+				FString LODContainerUid = ConvertLodContainerPrim(Prim, ActiveVariantUSDPrimPath, Info);
+
+				if (Info.bVisible)
+				{
+					UInterchangeInstancedStaticMeshComponentNode* ISMComponentNode = CreateSceneComponent(LODContainerUid);
+
+					if (!ISMComponentNode)
+					{
+						return;
+					}
+
+					ISMComponentNode->AddInstanceTransform(CurrentGlobalTransform);
+					if (LODContainerUid.Len())
+					{
+						ISMComponentNode->SetCustomInstancedAssetUid(LODContainerUid);
+					}
+				}
+
+				TArray<FUsdPrim> Children = Prim.GetChildren();
+				if (Children.Num())
+				{
+					for (FUsdPrim& Child : Children)
+					{
+						if (ActiveVariantUSDPrimPath == Child.GetPrimPath().GetString())
+						{
+							TArray<FUsdPrim> ActiveVariantChildren = Child.GetChildren();
+							for (const FUsdPrim& ActiveVariantChild : ActiveVariantChildren)
+							{
+								TraverseNestedPointInstancerHierarchy(ActiveVariantChild, Info, CurrentGlobalTransform);
+							}
+						}
+						else
+						{
+							TraverseNestedPointInstancerHierarchy(Child, Info, CurrentGlobalTransform);
+						}
+					}
+				}
+			}
+			else if (Prim.IsA(TEXT("Mesh")))
+			{
+				if (Info.bVisible)
+				{
+					FString MeshUid = TranslatorImpl.AddMeshNode(Prim, TranslatorSettings, NodeContainer, Info);
+					//This could be a basic StaticMesh, but currently we only have support for InstancedStaticMeshes. (within the context of Components)
+					UInterchangeInstancedStaticMeshComponentNode* ISMComponentNode = Cast<UInterchangeInstancedStaticMeshComponentNode>(CreateSceneComponent(MeshUid));
+
+					if (!ISMComponentNode)
+					{
+						return;
+					}
+
+					ISMComponentNode->AddInstanceTransform(CurrentGlobalTransform);
+					ISMComponentNode->SetCustomInstancedAssetUid(MeshUid);
+				}
+			}
+			else
+			{
+				TArray<FUsdPrim> Children = Prim.GetChildren();
+				for (const FUsdPrim& Child : Children)
+				{
+					TraverseNestedPointInstancerHierarchy(Child, Info, CurrentGlobalTransform);
+				}
+			}
+		}
+
+		void TraversePointInstancerHierarchy(
+			const UE::FUsdPrim& Prim,
+			FTraversalInfo Info,
+			const FTransform& ParentGlobalTransform
+		)
+		{
+			UsdUtils::FUsdPointInstancerInstancesData InstancesData;
+			UsdUtils::GetPointInstancerInstancesData(Prim, InstancesData);
+
+			const FUsdStageInfo StageInfo(Prim.GetStage());
+
+			for (int32 PrototypeIndex = 0; PrototypeIndex < InstancesData.Prototypes.Num(); ++PrototypeIndex)
+			{
+				UsdUtils::FUsdPointInstancerInstancesData::FUsdPrototypeInstances& PrototypeInstanceData = InstancesData.Prototypes[PrototypeIndex];
+				TArray<FTransform>& PrototypeInstanceTransforms = PrototypeInstanceData.InstanceTransforms;
+				FString PrototypePathString = PrototypeInstanceData.PathString;
+
+				UE::FUsdPrim PrototypePrim = Prim.GetStage().GetPrimAtPath(UE::FSdfPath{ *PrototypePathString });
+				if (!PrototypePrim)
+				{
+					UE_LOG(LogUsd, Warning, TEXT("Failed to find prototype '%s' for point instancer prim '%s'"), *PrototypePathString, *Prim.GetPrimPath().GetString());
+					continue;
+				}
+
+				FTraversalInfo PrototypePrimInfo = Info;
+				PrototypePrimInfo.UpdateWithCurrentPrim(PrototypePrim);
+
+				if (PrototypePrim.IsA(TEXT("Mesh")))
+				{
+					if (PrototypePrimInfo.bVisible)
+					{
+						FTransform xFormTransform = FTransform::Identity;
+						bool bResetTransformStack = false;
+						UsdToUnreal::ConvertXformable(PrototypePrim.GetStage(), UE::FUsdTyped(PrototypePrim), xFormTransform, UsdUtils::GetEarliestTimeCode(), &bResetTransformStack);
+
+						for (FTransform& Transform : PrototypeInstanceTransforms)
+						{
+							Transform = xFormTransform * Transform * ParentGlobalTransform;
+						}
+
+						FString MeshUid = TranslatorImpl.AddMeshNode(PrototypePrim, TranslatorSettings, NodeContainer, PrototypePrimInfo);
+						UInterchangeInstancedStaticMeshComponentNode* ISMComponentNode = CreateSceneComponent(MeshUid);
+
+						if (!ISMComponentNode)
+						{
+							continue;
+						}
+
+						ISMComponentNode->AddInstanceTransforms(PrototypeInstanceTransforms);
+						ISMComponentNode->SetCustomInstancedAssetUid(MeshUid);
+					}
+				}
+				else
+				{
+					for (int32 InstanceCounter = 0; InstanceCounter < PrototypeInstanceTransforms.Num(); ++InstanceCounter)
+					{
+						//Note: For handling the point instancer's instance's transform we create a component here. This is an extra introduced component compared to the original hierarchy.
+						FTransform CurrentGlobalTransform = PrototypeInstanceTransforms[InstanceCounter] * ParentGlobalTransform;
+
+						TraverseNestedPointInstancerHierarchy(PrototypePrim, PrototypePrimInfo, CurrentGlobalTransform);
+					}
+				}
+			}
+		}
+	};
+
+
 	FString UInterchangeUSDTranslatorImpl::AddMaterialNode(
 		const UE::FUsdPrim& Prim,
 		UInterchangeUsdTranslatorSettings* TranslatorSettings,
@@ -1335,7 +2880,7 @@ namespace UE::InterchangeUsdTranslator::Private
 			}
 		}
 
-		FString PrimPath = Prim.GetPrimPath().GetString();
+		const FString PrimPath = UsdUtils::GetPrototypePrimPath(Prim).GetString();
 		FString MaterialPrimName = Prim.GetName().ToString();
 		FString MaterialUid = MaterialPrefix + PrimPath;
 		FString MaterialNodeName = MaterialPrimName;
@@ -1557,16 +3102,15 @@ namespace UE::InterchangeUsdTranslator::Private
 				}
 			}
 
-			// If not, let's open a new masked stage.
-			// USD will only compose the LOD container prim (and its subtree), so this should be very small and quick to open.
-			// We won't use the stage cache for these, so our strong reference right here is the only thing holding the stage opened.
+			// Open a brand new stage we can freely flip our variants in without invalidating other prim references from concurrent tasks.
+			// We won't use the stage cache for these, so our strong reference right here is the only thing holding the stage opened
 			if (!TempStage)
 			{
-				TempStage = UnrealUSDWrapper::OpenMaskedStage(
-					*UsdStage.GetRootLayer().GetIdentifier(),
-					EUsdInitialLoadSet::LoadAll,
-					{LODContainerPathString}
-				);
+				// We used to use a population mask here to only compose the prim subtree of the LOD prim we want to parse, but
+				// that is too prone to edge case issues as any relationship to prims outside the loaded subtree would fail and 
+				// emit errors (blend shapes, material assignments, etc.)
+				const bool bUseStageCache = false;
+				TempStage = UnrealUSDWrapper::OpenStage(*UsdStage.GetRootLayer().GetIdentifier(), EUsdInitialLoadSet::LoadAll, bUseStageCache);
 
 				if (!TempStage)
 				{
@@ -1630,9 +3174,17 @@ namespace UE::InterchangeUsdTranslator::Private
 			int32 LODIndex;	   // Using actual ints in here instead of sorting on the node DisplayLabel directly so we correctly sort LOD10 > LOD2
 		};
 
+		// If we have less than two LODs, then we don't need to spawn a multi-LOD mesh and can just early out
+		TArray<UInterchangeSceneNode*>* CurrentLODSceneNodes = LODVariantSetNodeToLodMeshNodes.Find(SceneNodeWithLODs);
+		if (!CurrentLODSceneNodes || CurrentLODSceneNodes->Num() < 2)
+		{
+			LODVariantSetNodeToLodMeshNodes.Remove(SceneNodeWithLODs);
+			return;
+		}
+
 		TArray<FLODSortHelper> SortedLODs;
-		SortedLODs.Reserve(CurrentLODSceneNodes.Num());
-		for (UInterchangeSceneNode* Node : CurrentLODSceneNodes)
+		SortedLODs.Reserve(CurrentLODSceneNodes->Num());
+		for (UInterchangeSceneNode* Node : *CurrentLODSceneNodes)
 		{
 			SortedLODs.Add({Node, GetLODIndexFromName(Node->GetDisplayLabel())});
 		}
@@ -1646,7 +3198,7 @@ namespace UE::InterchangeUsdTranslator::Private
 		// Parent our LOD nodes to the LODContainer in the right order, because Interchange will try assigning
 		// those meshes to LOD numbers in the order it traverses the children, and there's no guarantee about the order we run
 		// into the variants when traversing the stage (or the order with which they were authored)
-		for (int32 Index = 0; Index < CurrentLODSceneNodes.Num(); ++Index)
+		for (int32 Index = 0; Index < CurrentLODSceneNodes->Num(); ++Index)
 		{
 			const FLODSortHelper& PackedNode = SortedLODs[Index];
 			const FString& NodeUID = PackedNode.SceneNode->GetUniqueID();
@@ -1711,7 +3263,71 @@ namespace UE::InterchangeUsdTranslator::Private
 			bIsFirstLOD = false;
 		}
 
-		CurrentLODSceneNodes.Reset();
+		LODVariantSetNodeToLodMeshNodes.Remove(SceneNodeWithLODs);
+	}
+
+	template<typename MeshOrSceneNodeType>
+	void UInterchangeUSDTranslatorImpl::SetSlotMaterialDependencies(
+		MeshOrSceneNodeType* MeshOrSceneNode,
+		const UsdUtils::FUsdPrimMaterialAssignmentInfo& MaterialAssignments,
+		UInterchangeUsdTranslatorSettings* TranslatorSettings,
+		UInterchangeBaseNodeContainer& NodeContainer
+	)
+	{
+		for (const UsdUtils::FUsdPrimMaterialSlot& Slot : MaterialAssignments.Slots)
+		{
+			// We do this because Interchange will, in some scenarios, merge material slots with identical slot names.
+			// By using the source (which is the displaycolor desc / material prim path / unreal material content path)
+			// we do end up with a goofy looking super long material slot names, but it will have Interchange only combine
+			// slots if they really are pointing at the exact same thing
+			FString SlotName = Slot.MaterialSource;
+
+			// Get the Uid of the material instance that we'll end up assigning to this slot
+			FString MaterialUid;
+			switch (Slot.AssignmentType)
+			{
+				case UsdUtils::EPrimAssignmentType::DisplayColor:
+				{
+					// MaterialSource here is e.g. "!DisplayColor_0_1"
+					MaterialUid = AddDisplayColorMaterialInstanceNodeIfNeeded(NodeContainer, Slot);
+					break;
+				}
+				case UsdUtils::EPrimAssignmentType::MaterialPrim:
+				{
+					// MaterialSource here is the material prim path
+					UE::FUsdPrim MaterialPrim = UsdStage.GetPrimAtPath(UE::FSdfPath{*Slot.MaterialSource});
+
+					// Go through a prototype in case this material is inside an instance proxy, as this needs to match up with
+					// the polygon group name we're going to add to our mesh description.
+					UE::FUsdPrim MaterialPrototypePrim = UsdUtils::GetPrototypePrim(MaterialPrim);
+					if (MaterialPrototypePrim != MaterialPrim)
+					{
+						SlotName = MaterialPrototypePrim.GetPrimPath().GetString();
+					}
+
+					MaterialUid = AddMaterialNode(MaterialPrototypePrim, TranslatorSettings, NodeContainer, Slot.bMeshIsDoubleSided);
+
+					if (TArray<FUsdMaterialXShaderGraph::FGeomProp>* FoundGeomProps = MaterialUidToGeomProps.Find(MaterialUid))
+					{
+						AddPrimvarBakingAttributes(MeshOrSceneNode, MaterialUid, NodeContainer, *FoundGeomProps);
+					}
+					break;
+				}
+				case UsdUtils::EPrimAssignmentType::UnrealMaterial:
+				{
+					// MaterialSource here is the content path, e.g. "/Game/MyFolder/Red.Red"
+					MaterialUid = AddUnrealMaterialReferenceNodeIfNeeded(NodeContainer, Slot.MaterialSource);
+					break;
+				}
+				default:
+				{
+					ensure(false);
+					break;
+				}
+			}
+
+			MeshOrSceneNode->SetSlotMaterialDependencyUid(SlotName, *MaterialUid);
+		}
 	}
 
 	FString AddLightNode(const UE::FUsdPrim& Prim, UInterchangeBaseNodeContainer& NodeContainer)
@@ -1720,7 +3336,7 @@ namespace UE::InterchangeUsdTranslator::Private
 
 		FString NodeUid;
 
-		NodeUid = LightPrefix + Prim.GetPrimPath().GetString();
+		NodeUid = MakeNodeUid(LightPrefix + Prim.GetPrimPath().GetString());
 		FString NodeName(Prim.GetName().ToString());
 
 		// Ref. UsdToUnreal::ConvertLight
@@ -1730,7 +3346,43 @@ namespace UE::InterchangeUsdTranslator::Private
 
 		float Intensity = UsdUtils::GetAttributeValue<float>(Prim, IntensityToken);
 		float Exposure = UsdUtils::GetAttributeValue<float>(Prim, ExposureToken);
-		FLinearColor Color = UsdUtils::GetAttributeValue<FLinearColor>(Prim, ColorToken);
+
+		// Temporarily a bit awkward here as we updated our VtValue::Get() to not perform any type coercion, so we
+		// need to do that ourselves. In the future we'll have a dedicated templated function to perform this process
+		FLinearColor Color;
+		UE::FUsdAttribute ColorAttribute = Prim.GetAttribute(*ColorToken);
+		if (ColorAttribute && ColorAttribute.HasAuthoredValue())
+		{
+			UE::FVtValue Value;
+			if (ColorAttribute.Get(Value))
+			{
+				const FString TypeName = Value.GetTypeName();
+				if (TypeName == TEXT("GfVec3f"))
+				{
+					Color = FLinearColor{Value.Get<FVector3f>()};
+				}
+				else if (TypeName == TEXT("GfVec3h"))
+				{
+					Color = FLinearColor{Value.Get<FVector3h>()};
+				}
+				else if (TypeName == TEXT("GfVec3d"))
+				{
+					Color = FLinearColor{Value.Get<FVector3d>()};
+				}
+				if (TypeName == TEXT("GfVec4f"))
+				{
+					Color = FLinearColor{Value.Get<FVector4f>()};
+				}
+				else if (TypeName == TEXT("GfVec4h"))
+				{
+					Color = FLinearColor{Value.Get<FVector4h>()};
+				}
+				else if (TypeName == TEXT("GfVec4d"))
+				{
+					Color = FLinearColor{Value.Get<FVector4d>()};
+				}
+			}
+		}
 
 		const bool bSRGB = true;
 		Color = Color.ToFColor(bSRGB);
@@ -1748,6 +3400,7 @@ namespace UE::InterchangeUsdTranslator::Private
 			NodeContainer.SetupNode(LightNode, NodeUid, NodeName, EInterchangeNodeContainerType::TranslatedAsset);
 			LightNode->SetAssetName(NodeName);
 
+			// TODO: Maybe only author these in case there were in fact authored opinions on the prims? Otherwise we're just authoring default values
 			LightNode->SetCustomLightColor(Color);
 			LightNode->SetCustomTemperature(Temperature);
 			LightNode->SetCustomUseTemperature(UseTemperature);
@@ -1839,8 +3492,69 @@ namespace UE::InterchangeUsdTranslator::Private
 			LightNode->SetCustomSourceWidth(Width);
 			LightNode->SetCustomSourceHeight(Height);
 		}
-		// #ueent_todo:
-		// DomeLight -> SkyLight
+		else if (Prim.IsA(TEXT("DomeLight")))
+		{
+			UInterchangeSkyLightNode* LightNode = NewObject<UInterchangeSkyLightNode>(&NodeContainer);
+			SetBaseLightProperties(LightNode);
+
+			// This doesn't translate very well as SkyLightComponents seem to have an "IntensityScale", and there's never any clear
+			// indication of what the dome light intensity actually is... But I don't think there's much we can do
+			Intensity = UsdToUnreal::ConvertLightIntensityAttr(Intensity, Exposure);
+			LightNode->SetCustomIntensity(Intensity);
+
+			// Show some warning in case the file specifies a different DomeLight format, as we only support latlong
+			static const FString FormatToken = UsdToUnreal::ConvertToken(pxr::UsdLuxTokens->inputsTextureFormat);
+			UE::FUsdAttribute FormatAttribute = Prim.GetAttribute(*FormatToken);
+			FString Format;
+			if (FormatAttribute.HasAuthoredValue() &&
+				FormatAttribute.Get<FString>(Format) &&
+				!Format.IsEmpty() &&
+				Format != TEXT("automatic") &&
+				Format != TEXT("latlong"))
+			{
+				UE_LOG(
+					LogUsd,
+					Warning,
+					TEXT(
+						"DomeLight '%s' specifies format '%s', but only 'latlong' DomeLights are supported for now. The texture will be treated as 'latlong'"
+					),
+					*Prim.GetPrimPath().GetString(),
+					*Format
+				);
+			}
+
+			static const FString FileToken = UsdToUnreal::ConvertToken(pxr::UsdLuxTokens->inputsTextureFile);
+			UE::FUsdAttribute FileAttribute = Prim.GetAttribute(*FileToken);
+			const FString ResolvedDomeTexturePath = UsdUtils::GetResolvedAssetPath(FileAttribute);
+
+			FString TextureCubeNodeUid = AddTextureCubeNode(ResolvedDomeTexturePath, NodeContainer);
+			if (!TextureCubeNodeUid.IsEmpty())
+			{
+				LightNode->SetCustomCubemapDependency(TextureCubeNodeUid);
+				LightNode->SetCustomSourceType(EInterchangeSkyLightSourceType::SpecifiedCubemap);
+			}
+
+			// If this file doesn't exist then retrieving the payload will fail, but we emit the warning from here as
+			// we can provide a better error message than the the payload retrieval function
+			if (!FPaths::FileExists(ResolvedDomeTexturePath))
+			{
+				// Prefer to retrieve the original filepath string as this ResolvedDomeTexturePath will likely just
+				// be the empty string if we failed to resolve
+				FString RawFilePath = ResolvedDomeTexturePath;
+				if (FileAttribute)
+				{
+					FileAttribute.Get(RawFilePath);
+				}
+
+				UE_LOG(
+					LogUsd,
+					Warning,
+					TEXT("Failed to find the file '%s' specified by DomeLight prim '%s'"),
+					*RawFilePath,
+					*Prim.GetPrimPath().GetString()
+				);
+			}
+		}
 
 		return NodeUid;
 	}
@@ -1851,7 +3565,7 @@ namespace UE::InterchangeUsdTranslator::Private
 
 		FString NodeUid;
 
-		NodeUid = CameraPrefix + Prim.GetPrimPath().GetString();
+		NodeUid = CameraPrefix + MakeNodeUid(Prim.GetPrimPath().GetString());
 		FString NodeName(Prim.GetName().ToString());
 
 		UInterchangePhysicalCameraNode* CameraNode = NewObject<UInterchangePhysicalCameraNode>(&NodeContainer);
@@ -1896,7 +3610,7 @@ namespace UE::InterchangeUsdTranslator::Private
 			return;
 		}
 
-		const FString MeshPrimPath = MeshPrim.GetPrimPath().GetString();
+		const FString MeshPrimPath = UsdUtils::GetPrototypePrimPath(MeshPrim).GetString();
 
 		TFunction<void(const FString&, int32, const FString&)> AddMorphTargetNode =
 			[&MeshNode, &MeshPrimPath, &NodeContainer, &Info](const FString& MorphTargetName, int32 BlendShapeIndex, const FString& InbetweenName)
@@ -1984,20 +3698,39 @@ namespace UE::InterchangeUsdTranslator::Private
 	}
 
 	FString UInterchangeUSDTranslatorImpl::AddMeshNode(
-		const UE::FUsdPrim& Prim,
+		const UE::FUsdPrim& InstanceProxyPrim,
 		UInterchangeUsdTranslatorSettings* TranslatorSettings,
 		UInterchangeBaseNodeContainer& NodeContainer,
 		const FTraversalInfo& Info,
-		bool bPrimitiveShape
+		bool bPrimitiveShape,
+		const TArray<FString>& AssemblyDependencies
 	)
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(UInterchangeUSDTranslatorImpl::AddMeshNode)
 
-		FString PrimPath = Prim.GetPrimPath().GetString();
-		FString NodeUid = (bPrimitiveShape ? PrimitiveShapePrefix : MeshPrefix) + PrimPath;
-		FString NodeName(Prim.GetName().ToString());
+		const bool bIsSkinned = static_cast<bool>(Info.ClosestParentSkelRootPath) && InstanceProxyPrim.HasAPI(TEXT("SkelBindingAPI"));
 
-		UE::FUsdStage Stage = Prim.GetStage();
+		UE::FUsdPrim PrototypePrim;
+		if (bIsSkinned || Info.bInsideLOD)
+		{
+			// Don't try to reuse asset nodes across instances for variant-style LODs: USD generates the prototype
+			// paths on-demand, and as we flip through LODs one at a time, and later retrieve LOD mesh payload data
+			// by opening other stages with population masks, there's zero guarantee our prototype paths will match
+			//
+			// Also temporarily disable instancing for skinned meshes as Interchange doesn't support that very well
+			// yet (see UE-175330)
+			PrototypePrim = InstanceProxyPrim;
+		}
+		else
+		{
+			// Go through the prototype (if any) so that we try reusing the same mesh asset node for different USD instances
+			PrototypePrim = UsdUtils::GetPrototypePrim(InstanceProxyPrim);
+		}
+
+		const UE::FUsdStage Stage = PrototypePrim.GetStage();
+		const FString PrototypePrimPath = PrototypePrim.GetPrimPath().GetString();
+		const FString NodeUid = MakeNodeUid((bPrimitiveShape ? PrimitiveShapePrefix : MeshPrefix) + PrototypePrimPath);
+		const FString NodeName(PrototypePrim.GetName().ToString());
 
 		// Check if Node already exist with this ID
 		if (const UInterchangeMeshNode* Node = Cast<UInterchangeMeshNode>(NodeContainer.GetNode(NodeUid)))
@@ -2006,14 +3739,13 @@ namespace UE::InterchangeUsdTranslator::Private
 		}
 
 		// Fill in the MeshNode itself
-		const bool bIsAnimated = UsdUtils::IsAnimatedMesh(Prim);
+		const bool bIsAnimated = UsdUtils::IsAnimatedMesh(PrototypePrim);
 		UInterchangeMeshNode* MeshNode = bIsAnimated ? NewObject<UInterchangeGeometryCacheNode>(&NodeContainer)
 													 : NewObject<UInterchangeMeshNode>(&NodeContainer);
 		NodeContainer.SetupNode(MeshNode, NodeUid, NodeName, EInterchangeNodeContainerType::TranslatedAsset);
 		MeshNode->SetAssetName(NodeName);
-		const bool bIsSkinned = static_cast<bool>(Info.ClosestParentSkelRootPath) && Prim.HasAPI(TEXT("SkelBindingAPI"));
 
-		FString PayloadKey = PrimPath;
+		FString PayloadKey = PrototypePrimPath;
 		if (Info.bInsideLOD)
 		{
 			PayloadKey = LODPrefix + PayloadKey;
@@ -2032,14 +3764,13 @@ namespace UE::InterchangeUsdTranslator::Private
 			PayloadKey = PrimitiveShapePrefix + PayloadKey;
 		}
 
-		double TimeCode = UsdUtils::GetDefaultTimeCode();
 		if (UInterchangeGeometryCacheNode* GeometryCacheNode = Cast<UInterchangeGeometryCacheNode>(MeshNode))
 		{
-			GeometryCacheNode->SetPayLoadKey(PrimPath, EInterchangeMeshPayLoadType::ANIMATED);
+			GeometryCacheNode->SetPayLoadKey(PrototypePrimPath, EInterchangeMeshPayLoadType::ANIMATED);
 
 			int32 StartFrame = FMath::FloorToInt(Stage.GetStartTimeCode());
 			int32 EndFrame = FMath::CeilToInt(Stage.GetEndTimeCode());
-			UsdUtils::GetAnimatedMeshTimeCodes(Stage, PrimPath, StartFrame, EndFrame);
+			UsdUtils::GetAnimatedMeshTimeCodes(Stage, PrototypePrimPath, StartFrame, EndFrame);
 
 			double TimeCodesPerSecond = Stage.GetTimeCodesPerSecond();
 			if (TimeCodesPerSecond <= 0)
@@ -2063,10 +3794,8 @@ namespace UE::InterchangeUsdTranslator::Private
 			GeometryCacheNode->SetCustomEndFrame(EndFrame);
 			GeometryCacheNode->SetCustomFrameRate(TimeCodesPerSecond);
 
-			const bool bConstantTopology = UsdUtils::GetMeshTopologyVariance(Prim) != UsdUtils::EMeshTopologyVariance::Heterogenous;
+			const bool bConstantTopology = UsdUtils::GetMeshTopologyVariance(PrototypePrim) != UsdUtils::EMeshTopologyVariance::Heterogenous;
 			GeometryCacheNode->SetCustomHasConstantTopology(bConstantTopology);
-
-			TimeCode = StartFrame;
 		}
 		else if (bIsSkinned && !bPrimitiveShape)
 		{
@@ -2074,13 +3803,19 @@ namespace UE::InterchangeUsdTranslator::Private
 			MeshNode->SetPayLoadKey(PayloadKey, EInterchangeMeshPayLoadType::SKELETAL);
 			if (Info.BoundSkeletonPrimPath && !Info.BoundSkeletonPrimPath->IsEmpty())
 			{
-				MeshNode->SetSkeletonDependencyUid(*Info.BoundSkeletonPrimPath);
+				MeshNode->SetSkeletonDependencyUid(MakeRootBoneNodeUid(*Info.BoundSkeletonPrimPath));
 			}
 
-			AddMorphTargetNodes(Prim, *this, *MeshNode, NodeContainer, Info);
+			AddMorphTargetNodes(PrototypePrim, *this, *MeshNode, NodeContainer, Info);
 
-			// When returning the payload data later, we'll need at the very least our SkeletonQuery, so
-			// here we store the Info object into the Impl
+			// Set skeletal mesh Nanite assembly dependencies, if any
+			for (const FString& PartUid : AssemblyDependencies)
+			{
+				MeshNode->AddAssemblyPartDependencyUid(PartUid);
+			}
+
+			// When returning the payload data later, we'll need at the very least our SkeletonQuery,
+			// and possibly Nanite assembly info, so here we store the Info object into the Impl
 			{
 				FWriteScopeLock ScopedInfoWriteLock{CachedTraversalInfoLock};
 				NodeUidToCachedTraversalInfo.Add(NodeUid, Info);
@@ -2090,7 +3825,7 @@ namespace UE::InterchangeUsdTranslator::Private
 		{
 			MeshNode->SetPayLoadKey(PayloadKey, EInterchangeMeshPayLoadType::STATIC);
 
-			if (UsdUtils::IsCollisionEnabledForPrim(Prim))
+			if (UsdUtils::IsCollisionEnabledForPrim(PrototypePrim))
 			{
 				// If the mesh prim is flagged for collision schemas AND also setup to be an FBX-style collision mesh, prefer
 				// the FBX style. We do this here because if we setup both styles at the same time, then GetCollisionMeshType() from
@@ -2118,10 +3853,10 @@ namespace UE::InterchangeUsdTranslator::Private
 					// In that case we want to disable the collider for this mesh prim itself, so that it matches legacy USD behavior
 					if (bSetCustomCollisionType)
 					{
-						TArray<UE::FUsdPrim> Siblings = Prim.GetParent().GetChildren();
+						TArray<UE::FUsdPrim> Siblings = PrototypePrim.GetParent().GetChildren();
 						for (const UE::FUsdPrim& Sibling : Siblings)
 						{
-							if (Sibling == Prim || !UsdUtils::IsCollisionMesh(Sibling))
+							if (Sibling == PrototypePrim || !UsdUtils::IsCollisionMesh(Sibling))
 							{
 								continue;
 							}
@@ -2144,7 +3879,7 @@ namespace UE::InterchangeUsdTranslator::Private
 
 				if (bSetCustomCollisionType)
 				{
-					EUsdCollisionType Approximation = UsdUtils::GetCollisionApproximationType(Prim);
+					EUsdCollisionType Approximation = UsdUtils::GetCollisionApproximationType(PrototypePrim);
 					EInterchangeMeshCollision InterchangeApproximation = ConvertApproximationType(Approximation);
 					if (InterchangeApproximation != EInterchangeMeshCollision::None)
 					{
@@ -2152,13 +3887,20 @@ namespace UE::InterchangeUsdTranslator::Private
 					}
 				}
 			}
+
+			// Set static mesh Nanite assembly dependencies, if any
+			for (const FString& PartUid : AssemblyDependencies)
+			{
+				MeshNode->AddAssemblyPartDependencyUid(PartUid);
+			}
 		}
 
 		// Material assignments
 		{
+			double TimeCode = UsdUtils::GetDefaultTimeCode();
 			const bool bProvideMaterialIndices = false;
-			UsdUtils::FUsdPrimMaterialAssignmentInfo Assignments = UsdUtils::GetPrimMaterialAssignments(
-				Prim,
+			UsdUtils::FUsdPrimMaterialAssignmentInfo PrototypeAssignments = UsdUtils::GetPrimMaterialAssignments(
+				PrototypePrim,
 				TimeCode,
 				bProvideMaterialIndices,
 				CachedMeshConversionOptions.RenderContext,
@@ -2167,7 +3909,7 @@ namespace UE::InterchangeUsdTranslator::Private
 
 			if (Info.bInsideLOD)
 			{
-				CachedMaterialAssignments.Add(PrimPath, Assignments);
+				CachedMaterialAssignments.Add(PrototypePrimPath, PrototypeAssignments);
 			}
 
 			// Move these into the asset node because the USD Pipeline will compare these with the assigned material's
@@ -2178,7 +3920,7 @@ namespace UE::InterchangeUsdTranslator::Private
 			// primvar-to-UVIndex mapping. It should though, as the mesh conversion options are the same. We can't cache
 			// the mapping because we run into USD allocator issues, given that all the strings contained in the
 			// FUsdPrimMaterialAssignmentInfo object are allocated inside an USD allocator scope
-			for (const TPair<FString, int32>& PrimvarPair : UsdUtils::GetPrimvarToUVIndexMap(Prim))
+			for (const TPair<FString, int32>& PrimvarPair : UsdUtils::GetPrimvarToUVIndexMap(PrototypePrim))
 			{
 				const FString& PrimvarName = PrimvarPair.Key;
 				int32 UVIndex = PrimvarPair.Value;
@@ -2186,56 +3928,12 @@ namespace UE::InterchangeUsdTranslator::Private
 				MeshNode->AddInt32Attribute(UE::Interchange::USD::PrimvarUVIndexAttributePrefix + PrimvarName, UVIndex);
 			}
 
-			for (const UsdUtils::FUsdPrimMaterialSlot& Slot : Assignments.Slots)
-			{
-				// We do this because Interchange will, in some scenarios, merge material slots with identical slot names.
-				// By using the source (which is the displaycolor desc / material prim path / unreal material content path)
-				// we do end up with a goofy looking super long material slot names, but it will have Interchange only combine
-				// slots if they really are pointing at the exact same thing
-				const FString& SlotName = Slot.MaterialSource;
-
-				// Get the Uid of the material instance that we'll end up assigning to this slot
-				FString MaterialUid;
-				switch (Slot.AssignmentType)
-				{
-					case UsdUtils::EPrimAssignmentType::DisplayColor:
-					{
-						// MaterialSource here is e.g. "!DisplayColor_0_1"
-						MaterialUid = AddDisplayColorMaterialInstanceNodeIfNeeded(NodeContainer, Slot);
-						break;
-					}
-					case UsdUtils::EPrimAssignmentType::MaterialPrim:
-					{
-						// MaterialSource here is the material prim path
-						UE::FUsdPrim MaterialPrim = Stage.GetPrimAtPath(UE::FSdfPath{*Slot.MaterialSource});
-						MaterialUid = AddMaterialNode(MaterialPrim, TranslatorSettings, NodeContainer, Slot.bMeshIsDoubleSided);
-						break;
-					}
-					case UsdUtils::EPrimAssignmentType::UnrealMaterial:
-					{
-						// MaterialSource here is the content path, e.g. "/Game/MyFolder/Red.Red"
-						MaterialUid = AddUnrealMaterialReferenceNodeIfNeeded(NodeContainer, Slot.MaterialSource);
-						break;
-					}
-					default:
-					{
-						ensure(false);
-						break;
-					}
-				}
-
-				MeshNode->SetSlotMaterialDependencyUid(SlotName, *MaterialUid);
-
-				if (TArray<FUsdMaterialXShaderGraph::FGeomProp>* FoundGeomProps = MaterialUidToGeomProps.Find(MaterialUid))
-				{
-					AddPrimvarBakingAttributes(MeshNode, MaterialUid, NodeContainer, *FoundGeomProps);
-				}
-			}
+			SetSlotMaterialDependencies(MeshNode, PrototypeAssignments, TranslatorSettings, NodeContainer);
 		}
 		return NodeUid;
 	}
 
-	void UInterchangeUSDTranslatorImpl::AddLODMeshNodes(	//
+	void UInterchangeUSDTranslatorImpl::AddLODMeshNodes(
 		const UE::FUsdPrim& Prim,
 		UInterchangeBaseNodeContainer& NodeContainer,
 		UInterchangeSceneNode& ParentSceneNode,
@@ -2291,7 +3989,7 @@ namespace UE::InterchangeUsdTranslator::Private
 			else
 			{
 				UE_LOG(
-					LogTemp,
+					LogUsd,
 					Warning,
 					TEXT(
 						"Failed to parse a LOD Mesh from variant '%s' of prim '%s'. For automatic parsing of LODs, make sure there is a single Mesh prim within the variant, named exactly as the variant itself (e.g. 'LOD0', 'LOD1', etc.)"
@@ -2442,7 +4140,7 @@ namespace UE::InterchangeUsdTranslator::Private
 		}
 
 		FString MaterialDisplayLabel = bIsFallback ? TEXT("USDVolumetricFallbackMaterial") : FPaths::GetBaseFilename(ParentMaterialPath);
-		FString MaterialNodeUid = MaterialPrefix + MaterialDisplayLabel;
+		FString MaterialNodeUid = MakeNodeUid(MaterialPrefix + MaterialDisplayLabel);
 		MakeNodeUidUniqueInContainer(MaterialNodeUid, NodeContainer);
 
 		// We'll always spawn a new material instance for each volume prim. Realistically a stage is only going to have a handful
@@ -2457,6 +4155,7 @@ namespace UE::InterchangeUsdTranslator::Private
 
 	TArray<FString> UInterchangeUSDTranslatorImpl::AddVolumeNodes(
 		const UE::FUsdPrim& InPrim,
+		UInterchangeUsdTranslatorSettings* TranslatorSettings,
 		UInterchangeBaseNodeContainer& InNodeContainer,
 		FString& OutMaterialInstanceUid,
 		bool& bOutNeedsFrameTrack
@@ -2483,7 +4182,6 @@ namespace UE::InterchangeUsdTranslator::Private
 		// separate factory nodes. If we want to keep the expected mapping of factory node / volume node Uids (just an added "Factory_" prefix)
 		// this means we need a separate volume node *per animation*, so we'll also use "AnimationIDs" to differentiate them
 
-		TStrongObjectPtr<UInterchangeBaseNodeContainer> TempContainer = nullptr;
 		TStrongObjectPtr<UInterchangeTranslatorBase> Translator = nullptr;
 
 		// This is collected by path hash here because for animated SVTs we want to still have a single UsdUtils::FVolumePrimInfo for each
@@ -2541,6 +4239,9 @@ namespace UE::InterchangeUsdTranslator::Private
 			// frame of animation, or the default opinion if we have that
 			UInterchangeVolumeNode* FirstVolumeNode = nullptr;
 
+			TSet<UInterchangeVolumeNode*> ResetVolumeNodes;
+			ResetVolumeNodes.Reserve(VDBFilePaths.Num());
+
 			for (int32 Index = 0; Index < VDBFilePaths.Num(); ++Index)
 			{
 				const FString& FilePath = VDBFilePaths[Index];
@@ -2597,62 +4298,36 @@ namespace UE::InterchangeUsdTranslator::Private
 						Settings->AnimationID = VolumePrimInfo.TimeSamplePathTimeCodes.Num() > 0 ? AnimationID : FString{};
 					}
 
-					if (!TempContainer)
-					{
-						TempContainer.Reset(NewObject<UInterchangeBaseNodeContainer>());
-					}
-					TempContainer->Reset();	   // Empty the container of nodes
-
 					Translator->SourceData = SourceData;
-					Translator->Translate(*TempContainer);
+					Translator->Translate(InNodeContainer);
 
 					// Cache that we used this translator for this filepath. If we keep it, we don't have to open the file again to
 					// retrieve the payload. Note: This is likely the same translator we used for all .vdb files during this import
 					Translators.Add(FilePath, Translator);
 
-					// Move the nodes into our own node container. We do this because we must iterate to discover the volume node
-					// (as we have no guarantees about its NodeUid), and we don't want to do a full loop over our own NodeContainer
-					// that may have other Volume nodes and many more nodes overall.
-					//
-					// Also note the slight exploit: We can get non-const access to the translated nodes in this way, which we need
-					// in order to call InNodeContainer::Add
-					TempContainer->IterateNodes(
-						[&InNodeContainer, &VolumeNode](const FString& NodeUid, UInterchangeBaseNode* Node)
+					// Note the slight exploit: We can get non-const access to the translated nodes in this way, which we need
+					InNodeContainer.BreakableIterateNodesOfType<UInterchangeVolumeNode>(
+						[&InNodeContainer, &VolumeNode, &FilePath](const FString& NodeUid, UInterchangeVolumeNode* Node)
 						{
-							InNodeContainer.AddNode(Node);
-
-							if (UInterchangeVolumeNode* CastNode = Cast<UInterchangeVolumeNode>(Node))
+							if (NodeUid.Contains(FilePath))
 							{
-								if (VolumeNode == nullptr)
-								{
-									// Note that since we're not discovering new .vdbs, we expect exactly one UInterchangeVolumeNode to be generated
-									VolumeNode = CastNode;
-								}
-								else
-								{
-									UE_LOG(
-										LogUsd,
-										Warning,
-										TEXT("Found unexpected volume node '%s' (display label '%s')"),
-										*NodeUid,
-										*CastNode->GetDisplayLabel()
-									);
-								}
+								VolumeNode = Node;
+								return true;
 							}
+
+							return false;
 						}
 					);
 
 					if (VolumeNode)
-					{
-						// Remove any animation index that the OpenVDB translator may have set on this volume node,
-						// as we want to control that explicitly from here
-						TArray<int32> ExistingAnimationIndices;
-						VolumeNode->GetCustomFrameIndicesInAnimation(ExistingAnimationIndices);
-						for (const int32 ExistingIndex : ExistingAnimationIndices)
+					{						
+						// The USD shader graph, in case of a volume material, reference the OpenVDBAsset as a primvar
+						// In the MaterialX Translator we create a SparseVolumeTextureSampleParameter that references this 'primvar' name, the SparseVolumeTexture asset
+						VolumeNode->AddInt32Attribute(Primvar::Number, VolumePrimInfo.VolumeFieldNames.Num());
+						for (int32 IndexPrimvar = 0; IndexPrimvar < VolumePrimInfo.VolumeFieldNames.Num(); ++IndexPrimvar)
 						{
-							VolumeNode->RemoveCustomFrameIndexInAnimation(ExistingIndex);
+							VolumeNode->AddStringAttribute(Primvar::ShaderNodeSparseVolumeTextureSample + FString::FromInt(IndexPrimvar), VolumePrimInfo.VolumeFieldNames[IndexPrimvar]);
 						}
-
 						AnimationIDToVolumeNode.Add(AnimationID, VolumeNode);
 					}
 				}
@@ -2663,6 +4338,19 @@ namespace UE::InterchangeUsdTranslator::Private
 					continue;
 				}
 
+				// Remove any animation index that the OpenVDB translator (or a translation of another instance of this whole volume prim in the
+				// stage) may have set on this volume node, as we want to set the animation indices exclusively during this pass through VDBFilePaths
+				if (!ResetVolumeNodes.Contains(VolumeNode))
+				{
+					ResetVolumeNodes.Add(VolumeNode);
+
+					TArray<int32> ExistingAnimationIndices;
+					VolumeNode->GetCustomFrameIndicesInAnimation(ExistingAnimationIndices);
+					for (const int32 ExistingIndex : ExistingAnimationIndices)
+					{
+						VolumeNode->RemoveCustomFrameIndexInAnimation(ExistingIndex);
+					}
+				}
 				VolumeNode->AddCustomFrameIndexInAnimation(Index);
 
 				if (!FirstVolumeNode)
@@ -2686,6 +4374,45 @@ namespace UE::InterchangeUsdTranslator::Private
 			}
 		}
 
+		// In case of MaterialX context, the volume material will be created from a shader graph
+		if (TranslatorSettings && (TranslatorSettings->RenderContext == UnrealIdentifiers::MaterialXRenderContext))
+		{
+			UsdUtils::FUsdPrimMaterialAssignmentInfo Assignments = 
+				UsdUtils::GetPrimMaterialAssignments(InPrim, UsdUtils::GetDefaultTimeCode(), false, CachedMeshConversionOptions.RenderContext, CachedMeshConversionOptions.MaterialPurpose);
+
+			for (const UsdUtils::FUsdPrimMaterialSlot& Slot : Assignments.Slots)
+			{
+				FString SlotName = Slot.MaterialSource;
+
+				if (Slot.AssignmentType != UsdUtils::EPrimAssignmentType::MaterialPrim)
+				{
+					continue;
+				}
+
+				// MaterialSource here is the material prim path
+				UE::FUsdPrim MaterialPrim = UsdStage.GetPrimAtPath(UE::FSdfPath{ *Slot.MaterialSource });
+
+				// Go through a prototype in case this material is inside an instance proxy, as this needs to match up with
+				// the polygon group name we're going to add to our mesh description.
+				UE::FUsdPrim MaterialPrototypePrim = UsdUtils::GetPrototypePrim(MaterialPrim);
+				if (MaterialPrototypePrim != MaterialPrim)
+				{
+					SlotName = MaterialPrototypePrim.GetPrimPath().GetString();
+				}
+
+				OutMaterialInstanceUid = AddMaterialNode(MaterialPrototypePrim, TranslatorSettings, InNodeContainer, Slot.bMeshIsDoubleSided);
+
+				if (!OutMaterialInstanceUid.IsEmpty())
+				{
+					break;
+				}
+			}
+
+			if (!OutMaterialInstanceUid.IsEmpty())
+			{
+				return VolumeAssetNodeUids.Array();
+			}
+		}
 		// Setup a new material instance node for this volume, which will be used by the Heterogeneous Volume Actor we'll also
 		// spawn for this volume prim.
 		//
@@ -2762,6 +4489,91 @@ namespace UE::InterchangeUsdTranslator::Private
 		return VolumeAssetNodeUids.Array();
 	}
 
+	TOptional<FString> UInterchangeUSDTranslatorImpl::AddGroomNode(
+		const UE::FUsdPrim& Prim,
+		UInterchangeBaseNodeContainer& NodeContainer
+	)
+	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(UInterchangeUSDTranslatorImpl::AddGroomNode)
+
+		const FString PrimPath = UsdUtils::GetPrototypePrimPath(Prim).GetString();
+		const FString NodeUid = MakeNodeUid(GroomPrefix + PrimPath);
+		const FString NodeName(Prim.GetName().ToString());
+
+		// Check if Node already exist with this ID
+		if (const UInterchangeGroomNode* Node = Cast<UInterchangeGroomNode>(NodeContainer.GetNode(NodeUid)))
+		{
+			return NodeUid;
+		}
+
+		// Check if there's any actual groom data
+		FGroomAnimationInfo AnimInfo;
+		FHairDescription HairDescription;
+		if (!UsdToUnreal::ConvertGroomHierarchy(Prim, UsdUtils::GetEarliestTimeCode(), FTransform::Identity, HairDescription, &AnimInfo))
+		{
+			return {};
+		}
+
+		const double StageTimeCodesPerSecond = Prim.GetStage().GetTimeCodesPerSecond();
+		AnimInfo.SecondsPerFrame = static_cast<float>(1 / StageTimeCodesPerSecond);
+
+		const bool bIsValidGroomCache = AnimInfo.IsValid();
+
+		UInterchangeGroomNode* GroomNode = NewObject<UInterchangeGroomNode>(&NodeContainer);
+		NodeContainer.SetupNode(GroomNode, NodeUid, NodeName, EInterchangeNodeContainerType::TranslatedAsset);
+		GroomNode->SetAssetName(NodeName);
+		GroomNode->SetPayloadKey(PrimPath, bIsValidGroomCache ? EInterchangeGroomPayLoadType::ANIMATED : EInterchangeGroomPayLoadType::STATIC);
+
+		if (bIsValidGroomCache)
+		{
+			GroomNode->SetCustomNumFrames(AnimInfo.NumFrames);
+			GroomNode->SetCustomStartFrame(AnimInfo.StartFrame);
+			GroomNode->SetCustomEndFrame(AnimInfo.EndFrame);
+			GroomNode->SetCustomFrameRate(StageTimeCodesPerSecond);
+
+			static_assert((int)EGroomCacheAttributes::None == (int)EInterchangeGroomCacheAttributes::None);
+			static_assert((int)EGroomCacheAttributes::Position == (int)EInterchangeGroomCacheAttributes::Position);
+			static_assert((int)EGroomCacheAttributes::Width == (int)EInterchangeGroomCacheAttributes::Width);
+			static_assert((int)EGroomCacheAttributes::Color == (int)EInterchangeGroomCacheAttributes::Color);
+
+			GroomNode->SetCustomGroomCacheAttributes(static_cast<EInterchangeGroomCacheAttributes>(AnimInfo.Attributes));
+		}
+
+		return NodeUid;
+	}
+
+	FString UInterchangeUSDTranslatorImpl::AddSpatialAudioNode(
+		const UE::FUsdPrim& Prim,
+		UInterchangeBaseNodeContainer& NodeContainer
+	)
+	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(UInterchangeUSDTranslatorImpl::AddSpatialAudioNode)
+
+		const FString PrimPath = UsdUtils::GetPrototypePrimPath(Prim).GetString();
+		const FString NodeUid = MakeNodeUid(SpatialAudioPrefix + PrimPath);
+		const FString NodeName(Prim.GetName().ToString());
+
+		// Check if Node already exist with this ID
+		if (const UInterchangeAudioSoundWaveNode* Node = Cast<UInterchangeAudioSoundWaveNode>(NodeContainer.GetNode(NodeUid)))
+		{
+			return NodeUid;
+		}
+
+		UInterchangeAudioSoundWaveNode* SoundWaveNode = NewObject<UInterchangeAudioSoundWaveNode>(&NodeContainer);
+		NodeContainer.SetupNode(SoundWaveNode, NodeUid, NodeName, EInterchangeNodeContainerType::TranslatedAsset);
+		SoundWaveNode->SetAssetName(NodeName);
+		
+		static const FString FilePathToken = UsdToUnreal::ConvertToken(pxr::UsdMediaTokens->filePath);
+		UE::FUsdAttribute FilePathAttribute = Prim.GetAttribute(*FilePathToken);
+		const FString ResolvedAudioFilepath = UsdUtils::GetResolvedAssetPath(FilePathAttribute);
+		SoundWaveNode->SetPayloadKey(ResolvedAudioFilepath);
+
+		// TODO: @vjavdekar - Get all the attributes from the media spatial audio
+		// and add those to SoundWaveNode.
+
+		return NodeUid;
+	}
+
 	void AddTrackSetNode(UInterchangeUSDTranslatorImpl& Impl, UInterchangeBaseNodeContainer& NodeContainer)
 	{
 		// For now we only want a single track set (i.e. LevelSequence) per stage.
@@ -2773,7 +4585,7 @@ namespace UE::InterchangeUsdTranslator::Private
 		}
 
 		UE::FSdfLayer Layer = Impl.UsdStage.GetRootLayer();
-		const FString AnimTrackSetNodeUid = AnimationPrefix + Layer.GetIdentifier();
+		const FString AnimTrackSetNodeUid = MakeNodeUid(AnimationPrefix + Layer.GetIdentifier());
 		const FString AnimTrackSetNodeDisplayName = FPaths::GetBaseFilename(Layer.GetDisplayName());	// Strip extension
 
 		// We should only have one track set node per scene for now
@@ -2798,7 +4610,8 @@ namespace UE::InterchangeUsdTranslator::Private
 
 		const FString PrimPath = Prim.GetPrimPath().GetString();
 		const FString UniquePath = PrimPath + TEXT("\\") + UnrealIdentifiers::TransformPropertyName.ToString();
-		const FString AnimTrackNodeUid = AnimationTrackPrefix + UniquePath;
+		const FString AnimTrackNodeUid = MakeNodeUid(AnimationTrackPrefix + UniquePath);
+		const FString SceneNodeUid = MakeNodeUid(PrimPath);
 
 		const UInterchangeTransformAnimationTrackNode* ExistingNode = Cast<UInterchangeTransformAnimationTrackNode>(
 			NodeContainer.GetNode(AnimTrackNodeUid)
@@ -2810,7 +4623,7 @@ namespace UE::InterchangeUsdTranslator::Private
 
 		UInterchangeTransformAnimationTrackNode* TransformAnimTrackNode = NewObject<UInterchangeTransformAnimationTrackNode>(&NodeContainer);
 		NodeContainer.SetupNode(TransformAnimTrackNode, AnimTrackNodeUid, UniquePath, EInterchangeNodeContainerType::TranslatedAsset);
-		TransformAnimTrackNode->SetCustomActorDependencyUid(*PrimPath);
+		TransformAnimTrackNode->SetCustomActorDependencyUid(SceneNodeUid);
 		TransformAnimTrackNode->SetCustomAnimationPayloadKey(UniquePath, EInterchangeAnimationPayLoadType::CURVE);
 		TransformAnimTrackNode->SetCustomUsedChannels((int32)EMovieSceneTransformChannel::AllTransform);
 
@@ -2819,7 +4632,7 @@ namespace UE::InterchangeUsdTranslator::Private
 	}
 
 	void AddPropertyAnimationNode(
-		const FString& SceneNodeUid,
+		const FString& PrimPath,
 		const FString& UEPropertyName,
 		EInterchangePropertyTracks TrackType,
 		EInterchangeAnimationPayLoadType PayloadType,
@@ -2830,8 +4643,9 @@ namespace UE::InterchangeUsdTranslator::Private
 		// We don't use the USD attribute path here because we want one unique node per UE track name,
 		// so that if e.g. both "intensity" and "exposure" are animated we make a single track for
 		// the Intensity UE property
-		const FString UniquePath = SceneNodeUid + TEXT("\\") + UEPropertyName;
-		const FString AnimTrackNodeUid = AnimationTrackPrefix + UniquePath;
+		const FString PayloadKey = PrimPath + TEXT("\\") + UEPropertyName;
+		const FString SceneNodeUid = MakeNodeUid(PrimPath);
+		const FString AnimTrackNodeUid = MakeNodeUid(AnimationTrackPrefix + PayloadKey);
 
 		const UInterchangeAnimationTrackNode* ExistingNode = Cast<UInterchangeAnimationTrackNode>(NodeContainer.GetNode(AnimTrackNodeUid));
 		if (ExistingNode)
@@ -2840,10 +4654,10 @@ namespace UE::InterchangeUsdTranslator::Private
 		}
 
 		UInterchangeAnimationTrackNode* AnimTrackNode = NewObject<UInterchangeAnimationTrackNode>(&NodeContainer);
-		NodeContainer.SetupNode(AnimTrackNode, AnimTrackNodeUid, UniquePath, EInterchangeNodeContainerType::TranslatedAsset);
+		NodeContainer.SetupNode(AnimTrackNode, AnimTrackNodeUid, PayloadKey, EInterchangeNodeContainerType::TranslatedAsset);
 		AnimTrackNode->SetCustomActorDependencyUid(*SceneNodeUid);
 		AnimTrackNode->SetCustomPropertyTrack(TrackType);
-		AnimTrackNode->SetCustomAnimationPayloadKey(UniquePath, PayloadType);
+		AnimTrackNode->SetCustomAnimationPayloadKey(PayloadKey, PayloadType);
 
 		AddTrackSetNode(Impl, NodeContainer);
 		Impl.CurrentTrackSet->AddCustomAnimationTrackUid(AnimTrackNodeUid);
@@ -2897,7 +4711,7 @@ namespace UE::InterchangeUsdTranslator::Private
 	void AddVolumeSceneNodeAttributes(
 		const UE::FUsdPrim& Prim,
 		UInterchangeSceneNode* SceneNode,
-		TArray<FString> AssetNodeUids,
+		const TArray<FString>& AssetNodeUids,
 		const FString& VolumeMaterialInstanceUid,
 		bool bNeedsAnimationTrack,
 		UInterchangeUSDTranslatorImpl& Impl,
@@ -2910,14 +4724,14 @@ namespace UE::InterchangeUsdTranslator::Private
 		{
 			return;
 		}
-		const FString& SceneNodeUid = SceneNode->GetUniqueID();
+		const FString& PrimPath = Prim.GetPrimPath().GetString();
 
 		// Target the scene node from all the volume nodes to make it easy to find everything we need on the USD Pipeline
 		for (const FString& AssetNodeUid : AssetNodeUids)
 		{
 			if (const UInterchangeVolumeNode* VolumeNode = Cast<const UInterchangeVolumeNode>(NodeContainer.GetNode(AssetNodeUid)))
 			{
-				VolumeNode->AddTargetNodeUid(SceneNodeUid);
+				SceneNode->AddTargetNodeUid(AssetNodeUid);
 			}
 		}
 
@@ -2934,15 +4748,15 @@ namespace UE::InterchangeUsdTranslator::Private
 			const EInterchangePropertyTracks TrackType = EInterchangePropertyTracks::HeterogeneousVolumeFrame;
 			const static FName UEPropertyName = GET_MEMBER_NAME_CHECKED(UHeterogeneousVolumeComponent, Frame);
 
-			AddPropertyAnimationNode(SceneNodeUid, UEPropertyName.ToString(), TrackType, PayloadType, Impl, NodeContainer);
+			AddPropertyAnimationNode(PrimPath, UEPropertyName.ToString(), TrackType, PayloadType, Impl, NodeContainer);
 		}
 	}
 
 	const UInterchangeSkeletalAnimationTrackNode* AddSkeletalAnimationNode(
 		const UE::FUsdSkelSkeletonQuery& SkeletonQuery,
-		const TMap<FString, TPair<FString, int32>>& BoneToUidAndBoneIndex,
+		const TMap<FString, TPair<FString, int32>>& UsdBoneToUidAndUsdBoneIndex,
 		UInterchangeUSDTranslatorImpl& TranslatorImpl,
-		UInterchangeSceneNode& SkeletonPrimNode,
+		UInterchangeSceneNode& RootJointSceneNode,
 		UInterchangeBaseNodeContainer& NodeContainer,
 		const FTraversalInfo& Info
 	)
@@ -2968,10 +4782,10 @@ namespace UE::InterchangeUsdTranslator::Private
 		UE::FUsdStage Stage = SkeletonPrim.GetStage();
 
 		const FString SkelAnimationName = SkelAnimationPrim.GetName().ToString();
-		const FString SkelAnimationPrimPath = SkelAnimationPrim.GetPrimPath().GetString();
+		const FString SkelAnimationPrimPath = UsdUtils::GetPrototypePrimPath(SkelAnimationPrim).GetString();
 		const FString SkeletonPrimPath = SkeletonPrim.GetPrimPath().GetString();
 		const FString UniquePath = SkelAnimationPrimPath + TEXT("\\") + SkeletonPrimPath;
-		const FString NodeUid = AnimationTrackPrefix + UniquePath;
+		const FString NodeUid = MakeNodeUid(AnimationTrackPrefix + UniquePath);
 
 		const UInterchangeSkeletalAnimationTrackNode* ExistingNode = Cast<UInterchangeSkeletalAnimationTrackNode>(NodeContainer.GetNode(NodeUid));
 		if (ExistingNode)
@@ -2981,7 +4795,7 @@ namespace UE::InterchangeUsdTranslator::Private
 
 		UInterchangeSkeletalAnimationTrackNode* SkelAnimNode = NewObject<UInterchangeSkeletalAnimationTrackNode>(&NodeContainer);
 		NodeContainer.SetupNode(SkelAnimNode, NodeUid, SkelAnimationName, EInterchangeNodeContainerType::TranslatedAsset);
-		SkelAnimNode->SetCustomSkeletonNodeUid(SkeletonPrimNode.GetUniqueID());
+		SkelAnimNode->SetCustomSkeletonNodeUid(RootJointSceneNode.GetUniqueID());
 
 		// TODO: Uncomment this whenever Interchange supports skeletal animation sections, because
 		// currently it seems that InterchangeLevelSequenceFactory.cpp doesn't even have the string "skel" anywhere.
@@ -3028,16 +4842,16 @@ namespace UE::InterchangeUsdTranslator::Private
 		TArray<FString> UsdJointOrder = AnimQuery.GetJointOrder();
 		for (const FString& FullAnimatedBoneName : UsdJointOrder)
 		{
-			const TPair<FString, int32>* FoundPair = BoneToUidAndBoneIndex.Find(FullAnimatedBoneName);
+			const TPair<FString, int32>* FoundPair = UsdBoneToUidAndUsdBoneIndex.Find(FullAnimatedBoneName);
 			if (!FoundPair)
 			{
 				continue;
 			}
 
 			const FString& BoneSceneNodeUid = FoundPair->Key;
-			int32 SkeletonOrderBoneIndex = FoundPair->Value;
+			int32 UsdSkeletonOrderBoneIndex = FoundPair->Value;
 
-			const FString BoneAnimPayloadKey = SkeletonPrimPath + TEXT("\\") + LexToString(SkeletonOrderBoneIndex);
+			const FString BoneAnimPayloadKey = SkeletonPrimPath + TEXT("\\") + LexToString(UsdSkeletonOrderBoneIndex);
 
 			// When retrieving the payload later, We'll need that bone's index within the Skeleton prim to index into the
 			// InUsdSkeletonQuery.ComputeJointLocalTransforms() results.
@@ -3082,7 +4896,7 @@ namespace UE::InterchangeUsdTranslator::Private
 				{
 					continue;
 				}
-				const FString MeshPrimPath = Prim.GetPrimPath().GetString();
+				const FString MeshPrimPath = UsdUtils::GetPrototypePrimPath(Prim).GetString();
 
 				TArray<FString> BlendShapeChannels;
 				bool bInnerSucces = SkinningTarget.GetBlendShapeOrder(BlendShapeChannels);
@@ -3149,9 +4963,8 @@ namespace UE::InterchangeUsdTranslator::Private
 		return SkelAnimNode;
 	}
 
-	void AddSkeletonNodes(
+	void UInterchangeUSDTranslatorImpl::AddSkeletonNodes(
 		const UE::FUsdPrim& Prim,
-		UInterchangeUSDTranslatorImpl& TranslatorImpl,
 		UInterchangeSceneNode& SkeletonPrimNode,
 		UInterchangeBaseNodeContainer& NodeContainer,
 		FTraversalInfo& Info
@@ -3168,19 +4981,11 @@ namespace UE::InterchangeUsdTranslator::Private
 		// By the time we get here we've already emitted a scene node for the skeleton prim itself, so we just
 		// need to emit a node hierarchy that mirrors the joints.
 
-		// Make the prim node into an Interchange joint/bone itself. By doing this we solve three issues:
-		//  - It becomes easy to identify our SkeletonDependencyUid when parsing Mesh nodes: It's just the skeleton prim path
-		//    (as opposed to having to target the translated node of the first root joint of the skeleton);
-		//  - We automatically handle USD skeletons with multiple root bones: We'll only ever have one "true"
-		//    root bone anyway: The SkeletonPrimNode itself;
-		//  - If a skeleton has no bones at all somehow, we'll still make one "bone" for it (this node).
-		SkeletonPrimNode.AddSpecializedType(UE::Interchange::FSceneNodeStaticData::GetJointSpecializeTypeString());
-
 		constexpr bool bResetCache = false;
 		SkeletonPrimNode.SetCustomBindPoseLocalTransform(&NodeContainer, FTransform::Identity, bResetCache);
 		SkeletonPrimNode.SetCustomTimeZeroLocalTransform(&NodeContainer, FTransform::Identity, bResetCache);
 
-		const FString SkeletonPrimNodeUid = SkeletonPrimNode.GetUniqueID();
+		const FString SkeletonPrimPath = Prim.GetPrimPath().GetString();
 
 #if WITH_EDITOR
 		// Convert the skeleton bones/joints into ConvertedData
@@ -3189,34 +4994,97 @@ namespace UE::InterchangeUsdTranslator::Private
 		const bool bEnsureSingleRootBone = false;
 		UsdToUnreal::FUsdSkeletonData ConvertedData;
 		const bool bSuccess = UsdToUnreal::ConvertSkeleton(SkelQuery, ConvertedData, bEnsureAtLeastOneBone, bEnsureSingleRootBone);
-		if (!bSuccess)
+		if (!bSuccess || ConvertedData.Bones.Num() == 0)
 		{
 			return;
+		}
+
+		// If we have multiple root bones, we need to add a single "true" root bone here, and then just add all the
+		// input root bones as children. We need to make sure our root bone has a unique name, but once that is done things
+		// should work out fine (including offsetting the vertex bone influence indices) because Interchange will compare these
+		// bone names with the bone names we return from GetSkeletalMeshPayloadData() and remap the indices by name
+		bool bHadMultipleRootBones = false;
+		{
+			TArray<int32> RootBoneIndices;
+			for (int32 BoneIndex = 0; BoneIndex < ConvertedData.Bones.Num(); ++BoneIndex)
+			{
+				const UsdToUnreal::FUsdSkeletonData::FBone& Bone = ConvertedData.Bones[BoneIndex];
+				if (Bone.ParentIndex == INDEX_NONE)
+				{
+					RootBoneIndices.Add(BoneIndex); 
+				}
+			}
+
+			if (RootBoneIndices.Num() > 1)
+			{
+				bHadMultipleRootBones = true;
+
+				UsdToUnreal::FUsdSkeletonData::FBone TrueRoot;
+				TrueRoot.Name = UE::Interchange::USD::RootBoneUidSuffix;
+
+				TrueRoot.ChildIndices = RootBoneIndices;
+				ConvertedData.Bones.Insert(TrueRoot, 0);
+
+				// This will also patch up our TrueRoot bone, which is great as it fixes
+				// up its ChildIndices too
+				for (UsdToUnreal::FUsdSkeletonData::FBone& Bone : ConvertedData.Bones)
+				{
+					Bone.ParentIndex += 1;
+					for (int32& ChildIndex : Bone.ChildIndices)
+					{
+						ChildIndex += 1;
+					}
+				}
+
+				// We need to fixup the true root's parentindex here though
+				ConvertedData.Bones[0].ParentIndex = INDEX_NONE;
+			}
 		}
 
 		// Maps from the USD-style full bone name (e.g. "shoulder/elbow/hand") to the Uid we used for
 		// the corresponding scene node, and the bone's index on the skeleton's joint order.
 		// We'll need this to parse skeletal animations, if any
-		TMap<FString, TPair<FString, int32>> BoneToUidAndBoneIndex;
+		TMap<FString, TPair<FString, int32>> UsdBoneToUidAndUsdBoneIndex;
+		UInterchangeSceneNode* RootBoneSceneNode = nullptr;
 
 		// Recursively traverse ConvertedData spawning the joint translated nodes
 		TFunction<void(int32, UInterchangeSceneNode&, const FString&)> RecursiveTraverseBones = nullptr;
 		RecursiveTraverseBones = [&RecursiveTraverseBones,
-								  &BoneToUidAndBoneIndex,
-								  &SkeletonPrimNodeUid,
+								  &UsdBoneToUidAndUsdBoneIndex,
+								  &SkeletonPrimPath,
 								  &ConvertedData,
-								  &NodeContainer	//
-		](int32 BoneIndex, UInterchangeSceneNode& ParentNode, const FString& BonePath)
+								  &NodeContainer,
+								  &RootBoneSceneNode,
+								  bHadMultipleRootBones
+		](int32 BoneIndex, UInterchangeSceneNode& ParentNode, const FString& UsdBonePath)
 		{
 			const UsdToUnreal::FUsdSkeletonData::FBone& Bone = ConvertedData.Bones[BoneIndex];
 
-			// Reconcatenate a full "bone path" here for uniqueness, because Bone.Name is just the name of this
-			// single bone/joint itself (e.g. "Elbow")
-			const FString ConcatBonePath = (BonePath.IsEmpty() ? TEXT("") : (BonePath + TEXT("/"))) + Bone.Name;
+			const bool bIsRootBone = BoneIndex == 0;
 
-			// Putting the BonePrefix here avoids the pathological case where the user has skeleton child prims
-			// with names that match the joint names
-			const FString BoneNodeUid = SkeletonPrimNodeUid + BonePrefix + ConcatBonePath;
+			// Name of the individual bone, as-is from USD. Our "true root" becomes just "" here, as it doesn't exist in USD
+			const FString UsdBoneName = (bIsRootBone && bHadMultipleRootBones) ? TEXT("") : Bone.Name;
+
+			// Concatenate a full "bone path" here for uniqueness
+			// This now matches USD bone paths (e.g. "shoulder/elbow/hand")
+			const FString ConcatUsdBonePath = UsdBonePath.IsEmpty() ? UsdBoneName : UsdBonePath + TEXT("/") + UsdBoneName;
+
+			// Append our "true root" bone if we have one (e.g. shoulder/elbow/hand -> Root/shoulder/elbow/hand)
+			const FString FullConcatUsdBonePath = (bHadMultipleRootBones)
+				? RootBoneUidSuffix + (bIsRootBone ? TEXT("") : TEXT("/") + ConcatUsdBonePath)
+				: ConcatUsdBonePath;
+
+			// The UID for a root bone (whether "true root" or not) is always \Bone\<SkeletonPrimPath>/RootBoneUidSuffix (e.g. "\Bone\<SkeletonPrimPath>/Root")
+			// given our call to MakeRootBoneNodeUid().
+			// For any other bone, it becomes \Bone\<SkeletonPrimPath>/FullConcat (e.g. "\Bone\<SkeletonPrimPath>/<UsdRootBoneName>/Elbow/Hand")
+			//
+			// Note that this may look slightly odd for non-multiple-root-bone cases, because the root bone UID will be e.g. "\Bone\<SkeletonPrimPath>/Root", and its
+			// immediate child's will be "\Bone\<SkeletonPrimPath>/<UsdRootBoneName>/Elbow", so *not* "\Bone\<SkeletonPrimPath>/Root/Elbow".
+			// This simply because it's the easiest to manipulate/construct here, but either would have worked: These are just UIDs after all.
+			// The display labels are still just sensible bone names
+			const FString BoneNodeUid = bIsRootBone
+				? MakeRootBoneNodeUid(SkeletonPrimPath)
+				: MakeBoneNodeUid(SkeletonPrimPath, FullConcatUsdBonePath);
 
 			UInterchangeSceneNode* BoneNode = NewObject<UInterchangeSceneNode>(&NodeContainer);
 			NodeContainer.SetupNode(BoneNode, BoneNodeUid, Bone.Name, EInterchangeNodeContainerType::TranslatedScene, ParentNode.GetUniqueID());
@@ -3231,60 +5099,83 @@ namespace UE::InterchangeUsdTranslator::Private
 			BoneNode->SetCustomTimeZeroLocalTransform(&NodeContainer, Bone.LocalBindTransform, bResetCache);
 			BoneNode->SetCustomLocalTransform(&NodeContainer, Bone.LocalBindTransform, bResetCache);
 
-			BoneToUidAndBoneIndex.Add(ConcatBonePath, {BoneNodeUid, BoneIndex});
+			// These will be used to index into the baked transforms from USD, so we have to pretend our "true root" bone doesn't exist,
+			// if we added one
+			const int32 UsdBoneIndex = bHadMultipleRootBones ? BoneIndex - 1 : BoneIndex;
+
+			UsdBoneToUidAndUsdBoneIndex.Add(ConcatUsdBonePath, {BoneNodeUid, UsdBoneIndex});
+			if (bIsRootBone)
+			{
+				RootBoneSceneNode = BoneNode;
+			}
 
 			for (int32 ChildIndex : Bone.ChildIndices)
 			{
-				RecursiveTraverseBones(ChildIndex, *BoneNode, ConcatBonePath);
+				RecursiveTraverseBones(ChildIndex, *BoneNode, ConcatUsdBonePath);
 			}
 		};
 
-		// Start traversing from the root bones (we may have more than one, so check them all)
-		TSet<FString> UsedBoneNames;
-		for (int32 BoneIndex = 0; BoneIndex < ConvertedData.Bones.Num(); ++BoneIndex)
+		// Start traversing from the root bone (at this point we know we have exactly one)
 		{
-			const UsdToUnreal::FUsdSkeletonData::FBone& Bone = ConvertedData.Bones[BoneIndex];
-			UsedBoneNames.Add(Bone.Name);
-
-			if (Bone.ParentIndex == INDEX_NONE)
-			{
-				const FString BonePathRoot = TEXT("");
-				RecursiveTraverseBones(BoneIndex, SkeletonPrimNode, BonePathRoot);
-			}
+			const FString BonePathRoot = TEXT("");
+			const int32 BoneIndex = 0;
+			RecursiveTraverseBones(BoneIndex, SkeletonPrimNode, BonePathRoot);
+		}
+		if (!RootBoneSceneNode)
+		{
+			return;
 		}
 
 		// Interchange will abort parsing skeletons that don't have unique names for each bone. If the user has that
 		// on their actual skeleton, then that's just invalid data and we can just let it fail and emit the error message.
-		// However, we don't want to end up with duplicate bone names and fail to parse when the duplicate "bone" is due to
-		// how we actually use the Skeleton prim itself as the root, as that's our little "trick". In this case, here we
-		// just change the display text of the skeleton prim itself to be unique (which is used for the bone name)
-		const FString SkeletonPrimName = SkeletonPrimNode.GetDisplayLabel();
-		FString NewSkeletonPrimName = UsdUnreal::ObjectUtils::GetUniqueName(SkeletonPrimName, UsedBoneNames);
-		if (NewSkeletonPrimName != SkeletonPrimName)
+		// However, we don't want to end up with duplicate bone names and fail to parse when the duplicate bone is due to
+		// our extra true root bone... In this case, here we just change the display label of that node itself to be unique
+		// (which is used for the bone name)
+		if (bHadMultipleRootBones && RootBoneSceneNode)
 		{
-			SkeletonPrimNode.SetDisplayLabel(NewSkeletonPrimName);
+			TSet<FString> UsedBoneNames;
+			for (int32 BoneIndex = 1; BoneIndex < ConvertedData.Bones.Num(); ++BoneIndex)
+			{
+				const UsdToUnreal::FUsdSkeletonData::FBone& Bone = ConvertedData.Bones[BoneIndex];
+				UsedBoneNames.Add(Bone.Name);
+			}
+
+			FString NewSkeletonPrimName = UsdUnreal::ObjectUtils::GetUniqueName(UE::Interchange::USD::RootBoneUidSuffix, UsedBoneNames);
+			if (NewSkeletonPrimName != UE::Interchange::USD::RootBoneUidSuffix)
+			{
+				const FString RootBoneUid = MakeRootBoneNodeUid(SkeletonPrimPath);
+				RootBoneSceneNode->SetDisplayLabel(NewSkeletonPrimName);
+			}
 		}
 
 		// Handle SkelAnimation prims, if we have any bound for this Skeleton
 		const UInterchangeSkeletalAnimationTrackNode* SkelAnimNode = AddSkeletalAnimationNode(
 			SkelQuery,
-			BoneToUidAndBoneIndex,
-			TranslatorImpl,
-			SkeletonPrimNode,
+			UsdBoneToUidAndUsdBoneIndex,
+			*this,
+			*RootBoneSceneNode,
 			NodeContainer,
 			Info
 		);
 		if (SkelAnimNode)
 		{
-			SkeletonPrimNode.SetCustomAnimationAssetUidToPlay(SkelAnimNode->GetUniqueID());
+			RootBoneSceneNode->SetCustomAnimationAssetUidToPlay(SkelAnimNode->GetUniqueID());
 		}
 
 		// Cache our joint names in order, as this is needed when generating skeletal mesh payloads
-		Info.SkelJointNames = MakeShared<TArray<FString>>();
-		Info.SkelJointNames->Reserve(ConvertedData.Bones.Num());
+		Info.SkelJointUsdNames = MakeShared<TArray<FString>>();
+		Info.SkelJointUsdNames->Reserve(ConvertedData.Bones.Num());
 		for (const UsdToUnreal::FUsdSkeletonData::FBone& Bone : ConvertedData.Bones)
 		{
-			Info.SkelJointNames->Add(Bone.Name);
+			// The joint names that the skeletal mesh payload needs to retrieve should match exactly the USD bone
+			// structure (and so correspond to the vertex bone influence indices). We really don't want our extra
+			// "true root" bone to show up in there, or else we will mislead Interchange
+			if (bHadMultipleRootBones && Bone.ParentIndex == INDEX_NONE)
+			{
+				continue;
+			}
+
+			Info.SkelJointUsdNames->Add(Bone.Name);
 		}
 
 		// Prefer flagging the Skeleton prim itself as the BoundSkeletonPrimPath at this point in the hierarchy, even
@@ -3301,120 +5192,16 @@ namespace UE::InterchangeUsdTranslator::Private
 		}
 
 		{
-			FWriteScopeLock ScopedInfoWriteLock{TranslatorImpl.CachedTraversalInfoLock};
-			TranslatorImpl.NodeUidToCachedTraversalInfo.Add(SkeletonPrimNodeUid, Info);
+			// Cache the skeleton global transform, because if we need to bake our skeletal mesh later then we'll need to use this
+			// and it's awkward to have Interchange provide this to us natively, as the "skeleton prim node" here, which corresponds
+			// to the "first scene node parent of the root joint transform" doesn't really mean anything for the other formats...
+			const FTransform GlobalOffsetTransform;
+			SkeletonPrimNode.GetCustomGlobalTransform(&NodeContainer, GlobalOffsetTransform, Info.SceneGlobalTransform);
+
+			FWriteScopeLock ScopedInfoWriteLock{CachedTraversalInfoLock};
+			NodeUidToCachedTraversalInfo.Add(SkeletonPrimNode.GetUniqueID(), Info);
 		}
 #endif	  // WITH_EDITOR
-	}
-
-	template<typename T>
-	void TranslateAttribute(const UE::FUsdAttribute& Attr, const FString& AttrName, UInterchangeSceneNode* Node)
-	{
-		T Value;
-		if (Attr.Get<T>(Value))	   // Always check for an opinion on the default time code
-		{
-			TOptional<FString> PayloadKey;
-			UInterchangeUserDefinedAttributesAPI::CreateUserDefinedAttribute(Node, AttrName, Value, PayloadKey);
-		}
-	};
-
-	void TranslateAttributes(const UE::FUsdPrim& Prim, UInterchangeSceneNode* Node, const FString& AllowedAttributeRegex)
-	{
-		TRACE_CPUPROFILER_EVENT_SCOPE(TranslateAttributes)
-
-		FRegexPattern RegexPattern{AllowedAttributeRegex};
-
-		for (const UE::FUsdAttribute& Attr : Prim.GetAttributes())
-		{
-			if (!Attr.HasAuthoredValue())
-			{
-				continue;
-			}
-
-			const FString AttrName = Attr.GetName().ToString();
-
-			FRegexMatcher RegexMatcher{RegexPattern, AttrName};
-			if (!RegexMatcher.FindNext())
-			{
-				continue;
-			}
-
-			// Note: We could have used Cpp type names here instead of the value type token, but doing the
-			// latter lets us handle the color types as FLinearColor, which is probably more useful
-			// References:
-			// - https://openusd.org/docs/api/_usd__page__datatypes.html
-			// - EAttributeTypes declaration
-			// - Engine/Source/Runtime/Interchange/Core/Private/Tests/StorageTest.cpp
-			// clang-format off
-			using TranslationFunc = TFunction<void(const UE::FUsdAttribute&, const FString&, UInterchangeSceneNode*)>;
-			static TMap<FName, TranslationFunc> TranslationFuncs = {
-				{TEXT("bool"),  		TranslateAttribute<bool>},
-
-				{TEXT("uchar"), 		TranslateAttribute<uint8>},
-				{TEXT("uchar[]"), 		TranslateAttribute<TArray<uint8>>},
-				{TEXT("int"), 			TranslateAttribute<int32>},
-				{TEXT("uint"), 			TranslateAttribute<uint32>},
-				{TEXT("int64"), 		TranslateAttribute<int64>},
-				{TEXT("uint64"), 		TranslateAttribute<uint64>},
-
-				{TEXT("half"),	 		TranslateAttribute<FFloat16>},
-				{TEXT("float"), 		TranslateAttribute<float>},
-				{TEXT("double"), 		TranslateAttribute<double>},
-				{TEXT("timecode"), 		TranslateAttribute<double>},
-
-				{TEXT("string"), 		TranslateAttribute<FString>},
-				{TEXT("token"), 		TranslateAttribute<FString>},
-				{TEXT("asset"), 		TranslateAttribute<FString>},
-
-				{TEXT("matrix2d"), 		TranslateAttribute<FMatrix44d>}, // Interchange only supports 4x4 matrices
-				{TEXT("matrix3d"), 		TranslateAttribute<FMatrix44d>},
-				{TEXT("matrix4d"), 		TranslateAttribute<FMatrix44d>},
-				{TEXT("frame4d"), 		TranslateAttribute<FMatrix44d>},
-
-				{TEXT("quath"), 		TranslateAttribute<FQuat4f>}, // No analogue type for Quat of halfs
-				{TEXT("quatf"), 		TranslateAttribute<FQuat4f>},
-				{TEXT("quatd"), 		TranslateAttribute<FQuat4d>},
-
-				{TEXT("half2"), 		TranslateAttribute<FVector2DHalf>},
-				{TEXT("float2"), 		TranslateAttribute<FVector2f>},
-				{TEXT("double2"), 		TranslateAttribute<FVector2d>},
-				{TEXT("int2"), 			TranslateAttribute<FIntPoint>},
-
-				{TEXT("half3"), 		TranslateAttribute<FVector3f>}, // There is no FVector3DHalf
-				{TEXT("point3h"), 		TranslateAttribute<FVector3f>},
-				{TEXT("normal3h"), 		TranslateAttribute<FVector3f>},
-				{TEXT("vector3h"), 		TranslateAttribute<FVector3f>},
-				{TEXT("color3h"), 		TranslateAttribute<FLinearColor>},
-
-				{TEXT("float3"), 		TranslateAttribute<FVector3f>},
-				{TEXT("point3f"), 		TranslateAttribute<FVector3f>},
-				{TEXT("normal3f"), 		TranslateAttribute<FVector3f>},
-				{TEXT("vector3f"), 		TranslateAttribute<FVector3f>},
-				{TEXT("color3f"), 		TranslateAttribute<FLinearColor>},
-
-				{TEXT("double3"), 		TranslateAttribute<FVector3d>},
-				{TEXT("point3d"), 		TranslateAttribute<FVector3d>},
-				{TEXT("normal3d"), 		TranslateAttribute<FVector3d>},
-				{TEXT("vector3d"), 		TranslateAttribute<FVector3d>},
-				{TEXT("color3d"), 		TranslateAttribute<FLinearColor>},
-
-				{TEXT("int3"), 			TranslateAttribute<FIntVector>},
-
-				{TEXT("half4"), 		TranslateAttribute<FVector4f>}, // There is no FVector4DHalf
-				{TEXT("float4"), 		TranslateAttribute<FVector4f>},
-				{TEXT("double4"), 		TranslateAttribute<FVector4d>},
-				{TEXT("int4"), 			TranslateAttribute<FIntRect>},
-				{TEXT("color4h"), 		TranslateAttribute<FLinearColor>},
-				{TEXT("color4f"), 		TranslateAttribute<FLinearColor>},
-				{TEXT("color4d"), 		TranslateAttribute<FLinearColor>},
-			};
-			// clang-format on
-
-			if (TranslationFunc Func = TranslationFuncs.FindRef(Attr.GetTypeName()))
-			{
-				Func(Attr, AttrName, Node);
-			}
-		}
 	}
 
 	void Traverse(
@@ -3427,13 +5214,24 @@ namespace UE::InterchangeUsdTranslator::Private
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(Traverse)
 
-		const FString SceneNodeUid = Prim.GetPrimPath().GetString();
-		const FString DisplayLabel(Prim.GetName().ToString());
 		const FName TypeName = Prim.GetTypeName();
+		const FString SceneNodeUid = MakeNodeUid(Prim.GetPrimPath().GetString());
+		FString DisplayLabel;
+		if (Prim.IsPseudoRoot())
+		{
+			DisplayLabel = Prim.GetStage().GetRootLayer().GetDisplayName();
+		}
+		else
+		{
+			DisplayLabel = Prim.HasAuthoredDisplayName() ? Prim.GetDisplayName() : Prim.GetName().ToString();
+		}
 
 		// Do this before generating other nodes as they may need the updated info
 		Info.UpdateWithCurrentPrim(Prim);
 
+		// TODO: Maybe refactor this function to create the scene node first, and then pass it into the AddXNode functions?
+		// That way they can assign their assets to the scene nodes however they want to, an we don't have to store these
+		// random return types here
 		FString VolumeMaterialInstanceUid;
 		bool bNeedsVolumeTrack = false;
 
@@ -3465,13 +5263,23 @@ namespace UE::InterchangeUsdTranslator::Private
 		}
 		else if (Prim.IsA(TEXT("Volume")))
 		{
-			AssetNodeUids = TranslatorImpl.AddVolumeNodes(Prim, NodeContainer, VolumeMaterialInstanceUid, bNeedsVolumeTrack);
+			AssetNodeUids = TranslatorImpl.AddVolumeNodes(Prim, TranslatorSettings, NodeContainer, VolumeMaterialInstanceUid, bNeedsVolumeTrack);
 		}
-		else
+		else if ((Prim.IsA(TEXT("BasisCurves")) || Prim.IsA(TEXT("Xform"))) && Prim.HasAPI(TEXT("GroomAPI")))
 		{
-			const static TSet<FName> KnownUnsupported = {TEXT("SpatialAudio"), TEXT("PointInstancer"), TEXT("BasisCurves")};
-
-			if (KnownUnsupported.Contains(TypeName))
+			TOptional<FString> AssetNodeUid = TranslatorImpl.AddGroomNode(Prim, NodeContainer);
+			if (AssetNodeUid.IsSet())
+			{
+				AssetNodeUids = {*AssetNodeUid};
+			}
+		}
+		else if (Prim.IsA(TEXT("SpatialAudio")))
+		{
+			if (GInterchangeEnableUSDAudioImport)
+			{
+				AssetNodeUids = { TranslatorImpl.AddSpatialAudioNode(Prim, NodeContainer) };
+			}
+			else
 			{
 				UInterchangeResultWarning_Generic* Message = TranslatorImpl.ResultsContainer->Add<UInterchangeResultWarning_Generic>();
 				Message->SourceAssetName = TranslatorImpl.UsdStage.GetRootLayer().GetRealPath();
@@ -3481,6 +5289,19 @@ namespace UE::InterchangeUsdTranslator::Private
 					FText::FromName(TypeName)
 				);
 			}
+		}
+
+		if (Prim.IsA(TEXT("Gprim")) && Prim.GetParent().IsA(TEXT("Gprim")))
+		{
+			UInterchangeResultWarning_Generic* Message = TranslatorImpl.ResultsContainer->Add<UInterchangeResultWarning_Generic>();
+			Message->SourceAssetName = TranslatorImpl.UsdStage.GetRootLayer().GetRealPath();
+			Message->Text = FText::Format(
+				LOCTEXT(
+					"NestedGprims",
+					"Prim '{0}' is a Gprim child of another Gprim. This configuration is not recommended or supported very well, and may lead to unexpected results."
+				),
+				FText::FromString(Prim.GetPrimPath().GetString())
+			);
 		}
 
 		// Only prims that require rendering (and have a renderable parent) get a scene node.
@@ -3500,29 +5321,7 @@ namespace UE::InterchangeUsdTranslator::Private
 		UInterchangeSceneNode* SceneNode = nullptr;
 		if (bNeedsSceneNode)
 		{
-			SceneNode = NewObject<UInterchangeSceneNode>(&NodeContainer);
-			NodeContainer.SetupNode(SceneNode, SceneNodeUid, DisplayLabel, EInterchangeNodeContainerType::TranslatedScene, Info.ParentNode ? Info.ParentNode->GetUniqueID() : TEXT(""));
-
-			// Store our purpose here to be filtered on the pipeline
-			const EUsdPurpose PrimPurpose = IUsdPrim::GetPurpose(Prim);
-			if (PrimPurpose != EUsdPurpose::Default)
-			{
-				SceneNode->AddInt32Attribute(UE::Interchange::USD::GeometryPurposeIdentifier, (int32)PrimPurpose);
-			}
-
-			// Store our prim kind as well, if we have any (this becomes the empty string if the prim has no authored kind)
-			const FString KindString = UsdToUnreal::ConvertToken(IUsdPrim::GetKind(Prim));
-			if (!KindString.IsEmpty())
-			{
-				const FString UserDefinedAttributeName = TEXT("kind");
-				TOptional<FString> PayloadKey;
-				UInterchangeUserDefinedAttributesAPI::CreateUserDefinedAttribute(SceneNode, UserDefinedAttributeName, KindString, PayloadKey);
-			}
-
-			if (TranslatorSettings->bTranslatePrimAttributes)
-			{
-				TranslateAttributes(Prim, SceneNode, TranslatorSettings->AttributeRegexFilter);
-			}
+			SceneNode = CreateSceneNode(Prim, TranslatorSettings, NodeContainer, SceneNodeUid, DisplayLabel, Info.ParentNode ? Info.ParentNode->GetUniqueID() : TEXT(""));
 
 			// If we're an Xformable, get our transform.
 			// All SceneNodes should have their LocalTransform set though.
@@ -3546,20 +5345,29 @@ namespace UE::InterchangeUsdTranslator::Private
 				SceneNode->SetCustomActorVisibility(Info.bVisible);
 			}
 
+			// Connect scene node and primary asset node
+			if (AssetNodeUids.Num() != 0)
+			{
+				SceneNode->SetCustomAssetInstanceUid(AssetNodeUids[0]);
+			}
+
 			if (Info.bIsLODContainer)
 			{
 				TranslatorImpl.AddLODMeshNodes(Prim, NodeContainer, *SceneNode, TranslatorSettings, Info);
 			}
 
-			if (Info.bInsideLOD && Prim.IsA(TEXT("Mesh")))
+			if (Info.bInsideLOD && Prim.IsA(TEXT("Mesh")) && GetLODIndexFromName(SceneNode->GetDisplayLabel()) != INDEX_NONE)
 			{
-				TranslatorImpl.CurrentLODSceneNodes.Add(SceneNode);
+				UInterchangeSceneNode* ParentSceneNode = Cast<UInterchangeSceneNode>(Info.ParentNode);
+				ensure(ParentSceneNode);
+
+				TranslatorImpl.LODVariantSetNodeToLodMeshNodes.FindOrAdd(ParentSceneNode).Add(SceneNode);
 			}
 
 			// Skeleton joints are separate scene nodes in Interchange, so we need to emit that node hierarchy now
 			if (Prim.IsA(TEXT("Skeleton")))
 			{
-				AddSkeletonNodes(Prim, TranslatorImpl, *SceneNode, NodeContainer, Info);
+				TranslatorImpl.AddSkeletonNodes(Prim, *SceneNode, NodeContainer, Info);
 			}
 
 			if (Prim.IsA(TEXT("Volume")))
@@ -3575,10 +5383,29 @@ namespace UE::InterchangeUsdTranslator::Private
 				);
 			}
 
-			// Connect scene node and primary asset node
-			if (AssetNodeUids.Num() != 0)
+			// Set component material overrides
+			//
+			// For now we only need material overrides in case of USD instanceables.
+			//
+			// TODO: While the USD translator and pipeline's side of this should be working, material overrides don't quite work just yet,
+			// as ActorHelper::ApplySlotMaterialDependencies (the thing responsible for setting material overrides on the actor components)
+			// will try to set these overrides according to slot name, while we always just place the (mesh's) material path itself as the
+			// slot name... We need some different mechanism for setting slot name (maybe a translator/pipeline setting to just use the
+			// GeomSubset prim name, or the slot index?) that can also work for setting material overrides. Also, see FixMaterialSlotNames()
+			if (Prim.IsA(TEXT("Mesh")) && (Prim.IsInstance() || Prim.IsInstanceProxy()))
 			{
-				SceneNode->SetCustomAssetInstanceUid(AssetNodeUids[0]);
+				// This is in charge of picking up on collection-based material assignments, as we'll use the instance proxy prim here
+				const double TimeCode = UsdUtils::GetDefaultTimeCode();
+				const bool bProvideMaterialIndices = false;
+				UsdUtils::FUsdPrimMaterialAssignmentInfo InstanceAssignments = UsdUtils::GetPrimMaterialAssignments(
+					Prim,
+					TimeCode,
+					bProvideMaterialIndices,
+					TranslatorImpl.CachedMeshConversionOptions.RenderContext,
+					TranslatorImpl.CachedMeshConversionOptions.MaterialPurpose
+				);
+
+				TranslatorImpl.SetSlotMaterialDependencies(SceneNode, InstanceAssignments, TranslatorSettings, NodeContainer);
 			}
 
 			// Add animation tracks
@@ -3596,9 +5423,21 @@ namespace UE::InterchangeUsdTranslator::Private
 		{
 			Info.ParentNode = SceneNode;
 
-			for (const FUsdPrim& ChildPrim : CheckLodAPIAndGetChildren(Prim, SceneNode))
+			if (Prim.HasAPI(TEXT("NaniteAssemblyRootAPI")))
 			{
-				Traverse(ChildPrim, TranslatorImpl, NodeContainer, TranslatorSettings, Info);
+				TranslatorImpl.AddNaniteAssemblyHierarchy(Prim, TranslatorSettings, NodeContainer, SceneNode, Info);
+			}
+			else if (Prim.IsA(TEXT("PointInstancer")))
+			{
+				FISMComponentTraversalHelper ISMComponentTraversalHelper(TranslatorImpl, NodeContainer, TranslatorSettings, SceneNode);
+				ISMComponentTraversalHelper.TraversePointInstancerHierarchy(Prim, Info, FTransform());
+			}
+			else
+			{
+				for (const FUsdPrim& ChildPrim : CheckLodAPIAndGetChildren(Prim, SceneNode))
+				{
+					Traverse(ChildPrim, TranslatorImpl, NodeContainer, TranslatorSettings, Info);
+				}
 			}
 		}
 
@@ -3610,11 +5449,218 @@ namespace UE::InterchangeUsdTranslator::Private
 		}
 	}
 
+	TArray<UE::Interchange::FNaniteAssemblyDescription::FBoneInfluence> CreateBoneInfluences(
+		const TArray<int32>& JointIndices, 
+		const TArray<float>& JointWeights)
+	{
+		// Create the bone influence (joint index + weight) array from the primvar attributes.
+		TArray<UE::Interchange::FNaniteAssemblyDescription::FBoneInfluence> BoneInfluences;
+		if (ensure(JointIndices.Num() == JointWeights.Num()))
+		{
+			BoneInfluences.Reserve(JointIndices.Num());
+			for (int32 InfluenceIndex = 0; InfluenceIndex < JointIndices.Num(); ++InfluenceIndex)
+			{
+				BoneInfluences.Emplace(JointIndices[InfluenceIndex], JointWeights[InfluenceIndex]);
+			}
+		}
+
+		return BoneInfluences;
+	}
+
+	void GetNaniteAssemblyPayloadDataForPrims(
+		const UE::FUsdStage& UsdStage,
+		const UsdToUnreal::FUsdMeshConversionOptions& Options,
+		const UsdToUnreal::NaniteAssemblyUtils::FNaniteAssemblyTraversalResult& TraversalResult,
+		const FString& SkelIdentifier,
+		const TArray<FString>& JointNames,
+		TOptional<UE::Interchange::FNaniteAssemblyDescription>& OutNaniteAssemblyDescription)
+	{
+		using namespace UsdToUnreal::NaniteAssemblyUtils;
+
+		const bool bIsNewDescription = !OutNaniteAssemblyDescription.IsSet();
+		const int32 PartIndexStartOffset = bIsNewDescription ? 0 : OutNaniteAssemblyDescription.GetValue().PartUids.Num();
+
+		TArray<TSharedPtr<FMeshEntry>> NativeInstancedEntries;
+		TMap<FString, int32> MeshUidToPartIndexTable;
+		TArray<TArray<FString>> PartUids;
+
+		if (!TraversalResult.CheckAndGetNativeInstancedPartMeshEntries(NativeInstancedEntries, MeshUidToPartIndexTable, PartUids)
+			|| NativeInstancedEntries.IsEmpty())
+		{
+			return;
+		}
+
+		if (bIsNewDescription)
+		{
+			OutNaniteAssemblyDescription = UE::Interchange::FNaniteAssemblyDescription{};
+		}
+		UE::Interchange::FNaniteAssemblyDescription& Description = OutNaniteAssemblyDescription.GetValue();
+
+		FJointBindingHelper JointBindings{ SkelIdentifier, JointNames, static_cast<float>(Options.TimeCode.GetValue()) };
+
+		// For each entry add an instance to the description
+		int32 NumAdded = 0;
+		for (const TSharedPtr<FMeshEntry>& Entry : NativeInstancedEntries)
+		{
+			int32* PartIndex = MeshUidToPartIndexTable.Find(Entry->NodeUid);
+			if (!PartIndex)
+			{
+				continue;
+			}
+			
+			// If we have a skeleton get joint bindings
+			if (!JointNames.IsEmpty())
+			{
+				UE::FUsdPrim Prim = UsdStage.GetPrimAtPath(Entry->PrimPath);
+				UE::FUsdPrim SkelBindingPrim = UsdStage.GetPrimAtPath(Entry->SkelBindingPath);
+				if (!(Prim && SkelBindingPrim))
+				{
+					continue;
+				}
+
+				TArray<int32> JointIndices;
+				TArray<float> JointWeights;
+				int32 ElementSize;
+				if (!JointBindings.Get(SkelBindingPrim, JointIndices, JointWeights, ElementSize))
+				{
+					continue;
+				}
+
+				TArray<UE::Interchange::FNaniteAssemblyDescription::FBoneInfluence> BoneInfluences
+					= CreateBoneInfluences(JointIndices, JointWeights);
+
+				Description.NumInfluencesPerInstance.Add(ElementSize);
+				Description.BoneInfluences.Append(BoneInfluences);
+			}
+	
+			Description.Transforms.Add(Entry->TransformStack[0] * Options.AdditionalTransform);
+			Description.PartIndices.Add(*PartIndex + PartIndexStartOffset);
+			NumAdded++;
+		}
+
+		if (NumAdded > 0)
+		{
+			Description.PartUids.Append(PartUids);
+		}
+		
+		if (NumAdded != NativeInstancedEntries.Num())
+		{
+			const int32 NumFailed = NativeInstancedEntries.Num() - NumAdded;
+			UE_LOG(LogUsd, Warning,
+				TEXT("Failed to add (%d) skeletal mesh instances for Nanite assembly '%s'")
+				, NumFailed
+				, *TraversalResult.AssemblyRootPrimPath.GetString()
+			);
+		}
+	}
+
+	void GetNaniteAssemblyPayloadDataForPointInstancer(
+		const UE::FUsdPrim& PointInstancerPrim,
+		const UsdToUnreal::FUsdMeshConversionOptions& Options,
+		const UsdToUnreal::NaniteAssemblyUtils::FNaniteAssemblyTraversalResult& TraversalResult,
+		const FString& SkelIdentifier,
+		const TArray<FString>& JointNames,
+		TOptional<UE::Interchange::FNaniteAssemblyDescription>& OutNaniteAssemblyDescription)
+	{
+		using namespace UsdToUnreal::NaniteAssemblyUtils;
+
+		const bool bIsNewDescription = !OutNaniteAssemblyDescription.IsSet();
+		const int32 PartIndexStartOffset = bIsNewDescription ? 0 : OutNaniteAssemblyDescription.GetValue().PartUids.Num();
+
+		FNaniteAssemblyPointInstancerData PointInstancerData =
+			GetPointInstancerData(
+				PointInstancerPrim,
+				Options,
+				TraversalResult,
+				SkelIdentifier,
+				JointNames,
+				PartIndexStartOffset
+			);
+
+		if (!PointInstancerData.bIsValid)
+		{
+			return;
+		}
+
+		TArray<UE::Interchange::FNaniteAssemblyDescription::FBoneInfluence> BoneInfluences 
+			= CreateBoneInfluences(PointInstancerData.JointIndices, PointInstancerData.JointWeights);
+
+		// Now we have everything needed to create a new, or append to an existing, output description...
+
+		if (bIsNewDescription)
+		{
+			OutNaniteAssemblyDescription = UE::Interchange::FNaniteAssemblyDescription{};
+		}
+		UE::Interchange::FNaniteAssemblyDescription& Description = OutNaniteAssemblyDescription.GetValue();
+
+		// Helper to move or append to the description arrays
+		auto UpdateDescriptionArray = [bIsNewDescription]<typename T>(T& Dst, T& Src)
+		{
+			if (bIsNewDescription) { Dst = MoveTemp(Src); }
+			else { Dst.Append(Src); }
+		};
+
+		// If all the transform stacks leading to the part meshes were i) at identity and ii) not nested, we can 
+		// use the arrays of part uids as-is.
+		if (!PointInstancerData.ProtoRemappingInfo.IsRemapped())
+		{
+			UpdateDescriptionArray(Description.Transforms, PointInstancerData.Transforms);
+			UpdateDescriptionArray(Description.PartIndices, PointInstancerData.ProtoIndices);
+			UpdateDescriptionArray(Description.PartUids, PointInstancerData.ProtoRemappingInfo.PartUids);
+			UpdateDescriptionArray(Description.BoneInfluences, BoneInfluences);
+			UpdateDescriptionArray(Description.NumInfluencesPerInstance, PointInstancerData.NumInfluencesPerInstance);
+			return;
+		}
+		else if (TraversalResult.IsMeshType(ENaniteAssemblyMeshType::SkeletalMesh))
+		{
+			// Remapped prototypes is unexpected for skeletal mesh assemblies here because Interchange always
+			// combines the USD meshes bound to the same skeleton into a single uasset. As a result there
+			// should only be a single part/uasset slot required for each prototype.
+			return;
+		}
+		
+		// Otherwise generate expanded arrays incorporating the appropriate transform stack for each part.
+		TArray<FTransform> RemappedTransforms;
+		TArray<int32> RemappedPartIndices;
+		TArray<TArray<FString>>& RemappedPartUids = PointInstancerData.ProtoRemappingInfo.PartUids;
+
+		TArray<FTransform>& LocalTransforms = PointInstancerData.ProtoRemappingInfo.LocalTransforms;
+		TMap<int32, FInt32Range>& RangeTable = PointInstancerData.ProtoRemappingInfo.OriginalPrototypeIndexToNewPartRangeTable;
+
+		// Submit each original transform/prototype multiple times, once per part...
+		for (int32 Index = 0; Index < PointInstancerData.Transforms.Num(); ++Index)
+		{
+			const FTransform& InstanceTransform = PointInstancerData.Transforms[Index];
+			int32 OriginalProtoIndex = PointInstancerData.ProtoIndices[Index] - PartIndexStartOffset;
+
+			if (OriginalProtoIndex >= 0 && ensure(RangeTable.Contains(OriginalProtoIndex)))
+			{
+				const FInt32Range& PartIndexRange = RangeTable.FindChecked(OriginalProtoIndex);
+				const int32 Start = PartIndexRange.GetLowerBound().GetValue();
+				const int32 End = PartIndexRange.GetUpperBound().GetValue();
+				for (int32 CurrentIndex = Start; CurrentIndex < End; ++CurrentIndex)
+				{
+					const int32 OriginalCurrentIndex = CurrentIndex - PartIndexStartOffset;
+					if (ensure(LocalTransforms.IsValidIndex(OriginalCurrentIndex)))
+					{
+						RemappedTransforms.Add(LocalTransforms[OriginalCurrentIndex] * InstanceTransform);
+						RemappedPartIndices.Add(CurrentIndex);
+					}
+				}
+			}
+		}
+
+		UpdateDescriptionArray(Description.Transforms, RemappedTransforms);
+		UpdateDescriptionArray(Description.PartIndices, RemappedPartIndices);
+		UpdateDescriptionArray(Description.PartUids, RemappedPartUids);
+	}
+
 	bool GetStaticMeshPayloadData(
 		FString PayloadKey,
 		UInterchangeUSDTranslatorImpl& Impl,
-		const UsdToUnreal::FUsdMeshConversionOptions& Options,
-		FMeshDescription& OutMeshDescription
+		UsdToUnreal::FUsdMeshConversionOptions& Options,
+		FMeshDescription& OutMeshDescription,
+		TOptional<UE::Interchange::FNaniteAssemblyDescription>& OutNaniteAssemblyDescription
 	)
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(GetStaticMeshPayloadData)
@@ -3641,8 +5687,51 @@ namespace UE::InterchangeUsdTranslator::Private
 		FStaticMeshAttributes StaticMeshAttributes(TempMeshDescription);
 		StaticMeshAttributes.Register();
 
-		// TODO: We can't do much with these yet: They will be used to generate primvar-compatible
-		// versions of the materials that are assigned to this mesh, whenever we get a pipeline
+		// Get Nanite assembly static mesh data, if available
+		
+		const FString MeshNodeUid = MakeNodeUid(MeshPrefix + Prim.GetPrimPath().GetString());
+		FTraversalInfo* MeshInfo;
+		{
+			FReadScopeLock ReadLock{ Impl.CachedTraversalInfoLock };
+			MeshInfo = Impl.NodeUidToCachedTraversalInfo.Find(MeshNodeUid);
+		}
+
+		if (MeshInfo && MeshInfo->NaniteAssemblyTraversalResult)
+		{
+			if (const UsdToUnreal::NaniteAssemblyUtils::FNaniteAssemblyTraversalResult* TraversalResult = MeshInfo->NaniteAssemblyTraversalResult.Get())
+			{
+				static const FString UnusedSkelIdentifier;
+				static const TArray<FString> UnusedJointNames;
+				
+				// Add native instance data to the output description
+				GetNaniteAssemblyPayloadDataForPrims(
+					Impl.UsdStage,
+					Options,
+					*TraversalResult,
+					UnusedSkelIdentifier,
+					UnusedJointNames,
+					OutNaniteAssemblyDescription);
+
+				// Add pointinstancer data to the output description
+				for (const UE::FSdfPath& TopLevelPointInstancerPath : TraversalResult->GetTopLevelPointInstancerPaths())
+				{
+					UE::FUsdPrim PointInstancerPrim = Impl.UsdStage.GetPrimAtPath(TopLevelPointInstancerPath);
+					GetNaniteAssemblyPayloadDataForPointInstancer(
+						PointInstancerPrim,
+						Options,
+						*TraversalResult,
+						UnusedSkelIdentifier,
+						UnusedJointNames,
+						OutNaniteAssemblyDescription);
+				}
+
+				// Right now we only support empty static mesh base meshes, since the NaniteAssemblyRootAPI schema only 
+				// allows the user to specify a base mesh for the skeletal mesh case.
+				OutMeshDescription = MoveTemp(TempMeshDescription);
+				return true;
+			}
+		}
+		
 		UsdUtils::FUsdPrimMaterialAssignmentInfo TempMaterialInfo;
 
 		bool bSuccess = false;
@@ -3668,6 +5757,7 @@ namespace UE::InterchangeUsdTranslator::Private
 			// to resolve all the bindings. The cached assignments come from AddMeshNode step, where
 			// we switch the active variant on the current stage and so get nice material bindings that
 			// resolve normally.
+			// TODO: We may not need this anymore, as we don't use population masks to open the LOD stages anymore
 			//
 			// Note that we can't even use the info cache here, because it wouldn't have cached info
 			// about the inactive LOD variants
@@ -3686,10 +5776,13 @@ namespace UE::InterchangeUsdTranslator::Private
 
 	bool GetSkeletalMeshPayloadData(
 		FString PayloadKey,
+		bool bBakeMeshes,
+		FTransform GlobalOffsetTransform,
 		UInterchangeUSDTranslatorImpl& Impl,
 		const UsdToUnreal::FUsdMeshConversionOptions& Options,
 		FMeshDescription& OutMeshDescription,
-		TArray<FString>& OutJointNames
+		TArray<FString>& OutJointNames,
+		TOptional<UE::Interchange::FNaniteAssemblyDescription>& OutNaniteAssemblyDescription
 	)
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(GetSkeletalMeshPayloadData)
@@ -3712,7 +5805,14 @@ namespace UE::InterchangeUsdTranslator::Private
 			}
 		}
 
-		const FString& MeshNodeUid = MeshPrefix + Prim.GetPrimPath().GetString();
+		// Note: skeletal mesh are currently always added with an instance proxy prim based node uid,
+		// not prototype prim based uid, because instanced skeletal meshes are not well supported. Once
+		// Interchange can instance skeletal meshes we should use the line below to obtain the node uid
+		//  (in the same way static mesh does already).
+		// const FString& MeshNodeUid = MeshPrefix + UsdUtils::GetPrototypePrimPath(Prim).GetString();
+		const FString& MeshNodeUid = MakeNodeUid(MeshPrefix + Prim.GetPrimPath().GetString());
+
+		UsdToUnreal::FUsdMeshConversionOptions OptionsCopy = Options;
 
 		// Read these variables from the data we cached during traversal for translation
 		TSharedPtr<TArray<FString>> JointNames = nullptr;
@@ -3734,16 +5834,50 @@ namespace UE::InterchangeUsdTranslator::Private
 
 			// The above fields are associated to the mesh *asset* node Uid (hence the prefix),
 			// while the joint names are associated to the skeleton *scene* node Uid, so no prefix
-			const FString& SkeletonNodeUid = *MeshInfo->BoundSkeletonPrimPath;
+			const FString& SkeletonNodeUid = MakeNodeUid(*MeshInfo->BoundSkeletonPrimPath);
 			const FTraversalInfo* SkeletonInfo = Impl.NodeUidToCachedTraversalInfo.Find(SkeletonNodeUid);
 			if (!SkeletonInfo)
 			{
 				return false;
 			}
-			JointNames = SkeletonInfo->SkelJointNames;
+			JointNames = SkeletonInfo->SkelJointUsdNames;
 			if (!JointNames)
 			{
 				return false;
+			}
+
+			if (bBakeMeshes)
+			{
+				OptionsCopy.AdditionalTransform = SkeletonInfo->SceneGlobalTransform * GlobalOffsetTransform;
+			}
+
+			// Get skeletal mesh Nanite assembly data, if available
+			if (MeshInfo && MeshInfo->NaniteAssemblyTraversalResult)
+			{
+				if (const UsdToUnreal::NaniteAssemblyUtils::FNaniteAssemblyTraversalResult* TraversalResult = MeshInfo->NaniteAssemblyTraversalResult.Get())
+				{
+					// Add native instance data to the output description
+					GetNaniteAssemblyPayloadDataForPrims(
+						Impl.UsdStage,
+						OptionsCopy,
+						*TraversalResult,
+						SkeletonNodeUid,
+						*JointNames,
+						OutNaniteAssemblyDescription);
+
+					// Add pointinstancer to the output description
+					for (const UE::FSdfPath& TopLevelPointInstancerPath : TraversalResult->GetTopLevelPointInstancerPaths())
+					{
+						UE::FUsdPrim PointInstancerPrim = Impl.UsdStage.GetPrimAtPath(TopLevelPointInstancerPath);
+						GetNaniteAssemblyPayloadDataForPointInstancer(
+							PointInstancerPrim, 
+							OptionsCopy,
+							*TraversalResult,
+							SkeletonNodeUid, 
+							*JointNames, 
+							OutNaniteAssemblyDescription);
+					}
+				}
 			}
 		}
 
@@ -3773,7 +5907,7 @@ namespace UE::InterchangeUsdTranslator::Private
 			Prim,
 			TempMeshDescription,
 			TempMaterialInfo,
-			Options,
+			OptionsCopy,
 			&PxrSkelSkinningQueryPtr,
 			&PxrSkelSkeletonQueryPtr
 		);
@@ -3793,7 +5927,8 @@ namespace UE::InterchangeUsdTranslator::Private
 			// to resolve all the bindings. The cached assignments come from AddMeshNode step, where
 			// we switch the active variant on the current stage and so get nice material bindings that
 			// resolve normally.
-
+			// TODO: We may not need this anymore, as we don't use population masks to open the LOD stages anymore
+			//
 			// Note that we can't even use the info cache here, because it wouldn't have cached info
 			// about the inactive LOD variants
 			if (UsdUtils::FUsdPrimMaterialAssignmentInfo* CachedInfo = Impl.CachedMaterialAssignments.Find(PrimPath))
@@ -3816,6 +5951,8 @@ namespace UE::InterchangeUsdTranslator::Private
 
 	bool GetMorphTargetPayloadData(
 		FString PayloadKey,
+		bool bBakeMeshes,
+		FTransform GlobalOffsetTransform,
 		UInterchangeUSDTranslatorImpl& Impl,
 		const UsdToUnreal::FUsdMeshConversionOptions& Options,
 		FMeshDescription& OutMeshDescription,
@@ -3860,8 +5997,18 @@ namespace UE::InterchangeUsdTranslator::Private
 		}
 
 		TArray<FString> UnusedJointNames;
+		TOptional<UE::Interchange::FNaniteAssemblyDescription> UnusedNaniteData;
 		const FString MeshPayloadKey = bIsLODMesh ? LODPrefix + MeshPrimPath : MeshPrimPath;
-		bool bConverted = GetSkeletalMeshPayloadData(MeshPayloadKey, Impl, Options, OutMeshDescription, UnusedJointNames);
+		bool bConverted = GetSkeletalMeshPayloadData(
+			MeshPayloadKey,
+			bBakeMeshes,
+			GlobalOffsetTransform,
+			Impl,
+			Options,
+			OutMeshDescription,
+			UnusedJointNames,
+			UnusedNaniteData
+		);
 		if (!bConverted || OutMeshDescription.IsEmpty())
 		{
 			return false;
@@ -3880,7 +6027,7 @@ namespace UE::InterchangeUsdTranslator::Private
 			{
 				FReadScopeLock ReadLock{Impl.CachedTraversalInfoLock};
 
-				const FString& MeshNodeUid = MeshPrefix + MeshPrim.GetPrimPath().GetString();
+				const FString& MeshNodeUid = MakeNodeUid(MeshPrefix + UsdUtils::GetPrototypePrimPath(MeshPrim).GetString());
 				const FTraversalInfo* MeshInfo = Impl.NodeUidToCachedTraversalInfo.Find(MeshNodeUid);
 				if (MeshInfo)
 				{
@@ -4042,6 +6189,54 @@ namespace UE::InterchangeUsdTranslator::Private
 		return false;
 	}
 
+	bool GetTransformAnimationPayloadData(
+		const UInterchangeUSDTranslatorImpl& Impl,
+		const FString& PayloadKey,
+		Interchange::FAnimationPayloadData& OutPayloadData
+	)
+	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(GetTransformAnimationPayloadData)
+
+		FString PrimPath;
+		FString UEPropertyNameStr;
+		bool bSplit = PayloadKey.Split(TEXT("\\"), &PrimPath, &UEPropertyNameStr, ESearchCase::CaseSensitive, ESearchDir::FromEnd);
+		if (!bSplit)
+		{
+			return false;
+		}
+
+		UE::FUsdPrim Prim = Impl.UsdStage.GetPrimAtPath(UE::FSdfPath{*PrimPath});
+		FName UEPropertyName = *UEPropertyNameStr;
+		if (!Prim || UEPropertyName == NAME_None)
+		{
+			return false;
+		}
+
+		TArray<double> TimeSampleUnion;
+
+		TArray<UE::FUsdAttribute> Attrs = UsdUtils::GetAttributesForProperty(Prim, UEPropertyName);
+		bool bSuccess = UE::FUsdAttribute::GetUnionedTimeSamples(Attrs, TimeSampleUnion);
+		if (!bSuccess)
+		{
+			return false;
+		}
+
+		// Use the first timecode as an offset when indexing
+		if (!TimeSampleUnion.IsEmpty())
+		{
+			OutPayloadData.RangeStartTime = TimeSampleUnion[0];
+		}
+
+		const bool bIgnorePrimLocalTransform = false;
+		UsdToUnreal::FPropertyTrackReader Reader = UsdToUnreal::CreatePropertyTrackReader(Prim, UEPropertyName, bIgnorePrimLocalTransform);
+		if (Reader.TransformReader)
+		{
+			return ReadRawTransforms(Impl.UsdStage, TimeSampleUnion, Reader.TransformReader, OutPayloadData);
+		}
+
+		return false;
+	}
+
 	bool GetJointAnimationCurvePayloadData(
 		const UInterchangeUSDTranslatorImpl& Impl,
 		const TArray<const UE::Interchange::FAnimationPayloadQuery*>& Queries,
@@ -4074,7 +6269,7 @@ namespace UE::InterchangeUsdTranslator::Private
 		{
 			FReadScopeLock ReadLock{Impl.CachedTraversalInfoLock};
 
-			const FTraversalInfo* Info = Impl.NodeUidToCachedTraversalInfo.Find(SkeletonPrimPath);
+			const FTraversalInfo* Info = Impl.NodeUidToCachedTraversalInfo.Find(MakeNodeUid(SkeletonPrimPath));
 			if (!Info)
 			{
 				return false;
@@ -4145,7 +6340,7 @@ namespace UE::InterchangeUsdTranslator::Private
 		{
 			const UE::Interchange::FAnimationPayloadQuery* Query = Queries[QueryIndex];
 
-			FString IndexStr = Query->PayloadKey.UniqueId.RightChop(SkeletonPrimPath.Len() + 1);	// Also skip the '\'
+			const FString IndexStr = Query->PayloadKey.UniqueId.RightChop(SkeletonPrimPath.Len() + 1);	// Also skip the '\'
 			int32 JointIndex = INDEX_NONE;
 			bool bLexed = LexTryParseString(JointIndex, *IndexStr);
 			if (!bLexed)
@@ -4210,7 +6405,7 @@ namespace UE::InterchangeUsdTranslator::Private
 			{
 				FReadScopeLock ReadLock{Impl.CachedTraversalInfoLock};
 
-				const FTraversalInfo* Info = Impl.NodeUidToCachedTraversalInfo.Find(SkeletonPrimPath);
+				const FTraversalInfo* Info = Impl.NodeUidToCachedTraversalInfo.Find(MakeNodeUid(SkeletonPrimPath));
 				if (!Info)
 				{
 					return false;
@@ -4365,6 +6560,8 @@ UInterchangeUsdTranslatorSettings::UInterchangeUsdTranslatorSettings()
 	  }
 	, bTranslatePrimAttributes(false) // False by default as it could be expensive to traverse all attributes of all prims running the regex
 	, AttributeRegexFilter(TEXT("."))
+	, bTranslatePrimMetadata(false)
+	, MetadataRegexFilter(TEXT("."))
 {
 }
 
@@ -4380,7 +6577,7 @@ EInterchangeTranslatorType UInterchangeUSDTranslator::GetTranslatorType() const
 
 EInterchangeTranslatorAssetType UInterchangeUSDTranslator::GetSupportedAssetTypes() const
 {
-	return EInterchangeTranslatorAssetType::Materials | EInterchangeTranslatorAssetType::Meshes | EInterchangeTranslatorAssetType::Animations;
+	return EInterchangeTranslatorAssetType::Materials | EInterchangeTranslatorAssetType::Meshes | EInterchangeTranslatorAssetType::Animations | EInterchangeTranslatorAssetType::Grooms;
 }
 
 TArray<FString> UInterchangeUSDTranslator::GetSupportedFormats() const
@@ -4477,6 +6674,13 @@ bool UInterchangeUSDTranslator::Translate(UInterchangeBaseNodeContainer& NodeCon
 
 		if (!StageToImport)
 		{
+			UInterchangeResultError_Generic* Message = ImplPtr->ResultsContainer->Add<UInterchangeResultError_Generic>();
+			Message->SourceAssetName = SourceData->GetFilename();
+			Message->Text = FText::Format(
+				LOCTEXT("FailedToOpenStage", "Failed to get a valid stage from file '{0}'. Does the file exist and is it a valid USD file?"),
+				FText::FromString(SourceData->GetFilename())
+			);
+
 			return false;
 		}
 
@@ -4548,38 +6752,37 @@ bool UInterchangeUSDTranslator::Translate(UInterchangeBaseNodeContainer& NodeCon
 #endif	  // USE_USD_SDK
 }
 
-void UInterchangeUSDTranslator::ReleaseSource()
+void UInterchangeUSDTranslator::ImportFinish()
 {
-#if USE_USD_SDK
-	UE::InterchangeUsdTranslator::Private::UInterchangeUSDTranslatorImpl* ImplPtr = Impl.Get();
-	if (ImplPtr)
-	{
-		ImplPtr->TranslationContext.Reset();	// This holds a reference to the stage
-		ImplPtr->UsdStage = UE::FUsdStage{};
-		ImplPtr->InfoCache = nullptr;
-		ImplPtr->CurrentTrackSet = nullptr;
-
-		{
-			FWriteScopeLock Lock{ImplPtr->PrimPathToVariantToStageLock};
-			ImplPtr->PrimPathToVariantToStage.Reset();
-		}
-	}
-#endif	  // USE_USD_SDK
-
+	// These objects are only set by Translate so they are released here instead of ReleaseSource
 	if (TranslatorSettings)
 	{
 		TranslatorSettings->ClearFlags(RF_Standalone);
 		TranslatorSettings = nullptr;
 	}
-}
 
-void UInterchangeUSDTranslator::ImportFinish()
-{
 #if USE_USD_SDK
+	// The USD context is caching the stage so it must be released once the import is done
+	UInterchangeUsdContext* ContextObject = Cast<UInterchangeUsdContext>(SourceData->GetContextObjectByTag(UE::Interchange::USD::USDContextTag));
+	if (ContextObject)
+	{
+		ContextObject->Reset();
+	}
+
 	UE::InterchangeUsdTranslator::Private::UInterchangeUSDTranslatorImpl* ImplPtr = Impl.Get();
 	if (!ImplPtr)
 	{
 		return;
+	}
+
+	ImplPtr->TranslationContext.Reset();	// This holds a reference to the stage
+	ImplPtr->UsdStage = UE::FUsdStage{};
+	ImplPtr->InfoCache = nullptr;
+	ImplPtr->CurrentTrackSet = nullptr;
+
+	{
+		FWriteScopeLock Lock{ ImplPtr->PrimPathToVariantToStageLock };
+		ImplPtr->PrimPathToVariantToStage.Reset();
 	}
 
 	ImplPtr->CleanUpDecompressedUSDZFolder();
@@ -4651,6 +6854,7 @@ TOptional<UE::Interchange::FMeshPayloadData> UInterchangeUSDTranslator::GetMeshP
 	static_assert(uint8(EInterchangeUsdPrimvar::Bake) == FUsdMeshConversionOptions::EImportPrimvar::Bake, "FUsdMeshConversionOptions::EImportPrimvar::Bake is different from EInterchangeUsdPrimvar::Bake");
 	static_assert(uint8(EInterchangeUsdPrimvar::Standard) == FUsdMeshConversionOptions::EImportPrimvar::Standard, "FUsdMeshConversionOptions::EImportPrimvar::Standard is different from EInterchangeUsdPrimvar::Standard");
 
+	PayloadAttributes.GetAttribute(UE::Interchange::FAttributeKey{ USD::SubdivisionLevelAttributeKey }, OptionsCopy.SubdivisionLevel);
 	PayloadAttributes.GetAttribute(UE::Interchange::FAttributeKey{ USD::Primvar::Import }, reinterpret_cast<int32&>(OptionsCopy.ImportPrimvars));
 
 	if (EInterchangeUsdPrimvar(OptionsCopy.ImportPrimvars) != EInterchangeUsdPrimvar::Standard)
@@ -4679,7 +6883,8 @@ TOptional<UE::Interchange::FMeshPayloadData> UInterchangeUSDTranslator::GetMeshP
 				PayloadKey.UniqueId,
 				*ImplPtr,
 				OptionsCopy,
-				MeshPayloadData.MeshDescription
+				MeshPayloadData.MeshDescription,
+				MeshPayloadData.NaniteAssemblyDescription
 			);
 			break;
 		}
@@ -4689,21 +6894,23 @@ TOptional<UE::Interchange::FMeshPayloadData> UInterchangeUSDTranslator::GetMeshP
 			// With baking, we want to first apply geomBindTransform, and then apply the skeleton's localToWorld transform. ConvertGeomMesh can 
 			// sort out the geomBindTransform (which should always be applied), so here we set the baking transform to the skeleton prim's transform if needed
 			bool bBakeMeshes = false;
-			FTransform RootJointGlobalTransform;
+			FTransform GlobalOffsetTransform;
 			PayloadAttributes.GetAttribute(UE::Interchange::FAttributeKey{MeshPayload::Attributes::BakeMeshes}, bBakeMeshes);
-			PayloadAttributes.GetAttribute(UE::Interchange::FAttributeKey{MeshPayload::Attributes::RootJointGlobalTransform}, RootJointGlobalTransform);
-
-			if (bBakeMeshes)
-			{
-				OptionsCopy.AdditionalTransform = RootJointGlobalTransform;
-			}
+			PayloadAttributes.GetAttribute(UE::Interchange::FAttributeKey{MeshPayload::Attributes::GlobalOffsetTransform}, GlobalOffsetTransform);
+			
+			// The skeletal mesh factory will already remap our bones by name from RetrieveAllSkeletalMeshPayloads() anyway,
+			// so we shouldn't offset anything ourselves
+			OptionsCopy.bOffsetJointIndicesForMultipleRootBones = false;
 
 			bSuccess = UE::InterchangeUsdTranslator::Private::GetSkeletalMeshPayloadData(
 				PayloadKey.UniqueId,
+				bBakeMeshes,
+				GlobalOffsetTransform,
 				*ImplPtr,
 				OptionsCopy,
 				MeshPayloadData.MeshDescription,
-				MeshPayloadData.JointNames
+				MeshPayloadData.JointNames,
+				MeshPayloadData.NaniteAssemblyDescription
 			);
 			break;
 		}
@@ -4711,17 +6918,14 @@ TOptional<UE::Interchange::FMeshPayloadData> UInterchangeUSDTranslator::GetMeshP
 		{
 			// See the ::SKELETAL case
 			bool bBakeMeshes = false;
-			FTransform RootJointGlobalTransform;
+			FTransform GlobalOffsetTransform;
 			PayloadAttributes.GetAttribute(UE::Interchange::FAttributeKey{MeshPayload::Attributes::BakeMeshes}, bBakeMeshes);
-			PayloadAttributes.GetAttribute(UE::Interchange::FAttributeKey{MeshPayload::Attributes::RootJointGlobalTransform}, RootJointGlobalTransform);
-
-			if (bBakeMeshes)
-			{
-				OptionsCopy.AdditionalTransform = RootJointGlobalTransform;
-			}
+			PayloadAttributes.GetAttribute(UE::Interchange::FAttributeKey{MeshPayload::Attributes::GlobalOffsetTransform}, GlobalOffsetTransform);
 
 			bSuccess = UE::InterchangeUsdTranslator::Private::GetMorphTargetPayloadData(
 				PayloadKey.UniqueId,
+				bBakeMeshes,
+				GlobalOffsetTransform,
 				*ImplPtr,
 				OptionsCopy,
 				MeshPayloadData.MeshDescription,
@@ -4739,7 +6943,8 @@ TOptional<UE::Interchange::FMeshPayloadData> UInterchangeUSDTranslator::GetMeshP
 				PayloadKey.UniqueId,
 				*ImplPtr,
 				OptionsCopy,
-				MeshPayloadData.MeshDescription
+				MeshPayloadData.MeshDescription,
+				MeshPayloadData.NaniteAssemblyDescription
 			);
 			break;
 		}
@@ -4755,53 +6960,6 @@ TOptional<UE::Interchange::FMeshPayloadData> UInterchangeUSDTranslator::GetMeshP
 #endif	  // USE_USD_SDK
 	return Result;
 }
-
-namespace UE::InterchangeUsdTranslator::Private
-{
-	TOptional<UE::Interchange::FImportImage> GetMaterialXTexturePayloadData(
-		const FString& PayloadKey,
-		TOptional<FString>& AlternateTexturePath,
-		const UInterchangeTranslatorBase* Translator,
-		UInterchangeUSDTranslatorImpl& Impl,
-		UInterchangeResultsContainer* Results,
-		TSharedPtr<UE::Interchange::FAnalyticsHelper> AnalyticsHelper
-	)
-	{
-		TRACE_CPUPROFILER_EVENT_SCOPE(GetMaterialXTexturePayloadData)
-
-		TOptional<UE::Interchange::FImportImage> TexturePayloadData;
-
-#if USE_USD_SDK
-		FString Filename = PayloadKey;
-		TextureCompressionSettings CompressionSettings = TextureCompressionSettings::TC_Default;
-
-#if WITH_EDITOR
-		if (int32 IndexTextureCompression; PayloadKey.FindChar(FMaterialXManager::TexturePayloadSeparator, IndexTextureCompression))
-		{
-			Filename = PayloadKey.Mid(0, IndexTextureCompression);
-			CompressionSettings = TextureCompressionSettings(FCString::Atoi(*PayloadKey.Mid(IndexTextureCompression + 1)));
-		}
-#endif
-		UE::Interchange::Private::FScopedTranslator ScopedTranslator(Filename, Results, AnalyticsHelper);
-		const IInterchangeTexturePayloadInterface* TextureTranslator = ScopedTranslator.GetPayLoadInterface<IInterchangeTexturePayloadInterface>();
-
-		if (!TextureTranslator)
-		{
-			return TexturePayloadData;
-		}
-
-		AlternateTexturePath = Impl.GetTextureSourcePath(Filename);
-
-		TexturePayloadData = TextureTranslator->GetTexturePayloadData(PayloadKey, AlternateTexturePath);
-		if (TexturePayloadData.IsSet())
-		{
-			TexturePayloadData.GetValue().CompressionSettings = CompressionSettings;
-		}
-#endif	  // USE_USD_SDK
-
-		return TexturePayloadData;
-	}
-}	 // namespace UE::InterchangeUsdTranslator::Private
 
 TOptional<UE::Interchange::FImportImage> UInterchangeUSDTranslator::GetTexturePayloadData(
 	const FString& PayloadKey,
@@ -4823,26 +6981,30 @@ TOptional<UE::Interchange::FImportImage> UInterchangeUSDTranslator::GetTexturePa
 
 	FString FilePath;
 	TextureGroup TextureGroup;
+	AlternateTexturePath = ImplPtr->GetTextureSourcePath(FilePath);
 	bool bDecoded = DecodeTexturePayloadKey(PayloadKey, FilePath, TextureGroup);
 	if (bDecoded)
 	{
 		// Defer back to another translator to actually parse the texture raw data
+		//
+		// Note: For DomeLights even though we produce texture cube nodes, we'll rely on a common texture payload here (i.e. not sliced),
+		// as Unreal handles only latlong / equirectangular, single slice .HDRs anyway. Via the .dds format you can provide sliced payloads
+		// for texture cubes, but we do not handle that via USD for now
 		UE::Interchange::Private::FScopedTranslator ScopedTranslator(FilePath, Results, AnalyticsHelper);
 		const IInterchangeTexturePayloadInterface* TextureTranslator = ScopedTranslator.GetPayLoadInterface<IInterchangeTexturePayloadInterface>();
 		if (TextureTranslator)
 		{
-			AlternateTexturePath = ImplPtr->GetTextureSourcePath(FilePath);
-
 			// The texture translators don't use the payload key, and read the texture directly from the SourceData's file path
 			const FString UnusedPayloadKey = {};
 			TexturePayloadData = TextureTranslator->GetTexturePayloadData(UnusedPayloadKey, AlternateTexturePath);
 
-			// Move compression settings onto the payload data.
-			// Note: We don't author anything else on the texture payload data here (like the sRGB flag), because those
-			// settings were already on our translated node, and presumably already made their way to the factory node.
-			// The factory should use them to override whatever it finds in this payload data, with the exception of the
-			// compression settings (which can't be stored on the translated node)
-			TexturePayloadData->CompressionSettings = TextureGroup == TEXTUREGROUP_WorldNormalMap ? TC_Normalmap : TC_Default;
+			// The TextureTranslator doesn't know how we plan on using this texture: If we know it's meant to be a normal map,
+			// then override the compression settings here. Leave the rest untouched as the TextureTranslator is going to set
+			// that according to the file itself
+			if (TextureGroup == TEXTUREGROUP_WorldNormalMap)
+			{
+				TexturePayloadData->CompressionSettings = TC_Normalmap;
+			}
 		}
 	}
 
@@ -4864,11 +7026,10 @@ TOptional<UE::Interchange::FImportImage> UInterchangeUSDTranslator::GetTexturePa
 		}
 	}
 
-	// If we couldn't find a texture in either the USD Translator nor the Translators, then it's most likely coming from reading an mtlx in memory,
-	// copying the behavior from InterchangeMaterialXTranslator
+	// If we couldn't find a texture in either the USD Translator nor the Translators, then it's most likely coming from reading an mtlx in memory
 	if (!TexturePayloadData.IsSet())
 	{
-		TexturePayloadData = GetMaterialXTexturePayloadData(PayloadKey, AlternateTexturePath, this, *ImplPtr, Results, AnalyticsHelper);
+		TexturePayloadData = UInterchangeMaterialXTranslator::GetTexturePayloadData(PayloadKey, AlternateTexturePath, Results, AnalyticsHelper);
 	}
 
 #endif	  // USE_USD_SDK
@@ -4895,13 +7056,35 @@ TOptional<UE::Interchange::FImportBlockedImage> UInterchangeUSDTranslator::GetBl
 
 	FString FilePath;
 	TextureGroup TextureGroup;
+	AlternateTexturePath = ImplPtr->GetTextureSourcePath(FilePath);
 	bool bDecoded = DecodeTexturePayloadKey(PayloadKey, FilePath, TextureGroup);
 	if (!bDecoded)
 	{
-		return {};
+		TOptional<UE::Interchange::FImportBlockedImage> BlockedTexturePayloadData;
+		// We did not find a suitable Payload in USD Translator, let's find one in one of the Translators (MaterialX for the moment)
+		// The best way would be to have a direct association between the payload and the right Translator, but we don't have a suitable way of knowing
+		// which Payload belongs to which Translator So let's just loop over them all
+		for (const TPair<FString, TStrongObjectPtr<UInterchangeTranslatorBase>>& Pair : Impl->Translators)
+		{
+			if (IInterchangeBlockedTexturePayloadInterface* TexturePayloadInterface = Cast<IInterchangeBlockedTexturePayloadInterface>(Pair.Value.Get()))
+			{
+				BlockedTexturePayloadData = TexturePayloadInterface->GetBlockedTexturePayloadData(PayloadKey, AlternateTexturePath);
+				if (BlockedTexturePayloadData.IsSet())
+				{
+					break;
+				}
+			}
+		}
+
+		// If we couldn't find a texture in either the USD Translator nor the Translators, then it's most likely coming from reading an mtlx in memory
+		if (!BlockedTexturePayloadData.IsSet())
+		{
+			BlockedTexturePayloadData = UInterchangeMaterialXTranslator::GetBlockedTexturePayloadData(PayloadKey, AlternateTexturePath, Results, AnalyticsHelper);
+		}
+
+		return BlockedTexturePayloadData;
 	}
 
-	AlternateTexturePath = ImplPtr->GetTextureSourcePath(FilePath);
 
 	// Collect all the UDIM tile filepaths similar to this current tile. If we've been asked to translate
 	// a blocked texture then we must have some
@@ -4990,6 +7173,8 @@ TArray<UE::Interchange::FAnimationPayloadData> UInterchangeUSDTranslator::GetAni
 	TArray<TArray<UE::Interchange::FAnimationPayloadData>> BakeAnimationPayloads;
 	TArray<int32> CurveQueryIndexes;
 	TArray<TArray<UE::Interchange::FAnimationPayloadData>> CurveAnimationPayloads;
+	TArray<int32> TransformQueryIndexes;
+	TArray<TArray<UE::Interchange::FAnimationPayloadData>> TransformAnimationPayloads;
 
 	// Get all curves with a parallel for
 	int32 PayloadCount = PayloadQueries.Num();
@@ -5000,6 +7185,10 @@ TArray<UE::Interchange::FAnimationPayloadData> UInterchangeUSDTranslator::GetAni
 		if (QueryType == EInterchangeAnimationPayLoadType::BAKED)
 		{
 			BakeQueryIndexes.Add(PayloadIndex);
+		}
+		else if (QueryType == EInterchangeAnimationPayLoadType::GEOMETRY_CACHE_TRANSFORM)
+		{
+			TransformQueryIndexes.Add(PayloadIndex);
 		}
 		else
 		{
@@ -5131,6 +7320,27 @@ TArray<UE::Interchange::FAnimationPayloadData> UInterchangeUSDTranslator::GetAni
 			AnimationPayloads.Append(AnimationPayload);
 		}
 	}
+
+	// Import raw transforms payloads
+	if (int32 TransformPayloadCount = TransformQueryIndexes.Num(); TransformPayloadCount > 0)
+	{
+		TransformAnimationPayloads.Reserve(TransformPayloadCount);
+		for (int32 QueryIndex : TransformQueryIndexes)
+		{
+			const UE::Interchange::FAnimationPayloadQuery& PayloadQuery = PayloadQueries[QueryIndex];
+			FAnimationPayloadData AnimationPayLoadData{PayloadQuery.SceneNodeUniqueID, PayloadQuery.PayloadKey};
+			if (GetTransformAnimationPayloadData(*Impl, PayloadQuery.PayloadKey.UniqueId, AnimationPayLoadData))
+			{
+				TransformAnimationPayloads.Emplace(TArray<UE::Interchange::FAnimationPayloadData>{AnimationPayLoadData});
+			}
+		}
+
+		// Append the transforms results
+		for (TArray<UE::Interchange::FAnimationPayloadData>& AnimationPayload : TransformAnimationPayloads)
+		{
+			AnimationPayloads.Append(AnimationPayload);
+		}
+	}
 #endif	  // USE_USD_SDK
 
 	return AnimationPayloads;
@@ -5146,9 +7356,48 @@ TOptional<UE::Interchange::FVolumePayloadData> UInterchangeUSDTranslator::GetVol
 	const IInterchangeVolumePayloadInterface* VolumeInterface = Cast<IInterchangeVolumePayloadInterface>(ExistingTranslator.Get());
 	if (VolumeInterface)
 	{
-		return VolumeInterface->GetVolumePayloadData(PayloadKey);
+		if (TOptional<UE::Interchange::FVolumePayloadData> Result = VolumeInterface->GetVolumePayloadData(PayloadKey))
+		{
+			// Bake our stage coordinate system transform into the volume, just like we do for geometry.
+			// We do this here because OpenVDB doesn't really specify a fixed coordinate system, and so we interpret it as just meaning
+			// "units" in general. This means we must go through a metersPerUnit / upAxis conversion to get it into UE's world space
+			const FUsdStageInfo StageInfo{Impl->UsdStage};
+			FTransform StageInfoTransform = UsdUtils::GetUsdToUESpaceTransform(StageInfo);
+			Result.GetValue().Transform = Result->Transform * StageInfoTransform;
+
+			return Result;
+		}
 	}
 #endif	  // USE_USD_SDK
+
+	return {};
+}
+
+TOptional<UE::Interchange::FGroomPayloadData> UInterchangeUSDTranslator::GetGroomPayloadData(const FInterchangeGroomPayloadKey& PayloadKey) const
+{
+	TRACE_CPUPROFILER_EVENT_SCOPE(UInterchangeUSDTranslator::GetGroomPayloadData)
+
+#if USE_USD_SDK
+	const FString& PrimPath = PayloadKey.UniqueId;
+	UE::FUsdPrim Prim = Impl->UsdStage.GetPrimAtPath(UE::FSdfPath{ *PrimPath });
+
+	FGroomAnimationInfo AnimInfo;
+	UE::Interchange::FGroomPayloadData PayloadData;
+	const double TimeCode = PayloadKey.Type == EInterchangeGroomPayLoadType::ANIMATED ? PayloadKey.FrameNumber : UsdUtils::GetEarliestTimeCode();
+
+	const bool bSuccess = UsdToUnreal::ConvertGroomHierarchy(
+		Prim,
+		TimeCode,
+		FTransform::Identity,
+		PayloadData.HairDescription,
+		&AnimInfo
+	);
+
+	if (bSuccess && PayloadData.HairDescription.IsValid())
+	{
+		return PayloadData;
+	}
+#endif // USE_USD_SDK
 
 	return {};
 }

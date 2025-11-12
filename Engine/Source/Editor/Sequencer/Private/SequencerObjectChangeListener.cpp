@@ -14,6 +14,37 @@
 
 DEFINE_LOG_CATEGORY_STATIC(LogSequencerTools, Log, All);
 
+namespace UE::MovieScene
+{
+	enum class EPropertyAccessibility : uint8
+	{
+		Inaccessible,
+		ExplicitlyAccessible,
+		Unknown,
+	};
+	static EPropertyAccessibility GetPropertyAccessibility(const FProperty& Property)
+	{
+		// Skip deprecated properties
+		static const FName NAME_DeprecatedProperty = TEXT("DeprecatedProperty");
+		if (Property.HasAnyPropertyFlags(CPF_Deprecated) || Property.HasMetaData(NAME_DeprecatedProperty))
+		{
+			return EPropertyAccessibility::Inaccessible;
+		}
+
+		// Interp properties are always keyable
+		if (Property.HasAnyPropertyFlags(CPF_Interp))
+		{
+			return EPropertyAccessibility::ExplicitlyAccessible;
+		}
+		// Properties with a setter function are always keyable
+		if (Property.HasSetter())
+		{
+			return EPropertyAccessibility::ExplicitlyAccessible;
+		}
+		return EPropertyAccessibility::Unknown;
+	}
+}
+
 FSequencerObjectChangeListener::FSequencerObjectChangeListener( TSharedRef<ISequencer> InSequencer )
 	: Sequencer( InSequencer )
 {
@@ -155,6 +186,11 @@ FOnObjectPropertyChanged& FSequencerObjectChangeListener::GetOnAnyPropertyChange
 	return ObjectToPropertyChangedEvent.FindOrAdd(&Object);
 }
 
+void FSequencerObjectChangeListener::AddFindPropertyChangedHandler(FFindAnimatablePropertyChangedHandler&& Handler)
+{
+	FindPropertyChangedHandlers.Emplace(MoveTemp(Handler));
+}
+
 void FSequencerObjectChangeListener::ReportObjectDestroyed(UObject& Object)
 {
 	ObjectToPropertyChangedEvent.Remove(&Object);
@@ -195,8 +231,10 @@ bool IsHiddenFunction(const UStruct& PropertyStructure, FAnimatedPropertyKey Pro
 	return HideFunctions.Contains(FunctionName.ToString());
 }
 
-const FOnAnimatablePropertyChanged* FSequencerObjectChangeListener::FindPropertySetter(const UStruct& PropertyStructure, FAnimatedPropertyKey PropertyKey, const FProperty& Property) const
+TOptional<FOnAnimatablePropertyChanged> FSequencerObjectChangeListener::FindPropertySetter(const UStruct& PropertyStructure, FAnimatedPropertyKey PropertyKey, const FProperty& Property) const
 {
+	using namespace UE::MovieScene;
+
 	const FArrayProperty* ArrayOwner = Property.GetTypedOwner<FArrayProperty>();
 	const FProperty* PropertyOrContainer = ArrayOwner ? ArrayOwner : &Property;
 
@@ -207,22 +245,42 @@ const FOnAnimatablePropertyChanged* FSequencerObjectChangeListener::FindProperty
 	// Early return if explicitly supported
 	if (const FOnAnimatablePropertyChanged* DelegatePtr = PropertyPathChangedEventMap.Find(&Property))
 	{
-		return DelegatePtr;
+		return *DelegatePtr;
 	}
 
+	// Else find a generic property changed event
+	TOptional<FOnAnimatablePropertyChanged> Result;
 	if (const FOnAnimatablePropertyChanged* DelegatePtr = PropertyChangedEventMap.Find(PropertyKey))
 	{
-		// Skip deprecated properties
-		static const FName NAME_DeprecatedProperty = TEXT("DeprecatedProperty");
-		if (PropertyOrContainer->HasAnyPropertyFlags(CPF_Deprecated) || PropertyOrContainer->HasMetaData(NAME_DeprecatedProperty))
+		Result = *DelegatePtr;
+	}
+	else for (const FFindAnimatablePropertyChangedHandler& FindHandler : FindPropertyChangedHandlers)
+	{
+		FOnAnimatablePropertyChanged PropertyChanged = FindHandler.Execute(&Property);
+		if (PropertyChanged.IsBound())
 		{
-			return nullptr;
+			Result = MoveTemp(PropertyChanged);
+			break;
+		}
+	}
+
+	if (Result.IsSet())
+	{
+		// If the function is hidden, we cannot use it
+		const bool bHiddenFunction = bCanApplyFunction && IsHiddenFunction(PropertyStructure, FAnimatedPropertyKey::FromProperty(&Property), Property.GetName());
+		if (bHiddenFunction)
+		{
+			return {};
 		}
 
-		// Interp properties are always keyable
-		if (PropertyOrContainer->HasAnyPropertyFlags(CPF_Interp))
+		switch (GetPropertyAccessibility(*PropertyOrContainer))
 		{
-			return DelegatePtr;
+		case EPropertyAccessibility::Inaccessible:
+			return {};
+		case EPropertyAccessibility::ExplicitlyAccessible:
+			return Result;
+		case EPropertyAccessibility::Unknown:
+			break;
 		}
 
 		if (bCanApplyFunction)
@@ -230,13 +288,13 @@ const FOnAnimatablePropertyChanged* FSequencerObjectChangeListener::FindProperty
 			// If the function is hidden, we cannot use it
 			if (IsHiddenFunction(PropertyStructure, FAnimatedPropertyKey::FromProperty(&Property), Property.GetName()))
 			{
-				return nullptr;
+				return {};
 			}
 
 			// If there is a native setter we can always animate the property
 			if (Property.HasSetter())
 			{
-				return DelegatePtr;
+				return Result;
 			}
 	
 			// Check to see if we have a function of the form Set<PropertyName> that we can use
@@ -264,13 +322,13 @@ const FOnAnimatablePropertyChanged* FSequencerObjectChangeListener::FindProperty
 				// Valid if there's a setter function and the property is editable.
 				if (bFoundValidFunction && bEditable)
 				{
-					return DelegatePtr;
+					return Result;
 				}
 			}
 		}
 	}
 
-	return nullptr;
+	return {};
 }
 
 bool FSequencerObjectChangeListener::CanKeyProperty(FCanKeyPropertyParams CanKeyPropertyParams) const
@@ -290,6 +348,8 @@ bool FSequencerObjectChangeListener::CanKeyProperty(FCanKeyPropertyParams KeyPro
 
 bool FSequencerObjectChangeListener::CanKeyProperty_Internal(FCanKeyPropertyParams CanKeyPropertyParams, FOnAnimatablePropertyChanged& InOutDelegate, const FProperty*& InOutProperty, FPropertyPath& InOutPropertyPath) const
 {
+	using namespace UE::MovieScene;
+
 	if (CanKeyPropertyParams.PropertyPath.GetNumProperties() == 0)
 	{
 		return false;
@@ -346,13 +406,23 @@ bool FSequencerObjectChangeListener::CanKeyProperty_Internal(FCanKeyPropertyPara
 					InOutDelegate = *DelegatePtr;
 					return true;
 				}
+				for (const FFindAnimatablePropertyChangedHandler& FindHandler : FindPropertyChangedHandlers)
+				{
+					FOnAnimatablePropertyChanged PropertyChanged = FindHandler.Execute(Property);
+					if (PropertyChanged.IsBound())
+					{
+						InOutProperty = Property;
+						InOutDelegate = MoveTemp(PropertyChanged);
+						return true;
+					}
+				}
 			}
 
 			// Otherwise we check for magic named functions using the default logic
-			if (const FOnAnimatablePropertyChanged* DelegatePtr = FindPropertySetter(*PropertyContainer, PropertyKey, *Property))
+			if (TOptional<FOnAnimatablePropertyChanged> Delegate = FindPropertySetter(*PropertyContainer, PropertyKey, *Property))
 			{
 				InOutProperty = Property;
-				InOutDelegate = *DelegatePtr;
+				InOutDelegate = MoveTemp(Delegate.GetValue());
 				return true;
 			}
 
@@ -370,10 +440,10 @@ bool FSequencerObjectChangeListener::CanKeyProperty_Internal(FCanKeyPropertyPara
 				{
 					Key.ObjectTypeName = ClassType->GetFName();
 
-					if (const FOnAnimatablePropertyChanged* DelegatePtr = FindPropertySetter(*PropertyContainer, Key, *Property))
+					if (TOptional<FOnAnimatablePropertyChanged> Delegate = FindPropertySetter(*PropertyContainer, Key, *Property))
 					{
 						InOutProperty = Property;
-						InOutDelegate = *DelegatePtr;
+						InOutDelegate = MoveTemp(Delegate.GetValue());
 						return true;
 					}
 
@@ -381,10 +451,10 @@ bool FSequencerObjectChangeListener::CanKeyProperty_Internal(FCanKeyPropertyPara
 				}
 
 				Key.ObjectTypeName = NAME_None;
-				if (const FOnAnimatablePropertyChanged* DelegatePtr = FindPropertySetter(*PropertyContainer, Key, *Property))
+				if (TOptional<FOnAnimatablePropertyChanged> Delegate = FindPropertySetter(*PropertyContainer, Key, *Property))
 				{
 					InOutProperty = Property;
-					InOutDelegate = *DelegatePtr;
+					InOutDelegate = MoveTemp(Delegate.GetValue());
 					return true;
 				}
 
@@ -466,7 +536,7 @@ void FSequencerObjectChangeListener::OnObjectPreEditChange( UObject* Object, con
 
 void FSequencerObjectChangeListener::OnObjectPostEditChange( UObject* Object, FPropertyChangedEvent& PropertyChangedEvent )
 {
-	if( Object && PropertyChangedEvent.ChangeType != EPropertyChangeType::Interactive )
+	if( Object )
 	{
 		bool bIsObjectValid = IsObjectValidForListening( Object );
 

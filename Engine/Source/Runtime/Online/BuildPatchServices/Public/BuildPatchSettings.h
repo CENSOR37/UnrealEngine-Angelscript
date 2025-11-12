@@ -303,6 +303,7 @@ namespace BuildPatchServices
 		// File constructor buffer size, in MB. This affects constructor performance heavily and must be at least big enough to fit a batch. 
 		// For purely disk->disk installs, this can be relatively small - even 2x batch size will facilitate multiple GB/s installations. However
 		// for cloud/download installs this needs to be fairly large to mitigate the effect of out of order download completion. 
+		// When bConstructFilesInMemory or bInstallToMemory is set, this is used to determine how many active files can be in flight.
 		// Unset uses Engine.ini value [Portal.BuildPatch]ConstructorIOBufferSizeMB if present, FFileConstructorConfig::DefaultIOBufferSizeMB otherwise.
 		TOptional<int32> ConstructorIOBufferSizeMB;
 
@@ -317,48 +318,23 @@ namespace BuildPatchServices
 		// CVar BuildPatchFileConstructor.DisableResumeBelowMB, which defaults to 0.
 		// if set, this member
 		TOptional<int32> ConstructorDisableResumeBelowMB;
-	};
 
-	/**
-	 * Defines a list of all the options of a build streamer class.
-	 */
-	struct FBuildInstallStreamerConfiguration
-	{
-	public:
-		IBuildManifestPtr Manifest;
-		// The list of chunk database filenames that will be used to pull patch data from.
-		TArray<FString> ChunkDatabaseFiles;
-		// The list of cloud directory roots that will be used to pull patch data from. Empty array will use module's global setting..
-		TArray<FString> CloudDirectories;
-		// Whether the streamer should batch all requests into each cycle.
-		bool bShouldBatch = true;
-		// Whether completion delegates should be called on main thread, or the streamer's thread,
-		bool bMainThreadDelegates = true;
-	};
+		// If set, files will be built entirely in memory - requiring at least the largest file's size worth of memory.
+		// IO batch and buffer sizes are ignored as operations operate directly on the output memory buffer. If allowing
+		// multiple files in flight, this causes the size of the entire installation to be allocated as there's no IO buffer
+		// size limiting the number of in flight requests.
+		// Once the file completes construction it is written to disk in the normal place defined by InstallMode. This occurs
+		// after the old file is deleted for Destructive installations in order to manage peak disk space usage.
+		//
+		// This mode does not support resuming mid-file.
+		bool bConstructFilesInMemory = false;
 
-	/**
-	 * The collection of statistics gathered by the build streamer class.
-	 */
-	struct FBuildInstallStreamerStats
-	{
-		//float FileMegaBytesDownloaded;
-		uint64 FileRequestsCompleted;
-		uint64 FileRequestsMade;
-		uint64 FileRequestsCancelled;
-		
-		//float BundleMegaBytesDownloaded;
-		uint64 BundleRequestsCancelled;
-		uint64 BundleRequestsCompleted;
-		uint64 BundleRequestsMade;
-		
-		float TotalMegaBytesDownloaded;
-		double MaxRequestTime;
-		double AverageRequestTime;
-		
-		float VFCCachedTotalSize;
-		float VFCCachedUsedSize;
-		float VFCRequestedFileWrite;
-		float VFCActualFileWrite;
+		// As bConstructFilesInMemory, except the file is never written to disk and is instead made available after via 
+		// GetFilesInstalledToMemory 
+		bool bInstallToMemory = false;
+
+		// If set, no initial size check will be performed prior to starting the installation. Running out of disk space during installation is unchanged.
+		bool bSkipInitialDiskSizeCheck = false;
 	};
 
 	/**
@@ -493,6 +469,19 @@ namespace BuildPatchServices
 		TArray<TSet<FString>> CompareTagSets;
 		// A full file path where a JSON object will be saved for the diff details.Empty string if not desired.
 		FString OutputFilePath;
+
+		// A destination base directory to use for writing out patch description files for the patch between the two
+		// manifest.
+		FString OutputPatchDescriptorPath;
+
+		// If true, the tool will throw an error if the optimized delta file is missing.
+		bool bRequireOptimizedDelta=false;
+
+		// If true, only emit patch descriptors and not the entirety of the diff manifests output.
+		bool bOnlyPatchDescriptors=false;
+		
+		// If true, emit simulated installation time estimations
+		bool bEmitInstallTime=true;
 	};
 
 	/**

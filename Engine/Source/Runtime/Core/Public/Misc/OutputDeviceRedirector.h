@@ -7,6 +7,7 @@
 #include "CoreTypes.h"
 #include "Logging/LogVerbosity.h"
 #include "Misc/EnumClassFlags.h"
+#include "Misc/NotNull.h"
 #include "Misc/OutputDevice.h"
 #include "Templates/PimplPtr.h"
 #include "Templates/UniquePtr.h"
@@ -16,6 +17,7 @@
 FOutputDeviceRedirector.
 -----------------------------------------------------------------------------*/
 
+class FOutputDeviceFence;
 namespace UE::Private { struct FOutputDeviceRedirectorState; }
 
 /** The type of lines buffered by secondary threads. */
@@ -89,6 +91,7 @@ public:
 	 * Serializes the current backlog to the specified output device.
 	 * @param OutputDevice   Output device that will receive the current backlog.
 	 */
+	UE_DEPRECATED(5.7, "The backlog is now automatically serialized within AddOutputDevice.")
 	CORE_API void SerializeBacklog(FOutputDevice* OutputDevice);
 
 	/**
@@ -119,7 +122,7 @@ public:
 	/**
 	 * Serializes the log record via all current output devices.
 	 *
-	 * The format string pointed to by the record must remain valid indefinitely.
+	 * All pointers in the record must remain valid until completion of a fence created after this call.
 	 */
 	CORE_API void SerializeRecord(const UE::FLogRecord& Record) final;
 
@@ -138,10 +141,17 @@ public:
 	 * @param Event  Event name used for suppression purposes.
 	 */
 	CORE_API void Serialize(const TCHAR* Data, ELogVerbosity::Type Verbosity, const FName& Category) final;
-	
+
 	/** Same as Serialize(). */
 	CORE_API void RedirectLog(const FName& Category, ELogVerbosity::Type Verbosity, const TCHAR* Data);
 	CORE_API void RedirectLog(const FLazyName& Category, ELogVerbosity::Type Verbosity, const TCHAR* Data);
+
+	/**
+	 * Creates a fence that tracks the status of async operations started prior to creation of the fence.
+	 *
+	 * The fence is considered complete when every log prior to the fence has been broadcast to every output device.
+	 */
+	CORE_API FOutputDeviceFence CreateFence();
 
 	/** Passes on the flush request to all current output devices. */
 	CORE_API void Flush() final;
@@ -164,11 +174,31 @@ public:
 	 */
 	CORE_API void TearDown() final;
 
-	/**
-	 * Determine if the backlog is enabled.
-	 */
+	/** Determine if the backlog is enabled. */
+	UE_DEPRECATED(5.7, "The backlog is now automatically serialized within AddOutputDevice.")
 	CORE_API bool IsBacklogEnabled() const;
+
+	/** Internal. Used for crash reporting. */
+	UE_INTERNAL bool HasBacklogForCrash() const;
+	/** Internal. Used for crash reporting. */
+	UE_INTERNAL void SerializeBacklogForCrash(TNotNull<FOutputDevice*> OutputDevice) const;
 
 private:
 	TPimplPtr<UE::Private::FOutputDeviceRedirectorState> State;
+};
+
+/** Tracks pending operations on output devices. */
+class FOutputDeviceFence
+{
+public:
+	CORE_API void Wait() const;
+	CORE_API bool Poll() const;
+
+private:
+	FOutputDeviceFence() = default;
+
+	UE::Private::FOutputDeviceRedirectorState* State = nullptr;
+	uint64 Index = 0;
+
+	friend FOutputDeviceRedirector;
 };

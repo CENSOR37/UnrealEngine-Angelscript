@@ -10,6 +10,8 @@
 #include "UnrealEdViewportToolbarContext.h"
 #include "UnrealWidgetFwd.h"
 
+#define UE_API UNREALED_API
+
 class FEditorViewportClient;
 class FTabManager;
 class FText;
@@ -37,9 +39,11 @@ enum EHidableViewModeMenuSections : uint8
 };
 
 /** The value of this function is controlled by the CVAR "ToolMenusViewportToolbars". */
+UE_DEPRECATED(5.7, "The legacy viewport toolbars are no longer supported and are no longer ever visible.")
 UNREALED_API bool ShowOldViewportToolbars();
 
 /** The value of this function is controlled by the CVAR "ToolMenusViewportToolbars". */
+UE_DEPRECATED(5.7, "The legacy viewport toolbars are no longer supported. The new toolbars are always visible.")
 UNREALED_API bool ShowNewViewportToolbars();
 
 UNREALED_API FSlateIcon GetIconFromCoordSystem(ECoordSystem InCoordSystem);
@@ -124,7 +128,7 @@ UNREALED_API TSharedRef<SWidget> CreateLocationGridSnapMenu(
 	const TSharedPtr<FUICommandList>& InCommandList = {}
 );
 
-struct UNREALED_API FLocationGridSnapMenuOptions
+struct FLocationGridSnapMenuOptions
 {
 	FName MenuName;
 	FLocationGridCheckboxListExecuteActionDelegate ExecuteDelegate;
@@ -183,23 +187,27 @@ UNREALED_API FToolMenuEntry CreateNumericEntry(
 	int32 InMaxValue = 1
 );
 
+UNREALED_API TSharedRef<SWidget> CreateCameraSpeedWidget(const TWeakPtr<SEditorViewport>& WeakViewport);
+UNREALED_API TSharedRef<SWidget> CreateCameraSpeedWidget(const TSharedPtr<FEditorViewportClient>& ViewportClient);
 UNREALED_API FText GetCameraSpeedLabel(const TWeakPtr<SEditorViewport>& WeakViewport);
+UNREALED_API FText GetCameraSpeedLabel(const TSharedPtr<FEditorViewportClient>& ViewportClient);
+
 UNREALED_API FText GetCameraSubmenuLabelFromViewportType(const ELevelViewportType ViewportType);
 UNREALED_API FName GetCameraSubmenuIconFNameFromViewportType(const ELevelViewportType ViewportType);
 UE_DEPRECATED(5.6, "Use CreateCameraSubmenu() instead.")
 UNREALED_API FToolMenuEntry CreateViewportToolbarCameraSubmenu();
 
-struct UNREALED_API FViewportCameraMenuOptions
+struct FViewportCameraMenuOptions
 {
-	FViewportCameraMenuOptions();
+	UE_API FViewportCameraMenuOptions();
 
 	bool bShowCameraMovement: 1;
 	bool bShowFieldOfView: 1;
 	bool bShowNearAndFarPlanes: 1;
 	
-	FViewportCameraMenuOptions& ShowAll();
-	FViewportCameraMenuOptions& ShowCameraMovement();
-	FViewportCameraMenuOptions& ShowLensControls();
+	UE_API FViewportCameraMenuOptions& ShowAll();
+	UE_API FViewportCameraMenuOptions& ShowCameraMovement();
+	UE_API FViewportCameraMenuOptions& ShowLensControls();
 };
 
 UNREALED_API FToolMenuEntry CreateCameraSubmenu(const FViewportCameraMenuOptions& InOptions = {});
@@ -262,6 +270,8 @@ UNREALED_API FToolMenuEntry CreateToggleRealtimeEntry();
 UNREALED_API FToolMenuEntry CreateRemoveRealtimeOverrideEntry(TWeakPtr<SEditorViewport> WeakViewport);
 
 UNREALED_API FOnViewportClientCamSpeedChanged& OnViewportClientCamSpeedChanged();
+
+UE_DEPRECATED(5.7, "Use OnViewportClientCamSpeedChanged() instead")
 UNREALED_API FOnViewportClientCamSpeedScalarChanged& OnViewportClientCamSpeedScalarChanged();
 
 UNREALED_API FToolMenuEntry CreateCameraSpeedMenu();
@@ -274,6 +284,13 @@ UNREALED_API FToolMenuEntry CreateResetScalabilitySubmenu();
 
 UNREALED_API FText GetCameraSpeedTooltip();
 
+struct FOrthographicClippingPlanesSubmenuOptions
+{
+	bool bDisplayAsToggle = true;
+};
+
+UNREALED_API FToolMenuEntry CreateOrthographicClippingPlanesSubmenu(const FOrthographicClippingPlanesSubmenuOptions& InOptions = {});
+
 /**
  * Returns Visible if the provided Viewport Client is in perspective view, Collapsed if not
  */
@@ -282,6 +299,10 @@ UNREALED_API TAttribute<EVisibility> GetPerspectiveOnlyVisibility(const TSharedP
  * Creates an attribute that provides whether the viewport client is in perspective view.
  */
 UNREALED_API TAttribute<bool> GetIsPerspectiveAttribute(const TSharedPtr<FEditorViewportClient>& InViewportClient);
+/**
+ * Creates an attribute that provides whether the viewport client is in an orthographic view.
+ */
+UNREALED_API TAttribute<bool> GetIsOrthographicAttribute(const TSharedPtr<FEditorViewportClient>& InViewportClient);
 
 // Camera Menu Widgets
 TSharedRef<SWidget> CreateCameraMenuWidget(const TSharedRef<SEditorViewport>& InViewport, bool bInShowExposureSettings = false);
@@ -298,3 +319,5 @@ TSharedRef<SWidget> CreateCurrentScreenPercentageSettingWidget(FEditorViewportCl
 TSharedRef<SWidget> CreateCurrentScreenPercentageWidget(FEditorViewportClient& InViewportClient);
 
 } // namespace UE::UnrealEd
+
+#undef UE_API

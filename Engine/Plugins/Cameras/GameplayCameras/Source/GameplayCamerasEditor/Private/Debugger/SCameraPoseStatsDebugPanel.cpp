@@ -4,7 +4,6 @@
 
 #include "Debugger/SDebugWidgetUtils.h"
 #include "Widgets/SBoxPanel.h"
-#include "Widgets/Input/SCheckBox.h"
 
 #define LOCTEXT_NAMESPACE "SCameraPoseStatsDebugPanel"
 
@@ -29,6 +28,13 @@ void SCameraPoseStatsDebugPanel::Construct(const FArguments& InArgs)
 				SDebugWidgetUtils::CreateConsoleVariableCheckBox(
 						LOCTEXT("ShowVariableIDs", "Show variable IDs"),
 						TEXT("GameplayCameras.Debug.PoseStats.ShowVariableIDs"))
+			]
+		+ SVerticalBox::Slot()
+			.AutoHeight()
+			[
+				SDebugWidgetUtils::CreateConsoleVariableCheckBox(
+						LOCTEXT("ShowDataIDs", "Show data IDs"),
+						TEXT("GameplayCameras.Debug.PoseStats.ShowDataIDs"))
 			]
 	];
 }

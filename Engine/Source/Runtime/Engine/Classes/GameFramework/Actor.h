@@ -47,9 +47,8 @@ class UExternalDataLayerAsset;
 class UDataLayerInstance;
 class AWorldDataLayers;
 class IWorldPartitionCell;
-#if UE_WITH_IRIS
 struct FActorReplicationParams;
-#endif // UE_WITH_IRIS
+struct FStopReplicatingActorParams;
 class UActorFolder;
 struct FActorDataLayer;
 struct FHitResult;
@@ -57,6 +56,7 @@ struct FHitResult;
 namespace UE::Net
 {
 	class FTearOffSetter;
+	struct FReplicationSystemUtil;
 }
 
 // By default, debug and development builds (even cooked) will keep actor labels. Manually define this if you want to make a local build
@@ -185,6 +185,9 @@ DECLARE_DELEGATE_SixParams(FMakeNoiseDelegate, AActor*, float /*Loudness*/, clas
 
 #if WITH_EDITOR
 DECLARE_EVENT_TwoParams(AActor, FActorOnPackagingModeChanged, AActor*, bool /* bExternal */);
+
+using FReplacementComponentMap = TMap<UObject*, UObject*>;
+DECLARE_MULTICAST_DELEGATE_OneParam(FActorOnComponentsReplaced, const FReplacementComponentMap&);
 #endif
 
 #if !UE_BUILD_SHIPPING
@@ -249,7 +252,7 @@ struct TIsContiguousContainer<TInlineComponentArray<T, NumElements>>
  * @see https://docs.unrealengine.com/Programming/UnrealArchitecture/Actors/ActorLifecycle
  * @see UActorComponent
  */
-UCLASS(BlueprintType, Blueprintable, MigratingAsset, config=Engine, meta=(ShortTooltip="An Actor is an object that can be placed or spawned in the world."), MinimalAPI)
+UCLASS(BlueprintType, Blueprintable, config=Engine, meta=(ShortTooltip="An Actor is an object that can be placed or spawned in the world."), MinimalAPI)
 class AActor : public UObject
 {
 	GENERATED_BODY()
@@ -303,6 +306,7 @@ public:
 #if WITH_EDITOR
 	virtual bool ShouldDuplicateInPIE() const { return !bIgnoreInPIE; }
 #endif
+
 private:
 	/**
 	 * If true, replicate movement/location related properties.
@@ -562,6 +566,12 @@ protected:
 	UPROPERTY(Category=Actor, EditAnywhere, AdvancedDisplay)
 	uint8 bCanBeInCluster:1;
 
+#if WITH_EDITORONLY_DATA
+	/** If true, this actor can be migrated to another server even if it's been loaded from disk */
+	UPROPERTY(Category = Actor, EditAnywhere, AdvancedDisplay)
+	uint8 bMigratingAsset : 1;
+#endif
+
 	/**
 	 * If false, the Blueprint ReceiveTick() event will be disabled on dedicated servers.
 	 * @see AllowReceiveTickEventOnDedicatedServer()
@@ -639,6 +649,9 @@ private:
 
 	/** Set while actor is being constructed. Used to ensure that construction is not re-entrant. */
 	uint8 bActorIsBeingConstructed : 1;
+
+	/** Set for actors created from networking that are not yet fully initialized */
+	uint8 bActorIsPendingPostNetInit : 1;	
 
 	static ENGINE_API uint32 BeginPlayCallDepth;
 
@@ -1011,11 +1024,11 @@ public:
 	ENGINE_API int32 GetRayTracingGroupId() const;
 
 private:
-#if WITH_EDITORONLY_DATA
 	/** The UHLODLayer in which this actor should be included. */
 	UPROPERTY(EditAnywhere, Category = HLOD, meta = (DisplayName = "HLOD Layer"))
 	TObjectPtr<class UHLODLayer> HLODLayer;
 
+#if WITH_EDITORONLY_DATA
 	/** Temporary list of objects that were outered to this actor's external package. Used when detaching/attaching external actor packages during cook. */
 	UPROPERTY(Transient)
 	TArray<TObjectPtr<UObject>> ObjectsDetachedFromExternalPackage;
@@ -1023,10 +1036,10 @@ private:
 
 public:
 	/** Return the value of bAllowReceiveTickEventOnDedicatedServer, indicating whether the Blueprint ReceiveTick() event will occur on dedicated servers. */
-	FORCEINLINE bool AllowReceiveTickEventOnDedicatedServer() const { return bAllowReceiveTickEventOnDedicatedServer; }
+	inline bool AllowReceiveTickEventOnDedicatedServer() const { return bAllowReceiveTickEventOnDedicatedServer; }
 
 	/** Returns if this actor is currently running the User Construction Script */
-	FORCEINLINE bool IsRunningUserConstructionScript() const { return bRunningUserConstructionScript; }
+	inline bool IsRunningUserConstructionScript() const { return bRunningUserConstructionScript; }
 
 	/** Layers the actor belongs to.  This is outside of the editoronly data to allow hiding of LD-specified layers at runtime for profiling. */
 	UPROPERTY(EditAnywhere, AdvancedDisplay, Category = Actor)
@@ -1548,7 +1561,7 @@ public:
 	}
 
 	/** Get the local-to-world transform of the RootComponent. Identical to GetTransform(). */
-	FORCEINLINE const FTransform& ActorToWorld() const
+	inline const FTransform& ActorToWorld() const
 	{
 		return (RootComponent ? RootComponent->GetComponentTransform() : FTransform::Identity);
 	}
@@ -2458,7 +2471,7 @@ public:
 	}
 
 	/** Returns this actor's root component. */
-	FORCEINLINE USceneComponent* GetRootComponent() const { return RootComponent; }
+	inline USceneComponent* GetRootComponent() const { return RootComponent; }
 
 	/**
 	 * Returns this actor's default attachment component for attaching children to
@@ -2473,44 +2486,44 @@ public:
 	ENGINE_API bool SetRootComponent(USceneComponent* NewRootComponent);
 
 	/** Returns the transform of the RootComponent of this Actor*/ 
-	FORCEINLINE const FTransform& GetActorTransform() const
+	inline const FTransform& GetActorTransform() const
 	{
 		return TemplateGetActorTransform(ToRawPtr(RootComponent));
 	}
 
 	/** Returns the location of the RootComponent of this Actor*/ 
-	FORCEINLINE FVector GetActorLocation() const
+	inline FVector GetActorLocation() const
 	{
 		return TemplateGetActorLocation(ToRawPtr(RootComponent));
 	}
 
 	/** Returns the rotation of the RootComponent of this Actor */
-	FORCEINLINE FRotator GetActorRotation() const
+	inline FRotator GetActorRotation() const
 	{
 		return TemplateGetActorRotation(ToRawPtr(RootComponent));
 	}
 
 	/** Returns the scale of the RootComponent of this Actor */
-	FORCEINLINE FVector GetActorScale() const
+	inline FVector GetActorScale() const
 	{
 		return TemplateGetActorScale(ToRawPtr(RootComponent));
 	}
 
 	/** Returns the quaternion of the RootComponent of this Actor */
-	FORCEINLINE FQuat GetActorQuat() const
+	inline FQuat GetActorQuat() const
 	{
 		return TemplateGetActorQuat(ToRawPtr(RootComponent));
 	}
 
 #if WITH_EDITOR
 	/** Sets the local space offset added to the actor's pivot as used by the editor */
-	FORCEINLINE void SetPivotOffset(const FVector& InPivotOffset)
+	inline void SetPivotOffset(const FVector& InPivotOffset)
 	{
 		PivotOffset = InPivotOffset;
 	}
 
 	/** Gets the local space offset added to the actor's pivot as used by the editor */
-	FORCEINLINE FVector GetPivotOffset() const
+	inline FVector GetPivotOffset() const
 	{
 		return PivotOffset;
 	}
@@ -2794,14 +2807,16 @@ public:
 	virtual FName GetCustomIconName() const { return NAME_None; }
 
 	/** Returns whether or not to cook optimized Blueprint component data for this actor */
-	FORCEINLINE bool ShouldCookOptimizedBPComponentData() const
+	inline bool ShouldCookOptimizedBPComponentData() const
 	{
 		return bOptimizeBPComponentData;
 	}
 
 	/** Sets metadata on the Actor that allows it to point to a different asset than its source when browsing in the Content Browser */
+	UE_DEPRECATED(5.7, "SetBrowseToAssetOverride is deprecated as it was unreliable. Register a callback with UBrowseToAssetOverrideSubsystem instead, and store the override as a property on your actor.")
 	ENGINE_API void SetBrowseToAssetOverride(const FString& PackageName);
 	/** Gets metadata on the Actor that says which package to show in the Content Browser when browsing to it, or an empty string if there is no override */
+	UE_DEPRECATED(5.7, "GetBrowseToAssetOverride is deprecated. Use UBrowseToAssetOverrideSubsystem::GetBrowseToAssetOverride instead.")
 	ENGINE_API const FString& GetBrowseToAssetOverride() const;
 #endif		// WITH_EDITOR
 
@@ -2938,9 +2953,6 @@ public:
 	/** IsSupportedForNetworking means an object can be referenced over the network */
 	ENGINE_API virtual bool IsSupportedForNetworking() const override;
 
-	/** Returns a list of sub-objects that have stable names for networking */
-	ENGINE_API virtual void GetSubobjectsWithStableNamesForNetworking(TArray<UObject*> &ObjList) override;
-
 	/** Always called immediately after spawning and reading in replicated properties */
 	ENGINE_API virtual void PostNetInit();
 
@@ -3036,7 +3048,7 @@ public:
 	// Actor ticking
 
 	/** Accessor for the value of bCanEverTick */
-	FORCEINLINE bool CanEverTick() const { return PrimaryActorTick.bCanEverTick; }
+	inline bool CanEverTick() const { return PrimaryActorTick.bCanEverTick; }
 
 	/** 
 	 *	Function called every frame on this Actor. Override this function to implement custom logic to be executed every frame.
@@ -3225,7 +3237,7 @@ public:
 	ENGINE_API virtual void PostRegisterAllComponents();
 
 	/** Returns true if Actor has deferred the RegisterAllComponents() call at spawn time (e.g. pending Blueprint SCS execution to set up a scene root component). */
-	FORCEINLINE bool HasDeferredComponentRegistration() const { return bHasDeferredComponentRegistration; }
+	inline bool HasDeferredComponentRegistration() const { return bHasDeferredComponentRegistration; }
 
 	/** Returns true if Actor has a registered root component */
 	ENGINE_API bool HasValidRootComponent() const;
@@ -3448,31 +3460,62 @@ public:
 	/** Destroys the constructed components. */
 	ENGINE_API void DestroyConstructedComponents();
 
-#if UE_WITH_IRIS
 	ENGINE_API virtual void RegisterReplicationFragments(UE::Net::FFragmentRegistrationContext& Context, UE::Net::EFragmentRegistrationFlags RegistrationFlags) override;
 
+	struct FFillReplicationParamsContext
+	{
+	};
 	/**
-	 * Called for all Actors set to replicate during BeginPlay, It will also be called if SetReplicates(true) is called and the object is not already replicating
+	 * Called if using iris replication right before an actor start replicating, override to provide custom actor replication parameters 
 	 */
+	ENGINE_API virtual void FillReplicationParams(const FFillReplicationParamsContext& Context, FActorReplicationParams& OutParams);
+
+protected:
+
+	struct FOnReplicationStartedParams
+	{
+	};
+	/**
+	 * Called if using iris replication after an actor has started to replicate with iris replication, Normally this will occur right before BeginPlay, but might will also be called later if SetReplicates(true) is called and the object is not already replicating
+	 */
+	ENGINE_API virtual void OnReplicationStartedForIris(const FOnReplicationStartedParams&);
+
+	struct FOnStopReplicationParams
+	{
+		const FStopReplicatingActorParams& StopReplicatingParams;
+	};
+	/**
+	 * Called if using iris replication when we are about to stop replicating an actor, typically called from EndPlay() for actors that should be replicated during their lifespan
+	 */
+	ENGINE_API virtual void OnStopReplicationForIris(const FOnStopReplicationParams&);
+
+	/**
+	* Called for all Actors set to replicate during BeginPlay, It will also be called if SetReplicates(true) is called and the object is not already replicating
+	*/
+	UE_DEPRECATED(5.7, "This is being deprecated as part of iris beta. Use OnReplicationStartedForIris or FillReplicationParams overrides instead.")
 	ENGINE_API virtual void BeginReplication();
 
 	/**
-	 * Called when we want to end replication for this actor, typically called from EndPlay() for actors that should be replicated during their lifespan
-	 */
+	* Called when we want to end replication for this actor, typically called from EndPlay() for actors that should be replicated during their lifespan
+	*/
+	UE_DEPRECATED(5.7, "This is being deprecated as part of iris beta. Override OnStopReplicationForIris instead.")
 	ENGINE_API virtual void EndReplication(EEndPlayReason::Type EndPlayReason);
-protected:
+
+	/**
+	* Helper to BeginReplication passing on additional parameters to the ReplicationSystem, typically called from code overriding normal BeginReplication()
+	* @param Params Additional parameters we want to pass on
+	*/
+	UE_DEPRECATED(5.7, "This is being deprecated as part of iris beta. Do not call directly override FillReplicationParams instead to provide custom parameters.")
+	ENGINE_API void BeginReplication(const FActorReplicationParams& Params);
+
 	/**
 	 * Pushes the owning NetConnection for the actor and all of its children to the replication system.
 	 * This information decides whether properties with owner conditionals are replicated or not.
 	 */
 	ENGINE_API void UpdateOwningNetConnection();
 
-	/**
-	 * Helper to BeginReplication passing on additional parameters to the ReplicationSystem, typically called from code overriding normal BeginReplication()
-	 * @param Params Additional parameters we want to pass on
-	 */
-	ENGINE_API void BeginReplication(const FActorReplicationParams& Params);
-#endif // UE_WITH_IRIS
+	friend struct UE::Net::FReplicationSystemUtil;
+
 
 	/**
 	 * Updates the ReplicatePhysics condition. That information needs to be pushed to the ReplicationSystem.
@@ -4088,7 +4131,7 @@ public:
 	ENGINE_API void SetReplicatedComponentNetCondition(const UActorComponent* ReplicatedComponent, ELifetimeCondition NetCondition);
 
 	/** Returns whether replication is enabled or not. */
-	FORCEINLINE bool GetIsReplicated() const
+	inline bool GetIsReplicated() const
 	{
 		return bReplicates;
 	}
@@ -4305,6 +4348,10 @@ public:
 	/** Returns the instance components array */
 	ENGINE_API const TArray<UActorComponent*>& GetInstanceComponents() const;
 
+#if WITH_EDITOR
+	FActorOnComponentsReplaced OnComponentsReplaced;
+#endif
+
 	//~=============================================================================
 	// Navigation/AI related functions
 	
@@ -4405,49 +4452,49 @@ private:
 	// These are templates for no other reason than to delay compilation until USceneComponent is defined.
 
 	template<class T>
-	static FORCEINLINE const FTransform& TemplateGetActorTransform(const T* RootComponent)
+	static inline const FTransform& TemplateGetActorTransform(const T* RootComponent)
 	{
 		return (RootComponent != nullptr) ? RootComponent->GetComponentTransform() : FTransform::Identity;
 	}
 
 	template<class T>
-	static FORCEINLINE FVector TemplateGetActorLocation(const T* RootComponent)
+	static inline FVector TemplateGetActorLocation(const T* RootComponent)
 	{
 		return (RootComponent != nullptr) ? RootComponent->GetComponentLocation() : FVector::ZeroVector;
 	}
 
 	template<class T>
-	static FORCEINLINE FRotator TemplateGetActorRotation(const T* RootComponent)
+	static inline FRotator TemplateGetActorRotation(const T* RootComponent)
 	{
 		return (RootComponent != nullptr) ? RootComponent->GetComponentRotation() : FRotator::ZeroRotator;
 	}
 
 	template<class T>
-	static FORCEINLINE FVector TemplateGetActorScale(const T* RootComponent)
+	static inline FVector TemplateGetActorScale(const T* RootComponent)
 	{
 		return (RootComponent != nullptr) ? RootComponent->GetComponentScale() : FVector(1.f,1.f,1.f);
 	}
 
 	template<class T>
-	static FORCEINLINE FQuat TemplateGetActorQuat(const T* RootComponent)
+	static inline FQuat TemplateGetActorQuat(const T* RootComponent)
 	{
 		return (RootComponent != nullptr) ? RootComponent->GetComponentQuat() : FQuat(ForceInit);
 	}
 
 	template<class T>
-	static FORCEINLINE FVector TemplateGetActorForwardVector(const T* RootComponent)
+	static inline FVector TemplateGetActorForwardVector(const T* RootComponent)
 	{
 		return (RootComponent != nullptr) ? RootComponent->GetForwardVector() : FVector::ForwardVector;
 	}
 
 	template<class T>
-	static FORCEINLINE FVector TemplateGetActorUpVector(const T* RootComponent)
+	static inline FVector TemplateGetActorUpVector(const T* RootComponent)
 	{
 		return (RootComponent != nullptr) ? RootComponent->GetUpVector() : FVector::UpVector;
 	}
 
 	template<class T>
-	static FORCEINLINE FVector TemplateGetActorRightVector(const T* RootComponent)
+	static inline FVector TemplateGetActorRightVector(const T* RootComponent)
 	{
 		return (RootComponent != nullptr) ? RootComponent->GetRightVector() : FVector::RightVector;
 	}
@@ -4617,6 +4664,12 @@ public:
 	/** Sets the value of Instigator without causing other side effects to this instance. */
 	ENGINE_API void SetInstigator(APawn* InInstigator);
 
+	/** This should only be used by UNetActorFactory */
+	void SetActorIsPendingPostNetInit(bool bInIsPendingPostNetInit)
+	{
+		bActorIsPendingPostNetInit = bInIsPendingPostNetInit;
+	}
+	
 	//~ End Methods for Replicated Members.
 };
 
@@ -4851,86 +4904,86 @@ TInlineComponentArray<T, NumElements>::TInlineComponentArray(const AActor* Actor
 //////////////////////////////////////////////////////////////////////////
 // Inlines
 
-FORCEINLINE_DEBUGGABLE FVector AActor::K2_GetActorLocation() const
+inline FVector AActor::K2_GetActorLocation() const
 {
 	return GetActorLocation();
 }
 
-FORCEINLINE_DEBUGGABLE FRotator AActor::K2_GetActorRotation() const
+inline FRotator AActor::K2_GetActorRotation() const
 {
 	return GetActorRotation();
 }
 
-FORCEINLINE_DEBUGGABLE USceneComponent* AActor::K2_GetRootComponent() const
+inline USceneComponent* AActor::K2_GetRootComponent() const
 {
 	return GetRootComponent();
 }
 
-FORCEINLINE_DEBUGGABLE FVector AActor::GetActorForwardVector() const
+inline FVector AActor::GetActorForwardVector() const
 {
 	return TemplateGetActorForwardVector(ToRawPtr(RootComponent));
 }
 
-FORCEINLINE_DEBUGGABLE FVector AActor::GetActorUpVector() const
+inline FVector AActor::GetActorUpVector() const
 {
 	return TemplateGetActorUpVector(ToRawPtr(RootComponent));
 }
 
-FORCEINLINE_DEBUGGABLE FVector AActor::GetActorRightVector() const
+inline FVector AActor::GetActorRightVector() const
 {
 	return TemplateGetActorRightVector(ToRawPtr(RootComponent));
 }
 
 
-FORCEINLINE float AActor::GetSimpleCollisionRadius() const
+inline float AActor::GetSimpleCollisionRadius() const
 {
 	float Radius, HalfHeight;
 	GetSimpleCollisionCylinder(Radius, HalfHeight);
 	return Radius;
 }
 
-FORCEINLINE float AActor::GetSimpleCollisionHalfHeight() const
+inline float AActor::GetSimpleCollisionHalfHeight() const
 {
 	float Radius, HalfHeight;
 	GetSimpleCollisionCylinder(Radius, HalfHeight);
 	return HalfHeight;
 }
 
-FORCEINLINE FVector AActor::GetSimpleCollisionCylinderExtent() const
+inline FVector AActor::GetSimpleCollisionCylinderExtent() const
 {
 	float Radius, HalfHeight;
 	GetSimpleCollisionCylinder(Radius, HalfHeight);
 	return FVector(Radius, Radius, HalfHeight);
 }
 
-FORCEINLINE_DEBUGGABLE bool AActor::GetActorEnableCollision() const
+inline bool AActor::GetActorEnableCollision() const
 {
 	return bActorEnableCollision;
 }
 
-FORCEINLINE_DEBUGGABLE bool AActor::HasAuthority() const
+inline bool AActor::HasAuthority() const
 {
 	return (GetLocalRole() == ROLE_Authority);
 }
 
-FORCEINLINE_DEBUGGABLE AActor* AActor::GetOwner() const
+inline AActor* AActor::GetOwner() const
 { 
 	return Owner; 
 }
 
-FORCEINLINE_DEBUGGABLE const AActor* AActor::GetNetOwner() const
+inline const AActor* AActor::GetNetOwner() const
 {
 	// NetOwner is the Actor Owner unless otherwise overridden (see PlayerController/Pawn/Beacon)
 	// Used in ServerReplicateActors
 	return Owner;
 }
 
-FORCEINLINE_DEBUGGABLE ENetRole AActor::GetRemoteRole() const
+inline ENetRole AActor::GetRemoteRole() const
 {
 	return RemoteRole;
 }
 
-FORCEINLINE_DEBUGGABLE ENetMode AActor::GetNetMode() const
+inline ENetMode AActor::GetNetMode() const
 {
 	// IsRunningDedicatedServer() is a compile-time check in optimized non-editor builds.
 	if (IsRunningDedicatedServer() && (NetDriverName == NAME_None || NetDriverName == NAME_GameNetDriver))
@@ -4942,7 +4995,7 @@ FORCEINLINE_DEBUGGABLE ENetMode AActor::GetNetMode() const
 	return InternalGetNetMode();
 }
 
-FORCEINLINE_DEBUGGABLE bool AActor::IsNetMode(ENetMode Mode) const
+inline bool AActor::IsNetMode(ENetMode Mode) const
 {
 #if UE_EDITOR
 	// Editor builds are special because of PIE, which can run a dedicated server without the app running with -server.

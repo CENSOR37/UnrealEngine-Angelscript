@@ -134,6 +134,9 @@ struct FCameraSystemDebugUpdateParams
 	/** Whether the debug camera is enabled, giving an "outside" view of camera system. */
 	bool bIsDebugCameraEnabled = false;
 
+	/** Whether this camera system is run by the active camera manager or view target. */
+	bool bIsCameraManagerOrViewTarget = false;
+
 	/** Whether to force drawing debug info for this camera system. */
 	bool bForceDraw = false;
 };
@@ -237,6 +240,19 @@ public:
 		return nullptr;
 	}
 
+	/** Finds or creates/registers an evaluation service of the given type. */
+	template<typename EvaluationServiceType>
+	TSharedRef<EvaluationServiceType> FindOrRegisterEvaluationService()
+	{
+		TSharedPtr<EvaluationServiceType> EvaluationService = FindEvaluationService<EvaluationServiceType>();
+		if (!EvaluationService)
+		{
+			EvaluationService = MakeShared<EvaluationServiceType>();
+			RegisterEvaluationService(EvaluationService.ToSharedRef());
+		}
+		return EvaluationService.ToSharedRef();
+	}
+
 public:
 
 	/** Run an update of the camera system. */
@@ -256,6 +272,9 @@ public:
 
 	/** Get the last evaluated camera. */
 	GAMEPLAYCAMERAS_API void GetEvaluatedCameraView(FMinimalViewInfo& DesiredView);
+
+	/** Executes an operation, to be dispatched by the root node evaluator. */
+	GAMEPLAYCAMERAS_API void ExecuteOperation(FCameraOperation& Operation);
 
 	/** Collect reference objects for the garbage collector. */
 	GAMEPLAYCAMERAS_API void AddReferencedObjects(FReferenceCollector& Collector);

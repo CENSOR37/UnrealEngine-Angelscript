@@ -6,7 +6,6 @@ using System.Diagnostics.CodeAnalysis;
 using System.Linq;
 using System.Security.Claims;
 using System.Text.Json.Serialization;
-using System.Threading.Tasks;
 using EpicGames.Core;
 using EpicGames.Horde.Acls;
 using HordeServer.Accounts;
@@ -17,6 +16,7 @@ using HordeServer.Plugins;
 using HordeServer.Server.Notices;
 using HordeServer.ServiceAccounts;
 using HordeServer.Utilities;
+using Microsoft.Extensions.Logging;
 
 namespace HordeServer.Server
 {
@@ -86,6 +86,11 @@ namespace HordeServer.Server
 		public JsonObject Parameters { get; set; } = new JsonObject();
 
 		/// <summary>
+		/// Whether to enable resolving secrets in config properties
+		/// </summary>
+		public bool ResolveSecrets { get; set; }
+
+		/// <summary>
 		/// Access control list
 		/// </summary>
 		public AclConfig Acl { get; set; } = new AclConfig();
@@ -105,7 +110,7 @@ namespace HordeServer.Server
 		/// <summary>
 		/// Called after the config file has been read
 		/// </summary>
-		public async Task PostLoadAsync(ServerSettings serverSettings, IReadOnlyList<ILoadedPlugin> loadedPlugins, IEnumerable<IDefaultAclModifier> defaultAclModifiers)
+		public void PostLoad(ServerSettings serverSettings, IReadOnlyList<ILoadedPlugin> loadedPlugins, IEnumerable<IDefaultAclModifier> defaultAclModifiers, ILogger? logger = null)
 		{
 			ServerSettings = serverSettings;
 			AclAction[] aclActions = AclConfig.GetActions(
@@ -155,10 +160,10 @@ namespace HordeServer.Server
 				pluginConfigs = sortedPluginConfigs;
 			}
 
-			PluginConfigOptions pluginConfigOptions = new PluginConfigOptions(VersionEnum, Plugins.Values, Acl);
+			PluginConfigOptions pluginConfigOptions = new PluginConfigOptions(VersionEnum, Plugins.Values, Acl, logger);
 			foreach (IPluginConfig pluginConfig in pluginConfigs)
 			{
-				await pluginConfig.PostLoadAsync(pluginConfigOptions);
+				pluginConfig.PostLoad(pluginConfigOptions);
 			}
 
 			foreach (ScheduledDowntime downtime in Downtime)
@@ -338,30 +343,36 @@ namespace HordeServer.Server
 		}
 
 		/// <summary>
-		/// Gets the next scheduled downtime
+		/// Gets the next scheduled downtime or the current one if it is active
 		/// </summary>
 		/// <param name="now">The current time</param>
 		/// <returns>Start and finish time</returns>
 		public (DateTimeOffset StartTime, DateTimeOffset FinishTime) GetNext(DateTimeOffset now)
 		{
 			TimeSpan offset = TimeSpan.Zero;
-			if (Frequency == ScheduledDowntimeFrequency.Daily)
+			if (Frequency is ScheduledDowntimeFrequency.Daily or ScheduledDowntimeFrequency.Weekly)
 			{
 				double days = (now - StartTime).TotalDays;
-				if (days >= 1.0)
+				if (IsActive(now))
 				{
-					days -= days % 1.0;
+					// Clamp active schedule to "now"
+					offset = TimeSpan.FromDays(Math.Floor(days));
 				}
-				offset = TimeSpan.FromDays(days);
-			}
-			else if (Frequency == ScheduledDowntimeFrequency.Weekly)
-			{
-				double days = (now - StartTime).TotalDays;
-				if (days >= 7.0)
+				else
 				{
-					days -= days % 7.0;
+					// Round up to the next schedule window after "now"
+					if (days > 0.0)
+					{
+						if (Frequency == ScheduledDowntimeFrequency.Daily)
+						{
+							offset = TimeSpan.FromDays(Math.Ceiling(days));
+						}
+						else if (Frequency == ScheduledDowntimeFrequency.Weekly)
+						{
+							offset = TimeSpan.FromDays(Math.Ceiling(days / 7.0) * 7.0);
+						}
+					}
 				}
-				offset = TimeSpan.FromDays(days);
 			}
 			return (StartTime + offset, FinishTime + offset);
 		}

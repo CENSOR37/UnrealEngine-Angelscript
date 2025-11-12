@@ -5,6 +5,8 @@
 
 #include "Control/Messages/ControlJsonUtilities.h"
 
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+
 FControlResponse::FControlResponse(FString InAddressPath)
     : AddressPath(MoveTemp(InAddressPath))
 {
@@ -129,7 +131,7 @@ FGetStateResponse::FGetStateResponse()
 TProtocolResult<void> FGetStateResponse::Parse(TSharedPtr<FJsonObject> InBody)
 {
     CHECK_PARSE(FJsonUtility::ParseBool(InBody, UE::CPS::Properties::GIsRecording, bIsRecording));
-
+	
     // Optional
     const TSharedPtr<FJsonObject>* PlatformStatePtr;
     TProtocolResult<void> Result = FJsonUtility::ParseObject(InBody, UE::CPS::Properties::GPlatformState, PlatformStatePtr);
@@ -292,3 +294,6 @@ TProtocolResult<void> FGetTakeMetadataResponse::CreateFileObject(const TSharedPt
 
     return ResultOk;
 }
+
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+

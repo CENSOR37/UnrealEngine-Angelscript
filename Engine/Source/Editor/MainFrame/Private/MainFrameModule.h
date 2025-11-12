@@ -13,6 +13,10 @@
 #include "Misc/CompilationResult.h"
 #include "Interfaces/IEditorMainFrameProvider.h"
 
+class SWebBrowser;
+class IWebBrowserWindow;
+class UHomeScreenWeb;
+
 /** 
  * Utility class, which hooks into the editor's main window startup and 
  * supplies a project dialog window if the project hasn't been set. 
@@ -218,7 +222,13 @@ public:
 public:
 
 	/** Get the size of the project browser window */
-	static FVector2D GetProjectBrowserWindowSize() { return FVector2D(1190, 822); }
+	static FVector2D GetProjectBrowserWindowSize() { return FVector2D(1206, 822); }
+
+	// Spawns the home screen tab
+	static TSharedRef<SDockTab> SpawnHomeScreenWindow(const FSpawnTabArgs& InArgs);
+
+	// Create the home screen widget
+	static TSharedRef<SWidget> CreateHomeScreenWidget(const TSharedPtr<SDockTab>& InParentTab);
 
 private:
 
@@ -248,6 +258,18 @@ private:
 	{
 		DelayedShowMainFrameDelegate.Unbind();
 	}
+
+	// Register HomeScreen file window menu
+	static void RegisterHomeScreenFileMenu();
+
+	// Register HomeScreen edit window menu
+	static void RegisterHomeScreenEditMenu();
+
+	// Register HomeScreen help window menu
+	static void RegisterHomeScreenHelpMenu();
+
+	// Register the Window Menu for the HomeScreen tab
+    static FDelayedAutoRegisterHelper HomeScreenWindowMenuRegistration;
 private:
 
 	// Weak pointer to the level editor's compile notification item.
@@ -306,4 +328,17 @@ private:
 
 	// Set to true if we are in the middle of recreating the default layout because a previous load attempt failed
 	bool bIsReCreatingDefaultLayoutAsFallback = false;
+
+	// Bridge object for browser navigation
+	static TStrongObjectPtr<UHomeScreenWeb> WebObject;
+
+	// Web browser window instance
+	static TSharedPtr<IWebBrowserWindow> WebBrowserWindow;
+
+	// Web browser widget instance
+	static TSharedPtr<SWebBrowser> WebBrowser;
+
+	// Holds the tab manager that manages the HomeScreen tab.
+    static TSharedPtr<FTabManager> HomeScreenTabManager;
+
 };

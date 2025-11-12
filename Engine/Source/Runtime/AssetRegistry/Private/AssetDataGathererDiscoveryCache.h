@@ -53,6 +53,7 @@ struct FCachedDirScanFile
 {
 	FString RelPath;
 	FDateTime ModificationTime;
+	bool bIsReadOnly = false;
 };
 FArchive& operator<<(FArchive& Ar, FCachedDirScanFile& Data);
 
@@ -132,8 +133,8 @@ class FAssetDataDiscoveryCache
 public:
 	FString GetCacheFileName() const;
 
-	bool IsInitialized() { return bInitialized; }
-	EFeatureEnabled IsWriteEnabled() { return WriteEnabled; }
+	bool IsInitialized() const { return bInitialized; }
+	EFeatureEnabled IsWriteEnabled() const { return WriteEnabled; }
 	void Shutdown();
 
 	void LoadAndUpdateCache();
@@ -154,7 +155,7 @@ public:
 
 private:
 	bool TryReadCacheFile();
-	void SerializeReadCacheFile(FArchive& Ar);
+	void SerializeReadCacheFile(FArchive& Ar, bool& bOutCacheVersionMismatch);
 	void SerializeWriteCacheFile(FArchive& Ar);
 
 	bool FindOrAddIsReparsePoint(FStringView DirName, FCachedVolumeInfo& CachedVolume);

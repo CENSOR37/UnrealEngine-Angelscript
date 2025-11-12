@@ -37,7 +37,7 @@ void FPCGDynamicMeshDataVisualization::ExecuteDebugDisplay(FPCGContext* Context,
 	}
 }
 
-FPCGSetupSceneFunc FPCGDynamicMeshDataVisualization::GetViewportSetupFunc(const UPCGData* Data) const
+FPCGSetupSceneFunc FPCGDynamicMeshDataVisualization::GetViewportSetupFunc(const UPCGSettingsInterface* SettingsInterface, const UPCGData* Data) const
 {
 	return [this, WeakData=TWeakObjectPtr<const UPCGDynamicMeshData>(Cast<UPCGDynamicMeshData>(Data))](FPCGSceneSetupParams& InOutParams)
 	{
@@ -61,16 +61,7 @@ FPCGSetupSceneFunc FPCGDynamicMeshDataVisualization::GetViewportSetupFunc(const 
 		}
 
 		InOutParams.Scene->AddComponent(DynamicMeshComponent, FTransform::Identity);
-
-		const FBoxSphereBounds Bounds = DynamicMeshComponent->CalcLocalBounds();
-		InOutParams.Scene->SetFloorOffset(-Bounds.Origin.Z + Bounds.BoxExtent.Z);
-
-		InOutParams.EditorViewportClient->SetViewLocation(Bounds.Origin);
-
-		if (Bounds.SphereRadius > 0.0f)
-		{
-			InOutParams.EditorViewportClient->SetViewLocationForOrbiting(Bounds.Origin, Bounds.SphereRadius * 2.0f);
-		}
+		InOutParams.FocusBounds = DynamicMeshComponent->CalcLocalBounds();
 	};
 }
 

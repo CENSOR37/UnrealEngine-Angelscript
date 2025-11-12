@@ -10,6 +10,7 @@
 #include "Containers/SparseArray.h"
 #include "Containers/StringConv.h"
 #include "Containers/Ticker.h"
+#include "Containers/Utf8String.h"
 #include "Containers/UnrealString.h"
 #include "CoreMinimal.h"
 #include "Delegates/Delegate.h"
@@ -95,7 +96,7 @@ typedef FSHAHash TPakChunkHash;
 #endif
 
 PAKFILE_API TPakChunkHash ComputePakChunkHash(const void* InData, int64 InDataSizeInBytes);
-FORCEINLINE FString ChunkHashToString(const TPakChunkHash& InHash)
+inline FString ChunkHashToString(const TPakChunkHash& InHash)
 {
 #if PAKHASH_USE_CRC
 	return FString::Printf(TEXT("%08X"), InHash);
@@ -161,6 +162,7 @@ struct FPakInfo
 		PakFile_Version_FrozenIndex = 9,
 		PakFile_Version_PathHashIndex = 10,
 		PakFile_Version_Fnv64BugFix = 11,
+		PakFile_Version_Utf8PakDirectory = 12,
 
 
 		PakFile_Version_Last,
@@ -371,7 +373,7 @@ struct FPakCompressedBlock
 	}
 };
 
-FORCEINLINE FArchive& operator<<(FArchive& Ar, FPakCompressedBlock& Block)
+inline FArchive& operator<<(FArchive& Ar, FPakCompressedBlock& Block)
 {
 	Ar << Block.CompressedStart;
 	Ar << Block.CompressedEnd;
@@ -557,7 +559,7 @@ struct FPakEntry
 		}
 	}
 
-	FORCEINLINE void SetFlag( uint8 InFlag, bool bValue )
+	inline void SetFlag( uint8 InFlag, bool bValue )
 	{
 		if( bValue )
 		{
@@ -569,16 +571,16 @@ struct FPakEntry
 		}
 	}
 
-	FORCEINLINE bool GetFlag( uint8 InFlag ) const
+	inline bool GetFlag( uint8 InFlag ) const
 	{
 		return (Flags & InFlag) == InFlag;
 	}
 	
-	FORCEINLINE bool IsEncrypted() const             { return GetFlag(Flag_Encrypted); }
-	FORCEINLINE void SetEncrypted( bool bEncrypted ) { SetFlag( Flag_Encrypted, bEncrypted ); }
+	inline bool IsEncrypted() const             { return GetFlag(Flag_Encrypted); }
+	inline void SetEncrypted( bool bEncrypted ) { SetFlag( Flag_Encrypted, bEncrypted ); }
 
-	FORCEINLINE bool IsDeleteRecord() const                { return GetFlag(Flag_Deleted); }
-	FORCEINLINE void SetDeleteRecord( bool bDeleteRecord ) { SetFlag(Flag_Deleted, bDeleteRecord ); }
+	inline bool IsDeleteRecord() const                { return GetFlag(Flag_Deleted); }
+	inline void SetDeleteRecord( bool bDeleteRecord ) { SetFlag(Flag_Deleted, bDeleteRecord ); }
 
 
 	/**
@@ -683,7 +685,7 @@ private:
 
 	int32 Index;
 };
-FORCEINLINE FArchive& operator<<(FArchive& Ar, FPakEntryLocation& PakEntryLocation)
+inline FArchive& operator<<(FArchive& Ar, FPakEntryLocation& PakEntryLocation)
 {
 	PakEntryLocation.Serialize(Ar);
 	return Ar;
@@ -711,8 +713,8 @@ public:
 	PAKFILE_API FSharedPakReader& operator=(FSharedPakReader&& Other);
 
 	explicit operator bool() const { return Archive != nullptr; }
-	bool operator==(nullptr_t) { return Archive == nullptr; }
-	bool operator!=(nullptr_t) { return Archive != nullptr; }
+	bool operator==(TYPE_OF_NULLPTR) { return Archive == nullptr; }
+	bool operator!=(TYPE_OF_NULLPTR) { return Archive != nullptr; }
 	FArchive* operator->() { return Archive; }
 
 	
@@ -722,7 +724,7 @@ public:
 };
 
 /** Pak directory type mapping a filename to an FPakEntryLocation. */
-typedef TMap<FString, FPakEntryLocation> FPakDirectory;
+typedef TMap<FUtf8String, FPakEntryLocation> FPakDirectory;
 
 namespace UE::PakFile::Private
 {
@@ -1411,79 +1413,11 @@ public:
 	}
 
 	/* Helper function to join two path strings that are in the PakPath format */
-	static FString PakPathCombine(FStringView Parent, FStringView Child)
-	{
-		// Our paths are different than FPaths, because our dirs / at the end, and "/" is the relative path to the mountdirectory and should be mapped to the empty string when joining
-		check(Parent.Len() > 0 && Parent[Parent.Len() - 1] == TEXT('/'));
-		if (Parent.Len() == 1)
-		{
-			return FString(Child);
-		}
-		else if (Child.Len() == 1 && Child[0] == TEXT('/'))
-		{
-			return FString(Parent);
-		}
-		else
-		{
-			check(Child.Len() == 0 || Child[0] != TEXT('/'));
-			FString Result;
-			Result.Reserve(Parent.Len() + Child.Len());
-			Result += Parent;
-			Result += Child;
-			return Result;
-		}
-	}
+	static FString PakPathCombine(FStringView Parent, FStringView Child);
+	static FString PakPathCombine(FStringView Parent, FUtf8StringView Child);
 
 	/** Helper function to split a PakDirectoryIndex-Formatted PathName into its PakDirectoryIndex-Formatted parent directory and the CleanFileName */
-	static bool SplitPathInline(FStringView& InOutPath, FStringView& OutFilename)
-	{
-		// FPaths::GetPath doesn't handle our / at the end of directories, so we have to do string manipulation ourselves
-		// The manipulation is less complicated than GetPath deals with, since we have normalized/path/strings, we have relative paths only, and we don't care about extensions
-		if (InOutPath.Len() == 0)
-		{
-			check(false); // Filenames should have non-zero length, and the minimum directory length is 1 (The root directory is written as "/")
-			return false;
-		}
-		else if (InOutPath.Len() == 1)
-		{
-			if (InOutPath[0] == TEXT('/'))
-			{
-				// The root directory; it has no parent.
-				OutFilename = FStringView();
-				return false;
-			}
-			else
-			{
-				// A relative one-character path with no /; this is a direct child of in the root directory
-				OutFilename = TEXT("/");
-				Swap(OutFilename, InOutPath);
-				return true;
-			}
-		}
-		else
-		{
-			if (InOutPath[InOutPath.Len() - 1] == TEXT('/'))
-			{
-				// The input was a Directory; remove the trailing / since we don't keep those on the CleanFilename
-				InOutPath.LeftChopInline(1);
-			}
-
-			int32 Offset = 0;
-			if (InOutPath.FindLastChar(TEXT('/'), Offset))
-			{
-				int32 FilenameStart = Offset + 1;
-				OutFilename = InOutPath.Mid(FilenameStart);
-				InOutPath.LeftInline(FilenameStart); // The Parent Directory keeps the / at the end
-			}
-			else
-			{
-				// A relative path with no /; this is a direct child of in the root directory
-				OutFilename = TEXT("/");
-				Swap(OutFilename, InOutPath);
-			}
-			return true;
-		}
-	}
+	static bool SplitPathInline(FStringView& InOutPath, FStringView& OutFilename);
 
 	static bool SplitPathInline(FString& InOutPath, FString& OutFilename)
 	{
@@ -1728,12 +1662,12 @@ public:
 		Alignment = 1,
 	};
 
-	static FORCEINLINE int64 AlignReadRequest(int64 Size) 
+	static inline int64 AlignReadRequest(int64 Size) 
 	{
 		return Size;
 	}
 
-	static FORCEINLINE void DecryptBlock(void* Data, int64 Size, const FGuid& EncryptionKeyGuid)
+	static inline void DecryptBlock(void* Data, int64 Size, const FGuid& EncryptionKeyGuid)
 	{
 		// Nothing needs to be done here
 	}
@@ -1765,7 +1699,7 @@ public:
 		OffsetToFile = PakEntry.Offset + PakEntry.GetSerializedSize(PakFile.GetInfo().Version);
 	}
 
-	FORCEINLINE int64 FileSize() const 
+	inline int64 FileSize() const 
 	{
 		return PakEntry.Size;
 	}
@@ -1988,7 +1922,7 @@ class FPakPlatformFile : public IPlatformFile
 		uint32					ReadOrder;
 		TRefCountPtr<FPakFile>	PakFile;
 
-		FORCEINLINE bool operator < (const FPakListEntry& RHS) const
+		inline bool operator < (const FPakListEntry& RHS) const
 		{
 			return ReadOrder > RHS.ReadOrder;
 		}
@@ -2036,7 +1970,7 @@ class FPakPlatformFile : public IPlatformFile
 	/**
 	 * Gets mounted pak files
 	 */
-	FORCEINLINE void GetMountedPaks(TArray<FPakListEntry>& Paks)
+	inline void GetMountedPaks(TArray<FPakListEntry>& Paks)
 	{
 		UE::TScopeLock ScopedLock(PakListCritical);
 		Paks.Append(PakFiles);
@@ -2173,7 +2107,7 @@ public:
 	/**
 	* Get a list of all pak files which have been successfully mounted
 	*/
-	FORCEINLINE void GetMountedPakFilenames(TArray<FString>& PakFilenames)
+	inline void GetMountedPakFilenames(TArray<FString>& PakFilenames)
 	{
 		UE::TScopeLock ScopedLock(PakListCritical);
 		PakFilenames.Empty(PakFiles.Num());
@@ -2186,7 +2120,7 @@ public:
 	/**
 	* Get a list of all pak files which have been successfully mounted
 	*/
-	FORCEINLINE void GetMountedPakFilenames(TSet<FString>& PakFilenames)
+	inline void GetMountedPakFilenames(TSet<FString>& PakFilenames)
 	{
 		UE::TScopeLock ScopedLock(PakListCritical);
 		PakFilenames.Empty(PakFiles.Num());
@@ -2199,7 +2133,7 @@ public:
 	/**
 	* Gets a set of the mounted chunk Ids.
 	*/
-	FORCEINLINE void GetMountedChunkIds(TSet<int32>& OutChunkIds)
+	inline void GetMountedChunkIds(TSet<int32>& OutChunkIds)
 	{
 		UE::TScopeLock ScopedLock(PakListCritical);
 		OutChunkIds.Empty(PakFiles.Num());
@@ -2314,7 +2248,7 @@ public:
 	 * @param Paks Pak files to find the file in.
 	 * @param Filename File to find in pak files.
 	 * @param OutPakFile Optional pointer to a pak file where the filename was found.
-	 * @return Pointer to pak entry if the file was found, NULL otherwise.
+	 * @return true if the file was found, false otherwise.
 	 */
 	PAKFILE_API static bool FindFileInPakFiles(TArray<FPakListEntry>& Paks, const TCHAR* Filename,
 		TRefCountPtr<FPakFile>* OutPakFile, FPakEntry* OutEntry = nullptr);
@@ -2324,9 +2258,9 @@ public:
 	 *
 	 * @param Filename File to find in pak files.
 	 * @param OutPakFile Optional pointer to a pak file where the filename was found.
-	 * @return Pointer to pak entry if the file was found, NULL otherwise.
+	 * @return true if the file was found, false otherwise.
 	 */
-	bool FindFileInPakFiles(const TCHAR* Filename, TRefCountPtr<FPakFile>* OutPakFile = nullptr,
+	PAKFILE_API bool FindFileInPakFiles(const TCHAR* Filename, TRefCountPtr<FPakFile>* OutPakFile = nullptr,
 		FPakEntry* OutEntry = nullptr);
 
 	//~ Begin IPlatformFile Interface
@@ -2522,8 +2456,8 @@ public:
 					FPakEntry PakEntry;
 					if (PakFile->GetPakEntry(FileIt.Value(), &PakEntry) != FPakFile::EFindResult::NotFound && PakEntry.Offset == FileEntry.Offset)
 					{
-						const FString& RealFilename = FileIt.Key();
-						return Path / RealFilename;
+						const FUtf8String& RealFilename = FileIt.Key();
+						return Path / FString(RealFilename);
 					}
 				}
 			}

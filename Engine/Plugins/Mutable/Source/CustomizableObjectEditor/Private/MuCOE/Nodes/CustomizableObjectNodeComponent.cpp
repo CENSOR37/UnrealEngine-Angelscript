@@ -8,6 +8,8 @@
 #include "MuCOE/Nodes/CustomizableObjectNodeMacroInstance.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeStaticString.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(CustomizableObjectNodeComponent)
+
 
 void UCustomizableObjectNodeComponent::AllocateDefaultPins(UCustomizableObjectNodeRemapPins* RemapPins)
 {
@@ -42,16 +44,21 @@ void UCustomizableObjectNodeComponent::BackwardsCompatibleFixup(int32 Customizab
 }
 
 
-bool UCustomizableObjectNodeComponent::GetCanRenameNode() const
+bool UCustomizableObjectNodeComponent::CanRenamePin(const UEdGraphPin& Pin) const
 {
-	const UEdGraphPin* NamePin = GetComponentNamePin();
+	return Pin.PinType.PinCategory == UEdGraphSchema_CustomizableObject::PC_String;
+}
 
-	if (NamePin && NamePin->LinkedTo.Num())
-	{
-		return false;
-	}
 
-	return true;
+FText UCustomizableObjectNodeComponent::GetPinEditableName(const UEdGraphPin& Pin) const
+{
+	return FText::FromName(GetComponentName());
+}
+
+
+void UCustomizableObjectNodeComponent::SetPinEditableName(const UEdGraphPin& Pin, const FText& InValue)
+{
+	SetComponentName(FName(*InValue.ToString()));
 }
 
 

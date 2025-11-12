@@ -3,6 +3,7 @@
 #include "UbaSessionServer.h"	
 #include "UbaApplicationRules.h"
 #include "UbaConfig.h"
+#include "UbaEnvironment.h"
 #include "UbaNetworkServer.h"
 #include "UbaProcess.h"
 #include "UbaProcessStartInfoHolder.h"
@@ -37,13 +38,14 @@ namespace uba
 		virtual bool WaitForExit(u32 millisecondsTimeout) override { return m_done.IsSet(millisecondsTimeout); }
 		virtual u64 GetTotalProcessorTime() const override { return m_processorTime; }
 		virtual u64 GetTotalWallTime() const override { return m_wallTime; }
+		virtual u64 GetPeakMemory() const override { return m_peakMemory;  }
 		virtual const Vector<ProcessLogLine>& GetLogLines() const override { return m_logLines; }
 		virtual const Vector<u8>& GetTrackedInputs() const override { return m_trackedInputs; }
 		virtual const Vector<u8>& GetTrackedOutputs() const override { return m_trackedOutputs; };
-		virtual void Cancel(bool terminate) override
+		virtual bool Cancel() override
 		{
 			if (m_cancelled)
-				return;
+				return true;
 			m_cancelled = true;
 			m_exitCode = ProcessCancelExitCode;
 			if (auto s = m_server)
@@ -55,12 +57,20 @@ namespace uba
 			h.m_process = this;
 			CallProcessExit(h);
 			h.m_process = nullptr;
+			return true;
 		}
 
 		virtual const tchar* GetExecutingHost() const override { return m_executingHost.c_str(); }
 		virtual bool IsRemote() const override { return true; }
 		virtual ProcessExecutionType GetExecutionType() const override { return ProcessExecutionType_Remote; }
 		virtual bool IsChild() override { return false; }
+
+		virtual void TraverseOutputFiles(const Function<void(StringView file)>& func) override
+		{
+			SCOPED_READ_LOCK(m_writtenFilesLock, lock);
+			for (auto& kv : m_writtenFiles)
+				func(kv.first);
+		}
 
 		void CallProcessExit(ProcessHandle& h)
 		{
@@ -82,6 +92,7 @@ namespace uba
 		u32 m_exitCode = ~0u;
 		u64 m_processorTime = 0;
 		u64 m_wallTime = 0;
+		u64 m_peakMemory = 0;
 		Event m_done;
 		Vector<ProcessLogLine> m_logLines;
 		Vector<u8> m_trackedInputs;
@@ -96,6 +107,9 @@ namespace uba
 		KnownInput* m_knownInputs = nullptr;
 		u32 m_knownInputsCount = 0;
 		Event m_knownInputsDone;
+
+		ReaderWriterLock m_writtenFilesLock;
+		UnorderedMap<TString, CasKey> m_writtenFiles;
 	};
 
 	void SessionServerCreateInfo::Apply(const Config& config)
@@ -169,7 +183,6 @@ namespace uba
 		m_resetCas = info.resetCas;
 		m_remoteExecutionEnabled = info.remoteExecutionEnabled;
 		m_nameToHashTableEnabled = info.nameToHashTableEnabled;
-		m_memKillLoadPercent = info.memKillLoadPercent;
 		m_remoteLogEnabled = info.remoteLogEnabled;
 		m_remoteTraceEnabled = info.remoteTraceEnabled;
 		m_traceIOEnabled = info.traceIOEnabled;
@@ -178,27 +191,10 @@ namespace uba
 			m_storage.Reset();
 
 		m_storage.SetTrace(&m_trace, m_detailedTrace);
+		m_server.SetTrace(&m_trace);
 
 		if (m_detailedTrace)
 			m_server.SetWorkTracker(&m_trace);
-
-		m_memoryThreadEvent.Create(true);
-		if (info.checkMemory)
-		{
-			m_allowWaitOnMem = info.allowWaitOnMem;
-			m_allowKillOnMem = info.allowKillOnMem;
-
-			u64 memAvail;
-			u64 memTotal;
-			if (GetMemoryInfo(memAvail, memTotal))
-			{
-				m_memAvail = memAvail;
-				m_memTotal = memTotal;
-				m_memRequiredToSpawn = Min(u64(double(m_memTotal) * double(100 - info.memWaitLoadPercent) / 100.0), 35ull * 1024 * 1024 * 1024);
-			}
-
-			m_memoryThread.Start([this]() { ThreadMemoryCheckLoop();  return 0; }, TC("UbaMemTrackLoop"));
-		}
 
 		#if PLATFORM_WINDOWS
 		m_localEnvironmentVariables.insert(TC("TMP"));
@@ -230,19 +226,21 @@ namespace uba
 		m_detoursLibrary[IsArmBinary] = detoursFile.data;
 		#endif
 
+		m_trace.SetThreadUpdateCallback([this]() { TraceSessionUpdate(); }, info.traceIntervalMs);
+
 		if (!Create(info))
 		{
-			UBA_ASSERT(false);
+			UBA_SHIPPING_ASSERT(false);
 			return;
 		}
 	}
 
 	SessionServer::~SessionServer()
 	{
-		m_memoryThreadEvent.Set();
-		m_memoryThread.Wait();
+		if (m_ownsTrace)
+			m_trace.StopThread();
 
-		StopTraceThread();
+		m_trace.SetThreadUpdateCallback({});
 
 		m_server.SetWorkTracker(nullptr);
 		m_server.UnregisterOnClientDisconnected(ServiceId);
@@ -252,20 +250,19 @@ namespace uba
 		for (ProcessHandle& p : m_queuedRemoteProcesses)
 		{
 			((RemoteProcess*)p.m_process)->m_server = nullptr;
-			p.Cancel(true);
+			p.Cancel();
 		}
 		m_queuedRemoteProcesses.clear();
 		for (const ProcessHandle& p : m_activeRemoteProcesses)
 		{
 			((RemoteProcess*)p.m_process)->m_server = nullptr;
-			p.Cancel(true);
+			p.Cancel();
 		}
 		m_activeRemoteProcesses.clear();
 
 		if (m_trace.IsWriting())
 		{
-			StackBinaryWriter<SendMaxSize> writer;
-			WriteSummary(writer, [&](Logger& logger)
+			m_trace.WriteSessionSummary([&](Logger& logger)
 				{
 					PrintSummary(logger);
 					m_storage.PrintSummary(logger);
@@ -273,7 +270,6 @@ namespace uba
 					KernelStats::GetGlobal().Print(logger, true);
 					PrintContentionSummary(logger);
 				});
-			m_trace.SessionSummary(0, writer.GetData(), writer.GetPosition());
 		}
 
 		for (auto s : m_clientSessions)
@@ -335,9 +331,10 @@ namespace uba
 
 			u32 knownInputsBytes = u32((kiEnd - kiBegin)*sizeof(tchar));
 			void* knownInputsCopy = malloc(knownInputsBytes);
-			memcpy(knownInputsCopy, knownInputs, knownInputsBytes);
+			if (knownInputsCopy) // static analysis check
+				memcpy(knownInputsCopy, knownInputs, knownInputsBytes);
 
-			#ifdef __clang_analyzer__
+			#if defined(__clang_analyzer__)
 			free(knownInputsCopy); // doesn't seem to understand it is handed over
 			#endif
 
@@ -536,6 +533,11 @@ namespace uba
 		m_remoteProcessReturnedEvent = remoteProcessReturnedEvent;
 	}
 
+	void SessionServer::SetNativeProcessCreatedFunc(const Function<void(ProcessImpl&)>& func)
+	{
+		m_nativeProcessCreatedFunc = func;
+	}
+
 	void SessionServer::WaitOnAllTasks()
 	{
 		while (true)
@@ -566,6 +568,21 @@ namespace uba
 		FlushDeadProcesses();
 	}
 
+	void SessionServer::WaitOnAllClients()
+	{
+		while (true)
+		{
+			SCOPED_CRITICAL_SECTION(m_remoteProcessAndSessionLock, queueLock);
+			bool connected = false;
+			for (auto s : m_clientSessions)
+				connected |= s->connected;
+			queueLock.Leave();
+			if (!connected)
+				break;
+			Sleep(10);
+		}
+	}
+
 	void SessionServer::SetMaxRemoteProcessCount(u32 count)
 	{
 		m_maxRemoteProcessCount.exchange(count);
@@ -593,7 +610,7 @@ namespace uba
 
 	void SessionServer::UpdateStatus(u32 statusRow, u32 statusColumn, const tchar* statusText, LogEntryType statusType, const tchar* statusLink)
 	{
-		m_trace.StatusUpdate(statusRow, statusColumn, statusText, statusType, statusLink);
+		m_trace.StatusUpdate(statusRow, statusColumn, ToView(statusText), statusType, statusLink ? ToView(statusLink) : StringView());
 	}
 
 	void SessionServer::AddProcessBreadcrumbs(u32 processId, const tchar* breadcrumbs, bool deleteOld)
@@ -606,10 +623,22 @@ namespace uba
 		return m_server;
 	}
 
-	void SessionServer::RegisterNetworkTrafficProvider(const NetworkTrafficProvider& provider)
+	void SessionServer::RegisterNetworkTrafficProvider(u64 key, const NetworkTrafficProvider& provider)
 	{
 		SCOPED_CRITICAL_SECTION(m_remoteProcessAndSessionLock, lock);
-		m_provider = provider;
+		m_providers.emplace_back(key, provider);
+	}
+
+	void SessionServer::UnregisterNetworkTrafficProvider(u64 key)
+	{
+		SCOPED_CRITICAL_SECTION(m_remoteProcessAndSessionLock, lock);
+		for (auto i=m_providers.begin();i!=m_providers.end();++i)
+		{
+			if (i->key != key)
+				continue;
+			m_providers.erase(i);
+			break;
+		}
 	}
 
 	void SessionServer::RegisterCrossArchitectureMapping(const tchar* from, const tchar* to)
@@ -626,6 +655,38 @@ namespace uba
 	Scheduler* SessionServer::GetOuterScheduler()
 	{
 		return m_outerScheduler;
+	}
+
+	bool SessionServer::GetRemoteTraceEnabled()
+	{
+		return m_remoteTraceEnabled;
+	}
+
+	ProcessHandle SessionServer::GetNewestLocalProcess()
+	{
+		u64 newestTime = 0;
+		ProcessImpl* newestProcess = nullptr;
+		SCOPED_FUTEX(m_processesLock, lock);
+		for (auto& kv : m_processes)
+		{
+			ProcessHandle& h = kv.second;
+			if (h.IsRemote())
+				continue;
+			auto& p = *(ProcessImpl*)h.m_process;
+			if (p.m_startTime <= newestTime)
+				continue;
+			if (p.m_parentProcess) // Only get root processes
+				continue;
+			if (p.WaitForExit(0)) // Process already exited, let it finish its work
+				continue;
+
+			newestTime = p.m_startTime;
+			newestProcess = &p;
+		}
+		if (!newestProcess)
+			return {};
+		ProcessHandle ph(newestProcess);
+		return ph;
 	}
 
 	void SessionServer::OnDisconnected(const Guid& clientUid, u32 clientId)
@@ -712,12 +773,17 @@ namespace uba
 			}
 		}
 
-		if (!m_activeRemoteProcesses.empty())
-		{
-			// This path has been seen in the wild (Once over million of runs)....
-			// And the theory is that 
-			m_logger.Error(TC("No client sessions connected but there are %llu active remote processes. This should not happen, there is a bug in the code!!"), m_activeRemoteProcesses.size());
-		}
+		if (m_activeRemoteProcesses.empty())
+			return;
+
+		// This path has been seen in the wild (twice over million of runs)....
+		// It doesn't seem to have caused hangs so maybe there is a timing with disconnecting and getting results back.
+		// Let's wait 1 second and see again and log out.
+		m_logger.Warning(TC("No client sessions connected but there are %llu active remote processes. This should not happen"), m_activeRemoteProcesses.size());
+		queueLock.Leave();
+		Sleep(1000);
+		queueLock.Enter();
+		m_logger.Warning(TC("%llu active remote processes over %u connections"), m_activeRemoteProcesses.size(), m_connectionCount);
 	}
 
 	bool SessionServer::HandleConnect(const ConnectionInfo& connectionInfo, const WorkContext& workContext, BinaryReader& reader, BinaryWriter& writer)
@@ -807,11 +873,12 @@ namespace uba
 			return true;
 		}
 
+		TString machineId = reader.ReadString();
+
 		u32 processSlotCount = reader.ReadU32();
 		bool dedicated = reader.ReadBool();
 
-		StringBuffer<256> info;
-		reader.ReadString(info);
+		TString info = reader.ReadString();
 
 		u64 memAvail = reader.ReadU64();
 		u64 memTotal = reader.ReadU64();
@@ -857,7 +924,8 @@ namespace uba
 
 		WriteRemoteEnvironmentVariables(writer);
 
-		m_trace.SessionAdded(sessionId, connectionInfo.GetId(), name, info); // Must be inside lock for TraceSessionUpdate() to not include
+		m_trace.SessionAdded(sessionId, connectionInfo.GetId(), name, machineId); // Must be inside lock for TraceSessionUpdate() to not include
+		m_trace.SessionInfo(sessionId, info);
 		m_trace.SessionUpdate(sessionId, 1, 0, 0, 0, memAvail, memTotal, cpuLoad);
 
 		lock.Leave();
@@ -1092,114 +1160,119 @@ namespace uba
 		Storage::RetrieveResult res;
 		bool success = m_storage.RetrieveCasFile(res, casKey, destination.data, nullptr, 1, true, clientId);
 		casKey = res.casKey;
+
+		auto writeResponse = MakeGuard([&]() { writer.WriteBool(success); });
+
 		if (!success)
 		{
 			auto logType = connectionInfo.ShouldDisconnect() ? LogEntryType_Info : LogEntryType_Warning;
 			m_logger.Logf(logType, TC("Failed to retrieve cas for %s from client %u (Needed to write %s)"), CasKeyString(casKey).str, clientId, destination.data);
+			return true;
 		}
 
-		auto writeResponse = MakeGuard([&]() { writer.WriteBool(success); });
+		if (destination.StartsWith(TC("<log>")))
+		{
+			StringBuffer<> logPath;
+			logPath.Append(m_sessionLogDir).Append(destination.data + 5);
+			if (!m_storage.CopyOrLink(casKey, logPath.data, attributes, false, clientId))
+				m_logger.Error(TC("Failed to copy cas from %s to %s"), CasKeyString(casKey).str, logPath.data);
+			else if (!m_storage.DropCasFile(casKey, false, logPath.data))
+				m_logger.Error(TC("Failed to drop cas %s"), CasKeyString(casKey).str);
+			return true;
+		}
+
+		if (destination.StartsWith(TC("<uba>")))
+		{
+			StringBuffer<> ubaPath;
+			ubaPath.Append(m_sessionLogDir);
+
+			ClientSession* session = nullptr;
+			for (auto& s : m_clientSessions)
+				if (s->clientId == clientId)
+					session = s;
+			if (session)
+				ubaPath.Append(session->name);
+			else
+				ubaPath.Append(TCV("Connection")).AppendValue(clientId);
+
+			ubaPath.Append(TCV(".uba"));
+			m_storage.CopyOrLink(casKey, ubaPath.data, attributes, false, clientId);
+			m_storage.DropCasFile(casKey, false, ubaPath.data);
+			return true;
+		}
+
+		ProcessHandle h = GetProcess(processId);
+		if (!h.IsValid())
+		{
+			m_logger.Info(TC("Failed to find process for id %u when receiving SendFileToServer message"), processId);
+			success = false;
+			return false;
+		}
+
+		auto& process = *(RemoteProcess*)h.m_process;
+		auto& startInfo = process.GetStartInfo();
+		auto& rules = *startInfo.rules;
 
 		bool shouldWriteToDisk = ShouldWriteToDisk(destination);
-		if (success)
+
 		{
-			if (destination.StartsWith(TC("<log>")))
+			SCOPED_WRITE_LOCK(process.m_writtenFilesLock, lock);
+			process.m_writtenFiles.try_emplace(destination.ToString(), casKey);
+		}
+
+		// We need to report before writing to flush out potential deferred cas creations
+		m_storage.ReportFileWrite(destinationKey, destination.data);
+
+		if (shouldWriteToDisk)
+		{
+			bool writeCompressed = false;
+
+			RootsHandle rootsHandle = startInfo.rootsHandle;
+
+			Storage::FormattingFunc formattingFunc;
+			bool escapeSpaces;
+			if (HasVfs(rootsHandle) && rules.ShouldDevirtualizeFile(destination, escapeSpaces))
 			{
-				StringBuffer<> logPath;
-				logPath.Append(m_sessionLogDir).Append(destination.data + 5);
-				if (!m_storage.CopyOrLink(casKey, logPath.data, attributes))
-					m_logger.Error(TC("Failed to copy cas from %s to %s"), CasKeyString(casKey).str, logPath.data);
-				else if (!m_storage.DropCasFile(casKey, false, logPath.data))
-					m_logger.Error(TC("Failed to drop cas %s"), CasKeyString(casKey).str);
-				return true;
+				formattingFunc = [&](MemoryBlock& destData, const void* sourceData, u64 sourceSize, const tchar* hint)
+					{
+						return DevirtualizeDepsFile(rootsHandle, destData, sourceData, sourceSize, escapeSpaces, hint);
+					};
+			}
+			else if (m_storeIntermediateFilesCompressed)
+			{
+				writeCompressed = g_globalRules.FileCanBeCompressed(destination);
 			}
 
-			if (destination.StartsWith(TC("<uba>")))
-			{
-				StringBuffer<> ubaPath;
-				ubaPath.Append(m_sessionLogDir);
-
-				ClientSession* session = nullptr;
-				for (auto& s : m_clientSessions)
-					if (s->clientId == clientId)
-						session = s;
-				if (session)
-					ubaPath.Append(session->name);
-				else
-					ubaPath.Append(TCV("Connection")).AppendValue(clientId);
-
-				ubaPath.Append(TCV(".uba"));
-				m_storage.CopyOrLink(casKey, ubaPath.data, attributes);
-				m_storage.DropCasFile(casKey, false, ubaPath.data);
-				return true;
-			}
-
-			if (shouldWriteToDisk)
-			{
-				bool writeCompressed = false;
-
-				ProcessHandle h = GetProcess(processId);
-				if (!h.IsValid())
-				{
-					success = false;
-					m_logger.Info(TC("Failed to find process for id %u when receiving SendFileToServer message"), processId);
-					return false;
-				}
-
-				RootsHandle rootsHandle = h.GetStartInfo().rootsHandle;
-
-				auto& rules = *h.GetStartInfo().rules;
-
-				Storage::FormattingFunc formattingFunc;
-				bool escapeSpaces;
-				if (HasVfs(rootsHandle) && rules.ShouldDevirtualizeFile(destination, escapeSpaces))
-				{
-					formattingFunc = [&](MemoryBlock& destData, const void* sourceData, u64 sourceSize, const tchar* hint)
-						{
-							return DevirtualizeDepsFile(rootsHandle, destData, sourceData, sourceSize, escapeSpaces, hint);
-						};
-				}
-				else if (m_storeIntermediateFilesCompressed)
-				{
-					writeCompressed = g_globalRules.FileCanBeCompressed(destination);
-				}
-				success = m_storage.CopyOrLink(casKey, destination.data, attributes, writeCompressed, formattingFunc);
-				if (!success)
-					m_logger.Error(TC("Failed to copy cas from %s to %s (%s)"), CasKeyString(casKey).str, destination.data, GetProcessDescription(processId).c_str());
-				else
-					TraceWrittenFile(processId, destination);
-			}
+			success = m_storage.CopyOrLink(casKey, destination.data, attributes, writeCompressed, clientId, formattingFunc);
+			if (!success)
+				m_logger.Error(TC("Failed to copy cas from %s to %s (%s)"), CasKeyString(casKey).str, destination.data, GetProcessDescription(processId).c_str());
 			else
+				TraceWrittenFile(processId, destination);
+		}
+		else
+		{
+			if (!rules.IsInvisible(destination))
 			{
 				success = m_storage.FakeCopy(casKey, destination.data, 0, 0, attributes);
 				if (!success)
 					m_logger.Error(TC("Failed to fake copy cas from %s to %s (%s)"), CasKeyString(casKey).str, destination.data, GetProcessDescription(processId).c_str());
-				SCOPED_WRITE_LOCK(m_receivedFilesLock, lock);
-				m_receivedFiles.try_emplace(destinationKey, casKey);
 			}
+			SCOPED_WRITE_LOCK(m_receivedFilesLock, lock);
+			m_receivedFiles.try_emplace(destinationKey, casKey);
 		}
 
-		if (success)
+		if (success && !rules.IsInvisible(destination))
 		{
 			bool invalidateStorage = false; // No need, already handled in m_storage.CopyOrLink
 			RegisterCreateFileForWrite(StringKeyZero, destination, shouldWriteToDisk, 0, 0, invalidateStorage);
 
-
-			SCOPED_FUTEX_READ(m_processesLock, lock);
-			auto findIt = m_processes.find(processId);
-			if (findIt != m_processes.end())
+			if (startInfo.trackInputs)
 			{
-				ProcessHandle h(findIt->second);
-				lock.Leave();
-				auto& process = *(RemoteProcess*)h.m_process;
-				if (process.m_startInfo.trackInputs)
-				{
-					u64 bytes = GetStringWriteSize(destination.data, destination.count);
-					u64 prevSize = process.m_trackedOutputs.size();
-					process.m_trackedOutputs.resize(prevSize + bytes);
-					BinaryWriter w2(process.m_trackedOutputs.data(), prevSize, prevSize + bytes);
-					w2.WriteString(destination);
-				}
+				u64 bytes = GetStringWriteSize(destination.data, destination.count);
+				u64 prevSize = process.m_trackedOutputs.size();
+				process.m_trackedOutputs.resize(prevSize + bytes);
+				BinaryWriter w2(process.m_trackedOutputs.data(), prevSize, prevSize + bytes);
+				w2.WriteString(destination);
 			}
 		}
 		return true;
@@ -1542,6 +1615,7 @@ namespace uba
 
 		process.m_processorTime = processStats.cpuTime;
 		process.m_wallTime = processStats.wallTime;
+		process.m_peakMemory = processStats.peakJobMemory > 0 ? processStats.peakJobMemory : processStats.peakMemory;
 		process.m_server = nullptr;
 		process.m_done.Set();
 		process.CallProcessExit(h);
@@ -1610,6 +1684,7 @@ namespace uba
 
 	bool SessionServer::HandleGetTraceInformation(const ConnectionInfo& connectionInfo, const WorkContext& workContext, BinaryReader& reader, BinaryWriter& writer)
 	{
+		// This code is deprecated and moved to UbaNetworkServer. Trace is now a system message
 		u32 remotePos = reader.ReadU32();
 		u32 localPos;
 		{
@@ -1898,131 +1973,6 @@ namespace uba
 		return true;
 	}
 
-	void SessionServer::ThreadMemoryCheckLoop()
-	{
-		u64 lastMessageTime = 0;
-
-		while (true)
-		{
-			if (m_memoryThreadEvent.IsSet(1000))
-				break;
-
-			#if 0
-			SCOPED_CRITICAL_SECTION(m_remoteProcessAndSessionLock, queueLock);
-			m_logger.Info(TC("RemoteQueue: %llu Active: %llu ConnectionCount: %u"), m_queuedRemoteProcesses.size(), m_activeRemoteProcesses.size(), m_connectionCount);
-
-			if (!m_connectionCount && !m_activeRemoteProcesses.empty())
-			{
-				for (auto& i : m_activeRemoteProcesses)
-				{
-					m_logger.Info(TC("ACTIVE PROCESS: %s"), i.GetStartInfo().GetDescription());
-				}
-				break;
-			}
-			#endif
-
-			u64 memAvail;
-			u64 memTotal;
-			if (!GetMemoryInfo(memAvail, memTotal))
-				m_memRequiredToSpawn = 0;
-			m_memAvail = memAvail;
-
-			bool allGood = false;
-			while (memAvail >= m_memRequiredToSpawn)
-			{
-				SCOPED_FUTEX(m_waitingProcessesLock, lock);
-				WaitingProcess* wp = m_oldestWaitingProcess;
-				if (!wp)
-				{
-					allGood = true;
-					break;
-				}
-				m_oldestWaitingProcess = wp->next;
-				if (m_newestWaitingProcess == wp)
-					m_newestWaitingProcess = nullptr;
-				wp->event.Set();
-				memAvail -= m_memRequiredToSpawn;
-			}
-
-			if (allGood)
-				continue;
-
-			u64 time = GetTime();
-			if (TimeToMs(time - lastMessageTime) > 5*1000)
-			{
-				lastMessageTime = time;
-				u32 delayCount = 0;
-				SCOPED_FUTEX(m_waitingProcessesLock, lock);
-				for (auto it = m_oldestWaitingProcess; it; it = it->next)
-					++delayCount;
-				lock.Leave();
-				if (delayCount)
-				{
-					m_logger.BeginScope();
-					m_logger.Info(TC("Delaying %u processes from spawning due to memory pressure (Available: %s Total: %s)"), delayCount, BytesToText(m_memAvail).str, BytesToText(m_memTotal).str);
-
-#if PLATFORM_WINDOWS
-					static bool hasBeenRunOnce;
-					if (!hasBeenRunOnce)
-					{
-						hasBeenRunOnce = true;
-						m_logger.Info(TC("NOTE - To mitigate this spawn delay it is recommended to make page file larger until you don't see these messages again (Or reduce number of max parallel processes)"));
-						m_logger.Info(TC("       Set max page file to a large number (like 128gb). It will not use disk space unless you actually start using that amount of committed memory"));
-						m_logger.Info(TC("       Also note, this is \"committed\" memory. Not memory in use. So you necessarily don't need more physical memory"));
-						MEMORYSTATUSEX memStatus = { sizeof(memStatus) };
-						GlobalMemoryStatusEx(&memStatus);
-						m_logger.Info(TC("  MaxPage:   %s"), BytesToText(m_maxPageSize));
-						m_logger.Info(TC("  TotalPhys: %s"), BytesToText(memStatus.ullTotalPhys));
-						m_logger.Info(TC("  AvailPhys: %s"), BytesToText(memStatus.ullAvailPhys));
-						m_logger.Info(TC("  TotalPage: %s"), BytesToText(memStatus.ullTotalPageFile));
-						m_logger.Info(TC("  AvailPage: %s"), BytesToText(memStatus.ullAvailPageFile));
-					}
-#endif
-					m_logger.EndScope();
-				}
-			}
-
-			if (!m_allowKillOnMem)
-				continue;
-
-			// TODO: This code path is not implemented yet... the cancel need to end up in a Requeue call.
-			UBA_ASSERT(false);
-
-			u64 memRequiredFree = u64(double(memTotal) * double(100 - m_memKillLoadPercent) / 100.0);
-			if (m_memAvail < memRequiredFree)
-			{
-				u64 newestTime = 0;
-				ProcessImpl* newestProcess = nullptr;
-				SCOPED_FUTEX(m_processesLock, lock);
-				for (auto& kv : m_processes)
-				{
-					ProcessHandle& h = kv.second;
-					if (h.IsRemote())
-						continue;
-					auto& p = *(ProcessImpl*)h.m_process;
-					if (p.m_startTime <= newestTime)
-						continue;
-					newestTime = p.m_startTime;
-					newestProcess = &p;
-				}
-
-				if (newestProcess)
-				{
-					newestProcess->Cancel(true);
-					newestProcess->WaitForExit(3000);
-				}
-
-				m_logger.Info(TC("Killed process due to memory pressure (Available: %s Total: %s)"), BytesToText(m_memAvail).str, BytesToText(m_memTotal).str);
-			}
-		}
-
-		SCOPED_FUTEX(m_waitingProcessesLock, lock);
-		for (auto it = m_oldestWaitingProcess; it; it = it->next)
-			it->event.Set();
-		m_oldestWaitingProcess = nullptr;
-		m_newestWaitingProcess = nullptr;
-	}
-
 	SessionServer::RemoteProcess* SessionServer::DequeueProcess(ClientSession& session, u32 sessionId, u32 clientId)
 	{
 		//TrackWorkScope tws(m_trace, AsView(TC("DequeueProcess")), ColorWork);
@@ -2143,54 +2093,26 @@ namespace uba
 		return str.Appendf(TC("%s"), findIt->second.GetStartInfo().GetDescription()).data;
 	}
 
-	bool SessionServer::PrepareProcess(ProcessImpl& process, bool isChild, StringBufferBase& outRealApplication, const tchar*& outRealWorkingDir)
+	bool SessionServer::ProcessNativeCreated(ProcessImpl& process)
 	{
-		if (!Session::PrepareProcess(process, isChild, outRealApplication, outRealWorkingDir))
-			return false;
-
-		if (!m_memTotal || !m_allowWaitOnMem || isChild)
-			return true;
-
-		if (m_memAvail >= m_memRequiredToSpawn)
-			return true;
-
-		u64 startWait = GetTime();
-
-		WaitingProcess wp;
-		wp.event.Create(true);
-
-		SCOPED_FUTEX(m_waitingProcessesLock, lock);
-		if (m_memoryThreadEvent.IsSet(0))
-			return false;
-
-		if (!m_oldestWaitingProcess)
-			m_oldestWaitingProcess = &wp;
-		else
-			m_newestWaitingProcess->next = &wp;
-		m_newestWaitingProcess = &wp;
-		lock.Leave();
-
-		wp.event.IsSet();
-
-		u64 waitTime = GetTime() - startWait;
-		m_logger.Info(TC("Waited %s for memory pressure to go down (Available: %s Total: %s)"), TimeToText(waitTime).str, BytesToText(m_memAvail).str, BytesToText(m_memTotal).str);
-
+		if (m_nativeProcessCreatedFunc)
+			m_nativeProcessCreatedFunc(process);
 		return true;
 	}
 
-	bool SessionServer::CreateFile(CreateFileResponse& out, const CreateFileMessage& msg)
+	bool SessionServer::CreateFileForRead(CreateFileResponse& out, TrackWorkScope& tws, const StringView& fileName, const StringKey& fileNameKey, ProcessImpl& process, const ApplicationRules& rules)
 	{
-		if (!m_shouldWriteToDisk && ((msg.access & FileAccess_Write) == 0))
+		if (!m_shouldWriteToDisk)
 		{
 			SCOPED_READ_LOCK(m_receivedFilesLock, lock);
-			auto findIt = m_receivedFiles.find(msg.fileNameKey);
+			auto findIt = m_receivedFiles.find(fileNameKey);
 			if (findIt != m_receivedFiles.end())
 			{
-				u64 memoryMapAlignment = GetMemoryMapAlignment(msg.fileName);
+				u64 memoryMapAlignment = GetMemoryMapAlignment(fileName);
 				if (!memoryMapAlignment)
 					memoryMapAlignment = 4096;
 				MemoryMap map;
-				if (!CreateMemoryMapFromView(map, msg.fileNameKey, msg.fileName.data, findIt->second, memoryMapAlignment))
+				if (!GetOrCreateMemoryMapFromStorage(map, fileNameKey, fileName.data, findIt->second, memoryMapAlignment))
 					return false;
 				out.directoryTableSize = GetDirectoryTableSize();
 				out.mappedFileTableSize = GetFileMappingSize();
@@ -2199,7 +2121,68 @@ namespace uba
 				return true;
 			}
 		}
-		return Session::CreateFile(out, msg);
+		return Session::CreateFileForRead(out, tws, fileName, fileNameKey, process, rules);
+	}
+
+	bool SessionServer::GetOutputFileSizeInternal(u64& outSize, const StringKey& fileNameKey, StringView filePath)
+	{
+		if (Session::GetOutputFileSizeInternal(outSize, fileNameKey, filePath))
+			return true;
+		SCOPED_READ_LOCK(m_receivedFilesLock, lock);
+		auto findIt = m_receivedFiles.find(fileNameKey);
+		if (findIt == m_receivedFiles.end())
+			return false;
+		CasKey casKey = findIt->second;
+		lock.Leave();
+		return m_storage.GetFileSize(outSize, casKey, filePath.data);
+	}
+
+	bool SessionServer::GetOutputFileDataInternal(void* outData, const StringKey& fileNameKey, StringView filePath, bool deleteInternalMapping)
+	{
+		if (Session::GetOutputFileDataInternal(outData, fileNameKey, filePath, deleteInternalMapping))
+			return true;
+		SCOPED_READ_LOCK(m_receivedFilesLock, lock);
+		auto findIt = m_receivedFiles.find(fileNameKey);
+		if (findIt == m_receivedFiles.end())
+			return false;
+		CasKey casKey = findIt->second;
+		lock.Leave();
+		if (!m_storage.GetFileData(outData, casKey, filePath.data))
+			return false;
+		if (!deleteInternalMapping)
+			return true;
+
+		SCOPED_WRITE_LOCK(m_receivedFilesLock, lock2);
+		m_receivedFiles.erase(findIt);
+		lock2.Leave();
+
+		m_storage.DropCasFile(casKey, true, filePath.data);
+		return true;
+	}
+
+	bool SessionServer::WriteOutputFileInternal(const StringKey& fileNameKey, StringView filePath, bool deleteInternalMapping)
+	{
+		if (Session::WriteOutputFileInternal(fileNameKey, filePath, deleteInternalMapping))
+			return true;
+
+		SCOPED_READ_LOCK(m_receivedFilesLock, lock);
+		auto findIt = m_receivedFiles.find(fileNameKey);
+		if (findIt == m_receivedFiles.end())
+			return false;
+		CasKey casKey = findIt->second;
+		lock.Leave();
+
+		bool res = m_storage.CopyOrLink(casKey, filePath.data, DefaultAttributes());
+
+		if (!deleteInternalMapping)
+			return res;
+
+		SCOPED_WRITE_LOCK(m_receivedFilesLock, lock2);
+		m_receivedFiles.erase(findIt);
+		lock2.Leave();
+
+		m_storage.DropCasFile(casKey, true, filePath.data);
+		return res;
 	}
 
 	void SessionServer::FileEntryAdded(StringKey fileNameKey, u64 lastWritten, u64 size)
@@ -2271,6 +2254,7 @@ namespace uba
 
 		u64 serverSend = m_server.GetTotalSentBytes();
 		u64 serverRecv = m_server.GetTotalRecvBytes();
+		u32 serverConnectionCount = m_server.GetConnectionCount();
 
 		SCOPED_CRITICAL_SECTION(m_remoteProcessAndSessionLock, lock);
 		for (auto sptr : m_clientSessions)
@@ -2282,20 +2266,22 @@ namespace uba
 				m_trace.SessionUpdate(sessionIndex, stats.connectionCount, stats.send, stats.recv, s.lastPing, s.memAvail, s.memTotal, s.cpuLoad);
 			++sessionIndex;
 		}
-		if (m_provider)
+		for (auto& rec : m_providers)
 		{
 			u64 send;
 			u64 recv;
-			m_provider(send, recv);
+			u32 connectionCount;
+			rec.provider(send, recv, connectionCount);
 			serverSend += send;
 			serverRecv += recv;
+			serverConnectionCount += connectionCount;
 		}
 		lock.Leave();
 
-		float cpuLoad = UpdateCpuLoad();
-		u64 memAvail = m_memAvail;
-		u64 memTotal = m_memTotal;
-
+		float cpuLoad = m_trace.UpdateCpuLoad();
+		u64 memAvail;
+		u64 memTotal;
+		GetMemoryInfo(m_logger, memAvail, memTotal);
 
 		if (m_traceIOEnabled)
 		{
@@ -2316,7 +2302,7 @@ namespace uba
 			}
 		}
 
-		m_trace.SessionUpdate(0, 0, serverSend, serverRecv, 0, memAvail, memTotal, cpuLoad);
+		m_trace.SessionUpdate(0, serverConnectionCount, serverSend, serverRecv, 0, memAvail, memTotal, cpuLoad);
 	}
 
 	void SessionServer::WriteRemoteEnvironmentVariables(BinaryWriter& writer)
@@ -2462,7 +2448,7 @@ namespace uba
 								Storage::GetMappingString(mappingName, entry.mapping, entry.mappingOffset);
 							else
 								mappingName.Append(TCV("Not valid"));
-							logStr.Appendf(TC(" Success: %s Size: %u IsDir: %s Mapping name: %s Mapping offset: %u"), ToString(entry.success), entry.size, ToString(entry.isDir), mappingName.data, entry.mappingOffset);
+							logStr.Appendf(TC(" Success: %s Size: %u IsDir: %s Mapping name: %s Mapping offset: %u"), ToString(entry.success), entry.contentSize, ToString(entry.isDir), mappingName.data, entry.mappingOffset);
 						}
 						else
 						{

@@ -10,6 +10,9 @@
 #include "Misc/Guid.h"
 #include "Templates/SharedPointer.h"
 #include "UObject/NameTypes.h"
+#include "UObject/ObjectPtr.h"  
+
+#define UE_API LEARNINGTRAINING_API
 
 class FJsonObject;
 class FSocket;
@@ -144,7 +147,7 @@ namespace UE::Learning
 	* This object allows you to launch the FSharedMemoryTrainer server as a subprocess,
 	* which is convenient when you want to train locally.
 	*/
-	struct LEARNINGTRAINING_API FSharedMemoryTrainerServerProcess
+	struct FSharedMemoryTrainerServerProcess
 	{
 		/**
 		* Creates a training server as a subprocess using shared memory for communication. This will no-op if this UE
@@ -161,7 +164,7 @@ namespace UE::Learning
 		* @param TrainingProcessFlags		Training server subprocess flags
 		* @param LogSettings				Logging settings to use
 		*/
-		FSharedMemoryTrainerServerProcess(
+		UE_API FSharedMemoryTrainerServerProcess(
 			const FString& TaskName,
 			const FString& CustomTrainerPath,
 			const FString& TrainerFileName,
@@ -173,7 +176,7 @@ namespace UE::Learning
 			const ELogSetting LogSettings = ELogSetting::Normal);
 
 		/** Check if the server process is still running. */
-		bool IsRunning() const;
+		UE_API bool IsRunning() const;
 
 		/**
 		* Wait for the server process to end
@@ -181,27 +184,27 @@ namespace UE::Learning
 		* @param Timeout		Timeout to wait in seconds
 		* @returns				true if successful, otherwise false if it times out
 		*/
-		bool Wait();
+		UE_API bool Wait();
 
 		/** Terminate the server process. */
-		void Terminate();
+		UE_API void Terminate();
 
 		/** Get the Controls shared memory array view. */
-		TSharedMemoryArrayView<1, volatile int32> GetControlsSharedMemoryArrayView() const;
+		UE_API TSharedMemoryArrayView<1, volatile int32> GetControlsSharedMemoryArrayView() const;
 
 		/** Get the intermediate path. */
-		const FString& GetIntermediatePath() const;
+		UE_API const FString& GetIntermediatePath() const;
 
 		/** Get the config path. */
-		const FString& GetConfigPath() const;
+		UE_API const FString& GetConfigPath() const;
 
 		/** Get the training subprocess. */
-		FSubprocess* GetTrainingSubprocess();
+		UE_API FSubprocess* GetTrainingSubprocess();
 
 	private:
 
 		/** Free and deallocate all shared memory. */
-		void Deallocate();
+		UE_API void Deallocate();
 
 		FString IntermediatePath;
 		FString ConfigPath;
@@ -218,7 +221,7 @@ namespace UE::Learning
 	* This trainer can be used to allow the python training process the run
 	* on a different machine to the experience gathering process.
 	*/
-	struct LEARNINGTRAINING_API FSharedMemoryTrainer : public IExternalTrainer
+	struct FSharedMemoryTrainer : public IExternalTrainer
 	{
 		struct FSharedMemoryExperienceContainer
 		{
@@ -249,7 +252,7 @@ namespace UE::Learning
 		* @param InIntermediatePath				The Intermediate Path - for writing temporary files.
 		* @param InTimeout						Timeout to wait in seconds for connection and initial data transfer
 		*/
-		FSharedMemoryTrainer(
+		UE_API FSharedMemoryTrainer(
 			const FString& InTaskName,
 			const TSharedPtr<FSharedMemoryTrainerServerProcess>& ExternalTrainerProcess,
 			const bool bUseExternalTrainingProcess = false,
@@ -258,46 +261,46 @@ namespace UE::Learning
 			const FString& InIntermediatePath = FString(),
 			const float InTimeout = Trainer::DefaultTimeout);
 
-		~FSharedMemoryTrainer();
+		UE_API ~FSharedMemoryTrainer();
 
-		virtual bool IsValid() override final;
+		UE_API virtual bool IsValid() override final;
 
-		virtual void Terminate() override final;
+		UE_API virtual void Terminate() override final;
 
-		virtual ETrainerResponse SendStop() override final;
+		UE_API virtual ETrainerResponse SendStop() override final;
 
-		virtual ETrainerResponse Wait() override final;
+		UE_API virtual ETrainerResponse Wait() override final;
 
-		virtual bool HasNetworkOrCompleted() override final;
+		UE_API virtual bool HasNetworkOrCompleted() override final;
 
-		virtual ETrainerResponse SendConfigs(
+		UE_API virtual ETrainerResponse SendConfigs(
 			const TSharedRef<FJsonObject>& DataConfigObject,
 			const TSharedRef<FJsonObject>& TrainerConfigObject,
 			const ELogSetting LogSettings = Trainer::DefaultLogSettings) override final;
 
-		virtual int32 AddNetwork(const ULearningNeuralNetworkData& Network) override final;
+		UE_API virtual int32 AddNetwork(const ULearningNeuralNetworkData& Network) override final;
 
-		virtual ETrainerResponse ReceiveNetwork(
+		UE_API virtual ETrainerResponse ReceiveNetwork(
 			const int32 NetworkId,
 			ULearningNeuralNetworkData& OutNetwork,
 			FRWLock* NetworkLock = nullptr,
 			const ELogSetting LogSettings = Trainer::DefaultLogSettings) override final;
 
-		virtual TArray<ETrainerResponse> ReceiveNetworks(
+		UE_API virtual TArray<ETrainerResponse> ReceiveNetworks(
 			const TArray<int32>& NetworkIds,
 			TArray<TObjectPtr<ULearningNeuralNetworkData>> Networks,
 			TArray<FRWLock*> NetworkLocks = TArray<FRWLock*>(),
 			const ELogSetting LogSettings = Trainer::DefaultLogSettings) override final;
 
-		virtual ETrainerResponse SendNetwork(
+		UE_API virtual ETrainerResponse SendNetwork(
 			const int32 NetworkId,
 			const ULearningNeuralNetworkData& Network,
 			FRWLock* NetworkLock = nullptr,
 			const ELogSetting LogSettings = Trainer::DefaultLogSettings) override final;
 
-		virtual int32 AddReplayBuffer(const FReplayBuffer& ReplayBuffer) override final;
+		UE_API virtual int32 AddReplayBuffer(const FReplayBuffer& ReplayBuffer) override final;
 
-		virtual ETrainerResponse SendReplayBuffer(
+		UE_API virtual ETrainerResponse SendReplayBuffer(
 			const int32 ReplayBufferId,
 			const FReplayBuffer& ReplayBuffer,
 			const ELogSetting LogSettings = Trainer::DefaultLogSettings) override final;
@@ -305,7 +308,7 @@ namespace UE::Learning
 	private:
 
 		/** Free and deallocate all shared memory. */
-		void Deallocate();
+		UE_API void Deallocate();
 
 		FString TaskName;
 		FString IntermediatePath;
@@ -326,7 +329,7 @@ namespace UE::Learning
 	* This object allows you to launch the FSocketTrainer server as a subprocess,
 	* which is convenient when you want to train using it locally.
 	*/
-	struct LEARNINGTRAINING_API FSocketTrainerServerProcess
+	struct FSocketTrainerServerProcess
 	{
 		/**
 		* Creates a training server as a subprocess
@@ -342,7 +345,7 @@ namespace UE::Learning
 		* @param TrainingProcessFlags		Training server subprocess flags
 		* @param LogSettings				Logging settings to use
 		*/
-		FSocketTrainerServerProcess(
+		UE_API FSocketTrainerServerProcess(
 			const FString& TaskName,
 			const FString& CustomTrainerPath,
 			const FString& TrainerFileName,
@@ -358,7 +361,7 @@ namespace UE::Learning
 		/**
 		* Check if the server process is still running
 		*/
-		bool IsRunning() const;
+		UE_API bool IsRunning() const;
 
 		/**
 		* Wait for the server process to end
@@ -366,15 +369,15 @@ namespace UE::Learning
 		* @param Timeout		Timeout to wait in seconds
 		* @returns				true if successful, otherwise false if it times out
 		*/
-		bool Wait();
+		UE_API bool Wait();
 
 		/**
 		* Terminate the server process
 		*/
-		void Terminate();
+		UE_API void Terminate();
 
 		/** Get the training subprocess. */
-		FSubprocess* GetTrainingSubprocess();
+		UE_API FSubprocess* GetTrainingSubprocess();
 
 	private:
 
@@ -388,7 +391,7 @@ namespace UE::Learning
 	* This trainer can be used to allow the python training process the run
 	* on a different machine to the experience gathering process.
 	*/
-	struct LEARNINGTRAINING_API FSocketTrainer : public IExternalTrainer
+	struct FSocketTrainer : public IExternalTrainer
 	{
 		/**
 		* Creates a new Socket trainer
@@ -399,7 +402,7 @@ namespace UE::Learning
 		* @param Port						Server Port
 		* @param Timeout					Timeout to wait in seconds for connection and initial data transfer
 		*/
-		FSocketTrainer(
+		UE_API FSocketTrainer(
 			ETrainerResponse& OutResponse,
 			const TSharedPtr<FSocketTrainerServerProcess>& ExternalTrainerProcess,
 			const bool bUseExternalTrainerProcess,
@@ -408,52 +411,52 @@ namespace UE::Learning
 			const float InTimeout = Trainer::DefaultTimeout,
 			const bool IsHostname = false);
 
-		~FSocketTrainer();
+		UE_API ~FSocketTrainer();
 
-		virtual bool IsValid() override final;
+		UE_API virtual bool IsValid() override final;
 
-		virtual void Terminate() override final;
+		UE_API virtual void Terminate() override final;
 
-		virtual ETrainerResponse SendStop() override final;
+		UE_API virtual ETrainerResponse SendStop() override final;
 
-		virtual ETrainerResponse Wait() override final;
+		UE_API virtual ETrainerResponse Wait() override final;
 
-		virtual bool HasNetworkOrCompleted() override final;
+		UE_API virtual bool HasNetworkOrCompleted() override final;
 
-		virtual ETrainerResponse SendConfigs(
+		UE_API virtual ETrainerResponse SendConfigs(
 			const TSharedRef<FJsonObject>& DataConfigObject,
 			const TSharedRef<FJsonObject>& TrainerConfigObject,
 			const ELogSetting LogSettings = Trainer::DefaultLogSettings) override final;
 
-		virtual int32 AddNetwork(const ULearningNeuralNetworkData& Network) override final;
+		UE_API virtual int32 AddNetwork(const ULearningNeuralNetworkData& Network) override final;
 
-		virtual ETrainerResponse ReceiveNetwork(
+		UE_API virtual ETrainerResponse ReceiveNetwork(
 			const int32 NetworkId,
 			ULearningNeuralNetworkData& OutNetwork,
 			FRWLock* NetworkLock = nullptr,
 			const ELogSetting LogSettings = Trainer::DefaultLogSettings) override final;
 
-		virtual TArray<ETrainerResponse> ReceiveNetworks(
+		UE_API virtual TArray<ETrainerResponse> ReceiveNetworks(
 			const TArray<int32>& NetworkIds,
 			TArray<TObjectPtr<ULearningNeuralNetworkData>> Networks,
 			TArray<FRWLock*> NetworkLocks = TArray<FRWLock*>(),
 			const ELogSetting LogSettings = Trainer::DefaultLogSettings) override final;
 
-		virtual TArray<ETrainerResponse> ReceiveQueuedNetworks(
+		UE_API virtual TArray<ETrainerResponse> ReceiveQueuedNetworks(
 			const TArray<int32>& NetworkIds,
 			TArray<TObjectPtr<ULearningNeuralNetworkData>> Networks,
 			TArray<FRWLock*> NetworkLocks = TArray<FRWLock*>(),
 			const ELogSetting LogSettings = Trainer::DefaultLogSettings);
 
-		virtual ETrainerResponse SendNetwork(
+		UE_API virtual ETrainerResponse SendNetwork(
 			const int32 NetworkId,
 			const ULearningNeuralNetworkData& Network,
 			FRWLock* NetworkLock = nullptr,
 			const ELogSetting LogSettings = Trainer::DefaultLogSettings) override final;
 
-		virtual int32 AddReplayBuffer(const FReplayBuffer& ReplayBuffer) override final;
+		UE_API virtual int32 AddReplayBuffer(const FReplayBuffer& ReplayBuffer) override final;
 
-		virtual ETrainerResponse SendReplayBuffer(
+		UE_API virtual ETrainerResponse SendReplayBuffer(
 			const int32 ReplayBufferId,
 			const FReplayBuffer& ReplayBuffer,
 			const ELogSetting LogSettings = Trainer::DefaultLogSettings) override final;
@@ -473,4 +476,68 @@ namespace UE::Learning
 
 		int32 NetworksVersion = -1;
 	};
+	
+	struct FFileTrainer : public IExternalTrainer
+	{
+		/**
+		* Creates a new trainer that dumps training materials to file.
+		*
+		* @param InIntermediatePath				The Intermediate Path - for writing temporary files.
+		*/
+		UE_API FFileTrainer(const FString& InIntermediatePath = FString());
+
+		UE_API ~FFileTrainer();
+
+		virtual bool IsValid() override final { return true; }
+
+		virtual void Terminate() override final {}
+
+		virtual ETrainerResponse SendStop() override final { return ETrainerResponse::Success; }
+
+		virtual ETrainerResponse Wait() override final { return ETrainerResponse::Success; }
+
+		virtual bool HasNetworkOrCompleted() override final { return true; }
+
+		UE_API virtual ETrainerResponse SendConfigs(
+			const TSharedRef<FJsonObject>& DataConfigObject,
+			const TSharedRef<FJsonObject>& TrainerConfigObject,
+			const ELogSetting LogSettings = Trainer::DefaultLogSettings) override final;
+
+		UE_API virtual int32 AddNetwork(const ULearningNeuralNetworkData& Network) override final;
+
+		virtual ETrainerResponse ReceiveNetwork(
+			const int32 NetworkId,
+			ULearningNeuralNetworkData& OutNetwork,
+			FRWLock* NetworkLock = nullptr,
+			const ELogSetting LogSettings = Trainer::DefaultLogSettings) override final { return ETrainerResponse::Completed; }
+
+		virtual TArray<ETrainerResponse> ReceiveNetworks(
+			const TArray<int32>& NetworkIds,
+			TArray<TObjectPtr<ULearningNeuralNetworkData>> Networks,
+			TArray<FRWLock*> NetworkLocks = TArray<FRWLock*>(),
+			const ELogSetting LogSettings = Trainer::DefaultLogSettings) override final { return TArray<ETrainerResponse>(); }
+
+		UE_API virtual ETrainerResponse SendNetwork(
+			const int32 NetworkId,
+			const ULearningNeuralNetworkData& Network,
+			FRWLock* NetworkLock = nullptr,
+			const ELogSetting LogSettings = Trainer::DefaultLogSettings) override final;
+
+		UE_API virtual int32 AddReplayBuffer(const FReplayBuffer& ReplayBuffer) override final;
+
+		UE_API virtual ETrainerResponse SendReplayBuffer(
+			const int32 ReplayBufferId,
+			const FReplayBuffer& ReplayBuffer,
+			const ELogSetting LogSettings = Trainer::DefaultLogSettings) override final;
+
+	private:
+		FString IntermediatePath;
+		FString FileSaveDirectory;
+		int32 ReplayBufferCount = 0;
+		int32 NetworksCount = 0;
+
+		TArray<TSharedMemoryArrayView<1, uint8>> NeuralNetworkSharedMemoryArrayViews;
+	};
 }
+
+#undef UE_API

@@ -5,6 +5,7 @@
 #include "IOptimusDeformerInstanceAccessor.h"
 #include "OptimusComputeDataInterface.h"
 #include "ComputeFramework/ComputeDataProvider.h"
+#include "RHIFwd.h"
 
 #include "OptimusDataInterfaceSkinnedMeshRead.generated.h"
 
@@ -59,8 +60,7 @@ class UOptimusSkinnedMeshReadDataProvider :
 	GENERATED_BODY()
 
 public:
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Binding)
-	TObjectPtr<USkinnedMeshComponent> SkinnedMesh = nullptr;
+	TWeakObjectPtr<USkinnedMeshComponent> SkinnedMesh = nullptr;
 
 	uint64 InputMask = 0;
 
@@ -76,8 +76,7 @@ public:
 	//~ End IOptimusDeformerInstanceAccessor Interface
 
 private:
-	UPROPERTY()
-	TObjectPtr<UOptimusDeformerInstance> DeformerInstance = nullptr;
+	TWeakObjectPtr<UOptimusDeformerInstance> WeakDeformerInstance = nullptr;
 };
 
 class FOptimusSkinnedMeshReadDataProviderProxy : public FComputeDataProviderRenderProxy
@@ -100,6 +99,9 @@ private:
 	int32* LastLodIndexPtr = nullptr;
 	EMeshDeformerOutputBuffer OutputBuffersFromPreviousInstances;
 
+	FShaderResourceViewRHIRef TangentsSRV;
+	FShaderResourceViewRHIRef ColorsSRV;
+	
 	FRDGBufferSRV* PositionBufferSRV = nullptr;
 	FRDGBufferSRV* TangentBufferSRV = nullptr;
 	FRDGBufferSRV* ColorBufferSRV = nullptr;

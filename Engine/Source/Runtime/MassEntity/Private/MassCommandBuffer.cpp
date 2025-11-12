@@ -207,7 +207,7 @@ bool FMassCommandBuffer::Flush(FMassEntityManager& EntityManager)
 		FCsvProfiler::RecordCustomStat(**Name, CSV_CATEGORY_INDEX(MassEntitiesCounters), Command->GetNumOperationsStat(), ECsvCustomStatOp::Accumulate);
 #endif // CSV_PROFILER_STATS
 
-		Command->Execute(EntityManager);
+		Command->Run(EntityManager);
 		Command->Reset();
 	}
 
@@ -230,11 +230,11 @@ void FMassCommandBuffer::MoveAppend(FMassCommandBuffer& Other)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(MassCommandBuffer_MoveAppend);
 
-	// @todo optimize, there surely a way to do faster then this.
+	// @todo optimize, there's surely a way to do this faster than this.
 	UE_MT_SCOPED_READ_ACCESS(Other.PendingBatchCommandsDetector);
 	if (Other.HasPendingCommands())
 	{
-		FScopeLock Lock(&AppendingCommandsCS);
+		UE::TScopeLock Lock(AppendingCommandsCS);
 		UE_MT_SCOPED_WRITE_ACCESS(PendingBatchCommandsDetector);
 		AppendedCommandInstances.Append(MoveTemp(Other.CommandInstances));
 		AppendedCommandInstances.Append(MoveTemp(Other.AppendedCommandInstances));

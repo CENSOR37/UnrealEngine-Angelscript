@@ -22,6 +22,7 @@
 
 struct FVersionedNiagaraEmitter;
 class UNiagaraComponent;
+class UNiagaraEmitterBase;
 class UNiagaraSystem;
 class UNiagaraScript;
 class UNiagaraDataInterface;
@@ -284,25 +285,25 @@ struct FNiagaraDataSetID
 	UPROPERTY()
 	ENiagaraDataSetType Type;
 
-	FORCEINLINE bool operator==(const FNiagaraDataSetID& Other)const
+	inline bool operator==(const FNiagaraDataSetID& Other)const
 	{
 		return Name == Other.Name && Type == Other.Type;
 	}
 
-	FORCEINLINE bool operator!=(const FNiagaraDataSetID& Other)const
+	inline bool operator!=(const FNiagaraDataSetID& Other)const
 	{
 		return !(*this == Other);
 	}
 };
 
 
-FORCEINLINE FArchive& operator<<(FArchive& Ar, FNiagaraDataSetID& VarInfo)
+inline FArchive& operator<<(FArchive& Ar, FNiagaraDataSetID& VarInfo)
 {
 	Ar << VarInfo.Name << VarInfo.Type;
 	return Ar;
 }
 
-FORCEINLINE uint32 GetTypeHash(const FNiagaraDataSetID& Var)
+inline uint32 GetTypeHash(const FNiagaraDataSetID& Var)
 {
 	return HashCombine(GetTypeHash(Var.Name), (uint32)Var.Type);
 }
@@ -1005,8 +1006,8 @@ struct FVMExternalFunctionBindingInfo
 	UPROPERTY()
 	TArray<FNiagaraVariableBase> VariadicOutputs;
 
-	FORCEINLINE int32 GetNumInputs() const { return InputParamLocations.Num(); }
-	FORCEINLINE int32 GetNumOutputs() const { return NumOutputs; }
+	inline int32 GetNumInputs() const { return InputParamLocations.Num(); }
+	inline int32 GetNumOutputs() const { return NumOutputs; }
 
 	const FVMFunctionSpecifier* FindSpecifier(const FName& Key) const
 	{
@@ -1061,6 +1062,7 @@ struct FNiagaraSystemUpdateContext
 	NIAGARA_API void AddSoloComponent(UNiagaraComponent* Component, bool bReInit);
 	NIAGARA_API void Add(const UNiagaraSystem* System, bool bReInit);
 #if WITH_EDITORONLY_DATA
+	NIAGARA_API void Add(const FVersionedNiagaraEmitterBase& Emitter, bool bReInit);
 	NIAGARA_API void Add(const FVersionedNiagaraEmitter& Emitter, bool bReInit);
 	NIAGARA_API void Add(const UNiagaraScript* Script, bool bReInit);
 	NIAGARA_API void Add(const UNiagaraParameterCollection* Collection, bool bReInit);
@@ -1310,15 +1312,31 @@ struct FNiagaraVariableAttributeBinding
 	bool IsParticleBinding() const { return bIsCachedParticleValue; }
 	bool DoesBindingExistOnSource() const { return bBindingExistsOnSource; }
 	bool CanBindToHostParameterMap() const { return bBindingExistsOnSource && !bIsCachedParticleValue; }
-	void NIAGARA_API SetValue(const FName& InValue, const FVersionedNiagaraEmitter& InEmitter, ENiagaraRendererSourceDataMode InSourceMode);
-	void NIAGARA_API SetAsPreviousValue(const FNiagaraVariableBase& Src, const FVersionedNiagaraEmitter& InEmitter, ENiagaraRendererSourceDataMode InSourceMode);
-	void NIAGARA_API SetAsPreviousValue(const FNiagaraVariableAttributeBinding& Src, const FVersionedNiagaraEmitter& InEmitter, ENiagaraRendererSourceDataMode InSourceMode);
-	void NIAGARA_API CacheValues(const FVersionedNiagaraEmitter& InEmitter, ENiagaraRendererSourceDataMode InSourceMode);
-	bool NIAGARA_API RenameVariableIfMatching(const FNiagaraVariableBase& OldVariable, const FNiagaraVariableBase& NewVariable, const FVersionedNiagaraEmitter& InEmitter, ENiagaraRendererSourceDataMode InSourceMode);
-	bool NIAGARA_API Matches(const FNiagaraVariableBase& OldVariable, const FVersionedNiagaraEmitter& InEmitter, ENiagaraRendererSourceDataMode InSourceMode);
+	NIAGARA_API void SetValue(const FName& InValue, const FVersionedNiagaraEmitterBase& InEmitter, ENiagaraRendererSourceDataMode InSourceMode);
+	NIAGARA_API void SetAsPreviousValue(const FNiagaraVariableBase& Src, const FVersionedNiagaraEmitterBase& InEmitter, ENiagaraRendererSourceDataMode InSourceMode);
+	NIAGARA_API void SetAsPreviousValue(const FNiagaraVariableAttributeBinding& Src, const FVersionedNiagaraEmitterBase& InEmitter, ENiagaraRendererSourceDataMode InSourceMode);
+	NIAGARA_API void CacheValues(const FVersionedNiagaraEmitterBase& InEmitter, ENiagaraRendererSourceDataMode InSourceMode);
+	NIAGARA_API bool RenameVariableIfMatching(const FNiagaraVariableBase& OldVariable, const FNiagaraVariableBase& NewVariable, const FVersionedNiagaraEmitterBase& InEmitter, ENiagaraRendererSourceDataMode InSourceMode);
+	NIAGARA_API bool Matches(const FNiagaraVariableBase& OldVariable, const FVersionedNiagaraEmitterBase& InEmitter, ENiagaraRendererSourceDataMode InSourceMode) const;
+
+	UE_DEPRECATED(5.7, "Please change to use FVersionedNiagaraEmitterBase from FVersionedNiagaraEmitter")
+	NIAGARA_API void SetValue(const FName& InValue, const FVersionedNiagaraEmitter& InEmitter, ENiagaraRendererSourceDataMode InSourceMode);
+	UE_DEPRECATED(5.7, "Please change to use FVersionedNiagaraEmitterBase from FVersionedNiagaraEmitter")
+	NIAGARA_API void SetAsPreviousValue(const FNiagaraVariableBase& Src, const FVersionedNiagaraEmitter& InEmitter, ENiagaraRendererSourceDataMode InSourceMode);
+	UE_DEPRECATED(5.7, "Please change to use FVersionedNiagaraEmitterBase from FVersionedNiagaraEmitter")
+	NIAGARA_API void SetAsPreviousValue(const FNiagaraVariableAttributeBinding& Src, const FVersionedNiagaraEmitter& InEmitter, ENiagaraRendererSourceDataMode InSourceMode);
+	UE_DEPRECATED(5.7, "Please change to use FVersionedNiagaraEmitterBase from FVersionedNiagaraEmitter")
+	NIAGARA_API void CacheValues(const FVersionedNiagaraEmitter& InEmitter, ENiagaraRendererSourceDataMode InSourceMode);
+	UE_DEPRECATED(5.7, "Please change to use FVersionedNiagaraEmitterBase from FVersionedNiagaraEmitter")
+	NIAGARA_API bool RenameVariableIfMatching(const FNiagaraVariableBase& OldVariable, const FNiagaraVariableBase& NewVariable, const FVersionedNiagaraEmitter& InEmitter, ENiagaraRendererSourceDataMode InSourceMode);
+	UE_DEPRECATED(5.7, "Please change to use FVersionedNiagaraEmitterBase from FVersionedNiagaraEmitter")
+	NIAGARA_API bool Matches(const FNiagaraVariableBase& OldVariable, const FVersionedNiagaraEmitter& InEmitter, ENiagaraRendererSourceDataMode InSourceMode) const;
+	UE_DEPRECATED(5.7, "Please change to use FVersionedNiagaraEmitterBase from FVersionedNiagaraEmitter")
+	NIAGARA_API void ResetToDefault(const FNiagaraVariableAttributeBinding& InOther, const FVersionedNiagaraEmitter& InEmitter, ENiagaraRendererSourceDataMode InSourceMode);
 
 #if WITH_EDITORONLY_DATA
 	const FName& GetName() const { return CachedDisplayName; }
+
 	[[nodiscard]] NIAGARA_API FString GetDefaultValueString() const;
 #endif
 	const FNiagaraVariableBase& GetParamMapBindableVariable() const { return ParamMapVariable; }
@@ -1329,9 +1347,10 @@ struct FNiagaraVariableAttributeBinding
 	bool IsValid() const { return !DataSetName.IsNone() && ParamMapVariable.GetType().IsValid(); }
 	
 	template<typename T>
+	UE_DEPRECATED(5.7, "To reduce memory usage of renderers the default value is no longer stored inside the attribute binding.  Please use FNiagaraConstants::GetAttributeWithDefaultValue to get the value.")
 	T GetDefaultValue() const
 	{
-		return RootVariable.GetValue<T>();
+		return T{};
 	}
 
 	void NIAGARA_API Setup(const FNiagaraVariableBase& InRootVar, const FNiagaraVariable& InDefaultValue, ENiagaraRendererSourceDataMode InSourceMode = ENiagaraRendererSourceDataMode::Particles);
@@ -1339,13 +1358,16 @@ struct FNiagaraVariableAttributeBinding
 	void NIAGARA_API PostLoad(ENiagaraRendererSourceDataMode InSourceMode);
 	void NIAGARA_API Dump() const;
 
-	void NIAGARA_API ResetToDefault(const FNiagaraVariableAttributeBinding& InOther, const FVersionedNiagaraEmitter& InEmitter, ENiagaraRendererSourceDataMode InSourceMode);
+	void NIAGARA_API ResetToDefault(const FNiagaraVariableAttributeBinding& InOther, const FVersionedNiagaraEmitterBase& InEmitter, ENiagaraRendererSourceDataMode InSourceMode);
 	bool NIAGARA_API MatchesDefault(const FNiagaraVariableAttributeBinding& InOther, ENiagaraRendererSourceDataMode InSourceMode) const;
+
+private:
+	[[nodiscard]] FNiagaraVariableBase GetRootVariable() const { return FNiagaraVariableBase(ParamMapVariable.GetType(), RootName); }
 
 protected:
 	/** The namespace and default value explicitly set by the user. If meant to be derived from the source mode, it will be without a namespace.*/
 	UPROPERTY()
-	FNiagaraVariable RootVariable;
+	FName RootName;
 
 	/** The fully expressed namespace for the variable. If an emitter namespace, this will include the Emitter's unique name.*/
 	UPROPERTY()
@@ -1359,6 +1381,9 @@ protected:
 	/** Old variable brought in from previous setup. Generally ignored other than postload work.*/
 	UPROPERTY()
 	FNiagaraVariable BoundVariable;
+
+	UPROPERTY(transient)
+	FNiagaraVariable DefaultValue;
 
 	UPROPERTY()
 	FName CachedDisplayName;
@@ -1380,6 +1405,9 @@ protected:
 	/** The version of the namespace to be found in an attribute table lookup. I.e. without Particles or Emitter.*/
 	UPROPERTY()
 	FNiagaraVariable DataSetVariable_DEPRECATED;
+
+	UPROPERTY()
+	FNiagaraVariable RootVariable_DEPRECATED;
 #endif
 };
 
@@ -1400,11 +1428,11 @@ struct FNiagaraMaterialAttributeBinding
 	UPROPERTY(EditAnywhere, Category = "Variable")
 	FNiagaraVariableBase NiagaraChildVariable;
 
-	NIAGARA_API void CacheValues(const UNiagaraEmitter* InEmitter);
+	NIAGARA_API void CacheValues(const UNiagaraEmitterBase* InEmitter);
 	NIAGARA_API const FNiagaraVariableBase& GetParamMapBindableVariable() const;
 
-	NIAGARA_API bool RenameVariableIfMatching(const FNiagaraVariableBase& OldVariable, const FNiagaraVariableBase& NewVariable, const UNiagaraEmitter* InEmitter, ENiagaraRendererSourceDataMode InSourceMode);
-	NIAGARA_API bool Matches(const FNiagaraVariableBase& OldVariable, const UNiagaraEmitter* InEmitter, ENiagaraRendererSourceDataMode InSourceMode);
+	NIAGARA_API bool RenameVariableIfMatching(const FNiagaraVariableBase& OldVariable, const FNiagaraVariableBase& NewVariable, const UNiagaraEmitterBase* InEmitter, ENiagaraRendererSourceDataMode InSourceMode);
+	NIAGARA_API bool Matches(const FNiagaraVariableBase& OldVariable, const UNiagaraEmitterBase* InEmitter, ENiagaraRendererSourceDataMode InSourceMode);
 };
 
 USTRUCT()
@@ -1571,13 +1599,13 @@ namespace FNiagaraUtilities
 	bool AreBufferSRVsAlwaysCreated(EShaderPlatform ShaderPlatform);
 
 	// Helper function to determine if we should sync data from CPU to GPU
-	FORCEINLINE bool ShouldSyncCpuToGpu(ENiagaraGpuSyncMode SyncMode)
+	inline bool ShouldSyncCpuToGpu(ENiagaraGpuSyncMode SyncMode)
 	{
 		return SyncMode == ENiagaraGpuSyncMode::SyncBoth || SyncMode == ENiagaraGpuSyncMode::SyncCpuToGpu;
 	}
 
 	// Helper function to determine if we should sync data from GPU to CPU
-	FORCEINLINE bool ShouldSyncGpuToCpu(ENiagaraGpuSyncMode SyncMode)
+	inline bool ShouldSyncGpuToCpu(ENiagaraGpuSyncMode SyncMode)
 	{
 		return SyncMode == ENiagaraGpuSyncMode::SyncBoth || SyncMode == ENiagaraGpuSyncMode::SyncGpuToCpu;
 	}
@@ -1638,7 +1666,7 @@ struct FNiagaraUserParameterBinding
 	UPROPERTY(EditAnywhere, Category = "User Parameter")
 	FNiagaraVariable Parameter;
 
-	FORCEINLINE bool operator==(const FNiagaraUserParameterBinding& Other)const
+	inline bool operator==(const FNiagaraUserParameterBinding& Other)const
 	{
 		return Other.Parameter == Parameter;
 	}
@@ -1781,12 +1809,12 @@ public:
 	UPROPERTY()
 	bool bDependentVariableFromCustomIterationNamespace;
 
-	FORCEINLINE bool operator==(const FNiagaraCompileDependency& Other)const
+	inline bool operator==(const FNiagaraCompileDependency& Other)const
 	{
 		return DependentVariable == Other.DependentVariable && NodeGuid == Other.NodeGuid && PinGuid == Other.PinGuid && StackGuids == Other.StackGuids;
 	}
 
-	FORCEINLINE bool operator!=(const FNiagaraCompileDependency& Other)const
+	inline bool operator!=(const FNiagaraCompileDependency& Other)const
 	{
 		return !(*this == Other);
 	}

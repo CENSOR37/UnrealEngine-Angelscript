@@ -2,7 +2,6 @@
 
 #pragma once
 
-#include "CoreTypes.h"
 #include "UObject/Interface.h"
 #include "RHIFwd.h"
 
@@ -18,7 +17,7 @@ class UPixelStreaming2VideoConsumer : public UInterface
  * An "Video Consumer" is an object that is responsible for outputting the video received from a peer. For example, by
  * rendering to a render target.
  */
-class PIXELSTREAMING2CORE_API IPixelStreaming2VideoConsumer
+class IPixelStreaming2VideoConsumer
 {
 	GENERATED_BODY()
 
@@ -32,10 +31,16 @@ public:
 	/**
 	 * @brief Called when a video consumer is added.
 	 */
-	virtual void OnConsumerAdded() = 0;
+	virtual void OnVideoConsumerAdded() = 0;
+
+	UE_DEPRECATED(5.7, "OnConsumerAdded has been deprecated. Please use OnVideoConsumerAdded instead.")
+	virtual void OnConsumerAdded() {}
 
 	/**
 	 * @brief Called when a video consumer is removed.
 	 */
-	virtual void OnConsumerRemoved() = 0;
+	virtual void OnVideoConsumerRemoved() = 0;
+
+	UE_DEPRECATED(5.7, "OnConsumerRemoved has been deprecated. Please use OnVideoConsumerRemoved instead.")
+	virtual void OnConsumerRemoved() {}
 };

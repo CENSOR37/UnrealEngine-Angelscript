@@ -3,6 +3,7 @@
 #include "TedsAssetDataCBDataSource.h"
 
 #include "TedsAssetDataColumns.h"
+#include "TedsAssetData.h"
 
 #include "AssetDefinitionRegistry.h"
 #include "AssetRegistry/IAssetRegistry.h"
@@ -10,13 +11,11 @@
 #include "AssetViewUtils.h"
 #include "Blueprint/BlueprintSupport.h"
 #include "ContentBrowserDataUtils.h"
-#include "Elements/Columns/TypedElementMiscColumns.h"
-#include "Elements/Common/TypedElementQueryTypes.h"
+#include "DataStorage/Queries/Types.h"
 #include "Elements/Framework/TypedElementQueryBuilder.h"
 #include "Elements/Interfaces/TypedElementDataStorageInterface.h"
 #include "Factories/Factory.h"
 #include "HAL/IConsoleManager.h"
-#include "Interfaces/IPluginManager.h"
 #include "Interfaces/IPluginManager.h"
 #include "Internationalization/Text.h"
 #include "Misc/PathViews.h"
@@ -264,7 +263,7 @@ void FTedsAssetDataCBDataSource::AddAssetDataColumns(UE::Editor::DataStorage::IQ
 	AssetClassColumn.ClassPath = AssetData.AssetClassPath;
 	Context.AddColumn(Row, MoveTemp(AssetClassColumn));
 
-	FNameColumn ItemNameColumn;
+	FAssetNameColumn ItemNameColumn;
 	ItemNameColumn.Name = AssetData.AssetName;
 	Context.AddColumn(Row, MoveTemp(ItemNameColumn));
 
@@ -350,13 +349,31 @@ void FTedsAssetDataCBDataSource::AddAssetDataColumns(UE::Editor::DataStorage::IQ
 
 void FTedsAssetDataCBDataSource::ProcessPathQueryCallback(DataStorage::IQueryContext& Context, const DataStorage::RowHandle* Rows, const FAssetPathColumn_Experimental* PathColumn) const
 {
-	int32 NumOfRowToProcess = Context.GetRowCount();
+	uint64 StartTime = FTedsAssetData::ProcessPathAddStartTime.load();
+	uint64 CurrentTime = FPlatformTime::Cycles64();
 
+	// Processors run in chunks on a worker thread. 
+	// Using compare_exchange_weak allows us to take the min start time and the max end time of all chunks in a thread safe way
+	while (CurrentTime < StartTime)
+	{
+		if (FTedsAssetData::ProcessPathAddStartTime.compare_exchange_weak(StartTime, CurrentTime))
+		{
+			break;
+		}
+	}
+
+	int32 NumOfRowToProcess = Context.GetRowCount();
 	FNameBuilder InternalPath;
 	FNameBuilder VirtualPath;
+	FString Path;
 
 	for (int32 Index = 0; Index < NumOfRowToProcess; ++Index)
 	{
+		Path = PathColumn[Index].Path.ToString();
+
+		InternalPath.Reset();
+		InternalPath.Append(PathColumn[Index].Path.ToString());
+
 		if (GenerateVirtualPath(InternalPath, VirtualPath))
 		{
 			FVirtualPathColumn_Experimental VirtualPathColumn;
@@ -364,8 +381,6 @@ void FTedsAssetDataCBDataSource::ProcessPathQueryCallback(DataStorage::IQueryCon
 			// Todo investigate for a batch add Maybe?
 			Context.AddColumn(Rows[Index], MoveTemp(VirtualPathColumn));
 
-
-			FString Path = PathColumn->Path.ToString();
 			FFolderTypeColumn_Experimental FolderType;
 
 			if (AssetViewUtils::IsPluginFolder(Path))
@@ -386,6 +401,19 @@ void FTedsAssetDataCBDataSource::ProcessPathQueryCallback(DataStorage::IQueryCon
 			Context.AddColumn(Rows[Index], MoveTemp(FolderType));
 		}
 	}
+
+	uint64 EndTime = FTedsAssetData::ProcessPathAddEndTime.load();
+	CurrentTime = FPlatformTime::Cycles64();
+
+	while (CurrentTime > EndTime)
+	{
+		if (FTedsAssetData::ProcessPathAddEndTime.compare_exchange_weak(EndTime, CurrentTime))
+		{
+			break;
+		}
+	}
+
+	FTedsAssetData::ProcessedAddedPathBatchSize.fetch_add(NumOfRowToProcess);
 }
 
 void FTedsAssetDataCBDataSource::ProcessAssetDataPathUpdateQueryCallback(DataStorage::IQueryContext& Context, const DataStorage::RowHandle* Rows, const FAssetDataColumn_Experimental* AssetDataColumn) const
@@ -411,8 +439,20 @@ void FTedsAssetDataCBDataSource::ProcessAssetDataPathUpdateQueryCallback(DataSto
 
 void FTedsAssetDataCBDataSource::ProcessAssetDataAndPathUpdateQueryCallback(DataStorage::IQueryContext& Context, const DataStorage::RowHandle* Rows, const FAssetDataColumn_Experimental* AssetDataColumn) const
 {
-	const int32 RowCount = Context.GetRowCount();
+	uint64 StartTime = FTedsAssetData::ProcessAssetAddStartTime.load();
+	uint64 CurrentTime = FPlatformTime::Cycles64();
 
+	// Processors run in chunks on a worker thread. 
+	// Using compare_exchange_weak allows us to take the min start time and the max end time of all chunks in a thread safe way
+	while (CurrentTime < StartTime)
+	{
+		if (FTedsAssetData::ProcessAssetAddStartTime.compare_exchange_weak(StartTime, CurrentTime))
+		{
+			break;
+		}
+	}
+
+	const int32 RowCount = Context.GetRowCount();
 	TArray<FName, TInlineAllocator<32>> PackageNames;
 	TArray<TPair<DataStorage::RowHandle, const FAssetData*>, TInlineAllocator<32>> RowsAndAssetData;
 	PackageNames.Reserve(RowCount);
@@ -425,23 +465,20 @@ void FTedsAssetDataCBDataSource::ProcessAssetDataAndPathUpdateQueryCallback(Data
 	{ 
 		const FAssetData& AssetData = AssetDataColumn[Index].AssetData;
 
-		if (ContentBrowserDataUtils::IsPrimaryAsset(AssetData))
-		{ 
-			InternalPath.Reset();
-			AssetData.AppendObjectPath(InternalPath);
+		InternalPath.Reset();
+		AssetData.AppendObjectPath(InternalPath);
 
-			if (GenerateVirtualPath(InternalPath, VirtualPath))
-			{
-				const DataStorage::RowHandle Row = Rows[Index];
+		if (GenerateVirtualPath(InternalPath, VirtualPath))
+		{
+			const DataStorage::RowHandle Row = Rows[Index];
 
-				FVirtualPathColumn_Experimental VirtualPathColumn;
-				VirtualPathColumn.VirtualPath = *VirtualPath;
-				// Todo investigate for a batch add Maybe?
-				Context.AddColumn(Row, MoveTemp(VirtualPathColumn));
+			FVirtualPathColumn_Experimental VirtualPathColumn;
+			VirtualPathColumn.VirtualPath = *VirtualPath;
+			// Todo investigate for a batch add Maybe?
+			Context.AddColumn(Row, MoveTemp(VirtualPathColumn));
 
-				PackageNames.Add(AssetData.PackageName);
-				RowsAndAssetData.Emplace(Row, &AssetData);
-			}
+			PackageNames.Add(AssetData.PackageName);
+			RowsAndAssetData.Emplace(Row, &AssetData);
 		}
 	}
 
@@ -453,10 +490,36 @@ void FTedsAssetDataCBDataSource::ProcessAssetDataAndPathUpdateQueryCallback(Data
 		const TOptional<FAssetPackageData>& AssetPackageData = AssetPackageDatas[Index];
 		AddAssetDataColumns(Context, Pair.Key, *Pair.Value, AssetPackageData.GetPtrOrNull());
 	}
+
+	uint64 EndTime = FTedsAssetData::ProcessAssetAddEndTime.load();
+	CurrentTime = FPlatformTime::Cycles64();
+
+	while (CurrentTime > EndTime)
+	{
+		if (FTedsAssetData::ProcessAssetAddEndTime.compare_exchange_weak(EndTime, CurrentTime))
+		{
+			break;
+		}
+	}
+
+	FTedsAssetData::ProcessedAddedAssetBatchSize.fetch_add(RowCount);
 }
 
 void FTedsAssetDataCBDataSource::ProcessAssetDataUpdateQueryCallback(DataStorage::IQueryContext& Context, const DataStorage::RowHandle* Rows, const FAssetDataColumn_Experimental* AssetDataColumn) const
 {
+	uint64 StartTime = FTedsAssetData::ProcessAssetUpdateStartTime.load();
+	uint64 CurrentTime = FPlatformTime::Cycles64();
+
+	// Processors run in chunks on a worker thread. 
+	// Using compare_exchange_weak allows us to take the min start time and the max end time of all chunks in a thread safe way
+	while (CurrentTime < StartTime)
+	{
+		if (FTedsAssetData::ProcessAssetUpdateStartTime.compare_exchange_weak(StartTime, CurrentTime))
+		{
+			break;
+		}
+	}
+
 	const int32 RowCount = Context.GetRowCount();
 	TArray<FName, TInlineAllocator<32>> PackageNames;
 	PackageNames.Reserve(RowCount);
@@ -472,6 +535,19 @@ void FTedsAssetDataCBDataSource::ProcessAssetDataUpdateQueryCallback(DataStorage
 	{
 		AddAssetDataColumns(Context, Rows[Index], AssetDataColumn[Index].AssetData, AssetPackageDatas[Index].GetPtrOrNull());
 	}
+
+	uint64 EndTime = FTedsAssetData::ProcessAssetUpdateEndTime.load();
+	CurrentTime = FPlatformTime::Cycles64();
+
+	while (CurrentTime > EndTime)
+	{
+		if (FTedsAssetData::ProcessAssetUpdateEndTime.compare_exchange_weak(EndTime, CurrentTime))
+		{
+			break;
+		}
+	}
+
+	FTedsAssetData::ProcessedUpdatedAssetBatchSize.fetch_add(RowCount);
 }
 
 void FTedsAssetDataCBDataSource::PrepopulateTagsMetadataCache()
@@ -534,7 +610,7 @@ void FTedsAssetDataCBDataSource::FVirtualPathProcessor::ConvertInternalPathToVir
 
 	if (bShowAllFolder)
 	{
-		OutVirtualPath.AppendChar(TEXT('/'));
+		OutVirtualPath.Append(TEXT("/All"));
 		if (InternalPath.Len() == 1 && InternalPath[0] == TEXT('/'))
 		{
 			return;

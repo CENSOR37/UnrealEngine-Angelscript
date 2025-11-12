@@ -8,6 +8,7 @@
 #include "ChaosVDSceneParticle.h"
 #include "Chaos/ImplicitObject.h"
 #include "ChaosVDRecording.h"
+#include "ChaosVDSceneCompositionReport.h"
 #include "ChaosVDSelectionCustomization.h"
 #include "ChaosVDSettingsManager.h"
 #include "ChaosVDSkySphereInterface.h"
@@ -28,14 +29,16 @@
 #include "Settings/ChaosVDCoreSettings.h"
 #include "UObject/Package.h"
 #include "Actors/ChaosVDGeometryContainer.h"
+#include "DataStorage/Features.h"
 #include "Elements/Columns/TypedElementMiscColumns.h"
-#include "Elements/Common/EditorDataStorageFeatures.h"
 #include "Elements/Framework/TypedElementRegistry.h"
 #include "Engine/PostProcessVolume.h"
 #include "Engine/TextureCube.h"
 #include "TEDS/ChaosVDParticleEditorDataFactory.h"
 #include "TEDS/ChaosVDStructTypedElementData.h"
 #include "TEDS/ChaosVDSelectionInterface.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(ChaosVDScene)
 
 #define LOCTEXT_NAMESPACE "ChaosVisualDebugger"
 
@@ -643,6 +646,17 @@ void FChaosVDScene::UpdateWorldStreamingLocation(const FVector& InLocation)
 		if (DataContainerActor)
 		{
 			DataContainerActor->HandleWorldStreamingLocationUpdated(WorldStreamingLocation);
+		}
+	}
+}
+
+void FChaosVDScene::AppendSceneCompositionTestData(FChaosVDPlaybackEngineSnapshot& OutStateTestData)
+{
+	for (TObjectPtr<AChaosVDDataContainerBaseActor>& DataContainerActor : AvailableDataContainerActors)
+	{
+		if (DataContainerActor)
+		{
+			DataContainerActor->AppendSceneCompositionTestData(OutStateTestData.SceneComposition);
 		}
 	}
 }

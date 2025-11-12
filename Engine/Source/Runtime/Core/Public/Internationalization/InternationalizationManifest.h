@@ -148,6 +148,8 @@ public:
 
 	CORE_API TSharedPtr<FManifestEntry> FindEntryByKey(const FLocKey& Namespace, const FLocKey& Key, const FString* SourceText = nullptr) const;
 
+	CORE_API void ClearEntries();
+
 	FManifestEntryByLocKeyContainer::TConstIterator GetEntriesByKeyIterator() const
 	{
 		return EntriesByKey.CreateConstIterator();
@@ -161,6 +163,11 @@ public:
 	FManifestEntryByStringContainer::TConstIterator GetEntriesBySourceTextIterator() const
 	{
 		return EntriesBySourceText.CreateConstIterator();
+	}
+
+	TArray<TPair<FString, TSharedRef<FManifestEntry>>> GetEntriesBySourceTextAsArray() const
+	{
+		return EntriesBySourceText.Array();
 	}
 
 	int32 GetNumEntriesBySourceText() const

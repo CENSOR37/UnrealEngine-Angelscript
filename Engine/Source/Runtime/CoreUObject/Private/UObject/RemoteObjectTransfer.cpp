@@ -51,15 +51,20 @@ public:
 	FRemoteTransactionId RequestId;
 	FRemoteWorkPriority Priority;
 
-	// this array fills up with object ids that we have ever touched
+	// this set fills up with object ids that we have ever touched
 	// while running the transaction
-	TArray<FRemoteObjectId> RequiredObjects;
-	TArray<FRemoteObjectId> RequiredObjectsCanonicalRoot;
+	TSet<FRemoteObjectId> RequiredObjects;
+	TMap<FRemoteObjectId, FRemoteObjectId> RequiredObjectsCanonicalRootByObjectID;
+	TSet<FRemoteObjectId> RequiredObjectsCanonicalRoots;
 
-	// this array gets cleared before running the 
+	// when a transaction aborts and requires an object, this gets
+	// filled in with the object id
+	FRemoteObjectId NewRequiredObject;
+
+	// this set gets cleared before running the 
 	// transaction and only tracks the objects touched 
 	// during the most recent run
-	TArray<FRemoteObjectId> UsedObjects;
+	TSet<FRemoteObjectId> UsedObjects;
 
 	FRemoteTransactionId GetRequestId() const { return RequestId; }
 	FRemoteWorkPriority GetPriority() const { return Priority; }
@@ -71,14 +76,6 @@ public:
 	FRemoteObjectId ObjectId;
 	FRemoteServerId DestinationServerId;
 	FRemoteWorkPriority RequestPriority;
-
-	FString ToString() const
-	{
-		return FString::Format(TEXT("[obj %s dest %s %s]"),
-			{*ObjectId.ToString(),
-			*DestinationServerId.ToString(),
-			*RequestPriority.ToString()});
-	}
 };
 
 class FObjectMigrationRequests
@@ -170,18 +167,7 @@ public:
 					if (IsHigherPriority(ExistingRequest->GetPriority(), HighestPriorityRequest->RequestPriority))
 					{
 						// ExistingRequest is higher priority, now see if it actually needs this object
-						for (int32 RequiredObjectIndex = 0; RequiredObjectIndex < ExistingRequest->RequiredObjectsCanonicalRoot.Num(); RequiredObjectIndex++)
-						{
-							FRemoteObjectId RequiredObjectId = ExistingRequest->RequiredObjectsCanonicalRoot[RequiredObjectIndex];
-
-							if (RequiredObjectId == CanonicalRootObjectId)
-							{
-								// we found an existing request that is higher priority than the highest priority request,
-								// so we have to give it up
-								bObjectLocked = true;
-								break;
-							}
-						}
+						bObjectLocked = ExistingRequest->RequiredObjectsCanonicalRoots.Contains(CanonicalRootObjectId);
 					}
 
 					if (bObjectLocked)
@@ -192,6 +178,11 @@ public:
 
 				if (!bObjectLocked)
 				{
+					FString ObjectName = Object->GetName();
+
+					static FName SendObjectRegionName(TEXT("ObjectTransferQueue_SendObject"));
+					UE::RemoteExecutor::OnRegionBeginDelegate.ExecuteIfBound(SendObjectRegionName);
+
 					// send the object
 					UE_LOG(LogRemoteObject, VeryVerbose, TEXT("TickObjectMigrations sending obj %s to %s %s"),
 						*HighestPriorityRequest->ObjectId.ToString(),
@@ -199,12 +190,13 @@ public:
 						*HighestPriorityRequest->RequestPriority.ToString());
 
 					FRemoteServerId OwnerServerId = Handle::GetOwnerServerId(RootObject);
-					FRemoteServerId PhysicsServerId = Handle::GetPhysicsServerId(RootObject);
+					FPhysicsIslandId PhysicsIslandId = Handle::GetPhysicsIslandId(RootObject);
 					FUObjectMigrationContext MigrationContext {
 						.ObjectId = HighestPriorityRequest->ObjectId,
 						.RemoteServerId = HighestPriorityRequest->DestinationServerId,
 						.OwnerServerId = OwnerServerId,
-						.PhysicsServerId = PhysicsServerId,
+						.PhysicsServerId = PhysicsIslandId.PhysicsServerId,
+						.PhysicsLocalIslandId = PhysicsIslandId.PhysicsLocalIslandId,
 						.MigrationSide = EObjectMigrationSide::Send
 					};
 					FScopedObjectMigrationContext ScopedMigrationContext(MigrationContext);
@@ -217,7 +209,7 @@ public:
 
 					for (UObject* RO : ReferencedObjects)
 					{
-						RO->SetInternalFlags(EInternalObjectFlags::RemoteReference);
+						MarkAsRemoteReference(RO);
 					}
 
 					for (UObject* SO : SentObjects)
@@ -278,7 +270,9 @@ public:
 							}
 						}
 					}
-					
+
+					UE::RemoteExecutor::OnRegionEndDelegate.ExecuteIfBound(FString::Format(TEXT("{0} {1}"), {*RootObject->GetName(), *CanonicalRootObjectId.ToString()}));
+
 					// all done, delete all requests for this object
 					PendingObjectMigrationRequests.RemoveAt(MigrationRequestsIndex, EAllowShrinking::No);
 					// do not increment MigrationRequestsIndex
@@ -324,32 +318,16 @@ public:
 		}
 	}
 
-	void TickRequest() final
+	void SendRequests()
 	{
 		using namespace UE::RemoteObject::Private;
 		using namespace UE::RemoteObject::Handle;
 		using namespace UE::RemoteObject::Serialization;
 
-		check(ActiveRequest->RequiredObjects.Num() == ActiveRequest->RequiredObjectsCanonicalRoot.Num());
-
-		// reset the list of used objects each time before we run
-		ActiveRequest->UsedObjects.SetNum(0, EAllowShrinking::No);
-
-		UE_LOG(LogRemoteObject, VeryVerbose, TEXT("FRemoteObjectTransferQueue: TickRequest(%s) %d required objs (%d pending requests):"), *ActiveRequest->GetRequestId().ToString(), ActiveRequest->RequiredObjects.Num(), PendingObjectRequests.Num());
-		for (int32 RequiredObjectIndex = 0; RequiredObjectIndex < ActiveRequest->RequiredObjects.Num(); RequiredObjectIndex++)
+		for (const FRemoteObjectId& RequiredObjectId : ActiveRequest->RequiredObjects)
 		{
-			FRemoteObjectId RequiredObjectId = ActiveRequest->RequiredObjects[RequiredObjectIndex];
-			FRemoteObjectId CanonicalObjectId = ActiveRequest->RequiredObjectsCanonicalRoot[RequiredObjectIndex];
-			UE_LOG(LogRemoteObject, VeryVerbose, TEXT("FRemoteObjectTransferQueue: TickRequest(%s) %s [root %s] %s"), *ActiveRequest->GetRequestId().ToString(), *RequiredObjectId.ToString(), *CanonicalObjectId.ToString(), Handle::IsRemote(RequiredObjectId) ? TEXT("<remote>") : TEXT("<local>"));
-		}
-
-		// send the requests
-		for (int32 RequiredObjectIndex = 0; RequiredObjectIndex < ActiveRequest->RequiredObjects.Num(); RequiredObjectIndex++)
-		{
-			FRemoteObjectId RequiredObjectId = ActiveRequest->RequiredObjects[RequiredObjectIndex];
-			FRemoteObjectId RequiredCanonicalRootObjectId = ActiveRequest->RequiredObjectsCanonicalRoot[RequiredObjectIndex];
-			
-			FRemoteObjectId ObjectIdToRequest = RequiredCanonicalRootObjectId.IsValid() ? RequiredCanonicalRootObjectId : RequiredObjectId;
+			FRemoteObjectId* RequiredCanonicalRootObjectId = ActiveRequest->RequiredObjectsCanonicalRootByObjectID.Find(RequiredObjectId);
+			FRemoteObjectId ObjectIdToRequest = RequiredCanonicalRootObjectId ? *RequiredCanonicalRootObjectId : RequiredObjectId;
 
 			if (Handle::IsRemote(ObjectIdToRequest))
 			{
@@ -359,10 +337,9 @@ public:
 				for (int32 RequestIndex = 0; RequestIndex < GetRequestCount(); RequestIndex++)
 				{
 					FRemoteObjectRequest* ExistingRequest = GetRequestByIndex(RequestIndex);
-
 					bool bFoundObject =
-						(ExistingRequest->RequiredObjectsCanonicalRoot.Find(ObjectIdToRequest) != INDEX_NONE) ||
-						(ExistingRequest->RequiredObjects.Find(ObjectIdToRequest) != INDEX_NONE);
+						ExistingRequest->RequiredObjectsCanonicalRoots.Contains(ObjectIdToRequest)||
+						ExistingRequest->RequiredObjects.Contains(ObjectIdToRequest);
 
 					if (bFoundObject)
 					{
@@ -409,7 +386,7 @@ public:
 						HighestPriorityRequest->GetPriority(),
 						ObjectIdToRequest,
 						CurrentResidentServerId,
-						GetGlobalServerId());
+						FRemoteServerId::GetLocalServerId());
 			
 					if (bUpdatingPriority)
 					{
@@ -421,24 +398,62 @@ public:
 					}
 				}
 			}
-			else if (!RequiredCanonicalRootObjectId.IsValid())
+			else if (!RequiredCanonicalRootObjectId)
 			{
 				if (UObject* Object = StaticFindObjectFastInternal(RequiredObjectId))
 				{
 					UObject* const RootObject = FindCanonicalRootObjectForSerialization(Object);
 					const FRemoteObjectId CanonicalRootObjectId = UE::CoreUObject::Private::FObjectHandleUtils::GetRemoteId(RootObject);
-					ActiveRequest->RequiredObjectsCanonicalRoot[RequiredObjectIndex] = CanonicalRootObjectId;
+					ActiveRequest->RequiredObjectsCanonicalRootByObjectID.Add(RequiredObjectId, CanonicalRootObjectId);
+					ActiveRequest->RequiredObjectsCanonicalRoots.Add(CanonicalRootObjectId);
 				}
 			}
 		}
 	}
 
+	void TickRequest() final
+	{
+		using namespace UE::RemoteObject::Private;
+		using namespace UE::RemoteObject::Handle;
+		using namespace UE::RemoteObject::Serialization;
+
+		// reset the list of used objects each time before we run
+		ActiveRequest->UsedObjects.Reset();
+		ActiveRequest->NewRequiredObject = FRemoteObjectId();
+
+		UE_LOG(LogRemoteObject, VeryVerbose, TEXT("FRemoteObjectTransferQueue: TickRequest(%s) %d required objs (%d pending requests):"), *ActiveRequest->GetRequestId().ToString(), ActiveRequest->RequiredObjects.Num(), PendingObjectRequests.Num());
+
+		if (UE_GET_LOG_VERBOSITY(LogRemoteObject) == ELogVerbosity::VeryVerbose)
+		{
+			for (const FRemoteObjectId& RequiredObjectId : ActiveRequest->RequiredObjects)
+			{
+				FRemoteObjectId* CanonicalObjectId = ActiveRequest->RequiredObjectsCanonicalRootByObjectID.Find(RequiredObjectId);
+				UE_LOG(LogRemoteObject, VeryVerbose, TEXT("FRemoteObjectTransferQueue: TickRequest(%s) %s [root %s] %s"), *ActiveRequest->GetRequestId().ToString(), *RequiredObjectId.ToString(), CanonicalObjectId ? *(CanonicalObjectId->ToString()) : TEXT("<unk>"), Handle::IsRemote(RequiredObjectId) ? TEXT("<remote>") : TEXT("<local>"));
+			}
+		}
+
+		SendRequests();
+	}
+
+	void TickAbortedRequest() final
+	{
+		using namespace UE::RemoteObject::Private;
+		using namespace UE::RemoteObject::Handle;
+		using namespace UE::RemoteObject::Serialization;
+
+		if (ActiveRequest->NewRequiredObject.IsValid())
+		{
+			// add it to the active request's list of required objects
+			ActiveRequest->RequiredObjects.Add(ActiveRequest->NewRequiredObject);
+
+			SendRequests();
+		}
+	}
+
 	bool AreDependenciesSatisfied() const final
 	{
-		for (int32 RequiredObjectIndex = 0; RequiredObjectIndex < ActiveRequest->RequiredObjects.Num(); RequiredObjectIndex++)
+		for (const FRemoteObjectId& RequiredObjectId : ActiveRequest->RequiredObjects)
 		{
-			FRemoteObjectId RequiredObjectId = ActiveRequest->RequiredObjects[RequiredObjectIndex];
-
 			if (Handle::IsRemote(RequiredObjectId))
 			{
 				return false;
@@ -488,12 +503,12 @@ public:
 			{
 				// if the used object is not an asset, but the root of it is, then we
 				// expect that the used object owner is the local server
-				check(OwnerServerId == GetGlobalServerId());
+				check(OwnerServerId == FRemoteServerId::GetLocalServerId());
 
 				continue;
 			}
 
-			if (RootOwnerServerId != GetGlobalServerId() && !RootOwnerServerId.IsAsset())
+			if (RootOwnerServerId != FRemoteServerId::GetLocalServerId() && !RootOwnerServerId.IsAsset())
 			{
 				UE_LOG(LogRemoteObject, VeryVerbose, TEXT("FRemoteObjectTransferQueue: borrowed obj: %s (%s) owner server: %s (root: %s (s) root owner: %s)"),
 					*UsedObjectId.ToString(),
@@ -584,7 +599,7 @@ public:
 			FRemoteObjectId ReferencedObjectId = UE::CoreUObject::Private::FObjectHandleUtils::GetRemoteId(ReferencedObject);
 			UE_LOG(LogRemoteObject, VeryVerbose, TEXT("FRemoteObjectTransferQueue: CommitMultiServerCommit setting RemoteReference %s"), *ReferencedObjectId.ToString());
 
-			ReferencedObject->SetInternalFlags(EInternalObjectFlags::RemoteReference);
+			MarkAsRemoteReference(ReferencedObject);
 		}
 
 		UE_AUTORTFM_OPEN
@@ -596,14 +611,15 @@ public:
 		for (UObject* SentObject : MultiServerCommitSentObjects)
 		{
 			FRemoteServerId OwnerServerId = Handle::GetOwnerServerId(SentObject);
-			FRemoteServerId PhysicsServerId = Handle::GetPhysicsServerId(SentObject);
+			UE::RemoteObject::Handle::FPhysicsIslandId PhysicsIslandId = Handle::GetPhysicsIslandId(SentObject);
 			FRemoteObjectId SentObjectId = UE::CoreUObject::Private::FObjectHandleUtils::GetRemoteId(SentObject);
 
 			FUObjectMigrationContext MigrationContext {
 				.ObjectId = SentObjectId,
 				.RemoteServerId = OwnerServerId,
 				.OwnerServerId = OwnerServerId,
-				.PhysicsServerId = PhysicsServerId,
+				.PhysicsServerId = PhysicsIslandId.PhysicsServerId,
+				.PhysicsLocalIslandId = PhysicsIslandId.PhysicsLocalIslandId,
 				.MigrationSide = EObjectMigrationSide::Send
 			};
 			FScopedObjectMigrationContext ScopedMigrationContext(MigrationContext);
@@ -631,7 +647,7 @@ public:
 
 	void RequestObjectMigration(FRemoteWorkPriority RequestPriority, FRemoteObjectId ObjectId, FRemoteServerId DestinationServerId)
 	{
-		check(DestinationServerId != GetGlobalServerId());
+		check(DestinationServerId != FRemoteServerId::GetLocalServerId());
 
 		// enqueue this request
 		FObjectMigrationRequests* ObjectRequests = nullptr;
@@ -715,7 +731,7 @@ public:
 #endif
 
 			// If we didn't expect it locally, send it on to the final destination
-			if (DestinationServerId != GetGlobalServerId())
+			if (DestinationServerId != FRemoteServerId::GetLocalServerId())
 			{
 				MigrateObjectToRemoteServer(ObjectId, DestinationServerId);
 			}
@@ -759,7 +775,7 @@ public:
 
 		UObject* Result = MigrateObjectFromObjectData(ObjectData, MigrationContext);
 		checkf(UE::CoreUObject::Private::FObjectHandleUtils::GetRemoteId(Result) == MigrationContext.ObjectId, TEXT("PeerId:%s requested object %s migration from PeerId:%s but received %s"),
-			   *GetGlobalServerId().ToString(), *MigrationContext.ObjectId.ToString(), *MigrationContext.RemoteServerId.ToString(), *UE::CoreUObject::Private::FObjectHandleUtils::GetRemoteId(Result).ToString());
+			   *FRemoteServerId::GetLocalServerId().ToString(), *MigrationContext.ObjectId.ToString(), *MigrationContext.RemoteServerId.ToString(), *UE::CoreUObject::Private::FObjectHandleUtils::GetRemoteId(Result).ToString());
 		checkf(MigrationContext.OwnerServerId == Handle::GetOwnerServerId(Result), TEXT("Expected owner id %s doesn't match post-deserialize owner: %s"), *MigrationContext.OwnerServerId.ToString(), *Handle::GetOwnerServerId(Result).ToString());
 
 		if (bFoundRequest)
@@ -800,22 +816,36 @@ FRemoteObjectTransferQueue GTransferQueue;
 UObject* MigrateObjectFromObjectData(FRemoteObjectData& ObjectData, const FUObjectMigrationContext& MigrationContext)
 {
 	using namespace UE::RemoteObject::Serialization;
+	using namespace UE::RemoteObject::Private;
+
+	uint32 ByteSize = 0;
+	for (const FRemoteObjectBytes& Chunk : ObjectData.Bytes)
+	{
+		ByteSize += Chunk.Bytes.Num();
+	}
+
+	static FName GetObjectRegionName(TEXT("ObjectTransferQueue_RecvObject"));
+	UE::RemoteExecutor::OnRegionBeginDelegate.ExecuteIfBound(GetObjectRegionName);
+
 	check(!AutoRTFM::IsClosed());
 
 	// Notify that object data has been migrated from a remote server
 	OnObjectDataReceivedDelegate.Broadcast(ObjectData, MigrationContext);
 
+	FRemoteServerId LocalServerId = FRemoteServerId::GetLocalServerId();
 	TArray<FRemoteObjectId> ReceivedObjectRemoteIds;
 	TArray<UObject*> ReceivedObjects;
 	int32 RequestedObjectIndex = DeserializeObjectData(ObjectData, &MigrationContext, ReceivedObjectRemoteIds, ReceivedObjects);
 
 	// Debug section
-	checkf(ReceivedObjects.Num() > 0, TEXT("PeerId:%s unable to deserialize object data (%d bytes)"), *GetGlobalServerId().ToString(), ObjectData.GetNumBytes());
+	checkf(ReceivedObjects.Num() > 0, TEXT("PeerId:%s unable to deserialize object data (%d bytes)"), *FRemoteServerId::GetLocalServerId().ToString(), ObjectData.GetNumBytes());
 	if (ReceivedObjects.Num() > 0)
 	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(CheckForNewOrRemovedSubObjects);
+
 		if (UE_LOG_ACTIVE(LogRemoteObject, VeryVerbose))
 		{
-			UE_LOG(LogRemoteObject, VeryVerbose, TEXT("PeerId:%s deserialized object data (%d bytes)"), *GetGlobalServerId().ToString(), ObjectData.GetNumBytes());
+			UE_LOG(LogRemoteObject, VeryVerbose, TEXT("PeerId:%s deserialized object data (%d bytes)"), *FRemoteServerId::GetLocalServerId().ToString(), ObjectData.GetNumBytes());
 			for(int32 SubObjectIndex = 0; SubObjectIndex < ReceivedObjects.Num(); SubObjectIndex++)
 			{
 				FRemoteObjectId SubObjectId = UE::CoreUObject::Private::FObjectHandleUtils::GetRemoteId(ReceivedObjects[SubObjectIndex]);
@@ -833,13 +863,13 @@ UObject* MigrateObjectFromObjectData(FRemoteObjectData& ObjectData, const FUObje
 		// Let's make sure we received data for all of the objects
 		const UObject* RootObject = ReceivedObjects[0];
 		TArray<UObject*> AllSubObjects;
-		GetObjectsWithOuter(RootObject, AllSubObjects);
+		constexpr bool bIncludeNestedObjects = true;
+		constexpr EObjectFlags ExclusionFlags = EObjectFlags::RF_MirroredGarbage;
+		GetObjectsWithOuter(RootObject, AllSubObjects, bIncludeNestedObjects, ExclusionFlags);
 
 		const bool bSameNumberOfObjects = (1 + AllSubObjects.Num() == ReceivedObjects.Num());
 		if (!bSameNumberOfObjects)
 		{
-			FRemoteServerId LocalServerId = UE::RemoteObject::GetGlobalServerId();
-
 			UE_LOG(LogRemoteObject, Warning, TEXT("While migrating '%s' [%s -> %s] we received %d Objects whereas %d Objects got instantiated after deserialization.  Differences:"), *GetNameSafe(RootObject), *MigrationContext.RemoteServerId.ToString(), *LocalServerId.ToString(), ReceivedObjects.Num(), 1 + AllSubObjects.Num());
 			TArray<UObject*> ReceivedButNotInstanced;
 			for (UObject* Obj : ReceivedObjects)
@@ -869,21 +899,40 @@ UObject* MigrateObjectFromObjectData(FRemoteObjectData& ObjectData, const FUObje
 	}
 
 #if UE_WITH_REMOTE_OBJECT_HANDLE
-	for (UObject* ReceivedObject : ReceivedObjects)
+	if (LocalServerId != MigrationContext.OwnerServerId)
 	{
-		ReceivedObject->PostMigrate(MigrationContext);
+		for (UObject* ReceivedObject : ReceivedObjects)
+		{
+			MarkAsBorrowed(ReceivedObject);
+		}
+	}
+	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(PostMigrateObjects);
+
+		for (UObject* ReceivedObject : ReceivedObjects)
+		{
+			ReceivedObject->PostMigrate(MigrationContext);
+		}
 	}
 #endif
+
+	// Notify that objects have been migrated from a remote server
+	OnObjectsReceivedDelegate.Broadcast(ReceivedObjects, MigrationContext);
 
 	// Set the ownership to the correct server id
 	for (UObject* ReceivedObject : ReceivedObjects)
 	{
 		UE::RemoteObject::Handle::ChangeOwnerServerId(ReceivedObject, MigrationContext.OwnerServerId);
-		UE::RemoteObject::Handle::ChangePhysicsServerId(ReceivedObject, MigrationContext.PhysicsServerId);
+		UE::RemoteObject::Handle::ChangePhysicsIslandId(ReceivedObject, UE::RemoteObject::Handle::FPhysicsIslandId(MigrationContext.PhysicsServerId, MigrationContext.PhysicsLocalIslandId));
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+		ensureAlwaysMsgf(ReceivedObject->HasAnyInternalFlags(EInternalObjectFlags::Borrowed) == !UE::RemoteObject::Handle::IsOwned(ReceivedObject),
+			TEXT("Object %s (%s) is %s owned but is %s borrowed"),
+			*ReceivedObject->GetPathName(),
+			*FRemoteObjectId(ReceivedObject).ToString(),
+			UE::RemoteObject::Handle::IsOwned(ReceivedObject) ? TEXT("") : TEXT("not"),
+			IsBorrowed(ReceivedObject) ? TEXT("") : TEXT("not"));
+#endif
 	}
-
-	// Notify that objects have been migrated from a remote server
-	OnObjectsReceivedDelegate.Broadcast(ReceivedObjects, MigrationContext);
 
 	// do any existing requests require any of the objects in this hierarchy?
 	// if so, we can now update the canonical root id
@@ -895,13 +944,14 @@ UObject* MigrateObjectFromObjectData(FRemoteObjectData& ObjectData, const FUObje
 
 		for (FRemoteObjectId SubObjectId : ReceivedObjectRemoteIds)
 		{
-			const int32 RequiredObjectIndex = ExistingRequest->RequiredObjects.Find(SubObjectId);
-			if (RequiredObjectIndex != INDEX_NONE)
+			if (FRemoteObjectId* ExistingCanonicalRootForSubObject = ExistingRequest->RequiredObjectsCanonicalRootByObjectID.Find(SubObjectId))
 			{
-				ExistingRequest->RequiredObjectsCanonicalRoot[RequiredObjectIndex] = RootObjectRemoteId;
+				*ExistingCanonicalRootForSubObject = RootObjectRemoteId;
 			}
 		}
 	}
+
+	UE::RemoteExecutor::OnRegionEndDelegate.ExecuteIfBound(FString::Format(TEXT("{0} {1} ({2} bytes)"), {*ReceivedObjects[0]->GetName(), *RootObjectRemoteId.ToString(), ByteSize}));
 
 	return ReceivedObjects[RequestedObjectIndex];
 } 
@@ -909,7 +959,7 @@ UObject* MigrateObjectFromObjectData(FRemoteObjectData& ObjectData, const FUObje
 void MigrateObjectFromRemoteServer(FRemoteObjectId ObjectId, FRemoteServerId CurrentOwnerServerId, UObject* DestinationOuter)
 {
 	UE_LOG(LogRemoteObject, Verbose, TEXT("Aborting transaction, server %s needs obj id %s from server %s"),
-		*UE::RemoteObject::GetGlobalServerId().ToString(),
+		*FRemoteServerId::GetLocalServerId().ToString(),
 		*ObjectId.ToString(),
 		*CurrentOwnerServerId.ToString());
 
@@ -920,7 +970,7 @@ void MigrateObjectFromRemoteServer(FRemoteObjectId ObjectId, FRemoteServerId Cur
 	{
 		// check bInMultiServerCommit here to ensure the UsedObjects list doesn't 
 		// accidentally mutate during the actual multi-server commit process
-		if (!GTransferQueue.bInMultiServerCommit && GTransferQueue.ActiveRequest->UsedObjects.Find(ObjectId) == INDEX_NONE)
+		if (!GTransferQueue.bInMultiServerCommit && !GTransferQueue.ActiveRequest->UsedObjects.Contains(ObjectId))
 		{
 			GTransferQueue.ActiveRequest->UsedObjects.Add(ObjectId);
 
@@ -928,30 +978,29 @@ void MigrateObjectFromRemoteServer(FRemoteObjectId ObjectId, FRemoteServerId Cur
 		}
 
 		// add it to the active request's list of required objects
-		if (GTransferQueue.ActiveRequest->RequiredObjects.Find(ObjectId) == INDEX_NONE)
+		bool bAlreadyAdded = false;
+		GTransferQueue.ActiveRequest->RequiredObjects.Add(ObjectId, &bAlreadyAdded);
+
+		if (!bAlreadyAdded)
 		{
 			// does any other existing request also require this object? if so, try to
 			// grab the cached canonical id from them
-			FRemoteObjectId CanonicalRootObjectId;
-
 			for (int32 RequestIndex = 0; RequestIndex < GTransferQueue.GetRequestCount(); RequestIndex++)
 			{
 				FRemoteObjectRequest* ExistingRequest = GTransferQueue.GetRequestByIndex(RequestIndex);
 
-				for (int32 RequiredObjectIndex = 0; RequiredObjectIndex < ExistingRequest->RequiredObjects.Num(); RequiredObjectIndex++)
+				if (FRemoteObjectId* FoundRequiredRemoteObjectID = ExistingRequest->RequiredObjects.Find(ObjectId))
 				{
-					FRemoteObjectId RequiredObjectId = ExistingRequest->RequiredObjects[RequiredObjectIndex];
+					FRemoteObjectId* CanonicalRootObjectId = ExistingRequest->RequiredObjectsCanonicalRootByObjectID.Find(*FoundRequiredRemoteObjectID);
 
-					if (ObjectId == RequiredObjectId)
+					if (CanonicalRootObjectId)
 					{
-						CanonicalRootObjectId = ExistingRequest->RequiredObjectsCanonicalRoot[RequiredObjectIndex];
+						GTransferQueue.ActiveRequest->RequiredObjectsCanonicalRootByObjectID.Add(ObjectId, *CanonicalRootObjectId);
+						GTransferQueue.ActiveRequest->RequiredObjectsCanonicalRoots.Add(*CanonicalRootObjectId);
 						break;
 					}
 				}
 			}
-
-			GTransferQueue.ActiveRequest->RequiredObjects.Add(ObjectId);
-			GTransferQueue.ActiveRequest->RequiredObjectsCanonicalRoot.Add(CanonicalRootObjectId);
 		}
 		
 		if (UE_LOG_ACTIVE(LogRemoteObject, VeryVerbose))
@@ -966,7 +1015,10 @@ void MigrateObjectFromRemoteServer(FRemoteObjectId ObjectId, FRemoteServerId Cur
 	// TODO: DO we want to log when we're pulling over an object we've NEVER known about?!
 	// 
 	// abort so the outer handler can renegotiate object transfers and retry
-	UE::RemoteExecutor::AbortTransactionRequiresDependencies(TEXT("object migration"));
+	UE::RemoteExecutor::AbortTransactionRequiresDependencies(
+		FString::Format(TEXT("object {0} required from server {1}"),
+			{*ObjectId.ToString(),
+			*CurrentOwnerServerId.ToString()}));
 }
 
 void TouchResidentObject(UObject* Object)
@@ -991,24 +1043,15 @@ void TouchResidentObject(UObject* Object)
 		{
 			const FRemoteObjectId ObjectId = UE::CoreUObject::Private::FObjectHandleUtils::GetRemoteId(Object);
 
-			if (GTransferQueue.ActiveRequest->UsedObjects.Find(ObjectId) == INDEX_NONE)
-			{
-				GTransferQueue.ActiveRequest->UsedObjects.Add(ObjectId);
+			bool bAlreadyInUsedObjectsList = false;
+			GTransferQueue.ActiveRequest->UsedObjects.Add(ObjectId, &bAlreadyInUsedObjectsList);
 
+			if (!bAlreadyInUsedObjectsList)
+			{
 				OnObjectTouchedDelegate.Broadcast(GTransferQueue.ActiveRequest->RequestId, ObjectId);
 			}
 
-			// add it to the active request's list of required objects
-			if (GTransferQueue.ActiveRequest->RequiredObjects.Find(ObjectId) == INDEX_NONE)
-			{
-				GTransferQueue.ActiveRequest->RequiredObjects.Add(ObjectId);
-				
-				// NOTE - even though this object is resident, we can't fetch the canonical root
-				// object because it could trigger endless recursion into this function which is
-				// called when object pointers get resolved
-				FRemoteObjectId CanonicalRootObjectId;
-				GTransferQueue.ActiveRequest->RequiredObjectsCanonicalRoot.Add(CanonicalRootObjectId);
-			}
+			GTransferQueue.ActiveRequest->NewRequiredObject = ObjectId;
 		};
 	}
 }
@@ -1027,12 +1070,13 @@ void TransferObjectOwnershipToRemoteServer(UObject* Object, FRemoteServerId Dest
 	const FRemoteObjectId CanonicalRootObjectId = UE::CoreUObject::Private::FObjectHandleUtils::GetRemoteId(RootObject);
 
 	// Figure out the ownership semantics
-	FRemoteServerId PhysicsServerId = Handle::GetPhysicsServerId(RootObject);
+	UE::RemoteObject::Handle::FPhysicsIslandId PhysicsIslandId = Handle::GetPhysicsIslandId(RootObject);
 	FUObjectMigrationContext MigrationContext {
 		.ObjectId = ObjectId,
 		.RemoteServerId = DestinationServerId,
 		.OwnerServerId = DestinationServerId,
-		.PhysicsServerId = PhysicsServerId,
+		.PhysicsServerId = PhysicsIslandId.PhysicsServerId,
+		.PhysicsLocalIslandId = PhysicsIslandId.PhysicsLocalIslandId,
 		.MigrationSide = EObjectMigrationSide::Send
 	};
     FScopedObjectMigrationContext ScopedMigrationContext(MigrationContext);
@@ -1055,7 +1099,7 @@ void TransferObjectOwnershipToRemoteServer(UObject* Object, FRemoteServerId Dest
 
 	for (UObject* RO : ReferencedObjects)
 	{
-		RO->SetInternalFlags(EInternalObjectFlags::RemoteReference);
+		MarkAsRemoteReference(RO);
 	}
 
 	for (UObject* SO : SentObjects)
@@ -1073,7 +1117,7 @@ void TransferObjectOwnershipToRemoteServer(UObject* Object, FRemoteServerId Dest
 	FMigrateSendParams SendRemoteObjectParams = { .MigrationContext = MigrationContext, .ObjectData = ObjectData };
 	GTransferQueue.SendRemoteObject(SendRemoteObjectParams);
 
-	checkf(SentObjects.Num() > 0, TEXT("PeerId:%s unable to migrate object %s to PeerId:%s"), *GetGlobalServerId().ToString(), *UE::CoreUObject::Private::FObjectHandleUtils::GetRemoteId(Object).ToString(), *DestinationServerId.ToString());
+	checkf(SentObjects.Num() > 0, TEXT("PeerId:%s unable to migrate object %s to PeerId:%s"), *FRemoteServerId::GetLocalServerId().ToString(), *UE::CoreUObject::Private::FObjectHandleUtils::GetRemoteId(Object).ToString(), *DestinationServerId.ToString());
 
 	{
 		// PostMigrate callbacks may be manipulating migrated objects and may try to migrate them back so prevent that from happening since
@@ -1128,7 +1172,7 @@ void MigrateObjectToRemoteServerWithExplicitPriority(FRemoteWorkPriority Request
 	GTransferQueue.RequestObjectMigration(RequestPriority, ObjectId, DestinationServerId);
 }
 
-void OnObjectDataReceived(FRemoteServerId OwnerServerId, FRemoteServerId PhysicsId, FRemoteObjectId ObjectId, FRemoteServerId RemoteServerId, FRemoteObjectData& Data)
+void OnObjectDataReceived(FRemoteServerId OwnerServerId, FRemoteServerId PhysicsId, uint32 PhysicsLocalIslandId, FRemoteObjectId ObjectId, FRemoteServerId RemoteServerId, FRemoteObjectData& Data)
 {
 	check(!AutoRTFM::IsClosed());
 
@@ -1137,6 +1181,7 @@ void OnObjectDataReceived(FRemoteServerId OwnerServerId, FRemoteServerId Physics
 		.RemoteServerId = RemoteServerId,
 		.OwnerServerId = OwnerServerId,
 		.PhysicsServerId = PhysicsId,
+		.PhysicsLocalIslandId = PhysicsLocalIslandId,
 		.MigrationSide = EObjectMigrationSide::Receive
 	};
 	FScopedObjectMigrationContext ScopedMigrationContext(MigrationContext);
@@ -1148,40 +1193,6 @@ void OnObjectDataDenied(FRemoteObjectId ObjectId, FRemoteServerId RemoteServerId
 {
 	check(!AutoRTFM::IsClosed());
 	GTransferQueue.DenyReceiveRequest(ObjectId);
-}
-
-void PrefetchRemoteObject(FRemoteObjectId ObjectId, UObject* DestinationOuter)
-{
-	if (!AutoRTFM::IsClosed())
-	{
-		// if we are outside of a transaction (dev/test workflow)
-		// then prefetch is a no-op
-		return;
-	}
-
-	bool bAdded = false;
-	
-	UE_AUTORTFM_OPEN
-	{
-		// check bInMultiServerCommit here to ensure the UsedObjects list doesn't 
-		// accidentally mutate during the actual multi-server commit process
-		if (!GTransferQueue.bInMultiServerCommit && GTransferQueue.ActiveRequest->UsedObjects.Find(ObjectId) == INDEX_NONE)
-		{
-			GTransferQueue.ActiveRequest->UsedObjects.Add(ObjectId);
-
-			OnObjectTouchedDelegate.Broadcast(GTransferQueue.ActiveRequest->RequestId, ObjectId);
-		}
-
-		// it's possible a previous prefetch or strong fetch already added this to the RequiredObjects list
-		bAdded = (GTransferQueue.ActiveRequest->RequiredObjects.Find(ObjectId) == INDEX_NONE);
-
-		if (bAdded)
-		{
-			GTransferQueue.ActiveRequest->RequiredObjects.Add(ObjectId);
-			GTransferQueue.ActiveRequest->RequiredObjectsCanonicalRoot.Add(ObjectId);
-			UE_LOG(LogRemoteObject, VeryVerbose, TEXT("PrefetchRemoteObject(%s) : obj %s"), *GTransferQueue.ActiveRequest->GetRequestId().ToString(), *ObjectId.ToString());
-		}
-	};
 }
 
 void InitRemoteObjectTransfer()
@@ -1197,6 +1208,7 @@ namespace UE::RemoteObject::Transfer::Private
 UObject* GetOutermostUnreachableRemoteReference(UObject* Object)
 {
 	UObject* OutermostUnreachableRemoteReference = Object;
+#if UE_WITH_REMOTE_OBJECT_HANDLE
 	for (UObject* Outer = Object->GetOuter(); Outer; Outer = Outer->GetOuter())
 	{
 		FUObjectItem* OuterItem = GUObjectArray.ObjectToObjectItem(Outer);
@@ -1209,6 +1221,7 @@ UObject* GetOutermostUnreachableRemoteReference(UObject* Object)
 			break;
 		}
 	}
+#endif
 	return OutermostUnreachableRemoteReference;
 }
 
@@ -1226,7 +1239,7 @@ void StoreObjectToDatabase(UObject* Object)
 		return;
 	}
 
-	FRemoteServerId LocalServerId = GetGlobalServerId();
+	FRemoteServerId LocalServerId = FRemoteServerId::GetLocalServerId();
 	FRemoteServerId OwnerServerId = UE::RemoteObject::Handle::GetOwnerServerId(Object);
 	if (LocalServerId != OwnerServerId)
 	{
@@ -1276,11 +1289,11 @@ void StoreObjectToDatabase(UObject* Object)
 			StoreRemoteObjectDataDelegate.Execute(Params);
 		}
 
-		checkf(SentObjects.Num() > 0, TEXT("PeerId:%s unable to store object %s to DatabaseId:%s"), *GetGlobalServerId().ToString(), *FRemoteObjectId(Object).ToString(), *DatabaseId.ToString());
+		checkf(SentObjects.Num() > 0, TEXT("PeerId:%s unable to store object %s to DatabaseId:%s"), *FRemoteServerId::GetLocalServerId().ToString(), *FRemoteObjectId(Object).ToString(), *DatabaseId.ToString());
 
 		for (UObject* ReferencedObject : ReferencedObjects)
 		{
-			ReferencedObject->SetInternalFlags(EInternalObjectFlags::RemoteReference);
+			MarkAsRemoteReference(ReferencedObject);
 		}
 
 		// MarkAsRemote clears EInternalObjectFlags::RemoteReference flag which will prevent re-enetring this loop with the same outermost object but 
@@ -1291,10 +1304,10 @@ void StoreObjectToDatabase(UObject* Object)
 		// in which case we need to repeat this loop until Object is marked as remote (and is no longer marked as RemoteReference).
 		
 		// Assert if we're about to enter an infinite loop.
-		checkf(!Object->HasAnyInternalFlags(EInternalObjectFlags::RemoteReference) || OutermostUnreachableRemoteReference != Object,
-			TEXT("PeerId:%s failed to store %s to database"), *GetGlobalServerId().ToString(), *Object->GetPathName());
+		checkf(!IsRemoteReference(Object) || OutermostUnreachableRemoteReference != Object,
+			TEXT("PeerId:%s failed to store %s to database"), *FRemoteServerId::GetLocalServerId().ToString(), *Object->GetPathName());
 
-	} while (Object->HasAnyInternalFlags(EInternalObjectFlags::RemoteReference));
+	} while (IsRemoteReference(Object));
 }
 
 } // namespace UE::RemoteObject::Transfer::Private
@@ -1305,9 +1318,9 @@ FRemoteObjectReference::FRemoteObjectReference(const FObjectPtr& Ptr)
 	ObjectId = Ptr.GetRemoteId();
 	if (ObjectId.IsValid())
 	{
-		if (Ptr.IsResolved())
+		if (!Ptr.IsRemote())
 		{
-			ServerId = UE::RemoteObject::GetGlobalServerId();
+			ServerId = FRemoteServerId::GetLocalServerId();
 		}
 		else if (UE::RemoteObject::Handle::FRemoteObjectStub* Stub = UE::RemoteObject::Private::FindRemoteObjectStub(ObjectId))
 		{
@@ -1347,7 +1360,7 @@ bool FRemoteObjectReference::NetSerialize(FArchive& Ar, class UPackageMap* Map, 
 	using namespace UE::RemoteObject::Serialization;
 
 	// Serialize remote object id
-	Ar << *this;
+	Serialize(Ar);
 
 	// Serialize the pathname of the object if possible which will then be used on the receiving end to find assets loaded by both servers in memory	
 	FRemoteObjectPathName PathName;
@@ -1405,15 +1418,15 @@ void FRemoteObjectReference::NetDequantize(FRemoteObjectId InObjectId, FRemoteSe
 	}
 }
 
-FArchive& operator<<(FArchive& Ar, FRemoteObjectReference& Ref)
+bool FRemoteObjectReference::Serialize(FArchive& Ar)
 {
-	Ar << Ref.ObjectId;
-	Ar << Ref.ServerId;
+	Ar << ObjectId;
+	Ar << ServerId;
 
 	if (Ar.IsLoading())
 	{
-		UE::RemoteObject::Private::RegisterRemoteObjectId(Ref.ObjectId, Ref.ServerId);
+		UE::RemoteObject::Private::RegisterRemoteObjectId(ObjectId, ServerId);
 	}
 
-	return Ar;
+	return true;
 }

@@ -22,6 +22,7 @@
 #include "Rigs/RigHierarchyDefines.h"
 #include "ScopedTransaction.h"
 #include "Sequencer/ControlRigSequencerHelpers.h"
+#include "Sequencer/AnimLayers/AnimLayers.h"
 #include "Sequencer/MovieSceneControlRigParameterSection.h"
 #include "Sequencer/MovieSceneControlRigParameterTrack.h"
 #include "SequencerAddKeyOperation.h"
@@ -390,6 +391,7 @@ namespace UE::ControlRigEditor
 		}
 
 		static EPropertyKeyedStatus GetKeyedStatusInTrack(
+			ISequencer& Sequencer,
 			const UControlRig* ControlRig, 
 			const FName& ControlName, 
 			const UMovieSceneControlRigParameterTrack* Track, 
@@ -404,14 +406,35 @@ namespace UE::ControlRigEditor
 				return SectionKeyedStatus;
 			}
 
-			for (const UMovieSceneSection* BaseSection : Track->GetAllSections())
+			// Calling GetAnimLayers without testing HasAnimLayers will create Anim Layers in current version, avoid this
+			TArray<UMovieSceneSection*> SectionsToKey;
+			UAnimLayers* AnimLayers = UAnimLayers::HasAnimLayers(&Sequencer) ?
+				UAnimLayers::GetAnimLayers(&Sequencer) :
+				nullptr;
+			if (AnimLayers)
 			{
-				const UMovieSceneControlRigParameterSection* Section = Cast<UMovieSceneControlRigParameterSection>(BaseSection);
+				SectionsToKey = AnimLayers->GetSelectedLayerSections();
+			}
+
+			// If there's no layer selected, evaluate for the base layer only
+			if (SectionsToKey.IsEmpty())
+			{
+				UMovieSceneSection* BaseSection = Track->GetSectionToKey(ControlElement->GetFName()) ?
+					Track->GetSectionToKey(ControlElement->GetFName()) :
+					Track->GetAllSections()[0];
+
+				SectionsToKey.AddUnique(BaseSection);
+			}
+
+			for (const UMovieSceneSection* Section : SectionsToKey)
+			{
+				const UMovieSceneControlRigParameterSection* ParameterSection = Cast<UMovieSceneControlRigParameterSection>(Section);
 				if (!Section)
 				{
 					continue;
 				}
-				EPropertyKeyedStatus NewSectionKeyedStatus = GetKeyedStatusInSection(ControlRig, ControlName, Section, Range, ChannelToKey);
+
+				const EPropertyKeyedStatus NewSectionKeyedStatus = GetKeyedStatusInSection(ControlRig, ControlName, ParameterSection, Range, ChannelToKey);
 				SectionKeyedStatus = FMath::Max(SectionKeyedStatus, NewSectionKeyedStatus);
 
 				// Maximum Status Reached no need to iterate further
@@ -475,7 +498,7 @@ namespace UE::ControlRigEditor
 				break;
 			}
 
-			int32 EmptyChannelCount = 0;
+			TSet<EPropertyKeyedStatus> PerChannelStatuses;
 			for (const FMovieSceneChannelEntry& ChannelEntry : ChannelProxy.GetAllEntries())
 			{
 				if (ChannelEntry.GetChannelTypeName() != FMovieSceneDoubleChannel::StaticStruct()->GetFName() &&
@@ -500,45 +523,53 @@ namespace UE::ControlRigEditor
 					{
 						continue;
 					}
-				
+
 					const int32 NumKeys = Channel->GetNumKeys();
 					if (NumKeys == 0)
 					{
-						++EmptyChannelCount;
+						PerChannelStatuses.Add(EPropertyKeyedStatus::NotKeyed);
 						continue;
 					}
 
-					SectionKeyedStatus = FMath::Max(SectionKeyedStatus, EPropertyKeyedStatus::KeyedInOtherFrame);
-
 					TArray<FFrameNumber> KeyTimesInRange;
 					Channel->GetKeys(Range, &KeyTimesInRange, nullptr);
-					if (KeyTimesInRange.IsEmpty() && NumKeys == 0)
+
+					if (KeyTimesInRange.IsEmpty() && NumKeys > 0)
 					{
-						++EmptyChannelCount;
-					}
-					else if (KeyTimesInRange.IsEmpty() && NumKeys > 0)
-					{
+						PerChannelStatuses.Add(EPropertyKeyedStatus::KeyedInOtherFrame);
+
 						SectionKeyedStatus = FMath::Max(SectionKeyedStatus, EPropertyKeyedStatus::KeyedInOtherFrame);
 					}
 					else
 					{
-						SectionKeyedStatus = FMath::Max(SectionKeyedStatus, EPropertyKeyedStatus::KeyedInFrame);
+						PerChannelStatuses.Add(EPropertyKeyedStatus::KeyedInFrame);
+
+						SectionKeyedStatus = EPropertyKeyedStatus::KeyedInFrame;
 					}
 				}
 
 				break; // just do it for one type
 			}
 
-			const bool bIsPartiallySelectedGroup = EmptyChannelCount > 0;
-			if (bIsPartiallySelectedGroup)
+			// For structs, show partially keyed when some but not all channels are keyed this frame
+			const bool bStructWithPerChannelStatuses = PerChannelStatuses.Num() > 1;
+			if (bStructWithPerChannelStatuses)
 			{
-				SectionKeyedStatus = EPropertyKeyedStatus::PartiallyKeyed;
+				const bool bKeyedInFrame = PerChannelStatuses.Contains(EPropertyKeyedStatus::KeyedInFrame);
+				const bool bKeyedInOtherFrame = PerChannelStatuses.Contains(EPropertyKeyedStatus::KeyedInOtherFrame);
+				const bool bNotKeyed = PerChannelStatuses.Contains(EPropertyKeyedStatus::NotKeyed);
+
+				if (bKeyedInFrame && (bKeyedInOtherFrame || bNotKeyed))
+				{
+					SectionKeyedStatus = EPropertyKeyedStatus::PartiallyKeyed;
+				}
 			}
 
 			return SectionKeyedStatus;
 		}
 
 		static EPropertyKeyedStatus GetKeyedStatusInTrack(
+			ISequencer& Sequencer,
 			const UMovieScenePropertyTrack* Track, 
 			const TRange<FFrameNumber>& Range, 
 			const EControlRigContextChannelToKey ChannelToKey, 
@@ -551,7 +582,7 @@ namespace UE::ControlRigEditor
 				{
 					continue;
 				}
-				EPropertyKeyedStatus NewSectionKeyedStatus = GetKeyedStatusInSection(BaseSection, Range, ChannelToKey, MaxNumIndices);
+				const EPropertyKeyedStatus NewSectionKeyedStatus = GetKeyedStatusInSection(BaseSection, Range, ChannelToKey, MaxNumIndices);
 				SectionKeyedStatus = FMath::Max(SectionKeyedStatus, NewSectionKeyedStatus);
 
 				// Maximum Status Reached no need to iterate further
@@ -575,6 +606,16 @@ void UAnimDetailsProxyBase::SetControlFromControlRig(UControlRig* InControlRig, 
 	{
 		WeakControlRig = InControlRig;
 		CachedRigElement = FCachedRigElement(FRigElementKey(InName, ERigElementType::Control), Hierarchy);
+
+		// Test if this yields a valid proxy
+		const FRigControlElement* ControlElement = GetControlElement();
+		const bool bValidControlElement = ControlElement && GetSupportedControlTypes().Contains(ControlElement->Settings.ControlType);
+		
+		if (!ensureMsgf(bValidControlElement, TEXT("Created invalid anim details proxy, control element is invalid, or control type does not match proxy type")))
+		{
+			WeakControlRig.Reset();
+			CachedRigElement.Reset();
+		}
 	}
 }
 
@@ -635,18 +676,18 @@ void UAnimDetailsProxyBase::PropagonateValues()
 	FRigControlElement* ControlElement = GetControlElement();
 	if (ControlRig && ControlElement)
 	{
-		SetControlRigElementValueFromCurrent(ControlRig, ControlElement, Context);
+		SetControlRigElementValueFromCurrent(Context);
 		FControlRigEditMode::NotifyDrivenControls(ControlRig, ControlElement->GetKey(), NotifyDrivenContext);
 			
 		ControlRig->Evaluate_AnyThread();
 	}
-	else if (SequencerItem.IsValid())
+	else
 	{
-		SetBindingValueFromCurrent(SequencerItem.GetBoundObject(), SequencerItem.GetBinding(), Context);
+		SetSequencerBindingValueFromCurrent(Context);
 	}
 }
 
-FText UAnimDetailsProxyBase::GetDisplayNameText() const
+FText UAnimDetailsProxyBase::GetDisplayNameText(const EElementNameDisplayMode ElementNameDisplayMode) const
 {
 	if(!DisplayName.IsEmpty())
 	{
@@ -657,7 +698,7 @@ FText UAnimDetailsProxyBase::GetDisplayNameText() const
 	const FRigControlElement* ControlElement = WeakControlRig.IsValid() ? GetControlElement() : nullptr;
 	if (Hierarchy && ControlElement)
 	{
-		return Hierarchy->GetDisplayNameForUI(ControlElement);
+		return Hierarchy->GetDisplayNameForUI(ControlElement, ElementNameDisplayMode);
 	}
 	else if (const UObject* BoundObject = SequencerItem.GetBoundObject())
 	{
@@ -698,7 +739,9 @@ void UAnimDetailsProxyBase::SetKey(const IPropertyHandle& KeyedPropertyHandle)
 			Context.SetKey = EControlRigSetKey::Always;
 			Context.KeyMask = (uint32)GetChannelToKeyFromPropertyName(PropertyName);
 
-			SetControlRigElementValueFromCurrent(ControlRig, ControlElement, Context);
+			SetControlRigElementValueFromCurrent(Context);
+
+			ControlRig->Evaluate_AnyThread();
 
 			FRigControlModifiedContext NotifyDrivenContext; // always key ever
 			NotifyDrivenContext.SetKey = EControlRigSetKey::Always;
@@ -739,7 +782,7 @@ EPropertyKeyedStatus UAnimDetailsProxyBase::GetPropertyKeyedStatus(const IProper
 	UMovieSceneControlRigParameterTrack* ControlRigParameterTrack = ControlRig ? FControlRigSequencerHelpers::FindControlRigTrack(Sequencer->GetFocusedMovieSceneSequence(), ControlRig) : nullptr;
 	if (ControlRig && ControlElementKey.IsValid() && ControlRigParameterTrack)
 	{
-		const EPropertyKeyedStatus NewKeyedStatus = KeyUtils::GetKeyedStatusInTrack(ControlRig, ControlElementKey.Name, ControlRigParameterTrack, FrameRange, ChannelToKey);
+		const EPropertyKeyedStatus NewKeyedStatus = KeyUtils::GetKeyedStatusInTrack(*Sequencer.Get(), ControlRig, ControlElementKey.Name, ControlRigParameterTrack, FrameRange, ChannelToKey);
 		KeyedStatus = FMath::Max(KeyedStatus, NewKeyedStatus);
 	}
 	else if (UMovieScenePropertyTrack* MovieScenePropertyTrack = Cast<UMovieScenePropertyTrack>(SequencerItem.GetMovieSceneTrack()))
@@ -754,7 +797,7 @@ EPropertyKeyedStatus UAnimDetailsProxyBase::GetPropertyKeyedStatus(const IProper
 			MaxNumIndices = 2;
 		}
 
-		const EPropertyKeyedStatus NewKeyedStatus = KeyUtils::GetKeyedStatusInTrack(MovieScenePropertyTrack, FrameRange, ChannelToKey, MaxNumIndices);
+		const EPropertyKeyedStatus NewKeyedStatus = KeyUtils::GetKeyedStatusInTrack(*Sequencer.Get(), MovieScenePropertyTrack, FrameRange, ChannelToKey, MaxNumIndices);
 		KeyedStatus = FMath::Max(KeyedStatus, NewKeyedStatus);
 	}
 
@@ -770,9 +813,9 @@ FName UAnimDetailsProxyBase::GetDetailRowID() const
 		{
 			return ControlElement->GetKey().Name;
 		}
-		else if (UMovieSceneTrack* MovieSceneTrack = SequencerItem.GetMovieSceneTrack())
+		else if (const FProperty* Property = SequencerItem.GetProperty())
 		{
-			return *MovieSceneTrack->GetPathName();
+			return *Property->GetPathName();
 		}
 		else
 		{
@@ -824,7 +867,13 @@ void UAnimDetailsProxyBase::PostEditChangeChainProperty(FPropertyChangedChainEve
 	{
 		return;
 	}
-
+	
+	// Reset to default is handled in the anim details value customizations
+	if (PropertyChangedEvent.ChangeType & EPropertyChangeType::ResetToDefault)
+	{
+		return;
+	}
+	
 	if (const FProperty* Property = PropertyChangedEvent.Property)
 	{
 		const FProperty* MemberProperty = PropertyChangedEvent.PropertyChain.GetActiveMemberNode() ? 
@@ -833,9 +882,12 @@ void UAnimDetailsProxyBase::PostEditChangeChainProperty(FPropertyChangedChainEve
 
 		if (PropertyIsOnProxy(Property, MemberProperty))
 		{
-			EControlRigContextChannelToKey ChannelToKeyContext = GetChannelToKeyFromPropertyName(Property->GetFName());		
+
+			// Let the control rig know it's interacted with
+			EControlRigContextChannelToKey ChannelToKeyContext = GetChannelToKeyFromPropertyName(Property->GetFName());
 			AddControlRigInteractionScope(ChannelToKeyContext, PropertyChangedEvent.ChangeType);
 
+			// Propagonate the values to the control rig
 			PropagonateValues();
 
 			if (PropertyChangedEvent.ChangeType != EPropertyChangeType::Interactive)
@@ -843,7 +895,9 @@ void UAnimDetailsProxyBase::PostEditChangeChainProperty(FPropertyChangedChainEve
 				InteractionScopes.Reset();
 			}
 
-			UpdateProxyValues();
+			// Adopt values from the rig or sequencer binding. 
+			// They may be different than what was propagonated, e.g. due to constraints.
+			AdoptValues(ERigControlValueType::Current);
 		}
 	}
 }

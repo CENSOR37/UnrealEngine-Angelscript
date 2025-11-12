@@ -6,6 +6,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.Text;
 using System.Text.Json.Serialization;
 using EpicGames.Core;
+using EpicGames.UHT.Exporters.CodeGen;
 using EpicGames.UHT.Tables;
 using EpicGames.UHT.Tokenizer;
 using EpicGames.UHT.Utils;
@@ -75,18 +76,24 @@ namespace EpicGames.UHT.Types
 		/// <summary>
 		/// Form in which the uint8 was specified
 		/// </summary>
-		public UhtByteCppForm CppForm { get; set; } = UhtByteCppForm.UnsignedInt8;
+		public UhtByteCppForm CppForm { get; init; } = UhtByteCppForm.UnsignedInt8;
 
 		/// <summary>
 		/// Construct a new property
 		/// </summary>
 		/// <param name="propertySettings">Property settings</param>
+		/// <param name="cppForm">For the byte appears in code</param>
 		/// <param name="enumObj">Optional referenced enum</param>
-		public UhtByteProperty(UhtPropertySettings propertySettings, UhtEnum? enumObj = null) : base(propertySettings)
+		public UhtByteProperty(UhtPropertySettings propertySettings, UhtByteCppForm cppForm = UhtByteCppForm.UnsignedInt8, UhtEnum? enumObj = null) : base(propertySettings)
 		{
+			CppForm = cppForm;
 			Enum = enumObj;
 			PropertyCaps |= UhtPropertyCaps.CanExposeOnSpawn | UhtPropertyCaps.IsParameterSupportedByBlueprint |
 				UhtPropertyCaps.IsMemberSupportedByBlueprint | UhtPropertyCaps.SupportsRigVM;
+			if (cppForm == UhtByteCppForm.Utf8Char)
+			{
+				PropertyCaps |= UhtPropertyCaps.SupportsVerse;
+			}
 			if (Enum != null)
 			{
 				PropertyCaps |= UhtPropertyCaps.IsRigVMEnum;
@@ -104,9 +111,10 @@ namespace EpicGames.UHT.Types
 		}
 
 		/// <inheritdoc/>
-		public override void CollectReferencesInternal(IUhtReferenceCollector collector, bool templateProperty)
+		public override void CollectReferencesInternal(IUhtReferenceCollector collector, bool addForwardDeclarations, bool isTemplateProperty)
 		{
-			collector.AddCrossModuleReference(Enum, true);
+			base.CollectReferencesInternal(collector, addForwardDeclarations, isTemplateProperty);
+			collector.AddCrossModuleReference(Enum, UhtSingletonType.Registered);
 		}
 
 		/// <inheritdoc/>
@@ -146,8 +154,17 @@ namespace EpicGames.UHT.Types
 		public override StringBuilder AppendMemberDef(StringBuilder builder, IUhtPropertyMemberContext context, string name, string nameSuffix, string? offset, int tabs)
 		{
 			AppendMemberDefStart(builder, context, name, nameSuffix, offset, tabs, "FBytePropertyParams", "UECodeGen_Private::EPropertyGenFlags::Byte");
-			AppendMemberDefRef(builder, context, Enum, true, true);
+			AppendMemberDefRef(builder, context, Enum, UhtSingletonType.Registered, true);
 			AppendMemberDefEnd(builder, context, name, nameSuffix);
+			return builder;
+		}
+
+		/// <inheritdoc/>
+		public override StringBuilder AppendConstInitMemberDef(StringBuilder builder, IUhtPropertyMemberContext context, string name, string nameSuffix, Action<StringBuilder>? outerFunc, string? offset, int tabs)
+		{
+			AppendConstInitMemberDefStart(builder, context, name, nameSuffix, outerFunc, offset, tabs);
+			AppendMemberDefRef(builder, context, Enum, UhtSingletonType.ConstInit, true);
+			AppendConstInitMemberDefEnd(builder, context);
 			return builder;
 		}
 
@@ -238,8 +255,7 @@ namespace EpicGames.UHT.Types
 			}
 			else
 			{
-				UhtByteProperty property = new(args.PropertySettings);
-				property.CppForm = UhtByteCppForm.Utf8Char;
+				UhtByteProperty property = new(args.PropertySettings, UhtByteCppForm.Utf8Char);
 				return property;
 			}
 		}

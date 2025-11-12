@@ -9,6 +9,8 @@
 #include "MuCOE/Nodes/CustomizableObjectNodeMacroInstance.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeStaticString.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(CustomizableObjectNodeComponentMeshAddTo)
+
 
 #define LOCTEXT_NAMESPACE "CustomizableObjectEditor"
 
@@ -21,7 +23,7 @@ void UCustomizableObjectNodeComponentMeshAddTo::AllocateDefaultPins(UCustomizabl
 	{
 		FString LODName = FString::Printf(TEXT("LOD %d"), LODIndex);
 
-		UEdGraphPin* Pin = CustomCreatePin(EGPD_Input, UEdGraphSchema_CustomizableObject::PC_Material, FName(*LODName), true);
+		UEdGraphPin* Pin = CustomCreatePin(EGPD_Input, UEdGraphSchema_CustomizableObject::PC_MeshSection, FName(*LODName), true);
 		LODPins.Add(Pin);
 	}
 
@@ -75,36 +77,27 @@ void UCustomizableObjectNodeComponentMeshAddTo::BackwardsCompatibleFixup(int32 C
 }
 
 
-FText UCustomizableObjectNodeComponentMeshAddTo::GetNodeTitle(ENodeTitleType::Type TitleType) const
+bool UCustomizableObjectNodeComponentMeshAddTo::CanRenamePin(const UEdGraphPin& Pin) const
 {
-	const UEdGraphPin* ParentNamePin = GetParentComponentNamePin();
-	FText NodeTitle;
-	FFormatNamedArguments Args;
-	Args.Add(TEXT("ComponentName"), FText::FromName(ParentComponentName));
-
-	if (TitleType == ENodeTitleType::ListView || (ParentNamePin && ParentNamePin->LinkedTo.Num()))
-	{
-		NodeTitle = LOCTEXT("ComponentMeshAdd", "Add To Mesh Component");
-	}
-	else if (TitleType == ENodeTitleType::EditableTitle)
-	{
-		NodeTitle = LOCTEXT("ComponentMeshAdd_Edit", "{ComponentName}");
-	}
-	else
-	{
-		NodeTitle = LOCTEXT("ComponentMeshAdd_Title", "{ComponentName}\nAdd To Mesh Component");
-	}
-
-	return FText::Format(NodeTitle, Args);
+	return Pin.PinType.PinCategory == UEdGraphSchema_CustomizableObject::PC_String;
 }
 
 
-void UCustomizableObjectNodeComponentMeshAddTo::OnRenameNode(const FString& NewName)
+FText UCustomizableObjectNodeComponentMeshAddTo::GetPinEditableName(const UEdGraphPin& Pin) const
 {
-	if (!NewName.IsEmpty())
-	{
-		ParentComponentName = FName(*NewName);
-	}
+	return FText::FromName(GetParentComponentName());
+}
+
+
+void UCustomizableObjectNodeComponentMeshAddTo::SetPinEditableName(const UEdGraphPin& Pin, const FText& InValue)
+{
+	SetParentComponentName(FName(*InValue.ToString()));
+}
+
+
+FText UCustomizableObjectNodeComponentMeshAddTo::GetNodeTitle(ENodeTitleType::Type TitleType) const
+{
+	return LOCTEXT("ComponentMeshAdd", "Add To Skeletal Mesh Component");
 }
 
 

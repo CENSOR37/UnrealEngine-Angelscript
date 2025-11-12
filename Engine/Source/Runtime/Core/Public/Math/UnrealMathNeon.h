@@ -13,7 +13,7 @@ PRAGMA_DISABLE_SHADOW_VARIABLE_WARNINGS
 struct VectorRegisterConstInit {};
 
 // Include the intrinsic functions header
-#if (PLATFORM_WINDOWS && PLATFORM_64BITS)
+#if (PLATFORM_WINDOWS && PLATFORM_64BITS && !PLATFORM_COMPILER_CLANG)
 #include <arm64_neon.h>
 #else
 #include <arm_neon.h>
@@ -25,7 +25,7 @@ struct VectorRegisterConstInit {};
  *	Helpers:
  *============================================================================*/
 
-#ifdef _MSC_VER
+#if PLATFORM_COMPILER_MSVC
 
 // MSVC NEON headers typedef float32x4_t and int32x4_t both to __n128
 // This wrapper type allows VectorRegister4Float and VectorRegister4Int to be
@@ -2247,7 +2247,7 @@ FORCEINLINE int32 VectorAnyGreaterThan(VectorRegister4Double Vec1, VectorRegiste
  * https://learn.microsoft.com/en-us/cpp/build/arm64ec-windows-abi-conventions
  * "...Avoid directly reading, writing, or computing mappings of FPCR and FPSR. These bits may be used in the future and are subject to change."
  */
-#if PLATFORM_WINDOWS && defined(_M_ARM64EC)
+#if PLATFORM_WINDOWS_ARM64EC
 	#pragma warning(push)
 	#pragma warning(disable:5076) // warning C5076: read from FPCR
 	#pragma warning(disable:5077) // warning C5076: write to FPCR
@@ -2261,7 +2261,7 @@ FORCEINLINE int32 VectorAnyGreaterThan(VectorRegister4Double Vec1, VectorRegiste
  */
 FORCEINLINE uint32_t VectorGetControlRegister()
 {
-#if PLATFORM_WINDOWS
+#if PLATFORM_WINDOWS && !PLATFORM_COMPILER_CLANG
 	return (uint32_t)_ReadStatusReg(ARM64_FPCR);
 #else
 	uint64_t Value;
@@ -2278,7 +2278,7 @@ FORCEINLINE uint32_t VectorGetControlRegister()
  */
 FORCEINLINE void VectorSetControlRegister(uint32_t ControlStatus)
 {
-#if PLATFORM_WINDOWS
+#if PLATFORM_WINDOWS && !PLATFORM_COMPILER_CLANG
 	_WriteStatusReg(ARM64_FPCR, ControlStatus);
 #else
 	uint64_t State64 = ControlStatus; // instruction needs a 64b reg, but all control bits fit in the lower 32b
@@ -2289,7 +2289,7 @@ FORCEINLINE void VectorSetControlRegister(uint32_t ControlStatus)
 /**
  * Restore arm64ec FPCR warnings
  */
-#if PLATFORM_WINDOWS && defined(_M_ARM64EC)
+#if PLATFORM_WINDOWS_ARM64EC
 	#pragma warning(pop)
 #endif
 

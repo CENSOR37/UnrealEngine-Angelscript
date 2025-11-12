@@ -440,6 +440,9 @@ struct FRHIGlobals
 		/** Whether or not the RHI supports async ray trace dispatch calls. */
 		bool SupportsAsyncRayTraceDispatch = false;
 
+		/** Whether or not the RHI supports NVIDIA Cluster Operations **/
+		bool SupportsClusterOps = false;
+
 		/** Whether or not the RHI supports the AMD Hit Token extension. */
 		bool SupportsAMDHitToken = false;
 
@@ -463,9 +466,18 @@ struct FRHIGlobals
 
 		/** Whether or not the RHI supports serializing acceleration structures to a file */
 		bool SupportsSerializeAccelerationStructure = false;
+		
+		/** Whether or not the RHI supports a seperate hit group buffer when building the acceleration structure */
+		bool RequiresSeparateHitGroupContributionsBuffer = false;
 
 		/** Required alignment for ray tracing acceleration structures. */
 		uint32 AccelerationStructureAlignment = 0;
+
+		/** Required alignment for ray tracing cluster-level acceleration structures. */
+		uint32 ClusterAccelerationStructureAlignment = 0;
+
+		/** Required alignment for ray tracing cluster-level acceleration structure templates. */
+		uint32 ClusterAccelerationStructureTemplateAlignment = 0;
 
 		/** Required alignment for ray tracing scratch buffers. */
 		uint32 ScratchBufferAlignment = 0;
@@ -495,15 +507,7 @@ struct FRHIGlobals
 	/** Whether or not the RHI supports 16bit VALU and resource loads (HLSL shader model 6.2). */
 	bool SupportsNative16BitOps = false;
 
-	/** Whether or not the RHI supports an RHI thread.
-	Requirements for RHI thread
-	* Microresources (those in RHIStaticStates.h) need to be able to be created by any thread at any time and be able to work with a radically simplified rhi resource lifecycle. CreateSamplerState, CreateRasterizerState, CreateDepthStencilState, CreateBlendState
-	* CreateUniformBuffer needs to be threadsafe
-	* GetRenderQueryResult should be threadsafe, but this isn't required. If it isn't threadsafe, then you need to flush yourself in the RHI
-	* GetViewportBackBuffer and AdvanceFrameForGetViewportBackBuffer need to be threadsafe and need to support the fact that the render thread has a different concept of "current backbuffer" than the RHI thread. Without an RHIThread this is moot due to the next two items.
-	* AdvanceFrameForGetViewportBackBuffer needs be added as an RHI method and this needs to work with GetViewportBackBuffer to give the render thread the right back buffer even though many commands relating to the beginning and end of the frame are queued.
-	* BeginDrawingViewport, and 5 or so other frame advance methods are queued with an RHIThread. Without an RHIThread, these just flush internally.
-	***/
+	/** Whether or not the RHI supports an RHI thread. */
 	bool SupportsRHIThread = false;
 
 	/* as above, but we run the commands on arbitrary task threads */
@@ -543,14 +547,6 @@ struct FRHIGlobals
 
 	struct FVariableRateShading
 	{
-		/** Whether VRS (in all flavors) is currently enabled (separate from whether it's supported/available). */
-		UE_DEPRECATED(5.5, "GRHIGlobals.VariableRateShading.Enabled has been deprecated - please use GRHIGlobals.VariableRateShading.SupportsPipeline or GVRSImageManager.IsPipelineVRSEnabled() instead.")
-		bool Enabled = true;
-
-		/** Whether attachment (image-based) VRS is currently enabled (separate from whether it's supported/available). */
-		UE_DEPRECATED(5.5, "GRHIGlobals.VariableRateShading.AttachmentEnabled has been deprecated - please use GRHIGlobals.VariableRateShading.SupportsAttachment or GVRSImageManager.IsAttachmentVRSEnabled() instead.")
-		bool AttachmentEnabled = true;
-
 		/** Whether or not the RHI can support per-draw Variable Rate Shading. */
 		bool SupportsPipeline = false;
 
@@ -664,8 +660,13 @@ struct FRHIGlobals
 	/** True if the RHI supports pipeline precompiling from any thread. */
 	bool SupportsAsyncPipelinePrecompile = true;
 
-	/** Whether dynamic (bindless) resources are supported */
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	UE_DEPRECATED(5.7, "BindlessSupport is not used anymore, it is now a bool in bSupportsBindless")
 	ERHIBindlessSupport BindlessSupport = ERHIBindlessSupport::Unsupported;
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
+	/** Whether dynamic (bindless) resources are supported */
+	bool bSupportsBindless = false;
 
 	struct FReservedResources
 	{
@@ -709,10 +710,6 @@ struct FRHIGlobals
 	/** True if the RHI supports shaders with barycentrics */
 	bool SupportsBarycentricsSemantic = false;
 
-	/** True if HDR requires vendor specific extensions */
-	UE_DEPRECATED(5.5, "GRHIGlobals.HDRNeedsVendorExtensions has been deprecated - Vendor extensions are not used anymore")
-	bool HDRNeedsVendorExtensions = false;
-
 	/** True if RHI supports MSAA resolve with a custom shader */
 	bool SupportsMSAAShaderResolve = false;
 
@@ -739,6 +736,12 @@ struct FRHIGlobals
 
 	/** True if RHI supports supports using any slice or all slices of a texture array as render targets without creating the texture with the TargetArraySlicesIndependently flag. */
 	bool SupportsBindingTexArrayPerSlice = false;
+
+	/** True if RHI needs to manually apply an RHI transition when a resource is flag as SRVGraphicsNonPixel. */
+	bool NeedsSRVGraphicsNonPixelWorkaround = false;
+
+	/** Preferred format of FShaderCode (binary code or microcode). Only used for preview platforms with more than one shader code being supported such as D3D12 (supports DXIL and DXBC). */
+	FName PreferredPreviewShaderCodeFormat = NAME_None;
 };
 
 extern RHI_API FRHIGlobals GRHIGlobals;
@@ -876,8 +879,6 @@ extern RHI_API uint32 GGPUFrameTime;
 #define GRHIIsHDREnabled                                       GRHIGlobals.IsHDREnabled
 #define GRHISupportsHDROutput                                  GRHIGlobals.SupportsHDROutput
 #define GRHIMaxDispatchThreadGroupsPerDimension                GRHIGlobals.MaxDispatchThreadGroupsPerDimension
-#define GRHIVariableRateShadingEnabled                         GRHIGlobals.VariableRateShading.Enabled UE_DEPRECATED_MACRO(5.5, "GRHIVariableRateShadingEnabled has been deprecated - please use GRHISupportsPipelineVariableRateShading or GVRSImageManager.IsPipelineVRSEnabled() instead.")
-#define GRHIAttachmentVariableRateShadingEnabled               GRHIGlobals.VariableRateShading.AttachmentEnabled UE_DEPRECATED_MACRO(5.5, "GRHIAttachmentVariableRateShadingEnabled has been deprecated - please use GRHISupportsAttachmentVariableRateShading or GVRSImageManager.IsAttachmentVRSEnabled() instead.")
 #define GRHISupportsPipelineVariableRateShading                GRHIGlobals.VariableRateShading.SupportsPipeline
 #define GRHISupportsLargerVariableRateShadingSizes             GRHIGlobals.VariableRateShading.SupportsLargerSizes
 #define GRHISupportsAttachmentVariableRateShading              GRHIGlobals.VariableRateShading.SupportsAttachment
@@ -911,14 +912,13 @@ extern RHI_API uint32 GGPUFrameTime;
 #define GRHIDefaultMSAASampleOffsets                           GRHIGlobals.DefaultMSAASampleOffsets
 #define GRHISupportsAsyncPipelinePrecompile                    GRHIGlobals.SupportsAsyncPipelinePrecompile
 #define GRHIBindlessSupport                                    GRHIGlobals.BindlessSupport
-#define GRHISupportsReservedResources                          GRHIGlobals.ReservedResources.Supported UE_DEPRECATED_MACRO(5.4, "GRHISupportsReservedResources has been deprecated - please use GRHIGlobals.ReservedResources.Supported instead.")
 #define GShaderPlatformForFeatureLevel                         GRHIGlobals.ShaderPlatformForFeatureLevel
 #define GRHIIsDebugLayerEnabled                                GRHIGlobals.IsDebugLayerEnabled
-#define GRHIHDRNeedsVendorExtensions						   GRHIGlobals.HDRNeedsVendorExtensions
 #define GRHISupportsMSAAShaderResolve						   GRHIGlobals.SupportsMSAAShaderResolve
 #define GRHISupportsDepthStencilResolve                        GRHIGlobals.SupportsDepthStencilResolve
 #define GRHISupportsLossyFramebufferCompression                GRHIGlobals.SupportsLossyFramebufferCompression
 #define GRHISupportsBindingTexArrayPerSlice					   GRHIGlobals.SupportsBindingTexArrayPerSlice
+#define GRHINeedsSRVGraphicsNonPixelWorkaround 				   GRHIGlobals.NeedsSRVGraphicsNonPixelWorkaround
 
 // Utility Getters
 
@@ -960,5 +960,11 @@ inline uint32 GetMaxWorkGroupInvocations()
 /** Get the shader platform associated with the supplied feature level on this machine */
 inline EShaderPlatform GetFeatureLevelShaderPlatform(const FStaticFeatureLevel InFeatureLevel)
 {
-	return GRHIGlobals.ShaderPlatformForFeatureLevel[InFeatureLevel];
+	return InFeatureLevel == ERHIFeatureLevel::Num ? EShaderPlatform::SP_NumPlatforms: GRHIGlobals.ShaderPlatformForFeatureLevel[InFeatureLevel];
+}
+
+inline EShaderPlatform GetFeatureLevelShaderPlatform_Checked(const FStaticFeatureLevel InFeatureLevel)
+{
+	checkf(!IsRunningCookCommandlet(), TEXT("Calling GetFeatureLevelShaderPlatform while inside a cook commandlet is not correct, as it will return the cookers ShaderPlatform and not the ShaderPlatform you are cooking for"));
+	return GetFeatureLevelShaderPlatform(InFeatureLevel);
 }

@@ -24,7 +24,7 @@ public:
 		
 	struct FRunBuilderParams
 	{
-		TSubclassOf<UWorldPartitionBuilder> BuilderClass = nullptr;
+		TSubclassOf<UWorldPartitionBuilder> BuilderClass;
 		UWorld* World = nullptr;
 		FString ExtraArgs;
 		FText OperationDescription;
@@ -51,6 +51,9 @@ public:
 
 	virtual bool GetAdvancedMode() const = 0;
 	virtual void SetAdvancedMode(bool bInAdvancedMode) = 0;
+
+	virtual bool GetRequireExplicitHLODLayerPartitionAssignation() const = 0;
+	virtual void SetRequireExplicitHLODLayerPartitionAssignation(bool bInRequireExplicitHLODLayerPartitionAssignation) = 0;
 
 	virtual bool IsEditingContentBundle() const = 0;
 	virtual bool IsEditingContentBundle(const FGuid& ContentBundleGuid) const = 0;

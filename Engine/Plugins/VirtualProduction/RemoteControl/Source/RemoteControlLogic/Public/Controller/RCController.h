@@ -44,6 +44,9 @@ public:
 	/** Remove the behaviour by behaviour id */
 	virtual int32 RemoveBehaviour(const FGuid InBehaviourId);
 
+	/** Returns true if the behaviour exist in this controller. */
+	bool HasBehavior(const URCBehaviour* InBehavior) const;
+
 	/** Removes all behaviours. */
 	virtual void EmptyBehaviours();
 
@@ -56,14 +59,36 @@ public:
 	/** Handles modifications to controller value; evaluates all behaviours */
 	virtual void OnModifyPropertyValue() override;
 
+	TConstArrayView<TObjectPtr<URCBehaviour>> GetBehaviors() const
+	{
+		return Behaviors;
+	}
+
 	/** Duplicates an existing behaviour and adds it to the behaviour set of a given Controller */
 	static URCBehaviour* DuplicateBehaviour(URCController* InController, URCBehaviour* InBehaviour);
+
+	/** Rearranges the behaviors based on the dropped behaviours. */
+	bool ReorderBehaviorItems(URCBehaviour* InDroppedOnBehavior, bool bInBelowItem, TArray<URCBehaviour*> InDroppedBehaviors);
 
 	/** Delegate that notifies changes to the list of behaviours*/
 	FOnBehaviourListModified OnBehaviourListModified;
 
+	//~ Begin URCVirtualPropertyBase
+	virtual void UpdateEntityUsage(const URemoteControlPreset* InPreset, TMap<FGuid, TSet<UObject*>>& InEntityToBehavior) const override;
+	//~ End URCVirtualPropertyBase
+
+	//~ Begin UObject
+	virtual void PostLoad() override;
+	//~ End UObject
+
 public:
-	/** Set of the behaviours */
-	UPROPERTY()
+	/** Deprecated set of behaviors */
+	UE_DEPRECATED(5.7, "Please use the array Behaviors instead.")
+	UPROPERTY(meta = (DeprecatedProperty, DeprecationMessage = "Please use the array Behaviors instead."))
 	TSet<TObjectPtr<URCBehaviour>> Behaviours;
+
+protected:
+	/** Array of the behaviors */
+	UPROPERTY()
+	TArray<TObjectPtr<URCBehaviour>> Behaviors;
 };

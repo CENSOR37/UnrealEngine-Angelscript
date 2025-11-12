@@ -11,8 +11,7 @@ namespace uba
 
 	struct SessionClientCreateInfo : SessionCreateInfo
 	{
-		SessionClientCreateInfo(Storage& s, NetworkClient& c, LogWriter& writer = g_consoleLogWriter) : SessionCreateInfo(s, writer), client(c) {}
-
+		SessionClientCreateInfo(Storage& s, NetworkClient& c, LogWriter& writer = g_consoleLogWriter);
 		void Apply(const Config& config);
 
 		NetworkClient& client;
@@ -80,7 +79,8 @@ namespace uba
 		virtual bool FlushWrittenFiles(ProcessImpl& process) override;
 		virtual bool UpdateEnvironment(ProcessImpl& process, const StringView& reason, bool resetStats) override;
 		virtual bool LogLine(ProcessImpl& process, const tchar* line, LogEntryType logType) override;
-		virtual void TraceSessionUpdate() override;
+		
+		void TraceSessionUpdate();
 
 		struct InternalProcessStartInfo;
 		struct ModuleInfo;

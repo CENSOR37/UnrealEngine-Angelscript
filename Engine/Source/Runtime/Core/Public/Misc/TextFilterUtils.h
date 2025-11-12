@@ -47,14 +47,20 @@ public:
 	/** Construct from a string */
 	CORE_API FTextFilterString(const FString& InString);
 	CORE_API FTextFilterString(FString&& InString);
+	CORE_API FTextFilterString(FStringView InString);
 	CORE_API FTextFilterString(const TCHAR* InString);
 
 	/** Construct from a name */
-	CORE_API FTextFilterString(const FName& InName);
+	CORE_API FTextFilterString(FName InName);
 
 	/** Move and copy assignment */
 	CORE_API FTextFilterString& operator=(const FTextFilterString& Other);
 	CORE_API FTextFilterString& operator=(FTextFilterString&& Other);
+
+	CORE_API FTextFilterString& operator=(const FString& InString);
+	CORE_API FTextFilterString& operator=(FStringView InString);
+	CORE_API FTextFilterString& operator=(const TCHAR* InString);
+	CORE_API FTextFilterString& operator=(FName InName);
 
 	/** Compare this string against the other, using the text comparison mode provided */
 	CORE_API bool CompareText(const FTextFilterString& InOther, const ETextFilterTextComparisonMode InTextComparisonMode) const;
@@ -75,19 +81,19 @@ public:
 	CORE_API bool CompareNumeric(const FTextFilterString& InOther, const ETextFilterComparisonOperation InComparisonOperation) const;
 
 	/** Get the internal uppercase string of this filter string */
-	FORCEINLINE const FString& AsString() const
+	UE_FORCEINLINE_HINT const FString& AsString() const
 	{
 		return InternalString;
 	}
 
 	/** Get the internal uppercase string of this filter string as an FName */
-	FORCEINLINE FName AsName() const
+	UE_FORCEINLINE_HINT FName AsName() const
 	{
 		return FName(*InternalString);
 	}
 
 	/** Is the internal string empty? */
-	FORCEINLINE bool IsEmpty() const
+	UE_FORCEINLINE_HINT bool IsEmpty() const
 	{
 		return InternalString.IsEmpty();
 	}
@@ -169,12 +175,12 @@ namespace TextFilterUtils
 			Init(NameEntry, NumberInternal);
 		}
 
-		FORCEINLINE void Init(const FName& Name)
+		UE_FORCEINLINE_HINT void Init(const FName& Name)
 		{
 			Init(Name.GetDisplayNameEntry(), Name.GetNumber());
 		}
 
-		FORCEINLINE void Init(const FNameEntry* const NameEntry, int32 NumberInternal)
+		inline void Init(const FNameEntry* const NameEntry, int32 NumberInternal)
 		{
 			if (NameEntry == nullptr)
 			{
@@ -207,24 +213,24 @@ namespace TextFilterUtils
 			}
 		}
 
-		FORCEINLINE bool IsWide() const
+		UE_FORCEINLINE_HINT bool IsWide() const
 		{
 			return bIsWide;
 		}
 
-		FORCEINLINE ANSICHAR* GetAnsiNamePtr()
+		inline ANSICHAR* GetAnsiNamePtr()
 		{
 			checkSlow(!IsWide());
 			return AnsiName;
 		}
 
-		FORCEINLINE WIDECHAR* GetWideNamePtr()
+		inline WIDECHAR* GetWideNamePtr()
 		{
 			checkSlow(IsWide());
 			return WideName;
 		}
 
-		FORCEINLINE int32 GetMaxBufferLength()
+		UE_FORCEINLINE_HINT int32 GetMaxBufferLength()
 		{
 			return NAME_WITH_NUMBER_SIZE;
 		}

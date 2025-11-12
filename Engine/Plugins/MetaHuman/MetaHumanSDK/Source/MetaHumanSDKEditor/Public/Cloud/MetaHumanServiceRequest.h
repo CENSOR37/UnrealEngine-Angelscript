@@ -11,6 +11,8 @@
 
 #include "MetaHumanServiceRequest.generated.h"
 
+#define UE_API METAHUMANSDKEDITOR_API
+
 class FSharedBuffer;
 
 // service results that can be used by all services
@@ -41,12 +43,18 @@ namespace UE::MetaHuman
 
 	DECLARE_DELEGATE_OneParam(FMetaHumanServiceUserEulaAcceptedCheck, bool Accepted);
 
+	class FMetaHumanServiceRequestBase;
+
 	// Subclass contexts must derive from this class for appropriate lifetimes
 	class FRequestContextBase : public TSharedFromThis<FRequestContextBase, ESPMode::ThreadSafe>
 	{
 	public:
 		FRequestContextBase();
 		virtual ~FRequestContextBase() {}
+	protected:
+		FRequestContextBase(TSharedRef<FMetaHumanServiceRequestBase> Owner);
+	private:
+		friend class FMetaHumanServiceRequestBase;
 		struct FImpl;
 		TPimplPtr<FImpl> BaseImpl;
 	};
@@ -54,8 +62,14 @@ namespace UE::MetaHuman
 
 	namespace ServiceAuthentication
 	{
-		DECLARE_DELEGATE(FOnLoginCompleteDelegate);
-		DECLARE_DELEGATE_OneParam(FOnCheckHasLoggedInUserCompleteDelegate, bool);
+		DECLARE_DELEGATE_OneParam(FOnLoginCompleteDelegate, FString);
+		/// <summary>
+		/// delegate invoked when CheckHasLoggedInUserAsync completes
+		/// </summary>
+		/// <param name="bLoggedIn">user is logged</param>
+		/// <param name="AccountId">if logged in, account id of user</param>
+		/// <param name="AccountUserName">if logged in, a user name or handle for the user</param>
+		DECLARE_DELEGATE_ThreeParams(FOnCheckHasLoggedInUserCompleteDelegate, bool, FString, FString);
 		DECLARE_DELEGATE(FOnLoginFailedDelegate);
 		DECLARE_DELEGATE(FOnLogoutCompleteDelegate);
 
@@ -69,6 +83,8 @@ namespace UE::MetaHuman
 		void METAHUMANSDKEDITOR_API LoginToAuthEnvironment(FOnLoginCompleteDelegate&& OnLoginCompleteDelegate, FOnLoginFailedDelegate&& OnLoginFailedDelegate);
 		// log out of the active service auth environment - this function is intended for test purposes
 		void METAHUMANSDKEDITOR_API LogoutFromAuthEnvironment(FOnLogoutCompleteDelegate&& OnLogoutCompleteDelegate);
+		// tick the authentication client to ensure the login callbacks are triggered. This is only needed for blocking calls that require waiting on cloud requests
+		void METAHUMANSDKEDITOR_API TickAuthClient();
 	}
 
 	/*
@@ -80,7 +96,7 @@ namespace UE::MetaHuman
 
 		NOTE: This class is not intended to be used directly (and indeed it can't)
 	*/
-	class METAHUMANSDKEDITOR_API FMetaHumanServiceRequestBase : public TSharedFromThis<FMetaHumanServiceRequestBase, ESPMode::ThreadSafe>
+	class FMetaHumanServiceRequestBase : public TSharedFromThis<FMetaHumanServiceRequestBase, ESPMode::ThreadSafe>
 	{
 		friend class FRequestContextBase;
 	public:		
@@ -101,9 +117,9 @@ namespace UE::MetaHuman
 		// the subclass is expected to package this into a adapter and forward to a service specific user delegate
 		virtual void OnRequestCompleted(const TArray<uint8>& Response, FRequestContextBasePtr MaybeContext) = 0;
 		// create a request, but don't start executing it
-		TSharedPtr<IHttpRequest> CreateRequest(FRequestContextBasePtr Context);
+		UE_API TSharedPtr<IHttpRequest> CreateRequest(FRequestContextBasePtr Context);
 		// Create and execute a request directly
-		void ExecuteRequestAsync(FRequestContextBasePtr Context);
+		UE_API void ExecuteRequestAsync(FRequestContextBasePtr Context);
 		// can be overriden in the subclass if a context is needed
 		// should always be super:: invoked
 		virtual void OnRequestFailed(EMetaHumanServiceRequestResult Result, FRequestContextBasePtr MaybeContext)
@@ -113,3 +129,5 @@ namespace UE::MetaHuman
 		}
 	};
 }
+
+#undef UE_API

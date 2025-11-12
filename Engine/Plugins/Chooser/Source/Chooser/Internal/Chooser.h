@@ -8,6 +8,7 @@
 #include "StructUtils/InstancedStruct.h"
 #include "IChooserColumn.h"
 #include "IHasContext.h"
+#include "ChooserSignature.h"
 #if WITH_EDITOR
 #include "Kismet2/StructureEditorUtils.h"
 #endif
@@ -18,7 +19,7 @@
 * Data table used to choose an asset based on input parameters
 */
 UCLASS(MinimalAPI, BlueprintType)
-class UChooserTable : public UObject, public IHasContextClass
+class UChooserTable : public UChooserSignature
 {
 	GENERATED_UCLASS_BODY()
 public:
@@ -142,7 +143,10 @@ public:
 	// FallbackResult will be used as the Result if there are no rows in the chooser which pass all filters.  If FallbackResult is not assigned, then the Chooser will return null in that case.
 	UPROPERTY()
 	FInstancedStruct FallbackResult;
-
+	
+	// IHasContextClass implementation
+	virtual TConstArrayView<FInstancedStruct> GetContextData() const override { return GetRootChooser()->ContextData; }
+	
 #if WITH_EDITORONLY_DATA
 	// Each possible Result (Rows of chooser table)
 	UPROPERTY()
@@ -153,10 +157,17 @@ public:
 
 	UPROPERTY()
 	TArray<TObjectPtr<UChooserTable>> NestedChoosers;
+	
+	UPROPERTY()
+	TArray<TObjectPtr<UObject>> NestedObjects;
 
 	CHOOSER_API void AddNestedChooser(UChooserTable* Chooser);
 	CHOOSER_API void RemoveNestedChooser(UChooserTable* Chooser);
 	FSimpleMulticastDelegate NestedChoosersChanged;
+	
+	CHOOSER_API void AddNestedObject(UObject* Object);
+	CHOOSER_API void RemoveNestedObject(UObject* Object);
+	FSimpleMulticastDelegate NestedObjectsChanged;
 
 	// deprecated in favor of RootChooser
 	UPROPERTY()
@@ -166,7 +177,7 @@ public:
 	float EditorResultsColumnWidth = 300;
 
 	UPROPERTY()
-	uint32 Version = 0;
+	uint32 Version = 2;
 #endif
 
 	UFUNCTION()
@@ -176,28 +187,13 @@ public:
 	TArray<FInstancedStruct> CookedResults;
 
 	// Columns which filter Results
-	UPROPERTY(EditAnywhere, NoClear, DisplayName = "Results", Meta = (ExcludeBaseStruct, BaseStruct = "/Script/Chooser.ObjectChooserBase"), Category = "Hidden")
+	UPROPERTY(EditAnywhere, NoClear, DisplayName = "Columns", Meta = (ExcludeBaseStruct, BaseStruct = "/Script/Chooser.ChooserColumnBase"), Category = "Hidden")
 	TArray<FInstancedStruct> ColumnsStructs;
 	
-	// The kind of output this chooser has (Object or Class or No primary result)
-    UPROPERTY(EditAnywhere, DisplayName = "Result Type", Category="Result", Meta = (EditConditionHides, EditCondition="ResultType != EObjectChooserResultType::NoPrimaryResult"))
-    EObjectChooserResultType ResultType = EObjectChooserResultType::ObjectResult;
-
-	// The Class of Object this Chooser returns when ResultType is set to ObjectOfType, or the Parent Class of the Classes returned by this chooser when ResultType is set to ClassOfType
-	UPROPERTY(EditAnywhere, DisplayName= "Result Class", Category="Result", Meta = (AllowAbstract=true, EditConditionHides, EditCondition="ResultType != EObjectChooserResultType::NoPrimaryResult"))
-	TObjectPtr<UClass> OutputObjectType;
-	
-	// Parameter Objects or Structs from which the chooser can read or write properties 
-	UPROPERTY(EditAnywhere, NoClear, DisplayName = "Parameters", Meta = (ExcludeBaseStruct, BaseStruct = "/Script/Chooser.ContextObjectTypeBase"), Category = "Parameters")
-	TArray<FInstancedStruct> ContextData;
-
-	virtual TConstArrayView<FInstancedStruct> GetContextData() const override { return GetRootChooser()->ContextData; }
-	virtual FString GetContextOwnerName() const override { return GetName(); }
-	virtual UObject* GetContextOwnerAsset() override { return this; }
-
 	bool IsCookedData() const { return !CookedResults.IsEmpty(); }
 	static CHOOSER_API FObjectChooserBase::EIteratorStatus EvaluateChooser(FChooserEvaluationContext& Context, const UChooserTable* Chooser, FObjectChooserBase::FObjectChooserIteratorCallback Callback);
 	static CHOOSER_API FObjectChooserBase::EIteratorStatus EvaluateChooser(FChooserEvaluationContext& Context, const UChooserTable* Chooser, FObjectChooserBase::FObjectChooserSoftObjectIteratorCallback Callback);
+	static CHOOSER_API FObjectChooserBase::EIteratorStatus IterateChooser(FChooserEvaluationContext& Context, const UChooserTable* Chooser, FObjectChooserBase::FObjectChooserIteratorCallback Callback);
 	static CHOOSER_API FObjectChooserBase::EIteratorStatus IterateChooser(const UChooserTable* Chooser, FObjectChooserBase::FObjectChooserIteratorCallback Callback);
 };
 
@@ -210,7 +206,7 @@ struct FNestedChooser : public FObjectChooserBase
 	CHOOSER_API virtual UObject* ChooseObject(FChooserEvaluationContext& Context) const final override;
 	CHOOSER_API virtual EIteratorStatus ChooseMulti(FChooserEvaluationContext &Context, FObjectChooserIteratorCallback Callback) const final override;
 	CHOOSER_API virtual EIteratorStatus ChooseMulti(FChooserEvaluationContext &Context, FObjectChooserSoftObjectIteratorCallback Callback) const final override;
-	CHOOSER_API virtual EIteratorStatus IterateObjects(FObjectChooserIteratorCallback Callback) const final override;
+	CHOOSER_API virtual EIteratorStatus IterateObjects(FChooserEvaluationContext& Context, FObjectChooserIteratorCallback Callback) const final override;
 	CHOOSER_API virtual void GetDebugName(FString& OutDebugName) const override;
 	
 	public:
@@ -229,7 +225,7 @@ struct FEvaluateChooser : public FObjectChooserBase
 	CHOOSER_API virtual UObject* ChooseObject(FChooserEvaluationContext& Context) const final override;
 	CHOOSER_API virtual EIteratorStatus ChooseMulti(FChooserEvaluationContext &Context, FObjectChooserIteratorCallback Callback) const final override;
 	CHOOSER_API virtual EIteratorStatus ChooseMulti(FChooserEvaluationContext &Context, FObjectChooserSoftObjectIteratorCallback Callback) const final override;
-	CHOOSER_API virtual EIteratorStatus IterateObjects(FObjectChooserIteratorCallback Callback) const final override;
+	CHOOSER_API virtual EIteratorStatus IterateObjects(FChooserEvaluationContext& Context, FObjectChooserIteratorCallback Callback) const final override;
 	CHOOSER_API virtual void GetDebugName(FString& OutDebugName) const override;
 	
 	public:

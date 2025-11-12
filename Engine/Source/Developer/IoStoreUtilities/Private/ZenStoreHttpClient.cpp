@@ -76,7 +76,7 @@ FZenStoreHttpClient::~FZenStoreHttpClient()
 void
 FZenStoreHttpClient::InitCommon()
 {
-	RequestPool = MakeUnique<Zen::FZenHttpRequestPool>(ZenService.GetInstance().GetURL(), PoolEntryCount);
+	RequestPool = MakeUnique<Zen::FZenHttpRequestPool>(ZenService.GetInstance().GetEndpoint(), PoolEntryCount);
 	ClientState = MakeUnique<Zen::Internal::FZenHttpClientState>();
 
 	const uint32 MaxConnections = uint32(FMath::Clamp(FPlatformMisc::NumberOfCoresIncludingHyperthreads(), 8, 64));
@@ -167,7 +167,7 @@ FZenStoreHttpClient::TryCreateProject(FStringView InProjectId,
 
 	ProjectPath = WriteToString<128>("/prj/", InProjectId);
 	OplogPath = WriteToString<128>("/prj/", InProjectId, "/oplog/", InOplogId);
-	OplogRpcPath = WriteToAnsiString<128>(ZenService.GetInstance().GetURL(), "/prj/", InProjectId, "/oplog/", InOplogId, "/rpc");
+	OplogRpcPath = WriteToAnsiString<128>("/prj/", InProjectId, "/oplog/", InOplogId, "/rpc");
 	OplogNewEntryPath = WriteToString<128>("/prj/", InProjectId, "/oplog/", InOplogId, "/new");
 	OplogPrepNewEntryPath = WriteToString<128>("/prj/", InProjectId, "/oplog/", InOplogId, "/prep");
 
@@ -327,6 +327,29 @@ bool FZenStoreHttpClient::Post(Zen::FZenHttpRequest& Request, FStringView Uri, F
 	return Res == Zen::FZenHttpRequest::Result::Success;
 }
 
+void FZenStoreHttpClient::SetRequestUri(IHttpRequest& Request, FAnsiStringView Path)
+{
+	using namespace Zen;
+
+	check(Path.Len() && Path[0] == '/');
+
+	const FZenServiceEndpoint& Endpoint = ZenService.GetInstance().GetEndpoint();
+
+	TAnsiStringBuilder<128> Uri;
+	Uri << Endpoint.GetURL();
+	Uri << Path;
+	Request.SetUri(Uri);
+
+	if (Endpoint.GetSocketType() != FZenServiceEndpoint::ESocketType::Unix)
+	{
+		return;
+	}
+
+	FStringView UnixSocketPath = Endpoint.GetName();
+	const auto& AsAnsi = StringCast<ANSICHAR>(UnixSocketPath.GetData(), UnixSocketPath.Len());
+	Request.SetUnixSocketPath(AsAnsi);
+}
+
 void FZenStoreHttpClient::Rpc(FAnsiStringView Uri, FCbObject RpcRequestObject, FCbPackage& OutResponse)
 {
 	THttpUniquePtr<IHttpRequest> Request = ClientState->RequestQueue->CreateRequest({});
@@ -338,7 +361,7 @@ void FZenStoreHttpClient::Rpc(FAnsiStringView Uri, FCbObject RpcRequestObject, F
 	constexpr int MaxAttempts = 2;
 	int Attempt = 0;
 	bool bRetry = false;
-	Request->SetUri(Uri);
+	SetRequestUri(*Request, Uri);
 	Request->SetMethod(EHttpMethod::Post);
 	Request->AddAcceptType(EHttpMediaType::CbPackage);
 	Request->SetContentType(EHttpMediaType::CbObject);
@@ -365,20 +388,20 @@ void FZenStoreHttpClient::RpcAsync(FAnsiStringView Uri, FCbObject RpcRequestObje
 		return;
 	}
 
-	Request->SetUri(Uri);
+	SetRequestUri(*Request, Uri);
 	Request->SetMethod(EHttpMethod::Post);
 	Request->AddAcceptType(EHttpMediaType::CbPackage);
 	Request->SetContentType(EHttpMediaType::CbObject);
 	Request->SetBody(RpcRequestObject.GetBuffer().MakeOwned());
-	// PackageReceiver will delete itself in the completion callback
+	// PackageReceiver will delete itself in an async task launched from the completion callback
 	Zen::FAsyncCbPackageReceiver* PackageReceiver = new Zen::FAsyncCbPackageReceiver(MoveTemp(Request), ZenService.GetInstance(),
 		[ResponseCallback = MoveTemp(ResponseCallback)]
-		(Zen::FAsyncCbPackageReceiver* Receiver, const THttpUniquePtr<IHttpResponse>& HttpResponse, const FCbPackage& Response) mutable
+		(Zen::FAsyncCbPackageReceiver* Receiver) mutable
 		{
 			// Launch a task for the completion function since it can execute arbitrary code.
-			Tasks::Launch(TEXT("FZenStoreHttpClient::RpcAsync"), [Receiver, &Response, InnerResponseCallback = MoveTemp(ResponseCallback)]
+			Tasks::Launch(TEXT("FZenStoreHttpClient::RpcAsync"), [Receiver, InnerResponseCallback = MoveTemp(ResponseCallback)]
 			{
-				InnerResponseCallback(Response);
+				InnerResponseCallback(Receiver->GetResponsePackage());
 				delete Receiver;
 			});
 		},
@@ -844,7 +867,7 @@ TIoStatusOr<FIoBuffer> FZenStoreHttpClient::ReadOpLogUri(FStringBuilderBase& Chu
 				uint64 BlockSize = 0;
 				ECompressedBufferCompressor Compressor;
 				ECompressedBufferCompressionLevel CompressionLevel;
-				if  (!Compressed.TryGetCompressParameters(Compressor, CompressionLevel, BlockSize))
+				if (!Compressed.TryGetCompressParameters(Compressor, CompressionLevel, BlockSize))
 				{
 					return FIoStatus(EIoErrorCode::CompressionError);
 				}
@@ -868,7 +891,20 @@ TIoStatusOr<FIoBuffer> FZenStoreHttpClient::ReadOpLogUri(FStringBuilderBase& Chu
 			return FIoBuffer(FIoBuffer::Clone, GetBuffer.GetData(), GetBuffer.Num());
 		}
 	}
-	return FIoStatus(EIoErrorCode::NotFound);
+	else
+	{
+		int ResponseCode = Request->GetResponseCode();
+		if (ResponseCode == 404)
+		{
+			UE_LOG(LogZenStore, Log, TEXT("Request '%s' failed with %s (%d). \"%s\""), *ChunkUri, *FString(UE::Zen::FZenHttpRequest::LexResponseCodeToString(ResponseCode)), ResponseCode, *Request->GetResponseAsString());
+			return FIoStatus(EIoErrorCode::NotFound);
+		}
+		else
+		{
+			UE_LOG(LogZenStore, Log, TEXT("Request '%s' failed. Error: %s. Status: %s (%d). \"%s\""), *ChunkUri, *FString(Request->GetError()), *FString(UE::Zen::FZenHttpRequest::LexResponseCodeToString(ResponseCode)), ResponseCode, *Request->GetResponseAsString());
+		}
+	}
+	return FIoStatus(EIoErrorCode::ReadError);
 }
 
 TFuture<TIoStatusOr<FCbObject>> FZenStoreHttpClient::GetProjectInfo()
@@ -921,6 +957,57 @@ TFuture<TIoStatusOr<FCbObject>> FZenStoreHttpClient::GetOplog(bool bTrimByRefere
 			return TIoStatusOr<FCbObject>(FIoStatus(EIoErrorCode::NotFound));
 		}
 	});
+}
+
+TFuture<TArray<TIoStatusOr<FCbObject>>> FZenStoreHttpClient::GetOplogEntries(FStringView TargetProject, FStringView TargetOplog, TArray<FString> EntryKeys)
+{
+	FString TargetOplogPath;
+	checkf(TargetProject.IsEmpty() == TargetOplog.IsEmpty(), TEXT("TargetProject and TargetOplog must be either both valid or both empty"));
+	if (TargetProject.IsEmpty())
+	{
+		TargetOplogPath = OplogPath;
+	}
+	else
+	{
+		TargetOplogPath = WriteToString<128>("/prj/", TargetProject, "/oplog/", TargetOplog);
+	}
+
+#if WITH_EDITOR
+	EAsyncExecution ThreadPool = EAsyncExecution::LargeThreadPool;
+#else
+	EAsyncExecution ThreadPool = EAsyncExecution::ThreadPool;
+#endif
+	return Async(ThreadPool, [this, TargetOplogPath = MoveTemp(TargetOplogPath), EntryKeys = MoveTemp(EntryKeys)]
+		{
+			TArray<TIoStatusOr<FCbObject>> Results;
+			Results.Reserve(EntryKeys.Num());
+
+			for (const FString& EntryKey : EntryKeys)
+			{
+				if (EntryKey.IsEmpty())
+				{
+					Results.Add(TIoStatusOr<FCbObject>(FIoStatus(EIoErrorCode::NotFound)));
+					continue;
+				}
+				UE::Zen::FZenScopedRequestPtr Request(RequestPool.Get());
+
+				TStringBuilder<128> Uri;
+				Uri << TargetOplogPath << TEXT("/entries");
+				Uri << TEXT("?") << TEXT("opkey=") << *EntryKey;
+
+				TArray64<uint8> GetBuffer;
+				if (Download(*Request, Uri, &GetBuffer, Zen::EContentType::CbObject) && Request->GetResponseCode() == 200)
+				{
+					FCbObjectView Response(GetBuffer.GetData());
+					Results.Add(TIoStatusOr<FCbObject>(FCbObject::Clone(Response)));
+				}
+				else
+				{
+					Results.Add(TIoStatusOr<FCbObject>(FIoStatus(EIoErrorCode::NotFound)));
+				}
+			}
+			return Results;
+		});
 }
 
 TFuture<TIoStatusOr<FCbObject>> FZenStoreHttpClient::GetFiles()

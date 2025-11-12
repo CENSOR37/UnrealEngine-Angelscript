@@ -6,21 +6,22 @@
 
 #include "ChaosFallingMode.generated.h"
 
+#define UE_API CHAOSMOVER_API
+
 /**
  * Chaos character falling mode
  */
-UCLASS(Blueprintable, BlueprintType, EditInlineNew, DefaultToInstanced)
-class CHAOSMOVER_API UChaosFallingMode : public UChaosCharacterMovementMode
+UCLASS(MinimalAPI, Blueprintable, BlueprintType, EditInlineNew, DefaultToInstanced)
+class UChaosFallingMode : public UChaosCharacterMovementMode
 {
 	GENERATED_BODY()
 
 public:
-	UChaosFallingMode(const FObjectInitializer& ObjectInitializer);
+	UE_API UChaosFallingMode(const FObjectInitializer& ObjectInitializer);
 
-	virtual void GenerateMove_Implementation(const FMoverTickStartData& StartState, const FMoverTimeStep& TimeStep, FProposedMove& OutProposedMove) const override;
-	virtual void SimulationTick_Implementation(const FSimulationTickParams& Params, FMoverTickEndData& OutputState) override;
+	UE_API virtual void GenerateMove_Implementation(const FMoverTickStartData& StartState, const FMoverTimeStep& TimeStep, FProposedMove& OutProposedMove) const override;
+	UE_API virtual void SimulationTick_Implementation(const FSimulationTickParams& Params, FMoverTickEndData& OutputState) override;
 
-protected:
 	/**
 	 * If true, actor will land and lose all speed in the vertical direction upon landing. If false, actor's vertical speed will be redirected based on the surface normal it hit.
 	 * Note: Actor's horizontal speed will not be affected if true. If false, horizontal speed may be increased on landing.
@@ -41,6 +42,15 @@ protected:
 	 */
 	UPROPERTY(Category = Mover, EditAnywhere, BlueprintReadWrite, meta = (ClampMin = "0", ForceUnits = "cm/s^2"))
 	float FallingDeceleration;
+
+	/**
+	 * Friction to apply to air movement.
+	 * Lateral velocity is scaled each tick by a factor (1-Friction * TimeStep) so friction
+	 * values greater than 1/TimeStep will result in all lateral velocity being removed.
+	 * Note: This is NOT applied to vertical velocity, only movement plane velocity
+	 */
+	UPROPERTY(Category = Mover, EditAnywhere, BlueprintReadWrite, meta = (ClampMin = "0"))
+	float FallingLateralFriction;
 
 	/**
 	 * Deceleration to apply to air movement when falling faster than terminal velocity
@@ -71,3 +81,5 @@ protected:
 	UPROPERTY(Category = Mover, EditAnywhere, BlueprintReadWrite, meta = (ClampMin = "0", ForceUnits = "cm/s"))
 	float TerminalVerticalSpeed;
 };
+
+#undef UE_API

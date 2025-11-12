@@ -77,6 +77,7 @@ public:
 		SHADER_PARAMETER_UAV(Buffer<FNiagaraAsyncGpuTraceResult>, CollisionOutput)
 		SHADER_PARAMETER(uint32, CollisionOutputOffset)
 		SHADER_PARAMETER_SRV(Buffer<UINT>, RayTraceCounts)
+		SHADER_PARAMETER(uint32, RayTraceCountsOffset)
 		SHADER_PARAMETER(uint32, MaxRetraces)
 		END_SHADER_PARAMETER_STRUCT()
 };
@@ -169,7 +170,7 @@ void FNiagaraCollisionRayTraceCS::ModifyCompilationEnvironment(const FGlobalShad
 	OutEnvironment.CompilerFlags.Add(CFLAG_InlineRayTracing);
 	OutEnvironment.CompilerFlags.Add(CFLAG_Wave32);
 
-	OutEnvironment.SetDefine(TEXT("RAY_TRACING_THREAD_GROUP_SIZE_X"), FNiagaraCollisionRayTraceCS::DispatchSize); \
+	OutEnvironment.SetDefine(TEXT("RAY_TRACING_THREAD_GROUP_SIZE_X"), FNiagaraCollisionRayTraceCS::DispatchSize);
 	OutEnvironment.SetDefine(TEXT("NIAGARA_SUPPORTS_RAY_TRACING"), 1);
 	OutEnvironment.SetDefine(TEXT("VF_SUPPORTS_PRIMITIVE_SCENE_DATA"), 1);
 	OutEnvironment.SetDefine(TEXT("NIAGARA_RAYTRACE_FAKE_INDIRECT"), 0);
@@ -263,6 +264,7 @@ static void BindNiagaraRayTracingMeshCommands(
 	FRHIShaderBindingTable* SBT,
 	FRHIUniformBuffer* ViewUniformBuffer,
 	TConstArrayView<FRayTracingShaderBindingData> DirtyShaderBindings,
+	const FRayTracingMeshCommandStorage& MeshCommands,
 	FRayTracingPipelineState* Pipeline,
 	TFunctionRef<uint32(const FRayTracingMeshCommand&)> PackUserData)
 {
@@ -295,7 +297,7 @@ static void BindNiagaraRayTracingMeshCommands(
 	uint32 BindingIndex = 0;
 	for (const FRayTracingShaderBindingData DirtyShaderBinding : DirtyShaderBindings)
 	{
-		const FRayTracingMeshCommand& MeshCommand = *DirtyShaderBinding.RayTracingMeshCommand;
+		const FRayTracingMeshCommand& MeshCommand = DirtyShaderBinding.GetRayTracingMeshCommand(MeshCommands);
 
 		FRayTracingLocalShaderBindings Binding = {};
 		Binding.RecordIndex = DirtyShaderBinding.SBTRecordIndex;
@@ -350,7 +352,7 @@ bool FNiagaraAsyncGpuTraceProviderHwrt::IsAvailable() const
 		return false;
 	}
 
-	return UE::FXRenderingUtils::RayTracing::HasRayTracingScene(Dispatcher->GetSceneInterface());
+	return UE::FXRenderingUtils::RayTracing::HasRayTracingScene(*Dispatcher->GetSceneInterface());
 }
 
 void FNiagaraAsyncGpuTraceProviderHwrt::PostRenderOpaque(FRHICommandList& RHICmdList, TConstStridedView<FSceneView> Views, TUniformBufferRef<FSceneUniformParameters> SceneUniformBufferRHI, FCollisionGroupHashMap* CollisionGroupHash)
@@ -358,11 +360,12 @@ void FNiagaraAsyncGpuTraceProviderHwrt::PostRenderOpaque(FRHICommandList& RHICmd
 	check(IsAvailable());
 	check(Views.Num() > 0);
 
-	const FSceneView& ReferenceView = Views[0];
+	const FSceneView& ReferenceView = Views[0]; // TODO: Should use appropriate view instead
 	FSceneInterface* Scene = Dispatcher->GetSceneInterface();
 
-	if (UE::FXRenderingUtils::RayTracing::HasRayTracingScene(Scene))
+	if (UE::FXRenderingUtils::RayTracing::HasRayTracingScene(*Scene))
 	{
+		TLASSRV = UE::FXRenderingUtils::RayTracing::GetRayTracingSceneView(RHICmdList, *Scene, ReferenceView);
 		ViewUniformBuffer = ReferenceView.ViewUniformBuffer;
 
 		if (!SupportsNiagaraAsyncGpuTraceHwrtInline() && GRHISupportsRayTracingShaders)
@@ -393,6 +396,7 @@ void FNiagaraAsyncGpuTraceProviderHwrt::PostRenderOpaque(FRHICommandList& RHICmd
 				RayTracingSBT,
 				ViewUniformBuffer,
 				UE::FXRenderingUtils::RayTracing::GetVisibleRayTracingShaderBindings(ReferenceView),
+				*UE::FXRenderingUtils::RayTracing::GetRayTracingMeshCommands(Scene),
 				RayTracingPipelineState,
 				BakeDefault);
 		}
@@ -429,12 +433,13 @@ void FNiagaraAsyncGpuTraceProviderHwrt::IssueTraces(FRHICommandList& RHICmdList,
 	}
 
 	FSceneInterface* Scene = Dispatcher->GetSceneInterface();
-	Params.TLAS = UE::FXRenderingUtils::RayTracing::GetRayTracingSceneView(RHICmdList, Scene);
+	Params.TLAS = TLASSRV;
 	Params.Rays = Request.TracesBuffer->SRV;
 	Params.RaysOffset = Request.TracesOffset;
 	Params.CollisionOutput = Request.ResultsBuffer->UAV;
 	Params.CollisionOutputOffset = Request.ResultsOffset;
 	Params.MaxRetraces = Request.MaxRetraceCount;
+	Params.RayTraceCountsOffset = Request.TraceCountsOffset;
 
 	if (SupportsNiagaraAsyncGpuTraceHwrtInline())
 	{
@@ -496,6 +501,7 @@ void FNiagaraAsyncGpuTraceProviderHwrt::Reset()
 {
 	RayTracingPipelineState = nullptr;
 	RayTracingSBT = nullptr;
+	TLASSRV = nullptr;
 	ViewUniformBuffer = TUniformBufferRef<FViewUniformShaderParameters>();
 }
 

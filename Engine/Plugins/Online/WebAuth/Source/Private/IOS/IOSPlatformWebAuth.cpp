@@ -11,6 +11,8 @@
 #include "IOS/IOSAsyncTask.h"
 #include "IOS/IOSAppDelegate.h"
 
+#include "WebAuthModule.h"
+
 @interface PresentationContext : NSObject <ASWebAuthenticationPresentationContextProviding>
 {
 }
@@ -29,7 +31,9 @@
 
 @end
 
-static NSMutableDictionary* NewSearchDictionary(NSString *EnvironmentName);
+static NSMutableDictionary* NewSearchDictionary(NSString *EnvironmentName, bool bUseDeprecatedLocation);
+static NSData* GetStoredCredentialsData(NSString *EnvironmentName, bool bUseDeprecatedLocation, OSStatus& OutStatus);
+static void MigrateCredentialsData(NSString* EnvironmentName, NSData* CredentialsData);
 static PresentationContext* PresentationContextProvider = nullptr;
 
 bool FIOSWebAuth::AuthSessionWithURL(const FString &UrlStr, const FString &SchemeStr, const FWebAuthSessionCompleteDelegate& Delegate)
@@ -49,7 +53,7 @@ bool FIOSWebAuth::AuthSessionWithURL(const FString &UrlStr, const FString &Schem
 	dispatch_async(dispatch_get_main_queue(), ^ {
 		ASWebAuthenticationSession* SavedAuthSession = [[ASWebAuthenticationSession alloc] initWithURL:Url callbackURLScheme: Scheme completionHandler:^(NSURL * _Nullable callbackURL, NSError * _Nullable error)
 		{
-			[FIOSAsyncTask CreateTaskWithBlock : ^ bool(void)
+			[FAppleAsyncTask CreateTaskWithBlock : ^ bool(void)
 			 {
 				FIOSCoreDelegates::OnOpenURL.Remove(OpenUrlHandle);
 				// Response received
@@ -71,7 +75,7 @@ bool FIOSWebAuth::AuthSessionWithURL(const FString &UrlStr, const FString &Schem
 		check(PresentationContextProvider);
 		SavedAuthSession.presentationContextProvider = PresentationContextProvider;
 		
-		[FIOSAsyncTask CreateTaskWithBlock : ^ bool(void)
+		[FAppleAsyncTask CreateTaskWithBlock : ^ bool(void)
 		{
 			OpenUrlHandle = FIOSCoreDelegates::OnOpenURL.AddLambda([this, AppScheme = FString(Scheme), SavedAuthSession](UIApplication* application, NSURL* url, NSString* sourceApplication, id annotation)
 			{
@@ -85,7 +89,7 @@ bool FIOSWebAuth::AuthSessionWithURL(const FString &UrlStr, const FString &Schem
 					[SavedAuthSession cancel];
 					[SavedAuthSession release];
 					
-					[FIOSAsyncTask CreateTaskWithBlock : ^ bool(void)
+					[FAppleAsyncTask CreateTaskWithBlock : ^ bool(void)
 					 {
 						FIOSCoreDelegates::OnOpenURL.Remove(OpenUrlHandle);
 						const char* StrCallbackURL = [url.absoluteString UTF8String];
@@ -106,10 +110,17 @@ bool FIOSWebAuth::AuthSessionWithURL(const FString &UrlStr, const FString &Schem
 	return true;
 }
 
-NSMutableDictionary* NewSearchDictionary(NSString *EnvironmentName)
+NSMutableDictionary* NewSearchDictionary(NSString *EnvironmentName, bool bUseDeprecatedLocation)
 {
-    NSString* ServiceName = [[UIDevice currentDevice] identifierForVendor].UUIDString;
-
+	NSString* ServiceName = nil;
+	if (bUseDeprecatedLocation)
+	{
+		ServiceName = [[UIDevice currentDevice] identifierForVendor].UUIDString;
+	}
+	else
+	{
+		ServiceName = [[NSBundle mainBundle] bundleIdentifier];
+	}
 	NSString* keyName = [NSString stringWithFormat:@"DeviceCredentials_%@", EnvironmentName];
 	NSData* EncodedIdentifier = [keyName dataUsingEncoding:NSUTF8StringEncoding];
 
@@ -122,6 +133,53 @@ NSMutableDictionary* NewSearchDictionary(NSString *EnvironmentName)
 	return SearchDictionary;
 }
 
+NSData* GetStoredCredentialsData(NSString *EnvironmentName, bool bUseDeprecatedLocation, OSStatus& OutStatus)
+{
+	NSMutableDictionary* SearchDictionary = NewSearchDictionary(EnvironmentName, bUseDeprecatedLocation);
+
+	// a couple extra params for retrieval
+	[SearchDictionary setObject:(id)kSecMatchLimitOne forKey:(id)kSecMatchLimit];
+	// Add search return types
+	[SearchDictionary setObject:(id)kCFBooleanTrue forKey:(id)kSecReturnData];
+
+	CFTypeRef CFResult = nil;
+	OutStatus = SecItemCopyMatching((__bridge CFDictionaryRef)SearchDictionary, (CFTypeRef *)&CFResult);
+	[SearchDictionary release];
+
+	NSData* Result = nil;
+	if (OutStatus == errSecSuccess)
+	{
+		// only get the Results if we succeeded
+		Result = (__bridge NSData*)CFResult;
+	}
+	return Result;
+}
+
+void MigrateCredentialsData(NSString* EnvironmentName, NSData* CredentialsData)
+{
+	NSMutableDictionary* NewLocationSearchDictionary = NewSearchDictionary(EnvironmentName, false);
+	
+	// Save the credentials in the new location. We do not need to clear them first as we only migrate if there are no credentials present there
+	[NewLocationSearchDictionary setObject:CredentialsData forKey:(id)kSecValueData];
+	OSStatus Status = SecItemAdd((CFDictionaryRef)NewLocationSearchDictionary, NULL);
+	
+	if (Status == errSecSuccess)
+	{
+		// Now that the credentials are successfully stored in the new location, clear the old location
+		NSMutableDictionary* OldLocationSearchDictionary = NewSearchDictionary(EnvironmentName, true);
+		SecItemDelete((CFDictionaryRef)OldLocationSearchDictionary);
+		[OldLocationSearchDictionary release];
+		
+		UE_LOG(LogWebAuth, Verbose, TEXT("Migrated credentials to new location."));
+	}
+	else
+	{
+		UE_LOG(LogWebAuth, Warning, TEXT("Failed to migrate credentials. Status = %d"), Status);
+	}
+	
+	[NewLocationSearchDictionary release];
+}
+
 bool FIOSWebAuth::SaveCredentials(const FString& IdStr, const FString& TokenStr, const FString& EnvironmentNameStr)
 {
 	FTCHARToUTF8 TCIdStr(*IdStr);
@@ -131,7 +189,7 @@ bool FIOSWebAuth::SaveCredentials(const FString& IdStr, const FString& TokenStr,
 	FTCHARToUTF8 TCEnvironmentNameStr(*EnvironmentNameStr);
 	NSString *EnvironmentName = [NSString stringWithUTF8String:TCEnvironmentNameStr.Get()];
 
-	NSMutableDictionary* SearchDictionary = NewSearchDictionary(EnvironmentName);
+	NSMutableDictionary* SearchDictionary = NewSearchDictionary(EnvironmentName, false);
 
 	// erase any existing one
 	SecItemDelete((CFDictionaryRef)SearchDictionary);
@@ -139,7 +197,7 @@ bool FIOSWebAuth::SaveCredentials(const FString& IdStr, const FString& TokenStr,
 	// if we have nil/empty params, we just delete and leave
 	if (Id == nil || Id.length == 0 || Token == nil || Token.length == 0)
 	{
-		NSLog(@"Cleared existing credentials");
+		UE_LOG(LogWebAuth, Verbose, TEXT("Cleared existing credentials"));
 		return true;
 	}
 
@@ -149,7 +207,14 @@ bool FIOSWebAuth::SaveCredentials(const FString& IdStr, const FString& TokenStr,
 
 	// add it
 	OSStatus Status = SecItemAdd((CFDictionaryRef)SearchDictionary, NULL);
-	NSLog(@"Tried to add, status = %d", Status);
+	if (Status == errSecSuccess)
+	{
+		UE_LOG(LogWebAuth, Verbose, TEXT("Saved credentials"));
+	}
+	else
+	{
+		UE_LOG(LogWebAuth, Warning, TEXT("Failed to save credentials. Status = %d"), Status);
+	}
     
     [SearchDictionary release];
 	return Status == errSecSuccess;
@@ -160,23 +225,17 @@ bool FIOSWebAuth::LoadCredentials(FString& OutIdStr, FString& OutTokenStr, const
 	FTCHARToUTF8 TCEnvironmentNameStr(*EnvironmentNameStr);
 	NSString *EnvironmentName = [NSString stringWithUTF8String:TCEnvironmentNameStr.Get()];
 
-	NSString* Id = [NSString string];
-	NSString* Token = [NSString string];
-	NSMutableDictionary* SearchDictionary = NewSearchDictionary(EnvironmentName);
-
-	// a couple extra params for retrieval
-	[SearchDictionary setObject:(id)kSecMatchLimitOne forKey:(id)kSecMatchLimit];
-	// Add search return types
-	[SearchDictionary setObject:(id)kCFBooleanTrue forKey:(id)kSecReturnData];
-
-	CFTypeRef CFResult = nil;
-	OSStatus Status = SecItemCopyMatching((__bridge CFDictionaryRef)SearchDictionary, (CFTypeRef *)&CFResult);
-
-	NSData* Result = nil;
-	if (Status == errSecSuccess)
+	OSStatus Status = errSecSuccess;
+	NSData* Result = GetStoredCredentialsData(EnvironmentName, false, Status);
+	if (Result == nil)
 	{
-		// only get the Results if we succeeded
-		Result = (__bridge NSData*)CFResult;
+		Result = GetStoredCredentialsData(EnvironmentName, true, Status);
+		
+		if (Result != nil)
+		{
+			// migrate data to new location
+			MigrateCredentialsData(EnvironmentName, Result);
+		}
 	}
 
 	if (Result)
@@ -185,8 +244,8 @@ bool FIOSWebAuth::LoadCredentials(FString& OutIdStr, FString& OutTokenStr, const
 		NSArray* CredentialsArray = [NSKeyedUnarchiver unarchivedObjectOfClass:[NSArray class] fromData:Result error:nil];
 		if ([CredentialsArray count] == 2 && [[CredentialsArray objectAtIndex:0] isKindOfClass:[NSString class]] && [[CredentialsArray objectAtIndex:1] isKindOfClass:[NSString class]])
 		{
-			Id = [CredentialsArray objectAtIndex:0];
-			Token = [CredentialsArray objectAtIndex:1];
+			NSString* Id = [CredentialsArray objectAtIndex:0];
+			NSString* Token = [CredentialsArray objectAtIndex:1];
 
 			const char *CStr = [Id UTF8String];
 			OutIdStr = FString(CStr);
@@ -194,17 +253,24 @@ bool FIOSWebAuth::LoadCredentials(FString& OutIdStr, FString& OutTokenStr, const
 			CStr = [Token UTF8String];
 			OutTokenStr = FString(CStr);
 
-			NSLog(@"Retrieved credentials successfully");
+			UE_LOG(LogWebAuth, Verbose, TEXT("Retrieved credentials successfully"));
 		}
 		else
 		{
-			NSLog(@"Retrieved credentials, but they were poorly formatted, failing.");
+			UE_LOG(LogWebAuth, Warning, TEXT("Retrieved credentials, but they were poorly formatted, failing."));
 			Status = errSecParam;
 		}
 	}
 	else
 	{
-		NSLog(@"Failed to retrieve, status = %d", Status);
+		if (Status == errSecItemNotFound)
+		{
+			UE_LOG(LogWebAuth, Log, TEXT("Failed to retrieve credentials, no credentials found"));
+		}
+		else
+		{
+			UE_LOG(LogWebAuth, Warning, TEXT("Failed to retrieve credentials, status = %d"), Status);
+		}
 	}
 
 	if (Status != errSecSuccess)
@@ -213,7 +279,6 @@ bool FIOSWebAuth::LoadCredentials(FString& OutIdStr, FString& OutTokenStr, const
 		OutTokenStr = FString();
 	}
 
-    [SearchDictionary release];
 	return Status == errSecSuccess;
 }
 

@@ -24,6 +24,7 @@
 #include "Materials/MaterialExpressionVectorParameter.h"
 #include "Materials/MaterialExpressionDoubleVectorParameter.h"
 #include "Materials/MaterialExpressionTextureCollectionParameter.h"
+#include "Materials/MaterialExpressionCollectionParameter.h"
 #include "Materials/MaterialExpressionTextureSampleParameter.h"
 #include "Materials/MaterialExpressionFontSampleParameter.h"
 #include "Materials/MaterialExpressionMaterialAttributeLayers.h"
@@ -34,6 +35,7 @@
 #include "Materials/MaterialInstanceConstant.h"
 #include "Materials/MaterialInstanceUpdateParameterSet.h"
 #include "Materials/MaterialInstanceSupport.h"
+#include "Materials/MaterialParameterCollection.h"
 #include "Materials/MaterialSharedPrivate.h"
 #include "Engine/SubsurfaceProfile.h"
 #include "Engine/SpecularProfile.h"
@@ -192,7 +194,7 @@ const FMaterial& FMaterialInstanceResource::GetMaterialWithFallback(ERHIFeatureL
 		if (Owner->bHasStaticPermutationResource)
 		{
 			const EMaterialQualityLevel::Type ActiveQualityLevel = GetCachedScalabilityCVars().MaterialQualityLevel;
-			FMaterialResource* StaticPermutationResource = FindMaterialResource(Owner->StaticPermutationMaterialResources, InFeatureLevel, ActiveQualityLevel, true);
+			FMaterialResource* StaticPermutationResource = FindMaterialResource(Owner->StaticPermutationMaterialResources, GetFeatureLevelShaderPlatform_Checked(InFeatureLevel), ActiveQualityLevel, true);
 			if (StaticPermutationResource)
 			{
 				if (StaticPermutationResource->IsRenderingThreadShaderMapComplete())
@@ -234,7 +236,7 @@ const FMaterialRenderProxy* FMaterialInstanceResource::GetFallback(ERHIFeatureLe
 		if (Owner->bHasStaticPermutationResource)
 		{
 			EMaterialQualityLevel::Type ActiveQualityLevel = GetCachedScalabilityCVars().MaterialQualityLevel;
-			FMaterialResource* StaticPermutationResource = FindMaterialResource(Owner->StaticPermutationMaterialResources, InFeatureLevel, ActiveQualityLevel, true);
+			FMaterialResource* StaticPermutationResource = FindMaterialResource(Owner->StaticPermutationMaterialResources, GetFeatureLevelShaderPlatform_Checked(InFeatureLevel), ActiveQualityLevel, true);
 			if (StaticPermutationResource)
 			{
 				EMaterialDomain Domain = (EMaterialDomain)StaticPermutationResource->GetMaterialDomain();
@@ -264,7 +266,7 @@ const FMaterial* FMaterialInstanceResource::GetMaterialNoFallback(ERHIFeatureLev
 		if (Owner->bHasStaticPermutationResource)
 		{
 			EMaterialQualityLevel::Type ActiveQualityLevel = GetCachedScalabilityCVars().MaterialQualityLevel;
-			const FMaterialResource* StaticPermutationResource = FindMaterialResource(Owner->StaticPermutationMaterialResources, InFeatureLevel, ActiveQualityLevel, true);
+			const FMaterialResource* StaticPermutationResource = FindMaterialResource(Owner->StaticPermutationMaterialResources, GetFeatureLevelShaderPlatform_Checked(InFeatureLevel), ActiveQualityLevel, true);
 			if (StaticPermutationResource && StaticPermutationResource->GetRenderingThreadShaderMap())
 			{
 				return StaticPermutationResource;
@@ -296,16 +298,28 @@ bool FMaterialInstanceResource::GetParameterValue(EMaterialParameterType Type, c
 	// Check for hard-coded parameters
 	if (Type == EMaterialParameterType::Scalar && ParameterInfo.Name == SubsurfaceProfile::GetSubsurfaceProfileParameterName())
 	{
-		check(Substrate::IsMaterialLayeringSupportEnabled() || ParameterInfo.Association == EMaterialParameterAssociation::GlobalParameter);
+		check(ParameterInfo.Association == EMaterialParameterAssociation::GlobalParameter);
 
-		const USubsurfaceProfile* MySubsurfaceProfileRT = GetSubsurfaceProfileRT();
-		OutValue = SubsurfaceProfile::GetSubsurfaceProfileId(MySubsurfaceProfileRT);
-		bResult = true;
+		// When using Substrate with hidden conversion, this path can still be used. Since GetSubsurfaceProfileRT() won't be correct 
+		// (it will retrieve the SSS profile override instead of the actual SSS Profile), we retrieve the SSS profile through the 
+		// array version at index 0
+		if (Substrate::IsSubstrateEnabled())
+		{
+			const USubsurfaceProfile* SSProfileOverrideRT = GetSubsurfaceProfileRT();
+			const USubsurfaceProfile* SSProfileRT = NumSubsurfaceProfileRT() > 0 ? GetSubsurfaceProfileRT(0) : nullptr;
+			// Set the root material Profile, or the profile overriden by any instances.
+			OutValue = SubsurfaceProfile::GetSubsurfaceProfileId(SSProfileOverrideRT ? SSProfileOverrideRT : SSProfileRT);
+			bResult = true;
+		}
+		else
+		{
+			const USubsurfaceProfile* MySubsurfaceProfileRT = GetSubsurfaceProfileRT();
+			OutValue = SubsurfaceProfile::GetSubsurfaceProfileId(MySubsurfaceProfileRT);
+			bResult = true;
+		}
 	}
 	else if (Type == EMaterialParameterType::Scalar && NumSubsurfaceProfileRT() > 0)
 	{
-		check(Substrate::IsMaterialLayeringSupportEnabled() || ParameterInfo.Association == EMaterialParameterAssociation::GlobalParameter);
-
 		const USubsurfaceProfile* SSProfileOverrideRT = GetSubsurfaceProfileRT();
 		// Substrate general SubsurfaceProfile
 		for (uint32 It = 0, Count = NumSubsurfaceProfileRT(); It < Count; ++It)
@@ -313,6 +327,8 @@ bool FMaterialInstanceResource::GetParameterValue(EMaterialParameterType Type, c
 			const USubsurfaceProfile* SSProfileRT = GetSubsurfaceProfileRT(It);
 			if (ParameterInfo.Name == SubsurfaceProfile::CreateSubsurfaceProfileParameterName(SSProfileRT))
 			{
+				check(ParameterInfo.Association == EMaterialParameterAssociation::GlobalParameter);
+
 				// Set the root material Profile, or the profile overriden by any instances.
 				OutValue = SubsurfaceProfile::GetSubsurfaceProfileId(SSProfileOverrideRT ? SSProfileOverrideRT : SSProfileRT);
 				bResult = true;
@@ -327,7 +343,7 @@ bool FMaterialInstanceResource::GetParameterValue(EMaterialParameterType Type, c
 		{
 			if (ParameterInfo.Name == SpecularProfile::GetSpecularProfileParameterName(GetSpecularProfileRT(It)))
 			{
-				check(Substrate::IsMaterialLayeringSupportEnabled() || ParameterInfo.Association == EMaterialParameterAssociation::GlobalParameter);
+				check(ParameterInfo.Association == EMaterialParameterAssociation::GlobalParameter);
 				OutValue = SpecularProfile::GetSpecularProfileId(SPOverrideRT ? SPOverrideRT : GetSpecularProfileRT(It));
 				bResult = true;
 				break;
@@ -339,15 +355,16 @@ bool FMaterialInstanceResource::GetParameterValue(EMaterialParameterType Type, c
 		// Check for instances overrides
 		switch (Type)
 		{
-		case EMaterialParameterType::StaticSwitch: bResult = RenderThread_GetParameterValue<bool>(ParameterInfo, OutValue); break;
-		case EMaterialParameterType::Scalar: bResult = RenderThread_GetParameterValue<float>(ParameterInfo, OutValue); break;
-		case EMaterialParameterType::Vector: bResult = RenderThread_GetParameterValue<FLinearColor>(ParameterInfo, OutValue); break;
-		case EMaterialParameterType::DoubleVector: bResult = RenderThread_GetParameterValue<FVector4d>(ParameterInfo, OutValue); break;
-		case EMaterialParameterType::Texture: bResult = RenderThread_GetParameterValue<const UTexture*>(ParameterInfo, OutValue); break;
-		case EMaterialParameterType::TextureCollection: bResult = RenderThread_GetParameterValue<const UTextureCollection*>(ParameterInfo, OutValue); break;
-		case EMaterialParameterType::RuntimeVirtualTexture: bResult = RenderThread_GetParameterValue<const URuntimeVirtualTexture*>(ParameterInfo, OutValue); break;
-		case EMaterialParameterType::SparseVolumeTexture: bResult = RenderThread_GetParameterValue<const USparseVolumeTexture*>(ParameterInfo, OutValue); break;
-		default: ensure(false); break; // other parameter types are not expected on the render thread
+			case EMaterialParameterType::StaticSwitch: bResult = RenderThread_GetParameterValue<bool>(ParameterInfo, OutValue); break;
+			case EMaterialParameterType::Scalar: bResult = RenderThread_GetParameterValue<float>(ParameterInfo, OutValue); break;
+			case EMaterialParameterType::Vector: bResult = RenderThread_GetParameterValue<FLinearColor>(ParameterInfo, OutValue); break;
+			case EMaterialParameterType::DoubleVector: bResult = RenderThread_GetParameterValue<FVector4d>(ParameterInfo, OutValue); break;
+			case EMaterialParameterType::Texture: bResult = RenderThread_GetParameterValue<const UTexture*>(ParameterInfo, OutValue); break;
+			case EMaterialParameterType::TextureCollection: bResult = RenderThread_GetParameterValue<const UTextureCollection*>(ParameterInfo, OutValue); break;
+			case EMaterialParameterType::RuntimeVirtualTexture: bResult = RenderThread_GetParameterValue<const URuntimeVirtualTexture*>(ParameterInfo, OutValue); break;
+			case EMaterialParameterType::SparseVolumeTexture: bResult = RenderThread_GetParameterValue<const USparseVolumeTexture*>(ParameterInfo, OutValue); break;
+			case EMaterialParameterType::ParameterCollection: bResult = RenderThread_GetParameterValue<const UMaterialParameterCollection*>(ParameterInfo, OutValue); break;
+			default: ensure(false); break; // other parameter types are not expected on the render thread
 		}
 	}
 
@@ -511,6 +528,7 @@ void FMaterialInstanceResource::InitMIParameters(FMaterialInstanceParameterSet& 
 	ParameterSet.TextureCollectionParameters.Sort(SortMaterialInstanceParametersPredicate<const UTextureCollection*>);
 	ParameterSet.RuntimeVirtualTextureParameters.Sort(SortMaterialInstanceParametersPredicate<const URuntimeVirtualTexture*>);
 	ParameterSet.SparseVolumeTextureParameters.Sort(SortMaterialInstanceParametersPredicate<const USparseVolumeTexture*>);
+	ParameterSet.ParameterCollectionParameters.Sort(SortMaterialInstanceParametersPredicate<const UMaterialParameterCollection*>);
 
 	StaticSwitchParameterArray.Array = MoveTemp(ParameterSet.StaticSwitchParameters);
 	ScalarParameterArray.Array = MoveTemp(ParameterSet.ScalarParameters);
@@ -520,9 +538,9 @@ void FMaterialInstanceResource::InitMIParameters(FMaterialInstanceParameterSet& 
 	TextureCollectionParameterArray.Array = MoveTemp(ParameterSet.TextureCollectionParameters);
 	RuntimeVirtualTextureParameterArray.Array = MoveTemp(ParameterSet.RuntimeVirtualTextureParameters);
 	SparseVolumeTextureParameterArray.Array = MoveTemp(ParameterSet.SparseVolumeTextureParameters);
+	ParameterCollectionParameterArray.Array = MoveTemp(ParameterSet.ParameterCollectionParameters);
 	UserSceneTextureOverrides = MoveTemp(ParameterSet.UserSceneTextureOverrides);
 	PostProcessBlendableOverrides = ParameterSet.PostProcessBlendableOverrides;
-
 
 	// Build hash tables.
 	StaticSwitchParameterArray.HashAddAllItems();
@@ -533,6 +551,37 @@ void FMaterialInstanceResource::InitMIParameters(FMaterialInstanceParameterSet& 
 	TextureCollectionParameterArray.HashAddAllItems();
 	RuntimeVirtualTextureParameterArray.HashAddAllItems();
 	SparseVolumeTextureParameterArray.HashAddAllItems();
+	ParameterCollectionParameterArray.HashAddAllItems();
+}
+
+void FMaterialInstanceResource::EvaluateParameterCollections(FRHICommandListBase& RHICmdList, FUniformExpressionCache& OutUniformExpressionCache, const FMaterialRenderContext& Context, FUniformExpressionCacheAsyncUpdater* Updater) const
+{
+	FMaterialRenderProxy::EvaluateParameterCollections(RHICmdList, OutUniformExpressionCache, Context, Updater);
+
+	for (FGuid& CollectionStateId : OutUniformExpressionCache.ParameterCollections)
+	{
+		for (auto&& Entry : ParameterCollectionParameterArray.Array)
+		{
+			if (Entry.Value && Entry.Value->IsInstanceOf(CollectionStateId))
+			{
+				CollectionStateId = Entry.Value->StateId;
+				break;
+			}
+		}
+	}
+}
+
+bool UMaterialParameterCollection::IsInstanceOf(const FGuid& CollectionStateId) const
+{
+	for (const UMaterialParameterCollection* BaseCollection = this; BaseCollection; BaseCollection = BaseCollection->Base)
+	{
+		if (BaseCollection->StateId == CollectionStateId)
+		{
+			return true;
+		}
+	}
+
+	return false;
 }
 
 /**
@@ -685,6 +734,7 @@ void UMaterialInstance::SwapLayerParameterIndices(int32 OriginalIndex, int32 New
 		SwapLayerParameterIndicesArray(DoubleVectorParameterValues, OriginalIndex, NewIndex);
 		SwapLayerParameterIndicesArray(TextureParameterValues, OriginalIndex, NewIndex);
 		SwapLayerParameterIndicesArray(TextureCollectionParameterValues, OriginalIndex, NewIndex);
+		SwapLayerParameterIndicesArray(ParameterCollectionParameterValues, OriginalIndex, NewIndex);
 		SwapLayerParameterIndicesArray(RuntimeVirtualTextureParameterValues, OriginalIndex, NewIndex);
 		SwapLayerParameterIndicesArray(SparseVolumeTextureParameterValues, OriginalIndex, NewIndex);
 		SwapLayerParameterIndicesArray(FontParameterValues, OriginalIndex, NewIndex);
@@ -704,6 +754,7 @@ void UMaterialInstance::RemoveLayerParameterIndex(int32 Index)
 	RemoveLayerParameterIndicesArray(DoubleVectorParameterValues, Index);
 	RemoveLayerParameterIndicesArray(TextureParameterValues, Index);
 	RemoveLayerParameterIndicesArray(TextureCollectionParameterValues, Index);
+	RemoveLayerParameterIndicesArray(ParameterCollectionParameterValues, Index);
 	RemoveLayerParameterIndicesArray(RuntimeVirtualTextureParameterValues, Index);
 	RemoveLayerParameterIndicesArray(SparseVolumeTextureParameterValues, Index);
 	RemoveLayerParameterIndicesArray(FontParameterValues, Index);
@@ -756,6 +807,9 @@ bool UMaterialInstance::UpdateParameters()
 			// Texture Collection parameters
 			bDirty = UpdateParameterSet<FTextureCollectionParameterValue, UMaterialExpressionTextureCollectionParameter>(TextureCollectionParameterValues, ParentMaterial) || bDirty;
 
+			// Parameter Collection parameters
+			bDirty = UpdateParameterSet<FParameterCollectionParameterValue, UMaterialExpressionCollectionParameter>(ParameterCollectionParameterValues, ParentMaterial) || bDirty;
+
 			// Runtime Virtual Texture parameters
 			bDirty = UpdateParameterSet<FRuntimeVirtualTextureParameterValue, UMaterialExpressionRuntimeVirtualTextureSampleParameter>(RuntimeVirtualTextureParameterValues, ParentMaterial) || bDirty;
 
@@ -789,6 +843,7 @@ bool UMaterialInstance::UpdateParameters()
 					RemapLayerParameterIndicesArray(DoubleVectorParameterValues, RemapLayerIndices);
 					RemapLayerParameterIndicesArray(TextureParameterValues, RemapLayerIndices);
 					RemapLayerParameterIndicesArray(TextureCollectionParameterValues, RemapLayerIndices);
+					RemapLayerParameterIndicesArray(ParameterCollectionParameterValues, RemapLayerIndices);
 					RemapLayerParameterIndicesArray(RuntimeVirtualTextureParameterValues, RemapLayerIndices);
 					RemapLayerParameterIndicesArray(SparseVolumeTextureParameterValues, RemapLayerIndices);
 					RemapLayerParameterIndicesArray(FontParameterValues, RemapLayerIndices);
@@ -902,6 +957,14 @@ void GameThread_InitMIParameters(const UMaterialInstance& Instance)
 		ParamRef.Value = FTextureCollectionParameterValue::GetValue(Parameter);
 	}
 
+	ParameterSet.ParameterCollectionParameters.Reserve(Instance.ParameterCollectionParameterValues.Num());
+	for (const FParameterCollectionParameterValue& Parameter : Instance.ParameterCollectionParameterValues)
+	{
+		auto& ParamRef = ParameterSet.ParameterCollectionParameters.AddDefaulted_GetRef();
+		ParamRef.Info = Parameter.ParameterInfo;
+		ParamRef.Value = FParameterCollectionParameterValue::GetValue(Parameter);
+	}
+
 	// RuntimeVirtualTexture parameters
 	ParameterSet.RuntimeVirtualTextureParameters.Reserve(Instance.RuntimeVirtualTextureParameterValues.Num());
 	for (const FRuntimeVirtualTextureParameterValue& Parameter : Instance.RuntimeVirtualTextureParameterValues)
@@ -919,7 +982,7 @@ void GameThread_InitMIParameters(const UMaterialInstance& Instance)
 		ParamRef.Info = Parameter.ParameterInfo;
 		ParamRef.Value = FSparseVolumeTextureParameterValue::GetValue(Parameter);
 	}
-	
+
 	FStaticParameterSet StaticParamSet = Instance.GetStaticParameters();
 	ParameterSet.StaticSwitchParameters.Reserve(StaticParamSet.StaticSwitchParameters.Num());
 	for(const FStaticSwitchParameter& Param : StaticParamSet.StaticSwitchParameters)
@@ -1088,6 +1151,7 @@ bool UMaterialInstance::GetParameterOverrideValue(EMaterialParameterType Type, c
 	case EMaterialParameterType::DoubleVector: bResult = GameThread_GetParameterValue(DoubleVectorParameterValues, ParameterInfo, OutResult); break;
 	case EMaterialParameterType::Texture: bResult = GameThread_GetParameterValue(TextureParameterValues, ParameterInfo, OutResult); break;
 	case EMaterialParameterType::TextureCollection: bResult = GameThread_GetParameterValue(TextureCollectionParameterValues, ParameterInfo, OutResult); break;
+	case EMaterialParameterType::ParameterCollection: bResult = GameThread_GetParameterValue(ParameterCollectionParameterValues, ParameterInfo, OutResult); break;
 	case EMaterialParameterType::RuntimeVirtualTexture: bResult = GameThread_GetParameterValue(RuntimeVirtualTextureParameterValues, ParameterInfo, OutResult); break;
 	case EMaterialParameterType::SparseVolumeTexture: bResult = GameThread_GetParameterValue(SparseVolumeTextureParameterValues, ParameterInfo, OutResult); break;
 	case EMaterialParameterType::Font: bResult = GameThread_GetParameterValue(FontParameterValues, ParameterInfo, OutResult); break;
@@ -1333,7 +1397,7 @@ void UMaterialInstance::GetTextureCollectionExpressionValues(const FMaterialReso
 	}
 }
 
-void UMaterialInstance::GetUsedTextures(TArray<UTexture*>& OutTextures, EMaterialQualityLevel::Type QualityLevel, bool bAllQualityLevels, ERHIFeatureLevel::Type FeatureLevel, bool bAllFeatureLevels) const
+void UMaterialInstance::GetUsedTextures(TArray<UTexture*>& OutTextures, TOptional<EMaterialQualityLevel::Type> InSpecificQualityLevel, TOptional<EShaderPlatform> InSpecificShaderPlatform) const
 {
 	OutTextures.Empty();
 
@@ -1341,24 +1405,32 @@ void UMaterialInstance::GetUsedTextures(TArray<UTexture*>& OutTextures, EMateria
 	if (!FPlatformProperties::IsServerOnly())
 	{
 		FInt32Range QualityLevelRange(0, EMaterialQualityLevel::Num - 1);
-		if (!bAllQualityLevels)
+		if (InSpecificQualityLevel.IsSet())
 		{
+			EMaterialQualityLevel::Type QualityLevel = InSpecificQualityLevel.GetValue();
+			ensure(QualityLevel != EMaterialQualityLevel::Num);
 			if (QualityLevel == EMaterialQualityLevel::Num)
 			{
-				QualityLevel = GetCachedScalabilityCVars().MaterialQualityLevel;
+				QualityLevel = GetCurrentMaterialQualityLevelChecked();
 			}
 			QualityLevelRange = FInt32Range(QualityLevel, QualityLevel);
 		}
 
-		FInt32Range FeatureLevelRange(0, ERHIFeatureLevel::Num - 1);
-		if (!bAllFeatureLevels)
+#if WITH_EDITOR
+		FInt32Range ShaderPlatformRange(0, EShaderPlatform::SP_NumPlatforms - 1);
+		if (InSpecificShaderPlatform.IsSet())
 		{
-			if (FeatureLevel == ERHIFeatureLevel::Num)
+			EShaderPlatform ShaderPlatform = InSpecificShaderPlatform.GetValue();
+			ensure(ShaderPlatform != EShaderPlatform::SP_NumPlatforms);
+			if (ShaderPlatform == EShaderPlatform::SP_NumPlatforms)
 			{
-				FeatureLevel = GMaxRHIFeatureLevel;
+				ShaderPlatform = GetMaxShaderPlatformChecked();
 			}
-			FeatureLevelRange = FInt32Range(FeatureLevel, FeatureLevel);
+			ShaderPlatformRange = FInt32Range(ShaderPlatform, ShaderPlatform);
 		}
+#else
+		FInt32Range ShaderPlatformRange(GMaxRHIShaderPlatform, GMaxRHIShaderPlatform);
+#endif
 
 		const UMaterial* BaseMaterial = GetMaterial();
 		const UMaterialInstance* MaterialInstanceToUse = this;
@@ -1378,9 +1450,14 @@ void UMaterialInstance::GetUsedTextures(TArray<UTexture*>& OutTextures, EMateria
 			// Parse all relevant quality and feature levels.
 			for (int32 QualityLevelIndex = QualityLevelRange.GetLowerBoundValue(); QualityLevelIndex <= QualityLevelRange.GetUpperBoundValue(); ++QualityLevelIndex)
 			{
-				for (int32 FeatureLevelIndex = FeatureLevelRange.GetLowerBoundValue(); FeatureLevelIndex <= FeatureLevelRange.GetUpperBoundValue(); ++FeatureLevelIndex)
+				for (int32 ShaderPlatformIndex = ShaderPlatformRange.GetLowerBoundValue(); ShaderPlatformIndex <= ShaderPlatformRange.GetUpperBoundValue(); ++ShaderPlatformIndex)
 				{
-					const FMaterialResource* MaterialResource = MaterialToUse->GetMaterialResource((ERHIFeatureLevel::Type)FeatureLevelIndex, (EMaterialQualityLevel::Type)QualityLevelIndex);
+					if (!FDataDrivenShaderPlatformInfo::IsValid((EShaderPlatform)ShaderPlatformIndex))
+					{
+						continue;
+					}
+
+					const FMaterialResource* MaterialResource = MaterialToUse->GetMaterialResource((EShaderPlatform)ShaderPlatformIndex, (EMaterialQualityLevel::Type)QualityLevelIndex);
 					if (MaterialResource)
 					{
 						MatchedResources.AddUnique(MaterialResource);
@@ -1396,7 +1473,7 @@ void UMaterialInstance::GetUsedTextures(TArray<UTexture*>& OutTextures, EMateria
 		else
 		{
 			// If the material instance has no material, use the default material.
-			UMaterial::GetDefaultMaterial(MD_Surface)->GetUsedTextures(OutTextures, QualityLevel, bAllQualityLevels, FeatureLevel, bAllFeatureLevels);
+			UMaterial::GetDefaultMaterial(MD_Surface)->GetUsedTextures(OutTextures, InSpecificQualityLevel, InSpecificShaderPlatform);
 		}
 	}
 }
@@ -1452,7 +1529,7 @@ void UMaterialInstance::LogMaterialsAndTextures(FOutputDevice& Ar, int32 Indent)
 		}
 		else if (MaterialInstanceToUse)
 		{
-			const FMaterialResource* MaterialResource = FindMaterialResource(MaterialInstanceToUse->StaticPermutationMaterialResources, FeatureLevel, QualityLevel, true);
+			const FMaterialResource* MaterialResource = FindMaterialResource(MaterialInstanceToUse->StaticPermutationMaterialResources, GetFeatureLevelShaderPlatform_Checked(FeatureLevel), QualityLevel, true);
 			if (MaterialResource)
 			{
 				if (MaterialResource->HasValidGameThreadShaderMap())
@@ -1489,7 +1566,13 @@ void UMaterialInstance::LogMaterialsAndTextures(FOutputDevice& Ar, int32 Indent)
 }
 #endif // !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
 
+// Deprecated in 5.7
 void UMaterialInstance::ValidateTextureOverrides(ERHIFeatureLevel::Type InFeatureLevel) const
+{
+	return ValidateTextureOverrides(GetFeatureLevelShaderPlatform_Checked(InFeatureLevel));
+}
+
+void UMaterialInstance::ValidateTextureOverrides(EShaderPlatform InShaderPlatform) const
 {
 	if (!(IsInGameThread() || IsAsyncLoading()))
 	{
@@ -1498,7 +1581,7 @@ void UMaterialInstance::ValidateTextureOverrides(ERHIFeatureLevel::Type InFeatur
 	}
 
 	const UMaterial* Material = GetMaterial();
-	const FMaterialResource* CurrentResource = Material->GetMaterialResource(InFeatureLevel);
+	const FMaterialResource* CurrentResource = Material->GetMaterialResource(InShaderPlatform);
 	const bool bShouldValidateVTUsage = UseVirtualTexturing(GMaxRHIShaderPlatform);
 
 	if (!CurrentResource)
@@ -1581,7 +1664,7 @@ void UMaterialInstance::ValidateTextureOverrides(ERHIFeatureLevel::Type InFeatur
 	}
 }
 
-void UMaterialInstance::GetUsedTexturesAndIndices(TArray<UTexture*>& OutTextures, TArray< TArray<int32> >& OutIndices, EMaterialQualityLevel::Type QualityLevel, ERHIFeatureLevel::Type FeatureLevel) const
+void UMaterialInstance::GetUsedTexturesAndIndices(TArray<UTexture*>& OutTextures, TArray< TArray<int32> >& OutIndices, EMaterialQualityLevel::Type QualityLevel, EShaderPlatform InShaderPlatform) const
 {
 	OutTextures.Empty();
 	OutIndices.Empty();
@@ -1597,7 +1680,7 @@ void UMaterialInstance::GetUsedTexturesAndIndices(TArray<UTexture*>& OutTextures
 
 		if (MaterialInstanceToUse && MaterialInstanceToUse->bHasStaticPermutationResource)
 		{
-			const FMaterialResource* CurrentResource = FindMaterialResource(MaterialInstanceToUse->StaticPermutationMaterialResources, FeatureLevel, QualityLevel, true);
+			const FMaterialResource* CurrentResource = FindMaterialResource(MaterialInstanceToUse->StaticPermutationMaterialResources, InShaderPlatform, QualityLevel, true);
 			if (CurrentResource)
 			{
 				GetTextureExpressionValues(CurrentResource, OutTextures, &OutIndices);
@@ -1608,7 +1691,7 @@ void UMaterialInstance::GetUsedTexturesAndIndices(TArray<UTexture*>& OutTextures
 			const UMaterial* Material = GetMaterial();
 			if (Material)
 			{
-				const FMaterialResource* MaterialResource = Material->GetMaterialResource(FeatureLevel, QualityLevel);
+				const FMaterialResource* MaterialResource = Material->GetMaterialResource(InShaderPlatform, QualityLevel);
 				if( MaterialResource )
 				{
 					GetTextureExpressionValues(MaterialResource, OutTextures, &OutIndices);
@@ -1616,7 +1699,7 @@ void UMaterialInstance::GetUsedTexturesAndIndices(TArray<UTexture*>& OutTextures
 			}
 			else // If the material instance has no material, use the default material.
 			{
-				UMaterial::GetDefaultMaterial(MD_Surface)->GetUsedTexturesAndIndices(OutTextures, OutIndices, QualityLevel, FeatureLevel);
+				UMaterial::GetDefaultMaterial(MD_Surface)->GetUsedTexturesAndIndices(OutTextures, OutIndices, QualityLevel, InShaderPlatform);
 			}
 		}
 	}
@@ -1628,13 +1711,13 @@ void UMaterialInstance::OverrideTexture(const UTexture* InTextureToOverride, UTe
 	FMaterialResource* SourceMaterialResource = nullptr;
 	if (bHasStaticPermutationResource)
 	{
-		SourceMaterialResource = GetMaterialResource(InFeatureLevel);
+		SourceMaterialResource = GetMaterialResource(GetFeatureLevelShaderPlatform_Checked(InFeatureLevel));
 	}
 	else
 	{
 		//@todo - this isn't handling chained MIC's correctly, where a parent in the chain has static parameters
 		UMaterial* Material = GetMaterial();
-		SourceMaterialResource = Material->GetMaterialResource(InFeatureLevel);
+		SourceMaterialResource = Material->GetMaterialResource(GetFeatureLevelShaderPlatform_Checked(InFeatureLevel));
 	}
 
 	if (SourceMaterialResource)
@@ -1671,32 +1754,40 @@ void UMaterialInstance::OverrideTexture(const UTexture* InTextureToOverride, UTe
 #endif // #if WITH_EDITOR
 }
 
-void UMaterialInstance::OverrideNumericParameterDefault(EMaterialParameterType Type, const FHashedMaterialParameterInfo& ParameterInfo, const UE::Shader::FValue& Value, bool bOverride, ERHIFeatureLevel::Type InFeatureLevel)
+extern bool ShouldRecacheMaterialExpressions(const FMaterialResource* Resource, const FHashedMaterialParameterInfo& ParameterInfo);
+
+void UMaterialInstance::SetNumericParameterDefault(EMaterialParameterType Type, const FHashedMaterialParameterInfo& ParameterInfo, const UE::Shader::FValue& Value, EShaderPlatform InShaderPlatform)
 {
 #if WITH_EDITOR
-	bool bShouldRecacheMaterialExpressions = false;
 	if (bHasStaticPermutationResource)
 	{
-		FMaterialResource* SourceMaterialResource = GetMaterialResource(InFeatureLevel);
+		FMaterialResource* SourceMaterialResource = GetMaterialResource(InShaderPlatform);
 		if (SourceMaterialResource)
 		{
-			SourceMaterialResource->TransientOverrides.SetNumericOverride(Type, ParameterInfo, Value, bOverride);
-
-			const TArrayView<const FMaterialNumericParameterInfo> Parameters = SourceMaterialResource->GetUniformNumericParameterExpressions();
-			for (int32 i = 0; i < Parameters.Num(); ++i)
+			SourceMaterialResource->TransientOverrides.SetNumericOverride(Type, ParameterInfo, Value);
+			if (ShouldRecacheMaterialExpressions(SourceMaterialResource, ParameterInfo))
 			{
-				const FMaterialNumericParameterInfo& Parameter = Parameters[i];
-				if (Parameter.ParameterInfo == ParameterInfo)
-				{
-					bShouldRecacheMaterialExpressions = true;
-				}
+				RecacheUniformExpressions(false);
 			}
 		}
 	}
+#endif // #if WITH_EDITOR
+}
 
-	if (bShouldRecacheMaterialExpressions)
+void UMaterialInstance::ClearNumericParameterDefault(EMaterialParameterType Type, const FHashedMaterialParameterInfo& ParameterInfo, EShaderPlatform InShaderPlatform)
+{
+#if WITH_EDITOR
+	if (bHasStaticPermutationResource)
 	{
-		RecacheUniformExpressions(false);
+		FMaterialResource* SourceMaterialResource = GetMaterialResource(InShaderPlatform);
+		if (SourceMaterialResource)
+		{
+			SourceMaterialResource->TransientOverrides.ClearNumericOverride(Type, ParameterInfo);
+			if (ShouldRecacheMaterialExpressions(SourceMaterialResource, ParameterInfo))
+			{
+				RecacheUniformExpressions(false);
+			}
+		}
 	}
 #endif // #if WITH_EDITOR
 }
@@ -1835,13 +1926,19 @@ bool UMaterialInstance::IsDependent_Concurrent(UMaterialInterface* TestDependenc
 	}
 }
 
+// Deprecated in 5.7
 void UMaterialInstanceDynamic::CopyScalarAndVectorParameters(const UMaterialInterface& SourceMaterialToCopyFrom, ERHIFeatureLevel::Type FeatureLevel)
+{
+	return CopyScalarAndVectorParameters(SourceMaterialToCopyFrom, GetFeatureLevelShaderPlatform_Checked(FeatureLevel));
+}
+
+void UMaterialInstanceDynamic::CopyScalarAndVectorParameters(const UMaterialInterface& SourceMaterialToCopyFrom, EShaderPlatform ShaderPlatform)
 {
 	check(IsInGameThread());
 
 	// We get the parameter list form the input material, this might be different from the base material
 	// because static (bool) parameters can cause some parameters to be hidden
-	FMaterialResource* MaterialResource = GetMaterialResource(FeatureLevel);
+	FMaterialResource* MaterialResource = GetMaterialResource(ShaderPlatform);
 
 	if (MaterialResource)
 	{
@@ -2009,7 +2106,7 @@ void UMaterialInstance::CopyMaterialInstanceParameters(UMaterialInterface* Sourc
 	}
 }
 
-FMaterialResource* UMaterialInstance::GetMaterialResource(ERHIFeatureLevel::Type InFeatureLevel, EMaterialQualityLevel::Type QualityLevel)
+FMaterialResource* UMaterialInstance::GetMaterialResource(EShaderPlatform InShaderPlatform, EMaterialQualityLevel::Type QualityLevel)
 {
 	if (bHasStaticPermutationResource)
 	{
@@ -2017,11 +2114,11 @@ FMaterialResource* UMaterialInstance::GetMaterialResource(ERHIFeatureLevel::Type
 		{
 			QualityLevel = GetCachedScalabilityCVars().MaterialQualityLevel;
 		}
-		return FindMaterialResource(StaticPermutationMaterialResources, InFeatureLevel, QualityLevel, true);
+		return FindMaterialResource(StaticPermutationMaterialResources, InShaderPlatform, QualityLevel, true);
 	}
 
 	//there was no static permutation resource
-	return Parent ? Parent->GetMaterialResource(InFeatureLevel, QualityLevel) : nullptr;
+	return Parent ? Parent->GetMaterialResource(InShaderPlatform, QualityLevel) : nullptr;
 }
 
 bool UMaterialInstance::HasVertexInterpolator() const
@@ -2049,9 +2146,9 @@ bool UMaterialInstance::HasCustomPrimitiveData() const
 	return Parent ? Parent->HasCustomPrimitiveData() : false;
 }
 
-const FMaterialResource* UMaterialInstance::GetMaterialResource(ERHIFeatureLevel::Type InFeatureLevel, EMaterialQualityLevel::Type QualityLevel) const
+const FMaterialResource* UMaterialInstance::GetMaterialResource(EShaderPlatform InShaderPlatform, EMaterialQualityLevel::Type QualityLevel) const
 {
-	return const_cast<UMaterialInstance*>(this)->GetMaterialResource(InFeatureLevel, QualityLevel);
+	return const_cast<UMaterialInstance*>(this)->GetMaterialResource(InShaderPlatform, QualityLevel);
 }
 
 FMaterialRenderProxy* UMaterialInstance::GetRenderProxy() const
@@ -2218,6 +2315,7 @@ void UMaterialInstance::GetAllParametersOfType(EMaterialParameterType Type, TMap
 		case EMaterialParameterType::SparseVolumeTexture: GameThread_ApplyParameterOverrides(Instance->SparseVolumeTextureParameterValues, LayerIndexRemap, bSetOverride, OverridenParameters, OutParameters); break;
 		case EMaterialParameterType::Font: GameThread_ApplyParameterOverrides(Instance->FontParameterValues, LayerIndexRemap, bSetOverride, OverridenParameters, OutParameters); break;
 		case EMaterialParameterType::StaticSwitch: GameThread_ApplyParameterOverrides(Instance->StaticParametersRuntime.StaticSwitchParameters, LayerIndexRemap, bSetOverride, OverridenParameters, OutParameters); break;
+		case EMaterialParameterType::ParameterCollection: GameThread_ApplyParameterOverrides(Instance->ParameterCollectionParameterValues, LayerIndexRemap, bSetOverride, OverridenParameters, OutParameters); break;
 #if WITH_EDITORONLY_DATA
 		case EMaterialParameterType::StaticComponentMask:
 			GameThread_ApplyParameterOverrides(Instance->GetEditorOnlyData()->StaticParameters.StaticComponentMaskParameters, LayerIndexRemap, bSetOverride, OverridenParameters, OutParameters);
@@ -2577,7 +2675,7 @@ void UMaterialInstance::CacheResourceShadersForRendering(EMaterialShaderPrecompi
 			// Only cache shaders for the quality level that will actually be used to render
 			// In cooked build, there is no shader compilation but this is still needed to
 			// register the loaded shadermap
-			FMaterialResource* CurrentResource = FindOrCreateMaterialResource(StaticPermutationMaterialResources, BaseMaterial, this, FeatureLevel, ActiveQualityLevel);
+			FMaterialResource* CurrentResource = FindOrCreateMaterialResource(StaticPermutationMaterialResources, BaseMaterial, this, ShaderPlatform, ActiveQualityLevel);
 			check(CurrentResource);
 
 			if (IsUsingNewHLSLGenerator())
@@ -2650,7 +2748,7 @@ void UMaterialInstance::CacheResourceShadersForCooking(
 			if (QualityLevelsUsed[QualityLevelIndex])
 			{
 				FMaterialResource* NewResource = AllocatePermutationResource();
-				NewResource->SetMaterial(BaseMaterial, this, (ERHIFeatureLevel::Type)TargetFeatureLevel, (EMaterialQualityLevel::Type)QualityLevelIndex);
+				NewResource->SetMaterial(BaseMaterial, this, ShaderPlatform, (EMaterialQualityLevel::Type)QualityLevelIndex);
 				NewResourcesToCache.Add(NewResource);
 			}
 			else
@@ -2667,7 +2765,7 @@ void UMaterialInstance::CacheResourceShadersForCooking(
 		if (bNeedDefaultQuality)
 		{
 			FMaterialResource* NewResource = AllocatePermutationResource();
-			NewResource->SetMaterial(BaseMaterial, this, (ERHIFeatureLevel::Type)TargetFeatureLevel);
+			NewResource->SetMaterial(BaseMaterial, this, ShaderPlatform);
 			NewResourcesToCache.Add(NewResource);
 		}
 
@@ -2683,7 +2781,7 @@ void UMaterialInstance::CacheResourceShadersForCooking(
 			BeginCacheShadersForResources(ShaderPlatform, NewResourcesToCache, PrecompileMode, TargetPlatform);
 		}
 
-		OutCachedMaterialResources.Reserve(NewResourcesToCache.Num());
+		OutCachedMaterialResources.Reserve(NewResourcesToCache.Num() + OutCachedMaterialResources.Num());
 		for (FMaterialResource* NewResource : NewResourcesToCache)
 		{
 			OutCachedMaterialResources.Add({ NewResource , ShaderPlatform });
@@ -2734,7 +2832,7 @@ void UMaterialInstance::CacheShadersForResources(EShaderPlatform ShaderPlatform,
 	{
 		FMaterialResource* CurrentResource = ResourcesToCache[ResourceIndex];
 
-		const bool bSuccess = CurrentResource->CacheShaders(ShaderPlatform, PrecompileMode, TargetPlatform);
+		const bool bSuccess = CurrentResource->CacheShaders(PrecompileMode, TargetPlatform);
 
 		MaterialInstanceImpl::HandleCacheShadersForResourcesErrors(bSuccess, ShaderPlatform, this, CurrentResource);
 	}
@@ -2754,7 +2852,7 @@ void UMaterialInstance::BeginCacheShadersForResources(EShaderPlatform ShaderPlat
 		FMaterialResource* CurrentResource = ResourcesToCache[ResourceIndex];
 
 		// Begin async cache shaders that will be polled and completed inside IsCompilationFinished as part of IsCachedCookedPlatformDataLoaded.
-		CurrentResource->BeginCacheShaders(ShaderPlatform, PrecompileMode, TargetPlatform,
+		CurrentResource->BeginCacheShaders(PrecompileMode, TargetPlatform,
 			[WeakThis = MakeWeakObjectPtr(this), CurrentResource, ShaderPlatform](bool bSuccess)
 			{
 				if (UMaterialInstance* This = WeakThis.Get())
@@ -2788,10 +2886,10 @@ FGraphEventArray UMaterialInstance::PrecachePSOs(const FPSOPrecacheVertexFactory
 			while (FeatureLevelsToCompile != 0)
 			{
 				const ERHIFeatureLevel::Type FeatureLevel = (ERHIFeatureLevel::Type)FBitSet::GetAndClearNextBit(FeatureLevelsToCompile);
-				FMaterialResource* StaticPermutationResource = FindMaterialResource(StaticPermutationMaterialResources, FeatureLevel, ActiveQualityLevel, true/*bAllowDefaultMaterial*/);
+				FMaterialResource* StaticPermutationResource = FindMaterialResource(StaticPermutationMaterialResources, GetFeatureLevelShaderPlatform_Checked(FeatureLevel), ActiveQualityLevel, true/*bAllowDefaultMaterial*/);
 				if (StaticPermutationResource)
 				{
-					GraphEvents.Append(StaticPermutationResource->CollectPSOs(FeatureLevel, VertexFactoryDataList, InPreCacheParams, Priority, OutMaterialPSORequestIDs));
+					GraphEvents.Append(StaticPermutationResource->CollectPSOs(VertexFactoryDataList, InPreCacheParams, Priority, OutMaterialPSORequestIDs));
 				}
 			}
 		}
@@ -2817,14 +2915,14 @@ void UMaterialInstance::CacheGivenTypesForCooking(EShaderPlatform ShaderPlatform
 			QualityLevel = GetCachedScalabilityCVars().MaterialQualityLevel;
 		}
 
-		FMaterialResource* CurrentResource = FindOrCreateMaterialResource(StaticPermutationMaterialResources, BaseMaterial, this, FeatureLevel, QualityLevel);
+		FMaterialResource* CurrentResource = FindOrCreateMaterialResource(StaticPermutationMaterialResources, BaseMaterial, this, ShaderPlatform, QualityLevel);
 		check(CurrentResource);
 
 		// Prepare the resource for compilation, but don't compile the completed shader map.
-		const bool bSuccess = CurrentResource->CacheShaders(ShaderPlatform, EMaterialShaderPrecompileMode::None);
+		const bool bSuccess = CurrentResource->CacheShaders(EMaterialShaderPrecompileMode::None);
 		if (bSuccess)
 		{
-			CurrentResource->CacheGivenTypes(ShaderPlatform, VFTypes, PipelineTypes, ShaderTypes);
+			CurrentResource->CacheGivenTypes(VFTypes, PipelineTypes, ShaderTypes);
 		}
 	}
 }
@@ -2885,7 +2983,7 @@ bool UMaterialInstance::IsComplete() const
 			const ERHIFeatureLevel::Type FeatureLevel = (ERHIFeatureLevel::Type)FBitSet::GetAndClearNextBit(FeatureLevelsToCompile);
 			const EShaderPlatform ShaderPlatform = GShaderPlatformForFeatureLevel[FeatureLevel];
 
-			FMaterialResource* CurrentResource = FindMaterialResource(StaticPermutationMaterialResources, FeatureLevel, ActiveQualityLevel, true);
+			FMaterialResource* CurrentResource = FindMaterialResource(StaticPermutationMaterialResources, ShaderPlatform, ActiveQualityLevel, true);
 			if (CurrentResource && !CurrentResource->IsGameThreadShaderMapComplete())
 			{
 				bComplete = false;
@@ -2910,7 +3008,7 @@ bool UMaterialInstance::IsCompiling() const
 			const ERHIFeatureLevel::Type FeatureLevel = (ERHIFeatureLevel::Type)FBitSet::GetAndClearNextBit(FeatureLevelsToCompile);
 			const EShaderPlatform ShaderPlatform = GShaderPlatformForFeatureLevel[FeatureLevel];
 
-			FMaterialResource* CurrentResource = FindMaterialResource(StaticPermutationMaterialResources, FeatureLevel, ActiveQualityLevel, true);
+			FMaterialResource* CurrentResource = FindMaterialResource(StaticPermutationMaterialResources, ShaderPlatform, ActiveQualityLevel, true);
 			if (CurrentResource && !CurrentResource->IsCompilationFinished())
 			{
 				bIsCompiling = true;
@@ -3325,8 +3423,17 @@ void UMaterialInstance::Serialize(FArchive& Ar)
 
 	if (Ar.IsSaving() && Ar.IsCooking())
 	{
-		ValidateTextureOverrides(GMaxRHIFeatureLevel);
+		ValidateTextureOverrides(GMaxRHIShaderPlatform);
 	}
+}
+
+void UMaterialInstance::PostDuplicate(bool bDuplicateForPIE)
+{
+	Super::PostDuplicate(bDuplicateForPIE);
+
+#if WITH_EDITOR
+	ValidateStaticPermutationAllowed();
+#endif
 }
 
 void UMaterialInstance::PostLoad()
@@ -3422,6 +3529,17 @@ void UMaterialInstance::PostLoad()
 		if( TextureCollection)
 		{
 			TextureCollection->ConditionalPostLoad();
+		}
+	}
+
+	// We have to make sure the resources are created for all used parameter collections.
+	for (int32 ValueIndex = 0; ValueIndex < ParameterCollectionParameterValues.Num(); ValueIndex++)
+	{
+		// Make sure the collection is postloaded so the resource isn't null.
+		UMaterialParameterCollection* Collection = ParameterCollectionParameterValues[ValueIndex].ParameterValue;
+		if (Collection)
+		{
+			Collection->ConditionalPostLoad();
 		}
 	}
 
@@ -3561,17 +3679,13 @@ void UMaterialInstance::PostLoad()
 		if (IsUIMaterial() || IsDeferredDecal() || IsPostProcessMaterial())
 		{
 			FGraphEventArray Unused;
-			PreloadMaterialShaderMap(GetMaterialResource(GMaxRHIFeatureLevel), Unused);
+			PreloadMaterialShaderMap(GetMaterialResource(GMaxRHIShaderPlatform), Unused);
 		}
 	}
 	else if (IsDeferredDecal() || IsUIMaterial() || IsPostProcessMaterial())
 	{
-		// TODO: need to pass a correct vertex declaration for non-MVF platforms
-		if (RHISupportsManualVertexFetch(GMaxRHIShaderPlatform))
-		{
-			FPSOPrecacheParams PSOPrecacheParams;
-			UMaterialInterface::PrecachePSOs(&FLocalVertexFactory::StaticType, PSOPrecacheParams);
-		}
+		FPSOPrecacheParams PSOPrecacheParams;
+		UMaterialInterface::PrecachePSOs(&FLocalVertexFactory::StaticType, PSOPrecacheParams);
 	}
 	//DumpDebugInfo(*GLog);
 
@@ -3588,6 +3702,18 @@ bool UMaterialInstance::IsStaticPermutationAllowedForCandidateParent(UMaterialIn
 	if (!CandidateParent || !bEnableRestrictiveMaterialInstanceParents)
 	{
 		return true;
+	}
+
+	// If parent is a material instance, we need to verify that itself allows for shader permutations to protect against
+	// the situation where the user copies locally a material instance that wouldn't otherwise allow for permutations
+	// and parents a new instance against the copy.
+	UMaterialInstance* ParentAsInstance = Cast<UMaterialInstance>(CandidateParent);
+	if (ParentAsInstance && !IsStaticPermutationAllowedForCandidateParent(ParentAsInstance->Parent))
+	{
+		UE_LOG(LogMaterial, Warning,
+			   TEXT("MaterialInstance '%s' cannot allow static parameter permutations because its parent '%s' ultimately derives from a restricted material."),
+			   *this->GetName(),
+			   *CandidateParent->GetName());
 	}
 
 	// Allow candidate material if it is included in base game.
@@ -3633,6 +3759,13 @@ void UMaterialInstance::ValidateStaticPermutationAllowed()
 		SetParentInternal(nullptr, true);
 		bDisallowStaticParameterPermutations = false;
 	}
+
+	// If static switches are disabled, clear any latent existing switche
+	if (bDisallowStaticParameterPermutations)
+	{
+		StaticParametersRuntime.Empty();
+		bHasStaticPermutationResource = false;
+	}
 }
 
 #endif // WITH_EDITOR
@@ -3642,14 +3775,6 @@ void UMaterialInstance::DeclareConstructClasses(TArray<FTopLevelAssetPath>& OutC
 {
 	Super::DeclareConstructClasses(OutConstructClasses, SpecificSubclass);
 	OutConstructClasses.Add(FTopLevelAssetPath(UMaterialInstanceEditorOnlyData::StaticClass()));
-}
-
-void UMaterialInstance::SyncLayersRuntimeGraphCache(FMaterialLayersFunctions* OverrideLayers)
-{
-	if (Parent)
-	{
-		Parent->SyncLayersRuntimeGraphCache(OverrideLayers);
-	}
 }
 #endif
 
@@ -3906,6 +4031,7 @@ void UMaterialInstance::ReserveParameterValuesInternal(EMaterialParameterType Ty
 	case EMaterialParameterType::DoubleVector: DoubleVectorParameterValues.Reserve(Capacity); break;
 	case EMaterialParameterType::Texture: TextureParameterValues.Reserve(Capacity); break;
 	case EMaterialParameterType::TextureCollection: TextureCollectionParameterValues.Reserve(Capacity); break;
+	case EMaterialParameterType::ParameterCollection: ParameterCollectionParameterValues.Reserve(Capacity); break;
 	case EMaterialParameterType::Font: FontParameterValues.Reserve(Capacity); break;
 	case EMaterialParameterType::RuntimeVirtualTexture: RuntimeVirtualTextureParameterValues.Reserve(Capacity); break;
 	case EMaterialParameterType::SparseVolumeTexture: SparseVolumeTextureParameterValues.Reserve(Capacity); break;
@@ -3935,6 +4061,7 @@ void UMaterialInstance::AddParameterValueInternal(const FMaterialParameterInfo& 
 	case EMaterialParameterType::DoubleVector: DoubleVectorParameterValues.Emplace(ParameterInfo, Value.AsVector4d()); break;
 	case EMaterialParameterType::Texture: TextureParameterValues.Emplace(ParameterInfo, Value.Texture); break;
 	case EMaterialParameterType::TextureCollection: TextureCollectionParameterValues.Emplace(ParameterInfo, Value.TextureCollection); break;
+	case EMaterialParameterType::ParameterCollection: ParameterCollectionParameterValues.Emplace(ParameterInfo, Value.ParameterCollection); break;
 	case EMaterialParameterType::Font: FontParameterValues.Emplace(ParameterInfo, Value.Font.Value, Value.Font.Page); break;
 	case EMaterialParameterType::RuntimeVirtualTexture: RuntimeVirtualTextureParameterValues.Emplace(ParameterInfo, Value.RuntimeVirtualTexture); break;
 	case EMaterialParameterType::SparseVolumeTexture: SparseVolumeTextureParameterValues.Emplace(ParameterInfo, Value.SparseVolumeTexture); break;
@@ -3968,6 +4095,7 @@ void UMaterialInstance::SetParameterValueInternal(const FMaterialParameterInfo& 
 	case EMaterialParameterType::Font: SetFontParameterValueInternal(ParameterInfo, Value.Font.Value, Value.Font.Page); break;
 	case EMaterialParameterType::RuntimeVirtualTexture: SetRuntimeVirtualTextureParameterValueInternal(ParameterInfo, Value.RuntimeVirtualTexture); break;
 	case EMaterialParameterType::SparseVolumeTexture: SetSparseVolumeTextureParameterValueInternal(ParameterInfo, Value.SparseVolumeTexture); break;
+	case EMaterialParameterType::ParameterCollection: SetParameterCollectionParameterValueInternal(ParameterInfo, Value.ParameterCollection); break;
 	default: checkNoEntry();
 	}
 }
@@ -4194,6 +4322,45 @@ void UMaterialInstance::SetTextureCollectionParameterValueInternal(const FMateri
 	}
 }
 
+void UMaterialInstance::SetParameterCollectionParameterValueInternal(const FMaterialParameterInfo& ParameterInfo, UMaterialParameterCollection* Value)
+{
+	LLM_SCOPE(ELLMTag::MaterialInstance);
+
+	if (Value)
+	{
+		Value->ConditionalPostLoad();
+	}
+
+	FParameterCollectionParameterValue* ParameterValue = GameThread_FindParameterByName(ParameterCollectionParameterValues, ParameterInfo);
+
+	bool bForceUpdate = false;
+	if(!ParameterValue)
+	{
+		// If there's no element for the named parameter in array yet, add one.
+		ParameterValue = new(ParameterCollectionParameterValues) FParameterCollectionParameterValue;
+		ParameterValue->ParameterInfo = ParameterInfo;
+		ParameterValue->ExpressionGUID.Invalidate();
+		bForceUpdate = true;
+	}
+
+	// Don't enqueue an update if it isn't needed
+	if (bForceUpdate || ParameterValue->ParameterValue != Value)
+	{
+		// set as an ensure, because it is somehow possible to accidentally pass non-parameters into here via blueprints...
+		if (Value && ensureMsgf(Value->IsA(UMaterialParameterCollection::StaticClass()), TEXT("Expecting a UMaterialParameterCollection! Value='%s' class='%s'"), *Value->GetName(), *Value->GetClass()->GetName()))
+		{
+			ParameterValue->ParameterValue = Value;
+			Value->AddToCluster(this, true);
+			// Update the material instance data in the rendering thread.
+			GameThread_UpdateMIParameter(this, *ParameterValue);
+
+#if WITH_EDITOR
+			FObjectCacheEventSink::NotifyMaterialChanged_Concurrent(this);
+#endif
+		}		
+	}
+}
+
 void UMaterialInstance::SetRuntimeVirtualTextureParameterValueInternal(const FMaterialParameterInfo& ParameterInfo, URuntimeVirtualTexture* Value)
 {
 	LLM_SCOPE(ELLMTag::MaterialInstance);
@@ -4316,6 +4483,7 @@ void UMaterialInstance::ClearParameterValuesInternal(EMaterialInstanceClearParam
 		ScalarParameterValues.Empty();
 		VectorParameterValues.Empty();
 		DoubleVectorParameterValues.Empty();
+		ParameterCollectionParameterValues.Empty();
 		bUpdateResource = true;
 	}
 
@@ -4430,6 +4598,19 @@ void UMaterialInstance::UpdateStaticPermutation(const FStaticParameterSet& NewPa
 	}
 }
 
+TSoftObjectPtr<UObject> UMaterialInstance::GetEnumerationObject(int32 Index) const
+{
+	if (EnumerationObjects.IsValidIndex(Index) && !EnumerationObjects[Index].IsNull())
+	{
+		return EnumerationObjects[Index];
+	}
+	if (UMaterialInstance* ParentInstance = Cast<UMaterialInstance>(Parent))
+	{
+		return ParentInstance->GetEnumerationObject(Index);
+	}
+	return TSoftObjectPtr<UObject>();
+}
+
 void UMaterialInstance::GetReferencedTexturesAndOverrides(TSet<const UTexture*>& InOutTextures) const
 {
 	for (UObject* UsedObject : GetCachedExpressionData().ReferencedTextures)
@@ -4535,24 +4716,25 @@ void UMaterialInstance::PostEditChangeProperty(FPropertyChangedEvent& PropertyCh
 	}
 	UpdateStaticPermutation(GetStaticParameters(), BasePropertyOverrides, bForceStaticPermutationUpdate);
 
-	if (PropertyChangedEvent.ChangeType & (EPropertyChangeType::ValueSet | EPropertyChangeType::ArrayClear | EPropertyChangeType::ArrayRemove | EPropertyChangeType::ArrayMove | EPropertyChangeType::Unspecified | EPropertyChangeType::Duplicate))
+	// To avoid unnecessary work, don't apply to child instances and RVT during interactive edits.
+	if ((PropertyChangedEvent.ChangeType & EPropertyChangeType::Interactive) == 0)
 	{
 		RecacheMaterialInstanceUniformExpressions(this, false);
+
+		if (GIsEditor)
+		{
+			// Brute force all flush virtual textures if this material writes to any runtime virtual texture.
+			if (WritesToRuntimeVirtualTexture())
+			{
+				ENQUEUE_RENDER_COMMAND(FlushVTCommand)([ResourcePtr = Resource](FRHICommandListImmediate& RHICmdList)
+				{
+					GetRendererModule().FlushVirtualTextureCache();
+				});
+			}
+		}
 	}
 
 	UpdateCachedData();
-
-	if (GIsEditor)
-	{
-		// Brute force all flush virtual textures if this material writes to any runtime virtual texture.
-		if (WritesToRuntimeVirtualTexture())
-		{
-			ENQUEUE_RENDER_COMMAND(FlushVTCommand)([ResourcePtr = Resource](FRHICommandListImmediate& RHICmdList) 
-			{
-				GetRendererModule().FlushVirtualTextureCache();	
-			});
-		}
-	}
 }
 
 void UMaterialInstance::PostEditUndo()
@@ -4569,7 +4751,7 @@ bool UMaterialInstance::UpdateLightmassTextureTracking()
 #if WITH_EDITOR
 	TArray<UTexture*> UsedTextures;
 	
-	GetUsedTextures(UsedTextures, EMaterialQualityLevel::Num, true, GMaxRHIFeatureLevel, true);
+	GetUsedTextures(UsedTextures);
 	if (UsedTextures.Num() != ReferencedTextureGuids.Num())
 	{
 		bTexturesHaveChanged = true;
@@ -4733,15 +4915,17 @@ void UMaterialInstance::GetResourceSizeEx(FResourceSizeEx& CumulativeResourceSiz
 		CumulativeResourceSize.AddDedicatedSystemMemoryBytes(RuntimeVirtualTextureParameterValues.Num() * sizeof(THashedMaterialParameterMap<const URuntimeVirtualTexture*>::TNamedParameter));
 		CumulativeResourceSize.AddDedicatedSystemMemoryBytes(SparseVolumeTextureParameterValues.Num() * sizeof(THashedMaterialParameterMap<const USparseVolumeTexture*>::TNamedParameter));
 		CumulativeResourceSize.AddDedicatedSystemMemoryBytes(FontParameterValues.Num() * sizeof(THashedMaterialParameterMap<const UTexture*>::TNamedParameter));
+		CumulativeResourceSize.AddDedicatedSystemMemoryBytes(ParameterCollectionParameterValues.Num() * sizeof(THashedMaterialParameterMap<const UMaterialParameterCollection*>::TNamedParameter));
 
 		// Record space for hash tables as well..
-		if (ScalarParameterValues.Num()) CumulativeResourceSize.AddDedicatedSystemMemoryBytes(FDefaultSetAllocator::GetNumberOfHashBuckets(ScalarParameterValues.Num()) * sizeof(uint16));
-		if (VectorParameterValues.Num()) CumulativeResourceSize.AddDedicatedSystemMemoryBytes(FDefaultSetAllocator::GetNumberOfHashBuckets(VectorParameterValues.Num()) * sizeof(uint16));
-		if (DoubleVectorParameterValues.Num()) CumulativeResourceSize.AddDedicatedSystemMemoryBytes(FDefaultSetAllocator::GetNumberOfHashBuckets(DoubleVectorParameterValues.Num()) * sizeof(uint16));
-		if (TextureParameterValues.Num()) CumulativeResourceSize.AddDedicatedSystemMemoryBytes(FDefaultSetAllocator::GetNumberOfHashBuckets(TextureParameterValues.Num()) * sizeof(uint16));
-		if (RuntimeVirtualTextureParameterValues.Num()) CumulativeResourceSize.AddDedicatedSystemMemoryBytes(FDefaultSetAllocator::GetNumberOfHashBuckets(RuntimeVirtualTextureParameterValues.Num()) * sizeof(uint16));
-		if (SparseVolumeTextureParameterValues.Num()) CumulativeResourceSize.AddDedicatedSystemMemoryBytes(FDefaultSetAllocator::GetNumberOfHashBuckets(SparseVolumeTextureParameterValues.Num()) * sizeof(uint16));
-		if (FontParameterValues.Num()) CumulativeResourceSize.AddDedicatedSystemMemoryBytes(FDefaultSetAllocator::GetNumberOfHashBuckets(FontParameterValues.Num()) * sizeof(uint16));
+		if (ScalarParameterValues.Num()) CumulativeResourceSize.AddDedicatedSystemMemoryBytes(FDefaultSparseSetAllocator::GetNumberOfHashBuckets(ScalarParameterValues.Num()) * sizeof(uint16));
+		if (VectorParameterValues.Num()) CumulativeResourceSize.AddDedicatedSystemMemoryBytes(FDefaultSparseSetAllocator::GetNumberOfHashBuckets(VectorParameterValues.Num()) * sizeof(uint16));
+		if (DoubleVectorParameterValues.Num()) CumulativeResourceSize.AddDedicatedSystemMemoryBytes(FDefaultSparseSetAllocator::GetNumberOfHashBuckets(DoubleVectorParameterValues.Num()) * sizeof(uint16));
+		if (TextureParameterValues.Num()) CumulativeResourceSize.AddDedicatedSystemMemoryBytes(FDefaultSparseSetAllocator::GetNumberOfHashBuckets(TextureParameterValues.Num()) * sizeof(uint16));
+		if (RuntimeVirtualTextureParameterValues.Num()) CumulativeResourceSize.AddDedicatedSystemMemoryBytes(FDefaultSparseSetAllocator::GetNumberOfHashBuckets(RuntimeVirtualTextureParameterValues.Num()) * sizeof(uint16));
+		if (SparseVolumeTextureParameterValues.Num()) CumulativeResourceSize.AddDedicatedSystemMemoryBytes(FDefaultSparseSetAllocator::GetNumberOfHashBuckets(SparseVolumeTextureParameterValues.Num()) * sizeof(uint16));
+		if (FontParameterValues.Num()) CumulativeResourceSize.AddDedicatedSystemMemoryBytes(FDefaultSparseSetAllocator::GetNumberOfHashBuckets(FontParameterValues.Num()) * sizeof(uint16));
+		if (ParameterCollectionParameterValues.Num()) CumulativeResourceSize.AddDedicatedSystemMemoryBytes(FDefaultSparseSetAllocator::GetNumberOfHashBuckets(ParameterCollectionParameterValues.Num()) * sizeof(uint16));
 	}
 }
 
@@ -5033,6 +5217,13 @@ USubsurfaceProfile* UMaterialInstance::GetSubsurfaceProfile_Internal() const
 	return Parent ? Parent->GetSubsurfaceProfile_Internal() : 0;
 }
 
+USubsurfaceProfile* UMaterialInstance::GetSubsurfaceProfileRoot_Internal() const
+{
+	// Return the subsurface profile form the root material to create named parameters.
+	checkSlow(IsInGameThread());
+	return Parent ? Parent->GetSubsurfaceProfileRoot_Internal() : 0;
+}
+
 uint32 UMaterialInstance::NumSubsurfaceProfileRoot_Internal() const
 {
 	// Return the subsurface profile count form the root material.
@@ -5076,7 +5267,17 @@ USpecularProfile* UMaterialInstance::GetSpecularProfile_Internal(uint32 Index) c
 
 USpecularProfile* UMaterialInstance::GetSpecularProfileOverride_Internal() const
 {
-	return bOverrideSpecularProfile ? SpecularProfileOverride : nullptr;
+	// Recursively look for override among the ancestors
+	USpecularProfile* Out = nullptr;
+	if (bOverrideSpecularProfile && SpecularProfileOverride)
+	{
+		Out = SpecularProfileOverride;
+	}
+	else if (Parent)
+	{
+		Out = Parent->GetSpecularProfileOverride_Internal();
+	}
+	return Out;
 }
 
 bool UMaterialInstance::CastsRayTracedShadows() const
@@ -5173,7 +5374,7 @@ void UMaterialInstance::OnCookEvent(UE::Cook::ECookEvent CookEvent, UE::Cook::FC
 		UE::MaterialInterface::Private::RecordMaterialDependenciesForCook(CookContext,
 			Resources ? *Resources : TArray<FMaterialResourceForCooking>());
 
-		UMaterialInterface* EffectiveParent = Parent ? Parent : UMaterial::GetDefaultMaterial(MD_Surface);
+		UMaterialInterface* EffectiveParent = Parent ? Parent.Get() : UMaterial::GetDefaultMaterial(MD_Surface);
 		if (EffectiveParent && EffectiveParent->GetPackage() != GetPackage())
 		{
 			CookContext.AddLoadBuildDependency(UE::Cook::FCookDependency::TransitiveBuild(
@@ -5251,7 +5452,10 @@ bool UMaterialInstance::Equivalent(const UMaterialInstance* CompareTo) const
 	{
 		return false;
 	}
-
+	if (!CompareValueArraysByExpressionGUID(ParameterCollectionParameterValues, CompareTo->ParameterCollectionParameterValues))
+	{
+		return false;
+	}
 	const FStaticParameterSet LocalStaticParameters = GetStaticParameters();
 	if (!LocalStaticParameters.Equivalent(CompareTo->GetStaticParameters()))
 	{
@@ -5263,6 +5467,11 @@ bool UMaterialInstance::Equivalent(const UMaterialInstance* CompareTo) const
 
 bool UMaterialInstance::IsRedundant() const
 {
+	if (!Parent)
+	{
+		return false;
+	}
+		 
 	if (NaniteOverrideMaterial.bEnableOverride)
 	{
 		// Check if we resolve to a different material to our parent 
@@ -5318,7 +5527,8 @@ bool UMaterialInstance::IsRedundant() const
 		|| !VectorParameterValues.IsEmpty()
 		|| !DoubleVectorParameterValues.IsEmpty()
 		|| !RuntimeVirtualTextureParameterValues.IsEmpty()
-		|| !FontParameterValues.IsEmpty())
+		|| !FontParameterValues.IsEmpty()
+		|| !ParameterCollectionParameterValues.IsEmpty())
 	{
 		return false;
 	}
@@ -5411,7 +5621,7 @@ void UMaterialInstance::SaveShaderStableKeysInner(const class ITargetPlatform* T
 			{
 				if (Mat.Resource)
 				{
-					Mat.Resource->SaveShaderStableKeys(EShaderPlatform::SP_NumPlatforms, SaveKeyVal);
+					Mat.Resource->SaveShaderStableKeys(SaveKeyVal);
 				}
 			}
 		}
@@ -5443,7 +5653,7 @@ void UMaterialInstance::GetShaderTypes(EShaderPlatform Platform, const ITargetPl
 			// Only cache shaders for the quality level that will actually be used to render
 			// In cooked build, there is no shader compilation but this is still needed to
 			// register the loaded shadermap
-			FMaterialResource* CurrentResource = FindOrCreateMaterialResource(StaticPermutationMaterialResources, BaseMaterial, this, FeatureLevel, ActiveQualityLevel);
+			FMaterialResource* CurrentResource = FindOrCreateMaterialResource(StaticPermutationMaterialResources, BaseMaterial, this, Platform, ActiveQualityLevel);
 			check(CurrentResource);
 		}
 
@@ -5452,7 +5662,7 @@ void UMaterialInstance::GetShaderTypes(EShaderPlatform Platform, const ITargetPl
 
 		for (FMaterialResource* CurrentResource : StaticPermutationMaterialResources)
 		{
-			CurrentResource->GetShaderTypes(Platform, LayoutParams, OutShaderInfo);
+			CurrentResource->GetShaderTypes(LayoutParams, OutShaderInfo);
 		}
 	}
 }
@@ -5545,6 +5755,7 @@ void UMaterialInstance::CopyMaterialUniformParametersInternal(UMaterialInterface
 				MergeParameterOverrides(TextureParameterValues, AsInstance->TextureParameterValues);
 				MergeParameterOverrides(RuntimeVirtualTextureParameterValues, AsInstance->RuntimeVirtualTextureParameterValues);
 				MergeParameterOverrides(SparseVolumeTextureParameterValues, AsInstance->SparseVolumeTextureParameterValues);
+				MergeParameterOverrides(ParameterCollectionParameterValues, AsInstance->ParameterCollectionParameterValues);
 				// No fonts?
 			}
 			else if (UMaterial* AsMaterial = Cast<UMaterial>(Interface))
@@ -5556,16 +5767,17 @@ void UMaterialInstance::CopyMaterialUniformParametersInternal(UMaterialInterface
 				checkSlow(TextureParameterValues.Num() == 0);
 				checkSlow(RuntimeVirtualTextureParameterValues.Num() == 0);
 				checkSlow(SparseVolumeTextureParameterValues.Num() == 0);
+				checkSlow(ParameterCollectionParameterValues.Num() == 0);
 
 				const FMaterialResource* MaterialResource = nullptr;
 				if (UWorld* World = AsMaterial->GetWorld())
 				{
-					MaterialResource = AsMaterial->GetMaterialResource(World->GetFeatureLevel());
+					MaterialResource = AsMaterial->GetMaterialResource(GetFeatureLevelShaderPlatform_Checked(World->GetFeatureLevel()));
 				}
 
 				if (!MaterialResource)
 				{
-					MaterialResource = AsMaterial->GetMaterialResource(GMaxRHIFeatureLevel);
+					MaterialResource = AsMaterial->GetMaterialResource(GMaxRHIShaderPlatform);
 				}
 
 				if (MaterialResource)

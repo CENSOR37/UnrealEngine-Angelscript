@@ -30,6 +30,7 @@ struct FRayTracingGeometryInstance;
 struct FRayTracingShaderBindings;
 struct FRayTracingGeometrySegment;
 struct FRayTracingGeometryBuildParams;
+struct FRayTracingClusterOperationParams;
 struct FRayTracingSceneBuildParams;
 struct FRayTracingLocalShaderBindings;
 enum class ERayTracingBindingType : uint8;
@@ -128,7 +129,7 @@ struct FCrossGPUTransferFence
 	FCrossGPUTransferFence() = default;
 };
 
-FORCEINLINE FTransferResourceFenceData* RHICreateTransferResourceFenceData()
+inline FTransferResourceFenceData* RHICreateTransferResourceFenceData()
 {
 #if WITH_MGPU
 	return new FTransferResourceFenceData;
@@ -137,7 +138,7 @@ FORCEINLINE FTransferResourceFenceData* RHICreateTransferResourceFenceData()
 #endif
 }
 
-FORCEINLINE FCrossGPUTransferFence* RHICreateCrossGPUTransferFence()
+inline FCrossGPUTransferFence* RHICreateCrossGPUTransferFence()
 {
 #if WITH_MGPU
 	return new FCrossGPUTransferFence;
@@ -275,37 +276,11 @@ public:
 		checkNoEntry();
 	}
 
-	void RHIRayTraceDispatch(FRHIRayTracingPipelineState* RayTracingPipelineState, FRHIRayTracingShader* RayGenShader,
-		FRHIRayTracingScene* Scene,
-		const FRayTracingShaderBindings& GlobalResourceBindings,
-		uint32 Width, uint32 Height)
-	{
-		PRAGMA_DISABLE_DEPRECATION_WARNINGS
-			RHIRayTraceDispatch(RayTracingPipelineState, RayGenShader,
-				Scene->FindOrCreateShaderBindingTable(RayTracingPipelineState),
-				GlobalResourceBindings,
-				Width, Height);
-		PRAGMA_ENABLE_DEPRECATION_WARNINGS
-	}
-
 	virtual void RHIRayTraceDispatchIndirect(FRHIRayTracingPipelineState* RayTracingPipelineState, FRHIRayTracingShader* RayGenShader,
 		FRHIShaderBindingTable* SBT, const FRayTracingShaderBindings& GlobalResourceBindings,
 		FRHIBuffer* ArgumentBuffer, uint32 ArgumentOffset)
 	{
 		checkNoEntry();
-	}
-
-	void RHIRayTraceDispatchIndirect(FRHIRayTracingPipelineState* RayTracingPipelineState, FRHIRayTracingShader* RayGenShader,
-		FRHIRayTracingScene* Scene,
-		const FRayTracingShaderBindings& GlobalResourceBindings,
-		FRHIBuffer* ArgumentBuffer, uint32 ArgumentOffset)
-	{
-		PRAGMA_DISABLE_DEPRECATION_WARNINGS
-			RHIRayTraceDispatchIndirect(RayTracingPipelineState, RayGenShader,
-				Scene->FindOrCreateShaderBindingTable(RayTracingPipelineState),
-				GlobalResourceBindings,
-				ArgumentBuffer, ArgumentOffset);
-		PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	}
 
 	virtual void RHIDispatchIndirectComputeShader(FRHIBuffer* ArgumentBuffer, uint32 ArgumentOffset) = 0;
@@ -493,6 +468,11 @@ public:
 	}
 #endif // WITH_MGPU
 
+	virtual void RHIExecuteMultiIndirectClusterOperation(const FRayTracingClusterOperationParams& Params)
+	{
+		checkNoEntry();
+	}
+
 	virtual void RHIBuildAccelerationStructures(TConstArrayView<FRayTracingGeometryBuildParams> Params, const FRHIBufferRange& ScratchBufferRange)
 	{
 		checkNoEntry();
@@ -547,7 +527,8 @@ public:
 	inline ERHIPipeline GetTrackedPipelines(const FRHIViewableResource* Resource) const
 	{
 		check(Resource);
-		return Resource->TrackedAccess.Pipelines != ERHIPipeline::None ? Resource->TrackedAccess.Pipelines : GetPipeline();
+		// The assumption is that all resources begin life on the gfx pipe
+		return Resource->TrackedAccess.Pipelines != ERHIPipeline::None ? Resource->TrackedAccess.Pipelines : ERHIPipeline::Graphics;
 	}
 
 	virtual void* RHIGetNativeCommandBuffer() { return nullptr; }
@@ -631,6 +612,11 @@ struct FRayTracingSceneBuildParams
 	// Buffer of native ray tracing instance descriptors. Must be in SRV state.
 	FRHIBuffer* InstanceBuffer = nullptr;
 	uint32 InstanceBufferOffset = 0;
+	
+	// Buffer of native ray tracing hit contribution buffer. Must be in SRV state.
+	// Only used when RequiresSeparateHitGroupContributionsBuffer is set
+	FRHIBuffer* HitGroupContributionsBuffer = nullptr;
+	uint32 HitGroupContributionsBufferOffset = 0;
 
 	uint32 NumInstances = 0;
 
@@ -651,6 +637,46 @@ struct FRayTracingSceneBuildParams
 	FRayTracingSceneBuildParams& operator=(FRayTracingSceneBuildParams&&) = default;
 	~FRayTracingSceneBuildParams() = default;
 	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+};
+
+struct FRayTracingClusterOperationParams
+{
+	FRayTracingClusterOperationInitializer Initializer;
+
+	struct FResourceBuffers
+	{
+		static const uint32 InAdditionalResourceCount = 4;
+		typedef TArray<FRHIBuffer*, TInlineAllocator<InAdditionalResourceCount>> FAdditionalResourcesArray;
+
+		struct FInResources
+		{
+			uint64 ResultCountOffsetInBytes = 0;			// Offset (in bytes) to where the count is in the ResultCount resource
+			uint64 DescriptorsOffsetInBytes = 0;			// Offset (in bytes) to where the descriptors array starts in the Descriptors resource
+			uint64 ScratchOffsetInBytes = 0;				// Offset (in bytes) to where the scratch memory starts in the Scratch resource
+
+			FRHIBuffer* ResultCount = nullptr;				// The number of AS to build, instantiate, or move
+			FRHIBuffer* Descriptors = nullptr;				// Array of descriptors
+			FRHIBuffer* Scratch = nullptr;					// Scratch memory
+
+			FAdditionalResourcesArray AdditionalResources;	// List of additional resources that need to be resident for this operation
+		} In;
+
+		struct FInOutResources
+		{
+			uint64 AddressesOffsetInBytes = 0;				// Offset (in bytes) to where the addresses array starts in the Addresses resource
+
+			FRHIBuffer* Addresses = nullptr;				// Addresseses of CLAS, CLAS Templates, or BLAS
+		} InOut;
+
+		struct FOutResources
+		{
+			uint64 SizesOffsetInBytes = 0;					// Offset (in bytes) to where the output sizes array starts in the Sizes resource
+			uint64 AccelerationStructuresOffsetInBytes = 0;	// Offset (in bytes) to where the output acceleration structures array starts in the AccelerationStructures resource
+
+			FRHIBuffer* Sizes = nullptr;					// Sizes (in bytes) of CLAS, CLAS Templates, or BLAS
+			FRHIBuffer* AccelerationStructures = nullptr;	// CLAS, CLAS Template, or BLAS
+		} Out;
+	} Resources;
 };
 
 struct FCopyBufferRegionParams
@@ -697,16 +723,12 @@ public:
 
 	virtual void RHIEndRenderQuery(FRHIRenderQuery* RenderQuery) = 0;
 
+#if (RHI_NEW_GPU_PROFILER == 0)
 	virtual void RHICalibrateTimers(FRHITimestampCalibrationQuery* CalibrationQuery)
 	{
 		/* empty default implementation */
 	}
-
-	// Not all RHIs need this (Mobile specific)
-	virtual void RHIDiscardRenderTargets(bool Depth, bool Stencil, uint32 ColorBitMask) {}
-
-	// This method is queued with an RHIThread, otherwise it will flush after it is queued; without an RHI thread there is no benefit to queuing this frame advance commands
-	virtual void RHIBeginDrawingViewport(FRHIViewport* Viewport, FRHITexture* RenderTargetRHI) = 0;
+#endif
 
 	// This method is queued with an RHIThread, otherwise it will flush after it is queued; without an RHI thread there is no benefit to queuing this frame advance commands
 	virtual void RHIEndDrawingViewport(FRHIViewport* Viewport, bool bPresent, bool bLockToVsync) = 0;
@@ -841,11 +863,6 @@ public:
 
 	virtual void RHICopyBufferRegion(FRHIBuffer* DestBuffer, uint64 DstOffset, FRHIBuffer* SourceBuffer, uint64 SrcOffset, uint64 NumBytes) = 0;
 
-	virtual void RHIClearRayTracingBindings(FRHIRayTracingScene* Scene)
-	{
-		checkNoEntry();
-	}
-
 	virtual void RHIClearShaderBindingTable(FRHIShaderBindingTable* SBT)
 	{
 		checkNoEntry();
@@ -861,32 +878,20 @@ public:
 		checkNoEntry();
 	}
 
-	void RHISetRayTracingBindings(FRHIRayTracingScene* Scene, FRHIRayTracingPipelineState* Pipeline, uint32 NumBindings, const FRayTracingLocalShaderBindings* Bindings, ERayTracingBindingType BindingType)
-	{
-		PRAGMA_DISABLE_DEPRECATION_WARNINGS
-		RHISetBindingsOnShaderBindingTable(Scene->FindOrCreateShaderBindingTable(Pipeline), Pipeline, NumBindings, Bindings, BindingType);
-		PRAGMA_ENABLE_DEPRECATION_WARNINGS
-	}
-
-	virtual void RHICommitRayTracingBindings(FRHIRayTracingScene* Scene)
-	{
-		checkNoEntry();
-	}
-
 protected:
 	FRHIRenderPassInfo RenderPassInfo;
 };
 
 
 
-FORCEINLINE FBoundShaderStateRHIRef RHICreateBoundShaderState(
+inline FBoundShaderStateRHIRef RHICreateBoundShaderState(
 	FRHIVertexDeclaration* VertexDeclaration,
 	FRHIVertexShader* VertexShader,
 	FRHIPixelShader* PixelShader,
 	FRHIGeometryShader* GeometryShader
 );
 
-FORCEINLINE FBoundShaderStateRHIRef RHICreateBoundShaderState(
+inline FBoundShaderStateRHIRef RHICreateBoundShaderState(
 	FRHIAmplificationShader* AmplificationShader,
 	FRHIMeshShader* MeshShader,
 	FRHIPixelShader* PixelShader

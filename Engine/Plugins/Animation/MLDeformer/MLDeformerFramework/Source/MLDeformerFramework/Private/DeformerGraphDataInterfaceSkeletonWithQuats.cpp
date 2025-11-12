@@ -217,7 +217,7 @@ namespace UE::MLDeformer
 		}
 	}
 
-	void FDeformerGraphSkeletonWithWeightedQuatsDataProviderProxy::AllocateResources(FRDGBuilder& GraphBuilder)
+	void FDeformerGraphSkeletonWithWeightedQuatsDataProviderProxy::AllocateResources(FRDGBuilder& GraphBuilder, FAllocationData const& InAllocationData)
 	{
 		TArray<FQuat4f> RefToLocalQuats;
 		CacheRefToLocalQuats(RefToLocalQuats);
@@ -301,7 +301,7 @@ namespace UE::MLDeformer
 			return;
 		}
 
-		const TArray<FMatrix44f>& RefToLocalMatrices = SkeletalMeshObject->GetReferenceToLocalMatrices();
+		TConstArrayView<FMatrix44f> RefToLocalMatrices = SkeletalMeshObject->GetReferenceToLocalMatrices();
 		const int32 NumQuats = RefToLocalMatrices.Num();
 		OutRefToLocalQuats.SetNumUninitialized(NumQuats);
 

@@ -75,6 +75,7 @@ void UNiagaraDecalRendererProperties::PostLoad()
 	Super::PostLoad();
 	
 #if WITH_EDITORONLY_DATA
+	SourceMode = ValidateSourceMode(SourceMode);
 	ChangeToPositionBinding(PositionBinding);
 #endif
 	PostLoadBindings(ENiagaraRendererSourceDataMode::Particles);
@@ -235,7 +236,7 @@ void UNiagaraDecalRendererProperties::UpdateSourceModeDerivates(ENiagaraRenderer
 {
 	Super::UpdateSourceModeDerivates(InSourceMode, bFromPropertyEdit);
 
-	if ( UNiagaraEmitter* SrcEmitter = GetTypedOuter<UNiagaraEmitter>() )
+	if ( UNiagaraEmitterBase* SrcEmitter = GetTypedOuter<UNiagaraEmitterBase>() )
 	{
 		for (FNiagaraMaterialAttributeBinding& MaterialParamBinding : MaterialParameters.AttributeBindings)
 		{
@@ -321,7 +322,7 @@ TArray<FNiagaraVariable> UNiagaraDecalRendererProperties::GetBoundAttributes() c
 	return BoundAttributes;
 }
 
-void UNiagaraDecalRendererProperties::RenameVariable(const FNiagaraVariableBase& OldVariable, const FNiagaraVariableBase& NewVariable, const FVersionedNiagaraEmitter& InEmitter)
+void UNiagaraDecalRendererProperties::RenameVariable(const FNiagaraVariableBase& OldVariable, const FNiagaraVariableBase& NewVariable, const FVersionedNiagaraEmitterBase& InEmitter)
 {
 	Super::RenameVariable(OldVariable, NewVariable, InEmitter);
 #if WITH_EDITORONLY_DATA
@@ -329,7 +330,7 @@ void UNiagaraDecalRendererProperties::RenameVariable(const FNiagaraVariableBase&
 #endif
 }
 
-void UNiagaraDecalRendererProperties::RemoveVariable(const FNiagaraVariableBase& OldVariable, const FVersionedNiagaraEmitter& InEmitter)
+void UNiagaraDecalRendererProperties::RemoveVariable(const FNiagaraVariableBase& OldVariable, const FVersionedNiagaraEmitterBase& InEmitter)
 {
 	Super::RemoveVariable(OldVariable, InEmitter);
 #if WITH_EDITORONLY_DATA

@@ -231,7 +231,7 @@ FReply SCostTimelineView::OnMouseMove(const FGeometry& MyGeometry, const FPointe
 		const double TargetTime = RangeToScreen.LocalXToInput(HitPosition.X);
 
 		// Get curve value at given time
-		const TArray<FCurvePoint>& CurvePoints = BestCostView->CurveData->Points;
+		const TConstArrayView<FCurvePoint> CurvePoints = BestCostView->CurveData->Points;
 		const int32 NumPoints = CurvePoints.Num();
 
 		if (NumPoints > 0)
@@ -488,14 +488,16 @@ bool FDebuggerTrack::UpdateInternal()
 		}
 
 		TMap<int32, FText, TInlineSetAllocator<64>> SearchIdNames;
-		PoseSearchProvider->EnumerateMotionMatchingStateTimelines(ObjectId, [StartTime, EndTime, &SearchIdNames](const FTraceProvider::FMotionMatchingStateTimeline& InTimeline)
+		const IGameplayProvider* GameplayProvider = AnalysisSession->ReadProvider<IGameplayProvider>("GameplayProvider");
+
+		PoseSearchProvider->EnumerateMotionMatchingStateTimelines(ObjectId, [StartTime, EndTime, &SearchIdNames, GameplayProvider](const FTraceProvider::FMotionMatchingStateTimeline& InTimeline)
 			{
 				// this isn't very efficient, and it gets called every frame.  will need optimizing
-				InTimeline.EnumerateEvents(StartTime, EndTime, [StartTime, EndTime, &SearchIdNames](double InStartTime, double InEndTime, uint32 InDepth, const FTraceMotionMatchingStateMessage& InMessage)
+				InTimeline.EnumerateEvents(StartTime, EndTime, [StartTime, EndTime, &SearchIdNames, GameplayProvider](double InStartTime, double InEndTime, uint32 InDepth, const FTraceMotionMatchingStateMessage& InMessage)
 					{
 						if (!SearchIdNames.Find(InMessage.GetSearchId()) && InEndTime > StartTime && InStartTime < EndTime)
 						{
-							SearchIdNames.Add(InMessage.GetSearchId()) = InMessage.GenerateSearchName();
+							SearchIdNames.Add(InMessage.GetSearchId()) = GenerateSearchName(InMessage, GameplayProvider);
 						}
 						return TraceServices::EEventEnumerate::Continue;
 					});
@@ -549,13 +551,10 @@ TSharedPtr<SWidget> FDebuggerTrack::GetDetailsViewInternal()
 	return FDebugger::Get()->GenerateInstance(ObjectId);
 }
 
-void FDebuggerTrack::IterateSubTracksInternal(TFunction<void(TSharedPtr<FRewindDebuggerTrack> SubTrack)> IteratorFunction)
+TConstArrayView<TSharedPtr<RewindDebugger::FRewindDebuggerTrack>> FDebuggerTrack::GetChildrenInternal(TArray<TSharedPtr<FRewindDebuggerTrack>>& OutTracks) const
 {
-	for(TSharedPtr<FSearchTrack>& SearchTrack : SearchTracks)
-	{
-		IteratorFunction(SearchTrack);
-	}
-};
+	return MakeConstArrayView<TSharedPtr<FRewindDebuggerTrack>>(reinterpret_cast<const TSharedPtr<FRewindDebuggerTrack>*>(SearchTracks.GetData()), SearchTracks.Num());
+}
 
 // FDebuggerTrackCreator
 ///////////////////////////////////////////////////
@@ -565,12 +564,12 @@ void FDebuggerTrackCreator::GetTrackTypesInternal(TArray<RewindDebugger::FRewind
 	Types.Add({ GetNameInternal(), LOCTEXT("Pose Search", "Pose Search") });
 }
 
-TSharedPtr<RewindDebugger::FRewindDebuggerTrack> FDebuggerTrackCreator::CreateTrackInternal(uint64 ObjectId) const
+TSharedPtr<RewindDebugger::FRewindDebuggerTrack> FDebuggerTrackCreator::CreateTrackInternal(const RewindDebugger::FObjectId& InObjectId) const
 {
-	return MakeShared<FDebuggerTrack>(ObjectId);
+	return MakeShared<FDebuggerTrack>(InObjectId.GetMainId());
 }
 
-bool FDebuggerTrackCreator::HasDebugInfoInternal(uint64 ObjectId) const
+bool FDebuggerTrackCreator::HasDebugInfoInternal(const RewindDebugger::FObjectId& InObjectId) const
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(PoseSearchDebugger::HasDebugInfoInternal);
 	// Get provider and validate
@@ -587,7 +586,7 @@ bool FDebuggerTrackCreator::HasDebugInfoInternal(uint64 ObjectId) const
 
 	bool bHasData = false;
 
-	PoseSearchProvider->EnumerateMotionMatchingStateTimelines(ObjectId, [&bHasData](const FTraceProvider::FMotionMatchingStateTimeline& InTimeline)
+	PoseSearchProvider->EnumerateMotionMatchingStateTimelines(InObjectId.GetMainId(), [&bHasData](const FTraceProvider::FMotionMatchingStateTimeline& InTimeline)
 	{
 		bHasData = true;
 	});

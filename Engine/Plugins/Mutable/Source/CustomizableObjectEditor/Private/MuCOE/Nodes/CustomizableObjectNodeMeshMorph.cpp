@@ -12,6 +12,8 @@
 #include "MuCOE/Nodes/CustomizableObjectNodeMeshReshapeCommon.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeSkeletalMesh.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(CustomizableObjectNodeMeshMorph)
+
 class UCustomizableObjectNodeRemapPins;
 
 #define LOCTEXT_NAMESPACE "CustomizableObjectEditor"
@@ -53,8 +55,7 @@ FText UCustomizableObjectNodeMeshMorph::GetNodeTitle(ENodeTitleType::Type TitleT
 
 FLinearColor UCustomizableObjectNodeMeshMorph::GetNodeTitleColor() const
 {
-	const UEdGraphSchema_CustomizableObject* Schema = GetDefault<UEdGraphSchema_CustomizableObject>();
-	return Schema->GetPinTypeColor(Schema->PC_Mesh);
+	return UEdGraphSchema_CustomizableObject::GetPinTypeColor(UEdGraphSchema_CustomizableObject::PC_Mesh);
 }
 
 
@@ -160,12 +161,6 @@ void UCustomizableObjectNodeMeshMorph::Serialize(FArchive& Ar)
 			BonesToDeform.Empty();
 		}
 	}
-}
-
-
-bool UCustomizableObjectNodeMeshMorph::CreateStaticStringPinWidget() const
-{
-	return false;
 }
 
 

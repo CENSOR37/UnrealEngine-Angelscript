@@ -16,6 +16,8 @@
 #include "Materials/MaterialExpressionWorldPosition.h"
 #include "Materials/MaterialExpressionTextureProperty.h"
 #include "Materials/MaterialExpressionViewProperty.h"
+#include "Materials/MaterialExpressionRuntimeVirtualTextureSample.h"
+
 
 namespace UE
 {
@@ -34,26 +36,13 @@ class UTextureCollection;
 struct FMaterialParameterInfo;
 class USparseVolumeTexture;
 struct FMaterialExternalCodeDeclaration;
+struct FMaterialCacheTagLayout;
 
 enum EMaterialForceCastFlags
 {
 	MFCF_ForceCast		= 1<<0,	// Used by caller functions as a helper
 	MFCF_ExactMatch		= 1<<2, // If flag set skips the cast on an exact match, else skips on a compatible match
 	MFCF_ReplicateValue	= 1<<3	// Replicates a Float1 value when up-casting, else appends zero
-};
-
-enum class EVirtualTextureUnpackType
-{
-	None,
-	BaseColorYCoCg,
-	NormalBC3,
-	NormalBC5,
-	NormalBC3BC3,
-	NormalBC5BC1,
-	HeightR16,
-	NormalBGR565,
-	BaseColorSRGB,
-	DisplacementR16,
 };
 
 /** What type of compiler is this? Used by material expressions that select input based on compile context */
@@ -324,8 +313,12 @@ public:
 
 	virtual int32 TextureStreamingInfo(int32 TextureReferenceIndex, int32 TextureIndex, int32 CoordinateIndex) = 0;
 
-	virtual int32 SampleMaterialCache(int32 TexCoordIndexLiteral) = 0;
-	virtual int32 GetMaterialCacheAttribute(int32 MaterialCacheIndex, const FGuid& Attribute) = 0;
+	virtual int32 MaterialCacheTextureDescriptor(const FMaterialCacheTagLayout& Layout, int32 PrimitiveIDIndex, uint32 LayerIndex) = 0;
+	virtual int32 SampleMaterialCache(const FMaterialCacheTagLayout& Layout, int32 PrimitiveIDIndex, int32 TexCoordIndex) = 0;
+	virtual int32 DefaultMaterialCacheAttribute(const FMaterialCacheTagLayout& Layout) = 0;
+	virtual int32 SetMaterialCacheAttribute(const FMaterialCacheTagLayout& Layout, int32 AttributeSet, int32 AttributeIndex, int32 Value) = 0;
+	virtual int32 GetMaterialCacheAttribute(const FMaterialCacheTagLayout& Layout, int32 AttributeSet, int32 AttributeIndex) = 0;
+	virtual int32 MaterialCacheOutput(UMaterialExpressionCustomOutput* CustomOutput, const FMaterialCacheTagLayout& Layout, int32 AttributeSet) = 0;
 	
 	virtual int32 VirtualTexture(URuntimeVirtualTexture* InTexture, int32 TextureLayerIndex, int32 PageTableLayerIndex, int32& TextureReferenceIndex, EMaterialSamplerType SamplerType) = 0;
 	virtual int32 VirtualTextureParameter(FName ParameterName, URuntimeVirtualTexture* DefaultValue, int32 TextureLayerIndex, int32 PageTableLayerIndex, int32& TextureReferenceIndex, EMaterialSamplerType SamplerType) = 0;
@@ -496,8 +489,6 @@ public:
 	virtual int32 MeshPaintTextureCoordinateIndex() = 0;
 	virtual int32 MeshPaintTextureDescriptor() = 0;
 	virtual int32 MeshPaintTextureReplace(int32 Invalid, int32 Valid) = 0;
-
-	virtual int32 MaterialCacheTextureDescriptor(uint32 LayerIndex) = 0;
 	
 	virtual int32 PreSkinnedPosition() = 0;
 	virtual int32 PreSkinnedNormal() = 0;
@@ -598,7 +589,7 @@ public:
 
 	virtual int32 DDX(int32 X) = 0;
 	virtual int32 DDY(int32 X) = 0;
-
+	
 	virtual int32 PerInstanceRandom() = 0;
 	virtual int32 PerInstanceFadeAmount() = 0;
 	virtual int32 PerInstanceCustomData(int32 DataIndex, int32 DefaultValueIndex) = 0;
@@ -764,6 +755,7 @@ public:
 
 	virtual int32 SubstrateThicknessStackGetThicknessIndex() = 0;
 	virtual int32 SubstrateThicknessStackGetThicknessCode(int32 Index) = 0;
+	virtual int32 SubstrateThicknessStackPush(UMaterialExpression* Expression, FScalarMaterialInput* Input) = 0;
 	virtual int32 SubstrateThicknessStackPush(UMaterialExpression* Expression, FExpressionInput* Input) = 0;
 	virtual void SubstrateThicknessStackPop() = 0;
 
@@ -796,6 +788,10 @@ public:
 	virtual bool IsCurrentlyCompilingForPreviousFrame() const { return false; }
 	virtual bool IsDevelopmentFeatureEnabled(const FName& FeatureName) const { return true; }
 
+	// Validation mode to allow different handling of material expressions during translation.
+	void EnableValidationMode(bool bEnable) { bIsValidating = bEnable; }
+	bool IsValidating() const { return bIsValidating; }
+
 protected:
 	FString GetSubstrateSharedLocalBasisIndexMacroInner(const FSubstrateRegisteredSharedLocalBasis& SharedLocalBasis, uint32 Mode)
 	{
@@ -811,6 +807,7 @@ private:
 	ESubstrateMaterialExport SubstrateMaterialExport = SME_None;
 	ESubstrateMaterialExportContext SubstrateMaterialExportContext = SMEC_Opaque;
 	uint8 SubstrateMaterialExportLegacyBlendMode = 0;
+	bool bIsValidating = false;
 };
 
 /** 
@@ -985,15 +982,35 @@ public:
 	{
 		return Compiler->TextureStreamingInfo(TextureReferenceIndex, TextureIndex, CoordinateIndex);
 	}
-
-	virtual int32 SampleMaterialCache(int32 TexCoordIndexLiteral)
+	
+	virtual int32 MaterialCacheTextureDescriptor(const FMaterialCacheTagLayout& Layout, int32 PrimitiveIDIndex, uint32 LayerIndex) override
 	{
-		return Compiler->SampleMaterialCache(TexCoordIndexLiteral);
+		return Compiler->MaterialCacheTextureDescriptor(Layout, PrimitiveIDIndex, LayerIndex);
 	}
 	
-	virtual int32 GetMaterialCacheAttribute(int32 MaterialCacheIndex, const FGuid& Attribute)
+	virtual int32 SampleMaterialCache(const FMaterialCacheTagLayout& Layout, int32 PrimitiveIDIndex, int32 TexCoordIndex) override
 	{
-		return Compiler->GetMaterialCacheAttribute(MaterialCacheIndex, Attribute);
+		return Compiler->SampleMaterialCache(Layout, PrimitiveIDIndex, TexCoordIndex);
+	}
+	
+	virtual int32 DefaultMaterialCacheAttribute(const FMaterialCacheTagLayout& Layout) override
+	{
+		return Compiler->DefaultMaterialCacheAttribute(Layout);
+	}
+
+	virtual int32 SetMaterialCacheAttribute(const FMaterialCacheTagLayout& Layout, int32 AttributeSet, int32 AttributeIndex, int32 Value) override
+	{
+		return Compiler->SetMaterialCacheAttribute(Layout, AttributeSet, AttributeIndex, Value);
+	}
+	
+	virtual int32 GetMaterialCacheAttribute(const FMaterialCacheTagLayout& Layout, int32 AttributeSet, int32 AttributeIndex) override
+	{
+		return Compiler->GetMaterialCacheAttribute(Layout, AttributeSet, AttributeIndex);
+	}
+
+	virtual int32 MaterialCacheOutput(UMaterialExpressionCustomOutput* CustomOutput, const FMaterialCacheTagLayout& Layout, int32 AttributeSet) override
+	{
+		return Compiler->MaterialCacheOutput(CustomOutput, Layout, AttributeSet);
 	}
 	
 	virtual int32 VirtualTexture(URuntimeVirtualTexture* InTexture, int32 TextureLayerIndex, int32 PageTableLayerIndex, int32& TextureReferenceIndex, EMaterialSamplerType SamplerType) override
@@ -1061,8 +1078,6 @@ public:
 	virtual int32 MeshPaintTextureCoordinateIndex() override { return Compiler->MeshPaintTextureCoordinateIndex(); }
 	virtual int32 MeshPaintTextureDescriptor() override { return Compiler->MeshPaintTextureDescriptor(); }
 	virtual int32 MeshPaintTextureReplace(int32 Invalid, int32 Valid) override { return Compiler->MeshPaintTextureReplace(Invalid, Valid); }
-
-	virtual int32 MaterialCacheTextureDescriptor(uint32 LayerIndex) override { return Compiler->MaterialCacheTextureDescriptor(LayerIndex); }
 
 	virtual int32 PreSkinnedPosition() override { return Compiler->PreSkinnedPosition(); }
 	virtual int32 PreSkinnedNormal() override { return Compiler->PreSkinnedNormal(); }
@@ -1591,6 +1606,10 @@ public:
 	virtual int32 SubstrateThicknessStackGetThicknessCode(int32 Index) override
 	{
 		return Compiler->SubstrateThicknessStackGetThicknessCode(Index);
+	}
+	virtual int32 SubstrateThicknessStackPush(UMaterialExpression* Expression, FScalarMaterialInput* Input) override
+	{
+		return Compiler->SubstrateThicknessStackPush(Expression, Input);
 	}
 	virtual int32 SubstrateThicknessStackPush(UMaterialExpression* Expression, FExpressionInput* Input) override
 	{

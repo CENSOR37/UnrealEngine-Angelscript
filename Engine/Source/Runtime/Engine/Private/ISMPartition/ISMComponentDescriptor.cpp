@@ -106,14 +106,19 @@ void FISMComponentDescriptorBase::InitFrom(const UStaticMeshComponent* Template,
 	CustomDepthStencilValue = Template->CustomDepthStencilValue;
 	bCastShadow = Template->CastShadow;
 	bEmissiveLightSource = Template->bEmissiveLightSource;
-	bCastStaticShadow = Template->bCastStaticShadow;
-	bCastDynamicShadow = Template->bCastDynamicShadow;
-	bCastContactShadow = Template->bCastContactShadow;
-	bCastShadowAsTwoSided = Template->bCastShadowAsTwoSided;
-	bCastHiddenShadow = Template->bCastHiddenShadow;
 	bAffectDynamicIndirectLighting = Template->bAffectDynamicIndirectLighting;
 	bAffectDynamicIndirectLightingWhileHidden = Template->bAffectIndirectLightingWhileHidden;
 	bAffectDistanceFieldLighting = Template->bAffectDistanceFieldLighting;
+	bCastDynamicShadow = Template->bCastDynamicShadow;
+	bCastStaticShadow = Template->bCastStaticShadow;
+	bCastVolumetricTranslucentShadow = Template->bCastVolumetricTranslucentShadow;
+	bCastContactShadow = Template->bCastContactShadow;
+	bSelfShadowOnly = Template->bSelfShadowOnly;
+	bCastFarShadow = Template->bCastFarShadow;
+	bCastInsetShadow = Template->bCastInsetShadow;
+	bCastCinematicShadow = Template->bCastCinematicShadow;
+	bCastHiddenShadow = Template->bCastHiddenShadow;
+	bCastShadowAsTwoSided = Template->bCastShadowAsTwoSided;
 	bReceivesDecals = Template->bReceivesDecals;
 	bOverrideLightMapRes = Template->bOverrideLightMapRes;
 	bUseAsOccluder = Template->bUseAsOccluder;
@@ -128,6 +133,7 @@ void FISMComponentDescriptorBase::InitFrom(const UStaticMeshComponent* Template,
 	bRenderInDepthPass = Template->bRenderInDepthPass;	
 	bEvaluateWorldPositionOffset = Template->bEvaluateWorldPositionOffset;
 	WorldPositionOffsetDisableDistance = Template->WorldPositionOffsetDisableDistance;
+	NanitePixelProgrammableDistance = Template->NanitePixelProgrammableDistance;
 	ShadowCacheInvalidationBehavior = Template->ShadowCacheInvalidationBehavior;
 	DetailMode = Template->DetailMode;
 	// Determine if this instance must render with reversed culling based on both scale and the component property
@@ -252,14 +258,19 @@ bool FISMComponentDescriptorBase::operator==(const FISMComponentDescriptorBase& 
 	CustomDepthStencilValue == Other.CustomDepthStencilValue &&
 	bCastShadow == Other.bCastShadow &&
 	bEmissiveLightSource == Other.bEmissiveLightSource &&
-	bCastStaticShadow == Other.bCastStaticShadow &&
-	bCastDynamicShadow == Other.bCastDynamicShadow &&
-	bCastContactShadow == Other.bCastContactShadow &&
-	bCastShadowAsTwoSided == Other.bCastShadowAsTwoSided &&
-	bCastHiddenShadow == Other.bCastHiddenShadow &&
 	bAffectDynamicIndirectLighting == Other.bAffectDynamicIndirectLighting &&
 	bAffectDynamicIndirectLightingWhileHidden == Other.bAffectDynamicIndirectLightingWhileHidden &&
 	bAffectDistanceFieldLighting == Other.bAffectDistanceFieldLighting &&
+	bCastDynamicShadow == Other.bCastDynamicShadow &&
+	bCastStaticShadow == Other.bCastStaticShadow &&
+	bCastVolumetricTranslucentShadow == Other.bCastVolumetricTranslucentShadow &&
+	bCastContactShadow == Other.bCastContactShadow &&
+	bSelfShadowOnly == Other.bSelfShadowOnly &&
+	bCastFarShadow == Other.bCastFarShadow &&
+	bCastInsetShadow == Other.bCastInsetShadow &&
+	bCastCinematicShadow == Other.bCastCinematicShadow &&
+	bCastHiddenShadow == Other.bCastHiddenShadow &&
+	bCastShadowAsTwoSided == Other.bCastShadowAsTwoSided &&
 	bReceivesDecals == Other.bReceivesDecals &&
 	bOverrideLightMapRes == Other.bOverrideLightMapRes &&
 	bUseAsOccluder == Other.bUseAsOccluder &&
@@ -284,6 +295,7 @@ bool FISMComponentDescriptorBase::operator==(const FISMComponentDescriptorBase& 
 	bFillCollisionUnderneathForNavmesh == Other.bFillCollisionUnderneathForNavmesh &&
 	bRasterizeAsFilledConvexVolume == Other.bRasterizeAsFilledConvexVolume &&
 	WorldPositionOffsetDisableDistance == Other.WorldPositionOffsetDisableDistance &&
+	NanitePixelProgrammableDistance == Other.NanitePixelProgrammableDistance &&
 	ShadowCacheInvalidationBehavior == Other.ShadowCacheInvalidationBehavior &&
 	DetailMode == Other.DetailMode &&
 #if WITH_EDITORONLY_DATA
@@ -389,14 +401,19 @@ void FISMComponentDescriptorBase::InitComponent(UInstancedStaticMeshComponent* I
 	ISMComponent->CustomDepthStencilValue = CustomDepthStencilValue;
 	ISMComponent->CastShadow = bCastShadow;
 	ISMComponent->bEmissiveLightSource = bEmissiveLightSource;
-	ISMComponent->bCastStaticShadow = bCastStaticShadow;
-	ISMComponent->bCastDynamicShadow = bCastDynamicShadow;
-	ISMComponent->bCastContactShadow = bCastContactShadow;
-	ISMComponent->bCastShadowAsTwoSided = bCastShadowAsTwoSided;
-	ISMComponent->bCastHiddenShadow = bCastHiddenShadow;
 	ISMComponent->bAffectDynamicIndirectLighting = bAffectDynamicIndirectLighting;
 	ISMComponent->bAffectIndirectLightingWhileHidden = bAffectDynamicIndirectLightingWhileHidden;
 	ISMComponent->bAffectDistanceFieldLighting = bAffectDistanceFieldLighting;
+	ISMComponent->bCastDynamicShadow = bCastDynamicShadow;
+	ISMComponent->bCastStaticShadow = bCastStaticShadow;
+	ISMComponent->bCastVolumetricTranslucentShadow = bCastVolumetricTranslucentShadow;
+	ISMComponent->bCastContactShadow = bCastContactShadow;
+	ISMComponent->bSelfShadowOnly = bSelfShadowOnly;
+	ISMComponent->bCastFarShadow = bCastFarShadow;
+	ISMComponent->bCastInsetShadow = bCastInsetShadow;
+	ISMComponent->bCastCinematicShadow = bCastCinematicShadow;
+	ISMComponent->bCastHiddenShadow = bCastHiddenShadow;
+	ISMComponent->bCastShadowAsTwoSided = bCastShadowAsTwoSided;	
 	ISMComponent->bReceivesDecals = bReceivesDecals;
 	ISMComponent->bOverrideLightMapRes = bOverrideLightMapRes;
 	ISMComponent->bUseAsOccluder = bUseAsOccluder;
@@ -419,6 +436,7 @@ void FISMComponentDescriptorBase::InitComponent(UInstancedStaticMeshComponent* I
 	ISMComponent->bFillCollisionUnderneathForNavmesh = bFillCollisionUnderneathForNavmesh;
 	ISMComponent->bRasterizeAsFilledConvexVolume = bRasterizeAsFilledConvexVolume;
 	ISMComponent->WorldPositionOffsetDisableDistance = WorldPositionOffsetDisableDistance;
+	ISMComponent->NanitePixelProgrammableDistance = NanitePixelProgrammableDistance;
 	ISMComponent->ShadowCacheInvalidationBehavior = ShadowCacheInvalidationBehavior;
 	ISMComponent->DetailMode = DetailMode;
 	

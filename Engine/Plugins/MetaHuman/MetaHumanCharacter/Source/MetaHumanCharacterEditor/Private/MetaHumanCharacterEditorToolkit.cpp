@@ -6,6 +6,7 @@
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "AssetToolsModule.h"
 #include "Cloud/MetaHumanARServiceRequest.h"
+#include "Cloud/MetaHumanServiceRequest.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "ContentBrowserModule.h"
 #include "DesktopPlatformModule.h"
@@ -50,6 +51,7 @@
 #include "MetaHumanInvisibleDrivingActor.h"
 #include "MetaHumanRigEvaluatedState.h"
 #include "MetaHumanWardrobeItem.h"
+#include "Verification/MetaHumanCharacterValidation.h"
 #include "Misc/FileHelper.h"
 #include "PackageTools.h"
 #include "PreviewScene.h"
@@ -59,11 +61,10 @@
 #include "ToolMenus.h"
 #include "Tools/EdModeInteractiveToolsContext.h"
 #include "Tools/MetaHumanCharacterEditorEyesTool.h"
+#include "UI/SMetaHumanAuthenticationMenuButton.h"
 #include "UI/Viewport/SMetaHumanCharacterEditorViewport.h"
 #include "UI/Viewport/SMetaHumanCharacterEditorViewportAnimationBar.h"
-#include "SMetaHumanCharacterEditorPreviewSettingsView.h"
-#include "MetaHumanCharacterAnimInstance.h"
-#include "ScopedTransaction.h"
+#include "MetaHumanCharacterViewport.h"
 #include "Widgets/Colors/SColorPicker.h"
 #include "GroomComponent.h"
 #include "Dialogs/Dialogs.h"
@@ -106,8 +107,8 @@ namespace UE::MetaHuman
 		const FString DialogTitle = LOCTEXT("SaveFaceDNADialogTitle", "Save Face DNA file").ToString();
 		const FString DefaultPath = TEXT("");
 		const FString DefaultFile = TEXT("");
-		const FString FileTypes = TEXT("*");
-		if (DesktopPlatform->SaveFileDialog(ParentWindowHandle, DialogTitle, DefaultFile, DefaultPath, FileTypes, EFileDialogFlags::None, OutFilenames))
+		const FString FileTypes = TEXT("All Files (*.*)|*.*");
+		if (DesktopPlatform->SaveFileDialog(ParentWindowHandle, DialogTitle, DefaultPath, DefaultFile, FileTypes, EFileDialogFlags::None, OutFilenames))
 		{
 			if (OutFilenames.Num() == 1)
 			{
@@ -184,9 +185,6 @@ FMetaHumanCharacterEditorToolkit::FMetaHumanCharacterEditorToolkit(UMetaHumanCha
 	PreviewScene = MakeUnique<FPreviewScene>(FPreviewScene::ConstructionValues()
 											 .SetCreateDefaultLighting(false));
 
-	/*	PreviewScene = MakeUnique<FMetaHumanCharacterEditorPreviewScene>(FMetaHumanCharacterEditorPreviewScene::ConstructionValues()
-				.SetCreateDefaultLighting(false));*/
-	
 	UWorld* PreviewWorld = PreviewScene->GetWorld();
 	
 	// Creating Character Actor 
@@ -206,8 +204,19 @@ FMetaHumanCharacterEditorToolkit::FMetaHumanCharacterEditorToolkit(UMetaHumanCha
 	// Create the invisible driving actor used for animation preview. This will act as the retargeting source for the preview actor.
 	MetaHumanCharacterSubsystem->CreateMetaHumanInvisibleDrivingActor(MetaHumanCharacter, PreviewActor, PreviewWorld);
 
+	// Start a validation report in case there are invalid items in the collection
+	UMetaHumanCharacterValidationContext::FBeginReportParams ReportParams;
+	ReportParams.ObjectToValidate = MetaHumanCharacter;
+
+	UMetaHumanCharacterValidationContext::FScopedReport ScopedValidationReport{ ReportParams };
+
+	MetaHumanCharacter->GetMutableInternalCollection()->GetMutablePipeline()->GetMutableEditorPipeline()->SetValidationContext(ScopedValidationReport.Context.Get());
+
 	// Build the collection and assemble the character wardrobe items
 	MetaHumanCharacterSubsystem->RunCharacterEditorPipelineForPreview(MetaHumanCharacter);
+
+	// Initialize Preview Scene Details
+	InitPreviewSceneDetails();
 }
 
 FMetaHumanCharacterEditorToolkit::~FMetaHumanCharacterEditorToolkit()
@@ -216,9 +225,6 @@ FMetaHumanCharacterEditorToolkit::~FMetaHumanCharacterEditorToolkit()
 	// will end up getting destroyed before the mode's Exit() function gets to run, and we'll get some
 	// warnings when we destroy any mode actors.
 	EditorModeManager->DestroyMode(UMetaHumanCharacterEditorMode::EM_MetaHumanCharacterEditorModeId);
-
-	AActor* Actor = CastChecked<AActor>(PreviewActor.GetObject());
-	Actor->Destroy();
 }
 
 FName FMetaHumanCharacterEditorToolkit::GetToolkitFName() const
@@ -244,11 +250,8 @@ void FMetaHumanCharacterEditorToolkit::CreateEditorModeManager()
 
 void FMetaHumanCharacterEditorToolkit::SaveAsset_Execute()
 {
-	if (HasActiveTool())
-	{
-		// Saving the asset while a tool is active will accept the tool
-		GetMetaHumanCharacterEditorMode()->GetToolManager()->DeactivateTool(EToolSide::Mouse, EToolShutdownType::Completed);
-	}
+	// Restart the active tool will commit any changes so they can actually be saved
+	GetMetaHumanCharacterEditorMode()->RestartCurrentlyActiveTool();
 
 	// Close the color picker on save
 	DestroyColorPicker();
@@ -270,8 +273,13 @@ void FMetaHumanCharacterEditorToolkit::OnClose()
 	// Close any color picker opened during an edit session
 	DestroyColorPicker();
 
+	// Remove all of the streaming levels
+	PreviewScene->GetWorld()->ClearStreamingLevels();
+
 	if (UMetaHumanCharacter* MetaHumanCharacter = Cast<UMetaHumanCharacterAssetEditor>(OwningAssetEditor)->GetObjectToEdit())
 	{
+		UE::MetaHuman::Analytics::RecordCloseCharacterEditorEvent(MetaHumanCharacter);
+
 		// OnClose is called twice for the same character, so only remove if currently editing it
 		if (UMetaHumanCharacterEditorSubsystem::Get()->IsObjectAddedForEditing(MetaHumanCharacter))
 		{
@@ -387,9 +395,8 @@ void FMetaHumanCharacterEditorToolkit::PostInitAssetEditor()
 	UMetaHumanCharacterEditorSubsystem* MetaHumanCharacterSubsystem = GEditor->GetEditorSubsystem<UMetaHumanCharacterEditorSubsystem>();
 
 	// Bind to light environment delegate so we can update the preview scene
-	MetaHumanCharacterSubsystem->OnLightEnvironmentChanged(MetaHumanCharacter).BindSP(this, &FMetaHumanCharacterEditorToolkit::OnLightingStudioEnvironmentChanged);
+	MetaHumanCharacterSubsystem->OnNotifyLightingEnvironmentChanged(MetaHumanCharacter).BindSP(this, &FMetaHumanCharacterEditorToolkit::OnEnvironmentChanged);
 	MetaHumanCharacterSubsystem->OnLightRotationChanged(MetaHumanCharacter).BindSP(this, &FMetaHumanCharacterEditorToolkit::OnLightRotationChanged);
-	MetaHumanCharacterSubsystem->OnLightTonemapperChanged(MetaHumanCharacter).BindSP(this, &FMetaHumanCharacterEditorToolkit::OnTonemapperEnvironmentChanged);
 	MetaHumanCharacterSubsystem->OnBackgroundColorChanged(MetaHumanCharacter).BindSP(this, &FMetaHumanCharacterEditorToolkit::OnBackgroundColorChanged);
 
 	// Set widget of viewport client
@@ -493,24 +500,14 @@ void FMetaHumanCharacterEditorToolkit::ExtendToolbar()
 					
 					CharacterToolsSection.AddSeparator(NAME_None);
 
-					CharacterToolsSection.AddEntry(FToolMenuEntry::InitComboButton
+					CharacterToolsSection.AddEntry
 					(
-						TEXT("DownloadHighResTexturesButton"),
-						FToolUIActionChoice(FUIAction(FExecuteAction(),
-						FCanExecuteAction::CreateSP(AssetEditor, &FMetaHumanCharacterEditorToolkit::CanRequestHighResolutionTextures))),
-						FNewToolMenuDelegate::CreateLambda([](UToolMenu* InToolMenu)
-						{
-							const FMetaHumanCharacterEditorCommands& Commands = FMetaHumanCharacterEditorCommands::Get();
-							FToolMenuSection& DownloadHighResTexturesSection = InToolMenu->AddSection(TEXT("DownloadHighResTexturesSubmenu"));
-								{
-									DownloadHighResTexturesSection.AddMenuEntry(Commands.DownloadHighResTextures2k);
-									DownloadHighResTexturesSection.AddMenuEntry(Commands.DownloadHighResTextures4k);
-									DownloadHighResTexturesSection.AddMenuEntry(Commands.DownloadHighResTextures8k);
-								}
-						}),
-						LOCTEXT("DownloadHighResTexturesButtonLabel", "Download Texture Source"),
-						LOCTEXT("DownloadHighResTexturesButtonToolTip", "Download Texture Source"), 
-						FSlateIcon(FMetaHumanCharacterEditorStyle::Get().GetStyleSetName(), TEXT("MetaHumanCharacterEditor.Toolbar.DownloadHighResTextures")))
+						FToolMenuEntry::InitToolBarButton
+						(
+							FMetaHumanCharacterEditorCommands::Get().DownloadTextureSources,
+							TAttribute<FText>::CreateSP(AssetEditor, &FMetaHumanCharacterEditorToolkit::GetDownloadTextureSourcesLabel),
+							TAttribute<FText>::CreateSP(AssetEditor, &FMetaHumanCharacterEditorToolkit::GetDownloadTextureSourcesTooltip)
+						)
 					);
 
 					CharacterToolsSection.AddSeparator(NAME_None);
@@ -523,6 +520,18 @@ void FMetaHumanCharacterEditorToolkit::ExtendToolbar()
 							FMetaHumanCharacterEditorCommands::Get().RefreshPreview->GetLabel(),
 							FMetaHumanCharacterEditorCommands::Get().RefreshPreview->GetDescription(),
 							FSlateIcon(FAppStyle::Get().GetStyleSetName(), TEXT("Icons.Refresh"))
+						)
+					);
+
+					CharacterToolsSection.AddSeparator(NAME_None);
+
+					CharacterToolsSection.AddEntry
+					(
+						FToolMenuEntry::InitWidget
+						(
+							TEXT("AuthenticationMenuButton"),
+							SNew(SMetaHumanAuthenticationMenuButton),
+							LOCTEXT("AuthenticationMenuButton_Label", "Authentication Menu")
 						)
 					);
 				}
@@ -548,30 +557,7 @@ void FMetaHumanCharacterEditorToolkit::ExtendMenu()
 			{				
 				FToolMenuSection& Section = InMenu->AddSection(TEXT("MetaHumanCharacterAssetServicesActions"), LOCTEXT("MetaHumanCharacterAssetServicesActionsSection", "MetaHuman Character Online Services"));
 
-				Section.AddMenuEntry
-				(
-					Commands.DownloadHighResTextures2k,
-					FMetaHumanCharacterEditorCommands::Get().DownloadHighResTextures2k->GetLabel(),
-					FMetaHumanCharacterEditorCommands::Get().DownloadHighResTextures2k->GetDescription(),
-					FSlateIcon(FMetaHumanCharacterEditorStyle::Get().GetStyleSetName(), TEXT("MetaHumanCharacterEditor.Toolbar.DownloadHighResTextures"))
-				);
-				
-				Section.AddMenuEntry
-				(
-					Commands.DownloadHighResTextures4k,
-					FMetaHumanCharacterEditorCommands::Get().DownloadHighResTextures4k->GetLabel(),
-					FMetaHumanCharacterEditorCommands::Get().DownloadHighResTextures4k->GetDescription(),
-					FSlateIcon(FMetaHumanCharacterEditorStyle::Get().GetStyleSetName(), TEXT("MetaHumanCharacterEditor.Toolbar.DownloadHighResTextures"))
-				);
-
-				Section.AddMenuEntry
-				(
-					Commands.DownloadHighResTextures8k,
-					FMetaHumanCharacterEditorCommands::Get().DownloadHighResTextures8k->GetLabel(),
-					FMetaHumanCharacterEditorCommands::Get().DownloadHighResTextures8k->GetDescription(),
-					FSlateIcon(FMetaHumanCharacterEditorStyle::Get().GetStyleSetName(), TEXT("MetaHumanCharacterEditor.Toolbar.DownloadHighResTextures"))
-				);
-
+				Section.AddMenuEntry(FMetaHumanCharacterEditorCommands::Get().DownloadTextureSources);
 
 				Section.AddMenuEntry
 				(
@@ -617,6 +603,37 @@ void FMetaHumanCharacterEditorToolkit::ExtendMenu()
 
 					// Screenshot
 					DataSection.AddMenuEntry(DataCommands.TakeHighResScreenshot);
+
+					DataSection.AddMenuEntry(TEXT("CloudAuthentication"),
+						LOCTEXT("MetaHuman.Cloud.Authentication", "Authentication"),
+						FText::GetEmpty(),
+						FSlateIcon(),
+						FToolUIActionChoice(
+							FExecuteAction::CreateLambda([Context]
+								{
+									UE::MetaHuman::ServiceAuthentication::CheckHasLoggedInUserAsync(UE::MetaHuman::ServiceAuthentication::FOnCheckHasLoggedInUserCompleteDelegate::CreateLambda([](bool bLoggedIn, FString InAccountIdString, FString InAccountUserName)
+										{
+											static FText WindowTitle = FText::FromString(TEXT("MetaHuman Cloud Authentication"));
+											if (bLoggedIn)
+											{
+												EAppReturnType::Type Result = UEditorDialogLibrary::ShowMessage(WindowTitle,
+													FText::Format(LOCTEXT("MetaHuman.Cloud.Authentication.LoggedIn", "{0} (ID {1}) is logged in\nSign out?"), FText::FromString(InAccountUserName), FText::FromString(InAccountIdString)), EAppMsgType::OkCancel);
+												if (Result == EAppReturnType::Ok)
+												{
+													UE::MetaHuman::ServiceAuthentication::LogoutFromAuthEnvironment(UE::MetaHuman::ServiceAuthentication::FOnLogoutCompleteDelegate::CreateLambda([InAccountIdString] {
+														UEditorDialogLibrary::ShowMessage(WindowTitle,
+															FText::Format(LOCTEXT("MetaHuman.Cloud.Authentication.LoggedOut", "Account ID {0} signed out"), FText::FromString(InAccountIdString)), EAppMsgType::Ok);
+														}));
+												}
+											}
+											else
+											{
+												UEditorDialogLibrary::ShowMessage(WindowTitle,
+													LOCTEXT("MetaHuman.Cloud.Authentication.NoUserLoggedIn", "No user logged in, please autorig to trigger log-in flow"), EAppMsgType::Ok);
+											}
+										}));
+								})));
+
 				}
 			}
 		}));
@@ -646,24 +663,16 @@ void FMetaHumanCharacterEditorToolkit::ExtendMenu()
 
 void FMetaHumanCharacterEditorToolkit::BindCommands()
 {
-	ToolkitCommands->MapAction(FMetaHumanCharacterEditorCommands::Get().DownloadHighResTextures2k,
-	                           FExecuteAction::CreateSP(this, &FMetaHumanCharacterEditorToolkit::RequestHighResolutionTextures, ERequestTextureResolution::Res2k),
-	                           FCanExecuteAction::CreateSP(this, &FMetaHumanCharacterEditorToolkit::CanRequestHighResolutionTextures));
-	
-	ToolkitCommands->MapAction(FMetaHumanCharacterEditorCommands::Get().DownloadHighResTextures4k,
-	                           FExecuteAction::CreateSP(this, &FMetaHumanCharacterEditorToolkit::RequestHighResolutionTextures, ERequestTextureResolution::Res4k),
-	                           FCanExecuteAction::CreateSP(this, &FMetaHumanCharacterEditorToolkit::CanRequestHighResolutionTextures));
-	
-	ToolkitCommands->MapAction(FMetaHumanCharacterEditorCommands::Get().DownloadHighResTextures8k,
-	                           FExecuteAction::CreateSP(this, &FMetaHumanCharacterEditorToolkit::RequestHighResolutionTextures, ERequestTextureResolution::Res8k),
-	                           FCanExecuteAction::CreateSP(this, &FMetaHumanCharacterEditorToolkit::CanRequestHighResolutionTextures));
-	
+	ToolkitCommands->MapAction(FMetaHumanCharacterEditorCommands::Get().DownloadTextureSources,
+							   FExecuteAction::CreateSP(this, &FMetaHumanCharacterEditorToolkit::RequestTextureSources),
+							   FCanExecuteAction::CreateSP(this, &FMetaHumanCharacterEditorToolkit::CanRequestTextureSources));
+
 	ToolkitCommands->MapAction(FMetaHumanCharacterEditorCommands::Get().AutoRigFaceJointsOnly,
-	                           FExecuteAction::CreateSP(this, &FMetaHumanCharacterEditorToolkit::AutoRigFace, UE::MetaHuman::ERigType::JointsOnly),
+	                           FExecuteAction::CreateSP(this, &FMetaHumanCharacterEditorToolkit::AutoRigFace, EMetaHumanRigType::JointsOnly),
 	                           FCanExecuteAction::CreateSP(this, &FMetaHumanCharacterEditorToolkit::CanAutoRigFace));
 	
 	ToolkitCommands->MapAction(FMetaHumanCharacterEditorCommands::Get().AutoRigFaceBlendShapes,
-	                           FExecuteAction::CreateSP(this, &FMetaHumanCharacterEditorToolkit::AutoRigFace, UE::MetaHuman::ERigType::JointsAndBlendshapes),
+	                           FExecuteAction::CreateSP(this, &FMetaHumanCharacterEditorToolkit::AutoRigFace, EMetaHumanRigType::JointsAndBlendShapes),
 	                           FCanExecuteAction::CreateSP(this, &FMetaHumanCharacterEditorToolkit::CanAutoRigFace));
 	
 	ToolkitCommands->MapAction(FMetaHumanCharacterEditorCommands::Get().RemoveFaceRig,
@@ -735,20 +744,19 @@ void FMetaHumanCharacterEditorToolkit::OnToolkitHostingFinished(const TSharedRef
 	ModeUILayer->OnToolkitHostingFinished(InToolkit);
 }
 
-bool FMetaHumanCharacterEditorToolkit::CanRequestHighResolutionTextures() const
+bool FMetaHumanCharacterEditorToolkit::CanRequestTextureSources() const
 {
-	UMetaHumanCharacterEditorSubsystem* MetaHumanCharacterSubsystem = GEditor->GetEditorSubsystem<UMetaHumanCharacterEditorSubsystem>();
-	check(MetaHumanCharacterSubsystem);
+	UMetaHumanCharacterEditorSubsystem* Subsystem = UMetaHumanCharacterEditorSubsystem::Get();
 
-	UMetaHumanCharacter* MetaHumanCharacter = Cast<UMetaHumanCharacterAssetEditor>(OwningAssetEditor)->GetObjectToEdit();
-	check(MetaHumanCharacter);
+	UMetaHumanCharacter* Character = Cast<UMetaHumanCharacterAssetEditor>(OwningAssetEditor)->GetObjectToEdit();
+	check(Character);
 
-	return MetaHumanCharacter->HasSynthesizedTextures() &&
-		!MetaHumanCharacterSubsystem->IsRequestingHighResolutionTextures(MetaHumanCharacter) &&
-		MetaHumanCharacterSubsystem->IsTextureSynthesisEnabled();
+	return Character->HasSynthesizedTextures() &&
+		!Subsystem->IsRequestingHighResolutionTextures(Character) &&
+		Subsystem->IsTextureSynthesisEnabled();
 }
 
-void FMetaHumanCharacterEditorToolkit::RequestHighResolutionTextures(ERequestTextureResolution InResolution)
+void FMetaHumanCharacterEditorToolkit::RequestTextureSources()
 {
 	if (HasActiveTool())
 	{
@@ -756,20 +764,47 @@ void FMetaHumanCharacterEditorToolkit::RequestHighResolutionTextures(ERequestTex
 		GetMetaHumanCharacterEditorMode()->GetToolManager()->DeactivateTool(EToolSide::Mouse, EToolShutdownType::Completed);
 	}
 
-	UMetaHumanCharacter* MetaHumanCharacter = Cast<UMetaHumanCharacterAssetEditor>(OwningAssetEditor)->GetObjectToEdit();
-	UMetaHumanCharacterEditorSubsystem* CharacterEditorSubsystem = GEditor->GetEditorSubsystem<UMetaHumanCharacterEditorSubsystem>();
-	CharacterEditorSubsystem->RequestHighResolutionTextures(MetaHumanCharacter, InResolution);
+	UMetaHumanCharacter* Character = Cast<UMetaHumanCharacterAssetEditor>(OwningAssetEditor)->GetObjectToEdit();
+	check(Character);
+
+	UMetaHumanCharacterEditorSubsystem::Get()->RequestTextureSources(Character,
+																	 FMetaHumanCharacterTextureRequestParams
+																	 {
+																		 .bReportProgress = true,
+																		 .bBlocking = false,
+																	 });
 }
 
 void FMetaHumanCharacterEditorToolkit::OnLightingStudioEnvironmentChanged(const EMetaHumanCharacterEnvironment NewStudioEnvironment)
 {
 	check(PreviewScene->GetWorld());
+
+	FRotator CurrentLightRigParentRotation = FRotator::ZeroRotator;
+	bool bHasCurrentLightRigRotation = false;
+
+	// Get the parent light rig rotation before changing the
+	// environment so we can restore it in the new level being loaded
+	for (FActorIterator It(PreviewScene->GetWorld()); It; ++It)
+	{
+		AActor* Actor = *It;
+
+		if (Actor->GetClass()->ImplementsInterface(UMetaHumanCharacterEnvironmentLightRig::StaticClass()))
+		{
+			if (AActor* ParentActor = Actor->GetAttachParentActor())
+			{
+				CurrentLightRigParentRotation = ParentActor->GetActorRotation();
+				bHasCurrentLightRigRotation = true;
+				break;
+			}
+		}
+	}
+
 	FString NewStudioEnvironmentName = StaticEnum<EMetaHumanCharacterEnvironment>()->GetAuthoredNameStringByValue(static_cast<uint8>(NewStudioEnvironment));
-	
+
 	for (ULevelStreaming* LevelStreaming : PreviewScene->GetWorld()->GetStreamingLevels())
 	{
 		// Skip post process levels
-		if(PostProcessLevels.Contains(LevelStreaming))
+		if (PostProcessLevels.Contains(LevelStreaming))
 		{
 			continue;
 		}
@@ -777,7 +812,7 @@ void FMetaHumanCharacterEditorToolkit::OnLightingStudioEnvironmentChanged(const 
 		const FSoftObjectPath StreamingLevelPath = LevelStreaming->GetWorldAsset().ToSoftObjectPath();
 		FString LightingScenarioName = StreamingLevelPath.GetAssetName();
 
-		if(NewStudioEnvironmentName == LightingScenarioName)
+		if (NewStudioEnvironmentName == LightingScenarioName)
 		{
 			LevelStreaming->SetShouldBeVisibleInEditor(true);
 		}
@@ -788,9 +823,111 @@ void FMetaHumanCharacterEditorToolkit::OnLightingStudioEnvironmentChanged(const 
 	}
 
 	PreviewScene->GetWorld()->FlushLevelStreaming(EFlushLevelStreamingType::Full);
-	
+
+	if (bHasCurrentLightRigRotation)
+	{
+		// Restore the parent light rig rotation from the previous level
+		for (FActorIterator It(PreviewScene->GetWorld()); It; ++It)
+		{
+			AActor* Actor = *It;
+
+			if (Actor->GetClass()->ImplementsInterface(UMetaHumanCharacterEnvironmentLightRig::StaticClass()))
+			{
+				if (AActor* ParentActor = Actor->GetAttachParentActor())
+				{
+					ParentActor->SetActorRotation(CurrentLightRigParentRotation);
+					break;
+				}
+			}
+		}
+	}
+
 	UMetaHumanCharacter* MetaHumanCharacter = Cast<UMetaHumanCharacterAssetEditor>(OwningAssetEditor)->GetObjectToEdit();
 	OnLightRotationChanged(MetaHumanCharacter->ViewportSettings.LightRotation);
+}
+
+void FMetaHumanCharacterEditorToolkit::OnEnvironmentChanged()
+{
+	check(PreviewScene->GetWorld());
+	FMetaHumanCharacterViewportSettings CharacterViewportSettings = Cast<UMetaHumanCharacterAssetEditor>(OwningAssetEditor)->GetObjectToEdit()->ViewportSettings;
+	FString NewStudioEnvironmentName = StaticEnum<EMetaHumanCharacterEnvironment>()->GetAuthoredNameStringByValue(static_cast<uint8>(CharacterViewportSettings.CharacterEnvironment));
+
+	if (CharacterViewportSettings.bUseCustomEnvironment && CharacterViewportSettings.CustomEnvironment.IsValid())
+	{
+		bool bLoaded = false;
+		const FString OptionalOverrideName;
+		const bool bLoadAsTempPackage = true;
+		TSubclassOf<ULevelStreamingDynamic> OptionalStreamingClass;
+
+		bool bLevelAlreadyLoaded = false;
+
+		// Check if the level is already loaded in memory
+		for (ULevelStreaming* LevelStreaming : PreviewScene->GetWorld()->GetStreamingLevels())
+		{
+			const FSoftObjectPath StreamingLevelPath = LevelStreaming->GetWorldAsset().ToSoftObjectPath();
+			// Unload all levels including post process ones
+			LevelStreaming->SetShouldBeVisibleInEditor(false);
+
+			if (StreamingLevelPath.GetAssetName() == CharacterViewportSettings.CustomEnvironment.GetAssetName())
+			{
+				LevelStreaming->SetShouldBeVisibleInEditor(true);
+				bLevelAlreadyLoaded = true;
+			}
+		}
+
+		if (!bLevelAlreadyLoaded)
+		{
+			ULevelStreamingDynamic* StreamingLevel = ULevelStreamingDynamic::LoadLevelInstanceBySoftObjectPtr(PreviewScene->GetWorld(),
+				TSoftObjectPtr<UWorld>(CharacterViewportSettings.CustomEnvironment),
+				FTransform::Identity,
+				bLoaded,
+				OptionalOverrideName,
+				OptionalStreamingClass,
+				bLoadAsTempPackage);
+			check(bLoaded);
+			check(StreamingLevel);
+
+			if (StreamingLevel)
+			{
+				StreamingLevel->SetShouldBeVisibleInEditor(true);
+			}
+			else
+			{
+				UE_LOGFMT(LogMetaHumanCharacterEditor, Error, "Failed to add custom lighting scenario.");
+			}
+		}
+
+		PreviewScene->GetWorld()->FlushLevelStreaming(EFlushLevelStreamingType::Full);
+	}
+	else
+	{
+		PostProcessLevels[0]->SetShouldBeVisibleInEditor(true);
+		PostProcessLevels[1]->SetShouldBeVisibleInEditor(CharacterViewportSettings.bTonemapperEnabled);
+
+
+		for (ULevelStreaming* LevelStreaming : PreviewScene->GetWorld()->GetStreamingLevels())
+		{
+			// Skip post process levels
+			if (PostProcessLevels.Contains(LevelStreaming))
+			{
+				continue;
+			}
+
+			const FSoftObjectPath StreamingLevelPath = LevelStreaming->GetWorldAsset().ToSoftObjectPath();
+			FString LightingScenarioName = StreamingLevelPath.GetAssetName();
+
+			if (NewStudioEnvironmentName == LightingScenarioName)
+			{
+				LevelStreaming->SetShouldBeVisibleInEditor(true);
+			}
+			else
+			{
+				LevelStreaming->SetShouldBeVisibleInEditor(false);
+			}
+		}
+	}
+
+	PreviewScene->GetWorld()->FlushLevelStreaming(EFlushLevelStreamingType::Full);
 }
 
 void FMetaHumanCharacterEditorToolkit::OnLightRotationChanged(float InRotation)
@@ -826,9 +963,9 @@ void FMetaHumanCharacterEditorToolkit::OnTonemapperEnvironmentChanged(const bool
 {
 	check(PreviewScene->GetWorld());
 
-	if(InTonemapperEnabled)
+	if (InTonemapperEnabled)
 	{
-		for(ULevelStreaming* Level : PostProcessLevels)
+		for (ULevelStreaming* Level : PostProcessLevels)
 		{
 			Level->SetShouldBeVisibleInEditor(true);
 		}
@@ -852,6 +989,83 @@ bool FMetaHumanCharacterEditorToolkit::HasActiveTool() const
 	return GetMetaHumanCharacterEditorMode()->GetInteractiveToolsContext()->HasActiveTool();
 }
 
+FText FMetaHumanCharacterEditorToolkit::GetDownloadTextureSourcesLabel() const
+{
+	const TSharedPtr<FUICommandInfo> DownloadTexturesCommand = FMetaHumanCharacterEditorCommands::Get().DownloadTextureSources;
+
+	if (UMetaHumanCharacter* Character = Cast<UMetaHumanCharacterAssetEditor>(OwningAssetEditor)->GetObjectToEdit())
+	{
+		if (Character->NeedsToDownloadTextureSources())
+		{
+			return FText::Format(INVTEXT("{0} *"), DownloadTexturesCommand->GetLabel());
+		}
+	}
+
+	return DownloadTexturesCommand->GetLabel();
+}
+
+FText FMetaHumanCharacterEditorToolkit::GetDownloadTextureSourcesTooltip() const
+{
+	const TSharedPtr<FUICommandInfo> DownloadTexturesCommand = FMetaHumanCharacterEditorCommands::Get().DownloadTextureSources;
+
+	if (UMetaHumanCharacter* Character = Cast<UMetaHumanCharacterAssetEditor>(OwningAssetEditor)->GetObjectToEdit())
+	{
+		const FMetaHumanCharacterTextureSourceResolutions& Resolutions = Character->SkinSettings.DesiredTextureSourcesResolutions;
+
+		auto GetCurrentRes = [](const FInt32Point& Res) 
+		{
+			return Res.X / 1024;
+		};
+
+		const FInt32Point FaceAlbedoResolution = Character->GetSynthesizedFaceTexturesResolution(EFaceTextureType::Basecolor);
+		const FInt32Point FaceNormalResolution = Character->GetSynthesizedFaceTexturesResolution(EFaceTextureType::Normal);
+		const FInt32Point FaceCavityResolution = Character->GetSynthesizedFaceTexturesResolution(EFaceTextureType::Cavity);
+		const FInt32Point FaceAnimMapsResolutions = Character->GetSynthesizedFaceTexturesResolution(EFaceTextureType::Basecolor_Animated_CM1);
+
+		const FInt32Point BodyAlbedoResolution = Character->GetSynthesizedBodyTexturesResolution(EBodyTextureType::Body_Basecolor);
+		const FInt32Point BodyNormalResolution = Character->GetSynthesizedBodyTexturesResolution(EBodyTextureType::Body_Normal);
+		const FInt32Point BodyCavityResolution = Character->GetSynthesizedBodyTexturesResolution(EBodyTextureType::Body_Cavity);
+		const FInt32Point BodyMasksResolution = Character->GetSynthesizedBodyTexturesResolution(EBodyTextureType::Body_Underwear_Mask);
+
+		FText Tooltip = FText::FormatNamed(LOCTEXT("DownloadTextureSourcesTooltip",
+										   "{Description} \n\n"
+										   "The resolutions of each texture can be defined in the Skin tool under the \n"
+										   "Materials group and are currently set as the following:\n\n"
+										   "Face \n"
+										   "\t Albedo: {FaceAlbedoDesired} (Current: {FaceAlbedoCurrent}k) \n"
+										   "\t Normal: {FaceNormalDesired} (Current: {FaceNormalCurrent}k) \n"
+										   "\t Cavity: {FaceCavityDesired} (Current: {FaceCavityCurrent}k) \n"
+										   "\t Anim. Maps : {FaceAnimMapsDesired} (Current: {FaceAnimMapsCurrent}k) \n\n"
+										   "Body \n"
+										   "\t Albedo: {BodyAlbedoDesired} (Current: {BodyAlbedoCurrent}k) \n"
+										   "\t Normal: {BodyNormalDesired} (Current: {BodyNormalCurrent}k) \n"
+										   "\t Cavity: {BodyCavityDesired} (Current: {BodyCavityCurrent}k) \n"
+										   "\t Masks: {BodyMasksDesired} (Current: {BodyMasksCurrent}k)"),
+										   TEXT("Description"), DownloadTexturesCommand->GetDescription(),
+										   TEXT("FaceAlbedoDesired"), UEnum::GetDisplayValueAsText(Resolutions.FaceAlbedo),
+										   TEXT("FaceAlbedoCurrent"), GetCurrentRes(FaceAlbedoResolution),
+										   TEXT("FaceNormalDesired"), UEnum::GetDisplayValueAsText(Resolutions.FaceNormal),
+										   TEXT("FaceNormalCurrent"), GetCurrentRes(FaceNormalResolution),
+										   TEXT("FaceCavityDesired"), UEnum::GetDisplayValueAsText(Resolutions.FaceCavity),
+										   TEXT("FaceCavityCurrent"), GetCurrentRes(FaceCavityResolution),
+										   TEXT("FaceAnimMapsDesired"), UEnum::GetDisplayValueAsText(Resolutions.FaceAnimatedMaps),
+										   TEXT("FaceAnimMapsCurrent"), GetCurrentRes(FaceAnimMapsResolutions),
+										   TEXT("BodyAlbedoDesired"), UEnum::GetDisplayValueAsText(Resolutions.BodyAlbedo),
+										   TEXT("BodyAlbedoCurrent"), GetCurrentRes(BodyAlbedoResolution),
+										   TEXT("BodyNormalDesired"), UEnum::GetDisplayValueAsText(Resolutions.BodyNormal),
+										   TEXT("BodyNormalCurrent"), GetCurrentRes(BodyNormalResolution),
+										   TEXT("BodyCavityDesired"), UEnum::GetDisplayValueAsText(Resolutions.BodyCavity),
+										   TEXT("BodyCavityCurrent"), GetCurrentRes(BodyCavityResolution),
+										   TEXT("BodyMasksDesired"), UEnum::GetDisplayValueAsText(Resolutions.BodyMasks),
+										   TEXT("BodyMasksCurrent"), GetCurrentRes(BodyMasksResolution));
+
+		return Tooltip;
+	}
+
+	
+	return DownloadTexturesCommand->GetDescription();
+}
+
 bool FMetaHumanCharacterEditorToolkit::CanRemoveFaceRig() const
 {
 	UMetaHumanCharacter* MetaHumanCharacter = Cast<UMetaHumanCharacterAssetEditor>(OwningAssetEditor)->GetObjectToEdit();
@@ -873,13 +1087,23 @@ void FMetaHumanCharacterEditorToolkit::RemoveFaceRig()
 
 		TArray<uint8> DNABuffer = MetaHumanCharacter->GetFaceDNABuffer();
 		TSharedRef<FMetaHumanCharacterIdentity::FState> OriginalFaceState = MetaHumanCharacterSubsystem->CopyFaceState(MetaHumanCharacter);
+		TArray<uint8> BodyDNABuffer = MetaHumanCharacter->GetBodyDNABuffer();
+		TSharedRef<FMetaHumanCharacterBodyIdentity::FState> OriginalBodyState = MetaHumanCharacterSubsystem->CopyBodyState(MetaHumanCharacter);
+
+		// If not a fixed body, remove body rig
+		if (!MetaHumanCharacter->bFixedBodyType && MetaHumanCharacter->HasBodyDNA())
+		{
+			MetaHumanCharacterSubsystem->RemoveBodyRig(MetaHumanCharacter);
+		}
 
 		// remove the rig
 		MetaHumanCharacterSubsystem->RemoveFaceRig(MetaHumanCharacter);
 
-		TUniquePtr<FRemoveFaceRigCommandChange> Change = MakeUnique<FRemoveFaceRigCommandChange>(
+		TUniquePtr<FRemoveRigCommandChange> Change = MakeUnique<FRemoveRigCommandChange>(
 			DNABuffer,
 			OriginalFaceState,
+			BodyDNABuffer,
+			OriginalBodyState,
 			MetaHumanCharacter);
 
 		if (GUndo != nullptr)
@@ -907,13 +1131,13 @@ bool FMetaHumanCharacterEditorToolkit::CanAutoRigFace() const
 }
 
 
-void FMetaHumanCharacterEditorToolkit::AutoRigFace(const UE::MetaHuman::ERigType InRigType)
+void FMetaHumanCharacterEditorToolkit::AutoRigFace(EMetaHumanRigType InRigType)
 {
 	UMetaHumanCharacter* MetaHumanCharacter = Cast<UMetaHumanCharacterAssetEditor>(OwningAssetEditor)->GetObjectToEdit();
 	check(MetaHumanCharacter);
 	check(MetaHumanCharacter->IsCharacterValid());
 
-	if (InRigType == UE::MetaHuman::ERigType::JointsAndBlendshapes)
+	if (InRigType == EMetaHumanRigType::JointsAndBlendShapes)
 	{
 		FPlatformMemoryStats MemoryStats = FPlatformMemory::GetStats();
 		constexpr uint64 GB = 1024 * 1024 * 1024;
@@ -938,7 +1162,13 @@ void FMetaHumanCharacterEditorToolkit::AutoRigFace(const UE::MetaHuman::ERigType
 		}
 	}
 
-	UMetaHumanCharacterEditorSubsystem::Get()->AutoRigFace(MetaHumanCharacter, InRigType);
+	UMetaHumanCharacterEditorSubsystem::Get()->RequestAutoRigging(MetaHumanCharacter,
+																  FMetaHumanCharacterAutoRiggingRequestParams
+																  {
+																	  .RigType = InRigType,
+																	  .bReportProgress = true,
+																	  .bBlocking = false,
+																  });
 }
 
 bool FMetaHumanCharacterEditorToolkit::CanExportCombinedSkelMesh() const
@@ -954,6 +1184,8 @@ bool FMetaHumanCharacterEditorToolkit::CanExportCombinedSkelMesh() const
 
 void FMetaHumanCharacterEditorToolkit::ExportCombinedSkelMesh()
 {
+	GetMetaHumanCharacterEditorMode()->RestartCurrentlyActiveTool();
+	
 	TNotNull<UMetaHumanCharacter*> MetaHumanCharacter = CastChecked<UMetaHumanCharacterAssetEditor>(OwningAssetEditor)->GetObjectToEdit();
 	
 	FSaveAssetDialogConfig SaveAssetDialogConfig;
@@ -1018,6 +1250,8 @@ void FMetaHumanCharacterEditorToolkit::ExportFaceSkelMesh()
 
 void FMetaHumanCharacterEditorToolkit::ExportBodySkelMesh()
 {
+	GetMetaHumanCharacterEditorMode()->RestartCurrentlyActiveTool();
+	
 	TNotNull<UMetaHumanCharacter*> MetaHumanCharacter = CastChecked<UMetaHumanCharacterAssetEditor>(OwningAssetEditor)->GetObjectToEdit();
 	check(MetaHumanCharacter->IsCharacterValid());
 
@@ -1041,6 +1275,8 @@ void FMetaHumanCharacterEditorToolkit::SaveFaceState()
 
 void FMetaHumanCharacterEditorToolkit::SaveBodyState()
 {
+	GetMetaHumanCharacterEditorMode()->RestartCurrentlyActiveTool();
+	
 	TNotNull<UMetaHumanCharacter*> MetaHumanCharacter = CastChecked<UMetaHumanCharacterAssetEditor>(OwningAssetEditor)->GetObjectToEdit();
 	check(MetaHumanCharacter->IsCharacterValid());
 
@@ -1062,8 +1298,8 @@ void FMetaHumanCharacterEditorToolkit::SaveFaceDNA()
 		const FString DialogTitle = LOCTEXT("SaveFaceDNADialogTitle", "Save Face DNA file").ToString();
 		const FString DefaultPath = TEXT("");
 		const FString DefaultFile = TEXT("face.dna");
-		const FString FileTypes = TEXT("*.dna");
-		if (DesktopPlatform->SaveFileDialog(ParentWindowHandle, DialogTitle, DefaultFile, DefaultPath, FileTypes, EFileDialogFlags::None, DNAFilenames))
+		const FString FileTypes = TEXT("DNA file (*.dna)|*.dna");
+		if (DesktopPlatform->SaveFileDialog(ParentWindowHandle, DialogTitle, DefaultPath, DefaultFile, FileTypes, EFileDialogFlags::None, DNAFilenames))
 		{
 			if (DNAFilenames.Num() == 1)
 			{
@@ -1108,9 +1344,9 @@ void FMetaHumanCharacterEditorToolkit::SaveFaceStateToDNA()
 			const FString DialogTitle = LOCTEXT("SaveFaceStateToDNADialogTitle", "Save Face State to DNA file").ToString();
 			const FString DefaultPath = TEXT("");
 			const FString DefaultFile = TEXT("face_state.dna");
-			const FString FileTypes = TEXT("*.dna");
+			const FString FileTypes = TEXT("DNA file (*.dna)|*.dna");
 			TArray<FString> DNAFilenames;
-			if (DesktopPlatform->SaveFileDialog(ParentWindowHandle, DialogTitle, DefaultFile, DefaultPath, FileTypes, EFileDialogFlags::None, DNAFilenames))
+			if (DesktopPlatform->SaveFileDialog(ParentWindowHandle, DialogTitle, DefaultPath, DefaultFile, FileTypes, EFileDialogFlags::None, DNAFilenames))
 			{
 				if (DNAFilenames.Num() == 1)
 				{
@@ -1155,6 +1391,8 @@ void FMetaHumanCharacterEditorToolkit::DumpFaceStateDataForAR()
 
 void FMetaHumanCharacterEditorToolkit::SaveBodyDNA()
 {
+	GetMetaHumanCharacterEditorMode()->RestartCurrentlyActiveTool();
+	
 	TNotNull<UMetaHumanCharacter*> MetaHumanCharacter = CastChecked<UMetaHumanCharacterAssetEditor>(OwningAssetEditor)->GetObjectToEdit();
 	check(MetaHumanCharacter->IsCharacterValid());
 	TNotNull<UMetaHumanCharacterEditorSubsystem*> MetaHumanCharacterSubsystem = GEditor->GetEditorSubsystem<UMetaHumanCharacterEditorSubsystem>();
@@ -1173,8 +1411,8 @@ void FMetaHumanCharacterEditorToolkit::SaveBodyDNA()
 		const FString DialogTitle = LOCTEXT("SaveBodyDNADialogTitle", "Save Body DNA file").ToString();
 		const FString DefaultPath = TEXT("");
 		const FString DefaultFile = TEXT("body.dna");
-		const FString FileTypes = TEXT("*.dna");
-		if (DesktopPlatform->SaveFileDialog(ParentWindowHandle, DialogTitle, DefaultFile, DefaultPath, FileTypes, EFileDialogFlags::None, DNAFilenames))
+		const FString FileTypes = TEXT("DNA file (*.dna)|*.dna");
+		if (DesktopPlatform->SaveFileDialog(ParentWindowHandle, DialogTitle, DefaultPath, DefaultFile, FileTypes, EFileDialogFlags::None, DNAFilenames))
 		{
 			if (DNAFilenames.Num() == 1)
 			{
@@ -1289,7 +1527,10 @@ TSharedRef<SDockTab> FMetaHumanCharacterEditorToolkit::SpawnTab_PreviewSceneDeta
 {
 	if(!PreviewSettingsWidget.IsValid())
 	{
-		InitPreviewSceneDetails();
+		GetPreviewSceneDescription();
+
+		SAssignNew(PreviewSettingsWidget, SMetaHumanCharacterEditorPreviewSettingsView)
+			.SettingsObject(PreviewSceneDescription.Get());
 	}
 
 	return SNew(SDockTab)
@@ -1301,15 +1542,20 @@ TSharedRef<SDockTab> FMetaHumanCharacterEditorToolkit::SpawnTab_PreviewSceneDeta
 		];
 }
 
+UMetaHumanCharacterEditorPreviewSceneDescription* FMetaHumanCharacterEditorToolkit::GetPreviewSceneDescription()
+{
+	return PreviewSceneDescription.Get();
+}
+
 void FMetaHumanCharacterEditorToolkit::InitPreviewSceneDetails()
 {
 	TNotNull<UMetaHumanCharacterEditorSubsystem*> MetaHumanCharacterSubsystem = UMetaHumanCharacterEditorSubsystem::Get();
 	TNotNull<UMetaHumanCharacter*> MetaHumanCharacter = CastChecked<UMetaHumanCharacterAssetEditor>(OwningAssetEditor)->GetObjectToEdit();
 	AMetaHumanInvisibleDrivingActor* DrivingActor = MetaHumanCharacterSubsystem->GetInvisibleDrivingActor(MetaHumanCharacter);
 
-	UMetaHumanCharacterEditorPreviewSceneDescription* SceneDescription = NewObject<UMetaHumanCharacterEditorPreviewSceneDescription>(MetaHumanCharacter);
+	PreviewSceneDescription = TStrongObjectPtr(NewObject<UMetaHumanCharacterEditorPreviewSceneDescription>(MetaHumanCharacter));
 	
-	SceneDescription->OnAnimationControllerChanged.BindLambda([DrivingActor](EMetaHumanCharacterAnimationController AnimationController, UAnimSequence* FaceAnimSequence, UAnimSequence* BodyAnimSequence)
+	PreviewSceneDescription->OnAnimationControllerChanged.BindLambda([DrivingActor](EMetaHumanCharacterAnimationController AnimationController, UAnimSequence* FaceAnimSequence, UAnimSequence* BodyAnimSequence)
 		{
 			switch (AnimationController)
 			{
@@ -1332,69 +1578,66 @@ void FMetaHumanCharacterEditorToolkit::InitPreviewSceneDetails()
 			}
 		});
 
-	SceneDescription->OnAnimationChanged.BindLambda([DrivingActor](UAnimSequence* FaceAnimSequence, UAnimSequence* BodyAnimSequence)
+	PreviewSceneDescription->OnAnimationChanged.BindLambda([DrivingActor](UAnimSequence* FaceAnimSequence, UAnimSequence* BodyAnimSequence)
 	{
 			DrivingActor->SetAnimation(FaceAnimSequence, BodyAnimSequence);
 	});
 
-	SceneDescription->OnPlayRateChanged.BindLambda([DrivingActor](float NewPlayRate)
+	PreviewSceneDescription->OnPlayRateChanged.BindLambda([DrivingActor](float NewPlayRate)
 	{
 			DrivingActor->SetAnimationPlayRate(NewPlayRate);
 	});
 
-	SceneDescription->OnLiveLinkSubjectChanged.BindLambda([DrivingActor](FLiveLinkSubjectName LiveLinkSubjectName)
+	PreviewSceneDescription->OnLiveLinkSubjectChanged.BindLambda([DrivingActor](FLiveLinkSubjectName LiveLinkSubjectName)
 		{
 			DrivingActor->SetLiveLinkSubjectNameChanged(LiveLinkSubjectName);
 		});
 
-	SceneDescription->OnPreviewModeChanged.BindLambda([MetaHumanCharacter, MetaHumanCharacterSubsystem](EMetaHumanCharacterSkinPreviewMaterial InPreviewMaterial)
+	PreviewSceneDescription->OnPreviewModeChanged.BindLambda([MetaHumanCharacter, MetaHumanCharacterSubsystem](EMetaHumanCharacterSkinPreviewMaterial InPreviewMaterial)
 		{
 			MetaHumanCharacterSubsystem->UpdateCharacterPreviewMaterial(MetaHumanCharacter, InPreviewMaterial);
 		});
 
 	// Initialize Animation on Editor start
-	SceneDescription->BodyAnimationType = EMetaHumanAnimationType::TemplateAnimation;
-	SceneDescription->FaceAnimationType = EMetaHumanAnimationType::TemplateAnimation;
-	SceneDescription->PlayRate = 1.f;
+	PreviewSceneDescription->BodyAnimationType = EMetaHumanAnimationType::TemplateAnimation;
+	PreviewSceneDescription->FaceAnimationType = EMetaHumanAnimationType::TemplateAnimation;
+	PreviewSceneDescription->PlayRate = 1.f;
 
 	if (MetaHumanCharacterSubsystem->GetRiggingState(MetaHumanCharacter) != EMetaHumanCharacterRigState::Rigged)
 	{
-		SceneDescription->bAnimationControllerEnabled = false;
-		SceneDescription->AnimationController = EMetaHumanCharacterAnimationController::None;
+		PreviewSceneDescription->bAnimationControllerEnabled = false;
+		PreviewSceneDescription->AnimationController = EMetaHumanCharacterAnimationController::None;
 	}
 
-	MetaHumanCharacterSubsystem->OnRiggingStateChanged.AddUObject(SceneDescription, &UMetaHumanCharacterEditorPreviewSceneDescription::OnRiggingStateChanged);
+	MetaHumanCharacter->OnAnimationReinitialized.AddUObject(PreviewSceneDescription.Get(), &UMetaHumanCharacterEditorPreviewSceneDescription::OnRiggingStateChanged, MetaHumanCharacter);
 
 	// Iterate through all data table assets specified in the settings and add their animations to the list of available template animations.
 	if (const UMetaHumanCharacterEditorSettings* Settings = GetDefault<UMetaHumanCharacterEditorSettings>())
 	{
 		for (const FSoftObjectPath& ObjectPath : Settings->TemplateAnimationDataTableAssets)
 		{
-			SceneDescription->AddTemplateAnimationsFromDataTable(ObjectPath);
+			PreviewSceneDescription->AddTemplateAnimationsFromDataTable(ObjectPath);
 		}
 	}
 
 	// Use the default template animation on editor startup.
-	SceneDescription->BodyTemplateAnimation = SceneDescription->DefaultBodyTemplateAnimationName;
-	SceneDescription->FaceTemplateAnimation = SceneDescription->DefaultFaceTemplateAnimationName;
+	PreviewSceneDescription->BodyTemplateAnimation = PreviewSceneDescription->DefaultBodyTemplateAnimationName;
+	PreviewSceneDescription->FaceTemplateAnimation = PreviewSceneDescription->DefaultFaceTemplateAnimationName;
 
-	UAnimSequence* DefaultBodyTemplateAnimation = SceneDescription->GetTemplateAnimation(false, SceneDescription->BodyTemplateAnimation);
-	UAnimSequence* DefaultFaceTemplateAnimation = SceneDescription->GetTemplateAnimation(true, SceneDescription->FaceTemplateAnimation);
+	UAnimSequence* DefaultBodyTemplateAnimation = PreviewSceneDescription->GetTemplateAnimation(false, PreviewSceneDescription->BodyTemplateAnimation);
+	UAnimSequence* DefaultFaceTemplateAnimation = PreviewSceneDescription->GetTemplateAnimation(true, PreviewSceneDescription->FaceTemplateAnimation);
 	DrivingActor->SetAnimation(DefaultFaceTemplateAnimation, DefaultBodyTemplateAnimation);
 
-	SceneDescription->OnGroomHiddenChanged.BindLambda([this](EMetaHumanPreviewAssemblyVisibility InValue)
+	PreviewSceneDescription->OnGroomHiddenChanged.BindLambda([this](EMetaHumanPreviewAssemblyVisibility InValue)
 	{
 		PreviewActor->SetHairVisibilityState(InValue == EMetaHumanPreviewAssemblyVisibility::Hidden ? EMetaHumanHairVisibilityState::Hidden : EMetaHumanHairVisibilityState::Shown);		
 	});
 
-	SceneDescription->OnClothingHiddenChanged.BindLambda([MetaHumanCharacter, MetaHumanCharacterSubsystem](EMetaHumanPreviewAssemblyVisibility InValue)
+	PreviewSceneDescription->OnClothingHiddenChanged.BindLambda([MetaHumanCharacter, MetaHumanCharacterSubsystem](EMetaHumanPreviewAssemblyVisibility InValue)
 	{
 		EMetaHumanClothingVisibilityState ClothingVisibilityState = InValue == EMetaHumanPreviewAssemblyVisibility::Hidden ? EMetaHumanClothingVisibilityState::Hidden : EMetaHumanClothingVisibilityState::Shown;
 		MetaHumanCharacterSubsystem->SetClothingVisibilityState(MetaHumanCharacter, ClothingVisibilityState, true);
 	});
-
-	SAssignNew(PreviewSettingsWidget, SMetaHumanCharacterEditorPreviewSettingsView)
-			.SettingsObject(SceneDescription);
 }
 
 ULevelStreaming* FMetaHumanCharacterEditorToolkit::LoadLevelInWorld(const FSoftObjectPath& LevelPath)
@@ -1427,8 +1670,6 @@ ULevelStreaming* FMetaHumanCharacterEditorToolkit::LoadLevelInWorld(const FSoftO
 		return nullptr;
 	}
 
-	NewLevel->SetLightingScenario(true);
-
 	return StreamingLevel;
 }
 
@@ -1437,10 +1678,11 @@ void FMetaHumanCharacterEditorToolkit::LoadLightingScenariosInWorld(const TArray
 {
 	for(const FSoftObjectPath& LightingScenarioPath: LevelPaths)
 	{
-		LoadLevelInWorld(LightingScenarioPath);
+		ULevelStreaming* LoadedLightingScenario = LoadLevelInWorld(LightingScenarioPath);
+		LoadedLightingScenario->GetLoadedLevel()->SetLightingScenario(true);
 	}
 
-	OnLightingStudioEnvironmentChanged(PreviewActor->GetCharacter()->ViewportSettings.CharacterEnvironment);
+	OnEnvironmentChanged();
 }
 
 void FMetaHumanCharacterEditorToolkit::LoadPostProcessScenariosInWorld(const FSoftObjectPath& BaseLevelPath, const FSoftObjectPath& TonemapperLevelPath)
@@ -1450,10 +1692,12 @@ void FMetaHumanCharacterEditorToolkit::LoadPostProcessScenariosInWorld(const FSo
 	// Order of adding here is important!
 	ULevelStreaming* BaseLevel = LoadLevelInWorld(BaseLevelPath);
 	BaseLevel->SetShouldBeVisibleInEditor(true);
+	BaseLevel->GetLoadedLevel()->SetLightingScenario(false);
 	PostProcessLevels.Add(BaseLevel);
 	
 	ULevelStreaming* TonemapperLevel = LoadLevelInWorld(TonemapperLevelPath);
 	TonemapperLevel->SetShouldBeVisibleInEditor(bIsTonemapperEnabled);
+	TonemapperLevel->GetLoadedLevel()->SetLightingScenario(false);
 	PostProcessLevels.Add(TonemapperLevel);
 }
 
@@ -1461,6 +1705,15 @@ void FMetaHumanCharacterEditorToolkit::RefreshPreview()
 {
 	UMetaHumanCharacter* MetaHumanCharacter = CastChecked<UMetaHumanCharacterAssetEditor>(OwningAssetEditor)->GetObjectToEdit();
 	check(MetaHumanCharacter);
+
+	// Start a validation report in case there are invalid items in the collection
+	UMetaHumanCharacterValidationContext::FBeginReportParams ReportParams;
+	ReportParams.ObjectToValidate = MetaHumanCharacter;
+	
+	UMetaHumanCharacterValidationContext::FScopedReport ScopedValidationReport{ ReportParams };
+
+	MetaHumanCharacter->GetMutableInternalCollection()->GetMutablePipeline()->GetMutableEditorPipeline()->SetValidationContext(ScopedValidationReport.Context.Get());
+
 	UMetaHumanCharacterEditorSubsystem::Get()->RunCharacterEditorPipelineForPreview(MetaHumanCharacter);
 }
 

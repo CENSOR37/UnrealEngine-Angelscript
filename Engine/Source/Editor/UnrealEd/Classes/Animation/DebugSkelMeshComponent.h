@@ -10,6 +10,7 @@
 #include "Components/SkeletalMeshComponent.h"
 #include "Delegates/DelegateCombinations.h"
 #include "SkeletalMeshSceneProxy.h"
+#include "NaniteSceneProxy.h"
 #include "DebugSkelMeshComponent.generated.h"
 
 class Error;
@@ -127,25 +128,26 @@ public:
 };
 
 /**
-* A skeletal mesh component scene proxy with additional debugging options.
-*/
-class FDebugSkelMeshSceneProxy : public FSkeletalMeshSceneProxy
+ * Data and interface common to both Nanite and non-Nanite scene proxies
+ */
+class FDebugSkelMeshSceneProxyCommon
 {
 public:
-	SIZE_T GetTypeHash() const override;
+	void GetDynamicMeshElements(const FPrimitiveSceneProxy* SceneProxy, const FSkeletalMeshObject* MeshObject, const TArray<const FSceneView*>& Views, const FSceneViewFamily& ViewFamily, uint32 VisibilityMap, FMeshElementCollector& Collector) const;
 
-	/**
-	* Constructor.
-	* @param	Component - skeletal mesh primitive being added
-	*/
+	FDebugSkelMeshDynamicData* DynamicData = nullptr;
+};
+
+/**
+* A skeletal mesh component scene proxy with additional debugging options.
+*/
+class FDebugSkelMeshSceneProxy : public FSkeletalMeshSceneProxy, public FDebugSkelMeshSceneProxyCommon
+{
+public:
 	FDebugSkelMeshSceneProxy(const UDebugSkelMeshComponent* InComponent, FSkeletalMeshRenderData* InSkelMeshRenderData, FLinearColor InWireframeOverlayColor = FLinearColor::White);
-
-	virtual ~FDebugSkelMeshSceneProxy()
-	{}
-
+	virtual ~FDebugSkelMeshSceneProxy()	{}
 	virtual void GetDynamicMeshElements(const TArray<const FSceneView*>& Views, const FSceneViewFamily& ViewFamily, uint32 VisibilityMap, FMeshElementCollector& Collector) const override;
-
-	FDebugSkelMeshDynamicData* DynamicData;
+	SIZE_T GetTypeHash() const override;
 
 	SIZE_T GetAllocatedSize() const
 	{
@@ -156,10 +158,25 @@ public:
 	{
 		return sizeof(*this) + GetAllocatedSize();
 	}
+};
 
-private:
+class FDebugSkelMeshSceneProxyNanite : public Nanite::FSkinnedSceneProxy, public FDebugSkelMeshSceneProxyCommon
+{
+public:
+	FDebugSkelMeshSceneProxyNanite(const Nanite::FMaterialAudit& Materials, const UDebugSkelMeshComponent* InComponent, FSkeletalMeshRenderData* InSkelMeshRenderData, FLinearColor InWireframeOverlayColor = FLinearColor::White);
+	virtual ~FDebugSkelMeshSceneProxyNanite()	{}
+	virtual void GetDynamicMeshElements(const TArray<const FSceneView*>& Views, const FSceneViewFamily& ViewFamily, uint32 VisibilityMap, FMeshElementCollector& Collector) const override;
+	SIZE_T GetTypeHash() const override;
 
-	bool bSelectable;
+	SIZE_T GetAllocatedSize() const
+	{
+		return Nanite::FSkinnedSceneProxy::GetAllocatedSize();
+	}
+
+	virtual uint32 GetMemoryFootprint() const override
+	{
+		return sizeof(*this) + GetAllocatedSize();
+	}
 };
 
 /** Generic modes used to render debug skeletons depending on editor-specific context */
@@ -266,10 +283,6 @@ class UDebugSkelMeshComponent : public USkeletalMeshComponent
 
 	UPROPERTY(transient)
 	FLinearColor WireframeMeshOverlayColor;
-
-	UE_DEPRECATED(5.0, "This variable is no longer used. Use ProcessRootMotionMode instead.")
-	UPROPERTY()
-	uint32 bPreviewRootMotion_DEPRECATED : 1;
 
 	/** Requested Process root motion mode, ProcessRootMotionMode gets set based on requested mode and what is supported. */
 	UPROPERTY(transient)
@@ -478,14 +491,6 @@ class UDebugSkelMeshComponent : public USkeletalMeshComponent
 	/** Sets the flag used to determine whether or not the current active cloth sim mesh should be rendered */
 	UNREALED_API void SetShowClothProperty(bool bState);
 
-	/** Get whether we should be previewing root motion */
-	UE_DEPRECATED(5.0, "Please use IsProcessingRootMotion or GetProcessRootMotionMode")
-	bool GetPreviewRootMotion() const { return IsProcessingRootMotion(); }
-
-	/** Set whether we should be previewing root motion. Note: disabling root motion preview resets transform. */
-	UE_DEPRECATED(5.0, "Please use SetProcessRootMotionMode")
-	void SetPreviewRootMotion(bool bInPreviewRootMotion) { SetProcessRootMotionMode(bInPreviewRootMotion ? EProcessRootMotionMode::Loop : EProcessRootMotionMode::Ignore); }
-
 	/** Whether we are processing root motion or not */
 	UNREALED_API bool IsProcessingRootMotion() const;
 
@@ -499,9 +504,9 @@ class UDebugSkelMeshComponent : public USkeletalMeshComponent
 	UNREALED_API void SetProcessRootMotionMode(EProcessRootMotionMode Mode);
 
 	/** Sets how we visualize root motion in the viewport. See EVisualizeRootMotionMode for details. */
-	UNREALED_API void SetVisualizeRootMotionMode(EVisualizeRootMotionMode Mode) { VisualizeRootMotionMode = Mode; };
-	UNREALED_API bool IsVisualizeRootMotionMode(EVisualizeRootMotionMode Mode) const { return VisualizeRootMotionMode == Mode; };
-	UNREALED_API EVisualizeRootMotionMode GetVisualizeRootMotionMode() const { return VisualizeRootMotionMode; };
+	void SetVisualizeRootMotionMode(EVisualizeRootMotionMode Mode) { VisualizeRootMotionMode = Mode; };
+	bool IsVisualizeRootMotionMode(EVisualizeRootMotionMode Mode) const { return VisualizeRootMotionMode == Mode; };
+	EVisualizeRootMotionMode GetVisualizeRootMotionMode() const { return VisualizeRootMotionMode; };
 
 	/** Whether the supplied root motion mode can be used for the current asset */
 	UNREALED_API bool CanUseProcessRootMotionMode(EProcessRootMotionMode Mode) const;
@@ -510,16 +515,14 @@ class UDebugSkelMeshComponent : public USkeletalMeshComponent
 	UNREALED_API bool DoesCurrentAssetHaveRootMotion() const;
 
 	/** Sets flags whether we notification visualizations should be drawn in the viewport. */
-	UNREALED_API void SetShowNotificationVisualizations(const bool bShow) { bShowNotificationVisualizations = bShow; }
-	UNREALED_API bool IsNotificationVisualizationsEnabled() const { return bShowNotificationVisualizations; }
+	void SetShowNotificationVisualizations(const bool bShow) { bShowNotificationVisualizations = bShow; }
+	bool IsNotificationVisualizationsEnabled() const { return bShowNotificationVisualizations; }
 
-	UE_DEPRECATED(5.5, "Use VisualizeRootMotionMode functions instead.")
-	UNREALED_API void SetShowRootMotionVisualizations(const bool bShow) { VisualizeRootMotionMode = bShow ? EVisualizeRootMotionMode::Trajectory : EVisualizeRootMotionMode::None; }
-	UNREALED_API bool IsRootMotionVisualizationsEnabled() const { return VisualizeRootMotionMode != EVisualizeRootMotionMode::None; }
+	bool IsRootMotionVisualizationsEnabled() const { return VisualizeRootMotionMode != EVisualizeRootMotionMode::None; }
 
 	/** Sets flags whether we AssetUserData visualizations should be drawn in the viewport. */
-	UNREALED_API void SetShowAssetUserDataVisualizations(const bool bShow) { bShowAssetUserDataVisualizations = bShow; }
-	UNREALED_API bool IsAssetUserDataVisualizationsEnabled() const { return bShowAssetUserDataVisualizations; }
+	void SetShowAssetUserDataVisualizations(const bool bShow) { bShowAssetUserDataVisualizations = bShow; }
+	bool IsAssetUserDataVisualizationsEnabled() const { return bShowAssetUserDataVisualizations; }
 
 	/** Whether the current LOD of the debug mesh is being synced with the attached (preview) mesh instance. */
 	UNREALED_API bool IsTrackingAttachedLOD() const;
@@ -591,7 +594,10 @@ public:
 	 * To normal game/runtime code we don't want to expose a non-const pointer to the simulation, so we can only get
 	 * one from this editor-only component. Intended for debug options/visualisations/editor-only code to poke the sim
 	 */
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	UE_DEPRECATED(5.7, "Use GetClothingSimulationInstances instead.")
 	UNREALED_API IClothingSimulation* GetMutableClothingSimulation();
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 	/** to avoid clothing reset while modifying properties in Persona */
 	UNREALED_API virtual void CheckClothTeleport() override;
@@ -612,21 +618,10 @@ public:
 	// ToggleMeshSectionForCloth will make these get out of sync
 	UNREALED_API void ResetMeshSectionVisibility();
 
-	// Rebuilds the fixed parameter on the mesh to mesh data, to be used if the editor has
-	// changed a vert to be fixed or unfixed otherwise the simulation will not work
-	// bInvalidateDerivedDataCache can only be false during previewing as otherwise the changes won't be correctly saved
-	UE_DEPRECATED(5.0, "This function is redundant, since it is always called after ApplyParameterMasks and therefore will be removed.")
-	UNREALED_API void RebuildClothingSectionsFixedVerts(bool bInvalidateDerivedDataCache = true);
-
 	TArray<FVector3f> SkinnedSelectedClothingPositions;
 	TArray<FVector3f> SkinnedSelectedClothingNormals;
 
 private:
-	// Rebuilds the fixed vertex attribute on any cloth deformer mappings,
-	// including LOD bias mappings, that reference the specified LOD section.
-	UE_DEPRECATED(5.0, "This function is redundant, since it is always called after ApplyParameterMasks and therefore will be removed.")
-	UNREALED_API void RebuildClothingSectionFixedVerts(int32 LODIndex, int32 SectionIndex);
-
 	// Helper function to generate space bases for current frame
 	UNREALED_API void GenSpaceBases(TArray<FTransform>& OutSpaceBases);
 
@@ -708,6 +703,25 @@ public:
 
 		return FTransform::Identity;
 	}
+
+	/** Whether this component renders the Nanite fallback for previewing */
+	bool IsDisplayingNaniteFallback() const
+	{
+		return bDisplayNaniteFallback;
+	}
+
+	/** Sets whether this component should render the Nanite fallback for previewing */
+	void SetDisplayNaniteFallback(bool bValue)
+	{
+		if (bValue != bDisplayNaniteFallback)
+		{
+			bDisplayNaniteFallback = bValue;
+			MarkRenderStateDirty();
+		}
+	}
+
+private:
+	bool bDisplayNaniteFallback = false;
 };
 
 

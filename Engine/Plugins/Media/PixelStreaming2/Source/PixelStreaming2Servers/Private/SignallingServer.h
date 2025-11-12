@@ -5,9 +5,6 @@
 #include "ServerBase.h"
 #include "WebSocketProbe.h"
 #include "WebSocketServerWrapper.h"
-#include "Templates/UniquePtr.h"
-#include "Templates/SharedPointer.h"
-#include "Dom/JsonObject.h"
 
 namespace UE::PixelStreaming2Servers
 {
@@ -39,8 +36,8 @@ namespace UE::PixelStreaming2Servers
 		void SubscribePlayer(uint16 PlayerConnectionId, const FString& StreamerName);
 		void UnsubscribePlayer(uint16 PlayerConnectionId);
 
-		virtual void SendPlayerMessage(uint16 PlayerId, TSharedPtr<FJsonObject> JSONObj);
-		virtual void SendStreamerMessage(uint16 StreamerId, TSharedPtr<FJsonObject> JSONObj);
+		virtual void SendPlayerMessage(uint16 PlayerId, TSharedPtr<FJsonObject> JSONObj, bool bLog = true);
+		virtual void SendStreamerMessage(uint16 StreamerId, TSharedPtr<FJsonObject> JSONObj, bool bLog = true);
 
 		// event handlers
 		virtual void OnStreamerConnected(uint16 ConnectionId);

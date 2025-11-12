@@ -64,10 +64,19 @@ struct FOutputDeviceLine
 	const FName Category;
 	const ELogVerbosity::Type Verbosity;
 
-	FOutputDeviceLine(const FBufferedLine&) = delete;
-	FOutputDeviceLine& operator=(const FBufferedLine&) = delete;
+	FOutputDeviceLine(const FOutputDeviceLine&) = delete;
+	FOutputDeviceLine& operator=(const FOutputDeviceLine&) = delete;
 
-	FORCEINLINE FOutputDeviceLine(const TCHAR* const InData, const FName& InCategory, const ELogVerbosity::Type InVerbosity, const double InTime)
+	inline FOutputDeviceLine(FOutputDeviceLine&& Other)
+		: Time(Other.Time)
+		, Data(Other.Data)
+		, Category(Other.Category)
+		, Verbosity(Other.Verbosity)
+	{
+		Other.Data = nullptr;
+	}
+
+	inline FOutputDeviceLine(const TCHAR* const InData, const FName& InCategory, const ELogVerbosity::Type InVerbosity, const double InTime)
 		: Time(InTime)
 		, Data(CopyData(InData))
 		, Category(InCategory)
@@ -75,13 +84,16 @@ struct FOutputDeviceLine
 	{
 	}
 
-	FORCEINLINE ~FOutputDeviceLine()
+	inline ~FOutputDeviceLine()
 	{
-		FOutputDeviceLinearAllocator::Free(const_cast<TCHAR*>(Data));
+		if (Data)
+		{
+			FOutputDeviceLinearAllocator::Free(const_cast<TCHAR*>(Data));
+		}
 	}
 
 private:
-	FORCEINLINE static const TCHAR* CopyData(const TCHAR* const InData)
+	inline static const TCHAR* CopyData(const TCHAR* const InData)
 	{
 		const int32 Len = FCString::Strlen(InData) + 1;
 		void* const Dest = FOutputDeviceLinearAllocator::Malloc(sizeof(TCHAR) * Len, alignof(TCHAR));
@@ -91,17 +103,28 @@ private:
 
 struct FOutputDeviceItem
 {
-	TVariant<FOutputDeviceLine, FLogRecord> Value;
+	TVariant<FOutputDeviceLine, FLogRecord, uint64> Value;
 
-	FORCEINLINE FOutputDeviceItem(const TCHAR* const Data, const FName& Category, const ELogVerbosity::Type Verbosity, const double Time)
+	inline FOutputDeviceItem(const TCHAR* const Data, const FName& Category, const ELogVerbosity::Type Verbosity, const double Time)
 		: Value(TInPlaceType<FOutputDeviceLine>(), Data, Category, Verbosity, Time)
 	{
 	}
 
-	FORCEINLINE explicit FOutputDeviceItem(const FLogRecord& Record)
+	inline explicit FOutputDeviceItem(const FLogRecord& Record)
 		: Value(TInPlaceType<FLogRecord>(), Record)
 	{
 	}
+
+	inline explicit FOutputDeviceItem(uint64 FenceIndex)
+		: Value(TInPlaceType<uint64>(), FenceIndex)
+	{
+	}
+
+	FOutputDeviceItem(FOutputDeviceItem&&) = default;
+	FOutputDeviceItem& operator=(FOutputDeviceItem&&) = default;
+
+	FOutputDeviceItem(const FOutputDeviceItem&) = delete;
+	FOutputDeviceItem& operator=(const FOutputDeviceItem&) = delete;
 };
 
 static constexpr uint64 CalculateRedirectorCacheLinePadding(const uint64 Size)
@@ -128,6 +151,7 @@ struct FOutputDeviceRedirectorState
 	/** A queue of lines logged before the editor added its output device. */
 	TArray<FBufferedLine> BacklogLines;
 	FRWLock BacklogLock;
+	std::atomic<uint32> SerializeBacklogCount = 0;
 
 	/** An optional dedicated primary thread for logging to buffered output devices. */
 	FThread Thread;
@@ -140,6 +164,15 @@ struct FOutputDeviceRedirectorState
 
 	/** An event to wake the dedicated primary thread to process buffered items. */
 	FEventCount ThreadWakeEvent;
+
+	/** An event to wake threads waiting on fences. */
+	FEventCount FenceCompleteEvent;
+
+	/** The index of the last created fence. */
+	std::atomic<uint64> FenceCreateIndex = 0;
+
+	/** The index of the last completed fence. Never decreases even when fences complete out of order. */
+	std::atomic<uint64> FenceCompleteIndex = 0;
 
 	/** The ID of the thread holding the primary lock. */
 	std::atomic<uint32> LockedThreadId = MAX_uint32;
@@ -154,7 +187,7 @@ struct FOutputDeviceRedirectorState
 	std::atomic<bool> bThreadStarted = false;
 
 	/** Whether the backlog is enabled. */
-	bool bEnableBacklog = false;
+	bool bEnableBacklog = !IS_PROGRAM; // Programs may not use FEngineLoop which disables the backlog but other targets do.
 
 	/** Whether the output device at the corresponding index can be used on the panic thread. */
 	TBitArray<TInlineAllocator<1>> BufferedOutputDevicesCanBeUsedOnPanicThread;
@@ -193,7 +226,14 @@ struct FOutputDeviceRedirectorState
 
 	void ThreadLoop();
 
+	void ConditionalFlushBufferedItems(EOutputDeviceRedirectorFlushOptions Options);
 	void FlushBufferedItems();
+
+	template <typename VisitorType>
+	void FlushBufferedItemsTo(VisitorType&& Visitor);
+
+	uint64 CreateFence();
+	void WaitFence(uint64 Index);
 
 	template <typename OutputDevicesType, typename FunctionType, typename... ArgTypes>
 	FORCEINLINE void BroadcastTo(
@@ -214,8 +254,10 @@ struct FOutputDeviceRedirectorState
 		}
 	}
 
+	FORCENOINLINE void EnableBacklog(bool bEnable);
 	FORCENOINLINE void AddToBacklog(const FLogRecord& Record);
 	FORCENOINLINE void AddToBacklog(const TCHAR* Data, ELogVerbosity::Type Verbosity, const FName& Category, double Time);
+	FORCENOINLINE void SerializeBacklog(TNotNull<FOutputDevice*> OutputDevice);
 };
 
 /**
@@ -261,7 +303,7 @@ private:
 		// A write lock has set the LSB. Cancel this read lock and wait for the write.
 		State.OutputDevicesLockState.fetch_sub(2, std::memory_order_relaxed);
 		// This read lock will wait until the write lock exits.
-		UE::TReadScopeLock ScopeLock(State.OutputDevicesLock);
+		TReadScopeLock ScopeLock(State.OutputDevicesLock);
 		// This is relaxed because locking OutputDevicesLock has acquire semantics.
 		uint32 LockState = State.OutputDevicesLockState.fetch_add(2, std::memory_order_relaxed);
 		check((LockState & 1) == 0);
@@ -393,7 +435,7 @@ void FOutputDeviceRedirectorState::AddOutputDevice(FOutputDevice* OutputDevice)
 			Flags.Add(OutputDevice->CanBeUsedOnPanicThread());
 		}
 	};
-	UE::Private::FOutputDevicesWriteScopeLock ScopeLock(*this);
+	FOutputDevicesWriteScopeLock ScopeLock(*this);
 	if (OutputDevice->CanBeUsedOnMultipleThreads())
 	{
 		AddTo(UnbufferedOutputDevices, UnbufferedOutputDevicesCanBeUsedOnPanicThread);
@@ -415,7 +457,7 @@ void FOutputDeviceRedirectorState::RemoveOutputDevice(FOutputDevice* OutputDevic
 			Flags.RemoveAt(Index);
 		}
 	};
-	UE::Private::FOutputDevicesWriteScopeLock ScopeLock(*this);
+	FOutputDevicesWriteScopeLock ScopeLock(*this);
 	RemoveFrom(BufferedOutputDevices, BufferedOutputDevicesCanBeUsedOnPanicThread);
 	RemoveFrom(UnbufferedOutputDevices, UnbufferedOutputDevicesCanBeUsedOnPanicThread);
 }
@@ -471,11 +513,60 @@ void FOutputDeviceRedirectorState::ThreadLoop()
 }
 
 UE_AUTORTFM_NOAUTORTFM
+void FOutputDeviceRedirectorState::ConditionalFlushBufferedItems(EOutputDeviceRedirectorFlushOptions Options)
+{
+	if (FReadScopeLock Lock(ThreadLock); bThreadStarted.load(std::memory_order_relaxed))
+	{
+		if (!EnumHasAnyFlags(Options, EOutputDeviceRedirectorFlushOptions::Async))
+		{
+			TRACE_CPUPROFILER_EVENT_SCOPE(FOutputDeviceRedirector::FlushThreadedLogs);
+			FEventCountToken Token = ThreadIdleEvent.PrepareWait();
+			ThreadWakeEvent.Notify();
+			ThreadIdleEvent.Wait(Token);
+		}
+		return;
+	}
+
+	if (FOutputDevicesPrimaryScopeLock Lock(*this); Lock.IsLocked())
+	{
+		FlushBufferedItems();
+	}
+}
+
+UE_AUTORTFM_NOAUTORTFM
 void FOutputDeviceRedirectorState::FlushBufferedItems()
 {
-	using namespace UE;
-	using namespace UE::Private;
+	if (BufferedItems.IsEmpty())
+	{
+		return;
+	}
 
+	struct FVisitor
+	{
+		FOutputDeviceRedirectorState& State;
+		const uint32 ThreadId = FPlatformTLS::GetCurrentThreadId();
+		const bool bIsPanicThread = State.IsPanicThread(ThreadId);
+
+		inline void operator()(const FOutputDeviceLine& Line)
+		{
+			State.BroadcastTo(ThreadId, State.BufferedOutputDevices, State.BufferedOutputDevicesCanBeUsedOnPanicThread,
+				UE_PROJECTION_MEMBER(FOutputDevice, Serialize),
+				Line.Data, Line.Verbosity, Line.Category, Line.Time);
+		}
+
+		inline void operator()(const FLogRecord& Record)
+		{
+			State.BroadcastTo(ThreadId, State.BufferedOutputDevices, State.BufferedOutputDevicesCanBeUsedOnPanicThread,
+				UE_PROJECTION_MEMBER(FOutputDevice, SerializeRecord), Record);
+		}
+	};
+	FlushBufferedItemsTo(FVisitor{*this});
+}
+
+template <typename VisitorType>
+UE_AUTORTFM_NOAUTORTFM
+void FOutputDeviceRedirectorState::FlushBufferedItemsTo(VisitorType&& Visitor)
+{
 	if (BufferedItems.IsEmpty())
 	{
 		return;
@@ -483,38 +574,120 @@ void FOutputDeviceRedirectorState::FlushBufferedItems()
 
 	TRACE_CPUPROFILER_EVENT_SCOPE(FOutputDeviceRedirector::FlushBufferedItems);
 
-	const uint32 ThreadId = FPlatformTLS::GetCurrentThreadId();
-	bool bIsPanicThread = this->IsPanicThread(ThreadId);
-	BufferedItems.ConsumeAllFifo([this, ThreadId, bIsPanicThread](FOutputDeviceItem&& Item)
+	BufferedItems.ConsumeAllFifo([this, &Visitor](FOutputDeviceItem&& Item)
 	{
-		if (!bIsPanicThread && HasPanicThread())
+		if (!Visitor.bIsPanicThread && HasPanicThread())
 		{
-			// Enqueuing during Deplete is okay because the items passed to the Deplete consumer
-			// are a moved list that is no longer associated with the queue; Deplete will return
-			// even though new items are in the queue.
+			// Re-queue items to be consumed by the panic thread.
+			// ProduceItem within ConsumeAllFifo is okay because the items passed to the consumer
+			// are from a moved list that is no longer associated with the queue.
+			// ConsumeAllFifo will return even though new items are in the queue.
 			BufferedItems.ProduceItem(MoveTemp(Item));
 		}
 		else
 		{
-			Visit([this, ThreadId](auto&& Value)
+			Visit([this, &Visitor](auto&& Value)
 			{
 				using ValueType = std::decay_t<decltype(Value)>;
 				if constexpr (std::is_same_v<ValueType, FOutputDeviceLine>)
 				{
 					const FOutputDeviceLine& Line = Value;
-					BroadcastTo(ThreadId, BufferedOutputDevices, BufferedOutputDevicesCanBeUsedOnPanicThread,
-						UE_PROJECTION_MEMBER(FOutputDevice, Serialize),
-						Line.Data, Line.Verbosity, Line.Category, Line.Time);
+					Visitor(Line);
 				}
 				else if constexpr (std::is_same_v<ValueType, FLogRecord>)
 				{
 					const FLogRecord& Record = Value;
-					BroadcastTo(ThreadId, BufferedOutputDevices, BufferedOutputDevicesCanBeUsedOnPanicThread,
-						UE_PROJECTION_MEMBER(FOutputDevice, SerializeRecord), Record);
+					Visitor(Record);
+				}
+				else if constexpr (std::is_same_v<ValueType, uint64>)
+				{
+					const uint64 FenceIndex = Value;
+					for (uint64 LastFenceIndex = FenceCompleteIndex.load(std::memory_order_relaxed);;)
+					{
+						if (FenceIndex <= LastFenceIndex || FenceCompleteIndex.compare_exchange_weak(LastFenceIndex, FenceIndex, std::memory_order_release))
+						{
+							break;
+						}
+					}
+					FenceCompleteEvent.Notify();
 				}
 			}, Item.Value);
 		}
 	});
+}
+
+UE_AUTORTFM_NOAUTORTFM
+uint64 FOutputDeviceRedirectorState::CreateFence()
+{
+	uint64 Index = FenceCreateIndex.fetch_add(1, std::memory_order_relaxed) + 1;
+	if (BufferedItems.ProduceItem(Index) == EConsumeAllMpmcQueueResult::WasEmpty)
+	{
+		ThreadWakeEvent.Notify();
+	}
+	return Index;
+}
+
+UE_AUTORTFM_NOAUTORTFM
+void FOutputDeviceRedirectorState::WaitFence(uint64 Index)
+{
+	for (;;)
+	{
+		if (Index <= FenceCompleteIndex.load(std::memory_order_acquire))
+		{
+			return;
+		}
+
+		ConditionalFlushBufferedItems(EOutputDeviceRedirectorFlushOptions::Async);
+
+		FEventCountToken Token = FenceCompleteEvent.PrepareWait();
+		if (Index <= FenceCompleteIndex.load(std::memory_order_acquire))
+		{
+			return;
+		}
+		FenceCompleteEvent.Wait(Token);
+	}
+}
+
+UE_AUTORTFM_NOAUTORTFM
+void FOutputDeviceRedirectorState::EnableBacklog(bool bEnable)
+{
+	FWriteScopeLock ScopeLock(BacklogLock);
+	const bool bWasEnabled = bEnableBacklog;
+	bEnableBacklog = bEnable;
+	if (!bEnable)
+	{
+		BacklogLines.Empty();
+	}
+	else if (!bWasEnabled)
+	{
+		// Move any buffered items into the backlog if there are no buffered output devices
+		// registered yet. This can only occur in program targets. The backlog is a more robust
+		// means of capturing early logging.
+		const uint32 ThreadId = FPlatformTLS::GetCurrentThreadId();
+		if (FOutputDevicesPrimaryScopeLock PrimaryLock(*this);
+			PrimaryLock.IsLocked() && IsPrimaryThread(ThreadId) && BufferedOutputDevices.IsEmpty())
+		{
+			struct FVisitor
+			{
+				FOutputDeviceRedirectorState& State;
+				const uint32 ThreadId;
+				const bool bIsPanicThread = State.IsPanicThread(ThreadId);
+
+				inline void operator()(const FOutputDeviceLine& Line)
+				{
+					State.BacklogLines.Emplace(Line.Data, Line.Category, Line.Verbosity, Line.Time);
+				}
+
+				inline void operator()(const FLogRecord& Record)
+				{
+					TStringBuilder<512> Text;
+					Record.FormatMessageTo(Text);
+					State.BacklogLines.Emplace(*Text, Record.GetCategory(), Record.GetVerbosity(), FPlatformTime::Seconds() - GStartTime);
+				}
+			};
+			FlushBufferedItemsTo(FVisitor{*this, ThreadId});
+		}
+	}
 }
 
 UE_AUTORTFM_NOAUTORTFM
@@ -532,8 +705,25 @@ void FOutputDeviceRedirectorState::AddToBacklog(
 	const FName& Category,
 	const double Time)
 {
+	// Skip adding to the backlog if it happens while serializing the backlog.
+	// This is a workaround until the backlog storage is safe to write during iteration.
+	if (SerializeBacklogCount.load(std::memory_order_relaxed) > 0)
+	{
+		return;
+	}
 	FWriteScopeLock ScopeLock(BacklogLock);
 	BacklogLines.Emplace(Data, Category, Verbosity, Time);
+}
+
+void FOutputDeviceRedirectorState::SerializeBacklog(TNotNull<FOutputDevice*> OutputDevice)
+{
+	FReadScopeLock ScopeLock(BacklogLock);
+	SerializeBacklogCount.fetch_add(1, std::memory_order_relaxed);
+	for (const FBufferedLine& BacklogLine : BacklogLines)
+	{
+		OutputDevice->Serialize(BacklogLine.Data.Get(), BacklogLine.Verbosity, BacklogLine.Category, BacklogLine.Time);
+	}
+	SerializeBacklogCount.fetch_sub(1, std::memory_order_relaxed);
 }
 
 } // UE::Private
@@ -566,7 +756,19 @@ void FOutputDeviceRedirector::AddOutputDevice(FOutputDevice* OutputDevice)
 {
 	if (OutputDevice)
 	{
+		if (State->bEnableBacklog)
+		{
+			// Flush buffered items before adding the output device to avoid an item being logged
+			// twice due to being in both the backlog and the buffer.
+			State->ConditionalFlushBufferedItems(EOutputDeviceRedirectorFlushOptions::None);
+		}
+
 		State->AddOutputDevice(OutputDevice);
+
+		if (State->bEnableBacklog)
+		{
+			State->SerializeBacklog(OutputDevice);
+		}
 	}
 }
 
@@ -589,43 +791,19 @@ bool FOutputDeviceRedirector::IsRedirectingTo(FOutputDevice* OutputDevice)
 UE_AUTORTFM_ALWAYS_OPEN
 void FOutputDeviceRedirector::FlushThreadedLogs(EOutputDeviceRedirectorFlushOptions Options)
 {
-	if (FReadScopeLock ThreadLock(State->ThreadLock); State->bThreadStarted.load(std::memory_order_relaxed))
-	{
-		if (!EnumHasAnyFlags(Options, EOutputDeviceRedirectorFlushOptions::Async))
-		{
-			TRACE_CPUPROFILER_EVENT_SCOPE(FOutputDeviceRedirector::FlushThreadedLogs);
-			UE::FEventCountToken Token = State->ThreadIdleEvent.PrepareWait();
-			State->ThreadWakeEvent.Notify();
-			State->ThreadIdleEvent.Wait(Token);
-		}
-		return;
-	}
-
-	if (UE::Private::FOutputDevicesPrimaryScopeLock Lock(*State); Lock.IsLocked())
-	{
-		State->FlushBufferedItems();
-	}
+	State->ConditionalFlushBufferedItems(Options);
 }
 
 UE_AUTORTFM_ALWAYS_OPEN
 void FOutputDeviceRedirector::SerializeBacklog(FOutputDevice* OutputDevice)
 {
-	FReadScopeLock ScopeLock(State->BacklogLock);
-	for (const FBufferedLine& BacklogLine : State->BacklogLines)
-	{
-		OutputDevice->Serialize(BacklogLine.Data.Get(), BacklogLine.Verbosity, BacklogLine.Category, BacklogLine.Time);
-	}
+	// Deprecated. Do nothing because AddOutputDevice now serializes the backlog.
 }
 
 UE_AUTORTFM_NOAUTORTFM // Not currently supported in a closed transaction
 void FOutputDeviceRedirector::EnableBacklog(bool bEnable)
 {
-	FWriteScopeLock ScopeLock(State->BacklogLock);
-	State->bEnableBacklog = bEnable;
-	if (!bEnable)
-	{
-		State->BacklogLines.Empty();
-	}
+	State->EnableBacklog(bEnable);
 }
 
 UE_AUTORTFM_NOAUTORTFM // Not currently supported in a closed transaction
@@ -775,6 +953,15 @@ void FOutputDeviceRedirector::RedirectLog(const FLazyName& Category, ELogVerbosi
 	Serialize(Data, Verbosity, Category, -1.0);
 }
 
+UE_AUTORTFM_NOAUTORTFM
+FOutputDeviceFence FOutputDeviceRedirector::CreateFence()
+{
+	FOutputDeviceFence Fence;
+	Fence.State = State.Get();
+	Fence.Index = State->CreateFence();
+	return Fence;
+}
+
 UE_AUTORTFM_ALWAYS_OPEN
 void FOutputDeviceRedirector::Flush()
 {
@@ -859,11 +1046,31 @@ void FOutputDeviceRedirector::TearDown()
 UE_AUTORTFM_ALWAYS_OPEN
 bool FOutputDeviceRedirector::IsBacklogEnabled() const
 {
+	return HasBacklogForCrash();
+}
+
+bool FOutputDeviceRedirector::HasBacklogForCrash() const
+{
 	FReadScopeLock Lock(State->BacklogLock);
 	return State->bEnableBacklog;
+}
+
+void FOutputDeviceRedirector::SerializeBacklogForCrash(TNotNull<FOutputDevice*> OutputDevice) const
+{
+	State->SerializeBacklog(OutputDevice);
 }
 
 CORE_API FOutputDeviceRedirector* GetGlobalLogSingleton()
 {
 	return GWasGLogDestroyed ? nullptr : FOutputDeviceRedirector::Get();
+}
+
+void FOutputDeviceFence::Wait() const
+{
+	State->WaitFence(Index);
+}
+
+bool FOutputDeviceFence::Poll() const
+{
+	return Index <= State->FenceCompleteIndex.load(std::memory_order_relaxed);
 }

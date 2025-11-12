@@ -7,6 +7,7 @@
 #include "Framework/MultiBox/MultiBoxBuilder.h"
 #include "GenericPlatform/GenericPlatformMisc.h"
 #include "HAL/PlatformFileManager.h"
+#include "HAL/PlatformApplicationMisc.h"
 #include "ISourceCodeAccessModule.h"
 #include "ISourceCodeAccessor.h"
 #include "Logging/MessageLog.h"
@@ -214,7 +215,8 @@ void SMemAllocTableTreeView::InternalCreateGroupings()
 	if (AllocationsProvider)
 	{
 		AvailableGroupings.Insert(MakeShared<FMemAllocGroupingByHeap>(*AllocationsProvider), Index++);
-		AvailableGroupings.Insert(MakeShared<FMemAllocGroupingBySwapPage>(*AllocationsProvider), Index++);
+		AvailableGroupings.Insert(MakeShared<FMemAllocGroupingBySwapPage>(*AllocationsProvider, true, bIsCallstackGroupingByFunction), Index++);
+		AvailableGroupings.Insert(MakeShared<FMemAllocGroupingBySwapPage>(*AllocationsProvider, false, bIsCallstackGroupingByFunction), Index++);
 	}
 }
 
@@ -234,7 +236,8 @@ void SMemAllocTableTreeView::InitAvailableViewPresets()
 	AvailableViewPresets.Add(FMemAllocTableViewPresets::CreateCallstackViewPreset(*this, false, false));
 	AvailableViewPresets.Add(FMemAllocTableViewPresets::CreateCallstackViewPreset(*this, true, false));
 	AvailableViewPresets.Add(FMemAllocTableViewPresets::CreatePlatformPageViewPreset(*this));
-	AvailableViewPresets.Add(FMemAllocTableViewPresets::CreateSwapViewPreset(*this));
+	AvailableViewPresets.Add(FMemAllocTableViewPresets::CreateSwapViewPreset(*this, true));
+	AvailableViewPresets.Add(FMemAllocTableViewPresets::CreateSwapViewPreset(*this, false));
 
 	SelectedViewPreset = AvailableViewPresets[0];
 }
@@ -880,15 +883,17 @@ FText SMemAllocTableTreeView::GetSymbolResolutionStatus() const
 		{
 			TraceServices::IModuleProvider::FStats Stats;
 			ModuleProvider->GetStats(&Stats);
-			//check(Stats.SymbolsDiscovered >= Stats.SymbolsResolved + Stats.SymbolsFailed);
-			const int32 SymbolsPending = Stats.SymbolsDiscovered - Stats.SymbolsResolved - Stats.SymbolsFailed;
-			if (SymbolsPending > 0)
+
+			const int32 SymbolsPending = Stats.SymbolsDiscovered - (Stats.SymbolsCached + Stats.SymbolsResolved + Stats.SymbolsFailed);
+			if (SymbolsPending != 0)
 			{
-				return FText::Format(LOCTEXT("SymbolsResolved1", "Resolving {0} / {1} symbols ({2} resolved, {3} failed)"), SymbolsPending, Stats.SymbolsDiscovered, Stats.SymbolsResolved, Stats.SymbolsFailed);
+				return FText::Format(LOCTEXT("SymbolsResolved1", "Resolving {0} / {1} symbols ({2} cached + {3} resolved + {4} failed)"),
+					SymbolsPending, Stats.SymbolsDiscovered, Stats.SymbolsCached, Stats.SymbolsResolved, Stats.SymbolsFailed);
 			}
 			else
 			{
-				return FText::Format(LOCTEXT("SymbolsResolved2", "{0} symbols ({1} resolved, {2} failed)"), Stats.SymbolsDiscovered, Stats.SymbolsResolved, Stats.SymbolsFailed);
+				return FText::Format(LOCTEXT("SymbolsResolved2", "{0} symbols ({1} cached + {2} resolved + {3} failed)"),
+					Stats.SymbolsDiscovered, Stats.SymbolsCached, Stats.SymbolsResolved, Stats.SymbolsFailed);
 			}
 		}
 	}
@@ -1252,7 +1257,7 @@ void SMemAllocTableTreeView::ExtendMenuAllocation(FMenuBuilder& MenuBuilder)
 		(
 			ItemLabel,
 			ItemToolTip,
-			FNewMenuDelegate::CreateSP(this, &SMemAllocTableTreeView::BuildOpenSourceSubMenu, true),
+			FNewMenuDelegate::CreateSP(this, &SMemAllocTableTreeView::BuildOpenSourceSubMenu, true, ESourceSubMenuType::OpenInSourceEditor),
 			false,
 			FSlateIcon(SourceCodeAccessor.GetStyleSet(), SourceCodeAccessor.GetOpenIconName())
 		);
@@ -1275,9 +1280,29 @@ void SMemAllocTableTreeView::ExtendMenuAllocation(FMenuBuilder& MenuBuilder)
 		(
 			ItemLabel,
 			ItemToolTip,
-			FNewMenuDelegate::CreateSP(this, &SMemAllocTableTreeView::BuildOpenSourceSubMenu, false),
+			FNewMenuDelegate::CreateSP(this, &SMemAllocTableTreeView::BuildOpenSourceSubMenu, false, ESourceSubMenuType::OpenInSourceEditor),
 			false,
 			FSlateIcon(SourceCodeAccessor.GetStyleSet(), SourceCodeAccessor.GetOpenIconName())
+		);
+
+		// Copy Callstack
+		MenuBuilder.AddSubMenu
+		(
+			LOCTEXT("ContextMenu_CopyAllocCallstack_SubMenu", "Copy to Clipboard | Alloc Callstack"),
+			LOCTEXT("ContextMenu_CopyAllocCallstack_SubMenu_Desc", "Copy the source file path and line of the selected allocation callstack frame to the clipboard."),
+			FNewMenuDelegate::CreateSP(this, &SMemAllocTableTreeView::BuildOpenSourceSubMenu, true, ESourceSubMenuType::CopyToClipboard),
+			false,
+			FSlateIcon(FAppStyle::GetAppStyleSetName(), "GenericCommands.Copy")
+		);
+
+		// Free Callstack
+		MenuBuilder.AddSubMenu
+		(
+			LOCTEXT("ContextMenu_CopyFreeCallstack_SubMenu", "Copy to Clipboard | Free Callstack"),
+			LOCTEXT("ContextMenu_CopyFreeCallstack_SubMenu_Desc", "Copy the source file path and line of the selected free callstack frame to the clipboard."),
+			FNewMenuDelegate::CreateSP(this, &SMemAllocTableTreeView::BuildOpenSourceSubMenu, false, ESourceSubMenuType::CopyToClipboard),
+			false,
+			FSlateIcon(FAppStyle::GetAppStyleSetName(), "GenericCommands.Copy")
 		);
 	}
 	MenuBuilder.EndSection();
@@ -1298,12 +1323,12 @@ void SMemAllocTableTreeView::ExtendMenuCallstackFrame(FMenuBuilder & MenuBuilder
 
 	MenuBuilder.BeginSection("CallstackFrame", LOCTEXT("ContextMenu_Section_CallstackFrame", "Callstack Frame"));
 	{
+		FText FileName = GetSelectedCallstackFrameFileName();
 		if (SourceCodeAccessor.CanAccessSourceCode())
 		{
 			FText ItemLabel = FText::Format(LOCTEXT("ContextMenu_OpenSourceFile", "Open Source File in {0}"),
 				SourceCodeAccessor.GetNameText());
 
-			FText FileName = GetSelectedCallstackFrameFileName();
 			FText ItemToolTip = FText::Format(LOCTEXT("ContextMenu_OpenSourceFile_Desc", "Opens the source file of the selected callstack frame in {0}.\n{1}"),
 				SourceCodeAccessor.GetNameText(),
 				FileName);
@@ -1320,7 +1345,6 @@ void SMemAllocTableTreeView::ExtendMenuCallstackFrame(FMenuBuilder & MenuBuilder
 		{
 			FText ItemLabel = LOCTEXT("ContextMenu_OpenSourceFile_NoAccessor", "Open Source File");
 
-			FText FileName = GetSelectedCallstackFrameFileName();
 			FText ItemToolTip = FText::Format(LOCTEXT("ContextMenu_OpenSourceFile_NoAccessor_Desc_Fmt", "{0}\nSource Code Accessor is not available."),
 				FileName);
 
@@ -1331,6 +1355,16 @@ void SMemAllocTableTreeView::ExtendMenuCallstackFrame(FMenuBuilder & MenuBuilder
 				FUIAction(FExecuteAction(), FCanExecuteAction::CreateLambda([]() { return false; })),
 				NAME_None,
 				EUserInterfaceActionType::None);
+		}
+
+		{
+			MenuBuilder.AddMenuEntry(
+				LOCTEXT("ContextMenu_CopySourceFilePath_ToClipboard", "Copy Source File Path to Clipboard"),
+				FileName,
+				FSlateIcon(FAppStyle::GetAppStyleSetName(), "GenericCommands.Copy"),
+				FUIAction(
+					FExecuteAction::CreateSP(this, &SMemAllocTableTreeView::CopySelectedFilePathToClipboard),
+					FCanExecuteAction() ));
 		}
 	}
 	MenuBuilder.EndSection();
@@ -1385,7 +1419,7 @@ uint32 SMemAllocTableTreeView::CountSourceFiles(FMemAllocNode& MemAllocNode)
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
-bool SMemAllocTableTreeView::BuildOpenSourceSubMenuItems(FMenuBuilder& MenuBuilder, const TraceServices::FCallstack& Callstack)
+bool SMemAllocTableTreeView::BuildOpenSourceSubMenuItems(FMenuBuilder& MenuBuilder, const TraceServices::FCallstack& Callstack, ESourceSubMenuType SourceSubMenuType)
 {
 	ISourceCodeAccessModule& SourceCodeAccessModule = FModuleManager::LoadModuleChecked<ISourceCodeAccessModule>("SourceCodeAccess");
 	ISourceCodeAccessor& SourceCodeAccessor = SourceCodeAccessModule.GetAccessor();
@@ -1400,19 +1434,22 @@ bool SMemAllocTableTreeView::BuildOpenSourceSubMenuItems(FMenuBuilder& MenuBuild
 		{
 			FText ItemLabel;
 			FText ItemToolTip;
+			FString UsablePath;
+			const bool bPathExists = FInsightsManager::Get()->GetSourceFilePathHelper().GetUsableFilePath(Frame->Symbol->File, UsablePath);
+
 			if (Frame->Symbol->GetResult() == TraceServices::ESymbolQueryResult::OK)
 			{
 				FText FileName;
 				constexpr int32 MaxFileNameLen = 120;
-				const int32 FileNameLen = FCString::Strlen(Frame->Symbol->File);
+				const int32 FileNameLen = UsablePath.Len();
 				if (FileNameLen > MaxFileNameLen)
 				{
-					FString FileNameStr = TEXT("...") + FString::ConstructFromPtrSize(Frame->Symbol->File + (FileNameLen - MaxFileNameLen), MaxFileNameLen);
+					FString FileNameStr = TEXT("...") + UsablePath.Right(MaxFileNameLen);
 					FileName = FText::FromString(FileNameStr);
 				}
 				else
 				{
-					FileName = FText::FromString(Frame->Symbol->File);
+					FileName = FText::FromString(UsablePath);
 				}
 
 				FText SymbolName;
@@ -1437,14 +1474,14 @@ bool SMemAllocTableTreeView::BuildOpenSourceSubMenuItems(FMenuBuilder& MenuBuild
 				{
 					ItemToolTip = FText::Format(LOCTEXT("ContextMenu_OpenSource_Desc_Fmt1", "Opens the source file of the selected callstack frame in {0}.\n{1} (line {2})\n\u2192 {3}"),
 						SourceCodeAccessor.GetNameText(),
-						FText::FromString(Frame->Symbol->File),
+						FText::FromString(UsablePath),
 						FText::AsNumber(Frame->Symbol->Line, &FNumberFormattingOptions::DefaultNoGrouping()),
 						FText::FromString(Frame->Symbol->Name));
 				}
 				else
 				{
 					ItemToolTip = FText::Format(LOCTEXT("ContextMenu_OpenSource_NoAccessor_Desc_Fmt1", "{0} (line {1})\n\u2192 {2}\nSource Code Accessor is not available."),
-						FText::FromString(Frame->Symbol->File),
+						FText::FromString(UsablePath),
 						FText::AsNumber(Frame->Symbol->Line, &FNumberFormattingOptions::DefaultNoGrouping()),
 						FText::FromString(Frame->Symbol->Name));
 				}
@@ -1467,17 +1504,36 @@ bool SMemAllocTableTreeView::BuildOpenSourceSubMenuItems(FMenuBuilder& MenuBuild
 				}
 			}
 
-			const bool bCanOpenSource = SourceCodeAccessor.CanAccessSourceCode() && FPaths::FileExists(Frame->Symbol->File);
-
-			MenuBuilder.AddMenuEntry(
-				ItemLabel,
-				ItemToolTip,
-				FSlateIcon(),
-				FUIAction(
-					FExecuteAction::CreateSP(this, &SMemAllocTableTreeView::OpenSourceFileInIDE, Frame->Symbol->File, uint32(Frame->Symbol->Line)),
-					FCanExecuteAction::CreateLambda([bCanOpenSource]() { return bCanOpenSource; })),
-				NAME_None,
-				EUserInterfaceActionType::Button);
+			const bool bCanOpenSource = bPathExists && SourceCodeAccessor.CanAccessSourceCode();
+			switch (SourceSubMenuType)
+			{
+				case ESourceSubMenuType::OpenInSourceEditor:
+				{
+					MenuBuilder.AddMenuEntry(
+						ItemLabel,
+						ItemToolTip,
+						FSlateIcon(),
+						FUIAction(
+							FExecuteAction::CreateSP(this, &SMemAllocTableTreeView::OpenSourceFileInIDE, UsablePath, uint32(Frame->Symbol->Line)),
+							FCanExecuteAction::CreateLambda([bCanOpenSource]() { return bCanOpenSource; })),
+						NAME_None,
+						EUserInterfaceActionType::Button);
+					break;
+				}
+				case ESourceSubMenuType::CopyToClipboard:
+				{
+					MenuBuilder.AddMenuEntry(
+						ItemLabel,
+						LOCTEXT("ContextMenu_CopySourceCode_Desc", "Copy the source file path and line to the clipboard."),
+						FSlateIcon(),
+						FUIAction(
+							FExecuteAction::CreateSP(this, &SMemAllocTableTreeView::CopySourceFileToClipboard, UsablePath, uint32(Frame->Symbol->Line)),
+							FCanExecuteAction()),
+						NAME_None,
+						EUserInterfaceActionType::Button);
+						break;
+				}
+			}
 
 			++NumSourceFiles;
 		}
@@ -1488,7 +1544,7 @@ bool SMemAllocTableTreeView::BuildOpenSourceSubMenuItems(FMenuBuilder& MenuBuild
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
-void SMemAllocTableTreeView::BuildOpenSourceSubMenu(FMenuBuilder& MenuBuilder, bool bIsAllocCallstack)
+void SMemAllocTableTreeView::BuildOpenSourceSubMenu(FMenuBuilder& MenuBuilder, bool bIsAllocCallstack, ESourceSubMenuType SourceSubMenuType)
 {
 	MenuBuilder.BeginSection("OpenSource");
 	{
@@ -1502,7 +1558,7 @@ void SMemAllocTableTreeView::BuildOpenSourceSubMenu(FMenuBuilder& MenuBuilder, b
 				const TraceServices::FCallstack* Callstack = bIsAllocCallstack ? Alloc->AllocCallstack : Alloc->FreeCallstack;
 				if (Callstack)
 				{
-					bHasAnySourceFilesToOpen = BuildOpenSourceSubMenuItems(MenuBuilder, *Callstack);
+					bHasAnySourceFilesToOpen = BuildOpenSourceSubMenuItems(MenuBuilder, *Callstack, SourceSubMenuType);
 				}
 			}
 		}
@@ -1523,20 +1579,32 @@ void SMemAllocTableTreeView::BuildOpenSourceSubMenu(FMenuBuilder& MenuBuilder, b
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
-void SMemAllocTableTreeView::OpenSourceFileInIDE(const TCHAR* InFile, uint32 Line) const
+void SMemAllocTableTreeView::OpenSourceFileInIDE(FString InFile, uint32 Line) const
 {
-	const FString File = InFile;
-
 	ISourceCodeAccessModule& SourceCodeAccessModule = FModuleManager::LoadModuleChecked<ISourceCodeAccessModule>("SourceCodeAccess");
-	if (FPaths::FileExists(File))
+	if (FPaths::FileExists(InFile))
 	{
 		ISourceCodeAccessor& SourceCodeAccessor = SourceCodeAccessModule.GetAccessor();
-		SourceCodeAccessor.OpenFileAtLine(File, Line);
+		SourceCodeAccessor.OpenFileAtLine(InFile, Line);
 	}
 	else
 	{
-		SourceCodeAccessModule.OnOpenFileFailed().Broadcast(File);
+		SourceCodeAccessModule.OnOpenFileFailed().Broadcast(InFile);
 	}
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+void SMemAllocTableTreeView::CopySourceFileToClipboard(FString File, uint32 Line) const
+{
+	FPlatformApplicationMisc::ClipboardCopy(*FString::Format(TEXT("{0} ({1})"), { *File, Line }));
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+void SMemAllocTableTreeView::CopySelectedFilePathToClipboard() const
+{
+	FPlatformApplicationMisc::ClipboardCopy(*GetSelectedCallstackFrameFileName().ToString());
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -1626,7 +1694,11 @@ void SMemAllocTableTreeView::ExportMemorySnapshot() const
 		};
 	auto WriteCallstackColumn = [Separator](FStringBuilderBase& OutData, const FTableTreeNode& Node, bool bIsAllocCallstack)
 		{
-			const FMemAllocNode& MemAllocNode = static_cast<const FMemAllocNode&>(Node);
+			if (!Node.Is<FMemAllocNode>())
+			{
+				return;
+			}
+			const FMemAllocNode& MemAllocNode = Node.As<FMemAllocNode>();
 			const FMemoryAlloc* Alloc = MemAllocNode.GetMemAlloc();
 			if (Alloc)
 			{
@@ -1794,7 +1866,10 @@ void SMemAllocTableTreeView::OpenCallstackFrameSourceFileInIDE()
 			const TraceServices::FStackFrame* Frame = CallstackFrameNode.GetStackFrame();
 			if (Frame && Frame->Symbol && Frame->Symbol->File)
 			{
-				OpenSourceFileInIDE(Frame->Symbol->File, Frame->Symbol->Line);
+				FString UsablePath;
+				const bool bPathExists = FInsightsManager::Get()->GetSourceFilePathHelper().GetUsableFilePath(Frame->Symbol->File, UsablePath);
+
+				OpenSourceFileInIDE(UsablePath, Frame->Symbol->Line);
 			}
 		}
 	}
@@ -1813,7 +1888,9 @@ FText SMemAllocTableTreeView::GetSelectedCallstackFrameFileName() const
 			const TraceServices::FStackFrame* Frame = CallstackFrameNode.GetStackFrame();
 			if (Frame && Frame->Symbol && Frame->Symbol->File)
 			{
-				FString SourceFileAndLine = FString::Printf(TEXT("%s(%d)"), Frame->Symbol->File, Frame->Symbol->Line);
+				FString UsablePath;
+				const bool bPathExists = FInsightsManager::Get()->GetSourceFilePathHelper().GetUsableFilePath(Frame->Symbol->File, UsablePath);
+				FString SourceFileAndLine = FString::Printf(TEXT("%s(%d)"), *UsablePath, Frame->Symbol->Line);
 				return FText::FromString(SourceFileAndLine);
 			}
 			else

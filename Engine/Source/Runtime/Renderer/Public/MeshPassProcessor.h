@@ -49,6 +49,7 @@ namespace EMeshPass
 		Distortion,
 		Velocity,
 		TranslucentVelocity,
+		TranslucentVelocityClippedDepth, /**  A pass to handle pixels with depth below the opaque threshold*/
 		TranslucencyStandard,
 		TranslucencyStandardModulate,
 		TranslucencyAfterDOF,
@@ -74,7 +75,6 @@ namespace EMeshPass
 		MeshDecal_AmbientOcclusion,
 		WaterInfoTextureDepthPass,
 		WaterInfoTexturePass,
-		MaterialCacheProjection,
 
 #if WITH_EDITOR
 		HitProxy,
@@ -107,6 +107,7 @@ inline const TCHAR* GetMeshPassName(EMeshPass::Type MeshPass)
 	case EMeshPass::Distortion: return TEXT("Distortion");
 	case EMeshPass::Velocity: return TEXT("Velocity");
 	case EMeshPass::TranslucentVelocity: return TEXT("TranslucentVelocity");
+	case EMeshPass::TranslucentVelocityClippedDepth: return TEXT("TranslucentVelocityClippedDepth");
 	case EMeshPass::TranslucencyStandard: return TEXT("TranslucencyStandard");
 	case EMeshPass::TranslucencyStandardModulate: return TEXT("TranslucencyStandardModulate");
 	case EMeshPass::TranslucencyAfterDOF: return TEXT("TranslucencyAfterDOF");
@@ -132,7 +133,6 @@ inline const TCHAR* GetMeshPassName(EMeshPass::Type MeshPass)
 	case EMeshPass::MeshDecal_AmbientOcclusion: return TEXT("MeshDecal_AmbientOcclusion");
 	case EMeshPass::WaterInfoTextureDepthPass: return TEXT("WaterInfoTextureDepthPass");
 	case EMeshPass::WaterInfoTexturePass: return TEXT("WaterInfoTexturePass");
-	case EMeshPass::MaterialCacheProjection: return TEXT("ObjectProjection");
 #if WITH_EDITOR
 	case EMeshPass::HitProxy: return TEXT("HitProxy");
 	case EMeshPass::HitProxyOpaqueOnly: return TEXT("HitProxyOpaqueOnly");
@@ -708,9 +708,9 @@ private:
 
 class FShaderBindingState
 {
+public:
 	enum { MAX_UNIFORM_BUFFERS_PER_STAGE = 14 };
 
-public:
 	int32 MaxUniformBufferUsed = -1;
 	FRHIUniformBuffer* UniformBuffers[MAX_UNIFORM_BUFFERS_PER_STAGE] = {};
 };
@@ -809,9 +809,15 @@ struct FMeshDrawCommandDebugData
 	// sorted from larger to smaller to minimize padding
 	TShaderRef<FShader> VertexShader;
 	TShaderRef<FShader> PixelShader;
+	// Warning: the following members may not be valid if state buckets are being used (ie if GPUScene is enabled); they can point to invalid or even deleted resources
+	// This is because multiple proxies can share the same MDC. In the case of MaterialRenderProxies, it's rare for them to differ, but it can happen
 	const FPrimitiveSceneProxy* PrimitiveSceneProxyIfNotUsingStateBuckets;
+	const FMaterialRenderProxy* MaterialRenderProxyIfNotUsingStateBuckets;
+
+	// This could in theory be inaccurate when bucketing is active, but it should be correct the vast majority of the time (even if the Proxy ptr changes), so it's good enough for draw events
+	FString MaterialRenderProxyName;
+
 	const FMaterial* Material;
-	const FMaterialRenderProxy* MaterialRenderProxy;
 #if PSO_PRECACHING_VALIDATE
 	// so far these are only used for PSO precaching validation
 	const FVertexFactory* VertexFactory;
@@ -832,6 +838,8 @@ struct FMeshDrawCommandStatsData
 #if MESH_DRAW_COMMAND_STATS
 	/** ID used to retrieve the component data during stat collection. */
 	FName CategoryName;
+	/** Total number of vertices for the mesh draw command */
+	uint32 NumVertices;
 #endif
 };
 
@@ -1002,21 +1010,11 @@ public:
 	RENDERER_API void SetParameters(FRHIBatchedShaderParameters& BatchedParameters, class FShaderBindingState* StateCacheShaderBindings = nullptr) const;
 	RENDERER_API void SetOnCommandList(FRHIComputeCommandList& RHICmdList, FRHIComputeShader* Shader, class FShaderBindingState* StateCacheShaderBindings = nullptr) const;
 
-	UE_DEPRECATED(5.5, "Use the version of SetParameters that doesn't take an FRHIComputeShader.")
-	void SetParameters(FRHIBatchedShaderParameters& BatchedParameters, FRHIComputeShader* Shader, class FShaderBindingState* StateCacheShaderBindings = nullptr) const
-	{
-		SetParameters(BatchedParameters, StateCacheShaderBindings);
-	}
-
 #if RHI_RAYTRACING
 	RENDERER_API FRayTracingLocalShaderBindings* SetRayTracingShaderBindings(FRayTracingLocalShaderBindingWriter* BindingWriter, uint32 ShaderIndexInPipeline, uint32 RecordIndex, uint32 UserData, ERayTracingLocalShaderBindingType BindingType) const;
-	UE_DEPRECATED(5.5, "Use version with explicit FRHIRayTracingGeometry.")
-	RENDERER_API FRayTracingLocalShaderBindings* SetRayTracingShaderBindingsForHitGroup(FRayTracingLocalShaderBindingWriter* BindingWriter, uint32 InstanceIndex, uint32 SegmentIndex, uint32 HitGroupIndexInPipeline, uint32 ShaderSlot) const;
 	RENDERER_API FRayTracingLocalShaderBindings* SetRayTracingShaderBindingsForHitGroup(FRayTracingLocalShaderBindingWriter* BindingWriter, uint32 RecordIndex, const FRHIRayTracingGeometry* Geometry, uint32 GeometrySegmentIndex, uint32 HitGroupIndexInPipeline, ERayTracingLocalShaderBindingType BindingType) const;
 
 	// TODO: should these move to a binding writer too? should we introduce a different class to do these bindings since they aren't mesh related? rename this class entirely?
-	UE_DEPRECATED(5.5, "Use version with explicit FRHIShaderBindingTable.")
-	void SetRayTracingShaderBindingsForMissShader(FRHICommandList& RHICmdList, FRHIRayTracingScene* Scene, FRayTracingPipelineState* Pipeline, uint32 ShaderIndexInPipeline, uint32 ShaderSlot) const;
 	void SetRayTracingShaderBindingsForMissShader(FRHICommandList& RHICmdList, FRHIShaderBindingTable* SBT, uint32 RecordIndex, FRayTracingPipelineState* Pipeline, uint32 ShaderIndexInPipeline) const;
 #endif // RHI_RAYTRACING
 
@@ -1624,6 +1622,8 @@ struct FMeshDrawCommandCullingPayload
 		};
 	};
 
+	int32 DynamicMeshBoundsIndex = -1;
+
 	// Pack screen sizes into fixed point 3.10
 	static uint32 PackScreenSize(float ScreenSize)
 	{
@@ -1644,6 +1644,7 @@ static FMeshDrawCommandCullingPayload CreateCullingPayload(FMeshBatch const& Mes
 	CullingPayload.LodIndex = MeshBatch.LODIndex;
 	CullingPayload.MinScreenSize = FMeshDrawCommandCullingPayload::PackScreenSize(MeshBatchElement.MinScreenSize);
 	CullingPayload.MaxScreenSize = FMeshDrawCommandCullingPayload::PackScreenSize(MeshBatchElement.MaxScreenSize);
+	CullingPayload.DynamicMeshBoundsIndex = MeshBatch.DynamicMeshBoundsIndex;
 	return CullingPayload;
 }
 

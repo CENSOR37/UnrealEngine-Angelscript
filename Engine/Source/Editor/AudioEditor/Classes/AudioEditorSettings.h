@@ -9,11 +9,14 @@
 #include "DetailWidgetRow.h"
 #include "IDetailCustomization.h"
 #include "HAL/Platform.h"
+#include "ToolMenuMisc.h"
 #include "UObject/NameTypes.h"
 #include "UObject/ObjectMacros.h"
 #include "UObject/UObjectGlobals.h"
 
 #include "AudioEditorSettings.generated.h"
+
+#define UE_API AUDIOEDITOR_API
 
 namespace Audio
 {
@@ -47,8 +50,8 @@ struct FAudioPlatform
 	}
 };
 
-UCLASS(config = EditorSettings, meta = (DisplayName = "Audio"))
-class AUDIOEDITOR_API UAudioEditorSettings : public UDeveloperSettings
+UCLASS(MinimalAPI, config = EditorSettings, meta = (DisplayName = "Audio"))
+class UAudioEditorSettings : public UDeveloperSettings
 {
 	GENERATED_BODY()
 
@@ -90,9 +93,17 @@ public:
 	/** Array of available audio platforms. */
 	UPROPERTY(config)
 	TArray<FAudioPlatform> AudioMixerPlatforms;
-	
+
+	/** Use the submix tree when playing preview sounds */
+	UPROPERTY(EditAnywhere, config, Category = EditorPlaybackOptions, DisplayName = "Use Submixes When Previewing Sounds")
+	bool bUseSubmixesForPreviewSound = true;
+
+	/** Specify placement of sound menus when right-clicking on sound asset types in Content Browser (ex. 'Last' will sort to bottom, 'First' to top). */
+	UPROPERTY(EditAnywhere, config, Category = AssetActionMenu, meta = (GetOptions = "AudioEditor.AudioEditorSettings.GetAllowedMenuPositions"))
+	FName MenuPosition = "Last";
+
 	/** Set and apply, whether audio attenuation is used for non-game worlds*/
-	void SetUseAudioAttenuation(bool bInUseAudioAttenuation);
+	UE_API void SetUseAudioAttenuation(bool bInUseAudioAttenuation);
 
 	/** Is audio attenuation used for non-game worlds*/
 	bool IsUsingAudioAttenuation() const { return bUseAudioAttenuation; };
@@ -102,17 +113,22 @@ public:
 	//~ End UDeveloperSettings
 
 	//~ Begin UObject
-	virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
-	virtual void PostInitProperties() override;
+	UE_API virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
+	UE_API virtual void PostInitProperties() override;
 	//~ End UObject
+
+	UE_API void RebuildSoundContextMenuSections() const;
+
+	UFUNCTION()
+	static TArray<FName> GetAllowedMenuPositions();
 
 private:
 
 	/** Apply non-game world attenuation setting for all AudioDevices.*/
-	void ApplyAttenuationForAllAudioDevices();
+	UE_API void ApplyAttenuationForAllAudioDevices();
 
 	/** Apply non-game world attenuation setting for AudioDevice with given ID.*/
-	void ApplyAttenuationForAudioDevice(Audio::FDeviceId InDeviceID);
+	UE_API void ApplyAttenuationForAudioDevice(Audio::FDeviceId InDeviceID);
 };
 
 class FAudioOutputDeviceCustomization : public IDetailCustomization
@@ -141,7 +157,7 @@ private:
 	TArray<FAudioPlatform> AudioMixerPlatforms;
 	TArray<TSharedPtr<FString>> AudioBackends;
 	TSharedPtr<FString> CurrentBackendName;
-	
+
 	static TArray<Audio::FAudioPlatformDeviceInfo> GetAvailableAudioOutputDevices();
 	static Audio::FAudioPlatformDeviceInfo GetDeviceInfo(const FString& InDeviceId);
 	static TOptional<Audio::FAudioPlatformDeviceInfo> FindDefaultOutputDevice();
@@ -158,3 +174,5 @@ private:
 	TSharedPtr<FString> GetCurrentBackendName() const;
 	void SetCurrentBackendName(const FString& InBackendName);
 };
+
+#undef UE_API

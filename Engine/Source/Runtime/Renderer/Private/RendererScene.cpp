@@ -97,7 +97,7 @@
 #include "InstanceCulling/InstanceCullingOcclusionQuery.h"
 #include "ComputeWorkerInterface.h"
 #include "Nanite/NaniteMaterialsSceneExtension.h"
-#include "Nanite/NaniteSkinningSceneExtension.h"
+#include "Skinning/SkinningSceneExtension.h"
 #include "ObjectCacheContext.h"
 #include "Animation/AnimBank.h"
 #include "Skinning/AnimBankTransformProvider.h"
@@ -175,6 +175,24 @@ static TAutoConsoleVariable<int32> CVarVisibilityLocalLightPrimitiveInteraction(
 	1,
 	TEXT("Whether to allow computing local primitive interactions. May greatly speedup render thread time if not needed."),
 	ECVF_Scalability | ECVF_RenderThreadSafe
+);
+
+bool GSafeCullDistanceUpdate = true;
+static FAutoConsoleVariableRef CVarSafeCullDistanceUpdate(
+	TEXT("r.Render.SafeCullDistanceUpdate"),
+	GSafeCullDistanceUpdate,
+	TEXT("Update primitive cull distances before static meshes are added to the scene.\n")
+	TEXT("0: Update while static meshes are potentially asynchronously being added\n")
+	TEXT("1: Force update before static meshes are added\n"),
+	ECVF_RenderThreadSafe
+);
+
+static TAutoConsoleVariable<int32> CVarLumenSceneSurfaceCacheAllowPersistOnVisibilityChange(
+	TEXT("r.LumenScene.SurfaceCache.AllowPersistOnVisibilityChange"),
+	1,
+	TEXT("Whether to allow primitives that affect indirect lighting while hidden to persist their surface cache on visibility change.\n")
+	TEXT("Only supported through FScene::UpdatePrimitivesDrawnInGame_RenderThread currently."),
+	ECVF_RenderThreadSafe
 );
 
 DECLARE_CYCLE_STAT(TEXT("DeferredShadingSceneRenderer MotionBlurStartFrame"), STAT_FDeferredShadingSceneRenderer_MotionBlurStartFrame, STATGROUP_SceneRendering);
@@ -381,6 +399,14 @@ FSceneViewState::~FSceneViewState()
 	{
 		Scene->RemoveViewState_RenderThread(this);
 	}
+
+#if WITH_EDITORONLY_DATA
+	if (ExposureCompensationCurveLUT.Curve_GameThread != nullptr)
+	{
+		ExposureCompensationCurveLUT.Curve_GameThread->OnUpdateCurve.Remove(ExposureCompensationCurveLUT.CurveUpdateDelegateHandle);
+		ExposureCompensationCurveLUT.CurveUpdateDelegateHandle.Reset();
+	}
+#endif
 }
 
 void FSceneViewState::ReleaseRHI()
@@ -393,9 +419,6 @@ void FSceneViewState::ReleaseRHI()
 	EyeAdaptationManager.SafeRelease(); 
 	SubstrateViewDebugData.SafeRelease();
 	OcclusionFeedback.ReleaseResource();
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	bValidEyeAdaptationTexture = false;
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	bValidEyeAdaptationBuffer = false;
 }
 
@@ -429,6 +452,13 @@ void FScene::RemoveViewState_RenderThread(FSceneViewStateInterface* ViewState)
 	}
 
 	RemoveViewLumenSceneData_RenderThread(ViewState);
+
+#if RHI_RAYTRACING
+	{
+		const uint32 ViewKey = ViewState->GetViewKey();
+		RayTracingScene.RemoveView(ViewKey);
+	}
+#endif // RHI_RAYTRACING
 }
 
 
@@ -791,6 +821,7 @@ void FScene::CheckPrimitiveArrays(int MaxTypeOffsetIndex)
 #endif
 #if RHI_RAYTRACING
 	check(Primitives.Num() == PrimitiveRayTracingFlags.Num());
+	check(Primitives.Num() == PrimitiveRayTracingDatas.Num());
 	check(Primitives.Num() == PrimitiveRayTracingGroupIds.Num());
 #endif
 	check(Primitives.Num() == PrimitivesNeedingStaticMeshUpdate.Num());
@@ -1093,6 +1124,7 @@ FScene::FScene(UWorld* InWorld, bool bInRequiresHitProxies, bool bInIsEditorScen
 ,	DefaultLumenSceneData(nullptr)
 ,	PreshadowCacheLayout(0, 0, 0, 0, false)
 ,	SkyAtmosphere(NULL)
+,	CachedTransmittanceAndMultiScatteringLUTsVersion(0)
 ,	VolumetricCloud(NULL)
 ,	PrecomputedVisibilityHandler(NULL)
 ,	LocalShadowCastingLightOctree(FVector::ZeroVector, UE_OLD_HALF_WORLD_MAX)
@@ -1143,7 +1175,7 @@ FScene::FScene(UWorld* InWorld, bool bInRequiresHitProxies, bool bInIsEditorScen
 
 	if (World->FXSystem)
 	{
-		FFXSystemInterface::Destroy(World->FXSystem);
+		FFXSystemInterface::MarkPendingKill(World->FXSystem);
 	}
 
 	if (bCreateFXSystem)
@@ -1158,8 +1190,7 @@ FScene::FScene(UWorld* InWorld, bool bInRequiresHitProxies, bool bInIsEditorScen
 
 	if (IsGPUSkinCacheAvailable(GetFeatureLevelShaderPlatform(InFeatureLevel)))
 	{
-		const bool bRequiresMemoryLimit = !bInIsEditorScene;
-		GPUSkinCache = new FGPUSkinCache(InFeatureLevel, bRequiresMemoryLimit, World);
+		GPUSkinCache = new FGPUSkinCache(InFeatureLevel, World);
 	}
 
 	SkeletalMeshUpdater = new FSkeletalMeshUpdater(this, GPUSkinCache);
@@ -1599,12 +1630,12 @@ void FScene::UpdatePrimitiveTransformInternal(T* Primitive)
 				bool bNeedsTransformCommand = true;
 
 				// Accumulate all transform updates and enqueue them as once
-				if (bPrimitivesUpdateBatching)
+				if (auto* Updater = static_cast<FPrimitiveTransformUpdater*>(IPrimitiveTransformUpdater::GetInstanceTLS()))
 				{
-					const int32 Index = PrimitiveUpdateIndex.fetch_add(1, std::memory_order_relaxed);
-					if (ensure(Index < PrimitivesUpdates.Num()))
+					const int32 Index = Updater->Index.fetch_add(1, std::memory_order_relaxed);
+					if (ensure(Index < Updater->Params.Num()))
 					{
-						PrimitivesUpdates[Index] = MoveTemp(UpdateParams);
+						Updater->Params[Index] = MoveTemp(UpdateParams);
 						bNeedsTransformCommand = false;
 					}
 				}
@@ -1632,9 +1663,10 @@ void FScene::UpdatePrimitiveTransformInternal(T* Primitive)
 										SceneProxy,
 										SceneProxy->SimpleStreamableAssetManagerIndex,
 										UpdateParams.WorldBounds,
+										FSimpleStreamableAssetManager::GetStreamingScaleFactor(SceneProxy, UpdateParams.LocalToWorld),
 										SceneProxy->GetMinDrawDistance(),
 										SceneProxy->GetMaxDrawDistance(),
-										SceneProxy->PrimitiveSceneInfo->LastRenderTime,
+										SceneProxy->PrimitiveSceneInfo->GetSceneData()->LastRenderTimeOnScreen,
 										SceneProxy->IsForceMipStreaming()
 									}
 								);
@@ -1652,60 +1684,58 @@ void FScene::UpdatePrimitiveTransformInternal(T* Primitive)
 	}
 }
 
-void FScene::StartUpdatePrimitiveTransform(int32 NumPrimitives)
+FScene::IPrimitiveTransformUpdater* FScene::CreatePrimitiveTransformUpdater(int32 MaxPrimitives)
 {
-	if (NumPrimitives > 0)
+	if (MaxPrimitives > 0)
 	{
-		PrimitivesUpdates.SetNum(NumPrimitives);
-		bPrimitivesUpdateBatching = true;
+		FPrimitiveTransformUpdater* Updater = new FPrimitiveTransformUpdater;
+		Updater->Params.SetNum(MaxPrimitives);
+		return Updater;
 	}
+	return nullptr;
 }
 
-void FScene::FinishUpdatePrimitiveTransform()
+void FScene::UpdatePrimitiveTransforms(IPrimitiveTransformUpdater* InUpdater)
 {
-	if (bPrimitivesUpdateBatching)
+	if (auto* Updater = static_cast<FPrimitiveTransformUpdater*>(InUpdater))
 	{
-		const int32 NumPrimitiveUpdates = FMath::Min(PrimitivesUpdates.Num(), PrimitiveUpdateIndex.load(std::memory_order_relaxed));
+		ENQUEUE_RENDER_COMMAND(UpdateTransformCommand)([Updater](FRHICommandListBase&)
+		{
+			const int32 NumPrimitiveUpdates = FMath::Min(Updater->Params.Num(), Updater->Index.load(std::memory_order_relaxed));
 
-		// Pass the collection and actual number of accumulated updates
-		ENQUEUE_RENDER_COMMAND(UpdateTransformCommand)(
-			[PrimitivesUpdates = MoveTemp(PrimitivesUpdates), NumPrimitiveUpdates](FRHICommandListBase&)
+			for (int32 Index = 0; Index < NumPrimitiveUpdates; ++Index)
 			{
-				for (int32 Index = 0; Index < NumPrimitiveUpdates; ++Index)
+				const auto& UpdateParams = Updater->Params[Index];
+				FScopeCycleCounter Context(UpdateParams.PrimitiveSceneProxy->GetStatId());
+				UpdateParams.Scene->UpdatePrimitiveTransform_RenderThread(
+					UpdateParams.PrimitiveSceneProxy,
+					UpdateParams.WorldBounds,
+					UpdateParams.LocalBounds,
+					UpdateParams.LocalToWorld,
+					UpdateParams.AttachmentRootPosition,
+					UpdateParams.PreviousTransform
+				);
+				if (FSimpleStreamableAssetManager::IsEnabled())
 				{
-					const auto& UpdateParams = PrimitivesUpdates[Index];
-					FScopeCycleCounter Context(UpdateParams.PrimitiveSceneProxy->GetStatId());
-					UpdateParams.Scene->UpdatePrimitiveTransform_RenderThread(
-						UpdateParams.PrimitiveSceneProxy,
-						UpdateParams.WorldBounds,
-						UpdateParams.LocalBounds,
-						UpdateParams.LocalToWorld,
-						UpdateParams.AttachmentRootPosition,
-						UpdateParams.PreviousTransform
+					const FPrimitiveSceneProxy* SceneProxy = UpdateParams.PrimitiveSceneProxy;
+					FSimpleStreamableAssetManager::Update(
+						FSimpleStreamableAssetManager::FUpdate
+						{
+							SceneProxy,
+							SceneProxy->SimpleStreamableAssetManagerIndex,
+							UpdateParams.WorldBounds,
+							FSimpleStreamableAssetManager::GetStreamingScaleFactor(SceneProxy, UpdateParams.LocalToWorld),
+							SceneProxy->GetMinDrawDistance(),
+							SceneProxy->GetMaxDrawDistance(),
+							SceneProxy->PrimitiveSceneInfo->GetSceneData()->LastRenderTimeOnScreen,
+							SceneProxy->IsForceMipStreaming()
+						}
 					);
-					if (FSimpleStreamableAssetManager::IsEnabled())
-					{
-						const FPrimitiveSceneProxy* SceneProxy = UpdateParams.PrimitiveSceneProxy;
-						FSimpleStreamableAssetManager::Update(
-							FSimpleStreamableAssetManager::FUpdate
-							{
-								SceneProxy,
-								SceneProxy->SimpleStreamableAssetManagerIndex,
-								UpdateParams.WorldBounds,
-								SceneProxy->GetMinDrawDistance(),
-								SceneProxy->GetMaxDrawDistance(),
-								SceneProxy->GetPrimitiveSceneInfo()->LastRenderTime,
-								SceneProxy->IsForceMipStreaming()
-							}
-						);
-					}
 				}
 			}
-		);
 
-		PrimitivesUpdates.Empty();
-		PrimitiveUpdateIndex = 0;
-		bPrimitivesUpdateBatching = false;
+			delete Updater;
+		});
 	}
 }
 
@@ -1762,29 +1792,13 @@ void FScene::UpdatePrimitiveInstancesFromCompute(FPrimitiveSceneDesc* Primitive,
 	UpdatePrimitiveInternal(SceneProxy, MoveTemp(UpdateCommand));
 }
 
-void FScene::UpdatePrimitiveInstancesFromCompute(FPrimitiveSceneInfo* PrimitiveSceneInfo, FGPUSceneWriteDelegate&& DataWriterGPU)
+static bool AllowPersistSurfaceCacheOnVisibilityChange(const FPrimitiveSceneProxy* PrimitiveSceneProxy)
 {
-	SCOPED_NAMED_EVENT(FScene_UpdatePrimitiveInstanceFromCompute, FColor::Yellow);
-	check(PrimitiveSceneInfo);
-
-	// Primitive must have a scene proxy already created in order to update it's instance data.
-	if (!ensureAlways(PrimitiveSceneInfo->Proxy != nullptr))
-	{
-		return;
-	}
-
-	// Only updates to GPU-only primitives are currently allowed.
-	if (!ensureAlways(PrimitiveSceneInfo->Proxy->IsInstanceDataGPUOnly()))
-	{
-		return;
-	}
-
-	FUpdateInstanceFromComputeCommand UpdateCommand;
-	UpdateCommand.PrimitiveSceneProxy = PrimitiveSceneInfo->Proxy;
-	UpdateCommand.GPUSceneWriter = MoveTemp(DataWriterGPU);
-
-	// This is already on the renderthread so queue directly.
-	PrimitiveUpdates.Enqueue(PrimitiveSceneInfo, MoveTemp(UpdateCommand));
+	return CVarLumenSceneSurfaceCacheAllowPersistOnVisibilityChange.GetValueOnRenderThread() != 0
+		&& PrimitiveSceneProxy->AffectsIndirectLightingWhileHidden()
+		// It doesn't seem useful to persist emissive light source surface cache as most lighting comes from the material
+		// emissive property instead of bounce lighting
+		&& !PrimitiveSceneProxy->IsEmissiveLightSource();
 }
 
 void FScene::UpdatePrimitivesDrawnInGame_RenderThread(TArrayView<FPrimitiveSceneProxy*> InPrimitiveSceneProxies, bool bDrawnInGame)
@@ -1799,11 +1813,16 @@ void FScene::UpdatePrimitivesDrawnInGame_RenderThread(TArrayView<FPrimitiveScene
 			const int32 PrimitiveIndex = PrimitiveSceneInfo->GetIndex();
 			const bool bPrimitiveIndexValid = PrimitiveSceneInfo->IsIndexValid();
 			check(bPrimitiveIndexValid);
+			const bool bPersistSurfaceCache = AllowPersistSurfaceCacheOnVisibilityChange(PrimitiveSceneProxy);
 
 			if (!bDrawnInGame && bPrimitiveIndexValid)
 			{
 				DistanceFieldSceneData.RemovePrimitive(PrimitiveSceneInfo);
-				LumenRemovePrimitive(PrimitiveSceneInfo, PrimitiveIndex);
+
+				if (!bPersistSurfaceCache)
+				{
+					LumenRemovePrimitive(PrimitiveSceneInfo, PrimitiveIndex);
+				}
 			}
 
 			PrimitiveSceneProxy->SetDrawnInGame_RenderThread(bDrawnInGame);
@@ -1823,12 +1842,10 @@ void FScene::UpdatePrimitivesDrawnInGame_RenderThread(TArrayView<FPrimitiveScene
 #if RHI_RAYTRACING
 			if (bPrimitiveIndexValid && PrimitiveSceneProxy->HasRayTracingRepresentation())
 			{
-				FRayTracingInstance CachedRayTracingInstance;
-				ERayTracingPrimitiveFlags& Flags = PrimitiveRayTracingFlags[PrimitiveIndex];
+				FScene::FPrimitiveRayTracingData& PrimitiveRayTracingData = PrimitiveRayTracingDatas[PrimitiveIndex];
+				PrimitiveRayTracingData.bDrawInGame = bDrawnInGame;
 
-				// Write flags
-				Flags = PrimitiveSceneInfo->Proxy->GetCachedRayTracingInstance(CachedRayTracingInstance);
-				FPrimitiveSceneInfo::UpdateCachedRayTracingInstance(PrimitiveSceneInfo, CachedRayTracingInstance, Flags);
+				UpdateCachedRayTracingState(PrimitiveSceneProxy);
 			}
 #endif
 		}
@@ -2250,8 +2267,19 @@ void FScene::AddLightSceneInfo_RenderThread(FLightSceneInfo* LightSceneInfo)
 	}
 
 	const EShaderPlatform ShaderPlatform = GetShaderPlatform();
-	const bool bAssignShadowMapChannel = IsForwardShadingEnabled(ShaderPlatform) ||  (IsMobilePlatform(ShaderPlatform) && MobileUsesShadowMaskTexture(ShaderPlatform));
-	if (bAssignShadowMapChannel && (LightSceneInfo->Proxy->CastsDynamicShadow() || LightSceneInfo->Proxy->GetLightFunctionMaterial()))
+	if (IsMobilePlatform(ShaderPlatform) && LightSceneInfo->Proxy->CastsDynamicShadow())
+	{
+		if (IsStaticLightingAllowed() && MobileUsesShadowMaskTexture(ShaderPlatform))
+		{
+			AssignAvailableShadowMapChannelForLight(LightSceneInfo);
+		}
+		else
+		{
+			// Mobile deferred and forward use single channel for shadows
+			LightSceneInfo->SetDynamicShadowMapChannel(0);
+		}
+	}
+	else if (IsForwardShadingEnabled(ShaderPlatform) && (LightSceneInfo->Proxy->CastsDynamicShadow() || LightSceneInfo->Proxy->GetLightFunctionMaterial()))
 	{
 		AssignAvailableShadowMapChannelForLight(LightSceneInfo);
 	}
@@ -3162,20 +3190,6 @@ static void UpdateRuntimeVirtualTextureHidePrimitiveMasks(TSparseArray<FRuntimeV
 	}
 }
 
-static void FixMultipleRuntimeVirtualTextureUsage(TSparseArray<FRuntimeVirtualTextureSceneProxy*> const& InProxies, FRuntimeVirtualTextureSceneProxy const* SceneProxy)
-{
-	// If we add a runtime virtual texture component to a scene which uses the same asset as another, then we need to reset the first one.
-	// This should only happen for bad data setups, so warn here.
-	for (TSparseArray<FRuntimeVirtualTextureSceneProxy*>::TConstIterator It(InProxies); It; ++It)
-	{
-		if (*It != SceneProxy && (*It)->RuntimeVirtualTextureId == SceneProxy->RuntimeVirtualTextureId)
-		{
-			UE_LOG(LogRenderer, Warning, TEXT("Found two RVT components in a scene using the same RVT asset."));
-			(*It)->MarkUnused();
-		}
-	}
-}
-
 void FScene::AddRuntimeVirtualTexture(URuntimeVirtualTextureComponent* Component)
 {
 	if (Component->SceneProxy == nullptr)
@@ -3190,8 +3204,6 @@ void FScene::AddRuntimeVirtualTexture(URuntimeVirtualTextureComponent* Component
 		{
 			SceneProxy->SceneIndex = Scene->RuntimeVirtualTextures.Add(SceneProxy);
 			
-			FixMultipleRuntimeVirtualTextureUsage(Scene->RuntimeVirtualTextures, SceneProxy);
-
 			UpdateRuntimeVirtualTextureHidePrimitiveMasks(Scene->RuntimeVirtualTextures, Scene->bRuntimeVirtualTexturePrimitiveHideEditor, Scene->bRuntimeVirtualTexturePrimitiveHideGame);
 		});
 	}
@@ -3200,6 +3212,8 @@ void FScene::AddRuntimeVirtualTexture(URuntimeVirtualTextureComponent* Component
 		// This is a component update.
 		// Delete old proxy and add new one on the render thread.
 		FRuntimeVirtualTextureSceneProxy* SceneProxyToRemove = Component->SceneProxy;
+		SceneProxyToRemove->Release();
+
 		Component->SceneProxy = new FRuntimeVirtualTextureSceneProxy(Component);
 
 		FScene* Scene = this;
@@ -3455,6 +3469,17 @@ void FScene::UpdateLightTransform_RenderThread(int32 LightId, FLightSceneInfo* L
 }
 
 template <typename UpdatePayloadType>
+void FScene::UpdateLightInternal_RenderThread(FLightSceneProxy* LightSceneProxy, UpdatePayloadType&& InUpdatePayload)
+{
+	FLightSceneInfo* LightSceneInfo = LightSceneProxy->GetLightSceneInfo();
+	if (LightSceneInfo->bVisible)
+	{
+		FScopeCycleCounter Context(LightSceneProxy->GetStatId());
+		SceneLightInfoUpdates->Enqueue(LightSceneInfo, MoveTemp(InUpdatePayload));
+	}
+}
+
+template <typename UpdatePayloadType>
 void FScene::UpdateLightInternal(FLightSceneProxy* LightSceneProxy, UpdatePayloadType&& InUpdatePayload)
 {
 	if (LightSceneProxy)
@@ -3463,9 +3488,9 @@ void FScene::UpdateLightInternal(FLightSceneProxy* LightSceneProxy, UpdatePayloa
 		if (LightSceneInfo->bVisible)
 		{
 			ENQUEUE_RENDER_COMMAND(UpdateLightTransform)(
-				[this, LightSceneInfo, UpdatePayload = MoveTemp(InUpdatePayload)] (FRHICommandListBase&) mutable
+				[this, LightSceneInfo, LightSceneProxy, UpdatePayload = MoveTemp(InUpdatePayload)] (FRHICommandListBase&) mutable
 				{
-					FScopeCycleCounter Context(LightSceneInfo->Proxy->GetStatId());
+					FScopeCycleCounter Context(LightSceneProxy->GetStatId());
 					SceneLightInfoUpdates->Enqueue(LightSceneInfo, MoveTemp(UpdatePayload));
 				});
 		}
@@ -3483,6 +3508,20 @@ void FScene::UpdateLightColorAndBrightness(ULightComponent* Light)
 		.NewColor = Light->GetColoredLightBrightness(),
 		.NewIndirectLightingScale = Light->IndirectLightingIntensity,
 		.NewVolumetricScatteringIntensity = Light->VolumetricScatteringIntensity});
+}
+
+void FScene::UpdateLightProxy(ULightComponent* Light, TFunction<void(FLightSceneProxy*)>&& Func)
+{
+	FLightSceneProxy* LightSceneProxy = Light->SceneProxy;
+	if (LightSceneProxy)
+	{
+		ENQUEUE_RENDER_COMMAND(UpdateLightProxy)(
+			[this, LightSceneProxy, Func](FRHICommandListBase&)
+			{
+				Func(LightSceneProxy);
+				UpdateLightInternal_RenderThread(LightSceneProxy, FUpdateLightInvalidateGPUState{});
+			});
+	}
 }
 
 void FScene::RemoveLightSceneInfo_RenderThread(FLightSceneInfo* LightSceneInfo)
@@ -4121,10 +4160,11 @@ void FScene::UpdateCachedRayTracingState(FPrimitiveSceneProxy* SceneProxy)
 	{
 		SceneProxy->GetPrimitiveSceneInfo()->RemoveCachedRayTracingPrimitives();
 
-		SceneProxy->GetPrimitiveSceneInfo()->bCachedRaytracingDataDirty = true;
-
-		// Clear the recounted pointer as well since we don't need it anymore
-		SceneProxy->GetPrimitiveSceneInfo()->CachedRayTracingInstance.GeometryRHI = nullptr;
+		const int32 PrimitiveIndex = SceneProxy->GetPrimitiveSceneInfo()->GetIndex();
+		if (PrimitiveIndex != INDEX_NONE)
+		{
+			PrimitiveRayTracingDatas[PrimitiveIndex].bCachedRaytracingDataDirty = true;
+		}
 	}
 }
 
@@ -4720,30 +4760,6 @@ inline void FScene::UpdateRayTracingGroupBounds_UpdatePrimitives(const RangeType
 	UpdateRayTracingGroupBounds(GroupsToUpdate);
 }
 #endif
-
-static inline bool IsPrimitiveRelevantToPathTracing(FPrimitiveSceneInfo* PrimitiveSceneInfo)
-{
-#if RHI_RAYTRACING
-	bool bIsAffectsIndirectLightingWhileHidden = false;
-	bool bCastsHiddenShadow = false;
-	if (PrimitiveSceneInfo->Proxy)
-	{
-		bIsAffectsIndirectLightingWhileHidden = PrimitiveSceneInfo->Proxy->AffectsIndirectLightingWhileHidden();
-		bCastsHiddenShadow = PrimitiveSceneInfo->Proxy->CastsHiddenShadow();
-	}
-
-	// returns true if the primitive is likely to impact the path traced image
-	return PrimitiveSceneInfo->bIsRayTracingRelevant &&
-		   PrimitiveSceneInfo->bIsVisibleInRayTracing &&
-		   (PrimitiveSceneInfo->bDrawInGame || 
-			   bIsAffectsIndirectLightingWhileHidden ||
-			   bCastsHiddenShadow) &&
-		   PrimitiveSceneInfo->bShouldRenderInMainPass;
-#else
-	return false;
-#endif
-}
-
 
 void FScene::UpdateLights(FRDGBuilder& GraphBuilder, FSceneExtensionsUpdaters& SceneExtensionsUpdaters)
 {
@@ -5370,6 +5386,7 @@ void FScene::Update(FRDGBuilder& GraphBuilder, const FUpdateParameters& Paramete
 						#endif
 						#if RHI_RAYTRACING
 							TArraySwapElements(PrimitiveRayTracingFlags, DestIndex, SourceIndex);
+							TArraySwapElements(PrimitiveRayTracingDatas, DestIndex, SourceIndex);
 							TArraySwapElements(PrimitiveRayTracingGroupIds, DestIndex, SourceIndex);
 						#endif
 							TBitArraySwapElements(PrimitivesNeedingStaticMeshUpdate, DestIndex, SourceIndex);
@@ -5429,6 +5446,7 @@ void FScene::Update(FRDGBuilder& GraphBuilder, const FUpdateParameters& Paramete
 			#endif
 			#if RHI_RAYTRACING
 			PrimitiveRayTracingFlags.RemoveAt(SourceIndex, RemoveCount);
+			PrimitiveRayTracingDatas.RemoveAt(SourceIndex, RemoveCount);
 			PrimitiveRayTracingGroupIds.RemoveAt(SourceIndex, RemoveCount);
 			#endif
 			PrimitivesNeedingStaticMeshUpdate.RemoveAt(SourceIndex, RemoveCount);
@@ -5482,9 +5500,9 @@ void FScene::Update(FRDGBuilder& GraphBuilder, const FUpdateParameters& Paramete
 						Nanite::GRayTracingManager.Remove(PrimitiveSceneInfo);
 					}
 				}
-#endif
 
-				bNeedPathTracedInvalidation = bNeedPathTracedInvalidation || IsPrimitiveRelevantToPathTracing(PrimitiveSceneInfo);
+				bNeedPathTracedInvalidation = bNeedPathTracedInvalidation || PrimitiveSceneInfo->bIsRelevantToPathTracing;
+#endif
 
 				const int32 PersistentIndex = PrimitiveSceneInfo->PersistentIndex.Index;
 				PersistentPrimitiveIdAllocator.Free(PersistentIndex);
@@ -5613,6 +5631,7 @@ void FScene::Update(FRDGBuilder& GraphBuilder, const FUpdateParameters& Paramete
 		#endif
 		#if RHI_RAYTRACING
 			PrimitiveRayTracingFlags.Reserve(PrimitiveRayTracingFlags.Num() + AddedLocalPrimitiveSceneInfos.Num());
+			PrimitiveRayTracingDatas.Reserve(PrimitiveRayTracingDatas.Num() + AddedLocalPrimitiveSceneInfos.Num());
 			PrimitiveRayTracingGroupIds.Reserve(PrimitiveRayTracingGroupIds.Num() + AddedLocalPrimitiveSceneInfos.Num());
 		#endif
 			PrimitivesNeedingStaticMeshUpdate.Reserve(PrimitivesNeedingStaticMeshUpdate.Num() + AddedLocalPrimitiveSceneInfos.Num());
@@ -5651,6 +5670,7 @@ void FScene::Update(FRDGBuilder& GraphBuilder, const FUpdateParameters& Paramete
 				#endif
 				#if RHI_RAYTRACING
 					PrimitiveRayTracingFlags.AddZeroed();
+					PrimitiveRayTracingDatas.AddZeroed();
 					PrimitiveRayTracingGroupIds.Add(Experimental::FHashElementId());
 				#endif
 					PrimitivesNeedingStaticMeshUpdate.Add(false);
@@ -5758,6 +5778,7 @@ void FScene::Update(FRDGBuilder& GraphBuilder, const FUpdateParameters& Paramete
 						#endif
 						#if RHI_RAYTRACING
 							TArraySwapElements(PrimitiveRayTracingFlags, DestIndex, SourceIndex);
+							TArraySwapElements(PrimitiveRayTracingDatas, DestIndex, SourceIndex);
 							TArraySwapElements(PrimitiveRayTracingGroupIds, DestIndex, SourceIndex);
 						#endif
 							TBitArraySwapElements(PrimitivesNeedingStaticMeshUpdate, DestIndex, SourceIndex);
@@ -5813,13 +5834,42 @@ void FScene::Update(FRDGBuilder& GraphBuilder, const FUpdateParameters& Paramete
 						Nanite::GRayTracingManager.Add(PrimitiveSceneInfo);
 					}
 				}
+
+				{
+					bool bShouldRenderInMainPass = SceneProxy->ShouldRenderInMainPass();
+					bool bIsRayTracingRelevant = SceneProxy->IsRayTracingRelevant();
+					bool bIsVisibleInRayTracing = SceneProxy->IsVisibleInRayTracing();
+
+					FScene::FPrimitiveRayTracingData& PrimitiveRayTracingData = PrimitiveRayTracingDatas[PrimitiveIndex];
+					PrimitiveRayTracingData.bDrawInGame = SceneProxy->IsDrawnInGame();
+					PrimitiveRayTracingData.bRayTracingFarField = SceneProxy->IsRayTracingFarField();
+					PrimitiveRayTracingData.bCastHiddenShadow = SceneProxy->CastsHiddenShadow();
+					PrimitiveRayTracingData.bAffectIndirectLightingWhileHidden = SceneProxy->AffectsIndirectLightingWhileHidden();
+					PrimitiveRayTracingData.bIsVisibleInSceneCaptures = !SceneProxy->IsHiddenInSceneCapture();
+					PrimitiveRayTracingData.bIsVisibleInSceneCapturesOnly = SceneProxy->IsVisibleInSceneCaptureOnly();
+					PrimitiveRayTracingData.bUsesLightingChannels = SceneProxy->GetLightingChannelMask() != GetDefaultLightingChannelMask();
+					PrimitiveRayTracingData.bCachedRaytracingDataDirty = true;
+					PrimitiveRayTracingData.CoarseMeshStreamingHandle = SceneProxy->GetCoarseMeshStreamingHandle();
+					PrimitiveRayTracingData.RayTracingGeometryGroupHandle = SceneProxy->GetRayTracingGeometryGroupHandle();
+					PrimitiveRayTracingData.ProxyGeometryType = SceneProxy->GetRayTracingProxyType();
+
+					// cache bIsRelevantToPathTracing in PrimitiveSceneInfo 
+					// since we can't access the corresponding PrimitiveRayTracingData entry when primitive is removed
+					PrimitiveSceneInfo->bIsRelevantToPathTracing =
+						bIsRayTracingRelevant &&
+						bIsVisibleInRayTracing &&
+						(PrimitiveRayTracingData.bDrawInGame ||
+							PrimitiveRayTracingData.bAffectIndirectLightingWhileHidden ||
+							PrimitiveRayTracingData.bCastHiddenShadow) &&
+						bShouldRenderInMainPass;
+				}
+
+				bNeedPathTracedInvalidation = bNeedPathTracedInvalidation || PrimitiveSceneInfo->bIsRelevantToPathTracing;
 #endif
 
 				QueueFlushRuntimeVirtualTexture(PrimitiveSceneInfo);
 				QueueAddToScene(PrimitiveSceneInfo);
 				QueueAddStaticMeshes(PrimitiveSceneInfo);
-
-				bNeedPathTracedInvalidation = bNeedPathTracedInvalidation || IsPrimitiveRelevantToPathTracing(PrimitiveSceneInfo);
 			}
 			AddedLocalPrimitiveSceneInfos.RemoveAt(StartIndex, AddedLocalPrimitiveSceneInfos.Num() - StartIndex, EAllowShrinking::No);
 		}
@@ -5865,8 +5915,10 @@ void FScene::Update(FRDGBuilder& GraphBuilder, const FUpdateParameters& Paramete
 				VelocityData.UpdateTransform(PrimitiveSceneInfo, LocalToWorld, PrimitiveSceneProxy->GetLocalToWorld());
 			}
 
-			bNeedPathTracedInvalidation = bNeedPathTracedInvalidation || (IsPrimitiveRelevantToPathTracing(PrimitiveSceneInfo) &&
+#if RHI_RAYTRACING
+			bNeedPathTracedInvalidation = bNeedPathTracedInvalidation || (PrimitiveSceneInfo->bIsRelevantToPathTracing &&
 				!PrimitiveTransforms[PrimitiveSceneInfo->PackedIndex].Equals(LocalToWorld, SMALL_NUMBER));
+#endif
 
 			// Update the primitive transform.
 			PrimitiveSceneProxy->SetTransform(GraphBuilder.RHICmdList, LocalToWorld, WorldBounds, LocalBounds, AttachmentRootPosition);
@@ -5966,7 +6018,9 @@ void FScene::Update(FRDGBuilder& GraphBuilder, const FUpdateParameters& Paramete
 				LumenUpdatePrimitive(PrimitiveSceneInfo);
 			}
 
-			bNeedPathTracedInvalidation = bNeedPathTracedInvalidation || IsPrimitiveRelevantToPathTracing(PrimitiveSceneInfo);
+#if RHI_RAYTRACING
+			bNeedPathTracedInvalidation = bNeedPathTracedInvalidation || PrimitiveSceneInfo->bIsRelevantToPathTracing;
+#endif
 		}
 
 #if RHI_RAYTRACING
@@ -6108,6 +6162,23 @@ void FScene::Update(FRDGBuilder& GraphBuilder, const FUpdateParameters& Paramete
 	SceneExtensionsUpdaters.PostSceneUpdate(GraphBuilder, SceneUpdateChangeSetStorage.GetPostUpdateSet());
 
 	const bool bAsyncCacheMeshDrawCommands = EnumHasAnyFlags(Parameters.AsyncOps, EUpdateAllPrimitiveSceneInfosAsyncOps::CacheMeshDrawCommands) && GRHISupportsMultithreadedShaderCreation;
+
+	auto UpdateCullDistances = [&UpdatedInstanceCullDistance]()
+	{
+		for (const auto& CullDistance : UpdatedInstanceCullDistance)
+		{
+			FPrimitiveSceneProxy* SceneProxy = CullDistance.SceneInfo->Proxy;
+			float StartCullDistance = CullDistance.Payload.Value.X;
+			float EndCullDistance = CullDistance.Payload.Value.Y;
+		
+			SceneProxy->SetInstanceCullDistance_RenderThread(StartCullDistance, EndCullDistance);
+		}
+	};
+
+	if (GSafeCullDistanceUpdate)
+	{
+		UpdateCullDistances();
+	}
 
 	UE::Tasks::FTask AddStaticMeshesTask = GraphBuilder.AddCommandListSetupTask(
 		[this, AddStaticMeshes = CopyTemp(SceneInfosWithStaticDrawListUpdate), SceneInfosWithFlushRuntimeVirtualTexture = MoveTemp(SceneInfosWithFlushRuntimeVirtualTexture), &SceneInfosWithAddToScene]
@@ -6284,9 +6355,9 @@ void FScene::Update(FRDGBuilder& GraphBuilder, const FUpdateParameters& Paramete
 		NaniteMaterialsUpdater->PostCacheNaniteMaterialBins(GraphBuilder, SceneInfosWithStaticDrawListUpdate);
 	}
 	
-	if (auto NaniteSkinningUpdater = SceneExtensionsUpdaters.GetUpdaterPtr<Nanite::FSkinningSceneExtension::FUpdater>())
+	if (auto SkinningUpdater = SceneExtensionsUpdaters.GetUpdaterPtr<FSkinningSceneExtension::FUpdater>())
 	{
-		NaniteSkinningUpdater->PostMeshUpdate(GraphBuilder, SceneInfosWithStaticDrawListUpdate);
+		SkinningUpdater->PostMeshUpdate(GraphBuilder, SceneInfosWithStaticDrawListUpdate);
 	}
 
 	for (FPrimitiveSceneInfo* PrimitiveSceneInfo : AddedPrimitiveSceneInfos)
@@ -6335,13 +6406,9 @@ void FScene::Update(FRDGBuilder& GraphBuilder, const FUpdateParameters& Paramete
 		PrimitiveOcclusionBounds[SceneInfo->PackedIndex] = NewOccBounds.ExpandBy(OCCLUSION_SLOP + Delta);
 	}
 
-	for (const auto& CullDistance : UpdatedInstanceCullDistance)
+	if (!GSafeCullDistanceUpdate)
 	{
-		FPrimitiveSceneProxy* SceneProxy = CullDistance.SceneInfo->Proxy;
-		float StartCullDistance = CullDistance.Payload.Value.X;
-		float EndCullDistance = CullDistance.Payload.Value.Y;
-		
-		SceneProxy->SetInstanceCullDistance_RenderThread(StartCullDistance, EndCullDistance);
+		UpdateCullDistances();
 	}
 
 	for (const auto& DrawDistance : UpdatedDrawDistance)
@@ -6449,7 +6516,15 @@ void FScene::Update(FRDGBuilder& GraphBuilder, const FUpdateParameters& Paramete
 	{
 		if (ComputeTaskWorker->HasWork(ComputeTaskExecutionGroup::EndOfFrameUpdate))
 		{
-			ComputeTaskWorker->SubmitWork(GraphBuilder, ComputeTaskExecutionGroup::EndOfFrameUpdate, FeatureLevel);
+			FComputeContext Context
+			{
+				.GraphBuilder = GraphBuilder,
+				.ExecutionGroupName = ComputeTaskExecutionGroup::EndOfFrameUpdate,
+				.FeatureLevel = FeatureLevel,
+				.Scene = this,
+			};
+
+			ComputeTaskWorker->SubmitWork(Context);
 		}
 	}
 
@@ -6505,6 +6580,14 @@ bool FScene::ShouldRenderSkylightInBasePass(bool bIsTranslucent) const
 		}
 
 		return bRenderSkyLight;
+	}
+}
+
+void FScene::AddGPUSkinCacheAsyncComputeWait(FRDGBuilder& GraphBuilder) const
+{
+	if (GPUSkinCache)
+	{
+		GPUSkinCache->AddAsyncComputeWait(GraphBuilder);
 	}
 }
 
@@ -6571,6 +6654,8 @@ public:
 	/** Updates the transform of a light which has already been added to the scene. */
 	virtual void UpdateLightTransform(ULightComponent* Light) override {}
 	virtual void UpdateLightColorAndBrightness(ULightComponent* Light) override {}
+
+	virtual void UpdateLightProxy(ULightComponent* Light, TFunction<void(FLightSceneProxy*)>&& Func) override {}
 
 	virtual void AddExponentialHeightFog(uint64 Id, const FExponentialHeightFogDynamicState& State) override {}
 	virtual void RemoveExponentialHeightFog(uint64 Id) override {}
@@ -6698,9 +6783,6 @@ public:
 	virtual void UpdateCustomPrimitiveData(FPrimitiveSceneDesc* Primitive, const FCustomPrimitiveData&) override {}
 	virtual void UpdatePrimitiveInstances(FPrimitiveSceneDesc* Primitive) override {};
 	virtual void UpdatePrimitiveInstances(FInstancedStaticMeshSceneDesc* Primitive) override {};	
-
-	virtual void StartUpdatePrimitiveTransform(int32 NumPrimitives) override {}
-	virtual void FinishUpdatePrimitiveTransform() override {}
 
 	virtual void UpdatePrimitivesDrawnInGame_RenderThread(TArrayView<FPrimitiveSceneProxy*> InPrimitiveSceneProxies, bool bDrawnInGame) override {}
 

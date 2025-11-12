@@ -8,6 +8,8 @@
 
 #include <atomic>
 
+#define UE_API METAHUMANCAPTUREUTILS_API
+
 template<typename ...>
 struct ArgsBundle
 {
@@ -42,13 +44,14 @@ struct FFunctionTraits<Return(*)(Args ...)>
 	using FnType = Return(Args ...);
 };
 
-class METAHUMANCAPTUREUTILS_API FCallbackSynchronizer : public TSharedFromThis<FCallbackSynchronizer>
+class UE_DEPRECATED(5.7, "MetaHumanAnimator/MetaHumanCaptureUtils is deprecated. This functionality is now available in the CaptureManagerCore/CaptureUtils module") 
+	FCallbackSynchronizer : public TSharedFromThis<FCallbackSynchronizer>
 {
 public:
 	DECLARE_DELEGATE(FAfterAllDelegate);
 
-	FCallbackSynchronizer();
-	~FCallbackSynchronizer();
+	UE_API FCallbackSynchronizer();
+	UE_API ~FCallbackSynchronizer();
 
 	template<typename FCallback>
 	auto CreateCallback(FCallback&& InCallback)
@@ -57,9 +60,9 @@ public:
 		return FMakeCallbackInternal<FIdentityFnArgs>::Get(AsShared(), MoveTemp(InCallback));
 	}
 
-	void AfterAll(FAfterAllDelegate InAfterAllDelegate, bool bExecuteIfCounterZero = true);
+	UE_API void AfterAll(FAfterAllDelegate InAfterAllDelegate, bool bExecuteIfCounterZero = true);
 
-	static TSharedPtr<FCallbackSynchronizer> Create();
+	static UE_API TSharedPtr<FCallbackSynchronizer> Create();
 
 private:
 
@@ -84,9 +87,11 @@ private:
 		}
 	};
 
-	void Decrease();
+	UE_API void Decrease();
 
 	FAfterAllDelegate AfterAllDelegate;
 
 	std::atomic_int Counter;
 };
+
+#undef UE_API

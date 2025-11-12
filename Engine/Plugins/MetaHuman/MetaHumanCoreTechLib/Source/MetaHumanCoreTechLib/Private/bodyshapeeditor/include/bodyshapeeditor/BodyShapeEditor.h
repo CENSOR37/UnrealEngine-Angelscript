@@ -2,6 +2,7 @@
 
 #pragma once
 
+#include "bodyshapeeditor/BodyJointEstimator.h"
 #include <carbon/utils/TaskThreadPool.h>
 #include <bodyshapeeditor/BodyMeasurement.h>
 #include <trio/Stream.h>
@@ -38,9 +39,16 @@ public:
     ~BodyShapeEditor();
     BodyShapeEditor();
 
+    BodyShapeEditor(const BodyShapeEditor& other) = delete;
+    BodyShapeEditor(BodyShapeEditor&& other) = delete;
+    BodyShapeEditor& operator=(const BodyShapeEditor& other) = delete;
+    BodyShapeEditor& operator=(BodyShapeEditor&& other) = delete;
+
     void SetThreadPool(const std::shared_ptr<TaskThreadPool>& threadPool);
 
     void Init(const dna::Reader* reader,
+              trio::BoundedIOStream* rbfModelStream,
+              trio::BoundedIOStream* skinModelStream,
               dna::Reader* InCombinedBodyArchetypeDnaReader,
               const std::vector<std::map<std::string, std::map<std::string, float>>>& JointSkinningWeightLodPropagationMap,
               const std::vector<int>& maxSkinWeightsPerVertexForEachLod = { 12, 8, 8, 4},
@@ -53,7 +61,6 @@ public:
               const std::vector<std::map<std::string, std::map<std::string, float>>>& JointSkinningWeightLodPropagationMap,
               const std::vector<int>& maxSkinWeightsPerVertexForEachLod = { 12, 8, 8, 4 },
               std::shared_ptr<const LodGeneration<float>> combinedLodGenerationData = nullptr,
-              const std::map<std::string, std::pair<int, int>>& helperJointMap = {},
               const std::map<std::string, VertexWeights<float>>& partWeights = {});
 
     void SetFittingVertexIDs(const std::vector<int>& vertexIds);
@@ -66,15 +73,14 @@ public:
 
     int NumLODs() const;
 
-    void EvaluateConstraintRange(const State& state, av::ArrayView<float> MinValues, av::ArrayView<float> MaxValues) const;
+    void EvaluateConstraintRange(const State& state, av::ArrayView<float> MinValues, av::ArrayView<float> MaxValues, bool bScaleWithHeight) const;
 
     std::shared_ptr<State> CreateState() const;
 
-    void UpdateState(State& State, const Eigen::VectorXf& Pose) const;
-    void UpdateState(State& State) const;
-
     //! Evaluate the state and update the meshes
-    void EvaluateState(State& State, bool applyFloorOffset) const;
+    void EvaluateState(State& State) const;
+
+    std::shared_ptr<BodyLogic<float>> GetBodyLogic() const;
 
     //! Estimate Gui from Raw controls
     void UpdateGuiFromRawControls(State& state) const;
@@ -85,40 +91,38 @@ public:
     void Solve(State& State, float priorWeight = 1.0f, const int iterations = 2) const;
 
     struct FitToTargetOptions {
-        float regularization{0.5};
-        bool optimizeEdges{false};
-        bool fitRigidAndScale{false};
-        bool fitSkeleton{true};
-        bool fitShape{true};
-        bool snapToFloor{false};
+        bool enforceAnatomicalPose{false};
+        bool solveForPose{true};
+        int iterations = 20;
+        float epsilon1 = 1e-3;
+        float epsilon2 = 1e-3;
     };
+    // void (Eigen::Matrix<float,3,-1>& vertices, int iteration, float cost, std::vector<Eigen::Transform<float, 3, Eigen::Affine>> worldMatrices) 
+    using IterationFunc = std::function<void(const Eigen::Matrix<float, 3, -1>&, int, float, std::vector<Eigen::Transform<float, 3, Eigen::Affine>>)>;
+    Vector<float> SolveForTemplateMesh(State& State, const Eigen::Ref<const Eigen::Matrix<float, 3, -1>>& InVertices, const FitToTargetOptions& fitToTargetOptions, av::ConstArrayView<float> inJointRotations = {}, Eigen::VectorXf vertexWeightsOverride = {}, 
+    IterationFunc func = [](const Eigen::Matrix<float, 3, -1>&,
+                        int,
+                        float,
+                        std::vector<Eigen::Transform<float, 3, Eigen::Affine>>) {} );
 
-    //! Template2MH - @returns raw controls
-    void SolveForTemplateMesh(Eigen::VectorXf& InOutResult,
-                              float& scale,
-                              Affine<float, 3, 3>& transform,
-                              Eigen::Vector3<float>& modelTranslation,
-                              const Eigen::Ref<const Eigen::Matrix<float, 3, -1>>& InVertices,
-                              const Eigen::Ref<const Eigen::Matrix<float, 3, -1>>& InJoints,
-                              const FitToTargetOptions& fitToTargetOptions,
-                              const std::vector<int>& vertexMapping);
+    void SetNeutralJointRotations(State& state, av::ConstArrayView<float> inJointRotations);
 
-    //! Template2MH including - @returns guis controls
-    Eigen::VectorXf SolveForTemplateMesh(av::ConstArrayView<int> indices, const Eigen::Matrix<float, 3, -1>& targets, float regularization, int iterations);
+    void VolumetricallyFitHandAndFeetJoints(State& state);
+
+    void SetNeutralJointsTranslations(State& State, const Eigen::Ref<const Eigen::Matrix<float, 3, -1>>& InJoints);
+    void SetNeutralMesh(State& State, const Eigen::Ref<const Eigen::Matrix<float, 3, -1>>& inMesh);
+
+    const BodyJointEstimator& JointEstimator();
 
     void UpdateMeasurementPoints(State& State) const;
 
     void StateToDna(const State& State, dna::Writer* InOutDnaWriter, bool combinedBodyAndFace = false) const;
 
-	int NumJoints() const;
-	void GetNeutralJointTransform(const State& State, std::uint16_t JointIndex, Eigen::Vector3f& OutJointTranslation, Eigen::Vector3f& OutJointRotation) const;
+    int NumJoints() const;
+    void GetNeutralJointTransform(const State& State, std::uint16_t JointIndex, Eigen::Vector3f& OutJointTranslation, Eigen::Vector3f& OutJointRotation) const;
+
 
     void SetCustomGeometryToState(State& state, std::shared_ptr<const BodyGeometry<float>> Geometry, bool Fit);
-
-    void FitToTarget(State& state,
-                     const FitToTargetOptions& options,
-                     const Eigen::Ref<const Eigen::Matrix<float, 3, -1>>& InVertices,
-                     const Eigen::Ref<const Eigen::Matrix<float, 3, -1>>& InJoints);
 
     //! calculate the skinning weights for the supplied body state at each lod; the body must have a skin weights pca present for this to work
     void GetVertexInfluenceWeights(const State& state, std::vector<SparseMatrix<float>>& vertexInfluenceWeights) const;
@@ -142,8 +146,11 @@ public:
     //! Calculate measurements on the body and face vertices
     bool GetMeasurements(Eigen::Ref<const Eigen::Matrix<float, 3, -1>> faceVertices, Eigen::Ref<const Eigen::Matrix<float, 3, -1>> bodyVertices, Eigen::VectorXf& measurements, std::vector<std::string>& measurementNames) const;
 
+    //! Get the number of mesh vertices for LOD 0, either for the standalone body, or the combined body
+    int GetNumLOD0MeshVertices(bool bInCombined) const;
+
 private:
-    void UpdateHelperJoints(const Eigen::Matrix<float, 3, -1>& vertices, std::vector<Eigen::Transform<float, 3, Eigen::Affine>>& bindMatrices) const;
+    void UpdateSkinningAndRBF(const Eigen::VectorXf& rawControls, const Eigen::VectorXf& joints, std::shared_ptr<BodyGeometry<float>> poseLogic, std::shared_ptr<BodyLogic<float>> poseGeometry) const;
 
 private:
     struct Private;
@@ -163,7 +170,8 @@ public:
     const Mesh<float>& GetMesh(int lod) const;
     const std::vector<Eigen::Transform<float, 3, Eigen::Affine>>& GetJointBindMatrices() const;
     const Eigen::VectorX<float>& GetNamedConstraintMeasurements() const;
-    const Eigen::VectorX<float>& GetPose() const;
+    const Eigen::VectorX<float>& GetCustomPose() const;
+    const Eigen::VectorX<float>& GetPCACoeff() const;
 
     Eigen::Matrix3Xf GetContourVertices(int ConstraintIndex) const;
     Eigen::Matrix3Xf GetContourDebugVertices(int ConstraintIndex) const;
@@ -177,6 +185,8 @@ public:
     void SetConstraintTarget(int ConstraintIndex, float Target);
     void RemoveConstraintTarget(int ConstraintIndex);
 
+    void SetVertexInfluenceWeights(const SparseMatrix<float>& vertexInfluenceWeights);
+
     float VertexDeltaScale() const;
     void SetVertexDeltaScale(float VertexDeltaScale);
 
@@ -186,6 +196,7 @@ public:
     float GetSemanticWeight();
 
     bool GetApplyFloorOffset() const;
+    void SetApplyFloorOffset(bool floorOffset);
 
 public:
     State(State&&) = delete;

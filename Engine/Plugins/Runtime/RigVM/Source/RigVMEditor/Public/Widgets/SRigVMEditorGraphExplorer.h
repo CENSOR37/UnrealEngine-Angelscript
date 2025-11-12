@@ -4,6 +4,8 @@
 
 #include "CoreMinimal.h"
 #include "GraphEditorDragDropAction.h"
+#include "RigVMAsset.h"
+#include "RigVMBlueprintLegacy.h"
 #include "DragAndDrop/GraphNodeDragDropOp.h"
 #include "Widgets/DeclarativeSyntaxSupport.h"
 #include "Widgets/SCompoundWidget.h"
@@ -13,10 +15,12 @@
 
 class IRigVMEditor;
 class SRigVMEditorGraphExplorerTreeView;
+namespace UE::RigVMEditor { class FRigVMEdGraphNodeRegistry; }
+
 //
 class URigVMGraph;
 class URigVMEdGraph;
-class URigVMBlueprint;
+class IRigVMAssetInterface;
 class SGraphActionMenu;
 struct FCreateWidgetForActionData;
 class FRigVMEditorGraphExplorerTreeElement;
@@ -30,14 +34,22 @@ class FRigVMGraphExplorerDragDropOp : public FGraphEditorDragDropAction
 public:
 	DRAG_DROP_OPERATOR_TYPE(FRigVMExplorerDragDropOp, FGraphEditorDragDropAction)
 
+	UE_DEPRECATED(5.7, "Please use New(const FRigVMExplorerElementKey& InElement, FRigVMAssetInterfacePtr InBlueprint);")
 	static TSharedRef<FRigVMGraphExplorerDragDropOp> New(const FRigVMExplorerElementKey& InElement, TObjectPtr<URigVMBlueprint> InBlueprint);
+	static TSharedRef<FRigVMGraphExplorerDragDropOp> New(const FRigVMExplorerElementKey& InElement, FRigVMAssetInterfacePtr InBlueprint);
 
 	const FRigVMExplorerElementKey& GetElement() const
 	{
 		return Element;
 	}
 
+	UE_DEPRECATED(5.7, "Please use FRigVMAssetInterfacePtr GetRigVMAssetInterface() const")
 	TObjectPtr<URigVMBlueprint> GetBlueprint() const
+	{
+		return Cast<URigVMBlueprint>(GetRigVMAssetInterface().GetObject());
+	}
+
+	FRigVMAssetInterfacePtr GetRigVMAssetInterface() const
 	{
 		return SourceBlueprint;
 	}
@@ -50,7 +62,7 @@ public:
 private:
 
 	FRigVMExplorerElementKey Element;
-	TObjectPtr<URigVMBlueprint> SourceBlueprint;
+	FRigVMAssetInterfacePtr SourceBlueprint;
 };
 
 class FRigVMEditorGraphExplorerCommands : public TCommands<FRigVMEditorGraphExplorerCommands>
@@ -68,6 +80,8 @@ public:
 	TSharedPtr<FUICommandInfo> PasteFunction;
 	TSharedPtr<FUICommandInfo> PasteVariable;
 	TSharedPtr<FUICommandInfo> PasteLocalVariable;
+	TSharedPtr<FUICommandInfo> RemoveUnusedFunctions;
+	TSharedPtr<FUICommandInfo> RemoveUnusedVariables;
 
 	void RegisterCommands() override;
 };
@@ -75,12 +89,13 @@ public:
 class SRigVMEditorGraphExplorer :
 	public SCompoundWidget
 {
+	using FRigVMEdGraphNodeRegistry = UE::RigVMEditor::FRigVMEdGraphNodeRegistry;
+
 public:
 	SLATE_BEGIN_ARGS(SRigVMEditorGraphExplorer) {}
 	SLATE_END_ARGS()
 
 	void Construct(const FArguments& InArgs, TWeakPtr<IRigVMEditor> InRigVMEditor);
-	~SRigVMEditorGraphExplorer();
 
 	// Refresh the graph action menu.
 	void Refresh();
@@ -95,6 +110,12 @@ public:
 	ERigVMExplorerElementType::Type GetSelectedType() const;
 
 	void ClearSelection();
+
+	/** Returns a registry for Ed Graph Nodes that hold RigVMFunctionReferenceNodes */
+	const TSharedPtr<FRigVMEdGraphNodeRegistry>& GetEdGraphNodeFunctionRegistry() const { return EdGraphNodeFunctionRegistry; }
+
+	/** Returns a registry for Ed Graph Nodes that hold RigVMVariableNodes */
+	const TSharedPtr<FRigVMEdGraphNodeRegistry>& GetEdGraphNodeVariableRegistry() const { return EdGraphNodeVariableRegistry; }
 
 private:
 	bool bNeedsRefresh;
@@ -127,6 +148,8 @@ private:
 	void OnFunctionDoubleClicked(const FString& InFunctionPath);
 	bool OnSetFunctionCategory(const FString& InFunctionPath, const FString& InCategory);
 	FString OnGetFunctionCategory(const FString& InPath) const;
+	FText OnGetFunctionTooltip(const FString& InFunctionPath) const;
+	FText OnGetVariableTooltip(const FString& InVariable) const;
 	bool OnSetVariableCategory(const FString& InVariable, const FString& InCategory);
 	FString OnGetVariableCategory(const FString& InVariable) const;
 	FEdGraphPinType OnGetVariablePinType(const FRigVMExplorerElementKey& InVariable);
@@ -191,8 +214,13 @@ private:
 	bool OnRenameVariable(const FRigVMExplorerElementKey& InOldKey, const FString& InNewName);
 	bool OnCanRenameVariable(const FRigVMExplorerElementKey& InOldKey, const FString& InNewName, FText& OutErrorMessage) const;
 
-	void OnFindReference(bool bSearchAllBlueprints);
-	bool CanFindReference() const;
+	void OnFindReferences(const bool bSearchAllBlueprints);
+	bool CanFindReferences() const;
+
+	void OnRemoveUnusedFunctions();
+	bool CanRemoveUnusedFunctions() const;
+	void OnRemoveUnusedVariables();
+	bool CanRemoveUnusedVariables() const;
 
 	void HandleSelectionChanged(TSharedPtr<FRigVMEditorGraphExplorerTreeElement> Selection, ESelectInfo::Type SelectInfo);
 
@@ -201,6 +229,12 @@ private:
 	TSharedPtr<SRigVMEditorGraphExplorerTreeView> TreeView;
 
 	TSharedPtr<SSearchBox> FilterBox;
+
+	/** A registry for Ed Graph Nodes that hold URigVMFunctionReferenceNode */
+	TSharedPtr<FRigVMEdGraphNodeRegistry> EdGraphNodeFunctionRegistry;
+
+	/** A registry for Ed Graph Nodes that hold RigVMVariableNodes */
+	TSharedPtr<FRigVMEdGraphNodeRegistry> EdGraphNodeVariableRegistry;
 
 	bool bShowEmptySections = true;
 };

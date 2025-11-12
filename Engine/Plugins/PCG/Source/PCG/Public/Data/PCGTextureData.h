@@ -63,6 +63,24 @@ namespace PCGTextureSamplingHelpers
 	TOptional<bool> CanGPUTextureBeCPUAccessed(UTexture2D* Texture);
 }
 
+/** Base type of 2D textures/render targets. */
+USTRUCT()
+struct FPCGDataTypeInfoBaseTexture2D : public FPCGDataTypeInfoSurface
+{
+	GENERATED_BODY()
+
+	PCG_DECLARE_LEGACY_TYPE_INFO(EPCGDataType::BaseTexture)
+};
+
+USTRUCT()
+struct FPCGDataTypeInfoTexture2D : public FPCGDataTypeInfoBaseTexture2D
+{
+	GENERATED_BODY()
+
+	PCG_DECLARE_LEGACY_TYPE_INFO(EPCGDataType::Texture)
+};
+
+/** Base class for a 2D texture or render target. */
 UCLASS(MinimalAPI, Abstract)
 class UPCGBaseTextureData : public UPCGSurfaceData
 {
@@ -74,7 +92,7 @@ public:
 	// ~End UObject interface
 
 	// ~Begin UPCGData interface
-	virtual EPCGDataType GetDataType() const override { return EPCGDataType::BaseTexture; }
+	PCG_ASSIGN_DEFAULT_TYPE_INFO(FPCGDataTypeInfoBaseTexture2D)
 	// ~End UPCGData interface
 
 	//~Begin UPCGSpatialData interface
@@ -93,9 +111,9 @@ public:
 
 	UE_API virtual bool IsValid() const;
 
-	UE_API virtual UTexture* GetTexture() const PURE_VIRTUAL(UPCGBaseTextureData::GetTexture, return nullptr;)
-	UE_API virtual FTextureRHIRef GetTextureRHI() const PURE_VIRTUAL(UPCGBaseTextureData::GetTextureResource, return nullptr;);
-	UE_API virtual EPCGTextureResourceType GetTextureResourceType() const PURE_VIRTUAL(UPCGBaseTextureData::GetTextureResourceType, return EPCGTextureResourceType::Invalid;);
+	virtual UTexture* GetTexture() const PURE_VIRTUAL(UPCGBaseTextureData::GetTexture, return nullptr;)
+	virtual FTextureRHIRef GetTextureRHI() const PURE_VIRTUAL(UPCGBaseTextureData::GetTextureResource, return nullptr;);
+	virtual EPCGTextureResourceType GetTextureResourceType() const PURE_VIRTUAL(UPCGBaseTextureData::GetTextureResourceType, return EPCGTextureResourceType::Invalid;);
 	virtual TRefCountPtr<IPooledRenderTarget> GetRefCountedTexture() const { return nullptr; }
 	virtual int GetTextureSlice() const { return 0; }
 	virtual FIntPoint GetTextureSize() const { return FIntPoint(Width, Height); }
@@ -177,7 +195,7 @@ protected:
 };
 
 UCLASS(MinimalAPI, BlueprintType, ClassGroup=(Procedural))
-class UPCGTextureData : public UPCGBaseTextureData
+class UPCGTextureData : public UPCGBaseTextureData // Texture2D
 {
 	GENERATED_BODY()
 
@@ -195,7 +213,7 @@ public:
 	EPCGTextureResourceType GetTextureResourceType() const override { return ResourceType; }
 
 	//~Begin UPCGData interface
-	virtual EPCGDataType GetDataType() const override { return EPCGDataType::Texture; }
+	PCG_ASSIGN_DEFAULT_TYPE_INFO(FPCGDataTypeInfoTexture2D)
 	virtual void AddToCrc(FArchiveCrc32& Ar, bool bFullDataCrc) const override;
 	// Don't hold onto exported buffers currently as graphics memory usage (and lifetimes) may cause issues.
 	virtual bool HoldsTransientResources() const override { return ResourceType == EPCGTextureResourceType::ExportedTexture; }

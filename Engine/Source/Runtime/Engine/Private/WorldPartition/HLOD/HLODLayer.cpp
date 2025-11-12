@@ -16,6 +16,8 @@
 #include "Modules/ModuleManager.h"
 #include "UObject/UnrealType.h"
 #include "Widgets/Notifications/SNotificationList.h"
+#include "WorldPartition/HLOD/HLODHashBuilder.h"
+#include "WorldPartition/HLOD/HLODModifier.h"
 #include "WorldPartition/HLOD/IWorldPartitionHLODUtilities.h"
 #include "WorldPartition/HLOD/IWorldPartitionHLODUtilitiesModule.h"
 #include "WorldPartition/WorldPartition.h"
@@ -29,11 +31,14 @@ DEFINE_LOG_CATEGORY_STATIC(LogHLODLayer, Log, All);
 
 UHLODLayer::UHLODLayer(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
+#if WITH_EDITORONLY_DATA
 	, bIsSpatiallyLoaded(true)
 	, CellSize(25600)
 	, LoadingRange(51200)
 	, HLODActorClass(AWorldPartitionHLOD::StaticClass())
-{}
+#endif
+{
+}
 
 #if WITH_EDITOR
 bool UHLODLayer::DoesRequireWarmup() const
@@ -238,8 +243,27 @@ FName UHLODLayer::GetRuntimeGridName(uint32 InLODLevel, int32 InCellSize, double
 
 FName UHLODLayer::GetRuntimeGrid(uint32 InHLODLevel) const
 {
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	return !IsSpatiallyLoaded() ? NAME_None : GetRuntimeGridName(InHLODLevel, CellSize, LoadingRange);
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 }
+
+void UHLODLayer::ComputeHLODHash(FHLODHashBuilder& InHashBuilder) const
+{
+	// HLOD Layer
+	InHashBuilder.HashField(LayerType, GET_MEMBER_NAME_CHECKED(UHLODLayer, LayerType));
+	
+	if (HLODBuilderSettings)
+	{
+		HLODBuilderSettings->ComputeHLODHash(InHashBuilder);
+	}
+
+	if (HLODModifierClass.Get())
+	{
+		InHashBuilder.HashField(HLODModifierClass->GetPathName(), GET_MEMBER_NAME_CHECKED(UHLODLayer, HLODModifierClass));
+	}
+}
+
 #endif // WITH_EDITOR
 
 #undef LOCTEXT_NAMESPACE

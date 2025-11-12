@@ -167,7 +167,6 @@ enum class ESendFlags : uint8
 };
 ENUM_CLASS_FLAGS(ESendFlags);
 
-
 /**
  * Reachability can be set for multiple properties. Reachability of each property is initially assigned to a package
  * from initial requests, by e.g. the AssetManager requests in StartCookByTheBook, and it transitively is assigned to
@@ -256,9 +255,28 @@ struct FPackagePlatformData
 	/** Called on CookWorkers to indicate reachable,cookable,etc for packages sent from Director. */
 	void MarkCommittableForWorker(EReachability InReachability, FCookWorkerClient& CookWorkerClient);
 
-	/** The package was found to be unmodified in the current incremental cook. */
+	/**
+	 * Returns whether SetIncrementallyUnmodified has been called in the current cook session.
+	 * IncrementallyUnmodified like a TOptional tracks an unset state in addition to its value if set.
+	 */
+	bool IsIncrementallyUnmodifiedSet() const;
+	/**
+	 * The package was found to be unmodified in the current incremental cook.
+	 * Returns false if !IsIncrementallyUnmodifiedSet().
+	 */
 	bool IsIncrementallyUnmodified() const;
 	void SetIncrementallyUnmodified(bool bValue);
+	/** Restore the value to its unset state (e.g. beginning a new cook session). */
+	void ClearIncrementallyUnmodified();
+
+	/**
+	 * Report which session cooked this package, if it was cooked. For packages cooked in the current session, or
+	 * or for packages not yet cooked, this is EWhereCooked::CurrentSession. For packages encountered during DLC
+	 * cooks but cooked in a different session, this result gives the category of that other session's relationship
+	 * to the current session, e.g. the BaseGame cook.
+	 */
+	EWhereCooked GetWhereCooked() const;
+	void SetWhereCooked(EWhereCooked Value);
 
 	/**
 	 * The package was skipped in the current incremental cook. This might not be equal to IncrementallyUnmodified,
@@ -296,8 +314,9 @@ private:
 	uint32 bCookable : 1;
 	uint32 bExplorable : 1;
 	uint32 bExplorableOverride : 1;
-	uint32 bIncrementallyUnmodified : 1;
+	uint32 IncrementallyUnmodified : 2;
 	uint32 bIncrementallySkipped : 1;
+	uint32 WhereCooked : (int)EWhereCooked::NumBits;
 	uint32 bRegisteredForCachedObjectsInOuter : 1;
 	uint32 bReportedToDirector : 1;
 	uint32 bCommitted : 1;
@@ -1240,7 +1259,7 @@ public:
 	FRequestQueue& GetRequestQueue();
 
 	/** Return the Set that holds unordered all PackageDatas that are in the AssignedToWorker state. */
-	TFastPointerSet<FPackageData*>& GetAssignedToWorkerSet();
+	TSet<FPackageData*>& GetAssignedToWorkerSet();
 
 	/**
 	 * Return the LoadQueue used by CookOnTheFlyServer. Container for packages in the Load state and for various
@@ -1254,7 +1273,7 @@ public:
 	FPackageDataQueue& GetSaveQueue();
 
 	/** Return the Set that holds unordered all PackageDatas that are in one of the SaveStalled states. */
-	TFastPointerSet<FPackageData*>& GetSaveStalledSet();
+	TSet<FPackageData*>& GetSaveStalledSet();
 
 	/**
 	Return the PackageData for the given PackageName and FileName; no validation is done on the names.
@@ -1402,8 +1421,9 @@ public:
 	void Clear();
 	/** Set all platforms to not cooked in all PackageDatas. Used to e.g. invalidate previous cooks. */
 	void ClearCookedPlatforms();
-	/** Set all platforms to not cooked in all PackageDatas that are in the given set */
-	void ClearCookResultsForPackages(const TSet<FName>& InPackages);
+	/** Set PackageDatas that are in the given set to not cooked for the given platform. */
+	void ClearCookResultsForPackages(const TSet<FName>& InPackages, const ITargetPlatform* TargetPlatform,
+		int32& InOutNumBaseGamePackages);
 	/** Remove all data about the given platform from all PackageDatas and other memory used by *this. */
 	void OnRemoveSessionPlatform(const ITargetPlatform* TargetPlatform);
 
@@ -1417,7 +1437,7 @@ public:
 	 * Iterate over all elements in PendingCookedPlatformDatas and check whether they have completed,
 	 * releasing their resources and pending count if so.
 	 */
-	void PollPendingCookedPlatformDatas(bool bForce, double& LastCookableObjectTickTime);
+	void PollPendingCookedPlatformDatas(bool bForce, double& LastCookableObjectTickTime, int32& OutNumRetired);
 	void ClearCancelManager(FPackageData& PackageData);
 
 	/** Swap all ITargetPlatform* stored on this instance according to the mapping in @param Remap. */
@@ -1462,8 +1482,8 @@ private:
 	uint32 NextLeafToRootRank = 0;
 	int32 PendingCookedPlatformDataNum = 0;
 	FRequestQueue RequestQueue;
-	TFastPointerSet<FPackageData*> AssignedToWorkerSet;
-	TFastPointerSet<FPackageData*> SaveStalledSet;
+	TSet<FPackageData*> AssignedToWorkerSet;
+	TSet<FPackageData*> SaveStalledSet;
 	FLoadQueue LoadQueue;
 	FPackageDataQueue SaveQueue;
 	UCookOnTheFlyServer& CookOnTheFlyServer;
@@ -1570,14 +1590,24 @@ inline void FPackagePlatformData::SetExplorableOverride(bool bValue)
 	bExplorableOverride = (uint32)bValue;
 }
 
+inline bool FPackagePlatformData::IsIncrementallyUnmodifiedSet() const
+{
+	return IncrementallyUnmodified != 0;
+}
+
 inline bool FPackagePlatformData::IsIncrementallyUnmodified() const
 {
-	return bIncrementallyUnmodified != 0;
+	return IncrementallyUnmodified == 2;
 }
 
 inline void FPackagePlatformData::SetIncrementallyUnmodified(bool bValue)
 {
-	bIncrementallyUnmodified = (uint32)bValue;
+	IncrementallyUnmodified = bValue ? 2 : 1;
+}
+
+inline void FPackagePlatformData::ClearIncrementallyUnmodified()
+{
+	IncrementallyUnmodified = 0;
 }
 
 inline bool FPackagePlatformData::IsIncrementallySkipped() const
@@ -1588,6 +1618,16 @@ inline bool FPackagePlatformData::IsIncrementallySkipped() const
 inline void FPackagePlatformData::SetIncrementallySkipped(bool bValue)
 {
 	bIncrementallySkipped = (uint32)bValue;
+}
+
+inline EWhereCooked FPackagePlatformData::GetWhereCooked() const
+{
+	return static_cast<EWhereCooked>(WhereCooked);
+}
+
+inline void FPackagePlatformData::SetWhereCooked(EWhereCooked Value)
+{
+	WhereCooked = static_cast<uint32>(Value);
 }
 
 inline ECookResult FPackagePlatformData::GetCookResults() const
@@ -2021,7 +2061,7 @@ inline FRequestQueue& FPackageDatas::GetRequestQueue()
 	return RequestQueue;
 }
 
-inline TFastPointerSet<FPackageData*>& FPackageDatas::GetAssignedToWorkerSet()
+inline TSet<FPackageData*>& FPackageDatas::GetAssignedToWorkerSet()
 {
 	return AssignedToWorkerSet;
 }
@@ -2031,7 +2071,7 @@ inline FLoadQueue& FPackageDatas::GetLoadQueue()
 	return LoadQueue;
 }
 
-inline TFastPointerSet<FPackageData*>& FPackageDatas::GetSaveStalledSet()
+inline TSet<FPackageData*>& FPackageDatas::GetSaveStalledSet()
 {
 	return SaveStalledSet;
 }

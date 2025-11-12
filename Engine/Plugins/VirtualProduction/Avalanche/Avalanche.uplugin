@@ -11,8 +11,6 @@
 	"MarketplaceURL": "",
 	"SupportURL": "",
 	"CanContainContent": true,
-	"IsBetaVersion": true,
-	"IsExperimentalVersion": false,
 	"Installed": false,
 	"EnabledByDefault": false,
 	"SupportedTargetPlatforms": [
@@ -309,6 +307,10 @@
 		},
 		{
 			"Name": "RemoteControlComponents",
+			"Enabled": true
+		},
+		{
+			"Name": "SequenceNavigator",
 			"Enabled": true
 		},
 		{

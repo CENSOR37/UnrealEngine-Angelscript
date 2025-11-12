@@ -69,11 +69,13 @@ struct VShape : VCell
 		// TODO: (yiliang.siew) Should these initialize to `VRestValue`s? Otherwise `Def` won't work correctly.
 		static VEntry Property(FProperty* InProperty = nullptr) { return {InProperty, EFieldType::FProperty}; }
 		static VEntry PropertyVar(FProperty* InProperty = nullptr) { return {InProperty, EFieldType::FPropertyVar}; }
+		static VEntry VerseProperty(FProperty* InProperty = nullptr) { return {InProperty, EFieldType::FVerseProperty}; }
 		static VEntry Constant(FAccessContext Context, VValue InConstant) { return {Context, InConstant}; }
 
 		bool operator==(const VEntry& Other) const;
 
 		bool IsProperty() const { return Type == EFieldType::FProperty || Type == EFieldType::FPropertyVar || Type == EFieldType::FVerseProperty; }
+		bool IsAccessor() const;
 
 	private:
 		VEntry();
@@ -101,6 +103,19 @@ struct VShape : VCell
 	COREUOBJECT_API static VShape* New(FAllocationContext Context, FieldsMap&& InFields);
 
 	const VEntry* GetField(const VUniqueString& Name) const;
+	const VEntry& GetField(int32 FieldIndex) const;
+	const int32 GetFieldIndex(FAllocationContext Context, VUniqueString& Name) const
+	{
+		return Fields.FindId({Context, Name}).AsInteger();
+	}
+	const int32 GetFieldIndex(TWriteBarrier<VUniqueString>& Name) const
+	{
+		return Fields.FindId(Name).AsInteger();
+	}
+	const int32 GetMaxFieldIndex() const
+	{
+		return Fields.GetMaxIndex();
+	}
 
 	uint64 GetNumFields() const;
 
@@ -119,6 +134,9 @@ struct VShape : VCell
 	FieldsMap Fields;
 
 	uint64 NumIndexedFields;
+
+	// Perhaps we should store this as a bit in the VCell header
+	bool bHasAccessors = false;
 };
 
 } // namespace Verse

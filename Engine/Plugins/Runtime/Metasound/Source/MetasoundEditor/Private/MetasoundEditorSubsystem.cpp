@@ -2,7 +2,9 @@
 #include "MetasoundEditorSubsystem.h"
 
 #include "AudioPropertiesSheetAssetBase.h"
+#include "FileHelpers.h"
 #include "IAssetTools.h"
+#include "ISourceControlModule.h"
 #include "Kismet/KismetSystemLibrary.h"
 #include "MetasoundDocumentBuilderRegistry.h"
 #include "MetasoundDocumentInterface.h"
@@ -106,6 +108,17 @@ TScriptInterface<IMetaSoundDocumentInterface> UMetaSoundEditorSubsystem::BuildTo
 				}
 			}
 
+			// Save happened in Create/Duplicate asset calls above but
+			// need to save again after building (which can apply preset transform)
+			if (ISourceControlModule::Get().IsEnabled())
+			{
+				constexpr bool bCheckDirty = false;
+				constexpr bool bPromptToSave = false;
+				TArray<UPackage*> OutermostPackagesToSave;
+				OutermostPackagesToSave.Add(NewMetaSound->GetOutermost());
+				FEditorFileUtils::PromptForCheckoutAndSave(OutermostPackagesToSave, bCheckDirty, bPromptToSave);
+			}
+
 			if (!bWasRooted)
 			{
 				InBuilder->RemoveFromRoot();
@@ -130,31 +143,7 @@ UMetasoundEditorGraphMemberDefaultLiteral* UMetaSoundEditorSubsystem::CreateMemb
 	TSubclassOf<UMetasoundEditorGraphMemberDefaultLiteral> LiteralClass) const
 {
 	using namespace Metasound::Engine;
-
-	// If preset and input inherits from default, copy member metadata from referenced graph
-	if (Builder.IsPreset())
-	{
-		const FMetasoundFrontendGraphClass& RootGraph = Builder.GetConstDocumentChecked().RootGraph;
-		const TSet<FName>& InputsInheritingDefault = RootGraph.PresetOptions.InputsInheritingDefault;
-		if (InputsInheritingDefault.Contains(InMemberName))
-		{
-			// Get referenced asset to inherit metadata from
-			FMetasoundAssetBase* ReferencedPresetAsset = Builder.GetReferencedPresetAsset();
-			if (ReferencedPresetAsset)
-			{
-				FMetaSoundFrontendDocumentBuilder& ReferencedBuilder = FDocumentBuilderRegistry::GetChecked().FindOrBeginBuilding(ReferencedPresetAsset->GetOwningAsset());
-				const FMetasoundFrontendClassInput* ClassInput = ReferencedBuilder.FindGraphInput(InMemberName);
-				if (ClassInput)
-				{
-					if (UMetaSoundFrontendMemberMetadata* ReferencedMemberMetadata = ReferencedBuilder.FindMemberMetadata(ClassInput->NodeID))
-					{
-						return NewObject<UMetasoundEditorGraphMemberDefaultLiteral>(&Builder.CastDocumentObjectChecked<UObject>(), ReferencedMemberMetadata->GetClass(), FName(), RF_Transactional, ReferencedMemberMetadata);
-					}
-				}
-			}
-		}
-	}
-	// Otherwise, create brand new member metadata
+	// Create brand new member metadata
 	return NewObject<UMetasoundEditorGraphMemberDefaultLiteral>(&Builder.CastDocumentObjectChecked<UObject>(), LiteralClass, FName(), RF_Transactional, nullptr);
 }
 
@@ -176,8 +165,18 @@ bool UMetaSoundEditorSubsystem::BindMemberMetadata(
 	{
 		if (UMetaSoundFrontendMemberMetadata* Literal = Builder.FindMemberMetadata(MemberID))
 		{
-			InMember.Literal = CastChecked<UMetasoundEditorGraphMemberDefaultLiteral>(Literal);
-			return false;
+			const UClass* ExistingClass = Literal->GetClass();
+			check(ExistingClass);
+			if (ExistingClass->IsChildOf(LiteralClass))
+			{
+				if (!InMember.Literal || InMember.Literal != Literal)
+				{
+					InMember.Literal = CastChecked<UMetasoundEditorGraphMemberDefaultLiteral>(Literal);
+					return true;
+				}
+				InMember.Literal = CastChecked<UMetasoundEditorGraphMemberDefaultLiteral>(Literal);
+				return false;
+			}
 		}
 
 		NewLiteral = CreateMemberMetadata(Builder, InMember.GetMemberName(), LiteralClass);
@@ -233,16 +232,6 @@ UMetaSoundFrontendMemberMetadata* UMetaSoundEditorSubsystem::FindOrCreateGraphIn
 				// Get literal class
 				const FName TypeName = DocBuilder.FindGraphInput(InputName)->TypeName;
 				TSubclassOf<UMetasoundEditorGraphMemberDefaultLiteral> LiteralClass = GetLiteralClassForType(TypeName);
-
-				if (InBuilder->IsPreset())
-				{
-					// Ensure this MetaSound's dependencies are registered to lookup inherited metadata
-					// Needed in the case where this function is called from a BP,
-					// metadata wasn't created previously, and the MetaSound editor was never opened this session
-					UObject* MetaSound = InBuilder->GetConstBuilder().GetMetasoundAsset().GetOwningAsset();
-					check(MetaSound);
-					RegisterGraphWithFrontend(*MetaSound);
-				}
 
 				// Create new literal and setup
 				UMetasoundEditorGraphMemberDefaultLiteral* NewLiteral = CreateMemberMetadata(DocBuilder, InputName, LiteralClass);
@@ -352,7 +341,8 @@ void UMetaSoundEditorSubsystem::InitAsset(UObject& InNewMetaSound, UObject* InRe
 
 		// Initialize preset with referenced Metasound 
 		TScriptInterface<IMetaSoundDocumentInterface> ReferencedDocInterface = InReferencedMetaSound;
-		Builder.ConvertToPreset(ReferencedDocInterface->GetConstDocument());
+		const FMetaSoundFrontendDocumentBuilder& ReferenceBuilder = IDocumentBuilderRegistry::GetChecked().FindOrBeginBuilding(ReferencedDocInterface);
+		Builder.ConvertToPreset(ReferenceBuilder);
 		
 		if (&DocInterface->GetBaseMetaSoundUClass() == UMetaSoundSource::StaticClass())
 		{
@@ -398,7 +388,7 @@ bool UMetaSoundEditorSubsystem::IsPageAuditionPlatformCookTarget(const FGuid& In
 			{
 				bIsAuditionable |= PlatformTargetPageID == InPageID;
 			};
-			Settings->IterateCookedTargetPageIDs(EditorSettings->AuditionPlatform, PageIsTargetable);
+			Settings->IterateCookedTargetPageIDs(EditorSettings->GetAuditionPlatform(), PageIsTargetable);
 			return bIsAuditionable;
 		}
 	}
@@ -409,7 +399,12 @@ bool UMetaSoundEditorSubsystem::IsPageAuditionPlatformCookTarget(const FGuid& In
 
 void UMetaSoundEditorSubsystem::RegisterGraphWithFrontend(UObject& InMetaSound, bool bInForceViewSynchronization) const
 {
-	Metasound::Editor::FGraphBuilder::RegisterGraphWithFrontend(InMetaSound, bInForceViewSynchronization);
+	using namespace Metasound::Editor;
+	using namespace Metasound::Frontend;
+	
+	FMetaSoundAssetRegistrationOptions RegOptions = FGraphBuilder::GetDefaultRegistrationOptions();
+	RegOptions.bForceViewSynchronization = bInForceViewSynchronization;
+	FGraphBuilder::RegisterGraphWithFrontend(InMetaSound, MoveTemp(RegOptions));
 }
 
 void UMetaSoundEditorSubsystem::RegisterToolbarExtender(TSharedRef<FExtender> InExtender)
@@ -484,12 +479,12 @@ bool UMetaSoundEditorSubsystem::SetFocusedPageInternal(FName PageName, const FGu
 	// audition target page.
 	UMetasoundEditorSettings* EditorSettings = GetMutableDefault<UMetasoundEditorSettings>();
 	check(EditorSettings);
-	if (EditorSettings->AuditionPageMode == EAuditionPageMode::Focused)
+	if (EditorSettings->GetAuditionPageMode() == EAuditionPageMode::Focused)
 	{
-		if (EditorSettings->AuditionPage != PageName)
+		if (EditorSettings->GetAuditionPage() != PageName)
 		{
 			EditorSettings->Modify();
-			EditorSettings->AuditionPage = PageName;
+			EditorSettings->SetAuditionPage(PageName);
 			bAuditionPageSet = true;
 		}
 	}

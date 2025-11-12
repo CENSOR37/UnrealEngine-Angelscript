@@ -5,9 +5,11 @@
 #include "Async/Event.h"
 #include "MetaHumanTakeData.h"
 
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 METAHUMAN_CAPTURE_DEFINE_EMPTY_EVENT(FTakeListResetEvent, "Take List Reset")
 
-struct METAHUMANCAPTURESOURCE_API FNewTakesAddedEvent : public FCaptureEvent
+struct UE_DEPRECATED(5.7, "MetaHumanAnimator/MetaHumanCaptureSource is deprecated. This functionality is now available in the CaptureManager/CaptureManagerDevices module")
+	FNewTakesAddedEvent : public FCaptureEvent
 {
 	inline static const FString Name = TEXT("New Takes Added");
 
@@ -22,7 +24,8 @@ struct METAHUMANCAPTURESOURCE_API FNewTakesAddedEvent : public FCaptureEvent
 	}
 };
 
-struct METAHUMANCAPTURESOURCE_API FTakesRemovedEvent : public FCaptureEvent
+struct UE_DEPRECATED(5.7, "MetaHumanAnimator/MetaHumanCaptureSource is deprecated. This functionality is now available in the CaptureManager/CaptureManagerDevices module")
+	FTakesRemovedEvent : public FCaptureEvent
 {
 	inline static const FString Name = TEXT("Takes Removed");
 
@@ -37,7 +40,8 @@ struct METAHUMANCAPTURESOURCE_API FTakesRemovedEvent : public FCaptureEvent
 	}
 };
 
-struct METAHUMANCAPTURESOURCE_API FThumbnailChangedEvent : public FCaptureEvent
+struct UE_DEPRECATED(5.7, "MetaHumanAnimator/MetaHumanCaptureSource is deprecated. This functionality is now available in the CaptureManager/CaptureManagerDevices module")
+	FThumbnailChangedEvent : public FCaptureEvent
 {
 	inline static const FString Name = TEXT("Thumbnail Changed");
 
@@ -48,7 +52,8 @@ struct METAHUMANCAPTURESOURCE_API FThumbnailChangedEvent : public FCaptureEvent
 	}
 };
 
-struct METAHUMANCAPTURESOURCE_API FConnectionChangedEvent : public FCaptureEvent
+struct UE_DEPRECATED(5.7, "MetaHumanAnimator/MetaHumanCaptureSource is deprecated. This functionality is now available in the CaptureManager/CaptureManagerDevices module")
+	FConnectionChangedEvent : public FCaptureEvent
 {
 	inline static const FString Name = TEXT("Connection Changed");
 
@@ -66,7 +71,8 @@ struct METAHUMANCAPTURESOURCE_API FConnectionChangedEvent : public FCaptureEvent
 	}
 };
 
-struct METAHUMANCAPTURESOURCE_API FRecordingStatusChangedEvent : public FCaptureEvent
+struct UE_DEPRECATED(5.7, "MetaHumanAnimator/MetaHumanCaptureSource is deprecated. This functionality is now available in the CaptureManager/CaptureManagerDevices module")
+	FRecordingStatusChangedEvent : public FCaptureEvent
 {
 	inline static const FString Name = TEXT("Recording Status Changed");
 
@@ -76,3 +82,5 @@ struct METAHUMANCAPTURESOURCE_API FRecordingStatusChangedEvent : public FCapture
 	{
 	}
 };
+
+PRAGMA_ENABLE_DEPRECATION_WARNINGS

@@ -1415,7 +1415,7 @@ void FEditorBuildUtils::TriggerHierarchicalLODBuilder(UWorld* InWorld)
 {
 	if (InWorld->IsPartitionedWorld())
 	{
-		TSubclassOf<UWorldPartitionBuilder> WorldPartitionHLODsBuilder = FindObjectChecked<UClass>(nullptr, TEXT("/Script/UnrealEd.WorldPartitionHLODsBuilder"), true);
+		TSubclassOf<UWorldPartitionBuilder> WorldPartitionHLODsBuilder = FindObjectChecked<UClass>(nullptr, TEXT("/Script/UnrealEd.WorldPartitionHLODsBuilder"), EFindObjectFlags::ExactClass);
 		IWorldPartitionEditorModule::Get().RunBuilder(WorldPartitionHLODsBuilder, InWorld);
 	}
 	else
@@ -1429,7 +1429,7 @@ void FEditorBuildUtils::TriggerMinimapBuilder(UWorld* InWorld)
 {
 	if (InWorld->IsPartitionedWorld())
 	{
-		TSubclassOf<UWorldPartitionBuilder> WorldPartitionMiniMapBuilder = FindObjectChecked<UClass>(nullptr, TEXT("/Script/UnrealEd.WorldPartitionMiniMapBuilder"), true);
+		TSubclassOf<UWorldPartitionBuilder> WorldPartitionMiniMapBuilder = FindObjectChecked<UClass>(nullptr, TEXT("/Script/UnrealEd.WorldPartitionMiniMapBuilder"), EFindObjectFlags::ExactClass);
 		IWorldPartitionEditorModule::Get().RunBuilder(WorldPartitionMiniMapBuilder, InWorld);
 	}
 }
@@ -1438,7 +1438,7 @@ void FEditorBuildUtils::TriggerLandscapeSplineMeshesBuilder(UWorld* InWorld)
 {
 	if (InWorld->IsPartitionedWorld())
 	{
-		TSubclassOf<UWorldPartitionBuilder> WorldPartitionLandscapeSplineMeshesBuilder = FindObjectChecked<UClass>(nullptr, TEXT("/Script/UnrealEd.WorldPartitionLandscapeSplineMeshesBuilder"), true);
+		TSubclassOf<UWorldPartitionBuilder> WorldPartitionLandscapeSplineMeshesBuilder = FindObjectChecked<UClass>(nullptr, TEXT("/Script/UnrealEd.WorldPartitionLandscapeSplineMeshesBuilder"), EFindObjectFlags::ExactClass);
 		IWorldPartitionEditorModule::Get().RunBuilder(WorldPartitionLandscapeSplineMeshesBuilder, InWorld);
 	}
 }
@@ -1468,6 +1468,8 @@ EDebugViewShaderMode ViewModeIndexToDebugViewShaderMode(EViewModeIndex SelectedV
 		return DVSM_VisualizeGPUSkinCache;
 	case VMI_LWCComplexity:
 		return DVSM_LWCComplexity;
+	case VMI_ShadowCasters:
+		return DVSM_ShadowCasters;
 	case VMI_Unknown:
 	default :
 		return DVSM_None;
@@ -1478,6 +1480,7 @@ void FEditorBuildUtils::UpdateTextureStreamingMaterialBindings(UWorld* InWorld)
 {
 	const EMaterialQualityLevel::Type QualityLevel = EMaterialQualityLevel::High;
 	const ERHIFeatureLevel::Type FeatureLevel = GMaxRHIFeatureLevel;
+	const EShaderPlatform ShaderPlatform = GMaxRHIShaderPlatform;
 
 	CollectGarbage( GARBAGE_COLLECTION_KEEPFLAGS );
 
@@ -1496,7 +1499,7 @@ void FEditorBuildUtils::UpdateTextureStreamingMaterialBindings(UWorld* InWorld)
 
 			TArray<UTexture*> UsedTextures;
 			TArray< TArray<int32> > UsedIndices;
-			MaterialInterface->GetUsedTexturesAndIndices(UsedTextures, UsedIndices, QualityLevel, FeatureLevel);
+			MaterialInterface->GetUsedTexturesAndIndices(UsedTextures, UsedIndices, QualityLevel, ShaderPlatform);
 			MaterialInterface->SortTextureStreamingData(true, false);
 
 			MaterialInterface->TextureStreamingDataMissingEntries.Empty();
@@ -1545,6 +1548,7 @@ bool FEditorBuildUtils::EditorBuildTextureStreaming(UWorld* InWorld, EViewModeIn
 
 	const EMaterialQualityLevel::Type QualityLevel = EMaterialQualityLevel::High;
 	const ERHIFeatureLevel::Type FeatureLevel = GMaxRHIFeatureLevel;
+	const EShaderPlatform ShaderPlatform = GMaxRHIShaderPlatform;
 
 	CollectGarbage( GARBAGE_COLLECTION_KEEPFLAGS );
 
@@ -1575,7 +1579,7 @@ bool FEditorBuildUtils::EditorBuildTextureStreaming(UWorld* InWorld, EViewModeIn
 			const double StartTime = FPlatformTime::Seconds();
 			const float OneOverNumMaterials = 1.f / (float)Materials.Num();
 
-			FMaterialUtilities::FExportErrorManager ExportErrors(FeatureLevel);
+			FMaterialUtilities::FExportErrorManager ExportErrors(ShaderPlatform);
 
 			for (UMaterialInterface* MaterialInterface : Materials)
 			{
@@ -1600,7 +1604,7 @@ bool FEditorBuildUtils::EditorBuildTextureStreaming(UWorld* InWorld, EViewModeIn
 				}
 				if (bNeedsRebuild)
 				{
-					FMaterialUtilities::ExportMaterialUVDensities(MaterialInterface, QualityLevel, FeatureLevel, ExportErrors);
+					FMaterialUtilities::ExportMaterialUVDensities(MaterialInterface, QualityLevel, ShaderPlatform, ExportErrors);
 				}
 			}
 			UE_LOG(LogLevel, Display, TEXT("Export Material TexCoord Scales took %.3f seconds."), FPlatformTime::Seconds() - StartTime);
@@ -1630,6 +1634,7 @@ bool FEditorBuildUtils::EditorBuildMaterialTextureStreamingData(UPackage* Packag
 {
 	const EMaterialQualityLevel::Type QualityLevel = EMaterialQualityLevel::High;
 	const ERHIFeatureLevel::Type FeatureLevel = GMaxRHIFeatureLevel;
+	const EShaderPlatform ShaderPlatform = GMaxRHIShaderPlatform;
 
 	TSet<UMaterialInterface*> Materials;
 	if (Package)
@@ -1643,10 +1648,10 @@ bool FEditorBuildUtils::EditorBuildMaterialTextureStreamingData(UPackage* Packag
 			UMaterialInterface* Material = Cast<UMaterialInterface>(Obj);
 			if (Material && Material->HasAnyFlags(RF_Public) && Material->UseAnyStreamingTexture())
 			{
-				FMaterialResource* Resource = Material->GetMaterialResource(FeatureLevel);
+				FMaterialResource* Resource = Material->GetMaterialResource(GMaxRHIShaderPlatform);
 				if (Resource)
 				{
-					Resource->CacheShaders(GMaxRHIShaderPlatform);
+					Resource->CacheShaders();
 					Materials.Add(Material);
 				}
 			}
@@ -1678,17 +1683,17 @@ bool FEditorBuildUtils::EditorBuildMaterialTextureStreamingData(UPackage* Packag
 	bool bAnyPackagesDirtied = false;
 	if (CompileDebugViewModeShaders(DVSM_OutputMaterialTextureScales, QualityLevel, FeatureLevel, Materials, &SlowTask))
 	{
-		FMaterialUtilities::FExportErrorManager ExportErrors(FeatureLevel);
+		FMaterialUtilities::FExportErrorManager ExportErrors(ShaderPlatform);
 		for (UMaterialInterface* MaterialInterface : Materials)
 		{
 			SlowTask.EnterProgressFrame(OneOverNumMaterials);
 			if (MaterialInterface)
 			{
 				//for the explicit package path, we also want to use the quality level from the material resource to ensure we get a hit on the shadermap.
-				FMaterialResource* Resource = Package ? MaterialInterface->GetMaterialResource(FeatureLevel) : nullptr;
+				FMaterialResource* Resource = Package ? MaterialInterface->GetMaterialResource(GMaxRHIShaderPlatform) : nullptr;
 
 				TArray<FMaterialTextureInfo> PreviousData = MaterialInterface->GetTextureStreamingData();
-				if (FMaterialUtilities::ExportMaterialUVDensities(MaterialInterface, Resource ? Resource->GetQualityLevel() : QualityLevel, FeatureLevel, ExportErrors))
+				if (FMaterialUtilities::ExportMaterialUVDensities(MaterialInterface, Resource ? Resource->GetQualityLevel() : QualityLevel, ShaderPlatform, ExportErrors))
 				{
 					TArray<FMaterialTextureInfo> NewData = MaterialInterface->GetTextureStreamingData();
 

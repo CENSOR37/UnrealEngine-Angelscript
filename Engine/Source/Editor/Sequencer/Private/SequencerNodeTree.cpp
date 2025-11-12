@@ -102,12 +102,6 @@ void FSequencerNodeTree::Update()
 	TSharedPtr<FSequenceModel> SequenceModel = RootNode->CastThisShared<FSequenceModel>();
 	check(SequenceModel);
 
-	UMovieSceneSequence* CurrentSequence = SequenceModel->GetSequence();
-	check(CurrentSequence);
-
-	UMovieScene* MovieScene = CurrentSequence->GetMovieScene();
-	CleanupMuteSolo(MovieScene);
-
 	// Cache pinned state of nodes, this needs to happen before UpdateFilters() below as some filters will look at the pinned state of child nodes
 	FPinnableExtensionShim::UpdateCachedPinnedState(RootNode);
 
@@ -341,38 +335,14 @@ bool FSequencerNodeTree::UpdateFilters()
 		return false;
 	}
 
-	const FSequencerFilterData& PreviousFilterData = FilterBar->GetFilterData();
+	const FSequencerFilterData PreviousFilterData = FilterBar->GetFilterData();
 	const FSequencerFilterData& FilterData = FilterBar->FilterNodes();
 
 	bFilteringOnNodeGroups = Sequencer.GetFocusedMovieSceneSequence()->GetMovieScene()->GetNodeGroups().HasAnyActiveFilter();
 	bFilterUpdateRequested = false;
 
 	// Return whether the new list of FilteredNodes is different than the previous list
-	return (PreviousFilterData.GetDisplayNodeCount() != FilterData.GetDisplayNodeCount()
-		|| PreviousFilterData != FilterData);
-}
-
-void FSequencerNodeTree::CleanupMuteSolo(UMovieScene* MovieScene)
-{
-	// Remove mute/solo markers for any nodes that no longer exist
-	if (!MovieScene->IsReadOnly())
-	{
-		for (auto It = MovieScene->GetSoloNodes().CreateIterator(); It; ++It)
-		{
-			if (!GetNodeAtPath(*It))
-			{
-				It.RemoveCurrent();
-			}
-		}
-
-		for (auto It = MovieScene->GetMuteNodes().CreateIterator(); It; ++It)
-		{
-			if (!GetNodeAtPath(*It))
-			{
-				It.RemoveCurrent();
-			}
-		}
-	}
+	return PreviousFilterData != FilterData;
 }
 
 int32 FSequencerNodeTree::GetTotalDisplayNodeCount() const 

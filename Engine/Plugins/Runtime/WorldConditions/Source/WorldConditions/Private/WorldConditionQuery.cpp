@@ -1,11 +1,14 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "WorldConditionQuery.h"
-#include "PropertyBindingPath.h"
-#include "WorldConditionContext.h"
-#include "UObject/UObjectThreadContext.h"
-#include "Serialization/CustomVersion.h"
+#include "Containers/StringFwd.h"
+#include "Misc/ScopeExit.h"
 #include "Misc/StringBuilder.h"
+#include "PropertyBindingPath.h"
+#include "Serialization/ArchiveSerializedPropertyChain.h"
+#include "Serialization/CustomVersion.h"
+#include "UObject/UObjectThreadContext.h"
+#include "WorldConditionContext.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(WorldConditionQuery)
 
@@ -312,11 +315,36 @@ void FWorldConditionQuerySharedDefinition::PostSerialize(const FArchive& Ar)
 {
 	const FUObjectSerializeContext* LoadContext = FUObjectThreadContext::Get().GetSerializeContext();
 	const UObject* SerializedObject = LoadContext ? LoadContext->SerializedObject : nullptr;
-	
-	if (!Link(SerializedObject))
+
+	// We need to link when loading persistent data and when loading during duplication (DuplicateObject or BP re-instancing)
+	if (Ar.IsLoading() && SerializedObject != nullptr)
 	{
-		UE_LOG(LogWorldCondition, Error, TEXT("World Condition: Failed to link query for %s."),
-			*GetNameSafe(SerializedObject));
+		if (!Link(SerializedObject))
+		{
+			UE_SUPPRESS(LogWorldCondition, Error,
+			{
+				FStringBuilderBase PropertyPath;
+				if (const FArchiveSerializedPropertyChain* PropertyChain = Ar.GetSerializedPropertyChain())
+				{
+					const int32 MaxProperties = PropertyChain->GetNumProperties();
+					for (int32 PropertyNum = 0; PropertyNum < MaxProperties; PropertyNum++)
+					{
+						if (const FProperty* CurrProperty = PropertyChain->GetPropertyFromRoot(PropertyNum))
+						{
+							if (PropertyPath.Len() > 0)
+							{
+								PropertyPath << TEXT('.');
+							}
+							PropertyPath << CurrProperty->GetFName();
+						}
+					}
+				}
+
+				UE_LOG(LogWorldCondition, Error, TEXT("World Condition: Failed to link query for property '%s' in '%s'")
+					, *PropertyPath
+					, *GetPathNameSafe(SerializedObject));
+			});
+		}
 	}
 }
 
@@ -350,6 +378,9 @@ bool FWorldConditionQuerySharedDefinition::Link(const UObject* Outer)
 	const UWorldConditionSchema* Schema = SchemaClass.GetDefaultObject();
 	if (!Schema)
 	{
+		UE_LOG(LogWorldCondition, Error, TEXT("World Condition: invalid schema class %s in a query definition for %s.")
+			, *GetPathNameSafe(*SchemaClass)
+			, *GetPathNameSafe(Outer));
 		return false;
 	}
 
@@ -526,11 +557,14 @@ FText FWorldConditionQueryDefinition::GetDescription() const
 }
 #endif // WITH_EDITOR
 
-bool FWorldConditionQueryDefinition::Initialize(const UObject* Outer)
+bool FWorldConditionQueryDefinition::Initialize(const UObject* Outer, const EInitializationMode InitializationMode)
 {
-	bool bResult = true;
+	if (InitializationMode == EInitializationMode::UseExistingSharedDefinitionOnEmptyConditions
+		&& EditableConditions.IsEmpty())
+	{
+		return true;
+	}
 
-#if WITH_EDITORONLY_DATA
 	FConstSharedStruct OldSharedDefinition = SharedDefinition;
 	SharedDefinition.Reset();
 
@@ -602,20 +636,45 @@ bool FWorldConditionQueryDefinition::Initialize(const UObject* Outer)
 	Definition.Set(SchemaClass, ValidConditions);
 	Definition.Link(Outer);
 
-#endif // WITH_EDITORONLY_DATA
-	
-	return bResult;
+	return true;
 }
 
 bool FWorldConditionQueryDefinition::Serialize(FArchive& Ar)
 {
 	Ar.UsingCustomVersion(FWorldConditionCustomVersion::GUID);
 
+#if WITH_EDITORONLY_DATA
+	// Editable conditions should not exist by default when loading WorldConditions
+	// in cooked builds other than for hotfix purposes.
+	// In order to fulfill the primary contract of Cook-Save (package data should not be modified during the save)
+	// we back up and clear the conditions before writing the cooked data and restore them after
+	TArray<FWorldConditionEditable> ConditionsToRestore;
+	if (Ar.IsSaving()
+		&& Ar.IsCooking())
+	{
+		ConditionsToRestore = MoveTemp(EditableConditions);
+	}
+	ON_SCOPE_EXIT
+	{
+		if (ConditionsToRestore.Num())
+		{
+			EditableConditions = MoveTemp(ConditionsToRestore);
+		}
+	};
+#endif // WITH_EDITORONLY_DATA
+
 	// Use default serialization for most properties for
 	// archive configurations supported by UStruct::SerializeVersionedTaggedProperties 
 	if (Ar.IsLoading() || Ar.IsSaving() || Ar.IsCountingMemory() || Ar.IsObjectReferenceCollector())
 	{
-		StaticStruct()->SerializeTaggedProperties(Ar, (uint8*)this, StaticStruct(), nullptr);
+		if (Ar.WantBinaryPropertySerialization())
+		{
+			StaticStruct()->SerializeBin(Ar, this);
+		}
+		else
+		{
+			StaticStruct()->SerializeTaggedProperties(Ar, (uint8*)this, StaticStruct(), nullptr);
+		}
 	}
 
 	if (Ar.CustomVer(FWorldConditionCustomVersion::GUID) >= FWorldConditionCustomVersion::StructSharedDefinition)
@@ -641,16 +700,25 @@ bool FWorldConditionQueryDefinition::Serialize(FArchive& Ar)
 			&& (Ar.IsLoading() || Ar.IsSaving() || Ar.IsCountingMemory() || Ar.IsObjectReferenceCollector()))
 		{
 			UScriptStruct* Struct = TBaseStructure<FWorldConditionQuerySharedDefinition>::Get();
-			Struct->SerializeTaggedProperties(Ar, (uint8*)RawDefinition, Struct, nullptr);
+
+			if (Ar.WantBinaryPropertySerialization())
+			{
+				Struct->SerializeBin(Ar, RawDefinition);
+			}
+			else
+			{
+				Struct->SerializeTaggedProperties(Ar, (uint8*)RawDefinition, Struct, nullptr);
+			}
+
 			// SerializeTaggedProperties does not call PostSerialize() on the struct it's called (calls in items), call it manually.
 			RawDefinition->PostSerialize(Ar);
 		}
 	}
-#if WITH_EDITOR
+
+#if WITH_EDITORONLY_DATA
 	if (Ar.IsLoading()
 		|| (Ar.IsSaving() && Ar.IsPersistent()))
 	{
- 
 		// If not initialized yet, but has data, initialize on load in editor.
 		if (!SharedDefinition.IsValid() && EditableConditions.Num() > 0)
 		{
@@ -659,8 +727,8 @@ bool FWorldConditionQueryDefinition::Serialize(FArchive& Ar)
 			Initialize(Outer);
 		}
 	}
-#endif
-	
+#endif // WITH_EDITORONLY_DATA
+
 	return true;
 }
 
@@ -668,7 +736,19 @@ bool FWorldConditionQueryDefinition::ImportTextItem(const TCHAR*& Buffer, int32 
 {
 	if (const TCHAR* Result = TBaseStructure<FWorldConditionQueryDefinition>::Get()->ImportText(Buffer, this, Parent, PortFlags, ErrorText, TEXT("FWorldConditionQueryDefinition"), /*bAllowNativeOverride*/false))
 	{
+#if WITH_EDITORONLY_DATA
 		Initialize(Parent);
+#else
+		// In cooked builds, this code path is allowed to reset the SharedDefinition
+		// if EditableConditions is empty in the data imported as text from a hotfix.
+		// e.g., this is required for the case where the definition was cooked with valid conditions,
+		// then they get all removed by the hotfix.
+		Initialize(Parent, EInitializationMode::ResetSharedDefinitionOnEmptyConditions);
+
+		// Editable conditions are no longer necessary after the initialization (i.e., hotfix applied)
+		EditableConditions.Reset();
+#endif
+
 		Buffer = Result;
 		return true;
 	}

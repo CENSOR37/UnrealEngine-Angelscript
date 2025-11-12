@@ -50,13 +50,15 @@ public:
     MetaHumanCreatorBodyAPI& operator=(const MetaHumanCreatorBodyAPI&) = delete;
 
     static std::shared_ptr<MetaHumanCreatorBodyAPI> TITAN_API CreateMHCBodyApi(const dna::Reader* PCABodyModel,
-                                                                               dna::Reader* InCombinedBodyArchetypeDnaReader,
-                                                                               const std::string& CombinedSkinningWeightGenerationConfigPath,
-                                                                               const std::string& CombinedLodGenerationConfigPath = {},
-                                                                               const std::string& PhysicsBodiesConfigPath = {},
-                                                                               const std::string& BodyMasksPath = {},
-                                                                               const std::string& RegionLandmarksPath = {},
-                                                                               int numThreads = -1);
+        dna::Reader* InCombinedBodyArchetypeDnaReader,
+        const std::string& RBFModelPath,
+        const std::string& SkinModelPath,
+        const std::string& CombinedSkinningWeightGenerationConfigPath,
+        const std::string& CombinedLodGenerationConfigPath = {},
+        const std::string& PhysicsBodiesConfigPath = {},
+        const std::string& BodyMasksPath = {},
+        const std::string& RegionLandmarksPath = {},
+        int numThreads = -1);
 
     void TITAN_API SetNumThreads(int numThreads);
     int TITAN_API GetNumThreads() const;
@@ -66,7 +68,7 @@ public:
     TITAN_API bool GetVertex(int lod, const float* InVertices, int DNAVertexIndex, float OutVertexXYZ[3]) const;
 
     TITAN_API void Evaluate(State& State) const;
-    TITAN_API void EvaluateConstraintRange(const State& state, av::ArrayView<float> MinValues, av::ArrayView<float> MaxValues) const;
+    TITAN_API void EvaluateConstraintRange(const State& state, av::ArrayView<float> MinValues, av::ArrayView<float> MaxValues, bool bScaleWithHeight = false) const;
     TITAN_API void StateToDna(const State& State, dna::Writer* InOutDnaWriter, bool combinedBodyAndFace = false) const;
 
     TITAN_API void DumpState(const State& State, trio::BoundedIOStream* Stream) const;
@@ -103,13 +105,27 @@ public:
     TITAN_API void GetVertexInfluenceWeights(const State& State, std::vector<TITAN_NAMESPACE::SparseMatrix<float>>& vertexInfluenceWeights) const;
 
     //! @returns the numbers of physics body volumes
-    TITAN_API int NumPhysicsBodyVolumes(const::std::string& JointName) const;
+    TITAN_API int NumPhysicsBodyVolumes(const ::std::string& JointName) const;
 
     //! Calculates the physics bounding box for the joint and volume index
-    TITAN_API bool GetPhysicsBodyBoundingBox(const State& State, const::std::string& JointName, int BodyVolumeIndex, Eigen::Vector3f& OutCenter, Eigen::Vector3f& OutExtents) const;
+    TITAN_API bool GetPhysicsBodyBoundingBox(const State& State, const ::std::string& JointName, int BodyVolumeIndex, Eigen::Vector3f& OutCenter, Eigen::Vector3f& OutExtents) const;
 
-	TITAN_API int NumJoints() const;
-	TITAN_API void GetNeutralJointTransform(const State& State, std::uint16_t JointIndex, Eigen::Vector3f& OutJointTranslation, Eigen::Vector3f& OutJointRotation) const;
+    TITAN_API int NumJoints() const;
+    TITAN_API void GetNeutralJointTransform(const State& State, std::uint16_t JointIndex, Eigen::Vector3f& OutJointTranslation, Eigen::Vector3f& OutJointRotation) const;
+   
+    TITAN_API void SetNeutralJointsTranslations(State& State, const Eigen::Ref<const Eigen::Matrix<float, 3, -1>>& InJoints) const;
+
+    TITAN_API void SetNeutralJointRotations(State& State, av::ConstArrayView<float> inJointRotations) const;
+
+    TITAN_API void SetNeutralMesh(State& State, const Eigen::Ref<const Eigen::Matrix<float, 3, -1>>& inMesh) const;
+
+    TITAN_API av::ConstArrayView<int> CoreJoints() const;
+    TITAN_API av::ConstArrayView<int> HelperJoints() const;
+    
+    // Sets neutral joint translation based on vertex positions 
+    TITAN_API void FixJoints(State& State) const;
+
+    TITAN_API void VolumetricallyFitHandAndFeetJoints(State& state) const;
 
     //! @returns all number of gizmos used for region blending
     TITAN_API int NumGizmos() const;
@@ -132,24 +148,20 @@ public:
 
     TITAN_API bool SetVertexDeltaScale(State& state, float VertexDeltaScale) const;
 
-    struct FitToTargetOptions {
-        //! whether to keep the skeleton fixed
-        bool fitSkeleton{false};
-        //! whether to fit the scale
-        bool fitRigidAndScale{false};
-        //! option to snap result to floor plane
-        bool snapToFloor{false};
+    struct FitToTargetOptions
+    {
+        bool isAPose{false};
+        bool enforceAnatomicalPose {false};
+        int iterations = 20;
     };
 
     TITAN_API bool FitToTarget(State& state,
-                               const FitToTargetOptions& options,
-                               const Eigen::Ref<const Eigen::Matrix<float, 3, -1>>& InVertices,
-                               const Eigen::Ref<const Eigen::Matrix<float, 3, -1>>& InJoints) const;
+        const FitToTargetOptions& options,
+        const Eigen::Ref<const Eigen::Matrix<float, 3, -1>>& InVertices, av::ConstArrayView<float> jointRotations = {}) const;
 
     TITAN_API bool FitToTarget(State& state,
-                               const FitToTargetOptions& options,
-                               bool fitFromJoints,
-                               const dna::Reader* InDnaReader) const;
+        const FitToTargetOptions& options,
+        const dna::Reader* InDnaReader) const;
 
     //! Calculate measurements on the combined body vertices
     TITAN_API bool GetMeasurements(Eigen::Ref<const Eigen::Matrix<float, 3, -1>> combinedBodyAndFaceVertices, Eigen::VectorXf& measurements, std::vector<std::string>& measurementNames) const;
@@ -157,11 +169,16 @@ public:
     //! Calculate measurements on the body and face vertices
     TITAN_API bool GetMeasurements(Eigen::Ref<const Eigen::Matrix<float, 3, -1>> faceVertices, Eigen::Ref<const Eigen::Matrix<float, 3, -1>> bodyVertices, Eigen::VectorXf& measurements, std::vector<std::string>& measurementNames) const;
 
+	//! Get the number of mesh vertices for LOD 0, either for the standalone body, or the combined body
+	TITAN_API bool GetNumLOD0MeshVertices(int& OutNumMeshVertices, bool bInCombined) const;
+
+    TITAN_API av::ConstArrayView<int> GetBodyToCombinedMapping(int lod) const;
+
 private:
     MetaHumanCreatorBodyAPI();
 
     struct Private;
-    Private* m{};
+    Private* m {};
 };
 
 class TITAN_API MetaHumanCreatorBodyAPI::State
@@ -180,8 +197,9 @@ public:
     av::ConstArrayView<float> GetMeshNormals(int lod) const;
     av::ConstArrayView<float> GetBindPose() const;
     av::ConstArrayView<float> GetMeasurements() const;
-    av::ConstArrayView<float> GetPose() const;
 
+    void SetCustomVertexInfluenceWeightsLOD0(const TITAN_NAMESPACE::SparseMatrix<float>& vertexInfluenceWeights); 
+    
     Eigen::Matrix3Xf GetContourVertices(int ConstraintIndex) const;
     Eigen::Matrix3Xf GetContourDebugVertices(int ConstraintIndex) const;
 
@@ -191,17 +209,16 @@ public:
     bool SetConstraintTarget(int ConstraintIndex, float Target);
     bool RemoveConstraintTarget(int ConstraintIndex);
 
-    float VertexDeltaScale() const;
+    bool SetApplyFloorOffset(bool floorOffset);
 
-    bool ShowLegacy() const;
-    void SetShowLegacy(bool bInShowLegacy);
+    float VertexDeltaScale() const;
 
 private:
     State();
     State(const State&);
 
     struct Private;
-    Private* m{};
+    Private* m {};
 
 private:
     friend class MetaHumanCreatorBodyAPI;

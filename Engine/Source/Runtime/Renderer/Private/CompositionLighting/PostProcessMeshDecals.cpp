@@ -30,6 +30,38 @@ static TAutoConsoleVariable<int32> CVarParallelMeshDecal(
 	ECVF_RenderThreadSafe
 );
 
+static int32 GDeferredDecalMeshMaterialPSOPrecache = 1;
+static FAutoConsoleVariableRef CVarGDeferredDecalMeshMaterialPSOPrecache(
+	TEXT("r.PSOPrecache.DeferredDecalMeshMaterial"), 
+	GDeferredDecalMeshMaterialPSOPrecache, 
+	TEXT("Precache all possible required PSOs for loaded DeferredDecalMesh Materials."),
+	ECVF_ReadOnly);
+
+
+static constexpr uint32 GetMeshDecalStencilRef()
+{
+	return GET_STENCIL_BIT_MASK(RECEIVE_DECAL, 1);
+}
+
+static FRHIDepthStencilState* GetMeshDecalDepthStencilState(EDecalRenderTargetMode InRenderTargetMode)
+{
+	if (InRenderTargetMode == EDecalRenderTargetMode::DBuffer)
+	{
+		// DBuffer handles ReceiveDecal state in the receiver material.
+		return TStaticDepthStencilState<false, CF_DepthNearOrEqual>::GetRHI();
+	}
+	else
+	{
+		// GBuffer handles ReceiveDecal state using stencil.
+		return TStaticDepthStencilState<
+			false, CF_DepthNearOrEqual,
+			true, CF_Equal, SO_Keep, SO_Keep, SO_Keep,
+			false, CF_Always, SO_Keep, SO_Keep, SO_Keep,
+			GetMeshDecalStencilRef(), 0>::GetRHI();
+	}
+}
+
+
 class FMeshDecalsVS : public FMeshMaterialShader
 {
 public:
@@ -196,7 +228,7 @@ FMeshDecalMeshProcessor::FMeshDecalMeshProcessor(const FScene* Scene,
 	, PassDecalStage(DecalRendering::GetRenderStage(InRenderTargetMode, ShadingPath))
 	, RenderTargetMode(InRenderTargetMode)
 {
-	PassDrawRenderState.SetDepthStencilState(TStaticDepthStencilState<false, CF_DepthNearOrEqual>::GetRHI());
+	PassDrawRenderState.SetDepthStencilState(GetMeshDecalDepthStencilState(RenderTargetMode));
 }
 
 void FMeshDecalMeshProcessor::AddMeshBatch(const FMeshBatch& RESTRICT MeshBatch, uint64 BatchElementMask, const FPrimitiveSceneProxy* RESTRICT PrimitiveSceneProxy, int32 StaticMeshId)
@@ -263,6 +295,11 @@ bool FMeshDecalMeshProcessor::TryAddMeshBatch(
 				else
 				{
 					PassDrawRenderState.SetBlendState(DecalRendering::GetDecalBlendState(DecalBlendDesc, PassDecalStage, RenderTargetMode));
+				}
+
+				if (RenderTargetMode != EDecalRenderTargetMode::DBuffer)
+				{
+					PassDrawRenderState.SetStencilRef(GetMeshDecalStencilRef());
 				}
 
 				return Process(MeshBatch, BatchElementMask, StaticMeshId, PrimitiveSceneProxy, MaterialRenderProxy, Material, MeshFillMode, MeshCullMode);
@@ -352,6 +389,7 @@ void FMeshDecalMeshProcessor::CollectDeferredDecalMeshPSOInitializers(
 {
 	EDecalRenderTargetMode LocalRenderTargetMode = DecalRendering::GetRenderTargetMode(DecalBlendDesc, DecalRenderStage);
 	PassDrawRenderState.SetBlendState(DecalRendering::GetDecalBlendState(DecalBlendDesc, DecalRenderStage, LocalRenderTargetMode));
+	PassDrawRenderState.SetDepthStencilState(GetMeshDecalDepthStencilState(LocalRenderTargetMode));
 
 	const FMeshDrawingPolicyOverrideSettings OverrideSettings = ComputeMeshOverrideSettings(PreCacheParams);
 	ERasterizerFillMode MeshFillMode = ComputeMeshFillMode(Material, OverrideSettings);
@@ -392,8 +430,9 @@ void FMeshDecalMeshProcessor::CollectDeferredDecalMeshPSOInitializers(
 	if (FeatureLevel == ERHIFeatureLevel::ES3_1)
 	{
 		// subpass info set during the submission of the draws in a mobile renderer
-		SubpassIndex = 1; // all decals use second sub-pass on mobile
 		SubpassHint = GetSubpassHint(SceneTexturesConfig.ShaderPlatform, SceneTexturesConfig.bIsUsingGBuffers, SceneTexturesConfig.bRequireMultiView, SceneTexturesConfig.NumSamples);
+		// all decals use second sub-pass on mobile
+		SubpassIndex = (SubpassHint != ESubpassHint::None) ? 1 : 0;
 	}
 
 	AddGraphicsPipelineStateInitializer(
@@ -441,8 +480,7 @@ void FMeshDecalMeshProcessor::CollectPSOInitializers(
 		// Collect decal pass PSOs
 		CollectDeferredDecalPassPSOInitializers(PSOCollectorIndex, FeatureLevel, SceneTexturesConfig, Material, LocalDecalRenderStage, PSOInitializers);
 
-		// TODO: need to pass a correct vertex declaration for non-MVF platforms
-		if (RHISupportsManualVertexFetch(ShaderPlatform))
+		if (GDeferredDecalMeshMaterialPSOPrecache)
 		{
 			// Collect decal mesh PSOs
 			CollectDeferredDecalMeshPSOInitializers(SceneTexturesConfig, VertexFactoryData, PreCacheParams, Material, DecalBlendDesc, LocalDecalRenderStage, PSOInitializers);

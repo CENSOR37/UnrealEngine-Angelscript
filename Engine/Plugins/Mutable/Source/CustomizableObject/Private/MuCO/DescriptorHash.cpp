@@ -29,12 +29,12 @@ FDescriptorHash::FDescriptorHash(const FCustomizableObjectInstanceDescriptor& De
 		Hash = HashCombine(Hash, GetTypeHash(Value));
 	}
 
-	for (const FCustomizableObjectAssetParameterValue& Value : Descriptor.TextureParameters)
+	for (const FCustomizableObjectTextureParameterValue& Value : Descriptor.TextureParameters)
 	{
 		Hash = HashCombine(Hash, GetTypeHash(Value));
 	}
 
-	for (const FCustomizableObjectAssetParameterValue& Value : Descriptor.MeshParameters)
+	for (const FCustomizableObjectSkeletalMeshParameterValue& Value : Descriptor.SkeletalMeshParameters)
 	{
 		Hash = HashCombine(Hash, GetTypeHash(Value));
 	}
@@ -57,6 +57,7 @@ FDescriptorHash::FDescriptorHash(const FCustomizableObjectInstanceDescriptor& De
 	Hash = HashCombine(Hash, GetTypeHash(Descriptor.State));
 	Hash = HashCombine(Hash, GetTypeHash(Descriptor.GetBuildParameterRelevancy()));
 	
+	bStreamingEnabled = Descriptor.bStreamingEnabled;
 	MinLODs = Descriptor.MinLOD;
 	QualitySettingMinLODs = Descriptor.QualitySettingMinLODs;
 	FirstRequestedLOD = Descriptor.FirstRequestedLOD;
@@ -68,6 +69,11 @@ bool FDescriptorHash::IsSubset(const FDescriptorHash& Other) const
 	if (Hash != Other.Hash)
 	{
 		return false;
+	}
+
+	if (bStreamingEnabled && Other.bStreamingEnabled)
+	{
+		return true;
 	}
 
 	for (const TTuple<FName, uint8>& Pair : MinLODs)
@@ -85,9 +91,18 @@ bool FDescriptorHash::IsSubset(const FDescriptorHash& Other) const
 	}
 	
 	// Scalability quality change : Do not care if it is a subset, always update
-	if (QualitySettingMinLODs != Other.QualitySettingMinLODs)
+	for (const TTuple<FName, uint8>& Pair : QualitySettingMinLODs)
 	{
-		return false;
+		const uint8* Result = Other.QualitySettingMinLODs.Find(Pair.Key);
+		if (!Result)
+		{
+			return false;
+		}
+
+		if (Pair.Value != *Result)
+		{
+			return false;
+		}
 	}
 
 	if (FirstRequestedLOD.Num() != Other.FirstRequestedLOD.Num())

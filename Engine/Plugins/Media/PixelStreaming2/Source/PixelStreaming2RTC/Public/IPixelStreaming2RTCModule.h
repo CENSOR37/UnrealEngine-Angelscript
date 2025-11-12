@@ -2,22 +2,18 @@
 
 #pragma once
 
-#include "CoreMinimal.h"
 #include "Modules/ModuleInterface.h"
 #include "Modules/ModuleManager.h"
 #include "Templates/SharedPointer.h"
-#include "Templates/RefCounting.h"
-#include "IPixelStreaming2AudioProducer.h"
 #include "IPixelStreaming2Streamer.h"
-
-#include "Video/VideoConfig.h"
+#include "Framework/Application/SlateApplication.h"
 
 /**
  * The IPixelStreaming2RTCModule interface manages the core functionality of the Pixel Streaming system.
  * This class provides access to streamers, video and audio producers, and handles starting and stopping the streaming process.
  * It also allows interaction with the signalling server and manages the lifecycle of streamers within the Pixel Streaming system.
  */
-class PIXELSTREAMING2RTC_API IPixelStreaming2RTCModule : public IModuleInterface
+class IPixelStreaming2RTCModule : public IModuleInterface
 {
 public:
 	/**

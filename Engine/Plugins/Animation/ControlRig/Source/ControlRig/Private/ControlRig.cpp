@@ -30,7 +30,6 @@
 #include "Kismet2/BlueprintEditorUtils.h"
 #include "RigVMDeveloperTypeUtils.h"
 #include "Editor.h"
-#include "RigVMBlueprint.h"
 #include "RigVMCompiler/RigVMCompiler.h"
 #endif// WITH_EDITOR
 #include "ControlRigComponent.h"
@@ -84,6 +83,7 @@ UControlRig::UControlRig(const FObjectInitializer& ObjectInitializer)
 #endif
 	, bCopyHierarchyBeforeConstruction(true)
 	, bResetInitialTransformsBeforeConstruction(true)
+	, bHierarchyInitializedThisFrame(false)
 	, bResetCurrentTransformsAfterConstruction(false)
 	, bManipulationEnabled(false)
 	, PreConstructionBracket(0)
@@ -95,6 +95,7 @@ UControlRig::UControlRig(const FObjectInitializer& ObjectInitializer)
 	, bEvaluationTriggeredFromInteraction(false)
 	, bInteractionJustBegan(false)
 	, bIsAdditive(false)
+	, bOnlyRunConstruction(false)
 	, DebugBoneRadiusMultiplier(1.f)
 #if WITH_EDITOR
 	, bRecordSelectionPoseForConstructionMode(true)
@@ -113,20 +114,10 @@ void UControlRig::ResetRecordedTransforms(const FName& InEventName)
 {
 	if(const URigHierarchy* Hierarchy = GetHierarchy())
 	{
-		if(Hierarchy->bRecordTransformsAtRuntime)
+		if(Hierarchy->bRecordInstructionsAtRuntime)
 		{
-			bool bResetRecordedTransforms = SupportsEvent(InEventName);
-			if(InEventName == FRigUnit_PostBeginExecution::EventName ||
-				InEventName == FRigUnit_PreBeginExecution::EventName)
-			{
-				bResetRecordedTransforms = false;
-			}
-			
-			if(bResetRecordedTransforms)
-			{
-				Hierarchy->ReadTransformsAtRuntime.Reset();
-				Hierarchy->WrittenTransformsAtRuntime.Reset();
-			}
+			FControlRigExecuteContext& PublicData = GetRigVMExtendedExecuteContext().GetPublicData<FControlRigExecuteContext>();
+			PublicData.ResetInstructionRecords();
 		}
 	}
 }
@@ -530,6 +521,11 @@ void UControlRig::Evaluate_AnyThread()
 		{
 			Super::Evaluate_AnyThread();
 		}
+
+		if (bOnlyRunConstruction)
+		{
+			return;
+		}
 		
 		// we can have other systems trying to poke into running instances of Control Rigs
 		// on the anim thread and query data, such as
@@ -555,6 +551,10 @@ void UControlRig::Evaluate_AnyThread()
 					}
 					Hierarchy->SetTransform(Control, Hierarchy->GetTransform(Control, ERigTransformType::InitialLocal), ERigTransformType::CurrentLocal, true);
 				}
+			}
+			else if (FRigNullElement* NullElement = Cast<FRigNullElement>(Element))
+			{
+				Hierarchy->SetTransform(NullElement, Hierarchy->GetTransform(NullElement, ERigTransformType::InitialLocal), ERigTransformType::CurrentLocal, true);
 			}
 			return true;
 		});
@@ -583,12 +583,7 @@ void UControlRig::Evaluate_AnyThread()
 			{
 				if (FRigBaseElement* NewParent = Hierarchy->Find(Pair.Value.NewParent))
 				{
-#if WITH_EDITOR
-					FRigVMDependenciesProvider DependencyProvider(Hierarchy, GetVM());
-					Hierarchy->SwitchToParent(Element, NewParent, Pair.Value.bInitial, Pair.Value.bAffectChildren, DependencyProvider, nullptr);
-#else
 					Hierarchy->SwitchToParent(Element, NewParent, Pair.Value.bInitial, Pair.Value.bAffectChildren);
-#endif
 				}
 			}
 		}
@@ -749,6 +744,7 @@ void UControlRig::InitializeFromCDO()
 				TGuardValue<bool> Guard(Hierarchy->GetSuspendNotificationsFlag(), true);
 				Hierarchy->CopyHierarchy(CDO->GetHierarchy());
 				Hierarchy->ResetPoseToInitial(ERigElementType::All);
+				bHierarchyInitializedThisFrame = true;
 			}
 
 #if WITH_EDITOR
@@ -867,6 +863,11 @@ bool UControlRig::AllConnectorsAreResolved(FString* OutFailureReason, FRigElemen
 	return true;
 }
 
+bool UControlRig::CanExecute() const
+{
+	return Super::CanExecute() && GetHierarchy() != nullptr;
+}
+
 bool UControlRig::Execute(const FName& InEventName)
 {
 	if(!CanExecute())
@@ -897,11 +898,7 @@ bool UControlRig::Execute(const FName& InEventName)
 
 	// The EventQueueToRun should only be modified in URigVMHost::Evaluate_AnyThread
 	// We create a temporary queue for the execution of only this event
-	TArray<FName> LocalEventQueueToRun = EventQueueToRun;
-	if(LocalEventQueueToRun.IsEmpty())
-	{
-		LocalEventQueueToRun = EventQueue;
-	}
+	TConstArrayView<FName> LocalEventQueueToRun = EventQueueToRun.IsEmpty() ? EventQueue : EventQueueToRun;
 
 	const bool bIsEventInQueue = LocalEventQueueToRun.Contains(InEventName);
 	const bool bIsEventFirstInQueue = !LocalEventQueueToRun.IsEmpty() && LocalEventQueueToRun[0] == InEventName; 
@@ -923,6 +920,11 @@ bool UControlRig::Execute(const FName& InEventName)
 	
 	FRigVMExtendedExecuteContext& ExtendedExecuteContext = GetRigVMExtendedExecuteContext();
 
+	TGuardValue<TFunction<void(const FName& InEventName)>> OnExecutionReachedExitCallback(ExtendedExecuteContext.OnExecutionReachedExitCallback, TFunction<void(const FName & InEventName)>([this](const FName& InEventName)
+		{
+			HandleExecutionReachedExit(InEventName);
+		}));
+
 	FControlRigExecuteContext& PublicContext = ExtendedExecuteContext.GetPublicDataSafe<FControlRigExecuteContext>();
 
 #if WITH_EDITOR
@@ -943,27 +945,13 @@ bool UControlRig::Execute(const FName& InEventName)
 #if WITH_EDITOR
 	ExtendedExecuteContext.SetInstructionVisitInfo(&InstructionVisitInfo);
 
-	if (IsInDebugMode())
+	if (UControlRig* CDO = GetClass()->GetDefaultObject<UControlRig>())
 	{
-		if (UControlRig* CDO = GetClass()->GetDefaultObject<UControlRig>())
-		{
-			// Copy the breakpoints. This will not override the state of the breakpoints
-			DebugInfo.SetBreakpoints(CDO->DebugInfo.GetBreakpoints());
-
-			// If there are any breakpoints, create the Snapshot VM if it hasn't been created yet
-			if (DebugInfo.GetBreakpoints().Num() > 0)
-			{
-				GetSnapshotVM();
-			}
-		}
-
-		ExtendedExecuteContext.SetDebugInfo(&DebugInfo);
+		// Copy the breakpoints. This will not override the state of the breakpoints
+		DebugInfo.CopyFrom(CDO->DebugInfo);
 	}
-	else
-	{
-		ExtendedExecuteContext.SetDebugInfo(nullptr);
-		GetSnapshotContext().Reset();
-	}
+
+	ExtendedExecuteContext.SetDebugInfo(&DebugInfo);
 	
 	if (IsProfilingEnabled())
     {
@@ -1037,11 +1025,14 @@ bool UControlRig::Execute(const FName& InEventName)
 	// allow access to the default hierarchy to allow to reset
 	if(!HasAnyFlags(RF_ClassDefaultObject))
 	{
-		if (UControlRig* CDO = Cast<UControlRig>(GetClass()->GetDefaultObject()))
+		if (PublicContext.Hierarchy)
 		{
-			if(URigHierarchy* DefaultHierarchy = CDO->GetHierarchy())
+			if (UControlRig* CDO = Cast<UControlRig>(GetClass()->GetDefaultObject()))
 			{
-				PublicContext.Hierarchy->DefaultHierarchyPtr = DefaultHierarchy;
+				if(URigHierarchy* DefaultHierarchy = CDO->GetHierarchy())
+				{
+					PublicContext.Hierarchy->DefaultHierarchyPtr = DefaultHierarchy;
+				}
 			}
 		}
 	}
@@ -1108,22 +1099,31 @@ bool UControlRig::Execute(const FName& InEventName)
 		Hierarchy->UpdateReferences(&PublicContext);
 
 #if WITH_EDITOR
-		bool bRecordTransformsAtRuntime = true;
+		bool bRecordInstructionsAtRuntime = true;
 		if(const UObject* Outer = GetOuter())
 		{
 			if(Outer->IsA<UControlRigComponent>())
 			{
-				bRecordTransformsAtRuntime = false;
+				bRecordInstructionsAtRuntime = false;
 			}
 		}
 		
 		if (IsNativeRig())
 		{
-			bRecordTransformsAtRuntime = false;
+			bRecordInstructionsAtRuntime = false;
 		}
 		
-		RecordTransformsPerInstructionGuard = MakeShared<TGuardValue<bool>>(Hierarchy->bRecordTransformsAtRuntime, bRecordTransformsAtRuntime);
-		ResetRecordedTransforms(InEventName);
+		// only record instructions when running one of the forward solve events for now
+		if (!bIsPreForwardSolve && !bIsForwardSolve && !bIsPostForwardSolve)
+		{
+			bRecordInstructionsAtRuntime = false;
+		}
+		
+		RecordTransformsPerInstructionGuard = MakeShared<TGuardValue<bool>>(Hierarchy->bRecordInstructionsAtRuntime, bRecordInstructionsAtRuntime);
+		if (!bIsEventInQueue || bIsEventFirstInQueue)
+		{
+			ResetRecordedTransforms(InEventName);
+		}
 #endif
 	}
 
@@ -1186,37 +1186,45 @@ bool UControlRig::Execute(const FName& InEventName)
 #if WITH_EDITOR
 					FTransientControlScope TransientControlScope(Hierarchy);
 	#endif
+					if (!bHierarchyInitializedThisFrame)
 					{
-						// maintain the initial pose if it ever was set by the client
-						FRigPose InitialPose;
-						if(!bResetInitialTransformsBeforeConstruction)
+						if ((bCopyHierarchyBeforeConstruction || bResetInitialTransformsBeforeConstruction))
 						{
-							InitialPose = Hierarchy->GetPose(true, ERigElementType::ToResetAfterConstructionEvent, FRigElementKeyCollection());
+							// maintain the initial pose if it ever was set by the client
+							FRigPose InitialPose;
+							if(!bResetInitialTransformsBeforeConstruction)
+							{
+								InitialPose = Hierarchy->GetPose(true, ERigElementType::ToResetAfterConstructionEvent, FRigElementKeyCollection());
+							}
+
+							if(bCopyHierarchyBeforeConstruction)
+							{
+								Hierarchy->ResetToDefault();
+							}
+
+							if(InitialPose.Num() > 0)
+							{
+								const TGuardValue<bool> DisableRecordingCurveChanges(Hierarchy->GetRecordCurveChangesFlag(), false);
+								Hierarchy->SetPose(InitialPose, ERigTransformType::InitialLocal);
+							}
 						}
 
-						if(bCopyHierarchyBeforeConstruction)
 						{
-							Hierarchy->ResetToDefault();
-						}
-
-						if(InitialPose.Num() > 0)
-						{
-							const TGuardValue<bool> DisableRecordingCurveChanges(Hierarchy->GetRecordCurveChangesFlag(), false);
-							Hierarchy->SetPose(InitialPose, ERigTransformType::InitialLocal);
+		#if WITH_EDITOR
+							TUniquePtr<FTransientControlPoseScope> TransientControlPoseScope;
+							if (bConstructionModeEnabled)
+							{
+								// save the transient control value, it should not be constantly reset in construction mode
+								TransientControlPoseScope = MakeUnique<FTransientControlPoseScope>(this);
+							}
+		#endif
+							// reset the pose to initial such that construction event can run from a deterministic initial state
+							Hierarchy->ResetPoseToInitial(ERigElementType::All);
 						}
 					}
-
+					else
 					{
-	#if WITH_EDITOR
-						TUniquePtr<FTransientControlPoseScope> TransientControlPoseScope;
-						if (bConstructionModeEnabled)
-						{
-							// save the transient control value, it should not be constantly reset in construction mode
-							TransientControlPoseScope = MakeUnique<FTransientControlPoseScope>(this);
-						}
-	#endif
-						// reset the pose to initial such that construction event can run from a deterministic initial state
-						Hierarchy->ResetPoseToInitial(ERigElementType::All);
+						bHierarchyInitializedThisFrame = false;
 					}
 
 					RestoreShapeLibrariesFromCDO();
@@ -1679,11 +1687,7 @@ bool UControlRig::Execute_Internal(const FName& InEventName)
 
 	// The EventQueueToRun should only be modified in URigVMHost::Evaluate_AnyThread
 	// We create a temporary queue for the execution of only this event
-	TArray<FName> LocalEventQueueToRun = EventQueueToRun;
-	if(LocalEventQueueToRun.IsEmpty())
-	{
-		LocalEventQueueToRun = EventQueue;
-	}
+	TConstArrayView<FName> LocalEventQueueToRun = EventQueueToRun.IsEmpty() ? EventQueue : EventQueueToRun;
 
 	// make sure to initialize here as well - just in case this gets
 	// called without a call to ::Execute. This is already tackled by
@@ -1747,31 +1751,6 @@ bool UControlRig::Execute_Internal(const FName& InEventName)
 		}
 #endif
 		
-		const bool bUseDebuggingSnapshots = !VM->IsNativized();
-		
-#if WITH_EDITOR
-		if(bUseDebuggingSnapshots)
-		{
-			if(URigVM* SnapShotVM = GetSnapshotVM(false)) // don't create it for normal runs
-			{
-				const bool bIsEventFirstInQueue = !LocalEventQueueToRun.IsEmpty() && LocalEventQueueToRun[0] == InEventName; 
-				const bool bIsEventLastInQueue = !LocalEventQueueToRun.IsEmpty() && LocalEventQueueToRun.Last() == InEventName;
-
-				if (GetHaltedAtBreakpoint().IsValid())
-				{
-					if(bIsEventFirstInQueue)
-					{
-						CopyVMMemory(GetRigVMExtendedExecuteContext(), GetSnapshotContext());
-					}
-				}
-				else if(bIsEventLastInQueue)
-				{
-					CopyVMMemory(GetSnapshotContext(), GetRigVMExtendedExecuteContext());
-				}
-			}
-		}
-#endif
-
 		URigHierarchy* Hierarchy = GetHierarchy();
 		FRigHierarchyExecuteContextBracket HierarchyContextGuard(Hierarchy, &Context);
 
@@ -2394,12 +2373,10 @@ void UControlRig::SwitchToParent(const FRigElementKey& InElementKey, const FRigE
 	}
 	else
 	{
-#if WITH_EDITOR
-		FRigVMDependenciesProvider DependenciesProvider(DynamicHierarchy, GetVM());
-		DynamicHierarchy->SwitchToParent(InElementKey, InNewParentKey, bInitial, bAffectChildren, DependenciesProvider, nullptr);
-#else
-		DynamicHierarchy->SwitchToParent(InElementKey, InNewParentKey, bInitial, bAffectChildren);
-#endif
+		// when simply executing space switching we need to make sure it runs through,
+		// and during that we'll only respect parent child relationships (while ignoring VM dependencies).
+		static const FEmptyRigDependenciesProvider EmptyRigDependenciesProvider;
+		DynamicHierarchy->SwitchToParent(InElementKey, InNewParentKey, bInitial, bAffectChildren, EmptyRigDependenciesProvider, nullptr);
 	}
 }
 
@@ -2466,7 +2443,8 @@ FRigControlValue UControlRig::GetControlValueFromGlobalTransform(const FName& In
 
 					// LocalTransform = InGlobal - ParentGlobalTransform - OffsetLocal
 					const FTransform OffsetLocalTransform = InGlobalTransform.GetRelativeTransform(ParentGlobalTransform);
-					const FTransform LocalTransform = OffsetLocalTransform.GetRelativeTransform(DynamicHierarchy->GetControlOffsetTransform(ControlElement, ERigTransformType::CurrentLocal));
+					const FTransform OffsetTransform = DynamicHierarchy->GetControlOffsetTransform(ControlElement, ERigTransformType::CurrentLocal);
+					const FTransform LocalTransform = OffsetLocalTransform.GetRelativeTransform(OffsetTransform);
 
 					// Additive = LocalTransform - AnimLocalTransform
 					const FTransform& AnimLocalTransform = ControlsAfterBackwardsSolve[ControlIndex].LocalTransform;
@@ -3688,18 +3666,16 @@ void UControlRig::PostInitInstance(URigVMHost* InCDO)
 	
 	Context.SetContextPublicDataStruct(FControlRigExecuteContext::StaticStruct());
 
-	Context.ExecutionReachedExit().RemoveAll(this);
-	Context.ExecutionReachedExit().AddUObject(this, &UControlRig::HandleExecutionReachedExit);
 	UpdateVMSettings();
 
 	// set up the hierarchy
 	{
 		// If this is not a CDO, it should have never saved its hieararchy. However, we have found that some rigs in the past
-		// did save their hiearchies. If that's the case, let's mark them as garbage and rename them before creating our own hierarchy.
+		// did save their hierarchies. If that's the case, let's mark them as garbage and rename them before creating our own hierarchy.
 		if (!HasAnyFlags(RF_ClassDefaultObject))
 		{
 			FGCScopeGuard Guard;
-			UObject* ObjectFound = StaticFindObjectFast(URigHierarchy::StaticClass(), this, TEXT("DynamicHierarchy"), true, RF_DefaultSubObject);
+			UObject* ObjectFound = StaticFindObjectFast(URigHierarchy::StaticClass(), this, TEXT("DynamicHierarchy"), EFindObjectFlags::ExactClass, RF_DefaultSubObject);
 			if (ObjectFound)
 			{
 				FName NewName = MakeUniqueObjectName(GetTransientPackage(), URigHierarchy::StaticClass(), TEXT("DynamicHierarchy_Deleted"));
@@ -3737,11 +3713,6 @@ void UControlRig::PostInitInstance(URigVMHost* InCDO)
 			if (VM == nullptr) // this is needed for some EngineTests, on a normal setup, the VM is set to the CDO VM already
 			{
 				VM = InCDO->GetVM();
-			}
-
-			if(!IsRigModuleInstance())
-			{
-				DynamicHierarchy->CopyHierarchy(CastChecked<UControlRig>(InCDO)->GetHierarchy());
 			}
 		}
 	}
@@ -3791,7 +3762,7 @@ void UControlRig::PostInitInstance(URigVMHost* InCDO)
 void UControlRig::SetDynamicHierarchy(TObjectPtr<URigHierarchy> InHierarchy)
 {
 	// Delete any existing hierarchy
-	if (DynamicHierarchy->GetOuter() == this)
+	if (DynamicHierarchy && DynamicHierarchy->GetOuter() == this)
 	{
 		DynamicHierarchy->OnUndoRedo().RemoveAll(this);
 		DynamicHierarchy->Rename(nullptr, GetTransientPackage(), REN_DoNotDirty | REN_DontCreateRedirectors | REN_NonTransactional);
@@ -4000,4 +3971,3 @@ bool UControlRig::ContainsSimulation() const
 }
 
 #undef LOCTEXT_NAMESPACE
-

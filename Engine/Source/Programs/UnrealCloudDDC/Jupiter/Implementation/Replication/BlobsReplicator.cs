@@ -4,6 +4,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics.Metrics;
 using System.IO;
+using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Runtime.CompilerServices;
@@ -44,7 +45,7 @@ namespace Jupiter.Implementation
 		private static Counter<long>? s_replicationAttempts;
 
 		private static readonly JsonSerializerOptions DefaultSerializerSettings = ConfigureJsonOptions();
-		public BlobsReplicator(ReplicatorSettings replicatorSettings, IBlobService blobService, IHttpClientFactory httpClientFactory, IReplicationLog replicationLog, IServiceCredentials serviceCredentials, Tracer tracer, BufferedPayloadFactory bufferedPayloadFactory,ILogger<BlobsReplicator> logger, Meter meter)
+		public BlobsReplicator(ReplicatorSettings replicatorSettings, ClusterSettings clusterSettings, IBlobService blobService, IHttpClientFactory httpClientFactory, IReplicationLog replicationLog, IServiceCredentials serviceCredentials, Tracer tracer, BufferedPayloadFactory bufferedPayloadFactory,ILogger<BlobsReplicator> logger, Meter meter)
 		{
 			_name = replicatorSettings.ReplicatorName;
 			_namespace = new NamespaceId(replicatorSettings.NamespaceToReplicate);
@@ -57,7 +58,28 @@ namespace Jupiter.Implementation
 			_logger = logger;
 
 			_httpClient = httpClientFactory.CreateClient();
-			_httpClient.BaseAddress = new Uri(replicatorSettings.ConnectionString);
+
+			// Prefer to look up the base address using the site name
+			if (replicatorSettings.SourceSite != null)
+			{
+				foreach (PeerSettings peerSettings in clusterSettings.Peers)
+				{
+					if (peerSettings.Name == replicatorSettings.SourceSite && peerSettings.Endpoints.Count > 0)
+					{
+						_httpClient.BaseAddress = peerSettings.Endpoints.First().Url;
+						break;
+					}
+				}
+
+				if (_httpClient.BaseAddress == null)
+				{
+					throw new Exception($"No replicator source base address could be determined for peer {replicatorSettings.SourceSite}");
+				}
+			}
+			else
+			{
+				_httpClient.BaseAddress = new Uri(replicatorSettings.ConnectionString);
+			}
 
 			ReplicatorState? replicatorState = _replicationLog.GetReplicatorStateAsync(_namespace, _name).Result;
 			if (replicatorState == null)
@@ -276,7 +298,7 @@ namespace Jupiter.Implementation
 					}
 					catch (BlobNotFoundException)
 					{
-						_logger.LogError("{Name} Failed to replicate {@Op} in {Namespace} because blob was not present in remote store. Skipping.", _name, @event, Info.NamespaceToReplicate);
+						_logger.LogWarning("{Name} Failed to replicate {@Op} in {Namespace} because blob was not present in remote store. Skipping.", _name, @event, Info.NamespaceToReplicate);
 					}
 				});
 
@@ -449,26 +471,68 @@ namespace Jupiter.Implementation
 
 			_logger.LogDebug("Attempting to replicate blob {Blob} in {Namespace}.", blob, ns);
 
+			if (_blobService.IsRegional() && _replicatorSettings.SourceSite != null)
+			{
+				await _blobService.ImportRegionalBlobAsync(ns, _replicatorSettings.SourceSite, blob, bucketHint);
+				return true;
+			}
+			
+			return await ReplicateBlobHttpAsync(ns, blob, bucketHint, cancellationToken);
+		}
+
+		private async Task<bool> ReplicateBlobHttpAsync(NamespaceId ns, BlobId blob, BucketId? bucketHint, CancellationToken cancellationToken)
+		{
 			const int RetryAttempts = 5;
-			HttpResponseMessage? blobResponse = null;
 			Exception? lastException = null;
 			for (int i = 0; i < RetryAttempts; i++)
 			{
-				using HttpRequestMessage blobRequest = await BuildHttpRequestAsync(HttpMethod.Get, new Uri($"api/v1/blobs/{ns}/{blob}", UriKind.Relative));
+				lastException = null;
+				
 				try
 				{
-					blobResponse = await _httpClient.SendAsync(blobRequest, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+					
+					using HttpRequestMessage blobRequest = await BuildHttpRequestAsync(HttpMethod.Get, new Uri($"api/v1/blobs/{ns}/{blob}", UriKind.Relative));
+					using HttpResponseMessage blobResponse = await _httpClient.SendAsync(blobRequest, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+
+					if (blobResponse == null)
+					{
+						throw new Exception("Blob response never set", lastException);
+					}
+
+					if (blobResponse.StatusCode == HttpStatusCode.NotFound)
+					{
+						_logger.LogWarning("Failed to replicate {Blob} in {Namespace} due to it not existing.", blob, ns);
+						return false;
+					}
+
+					if (blobResponse.StatusCode != HttpStatusCode.OK)
+					{
+						_logger.LogError("Bad http response when replicating {Blob} in {Namespace} . Status code: {StatusCode}", blob, ns, blobResponse.StatusCode);
+						return false;
+					}
+
+					await using Stream s = await blobResponse.Content.ReadAsStreamAsync(cancellationToken);
+					long? contentLength = blobResponse.Content.Headers.ContentLength;
+
+					if (contentLength == null)
+					{
+						throw new Exception("Expected content-length on blob response");
+					}
+
+					using IBufferedPayload payload = await _bufferedPayloadFactory.CreateFromStreamAsync(s, contentLength.Value, "blob-replicator", cancellationToken);
+					
+					await _blobService.PutObjectAsync(ns, payload, blob, bucketHint: bucketHint, cancellationToken: cancellationToken);
 					break;
 				}
 				catch (HttpRequestException e)
 				{
-					blobResponse = null;
 					// rethrow unknown exceptions
 					if (e.InnerException is not IOException)
 					{
 						throw;
 					}
 
+					// is an io exception that we should retry
 					lastException = e;
 
 					if (e.StatusCode == HttpStatusCode.NotFound)
@@ -479,34 +543,10 @@ namespace Jupiter.Implementation
 				}
 			}
 
-			if (blobResponse == null)
+			if (lastException != null)
 			{
-				throw new Exception("Blob response never set", lastException);
+				throw lastException;
 			}
-
-			if (blobResponse.StatusCode == HttpStatusCode.NotFound)
-			{
-				_logger.LogError("Failed to replicate {Blob} in {Namespace} due to it not existing.", blob, ns);
-				return false;
-			}
-
-			if (blobResponse.StatusCode != HttpStatusCode.OK)
-			{
-				_logger.LogError("Bad http response when replicating {Blob} in {Namespace} . Status code: {StatusCode}", blob, ns, blobResponse.StatusCode);
-				return false;
-			}
-
-			await using Stream s = await blobResponse.Content.ReadAsStreamAsync(cancellationToken);
-			long? contentLength = blobResponse.Content.Headers.ContentLength;
-
-			if (contentLength == null)
-			{
-				throw new Exception("Expected content-length on blob response");
-			}
-
-			using IBufferedPayload payload = await _bufferedPayloadFactory.CreateFromStreamAsync(s, contentLength.Value, "blob-replicator", cancellationToken);
-
-			await _blobService.PutObjectAsync(ns, payload, blob, bucketHint: bucketHint, cancellationToken: cancellationToken);
 
 			return true;
 		}

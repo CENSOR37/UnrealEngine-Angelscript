@@ -3,10 +3,12 @@
 
 #pragma once
 
+#include "uLang/Common/Algo/Cases.h"
 #include "uLang/Common/Containers/Array.h"
 #include "uLang/Common/Containers/SharedPointer.h"
 #include "uLang/Common/Containers/Function.h"
 #include "uLang/Common/Text/UTF8String.h"
+#include "uLang/Semantics/CaptureScope.h"
 #include "uLang/Semantics/FilteredDefinitionRange.h"
 #include "uLang/Semantics/MemberOrigin.h"
 #include "uLang/Semantics/Revision.h"
@@ -22,6 +24,7 @@ struct SAccessLevel;
 struct SQualifier;
 class CAstPackage;
 class CAstCompilationUnit;
+class CCaptureControlScope;
 class CControlScope;
 class CClass;
 class CClassDefinition;
@@ -30,11 +33,11 @@ class CEnumeration;
 class CEnumerator;
 class CFunction;
 class CInterface;
+class CLogicalScope;
 class CModule;
 class CModulePart;
 class CModuleAlias;
 class CSnippet;
-class CLogicalScope;
 class CSemanticAnalyzerImpl;
 class CSemanticProgram;
 class CScopedAccessLevelDefinition;
@@ -101,7 +104,8 @@ public:
 
     ULANG_FORCEINLINE EKind GetKind() const { return _Kind; }
     ULANG_FORCEINLINE CScope* GetParentScope() const { return _Parent; }
-    UE_API const CScope* GetScopeOfKind(EKind Kind) const;
+    UE_API CScope* GetScopeOfKind(EKind);
+    UE_API const CScope* GetScopeOfKind(EKind) const;
     using EPathMode = uLang::EPathMode;
     UE_API CUTF8String GetScopePath(uLang::UTF8Char SeparatorChar = '.', EPathMode Mode = EPathMode::Default) const;
     UE_API const CModule* GetModule() const;
@@ -111,6 +115,8 @@ public:
     UE_API CAstPackage* GetPackage() const;
     UE_API CAstCompilationUnit* GetCompilationUnit() const;
     UE_API const CSnippet* GetSnippet() const;
+    UE_API CCaptureScope* GetCaptureScope();
+    UE_API const CCaptureScope* GetCaptureScope() const;
     UE_API const TSPtr<CSymbolTable>& GetSymbols() const;
     ULANG_FORCEINLINE CSemanticProgram& GetProgram() const { return _Program; }
 
@@ -134,13 +140,13 @@ public:
     UE_API bool IsSameOrChildOf(const CScope* Other) const;
 
     // Determines if this is either a function body or a nested scope within a function body
-    bool IsControlScope() const { return _Kind == EKind::ControlScope || _Kind == EKind::Function; }
+    bool IsControlScope() const { return _Kind == Cases<EKind::Function, EKind::ControlScope>; }
 
     // Determines if inside a type scope, ignoring control scope
     UE_API bool IsInsideTypeScope() const;
 
     // Determines if this is a module or snippet scope.
-    bool IsModuleOrSnippet() const { return GetKind() == EKind::Module || GetKind() == EKind::ModulePart || GetKind() == EKind::Snippet; }
+    bool IsModuleOrSnippet() const { return GetKind() == Cases<EKind::Module, EKind::ModulePart, EKind::Snippet>; }
 
     // Determines if the definitions in this scope are built-in.
     UE_API bool IsBuiltInScope() const;
@@ -155,9 +161,9 @@ public:
     UE_API TSRef<CDataDefinition> CreateDataDefinition(const CSymbol VarName, const CTypeBase* Type);
     virtual void CreateNegativeDataDefinition(const CDataDefinition& PositiveDataDefinition) const {}
     UE_API TSRef<CTypeAlias> CreateTypeAlias(const CSymbol Name);
-    UE_API TSRef<CTypeVariable> CreateTypeVariable(const CSymbol Name, const CTypeBase* Type);
+    UE_API TSRef<CTypeVariable> CreateTypeVariable(const CSymbol Name, const CTypeBase* NegativeType, const CTypeBase* PositiveType);
     UE_API TSRef<CModuleAlias> CreateModuleAlias(const CSymbol Name);
-    UE_API TSRef<CScopedAccessLevelDefinition> CreateAccessLevelDefinition(TOptional<CSymbol> ClassName);
+    UE_API TSRef<CScopedAccessLevelDefinition> CreateScopedAccessLevelDefinition(TOptional<CSymbol> ClassName);
 
     // Using declarations
     void AddUsingScope(const CLogicalScope* UsingScope) { _UsingScopes.AddUnique(UsingScope); }
@@ -173,7 +179,9 @@ public:
     /// Look for a definition in this scope and all parent scopes and aliases
     UE_API SResolvedDefinitionArray ResolveDefinition(const CSymbol& Name, const SQualifier& Qualifier = SQualifier::Unknown(), const CAstPackage* ContextPackage = nullptr) const;
 
-    UE_API TSRef<CControlScope> CreateNestedControlScope(CSymbol Name = CSymbol());
+    UE_API TSRef<CControlScope> CreateNestedControlScope();
+
+    TSRef<CCaptureControlScope> CreateNestedCaptureControlScope();
 
     const TSRefArray<CControlScope>& GetNestedControlScopes() const { return _NestedControlScopes; }
 
@@ -218,6 +226,13 @@ protected:
 
     // Nested type scopes
     TSRefArray<CTypeScope> _NestedTypeScopes;
+
+private:
+    template <typename T>
+    static T* GetScopeOfKind(T* This, EKind Kind);
+
+    template <typename T, typename U>
+    static T* GetCaptureScope(U* This);
 };
 
 /**
@@ -239,6 +254,7 @@ public:
     UE_API EIterateResult IterateRecurseLogicalScopes(TFunction<EVisitResult(const CLogicalScope&)>&& Functor) const;
 
     const TArray<TSRef<CDefinition>>& GetDefinitions() const { return _Definitions; }
+    TMap<CSymbol, SmallDefinitionArray>& GetDefinitionNameMap() { return _DefinitionNameMap; }
 
     template<typename FilterClass>
     TFilteredDefinitionRange<FilterClass> GetDefinitionsOfKind() const;
@@ -294,12 +310,11 @@ public:
 
     UE_API SQualifier AsQualifier() const;
 
-protected:
     friend class CScope;
 
-    // All definitions in this scope.
-    TArray<TSRef<CDefinition>> _Definitions;
+    void AddDefinitionToLogicalScope(TSRef<CDefinition>&& NewDefinition);
 
+protected:
     /// When anything in this class (methods, data members etc.) or its subclasses was last modified/deleted
     SemanticRevision _CumulativeRevision = 1; // Initialize semantic revision to 1 to trigger full rebuild on first compile
 
@@ -307,6 +322,15 @@ protected:
     mutable VisitStampType _LastVisitStamp { 0 };
 
 private:
+    // All definitions in this scope.
+    TArray<TSRef<CDefinition>> _Definitions;
+
+    // These definition references depend on the _Definitions array to manage lifetimes:
+    // All the definitions mapped by name since that's how we often look them up
+    TMap<CSymbol, SmallDefinitionArray> _DefinitionNameMap;
+    // A collection of the _Definitions that are also logical scopes
+    TArray<const CLogicalScope*> _LogicalSubScopes;
+
     // The next ordinal to assign to definitions within this scope.
     int32_t _NextDefinitionOrdinal{ 0 };
 };

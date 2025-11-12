@@ -2,7 +2,7 @@
 
 #pragma once
 
-#include "MuR/Image.h"
+#include "MuR/ImageTypes.h"
 #include "MuR/Types.h"
 #include "MuR/SerialisationPrivate.h"
 #include "HAL/PlatformMath.h"
@@ -14,8 +14,9 @@
 #define MUTABLE_OP_MAX_INTERPOLATE_COUNT	6
 #define MUTABLE_OP_MAX_SWIZZLE_CHANNELS		4
 
-namespace mu
+namespace UE::Mutable::Private
 {
+	enum class EImageFormat : uint8;
 
     //!
     enum class EOpType : uint16
@@ -39,6 +40,7 @@ namespace mu
         ST_CONSTANT,
 		ED_CONSTANT,
     	MA_CONSTANT,
+		MI_CONSTANT,
 
         //! User parameter
         BO_PARAMETER,
@@ -50,6 +52,7 @@ namespace mu
 		ME_PARAMETER,
 		ST_PARAMETER,
     	MA_PARAMETER,
+    	MI_PARAMETER,
 
 		//! A referenced, but opaque engine resource
 		IM_REFERENCE,
@@ -64,6 +67,7 @@ namespace mu
         LA_CONDITIONAL,
         IN_CONDITIONAL,
 		ED_CONDITIONAL,
+		MI_CONDITIONAL,
 
         //! Select one of several values depending on an int input
         NU_SWITCH,
@@ -74,6 +78,15 @@ namespace mu
         LA_SWITCH,
         IN_SWITCH,
 		ED_SWITCH,
+		MI_SWITCH,
+
+		//! Selects a parameter value from a Material
+		SC_MATERIAL_BREAK,
+		CO_MATERIAL_BREAK,
+		IM_MATERIAL_BREAK,
+
+		//! Converts a texture of a material parameter into a texture parameter to process it at runtime.
+		IM_PARAMETER_FROM_MATERIAL,
 
         //-----------------------------------------------------------------------------------------
         // Boolean operations
@@ -116,6 +129,9 @@ namespace mu
 
         //! Apply component-wise arithmetic operations to two colours
         CO_ARITHMETIC,
+
+		//! Apply a Linear to sRGB color transformation on a given color vector.
+		CO_LINEARTOSRGB,
 
         //-----------------------------------------------------------------------------------------
         // Image operations
@@ -272,11 +288,14 @@ namespace mu
 		//! Optimize skinning before adding a mesh to the component
 		ME_OPTIMIZESKINNING,
 
-		//! Add a set of tags to a mesh
-		ME_ADDTAGS,
+		//! Add a metadata to a mesh
+		ME_ADDMETADATA,
 
     	//! Transform with a 4x4 matrix the geometry channels of a mesh that are bounded by another mesh
     	ME_TRANSFORMWITHMESH,
+
+		//! Transform with a 4x4 matrix the geometry channels of a mesh that are skinned to a bone or hierarchy
+		ME_TRANSFORMWITHBONE,
 
         //-----------------------------------------------------------------------------------------
         // Instance operations
@@ -311,6 +330,9 @@ namespace mu
 
 		//! Add overlay material to an instance
 		IN_ADDOVERLAYMATERIAL,
+
+		//! Add a material to an instance
+		IN_ADDMATERIAL,
 
         //-----------------------------------------------------------------------------------------
         // Layout operations
@@ -373,6 +395,9 @@ namespace mu
     struct TOperation
     {
         typedef ADDRESS_TYPE ADDRESS;
+        typedef ADDRESS_TYPE CONSTANT_STRING_ADDRESS;
+        typedef ADDRESS_TYPE STRING_ADDRESS;
+		typedef ADDRESS_TYPE LIST_UINT32_ADDRESS;
 
         /** Arguments for every operation type. */
         struct BoolConstantArgs
@@ -413,15 +438,21 @@ namespace mu
             // If not negative, index of the skeleton to set to the mesh from the skeleton
             // constant array.
             int32 Skeleton;
-
-            // If not negative, index of the physics body to set to the mesh from the physics body
-            // constant array.
-			int32 PhysicsBody;
         };
 
 		struct ParameterArgs
 		{
 			ADDRESS variable;
+		};
+
+		struct MaterialParameterArgs
+		{
+			ADDRESS Variable;
+
+			LIST_UINT32_ADDRESS ScalarParameterNames;
+			LIST_UINT32_ADDRESS ColorParameterNames;
+			LIST_UINT32_ADDRESS ImageParameterNames;
+			LIST_UINT32_ADDRESS ImageParameterAddress;
 		};
 
 		struct MeshParameterArgs
@@ -442,6 +473,12 @@ namespace mu
 			FImageDesc ImageDesc;
 			int32 ID;
 			int8 ForceLoad;
+		};
+
+		struct FSwitchCaseDescriptor
+		{
+			uint32 Count      : 31;
+			uint32 bUseRanges : 1;
 		};
 
         //-------------------------------------------------------------------------------------
@@ -498,6 +535,11 @@ namespace mu
             uint8 Operation;
 
 			ADDRESS A, B;
+		};
+
+		struct ColorArgs
+		{
+			ADDRESS Color;
 		};
 
 
@@ -955,10 +997,55 @@ namespace mu
     		ADDRESS matrix;
     	};
 
+		struct MeshTransformWithBoneArgs
+		{
+			ADDRESS SourceMesh;
+			ADDRESS Matrix;
+			uint32 BoneId;
+			float ThresholdFactor;
+		};
+
 		struct MeshOptimizeSkinningArgs
 		{
 			ADDRESS source;
 		};
+         
+        struct MeshAddMetadataArgs
+        {
+            enum class EnumFlags : uint32
+            {
+                None           = 0,
+                IsTagList      = 1 << 0,
+                IsResourceList = 1 << 1,
+                IsSkeletonList = 1 << 2
+            };
+
+            union TagAddressOrUInt32ListAddress
+            {
+                ADDRESS TagAddress;
+                ADDRESS ListAddress;
+            };
+
+            union SkeletonIdOrUInt32ListAddress
+            {
+                uint32 SkeletonId;
+                ADDRESS ListAddress;
+            };
+
+            union ResourceIdOrUInt64ListAddress
+            {
+                uint64 ResourceId;
+                ADDRESS ListAddress;
+            };
+
+            EnumFlags Flags; 
+            ADDRESS Source;
+            TagAddressOrUInt32ListAddress Tags;
+            SkeletonIdOrUInt32ListAddress SkeletonIds;
+            ResourceIdOrUInt64ListAddress ResourceIds;
+        };
+        static_assert(sizeof(MeshAddMetadataArgs) == sizeof(uint64)*3, "MeshAddMetadataArgs has an unexpected size.");
+
 
         struct InstanceAddArgs
         {
@@ -974,8 +1061,8 @@ namespace mu
 
             // Index in the FProgram::ParameterLists with the parameters that are relevant
             // for whatever is added by this operation. This is used only for resources like
-            // images or meshes.
-            ADDRESS relevantParametersListIndex;
+            // images, meshes, or materials.
+            ADDRESS RelevantParametersListIndex;
         };
 
 		struct InstanceAddExtensionDataArgs
@@ -991,12 +1078,17 @@ namespace mu
 			ADDRESS ExtensionDataName;
 		};
 
-		struct InstanceAddOverlayMaterialArgs
+		struct InstanceAddMaterialArgs
 		{
 			// This is a reference to an op that produces the Instance that the material will
 			// be added to.
 			ADDRESS Instance;
-			ADDRESS OverlayMaterialId;
+			ADDRESS Material;
+
+			// Index in the FProgram::ParameterLists with the parameters that are relevant
+			// for whatever is added by this operation. This is used only for resources like
+			// images, meshes, or materials.
+			ADDRESS RelevantParametersListIndex;
 		};
 
         struct LayoutPackArgs
@@ -1025,9 +1117,26 @@ namespace mu
 			ADDRESS Mesh;
 			uint8 LayoutIndex;
 		};
+
+		struct MaterialBreakArgs
+		{
+			ADDRESS Material;
+			STRING_ADDRESS ParameterName;
+		};
+
+		struct MaterialBreakImageParameterArgs
+		{
+			ADDRESS MaterialParameter;
+			STRING_ADDRESS ParameterName;
+		};
     };
 
+
     typedef TOperation<uint32> OP;
+
+    ENUM_CLASS_FLAGS(OP::MeshAddMetadataArgs::EnumFlags);
+
+	static_assert(sizeof(OP::FSwitchCaseDescriptor) == sizeof(uint32));
 
 
 	//! Types of data handled by the Mutable runtime.
@@ -1046,6 +1155,7 @@ namespace mu
 		String,
 		ExtensionData,
 		Matrix,
+		Material,
 
 		// Supporting data types : Never returned as an actual data type for any operation.
 		Shape,
@@ -1074,13 +1184,10 @@ namespace mu
     }
 
     //! Utility function to apply a function to all operation references to other operations.
-	MUTABLERUNTIME_API extern void ForEachReference( OP& op, const TFunctionRef<void(OP::ADDRESS*)> );
-
-    //! Utility function to apply a function to all operation references to other operations.
 	MUTABLERUNTIME_API extern void ForEachReference( const struct FProgram& program, OP::ADDRESS at, const TFunctionRef<void(OP::ADDRESS)> );
 
 	//!
-	MUTABLERUNTIME_API inline EOpType GetSwitchForType( EDataType d )
+	inline EOpType GetSwitchForType( EDataType d )
     {
         switch (d)
         {

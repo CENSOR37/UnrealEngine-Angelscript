@@ -11,6 +11,7 @@
 #include "DynamicMesh/MeshTangents.h"
 #include "DynamicMesh/NonManifoldMappingSupport.h"
 #include "Util/ColorConstants.h"
+#include "Async/ParallelFor.h"
 
 using namespace UE::Geometry;
 
@@ -783,6 +784,7 @@ void FDynamicMeshToMeshDescription::Convert_NoSharedInstances(const FDynamicMesh
 	const FDynamicMeshBoneColorAttribute* BoneColors = bHasBones ? MeshIn->Attributes()->GetBoneColors() : nullptr;
 
 	const bool bHasSkinWeightsAttributes = bHasAttributes && !MeshIn->Attributes()->GetSkinWeightsAttributes().IsEmpty();
+	const bool bHasMorphTargetAttributes = bHasAttributes && !MeshIn->Attributes()->GetMorphTargetAttributes().IsEmpty();
 
 	// cache the UV layers
 	TArray<const FDynamicMeshUVOverlay*> UVLayers;
@@ -796,6 +798,13 @@ void FDynamicMeshToMeshDescription::Convert_NoSharedInstances(const FDynamicMesh
 
 	FMeshDescriptionBuilder Builder;
 	Builder.SetMeshDescription(&MeshOut);
+
+	// Make sure edge hardnesses are registered, if they might be set below
+	if (ConversionOptions.bSetHardEdgesFromNormalSeams && NormalOverlay)
+	{
+		FStaticMeshAttributes MeshOutAttributes(MeshOut);
+		MeshOutAttributes.Register();
+	}
 
 	bool bCopyGroupToPolyGroup = false;
 	if (ConversionOptions.bSetPolyGroups && MeshIn->HasTriangleGroups())
@@ -838,10 +847,16 @@ void FDynamicMeshToMeshDescription::Convert_NoSharedInstances(const FDynamicMesh
 		}
 	}
 
-	TMap<FName, FSkinWeightsVertexAttributesRef> VertexBoneWeightsMap; 
+	TMap<FName, FSkinWeightsVertexAttributesRef> VertexBoneWeightsMap;
 	if (bHasSkinWeightsAttributes)
 	{
 		FSkeletalMeshAttributes MeshOutAttributes(MeshOut);
+		
+		for (const FName Name : MeshOutAttributes.GetSkinWeightProfileNames())
+		{
+			MeshOutAttributes.UnregisterSkinWeightAttribute(Name);
+		}
+		
 		for (const TTuple<FName, TUniquePtr<FDynamicMeshVertexSkinWeightsAttribute>>& AttributeInfo: MeshIn->Attributes()->GetSkinWeightsAttributes())
 		{
 			FName ProfileName = AttributeInfo.Key;
@@ -851,6 +866,24 @@ void FDynamicMeshToMeshDescription::Convert_NoSharedInstances(const FDynamicMesh
 		}
 	}
 
+	TMap<FName, TVertexAttributesRef<FVector3f>> MorphTargetsMap;
+	if (bHasMorphTargetAttributes)
+	{
+		FSkeletalMeshAttributes MeshOutAttributes(MeshOut);
+		
+		for (const FName Name : MeshOutAttributes.GetMorphTargetNames())
+		{
+			MeshOutAttributes.UnregisterMorphTargetAttribute(Name);
+		}
+		
+		for (const TTuple<FName, TUniquePtr<FDynamicMeshMorphTargetAttribute>>& AttributeInfo: MeshIn->Attributes()->GetMorphTargetAttributes())
+		{
+			FName MorphTargetName = AttributeInfo.Key;
+
+			MeshOutAttributes.RegisterMorphTargetAttribute(MorphTargetName, false);
+			MorphTargetsMap.Add(MorphTargetName, MeshOutAttributes.GetVertexMorphPositionDelta(MorphTargetName));
+		}
+	}
 
 	// always copy when we are baking new mesh? should this be a config option?
 	bool bCopyInstanceColors = (ColorOverlay != nullptr); 
@@ -1084,6 +1117,47 @@ void FDynamicMeshToMeshDescription::Convert_NoSharedInstances(const FDynamicMesh
 	// convert weight map layers
 	ConvertWeightLayers(MeshIn, MeshOut, MapV);
 
+	// convert normal seams to hard edges
+	if (ConversionOptions.bSetHardEdgesFromNormalSeams && NormalOverlay)
+	{
+		FStaticMeshAttributes MeshOutAttributes(MeshOut);
+		TEdgeAttributesRef<bool> EdgeHardness = MeshOutAttributes.GetEdgeHardnesses();
+
+		// Find seam edges on the dynamic mesh
+		TArray<bool> MeshSeamEdges;
+		MeshSeamEdges.SetNumZeroed(MeshIn->MaxEdgeID());
+		ParallelFor(MeshIn->MaxEdgeID(), [&MeshIn, &NormalOverlay, &MeshSeamEdges](int32 EID)
+			{
+				if (MeshIn->IsEdge(EID))
+				{
+					MeshSeamEdges[EID] = NormalOverlay->IsSeamEdge(EID);
+				}
+			});
+
+		// For any seam edge, find the corresponding mesh description edge and tag it as hard
+		// Note that this will also tag non-manifold edges (if preserved via remapping) as hard edges
+		for (int32 EID = 0; EID < MeshSeamEdges.Num(); ++EID)
+		{
+			if (MeshSeamEdges[EID]) // will only be true for valid edges that are boundaries or seams
+			{
+				int32 MeshInTID = MeshIn->GetEdgeT(EID).A;
+				int32 EdgeTriSubIdx = MeshIn->GetTriEdges(MeshInTID).IndexOf(EID);
+				if (!ensure(EdgeTriSubIdx != IndexConstants::InvalidID))
+				{
+					continue;
+				}
+
+				FTriangleID MeshOutTID = IndexToTriangleIDMap[MeshInTID];
+				TArrayView<FEdgeID> OutTriEdges = MeshOut.GetTriangleEdges(MeshOutTID);
+				if (!ensure(OutTriEdges.IsValidIndex(EdgeTriSubIdx)))
+				{
+					continue;
+				}
+				EdgeHardness[OutTriEdges[EdgeTriSubIdx]] = true;
+			}
+		}
+	}
+
 	// Convert all attached skin weights, if we're converting a mesh description that originated from
 	// a USkeletalMesh.
 	if (bHasSkinWeightsAttributes)
@@ -1102,6 +1176,28 @@ void FDynamicMeshToMeshDescription::Convert_NoSharedInstances(const FDynamicMesh
 					UE::AnimationCore::FBoneWeights BW;
 					MeshSkinWeights->GetValue(VertexIndex, BW);
 					VertexBoneWeights.Set(VertexID, BW);
+				}
+			}
+		}
+	}
+
+	if (bHasMorphTargetAttributes)
+	{
+		for (const TTuple<FName, TUniquePtr<FDynamicMeshMorphTargetAttribute>>& AttributeInfo: MeshIn->Attributes()->GetMorphTargetAttributes())
+		{
+			FName ProfileName = AttributeInfo.Key;
+		
+			TVertexAttributesRef<FVector3f>& MeshDescMorphTarget = MorphTargetsMap[ProfileName];
+
+			const FDynamicMeshMorphTargetAttribute* DynaMeshMorphTarget = AttributeInfo.Value.Get();
+			
+			for (int32 VertexIndex = 0; VertexIndex < MapV.Num(); VertexIndex++)
+			{
+				if (const FVertexID VertexID = MapV[VertexIndex]; VertexID != INDEX_NONE)
+				{
+					FVector3f Offset;
+					DynaMeshMorphTarget->GetValue(VertexIndex, Offset);
+					MeshDescMorphTarget.Set(VertexID, Offset);	
 				}
 			}
 		}

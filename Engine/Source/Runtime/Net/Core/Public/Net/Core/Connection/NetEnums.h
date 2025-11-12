@@ -129,21 +129,40 @@ namespace UE::Net
 enum class ENetRefHandleError : uint32
 {
 	None = 0x00,
-	BitstreamCorrupted = 0x01, // An error while reading detected an irrecoverable bitstream corruption. Client was forced to disconnect
-	ReplicationDisabled = 0x02, // An error while reading was recoverable but prevents this NetObject from replicating.
-	BlockedByMustBeMapped = 0x03, // An object is blocked due to MustBeMapped references not resolving fast enough
+	BitstreamCorrupted, // An error while reading detected an irrecoverable bitstream corruption. Client was forced to disconnect
+	ReplicationDisabled, // An error while reading was recoverable but prevents this NetObject from replicating.
+	BlockedByMustBeMapped, // An object is blocked due to MustBeMapped references not resolving fast enough
+	BlockedByCreationParents, // An object is blocked waiting on creation parents that do not exist yet on the client.
 };
-ENUM_CLASS_FLAGS(ENetRefHandleError);
 
 inline const TCHAR* LexToString(ENetRefHandleError NetRefHandleError)
 {
 	switch (NetRefHandleError)
 	{
-		case ENetRefHandleError::None: return TEXT("None");
-		case ENetRefHandleError::BitstreamCorrupted: return TEXT("BitstreamCorrupted");
-		case ENetRefHandleError::ReplicationDisabled: return TEXT("ReplicationDisabled");
-		case ENetRefHandleError::BlockedByMustBeMapped: return TEXT("BlockedByMustBeMapped");
-		default: return TEXT("missing");
+		case ENetRefHandleError::None:
+		{
+			return TEXT("None");
+		} break;
+		case ENetRefHandleError::BitstreamCorrupted:
+		{
+			return TEXT("BitstreamCorrupted");
+		} break;
+		case ENetRefHandleError::ReplicationDisabled:
+		{
+			return TEXT("ReplicationDisabled");
+		} break;
+		case ENetRefHandleError::BlockedByMustBeMapped:
+		{
+			return TEXT("BlockedByMustBeMapped");
+		} break;
+		case ENetRefHandleError::BlockedByCreationParents:
+		{
+			return TEXT("BlockedByCreationParents");
+		} break;
+		default:
+		{
+			return TEXT("missing");
+		}
 	}
 }
 

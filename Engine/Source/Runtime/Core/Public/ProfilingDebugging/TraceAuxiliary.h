@@ -10,6 +10,7 @@
 #include "Logging/LogCategory.h"
 #include "Logging/LogMacros.h"
 #include "Misc/Build.h"
+#include "Misc/CoreMiscDefines.h"
 
 #if !defined(UE_TRACE_SERVER_CONTROLS_ENABLED)
 #	define UE_TRACE_SERVER_CONTROLS_ENABLED (PLATFORM_DESKTOP && !UE_BUILD_SHIPPING && !IS_PROGRAM)
@@ -19,7 +20,7 @@
 class FTraceAuxiliary
 {
 public:
-	/** 
+	/**
 	* This enum is serialized and sent via the trace service.
 	* Do not change the values or modify the order. Only add new values to the end.
 	* Should be kept in sync with FTraceStatus::ETraceSystemStatus from ITraceController.h
@@ -30,6 +31,7 @@ public:
 		Available,
 		TracingToServer,
 		TracingToFile,
+		TracingToCustomRelay,
 
 		NumValues, // This must be the last value.
 	};
@@ -117,6 +119,7 @@ public:
 	struct FOptions
 	{
 		/** When set, trace will not start a worker thread, instead it is updated from end frame delegate. */
+		UE_DEPRECATED(5.7, "Use -notracethread command line instead")
 		bool bNoWorkerThread = false;
 		/** When set, the target file will be truncated if it already exists. */
 		bool bTruncateFile = false;
@@ -212,29 +215,30 @@ public:
 	/**
 	 * Enable channels to emit events belonging to this category.
 	 * @note Note that presets cannot be used when specifying channel ids.
-	 * @param ChannelIds List of channels (or a preset) to enable. 
+	 * @param ChannelIds List of channels to enable.
+	 * @param OutErrors Contains deny reasons for channels that could not be enabled.
 	 */
-	static CORE_API void EnableChannels(TConstArrayView<uint32> ChannelIds);
+	static CORE_API void EnableChannels(TConstArrayView<uint32> ChannelIds, TMap<uint32, FString>* OutErrors = nullptr);
 
 	/**
 	 * Disable channels to mute events belonging to this category.
 	 * @note Note that presets cannot be used when specifying channel ids.
-	 * @param ChannelIds List of channels (or a preset) to disable. 
+	 * @param ChannelIds List of channels to disable.
+	 * @param OutErrors Contains deny reasons for channels that could not be disabled.
 	 */
-	static CORE_API void DisableChannels(TConstArrayView<uint32> ChannelIds);
+	static CORE_API void DisableChannels(TConstArrayView<uint32> ChannelIds, TMap<uint32, FString>* OutErrors = nullptr);
+
+	/**
+	 * Enable channels to emit events from this category.
+	 * @param Channels Comma separated list of channels and presets to enable.
+	 */
+	static CORE_API void EnableChannels(const TCHAR* Channels);
 
 	/**
 	 * Disable channels to stop recording traces with them.
-	 * @param Channels List of channels (or a preset) to disable. If null it will disable all active channels.
+	 * @param Channels Comma separated list of channels and presets to disable. If null it will disable all active channels.
 	 */
 	static CORE_API void DisableChannels(const TCHAR* Channels = nullptr);
-
-	/**
-	 *  Returns the destination string that is currently being traced to.
-	 *  Contains either a file path or network address. Points to an empty string if tracing is disabled.
-	 */
-	UE_DEPRECATED(5.3, "Use GetTraceDestinationString instead.")
-	static CORE_API const TCHAR* GetTraceDestination();
 
 	/**
 	 *  Returns the destination string that is currently being traced to.
@@ -243,12 +247,12 @@ public:
 	static CORE_API FString GetTraceDestinationString();
 
 	/**
-	 *  Returns whether the trace system is currently connected to a trace sink (file or network)
+	 *  Returns whether the trace system is currently connected to a trace sink (network, file or custom relay).
 	 */
 	static CORE_API bool IsConnected();
 
 	/**
-	 * Returns whether the trace system is currently connected. If connected writes the session/trace identifiers.
+	 * Returns whether the trace system is currently connected. If connected, it writes the session/trace identifiers.
 	 * @param OutSessionGuid If connected, the session guid
 	 * @param OutTraceGuid If connected, the trace guid
 	 * @return True if connected

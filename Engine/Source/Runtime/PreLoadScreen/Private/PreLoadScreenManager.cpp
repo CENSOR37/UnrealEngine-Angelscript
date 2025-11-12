@@ -13,6 +13,8 @@
 #include "HAL/ThreadManager.h"
 #include "Modules/ModuleManager.h"
 
+#include "Stats/StatsSystem.h"
+
 #if BUILD_EMBEDDED_APP
 #include "Misc/EmbeddedCommunication.h"
 #endif
@@ -377,18 +379,18 @@ void FPreLoadScreenManager::HandleCustomSplashScreenPlay()
 	}
 }
 
-void FPreLoadScreenManager::StaticRenderTick_RenderThread()
+void FPreLoadScreenManager::StaticRenderTick_RenderThread(FRHICommandListImmediate& RHICmdList)
 {
 	LLM_SCOPE(ELLMTag::RenderingThreadMemory);
 	check(IsInRenderingThread());
 
 	if (ensure(FPreLoadScreenManager::Get())) // The manager should clear the slate render thread before closing
 	{
-		FPreLoadScreenManager::Get()->RenderTick_RenderThread();
+		FPreLoadScreenManager::Get()->RenderTick_RenderThread(RHICmdList);
 	}
 }
 
-void FPreLoadScreenManager::RenderTick_RenderThread()
+void FPreLoadScreenManager::RenderTick_RenderThread(FRHICommandListImmediate& RHICmdList)
 {
 	//Calculate tick time
 	const double CurrentTime = FPlatformTime::Seconds();
@@ -404,9 +406,9 @@ void FPreLoadScreenManager::RenderTick_RenderThread()
 		if (MainWindow.IsValid() && VirtualRenderWindow.IsValid() && !PinnedActivePreloadScreen->IsDone())
 		{
 			GFrameNumberRenderThread++;
-			PinnedActivePreloadScreen->RenderTick(DeltaTime);
-			GRHICommandList.GetImmediateCommandList().EndFrame();
-			GRHICommandList.GetImmediateCommandList().ImmediateFlush(EImmediateFlushType::FlushRHIThreadFlushResources);
+			PinnedActivePreloadScreen->RenderTick(RHICmdList, DeltaTime);
+			RHICmdList.EndFrame();
+			RHICmdList.ImmediateFlush(EImmediateFlushType::FlushRHIThreadFlushResources);
 		}
 	}
 }
@@ -503,6 +505,8 @@ void FPreLoadScreenManager::GameLogicFrameTick()
 
         //Needed as this won't be incrementing on its own and some other tick functions rely on this (like analytics)
         GFrameCounter++;
+
+		UE::Stats::FStats::AdvanceFrame(false);
     }
 }
 
@@ -565,7 +569,7 @@ void FPreLoadScreenManager::EarlyPlayRenderFrameTick()
 						GFrameNumberRenderThread++;
 
 						bHasRenderPreLoadScreenFrame_RenderThread = true;
-						PinnedActivePreloadScreen->RenderTick(SlateDeltaTime);
+						PinnedActivePreloadScreen->RenderTick(RHICmdList, SlateDeltaTime);
 					}
 				});
 
@@ -579,8 +583,8 @@ void FPreLoadScreenManager::EarlyPlayRenderFrameTick()
 				{
 					// this is still valid because we do a FlushRenderingCommands in StopPreLoadScreen
 					bHasRenderPreLoadScreenFrame_RenderThread = false;
-					GRHICommandList.GetImmediateCommandList().EndFrame();
-					GRHICommandList.GetImmediateCommandList().ImmediateFlush(EImmediateFlushType::FlushRHIThreadFlushResources);
+					RHICmdList.EndFrame();
+					RHICmdList.ImmediateFlush(EImmediateFlushType::FlushRHIThreadFlushResources);
 				});
 		}
 	}
@@ -712,10 +716,6 @@ bool FPreLoadScreenManager::ArePreLoadScreensEnabled()
 	bEnabled &= !FParse::Param(FCommandLine::Get(), TEXT("NoLoadingScreen"));
 #endif
 
-#if PLATFORM_UNIX
-	bEnabled = false;
-#endif
-
 	return bEnabled;
 }
 
@@ -765,6 +765,6 @@ void FPreLoadScreenManager::Android_PlatformSpecificGameLogicFrameTick()
 void FPreLoadScreenManager::IOS_PlatformSpecificGameLogicFrameTick()
 {
 	// drain the async task queue from the game thread
-	[FIOSAsyncTask ProcessAsyncTasks];
+	[FAppleAsyncTask ProcessAsyncTasks];
 }
 #endif //PLATFORM_IOS

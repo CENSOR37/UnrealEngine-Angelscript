@@ -4,6 +4,7 @@
 
 #include "Engine/SkeletalMesh.h"
 #include "Framework/Views/TableViewMetadata.h"
+#include "MuCO/UnrealMutableImageProvider.h"
 #include "MuCOE/SMutableMeshViewport.h"
 #include "MuCOE/SMutableSkeletonViewer.h"
 #include "MuT/TypeInfo.h"
@@ -252,11 +253,13 @@ private:
 };
 
 
-void SMutableInstanceViewer::Construct(const FArguments& InArgs)
+void SMutableInstanceViewer::Construct(const FArguments& InArgs, const TSharedPtr<FUnrealMutableResourceProvider>& InExternalResourceProvider)
 {
 	// Splitter values
 	constexpr float TablesSplitterValue = 0.5f;
 	constexpr float ViewportSplitterValue = 0.5f;
+
+	ExternalResourceProvider = InExternalResourceProvider;
 
 	ChildSlot
 	[
@@ -277,7 +280,7 @@ void SMutableInstanceViewer::Construct(const FArguments& InArgs)
 }
 
 
-void SMutableInstanceViewer::SetInstance(const TSharedPtr<const mu::FInstance>& InInstance, const TSharedPtr<const mu::FModel>& Model, const TSharedPtr<const mu::FParameters>& Parameters, const mu::FSystem& System)
+void SMutableInstanceViewer::SetInstance(const TSharedPtr<const UE::Mutable::Private::FInstance>& InInstance, const TSharedPtr<const UE::Mutable::Private::FModel>& Model, const TSharedPtr<const UE::Mutable::Private::FParameters>& Parameters, const UE::Mutable::Private::FSystem& System)
 {
 	if (InInstance != MutableInstance)
 	{
@@ -306,22 +309,24 @@ void SMutableInstanceViewer::SetInstance(const TSharedPtr<const mu::FInstance>& 
 					LODArray->Add(NewLOD);
 
 					NewLOD->LODIndex = FText::AsNumber(LODIndex);
-					mu::FResourceID MeshId = MutableInstance->GetMeshId(ComponentIndex, LODIndex);
-					NewLOD->MeshId = FText::AsNumber(MeshId);
+					UE::Mutable::Private::FMeshId MeshId = MutableInstance->GetMeshId(ComponentIndex, LODIndex);
+					NewLOD->MeshId = FText::FromString(MeshId.ToString());
 
 					// Generate the mesh to get some data
+					if (MeshId)
 					{
-						mu::OP::ADDRESS MeshRootAddress = mu::GetResourceIDRoot(MeshId);
-						TSharedPtr<const mu::FMesh> MutableMesh = System.GetPrivate()->BuildMesh(
+						UE::Mutable::Private::OP::ADDRESS MeshRootAddress = MeshId.GetKey()->Address;
+						TSharedPtr<const UE::Mutable::Private::FMesh> MutableMesh = System.GetPrivate()->BuildMesh(
+								ExternalResourceProvider,
 								Model, 
 								Parameters.Get(), 
 								MeshRootAddress, 
-								mu::EMeshContentFlags::AllFlags);
+								UE::Mutable::Private::EMeshContentFlags::AllFlags);
 
 						if (MutableMesh && MutableMesh->IsReference())
 						{
 							NewLOD->MeshId = FText::Format(
-								LOCTEXT("MeshReference", "Id [{0}]  Ref [{1}] "), MeshId, MutableMesh->GetReferencedMesh());
+								LOCTEXT("MeshReference", "Id [{0}]  Ref [{1}] "), FText::FromString(MeshId.ToString()), MutableMesh->GetReferencedMesh());
 						}
 					}
 
@@ -389,14 +394,10 @@ TSharedRef<SWidget> SMutableInstanceViewer::GenerateDataTableSlates()
 {
 	// Formatting
 	constexpr int32 IndentationSpace = 16;
-	constexpr int32 SimpleSpacing = 1;
 
 	constexpr int32 AfterTitleSpacing = 4;
-	constexpr int32 EndOfSectionSpacing = 12;
 
 	// Naming
-	const FText GeneralDataTitle = LOCTEXT("GeneralDataTitle", "General Data");
-	const FText InstanceIdTitle = LOCTEXT("InstanceIdTitle", "Instance Id : ");
 	const FText ComponentsTitle = LOCTEXT("ComponentsTitle", "Components");
 	
 	return SNew(SScrollBox)
@@ -404,49 +405,8 @@ TSharedRef<SWidget> SMutableInstanceViewer::GenerateDataTableSlates()
 		[
 			SNew(SVerticalBox)
 
-			// General data ----------------------------------------------------------------
-			+ SVerticalBox::Slot()
-			.AutoHeight()
-			[
-				SNew(STextBlock).
-				Text(GeneralDataTitle)
-			]
-
-			+ SVerticalBox::Slot().
-			  Padding(IndentationSpace, AfterTitleSpacing).
-			  AutoHeight()
-			[
-				SNew(SVerticalBox)
-
-				// Instace ID
-				+ SVerticalBox::Slot().
-				  Padding(0, SimpleSpacing).
-				  AutoHeight()
-				[
-					SNew(SHorizontalBox)
-
-					// Vertices title
-					+ SHorizontalBox::Slot()
-					.AutoWidth()
-					[
-						SNew(STextBlock).
-						Text(InstanceIdTitle)
-					]
-
-					// Vertices value
-					+ SHorizontalBox::Slot()
-					.AutoWidth()
-					[
-						SNew(STextBlock).
-						Text(this, &SMutableInstanceViewer::GetInstanceID)
-					]
-
-				]
-			]
-
 			// Components Data --------------------------------------------------------------
 			+ SVerticalBox::Slot()
-			  .Padding(0, EndOfSectionSpacing)
 			  .AutoHeight()
 			[
 				SNew(SVerticalBox)
@@ -589,12 +549,6 @@ TSharedRef<SWidget> SMutableInstanceViewer::GenerateSurfaceListView(const TShare
 			.DefaultLabel(LOCTEXT("StringsTitle", "Strings"))
 			.FillWidth(0.3f)
 		);
-}
-
-
-FText SMutableInstanceViewer::GetInstanceID() const
-{
-	return FText::AsNumber(MutableInstance ? MutableInstance->GetId() : 0);
 }
 
 

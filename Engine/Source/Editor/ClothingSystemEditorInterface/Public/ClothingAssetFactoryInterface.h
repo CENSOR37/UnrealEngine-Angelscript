@@ -14,6 +14,8 @@
 
 #include "ClothingAssetFactoryInterface.generated.h"
 
+#define UE_API CLOTHINGSYSTEMEDITORINTERFACE_API
+
 namespace nvidia
 {
 	namespace apex
@@ -28,12 +30,16 @@ struct FSkeletalMeshClothBuildParams;
 
 // Clothing asset factories should inherit this interface/uobject to provide functionality
 // to build clothing assets from .apx files imported to the engine
-UCLASS(Abstract)
-class CLOTHINGSYSTEMEDITORINTERFACE_API UClothingAssetFactoryBase : public UObject
+UCLASS(MinimalAPI, Abstract)
+class UClothingAssetFactoryBase : public UObject
 {
 	GENERATED_BODY()
 
 public:
+
+	/** Return the supported source asset type for this clothing data. @see CreateFromSourceAsset. */
+	virtual const UClass* GetSupportedSourceAssetType() const
+	PURE_VIRTUAL(UClothingAssetFactoryBase::GetSupportedSourceAssetType, return nullptr;);
 
 	/**
 	 * Given a target mesh and parameters describing the build operation, create a clothing asset for
@@ -44,16 +50,13 @@ public:
 	virtual UClothingAssetBase* CreateFromSkeletalMesh(USkeletalMesh* TargetMesh, FSkeletalMeshClothBuildParams& Params)
 	PURE_VIRTUAL(UClothingAssetFactoryBase::CreateFromSkeletalMesh, return nullptr;);
 
-
 	/**
-	 * Given a target mesh and a source clothing asset bound to source mesh, clone the clothing asset for
-	 * use on the target mesh
+	 * Given a target mesh and a source asset, create clothing data from the source asset to use on the target mesh.
 	 * @param TargetMesh - The mesh to target
-	 * @param SourceMesh - The mesh to copy the clothing asset from
-	 * @param SourceAsset - The clothing asset to copy
+	 * @param SourceAsset - The asset to build the clothing data with.
 	 */
-	virtual UClothingAssetBase* CreateFromExistingCloth(USkeletalMesh* TargetMesh, USkeletalMesh* SourceMesh, UClothingAssetBase* SourceAsset)
-	PURE_VIRTUAL(UClothingAssetFactoryBase::CreateFromExistingCloth, return nullptr;);
+	virtual TArray<UClothingAssetBase*> CreateFromSourceAsset(USkeletalMesh* TargetMesh, const UObject* SourceAsset) const
+	PURE_VIRTUAL(UClothingAssetFactoryBase::CreateFromSourceAsset, return TArray<UClothingAssetBase*>(););
 
 	/** 
 	 * Given a target mesh and valid parameters, import a simulation mesh as a LOD for the clothing
@@ -64,46 +67,48 @@ public:
 	virtual UClothingAssetBase* ImportLodToClothing(USkeletalMesh* TargetMesh, FSkeletalMeshClothBuildParams& Params)
 	PURE_VIRTUAL(UClothingAssetFactoryBase::ImportLodToClothing, return nullptr;);
 
-	/**
-	 * Should return whether or not the factory can handle the incoming file (check validity etc.)
-	 */
-	virtual bool CanImport(const FString& Filename)
-	PURE_VIRTUAL(UClothingAssetFactoryBase::CanImport, return false;);
-
-	/**
-	 * Given an APEX asset instantiated from the filename checked with CanImport, the factory
-	 * is expected to build a valid clothing asset (or nullptr if it cannot).
-	 */
-	virtual UClothingAssetBase* CreateFromApexAsset(nvidia::apex::ClothingAsset* InApexAsset, USkeletalMesh* TargetMesh, FName InName = NAME_None)
-	PURE_VIRTUAL(UClothingAssetFactoryBase::CreateFromApexAsset, return nullptr;);
-
-	/**
-	 * Import an asset from the specified file
-	 * @param Filename - file to import
-	 * @param TargetMesh - the mesh to import the clothing asset to
-	 * @param InName - optional name for the clothing asset object (will take the filename otherwise)
-	 */
+	// Deprecated methods
+	UE_DEPRECATED(5.7, "Clothing file import is no longer supported.")
 	virtual UClothingAssetBase* Import(const FString& Filename, USkeletalMesh* TargetMesh, FName InName = NAME_None)
-	PURE_VIRTUAL(UClothingAssetFactoryBase::Import, return nullptr;);
+	{
+		return nullptr;
+	}
 
-	/**
-	 * Reimport an asset from the specified file
-	 * @param Filename - file to import
-	 * @param TargetMesh - the mesh to import the clothing asset to
-	 * @param OriginalAsset - the original clothing asset to replace
-	 */
+	UE_DEPRECATED(5.7, "Clothing file import is no longer supported.")
 	virtual UClothingAssetBase* Reimport(const FString& Filename, USkeletalMesh* TargetMesh, UClothingAssetBase* OriginalAsset)
-	PURE_VIRTUAL(UClothingAssetFactoryBase::Reimport, return nullptr;);
+	{
+		return nullptr;
+	}
+
+	UE_DEPRECATED(5.7, "Use UClothingAssetFactory::CreateFromSourceAsset() instead.")
+	virtual UClothingAssetBase* CreateFromExistingCloth(USkeletalMesh* /*TargetMesh*/, USkeletalMesh* /*SourceMesh*/, UClothingAssetBase* /*SourceAsset*/)
+	{
+		return nullptr;
+	}
+
+	UE_DEPRECATED(5.7, "Clothing file import is no longer supported.")
+	virtual bool CanImport(const FString& Filename)
+	{
+		return false;
+	}
+
+	UE_DEPRECATED(5.7, "Clothing file import is no longer supported.")
+	virtual UClothingAssetBase* CreateFromApexAsset(nvidia::apex::ClothingAsset* InApexAsset, USkeletalMesh* TargetMesh, FName InName = NAME_None)
+	{
+		return nullptr;
+	}
 };
 
 // An interface for a class that will provide a clothing asset factory, this should be
 // registered as a feature under its FeatureName to be picked up by the engine
-class CLOTHINGSYSTEMEDITORINTERFACE_API IClothingAssetFactoryProvider : public IModularFeature
+class IClothingAssetFactoryProvider : public IModularFeature
 {
 public:
-	static const FName FeatureName;
+	static UE_API const FName FeatureName;
 
 	// Called by the engine to retrieve a valid factory from a provider
 	// This can be the default object for the factory class or a full instance
 	virtual UClothingAssetFactoryBase* GetFactory() = 0;
 };
+
+#undef UE_API

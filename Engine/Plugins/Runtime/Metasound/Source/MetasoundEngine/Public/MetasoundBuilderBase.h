@@ -9,6 +9,7 @@
 #include "MetasoundFrontendDocument.h"
 #include "MetasoundFrontendDocumentBuilder.h"
 #include "MetasoundFrontendDocumentModifyDelegates.h"
+#include "MetasoundSettings.h"
 #include "Subsystems/EngineSubsystem.h"
 #include "Templates/Function.h"
 #include "UObject/NoExportTypes.h"
@@ -210,9 +211,29 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Audio|MetaSound|Builder", meta = (ExpandEnumAsExecs = "OutResult"))
 	UE_API void ConnectNodeOutputToGraphOutput(FName GraphOutputName, const FMetaSoundBuilderNodeOutputHandle& NodeOutputHandle, EMetaSoundBuilderResult& OutResult);
 
+	// Connects a given node's named output to the graph output with the given name.
+	UFUNCTION(BlueprintCallable, Category = "Audio|MetaSound|Builder", meta = (ExpandEnumAsExecs = "OutResult"))
+	inline void ConnectNamedNodeOutputToNamedGraphOutput(const FMetaSoundNodeHandle& SourceNode, const FName& NodeOutputName, const FName& GraphOutputName, EMetaSoundBuilderResult& OutResult)
+	{
+		ConnectNodeToGraphOutput(SourceNode, NodeOutputName, GraphOutputName, OutResult);
+	}
+	UE_API void ConnectNodeToGraphOutput(const FMetaSoundNodeHandle& SourceNode, const FName& NodeOutputName, const FName& GraphOutputName, EMetaSoundBuilderResult& OutResult);
+
+	// Connects a given node's named output to the graph output with the given handle.
+	UFUNCTION(BlueprintCallable, Category = "Audio|MetaSound|Builder", meta = (ExpandEnumAsExecs = "OutResult"))
+	inline void ConnectNamedNodeOutputToGraphOutput(const FMetaSoundNodeHandle& SourceNode, const FName& NodeOutputName, const FMetaSoundBuilderNodeInputHandle& GraphOutput, EMetaSoundBuilderResult& OutResult)
+	{
+		ConnectNodeToGraphOutput(SourceNode, NodeOutputName, GraphOutput, OutResult);
+	}
+	UE_API void ConnectNodeToGraphOutput(const FMetaSoundNodeHandle& SourceNode, const FName& NodeOutputName, const FMetaSoundBuilderNodeInputHandle& GraphOutput, EMetaSoundBuilderResult& OutResult);
+
 	// Connects a given node input to the graph input with the given name.
 	UFUNCTION(BlueprintCallable, Category = "Audio|MetaSound|Builder", meta = (ExpandEnumAsExecs = "OutResult"))
 	UE_API void ConnectNodeInputToGraphInput(FName GraphInputName, const FMetaSoundBuilderNodeInputHandle& NodeInputHandle, EMetaSoundBuilderResult& OutResult);
+
+	UE_API void ConnectGraphInputToNode(const FName& GraphInputName, const FMetaSoundNodeHandle& DestinationNode, const FName& InputName, EMetaSoundBuilderResult& OutResult);
+
+	UE_API void ConnectNodes(const FMetaSoundNodeHandle& SourceNode, const FName& OutputName, const FMetaSoundNodeHandle& DestinationNode, const FName& InputName, EMetaSoundBuilderResult& OutResult);
 
 	// Returns whether node exists.
 	UFUNCTION(BlueprintCallable, Category = "Audio|MetaSound|Builder")
@@ -347,8 +368,8 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Audio|MetaSound|Builder")
 	UE_API UPARAM(DisplayName = "Is Constructor Pin") bool GetNodeOutputIsConstructorPin(const FMetaSoundBuilderNodeOutputHandle& OutputHandle) const;
 
-	// Return the asset referenced by this preset builder. Returns nullptr if the builder is not a preset.
-	UFUNCTION(BlueprintCallable, Category = "Audio|MetaSound|Builder")
+	// Return the parent asset referenced by this preset builder. Returns nullptr if the builder is not a preset.
+	UFUNCTION(BlueprintCallable, Category = "Audio|MetaSound|Builder", meta = (DisplayName = "Get Preset Parent"))
 	UE_API UPARAM(DisplayName = "Referenced Preset") UObject* GetReferencedPresetAsset() const;
 
 	// Returns if a given interface is declared.
@@ -440,6 +461,20 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Audio|MetaSound|Builder", meta = (ExpandEnumAsExecs = "OutResult"))
 	UE_API void SetNodeInputDefault(const FMetaSoundBuilderNodeInputHandle& NodeInputHandle, const FMetasoundFrontendLiteral& Literal, EMetaSoundBuilderResult& OutResult);
 
+	// Templated convenience function for setting the node's input default value (used if no connection to the given node input is present)
+	template <typename LiteralType>
+	void SetNodeInputDefault(const FMetaSoundNodeHandle& NodeHandle, const FName& InputName, const LiteralType& Literal, EMetaSoundBuilderResult& OutResult)
+	{
+		FMetaSoundBuilderNodeInputHandle In = FindNodeInputByName(NodeHandle, InputName, OutResult);
+		if (OutResult != EMetaSoundBuilderResult::Succeeded)
+		{
+			return;
+		}
+		FMetasoundFrontendLiteral ObjectLiteral;
+		ObjectLiteral.Set(Literal);
+		SetNodeInputDefault(In, ObjectLiteral, OutResult);
+	}
+
 	// Disconnects the given graph input's respective template nodes and sets the graph input's AccessType should it not match the current AccessType.
 	// Result succeeds if the AccessType was successfully changed or if the provided AccessType is already the input's current AccessType.
 	UFUNCTION(BlueprintCallable, Category = "Audio|MetaSound|Builder", meta = (ExpandEnumAsExecs = "OutResult"))
@@ -476,9 +511,6 @@ public:
 
 	UE_API void SetMemberMetadata(UMetaSoundFrontendMemberMetadata& NewMetadata);
 
-	UE_DEPRECATED(5.5, "Call directly on Frontend builder using 'GetBuilder'")
-	UE_API void UpdateDependencyClassNames(const TMap<FMetasoundFrontendClassName, FMetasoundFrontendClassName>& OldToNewReferencedClassNames);
-
 	UFUNCTION(BlueprintCallable, Category = "Audio|MetaSound|Builder", meta = (WorldContext = "Parent", DisplayName = "Build (Soft Deprecated. Parent no longer supported and field is ignored.)"))
 	virtual UPARAM(DisplayName = "MetaSound") TScriptInterface<IMetaSoundDocumentInterface> Build(UObject* Parent, const FMetaSoundBuilderOptions& Options) const { return BuildNewMetaSound(Options.Name); }
 
@@ -504,15 +536,12 @@ public:
 	UE_API virtual bool ConformObjectToDocument();
 
 	// Returns the base class registered with the MetaSound UObject registry.
-	UE_API virtual const UClass& GetBaseMetaSoundUClass() const PURE_VIRTUAL(UMetaSoundBuilderBase::GetBaseMetaSoundUClass, return *UClass::StaticClass(); );
+	virtual const UClass& GetBaseMetaSoundUClass() const PURE_VIRTUAL(UMetaSoundBuilderBase::GetBaseMetaSoundUClass, return *UClass::StaticClass(); );
 
 	UE_DEPRECATED(5.5, "Renamed to 'GetBaseMetaSoundUClass' for consistency")
 	virtual const UClass& GetBuilderUClass() const { return GetBaseMetaSoundUClass(); }
 
 	UE_API Metasound::Frontend::FDocumentModifyDelegates& GetBuilderDelegates();
-
-	UE_DEPRECATED(5.4, "Moved to Initialize and should only be called by internal implementation (i.e. IDocumentBuilderRegistry'")
-	UE_API virtual void InitFrontendBuilder();
 
 	// Initializes and ensures all nodes have a position (required prior to exporting to an asset if expected to be viewed in the editor).
 	UE_API virtual void InitNodeLocations();
@@ -543,12 +572,16 @@ public:
 	// Resets FrontendBuilder instance, creating a transient MetaSound document that is managed by this UObject Builder.
 	UE_API void Initialize();
 
+	// Initializes builder given an existing document interface 
+	UE_API void Initialize(TScriptInterface<IMetaSoundDocumentInterface>& DocInterface);
+
+
 protected:
-	UE_API virtual void BuildAndOverwriteMetaSoundInternal(TScriptInterface<IMetaSoundDocumentInterface> ExistingMetaSound, bool bForceUniqueClassName) const PURE_VIRTUAL(UMetaSoundBuilderBase::BuildAndOverwriteMetaSoundInternal, ;);
+	virtual void BuildAndOverwriteMetaSoundInternal(TScriptInterface<IMetaSoundDocumentInterface> ExistingMetaSound, bool bForceUniqueClassName) const PURE_VIRTUAL(UMetaSoundBuilderBase::BuildAndOverwriteMetaSoundInternal, ;);
 	UE_API virtual void InitDelegates(Metasound::Frontend::FDocumentModifyDelegates& OutDocumentDelegates);
 
-	UE_API virtual void OnAssetReferenceAdded(TScriptInterface<IMetaSoundDocumentInterface> DocInterface) PURE_VIRTUAL(UMetaSoundBuilderBase::OnAssetReferenceAdded, );
-	UE_API virtual void OnRemovingAssetReference(TScriptInterface<IMetaSoundDocumentInterface> DocInterface) PURE_VIRTUAL(UMetaSoundBuilderBase::OnRemovingAssetReference, );
+	virtual void OnAssetReferenceAdded(TScriptInterface<IMetaSoundDocumentInterface> DocInterface) PURE_VIRTUAL(UMetaSoundBuilderBase::OnAssetReferenceAdded, );
+	virtual void OnRemovingAssetReference(TScriptInterface<IMetaSoundDocumentInterface> DocInterface) PURE_VIRTUAL(UMetaSoundBuilderBase::OnRemovingAssetReference, );
 
 	UE_DEPRECATED(5.5, "Moved to internal implementation")
 	virtual void CreateTransientBuilder() { };
@@ -608,7 +641,9 @@ protected:
 
 		if (BuilderOptions.bAddToRegistry)
 		{
-			MetaSound->UpdateAndRegisterForExecution();
+			Metasound::Frontend::FMetaSoundAssetRegistrationOptions RegOptions;
+			RegOptions.PageOrder = UMetaSoundSettings::GetPageOrder();
+			MetaSound->UpdateAndRegisterForExecution(RegOptions);
 		}
 
 		UE_LOG(LogMetaSound, VeryVerbose, TEXT("MetaSound '%s' built from '%s'"), *BuilderOptions.Name.ToString(), *GetFullName());

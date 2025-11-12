@@ -38,6 +38,8 @@ FIOSApplication::FIOSApplication()
 
 FIOSApplication::~FIOSApplication()
 {
+	IModularFeatures::Get().OnModularFeatureRegistered().RemoveAll(this);
+
 #if WITH_ACCESSIBILITY
 	if (AccessibilityAnnouncementDelayTimer)
 	{
@@ -88,7 +90,7 @@ void FIOSApplication::AddExternalInputDevice(TSharedPtr<IInputDevice> InputDevic
 {
 	if (InputDevice.IsValid())
 	{
-		ExternalInputDevices.Add(InputDevice);
+		ExternalInputDevices.Add(MoveTemp(InputDevice));
 	}
 }
 
@@ -96,15 +98,18 @@ void FIOSApplication::PollGameDeviceState( const float TimeDelta )
 {
 	@autoreleasepool
 	{
-		// initialize any externally-implemented input devices (we delay load initialize the array so any plugins have had time to load)
-		if (!bHasLoadedInputPlugins && GIsRunning)
+		// Create all externally-implemented input devices from loaded modules.
+		if (!bHasLoadedInputPlugins)
 		{
 			TArray<IInputDeviceModule*> PluginImplementations = IModularFeatures::Get().GetModularFeatureImplementations<IInputDeviceModule>(IInputDeviceModule::GetModularFeatureName());
 			for (auto InputPluginIt = PluginImplementations.CreateIterator(); InputPluginIt; ++InputPluginIt)
 			{
 				TSharedPtr<IInputDevice> Device = (*InputPluginIt)->CreateInputDevice(MessageHandler);
-				AddExternalInputDevice(Device);
+				AddExternalInputDevice(MoveTemp(Device));
 			}
+
+			// Modules loaded after this point are handled by this callback
+			IModularFeatures::Get().OnModularFeatureRegistered().AddRaw(this, &FIOSApplication::OnInputDeviceModuleRegistered);
 
 			bHasLoadedInputPlugins = true;
 		}
@@ -210,48 +215,127 @@ void FDisplayMetrics::RebuildDisplayMetrics(FDisplayMetrics& OutDisplayMetrics)
     
 }
 
-void FIOSApplication::CacheDisplayMetrics()
-{
 #if !PLATFORM_TVOS
-	CachedInsets = [[[[UIApplication sharedApplication] delegate] window] safeAreaInsets];
-	CachedOrientation = [[[[[UIApplication sharedApplication] delegate] window] windowScene] interfaceOrientation];
-#endif
+void FIOSApplication::CacheDisplayMetrics(UIInterfaceOrientation Orientation)
+{
+	CachedOrientation = Orientation;
+	
+	// Insets are given in whatever actual orientation the window has
+	UIWindow* Window = [[[UIApplication sharedApplication] delegate] window];
+	UIEdgeInsets OrientatedInsets = [Window safeAreaInsets];
+
+	if (GIOSDelayRotationUntilPresent)
+	{
+		// After queueing a new orientation, the actual rotation hasn't occurred yet. 
+		// We can attempt to adjust our current insets to the new orientation, but they are not entirely accurate as iOS adds an inset for the home swipe bar to the current orientation bottom.
+		UIEdgeInsets PortraitInsets;
+
+		// Convert current orientation to portrait
+		switch ([Window.windowScene interfaceOrientation])
+		{
+		case UIInterfaceOrientationPortraitUpsideDown:
+			PortraitInsets = UIEdgeInsetsMake(OrientatedInsets.bottom, OrientatedInsets.right, OrientatedInsets.top, OrientatedInsets.left);
+			break;
+		case UIInterfaceOrientationLandscapeLeft:
+			PortraitInsets = UIEdgeInsetsMake(OrientatedInsets.right, OrientatedInsets.top, OrientatedInsets.left, OrientatedInsets.bottom);
+			break;
+		case UIInterfaceOrientationLandscapeRight:
+			PortraitInsets = UIEdgeInsetsMake(OrientatedInsets.left, OrientatedInsets.bottom, OrientatedInsets.right, OrientatedInsets.top);
+			break;
+		case UIInterfaceOrientationPortrait:
+		default:
+			PortraitInsets = OrientatedInsets;
+			break;	
+		}
+
+		// Convert portrait to new orientation and cache
+		switch (Orientation)
+		{
+		case UIInterfaceOrientationPortraitUpsideDown:
+			CachedInsets = UIEdgeInsetsMake(PortraitInsets.bottom, PortraitInsets.right, PortraitInsets.top, PortraitInsets.left);
+			break;
+		case UIInterfaceOrientationLandscapeLeft:
+			CachedInsets = UIEdgeInsetsMake(PortraitInsets.left, PortraitInsets.bottom, PortraitInsets.right, PortraitInsets.top);
+			break;
+		case UIInterfaceOrientationLandscapeRight:
+			CachedInsets = UIEdgeInsetsMake(PortraitInsets.right, PortraitInsets.top, PortraitInsets.left, PortraitInsets.bottom);
+			break;
+		case UIInterfaceOrientationPortrait:
+		default:
+			CachedInsets = PortraitInsets;
+			break;	
+		}
+	}
+	else
+	{
+		CachedInsets = OrientatedInsets;
+	}
+
+	FPlatformMisc::LowLevelOutputDebugStringf(TEXT("[rotation] CachedInsets top:%f left:%f bottom:%f right:%f\n"), CachedInsets.top, CachedInsets.left, CachedInsets.bottom, CachedInsets.right);
 }
+#endif
 
 TSharedRef< FGenericWindow > FIOSApplication::MakeWindow()
 {
 	return FIOSWindow::Make();
 }
 
-#if !PLATFORM_TVOS
-void FIOSApplication::OrientationChanged(UIInterfaceOrientation orientation)
+#if !PLATFORM_TVOS && !PLATFORM_VISIONOS
+
+void FIOSApplication::OrientationChanged(UIInterfaceOrientation NewOrientation)
 {
+	FPlatformMisc::LowLevelOutputDebugStringf(TEXT("[rotation] FIOSApplication::OrientationChanged: %d\n"), NewOrientation);
+
 	// queue up the size as we see it now all the way to the RHI 
-	[FIOSAsyncTask CreateTaskWithBlock : ^ bool(void)
+	[FAppleAsyncTask CreateTaskWithBlock : ^ bool(void)
 	{
+	 	IOSAppDelegate* AppDelegate = [IOSAppDelegate GetDelegate];
+		FIOSApplication* App = AppDelegate.IOSApplication;
+		
 		__block FPlatformRect WindowRect;
 		dispatch_sync(dispatch_get_main_queue(), ^{
+			App->CacheDisplayMetrics(NewOrientation);	// Requires UI Thread
 			WindowRect = FIOSWindow::GetScreenRect();	// Requires UI Thread
 		});
 
 		int32 WindowWidth = WindowRect.Right - WindowRect.Left;
 		int32 WindowHeight = WindowRect.Bottom - WindowRect.Top;
-		
-	 	FIOSApplication* App = [IOSAppDelegate GetDelegate].IOSApplication;
+
+		// reize viewport
 		App->GetMessageHandler()->OnSizeChanged(App->Windows[0], WindowWidth, WindowHeight, false);
 		App->GetMessageHandler()->OnResizingWindow(App->Windows[0]);
-		
-		dispatch_sync(dispatch_get_main_queue(), ^{
-			App->CacheDisplayMetrics();	// Requires UI Thread
-		});
-	 	
+		 	
 		FDisplayMetrics DisplayMetrics;
 		FDisplayMetrics::RebuildDisplayMetrics(DisplayMetrics);
 		App->BroadcastDisplayMetricsChanged(DisplayMetrics);
 		FCoreDelegates::OnSafeFrameChangedEvent.Broadcast();
-	 	return true;
+
+		FCoreDelegates::ApplicationReceivedScreenOrientationChangedNotificationDelegate.Broadcast((int32)[IOSAppDelegate ConvertFromUIInterfaceOrientation:NewOrientation]);
+		return true;
 	 }];
 }
+
+void FIOSApplication::UpdateSafeZoneAfterRotation()
+{
+	// this function is called from the UI thread
+	UIWindow* Window = [[[UIApplication sharedApplication] delegate] window];
+	CachedInsets = [Window safeAreaInsets];
+
+	// notify the game thread of the safe zone change
+	[FAppleAsyncTask CreateTaskWithBlock : ^ bool(void)
+	{
+	 	IOSAppDelegate* AppDelegate = [IOSAppDelegate GetDelegate];
+		FIOSApplication* App = AppDelegate.IOSApplication;
+
+		FDisplayMetrics DisplayMetrics;
+		FDisplayMetrics::RebuildDisplayMetrics(DisplayMetrics);
+		App->BroadcastDisplayMetricsChanged(DisplayMetrics);
+		FCoreDelegates::OnSafeFrameChangedEvent.Broadcast();
+		FPlatformMisc::LowLevelOutputDebugStringf(TEXT("[rotation] UpdateSafeZoneAfterRotation top:%f left:%f bottom:%f right:%f\n"), CachedInsets.top, CachedInsets.left, CachedInsets.bottom, CachedInsets.right);
+		return true;
+	}];
+}
+
 #endif
 
 
@@ -276,6 +360,17 @@ TSharedRef<FIOSWindow> FIOSApplication::FindWindowByAppDelegateView()
 	}
     check(false);
     return Windows[0];
+}
+
+void FIOSApplication::OnInputDeviceModuleRegistered(const FName& Type, IModularFeature* ModularFeature)
+{
+	if (Type == IInputDeviceModule::GetModularFeatureName())
+	{
+		IInputDeviceModule* Module = static_cast<IInputDeviceModule*>(ModularFeature);
+
+		TSharedPtr<IInputDevice> Device = Module->CreateInputDevice(MessageHandler);
+		AddExternalInputDevice(MoveTemp(Device));
+	}
 }
 
 #if WITH_ACCESSIBILITY

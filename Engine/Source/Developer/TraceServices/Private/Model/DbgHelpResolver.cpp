@@ -12,13 +12,16 @@
 #include "HAL/RunnableThread.h"
 #include "Logging/LogMacros.h"
 #include "Misc/ConfigCacheIni.h"
-#include "Misc/ConfigContext.h"
 #include "Misc/Guid.h"
 #include "Misc/PathViews.h"
 #include "Misc/ScopeLock.h"
 #include "Misc/ScopeRWLock.h"
 #include "Misc/StringBuilder.h"
+
+// TraceServices
+#include "Common/SymbolHelper.h"
 #include "TraceServices/Model/AnalysisSession.h"
+
 #include <atomic>
 
 #include "Windows/AllowWindowsPlatformTypes.h"
@@ -28,7 +31,7 @@ THIRD_PARTY_INCLUDES_END
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
-DEFINE_LOG_CATEGORY_STATIC(LogDbgHelp, Log, All);
+DEFINE_LOG_CATEGORY(LogDbgHelp);
 
 namespace TraceServices {
 
@@ -46,55 +49,12 @@ FDbgHelpResolver::FDbgHelpResolver(IAnalysisSession& InSession, IResolvedSymbolF
 	// Setup search paths. Paths are searched in the following order:
 	// 1. Any new path entered by the user this session
 	// 2. Path of the executable (if available)
-	// 3. Paths from UE_INSIGHTS_SYMBOL_PATH
-	// 4. Paths from _NT_SYMBOL_PATH
+	// 3. Paths from UE_INSIGHTS_SYMBOL_PATH environment variable
+	// 4. Paths from _NT_SYMBOL_PATH environment variable
 	// 5. Paths from the user configuration file
 
-	auto SplitEnvPaths = [](FStringView EnvVariable, TArray<FString>& OutList)
-	{
-		FString SymbolPathPart, SymbolPathRemainder(EnvVariable);
-		while (SymbolPathRemainder.Split(TEXT(";"), &SymbolPathPart, &SymbolPathRemainder))
-		{
-			OutList.Emplace(SymbolPathPart);
-		}
-		if (!SymbolPathRemainder.IsEmpty())
-		{
-			OutList.Emplace(SymbolPathRemainder);
-		}
-	};
-
-	// Paths from environment
-	const FString InsightsSymbolPath =  FPlatformMisc::GetEnvironmentVariable(TEXT("UE_INSIGHTS_SYMBOL_PATH"));
-	UE_LOG(LogDbgHelp, Log, TEXT("UE_INSIGHTS_SYMBOL_PATH: %s"), InsightsSymbolPath.IsEmpty() ? TEXT("Not set") : *InsightsSymbolPath);
-	SplitEnvPaths(InsightsSymbolPath, ConfigSymbolSearchPaths);
-
-#if PLATFORM_WINDOWS
-	const FString NTSymbolPath = FPlatformMisc::GetEnvironmentVariable(TEXT("_NT_SYMBOL_PATH"));
-	UE_LOG(LogDbgHelp, Log, TEXT("_NT_SYMBOL_PATH: %s"), NTSymbolPath.IsEmpty() ? TEXT("Not set") : *NTSymbolPath);
-	SplitEnvPaths(NTSymbolPath, ConfigSymbolSearchPaths);
-#endif
-
-	// Paths from configuration
-	FString SettingsIni;
-	if (FConfigContext::ReadIntoGConfig().Load(TEXT("UnrealInsightsSettings"), SettingsIni))
-	{
-		TArray<FString> SymbolSearchPaths;
-		GConfig->GetArray(TEXT("Insights.MemoryProfiler"), TEXT("SymbolSearchPaths"), SymbolSearchPaths, SettingsIni);
-#if !NO_LOGGING
-		if (SymbolSearchPaths.IsEmpty())
-		{
-			UE_LOG(LogDbgHelp, Log, TEXT("[Insights.MemoryProfiler] SymbolSearchPaths not set"));
-		}
-		else
-		{
-			for (const FString& Path : SymbolSearchPaths)
-			{
-				UE_LOG(LogDbgHelp, Log, TEXT("[Insights.MemoryProfiler] +SymbolSearchPaths=%s"), *Path);
-			}
-		}
-#endif
-		ConfigSymbolSearchPaths += SymbolSearchPaths;
-	}
+	// Get the pre-configured symbol search paths (environment variables + user configuration file).
+	FSymbolHelper::GetSymbolSearchPaths(LogDbgHelp, ConfigSymbolSearchPaths);
 
 	Start();
 }
@@ -198,14 +158,23 @@ void FDbgHelpResolver::GetStats(IModuleProvider::FStats* OutStats) const
 	FMemory::Memzero(*OutStats);
 	for (uint32 ModuleIndex = 0; ModuleIndex < Modules.Num(); ++ModuleIndex)
 	{
-		FModule::SymbolStats& ModuleStats = Modules[ModuleIndex].Module->Stats;
+		const FModule::SymbolStats& ModuleStats = Modules[ModuleIndex].Module->Stats;
 		OutStats->SymbolsDiscovered += ModuleStats.Discovered.load();
+		OutStats->SymbolsCached += ModuleStats.Cached.load();
 		OutStats->SymbolsResolved += ModuleStats.Resolved.load();
 		OutStats->SymbolsFailed += ModuleStats.Failed.load();
 	}
+	OutStats->SymbolsFailed += NoModuleSymbols;
 	OutStats->ModulesDiscovered = ModulesDiscovered.load();
 	OutStats->ModulesFailed = ModulesFailed.load();
 	OutStats->ModulesLoaded = ModulesLoaded.load();
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+bool FDbgHelpResolver::HasFinishedResolving() const
+{
+	return LoadSymbolsQueue.IsEmpty() && ResolveQueue.IsEmpty();
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -363,13 +332,14 @@ void FDbgHelpResolver::ResolveSymbol(uint64 Address, FResolvedSymbol& Target)
 {
 	if (Target.Result.load() == ESymbolQueryResult::OK)
 	{
+		++AlreadyResolvedSymbols;
 		return;
 	}
 
 	FModuleEntry* Entry = GetModuleForAddress(Address);
 	if (!Entry)
 	{
-		UE_LOG(LogDbgHelp, Warning, TEXT("No module mapped to address 0x%016llx."), Address);
+		UE_LOG(LogDbgHelp, Warning, TEXT("No module mapped to address 0x%llX."), Address);
 		UpdateResolvedSymbol(Target,
 			ESymbolQueryResult::NotFound,
 			GUnknownModuleTextDbgHelp,
@@ -377,6 +347,7 @@ void FDbgHelpResolver::ResolveSymbol(uint64 Address, FResolvedSymbol& Target)
 			GUnknownModuleTextDbgHelp,
 			0);
 		SymbolFilter.Update(Target);
+		++NoModuleSymbols;
 		return;
 	}
 	FModule* Module = Entry->Module;

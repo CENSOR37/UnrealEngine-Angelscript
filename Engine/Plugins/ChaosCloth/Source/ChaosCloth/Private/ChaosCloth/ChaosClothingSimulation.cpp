@@ -3,6 +3,7 @@
 #include "ChaosCloth/ChaosClothPrivate.h"
 
 #include "ClothingSimulation.h"
+#include "ClothingSimulationInstance.h"
 #include "ClothingAsset.h"
 #include "ChaosCloth/ChaosClothConfig.h"
 
@@ -16,6 +17,7 @@
 #include "PhysicsProxy/PerSolverFieldSystem.h"
 
 #include "HAL/IConsoleManager.h"
+#include "Rendering/SkeletalMeshRenderData.h"
 #include "PrimitiveDrawingUtils.h"
 
 #if !UE_BUILD_SHIPPING
@@ -91,6 +93,7 @@ namespace ClothingSimulationCVar
 	TAutoConsoleVariable<bool> DebugDrawBendingConstraint   (TEXT("p.ChaosCloth.DebugDrawBendingConstraint"   ), false, TEXT("Whether to debug draw the Chaos Cloth bending constraint"), ECVF_Cheat);
 	TAutoConsoleVariable<bool> DebugDrawLongRangeConstraint (TEXT("p.ChaosCloth.DebugDrawLongRangeConstraint" ), false, TEXT("Whether to debug draw the Chaos Cloth long range constraint (aka tether constraint)"), ECVF_Cheat);
 	TAutoConsoleVariable<bool> DebugDrawWindForces          (TEXT("p.ChaosCloth.DebugDrawWindForces"          ), false, TEXT("Whether to debug draw the Chaos Cloth wind forces"), ECVF_Cheat);
+	TAutoConsoleVariable<bool> DebugDrawWindVelocity        (TEXT("p.ChaosCloth.DebugDrawWindVelocity"        ), false, TEXT("Whether to debug draw the Chaos Cloth wind velocity"), ECVF_Cheat);
 	TAutoConsoleVariable<bool> DebugDrawSelfCollision       (TEXT("p.ChaosCloth.DebugDrawSelfCollision"       ), false, TEXT("Whether to debug draw the Chaos Cloth self collision information"), ECVF_Cheat);
 	TAutoConsoleVariable<bool> DebugDrawSelfIntersection    (TEXT("p.ChaosCloth.DebugDrawSelfIntersection"    ), false, TEXT("Whether to debug draw the Chaos Cloth self intersection information"), ECVF_Cheat);
 	TAutoConsoleVariable<bool> DebugDrawParticleIndices     (TEXT("p.ChaosCloth.DebugDrawParticleIndices"     ), false, TEXT("Whether to debug draw the Chaos Cloth particle indices"), ECVF_Cheat);
@@ -326,12 +329,15 @@ void FClothingSimulation::DestroyActors()
 	Initialize();
 }
 
+// Have to also use the pragma here due to some compiler weirdness
+PRAGMA_DISABLE_DEPRECATION_WARNINGS  // UE_DEPRECATED(5.7, "Use IClothingSimulationInterface instead.")
 IClothingSimulationContext* FClothingSimulation::CreateContext()
 {
 	return new FClothingSimulationContext();
 }
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
-void FClothingSimulation::CreateActor(USkeletalMeshComponent* InOwnerComponent, UClothingAssetBase* InAsset, int32 InSimDataIndex)
+void FClothingSimulation::CreateActor(USkeletalMeshComponent* InOwnerComponent, const UClothingAssetBase* InAsset, int32 InSimDataIndex)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(FClothingSimulation_CreateActor);
 	SCOPE_CYCLE_COUNTER(STAT_ChaosClothCreateActor);
@@ -345,7 +351,7 @@ void FClothingSimulation::CreateActor(USkeletalMeshComponent* InOwnerComponent, 
 	}
 
 	// ClothSharedSimConfig should either be a nullptr, or point to an object common to the whole skeletal mesh
-	UClothingAssetCommon* const Asset = Cast<UClothingAssetCommon>(InAsset);
+	const UClothingAssetCommon* const Asset = Cast<UClothingAssetCommon>(InAsset);
 	if (!ClothSharedSimConfig)
 	{
 		ClothSharedSimConfig = Asset->GetClothConfig<UChaosClothSharedSimConfig>();
@@ -353,7 +359,7 @@ void FClothingSimulation::CreateActor(USkeletalMeshComponent* InOwnerComponent, 
 		UpdateSimulationFromSharedSimConfig();
 
 		// Must set the local space location prior to adding any mesh/cloth, as otherwise the start poses would be in the wrong local space
-		const FClothingSimulationContext* const Context = static_cast<const FClothingSimulationContext*>(InOwnerComponent->GetClothingSimulationContext());
+		const FClothingSimulationContext* const Context = GetClothingSimulationContext(InOwnerComponent);
 		check(Context);
 		static const bool bReset = true;
 		const FReal WorldToSolverScale = bUseLocalSpaceSimulation ? Context->SolverGeometryScale : 1.;
@@ -410,17 +416,43 @@ void FClothingSimulation::CreateActor(USkeletalMeshComponent* InOwnerComponent, 
 	UE_LOG(LogChaosCloth, Verbose, TEXT("Added Cloth asset to %s in sim slot %d"), InOwnerComponent->GetOwner() ? *InOwnerComponent->GetOwner()->GetName() : TEXT("None"), InSimDataIndex);
 }
 
-void FClothingSimulation::UpdateWorldForces(const USkeletalMeshComponent* OwnerComponent)
+void FClothingSimulation::EndCreateActor()
 {
-	if (OwnerComponent)
+	LODHasAnyRenderClothMappingData.Reset();
+	for (const TUniquePtr<FClothingSimulationCloth>& Cloth : Cloths)
 	{
-		UWorld* OwnerWorld = OwnerComponent->GetWorld();
-		if (OwnerWorld && OwnerWorld->PhysicsField && Solver)
+		const int32 AssetIndex = Cloth->GetGroupId();
+		if (const FClothingSimulationSkeletalMesh* const SimulationMesh = static_cast<const FClothingSimulationSkeletalMesh*>(Cloth->GetMesh()))
 		{
-			const FBox BoundingBox = OwnerComponent->CalcBounds(OwnerComponent->GetComponentTransform()).GetBox();
-
-			OwnerWorld->PhysicsField->FillTransientCommands(false, BoundingBox, Solver->GetTime(), Solver->GetPerSolverField().GetTransientCommands());
-			OwnerWorld->PhysicsField->FillPersistentCommands(false, BoundingBox, Solver->GetTime(), Solver->GetPerSolverField().GetPersistentCommands());
+			if (const USkeletalMeshComponent* const OwnerComponent = SimulationMesh->GetSkeletalMeshComponent())
+			{
+				if (const USkeletalMesh* const SkeletalMesh = OwnerComponent->GetSkeletalMeshAsset())
+				{
+					if (const FSkeletalMeshRenderData* const SkeletalMeshRenderData = SkeletalMesh->GetResourceForRendering())
+					{
+						if (LODHasAnyRenderClothMappingData.Num() < SkeletalMeshRenderData->LODRenderData.Num())
+						{
+							LODHasAnyRenderClothMappingData.SetNum(SkeletalMeshRenderData->LODRenderData.Num(), false);
+						}
+						for (int32 LodIndex = 0; LodIndex < SkeletalMeshRenderData->LODRenderData.Num(); ++LodIndex)
+						{
+							if (LODHasAnyRenderClothMappingData[LodIndex])
+							{
+								continue;
+							}
+							for (const FSkelMeshRenderSection& SkelMeshRenderSection : SkeletalMeshRenderData->LODRenderData[LodIndex].RenderSections)
+							{
+								if (SkelMeshRenderSection.HasClothingData() &&
+									SkelMeshRenderSection.CorrespondClothAssetIndex == AssetIndex)
+								{
+									LODHasAnyRenderClothMappingData[LodIndex] = true;
+									continue;
+								}
+							}
+						}
+					}
+				}
+			}
 		}
 	}
 }
@@ -467,34 +499,63 @@ void FClothingSimulation::UpdateSimulationFromSharedSimConfig()
 	}
 }
 
-void FClothingSimulation::SetNumIterations(int32 InNumIterations)
+void FClothingSimulation::FillContextAndPrepareTick(const USkeletalMeshComponent* InComponent, float InDeltaTime, IClothingSimulationContext* InOutContext, bool bIsInitialization, bool bForceTeleportResetOnly)
 {
-	Solver->GetConfig()->GetProperties(Solver->GetSolverLOD()).SetValue(TEXT("NumIterations"), InNumIterations);
+	if (bForceTeleportResetOnly)
+	{
+		// Nothing to do in this case.
+		return;
+	}
+
+	// Update world forces
+	if (InComponent)
+	{
+		UWorld* OwnerWorld = InComponent->GetWorld();
+		if (OwnerWorld && OwnerWorld->PhysicsField && Solver)
+		{
+			const FBox BoundingBox = InComponent->CalcBounds(InComponent->GetComponentTransform()).GetBox();
+
+			OwnerWorld->PhysicsField->FillTransientCommands(false, BoundingBox, Solver->GetTime(), Solver->GetPerSolverField().GetTransientCommands());
+			OwnerWorld->PhysicsField->FillPersistentCommands(false, BoundingBox, Solver->GetTime(), Solver->GetPerSolverField().GetPersistentCommands());
+		}
+	}
+
+	// Fill context
+PRAGMA_DISABLE_DEPRECATION_WARNINGS  // UE_DEPRECATED(5.7, "Use IClothingSimulationInterface instead.")
+	FClothingSimulationCommon::FillContextAndPrepareTick(InComponent, InDeltaTime, InOutContext, bIsInitialization, bForceTeleportResetOnly);
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 }
 
-void FClothingSimulation::SetMaxNumIterations(int32 MaxNumIterations)
+bool FClothingSimulation::ShouldSimulateLOD(int32 OwnerLODIndex) const
 {
-	Solver->GetConfig()->GetProperties(Solver->GetSolverLOD()).SetValue(TEXT("MaxNumIterations"), MaxNumIterations);
-}
+	if (!LODHasAnyRenderClothMappingData.IsValidIndex(OwnerLODIndex) || !LODHasAnyRenderClothMappingData[OwnerLODIndex])
+	{
+		return false;
+	}
 
-void FClothingSimulation::SetNumSubsteps(int32 InNumSubsteps)
-{
-	Solver->GetConfig()->GetProperties(Solver->GetSolverLOD()).SetValue(TEXT("NumSubsteps"), InNumSubsteps);
-}
-
-bool FClothingSimulation::ShouldSimulate() const
-{
 	for (const TUniquePtr<FClothingSimulationCloth>& Cloth : Cloths)
 	{
-		if (Cloth->GetLODIndex(Solver.Get()) != INDEX_NONE && Cloth->GetParticleRangeId(Solver.Get()) != INDEX_NONE)
+		if (const FClothingSimulationMesh* const SimulationMesh = Cloth->GetMesh())
 		{
-			return true;
+			const int32 ClothLODIndex = SimulationMesh->GetLODIndexFromOwnerLODIndex(OwnerLODIndex);
+			if (SimulationMesh->IsValidLODIndex(ClothLODIndex) && SimulationMesh->GetNumPoints(ClothLODIndex) > 0)
+			{
+				return true;
+			}
 		}
 	}
 	return false;
 }
 
-void FClothingSimulation::Simulate(IClothingSimulationContext* InContext)
+void FClothingSimulation::ForceClothNextUpdateTeleportAndReset_AnyThread()
+{
+	for (const TUniquePtr<FClothingSimulationCloth>& Cloth : Cloths)
+	{
+		Cloth->Reset();
+	}
+}
+
+void FClothingSimulation::Simulate_AnyThread(const IClothingSimulationContext* InContext)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(FClothingSimulation_Simulate);
 #if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
@@ -502,7 +563,7 @@ void FClothingSimulation::Simulate(IClothingSimulationContext* InContext)
 #endif
 	{
 		SCOPE_CYCLE_COUNTER(STAT_ChaosClothSimulate);
-		const FClothingSimulationContext* const Context = static_cast<FClothingSimulationContext*>(InContext);
+		const FClothingSimulationContext* const Context = static_cast<const FClothingSimulationContext*>(InContext);
 		if (Context->DeltaSeconds == 0.f)
 		{
 			return;
@@ -603,6 +664,7 @@ void FClothingSimulation::Simulate(IClothingSimulationContext* InContext)
 	if (ClothingSimulationCVar::DebugDrawBendingConstraint   .GetValueOnAnyThread()) { DebugDrawBendingConstraint   (); }
 	if (ClothingSimulationCVar::DebugDrawLongRangeConstraint .GetValueOnAnyThread()) { DebugDrawLongRangeConstraint (); }
 	if (ClothingSimulationCVar::DebugDrawWindForces          .GetValueOnAnyThread()) { DebugDrawWindAndPressureForces(); }
+	if (ClothingSimulationCVar::DebugDrawWindVelocity        .GetValueOnAnyThread()) { DebugDrawWindVelocity        (); }
 	if (ClothingSimulationCVar::DebugDrawSelfCollision       .GetValueOnAnyThread()) { DebugDrawSelfCollision       (); }
 	if (ClothingSimulationCVar::DebugDrawSelfIntersection    .GetValueOnAnyThread()) { DebugDrawSelfIntersection    (); }
 	if (ClothingSimulationCVar::DebugDrawTeleportReset       .GetValueOnAnyThread()) { DebugDrawTeleportReset       (); }
@@ -610,32 +672,21 @@ void FClothingSimulation::Simulate(IClothingSimulationContext* InContext)
 #endif  // #if CHAOS_DEBUG_DRAW
 }
 
-void FClothingSimulation::GetSimulationData(
+void FClothingSimulation::AppendSimulationData(
 	TMap<int32, FClothSimulData>& OutData,
-	USkeletalMeshComponent* InOwnerComponent,
-	USkinnedMeshComponent* InOverrideComponent) const
+	const USkeletalMeshComponent* InOwnerComponent,
+	const USkinnedMeshComponent* InOverrideComponent) const
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(FClothingSimulation_GetSimulationData);
 	SCOPE_CYCLE_COUNTER(STAT_ChaosClothGetSimulationData);
 
-	if (!Cloths.Num() || !InOwnerComponent)
-	{
-		OutData.Reset();
-		return;
-	}
-
-	// Reset map when new cloths have appeared
-	if (OutData.Num() != Cloths.Num())
-	{
-		OutData.Reset();
-	}
 
 	// Get the solver's local space
 	const FVec3& LocalSpaceLocation = Solver->GetLocalSpaceLocation(); // Note: Since the ReferenceSpaceTransform can be suspended with the simulation, it is important that the suspended local space location is used too in order to get the simulation data back into reference space
 	const FReal LocalSpaceScale = Solver->GetLocalSpaceScale();
 
 	// Retrieve the component transforms
-	const FClothingSimulationContext* const Context = static_cast<const FClothingSimulationContext*>(InOwnerComponent->GetClothingSimulationContext());
+	const FClothingSimulationContext* const Context = GetClothingSimulationContext(InOwnerComponent);
 	check(Context);  // A simulation can't be created without context
 	const FTransform& OwnerTransform = Context->ComponentToWorld;
 
@@ -671,7 +722,6 @@ void FClothingSimulation::GetSimulationData(
 		{
 			UE_CLOG(!bHasInvalidReferenceBoneTransforms, LogSkeletalMesh, Warning, TEXT("Failed to write back clothing simulation data for component %s as bone transforms are invalid."), *InOwnerComponent->GetName());
 			bHasInvalidReferenceBoneTransforms = true;
-			OutData.Reset();
 			return;
 		}
 
@@ -752,7 +802,7 @@ FBoxSphereBounds FClothingSimulation::GetBounds(const USkeletalMeshComponent* In
 	}
 	else if (InOwnerComponent)
 	{
-		const FClothingSimulationContext* const Context = static_cast<const FClothingSimulationContext*>(InOwnerComponent->GetClothingSimulationContext());
+		const FClothingSimulationContext* const Context = GetClothingSimulationContext(InOwnerComponent);
 		check(Context);  // A simulation can't be created without context
 		const FTransform& OwnerTransform = Context->ComponentToWorld;
 		// Return local bounds
@@ -867,7 +917,9 @@ void FClothingSimulation::DisableGravityOverride()
 	bUseGravityOverride = false;
 }
 
-FClothingSimulationCloth* Chaos::FClothingSimulation::GetCloth(int32 ClothId)
+// Have to also use the pragma here due to some compiler weirdness
+PRAGMA_DISABLE_DEPRECATION_WARNINGS  // UE_DEPRECATED(5.7, "Use IClothingSimulationInterface instead.")
+FClothingSimulationCloth* FClothingSimulation::GetCloth(int32 ClothId)
 {
 	TUniquePtr<FClothingSimulationCloth>* const Cloth = Cloths.FindByPredicate(
 		[ClothId](TUniquePtr<FClothingSimulationCloth>& InCloth)
@@ -877,5 +929,18 @@ FClothingSimulationCloth* Chaos::FClothingSimulation::GetCloth(int32 ClothId)
 
 	return Cloth ? Cloth->Get(): nullptr;
 }
+
+const FClothingSimulationContext* FClothingSimulation::GetClothingSimulationContext(const USkeletalMeshComponent* SkeletalMeshComponent) const
+{
+	for (const FClothingSimulationInstance& ClothingSimulationInstance : SkeletalMeshComponent->GetClothingSimulationInstances())
+	{
+		if (ClothingSimulationInstance.GetClothingSimulation() == this)
+		{
+			return static_cast<const FClothingSimulationContext*>(ClothingSimulationInstance.GetClothingSimulationContext());
+		}
+	}
+	return nullptr;
+}
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 }  // End namespace Chaos

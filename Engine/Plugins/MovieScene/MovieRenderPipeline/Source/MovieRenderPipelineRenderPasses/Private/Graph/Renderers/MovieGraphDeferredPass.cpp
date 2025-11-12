@@ -33,10 +33,11 @@ namespace UE::MovieGraph::Rendering
 {
 	namespace MetadataHelper
 	{
-		void UpdateSpatialSampleMetadata(const FSceneViewProjectionData& InProjectionData, TMap<FString, FString>& InOutMetadataMap)
+		void UpdateSpatialSampleMetadata(const FSceneViewProjectionData& InProjectionData, TMap<FString, FString>& InOutMetadataMap, const FMovieGraphRenderDataIdentifier& InIdentifier)
 		{
-			InOutMetadataMap.Add(FString::Printf(TEXT("unreal/sampling/matrix/worldToCamera")), InProjectionData.ViewRotationMatrix.ToString());
-			InOutMetadataMap.Add(FString::Printf(TEXT("unreal/sampling/matrix/worldToUEClip")), InProjectionData.ProjectionMatrix.ToString());
+			FString Prefix = UE::MoviePipeline::GetMetadataPrefixPath(InIdentifier);
+			InOutMetadataMap.Add(FString::Printf(TEXT("%s/matrix/worldToCamera"), *Prefix), InProjectionData.ViewRotationMatrix.ToString());
+			InOutMetadataMap.Add(FString::Printf(TEXT("%s/matrix/worldToUEClip"), *Prefix), InProjectionData.ProjectionMatrix.ToString());
 		}
 	}
 
@@ -59,8 +60,8 @@ void FMovieGraphDeferredPass::Setup(TWeakObjectPtr<UMovieGraphDefaultRenderer> I
 
 	RenderDataIdentifier.RootBranchName = LayerData.BranchName;
 	RenderDataIdentifier.LayerName = LayerData.LayerName;
-	RenderDataIdentifier.RendererName = InRenderPassNode->GetRendererName();
-	RenderDataIdentifier.SubResourceName = TEXT("beauty");
+	RenderDataIdentifier.RendererName = InLayer.RenderPassNode->GetRendererName();
+	RenderDataIdentifier.SubResourceName = InLayer.RenderPassNode->GetRendererSubName();
 	RenderDataIdentifier.CameraName =  InLayer.CameraName;
 
 	UMovieGraphImagePassBaseNode* ParentNode = Cast< UMovieGraphImagePassBaseNode>(LayerData.RenderPassNode);
@@ -129,6 +130,9 @@ void FMovieGraphDeferredPass::Setup(TWeakObjectPtr<UMovieGraphDefaultRenderer> I
 	FramesToDelayPostSubmission = RenderPassNode ? RenderPassNode->GetCoolingDownFrameCount() : 0;
 	RemainingCooldownReadbackFrames = FramesToDelayPostSubmission;
 
+	// The user may request that the beauty pass isn't written to disk (sometimes used if only PPM passes are desired).
+	bWriteBeautyPassToDisk = ParentNode->GetWriteBeautyPassToDisk();
+
 	UE_LOG(LogMovieRenderPipeline, Log, TEXT("Initialized Renderer: %s Layer: %s TileCount[%d, %d]/[%d, %d] AutoExposurePass: %d HighRes: %d PageToSystem: %d TotalSceneViewStateReferences: %d"),
 		*RenderDataIdentifier.RendererName, *RenderDataIdentifier.LayerName, ParentNode->GetTileCount().X, ParentNode->GetTileCount().Y, TileCountWithHistory.X, TileCountWithHistory.Y,
 		bHasAutoExposurePass, ParentNode->GetEnableHighResolutionTiling(), ParentNode->GetEnablePageToSystemMemory(), NumSceneViewStateReferencesAllocated);
@@ -160,8 +164,11 @@ void FMovieGraphDeferredPass::GatherOutputPasses(UMovieGraphEvaluatedConfig* InC
 {
 	FMovieGraphImagePassBase::GatherOutputPasses(InConfig,OutExpectedPasses);
 	
-	// Add our pre-calculated identifier
-	OutExpectedPasses.Add(RenderDataIdentifier);
+	// Add our pre-calculated identifier if we're writing out the beauty pass.
+	if (bWriteBeautyPassToDisk)
+	{
+		OutExpectedPasses.Add(RenderDataIdentifier);
+	}
 
 	if (const UMovieGraphImagePassBaseNode* ParentNode = GetParentNode(InConfig))
 	{
@@ -420,6 +427,16 @@ void FMovieGraphDeferredPass::Render(const FMovieGraphTraversalContext& InFrameT
 				// Construct a View to go within this family.
 				FSceneView* NewView = CreateSceneView(SceneViewInitOptions, ViewFamily, CameraInfo);
 
+				// Object Occlusion/Histories
+				{
+					// If we're using tiling, we force the reset of histories each frame so that we don't use the previous tile's
+					// object occlusion queries, as that causes things to disappear from some views.
+					if (TileCount.X > 1 || TileCount.Y > 1)
+					{
+						NewView->bForceCameraVisibilityReset = true;
+					}
+				}
+
 				// Viewport-look mode may need to apply additional customizations to the view
 		#if WITH_EDITOR
 				constexpr bool bExactMatch = true;
@@ -465,7 +482,9 @@ void FMovieGraphDeferredPass::Render(const FMovieGraphTraversalContext& InFrameT
 					SampleState.OverscanFraction = CameraInfo.ViewInfo.GetOverscan();
 					SampleState.CropRectangle = AccumulatorResolutionCropRect;
 					SampleState.bAllowOCIO = ParentNodeThisFrame->GetAllowOCIO();
+					SampleState.bForceLosslessCompression = ParentNodeThisFrame->GetForceLosslessCompression();
 					SampleState.bAllowsCompositing = ParentNodeThisFrame->GetAllowsCompositing();
+					SampleState.bIsBeautyPass = true;
 					SampleState.SceneCaptureSource = SceneCaptureSource;
 					SampleState.CompositingSortOrder = 10;
 					SampleState.RenderLayerIndex = LayerData.LayerIndex;
@@ -473,10 +492,19 @@ void FMovieGraphDeferredPass::Render(const FMovieGraphTraversalContext& InFrameT
 
 				ApplyMovieGraphOverridesToSampleState(SampleState);
 
-				MetadataHelper::UpdateSpatialSampleMetadata(SceneViewInitOptions, SampleState.AdditionalFileMetadata);
+				MetadataHelper::UpdateSpatialSampleMetadata(SceneViewInitOptions, SampleState.AdditionalFileMetadata, RenderDataIdentifier);
+				FString MetadataPrefix = UE::MoviePipeline::GetMetadataPrefixPath(RenderDataIdentifier);
+					UE::MoviePipeline::GetMetadataFromCameraLocRot(
+					CameraInfo.ViewInfo.Location, CameraInfo.ViewInfo.Rotation, 
+					CameraInfo.ViewInfo.PreviousViewTransform.Get(FTransform::Identity).GetLocation(), CameraInfo.ViewInfo.PreviousViewTransform.Get(FTransform::Identity).GetRotation().Rotator(), 
+					MetadataPrefix, SampleState.AdditionalFileMetadata
+				);
+				
+				// ToDo: If an actor had multiple cine camera components this could be wrong, but Sequencer also can't disambiguate between multiple camera components on a single actor.
+				UE::MoviePipeline::GetMetadataFromCineCamera(CameraInfo.ViewActor->GetComponentByClass<UCineCameraComponent>(), MetadataPrefix, SampleState.AdditionalFileMetadata);
 
 				// If this was just to contribute to the history buffer, no need to go any further. Never discard if we're writing individual samples, though.
-				bool bDiscardOutput = (InTimeData.bDiscardOutput || ShouldDiscardOutput(ViewFamily, CameraInfo)) && !SampleState.bWriteSampleToDisk;
+				bool bRenderPass = (!InTimeData.bDiscardOutput && !ShouldDiscardOutput(ViewFamily, CameraInfo)) || SampleState.bWriteSampleToDisk;
 
 				if (UMovieGraphImagePassBaseNode* ParentNode = GetParentNode(InFrameTraversalContext.Time.EvaluatedConfig))
 				{
@@ -493,7 +521,7 @@ void FMovieGraphDeferredPass::Render(const FMovieGraphTraversalContext& InFrameT
 
 						// If we're not going to keep the output for the main pass then we don't want to create forwarding endpoints,
 						// as they'll read back data for the discarded main pass results and then try to pass them on.
-						if (bDiscardOutput)
+						if (!bRenderPass)
 						{
 							continue;
 						}
@@ -518,7 +546,16 @@ void FMovieGraphDeferredPass::Render(const FMovieGraphTraversalContext& InFrameT
 						// nor should they have OCIO applied (as they're going to be data buffers like depth).
 						PassSampleState.bAllowsCompositing = false;
 						PassSampleState.bAllowOCIO = false;
-				
+
+						// Some Post Process materials may need lossless compression in order to preserve the data properly.
+						PassSampleState.bForceLosslessCompression = PostProcessPass.bUseLosslessCompression;
+
+						// PPM passes are never the beauty pass.
+						PassSampleState.bIsBeautyPass = false;
+
+						// PPM passes may override the file name format that they use.
+						PassSampleState.FilenameFormatOverride = ParentNode->GetPPMFileNameFormatString();
+
 						// Give a lower priority to materials so they show up after the main pass in multi-layer exrs.
 						PassSampleState.CompositingSortOrder = SampleState.CompositingSortOrder + 1;
 						BufferPipe->AddEndpoint(MakeForwardingEndpoint(PassSampleState, InTimeData));
@@ -551,6 +588,7 @@ void FMovieGraphDeferredPass::Render(const FMovieGraphTraversalContext& InFrameT
 				}
 
 				// Data may not be something we actually want to read back and write to disk after rendering.
+				const bool bDiscardOutput = !bRenderPass || !bWriteBeautyPassToDisk;
 				if (bDiscardOutput)
 				{
 					continue;
@@ -649,9 +687,10 @@ void FMovieGraphDeferredPass::PostRendererSubmission(
 		const float OutputSizeAspectRatio = FullOutputSize.X / (float)FullOutputSize.Y;
 		const float CameraAspectRatio = InCameraInfo.bAllowCameraAspectRatio ? CameraCache.AspectRatio : OutputSizeAspectRatio;
 	
+		// Note: We use RoundToInt to match the unscaled/constrained view rectangle calculated in FViewport::CalculateViewExtents
 		const FIntPoint ConstrainedFullSize = CameraAspectRatio > OutputSizeAspectRatio ?
-			FIntPoint(FullOutputSize.X, FMath::CeilToInt((double)FullOutputSize.X / (double)CameraAspectRatio)) :
-			FIntPoint(FMath::CeilToInt(CameraAspectRatio * FullOutputSize.Y), FullOutputSize.Y);
+			FIntPoint(FullOutputSize.X, FMath::RoundToInt((double)FullOutputSize.X / (double)CameraAspectRatio)) :
+			FIntPoint(FMath::RoundToInt(CameraAspectRatio * FullOutputSize.Y), FullOutputSize.Y);
 	
 		const FIntPoint TileViewMin = InSampleState.OverlappedOffset;
 		const FIntPoint TileViewMax = TileViewMin + InSampleState.BackbufferResolution;

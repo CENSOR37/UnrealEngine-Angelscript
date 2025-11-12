@@ -24,7 +24,10 @@ namespace Chaos
 
 	typedef FClothingSimulationContextCommon FClothingSimulationContext;
 
-	class FClothingSimulation : public FClothingSimulationCommon
+	class UE_DEPRECATED(5.7, "Use IClothingSimulationInterface instead.") FClothingSimulation  // TODO: 5.9 switch to IClothingSimulationInterface
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+		: public FClothingSimulationCommon
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	{
 	public:
 		FClothingSimulation();
@@ -33,19 +36,26 @@ namespace Chaos
 		friend FSkeletalMeshCacheAdapter;
 
 	protected:
-		// IClothingSimulation interface
+		//~ Begin IClothingSimulationInterface Interface
 		virtual void Initialize() override;
 		virtual void Shutdown() override;
 
 		virtual IClothingSimulationContext* CreateContext() override;
 		virtual void DestroyContext(IClothingSimulationContext* InContext) override { delete InContext; }
 
-		virtual void CreateActor(USkeletalMeshComponent* InOwnerComponent, UClothingAssetBase* InAsset, int32 SimDataIndex) override;
+		virtual void CreateActor(USkeletalMeshComponent* InOwnerComponent, const UClothingAssetBase* InAsset, int32 SimDataIndex) override;
+		virtual void EndCreateActor() override;
 		virtual void DestroyActors() override;
 
-		virtual bool ShouldSimulate() const override;
-		virtual void Simulate(IClothingSimulationContext* InContext) override;
-		virtual void GetSimulationData(TMap<int32, FClothSimulData>& OutData, USkeletalMeshComponent* InOwnerComponent, USkinnedMeshComponent* InOverrideComponent) const override;
+		virtual void FillContextAndPrepareTick(const USkeletalMeshComponent* InComponent, float InDeltaTime, IClothingSimulationContext* InOutContext, bool bIsInitialization, bool bForceTeleportResetOnly) override;
+		virtual bool ShouldSimulateLOD(int32 OwnerLODIndex) const override;
+		virtual void Simulate_AnyThread(const IClothingSimulationContext* InContext) override;
+		virtual void ForceClothNextUpdateTeleportAndReset_AnyThread() override;
+		virtual void HardResetSimulation(const IClothingSimulationContext* InContext) override
+		{
+			RefreshClothConfig(InContext);
+		}
+		virtual void AppendSimulationData(TMap<int32, FClothSimulData>& OutData, const USkeletalMeshComponent* InOwnerComponent, const USkinnedMeshComponent* InOverrideComponent) const override;
 
 		// Return bounds in local space (or in world space if InOwnerComponent is null).
 		virtual FBoxSphereBounds GetBounds(const USkeletalMeshComponent* InOwnerComponent) const override;
@@ -53,7 +63,7 @@ namespace Chaos
 		virtual void AddExternalCollisions(const FClothCollisionData& InData) override;
 		virtual void ClearExternalCollisions() override;
 		virtual void GetCollisions(FClothCollisionData& OutCollisions, bool bIncludeExternal = true) const override;
-		// End of IClothingSimulation interface
+		//~ End IClothingSimulationInterface Interface
 
 	public:
 		void SetGravityOverride(const FVector& InGravityOverride);
@@ -66,10 +76,7 @@ namespace Chaos
 		// bFullClothRefresh set to false during changes created using the viewport manipulators.
 		void RefreshPhysicsAsset();
 
-		// IClothingSimulation interface
-		virtual void SetNumIterations(int32 NumIterations) override;
-		virtual void SetMaxNumIterations(int32 MaxNumIterations) override;
-		virtual void SetNumSubsteps(int32 NumSubsteps) override;
+		//~ Begin IClothingSimulationInterface Interface
 		virtual int32 GetNumCloths() const override { return NumCloths; }
 		virtual int32 GetNumKinematicParticles() const override { return NumKinematicParticles; }
 		virtual int32 GetNumDynamicParticles() const override { return NumDynamicParticles; }
@@ -77,8 +84,7 @@ namespace Chaos
 		virtual int32 GetNumSubsteps() const override { return NumSubsteps; }
 		virtual float GetSimulationTime() const override { return SimulationTime; }
 		virtual bool IsTeleported() const override { return bIsTeleported; }
-		virtual void UpdateWorldForces(const USkeletalMeshComponent* OwnerComponent) override;
-		// End of IClothingSimulation interface
+		//~ End IClothingSimulationInterface Interface
 
 		FClothingSimulationCloth* GetCloth(int32 ClothId);
 
@@ -109,6 +115,7 @@ namespace Chaos
 		void DebugDrawBendingConstraint(FPrimitiveDrawInterface* PDI = nullptr) const { Visualization.DrawBendingConstraint(PDI); }
 		void DebugDrawLongRangeConstraint(FPrimitiveDrawInterface* PDI = nullptr) const { Visualization.DrawLongRangeConstraint(PDI); }
 		void DebugDrawWindAndPressureForces(FPrimitiveDrawInterface* PDI = nullptr) const { Visualization.DrawWindAndPressureForces(PDI); }
+		void DebugDrawWindVelocity(FPrimitiveDrawInterface* PDI = nullptr) const { Visualization.DrawWindVelocity(PDI); }
 		void DebugDrawLocalSpace(FPrimitiveDrawInterface* PDI = nullptr) const { Visualization.DrawLocalSpace(PDI); }
 		void DebugDrawSelfCollision(FPrimitiveDrawInterface* PDI = nullptr) const { Visualization.DrawSelfCollision(PDI); }
 		void DebugDrawSelfIntersection(FPrimitiveDrawInterface* PDI = nullptr) const { Visualization.DrawSelfIntersection(PDI); }
@@ -118,17 +125,23 @@ namespace Chaos
 		void DebugDrawExtremlyDeformedEdges(FPrimitiveDrawInterface* PDI = nullptr) const { Visualization.DrawExtremlyDeformedEdges(PDI); }
 #endif  // #if CHAOS_DEBUG_DRAW
 
+		/** Return the visualization object for this simulation. */
+		const FClothVisualizationNoGC* GetClothVisualization() const
+		{
+			return &Visualization;
+		}
+
 	private:
 		void ResetStats();
 		void UpdateStats(const FClothingSimulationCloth* Cloth);
 
 		void UpdateSimulationFromSharedSimConfig();
 
+		const FClothingSimulationContext* GetClothingSimulationContext(const USkeletalMeshComponent* SkeletalMeshComponent) const;
+
 	private:
 		// Visualization object
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-		FClothVisualization Visualization;  // TODO: Replace with FClothVisualizationNoGC in 5.7
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
+		FClothVisualizationNoGC Visualization;
 
 		// Simulation objects
 		TUniquePtr<FClothingSimulationSolver> Solver;  // Default solver
@@ -141,7 +154,9 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		FClothCollisionData ExternalCollisionData;
 
 		// Shared cloth config
-		UChaosClothSharedSimConfig* ClothSharedSimConfig;
+		const UChaosClothSharedSimConfig* ClothSharedSimConfig;
+
+		TBitArray<> LODHasAnyRenderClothMappingData; // Used by ShouldSimulateLOD
 
 		// Properties that must be readable from all threads
 		TAtomic<int32> NumCloths;

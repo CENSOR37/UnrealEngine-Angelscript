@@ -42,8 +42,9 @@ namespace UE::Interchange::ActorHelper
 		return  ParentActor;
 	}
 
-	AActor* SpawnFactoryActor(const UInterchangeFactoryBase::FImportSceneObjectsParams& CreateSceneObjectsParams)
+	AActor* SpawnFactoryActor(const UInterchangeFactoryBase::FImportSceneObjectsParams& CreateSceneObjectsParams, FText& OutReason)
 	{
+		OutReason = FText::GetEmpty();
 		UInterchangeActorFactoryNode* FactoryNode = Cast<UInterchangeActorFactoryNode>(CreateSceneObjectsParams.FactoryNode);
 		const UInterchangeBaseNodeContainer* NodeContainer = CreateSceneObjectsParams.NodeContainer;
 
@@ -61,6 +62,11 @@ namespace UE::Interchange::ActorHelper
 		AActor* ParentActor = GetSpawnedParentActor(NodeContainer, FactoryNode);
 		UWorld* const World = [&SpawnParameters, &ParentActor]()
 		{
+			if (SpawnParameters.OverrideLevel)
+			{
+				return SpawnParameters.OverrideLevel->GetWorld();
+			}
+
 			UWorld* DefaultWorld = nullptr;
 
 			if (ParentActor)
@@ -82,7 +88,7 @@ namespace UE::Interchange::ActorHelper
 				DefaultWorld = GEngine->GetWorld();
 			}
 
-			return SpawnParameters.OverrideLevel ? SpawnParameters.OverrideLevel->GetWorld() : DefaultWorld;
+			return DefaultWorld;
 		}();
 
 		if (!World)
@@ -108,6 +114,23 @@ namespace UE::Interchange::ActorHelper
 		{
 			// if reimport policy does not prioritize new content, do not recreate the actor
 			return nullptr;
+		}
+
+		// #interchange_levelinstance_rework:
+		// Check whether or not to create the actor if it will be added to a level related to a level instance
+		// Use case: User is importing into level with level instance or packed actor enabled and the targeted
+		// level already exists and they have indicated to skip its update/replacement
+		FString LevelFactoryNodeUid;
+		if (FactoryNode->GetCustomLevelUid(LevelFactoryNodeUid))
+		{
+			if (const UInterchangeFactoryBaseNode* LevelFactoryNode = NodeContainer->GetFactoryNode(LevelFactoryNodeUid))
+			{
+				if (LevelFactoryNode->ShouldSkipNodeImport())
+				{
+					OutReason = NSLOCTEXT("Interchange", "SpawnFactoryActor_Wrong_Level", "Cannot create or update an actor when targeted level exists and should be skipped.");
+					return nullptr;
+				}
+			}
 		}
 
 		if (!SpawnedActor)
@@ -149,11 +172,17 @@ namespace UE::Interchange::ActorHelper
 
 			if (ParentActor || !SpawnedActor->IsAttachedTo(ParentActor))
 			{
-				SpawnedActor->AttachToActor(ParentActor, FAttachmentTransformRules::KeepWorldTransform);
+				SpawnedActor->AttachToActor(ParentActor, FAttachmentTransformRules::KeepRelativeTransform);
 			}
 		}
 
 		return SpawnedActor;
+	}
+	
+	AActor* SpawnFactoryActor(const UInterchangeFactoryBase::FImportSceneObjectsParams& CreateSceneObjectsParams)
+	{
+		FText OutReason;
+		return SpawnFactoryActor(CreateSceneObjectsParams, OutReason);
 	}
 
 	const UInterchangeFactoryBaseNode* FindAssetInstanceFactoryNode(const UInterchangeBaseNodeContainer* NodeContainer, const UInterchangeFactoryBaseNode* ActorFactoryNode)
@@ -237,10 +266,17 @@ namespace UE::Interchange::ActorHelper
 		const FSoftObjectPath SceneImportAssetPath((const UObject*)SceneImportAsset);
 		if (USceneComponent* RootComponent = Actor->GetRootComponent())
 		{
-			UInterchangeAssetUserData* AssetUserData = NewObject<UInterchangeAssetUserData>(Actor);
+			// This component may already have AssetUserData provided by UInterchangeGenericAssetsPipeline::AddMetaData(), so
+			// we have to be careful as AddAssetUserData() will remove it when adding a new instance of the same class
+			UInterchangeAssetUserData* AssetUserData = RootComponent->GetAssetUserData<UInterchangeAssetUserData>();
+			if (!AssetUserData)
+			{
+				AssetUserData = NewObject<UInterchangeAssetUserData>(Actor);
+				RootComponent->AddAssetUserData(AssetUserData);
+			}
+
 			AssetUserData->MetaData.Add(UE::Interchange::InterchangeReset::Constants::SceneImportAssetPathKey, SceneImportAssetPath.ToString());
 			AssetUserData->MetaData.Add(UE::Interchange::InterchangeReset::Constants::FactoryNodeUidPathKey, FactoryNode->GetUniqueID());
-			RootComponent->AddAssetUserData(AssetUserData);
 		}
 	}
 	
@@ -251,11 +287,11 @@ namespace UE::Interchange::ActorHelper
 			return;
 		}
 
-		const FSoftObjectPath SceneImportAssetPath((const UObject*)SceneImportAsset);
 		if (AWorldSettings* WorldSettings = World->GetWorldSettings())
 		{
 			UInterchangeLevelAssetUserData* AssetUserData = NewObject<UInterchangeLevelAssetUserData>(World);
-			AssetUserData->SceneImportPaths.Add(SceneImportAssetPath);
+			const FSoftObjectPath SceneImportAssetPath((const UObject*)SceneImportAsset);
+			AssetUserData->SceneImportPaths.Add(SceneImportAssetPath.ToString());
 			WorldSettings->AddAssetUserData(AssetUserData);
 		}
 	}

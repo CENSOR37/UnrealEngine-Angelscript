@@ -51,8 +51,11 @@ public:
 	/** Returns all logs from a given stack */
 	UE_API FPCGPerNodeVisualLogs GetLogs(const FPCGStack& InPCGStack) const;
 
+	UE_DEPRECATED(5.7, "Use GetLogsAndSources instead")
+	void GetLogs(const UPCGNode* InNode, FPCGPerNodeVisualLogs& OutLogs, TArray<const UPCGComponent*>& OutComponents) const {}
+
 	/** Returns all logs for a given node */
-	UE_API void GetLogs(const UPCGNode* InNode, FPCGPerNodeVisualLogs& OutLogs, TArray<const UPCGComponent*>& OutComponents) const;
+	UE_API void GetLogsAndSources(const UPCGNode* InNode, FPCGPerNodeVisualLogs& OutLogs, TArray<const IPCGGraphExecutionSource*>& OutComponents) const;
 
 	/** Calls a function for all stacks that match in the logs or until the function returns false. */
 	UE_API void ForAllMatchingLogs(const FPCGStack& InPCGStack, TFunctionRef<bool(const FPCGStack&, const FPCGPerNodeVisualLogs&)> InFunc) const;
@@ -69,12 +72,14 @@ public:
 	/** Clear all errors and warnings that occurred while executing stacks beginning with the given stack. */
 	UE_API void ClearLogs(const FPCGStack& InPCGStack);
 
-	/** Clear all errors and warnings corresponding to the given component. */
-	UE_API void ClearLogs(const UPCGComponent* InComponent);
+	/** Clear all errors and warnings corresponding to the given execution source. */
+	UE_API void ClearLogs(const IPCGGraphExecutionSource* InSource);
 
-	/** Generates summary text from log list, with optional component pointers to show actor label. */
-	static UE_API FText GetSummaryText(const FPCGPerNodeVisualLogs& InLogs, const TArray<const UPCGComponent*>* InComponents, ELogVerbosity::Type* OutMinimumVerbosity = nullptr);
+	UE_DEPRECATED(5.7, "Use GetSummaryTextWithSources instead")
+	static FText GetSummaryText(const FPCGPerNodeVisualLogs& InLogs, const TArray<const IPCGGraphExecutionSource*>* InComponents, ELogVerbosity::Type* OutMinimumVerbosity = nullptr) { return FText(); }
 
+	/** Generates summary text from log list, with optional source pointers to show actor label. */
+	static UE_API FText GetSummaryTextWithSources(const FPCGPerNodeVisualLogs& InLogs, const TArray<const IPCGGraphExecutionSource*>* InSources, ELogVerbosity::Type* OutMinimumVerbosity = nullptr);
 private:
 	TMap<FPCGStack, FPCGPerNodeVisualLogs> StackToLogs;
 	mutable FRWLock LogsLock;

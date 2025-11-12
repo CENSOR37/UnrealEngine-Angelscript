@@ -38,7 +38,7 @@ namespace UE::Dataflow
 template<>
 struct TDataflowPolicyTypeName<void>
 {
-	FORCEINLINE static const TCHAR* GetName()
+	static const TCHAR* GetName()
 	{
 		return TEXT("");
 	}
@@ -49,7 +49,7 @@ struct TDataflowPolicyTypeName<void>
 template<> \
 struct TDataflowPolicyTypeName<TType> \
 {  \
-	FORCEINLINE static const TCHAR* GetName() \
+	static const TCHAR* GetName() \
 	{ \
 		return TEXT(#TType); \
 	} \
@@ -57,7 +57,7 @@ struct TDataflowPolicyTypeName<TType> \
 template<> \
 struct TDataflowPolicyTypeName<TArray<TType>> \
 {  \
-	FORCEINLINE static const TCHAR* GetName() \
+	static const TCHAR* GetName() \
 	{ \
 		return TEXT(UE_DATAFLOW_MAKE_STRING(TArray<TType>)); \
 	} \
@@ -100,7 +100,7 @@ UE_DATAFLOW_POLICY_DECLARE_TYPENAME(FDataflowVertexSelection)
 UE_DATAFLOW_POLICY_DECLARE_TYPENAME(FDataflowFaceSelection)
 UE_DATAFLOW_POLICY_DECLARE_TYPENAME(FDataflowGeometrySelection)
 UE_DATAFLOW_POLICY_DECLARE_TYPENAME(FDataflowMaterialSelection)
-
+UE_DATAFLOW_POLICY_DECLARE_TYPENAME(FDataflowCurveSelection)
 
 struct IDataflowTypePolicy
 {
@@ -287,7 +287,7 @@ struct FDataflowStringTypePolicy :
 };
 
 struct FDataflowSelectionTypePolicy :
-	public TDataflowMultiTypePolicy<FDataflowTransformSelection, FDataflowVertexSelection, FDataflowFaceSelection, FDataflowGeometrySelection, FDataflowMaterialSelection>
+	public TDataflowMultiTypePolicy<FDataflowTransformSelection, FDataflowVertexSelection, FDataflowFaceSelection, FDataflowGeometrySelection, FDataflowMaterialSelection, FDataflowCurveSelection>
 {
 };
 

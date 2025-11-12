@@ -1,6 +1,6 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
-#if WITH_TESTS
+#if WITH_TESTS && !defined(PLATFORM_COMPILER_IWYU)
 
 #include "PlainPropsBuildSchema.h"
 #include "PlainPropsCtti.h"
@@ -33,15 +33,17 @@ DEFINE_LOG_CATEGORY_STATIC(LogPlainPropsUeCoreTests, Log, All);
 namespace PlainProps::UE::Test
 {
 
-static TIdIndexer<FName>		GNames;
-static FDebugIds				GDebug(GNames);
-static FDeclarations			GTypes(GDebug);
-static FSchemaBindings			GSchemas(GDebug);
-static FCustomBindingsBottom	GCustoms(GDebug);
-static FCustomBindingsOverlay	GDeltaCustoms(GCustoms);
+static TIdIndexer<FSensitiveName>	GNames;
+static FDebugIds					GDebug(GNames);
+static FEnumDeclarations			GEnums(GDebug);
+static FSchemaBindings				GSchemas(GDebug);
+static FCustomBindingsBottom		GCustoms(GDebug);
+static FCustomBindingsOverlay		GDeltaCustoms(GCustoms);
+static FNumeralGenerator			GNumeralGenerator(GNames);
 
 struct FRuntimeIds
 {
+	static FMemberId			IndexNumeral(uint16 Numeral)		{ return GNumeralGenerator.Make(Numeral); }
 	static FNameId				IndexName(FAnsiStringView Name)		{ return GNames.MakeName(FName(Name)); }
 	static FMemberId			IndexMember(FAnsiStringView Name)	{ return GNames.NameMember(FName(Name)); }
 	static FConcreteTypenameId	IndexTypename(FAnsiStringView Name)	{ return GNames.NameType(FName(Name)); }
@@ -58,7 +60,7 @@ struct FDefaultRuntime
 	using Ids = FRuntimeIds;
 	template<class T> using CustomBindings = TCustomBind<T>;
 
-	static FDeclarations&			GetTypes()			{ return GTypes; }
+	static FEnumDeclarations&		GetEnums()			{ return GEnums; }
 	static FSchemaBindings&			GetSchemas()		{ return GSchemas; }
 	static FCustomBindings&			GetCustoms()		{ return GCustoms; }
 };
@@ -81,8 +83,8 @@ struct TScopedEnumDeclaration
 	using Ctti = CttiOf<Enum>;
 
 	FEnumId Id;
-	TScopedEnumDeclaration() : Id(DeclareNativeEnum<Ctti, Ids>(Runtime::GetTypes(), Mode)) {}
-	~TScopedEnumDeclaration() { Runtime::GetTypes().DropEnum(Id); }
+	TScopedEnumDeclaration() : Id(DeclareNativeEnum<Ctti, Ids>(Runtime::GetEnums(), Mode)) {}
+	~TScopedEnumDeclaration() { Runtime::GetEnums().Drop(Id); }
 };
 
 template<class T>
@@ -90,31 +92,27 @@ using TScopedDefaultStructBinding = TScopedStructBinding<T, FDefaultRuntime>;
 
 ////////////////////////////////////////////////////////////////////////////////////////////////
 
-// Maybe replace with macro, e.g. PP_DECLARE_CUSTOM_DENSE_STRUCT(FRuntimeIds, FName, void, Idx)
-struct FNameDeclaration 
-{
-	FDeclId				Id;
-	FMemberId			Idx;
-
-	FNameDeclaration(FType Type = IndexStructName<FRuntimeIds, ETypename::Decl, TTypename<FName>>())
-	: Id(FRuntimeIds::IndexStruct(Type))
-	, Idx(FRuntimeIds::IndexMember("Idx"))
-	{
-		GTypes.DeclareStruct(Id, Type, 123, MakeArrayView(&Idx, 1), EMemberPresence::RequireAll);
-	}
-
-	~FNameDeclaration()
-	{
-		GTypes.DropStructRef(Id);
-	}
-};
 
 struct FNameBinding final : ICustomBinding
 {
+	const FDualStructId	Id;
+	const FMemberId		IdxName;
+	TSet<FName>			Names;
+
+	FNameBinding()
+	: Id(IndexStructDualId<FRuntimeIds, TTypename<FName>>())
+	, IdxName(FRuntimeIds::IndexMember("Idx"))
+	{}
+
+	FStructDeclarationPtr Declare() const
+	{
+		return PlainProps::Declare({Id, NoId, 0, EMemberPresence::RequireAll, {IdxName}, {Specify<int32>()}});
+	}
+
 	virtual void SaveCustom(FMemberBuilder& Dst, const void* Src, const void*, const FSaveContext& Ctx) override
 	{
 		FSetElementId Idx = Names.Add(*static_cast<const FName*>(Src));
-		Dst.Add(Declaration.Idx, Idx.AsInteger());
+		Dst.Add(IdxName, Idx.AsInteger());
 	}
 
 	virtual void LoadCustom(void* Dst, FStructLoadView Src, ECustomLoadMethod) const override
@@ -129,9 +127,6 @@ struct FNameBinding final : ICustomBinding
 		FName B = *static_cast<const FName*>(StructB);
 		return A.IsEqual(B, ENameCase::CaseSensitive);
 	}
-
-	FNameDeclaration	Declaration;
-	TSet<FName>			Names;
 };
 
 ////////////////////////////////////////////////////////////////////////////////////////////////
@@ -140,6 +135,7 @@ class FBatchSaver
 {
 public:
 	explicit FBatchSaver(const FCustomBindings& CustomBase);
+	virtual ~FBatchSaver() {}
 
 	template<class T>
 	void						Save(T&& Object);
@@ -159,21 +155,21 @@ private:
 FBatchSaver::FBatchSaver(const FCustomBindings& Underlay)
 : Customs(Underlay)
 {
-	Customs.BindStruct(UpCast(SavedNames.Declaration.Id), SavedNames, GTypes.Get(SavedNames.Declaration.Id), {});
+	Customs.BindStruct(UpCast(SavedNames.Id), SavedNames, SavedNames.Declare(), {});
 }
 
 template<class T>
 void FBatchSaver::Save(T&& Object) 
 {
 	FBothStructId Id = IndexStructBothId<FRuntimeIds, TTypename<std::remove_reference_t<T>>>();
-	SavedObjects.Emplace(Id.DeclId, SaveStruct(&Object, Id.BindId, {{GTypes, GSchemas, Customs}, Scratch}));
+	SavedObjects.Emplace(Id.DeclId, SaveStruct(&Object, Id.BindId, {{GSchemas, Customs}, Scratch}));
 }
 
 template<class T>
 bool FBatchSaver::SaveDelta(const T& Object, const T& Default) 
 {
 	FBothStructId Id = IndexStructBothId<FRuntimeIds, TTypename<std::remove_reference_t<T>>>();
-	if (const FBuiltStruct* Delta = SaveStructDeltaIfDiff(&Object, &Default, Id.BindId, {{GTypes, GSchemas, Customs}, Scratch}))
+	if (const FBuiltStruct* Delta = SaveStructDeltaIfDiff(&Object, &Default, Id.BindId, {{GSchemas, Customs}, Scratch}))
 	{
 		SavedObjects.Emplace(Id.DeclId, MoveTemp(Delta));
 		return true;
@@ -202,8 +198,8 @@ TArray64<uint8> FBatchSaver::Write(TArray<FStructId>* OutMemoryIds) const
 	ESchemaFormat Format = OutMemoryIds ? ESchemaFormat::InMemoryNames : ESchemaFormat::StableNames;
 
 	// Build partial schemas
-	const FStructBindIds BindIds(Customs, GSchemas);
-	FSchemasBuilder SchemaBuilders(GTypes, GNames, BindIds, Scratch, Format);
+	const FBindDeclarations Types(GEnums, Customs, GSchemas);
+	FSchemasBuilder SchemaBuilders(GNames, Types,  Scratch, Format);
 	for (const IdBuiltStructPair& Object : SavedObjects)
 	{
 		SchemaBuilders.NoteStructAndMembers(Object.Key, *Object.Value);
@@ -215,8 +211,8 @@ TArray64<uint8> FBatchSaver::Write(TArray<FStructId>* OutMemoryIds) const
 	}
 
 	// Filter out declared but unused names and ids
-	FWriter Writer(GNames, BindIds, Schemas, Format);
-	TArray<FName> UsedNames;
+	FWriter Writer(GNames, Types, Schemas, Format);
+	TArray<FSensitiveName> UsedNames;
 	UsedNames.Reserve(Writer.GetUsedNames().Num());
 	for (FNameId Name : Writer.GetUsedNames())
 	{
@@ -226,7 +222,7 @@ TArray64<uint8> FBatchSaver::Write(TArray<FStructId>* OutMemoryIds) const
 	// Write ids. Just copying in-memory FNames, a stable format might use SaveNameBatch().
 	TArray64<uint8> Out;
 	WriteInt(Out, Magics[0]);
-	WriteNumAndArray(Out, TArrayView<const FName, int32>(UsedNames));
+	WriteNumAndArray(Out, TArrayView<const FSensitiveName, int32>(UsedNames));
 
 	// Write schemas
 	WriteInt(Out, Magics[1]);
@@ -262,9 +258,9 @@ TArray64<uint8> FBatchSaver::Write(TArray<FStructId>* OutMemoryIds) const
 
 class FStableNameBatchIds final : public FStableBatchIds
 {
-	TConstArrayView<FName> Names;
+	TConstArrayView<FSensitiveName> Names;
 public:
-	FStableNameBatchIds(FSchemaBatchId Batch, TConstArrayView<FName> InNames) : FStableBatchIds(Batch), Names(InNames) {}
+	FStableNameBatchIds(FSchemaBatchId Batch, TConstArrayView<FSensitiveName> InNames) : FStableBatchIds(Batch), Names(InNames) {}
 	using FStableBatchIds::AppendString;
 
 	virtual uint32				NumNames() const override							{ return static_cast<uint32>(Names.Num()); }
@@ -360,7 +356,7 @@ public:
 		// Read ids
 		FByteReader It(Data);
 		CHECK(It.Grab<uint32>() == Magics[0]);
-		Names = GrabNumAndArray<FName>(It);
+		Names = GrabNumAndArray<FSensitiveName>(It);
 		CHECK(Names.IsEmpty() != InRuntimeIds.IsEmpty());
 		
 		// Read schemas
@@ -404,12 +400,12 @@ public:
 
 		// Read names and bind custom loader
 		NameBinding.Names.Append(GrabNumAndArray<FName>(It));
-		Customs.BindStruct(UpCast(NameBinding.Declaration.Id), NameBinding, GTypes.Get(NameBinding.Declaration.Id), {});
+		Customs.BindStruct(UpCast(NameBinding.Id), NameBinding, NameBinding.Declare(), {});
 		CHECK(It.Grab<uint32>() == Magics[5]);
 
 		// Finally create load plans
 		TConstArrayView<FStructId> LoadStructIds = RuntimeIds ? RuntimeIds->Translation.GetStructIds(SavedSchemas->NumStructSchemas) : InRuntimeIds;
-		Plans = CreateLoadPlans(Batch, GTypes, Customs, GSchemas, LoadStructIds, Format);
+		Plans = CreateLoadPlans(Batch, Customs, GSchemas, LoadStructIds, Format);
 
 		// Create BatchIds for the loading phase
 		if (RuntimeIds)
@@ -481,19 +477,19 @@ public:
 		++LoadIdx;
 	}
 
-	const FBatchIds&			GetBatchIds() { return *LoadBatchIds; }
+	const FBatchIds&				GetBatchIds() { return *LoadBatchIds; }
 
 private:
-	const FSchemaBatch*			SavedSchemas;
-	const FSchemaBatch*			TranslatedSchemas = nullptr;
-	TConstArrayView<FName>		Names;
-	FNameBinding				NameBinding;
-	TUniquePtr<FBatchIds>		LoadBatchIds;
-	FCustomBindingsOverlay		Customs;
-	FLoadBatchPtr				Plans;
-	TArray<FStructView>			Objects;
-	int32						LoadIdx = 0;
-	ESchemaFormat				Format;
+	const FSchemaBatch*				SavedSchemas;
+	const FSchemaBatch*				TranslatedSchemas = nullptr;
+	TConstArrayView<FSensitiveName>	Names;
+	FNameBinding					NameBinding;
+	TUniquePtr<FBatchIds>			LoadBatchIds;
+	FCustomBindingsOverlay			Customs;
+	FLoadBatchPtr					Plans;
+	TArray<FStructView>				Objects;
+	int32							LoadIdx = 0;
+	ESchemaFormat					Format;
 };
 
 static void Run(void (*Save)(FBatchSaver&), void (*Load)(FBatchLoader&), const FCustomBindings& Customs = GCustoms)
@@ -606,6 +602,30 @@ struct FNames
 };
 PP_REFLECT_STRUCT(PlainProps::UE::Test, FNames, void, Name, Names);
 
+struct FSensitive
+{
+	int32 X;
+	int32 X_0;
+	int32 X_1;
+	int32 x;
+	int32 x_0;
+	int32 x_1;
+	bool operator==(const FSensitive&) const = default;
+};
+PP_REFLECT_STRUCT(PlainProps::UE::Test, FSensitive, void, X, X_0, X_1, x, x_0, x_1);
+
+struct FSensitiveReversed
+{
+	int32 x_1;
+	int32 x_0;
+	int32 x;
+	int32 X_1;
+	int32 X_0;
+	int32 X;
+	bool operator==(const FSensitiveReversed&) const = default;
+};
+PP_REFLECT_STRUCT(PlainProps::UE::Test, FSensitiveReversed, void, x_1, x_0, x, X_1, X_0, X);
+
 struct FStr
 {
 	FString S;
@@ -626,9 +646,11 @@ struct FNDCBinding : ICustomBinding
 	const FMemberId MemberIds[1];
 
 	template<class Ids>
-	FNDCBinding(TCustomInit<Ids>)
+	FNDCBinding(TCustomSpecifier<Ids, 1>& Spec)
 	: MemberIds{Ids::IndexMember("X")}
-	{}
+	{
+		Spec.Members[0] = Specify<int32>();
+	}
 
 	void Save(FMemberBuilder& Dst, const FNDC& Src, const FNDC*, const FSaveContext&) const
 	{
@@ -746,6 +768,17 @@ struct FSame2
 PP_REFLECT_STRUCT(PlainProps::UE::Test, FIntAlias, void, X);
 PP_REFLECT_STRUCT(PlainProps::UE::Test, FSame1, void, X);
 PP_REFLECT_STRUCT(PlainProps::UE::Test, FSame2, void, X);
+
+struct FVariants
+{
+	TVariant<bool, float> BoolFloat;
+	TVariant<float, FInt> FloatInt;
+	TVariant<FEmptyVariantState, FNDC> NDC;
+	TVariant<float, TArray<FInt>> FloatIntArray;
+	TVariant<int32, TVariant<int32, FNDC>> IntVariantNDC;
+};
+
+PP_REFLECT_STRUCT(PlainProps::UE::Test, FVariants, void, BoolFloat, FloatInt, NDC, FloatIntArray, IntVariantNDC);
 
 } namespace PlainProps {
 
@@ -932,7 +965,7 @@ TArray<T, TInlineAllocator<N>> MakeInlArray(const T* Str)
 
 TEST_CASE_NAMED(FPlainPropsUeCoreTest, "System::Core::Serialization::PlainProps::UE::Core", "[Core][PlainProps][SmokeFilter]")
 {
-	DbgVis::FIdScope _(GNames, "FName");
+	DbgVis::FIdScope _(GNames, "SensName");
 
 	SECTION("Basic")
 	{
@@ -1049,13 +1082,31 @@ TEST_CASE_NAMED(FPlainPropsUeCoreTest, "System::Core::Serialization::PlainProps:
 		Run([](FBatchSaver& Batch)
 			{
 				Batch.Save(FNames{ FName("A"), {FName("Y"), FName("A")} });
+				Batch.Save(FNames{ FName("B"), {FName("B_0"), FName("B_1")} });
 			}, 
 			[](FBatchLoader& Batch)
 			{
 				CHECK(Batch.Load<FNames>() == FNames{ FName("A"), {FName("Y"), FName("A")}});
+				CHECK(Batch.Load<FNames>() == FNames{ FName("B"), {FName("B_0"), FName("B_1")}});
 			});
 	}
 
+	SECTION("FSensitiveName")
+	{
+		TScopedDefaultStructBinding<FSensitive> Sensitive;
+		TScopedDefaultStructBinding<FSensitiveReversed> Sensitive2;
+		Run([](FBatchSaver& Batch)
+			{
+				Batch.Save(FSensitive{1, 2, 3, 4, 5, 6});
+				Batch.Save(FSensitiveReversed{-1, -2, -3, -4, -5, -6});
+			}, 
+			[](FBatchLoader& Batch)
+			{
+				CHECK(Batch.Load<FSensitive>() == FSensitive{1, 2, 3, 4, 5, 6});
+				CHECK(Batch.Load<FSensitiveReversed>() == FSensitiveReversed{-1, -2, -3, -4, -5, -6});
+			});
+	}
+	
 	SECTION("FString")
 	{
 		TScopedDefaultStructBinding<FStr> Str;
@@ -1272,6 +1323,67 @@ TEST_CASE_NAMED(FPlainPropsUeCoreTest, "System::Core::Serialization::PlainProps:
 				FTransform TranslateY(				FQuat(1, 2, 3, 4), FVector(5, 5, 5), FVector(6, 7, 8));
 				Batch.LoadInto(TranslateY);
 				CHECK(TranslateY.Equals(FTransform(	FQuat(1, 2, 3, 4), FVector::UnitY(), FVector(6, 7, 8)), 0.0));
+			});
+	}
+
+	SECTION("TVariant")
+	{
+		TScopedDefaultStructBinding<FInt> Int;
+		TScopedDefaultStructBinding<FNDC> NDC;
+		TScopedDefaultStructBinding<FEmptyVariantState> EmptyVariantState;
+		TScopedDefaultStructBinding<TVariant<int32, FNDC>> InnerVariant;
+		TScopedDefaultStructBinding<FVariants> Variants;
+		Run([](FBatchSaver& Batch)
+			{
+				FVariants Var1 {
+					TVariant<bool, float>{TInPlaceType<bool>(), true},
+					TVariant<float, FInt>{TInPlaceType<float>(), 2.2f},
+					TVariant<FEmptyVariantState, FNDC>{},
+					TVariant<float, TArray<FInt>>{TInPlaceType<float>(), 4.4f},
+					TVariant<int32, TVariant<int32, FNDC>>{TInPlaceType<int32>(), 5}
+				};
+				FVariants Var2 {
+					TVariant<bool, float>{TInPlaceType<float>(), 1.1f},
+					TVariant<float, FInt>{TInPlaceType<FInt>(), 2},
+					TVariant<FEmptyVariantState, FNDC>{TInPlaceType<FNDC>(), 3},
+					TVariant<float, TArray<FInt>>{TInPlaceType<TArray<FInt>>(), MakeArrayView({FInt{4}, FInt{5}})},
+					TVariant<int32, TVariant<int32, FNDC>>{TInPlaceType<TVariant<int32, FNDC>>(), TVariant<int32, FNDC>{TInPlaceType<FNDC>(), 6}}
+				};
+				Batch.Save(Var1);
+				Batch.Save(Var2);
+			}, 
+			[](FBatchLoader& Batch)
+			{
+				FVariants Var1 {
+					TVariant<bool, float>{TInPlaceType<bool>(), true},
+					TVariant<float, FInt>{TInPlaceType<float>(), 2.2f},
+					TVariant<FEmptyVariantState, FNDC>{},
+					TVariant<float, TArray<FInt>>{TInPlaceType<float>(), 4.4f},
+					TVariant<int32, TVariant<int32, FNDC>>{TInPlaceType<int32>(), 5}
+				};
+				FVariants Var2 {
+					TVariant<bool, float>{TInPlaceType<float>(), 1.1f},
+					TVariant<float, FInt>{TInPlaceType<FInt>(), 2},
+					TVariant<FEmptyVariantState, FNDC>{TInPlaceType<FNDC>(), 3},
+					TVariant<float, TArray<FInt>>{TInPlaceType<TArray<FInt>>(), MakeArrayView({FInt{4}, FInt{5}})},
+					TVariant<int32, TVariant<int32, FNDC>>{TInPlaceType<TVariant<int32, FNDC>>(), TVariant<int32, FNDC>{TInPlaceType<FNDC>(), 6}}
+				};
+
+				FVariants LoadedVar1 = Batch.Load<FVariants>();
+				FVariants LoadedVar2 = Batch.Load<FVariants>();
+
+				CHECK(LoadedVar1.BoolFloat.Get<bool>()				== Var1.BoolFloat.Get<bool>());
+				CHECK(LoadedVar1.FloatInt.Get<float>()				== Var1.FloatInt.Get<float>());
+				CHECK(LoadedVar1.NDC.IsType<FEmptyVariantState>());
+				CHECK(LoadedVar1.FloatIntArray.Get<float>()			== Var1.FloatIntArray.Get<float>());
+				CHECK(LoadedVar1.IntVariantNDC.Get<int32>()			== Var1.IntVariantNDC.Get<int32>());
+
+				CHECK(LoadedVar2.BoolFloat.Get<float>()				== Var2.BoolFloat.Get<float>());
+				CHECK(LoadedVar2.FloatInt.Get<FInt>()				== Var2.FloatInt.Get<FInt>());
+				CHECK(LoadedVar2.NDC.Get<FNDC>()					== Var2.NDC.Get<FNDC>());
+				CHECK(LoadedVar2.FloatIntArray.Get<TArray<FInt>>()	== Var2.FloatIntArray.Get<TArray<FInt>>());
+				CHECK(LoadedVar2.IntVariantNDC.Get<TVariant<int32,FNDC>>().Get<FNDC>() ==
+						    Var2.IntVariantNDC.Get<TVariant<int32,FNDC>>().Get<FNDC>());
 			});
 	}
 

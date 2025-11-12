@@ -32,6 +32,8 @@
 
 #include "Kismet2/WatchedPin.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(K2Node)
+
 #define LOCTEXT_NAMESPACE "K2Node"
 
 // File-Scoped Globals
@@ -231,10 +233,7 @@ void UK2Node::FixupPinStringDataReferences(FArchive* SavingArchive)
 				if (Struct)
 				{
 					// While loading, our user struct may not have been linked yet
-					if (Struct->HasAnyFlags(RF_NeedLoad) && LinkerLoad)
-					{
-						LinkerLoad->Preload(Struct);
-					}
+					Struct->ConditionalPreload();
 					
 					FSoftObjectPathSerializationScope SetPackage(GetOutermost()->GetFName(), NAME_None, ESoftObjectPathCollectType::AlwaysCollect, ESoftObjectPathSerializeType::SkipSerializeIfArchiveHasSize);
 
@@ -708,6 +707,12 @@ void UK2Node::ReconstructNode()
 
 	// Clear previously set messages
 	ErrorMsg.Reset();
+
+	// Make sure we have a valid Blueprint owner, so we don't crash the editor attempting to access it below.
+	if (!ensureMsgf(HasValidBlueprint(), TEXT("UK2Node::ReconstructNode(): Attempting to reconstruct [%s] without a valid Blueprint owner (this is unexpected)."), *GetFullName()))
+	{
+		return;
+	}
 
 	UBlueprint* Blueprint = GetBlueprint();
 
@@ -1848,6 +1853,11 @@ void FOptionalPinManager::CreateVisiblePins(TArray<FOptionalPinFromProperty>& Pr
 							NewPin->PinFriendlyName = PinFriendlyName;
 							NewPin->bNotConnectable = !PropertyEntry.bIsSetValuePinVisible;
 							NewPin->bDefaultValueIsIgnored = !PropertyEntry.bIsSetValuePinVisible;
+							if (UEdGraphSchema_K2::IsPropertyDeprecated(OuterProperty))
+							{
+								NewPin->bDeprecated = true;
+								NewPin->DeprecationMessage = OuterProperty->GetMetaData(FBlueprintMetadata::MD_DeprecationMessage);
+							}
 							Schema->ConstructBasicPinTooltip(*NewPin, PropertyEntry.PropertyTooltip, NewPin->PinToolTip);
 
 							// Allow the derived class to customize the created pin
@@ -1894,6 +1904,11 @@ void FOptionalPinManager::CreateVisiblePins(TArray<FOptionalPinFromProperty>& Pr
 						NewPin->PinFriendlyName = FText::AsCultureInvariant(PropertyEntry.PropertyFriendlyName.IsEmpty() ? PinName.ToString() : PropertyEntry.PropertyFriendlyName);
 						NewPin->bNotConnectable = !PropertyEntry.bIsSetValuePinVisible;
 						NewPin->bDefaultValueIsIgnored = !PropertyEntry.bIsSetValuePinVisible;
+						if (UEdGraphSchema_K2::IsPropertyDeprecated(OuterProperty))
+						{
+							NewPin->bDeprecated = true;
+							NewPin->DeprecationMessage = OuterProperty->GetMetaData(FBlueprintMetadata::MD_DeprecationMessage);
+						}
 						Schema->ConstructBasicPinTooltip(*NewPin, PropertyEntry.PropertyTooltip, NewPin->PinToolTip);
 
 						// Allow the derived class to customize the created pin
@@ -2141,7 +2156,7 @@ UClass* UK2Node::GetBlueprintClassFromNode() const
 {
 	UBlueprint* BP = FBlueprintEditorUtils::FindBlueprintForNode(this);
 	UClass* BPClass = BP
-		? (BP->SkeletonGeneratedClass ? BP->SkeletonGeneratedClass : BP->GeneratedClass)
+		? (BP->SkeletonGeneratedClass ? *BP->SkeletonGeneratedClass : *BP->GeneratedClass)
 		: nullptr;
 	return BPClass;
 }

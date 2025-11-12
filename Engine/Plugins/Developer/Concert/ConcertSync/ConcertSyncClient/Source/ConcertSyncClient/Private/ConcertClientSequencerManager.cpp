@@ -97,6 +97,12 @@ public:
 		return true;
 	}
 
+	void Reset()
+	{
+		bIsFirstEvent = true;
+		CurrentStateEvent.Reset();
+	}
+
 	void AddStateEvent(TSharedPtr<IConcertClientSession>& Session, FConcertSequencerStateEvent InEvent, FConcertClientSequencerManager::EPlaybackMode Mode)
 	{
 		if (!ShouldIncludeMessageForSend(Mode))
@@ -387,7 +393,7 @@ ETransactionFilterResult FConcertClientSequencerManager::ShouldObjectBeTransacte
 	if (bShouldCheckOutermost)
 	{
 		UObject* Outermost = IsValid(FilterArgs.ObjectToFilter) ? FilterArgs.ObjectToFilter->GetOutermostObject() : nullptr;
-		if (WeakSession.IsValid() && Outermost && Outermost->IsA<ULevelSequence>())
+		if (WeakSession.IsValid() && Outermost && Outermost->IsA<ULevelSequence>() && !Outermost->HasAnyFlags(RF_Transient))
 		{
 			return ETransactionFilterResult::IncludeObject;
 		}
@@ -457,6 +463,16 @@ void FConcertClientSequencerManager::Unregister(TSharedRef<IConcertClientSession
 		}
 	}
 
+	for (TTuple<FName, TObjectPtr<ALevelSequenceActor>>& Item : SequencePlayers)
+	{
+		ALevelSequenceActor* LevelSequenceActor = Item.Value;
+		if (LevelSequenceActor)
+		{
+			DestroyPlayer(LevelSequenceActor);
+		}				
+	}
+
+	SequencePlayers.Reset();
 	WeakSession.Reset();
 
 	Preloader->OnUnregister(InSession);
@@ -791,6 +807,7 @@ void FConcertClientSequencerManager::OnSequencerTimeChanged(TWeakPtr<ISequencer>
 			}
 			else
 			{
+				OpenSequencer->StateEventPacer->Reset();
 				OpenSequencer->PlaybackMode = EPlaybackMode::Undefined;
 			}
 		}
@@ -944,39 +961,40 @@ void FConcertClientSequencerManager::ApplyOpenEvent(const FConcertSequencerOpenE
 
 	if (GIsEditor && bDidOpen && UE::Private::ConcertClientSequencerManager::IsPendingTakePath(SequenceObjectPath))
 	{
-		ULevelSequence* PendingLevelSequence = FindObject<ULevelSequence>(nullptr, *UE::Private::ConcertClientSequencerManager::PendingTakePath);
+		if (ULevelSequence* PendingLevelSequence = FindObject<ULevelSequence>(nullptr, *UE::Private::ConcertClientSequencerManager::PendingTakePath))
+		{
+			// Apply pending take data to our version of the pending take.
+			//
+			FConcertSyncEncounteredMissingObject MissingObjectDelegate;
+			MissingObjectDelegate.BindLambda([](const FStringView MissingObject)
+				{
+					UE_LOG(LogConcertSequencerSync, Display, TEXT("Missing Object %s when loading PendingTake"), *FString(MissingObject));
+				});
 
-		// Apply pending take data to our version of the pending take.
-		//
-		FConcertSyncEncounteredMissingObject MissingObjectDelegate;
-		MissingObjectDelegate.BindLambda([](const FStringView MissingObject)
+			if (InOpenEvent.TakeData.Bytes.Num() > 0)
 			{
-				UE_LOG(LogConcertSequencerSync, Display, TEXT("Missing Object %s when loading PendingTake"), *FString(MissingObject));
-			});
+				FConcertSyncWorldRemapper Remapper(
+					TEXT("/Engine/Transient.__PendingLevelSequence__"), PendingLevelSequence->GetPathName());
+				FConcertSyncObjectReader Reader(nullptr, MoveTemp(Remapper), nullptr, PendingLevelSequence, InOpenEvent.TakeData.Bytes,
+												MissingObjectDelegate);
+				Reader.SetSerializeNestedObjects(true);
+				Reader.SerializeObject(PendingLevelSequence);
+			}
+			else
+			{
+				UE_LOG(LogConcertSequencerSync, Display, TEXT("Missing take data on pending take."));
+			}
 
-		if (InOpenEvent.TakeData.Bytes.Num() > 0)
-		{
-			FConcertSyncWorldRemapper Remapper(
-				TEXT("/Engine/Transient.__PendingLevelSequence__"), PendingLevelSequence->GetPathName());
-			FConcertSyncObjectReader Reader(nullptr, MoveTemp(Remapper), nullptr, PendingLevelSequence, InOpenEvent.TakeData.Bytes,
-											MissingObjectDelegate);
-			Reader.SetSerializeNestedObjects(true);
-			Reader.SerializeObject(PendingLevelSequence);
+#if WITH_EDITOR
+			{
+				// We must specify the pending level sequence and not the pending take.  If we specify the pending take after we serialized into the existing
+				// asset the open asset will cause take recorder tab to assume that we want to edit the pending take where we really just want to view
+				// the level sequence.
+				GEditor->GetEditorSubsystem<UAssetEditorSubsystem>()->OpenEditorForAsset(PendingLevelSequence);
+			}
+#endif
+			PendingLevelSequence->GetPackage()->SetDirtyFlag(false);
 		}
-		else
-		{
-			UE_LOG(LogConcertSequencerSync, Display, TEXT("Missing take data on pending take."));
-		}
-
-		#if WITH_EDITOR
-		{
-			// We must specify the pending level sequence and not the pending take.  If we specify the pending take after we serialized into the existing
-			// asset the open asset will cause take recorder tab to assume that we want to edit the pending take where we really just want to view
-			// the level sequence.
-			GEditor->GetEditorSubsystem<UAssetEditorSubsystem>()->OpenEditorForAsset(PendingLevelSequence);
-		}
-		#endif
-		PendingLevelSequence->GetPackage()->SetDirtyFlag(false);
 	}
 }
 

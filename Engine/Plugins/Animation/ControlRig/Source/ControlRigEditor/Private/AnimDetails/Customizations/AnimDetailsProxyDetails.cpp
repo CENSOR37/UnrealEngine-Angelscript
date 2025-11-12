@@ -53,8 +53,8 @@ namespace UE::ControlRigEditor
 		FText DisplayNameText;
 		if (AllProxies.Num() == 1 && AllProxies[0])
 		{
-			DisplayNameText = AllProxies[0]->GetDisplayNameText();
-			AllProxies[0]->UpdatePropertyDisplayNames(DetailBuilder);
+			// Always use the long name for the category
+			DisplayNameText = AllProxies[0]->GetDisplayNameText(EElementNameDisplayMode::ForceLong);
 		}
 		else
 		{
@@ -100,8 +100,6 @@ namespace UE::ControlRigEditor
 			{
 				continue;
 			}
-
-			Property->SetPropertyFlags(CPF_TextExportTransient); // Hack to turn off shift copy/paste
 
 			uint32 NumChildren;
 			PropertyHandle->GetNumChildren(NumChildren);

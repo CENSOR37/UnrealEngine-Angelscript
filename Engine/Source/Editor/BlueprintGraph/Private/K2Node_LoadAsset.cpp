@@ -28,6 +28,8 @@
 #include "UObject/UnrealNames.h"
 #include "UObject/UnrealType.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(K2Node_LoadAsset)
+
 #define LOCTEXT_NAMESPACE "K2Node_LoadAsset"
 
 void UK2Node_LoadAsset::AllocateDefaultPins()
@@ -91,7 +93,7 @@ void UK2Node_LoadAsset::ExpandNode(class FKismetCompilerContext& CompilerContext
 	// Create LoadAsset function call
 	UK2Node_CallFunction* CallLoadAssetNode = CompilerContext.SpawnIntermediateNode<UK2Node_CallFunction>(this, SourceGraph);
 	CallLoadAssetNode->FunctionReference.SetExternalMember(NativeFunctionName(), UKismetSystemLibrary::StaticClass());
-	CallLoadAssetNode->AllocateDefaultPins(); 
+	CallLoadAssetNode->AllocateDefaultPins();
 
 	// connect load to first sequence pin
 	{
@@ -108,7 +110,13 @@ void UK2Node_LoadAsset::ExpandNode(class FKismetCompilerContext& CompilerContext
 	}
 
 	// Create Local Variable
-	UK2Node_TemporaryVariable* TempVarOutput = CompilerContext.SpawnInternalVariable(this, GetOutputCategory(), NAME_None, UObject::StaticClass());
+	UEdGraphPin* AssetPin = FindPin(GetInputPinName());
+	EPinContainerType PinContainerType = EPinContainerType::None;
+	if (AssetPin)
+	{
+		PinContainerType = AssetPin->PinType.ContainerType;
+	}
+	UK2Node_TemporaryVariable* TempVarOutput = CompilerContext.SpawnInternalVariable(this, GetOutputCategory(), NAME_None, UObject::StaticClass(), PinContainerType);
 
 	// Create assign node
 	UK2Node_AssignmentStatement* AssignNode = CompilerContext.SpawnIntermediateNode<UK2Node_AssignmentStatement>(this, SourceGraph);
@@ -128,13 +136,11 @@ void UK2Node_LoadAsset::ExpandNode(class FKismetCompilerContext& CompilerContext
 		bIsErrorFree &= LoadedObjectVariablePin && OutputObjectPinPin && CompilerContext.MovePinLinksToIntermediate(*OutputObjectPinPin, *LoadedObjectVariablePin).CanSafeConnect();
 	}
 
-	
 	// connect to asset
 	UEdGraphPin* CallFunctionAssetPin = CallLoadAssetNode->FindPin(GetInputPinName());
 	{
-		UEdGraphPin* AssetPin = FindPin(GetInputPinName());
-		ensure(CallFunctionAssetPin);
 
+		ensure(CallFunctionAssetPin);
 		if (AssetPin && CallFunctionAssetPin)
 		{
 			if (AssetPin->LinkedTo.Num() > 0)
@@ -161,7 +167,7 @@ void UK2Node_LoadAsset::ExpandNode(class FKismetCompilerContext& CompilerContext
 	{
 		UFunction* LoadAssetFunction = CallLoadAssetNode->GetTargetFunction();
 		FDelegateProperty* OnLoadDelegateProperty = LoadAssetFunction ? FindFProperty<FDelegateProperty>(LoadAssetFunction, DelegateOnLoadedParamName) : nullptr;
-		UFunction* OnLoadedSignature = OnLoadDelegateProperty ? OnLoadDelegateProperty->SignatureFunction : nullptr;
+		UFunction* OnLoadedSignature = OnLoadDelegateProperty ? OnLoadDelegateProperty->SignatureFunction.Get() : nullptr;
 		ensure(OnLoadedSignature);
 		for (TFieldIterator<FProperty> PropIt(OnLoadedSignature); PropIt && (PropIt->PropertyFlags & CPF_Parm); ++PropIt)
 		{
@@ -293,12 +299,10 @@ FName UK2Node_LoadAsset::NativeFunctionName() const
 }
 
 // UK2Node_LoadAssetClass
-
 FName UK2Node_LoadAssetClass::NativeFunctionName() const
 {
 	return GET_FUNCTION_NAME_CHECKED(UKismetSystemLibrary, LoadAssetClass);
 }
-
 
 FText UK2Node_LoadAssetClass::GetTooltipText() const
 {
@@ -332,5 +336,45 @@ const FName& UK2Node_LoadAssetClass::GetOutputPinName() const
 	return OutputObjectPinName;
 }
 
+// UK2Node_LoadAssets
+void UK2Node_LoadAssets::AllocateDefaultPins()
+{
+	CreatePin(EGPD_Input, UEdGraphSchema_K2::PC_Exec, UEdGraphSchema_K2::PN_Execute);
+	// The immediate continue pin
+	CreatePin(EGPD_Output, UEdGraphSchema_K2::PC_Exec, UEdGraphSchema_K2::PN_Then);
+	// The delayed completed pin, this used to be called Then
+	CreatePin(EGPD_Output, UEdGraphSchema_K2::PC_Exec, UEdGraphSchema_K2::PN_Completed);
+	FCreatePinParams ArrayParams;
+	ArrayParams.ContainerType = EPinContainerType::Array;
+	CreatePin(EGPD_Input, GetInputCategory(), UObject::StaticClass(), GetInputPinName(), ArrayParams);
+	CreatePin(EGPD_Output, GetOutputCategory(), UObject::StaticClass(), GetOutputPinName(), ArrayParams);
+}
+
+FText UK2Node_LoadAssets::GetTooltipText() const
+{
+	return FText(LOCTEXT("UK2Node_LoadAssetsGetTooltipText", "Asynchronously loads a list Soft Object References and returns the objects of the correct type if the load succeeds"));
+}
+
+FText UK2Node_LoadAssets::GetNodeTitle(ENodeTitleType::Type TitleType) const
+{
+	return FText(LOCTEXT("UK2Node_LoadAssetsGetNodeTitle", "Async Load Assets"));
+}
+
+FName UK2Node_LoadAssets::NativeFunctionName() const
+{
+	return GET_FUNCTION_NAME_CHECKED(UKismetSystemLibrary, LoadAssets);
+}
+
+const FName& UK2Node_LoadAssets::GetInputPinName() const
+{
+	static const FName InputAssetPinName("Assets");
+	return InputAssetPinName;
+}
+
+const FName& UK2Node_LoadAssets::GetOutputPinName() const
+{
+	static const FName OutputObjectPinName("Objects");
+	return OutputObjectPinName;
+}
 
 #undef LOCTEXT_NAMESPACE

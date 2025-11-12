@@ -5,6 +5,8 @@
 #include "PCGContext.h"
 #include "PCGCustomVersion.h"
 #include "Compute/PCGComputeCommon.h"
+#include "Compute/PCGKernelHelpers.h"
+#include "Compute/BuiltInKernels/PCGCountUniqueAttributeValuesKernel.h"
 #include "Elements/Metadata/PCGMetadataPartitionKernel.h"
 #include "Graph/PCGGPUGraphCompilationContext.h"
 #include "Helpers/PCGHelpers.h"
@@ -59,17 +61,25 @@ void UPCGMetadataPartitionSettings::PostLoad()
 #if WITH_EDITOR
 void UPCGMetadataPartitionSettings::CreateKernels(FPCGGPUCompilationContext& InOutContext, UObject* InObjectOuter, TArray<UPCGComputeKernel*>& OutKernels, TArray<FPCGKernelEdge>& OutEdges) const
 {
-	FPCGComputeKernelParams KernelParams;
-	KernelParams.Settings = this;
-	KernelParams.bLogDescriptions = bDumpDataDescriptions;
+	if (PartitionAttributeSelectors.IsEmpty())
+	{
+		ensure(false);
+		return;
+	}
 
-	UPCGMetadataPartitionKernel* Kernel = InOutContext.NewObject_AnyThread<UPCGMetadataPartitionKernel>(InObjectOuter);
-	Kernel->Initialize(KernelParams);
-	OutKernels.Add(Kernel);
+	PCGKernelHelpers::FCreateKernelParams CreateParams(InObjectOuter, this);
 
-	// Connect node pins to kernel pins
-	OutEdges.Emplace(FPCGPinReference(PCGPinConstants::DefaultInputLabel), FPCGPinReference(Kernel, PCGPinConstants::DefaultInputLabel));
-	OutEdges.Emplace(FPCGPinReference(Kernel, PCGPinConstants::DefaultOutputLabel), FPCGPinReference(PCGPinConstants::DefaultOutputLabel));
+	UPCGMetadataPartitionKernel* PartitionKernel = PCGKernelHelpers::CreateKernel<UPCGMetadataPartitionKernel>(InOutContext, CreateParams, OutKernels, OutEdges);
+
+	// Don't wire analysis kernel to node output pin, wire manually to the copy kernel below.
+	CreateParams.NodeOutputPinsToWire.Empty();
+
+	UPCGCountUniqueAttributeValuesKernel* CountKernel = PCGKernelHelpers::CreateKernel<UPCGCountUniqueAttributeValuesKernel>(InOutContext, CreateParams, OutKernels, OutEdges);
+	CountKernel->SetAttributeName(PartitionAttributeSelectors[0].GetAttributeName());
+	CountKernel->SetEmitPerDataCounts(true);
+
+	// Wire count kernel to copy partition kernel.
+	OutEdges.Emplace(FPCGPinReference(CountKernel, PCGPinConstants::DefaultOutputLabel), FPCGPinReference(PartitionKernel, PCGMetadataPartitionConstants::ElementCountsPinLabel));
 }
 
 void UPCGMetadataPartitionSettings::ApplyDeprecation(UPCGNode* InOutNode)

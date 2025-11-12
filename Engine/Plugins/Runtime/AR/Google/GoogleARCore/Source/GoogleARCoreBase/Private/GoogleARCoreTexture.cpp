@@ -26,14 +26,15 @@ public:
 			FRHITextureCreateDesc::Create2D(TEXT("FARCoreCameraTextureResource"), 1, 1, PF_R8G8B8A8)
 			.SetFlags(ETextureCreateFlags::External | ETextureCreateFlags::SRGB);
 
-		TextureRHI = RHICreateTexture(Desc);
+		TextureRHI = RHICmdList.CreateTexture(Desc);
 
-		ExecuteOnRHIThread([this]()
+		RHICmdList.EnqueueLambda([this](FRHICommandListBase&)
 		{
 			void* NativeResource = TextureRHI->GetNativeResource();
 			check(NativeResource);
 			TextureId = *reinterpret_cast<uint32*>(NativeResource);
 		});
+		RHICmdList.GetAsImmediate().ImmediateFlush(EImmediateFlushType::FlushRHIThread);
 		
 		FExternalTextureRegistry::Get().RegisterExternalTexture(ExternalTextureGuid, TextureRHI, SamplerStateRHI);
 	}
@@ -143,23 +144,22 @@ public:
 		SamplerStateRHI = RHICreateSamplerState(SamplerStateInitializer);
 		
 		FString Name = Owner->GetName();
+
 		// Our source data is 16bits integer so PF_R32_FLOAT is a bit wasteful
 		// But PF_R16_UINT doesn't work in the material and it's not easy to convert the data to PF_R16F on the CPU
 		const FRHITextureCreateDesc Desc =
 			FRHITextureCreateDesc::Create2D(*Name, SizeX, SizeY, PF_R32_FLOAT)
 			.SetFlags(ETextureCreateFlags::ShaderResource);
 
-		TextureRHI = RHICreateTexture(Desc);
+		TextureRHI = RHICmdList.CreateTexture(Desc);
 
-		TextureRHI->SetName(Owner->GetFName());
-		RHIBindDebugLabelName(TextureRHI, *Name);
-		RHIUpdateTextureReference(Owner->TextureReference.TextureReferenceRHI, TextureRHI);
+		RHICmdList.UpdateTextureReference(Owner->TextureReference.TextureReferenceRHI, TextureRHI);
 	}
 	
 	virtual void ReleaseRHI() override
 	{
 		FTextureResource::ReleaseRHI();
-		RHIUpdateTextureReference(Owner->TextureReference.TextureReferenceRHI, nullptr);
+		RHIClearTextureReference(Owner->TextureReference.TextureReferenceRHI);
 	}
 	
 	virtual uint32 GetSizeX() const override

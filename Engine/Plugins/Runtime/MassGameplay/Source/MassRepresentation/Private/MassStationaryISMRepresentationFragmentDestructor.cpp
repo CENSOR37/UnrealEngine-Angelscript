@@ -8,11 +8,13 @@
 //-----------------------------------------------------------------------------
 // UMassStationaryISMRepresentationFragmentDestructor
 //-----------------------------------------------------------------------------
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(MassStationaryISMRepresentationFragmentDestructor)
 UMassStationaryISMRepresentationFragmentDestructor::UMassStationaryISMRepresentationFragmentDestructor()
 	: EntityQuery(*this)
 {
 	ObservedType = FMassRepresentationFragment::StaticStruct();
-	Operation = EMassObservedOperation::Remove;
+	ObservedOperations = EMassObservedOperationFlags::Remove;
 	ExecutionFlags = (int32)EProcessorExecutionFlags::AllWorldModes;
 	bRequiresGameThreadExecution = true; // not sure about this
 }
@@ -40,13 +42,17 @@ void UMassStationaryISMRepresentationFragmentDestructor::Execute(FMassEntityMana
 			FMassRepresentationFragment& Representation = RepresentationList[EntityIt];
 			if (Representation.CurrentRepresentation == EMassRepresentationType::StaticMeshInstance)
 			{
-				FMassInstancedStaticMeshInfo& ISMInfo = ISMInfosView[Representation.StaticMeshDescHandle.ToIndex()];
-				if (FMassLODSignificanceRange* OldRange = ISMInfo.GetLODSignificanceRange(Representation.PrevLODSignificance))
+				const int32 ISMInfoIndex = Representation.StaticMeshDescHandle.ToIndex();
+				if (ensureMsgf(ISMInfosView.IsValidIndex(ISMInfoIndex), TEXT("Invalid handle index %u for ISMInfosView"), ISMInfoIndex))
 				{
-					const FMassEntityHandle EntityHandle = Context.GetEntity(EntityIt);
-					if (OldRange)
+					FMassInstancedStaticMeshInfo& ISMInfo = ISMInfosView[ISMInfoIndex];
+					if (FMassLODSignificanceRange* OldRange = ISMInfo.GetLODSignificanceRange(Representation.PrevLODSignificance))
 					{
-						OldRange->RemoveInstance(EntityHandle);
+						const FMassEntityHandle EntityHandle = Context.GetEntity(EntityIt);
+						if (OldRange)
+						{
+							OldRange->RemoveInstance(EntityHandle);
+						}
 					}
 				}
 				Representation.CurrentRepresentation = EMassRepresentationType::None;

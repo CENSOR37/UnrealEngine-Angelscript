@@ -9,6 +9,8 @@
 #include "EOSShared.h"
 #include "IEOSSDKManager.h"
 #include "Online/AuthErrors.h"
+#include "Online/EpicAccountIdResolver.h"
+#include "Online/EpicProductUserIdResolver.h"
 #include "Online/OnlineErrorEpicCommon.h"
 #include "Online/OnlineIdEOS.h"
 #include "Online/OnlineServicesEOS.h"
@@ -250,10 +252,21 @@ TOnlineAsyncOpHandle<FAuthLogin> FAuthEOS::Login(FAuthLogin::Params&& Params)
 			TPromise<void> Promise;
 			TFuture<void> Future = Promise.GetFuture();
 			LogoutEASImpl(FAuthLogoutEASImpl::Params{ AccountInfoEOS->EpicAccountId })
-			.Next([AsyncOp = InAsyncOp.AsShared(), Error = MoveTemp(CopyUserInfoError), Promise = MoveTemp(Promise)](TDefaultErrorResult<FAuthLogoutEASImpl>&&) mutable -> void
+			.Next([this, AccountInfoEOS, WeakOp = InAsyncOp.AsWeak(), Error = MoveTemp(CopyUserInfoError), Promise = MoveTemp(Promise)](TDefaultErrorResult<FAuthLogoutEASImpl>&&) mutable -> void
 			{
-				AsyncOp->SetError(MoveTemp(Error));
-				Promise.EmplaceValue();
+				if (TSharedPtr<TOnlineAsyncOp<FAuthLogin>> AsyncOp = WeakOp.Pin())
+				{
+					LogoutConnectImpl(FAuthLogoutConnectImpl::Params{ AccountInfoEOS->ProductUserId })
+					.Next([AsyncOp, Error = MoveTemp(Error), Promise = MoveTemp(Promise)](TDefaultErrorResult<FAuthLogoutConnectImpl>&&) mutable -> void
+					{
+						AsyncOp->SetError(MoveTemp(Error));
+						Promise.EmplaceValue();
+					});
+				}
+				else
+				{
+					Promise.EmplaceValue();
+				}
 			});
 
 			return Future;
@@ -508,10 +521,21 @@ TOnlineAsyncOpHandle<FAuthLinkAccount> FAuthEOS::LinkAccount(FAuthLinkAccount::P
 				TPromise<void> Promise;
 				TFuture<void> Future = Promise.GetFuture();
 				LogoutEASImpl(FAuthLogoutEASImpl::Params{ AccountInfoEOS->EpicAccountId })
-				.Next([AsyncOp = InAsyncOp.AsShared(), Error = MoveTemp(CopyUserInfoError), Promise = MoveTemp(Promise)](TDefaultErrorResult<FAuthLogoutEASImpl>&&) mutable -> void
+				.Next([this, AccountInfoEOS, WeakOp = InAsyncOp.AsWeak(), Error = MoveTemp(CopyUserInfoError), Promise = MoveTemp(Promise)](TDefaultErrorResult<FAuthLogoutEASImpl>&&) mutable -> void
 				{
-					AsyncOp->SetError(MoveTemp(Error));
-					Promise.EmplaceValue();
+					if (TSharedPtr<TOnlineAsyncOp<FAuthLinkAccount>> AsyncOp = WeakOp.Pin())
+					{
+						LogoutConnectImpl(FAuthLogoutConnectImpl::Params{ AccountInfoEOS->ProductUserId })
+						.Next([AsyncOp, Error = MoveTemp(Error), Promise = MoveTemp(Promise)](TDefaultErrorResult<FAuthLogoutConnectImpl>&&) mutable -> void
+						{
+							AsyncOp->SetError(MoveTemp(Error));
+							Promise.EmplaceValue();
+						});
+					}
+					else
+					{
+						Promise.EmplaceValue();
+					}
 				});
 
 				return Future;
@@ -544,25 +568,6 @@ TOnlineAsyncOpHandle<FAuthLinkAccount> FAuthEOS::LinkAccount(FAuthLinkAccount::P
 	.Enqueue(GetSerialQueue());
 
 	return Op->GetHandle();
-}
-
-template <typename IdType>
-TFuture<FAccountId> ResolveAccountIdImpl(FAuthEOS& AuthEOS, const FAccountId& LocalAccountId, const IdType InId)
-{
-	TPromise<FAccountId> Promise;
-	TFuture<FAccountId> Future = Promise.GetFuture();
-
-	AuthEOS.ResolveAccountIds(LocalAccountId, { InId }).Next([Promise = MoveTemp(Promise)](const TArray<FAccountId>& AccountIds) mutable
-	{
-		FAccountId Result;
-		if (AccountIds.Num() == 1)
-		{
-			Result = AccountIds[0];
-		}
-		Promise.SetValue(Result);
-	});
-
-	return Future;
 }
 
 TOnlineAsyncOpHandle<FAuthQueryExternalServerAuthTicket> FAuthEOS::QueryExternalServerAuthTicket(FAuthQueryExternalServerAuthTicket::Params&& Params)
@@ -699,16 +704,6 @@ TOnlineResult<FAuthGetLinkAccountContinuationId> FAuthEOS::GetLinkAccountContinu
 	return TOnlineResult<FAuthGetLinkAccountContinuationId>(FAuthGetLinkAccountContinuationId::Result{UserData->LastLoginContinuationId});
 }
 
-TFuture<FAccountId> FAuthEOS::ResolveAccountId(const FAccountId& LocalAccountId, const EOS_EpicAccountId EpicAccountId)
-{
-	return ResolveAccountIdImpl(*this, LocalAccountId, EpicAccountId);
-}
-
-TFuture<FAccountId> FAuthEOS::ResolveAccountId(const FAccountId& LocalAccountId, const EOS_ProductUserId ProductUserId)
-{
-	return ResolveAccountIdImpl(*this, LocalAccountId, ProductUserId);
-}
-
 using FEpicAccountIdStrBuffer = TStaticArray<char, EOS_EPICACCOUNTID_MAX_LENGTH + 1>;
 
 TFuture<TArray<FAccountId>> FAuthEOS::ResolveAccountIds(const FAccountId& LocalAccountId, const TArray<EOS_EpicAccountId>& InEpicAccountIds)
@@ -774,8 +769,10 @@ TFuture<TArray<FAccountId>> FAuthEOS::ResolveAccountIds(const FAccountId& LocalA
 	Options.ExternalAccountIds = (const char**)EpicAccountIdStrPtrs.GetData();
 	Options.ExternalAccountIdCount = EpicAccountIdStrPtrs.Num();
 
+	TSharedPtr<IEOSFastTickLock> EOSSDKFastTickLock = GetServices<FOnlineServicesEpicCommon>().GetEOSPlatformHandle()->GetFastTickLock();
+
 	EOS_Async(EOS_Connect_QueryExternalAccountMappings, ConnectHandle, Options,
-	[this, WeakThis = AsWeak(), InEpicAccountIds, Promise = MoveTemp(Promise)](const EOS_Connect_QueryExternalAccountMappingsCallbackInfo* Data) mutable -> void
+	[this, WeakThis = AsWeak(), InEpicAccountIds, Promise = MoveTemp(Promise), EOSSDKFastTickLock = MoveTemp(EOSSDKFastTickLock)](const EOS_Connect_QueryExternalAccountMappingsCallbackInfo* Data) mutable -> void
 	{
 		TArray<FAccountId> AccountIds;
 		if (const TSharedPtr<IAuth> StrongThis = WeakThis.Pin())
@@ -858,9 +855,11 @@ TFuture<TArray<FAccountId>> FAuthEOS::ResolveAccountIds(const FAccountId& LocalA
 	Options.LocalUserId = IsRunningDedicatedServer() ? nullptr : GetProductUserIdChecked(LocalAccountId);
 	Options.ProductUserIds = MissingProductUserIds.GetData();
 	Options.ProductUserIdCount = MissingProductUserIds.Num();
-	
+
+	TSharedPtr<IEOSFastTickLock> EOSSDKFastTickLock = GetServices<FOnlineServicesEpicCommon>().GetEOSPlatformHandle()->GetFastTickLock();
+
 	EOS_Async(EOS_Connect_QueryProductUserIdMappings, ConnectHandle, Options,
-	[this, WeakThis = AsWeak(), InProductUserIds, Promise = MoveTemp(Promise)](const EOS_Connect_QueryProductUserIdMappingsCallbackInfo* Data) mutable -> void
+	[this, WeakThis = AsWeak(), InProductUserIds, Promise = MoveTemp(Promise), EOSSDKFastTickLock = MoveTemp(EOSSDKFastTickLock)](const EOS_Connect_QueryProductUserIdMappingsCallbackInfo* Data) mutable -> void
 	{
 		TArray<FAccountId> AccountIds;
 		if (const TSharedPtr<IAuth> StrongThis = WeakThis.Pin())
@@ -898,54 +897,11 @@ TFuture<TArray<FAccountId>> FAuthEOS::ResolveAccountIds(const FAccountId& LocalA
 				UE_LOG(LogOnlineServices, Warning, TEXT("ResolveAccountId failed to query external mapping Result=[%s]"), *LexToString(Data->ResultCode));
 			}
 		}
+
 		Promise.SetValue(MoveTemp(AccountIds));
 	});
 
 	return Future;
-}
-
-template<typename ParamType>
-TFunction<TFuture<FAccountId>(FOnlineAsyncOp& InAsyncOp, const ParamType& Param)> ResolveIdFnImpl(FAuthEOS* AuthEOS)
-{
-	return [AuthEOS](FOnlineAsyncOp& InAsyncOp, const ParamType& Param)
-	{
-		const FAccountId* LocalAccountIdPtr = InAsyncOp.Data.Get<FAccountId>(TEXT("LocalAccountId"));
-		if (!ensure(LocalAccountIdPtr))
-		{
-			return MakeFulfilledPromise<FAccountId>().GetFuture();
-		}
-		return AuthEOS->ResolveAccountId(*LocalAccountIdPtr, Param);
-	};
-}
-TFunction<TFuture<FAccountId>(FOnlineAsyncOp& InAsyncOp, const EOS_EpicAccountId& ProductUserId)> FAuthEOS::ResolveEpicIdFn()
-{
-	return ResolveIdFnImpl<EOS_EpicAccountId>(this);
-}
-TFunction<TFuture<FAccountId>(FOnlineAsyncOp& InAsyncOp, const EOS_ProductUserId& ProductUserId)> FAuthEOS::ResolveProductIdFn()
-{
-	return ResolveIdFnImpl<EOS_ProductUserId>(this);
-}
-
-template<typename ParamType>
-TFunction<TFuture<TArray<FAccountId>>(FOnlineAsyncOp& InAsyncOp, const TArray<ParamType>& Param)> ResolveIdsFnImpl(FAuthEOS* AuthEOS)
-{
-	return [AuthEOS](FOnlineAsyncOp& InAsyncOp, const TArray<ParamType>& Param)
-	{
-		const FAccountId* LocalAccountIdPtr = InAsyncOp.Data.Get<FAccountId>(TEXT("LocalAccountId"));
-		if (!ensure(LocalAccountIdPtr))
-		{
-			return MakeFulfilledPromise<TArray<FAccountId>>().GetFuture();
-		}
-		return AuthEOS->ResolveAccountIds(*LocalAccountIdPtr, Param);
-	};
-}
-TFunction<TFuture<TArray<FAccountId>>(FOnlineAsyncOp& InAsyncOp, const TArray<EOS_EpicAccountId>& EpicAccountIds)> FAuthEOS::ResolveEpicIdsFn()
-{
-	return ResolveIdsFnImpl<EOS_EpicAccountId>(this);
-}
-TFunction<TFuture<TArray<FAccountId>>(FOnlineAsyncOp& InAsyncOp, const TArray<EOS_ProductUserId>& ProductUserIds)> FAuthEOS::ResolveProductIdsFn()
-{
-	return ResolveIdsFnImpl<EOS_ProductUserId>(this);
 }
 
 FAccountId FAuthEOS::CreateAccountId(const EOS_EpicAccountId EpicAccountId, const EOS_ProductUserId ProductUserId)

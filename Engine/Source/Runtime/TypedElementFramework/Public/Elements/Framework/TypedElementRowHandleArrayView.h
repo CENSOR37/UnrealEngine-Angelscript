@@ -3,8 +3,8 @@
 #pragma once
 
 #include <initializer_list>
+#include "DataStorage/Handles.h"
 #include "Containers/ArrayView.h"
-#include "Elements/Common/TypedElementHandles.h"
 #include "HAL/Platform.h"
 #include "Misc/EnumClassFlags.h"
 
@@ -63,6 +63,9 @@ namespace UE::Editor::DataStorage
 		 * container this view maps to.
 		 */
 		TYPEDELEMENTFRAMEWORK_API int32 NumBytes() const;
+
+		/** Conversion operator to allow the view to be transparently used in places where a immutable array view of row handles is required. */
+		TYPEDELEMENTFRAMEWORK_API operator TConstArrayView<RowHandle>() const;
 
 		/** Whether or not the contained rows are numerically ordered from smallest to largest. */
 		TYPEDELEMENTFRAMEWORK_API bool IsSorted() const;

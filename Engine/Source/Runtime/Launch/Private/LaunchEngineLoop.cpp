@@ -46,7 +46,6 @@
 #include "Serialization/CompactBinary.h"
 #include "Serialization/CompactBinarySerialization.h"
 #include "Serialization/CompactBinaryWriter.h"
-#include "Stats/StatsMallocProfilerProxy.h"
 #include "Stats/StatsSystem.h"
 #include "Stats/ThreadIdleStats.h"
 #include "Trace/Trace.inl"
@@ -228,9 +227,6 @@
 
 #if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
 	#include "ProfileVisualizerModule.h"
-#if UE_DEPRECATED_PROFILER_ENABLED
-	#include "IProfilerServiceModule.h"
-#endif // UE_DEPRECATED_PROFILER_ENABLED
 #endif
 
 #if WITH_AUTOMATION_WORKER
@@ -246,6 +242,10 @@
 
 #if WITH_ENGINE
 	#include "Tests/RHIUnitTests.h"
+#endif
+
+#if PLATFORM_MAC
+	#include "Apple/AppleAsyncTask.h"
 #endif
 
 class FSlateRenderer;
@@ -317,6 +317,13 @@ UE_TRACE_EVENT_BEGIN(Cpu, Frame, NoSync)
 	UE_TRACE_EVENT_FIELD(UE::Trace::WideString, Name)
 UE_TRACE_EVENT_END()
 #endif // CPUPROFILERTRACE_ENABLED
+
+#if ENABLE_NAMED_EVENTS
+// Different levels of color for scoped named events 
+static const FColor FrameColor = FColor::Red;
+static const FColor SystemColor = FColor::Orange;
+static const FColor CoreDelegatesColor = FColor::Cyan;
+#endif // ENABLE_NAMED_EVENTS
 
 bool GIsConsoleExecutable = false;
 
@@ -458,14 +465,22 @@ static FAutoConsoleCommand CmdRunCommandlet(
 
 			PRIVATE_GRunningCommandletClass = CommandletClass;
 
-			FCoreDelegates::OnCommandletPreMain.Broadcast();
+			{
+				SCOPED_NAMED_EVENT_TEXT("FCoreDelegates::OnCommandletPreMain", CoreDelegatesColor);
+				FCoreDelegates::OnCommandletPreMain.Broadcast();
+			}
+
 			int32 ErrorLevel;
 			{
 				TRACE_CPUPROFILER_EVENT_SCOPE_TEXT(*WriteToString<512>(TEXT("Commandlet Main "), Commandlet->GetFName()));
 				FTrackedActivityScope CommandletActivity(FTrackedActivity::GetEngineActivity(), *FString::Printf(TEXT("Running %s"), *Commandlet->GetName()), false, FTrackedActivity::ELight::Green);
 				ErrorLevel = Commandlet->Main(CommandletCommandLine);
 			}
-			FCoreDelegates::OnCommandletPostMain.Broadcast();
+
+			{
+				SCOPED_NAMED_EVENT_TEXT("FCoreDelegates::OnCommandletPostMain", CoreDelegatesColor);
+				FCoreDelegates::OnCommandletPostMain.Broadcast();
+			}
 
 			PRIVATE_GRunningCommandletClass = nullptr;
 
@@ -473,6 +488,70 @@ static FAutoConsoleCommand CmdRunCommandlet(
 			UE_LOG(LogInit, Display, LINE_TERMINATOR TEXT("Commandlet returned %d. Execution time:  %.2f seconds"), ErrorLevel, CommandletExecutionTime);
 		})
 	);
+#endif
+
+#if defined(WITH_LAUNCHERCHECK) && defined(WITH_LAUNCHERCHECK_PAKVERIFY) && WITH_LAUNCHERCHECK && WITH_LAUNCHERCHECK_PAKVERIFY
+struct FPakValidator
+{
+	explicit FPakValidator() :
+		bPakMountFailed(false)
+	{
+		Handle = FCoreDelegates::PakFileMountFailedDelegate.AddLambda([this](const FString&) { bPakMountFailed = true; });
+	}
+
+	~FPakValidator()
+	{
+		FCoreDelegates::PakFileMountFailedDelegate.Remove(Handle);
+	}
+
+	bool HasPakMountFailed() const { return bPakMountFailed; }
+
+	static void HandlePakMountError()
+	{
+		bool bRunVerifyInstallation = false;
+		if (ILauncherCheckModule::Get().WasRanFromLauncher())
+		{
+			bRunVerifyInstallation = FMessageDialog::Open(
+				EAppMsgCategory::Error,
+				EAppMsgType::YesNo,
+				EAppReturnType::No,
+				LOCTEXT("Error.CorruptInstall.VerifyLauncher", "Corrupt files detected. \n\nDo you want to verify your installation?"),
+				LOCTEXT("Error.CorruptInstall.Title", "Corrupt files detected")
+			) == EAppReturnType::Yes;
+		}
+		else
+		{
+			FMessageDialog::Open(
+				EAppMsgCategory::Error,
+				EAppMsgType::Ok,
+				LOCTEXT("Error.CorruptInstall", "Corrupt files detected. Please verify your installation."),
+				LOCTEXT("Error.CorruptInstall.Title", "Corrupt files detected")
+			);
+		}
+
+		if (bRunVerifyInstallation)
+		{
+			ILauncherCheckModule::Get().RunLauncher(ELauncherAction::AppVerifyInstallation);
+			RequestEngineExit(TEXT("Corrupt files detected; running verify in launcher"));
+		}
+		else
+		{
+			RequestEngineExit(TEXT("Corrupt files detected; exiting"));
+		}
+	}
+
+private:
+	FDelegateHandle Handle;
+	bool bPakMountFailed;
+};
+
+#else
+struct FPakValidator 
+{
+	static void HandlePakMountError() {}
+	bool HasPakMountFailed() const { return false; }
+};
+
 #endif
 
 #if WITH_APPLICATION_CORE
@@ -778,7 +857,13 @@ bool LaunchCheckForFileOverride(const TCHAR* CmdLine, bool& OutFileOverrideFound
 		{
 			CurrentPlatformFile = NetworkPlatformFile;
 			FPlatformFileManager::Get().SetPlatformFile(*CurrentPlatformFile);
-			FPlatformFileManager::Get().SetPlatformPhysical(*CurrentPlatformFile);
+			// pak streaming currently needs this to be the PlatformPhysical, although it can potentially
+			// cause issues for other code that assumes PlatformPhysical only refers to the absolute lowest
+			// level for the platform
+            if (UE::IsUsingZenPakFileStreaming())
+            {
+                FPlatformFileManager::Get().SetPlatformPhysical(*CurrentPlatformFile);
+            }
 		}
 	}
 
@@ -813,7 +898,7 @@ bool LaunchCheckForFileOverride(const TCHAR* CmdLine, bool& OutFileOverrideFound
 #if PLATFORM_REQUIRES_FILESERVER
 			FPlatformMisc::LowLevelOutputDebugStringf(TEXT("Failed to connect to file server at %s. RETRYING in 5s.\n"), *HostIpString);
 			FPlatformProcess::Sleep(5.0f);
-			uint32 Result = 2;
+			constexpr uint32 Result = 2;
 #else	//PLATFORM_REQUIRES_FILESERVER
 			// note that this can't be localized because it happens before we connect to a filserver - localizing would cause ICU to try to load.... from over the file server connection!
 			FString Error = FString::Printf(TEXT("Failed to connect to any of the following file servers:\n\n    %s\n\nWould you like to try again? No will fallback to local disk files, Cancel will quit."), *HostIpString.Replace( TEXT("+"), TEXT("\n    ")));
@@ -834,8 +919,14 @@ bool LaunchCheckForFileOverride(const TCHAR* CmdLine, bool& OutFileOverrideFound
 #endif
 	if (UE::IsUsingZenPakFileStreaming() || !NetworkPlatformFile)
 	{
+		FPakValidator Validator;
 		IPlatformFile* PlatformFile = ConditionallyCreateFileWrapper(TEXT("PakFile"), CurrentPlatformFile, CmdLine);
-		if (PlatformFile)
+		if (Validator.HasPakMountFailed())
+		{
+			FPakValidator::HandlePakMountError();
+			return false;
+		}
+		else if (PlatformFile)
 		{
 			CurrentPlatformFile = PlatformFile;
 			FPlatformFileManager::Get().SetPlatformFile(*CurrentPlatformFile);
@@ -1337,6 +1428,7 @@ static void UpdateCoreCsvStats_BeginFrame()
 {
 	if (FCsvProfiler::Get()->IsCapturing())
 	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(UpdateCoreCsvStats_BeginFrame);
 		if (!IsRunningDedicatedServer())
 		{
 #if !UE_BUILD_SHIPPING
@@ -1344,12 +1436,6 @@ static void UpdateCoreCsvStats_BeginFrame()
 		    float ProcessUsagePercent = 0.f, IdleUsagePercent = 0.f;
 			if (FPlatformProcess::GetPerFrameProcessorUsage(ProcessId, ProcessUsagePercent, IdleUsagePercent))
 			{
-				// This occasionally happens on Linux and I am not entirely sure why.
-				// If we have zero idle time and zero utilization assume we have full idle time
-				if (ProcessUsagePercent == 0.0f && IdleUsagePercent == 0.0f)
-				{
-					IdleUsagePercent = 1.0f;
-				}
 				CSV_CUSTOM_STAT_GLOBAL(CPUUsage_Process, ProcessUsagePercent, ECsvCustomStatOp::Set);
 				CSV_CUSTOM_STAT_GLOBAL(CPUUsage_Idle, IdleUsagePercent, ECsvCustomStatOp::Set);
 			}
@@ -1397,6 +1483,7 @@ CSV_DEFINE_CATEGORY(GPUUsage, true);
 
 static void UpdateCoreCsvStats_EndFrame()
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(UpdateCoreCsvStats_EndFrame);
 	if (!IsRunningDedicatedServer())
 	{
 		CSV_CUSTOM_STAT_MINIMAL_GLOBAL(RenderThreadTime, FPlatformTime::ToMilliseconds(GRenderThreadTime), ECsvCustomStatOp::Set);
@@ -1429,13 +1516,15 @@ static void UpdateCoreCsvStats_EndFrame()
 	    }
 	    CSV_CUSTOM_STAT_GLOBAL(MaxFrameTime, 1000.0f / TargetFPS, ECsvCustomStatOp::Set);
 
-		// TODO: see what causes this to be true
 		if (GRHISupportsGPUUsage && GNumExplicitGPUsForRendering == 1)
 		{
+			static const auto CVarPerProcessGPUStats = IConsoleManager::Get().FindTConsoleVariableDataInt(TEXT("r.GPUStatisticsPerProcess"));
 			FRHIGPUUsageFractions GPUUsage = RHIGetGPUUsage(/* GPUIndex = */ 0);
 			CSV_CUSTOM_STAT(GPUUsage, Clock, GPUUsage.ClockScaling * 100.0f, ECsvCustomStatOp::Set);
-			CSV_CUSTOM_STAT(GPUUsage, Usage, GPUUsage.CurrentProcess * 100.0f, ECsvCustomStatOp::Set);
-			CSV_CUSTOM_STAT(GPUUsage, External, GPUUsage.ExternalProcesses * 100.0f, ECsvCustomStatOp::Set);
+			CSV_CUSTOM_STAT(GPUUsage, Usage, GPUUsage.CurrentProcessMHz * 100.0f, ECsvCustomStatOp::Set);
+			CSV_CUSTOM_STAT(GPUUsage, Memory, GPUUsage.CurrentProcessMemoryUsage * 100.0f, ECsvCustomStatOp::Set);
+			CSV_CUSTOM_STAT(GPUUsage, ExternalUsage, GPUUsage.ExternalProcessesMHz * 100.0f, ECsvCustomStatOp::Set);
+			CSV_CUSTOM_STAT(GPUUsage, ExternalMemory, GPUUsage.ExternalProcessMemoryUsage * 100.0f, ECsvCustomStatOp::Set);
 		}
 #endif
 	}
@@ -1581,6 +1670,28 @@ static FString ExtractGameStringArgument(TArray<FString>& TokenArray, TArray<FSt
 	return FString();
 }
 
+#if WITH_EDITOR
+static void GenerateShaderHeaders()
+{
+	//Generate shader headers for all the shader platforms. It's necessary for the cook. I don't do it in the cook commandlet
+	//because it's not early enough.
+	ITargetPlatformManagerModule* PlatformModule = GetTargetPlatformManager();
+	if (PlatformModule)
+	{
+		const TArray<ITargetPlatform*>& ActivePlatforms = PlatformModule->GetActiveTargetPlatforms();
+		for (const ITargetPlatform* Platform : ActivePlatforms)
+		{
+			TArray<FName> ShaderPlatformNameArray;
+			Platform->GetAllTargetedShaderFormats(ShaderPlatformNameArray);
+
+			for (const FName& ShaderPlatformName : ShaderPlatformNameArray)
+			{
+				FShaderCompileUtilities::GenerateBrdfHeaders(ShaderPlatformName);
+			}
+		}
+	}
+}
+#endif // #if WITH_EDITOR
 
 DECLARE_CYCLE_STAT(TEXT("FEngineLoop::PreInitPreStartupScreen.AfterStats"), STAT_FEngineLoop_PreInitPreStartupScreen_AfterStats, STATGROUP_LoadTime);
 DECLARE_CYCLE_STAT(TEXT("FEngineLoop::PreInitPostStartupScreen.AfterStats"), STAT_FEngineLoop_PreInitPostStartupScreen_AfterStats, STATGROUP_LoadTime);
@@ -1595,10 +1706,11 @@ int32 FEngineLoop::PreInitPreStartupScreen(const TCHAR* CmdLine)
 	// This lazy initialization can happen during initialization of a DLL, which Windows does on a
 	// worker thread, which makes that worker thread the primary thread. Make this the primary thread
 	// until initialization is far enough along to try to start a dedicated primary thread.
-	if (GLog)
-	{
-		GLog->SetCurrentThreadAsPrimaryThread();
-	}
+	GLog->SetCurrentThreadAsPrimaryThread();
+
+	// Most targets have the backlog enabled by default. Enable it as early as possible here for
+	// cases where it is disabled by default. It will be disabled when module loading is complete.
+	GLog->EnableBacklog(true);
 
 	// Command line option for enabling named events
 	if (FParse::Param(CmdLine, TEXT("statnamedevents")))
@@ -1711,7 +1823,7 @@ int32 FEngineLoop::PreInitPreStartupScreen(const TCHAR* CmdLine)
 #endif
 	FCoreDelegates::OnSamplingInput.AddStatic(UpdateGInputTime);
 
-#if defined(WITH_LAUNCHERCHECK) && WITH_LAUNCHERCHECK
+#if defined(WITH_LAUNCHERCHECK) && WITH_LAUNCHERCHECK && !WITH_EDITOR
 	if (ILauncherCheckModule::Get().WasRanFromLauncher() == false)
 	{
 		// Tell Launcher to run us instead
@@ -1722,19 +1834,6 @@ int32 FEngineLoop::PreInitPreStartupScreen(const TCHAR* CmdLine)
 	}
 #endif
 
-#if STATS && UE_STATS_MEMORY_PROFILER_ENABLED
-	// Create the stats malloc profiler proxy.
-	if (FStatsMallocProfilerProxy::HasMemoryProfilerToken())
-	{
-		if (PLATFORM_USES_FIXED_GMalloc_CLASS)
-		{
-			UE_LOG(LogMemory, Fatal, TEXT("Cannot do malloc profiling with PLATFORM_USES_FIXED_GMalloc_CLASS."));
-		}
-		// Assumes no concurrency here.
-		UE::Private::GMalloc = FStatsMallocProfilerProxy::Get();
-	}
-#endif // STATS && UE_STATS_MEMORY_PROFILER_ENABLED
-
 #if WITH_APPLICATION_CORE
 	{
 		SCOPED_BOOT_TIMING("CreateConsoleOutputDevice");
@@ -1742,10 +1841,6 @@ int32 FEngineLoop::PreInitPreStartupScreen(const TCHAR* CmdLine)
 		GScopedLogConsole = TUniquePtr<FOutputDeviceConsole>(FPlatformApplicationMisc::CreateConsoleOutputDevice());
 	}
 #endif
-
-	// Always enable the backlog so we get all messages, we will disable and clear it in the game
-	// as soon as we determine whether GIsEditor == false
-	GLog->EnableBacklog(true);
 
 	// Initialize std out device as early as possible if requested in the command line
 #if PLATFORM_DESKTOP
@@ -1839,24 +1934,52 @@ int32 FEngineLoop::PreInitPreStartupScreen(const TCHAR* CmdLine)
 		}
 	}
 
+#if !IS_PROGRAM && !IS_MONOLITHIC
 	FString EngineBinariesRootDirectory = FPlatformMisc::EngineDir();
+#endif
 	FString ProjectBinariesRootDirectory;
 	if (FApp::HasProjectName())
 	{
 		ProjectBinariesRootDirectory = FPlatformMisc::ProjectDir();
 #if !IS_MONOLITHIC
+#if !IS_PROGRAM
 		FPlatformMisc::GetEngineAndProjectAbsoluteDirsFromExecutable(ProjectBinariesRootDirectory, EngineBinariesRootDirectory);
+#endif
 		
+		// Strip suffix "-Platform-Config" to allow building module name to load: "App" + "-ModuleName" + "-Platform-Config"
+		const FString ExecutableNameWithoutExtension = FPlatformProcess::ExecutableName();
+		const FStringView BaseExecutableName = FPathViews::GetBaseFilename(ExecutableNameWithoutExtension);
+		FStringView BasePrefix = BaseExecutableName;
+		FString BaseSuffix;
+		if (FApp::GetBuildConfiguration() != EBuildConfiguration::Development)
+		{
+			int32 LastDash = INDEX_NONE;
+			if (BasePrefix.FindLastChar(TEXT('-'), LastDash))
+			{
+				BasePrefix.LeftInline(LastDash);
+
+				LastDash = INDEX_NONE;
+				if (BasePrefix.FindLastChar(TEXT('-'), LastDash))
+				{
+					BasePrefix.LeftInline(LastDash);
+				}
+			}
+
+			BaseSuffix = BaseExecutableName.RightChop(BasePrefix.Len());
+		}
+
+		const FString PathPrefix = FPaths::Combine(FPathViews::GetPath(ExecutableNameWithoutExtension), BasePrefix);
+
 		// Loading preinit/common module if it exists.
 		// PreInit module can contain things like decryption logic for pak files and things that is project specific but needs to initialize very early
 		// Common module is a merged binary containing all the important modules for the project
 		TArray<FString> FileNames =
 		{
 #if UE_MERGED_MODULES
-			FString::Printf(TEXT("%s-Common.%s"), FPlatformProcess::ExecutableName(), FPlatformProcess::GetModuleExtension()),
+			FString::Printf(TEXT("%s-Common%s.%s"), *PathPrefix, *BaseSuffix, FPlatformProcess::GetModuleExtension()),
 			FString::Printf(TEXT("%s-Common-%s-%s.%s"), FPlatformProcess::ExecutableName(), FPlatformProcess::GetBinariesSubdirectory(), LexToString(FApp::GetBuildConfiguration()), FPlatformProcess::GetModuleExtension()),
 #else
-			FString::Printf(TEXT("%s-%sPreInit.%s"), FPlatformProcess::ExecutableName(), FApp::GetProjectName(), FPlatformProcess::GetModuleExtension()),
+			FString::Printf(TEXT("%s-%sPreInit%s.%s"), *PathPrefix, FApp::GetProjectName(), *BaseSuffix, FPlatformProcess::GetModuleExtension()),
 			FString::Printf(TEXT("%s-%sPreInit-%s-%s.%s"), *FApp::GetName(), FApp::GetProjectName(), FPlatformProcess::GetBinariesSubdirectory(), LexToString(FApp::GetBuildConfiguration()), FPlatformProcess::GetModuleExtension())
 #endif
 		};
@@ -1894,7 +2017,10 @@ int32 FEngineLoop::PreInitPreStartupScreen(const TCHAR* CmdLine)
 		GWarn = FPlatformOutputDevices::GetFeedbackContext();
 #endif
 
-		FCoreDelegates::OnOutputDevicesInit.Broadcast();
+		{
+			SCOPED_NAMED_EVENT_TEXT("FCoreDelegates::OnOutputDevicesInit", CoreDelegatesColor);
+			FCoreDelegates::OnOutputDevicesInit.Broadcast();
+		}
 	}
 
 	// Avoiding potential exploits by not exposing command line overrides in the shipping games.
@@ -2067,7 +2193,7 @@ int32 FEngineLoop::PreInitPreStartupScreen(const TCHAR* CmdLine)
 
 		CommandletCommandLine = FString::Join(QuotedTokenArray, TEXT(" "));
 #if WITH_EDITOR
-		if (CommandletName == TEXTVIEW("cookcommandlet"))
+		if (CommandletName == TEXTVIEW("cookcommandlet") || FParse::Param(FCommandLine::Get(), TEXT("RunAsCookCommandlet")))
 		{
 			PRIVATE_GIsRunningCookCommandlet = true;
 			UE::Cook::InitializeCookGlobals();
@@ -2642,7 +2768,7 @@ int32 FEngineLoop::PreInitPreStartupScreen(const TCHAR* CmdLine)
 		UE::ConfigUtilities::ApplyCVarSettingsFromIni(TEXT("/Script/Engine.NetworkSettings"), *GEngineIni, ECVF_SetByProjectSetting);
 #if WITH_EDITOR
 		UE::ConfigUtilities::ApplyCVarSettingsFromIni(TEXT("/Script/UnrealEd.CookerSettings"), *GEngineIni, ECVF_SetByProjectSetting);
-#endif
+#endif // WITH_EDITOR
 
 #if !UE_SERVER
 		if (!bIsRunningAsDedicatedServer)
@@ -2653,7 +2779,7 @@ int32 FEngineLoop::PreInitPreStartupScreen(const TCHAR* CmdLine)
 				UGameUserSettings::PreloadResolutionSettings();
 			}
 		}
-#endif
+#endif // !UE_SERVER
 	}
 	{
 		{
@@ -2661,6 +2787,13 @@ int32 FEngineLoop::PreInitPreStartupScreen(const TCHAR* CmdLine)
 			// Init scalability system and defaults
 			Scalability::InitScalabilitySystem();
 		}
+
+#if UE_WITH_CONSTINIT_UOBJECT
+		{
+			SCOPED_BOOT_TIMING("ConstructCompiledInObjects Early");
+			UE::CoreUObject::ConstructCompiledInObjects();
+		}
+#endif // UE_WITH_CONSTINIT_UOBJECT
 
 		{
 			SCOPED_BOOT_TIMING("InitializeCVarsForActiveDeviceProfile");
@@ -2685,7 +2818,7 @@ int32 FEngineLoop::PreInitPreStartupScreen(const TCHAR* CmdLine)
 			GUseThreadedRendering = true;
 		}
 	}
-#endif
+#endif // WITH_ENGINE
 
 	{
 		SCOPED_BOOT_TIMING("LoadConsoleVariablesFromINI");
@@ -2728,7 +2861,13 @@ int32 FEngineLoop::PreInitPreStartupScreen(const TCHAR* CmdLine)
 		SCOPED_BOOT_TIMING("InitIoDispatcher");
 		FIoDispatcher::InitializePostSettings();
 	}
-#endif
+
+	FModuleManager::Get().LoadModule("IoStoreOnDemandCore");
+#if UE_WITH_IOSTOREONDEMAND
+	FModuleManager::Get().LoadModule("IoStoreOnDemand");
+#endif // UE_WITH_IOSTOREONDEMAND
+
+#endif // USE_IO_DISPATCHER
 
 	// Let LogConsole know what ini file it should use to save its setting on exit.
 	// We can't use GGameIni inside log console because it's destroyed in the global
@@ -2965,6 +3104,7 @@ int32 FEngineLoop::PreInitPreStartupScreen(const TCHAR* CmdLine)
 		PreInitHMDDevice();
 	}
 
+	FDelayedAutoRegisterHelper::RunAndClearDelayedAutoRegisterDelegates(EDelayedRegisterRunPhase::PreRHIInit);
 	{
 		SCOPED_BOOT_TIMING("RHIInit");
 		// Initialize the RHI.
@@ -3009,7 +3149,10 @@ int32 FEngineLoop::PreInitPreStartupScreen(const TCHAR* CmdLine)
 
 #if WITH_ODSC
 	check(!GODSCManager);
-	GODSCManager = new FODSCManager();
+	if (FODSCManager::IsODSCEnabled())
+	{
+		GODSCManager = new FODSCManager();
+	}
 #endif
 
 	if (!FPlatformProperties::RequiresCookedData())
@@ -3187,6 +3330,7 @@ int32 FEngineLoop::PreInitPreStartupScreen(const TCHAR* CmdLine)
 				PreInitContext.SlateRenderer = SlateRenderer;
 			}
 			else
+#endif // !UE_SERVER
 			{
 				{
 					SCOPED_BOOT_TIMING("LoadModulesForProject(ELoadingPhase::PostSplashScreen)");
@@ -3197,7 +3341,6 @@ int32 FEngineLoop::PreInitPreStartupScreen(const TCHAR* CmdLine)
 					}
 				}
 			}
-#endif // !UE_SERVER
 		}
 	}
 #endif // WITH_ENGINE
@@ -3301,14 +3444,6 @@ int32 FEngineLoop::PreInitPostStartupScreen(const TCHAR* CmdLine)
 			TSharedPtr<FSlateRenderer> SlateRenderer = PreInitContext.SlateRenderer;
 			TSharedRef<FSlateRenderer> SlateRendererSharedRef = SlateRenderer.ToSharedRef();
 			
-			if (IsMoviePlayerEnabled())
-			{
-				SCOPED_BOOT_TIMING("GetMoviePlayer()->SetupLoadingScreenFromIni");
-				// allow the movie player to load a sequence from the .inis (a PreLoadingScreen module could have already initialized a sequence, in which case
-				// it wouldn't have anything in it's .ini file)
-				GetMoviePlayer()->SetupLoadingScreenFromIni();
-			}
-
 			{
 				SCOPED_BOOT_TIMING("LoadModulesForProject(ELoadingPhase::PreEarlyLoadingScreen)");
 				// Load up all modules that need to hook into the loading screen
@@ -3324,6 +3459,53 @@ int32 FEngineLoop::PreInitPostStartupScreen(const TCHAR* CmdLine)
 					&OnStartupContentMounted, bDumpEarlyConfigReads, bDumpEarlyPakFileReads, bWithConfigPatching, bForceQuitAfterEarlyReads);
 			}
 			// If not using the bundle manager, config will be reloaded after ESP, see below
+
+			//If the PreLoadScreen is active, then we don't want to initialise the MoviePlayer from the same data.
+			bool hasPreloadStartupMovie = false;
+			//If true then we want the splash screen to be handled defaultly
+			bool useDefaultSplash = true;
+
+			UE_SCOPED_ENGINE_ACTIVITY(TEXT("Play Preload Screen"));
+			SCOPED_BOOT_TIMING("PlayFirstPreLoadScreen");
+
+			if (FPreLoadScreenManager::Get())
+			{
+				SCOPED_BOOT_TIMING("PlayFirstPreLoadScreen - FPreLoadScreenManager::Get()->Initialize");
+				// initialize and play our first Early PreLoad Screen if one is setup
+				FPreLoadScreenManager::Get()->Initialize(SlateRendererSharedRef.Get());
+
+				//If either early/engine screen is present then the DefaultMoviePlayer should not be configured with the same data.
+				hasPreloadStartupMovie = 
+					FPreLoadScreenManager::Get()->HasRegisteredPreLoadScreenType(EPreLoadScreenTypes::EarlyStartupScreen) ||
+					FPreLoadScreenManager::Get()->HasRegisteredPreLoadScreenType(EPreLoadScreenTypes::EngineLoadingScreen);
+
+				if (FPreLoadScreenManager::Get()->HasRegisteredPreLoadScreenType(EPreLoadScreenTypes::EarlyStartupScreen))
+				{
+					// disable the splash before playing the early startup screen
+					FPreLoadScreenManager::Get()->IsResponsibleForRenderingDelegate.AddLambda(
+						[](bool bIsPreloadScreenManResponsibleForRendering)
+						{
+							FPlatformMisc::PlatformHandleSplashScreen(!bIsPreloadScreenManResponsibleForRendering);
+						}
+					);
+					FPreLoadScreenManager::Get()->PlayFirstPreLoadScreen(EPreLoadScreenTypes::EarlyStartupScreen);
+
+					useDefaultSplash = false;
+				}
+				else
+				{
+					useDefaultSplash = true;
+				}
+			}
+
+			//If a PreLoadScreenManager is present, then MoviePlayer should not read the same configurable data and rely on a different configuration setup.
+			if (IsMoviePlayerEnabled() && !hasPreloadStartupMovie)
+			{
+				SCOPED_BOOT_TIMING("GetMoviePlayer()->SetupLoadingScreenFromIni");
+				// allow the movie player to load a sequence from the .inis (a PreLoadingScreen module could have already initialized a sequence, in which case
+				// it wouldn't have anything in it's .ini file)
+				GetMoviePlayer()->SetupLoadingScreenFromIni();
+			}
 
 			if (IsMoviePlayerEnabled() && GetMoviePlayer()->HasEarlyStartupMovie())
 			{
@@ -3348,48 +3530,37 @@ int32 FEngineLoop::PreInitPostStartupScreen(const TCHAR* CmdLine)
 				}
 				UE_LOG(LogInit, Display, TEXT("\n%s"), *FileList);
 #endif
+
+				useDefaultSplash &= true;
 			}
-			else
+
+			if (useDefaultSplash)
 			{
-				UE_SCOPED_ENGINE_ACTIVITY(TEXT("Play Preload Screen"));
-				SCOPED_BOOT_TIMING("PlayFirstPreLoadScreen");
-
-				if (FPreLoadScreenManager::Get())
+				// no early startup screen, show the splash screen
+				FPlatformMisc::PlatformHandleSplashScreen(true);
+			}
+		}
+		else
+#endif // !UE_SERVER
+		{
+#if !UE_SERVER
+			if (IsRunningCommandlet())
+			{
+				// Create the engine font services now that the Slate renderer is ready
+				FEngineFontServices::Create();
+			}
+#endif
+			{
+				SCOPED_BOOT_TIMING("LoadModulesForProject(ELoadingPhase::PreEarlyLoadingScreen)");
+				// Load up all modules that need to hook into the loading screen, even though there
+				// is no loading screen we still need to load the modules registered in that phase.
+				if (!IProjectManager::Get().LoadModulesForProject(ELoadingPhase::PreEarlyLoadingScreen)
+					|| !IPluginManager::Get().LoadModulesForEnabledPlugins(ELoadingPhase::PreEarlyLoadingScreen))
 				{
-					SCOPED_BOOT_TIMING("PlayFirstPreLoadScreen - FPreLoadScreenManager::Get()->Initialize");
-					// initialize and play our first Early PreLoad Screen if one is setup
-					FPreLoadScreenManager::Get()->Initialize(SlateRendererSharedRef.Get());
-
-					if (FPreLoadScreenManager::Get()->HasRegisteredPreLoadScreenType(EPreLoadScreenTypes::EarlyStartupScreen))
-					{
-						// disable the splash before playing the early startup screen
-						FPreLoadScreenManager::Get()->IsResponsibleForRenderingDelegate.AddLambda(
-							[](bool bIsPreloadScreenManResponsibleForRendering)
-							{
-								FPlatformMisc::PlatformHandleSplashScreen(!bIsPreloadScreenManResponsibleForRendering);
-							}
-						);
-						FPreLoadScreenManager::Get()->PlayFirstPreLoadScreen(EPreLoadScreenTypes::EarlyStartupScreen);
-					}
-					else
-					{
-						// no early startup screen, show the splash screen
-						FPlatformMisc::PlatformHandleSplashScreen(true);
-					}
-				}
-				else
-				{
-					// no preload manager, show the splash screen
-					FPlatformMisc::PlatformHandleSplashScreen(true);
+					return 1;
 				}
 			}
 		}
-		else if (IsRunningCommandlet())
-		{
-			// Create the engine font services now that the Slate renderer is ready
-			FEngineFontServices::Create();
-		}
-#endif //!UE_SERVER
 
 		//Now that our EarlyStartupScreen is finished, lets take the necessary steps to mount paks, apply .ini cvars, and open the shader libraries if we installed content we expect to handle
 		//If using a bundle manager, assume its handling all this stuff and that we don't have to do it.
@@ -3491,6 +3662,16 @@ int32 FEngineLoop::PreInitPostStartupScreen(const TCHAR* CmdLine)
 		}
 
 #if WITH_EDITOR
+
+		// To make sure the shader headers are generated correctly, it needs to run after ProcessNewlyLoadedUObjects. ProcessNewlyLoadedUObjects sets up
+		// the DeviceProfileManager, which is necessary to access certain console variables.
+		// Also, the shader header needs to be generated before the call to GEditor->InitEditor because some modules (at least Niagara) will generate
+		// and cache shaders dependencies during plugin loading so I need the shader headers at that moment.
+		if (AllowShaderCompiling())
+		{
+			GenerateShaderHeaders();
+		}
+
 		if (!UE::Virtualization::ShouldInitializePreSlate())
 		{
 			// Explicit initialization of the virtualization system, after slate has initialized and we can show error dialogs.
@@ -3821,7 +4002,10 @@ int32 FEngineLoop::PreInitPostStartupScreen(const TCHAR* CmdLine)
 			}
 
 			// Call init callbacks
-			FCoreDelegates::OnPostEngineInit.Broadcast();
+			{
+				SCOPED_NAMED_EVENT_TEXT("FCoreDelegates::OnPostEngineInit", CoreDelegatesColor);
+				FCoreDelegates::OnPostEngineInit.Broadcast();
+			}
 
 			// Load all the post-engine init modules
 			ensure(IProjectManager::Get().LoadModulesForProject(ELoadingPhase::PostEngineInit));
@@ -3829,6 +4013,10 @@ int32 FEngineLoop::PreInitPostStartupScreen(const TCHAR* CmdLine)
 
 			// Call module loading phases completion callbacks
 			SetEngineStartupModuleLoadingComplete();
+
+			// Disable the backlog only after module loading is complete because that gives modules
+			// a chance to consume the backlog when constructing output devices.
+			GLog->EnableBacklog(false);
 
 			//run automation smoke tests now that the commandlet has had a chance to override the above flags and GEngine is available
 			FAutomationTestFramework::Get().RunSmokeTests();
@@ -3852,14 +4040,24 @@ int32 FEngineLoop::PreInitPostStartupScreen(const TCHAR* CmdLine)
 #if WITH_ENGINE
 			PRIVATE_GRunningCommandletClass = CommandletClass;
 #endif
-			FCoreDelegates::OnCommandletPreMain.Broadcast();
+
+			{
+				SCOPED_NAMED_EVENT_TEXT("FCoreDelegates::OnCommandletPreMain", CoreDelegatesColor);
+				FCoreDelegates::OnCommandletPreMain.Broadcast();
+			}
+
 			int32 ErrorLevel;
 			{
 				TRACE_CPUPROFILER_EVENT_SCOPE_TEXT(*WriteToString<512>(TEXT("Commandlet Main "), Commandlet->GetFName()));
 				FTrackedActivityScope CommandletActivity(FTrackedActivity::GetEngineActivity(), *FString::Printf(TEXT("Running %s"), *Commandlet->GetName()), false, FTrackedActivity::ELight::Green);
 				ErrorLevel = Commandlet->Main(CommandletCommandLine);
 			}
-			FCoreDelegates::OnCommandletPostMain.Broadcast();
+
+			{
+				SCOPED_NAMED_EVENT_TEXT("FCoreDelegates::OnCommandletPostMain", CoreDelegatesColor);
+				FCoreDelegates::OnCommandletPostMain.Broadcast();
+			}
+
 #if WITH_ENGINE
 			PRIVATE_GRunningCommandletClass = nullptr;
 #endif
@@ -4025,6 +4223,7 @@ int32 FEngineLoop::PreInitPostStartupScreen(const TCHAR* CmdLine)
 #if WITH_EDITOR
 			if (GIsEditor)
 			{
+				SCOPED_NAMED_EVENT_TEXT("FCoreDelegates::OnEditorPreExit", CoreDelegatesColor);
 				FEditorDelegates::OnEditorPreExit.Broadcast();
 			}
 #endif // WITH_EDITOR
@@ -4074,13 +4273,6 @@ int32 FEngineLoop::PreInitPostStartupScreen(const TCHAR* CmdLine)
 	// Initialize profile visualizers.
 #if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
 	FModuleManager::Get().LoadModule(TEXT("ProfileVisualizer"));
-#if UE_DEPRECATED_PROFILER_ENABLED
-	if (FPlatformProcess::SupportsMultithreading())
-	{
-		FModuleManager::Get().LoadModule(TEXT("ProfilerService"));
-		FModuleManager::Get().GetModuleChecked<IProfilerServiceModule>("ProfilerService").CreateProfilerServiceManager();
-	}
-#endif // UE_DEPRECATED_PROFILER_ENABLED
 #endif
 
 	// Init HighRes screenshot system, unless running on server
@@ -4517,7 +4709,7 @@ int32 FEngineLoop::Init()
 		EngineClass = StaticLoadClass( UGameEngine::StaticClass(), nullptr, *GameEngineClassName);
 		if (EngineClass == nullptr)
 		{
-			UE_LOG(LogInit, Fatal, TEXT("Failed to load UnrealEd Engine class '%s'."), *GameEngineClassName);
+			UE_LOG(LogInit, Fatal, TEXT("Failed to load Game Engine class '%s'."), *GameEngineClassName);
 		}
 		GEngine = NewObject<UEngine>(GetTransientPackage(), EngineClass);
 	}
@@ -4573,7 +4765,7 @@ int32 FEngineLoop::Init()
 
 	// Call init callbacks
 	{
-		SCOPED_BOOT_TIMING("OnPostEngineInit.Broadcast");
+		SCOPED_BOOT_TIMING("FCoreDelegates::OnPostEngineInit");
 		FCoreDelegates::OnPostEngineInit.Broadcast();
 	}
 
@@ -4659,11 +4851,6 @@ int32 FEngineLoop::Init()
 #endif
 
 #if WITH_EDITOR
-	if (GIsEditor)
-	{
-		FModuleManager::Get().LoadModule(TEXT("ProfilerClient"));
-	}
-
 	FModuleManager::Get().LoadModule(TEXT("SequenceRecorder"));
 	FModuleManager::Get().LoadModule(TEXT("SequenceRecorderSections"));
 #endif
@@ -4692,7 +4879,7 @@ int32 FEngineLoop::Init()
     }
     
     {
-		SCOPED_BOOT_TIMING("FCoreDelegates::OnFEngineLoopInitComplete.Broadcast()");
+		SCOPED_BOOT_TIMING("FCoreDelegates::OnFEngineLoopInitComplete");
 		FCoreDelegates::OnFEngineLoopInitComplete.Broadcast();
 	}
 	FShaderPipelineCache::ResumeBatching();
@@ -4712,6 +4899,9 @@ int32 FEngineLoop::Init()
 
 	FDelayedAutoRegisterHelper::RunAndClearDelayedAutoRegisterDelegates(EDelayedRegisterRunPhase::EndOfEngineInit);
 
+	FThreadHeartBeat::Get().InitSettings();
+	FGameThreadHitchHeartBeat::Get().InitSettings();
+
 	// Emit logging. Don't edit! Automation looks for this to detect failures during initialization.
 	UE_LOG(LogInit, Display, TEXT("Engine is initialized. Leaving FEngineLoop::Init()"));
 	return 0;
@@ -4729,7 +4919,7 @@ namespace PipelineStateCache
 void FEngineLoop::Exit()
 {
 	STAT_ADD_CUSTOMMESSAGE_NAME( STAT_NamedMarker, TEXT( "EngineLoop.Exit" ) );
-	TRACE_CPUPROFILER_EVENT_SCOPE(FEngineLoop::Exit);
+	SCOPED_NAMED_EVENT_TEXT("FEngineLoop::Exit", FrameColor);
 	TRACE_BOOKMARK(TEXT("EngineLoop.Exit"));
 
 	ClearPendingCleanupObjects();
@@ -4795,6 +4985,7 @@ void FEngineLoop::Exit()
 #if WITH_EDITOR
 		if (GIsEditor)
 		{
+			SCOPED_NAMED_EVENT_TEXT("FCoreDelegates::OnEditorPreExit", CoreDelegatesColor);
 			FEditorDelegates::OnEditorPreExit.Broadcast();
 		}
 #endif // WITH_EDITOR
@@ -5280,7 +5471,11 @@ static inline void BeginFrameRenderThread(FRHICommandListImmediate& RHICmdList, 
 #endif
 
 	GPU_STATS_BEGINFRAME(RHICmdList);
-	FCoreDelegates::OnBeginFrameRT.Broadcast();
+
+	{
+		SCOPED_NAMED_EVENT_TEXT("FCoreDelegates::OnBeginFrameRT", CoreDelegatesColor);
+		FCoreDelegates::OnBeginFrameRT.Broadcast();
+	}
 
 	RHICmdList.EnqueueLambda([CurrentFrameCounter](FRHICommandListImmediate& InRHICmdList)
 	{
@@ -5315,7 +5510,11 @@ static inline void EndFrameRenderThread(FRHICommandListImmediate& RHICmdList, ui
 		UEngine::SetRenderSubmitLatencyMarkerEnd(CurrentFrameCounter);
 	});
 
-	FCoreDelegates::OnEndFrameRT.Broadcast();
+	{
+		SCOPED_NAMED_EVENT_TEXT("FCoreDelegates::OnEndFrameRT", CoreDelegatesColor);
+		FCoreDelegates::OnEndFrameRT.Broadcast();
+	}
+
 	GVisualizeTexture.EndFrameRenderThread();
 
 	GPU_STATS_ENDFRAME(RHICmdList);
@@ -5336,7 +5535,7 @@ static inline void EndFrameRenderThread(FRHICommandListImmediate& RHICmdList, ui
 
 void FEngineLoop::Tick()
 {
-	TRACE_CPUPROFILER_EVENT_SCOPE(FEngineLoop::Tick);
+	SCOPED_NAMED_EVENT_TEXT("FEngineLoop::Tick", FrameColor);
 	SCOPE_STALL_COUNTER(FEngineLoop::Tick, 2.0);
 
 #if !UE_BUILD_SHIPPING && !UE_BUILD_TEST && MALLOC_GT_HOOKS
@@ -5357,15 +5556,15 @@ void FEngineLoop::Tick()
 #endif
 
 	{
-		TRACE_CPUPROFILER_EVENT_SCOPE(HeartBeat);
+		SCOPED_NAMED_EVENT(FEngineLoop_HeartBeat, SystemColor);
 		// Send a heartbeat for the diagnostics thread
-		FThreadHeartBeat::Get().HeartBeat(true);
+		FThreadHeartBeat::Get().HeartBeat();
+
+		FGameThreadHitchHeartBeat::Get().FrameStart();
 	}
 
-	FGameThreadHitchHeartBeat::Get().FrameStart();
-
 	{
-		TRACE_CPUPROFILER_EVENT_SCOPE(TickHotfixables);
+		SCOPED_NAMED_EVENT(Tick_Hotfixables, SystemColor);
 		FPlatformMisc::TickHotfixables();
 	}
 
@@ -5375,8 +5574,8 @@ void FEngineLoop::Tick()
 	// Make sure something is ticking the rendering tickables in -onethread mode to avoid leaks/bugs.
 	if (!GUseThreadedRendering)
 	{
-		TRACE_CPUPROFILER_EVENT_SCOPE(TickRenderingTickables);
-		TickRenderingTickables();
+		SCOPED_NAMED_EVENT(Tick_RenderingTickables, SystemColor);
+		TickRenderingTickables(FRHICommandListImmediate::Get());
 	}
 
 	// Ensure we aren't starting a frame while loading or playing a loading movie
@@ -5426,12 +5625,12 @@ void FEngineLoop::Tick()
 #if PLATFORM_LIMIT_PROFILER_UNIQUE_NAMED_EVENTS
 	FrameString = TEXT("FEngineLoop");
 #endif
-	SCOPED_NAMED_EVENT_TCHAR_CONDITIONAL(FrameString, FColor::Red, !bTraceCpuChannelEnabled); 
+	SCOPED_NAMED_EVENT_TCHAR_CONDITIONAL(FrameString, FrameColor, !bTraceCpuChannelEnabled); 
 #endif //ENABLE_NAMED_EVENTS
 
 	// execute callbacks for cvar changes
 	{
-		QUICK_SCOPE_CYCLE_COUNTER(STAT_FEngineLoop_Tick_CallAllConsoleVariableSinks);
+		SCOPED_NAMED_EVENT(FEngineLoop_CallAllConsoleVariableSinks, SystemColor);
 		IConsoleManager::Get().CallAllConsoleVariableSinks();
 	}
 
@@ -5459,11 +5658,14 @@ void FEngineLoop::Tick()
 		UpdateCoreCsvStats_BeginFrame();
 #endif
 
-		FCoreDelegates::OnBeginFrame.Broadcast();
+		{
+			SCOPED_NAMED_EVENT_TEXT("FCoreDelegates::OnBeginFrame", CoreDelegatesColor);
+			FCoreDelegates::OnBeginFrame.Broadcast();
+		}
 
 		// flush debug output which has been buffered by other threads
 		{
-			QUICK_SCOPE_CYCLE_COUNTER(STAT_FEngineLoop_FlushThreadedLogs); 
+			SCOPED_NAMED_EVENT(FEngineLoop_FlushThreadedLogs, SystemColor);
 			GLog->FlushThreadedLogs(EOutputDeviceRedirectorFlushOptions::Async);
 		}
 
@@ -5476,38 +5678,41 @@ void FEngineLoop::Tick()
 
 		// set FApp::CurrentTime, FApp::DeltaTime and potentially wait to enforce max tick rate
 		{
-			QUICK_SCOPE_CYCLE_COUNTER(STAT_FEngineLoop_UpdateTimeAndHandleMaxTickRate);
+			SCOPED_NAMED_EVENT(FEngineLoop_UpdateTimeAndHandleMaxTickRate, SystemColor);
 			GEngine->UpdateTimeAndHandleMaxTickRate();
 			GEngine->SetSimulationLatencyMarkerStart(CurrentFrameCounter);
 		}
 
 		// beginning of RHI frame
-		ENQUEUE_RENDER_COMMAND(BeginFrame)([CurrentFrameCounter](FRHICommandListImmediate& RHICmdList)
 		{
-			BeginFrameRenderThread(RHICmdList, CurrentFrameCounter);
-		});
-
-		for (FSceneInterface* Scene : GetRendererModule().GetAllocatedScenes())
-		{
-			ENQUEUE_RENDER_COMMAND(FScene_StartFrame)([Scene](FRHICommandListImmediate& RHICmdList)
+			SCOPED_NAMED_EVENT(Render_BeginFrame, SystemColor);
+			ENQUEUE_RENDER_COMMAND(BeginFrame)([CurrentFrameCounter](FRHICommandListImmediate& RHICmdList)
 			{
-				Scene->StartFrame();
+				BeginFrameRenderThread(RHICmdList, CurrentFrameCounter);
 			});
-		}
 
-		UE::RenderCommandPipe::StartRecording();
+			for (FSceneInterface* Scene : GetRendererModule().GetAllocatedScenes())
+			{
+				ENQUEUE_RENDER_COMMAND(FScene_StartFrame)([Scene](FRHICommandListImmediate& RHICmdList)
+				{
+					Scene->StartFrame();
+				});
+			}
+
+			UE::RenderCommandPipe::StartRecording();
 
 #if !UE_SERVER && WITH_ENGINE
-		if (!GIsEditor && GEngine->GameViewport && GEngine->GameViewport->GetWorld() && GEngine->GameViewport->GetWorld()->IsCameraMoveable())
-		{
-			// When not in editor, we emit dynamic resolution's begin frame right after RHI's.
-			GEngine->EmitDynamicResolutionEvent(EDynamicResolutionStateEvent::BeginFrame);
-		}
+			if (!GIsEditor && GEngine->GameViewport && GEngine->GameViewport->GetWorld() && GEngine->GameViewport->GetWorld()->IsCameraMoveable())
+			{
+				// When not in editor, we emit dynamic resolution's begin frame right after RHI's.
+				GEngine->EmitDynamicResolutionEvent(EDynamicResolutionStateEvent::BeginFrame);
+			}
 #endif
+		}
 
 		// tick performance monitoring
 		{
-			QUICK_SCOPE_CYCLE_COUNTER(STAT_FEngineLoop_TickFPSChart);
+			SCOPED_NAMED_EVENT(Tick_PerformanceMonitoring, SystemColor);
 			GEngine->TickPerformanceMonitoring( FApp::GetDeltaTime() );
 
 			extern COREUOBJECT_API void ResetAsyncLoadingStats();
@@ -5517,7 +5722,7 @@ void FEngineLoop::Tick()
 #if UPDATE_MALLOC_STATS
 		// update memory allocator stats
 		{
-			QUICK_SCOPE_CYCLE_COUNTER(STAT_FEngineLoop_Malloc_UpdateStats);
+			SCOPED_NAMED_EVENT(Malloc_UpdateStats, SystemColor);
 			UE::Private::GMalloc->UpdateStats();
 		}
 #endif
@@ -5544,14 +5749,13 @@ void FEngineLoop::Tick()
 		{
 			GEngine->SetInputSampleLatencyMarker(CurrentFrameCounter);
 
-			//QUICK_SCOPE_CYCLE_COUNTER(STAT_PumpMessages);
+			SCOPED_NAMED_EVENT(FEngineLoop_PumpMessages, SystemColor);
 			FPlatformApplicationMisc::PumpMessages(true);
 		}
 
 		bool bIdleMode;
 		{
-
-			QUICK_SCOPE_CYCLE_COUNTER(STAT_FEngineLoop_Idle);
+			SCOPED_NAMED_EVENT(FEngineLoop_Idle, SystemColor);
 
 			// Idle mode prevents ticking and rendering completely
 			bIdleMode = ShouldUseIdleMode();
@@ -5593,30 +5797,36 @@ void FEngineLoop::Tick()
 		FPlatformFileManager::Get().TickActivePlatformFile();
 
 		// Roughly track the time when the input was sampled
-		FCoreDelegates::OnSamplingInput.Broadcast();
+		{
+			SCOPED_NAMED_EVENT_TEXT("FCoreDelegates::OnSamplingInput", CoreDelegatesColor);
+			FCoreDelegates::OnSamplingInput.Broadcast();
+		}
 
 		// process accumulated Slate input
 		if (FSlateApplication::IsInitialized() && !bIdleMode)
 		{
 			CSV_SCOPED_TIMING_STAT_EXCLUSIVE(Input);
 			SCOPE_TIME_GUARD(TEXT("SlateInput"));
-			QUICK_SCOPE_CYCLE_COUNTER(STAT_FEngineLoop_Tick_SlateInput);
+			SCOPED_NAMED_EVENT(Tick_SlateInput, SystemColor);
 			LLM_SCOPE(ELLMTag::UI);
 
 			FSlateApplication& SlateApp = FSlateApplication::Get();
             {
-                QUICK_SCOPE_CYCLE_COUNTER(STAT_FEngineLoop_Tick_PollGameDeviceState);
+				TRACE_CPUPROFILER_EVENT_SCOPE(PollGameDeviceState);
                 SlateApp.PollGameDeviceState();
             }
 			// Gives widgets a chance to process any accumulated input
             {
-                QUICK_SCOPE_CYCLE_COUNTER(STAT_FEngineLoop_Tick_FinishedInputThisFrame);
+				TRACE_CPUPROFILER_EVENT_SCOPE(FinishedInputThisFrame);
                 SlateApp.FinishedInputThisFrame();
             }
 		}
 		
-		// main game engine tick (world, game objects, etc.)
-		GEngine->Tick(FApp::GetDeltaTime(), bIdleMode);
+		{
+			SCOPED_NAMED_EVENT(Tick_Engine, SystemColor);
+			// main game engine tick (world, game objects, etc.)
+			GEngine->Tick(FApp::GetDeltaTime(), bIdleMode);
+		}
 
 		// If a movie that is blocking the game thread has been playing,
 		// wait for it to finish before we continue to tick or tick again
@@ -5657,7 +5867,7 @@ void FEngineLoop::Tick()
             }
 			else if (IsMoviePlayerEnabled())
 			{
-				QUICK_SCOPE_CYCLE_COUNTER(STAT_FEngineLoop_WaitForMovieToFinish);
+				TRACE_CPUPROFILER_EVENT_SCOPE(WaitForMovieToFinish);
 				GetMoviePlayer()->WaitForMovieToFinish(true);
 			}
 		}
@@ -5670,7 +5880,7 @@ void FEngineLoop::Tick()
 		if (FSlateApplication::IsInitialized() && !bIdleMode)
 		{
 			{
-				QUICK_SCOPE_CYCLE_COUNTER(STAT_FEngineLoop_ProcessPlayerControllersSlateOperations);
+				SCOPED_NAMED_EVENT(ProcessLocalPlayerSlateOperations, SystemColor);
 				check(!IsRunningDedicatedServer());
 
 				// Process slate operations accumulated in the world ticks.
@@ -5722,7 +5932,7 @@ void FEngineLoop::Tick()
 				{
 					CSV_SCOPED_SET_WAIT_STAT(ConcurrentWithSlate);
 
-					QUICK_SCOPE_CYCLE_COUNTER(STAT_ConcurrentWithSlateTickTasks_Wait);
+					TRACE_CPUPROFILER_EVENT_SCOPE(ConcurrentWithSlateTickTasks_Wait);
 					check(ConcurrentTaskCompleteEvent);
 					ConcurrentTaskCompleteEvent->Wait();
 					FPlatformProcess::ReturnSynchEventToPool(ConcurrentTaskCompleteEvent);
@@ -5765,7 +5975,7 @@ void FEngineLoop::Tick()
 		{
 			CSV_SCOPED_SET_WAIT_STAT(ConcurrentWithSlate);
 
-			QUICK_SCOPE_CYCLE_COUNTER(STAT_ConcurrentWithSlateTickTasks_Wait);
+			TRACE_CPUPROFILER_EVENT_SCOPE(ConcurrentWithSlateTickTasks_Wait);
 			check(ConcurrentTaskCompleteEvent);
 			ConcurrentTaskCompleteEvent->Wait();
 			FPlatformProcess::ReturnSynchEventToPool(ConcurrentTaskCompleteEvent);
@@ -5783,7 +5993,7 @@ void FEngineLoop::Tick()
 #if WITH_EDITOR && !UE_BUILD_SHIPPING
 		// tick automation controller (Editor only)
 		{
-			QUICK_SCOPE_CYCLE_COUNTER(STAT_FEngineLoop_Tick_AutomationController);
+			SCOPED_NAMED_EVENT(Tick_AutomationController, SystemColor);
 			static FName AutomationController("AutomationController");
 			if (FModuleManager::Get().IsModuleLoaded(AutomationController))
 			{
@@ -5795,7 +6005,7 @@ void FEngineLoop::Tick()
 #if WITH_ENGINE && WITH_AUTOMATION_WORKER
 		// tick automation worker
 		{
-			QUICK_SCOPE_CYCLE_COUNTER(STAT_FEngineLoop_Tick_AutomationWorker);
+			SCOPED_NAMED_EVENT(Tick_AutomationWorker, SystemColor);
 			static const FName AutomationWorkerModuleName = TEXT("AutomationWorker");
 			if (FModuleManager::Get().IsModuleLoaded(AutomationWorkerModuleName))
 			{
@@ -5804,20 +6014,24 @@ void FEngineLoop::Tick()
 		}
 #endif
 
-		UE::RenderCommandPipe::StopRecording();
-
-		for (FSceneInterface* Scene : GetRendererModule().GetAllocatedScenes())
 		{
-			ENQUEUE_RENDER_COMMAND(FScene_EndFrame)([Scene](FRHICommandListImmediate& RHICmdList)
-			{
-				Scene->EndFrame(RHICmdList);
-			});
-		}
+			SCOPED_NAMED_EVENT(Render_UpdateFrame, SystemColor);
 
-		// tick render hardware interface
-		{			
-			SCOPE_CYCLE_COUNTER(STAT_RHITickTime);
-			RHITick( FApp::GetDeltaTime() ); // Update RHI.
+			UE::RenderCommandPipe::StopRecording();
+
+			for (FSceneInterface* Scene : GetRendererModule().GetAllocatedScenes())
+			{
+				ENQUEUE_RENDER_COMMAND(FScene_EndFrame)([Scene](FRHICommandListImmediate& RHICmdList)
+				{
+					Scene->EndFrame(RHICmdList);
+				});
+			}
+
+			// tick render hardware interface
+			{			
+				SCOPE_CYCLE_COUNTER(STAT_RHITickTime);
+				RHITick( FApp::GetDeltaTime() ); // Update RHI.
+			}
 		}
 
 		// We need to set this marker before EndFrameRenderThread is enqueued. 
@@ -5843,15 +6057,26 @@ void FEngineLoop::Tick()
 			SCOPE_CYCLE_COUNTER(STAT_DeferredTickTime);
 			CSV_SCOPED_TIMING_STAT_EXCLUSIVE(DeferredTickTime);
 			// Delete the objects which were enqueued for deferred cleanup before the previous frame.
-			delete PreviousPendingCleanupObjects;
 
+			{
+				SCOPED_NAMED_EVENT(DeletePendingCleanupObjects, SystemColor);
+
+				delete PreviousPendingCleanupObjects;
 #if WITH_COREUOBJECT
-			DeleteLoaders(); // destroy all linkers pending delete
+				DeleteLoaders(); // destroy all linkers pending delete
 #endif
+			}
 
-			FTSTicker::GetCoreTicker().Tick(FApp::GetDeltaTime());
-			FThreadManager::Get().Tick();
-			GEngine->TickDeferredCommands();		
+			{
+				SCOPED_NAMED_EVENT(Tick_Core, SystemColor);
+				FTSTicker::GetCoreTicker().Tick(FApp::GetDeltaTime());
+				FThreadManager::Get().Tick();
+			}
+
+			{
+				SCOPED_NAMED_EVENT(Tick_DeferredCommands, SystemColor);
+				GEngine->TickDeferredCommands();
+			}
 		}
 		FMoviePlayerProxy::BlockingForceFinished();
 
@@ -5861,12 +6086,15 @@ void FEngineLoop::Tick()
 		IMediaModule* MediaModule = FModuleManager::LoadModulePtr<IMediaModule>(MediaModuleName);
 		if (MediaModule != nullptr)
 		{
-			QUICK_SCOPE_CYCLE_COUNTER(STAT_FEngineLoop_MediaTickPostRender);
+			SCOPED_NAMED_EVENT(Tick_PostRender, SystemColor);
 			MediaModule->TickPostRender();
 		}
 #endif
 
-		FCoreDelegates::OnEndFrame.Broadcast();
+		{
+			SCOPED_NAMED_EVENT_TEXT("FCoreDelegates::OnEndFrame", CoreDelegatesColor);
+			FCoreDelegates::OnEndFrame.Broadcast();
+		}
 
 		// Increment global frame counter. Once for each engine tick.
 		GFrameCounter++;
@@ -5885,24 +6113,28 @@ void FEngineLoop::Tick()
 		UpdateCoreCsvStats_EndFrame();
 #endif
 
-		// Tick DumpGPU to start/stop frame dumps
-		#if WITH_ENGINE && WITH_DUMPGPU
-			UE::RenderCore::DumpGPU::TickEndFrame();
-		#endif
-
-		#if !UE_SERVER && WITH_ENGINE
 		{
-			// We emit dynamic resolution's end frame right before RHI's. GEngine is going to ignore it if no BeginFrame was done.
-			GEngine->EmitDynamicResolutionEvent(EDynamicResolutionStateEvent::EndFrame);
-		}
-		#endif
+			SCOPED_NAMED_EVENT(Render_EndFrame, SystemColor);
 
-		// end of RHI frame
-		ENQUEUE_RENDER_COMMAND(EndFrame)(
-			[CurrentFrameCounter](FRHICommandListImmediate& RHICmdList)
+			// Tick DumpGPU to start/stop frame dumps
+#if WITH_ENGINE && WITH_DUMPGPU
+				UE::RenderCore::DumpGPU::TickEndFrame();
+#endif
+
+#if !UE_SERVER && WITH_ENGINE
 			{
-				EndFrameRenderThread(RHICmdList, CurrentFrameCounter);
-			});
+				// We emit dynamic resolution's end frame right before RHI's. GEngine is going to ignore it if no BeginFrame was done.
+				GEngine->EmitDynamicResolutionEvent(EDynamicResolutionStateEvent::EndFrame);
+			}
+#endif
+
+			// end of RHI frame
+			ENQUEUE_RENDER_COMMAND(EndFrame)(
+				[CurrentFrameCounter](FRHICommandListImmediate& RHICmdList)
+				{
+					EndFrameRenderThread(RHICmdList, CurrentFrameCounter);
+				});
+		}
 
 		// Set CPU utilization stats.
 		const FCPUTime CPUTime = FPlatformTime::GetCPUTime();
@@ -5925,6 +6157,11 @@ void FEngineLoop::Tick()
 		LastSleepTime = 0;
 		FEmbeddedCommunication::AllowSleep(TEXT("FirstTicks"));
 	}
+#endif
+	
+#if PLATFORM_MAC
+	// drain the apple async task queue from the game thread
+	[FAppleAsyncTask ProcessAsyncTasks];
 #endif
 }
 
@@ -6058,6 +6295,52 @@ void CleanUpPath(FString& InPath)
 	//Converts to full path will also replace '\' with '/' and will collapse relative directories (C:\foo\..\bar to C:\bar)
 	InPath = FPaths::ConvertRelativePathToFull(InPath);
 	FPaths::RemoveDuplicateSlashes(InPath);
+}
+
+bool DoesCurrentTargetRequireUpgrade(const FString& EditorTargetFileName, FString& InTargetName)
+{
+	FTargetReceipt Receipt;
+
+	if (!FPaths::FileExists(EditorTargetFileName))
+	{
+		return false;
+	}
+
+	// We do not return on Receipt.Read returning false, as Target upgrade requirements occur before a full target receipt can be emitted.
+	// Only partial target receipts exist, of which the most important properties are BuildSettingsVersion && TargetBuildEnvironment.
+	Receipt.Read(EditorTargetFileName);
+
+	// Handle backwards compatibility before we added these properties to the receipt at 5.7.
+	if (Receipt.BuildSettingsVersion.IsEmpty() || Receipt.TargetBuildEnvironment.IsEmpty())
+	{
+		UE_LOG(
+			LogInit,
+			Log,
+			TEXT("Unable to discern build settings version & build environment used for target - target may require upgrade. Target file: %s"),
+			*EditorTargetFileName
+		);
+		return false;
+	}
+
+	InTargetName = Receipt.TargetName;
+	const bool bIsShared = (Receipt.TargetBuildEnvironment == TEXT("Shared"));
+	const bool bIsUpToDate = (Receipt.BuildSettingsVersion == TEXT("V6"));
+
+	if (!bIsUpToDate && bIsShared)
+	{
+		UE_LOG(
+			LogInit,
+			Warning,
+			TEXT("Current target requires upgrade to V6, as it is not a unique build environment. File: %s, BuildSettingsVersion: %s, TargetBuildEnvironment: %s"),
+			*EditorTargetFileName,
+			*Receipt.BuildSettingsVersion,
+			*Receipt.TargetBuildEnvironment
+		);
+
+		return true;
+	}
+
+	return false;
 }
 
 bool DoesCurrentExecutableMatch(const FString& EditorTargetFileName)
@@ -6223,13 +6506,6 @@ bool FEngineLoop::AppInit( )
 		UE::ConfigUtilities::ApplyCVarsFromBootHotfix();
 	}
 
-#if USE_IO_DISPATCHER
-	FModuleManager::Get().LoadModule("IoStoreOnDemandCore");
-#if UE_WITH_IOSTOREONDEMAND
-	FModuleManager::Get().LoadModule("IoStoreOnDemand");
-#endif
-#endif
-
 	// Apply config driven presets
 	FTraceAuxiliary::InitializePresets(FCommandLine::Get());
 
@@ -6318,7 +6594,33 @@ bool FEngineLoop::AppInit( )
 		}
 		if(!bNeedCompile)
 		{
-			// Check if any of the project or plugin modules are out of date, and the user wants to compile them.
+			// Check if any of the target, project or plugin modules are out of date, and the user wants to compile them.
+			FString targetName;
+			bool TargetRequiresUpgrade = DoesCurrentTargetRequireUpgrade(EditorTargetFileName, targetName);
+
+			if (TargetRequiresUpgrade)
+			{
+				FString TargetRequiresUpgradeMessage = FString::Printf(
+					TEXT("The last build used an outdated BuildSettingsVersion, or the target still requires upgrading."
+						"\n\nPlease upgrade %s.Target.cs:"
+						"\n\n  Update the build settings version (Installed Engine Build & Source Build):"
+						"\n    DefaultBuildSettings = BuildSettingsVersion.V6;"
+						"\n\n  OR"
+						"\n\n  Declare a unique build environment (Source Build only):"
+						"\n    BuildEnvironment = TargetBuildEnvironment.Unique;"
+						"\n\nIf you have already updated the target, would you like to rebuild & open the project?"),
+					*targetName
+				);
+
+				if (FPlatformMisc::MessageBoxExt(EAppMsgType::YesNo, *TargetRequiresUpgradeMessage, TEXT("Target Upgrade Required")) == EAppReturnType::No)
+				{
+					return false;
+				}
+				
+				// Rebuilding should update the target receipt file, and prevent subsequent checks.
+				bNeedCompile = true;
+			}
+
 			TArray<FString> IncompatibleFiles;
 			ProjectManager.CheckModuleCompatibility(IncompatibleFiles);
 
@@ -6568,7 +6870,7 @@ bool FEngineLoop::AppInit( )
 
 	// Init other systems.
 	{
-		SCOPED_BOOT_TIMING("FCoreDelegates::OnInit.Broadcast");
+		SCOPED_BOOT_TIMING("FCoreDelegates::OnInit");
 		FCoreDelegates::OnInit.Broadcast();
 	}
 
@@ -6594,7 +6896,10 @@ void FEngineLoop::AppPreExit( )
 
 	UE_LOG(LogExit, Log, TEXT("Preparing to exit.") );
 
-	FCoreDelegates::OnPreExit.Broadcast();
+	{
+		SCOPED_NAMED_EVENT_TEXT("FCoreDelegates::OnPreExit", CoreDelegatesColor);
+		FCoreDelegates::OnPreExit.Broadcast();
+	}
 
 #if WITH_ENGINE
 	if (FString(FCommandLine::Get()).Contains(TEXT("CreatePak")) && GetDerivedDataCache())
@@ -6609,7 +6914,10 @@ void FEngineLoop::AppPreExit( )
 	FRemoteConfig::Flush();
 #endif
 
-	FCoreDelegates::OnExit.Broadcast();
+	{
+		SCOPED_NAMED_EVENT_TEXT("FCoreDelegates::OnExit", CoreDelegatesColor);
+		FCoreDelegates::OnExit.Broadcast();
+	}
 
 	// FGenericRHIGPUFence uses GFrameNumberRenderThread to tell when a frame is finished. If such an object is added in the last frame before we
 	// exit, it will never be "signaled", since nothing ever increments GFrameNumberRenderThread again. This can lead to deadlocks in code

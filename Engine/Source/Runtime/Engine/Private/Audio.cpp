@@ -241,6 +241,8 @@ void FWaveInstance::CalculateInheritedModulationSettingsAndValue(const EModulati
 {
 	const Audio::FModulationParameter& InParam = GetParameterBasedOnDestination(InDestination);
 	
+	OutValue = InParam.DefaultValue;
+
 	const FActiveSound& InActiveSound = *ActiveSound;
 	const FSoundModulationDestinationSettings& InWaveSettings = WaveData->ModulationSettings.GetSettingsForDestination(InDestination);
 	EModulationRouting InWaveRouting = WaveData->ModulationSettings.GetRoutingForDestination(InDestination);
@@ -1108,6 +1110,11 @@ bool FWaveInstance::IsPlaying() const
 	if (!WaveData)
 	{
 		return false;
+	}
+
+	if (ActiveSound->bIsPreviewSound)
+	{
+		return true;
 	}
 
 	// TODO: move out of audio.  Subtitle system should be separate and just set VirtualizationMode to PlayWhenSilent

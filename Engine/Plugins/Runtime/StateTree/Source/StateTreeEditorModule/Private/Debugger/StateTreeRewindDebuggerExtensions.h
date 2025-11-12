@@ -2,34 +2,24 @@
 #pragma once
 
 #if WITH_STATETREE_TRACE_DEBUGGER
-
-#include "IRewindDebugger.h"
 #include "IRewindDebuggerExtension.h"
-#include "RewindDebuggerRuntimeInterface/IRewindDebuggerRuntimeExtension.h"
+
+class IRewindDebugger;
 
 namespace UE::StateTreeDebugger
 {
 
-class FRewindDebuggerExtension : public IRewindDebuggerExtension
+class FRewindDebuggerPlaybackExtension final : public IRewindDebuggerExtension
 {
-public:
-
 	virtual void Update(float DeltaTime, IRewindDebugger* RewindDebugger) override;
-
-private:
+	virtual void RecordingStarted(IRewindDebugger* RewindDebugger) override;
+	virtual void RecordingStopped(IRewindDebugger* RewindDebugger) override;
+	virtual void Clear(IRewindDebugger* RewindDebugger) override;
 
 	/** Last scrub time we received. Used to avoid redundant updates. */
 	double LastScrubTime = 0.0;
 };
 
-class FRewindDebuggerRuntimeExtension : public IRewindDebuggerRuntimeExtension
-{
-public:
-
-	virtual void RecordingStarted() override;
-	virtual void RecordingStopped() override;
-};
-
-} // namespace UE::StateTreeDebugger
+} // UE::StateTreeDebugger
 
 #endif // WITH_STATETREE_TRACE_DEBUGGER

@@ -66,6 +66,7 @@
 #endif // SLATE_REFLECTOR_HAS_SESSION_SERVICES
 
 #if WITH_EDITOR
+#include "Editor.h"
 #include "Framework/Docking/LayoutService.h"
 #include "PropertyEditorModule.h"
 #endif
@@ -180,11 +181,14 @@ class SWidgetReflector : public ::SWidgetReflector
 	// The reflector uses a tree that observes FWidgetReflectorNodeBase objects.
 	typedef STreeView<TSharedRef<FWidgetReflectorNodeBase>> SReflectorTree;
 
-private:
-
 	//~ Begin ::SWidgetReflector implementation
+public:
+	virtual ~SWidgetReflector();
+
+private:
 	virtual void Construct( const FArguments& InArgs) override;
 	//~ End ::SWidgetReflector implementation
+
 
 	void HandlePullDownAtlasesMenu(FMenuBuilder& MenuBuilder);
 	void HandlePullDownWindowMenu(FMenuBuilder& MenuBuilder);
@@ -433,6 +437,11 @@ public:
 	/** Determine the text of Take Snapshot button */
 	FText HandleGetTakeSnapshotText() const { return bIsPendingDelayedSnapshot ? LOCTEXT("CancelSnapshotButtonText", "Cancel Snapshot") : LOCTEXT("TakeSnapshotButtonText", "Take Snapshot"); }
 
+#if WITH_EDITOR
+	void HandleEndPIE(const bool bIsSimulating);
+	void HandleObjectTransacted(UObject* InObject, const FTransactionObjectEvent& InTransactionEvent);
+#endif //WITH_EDITOR
+
 private:
 	TSharedPtr<FTabManager> TabManager;
 	TMap<FName, TWeakPtr<SDockTab>> SpawnedTabs;
@@ -483,6 +492,9 @@ private:
 	float SnapshotDelay;
 	bool bIsPendingDelayedSnapshot;
 	bool bRequestNavigationSimulation;
+#if WITH_EDITOR
+	bool bTransactedPIEObject;
+#endif
 	double TimeOfScheduledSnapshot;
 };
 
@@ -505,6 +517,9 @@ void SWidgetReflector::Construct( const FArguments& InArgs )
 	SnapshotDelay = 0.0f;
 	bIsPendingDelayedSnapshot = false;
 	bRequestNavigationSimulation = false;
+#if WITH_EDITOR
+	bTransactedPIEObject = false;
+#endif 
 	TimeOfScheduledSnapshot = -1.0;
 
 	WidgetSnapshotService = InArgs._WidgetSnapshotService;
@@ -671,6 +686,19 @@ void SWidgetReflector::Construct( const FArguments& InArgs )
 			]
 		]
 	];
+
+#if WITH_EDITOR
+	FEditorDelegates::EndPIE.AddSP(this, &SWidgetReflector::HandleEndPIE);
+	FCoreUObjectDelegates::OnObjectTransacted.AddRaw(this, &SWidgetReflector::HandleObjectTransacted);
+#endif //WITH_EDITOR
+}
+
+SWidgetReflector::~SWidgetReflector()
+{
+#if WITH_EDITOR
+	FEditorDelegates::EndPIE.RemoveAll(this);
+	FCoreUObjectDelegates::OnObjectTransacted.RemoveAll(this);
+#endif //WITH_EDITOR
 }
 
 void SWidgetReflector::HandlePullDownAtlasesMenu(FMenuBuilder& MenuBuilder)
@@ -2190,6 +2218,34 @@ EVisibility SWidgetReflector::HandleIsBreadcrumbVisible() const
 {
 	return BreadCrumb->HasCrumbs() ? EVisibility::Visible : EVisibility::Collapsed;
 }
+
+#if WITH_EDITOR
+void SWidgetReflector::HandleEndPIE(const bool bIsSimulating)
+{
+	if (PropertyViewPtr.IsValid())
+	{
+		PropertyViewPtr->SetObject(nullptr);
+	}
+
+	if (bTransactedPIEObject)
+	{
+		GEditor->ResetTransaction(LOCTEXT("WidgetReflectorDuringPIE", "PIE Objects may be in the transaction buffer that need to be destroyed"));
+		bTransactedPIEObject = false;
+	}
+}
+
+void SWidgetReflector::HandleObjectTransacted(UObject* InObject, const FTransactionObjectEvent& InTransactionEvent)
+{
+	// If the transacted object was recorded by the widget reflector.
+	if ((GEditor != nullptr && GEditor->PlayWorld != nullptr) || GIsPlayInEditorWorld)
+	{
+		if (PropertyViewPtr && PropertyViewPtr->GetSelectedObjects().Contains(InObject))
+		{
+			bTransactedPIEObject = true;
+		}
+	}
+}
+#endif //WITH_EDITOR
 
 void SWidgetReflector::HandleResetFilteredTreeRoot()
 {

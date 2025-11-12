@@ -5,9 +5,11 @@
 #include "StateTreeExecutionTypes.h"
 #include "StateTreeInstanceData.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(StateTreeRunParallelStateTreeTask)
+
 #define LOCTEXT_NAMESPACE "StateTree"
 
-void FStateTreeRunParallelStateTreeExecutionExtension::ScheduleNextTick(const FContextParameters& Context)
+void FStateTreeRunParallelStateTreeExecutionExtension::ScheduleNextTick(const FContextParameters& Context, const FNextTickArguments& Args)
 {
 	const FStateTreeMinimalExecutionContext ExecutionContext(&Context.Owner, &Context.StateTree, Context.InstanceData);
 	const FStateTreeScheduledTick ScheduledTick = ExecutionContext.GetNextScheduledTick();
@@ -32,8 +34,12 @@ EStateTreeRunStatus FStateTreeRunParallelStateTreeTask::EnterState(FStateTreeExe
 	}
 
 	// Find if it's a recursive call. The detection is not perfect. For example: StateTrees with a parallel task that links to each other cannot be detected.
-	const bool bInParentContext = Context.GetActiveFrames().ContainsByPredicate([NewTree = StateTreeToRun.GetStateTree()](const FStateTreeExecutionFrame& Frame){ return Frame.StateTree == NewTree; });
-	if (bInParentContext)
+	const bool bInParentContext = Context.GetActiveFrames().ContainsByPredicate([NewTree = StateTreeToRun.GetStateTree()](const FStateTreeExecutionFrame& Frame)
+		{
+			return Frame.StateTree == NewTree;
+		});
+	const bool bFromParentProcessedFrame = Context.GetCurrentlyProcessedFrame() != nullptr ? Context.GetCurrentlyProcessedFrame()->StateTree == StateTreeToRun.GetStateTree() : false;
+	if (bInParentContext || bFromParentProcessedFrame)
 	{
 		UE_LOG(LogStateTree, Warning, TEXT("Trying to start a new parallel tree from the same tree '%s'"), *StateTreeToRun.GetStateTree()->GetName());
 		return EStateTreeRunStatus::Failed;
@@ -104,7 +110,15 @@ void FStateTreeRunParallelStateTreeTask::TriggerTransitions(FStateTreeExecutionC
 		return;
 	}
 
+	const EStateTreeRunStatus LastTreeRunStatus = InstanceData.TreeInstanceData.GetStorage().GetExecutionState().TreeRunStatus;
 	ParallelTreeContext.TickTriggerTransitions();
+
+	const EStateTreeRunStatus NewTreeRunStatus = InstanceData.TreeInstanceData.GetStorage().GetExecutionState().TreeRunStatus;
+	if (LastTreeRunStatus != NewTreeRunStatus)
+	{
+		ensure(NewTreeRunStatus != EStateTreeRunStatus::Running);
+		Context.FinishTask(*this, NewTreeRunStatus == EStateTreeRunStatus::Succeeded ? EStateTreeFinishTaskType::Succeeded : EStateTreeFinishTaskType::Failed);
+	}
 	Context.UpdateScheduledTickRequest(InstanceData.ScheduledTickHandle, ParallelTreeContext.GetNextScheduledTick());
 }
 

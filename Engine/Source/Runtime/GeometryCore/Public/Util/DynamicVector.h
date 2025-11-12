@@ -353,6 +353,11 @@ private:
 
 	void TruncateBlocks(int32 NewBlockCount, EAllowShrinking AllowShrinking)
 	{
+		if (Blocks.Num() - NewBlockCount <= 0)
+		{
+			return;
+		}
+		
 		for (int32 k = NewBlockCount; k < Blocks.Num(); ++k)
 		{
 			delete Blocks[k];
@@ -953,6 +958,11 @@ void TDynamicVector<Type, BlockSize>::Serialize(FArchive& Ar)
 				}
 			}
 		}
+	}
+
+	if (Ar.IsLoading() && Blocks.Num() == 0)
+	{
+		AddAllocatedBlock();
 	}
 }
 

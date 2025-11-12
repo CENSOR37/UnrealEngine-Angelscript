@@ -22,11 +22,15 @@ class UUIComponentWidgetBlueprintGeneratedClassExtension : public UWidgetBluepri
 {
 	GENERATED_BODY()
 public:
+
+    UE_API virtual void Initialize(UUserWidget* UserWidget) override;
+
 	UE_API void InitializeContainer(UUIComponentContainer* InComponentContainer);
 
 	UE_API virtual void PreConstruct(UUserWidget* UserWidget, bool IsDesignTime) override;
 
 #if WITH_EDITOR
+	UE_API virtual void InitializeInEditor(UUserWidget* UserWidget) override;
 	UE_API bool VerifyAllWidgetsExists(const UWidgetTree* WidgetTree) const;
 #endif // WITH_EDITOR
 	

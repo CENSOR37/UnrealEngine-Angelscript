@@ -176,7 +176,7 @@ TArray<FPCGGraphTask> FPCGGraphCompiler::CompileGraph(UPCGGraph* InGraph, FPCGTa
 		const UPCGNode* Node = NodeQueue.Pop();
 
 		const UPCGBaseSubgraphNode* SubgraphNode = Cast<const UPCGBaseSubgraphNode>(Node);
-		UPCGGraph* Subgraph = SubgraphNode ? SubgraphNode->GetSubgraph() : nullptr;
+		UPCGGraph* Subgraph = SubgraphNode ? SubgraphNode->GetSubgraph().Get() : nullptr;
 		const UPCGBaseSubgraphSettings* SubgraphSettings = SubgraphNode ? Cast<const UPCGBaseSubgraphSettings>(SubgraphNode->GetSettings()) : nullptr;
 
 		// Note that recursive graphs must be dynamic by definition, as we aren't able to 'finish' emitting compiled tasks during compilation otherwise.
@@ -241,6 +241,7 @@ TArray<FPCGGraphTask> FPCGGraphCompiler::CompileGraph(UPCGGraph* InGraph, FPCGTa
 				check(InputPin);
 				// Params have to be funneled in the subgraph element (so we can pass down user parameters)
 				const bool bIsOverrideOrUserParamPin = InputPin->Properties.IsOverrideOrUserParamPin();
+				const bool bIsDatalessPin = InputPin->Properties.IsDatalessPin();
 
 				for (const UPCGEdge* InboundEdge : InputPin->Edges)
 				{
@@ -255,7 +256,7 @@ TArray<FPCGGraphTask> FPCGGraphCompiler::CompileGraph(UPCGGraph* InGraph, FPCGTa
 						else
 						{
 							PreTask.Inputs.Emplace(IdMapping[InboundEdge->InputPin->Node], InboundEdge->InputPin->Properties, InboundEdge->OutputPin->Properties, /*bInProvideData=*/false);
-							InputNodeTask->Inputs.Emplace(IdMapping[InboundEdge->InputPin->Node], InboundEdge->InputPin->Properties, InboundEdge->OutputPin->Properties, /*bInProvideData=*/true);
+							InputNodeTask->Inputs.Emplace(IdMapping[InboundEdge->InputPin->Node], InboundEdge->InputPin->Properties, InboundEdge->OutputPin->Properties, /*bInProvideData=*/!bIsDatalessPin);
 						}
 					}
 					else
@@ -330,7 +331,7 @@ TArray<FPCGGraphTask> FPCGGraphCompiler::CompileGraph(UPCGGraph* InGraph, FPCGTa
 			for (const UPCGPin* InputPin : Node->InputPins)
 			{
 				// Cull dependency only data if the pin is marked as such.
-				const bool bIsDependencyOnly = InputPin->Properties.Usage == EPCGPinUsage::DependencyOnly;
+				const bool bIsDatalessPin = InputPin->Properties.IsDatalessPin();
 				for (const UPCGEdge* InboundEdge : InputPin->Edges)
 				{
 					if (!InboundEdge->IsValid())
@@ -342,7 +343,7 @@ TArray<FPCGGraphTask> FPCGGraphCompiler::CompileGraph(UPCGGraph* InGraph, FPCGTa
 					check(InboundEdge->OutputPin == InputPin);
 					if (FPCGTaskId* InboundId = IdMapping.Find(InboundEdge->InputPin->Node))
 					{
-						Task.Inputs.Emplace(*InboundId, InboundEdge->InputPin->Properties, InputPin->Properties, !bIsDependencyOnly);
+						Task.Inputs.Emplace(*InboundId, InboundEdge->InputPin->Properties, InputPin->Properties, !bIsDatalessPin);
 					}
 					else
 					{
@@ -566,7 +567,7 @@ void FPCGGraphCompiler::CreateGridLinkages(
 				// Make sure we have the correct type in the case of dynamically typed pins.
 				if (const UPCGSettings* UpstreamSettings = InOutCompiledTasks[TaskInput.TaskId].Node ? InOutCompiledTasks[TaskInput.TaskId].Node->GetSettings() : nullptr)
 				{
-					UpstreamPinProps.AllowedTypes = UpstreamSettings->GetCurrentPinTypes(UpstreamPin);
+					UpstreamPinProps.AllowedTypes = UpstreamSettings->GetCurrentPinTypesID(UpstreamPin);
 				}
 
 				// Create pin properties for the input of the LinkTask to convey type information. The grid linkage use the upstream output pin label on both input and
@@ -1098,7 +1099,10 @@ void FPCGGraphCompiler::PostCullStackCleanup(TArray<FPCGGraphTask>& InCompiledTa
 		// Remap stack IDs.
 		for (FPCGGraphTask& Task : InCompiledTasks)
 		{
-			Task.StackIndex -= RemovedCounts[Task.StackIndex];
+			if (ensure(RemovedCounts.IsValidIndex(Task.StackIndex)))
+			{
+				Task.StackIndex -= RemovedCounts[Task.StackIndex];
+			}
 		}
 	}
 }
@@ -1109,6 +1113,13 @@ void FPCGGraphCompiler::CalculateDynamicActivePinDependencies(FPCGTaskId InTaskI
 	{
 		return;
 	}
+
+	auto LogTooManyOutputPinsWarning = [](const UPCGNode* InUpstreamNode)
+	{
+		UE_LOG(LogPCG, Warning, TEXT("Number of output pins (%d) on node %s exceeded maximum limit (%d) for dynamic node culling. "
+			"Dynamic culling will not function for this node's output pins."),
+			InUpstreamNode->GetOutputPins().Num(), *InUpstreamNode->GetName(), PCGPinIdHelpers::MaxOutputPins);
+	};
 
 	const UPCGNode* Node = InOutCompiledTasks[InTaskId].Node;
 
@@ -1134,6 +1145,12 @@ void FPCGGraphCompiler::CalculateDynamicActivePinDependencies(FPCGTaskId InTaskI
 		const UPCGNode* UpstreamNode = InOutCompiledTasks[Input.TaskId].Node;
 		if (!UpstreamNode)
 		{
+			continue;
+		}
+
+		if (UpstreamNode->GetOutputPins().Num() > PCGPinIdHelpers::MaxOutputPins)
+		{
+			LogTooManyOutputPinsWarning(UpstreamNode);
 			continue;
 		}
 
@@ -1186,6 +1203,12 @@ void FPCGGraphCompiler::CalculateDynamicActivePinDependencies(FPCGTaskId InTaskI
 				const UPCGNode* UpstreamNode = InOutCompiledTasks[Input.TaskId].Node;
 				if (!UpstreamNode)
 				{
+					continue;
+				}
+
+				if (UpstreamNode->GetOutputPins().Num() > PCGPinIdHelpers::MaxOutputPins)
+				{
+					LogTooManyOutputPinsWarning(UpstreamNode);
 					continue;
 				}
 

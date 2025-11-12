@@ -11,6 +11,8 @@
 
 #include "Misc/CommandLine.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(FabAuthentication)
+
 namespace FabAuthentication
 {
 	void Init()
@@ -378,13 +380,31 @@ namespace FabAuthentication
 		}
 	}
 
+	void EOS_CALL OnLogoutCallbackFn(const EOS_Auth_LogoutCallbackInfo* Data) 
+	{
+		if(Data->ResultCode != EOS_EResult::EOS_Success)
+		{
+			FAB_LOG_ERROR("EOS_Auth_Logout failed");
+		}
+		else
+		{
+			EOS_Auth_DeletePersistentAuthOptions Options = {};
+			Options.ApiVersion = EOS_AUTH_DELETEPERSISTENTAUTH_API_LATEST;
+			
+			EOS_Auth_DeletePersistentAuth(AuthHandle, &Options, nullptr, DeletePersistentAuthCompleteCallbackFn);
+		}
+	}
+
 	void DeletePersistentAuth()
 	{
 		FAB_LOG("Delete persist auth");
 
-		EOS_Auth_DeletePersistentAuthOptions Options = {};
-		Options.ApiVersion = EOS_AUTH_DELETEPERSISTENTAUTH_API_LATEST;
-		EOS_Auth_DeletePersistentAuth(AuthHandle, &Options, nullptr, DeletePersistentAuthCompleteCallbackFn);
+		EOS_Auth_LogoutOptions LogoutOptions = {};
+		
+		LogoutOptions.ApiVersion = EOS_AUTH_LOGOUT_API_LATEST;
+		LogoutOptions.LocalUserId = EpicAccountId;
+		
+		EOS_Auth_Logout(AuthHandle, &LogoutOptions, nullptr, OnLogoutCallbackFn);
 	}
 
 	FString GetAuthToken()

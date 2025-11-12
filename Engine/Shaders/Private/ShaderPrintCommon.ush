@@ -269,7 +269,7 @@ struct FPackedShaderPrintItem
 
 FPackedShaderPrintItem PackShaderPrintItem(FShaderPrintItem In)
 {
-	const uint3 Color8bits = saturate(In.Color) * 0xFF;
+	const uint3 Color8bits = uint3(saturate(In.Color) * 255.0f);
 	const uint2 ScreenPos16bit = f32tof16(In.ScreenPos);
 
 	FPackedShaderPrintItem Out;
@@ -364,6 +364,10 @@ struct FShaderPrintContext
 	float2 StartPos;
 	float2 Pos;
 
+	// Text rectangle, useful for drawing text background
+	float2 RectMin;
+	float2 RectMax;
+
 	FShaderPrintConfig Config;
 
 	bool IsDrawLocked() { return Config.bIsDrawLocked; }
@@ -438,6 +442,9 @@ void Newline(inout FShaderPrintContext Ctx)
 {
 	if (Ctx.bIsActive)
 	{
+		Ctx.RectMax.x = max(Ctx.RectMax.x, Ctx.Pos.x);
+		Ctx.RectMax.y = Ctx.Pos.y + Ctx.Config.FontSpacing.y;
+
 		Ctx.Pos.x = Ctx.StartPos.x;
 		Ctx.Pos.y += Ctx.Config.FontSpacing.y;
 	}
@@ -469,6 +476,7 @@ uint ShaderPrintGetOffset(FShaderPrintText InTextEntry);
 uint ShaderPrintGetHash(FShaderPrintText InTextEntry);
  
 // Function for reading global TEXT string
+ISOLATE
 float2 ShaderPrintText_Internal(FShaderPrintContext Ctx, bool bIsActive, float2 InPos, FShaderPrintText InTextEntry, FFontColor InColor)
 {
 	// If MaxCharacterCount is 0 then we don't reset the buffer counter so early out here
@@ -1484,3 +1492,16 @@ uint2 GetShaderPrintCurrentPixelCoord()
 // Print a value onto a single line
 #define PrintLineN(Ctx, Value) Print(Ctx, TEXT(#Value), FontWhite); Print(Ctx, TEXT(" : "), FontWhite); Print(Ctx, Value, FontYellow); Newline(Ctx);
 #define PrintLine(Ctx, Value) Print(Ctx, TEXT(#Value), FontWhite); Print(Ctx, TEXT(" : "), FontWhite); Print(Ctx, Value, FontYellow);
+
+// Draw background based on the printed text rect
+void AddTextBackground(inout FShaderPrintContext Ctx, float4 Color)
+{
+	if (Ctx.bIsActive)
+	{
+		AddFilledQuadSS(
+			Ctx,
+			(Ctx.RectMin - Ctx.Config.FontSize) * Ctx.Config.Resolution,
+			(Ctx.RectMax + Ctx.Config.FontSize) * Ctx.Config.Resolution,
+			Color);
+	}
+}

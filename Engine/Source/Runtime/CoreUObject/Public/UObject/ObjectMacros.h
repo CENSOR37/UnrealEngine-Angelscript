@@ -48,6 +48,17 @@ typedef	uint64 ScriptPointerType;
 // USTRUCT_FAST_ISCHILDOF_COMPARE_WITH_OUTERWALK, if set, does a checked comparison of the current implementation against the outer walk - used for testing.
 #define USTRUCT_FAST_ISCHILDOF_COMPARE_WITH_OUTERWALK 0
 
+// Allow UObject reflection info to be initialized in the binary at compile time instead of allocated on the heap at runtime.
+#ifndef UE_WITH_CONSTINIT_UOBJECT
+	#define UE_WITH_CONSTINIT_UOBJECT 0
+#endif
+
+// Allows relaxing uobject constinit declarations to be ordinary globals with dynamic initialization allowed
+#ifndef UE_CONSTINIT_UOBJECT_DECL
+	#define UE_CONSTINIT_UOBJECT_DECL constinit
+#endif
+
+
 /*-----------------------------------------------------------------------------
 	Core enumerations.
 -----------------------------------------------------------------------------*/
@@ -148,10 +159,10 @@ enum EPackageFlags
 	PKG_RuntimeGenerated			= 0x20000000,	///< This package contains elements that are runtime generated, and may not follow standard loading order rules
 	PKG_ReloadingForCooker			= 0x40000000,   ///< This package is reloading in the cooker, try to avoid getting data we will never need. We won't save this package.
 	PKG_FilterEditorOnly			= 0x80000000,	///< Package has editor-only data filtered out
-
-	// Transient Flags are cleared when serializing to or from PackageFileSummary
-	PKG_TransientFlags				= PKG_NewlyCreated | PKG_IsSaving | PKG_ReloadingForCooker,
 };
+
+// Transient Flags are cleared when serializing to or from PackageFileSummary
+#define PKG_TransientFlags	(PKG_NewlyCreated | PKG_IsSaving | PKG_ReloadingForCooker)
 
 /** Flag mask that indicates if this package is a package that exists in memory only. */
 #define PKG_InMemoryOnly	(EPackageFlags)(PKG_CompiledIn | PKG_NewlyCreated)
@@ -204,8 +215,9 @@ enum EClassFlags
 	CLASS_ProjectUserConfig	  = 0x00000040u,
 	/** Class is a native class - native interfaces will have CLASS_Native set, but not RF_MarkAsNative */
 	CLASS_Native			  = 0x00000080u,
-	/** Instances of this class can migrate to another server even if loaded from disk. */
-	CLASS_MigratingAsset	  = 0x00000100u,
+
+	// CLASS_Unused			  = 0x00000100u,
+
 	/** Do not allow users to create in the editor. */
 	CLASS_NotPlaceable        = 0x00000200u,
 	/** Handle object configuration on a per-object basis, rather than per-class. */
@@ -266,7 +278,7 @@ enum EClassFlags
 ENUM_CLASS_FLAGS(EClassFlags);
 
 /** Flags to inherit from base class */
-#define CLASS_Inherit ((EClassFlags)(CLASS_Transient | CLASS_Optional | CLASS_DefaultConfig | CLASS_Config | CLASS_PerObjectConfig | CLASS_ConfigDoNotCheckDefaults | CLASS_MigratingAsset | CLASS_NotPlaceable \
+#define CLASS_Inherit ((EClassFlags)(CLASS_Transient | CLASS_Optional | CLASS_DefaultConfig | CLASS_Config | CLASS_PerObjectConfig | CLASS_ConfigDoNotCheckDefaults | CLASS_NotPlaceable \
 						| CLASS_Const | CLASS_HasInstancedReference | CLASS_Deprecated | CLASS_DefaultToInstanced | CLASS_GlobalUserConfig | CLASS_ProjectUserConfig | CLASS_PerPlatformConfig | CLASS_NeedsDeferredDependencyLoading))
 
 /** These flags will be cleared by the compiler when the class is parsed during script compilation */
@@ -289,7 +301,6 @@ ENUM_CLASS_FLAGS(EClassFlags);
 	CLASS_Transient | \
 	CLASS_Optional | \
 	CLASS_Native | \
-	CLASS_MigratingAsset | \
 	CLASS_NotPlaceable | \
 	CLASS_PerObjectConfig | \
 	CLASS_PerPlatformConfig | \
@@ -580,7 +591,7 @@ enum EObjectFlags
 	RF_ImmutableDefaultObject	=0x04000000,	///< Hidden version of the class default object that cannot and will never be mutated
 	RF_WillBeLoaded				=0x08000000,	///< This object was constructed during load and will be loaded shortly
 	RF_HasExternalPackage		=0x10000000,	///< This object has an external package assigned and should look it up when getting the outermost package
-	// RF_Unused				=0x20000000,
+	RF_MigratingAsset			=0x20000000,	///< Objects marked as MigratingAsset can be migrated to another server even if they've been loaded from disk
 
 	// RF_MirroredGarbage is mirrored in EInternalObjectFlags::Garbage because checking the internal flags is much faster for the Garbage Collector
 	// while checking the object flags is much faster outside of it where the Object pointer is already available and most likely cached.
@@ -601,7 +612,7 @@ inline constexpr EObjectFlags RF_HasPlaceholderType = EObjectFlags(0x20000000);
 #define RF_AllFlags				(EObjectFlags)0xffffffff	///< All flags, used mainly for error checking
 
 /** Flags to load from unreal asset files */
-#define RF_Load						((EObjectFlags)(RF_Public | RF_Standalone | RF_Transactional | RF_ClassDefaultObject | RF_ArchetypeObject | RF_DefaultSubObject | RF_TextExportTransient | RF_InheritableComponentTemplate | RF_DuplicateTransient | RF_NonPIEDuplicateTransient)) 
+#define RF_Load						((EObjectFlags)(RF_Public | RF_Standalone | RF_Transactional | RF_ClassDefaultObject | RF_ArchetypeObject | RF_DefaultSubObject | RF_TextExportTransient | RF_InheritableComponentTemplate | RF_DuplicateTransient | RF_NonPIEDuplicateTransient | RF_MigratingAsset)) 
 
 /** Sub-objects will inherit these flags from their SuperObject */
 #define RF_PropagateToSubObjects	((EObjectFlags)(RF_Public | RF_ArchetypeObject | RF_Transactional | RF_Transient))
@@ -620,15 +631,27 @@ enum class EInternalObjectFlags : int32
 {
 	None = 0,
 
-	// NOTE that the minimum flag bit index is currently 14. See EInternalObjectFlags_MinFlagBitIndex and UE_ENABLE_FUOBJECT_ITEM_PACKING in UObjectArray.h
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+	Remote = 1 << 0, //< Object is no longer owned by this process
+	RemoteReference = 1 << 1, //< Object referenced by remote process
+	Borrowed = 1 << 2, //< Object that is not owned by this process 
+#else
+	Remote = 0,
+	RemoteReference = 0,
+	Borrowed = 0,
+#endif
+
+
+	// NOTE that the minimum flag bit index is currently 14 (unless compiling with UE_WITH_REMOTE_OBJECT_HANDLE). 
+	// See EInternalObjectFlags_MinFlagBitIndex and UE_ENABLE_FUOBJECT_ITEM_PACKING in UObjectArray.h
 
 	ReachabilityFlag0 = 1 << 14, ///< One of the flags used by Garbage Collector to determine UObject's reachability state
 	ReachabilityFlag1 = 1 << 15, ///< One of the flags used by Garbage Collector to determine UObject's reachability state
 	ReachabilityFlag2 = 1 << 16, ///< One of the flags used by Garbage Collector to determine UObject's reachability state
 
 	AutoRTFMConstructionAborted = 1 << 17, //< Object was constructed in an AutoRTFM transaction that has been aborted
-	Remote = 1 << 18, //< Object is no longer owned by this process
-	RemoteReference = 1 << 19, //< Object referenced by remote process
+	// Unused = 1 << 18,
+	// Unused = 1 << 19,
 	LoaderImport = 1 << 20, ///< Object is ready to be imported by another package during loading
 	Garbage = 1 << 21, ///< Garbage from logical point of view and should not be referenced. This flag is mirrored in EObjectFlags as RF_Garbage for performance
 	AsyncLoadingPhase1 = 1 << 22, ///< Object is being asynchronously loaded.
@@ -638,7 +661,7 @@ enum class EInternalObjectFlags : int32
 	Async = 1 << 26, ///< Object exists only on a different thread than the game thread.
 	AsyncLoadingPhase2 = 1 << 27, ///< Object is being asynchronously loaded.
 	Unreachable = 1 << 28, ///< Object is not reachable on the object graph.
-	RefCounted = 1 << 29, ///< Object currently has ref-counts associated with it.
+	RefCounted UE_DEPRECATED(5.7, "Use GetRefCount() to determine if a refcount exists instead.") = 1 << 29, ///< Object currently has ref-counts associated with it.
 	RootSet = 1 << 30, ///< Object will not be garbage collected, even if unreferenced.
 	PendingConstruction = 1 << 31, ///< Object didn't have its class constructor called yet (only the UObjectBase one to initialize its most basic members)
 
@@ -650,8 +673,9 @@ ENUM_CLASS_FLAGS(EInternalObjectFlags);
 
 //~ Make sure these macros are up to date!
 #define EInternalObjectFlags_MinFlagBitIndex 14
-#define EInternalObjectFlags_GarbageCollectionKeepFlags (EInternalObjectFlags::Native | EInternalObjectFlags::Async | EInternalObjectFlags::AsyncLoadingPhase1 | EInternalObjectFlags::AsyncLoadingPhase2 | EInternalObjectFlags::LoaderImport | EInternalObjectFlags::RefCounted)
-#define EInternalObjectFlags_AllFlags (EInternalObjectFlags::ReachabilityFlag0 | EInternalObjectFlags::ReachabilityFlag1 | EInternalObjectFlags::ReachabilityFlag2 | EInternalObjectFlags::AutoRTFMConstructionAborted | EInternalObjectFlags::Remote | EInternalObjectFlags::RemoteReference | EInternalObjectFlags::LoaderImport | EInternalObjectFlags::Garbage | EInternalObjectFlags::ReachableInCluster | EInternalObjectFlags::ClusterRoot | EInternalObjectFlags::Native | EInternalObjectFlags::RefCounted | EInternalObjectFlags::Async | EInternalObjectFlags::AsyncLoadingPhase1 | EInternalObjectFlags::AsyncLoadingPhase2 | EInternalObjectFlags::RootSet | EInternalObjectFlags::PendingConstruction | (EInternalObjectFlags::Unreachable))
+#define EInternalObjectFlags_RefCountMask 0xFFFFFFFF
+#define EInternalObjectFlags_GarbageCollectionKeepFlags (EInternalObjectFlags::Borrowed | EInternalObjectFlags::Native | EInternalObjectFlags::Async | EInternalObjectFlags::AsyncLoadingPhase1 | EInternalObjectFlags::AsyncLoadingPhase2 | EInternalObjectFlags::LoaderImport)
+#define EInternalObjectFlags_AllFlags (EInternalObjectFlags::Remote | EInternalObjectFlags::RemoteReference | EInternalObjectFlags::Borrowed | EInternalObjectFlags::ReachabilityFlag0 | EInternalObjectFlags::ReachabilityFlag1 | EInternalObjectFlags::ReachabilityFlag2 | EInternalObjectFlags::AutoRTFMConstructionAborted | EInternalObjectFlags::LoaderImport | EInternalObjectFlags::Garbage | EInternalObjectFlags::ReachableInCluster | EInternalObjectFlags::ClusterRoot | EInternalObjectFlags::Native | EInternalObjectFlags::Async | EInternalObjectFlags::AsyncLoadingPhase1 | EInternalObjectFlags::AsyncLoadingPhase2 | EInternalObjectFlags::RootSet | EInternalObjectFlags::PendingConstruction | EInternalObjectFlags::Unreachable)
 #define EInternalObjectFlags_RootFlags (EInternalObjectFlags::RootSet | EInternalObjectFlags_GarbageCollectionKeepFlags)
 #define EInternalObjectFlags_ReachabilityFlags (EInternalObjectFlags::ReachabilityFlag0 | EInternalObjectFlags::ReachabilityFlag1 | EInternalObjectFlags::ReachabilityFlag2 | EInternalObjectFlags::Unreachable)
 #define EInternalObjectFlags_AsyncLoading (EInternalObjectFlags::AsyncLoadingPhase1 | EInternalObjectFlags::AsyncLoadingPhase2)
@@ -708,9 +732,6 @@ struct FReferencerInformationList
 	Core macros.
 ----------------------------------------------------------------------------*/
 
-// Special canonical package for FindObject, ParseObject.
-#define ANY_PACKAGE UE_DEPRECATED_MACRO(5.1, "ANY_PACKAGE has been deprecated. Either use full path name of objects (including classes) or provide a valid Outer for *FindObject* functions") ((UPackage*)-1)
-
 // Special prefix for default objects (the UObject in a UClass containing the default values, etc)
 #define DEFAULT_OBJECT_PREFIX TEXT("Default__")
 
@@ -728,6 +749,7 @@ struct FReferencerInformationList
 #define UENUM(...)
 #define UDELEGATE(...)
 #define RIGVM_METHOD(...)
+#define VMODULE(...)
 
 // Used to inline generated cpp files from UObject headers
 #define UE_INLINE_STRINGIFY(name) #name
@@ -1758,10 +1780,24 @@ namespace UM
 	{
 		/// [InterfaceMetadata] This interface cannot be implemented by a blueprint (e.g., it has only non-exposed C++ member methods), equivalent to NotBlueprintable
 		CannotImplementInterfaceInBlueprint,
+
+		/// [InterfaceMetadata] If this metadata is set to true, then the interface cannot generate generic "Message"
+		/// nodes which are used for type-agnostic message passing.
+		/// 
+		/// This is useful if you want to clean up the blueprint action context menu and force users to use a different method of calling
+		/// into your interface.
+		///
+		/// Example:
+		///		UINTERFACE(MinimalAPI, meta=(CannotGenerateMessageNodes=true))
+		///		class UFooBarSubsystemInterface : public UInterface { GENERATED_BODY() };
+		///
+		///	This metadata is read in the BlueprintActionDatabaseImpl::AddClassFunctionActions function
+		CannotGenerateMessageNodes
 	};
 }
 
 #define RELAY_CONSTRUCTOR(TClass, TSuperClass) TClass(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get()) : TSuperClass(ObjectInitializer) {}
+#define UE_DELETE_COPY_MOVE_CONSTRUCTORS(TClass) TClass(const TClass&) = delete; TClass(TClass&&) = delete;
 
 #if !USE_COMPILED_IN_NATIVES
 #define COMPILED_IN_FLAGS(TStaticFlags) (TStaticFlags& ~(CLASS_Intrinsic))
@@ -1800,8 +1836,7 @@ namespace UM
 
 #define DECLARE_CLASS2( TClass, TSuperClass, TStaticFlags, TStaticCastFlags, TPackage, TPrivateAccessor ) \
 private: \
-    TClass& operator=(TClass&&);   \
-    TClass& operator=(const TClass&);   \
+	friend struct FUObjectCppClassStaticFunctions; \
 public: \
 	/** Bitwise union of #EClassFlags pertaining to this class.*/ \
 	static constexpr EClassFlags StaticClassFlags=EClassFlags(TStaticFlags); \
@@ -1819,13 +1854,19 @@ public: \
 	{ \
 		return TPackage; \
 	} \
-	/** Returns the static cast flags for this class */ \
-	inline static EClassCastFlags StaticClassCastFlags() \
+	/** Returns the unique cast flag for this class if any */ \
+	inline constexpr static EClassCastFlags StaticClassCastFlags() \
 	{ \
 		return TStaticCastFlags; \
 	} \
+	/** Returns all cast flags for this class, including those inherited from parent classes */ \
+	inline consteval static EClassCastFlags StaticAllClassCastFlags() \
+	{ \
+		if constexpr (std::is_same_v<ThisClass, Super>) { return StaticClassCastFlags(); } \
+		return StaticClassCastFlags() | Super::StaticAllClassCastFlags(); \
+	} \
 	/** For internal use only; use StaticConstructObject() to create new objects. */ \
-	inline void* operator new(const size_t InSize, EInternal InInternalOnly, UObject* InOuter = (UObject*)GetTransientPackage(), FName InName = NAME_None, EObjectFlags InSetFlags = RF_NoFlags) \
+	inline void* operator new(const size_t InSize, EInternal InInternalOnly, UObject* InOuter = GetTransientPackageAsObject(), FName InName = NAME_None, EObjectFlags InSetFlags = RF_NoFlags) \
 	{ \
 		return StaticAllocateObject(StaticClass(), InOuter, InName, InSetFlags); \
 	} \
@@ -1867,8 +1908,11 @@ public: \
 	/** DO NOT USE. This constructor is for internal usage only for hot-reload purposes. */ \
 	API TClass(FVTableHelper& Helper);
 
-#define DEFINE_VTABLE_PTR_HELPER_CTOR(TClass) \
-	TClass::TClass(FVTableHelper& Helper) : Super(Helper) {};
+// Namespace should be in the form of "Whatever::" or blank for no namespace
+#define DEFINE_VTABLE_PTR_HELPER_CTOR_NS(Namespace, TClass) \
+	Namespace TClass::TClass(FVTableHelper& Helper) : Super(Helper) {};
+
+#define DEFINE_VTABLE_PTR_HELPER_CTOR(TClass) DEFINE_VTABLE_PTR_HELPER_CTOR_NS(, TClass)
 
 #define DEFINE_VTABLE_PTR_HELPER_CTOR_CALLER_DUMMY() \
 	static UObject* __VTableCtorCaller(FVTableHelper& Helper) \
@@ -1880,7 +1924,7 @@ public: \
 	#define DEFINE_VTABLE_PTR_HELPER_CTOR_CALLER(TClass) \
 		static UObject* __VTableCtorCaller(FVTableHelper& Helper) \
 		{ \
-			return new (EC_InternalUseOnlyConstructor, (UObject*)GetTransientPackage(), NAME_None, RF_NeedLoad | RF_ClassDefaultObject | RF_TagGarbageTemp) TClass(Helper); \
+			return new (EC_InternalUseOnlyConstructor, GetTransientPackageAsObject(), NAME_None, RF_NeedLoad | RF_ClassDefaultObject | RF_TagGarbageTemp) TClass(Helper); \
 		}
 #else // WITH_RELOAD && !CHECK_PUREVIRTUALS
 	#define DEFINE_VTABLE_PTR_HELPER_CTOR_CALLER(TClass) \
@@ -1891,11 +1935,12 @@ public: \
 	DECLARE_CLASS(TClass, TSuperClass, TStaticFlags | CLASS_Intrinsic, CASTCLASS_None, TPackage, NO_API) \
 	static void StaticRegisterNatives##TClass() {} \
 	DECLARE_SERIALIZER(TClass) \
+	UE_DELETE_COPY_MOVE_CONSTRUCTORS(TClass) \
 	DEFINE_DEFAULT_OBJECT_INITIALIZER_CONSTRUCTOR_CALL(TClass) \
 	static void IntrinsicClassInit(UClass* Class); \
 	static UObject* __VTableCtorCaller(FVTableHelper& Helper) \
 	{ \
-		return new (EC_InternalUseOnlyConstructor, (UObject*)GetTransientPackage(), NAME_None, RF_NeedLoad | RF_ClassDefaultObject | RF_TagGarbageTemp) TClass(Helper); \
+		return new (EC_InternalUseOnlyConstructor, GetTransientPackageAsObject(), NAME_None, RF_NeedLoad | RF_ClassDefaultObject | RF_TagGarbageTemp) TClass(Helper); \
 	}
 
 #define DECLARE_CLASS_INTRINSIC(TClass,TSuperClass,TStaticFlags,TPackage) \
@@ -1904,6 +1949,7 @@ public: \
 #define DECLARE_CLASS_INTRINSIC_API(TClass,TSuperClass,TStaticFlags,TPackage, TRequiredAPI) \
 	DECLARE_CLASS(TClass,TSuperClass,TStaticFlags|CLASS_Intrinsic,CASTCLASS_None,TPackage,TRequiredAPI) \
 	RELAY_CONSTRUCTOR(TClass, TSuperClass) \
+	UE_DELETE_COPY_MOVE_CONSTRUCTORS(TClass) \
 	/** DO NOT USE. This constructor is for internal usage only for hot-reload purposes. */ \
 	TClass(FVTableHelper& Helper) : Super(Helper) {}; \
 	static void StaticRegisterNatives##TClass() {} \
@@ -1912,23 +1958,25 @@ public: \
 	static void IntrinsicClassInit(UClass* Class); \
 	static UObject* __VTableCtorCaller(FVTableHelper& Helper) \
 	{ \
-		return new (EC_InternalUseOnlyConstructor, (UObject*)GetTransientPackage(), NAME_None, RF_NeedLoad | RF_ClassDefaultObject | RF_TagGarbageTemp) TClass(Helper); \
+		return new (EC_InternalUseOnlyConstructor, GetTransientPackageAsObject(), NAME_None, RF_NeedLoad | RF_ClassDefaultObject | RF_TagGarbageTemp) TClass(Helper); \
 	}
 
 #define DECLARE_CASTED_CLASS_INTRINSIC_WITH_API_NO_CTOR( TClass, TSuperClass, TStaticFlags, TPackage, TStaticCastFlags, TRequiredAPI ) \
 	DECLARE_CLASS(TClass, TSuperClass, TStaticFlags | CLASS_Intrinsic, TStaticCastFlags, TPackage, TRequiredAPI) \
+	UE_DELETE_COPY_MOVE_CONSTRUCTORS(TClass) \
 	static void StaticRegisterNatives##TClass() {} \
 	DECLARE_SERIALIZER(TClass) \
 	DEFINE_DEFAULT_OBJECT_INITIALIZER_CONSTRUCTOR_CALL(TClass) \
 	static void IntrinsicClassInit(UClass* Class); \
 	static UObject* __VTableCtorCaller(FVTableHelper& Helper) \
 	{ \
-		return new (EC_InternalUseOnlyConstructor, (UObject*)GetTransientPackage(), NAME_None, RF_NeedLoad | RF_ClassDefaultObject | RF_TagGarbageTemp) TClass(Helper); \
+		return new (EC_InternalUseOnlyConstructor, GetTransientPackageAsObject(), NAME_None, RF_NeedLoad | RF_ClassDefaultObject | RF_TagGarbageTemp) TClass(Helper); \
 	}
 
 #define DECLARE_CASTED_CLASS_INTRINSIC_WITH_API( TClass, TSuperClass, TStaticFlags, TPackage, TStaticCastFlags, TRequiredAPI ) \
 	DECLARE_CLASS(TClass,TSuperClass,TStaticFlags|CLASS_Intrinsic,TStaticCastFlags,TPackage,TRequiredAPI ) \
 	RELAY_CONSTRUCTOR(TClass, TSuperClass) \
+	UE_DELETE_COPY_MOVE_CONSTRUCTORS(TClass) \
 	/** DO NOT USE. This constructor is for internal usage only for hot-reload purposes. */ \
 	TClass(FVTableHelper& Helper) : Super(Helper) {}; \
 	static void StaticRegisterNatives##TClass() {} \
@@ -1937,18 +1985,19 @@ public: \
 	static void IntrinsicClassInit(UClass* Class); \
 	static UObject* __VTableCtorCaller(FVTableHelper& Helper) \
 	{ \
-		return new (EC_InternalUseOnlyConstructor, (UObject*)GetTransientPackage(), NAME_None, RF_NeedLoad | RF_ClassDefaultObject | RF_TagGarbageTemp) TClass(Helper); \
+		return new (EC_InternalUseOnlyConstructor, GetTransientPackageAsObject(), NAME_None, RF_NeedLoad | RF_ClassDefaultObject | RF_TagGarbageTemp) TClass(Helper); \
 	}
 
 #define DECLARE_CASTED_CLASS_INTRINSIC_NO_CTOR_NO_VTABLE_CTOR( TClass, TSuperClass, TStaticFlags, TPackage, TStaticCastFlags, TRequiredAPI ) \
 	DECLARE_CLASS(TClass,TSuperClass,TStaticFlags|CLASS_Intrinsic,TStaticCastFlags,TPackage, TRequiredAPI ) \
+	UE_DELETE_COPY_MOVE_CONSTRUCTORS(TClass) \
 	static void StaticRegisterNatives##TClass() {} \
 	DECLARE_SERIALIZER(TClass) \
 	DEFINE_DEFAULT_OBJECT_INITIALIZER_CONSTRUCTOR_CALL(TClass) \
 	static void IntrinsicClassInit(UClass* Class); \
 	static UObject* __VTableCtorCaller(FVTableHelper& Helper) \
 	{ \
-		return new (EC_InternalUseOnlyConstructor, (UObject*)GetTransientPackage(), NAME_None, RF_NeedLoad | RF_ClassDefaultObject | RF_TagGarbageTemp) TClass(Helper); \
+		return new (EC_InternalUseOnlyConstructor, GetTransientPackageAsObject(), NAME_None, RF_NeedLoad | RF_ClassDefaultObject | RF_TagGarbageTemp) TClass(Helper); \
 	}
 
 #define DECLARE_CASTED_CLASS_INTRINSIC_NO_CTOR( TClass, TSuperClass, TStaticFlags, TPackage, TStaticCastFlags, TRequiredAPI ) \
@@ -2017,7 +2066,14 @@ public:
 #endif
 	// UObjectCppClassStaticFunctions: Extend this list of types with the type of your new static function.
 
-	FUObjectCppClassStaticFunctions(AddReferencedObjectsType InAddReferencedObjects
+	// Take a null ptr of the class for template type deduction, then this class can be declared a friend of generated classes to access their member function pointers
+	template<typename TClass>
+	explicit consteval FUObjectCppClassStaticFunctions(TClass* Null)
+	: UOBJECT_CPPCLASS_STATICFUNCTIONS_FORCLASS(TClass)
+	{
+	}
+
+	explicit constexpr FUObjectCppClassStaticFunctions(AddReferencedObjectsType InAddReferencedObjects
 #if WITH_EDITORONLY_DATA
 		, DeclareCustomVersionsType InDeclareCustomVersions
 		, AppendToClassSchemaType InAppendToClassSchema
@@ -2108,6 +2164,7 @@ private:
 
 // Implement the GetPrivateStaticClass and the registration info but do not auto register the class.  
 // This is no longer used by UnrealHeaderTool
+#if !UE_WITH_CONSTINIT_UOBJECT
 #define IMPLEMENT_CLASS_NO_AUTO_REGISTRATION(TClass) \
 	FClassRegistrationInfo Z_Registration_Info_UClass_##TClass; \
 	UClass* TClass::GetPrivateStaticClass() \
@@ -2134,14 +2191,21 @@ private:
 		} \
 		return Z_Registration_Info_UClass_##TClass.InnerSingleton; \
 	}
+#endif // !UE_WITH_CONSTINIT_UOBJECT
 
 // Register a class at startup time.
+#if !UE_WITH_CONSTINIT_UOBJECT
 #define IMPLEMENT_CLASS(TClass, TClassCrc) \
 	IMPLEMENT_CLASS_NO_AUTO_REGISTRATION(TClass) \
 	/* Do not change the AutoInitialize_ without changing LC_SymbolPatterns */ \
 	static FRegisterCompiledInInfo AutoInitialize_##TClass(&Z_Construct_UClass_##TClass, TClass::StaticClass, TClass::StaticPackage(), TEXT(#TClass), Z_Registration_Info_UClass_##TClass, CONSTRUCT_RELOAD_VERSION_INFO(FClassReloadVersionInfo, sizeof(TClass), TClassCrc));
+#endif // !UE_WITH_CONSTINIT_UCLASS
 
+#if UE_WITH_CONSTINIT_UOBJECT
+#define IMPLEMENT_INTRINSIC_CLASS(TClass, TRequiredAPI, TSuperClass, TSuperRequiredAPI, TPackage, InitCode) \
+	IMPLEMENT_INTRINSIC_CLASS_CONSTINIT(TClass, TRequiredAPI, TSuperClass, TSuperRequiredAPI, TPackage, InitCode)
 // Used for intrinsics, this sets up the boiler plate, plus an initialization singleton, which can create properties and GC tokens
+#else
 #define IMPLEMENT_INTRINSIC_CLASS(TClass, TRequiredAPI, TSuperClass, TSuperRequiredAPI, TPackage, InitCode) \
 	TRequiredAPI UClass* Z_Construct_UClass_##TClass(); \
 	extern FClassRegistrationInfo Z_Registration_Info_UClass_##TClass; \
@@ -2174,8 +2238,65 @@ private:
 	} \
 	IMPLEMENT_CLASS(TClass, 0)
 
+#endif
+
+#if UE_WITH_CONSTINIT_UOBJECT
+// CONSTINIT_UOBJECT_TODO: Should intrinsic classes inherit class flags here rather than waiting until Link?
+#define IMPLEMENT_INTRINSIC_CLASS_CONSTINIT(TClass, TRequiredAPI, TSuperClass, TSuperRequiredAPI, TPackage, InitCode) \
+	static constinit FCppClassTypeInfoStatic Z_StaticCppClassTypeInfo_##TClass = { \
+		TCppClassTypeTraits<TClass>::IsAbstract, \
+	}; \
+	constinit extern UPackage Z_ConstInit_UPackage__Script_##TPackage; \
+	constinit extern TNoDestroy<UClass> Z_ConstInit_UClass_UClass; \
+	constinit extern TNoDestroy<UClass> Z_ConstInit_UClass_##TSuperClass; \
+	constinit TNoDestroy<UClass> Z_ConstInit_UClass_##TClass{NoDestroyConstEval, \
+		UE::CodeGen::ConstInit::FObjectParams{ \
+			.Flags = RF_Public|RF_Transient|RF_MarkAsNative|RF_MarkAsRootSet, \
+			.Class = std::is_same_v<UClass, TClass> ? nullptr : &Z_ConstInit_UClass_UClass, \
+			/* Trim the U/A prefix which is still a single byte in UTF8 */ \
+			.NameUTF8 = &UTF8TEXT(UE_STRINGIZE(TClass))[1], \
+			.Outer = &Z_ConstInit_UPackage__Script_##TPackage, \
+		}, \
+		UE::CodeGen::ConstInit::FUFieldParams{}, \
+		UE::CodeGen::ConstInit::FStructParams{ \
+			.Super = &Z_ConstInit_UClass_##TSuperClass, \
+			.BaseChain = TIntrinsicClassBaseChain<TClass>::ToArrayView(), \
+			.PropertiesSize = sizeof(TClass), \
+			.MinAlignment = alignof(TClass), \
+		}, \
+		UE::CodeGen::ConstInit::FClassParams{ \
+			.ConfigName = TClass::StaticConfigName(), \
+			.ClassConstructor = InternalConstructor<TClass>, \
+			.ClassVTableHelperCtorCaller = InternalVTableHelperCtorCaller<TClass>, \
+			.CppClassStaticFunctions = UOBJECT_CPPCLASS_STATICFUNCTIONS_FORCLASS(TClass), \
+			.ClassFlags = TClass::StaticClassFlags, \
+			.ClassCastFlags = TClass::StaticAllClassCastFlags(), \
+			.CppClassTypeInfo = &Z_StaticCppClassTypeInfo_##TClass, \
+			.ClassWithin = UE::Private::GetConstInitClass<TClass::WithinClass>(), \
+		}, \
+	}; \
+	struct Z_Construct_UClass_##TClass##_Statics { \
+		static void Construct() \
+		{ \
+			UClass* SuperClass = TSuperClass::StaticClass(); \
+			UClass* Class = TClass::StaticClass(); \
+			InitCode; \
+		} \
+	}; \
+	static FRegisterCompiledInObjects Z_Register_UClass_##TClass{ &Z_ConstInit_UClass_##TClass, &Z_Construct_UClass_##TClass##_Statics::Construct }; \
+	TRequiredAPI UClass* TClass::GetPrivateStaticClass() \
+	{ \
+		return &Z_ConstInit_UClass_##TClass; \
+	}
+#endif // UE_WITH_CONSTINIT_UOBJECT
+
+#if UE_WITH_CONSTINIT_UOBJECT
 #define IMPLEMENT_CORE_INTRINSIC_CLASS(TClass, TSuperClass, InitCode) \
-	IMPLEMENT_INTRINSIC_CLASS(TClass, COREUOBJECT_API, TSuperClass, COREUOBJECT_API, "/Script/CoreUObject" ,InitCode)
+	IMPLEMENT_INTRINSIC_CLASS_CONSTINIT(TClass, COREUOBJECT_API, TSuperClass, COREUOBJECT_API, CoreUObject, InitCode)
+#else
+#define IMPLEMENT_CORE_INTRINSIC_CLASS(TClass, TSuperClass, InitCode) \
+	IMPLEMENT_INTRINSIC_CLASS(TClass, COREUOBJECT_API, TSuperClass, COREUOBJECT_API, CoreUObject, InitCode)
+#endif
 
 /** Options to the UObject::Rename() function, bit flag */
 typedef uint32 ERenameFlags;

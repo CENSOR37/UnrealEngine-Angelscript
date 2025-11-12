@@ -29,6 +29,8 @@
 #include "WorldPartition/WorldPartition.h"
 #include "WorldPartition/WorldPartitionHelpers.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(PCGLevelToAsset)
+
 extern PCG_API TAutoConsoleVariable<bool> CVarPCGEnablePointArrayData;
 
 void UPCGLevelToAsset::CreateOrUpdatePCGAssets(const TArray<FAssetData>& WorldAssets, const FPCGAssetExporterParameters& InParameters, TSubclassOf<UPCGLevelToAsset> ExporterSubclass)
@@ -65,6 +67,12 @@ UPackage* UPCGLevelToAsset::CreateOrUpdatePCGAsset(UWorld* World, const FPCGAsse
 {
 	if (!World)
 	{
+		return nullptr;
+	}
+
+	if (ULevelStreaming::FindStreamingLevel(World->PersistentLevel) != nullptr)
+	{
+		UE_LOG(LogPCGEditor, Error, TEXT("Unable to create asset from sub-level. If level is currently loaded as a sub-level, unload it first and try exporting again."));
 		return nullptr;
 	}
 
@@ -479,10 +487,10 @@ bool UPCGLevelToAsset::BP_ExportWorld_Implementation(UWorld* World, const FStrin
 
 			if (!MeshMaterials.IsEmpty())
 			{
-				// Avoid references to transient materials, in this case we reference the first non transient parent
+				// Avoid references to materials that are not public assets to avoid invalid references, in this case we reference the first parent asset we find.
 				UMaterialInterface* Material = MeshMaterials[0];
 				UMaterialInstance* MaterialInstance = Cast<UMaterialInstance>(Material);
-				while (MaterialInstance && MaterialInstance->GetPackage() == GetTransientPackage())
+				while (MaterialInstance && !MaterialInstance->IsAsset())
 				{
 					Material = MaterialInstance->Parent;
 					MaterialInstance = Cast<UMaterialInstance>(Material);
@@ -568,6 +576,12 @@ bool UPCGLevelToAsset::BP_ExportWorld_Implementation(UWorld* World, const FStrin
 void UPCGLevelToAsset::SetWorld(UWorld* World)
 {
 	WorldToExport = World;
+}
+
+bool UPCGLevelToAsset::SetWorldObject(UObject* WorldObject)
+{
+	WorldToExport = Cast<UWorld>(WorldObject);
+	return WorldToExport != nullptr;
 }
 
 UWorld* UPCGLevelToAsset::GetWorld() const

@@ -6,6 +6,7 @@
 #include "ChaosModularVehicle/ModularVehicleSimulationCU.h"
 #include "ChaosModularVehicle/ModuleInputTokenStore.h"
 #include "PBDRigidsSolver.h"
+#include "ChaosModularVehicle/ModularVehicleBaseComponent.h"
 #include "ChaosModularVehicle/ModuleInputTokenStore.h"
 #include "GeometryCollection/GeometryCollectionParticlesData.h"
 #include "PhysicsProxy/GeometryCollectionPhysicsProxy.h"
@@ -13,6 +14,8 @@
 #include "SimModule/ModuleFactoryRegister.h"
 #include "Net/Core/NetBitArray.h"
 #include "Net/Iris/ReplicationSystem/StructNetTokenDataStoreHelper.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(ChaosSimModuleManagerAsyncCallback)
 
 FSimModuleDebugParams GSimModuleDebugParams;
 
@@ -189,13 +192,16 @@ TUniquePtr<FModularVehicleAsyncOutput> FModularVehicleAsyncInput::Simulate(UWorl
 		return Output;
 	}
 
-	if (Vehicle && Vehicle->VehicleSimulationPT)
+	if (Vehicle)
 	{
-		// FILL OUTPUT DATA HERE THAT WILL GET PASSED BACK TO THE GAME THREAD
-		Vehicle->VehicleSimulationPT->Simulate(World, DeltaSeconds, *this, *Output.Get(), Proxy);
+		if (FModularVehicleSimulation* Sim = Vehicle->VehicleSimulationPT.Get())
+		{
+			// FILL OUTPUT DATA HERE THAT WILL GET PASSED BACK TO THE GAME THREAD
+			Sim->Simulate(World, DeltaSeconds, *this, *Output.Get(), Proxy);
 
-		FModularVehicleAsyncOutput& OutputData = *Output.Get();
-		Vehicle->VehicleSimulationPT->FillOutputState(OutputData);
+			FModularVehicleAsyncOutput& OutputData = *Output.Get();
+			Sim->FillOutputState(OutputData);
+		}
 	}
 
 
@@ -260,6 +266,12 @@ void FModularVehicleAsyncInput::ProcessInputs()
 
 bool FNetworkModularVehicleInputs::NetSerialize(FArchive& Ar, class UPackageMap* Map, bool& bOutSuccess)
 {
+	EModuleInputQuantizationType InputQuantizationType = EModuleInputQuantizationType::Default_16Bits;
+	if (const UModularVehicleBaseComponent* ModularVehicleBaseComponent = Cast<UModularVehicleBaseComponent>(ImplementationComponent.Get()))
+	{
+		InputQuantizationType = ModularVehicleBaseComponent->InputQuantizationType;	
+	}
+
 	FNetworkPhysicsData::SerializeFrames(Ar);
 
 	Ar.SerializeBits(&VehicleInputs.Reverse, 1);
@@ -295,20 +307,20 @@ bool FNetworkModularVehicleInputs::NetSerialize(FArchive& Ar, class UPackageMap*
 			InputValues[I].SetApplyInputDecay(InputStateData.DecayValues[I]);
 			if (PreviousInputValues.Num() == InputValues.Num())
 			{
-				InputValues[I].DeltaNetSerialize(Ar, Map, bOutSuccess, PreviousInputValues[I]);
+				InputValues[I].DeltaNetSerialize(Ar, Map, bOutSuccess, PreviousInputValues[I], InputQuantizationType);
 			}
 			else
 			{
 				bOutSuccess = false;
 				//Fail case.
-				InputValues[I].DeltaNetSerialize(Ar, Map, bOutSuccess, InputValues[I]);
+				InputValues[I].DeltaNetSerialize(Ar, Map, bOutSuccess, InputValues[I], InputQuantizationType);
 			}
 		
 		}
 	}
 	else
 	{
-		VehicleInputs.Container.Serialize(Ar, Map, bOutSuccess);
+		VehicleInputs.Container.Serialize(Ar, Map, bOutSuccess, InputQuantizationType);
 	}
 	
 	return bOutSuccess;
@@ -363,6 +375,28 @@ void FNetworkModularVehicleInputs::MergeData(const FNetworkPhysicsData& FromData
 void FNetworkModularVehicleInputs::DecayData(float DecayAmount)
 {
 	VehicleInputs.Container.Decay(DecayAmount);
+}
+
+uint64 FNetworkModularVehicleStateNetTokenData::GetUniqueKey() const
+{
+	uint64 HashOfHashes = GetTypeHash(Hashes);
+	uint64 HashOfIndexes = GetTypeHash(Indexes);
+	uint64 HashOfShouldSerialize = GetTypeHash(ModuleShouldSerialize);
+	return (HashOfHashes<<32) ^ HashOfIndexes ^ HashOfShouldSerialize;
+}
+
+void FNetworkModularVehicleStateNetTokenData::Init(const Chaos::FModuleNetDataArray& ModuleData)
+{
+	Hashes.Reset(ModuleData.Num());
+	Indexes.Reset(ModuleData.Num());
+	ModuleShouldSerialize.Reset(ModuleData.Num());
+	for (int32 Idx = 0; Idx < ModuleData.Num(); Idx++)
+	{
+		uint32 Hash = Chaos::FModuleFactoryRegister::GetModuleHash(ModuleData[Idx]->GetSimType());
+		Hashes.Add(Hash);
+		Indexes.Add(ModuleData[Idx]->SimArrayIndex);
+		ModuleShouldSerialize.Add(!ModuleData[Idx]->IsDefaultState());
+	}
 }
 
 bool FNetworkModularVehicleStates::NetSerialize(FArchive& Ar, class UPackageMap* Map, bool& bOutSuccess)

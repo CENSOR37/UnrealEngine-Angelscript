@@ -25,10 +25,10 @@
 #include "Framework/MultiBox/MultiBoxBuilder.h"
 #include "Widgets/Colors/SColorPicker.h"
 #include "SequencerOutlinerItemDragDropOp.h"
-
 #include "MovieScene.h"
 #include "MovieSceneBinding.h"
 #include "MovieSceneFolder.h"
+#include "Decorations/MovieSceneMuteSoloDecoration.h"
 
 #include "DragAndDrop/ActorDragDropOp.h"
 #include "ScopedTransaction.h"
@@ -296,14 +296,21 @@ bool FFolderModel::CanDrag() const
 
 void FFolderModel::BuildContextMenu(FMenuBuilder& MenuBuilder)
 {
-	TSharedPtr<FSequencer> Sequencer = StaticCastSharedPtr<FSequencer>(GetEditor()->GetSequencer());
-
-	MenuBuilder.BeginSection("ObjectBindings");
-	Sequencer->BuildAddObjectBindingsMenu(MenuBuilder);
+	const TSharedPtr<FSequencer> Sequencer = StaticCastSharedPtr<FSequencer>(GetEditor()->GetSequencer());
+	const bool bIsReadOnly = Sequencer->GetRootMovieSceneSequence()->GetMovieScene()->IsReadOnly();
+	
+	MenuBuilder.BeginSection("ObjectBindings"); // Create the section to allow extension
+	if (!bIsReadOnly)
+	{
+		Sequencer->BuildAddObjectBindingsMenu(MenuBuilder);
+	}
 	MenuBuilder.EndSection();
 
-	MenuBuilder.BeginSection("AddTracks");
-	Sequencer->BuildAddTrackMenu(MenuBuilder);
+	MenuBuilder.BeginSection("AddTracks"); // Create the section to allow extension
+	if (!bIsReadOnly)
+	{
+		Sequencer->BuildAddTrackMenu(MenuBuilder);
+	}
 	MenuBuilder.EndSection();
 
 	FOutlinerItemModel::BuildContextMenu(MenuBuilder);
@@ -817,6 +824,72 @@ void FFolderModel::Delete()
 	{
 		MovieScene->Modify();
 		MovieScene->RemoveRootFolder(GetFolder());
+	}
+}
+
+bool FFolderModel::IsMuted() const
+{
+	UMovieSceneFolder* Folder = WeakFolder.Get();
+	if (!Folder)
+	{
+		return false;
+	}
+
+	if (UMovieSceneMuteSoloDecoration* MuteSoloDecoration = Folder->FindDecoration<UMovieSceneMuteSoloDecoration>())
+	{
+		return MuteSoloDecoration->IsMuted();
+	}
+
+	return false;
+}
+
+void FFolderModel::SetIsMuted(bool bIsMuted)
+{
+	UMovieSceneFolder* Folder = WeakFolder.Get();
+	if (!Folder)
+	{
+		return;
+	}
+
+	const bool bAlwaysMarkDirty = false;
+	Folder->Modify(bAlwaysMarkDirty);
+
+	if (UMovieSceneMuteSoloDecoration* MuteSoloDecoration = Folder->GetOrCreateDecoration<UMovieSceneMuteSoloDecoration>())
+	{
+		MuteSoloDecoration->SetMuted(bIsMuted);
+	}
+}
+
+bool FFolderModel::IsSolo() const
+{
+	UMovieSceneFolder* Folder = WeakFolder.Get();
+	if (!Folder)
+	{
+		return false;
+	}
+
+	if (UMovieSceneMuteSoloDecoration* MuteSoloDecoration = Folder->FindDecoration<UMovieSceneMuteSoloDecoration>())
+	{
+		return MuteSoloDecoration->IsSoloed();
+	}
+
+	return false; 
+}
+
+void FFolderModel::SetIsSoloed(bool bIsSoloed)
+{
+	UMovieSceneFolder* Folder = WeakFolder.Get();
+	if (!Folder)
+	{
+		return;
+	}
+
+	const bool bAlwaysMarkDirty = false;
+	Folder->Modify(bAlwaysMarkDirty);
+
+	if (UMovieSceneMuteSoloDecoration* MuteSoloDecoration = Folder->GetOrCreateDecoration<UMovieSceneMuteSoloDecoration>())
+	{
+		MuteSoloDecoration->SetSoloed(bIsSoloed);
 	}
 }
 

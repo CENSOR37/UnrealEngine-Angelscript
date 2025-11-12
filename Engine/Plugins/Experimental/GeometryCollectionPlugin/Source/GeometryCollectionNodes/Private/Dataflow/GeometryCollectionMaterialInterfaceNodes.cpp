@@ -11,6 +11,8 @@
 #include "Materials/MaterialInstanceConstant.h"
 #include "Engine/Texture2D.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(GeometryCollectionMaterialInterfaceNodes)
+
 namespace UE::Dataflow
 {
 	void RegisterGeometryCollectionMaterialInterfaceNodes()
@@ -303,7 +305,7 @@ void FAssignMaterialInterfaceToCollectionDataflowNode::Evaluate(UE::Dataflow::FC
 		if (!IsConnected(&FaceSelection))
 		{
 			// if not connected select all faces
-			InFaceSelection.Initialize(NumFaces, true);
+			InFaceSelection.InitializeFromCollection(InCollection, true);
 		}
 
 		static const FName MaterialIdAttributeName = "MaterialID";

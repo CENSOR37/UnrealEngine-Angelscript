@@ -45,7 +45,7 @@ struct FSupportedAreaData
 	UPROPERTY(transient)
 	TObjectPtr<const UClass> AreaClass;
 
-	NAVIGATIONSYSTEM_API FSupportedAreaData(TSubclassOf<UNavArea> NavAreaClass = NULL, int32 InAreaID = INDEX_NONE);
+	NAVIGATIONSYSTEM_API FSupportedAreaData(TSubclassOf<UNavArea> NavAreaClass = {}, int32 InAreaID = INDEX_NONE);
 };
 
 struct FNavPathRecalculationRequest
@@ -68,11 +68,11 @@ struct FPathFindingResult
 	FPathFindingResult(ENavigationQueryResult::Type InResult = ENavigationQueryResult::Invalid) : Result(InResult)
 	{ }
 
-	FORCEINLINE bool IsSuccessful() const
+	inline bool IsSuccessful() const
 	{
 		return Result == ENavigationQueryResult::Success;
 	}
-	FORCEINLINE bool IsPartial() const;
+	inline bool IsPartial() const;
 };
 
 struct FNavigationRaycastAdditionalResults
@@ -97,23 +97,23 @@ struct FNavigationPath : public TSharedFromThis<FNavigationPath, ESPMode::Thread
 	FNavigationPath& operator=(const FNavigationPath& Other) = default;
 	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
-	FORCEINLINE bool IsValid() const
+	inline bool IsValid() const
 	{
 		return bIsReady && PathPoints.Num() > 1 && bUpToDate;
 	}
-	FORCEINLINE bool IsUpToDate() const
+	inline bool IsUpToDate() const
 	{
 		return bUpToDate;
 	}
-	FORCEINLINE bool IsReady() const
+	inline bool IsReady() const
 	{
 		return bIsReady;
 	}
-	FORCEINLINE bool IsPartial() const
+	inline bool IsPartial() const
 	{
 		return bIsPartial;
 	}
-	FORCEINLINE bool DidSearchReachedLimit() const
+	inline bool DidSearchReachedLimit() const
 	{
 		return bReachedSearchLimit;
 	}
@@ -131,74 +131,74 @@ struct FNavigationPath : public TSharedFromThis<FNavigationPath, ESPMode::Thread
 	{
 		return bErrorEndLocationNonNavigable;
 	}
-	FORCEINLINE bool IsWaitingForRepath() const
+	inline bool IsWaitingForRepath() const
 	{
 		return bWaitingForRepath;
 	}
-	FORCEINLINE void SetManualRepathWaiting(const bool bInWaitingForRepath)
+	inline void SetManualRepathWaiting(const bool bInWaitingForRepath)
 	{
 		bWaitingForRepath = bInWaitingForRepath;
 	}
-	FORCEINLINE bool ShouldUpdateStartPointOnRepath() const
+	inline bool ShouldUpdateStartPointOnRepath() const
 	{
 		return bUpdateStartPointOnRepath;
 	}
-	FORCEINLINE bool ShouldUpdateEndPointOnRepath() const
+	inline bool ShouldUpdateEndPointOnRepath() const
 	{
 		return bUpdateEndPointOnRepath;
 	}
-	FORCEINLINE FVector GetDestinationLocation() const
+	inline FVector GetDestinationLocation() const
 	{
 		return IsValid() ? PathPoints.Last().Location : INVALID_NAVEXTENT;
 	}
-	FORCEINLINE FPathObserverDelegate& GetObserver()
+	inline FPathObserverDelegate& GetObserver()
 	{
 		return ObserverDelegate;
 	}
-	FORCEINLINE FDelegateHandle AddObserver(FPathObserverDelegate::FDelegate NewObserver)
+	inline FDelegateHandle AddObserver(FPathObserverDelegate::FDelegate NewObserver)
 	{
 		return ObserverDelegate.Add(NewObserver);
 	}
-	FORCEINLINE void RemoveObserver(FDelegateHandle HandleOfObserverToRemove)
+	inline void RemoveObserver(FDelegateHandle HandleOfObserverToRemove)
 	{
 		ObserverDelegate.Remove(HandleOfObserverToRemove);
 	}
 
-	FORCEINLINE void MarkReady()
+	inline void MarkReady()
 	{
 		bIsReady = true;
 	}
 
-	NAVIGATIONSYSTEM_API FORCEINLINE void SetNavigationDataUsed(const ANavigationData* const NewData);
+	inline void SetNavigationDataUsed(const ANavigationData* const NewData);
 
-	FORCEINLINE ANavigationData* GetNavigationDataUsed() const
+	inline ANavigationData* GetNavigationDataUsed() const
 	{
 		return NavigationDataUsed.Get();
 	}
-	FORCEINLINE void SetQuerier(const UObject* InQuerier)
+	inline void SetQuerier(const UObject* InQuerier)
 	{
 		PathFindingQueryData.Owner = InQuerier;
 	}
-	FORCEINLINE const UObject* GetQuerier() const
+	inline const UObject* GetQuerier() const
 	{
 		return PathFindingQueryData.Owner.Get();
 	}
-	FORCEINLINE void SetQueryData(const FPathFindingQueryData& QueryData)
+	inline void SetQueryData(const FPathFindingQueryData& QueryData)
 	{
 		PathFindingQueryData = QueryData;
 	}
-	FORCEINLINE FPathFindingQueryData GetQueryData() const
+	inline FPathFindingQueryData GetQueryData() const
 	{
 		// return copy of query data
 		return PathFindingQueryData;
 	}
 
 	//FORCEINLINE void SetObserver(const FPathObserverDelegate& Observer) { ObserverDelegate = Observer; }
-	FORCEINLINE void SetIsPartial(const bool bPartial)
+	inline void SetIsPartial(const bool bPartial)
 	{
 		bIsPartial = bPartial;
 	}
-	FORCEINLINE void SetSearchReachedLimit(const bool bLimited)
+	inline void SetSearchReachedLimit(const bool bLimited)
 	{
 		bReachedSearchLimit = bLimited;
 	}
@@ -210,16 +210,16 @@ struct FNavigationPath : public TSharedFromThis<FNavigationPath, ESPMode::Thread
 	{
 		bErrorEndLocationNonNavigable = bErrorNonNavigable;
 	}
-	FORCEINLINE void SetFilter(FSharedConstNavQueryFilter InFilter)
+	inline void SetFilter(FSharedConstNavQueryFilter InFilter)
 	{
 		PathFindingQueryData.QueryFilter = InFilter;
 		Filter = InFilter;
 	}
-	FORCEINLINE FSharedConstNavQueryFilter GetFilter() const
+	inline FSharedConstNavQueryFilter GetFilter() const
 	{
 		return PathFindingQueryData.QueryFilter;
 	}
-	FORCEINLINE AActor* GetBaseActor() const
+	inline AActor* GetBaseActor() const
 	{
 		return Base.Get();
 	}
@@ -233,7 +233,7 @@ struct FNavigationPath : public TSharedFromThis<FNavigationPath, ESPMode::Thread
 		return PathPoints.Num() > 0 ? PathPoints.Last().Location : FNavigationSystem::InvalidLocation;
 	}
 
-	FORCEINLINE void DoneUpdating(ENavPathUpdateType::Type UpdateType)
+	inline void DoneUpdating(ENavPathUpdateType::Type UpdateType)
 	{
 		static const ENavPathEvent::Type PathUpdateTypeToPathEvent[] = {
 			ENavPathEvent::UpdatedDueToGoalMoved // GoalMoved,
@@ -254,8 +254,8 @@ struct FNavigationPath : public TSharedFromThis<FNavigationPath, ESPMode::Thread
 		ObserverDelegate.Broadcast(this, PathUpdateTypeToPathEvent[uint8(UpdateType)]);
 	}
 
-	FORCEINLINE double GetTimeStamp() const { return LastUpdateTimeStamp; }
-	FORCEINLINE void SetTimeStamp(double TimeStamp) { LastUpdateTimeStamp = TimeStamp; }
+	inline double GetTimeStamp() const { return LastUpdateTimeStamp; }
+	inline void SetTimeStamp(double TimeStamp) { LastUpdateTimeStamp = TimeStamp; }
 
 	NAVIGATIONSYSTEM_API void Invalidate();
 	NAVIGATIONSYSTEM_API void RePathFailed();
@@ -263,6 +263,9 @@ struct FNavigationPath : public TSharedFromThis<FNavigationPath, ESPMode::Thread
 	/** Resets all variables describing generated path before attempting new pathfinding call. 
 	  * This function will NOT reset setup variables like goal actor, filter, observer, etc */
 	NAVIGATIONSYSTEM_API virtual void ResetForRepath();
+
+	/** Remove points that are at the same location. */
+	NAVIGATIONSYSTEM_API void RemoveOverlappingPoints(const FVector& Tolerance);
 
 	NAVIGATIONSYSTEM_API virtual void DebugDraw(const ANavigationData* NavData, const FColor PathColor, class UCanvas* Canvas, const bool bPersistent, const float LifeTime, const uint32 NextPathPointIndex = 0) const;
 	
@@ -295,7 +298,7 @@ struct FNavigationPath : public TSharedFromThis<FNavigationPath, ESPMode::Thread
 		return 0.;
 	}
 
-	FORCEINLINE FVector::FReal GetCost() const
+	inline FVector::FReal GetCost() const
 	{
 		return GetCostFromIndex(0);
 	}
@@ -303,7 +306,7 @@ struct FNavigationPath : public TSharedFromThis<FNavigationPath, ESPMode::Thread
 	/** calculates total length of segments from NextPathPoint to the end of path, plus distance from CurrentPosition to NextPathPoint */
 	NAVIGATIONSYSTEM_API virtual FVector::FReal GetLengthFromPosition(FVector SegmentStart, uint32 NextPathPointIndex) const;
 
-	FORCEINLINE FVector::FReal GetLength() const
+	inline FVector::FReal GetLength() const
 	{
 		return PathPoints.Num() ? GetLengthFromPosition(PathPoints[0].Location, 1) : 0.0f;
 	}
@@ -319,11 +322,11 @@ struct FNavigationPath : public TSharedFromThis<FNavigationPath, ESPMode::Thread
 		return false;
 	}
 
-	FORCEINLINE const TArray<FNavPathPoint>& GetPathPoints() const
+	inline const TArray<FNavPathPoint>& GetPathPoints() const
 	{
 		return PathPoints;
 	}
-	FORCEINLINE TArray<FNavPathPoint>& GetPathPoints()
+	inline TArray<FNavPathPoint>& GetPathPoints()
 	{
 		return PathPoints;
 	}
@@ -351,13 +354,13 @@ public:
 
 	/** type safe casts */
 	template<typename PathClass>
-	FORCEINLINE const PathClass* CastPath() const
+	inline const PathClass* CastPath() const
 	{
 		return PathType.IsA(PathClass::Type) ? static_cast<const PathClass*>(this) : NULL;
 	}
 
 	template<typename PathClass>
-	FORCEINLINE PathClass* CastPath()
+	inline PathClass* CastPath()
 	{
 		return PathType.IsA(PathClass::Type) ? static_cast<PathClass*>(this) : NULL;
 	}
@@ -621,11 +624,11 @@ private:
 public:
 	NAVIGATIONSYSTEM_API virtual void CleanUpAndMarkPendingKill();
 
-	FORCEINLINE bool IsRegistered() const { return bRegistered; }
+	inline bool IsRegistered() const { return bRegistered; }
 	NAVIGATIONSYSTEM_API virtual void OnRegistered();
 	NAVIGATIONSYSTEM_API void OnUnregistered();
 	
-	FORCEINLINE uint16 GetNavDataUniqueID() const { return NavDataUniqueID; }
+	inline uint16 GetNavDataUniqueID() const { return NavDataUniqueID; }
 
 	NAVIGATIONSYSTEM_API virtual void TickActor(float DeltaTime, enum ELevelTick TickType, FActorTickFunction& ThisTickFunction) override;
 
@@ -649,8 +652,8 @@ public:
 	// Generation & data access                                                      
 	//----------------------------------------------------------------------//
 public:
-	FORCEINLINE const FNavDataConfig& GetConfig() const { return NavDataConfig; }
-	FORCEINLINE ERuntimeGenerationType GetRuntimeGenerationMode() const { return RuntimeGeneration; }
+	inline const FNavDataConfig& GetConfig() const { return NavDataConfig; }
+	inline ERuntimeGenerationType GetRuntimeGenerationMode() const { return RuntimeGeneration; }
 	/** Populates NavDataConfig and sets NavAgentProperties with the Src config
 	 *  Should be used when initially configuring the navdata and not when updating
 	 *  values used in NavDataConfig */
@@ -772,7 +775,7 @@ protected:
 
 public:
 	/** Returns bounding box for the navmesh. */
-	NAVIGATIONSYSTEM_API virtual FBox GetBounds() const PURE_VIRTUAL(ANavigationData::GetBounds,return FBox(););
+	virtual FBox GetBounds() const PURE_VIRTUAL(ANavigationData::GetBounds,return FBox(););
 	
 	/** Returns list of navigable bounds. */
 	NAVIGATIONSYSTEM_API TArray<FBox> GetNavigableBounds() const;
@@ -785,7 +788,7 @@ public:
 	//----------------------------------------------------------------------//
 	NAVIGATIONSYSTEM_API void DrawDebugPath(FNavigationPath* Path, const FColor PathColor = FColor::White, class UCanvas* Canvas = nullptr, const bool bPersistent = true, const float LifeTime = -1.f, const uint32 NextPathPointIndex = 0) const;
 
-	FORCEINLINE bool IsDrawingEnabled() const { return bEnableDrawing; }
+	inline bool IsDrawingEnabled() const { return bEnableDrawing; }
 
 	/** @return Total mem counted, including super calls. */
 	NAVIGATIONSYSTEM_API virtual uint32 LogMemUsed() const;
@@ -803,9 +806,9 @@ public:
 	//----------------------------------------------------------------------//
 	// Querying                                                                
 	//----------------------------------------------------------------------//
-	FORCEINLINE FSharedConstNavQueryFilter GetDefaultQueryFilter() const { return DefaultQueryFilter; }
-	FORCEINLINE const class INavigationQueryFilterInterface* GetDefaultQueryFilterImpl() const { return DefaultQueryFilter->GetImplementation(); }	
-	FORCEINLINE FVector GetDefaultQueryExtent() const { return NavDataConfig.DefaultQueryExtent; }
+	inline FSharedConstNavQueryFilter GetDefaultQueryFilter() const { return DefaultQueryFilter; }
+	inline const class INavigationQueryFilterInterface* GetDefaultQueryFilterImpl() const { return DefaultQueryFilter->GetImplementation(); }	
+	inline FVector GetDefaultQueryExtent() const { return NavDataConfig.DefaultQueryExtent; }
 
 	/** 
 	 *	Synchronously looks for a path from @StartLocation to @EndLocation for agent with properties @AgentProperties. NavMesh actor appropriate for specified 
@@ -815,7 +818,7 @@ public:
 	 *
 	 *	@note don't make this function virtual! Look at implementation details and its comments for more info.
 	 */
-	FORCEINLINE FPathFindingResult FindPath(const FNavAgentProperties& AgentProperties, const FPathFindingQuery& Query) const
+	inline FPathFindingResult FindPath(const FNavAgentProperties& AgentProperties, const FPathFindingQuery& Query) const
 	{
 		check(FindPathImplementation);
 		// this awkward implementation avoids virtual call overhead - it's possible this function will be called a lot
@@ -830,7 +833,7 @@ public:
 	 *
 	 *	@note don't make this function virtual! Look at implementation details and its comments for more info.
 	 */
-	FORCEINLINE FPathFindingResult FindHierarchicalPath(const FNavAgentProperties& AgentProperties, const FPathFindingQuery& Query) const
+	inline FPathFindingResult FindHierarchicalPath(const FNavAgentProperties& AgentProperties, const FPathFindingQuery& Query) const
 	{
 		check(FindHierarchicalPathImplementation);
 		// this awkward implementation avoids virtual call overhead - it's possible this function will be called a lot
@@ -844,7 +847,7 @@ public:
 	 *
 	 *	@note don't make this function virtual! Look at implementation details and its comments for more info.
 	 */
-	FORCEINLINE bool TestPath(const FNavAgentProperties& AgentProperties, const FPathFindingQuery& Query, int32* NumVisitedNodes) const
+	inline bool TestPath(const FNavAgentProperties& AgentProperties, const FPathFindingQuery& Query, int32* NumVisitedNodes) const
 	{
 		check(TestPathImplementation);
 		// this awkward implementation avoids virtual call overhead - it's possible this function will be called a lot
@@ -858,7 +861,7 @@ public:
 	 *
 	 *	@note don't make this function virtual! Look at implementation details and its comments for more info.
 	 */
-	FORCEINLINE bool TestHierarchicalPath(const FNavAgentProperties& AgentProperties, const FPathFindingQuery& Query, int32* NumVisitedNodes) const
+	inline bool TestHierarchicalPath(const FNavAgentProperties& AgentProperties, const FPathFindingQuery& Query, int32* NumVisitedNodes) const
 	{
 		check(TestHierarchicalPathImplementation);
 		// this awkward implementation avoids virtual call overhead - it's possible this function will be called a lot
@@ -872,7 +875,7 @@ public:
 	 *
 	 *	@note don't make this function virtual! Look at implementation details and its comments for more info.
 	 */
-	FORCEINLINE bool Raycast(const FVector& RayStart, const FVector& RayEnd, FVector& HitLocation, FSharedConstNavQueryFilter QueryFilter, const UObject* Querier = NULL) const
+	inline bool Raycast(const FVector& RayStart, const FVector& RayEnd, FVector& HitLocation, FSharedConstNavQueryFilter QueryFilter, const UObject* Querier = NULL) const
 	{
 		return Raycast(RayStart, RayEnd, HitLocation, nullptr/*AdditionalResults*/, QueryFilter, Querier);
 	}
@@ -885,7 +888,7 @@ public:
 	 *
 	 *	@note don't make this function virtual! Look at implementation details and its comments for more info.
 	 */
-	FORCEINLINE bool Raycast(const FVector& RayStart, const FVector& RayEnd, FVector& HitLocation, FNavigationRaycastAdditionalResults* AdditionalResults, FSharedConstNavQueryFilter QueryFilter, const UObject* Querier = NULL) const
+	inline bool Raycast(const FVector& RayStart, const FVector& RayEnd, FVector& HitLocation, FNavigationRaycastAdditionalResults* AdditionalResults, FSharedConstNavQueryFilter QueryFilter, const UObject* Querier = NULL) const
 	{
 		check(RaycastImplementationWithAdditionalResults);
 		// this awkward implementation avoids virtual call overhead - it's possible this function will be called a lot
@@ -893,13 +896,13 @@ public:
 	}
 
 	/** Raycasts batched for efficiency */
-	NAVIGATIONSYSTEM_API virtual void BatchRaycast(TArray<FNavigationRaycastWork>& Workload, FSharedConstNavQueryFilter QueryFilter, const UObject* Querier = NULL) const PURE_VIRTUAL(ANavigationData::BatchRaycast, );
+	virtual void BatchRaycast(TArray<FNavigationRaycastWork>& Workload, FSharedConstNavQueryFilter QueryFilter, const UObject* Querier = NULL) const PURE_VIRTUAL(ANavigationData::BatchRaycast, );
 
 	/**	Tries to move current nav location towards target constrained to navigable area. Faster than ProjectPointToNavmesh.
 	 *	@param OutLocation if successful this variable will be filed with result
 	 *	@return true if successful, false otherwise
 	 */
-	NAVIGATIONSYSTEM_API virtual bool FindMoveAlongSurface(const FNavLocation& StartLocation, const FVector& TargetPosition, FNavLocation& OutLocation, FSharedConstNavQueryFilter Filter = NULL, const UObject* Querier = NULL) const PURE_VIRTUAL(ANavigationData::FindMoveAlongSurface, return false;);
+	virtual bool FindMoveAlongSurface(const FNavLocation& StartLocation, const FVector& TargetPosition, FNavLocation& OutLocation, FSharedConstNavQueryFilter Filter = NULL, const UObject* Querier = NULL) const PURE_VIRTUAL(ANavigationData::FindMoveAlongSurface, return false;);
 
 	/**	Returns the navmesh edges that touch the convex polygon. The edges are not clipped by the polygon. 
 	 *	@param StartLocation a location on the navmesh where to start searching.
@@ -908,7 +911,7 @@ public:
 	 *	@param Filter Nav filter to use, or if nullptr, default filter is used. 
 	 *	@return true if successful, false otherwise
 	 */
-	NAVIGATIONSYSTEM_API virtual bool FindOverlappingEdges(const FNavLocation& StartLocation, TConstArrayView<FVector> ConvexPolygon, TArray<FVector>& OutEdges, FSharedConstNavQueryFilter Filter = NULL, const UObject* Querier = NULL) const PURE_VIRTUAL(ANavigationData::FindOverlappingEdges, return false;);
+	virtual bool FindOverlappingEdges(const FNavLocation& StartLocation, TConstArrayView<FVector> ConvexPolygon, TArray<FVector>& OutEdges, FSharedConstNavQueryFilter Filter = NULL, const UObject* Querier = NULL) const PURE_VIRTUAL(ANavigationData::FindOverlappingEdges, return false;);
 	
 	/**	Searches navmesh edges between the two path points, search up to the convex polygon described in SearchArea. The returned edges are not clipped to the search area polygon.
 	 *  @param Path Path where From and To belong to.
@@ -920,48 +923,48 @@ public:
 	 *	@param Filter Nav filter to use, or if nullptr, default filter is used. 
 	 *	@return true if successful, false otherwise
 	 */
-	NAVIGATIONSYSTEM_API virtual bool GetPathSegmentBoundaryEdges(const FNavigationPath& Path, const FNavPathPoint& StartPoint, const FNavPathPoint& EndPoint, const TConstArrayView<FVector> SearchArea, TArray<FVector>& OutEdges, const float MaxAreaEnterCost, FSharedConstNavQueryFilter Filter = NULL, const UObject* Querier = NULL) const PURE_VIRTUAL(ANavigationData::GetPathSegmentBoundaryEdges, return false;);
+	virtual bool GetPathSegmentBoundaryEdges(const FNavigationPath& Path, const FNavPathPoint& StartPoint, const FNavPathPoint& EndPoint, const TConstArrayView<FVector> SearchArea, TArray<FVector>& OutEdges, const float MaxAreaEnterCost, FSharedConstNavQueryFilter Filter = NULL, const UObject* Querier = NULL) const PURE_VIRTUAL(ANavigationData::GetPathSegmentBoundaryEdges, return false;);
 
-	NAVIGATIONSYSTEM_API virtual FNavLocation GetRandomPoint(FSharedConstNavQueryFilter Filter = NULL, const UObject* Querier = NULL) const PURE_VIRTUAL(ANavigationData::GetRandomPoint, return FNavLocation(););
+	virtual FNavLocation GetRandomPoint(FSharedConstNavQueryFilter Filter = NULL, const UObject* Querier = NULL) const PURE_VIRTUAL(ANavigationData::GetRandomPoint, return FNavLocation(););
 
 	/** finds a random location in Radius, reachable from Origin */
-	NAVIGATIONSYSTEM_API virtual bool GetRandomReachablePointInRadius(const FVector& Origin, float Radius, FNavLocation& OutResult, FSharedConstNavQueryFilter Filter = NULL, const UObject* Querier = NULL) const PURE_VIRTUAL(ANavigationData::GetRandomReachablePointInRadius, return false;);
+	virtual bool GetRandomReachablePointInRadius(const FVector& Origin, float Radius, FNavLocation& OutResult, FSharedConstNavQueryFilter Filter = NULL, const UObject* Querier = NULL) const PURE_VIRTUAL(ANavigationData::GetRandomReachablePointInRadius, return false;);
 
 	/** finds a random location in navigable space, in given Radius */
-	NAVIGATIONSYSTEM_API virtual bool GetRandomPointInNavigableRadius(const FVector& Origin, float Radius, FNavLocation& OutResult, FSharedConstNavQueryFilter Filter = NULL, const UObject* Querier = NULL) const PURE_VIRTUAL(ANavigationData::GetRandomPointInNavigableRadius, return false;);
+	virtual bool GetRandomPointInNavigableRadius(const FVector& Origin, float Radius, FNavLocation& OutResult, FSharedConstNavQueryFilter Filter = NULL, const UObject* Querier = NULL) const PURE_VIRTUAL(ANavigationData::GetRandomPointInNavigableRadius, return false;);
 	
 	/**	Tries to project given Point to this navigation type, within given Extent.
 	 *	@param OutLocation if successful this variable will be filed with result
 	 *	@return true if successful, false otherwise
 	 */
-	NAVIGATIONSYSTEM_API virtual bool ProjectPoint(const FVector& Point, FNavLocation& OutLocation, const FVector& Extent, FSharedConstNavQueryFilter Filter = NULL, const UObject* Querier = NULL) const PURE_VIRTUAL(ANavigationData::ProjectPoint, return false;);
+	virtual bool ProjectPoint(const FVector& Point, FNavLocation& OutLocation, const FVector& Extent, FSharedConstNavQueryFilter Filter = NULL, const UObject* Querier = NULL) const PURE_VIRTUAL(ANavigationData::ProjectPoint, return false;);
 
 	/**	batches ProjectPoint's work for efficiency */
-	NAVIGATIONSYSTEM_API virtual void BatchProjectPoints(TArray<FNavigationProjectionWork>& Workload, const FVector& Extent, FSharedConstNavQueryFilter Filter = NULL, const UObject* Querier = NULL) const PURE_VIRTUAL(ANavigationData::BatchProjectPoints, );
+	virtual void BatchProjectPoints(TArray<FNavigationProjectionWork>& Workload, const FVector& Extent, FSharedConstNavQueryFilter Filter = NULL, const UObject* Querier = NULL) const PURE_VIRTUAL(ANavigationData::BatchProjectPoints, );
 
 	/** Project batch of points using shared search filter. This version is not requiring user to pass in Extent, 
 	 *	and is instead relying on FNavigationProjectionWork.ProjectionLimit.
 	 *	@note function should assert if item's FNavigationProjectionWork.ProjectionLimit is invalid */
-	NAVIGATIONSYSTEM_API virtual void BatchProjectPoints(TArray<FNavigationProjectionWork>& Workload, FSharedConstNavQueryFilter Filter = NULL, const UObject* Querier = NULL) const PURE_VIRTUAL(ANavigationData::BatchProjectPoints, );
+	virtual void BatchProjectPoints(TArray<FNavigationProjectionWork>& Workload, FSharedConstNavQueryFilter Filter = NULL, const UObject* Querier = NULL) const PURE_VIRTUAL(ANavigationData::BatchProjectPoints, );
 
 	/** Calculates path from PathStart to PathEnd and retrieves its cost.
  *	@NOTE this function does not generate string pulled path so the result is an (over-estimated) approximation
  *	@NOTE potentially expensive, so use it with caution */
-	NAVIGATIONSYSTEM_API virtual ENavigationQueryResult::Type CalcPathCost(const FVector& PathStart, const FVector& PathEnd, FVector::FReal& OutPathCost, FSharedConstNavQueryFilter QueryFilter = NULL, const UObject* Querier = NULL) const PURE_VIRTUAL(ANavigationData::CalcPathCost, return ENavigationQueryResult::Invalid;);
+	virtual ENavigationQueryResult::Type CalcPathCost(const FVector& PathStart, const FVector& PathEnd, FVector::FReal& OutPathCost, FSharedConstNavQueryFilter QueryFilter = NULL, const UObject* Querier = NULL) const PURE_VIRTUAL(ANavigationData::CalcPathCost, return ENavigationQueryResult::Invalid;);
 
 	/** Calculates path from PathStart to PathEnd and retrieves its length.
 	 *	@NOTE this function does not generate string pulled path so the result is an (over-estimated) approximation
 	 *	@NOTE potentially expensive, so use it with caution */
-	NAVIGATIONSYSTEM_API virtual ENavigationQueryResult::Type CalcPathLength(const FVector& PathStart, const FVector& PathEnd, FVector::FReal& OutPathLength, FSharedConstNavQueryFilter QueryFilter = NULL, const UObject* Querier = NULL) const PURE_VIRTUAL(ANavigationData::CalcPathLength, return ENavigationQueryResult::Invalid;);
+	virtual ENavigationQueryResult::Type CalcPathLength(const FVector& PathStart, const FVector& PathEnd, FVector::FReal& OutPathLength, FSharedConstNavQueryFilter QueryFilter = NULL, const UObject* Querier = NULL) const PURE_VIRTUAL(ANavigationData::CalcPathLength, return ENavigationQueryResult::Invalid;);
 
 	/** Calculates path from PathStart to PathEnd and retrieves its length.
 	 *	@NOTE this function does not generate string pulled path so the result is an (over-estimated) approximation
 	 *	@NOTE potentially expensive, so use it with caution */
-	NAVIGATIONSYSTEM_API virtual ENavigationQueryResult::Type CalcPathLengthAndCost(const FVector& PathStart, const FVector& PathEnd, FVector::FReal& OutPathLength, FVector::FReal& OutPathCost, FSharedConstNavQueryFilter QueryFilter = NULL, const UObject* Querier = NULL) const PURE_VIRTUAL(ANavigationData::CalcPathLengthAndCost, return ENavigationQueryResult::Invalid;);
+	virtual ENavigationQueryResult::Type CalcPathLengthAndCost(const FVector& PathStart, const FVector& PathEnd, FVector::FReal& OutPathLength, FVector::FReal& OutPathCost, FSharedConstNavQueryFilter QueryFilter = NULL, const UObject* Querier = NULL) const PURE_VIRTUAL(ANavigationData::CalcPathLengthAndCost, return ENavigationQueryResult::Invalid;);
 
 	/** Checks if specified navigation node contains given location 
 	 *	@param Location is expressed in WorldSpace, navigation data is responsible for tansforming if need be */
-	NAVIGATIONSYSTEM_API virtual bool DoesNodeContainLocation(NavNodeRef NodeRef, const FVector& WorldSpaceLocation) const PURE_VIRTUAL(ANavigationData::DoesNodeContainLocation, return false;);
+	virtual bool DoesNodeContainLocation(NavNodeRef NodeRef, const FVector& WorldSpaceLocation) const PURE_VIRTUAL(ANavigationData::DoesNodeContainLocation, return false;);
 
 	NAVIGATIONSYSTEM_API double GetWorldTimeStamp() const;
 
@@ -1152,7 +1155,7 @@ struct FAsyncPathFindingQuery : public FPathFindingQuery
 	FAsyncPathFindingQuery(const FPathFindingQuery& Query, const FNavPathQueryDelegate& Delegate, const EPathFindingMode::Type QueryMode);
 
 protected:
-	FORCEINLINE static uint32 GetUniqueID()
+	inline static uint32 GetUniqueID()
 	{
 		return ++LastPathFindingUniqueID;
 	}
@@ -1160,12 +1163,12 @@ protected:
 	static uint32 LastPathFindingUniqueID;
 };
 
-FORCEINLINE bool FPathFindingResult::IsPartial() const
+inline bool FPathFindingResult::IsPartial() const
 {
 	return (Result != ENavigationQueryResult::Error) && Path.IsValid() && Path->IsPartial();
 }
 
-FORCEINLINE void FNavigationPath::SetNavigationDataUsed(const ANavigationData* const NavData)
+inline void FNavigationPath::SetNavigationDataUsed(const ANavigationData* const NavData)
 {
 	NavigationDataUsed = MakeWeakObjectPtr(const_cast<ANavigationData*>(NavData));
 }

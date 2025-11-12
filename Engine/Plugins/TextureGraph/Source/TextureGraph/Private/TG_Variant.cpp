@@ -6,6 +6,8 @@
 #include "Helper/ColorUtil.h"
 #include "Transform/Expressions/T_FlatColorTexture.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(TG_Variant)
+
 FTG_Variant::FTG_Variant()
 {
 	EditScalar() = 0.0f;
@@ -169,7 +171,7 @@ FTG_Texture FTG_Variant::GetTexture(FTG_EvaluationContext* InContext, FTG_Textur
 
 	/// Special handling for black, white and gray textures as they are quite common in the system
 	/// both in vector, color as well as scalar forms
-	if (!DesiredDesc || DesiredDesc->Width <= 1 && DesiredDesc->Height <= 1)
+	if (!DesiredDesc || (DesiredDesc->Width <= 1 && DesiredDesc->Height <= 1))
 	{
 		if (ColorUtil::IsColorBlack(Color))
 			return FTG_Texture::GetBlack();

@@ -1,6 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 using System.Collections.Generic;
 using System.IO;
+using UnrealBuildTool;
 
 namespace EpicGames.Localization
 {
@@ -114,7 +115,32 @@ namespace EpicGames.Localization
 		public List<string> OutputNamespaces { get; set; } = new List<string>();
 		public bool bShouldGatherFromEditorOnlyData { get; set; } = false;
 
-		// @TODOLocalization: Create defaults for gathering from metada 
+		public static GatherTextFromMetaDataParams CreateDefault(string localizationTargetRootDirectory, LocalizationTargetDescriptorLoadingPolicy localizationPolicy)
+		{
+			GatherTextFromMetaDataParams gatherTextFromMetaData = new GatherTextFromMetaDataParams();
+
+			gatherTextFromMetaData.IncludePathFilters.Add(Path.Combine(localizationTargetRootDirectory, "Source",  "*"));
+
+			if (localizationPolicy == LocalizationTargetDescriptorLoadingPolicy.PropertyNames)
+			{
+				gatherTextFromMetaData.InputKeys.Add("DisplayName");
+				gatherTextFromMetaData.OutputKeys.Add("\"{FieldPath}\"");
+				gatherTextFromMetaData.OutputNamespaces.Add("UObjectDisplayNames");
+			}
+
+			if (localizationPolicy == LocalizationTargetDescriptorLoadingPolicy.ToolTips)
+			{
+				gatherTextFromMetaData.InputKeys.Add("ToolTip");
+				gatherTextFromMetaData.InputKeys.Add("ShortTooltip");
+				gatherTextFromMetaData.OutputKeys.Add("\"{FieldPath}\"");
+				gatherTextFromMetaData.OutputKeys.Add("\"{FieldPath}\"");
+				gatherTextFromMetaData.OutputNamespaces.Add("UObjectToolTips");
+				gatherTextFromMetaData.OutputNamespaces.Add("UObjectShortToolTips");
+			}
+
+			gatherTextFromMetaData.bShouldGatherFromEditorOnlyData = true;
+			return gatherTextFromMetaData;
+		}
 	}
 
 	public class GenerateGatherManifestParams

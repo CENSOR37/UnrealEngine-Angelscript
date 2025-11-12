@@ -26,6 +26,23 @@ namespace Audio
 {	
 	TSharedPtr<FWindowsMMNotificationClient> WasapiWinNotificationClient;
 
+#if PLATFORM_WINDOWS
+	void FAudioMixerWasapi::RegisterForSessionEvents(const FString& InDeviceId)
+	{
+		if (WasapiWinNotificationClient)
+		{
+			WasapiWinNotificationClient->RegisterForSessionNotifications(InDeviceId);
+		}
+	}
+	void FAudioMixerWasapi::UnregisterForSessionEvents()
+	{
+		if (WasapiWinNotificationClient)
+		{
+			WasapiWinNotificationClient->UnregisterForSessionNotifications();
+		}
+	}
+#endif //PLATFORM_WINDOWS
+
 	void FAudioMixerWasapi::RegisterDeviceChangedListener()
 	{
 		if (!WasapiWinNotificationClient.IsValid())
@@ -79,8 +96,9 @@ namespace Audio
 		// However, the Windows UX only allows console+multimedia to be toggle as a pair. This means you get two notifications
 		// for default device changing typically. To prevent a trouble trigger we only listen to "Console" here. For more information on 
 		// device roles: https://docs.microsoft.com/en-us/windows/win32/coreaudio/device-roles
+		// Note: On XBox, headphones plugged into an XBox controller will use the Communications role.
 		
-		if (InAudioDeviceRole == EAudioDeviceRole::Console)
+		if (InAudioDeviceRole == EAudioDeviceRole::Console || InAudioDeviceRole == EAudioDeviceRole::Communications)
 		{
 			UE_LOG(LogAudioMixer, Display, TEXT("FAudioMixerWasapi: Changing default audio render device to new device: Role=%s, DeviceName=%s, InstanceID=%d"), 
 				Audio::ToString(InAudioDeviceRole), *WasapiWinNotificationClient->GetFriendlyName(DeviceId), InstanceID);
@@ -177,7 +195,17 @@ namespace Audio
 			// to use and is not interested in following the current system default device.
 			if (GetIsListeningForDeviceEvents())
 			{
-				RequestDeviceSwap(TEXT(""), /* force */ true, TEXT("FAudioMixerWasapi::OnDeviceStateChanged"));
+				//FString DefaultDeviceId;
+				//if (IAudioPlatformDeviceInfoCache* Cache = GetDeviceInfoCache())
+				//{
+				//	const FName DeviceIdName = Cache->GetDefaultOutputDevice(GetDefaultDeviceRole());
+				//	if (DeviceIdName != NAME_None)
+				//	{
+				//		DefaultDeviceId = DeviceIdName.ToString();
+				//	}
+				//}
+
+				//RequestDeviceSwap(DefaultDeviceId, /* force */ true, TEXT("FAudioMixerWasapi::OnDeviceStateChanged"));
 			}
 		}
 		
@@ -187,6 +215,45 @@ namespace Audio
 		}
 	}
 	
+	void FAudioMixerWasapi::OnFormatChanged(const FString& InDeviceId, const FFormatChangedData& InFormat)
+	{
+		bool bShouldSwapToThisDevice = false;
+
+		{
+			// Access to device swap context must be protected by DeviceSwapCriticalSection
+			FScopeLock Lock(&DeviceSwapCriticalSection);
+
+			// If we are currently swapping and the device we are swapping to is changing format, queue up a new swap
+			if (AudioStreamInfo.StreamState == EAudioOutputStreamState::SwappingDevice)
+			{
+				if (DeviceSwapContext.IsValid())
+				{
+					if (DeviceSwapContext->NewDevice.IsSet())
+					{
+						if (DeviceSwapContext->NewDevice->DeviceId.Equals(InDeviceId))
+						{
+							bShouldSwapToThisDevice = true;
+						}
+					}
+				}
+			}
+			// if we are trying to change the format of the current live device, force a device swap to refresh
+			else if (AudioStreamInfo.DeviceInfo.DeviceId == InDeviceId)
+			{
+				bShouldSwapToThisDevice = true;
+			}
+		}
+
+		if (bShouldSwapToThisDevice)
+		{
+			constexpr bool bForceDeviceSwap = true;
+			const FString SwapReason = FString::Printf(TEXT("FAudioMixerWasapi - OnFormatChange for live audio device"));
+
+			// Refresh the newly reformatted device
+			RequestDeviceSwap(InDeviceId, bForceDeviceSwap, *SwapReason);
+		}
+	};
+
 	FString FAudioMixerWasapi::GetDeviceId() const
 	{
 		return AudioStreamInfo.DeviceInfo.DeviceId;

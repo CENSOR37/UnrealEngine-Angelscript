@@ -3,6 +3,7 @@
 #pragma once
 
 #include "Misc/NotifyHook.h"
+#include "Rundown/AvaRundownManagedInstanceHandle.h"
 #include "Templates/SharedPointer.h"
 #include "Widgets/SCompoundWidget.h"
 
@@ -35,6 +36,7 @@ class SAvaRundownRCControllerPanel : public SCompoundWidget
 {
 public:
 	static const FName ControllerColumnName;
+	static const FName DescriptionColumnName;
 	static const FName ValueColumnName;
 
 	static FAvaRundownRCControllerHeaderRowExtensionDelegate& GetHeaderRowExtensionDelegate() { return HeaderRowExtensionDelegate; }
@@ -103,7 +105,7 @@ private:
 	
 	TArray<TUniquePtr<FPropertyRowGeneratorWrapper>> PropertyRowGenerators;
 
-	TArray<TSharedPtr<FAvaRundownManagedInstance>> ManagedInstances;
+	FAvaRundownManagedInstanceHandles ManagedHandles;
 	
 	TSharedPtr<SListView<FAvaRundownRCControllerItemPtr>> ControllerContainer;
 	

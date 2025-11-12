@@ -41,6 +41,7 @@
 #include "Modules/ModuleManager.h"
 #include "NaniteDefinitions.h"
 #include "PhysicsEngine/BodySetup.h"
+#include "Rendering/NaniteResources.h"
 #include "StaticMeshAttributes.h"
 #include "StaticMeshOperations.h"
 #include "StaticMeshResources.h"
@@ -701,18 +702,23 @@ namespace UsdGeomMeshTranslatorImpl
 		StaticMesh.SetRenderData(MakeUnique<FStaticMeshRenderData>());
 		StaticMesh.CreateBodySetup();
 		StaticMesh.MarkAsNotHavingNavigationData();	   // Needed or else it will warn if we try cooking with body setup
+
+#if WITH_EDITOR
+		// If it's a Nanite Assembly, cache references
+		StaticMesh.RecacheNaniteAssemblyReferences();
+#endif
 	}
 
 	bool BuildStaticMesh(UStaticMesh& StaticMesh, const FStaticFeatureLevel& FeatureLevel, TArray<FMeshDescription>& LODIndexToMeshDescription)
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(UsdGeomMeshTranslatorImpl::BuildStaticMesh);
 
-		if (LODIndexToMeshDescription.Num() == 0)
+#if WITH_EDITOR
+		if (LODIndexToMeshDescription.Num() == 0 && !StaticMesh.IsNaniteAssembly())
 		{
 			return false;
 		}
 
-#if WITH_EDITOR
 		ITargetPlatformManagerModule& TargetPlatformManager = GetTargetPlatformManagerRef();
 		ITargetPlatform* RunningPlatform = TargetPlatformManager.GetRunningTargetPlatform();
 		check(RunningPlatform);
@@ -720,6 +726,11 @@ namespace UsdGeomMeshTranslatorImpl
 		const FStaticMeshLODSettings& LODSettings = RunningPlatform->GetStaticMeshLODSettings();
 		StaticMesh.GetRenderData()->Cache(RunningPlatform, &StaticMesh, LODSettings);
 #else
+		if (LODIndexToMeshDescription.Num() == 0)
+		{
+			return false;
+		}
+
 		StaticMesh.GetRenderData()->AllocateLODResources(LODIndexToMeshDescription.Num());
 
 		// Build render data from each mesh description
@@ -764,20 +775,36 @@ namespace UsdGeomMeshTranslatorImpl
 		{
 			StaticMesh.InitResources();
 
+			FBoxSphereBounds::Builder MeshBoundsBuilder;
+			FStaticMeshRenderData& RenderData = *StaticMesh.GetRenderData();
 #if WITH_EDITOR
 			// Fetch the MeshDescription from the StaticMesh because we'll have moved it away from LODIndexToMeshDescription CreateStaticMesh
 			if (const FMeshDescription* MeshDescription = StaticMesh.GetMeshDescription(0))
 			{
-				StaticMesh.GetRenderData()->Bounds = MeshDescription->GetBounds();
+				MeshBoundsBuilder += MeshDescription->GetBounds();
 			}
-			StaticMesh.CalculateExtendedBounds();
-			StaticMesh.ClearMeshDescriptions();	   // Clear mesh descriptions to reduce memory usage, they are kept only in bulk data form
 #else
 			// Fetch the MeshDescription from the imported LODIndexToMeshDescription as StaticMesh.GetMeshDescription is editor-only
-			StaticMesh.GetRenderData()->Bounds = LODIndexToMeshDescription[0].GetBounds();
-			StaticMesh.CalculateExtendedBounds();
-
+			MeshBoundsBuilder += LODIndexToMeshDescription[0].GetBounds();
 #endif	  // WITH_EDITOR
+
+			// Include the Nanite mesh bounds as well. This is important for Nanite Assemblies
+			if (RenderData.HasValidNaniteData())
+			{
+				const FBoxSphereBounds3f NaniteBounds3f = RenderData.NaniteResourcesPtr->MeshBounds;
+				FBoxSphereBounds NaniteBounds;
+				NaniteBounds.Origin = FVector(NaniteBounds3f.Origin);
+				NaniteBounds.BoxExtent = FVector(NaniteBounds3f.BoxExtent);
+				NaniteBounds.SphereRadius = NaniteBounds3f.SphereRadius;
+				
+				MeshBoundsBuilder += NaniteBounds;
+			}
+			RenderData.Bounds = MeshBoundsBuilder;
+
+			StaticMesh.CalculateExtendedBounds();
+#if WITH_EDITOR
+			StaticMesh.ClearMeshDescriptions();	   // Clear mesh descriptions to reduce memory usage, they are kept only in bulk data form
+#endif
 		}
 	}
 }	 // namespace UsdGeomMeshTranslatorImpl
@@ -1387,11 +1414,12 @@ namespace UE::UsdCollision::Private
 			return;
 		}
 
+		// Note we don't set a CollisionProfileName here to let the default value of the StaticMesh be used
+		// (The CreateBodySetup() inside PreBuildStaticMesh() should set it to BlockAll)
 		BodySetup->Modify();
 		BodySetup->RemoveSimpleCollision();
 		BodySetup->bNeverNeedsCookedCollisionData = false;
 		BodySetup->DefaultInstance.SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
-		BodySetup->DefaultInstance.SetCollisionProfileName(UCollisionProfile::BlockAllDynamic_ProfileName);
 		BodySetup->CollisionTraceFlag = CTF_UseDefault;
 
 		switch (Approximation)
@@ -1475,7 +1503,7 @@ namespace UE::UsdCollision::Private
 		BodySetup->CreatePhysicsMeshes();
 
 #if WITH_EDITORONLY_DATA
-		StaticMesh.bCustomizedCollision = true;
+		StaticMesh.SetCustomizedCollision(true);
 #endif
 
 		const bool bIsUpdate = true;
@@ -1483,13 +1511,125 @@ namespace UE::UsdCollision::Private
 	}
 }	 // namespace UE::UsdCollision::Private
 
+FBaseBuildStaticMeshTaskChain::FBaseBuildStaticMeshTaskChain(
+	const TSharedRef<FUsdSchemaTranslationContext>& InContext,
+	const UE::FSdfPath& InPrimPath
+)
+	: PrimPath(InPrimPath)
+	, Context(InContext)
+{
+}
+
+void FBaseBuildStaticMeshTaskChain::SetupTasks()
+{
+#if WITH_EDITOR
+	// Commit mesh description (Async)
+	Do(
+		ESchemaTranslationLaunchPolicy::Async,
+		[this]()
+		{
+			UStaticMesh::FCommitMeshDescriptionParams Params;
+			Params.bMarkPackageDirty = false;
+			Params.bUseHashAsGuid = true;
+
+			int32 NumMeshDescriptions = LODIndexToMeshDescription.Num();
+			if (StaticMesh->IsNaniteAssembly() && NumMeshDescriptions == 0)
+			{
+				NumMeshDescriptions = 1;
+			}
+
+			for (int32 LODIndex = 0; LODIndex < NumMeshDescriptions; ++LODIndex)
+			{
+				StaticMesh->CommitMeshDescription(LODIndex, Params);
+			}
+
+			return true;
+		}
+	);
+#endif	  // WITH_EDITOR
+
+	// PreBuild static mesh (Main thread)
+	Do(
+		ESchemaTranslationLaunchPolicy::Sync,
+		[this]()
+		{
+			RecreateRenderStateContextPtr = MakeShared<FStaticMeshComponentRecreateRenderStateContext>(StaticMesh, true, true);
+
+			UsdGeomMeshTranslatorImpl::PreBuildStaticMesh(*StaticMesh);
+
+			return true;
+		}
+	);
+
+	// Build static mesh (Async)
+	Then(
+		ESchemaTranslationLaunchPolicy::Async,
+		[this]() mutable
+		{
+			FStaticFeatureLevel FeatureLevel = GMaxRHIFeatureLevel;
+
+			UWorld* World = Context->Level ? Context->Level->GetWorld() : nullptr;
+			if (!World)
+			{
+				World = IUsdClassesModule::GetCurrentWorld();
+			}
+			if (World)
+			{
+				FeatureLevel = World->GetFeatureLevel();
+			}
+
+			bool bSuccess = UsdGeomMeshTranslatorImpl::BuildStaticMesh(*StaticMesh, FeatureLevel, LODIndexToMeshDescription);
+			if (bSuccess)
+			{
+				FStaticMeshRenderData* RenderData = StaticMesh->GetRenderData();
+
+				// We want to discard our StaticMesh if it generated no valid RenderData (e.g. was compeletely degenerate).
+				// They are not really going to be useful, and this is also handy as in some cases the StaticMeshComponents that use them
+				// may get confused as to why they have a StaticMesh with no valid RenderData at points where they expected to have them
+				// (e.g. see UE-201946)
+				bSuccess = RenderData && !RenderData->Bounds.ContainsNaN() && RenderData->GetCurrentFirstLODIdx(0) != INDEX_NONE;
+			}
+
+			// Build failed, abandon mesh
+			if (!bSuccess)
+			{
+				USD_LOG_WARNING(
+					TEXT(
+						"Discarding StaticMesh generated for prim '%s' as it didn't produce any valid RenderData (likely all triangles were degenerate)"
+					),
+					*PrimPath.GetString()
+				);
+				UsdUnreal::TranslatorUtils::AbandonFailedAsset(StaticMesh, Context->UsdAssetCache.Get(), Context->PrimLinkCache);
+				return false;
+			}
+
+			UE::UsdCollision::Private::SetupSimpleCollision(GetPrim(), *StaticMesh, Context->FallbackCollisionType);
+
+			return true;
+		}
+	);
+
+	// PostBuild static mesh (Main thread)
+	Then(
+		ESchemaTranslationLaunchPolicy::Sync,
+		[this]()
+		{
+			UsdGeomMeshTranslatorImpl::PostBuildStaticMesh(*StaticMesh, LODIndexToMeshDescription);
+
+			RecreateRenderStateContextPtr.Reset();
+
+			return true;
+		}
+	);
+}
+
 FBuildStaticMeshTaskChain::FBuildStaticMeshTaskChain(
 	const TSharedRef<FUsdSchemaTranslationContext>& InContext,
 	const UE::FSdfPath& InPrimPath,
 	const TOptional<UE::FSdfPath>& InAlternativePrimToLinkAssetsTo
 )
-	: PrimPath(InPrimPath)
-	, Context(InContext)
+
+	: FBaseBuildStaticMeshTaskChain(InContext, InPrimPath)
 	, AlternativePrimToLinkAssetsTo(InAlternativePrimToLinkAssetsTo)
 {
 }
@@ -1597,9 +1737,9 @@ void FBuildStaticMeshTaskChain::SetupTasks()
 			   if (bIsNew && Context->UsdAssetCache && Context->PrimLinkCache)
 			   {
 #if WITH_EDITOR
-				   StaticMesh->NaniteSettings.bEnabled = bShouldEnableNanite;
-				   StaticMesh->NaniteSettings.NormalPrecision = GNaniteSettingsNormalPrecision;
-				   StaticMesh->NaniteSettings.TangentPrecision = GNaniteSettingsTangentPrecision;
+				   StaticMesh->GetNaniteSettings().bEnabled = bShouldEnableNanite;
+				   StaticMesh->GetNaniteSettings().NormalPrecision = GNaniteSettingsNormalPrecision;
+				   StaticMesh->GetNaniteSettings().TangentPrecision = GNaniteSettingsTangentPrecision;
 #endif	  // WITH_EDITOR
 
 				   UsdGeomMeshTranslatorImpl::ProcessStaticMeshMaterials(
@@ -1630,99 +1770,7 @@ void FBuildStaticMeshTaskChain::SetupTasks()
 		   return bIsNew;
 	   });
 
-#if WITH_EDITOR
-	// Commit mesh description (Async)
-	Then(
-		ESchemaTranslationLaunchPolicy::Async,
-		[this]()
-		{
-			UStaticMesh::FCommitMeshDescriptionParams Params;
-			Params.bMarkPackageDirty = false;
-			Params.bUseHashAsGuid = true;
-
-			for (int32 LODIndex = 0; LODIndex < LODIndexToMeshDescription.Num(); ++LODIndex)
-			{
-				StaticMesh->CommitMeshDescription(LODIndex, Params);
-			}
-
-			return true;
-		}
-	);
-#endif	  // WITH_EDITOR
-
-	// PreBuild static mesh (Main thread)
-	Then(
-		ESchemaTranslationLaunchPolicy::Sync,
-		[this]()
-		{
-			RecreateRenderStateContextPtr = MakeShared<FStaticMeshComponentRecreateRenderStateContext>(StaticMesh, true, true);
-
-			UsdGeomMeshTranslatorImpl::PreBuildStaticMesh(*StaticMesh);
-
-			return true;
-		}
-	);
-
-	// Build static mesh (Async)
-	Then(
-		ESchemaTranslationLaunchPolicy::Async,
-		[this]() mutable
-		{
-			FStaticFeatureLevel FeatureLevel = GMaxRHIFeatureLevel;
-
-			UWorld* World = Context->Level ? Context->Level->GetWorld() : nullptr;
-			if (!World)
-			{
-				World = IUsdClassesModule::GetCurrentWorld();
-			}
-			if (World)
-			{
-				FeatureLevel = World->GetFeatureLevel();
-			}
-
-			bool bSuccess = UsdGeomMeshTranslatorImpl::BuildStaticMesh(*StaticMesh, FeatureLevel, LODIndexToMeshDescription);
-			if (bSuccess)
-			{
-				FStaticMeshRenderData* RenderData = StaticMesh->GetRenderData();
-
-				// We want to discard our StaticMesh if it generated no valid RenderData (e.g. was compeletely degenerate).
-				// They are not really going to be useful, and this is also handy as in some cases the StaticMeshComponents that use them
-				// may get confused as to why they have a StaticMesh with no valid RenderData at points where they expected to have them
-				// (e.g. see UE-201946)
-				bSuccess = RenderData && !RenderData->Bounds.ContainsNaN() && RenderData->GetCurrentFirstLODIdx(0) != INDEX_NONE;
-			}
-
-			// Build failed, abandon mesh
-			if (!bSuccess)
-			{
-				USD_LOG_WARNING(
-					TEXT(
-						"Discarding StaticMesh generated for prim '%s' as it didn't produce any valid RenderData (likely all triangles were degenerate)"
-					),
-					*PrimPath.GetString()
-				);
-				UsdUnreal::TranslatorUtils::AbandonFailedAsset(StaticMesh, Context->UsdAssetCache.Get(), Context->PrimLinkCache);
-				return false;
-			}
-
-			UE::UsdCollision::Private::SetupSimpleCollision(GetPrim(), *StaticMesh, Context->FallbackCollisionType);
-
-			return true;
-		}
-	);
-
-	// PostBuild static mesh (Main thread)
-	Then(
-		ESchemaTranslationLaunchPolicy::Sync,
-		[this]()
-		{
-			UsdGeomMeshTranslatorImpl::PostBuildStaticMesh(*StaticMesh, LODIndexToMeshDescription);
-
-			RecreateRenderStateContextPtr.Reset();
-
-			return true;
-		}
-	);
+	FBaseBuildStaticMeshTaskChain::SetupTasks();
 }
 
 FGeomMeshCreateAssetsTaskChain::FGeomMeshCreateAssetsTaskChain(

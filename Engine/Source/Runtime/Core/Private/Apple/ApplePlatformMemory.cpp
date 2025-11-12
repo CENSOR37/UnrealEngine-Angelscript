@@ -25,6 +25,9 @@
 #include <sys/mman.h>
 #include <sys/mount.h>
 #include <objc/runtime.h>
+#if PLATFORM_MAC
+#include <libproc.h>
+#endif
 #if PLATFORM_IOS
 #include "IOS/IOSPlatformMisc.h"
 #include <os/proc.h>
@@ -439,23 +442,15 @@ FPlatformMemoryStats FApplePlatformMemory::GetStats()
 	// considers "free" pages a waste of resources.
 	MemoryStats.AvailableVirtual = (Stats.free_count + Stats.inactive_count) * MemoryConstants.PageSize;
 	
-#if PLATFORM_IOS
-	rusage_info_current rusage_payload;
+	struct rusage_info_v5 rusage_payload;
 		 
 	int ret = proc_pid_rusage(getpid(),
-							  RUSAGE_INFO_CURRENT, // I.e., new RUSAGE_INFO_V6 this year.
+							  RUSAGE_INFO_V5, // I.e., new RUSAGE_INFO_V5 as RUSAGE_INFO_V6 is unsupported on iOS 15.
 							  (rusage_info_t *)&rusage_payload);
 	NSCAssert(ret == 0, @"Could not get rusage: %i.", errno); // Look up in `man errno`.
 			
 	MemoryStats.UsedPhysical = rusage_payload.ri_phys_footprint;
-#else
-	// Just get memory information for the process and report the working set instead
-	mach_task_basic_info_data_t TaskInfo;
-	mach_msg_type_number_t TaskInfoCount = MACH_TASK_BASIC_INFO_COUNT;
-	task_info( mach_task_self(), MACH_TASK_BASIC_INFO, (task_info_t)&TaskInfo, &TaskInfoCount );
 
-    MemoryStats.UsedPhysical = TaskInfo.resident_size;
-#endif
 	if(MemoryStats.UsedPhysical > MemoryStats.PeakUsedPhysical)
 	{
 		MemoryStats.PeakUsedPhysical = MemoryStats.UsedPhysical;
@@ -866,8 +861,16 @@ int64 LLMMallocTotal = 0;
 void* LLMAlloc(size_t Size)
 {
     void* Ptr = MmapWithTag(nullptr, Size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, MmapTag::LLMAlloc, 0);
-
-    LLMMallocTotal += Size;
+	if (Ptr == MAP_FAILED)
+	{
+		const int ErrNo = errno;
+		UE_LOG(LogHAL, Error, TEXT("mmap(Size=%llu) failed with errno = %d (%s)"), Size,
+			ErrNo, StringCast< TCHAR >(strerror(ErrNo)).Get());
+	}
+	else
+	{
+		LLMMallocTotal += Size;
+	}
     
     return Ptr;
 }

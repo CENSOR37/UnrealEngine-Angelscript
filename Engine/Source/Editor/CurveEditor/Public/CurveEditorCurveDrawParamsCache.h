@@ -4,7 +4,10 @@
 
 #include "CurveDrawInfo.h"
 #include "CurveEditorSettings.h"
+#include "Delegates/Delegate.h"
 #include "Templates/SharedPointer.h"
+
+#define UE_API CURVEEDITOR_API
 
 class FCurveEditor;
 class FCurveModel;
@@ -17,9 +20,12 @@ struct FCurveModelID;
 namespace UE::CurveEditor
 {		
 	struct FCurveDrawParamsHandle;
+	
+	/** Invoked when FCurveModel::HasChangedAndResetTest returns true. */
+	DECLARE_MULTICAST_DELEGATE_OneParam(FOnCurveHasChangedExternally, const FCurveModelID&);
 
 	/** Caches curve draw params for curves of a curve editor. */
-	class CURVEEDITOR_API FCurveDrawParamsCache
+	class FCurveDrawParamsCache
 		: public TSharedFromThis<FCurveDrawParamsCache>
 	{
 		// Let SCurveEditorView write directly to the array of cached curve params when CVar CurveEditor.UseCurveCache is disabled
@@ -64,13 +70,13 @@ namespace UE::CurveEditor
 			FVector2D CachedGeometrySize = FVector2D::ZeroVector;
 		};
 
-		FCurveDrawParamsCache();
+		UE_API FCurveDrawParamsCache();
 
 		/** 
 		 * Invalidates the cache for specified view and curve model IDs and causes an update on cached data.
 		 * The cache may perform updates that are not instantly relevant asynchronously. To update data synchronous use UpdateCurveDrawParamSynchonous instead.
 		 */
-		void Invalidate(const TSharedRef<SCurveEditorView>& CurveEditorView, const TArray<FCurveModelID>& ModelIDs = TArray<FCurveModelID>());
+		UE_API void Invalidate(const TSharedRef<SCurveEditorView>& CurveEditorView, TConstArrayView<FCurveModelID> ModelIDs = {});
 
 		/**
 		 * Returns how the curve cache has changed since it was last generated.
@@ -85,20 +91,20 @@ namespace UE::CurveEditor
 		const TArray<FCurveDrawParams>& GetCurveDrawParams() const { return CachedDrawParams; }
 
 		/** Updates curve draw params for all specified curve models, synchronous. */
-		void UpdateAllCurveDrawParamSynchonous(const TSharedRef<SCurveEditorView>& CurveEditorView, const TArray<FCurveModelID>& CurveModelIDs, TArray<FCurveDrawParams>& OutParams);
+		UE_API void UpdateAllCurveDrawParamSynchonous(const TSharedRef<SCurveEditorView>& CurveEditorView, const TArray<FCurveModelID>& CurveModelIDs, TArray<FCurveDrawParams>& OutParams);
 
 		/** Gets curve draw params for a curve model, synchronous. */
-		void UpdateCurveDrawParamsSynchonous(const FCurveEditorScreenSpace& CurveSpace, FCurveModel* CurveModel, const FCurveModelID& ModelID, FCurveDrawParams& Params);
+		UE_API void UpdateCurveDrawParamsSynchonous(const FCurveEditorScreenSpace& CurveSpace, FCurveModel* CurveModel, const FCurveModelID& ModelID, FCurveDrawParams& Params);
 
 	private:
 		/** Updates the curve cache flags */
-		void UpdateCurveCacheFlags(const TSharedRef<SCurveEditorView>& CurveEditorView);
+		UE_API void UpdateCurveCacheFlags(const TSharedRef<SCurveEditorView>& CurveEditorView);
 
 		/** Draws the curves, possibly async */
-		void DrawCurves(const TSharedRef<SCurveEditorView>& CurveEditorView, const TArray<FCurveModelID>& ModelIDs = TArray<FCurveModelID>());
+		UE_API void DrawCurves(const TSharedRef<SCurveEditorView>& CurveEditorView, TConstArrayView<FCurveModelID> ModelIDs = {});
 
 		/** Updates curve draw params, possibly async */
-		void UpdateCurveDrawParams(const TSharedRef<SCurveEditorView>& CurveEditorView, const TArray<FCurveDrawParamsHandle>& CurveDrawParamsHandles);
+		UE_API void UpdateCurveDrawParams(const TSharedRef<SCurveEditorView>& CurveEditorView, const TArray<FCurveDrawParamsHandle>& CurveDrawParamsHandles);
 
 		/** Curve cache flags that change based upon data or view getting modified*/
 		ECurveCacheFlags CurveCacheFlags = ECurveCacheFlags::UpdateAll;
@@ -111,5 +117,13 @@ namespace UE::CurveEditor
 
 		/** The curve editor that owns this cache */
 		TWeakPtr<FCurveEditor> WeakCurveEditor;
+
+		/**
+		 * Invoked when FCurveModel::HasChangedAndResetTest returns true.
+		 * Only used by SCurveEditorView at the moment thus not public API. 
+		 */
+		FOnCurveHasChangedExternally OnCurveHasChangedExternallyDelegate;
 	};
 }
+
+#undef UE_API

@@ -114,6 +114,8 @@ public:
 
     bool IsNative() const { return Definition()->IsNative(); }
 
+    bool IsNativeRepresentation() const;
+
     UE_API bool IsAbstract() const;
 
     UE_API bool IsPersistent() const;
@@ -130,7 +132,7 @@ public:
     UE_API const CClass* FindInitialConcreteBase() const;
 
     /// Is this class concrete either by having a concrete attribute or inheriting one
-    bool IsConcrete() const { return FindConcreteBase() != nullptr; }
+    bool IsExplicitlyConcrete() const override { return FindConcreteBase() != nullptr; }
 
     /// Does this class hold a castable attribute?
     UE_API bool HasCastableAttribute() const;
@@ -139,7 +141,7 @@ public:
     UE_API const CNominalType* FindExplicitlyCastableBase() const;
 
     /// Is this class castable either by having a castable attribute or inheriting one
-    bool IsExplicitlyCastable() const { return FindExplicitlyCastableBase() != nullptr; }
+    bool IsExplicitlyCastable() const override { return FindExplicitlyCastableBase() != nullptr; }
 
     /// Does this class hold a <final_super_base> attribute?
     UE_API bool HasFinalSuperBaseAttribute() const;
@@ -190,6 +192,8 @@ public:
     }
 
     bool HasAttributeClass(const CClass* AttributeClass, const CSemanticProgram& Program) const;
+    bool HasAttributeSubclass(const CClass* AttributeClass, const CSemanticProgram& Program) const;
+
     UE_API void AddAttribute(SAttribute) const;
     TOptional<SAttribute> FindAttribute(const CClass* AttributeClass, const CSemanticProgram& Program) const;
     bool HasCyclesBroken() const;
@@ -215,6 +219,7 @@ public:
     {}
 
     using CAttributable::HasAttributeClass;
+    using CAttributable::HasAttributeSubclass;
     using CAttributable::AddAttribute;
     using CAttributable::FindAttribute;
 
@@ -234,7 +239,7 @@ public:
 
     virtual bool IsPersistenceCompatConstraint() const override { return IsPersistable(); }
 
-    UE_API TArray<TSRef<CExpressionBase>> FindMembersWithPredictsAttribute() const;
+    UE_API TArray<TSRef<CExpressionBase>> FindMembersWithPredictsAttribute(bool bIncludeSupers = false) const;
 };
 
 class CInstantiatedClass : public CInstantiatedType
@@ -246,17 +251,7 @@ public:
     {
     }
 
-    virtual bool CanBeCustomAccessorDataType() const override { return false; };
-
-    virtual bool RequiresCastable() const override 
-    {
-        bool bRequiresCastable = false;
-        for (const STypeVariableSubstitution& Substitution : GetSubstitutions())
-        {
-            bRequiresCastable = bRequiresCastable || Substitution._TypeVariable->RequiresCastable();
-        }
-        return bRequiresCastable; 
-    }
+    virtual bool CanBeCustomAccessorDataType() const override { return true; };
 
 protected:
     UE_API virtual const CNormalType& CreateNormalType() const override;
@@ -370,6 +365,11 @@ ULANG_FORCEINLINE void CClass::SetRevision(SemanticRevision Revision)
 inline bool CClass::HasAttributeClass(const CClass* AttributeClass, const CSemanticProgram& Program) const
 {
     return _Definition->HasAttributeClass(AttributeClass, Program);
+}
+
+inline bool CClass::HasAttributeSubclass(const CClass* AttributeClass, const CSemanticProgram& Program) const
+{
+    return _Definition->HasAttributeSubclass(AttributeClass, Program);
 }
 
 inline void CClass::AddAttribute(SAttribute Attribute) const

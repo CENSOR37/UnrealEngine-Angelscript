@@ -58,6 +58,8 @@ enum class EInterchangeTranslatorAssetType : uint8
 	Materials = 0x1 << 1,
 	Meshes = 0x1 << 2,
 	Animations = 0x1 << 3,
+	Sounds = 0x1 << 4,
+	Grooms = 0x1 << 5,
 };
 ENUM_CLASS_FLAGS(EInterchangeTranslatorAssetType);
 
@@ -85,11 +87,11 @@ public:
 	bool DoesSupportAssetType(EInterchangeTranslatorAssetType AssetType) const { return EnumHasAllFlags(GetSupportedAssetTypes(), AssetType); }
 
 	UFUNCTION(BlueprintCallable, Category = "Interchange | Translator")
-	INTERCHANGECORE_API virtual EInterchangeTranslatorAssetType GetSupportedAssetTypes() const PURE_VIRTUAL(UInterchangeTranslatorBase::GetSupportedAssetTypes, return EInterchangeTranslatorAssetType::None;);
+	virtual EInterchangeTranslatorAssetType GetSupportedAssetTypes() const PURE_VIRTUAL(UInterchangeTranslatorBase::GetSupportedAssetTypes, return EInterchangeTranslatorAssetType::None;);
 
 	/** List of formats supported by the translator. Each entry is of the form "ext;Description" where ext is the file extension. */
 	UFUNCTION(BlueprintCallable, Category = "Interchange | Translator")
-	INTERCHANGECORE_API virtual TArray<FString> GetSupportedFormats() const PURE_VIRTUAL(UInterchangeTranslatorBase::GetSupportedExtensions, return TArray<FString>(););
+	virtual TArray<FString> GetSupportedFormats() const PURE_VIRTUAL(UInterchangeTranslatorBase::GetSupportedExtensions, return TArray<FString>(););
 
 	/**
 	 * Translate the associated source data into node(s) that are hold in the specified nodes container.

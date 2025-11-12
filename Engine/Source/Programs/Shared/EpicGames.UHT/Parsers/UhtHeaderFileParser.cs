@@ -108,6 +108,11 @@ namespace EpicGames.UHT.Parsers
 		WithTests = 1 << 11,
 
 		/// <summary>
+		/// This indicates we are in a "#if WITH_VERSE_BPVM" block
+		/// </summary>
+		WithVerseBPVM = 1 << 12,
+
+		/// <summary>
 		/// The following flags are always ignored when keywords test for allowed conditional blocks
 		/// </summary>
 		AllowedCheckIgnoredFlags = CPPBlock | NotCPPBlock | ZeroBlock | OneBlock | WithHotReload,
@@ -115,7 +120,7 @@ namespace EpicGames.UHT.Parsers
 		/// <summary>
 		/// Default compiler directives to be allowed
 		/// </summary>
-		DefaultAllowedCheck = WithEditor | WithEditorOnlyData | WithVerseVM | WithTests,
+		DefaultAllowedCheck = WithEditor | WithEditorOnlyData | WithVerseVM | WithTests | WithVerseBPVM,
 
 		/// <summary>
 		/// All flags are allowed
@@ -181,9 +186,33 @@ namespace EpicGames.UHT.Parsers
 				case UhtCompilerDirective.WithEngine: return UhtNames.WithEngine;
 				case UhtCompilerDirective.WithCoreUObject: return UhtNames.WithCoreUObject;
 				case UhtCompilerDirective.WithVerseVM: return UhtNames.WithVerseVM;
+				case UhtCompilerDirective.WithVerseBPVM: return UhtNames.WithVerseBPVM;
 				case UhtCompilerDirective.WithTests: return UhtNames.WithTests;
 				default: return "<unrecognized>";
 			}
+		}
+
+		/// <summary>
+		/// Return a define scope based on the given compiler directives
+		/// </summary>
+		/// <param name="compilerDirectives">Directives in question</param>
+		/// <returns>Matching define scope</returns>
+		public static UhtDefineScope GetDefaultDefineScopes(this UhtCompilerDirective compilerDirectives)
+		{
+			UhtDefineScope defineScope = UhtDefineScope.None;
+			if (compilerDirectives.HasAnyFlags(UhtCompilerDirective.WithTests))
+			{
+				defineScope |= UhtDefineScope.Tests;
+			}
+			if (compilerDirectives.HasAnyFlags(UhtCompilerDirective.WithVerseBPVM))
+			{
+				defineScope |= UhtDefineScope.VerseBPVM;
+			}
+			if (compilerDirectives.HasAnyFlags(UhtCompilerDirective.WithVerseVM))
+			{
+				defineScope |= UhtDefineScope.VerseVM;
+			}
+			return defineScope;
 		}
 
 		/// <summary>
@@ -327,14 +356,19 @@ namespace EpicGames.UHT.Parsers
 		public string? RestrictedPreprocessorContext { get; set; } = null;
 
 		/// <summary>
+		/// Depth of the namespaces
+		/// </summary>
+		public int NamespaceDepth => _namespaces.Count;
+
+		/// <summary>
 		/// Stack of current #if states
 		/// </summary>
-		private readonly List<CompilerDirective> _compilerDirectives = new();
+		private readonly List<CompilerDirective> _compilerDirectives = [];
 
 		/// <summary>
 		/// Stack of current #if states saved as part of the preprocessor state
 		/// </summary>
-		private readonly List<CompilerDirective> _savedCompilerDirectives = new();
+		private readonly List<CompilerDirective> _savedCompilerDirectives = [];
 
 		/// <summary>
 		/// Current top of the parsing scopes.  Classes, structures and functions all allocate scopes.
@@ -342,13 +376,24 @@ namespace EpicGames.UHT.Parsers
 		private UhtParsingScope? _topScope = null;
 
 		/// <summary>
+		/// Current namespaces being parsed
+		/// </summary>
+		private readonly List<UhtNamespaceElement> _namespaces = [];
+
+		/// <summary>
+		/// Lookup cache for any namespaces defined in this header.
+		/// </summary>
+		private readonly Dictionary<string, UhtNamespace> _namespaceLookupCache = [];
+
+		/// <summary>
 		/// Parse the given header file
 		/// </summary>
 		/// <param name="headerFile">Header file to parse</param>
+		/// <param name="globalNamespace">Global namespace</param>
 		/// <returns>Parser</returns>
-		public static UhtHeaderFileParser Parse(UhtHeaderFile headerFile)
+		public static UhtHeaderFileParser Parse(UhtHeaderFile headerFile, UhtNamespace globalNamespace)
 		{
-			UhtHeaderFileParser headerParser = new(headerFile);
+			UhtHeaderFileParser headerParser = new(headerFile, globalNamespace);
 			using UhtParsingScope topScope = new(headerParser, headerFile.Session.GetKeywordTable(UhtTableNames.Global));
 			headerParser.ParseStatements();
 
@@ -380,10 +425,7 @@ namespace EpicGames.UHT.Parsers
 
 				if (missingGeneratedHeader)
 				{
-					UhtIssueBehavior missingGeneratedHeaderBehavior = headerFile.Module.IsPartOfEngine ? headerFile.Session.Config!.EngineMissingGeneratedHeaderIncludeBehavior
-						: headerFile.Session.Config!.NonEngineMissingGeneratedHeaderIncludeBehavior;
-
-					switch (missingGeneratedHeaderBehavior) 
+					switch (headerFile.Session.Config!.MissingGeneratedHeaderIncludeBehavior.GetBehavior(headerFile.Module)) 
 					{
 						case UhtIssueBehavior.AllowSilently:
 							break;
@@ -401,11 +443,13 @@ namespace EpicGames.UHT.Parsers
 			return headerParser;
 		}
 
-		private UhtHeaderFileParser(UhtHeaderFile headerFile)
+		private UhtHeaderFileParser(UhtHeaderFile headerFile, UhtNamespace globalNamespace)
 		{
 			TokenReader = new UhtTokenBufferReader(headerFile, headerFile.Data.Memory);
 			HeaderFile = headerFile;
 			TokenReader.TokenPreprocessor = this;
+			_namespaces.Add(new("", globalNamespace));
+			_namespaceLookupCache.Add("", globalNamespace);
 		}
 
 		/// <summary>
@@ -434,6 +478,41 @@ namespace EpicGames.UHT.Parsers
 				throw new UhtIceException("Attempt to pop a scope that isn't the top scope");
 			}
 			_topScope = scope.ParentScope;
+		}
+
+		/// <summary>
+		/// Add a namespace to the token list
+		/// </summary>
+		/// <param name="token">Namespace being added</param>
+		public void PushNamespace(UhtToken token)
+		{
+			_namespaces.Add(new(token.Value, null));
+		}
+
+		/// <summary>
+		/// Remove the given number of namespaces
+		/// </summary>
+		/// <param name="count"></param>
+		public void PopNamespaces(int count)
+		{
+			if (count > _namespaces.Count)
+			{
+				throw new UhtException(TokenReader, "Mismatch when looking for closing brace");
+			}
+			_namespaces.RemoveRange(_namespaces.Count - count, count);
+		}
+
+		/// <summary>
+		/// Returns the currently active namespace
+		/// </summary>
+		/// <returns></returns>
+		public UhtNamespace GetNamespace()
+		{
+			if (_topScope == null)
+			{
+				throw new UhtIceException("Expected a top scope");
+			}
+			return _topScope.Session.GetNamespace(_namespaces, _namespaceLookupCache);
 		}
 
 		/// <summary>
@@ -590,7 +669,7 @@ namespace EpicGames.UHT.Parsers
 				if (topScope.ScopeType is UhtClass classObj)
 				{
 					using UhtTokenRecorder recorder = new(topScope, ref token);
-					topScope.TokenReader.SkipDeclaration(ref token);
+					topScope.SkipDeclaration(token);
 					if (recorder.Stop())
 					{
 						if (classObj.Declarations != null)
@@ -613,7 +692,7 @@ namespace EpicGames.UHT.Parsers
 				}
 				else
 				{
-					topScope.TokenReader.SkipDeclaration(ref token);
+					topScope.SkipDeclaration(token);
 				}
 			}
 			return true;
@@ -986,6 +1065,10 @@ namespace EpicGames.UHT.Parsers
 					{
 						return notPresent ? UhtCompilerDirective.Unrecognized : UhtCompilerDirective.WithVerseVM;
 					}
+					else if (define.IsValue(UhtNames.WithVerseBPVM))
+					{
+						return notPresent ? UhtCompilerDirective.Unrecognized : UhtCompilerDirective.WithVerseBPVM;
+					}
 					else if (define.IsValue(UhtNames.WithTests))
 					{
 						return notPresent ? UhtCompilerDirective.Unrecognized : UhtCompilerDirective.WithTests;
@@ -1121,6 +1204,7 @@ namespace EpicGames.UHT.Parsers
 				case UhtCompilerDirective.WithCoreUObject:
 				case UhtCompilerDirective.WithHotReload:
 				case UhtCompilerDirective.WithVerseVM:
+				case UhtCompilerDirective.WithVerseBPVM:
 				case UhtCompilerDirective.WithTests:
 					return true;
 
@@ -1146,6 +1230,7 @@ namespace EpicGames.UHT.Parsers
 				case UhtCompilerDirective.WithCoreUObject:
 				case UhtCompilerDirective.WithHotReload:
 				case UhtCompilerDirective.WithVerseVM:
+				case UhtCompilerDirective.WithVerseBPVM:
 				case UhtCompilerDirective.WithTests:
 					return true;
 
@@ -1163,6 +1248,7 @@ namespace EpicGames.UHT.Parsers
 				compilerDirective == UhtCompilerDirective.WithEngine ||
 				compilerDirective == UhtCompilerDirective.WithCoreUObject ||
 				compilerDirective == UhtCompilerDirective.WithVerseVM ||
+				compilerDirective == UhtCompilerDirective.WithVerseBPVM ||
 				compilerDirective == UhtCompilerDirective.WithTests;
 		}
 
@@ -1326,6 +1412,8 @@ namespace EpicGames.UHT.Parsers
 			{
 				return false;
 			}
+
+			replayReader.Optional("class");
 
 			UhtToken token = replayReader.GetToken();
 

@@ -33,16 +33,34 @@
 #include "EditorModeManager.h"
 #include "EdMode.h"
 #include "EditorDragTools.h"
+#include "ToolMenuOwner.h"
+#include "ToolMenus.h"
 
 #include "BaseGizmos/GizmoRenderingUtil.h"
 #include "UnrealClient.h"
 #include "EditorDragTools/DragToolsBehaviourSource.h"
 #include "EditorDragTools/EditorDragToolBehaviorTarget.h"
 #include "UObject/ObjectSaveContext.h"
+#include "ViewportInteractions/ViewportInteractionsBehaviorSource.h"
 
 //#define ENABLE_DEBUG_PRINTING
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(EdModeInteractiveToolsContext)
+
 DEFINE_LOG_CATEGORY_STATIC(LogInteractiveToolsContext, Log, All);
+
+#define LOCTEXT_NAMESPACE "EdModeInteractiveToolsContext"
+
+namespace UE::Editor::Private
+{
+	static TAutoConsoleVariable<int32> CVarUnboundedCursorDrag(
+		TEXT("Editor.UnboundedCursorDrag"),
+		0,
+		TEXT("Whether to allow (ITF) mouse drag operations to continue beyond the viewport bounds.\n")
+		TEXT("0: Do not allow mouse drag operations to continue beyond the viewport bounds (default)\n")
+		TEXT("1: Allow mouse drag operations to continue beyond the viewport bounds"),
+		ECVF_Default);
+}
 
 class FEdModeToolsContextQueriesImpl : public IToolsContextQueriesAPI
 {
@@ -536,6 +554,7 @@ public:
 		ViewCameraState.Position = ViewTransform.GetLocation();
 		ViewCameraState.HorizontalFOVDegrees = ViewportClient->ViewFOV;
 		ViewCameraState.AspectRatio = ViewportClient->AspectRatio;
+		ViewCameraState.DPIScale = ViewportClient->GetDPIScale();
 
 		// ViewTransform rotation is only initialized for perspective!
 		if (ViewCameraState.bIsOrthographic == false)
@@ -602,6 +621,7 @@ void UEditorInteractiveToolsContext::Render(const FSceneView* View, FViewport* V
 	if (GizmoViewContext && ViewportClient == EditorModeManager->GetHoveredViewportClient())
 	{
 		GizmoViewContext->ResetFromSceneView(*View);
+		GizmoViewContext->SetDPIScale(ViewportClient->GetDPIScale());
 	}
 
 	// Render Tool and Gizmos
@@ -688,6 +708,12 @@ bool UEditorInteractiveToolsContext::ProcessEditDelete()
 
 FRay UEditorInteractiveToolsContext::GetRayFromMousePos(FEditorViewportClient* ViewportClient, FViewport* Viewport, int MouseX, int MouseY)
 {
+	constexpr bool bClampMouseToBounds = true;
+	return GetRayFromMousePos(ViewportClient, Viewport, MouseX, MouseY, bClampMouseToBounds);
+}
+
+FRay UEditorInteractiveToolsContext::GetRayFromMousePos(FEditorViewportClient* ViewportClient, FViewport* Viewport, int MouseX, int MouseY, const bool bInClampMouseToBounds)
+{
 	if (!ViewportClient)
 	{
 		return FRay();
@@ -699,7 +725,7 @@ FRay UEditorInteractiveToolsContext::GetRayFromMousePos(FEditorViewportClient* V
 		ViewportClient->EngineShowFlags).SetRealtimeUpdate(ViewportClient->IsRealtime()));		// why SetRealtimeUpdate here??
 	// this View is deleted by the FSceneViewFamilyContext destructor
 	FSceneView* View = ViewportClient->CalcSceneView(&ViewFamily);
-	FViewportCursorLocation MouseViewportRay(View, ViewportClient, MouseX, MouseY);
+	FViewportCursorLocation MouseViewportRay(View, ViewportClient, MouseX, MouseY, bInClampMouseToBounds);
 
 	FVector RayOrigin = MouseViewportRay.GetOrigin();
 	FVector RayDirection = MouseViewportRay.GetDirection();
@@ -877,6 +903,11 @@ void UModeManagerInteractiveToolsContext::Tick(FEditorViewportClient* ViewportCl
 	{
 		EdModeContext->Tick(ViewportClient, DeltaTime);
 	}
+
+	if (ViewportInteractionsBehaviorSource)
+	{
+		ViewportInteractionsBehaviorSource->Tick(DeltaTime);
+	}
 }
 
 void UModeManagerInteractiveToolsContext::Render(const FSceneView* View, FViewport* Viewport, FPrimitiveDrawInterface* PDI)
@@ -898,7 +929,7 @@ void UModeManagerInteractiveToolsContext::DrawHUD(FViewportClient* ViewportClien
 
 	if (DragToolsBehaviorSource)
 	{
-		DragToolsBehaviorSource->RenderTools(View, Canvas);
+		DragToolsBehaviorSource->RenderTools(ViewportClient, View, Canvas);
 	}
 }
 
@@ -1141,11 +1172,14 @@ bool UModeManagerInteractiveToolsContext::StartTracking(FEditorViewportClient* I
 
 bool UModeManagerInteractiveToolsContext::CapturedMouseMove(FEditorViewportClient* InViewportClient, FViewport* InViewport, int32 InMouseX, int32 InMouseY)
 {
+	const bool bClampMouseToBoundsWhenCaptured = UE::Editor::Private::CVarUnboundedCursorDrag.GetValueOnGameThread() == 0;
+	const bool bHasActiveMouseCapture = InputRouter->HasActiveMouseCapture();
+
 	FVector2D OldPosition = CurrentMouseState.Mouse.Position2D;
 	CurrentMouseState.Mouse.Position2D = FVector2D(InMouseX, InMouseY);
-	CurrentMouseState.Mouse.WorldRay = GetRayFromMousePos(InViewportClient, InViewport, InMouseX, InMouseY);
+	CurrentMouseState.Mouse.WorldRay = GetRayFromMousePos(InViewportClient, InViewport, InMouseX, InMouseY, bHasActiveMouseCapture && bClampMouseToBoundsWhenCaptured);
 
-	if (InputRouter->HasActiveMouseCapture())
+	if (bHasActiveMouseCapture)
 	{
 #ifdef ENABLE_DEBUG_PRINTING
 		UE_LOG(LogInteractiveToolsContext, Warning, TEXT("CAPTURED MOUSE MOVE"));
@@ -1204,9 +1238,74 @@ bool UModeManagerInteractiveToolsContext::GetCursor(EMouseCursor::Type& OutCurso
 	return false;
 }
 
+TSharedPtr<SWidget> UModeManagerInteractiveToolsContext::GetCursorWidget() const
+{
+	const UToolsContextCursorAPI* ToolsContextCursorAPI = ToolManager->GetContextObjectStore()->FindContext<UToolsContextCursorAPI>();
+	if (ToolsContextCursorAPI
+		&& ToolsContextCursorAPI->IsCursorOverridden()
+		&& ToolsContextCursorAPI->GetCurrentCursorOverride() == EMouseCursor::Custom)
+	{
+		return ToolsContextCursorAPI->GetCurrentCursorOverrideWidget();
+	}
+
+	return nullptr;
+}
+
 FRay UModeManagerInteractiveToolsContext::GetLastWorldRay() const
 {
 	return CurrentMouseState.Mouse.WorldRay;
+}
+
+FEditorViewportClient* UModeManagerInteractiveToolsContext::GetHoveredViewportClient() const
+{
+	FEditorViewportClient* HoveredViewportClient = nullptr;
+
+	if (const FEditorModeTools* const ModeManager = GetParentEditorModeManager())
+	{
+		HoveredViewportClient = ModeManager->GetHoveredViewportClient();
+	}
+
+	if (!HoveredViewportClient)
+	{
+		if (ToolManager)
+		{
+			if (const IToolsContextQueriesAPI* const ContextQueriesAPI = ToolManager->GetContextQueriesAPI())
+			{
+				if (const FViewport* const Viewport = ContextQueriesAPI->GetHoveredViewport())
+				{
+					HoveredViewportClient = static_cast<FEditorViewportClient*>(Viewport->GetClient());
+				}
+			}
+		}
+	}
+
+	return HoveredViewportClient;
+}
+
+FEditorViewportClient* UModeManagerInteractiveToolsContext::GetFocusedViewportClient() const
+{
+	FEditorViewportClient* FocusedViewportClient = nullptr;
+
+	if (const FEditorModeTools* const ModeManager = GetParentEditorModeManager())
+	{
+		FocusedViewportClient = ModeManager->GetFocusedViewportClient();
+	}
+
+	if (!FocusedViewportClient)
+	{
+		if (ToolManager)
+		{
+			if (const IToolsContextQueriesAPI* const ContextQueriesAPI = ToolManager->GetContextQueriesAPI())
+			{
+				if (const FViewport* const Viewport = ContextQueriesAPI->GetFocusedViewport())
+				{
+					FocusedViewportClient = static_cast<FEditorViewportClient*>(Viewport->GetClient());
+				}
+			}
+		}
+	}
+
+	return FocusedViewportClient;
 }
 
 void UModeManagerInteractiveToolsContext::Initialize(IToolsContextQueriesAPI* QueriesAPIIn, IToolsContextTransactionsAPI* TransactionsAPIIn)
@@ -1248,14 +1347,20 @@ void UModeManagerInteractiveToolsContext::Initialize(IToolsContextQueriesAPI* Qu
 
 	GetParentEditorModeManager()->OnEditorModeIDChanged().AddUObject(this, &UModeManagerInteractiveToolsContext::OnEditorModeChanged);
 
-	// Delegates used to handle SelectionMode.EnableITFTools CVAR changes
+	// Delegates used to handle DragTools.EnableITFTools CVAR changes
 	UE::Editor::DragTools::OnEditorDragToolsActivated().AddUObject(this, &UModeManagerInteractiveToolsContext::RegisterDragTools);
 	UE::Editor::DragTools::OnEditorDragToolsDeactivated().AddUObject(this, &UModeManagerInteractiveToolsContext::UnregisterDragTools);
+
+	// Delegates used to handle InputTools.EnableITFTools CVAR changes
+	UE::Editor::ViewportInteractions::OnEditorViewportInteractionsActivated().AddUObject(this, &UModeManagerInteractiveToolsContext::RegisterViewportInteractions);
+	UE::Editor::ViewportInteractions::OnEditorViewportInteractionsDeactivated().AddUObject(this, &UModeManagerInteractiveToolsContext::UnregisterViewportInteractions);
 }
 
 void UModeManagerInteractiveToolsContext::Shutdown()
 {
 	UnregisterDragTools();
+	UnregisterViewportInteractions();
+
 	GetParentEditorModeManager()->OnEditorModeIDChanged().RemoveAll(this);
 	UE::Editor::DragTools::OnEditorDragToolsActivated().RemoveAll(this);
 	UE::Editor::DragTools::OnEditorDragToolsDeactivated().RemoveAll(this);
@@ -1320,7 +1425,23 @@ bool UModeManagerInteractiveToolsContext::OnChildEdModeDeactivated(UEdModeIntera
 
 void UModeManagerInteractiveToolsContext::SetBypassAltModifier(bool bInBypassAltModifier)
 {
+	if (bInBypassAltModifier
+		&& (UE::Editor::ViewportInteractions::UseEditorViewportInteractions() || UE::Editor::DragTools::UseEditorDragTools()))
+	{
+		return;
+	}
+
 	bBypassAltModifier = bInBypassAltModifier;
+}
+
+UViewportInteractionsBehaviorSource* UModeManagerInteractiveToolsContext::GetViewportInteractionsBehaviorSource()
+{
+	if (!ViewportInteractionsBehaviorSource && UsesViewportInteractions() && UE::Editor::ViewportInteractions::UseEditorViewportInteractions())
+	{
+		RegisterViewportInteractions();
+	}
+
+	return ViewportInteractionsBehaviorSource.Get();
 }
 
 void UModeManagerInteractiveToolsContext::RegisterDragTools()
@@ -1353,6 +1474,99 @@ void UModeManagerInteractiveToolsContext::RegisterDragTools()
 		DragToolsBehaviorSource = NewObject<UDragToolsBehaviorSource>();
 		DragToolsBehaviorSource->Initialize(this);
 		DragToolsBehaviorSource->RegisterSource();
+		
+		{
+			// Register menu extensions
+        	FToolMenuOwnerScoped Owner(this);
+        	
+        	UToolMenu* TransformMenu = UToolMenus::Get()->ExtendMenu("LevelEditor.ViewportToolbar.Transform");
+			FToolMenuSection& SelectionSection = TransformMenu->FindOrAddSection("Selection");
+			
+			FToolMenuEntry& MarqueeMode = SelectionSection.AddSubMenu(
+				"StrictBoxSelect", // Overwrite the other setting
+				LOCTEXT("MarqueeSelectionLabel", "Marquee Selection"),
+				LOCTEXT("MarqueeSelectionTooltip", "Define how objects are selected by marquee selection"),
+				FNewToolMenuDelegate::CreateLambda([](UToolMenu* Menu)
+				{
+					FProperty* Property = ULevelEditorViewportSettings::StaticClass()->FindPropertyByName(GET_MEMBER_NAME_CHECKED(ULevelEditorViewportSettings, MarqueeSelectionMode));
+					if (!Property || !Property->IsA<FEnumProperty>())
+					{
+						return;
+					}
+					
+					FEnumProperty* EnumProperty = StaticCast<FEnumProperty*>(Property);
+					UEnum* Enum = EnumProperty->GetEnum();
+					if (!Enum)
+					{
+						return;
+					}
+					
+					TWeakObjectPtr<UEnum> WeakEnum = Enum;
+					
+					FToolMenuSection& Section = Menu->AddSection("Mode", LOCTEXT("MarqueeModeSection", "Mode"));
+					
+					const int32 MaxIndex = Enum->NumEnums() - (Enum->ContainsExistingMax() ? 1 : 0);
+					for (int32 Index = 0; Index < MaxIndex; Index++)
+					{
+						Section.AddMenuEntry(
+							NAME_None,
+							Enum->GetDisplayNameTextByIndex(Index),
+							Enum->GetToolTipTextByIndex(Index),
+							FSlateIcon(),
+							FUIAction(
+								FExecuteAction::CreateLambda([WeakEnum, Index]
+								{
+									if (UEnum* Enum = WeakEnum.Get())
+									{
+										ULevelEditorViewportSettings* Settings = GetMutableDefault<ULevelEditorViewportSettings>();
+										Settings->MarqueeSelectionMode = static_cast<EMarqueeSelectionMode>(Enum->GetValueByIndex(Index));
+										Settings->SaveConfig();
+									}
+								}),
+								FCanExecuteAction(),
+								FIsActionChecked::CreateLambda([WeakEnum, Index]
+								{
+									if (UEnum* Enum = WeakEnum.Get())
+									{
+										const ULevelEditorViewportSettings* Settings = GetDefault<ULevelEditorViewportSettings>();
+										return Settings->MarqueeSelectionMode == static_cast<EMarqueeSelectionMode>(Enum->GetValueByIndex(Index));
+									}
+									return false;
+								})
+							),
+							EUserInterfaceActionType::RadioButton
+						);
+					}
+				})
+			);
+			MarqueeMode.Icon = FSlateIcon(FAppStyle::GetAppStyleSetName(), "LevelEditor.StrictBoxSelect");
+			MarqueeMode.InsertPosition = FToolMenuInsert("TransparentBoxSelect", EToolMenuInsertType::Before);
+		}
+	}
+}
+
+void UModeManagerInteractiveToolsContext::RegisterViewportInteractions()
+{
+	FEditorModeTools* EditorModeTools = GetParentEditorModeManager();
+	if (!EditorModeTools)
+	{
+		return;
+	}
+
+	// This Mode Manager does not require Input Tools
+	if (!UsesViewportInteractions())
+	{
+		return;
+	}
+
+	// Not initialized yet
+	if (!ViewportInteractionsBehaviorSource)
+	{
+		SetBypassAltModifier(false);
+
+		ViewportInteractionsBehaviorSource = NewObject<UViewportInteractionsBehaviorSource>();
+		ViewportInteractionsBehaviorSource->Initialize(this);
+		ViewportInteractionsBehaviorSource->RegisterBehaviorSources();
 	}
 }
 
@@ -1364,23 +1578,46 @@ void UModeManagerInteractiveToolsContext::UnregisterDragTools()
 		SetBypassAltModifier(true);
 		DragToolsBehaviorSource->DeregisterSource();
 		DragToolsBehaviorSource = nullptr;
+
+		UToolMenus::UnregisterOwner(this);
+	}
+}
+
+void UModeManagerInteractiveToolsContext::UnregisterViewportInteractions()
+{
+	if (ViewportInteractionsBehaviorSource)
+	{
+		// Revert to previous state, with Alt Modifier not being processed
+		SetBypassAltModifier(true);
+		ViewportInteractionsBehaviorSource->DeregisterBehaviorSources();
+		ViewportInteractionsBehaviorSource = nullptr;
 	}
 }
 
 void UModeManagerInteractiveToolsContext::OnEditorModeChanged(const FEditorModeID& InModeID, bool bInIsEnteringMode)
 {
-	if (!UE::Editor::DragTools::UseEditorDragTools())
+	if (UE::Editor::DragTools::UseEditorDragTools())
 	{
-		return;
+		if (bInIsEnteringMode)
+		{
+			RegisterDragTools();
+		}
+		else
+		{
+			UnregisterDragTools();
+		}
 	}
 
-	if (bInIsEnteringMode)
+	if (UE::Editor::ViewportInteractions::UseEditorViewportInteractions())
 	{
-		RegisterDragTools();
-	}
-	else
-	{
-		UnregisterDragTools();
+		if (bInIsEnteringMode)
+		{
+			RegisterViewportInteractions();
+		}
+		else
+		{
+			UnregisterViewportInteractions();
+		}
 	}
 }
 
@@ -1408,3 +1645,5 @@ FRay UEdModeInteractiveToolsContext::GetLastWorldRay() const
 {
 	return ParentModeManagerToolsContext->GetLastWorldRay();
 }
+
+#undef LOCTEXT_NAMESPACE

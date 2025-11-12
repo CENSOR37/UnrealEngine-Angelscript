@@ -7,6 +7,7 @@
 #include "UObject/Package.h"
 
 #include "HAL/ConsoleManager.h"
+#include "HAL/ThreadHeartBeat.h"
 
 #include "Misc/PackageName.h"
 #include "Misc/EngineVersion.h"
@@ -23,6 +24,8 @@
 #include "Curves/CurveVector.h"
 #include "Curves/CurveLinearColor.h"
 #include "Engine/BlueprintGeneratedClass.h"
+#include "Engine/GameInstance.h"
+#include "Engine/GameViewportClient.h"
 
 #include "AutoRTFM.h"
 #include "Serialization/AsyncLoadingFlushContext.h"
@@ -852,6 +855,9 @@ void UOnlineHotfixManager::TriggerHotfixComplete(EHotfixResult HotfixResult)
 		PatchAssetsFromIniFiles();
 	}
 
+	FThreadHeartBeat::Get().InitSettings();
+	FGameThreadHitchHeartBeat::Get().InitSettings();
+
 	TriggerOnHotfixCompleteDelegates(HotfixResult);
 	if (HotfixResult == EHotfixResult::Failed)
 	{
@@ -1144,7 +1150,7 @@ bool UOnlineHotfixManager::IsMapLoaded(const FString& MapName)
 	FString MapPackageName(MapName.Left(MapName.Len() - 5));
 	MapPackageName = MapPackageName.Replace(*GameContentPath, TEXT("/Game"));
 	// If this map's UPackage exists, it is currently loaded
-	UPackage* MapPackage = FindObject<UPackage>(nullptr, *MapPackageName, true);
+	UPackage* MapPackage = FindObject<UPackage>(nullptr, *MapPackageName, EFindObjectFlags::ExactClass);
 	return MapPackage != nullptr;
 }
 
@@ -1379,7 +1385,7 @@ void UOnlineHotfixManager::RestoreBackupIniFiles()
 		RestoredClasses.Reserve(ClassesToRestore.Num());
 		for (int32 Index = 0; Index < ClassesToRestore.Num(); Index++)
 		{
-			UClass* Class = FindObject<UClass>(nullptr, *ClassesToRestore[Index], true);
+			UClass* Class = FindObject<UClass>(nullptr, *ClassesToRestore[Index], EFindObjectFlags::ExactClass);
 			if (Class != nullptr)
 			{
 				// Add this to the list to check against
@@ -1420,9 +1426,6 @@ void UOnlineHotfixManager::PatchAssetsFromIniFiles()
 	const FConfigSection* AssetHotfixConfigSection = GConfig->GetSection(TEXT("AssetHotfix"), false, GGameIni);
 	if (AssetHotfixConfigSection != nullptr)
 	{
-		// Flush async loading before modifying GConfig.
-		FlushAsyncLoading();
-
 		// These are the asset types we support patching right now
 		UClass* const PatchableAssetClasses[] = 
 		{ 
@@ -1682,7 +1685,7 @@ void UOnlineHotfixManager::ReloadConfigsFromIniFiles()
 		RestoredClasses.Reserve(ClassesToReload.Num());
 		for (int32 Index = 0; Index < ClassesToReload.Num(); Index++)
 		{
-			UClass* Class = FindObject<UClass>(nullptr, *ClassesToReload[Index], true);
+			UClass* Class = FindObject<UClass>(nullptr, *ClassesToReload[Index], EFindObjectFlags::ExactClass);
 			if (Class != nullptr)
 			{
 				// Add this to the list to check against
@@ -2107,7 +2110,16 @@ bool UOnlineHotfixManager::ShouldHotfixAsset(const FString& AssetPath) const
 
 UWorld* UOnlineHotfixManager::GetWorld() const
 {
-	return OwnerWorld.IsValid() ? OwnerWorld.Get() : nullptr;
+	// OwnerWorld may be stale as it is set at the time that ::Get is called.
+	if (OwnerWorld.IsValid())
+	{
+		return OwnerWorld.Get();
+	}
+
+	// Try to get the active world from the game instance.
+	UGameViewportClient* ActiveViewport = GEngine ? GEngine->GameViewport.Get() : nullptr;
+	UGameInstance* GameInstance = ActiveViewport ? ActiveViewport->GetGameInstance() : nullptr;
+	return GameInstance ? GameInstance->GetWorld() : nullptr;
 }
 
 void UOnlineHotfixManager::StopTrackingInvalidHotfixedAssets()
@@ -2207,7 +2219,7 @@ void UOnlineHotfixManager::ReloadObjectsAffectedByConfigFile(const FString& IniD
 						// Snip the text out and try to find the class for that
 						const FString PackageClassName = IniData.Mid(StartIndex + ScriptSectionTag, EndIndex - StartIndex - ScriptSectionTag);
 						// Find the class for this so we know what to update
-						UClass* Class = FindObject<UClass>(nullptr, *PackageClassName, true);
+						UClass* Class = FindObject<UClass>(nullptr, *PackageClassName, EFindObjectFlags::ExactClass);
 						if (Class)
 						{
 							// Add this to the list to check against

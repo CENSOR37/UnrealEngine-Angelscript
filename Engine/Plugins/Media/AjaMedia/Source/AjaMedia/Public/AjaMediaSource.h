@@ -32,7 +32,7 @@ enum class EAjaMediaAudioChannel : uint8
 /**
  * Media source for AJA streams.
  */
-UCLASS(BlueprintType, hideCategories=(Platforms,Object), meta=(MediaIOCustomLayout="AJA"))
+UCLASS(BlueprintType, hideCategories=(Platforms,Object), PrioritizeCategories=(AJA, Video, Audio, Ancillary, Synchronization, Debug), meta=(MediaIOCustomLayout="AJA"))
 class AJAMEDIA_API UAjaMediaSource : public UCaptureCardMediaSource
 {
 	GENERATED_BODY()
@@ -74,6 +74,12 @@ public:
 	/** Maximum number of ancillary data frames to buffer. */
 	UPROPERTY(BlueprintReadOnly, EditAnywhere, AdvancedDisplay, Category="Ancillary", meta=(EditCondition="bCaptureAncillary", ClampMin="1", ClampMax="32"))
 	int32 MaxNumAncillaryFrameBuffer;
+
+	/**
+	 * If this is disabled, input will keep going even if we hit a timeout when waiting for a vertical interrupt from the card. 
+	 */
+	UPROPERTY(EditAnywhere, Category = "AJA")
+	bool bStopInputOnCardTimeout = true;
 
 public:
 	/** Capture Audio from the AJA source. */
@@ -137,6 +143,11 @@ public:
 
 	virtual FString GetUrl() const override;
 	virtual bool Validate() const override;
+	
+#if WITH_EDITOR
+	virtual FString GetDescriptionString() const override;
+	virtual void GetDetailsPanelInfoElements(TArray<TTuple<FText, FText, FText>>& OutInfoElements) const override;
+#endif //WITH_EDITOR
 
 
 public:

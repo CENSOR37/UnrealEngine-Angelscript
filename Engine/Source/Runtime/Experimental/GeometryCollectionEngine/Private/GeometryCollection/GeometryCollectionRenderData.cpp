@@ -125,7 +125,7 @@ void FGeometryCollectionMeshResources::Serialize(FArchive& Ar)
 
 void FGeometryCollectionMeshDescription::Serialize(FArchive& Ar)
 {
-	Ar << NumVertices << NumTriangles << PreSkinnedBounds << Sections << SectionsNoInternal;
+	Ar << NumVertices << NumTriangles << Sections << SectionsNoInternal;
 	
 	// need subsection data on cooked builds when using ray tracing
 	// to be able to build one BLAS per subsection
@@ -160,7 +160,7 @@ struct FGeometryCollectionBuiltMeshData
 };
 
 /** Get the data needed to build render data from a Geometry Collection. */
-bool BuildMeshDataFromGeometryCollection(FGeometryCollection& InCollection, FGeometryCollectionBuiltMeshData& OutMeshData, bool bConvertVertexColorsToSRGB)
+bool BuildMeshDataFromGeometryCollection(FGeometryCollection& InCollection, FGeometryCollectionRenderData::FCreateDesc const& InDesc, FGeometryCollectionBuiltMeshData& OutMeshData)
 {
 	// Vertices Group
 	const TManagedArray<FVector3f>& VertexArray = InCollection.Vertex;
@@ -244,7 +244,7 @@ bool BuildMeshDataFromGeometryCollection(FGeometryCollection& InCollection, FGeo
 
 				if (bHasColors)
 				{
-					BuildVertexData.Color[DestVertexStart + VertexIndex] = ColorArray[VertexStart + VertexIndex].ToFColor(bConvertVertexColorsToSRGB /* sRGB */);
+					BuildVertexData.Color[DestVertexStart + VertexIndex] = ColorArray[VertexStart + VertexIndex].ToFColor(InDesc.bConvertVertexColorsToSRGB /* sRGB */);
 				}
 
 				for (int32 TexCoord = 0; TexCoord < NumTexCoords; ++TexCoord)
@@ -604,7 +604,7 @@ FBoxSphereBounds BuildPreSkinnedBounds(FGeometryCollection& InCollection)
 	return bBoundsInit ? FBoxSphereBounds(PreSkinnedBounds) : FBoxSphereBounds(ForceInit);
 }
 
-void CreateMeshData(FGeometryCollection& InCollection, FGeometryCollectionBuiltMeshData const& InMeshData, bool bInUseFullPrecisionUVs, FGeometryCollectionRenderData& OutRenderData)
+void CreateMeshData(FGeometryCollectionBuiltMeshData const& InMeshData, FGeometryCollectionRenderData::FCreateDesc const& InDesc, FGeometryCollectionRenderData& OutRenderData)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(FGeometryCollectionRenderData::CreateMeshData);
 
@@ -618,7 +618,7 @@ void CreateMeshData(FGeometryCollection& InCollection, FGeometryCollectionBuiltM
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(FGeometryCollectionRenderData::BufferInit);
 		OutRenderData.MeshResource.PositionVertexBuffer.Init(VertexView);
-		OutRenderData.MeshResource.StaticMeshVertexBuffer.SetUseFullPrecisionUVs(bInUseFullPrecisionUVs);
+		OutRenderData.MeshResource.StaticMeshVertexBuffer.SetUseFullPrecisionUVs(InDesc.bUseFullPrecisionUVs);
 		OutRenderData.MeshResource.StaticMeshVertexBuffer.Init(VertexView);
 		OutRenderData.MeshResource.ColorVertexBuffer.Init(VertexView);
 		OutRenderData.MeshResource.BoneMapVertexBuffer.Init(InMeshData.BonesPerVertex);
@@ -633,12 +633,9 @@ void CreateMeshData(FGeometryCollection& InCollection, FGeometryCollectionBuiltM
 	OutRenderData.MeshDescription.Sections = MoveTemp(SectionData.Sections);
 	OutRenderData.MeshDescription.SectionsNoInternal = MoveTemp(SectionData.SectionsNoInternal);
 	OutRenderData.MeshDescription.SubSections = MoveTemp(SectionData.SubSections);
-
-	// Calculate bounds.
-	OutRenderData.MeshDescription.PreSkinnedBounds = BuildPreSkinnedBounds(InCollection);
 }
 
-void CreateNaniteData(FGeometryCollectionBuiltMeshData&& InMeshData, FGeometryCollectionRenderData& OutRenderData)
+void CreateNaniteData(FGeometryCollectionBuiltMeshData&& InMeshData, FGeometryCollectionRenderData::FCreateDesc const& InDesc, FGeometryCollectionRenderData& OutRenderData)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(FGeometryCollectionRenderData::CreateNaniteData);
 
@@ -646,7 +643,7 @@ void CreateNaniteData(FGeometryCollectionBuiltMeshData&& InMeshData, FGeometryCo
 
 	FMeshNaniteSettings NaniteSettings = {};
 	NaniteSettings.bEnabled = true;
-	NaniteSettings.TargetMinimumResidencyInKB = 0;	// Default to smallest possible, which is a single page
+	NaniteSettings.TargetMinimumResidencyInKB = InDesc.NaniteMinimumResidencyInKB;
 	NaniteSettings.KeepPercentTriangles = 1.0f;
 	NaniteSettings.TrimRelativeError = 0.0f;
 	NaniteSettings.FallbackPercentTriangles = 1.0f; // 100% - no reduction
@@ -678,24 +675,26 @@ void CreateNaniteData(FGeometryCollectionBuiltMeshData&& InMeshData, FGeometryCo
 	}
 }
 
-TUniquePtr<FGeometryCollectionRenderData> FGeometryCollectionRenderData::Create(FGeometryCollection& InCollection, bool bInEnableNanite, bool bInEnableNaniteFallback, bool bInUseFullPrecisionUVs, bool bConvertVertexColorsToSRGB)
+TUniquePtr<FGeometryCollectionRenderData> FGeometryCollectionRenderData::Create(FGeometryCollection& InCollection, FCreateDesc const& InDesc)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(FGeometryCollectionRenderData::Create);
 
 	TUniquePtr<FGeometryCollectionRenderData> RenderData = MakeUnique<FGeometryCollectionRenderData>();
 
 	FGeometryCollectionBuiltMeshData MeshBuildData;
-	if (BuildMeshDataFromGeometryCollection(InCollection, MeshBuildData, bConvertVertexColorsToSRGB))
+	if (BuildMeshDataFromGeometryCollection(InCollection, InDesc, MeshBuildData))
 	{
-		if (!bInEnableNanite || bInEnableNaniteFallback)
+		if (!InDesc.bEnableNanite || InDesc.bEnableNaniteFallback)
 		{
-			CreateMeshData(InCollection, MeshBuildData, bInUseFullPrecisionUVs, *RenderData.Get());
+			CreateMeshData(MeshBuildData, InDesc, *RenderData.Get());
 		}
 
-		if (bInEnableNanite)
+		if (InDesc.bEnableNanite)
 		{
-			CreateNaniteData(MoveTemp(MeshBuildData), *RenderData.Get());
+			CreateNaniteData(MoveTemp(MeshBuildData), InDesc, *RenderData.Get());
 		}
+
+		RenderData->PreSkinnedBounds = BuildPreSkinnedBounds(InCollection);
 	}
 
 	return RenderData;
@@ -712,24 +711,28 @@ FGeometryCollectionRenderData::~FGeometryCollectionRenderData()
 
 void FGeometryCollectionRenderData::Serialize(FArchive& Ar, UGeometryCollection& Owner)
 {
-	const bool bIsArchiveValidCandidateForStrip = (Ar.IsCooking() || (Ar.IsCountingMemory() && Ar.IsFilterEditorOnly()));
-	if (Owner.bStripRenderDataOnCook && bIsArchiveValidCandidateForStrip)
-	{
-		// Don't cook rendering data.
-		// This is used if we expect to use a custom GC render path such as the ISM pool.
-		bool bDummy = false;
-		Ar << bDummy; // bHasMeshData
-		Ar << bDummy; // bHasNaniteData
-		return;
-	}
-
-	Ar << bHasMeshData;
-
 #if WITH_EDITOR
-	bool bStripNaniteDataFromCook = Ar.IsCooking() && !DoesTargetPlatformSupportNanite(Ar.CookingTarget());
+	// Optionally don't cook the rendering data.
+	// This is used if we expect to use a custom GC render path such as the ISM pool.
+	const bool bIsArchiveValidCandidateForStrip = (Ar.IsCooking() || (Ar.IsCountingMemory() && Ar.IsFilterEditorOnly()));
+	const bool bStripAllRenderDataFromCook = Owner.bStripRenderDataOnCook && bIsArchiveValidCandidateForStrip;
+	const bool bStripMeshDataFromCook = bStripAllRenderDataFromCook;
+	// Also strip nanite data for non-nanite platforms.
+	const bool bStripNaniteDataFromCook = bStripAllRenderDataFromCook || (Ar.IsCooking() && !DoesTargetPlatformSupportNanite(Ar.CookingTarget()));
 #else
-	bool bStripNaniteDataFromCook = false;
+	const bool bStripMeshDataFromCook = false;
+	const bool bStripNaniteDataFromCook = false;
 #endif
+
+	if (bStripMeshDataFromCook)
+	{
+		bool bDummy = false;
+		Ar << bDummy;
+	}
+	else
+	{
+		Ar << bHasMeshData;
+	}
 
 	if (bStripNaniteDataFromCook)
 	{
@@ -741,7 +744,7 @@ void FGeometryCollectionRenderData::Serialize(FArchive& Ar, UGeometryCollection&
 		Ar << bHasNaniteData;
 	}
 
-	if (bHasMeshData)
+	if (bHasMeshData && !bStripMeshDataFromCook)
 	{
 		MeshResource.Serialize(Ar);
 		MeshDescription.Serialize(Ar);
@@ -772,6 +775,9 @@ void FGeometryCollectionRenderData::Serialize(FArchive& Ar, UGeometryCollection&
 	{
 		ClearNaniteResources(NaniteResourcesPtr);
 	}
+
+	// Always write bounds.
+	Ar << PreSkinnedBounds;
 }
 
 void FGeometryCollectionRenderData::InitResources(UGeometryCollection const& Owner)

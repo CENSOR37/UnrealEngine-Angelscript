@@ -5,8 +5,8 @@
 #include "Core/BaseCameraObject.h"
 #include "Core/CameraNode.h"
 #include "Core/CameraObjectInterfaceParameterDefinition.h"
-#include "Core/CameraParameters.h"
-#include "Core/CameraVariableReferences.h"
+#include "Core/CameraParameters.h"  // IWYU pragma: keep
+#include "Core/CameraVariableReferences.h"  // IWYU pragma: keep
 #include "Core/ICustomCameraNodeParameterProvider.h"
 #include "Misc/EngineVersionComparison.h"
 #include "StructUtils/PropertyBag.h"
@@ -97,7 +97,12 @@ void FCameraObjectInterfaceParameterBuilder::BuildDefaultParameters(const UBaseC
 
 void FCameraObjectInterfaceParameterBuilder::AppendDefaultParameterProperties(const UBaseCameraObject* CameraObject, TArray<FPropertyBagPropertyDesc>& OutProperties)
 {
-	for (const FCameraObjectInterfaceParameterDefinition& Definition : CameraObject->GetParameterDefinitions())
+	AppendDefaultParameterProperties(CameraObject->GetParameterDefinitions(), OutProperties);
+}
+
+void FCameraObjectInterfaceParameterBuilder::AppendDefaultParameterProperties(TConstArrayView<FCameraObjectInterfaceParameterDefinition> ParameterDefinitions, TArray<FPropertyBagPropertyDesc>& OutProperties)
+{
+	for (const FCameraObjectInterfaceParameterDefinition& Definition : ParameterDefinitions)
 	{
 		bool bIsValidProperty = true;
 		EPropertyBagPropertyType PropertyType = EPropertyBagPropertyType::Struct;
@@ -314,12 +319,16 @@ void FCameraObjectInterfaceParameterBuilder::SetDefaultParameterValues(const UBa
 
 	for (const UCameraObjectInterfaceDataParameter* DataParameter : CameraObject->Interface.DataParameters)
 	{
-		if (!ensure(DataParameter && DataParameter->Target))
+		if (!ensure(DataParameter))
 		{
 			continue;
 		}
 
 		UCameraNode* CameraNode = DataParameter->Target;
+		if (!CameraNode)
+		{
+			continue;
+		}
 
 		const uint8* RawSourceValuePtr = nullptr;
 

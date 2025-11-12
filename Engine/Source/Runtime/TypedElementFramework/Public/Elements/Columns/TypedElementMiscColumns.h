@@ -2,7 +2,7 @@
 
 #pragma once
 
-#include "Elements/Common/TypedElementCommonTypes.h"
+#include "DataStorage/CommonTypes.h"
 #include "UObject/ObjectMacros.h"
 
 #include "TypedElementMiscColumns.generated.h"
@@ -58,14 +58,30 @@ struct FTypedElementRowReferenceColumn final : public FEditorDataStorageColumn
 
 /**
  * A name for this row.
- * 
- * This can be used as a dynamic column to specify names for multiple items in a row.
  */
 USTRUCT(meta = (DisplayName = "Name"))
-struct FNameColumn final : public FEditorDataStorageColumn
+struct UE_DEPRECATED(5.7, "Use of the FNameColumn has been deprecated, please create a new column for your purpose.") FNameColumn final : public FEditorDataStorageColumn
 {
 	GENERATED_BODY()
 
-	UPROPERTY(meta = (Searchable))
+	UPROPERTY(meta = (Searchable, DeprecatedProperty))
 	FName Name;
+
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	FNameColumn() = default;
+	~FNameColumn() = default;
+	FNameColumn(const FNameColumn&) = default;
+	FNameColumn(FNameColumn&&) = default;
+	FNameColumn& operator=(const FNameColumn&) = default;
+	FNameColumn& operator=(FNameColumn&&) = default;
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+};
+
+/**
+ * Tag used to mark a row as "favorite" in TEDS - which can then be used to filter in table views.
+ */
+USTRUCT(meta = (DisplayName = "Favorite"))
+struct FFavoriteTag final : public FEditorDataStorageTag
+{
+	GENERATED_BODY()
 };

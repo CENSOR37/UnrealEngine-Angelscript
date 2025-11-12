@@ -12,6 +12,12 @@ class FChildren;
 class FPaintArgs;
 class FSlateWindowElementList;
 
+template <>
+struct TWidgetTypeTraits<class SPanel>
+{
+	static constexpr bool SupportsInvalidation() { return true; }
+};
+
 /**
  * A Panel arranges its child widgets on the screen.
  *

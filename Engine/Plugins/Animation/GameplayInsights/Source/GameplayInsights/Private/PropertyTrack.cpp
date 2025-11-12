@@ -6,7 +6,6 @@
 #include "AnimationProvider.h"
 #include "GameplayProvider.h"
 #include "IRewindDebugger.h"
-// #include "ObjectTrace.h"
 #include "TraceServices/Model/AnalysisSession.h"
 #include "TraceServices/Model/Frames.h"
 #include "SPropertyTrackView.h"
@@ -221,12 +220,9 @@ namespace RewindDebugger
 		return View;
 	}
 
-	void FPropertyTrack::IterateSubTracksInternal(TFunction<void(TSharedPtr<FRewindDebuggerTrack> SubTrack)> IteratorFunction)
+	TConstArrayView<TSharedPtr<FRewindDebuggerTrack>> FPropertyTrack::GetChildrenInternal(TArray<TSharedPtr<FRewindDebuggerTrack>>& OutTracks) const
 	{
-		for (TSharedPtr<FPropertyTrack>& Track : Children)
-		{
-			IteratorFunction(Track);
-		}
+		return MakeConstArrayView<TSharedPtr<FRewindDebuggerTrack>>(reinterpret_cast<const TSharedPtr<FRewindDebuggerTrack>*>(Children.GetData()), Children.Num());
 	}
 
 	FSlateIcon FPropertyTrack::GetIconInternal()

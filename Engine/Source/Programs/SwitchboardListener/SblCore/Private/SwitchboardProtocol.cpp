@@ -272,6 +272,11 @@ FCreateTaskResult CreateTaskFromCommand(const FString& InCommand, const FIPv4End
 			UpdateClientsWithStdoutField->TryGetBool(Task->bUpdateClientsWithStdout);
 		}
 
+		if (TSharedPtr<FJsonValue> CombinedStdoutStderrField = JsonData->TryGetField(TEXT("bCombinedStdoutStderr")))
+		{
+			CombinedStdoutStderrField->TryGetBool(Task->bCombinedStdoutStderr);
+		}
+
 		if (TSharedPtr<FJsonValue> LockGpuClock = JsonData->TryGetField(TEXT("bLockGpuClock")))
 		{
 			LockGpuClock->TryGetBool(Task->bLockGpuClock);
@@ -298,8 +303,15 @@ FCreateTaskResult CreateTaskFromCommand(const FString& InCommand, const FIPv4End
 		FGuid ProgramID;
 		if (UUIDField.IsValid() && FGuid::Parse(UUIDField->AsString(), ProgramID))
 		{
+			// Extract optional soft kill timeout, use default if not provided
+			TUniquePtr<FSwitchboardKillTask> KillTask = MakeUnique<FSwitchboardKillTask>(MessageID, InEndpoint, ProgramID);
+			if (TSharedPtr<FJsonValue> TimeoutField = JsonData->TryGetField(TEXT("soft_kill_timeout")))
+			{
+				KillTask->SoftKillTimeout = TimeoutField->AsNumber();
+			}
+
 			Result.Status = ECreateTaskStatus::Success;
-			Result.Task = MakeUnique<FSwitchboardKillTask>(MessageID, InEndpoint, ProgramID);
+			Result.Task = MoveTemp(KillTask);
 			return Result;
 		}
 	}

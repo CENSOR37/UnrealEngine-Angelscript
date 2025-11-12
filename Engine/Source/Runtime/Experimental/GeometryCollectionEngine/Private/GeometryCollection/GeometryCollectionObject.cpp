@@ -115,6 +115,7 @@ UGeometryCollection::UGeometryCollection(const FObjectInitializer& ObjectInitial
 	, bStripRenderDataOnCook(false)
 	, EnableNanite(false)
 	, bEnableNaniteFallback(false)
+	, NaniteMinimumResidencyInKB(0)
 #if WITH_EDITORONLY_DATA
 	, CollisionType_DEPRECATED(ECollisionTypeEnum::Chaos_Volumetric)
 	, ImplicitType_DEPRECATED(EImplicitTypeEnum::Chaos_Implicit_Convex)
@@ -142,7 +143,10 @@ UGeometryCollection::UGeometryCollection(const FObjectInitializer& ObjectInitial
 	, DataflowInstance(this)
 	, GeometryCollection(new FGeometryCollection())
 {
-	PersistentGuid = FGuid::NewGuid();
+	if(!IsTemplate())
+	{
+		PersistentGuid = FGuid::NewGuid();
+	}
 	InvalidateCollection();
 #if WITH_EDITOR
 	SimulationDataGuid = StateGuid;
@@ -250,6 +254,12 @@ const FTransform3f& FGeometryCollectionProxyMeshData::GetMeshTransform(int32 Mes
 	return FTransform3f::Identity;
 }
 
+void FGeometryCollectionProxyMeshData::Reset()
+{
+	ProxyMeshes.Reset();
+	MeshTransforms.Reset();
+	MeshOverrideMaterials.Reset();
+}
 
 void FillSharedSimulationSizeSpecificData(FSharedSimulationSizeSpecificData& ToData, const FGeometryCollectionSizeSpecificData& FromData)
 {
@@ -465,7 +475,7 @@ void UGeometryCollection::CacheMaterialDensity()
 	UPhysicalMaterial* PhysicsMaterialForDensity = PhysicsMaterial;
 	if (!PhysicsMaterialForDensity)
 	{
-		PhysicsMaterialForDensity = GEngine ? GEngine->DefaultPhysMaterial : nullptr;
+		PhysicsMaterialForDensity = GEngine ? GEngine->DefaultPhysMaterial.Get() : nullptr;
 	}
 	if (PhysicsMaterialForDensity)
 	{
@@ -495,7 +505,7 @@ float UGeometryCollection::GetMassOrDensityInternal(bool& bOutIsDensity, bool bC
 			UPhysicalMaterial* PhysicsMaterialForDensity = PhysicsMaterial;
 			if (!PhysicsMaterialForDensity)
 			{
-				PhysicsMaterialForDensity = GEngine ? GEngine->DefaultPhysMaterial : nullptr;
+				PhysicsMaterialForDensity = GEngine ? GEngine->DefaultPhysMaterial.Get() : nullptr;
 			}
 			if (ensureMsgf(PhysicsMaterialForDensity, TEXT("bDensityFromPhysicsMaterial is true but no physics material has been set (and engine default cannot be found )")))
 			{
@@ -952,7 +962,6 @@ static void SerializeOldNaniteData(FArchive& Ar, UGeometryCollection* Owner)
 		}
 	}
 }
-
 
 /** Serialize */
 void UGeometryCollection::Serialize(FArchive& Ar)
@@ -1496,7 +1505,15 @@ void UGeometryCollection::RebuildRenderData()
 		}
 
 		// Create new RenderData and initialize render resources (happens on render thread).
-		RenderData = FGeometryCollectionRenderData::Create(*GetGeometryCollection(), EnableNanite, bEnableNaniteFallback, bUseFullPrecisionUVs, bConvertVertexColorsToSRGB);
+		FGeometryCollectionRenderData::FCreateDesc CreateDesc = {
+			.bEnableNanite = EnableNanite,
+			.bEnableNaniteFallback = bEnableNaniteFallback,
+			.bUseFullPrecisionUVs = bUseFullPrecisionUVs,
+			.bConvertVertexColorsToSRGB = bConvertVertexColorsToSRGB,
+			.NaniteMinimumResidencyInKB = NaniteMinimumResidencyInKB
+		};
+
+		RenderData = FGeometryCollectionRenderData::Create(*GetGeometryCollection(), CreateDesc);
 		InitResources();
 
 		PropagateMarkDirtyToComponents();
@@ -1531,8 +1548,7 @@ void  UGeometryCollection::PropagateTransformUpdateToComponents() const
 
 void UGeometryCollection::SetRootProxiesFromGeometrySources()
 {
-	RootProxyData.ProxyMeshes.Reset();
-	RootProxyData.MeshTransforms.Reset();
+	RootProxyData.Reset();
 
 	// make sure the root index is properly cached
 	if (RootIndex == INDEX_NONE)
@@ -1555,6 +1571,9 @@ void UGeometryCollection::SetRootProxiesFromGeometrySources()
 
 			const FTransform3f MeshTransform = FTransform3f(Source.LocalTransform).GetRelativeTransform(RootTransform);
 			RootProxyData.MeshTransforms.Add(MeshTransform);
+
+			FGeometryCollectionProxyMeshMaterials& MeshMaterials = RootProxyData.MeshOverrideMaterials.AddDefaulted_GetRef();
+			MeshMaterials.Materials = Source.SourceMaterial;
 		}
 	}
 }
@@ -1565,8 +1584,6 @@ TSharedPtr<FGeometryCollection, ESPMode::ThreadSafe> UGeometryCollection::Genera
 	static TSet<FName> GeometryGroups{ FGeometryCollection::GeometryGroup, FGeometryCollection::VerticesGroup, FGeometryCollection::FacesGroup };
 	if (bStripOnCook)
 	{
-		// Remove all geometry
-		//static TSet<FName> GeometryGroups{ FGeometryCollection::GeometryGroup, FGeometryCollection::VerticesGroup, FGeometryCollection::FacesGroup, FGeometryCollection::MaterialGroup };
 		for (const FName& GeometryGroup : GeometryGroups)
 		{
 			TSet<FName>& SkipAttributes = SkipList.Add(GeometryGroup);
@@ -1581,7 +1598,37 @@ TSharedPtr<FGeometryCollection, ESPMode::ThreadSafe> UGeometryCollection::Genera
 	DuplicateGeometryCollection->AddAttribute<FTransform>("MassToLocal", FGeometryCollection::TransformGroup);
 	DuplicateGeometryCollection->AddAttribute<Chaos::FImplicitObjectPtr>(
 		FGeometryDynamicCollection::ImplicitsAttribute, FTransformCollection::TransformGroup);
+
+	// TODO(chaos) : for now, let's fix up the missing attributes and we should consolidate GenerateMinimalGeometryCollection and CopyCollectionAndRemoveGeometry for later releases
+	// we should also probably have a way to specify which attributes are needed in the final collection instead of hardcoding it here
+	static const FName AnchoredAttributeName(TEXT("Anchored"));
+	if (GeometryCollection->HasAttribute(AnchoredAttributeName, FTransformCollection::TransformGroup))
+	{
+		DuplicateGeometryCollection->AddAttribute<bool>(AnchoredAttributeName, FTransformCollection::TransformGroup);
+	}
+	static const FName AutoInstanceMeshIndexAttributeName(TEXT("AutoInstanceMeshIndex"));
+	if (GeometryCollection->HasAttribute(AutoInstanceMeshIndexAttributeName, FTransformCollection::TransformGroup))
+	{
+		DuplicateGeometryCollection->AddAttribute<int32>(AutoInstanceMeshIndexAttributeName, FTransformCollection::TransformGroup);
+	}
+	static const FName LevelAttributeName(TEXT("Level"));
+	if (GeometryCollection->HasAttribute(LevelAttributeName, FTransformCollection::TransformGroup))
+	{
+		DuplicateGeometryCollection->AddAttribute<int32>(LevelAttributeName, FTransformCollection::TransformGroup);
+	}
+	static const FName VolumeAttributeName(TEXT("Volume"));
+	if (GeometryCollection->HasAttribute(VolumeAttributeName, FTransformCollection::TransformGroup))
+	{
+		DuplicateGeometryCollection->AddAttribute<float>(VolumeAttributeName, FTransformCollection::TransformGroup);
+	}
+	static const FName SizeAttributeName(TEXT("Size"));
+	if (GeometryCollection->HasAttribute(SizeAttributeName, FTransformCollection::TransformGroup))
+	{
+		DuplicateGeometryCollection->AddAttribute<float>(SizeAttributeName, FTransformCollection::TransformGroup);
+	}
+
 	DuplicateGeometryCollection->CopyMatchingAttributesFrom(*GeometryCollection, &SkipList);
+
 	// If we've removed all geometry, we need to make sure any references to that geometry are removed.
 	// We also need to resize geometry groups to ensure that they are empty.
 	if (bStripOnCook)
@@ -1706,7 +1753,10 @@ void UGeometryCollection::ReleaseResources()
 
 void UGeometryCollection::InvalidateCollection()
 {
-	StateGuid = FGuid::NewGuid();
+	if(!IsTemplate())
+	{
+		StateGuid = FGuid::NewGuid();
+	}
 	UpdateRootIndex();
 	CacheBreadthFirstTransformIndices();
 }
@@ -1890,6 +1940,11 @@ void UGeometryCollection::PostEditChangeProperty(struct FPropertyChangedEvent& P
 			bDoInvalidateCollection = true;
 			bRebuildRenderData = true;
 		}
+		else if (PropertyChangedEvent.Property->GetFName() == GET_MEMBER_NAME_CHECKED(UGeometryCollection, NaniteMinimumResidencyInKB))
+		{
+			bDoInvalidateCollection = true;
+			bRebuildRenderData = true;
+		}
 		else if (PropertyChangedEvent.Property->GetFName() == GET_MEMBER_NAME_CHECKED(UGeometryCollection, bUseFullPrecisionUVs))
 		{
 			bDoInvalidateCollection = true;
@@ -1970,6 +2025,14 @@ bool UGeometryCollection::Modify(bool bAlwaysMarkDirty /*= true*/)
 	}
 
 	return bSuperResult;
+}
+
+void UGeometryCollection::AppendToClassSchema(FAppendToClassSchemaContext& Context)
+{
+	Super::AppendToClassSchema(Context);
+
+	FStringView RenderDataVersionString(FDerivedDataGeometryCollectionRenderDataCooker::VersionString);
+	Context.Update(RenderDataVersionString.GetData(), RenderDataVersionString.Len() * sizeof(RenderDataVersionString[0]));
 }
 
 void UGeometryCollection::EnsureDataIsCooked(bool bInitResources, bool bIsTransacting, bool bIsPersistant, bool bAllowCopyFromDDC)

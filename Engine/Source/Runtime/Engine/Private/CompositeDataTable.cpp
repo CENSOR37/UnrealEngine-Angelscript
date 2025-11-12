@@ -223,13 +223,9 @@ void UCompositeDataTable::Serialize(FArchive& Ar)
 	{
 		for (UDataTable* ParentTable : ParentTables)
 		{
-			if (ParentTable && ParentTable->HasAnyFlags(RF_NeedLoad))
+			if (ParentTable)
 			{
-				FLinkerLoad* ParentTableLinker = ParentTable->GetLinker();
-				if (ParentTableLinker)
-				{
-					ParentTableLinker->Preload(ParentTable);
-				}
+				ParentTable->ConditionalPreload();
 			}
 		}
 

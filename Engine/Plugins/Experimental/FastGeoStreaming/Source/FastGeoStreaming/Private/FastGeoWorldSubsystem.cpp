@@ -5,6 +5,7 @@
 #include "FastGeoPrimitiveComponent.h"
 #include "Physics/Experimental/PhysScene_Chaos.h"
 #include "Streaming/LevelStreamingDelegates.h"
+#include "Engine/Engine.h"
 #include "Engine/World.h"
 #include "Engine/Level.h"
 #include "Engine/LevelStreaming.h"
@@ -509,13 +510,11 @@ void UFastGeoWorldSubsystem::ProcessAsyncRenderStateJobs(bool bWaitForCompletion
 
 void UFastGeoWorldSubsystem::PushAsyncCreatePhysicsStateJobs(UFastGeoContainer* FastGeo)
 {
-	check(FPhysScene::SupportsAsyncPhysicsStateCreation());
 	FastGeo->OnCreatePhysicsStateBegin_GameThread();
 }
 
 void UFastGeoWorldSubsystem::PushAsyncDestroyPhysicsStateJobs(UFastGeoContainer* FastGeo)
 {
-	check(FPhysScene::SupportsAsyncPhysicsStateDestruction());
 	FastGeo->OnDestroyPhysicsStateBegin_GameThread();
 }
 

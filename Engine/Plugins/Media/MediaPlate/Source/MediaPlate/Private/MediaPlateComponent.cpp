@@ -69,6 +69,18 @@ namespace UE::MediaPlateComponent
 #endif
 	}
 
+	// Find the media texture associated with the given media player and update it's resource to reset it.
+	void ResetMediaTextureForPlayer(const UMediaPlayer* InMediaPlayer, const TArray<TObjectPtr<UMediaTexture>>& InMediaTextures)
+	{
+		for (TObjectPtr<UMediaTexture> MediaTexture : InMediaTextures)
+		{
+			if (MediaTexture && MediaTexture->GetMediaPlayer() == InMediaPlayer)
+			{
+				MediaTexture->UpdateResource();
+			}
+		}
+	}
+
 	UMediaSource* GetMediaSource(UMediaPlaylist* InPlaylist, int32 InPlaylistIndex)
 	{
 		return InPlaylist ? InPlaylist->Get(InPlaylistIndex) : nullptr;
@@ -451,17 +463,23 @@ void UMediaPlateComponent::Open()
 
 	if (IsVisible())
 	{
-		bool bIsPlaying = false;
 		if (MediaPlayer != nullptr)
 		{
-			UMediaSource* MediaSource = UE::MediaPlateComponent::GetMediaSource(GetMediaPlaylist(), PlaylistIndex);
-			bIsPlaying = PlayMediaSource(MediaSource, bPlayOnOpen);
+			if (UMediaSource* MediaSource = UE::MediaPlateComponent::GetMediaSource(GetMediaPlaylist(), PlaylistIndex))
+			{
+				if (!PlayMediaSource(MediaSource, bPlayOnOpen))
+				{
+					UE_LOG(LogMediaPlate, Warning, TEXT("Open Failed: failed to open media source \"%s\"."), *MediaSource->GetUrl());	
+				}
+			}
+			else
+			{
+				UE_LOG(LogMediaPlate, Warning, TEXT("Open Failed: no media source specified."));
+			}
 		}
-
-		// Did anything play?
-		if (bIsPlaying == false)
+		else
 		{
-			UE_LOG(LogMediaPlate, Warning, TEXT("Could not play anything."));
+			UE_LOG(LogMediaPlate, Warning, TEXT("Open Failed: missing media player."));
 		}
 	}
 	else
@@ -606,6 +624,24 @@ UMediaPlaylist* UMediaPlateComponent::GetMediaPlaylist() const
 	return ActivePlaylist;
 }
 
+UMediaSource* UMediaPlateComponent::GetSelectedMediaSource() const
+{
+	switch (MediaPlateResource.GetResourceType())
+	{
+	case EMediaPlateResourceType::Playlist:
+		return nullptr;
+
+	case EMediaPlateResourceType::External:
+		return ExternalMediaSource;
+
+	case EMediaPlateResourceType::Asset:
+		return MediaPlateResource.GetMediaAsset();
+
+	default:
+		return nullptr;
+	}
+}
+
 void UMediaPlateComponent::SelectExternalMedia(const FString& InFilePath)
 {
 	MediaPlateResource.LoadExternalMedia(InFilePath);
@@ -703,27 +739,10 @@ void UMediaPlateComponent::RegisterWithMediaTextureTracker()
 	EMediaTextureTargetViewResolution TargetViewResolutionMask = EMediaTextureTargetViewResolution::RenderResolution;
 	if (AMediaPlate* MediaPlate = GetOwner<AMediaPlate>())
 	{
-		// If holdout is enabled, we assume the holdout compositing is active and only use the display resolution.
-		if (MediaPlate->StaticMeshComponent && MediaPlate->StaticMeshComponent->bHoldout)
+		// If holdout composite is enabled, we only use the display resolution.
+		if (MediaPlate->IsHoldoutCompositeEnabled())
 		{
 			TargetViewResolutionMask = EMediaTextureTargetViewResolution::DisplayResolution;
-		}
-		else
-		{
-			// First we check if overlay rendering is done at display resolution
-			static const auto CVarTranslucencySPBasis = IConsoleManager::Get().FindConsoleVariable(TEXT("r.Translucency.ScreenPercentage.Basis"));
-			const bool bDisplayResolutionOverlay = CVarTranslucencySPBasis && CVarTranslucencySPBasis->GetInt() == 1;
-
-			if (bDisplayResolutionOverlay && MediaPlate->GetCurrentOverlayMaterial() != nullptr)
-			{
-				EnumAddFlags(TargetViewResolutionMask, EMediaTextureTargetViewResolution::DisplayResolution);
-
-				// If we only have an overlay material, we can safely remove the render resolution target
-				if (MediaPlate->GetCurrentMaterial() == nullptr)
-				{
-					EnumRemoveFlags(TargetViewResolutionMask, EMediaTextureTargetViewResolution::RenderResolution);
-				}
-			}
 		}
 	}
 	MediaTextureTrackerObject->TargetViewResolutionMask = TargetViewResolutionMask;
@@ -871,6 +890,9 @@ void UMediaPlateComponent::SetLetterboxAspectRatio(float AspectRatio)
 
 void UMediaPlateComponent::SetNumberOfTextures(int32 NumTextures)
 {
+	// Make sure we don't have null elements.
+	MediaTextures.Remove(nullptr);
+
 	if (MediaTextures.Num() != NumTextures)
 	{
 		if (IsRegistered())
@@ -1271,7 +1293,7 @@ void UMediaPlateComponent::AddLetterboxes()
 		if (Owner != nullptr)
 		{
 			UStaticMesh* Mesh = LoadObject<UStaticMesh>(NULL, TEXT("/MediaPlate/SM_MediaPlateScreen"), NULL, LOAD_None, NULL);
-			UMaterial* Material = LoadObject<UMaterial>(NULL, TEXT("/MediaPlate/M_MediaPlateLetterbox"), NULL, LOAD_None, NULL);
+			UMaterial* Material = LoadObject<UMaterial>(NULL, TEXT("/MediaPlate/M_MediaPlate_Opaque"), NULL, LOAD_None, NULL);
 			if ((Mesh != nullptr) && (Material != nullptr))
 			{
 				for (int32 Index = 0; Index < 2; ++Index)
@@ -1568,22 +1590,24 @@ void UMediaPlateComponent::RefreshMediaPlateResource()
 	RefreshExternalMediaSource();
 	RefreshActivePlaylist();
 
+	const UMediaSource* SelectedMediaSource = UE::MediaPlateComponent::GetMediaSource(GetMediaPlaylist(), PlaylistIndex);
+
 	// Remote Control may call PostEditChangeProperty more than once from various paths
 	// with some delays causing Media Plate to close when it shouldn't. We mitigate that by
 	// skipping the closing/restarting logic if the media source didn't change.
-	if (MediaPlayer)
+	if (MediaPlayer && SelectedMediaSource)
 	{
-		const UMediaSource* MediaSource = UE::MediaPlateComponent::GetMediaSource(GetMediaPlaylist(), PlaylistIndex);
 		const UMediaSource* PlayerMediaSource = UE::MediaPlateComponent::GetMediaSource(MediaPlayer->GetPlaylist(), MediaPlayer->GetPlaylistIndex());
-		if (MediaSource == PlayerMediaSource)
+		if (SelectedMediaSource == PlayerMediaSource)
 		{
 			return;
 		}
-	}
 
-	if (RestartPlayer())
-	{
-		return;
+		// Only try to restart the player if there is a new selected media source.
+		if (RestartPlayer())
+		{
+			return;
+		}
 	}
 
 	constexpr EMediaPlateEventState State = EMediaPlateEventState::Close;
@@ -1593,6 +1617,12 @@ void UMediaPlateComponent::RefreshMediaPlateResource()
 	{
 		MediaAssets->BroadcastOnMediaStateChangedEvent({GetOwner()->GetPathName()}, static_cast<uint8>(State));
 	}
+
+	// If the media source has changed, reset the associated media texture to clear the stale
+	// video sample from the previous asset.
+	// Note: if exposed to media track, the texture is not cleared if the track is evaluating, i.e.
+	// the track has its own player associated to the texture and will not be affected by this.
+	UE::MediaPlateComponent::ResetMediaTextureForPlayer(MediaPlayer, MediaTextures);
 }
 
 void UMediaPlateComponent::RefreshExternalMediaSource()
@@ -1629,9 +1659,12 @@ void UMediaPlateComponent::RefreshActivePlaylist()
 		break;
 	}
 
+	// Note: Must create a new playlist even if no media source is specified in
+	// order to reset the previous media source.
+	ActivePlaylist = NewObject<UMediaPlaylist>(this, NAME_None, RF_Transactional);
+	
 	if (SelectedMediaSource)
 	{
-		ActivePlaylist = NewObject<UMediaPlaylist>(this, NAME_None, RF_Transactional);
 		ActivePlaylist->Add(SelectedMediaSource);
 	}
 }
@@ -1851,18 +1884,12 @@ void UMediaPlateComponent::SwitchStates(EMediaPlateEventState State)
 		break;
 	case EMediaPlateEventState::Next:
 		{
-			if (MediaPlayer != nullptr)
-			{
-				MediaPlayer->Next();
-			}
+			Next();
 		}
 		break;
 	case EMediaPlateEventState::Previous:
 		{
-			if (MediaPlayer != nullptr)
-			{
-				MediaPlayer->Previous();
-			}
+			Previous();
 		}
 		break;
 	case EMediaPlateEventState::MAX:

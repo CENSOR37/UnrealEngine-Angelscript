@@ -20,7 +20,8 @@ UCurveBase::UCurveBase(const FObjectInitializer& ObjectInitializer)
 
 void UCurveBase::GetTimeRange(float& MinTime, float& MaxTime) const
 {
-	TArray<FRichCurveEditInfoConst> Curves = GetCurves();
+	TArray<FRichCurveEditInfoConst, TInlineAllocator<16>> Curves;
+	GetCurves(Curves);
 
 	if (Curves.Num() > 0)
 	{
@@ -48,7 +49,8 @@ void UCurveBase::GetTimeRange(double& MinTime, double& MaxTime) const
 
 void UCurveBase::GetValueRange(float& MinValue, float& MaxValue) const
 {
-	TArray<FRichCurveEditInfoConst> Curves = GetCurves();
+	TArray<FRichCurveEditInfoConst, TInlineAllocator<16>> Curves;
+	GetCurves(Curves);
 
 	if (Curves.Num() > 0)
 	{
@@ -94,10 +96,20 @@ void UCurveBase::MakeTransactional()
 }
 
 
+void UCurveBase::SetOnCurveChangedIsInteractive(bool bInteractive)
+{
+#if WITH_EDITOR
+	bOnCurveUpdateInteractive = bInteractive;
+#endif
+}
+
 void UCurveBase::OnCurveChanged(const TArray<FRichCurveEditInfo>& ChangedCurveEditInfos)
 {
 #if WITH_EDITOR
-	OnUpdateCurve.Broadcast(this, EPropertyChangeType::ValueSet);
+	// ideally OnCurveChanged should have taken a EPropertyChangeType as a function arg
+	//	instead we pick it up from an extra call to SetOnCurveChangedIsInteractive
+	EPropertyChangeType::Type ChangeType = bOnCurveUpdateInteractive ? EPropertyChangeType::Interactive : EPropertyChangeType::ValueSet;
+	OnUpdateCurve.Broadcast(this, ChangeType);
 #endif // WITH_EDITOR
 }
 

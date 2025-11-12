@@ -28,14 +28,14 @@ static TAutoConsoleVariable<int32>  CVarForceInvalidateDirectionalVSM(
 
 static TAutoConsoleVariable<float> CVarVirtualShadowMapResolutionLodBiasDirectional(
 	TEXT( "r.Shadow.Virtual.ResolutionLodBiasDirectional" ),
-	-0.5f,
+	0.0f,
 	TEXT( "Bias applied to LOD calculations for directional lights. -1.0 doubles resolution, 1.0 halves it and so on." ),
 	ECVF_Scalability | ECVF_RenderThreadSafe
 );
 
 static TAutoConsoleVariable<float> CVarVirtualShadowMapResolutionLodBiasDirectionalMoving(
 	TEXT( "r.Shadow.Virtual.ResolutionLodBiasDirectionalMoving" ),
-	0.5f,
+	0.0f,
 	TEXT( "Bias applied to LOD calculations for directional lights that are moving. -1.0 doubles resolution, 1.0 halves it and so on.\n" )
 	TEXT( "The bias transitions smoothly back to ResolutionLodBiasDirectional as the light transitions to non-moving, see 'r.Shadow.Scene.LightActiveFrameCount'." ),
 	ECVF_Scalability | ECVF_RenderThreadSafe
@@ -144,7 +144,7 @@ static TAutoConsoleVariable<bool> CVarVSMClipmapCullDynamicTightly(
 
 static TAutoConsoleVariable<bool> CVarVSMUseReceiverMaskDirectional(
 	TEXT("r.Shadow.Virtual.UseReceiverMaskDirectional"),
-	false,
+	true,
 	TEXT("Use receiver page masks with directional lights. This enables much more effective culling especially at lower resolutions."),	
 	ECVF_RenderThreadSafe
 );
@@ -309,8 +309,6 @@ FVirtualShadowMapClipmap::FVirtualShadowMapClipmap(
 	LevelData.Empty();
 	LevelData.AddDefaulted(LevelCount);
 
-	VirtualShadowMapId = VirtualShadowMapArray.Allocate(false, LevelCount);
-
 	// Enable various fast paths if we are not storing cache data
 	bool bUncached = Config.bForceInvalidate || !VirtualShadowMapArrayCacheManager->IsCacheEnabled();
 
@@ -339,10 +337,10 @@ FVirtualShadowMapClipmap::FVirtualShadowMapClipmap(
 	const double ViewRadiusZScale = CVarVirtualShadowMapClipmapZRangeScale.GetValueOnRenderThread();
 	const FVector ViewCenter = WorldToLightViewRotationMatrix.TransformPosition(WorldOrigin);
 
-	for (int32 Index = 0; Index < LevelCount; ++Index)
+	for (int32 ClipmapIndex = 0; ClipmapIndex < LevelCount; ++ClipmapIndex)
 	{
-		FLevelData& Level = LevelData[Index];
-		const int32 AbsoluteLevel = Index + FirstLevel;		// Absolute (virtual) level index
+		FLevelData& Level = LevelData[ClipmapIndex];
+		const int32 AbsoluteLevel = ClipmapIndex + FirstLevel;		// Absolute (virtual) level index
 
 		const double RawLevelRadius = GetLevelRadius(static_cast<float>(AbsoluteLevel));
 
@@ -378,7 +376,7 @@ FVirtualShadowMapClipmap::FVirtualShadowMapClipmap(
 
 		// Check if we have a cache entry for this level
 		// If we do and it covers our required depth range, we can use cached pages. Otherwise we need to invalidate.
-		FVirtualShadowMapCacheEntry* ClipmapLevelEntry = &PerLightCacheEntry->ShadowMapEntries[Index];
+		FVirtualShadowMapCacheEntry* ClipmapLevelEntry = &PerLightCacheEntry->ShadowMapEntries[ClipmapIndex];
 
 		double ViewRadiusZ = RawLevelRadius * ViewRadiusZScale;
 		double ViewCenterDeltaZ = 0.0f;
@@ -411,9 +409,7 @@ FVirtualShadowMapClipmap::FVirtualShadowMapClipmap(
 		}
 
 		ClipmapLevelEntry->UpdateClipmapLevel(
-			VirtualShadowMapArray,
 			*PerLightCacheEntry,
-			GetVirtualShadowMapId(Index),
 			PageOffset,
 			RawLevelRadius,
 			ViewCenter.Z,
@@ -456,7 +452,7 @@ FVirtualShadowMapClipmap::FVirtualShadowMapClipmap(
 			}
 		}
 		// Update the entry with the new projection data
-		ClipmapLevelEntry->ProjectionData = ComputeProjectionShaderData(Index);
+		ClipmapLevelEntry->ProjectionData = ComputeProjectionShaderData(ClipmapIndex);
 	}
 
 	ComputeBoundingVolumes(WorldOrigin);
@@ -544,6 +540,7 @@ FVirtualShadowMapProjectionShaderData FVirtualShadowMapClipmap::ComputeProjectio
 	Data.LightSourceRadius = GetLightSceneInfo().Proxy->GetSourceRadius();
 	Data.Flags = PerLightCacheEntry->IsUncached() ? VSM_PROJ_FLAG_UNCACHED : 0U;
 	Data.PackedCullingViewId = FVirtualShadowMapProjectionShaderData::PackCullingViewId(DependentView->SceneRendererPrimaryViewId, DependentView->PersistentViewId);
+	Data.LightId = GetLightSceneInfo().GetPersistentIndex();
 
 	if (Config.FirstCoarseLevel >= 0)
 	{

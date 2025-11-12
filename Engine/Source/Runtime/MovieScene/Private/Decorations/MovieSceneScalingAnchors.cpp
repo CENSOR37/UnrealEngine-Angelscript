@@ -12,6 +12,8 @@
 #include "EntitySystem/BuiltInComponentTypes.h"
 #include "EntitySystem/MovieSceneEntitySystemLinker.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(MovieSceneScalingAnchors)
+
 #if 0
 uint32 UMovieSceneScalingAnchors::DefaultTimeWarpEntityID = MAX_uint32;
 #endif
@@ -44,15 +46,31 @@ void UMovieSceneScalingAnchors::OnDecorationAdded(UMovieScene* MovieScene)
 }
 
 void UMovieSceneScalingAnchors::OnDecorationRemoved()
-{
-	if (UMovieSceneTimeWarpDecoration* TimeWarp = GetTypedOuter<UMovieScene>()->FindDecoration<UMovieSceneTimeWarpDecoration>())
+{	
+	UMovieScene* MovieScene = GetTypedOuter<UMovieScene>();
+	if (!MovieScene)
+	{
+		return;
+	}
+
+	if (UMovieSceneTimeWarpDecoration* TimeWarp = MovieScene->FindDecoration<UMovieSceneTimeWarpDecoration>())
 	{
 		TimeWarp->RemoveTimeWarpSource(this);
+
+		if (!TimeWarp->HasAnySources())
+		{
+			MovieScene->RemoveDecoration<UMovieSceneTimeWarpDecoration>();
+		}
 	}
 #if 0
-	if (UMovieSceneTimeWarpRegistryDecoration* TimeWarp = GetTypedOuter<UMovieScene>()->FindDecoration<UMovieSceneTimeWarpRegistryDecoration>())
+	if (UMovieSceneTimeWarpRegistryDecoration* TimeWarp = MovieScene->FindDecoration<UMovieSceneTimeWarpRegistryDecoration>())
 	{
 		TimeWarp->SetDefaultTimeWarp(nullptr);
+
+		if (!TimeWarp->HasAnySources())
+		{
+			MovieScene->RemoveDecoration<UMovieSceneTimeWarpDecoration>();
+		}
 	}
 #endif
 }
@@ -94,6 +112,11 @@ void UMovieSceneScalingAnchors::RemoveScalingDriver(TScriptInterface<IMovieScene
 {
 	ScalingDrivers.Remove(InDriver);
 	ResetScaling();
+}
+
+bool UMovieSceneScalingAnchors::HasAnyScalingDrivers() const
+{
+	return !ScalingDrivers.IsEmpty();
 }
 
 FMovieSceneAnchorsScalingGroup& UMovieSceneScalingAnchors::GetOrCreateScalingGroup(const FGuid& Guid)
@@ -256,7 +279,7 @@ void UMovieSceneScalingAnchors::UpdateCurve(UMovieScenePlayRateCurve* Curve) con
 		CumulativeScaleOffset += (Entry.CurrentAnchor.Position - Entry.InitialAnchor.Position);
 
 		// If we have a previous anchor position, add play rate for the empty spae up until this anchor
-		if (LastAnchorInitialPosition.IsSet())
+		if (LastAnchorInitialPosition.IsSet() && !FMath::IsNearlyZero(double(Entry.InitialAnchor.Position.Value - LastAnchorInitialPosition->Value)))
 		{
 			const double PlayRateToThisAnchor = double(Entry.ScaledAnchor.Position.Value - LastAnchorPosition->Value) / double(Entry.InitialAnchor.Position.Value - LastAnchorInitialPosition->Value);
 			Curve->PlayRate.AddConstantKey(KeyTime, PlayRateToThisAnchor);

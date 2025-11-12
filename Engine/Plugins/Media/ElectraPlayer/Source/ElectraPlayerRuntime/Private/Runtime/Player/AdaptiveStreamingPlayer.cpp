@@ -9,6 +9,7 @@
 #include "Player/AdaptiveStreamingPlayerABR.h"
 #include "Player/PlayerLicenseKey.h"
 #include "Player/AdaptivePlayerOptionKeynames.h"
+#include "Player/AdaptivePlayerMetadataKeynames.h"
 #include "Utilities/Utilities.h"
 #include "Utilities/BCP47-Helpers.h"
 #include "Player/DRM/DRMManager.h"
@@ -48,28 +49,22 @@ FAdaptiveStreamingPlayer::FAdaptiveStreamingPlayer(const IAdaptiveStreamingPlaye
 {
 	Electra::AddActivePlayerInstance();
 
-	if (InCreateParameters.VideoRenderer)
-	{
-		VideoRender.Renderer = CreateWrappedRenderer(InCreateParameters.VideoRenderer, EStreamType::Video);
-	}
-	if (InCreateParameters.AudioRenderer)
-	{
-		AudioRender.Renderer = CreateWrappedRenderer(InCreateParameters.AudioRenderer, EStreamType::Audio);
-	}
-	ExternalPlayerGUID		= InCreateParameters.ExternalPlayerGUID;
-	UseSharedWorkerThreads  = InCreateParameters.WorkerThreads;
-	ManifestType			= EMediaFormatType::Unknown;
-	CurrentState   		    = EPlayerState::eState_Idle;
-	PipelineState  		    = EPipelineState::ePipeline_Stopped;
-	DecoderState   		    = EDecoderState::eDecoder_Paused;
-	StreamState			    = EStreamState::eStream_Running;
-	RenderRateScale			= 1.0;
-	StreamReaderHandler     = nullptr;
-	bStreamingHasStarted	= false;
-	RebufferCause   	    = ERebufferCause::None;
-	Manifest  				= nullptr;
-	LastBufferingState 		= EPlayerState::eState_Buffering;
-	bIsClosing 				= false;
+	VideoOutput.OutputHandler = InCreateParameters.VideoOutputHandler;
+	AudioOutput.OutputHandler = InCreateParameters.AudioOutputHandler;
+	ExternalPlayerGUID = InCreateParameters.ExternalPlayerGUID;
+	UseSharedWorkerThreads = InCreateParameters.WorkerThreads;
+	ManifestType = EMediaFormatType::Unknown;
+	CurrentState = EPlayerState::eState_Idle;
+	PipelineState = EPipelineState::ePipeline_Stopped;
+	DecoderState = EDecoderState::eDecoder_Paused;
+	StreamState = EStreamState::eStream_Running;
+	RenderRateScale = 1.0;
+	StreamReaderHandler = nullptr;
+	bStreamingHasStarted = false;
+	RebufferCause = ERebufferCause::None;
+	Manifest = nullptr;
+	LastBufferingState = EPlayerState::eState_Buffering;
+	bIsClosing = false;
 
 	RebufferDetectedAtPlayPos.SetToInvalid();
 
@@ -268,24 +263,13 @@ void FAdaptiveStreamingPlayer::ModifyOptions(const FParamDict& InOptionsToSetOrC
 
 FVariantValue FAdaptiveStreamingPlayer::GetMediaInfo(FName InKey) const
 {
-	return PlayerOptions.GetValue(InKey);	// thread safe
+	return MediaInfoDictionary.GetValue(InKey);	// thread safe
 }
 
 void FAdaptiveStreamingPlayer::SetStaticResourceProviderCallback(const TSharedPtr<IAdaptiveStreamingPlayerResourceProvider, ESPMode::ThreadSafe>& InStaticResourceProvider)
 {
 	StaticResourceProvider = InStaticResourceProvider;
 }
-
-void FAdaptiveStreamingPlayer::SetVideoDecoderResourceDelegate(const TSharedPtr<IVideoDecoderResourceDelegate, ESPMode::ThreadSafe>& InResourceDelegate)
-{
-	VideoDecoderResourceDelegate = InResourceDelegate;
-}
-
-void FAdaptiveStreamingPlayer::SetPlayerDataCache(const TSharedPtr<IElectraPlayerDataCache, ESPMode::ThreadSafe>& InPlayerDataCache)
-{
-	ExternalCache = InPlayerDataCache;
-}
-
 
 void FAdaptiveStreamingPlayer::AddMetricsReceiver(IAdaptiveStreamingPlayerMetrics* InMetricsReceiver)
 {
@@ -578,10 +562,6 @@ void FAdaptiveStreamingPlayer::LoadManifest(const FString& InManifestURL)
 	WorkerThread.SendLoadManifestMessage(InManifestURL, FString());
 }
 
-void FAdaptiveStreamingPlayer::LoadBlob(TSharedPtr<FHTTPResourceRequest, ESPMode::ThreadSafe> InBlobLoadRequest)
-{
-	WorkerThread.SendLoadBlobMessage(InBlobLoadRequest);
-}
 
 
 //-----------------------------------------------------------------------------
@@ -643,7 +623,7 @@ void FAdaptiveStreamingPlayer::Stop()
  */
 void FAdaptiveStreamingPlayer::SetLooping(const FLoopParam& InLoopParams)
 {
-	WorkerThread.SendLoopMessage(InLoopParams);
+	PlaybackState.RequestLooping(InLoopParams);
 }
 
 
@@ -781,6 +761,12 @@ void FAdaptiveStreamingPlayer::GetLoopState(FLoopState& OutLoopState) const
 		OutLoopState.Count = 0;
 	}
 }
+
+void FAdaptiveStreamingPlayer::GetReplayEventState(FEventReplayState& OutReplayEventState) const
+{
+	OutReplayEventState.bIsReplayEvent = Manifest.IsValid() ? Manifest->GetReplayType() != IManifest::EReplayEventType::NoReplay : EventReplayParams.HaveReplayParams();
+}
+
 
 //-----------------------------------------------------------------------------
 /**
@@ -1027,21 +1013,21 @@ void FAdaptiveStreamingPlayer::QueryStreamBufferInfo(FStreamBufferInfo& OutStrea
 				};
 
 				// Ask the renderers what they know they have released into the media sample queue.
-				TArray<IAdaptiveStreamingWrappedRenderer::FEnqueuedSampleInfo> Enqueued;
-				if (InStreamType == EStreamType::Video && VideoRender.Renderer.IsValid())
+				TArray<IOutputHandlerBase::FEnqueuedSampleInfo> Enqueued;
+				if (InStreamType == EStreamType::Video && VideoOutput.OutputHandler.IsValid())
 				{
-					VideoRender.Renderer->GetNumEnqueuedSamples(&Enqueued);
+					VideoOutput.OutputHandler->GetEnqueuedSampleInfo(Enqueued);
 				}
-				else if (InStreamType == EStreamType::Audio && AudioRender.Renderer.IsValid())
+				else if (InStreamType == EStreamType::Audio && AudioOutput.OutputHandler.IsValid())
 				{
-					AudioRender.Renderer->GetNumEnqueuedSamples(&Enqueued);
+					AudioOutput.OutputHandler->GetEnqueuedSampleInfo(Enqueued);
 				}
 				if (Enqueued.Num())
 				{
 					// TBD: Do we need to break them down into separate ranges based on the sequence index?
 					FTimeRange tr;
-					tr.Start = Enqueued[0].PTS;
-					tr.End = Enqueued.Last().PTS + Enqueued.Last().Duration;
+					tr.Start.SetFromTimespan(Enqueued[0].Timestamp.GetTime());
+					tr.End.SetFromTimespan(Enqueued.Last().Timestamp.GetTime() + Enqueued.Last().Duration);
 					OutStreamBufferInfo.TimeEnqueued.Emplace(MoveTemp(tr));
 				}
 
@@ -1092,16 +1078,13 @@ void FAdaptiveStreamingPlayer::StartRendering()
 {
 	RenderClock->Start();
 
-	if (VideoRender.Renderer)
+	if (VideoOutput.OutputHandler)
 	{
-		FParamDict noOptions;
-		VideoRender.Renderer->StartRendering(noOptions);
+		VideoOutput.OutputHandler->StartOutput();
 	}
-
-	if (AudioRender.Renderer)
+	if (AudioOutput.OutputHandler)
 	{
-		FParamDict noOptions;
-		AudioRender.Renderer->StartRendering(noOptions);
+		AudioOutput.OutputHandler->StartOutput();
 	}
 }
 
@@ -1113,15 +1096,13 @@ void FAdaptiveStreamingPlayer::StopRendering()
 {
 	RenderClock->Stop();
 
-	if (VideoRender.Renderer)
+	if (VideoOutput.OutputHandler)
 	{
-		FParamDict noOptions;
-		VideoRender.Renderer->StopRendering(noOptions);
+		VideoOutput.OutputHandler->StopOutput();
 	}
-	if (AudioRender.Renderer)
+	if (AudioOutput.OutputHandler)
 	{
-		FParamDict noOptions;
-		AudioRender.Renderer->StopRendering(noOptions);
+		AudioOutput.OutputHandler->StopOutput();
 	}
 }
 
@@ -1138,18 +1119,14 @@ int32 FAdaptiveStreamingPlayer::CreateRenderers()
 	const bool bCurrentlyPaused = PlaybackState.GetIsPaused();
 
 	// Set the render clock with the renderes.
-	if (VideoRender.Renderer)
+	if (VideoOutput.OutputHandler)
 	{
-		VideoRender.Renderer->SetRenderClock(RenderClock);
-		VideoRender.Renderer->SetPlaybackRate(CurrentRate, IntendedRate, bCurrentlyPaused);
-		// Hold back all video frames during preroll or emit the first frame for scrubbing?
-		bool bHoldBackFirstVideoFrame = PlayerOptions.GetValue(OptionKeyHoldBackFirstVideoFrame).SafeGetBool(false);
-		VideoRender.Renderer->EnableHoldbackOfFirstRenderableVideoFrame(bHoldBackFirstVideoFrame);
+		VideoOutput.OutputHandler->SetClock(RenderClock);
 	}
-	if (AudioRender.Renderer)
+	if (AudioOutput.OutputHandler)
 	{
-		AudioRender.Renderer->SetRenderClock(RenderClock);
-		AudioRender.Renderer->SetPlaybackRate(CurrentRate, IntendedRate, bCurrentlyPaused);
+		AudioOutput.OutputHandler->SetClock(RenderClock);
+		AudioOutput.OutputHandler->SetPlaybackRate(CurrentRate, IntendedRate, bCurrentlyPaused);
 	}
 
 	return 0;
@@ -1165,8 +1142,8 @@ void FAdaptiveStreamingPlayer::DestroyRenderers()
 	// Decoders must be gone already
 	check(!VideoDecoder.Decoder);
 	check(!AudioDecoder.Decoder);
-	AudioRender.Close();
-	VideoRender.Close();
+	AudioOutput.Close();
+	VideoOutput.Close();
 }
 
 
@@ -1215,14 +1192,14 @@ TSharedPtrTS<IElectraHttpManager> FAdaptiveStreamingPlayer::GetHTTPManager()
 	return HttpManager;
 }
 
-TSharedPtrTS<IExternalDataReader> FAdaptiveStreamingPlayer::GetExternalDataReader()
-{
-	return GetStaticResourceProvider().IsValid() ? ExternalDataReader : nullptr;
-}
-
 TSharedPtrTS<IAdaptiveStreamSelector> FAdaptiveStreamingPlayer::GetStreamSelector()
 {
 	return StreamSelector;
+}
+
+IPlayerABRLiveControl* FAdaptiveStreamingPlayer::GetPlayerARBControl()
+{
+	return this;
 }
 
 TSharedPtrTS<IPlaylistReader> FAdaptiveStreamingPlayer::GetManifestReader()
@@ -1233,6 +1210,11 @@ TSharedPtrTS<IPlaylistReader> FAdaptiveStreamingPlayer::GetManifestReader()
 TSharedPtrTS<FContentSteeringHandler> FAdaptiveStreamingPlayer::GetContentSteeringHandler()
 {
 	return ContentSteeringHandler;
+}
+
+TSharedPtrTS<FCMCDHandler> FAdaptiveStreamingPlayer::GetCMCDHandler()
+{
+	return CMCDHandler;
 }
 
 TSharedPtrTS<IPlayerEntityCache> FAdaptiveStreamingPlayer::GetEntityCache()
@@ -1248,6 +1230,10 @@ TSharedPtrTS<IHTTPResponseCache> FAdaptiveStreamingPlayer::GetHTTPResponseCache(
 IAdaptiveStreamingPlayerAEMSHandler* FAdaptiveStreamingPlayer::GetAEMSEventHandler()
 {
 	return AEMSEventHandler;
+}
+FParamDictTS& FAdaptiveStreamingPlayer::GetMediaInfoDictionary()
+{
+	return MediaInfoDictionary;
 }
 FParamDictTS& FAdaptiveStreamingPlayer::GetMutableOptions()
 {
@@ -1456,6 +1442,11 @@ void FAdaptiveStreamingPlayer::InternalHandleOnce()
 		{
 			ContentSteeringHandler->PeriodicHandle();
 		}
+		// Handle CMCD
+		if (CMCDHandler.IsValid())
+		{
+			CMCDHandler->PeriodicHandle();
+		}
 	}
 }
 
@@ -1507,24 +1498,8 @@ bool FAdaptiveStreamingPlayer::InternalHandleThreadMessages()
 			}
 			case FWorkerThreadMessages::FMessage::EType::LoadManifest:
 			{
-				// Check if a new or different cache has been set prior to loading the manifest.
-				if (ExternalCache.IsValid())
-				{
-					HttpResponseCache.Reset();
-					HttpResponseCache = IHTTPResponseCache::Create(GetOptionValue(OptionKeyResponseCacheMaxByteSize).SafeGetInt64(0), (int32)GetOptionValue(OptionKeyResponseCacheMaxEntries).SafeGetInt64(8192), MoveTemp(ExternalCache));
-				}
-
 				FWorkerThreadMessages::FMessage::FLoadManifest& ev = msg.Data.Get<FWorkerThreadMessages::FMessage::FLoadManifest>();
 				InternalLoadManifest(ev.URL, ev.MimeType);
-				break;
-			}
-			case FWorkerThreadMessages::FMessage::EType::LoadBlob:
-			{
-				FWorkerThreadMessages::FMessage::FLoadBlob& ev = msg.Data.Get<FWorkerThreadMessages::FMessage::FLoadBlob>();
-				if (ev.BlobLoadRequest.IsValid())
-				{
-					ev.BlobLoadRequest->StartGet(this);
-				}
 				break;
 			}
 			case FWorkerThreadMessages::FMessage::EType::Pause:
@@ -1537,17 +1512,6 @@ bool FAdaptiveStreamingPlayer::InternalHandleThreadMessages()
 			{
 				bShouldBePaused = false;
 				bShouldBePlaying = true;
-				break;
-			}
-			case FWorkerThreadMessages::FMessage::EType::Loop:
-			{
-				FWorkerThreadMessages::FMessage::FLoop& ev = msg.Data.Get<FWorkerThreadMessages::FMessage::FLoop>();
-				InternalSetLoop(ev.Loop);
-				/*
-				if (ev.Signal)
-				{
-					ev.Signal->Signal();
-				*/
 				break;
 			}
 			case FWorkerThreadMessages::FMessage::EType::Close:
@@ -1652,8 +1616,9 @@ bool FAdaptiveStreamingPlayer::InternalHandleThreadMessages()
 						{
 							bool bDrastic = CurrentVideoStreamBitrate.Bitrate && SegmentQualityLevel < CurrentVideoStreamBitrate.QualityLevel-1;
 							DispatchEvent(FMetricEvent::ReportVideoQualityChange(SegmentBitrate, CurrentVideoStreamBitrate.Bitrate, bDrastic));
-							CurrentVideoStreamBitrate.Bitrate      = SegmentBitrate;
+							CurrentVideoStreamBitrate.Bitrate = SegmentBitrate;
 							CurrentVideoStreamBitrate.QualityLevel = SegmentQualityLevel;
+							GetMediaInfoDictionary().Set(MediaInfoVideoBitrateBuffering.Resolve(), FVariantValue((int64)SegmentBitrate));
 						}
 					}
 					// Audio bitrate change?
@@ -1665,8 +1630,9 @@ bool FAdaptiveStreamingPlayer::InternalHandleThreadMessages()
 						{
 							bool bDrastic = CurrentAudioStreamBitrate.Bitrate && SegmentQualityLevel < CurrentAudioStreamBitrate.QualityLevel-1;
 							DispatchEvent(FMetricEvent::ReportAudioQualityChange(SegmentBitrate, CurrentAudioStreamBitrate.Bitrate, bDrastic));
-							CurrentAudioStreamBitrate.Bitrate      = SegmentBitrate;
+							CurrentAudioStreamBitrate.Bitrate = SegmentBitrate;
 							CurrentAudioStreamBitrate.QualityLevel = SegmentQualityLevel;
+							GetMediaInfoDictionary().Set(MediaInfoAudioBitrateBuffering.Resolve(), FVariantValue((int64)SegmentBitrate));
 						}
 					}
 				}
@@ -1797,6 +1763,9 @@ void FAdaptiveStreamingPlayer::HandlePlayStateChanges()
 		}
 	}
 
+	// Handle pending loop type changes.
+	InternalHandlePendingLoopRequest();
+
 	// Did the play range or loop state change such that we need to start over?
 	if (PlaybackState.GetPlayRangeHasChanged() || PlaybackState.GetLoopStateHasChanged())
 	{
@@ -1814,13 +1783,9 @@ void FAdaptiveStreamingPlayer::HandlePlayStateChanges()
 	const double CurrentRate = PlaybackState.GetCurrentPlayRate();
 	const double IntendedRate = PlaybackState.GetDesiredPlayRate();
 	const bool bCurrentlyPaused = PlaybackState.GetIsPaused();
-	if (VideoRender.Renderer)
+	if (AudioOutput.OutputHandler)
 	{
-		VideoRender.Renderer->SetPlaybackRate(CurrentRate, IntendedRate, bCurrentlyPaused);
-	}
-	if (AudioRender.Renderer)
-	{
-		AudioRender.Renderer->SetPlaybackRate(CurrentRate, IntendedRate, bCurrentlyPaused);
+		AudioOutput.OutputHandler->SetPlaybackRate(CurrentRate, IntendedRate, bCurrentlyPaused);
 	}
 }
 
@@ -2515,8 +2480,9 @@ void FAdaptiveStreamingPlayer::InternalHandlePendingStartRequest(const FTimeValu
 				return;
 			}
 
-			// For sanities sake disable any loop flag that might have been set before loading the playlist if the presentation isn't VoD.
-			if (Manifest->GetPresentationType() != IManifest::EType::OnDemand)
+			// For sanities sake disable any loop flag that might have been set before loading the playlist if the presentation isn't VoD
+			// and is also not a replay event.
+			if (Manifest->GetPresentationType() != IManifest::EType::OnDemand && Manifest->GetReplayType() == IManifest::EReplayEventType::NoReplay)
 			{
 				CurrentLoopParam.bEnableLooping = false;
 			}
@@ -2545,9 +2511,22 @@ void FAdaptiveStreamingPlayer::InternalHandlePendingStartRequest(const FTimeValu
 						{
 							return;
 						}
-
 						check(Seekable.End.IsValid());
-						StartAt.Time = Seekable.End;
+
+						// If this is a looping replay event and our start time is not set then we are to join 'now'.
+						if (CurrentLoopParam.bEnableLooping && Manifest->GetReplayType() != IManifest::EReplayEventType::NoReplay)
+						{
+							StartAt.Time = GetSynchronizedUTCTime()->GetTime();
+							FTimeValue LiveLatency = Manifest->GetDesiredLiveLatency();
+							if (LiveLatency.IsValid())
+							{
+								StartAt.Time -= LiveLatency;
+							}
+						}
+						else
+						{
+							StartAt.Time = Seekable.End;
+						}
 						switch(Manifest->GetLiveEdgePlayMode())
 						{
 							case IManifest::ELiveEdgePlayMode::Default:
@@ -2588,16 +2567,48 @@ void FAdaptiveStreamingPlayer::InternalHandlePendingStartRequest(const FTimeValu
 					case IManifest::FResult::EType::PastEOS:
 					{
 						// If the initial start time is beyond the end of the presentation
-						// but looping is enabled we set this request up to start at the beginning.
+						// but looping is enabled we need to handle this accordingly.
+						bool bEnded = !CurrentLoopParam.bEnableLooping;
 						if (CurrentLoopParam.bEnableLooping)
 						{
-							FTimeRange Seekable = Manifest->GetSeekableTimeRange();
-							PendingStartRequest->SearchType = IManifest::ESearchType::Closest;
-							StartAt.Time = Seekable.Start;
-							ClampStartRequestTime(StartAt.Time);
-							PendingStartRequest->StartAt.Time = StartAt.Time;
+							if (Manifest->GetReplayType() == IManifest::EReplayEventType::NoReplay)
+							{
+								// Not a replay, start at the beginning.
+								FTimeRange Seekable = Manifest->GetSeekableTimeRange();
+								PendingStartRequest->SearchType = IManifest::ESearchType::Closest;
+								StartAt.Time = Seekable.Start;
+								ClampStartRequestTime(StartAt.Time);
+								PendingStartRequest->StartAt.Time = StartAt.Time;
+							}
+							else
+							{
+								// For a looping replay we need to check if the start is beyond the event range and
+								// then adjust the timeline accordingly.
+								FTimeRange TotalRange = Manifest->GetTotalTimeRange();
+								if (TotalRange.IsValid())
+								{
+									const FTimeValue RangeDuration = TotalRange.End - TotalRange.Start;
+									const FTimeValue OverTime = StartAt.Time - TotalRange.Start;
+									int32 NumWraps = OverTime.GetAsHNS() / RangeDuration.GetAsHNS();
+									// Apply a batch of wraps only when there is more than one to avoid inaccuracies
+									// that may result in slightly overshooting the range.
+									if (NumWraps > 1)
+									{
+										Manifest->PrepareForLooping(NumWraps - 1);
+									}
+									// Advance single iterations (zero or one)
+									while(StartAt.Time >= Manifest->GetTotalTimeRange().End)
+									{
+										Manifest->PrepareForLooping(1);
+									}
+								}
+								else
+								{
+									bEnded = true;
+								}
+							}
 						}
-						else
+						if (bEnded)
 						{
 							PendingStartRequest.Reset();
 							InternalSetPlaybackEnded();
@@ -3004,16 +3015,8 @@ void FAdaptiveStreamingPlayer::InternalHandlePendingFirstSegmentRequest(const FT
 					DispatchEvent(FMetricEvent::ReportJumpInPlayPosition(NewPlayPos, CurrentPlayPos, Metrics::ETimeJumpReason::UserSeek));
 				}
 
-				if (AudioRender.Renderer)
-				{
-					RenderClock->SetCurrentTime(IMediaRenderClock::ERendererType::Audio, NewPlayPos);
-					AudioRender.Renderer->SetNextApproximatePresentationTime(NewPlayPos);
-				}
-				if (VideoRender.Renderer)
-				{
-					RenderClock->SetCurrentTime(IMediaRenderClock::ERendererType::Video, NewPlayPos);
-					VideoRender.Renderer->SetNextApproximatePresentationTime(NewPlayPos);
-				}
+				RenderClock->SetCurrentTime(IMediaRenderClock::ERendererType::Audio, NewPlayPos);
+				RenderClock->SetCurrentTime(IMediaRenderClock::ERendererType::Video, NewPlayPos);
 
 				PlaybackState.SetIsBuffering(true);
 				PlaybackState.SetIsSeeking(true);
@@ -3102,6 +3105,9 @@ void FAdaptiveStreamingPlayer::InternalHandleCompletedSegmentRequests(const FTim
 			{
 				if (Manifest.IsValid())
 				{
+					// We will be looping now. If the manifest needs internal updating, let it know to do so now.
+					Manifest->PrepareForLooping(1);
+
 					FTimeRange Seekable = Manifest->GetSeekableTimeRange();
 
 					PendingStartRequest = MakeSharedTS<FPendingStartRequest>();
@@ -3596,7 +3602,7 @@ void FAdaptiveStreamingPlayer::InternalDeselectStream(EStreamType StreamType)
 			bIsVideoDeselected = true;
 			SelectedStreamAttributesVid.Deselect();
 			VideoDecoder.Flush();
-			VideoRender.Flush(false);
+			VideoOutput.Flush(false);
 			break;
 		}
 		case EStreamType::Audio:
@@ -3604,7 +3610,7 @@ void FAdaptiveStreamingPlayer::InternalDeselectStream(EStreamType StreamType)
 			bIsAudioDeselected = true;
 			SelectedStreamAttributesAud.Deselect();
 			AudioDecoder.Flush();
-			AudioRender.Flush();
+			AudioOutput.Flush();
 			break;
 		}
 		case EStreamType::Subtitle:
@@ -4522,8 +4528,8 @@ void FAdaptiveStreamingPlayer::InternalStop(bool bHoldCurrentFrame)
 	// Flush the renderers once before flushing the decoders.
 	// In case the media samples hold references to the decoder (because of shared frame resources) it could be a possibility
 	// that the decoder cannot flush as long as those references are "out there".
-	AudioRender.Flush();
-	VideoRender.Flush(bHoldCurrentFrame);
+	AudioOutput.Flush();
+	VideoOutput.Flush(bHoldCurrentFrame);
 
 	// Flush the decoders.
 	AudioDecoder.Flush();
@@ -4533,8 +4539,8 @@ void FAdaptiveStreamingPlayer::InternalStop(bool bHoldCurrentFrame)
 	ClearAllDecoderEODs();
 
 	// Flush the renderers again, this time to discard everything the decoders may have emitted while being flushed.
-	AudioRender.Flush();
-	VideoRender.Flush(bHoldCurrentFrame);
+	AudioOutput.Flush();
+	VideoOutput.Flush(bHoldCurrentFrame);
 
 	// Flush dynamic events from the AEMS handler.
 	AEMSEventHandler->FlushDynamic();
@@ -4552,21 +4558,20 @@ void FAdaptiveStreamingPlayer::InternalInitialize()
 	// Create an entity cache.
 	EntityCache = IPlayerEntityCache::Create(this);
 
-	// Create an HTTP response cache. Hand over any externally set cache. We do not need it in here any further.
-	HttpResponseCache = IHTTPResponseCache::Create(GetOptionValue(OptionKeyResponseCacheMaxByteSize).SafeGetInt64(0), (int32)GetOptionValue(OptionKeyResponseCacheMaxEntries).SafeGetInt64(8192), MoveTemp(ExternalCache));
+	// Create an HTTP response cache.
+	HttpResponseCache = IHTTPResponseCache::Create(GetOptionValue(OptionKeyResponseCacheMaxByteSize).SafeGetInt64(0), (int32)GetOptionValue(OptionKeyResponseCacheMaxEntries).SafeGetInt64(8192), nullptr);
 
-	// If all read requests for this player are to be routed to an external reader we need to create a wrapper for it.
-	if (PlayerOptions.GetValue(OptionKeyUseExternalDataReader).SafeGetBool(false))
-	{
-		ExternalDataReader = MakeSharedTS<FExternalDataReader>(this);
-	}
+	// Create the ABR stream selector.
+	StreamSelector = IAdaptiveStreamSelector::Create(this);
+	AddMetricsReceiver(StreamSelector.Get());
 
 	// Create the content steering handler.
 	ContentSteeringHandler = MakeSharedTS<FContentSteeringHandler>(this);
 
-	// Create the ABR stream selector.
-	StreamSelector = IAdaptiveStreamSelector::Create(this, this);
-	AddMetricsReceiver(StreamSelector.Get());
+	// Create the CMCD handler.
+	CMCDHandler = MakeSharedTS<FCMCDHandler>(this);
+	CMCDHandler->Initialize(GetOptionValue(OptionKeyContentID).SafeGetFString(), GetOptionValue(OptionKeySessionID).SafeGetFString(), GetOptionValue(OptionKeyCMCDConfiguration).SafeGetFString(FString()));
+	AddMetricsReceiver(CMCDHandler.Get());
 
 	// Create renderers.
 	CreateRenderers();
@@ -4651,15 +4656,16 @@ void FAdaptiveStreamingPlayer::InternalClose()
 	RemoveMetricsReceiver(StreamSelector.Get());
 	StreamSelector.Reset();
 	ContentSteeringHandler.Reset();
+	RemoveMetricsReceiver(CMCDHandler.Get());
+	CMCDHandler.Reset();
 
 	HttpManager.Reset();
 	EntityCache.Reset();
 	HttpResponseCache.Reset();
-	ExternalDataReader.Reset();
 
 	// Reset remaining internal state
-	CurrentState   	= EPlayerState::eState_Idle;
-	StreamState		= EStreamState::eStream_Running;
+	CurrentState = EPlayerState::eState_Idle;
+	StreamState = EStreamState::eStream_Running;
 	RebufferCause = ERebufferCause::None;
 	LastBufferingState = EPlayerState::eState_Buffering;
 	RebufferDetectedAtPlayPos.SetToInvalid();
@@ -4693,42 +4699,46 @@ void FAdaptiveStreamingPlayer::InternalClose()
 }
 
 
-void FAdaptiveStreamingPlayer::InternalSetLoop(const FLoopParam& LoopParam)
+void FAdaptiveStreamingPlayer::InternalHandlePendingLoopRequest()
 {
-	// Looping only makes sense for on demand presentations since Live does not have an end to loop at.
-	// In case this is called that early on that we can't determine the presentation type yet we allow
-	// looping to be set. It won't get evaluated anyway since the Live presentation doesn't end.
-	// The only issue with this is that until a manifest is loaded querying loop enable will return true.
-	if (!Manifest || Manifest->GetPresentationType() == IManifest::EType::OnDemand)
+	TUniquePtr<FLoopParam> NewLoopParam(PlaybackState.GetPendingLoopRequest());
+	if (NewLoopParam.IsValid())
 	{
-		bool bStartOver = false;
-		// When looping is to be enabled we need to check if we can do this without having to start over.
-		if (!CurrentLoopParam.bEnableLooping && LoopParam.bEnableLooping)
+		// Looping only makes sense for on demand presentations since Live does not have an end to loop at.
+		// In case this is called that early on that we can't determine the presentation type yet we allow
+		// looping to be set. It won't get evaluated anyway since the Live presentation doesn't end.
+		// The only issue with this is that until a manifest is loaded querying loop enable will return true.
+		if (!Manifest || Manifest->GetPresentationType() == IManifest::EType::OnDemand || Manifest->GetReplayType() == IManifest::EReplayEventType::IsReplay)
 		{
-			// If there are any completed segment requests the loop state will be checked when all reach
-			// the end. Otherwise, if any of the receive buffers has the end-of-data flag set that
-			// that streams reached the end and will not loop, so we need to start over.
-			if (CompletedSegmentRequests.Num() == 0)
+			bool bStartOver = false;
+			// When looping is to be enabled we need to check if we can do this without having to start over.
+			if (Manifest && !CurrentLoopParam.bEnableLooping && NewLoopParam->bEnableLooping)
 			{
-				TSharedPtrTS<FMultiTrackAccessUnitBuffer> RcvBuffer;
-				bool bAnyReceiveBufferAtEOD = false;
-				RcvBuffer = GetCurrentReceiveStreamBuffer(EStreamType::Video);
-				bAnyReceiveBufferAtEOD |= RcvBuffer.IsValid() ? RcvBuffer->IsEODFlagSet() || RcvBuffer->IsEndOfTrack() : false;
-				RcvBuffer = GetCurrentReceiveStreamBuffer(EStreamType::Audio);
-				bAnyReceiveBufferAtEOD |= RcvBuffer.IsValid() ? RcvBuffer->IsEODFlagSet() || RcvBuffer->IsEndOfTrack() : false;
-				RcvBuffer = GetCurrentReceiveStreamBuffer(EStreamType::Subtitle);
-				bAnyReceiveBufferAtEOD |= RcvBuffer.IsValid() ? RcvBuffer->IsEODFlagSet() || RcvBuffer->IsEndOfTrack() : false;
+				// If there are any completed segment requests the loop state will be checked when all reach
+				// the end. Otherwise, if any of the receive buffers has the end-of-data flag set that
+				// that streams reached the end and will not loop, so we need to start over.
+				if (CompletedSegmentRequests.Num() == 0)
+				{
+					TSharedPtrTS<FMultiTrackAccessUnitBuffer> RcvBuffer;
+					bool bAnyReceiveBufferAtEOD = false;
+					RcvBuffer = GetCurrentReceiveStreamBuffer(EStreamType::Video);
+					bAnyReceiveBufferAtEOD |= RcvBuffer.IsValid() ? RcvBuffer->IsEODFlagSet() || RcvBuffer->IsEndOfTrack() : false;
+					RcvBuffer = GetCurrentReceiveStreamBuffer(EStreamType::Audio);
+					bAnyReceiveBufferAtEOD |= RcvBuffer.IsValid() ? RcvBuffer->IsEODFlagSet() || RcvBuffer->IsEndOfTrack() : false;
+					RcvBuffer = GetCurrentReceiveStreamBuffer(EStreamType::Subtitle);
+					bAnyReceiveBufferAtEOD |= RcvBuffer.IsValid() ? RcvBuffer->IsEODFlagSet() || RcvBuffer->IsEndOfTrack() : false;
 
-				bStartOver = bAnyReceiveBufferAtEOD;
+					bStartOver = bAnyReceiveBufferAtEOD;
+				}
 			}
-		}
-		CurrentLoopParam = LoopParam;
-		// For the lack of better knowledge update the current state immediately.
-		CurrentLoopState.bIsEnabled = LoopParam.bEnableLooping;
-		PlaybackState.SetLoopStateEnable(LoopParam.bEnableLooping);
-		if (bStartOver)
-		{
-			PlaybackState.SetLoopStateHasChanged(true);
+			CurrentLoopParam = *NewLoopParam;
+			// For the lack of better knowledge update the current state immediately.
+			CurrentLoopState.bIsEnabled = NewLoopParam->bEnableLooping;
+			PlaybackState.SetLoopStateEnable(NewLoopParam->bEnableLooping);
+			if (bStartOver)
+			{
+				PlaybackState.SetLoopStateHasChanged(true);
+			}
 		}
 	}
 }
@@ -4868,62 +4878,62 @@ FTimeValue FAdaptiveStreamingPlayer::ABRGetPlaySpeed() const
 {
 	return FTimeValue(RenderClock->IsRunning() ? 1.0 : 0.0);
 }
-void FAdaptiveStreamingPlayer::ABRGetStreamBufferStats(IAdaptiveStreamSelector::IPlayerLiveControl::FABRBufferStats& OutBufferStats, EStreamType ForStream)
+void FAdaptiveStreamingPlayer::ABRGetStreamBufferStats(IPlayerABRLiveControl::FABRBufferStats& OutBufferStats, EStreamType ForStream)
 {
 	UpdateDiagnostics();
 	DiagnosticsCriticalSection.Lock();
 	switch(ForStream)
 	{
 		case EStreamType::Video:
+		{
 			OutBufferStats.PlayableContentDuration = VideoBufferStats.StreamBuffer.PlayableDuration;
 			OutBufferStats.bReachedEnd = VideoBufferStats.StreamBuffer.bEndOfData;
 			OutBufferStats.bEndOfTrack = VideoBufferStats.StreamBuffer.bEndOfTrack;
 			break;
+		}
 		case EStreamType::Audio:
+		{
 			OutBufferStats.PlayableContentDuration = AudioBufferStats.StreamBuffer.PlayableDuration;
 			OutBufferStats.bReachedEnd = AudioBufferStats.StreamBuffer.bEndOfData;
 			OutBufferStats.bEndOfTrack = AudioBufferStats.StreamBuffer.bEndOfTrack;
 			break;
+		}
 		case EStreamType::Subtitle:
+		{
 			OutBufferStats.PlayableContentDuration = TextBufferStats.StreamBuffer.PlayableDuration;
 			OutBufferStats.bReachedEnd = TextBufferStats.StreamBuffer.bEndOfData;
 			OutBufferStats.bEndOfTrack = TextBufferStats.StreamBuffer.bEndOfTrack;
 			break;
+		}
 		default:
+		{
 			break;
+		}
 	}
 	DiagnosticsCriticalSection.Unlock();
-	if (ForStream == EStreamType::Video && VideoRender.Renderer.IsValid())
+	if (ForStream == EStreamType::Video && VideoOutput.OutputHandler.IsValid())
 	{
-		OutBufferStats.PlayableContentDuration += VideoRender.Renderer->GetEnqueuedSampleDuration();
+		OutBufferStats.PlayableContentDuration += FTimeValue().SetFromTimespan(VideoOutput.OutputHandler->GetEnqueuedSampleDuration());
 	}
-	else if (ForStream == EStreamType::Audio && AudioRender.Renderer.IsValid())
+	else if (ForStream == EStreamType::Audio && AudioOutput.OutputHandler.IsValid())
 	{
-		OutBufferStats.PlayableContentDuration += AudioRender.Renderer->GetEnqueuedSampleDuration();
+		OutBufferStats.PlayableContentDuration += FTimeValue().SetFromTimespan(AudioOutput.OutputHandler->GetEnqueuedSampleDuration());
 	}
 }
 void FAdaptiveStreamingPlayer::ABRSetRenderRateScale(double InRenderRateScale)
 {
 	RenderRateScale = InRenderRateScale;
-	if (VideoRender.Renderer.IsValid())
+	if (AudioOutput.OutputHandler.IsValid())
 	{
-		VideoRender.Renderer->SetPlayRateScale(InRenderRateScale);
-	}
-	if (AudioRender.Renderer.IsValid())
-	{
-		AudioRender.Renderer->SetPlayRateScale(InRenderRateScale);
+		AudioOutput.OutputHandler->SetPlayRateScale(InRenderRateScale);
 	}
 }
 FTimeRange FAdaptiveStreamingPlayer::ABRGetSupportedRenderRateScale()
 {
 	FTimeRange Range;
-	if (AudioRender.Renderer.IsValid())
+	if (AudioOutput.OutputHandler.IsValid())
 	{
-		Range = AudioRender.Renderer->GetSupportedRenderRateScale();
-	}
-	else if (VideoRender.Renderer.IsValid())
-	{
-		Range = VideoRender.Renderer->GetSupportedRenderRateScale();
+		Range = AudioOutput.OutputHandler->GetSupportedRenderRateScale();
 	}
 	return Range;
 }
@@ -4933,11 +4943,11 @@ double FAdaptiveStreamingPlayer::ABRGetRenderRateScale() const
 	return RenderRateScale;
 }
 
-void FAdaptiveStreamingPlayer::ABRTriggerClockSync(IAdaptiveStreamSelector::IPlayerLiveControl::EClockSyncType InClockSyncType)
+void FAdaptiveStreamingPlayer::ABRTriggerClockSync(IPlayerABRLiveControl::EClockSyncType InClockSyncType)
 {
 	if (Manifest.IsValid())
 	{
-		Manifest->TriggerClockSync(InClockSyncType == IAdaptiveStreamSelector::IPlayerLiveControl::EClockSyncType::Required ?
+		Manifest->TriggerClockSync(InClockSyncType == IPlayerABRLiveControl::EClockSyncType::Required ?
 									IManifest::EClockSyncType::Required : IManifest::EClockSyncType::Recommended);
 	}
 }
@@ -4968,14 +4978,14 @@ void FAdaptiveStreamingPlayer::DebugPrint(void* pPlayer, void (*pPrintFN)(void* 
 		pD = &VideoBufferStats.StreamBuffer;
 		pPrintFN(pPlayer, "Video buffer  : EOT %d; EOS %d; %3u AUs; %8lld bytes in; %#7.4fs", pD->bEndOfTrack, pD->bEndOfData, (uint32)pD->NumCurrentAccessUnits, (long long int)pD->CurrentMemInUse, pD->PlayableDuration.GetAsSeconds());
 		pPrintFN(pPlayer, "Video decoder : %2u in decoder, %zu total; EOD in %d; EOD out %d; %s", (uint32)VideoBufferStats.DecoderOutputBuffer.NumElementsInDecoder, (uint32)VideoBufferStats.DecoderOutputBuffer.OutputBufferPoolSize, VideoBufferStats.DecoderInputBuffer.bEODReached, VideoBufferStats.DecoderOutputBuffer.bEODreached, VideoBufferStats.DecoderOutputBuffer.bOutputStalled?"stalled":"not stalled");
-		pPrintFN(pPlayer, "Video renderer: %#7.4fs enqueued", VideoRender.Renderer.IsValid() ? VideoRender.Renderer->GetEnqueuedSampleDuration().GetAsSeconds() : 0.0);
+		pPrintFN(pPlayer, "Video renderer: %#7.4fs enqueued", VideoOutput.OutputHandler.IsValid() ? VideoOutput.OutputHandler->GetEnqueuedSampleDuration().GetTotalSeconds() : 0.0);
 	}
 	if(1)
 	{
 		pD = &AudioBufferStats.StreamBuffer;
 		pPrintFN(pPlayer, "Audio buffer  : EOT %d; EOS %d; %3u AUs; %8lld bytes in; %#7.4fs", pD->bEndOfTrack, pD->bEndOfData, (uint32)pD->NumCurrentAccessUnits, (long long int)pD->CurrentMemInUse, pD->PlayableDuration.GetAsSeconds());
 		pPrintFN(pPlayer, "Audio decoder : %2u in decoder, %2u total; EOD in %d; EOD out %d; %s", (uint32)AudioBufferStats.DecoderOutputBuffer.NumElementsInDecoder, (uint32)AudioBufferStats.DecoderOutputBuffer.OutputBufferPoolSize, AudioBufferStats.DecoderInputBuffer.bEODReached, AudioBufferStats.DecoderOutputBuffer.bEODreached, AudioBufferStats.DecoderOutputBuffer.bOutputStalled?"stalled":"not stalled");
-		pPrintFN(pPlayer, "Audio renderer: %#7.4fs enqueued", AudioRender.Renderer.IsValid() ? AudioRender.Renderer->GetEnqueuedSampleDuration().GetAsSeconds() : 0.0);
+		pPrintFN(pPlayer, "Audio renderer: %#7.4fs enqueued", AudioOutput.OutputHandler.IsValid() ? AudioOutput.OutputHandler->GetEnqueuedSampleDuration().GetTotalSeconds() : 0.0);
 	}
 	if(1)
 	{

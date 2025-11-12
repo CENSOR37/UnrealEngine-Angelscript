@@ -15,12 +15,34 @@ namespace UE::Insights::TimingProfiler
 
 void FFrameStatsHelper::ComputeFrameStatsForTimer(TArray<FFrameStatsCachedEvent>& FrameStatsEvents, uint32 TimerId, const TSet<uint32>& Timelines)
 {
+	if (FrameStatsEvents.Num() == 0)
+	{
+		return;
+	}
+
 	TSharedPtr<const TraceServices::IAnalysisSession> Session = FInsightsManager::Get()->GetSession();
 	if (Session.IsValid())
 	{
-		for (uint32 TimelineIndex : Timelines)
+		const TraceServices::ITimingProfilerProvider* TimingProfilerProvider = TraceServices::ReadTimingProfilerProvider(*Session.Get());
+		if (TimingProfilerProvider)
 		{
-			ProcessTimeline(FrameStatsEvents, TimerId, TimelineIndex);
+			Session->ReadAccessCheck();
+			const double SessionDuration = Session->GetDurationSeconds();
+
+			for (uint32 TimelineIndex : Timelines)
+			{
+				TimingProfilerProvider->ReadTimeline(TimelineIndex,
+					[&FrameStatsEvents, TimerId, SessionDuration, TimingProfilerProvider]
+					(const TraceServices::ITimingProfilerTimeline& Timeline)
+					{
+						TimingProfilerProvider->ReadTimers(
+							[&FrameStatsEvents, TimerId, SessionDuration, &Timeline]
+							(const TraceServices::ITimingProfilerTimerReader& TimerReader)
+							{
+								ProcessTimeline(FrameStatsEvents, TimerId, 0.0, SessionDuration, Timeline, TimerReader);
+							});
+					});
+			}
 		}
 	}
 }
@@ -29,123 +51,163 @@ void FFrameStatsHelper::ComputeFrameStatsForTimer(TArray<FFrameStatsCachedEvent>
 
 void FFrameStatsHelper::ComputeFrameStatsForTimer(TArray<FFrameStatsCachedEvent>& FrameStatsEvents, uint32 TimerId)
 {
+	if (FrameStatsEvents.Num() == 0)
+	{
+		return;
+	}
+
 	TSharedPtr<const TraceServices::IAnalysisSession> Session = FInsightsManager::Get()->GetSession();
 	if (Session.IsValid())
 	{
-		Session->ReadAccessCheck();
-
-		const TraceServices::ITimingProfilerProvider& TimingProfilerProvider = *TraceServices::ReadTimingProfilerProvider(*Session.Get());
-
-		for (uint32 TimelineIndex = 0; TimelineIndex < TimingProfilerProvider.GetTimelineCount(); ++TimelineIndex)
+		const TraceServices::ITimingProfilerProvider* TimingProfilerProvider = TraceServices::ReadTimingProfilerProvider(*Session.Get());
+		if (TimingProfilerProvider)
 		{
-			ProcessTimeline(FrameStatsEvents, TimerId, TimelineIndex);
+			Session->ReadAccessCheck();
+			const double SessionDuration = Session->GetDurationSeconds();
+
+			TimingProfilerProvider->EnumerateTimelines(
+				[&FrameStatsEvents, TimerId, SessionDuration, TimingProfilerProvider]
+				(const TraceServices::ITimingProfilerTimeline& Timeline)
+				{
+					TimingProfilerProvider->ReadTimers(
+						[&FrameStatsEvents, TimerId, SessionDuration, &Timeline]
+						(const TraceServices::ITimingProfilerTimerReader& TimerReader)
+						{
+							ProcessTimeline(FrameStatsEvents, TimerId, 0.0, SessionDuration, Timeline, TimerReader);
+						});
+				});
 		}
 	}
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
-void FFrameStatsHelper::ProcessTimeline(TArray<FFrameStatsCachedEvent>& FrameStatsEvents, uint32 TimerId, uint32 TimelineIndex)
+void FFrameStatsHelper::ComputeFrameStatsForTimer(TArray<FFrameStatsCachedEvent>& FrameStatsEvents, uint32 TimerId, const TraceServices::ITimingProfilerTimeline& Timeline)
 {
+	if (FrameStatsEvents.Num() == 0)
+	{
+		return;
+	}
+
 	TSharedPtr<const TraceServices::IAnalysisSession> Session = FInsightsManager::Get()->GetSession();
 	if (Session.IsValid())
 	{
-		Session->ReadAccessCheck();
+		const TraceServices::ITimingProfilerProvider* TimingProfilerProvider = TraceServices::ReadTimingProfilerProvider(*Session.Get());
+		if (TimingProfilerProvider)
+		{
+			Session->ReadAccessCheck();
+			const double SessionDuration = Session->GetDurationSeconds();
 
-		const double SessionDuration = Session->GetDurationSeconds();
+			TimingProfilerProvider->ReadTimers(
+				[&FrameStatsEvents, TimerId, &Timeline, SessionDuration]
+				(const TraceServices::ITimingProfilerTimerReader& TimerReader)
+				{
+					ProcessTimeline(FrameStatsEvents, TimerId, 0.0, SessionDuration, Timeline, TimerReader);
+				});
+		}
+	}
+}
 
-		const TraceServices::ITimingProfilerProvider& TimingProfilerProvider = *TraceServices::ReadTimingProfilerProvider(*Session.Get());
+////////////////////////////////////////////////////////////////////////////////////////////////////
 
-		const TraceServices::ITimingProfilerTimerReader* TimerReader;
-		TimingProfilerProvider.ReadTimers([&TimerReader](const TraceServices::ITimingProfilerTimerReader& Out) { TimerReader = &Out; });
+void FFrameStatsHelper::ProcessTimeline(
+	TArray<FFrameStatsCachedEvent>& FrameStatsEvents,
+	uint32 TimerId,
+	double StartTime,
+	double EndTime,
+	const TraceServices::ITimingProfilerTimeline& Timeline,
+	const TraceServices::ITimingProfilerTimerReader& TimerReader)
+{
+	struct FEnumerateAsyncTaskData
+	{
+		double StartTime;
+		int32 NestedDepth = 0;
+	};
 
-		TimingProfilerProvider.ReadTimeline(TimelineIndex,
-			[SessionDuration, &FrameStatsEvents, TimerReader, TimerId](const TraceServices::ITimingProfilerProvider::Timeline& Timeline)
+	TArray<FEnumerateAsyncTaskData> DataArray;
+
+	TraceServices::ITimingProfilerTimeline::EnumerateAsyncParams Params;
+	Params.IntervalStart = StartTime;
+	Params.IntervalEnd = EndTime;
+	Params.Resolution = 0.0;
+	Params.SetupCallback =
+		[&DataArray]
+		(uint32 NumTasks)
+		{
+			DataArray.AddDefaulted(NumTasks);
+		};
+	Params.EventCallback =
+		[&TimerReader, &FrameStatsEvents, TimerId, &DataArray]
+		(bool bIsEnter, double Time, const TraceServices::FTimingProfilerEvent& Event, uint32 TaskIndex)
+		{
+			const TraceServices::FTimingProfilerTimer* Timer = TimerReader.GetTimer(Event.TimerIndex);
+			if (ensure(Timer != nullptr))
 			{
-				struct TaskData
+				if (Timer->Id == TimerId)
 				{
-					double StartTime;
-					int32 NestedDepth = 0;
-				};
-
-				TArray<TaskData> DataArray;
-
-				TraceServices::ITimeline<TraceServices::FTimingProfilerEvent>::EnumerateAsyncParams Params;
-				Params.IntervalStart = 0;
-				Params.IntervalEnd = SessionDuration;
-				Params.Resolution = 0.0;
-				Params.SetupCallback = [&DataArray](uint32 NumTasks) { DataArray.AddDefaulted(NumTasks); };
-				Params.EventCallback = [TimerReader, &FrameStatsEvents, TimerId, &DataArray](bool bIsEnter, double Time, const TraceServices::FTimingProfilerEvent& Event, uint32 TaskIndex)
-				{
-					const TraceServices::FTimingProfilerTimer* Timer = TimerReader->GetTimer(Event.TimerIndex);
-					if (ensure(Timer != nullptr))
+					FEnumerateAsyncTaskData& CurrentTaskData = DataArray[TaskIndex];
+					if (bIsEnter)
 					{
-						if (Timer->Id == TimerId)
+						if (CurrentTaskData.NestedDepth == 0)
 						{
-							TaskData& CurrentTaskData = DataArray[TaskIndex];
-							if (bIsEnter)
+							CurrentTaskData.StartTime = Time;
+						}
+
+						++CurrentTaskData.NestedDepth;
+					}
+					else
+					{
+						check(CurrentTaskData.NestedDepth > 0);
+						if (--CurrentTaskData.NestedDepth > 0)
+						{
+							return TraceServices::EEventEnumerate::Continue;
+						}
+
+						int32 Index = Algo::UpperBoundBy(FrameStatsEvents, CurrentTaskData.StartTime, &FFrameStatsCachedEvent::FrameStartTime);
+						if (Index > 0)
+						{
+							--Index;
+						}
+
+						// This can happen when the event is between frames.
+						if (CurrentTaskData.StartTime > FrameStatsEvents[Index].FrameEndTime)
+						{
+							Index++;
+							if (Index >= FrameStatsEvents.Num())
 							{
-								if (CurrentTaskData.NestedDepth == 0)
-								{
-									CurrentTaskData.StartTime = Time;
-								}
-
-								++CurrentTaskData.NestedDepth;
-							}
-							else
-							{
-								check(CurrentTaskData.NestedDepth > 0);
-								if (--CurrentTaskData.NestedDepth > 0)
-								{
-									return TraceServices::EEventEnumerate::Continue;
-								}
-
-								int32 Index = Algo::UpperBoundBy(FrameStatsEvents, CurrentTaskData.StartTime, &FFrameStatsCachedEvent::FrameStartTime);
-								if (Index > 0)
-								{
-									--Index;
-								}
-
-								// This can can happen when the event is between frames.
-								if (CurrentTaskData.StartTime > FrameStatsEvents[Index].FrameEndTime)
-								{
-									Index++;
-									if (Index >= FrameStatsEvents.Num())
-									{
-										return TraceServices::EEventEnumerate::Continue;
-									}
-								}
-
-								double EndTime = Time;
-								do
-								{
-									FFrameStatsCachedEvent& Entry = FrameStatsEvents[Index];
-
-									if (EndTime < Entry.FrameStartTime)
-									{
-										return TraceServices::EEventEnumerate::Continue;
-									}
-
-									if (CurrentTaskData.StartTime < Entry.FrameStartTime)
-									{
-										CurrentTaskData.StartTime = Entry.FrameStartTime;
-									}
-
-									const double Duration = FMath::Min(EndTime, Entry.FrameEndTime) - CurrentTaskData.StartTime;
-									ensure(Duration >= 0.0f);
-									for (double Value = Entry.Duration.load(); !Entry.Duration.compare_exchange_strong(Value, Value + Duration););
-
-									Index++;
-								} while (Index < FrameStatsEvents.Num());
+								return TraceServices::EEventEnumerate::Continue;
 							}
 						}
-					}
-					return TraceServices::EEventEnumerate::Continue;
-				};
 
-				Timeline.EnumerateEventsDownSampledAsync(Params);
-			});
-	}
+						double EndTime = Time;
+						do
+						{
+							FFrameStatsCachedEvent& Entry = FrameStatsEvents[Index];
+
+							if (EndTime < Entry.FrameStartTime)
+							{
+								return TraceServices::EEventEnumerate::Continue;
+							}
+
+							if (CurrentTaskData.StartTime < Entry.FrameStartTime)
+							{
+								CurrentTaskData.StartTime = Entry.FrameStartTime;
+							}
+
+							const double Duration = FMath::Min(EndTime, Entry.FrameEndTime) - CurrentTaskData.StartTime;
+							ensure(Duration >= 0.0f);
+							for (double Value = Entry.Duration.load(); !Entry.Duration.compare_exchange_strong(Value, Value + Duration););
+
+							Index++;
+						}
+						while (Index < FrameStatsEvents.Num());
+					}
+				}
+			}
+			return TraceServices::EEventEnumerate::Continue;
+		};
+
+	Timeline.EnumerateEventsDownSampledAsync(Params);
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////

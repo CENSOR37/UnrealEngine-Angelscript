@@ -10,10 +10,14 @@ namespace Metasound::Frontend
 {
 	namespace NodeRegistrationPrivate
 	{
-		FNodeRegistryEntryBase::FNodeRegistryEntryBase(const FNodeClassMetadata& InMetadata)
+		FNodeRegistryEntryBase::FNodeRegistryEntryBase(const Metasound::FNodeClassMetadata& InMetadata, const FModuleInfo& InOwningModuleInfo)
 		: ClassMetadata(MakeShared<FNodeClassMetadata>(InMetadata))
 		, ClassInfo(FMetasoundFrontendClassMetadata::GenerateClassMetadata(InMetadata, EMetasoundFrontendClassType::External))
 		, FrontendClass(GenerateClass(InMetadata))
+#if WITH_EDITORONLY_DATA
+		, PluginName(InOwningModuleInfo.PluginName)
+		, ModuleName(InOwningModuleInfo.ModuleName)
+#endif
 		{
 		}
 
@@ -47,10 +51,27 @@ namespace Metasound::Frontend
 			return TInstancedStruct<FMetaSoundFrontendNodeConfiguration>();
 		}
 
+		bool FNodeRegistryEntryBase::IsCompatibleNodeConfiguration(TConstStructView<FMetaSoundFrontendNodeConfiguration> InNodeConfiguration) const
+		{
+			// No node configuration supported for this node type, so only compatible if setting to invalid (null) configuration
+			return !InNodeConfiguration.IsValid();
+		}
+
 		TSharedRef<const FNodeClassMetadata> FNodeRegistryEntryBase::GetNodeClassMetadata() const
 		{
 			return ClassMetadata;
 		}
+#if WITH_EDITORONLY_DATA
+		FName FNodeRegistryEntryBase::GetPluginName() const
+		{
+			return PluginName;
+		}
+
+		FName FNodeRegistryEntryBase::GetModuleName() const
+		{
+			return ModuleName;
+		}
+#endif
 
 		// This adapter class forwards the correct FBuilderOperatorParams
 		// to the node's operator creation method. Many operator creation
@@ -94,6 +115,20 @@ namespace Metasound::Frontend
 		FOperatorFactorySharedRef FDeprecatedNodeAPIAdapterBase::GetDefaultOperatorFactory() const 
 		{
 			return Factory;
+		}
+
+		bool RegisterNodeInternal(TUniquePtr<INodeClassRegistryEntry>&& InEntry)
+		{
+			Frontend::FNodeRegistryKey Key = INodeClassRegistry::Get()->RegisterNode(MoveTemp(InEntry));
+			const bool bSuccessfullyRegisteredNode = Key.IsValid();
+			ensureAlwaysMsgf(bSuccessfullyRegisteredNode, TEXT("Registering node class failed. Please check the logs."));
+
+			return bSuccessfullyRegisteredNode;
+		}
+
+		bool UnregisterNodeInternal(const FNodeClassMetadata& InMetadata)
+		{
+			return INodeClassRegistry::Get()->UnregisterNode(FNodeClassRegistryKey(InMetadata));
 		}
 	}
 }

@@ -4,6 +4,7 @@
 #include "UbaBinaryParser.h"
 #include "UbaCompressedFileHeader.h"
 #include "UbaConfig.h"
+#include "UbaEnvironment.h"
 #include "UbaFileAccessor.h"
 #include "UbaObjectFile.h"
 #include "UbaProcess.h"
@@ -16,33 +17,13 @@
 #include "UbaWorkManager.h"
 #include <span>
 
-#if PLATFORM_WINDOWS
-#include <powerbase.h>
-#pragma comment(lib, "Powrprof.lib")
-#elif PLATFORM_MAC
-#include <mach/vm_statistics.h>
-#include <mach/mach_types.h>
-#include <mach/mach_init.h>
-#include <mach/mach_host.h>
-#include <mach/mach.h>
-#include <sys/sysctl.h>
+#if !PLATFORM_WINDOWS
 extern char **environ;
 #endif
 
 #define UBA_DEBUG_TRACK_DIR 0 // UBA_DEBUG_LOGGER
 
 //////////////////////////////////////////////////////////////////////////////
-
-#if PLATFORM_WINDOWS
-typedef struct _PROCESSOR_POWER_INFORMATION {
-    ULONG  Number;
-    ULONG  MaxMhz;
-    ULONG  CurrentMhz;
-    ULONG  MhzLimit;
-    ULONG  MaxIdleState;
-    ULONG  CurrentIdleState;
-} PROCESSOR_POWER_INFORMATION, *PPROCESSOR_POWER_INFORMATION;
-#endif
 
 namespace uba
 {
@@ -174,10 +155,15 @@ namespace uba
 		UBA_ASSERT(m_process);
 		return m_process->GetTotalWallTime();
 	}
-	void ProcessHandle::Cancel(bool terminate) const
+	u64 ProcessHandle::GetPeakMemory() const
 	{
 		UBA_ASSERT(m_process);
-		return m_process->Cancel(terminate);
+		return m_process->GetPeakMemory();
+	}
+	bool ProcessHandle::Cancel() const
+	{
+		UBA_ASSERT(m_process);
+		return m_process->Cancel();
 	}
 	const tchar* ProcessHandle::GetExecutingHost() const
 	{
@@ -239,7 +225,8 @@ namespace uba
 		table.GetValueAsU32(writeFilesBottleneck, TC("WriteFilesBottleneck"));
 		table.GetValueAsU32(writeFilesFileMapMaxMb, TC("WriteFilesFileMapMaxMB"));
 		table.GetValueAsU32(writeFilesNoBufferingMinMb, TC("WriteFilesNoBufferingMinMB"));
-
+		table.GetValueAsU32(traceIntervalMs, TC("TraceIntervalMs"));
+		table.GetValueAsU64(keepOutputFileMemoryMapsThreshold, TC("KeepOutputFileMemoryMapsThreshold"));
 	}
 
 	bool Session::WriteFileToDisk(ProcessImpl& process, WrittenFile& file)
@@ -257,6 +244,7 @@ namespace uba
 		}
 
 		bool shouldEvictFromMemory = IsRarelyReadAfterWritten(process, file.name) || file.mappingWritten > m_keepOutputFileMemoryMapsThreshold;
+		bool tryEvictFromMemory = false;
 
 		u64 writtenSize = 0;
 		bool shouldWriteToDisk = ShouldWriteToDisk(file.name);
@@ -347,8 +335,11 @@ namespace uba
 				if (!m_storage.WriteCompressedFile(res, TC("MemoryMap"), InvalidFileHandle, mem, fileSize, file.name.c_str(), &header, sizeof(header), file.lastWriteTime))
 					return false;
 
-				shouldEvictFromMemory = false; // Can't evict without properly update filemappingtable.. the file on disk does now not match what was registered for write
 				writtenSize = res.storedSize;
+
+				// Can't evict without properly update filemappingtable.. the file on disk does now not match what was registered for write
+				tryEvictFromMemory = shouldEvictFromMemory;
+				shouldEvictFromMemory = false;
 			}
 			else
 			{
@@ -401,6 +392,57 @@ namespace uba
 		file.mappingHandle = {};
 		file.originalMappingHandle = {};
 
+		if (!shouldEvictFromMemory)
+		{
+			StringBuffer<> name;
+			Storage::GetMappingString(name, mh, 0);
+			SCOPED_FUTEX(m_fileMappingTableLookupLock, lookupLock);
+			auto insres = m_fileMappingTableLookup.try_emplace(file.key);
+			FileMappingEntry& entry = insres.first->second;
+			lookupLock.Leave();
+
+			SCOPED_FUTEX(entry.lock, entryCs);
+			if (!insres.second && entry.canBeFreed) // It could be that this file has been read as input and that is fine.
+				m_logger.Error(TC("Trying to write the same file twice (%s)"), file.name.c_str());
+			UBA_ASSERT(mh.IsValid());
+
+			if (!entry.handled && tryEvictFromMemory)
+			{
+				shouldEvictFromMemory = true;
+			}
+			else
+			{
+				entry.handled = true;
+				entry.mapping = mh;
+				entry.mappingOffset = 0;
+				entry.contentSize = file.mappingWritten;
+				entry.lastWriteTime = file.lastWriteTime;
+				entry.isDir = false;
+				entry.success = true;
+				entry.canBeFreed = true;
+				entry.usedCount = 0;
+				entry.usedCountBeforeFree = g_globalRules.GetUsedCountBeforeFree(file.name);
+				entry.storedSize = writtenSize;
+				entry.isInvisible = rules.IsInvisible(file.name);
+
+				#if UBA_DEBUG_TRACK_MAPPING
+				entry.name = file.name;
+				m_debugLogger->Info(TC("Mapping kept 0x%llx (%s) from detoured process (UsedCountBeforeFree: %u)"), u64(mh.mh), entry.name.c_str(), u32(entry.usedCountBeforeFree));
+				#endif
+
+				if (!entry.isInvisible)
+				{
+					SCOPED_WRITE_LOCK(m_fileMappingTableMemLock, lock);
+					BinaryWriter writer(m_fileMappingTableMem, m_fileMappingTableSize);
+					writer.WriteStringKey(file.key);
+					writer.WriteString(name);
+					writer.Write7BitEncoded(file.mappingWritten);
+					u32 newSize = (u32)writer.GetPosition();
+					m_fileMappingTableSize = (u32)newSize;
+				}
+			}
+		}
+
 		if (shouldEvictFromMemory)
 		{
 			#if UBA_DEBUG_TRACK_MAPPING
@@ -415,48 +457,6 @@ namespace uba
 
 					CloseFileMapping(m_logger, mh, n.c_str());
 				}, 1, TC("CloseFileMapping"));
-		}
-		else
-		{
-			StringBuffer<> name;
-			Storage::GetMappingString(name, mh, 0);
-			SCOPED_FUTEX(m_fileMappingTableLookupLock, lookupLock);
-			auto insres = m_fileMappingTableLookup.try_emplace(file.key);
-			FileMappingEntry& entry = insres.first->second;
-			lookupLock.Leave();
-
-			SCOPED_FUTEX(entry.lock, entryCs);
-			if (!insres.second && entry.canBeFreed) // It could be that this file has been read as input and that is fine.
-				m_logger.Error(TC("Trying to write the same file twice (%s)"), file.name.c_str());
-			UBA_ASSERT(mh.IsValid());
-			entry.handled = true;
-			entry.mapping = mh;
-			entry.mappingOffset = 0;
-			entry.contentSize = file.mappingWritten;
-			entry.lastWriteTime = file.lastWriteTime;
-			entry.isDir = false;
-			entry.success = true;
-			entry.canBeFreed = true;
-			entry.usedCount = 0;
-			entry.usedCountBeforeFree = g_globalRules.GetUsedCountBeforeFree(file.name);
-			entry.storedSize = writtenSize;
-			entry.isInvisible = rules.IsInvisible(file.name);
-
-			#if UBA_DEBUG_TRACK_MAPPING
-			entry.name = file.name;
-			m_debugLogger->Info(TC("Mapping kept 0x%llx (%s) from detoured process (UsedCountBeforeFree: %u)"), u64(mh.mh), entry.name.c_str(), u32(entry.usedCountBeforeFree));
-			#endif
-
-			if (!entry.isInvisible)
-			{
-				SCOPED_WRITE_LOCK(m_fileMappingTableMemLock, lock);
-				BinaryWriter writer(m_fileMappingTableMem, m_fileMappingTableSize);
-				writer.WriteStringKey(file.key);
-				writer.WriteString(name);
-				writer.Write7BitEncoded(file.mappingWritten);
-				u32 newSize = (u32)writer.GetPosition();
-				m_fileMappingTableSize = (u32)newSize;
-			}
 		}
 
 		if (shouldWriteToDisk)
@@ -525,11 +525,11 @@ namespace uba
 		return res;
 	}
 
-	void Session::AddEnvironmentVariableNoLock(const tchar* key, const tchar* value)
+	void Session::AddEnvironmentVariableNoLock(StringView key, StringView value)
 	{
-		m_environmentVariables.insert(m_environmentVariables.end(), key, key + TStrlen(key));
+		m_environmentVariables.insert(m_environmentVariables.end(), key.data, key.data + key.count);
 		m_environmentVariables.push_back('=');
-		m_environmentVariables.insert(m_environmentVariables.end(), value, value + TStrlen(value));
+		m_environmentVariables.insert(m_environmentVariables.end(), value.data, value.data + value.count);
 		m_environmentVariables.push_back(0);
 	}
 
@@ -824,6 +824,8 @@ namespace uba
 	{
 		TimerScope ts(Stats().waitMmapFromFile);
 
+		StringView fileNameView = ToView(fileName);
+
 		SCOPED_FUTEX(m_fileMappingTableLookupLock, lookupLock);
 		auto insres = m_fileMappingTableLookup.try_emplace(fileNameKey);
 		FileMappingEntry& entry = insres.first->second;
@@ -834,8 +836,9 @@ namespace uba
 			{
 				if (requestingProcess && entry.canBeFreed && !m_runningRemote)
 				{
+					ProcessImpl::UsedFileMapping usedFileMapping { requestingProcess->m_startInfo.rules->CloseFileMappingAfterUse(fileNameView) };
 					SCOPED_FUTEX(requestingProcess->m_usedFileMappingsLock, lock);
-					if (!requestingProcess->m_hasExited && requestingProcess->m_usedFileMappings.insert(fileNameKey).second)
+					if (!requestingProcess->m_hasExited && requestingProcess->m_usedFileMappings.insert({fileNameKey, usedFileMapping}).second)
 						++entry.refCount;
 				}
 			};
@@ -895,6 +898,9 @@ namespace uba
 			{
 				if (!ReadFile(m_logger, fileName, fileHandle, &contentSize, sizeof(u64)))
 					return m_logger.Error(TC("Failed to read first bytes from file %s (%s)"), fileName, LastErrorToText().data);
+
+				if (contentSize > InvalidValue)
+					return m_logger.Error(TC("Compressed cas has content size larger than %s. File %s is corrupt"), BytesToText(InvalidValue).str, fileName);
 			}
 			else
 			{
@@ -906,7 +912,7 @@ namespace uba
 				contentSize = info.size;
 				lastWriteTime = info.lastWriteTime;
 
-				if (m_readIntermediateFilesCompressed && info.size > sizeof(CompressedFileHeader) && g_globalRules.FileCanBeCompressed(ToView(fileName)))
+				if (m_readIntermediateFilesCompressed && info.size > sizeof(CompressedFileHeader) && g_globalRules.FileCanBeCompressed(fileNameView))
 				{
 					CompressedFileHeader header(CasKeyZero);
 					if (!ReadFile(m_logger, fileName, fileHandle, &header, sizeof(header)))
@@ -917,6 +923,8 @@ namespace uba
 						isCompressed = true;
 						if (!ReadFile(m_logger, fileName, fileHandle, &contentSize, sizeof(u64)))
 							return m_logger.Error(TC("Failed to read first bytes from file %s (%s)"), fileName, LastErrorToText().data);
+						if (contentSize > InvalidValue)
+							return m_logger.Error(TC("Compressed cas has content size larger than %s. File %s is corrupt"), BytesToText(InvalidValue).str, fileName);
 					}
 					else
 					{
@@ -946,7 +954,7 @@ namespace uba
 			MappedView mappedView;
 
 			auto ownedGuard1 = MakeGuard([&]() { CloseFileMapping(m_logger, mapping, fileName); });
-			auto ownedGuard2 = MakeGuard([&]() { m_workManager.AddWork([this, mappingMemory, contentSize, fn = TString(fileName)](const WorkContext&) { UnmapViewOfFile(m_logger, mappingMemory, contentSize, fn.c_str()); }, 1, TC("UnmapViewOfFile")); });
+			auto ownedGuard2 = MakeGuard([&]() { m_workManager.AddWork([this, mappingMemory, contentSize, fn = fileNameView.ToString()](const WorkContext&) { UnmapViewOfFile(m_logger, mappingMemory, contentSize, fn.c_str()); }, 1, TC("UnmapViewOfFile")); });
 			auto viewGuard = MakeGuard([&]() { m_fileMappingBuffer.UnmapView(mappedView, fileName); });
 
 			if (canBeFreed)
@@ -996,7 +1004,7 @@ namespace uba
 			if (canBeFreed)
 			{
 				entry.usedCount = 0;
-				entry.usedCountBeforeFree = g_globalRules.GetUsedCountBeforeFree(ToView(fileName));
+				entry.usedCountBeforeFree = g_globalRules.GetUsedCountBeforeFree(fileNameView);
 			}
 
 			updateRequestingProcess();
@@ -1492,11 +1500,13 @@ namespace uba
 
 		StringBuffer<> errorStr;
 		BinaryInfo info;
-		ParseBinary(temp3, ToView(applicationDir), info, [&](const tchar* importName, bool isKnown, const char* const* importLoaderPaths)
+		if (!ParseBinary(temp3, ToView(applicationDir), info, [&](const tchar* importName, bool isKnown, const char* const* importLoaderPaths)
 			{
 				if (result && !isKnown)
 					result = CopyImports(out, importName, applicationDir, applicationDirEnd, handledImports, importLoaderPaths);
-			}, errorStr);
+			}, errorStr))
+			return m_logger.Error(TC("Failed to parse binary %s for imports"), temp3.data);
+
 		if (errorStr.count)
 			return m_logger.Error(errorStr.data);
 
@@ -1514,10 +1524,11 @@ namespace uba
 	:	m_storage(info.storage)
 	,	m_logger(info.logWriter, logPrefix)
 	,	m_workManager(workManager)
+	,	m_ownsTrace(info.trace == nullptr)
 	,	m_directoryTable(m_directoryTableMemory)
 	,	m_fileMappingBuffer(m_logger, &workManager)
 	,	m_processCommunicationAllocator(m_logger, TC("CommunicationAllocator"))
-	,	m_trace(info.logWriter)
+	,	m_trace(info.trace ? *info.trace : *new Trace(info.logWriter))
 	,	m_writeFilesBottleneck(info.writeFilesBottleneck)
 	,	m_writeFilesFileMapMax(u64(info.writeFilesFileMapMaxMb)*1024*1024)
 	,	m_writeFilesNoBufferingMin(u64(info.writeFilesNoBufferingMinMb)*1024*1024)
@@ -1640,7 +1651,7 @@ namespace uba
 		#endif
 
 		if (info.traceOutputFile)
-			m_traceOutputFile.Append(info.traceOutputFile);
+			m_traceOutputFile = info.traceOutputFile;
 
 		if (m_readIntermediateFilesCompressed && !m_runningRemote)
 			m_dependencyCrawler.Init(
@@ -1701,27 +1712,42 @@ namespace uba
 			if (!m_volumeCache.Init(m_logger))
 				return false;
 
-		StringBuffer<> traceName;
-		if (info.traceName && *info.traceName)
-			traceName.Append(info.traceName);
-		else if (info.launchVisualizer || !m_traceOutputFile.IsEmpty() || info.traceEnabled)
+		if (m_ownsTrace)
 		{
-			traceName.Append(m_id);
-
-			OwnerInfo ownerInfo = GetOwnerInfo();
-			if (ownerInfo.pid)
-				traceName.Appendf(TC("_%s%u"), ownerInfo.id, ownerInfo.pid);
-
-			if (!info.useUniqueId)
+			StringBuffer<> traceName;
+			if (info.traceName && *info.traceName)
+				traceName.Append(info.traceName);
+			else if (info.launchVisualizer || !m_traceOutputFile.empty() || info.traceEnabled)
 			{
-				Guid guid;
-				CreateGuid(guid);
-				traceName.Append(GuidToString(guid).str);
+				traceName.Append(m_id);
+
+				OwnerInfo ownerInfo = GetOwnerInfo();
+				if (ownerInfo.pid)
+					traceName.Appendf(TC("_%s%u"), ownerInfo.id, ownerInfo.pid);
+
+				if (!info.useUniqueId)
+				{
+					Guid guid;
+					CreateGuid(guid);
+					traceName.Append(GuidToString(guid).str);
+				}
+			}
+
+			if (!traceName.IsEmpty())
+			{
+				u64 traceReserveSize = info.traceReserveSizeMb * 1024 * 1024;
+				if (m_detailedTrace)
+					traceReserveSize *= 2;
+				m_trace.StartWriteAndThread(IsWindows ? traceName.data : nullptr, traceReserveSize, true); // non-windows named shared memory not implemented (only needed for UbaVisualizer which you can't run on linux either way)
 			}
 		}
 
-		if (!traceName.IsEmpty())
-			StartTrace(IsWindows ? traceName.data : nullptr, info.traceReserveSizeMb); // non-windows named shared memory not implemented (only needed for UbaVisualizer which you can't run on linux either way)
+		if (m_trace.IsWriting())
+		{
+			StringBuffer<512> sessionInfo;
+			GetSessionInfo(sessionInfo);
+			m_trace.SessionInfo(0, sessionInfo);
+		}
 
 		#if PLATFORM_WINDOWS
 		if (info.launchVisualizer)
@@ -1734,7 +1760,7 @@ namespace uba
 			launcherCmd.Append(TCV("\""));
 			launcherCmd.AppendDir(fileName);
 			launcherCmd.Append(TCV("\\UbaVisualizer.exe\""));
-			launcherCmd.Append(TCV(" -named=")).Append(traceName);
+			launcherCmd.Append(TCV(" -named=")).Append(m_trace.GetNamedTrace());
 			STARTUPINFOW si;
 			memset(&si, 0, sizeof(si));
 			PROCESS_INFORMATION pi;
@@ -1771,7 +1797,11 @@ namespace uba
 
 	Session::~Session()
 	{
-		StopTrace(m_traceOutputFile.data);
+		if (m_ownsTrace)
+		{
+			m_trace.StopThread();
+			m_trace.StopWrite(m_traceOutputFile.c_str());
+		}
 
 		CancelAllProcessesAndWait();
 		FlushDeadProcesses();
@@ -1797,6 +1827,9 @@ namespace uba
 		#if UBA_DEBUG_LOGGER
 		m_debugLogger = StopDebugLogger(m_debugLogger);
 		#endif
+
+		if (m_ownsTrace)
+			delete &m_trace;
 	}
 
 	void Session::CancelAllProcessesAndWait(bool terminate)
@@ -1824,7 +1857,7 @@ namespace uba
 			}
 
 			for (auto& process : processes)
-				process.Cancel(true);
+				process.Cancel();
 
 			#if PLATFORM_WINDOWS
 			if (m_processJobObject != NULL)
@@ -1851,7 +1884,7 @@ namespace uba
 			processes.push_back(pair.second);
 		lock.Leave();
 		for (auto& process : processes)
-			process.Cancel(true);
+			process.Cancel();
 	}
 
 	ProcessHandle Session::RunProcess(const ProcessStartInfo& startInfo, bool async, bool enableDetour)
@@ -2010,12 +2043,12 @@ namespace uba
 		return RegisterCreateFileForWrite(fileNameKey, fixedFilePath, false, sourceSize, 0, false);
 	}
 
-	bool Session::CreateVirtualFile(const tchar* filePath, const void* memory, u64 memorySize)
+	bool Session::CreateVirtualFile(const tchar* filePath, const void* memory, u64 memorySize, bool transient)
 	{
 		UBA_ASSERT(!m_runningRemote);
 		StringBuffer<> fixedFilePath;
 		auto fileNameKey = GetKeyAndFixedName(fixedFilePath, filePath);
-		if (!CreateVirtualFileInternal(fileNameKey, fixedFilePath, memory, memorySize))
+		if (!CreateVirtualFileInternal(fileNameKey, fixedFilePath, memory, memorySize, transient))
 			return false;
 		return RegisterCreateFileForWrite(fileNameKey, fixedFilePath, false, memorySize, 0, false);
 	}
@@ -2407,8 +2440,9 @@ namespace uba
 		auto usedFileMappings = std::move(process.m_usedFileMappings); // Might be that crawler is still working
 		usedFileMappingsLock.Leave();
 
-		for (auto& fileNameKey : usedFileMappings)
+		for (auto& kv : usedFileMappings)
 		{
+			const StringKey& fileNameKey = kv.first;
 			SCOPED_FUTEX(m_fileMappingTableLookupLock, lookupLock);
 			auto findIt = m_fileMappingTableLookup.find(fileNameKey);
 			UBA_ASSERT(findIt != m_fileMappingTableLookup.end());
@@ -2423,8 +2457,12 @@ namespace uba
 			if (--entry.refCount)
 				continue;
 
-			if (entry.usedCountBeforeFree == 255 || entry.usedCount < entry.usedCountBeforeFree)
-				continue;
+			auto& usedFileMapping = kv.second;
+			if (!usedFileMapping.closeAfterWritten)
+			{
+				if (entry.usedCountBeforeFree == 255 || entry.usedCount < entry.usedCountBeforeFree)
+					continue;
+			}
 
 			UBA_ASSERT(entry.canBeFreed);
 
@@ -2458,6 +2496,33 @@ namespace uba
 
 	bool Session::ProcessThreadStart(ProcessImpl& process)
 	{
+		return true;
+	}
+
+	bool Session::ProcessNativeCreated(ProcessImpl& process)
+	{
+		return true;
+	}
+
+	bool Session::ProcessCancelled(ProcessImpl& process)
+	{
+		Vector<u32> closeIds;
+		SCOPED_FUTEX(m_activeFilesLock, lock);
+		for (auto& kv : m_activeFiles)
+			if (kv.second.owner == &process)
+				closeIds.push_back(kv.first);
+		lock.Leave();
+
+		CloseFileResponse out;
+		CloseFileMessage msg { process };
+
+		for (u32 closeId : closeIds)
+		{
+			// TODO: Should file be deleted from disk if it is there?
+			msg.closeId = closeId;
+			msg.success = false;
+			CloseFile(out, msg);
+		}
 		return true;
 	}
 
@@ -2515,50 +2580,9 @@ namespace uba
 		stats.Print(m_logger);
 	}
 
-	void Session::StartTrace(const tchar* traceName, u32 traceReserveSizeMb)
-	{
-		if (traceName)
-			LoggerWithWriter(m_logger.m_writer).Info(TC("---- Starting trace: %s ----"), traceName);
-		else
-			LoggerWithWriter(m_logger.m_writer).Info(TC("---- Starting trace ----"));
-
-		u64 traceReserveSize = u64(traceReserveSizeMb)*1024*1024;
-		if (m_detailedTrace)
-			traceReserveSize *= 2;
-
-		if (!m_trace.StartWrite(traceName, traceReserveSize))
-			return;
-
-		StringBuffer<256> buf;
-		if (!GetComputerNameW(buf))
-			buf.Append(TCV("LOCAL"));
-		StringBuffer<> systemInfo;
-		GetSystemInfo(systemInfo);
-		m_trace.SessionAdded(0, {}, buf, systemInfo);
-		StartTraceThread();
-	}
-
-	bool Session::StopTrace(const tchar* writeFile)
-	{
-		StopTraceThread();
-		return m_trace.StopWrite(writeFile);
-	}
-
 	bool Session::SaveSnapshotOfTrace()
 	{
-		return m_trace.Write(m_traceOutputFile.data, true);
-	}
-
-	void Session::StartTraceThread()
-	{
-		m_traceThreadEvent.Create(true);
-		m_traceThread.Start([this]() { ThreadTraceLoop(); return 0; }, TC("UbaTraceLoop"));
-	}
-
-	void Session::StopTraceThread()
-	{
-		m_traceThreadEvent.Set();
-		m_traceThread.Wait();
+		return m_trace.Write(m_traceOutputFile.c_str(), true);
 	}
 
 	void Session::PrintSummary(Logger& logger)
@@ -2708,12 +2732,12 @@ namespace uba
 
 			if (m_runningRemote && varName.Equals(TCV("PATH")))
 			{
-				AddEnvironmentVariableNoLock(TC("PATH"), TC("c:\\noenvironment"));
+				AddEnvironmentVariableNoLock(TCV("PATH"), TCV("c:\\noenvironment"));
 				return;
 			}
 			if (varName.Equals(TCV("TEMP")) || varName.Equals(TCV("TMP")))
 			{
-				AddEnvironmentVariableNoLock(varName.data, m_tempPath.data);
+				AddEnvironmentVariableNoLock(varName, m_tempPath);
 				return;
 			}
 			if (varName.Equals(TCV("_CL_")) || varName.Equals(TCV("CL")))
@@ -2721,7 +2745,7 @@ namespace uba
 				return;
 			}
 
-			AddEnvironmentVariableNoLock(varName.data, varValue);
+			AddEnvironmentVariableNoLock(varName, ToView(varValue));
 		};
 
 		if (m_environmentMemory.empty())
@@ -2737,9 +2761,9 @@ namespace uba
 			while (reader.GetLeft())
 				HandleEnvironmentVar(reader.ReadString().c_str());
 		}
-		AddEnvironmentVariableNoLock(TC("MSBUILDDISABLENODEREUSE"), TC("1")); // msbuild will reuse existing helper nodes but since those are not detoured we can't let that happen
-		AddEnvironmentVariableNoLock(TC("DOTNET_CLI_USE_MSBUILD_SERVER"), TC("0")); // Disable msbuild server
-		AddEnvironmentVariableNoLock(TC("DOTNET_CLI_TELEMETRY_OPTOUT"), TC("1")); // Stop talking to telemetry service
+		AddEnvironmentVariableNoLock(TCV("MSBUILDDISABLENODEREUSE"), TCV("1")); // msbuild will reuse existing helper nodes but since those are not detoured we can't let that happen
+		AddEnvironmentVariableNoLock(TCV("DOTNET_CLI_USE_MSBUILD_SERVER"), TCV("0")); // Disable msbuild server
+		AddEnvironmentVariableNoLock(TCV("DOTNET_CLI_TELEMETRY_OPTOUT"), TCV("1")); // Stop talking to telemetry service
 #else
 		auto HandleEnvironmentVar = [&](const tchar* env)
 		{
@@ -2779,7 +2803,7 @@ namespace uba
 					paths += ":";
 				paths.append(s, e);
 			}
-			AddEnvironmentVariableNoLock("PATH", paths.c_str());
+			AddEnvironmentVariableNoLock(TCV("PATH"), paths);
 		};
 
 		if (m_environmentMemory.empty())
@@ -2794,10 +2818,10 @@ namespace uba
 			while (reader.GetLeft())
 				HandleEnvironmentVar(reader.ReadString().c_str());
 		}
-		AddEnvironmentVariableNoLock("TMPDIR", m_tempPath.data);
+		AddEnvironmentVariableNoLock(TCV("TMPDIR"), m_tempPath);
 #endif
 
-		AddEnvironmentVariableNoLock(TC("UBA_DETOURED"), TC("1"));
+		AddEnvironmentVariableNoLock(TCV("UBA_DETOURED"), TCV("1"));
 
 		m_environmentVariables.push_back(0);
 		return m_environmentVariables.data();
@@ -2850,9 +2874,10 @@ namespace uba
 		auto insres = m_activeFiles.try_emplace(wantsOnCloseId);
 		if (!insres.second)
 			return m_logger.Error(TC("TRYING TO ADD %s twice!"), out.fileName.data);
-
-		insres.first->second.name = fileName.data;
-		insres.first->second.nameKey = fileNameKey;
+		ActiveFile& activeFile = insres.first->second;
+		activeFile.name = fileName.data;
+		activeFile.nameKey = fileNameKey;
+		activeFile.owner = &msg.process;
 		return true;
 	}
 
@@ -2897,6 +2922,21 @@ namespace uba
 					out.fileName.Append(fileName);
 				}
 				return true;
+			}
+			else // Still need to check if file exists since it can be a virtual file
+			{
+				SCOPED_FUTEX(m_fileMappingTableLookupLock, lookupLock);
+				auto insres = m_fileMappingTableLookup.try_emplace(fileNameKey);
+				FileMappingEntry& entry = insres.first->second;
+				lookupLock.Leave();
+				SCOPED_FUTEX(entry.lock, entryLock);
+				if (entry.handled && entry.success && entry.mapping.IsValid())
+				{
+					UBA_ASSERT(entry.isInvisible);
+					out.size = entry.contentSize;
+					Storage::GetMappingString(out.fileName, entry.mapping, entry.mappingOffset);
+					return true;
+				}
 			}
 		}
 
@@ -3154,7 +3194,7 @@ namespace uba
 		UBA_ASSERT(msg.toKey != StringKeyZero);
 		SCOPED_FUTEX(m_activeFilesLock, lock);
 		u32 closeId = m_wantsOnCloseIdCounter++;
-		if (!m_activeFiles.try_emplace(closeId, ActiveFile{ msg.toName.data, msg.toKey }).second)
+		if (!m_activeFiles.try_emplace(closeId, ActiveFile{ msg.toName.data, msg.toKey, &msg.process }).second)
 		{
 			m_logger.Error(TC("SHOULD NOT HAPPEN"));
 		}
@@ -3525,10 +3565,10 @@ namespace uba
 		if (sourceSize + sourceOffset > virtualFile.size)
 			return m_logger.Error(TC("Virtual file offset(%llu)+size(%llu) outside source file size(%llu)"), sourceOffset, sourceSize, virtualFile.size, filePath.data);
 
-		return RegisterVirtualFileInternal(fileNameKey, filePath, virtualFile.mappingHandle, sourceSize, sourceOffset);
+		return RegisterVirtualFileInternal(fileNameKey, filePath, virtualFile.mappingHandle, sourceSize, sourceOffset, false);
 	}
 
-	bool Session::CreateVirtualFileInternal(const StringKey& fileNameKey, const StringView& filePath, const void* memory, u64 memorySize)
+	bool Session::CreateVirtualFileInternal(const StringKey& fileNameKey, const StringView& filePath, const void* memory, u64 memorySize, bool transient)
 	{
 		TimerScope ts(Stats().createMmapFromFile);
 
@@ -3548,10 +3588,10 @@ namespace uba
 
 		virtualFile.mappingHandle = mapping;
 		virtualFile.size = memorySize;
-		return RegisterVirtualFileInternal(fileNameKey, filePath, virtualFile.mappingHandle, memorySize, 0);
+		return RegisterVirtualFileInternal(fileNameKey, filePath, virtualFile.mappingHandle, memorySize, 0, transient);
 	}
 
-	bool Session::RegisterVirtualFileInternal(const StringKey& fileNameKey, const StringView& filePath, FileMappingHandle mappingHandle, u64 mappingSize, u64 mappingOffset)
+	bool Session::RegisterVirtualFileInternal(const StringKey& fileNameKey, const StringView& filePath, FileMappingHandle mappingHandle, u64 mappingSize, u64 mappingOffset, bool transient)
 	{
 		SCOPED_FUTEX(m_fileMappingTableLookupLock, lookupLock);
 		auto insres = m_fileMappingTableLookup.try_emplace(fileNameKey);
@@ -3569,6 +3609,7 @@ namespace uba
 		entry.handled = true;
 		entry.lastWriteTime = 0; // TODO: Take lastwritetime of source file?
 		entry.createIndependentMapping = true; // We want independent mapping in casdb so they can be deleted
+		entry.isInvisible = transient;
 
 		StringBuffer<> mappingName;
 		Storage::GetMappingString(mappingName, mappingHandle, mappingOffset);
@@ -3579,13 +3620,15 @@ namespace uba
 		m_debugLogger->Info(TC("Mapping created 0x%llx (%s) from virtual file"), u64(entry.mapping.mh), entry.name.c_str());
 		#endif
 
-		SCOPED_WRITE_LOCK(m_fileMappingTableMemLock, lock);
-		BinaryWriter writer(m_fileMappingTableMem, m_fileMappingTableSize);
-		writer.WriteStringKey(fileNameKey);
-		writer.WriteString(mappingName);
-		writer.Write7BitEncoded(mappingSize);
-		m_fileMappingTableSize = (u32)writer.GetPosition();
-
+		if (!transient)
+		{
+			SCOPED_WRITE_LOCK(m_fileMappingTableMemLock, lock);
+			BinaryWriter writer(m_fileMappingTableMem, m_fileMappingTableSize);
+			writer.WriteStringKey(fileNameKey);
+			writer.WriteString(mappingName);
+			writer.Write7BitEncoded(mappingSize);
+			m_fileMappingTableSize = (u32)writer.GetPosition();
+		}
 		return true;
 	}
 
@@ -3650,108 +3693,18 @@ namespace uba
 		m_directoryTableMemCommitted += toCommit;
 	}
 
-	void Session::GetSystemInfo(StringBufferBase& out)
+	void Session::GetSessionInfo(StringBufferBase& out)
 	{
-		u32 cpuCount = GetLogicalProcessorCount();
-		u32 cpuGroupCount = GetProcessorGroupCount();
-
-		StringBuffer<128> cpuStr(TC("CPU"));
-		if (IsRunningArm())
-			cpuStr.Append(TCV("[Arm]"));
-		cpuStr.Append(':');
-		if (cpuGroupCount != 1)
-			cpuStr.AppendValue(cpuGroupCount).Append('x');
-		cpuStr.AppendValue(cpuCount/cpuGroupCount);
-
-		u64 totalMemoryInKilobytes = 0;
-
-#if PLATFORM_WINDOWS
-		GetPhysicallyInstalledSystemMemory(&totalMemoryInKilobytes);
-
-		{
-			u32 maxMHz = 0;
-			DWORD valueSize = 4;
-			const tchar* key = TC("HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0");
-			LSTATUS res = RegGetValueW(HKEY_LOCAL_MACHINE, key, TC("~MHz"), RRF_RT_REG_DWORD, NULL, &maxMHz, &valueSize);
-			if (res != ERROR_SUCCESS)
-			{
-				// This will not always be the same and since we use the system info as part of key for client uniqueness it is annoying to get multiple sessions for same instance
-				Vector<PROCESSOR_POWER_INFORMATION> procInfos;
-				procInfos.resize(cpuCount);
-				if (CallNtPowerInformation(ProcessorInformation, NULL, 0, procInfos.data(), cpuCount*sizeof(PROCESSOR_POWER_INFORMATION)) == STATUS_SUCCESS)
-					maxMHz = procInfos[0].MaxMhz;
-			}
-			cpuStr.Appendf(TC(" @ %.1fGHz"), float(maxMHz) / 1000.0f);
-		}
-
-#else
-		u64 throwAway;
-		GetMemoryInfo(throwAway, totalMemoryInKilobytes);
-		totalMemoryInKilobytes /= 1024;
-		double processorMhz = 0.0;
-	#if PLATFORM_LINUX
-		if (FILE *fp = fopen("/proc/cpuinfo", "r"))
-		{
-			char line[256];
-			while (processorMhz == 0.0 && fgets(line, sizeof(line), fp))
-				if (strncmp(line, "cpu MHz", 7) == 0)
-					sscanf(line, "cpu MHz : %lf", &processorMhz);
-			fclose(fp);
-			cpuStr.Appendf(" @ %.1fGHz", processorMhz/1000.0);
-		}
-	#else
-		char brand[128];
-		size_t size = sizeof(brand);
-		if (sysctlbyname("machdep.cpu.brand_string", brand, &size, NULL, 0) == 0)
-			cpuStr.Clear().Append(brand).Appendf(" CPU:%u", cpuCount);
-	#endif
-#endif
-
-		const tchar* capacityStr = TC("NoLimit");
-		u64 capacity = m_storage.GetStorageCapacity();
-		BytesToText temp(capacity);
-		if (capacity)
-			capacityStr = temp.str;
-		out.Appendf(TC("%s Mem:%ugb Cas:%s/%s"), cpuStr.data, u32(totalMemoryInKilobytes/(1024*1024)), BytesToText(m_storage.GetStorageUsed()).str, capacityStr);
+		out.Append(TCV("Cas:"));
+		out.Append(BytesToText(m_storage.GetStorageUsed()).str).Append('/');
+		if (u64 capacity = m_storage.GetStorageCapacity())
+			out.Append(BytesToText(capacity).str);
+		else
+			out.Append(TCV("NoLimit"));
 
 		StringBuffer<128> zone;
 		if (m_storage.GetZone(zone))
 			out.Append(TCV(" Zone:")).Append(zone);
-
-		#if PLATFORM_WINDOWS
-		if (!IsRunningWine())
-		{
-			DWORD value = 0;
-			DWORD valueSize = 4;
-			const tchar* fsKey = TC("SYSTEM\\CurrentControlSet\\Control\\FileSystem");
-			LSTATUS res = RegGetValueW(HKEY_LOCAL_MACHINE, fsKey, TC("NtfsDisableLastAccessUpdate"), RRF_RT_REG_DWORD, NULL, &value, &valueSize);
-			if (res != ERROR_SUCCESS)
-			{
-				m_logger.Detail(TC("Failed to retreive ntfs registry key (%i)"), res);
-			}
-			else
-			{
-				u32 lastAccessSettingsValue = value & 0xf;
-				if (lastAccessSettingsValue == 0 || lastAccessSettingsValue == 2)
-					out.Append(TCV(" NtfsLastAccessEnabled"));
-			}
-			value = 0;
-			res = RegGetValueW(HKEY_LOCAL_MACHINE, fsKey, TC("NtfsDisable8dot3NameCreation"), RRF_RT_REG_DWORD, NULL, &value, &valueSize);
-			if (res == ERROR_SUCCESS)
-				if (value == 0)
-					out.Append(TCV(" NtfsShortNamesEnabled"));
-		}
-		else
-		{
-			StringBuffer<> testDir;
-			testDir.Append(m_rootDir).Append(TCV("UbaTestShortNames"));
-			::RemoveDirectory(testDir.data);
-			wchar_t shortName[1024];
-			if (::CreateDirectoryW(testDir.data, NULL))
-				if (GetShortPathName(testDir.data, shortName, 1024) != 0 && !Contains(shortName, TC("UbaTestShortNames")))
-					out.Append(TCV(" NtfsShortNamesEnabled"));
-		}
-		#endif
 
 		if (!m_extraInfo.empty())
 			out.Append(m_extraInfo);
@@ -3759,285 +3712,6 @@ namespace uba
 		#if UBA_DEBUG
 		out.Append(TCV(" - DEBUG"));
 		#endif
-	}
-
-	bool Session::GetMemoryInfo(u64& outAvailable, u64& outTotal)
-	{
-#if PLATFORM_WINDOWS
-
-		MEMORYSTATUSEX memStatus = { sizeof(memStatus) };
-		if (!GlobalMemoryStatusEx(&memStatus))
-		{
-			outAvailable = 0;
-			outTotal = 0;
-			return m_logger.Error(TC("Failed to get global memory status (%s)"), LastErrorToText().data);
-		}
-
-		// Page file can grow and we want to use the absolute max size to figure out when we need to wait to start new processes
-		if (m_maxPageSize == ~u64(0))
-		{
-			tchar systemDrive = 'c';
-			{
-				tchar temp[32];
-				if (GetEnvironmentVariableW(TC("SystemDrive"), temp, 32))
-					systemDrive = ToLower(temp[0]);
-			}
-
-			m_maxPageSize = 0;
-			wchar_t str[1024];
-			DWORD strBytes = sizeof(str);
-			LSTATUS res = RegGetValueW(HKEY_LOCAL_MACHINE, TC("SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Memory Management"), TC("PagingFiles"), RRF_RT_REG_MULTI_SZ, NULL, str, &strBytes);
-			if (res == ERROR_SUCCESS)
-			{
-				DWORD pagefileOnOsVolume = 0;
-				DWORD pagefileOnOsVolumeSize = 4;
-				RegGetValueW(HKEY_LOCAL_MACHINE, TC("SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Memory Management"), TC("PagefileOnOsVolume"), RRF_RT_DWORD, NULL, &pagefileOnOsVolume, &pagefileOnOsVolumeSize);
-
-				wchar_t* line = str;
-				for (; size_t lineLen = wcslen(line); line += lineLen + 1)
-				{
-					if (lineLen < 3)
-						continue;
-
-					u64 maxSizeMb = 0;
-
-					StringBuffer<8> drive;
-					drive.Append(line, 3); // Get drive root path
-
-					if (drive[0] == '?') // Drive '?' can exist when "Automatically manage paging file size for all drives".. 
-					{
-						// We can use ExistingPageFiles registry key to figure out which drive...
-						// This key can contain multiple page files normally.. have no idea if it can contain multiple when drive is '?'.. but for now, just use the first
-						wchar_t str2[1024];
-						DWORD str2Bytes = sizeof(str2);
-						res = RegGetValueW(HKEY_LOCAL_MACHINE, TC("SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Memory Management"), TC("ExistingPageFiles"), RRF_RT_REG_MULTI_SZ, NULL, str2, &str2Bytes);
-						if (res != ERROR_SUCCESS)
-							continue;
-
-						auto colon = wcschr(str2, ':'); // Path is something like \??\C:\pagefile.sys or similar.. let's search for : and use character in front of it.
-						if (colon == nullptr || colon == str2)
-							continue;
-
-						drive[0] = colon[-1];
-
-						if (pagefileOnOsVolume && ToLower(drive[0]) != systemDrive)
-							continue;
-					}
-					else if (!pagefileOnOsVolume || ToLower(drive[0]) == systemDrive)
-					{
-						const wchar_t* maxSizeStr = wcsrchr(line, ' ');
-						
-						if (!maxSizeStr || !StringBuffer<32>(maxSizeStr + 1).Parse(maxSizeMb))
-						{
-							m_logger.Warning(TC("Unrecognized page file information format (please report): %s"), line);
-							continue;
-						}
-
-						if (maxSizeMb) // Custom set page file size
-						{
-							m_maxPageSize += maxSizeMb * 1024 * 1024;
-							continue;
-						}
-					}
-					else
-					{
-						m_logger.Warning(TC("Page file is set on drive %c: but registry key value PagefileOnOsVolume is set to 1. Fix registry"), drive[0]);
-					}
-
-					// Max possible system-managed page file
-					maxSizeMb = Max(u64(memStatus.ullTotalPhys) * 3, 4ull * 1024 * 1024 * 1024);
-
-					// Check if disk is limiting factor of system-managed page file
-					// Page file can be max 1/8 of volume size and ofc not more than free space
-					ULARGE_INTEGER totalNumberOfBytes;
-					ULARGE_INTEGER totalNumberOfFreeBytes;
-					if (!GetDiskFreeSpaceExW(drive.data, NULL, &totalNumberOfBytes, &totalNumberOfFreeBytes))
-						return m_logger.Error(TC("GetDiskFreeSpaceExW failed to get information about %s (%s)"), drive.data, LastErrorToText().data);
-
-					u64 maxDiskPageFileSize = Min(totalNumberOfBytes.QuadPart / 8, totalNumberOfFreeBytes.QuadPart);
-					m_maxPageSize += Min(maxDiskPageFileSize, maxSizeMb);
-				}
-			}
-		}
-
-		u64 currentPageSize = memStatus.ullTotalPageFile - memStatus.ullTotalPhys;
-		if (currentPageSize < m_maxPageSize)
-		{
-			outTotal = memStatus.ullTotalPhys + m_maxPageSize;
-			outAvailable = memStatus.ullAvailPageFile + (m_maxPageSize - currentPageSize);
-		}
-		else
-		{
-			outTotal = memStatus.ullTotalPageFile;
-			outAvailable = memStatus.ullAvailPageFile;
-		}
-#else
-		u64 memKb;
-		GetPhysicallyInstalledSystemMemory(memKb);
-		outTotal = memKb*1024*1024;
-		outAvailable = outTotal;
-#endif
-		return true;
-	}
-
-	void Session::WriteSummary(BinaryWriter& writer, const Function<void(Logger& logger)>& summaryFunc)
-	{
-		struct SummaryLogWriter : public LogWriter
-		{
-			SummaryLogWriter(BinaryWriter& w) : writer(w) {}
-			virtual void BeginScope() override {}
-			virtual void EndScope() override {}
-			virtual void Log(LogEntryType type, const tchar* str, u32 strLen, const tchar* prefix, u32 prefixLen) override
-			{
-				writer.WriteString(str, strLen);
-				++count;
-			}
-
-			BinaryWriter& writer;
-			u32 count = 0;
-		};
-		u32* lineCount = (u32*)writer.AllocWrite(4);
-
-		SummaryLogWriter logWriter(writer);
-		LoggerWithWriter logger(logWriter, TC(""));
-
-		summaryFunc(logger);
-
-		*lineCount = logWriter.count;
-	}
-
-	bool GetCpuTime(u64& outTotalTime, u64& outIdleTime)
-	{
-		outTotalTime = 0;
-		outIdleTime = 0;
-#if PLATFORM_WINDOWS
-
-		GROUP_AFFINITY originalAffinity {};
-		GROUP_AFFINITY newAffinity{};
-		static u16 groupCount = GetActiveProcessorGroupCount();
-		if (groupCount <= 1)
-		{
-			u64 idleTime, kernelTime, userTime;
-			if (!GetSystemTimes((FILETIME*)&idleTime, (FILETIME*)&kernelTime, (FILETIME*)&userTime))
-				return false;
-			outIdleTime += idleTime;
-			outTotalTime += kernelTime + userTime;
-		}
-		else
-		{
-			for (u16 group=0; group!=groupCount; ++group)
-			{
-				newAffinity.Mask = ~0ull;
-				newAffinity.Group = group;
-				if (!SetThreadGroupAffinity(GetCurrentThread(), &newAffinity, group == 0 ? &originalAffinity : NULL))
-					return false;
-				u64 idleTime, kernelTime, userTime;
-				if (!GetSystemTimes((FILETIME*)&idleTime, (FILETIME*)&kernelTime, (FILETIME*)&userTime))
-					return false;
-				outIdleTime += idleTime;
-				outTotalTime += kernelTime + userTime;
-			}
-			if (!SetThreadGroupAffinity(GetCurrentThread(), &originalAffinity, nullptr))
-				return false;
-		}
-
-#elif PLATFORM_LINUX
-		int fd = open("/proc/stat", O_RDONLY | O_CLOEXEC);
-		if (fd == -1)
-			return false;
-		char buffer[512];
-		int size = read(fd, buffer, sizeof_array(buffer) - 1);
-		close(fd);
-		if (size == -1)
-			return false;
-		buffer[size] = 0;
-		char* endl = strchr(buffer, '\n');
-		if (!endl)
-			return false;
-		u64 values[16] = { 0 };
-		u32 valueCount = 0;
-		*endl = 0;
-		char* parsePos = buffer;
-
-		// cpu
-		parsePos = strchr(parsePos, ' ');
-		if (!parsePos)
-			return false;
-
-		while (true)
-		{
-			// remove spaces
-			while (*parsePos && (*parsePos < '0' || *parsePos > '9'))
-				++parsePos;
-			if (!*parsePos)
-				break;
-			char* numberStart = parsePos;
-			while (*parsePos && *parsePos >= '0' && *parsePos <= '9')
-				++parsePos;
-			bool isLast = *parsePos == 0;
-			*parsePos = 0;
-			++parsePos;
-			values[valueCount++] = strtoull(numberStart, nullptr, 10);
-			if (isLast)
-				break;
-		}
-
-		// user: normal processes executing in user mode
-		// nice: niced processes executing in user mode
-		// system: processes executing in kernel mode
-		// idle: twiddling thumbs
-		// iowait: waiting for I/O to complete
-		// irq: servicing interrupts
-		// softirq: servicing softirqs
-		// steal
-		if (valueCount <= 6)
-			return false;
-		u64 work = values[0] + values[1] + values[2];
-		outIdleTime = values[3] + values[4] + values[5] + values[6] + values[7];
-		outTotalTime = work + outIdleTime;
-
-#else // PLATFORM_MAC
-		mach_msg_type_number_t  CpuMsgCount = 0;
-		processor_flavor_t CpuInfoType = PROCESSOR_CPU_LOAD_INFO;;
-		natural_t CpuCount = 0;
-		processor_cpu_load_info_t CpuData;
-		host_t host = mach_host_self();
-		u64 work = 0;
-		int res = host_processor_info(host, CpuInfoType, &CpuCount, (processor_info_array_t *)&CpuData, &CpuMsgCount);
-		if(res != KERN_SUCCESS)
-			return false;//m_logger.Error(TC("Kernel error: %s"), mach_error_string(res));
-		for(int i = 0; i < (int)CpuCount; i++)
-		{
-			work += CpuData[i].cpu_ticks[CPU_STATE_SYSTEM];
-			work += CpuData[i].cpu_ticks[CPU_STATE_USER];
-			work += CpuData[i].cpu_ticks[CPU_STATE_NICE];
-			outIdleTime += CpuData[i].cpu_ticks[CPU_STATE_IDLE];
-		}
-		outTotalTime = work + outIdleTime;
-#endif
-		return true;
-	}
-
-	float Session::UpdateCpuLoad()
-	{
-		u64 totalTime = 0;
-		u64 idleTime = 0;
-		if (!GetCpuTime(totalTime, idleTime))
-			return m_cpuLoad;
-
-		u64 totalTimeSinceLastTime = totalTime - m_previousTotalCpuTime;
-		u64 idleTimeSinceLastTime = idleTime - m_previousIdleCpuTime;
-
-		float cpuLoad = 1.0f - ((totalTimeSinceLastTime > 0) ? (float(idleTimeSinceLastTime) / float(totalTimeSinceLastTime)) : 0);
-
-		m_previousTotalCpuTime = totalTime;
-		m_previousIdleCpuTime = idleTime;
-
-		// TODO: This is the wrong solution.. but can't repro the bad values some people get
-		if (cpuLoad >= 0 && cpuLoad <= 1.0f)
-			m_cpuLoad = cpuLoad;
-
-		return m_cpuLoad;
 	}
 
 	bool Session::HasVfs(RootsHandle handle) const
@@ -4204,16 +3878,6 @@ namespace uba
 		return rootsEntry.roots.NormalizeString<char>(m_logger, (const char*)sourceData, sourceSize, handleString, true, hint);
 	}
 
-	void Session::ThreadTraceLoop()
-	{
-		while (true)
-		{
-			TraceSessionUpdate();
-			if (m_traceThreadEvent.IsSet(500))
-				break;
-		}
-	}
-
 	void Session::TraceWrittenFile(u32 processId, const StringView& file, u64 size)
 	{
 		if (!m_traceWrittenFiles)
@@ -4232,10 +3896,6 @@ namespace uba
 		if (size != InvalidValue)
 			str.Append(TCV( " (size: ")).Append(BytesToText(size).str).Append(')');
 		m_trace.ProcessAddBreadcrumbs(processId, str, false);
-	}
-
-	void Session::TraceSessionUpdate()
-	{
 	}
 
 	void Session::RunDependencyCrawler(ProcessImpl& process)

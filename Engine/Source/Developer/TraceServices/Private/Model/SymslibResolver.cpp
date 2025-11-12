@@ -2,6 +2,9 @@
 
 #include "SymslibResolver.h"
 
+// TraceServices
+#include "Common/SymbolHelper.h"
+
 #if UE_SYMSLIB_AVAILABLE
 
 #include "Algo/ForEach.h"
@@ -15,15 +18,18 @@
 #include "HAL/PlatformTLS.h"
 #include "Logging/LogMacros.h"
 #include "Misc/ConfigCacheIni.h"
-#include "Misc/ConfigContext.h"
 #include "Misc/CString.h"
 #include "Misc/Paths.h"
 #include "Misc/PathViews.h"
 #include "Misc/ScopeLock.h"
 #include "Misc/ScopeRWLock.h"
 #include "Misc/StringBuilder.h"
+
+// TraceServices
+#include "Common/SymbolStringAllocator.h"
 #include "TraceServices/Model/AnalysisSession.h"
 #include "TraceServices/Model/Diagnostics.h"
+
 #include <atomic>
 
 #if PLATFORM_WINDOWS
@@ -39,9 +45,10 @@
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
-DEFINE_LOG_CATEGORY_STATIC(LogSymslib, Log, All);
+DEFINE_LOG_CATEGORY(LogSymslib);
 
-namespace TraceServices {
+namespace TraceServices
+{
 
 static const TCHAR* GUnknownModuleTextSymsLib = TEXT("Unknown");
 
@@ -466,49 +473,6 @@ namespace
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
-class FSymbolStringAllocator
-{
-public:
-	FSymbolStringAllocator(ILinearAllocator& InAllocator, uint32 InBlockSize)
-		: Allocator(InAllocator)
-		, BlockSize(InBlockSize)
-	{}
-
-	const TCHAR* Store(const TCHAR* InString)
-	{
-		return Store(FStringView(InString));
-	}
-
-	const TCHAR* Store(const FStringView InString)
-	{
-		const uint32 StringSize = InString.Len() + 1;
-		check(StringSize <= BlockSize);
-		if (StringSize > BlockRemaining)
-		{
-			Block = (TCHAR*) Allocator.Allocate(BlockSize * sizeof(TCHAR));
-			BlockRemaining = BlockSize;
-			++BlockUsed;
-		}
-		const uint32 CopiedSize = InString.CopyString(Block, BlockRemaining - 1, 0);
-		check(StringSize == CopiedSize + 1);
-		Block[StringSize - 1] = TEXT('\0');
-		BlockRemaining -= StringSize;
-		const TCHAR* OutString = Block;
-		Block += StringSize;
-		return OutString;
-	}
-
-private:
-	friend class FSymslibResolver;
-	ILinearAllocator& Allocator;
-	TCHAR* Block = nullptr;
-	uint32 BlockSize;
-	uint32 BlockRemaining = 0;
-	uint32 BlockUsed = 0;
-};
-
-////////////////////////////////////////////////////////////////////////////////////////////////////
-
 FSymslibResolver::FSymslibResolver(IAnalysisSession& InSession, IResolvedSymbolFilter& InSymbolFilter)
 	: Modules(InSession.GetLinearAllocator(), 128)
 	, CancelTasks(false)
@@ -518,55 +482,12 @@ FSymslibResolver::FSymslibResolver(IAnalysisSession& InSession, IResolvedSymbolF
 	// Setup search paths. Paths are searched in the following order:
 	// 1. Any new path entered by the user this session
 	// 2. Path of the executable (if available)
-	// 3. Paths from UE_INSIGHTS_SYMBOL_PATH
-	// 4. Paths from _NT_SYMBOL_PATH
+	// 3. Paths from UE_INSIGHTS_SYMBOL_PATH environment variable
+	// 4. Paths from _NT_SYMBOL_PATH environment variable
 	// 5. Paths from the user configuration file
 
-	auto SplitEnvPaths = [](FStringView EnvVariable, TArray<FString>& OutList)
-	{
-		FString SymbolPathPart, SymbolPathRemainder(EnvVariable);
-		while (SymbolPathRemainder.Split(TEXT(";"), &SymbolPathPart, &SymbolPathRemainder))
-		{
-			OutList.Emplace(SymbolPathPart);
-		}
-		if (!SymbolPathRemainder.IsEmpty())
-		{
-			OutList.Emplace(SymbolPathRemainder);
-		}
-	};
-
-	// Paths from environment
-	const FString InsightsSymbolPath =  FPlatformMisc::GetEnvironmentVariable(TEXT("UE_INSIGHTS_SYMBOL_PATH"));
-	UE_LOG(LogSymslib, Log, TEXT("UE_INSIGHTS_SYMBOL_PATH: %s"), InsightsSymbolPath.IsEmpty() ? TEXT("not set") : *InsightsSymbolPath);
-	SplitEnvPaths(InsightsSymbolPath, ConfigSymbolSearchPaths);
-
-#if PLATFORM_WINDOWS
-	const FString NTSymbolPath = FPlatformMisc::GetEnvironmentVariable(TEXT("_NT_SYMBOL_PATH"));
-	UE_LOG(LogSymslib, Log, TEXT("_NT_SYMBOL_PATH: %s"), NTSymbolPath.IsEmpty() ? TEXT("not set") : *NTSymbolPath);
-	SplitEnvPaths(NTSymbolPath, ConfigSymbolSearchPaths);
-#endif
-
-	// Paths from configuration
-	FString SettingsIni;
-	if (FConfigContext::ReadIntoGConfig().Load(TEXT("UnrealInsightsSettings"), SettingsIni))
-	{
-		TArray<FString> SymbolSearchPaths;
-		GConfig->GetArray(TEXT("Insights.MemoryProfiler"), TEXT("SymbolSearchPaths"), SymbolSearchPaths, SettingsIni);
-#if !NO_LOGGING
-		if (SymbolSearchPaths.IsEmpty())
-		{
-			UE_LOG(LogSymslib, Log, TEXT("[Insights.MemoryProfiler] SymbolSearchPaths not set"));
-		}
-		else
-		{
-			for (const FString& Path : SymbolSearchPaths)
-			{
-				UE_LOG(LogSymslib, Log, TEXT("[Insights.MemoryProfiler] +SymbolSearchPaths=%s"), *Path);
-			}
-		}
-#endif
-		ConfigSymbolSearchPaths += SymbolSearchPaths;
-	}
+	// Get the pre-configured symbol search paths (environment variables + user configuration file).
+	FSymbolHelper::GetSymbolSearchPaths(LogSymslib, ConfigSymbolSearchPaths);
 
 	UpdateSessionInfo();
 }
@@ -610,6 +531,12 @@ void FSymslibResolver::QueueModuleLoad(const uint8* ImageId, uint32 ImageIdSize,
 
 	++ModulesDiscovered;
 
+	// Reset stats for module.
+	Module->Stats.Discovered.store(0u);
+	Module->Stats.Resolved.store(0u);
+	Module->Stats.Failed.store(0u);
+	Module->Stats.Available.store(0u);
+
 	// Set the Pending state before scheduling the background task (to allow calling code to wait, if needed).
 	Module->Status.store(EModuleStatus::Pending);
 
@@ -636,12 +563,19 @@ void FSymslibResolver::QueueModuleReload(FModule* Module, const TCHAR* Path, TFu
 	{
 		return;
 	}
+	check(Entry->Module == Module);
 
 	// No use in trying reload already loaded modules
 	if (Module->Status == EModuleStatus::Loaded)
 	{
 		return;
 	}
+
+	// Reset stats for reloaded module.
+	Module->Stats.Discovered.store(0u);
+	Module->Stats.Resolved.store(0u);
+	Module->Stats.Failed.store(0u);
+	Module->Stats.Available.store(0u);
 
 	// Set the Pending state before scheduling the background task (to allow calling code to wait, if needed).
 	EModuleStatus PreviousStatus = Module->Status.exchange(EModuleStatus::Pending);
@@ -693,13 +627,28 @@ void FSymslibResolver::QueueModuleReload(FModule* Module, const TCHAR* Path, TFu
 			// Ask the caller for a list of symbols that should be resolved, now that module is properly loaded and
 			// resolve them immediately.
 			{
+				FSymbolStringAllocator StringAllocator(Session.GetLinearAllocator(), (64 << 10) / sizeof(TCHAR)); // using 64 KiB page size
+
 				SymbolArray SymbolsToResolve;
-				FSymbolStringAllocator StringAllocator(Session.GetLinearAllocator(), (2 << 12) / sizeof(TCHAR));
 				ResolveOnSuccess(SymbolsToResolve);
 				for (TTuple<uint64, FResolvedSymbol*> Pair : SymbolsToResolve)
 				{
+					if (CancelTasks.load(std::memory_order_relaxed))
+					{
+						break;
+					}
 					ResolveSymbolTracked(Pair.Get<0>(), *Pair.Get<1>(), StringAllocator);
 				}
+
+				uint64 BytesAllocated = StringAllocator.GetAllocatedSize();
+				uint64 BytesUsed = StringAllocator.GetUsedSize();
+				uint64 BytesWasted = BytesAllocated - BytesUsed;
+				UE_LOG(LogSymslib, VeryVerbose, TEXT("String allocator: %.02f KiB used (+ %.02f KiB wasted) in %d blocks"),
+					(double)BytesUsed / 1024.0,
+					(double)BytesWasted / 1024.0,
+					StringAllocator.GetNumAllocatedBlocks());
+				SymbolBytesAllocated.fetch_add(BytesAllocated);
+				SymbolBytesWasted.fetch_add(BytesWasted);
 			}
 
 			// Finally if the cleanup task has already been dispatched, no other resolve request will come in and we
@@ -768,14 +717,27 @@ void FSymslibResolver::GetStats(IModuleProvider::FStats* OutStats) const
 	FMemory::Memzero(*OutStats);
 	for (uint32 ModuleIndex = 0; ModuleIndex < Modules.Num(); ++ModuleIndex)
 	{
-		FModule::SymbolStats& ModuleStats = Modules[ModuleIndex].Module->Stats;
+		const FModule::SymbolStats& ModuleStats = Modules[ModuleIndex].Module->Stats;
 		OutStats->SymbolsDiscovered += ModuleStats.Discovered.load();
+		OutStats->SymbolsCached += ModuleStats.Cached.load();
 		OutStats->SymbolsResolved += ModuleStats.Resolved.load();
 		OutStats->SymbolsFailed += ModuleStats.Failed.load();
 	}
+	OutStats->SymbolsFailed += NoModuleSymbols;
 	OutStats->ModulesDiscovered = ModulesDiscovered.load();
 	OutStats->ModulesFailed = ModulesFailed.load();
 	OutStats->ModulesLoaded = ModulesLoaded.load();
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+bool FSymslibResolver::HasFinishedResolving() const
+{
+	if (CleanupTask)
+	{
+		return CleanupTask->IsComplete();
+	}
+	return false;
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -839,7 +801,8 @@ void FSymslibResolver::ResolveSymbols(TArrayView<FQueuedAddress>& QueuedWork)
 {
 	// Create a local string allocator. We don't use the session string store due to contention when going wide. Since
 	// the ModuleProvider already de-duplicates symbols we do not need this feature from the string store.
-	FSymbolStringAllocator StringAllocator(Session.GetLinearAllocator(), (2 << 12) / sizeof(TCHAR) );
+	FSymbolStringAllocator StringAllocator(Session.GetLinearAllocator(), (64 << 10) / sizeof(TCHAR)); // using 64 KiB page size
+
 	for (const FQueuedAddress& ToResolve : QueuedWork)
 	{
 		if (CancelTasks.load(std::memory_order_relaxed))
@@ -848,12 +811,14 @@ void FSymslibResolver::ResolveSymbols(TArrayView<FQueuedAddress>& QueuedWork)
 		}
 		ResolveSymbolTracked(ToResolve.Address, *ToResolve.Target, StringAllocator);
 	}
-	uint64 BytesAllocated = StringAllocator.BlockUsed * StringAllocator.BlockSize * sizeof(TCHAR);
-	uint64 BytesWasted = StringAllocator.BlockRemaining * sizeof(TCHAR);
+
+	uint64 BytesAllocated = StringAllocator.GetAllocatedSize();
+	uint64 BytesUsed = StringAllocator.GetUsedSize();
+	uint64 BytesWasted = BytesAllocated - BytesUsed;
 	UE_LOG(LogSymslib, VeryVerbose, TEXT("String allocator: %.02f KiB used (+ %.02f KiB wasted) in %d blocks"),
-		(double)(BytesAllocated - BytesWasted) / 1024.0,
-		(double)(BytesWasted) / 1024.0,
-		StringAllocator.BlockUsed);
+		(double)BytesUsed / 1024.0,
+		(double)BytesWasted / 1024.0,
+		StringAllocator.GetNumAllocatedBlocks());
 	SymbolBytesAllocated.fetch_add(BytesAllocated);
 	SymbolBytesWasted.fetch_add(BytesWasted);
 }
@@ -902,6 +867,12 @@ void FSymslibResolver::UpdateResolvedSymbol(FResolvedSymbol& Symbol, ESymbolQuer
 void FSymslibResolver::LoadModuleTracked(FModuleEntry* Entry, FStringView OverrideSearchPath)
 {
 	FModule* Module = Entry->Module;
+
+	// Reset stats
+	Module->Stats.Discovered.store(0u);
+	Module->Stats.Resolved.store(0u);
+	Module->Stats.Failed.store(0u);
+	Module->Stats.Available.store(0u);
 
 	Module->Status.store(EModuleStatus::Pending);
 
@@ -975,6 +946,11 @@ void FSymslibResolver::LoadModuleTracked(FModuleEntry* Entry, FStringView Overri
 
 EModuleStatus FSymslibResolver::LoadModule(FModuleEntry* Entry, FStringView SearchPathView, FStringBuilderBase& OutStatusMessage) const
 {
+	FModule::SymbolStats& ModuleStats = Entry->Module->Stats;
+
+	// how many symbols are loaded
+	ModuleStats.Available = 0;
+
 	const FString SearchPath(SearchPathView);
 
 	// temporary memory used for loading
@@ -1027,16 +1003,13 @@ EModuleStatus FSymslibResolver::LoadModule(FModuleEntry* Entry, FStringView Sear
 	int32 WorkerThreadCount = FMath::Max(1, FTaskGraphInterface::Get().GetNumWorkerThreads());
 	Instance->Arenas.SetNum(WorkerThreadCount);
 
-	// how many symbols are loaded
-	std::atomic<uint32> SymbolCount = 0;
-
 	// parse debug info in multiple threads
 	{
 		uint32 LaneSlot = FPlatformTLS::AllocTlsSlot();
 
 		std::atomic<uint32> LaneCount = 0;
 		syms_group_begin_multilane(Group, WorkerThreadCount);
-		ParallelFor(static_cast<int32>(UnitCount), [Instance, Group, LaneSlot, &LaneCount, &SymbolCount](int32 Index)
+		ParallelFor(static_cast<int32>(UnitCount), [Instance, Group, LaneSlot, &LaneCount, &ModuleStats](int32 Index)
 		{
 			SYMS_Arena* Arena;
 			uint32 LaneValue = uint32(reinterpret_cast<intptr_t>(FPlatformTLS::GetTlsValue(LaneSlot)));
@@ -1102,7 +1075,7 @@ EModuleStatus FSymslibResolver::LoadModule(FModuleEntry* Entry, FStringView Sear
 
 			syms_release_scratch(Scratch);
 
-			SymbolCount += static_cast<uint32>(ProcCount);
+			ModuleStats.Available += static_cast<uint32>(ProcCount);
 		});
 		syms_group_end_multilane(Group);
 
@@ -1110,6 +1083,10 @@ EModuleStatus FSymslibResolver::LoadModule(FModuleEntry* Entry, FStringView Sear
 	}
 
 	SYMS_Arena* Arena = Instance->Arenas[0];
+	if (!Arena)
+	{
+		Arena = Instance->Arenas[0] = syms_arena_alloc();
+	}
 
 	// store stripped format symbols
 	{
@@ -1128,7 +1105,7 @@ EModuleStatus FSymslibResolver::LoadModule(FModuleEntry* Entry, FStringView Sear
 		Instance->StrippedMap = syms_spatial_map_1d_copy(Arena, syms_group_link_name_spatial_map(Group));
 		Instance->StrippedSymbols = StrippedSymbols;
 
-		SymbolCount += (uint32)StrippedInfo.count;
+		ModuleStats.Available += (uint32)StrippedInfo.count;
 	}
 
 	Instance->UnitMap = syms_spatial_map_1d_copy(Arena, syms_group_unit_map(Group));
@@ -1139,7 +1116,7 @@ EModuleStatus FSymslibResolver::LoadModule(FModuleEntry* Entry, FStringView Sear
 
 	// In order to avoid listing all files, use only the last. On dwarf/elf this will be the main binary, on Windows
 	// this will be the pdb (the first is the exe/dll).
-	OutStatusMessage.Appendf(TEXT("%s loaded with %u symbols."), *Files.Last().FilePath, SymbolCount.load());
+	OutStatusMessage.Append(*Files.Last().FilePath);
 	return EModuleStatus::Loaded;
 }
 
@@ -1150,13 +1127,14 @@ void FSymslibResolver::ResolveSymbolTracked(uint64 Address, FResolvedSymbol& Tar
 	const ESymbolQueryResult PreviousResult = Target.Result.load();
 	if (PreviousResult == ESymbolQueryResult::OK)
 	{
+		++AlreadyResolvedSymbols;
 		return;
 	}
 
 	FModuleEntry* Entry = GetModuleForAddress(Address);
 	if (!Entry)
 	{
-		UE_LOG(LogSymslib, Warning, TEXT("No module mapped to address 0x%016llx."), Address);
+		UE_LOG(LogSymslib, Warning, TEXT("No module mapped to address 0x%llX."), Address);
 		UpdateResolvedSymbol(Target,
 			ESymbolQueryResult::NotLoaded,
 			GUnknownModuleTextSymsLib,
@@ -1164,6 +1142,7 @@ void FSymslibResolver::ResolveSymbolTracked(uint64 Address, FResolvedSymbol& Tar
 			GUnknownModuleTextSymsLib,
 			0);
 		SymbolFilter.Update(Target);
+		++NoModuleSymbols;
 		return;
 	}
 

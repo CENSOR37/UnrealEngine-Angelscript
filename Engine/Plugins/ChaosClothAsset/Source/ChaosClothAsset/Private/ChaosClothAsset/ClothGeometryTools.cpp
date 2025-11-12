@@ -489,6 +489,9 @@ namespace UE::Chaos::ClothAsset
 
 	void FClothGeometryTools::DeleteSimMesh(const TSharedRef<FManagedArrayCollection>& ClothCollection)
 	{
+		::Chaos::Softs::FEmbeddedSpringFacade SpringFacade(ClothCollection.Get(), ClothCollectionGroup::SimVertices3D);
+		SpringFacade.SetNumSpringConstraints(0);
+
 		FCollectionClothFacade ClothFacade(ClothCollection);
 		ClothFacade.SetNumSimPatterns(0);
 		ClothFacade.RemoveAllSimVertices3D();
@@ -522,7 +525,7 @@ namespace UE::Chaos::ClothAsset
 		}
 	}
 
-	void FClothGeometryTools::CopySimMeshToRenderMesh(const TSharedRef<FManagedArrayCollection>& ClothCollection, const FString& RenderMaterialPathName, bool bSingleRenderPattern)
+	void FClothGeometryTools::CopySimMeshToRenderMesh(const TSharedRef<FManagedArrayCollection>& ClothCollection, const FSoftObjectPath& RenderMaterialPathName, bool bSingleRenderPattern)
 	{
 		FCollectionClothFacade ClothFacade(ClothCollection);
 
@@ -536,7 +539,7 @@ namespace UE::Chaos::ClothAsset
 		for (int32 RenderPatternIndex = 0; RenderPatternIndex < NumRenderPatterns; ++RenderPatternIndex)
 		{
 			FCollectionClothRenderPatternFacade RenderPattern = ClothFacade.GetRenderPattern(RenderPatternIndex);
-			RenderPattern.SetRenderMaterialPathName(RenderMaterialPathName);
+			RenderPattern.SetRenderMaterialSoftObjectPathName(RenderMaterialPathName);
 			RenderPattern.SetNumRenderVertices(bSingleRenderPattern ? TotalNumVertices : ClothFacade.GetSimPattern(RenderPatternIndex).GetNumSimVertices2D());
 			RenderPattern.SetNumRenderFaces(bSingleRenderPattern ? TotalNumFaces : ClothFacade.GetSimPattern(RenderPatternIndex).GetNumSimFaces());
 		}

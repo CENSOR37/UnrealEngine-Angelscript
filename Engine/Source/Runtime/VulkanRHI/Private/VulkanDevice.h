@@ -7,6 +7,7 @@
 #pragma once
 
 #include "VulkanMemory.h"
+#include "VulkanSynchronization.h"
 #include "VulkanResources.h"
 #include "VulkanQueue.h"
 #include "VulkanQuery.h"
@@ -25,6 +26,7 @@ class FVulkanRenderPassManager;
 class FVulkanRayTracingCompactionRequestHandler;
 class FVulkanRayTracingPipelineLibraryCache;
 struct FVulkanParallelRenderPassInfo;
+class FVulkanFenceManager;
 
 #define VULKAN_USE_DEBUG_NAMES 1
 #if VULKAN_USE_DEBUG_NAMES
@@ -58,11 +60,13 @@ struct FOptionalVulkanDeviceExtensions
 			uint64 HasEXTCalibratedTimestamps : 1;
 			uint64 HasEXTDescriptorBuffer : 1;
 			uint64 HasEXTDeviceFault : 1;
-			uint64 HasEXTLoadStoreOpNone : 1;
 			uint64 HasEXTMeshShader : 1;
 			uint64 HasEXTToolingInfo : 1;
 			uint64 HasEXTImageCompressionControl : 1;
 			uint64 HasEXTMutableDescriptorType : 1;
+			uint64 HasKHRMaintenance7 : 1;
+			uint64 HasEXTShaderObject : 1;
+			uint64 HasEXTGraphicsPipelineLibrary : 1;
 
 			// Vendor specific
 			uint64 HasAMDBufferMarker : 1;
@@ -96,8 +100,17 @@ struct FOptionalVulkanDeviceExtensions
 			uint64 HasKHRMaintenance4 : 1;
 			uint64 HasKHRMaintenance5 : 1;
 			uint64 HasKHRSynchronization2 : 1;
+			uint64 HasKHRDynamicRendering : 1;
 			uint64 HasEXTSubgroupSizeControl : 1;
 			uint64 HasEXTPipelineCreationCacheControl : 1;
+			uint64 HasEXTExtendedDynamicState1 : 1;
+			uint64 HasEXTExtendedDynamicState2 : 1;
+			uint64 HasEXTExtendedDynamicState3 : 1;
+			uint64 HasEXTVertexInputDynamicState : 1;
+
+			// Promoted to 1.4
+			uint64 HasEXTLoadStoreOpNone : 1;
+			uint64 HasEXTHostImageCopy : 1;
 		};
 		uint64 Packed;
 	};
@@ -108,12 +121,12 @@ struct FOptionalVulkanDeviceExtensions
 		Packed = 0;
 	}
 
-	inline bool HasGPUCrashDumpExtensions() const
+	bool HasGPUCrashDumpExtensions() const
 	{
 		return HasAMDBufferMarker || HasNVDiagnosticCheckpoints;
 	}
 
-	inline bool HasRaytracingExtensions() const
+	bool HasRaytracingExtensions() const
 	{
 		return 
 			HasAccelerationStructure && 
@@ -123,6 +136,14 @@ struct FOptionalVulkanDeviceExtensions
 			HasDeferredHostOperations && 
 			HasSPIRV_14 && 
 			HasShaderFloatControls;
+	}
+
+	bool HasAnyExtendedDynamicState() const
+	{
+		return HasEXTExtendedDynamicState1 || 
+			HasEXTExtendedDynamicState2 || 
+			HasEXTExtendedDynamicState3 || 
+			HasEXTVertexInputDynamicState;
 	}
 };
 
@@ -135,6 +156,7 @@ struct FOptionalVulkanDeviceExtensionProperties
 	}
 
 	VkPhysicalDeviceDriverPropertiesKHR PhysicalDeviceDriverProperties;
+	VkPhysicalDeviceMaintenance7PropertiesKHR PhysicalDeviceMaintenance7Properties;
 
 	VkPhysicalDeviceDescriptorBufferPropertiesEXT DescriptorBufferProps;
 	VkPhysicalDeviceSubgroupSizeControlPropertiesEXT SubgroupSizeControlProperties;
@@ -177,11 +199,11 @@ private:
 
 namespace VulkanRHI
 {
-	class FDeferredDeletionQueue2 : public VulkanRHI::FDeviceChild
+	class FDeferredDeletionQueue2
 	{
 
 	public:
-		FDeferredDeletionQueue2(FVulkanDevice* InDevice);
+		FDeferredDeletionQueue2(FVulkanDevice& InDevice);
 		~FDeferredDeletionQueue2();
 
 		enum class EType
@@ -217,10 +239,8 @@ namespace VulkanRHI
 		{
 			if (DescriptorHandle.IsValid())
 			{
-				const uint64 Type = (uint64)DescriptorHandle.GetRawType();
-				const uint64 Index = (uint64)DescriptorHandle.GetIndex();
-				const uint64 AsUInt64 = (Type << 32) | Index;
-				EnqueueResource(EType::BindlessHandle, AsUInt64);
+				static_assert(sizeof(FRHIDescriptorHandle) <= sizeof(uint64), "FRHIDescriptorHandle is too large");
+				EnqueueResource(EType::BindlessHandle, *reinterpret_cast<uint64*>(&DescriptorHandle));
 			}
 		}
 
@@ -248,6 +268,7 @@ namespace VulkanRHI
 
 		void ReleaseResourcesImmediately(const TArray<FEntry>& InEntries);
 
+		FVulkanDevice& Device;
 		FCriticalSection CS;
 		TArray<FEntry> Entries;
 	};
@@ -401,7 +422,7 @@ public:
 
 	const VkComponentMapping& GetFormatComponentMapping(EPixelFormat UEFormat) const;
 
-	VkDevice GetInstanceHandle() const
+	VkDevice GetHandle() const
 	{
 		return Device;
 	}
@@ -438,7 +459,7 @@ public:
 		return StagingManager;
 	}
 
-	VulkanRHI::FFenceManager& GetFenceManager()
+	FVulkanFenceManager& GetFenceManager()
 	{
 		return FenceManager;
 	}
@@ -512,7 +533,7 @@ public:
 		return PipelineStateCache;
 	}
 
-	void NotifyDeletedGfxPipeline(class FVulkanRHIGraphicsPipelineState* Pipeline);
+	void NotifyDeletedGfxPipeline(class FVulkanGraphicsPipelineState* Pipeline);
 	void NotifyDeletedComputePipeline(class FVulkanComputePipeline* Pipeline);
 
 	void VulkanSetObjectName(VkObjectType Type, uint64_t Handle, const TCHAR* Name);
@@ -526,14 +547,31 @@ public:
 		return OptionalDeviceExtensionProperties;
 	}
 
-	inline bool NeedsAllPlanes() const
+	bool NeedsAllPlanes() const
 	{
 		return !SupportsParallelRendering();
 	}
 
-	inline bool SupportsParallelRendering() const
+	bool SupportsParallelRendering() const
 	{
 		return OptionalDeviceExtensions.HasSeparateDepthStencilLayouts && OptionalDeviceExtensions.HasKHRSynchronization2 && OptionalDeviceExtensions.HasKHRRenderPass2;
+	}
+
+	bool SupportsGraphicPipelineLibraries() const
+	{
+		return OptionalDeviceExtensions.HasEXTGraphicsPipelineLibrary &&
+			// Extended dynamic states make it possible to create the pipeline library at shader creation,
+			// and they allow for a single library for vertex_input and fragment_output_state
+			OptionalDeviceExtensions.HasEXTExtendedDynamicState1 &&
+			OptionalDeviceExtensions.HasEXTExtendedDynamicState2 &&
+			OptionalDeviceExtensions.HasEXTExtendedDynamicState3 &&
+			// use a single vertex input stage for all pipelines
+			OptionalDeviceExtensions.HasEXTVertexInputDynamicState &&
+			// dynamic rendering removes need for renderpass at pipeline creation
+			OptionalDeviceExtensions.HasKHRDynamicRendering &&  
+			// in bindless a single pipeline layout is needed
+			SupportsBindless();
+
 	}
 
 	void SetupPresentQueue(VkSurfaceKHR Surface);
@@ -570,6 +608,8 @@ public:
 		return ActiveQueueFamilies;
 	}
 
+	bool UseMinimalSubmits() const;
+
 private:
 	void MapBufferFormatSupport(FPixelFormatInfo& PixelFormatInfo, EPixelFormat UEFormat, VkFormat VulkanFormat);
 	void MapImageFormatSupport(FPixelFormatInfo& PixelFormatInfo, const TArrayView<const VkFormat>& PrioritizedFormats, EPixelFormatCapabilities RequiredCapabilities);
@@ -591,7 +631,7 @@ private:
 
 	VulkanRHI::FStagingManager StagingManager;
 
-	VulkanRHI::FFenceManager FenceManager;
+	FVulkanFenceManager FenceManager;
 
 	VulkanRHI::FTempBlockAllocator* TempBlockAllocator = nullptr;
 
@@ -678,5 +718,5 @@ private:
 
 	class FVulkanPipelineStateCacheManager* PipelineStateCache;
 	friend class FVulkanDynamicRHI;
-	friend class FVulkanRHIGraphicsPipelineState;
+	friend class FVulkanGraphicsPipelineState;
 };

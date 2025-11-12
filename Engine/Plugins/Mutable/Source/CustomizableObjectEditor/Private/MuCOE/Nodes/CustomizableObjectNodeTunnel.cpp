@@ -4,6 +4,8 @@
 
 #include "MuCOE/EdGraphSchema_CustomizableObject.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(CustomizableObjectNodeTunnel)
+
 #define LOCTEXT_NAMESPACE "CustomizableObjectNodeTunnel"
 
 
@@ -72,12 +74,6 @@ FLinearColor UCustomizableObjectNodeTunnel::GetNodeTitleColor() const
 }
 
 
-bool UCustomizableObjectNodeTunnel::GetCanRenameNode() const
-{
-	return false;
-}
-
-
 bool UCustomizableObjectNodeTunnel::CanUserDeleteNode() const
 {
 	return false;
@@ -108,10 +104,5 @@ void UCustomizableObjectNodeTunnel::AllocateDefaultPins(UCustomizableObjectNodeR
 	}
 }
 
-
-bool UCustomizableObjectNodeTunnel::CreateStaticStringPinWidget() const
-{
-	return false;
-}
 
 #undef LOCTEXT_NAMESPACE

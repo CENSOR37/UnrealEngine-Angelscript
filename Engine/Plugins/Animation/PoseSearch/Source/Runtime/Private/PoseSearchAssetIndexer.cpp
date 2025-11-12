@@ -634,9 +634,10 @@ bool FAssetIndexer::GetSampleRotation(FQuat& OutSampleRotation, float SampleTime
 	}
 
 	bool bUnused;
-	const FTransform RootBoneTransform = GetTransform(OriginTime, OriginRole, bUnused, RootSchemaBoneIdx);
+	const FTransform OriginBoneTransform = GetTransform(OriginTime, OriginRole, bUnused, SchemaOriginBoneIdx);
 	const FTransform SampleBoneTransform = GetTransform(SampleTime, SampleRole, bUnused, SchemaSampleBoneIdx);
-	OutSampleRotation = RootBoneTransform.InverseTransformRotation(SampleBoneTransform.GetRotation());
+	OutSampleRotation = OriginBoneTransform.InverseTransformRotation(SampleBoneTransform.GetRotation());
+
 	return true;
 }
 
@@ -855,11 +856,16 @@ int32 FAssetIndexer::GetNumIndexedPoses() const
 
 int32 FAssetIndexer::GetVectorIdx(int32 SampleIdx) const
 {
-	return SampleIdx - GetBeginSampleIdx();
+	check(SampleIdx >= 0);
+	const int32 BeginSampleIdx = GetBeginSampleIdx();
+	check(BeginSampleIdx >= 0);
+	check(SampleIdx >= BeginSampleIdx);
+	return SampleIdx - BeginSampleIdx;
 }
 
 TArrayView<float> FAssetIndexer::GetPoseVector(int32 SampleIdx) const
 {
+	check(Schema.SchemaCardinality > 0);
 	return MakeArrayView(&FeatureVectorTable[GetVectorIdx(SampleIdx) * Schema.SchemaCardinality], Schema.SchemaCardinality);
 }
 

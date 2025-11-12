@@ -18,10 +18,6 @@ namespace UE::Tasks
 	template<typename TaskCollectionType>
 	bool Wait(const TaskCollectionType& Tasks, FTimespan InTimeout = FTimespan::MaxValue());
 
-	template<typename TaskCollectionType>
-	UE_DEPRECATED(5.5, "Use Wait instead.")
-	bool BusyWait(const TaskCollectionType& Tasks, FTimespan InTimeout = FTimespan::MaxValue());
-
 	template<typename TaskType> void AddNested(const TaskType& Nested);
 
 	namespace Private
@@ -49,9 +45,6 @@ namespace UE::Tasks
 
 			template<typename TaskCollectionType>
 			friend bool UE::Tasks::Wait(const TaskCollectionType& Tasks, FTimespan InTimeout);
-
-			template<typename TaskCollectionType>
-			friend bool UE::Tasks::BusyWait(const TaskCollectionType& Tasks, FTimespan InTimeout);
 
 			template<typename TaskType>
 			friend void UE::Tasks::AddNested(const TaskType& Nested);
@@ -98,29 +91,6 @@ namespace UE::Tasks
 				// we keep the return type as boolean even if always returning true
 				// as we could merge some versions of the Wait API back at some point.
 				return true;
-			}
-
-			// waits for task's completion for at least the specified amount of time, while executing other tasks.
-			// the call can return much later than the given timeout
-			// @return true if the task is completed
-			UE_DEPRECATED(5.5, "Use Wait instead.")
-			bool BusyWait(FTimespan Timeout = FTimespan::MaxValue()) const
-			{
-				PRAGMA_DISABLE_DEPRECATION_WARNINGS
-				return !IsValid() || Pimpl->BusyWait(FTimeout{ Timeout });
-				PRAGMA_ENABLE_DEPRECATION_WARNINGS
-			}
-
-			// waits for task's completion or the given condition becomes true, while executing other tasks.
-			// the call can return much later than the given condition became true
-			// @return true if the task is completed
-			template<typename ConditionType>
-			UE_DEPRECATED(5.5, "This method will be removed.")
-			bool BusyWait(ConditionType&& Condition) const
-			{
-				PRAGMA_DISABLE_DEPRECATION_WARNINGS
-				return !IsValid() || Pimpl->BusyWait(Forward<ConditionType>(Condition));
-				PRAGMA_ENABLE_DEPRECATION_WARNINGS
 			}
 
 			// try to finish the task on the current thread if it's not already started.
@@ -281,10 +251,7 @@ namespace UE::Tasks
 		{
 			if (!IsCompleted()) // event can be triggered multiple times
 			{
-				// An event is not "in the system" until it's triggered, and should be kept alive only by external references. Once it's triggered it's in the system 
-				// and can outlive external references, so we need to keep it alive by holding an internal reference. It will be released when the event is signalled
-				Pimpl->AddRef();
-				Pimpl->TryLaunch(sizeof(*Pimpl));
+				Pimpl->Trigger(sizeof(*Pimpl));
 			}
 		}
 	};
@@ -361,32 +328,6 @@ namespace UE::Tasks
 	inline void Wait(Private::FTaskHandle& Task)
 	{
 		Task.Wait();
-	}
-
-	// wait for multiple tasks while executing other tasks
-	template<typename TaskCollectionType>
-	UE_DEPRECATED(5.5, "Use Wait instead.")
-	bool BusyWait(const TaskCollectionType& Tasks, FTimespan InTimeout/* = FTimespan::MaxValue()*/)
-	{
-		PRAGMA_DISABLE_DEPRECATION_WARNINGS
-		TaskTrace::FWaitingScope WaitingScope(Private::GetTraceIds(Tasks));
-		TRACE_CPUPROFILER_EVENT_SCOPE(Tasks::BusyWait);
-
-		FTimeout Timeout{ InTimeout };
-
-		// ignore the result as we still have to make sure the task is completed upon returning from this function call
-		Private::TryRetractAndExecute(Tasks, Timeout);
-
-		for (auto& Task : Tasks)
-		{
-			if (Timeout.IsExpired() || !Task.BusyWait(Timeout))
-			{
-				return false;
-			}
-		}
-
-		return true;
-		PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	}
 
 	using FTask = Private::FTaskHandle;
@@ -578,14 +519,7 @@ namespace UE::Tasks
 	class FTaskPriorityCVar
 	{
 	public:
-		FTaskPriorityCVar(const TCHAR* Name, const TCHAR* Help, ETaskPriority DefaultPriority, EExtendedTaskPriority DefaultExtendedPriority)
-			: RawSetting(ConfigStringFromPriorities(DefaultPriority, DefaultExtendedPriority))
-			, FullHelpText(CreateFullHelpText(Name, Help))
-			, Variable(Name, RawSetting, *FullHelpText, FConsoleVariableDelegate::CreateRaw(this, &FTaskPriorityCVar::OnSettingChanged), ECVF_Default)
-			, Priority(DefaultPriority)
-			, ExtendedPriority(DefaultExtendedPriority)
-		{
-		}
+		CORE_API FTaskPriorityCVar(const TCHAR* Name, const TCHAR* Help, ETaskPriority DefaultPriority, EExtendedTaskPriority DefaultExtendedPriority);
 
 		ETaskPriority GetTaskPriority() const
 		{

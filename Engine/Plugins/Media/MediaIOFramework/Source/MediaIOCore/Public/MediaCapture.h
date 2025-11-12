@@ -24,6 +24,8 @@
 
 #include "MediaCapture.generated.h"
 
+#define UE_API MEDIAIOCORE_API
+
 class FSceneViewport;
 class FTextureRenderTargetResource;
 class UTextureRenderTarget2D;
@@ -129,7 +131,7 @@ enum class EMediaCaptureOverrunAction : uint8
 /**
  * Description of resource to be captured when in rhi capture / immediate mode.
  */
-struct MEDIAIOCORE_API FRHICaptureResourceDescription
+struct FRHICaptureResourceDescription
 {
 	FIntPoint ResourceSize = FIntPoint::ZeroValue;
 	EPixelFormat PixelFormat = EPixelFormat::PF_Unknown;
@@ -164,14 +166,17 @@ enum class EMediaCaptureResizeMethod : uint8
  * Base class of additional data that can be stored for each requested capture.
  */
 USTRUCT(BlueprintType)
-struct MEDIAIOCORE_API FMediaCaptureOptions
+struct FMediaCaptureOptions
 {
 	GENERATED_BODY()
 
-	FMediaCaptureOptions();
+	UE_API FMediaCaptureOptions();
 
 public:
-	void PostSerialize(const FArchive& Ar);
+	UE_API void PostSerialize(const FArchive& Ar);
+
+	/** Gets the string version of ColorConversionSettings */
+	UE_API FString GetColorConversionSettingsString() const;
 
 	/** If source texture's size change, auto restart capture to follow source resolution if implementation supports it. */
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "MediaCapture")
@@ -260,16 +265,16 @@ DECLARE_DELEGATE(FMediaCaptureOutputSynchronization)
  * MediaCapture capture the texture of the Render target or the SceneViewport and sends it to an external media device.
  * MediaCapture should be created by a MediaOutput.
  */
-UCLASS(Abstract, editinlinenew, BlueprintType, hidecategories = (Object))
-class MEDIAIOCORE_API UMediaCapture : public UObject
+UCLASS(MinimalAPI, Abstract, editinlinenew, BlueprintType, hidecategories = (Object))
+class UMediaCapture : public UObject
 {
 	GENERATED_BODY()
 
 public:
-	UMediaCapture();
+	UE_API UMediaCapture();
 
 	/** Default constructor / destructor to use forward declared uniqueptr */
-	virtual ~UMediaCapture();
+	UE_API virtual ~UMediaCapture();
 
 	/**
 	 * Stop the actual capture if there is one.
@@ -279,7 +284,7 @@ public:
 	 * @note make sure the size of the SceneViewport doesn't change during capture.
 	 * @return True if the capture was successfully started
 	 */
-	bool CaptureSceneViewport(TSharedPtr<FSceneViewport>& SceneViewport, FMediaCaptureOptions CaptureOptions);
+	UE_API bool CaptureSceneViewport(TSharedPtr<FSceneViewport>& SceneViewport, FMediaCaptureOptions CaptureOptions);
 
 	/**
 	 * Stop the actual capture if there is one.
@@ -287,7 +292,7 @@ public:
 	 * @note For this to work, it is expected that CaptureImmediate_RenderThread is called periodically with the resource to capture.
 	 * @return True if the capture was successfully initialize
 	 */
-	bool CaptureRHITexture(const FRHICaptureResourceDescription& ResourceDescription, FMediaCaptureOptions CaptureOptions);
+	UE_API bool CaptureRHITexture(const FRHICaptureResourceDescription& ResourceDescription, FMediaCaptureOptions CaptureOptions);
 
 	/**
 	 * Stop the current capture if there is one.
@@ -298,7 +303,7 @@ public:
 	 * @return True if the capture was successfully started
 	 */
 	UFUNCTION(BlueprintCallable, Category = "Media|Output")
-	bool CaptureActiveSceneViewport(FMediaCaptureOptions CaptureOptions);
+	UE_API bool CaptureActiveSceneViewport(FMediaCaptureOptions CaptureOptions);
 
 	/**
 	 * Stop the actual capture if there is one.
@@ -307,7 +312,7 @@ public:
 	 * @return True if the capture was successfully started
 	 */
 	UFUNCTION(BlueprintCallable, Category = "Media|Output")
-	bool CaptureTextureRenderTarget2D(UTextureRenderTarget2D* RenderTarget, FMediaCaptureOptions CaptureOptions);
+	UE_API bool CaptureTextureRenderTarget2D(UTextureRenderTarget2D* RenderTarget, FMediaCaptureOptions CaptureOptions);
 
 	/**
 	 * Update the current capture with a SceneViewport.
@@ -316,7 +321,7 @@ public:
 	 * @note make sure the size of the SceneViewport doesn't change during capture.
 	 * @return Return true if the capture was successfully updated. If false is returned, the capture was stopped.
 	 */
-	bool UpdateSceneViewport(TSharedPtr<FSceneViewport>& SceneViewport);
+	UE_API bool UpdateSceneViewport(TSharedPtr<FSceneViewport>& SceneViewport);
 
 	/**
 	 * Update the current capture with every frame for a TextureRenderTarget2D.
@@ -324,27 +329,34 @@ public:
 	 * @return Return true if the capture was successfully updated. If false is returned, the capture was stopped.
 	 */
 	UFUNCTION(BlueprintCallable, Category = "Media|Output")
-	bool UpdateTextureRenderTarget2D(UTextureRenderTarget2D* RenderTarget);
+	UE_API bool UpdateTextureRenderTarget2D(UTextureRenderTarget2D* RenderTarget);
 	
 	/** 
 	 * Captures a resource immediately from the render thread. Used in RHI_RESOURCE capture mode 
 	 * @return Return true if the capture was successfully processed.
 	 */
-	bool TryCaptureImmediate_RenderThread(FRDGBuilder& GraphBuilder, FRHITexture* InSourceTexture, FIntRect SourceViewRect = FIntRect(0,0,0,0));
-	bool TryCaptureImmediate_RenderThread(FRDGBuilder& GraphBuilder, FRDGTextureRef InSourceTextureRef, FIntRect SourceViewRect = FIntRect(0,0,0,0));
+	UE_API bool TryCaptureImmediate_RenderThread(FRDGBuilder& GraphBuilder, FRHITexture* InSourceTexture, FIntRect SourceViewRect = FIntRect(0,0,0,0));
+	UE_API bool TryCaptureImmediate_RenderThread(FRDGBuilder& GraphBuilder, FRDGTextureRef InSourceTextureRef, FIntRect SourceViewRect = FIntRect(0,0,0,0));
 
 	UE_DEPRECATED(5.5, "This method has been deprecated. Please use TryCaptureImmediate_RenderThread as it returns a boolean to signify that the capture was successfully processed.")
-	void CaptureImmediate_RenderThread(FRDGBuilder& GraphBuilder, FRHITexture* InSourceTexture, FIntRect SourceViewRect = FIntRect(0,0,0,0));
+	UE_API void CaptureImmediate_RenderThread(FRDGBuilder& GraphBuilder, FRHITexture* InSourceTexture, FIntRect SourceViewRect = FIntRect(0,0,0,0));
 
 	UE_DEPRECATED(5.5, "This method has been deprecated. Please use TryCaptureImmediate_RenderThread as it returns a boolean to signify that the capture was successfully processed.")
-	void CaptureImmediate_RenderThread(FRDGBuilder& GraphBuilder, FRDGTextureRef InSourceTextureRef, FIntRect SourceViewRect = FIntRect(0,0,0,0));
+	UE_API void CaptureImmediate_RenderThread(FRDGBuilder& GraphBuilder, FRDGTextureRef InSourceTextureRef, FIntRect SourceViewRect = FIntRect(0,0,0,0));
 
 	/**
 	 * Stop the previous requested capture.
 	 * @param bAllowPendingFrameToBeProcess	Keep copying the pending frames asynchronously or stop immediately without copying the pending frames.
 	 */
 	UFUNCTION(BlueprintCallable, Category = "Media|Output")
-	void StopCapture(bool bAllowPendingFrameToBeProcess);
+	UE_API void StopCapture(bool bAllowPendingFrameToBeProcess);
+
+	/**
+	 * Implementation of StopCapture that allows providing a callback that's invoked when the capture has completely stopped.
+	 * Some capture implementations (ie. Aja), need a few frames to completely stop the capture, so this method can be used
+	 * to act when the underlying SDK is done shutting down.
+	 */
+	UE_API void StopCapture_Callback(bool bAllowPendingFrameToBeProcess, FSimpleDelegate Callback);
 
 	/** Get the current state of the capture. */
 	UFUNCTION(BlueprintCallable, Category = "Media|Output")
@@ -352,10 +364,10 @@ public:
 
 	/** Set the media output. Can only be set when the capture is stopped. */
 	UFUNCTION(BlueprintCallable, Category = "Media|Output")
-	void SetMediaOutput(UMediaOutput* InMediaOutput);
+	UE_API void SetMediaOutput(UMediaOutput* InMediaOutput);
 
 	/** Set the audio device to capture. */
-	bool SetCaptureAudioDevice(const FAudioDeviceHandle& InAudioDeviceHandle);
+	UE_API bool SetCaptureAudioDevice(const FAudioDeviceHandle& InAudioDeviceHandle);
 
 	/** Get the audio device to capture. */
 	const FAudioDeviceHandle& GetCaptureAudioDevice() const { return AudioDeviceHandle; }
@@ -372,14 +384,14 @@ public:
 	const FMediaCaptureOptions& GetDesiredCaptureOptions() const { return DesiredCaptureOptions; }
 
 	/** Check whether this capture has any processing left to do. */
-	virtual bool HasFinishedProcessing() const;
+	UE_API virtual bool HasFinishedProcessing() const;
 
 	/** Called when the state of the capture changed. */
 	UPROPERTY(BlueprintAssignable, Category = "Media|Output")
 	FMediaCaptureStateChangedSignature OnStateChanged;
 
 	/** Set the valid GPU mask of the source buffer/texture being captured. Can be called from any thread. */
-	virtual void SetValidSourceGPUMask(FRHIGPUMask GPUMask);
+	UE_API virtual void SetValidSourceGPUMask(FRHIGPUMask GPUMask);
 
 	/**
 	 * Called when the state of the capture changed.
@@ -401,8 +413,8 @@ public:
 	 */
 	FMediaCaptureOutputSynchronization OnOutputSynchronization;
 
-	void SetFixedViewportSize(TSharedPtr<FSceneViewport> InSceneViewport, FIntPoint InSize);
-	void ResetFixedViewportSize(TSharedPtr<FSceneViewport> InViewport, bool bInFlushRenderingCommands);
+	UE_API void SetFixedViewportSize(TSharedPtr<FSceneViewport> InSceneViewport, FIntPoint InSize);
+	UE_API void ResetFixedViewportSize(TSharedPtr<FSceneViewport> InViewport, bool bInFlushRenderingCommands);
 
 	/** Called after initialize for viewport capture type */
 	virtual bool PostInitializeCaptureViewport(TSharedPtr<FSceneViewport>& InSceneViewport) { return true; }
@@ -421,9 +433,9 @@ public:
 	 * Get the RGB to YUV Conversion Matrix, should be overriden for media outputs that support different color gamuts (ie. BT 2020).
 	 * Will default to returning the RGBToYUV Rec709 matrix.
 	 */
-	virtual const FMatrix& GetRGBToYUVConversionMatrix() const;
+	UE_API virtual const FMatrix& GetRGBToYUVConversionMatrix() const;
 
-	static const TSet<EPixelFormat>& GetSupportedRgbaSwizzleFormats();
+	static UE_API const TSet<EPixelFormat>& GetSupportedRgbaSwizzleFormats();
 
 	/** Get the name of the media output that created this capture. */
 	FString GetMediaOutputName() const
@@ -433,26 +445,48 @@ public:
 
 public:
 	//~ UObject interface
-	virtual void BeginDestroy() override;
-	virtual FString GetDesc() override;
+	UE_API virtual void BeginDestroy() override;
+	UE_API virtual FString GetDesc() override;
 
 protected:
 	/** Implementations can return false when the output sdk is not ready. When this function returns false, the current output frame will be discarded. */
 	virtual bool IsReadyToOutput() const { return true; }
 
 	//~ UMediaCapture interface
-	virtual bool ValidateMediaOutput() const;
+	UE_API virtual bool ValidateMediaOutput() const;
 
 	UE_DEPRECATED(5.1, "This method has been deprecated. Please override InitializeCapture() and PostInitializeCapture variants if needed instead.")
-	virtual bool CaptureSceneViewportImpl(TSharedPtr<FSceneViewport>& InSceneViewport) final;
+	UE_API virtual bool CaptureSceneViewportImpl(TSharedPtr<FSceneViewport>& InSceneViewport) final;
 
 	UE_DEPRECATED(5.1, "This method has been deprecated. Please override InitializeCapture() and PostInitializeCapture variants if needed instead.")
-	virtual bool CaptureRenderTargetImpl(UTextureRenderTarget2D* InRenderTarget) final;
+	UE_API virtual bool CaptureRenderTargetImpl(UTextureRenderTarget2D* InRenderTarget) final;
 
 	/** Initialization method to prepare implementation for capture */
 	virtual bool InitializeCapture() PURE_VIRTUAL(UMediaCapture::InitializeCapture, return false; );
 	
 	virtual void StopCaptureImpl(bool bAllowPendingFrameToBeProcess) { }
+
+	/** Returns whether the capture implementation supports the implementation of StopCapture that returns a future.*/
+	virtual bool SupportsStopCapture_Future() const { return false; }
+
+	/**
+	 * Version of StopCaptureImpl that returns a future.
+	 * Override this in your capture implementation to allow MediaCapture to wait on the StopCapture to complete.
+	 * @note: Must be called from Game thread.
+	 */
+	virtual TFuture<void> StopCapture_Future()
+	{
+		ensureMsgf(false, TEXT("Attempted to call StopCapture_Future without checking if the implementation supports it via SupportsStopCapture_Future."));
+		return MakeFulfilledPromise<void>().GetFuture();
+	}
+
+	/**
+	 * Override this to cleanup resources in the capture implementation after StopCapture is done. 
+	 * @note: Will be invoked from the game thread.
+	 */
+	virtual void PostCaptureCleanupImpl()
+	{
+	}
 
 	//~ DMA Functions implemented in child classes, Temporary until AJA and BM middleman are migrated to a module.
 	virtual void LockDMATexture_RenderThread(FTextureRHIRef InTexture) {}
@@ -494,6 +528,9 @@ protected:
 	
 	/** Should we call OnFrameCaptured_RenderingThread() with a RHI resource -or- readback the memory to CPU ram and call OnFrameCaptured_RenderingThread(). */
 	virtual bool ShouldCaptureRHIResource() const { return false; }
+
+	/** Allows capture implementaion to decide whether to discard a frame based on its base data. */ 
+	virtual bool ShouldCaptureThisFrame(const FCaptureBaseData& InBaseData) const { return true; }
 
 	/** Called at the beginning of the Capture_RenderThread call if output resource type is Texture */
 	virtual void BeforeFrameCaptured_RenderingThread(const FCaptureBaseData& InBaseData, TSharedPtr<FMediaCaptureUserData, ESPMode::ThreadSafe> InUserData, FTextureRHIRef InTexture) {}
@@ -603,70 +640,75 @@ protected:
 	virtual void WaitForGPU(FRHITexture* InRHITexture) {};
 
 protected:
-	UTextureRenderTarget2D* GetTextureRenderTarget() const;
-	TSharedPtr<FSceneViewport> GetCapturingSceneViewport() const;
-	FString GetCaptureSourceType() const;
-	void SetState(EMediaCaptureState InNewState);
-	void RestartCapture();
+	UE_API UTextureRenderTarget2D* GetTextureRenderTarget() const;
+	UE_API TSharedPtr<FSceneViewport> GetCapturingSceneViewport() const;
+	UE_API FString GetCaptureSourceType() const;
+	UE_API void SetState(EMediaCaptureState InNewState);
+	UE_API void RestartCapture();
 	EMediaCaptureConversionOperation GetConversionOperation() const { return ConversionOperation; }
 
 	/** 
 	 * Whether capture should be done using experimental scheduling.
 	 * Experimental scheduling means that readback is started on the render thread but we don't block on the game thread if it hasn't been completed by the next frame.
 	 */
-	bool UseExperimentalScheduling() const;
+	UE_API bool UseExperimentalScheduling() const;
 
 private:
-	void InitializeOutputResources(int32 InNumberOfBuffers);
+	UE_API void InitializeOutputResources(int32 InNumberOfBuffers);
 	
-	/** Used by RHI capture to buffer captured frame data dependant on game thread such as timecode */
-	void OnBeginFrame_GameThread();
-	void OnEndFrame_GameThread();
-	void CacheMediaOutput(EMediaCaptureSourceType InSourceType);
-	void CacheOutputOptions();
-	FIntPoint GetOutputSize() const;
-	EPixelFormat GetOutputPixelFormat() const;
-	EMediaCaptureResourceType GetOutputResourceType() const;
-	FRDGBufferDesc GetOutputBufferDescription() const;
-	FRDGTextureDesc GetOutputTextureDescription() const;
-	void BroadcastStateChanged();
-	void WaitForPendingTasks();
+	UE_API void OnBeginFrame_GameThread();
+	UE_API void OnEndFrame_GameThread();
+	UE_API void CacheMediaOutput(EMediaCaptureSourceType InSourceType);
+	UE_API void CacheOutputOptions();
+	UE_API FIntPoint GetOutputSize() const;
+	UE_API EPixelFormat GetOutputPixelFormat() const;
+	UE_API EMediaCaptureResourceType GetOutputResourceType() const;
+	UE_API FRDGBufferDesc GetOutputBufferDescription() const;
+	UE_API FRDGTextureDesc GetOutputTextureDescription() const;
+	UE_API void BroadcastStateChanged();
+	UE_API void WaitForPendingTasks();
 	
-	void WaitForSingleExperimentalSchedulingTaskToComplete();
-	void WaitForAllExperimentalSchedulingTasksToComplete();
+	UE_API void WaitForSingleExperimentalSchedulingTaskToComplete();
+	UE_API void WaitForAllExperimentalSchedulingTasksToComplete();
 	
-	bool CaptureImmediate_RenderThread(const UE::MediaCaptureData::FCaptureFrameArgs& Args);
+	UE_API bool CaptureImmediate_RenderThread(const UE::MediaCaptureData::FCaptureFrameArgs& Args);
 	// Capture pipeline stuff
-	void ProcessCapture_GameThread();
-	void PrepareAndDispatchCapture_GameThread(const TSharedPtr<UE::MediaCaptureData::FCaptureFrame>& CapturingFrame);
+	UE_API void ProcessCapture_GameThread();
+	UE_API void PrepareAndDispatchCapture_GameThread(const TSharedPtr<UE::MediaCaptureData::FCaptureFrame>& CapturingFrame);
 	
-	bool ProcessCapture_RenderThread(const TSharedPtr<UE::MediaCaptureData::FCaptureFrame>& CapturingFrame, UE::MediaCaptureData::FCaptureFrameArgs Args);
-	bool ProcessReadyFrame_RenderThread(FRHICommandListImmediate& RHICmdList, UMediaCapture* InMediaCapture, const TSharedPtr<UE::MediaCaptureData::FCaptureFrame>& ReadyFrame);
+	UE_API bool ProcessCapture_RenderThread(const TSharedPtr<UE::MediaCaptureData::FCaptureFrame>& CapturingFrame, UE::MediaCaptureData::FCaptureFrameArgs Args);
+	UE_API bool ProcessReadyFrame_RenderThread(FRHICommandListImmediate& RHICmdList, UMediaCapture* InMediaCapture, const TSharedPtr<UE::MediaCaptureData::FCaptureFrame>& ReadyFrame);
 	
-	void InitializeSyncHandlers_RenderThread();
-	void InitializeCaptureFrame(const TSharedPtr<UE::MediaCaptureData::FCaptureFrame>& CaptureFrame);
+	UE_API void InitializeSyncHandlers_RenderThread();
+	UE_API void InitializeCaptureFrame(const TSharedPtr<UE::MediaCaptureData::FCaptureFrame>& CaptureFrame);
 
 	struct FMediaCaptureSyncData;
 	/** Return a sync handler if there is a free one available. */
-	TSharedPtr<FMediaCaptureSyncData> GetAvailableSyncHandler() const;
+	UE_API TSharedPtr<FMediaCaptureSyncData> GetAvailableSyncHandler() const;
 
 	/** Print the state (Ready/Capturing) of all capture frames. */
-	void PrintFrameState();
+	UE_API void PrintFrameState();
 
 	/** Common path used by the different capture methods (Scene viewport, render target) to start doing a media capture. */
-	bool StartSourceCapture(TSharedPtr<UE::MediaCapture::Private::FCaptureSource> InSource);
+	UE_API bool StartSourceCapture(TSharedPtr<UE::MediaCapture::Private::FCaptureSource> InSource);
 
 	/** Common path used by the different capture methods (Scene viewport, render target) to update the capture source. */
-	bool UpdateSource(TSharedPtr<UE::MediaCapture::Private::FCaptureSource> InCaptureSource);
+	UE_API bool UpdateSource(TSharedPtr<UE::MediaCapture::Private::FCaptureSource> InCaptureSource);
 
 	/**
 	 * When using anythread capture, the capture callback will be called directly after readback is complete, meaning there will be minimal delay.
 	 * When not using it, the capture callback will be called on the render thread which can introduce a delay.
 	 */
-	bool UseAnyThreadCapture() const;
+	UE_API bool UseAnyThreadCapture() const;
+
+	/** Caches game thread dependent frame data for use by Capture Immediate. */
+	void AddFrameInfoForCaptureImmediate(const uint64 FrameNumber);
 
 	/** Returns bytes per pixel based on pixel format */
-	static int32 GetBytesPerPixel(EPixelFormat InPixelFormat);
+	static UE_API int32 GetBytesPerPixel(EPixelFormat InPixelFormat);
+
+	/** Cleanup config and resources after StopCaptureImpl is invoked. */
+	void PostCaptureCleanup();
 
 protected:
 
@@ -710,6 +752,9 @@ private:
 	/** Used to avoid repeatedly logging while the underlying sdk is not ready to output. */
 	bool bLoggedOutputNotReady = false;
 
+	/** This indicates the capture is in the process of stopping and is waiting for StopCapture_Future's result to be ready. */
+	bool bWaitingForStopCapture = false;
+
 	bool bViewportHasFixedViewportSize = false;
 	std::atomic<bool> bPendingOutputResourcesInitialized;
 	std::atomic<bool> bSyncHandlersInitialized;
@@ -751,7 +796,8 @@ private:
 	/** Watcher thread looking after end of capturing frames */
 	TPimplPtr<UE::MediaCaptureData::FSyncPointWatcher> SyncPointWatcher;
 
-	TSharedPtr<UE::MediaCapture::Private::FCaptureSource> CaptureSource;
+	/** Capture source */
+	TSharedPtr<UE::MediaCapture::Private::FCaptureSource, ESPMode::ThreadSafe> CaptureSource;
 
 	/** Holds a view extension that callbacks  */
 	TSharedPtr<class FMediaCaptureSceneViewExtension> ViewExtension;
@@ -772,3 +818,5 @@ template<> struct TStructOpsTypeTraits<FMediaCaptureOptions> : public TStructOps
 		WithPostSerialize = true
 	};
 };
+
+#undef UE_API

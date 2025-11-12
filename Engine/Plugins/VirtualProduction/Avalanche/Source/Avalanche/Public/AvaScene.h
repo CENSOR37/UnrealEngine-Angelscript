@@ -14,8 +14,8 @@
 #include "AvaScene.generated.h"
 
 class IAvaSequencePlaybackObject;
+class UAvaAttributeContainer;
 class UAvaSceneSettings;
-class UAvaSceneState;
 class UAvaSequence;
 class URemoteControlPreset;
 
@@ -63,7 +63,7 @@ public:
 	//~ Begin IAvaSceneInterface
 	virtual ULevel* GetSceneLevel() const override;
 	virtual UAvaSceneSettings* GetSceneSettings() const override { return SceneSettings; }
-	virtual UAvaSceneState* GetSceneState() const override { return SceneState; }
+	virtual UAvaAttributeContainer* GetAttributeContainer() const override { return AttributeContainer; }
 	virtual FAvaSceneTree& GetSceneTree() override { return SceneTree; }
 	virtual const FAvaSceneTree& GetSceneTree() const override { return SceneTree; }
 	virtual IAvaSequencePlaybackObject* GetPlaybackObject() const override;
@@ -80,6 +80,7 @@ public:
 	virtual UWorld* GetContextWorld() const override;
 	virtual bool CreateDirectorInstance(UAvaSequence& InSequence, IMovieScenePlayer& InPlayer, const FMovieSceneSequenceID& InSequenceID, UObject*& OutDirectorInstance) override;
 	virtual bool AddSequence(UAvaSequence* InSequence) override;
+	virtual uint32 AddSequences(TConstArrayView<UAvaSequence*> InSequences) override;
 	virtual void RemoveSequence(UAvaSequence* InSequence) override;
 	virtual void SetDefaultSequence(UAvaSequence* InSequence) override;
 	virtual UAvaSequence* GetDefaultSequence() const override;
@@ -130,7 +131,12 @@ protected:
 	TObjectPtr<UAvaSceneSettings> SceneSettings;
 
 	UPROPERTY()
-	TObjectPtr<UAvaSceneState> SceneState;
+	TObjectPtr<UAvaAttributeContainer> AttributeContainer;
+
+#if WITH_EDITORONLY_DATA
+	UE_DEPRECATED(5.7, "This property is deprecated. Please use AttributeContainer")
+	TObjectPtr<UAvaAttributeContainer> SceneState;
+#endif // WITH_EDITORONLY_DATA
 
 	UPROPERTY()
 	TObjectPtr<URemoteControlPreset> RemoteControlPreset;

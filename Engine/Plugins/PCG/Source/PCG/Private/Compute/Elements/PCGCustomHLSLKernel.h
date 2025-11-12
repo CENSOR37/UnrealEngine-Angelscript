@@ -115,10 +115,11 @@ class UPCGCustomHLSLKernel : public UPCGComputeKernel
 	// ~Begin UPCGComputeKernel interface
 public:
 	virtual bool IsKernelDataValid(FPCGContext* InContext) const override;
-	virtual bool ComputeOutputBindingDataDesc(const UPCGComputeGraph* InGraph, FName InOutputPinLabel, UPCGDataBinding* InBinding, FPCGDataCollectionDesc& OutDataDesc) const override;
+	virtual TSharedPtr<const FPCGDataCollectionDesc> ComputeOutputBindingDataDesc(FName InOutputPinLabel, UPCGDataBinding* InBinding) const override;
 #if WITH_EDITOR
 	virtual FString GetCookedSource(FPCGGPUCompilationContext& InOutContext) const override;
 	virtual FString GetEntryPoint() const override { return EntryPoint; }
+	virtual void CreateAdditionalInputDataInterfaces(FPCGGPUCompilationContext& InOutContext, UObject* InObjectOuter, TArray<TObjectPtr<UComputeDataInterface>>& OutDataInterfaces) const override;
 #endif
 	virtual int ComputeThreadCount(const UPCGDataBinding* Binding) const override;
 	virtual void GetDataLabels(FName InPinLabel, TArray<FString>& OutDataLabels) const override;
@@ -139,8 +140,8 @@ protected:
 	void ParseShaderSource();
 	void CreateParsedSources();
 	void CollectDataLabels(const FPCGCustomHLSLParsedSource& InParsedSource);
-	bool ValidateShaderSource(TArray<FPCGKernelLogEntry>& OutLogEntries) const;
-	bool AreAllOutputPinsWritten(TArray<FPCGKernelLogEntry>& OutLogEntries) const;
+	bool ValidateShaderSource();
+	bool AreAllOutputPinsWritten();
 
 	/** Apply any code gen/transformations/expansions to the shader source. */
 	virtual FString ProcessShaderSource(FPCGGPUCompilationContext& InOutContext, const FPCGCustomHLSLParsedSource& InParsedSource) const;
@@ -172,4 +173,8 @@ protected:
 
 	UPROPERTY()
 	FPCGPinDataLabels PinDataLabels;
+
+	/** Properties that need to be fully allocated per pin. Note, we use an integer instead of EPCGPointNativeProperties directly because bitflag enums don't serialize correctly. */
+	UPROPERTY()
+	TMap<FName, /*EPCGPointNativeProperties*/int32> PinAllocatedProperties;
 };

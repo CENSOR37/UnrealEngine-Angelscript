@@ -6,7 +6,6 @@
 #include "Logging/SubmitToolLog.h"
 #include "Logic/Services/Interfaces/ISTSourceControlService.h"
 #include "Models/ModelInterface.h"
-#include "Telemetry/TelemetryService.h"
 #include "CommandLine/CmdLineParameters.h"
 
 #include "ISourceControlProvider.h"
@@ -259,19 +258,47 @@ void FChangelistService::RehydrateDataFromP4State()
 		CLDescription = ChangelistState->GetDescriptionText().ToString();
 	}
 
-	if(ChangelistState->GetFilesStates() != FilesInCL)
+
+	bool bNewLocalFiles = false;
+	if (ChangelistState->GetFilesStatesNum() == FilesInCL.Num())
 	{
+		const TArray<FSourceControlStateRef>& PendingFileStates = ChangelistState->GetFilesStates();
+		Algo::StableSortBy(PendingFileStates, [](const FSourceControlStateRef& FileState) { return FileState->GetFilename(); });
+		Algo::StableSortBy(FilesInCL, [](const FSourceControlStateRef& FileState) { return FileState->GetFilename(); });
+
+		for (size_t i = 0; i < PendingFileStates.Num(); ++i)
+		{
+			if (!PendingFileStates[i]->GetFilename().Equals(FilesInCL[i]->GetFilename(), ESearchCase::IgnoreCase))
+			{
+				bNewLocalFiles = true;
+				break;
+			}
+		}
+	}
+	else
+	{
+		bNewLocalFiles = true;
+	}
+
+	if(bNewLocalFiles)
+	{
+		UE_LOG(LogSubmitToolP4, Log, TEXT("CL %s files were updated outside of Submit Tool while it was open, Validation state has been reset"), *GetCLID());
+		UE_LOG(LogSubmitToolP4Debug, Log, TEXT("Current ST File info:"));
+		PrintFilesAndShelvedFiles();
 		ChangeType |= ETaskArea::LocalFiles;
 		FilesInCL = ChangelistState->GetFilesStates();
 		FilesDepotPaths.Reset(FilesInCL.Num());
-		UE_LOG(LogSubmitToolP4, Log, TEXT("CL %s files were updated outside of Submit Tool while it was open, Validation state has been reset"), *GetCLID());
+		UE_LOG(LogSubmitToolP4Debug, Log, TEXT("New P4 File info:"));
 		PrintFilesAndShelvedFiles();
 	}
 
-	const TArray<FSourceControlStateRef> P4Shelf = ChangelistState->GetShelvedFilesStates();
 	bool bNewShelf = false;
-	if (P4Shelf.Num() == ShelvedFilesInCL.Num())
+	if (ChangelistState->GetShelvedFilesStatesNum() == ShelvedFilesInCL.Num())
 	{
+		const TArray<FSourceControlStateRef>& P4Shelf = ChangelistState->GetShelvedFilesStates();
+		Algo::StableSortBy(P4Shelf, [](const FSourceControlStateRef& FileState) { return FileState->GetFilename(); });
+		Algo::StableSortBy(ShelvedFilesInCL, [](const FSourceControlStateRef& FileState) { return FileState->GetFilename(); });
+
 		for (size_t i = 0; i < P4Shelf.Num(); ++i)
 		{
 			if (!P4Shelf[i]->GetFilename().Equals(ShelvedFilesInCL[i]->GetFilename(), ESearchCase::IgnoreCase))
@@ -288,10 +315,13 @@ void FChangelistService::RehydrateDataFromP4State()
 
 	if(bNewShelf)
 	{
+		UE_LOG(LogSubmitToolP4, Log, TEXT("CL %s shelved files were updated outside of Submit Tool while it was open, Validation state has been reset"), *GetCLID());
+		UE_LOG(LogSubmitToolP4Debug, Log, TEXT("Current ST File info:"));
+		PrintFilesAndShelvedFiles();
 		ChangeType |= ETaskArea::ShelvedFiles;
 		ShelvedFilesInCL = ChangelistState->GetShelvedFilesStates();
 		ShelvedFilesDepotPaths.Reset(ShelvedFilesInCL.Num());
-		UE_LOG(LogSubmitToolP4, Log, TEXT("CL %s shelved files were updated outside of Submit Tool while it was open, Validation state has been reset"), *GetCLID());
+		UE_LOG(LogSubmitToolP4Debug, Log, TEXT("New P4 File info:"));
 		PrintFilesAndShelvedFiles();
 	}
 
@@ -301,7 +331,7 @@ void FChangelistService::RehydrateDataFromP4State()
 	}
 }
 
-bool FChangelistService::AreCLDescriptionsIdentical()
+bool FChangelistService::AreCLDescriptionsIdentical() const
 {
 	const FString NewDescription = ChangelistState->GetDescriptionText()
 		.ToString()
@@ -355,7 +385,6 @@ void FChangelistService::Submit(const FString& InDescriptionAddendum, const FSou
 			{
 				TSharedRef<FCheckIn> CheckIn = StaticCastSharedRef<FCheckIn>(Operation);
 				UE_LOG(LogSubmitToolP4, Log, TEXT("Submit operation succeeded: %s"), *CheckIn->GetSuccessMessage().ToString());
-				FTelemetryService::Get()->SubmitSucceeded();
 			}
 			else if(Result == ECommandResult::Cancelled)
 			{
@@ -668,7 +697,7 @@ const TArray<FString>& FChangelistService::GetFilesDepotPaths(bool bForce)
 	if(bForce || (FilesDepotPaths.IsEmpty() && !FilesInCL.IsEmpty()))
 	{
 		FilesDepotPaths.Reset();
-		UE::Tasks::TTask<bool> OpenedTask = SourceControlService->RunCommand(TEXT("opened"), { "-c", CLID }, FOnSCCCommandComplete::CreateLambda(
+		UE::Tasks::TTask<FSCCResultNoRet> OpenedTask = SourceControlService->RunCommand(TEXT("opened"), { "-c", CLID }, FOnSCCCommandCompleteNoRet::CreateLambda(
 			[this](bool bSuccess, const FSCCRecordSet& InResultValues, const FSourceControlResultInfo& InResultsInfo)
 			{
 				if(bSuccess)
@@ -712,7 +741,7 @@ const TArray<FString>& FChangelistService::GetShelvedFilesDepotPaths(bool bForce
 	if(bForce || (ShelvedFilesDepotPaths.IsEmpty() && !ShelvedFilesInCL.IsEmpty()))
 	{
 		ShelvedFilesDepotPaths.Reset();
-		UE::Tasks::TTask<bool> DescribeTask = SourceControlService->RunCommand(TEXT("describe"), { "-S", CLID }, FOnSCCCommandComplete::CreateLambda(
+		UE::Tasks::TTask<FSCCResultNoRet> DescribeTask = SourceControlService->RunCommand(TEXT("describe"), { "-S", CLID }, FOnSCCCommandCompleteNoRet::CreateLambda(
 			[this](bool bSuccess, const FSCCRecordSet& InResultValues, const FSourceControlResultInfo& InResultsInfo)
 			{
 				if(bSuccess)

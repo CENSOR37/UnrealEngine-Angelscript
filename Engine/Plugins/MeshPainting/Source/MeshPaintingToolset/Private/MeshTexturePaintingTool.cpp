@@ -3,31 +3,35 @@
 #include "MeshTexturePaintingTool.h"
 
 #include "AssetRegistry/AssetData.h"
-#include "InteractiveToolManager.h"
-#include "Components/MeshComponent.h"
-#include "Engine/TextureRenderTarget2D.h"
-#include "IMeshPaintComponentAdapter.h"
-#include "Materials/MaterialInterface.h"
-#include "ToolDataVisualizer.h"
-#include "Engine/Texture2D.h"
+#include "BaseGizmos/BrushStampIndicator.h"
 #include "CanvasItem.h"
 #include "CanvasTypes.h"
+#include "Components/MeshComponent.h"
+#include "Components/RuntimeVirtualTextureComponent.h"
+#include "Editor/EditorEngine.h"
+#include "Editor/TransBuffer.h"
+#include "Editor/UnrealEdEngine.h"
+#include "Engine/Texture2D.h"
+#include "Engine/TextureRenderTarget2D.h"
+#include "IMeshPaintComponentAdapter.h"
+#include "InteractiveToolManager.h"
+#include "Materials/MaterialInterface.h"
+#include "MaterialShared.h"
 #include "MeshPaintHelpers.h"
 #include "MeshVertexPaintingTool.h"
-#include "ScopedTransaction.h"
-#include "BaseGizmos/BrushStampIndicator.h"
+#include "ObjectCacheContext.h"
 #include "RenderingThread.h"
 #include "RHIUtilities.h"
+#include "ScopedTransaction.h"
 #include "TextureCompiler.h"
 #include "TexturePaintToolset.h"
 #include "TextureResource.h"
-#include "Editor/TransBuffer.h"
-#include "Editor/UnrealEdEngine.h"
+#include "ToolDataVisualizer.h"
 #include "VT/VirtualTextureAdapter.h"
 #include "VT/VirtualTextureBuildSettings.h"
 #include "UnrealEdGlobals.h"
+#include "UObject/UObjectIterator.h"
 
-#include "Editor/EditorEngine.h"
 extern UNREALED_API class UEditorEngine* GEditor;
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MeshTexturePaintingTool)
@@ -570,7 +574,7 @@ static UTexture* GetTextureForMaterialOverride(FPaintTexture2DData const& Textur
 	return RenderTargetAdapter != nullptr ? RenderTargetAdapter : RenderTarget;
 }
 
-void UMeshTexturePaintingTool::AddTextureOverrideToComponent(FPaintTexture2DData& TextureData, UMeshComponent* MeshComponent, const IMeshPaintComponentAdapter* MeshPaintAdapter)
+void UMeshTexturePaintingTool::AddTextureOverrideToComponent(FPaintTexture2DData& TextureData, UMeshComponent* MeshComponent, const IMeshPaintComponentAdapter* MeshPaintAdapter, FMaterialUpdateContext& MaterialUpdateContext)
 {
 	if (MeshComponent && MeshPaintAdapter)
 	{
@@ -578,7 +582,7 @@ void UMeshTexturePaintingTool::AddTextureOverrideToComponent(FPaintTexture2DData
 		{
 			TextureData.TextureOverrideComponents.AddUnique(MeshComponent);
 
-			MeshPaintAdapter->ApplyOrRemoveTextureOverride(TextureData.PaintingTexture2D, GetTextureForMaterialOverride(TextureData));
+			MeshPaintAdapter->ApplyOrRemoveTextureOverride(TextureData.PaintingTexture2D, GetTextureForMaterialOverride(TextureData), MaterialUpdateContext);
 		}
 	}
 }
@@ -678,6 +682,7 @@ void UMeshTexturePaintingTool::FinishPainting()
 {
 	PaintingTransaction.Reset();
 	bArePainting = false;
+	bRequiresRuntimeVirtualTextureUpdates = false;
 }
 
 FPaintTexture2DData* UMeshTexturePaintingTool::GetPaintTargetData(const UTexture2D* InTexture)
@@ -873,6 +878,16 @@ void UMeshTexturePaintingTool::StartPaintingTexture(UMeshComponent* InMeshCompon
 		if (TextureProperties->PaintBrush != nullptr && TextureData->PaintBrushRenderTargetTexture != nullptr)
 		{
 			UTexturePaintToolset::SetupInitialRenderTargetData(TextureProperties->PaintBrush, TextureData->PaintBrushRenderTargetTexture);
+		}
+	}
+
+	{
+		// Set flag for whether to update runtime virtual textures while painting.
+		bRequiresRuntimeVirtualTextureUpdates = false;
+		FObjectCacheContextScope ObjectCacheScope;
+		for (UMaterialInterface* Material : ObjectCacheScope.GetContext().GetMaterialsAffectedByTexture(Texture2D))
+		{
+			bRequiresRuntimeVirtualTextureUpdates |= Material->WritesToRuntimeVirtualTexture();
 		}
 	}
 }
@@ -1214,6 +1229,15 @@ void UMeshTexturePaintingTool::PaintTexture(FMeshPaintParameters& InParams, int3
 	{
 		TextureData->PaintRenderTargetTextureAdapter->Flush(FBox2f(FVector2f(0, 0), FVector2f(1, 1)));
 	}
+
+	// Need to invalidate runtime virtual textures if paint texture is used in a material that writes to one.
+	if (bRequiresRuntimeVirtualTextureUpdates)
+	{
+		for (TObjectIterator<URuntimeVirtualTextureComponent> It(RF_ClassDefaultObject, true, EInternalObjectFlags::Garbage); It; ++It)
+		{
+			It->Invalidate(It->Bounds, EVTInvalidatePriority::High);
+		}
+	}
 }
 
 
@@ -1272,6 +1296,8 @@ void UMeshTexturePaintingTool::ClearAllTextureOverrides()
 {
 	if (UMeshPaintingSubsystem* MeshPaintingSubsystem = GEngine->GetEngineSubsystem<UMeshPaintingSubsystem>())
 	{
+		FMaterialUpdateContext MaterialUpdateContext;
+
 		/** Remove all texture overrides which are currently stored and active */
 		for (decltype(PaintTargetData)::TIterator It(PaintTargetData); It; ++It)
 		{
@@ -1281,7 +1307,7 @@ void UMeshTexturePaintingTool::ClearAllTextureOverrides()
 			{
 				if (TSharedPtr<IMeshPaintComponentAdapter> PaintAdapter = MeshPaintingSubsystem->GetAdapterForComponent(MeshComponent))
 				{
-					PaintAdapter->ApplyOrRemoveTextureOverride(TextureData->PaintingTexture2D, nullptr);
+					PaintAdapter->ApplyOrRemoveTextureOverride(TextureData->PaintingTexture2D, nullptr, MaterialUpdateContext);
 				}
 			}
 	
@@ -1370,10 +1396,11 @@ void UMeshTexturePaintingTool::SetAllTextureOverrides()
 		}
 
 		// Apply the overrides.
+		FMaterialUpdateContext MaterialUpdateContext;
 		for (UMeshComponent* MeshComponent : PaintableMeshComponents)
 		{
 			TSharedPtr<IMeshPaintComponentAdapter> MeshAdapter = MeshPaintingSubsystem->GetAdapterForComponent(MeshComponent);
-			AddTextureOverrideToComponent(*TextureData, MeshComponent, MeshAdapter.Get());
+			AddTextureOverrideToComponent(*TextureData, MeshComponent, MeshAdapter.Get(), MaterialUpdateContext);
 		}
 	}
 }
@@ -1523,7 +1550,7 @@ void UMeshTextureAssetPaintingTool::OnPropertyModified(UObject* PropertySet, FPr
 				break;
 			}
 		}
-
+		
 		// Need to recreate the render target overrides with the newly selected texture.
 		ClearAllTextureOverrides();
 		SetAllTextureOverrides();

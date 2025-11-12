@@ -7,6 +7,8 @@
 #include "VectorField/VectorFieldStatic.h"
 #include "RHIStaticStates.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(NiagaraStatelessModule_SolveVelocitiesAndForces)
+
 namespace NiagaraStatelessModuleSolveVelocitiesAndForcesPrivate
 {
 	float GFrequencyNormalize = 50.0f;
@@ -99,7 +101,7 @@ namespace NiagaraStatelessModuleSolveVelocitiesAndForcesPrivate
 			Acceleration			+= ParticleSimulationContext.RandomScaleBiasFloat(i, 41, Parameters->SolveVelocitiesAndForces_GravityScale, Parameters->SolveVelocitiesAndForces_GravityBias);
 
 			FVector3f Position			= ParticleSimulationContext.ReadParticleVariable(ModuleBuiltData->PositionVariableOffset, i, FVector3f::ZeroVector);
-			FVector3f PreviousPosition	= ParticleSimulationContext.ReadParticleVariable(ModuleBuiltData->PreviousPositionVariableOffset, i, FVector3f::ZeroVector);
+			FVector3f PreviousPosition	= ParticleSimulationContext.ReadParticleVariable(ModuleBuiltData->PreviousPositionVariableOffset, i, Position);
 
 			if (Parameters->SolveVelocitiesAndForces_ConeVelocityEnabled != 0)
 			{
@@ -240,7 +242,12 @@ void UNiagaraStatelessModule_SolveVelocitiesAndForces::SetShaderParameters(const
 }
 
 #if WITH_EDITORONLY_DATA
-void UNiagaraStatelessModule_SolveVelocitiesAndForces::GetOutputVariables(TArray<FNiagaraVariableBase>& OutVariables) const
+const TCHAR* UNiagaraStatelessModule_SolveVelocitiesAndForces::GetShaderTemplatePath() const
+{
+	return TEXT("/Plugin/FX/Niagara/Private/Stateless/Modules/NiagaraStatelessModule_SolveVelocitiesAndForces.ush");
+}
+
+void UNiagaraStatelessModule_SolveVelocitiesAndForces::GetOutputVariables(TArray<FNiagaraVariableBase>& OutVariables, EVariableFilter Filter) const
 {
 	const FNiagaraStatelessGlobals& StatelessGlobals = FNiagaraStatelessGlobals::Get();
 	OutVariables.AddUnique(StatelessGlobals.PositionVariable);

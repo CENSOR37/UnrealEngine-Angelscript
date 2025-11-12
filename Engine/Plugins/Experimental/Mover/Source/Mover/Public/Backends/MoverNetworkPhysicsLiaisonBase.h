@@ -176,6 +176,8 @@ public:
 // UMoverNetworkPhysicsLiaisonComponentBase
 
 /**
+ * WARNING - This class will be removed. Please use UChaosMoverBackend instead
+ *
  * Base class for liaison components to act as a middleman between an actor's Mover component and the Chaos physics network prediction system to move
  * the Mover's updated component on the physics thread (PT).
  * 
@@ -191,7 +193,7 @@ public:
 	UE_API UMoverNetworkPhysicsLiaisonComponentBase();
 
 	// IMoverBackendLiaisonInterface
-	UE_API virtual float GetCurrentSimTimeMs() override;
+	UE_API virtual double GetCurrentSimTimeMs() override;
 	UE_API virtual int32 GetCurrentSimFrame() override;
 #if WITH_EDITOR
 	UE_API virtual EDataValidationResult ValidateData(FDataValidationContext& Context, const UMoverComponent& ValidationMoverComp) const override;
@@ -208,6 +210,7 @@ public:
 	UE_API virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 
 	// Required for Network Physics Rewind/Resim data
+	// Internal functions, do not use on the game thread
 	UE_API void GetCurrentInputData(OUT FMoverInputCmdContext& InputCmd) const;
 	UE_API void SetCurrentInputData(const FMoverInputCmdContext& InputCmd);
 	UE_API void GetCurrentStateData(OUT FMoverSyncState& SyncState) const;
@@ -297,7 +300,8 @@ protected:
 	 * For the sync state, the server is always the authority. By default, the sync state from the server is only applied on the client after a rewind, but this can be
 	 * changed via PhysicsReplicationCVars::ResimulationCVars::bApplySimProxyStateAtRuntime (or the corresponding override in FNetworkPhysicsSettingsNetworkPhysicsComponent).
 	 */
-	FMoverInputCmdContext LatestInputCmd;
+	// Latest input and state are internal variables, do not use on the game thread
+	mutable FMoverInputCmdContext LatestInputCmd;
 	mutable FMoverSyncState LatestSyncState;
 
 	UPROPERTY(Transient)

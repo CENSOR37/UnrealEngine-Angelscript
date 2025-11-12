@@ -8,6 +8,8 @@
 /////////////////////////////////////////////////////
 // APlacedEditorUtilityBase
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(PlacedEditorUtilityBase)
+
 ADEPRECATED_PlacedEditorUtilityBase::ADEPRECATED_PlacedEditorUtilityBase(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
 {
@@ -98,7 +100,7 @@ void ADEPRECATED_PlacedEditorUtilityBase::SetActorSelectionState(AActor* Actor, 
 AActor* ADEPRECATED_PlacedEditorUtilityBase::GetActorReference(FString PathToActor)
 {
 #if WITH_EDITOR
-	return Cast<AActor>(StaticFindObject(AActor::StaticClass(), GEditor->GetEditorWorldContext().World(), *PathToActor, false));
+	return Cast<AActor>(StaticFindObject(AActor::StaticClass(), GEditor->GetEditorWorldContext().World(), *PathToActor, EFindObjectFlags::None));
 #else
 	return nullptr;
 #endif //WITH_EDITOR

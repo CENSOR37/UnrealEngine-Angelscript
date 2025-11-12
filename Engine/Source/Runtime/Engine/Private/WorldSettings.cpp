@@ -40,6 +40,8 @@
 #include "WorldPartition/DataLayer/DataLayerManager.h"
 #endif 
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(WorldSettings)
+
 #define LOCTEXT_NAMESPACE "ErrorChecking"
 
 DEFINE_LOG_CATEGORY_STATIC(LogWorldSettings, Log, All);
@@ -649,6 +651,9 @@ void AWorldSettings::PostLoad()
 	{
 		// Force to re-apply WorldPartition restrictions on WorldSettings (in case they changed)	
 		ApplyWorldPartitionForcedSettings();
+
+		// Partitionned levels have no need for this legacy data
+		ResetHierarchicalLODSetup();
 	}
 #endif// WITH_EDITOR
 
@@ -1139,7 +1144,10 @@ void AWorldSettings::UpdateNumberOfBookmarks()
 		AdjustNumberOfBookmarks();
 
 #if WITH_EDITOR
-		OnNumberOfBoomarksChanged.Broadcast(this);
+		if (!HasAnyFlags(RF_NeedInitialization))
+		{
+			OnNumberOfBoomarksChanged.Broadcast(this);
+		}
 #endif
 	}
 }
@@ -1182,7 +1190,10 @@ void AWorldSettings::UpdateBookmarkClass()
 	{
 
 #if WITH_EDITOR
-		OnBookmarkClassChanged.Broadcast(this);
+		if (!HasAnyFlags(RF_NeedInitialization))
+		{
+			OnBookmarkClassChanged.Broadcast(this);
+		}
 #endif
 
 		// Explicitly done after OnBookmarkClassChanged, in case there's any upgrade work

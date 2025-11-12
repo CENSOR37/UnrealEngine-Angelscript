@@ -2,10 +2,12 @@
 
 #include "Editor/ControlRigNewEditor.h"
 
+#include "ControlRigContextMenuContext.h"
 #include "ControlRigEditorMode.h"
 #include "ControlRigEditorStyle.h"
 #include "IPersonaPreviewScene.h"
 #include "IPersonaToolkit.h"
+#include "ToolMenuContext.h"
 
 
 FControlRigEditor::FControlRigEditor()
@@ -17,11 +19,9 @@ FControlRigEditor::FControlRigEditor()
 
 FControlRigEditor::~FControlRigEditor()
 {
-	UControlRigBlueprint* RigBlueprint = GetControlRigBlueprint();
-
-	if (RigBlueprint)
+	if (FControlRigAssetInterfacePtr RigBlueprint = GetControlRigAssetInterface())
 	{
-		UControlRigBlueprint::sCurrentlyOpenedRigBlueprints.Remove(RigBlueprint);
+		IControlRigAssetInterface::sCurrentlyOpenedRigBlueprints.Remove(RigBlueprint);
 
 		RigBlueprint->OnHierarchyModified().RemoveAll(this);
 		if (FControlRigEditMode* EditMode = GetEditMode())
@@ -36,7 +36,7 @@ FControlRigEditor::~FControlRigEditor()
 			RigBlueprint->GetModularRigController()->OnModified().RemoveAll(this);
 			RigBlueprint->OnModularRigCompiled().RemoveAll(this);
 
-			RigBlueprint->OnSetObjectBeingDebugged().RemoveAll(&SchematicModel);
+			RigBlueprint->GetRigVMAssetInterface()->OnSetObjectBeingDebugged().RemoveAll(&SchematicModel);
 			RigBlueprint->OnHierarchyModified().RemoveAll(&SchematicModel);
 			RigBlueprint->GetModularRigController()->OnModified().RemoveAll(&SchematicModel);
 		}
@@ -67,7 +67,7 @@ bool FControlRigEditor::IsSectionVisible(RigVMNodeSectionID::Type InSectionID) c
 		return false;
 	}
 
-	if(const UControlRigBlueprint* RigBlueprint = GetControlRigBlueprint())
+	if(const FControlRigAssetInterfacePtr RigBlueprint = GetControlRigAssetInterface())
 	{
 		if(IsModularRig())
 		{
@@ -98,7 +98,7 @@ bool FControlRigEditor::NewDocument_IsVisibleForType(FRigVMEditorBase::ECreatedD
 		return false;
 	}
 
-	if(const UControlRigBlueprint* RigBlueprint = GetControlRigBlueprint())
+	if(const FControlRigAssetInterfacePtr RigBlueprint = GetControlRigAssetInterface())
 	{
 		if(IsModularRig())
 		{
@@ -138,4 +138,17 @@ void FControlRigEditor::Tick(float DeltaTime)
 {
 	PreviewScene.UpdateCaptureContents();
 	FControlRigBaseEditor::TickImpl(DeltaTime);
+}
+
+void FControlRigEditor::InitToolMenuContext(FToolMenuContext& MenuContext)
+{
+	FRigVMNewEditor::InitToolMenuContext(MenuContext);
+
+	if (FRigVMAssetInterfacePtr RigVMAsset = GetRigVMAssetInterface())
+	{
+		UControlRigContextMenuContext* ContextObject = NewObject<UControlRigContextMenuContext>();
+		ContextObject->Init(SharedThis(this));
+
+		MenuContext.AddObject(ContextObject);
+	}
 }

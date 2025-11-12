@@ -222,11 +222,37 @@ public:
 	
 	/**
 	 * Returns platform and restricted extensions that are present and if bCheckValid is set, valid
-     * (for platforms, it uses FDataDrivePlatformInfo to determine valid platforms, it doesn't just use what's present)
+     * (for platforms, it uses FDataDrivenPlatformInfo to determine valid platforms, it doesn't just use what's present)
 	 *
 	 * @return BaseDir and usable extension directories under BaseDir (either Engine or Project)
 	 */
-	static CORE_API TArray<FString> GetExtensionDirs(const FString& BaseDir, const FString& SubDir=FString(), bool bCheckValid=true);
+	static CORE_API TArray<FString> GetExtensionDirs(const FString& BaseDir, const FString& SubDir, bool bCheckValid);
+
+	enum class EGetExtensionDirsFlags : uint8
+	{
+		None						= 0,
+		// Include the Base directory
+		WithBase					= (1 << 0),
+		// Include Restricted extension directories
+		WithRestricted				= (1 << 1),
+		// Include Platform extension directories
+		WithPlatforms				= (1 << 2),
+		// Use FDataDrivePlatformInfo to determine valid platforms, otherwise just use what's present
+		CheckPlatformsValid			= (1 << 3),
+		Default						= 0xFF
+	};
+	FRIEND_ENUM_CLASS_FLAGS(EGetExtensionDirsFlags);
+
+	/**
+	 * Returns platform and restricted extensions that are present and if CheckPlatformsValid is set, valid
+	 * (for platforms, it uses FDataDrivenPlatformInfo to determine valid platforms, it doesn't just use what's present)
+	 *
+	 * @return BaseDir and usable extension directories under BaseDir (either Engine or Project)
+	 */
+	static CORE_API TArray<FString> GetExtensionDirs(
+		const FString& BaseDir, 
+		const FString& SubDir = FString(), 
+		EGetExtensionDirsFlags Flags = EGetExtensionDirsFlags::Default);
 
 	/**
 	 * Returns the root directory of the engine directory tree
@@ -508,6 +534,7 @@ public:
 
 	// Returns the filename (with extension), minus any path information.
 	static CORE_API FString GetCleanFilename(const FString& InPath);
+	static CORE_API FString GetCleanFilenameUtf8(const FUtf8String& InPath);
 
 	// Returns the filename (with extension), minus any path information.
 	static CORE_API FString GetCleanFilename(FString&& InPath);
@@ -577,8 +604,12 @@ public:
 	 *	BaseDirectory/SomeDirectory/../SomeOtherDirectory/Filename.ext
 	 * and converts it to:
 	 *	BaseDirectory/SomeOtherDirectory/Filename.ext
+	 * @param bCollapseAllPossible If false, and there are leading .. that are uncollapsible, the function
+	 *        early exits and does not modify .. or . that occur later in the path. If true, the function
+	 *        collapses all . and .. that can be collapsed. Return value is the same in either case.
+	 * @return true if all directories were collapsed, else false.
 	 */
-	static CORE_API bool CollapseRelativeDirectories(FString& InPath);
+	static CORE_API bool CollapseRelativeDirectories(FString& InPath, bool bCollapseAllPossible = false);
 
 	/**
 	 * Removes duplicate slashes in paths.
@@ -703,7 +734,7 @@ public:
 	static CORE_API const FString& GetRelativePathToRoot();
 
 	template <typename... PathTypes>
-	FORCEINLINE static FString Combine(PathTypes&&... InPaths)
+	UE_FORCEINLINE_HINT static FString Combine(PathTypes&&... InPaths)
 	{
 		return CombineImpl<PathTypes...>(Forward<PathTypes>(InPaths)...);
 	}
@@ -716,12 +747,19 @@ public:
 protected:
 
 	static CORE_API FString CombineInternal(const FStringView* Paths, int32 NumPaths);
+	/**
+	 * Helper function to reduce duplication between NormalizeFilename and other functions that need to normalize
+	 * while also doing other transformations. Does not do all steps of NormalizeFilename, see the comments in the
+	 * function for details of which steps it handles.
+	 */
+	static void PlatformIndependentNormalizePath(FString& Path, bool bRemoveDuplicateSlashes,
+		int32& OutFirstColonIndex, int32& OutFirstSlashIndex);
 
 private:
 	struct FStaticData;
 
 	template <typename... PathTypes>
-	FORCEINLINE static FString CombineImpl(UE::Core::Private::TToStringType_T<std::decay_t<PathTypes>>... InPaths)
+	inline static FString CombineImpl(UE::Core::Private::TToStringType_T<std::decay_t<PathTypes>>... InPaths)
 	{
 		const FStringView Paths[] = { FStringView(InPaths)... };
 		return CombineInternal(Paths, UE_ARRAY_COUNT(Paths));
@@ -733,3 +771,5 @@ private:
 	/** Returns, if any, the value of the -shaderworkingdir command line argument. This can be used to sandbox shader working files to a desired location */
 	static CORE_API const FString& CustomShaderDirArgument();
 };
+
+ENUM_CLASS_FLAGS(FPaths::EGetExtensionDirsFlags);

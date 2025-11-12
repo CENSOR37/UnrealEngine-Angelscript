@@ -1729,7 +1729,7 @@ namespace Gauntlet
 
 				if (Files.Count() == 0)
 				{
-					Log.Warning("Could not find files at {0} to resize", InDirectory);
+					Log.Verbose("Could not find files at {0} to resize", InDirectory);
 					return false;
 				}
 
@@ -1765,7 +1765,7 @@ namespace Gauntlet
 
 				if (Files.Count() == 0)
 				{
-					Log.Warning("Could not find files at {0} to resize", InDirectory);
+					Log.Verbose("Could not find files at {0} to convert", InDirectory);
 					return false;
 				}
 
@@ -1978,14 +1978,13 @@ namespace Gauntlet
 		}
 
 		/// <summary>
-		/// Convert file path to a Uri valid and Url encoded string
+		/// Convert file path to Unix-style path
 		/// </summary>
 		/// <param name="Path"></param>
 		/// <returns></returns>
-		static public string ConvertPathToUri(string Path)
+		static public string ConvertPathToUnix(string Path)
 		{
-			// Uri.AbsolutPath remove only 'file://', the extra / still need to be removed, enhance using string.Substring(1) 
-			return new Uri($"file:///{Path}").AbsolutePath.Substring(1);
+			return Path.Replace("\\", "/");
 		}
 	}
 

@@ -1,10 +1,12 @@
-﻿// Copyright Epic Games, Inc. All Rights Reserved.
+// Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "Retargeter/RetargetOps/AlignPoleVectorOp.h"
 
 #include "Engine/SkeletalMesh.h"
 #include "Retargeter/IKRetargetProcessor.h"
 #include "Retargeter/RetargetOps/StrideWarpingOp.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(AlignPoleVectorOp)
 
 #define LOCTEXT_NAMESPACE "AlignPoleVectorOp"
 
@@ -60,20 +62,8 @@ void FPoleVectorMatcher::MatchPoleVector(
 		return;
 	}
 	
-	// update local spaces of all bones within chain
-	TArray<FTransform> LocalSpaces;
-	for (const int32 ChildIndex : AllChildrenWithinChain)
-	{
-		const int32 ParentIndex = TargetSkeleton.ParentIndices[ChildIndex];
-		if (ParentIndex == INDEX_NONE)
-		{
-			LocalSpaces.Add(OutTargetGlobalPose[ChildIndex]);
-		}
-		const FTransform& ChildGlobalTransform = OutTargetGlobalPose[ChildIndex];
-		const FTransform& ParentGlobalTransform = OutTargetGlobalPose[ParentIndex];
-		const FTransform LocalTransform = ChildGlobalTransform.GetRelativeTransform(ParentGlobalTransform);
-		LocalSpaces.Add(LocalTransform);
-	}
+	// update local spaces of all bones within chain as they are passed in
+	TArray<FTransform> AllChildrenInputLocalTransforms = TargetSkeleton.GetLocalTransformsOfMultipleBones(AllChildrenWithinChain, OutTargetGlobalPose);
 
 	// normalized vector pointing from root to tip of chain
 	const FVector TargetChainAxisNorm = GetChainAxisNormalized(TargetBoneChain->BoneIndices, OutTargetGlobalPose);
@@ -103,21 +93,8 @@ void FPoleVectorMatcher::MatchPoleVector(
 	FTransform& BaseOfChain = OutTargetGlobalPose[TargetBoneChain->BoneIndices[0]];
 	BaseOfChain.SetRotation(MatchingRotation * OffsetRotation * BaseOfChain.GetRotation());
 
-	// now update global pose of all bones within chain
-	for (int32 ChainIndex=0; ChainIndex < AllChildrenWithinChain.Num(); ++ChainIndex)
-	{
-		const int32 ChildIndex = AllChildrenWithinChain[ChainIndex];
-		const int32 ParentIndex = TargetSkeleton.ParentIndices[ChildIndex];
-		if (ParentIndex == INDEX_NONE)
-		{
-			// root always in global space already, no conversion required
-			OutTargetGlobalPose[ChildIndex] = LocalSpaces[ChainIndex];
-			return; 
-		}
-		const FTransform& ChildLocalTransform = LocalSpaces[ChainIndex];
-		const FTransform& ParentGlobalTransform = OutTargetGlobalPose[ParentIndex];
-		OutTargetGlobalPose[ChildIndex] = ChildLocalTransform * ParentGlobalTransform;
-	}
+	// now propagate changes to children of the chain
+	TargetSkeleton.UpdateGlobalTransformsOfMultipleBones(AllChildrenWithinChain, AllChildrenInputLocalTransforms,OutTargetGlobalPose);
 }
 
 EAxis::Type FPoleVectorMatcher::CalculateBestPoleAxisForChain(
@@ -315,6 +292,23 @@ void FIKRetargetAlignPoleVectorOp::OnAddedToStack(const UIKRetargeter* InRetarge
 
 	// auto map
 	static bool bForceRemap = true;
+	ChainMapping.AutoMapChains(EAutoMapChainType::Fuzzy, bForceRemap);
+}
+
+void FIKRetargetAlignPoleVectorOp::OnAssignIKRig(
+	const ERetargetSourceOrTarget SourceOrTarget,
+	const UIKRigDefinition* InIKRig,
+	const FIKRetargetOpBase* InParentOp)
+{
+	// get the newly assigned IK Rig
+	const bool bAssignedSource = SourceOrTarget == ERetargetSourceOrTarget::Source;
+	const UIKRigDefinition* SourceIKRig = bAssignedSource ? InIKRig : ChainMapping.GetIKRig(ERetargetSourceOrTarget::Source);
+	const bool bAssignedTarget = SourceOrTarget == ERetargetSourceOrTarget::Target;
+	const UIKRigDefinition* TargetIKRig = bAssignedTarget ? InIKRig : ChainMapping.GetIKRig(ERetargetSourceOrTarget::Target);
+	ApplyIKRigs(SourceIKRig, TargetIKRig);
+
+	// auto map, but don't force it (leave existing mappings alone)
+	static bool bForceRemap = false;
 	ChainMapping.AutoMapChains(EAutoMapChainType::Fuzzy, bForceRemap);
 }
 

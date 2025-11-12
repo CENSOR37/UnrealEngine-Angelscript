@@ -7,7 +7,22 @@
 // See also IXRTrackingSystem::GetIOpenXRHMD().
 
 #include "CoreMinimal.h"
+#include "XRSwapChain.h"
 #include <openxr/openxr.h>
+
+struct FOpenXRSwapchainProperties
+{
+	const FStringView DebugName;
+	uint8 Format;
+	uint32 SizeX;
+	uint32 SizeY;
+	uint32 ArraySize;
+	uint32 NumMips;
+	uint32 NumSamples;
+	ETextureCreateFlags CreateFlags;
+	const FClearValueBinding& ClearValueBinding;
+	ETextureCreateFlags AuxiliaryCreateFlags = ETextureCreateFlags::None;
+};
 
 enum class EOpenXRAPIVersion : uint32;
 
@@ -40,5 +55,13 @@ public:
 	OPENXRHMD_API virtual bool GetPoseForTime(int32 DeviceId, FTimespan Timespan, bool& OutTimeWasUsed, FQuat& CurrentOrientation, FVector& CurrentPosition, bool& bProvidedLinearVelocity, FVector& LinearVelocity, bool& bProvidedAngularVelocity, FVector& AngularVelocityAsAxisAndLength, bool& bProvidedLinearAcceleration, FVector& LinearAcceleration, float WorldToMetersScale) = 0;
 
 	OPENXRHMD_API virtual TArray<class IOpenXRExtensionPlugin*>& GetExtensionPlugins() = 0;
+
+	OPENXRHMD_API virtual void SetEnvironmentBlendMode(XrEnvironmentBlendMode NewBlendMode) = 0;
+	OPENXRHMD_API virtual XrEnvironmentBlendMode GetEnvironmentBlendMode() = 0;
+	OPENXRHMD_API virtual TArray<XrEnvironmentBlendMode> GetSupportedEnvironmentBlendModes() const = 0;
+
+	OPENXRHMD_API virtual void GetFullFOVInformation(TArray<XrFovf>& FovInfos) const = 0;
+
+	OPENXRHMD_API virtual bool AllocateSwapchainTextures_RenderThread(const FOpenXRSwapchainProperties& InSwapchainProperies, FXRSwapChainPtr& InOutSwapchain, uint8& OutActualFormat) = 0;
 };
 

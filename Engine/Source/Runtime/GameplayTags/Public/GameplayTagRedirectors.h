@@ -41,13 +41,14 @@ public:
 	}
 };
 
+/** This class is not thread safe and is protected against issues using the locks in GameplayTagManager */
 class FGameplayTagRedirectors
 {
 public:
 	static FGameplayTagRedirectors& Get();
 
-	/** Sees if the tag name should be redirected to a different tag, returns null if there is no active redirect */
-	const FGameplayTag* RedirectTag(const FName& InTagName) const;
+	/** Sees if the tag name should be redirected to a different tag, returns false if there is no active redirect */
+	bool RedirectTag(const FName& InTagName, FGameplayTag& OutTag) const;
 
 	/** Adds redirects from the specified source. Faster than refreshing the entire list */
 	void AddRedirectsFromSource(const struct FGameplayTagSource* Source);

@@ -5,9 +5,9 @@
 #include "AudioCompressionSettingsUtils.h"
 #include "AudioDecompress.h"
 #include "AudioEffect.h"
-#include "AudioMixerTrace.h"
 #include "AudioPluginUtilities.h"
 #include "Audio/AudioDebug.h"
+#include "Audio/AudioTraceUtil.h"
 #include "GameFramework/GameUserSettings.h"
 #include "GameFramework/WorldSettings.h"
 #include "GeneralProjectSettings.h"
@@ -62,14 +62,6 @@ FAutoConsoleVariableRef CVarDisableStoppingVoices(
 	TEXT("0: Not Disabled, 1: Disabled"),
 	ECVF_Default);
 
-static int32 ForceRealtimeDecompressionCvar = 0;
-FAutoConsoleVariableRef CVarForceRealtimeDecompression(
-	TEXT("au.ForceRealtimeDecompression"),
-	ForceRealtimeDecompressionCvar,
-	TEXT("When set to 1, this deliberately ensures that all audio assets are decompressed as they play, rather than fully on load.\n")
-	TEXT("0: Allow full decompression on load, 1: force realtime decompression."),
-	ECVF_Default);
-
 static int32 DisableAppVolumeCvar = 0;
 FAutoConsoleVariableRef CVarDisableAppVolume(
 	TEXT("au.DisableAppVolume"),
@@ -84,22 +76,6 @@ FAutoConsoleVariableRef CVarDisableAutomaticPrecache(
 	DisableAutomaticPrecacheCvar,
 	TEXT("When set to 1, this disables precaching on load or startup, it will only precache synchronously when playing.\n")
 	TEXT("0: Use normal precaching logic, 1: disables all precaching except for synchronous calls."),
-	ECVF_Default);
-
-static float DecompressionThresholdCvar = 0.0f;
-FAutoConsoleVariableRef CVarDecompressionThreshold(
-	TEXT("au.DecompressionThreshold"),
-	DecompressionThresholdCvar,
-	TEXT("If non-zero, overrides the decompression threshold set in either the sound group or the platform's runtime settings.\n")
-	TEXT("Value: Maximum duration we should fully decompress, in seconds."),
-	ECVF_Default);
-
-static int32 RealtimeDecompressZeroDurationSoundsCvar = 0;
-FAutoConsoleVariableRef CVarForceRealtimeDecompressOnZeroDuration(
-	TEXT("au.RealtimeDecompressZeroDurationSounds"),
-	RealtimeDecompressZeroDurationSoundsCvar,
-	TEXT("When set to 1, we will fallback to realtime decoding any sound waves with an invalid duration..\n")
-	TEXT("0: Fully decompress sounds with a duration of 0, 1: realtime decompress sounds with a duration of 0."),
 	ECVF_Default);
 
 static int32 WaitForSoundWaveToLoadCvar = 1;
@@ -130,14 +106,6 @@ FAutoConsoleVariableRef CVarDisableLegacyReverb(
 	TEXT("au.DisableLegacyReverb"),
 	DisableLegacyReverb,
 	TEXT("Disables reverb on legacy audio backends.\n")
-	TEXT("0: Enabled, 1: Disabled"),
-	ECVF_Default);
-
-static int32 DisableOwnerNotify = 1;
-FAutoConsoleVariableRef CVarDisableOwnerNotify(
-	TEXT("au.DisableOwnerNotify"),
-	DisableOwnerNotify,
-	TEXT("Disables SetOwner notifications.\n")
 	TEXT("0: Enabled, 1: Disabled"),
 	ECVF_Default);
 
@@ -244,15 +212,31 @@ UE_TRACE_EVENT_BEGIN(Audio, SoundStart)
 	UE_TRACE_EVENT_FIELD(uint32, DeviceId)
 	UE_TRACE_EVENT_FIELD(uint64, Timestamp)
 	UE_TRACE_EVENT_FIELD(uint32, PlayOrder)
-	UE_TRACE_EVENT_FIELD(UE::Trace::WideString, Name)
+	UE_TRACE_EVENT_FIELD(UE::Trace::WideString, AssetPath)
+	UE_TRACE_EVENT_FIELD(UE::Trace::WideString, EventLogName)
 	UE_TRACE_EVENT_FIELD(UE::Trace::WideString, SoundClassName)
-	UE_TRACE_EVENT_FIELD(UE::Trace::WideString, SoundSuperClassName)
+	UE_TRACE_EVENT_FIELD(UE::Trace::WideString, ActorLabel)
+	UE_TRACE_EVENT_FIELD(UE::Trace::WideString, ActorIconName)
+UE_TRACE_EVENT_END()
+
+UE_TRACE_EVENT_BEGIN(Audio, SoundIsAlivePing)
+	UE_TRACE_EVENT_FIELD(uint32, DeviceId)
+	UE_TRACE_EVENT_FIELD(uint64, Timestamp)
+	UE_TRACE_EVENT_FIELD(uint32, PlayOrder)
+	UE_TRACE_EVENT_FIELD(UE::Trace::WideString, AssetPath)
+	UE_TRACE_EVENT_FIELD(UE::Trace::WideString, SoundClassName)
+	UE_TRACE_EVENT_FIELD(UE::Trace::WideString, ActorLabel)
 UE_TRACE_EVENT_END()
 
 UE_TRACE_EVENT_BEGIN(Audio, SoundStop)
 	UE_TRACE_EVENT_FIELD(uint32, DeviceId)
 	UE_TRACE_EVENT_FIELD(uint64, Timestamp)
 	UE_TRACE_EVENT_FIELD(uint32, PlayOrder)
+	UE_TRACE_EVENT_FIELD(UE::Trace::WideString, AssetPath)
+	UE_TRACE_EVENT_FIELD(UE::Trace::WideString, EventLogName)
+	UE_TRACE_EVENT_FIELD(UE::Trace::WideString, SoundClassName)
+	UE_TRACE_EVENT_FIELD(UE::Trace::WideString, ActorLabel)
+	UE_TRACE_EVENT_FIELD(UE::Trace::WideString, ActorIconName)
 UE_TRACE_EVENT_END()
 
 UE_TRACE_EVENT_BEGIN(Audio, VirtualLoopStopOrRealize)
@@ -260,6 +244,7 @@ UE_TRACE_EVENT_BEGIN(Audio, VirtualLoopStopOrRealize)
 	UE_TRACE_EVENT_FIELD(uint64, Timestamp)
 	UE_TRACE_EVENT_FIELD(uint32, PlayOrder)
 UE_TRACE_EVENT_END()
+
 #endif // UE_AUDIO_PROFILERTRACE_ENABLED
 
 namespace Audio
@@ -296,38 +281,6 @@ namespace AudioDeviceUtils
 	TMap<int32, int32> NativeSampleRateCount;
 #endif // !UE_BUILD_SHIPPING
 } // namespace <>
-
-FAttenuationListenerData FAttenuationListenerData::Create(const FAudioDevice& AudioDevice, const FTransform& InListenerTransform, const FTransform& InSoundTransform, const FSoundAttenuationSettings& InAttenuationSettings)
-{
-	// This function is deprecated as we assume the listener transform is from listener 0.  
-	FAttenuationListenerData ListenerData(InListenerTransform, InSoundTransform, InAttenuationSettings);
-
-	const FVector SoundTranslation = InSoundTransform.GetTranslation();
-	FVector ListenerToSound = SoundTranslation - InListenerTransform.GetTranslation();
-	ListenerToSound.ToDirectionAndLength(ListenerData.ListenerToSoundDir, ListenerData.ListenerToSoundDistance);
-
-	// Store the actual distance for surround-panning sources with spread (AudioMixer)
-	ListenerData.ListenerToSoundDistanceForPanning = ListenerData.ListenerToSoundDistance;
-
-	// Calculating override listener-to-sound distance and transform must
-	// be applied after distance used for panning value is calculated.
-	FVector ListenerPosition;
-	const bool bAllowAttenuationOverride = true;
-
-	if (AudioDevice.GetListenerPosition(0, ListenerPosition, bAllowAttenuationOverride))
-	{
-		ListenerData.ListenerToSoundDistance = (SoundTranslation - ListenerPosition).Size();
-		ListenerData.ListenerTransform.SetTranslation(ListenerPosition);
-	}
-
-	const FSoundAttenuationSettings& AttenuationSettings = *ListenerData.AttenuationSettings;
-	if ((AttenuationSettings.bAttenuate && AttenuationSettings.AttenuationShape == EAttenuationShape::Sphere) || AttenuationSettings.bAttenuateWithLPF)
-	{
-		ListenerData.AttenuationDistance = FMath::Max<float>(ListenerData.ListenerToSoundDistance - AttenuationSettings.AttenuationShapeExtents.X, 0.0f);
-	}
-
-	return MoveTemp(ListenerData);
-}
 
 FAttenuationListenerData FAttenuationListenerData::Create(const FAudioDevice& AudioDevice, int32 ListenerIndex, const FTransform& InSoundTransform, const FSoundAttenuationSettings& InAttenuationSettings)
 {
@@ -397,7 +350,6 @@ FAudioDevice::FAudioDevice()
 	, bHRTFEnabledForAll_OnGameThread(false)
 	, bHRTFDisabled_OnGameThread(false)
 	, bGameWasTicking(true)
-	, bDisableAudioCaching(false)
 	, bIsAudioDeviceHardwareInitialized(false)
 	, bIsStoppingVoicesEnabled(false)
 	, bIsBakedAnalysisEnabled(false)
@@ -1927,20 +1879,9 @@ bool FAudioDevice::HandleAudioMemoryInfo(const TCHAR* Cmd, FOutputDevice& Ar)
 
 			const FSoundGroup& SoundGroup = GetDefault<USoundGroups>()->GetSoundGroup(SoundWave->SoundGroup);
 
-			float CompressionDurationThreshold = GetCompressionDurationThreshold(SoundGroup);
-
 			// Determine whether this asset is streaming compressed data from disk, decompressed in realtime, or fully decompressed on load.
-			ELoadingType LoadType;
-
-			if (SoundWave->IsStreaming())
-			{
-				LoadType = ELoadingType::Streaming;
-			}
-			else
-			{
-				LoadType = ShouldUseRealtimeDecompression(false, SoundGroup, SoundWave, CompressionDurationThreshold) ? ELoadingType::CompressedInMemory : ELoadingType::DecompressedInMemory;
-			}
-
+			ELoadingType LoadType = SoundWave->IsStreaming()? ELoadingType::Streaming : ELoadingType::CompressedInMemory;
+			
 			FString SoundGroupName;
 			switch (SoundWave->SoundGroup)
 			{
@@ -2245,7 +2186,7 @@ void FAudioDevice::OnTraceStarted(FTraceAuxiliary::EConnectionType TraceType, co
 			continue;
 		}
 
-		SendSoundStartedTraceMessage(*ActiveSound);
+		SendSoundIsAlivePingTraceMessage(*ActiveSound);
 	}
 
 	for (auto& [ActiveSound, VirtualLoop] : VirtualLoops)
@@ -3241,9 +3182,11 @@ void FAudioDevice::UpdateSoundClassProperties(float DeltaTime)
 	// Remove SoundMix modifications and propagate the properties down the hierarchy
 	ParseSoundClasses(DeltaTime);
 
-	for (decltype(SoundMixModifiers)::TIterator It(SoundMixModifiers); It; ++It)
+	TArray<TObjectPtr<USoundMix>, TInlineAllocator<32>> SoundMixesToClear;
+
+	for (TPair<TObjectPtr<USoundMix>, FSoundMixState>& SoundMix :SoundMixModifiers)
 	{
-		FSoundMixState* SoundMixState = &(It.Value());
+		FSoundMixState* SoundMixState = &SoundMix.Value;
 
 		// Initial delay before mix is applied
 		const double AudioTime = GetAudioClock();
@@ -3277,7 +3220,7 @@ void FAudioDevice::UpdateSoundClassProperties(float DeltaTime)
 			{
 				// Start fading EQ at same time
 				SoundMixState->CurrentState = ESoundMixState::FadingOut;
-				TryClearingEQSoundMix(It.Key());
+				TryClearingEQSoundMix(SoundMix.Key);
 			}
 		}
 		else
@@ -3287,12 +3230,17 @@ void FAudioDevice::UpdateSoundClassProperties(float DeltaTime)
 			SoundMixState->CurrentState = ESoundMixState::AwaitingRemoval;
 		}
 
-		ApplyClassAdjusters(It.Key(), SoundMixState->InterpValue, DeltaTime);
+		ApplyClassAdjusters(SoundMix.Key, SoundMixState->InterpValue, DeltaTime);
 
 		if (SoundMixState->CurrentState == ESoundMixState::AwaitingRemoval && SoundMixState->PassiveRefCount == 0)
 		{
-			ClearSoundMix(It.Key());
+			SoundMixesToClear.Add(SoundMix.Key);
 		}
+	}
+
+	for (USoundMix* SoundMix : SoundMixesToClear)
+	{
+		ClearSoundMix(SoundMix);
 	}
 }
 
@@ -3321,6 +3269,11 @@ void FAudioDevice::VirtualizeInactiveLoops()
 
 		// If already pending stop, don't attempt to virtualize
 		if (IsPendingStop(ActiveSound))
+		{
+			continue;
+		}
+
+		if (!ActiveSound->Sound)
 		{
 			continue;
 		}
@@ -3761,11 +3714,10 @@ void FAudioDevice::NotifySubsystemsVirtualizedSoundDeleting(FActiveSound& Active
 
 void FAudioDevice::NotifySubsystemsSetOwner(FActiveSound& ActiveSound, const UObject* Owner) const
 {
-	SubsystemCollection.ForEachSubsystem<IActiveSoundUpdateInterface>([&ActiveSound, Owner](IActiveSoundUpdateInterface* ActiveSoundUpdate)
-	{
-		ActiveSoundUpdate->NotifyActiveSoundOwner(ActiveSound, Owner);
-		return true;
-	});
+	// DEPRECATED in 5.7
+	// Calling SubsystemCollection.ForEachSubsystem here is not safe because
+	// it is on the Game Thread while all other calls are on the Audio Thread.
+	// There would be risk of concurrent calls, which will corrupt SubsystemCollection bIsIterating.
 }
 
 void FAudioDevice::SetBaseSoundMix(USoundMix* NewMix)
@@ -4080,10 +4032,14 @@ void FAudioDevice::ClearSoundMixModifiers()
 		return;
 	}
 
+	// Work on local data since ClearSoundMixModifier might modify SoundMixModifiers
+	TArray<TObjectPtr<USoundMix>, TInlineAllocator<32>> Keys;
+	SoundMixModifiers.GenerateKeyArray(Keys);
+
 	// Clear all sound mix modifiers
-	for (decltype(SoundMixModifiers)::TIterator It(SoundMixModifiers); It; ++It)
+	for (USoundMix* Key : Keys)
 	{
-		ClearSoundMixModifier(It.Key());
+		ClearSoundMixModifier(Key);
 	}
 }
 
@@ -4262,6 +4218,7 @@ int32 FAudioDevice::GetSortedActiveWaveInstances(TArray<FWaveInstance*>& WaveIns
 						UsedDeltaTime = 0.0f;
 					}
 
+					ActiveSound->CacheClosestListener();
 					ActiveSound->UpdateInterfaceParameters(Listeners);
 					ActiveSound->UpdateWaveInstances(WaveInstances, UsedDeltaTime);
 				}
@@ -4324,25 +4281,60 @@ int32 FAudioDevice::GetSortedActiveWaveInstances(TArray<FWaveInstance*>& WaveIns
 
 void FAudioDevice::UpdateActiveSoundPlaybackTime(bool bIsGameTicking)
 {
+#if UE_AUDIO_PROFILERTRACE_ENABLED
+	auto ShouldSendIsAliveTraceMessage = [](const FActiveSound& ActiveSound, const float DeltaTime) -> bool
+	{
+		if (ActiveSound.IsPlayingAudio())
+		{
+			// Send a ping to Audio Insights every second to confirm the sound is still playing.
+			// This is to ensure long duration sounds (such as ambiences) will still appear in snapshot files if their start action was before the snapshot start
+			return FMath::Floor(ActiveSound.PlaybackTimeUnscaled + DeltaTime) - FMath::Floor(ActiveSound.PlaybackTimeUnscaled) > 0.0f;
+		}
+
+		return false;
+	};
+#endif // UE_AUDIO_PROFILERTRACE_ENABLED
+
 	if (bIsGameTicking)
 	{
+		const float DeltaTime = GetDeviceDeltaTime();
+
 		for (FActiveSound* ActiveSound : ActiveSounds)
 		{
+#if UE_AUDIO_PROFILERTRACE_ENABLED
+			if (ShouldSendIsAliveTraceMessage(*ActiveSound, DeltaTime))
+			{
+				SendSoundIsAlivePingTraceMessage(*ActiveSound);
+			}
+#endif // UE_AUDIO_PROFILERTRACE_ENABLED
+
 			// Scale the playback time with the device delta time and the current "min pitch" of the sounds which would play on it.
-			const float DeltaTimePitchCorrected = GetDeviceDeltaTime() * ActiveSound->MinCurrentPitch;
+			const float DeltaTimePitchCorrected = DeltaTime * ActiveSound->MinCurrentPitch;
+
 			ActiveSound->PlaybackTime += DeltaTimePitchCorrected;
+			ActiveSound->PlaybackTimeUnscaled += DeltaTime;
 			ActiveSound->PlaybackTimeNonVirtualized += DeltaTimePitchCorrected;
 		}
 	}
 	else if (GIsEditor)
 	{
+		const float DeltaTime = GetDeviceDeltaTime();
+
 		for (FActiveSound* ActiveSound : ActiveSounds)
 		{
 			if (ActiveSound->bIsPreviewSound)
 			{
+#if UE_AUDIO_PROFILERTRACE_ENABLED
+				if (ShouldSendIsAliveTraceMessage(*ActiveSound, DeviceDeltaTime))
+				{
+					SendSoundIsAlivePingTraceMessage(*ActiveSound);
+				}
+#endif // UE_AUDIO_PROFILERTRACE_ENABLED
+
 				// Scale the playback time with the device delta time and the current "min pitch" of the sounds which would play on it.
-				const float DeltaTimePitchCorrected = GetDeviceDeltaTime() * ActiveSound->MinCurrentPitch;
+				const float DeltaTimePitchCorrected = DeltaTime * ActiveSound->MinCurrentPitch;
 				ActiveSound->PlaybackTime += DeltaTimePitchCorrected;
+				ActiveSound->PlaybackTimeUnscaled += DeltaTime;
 				ActiveSound->PlaybackTimeNonVirtualized += DeltaTimePitchCorrected;
 			}
 		}
@@ -5036,28 +5028,51 @@ void FAudioDevice::UpdateAudioEngineSubsystems()
 void FAudioDevice::SendSoundStartedTraceMessage(const FActiveSound& InActiveSound) const
 {
 	const bool bChannelEnabled = UE_TRACE_CHANNELEXPR_IS_ENABLED(AudioMixerChannel);
-	TObjectPtr<USoundBase> SoundBasePtr = InActiveSound.GetSound();
 
-	if (bChannelEnabled && SoundBasePtr)
+	if (bChannelEnabled)
 	{
-		TObjectPtr<UObject> SoundObjectPtr = FSoftObjectPath(InActiveSound.GetSound()->GetPathName()).ResolveObject();
+		const TObjectPtr<UObject> SoundObjectPtr = Audio::Trace::Util::GetSoundObjectPointer(InActiveSound);
 		if (SoundObjectPtr == nullptr)
 		{
 			return;
 		}
 
-		const FString SoundClassName = SoundObjectPtr->GetClass()->GetName();
-
-		const TObjectPtr<UClass> SoundSuperClass = SoundObjectPtr->GetClass()->GetSuperClass();
-		const FString SuperClassName = SoundSuperClass ? SoundSuperClass->GetName() : FString();
+		const FString OwnerActorLabel = Audio::Trace::Util::GetOwnerActorLabel(InActiveSound);
 
 		UE_TRACE_LOG(Audio, SoundStart, AudioMixerChannel)
 			<< SoundStart.DeviceId(InActiveSound.AudioDevice->DeviceID)
 			<< SoundStart.Timestamp(FPlatformTime::Cycles64())
 			<< SoundStart.PlayOrder(InActiveSound.PlayOrder)
-			<< SoundStart.Name(*SoundObjectPtr->GetPathName())
-			<< SoundStart.SoundClassName(*SoundClassName)
-			<< SoundStart.SoundSuperClassName(*SuperClassName);
+			<< SoundStart.AssetPath(*SoundObjectPtr->GetPathName())
+			<< SoundStart.EventLogName(*Audio::Trace::EventLog::ID::SoundStart)
+			<< SoundStart.SoundClassName(*Audio::Trace::Util::GetSoundBaseAssetName(SoundObjectPtr->GetClass()))
+			<< SoundStart.ActorLabel(*Audio::Trace::Util::GetOwnerActorLabel(InActiveSound))
+			<< SoundStart.ActorIconName(*Audio::Trace::Util::GetOwnerActorIconName(InActiveSound).ToString());
+	}
+}
+
+void FAudioDevice::SendSoundIsAlivePingTraceMessage(const FActiveSound& InActiveSound) const
+{
+	const bool bChannelEnabled = UE_TRACE_CHANNELEXPR_IS_ENABLED(AudioMixerChannel);
+
+	if (bChannelEnabled)
+	{
+		const TObjectPtr<UObject> SoundObjectPtr = Audio::Trace::Util::GetSoundObjectPointer(InActiveSound);
+		if (SoundObjectPtr == nullptr)
+		{
+			return;
+		}
+
+		const FString SoundBaseAssetName = Audio::Trace::Util::GetSoundBaseAssetName(SoundObjectPtr->GetClass());
+		const FString OwnerActorLabel = Audio::Trace::Util::GetOwnerActorLabel(InActiveSound);
+
+		UE_TRACE_LOG(Audio, SoundIsAlivePing, AudioMixerChannel)
+			<< SoundIsAlivePing.DeviceId(InActiveSound.AudioDevice->DeviceID)
+			<< SoundIsAlivePing.Timestamp(FPlatformTime::Cycles64())
+			<< SoundIsAlivePing.PlayOrder(InActiveSound.PlayOrder)
+			<< SoundIsAlivePing.AssetPath(*SoundObjectPtr->GetPathName())
+			<< SoundIsAlivePing.SoundClassName(*SoundBaseAssetName)
+			<< SoundIsAlivePing.ActorLabel(*OwnerActorLabel);
 	}
 }
 #endif // UE_AUDIO_PROFILERTRACE_ENABLED
@@ -5138,6 +5153,10 @@ void FAudioDevice::StopAllSounds(bool bShouldStopUISounds)
 		return;
 	}
 
+#if UE_AUDIO_PROFILERTRACE_ENABLED
+	Audio::Trace::EventLog::SendEvent(DeviceID, Audio::Trace::EventLog::ID::StopAllRequested);
+#endif // UE_AUDIO_PROFILERTRACE_ENABLED
+
 	for (int32 SoundIndex=ActiveSounds.Num() - 1; SoundIndex >= 0; --SoundIndex)
 	{
 		FActiveSound* ActiveSound = ActiveSounds[SoundIndex];
@@ -5198,25 +5217,62 @@ void FAudioDevice::NotifyPluginListenersWorldChanged(UWorld* World)
 	}
 }
 
-void FAudioDevice::AddNewActiveSound(const FActiveSound& ActiveSound, const TArray<FAudioParameter>* InDefaultParams)
+void FAudioDevice::AddNewActiveSound(const FActiveSound& ActiveSound, const TArray<FAudioParameter>* InDefaultParams, const FString* EventLogID)
 {
 	TArray<FAudioParameter> Params;
 	if (InDefaultParams)
 	{
 		Params.Append(*InDefaultParams);
 	}
+	//Previously the copy was done in AddNewActiveSoundInternal when creating the Lamba function. 
+	TSharedRef<FActiveSound> NewUniqueActiveSound = MakeShared<FActiveSound>(ActiveSound);
 
-	AddNewActiveSound(ActiveSound, MoveTemp(Params));
+	AddNewActiveSound(NewUniqueActiveSound, MoveTemp(Params), EventLogID);
+}
+
+void FAudioDevice::AddNewActiveSound(TSharedRef<FActiveSound> ActiveSound, TArray<FAudioParameter>&& InDefaultParams, const FString* EventLogID)
+{
+#if UE_AUDIO_PROFILERTRACE_ENABLED
+	if (EventLogID)
+	{
+		Audio::Trace::EventLog::SendActiveSoundEvent(ActiveSound.Get(), *EventLogID);
+	}
+#endif // UE_AUDIO_PROFILERTRACE_ENABLED
+
+	if (USoundBase* Sound = ActiveSound.Get().GetSound())
+	{
+		Sound->InitResources();
+	}
+	AddNewActiveSoundInternal(ActiveSound, MoveTemp(InDefaultParams));
+
 }
 
 void FAudioDevice::AddNewActiveSound(const FActiveSound& NewActiveSound, TArray<FAudioParameter>&& InDefaultParams)
 {
-	if (USoundBase* Sound = NewActiveSound.GetSound())
+	//Previously the copy was done in AddNewActiveSoundInternal when creating the Lamba function. 
+	TSharedRef<FActiveSound> NewUniqueActiveSound = MakeShared<FActiveSound>(NewActiveSound);
+
+	AddNewActiveSound(NewUniqueActiveSound, MoveTemp(InDefaultParams));
+}
+
+void FAudioDevice::AddNewActiveSoundInternal(TSharedRef<FActiveSound> NewActiveSound, TArray<FAudioParameter>&& InDefaultParams, FAudioVirtualLoop* InVirtualLoopToRetrigger)
+{
+	if (!IsInAudioThread())
 	{
-		Sound->InitResources();
+		DECLARE_CYCLE_STAT(TEXT("FAudioThreadTask.AddNewActiveSound"), STAT_AudioAddNewActiveSound, STATGROUP_AudioThreadCommands);
+
+		checkf(nullptr == InVirtualLoopToRetrigger, TEXT("Virtual loops can only be retrigger from the audio thread"));
+
+		FAudioThread::RunCommandOnAudioThread([AudioDevice = this, NewActiveSound = MoveTemp(NewActiveSound), DefaultParams = MoveTemp(InDefaultParams)]() mutable
+			{
+				AudioDevice->AddNewActiveSoundInternal(NewActiveSound, MoveTemp(DefaultParams));
+			}, GET_STATID(STAT_AudioAddNewActiveSound));
+
+		return;
 	}
 
-	AddNewActiveSoundInternal(NewActiveSound, MoveTemp(InDefaultParams));
+	AddNewActiveSoundInternal(NewActiveSound.Get(), MoveTemp(InDefaultParams), InVirtualLoopToRetrigger);
+
 }
 
 void FAudioDevice::AddNewActiveSoundInternal(const FActiveSound& InNewActiveSound, TArray<FAudioParameter>&& InDefaultParams, FAudioVirtualLoop* InVirtualLoopToRetrigger)
@@ -5242,6 +5298,11 @@ void FAudioDevice::AddNewActiveSoundInternal(const FActiveSound& InNewActiveSoun
 	if (Sound == nullptr || !Sound->IsPlayable())
 	{
 		ReportSoundFailedToStart(InNewActiveSound.AudioComponentID, InVirtualLoopToRetrigger);
+
+#if UE_AUDIO_PROFILERTRACE_ENABLED
+		Audio::Trace::EventLog::SendActiveSoundEvent(InNewActiveSound, Audio::Trace::EventLog::ID::PlayFailedNotPlayable);
+#endif // UE_AUDIO_PROFILERTRACE_ENABLED
+
 		return;
 	}
 
@@ -5254,6 +5315,11 @@ void FAudioDevice::AddNewActiveSoundInternal(const FActiveSound& InNewActiveSoun
 			UE_LOG(LogAudio, Log, TEXT("New ActiveSound not created for out of range Sound %s"), *InNewActiveSound.Sound->GetName());
 
 			ReportSoundFailedToStart(InNewActiveSound.AudioComponentID, InVirtualLoopToRetrigger);
+
+#if UE_AUDIO_PROFILERTRACE_ENABLED
+			Audio::Trace::EventLog::SendActiveSoundEvent(InNewActiveSound, Audio::Trace::EventLog::ID::PlayFailedOutOfRange);
+#endif // UE_AUDIO_PROFILERTRACE_ENABLED
+
 			return;
 		}
 	}
@@ -5272,6 +5338,11 @@ void FAudioDevice::AddNewActiveSoundInternal(const FActiveSound& InNewActiveSoun
 			if (!SoundName.Contains(DebugSound))
 			{
 				ReportSoundFailedToStart(InNewActiveSound.AudioComponentID, InVirtualLoopToRetrigger);
+
+#if UE_AUDIO_PROFILERTRACE_ENABLED
+				Audio::Trace::EventLog::SendActiveSoundEvent(InNewActiveSound, Audio::Trace::EventLog::ID::PlayFailedDebugFiltered);
+#endif // UE_AUDIO_PROFILERTRACE_ENABLED
+
 				return;
 			}
 		}
@@ -5320,6 +5391,10 @@ void FAudioDevice::AddNewActiveSoundInternal(const FActiveSound& InNewActiveSoun
 			else
 			{
 				ReportSoundFailedToStart(InNewActiveSound.GetAudioComponentID(), InVirtualLoopToRetrigger);
+
+#if UE_AUDIO_PROFILERTRACE_ENABLED
+				Audio::Trace::EventLog::SendActiveSoundEvent(InNewActiveSound, Audio::Trace::EventLog::ID::PlayFailedConcurrency);
+#endif // UE_AUDIO_PROFILERTRACE_ENABLED
 			}
 		}
 		return;
@@ -5376,13 +5451,17 @@ void FAudioDevice::AddNewActiveSoundInternal(const FActiveSound& InNewActiveSoun
 		FActiveSound& VirtualActiveSound = InVirtualLoopToRetrigger->GetActiveSound();
 		AddSoundToStop(&VirtualActiveSound);
 
+#if UE_AUDIO_PROFILERTRACE_ENABLED
+		Audio::Trace::EventLog::SendActiveSoundEvent(VirtualActiveSound, Audio::Trace::EventLog::ID::SoundRealized);
+#endif // UE_AUDIO_PROFILERTRACE_ENABLED
+
 		// Clear must be called after AddSoundToStop to ensure AudioComponent is properly removed from AudioComponentIDToActiveSoundMap
 		VirtualActiveSound.ClearAudioComponent();
 
 		// Attempt to seek the ActiveSound based on virtualization time
 		if (ActiveSound->GetVirtualizationMode() == EVirtualizationMode::SeekRestart)
 		{
-			ActiveSound->RequestedStartTime = ActiveSound->PlaybackTime;
+			ActiveSound->SeekRestartTimes = InVirtualLoopToRetrigger->GetEffectivePlaybackTimes();
 		}
 	}
 
@@ -5549,6 +5628,10 @@ void FAudioDevice::AddVirtualLoop(const FAudioVirtualLoop& InVirtualLoop)
 #endif // !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
 
 	VirtualLoops.Add(&ActiveSound, MoveTemp(VirtualLoop));
+
+#if UE_AUDIO_PROFILERTRACE_ENABLED
+	Audio::Trace::EventLog::SendActiveSoundEvent(ActiveSound, Audio::Trace::EventLog::ID::SoundVirtualized);
+#endif // UE_AUDIO_PROFILERTRACE_ENABLED
 
 	NotifySubsystemsVirtualizedSoundCreated(ActiveSound);
 }
@@ -5773,16 +5856,16 @@ bool FAudioDevice::IsPendingStop(FActiveSound* ActiveSound)
 	return PendingSoundsToStop.Contains(ActiveSound) || PendingSoundsToDelete.Contains(ActiveSound);
 }
 
-void FAudioDevice::StopActiveSound(const uint64 AudioComponentID)
+void FAudioDevice::StopActiveSound(const uint64 AudioComponentID, const FString* EventLogID)
 {
 	if (!IsInAudioThread())
 	{
 		DECLARE_CYCLE_STAT(TEXT("FAudioThreadTask.StopActiveSound"), STAT_AudioStopActiveSound, STATGROUP_AudioThreadCommands);
 
 		FAudioDevice* AudioDevice = this;
-		FAudioThread::RunCommandOnAudioThread([AudioDevice, AudioComponentID]()
+		FAudioThread::RunCommandOnAudioThread([AudioDevice, AudioComponentID, EventLogID]()
 		{
-			AudioDevice->StopActiveSound(AudioComponentID);
+			AudioDevice->StopActiveSound(AudioComponentID, EventLogID);
 		}, GET_STATID(STAT_AudioStopActiveSound));
 
 		return;
@@ -5790,7 +5873,7 @@ void FAudioDevice::StopActiveSound(const uint64 AudioComponentID)
 
 	const Audio::FDeviceId AudioDeviceID = DeviceID;
 
-	SendCommandToActiveSounds(AudioComponentID, [AudioDeviceID](FActiveSound& ActiveSound)
+	SendCommandToActiveSounds(AudioComponentID, [AudioDeviceID, EventLogID](FActiveSound& ActiveSound)
 	{
 		FAudioDeviceManager* AudioDeviceManager = GEngine->GetAudioDeviceManager();
 			
@@ -5799,15 +5882,30 @@ void FAudioDevice::StopActiveSound(const uint64 AudioComponentID)
 			FAudioDeviceHandle AudioDevice = AudioDeviceManager->GetAudioDevice(AudioDeviceID);
 			if (AudioDevice.IsValid())
 			{
+#if UE_AUDIO_PROFILERTRACE_ENABLED
+				if (EventLogID)
+				{
+					Audio::Trace::EventLog::SendActiveSoundEvent(ActiveSound, *EventLogID);
+				}
+#endif // UE_AUDIO_PROFILERTRACE_ENABLED
+
 				AudioDevice->AddSoundToStop(&ActiveSound);
 			}
 		}
 	});
 }
 
-void FAudioDevice::StopActiveSound(FActiveSound* ActiveSound)
+void FAudioDevice::StopActiveSound(FActiveSound* ActiveSound, const FString* EventLogID)
 {
 	check(IsInAudioThread());
+
+#if UE_AUDIO_PROFILERTRACE_ENABLED
+	if (ActiveSound && EventLogID)
+	{
+		Audio::Trace::EventLog::SendActiveSoundEvent(*ActiveSound, *EventLogID);
+	}
+#endif // UE_AUDIO_PROFILERTRACE_ENABLED
+
 	AddSoundToStop(ActiveSound);
 }
 
@@ -5815,9 +5913,27 @@ void FAudioDevice::PauseActiveSound(const uint64 AudioComponentID, const bool bI
 {
 	check(IsInAudioThread());
 	
-	SendCommandToActiveSounds(AudioComponentID, [bInIsPaused](FActiveSound& ActiveSound)
+	const Audio::FDeviceId AudioDeviceID = DeviceID;
+
+	SendCommandToActiveSounds(AudioComponentID, [bInIsPaused, AudioDeviceID](FActiveSound& ActiveSound)
 	{
 		ActiveSound.bIsPaused = bInIsPaused;
+
+#if UE_AUDIO_PROFILERTRACE_ENABLED
+		if (GEngine)
+		{
+			FAudioDeviceManager* AudioDeviceManager = GEngine->GetAudioDeviceManager();
+
+			if (AudioDeviceManager)
+			{
+				FAudioDeviceHandle AudioDevice = AudioDeviceManager->GetAudioDevice(AudioDeviceID);
+				if (AudioDevice.IsValid())
+				{
+					Audio::Trace::EventLog::SendActiveSoundEvent(ActiveSound, bInIsPaused ? Audio::Trace::EventLog::ID::PauseSoundRequested : Audio::Trace::EventLog::ID::ResumeSoundRequested);
+				}
+			}
+		}
+#endif // UE_AUDIO_PROFILERTRACE_ENABLED
 	});
 }
 
@@ -5914,10 +6030,19 @@ void FAudioDevice::RemoveActiveSound(FActiveSound* ActiveSound)
 	const bool bChannelEnabled = UE_TRACE_CHANNELEXPR_IS_ENABLED(AudioMixerChannel);
 	if (bChannelEnabled)
 	{
-		UE_TRACE_LOG(Audio, SoundStop, AudioMixerChannel)
-			<< SoundStop.DeviceId(ActiveSound->AudioDevice->DeviceID)
-			<< SoundStop.Timestamp(FPlatformTime::Cycles64())
-			<< SoundStop.PlayOrder(ActiveSound->PlayOrder);
+		const TObjectPtr<UObject> SoundObjectPtr = Audio::Trace::Util::GetSoundObjectPointer(*ActiveSound);
+		if (SoundObjectPtr)
+		{
+			UE_TRACE_LOG(Audio, SoundStop, AudioMixerChannel)
+				<< SoundStop.DeviceId(ActiveSound->AudioDevice->DeviceID)
+				<< SoundStop.Timestamp(FPlatformTime::Cycles64())
+				<< SoundStop.PlayOrder(ActiveSound->PlayOrder)
+				<< SoundStop.AssetPath(*SoundObjectPtr->GetPathName())
+				<< SoundStop.EventLogName(*Audio::Trace::EventLog::ID::SoundStop)
+				<< SoundStop.SoundClassName(*Audio::Trace::Util::GetSoundBaseAssetName(SoundObjectPtr->GetClass()))
+				<< SoundStop.ActorLabel(*Audio::Trace::Util::GetOwnerActorLabel(*ActiveSound))
+				<< SoundStop.ActorIconName(*Audio::Trace::Util::GetOwnerActorIconName(*ActiveSound).ToString());
+		}
 	}
 #endif // UE_AUDIO_PROFILERTRACE_ENABLED
 
@@ -5954,27 +6079,6 @@ bool FAudioDevice::LocationIsAudible(const FVector& Location, const float MaxDis
 	return false;
 }
 
-bool FAudioDevice::LocationIsAudible(const FVector& Location, const FTransform& ListenerTransform, const float MaxDistance) const
-{
-	// This function is deprecated as it assumes listener 0.  
-	// To check if a location is audible by any listener, use FAudioDevice::LocationIsAudible that takes a location and max distance.
-	// To check if a location is audible by a specific listener, use FAudioDevice::LocationIsAudible that additionally takes a listener index. 
-	if (MaxDistance >= MaxWorldDistanceCVar)
-	{
-		return true;
-	}
-
-	FVector ListenerTranslation;
-	const bool bAllowOverride = true;
-	if (!GetListenerPosition(0, ListenerTranslation, bAllowOverride))
-	{
-		return false;
-	}
-
-	const float MaxDistanceSquared = MaxDistance * MaxDistance;
-	return (ListenerTranslation - Location).SizeSquared() < MaxDistanceSquared;
-}
-
 bool FAudioDevice::LocationIsAudible(const FVector& Location, int32 ListenerIndex, float MaxDistance) const
 {
 	if (MaxDistance >= MaxWorldDistanceCVar)
@@ -6002,13 +6106,6 @@ float FAudioDevice::GetDistanceToNearestListener(const FVector& Location) const
 	}
 
 	return MaxWorldDistanceCVar;
-}
-
-float FAudioDevice::GetSquaredDistanceToListener(const FVector& Location, const FTransform& ListenerTransform) const
-{
-	// This function is deprecated as it does not take into account listener attenuation override position
-	FVector ListenerTranslation = ListenerTransform.GetTranslation();
-	return (ListenerTranslation - Location).SizeSquared();
 }
 
 bool FAudioDevice::GetDistanceSquaredToListener(const FVector& Location, int32 ListenerIndex, float& OutSqDistance) const
@@ -6570,7 +6667,7 @@ UAudioComponent* FAudioDevice::CreateComponent(USoundBase* Sound, const FCreateC
 	return AudioComponent;
 }
 
-void FAudioDevice::PlaySoundAtLocation(USoundBase* Sound, UWorld* World, float VolumeMultiplier, float PitchMultiplier, float StartTime, const FVector& Location, const FRotator& Rotation, USoundAttenuation* AttenuationSettings, USoundConcurrency* Concurrency, const TArray<FAudioParameter>* Params, const AActor* OwningActor)
+void FAudioDevice::PlaySoundAtLocation(USoundBase* Sound, UWorld* World, float VolumeMultiplier, float PitchMultiplier, float StartTime, const FVector& Location, const FRotator& Rotation, USoundAttenuation* AttenuationSettings, USoundConcurrency* Concurrency, TArray<FAudioParameter>&& Params, const AActor* OwningActor)
 {
 	check(IsInGameThread());
 
@@ -6594,8 +6691,8 @@ void FAudioDevice::PlaySoundAtLocation(USoundBase* Sound, UWorld* World, float V
 	if (Sound->IsLooping() || Sound->IsPlayWhenSilent() || SoundIsAudible(Sound, World, Location, AttenuationSettingsToApply, MaxDistance, FocusFactor))
 	{
 		const bool bIsInGameWorld = World->IsGameWorld();
-
-		FActiveSound NewActiveSound;
+		TSharedRef<FActiveSound> NewSharedActiveSound = MakeShared<FActiveSound>();
+		FActiveSound& NewActiveSound = NewSharedActiveSound.Get();
 		NewActiveSound.SetWorld(World);
 		NewActiveSound.SetSound(Sound);
 		NewActiveSound.SetVolume(VolumeMultiplier);
@@ -6627,18 +6724,34 @@ void FAudioDevice::PlaySoundAtLocation(USoundBase* Sound, UWorld* World, float V
 		NewActiveSound.Priority = Sound->Priority;
 
 		NewActiveSound.SetOwner(OwningActor);
-		if (!DisableOwnerNotify)
-		{
-			NotifySubsystemsSetOwner(NewActiveSound, OwningActor);
-		}
 
-		AddNewActiveSound(NewActiveSound, Params);
+#if UE_AUDIO_PROFILERTRACE_ENABLED
+		const FString* EventLogID = &Audio::Trace::EventLog::ID::PlayRequestSoundAtLocation;
+#else
+		const FString* EventLogID = nullptr;
+#endif // UE_AUDIO_PROFILERTRACE_ENABLED
+
+		AddNewActiveSound(MoveTemp(NewSharedActiveSound), MoveTemp(Params), EventLogID);
 	}
 	else
 	{
 		// Don't play a sound for short sounds that start out of range of any listener
 		UE_LOG(LogAudio, Log, TEXT("Sound not played for out of range Sound %s"), *Sound->GetName());
 	}
+}
+
+
+void FAudioDevice::PlaySoundAtLocation(USoundBase* Sound, UWorld* World, float VolumeMultiplier, float PitchMultiplier, float StartTime, const FVector& Location, const FRotator& Rotation, USoundAttenuation* AttenuationSettings, USoundConcurrency* Concurrency, const TArray<FAudioParameter>* Params, const AActor* OwningActor)
+{
+	check(IsInGameThread());
+
+	TArray<FAudioParameter> ParamsCopy;
+	if (Params)
+	{
+		ParamsCopy.Append(*Params);
+	}
+
+	PlaySoundAtLocation(Sound, World, VolumeMultiplier, PitchMultiplier, StartTime, Location, Rotation, AttenuationSettings, Concurrency, MoveTemp(ParamsCopy), OwningActor);
 }
 
 void FAudioDevice::Flush(UWorld* WorldToFlush, bool bClearActivatedReverb)
@@ -6678,6 +6791,10 @@ void FAudioDevice::Flush(UWorld* WorldToFlush, bool bClearActivatedReverb)
 	{
 		FadeOut();
 	}
+
+#if UE_AUDIO_PROFILERTRACE_ENABLED
+	Audio::Trace::EventLog::SendEvent(DeviceID, Audio::Trace::EventLog::ID::FlushAudioDeviceRequested);
+#endif // UE_AUDIO_PROFILERTRACE_ENABLED
 
 	// Stop all audio components attached to the scene
 	bool bFoundIgnoredComponent = false;
@@ -6833,9 +6950,6 @@ void FAudioDevice::Precache(USoundWave* SoundWave, bool bSynchronous, bool bTrac
 
 			return;
 		}
-
-
-		
 	}
 
 	// calculate the decompression type
@@ -6864,10 +6978,7 @@ void FAudioDevice::Precache(USoundWave* SoundWave, bool bSynchronous, bool bTrac
 		{
 			UE_LOG(LogAudio, Warning, TEXT("Sound Wave reported a duration of zero. This will likely result in incorrect decoding."));
 		}
-
-
-		float CompressedDurationThreshold = GetCompressionDurationThreshold(SoundGroup);
-
+		
 		static FName NAME_OGG(TEXT("OGG"));
 		SoundWave->bDecompressedFromOgg = SoundWave->GetRuntimeFormat() == NAME_OGG;
 		bool bDecompressToPCM = false;
@@ -6878,7 +6989,7 @@ void FAudioDevice::Precache(USoundWave* SoundWave, bool bSynchronous, bool bTrac
 			SoundWave->DecompressionType = DTYPE_Streaming;
 			SoundWave->bCanProcessAsync = false;
 		}
-		else if (ShouldUseRealtimeDecompression(bForceFullDecompression, SoundGroup, SoundWave, CompressedDurationThreshold)) 
+		else if (!bForceFullDecompression) 
 		{
 			// Store as compressed data and decompress in realtime
 			SoundWave->DecompressionType = DTYPE_RealTime;
@@ -6939,7 +7050,8 @@ void FAudioDevice::Precache(USoundWave* SoundWave, bool bSynchronous, bool bTrac
 float FAudioDevice::GetCompressionDurationThreshold(const FSoundGroup &SoundGroup)
 {
 	// Check to see if the compression duration threshold is overridden via CVar:
-	float CompressedDurationThreshold = DecompressionThresholdCvar;
+	float CompressedDurationThreshold = 0.f; // related cvar has been removed
+	
 	// If not, check to see if there is an override for the compression duration on this platform in the project settings:
 	if (CompressedDurationThreshold <= 0.0f)
 	{
@@ -6955,13 +7067,10 @@ float FAudioDevice::GetCompressionDurationThreshold(const FSoundGroup &SoundGrou
 	return CompressedDurationThreshold;
 }
 
+// (deprecated)
 bool FAudioDevice::ShouldUseRealtimeDecompression(bool bForceFullDecompression, const FSoundGroup &SoundGroup, USoundWave* SoundWave, float CompressedDurationThreshold) const
 {
-	return !bForceFullDecompression &&
-		SupportsRealtimeDecompression() &&
-		((bDisableAudioCaching || DisablePCMAudioCaching()) ||
-		(!SoundGroup.bAlwaysDecompressOnLoad &&
-			(ForceRealtimeDecompressionCvar || SoundWave->Duration > CompressedDurationThreshold || (RealtimeDecompressZeroDurationSoundsCvar && SoundWave->Duration <= 0.0f))));
+	return !bForceFullDecompression;
 }
 
 // deprecated
@@ -7145,6 +7254,11 @@ void FAudioDevice::StopSoundsUsingResource(USoundWave* SoundWave, TArray<UAudioC
 						StoppedComponents->Add(AudioComponent);
 					}
 				}
+
+#if UE_AUDIO_PROFILERTRACE_ENABLED
+				Audio::Trace::EventLog::SendActiveSoundEvent(*ActiveSound, Audio::Trace::EventLog::ID::StopRequestSoundsUsingResource);
+#endif // UE_AUDIO_PROFILERTRACE_ENABLED
+
 				AddSoundToStop(ActiveSound);
 				bStoppedSounds = true;
 				break;

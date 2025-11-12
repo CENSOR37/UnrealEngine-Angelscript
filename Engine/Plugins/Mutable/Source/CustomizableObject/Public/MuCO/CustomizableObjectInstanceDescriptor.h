@@ -10,20 +10,21 @@
 
 #define UE_API CUSTOMIZABLEOBJECT_API
 
-class UTexture2D;
+class UTexture;
 enum class ECustomizableObjectProjectorType : uint8;
 
 class FArchive;
 class UCustomizableInstancePrivate;
 class UCustomizableObject;
 class UCustomizableObjectInstance;
+class UMaterialInterface;
 class FDescriptorHash;
 class FMutableUpdateCandidate;
 struct FCustomizableObjectComponentIndex;
 
 typedef TMap<const UCustomizableObjectInstance*, FMutableUpdateCandidate> FMutableInstanceUpdateMap;
 
-namespace mu
+namespace UE::Mutable::Private
 {
 	class FParameters;
 	
@@ -82,22 +83,6 @@ struct FCustomizableObjectInstanceDescriptor
 	// ------------------------------------------------------------
 	// FParameters
 	// ------------------------------------------------------------
-
-	UE_API const TArray<FCustomizableObjectBoolParameterValue>& GetBoolParameters() const;
-	
-	UE_API const TArray<FCustomizableObjectIntParameterValue>& GetIntParameters() const;
-
-	UE_API const TArray<FCustomizableObjectFloatParameterValue>& GetFloatParameters() const;
-	
-	UE_API const TArray<FCustomizableObjectAssetParameterValue>& GetTextureParameters() const;
-
-	UE_API const TArray<FCustomizableObjectAssetParameterValue>& GetMeshParameters() const;
-
-	UE_API const TArray<FCustomizableObjectVectorParameterValue>& GetVectorParameters() const;
-
-	UE_API const TArray<FCustomizableObjectProjectorParameterValue>& GetProjectorParameters() const;
-	
-	UE_API const TArray<FCustomizableObjectTransformParameterValue>& GetTransformParameters() const;
 	
 	/** Return true if there are any parameters. */
 	UE_API bool HasAnyParameters() const;
@@ -118,10 +103,22 @@ struct FCustomizableObjectInstanceDescriptor
 	UE_API void SetFloatParameterSelectedOption(const FString& FloatParamName, float FloatValue, int32 RangeIndex = -1);
 
 	/** Gets the value of a texture parameter with name "TextureParamName". */
-	UE_API FName GetTextureParameterSelectedOption(const FString& TextureParamName, int32 RangeIndex) const;
+	UE_API UTexture* GetTextureParameterSelectedOption(const FString& TextureParamName, int32 RangeIndex) const;
 
 	/** Sets the texture value "TextureValue" of a texture parameter with index "TextureParamIndex". */
-	UE_API void SetTextureParameterSelectedOption(const FString& TextureParamName, const FString& TextureValue, int32 RangeIndex);
+	UE_API void SetTextureParameterSelectedOption(const FString& TextureParamName, UTexture* TextureValue, int32 RangeIndex);
+	
+	/** Gets the value of a Skeletal Mesh parameter with name "SkeletalMeshParamName". */
+	UE_API USkeletalMesh* GetSkeletalMeshParameterSelectedOption(const FString& SkeletalMeshParamName, int32 RangeIndex = -1) const;
+
+	/** Sets the skeletalMesh value "SkeletalMeshValue" of a skeletalMesh parameter with index "SkeletalMeshParamIndex". */
+	UE_API void SetSkeletalMeshParameterSelectedOption(const FString& SkeletalMeshParamName, USkeletalMesh* SkeletalMeshValue, int32 RangeIndex = -1);
+
+	/** Gets the value of a Material parameter with name "MaterialMeshParamName". */
+	UE_API UMaterialInterface* GetMaterialParameterSelectedOption(const FString& MaterialMeshParamName, int32 RangeIndex = -1) const;
+
+	/** Sets the material value "MaterialParamName" of a Material parameter with index "MaterialMeshParamName". */
+	UE_API void SetMaterialParameterSelectedOption(const FString& MaterialParamName, UMaterialInterface* MaterialValue, int32 RangeIndex = -1);
 	
 	/** Gets the value of a color parameter with name "ColorParamName". */
 	UE_API FLinearColor GetColorParameterSelectedOption(const FString& ColorParamName) const;
@@ -299,7 +296,7 @@ struct FCustomizableObjectInstanceDescriptor
 	UE_API void UpdateLayer(const FName& ParamName, int32 Index, const FMultilayerProjectorLayer& Layer);
 
 	/** Return a Mutable Core object containing all parameters. */
-	UE_API TSharedPtr<mu::FParameters> GetParameters() const;
+	UE_API TSharedPtr<UE::Mutable::Private::FParameters> GetParameters() const;
 
 	UE_API FString ToString() const;
 	
@@ -314,13 +311,16 @@ struct FCustomizableObjectInstanceDescriptor
 	
 	UPROPERTY()
 	TArray<FCustomizableObjectFloatParameterValue> FloatParameters;
+	
+	UPROPERTY()
+	TArray<FCustomizableObjectTextureParameterValue> TextureParameters;
 
 	UPROPERTY()
-	TArray<FCustomizableObjectAssetParameterValue> TextureParameters;
+	TArray<FCustomizableObjectSkeletalMeshParameterValue> SkeletalMeshParameters;
 
 	UPROPERTY()
-	TArray<FCustomizableObjectAssetParameterValue> MeshParameters;
-
+	TArray<FCustomizableObjectMaterialParameterValue> MaterialParameters;
+	
 	UPROPERTY()
 	TArray<FCustomizableObjectVectorParameterValue> VectorParameters;
 	
@@ -336,6 +336,8 @@ struct FCustomizableObjectInstanceDescriptor
 	
 	/** If this is set to true, when updating the instance an additional step will be performed to calculate the list of instance parameters that are relevant for the current parameter values. */
 	bool bBuildParameterRelevancy = false;
+
+	bool bStreamingEnabled = false;
 
 	/** These are the LODs Mutable can generate based on user input and quality settings, they MUST NOT be used in an update (Mutable thread). */
 	TMap<FName, uint8> MinLOD;

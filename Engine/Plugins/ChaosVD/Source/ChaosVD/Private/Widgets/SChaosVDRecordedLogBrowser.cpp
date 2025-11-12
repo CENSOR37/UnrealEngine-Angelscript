@@ -14,6 +14,8 @@
 #include "TraceServices/Model/AnalysisSession.h"
 #include "TraceServices/Model/Log.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(SChaosVDRecordedLogBrowser)
+
 #define LOCTEXT_NAMESPACE "ChaosVisualDebugger"
 
 const FName SChaosVDRecordedLogBrowser::ToolBarName = FName(TEXT("ChaosVD.RecordedLogBrowser.ToolBar"));
@@ -436,6 +438,11 @@ void SChaosVDRecordedLogBrowser::HandleItemSelected(const TSharedPtr<FChaosVDLog
 
 void SChaosVDRecordedLogBrowser::HandleItemFocused(const TSharedPtr<FChaosVDLogViewListItem>& InLogViewListItem)
 {
+	if (!InLogViewListItem)
+	{
+		return;
+	}
+
 	TSharedPtr<FChaosVDCachedLogItemEntry> LogEntryPtr = InLogViewListItem->ItemWeakPtr.Pin();
 
 	if (!LogEntryPtr)

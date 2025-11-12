@@ -163,7 +163,7 @@ public:
 	/**
 	* Appends a 3D box to the Target Mesh.
 	*/
-	UFUNCTION(BlueprintCallable, Category = "GeometryScript|Primitives", meta=(ScriptMethod))
+	UFUNCTION(BlueprintCallable, Category = "GeometryScript|Primitives", meta=(ScriptMethod, HidePin = "Debug"))
 	static UE_API UPARAM(DisplayName = "Target Mesh") UDynamicMesh* 
 	AppendBox( 
 		UDynamicMesh* TargetMesh, 
@@ -182,7 +182,7 @@ public:
 	 * Appends a 3D box to the Target Mesh
 	 * Also creates matching simple collision
 	 */
-	UFUNCTION(BlueprintCallable, Category = "GeometryScript|Primitives", meta = (ScriptMethod))
+	UFUNCTION(BlueprintCallable, Category = "GeometryScript|Primitives", meta = (ScriptMethod, HidePin = "Debug"))
 	static UE_API UPARAM(DisplayName = "Target Mesh") UDynamicMesh*
 	AppendBoxWithCollision(
 		UDynamicMesh* TargetMesh,
@@ -201,7 +201,7 @@ public:
 	/**
 	 * Appends a 3D box to the Target Mesh with dimensions and origin taken from the input Box
 	 */
-	UFUNCTION(BlueprintCallable, Category = "GeometryScript|Primitives", meta=(ScriptMethod))
+	UFUNCTION(BlueprintCallable, Category = "GeometryScript|Primitives", meta=(ScriptMethod, HidePin = "Debug"))
 	static UE_API UPARAM(DisplayName = "Target Mesh") UDynamicMesh* 
 	AppendBoundingBox( 
 		UDynamicMesh* TargetMesh, 
@@ -214,10 +214,42 @@ public:
 		UGeometryScriptDebug* Debug = nullptr);
 
 	/**
+	 * Appends a 3D oriented box to the Target Mesh
+	 */
+	UFUNCTION(BlueprintCallable, Category = "GeometryScript|Primitives", meta = (ScriptMethod, HidePin = "Debug"))
+	static UE_API UPARAM(DisplayName = "Target Mesh") UDynamicMesh*
+	AppendOrientedBox(
+		UDynamicMesh* TargetMesh,
+		FGeometryScriptPrimitiveOptions PrimitiveOptions,
+		FTransform Transform,
+		FOrientedBox Box,
+		int32 StepsX = 0,
+		int32 StepsY = 0,
+		int32 StepsZ = 0,
+		UGeometryScriptDebug* Debug = nullptr);
+
+	/**
+	 * Appends a 3D oriented box to the Target Mesh
+	 * Also creates matching simple collision
+	 */
+	UFUNCTION(BlueprintCallable, Category = "GeometryScript|Primitives", meta = (ScriptMethod, HidePin = "Debug"))
+	static UE_API UPARAM(DisplayName = "Target Mesh") UDynamicMesh*
+	AppendOrientedBoxWithCollision(
+		UDynamicMesh* TargetMesh,
+		FGeometryScriptSimpleCollision& SimpleCollision,
+		FGeometryScriptPrimitiveOptions PrimitiveOptions,
+		FTransform Transform,
+		FOrientedBox Box,
+		int32 StepsX = 0,
+		int32 StepsY = 0,
+		int32 StepsZ = 0,
+		UGeometryScriptDebug* Debug = nullptr);
+
+	/**
 	 * Appends a 3D box to the Target Mesh with dimensions and origin taken from the input Box
 	 * Also creates matching simple collision
 	 */
-	UFUNCTION(BlueprintCallable, Category = "GeometryScript|Primitives", meta=(ScriptMethod))
+	UFUNCTION(BlueprintCallable, Category = "GeometryScript|Primitives", meta=(ScriptMethod, HidePin = "Debug"))
 	static UE_API UPARAM(DisplayName = "Target Mesh") UDynamicMesh* 
 	AppendBoundingBoxWithCollision( 
 		UDynamicMesh* TargetMesh, 
@@ -234,7 +266,7 @@ public:
 	/**
 	* Appends a 3D Sphere triangulated using latitude/longitude topology to the Target Mesh.
 	*/ 
-	UFUNCTION(BlueprintCallable, Category = "GeometryScript|Primitives", meta=(ScriptMethod))
+	UFUNCTION(BlueprintCallable, Category = "GeometryScript|Primitives", meta=(ScriptMethod, HidePin = "Debug"))
 	static UE_API UPARAM(DisplayName = "Target Mesh") UDynamicMesh* 
 	AppendSphereLatLong( 
 		UDynamicMesh* TargetMesh, 
@@ -251,7 +283,7 @@ public:
 	* Also creates matching simple collision. Note: If transform has non-uniform scale, collision shape will be a uniform-scale approximation
 	* matching the behavior of the physics system -- specifically, it will scale the sphere radius by the smallest axis scale.
 	*/
-	UFUNCTION(BlueprintCallable, Category = "GeometryScript|Primitives", meta=(ScriptMethod))
+	UFUNCTION(BlueprintCallable, Category = "GeometryScript|Primitives", meta=(ScriptMethod, HidePin = "Debug"))
 	static UE_API UPARAM(DisplayName = "Target Mesh") UDynamicMesh* 
 	AppendSphereLatLongWithCollision( 
 		UDynamicMesh* TargetMesh, 
@@ -267,7 +299,7 @@ public:
 	/**
 	* Appends a 3D sphere triangulated using box topology to the Target Mesh.
 	*/ 
-	UFUNCTION(BlueprintCallable, Category = "GeometryScript|Primitives", meta=(ScriptMethod))
+	UFUNCTION(BlueprintCallable, Category = "GeometryScript|Primitives", meta=(ScriptMethod, HidePin = "Debug"))
 	static UE_API UPARAM(DisplayName = "Target Mesh") UDynamicMesh* 
 	AppendSphereBox( 
 		UDynamicMesh* TargetMesh, 
@@ -285,7 +317,7 @@ public:
 	 * Also creates matching simple collision. Note: If transform has non-uniform scale, collision shape will be a uniform-scale approximation
 	 * matching the behavior of the physics system -- specifically, it will scale the sphere radius by the smallest axis scale.
 	 */
-	UFUNCTION(BlueprintCallable, Category = "GeometryScript|Primitives", meta = (ScriptMethod))
+	UFUNCTION(BlueprintCallable, Category = "GeometryScript|Primitives", meta = (ScriptMethod, HidePin = "Debug"))
 	static UE_API UPARAM(DisplayName = "Target Mesh") UDynamicMesh*
 	AppendSphereBoxWithCollision(
 		UDynamicMesh* TargetMesh,
@@ -302,7 +334,7 @@ public:
 	/**
 	* Appends a 3D Capsule to the Target Mesh.
 	*/ 
-	UFUNCTION(BlueprintCallable, Category = "GeometryScript|Primitives", meta=(ScriptMethod))
+	UFUNCTION(BlueprintCallable, Category = "GeometryScript|Primitives", meta=(ScriptMethod, HidePin = "Debug"))
 	static UE_API UPARAM(DisplayName = "Target Mesh") UDynamicMesh* 
 	AppendCapsule( 
 		UDynamicMesh* TargetMesh, 
@@ -321,7 +353,7 @@ public:
 	 * Also creates matching simple collision. Note: If transform has non-uniform scale, collision shape will be a uniform-scale approximation
 	 * matching the behavior of the physics system -- specifically, it will scale the radius by the larger of the X, Y axis scales, and the length by the Z axis scale
 	*/ 
-	UFUNCTION(BlueprintCallable, Category = "GeometryScript|Primitives", meta=(ScriptMethod))
+	UFUNCTION(BlueprintCallable, Category = "GeometryScript|Primitives", meta=(ScriptMethod, HidePin = "Debug"))
 	static UE_API UPARAM(DisplayName = "Target Mesh") UDynamicMesh* 
 	AppendCapsuleWithCollision( 
 		UDynamicMesh* TargetMesh, 
@@ -355,7 +387,7 @@ public:
 	/**
 	* Appends a 3D Cylinder (with optional end caps) to the Target Mesh.
 	*/
-	UFUNCTION(BlueprintCallable, Category = "GeometryScript|Primitives", meta=(ScriptMethod))
+	UFUNCTION(BlueprintCallable, Category = "GeometryScript|Primitives", meta=(ScriptMethod, HidePin = "Debug"))
 	static UE_API UPARAM(DisplayName = "Target Mesh") UDynamicMesh* 
 	AppendCylinder( 
 		UDynamicMesh* TargetMesh, 
@@ -372,7 +404,7 @@ public:
 	/**
 	* Appends a 3D cone to the Target Mesh.
 	*/ 
-	UFUNCTION(BlueprintCallable, Category = "GeometryScript|Primitives", meta=(ScriptMethod))
+	UFUNCTION(BlueprintCallable, Category = "GeometryScript|Primitives", meta=(ScriptMethod, HidePin = "Debug"))
 	static UE_API UPARAM(DisplayName = "Target Mesh") UDynamicMesh* 
 	AppendCone( 
 		UDynamicMesh* TargetMesh, 
@@ -390,7 +422,7 @@ public:
 	/**
 	* Appends a 3D torus (donut) or partial torus to the Target Mesh.
 	*/
-	UFUNCTION(BlueprintCallable, Category = "GeometryScript|Primitives", meta=(ScriptMethod))
+	UFUNCTION(BlueprintCallable, Category = "GeometryScript|Primitives", meta=(ScriptMethod, HidePin = "Debug"))
 	static UE_API UPARAM(DisplayName = "Target Mesh") UDynamicMesh* 
 	AppendTorus( 
 		UDynamicMesh* TargetMesh, 
@@ -409,7 +441,7 @@ public:
 	 * Polygon should be oriented counter-clockwise to produce a correctly-oriented shape, otherwise it will be inside-out
 	 * Polygon endpoint is not repeated.
 	 */
-	UFUNCTION(BlueprintCallable, Category = "GeometryScript|Primitives", meta=(ScriptMethod))
+	UFUNCTION(BlueprintCallable, Category = "GeometryScript|Primitives", meta=(ScriptMethod, HidePin = "Debug"))
 	static UE_API UPARAM(DisplayName = "Target Mesh") UDynamicMesh* 
 	AppendRevolvePolygon( 
 		UDynamicMesh* TargetMesh, 
@@ -424,7 +456,7 @@ public:
     /**
 	* Revolves a 2D polygon on a helical path, like one used to create a vertical spiral, appending the result to the Target Mesh.
 	*/ 
-	UFUNCTION(BlueprintCallable, Category = "GeometryScript|Primitives", meta = (ScriptMethod))
+	UFUNCTION(BlueprintCallable, Category = "GeometryScript|Primitives", meta = (ScriptMethod, HidePin = "Debug"))
 	static UE_API UPARAM(DisplayName = "Target Mesh") UDynamicMesh*
 	AppendSpiralRevolvePolygon(
 		UDynamicMesh* TargetMesh,
@@ -440,7 +472,7 @@ public:
 	/**
 	* Revolves an open 2D path, with optional top and bottom end caps, appending the result to the Target Mesh.
 	*/ 
-	UFUNCTION(BlueprintCallable, Category = "GeometryScript|Primitives", meta=(ScriptMethod))
+	UFUNCTION(BlueprintCallable, Category = "GeometryScript|Primitives", meta=(ScriptMethod, HidePin = "Debug"))
 	static UE_API UPARAM(DisplayName = "Target Mesh") UDynamicMesh* 
 	AppendRevolvePath( 
 		UDynamicMesh* TargetMesh, 
@@ -466,7 +498,7 @@ public:
 	 * @param RotationAngleDeg Rotation applied to the 2D Polygon. Positive rotation rotates clockwise, ie Up/+Z/+V towards Right/+Y/+U. This Rotation is applied before any rotation in the SweepPath Transforms.
 	 * @param MiterLimit If > 1, maximum scaling to apply at sharp turns in the curve path to keep the apparent swept profile from shrinking, and sweep path frames will be aligned to the path direction
 	 */
-	UFUNCTION(BlueprintCallable, Category = "GeometryScript|Primitives", meta=(ScriptMethod, AutoCreateRefTerm="PolylineTexParamU, SweepPathTexParamV"))
+	UFUNCTION(BlueprintCallable, Category = "GeometryScript|Primitives", meta=(ScriptMethod, HidePin = "Debug", AutoCreateRefTerm="PolylineTexParamU, SweepPathTexParamV"))
 	static UE_API UPARAM(DisplayName = "Target Mesh") UDynamicMesh* 
 	AppendSweepPolyline( 
 		UDynamicMesh* TargetMesh, 
@@ -487,7 +519,7 @@ public:
 	 * Polygon should be oriented counter-clockwise to produce a correctly-oriented shape, otherwise it will be inside-out
 	 * Polygon endpoint is not repeated.
 	 */
-	UFUNCTION(BlueprintCallable, Category = "GeometryScript|Primitives", meta=(ScriptMethod))
+	UFUNCTION(BlueprintCallable, Category = "GeometryScript|Primitives", meta=(ScriptMethod, HidePin = "Debug"))
 	static UE_API UPARAM(DisplayName = "Target Mesh") UDynamicMesh* 
 	AppendSimpleExtrudePolygon( 
 		UDynamicMesh* TargetMesh, 
@@ -511,7 +543,7 @@ public:
 	 * @param RotationAngleDeg Rotation applied to the 2D Polygon. Positive rotation rotates clockwise, ie Up/+Z/+V towards Right/+Y/+U
 	 * @param MiterLimit If > 1, maximum scaling to apply at sharp turns in the curve path to keep the apparent swept profile from shrinking
 	 */
-	UFUNCTION(BlueprintCallable, Category = "GeometryScript|Primitives", meta=(ScriptMethod))
+	UFUNCTION(BlueprintCallable, Category = "GeometryScript|Primitives", meta=(ScriptMethod, HidePin = "Debug"))
 	static UE_API UPARAM(DisplayName = "Target Mesh") UDynamicMesh* 
 	AppendSimpleSweptPolygon( 
 		UDynamicMesh* TargetMesh, 
@@ -540,7 +572,7 @@ public:
 	 * @param RotationAngleDeg Rotation applied to the 2D Polygon. Positive rotation rotates clockwise, ie Up/+Z/+V towards Right/+Y/+U. This Rotation is applied before any rotation in the SweepPath Transforms.
 	 * @param MiterLimit If > 1, maximum scaling to apply at sharp turns in the curve path to keep the apparent swept profile from shrinking, and sweep path frames will be aligned to the path direction
 	 */
-	UFUNCTION(BlueprintCallable, Category = "GeometryScript|Primitives", meta=(ScriptMethod))
+	UFUNCTION(BlueprintCallable, Category = "GeometryScript|Primitives", meta=(ScriptMethod, HidePin = "Debug"))
 	static UE_API UPARAM(DisplayName = "Target Mesh") UDynamicMesh* 
 	AppendSweepPolygon( 
 		UDynamicMesh* TargetMesh, 
@@ -560,7 +592,7 @@ public:
 	/**
 	* Appends a planar Rectangle to a Dynamic Mesh.
 	*/ 
-	UFUNCTION(BlueprintCallable, Category = "GeometryScript|Primitives", meta=(ScriptMethod))
+	UFUNCTION(BlueprintCallable, Category = "GeometryScript|Primitives", meta=(ScriptMethod, HidePin = "Debug"))
 	static UE_API UPARAM(DisplayName = "Target Mesh") UDynamicMesh* 
 	AppendRectangleXY( 
 		UDynamicMesh* TargetMesh, 
@@ -575,7 +607,7 @@ public:
 	/**
 	* Appends a planar Rectangle with Rounded Corners (RoundRect) to the Target Mesh.
 	*/
-	UFUNCTION(BlueprintCallable, Category = "GeometryScript|Primitives", meta=(ScriptMethod))
+	UFUNCTION(BlueprintCallable, Category = "GeometryScript|Primitives", meta=(ScriptMethod, HidePin = "Debug"))
 	static UE_API UPARAM(DisplayName = "Target Mesh") UDynamicMesh* 
 	AppendRoundRectangleXY( 
 		UDynamicMesh* TargetMesh, 
@@ -592,7 +624,7 @@ public:
 	/**
 	* Appends a planar disc to the Target Mesh.
 	*/ 
-	UFUNCTION(BlueprintCallable, Category = "GeometryScript|Primitives", meta=(ScriptMethod))
+	UFUNCTION(BlueprintCallable, Category = "GeometryScript|Primitives", meta=(ScriptMethod, HidePin = "Debug"))
 	static UE_API UPARAM(DisplayName = "Target Mesh") UDynamicMesh* 
 	AppendDisc( 
 		UDynamicMesh* TargetMesh, 
@@ -611,7 +643,7 @@ public:
 	* Polygon should be oriented counter-clockwise to produce a correctly-oriented shape, otherwise it will be inside-out
 	* Polygon endpoint is not repeated.
 	*/
-	UFUNCTION(BlueprintCallable, Category = "GeometryScript|Primitives", meta=(ScriptMethod))
+	UFUNCTION(BlueprintCallable, Category = "GeometryScript|Primitives", meta=(ScriptMethod, HidePin = "Debug"))
 	static UE_API UPARAM(DisplayName = "Target Mesh") UDynamicMesh* 
 	AppendTriangulatedPolygon( 
 		UDynamicMesh* TargetMesh, 
@@ -627,7 +659,7 @@ public:
 	* Uses Ear Clipping-based triangulation. Output vertices will always be 1:1 with input vertices.
 	* Polygon endpoint is not repeated.
 	*/
-	UFUNCTION(BlueprintCallable, Category = "GeometryScript|Primitives", meta = (ScriptMethod))
+	UFUNCTION(BlueprintCallable, Category = "GeometryScript|Primitives", meta = (ScriptMethod, HidePin = "Debug"))
 	static UE_API UPARAM(DisplayName = "Target Mesh") UDynamicMesh*
 	AppendTriangulatedPolygon3D(
 		UDynamicMesh* TargetMesh,
@@ -639,7 +671,7 @@ public:
 	/**
 	* Appends a linear staircase to the Target Mesh.
 	*/
-	UFUNCTION(BlueprintCallable, Category = "GeometryScript|Primitives", meta=(ScriptMethod))
+	UFUNCTION(BlueprintCallable, Category = "GeometryScript|Primitives", meta=(ScriptMethod, HidePin = "Debug"))
 	static UE_API UPARAM(DisplayName = "Target Mesh") UDynamicMesh* 
 	AppendLinearStairs( 
 		UDynamicMesh* TargetMesh, 
@@ -655,7 +687,7 @@ public:
 	/**
 	* Appends a rising circular staircase to the Target Mesh.
 	*/ 
-	UFUNCTION(BlueprintCallable, Category = "GeometryScript|Primitives", meta=(ScriptMethod))
+	UFUNCTION(BlueprintCallable, Category = "GeometryScript|Primitives", meta=(ScriptMethod, HidePin = "Debug"))
 	static UE_API UPARAM(DisplayName = "Target Mesh") UDynamicMesh* 
 	AppendCurvedStairs( 
 		UDynamicMesh* TargetMesh, 
@@ -672,7 +704,7 @@ public:
 	/**
 	* Generates triangulated Voronoi Cells from the provided Voronoi Sites, identifying each with PolyGroups, and appends to the Target Mesh.
 	*/ 
-	UFUNCTION(BlueprintCallable, Category = "GeometryScript|Primitives", meta = (ScriptMethod))
+	UFUNCTION(BlueprintCallable, Category = "GeometryScript|Primitives", meta = (ScriptMethod, HidePin = "Debug"))
 	static UE_API UPARAM(DisplayName = "Target Mesh") UDynamicMesh*
 	AppendVoronoiDiagram2D(
 		UDynamicMesh* TargetMesh,
@@ -688,7 +720,7 @@ public:
 	* On success, all vertices are always appended to the output mesh, though duplicate vertices will not be used in any triangles and may optionally be removed.
 	* Use PositionsToVertexIDs to map indices in the input VertexPositions array to vertex IDs in the Dynamic Mesh.
 	*/
-	UFUNCTION(BlueprintCallable, Category = "GeometryScript|Primitives", meta = (ScriptMethod, AutoCreateRefTerm = "ConstrainedEdges"))
+	UFUNCTION(BlueprintCallable, Category = "GeometryScript|Primitives", meta = (ScriptMethod, HidePin = "Debug", AutoCreateRefTerm = "ConstrainedEdges"))
 	static UE_API UPARAM(DisplayName = "Target Mesh") UDynamicMesh*
 	AppendDelaunayTriangulation2D(
 		UDynamicMesh* TargetMesh,
@@ -723,7 +755,7 @@ public:
 	* @param bTriangulationError Reports whether the triangulation contains errors, typically due to intersecting edges in the input. Consider pre-processing the PolygonsList with PolygonsUnion to resolve intersections and prevent this error.
 	* @param bStillAppendOnError Whether to still append a best-effort triangulation in error cases. Often this will be a triangulation that does not quite match the polygon shape near intersecting edges in the input, but otherwise is as-expected.
 	*/
-	UFUNCTION(BlueprintCallable, Category = "GeometryScript|Primitives")
+	UFUNCTION(BlueprintCallable, Category = "GeometryScript|Primitives", meta = (HidePin = "Debug"))
 	static UE_API UPARAM(DisplayName = "Target Mesh") UDynamicMesh*
 	AppendPolygonListTriangulation(
 		UDynamicMesh* TargetMesh,
@@ -739,7 +771,7 @@ public:
 	 * Appends Simple Collision shapes to the Target Mesh, triangulated as specified by Triangulation Options
 	 * @param Transform Transform to be applied to simple collision shapes, following the method by which simple collision shapes are transformed -- so, e.g., spheres will not be non-uniformly scaled
 	 */
-	UFUNCTION(BlueprintCallable, DisplayName = "Append Simple Collision Shapes to Mesh", Category = "GeometryScript|Primitives")
+	UFUNCTION(BlueprintCallable, DisplayName = "Append Simple Collision Shapes to Mesh", Category = "GeometryScript|Primitives", meta = (HidePin = "Debug"))
 	static UE_API UPARAM(DisplayName = "Target Mesh") UDynamicMesh*
 	AppendSimpleCollisionShapes(
 		UDynamicMesh* TargetMesh,
@@ -753,7 +785,7 @@ public:
 	/**
 	 * Appends the spheres in the Sphere Covering to the Target Mesh
 	 */
-	UFUNCTION(BlueprintCallable, Category = "GeometryScript|Primitives")
+	UFUNCTION(BlueprintCallable, Category = "GeometryScript|Primitives", meta = (HidePin = "Debug"))
 	static UE_API UPARAM(DisplayName = "Target Mesh") UDynamicMesh*
 	AppendSphereCovering(
 		UDynamicMesh* TargetMesh,
@@ -784,7 +816,7 @@ public:
 	 * Incorrectly divides the input DimensionX and DimensionY by 2.
 	 * @warning It is strongly recommended that callers of this function update to the current AppendRectangleXY function!
 	 */
-	UFUNCTION(BlueprintCallable, Category = "GeometryScript|Compatibility", meta=(ScriptMethod))
+	UFUNCTION(BlueprintCallable, Category = "GeometryScript|Compatibility", meta=(ScriptMethod, HidePin = "Debug"))
 	static UE_API UPARAM(DisplayName = "Target Mesh") UDynamicMesh* 
 	AppendRectangle_Compatibility_5_0( 
 		UDynamicMesh* TargetMesh, 
@@ -802,7 +834,7 @@ public:
 	 * Incorrectly divides the input DimensionX and DimensionY by 2.
 	 * @warning It is strongly recommended that callers of this function update to the current AppendRoundRectangleXY function!
 	 */
-	UFUNCTION(BlueprintCallable, Category = "GeometryScript|Compatibility", meta=(ScriptMethod))
+	UFUNCTION(BlueprintCallable, Category = "GeometryScript|Compatibility", meta=(ScriptMethod, HidePin = "Debug"))
 	static UE_API UPARAM(DisplayName = "Target Mesh") UDynamicMesh* 
 	AppendRoundRectangle_Compatibility_5_0( 
 		UDynamicMesh* TargetMesh, 

@@ -105,6 +105,22 @@ enum TextureGroup : int
 	TEXTUREGROUP_Project30 UMETA(DisplayName="ini:Project Group 30"),
 	TEXTUREGROUP_Project31 UMETA(DisplayName="ini:Project Group 31"),
 	TEXTUREGROUP_Project32 UMETA(DisplayName="ini:Project Group 32"),
+	TEXTUREGROUP_Project33 UMETA(DisplayName="ini:Project Group 33"),
+	TEXTUREGROUP_Project34 UMETA(DisplayName="ini:Project Group 34"),
+	TEXTUREGROUP_Project35 UMETA(DisplayName="ini:Project Group 35"),
+	TEXTUREGROUP_Project36 UMETA(DisplayName="ini:Project Group 36"),
+	TEXTUREGROUP_Project37 UMETA(DisplayName="ini:Project Group 37"),
+	TEXTUREGROUP_Project38 UMETA(DisplayName="ini:Project Group 38"),
+	TEXTUREGROUP_Project39 UMETA(DisplayName="ini:Project Group 39"),
+	TEXTUREGROUP_Project40 UMETA(DisplayName="ini:Project Group 40"),
+	TEXTUREGROUP_Project41 UMETA(DisplayName="ini:Project Group 41"),
+	TEXTUREGROUP_Project42 UMETA(DisplayName="ini:Project Group 42"),
+	TEXTUREGROUP_Project43 UMETA(DisplayName="ini:Project Group 43"),
+	TEXTUREGROUP_Project44 UMETA(DisplayName="ini:Project Group 44"),
+	TEXTUREGROUP_Project45 UMETA(DisplayName="ini:Project Group 45"),
+	TEXTUREGROUP_Project46 UMETA(DisplayName="ini:Project Group 46"),
+	TEXTUREGROUP_Project47 UMETA(DisplayName="ini:Project Group 47"),
+	TEXTUREGROUP_Project48 UMETA(DisplayName="ini:Project Group 48"),
 	TEXTUREGROUP_MAX,
 };
 
@@ -376,16 +392,16 @@ enum TextureCompressionSettings : int
 {
 	TC_Default					UMETA(DisplayName = "Default (BC1 or BC3 with A)"),
 	TC_Normalmap				UMETA(DisplayName = "Normalmap (BC5)"),
-	TC_Masks					UMETA(DisplayName = "Masks (no sRGB)"),
-	TC_Grayscale				UMETA(DisplayName = "Grayscale (G8/16, RGB8 sRGB) from source R"),
+	TC_Masks					UMETA(DisplayName = "Masks (no sRGB)", ToolTip = "Same compression as Default"),
+	TC_Grayscale				UMETA(DisplayName = "Grayscale (G8/16) from source R", ToolTip = "If SRGB is set, becomes uncompressed RGBA8; prefer BC4"),
 	TC_Displacementmap			UMETA(DisplayName = "Displacementmap (G8/16) from source A", ToolTip = "For Nanite displacement use TC_Alpha"),
 	TC_VectorDisplacementmap	UMETA(DisplayName = "VectorDisplacementmap (RGBA8)"),
-	TC_HDR						UMETA(DisplayName = "HDR (RGBA16F, no sRGB)"),
-	TC_EditorIcon				UMETA(DisplayName = "UserInterface2D (RGBA8)"),
+	TC_HDR						UMETA(DisplayName = "HDR (RGBA16F, no sRGB)", ToolTip = "Prefer HDR Compressed"),
+	TC_EditorIcon				UMETA(DisplayName = "Uncompressed (RGBA8)", ToolTip = "Very high memory use; prefer BC7 or Default instead"),
 	TC_Alpha					UMETA(DisplayName = "Alpha (no sRGB, BC4) from source R", ToolTip = "Single channel compressed; can also use for displacement and gray"),
 	TC_DistanceFieldFont		UMETA(DisplayName = "DistanceFieldFont (G8) from source A"),
-	TC_HDR_Compressed			UMETA(DisplayName = "HDR Compressed (RGB, BC6H)"),
-	TC_BC7						UMETA(DisplayName = "BC7 (RGBA)"),
+	TC_HDR_Compressed			UMETA(DisplayName = "HDR Compressed (BC6H)"),
+	TC_BC7						UMETA(DisplayName = "BC7 Compressed (BC7)", ToolTip = "High quality compressed texture, same size as BC3"),
 	TC_HalfFloat				UMETA(DisplayName = "Half Float (R16F)"),
 	TC_LQ				        UMETA(Hidden, DisplayName = "Low Quality (BGR565/BGR555A1)", ToolTip = "BGR565/BGR555A1, fallback to DXT1/DXT5 on Mac platform"),
 	TC_EncodedReflectionCapture	UMETA(Hidden), 
@@ -506,18 +522,27 @@ enum ETextureCompressionQuality : int
 	TCQ_MAX,
 };
 
+UENUM()
+enum ETextureStreamingMethod : int
+{
+	TSM_Invalid = 0,   // Unknown / not set
+	TSM_NotStreamed,   // not streamed (fully resident all the time)
+	TSM_Streamed,      // traditional whole-mip streaming
+	TSM_VirtualStreamed  // virtual texture (VT)
+};
+
 
 namespace UE
 {
 namespace TextureDefines
 {
 
-FORCEINLINE bool IsHDR(ETextureSourceFormat Format)
+inline bool IsHDR(ETextureSourceFormat Format)
 {
 	return (Format == TSF_BGRE8 || Format == TSF_RGBA16F || Format == TSF_RGBA32F || Format == TSF_R16F || Format == TSF_R32F);
 }
 
-FORCEINLINE bool IsHDR(TextureCompressionSettings CompressionSettings)
+inline bool IsHDR(TextureCompressionSettings CompressionSettings)
 {
 	switch(CompressionSettings)
 	{
@@ -532,7 +557,7 @@ FORCEINLINE bool IsHDR(TextureCompressionSettings CompressionSettings)
 	}
 }
 
-FORCEINLINE bool IsUncompressed(TextureCompressionSettings CompressionSettings)
+inline bool IsUncompressed(TextureCompressionSettings CompressionSettings)
 {
 	return (CompressionSettings == TC_Grayscale ||
 			CompressionSettings == TC_Displacementmap ||
@@ -546,7 +571,7 @@ FORCEINLINE bool IsUncompressed(TextureCompressionSettings CompressionSettings)
 		);
 }
 
-FORCEINLINE bool ShouldUseGreyScaleEditorVisualization(TextureCompressionSettings CompressionSettings)
+inline bool ShouldUseGreyScaleEditorVisualization(TextureCompressionSettings CompressionSettings)
 {
 	// these formats should do R -> RGB red to gray replication in Editor viz
 	return (CompressionSettings == TC_Grayscale ||

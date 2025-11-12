@@ -7,6 +7,8 @@
 #include "MoveLibrary/FloorQueryUtils.h"
 #include "MoveLibrary/MovementUtils.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(AirMovementUtils)
+
 FProposedMove UAirMovementUtils::ComputeControlledFreeMove(const FFreeMoveParams& InParams)
 {
 	FProposedMove OutMove;
@@ -27,14 +29,15 @@ FProposedMove UAirMovementUtils::ComputeControlledFreeMove(const FFreeMoveParams
 	ComputeVelocityParams.MoveInputType = InParams.MoveInputType;
 	ComputeVelocityParams.MoveInput = InParams.MoveInput; 
 	ComputeVelocityParams.bUseAccelerationForVelocityMove = InParams.bUseAccelerationForVelocityMove;
+	ComputeVelocityParams.Friction = InParams.Friction;
 	
 	OutMove.LinearVelocity = UMovementUtils::ComputeVelocity(ComputeVelocityParams);
-	OutMove.AngularVelocity = UMovementUtils::ComputeAngularVelocity(InParams.PriorOrientation, InParams.OrientationIntent, InParams.WorldToGravityQuat, InParams.DeltaSeconds, InParams.TurningRate);
+	OutMove.AngularVelocityDegrees = UMovementUtils::ComputeAngularVelocityDegrees(InParams.PriorOrientation, InParams.OrientationIntent, InParams.DeltaSeconds, InParams.TurningRate);
 
 	return OutMove;
 }
 
-bool UAirMovementUtils::IsValidLandingSpot(const FMovingComponentSet& MovingComps, const FVector& Location, const FHitResult& Hit, float FloorSweepDistance, float MaxWalkSlopeCosine, FFloorCheckResult& OutFloorResult)
+bool UAirMovementUtils::IsValidLandingSpot(const FMovingComponentSet& MovingComps, const FVector& Location, const FHitResult& Hit, float FloorSweepDistance, float MaxWalkSlopeCosine, bool bUseFlatBaseForFloorChecks, FFloorCheckResult& OutFloorResult)
 {
 	OutFloorResult.Clear();
 
@@ -55,7 +58,7 @@ bool UAirMovementUtils::IsValidLandingSpot(const FMovingComponentSet& MovingComp
 	}
 
 	// Make sure floor test passes here.
-	UFloorQueryUtils::FindFloor(MovingComps, FloorSweepDistance, MaxWalkSlopeCosine, Location, OutFloorResult);
+	UFloorQueryUtils::FindFloor(MovingComps, FloorSweepDistance, MaxWalkSlopeCosine, bUseFlatBaseForFloorChecks, Location, OutFloorResult);
 
 	if (!OutFloorResult.IsWalkableFloor())
 	{
@@ -65,7 +68,7 @@ bool UAirMovementUtils::IsValidLandingSpot(const FMovingComponentSet& MovingComp
 	return true;
 }
 
-float UAirMovementUtils::TryMoveToFallAlongSurface(const FMovingComponentSet& MovingComps, const FVector& Delta, float PctOfDeltaToMove, const FQuat Rotation, const FVector& Normal, FHitResult& Hit, bool bHandleImpact, float FloorSweepDistance, float MaxWalkSlopeCosine, FFloorCheckResult& OutFloorResult, FMovementRecord& MoveRecord)
+float UAirMovementUtils::TryMoveToFallAlongSurface(const FMovingComponentSet& MovingComps, const FVector& Delta, float PctOfDeltaToMove, const FQuat Rotation, const FVector& Normal, FHitResult& Hit, bool bHandleImpact, float FloorSweepDistance, float MaxWalkSlopeCosine, bool bUseFlatBaseForFloorChecks, FFloorCheckResult& OutFloorResult, FMovementRecord& MoveRecord)
 {
 	OutFloorResult.Clear();
 
@@ -99,7 +102,7 @@ float UAirMovementUtils::TryMoveToFallAlongSurface(const FMovingComponentSet& Mo
 
 			// Check if we landed
 			if (!IsValidLandingSpot(MovingComps, UpdatedPrimitive->GetComponentLocation(),
-				Hit, FloorSweepDistance, MaxWalkSlopeCosine, OutFloorResult))
+				Hit, FloorSweepDistance, MaxWalkSlopeCosine, bUseFlatBaseForFloorChecks, OutFloorResult))
 			{
 				// We've hit another surface during our first move, so let's try to slide along both of them together
 
@@ -122,7 +125,7 @@ float UAirMovementUtils::TryMoveToFallAlongSurface(const FMovingComponentSet& Mo
 
 					// Check if we've landed, to acquire floor result
 					IsValidLandingSpot(MovingComps, UpdatedPrimitive->GetComponentLocation(),
-						Hit, FloorSweepDistance, MaxWalkSlopeCosine, OutFloorResult);
+						Hit, FloorSweepDistance, MaxWalkSlopeCosine, bUseFlatBaseForFloorChecks, OutFloorResult);
 				}
 			}
 		}
@@ -135,7 +138,7 @@ float UAirMovementUtils::TryMoveToFallAlongSurface(const FMovingComponentSet& Mo
 
 
 /* static */
-float UAirMovementUtils::TestFallingMoveAlongHitSurface(const FMovingComponentSet& MovingComps, const FVector& OriginalMoveDelta, const FVector& LocationAtHit, const FQuat& TargetRotation, bool bHandleImpact, float FloorSweepDistance, float MaxWalkSlopeCosine, FHitResult& InOutHit, FFloorCheckResult& OutFloorResult, FMovementRecord& InOutMoveRecord)
+float UAirMovementUtils::TestFallingMoveAlongHitSurface(const FMovingComponentSet& MovingComps, const FVector& OriginalMoveDelta, const FVector& LocationAtHit, const FQuat& TargetRotation, bool bHandleImpact, float FloorSweepDistance, float MaxWalkSlopeCosine, bool bUseFlatBaseForFloorChecks, FHitResult& InOutHit, FFloorCheckResult& OutFloorResult, FMovementRecord& InOutMoveRecord)
 {
 	OutFloorResult.Clear();
 
@@ -173,7 +176,7 @@ float UAirMovementUtils::TestFallingMoveAlongHitSurface(const FMovingComponentSe
 
 			// Check if we landed
 			if (!UAirMovementUtils::IsValidLandingSpot(MovingComps, LocationAfter1stSlide,
-				InOutHit, FloorSweepDistance, MaxWalkSlopeCosine, OutFloorResult))
+				InOutHit, FloorSweepDistance, MaxWalkSlopeCosine, bUseFlatBaseForFloorChecks, OutFloorResult))
 			{
 				// We've hit another surface during our first move, so let's try to slide along both of them together
 
@@ -198,7 +201,7 @@ float UAirMovementUtils::TestFallingMoveAlongHitSurface(const FMovingComponentSe
 
 					// Check if we've landed, to acquire floor result
 					UAirMovementUtils::IsValidLandingSpot(MovingComps, LocationAfter2ndSlide,
-						InOutHit, FloorSweepDistance, MaxWalkSlopeCosine, OutFloorResult);
+						InOutHit, FloorSweepDistance, MaxWalkSlopeCosine, bUseFlatBaseForFloorChecks, OutFloorResult);
 				}
 			}
 		}

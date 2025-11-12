@@ -4,18 +4,6 @@
 #include "D3D12RHIPrivate.h"
 #include "RHIValidation.h"
 
-static int32 GD3D12BatchResourceBarriers = 1;
-static FAutoConsoleVariableRef CVarD3D12BatchResourceBarriers(
-	TEXT("d3d12.BatchResourceBarriers"),
-	GD3D12BatchResourceBarriers,
-	TEXT("Whether to allow batching resource barriers"));
-
-static int32 GD3D12ExtraDepthTransitions = 0;
-static FAutoConsoleVariableRef CVarD3D12ExtraDepthTransitions(
-	TEXT("d3d12.ExtraDepthTransitions"),
-	GD3D12ExtraDepthTransitions,
-	TEXT("Adds extra transitions for the depth buffer to fix validation issues. However, this currently breaks async compute"));
-
 void FD3D12CommandList::UpdateResidency(const FD3D12Resource* Resource)
 {
 #if ENABLE_RESIDENCY_MANAGEMENT
@@ -61,53 +49,27 @@ void FD3D12CommandList::AddToResidencySet(TConstArrayView<FD3D12ResidencyHandle*
 }
 #endif // ENABLE_RESIDENCY_MANAGEMENT
 
-
-void FD3D12ContextCommon::AddTransitionBarrier(FD3D12Resource* pResource, D3D12_RESOURCE_STATES Before, D3D12_RESOURCE_STATES After, uint32 Subresource)
+void FD3D12ContextCommon::AddGlobalBarrier(
+	ED3D12Access InD3D12AccessBefore,
+	ED3D12Access InD3D12AccessAfter)
 {
-	if (Before != After)
-	{
-		ResourceBarrierBatcher.AddTransition(pResource, Before, After, Subresource);
-
-		UpdateResidency(pResource);
-
-		if (!GD3D12BatchResourceBarriers)
-		{
-			FlushResourceBarriers();
-		}
-	}
-	else
-	{
-		ensureMsgf(0, TEXT("AddTransitionBarrier: Before == After (%d)"), (uint32)Before);
-	}
+	Barriers->AddGlobalBarrier(*this, InD3D12AccessBefore, InD3D12AccessAfter);
 }
 
-void FD3D12ContextCommon::AddUAVBarrier()
+void FD3D12ContextCommon::AddBarrier(
+	const FD3D12Resource* pResource,
+	ED3D12Access InD3D12AccessBefore,
+	ED3D12Access InD3D12AccessAfter,
+	uint32 Subresource)
 {
-	ResourceBarrierBatcher.AddUAV();
-
-	if (!GD3D12BatchResourceBarriers)
-	{
-		FlushResourceBarriers();
-	}
+	check(pResource);
+	Barriers->AddBarrier(*this, pResource, InD3D12AccessBefore, InD3D12AccessAfter, Subresource);
+	UpdateResidency(pResource);
 }
-
-void FD3D12ContextCommon::AddAliasingBarrier(ID3D12Resource* InResourceBefore, ID3D12Resource* InResourceAfter)
-{
-	ResourceBarrierBatcher.AddAliasingBarrier(InResourceBefore, InResourceAfter);
-
-	if (!GD3D12BatchResourceBarriers)
-	{
-		FlushResourceBarriers();
-	}
-}
-
 
 void FD3D12ContextCommon::FlushResourceBarriers()
 {
-	if (ResourceBarrierBatcher.Num())
-	{
-		ResourceBarrierBatcher.FlushIntoCommandList(GetCommandList(), TimestampQueries);
-	}
+	Barriers->FlushIntoCommandList(GetCommandList(), GetTimestampQueries());
 }
 
 FD3D12CommandAllocator::FD3D12CommandAllocator(FD3D12Device* Device, ED3D12QueueType QueueType)
@@ -214,9 +176,9 @@ FD3D12CommandList::FD3D12CommandList(FD3D12CommandAllocator* CommandAllocator, F
 	Interfaces.IntelCommandListHandle = UE::RHICore::Intel::GPUCrashDumps::D3D12::RegisterCommandList( Interfaces.GraphicsCommandList );
 #endif
 
-#if NAME_OBJECTS
-	FString Name = FString::Printf(TEXT("FD3D12CommandList (GPU %d)"), Device->GetGPUIndex());
-	SetName(Interfaces.CommandList, Name.GetCharArray().GetData());
+#if RHI_USE_RESOURCE_DEBUG_NAME
+	const FString Name = FString::Printf(TEXT("FD3D12CommandList (GPU %d)"), Device->GetGPUIndex());
+	SetD3D12ObjectName(Interfaces.CommandList, GetData(Name));
 #endif
 
 	D3DX12Residency::Open(ResidencySet);
@@ -450,96 +412,6 @@ FD3D12CommandList::FState::FState(FD3D12CommandAllocator* CommandAllocator, FD3D
 	}
 }
 
-bool FD3D12ContextCommon::TransitionResource(FD3D12Resource* Resource, D3D12_RESOURCE_STATES Before, D3D12_RESOURCE_STATES After, uint32 Subresource)
-{
-	check(Resource);
-	check(Resource->RequiresResourceStateTracking());
-	check(!((After & (D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE)) && (Resource->GetDesc().Flags & D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE)));
-	check(Before != D3D12_RESOURCE_STATE_TBD);
-	check(After != D3D12_RESOURCE_STATE_TBD);
-
-#ifdef PLATFORM_SUPPORTS_RESOURCE_COMPRESSION
-	After |= Resource->GetCompressedState();
-#endif
-#if DEBUG_RESOURCE_STATES
-	FString IncompatibilityReason;
-	if (CheckResourceStateCompatibility(After, Resource->GetDesc().Flags, IncompatibilityReason) == false)
-	{
-		UE_LOG(LogRHI, Error, TEXT("Incompatible Transition State for Resource %s - %s"), *Resource->GetName().ToString(), *IncompatibilityReason);
-	}
-#endif
-	UpdateResidency(Resource);
-
-	bool bRequireUAVBarrier = false;
-
-	bRequireUAVBarrier = TransitionResource(Resource, Subresource, Before, After);
-
-	return bRequireUAVBarrier;
-}
-
-static inline bool IsTransitionNeeded(D3D12_RESOURCE_STATES Before, D3D12_RESOURCE_STATES& After, FD3D12Resource* InResource = nullptr)
-{
-	check(Before != D3D12_RESOURCE_STATE_CORRUPT && After != D3D12_RESOURCE_STATE_CORRUPT);
-	check(Before != D3D12_RESOURCE_STATE_TBD && After != D3D12_RESOURCE_STATE_TBD);
-
-	// COMMON is an oddball state that doesn't follow the RESOURE_STATE pattern of 
-	// having exactly one bit set so we need to special case these
-	if (After == D3D12_RESOURCE_STATE_COMMON)
-	{
-		// Before state should not have the common state otherwise it's invalid transition
-		check(Before != D3D12_RESOURCE_STATE_COMMON);
-		return true;
-	}
-
-	return Before != After;
-}
-
-bool FD3D12ContextCommon::TransitionResource(FD3D12Resource* InResource, uint32 InSubresourceIndex, D3D12_RESOURCE_STATES InBeforeState, D3D12_RESOURCE_STATES InAfterState)
-{
-	check(InBeforeState != D3D12_RESOURCE_STATE_TBD);
-	check(InAfterState != D3D12_RESOURCE_STATE_TBD);
-
-	D3D12_RESOURCE_STATES BeforeState = InBeforeState;
-	D3D12_RESOURCE_STATES AfterState = InAfterState;
-
-	bool bRequireUAVBarrier = false;
-
-	// Require UAV barrier when before and after are UAV
-	if (BeforeState == D3D12_RESOURCE_STATE_UNORDERED_ACCESS && InAfterState == D3D12_RESOURCE_STATE_UNORDERED_ACCESS)
-	{
-		bRequireUAVBarrier = true;
-	}
-	// Special case for UAV access resources
-	else if (InResource->GetUAVAccessResource() && EnumHasAnyFlags(BeforeState | InAfterState, D3D12_RESOURCE_STATE_UNORDERED_ACCESS))
-	{
-		// We are issuing an Aliasing Barrier from or to GetUAVAccessResource
-		// while we are transitioning to a known resource state (D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE) the original resource since it can't go int UAV
-		// the transition into D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE is not needed but in this way the tracking of the resource will be consistent at the higher level
-
-		// inject an aliasing barrier
-		const bool bFromUAV = EnumHasAnyFlags(BeforeState, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-		const bool bToUAV = EnumHasAnyFlags(InAfterState, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-		check(bFromUAV != bToUAV);
-
-		if (bToUAV)
-		{
-			AddAliasingBarrier(InResource->GetResource(), InResource->GetUAVAccessResource());
-			AfterState = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE; //original resource CAN'T go into D3D12_RESOURCE_STATE_UNORDERED_ACCESS so we transition it in a known state D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE
-		}
-		else
-		{
-			AddAliasingBarrier(InResource->GetUAVAccessResource(), InResource->GetResource());
-			BeforeState = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE; //original resource CAN'T be into D3D12_RESOURCE_STATE_UNORDERED_ACCESS so it was transitioned to D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE
-		}
-	}
-
-	if (IsTransitionNeeded(BeforeState, AfterState, InResource))
-	{
-		AddTransitionBarrier(InResource, BeforeState, AfterState, InSubresourceIndex);
-	}
-
-	return bRequireUAVBarrier;
-}
 
 namespace D3D12RHI
 {

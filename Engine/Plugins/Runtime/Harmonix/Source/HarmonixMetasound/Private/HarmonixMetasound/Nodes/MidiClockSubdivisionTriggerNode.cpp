@@ -214,10 +214,15 @@ namespace HarmonixMetasound::Nodes::MidiClockSubdivisionTriggerNode
 
 		// If there were pulses, trigger the output
 		TriggerOutPin->AdvanceBlock();
-		PulseGenerator.Process(*MidiClockInPin, [this](const Harmonix::Midi::Ops::FPulseGenerator::FPulseInfo& Pulse)
-		{
-			TriggerOutPin->TriggerFrame(Pulse.BlockFrameIndex);
-		});
+		PulseGenerator.Process(*MidiClockInPin,
+			[this](const Harmonix::Midi::Ops::FPulseGenerator::FPulseInfo& Pulse)
+			{
+				if (*EnableInPin)
+				{
+					TriggerOutPin->TriggerFrame(Pulse.BlockFrameIndex);
+				}
+			},
+			[](const Harmonix::Midi::Ops::FPulseGenerator::FPulseInfo&) {});
 	}
 }
 

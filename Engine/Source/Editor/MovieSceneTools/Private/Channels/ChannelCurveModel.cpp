@@ -25,7 +25,9 @@
 #include "Misc/FrameTime.h"
 #include "Misc/Optional.h"
 #include "MovieScene.h"
+#include "MovieSceneNameableTrack.h"
 #include "MovieSceneSection.h"
+#include "Algo/IndexOf.h"
 #include "Styling/AppStyle.h"
 #include "Styling/ISlateStyle.h"
 #include "Templates/UnrealTemplate.h"
@@ -100,6 +102,16 @@ void FChannelCurveModel<ChannelType, ChannelValue, KeyType>::Modify()
 		Object->Modify();
 	}
 	LastSignature.Invalidate();
+}
+
+template <class ChannelType, class ChannelValue, class KeyType>
+void FChannelCurveModel<ChannelType, ChannelValue, KeyType>::OnCloseRootChangeScope()
+{
+	// The events are no longer deferred... invoke the delegates we deferred.
+	if (UMovieSceneSection* Section = WeakSection.Get())
+	{
+		InvokePostChannelChangedEvents(Section);
+	}
 }
 
 
@@ -212,6 +224,24 @@ void FChannelCurveModel<ChannelType, ChannelValue, KeyType>::GetKeys(double MinT
 }
 
 template <class ChannelType, class ChannelValue, class KeyType>
+void FChannelCurveModel<ChannelType, ChannelValue, KeyType>::GetAllKeys(TArray<FKeyHandle>& OutKeyHandles) const
+{
+	ChannelType* Channel = ChannelHandle.Get();
+	UMovieSceneSection* Section = WeakSection.Get();
+	if (!Channel || !Section)
+	{
+		return;
+	}
+	
+	TMovieSceneChannelData<ChannelValue> ChannelData = Channel->GetData();
+	const int32 Num = ChannelData.GetTimes().Num();
+	for (int32 KeyIndex = 0; KeyIndex < Num; ++KeyIndex)
+	{
+		OutKeyHandles.Add(ChannelData.GetHandle(KeyIndex));
+	}
+}
+
+template <class ChannelType, class ChannelValue, class KeyType>
 void FChannelCurveModel<ChannelType, ChannelValue, KeyType>::GetKeyDrawInfo(ECurvePointType PointType, const FKeyHandle InKeyHandle, FKeyDrawInfo& OutDrawInfo) const
 {
 	OutDrawInfo.Brush = FAppStyle::Get().GetBrush("Sequencer.KeyDiamond");
@@ -244,6 +274,22 @@ void FChannelCurveModel<ChannelType, ChannelValue, KeyType>::GetKeyPositions(TAr
 	}
 }
 
+namespace UE::MovieSceneTools::Private
+{
+/** Finds the index of InKeyHandle if it is positioned after AfterIndex. */
+static int32 IndexOfKeyAfter(const TConstArrayView<FKeyHandle>& InHandles, const FKeyHandle& InKeyHandle, int32 AfterIndex)
+{
+	for (int32 LaterIndex = AfterIndex + 1; LaterIndex < InHandles.Num(); ++LaterIndex)
+	{
+		if (InHandles[LaterIndex] == InKeyHandle)
+		{
+			return LaterIndex;
+		}
+	}
+	return INDEX_NONE;
+}
+}
+
 template <class ChannelType, class ChannelValue, class KeyType>
 void FChannelCurveModel<ChannelType, ChannelValue, KeyType>::SetKeyPositions(TArrayView<const FKeyHandle> InKeys, TArrayView<const FKeyPosition> InKeyPositions, EPropertyChangeType::Type ChangeType)
 {
@@ -252,12 +298,6 @@ void FChannelCurveModel<ChannelType, ChannelValue, KeyType>::SetKeyPositions(TAr
 	ChannelType* Channel = ChannelHandle.Get();
 	UMovieSceneSection* Section = WeakSection.Get();
 	const FMovieSceneChannelMetaData* MetaData = ChannelHandle.GetMetaData();
-
-	UMovieSceneSignedObject* SignedOwner = Cast<UMovieSceneSignedObject>(WeakOwningObject.Get());
-	if (!SignedOwner)
-	{
-		SignedOwner = WeakSection.Get();
-	}
 
 	if (Channel && MetaData && Section && !IsReadOnly())
 	{
@@ -268,14 +308,8 @@ void FChannelCurveModel<ChannelType, ChannelValue, KeyType>::SetKeyPositions(TAr
 			return;
 		}
 
-		Section->MarkAsChanged();
-
 		FFrameRate   TickResolution = Section->GetTypedOuter<UMovieScene>()->GetTickResolution();
 		FFrameNumber KeyOffset      = 0;
-
-		const int32 LastIndex = Times.Num()-1;
-		const FFrameNumber FirstTime = Times[0];
-		const FFrameNumber LastTime = Times[LastIndex];
 
 		// Expand to frame first, then offset
 		if (InKeyPositions.Num() > 0)
@@ -295,37 +329,53 @@ void FChannelCurveModel<ChannelType, ChannelValue, KeyType>::SetKeyPositions(TAr
 
 			if (!Section->GetRange().Contains(MinTime))
 			{
+				// TODO UE-305992 & UE-331831: This may cause Modify() to be called while FScopedCurveChange is active. That may cause ordering issues with undo / redo.
 				Section->ExpandToFrame(MinTime);
 				KeyOffset += MetaData->GetOffsetTime(Section) - Offset;
 			}
 
 			if (Min != Max && !Section->GetRange().Contains(MaxTime))
 			{
+				// TODO UE-305992 & UE-331831: This may cause Modify() to be called while FScopedCurveChange is active. That may cause ordering issues with undo / redo.
 				Section->ExpandToFrame(MaxTime);
 			}
 		}
 
+		const auto ComputeFrameTime = [&InKeyPositions, &TickResolution, &KeyOffset](int32 Index)
+		{
+			return (InKeyPositions[Index].InputValue * TickResolution).RoundToFrame() - KeyOffset;
+		};
 		for (int32 Index = 0; Index < InKeys.Num(); ++Index)
 		{
 			int32 KeyIndex = ChannelData.GetIndex(InKeys[Index]);
 			if (KeyIndex != INDEX_NONE)
 			{
-				FFrameNumber NewTime = (InKeyPositions[Index].InputValue * TickResolution).RoundToFrame() - KeyOffset;
+				const FFrameNumber NewTime = ComputeFrameTime(Index);
 
 				const bool bRemoveDuplicates = ChangeType == EPropertyChangeType::ValueSet;
-				KeyIndex = ChannelData.MoveKey(KeyIndex, NewTime, bRemoveDuplicates);
+				// Skip removing a duplicate key handle if it appears in InKeys after our current Index and the x-position will be changed.
+				// Example: InKeys { 42, 54 } with current positions { (0.5, OldY), (0.533, OldY2) } and InKeyPositions = { (0.533, NewY1), (0.9, NewY2) }.
+				// When we get to key handle 42, MoveKey will detect that key handle 52 already has time 0.533 and attempt to remove it. However, because
+				// we'll later move 52 from 0.533 to 0.9, we should skip it.
+				const auto CanRemoveDuplicateHandle = [Index, &InKeys, &ChannelData, &ComputeFrameTime](const FKeyHandle& DuplicateKeyHandle)
+				{
+					const int32 LaterKeyPositionIndex =  UE::MovieSceneTools::Private::IndexOfKeyAfter(InKeys, DuplicateKeyHandle, Index);
+					if (LaterKeyPositionIndex != INDEX_NONE)
+					{
+						const int32 InternalIndex = ChannelData.GetIndex(DuplicateKeyHandle);
+						const FFrameNumber& CurrentTime = ChannelData.GetTimes()[InternalIndex];
+						const FFrameNumber NewTime = ComputeFrameTime(LaterKeyPositionIndex);
+						return CurrentTime != NewTime;
+					}
+					return false;
+				};
+				
+				KeyIndex = ChannelData.MoveKey(KeyIndex, NewTime, bRemoveDuplicates, CanRemoveDuplicateHandle);
 				SetKeyValue(KeyIndex, InKeyPositions[Index].OutputValue);
 			}
 		}
 		
-		Channel->PostEditChange();
-		if(WeakSequencer.IsValid())
-		{ 
-			WeakSequencer.Pin()->OnChannelChanged().Broadcast(MetaData, Section);
-		}
-		CurveModifiedDelegate.Broadcast();
-
-		SignedOwner->MarkAsChanged();
+		PostProcessChanges(Channel, Section);
 	}
 }
 
@@ -465,16 +515,8 @@ void FChannelCurveModel<ChannelType, ChannelValue, KeyType>::AddKeys(TArrayView<
 	UMovieSceneSection* Section = WeakSection.Get();
 	const FMovieSceneChannelMetaData* MetaData = ChannelHandle.GetMetaData();
 
-	UMovieSceneSignedObject* SignedOwner = Cast<UMovieSceneSignedObject>(WeakOwningObject.Get());
-	if (!SignedOwner)
-	{
-		SignedOwner = WeakSection.Get();
-	}
-
 	if (Channel && MetaData && Section && !IsReadOnly())
 	{
-		SignedOwner->Modify();
-
 		TMovieSceneChannelData<ChannelValue> ChannelData = Channel->GetData();
 		FFrameRate TickResolution = Section->GetTypedOuter<UMovieScene>()->GetTickResolution();
 
@@ -508,18 +550,14 @@ void FChannelCurveModel<ChannelType, ChannelValue, KeyType>::AddKeys(TArrayView<
 		if (InKeyPositions.Num() > 0)
 		{
 			FFrameNumber Offset = MetaData->GetOffsetTime(Section);
+			// TODO UE-305992 & UE-331831: This may cause Modify() to be called while FScopedCurveChange is active. That may cause ordering issues with undo / redo.
 			Section->ExpandToFrame(MinFrame + Offset);
 		}
 
 		// We reuse SetKeyAttributes here as there is complex logic determining which parts of the attributes are valid to set.
 		// For now we need to duplicate the new key handle array due to API mismatch. This will auto calculate tangents if needed.
 		SetKeyAttributes(NewKeyHandles, InKeyAttributes);
-		Channel->PostEditChange();
-		if (WeakSequencer.IsValid())
-		{
-			WeakSequencer.Pin()->OnChannelChanged().Broadcast(MetaData, Section);
-		}
-		CurveModifiedDelegate.Broadcast();
+		PostProcessChanges(Channel, Section);
 	}
 }
 
@@ -528,17 +566,8 @@ void FChannelCurveModel<ChannelType, ChannelValue, KeyType>::RemoveKeys(TArrayVi
 {
 	ChannelType* Channel = ChannelHandle.Get();
 	UMovieSceneSection* Section = WeakSection.Get();
-	UMovieSceneSignedObject* SignedOwner = Cast<UMovieSceneSignedObject>(WeakOwningObject.Get());
-	if (!SignedOwner)
-	{
-		SignedOwner = WeakSection.Get();
-	}
-
-
 	if (Channel && Section && !IsReadOnly())
 	{
-		SignedOwner->Modify();
-
 		TMovieSceneChannelData<ChannelValue> ChannelData = Channel->GetData();		
 		double CurrentValue = 0.0;
 		Evaluate(InCurrentTime, CurrentValue);
@@ -558,13 +587,41 @@ void FChannelCurveModel<ChannelType, ChannelValue, KeyType>::RemoveKeys(TArrayVi
 			Channel->SetDefault(ValueAsCurveValue);
 		}
 
-		Channel->PostEditChange();
-		if (WeakSequencer.IsValid())
+		PostProcessChanges(Channel, Section);
+	}
+}
+
+template <class ChannelType, class ChannelValue, class KeyType>
+void FChannelCurveModel<ChannelType, ChannelValue, KeyType>::ReplaceKeyHandles(
+	TConstArrayView<FKeyHandle> InCurrentHandles, TConstArrayView<FKeyHandle> InNewHandles
+	)
+{
+	if (!ensure(InCurrentHandles.Num() == InNewHandles.Num()))
+	{
+		return;
+	}
+
+	ChannelType* Channel = ChannelHandle.Get();
+	UMovieSceneSection* Section = WeakSection.Get();
+	const FMovieSceneChannelMetaData* MetaData = ChannelHandle.GetMetaData();
+
+	if (Channel && MetaData && Section && !IsReadOnly())
+	{
+		TMovieSceneChannelData<ChannelValue> ChannelData = Channel->GetData();
+		for (int32 Index = 0; Index < InCurrentHandles.Num(); ++Index)
 		{
-			const FMovieSceneChannelMetaData* MetaData = ChannelHandle.GetMetaData();
-			WeakSequencer.Pin()->OnChannelChanged().Broadcast(MetaData, Section);
+			const int32 KeyIndex = ChannelData.GetIndex(InCurrentHandles[Index]);
+
+			// Skip remapping to keys that are already in use.
+			const bool bCannotReplace = KeyIndex == INDEX_NONE || ChannelData.GetIndex(InNewHandles[Index]) != INDEX_NONE;
+			if (bCannotReplace)
+			{
+				continue;
+			}
+
+			ChannelData.ReplaceKeyHandle(KeyIndex, InNewHandles[Index]);
+			PostProcessChanges(Channel, Section);
 		}
-		CurveModifiedDelegate.Broadcast();
 	}
 }
 
@@ -599,18 +656,72 @@ void FChannelCurveModel<ChannelType, ChannelValue, KeyType>::GetCurveColorObject
 	{
 		*OutObject = Section->GetImplicitObjectOwner();
 
-		if (const FMovieSceneChannelMetaData* MetaData = ChannelHandle.GetMetaData())
+		const FMovieSceneChannelMetaData* MetaData = ChannelHandle.GetMetaData();
+		const bool bHasMetaData = MetaData && !MetaData->Group.IsEmpty() && !MetaData->DisplayText.IsEmpty();
+		if (bHasMetaData)
 		{
-			OutName = FString::Printf(TEXT( "%s.%s" ), *MetaData->Group.ToString(), *MetaData->DisplayText.ToString());
-			return;
+			OutName = FString::Printf(TEXT("%s.%s"), *MetaData->Group.ToString(), *MetaData->DisplayText.ToString());
 		}
-		OutName = GetIntentionName();
-		return;
+		else if (!GetIntentionName().IsEmpty())
+		{
+			OutName = GetIntentionName();
+		}
+		else if (UMovieSceneNameableTrack* NamedTrack = Section->GetTypedOuter<UMovieSceneNameableTrack>())
+		{
+			OutName = NamedTrack->GetDisplayName().ToString();
+		}
+		else
+		{
+			OutName = FString();
+		}
 	}
-	// Just call base if it doesn't work
-	FCurveModel::GetCurveColorObjectAndName(OutObject, OutName);
+	else
+	{
+		// Just call base if it doesn't work
+		FCurveModel::GetCurveColorObjectAndName(OutObject, OutName);
+	}
 }
 
+template <class ChannelType, class ChannelValue, class KeyType>
+void FChannelCurveModel<ChannelType, ChannelValue, KeyType>::PostProcessChanges(TNotNull<ChannelType*> Channel, TNotNull<UMovieSceneSection*> Section)
+{
+	LastSignature.Invalidate();
+	
+	// Allow channel to make any follow up changes to the keys before executing any other delegates
+	Channel->PostEditChange();
+
+	// These cause interactive changes, such as evaluating sequencer as the keys are moved. Do not defer even when in a change scope.
+	Section->MarkAsChanged();
+	Section->MarkPackageDirty();
+	if (UMovieSceneSignedObject* SignedOwner = Cast<UMovieSceneSignedObject>(WeakOwningObject.Get()))
+	{
+		SignedOwner->MarkAsChanged();
+		SignedOwner->MarkPackageDirty();
+	}
+
+	InvokePostChannelChangedEvents(Section);
+}
+
+template <class ChannelType, class ChannelValue, class KeyType>
+void FChannelCurveModel<ChannelType, ChannelValue, KeyType>::InvokePostChannelChangedEvents(TNotNull<UMovieSceneSection*> Section)
+{
+	// FScopeCurveChange starts a change scope and closes it again after it has appended its change commands.
+	// We need to avoid Modify() calls made to the section because it causes subtle ordering issues (@see FScopeCurveChange).
+	// OnChannelChanged may cause Modify() calls.
+	const bool bIsDeferringCallbacks = IsInChangeScope();
+	if (bIsDeferringCallbacks)
+	{
+		return;
+	}
+	
+	if (WeakSequencer.IsValid())
+	{
+		const FMovieSceneChannelMetaData* MetaData = ChannelHandle.GetMetaData();
+		WeakSequencer.Pin()->OnChannelChanged().Broadcast(MetaData, Section);
+	}
+
+	CurveModifiedDelegate.Broadcast();
+}
 
 // Explicit template instantiation
 template class FChannelCurveModel<FMovieSceneDoubleChannel, FMovieSceneDoubleValue, double>;

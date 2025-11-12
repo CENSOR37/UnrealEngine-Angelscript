@@ -9,7 +9,7 @@ import { getSiteConfig } from '../../backend/Config';
 import dashboard from '../../backend/Dashboard';
 import { getHordeStyling } from '../../styles/Styles';
 import { EditJobModal } from '../EditJobModal';
-import { useQuery } from '../JobDetailCommon';
+import { useQuery } from "horde/base/utilities/hooks";
 import { NewBuild } from '../NewBuild';
 import { NotificationDropdown } from '../NotificationDropdown';
 import { PauseStepModal } from '../StepPauseModal';
@@ -34,7 +34,8 @@ export const JobOperations: React.FC<{ jobDetails: JobDetailsV2 }> = observer(({
    const [abortShown, setAbortShown] = useState(false);
    const [editShown, setEditShown] = useState(false);
    const [retryStepsShown, setRetryStepsShown] = useState(false);
-   const [findJobsShown, setFindJobsShown] = useState(false);
+
+   const [findJobsShown, setFindJobsShown] = useState(query.has("search"));
 
    const [parametersState, setParametersState] = useState(query.get("newbuild") ? ParameterState.Clone : ParameterState.Hidden);
 
@@ -78,8 +79,8 @@ export const JobOperations: React.FC<{ jobDetails: JobDetailsV2 }> = observer(({
          runningSteps.add(s.name);
          return false;
       }
-
-      if (s.state === JobStepState.Completed && s.outcome == JobStepOutcome.Success) 
+      
+      if (s.state === JobStepState.Completed && (s.outcome === JobStepOutcome.Success || s.outcome === JobStepOutcome.Warnings))
       {
          return false;
       }

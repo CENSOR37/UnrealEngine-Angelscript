@@ -293,7 +293,6 @@ FSlateElementBatcher::FSlateElementBatcher( TSharedRef<FSlateRenderingPolicy> In
 	, bCompositeHDRViewports(false)
 	, UsedSlatePostBuffers(ESlatePostRT::None)
 	, ResourceUpdatingPostBuffers(ESlatePostRT::None)
-	, SkipDefaultUpdatePostBuffers(ESlatePostRT::None)
 {
 }
 
@@ -652,22 +651,16 @@ void FSlateElementBatcher::AddDebugQuadElement(const FSlateBoxElement& DrawEleme
 	const FColor Tint = PackVertexColor(DrawElement.GetTint());
 	const FSlateRenderTransform& RenderTransform = DrawElement.GetRenderTransform();
 	const FVector2f LocalSize = DrawElement.GetLocalSize();
-	ESlateDrawEffect InDrawEffects = DrawElement.GetDrawEffects();
+	const ESlateDrawEffect InDrawEffects = DrawElement.GetDrawEffects();
 	const int32 Layer = DrawElement.GetLayer();
 
-	FSlateRenderBatch& RenderBatch = CreateRenderBatch(Layer, FShaderParams(), nullptr, ESlateDrawPrimitive::TriangleList, ESlateShader::Default, ESlateDrawEffect::None, ESlateBatchDrawFlag::None, DrawElement);
+	FSlateRenderBatch& RenderBatch = CreateRenderBatch(Layer, FShaderParams(), nullptr, ESlateDrawPrimitive::TriangleList, ESlateShader::Default, InDrawEffects, ESlateBatchDrawFlag::None, DrawElement);
 	
-	const FColor Color = PackVertexColor(DrawElement.GetTint());
-
 	// Determine the four corners of the quad
 	FVector2f TopLeft = FVector2f::ZeroVector;
 	FVector2f TopRight = FVector2f(LocalSize.X, 0);
 	FVector2f BotLeft = FVector2f(0.f, LocalSize.Y);
 	FVector2f BotRight = FVector2f(LocalSize.X, LocalSize.Y);
-
-	// The start index of these vertices in the index buffer
-	//const uint32 IndexStart = BatchVertices.Num();
-	const uint32 IndexStart = 0;
 
 	// Add four vertices to the list of verts to be added to the vertex buffer
 	RenderBatch.AddVertex(FSlateVertex::Make<Rounding>(RenderTransform, FVector2f(TopLeft), FVector2f(0.0f,0.0f),  Tint));
@@ -676,13 +669,13 @@ void FSlateElementBatcher::AddDebugQuadElement(const FSlateBoxElement& DrawEleme
 	RenderBatch.AddVertex(FSlateVertex::Make<Rounding>(RenderTransform, FVector2f(BotRight), FVector2f(1.0f,1.0f), Tint));
 
 	// Add 6 indices to the vertex buffer.  (2 tri's per quad, 3 indices per tri)
-	RenderBatch.AddIndex(IndexStart + 0);
-	RenderBatch.AddIndex(IndexStart + 1);
-	RenderBatch.AddIndex(IndexStart + 2);
+	RenderBatch.AddIndex(0);
+	RenderBatch.AddIndex(1);
+	RenderBatch.AddIndex(2);
 
-	RenderBatch.AddIndex(IndexStart + 2);
-	RenderBatch.AddIndex(IndexStart + 1);
-	RenderBatch.AddIndex(IndexStart + 3);
+	RenderBatch.AddIndex(2);
+	RenderBatch.AddIndex(1);
+	RenderBatch.AddIndex(3);
 }
 
 FORCEINLINE void IndexQuad(FSlateRenderBatch& RenderBatch, int32 TopLeft, int32 TopRight, int32 BottomRight, int32 BottomLeft)
@@ -733,6 +726,9 @@ void FSlateElementBatcher::AddBoxElements(const FSlateDrawElementArray<ElementTy
 		{
 			// The actual texture for rendering.  If the texture is atlased this is the atlas
 			Resource = ResourceProxy->Resource;
+		}
+		if(Resource != nullptr && !Resource->Debug_IsDestroyed())
+		{
 			// The width and height of the texture (non-atlased size)
 			TextureWidth = ResourceProxy->ActualSize.X != 0 ? ResourceProxy->ActualSize.X : 1;
 			TextureHeight = ResourceProxy->ActualSize.Y != 0 ? ResourceProxy->ActualSize.Y : 1;
@@ -2289,7 +2285,7 @@ struct FLineBuilder
 			const FVector2f LastUp = Up;
 			const float LastLength = Length;
 
-			PointColor = PackedColors.Num() ? PackedColors[Point] : PackedTint;
+			PointColor = (Point < PackedColors.Num()) ? PackedColors[Point] : PackedTint;
 			Position = NextPosition;
 			NextPosition = Points[Point + 1];
 
@@ -2337,7 +2333,7 @@ struct FLineBuilder
 		}
 
 		// Build the last point's incoming segment and end cap
-		PointColor = PackedColors.Num() ? PackedColors[LastPointIndex] : PackedTint;
+		PointColor = (LastPointIndex < PackedColors.Num()) ? PackedColors[LastPointIndex] : PackedTint;
 		MakeEndCap(NextPosition, Direction, Length, Up, PointColor, Rounding);
 	}
 
@@ -2723,6 +2719,12 @@ void FSlateElementBatcher::AddViewportElement( const FSlateViewportElement& Draw
 
 	FSlateShaderResource* ViewportResource = DrawElement.RenderTargetResource;
 	ESlateShader ShaderType = ESlateShader::Default;
+
+	if (ViewportResource != nullptr && ViewportResource->Debug_IsDestroyed())
+	{
+		UE_LOG(LogSlate, Error, TEXT("Adding a viewport element with an already destroyed viewport resource."));
+		return;
+	}
 
 	if(DrawElement.bViewportTextureAlphaOnly )
 	{
@@ -3962,6 +3964,5 @@ void FSlateElementBatcher::ResetBatches()
 	bCompositeHDRViewports = false;
 	UsedSlatePostBuffers = ESlatePostRT::None;
 	ResourceUpdatingPostBuffers = ESlatePostRT::None;
-	SkipDefaultUpdatePostBuffers = ESlatePostRT::None;
 	NumPostProcessPasses = 0;
 }

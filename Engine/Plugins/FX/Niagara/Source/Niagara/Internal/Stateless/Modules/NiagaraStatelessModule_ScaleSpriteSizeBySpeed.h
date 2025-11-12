@@ -14,19 +14,6 @@ class UNiagaraStatelessModule_ScaleSpriteSizeBySpeed : public UNiagaraStatelessM
 {
 	GENERATED_BODY()
 
-	struct FModuleBuiltData
-	{
-		FNiagaraStatelessRangeVector2	MinScaleFactor = FNiagaraStatelessRangeVector2(FVector2f::One());
-		FNiagaraStatelessRangeVector2	MaxScaleFactor = FNiagaraStatelessRangeVector2(FVector2f::One());
-		FNiagaraStatelessRangeFloat		VelocityNorm = FNiagaraStatelessRangeFloat(0.0f);
-		FUintVector2					ScaleDistribution = FUintVector2::ZeroValue;
-
-		int32							PositionVariableOffset = INDEX_NONE;
-		int32							PreviousPositionVariableOffset = INDEX_NONE;
-		int32							SpriteSizeVariableOffset = INDEX_NONE;
-		int32							PreviousSpriteSizeVariableOffset = INDEX_NONE;
-	};
-
 	static constexpr float DefaultVelocity = 1000.0f;
 
 public:
@@ -44,7 +31,7 @@ public:
 	UPROPERTY(EditAnywhere, Category = "Parameters")
 	bool bSampleScaleFactorByCurve = false;
 
-	UPROPERTY(EditAnywhere, Category = "Parameters", meta = (DisableRangeDistribution, DisableBindingDistribution, EditCondition = "bSampleScaleFactorByCurve", EditConditionHides))
+	UPROPERTY(EditAnywhere, Category = "Parameters", meta = (DisableRangeDistribution, DisableDistributionLookupValueMode, EditCondition = "bSampleScaleFactorByCurve", EditConditionHides))
 	FNiagaraDistributionFloat SampleFactorCurve = FNiagaraDistributionFloat({0.0f, 1.0f});
 
 	virtual void BuildEmitterData(const FNiagaraStatelessEmitterDataBuildContext& BuildContext) const override;
@@ -55,6 +42,7 @@ public:
 	virtual bool CanDisableModule() const override { return true; }
 #endif
 #if WITH_EDITORONLY_DATA
-	virtual void GetOutputVariables(TArray<FNiagaraVariableBase>& OutVariables) const override;
+	virtual const TCHAR* GetShaderTemplatePath() const override;
+	virtual void GetOutputVariables(TArray<FNiagaraVariableBase>& OutVariables, EVariableFilter Filter) const override;
 #endif
 };

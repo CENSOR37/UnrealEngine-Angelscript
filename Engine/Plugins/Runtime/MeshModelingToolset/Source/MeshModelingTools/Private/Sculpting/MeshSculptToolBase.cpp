@@ -10,6 +10,8 @@
 #include "BaseGizmos/GizmoComponents.h"
 #include "BaseGizmos/TransformGizmoUtil.h"
 #include "Drawing/MeshDebugDrawing.h"
+#include "Drawing/PreviewGeometryActor.h"
+
 
 #include "Sculpting/StampFalloffs.h"
 
@@ -17,6 +19,8 @@
 
 #include "ModelingToolTargetUtil.h"
 #include "BaseBehaviors/TwoAxisPropertyEditBehavior.h"
+#include "Drawing/PreviewGeometryActor.h"
+#include "Polyline3.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MeshSculptToolBase)
 
@@ -30,6 +34,14 @@ namespace
 	const FString VertexSculptIndicatorGizmoType = TEXT("VertexSculptIndicatorGizmoType");
 }
 
+namespace MeshSculptBaseLocals
+{
+	const FString& StrokePointSetID(TEXT("StrokePointSet"));
+	const FString& StrokeLineSetID(TEXT("StrokeLineSet"));
+
+	// TODO: This may be useful to have again
+	// static FAutoConsoleVariable EnableMouseTrail(TEXT("modeling.Sculpting.EnableMouseTrail"), false, TEXT("Enable visualizing the path the mouse takes while sculpting."));
+}
 
 void FBrushToolRadius::InitializeWorldSizeRange(TInterval<float> Range, bool bValidateWorldRadius)
 {
@@ -92,7 +104,6 @@ void UMeshSculptToolBase::SetWorld(UWorld* World)
 	this->TargetWorld = World;
 }
 
-
 void UMeshSculptToolBase::Setup()
 {
 	UMeshSurfacePointTool::Setup();
@@ -153,45 +164,12 @@ void UMeshSculptToolBase::Setup()
 		[this](bool bOn) { UpdateTwoSidedSetting(bOn); });
 	ViewProperties->WatchProperty(ViewProperties->Image,
 		[this](UTexture2D* NewImage) { UpdateImageSetting(NewImage); });
-	
+
 	// add input behavior to click-drag while holding hotkey to adjust brush size and strength
     {
         BrushEditBehavior = NewObject<ULocalTwoAxisPropertyEditInputBehavior>(this);
 		
-        BrushEditBehavior->HorizontalProperty.GetValueFunc = [this]()
-        {
-        	if (BrushProperties->BrushSize.SizeType == EBrushToolSizeType::Adaptive)
-        	{
-        		return BrushProperties->BrushSize.AdaptiveSize;
-        	}
-            else
-            {
-                return BrushProperties->BrushSize.WorldRadius;
-            }
-        };
-        BrushEditBehavior->HorizontalProperty.SetValueFunc = [this](float NewValue)
-        {
-        	if (BrushProperties->BrushSize.SizeType == EBrushToolSizeType::Adaptive)
-        	{
-        		BrushProperties->BrushSize.AdaptiveSize = FMath::Clamp(NewValue, 0.f, 1.f);
-        	}
-        	else
-        	{
-        		BrushProperties->BrushSize.WorldRadius = FMath::Max(NewValue, 0.01f);
-        	}
-        	
-#if WITH_EDITOR
-        	FPropertyChangedEvent PropertyChangedEvent(USculptBrushProperties::StaticClass()->FindPropertyByName(GET_MEMBER_NAME_CHECKED(USculptBrushProperties, BrushSize)));
-        	BrushProperties->PostEditChangeProperty(PropertyChangedEvent);
-#endif
-        };
-		BrushEditBehavior->HorizontalProperty.MutateDeltaFunc = [this](float Delta)
-		{
-			// Scale delta if brush size is in world units.
-			return Delta * (BrushProperties->BrushSize.SizeType == EBrushToolSizeType::World ? (CameraState.Position - LastBrushFrameWorld.Origin).Length() : 1.f);
-		};
-		BrushEditBehavior->HorizontalProperty.Name = LOCTEXT("BrushRadius", "Radius");
-		BrushEditBehavior->HorizontalProperty.bEnabled = true;
+		SetupBrushEditBehaviorSetup(*BrushEditBehavior);
     	
         BrushEditBehavior->OnDragUpdated.AddWeakLambda(this, [this]()
         {
@@ -204,6 +182,48 @@ void UMeshSculptToolBase::Setup()
     }
 }
 
+void UMeshSculptToolBase::SetupBrushEditBehaviorSetup(ULocalTwoAxisPropertyEditInputBehavior& OutBehavior)
+{
+	MapHorizontalBrushEditBehaviorToBrushSize(OutBehavior);
+}
+
+void UMeshSculptToolBase::MapHorizontalBrushEditBehaviorToBrushSize(ULocalTwoAxisPropertyEditInputBehavior& OutBehavior)
+{
+	OutBehavior.HorizontalProperty.GetValueFunc = [this]()
+		{
+			if (BrushProperties->BrushSize.SizeType == EBrushToolSizeType::Adaptive)
+			{
+				return BrushProperties->BrushSize.AdaptiveSize;
+			}
+			else
+			{
+				return BrushProperties->BrushSize.WorldRadius;
+			}
+		};
+	OutBehavior.HorizontalProperty.SetValueFunc = [this](float NewValue)
+		{
+			if (BrushProperties->BrushSize.SizeType == EBrushToolSizeType::Adaptive)
+			{
+				BrushProperties->BrushSize.AdaptiveSize = FMath::Clamp(NewValue, 0.f, 1.f);
+			}
+			else
+			{
+				BrushProperties->BrushSize.WorldRadius = FMath::Max(NewValue, 0.01f);
+			}
+
+#if WITH_EDITOR
+			FPropertyChangedEvent PropertyChangedEvent(USculptBrushProperties::StaticClass()->FindPropertyByName(GET_MEMBER_NAME_CHECKED(USculptBrushProperties, BrushSize)));
+			BrushProperties->PostEditChangeProperty(PropertyChangedEvent);
+#endif
+		};
+	OutBehavior.HorizontalProperty.MutateDeltaFunc = [this](float Delta)
+		{
+			// Scale delta if brush size is in world units.
+			return Delta * (BrushProperties->BrushSize.SizeType == EBrushToolSizeType::World ? (CameraState.Position - LastBrushFrameWorld.Origin).Length() : 1.f);
+		};
+	OutBehavior.HorizontalProperty.Name = LOCTEXT("BrushRadius", "Radius");
+	OutBehavior.HorizontalProperty.bEnabled = true;
+}
 
 void UMeshSculptToolBase::OnCompleteSetup()
 {
@@ -218,6 +238,12 @@ void UMeshSculptToolBase::OnCompleteSetup()
 
 void UMeshSculptToolBase::Shutdown(EToolShutdownType ShutdownType)
 {
+	if (StrokeGeometry)
+	{
+		StrokeGeometry->Disconnect();
+		StrokeGeometry = nullptr;
+	}
+
 	if (ShutdownType == EToolShutdownType::Accept && AreAllTargetsValid() == false)
 	{
 		UE_LOG(LogTemp, Error, TEXT("Tool Target has become Invalid (possibly it has been Force Deleted). Aborting Tool."));
@@ -609,7 +635,6 @@ bool UMeshSculptToolBase::HitTest(const FRay& Ray, FHitResult& OutHit)
 	return false;
 }
 
-
 void UMeshSculptToolBase::OnBeginDrag(const FRay& WorldRay)
 {
 	SaveActiveStrokeModifiers();
@@ -619,10 +644,14 @@ void UMeshSculptToolBase::OnBeginDrag(const FRay& WorldRay)
 	{
 		bInStroke = true;
 		ResetStrokeTime();
+		PendingInputRays.Reset();
+		PreviousInputRay.Reset();
+		PreviousUnfilteredHitPosition.Reset();
 
 		UpdateBrushTargetPlaneFromHit(WorldRay, OutHit);
 
 		// initialize first stamp
+		PendingInputRays.Add({ .Ray = WorldRay, .Timestamp = ActiveStrokeTime, .Pressure = GetActivePressure() });
 		PendingStampRay = WorldRay;
 		bIsStampPending = true;
 
@@ -630,6 +659,7 @@ void UMeshSculptToolBase::OnBeginDrag(const FRay& WorldRay)
 		PrimaryBrushOp->Falloff = PrimaryFalloff;
 
 		OnBeginStroke(WorldRay);
+		OnUpdateDrag(WorldRay);
 	}
 }
 
@@ -637,6 +667,7 @@ void UMeshSculptToolBase::OnUpdateDrag(const FRay& WorldRay)
 {
 	if (InStroke())
 	{
+		PendingInputRays.Add({ .Ray = WorldRay, .Timestamp = ActiveStrokeTime, .Pressure = GetActivePressure() });
 		PendingStampRay = WorldRay;
 	}
 }
@@ -686,6 +717,15 @@ bool UMeshSculptToolBase::GetBrushStrengthPressureEnabled()
 		return BrushOp->PropertySet->GetStrengthPressureEnabled();
 	}
 	return false;
+}
+
+void UMeshSculptToolBase::SetBrushStrengthPressureEnabled(const bool bEnabled)
+{
+	TUniquePtr<FMeshSculptBrushOp>& BrushOp = GetActiveBrushOp();
+	if (BrushOp->PropertySet.IsValid())
+	{
+		BrushOp->PropertySet->bIsStrengthPressureEnabled = bEnabled;
+	}
 }
 
 void UMeshSculptToolBase::UpdateBrushFrameWorld(const FVector3d& NewPosition, const FVector3d& NewNormal)
@@ -746,80 +786,111 @@ void UMeshSculptToolBase::UpdateBrushTargetPlaneFromHit(const FRay& WorldRayIn, 
 	ActiveBrushTargetPlaneWorld = FFrame3d(WorldPosWithBrushDepth, -WorldRay.Direction);
 }
 
+bool UMeshSculptToolBase::ProjectWorldRayOnActivePlane(const FRay& WorldRayIn, FVector3d& ProjectedPosition, FVector3d& ProjectedNormal) const
+{
+	FRay3d WorldRay(WorldRayIn);	
+	ActiveBrushTargetPlaneWorld.RayPlaneIntersection(WorldRay.Origin, WorldRay.Direction, 2, ProjectedPosition);
+	ProjectedNormal = ActiveBrushTargetPlaneWorld.Z();
+	return true;
+}
+
+bool UMeshSculptToolBase::ProjectWorldRayOnTargetMesh(const FRay& WorldRayIn, bool bFallbackToViewPlane, FVector3d& ProjectedPosition, FVector3d& ProjectedNormal, int32& HitTriangle) const
+{
+	FRay3d WorldRay(WorldRayIn);
+	FRay3d LocalRay = GetLocalRay(WorldRayIn);
+	int32 HitTID = FindHitTargetMeshTriangleConst(LocalRay);
+	if (HitTID != IndexConstants::InvalidID)
+	{
+		const FDynamicMesh3* BaseMesh = GetBaseMesh();
+		FIntrRay3Triangle3d Query = TMeshQueries<FDynamicMesh3>::TriangleIntersection(*BaseMesh, HitTID, LocalRay);
+		ProjectedNormal = CurTargetTransform.TransformNormal(BaseMesh->GetTriNormal(HitTID));
+		ProjectedPosition = CurTargetTransform.TransformPosition(LocalRay.PointAt(Query.RayParameter));
+		HitTriangle = HitTID;
+		return true;
+	}
+
+	if (bFallbackToViewPlane)
+	{
+		FFrame3d BrushPlane(GetBrushFrameWorld().Origin, (FVector3d)CameraState.Forward());
+		BrushPlane.RayPlaneIntersection(WorldRay.Origin, WorldRay.Direction, 2, ProjectedPosition);
+		ProjectedNormal = ActiveBrushTargetPlaneWorld.Z();
+		return true;
+	}
+
+	return false;
+}
+
+bool UMeshSculptToolBase::ProjectWorldRayOnSculptMesh(const FRay& WorldRayIn, bool bFallbackToViewPlane, FVector3d& ProjectedPosition, FVector3d& ProjectedNormal, int32& HitTriangle) const
+{
+	HitTriangle = IndexConstants::InvalidID;
+
+	FRay3d WorldRay(WorldRayIn);
+	FRay3d LocalRay = GetLocalRay(WorldRayIn);
+	int32 HitTID = FindHitSculptMeshTriangleConst(LocalRay);
+	if (HitTID != IndexConstants::InvalidID)
+	{
+		const FDynamicMesh3* SculptMesh = GetSculptMesh();
+		FIntrRay3Triangle3d Query = TMeshQueries<FDynamicMesh3>::TriangleIntersection(*SculptMesh, HitTID, LocalRay);
+		ProjectedNormal = CurTargetTransform.TransformNormal(SculptMesh->GetTriNormal(HitTID));
+		ProjectedPosition = CurTargetTransform.TransformPosition(LocalRay.PointAt(Query.RayParameter));
+		HitTriangle = HitTID;
+		return true;
+	}
+
+	if (bFallbackToViewPlane)
+	{
+		FFrame3d BrushPlane(GetBrushFrameWorld().Origin, (FVector3d)CameraState.Forward());
+		BrushPlane.RayPlaneIntersection(WorldRay.Origin, WorldRay.Direction, 2, ProjectedPosition);
+		ProjectedNormal = ActiveBrushTargetPlaneWorld.Z();
+		return true;
+	}
+
+	return false;
+}
+
 bool UMeshSculptToolBase::UpdateBrushPositionOnActivePlane(const FRay& WorldRayIn)
 {
 	LastBrushTriangleID = IndexConstants::InvalidID;
-
-	FRay3d WorldRay(WorldRayIn);
 	FVector3d NewHitPosWorld;
-	ActiveBrushTargetPlaneWorld.RayPlaneIntersection(WorldRay.Origin, WorldRay.Direction, 2, NewHitPosWorld);
+	FVector3d NewHitNormalWorld;
+	bool bHit = ProjectWorldRayOnActivePlane(WorldRayIn, NewHitPosWorld, NewHitNormalWorld);
 	UpdateBrushFrameWorld(NewHitPosWorld, ActiveBrushTargetPlaneWorld.Z());
-	return true;
+	return bHit;
 }
 
 bool UMeshSculptToolBase::UpdateBrushPositionOnTargetMesh(const FRay& WorldRayIn, bool bFallbackToViewPlane)
 {
 	LastBrushTriangleID = IndexConstants::InvalidID;
-
-	FRay3d WorldRay(WorldRayIn);
 	FRay3d LocalRay = GetLocalRay(WorldRayIn);
-	int32 HitTID = FindHitTargetMeshTriangle(LocalRay);
+	FVector3d NewHitPosWorld;
+	FVector3d NewHitNormalWorld;
+	int32 HitTID;
+	bool bHit = ProjectWorldRayOnTargetMesh(WorldRayIn, bFallbackToViewPlane, NewHitPosWorld, NewHitNormalWorld, HitTID);
+	UpdateBrushFrameWorld(NewHitPosWorld, NewHitNormalWorld);
+	UpdateHitTargetMeshTriangle(HitTID, LocalRay);
 	if (HitTID != IndexConstants::InvalidID)
 	{
-		const FDynamicMesh3* BaseMesh = GetBaseMesh();
-		FIntrRay3Triangle3d Query = TMeshQueries<FDynamicMesh3>::TriangleIntersection(*BaseMesh, HitTID, LocalRay);
-		FVector3d WorldNormal = CurTargetTransform.TransformNormal(BaseMesh->GetTriNormal(HitTID));
-		FVector3d WorldPos = CurTargetTransform.TransformPosition(LocalRay.PointAt(Query.RayParameter));
 		LastBrushTriangleID = HitTID;
-		UpdateBrushFrameWorld(WorldPos, WorldNormal);
-		return true;
 	}
-
-	if (bFallbackToViewPlane)
-	{
-		FFrame3d BrushPlane(GetBrushFrameWorld().Origin, (FVector3d)CameraState.Forward());
-		FVector3d NewHitPosWorld;
-		BrushPlane.RayPlaneIntersection(WorldRay.Origin, WorldRay.Direction, 2, NewHitPosWorld);
-		UpdateBrushFrameWorld(NewHitPosWorld, ActiveBrushTargetPlaneWorld.Z());
-		return true;
-	}
-
-	return false;
+	return bHit;
 }
 
 bool UMeshSculptToolBase::UpdateBrushPositionOnSculptMesh(const FRay& WorldRayIn, bool bFallbackToViewPlane)
 {
 	LastBrushTriangleID = IndexConstants::InvalidID;
-
-	FRay3d WorldRay(WorldRayIn);
 	FRay3d LocalRay = GetLocalRay(WorldRayIn);
-	int32 HitTID = FindHitSculptMeshTriangle(LocalRay);
+	FVector3d NewHitPosWorld;
+	FVector3d NewHitNormalWorld;
+	int32 HitTID;
+	bool bHit = ProjectWorldRayOnSculptMesh(WorldRayIn, bFallbackToViewPlane, NewHitPosWorld, NewHitNormalWorld, HitTID);
+	UpdateBrushFrameWorld(NewHitPosWorld, NewHitNormalWorld);
+	UpdateHitSculptMeshTriangle(HitTID, LocalRay);
 	if (HitTID != IndexConstants::InvalidID)
 	{
-		const FDynamicMesh3* SculptMesh = GetSculptMesh();
-		FIntrRay3Triangle3d Query = TMeshQueries<FDynamicMesh3>::TriangleIntersection(*SculptMesh, HitTID, LocalRay);
-		FVector3d WorldNormal = CurTargetTransform.TransformNormal(SculptMesh->GetTriNormal(HitTID));
-		FVector3d WorldPos = CurTargetTransform.TransformPosition(LocalRay.PointAt(Query.RayParameter));
 		LastBrushTriangleID = HitTID;
-		UpdateBrushFrameWorld(WorldPos, WorldNormal);
-		return true;
 	}
-
-	if (bFallbackToViewPlane)
-	{
-		FFrame3d BrushPlane(GetBrushFrameWorld().Origin, (FVector3d)CameraState.Forward());
-		FVector3d NewHitPosWorld;
-		BrushPlane.RayPlaneIntersection(WorldRay.Origin, WorldRay.Direction, 2, NewHitPosWorld);
-		UpdateBrushFrameWorld(NewHitPosWorld, ActiveBrushTargetPlaneWorld.Z());
-		return true;
-	}
-
-	return false;
+	return bHit;
 }
-
-
-
-
 
 void UMeshSculptToolBase::SaveActiveStrokeModifiers()
 {
@@ -840,55 +911,291 @@ float UMeshSculptToolBase::GetStampTemporalFlowRate() const
 	return BrushProperties->FlowRate;
 }
 
+void UMeshSculptToolBase::ProcessPerTickStamps(TFunction<bool(const FRay& StampRay)> UpdateStampPosition, TFunction<void(int StampIndex, const FRay& StampRay)> ExecuteStampOperation)
+{
+	ProcessPerTickStamps(UpdateStampPosition, [](int StampCount) {}, ExecuteStampOperation, [] {});
+}
+
+void UMeshSculptToolBase::ProcessPerTickStamps(TFunction<bool(const FRay& StampRay)> UpdateStampPosition, TFunction<void(int StampCount)> PreExecuteStampsOperation, TFunction<void(int StampIndex, const FRay& StampRay)> ExecuteStampOperation, TFunction<void()> PostExecuteStampsOperation)
+{
+	if (InStroke())
+	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(BaseSculptTool_Tick_ProcessPerTickStamps);
+		FDynamicMesh3* Mesh = GetSculptMesh();
+
+		// We save the active pressure here, so we can then override and fake it during the stamp application to generate interpolated pressures along the stroke.
+		TGuardValue<double> CachedActivePressure(ActivePressure, ActivePressure);
+
+		// update brush position
+		if (UpdateStampPosition(GetPendingStampRayWorld()) == false)
+		{
+			return;
+		}
+
+		UpdateStampPendingState();
+		if (IsStampPending() == false)
+		{
+			return;
+		}
+
+		if (!PendingStampRays.IsEmpty())
+		{
+			PreExecuteStampsOperation(PendingStampRays.Num());
+			for (int Index = 0; Index < PendingStampRays.Num(); ++Index)
+			{
+				const FStampRayData& StampRay = PendingStampRays[Index];
+
+				ActivePressure = StampRay.Pressure;
+
+				UpdateStampPosition(StampRay.StampRay);
+				ExecuteStampOperation(Index, StampRay.StampRay);
+			}
+			PostExecuteStampsOperation();
+		}
+
+	}
+}
+
+
+
 void UMeshSculptToolBase::UpdateStampPendingState()
 {
 	if (InStroke() == false) return;
+	PendingStampRays.Empty();
 
-	bool bFlowStampPending = false;
-	float UseStampFlowRate = GetStampTemporalFlowRate();
-	if (UseStampFlowRate >= 1.0)
+	// Fail out early with a stamp if we don't support the currently requested stroke type
+	if (!GetActiveBrushOp()->SupportsStrokeType(BrushProperties->StrokeType))
 	{
-		bFlowStampPending = true;
-	}
-	else if (UseStampFlowRate == 0.0)
-	{
-		bFlowStampPending = (LastFlowTimeStamp++ == 0);
-	}
-	else
-	{
-		double dt = (1.0 - UseStampFlowRate);
-		int FlowTimestamp = (int)(ActiveStrokeTime / dt);
-		if (FlowTimestamp > LastFlowTimeStamp)
-		{
-			LastFlowTimeStamp = FlowTimestamp;
-			bFlowStampPending = true;
-		}
-	}
-
-	// if brush does not support variable spacing, we only use flow
-	if (GetActiveBrushOp()->SupportsVariableSpacing() == false)
-	{
-		bIsStampPending = bFlowStampPending;
+		PendingStampRays.Add({ .StampRay = PendingStampRay, .Pressure = GetActivePressure() });
+		bIsStampPending = true;
 		return;
 	}
 
-	bool bSpacingStampPending = false;
-	if (BrushProperties->Spacing == 0)
+	switch (BrushProperties->StrokeType)
 	{
-		bSpacingStampPending = true;
-	}
-	else
+	case EMeshSculptStrokeType::Airbrush:
 	{
-		double ArcSpacing = BrushProperties->Spacing * (2 * GetCurrentBrushRadius());
-		int SpacingTimestamp = 1 + (int)(ActiveStrokePathArcLen / ArcSpacing);
-		if (SpacingTimestamp > LastSpacingTimestamp)
+		// TODO: Airbrush mode should actually process PendingInputRays instead of PendingStampRay
+		//  so that it properly handles cases where we get multiple drag updates in between a tick.
+		bool bFlowStampPending = false;
+		float UseStampFlowRate = GetStampTemporalFlowRate();
+		if (UseStampFlowRate >= 1.0)
 		{
-			LastSpacingTimestamp = SpacingTimestamp;
-			bSpacingStampPending = true;
+			bFlowStampPending = true;
 		}
-	}
+		else if (UseStampFlowRate == 0.0)
+		{
+			bFlowStampPending = (LastFlowTimeStamp++ == 0);
+		}
+		else
+		{
+			double dt = (1.0 - UseStampFlowRate);
+			int FlowTimestamp = (int)(ActiveStrokeTime / dt);
+			if (FlowTimestamp > LastFlowTimeStamp)
+			{
+				LastFlowTimeStamp = FlowTimestamp;
+				bFlowStampPending = true;
+			}
+		}
 
-	bIsStampPending = bFlowStampPending && bSpacingStampPending;
+		PendingStampRays.Add({ .StampRay = PendingStampRay, .Pressure = GetActivePressure() });
+		bIsStampPending = bFlowStampPending;
+		return;
+	}
+		break;
+	case EMeshSculptStrokeType::Spacing:
+	{
+		// We do two things in this mode: we upsample any input rays that are too far apart, and we filter
+		//  out any hit positions that are close together.
+
+		if (PendingInputRays.IsEmpty())
+		{
+			bIsStampPending = false;
+			return;
+		}
+		bIsStampPending = true;
+		
+		auto GetHitPosition = [this](const FRay& WorldRay, FVector3d& HitPositionOut)->bool
+		{
+			TUniquePtr<FMeshSculptBrushOp>& UseBrushOp = GetActiveBrushOp();
+			ESculptBrushOpTargetType TargetType = UseBrushOp->GetBrushTargetType();
+
+			bool bHit = false;
+			FVector3d HitNormal;
+			int32 HitTriangle = IndexConstants::InvalidID;
+			switch (TargetType)
+			{
+			case ESculptBrushOpTargetType::SculptMesh:
+				bHit = ProjectWorldRayOnSculptMesh(WorldRay, true, HitPositionOut, HitNormal, HitTriangle);
+				break;
+			case ESculptBrushOpTargetType::TargetMesh:
+				bHit = ProjectWorldRayOnTargetMesh(WorldRay, true, HitPositionOut, HitNormal, HitTriangle);
+				break;
+			case ESculptBrushOpTargetType::ActivePlane:
+				bHit = ProjectWorldRayOnActivePlane(WorldRay, HitPositionOut, HitNormal);
+				break;
+			}
+
+			return bHit;
+		};
+		
+		// Start by upsampling into PendingStampRays. We will filter them further below.
+
+		if (BrushProperties->RayDensity <= KINDA_SMALL_NUMBER)
+		{
+			// No upsampling needed, just use the same rays
+			Algo::Transform(PendingInputRays, PendingStampRays, [](const FInputRayData& InputRay)
+				{ return FStampRayData{ .StampRay = InputRay.Ray, .Pressure = InputRay.Pressure }; });
+		}
+		else
+		{
+			FFrame3d CameraPlane(CameraState.Position + CameraState.Forward(), CameraState.Forward());
+
+			// At ray density 1.0, if we snap the ray from the left side of the screen to the right
+			//  side, we will say that we want to interpolate this many samples
+			constexpr double NumSamplesForScreenWidth = 200;
+			double ScreenWidth = CameraState.bIsOrthographic ? CameraState.OrthoWorldCoordinateWidth
+				// Width of screen at 1 unit away from camera
+				: FMath::Tan(FMath::DegreesToRadians(FMath::Clamp(CameraState.HorizontalFOVDegrees / 2, 0.f, 179.f))) * 2;
+			double CameraPlaneSpacing = ScreenWidth / NumSamplesForScreenWidth;
+
+			auto GetCameraPlaneIntersection = [this, &CameraPlane, &GetHitPosition](const FRay& WorldRay, FVector3d& IntersectionOut) -> bool
+			{
+				// This is simpler if we assume that we're shooting rays from behind the camera plane. But
+				//  we'll do the proper thing and imagine that we may be getting VR rays. We'll find the
+				//  hit location and then project back from there.
+				FVector3d HitPosition;
+				if (!GetHitPosition(WorldRay, HitPosition))
+				{
+					return false;
+				}
+				FVector3d Direction = HitPosition - CameraState.Position;
+				if (!Direction.Normalize())
+				{
+					return false;
+				}
+				return CameraPlane.RayPlaneIntersection(CameraState.Position, Direction, 2, IntersectionOut);
+			};
+
+			// Appends to PendingStampRays. Does not include start, but does include end.
+			auto UpsampleSegment = [this, &GetCameraPlaneIntersection, CameraPlaneSpacing](const FInputRayData& Start, const FInputRayData& End)
+			{
+				FVector3d CameraPlaneEnd, CameraPlaneStart;
+				if (!GetCameraPlaneIntersection(End.Ray, CameraPlaneEnd))
+				{
+					return;
+				}
+				if (!GetCameraPlaneIntersection(Start.Ray, CameraPlaneStart))
+				{
+					// Can at least place the end
+					PendingStampRays.Add({ .StampRay = End.Ray, .Pressure = End.Pressure });
+					return;
+				}
+
+				FVector3d CameraPlaneSegmentVector = CameraPlaneEnd - CameraPlaneStart;
+				double DistInCameraPlane = CameraPlaneSegmentVector.Length();
+				if (DistInCameraPlane == 0)
+				{
+					return;
+				}
+
+				int32 NumSubSegments = FMath::CeilToInt(DistInCameraPlane / CameraPlaneSpacing);
+				for (int i = 1; i <= NumSubSegments; ++i) // 1-based seems simpler here
+				{
+					double TAlongSegment = (double)i / NumSubSegments;
+
+					FVector3d PositionInCameraPlane = CameraPlaneStart + TAlongSegment * CameraPlaneSegmentVector;
+					FVector3d Direction = PositionInCameraPlane - CameraState.Position;
+					
+					if (ensure(Direction.Normalize()))
+					{
+						double InterpolatedPressure = FMath::Lerp(Start.Pressure, End.Pressure, TAlongSegment);
+						PendingStampRays.Add({ .StampRay = FRay(CameraState.Position, Direction), .Pressure = InterpolatedPressure });
+					}
+				}
+			};
+
+			if (!PreviousInputRay.IsSet())
+			{
+				PendingStampRays.Add({ .StampRay = PendingInputRays[0].Ray, .Pressure = PendingInputRays[0].Pressure });
+			}
+			else
+			{
+				UpsampleSegment(PreviousInputRay.GetValue(), PendingInputRays[0]);
+			}
+
+			for (int32 PendingInputIndex = 1; PendingInputIndex < PendingInputRays.Num(); ++PendingInputIndex)
+			{
+				UpsampleSegment(PendingInputRays[PendingInputIndex - 1], PendingInputRays[PendingInputIndex]);
+			}
+		}//end upscaling
+		PreviousInputRay = PendingInputRays.Last();
+		PendingInputRays.Reset();
+		
+		// Filter our results
+
+		TGuardValue<double> CachedActivePressure(ActivePressure, ActivePressure);
+		auto GetRadiusFromPressure = [this](double PressureIn)
+		{
+			ActivePressure = PressureIn;
+			return GetActiveBrushRadius();
+		};
+
+		int32 DestIndex = 0;
+		for (int32 SourceIndex = 0; SourceIndex < PendingStampRays.Num(); ++SourceIndex)
+		{
+			FVector3d HitPosition;
+			auto PassItem = [SourceIndex, &DestIndex, this]()
+			{
+				if (SourceIndex != DestIndex) 
+				{
+					PendingStampRays[DestIndex] = PendingStampRays[SourceIndex]; 
+				}
+				++DestIndex;
+			};
+
+			if (!GetHitPosition(PendingStampRays[SourceIndex].StampRay, HitPosition))
+			{
+				// It's not our job to filter out misses, only hits so that we can get spacing
+				PassItem();
+				continue;
+			}
+
+			double HitRadius = GetRadiusFromPressure(PendingStampRays[SourceIndex].Pressure);
+			if (!PreviousUnfilteredHitPosition.IsSet())
+			{
+				PassItem();
+				PreviousUnfilteredHitPosition = HitPosition;
+				PreviousUnfilteredHitRadius = HitRadius;
+				continue;
+			}
+
+			double DistanceToNotOverlap = PreviousUnfilteredHitRadius + HitRadius;
+			double Spacing = BrushProperties->Spacing * DistanceToNotOverlap;
+			if (FVector3d::Distance(HitPosition, PreviousUnfilteredHitPosition.GetValue()) >= Spacing)
+			{
+				PassItem();
+				PreviousUnfilteredHitPosition = HitPosition;
+				PreviousUnfilteredHitRadius = HitRadius;
+				continue;
+			}
+		}
+		PendingStampRays.SetNum(DestIndex);
+		return;
+	}
+		break;
+
+	case EMeshSculptStrokeType::Dots:
+	{
+		PendingStampRays.Add({ .StampRay = PendingStampRay, .Pressure = GetActivePressure() });
+		bIsStampPending = true;
+		return;
+	}
+		break;
+
+	default:
+		break;
+	}
 }
 
 

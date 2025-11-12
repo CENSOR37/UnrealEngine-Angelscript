@@ -6,6 +6,8 @@
 #include "UObject/Object.h"
 #include "SkeletalMeshTypes.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(LODInfoUILayout)
+
 ULODInfoUILayout::ULODInfoUILayout(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
 {
@@ -33,8 +35,8 @@ void ULODInfoUILayout::RefreshReferenceLODInfo()
 	{
 		if (USkeletalMesh* SkeletalMesh = PersonaToolkit.Pin()->GetPreviewMesh())
 		{
-			// If the LOD info is out of date, don't update. Most likely this object is going to be
-			// nuked when Persona details panel for the skelmesh updates.
+			// If the LOD info is out of date, don't update. Most likely this object is going to
+			// go away when Persona details panel for the skelmesh updates.
 			if (const FSkeletalMeshLODInfo* SkeletalMeshLODInfo = SkeletalMesh->GetLODInfo(LODIndex))
 			{
 				//Copy the LODInfo Array to the temporary

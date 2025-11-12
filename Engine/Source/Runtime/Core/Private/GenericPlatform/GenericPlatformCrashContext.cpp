@@ -384,6 +384,9 @@ void FGenericCrashContext::Initialize()
 
 	NCached::Set(NCached::Session.CPUVendor, *FPlatformMisc::GetCPUVendor());
 	NCached::Set(NCached::Session.CPUBrand, *FPlatformMisc::GetCPUBrand());
+	NCached::Session.CPUModelID = FPlatformMisc::GetCPUModelID();
+	NCached::Session.CPUMicrocodeRevision = FPlatformMisc::GetCPUMicrocodeRevision();
+
 	NCached::Set(NCached::Session.PrimaryGPUBrand, *FPlatformMisc::GetPrimaryGPUBrand());
 	NCached::Set(NCached::Session.UserName, FPlatformProcess::UserName());
 	NCached::Set(NCached::Session.DefaultLocale, *FPlatformMisc::GetDefaultLocale());
@@ -974,6 +977,8 @@ void FGenericCrashContext::SerializeSessionContext(FString& Buffer)
 
 	AddCrashPropertyInternal(Buffer, TEXT("Misc.CPUVendor"), NCached::Session.CPUVendor);
 	AddCrashPropertyInternal(Buffer, TEXT("Misc.CPUBrand"), NCached::Session.CPUBrand);
+	AddCrashPropertyInternal(Buffer, TEXT("Misc.CPUModelID"), NCached::Session.CPUModelID);
+	AddCrashPropertyInternal(Buffer, TEXT("Misc.CPUMicrocodeRevision"), NCached::Session.CPUMicrocodeRevision);
 	AddCrashPropertyInternal(Buffer, TEXT("Misc.PrimaryGPUBrand"), NCached::Session.PrimaryGPUBrand);
 	AddCrashPropertyInternal(Buffer, TEXT("Misc.OSVersionMajor"), NCached::Session.OsVersion);
 	AddCrashPropertyInternal(Buffer, TEXT("Misc.OSVersionMinor"), NCached::Session.OsSubVersion);
@@ -1572,7 +1577,7 @@ FString FGenericCrashContext::DumpLog(const FString& CrashFolderAbsolute)
 	// If we have a memory only log, make sure it's dumped to file before we attach it to the report
 #if !NO_LOGGING
 	bool bMemoryOnly = FPlatformOutputDevices::GetLog()->IsMemoryOnly();
-	bool bBacklogEnabled = FOutputDeviceRedirector::Get()->IsBacklogEnabled();
+	bool bBacklogEnabled = FOutputDeviceRedirector::Get()->HasBacklogForCrash();
 
 	if (bMemoryOnly || bBacklogEnabled)
 	{
@@ -1586,7 +1591,7 @@ FString FGenericCrashContext::DumpLog(const FString& CrashFolderAbsolute)
 			else
 			{
 				FOutputDeviceArchiveWrapper Wrapper(LogFile.Get());
-				GLog->SerializeBacklog(&Wrapper);
+				GLog->SerializeBacklogForCrash(&Wrapper);
 			}
 
 			LogFile->Flush();
@@ -1883,7 +1888,10 @@ void FGenericCrashContext::DumpAdditionalContext(const TCHAR* CrashFolderAbsolut
 {
 #if WITH_ADDITIONAL_CRASH_CONTEXTS 
 	FCrashContextExtendedWriterImpl Writer(CrashFolderAbsolute);
-	AdditionalCrashContextDelegate.Broadcast(Writer);
+	if (!UE::IsGCLocked())
+	{
+		AdditionalCrashContextDelegate.Broadcast(Writer);
+	}
 	FAdditionalCrashContextStack::ExecuteProviders(Writer);
 #endif
 }

@@ -48,10 +48,6 @@ private:
 
 	void ApplyParameterOverrides(const FCameraVariableTable& VariableTable, const FCameraContextDataTable& ContextDataTable);
 
-	template<typename CameraParameterType>
-	void ApplyParameterOverride(
-			TValueOrError<CameraParameterType*, EPropertyBagResult> ParameterOrError);
-
 private:
 
 	TObjectPtr<UBlueprintCameraNodeEvaluator> EvaluatorBlueprint;
@@ -128,11 +124,14 @@ void FBlueprintCameraNodeEvaluator::ApplyParameterOverrides(const FCameraVariabl
 		{
 			if (BlendableParameter.OverrideVariableID)
 			{
-				const uint8* ValuePtr = VariableTable.GetValue(
+				const uint8* ValuePtr = VariableTable.TryGetValue(
 						BlendableParameter.OverrideVariableID,
 						BlendableParameter.ParameterType,
 						BlendableParameter.BlendableStructType);
-				Property->SetValue_InContainer(EvaluatorBlueprint, ValuePtr);
+				if (ValuePtr)
+				{
+					Property->SetValue_InContainer(EvaluatorBlueprint, ValuePtr);
+				}
 			}
 		}
 	}
@@ -145,11 +144,14 @@ void FBlueprintCameraNodeEvaluator::ApplyParameterOverrides(const FCameraVariabl
 		{
 			if (DataParameter.OverrideDataID)
 			{
-				const uint8* DataPtr = ContextDataTable.GetData(
+				const uint8* DataPtr = ContextDataTable.TryGetData(
 						DataParameter.OverrideDataID,
 						DataParameter.ParameterType,
 						DataParameter.ParameterTypeObject);
-				Property->SetValue_InContainer(EvaluatorBlueprint, DataPtr);
+				if (DataPtr)
+				{
+					Property->SetValue_InContainer(EvaluatorBlueprint, DataPtr);
+				}
 			}
 		}
 	}
@@ -202,6 +204,7 @@ void UBlueprintCameraNodeEvaluator::NativeRunCameraNode(const FCameraNodeEvaluat
 	SetupExecution(Params.EvaluationContext, OutResult);
 	{
 		bIsFirstFrame = Params.bIsFirstFrame;
+		bIsActiveCameraRig = Params.bIsActiveCameraRig;
 
 		TickCameraNode(Params.DeltaTime);
 	}
@@ -242,7 +245,7 @@ AActor* UBlueprintCameraNodeEvaluator::FindEvaluationContextOwnerActor(TSubclass
 			OwnerActor = ContextOwnerAsActor;
 		}
 
-		if (OwnerActor && OwnerActor->IsA(ActorClass))
+		if (OwnerActor && (!ActorClass || OwnerActor->IsA(ActorClass)))
 		{
 			return OwnerActor;
 		}
@@ -513,15 +516,17 @@ void UBlueprintCameraNode::RebuildOverrides()
 			DataPropertyType = ECameraContextDataType::Enum;
 			DataPropertyTypeObject = EnumProperty->GetEnum();
 		}
-		else if (FObjectProperty* ObjectProperty = CastField<FObjectProperty>(Property))
-		{
-			bIsDataProperty = true;
-			DataPropertyType = ECameraContextDataType::Object;
-		}
 		else if (FClassProperty* ClassProperty = CastField<FClassProperty>(Property))
 		{
 			bIsDataProperty = true;
 			DataPropertyType = ECameraContextDataType::Class;
+			DataPropertyTypeObject = ClassProperty->MetaClass;
+		}
+		else if (FObjectProperty* ObjectProperty = CastField<FObjectProperty>(Property))
+		{
+			bIsDataProperty = true;
+			DataPropertyType = ECameraContextDataType::Object;
+			DataPropertyTypeObject = ObjectProperty->PropertyClass;
 		}
 
 		if (bIsBlendableProperty)

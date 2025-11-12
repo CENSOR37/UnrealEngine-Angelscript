@@ -14,6 +14,8 @@
 #include "UObject/PrimaryAssetId.h"
 #include "Containers/VersePathFwd.h"
 
+#include "Object.generated.h"
+
 struct FAssetData;
 class FAssetRegistryTagsContext;
 namespace UE::AssetRegistry { class FAssetRegistryImpl; }
@@ -39,7 +41,6 @@ struct FPropertyChangedChainEvent;
 struct FTopLevelAssetPath;
 class UClass;
 
-#if UE_WITH_IRIS
 namespace UE::Net
 {
 	class FFragmentRegistrationContext;
@@ -49,7 +50,6 @@ namespace UE::Net
 		struct FNetHandleLegacyPushModelHelper;
 	}
 }
-#endif // UE_WITH_IRIS
 
 DECLARE_LOG_CATEGORY_EXTERN(LogObj, Log, All);
 
@@ -90,23 +90,13 @@ ENUM_CLASS_FLAGS(EEditChangePropagationFlags);
  * 
  * @see https://docs.unrealengine.com/ProgrammingAndScripting/ProgrammingWithCPP/UnrealArchitecture/Objects
  */
+UCLASS(Abstract, MinimalAPI, Config = Engine)
 class UObject : public UObjectBaseUtility
 {
-	// Declarations, normally created by UnrealHeaderTool boilerplate code
-	DECLARE_CLASS(UObject,UObject,CLASS_Abstract|CLASS_Intrinsic|CLASS_MatchedSerializers,CASTCLASS_None,TEXT("/Script/CoreUObject"),COREUOBJECT_API)
-	DEFINE_DEFAULT_OBJECT_INITIALIZER_CONSTRUCTOR_CALL(UObject)
+	GENERATED_BODY()
+
+public:
 	typedef UObject WithinClass;
-	static UObject* __VTableCtorCaller(FVTableHelper& Helper)
-	{
-		return new (EC_InternalUseOnlyConstructor, (UObject*)GetTransientPackage(), NAME_None, RF_NeedLoad | RF_ClassDefaultObject | RF_TagGarbageTemp) UObject(Helper);
-	}
-	static const TCHAR* StaticConfigName() 
-	{
-		return TEXT("Engine");
-	}
-	static void StaticRegisterNativesUObject() 
-	{
-	}
 
 	/** Default constructor */
 	COREUOBJECT_API UObject();
@@ -123,6 +113,13 @@ class UObject : public UObjectBaseUtility
 
 	/** DO NOT USE. This constructor is for internal usage only for hot-reload purposes. */
 	COREUOBJECT_API UObject(FVTableHelper& Helper);
+
+#if UE_WITH_CONSTINIT_UOBJECT
+	explicit consteval UObject(UE::CodeGen::ConstInit::FObjectParams InParams)
+		: UObjectBaseUtility(InParams)
+	{
+	}
+#endif
 
 	/** Utility function for templates below */
 	COREUOBJECT_API UObject* CreateDefaultSubobject(FName SubobjectFName, UClass* ReturnType, UClass* ClassToCreateByDefault, bool bIsRequired, bool bIsTransient);
@@ -315,9 +312,10 @@ public:
 
 	/** Utility to allow overrides of Modify to avoid doing work if this object cannot be safely modified */
 	COREUOBJECT_API bool CanModify() const;
+
 #else
-	FORCEINLINE bool Modify(bool bAlwaysMarkDirty = true) { return false; }
-	FORCEINLINE bool IsCapturingAsRootObjectForTransaction() const { return false; };
+	UE_FORCEINLINE_HINT bool Modify(bool bAlwaysMarkDirty = true) { return false; }
+	UE_FORCEINLINE_HINT bool IsCapturingAsRootObjectForTransaction() const { return false; };
 #endif
 
 #if WITH_EDITOR
@@ -929,25 +927,31 @@ public:
 
 #if WITH_EDITOR
 
-	UE_DEPRECATED(5.5, "This function is no longer called. If you require this functionality, please implement ThreadedPostLoadAssetRegistryTagsOverride. \
-Note that this function MUST be safe to call on a background thread. If you have functionality that doesn't meet that requirement, \
-consider using the AssetRegistry's AssetAddedEvent which fires on the game thread.")
+	UE_DEPRECATED(5.5, "This function is no longer called. If you require this functionality, please implement ThreadedPostLoadAssetRegistryTagsOverride. " \
+		"Note that this function MUST be safe to call on a background thread. If you have functionality that doesn't meet that requirement, " \
+		"consider using the AssetRegistry's AssetAddedEvent which fires on the game thread.")
 	virtual void PostLoadAssetRegistryTags(const FAssetData& InAssetData, TArray<FAssetRegistryTag>& OutTagsAndValuesToUpdate) const final {}
 
 	/** Contains an AssetData referencing the asset to be processed and an array of tags and values to be updated on that asset */
 	struct FPostLoadAssetRegistryTagsContext
 	{
-		FPostLoadAssetRegistryTagsContext(const FAssetData& InAssetData, TArray<FAssetRegistryTag>& InTagsAndValuesToUpdate)
-		: AssetData(InAssetData), TagsAndValuesToUpdate(InTagsAndValuesToUpdate) {}
+		FPostLoadAssetRegistryTagsContext(const FAssetData& InAssetData, TArray<FAssetRegistryTag>& InTagsAndValuesToUpdate,
+			bool bInCanCreateObjects)
+		: AssetData(InAssetData), TagsAndValuesToUpdate(InTagsAndValuesToUpdate), bCanCreateObjects(bInCanCreateObjects) { }
 
 		const FAssetData& GetAssetData() const { return AssetData; }
 		void AddTagToUpdate(const FAssetRegistryTag& Tag) { TagsAndValuesToUpdate.Add(Tag); }
 
+		bool CanCreateObjects() const { return bCanCreateObjects; }
+		bool PostLoadCouldComplete() const { return bPostLoadCouldComplete; }
+		void SetPostLoadCouldComplete(bool bValue) { bPostLoadCouldComplete = bValue; }
 	private:
 		/** The AssetData being considered */
 		const FAssetData& AssetData;
 		/** The asset registry tags to be updated for this asset data */
 		TArray<FAssetRegistryTag>& TagsAndValuesToUpdate;
+		bool bCanCreateObjects = true;
+		bool bPostLoadCouldComplete = true;
 	};
 
 protected:
@@ -1038,12 +1042,17 @@ public:
 	 */
 	COREUOBJECT_API virtual void TagSubobjects(EObjectFlags NewFlags);
 
-	/** Returns properties that are replicated for the lifetime of the actor channel */
+	/** 
+	 * Returns the list of replicated properties for the class and their replication configuration.
+	 * This function used to require every replicated property of the class to be registered in the array. 
+	 * But now you can leave it empty (or call the Super) and the class's replicated properties will still be replicated.
+	 * The NetDriver will automatically add all properties that are CPF_Net and not found in the array.
+	 * Note that these auto-added properties will use default configs: No conditions, PushModel = off, etc.
+	 */
 	COREUOBJECT_API virtual void GetLifetimeReplicatedProps( TArray< class FLifetimeProperty > & OutLifetimeProps ) const;
 
 	/** Called when this object begins replicating to initialize the state of custom property conditions */
 	COREUOBJECT_API virtual void GetReplicatedCustomConditionState(FCustomPropertyConditionState& OutActiveState) const;
-#if UE_WITH_IRIS
 	/**
 	 * RegisterReplicationFragments is called when we an object is added to the ReplicationSystem, it allows an object to register new or existing ReplicationFragments describing data to be replicated and how it should be accessed
 	 * For more information about ReplicationFragments see ReplicationFragment.h
@@ -1052,7 +1061,6 @@ public:
 	 * @param RegistrationFlags Flags specifying what should be registered in the call
 	 */
 	COREUOBJECT_API virtual void RegisterReplicationFragments(UE::Net::FFragmentRegistrationContext& Context, UE::Net::EFragmentRegistrationFlags RegistrationFlags);
-#endif // UE_WITH_IRIS
 
 	/** IsNameStableForNetworking means an object can be referred to its path name (relative to outer) over the network */
 	COREUOBJECT_API virtual bool IsNameStableForNetworking() const;
@@ -1064,6 +1072,7 @@ public:
 	COREUOBJECT_API virtual bool IsSupportedForNetworking() const;
 
 	/** Returns a list of sub-objects that have stable names for networking */
+	UE_DEPRECATED(5.7, "This function is useless now and will be deleted")
 	virtual void GetSubobjectsWithStableNamesForNetworking(TArray<UObject*> &ObjList) {}
 
 	/** Called right before receiving a bunch */
@@ -1178,6 +1187,9 @@ public:
 	
 	/** PostLoad if needed. */
 	COREUOBJECT_API void ConditionalPostLoad();
+
+	/** Preload if needed. Mostly used in the loader or loader threads. */
+	COREUOBJECT_API void ConditionalPreload();
 
 	/**
 	 * Instances subobjects and components for objects being loaded from disk, if necessary.  Ensures that references
@@ -1295,7 +1307,20 @@ public:
 	 * @warning Must be safe to call on class-default object
 	 */
 	COREUOBJECT_API void SaveConfig(uint64 RequiredPropertyFlags = CPF_Config, const TCHAR* Filename = nullptr,
-		FConfigCacheIni* Config=GConfig, bool bAllowCopyToDefaultObject=true);
+		FConfigCacheIni* Config=GConfig, bool bAllowCopyToDefaultObject = true);
+
+	struct FSaveConfigContext
+	{
+		EPropertyFlags RequiredPropertyFlags = CPF_Config;
+		FString Filename;
+		FConfigCacheIni* ConfigSystem = GConfig;
+		bool bAllowCopyToDefaultObject = true;
+
+		bool bSaveToLayer = false;
+		TSet<FName> PropertyNames = {};
+		FString OverrideConfigSectionName;
+	};
+	COREUOBJECT_API void SaveConfig(const FSaveConfigContext& Context);
 
 	/**
 	 * Saves just the section(s) for this class into the default ini file for the class (with just the changes from base)
@@ -1429,8 +1454,9 @@ public:
 	 * @param LinkerLoad				New LinkerLoad object to set
 	 * @param LinkerIndex				New LinkerIndex to set
 	 * @param bShouldDetachExisting		If true, detach existing linker and call PostLinkerChange
+	 * @param bSilenceLogs				If true, this function will not output non-fatal log messages
 	 */
-	COREUOBJECT_API void SetLinker( FLinkerLoad* LinkerLoad, int32 LinkerIndex, bool bShouldDetachExisting=true );
+	COREUOBJECT_API void SetLinker( FLinkerLoad* LinkerLoad, int32 LinkerIndex, bool bShouldDetachExisting = true, bool bSilenceLogs = false);
 
 	/**
 	 * Return the template that an object with this class, outer and name would be
@@ -1738,19 +1764,14 @@ public:
 	DECLARE_FUNCTION(execAutoRtfmStopTransact);
 	DECLARE_FUNCTION(execAutoRtfmAbortIfNot);
 
-	/** Wrapper struct to hold the entrypoint in the right memory address */
-	struct Object_eventExecuteUbergraph_Parms
-	{
-		int32 EntryPoint;
-	};
 
-	/** Execute the ubergraph from a specific entry point */
-	void ExecuteUbergraph(int32 EntryPoint)
-	{
-		Object_eventExecuteUbergraph_Parms Parms;
-		Parms.EntryPoint=EntryPoint;
-		ProcessEvent(FindFunctionChecked(NAME_ExecuteUbergraph),&Parms);
-	}
+	/**
+	 * Executes some portion of the ubergraph.
+	 *
+	 * @param	EntryPoint	The entry point to start code execution at.
+	 */
+	UFUNCTION(BlueprintImplementableEvent, meta=(BlueprintInternalUseOnly = "true"))
+	void ExecuteUbergraph(int32 EntryPoint);
 
 protected: 
 	/** Checks it's ok to perform subobjects check at this time. */
@@ -1812,9 +1833,7 @@ struct FObjectNetPushIdHelper
 private:
 	friend struct FNetPrivatePushIdHelper;
 	friend struct FNetObjectManagerPushIdHelper;
-#if UE_WITH_IRIS
 	friend struct UE::Net::Private::FNetHandleLegacyPushModelHelper;
-#endif // UE_WITH_IRIS
 
 	static void SetNetPushIdDynamic(UObject* Object, const uint64 NewNetPushId)
 	{
@@ -1824,7 +1843,7 @@ private:
 
 struct FInternalUObjectBaseUtilityIsValidFlagsChecker
 {
-	FORCEINLINE static bool CheckObjectValidBasedOnItsFlags(const UObject* Test)
+	inline static bool CheckObjectValidBasedOnItsFlags(const UObject* Test)
 	{
 		// Here we don't really check if the flags match but if the end result is the same
 		checkSlow(GUObjectArray.IndexToObject(Test->InternalIndex)->HasAnyFlags(EInternalObjectFlags::Garbage) == Test->HasAnyFlags(RF_MirroredGarbage));
@@ -1853,7 +1872,7 @@ private:
 * @param	Test			The object to test
 * @return	Return true if the object is usable: non-null and not pending kill or garbage
 */
-FORCEINLINE bool IsValid(const UObject *Test)
+UE_FORCEINLINE_HINT bool IsValid(const UObject *Test)
 {
 	return Test && FInternalUObjectBaseUtilityIsValidFlagsChecker::CheckObjectValidBasedOnItsFlags(Test);
 }
@@ -1864,7 +1883,7 @@ FORCEINLINE bool IsValid(const UObject *Test)
 * @param	Test			The object to test
 * @return	Return true if the object is usable: not pending kill or garbage
 */
-FORCEINLINE bool IsValidChecked(const UObject* Test)
+inline bool IsValidChecked(const UObject* Test)
 {
 	check(Test);
 	return FInternalUObjectBaseUtilityIsValidFlagsChecker::CheckObjectValidBasedOnItsFlags(Test);

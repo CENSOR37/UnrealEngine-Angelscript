@@ -8,9 +8,8 @@
 #include "Serialization/BitWriter.h"
 #include "Containers/BitArray.h"
 #include "Net/Core/NetToken/NetTokenExportContext.h"
-#if UE_WITH_IRIS
+#include "Components/PrimitiveComponent.h"
 #include "Iris/Serialization/IrisObjectReferencePackageMap.h"
-#endif
 
 #include "CharacterMovementReplication.generated.h"
 
@@ -59,11 +58,9 @@ struct FCharacterNetworkSerializationPackedBits
 	// TInlineAllocator used with TBitArray takes the number of 32-bit dwords, but the define is in number of bits, so convert here by dividing by 32.
 	TBitArray<TInlineAllocator<CHARACTER_SERIALIZATION_PACKEDBITS_RESERVED_SIZE / NumBitsPerDWORD>> DataBits;
 
-#if UE_WITH_IRIS
 	// Since this struct uses custom serialization path we need to explicitly capture exports in order to forward them to iris
 	// This is managed by the use of a custom packagemap.
 	UE::Net::FIrisPackageMapExports PackageMapExports;
-#endif
 
 	// Since we capturing data outside of the normal serialization path we also need to store exports to inject when actually sending the data.
 	UE::Net::FNetTokenExportContext::FNetTokenExports NetTokensPendingExport;
@@ -200,9 +197,9 @@ public:
 	//------------------------------------------------------------------------
 	// Basic movement data. NewMoveData is the most recent move, PendingMoveData is a move right before it (dual move). OldMoveData is an "important" move not yet acknowledged.
 
-	FORCEINLINE FCharacterNetworkMoveData* GetNewMoveData() const		{ return NewMoveData; }
-	FORCEINLINE FCharacterNetworkMoveData* GetPendingMoveData() const	{ return PendingMoveData; }
-	FORCEINLINE FCharacterNetworkMoveData* GetOldMoveData() const		{ return OldMoveData; }
+	inline FCharacterNetworkMoveData* GetNewMoveData() const		{ return NewMoveData; }
+	inline FCharacterNetworkMoveData* GetPendingMoveData() const	{ return PendingMoveData; }
+	inline FCharacterNetworkMoveData* GetOldMoveData() const		{ return OldMoveData; }
 
 	//------------------------------------------------------------------------
 	// Optional pending data used in "dual moves".
@@ -279,12 +276,36 @@ public:
 	FVector NewVel; // Note: if bBaseRelativeVelocity is set, this is a relative velocity to the Movement base.
 	FRotator NewRot;
 	FVector GravityDirection;
+
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+	TObjectPtr<UPrimitiveComponent> NewBase;
+#else
 	UPrimitiveComponent* NewBase;
+#endif
 	FName NewBaseBoneName;
 	bool bAckGoodMove;
 	bool bBaseRelativePosition;
 	bool bBaseRelativeVelocity;
 	uint8 MovementMode;
+
+	void Serialize(FArchive& Archive)
+	{
+		if (Archive.IsMigratingRemoteObjects())
+		{
+			Archive << TimeStamp;
+			Archive << DeltaTime;
+			Archive << NewLoc;
+			Archive << NewVel;
+			Archive << NewRot;
+			Archive << GravityDirection;
+			Archive << NewBase;
+			Archive << NewBaseBoneName;
+			Archive.SerializeBits(&bAckGoodMove, 1);
+			Archive.SerializeBits(&bBaseRelativePosition, 1);
+			Archive.SerializeBits(&bBaseRelativeVelocity, 1);
+			Archive << MovementMode;
+		}
+	}
 };
 
 

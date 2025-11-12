@@ -17,13 +17,11 @@
 
 #include "SAnimationScrubPanel.h"
 #include "SAnimMontageScrubPanel.h"
-#include "SAnimViewportToolBar.h"
 #include "AnimViewportMenuCommands.h"
 #include "AnimViewportShowCommands.h"
 #include "AnimViewportLODCommands.h"
 #include "AnimViewportPlaybackCommands.h"
 #include "AnimPreviewInstance.h"
-#include "AssetViewerSettings.h"
 #include "Widgets/Input/STextComboBox.h"
 #include "IEditableSkeleton.h"
 #include "EditorAxisDisplayInfo.h"
@@ -31,6 +29,7 @@
 #include "TabSpawners.h"
 #include "ShowFlagMenuCommands.h"
 #include "BufferVisualizationMenuCommands.h"
+#include "NaniteVisualizationMenuCommands.h"
 #include "UICommandList_Pinnable.h"
 #include "IPersonaEditorModeManager.h"
 #include "PreviewProfileController.h"
@@ -123,27 +122,17 @@ void SAnimationEditorViewport::PopulateViewportOverlays(TSharedRef<SOverlay> Ove
 		.HAlign(HAlign_Right)
 		.Padding(5.0f)
 		[
-			BuildFeatureLevelWidget()
+			BuildShaderPlatformWidget()
 		];
 
 	if (TSharedPtr<SAnimationEditorViewportTabBody> ViewportTab = TabBodyPtr.Pin())
 	{
 		TSharedRef<SVerticalBox> VerticalBox = SNew(SVerticalBox);
 
-		const TAttribute<FMargin> Padding = TAttribute<FMargin>::CreateLambda(
-			[]() -> FMargin
-			{
-				// The old viewport toolbar draws inside the viewport, so we need to pad to not overlap it.
-				const float TopPadding = UE::UnrealEd::ShowOldViewportToolbars() ? 29.0f : 0;
-				return FMargin(0, TopPadding, 0, 0);
-			}
-		);
-
 		// clang-format off
 		Overlay->AddSlot()
 			.VAlign(VAlign_Top)
 			.HAlign(HAlign_Fill)
-			.Padding(Padding)
 		[
 			VerticalBox
 		];
@@ -198,30 +187,6 @@ TSharedRef<FEditorViewportClient> SAnimationEditorViewport::MakeEditorViewportCl
 	LevelViewportClient->SetInitialViewTransform(LVT_Perspective, LocalViewLocation, LocalViewRotation, DEFAULT_ORTHOZOOM);
 
 	return LevelViewportClient.ToSharedRef();
-}
-
-TSharedPtr<SWidget> SAnimationEditorViewport::MakeViewportToolbar()
-{
-	// clang-format off
-	TSharedRef<SVerticalBox> ToolbarWidget =
-		SNew(SVerticalBox)
-		+ SVerticalBox::Slot()
-		[
-			SAssignNew(ViewportToolbar, SAnimViewportToolBar, TabBodyPtr.Pin(), SharedThis(this))
-			.Visibility(EVisibility::SelfHitTestInvisible)
-			.Cursor(EMouseCursor::Default)
-			.Extenders(Extenders)
-			.ContextName(ContextName)
-			.ShowShowMenu(bShowShowMenu)
-			.ShowLODMenu(bShowLODMenu)
-			.ShowPlaySpeedMenu(bShowPlaySpeedMenu)
-			.ShowFloorOptions(bShowFloorOptions)
-			.ShowTurnTable(bShowTurnTable)
-			.ShowPhysicsMenu(bShowPhysicsMenu)
-		];
-	// clang-format on
-
-	return ToolbarWidget;
 }
 
 TSharedPtr<SWidget> SAnimationEditorViewport::BuildViewportToolbar()
@@ -283,7 +248,8 @@ TSharedPtr<SWidget> SAnimationEditorViewport::BuildViewportToolbar()
 
 			RightSection.AddEntry(UE::AnimationEditor::CreateShowSubmenu());
 			RightSection.AddEntry(UE::AnimationEditor::CreateLODSubmenu());
-
+			RightSection.AddEntry(UE::AnimationEditor::CreateSkinWeightProfileMenu());
+			
 			// Add Preview Scene Submenu
 			{
 				const FName AssetViewerProfileMenuName = "AnimationEditor.ViewportToolbar.AssetViewerProfile";
@@ -380,6 +346,7 @@ void SAnimationEditorViewport::BindCommands()
 
 	FShowFlagMenuCommands::Get().BindCommands(*CommandList, Client);
 	FBufferVisualizationMenuCommands::Get().BindCommands(*CommandList, Client);
+	FNaniteVisualizationMenuCommands::Get().BindCommands(*CommandList, Client);
 
 	if (TSharedPtr<SAnimationEditorViewportTabBody> TabBody = TabBodyPtr.Pin())
 	{
@@ -525,6 +492,11 @@ FText SAnimationEditorViewportTabBody::GetDisplayString() const
 		else if (Component->GetSkeletalMeshAsset() == NULL && TargetSkeletonName != NAME_None)
 		{
 			DefaultText = FText::Format(LOCTEXT("NoMeshFound", "No skeletal mesh found for skeleton '{0}'"), FText::FromName(TargetSkeletonName));
+		}
+
+		if (Component->IsDisplayingNaniteFallback())
+		{
+			DefaultText = ConcatenateLine(LOCTEXT("ShowingFallbackWarning", "<TextBlock.ShadowedTextWarning>(Showing Fallback)</>"), DefaultText);
 		}
 	}
 
@@ -705,12 +677,6 @@ void SAnimationEditorViewportTabBody::RemoveNotification(const TWeakPtr<SWidget>
 	}
 }
 
-
-void SAnimationEditorViewportTabBody::AddToolbarExtender(FName MenuToExtend, FMenuExtensionDelegate MenuBuilderDelegate)
-{
-	return ViewportWidget->ViewportToolbar->AddMenuExtender(MenuToExtend, MenuBuilderDelegate);
-}
-
 void SAnimationEditorViewportTabBody::AddOverlayWidget(TSharedRef<SWidget> InOverlaidWidget, int32 ZOrder)
 {
 	ViewportWidget->ViewportOverlay->AddSlot(ZOrder)
@@ -782,41 +748,6 @@ void SAnimationEditorViewportTabBody::Construct(const FArguments& InArgs, const 
 		.OptionsSource(&UVChannels)
 		.Font(SmallLayoutFont)
 		.OnSelectionChanged(this, &SAnimationEditorViewportTabBody::ComboBoxSelectionChanged);
-
-	PopulateSkinWeightProfileNames();
-	
-	SkinWeightCombo = SNew(SNameComboBox)
-		.OptionsSource(&SkinWeightProfileNames)
-		.InitiallySelectedItem(SkinWeightProfileNames.Num() > 0 ? SkinWeightProfileNames[0] : nullptr)
-		.OnComboBoxOpening(FOnComboBoxOpening::CreateLambda([this]() 
-		{ 
-			// Retrieve currently selected value, and check whether or not it is still valid, it could be that a profile has been renamed or removed without updating the entries
-			FName Name = SkinWeightCombo->GetSelectedItem().IsValid() ? *SkinWeightCombo->GetSelectedItem().Get() : NAME_None;
-			PopulateSkinWeightProfileNames();
-			const int32 Index = SkinWeightProfileNames.IndexOfByPredicate([Name](TSharedPtr<FName> SearchName) { return Name == *SearchName; });
-			if (Index != INDEX_NONE)
-			{
-				SkinWeightCombo->SetSelectedItem(SkinWeightProfileNames[Index]);
-			}
-
-		}))
-		.OnSelectionChanged(SNameComboBox::FOnNameSelectionChanged::CreateLambda([WeakScenePtr = PreviewScenePtr](TSharedPtr<FName> SelectedProfile, ESelectInfo::Type SelectInfo)
-		{
-			// Apply the skin weight profile to the component, according to the selected the name, 
-			if (WeakScenePtr.IsValid() && SelectedProfile.IsValid())
-			{
-				UDebugSkelMeshComponent* MeshComponent = WeakScenePtr.Pin()->GetPreviewMeshComponent();
-				if (MeshComponent)
-				{
-					MeshComponent->ClearSkinWeightProfile();
-
-					if (*SelectedProfile != NAME_None)
-					{
-						MeshComponent->SetSkinWeightProfile(*SelectedProfile);
-					}					
-				}
-			}
-		}));	
 
 	FAnimationEditorViewportRequiredArgs ViewportArgs(InPreviewScene, SharedThis(this), InAssetEditorToolkit, InViewportIndex);
 
@@ -900,20 +831,13 @@ void SAnimationEditorViewportTabBody::Construct(const FArguments& InArgs, const 
 	BindCommands();
 
 	PopulateNumUVChannels();
-	PopulateSkinWeightProfileNames();
 
 	GetPreviewScene()->OnRecordingStateChanged().AddSP(this, &SAnimationEditorViewportTabBody::AddRecordingNotification);
-	if (GetPreviewScene()->GetPreviewMesh())
-	{
-		GetPreviewScene()->GetPreviewMesh()->OnPostMeshCached().AddSP(this, &SAnimationEditorViewportTabBody::UpdateSkinWeightSelection);
-	}
 
 	AddPostProcessNotification();
 
 	AddMinLODNotification();
 
-	AddSkinWeightProfileNotification();
-	
 	if (TSharedPtr<FAnimationEditorPreviewScene> PreviewScene = PreviewScenePtr.Pin())
 	{
 		UE::AdvancedPreviewScene::BindDefaultOnSettingsChangedHandler(PreviewScene, LevelViewportClient);
@@ -1036,6 +960,13 @@ void SAnimationEditorViewportTabBody::BindCommands()
 		FExecuteAction::CreateSP(this, &SAnimationEditorViewportTabBody::ToggleShowPreviewMesh),
 		FCanExecuteAction::CreateSP(this, &SAnimationEditorViewportTabBody::CanShowPreviewMesh),
 		FIsActionChecked::CreateSP(this, &SAnimationEditorViewportTabBody::IsShowPreviewMeshEnabled));
+
+	
+	CommandList.MapAction(
+		ViewportShowMenuCommands.ShowNaniteFallback,
+		FExecuteAction::CreateSP(this, &SAnimationEditorViewportTabBody::ToggleShowNaniteFallback),
+		FCanExecuteAction::CreateSP(this, &SAnimationEditorViewportTabBody::CanShowNaniteFallback),
+		FIsActionChecked::CreateSP(this, &SAnimationEditorViewportTabBody::IsShowNaniteFallbackEnabled));
 
 	CommandList.MapAction(
 		ViewportShowMenuCommands.ShowMorphTargets,
@@ -1920,6 +1851,35 @@ bool SAnimationEditorViewportTabBody::IsShowPreviewMeshEnabled() const
 	return false;
 }
 
+void SAnimationEditorViewportTabBody::ToggleShowNaniteFallback()
+{
+	const bool bCurrentlyEnabled = IsShowNaniteFallbackEnabled();
+	ForEachDebugMesh([bCurrentlyEnabled](UDebugSkelMeshComponent* PreviewMeshComponent)
+	{
+		PreviewMeshComponent->SetDisplayNaniteFallback(!bCurrentlyEnabled);
+	});
+}
+
+bool SAnimationEditorViewportTabBody::CanShowNaniteFallback() const
+{
+	const USkeletalMesh* PreviewMesh = GetPreviewScene()->GetPreviewMesh();
+	return PreviewMesh && PreviewMesh->IsNaniteEnabled();
+}
+
+bool SAnimationEditorViewportTabBody::IsShowNaniteFallbackEnabled() const
+{
+	TArray<UDebugSkelMeshComponent*> PreviewMeshComponents = GetPreviewScene()->GetAllPreviewMeshComponents();
+	for (const UDebugSkelMeshComponent* PreviewMeshComponent : PreviewMeshComponents)
+	{
+		if(PreviewMeshComponent && PreviewMeshComponent->IsDisplayingNaniteFallback())
+		{
+			return true;
+		}
+	}
+	
+	return false;
+}
+
 void SAnimationEditorViewportTabBody::OnToggleShowTimecode()
 {
 	GetPreviewScene()->ToggleShowTimecode();
@@ -2008,16 +1968,10 @@ bool SAnimationEditorViewportTabBody::IsUsingPreSkinnedBounds() const
 void SAnimationEditorViewportTabBody::HandlePreviewMeshChanged(class USkeletalMesh* OldSkeletalMesh, class USkeletalMesh* NewSkeletalMesh)
 {
 	PopulateNumUVChannels();
-	PopulateSkinWeightProfileNames();
 
 	if (OldSkeletalMesh)
 	{
 		OldSkeletalMesh->OnPostMeshCached().RemoveAll(this);
-	}
-	
-	if (NewSkeletalMesh)
-	{
-		NewSkeletalMesh->OnPostMeshCached().AddSP(this, &SAnimationEditorViewportTabBody::UpdateSkinWeightSelection);
 	}
 }
 
@@ -2106,42 +2060,6 @@ void SAnimationEditorViewportTabBody::PopulateUVChoices()
 				UVChannelCombo->SetSelectedItem(UVChannels[CurrentUVChannel]);
 			}
 		}
-	}
-}
-
-void SAnimationEditorViewportTabBody::PopulateSkinWeightProfileNames()
-{
-	SkinWeightProfileNames.Empty();
-
-	// Always make sure we have a default 'none' option
-	const FName DefaultProfileName = NAME_None;
-	SkinWeightProfileNames.Add(MakeShared<FName>(DefaultProfileName));
-
-	// Retrieve all possible skin weight profiles from the component
-	if (UDebugSkelMeshComponent* PreviewComponent = GetPreviewScene()->GetPreviewMeshComponent())
-	{
-		if (USkeletalMesh* Mesh = PreviewComponent->GetSkeletalMeshAsset())
-		{
-			for (const FSkinWeightProfileInfo& Profile : Mesh->GetSkinWeightProfiles())
-			{
-				SkinWeightProfileNames.AddUnique(MakeShared<FName>(Profile.Name));
-			}
-		}
-	}
-}
-
-void SAnimationEditorViewportTabBody::UpdateSkinWeightSelection(USkeletalMesh* InSkeletalMesh)
-{
-	 // Check (post a mesh build) whether or not our currently selected profile name is still valid, and if not reset to 'none'
-	if (SkinWeightCombo->GetSelectedItem().IsValid())
-	{
-		const FName OldSelection = *SkinWeightCombo->GetSelectedItem();
-		PopulateSkinWeightProfileNames();
-		
-		const int32 SelectionIndex = SkinWeightProfileNames.IndexOfByPredicate([OldSelection](TSharedPtr<FName> InName) { return *InName == OldSelection; });		
-		
-		// Select new entry or otherwise select none
-		SkinWeightCombo->SetSelectedItem(SelectionIndex != INDEX_NONE ? SkinWeightProfileNames[SelectionIndex] : SkinWeightProfileNames[0]);
 	}
 }
 
@@ -2336,6 +2254,49 @@ void SAnimationEditorViewportTabBody::OnDebugForcedLODChanged()
 		PopulateUVChoices();
 		GetPreviewScene()->BroadcastOnSelectedLODChanged();
 	}
+}
+
+void SAnimationEditorViewportTabBody::OnSetSkinWeightProfile(FName InProfileName, ESkinWeightProfileLayer InLayer)
+{
+	// Apply the skin weight profile to the component, according to the selected the name, 
+	if (PreviewScenePtr.IsValid())
+	{
+		if (UDebugSkelMeshComponent* MeshComponent = PreviewScenePtr.Pin()->GetPreviewMeshComponent())
+		{
+			MeshComponent->SetSkinWeightProfile(InProfileName, InLayer);
+		}
+	}
+}
+
+bool SAnimationEditorViewportTabBody::IsSkinWeightProfileSelected(FName InProfileName, ESkinWeightProfileLayer InLayer) const
+{
+	// Returns true if the given profile on that layer is enabeld. 
+	if (PreviewScenePtr.IsValid())
+	{
+		if (UDebugSkelMeshComponent* MeshComponent = PreviewScenePtr.Pin()->GetPreviewMeshComponent())
+		{
+			return MeshComponent->GetCurrentSkinWeightProfileName(InLayer) == InProfileName;
+		}
+	}
+	return InProfileName.IsNone();
+}
+
+TArray<FName> SAnimationEditorViewportTabBody::GetSelectedProfileNames() const
+{
+	// Get a list of the selected profile names. If only a single profile is selected, whether on primary or secondary,
+	// only one entry is returned. If no profile is selected, a single entry with NAME_None is returned. 
+	if (PreviewScenePtr.IsValid())
+	{
+		if (UDebugSkelMeshComponent* MeshComponent = PreviewScenePtr.Pin()->GetPreviewMeshComponent())
+		{
+			return MeshComponent->GetCurrentSkinWeightProfileLayerNames();
+		}
+	}
+
+	TArray<FName> ProfileNames;
+	ProfileNames.SetNum(FSkinWeightProfileStack::MaxLayerCount);
+	
+	return ProfileNames;
 }
 
 void SAnimationEditorViewportTabBody::OnBeginSliderMovementFloorOffset()
@@ -3130,66 +3091,6 @@ void SAnimationEditorViewportTabBody::AddMinLODNotification()
 	);
 }
 
-void SAnimationEditorViewportTabBody::AddSkinWeightProfileNotification()
-{
-	if(WeakSkinWeightPreviewNotification.IsValid())
-	{
-		return;
-	}
-
-	auto GetSkinWeightProfileNotificationVisibility = [this]()
-	{
-		if (GetPreviewScene()->GetPreviewMeshComponent() && GetPreviewScene()->GetPreviewMeshComponent()->IsUsingSkinWeightProfile())
-		{
-			return EVisibility::Visible;
-		}
-
-		return EVisibility::Collapsed;
-	};
-
-	auto GetSkinWeightProfileNotificationText = [this]() -> FText
-	{
-		FName ProfileName = NAME_None;
-		if (GetPreviewScene()->GetPreviewMeshComponent())
-		{
-			ProfileName = GetPreviewScene()->GetPreviewMeshComponent()->GetCurrentSkinWeightProfileName();
-		}
-
-		return FText::FormatOrdered(LOCTEXT("ProfileSkinWeightPreviewNotification", "Previewing Skin Weight Profile: {0}"), FText::FromName(ProfileName));
-	};
-
-	WeakSkinWeightPreviewNotification = AddNotification(EMessageSeverity::Info,
-		false,
-		SNew(SHorizontalBox)
-		.Visibility_Lambda(GetSkinWeightProfileNotificationVisibility)
-		.ToolTipText(LOCTEXT("ProfileSkinWeightPreviewTooltip", "Previewing a Skin Weight Profile."))
-		+SHorizontalBox::Slot()
-		.FillWidth(1.0f)
-		.Padding(2.0f, 4.0f)
-		[
-			SNew(SHorizontalBox)
-			+SHorizontalBox::Slot()
-			.AutoWidth()
-			.VAlign(VAlign_Center)
-			.Padding(0.0f, 0.0f, 4.0f, 0.0f)
-			[
-				SNew(STextBlock)
-				.TextStyle(FAppStyle::Get(), "AnimViewport.MessageText")
-				.Font(FAppStyle::Get().GetFontStyle("FontAwesome.9"))
-				.Text(FEditorFontGlyphs::Eye)
-			]
-			+SHorizontalBox::Slot()
-			.VAlign(VAlign_Center)
-			.FillWidth(1.0f)
-			[
-				SNew(STextBlock)
-				.Text_Lambda(GetSkinWeightProfileNotificationText)
-				.TextStyle(FAppStyle::Get(), "AnimViewport.MessageText")
-			]
-		],
-		FPersonaViewportNotificationOptions(TAttribute<EVisibility>::Create(GetSkinWeightProfileNotificationVisibility))
-	);
-}
 
 void SAnimationEditorViewportTabBody::HandleFocusCamera()
 {

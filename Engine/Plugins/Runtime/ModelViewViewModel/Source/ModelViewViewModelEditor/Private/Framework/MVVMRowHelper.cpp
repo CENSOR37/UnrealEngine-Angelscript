@@ -15,6 +15,7 @@
 #include "Kismet2/BlueprintEditorUtils.h"
 #include "Kismet2/KismetEditorUtilities.h"
 #include "Misc/Guid.h"
+#include "Misc/StringOutputDevice.h"
 #include "ScopedTransaction.h"
 #include "UnrealExporter.h"
 #include "UObject/UObjectGlobals.h"
@@ -33,6 +34,7 @@
 #include "MVVMMessageLog.h"
 #include "MVVMPropertyPath.h"
 #include "MVVMWidgetBlueprintExtension_View.h"
+#include "Misc/Base64.h"
 #include "Misc/MessageDialog.h"
 #include "Types/MVVMBindingEntry.h"
 #include "Types/MVVMBindingMode.h"
@@ -48,10 +50,12 @@ namespace Private
 {
 // Text import/export uses the unit seperator ascii character code as a delimiter. 
 // Using a non-printable character because all objects and structs are exported as readable text.
-static constexpr TStaticArray<TCHAR, 2> BindingClipboardDelimiter = { 0x1f, TEXT('\0') };
+static constexpr TStaticArray<FString::ElementType, 1> BindingClipboardDelimiter = { 0x1f };
 
 struct FBindingClipboardData
 {
+	UWidgetBlueprint* Blueprint = nullptr;
+
 	using Type = TVariant<FMVVMBlueprintViewBinding, UMVVMBlueprintViewCondition*, UMVVMBlueprintViewEvent*>;
 	TArray<Type> Items;
 };
@@ -118,36 +122,65 @@ bool ExportClipboardData(UMVVMBlueprintView* BlueprintView, const TArray<TShared
 		}
 	}
 
+	if (const UMVVMWidgetBlueprintExtension_View* Extension = BlueprintView->GetOuterUMVVMWidgetBlueprintExtension_View())
+	{
+		OutClipboardData.Blueprint = Extension->GetWidgetBlueprint();
+	}
 	return !OutClipboardData.Items.IsEmpty();
 }
 
 bool ImportClipboardData(UMVVMBlueprintView* BlueprintView, FBindingClipboardData& OutClipboardData)
 {
-	class FBindingEntryTextFactory : public FCustomizableTextObjectFactory
+	class FClipboardObjectFactory : public FCustomizableTextObjectFactory
 	{
 	public:
-		FBindingEntryTextFactory()
+		FClipboardObjectFactory(FBindingClipboardData& ClipboardData)
 			: FCustomizableTextObjectFactory(GWarn)
+			, ClipboardData(ClipboardData)
 		{}
 
 		virtual bool CanCreateClass(UClass* ObjectClass, bool& bOmitSubObjs) const override final
 		{
-			return ObjectClass == UMVVMBlueprintViewEvent::StaticClass() || ObjectClass == UMVVMBlueprintViewCondition::StaticClass();
+			return ObjectClass == UMVVMBlueprintViewEvent::StaticClass() 
+				|| ObjectClass == UMVVMBlueprintViewCondition::StaticClass() 
+				|| ObjectClass == UWidgetBlueprint::StaticClass();
 		}
 
 		virtual void ProcessConstructedObject(UObject* NewObject) override final
 		{
-			Objects.Add(NewObject);
+			if (NewObject->GetClass() == UWidgetBlueprint::StaticClass())
+			{
+				ClipboardData.Blueprint = StaticCast<UWidgetBlueprint*>(NewObject);
+			}
+			else if (NewObject->GetClass() == UMVVMBlueprintViewCondition::StaticClass())
+			{
+				FBindingClipboardData::Type Item;
+				Item.Set<UMVVMBlueprintViewCondition*>(StaticCast<UMVVMBlueprintViewCondition*>(NewObject));
+				ClipboardData.Items.Add(Item);
+			}
+			else if (NewObject->GetClass() == UMVVMBlueprintViewEvent::StaticClass())
+			{
+				FBindingClipboardData::Type Item;
+				Item.Set<UMVVMBlueprintViewEvent*>(StaticCast<UMVVMBlueprintViewEvent*>(NewObject));
+				ClipboardData.Items.Add(Item);
+			}
+			else
+			{				
+				UE_LOG(LogMVVM, Warning, TEXT("Failed to import binding %s from clipboard"), *(NewObject->GetFName().ToString()));
+			}
 		}
-
-		TArray<UObject*> Objects;
+	private:
+		FBindingClipboardData& ClipboardData;
 	};
 
 	FString TextToImport;
 	FPlatformApplicationMisc::ClipboardPaste(TextToImport);
 
+	FString TextToParse;
+	FBase64::Decode(TextToImport, TextToParse);
+
 	TArray<FString> Items;
-	TextToImport.ParseIntoArray(Items, BindingClipboardDelimiter.GetData());
+	TextToParse.ParseIntoArray(Items, BindingClipboardDelimiter.GetData());
 
 	for (const FString& ItemText : Items)
 	{
@@ -167,27 +200,8 @@ bool ImportClipboardData(UMVVMBlueprintView* BlueprintView, FBindingClipboardDat
 		}
 		else
 		{
-			FBindingEntryTextFactory Factory;
-			Factory.ProcessBuffer(BlueprintView, RF_Transactional, ItemText);
-			if (Factory.Objects.Num() != 1)
-			{
-				UE_LOG(LogMVVM, Warning, TEXT("Failed to import object from clipboard"));
-				continue;
-			}
-
-			UObject* Object = Factory.Objects.Last();
-			if (Object->GetClass() == UMVVMBlueprintViewCondition::StaticClass())
-			{
-				FBindingClipboardData::Type Item;
-				Item.Set<UMVVMBlueprintViewCondition*>(StaticCast<UMVVMBlueprintViewCondition*>(Object));
-				OutClipboardData.Items.Add(Item);
-			}
-			else if (Object->GetClass() == UMVVMBlueprintViewEvent::StaticClass())
-			{
-				FBindingClipboardData::Type Item;
-				Item.Set<UMVVMBlueprintViewEvent*>(StaticCast<UMVVMBlueprintViewEvent*>(Object));
-				OutClipboardData.Items.Add(Item);
-			}
+			FClipboardObjectFactory Factory(OutClipboardData);
+			Factory.ProcessBuffer(GetTransientPackage(), RF_Transient, ItemText);
 		}
 	}
 
@@ -288,16 +302,83 @@ FMVVMBlueprintPropertyPath TryGetCommonPropertyPath(UWidgetBlueprint* WidgetBlue
 	}
 	default:
 	{
-		check(false);
+		// If target path is empty, do nothing. Will support all source property paths by default. 
 		break;
 	}
 	}
 
 	return NewPath;
 }
+
+FMVVMBlueprintPropertyPath MigratePropertyPathSource(const UMVVMBlueprintView* TargetBlueprintView, const UMVVMBlueprintView* SourceBlueprintView, const FMVVMBlueprintPropertyPath& SourcePropertyPath)
+{
+	if (!ensure(SourceBlueprintView) || !ensure(TargetBlueprintView))
+	{
+		return SourcePropertyPath;
+	}
+
+	// If the views are the same. Note: Object instances are not the same when deserialized via clipboard. Fallback to fully qualified object name to determine equivalence
+	if (SourceBlueprintView->GetFullName() == TargetBlueprintView->GetFullName())
+	{
+		return SourcePropertyPath;
+	}
+
+
+	UWidgetBlueprint* SourceWidgetBlueprint = SourceBlueprintView->GetOuterUMVVMWidgetBlueprintExtension_View() ? SourceBlueprintView->GetOuterUMVVMWidgetBlueprintExtension_View()->GetWidgetBlueprint() : nullptr;
+	if (!ensureMsgf(SourceWidgetBlueprint != nullptr, TEXT("MVVM: Failed to migrate source property path")))
+	{
+		return SourcePropertyPath;
+	}
+				
+	FMVVMBlueprintPropertyPath TargetPath = SourcePropertyPath;
+
+	switch(SourcePropertyPath.GetSource(SourceWidgetBlueprint))
+	{
+		case EMVVMBlueprintFieldPathSource::ViewModel:
+		{
+			// Try to find the source viewmodel in the target view. If found, reset source to this viewmodel.
+			TargetPath.ResetSource();
+
+			const FMVVMBlueprintViewModelContext* SourceViewModel = SourceBlueprintView->FindViewModel(SourcePropertyPath.GetViewModelId());
+			if (SourceViewModel == nullptr)
+			{
+				UE_LOG(LogMVVM, Warning, TEXT("MVVM: Failed to find source viewmodel for source property path %s"), *(SourcePropertyPath.ToString(SourceWidgetBlueprint, true, false)));
+				return TargetPath;
+			}
+
+			if (const FMVVMBlueprintViewModelContext* TargetViewModel = TargetBlueprintView->FindViewModel(SourceViewModel->GetViewModelName()))
+			{
+				TargetPath.SetViewModelId(TargetViewModel->GetViewModelId());
+			}
+			break;
+		}
+		case EMVVMBlueprintFieldPathSource::SelfContext:
+		case EMVVMBlueprintFieldPathSource::Widget:
+		case EMVVMBlueprintFieldPathSource::None:
+		{
+			// Do nothing. SelfContext source path is agnostic to widgetblueprint.
+			// Relative widget paths will work if hierarchy pasted is the same across blueprints. Otherwise will fail as expected.
+			break;
+		}
+	}
+	return TargetPath;
 }
 
-void FRowHelper::GatherAllChildBindings(UMVVMBlueprintView* BlueprintView, const TConstArrayView<TSharedPtr<FBindingEntry>> Entries, TArray<FGuid>& OutBindingIds, TArray<UMVVMBlueprintViewEvent*>& OutEvents, TArray<UMVVMBlueprintViewCondition*>& OutConditions)
+const UMVVMBlueprintView* FindMVVMBlueprintView(const UBlueprint* Blueprint)
+{
+	for (const UBlueprintExtension* Extension : Blueprint->GetExtensions())
+	{
+		if (Extension && Extension->GetClass() == UMVVMWidgetBlueprintExtension_View::StaticClass())
+		{
+			const UMVVMWidgetBlueprintExtension_View* ExtensionView = StaticCast<const UMVVMWidgetBlueprintExtension_View*>(Extension);
+			return ExtensionView->GetBlueprintView();
+		}
+	}
+	return nullptr;
+}
+}
+
+void FRowHelper::GatherAllChildBindings(UMVVMBlueprintView* BlueprintView, const TConstArrayView<TSharedPtr<FBindingEntry>> Entries, TArray<FGuid>& OutBindingIds, TArray<UMVVMBlueprintViewEvent*>& OutEvents, TArray<UMVVMBlueprintViewCondition*>& OutConditions, bool bRecurse)
 {
 	for (const TSharedPtr<FBindingEntry>& Entry : Entries)
 	{
@@ -327,7 +408,11 @@ void FRowHelper::GatherAllChildBindings(UMVVMBlueprintView* BlueprintView, const
 				OutConditions.AddUnique(Condition);
 			}
 		}
-		GatherAllChildBindings(BlueprintView, Entry->GetAllChildren(), OutBindingIds, OutEvents, OutConditions);
+
+		if (bRecurse)
+		{
+			GatherAllChildBindings(BlueprintView, Entry->GetAllChildren(), OutBindingIds, OutEvents, OutConditions, bRecurse);
+		}
 	}
 }
 
@@ -400,7 +485,7 @@ void FRowHelper::DuplicateEntries(const UWidgetBlueprint* WidgetBlueprint, UMVVM
 		TArray<FGuid> BindingIdsToDuplicate;
 		TArray<UMVVMBlueprintViewEvent*> EventsToDuplicate;
 		TArray<UMVVMBlueprintViewCondition*> ConditionsToDuplicate;
-		GatherAllChildBindings(BlueprintView, Selection, BindingIdsToDuplicate, EventsToDuplicate, ConditionsToDuplicate);
+		GatherAllChildBindings(BlueprintView, Selection, BindingIdsToDuplicate, EventsToDuplicate, ConditionsToDuplicate, false);
 
 		if (BindingIdsToDuplicate.Num() == 0 && EventsToDuplicate.Num() == 0 && ConditionsToDuplicate.Num() == 0)
 		{
@@ -447,7 +532,7 @@ void FRowHelper::DuplicateEntries(const UWidgetBlueprint* WidgetBlueprint, UMVVM
 	}
 }
 
-void FRowHelper::CopyEntries(const UWidgetBlueprint* WidgetBlueprint, UMVVMBlueprintView* BlueprintView, const TArray<TSharedPtr<FBindingEntry>>& Entries)
+void FRowHelper::CopyEntries(UWidgetBlueprint* WidgetBlueprint, UMVVMBlueprintView* BlueprintView, const TArray<TSharedPtr<FBindingEntry>>& Entries)
 {
 	if (WidgetBlueprint == nullptr || BlueprintView == nullptr || Entries.IsEmpty())
 	{
@@ -462,7 +547,25 @@ void FRowHelper::CopyEntries(const UWidgetBlueprint* WidgetBlueprint, UMVVMBluep
 	
 	FString CopyText;
 
-	for (const Private::FBindingClipboardData::Type& Item : ClipboardData.Items)
+	if(ClipboardData.Blueprint != nullptr)
+	{
+		FStringOutputDevice Output;
+		const FExportObjectInnerContext Context;
+
+		UnMarkAllObjects(EObjectMark(OBJECTMARK_TagExp | OBJECTMARK_TagImp));
+		UExporter::ExportToOutputDevice(&Context, ClipboardData.Blueprint, nullptr, Output, TEXT("copy"), 0, PPF_ExportsNotFullyQualified | PPF_Copy | PPF_Delimited, false, ClipboardData.Blueprint->GetOuter());
+
+		if (Output.IsEmpty())
+		{
+			UE_LOG(LogMVVM, Warning, TEXT("Failed to export mvvm view for copy"));
+		}
+		else
+		{
+			CopyText.Append(*Output);
+		}
+	}
+
+	for (Private::FBindingClipboardData::Type Item : ClipboardData.Items)
 	{
 		bool bFailed = false;
 		UScriptStruct* Struct = nullptr;
@@ -471,16 +574,25 @@ void FRowHelper::CopyEntries(const UWidgetBlueprint* WidgetBlueprint, UMVVMBluep
 
 		if (Item.IsType<FMVVMBlueprintViewBinding>())
 		{
-			StructData = &Item.Get<FMVVMBlueprintViewBinding>();
+			FMVVMBlueprintViewBinding* Binding = &Item.Get<FMVVMBlueprintViewBinding>();
+			Binding->Conversion.SavePinValues(WidgetBlueprint);
+
+			StructData = Binding;
 			Struct = FMVVMBlueprintViewBinding::StaticStruct();
 		}
 		else if (Item.IsType<UMVVMBlueprintViewCondition*>())
 		{
-			Object = Item.Get<UMVVMBlueprintViewCondition*>();
+			UMVVMBlueprintViewCondition* Condition = Item.Get<UMVVMBlueprintViewCondition*>();
+			Condition->SavePinValues();
+
+			Object = Condition;
 		}
 		else if (Item.IsType<UMVVMBlueprintViewEvent*>())
 		{
-			Object = Item.Get<UMVVMBlueprintViewEvent*>();
+			UMVVMBlueprintViewEvent* Event = Item.Get<UMVVMBlueprintViewEvent*>();
+			Event->SavePinValues();
+
+			Object = Event;
 		}
 
 		if (Struct != nullptr && StructData != nullptr)
@@ -547,7 +659,8 @@ void FRowHelper::CopyEntries(const UWidgetBlueprint* WidgetBlueprint, UMVVMBluep
 
 	if (!CopyText.IsEmpty())
 	{
-		FPlatformApplicationMisc::ClipboardCopy(*CopyText);
+		FString Encoded = FBase64::Encode(CopyText);
+		FPlatformApplicationMisc::ClipboardCopy(*Encoded);
 	}
 }
 
@@ -608,10 +721,12 @@ void FRowHelper::PasteEntries(UWidgetBlueprint* WidgetBlueprint, UMVVMBlueprintV
 	}
 
 	const TSharedPtr<FBindingEntry> Entry = Entries.Last();
-	const Private::FBindingClipboardData::Type& Item = ClipboardData.Items.Last();
+	const Private::FBindingClipboardData::Type& ClipboardItem = ClipboardData.Items.Last();
 	UMVVMEditorSubsystem* EditorSubsystem = GEditor->GetEditorSubsystem<UMVVMEditorSubsystem>();
 
-	if (Item.IsType<FMVVMBlueprintViewBinding>())
+	const UMVVMBlueprintView* ClipboardBlueprintView = Private::FindMVVMBlueprintView(ClipboardData.Blueprint);
+
+	if (ClipboardItem.IsType<FMVVMBlueprintViewBinding>())
 	{
 		if (Entry->GetRowType() != FBindingEntry::ERowType::Binding)
 		{
@@ -622,11 +737,11 @@ void FRowHelper::PasteEntries(UWidgetBlueprint* WidgetBlueprint, UMVVMBlueprintV
 		FScopedTransaction Transaction(LOCTEXT("PasteBindingTransaction", "Paste Binding"));
 		BlueprintView->Modify();
 
-		const FMVVMBlueprintViewBinding& BindingToPaste = Item.Get<FMVVMBlueprintViewBinding>();
+		const FMVVMBlueprintViewBinding& BindingToPaste = ClipboardItem.Get<FMVVMBlueprintViewBinding>();
 
 		FMVVMBlueprintViewBinding* BindingSelected = Entry->GetBinding(BlueprintView);
 		BindingSelected->BindingType = BindingToPaste.BindingType;
-		BindingSelected->SourcePath = BindingToPaste.SourcePath;
+		BindingSelected->SourcePath = Private::MigratePropertyPathSource(BlueprintView, ClipboardBlueprintView, BindingToPaste.SourcePath);
 
 		// Copy over conversion functions
 		if (UMVVMBlueprintViewConversionFunction* ConversionFunction = BindingToPaste.Conversion.SourceToDestinationConversion)
@@ -646,8 +761,10 @@ void FRowHelper::PasteEntries(UWidgetBlueprint* WidgetBlueprint, UMVVMBlueprintV
 		const FMVVMBlueprintPropertyPath NewPath = Private::TryGetCommonPropertyPath(WidgetBlueprint, BlueprintView, TargetPath, DesiredPath);
 
 		EditorSubsystem->SetDestinationPathForBinding(WidgetBlueprint, *BindingSelected, NewPath, false);
+
+		BlueprintView->OnBindingsUpdated.Broadcast();
 	}
-	else if (Item.IsType<UMVVMBlueprintViewCondition*>())
+	else if (ClipboardItem.IsType<UMVVMBlueprintViewCondition*>())
 	{
 		if (Entry->GetRowType() != FBindingEntry::ERowType::Condition)
 		{
@@ -658,20 +775,22 @@ void FRowHelper::PasteEntries(UWidgetBlueprint* WidgetBlueprint, UMVVMBlueprintV
 		FScopedTransaction Transaction(LOCTEXT("PasteConditionTransaction", "Paste Condition"));
 		BlueprintView->Modify();
 
-		// Update the pasted condition's path and replace selected condition with the condition being pasted.
+		// Retain the condition path when pasting. Copy over all other properties
 		UMVVMBlueprintViewCondition* ConditionSelected = Entry->GetCondition();
-		UMVVMBlueprintViewCondition* ConditionToPaste = Item.Get<UMVVMBlueprintViewCondition*>();
+		UMVVMBlueprintViewCondition* ConditionToPaste = ClipboardItem.Get<UMVVMBlueprintViewCondition*>();
+		UMVVMBlueprintViewCondition* NewCondition = DuplicateObject<UMVVMBlueprintViewCondition>(ConditionToPaste, BlueprintView);
 
-		const FMVVMBlueprintPropertyPath& DesiredPath = ConditionToPaste->GetConditionPath();
-		const FMVVMBlueprintPropertyPath& TargetPath = ConditionSelected->GetConditionPath();
-		const FMVVMBlueprintPropertyPath NewPath = Private::TryGetCommonPropertyPath(WidgetBlueprint, BlueprintView, TargetPath, DesiredPath);
+		FMVVMBlueprintPropertyPath ConditionPathMigrated = Private::MigratePropertyPathSource(BlueprintView, ClipboardBlueprintView, ConditionSelected->GetConditionPath());
 
-		EditorSubsystem->SetConditionPath(ConditionToPaste, NewPath, false);
-
-		BlueprintView->RemoveCondition(ConditionSelected);
-		BlueprintView->AddCondition(ConditionToPaste);
+		// Set the old operation path values to the newly duplicated condition. 
+		NewCondition->SetConditionPath(ConditionPathMigrated);
+		NewCondition->SetOperation(ConditionSelected->GetOperation());
+		NewCondition->SetOperationValue(ConditionSelected->GetOperationValue());
+		NewCondition->SetOperationMaxValue(ConditionSelected->GetOperationMaxValue());
+		
+		BlueprintView->ReplaceCondition(ConditionSelected, NewCondition);
 	}
-	else if (Item.IsType<UMVVMBlueprintViewEvent*>())
+	else if (ClipboardItem.IsType<UMVVMBlueprintViewEvent*>())
 	{
 		if (Entry->GetRowType() != FBindingEntry::ERowType::Event)
 		{
@@ -682,19 +801,53 @@ void FRowHelper::PasteEntries(UWidgetBlueprint* WidgetBlueprint, UMVVMBlueprintV
 		FScopedTransaction Transaction(LOCTEXT("PasteEventTransaction", "Paste Event"));
 		BlueprintView->Modify();
 
-		// Update the pasted event's path and replace selected event with the event being pasted.
+		// Retain the event path when pasting. Copy over all other properties
 		UMVVMBlueprintViewEvent* EventSelected = Entry->GetEvent();
-		UMVVMBlueprintViewEvent* EventToPaste = Item.Get<UMVVMBlueprintViewEvent*>();
+		UMVVMBlueprintViewEvent* EventToPaste = ClipboardItem.Get<UMVVMBlueprintViewEvent*>();
+		UMVVMBlueprintViewEvent* NewEvent = DuplicateObject<UMVVMBlueprintViewEvent>(EventToPaste, BlueprintView);
 
-		const FMVVMBlueprintPropertyPath& DesiredPath = EventToPaste->GetEventPath();
-		const FMVVMBlueprintPropertyPath& TargetPath = EventSelected->GetEventPath();
-		const FMVVMBlueprintPropertyPath NewPath = Private::TryGetCommonPropertyPath(WidgetBlueprint, BlueprintView, TargetPath, DesiredPath);
+		const FMVVMBlueprintPropertyPath EventPathMigrated = Private::MigratePropertyPathSource(BlueprintView, ClipboardBlueprintView, EventSelected->GetEventPath());
+		
+		// Set the old event path values to the newly duplicated event. Rebuild to update conversion graph 
+		NewEvent->SetEventPath(EventPathMigrated);
+		NewEvent->RecreateWrapperGraph();
+		NewEvent->UpdatePinValues();
 
-		EditorSubsystem->SetEventPath(EventToPaste, NewPath, false);
-
-		BlueprintView->RemoveEvent(EventSelected);
-		BlueprintView->AddEvent(EventToPaste);
+		BlueprintView->ReplaceEvent(EventSelected, NewEvent);
 	}
+}
+
+bool FRowHelper::HasBlueprintGraph(UMVVMBlueprintView* BlueprintView, const TSharedPtr<FBindingEntry> Entry)
+{
+	if (!Entry.IsValid())
+	{
+		return false;
+	}
+
+	if (Entry->GetRowType() == FBindingEntry::ERowType::Binding)
+	{
+		if (FMVVMBlueprintViewBinding* ViewBinding = Entry->GetBinding(BlueprintView))
+		{
+			UMVVMBlueprintViewConversionFunction* ConversionFunctionA = ViewBinding->Conversion.GetConversionFunction(true);
+			UMVVMBlueprintViewConversionFunction* ConversionFunctionB = ViewBinding->Conversion.GetConversionFunction(false);
+			return ConversionFunctionA != nullptr || ConversionFunctionB != nullptr;
+		}
+	}
+	else if (Entry->GetRowType() == FBindingEntry::ERowType::Event)
+	{
+		if (UMVVMBlueprintViewEvent* Event = Entry->GetEvent())
+		{
+			return Event->GetWrapperGraph() != nullptr;
+		}
+	}
+	else if (Entry->GetRowType() == FBindingEntry::ERowType::Condition)
+	{
+		if (UMVVMBlueprintViewCondition* Condition = Entry->GetCondition())
+		{
+			return Condition->GetWrapperGraph() != nullptr;
+		}
+	}
+	return false;
 }
 
 void FRowHelper::ShowBlueprintGraph(FBlueprintEditor* BlueprintEditor, UWidgetBlueprint* WidgetBlueprint, UMVVMBlueprintView* BlueprintView, TArrayView<const TSharedPtr<FBindingEntry>> Entries)
@@ -1025,13 +1178,44 @@ FMenuBuilder FRowHelper::CreateContextMenu(UWidgetBlueprint* WidgetBlueprint, UM
 				}
 			}
 
+			if (bCanPasteEntry && Entries.Num() == 1) // Check paste type
+			{
+				bCanPasteEntry = false;
+
+				// Only allow pasting a single entry into entry of same type
+				Private::FBindingClipboardData ClipboardData;
+				Private::ImportClipboardData(View, ClipboardData);
+				if (ClipboardData.Items.Num() == 1)
+				{
+					const TSharedPtr<FBindingEntry> Entry = Entries.Last();
+					const Private::FBindingClipboardData::Type& Item = ClipboardData.Items.Last();
+
+					if (Item.IsType<FMVVMBlueprintViewBinding>())
+					{
+						bCanPasteEntry = Entry->GetRowType() == FBindingEntry::ERowType::Binding;
+					}
+					else if (Item.IsType<UMVVMBlueprintViewCondition*>())
+					{
+						bCanPasteEntry = Entry->GetRowType() == FBindingEntry::ERowType::Condition;
+					}
+					else if (Item.IsType<UMVVMBlueprintViewEvent*>())
+					{
+						bCanPasteEntry = Entry->GetRowType() == FBindingEntry::ERowType::Event;
+					}
+				}
+			}
+
 			FUIAction RemoveAction;
 			RemoveAction.ExecuteAction = FExecuteAction::CreateStatic(&Private::HandleDeleteEntries, WidgetBlueprint, View, CopiedEntries);
 			RemoveAction.CanExecuteAction = FCanExecuteAction::CreateLambda([bCanRemoveEntry]() { return bCanRemoveEntry; });
 			MenuBuilder.AddMenuEntry(LOCTEXT("RemoveBinding", "Remove"),
 				LOCTEXT("RemoveBindingTooltip", "Remove bindings or events."),
 				FSlateIcon(FAppStyle::GetAppStyleSetName(), "Icons.Delete"),
-				RemoveAction);
+				RemoveAction,
+				NAME_None,
+				EUserInterfaceActionType::Button,
+				NAME_None,
+				LOCTEXT("DELETE", "DELETE"));
 
 			FUIAction DuplicateAction;
 			DuplicateAction.ExecuteAction = FExecuteAction::CreateStatic(&Private::HandleDuplicateEntries, WidgetBlueprint, View, CopiedEntries, OnSelectionChanged);
@@ -1043,7 +1227,7 @@ FMenuBuilder FRowHelper::CreateContextMenu(UWidgetBlueprint* WidgetBlueprint, UM
 				NAME_None,
 				EUserInterfaceActionType::Button,
 				NAME_None,
-				LOCTEXT("CRTL-D", "CRTL-D"));
+				LOCTEXT("CRTL+D", "CRTL+D"));
 
 			FUIAction CopyAction;
 			CopyAction.ExecuteAction = FExecuteAction::CreateStatic(&Private::HandleCopyEntries, WidgetBlueprint, View, CopiedEntries);
@@ -1055,7 +1239,7 @@ FMenuBuilder FRowHelper::CreateContextMenu(UWidgetBlueprint* WidgetBlueprint, UM
 				NAME_None,
 				EUserInterfaceActionType::Button,
 				NAME_None,
-				LOCTEXT("CRTL-C", "CRTL-C"));
+				LOCTEXT("CRTL+C", "CRTL+C"));
 
 			FUIAction PasteAction;
 			PasteAction.ExecuteAction = FExecuteAction::CreateStatic(&Private::HandlePasteEntries, WidgetBlueprint, View, CopiedEntries);
@@ -1068,7 +1252,7 @@ FMenuBuilder FRowHelper::CreateContextMenu(UWidgetBlueprint* WidgetBlueprint, UM
 				NAME_None,
 				EUserInterfaceActionType::Button,
 				NAME_None,
-				LOCTEXT("CRTL-V", "CRTL-V"));
+				LOCTEXT("CRTL+V", "CRTL+V"));
 
 		}
 

@@ -206,6 +206,10 @@ public:
 	UPROPERTY(EditAnywhere, Category = Settings)
 	bool bDefaultToSkeletalMeshPhysicsAsset = true;
 
+	/** Treat parts in the Physics Asset with PhysicsType Default as Simulated for RBAN. */
+	UPROPERTY(EditAnywhere, Category = Settings)
+	bool bUseDefaultAsSimulated = false;
+
 private:
 	/** Get the physics asset candidate to be used while respecting the bDefaultToSkeletalMeshPhysicsAsset and the priority to the override physics asset. */
 	UPhysicsAsset* GetPhysicsAssetToBeUsed(const UAnimInstance* InAnimInstance) const;
@@ -468,12 +472,13 @@ private:
 
 	struct FWorldObject
 	{
-		FWorldObject() : ActorHandle(nullptr), LastSeenTick(0), bExpired(false) {}
-		FWorldObject(ImmediatePhysics::FActorHandle* InActorHandle, int32 InLastSeenTick) : ActorHandle(InActorHandle), LastSeenTick(InLastSeenTick), bExpired(false) {}
+		FWorldObject() : ActorHandle(nullptr), LastSeenTick(0), bExpired(false), bNew(true) {}
+		FWorldObject(ImmediatePhysics::FActorHandle* InActorHandle, int32 InLastSeenTick) : ActorHandle(InActorHandle), LastSeenTick(InLastSeenTick), bExpired(false), bNew(true) {}
 
 		ImmediatePhysics::FActorHandle* ActorHandle;
 		int32 LastSeenTick;
-		bool bExpired;
+		uint8 bExpired : 1;
+		uint8 bNew : 1;
 	};
 
 	TArray<FOutputBoneData> OutputBoneData;
@@ -555,7 +560,7 @@ struct TStructOpsTypeTraits<FAnimNode_RigidBody> : public TStructOpsTypeTraitsBa
 };
 #endif
 
-FORCEINLINE_DEBUGGABLE FTransform SpaceToWorldTransform(
+inline FTransform SpaceToWorldTransform(
 	ESimulationSpace Space, const FTransform& ComponentToWorld, const FTransform& BaseBoneTM)
 {
 	switch (Space)
@@ -567,7 +572,7 @@ FORCEINLINE_DEBUGGABLE FTransform SpaceToWorldTransform(
 	}
 }
 
-FORCEINLINE_DEBUGGABLE FVector WorldVectorToSpaceNoScale(
+inline FVector WorldVectorToSpaceNoScale(
 	ESimulationSpace Space, const FVector& WorldDir, const FTransform& ComponentToWorld, const FTransform& BaseBoneTM)
 {
 	switch (Space)
@@ -580,7 +585,7 @@ FORCEINLINE_DEBUGGABLE FVector WorldVectorToSpaceNoScale(
 	}
 }
 
-FORCEINLINE_DEBUGGABLE FVector WorldPositionToSpace(
+inline FVector WorldPositionToSpace(
 	ESimulationSpace Space, const FVector& WorldPoint, const FTransform& ComponentToWorld, const FTransform& BaseBoneTM)
 {
 	switch (Space)
@@ -593,7 +598,7 @@ FORCEINLINE_DEBUGGABLE FVector WorldPositionToSpace(
 	}
 }
 
-FORCEINLINE_DEBUGGABLE FTransform ConvertCSTransformToSimSpace(
+inline FTransform ConvertCSTransformToSimSpace(
 	ESimulationSpace Space, const FTransform& InCSTransform, const FTransform& ComponentToWorld, const FTransform& BaseBoneTM)
 {
 	switch (Space)

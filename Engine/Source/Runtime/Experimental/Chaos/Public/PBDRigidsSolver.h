@@ -10,12 +10,15 @@
 #include "Chaos/PBDCollisionConstraints.h"
 #include "Chaos/PBDRigidDynamicSpringConstraints.h"
 #include "Chaos/PBDPositionConstraints.h"
+#include "Chaos/PBDRigidsEvolutionFwd.h"
 #include "Chaos/PBDSuspensionConstraints.h"
 #include "Chaos/PBDJointConstraints.h"
 #include "Chaos/PerParticleGravity.h"
 #include "Chaos/ParticleHandle.h"
+#include "Chaos/Serialization/SolverSerializer.h"
 #include "Chaos/Transform.h"
 #include "Chaos/Framework/PhysicsProxy.h"
+#include "ChaosSolversModule.h"
 #include "CoreMinimal.h"
 #include "Containers/Queue.h"
 #include "EventManager.h"
@@ -25,9 +28,6 @@
 #include "PhysicsProxy/JointConstraintProxy.h"
 #include "PhysicsProxy/SuspensionConstraintProxy.h"
 #include "SolverEventFilters.h"
-#include "Chaos/PBDRigidsEvolutionFwd.h"
-#include "ChaosSolversModule.h"
-#include "Chaos/Serialization/SolverSerializer.h"
 
 class FPhysInterface_Chaos;
 struct FChaosSolverConfiguration;
@@ -47,6 +47,10 @@ namespace ChaosTest
 	void AdvanceSolverNoPushHelper(TSolver* Solver, Chaos::FReal Dt);
 }
 
+namespace Chaos::Private
+{
+	class FTaskDispatcherSolver;
+}
 /**
 *
 */
@@ -296,7 +300,8 @@ namespace Chaos
 		UE_DEPRECATED(5.5, "Deprecated, use GetUseCollisionResimCache() instead")
 		bool RewindUsesCollisionResimCache() const { return GetUseCollisionResimCache(); }
 
-		CHAOS_API void FinalizeRewindData(const TParticleView<FPBDRigidParticles>& DirtyParticles);
+		UE_DEPRECATED(5.7, "Deprecated, This functionality is now handled by FRewindData::ProcessDirtyPTParticles")
+		void FinalizeRewindData(const TParticleView<FPBDRigidParticles>& DirtyParticles) { };
 
 		FPerSolverFieldSystem& GetPerSolverField() { return *PerSolverField; }
 		const FPerSolverFieldSystem& GetPerSolverField() const { return *PerSolverField; }
@@ -365,13 +370,22 @@ namespace Chaos
 	private:
 
 		/**/
+		template <typename LambdaType>
+		int32 DispatchTasksBufferPhysicsResults(int32 DispatchBatchIndex, int32 NumDirty, LambdaType ReturnHandle);
+
 		CHAOS_API void BufferPhysicsResults();
+		CHAOS_API void BufferPhysicsResultsSingleThreaded(
+			TArray<FSingleParticlePhysicsProxy*>& ActiveRigid, 
+			TArray<FGeometryCollectionPhysicsProxy*>& ActiveGC, 
+			TArray<FClusterUnionPhysicsProxy*>& ActiveClusterUnions);
 	
 		/**/
 		CHAOS_API virtual void PrepareAdvanceBy(const FReal DeltaTime) override;
 		CHAOS_API virtual void AdvanceSolverBy(const FSubStepInfo& SubStepInfo) override;
 		CHAOS_API virtual void PushPhysicsState(const FReal ExternalDt, const int32 NumSteps, const int32 NumExternalSteps) override;
 		CHAOS_API virtual void SetExternalTimestampConsumed_Internal(const int32 Timestamp) override;
+
+		CHAOS_API void ClearCollisionEventsForProxy(const IPhysicsProxyBase* Proxy);
 
 		CHAOS_API void ApplyCVars();
 
@@ -387,6 +401,21 @@ namespace Chaos
 		bool bIsFloorAnalytic;
 		FReal FloorHeight;
 		bool bIsDeterministic;
+
+		// Task dispatcher manage the task graph logic
+		TUniquePtr<Private::FTaskDispatcherSolver> TaskDispatcher;
+
+		// Physics material mirrors for the solver. These should generally stay in sync with the global material list from
+		// the game thread. This data is read only in the solver as we should never need to update it here. External threads can
+		// Enqueue commands to change parameters.
+		//
+		// There are two copies here to enable SQ to lock only the solvers that it needs to handle the material access during a query
+		// instead of having to lock the entire physics state of the runtime.
+		// NOTE: Must be before MEvolution because they are passed to it in the constructor
+		THandleArray<FChaosPhysicsMaterial> QueryMaterials_External;
+		THandleArray<FChaosPhysicsMaterialMask> QueryMaterialMasks_External;
+		THandleArray<FChaosPhysicsMaterial> SimMaterials;
+		THandleArray<FChaosPhysicsMaterialMask> SimMaterialMasks;
 
 		FParticleUniqueIndicesMultithreaded UniqueIndices;
 		FParticlesType Particles;
@@ -410,19 +439,6 @@ namespace Chaos
 
 		FSolverSerializer Serializer;
 
-
-		// Physics material mirrors for the solver. These should generally stay in sync with the global material list from
-		// the game thread. This data is read only in the solver as we should never need to update it here. External threads can
-		// Enqueue commands to change parameters.
-		//
-		// There are two copies here to enable SQ to lock only the solvers that it needs to handle the material access during a query
-		// instead of having to lock the entire physics state of the runtime.
-		
-		THandleArray<FChaosPhysicsMaterial> QueryMaterials_External;
-		THandleArray<FChaosPhysicsMaterialMask> QueryMaterialMasks_External;
-		THandleArray<FChaosPhysicsMaterial> SimMaterials;
-		THandleArray<FChaosPhysicsMaterialMask> SimMaterialMasks;
-
 		struct FPendingDestroyInfo
 		{
 			FSingleParticlePhysicsProxy* Proxy;
@@ -431,9 +447,16 @@ namespace Chaos
 			FUniqueIdx UniqueIdx;
 		};
 
+		template<typename ProxyType>
+		struct FPendingProxyDestroyInfo
+		{
+			ProxyType* Proxy;
+			int32 DestroyOnStep;
+		};
+
 		TArray<FPendingDestroyInfo> PendingDestroyPhysicsProxy;
-		TArray<FGeometryCollectionPhysicsProxy*> PendingDestroyGeometryCollectionPhysicsProxy;
-		TArray<FClusterUnionPhysicsProxy*> PendingDestroyClusterUnionProxy;
+		TArray<FPendingProxyDestroyInfo<FGeometryCollectionPhysicsProxy>> PendingDestroyGeometryCollectionPhysicsProxy;
+		TArray<FPendingProxyDestroyInfo<FClusterUnionPhysicsProxy>> PendingDestroyClusterUnionProxy;
 
 		CHAOS_API void ProcessSinglePushedData_Internal(FPushPhysicsData& PushData);
 		CHAOS_API virtual void ProcessPushedData_Internal(FPushPhysicsData& PushData) override;

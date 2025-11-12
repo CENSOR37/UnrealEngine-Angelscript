@@ -20,6 +20,11 @@ void FPresenceCommon::RegisterCommands()
 	RegisterCommand(&FPresenceCommon::PartialUpdatePresence);
 }
 
+void FPresenceCommon::UpdateConfig()
+{
+	TOnlineComponent::UpdateConfig();
+}
+
 TOnlineAsyncOpHandle<FQueryPresence> FPresenceCommon::QueryPresence(FQueryPresence::Params&& Params)
 {
 	TOnlineAsyncOpRef<FQueryPresence> Operation = GetOp<FQueryPresence>(MoveTemp(Params));
@@ -157,7 +162,7 @@ TOnlineAsyncOpHandle<FPartialUpdatePresence> FPresenceCommon::PartialUpdatePrese
 			NewPresence->Joinability = Params.Mutations.Joinability.GetValue();
 		}
 
-		for (const TPair<FString, FPresenceVariant>& UpdatedProperty : Params.Mutations.UpdatedProperties)
+		for (const TPair<FString, FPresenceProperty>& UpdatedProperty : Params.Mutations.UpdatedProperties)
 		{
 			NewPresence->Properties.Add(UpdatedProperty.Key, UpdatedProperty.Value);
 		}

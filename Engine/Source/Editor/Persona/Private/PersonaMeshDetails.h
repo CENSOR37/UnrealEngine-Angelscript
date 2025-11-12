@@ -28,6 +28,7 @@ class SUniformGridPanel;
 struct FSectionLocalizer;
 class IDetailCategoryBuilder;
 class IDetailGroup;
+class FScopedSkeletalMeshPostEditChange;
 
 //The parameter is the LOD index so we know which LOD need to be rebuild
 DECLARE_DELEGATE_RetVal_OneParam(bool, FIsLODSettingsEnabledDelegate, int32)
@@ -363,9 +364,9 @@ public:
 
 private:
 	//Prevent attribute change calling post edit change
-	void OnAttributePreChangePreventPostEditChange(int32 LODIndex, FName LODInfoPropertyName) const;
-	void OnAttributeChangedPreventPostEditChange(const int32 LODIndex, const FName LODInfoPropertyName, const bool bForceComponentRefresh) const;
-	void PreventAttributePostEditChange(TSharedPtr<IPropertyHandle> AttributeHandle, const int32 LODIndex, const FName PropertyName, const bool bForceComponentRefresh) const;
+	void OnAttributePreChangePreventPostEditChange(int32 LODIndex, FName LODInfoPropertyName);
+	void OnAttributeChangedPreventPostEditChange(const int32 LODIndex, const FName LODInfoPropertyName, const bool bForceComponentRefresh);
+	void PreventAttributePostEditChange(TSharedPtr<IPropertyHandle> AttributeHandle, const int32 LODIndex, const FName PropertyName, const bool bForceComponentRefresh);
 
 	//This function customize the LODInfo temporary object
 	void CustomizeLODInfoSetingsDetails(IDetailLayoutBuilder& DetailLayout, class ULODInfoUILayout* LODInfoUILayout, TSharedRef<IPropertyHandle> LODInfoProperty, IDetailCategoryBuilder& LODCategory);
@@ -771,6 +772,7 @@ private:
 	bool bDeleteWarningConsumed;
 
 private:
+	TArray<TUniquePtr<FScopedSkeletalMeshPostEditChange>> ChangeScopes;
 
 	// info about clothing combo boxes for multiple LOD
 	TArray<FClothingComboInfo>				ClothingComboLODInfos;

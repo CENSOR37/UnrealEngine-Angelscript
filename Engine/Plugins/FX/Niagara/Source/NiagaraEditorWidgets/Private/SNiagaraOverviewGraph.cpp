@@ -1,8 +1,6 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "SNiagaraOverviewGraph.h"
-#include "ClassViewerModule.h"
-#include "ClassViewerFilter.h"
 #include "EdGraph/EdGraph.h"
 #include "EdGraph/EdGraphNode.h"
 #include "EdGraphSchema_Niagara.h"
@@ -25,14 +23,17 @@
 #include "SNiagaraOverviewGraphTitleBar.h"
 #include "SNiagaraStack.h"
 #include "ScopedTransaction.h"
+#include "Assets/TaggedAssetBrowserConfiguration.h"
 #include "Interfaces/IMainFrameModule.h"
+#include "Logging/StructuredLog.h"
 #include "Stateless/NiagaraStatelessEmitter.h"
 #include "Templates/SharedPointer.h"
 #include "ViewModels/NiagaraEmitterHandleViewModel.h"
 #include "ViewModels/NiagaraOverviewGraphViewModel.h"
 #include "ViewModels/NiagaraSystemViewModel.h"
 #include "Widgets/SItemSelector.h"
-#include "Widgets/AssetBrowser/SNiagaraAssetBrowser.h"
+#include "Widgets/STaggedAssetBrowser.h"
+#include "Widgets/AssetBrowser/SNiagaraAddEmitterToSystemWindow.h"
 
 #define LOCTEXT_NAMESPACE "NiagaraOverviewGraph"
 
@@ -222,8 +223,17 @@ void SNiagaraOverviewGraph::OpenAddEmitterMenu()
 	IMainFrameModule& MainFrame = FModuleManager::LoadModuleChecked<IMainFrameModule>("MainFrame");
 	TSharedPtr<SWindow>	ParentWindow = MainFrame.GetParentWindow();
 
-	TSharedRef<SWindow> AddEmitterWindow = SNew(SNiagaraAddEmitterToSystemWindow, ViewModel->GetSystemViewModel());
-	FSlateApplication::Get().AddModalWindow(AddEmitterWindow, ParentWindow);
+	FSoftObjectPath Path = GetDefault<UNiagaraEditorSettings>()->EmitterAssetWizardConfiguration;
+	UObject* ConfigUObject = Path.TryLoad();
+	if(UTaggedAssetBrowserConfiguration* ConfigurationAsset = Cast<UTaggedAssetBrowserConfiguration>(ConfigUObject))
+	{
+		TSharedRef<SWindow> AddEmitterWindow = SNew(SNiagaraAddEmitterToSystemWindow, *ConfigurationAsset, ViewModel->GetSystemViewModel());
+		FSlateApplication::Get().AddModalWindow(AddEmitterWindow, ParentWindow);
+	}
+	else
+	{
+		UE_LOGFMT(LogNiagaraEditor, Warning, "Could not find emitter wizard configuration asset. Check Niagara Editor settings under Project Settings");
+	}
 }
 
 bool SNiagaraOverviewGraph::CanAddEmitters() const
@@ -295,14 +305,7 @@ void SNiagaraOverviewGraph::OnCreateEmptyEmitter()
 
 bool SNiagaraOverviewGraph::CanCreateStatelessEmitter() const
 {
-	FClassViewerModule* ClassViewerModule = FModuleManager::GetModulePtr<FClassViewerModule>("ClassViewer");
-	const TSharedPtr<IClassViewerFilter> GlobalClassFilter = ClassViewerModule ? ClassViewerModule->GetGlobalClassViewerFilter() : TSharedPtr<IClassViewerFilter>();
-	if (GlobalClassFilter.IsValid())
-	{
-		return GlobalClassFilter->IsClassAllowed(FClassViewerInitializationOptions(), UNiagaraStatelessEmitter::StaticClass(), ClassViewerModule->CreateFilterFuncs());
-	}
-
-	return true;
+	return FNiagaraEditorUtilities::IsClassVisibileInGlobalFilter(UNiagaraStatelessEmitter::StaticClass());
 }
 
 FText SNiagaraOverviewGraph::GetCreateStatelessEmitterTooltip() const

@@ -3,13 +3,13 @@
 #if WITH_EDITOR
 #include "MaterialX/MaterialXUtils/MaterialXSurfaceShaderAbstract.h"
 
-#include "InterchangeImportLog.h"
 #include "InterchangeTexture2DNode.h"
 #include "InterchangeTextureBlurNode.h"
 #include "Materials/MaterialExpressionTransform.h"
 #include "Materials/MaterialExpressionVectorNoise.h"
 #include "MaterialX/MaterialXUtils/MaterialXManager.h"
 #include "MaterialX/MaterialExpressions/MaterialExpressionTextureSampleParameterBlur.h"
+#include "Usd/InterchangeUsdDefinitions.h"
 
 #define LOCTEXT_NAMESPACE "MaterialXSurfaceShaderAbstract"
 
@@ -31,14 +31,14 @@ FMaterialXSurfaceShaderAbstract::FMaterialXSurfaceShaderAbstract(UInterchangeBas
 	, bTangentSpaceInput{ false }
 {}
 
-bool FMaterialXSurfaceShaderAbstract::AddAttribute(MaterialX::InputPtr Input, const FString& InputChannelName, UInterchangeShaderNode* ShaderNode, int32 OutputIndex)
+bool FMaterialXSurfaceShaderAbstract::AddAttribute(MaterialX::InputPtr Input, const FString& InputChannelName, UInterchangeShaderNode* ShaderNode, int32 OutputIndex, bool bBoolAsScalar)
 {
 	using namespace UE::Interchange::Materials::Standard::Nodes;
 	if(Input)
 	{
 		if(Input->getType() == mx::Type::Boolean)
 		{
-			return AddBooleanAttribute(Input, InputChannelName, ShaderNode);
+			return AddBooleanAttribute(Input, InputChannelName, ShaderNode, bBoolAsScalar);
 		}
 		else if(Input->getType() == mx::Type::Float)
 		{
@@ -65,7 +65,7 @@ bool FMaterialXSurfaceShaderAbstract::AddAttribute(MaterialX::InputPtr Input, co
 	return false;
 }
 
-bool FMaterialXSurfaceShaderAbstract::AddAttributeFromValueOrInterface(MaterialX::InputPtr Input, const FString& InputChannelName, UInterchangeShaderNode* ShaderNode, int32 OutputIndex)
+bool FMaterialXSurfaceShaderAbstract::AddAttributeFromValueOrInterface(MaterialX::InputPtr Input, const FString& InputChannelName, UInterchangeShaderNode* ShaderNode, int32 OutputIndex, bool bBoolAsScalar)
 {
 	bool bAttribute = false;
 
@@ -74,28 +74,15 @@ bool FMaterialXSurfaceShaderAbstract::AddAttributeFromValueOrInterface(MaterialX
 		UInterchangeShaderNode* ShaderNodeToConnectTo = ShaderNode;
 		FString InputToConnectTo = InputChannelName;
 
-		if(Input->hasChannels())
-		{
-			using namespace UE::Interchange::Materials::Standard::Nodes;
-
-			UInterchangeShaderNode* SwizzleNode = CreateShaderNode(Input, Input->getParent()->asA<mx::Node>()->getName().c_str() + FString{ TEXT("_Channels_") } + Input->getName().c_str(), Swizzle::Name.ToString());
-			SwizzleNode->AddStringAttribute(Swizzle::Attributes::Channels.ToString(), Input->getChannels().c_str());
-
-			UInterchangeShaderPortsAPI::ConnectDefaultOuputToInput(ShaderNode, InputChannelName, SwizzleNode->GetUniqueID());
-
-			ShaderNodeToConnectTo = SwizzleNode;
-			InputToConnectTo = TEXT("Input");
-		}
-
 		if(Input->hasValue())
 		{
-			bAttribute = AddAttribute(Input, InputToConnectTo, ShaderNodeToConnectTo, OutputIndex);
+			bAttribute = AddAttribute(Input, InputToConnectTo, ShaderNodeToConnectTo, OutputIndex, bBoolAsScalar);
 		}
 		else if(Input->hasInterfaceName())
 		{
 			if(mx::InputPtr InputInterface = Input->getInterfaceInput(); InputInterface->hasValue())
 			{
-				bAttribute = AddAttribute(InputInterface, InputToConnectTo, ShaderNodeToConnectTo, OutputIndex);
+				bAttribute = AddAttribute(InputInterface, InputToConnectTo, ShaderNodeToConnectTo, OutputIndex, bBoolAsScalar);
 			}
 		}
 	}
@@ -103,9 +90,10 @@ bool FMaterialXSurfaceShaderAbstract::AddAttributeFromValueOrInterface(MaterialX
 	return bAttribute;
 }
 
-bool FMaterialXSurfaceShaderAbstract::AddBooleanAttribute(MaterialX::InputPtr Input, const FString& InputChannelName, UInterchangeShaderNode* ShaderNode)
+bool FMaterialXSurfaceShaderAbstract::AddBooleanAttribute(MaterialX::InputPtr Input, const FString& InputChannelName, UInterchangeShaderNode* ShaderNode, bool bAsScalar)
 {
 	using namespace UE::Interchange::Materials::Standard::Nodes;
+
 	if(Input && Input->hasValue())
 	{
 		bool Value = mx::fromValueString<bool>(Input->getValueString());
@@ -116,7 +104,16 @@ bool FMaterialXSurfaceShaderAbstract::AddBooleanAttribute(MaterialX::InputPtr In
 		NodeName += Input->getName().c_str();
 
 		UInterchangeShaderNode* StaticBoolParameterNode = CreateShaderNode(Input, NodeName, StaticBoolParameter::Name.ToString());
-		StaticBoolParameterNode->AddBooleanAttribute(UInterchangeShaderPortsAPI::MakeInputParameterKey(StaticBoolParameter::Attributes::DefaultValue.ToString()), Value);
+		if (bAsScalar)
+		{
+			StaticBoolParameterNode->SetCustomShaderType(ScalarParameter::Name.ToString());
+			StaticBoolParameterNode->AddFloatAttribute(UInterchangeShaderPortsAPI::MakeInputParameterKey(ScalarParameter::Attributes::DefaultValue.ToString()), Value);
+		}
+		else
+		{
+			StaticBoolParameterNode->AddBooleanAttribute(UInterchangeShaderPortsAPI::MakeInputParameterKey(StaticBoolParameter::Attributes::DefaultValue.ToString()), Value);
+		}
+
 		return UInterchangeShaderPortsAPI::ConnectDefaultOuputToInput(ShaderNode, InputChannelName, StaticBoolParameterNode->GetUniqueID());
 	}
 
@@ -136,10 +133,27 @@ bool FMaterialXSurfaceShaderAbstract::AddFloatAttribute(MaterialX::InputPtr Inpu
 			mx::NodePtr Node = Input->getParent()->asA<mx::Node>();
 			FString NodeName = Node ? Node->getName().c_str() + FString{ TEXT("_") } : FString{};
 			NodeName += Input->getName().c_str();
+			
 
 			UInterchangeShaderNode* ScalarParameterNode = CreateShaderNode(Input, NodeName, ScalarParameter::Name.ToString());
-			ScalarParameterNode->AddFloatAttribute(UInterchangeShaderPortsAPI::MakeInputParameterKey(ScalarParameter::Attributes::DefaultValue.ToString()), Value);
-			return UInterchangeShaderPortsAPI::ConnectDefaultOuputToInput(ShaderNode, InputChannelName, ScalarParameterNode->GetUniqueID());
+			UInterchangeShaderNode* NodeToConnectTo = ScalarParameterNode;
+			
+			const float AbsValue = FMath::Abs(Value);
+			const int32 Exponent = AbsValue > 0.f ? -FMath::FloorToInt(FMath::LogX(10, AbsValue)) : 0;
+			double Power = 1.;
+			// In the Material Editor, Constant/Scalars are rounded to 0 with at least 7 digits after the comma
+			if (Exponent >= 7)
+			{
+				Power = FMath::Pow(10., Exponent);
+
+				UInterchangeShaderNode* DivideNode = CreateShaderNode(Input, NodeName + TEXT("_Divide"), UE::Expressions::Names::Divide);
+				DivideNode->AddFloatAttribute(UInterchangeShaderPortsAPI::MakeInputValueKey(UE::Expressions::Inputs::B), Power);
+				UInterchangeShaderPortsAPI::ConnectDefaultOuputToInput(DivideNode, UE::Expressions::Inputs::A, ScalarParameterNode->GetUniqueID());
+				NodeToConnectTo = DivideNode;
+			}
+
+			ScalarParameterNode->AddFloatAttribute(UInterchangeShaderPortsAPI::MakeInputParameterKey(ScalarParameter::Attributes::DefaultValue.ToString()), Value * Power);
+			return UInterchangeShaderPortsAPI::ConnectDefaultOuputToInput(ShaderNode, InputChannelName, NodeToConnectTo->GetUniqueID());
 		}
 	}
 
@@ -255,7 +269,7 @@ bool FMaterialXSurfaceShaderAbstract::ConnectNodeGraphOutputToInput(MaterialX::I
 
 		if(!Output)
 		{
-			UE_LOG(LogInterchangeImport, Warning, TEXT("Couldn't find a connected output to (%s)."), *GetInputName(InputToNodeGraph));
+			MTLX_LOG("MaterialNodeGraphOutput", "Couldn't find a connected output to ({0}).", *GetInputName(InputToNodeGraph));
 			return false;
 		}
 
@@ -278,7 +292,7 @@ bool FMaterialXSurfaceShaderAbstract::ConnectMatchingNodeOutputToInput(const FCo
 	{
 		mx::NodeDefPtr NodeDef = Connect.UpstreamNode->getNodeDef(mx::EMPTY_STRING, true);
 		int Index = NodeDef->getChildIndex(TCHAR_TO_UTF8(*Connect.OutputName));
-		return Index < 0 ? Index : Index % NodeDef->getInputCount();
+		return Index -= NodeDef->getInputCount();
 	};
 
 	bool bIsConnected = false;
@@ -308,8 +322,7 @@ bool FMaterialXSurfaceShaderAbstract::ConnectMatchingNodeOutputToInput(const FCo
 	{
 		UInterchangeShaderNode* OperatorNode = nullptr;
 
-		//We don't take the node output here because it would cause the creation of a new node (output is meaningful with ComponentMaskNode/separate where we have to create a new expression
-		OperatorNode = (this->*CreateFunctionCallOrShaderNode)(Connect.UpstreamNode, Connect.UpstreamNode->getName().c_str(), *ShaderType, DefaultOutput);
+		OperatorNode = (this->*CreateFunctionCallOrShaderNode)(Connect.UpstreamNode, Connect.UpstreamNode->getName().c_str(), *ShaderType, Connect.OutputName);
 
 		ConnectOutputToInputInternal(OperatorNode);
 	};
@@ -318,8 +331,7 @@ bool FMaterialXSurfaceShaderAbstract::ConnectMatchingNodeOutputToInput(const FCo
 	{
 		UInterchangeShaderNode* OperatorNode = nullptr;
 
-		//We don't take the node output here because it would cause the creation of a new node (output is meaningful with ComponentMaskNode/separate where we have to create a new expression
-		OperatorNode = (this->*CreateFunctionCallOrShaderNode)(Connect.UpstreamNode, Connect.UpstreamNode->getName().c_str(), EnumType, EnumValue, DefaultOutput);
+		OperatorNode = (this->*CreateFunctionCallOrShaderNode)(Connect.UpstreamNode, Connect.UpstreamNode->getName().c_str(), EnumType, EnumValue, Connect.OutputName);
 
 		ConnectOutputToInputInternal(OperatorNode);
 	};
@@ -390,9 +402,6 @@ void FMaterialXSurfaceShaderAbstract::ConnectNodeCategoryOutputToInput(const Mat
 
 		FString OutputChannelName = OutputName;
 
-		// Swizzle node for the attribute 'channels'
-		UInterchangeShaderNode* ChannelsNode = nullptr;
-
 		if(mx::ElementPtr DownstreamElement = Edge.getDownstreamElement())
 		{
 			if(mx::NodePtr DownstreamNode = DownstreamElement->asA<mx::Node>())
@@ -401,49 +410,40 @@ void FMaterialXSurfaceShaderAbstract::ConnectNodeCategoryOutputToInput(const Mat
 				if(ConnectedInput)
 				{
 					InputChannelName = GetInputName(ConnectedInput);
-					if(ConnectedInput->hasOutputString())
+					if (ConnectedInput->hasOutputString())
 					{
 						OutputChannelName = ConnectedInput->getOutputString().c_str();
 					}
-
-					if(ConnectedInput->hasChannels())
+					// we take the output name from the nodedef, because some nodes, like <chiang_hair_absorption_from_color>, default output name is not called "out"
+					// and we make sure we store the correct output name even for default outputs
+					else if (std::vector<mx::OutputPtr> Outputs = UpstreamNode->getNodeDef(mx::EMPTY_STRING, true)->getActiveOutputs(); Outputs.size() == 1)
 					{
-						using namespace UE::Interchange::Materials::Standard::Nodes;
-						ChannelsNode = CreateShaderNode(ConnectedInput, (UpstreamNode->getName() + ConnectedInput->getName()).c_str() + FString{ TEXT("_Channels") }, Swizzle::Name.ToString());
-						ChannelsNode->AddStringAttribute(Swizzle::Attributes::Channels.ToString(), ConnectedInput->getChannels().c_str());
+						OutputChannelName = Outputs[0]->getName().c_str();
 					}
 				}
 
-				std::vector<mx::OutputPtr> Outputs{ DownstreamNode->getActiveOutputs()};
-				if(Outputs.empty())
+				std::vector<mx::OutputPtr> Outputs{ DownstreamNode->getActiveOutputs() };
+				if (Outputs.empty())
 				{
 					Outputs = DownstreamNode->getNodeDef(mx::EMPTY_STRING, true)->getActiveOutputs();
 				}
 
 				ParentShaderNodeOutputs.Empty();
-				for(std::size_t i = 0; i < Outputs.size(); ++i)
+				for (std::size_t Index = 0; Index < Outputs.size(); ++Index)
 				{
-					if(UInterchangeShaderNode** FoundNode = ShaderNodes.Find({ GetAttributeParentName(DownstreamNode, ConnectedInput), Outputs[i]->getName().c_str()}))
+					if(UInterchangeShaderNode** FoundNode = ShaderNodes.Find({ GetAttributeParentName(DownstreamNode, ConnectedInput), Outputs[Index]->getName().c_str()}))
 					{
-						//Connect the swizzle node between the upstream and downstream node
-						if(ChannelsNode)
-						{
-							UInterchangeShaderPortsAPI::ConnectDefaultOuputToInput(*FoundNode, InputChannelName, ChannelsNode->GetUniqueID());
-							InputChannelName = TEXT("Input");
-							FoundNode = &ChannelsNode;
-						}
-
 						ParentShaderNodeOutputs.Emplace(*FoundNode);
 					}
 				}
 			}
 		}
 
-		for(UInterchangeShaderNode* ParentShaderNode: ParentShaderNodeOutputs)
+		for (UInterchangeShaderNode* ParentShaderNode : ParentShaderNodeOutputs)
 		{
-			if(!ConnectMatchingNodeOutputToInput({ UpstreamNode, ParentShaderNode, InputChannelName, OutputChannelName }))
+			if (!ConnectMatchingNodeOutputToInput({ UpstreamNode, ParentShaderNode, InputChannelName, OutputChannelName }))
 			{
-				UE_LOG(LogInterchangeImport, Warning, TEXT("<%s>: \"%s\" is not supported. [%s]"), UTF8_TO_TCHAR(UpstreamNode->getCategory().c_str()), UTF8_TO_TCHAR(UpstreamNode->getName().c_str()), *SurfaceMaterialName);
+				MTLX_LOG("MaterialXNodeCategoryOutput", "<{0}>: \"{1}\" is not supported. [{2}]", UpstreamNode->getCategory().c_str(), UpstreamNode->getName().c_str(), *SurfaceMaterialName);
 			}
 		}
 	}
@@ -629,148 +629,6 @@ void FMaterialXSurfaceShaderAbstract::ConnectImageInputToOutput(const FConnectNo
 	else
 	{
 		AddAttributeFromValueOrInterface(Connect.UpstreamNode->getInput(mx::NodeGroup::Texture2D::Inputs::Default), Connect.InputChannelName, Connect.ParentShaderNode);
-	}
-}
-
-void FMaterialXSurfaceShaderAbstract::ConnectConvertInputToOutput(const FConnectNode& Connect)
-{
-	using namespace UE::Interchange::Materials::Standard::Nodes;
-
-	//In case of an upwards conversion, let's do an append, downwards a mask, otherwise leave as is
-	mx::InputPtr Input = Connect.UpstreamNode->getInput("in");
-	const std::string& NodeType = Connect.UpstreamNode->getType();
-	const std::string& InputType = Input->getType();
-
-	//Ensure that the types are supported
-	const bool bIsNodeTypeSupported =
-		NodeType == mx::Type::Color4 ||
-		NodeType == mx::Type::Color3 ||
-		NodeType == mx::Type::Vector4 ||
-		NodeType == mx::Type::Vector3 ||
-		NodeType == mx::Type::Vector2 ||
-		NodeType == mx::Type::Float ||
-		NodeType == mx::Type::Integer ||
-		NodeType == mx::Type::Boolean;
-
-	const bool bIsInputTypeSupported =
-		InputType == mx::Type::Color4 ||
-		InputType == mx::Type::Color3 ||
-		InputType == mx::Type::Vector4 ||
-		InputType == mx::Type::Vector3 ||
-		InputType == mx::Type::Vector2 ||
-		InputType == mx::Type::Float ||
-		InputType == mx::Type::Integer ||
-		InputType == mx::Type::Boolean;
-
-	if(!bIsNodeTypeSupported || !bIsInputTypeSupported)
-	{
-		UE_LOG(LogInterchangeImport, Warning, TEXT("<convert> node has unsupported types."));
-		return;
-	}
-
-	char NodeN = NodeType.back();
-	char InputN = InputType.back();
-
-	constexpr auto Remap = [](auto Value, auto Low1, auto High1, auto Low2, auto High2)
-	{
-		return Low2 + (Value - Low1) * (High2 - Low2) / (High1 - Low1);
-	};
-
-	//Remap NodeN and InputN in a range lower than '2' in case of integer/boolean/float
-	if(NodeN > '4')
-	{
-		NodeN = Remap(NodeN, 'a', 'z', 0, '1');
-	}
-	if(InputN > '4')
-	{
-		InputN = Remap(InputN, 'a', 'z', 0, '1');
-	}
-
-	if(InputN > NodeN) // Mask
-	{
-		UInterchangeShaderNode* MaskShaderNode = nullptr;
-		if(NodeN == '3')
-		{
-			MaskShaderNode = CreateMaskShaderNode(0b1110, Connect.UpstreamNode, Connect.UpstreamNode->getName().c_str());
-		}
-		else if(NodeN == '2')
-		{
-			MaskShaderNode = CreateMaskShaderNode(0b1100, Connect.UpstreamNode, Connect.UpstreamNode->getName().c_str());
-		}
-		else
-		{
-			MaskShaderNode = CreateMaskShaderNode(0b1000, Connect.UpstreamNode, Connect.UpstreamNode->getName().c_str());
-		}
-
-		AddAttributeFromValueOrInterface(Input, UE::Expressions::Inputs::Input, MaskShaderNode);
-
-		UInterchangeShaderPortsAPI::ConnectDefaultOuputToInput(Connect.ParentShaderNode, Connect.InputChannelName, MaskShaderNode->GetUniqueID());
-	}
-	else // Append
-	{
-		//same as dot, just connect the next output to this parent input
-		SetAttributeNewName(Input, TCHAR_TO_UTF8(*Connect.InputChannelName)); //let's take the parent node's input name
-		ShaderNodes.Add({ Connect.UpstreamNode->getName().c_str(), Connect.OutputName }, Connect.ParentShaderNode);
-
-		//No need to create a node, since the input and the node have the same channels, we just check if there's a value
-		if(NodeN == InputN || (NodeN < '2' && InputN < '2'))
-		{
-			AddAttributeFromValueOrInterface(Input, Connect.InputChannelName, Connect.ParentShaderNode);
-			return;
-		}
-		std::string Category;
-		TArray<FInputToCopy> InputsToCopy;
-		TArray<FInputToCreate> InputsToCreate;
-
-		// float to N
-		if(InputN < '2')
-		{
-			if(NodeN == '2')
-			{
-				Category = mx::Category::Combine2;
-				InputsToCopy.Add({ "in1", Input });
-				InputsToCopy.Add({ "in2", Input });
-			}
-			else if(NodeN == '3')
-			{
-				Category = mx::Category::Combine3;
-				InputsToCopy.Add({ "in1", Input });
-				InputsToCopy.Add({ "in2", Input });
-				InputsToCopy.Add({ "in3", Input });
-			}
-			else if(NodeN == '4')
-			{
-				Category = mx::Category::Combine4;
-				InputsToCopy.Add({ "in1", Input });
-				InputsToCopy.Add({ "in2", Input });
-				InputsToCopy.Add({ "in3", Input });
-				InputsToCopy.Add({ "in4", Input });
-			}
-		}
-		else if((InputN == '2' && NodeN == '3') || (InputN == '3' && NodeN == '4'))
-		{
-			Category = mx::Category::Combine2;
-			InputsToCopy.Add({ "in1", Input });
-			InputsToCreate.Add({ "in2", FAttributeValueArray{{"type","float"}, {"value","1"}} });
-		}
-
-		//copy "in" input into "in1" and create "amount" input as "in2" with the value 360 because UE's angle is a value between [0,1]
-		mx::NodePtr CombineNode = CreateNode(Connect.UpstreamNode->getParent(),
-											 Connect.UpstreamNode->getName().c_str(),
-											 Category.c_str(),
-											 InputsToCopy, // rename input to match <divide> input "in1"
-											 InputsToCreate);
-
-		//We set the type and an output to find it during connect node resolution phase
-		//Because the case Combine2 vector2->vector3 has no nodedef in the standard library
-		CombineNode->setType(Connect.UpstreamNode->getType());
-		if(!CombineNode->getOutput("out"))
-		{
-			CombineNode->addOutput("out", Connect.UpstreamNode->getType());
-		}
-
-		// Input now points to the new node
-		Input->setNodeName(CombineNode->getName());
 	}
 }
 
@@ -1221,7 +1079,7 @@ void FMaterialXSurfaceShaderAbstract::ConnectHeightToNormalInputToOutput(const F
 
 			SetMatchingInputsNames(Connect.UpstreamNode);
 
-			mx::NodeGraphPtr Graph = Connect.UpstreamNode->getParent()->asA<mx::NodeGraph>();
+			mx::GraphElementPtr Graph = Connect.UpstreamNode->getParent()->asA<mx::GraphElement>();
 			Graph->removeNode(ConnectedNode->getName());
 
 			using namespace UE::Interchange::Materials::Standard::Nodes;
@@ -1246,12 +1104,32 @@ void FMaterialXSurfaceShaderAbstract::ConnectHeightToNormalInputToOutput(const F
 		else
 		{
 			using namespace UE::Interchange::Materials::Standard::Nodes;
-			SetAttributeNewName(Connect.UpstreamNode->getInput("in"), "Height");
+
+			// if we have a scale the multiply node input A will be the Parent Shader Node otherwise it's just the MF
+			UInterchangeShaderNode* ScaleNode = nullptr;
+			FString HeightToNormalNodeName = Connect.UpstreamNode->getName().c_str();
+			if (mx::InputPtr InputScale = Connect.UpstreamNode->getInput("scale"))
+			{
+				ScaleNode = CreateShaderNode(Connect.UpstreamNode, HeightToNormalNodeName, Multiply::Name.ToString());
+				HeightToNormalNodeName += TEXT("_Smooth"); // the MF won't be the main node to connect to
+				SetAttributeNewName(Connect.UpstreamNode->getInput("in"), "A");
+				AddAttributeFromValueOrInterface(InputScale, Multiply::Inputs::B.ToString(), ScaleNode);
+			}
+			else
+			{
+				SetAttributeNewName(Connect.UpstreamNode->getInput("in"), "Height");
+			}
+
 			// This MF outputs a normal vector in World Space, we need to transform the output in Tangent Space
 			UInterchangeFunctionCallShaderNode* HeightToNormalSmoothShaderNode =
 				CreateFunctionCallShaderNode(Connect.UpstreamNode,
-											 Connect.UpstreamNode->getName().c_str(),
+											 HeightToNormalNodeName,
 											 UE::MaterialFunctions::Path::HeightToNormalSmooth);
+			
+			if (ScaleNode)
+			{
+				UInterchangeShaderPortsAPI::ConnectDefaultOuputToInput(HeightToNormalSmoothShaderNode, UE::Expressions::Inputs::Height, ScaleNode->GetUniqueID());
+			}
 
 			UInterchangeShaderNode* TransformNode = CreateShaderNode(Connect.UpstreamNode, (Connect.UpstreamNode->getName() + "_TS").c_str(), TransformVector::Name.ToString());
 			TransformNode->AddInt32Attribute(TransformVector::Attributes::TransformSourceType.ToString(), EMaterialVectorCoordTransformSource::TRANSFORMSOURCE_World);
@@ -1264,6 +1142,7 @@ void FMaterialXSurfaceShaderAbstract::ConnectHeightToNormalInputToOutput(const F
 
 			UnitNode->AddFloatAttribute(UInterchangeShaderPortsAPI::MakeInputValueKey(Multiply::Inputs::B.ToString()), 0.01f);
 			UInterchangeShaderPortsAPI::ConnectDefaultOuputToInput(UnitNode, Multiply::Inputs::A.ToString(), PositionNode->GetUniqueID());
+
 			UInterchangeShaderPortsAPI::ConnectDefaultOuputToInput(HeightToNormalSmoothShaderNode, UE::Expressions::Inputs::AbsoluteWorldPosition, UnitNode->GetUniqueID());
 
 			UInterchangeShaderPortsAPI::ConnectDefaultOuputToInput(TransformNode, TransformVector::Inputs::Input.ToString(), HeightToNormalSmoothShaderNode->GetUniqueID());
@@ -1290,7 +1169,7 @@ void FMaterialXSurfaceShaderAbstract::ConnectBlurInputToOutput(const FConnectNod
 
 			SetMatchingInputsNames(Connect.UpstreamNode);
 
-			mx::NodeGraphPtr Graph = Connect.UpstreamNode->getParent()->asA<mx::NodeGraph>();
+			mx::GraphElementPtr Graph = Connect.UpstreamNode->getParent()->asA<mx::GraphElement>();
 			Graph->removeNode(ConnectedNode->getName());
 
 			using namespace UE::Interchange::Materials::Standard::Nodes;
@@ -1339,7 +1218,7 @@ void FMaterialXSurfaceShaderAbstract::ConnectBlurInputToOutput(const FConnectNod
 					}
 					else
 					{
-						UE_LOG(LogInterchangeImport, Warning, TEXT("<%s>: input 'size' must have a value."), UTF8_TO_TCHAR(Connect.UpstreamNode->getName().c_str()));
+						MTLX_LOG("MaterialXBlur", "<{0}>: input 'size' must have a value.", Connect.UpstreamNode->getName().c_str());
 					}
 				}
 			}
@@ -1360,60 +1239,30 @@ void FMaterialXSurfaceShaderAbstract::ConnectBlurInputToOutput(const FConnectNod
 void FMaterialXSurfaceShaderAbstract::ConnectTexCoordInputToOutput(const FConnectNode& Connect)
 {
 	using namespace UE::Interchange::Materials::Standard::Nodes;
-	UInterchangeShaderNode* TexCoord = CreateShaderNode(Connect.UpstreamNode, Connect.UpstreamNode->getName().c_str(), TextureCoordinate::Name.ToString());
+	
+	UInterchangeShaderNode* TexCoord;
+	UInterchangeShaderNode* TexCoord2D;
+
+	// UE only supports 2D UVs, let's just append a default 3rd channel
+	if (Connect.UpstreamNode->getType() == mx::Type::Vector3)	
+	{
+		TexCoord2D = CreateShaderNode(Connect.UpstreamNode, (Connect.UpstreamNode->getName() + "_vector3").c_str(), TextureCoordinate::Name.ToString());
+		TexCoord = CreateShaderNode(Connect.UpstreamNode, Connect.UpstreamNode->getName().c_str(), UE::Expressions::Names::AppendVector);
+		TexCoord->AddFloatAttribute(UInterchangeShaderPortsAPI::MakeInputValueKey(UE::Expressions::Inputs::B), 0.f);
+		UInterchangeShaderPortsAPI::ConnectDefaultOuputToInput(TexCoord, UE::Expressions::Inputs::A, TexCoord2D->GetUniqueID());
+	}
+	else
+	{
+		TexCoord = CreateShaderNode(Connect.UpstreamNode, Connect.UpstreamNode->getName().c_str(), TextureCoordinate::Name.ToString());
+		TexCoord2D = TexCoord;
+	}
+
 	if(mx::InputPtr Input = Connect.UpstreamNode->getInput("index"))
 	{
-		TexCoord->AddInt32Attribute(UInterchangeShaderPortsAPI::MakeInputValueKey(TextureCoordinate::Inputs::Index.ToString()), mx::fromValueString<int>(Input->getValueString()));
+		TexCoord2D->AddInt32Attribute(UInterchangeShaderPortsAPI::MakeInputValueKey(TextureCoordinate::Inputs::Index.ToString()), mx::fromValueString<int>(Input->getValueString()));
 	}
 
 	UInterchangeShaderPortsAPI::ConnectDefaultOuputToInput(Connect.ParentShaderNode, Connect.InputChannelName, TexCoord->GetUniqueID());
-}
-
-void FMaterialXSurfaceShaderAbstract::ConnectSeparateInputToOutput(const FConnectNode& Connect)
-{
-	bool bHasValueOrInterface = false;
-	if(mx::InputPtr Input = Connect.UpstreamNode->getInput("in"))
-	{
-		bHasValueOrInterface = Input->hasValue() || Input->hasInterfaceName();
-	}
-
-	uint8 Mask = 0b1110;
-	int32 OutpuxIndex = 0;
-
-	if(Connect.OutputName == TEXT("outx") || Connect.OutputName == TEXT("outr"))
-	{
-		Mask = 0b1000;
-		OutpuxIndex = 1;
-	}
-	else if(Connect.OutputName == TEXT("outy") || Connect.OutputName == TEXT("outg"))
-	{
-		Mask = 0b0100;
-		OutpuxIndex = 2;
-	}
-	else if(Connect.OutputName == TEXT("outz") || Connect.OutputName == TEXT("outb"))
-	{
-		Mask = 0b0010;
-		OutpuxIndex = 3;
-	}
-	else if(Connect.OutputName == TEXT("outw") || Connect.OutputName == TEXT("outa"))
-	{
-		Mask = 0b0001;
-		OutpuxIndex = 4;
-	}
-	else
-	{
-		UE_LOG(LogInterchangeImport, Warning, TEXT("output <%s> not defined in <%s>."), *Connect.OutputName, UTF8_TO_TCHAR(Connect.UpstreamNode->getCategory().c_str()));
-	}
-
-	if(!bHasValueOrInterface)
-	{
-		UInterchangeShaderNode* OutNode = CreateMaskShaderNode(Mask, Connect.UpstreamNode, Connect.UpstreamNode->getName().c_str(), Connect.OutputName);
-		UInterchangeShaderPortsAPI::ConnectDefaultOuputToInput(Connect.ParentShaderNode, Connect.InputChannelName, OutNode->GetUniqueID());
-	}
-	else
-	{
-		AddAttributeFromValueOrInterface(Connect.UpstreamNode->getInput("in"), Connect.InputChannelName, Connect.ParentShaderNode, OutpuxIndex);
-	}
 }
 
 void FMaterialXSurfaceShaderAbstract::ConnectSwitchInputToOutput(const FConnectNode& Connect)
@@ -1453,23 +1302,6 @@ void FMaterialXSurfaceShaderAbstract::ConnectSwitchInputToOutput(const FConnectN
 
 	SwitchNode->AddInt32Attribute(Switch::Attributes::InputCount.ToString(), Index);
 	UInterchangeShaderPortsAPI::ConnectDefaultOuputToInput(Connect.ParentShaderNode, Connect.InputChannelName, SwitchNode->GetUniqueID());
-}
-
-void FMaterialXSurfaceShaderAbstract::ConnectSwizzleInputToOutput(const FConnectNode& Connect)
-{
-	using namespace UE::Interchange::Materials::Standard::Nodes;
-
-	UInterchangeShaderNode* SwizzleNode = CreateShaderNode(Connect.UpstreamNode, Connect.UpstreamNode->getName().c_str(), Swizzle::Name.ToString());
-	if(mx::InputPtr Input = Connect.UpstreamNode->getInput("in"))
-	{
-		AddAttributeFromValueOrInterface(Input, GetInputName(Input), SwizzleNode);
-	}
-	if(mx::InputPtr Input = Connect.UpstreamNode->getInput("channels"))
-	{
-		SwizzleNode->AddStringAttribute(Swizzle::Attributes::Channels.ToString(), Input->getValueString().c_str());
-	}
-
-	UInterchangeShaderPortsAPI::ConnectDefaultOuputToInput(Connect.ParentShaderNode, Connect.InputChannelName, SwizzleNode->GetUniqueID());
 }
 
 void FMaterialXSurfaceShaderAbstract::ConnectNormalMapInputToOutput(const FConnectNode& Connect)
@@ -1552,6 +1384,68 @@ void FMaterialXSurfaceShaderAbstract::ConnectViewDirectionInputToOutput(const FC
 	UInterchangeShaderPortsAPI::ConnectDefaultOuputToInput(Connect.ParentShaderNode, Connect.InputChannelName, NodeToConnectTo->GetUniqueID());
 }
 
+void FMaterialXSurfaceShaderAbstract::ConnectLogicalInputToOutput(const FConnectNode& Connect, const FString& LogicalMaterialFunction)
+{
+	UInterchangeShaderNode* LogicalNode = CreateFunctionCallShaderNode(Connect.UpstreamNode, Connect.UpstreamNode->getName().c_str(), LogicalMaterialFunction);
+	for(mx::InputPtr Input : Connect.UpstreamNode->getInputs())
+	{
+		AddAttributeFromValueOrInterface(Input, GetInputName(Input), LogicalNode, 0, true);
+	}
+	UInterchangeShaderPortsAPI::ConnectDefaultOuputToInput(Connect.ParentShaderNode, Connect.InputChannelName, LogicalNode->GetUniqueID());
+}
+
+void FMaterialXSurfaceShaderAbstract::ConnectAndInputToOutput(const FConnectNode& Connect)
+{
+	ConnectLogicalInputToOutput(Connect, UE::MaterialFunctions::Path::MxAnd);
+}
+
+void FMaterialXSurfaceShaderAbstract::ConnectOrInputToOutput(const FConnectNode& Connect)
+{
+	ConnectLogicalInputToOutput(Connect, UE::MaterialFunctions::Path::MxOr);
+}
+
+void FMaterialXSurfaceShaderAbstract::ConnectXorInputToOutput(const FConnectNode & Connect)
+{
+	ConnectLogicalInputToOutput(Connect, UE::MaterialFunctions::Path::MxXor);
+}
+
+void FMaterialXSurfaceShaderAbstract::ConnectNotInputToOutput(const FConnectNode & Connect)
+{
+	ConnectLogicalInputToOutput(Connect, UE::MaterialFunctions::Path::MxNot);
+}
+
+void FMaterialXSurfaceShaderAbstract::ConnectSparseVolumeInputToOutput(const FConnectNode& Connect)
+{
+	using namespace UE::Interchange::Materials::Standard::Nodes;
+	// the sparse_volume node is not standard, it's only here for USD, just like <geompropvalue> baked from primvars coming from a surface material
+	// this one should only be created from a volume material in USD
+	// we'll set the SparseVolumeTexture in the PostProcessFactory
+	int32 OutputIndex = Connect.OutputName == "outA" ? 0 : 1;
+	UInterchangeShaderNode* TextureShaderNode = CreateShaderNode(Connect.UpstreamNode, Connect.UpstreamNode->getName().c_str(), TEXT("SparseVolumeTextureSampleParameter"));
+	if (Connect.UpstreamNode->hasAttribute(mx::Attributes::GeomPropSparseVolume))
+	{
+		TextureShaderNode->AddStringAttribute(UE::Interchange::USD::Primvar::ShaderNodeSparseVolumeTextureSample, Connect.UpstreamNode->getAttribute(mx::Attributes::GeomPropSparseVolume).c_str());
+	}
+	const std::string& OutputTypeA = Connect.UpstreamNode->getNodeDef()->getOutput("outA")->getType();
+	
+	std::unordered_map<std::string, uint8> Masks{ 
+		{mx::Type::Vector2, 0b1100},
+		{mx::Type::Vector3, 0b1110},
+		{mx::Type::Color3, 0b1100},
+		{mx::Type::Float, 0b1000},
+	};
+
+	UInterchangeShaderNode* MaskNode = TextureShaderNode;
+	if (OutputTypeA != mx::Type::Color4 && OutputTypeA != mx::Type::Vector4)
+	{
+		MaskNode = CreateMaskShaderNode(Masks[OutputTypeA], Connect.UpstreamNode, (Connect.UpstreamNode->getName() + "_Mask").c_str(), Connect.OutputName);
+		UInterchangeShaderPortsAPI::ConnectOuputToInputByIndex(MaskNode, Mask::Inputs::Input.ToString(), TextureShaderNode->GetUniqueID(), OutputIndex);
+		OutputIndex = 0;
+	}
+
+	UInterchangeShaderPortsAPI::ConnectOuputToInputByIndex(Connect.ParentShaderNode, Connect.InputChannelName, MaskNode->GetUniqueID(), OutputIndex);
+}
+
 UInterchangeShaderNode* FMaterialXSurfaceShaderAbstract::CreateMaskShaderNode(uint8 RGBA, mx::ElementPtr Element, const FString& NodeName, const FString& OutputName)
 {
 	bool bR = (0b1000 & RGBA) >> 3;
@@ -1572,7 +1466,7 @@ UInterchangeShaderNode* FMaterialXSurfaceShaderAbstract::CreateShaderNode(mx::El
 {
 	UInterchangeShaderNode* Node;
 
-	const FString NodeUID = UInterchangeShaderNode::MakeNodeUid(GetUniqueName(Element) + TEXT("_") + NodeName + TEXT('_') + OutputName, FStringView{});
+	const FString NodeUID = UInterchangeShaderNode::MakeNodeUid(GetUniqueName(Element) + TEXT("_") + NodeName + TEXT('_'), FStringView{});
 
 	//Test directly in the NodeContainer, because the ShaderNodes can be altered during the node graph either by the parent (dot/normalmap),
 	//or by putting an intermediary node between the child and the parent (tiledimage)
@@ -1581,8 +1475,7 @@ UInterchangeShaderNode* FMaterialXSurfaceShaderAbstract::CreateShaderNode(mx::El
 		Node = NewObject<UInterchangeShaderNode>(&NodeContainer);
 		NodeContainer.SetupNode(Node, NodeUID, NodeName, EInterchangeNodeContainerType::TranslatedAsset);
 		Node->SetCustomShaderType(ShaderType);
-
-		ShaderNodes.Add({ NodeName, OutputName }, Node);
+		ShaderNodes.FindOrAdd({ NodeName, OutputName }, Node);
 	}
 
 	return Node;
@@ -1592,15 +1485,14 @@ UInterchangeFunctionCallShaderNode* FMaterialXSurfaceShaderAbstract::CreateFunct
 {
 	UInterchangeFunctionCallShaderNode* Node;
 
-	const FString NodeUID = UInterchangeShaderNode::MakeNodeUid(GetUniqueName(Element) + TEXT("_") + NodeName  + TEXT('_') + OutputName, FStringView{});
+	const FString NodeUID = UInterchangeShaderNode::MakeNodeUid(GetUniqueName(Element) + TEXT("_") + NodeName  + TEXT('_'), FStringView{});
 
 	if(Node = const_cast<UInterchangeFunctionCallShaderNode*>(Cast<UInterchangeFunctionCallShaderNode>(NodeContainer.GetNode(NodeUID))); !Node)
 	{
 		Node = NewObject<UInterchangeFunctionCallShaderNode>(&NodeContainer);
 		NodeContainer.SetupNode(Node, NodeUID, NodeName, EInterchangeNodeContainerType::TranslatedAsset);
 		Node->SetCustomMaterialFunction(FunctionPath);
-
-		ShaderNodes.Add({ NodeName, OutputName}, Node);
+		ShaderNodes.FindOrAdd({ NodeName, OutputName }, Node);
 	}
 
 	return Node;
@@ -1610,7 +1502,7 @@ UInterchangeFunctionCallShaderNode* FMaterialXSurfaceShaderAbstract::CreateFunct
 {
 	UInterchangeFunctionCallShaderNode* Node;
 
-	const FString NodeUID = UInterchangeShaderNode::MakeNodeUid(GetUniqueName(Element) + TEXT("_") + NodeName + TEXT('_') + OutputName, FStringView{});
+	const FString NodeUID = UInterchangeShaderNode::MakeNodeUid(GetUniqueName(Element) + TEXT("_") + NodeName + TEXT('_'), FStringView{});
 
 	if(Node = const_cast<UInterchangeFunctionCallShaderNode*>(Cast<UInterchangeFunctionCallShaderNode>(NodeContainer.GetNode(NodeUID))); !Node)
 	{
@@ -1620,8 +1512,7 @@ UInterchangeFunctionCallShaderNode* FMaterialXSurfaceShaderAbstract::CreateFunct
 		Node->SetCustomMaterialFunction(TEXT("/Game/Default.Default"));
 		Node->AddInt32Attribute(UE::Interchange::MaterialX::Attributes::EnumType, EnumType);
 		Node->AddInt32Attribute(UE::Interchange::MaterialX::Attributes::EnumValue, EnumValue);
-
-		ShaderNodes.Add({ NodeName, OutputName }, Node);
+		ShaderNodes.FindOrAdd({ NodeName, OutputName }, Node);
 	}
 
 	return Node;
@@ -1655,7 +1546,7 @@ const FString& FMaterialXSurfaceShaderAbstract::GetMatchedInputName(MaterialX::N
 
 FString FMaterialXSurfaceShaderAbstract::GetInputName(MaterialX::InputPtr Input) const
 {
-	if(Input->hasAttribute(mx::Attributes::NewName))
+	if (Input->hasAttribute(mx::Attributes::NewName))
 	{
 		return Input->getAttribute(mx::Attributes::NewName).c_str();
 	}
@@ -1770,7 +1661,6 @@ void FMaterialXSurfaceShaderAbstract::RegisterConnectNodeOutputToInputDelegates(
 	MatchingConnectNodeDelegates.Add(mx::Category::Rotate2D,		FOnConnectNodeOutputToInput::CreateSP(this, &FMaterialXSurfaceShaderAbstract::ConnectRotate2DInputToOutput));
 	MatchingConnectNodeDelegates.Add(mx::Category::Rotate3D,		FOnConnectNodeOutputToInput::CreateSP(this, &FMaterialXSurfaceShaderAbstract::ConnectRotate3DInputToOutput));
 	MatchingConnectNodeDelegates.Add(mx::Category::Image,			FOnConnectNodeOutputToInput::CreateSP(this, &FMaterialXSurfaceShaderAbstract::ConnectImageInputToOutput));
-	MatchingConnectNodeDelegates.Add(mx::Category::Convert,			FOnConnectNodeOutputToInput::CreateSP(this, &FMaterialXSurfaceShaderAbstract::ConnectConvertInputToOutput));
 	MatchingConnectNodeDelegates.Add(mx::Category::IfGreater,		FOnConnectNodeOutputToInput::CreateSP(this, &FMaterialXSurfaceShaderAbstract::ConnectIfGreaterInputToOutput));
 	MatchingConnectNodeDelegates.Add(mx::Category::IfGreaterEq,		FOnConnectNodeOutputToInput::CreateSP(this, &FMaterialXSurfaceShaderAbstract::ConnectIfGreaterEqInputToOutput));
 	MatchingConnectNodeDelegates.Add(mx::Category::IfEqual,			FOnConnectNodeOutputToInput::CreateSP(this, &FMaterialXSurfaceShaderAbstract::ConnectIfEqualInputToOutput));
@@ -1788,14 +1678,15 @@ void FMaterialXSurfaceShaderAbstract::RegisterConnectNodeOutputToInputDelegates(
 	MatchingConnectNodeDelegates.Add(mx::Category::WorleyNoise3D,	FOnConnectNodeOutputToInput::CreateSP(this, &FMaterialXSurfaceShaderAbstract::ConnectWorleyNoise3DInputToOutput));
 	MatchingConnectNodeDelegates.Add(mx::Category::Blur,			FOnConnectNodeOutputToInput::CreateSP(this, &FMaterialXSurfaceShaderAbstract::ConnectBlurInputToOutput));
 	MatchingConnectNodeDelegates.Add(mx::Category::HeightToNormal,	FOnConnectNodeOutputToInput::CreateSP(this, &FMaterialXSurfaceShaderAbstract::ConnectHeightToNormalInputToOutput));
-	MatchingConnectNodeDelegates.Add(mx::Category::Separate2,		FOnConnectNodeOutputToInput::CreateSP(this, &FMaterialXSurfaceShaderAbstract::ConnectSeparateInputToOutput));
-	MatchingConnectNodeDelegates.Add(mx::Category::Separate3,		FOnConnectNodeOutputToInput::CreateSP(this, &FMaterialXSurfaceShaderAbstract::ConnectSeparateInputToOutput));
-	MatchingConnectNodeDelegates.Add(mx::Category::Separate4,		FOnConnectNodeOutputToInput::CreateSP(this, &FMaterialXSurfaceShaderAbstract::ConnectSeparateInputToOutput));
 	MatchingConnectNodeDelegates.Add(mx::Category::TexCoord,		FOnConnectNodeOutputToInput::CreateSP(this, &FMaterialXSurfaceShaderAbstract::ConnectTexCoordInputToOutput));
-	MatchingConnectNodeDelegates.Add(mx::Category::Swizzle,			FOnConnectNodeOutputToInput::CreateSP(this, &FMaterialXSurfaceShaderAbstract::ConnectSwizzleInputToOutput));
 	MatchingConnectNodeDelegates.Add(mx::Category::Switch,			FOnConnectNodeOutputToInput::CreateSP(this, &FMaterialXSurfaceShaderAbstract::ConnectSwitchInputToOutput));
 	MatchingConnectNodeDelegates.Add(mx::Category::Refract,			FOnConnectNodeOutputToInput::CreateSP(this, &FMaterialXSurfaceShaderAbstract::ConnectRefractInputToOutput));
 	MatchingConnectNodeDelegates.Add(mx::Category::ViewDirection,	FOnConnectNodeOutputToInput::CreateSP(this, &FMaterialXSurfaceShaderAbstract::ConnectViewDirectionInputToOutput));
+	MatchingConnectNodeDelegates.Add(mx::Category::And,				FOnConnectNodeOutputToInput::CreateSP(this, &FMaterialXSurfaceShaderAbstract::ConnectAndInputToOutput));
+	MatchingConnectNodeDelegates.Add(mx::Category::Or,				FOnConnectNodeOutputToInput::CreateSP(this, &FMaterialXSurfaceShaderAbstract::ConnectOrInputToOutput));
+	MatchingConnectNodeDelegates.Add(mx::Category::Xor,				FOnConnectNodeOutputToInput::CreateSP(this, &FMaterialXSurfaceShaderAbstract::ConnectXorInputToOutput));
+	MatchingConnectNodeDelegates.Add(mx::Category::Not,				FOnConnectNodeOutputToInput::CreateSP(this, &FMaterialXSurfaceShaderAbstract::ConnectNotInputToOutput));
+	MatchingConnectNodeDelegates.Add(mx::Category::SparseVolume,	FOnConnectNodeOutputToInput::CreateSP(this, &FMaterialXSurfaceShaderAbstract::ConnectSparseVolumeInputToOutput));
 }
 
 void FMaterialXSurfaceShaderAbstract::SetMatchingInputsNames(MaterialX::NodePtr Node) const

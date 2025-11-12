@@ -1246,11 +1246,6 @@ namespace Audio
 		}
 	}
 
-	bool FMixerPlatformXAudio2::DisablePCMAudioCaching() const
-	{
-		return true;
-	}
-
 	IXAudio2MasteringVoice* FMixerPlatformXAudio2::CreateMasteringVoice(IXAudio2& InXAudio2System, const FAudioPlatformDeviceInfo& NewDevice, bool bUseDefaultDevice)
 	{
 		IXAudio2MasteringVoice* MasteringVoice = nullptr;

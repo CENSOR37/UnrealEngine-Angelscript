@@ -1,7 +1,6 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "RigVMModel/RigVMController.h"
-#include "RigVMBlueprint.h"
 #include "RigVMModel/RigVMControllerActions.h"
 #include "RigVMModel/Nodes/RigVMFunctionEntryNode.h"
 #include "RigVMModel/Nodes/RigVMFunctionReturnNode.h"
@@ -21,10 +20,13 @@
 #include "UObject/PropertyPortFlags.h"
 #include "UObject/Package.h"
 #include "Misc/CoreMisc.h"
+#include "Misc/ScopedSlowTask.h"
+#include "Misc/StringOutputDevice.h"
 #include "Algo/Count.h"
 #include "Algo/Reverse.h"
 #include "Algo/Transform.h"
 #include "RigVMPythonUtils.h"
+#include "RigVMSettings.h"
 #include "RigVMTypeUtils.h"
 #include "RigVMStringUtils.h"
 #include "StructUtils/UserDefinedStruct.h"
@@ -33,6 +35,7 @@
 #include "RigVMModel/RigVMClient.h"
 #include "RigVMModel/Nodes/RigVMBranchNode.h"
 #include "RigVMModel/Nodes/RigVMArrayNode.h"
+#include "RigVMModel/RigVMGraphSection.h"
 #include "RigVMCore/RigVMObjectArchive.h"
 #include "Logging/LogScopedVerbosityOverride.h"
 #include "ScopedTransaction.h"
@@ -104,6 +107,7 @@ URigVMController::URigVMController()
 	, bRegisterTemplateNodeUsage(true)
 #endif
 	, bEnableSchemaRemoveNodeCheck(true)
+	, UpdateGraphSectionsBracket(0)
 {
 	SetActionStack(URigVMActionStack::GetDisabledActionStack());
 }
@@ -126,6 +130,7 @@ URigVMController::URigVMController(const FObjectInitializer& ObjectInitializer)
 	, bRegisterTemplateNodeUsage(true)
 #endif
 	, bEnableSchemaRemoveNodeCheck(true)
+	, UpdateGraphSectionsBracket(0)
 {
 	SetActionStack(URigVMActionStack::GetDisabledActionStack());
 }
@@ -193,7 +198,11 @@ void URigVMController::SetGraph(URigVMGraph* InGraph)
 
 URigVMSchema* URigVMController::GetSchema() const
 {
-	return SchemaClass->GetDefaultObject<URigVMSchema>(); 
+	if (SchemaClass)
+	{
+		return SchemaClass->GetDefaultObject<URigVMSchema>();
+	}
+	return nullptr;
 }
 
 bool URigVMController::PushGraph(URigVMGraph* InGraph, bool bSetupUndoRedo)
@@ -590,9 +599,7 @@ FRigVMPinInfo::FRigVMPinInfo(FProperty* InProperty, ERigVMPinDirection InDirecti
 		}
 	}
 
-	FString ExtendedCppType;
-	FString CPPType = InProperty->GetCPPType(&ExtendedCppType);
-	CPPType += ExtendedCppType;
+	FString CPPType = RigVMTypeUtils::GetCPPTypeFromProperty(InProperty);
 	CPPType = RigVMTypeUtils::PostProcessCPPType(CPPType, CPPTypeObject);
 	TypeIndex = FRigVMRegistry::Get().GetTypeIndexFromCPPType(CPPType);
 	CorrectExecuteTypeIndex();
@@ -662,7 +669,11 @@ FRigVMPinInfoArray::FRigVMPinInfoArray(const URigVMNode* InNode, URigVMControlle
 		{
 			InController->ReportErrorf( TEXT("Invalid pin type %s for %s in %s"), *Pin->GetCPPType(), *Pin->GetPathName(), *InNode->GetPackage()->GetPathName());
 		}
-		(void)AddPin(InController, INDEX_NONE, Pin->GetFName(), Pin->GetDirection(), Pin->GetTypeIndex(), DefaultValue, DefaultValueType, nullptr, InPreviousPinInfos, bAddSubPins);
+		int32 Index = AddPin(InController, INDEX_NONE, Pin->GetFName(), Pin->GetDirection(), Pin->GetTypeIndex(), DefaultValue, DefaultValueType, nullptr, InPreviousPinInfos, bAddSubPins);
+		if (InNode->IsA<URigVMLibraryNode>())
+		{
+			Pins[Index].bIsDynamicArray = Pins[Index].bIsArray;
+		}
 	}
 }
 
@@ -684,7 +695,8 @@ FRigVMPinInfoArray::FRigVMPinInfoArray(const FRigVMGraphFunctionHeader& Function
 		{
 			DefaultValueType = PinInfo->DefaultValueType;
 		}
-		(void)AddPin(InController, INDEX_NONE, FunctionArgument.Name, FunctionArgument.Direction, TypeIndex, FunctionArgument.DefaultValue, DefaultValueType, nullptr, InPreviousPinInfos, true);
+		int32 Index = AddPin(InController, INDEX_NONE, FunctionArgument.Name, FunctionArgument.Direction, TypeIndex, FunctionArgument.DefaultValue, DefaultValueType, nullptr, InPreviousPinInfos, true);
+		Pins[Index].bIsDynamicArray = Pins[Index].bIsArray;
 	}
 }
 
@@ -1444,7 +1456,7 @@ FRigVMGraphFunctionStore* URigVMController::GetGraphFunctionStore() const
 		return nullptr;
 	}
 
-	IRigVMGraphFunctionHost* FunctionHost = ClientHost->GetRigVMGraphFunctionHost();
+	TScriptInterface<IRigVMGraphFunctionHost> FunctionHost = ClientHost->GetRigVMGraphFunctionHost();
 	if (!FunctionHost)
 	{
 		ReportErrorf(TEXT("Cannot find function host."));
@@ -1734,6 +1746,7 @@ URigVMUnitNode* URigVMController::AddUnitNodeWithDefaults(UScriptStruct* InScrip
 	if (!NodeColorMetadata.IsEmpty())
 	{
 		Node->NodeColor = GetColorFromMetadata(NodeColorMetadata);
+		Node->NodeColorType = ERigVMNodeColorType::FromMetadata;
 	}
 
 	FString ExportedDefaultValue;
@@ -1870,6 +1883,11 @@ bool URigVMController::SetUnitNodeDefaults(URigVMUnitNode* InNode, const FRigStr
 
 URigVMVariableNode* URigVMController::AddVariableNode(const FName& InVariableName, const FString& InCPPType, UObject* InCPPTypeObject, bool bIsGetter, const FString& InDefaultValue, const FVector2D& InPosition, const FString& InNodeName, bool bSetupUndoRedo, bool bPrintPythonCommand)
 {
+	return AddVariableNode(InVariableName, URigVMVariableNode::StaticClass(), InCPPType, InCPPTypeObject, bIsGetter, InDefaultValue, InPosition, InNodeName, bSetupUndoRedo, bPrintPythonCommand);
+}
+
+URigVMVariableNode* URigVMController::AddVariableNode(const FName& InVariableName, TSubclassOf<URigVMVariableNode> InVariableNodeClass, const FString& InCPPType, UObject* InCPPTypeObject, bool bIsGetter, const FString& InDefaultValue, const FVector2D& InPosition, const FString& InNodeName, bool bSetupUndoRedo, bool bPrintPythonCommand)
+{
 	if (!IsValidGraph())
 	{
 		return nullptr;
@@ -1964,7 +1982,7 @@ URigVMVariableNode* URigVMController::AddVariableNode(const FName& InVariableNam
 	}
 
 	FString Name = GetSchema()->GetValidNodeName(Graph, InNodeName.IsEmpty() ? FString(TEXT("VariableNode")) : InNodeName);
-	URigVMVariableNode* Node = NewObject<URigVMVariableNode>(Graph, *Name);
+	URigVMVariableNode* Node = NewObject<URigVMVariableNode>(Graph, InVariableNodeClass.Get(), *Name);
 	Node->Position = InPosition;
 
 	if (!bIsGetter)
@@ -2194,7 +2212,7 @@ void URigVMController::OnExternalVariableRemoved(const FName& InVarName, bool bS
 	TArray<URigVMNode*> Nodes = Graph->GetNodes();
 	for (URigVMNode* Node : Nodes)
 	{
-		if (URigVMVariableNode* VariableNode = Cast<URigVMVariableNode>(Node))
+		if (URigVMVariableNode* VariableNode = ExactCast<URigVMVariableNode>(Node))
 		{
 			if (URigVMPin* VariablePin = VariableNode->FindPin(URigVMVariableNode::VariableName))
 			{
@@ -2796,6 +2814,12 @@ TArray<URigVMNode*> URigVMController::UpgradeNodes(const TArray<URigVMNode*>& In
 		GetActionStack()->BeginAction(Action);
 	}
 
+	FScopedSlowTask UpgradeNodesSlowTask((float)(InNodes.Num() + 2), NSLOCTEXT("RigVMController", "UpgradeNodes", "Upgrade Nodes"));
+	UpgradeNodesSlowTask.MakeDialog(true);
+
+	UpgradeNodesSlowTask.EnterProgressFrame(1.0f, NSLOCTEXT("RigVMController", "DetachingLinks", "Detaching Links"));
+	UpgradeNodesSlowTask.ForceRefresh();
+
 	// find all links affecting the nodes to upgrade
 	TArray<FLinkedPath> LinkedPaths = GetLinkedPaths(InNodes, true);
 	if(!FastBreakLinkedPaths(LinkedPaths, bSetupUndoRedo))
@@ -2807,14 +2831,27 @@ TArray<URigVMNode*> URigVMController::UpgradeNodes(const TArray<URigVMNode*>& In
 		return TArray<URigVMNode*>();
 	}
 
+	FRestoreLinkedPathSettings Settings;
+
 	TArray<URigVMNode*> UpgradedNodes;
 	TMap<FString,FRigVMController_PinPathRemapDelegate> RemapPinDelegates;
 	for(URigVMNode* Node : InNodes)
 	{
+		const FName OriginalName = Node->GetFName();
+
+		UpgradeNodesSlowTask.EnterProgressFrame(1.0f, FText::FromString(FString::Printf(TEXT("Upgrading node '%s'"), *OriginalName.ToString())));
+		UpgradeNodesSlowTask.ForceRefresh();
+		
 		FRigVMController_PinPathRemapDelegate RemapPinDelegate;
 		URigVMNode* UpgradedNode = UpgradeNode(Node, bSetupUndoRedo, &RemapPinDelegate);
 		if(UpgradedNode)
 		{
+			const FName NewName = UpgradedNode->GetFName();
+			if(NewName != OriginalName)
+			{
+				Settings.NodeNameMap.Add(OriginalName.ToString(), NewName.ToString());
+			}
+			
 			UpgradedNodes.Add(UpgradedNode);
 			if(RemapPinDelegate.IsBound())
 			{
@@ -2823,7 +2860,9 @@ TArray<URigVMNode*> URigVMController::UpgradeNodes(const TArray<URigVMNode*>& In
 		}
 	}
 
-	FRestoreLinkedPathSettings Settings;
+	UpgradeNodesSlowTask.EnterProgressFrame(1.0f, NSLOCTEXT("RigVMController", "RestoringLinks", "Restoring Links"));
+	UpgradeNodesSlowTask.ForceRefresh();
+
 	Settings.RemapDelegates = RemapPinDelegates;
 	RestoreLinkedPaths(LinkedPaths, Settings, bSetupUndoRedo);
 
@@ -2857,6 +2896,7 @@ URigVMNode* URigVMController::UpgradeNode(URigVMNode* InNode, bool bSetupUndoRed
 	EjectAllInjectedNodes(InNode, bSetupUndoRedo);
 
 	const FString NodeName = InNode->GetName();
+	const FString NodeTitle = InNode->GetNodeTitle();
 	const FVector2D NodePosition = InNode->GetPosition();
 
 	FRigVMBaseAction Action(this);
@@ -2984,6 +3024,11 @@ URigVMNode* URigVMController::UpgradeNode(URigVMNode* InNode, bool bSetupUndoRed
 
 	ApplyPinStates(UpgradedNode, PinStates, RedirectedPinPaths, bSetupUndoRedo);
 
+	if(!NodeTitle.IsEmpty() && UpgradedNode->SupportsRenaming())
+	{
+		(void)RenameNode(UpgradedNode, *NodeTitle, bSetupUndoRedo, false);
+	}
+
 	if(bSetupUndoRedo)
 	{
 		GetActionStack()->EndAction(Action);
@@ -3051,6 +3096,7 @@ URigVMCommentNode* URigVMController::AddCommentNode(const FString& InCommentText
 	Node->Position = InPosition;
 	Node->Size = InSize;
 	Node->NodeColor = InColor;
+	Node->NodeColorType = ERigVMNodeColorType::UserDefined;
 	Node->CommentText = InCommentText;
 
 	if(!AddGraphNode(Node, false))
@@ -4436,6 +4482,7 @@ TArray<FName> URigVMController::ImportNodesFromText(const FString& InText, bool 
 			for(URigVMPin* Pin : CreatedNode->Pins)
 			{
 				ControllerForGraph->EnsurePinValidity(Pin, true);
+				Pin->InjectionInfos.Remove(nullptr);
 			}
 
 			ControllerForGraph->Notify(ERigVMGraphNotifType::NodeAdded, CreatedNode);
@@ -5165,9 +5212,9 @@ URigVMCollapseNode* URigVMController::CollapseNodes(const TArray<URigVMNode*>& I
   	FVector2D Diagonal = Bounds.Max - Bounds.Min;
 	FVector2D Center = (Bounds.Min + Bounds.Max) * 0.5f;
 
-	TArray<URigVMPin*> PinsToCollapse;
-	TMap<URigVMPin*, URigVMPin*> CollapsedPins;
-	TArray<URigVMLink*> LinksToRewire;
+	TMap<const URigVMPin*, const URigVMPin*> CollapsedPins;
+	TArray<URigVMLink*> InputLinksToRewire;
+	TArray<URigVMLink*> OutputLinksToRewire;
 	TArray<URigVMLink*> AllLinks = Graph->GetLinks();
 
 	auto NodeToBeCollapsed = [&Nodes](URigVMNode* InNode) -> bool
@@ -5190,6 +5237,9 @@ URigVMCollapseNode* URigVMController::CollapseNodes(const TArray<URigVMNode*>& I
 
 		return false;
 	};
+
+	TArray<const URigVMNode*> BoundaryNodes;
+	
 	// find all pins to collapse. we need this to find out if
 	// we might have a parent pin of a given linked pin already 
 	// collapsed.
@@ -5204,26 +5254,207 @@ URigVMCollapseNode* URigVMController::CollapseNodes(const TArray<URigVMNode*>& I
 			continue;
 		}
 
-		URigVMPin* PinToCollapse = SourcePin;
-		PinsToCollapse.AddUnique(PinToCollapse);
-		LinksToRewire.Add(Link);
+		if (bSourceToBeCollapsed)
+		{
+			OutputLinksToRewire.Add(Link);
+		}
+		else
+		{
+			InputLinksToRewire.Add(Link);
+		}
+
+		BoundaryNodes.AddUnique(SourcePin->GetNode());
+		BoundaryNodes.AddUnique(TargetPin->GetNode());
 	}
 
-	// sort the links so that the links on the same node are in the right order
-	Algo::Sort(LinksToRewire, [&AllLinks](URigVMLink* A, URigVMLink* B) -> bool
+	auto ExecuteLinkCountPredicate = [](const URigVMLink* Link) { return Link->GetSourcePin()->IsExecuteContext(); };
+	const int32 NumInputExecuteLinks = static_cast<int32>(Algo::CountIf(InputLinksToRewire, ExecuteLinkCountPredicate));
+	const int32 NumOutputExecuteLinks = static_cast<int32>(Algo::CountIf(OutputLinksToRewire, ExecuteLinkCountPredicate));
+
+	if (NumInputExecuteLinks > 1 || NumOutputExecuteLinks > 1)
 	{
-		if(A->GetSourcePin()->GetNode() == B->GetSourcePin()->GetNode())
-		{
-			return A->GetSourcePin()->GetAbsolutePinIndex() < B->GetSourcePin()->GetAbsolutePinIndex();
-		}
+		ReportAndNotifyWarning(TEXT("Cannot collapse nodes. More than one chain of execute links selected."));
+		return nullptr;
+	}
+
+	// introduce an order for the node based on the screen position
+	TMap<const URigVMNode*, int64> NodeScores;
+	int32 MaxNumPinsPerNode = 0;
+	for (const URigVMNode* BoundaryNode : BoundaryNodes)
+	{
+		NodeScores.Add(BoundaryNode, static_cast<int64>(BoundaryNode->GetPosition().Y));
+		MaxNumPinsPerNode = FMath::Max<int32>(MaxNumPinsPerNode, BoundaryNode->GetAllPinsRecursively().Num());
+	}
+	
+	// introduce an order for the pins on all nodes based on screen position
+	TMap<const URigVMPin*, int64> PinScores;
+	for (const URigVMNode* BoundaryNode : BoundaryNodes)
+	{
+		const TArray<URigVMPin*> AllPins = BoundaryNode->GetAllPinsRecursively();
+		TArray<int64> MaxScorePerDirection;
+		MaxScorePerDirection.AddZeroed(static_cast<int32>(ERigVMPinDirection::Invalid));
+
+		const int64 NodeScore = NodeScores.FindChecked(BoundaryNode) * static_cast<int64>(MaxNumPinsPerNode);
 		
-		if(A->GetTargetPin()->GetNode() == B->GetTargetPin()->GetNode())
+		for (const URigVMPin* Pin : AllPins)
 		{
-			return A->GetTargetPin()->GetAbsolutePinIndex() < B->GetTargetPin()->GetAbsolutePinIndex();
+			int64& MaxScore = MaxScorePerDirection[static_cast<int64>(Pin->GetDirection())];
+			PinScores.Add(Pin, NodeScore + (MaxScore++));
+		}
+	}
+
+	// sort both link arrays based on the score of the target pin
+	Algo::Sort(InputLinksToRewire, [&PinScores](URigVMLink* A, URigVMLink* B) -> bool
+	{
+		return PinScores.FindChecked(A->GetTargetPin()) < PinScores.FindChecked(B->GetTargetPin());
+	});
+	Algo::Sort(OutputLinksToRewire, [&PinScores](URigVMLink* A, URigVMLink* B) -> bool
+	{
+		return PinScores.FindChecked(A->GetTargetPin()) < PinScores.FindChecked(B->GetTargetPin());
+	});
+
+	struct FLinkCollapseInfoPin
+	{
+		FLinkCollapseInfoPin()
+		: Pin(nullptr)
+		{
 		}
 
-		return AllLinks.Find(A) < AllLinks.Find(B);
-	});
+		FLinkCollapseInfoPin(const FString& InSegmentPath, const URigVMPin* InPin)
+		: SegmentPath(InSegmentPath)
+		, Pin(InPin)
+		{
+		}
+		
+		FString SegmentPath;
+		const URigVMPin* Pin;
+	};
+	struct FLinkCollapseInfo
+	{
+		FLinkCollapseInfo()
+		: Pin(nullptr)
+		{
+		}
+
+		FLinkCollapseInfo(const URigVMPin* InPin, const URigVMPin* InLinkedPin)
+		: Pin(InPin)
+		, LinkedPins({{FString(), InLinkedPin}})
+		{
+		}
+		
+		const URigVMPin* Pin;
+		TArray<FLinkCollapseInfoPin> LinkedPins;
+	};
+
+	TArray<FLinkCollapseInfo> InputLinkInfos;
+	for (const URigVMLink* Link : InputLinksToRewire)
+	{
+		InputLinkInfos.Emplace(Link->GetSourcePin(), Link->GetTargetPin());
+	}
+
+	TArray<FLinkCollapseInfo> OutputLinkInfos;
+	for (const URigVMLink* Link : OutputLinksToRewire)
+	{
+		OutputLinkInfos.Emplace(Link->GetSourcePin(), Link->GetTargetPin());
+	}
+
+	auto CombineLinkInfos = [](const TArray<FLinkCollapseInfo>& InFlatInfos) -> TArray<FLinkCollapseInfo>
+	{
+		TArray<FLinkCollapseInfo> Result;
+
+		for (const FLinkCollapseInfo& FlatInfo : InFlatInfos)
+		{
+			check(FlatInfo.LinkedPins.Num() == 1);
+			check(FlatInfo.LinkedPins[0].SegmentPath.IsEmpty());
+			
+			const URigVMPin* Pin = FlatInfo.Pin;
+
+			// try to find a mapped pin using this pin exactly
+			FLinkCollapseInfo* MatchingInfo = Result.FindByPredicate([Pin](const FLinkCollapseInfo& Info)
+			{
+				return Info.Pin == Pin;
+			});
+			
+			if (MatchingInfo)
+			{
+				MatchingInfo->LinkedPins.Emplace(FString(), FlatInfo.LinkedPins[0].Pin);
+				continue;
+			}
+
+			// get all pins in this pin tree
+ 			URigVMPin* RootPin = Pin->GetRootPin();
+			TArray<URigVMPin*> ChildPins = {RootPin};
+			ChildPins.Append(RootPin->GetAllSubPinsRecursively());
+			ChildPins.Remove(const_cast<URigVMPin*>(Pin));
+
+			bool bCombinedWithExistingLinkInfo = false;
+			for (const URigVMPin* ChildPin : ChildPins)
+			{
+				MatchingInfo = Result.FindByPredicate([ChildPin](const FLinkCollapseInfo& Info)
+				{
+					return Info.Pin == ChildPin;
+				});
+
+				if (!MatchingInfo)
+				{
+					continue;
+				}
+
+				// if we found a match we are either a sub pin of the pin in question,
+				// or a parent pin. ajust out mapping accordingly
+				if (ChildPin->IsInOuter(Pin))
+				{
+					FString SegmentPath = ChildPin->GetName();
+					ChildPin = ChildPin->GetParentPin();
+					while (ChildPin && ChildPin != Pin)
+					{
+						SegmentPath = URigVMPin::JoinPinPath(ChildPin->GetName(), SegmentPath);
+						ChildPin = ChildPin->GetParentPin();
+					}
+
+					MatchingInfo->Pin = Pin;
+					for (FLinkCollapseInfoPin& PinInfo : MatchingInfo->LinkedPins)
+					{
+						if (PinInfo.SegmentPath.IsEmpty())
+						{
+							PinInfo.SegmentPath = SegmentPath;
+						}
+						else
+						{
+							PinInfo.SegmentPath = URigVMPin::JoinPinPath(SegmentPath, PinInfo.SegmentPath);
+						}
+					}
+
+					MatchingInfo->LinkedPins.Emplace(SegmentPath, FlatInfo.LinkedPins[0].Pin);
+				}
+				else
+				{
+					FString SegmentPath = Pin->GetName();
+					Pin = Pin->GetParentPin();
+					while (Pin && ChildPin != Pin)
+					{
+						SegmentPath = URigVMPin::JoinPinPath(Pin->GetName(), SegmentPath);
+						Pin = Pin->GetParentPin();
+					}
+
+					MatchingInfo->LinkedPins.Emplace(SegmentPath, FlatInfo.LinkedPins[0].Pin);
+				}
+
+				bCombinedWithExistingLinkInfo = true;
+				break;
+			}
+
+			if (!bCombinedWithExistingLinkInfo)
+			{
+				Result.Add(FlatInfo);
+			}
+		}
+
+		return Result;
+	};
+
+	InputLinkInfos = CombineLinkInfos(InputLinkInfos);
+	OutputLinkInfos = CombineLinkInfos(OutputLinkInfos);
 
 	FRigVMControllerCompileBracketScope CompileScope(this);
 	FRigVMCollapseNodesAction CollapseAction;
@@ -5280,67 +5511,48 @@ URigVMCollapseNode* URigVMController::CollapseNodes(const TArray<URigVMNode*>& I
 		return nullptr;
 	}
 
-	// now looper over the links to be rewired
-	for (URigVMLink* Link : LinksToRewire)
+	auto CreateExposedPins = [this, &CollapsedPins, CollapseNode](const FLinkCollapseInfo& CollapseInfo, bool bIsInput)
 	{
-		bool bSourceToBeCollapsed = NodeToBeCollapsed(Link->GetSourcePin()->GetNode());
-
-		URigVMPin* PinToCollapse = bSourceToBeCollapsed ? Link->GetSourcePin() : Link->GetTargetPin();
-		if (CollapsedPins.Contains(PinToCollapse))
+		check(!CollapseInfo.LinkedPins.IsEmpty());
+		
+		const URigVMPin* PinToCollapse = CollapseInfo.Pin;
+		const URigVMPin* PinForConfiguration = bIsInput ? CollapseInfo.LinkedPins[0].Pin : CollapseInfo.Pin;
+		
+		if(PinToCollapse->IsExecuteContext())
 		{
-			continue;
-		}
-
-		if(PinToCollapse->IsExecuteContext() && PinToCollapse->GetDirection() == ERigVMPinDirection::IO)
-		{
-			for(const TPair<URigVMPin*, URigVMPin*>& Pair : CollapsedPins)
+			for(const TPair<const URigVMPin*, const URigVMPin*>& Pair : CollapsedPins)
 			{
-				if(Pair.Key->IsExecuteContext() && Pair.Key->GetDirection() == ERigVMPinDirection::IO)
+				if(Pair.Key != PinToCollapse && Pair.Key->IsExecuteContext())
 				{
 					CollapsedPins.Add(PinToCollapse, Pair.Value);
 					break;
 				}
 			}
-			if (CollapsedPins.Contains(PinToCollapse))
-			{
-				continue;
-			}
 		}
 
-		// for links that connect to the right side of the collapse
-		// node, we need to skip sub pins of already exposed pins
-		if (bSourceToBeCollapsed)
+		if (CollapsedPins.Contains(PinToCollapse))
 		{
-			bool bParentPinCollapsed = false;
-			URigVMPin* ParentPin = PinToCollapse->GetParentPin();
-			while (ParentPin != nullptr)
-			{
-				if (PinsToCollapse.Contains(ParentPin))
-				{
-					bParentPinCollapsed = true;
-					break;
-				}
-				ParentPin = ParentPin->GetParentPin();
-			}
-
-			if (bParentPinCollapsed)
-			{
-				continue;
-			}
+			return;
 		}
 
-		FName PinName = URigVMSchema::GetUniqueName(PinToCollapse->GetFName(), [CollapseNode](const FName& InName) {
+		const FName DesiredPinName = PinForConfiguration->GetFName();
+		const FName PinName = URigVMSchema::GetUniqueName(DesiredPinName, [CollapseNode](const FName& InName) {
 			return CollapseNode->FindPin(InName.ToString()) == nullptr;
 		}, false, true);
 
 		URigVMPin* CollapsedPin = NewObject<URigVMPin>(CollapseNode, PinName);
-		ConfigurePinFromPin(CollapsedPin, PinToCollapse, true);
+		ConfigurePinFromPin(CollapsedPin, PinForConfiguration, false);
 
-		if (CollapsedPin->GetDirection() == ERigVMPinDirection::IO)
+		if (PinToCollapse->IsExecuteContext())
+		{
+			CollapsedPin->SetDisplayName(FRigVMStruct::ExecuteName.Resolve());
+			CollapsedPin->Direction = ERigVMPinDirection::IO;
+		}
+		else if (CollapsedPin->GetDirection() == ERigVMPinDirection::IO)
 		{
 			if(!CollapsedPin->IsExecuteContext())
 			{
-				CollapsedPin->Direction = bSourceToBeCollapsed ? ERigVMPinDirection::Output : ERigVMPinDirection::Input;
+				CollapsedPin->Direction = bIsInput ? ERigVMPinDirection::Input : ERigVMPinDirection::Output;
 			}
 		}
 
@@ -5352,10 +5564,19 @@ URigVMCollapseNode* URigVMController::CollapseNodes(const TArray<URigVMNode*>& I
 
 		AddNodePin(CollapseNode, CollapsedPin);
 
-		FPinState PinState = GetPinState(PinToCollapse);
+		FPinState PinState = GetPinState(PinForConfiguration);
 		ApplyPinState(CollapsedPin, PinState);
 
 		CollapsedPins.Add(PinToCollapse, CollapsedPin);
+	};
+
+	for (const FLinkCollapseInfo& InputLinkInfo : InputLinkInfos)
+	{
+		CreateExposedPins(InputLinkInfo, true);
+	}
+	for (const FLinkCollapseInfo& OutputLinkInfo : OutputLinkInfos)
+	{
+		CreateExposedPins(OutputLinkInfo, false);
 	}
 
 	Notify(ERigVMGraphNotifType::NodeAdded, CollapseNode);
@@ -5393,13 +5614,92 @@ URigVMCollapseNode* URigVMController::CollapseNodes(const TArray<URigVMNode*>& I
 		}
 	}
 
+	auto RewireLinksForInfo = [CollapsedPins, EntryNode, ReturnNode](URigVMController* InController, const FLinkCollapseInfo& CollapseInfo, bool bIsInput, bool bIsInterior)
+	{
+		const URigVMPin* OriginalPin = CollapseInfo.Pin;
+		OriginalPin = CollapsedPins.FindChecked(OriginalPin);
+
+		if (bIsInterior)
+		{
+			if (bIsInput)
+			{
+				OriginalPin = EntryNode->FindPin(OriginalPin->GetSegmentPath(true));
+			}
+			else
+			{
+				OriginalPin = ReturnNode->FindPin(OriginalPin->GetSegmentPath(true));
+				if (OriginalPin == nullptr)
+				{
+					return;
+				}
+
+				URigVMPin* SourcePin = InController->GetGraph()->FindPin(CollapseInfo.Pin->GetPinPath());
+				if (SourcePin == nullptr)
+				{
+					return;
+				}
+
+				URigVMPin* TargetPin = const_cast<URigVMPin*>(OriginalPin);
+
+				if (!SourcePin->IsLinkedTo(TargetPin))
+				{
+					InController->AddLink(SourcePin, TargetPin, false);
+				}
+				return;
+			}
+		}
+		else if (bIsInput)
+		{
+			URigVMPin* SourcePin = const_cast<URigVMPin*>(CollapseInfo.Pin);
+			URigVMPin* TargetPin = const_cast<URigVMPin*>(OriginalPin);
+			if (!SourcePin->IsLinkedTo(TargetPin))
+			{
+				InController->AddLink(SourcePin, TargetPin, false);
+			}
+			return;
+		}
+
+		if (OriginalPin == nullptr)
+		{
+			return;
+		}
+
+		for (const FLinkCollapseInfoPin& LinkedPinInfo : CollapseInfo.LinkedPins)
+		{
+			const URigVMPin* Pin = OriginalPin;
+			if (!LinkedPinInfo.SegmentPath.IsEmpty())
+			{
+				Pin = Pin->FindSubPin(LinkedPinInfo.SegmentPath);
+				if (!Pin)
+				{
+					continue;
+				}
+			}
+				
+			const URigVMPin* LinkedPin = LinkedPinInfo.Pin;
+			if (bIsInterior)
+			{
+				LinkedPin = InController->GetGraph()->FindPin(LinkedPin->GetPinPath());
+				if (LinkedPin == nullptr)
+				{
+					continue;
+				}
+			}
+
+			URigVMPin* SourcePin = const_cast<URigVMPin*>(Pin);
+			URigVMPin* TargetPin = const_cast<URigVMPin*>(LinkedPin);
+			if (!SourcePin->IsLinkedTo(TargetPin))
+			{
+				InController->AddLink(SourcePin, TargetPin, false);
+			}
+		}
+	};
+
 	// create the new nodes within the collapse node
-	TArray<FName> ContainedNodeNames;
 	if(URigVMController* CollapseController = GetControllerForGraph(CollapseNode->GetContainedGraph()))
 	{
-		FString TextContent = ExportNodesToText(NodeNames);
-
-		ContainedNodeNames = CollapseController->ImportNodesFromText(TextContent, false);
+		const FString TextContent = ExportNodesToText(NodeNames);
+		const TArray<FName> ContainedNodeNames = CollapseController->ImportNodesFromText(TextContent, false);
 
 		// move the nodes to the right place
 		for (const FName& ContainedNodeName : ContainedNodeNames)
@@ -5413,105 +5713,23 @@ URigVMCollapseNode* URigVMController::CollapseNodes(const TArray<URigVMNode*>& I
 			}
 		}
 
-		for (URigVMLink* LinkToRewire : LinksToRewire)
+		for (const FLinkCollapseInfo& InputLinkInfo : InputLinkInfos)
 		{
-			URigVMPin* SourcePin = LinkToRewire->GetSourcePin();
-			URigVMPin* TargetPin = LinkToRewire->GetTargetPin();
-
-			if (NodeToBeCollapsed(SourcePin->GetNode()))
-			{
-				// if the parent pin of this was collapsed
-				// it's possible that the child pin wasn't.
-				if (!CollapsedPins.Contains(SourcePin))
-				{
-					continue;
-				}
-
-				URigVMPin* CollapsedPin = CollapsedPins.FindChecked(SourcePin);
-				SourcePin = CollapseNode->ContainedGraph->FindPin(SourcePin->GetPinPath());
-				TargetPin = ReturnNode->FindPin(CollapsedPin->GetName());
-			}
-			else
-			{
-				URigVMPin* CollapsedPin = CollapsedPins.FindChecked(TargetPin);
-				SourcePin = EntryNode->FindPin(CollapsedPin->GetName());
-				TargetPin = CollapseNode->ContainedGraph->FindPin(TargetPin->GetPinPath());
-			}
-
-			if (SourcePin && TargetPin)
-			{
-				if (!SourcePin->IsLinkedTo(TargetPin))
-				{
-					CollapseController->AddLink(SourcePin, TargetPin, false);
-				}
-			}
+			RewireLinksForInfo(CollapseController, InputLinkInfo, true, true);
+		}
+		for (const FLinkCollapseInfo& OutputLinkInfo : OutputLinkInfos)
+		{
+			RewireLinksForInfo(CollapseController, OutputLinkInfo, false, true);
 		}
 	}
 
-	TArray<URigVMLink*> RewiredLinks;
-	for (URigVMLink* LinkToRewire : LinksToRewire)
+	for (const FLinkCollapseInfo& InputLinkInfo : InputLinkInfos)
 	{
-		if (RewiredLinks.Contains(LinkToRewire))
-		{
-			continue;
-		}
-
-		URigVMPin* SourcePin = LinkToRewire->GetSourcePin();
-		URigVMPin* TargetPin = LinkToRewire->GetTargetPin();
-
-		if (NodeToBeCollapsed(SourcePin->GetNode()))
-		{
-			FString SegmentPath;
-			URigVMPin* PinToCheck = SourcePin;
-
-			URigVMPin** CollapsedPinPtr = CollapsedPins.Find(PinToCheck);
-			while (CollapsedPinPtr == nullptr)
-			{
-				if (SegmentPath.IsEmpty())
-				{
-					SegmentPath = PinToCheck->GetName();
-				}
-				else
-				{
-					SegmentPath = URigVMPin::JoinPinPath(PinToCheck->GetName(), SegmentPath);
-				}
-
-				PinToCheck = PinToCheck->GetParentPin();
-				check(PinToCheck);
-
-				CollapsedPinPtr = CollapsedPins.Find(PinToCheck);
-			}
-
-			URigVMPin* CollapsedPin = *CollapsedPinPtr;
-			check(CollapsedPin);
-
-			if (!SegmentPath.IsEmpty())
-			{
-				CollapsedPin = CollapsedPin->FindSubPin(SegmentPath);
-				check(CollapsedPin);
-			}
-
-			TArray<URigVMLink*> TargetLinks = SourcePin->GetTargetLinks(false);
-			for (URigVMLink* TargetLink : TargetLinks)
-			{
-				TargetPin = TargetLink->GetTargetPin();
-				if (!CollapsedPin->IsLinkedTo(TargetPin))
-				{
-					AddLink(CollapsedPin, TargetPin, false);
-				}
-			}
-			RewiredLinks.Append(TargetLinks);
-		}
-		else
-		{
-			URigVMPin* CollapsedPin = CollapsedPins.FindChecked(TargetPin);
-			if (!SourcePin->IsLinkedTo(CollapsedPin))
-			{
-				AddLink(SourcePin, CollapsedPin, false);
-			}
-		}
-
-		RewiredLinks.Add(LinkToRewire);
+		RewireLinksForInfo(this, InputLinkInfo, true, false);
+	}
+	for (const FLinkCollapseInfo& OutputLinkInfo : OutputLinkInfos)
+	{
+		RewireLinksForInfo(this, OutputLinkInfo, false, false);
 	}
 
 	if (ReturnNode)
@@ -5820,7 +6038,14 @@ TArray<URigVMNode*> URigVMController::ExpandLibraryNode(URigVMLibraryNode* InNod
 		ExpandedNodes.Add(ExpandedNode);
 	}
 
-	check(ExpandedNodeNames.Num() >= NodeNames.Num());
+	if (ExpandedNodeNames.Num() < NodeNames.Num()) // if a private function is found and the user decides not to localize, then the nodes count will not match
+	{
+		if (bSetupUndoRedo)
+		{
+			GetActionStack()->CancelAction(ExpandAction);
+		}
+		return TArray<URigVMNode*>();
+	}
 
 	TMap<FName, FName> NodeNameMap;
 	for (int32 NodeNameIndex = 0, ExpandedNodeNameIndex = 0, InjectedNodeName = 0; ExpandedNodeNameIndex < ExpandedNodeNames.Num(); ExpandedNodeNameIndex++)
@@ -6720,7 +6945,7 @@ void URigVMController::SetReferencedFunction(URigVMFunctionReferenceNode* InFunc
 	
 	FRigVMGraphFunctionHeader OldReferencedNode = InFunctionRefNode->GetReferencedFunctionHeader();
 	IRigVMClientHost* ClientHost = GetImplementingOuter<IRigVMClientHost>();
-	InFunctionRefNode->ReferencedFunctionHeader = InNewReferencedNode->GetFunctionHeader(ClientHost ? ClientHost->GetRigVMGraphFunctionHost() : nullptr);
+	InFunctionRefNode->ReferencedFunctionHeader = InNewReferencedNode->GetFunctionHeader(ClientHost ? ClientHost->GetRigVMGraphFunctionHost().GetInterface() : nullptr);
 	
 	if(!(OldReferencedNode == InFunctionRefNode->ReferencedFunctionHeader))
 	{
@@ -7362,6 +7587,8 @@ bool URigVMController::SetNodeSelection(const TArray<FName>& InNodeNames, bool b
 		return false;
 	}
 
+	FRigVMControllerGraphSectionsScope GraphSectionsScope(this);
+
 	URigVMGraph* Graph = GetGraph();
 	check(Graph);
 
@@ -7419,6 +7646,8 @@ bool URigVMController::SetNodeSelection(const TArray<FName>& InNodeNames, bool b
 
 	if (bSelectionChanged)
 	{
+		UpdateGraphSectionsIfRequired();
+		
 		Notify(ERigVMGraphNotifType::NodeSelectionChanged, nullptr);
 	}
 
@@ -7441,6 +7670,172 @@ bool URigVMController::SetNodeSelection(const TArray<FName>& InNodeNames, bool b
 							FString::Printf(TEXT("blueprint.get_controller_by_name('%s').set_node_selection(%s)"),
 											*GraphName,
 											*ArrayStr));
+	}
+
+	return bSelectionChanged;
+}
+
+bool URigVMController::SelectLinkedNodes(const TArray<FName>& InNodeNames, bool bSelectSourceNodes, bool bClearSelection, bool bSetupUndoRedo,
+	bool bPrintPythonCommand)
+{
+	if (!IsValidGraph())
+	{
+		return false;
+	}
+
+	if (!bIsTransacting && !IsGraphEditable())
+	{
+		return false;
+	}
+
+	URigVMGraph* Graph = GetGraph();
+	check(Graph);
+
+	TArray<FName> NewSelection;
+	for(const FName& NodeName : InNodeNames)
+	{
+		NewSelection.AddUnique(NodeName);
+	} 
+	
+	for (int32 Index = 0; Index < NewSelection.Num(); Index++)
+	{
+		const URigVMNode* Node = Graph->FindNodeByName(NewSelection[Index]);
+		if (!Node)
+		{
+			continue;
+		}
+
+		const bool bIsLinkedNode = !InNodeNames.Contains(Node->GetFName());
+		if (bSelectSourceNodes || bIsLinkedNode)
+		{
+			const bool bSkipMutableNodes = bIsLinkedNode && !bSelectSourceNodes;
+			const TArray<URigVMNode*> LinkedNodes = Node->GetLinkedSourceNodes();
+			for (const URigVMNode* LinkedNode : LinkedNodes)
+			{
+				if(bSkipMutableNodes && LinkedNode->IsMutable())
+				{
+					continue;
+				}
+				NewSelection.AddUnique(LinkedNode->GetFName());
+			}
+		}
+		if (!bSelectSourceNodes)
+		{
+			const TArray<URigVMNode*> LinkedNodes = Node->GetLinkedTargetNodes();
+			for (const URigVMNode* LinkedNode : LinkedNodes)
+			{
+				NewSelection.AddUnique(LinkedNode->GetFName());
+			}
+		}
+	}
+
+	if(!bClearSelection)
+	{
+		const TArray<FName> PreviousSelection = Graph->GetSelectNodes();	
+		for(const FName& NodeName : PreviousSelection)
+		{
+			NewSelection.AddUnique(NodeName);
+		} 
+	}
+
+	const bool bSelectionChanged = SetNodeSelection(NewSelection, bSetupUndoRedo, false);
+
+	if (bPrintPythonCommand)
+	{
+		FString ArrayStr = TEXT("[");
+		for (auto It = InNodeNames.CreateConstIterator(); It; ++It)
+		{
+			ArrayStr += TEXT("'") + GetSchema()->GetSanitizedNodeName(It->ToString()) + TEXT("'");
+			if (It.GetIndex() < InNodeNames.Num() - 1)
+			{
+				ArrayStr += TEXT(", ");
+			}
+		}
+		ArrayStr += TEXT("]");
+
+		const FString GraphName = GetSchema()->GetSanitizedGraphName(GetGraph()->GetGraphName());
+
+		RigVMPythonUtils::Print(GetSchema()->GetGraphOuterName(GetGraph()), 
+							FString::Printf(TEXT("blueprint.get_controller_by_name('%s').select_linked_nodes(%s, %s, %s)"),
+											*GraphName,
+											*ArrayStr,
+											(bSelectSourceNodes) ? TEXT("True") : TEXT("False"),
+											(bClearSelection) ? TEXT("True") : TEXT("False")));
+	}
+
+	return bSelectionChanged;
+}
+
+bool URigVMController::SelectNodeIslands(const TArray<FName>& InNodeNames, bool bClearSelection, bool bSetupUndoRedo, bool bPrintPythonCommand)
+{
+	if (!IsValidGraph())
+	{
+		return false;
+	}
+
+	if (!bIsTransacting && !IsGraphEditable())
+	{
+		return false;
+	}
+
+	URigVMGraph* Graph = GetGraph();
+	check(Graph);
+
+	TArray<FName> NewSelection;
+	for(const FName& NodeName : InNodeNames)
+	{
+		NewSelection.AddUnique(NodeName);
+	} 
+	
+	if(!bClearSelection)
+	{
+		const TArray<FName> PreviousSelection = Graph->GetSelectNodes();	
+		for(const FName& NodeName : PreviousSelection)
+		{
+			NewSelection.AddUnique(NodeName);
+		} 
+	}
+
+	for (int32 Index = 0; Index < NewSelection.Num(); Index++)
+	{
+		const URigVMNode* Node = Graph->FindNodeByName(NewSelection[Index]);
+		if (!Node)
+		{
+			continue;
+		}
+		
+		TArray<URigVMNode*> LinkedNodes;
+		LinkedNodes.Append(Node->GetLinkedSourceNodes());
+		LinkedNodes.Append(Node->GetLinkedTargetNodes());
+		
+		for (const URigVMNode* LinkedNode : LinkedNodes)
+		{
+			NewSelection.AddUnique(LinkedNode->GetFName());
+		}
+	}
+
+	const bool bSelectionChanged = SetNodeSelection(NewSelection, bSetupUndoRedo, false);
+
+	if (bPrintPythonCommand)
+	{
+		FString ArrayStr = TEXT("[");
+		for (auto It = InNodeNames.CreateConstIterator(); It; ++It)
+		{
+			ArrayStr += TEXT("'") + GetSchema()->GetSanitizedNodeName(It->ToString()) + TEXT("'");
+			if (It.GetIndex() < InNodeNames.Num() - 1)
+			{
+				ArrayStr += TEXT(", ");
+			}
+		}
+		ArrayStr += TEXT("]");
+
+		const FString GraphName = GetSchema()->GetSanitizedGraphName(GetGraph()->GetGraphName());
+
+		RigVMPythonUtils::Print(GetSchema()->GetGraphOuterName(GetGraph()), 
+							FString::Printf(TEXT("blueprint.get_controller_by_name('%s').select_node_islands(%s, %s)"),
+											*GraphName,
+											*ArrayStr,
+											(bClearSelection) ? TEXT("True") : TEXT("False")));
 	}
 
 	return bSelectionChanged;
@@ -7674,6 +8069,7 @@ bool URigVMController::SetNodeColor(URigVMNode* InNode, const FLinearColor& InCo
 	}
 
 	InNode->NodeColor = InColor;
+	InNode->NodeColorType = ERigVMNodeColorType::UserDefined;
 	Notify(ERigVMGraphNotifType::NodeColorChanged, InNode);
 
 	if (URigVMLibraryNode* LibraryNode = Cast<URigVMLibraryNode>(InNode))
@@ -8314,7 +8710,7 @@ bool URigVMController::SetPinDisplayName(URigVMPin* InPin, const FString& InDisp
 
 	if(InDisplayName.Equals(OldDisplayName, ESearchCase::CaseSensitive))
 	{
-		return false;
+		return true;
 	}
 
 	FRigVMControllerCompileBracketScope CompileScope(this);
@@ -8458,7 +8854,7 @@ bool URigVMController::AddEmptyPinCategory(const URigVMNode* InNode, const FStri
 			// apply this to all pins - it's going to filter invalid pins anyway
 			for(URigVMPin* RootPin : InNode->Pins)
 			{
-				(void)SetPinCategory(RootPin, PinCategoryNameString, bSetupUndoRedo);
+				(void)SetPinCategory(RootPin, PinCategoryNameString, INDEX_NONE, bSetupUndoRedo);
 			}
 		}
 	}
@@ -8501,7 +8897,7 @@ bool URigVMController::SetPinCategory(const FString& InPinPath, const FString& I
 		return false;
 	}
 
-	const bool bSuccess = SetPinCategory(Pin, InCategory, bSetupUndoRedo);
+	const bool bSuccess = SetPinCategory(Pin, InCategory, INDEX_NONE, bSetupUndoRedo);
 	if (bSuccess && bPrintPythonCommand)
 	{
 		const FString GraphName = GetSchema()->GetSanitizedGraphName(GetGraph()->GetGraphName());
@@ -8521,7 +8917,7 @@ bool URigVMController::ClearPinCategory(const FString& InPinPath, bool bSetupUnd
 	return SetPinCategory(InPinPath, FString(), bSetupUndoRedo, bPrintPythonCommand);
 }
 
-bool URigVMController::SetPinCategory(URigVMPin* InPin, const FString& InCategory, bool bSetupUndoRedo)
+bool URigVMController::SetPinCategory(URigVMPin* InPin, const FString& InCategory, int32 InIndexInCategory, bool bSetupUndoRedo)
 {
 	if(!IsValidPinForGraph(InPin))
 	{
@@ -8573,7 +8969,7 @@ bool URigVMController::SetPinCategory(URigVMPin* InPin, const FString& InCategor
 
 	if(NewCategory.Equals(InPin->UserDefinedCategory, ESearchCase::CaseSensitive))
 	{
-		return false;
+		return true;
 	}
 
 	// we only allow one category per pin path - so we need to check all parents and children for set categories
@@ -8672,14 +9068,31 @@ bool URigVMController::SetPinCategory(URigVMPin* InPin, const FString& InCategor
 		}
 	}
 
-	int32 IndexInCategory = 0;
-	if(NewCategory.IsEmpty())
+	int32 IndexInCategory = INDEX_NONE;
+	if (!NewCategory.IsEmpty())
 	{
-		IndexInCategory = INDEX_NONE;
-	}
-	else
-	{
-		IndexInCategory = InPin->GetNode()->GetPinsForCategory(NewCategory).Num();
+		if(InIndexInCategory == INDEX_NONE)
+		{
+			IndexInCategory = InPin->GetNode()->GetPinsForCategory(NewCategory).Num();
+		}
+		else
+		{
+			const TArray<URigVMPin*> PinsInNewCategory = InPin->GetNode()->GetPinsForCategory(NewCategory);
+			IndexInCategory = FMath::Min(InIndexInCategory, PinsInNewCategory.Num());
+
+			// move all pins in the new category unless we are adding to the end
+			if (IndexInCategory != PinsInNewCategory.Num())
+			{
+				for(URigVMPin* OtherPin : PinsInNewCategory)
+				{
+					if(OtherPin != InPin && OtherPin->IndexInCategory != INDEX_NONE && OtherPin->IndexInCategory >= IndexInCategory)
+					{
+						OtherPin->IndexInCategory++;
+						Notify(ERigVMGraphNotifType::PinCategoryChanged, OtherPin);
+					}
+				}
+			}
+		}
 	}
 
 	InPin->UserDefinedCategory = NewCategory;
@@ -8839,7 +9252,7 @@ bool URigVMController::RemovePinCategory(const URigVMNode* InNode, const FString
 	for(URigVMPin* PinInCategory : PinsForCategory)
 	{
 		const TGuardValue<bool> GuardRefreshFunctions(bSuspendRefreshingFunctionReferences, true); 
-		if(SetPinCategory(PinInCategory, FString(), bSetupUndoRedo))
+		if(SetPinCategory(PinInCategory, FString(), INDEX_NONE, bSetupUndoRedo))
 		{
 			NumPinsAffected++;
 		}
@@ -9015,7 +9428,7 @@ bool URigVMController::RenamePinCategory(const URigVMNode* InNode, const FString
 			// store the original pin category name as it will be needed later at the final set
 			PinsCategoriesToRename.Add(CategoryToRename);
 
-			(void)SetPinCategory(PinToUpdate, FString(), bSetupUndoRedo);
+			(void)SetPinCategory(PinToUpdate, FString(), INDEX_NONE, bSetupUndoRedo);
 		}
 	}
 
@@ -9049,12 +9462,12 @@ bool URigVMController::RenamePinCategory(const URigVMNode* InNode, const FString
 			const FString& CategoryToRename = PinsCategoriesToRename[PinIndex];
 			if(CategoryToRename.Equals(InOldPinCategory, ESearchCase::CaseSensitive))
 			{
-				(void)SetPinCategory(PinToUpdate, InNewPinCategory, bSetupUndoRedo);
+				(void)SetPinCategory(PinToUpdate, InNewPinCategory, INDEX_NONE, bSetupUndoRedo);
 			}
 			else if(CategoryToRename.StartsWith(OldPrefix, ESearchCase::CaseSensitive))
 			{
 				const FString NewCategory = NewPrefix + CategoryToRename.RightChop(OldPrefix.Len());
-				(void)SetPinCategory(PinToUpdate, NewCategory, bSetupUndoRedo);
+				(void)SetPinCategory(PinToUpdate, NewCategory, INDEX_NONE, bSetupUndoRedo);
 			}
 		}
 	}
@@ -9365,7 +9778,7 @@ bool URigVMController::SetPinIndexInCategory(URigVMPin* InPin, int32 InIndexInCa
 
 	if(InPin->GetIndexInCategory() == InIndexInCategory)
 	{
-		return false;
+		return true;
 	}
 
 	FRigVMControllerCompileBracketScope CompileScope(this);
@@ -9485,7 +9898,8 @@ bool URigVMController::SetNodeLayout(const URigVMNode* InNode, FRigVMNodeLayout 
 
 	// first remove any pin layout from the node
 	{
-		const TGuardValue<bool> GuardRefreshFunctions(bSuspendRefreshingFunctionReferences, true); 
+		const TGuardValue<bool> GuardRefreshFunctions(bSuspendRefreshingFunctionReferences, true);
+		const TGuardValue<bool> GuardNotifications(bSuspendNotifications, true); 
 
 		if(ClearNodeLayout(InNode->GetFName(), bSetupUndoRedo, bPrintPythonCommand))
 		{
@@ -9496,7 +9910,8 @@ bool URigVMController::SetNodeLayout(const URigVMNode* InNode, FRigVMNodeLayout 
 	for(const TPair<FString,FString>& DisplayNamePair : InLayout.DisplayNames)
 	{
 		const TGuardValue<bool> GuardRefreshFunctions(bSuspendRefreshingFunctionReferences, true); 
-
+		const TGuardValue<bool> GuardNotifications(bSuspendNotifications, true);
+		
 		if(const URigVMPin* Pin = InNode->FindPin(DisplayNamePair.Key))
 		{
 			if(SetPinDisplayName(Pin->GetPinPath(), DisplayNamePair.Value, bSetupUndoRedo, bPrintPythonCommand))
@@ -9514,7 +9929,8 @@ bool URigVMController::SetNodeLayout(const URigVMNode* InNode, FRigVMNodeLayout 
 	for(const FRigVMPinCategory& Category : InLayout.Categories)
 	{
 		const TGuardValue<bool> GuardRefreshFunctions(bSuspendRefreshingFunctionReferences, true); 
-
+		const TGuardValue<bool> GuardNotifications(bSuspendNotifications, true);
+		
 		for(const FString& SegmentPath : Category.Elements)
 		{
 			if(const URigVMPin* Pin = InNode->FindPin(SegmentPath))
@@ -9535,7 +9951,8 @@ bool URigVMController::SetNodeLayout(const URigVMNode* InNode, FRigVMNodeLayout 
 	for(const TPair<FString,int32>& PinIndexPair : InLayout.PinIndexInCategory)
 	{
 		const TGuardValue<bool> GuardRefreshFunctions(bSuspendRefreshingFunctionReferences, true); 
-
+		const TGuardValue<bool> GuardNotifications(bSuspendNotifications, true);
+		
 		if(const URigVMPin* Pin = InNode->FindPin(PinIndexPair.Key))
 		{
 			if(SetPinIndexInCategory(Pin->GetPinPath(), PinIndexPair.Value, bSetupUndoRedo, bPrintPythonCommand))
@@ -9557,7 +9974,12 @@ bool URigVMController::SetNodeLayout(const URigVMNode* InNode, FRigVMNodeLayout 
 			RefreshFunctionReferences(LibraryNode, bSetupUndoRedo, false);
 		}
 	}
-	
+
+	if (NumChanges > 0)
+	{
+		Notify(ERigVMGraphNotifType::PinCategoriesChanged, const_cast<URigVMNode*>(InNode));
+	}
+
 	if(bSetupUndoRedo)
 	{
 		if(NumChanges > 0)
@@ -10815,7 +11237,6 @@ FString URigVMController::AddAggregatePin(URigVMNode* InNode, const FString& InP
 	}
 
 	FRigVMControllerCompileBracketScope CompileScope(this);
-	const TMap<FString, FPinState> PinStates = GetPinStates(InNode);
 
 	FRigVMReplaceNodesAction Action;
 	if(bSetupUndoRedo)
@@ -10823,6 +11244,8 @@ FString URigVMController::AddAggregatePin(URigVMNode* InNode, const FString& InP
 		Action = FRigVMReplaceNodesAction(this, {InNode});
 		Action.SetTitle(TEXT("Add aggregate pin"));
 	}
+
+	const TMap<FString, FPinState> PinStates = GetPinStates(InNode);
 
 	if (AggregateNode == nullptr)
 	{
@@ -10864,6 +11287,19 @@ FString URigVMController::AddAggregatePin(URigVMNode* InNode, const FString& InP
 			return FString();
 		}
 
+		TMap<FName, URigVMNode*> EjectedNodes;
+		for (URigVMPin* Pin : InNode->GetPins())
+		{
+			if (Pin->HasInjectedNodes())
+			{
+				if (URigVMNode* EjectedNode = EjectNodeFromPin(Pin, false, false))
+				{
+					EjectedNodes.Add(Pin->GetFName(), EjectedNode);
+				}
+			}
+		}
+		(void)EjectAllInjectedNodes(InNode, false);
+		
 		const FString AggregateArg1 = Arg1->GetName();
 		const FString AggregateArg2 = Arg2->GetName();
 		const FString AggregateOppositeArg = ArgOpposite->GetName();
@@ -10971,6 +11407,31 @@ FString URigVMController::AddAggregatePin(URigVMNode* InNode, const FString& InP
 		FRestoreLinkedPathSettings Settings;
 		Settings.NodeNameMap = {{PreviousNodeName.ToString(), AggregateNode->GetName()}};
 		RestoreLinkedPaths(LinkedPaths, Settings, false);
+
+		for (const TPair<FName, URigVMNode*>& Pair : EjectedNodes)
+		{
+			if (URigVMPin* Pin = AggregateNode->FindRootPinByName(Pair.Key))
+			{
+				URigVMNode* EjectedNode = Pair.Value;
+				const bool bIsInput = Pin->GetNode()->GetLinkedSourceNodes().Contains(EjectedNode);
+				FName OtherPinName = NAME_None;
+
+				TArray<URigVMPin*> LinkedPins = bIsInput ? Pin->GetLinkedSourcePins() : Pin->GetLinkedTargetPins();
+				for (URigVMPin* LinkedPin : LinkedPins)
+				{
+					if (LinkedPin->GetNode() == EjectedNode)
+					{
+						OtherPinName = LinkedPin->GetFName();
+						break;
+					}
+				}
+				
+				if (!InjectNodeIntoPin(Pin->GetPinPath(), bIsInput, bIsInput ? FName() : OtherPinName, bIsInput ? OtherPinName : FName(), bSetupUndoRedo))
+				{
+					(void)RemoveNode(Pair.Value, false, false);
+				}
+			}
+		}
 	}
 	
 	if (!AggregateNode)
@@ -11471,6 +11932,8 @@ URigVMPin* URigVMController::InsertArrayPin(URigVMPin* ArrayPin, int32 InIndex, 
 	{
 		URigVMPin* ExistingPin = ArrayPin->GetSubPins()[ExistingIndex];
 		RenameObject(ExistingPin, *FString::FormatAsNumber(ExistingIndex + 1));
+		ExistingPin->CachedPinPath.ResetCachedValue();
+		ExistingPin->CachedPinPathWithNodePath.ResetCachedValue();
 
 		// temporarily force a the index based display name
 		// so that the ed graph node can pick that up during handling the notify
@@ -11612,6 +12075,8 @@ bool URigVMController::RemoveArrayPin(const FString& InArrayElementPinPath, bool
 	{
 		URigVMPin* ExistingPin = ArrayPin->GetSubPins()[ExistingIndex];
 		ExistingPin->SetNameFromIndex();
+		ExistingPin->CachedPinPath.ResetCachedValue();
+		ExistingPin->CachedPinPathWithNodePath.ResetCachedValue();
 		Notify(ERigVMGraphNotifType::PinRenamed, ExistingPin);
 	}
 
@@ -12351,6 +12816,8 @@ bool URigVMController::AddLink(URigVMPin* OutputPin, URigVMPin* InputPin, bool b
 		return false;
 	}
 
+	FRigVMControllerGraphSectionsScope GraphSectionsScope(this);
+
 	URigVMGraph* Graph = GetGraph();
 	check(Graph);
 
@@ -12359,6 +12826,10 @@ bool URigVMController::AddLink(URigVMPin* OutputPin, URigVMPin* InputPin, bool b
 
 	if(!GetSchema()->CanAddLink(this, OutputPin, InputPin, nullptr, UserLinkDirection, true, true, OutFailureReason))
 	{
+		if(OutFailureReason)
+		{
+			ReportError(*OutFailureReason);
+		}
 		return false;
 	}
 	
@@ -12649,6 +13120,10 @@ bool URigVMController::AddLink(URigVMPin* OutputPin, URigVMPin* InputPin, bool b
 	Graph->Links.Add(Link);
 	OutputPin->Links.Add(Link);
 	InputPin->Links.Add(Link);
+	OutputPin->IncrementVersion();
+	InputPin->IncrementVersion();
+
+	UpdateGraphSectionsIfRequired();
 
 	if (!bSuspendNotifications)
 	{
@@ -12795,6 +13270,8 @@ bool URigVMController::BreakLink(const FString& InOutputPinPath, const FString& 
 		return false;
 	}
 
+	FRigVMControllerGraphSectionsScope GraphSectionsScope(this);
+
 	URigVMGraph* Graph = GetGraph();
 	check(Graph);
 
@@ -12848,6 +13325,7 @@ bool URigVMController::BreakLink(URigVMPin* OutputPin, URigVMPin* InputPin, bool
 		if (Link->GetSourcePin() == OutputPin && Link->GetTargetPin() == InputPin)
 		{
 			FRigVMControllerCompileBracketScope CompileScope(this);
+			FRigVMControllerGraphSectionsScope GraphSectionsScope(this);
 			FRigVMBreakLinkAction Action;
 			if (bSetupUndoRedo)
 			{
@@ -12897,6 +13375,7 @@ bool URigVMController::BreakAllLinks(const FString& InPinPath, bool bAsInput, bo
 		return false;
 	}
 
+
 	URigVMGraph* Graph = GetGraph();
 	check(Graph);
 
@@ -12938,6 +13417,8 @@ bool URigVMController::BreakAllLinks(URigVMPin* Pin, bool bAsInput, bool bSetupU
 	{
 		return false;
 	}
+
+	FRigVMControllerGraphSectionsScope GraphSectionsScope(this);
 	
 	FRigVMControllerCompileBracketScope CompileScope(this);
 	FRigVMBaseAction Action(this);
@@ -12980,6 +13461,11 @@ bool URigVMController::BreakAllLinks(URigVMPin* Pin, bool bAsInput, bool bSetupU
 		{
 			GetActionStack()->CancelAction(Action);
 		}
+	}
+
+	if (LinksBroken > 0)
+	{
+		UpdateGraphSectionsIfRequired();
 	}
 
 	return LinksBroken > 0;
@@ -13121,6 +13607,7 @@ FName URigVMController::AddExposedPin(const FName& InPinName, ERigVMPinDirection
 	Pin->CPPTypeObjectPath = InCPPTypeObjectPath;
 	Pin->bIsConstant = false;
 	Pin->Direction = InDirection;
+	Pin->bIsDynamicArray = RigVMTypeUtils::IsArrayType(CPPType);
 	AddNodePin(LibraryNode, Pin);
 
 	if (Pin->IsStruct())
@@ -13418,7 +13905,9 @@ bool URigVMController::RenameExposedPin(const FName& InOldPinName, const FName& 
 			{
 				return false;
 			}
-			
+
+			InPin->CachedPinPath.ResetCachedValue();
+			InPin->CachedPinPathWithNodePath.ResetCachedValue();
 			InPin->SetDisplayName(InNewName);
 			InPin->IncrementVersion();
 			
@@ -14209,7 +14698,7 @@ URigVMFunctionReferenceNode* URigVMController::AddFunctionReferenceNodeFromDescr
 		bool bLocal = false;
 		if(IRigVMClientHost* ClientHost = GetImplementingOuter<IRigVMClientHost>())
 		{
-			if (FunctionHeader->LibraryPointer.HostObject == Cast<UObject>(ClientHost->GetRigVMGraphFunctionHost()))
+			if (FunctionHeader->LibraryPointer.HostObject == ClientHost->GetRigVMGraphFunctionHost().GetObject())
 			{
 				bLocal = true;
 				RigVMPythonUtils::Print(GetSchema()->GetGraphOuterName(GetGraph()), 
@@ -14471,6 +14960,11 @@ URigVMLibraryNode* URigVMController::AddFunctionToLibrary(const FName& InFunctio
 
 	if (URigVMFunctionLibrary* Library = Cast<URigVMFunctionLibrary>(Graph))
 	{
+		if (bSetupUndoRedo)
+		{
+			Library->Modify();
+		}
+
 		FRigVMVariant Variant;
 		if (FRigVMGraphFunctionStore* FunctionStore = GetGraphFunctionStore())
 		{
@@ -14710,7 +15204,7 @@ URigVMLibraryNode* URigVMController::CreateFunctionVariant(const FName& InFuncti
 		return Result;
 	}
 
-	IRigVMGraphFunctionHost* FunctionHost = ClientHost->GetRigVMGraphFunctionHost();
+	TScriptInterface<IRigVMGraphFunctionHost> FunctionHost = ClientHost->GetRigVMGraphFunctionHost();
 	if (!FunctionHost)
 	{
 		ReportErrorf(TEXT("Cannot find function host."));
@@ -15223,6 +15717,11 @@ FRigVMGraphVariableDescription URigVMController::AddLocalVariable(const FName& I
 	if (!bSuspendNotifications)
 	{
 		(void)Graph->MarkPackageDirty();
+
+		if (URigVMLibraryNode* LibraryNode = Cast<URigVMLibraryNode>(Graph->GetOuter()))
+		{
+			Notify(ERigVMGraphNotifType::LocalVariableAdded, LibraryNode);
+		}
 	}
 
 	if (bPrintPythonCommand)
@@ -15378,6 +15877,10 @@ bool URigVMController::RemoveLocalVariable(const FName& InVariableName, bool bSe
 		if (!bSuspendNotifications)
 		{
 			(void)Graph->MarkPackageDirty();
+			if (URigVMLibraryNode* LibraryNode = Cast<URigVMLibraryNode>(Graph->GetOuter()))
+			{
+				Notify(ERigVMGraphNotifType::LocalVariableRemoved, LibraryNode);
+			}
 		}
 
 		if (bSetupUndoRedo)
@@ -15476,12 +15979,16 @@ bool URigVMController::RenameLocalVariable(const FName& InVariableName, const FN
 		}
 	}
 
-	for (URigVMNode* RenamedNode : RenamedNodes)
+	if (!bSuspendNotifications)
 	{
-		Notify(ERigVMGraphNotifType::VariableRenamed, RenamedNode);
-		if (!bSuspendNotifications)
+		(void)Graph->MarkPackageDirty();
+		if (URigVMLibraryNode* LibraryNode = Cast<URigVMLibraryNode>(Graph->GetOuter()))
 		{
-			(void)Graph->MarkPackageDirty();
+			Notify(ERigVMGraphNotifType::LocalVariableDefaultValueChanged, LibraryNode);
+		}
+		for (URigVMNode* RenamedNode : RenamedNodes)
+		{
+			Notify(ERigVMGraphNotifType::VariableRenamed, RenamedNode);
 		}
 	}
 
@@ -15534,6 +16041,10 @@ bool URigVMController::SetLocalVariableType(const FName& InVariableName, const F
 	if (!bSuspendNotifications)
 	{
 		(void)Graph->MarkPackageDirty();
+		if (URigVMLibraryNode* LibraryNode = Cast<URigVMLibraryNode>(Graph->GetOuter()))
+		{
+			Notify(ERigVMGraphNotifType::LocalVariableTypeChanged, LibraryNode);
+		}
 	}
 
 	FRigVMControllerCompileBracketScope CompileScope(this);
@@ -15677,6 +16188,11 @@ bool URigVMController::SetLocalVariableDefaultValue(const FName& InVariableName,
 	if (!bSuspendNotifications)
 	{
 		(void)Graph->MarkPackageDirty();
+
+		if (URigVMLibraryNode* LibraryNode = Cast<URigVMLibraryNode>(Graph->GetOuter()))
+		{
+			Notify(ERigVMGraphNotifType::LocalVariableDefaultValueChanged, LibraryNode);
+		}
 	}
 
 	if (bPrintPythonCommand)
@@ -17147,39 +17663,45 @@ FName URigVMController::AddTrait(URigVMNode* InNode, UScriptStruct* InTraitScrip
 	TraitPin->Direction = ERigVMPinDirection::Input;
 	TraitPin->DefaultValue = DefaultValue;
 
-	AddNodePin(InNode, TraitPin);
-	Notify(ERigVMGraphNotifType::PinAdded, TraitPin);
-	
-	AddPinsForStruct(InTraitScriptStruct, InNode, TraitPin, TraitPin->GetDirection(), DefaultValue, true);
-
-	FRigVMPinInfoArray ProgrammaticPins;
-	Trait->GetProgrammaticPins(this, INDEX_NONE, TraitPin, DefaultValue, ProgrammaticPins);
-
-	const FRigVMRegistry& Registry = FRigVMRegistry::Get();
-	const FRigVMPinInfoArray PreviousPins;
-
-	for (int32 PinIndex = 0; PinIndex < ProgrammaticPins.Num(); ++PinIndex)
 	{
-		const FString& PinPath = ProgrammaticPins.GetPinPath(PinIndex);
-		FString ParentPinPath, PinName;
-		UObject* OuterForPin = TraitPin;
-		if (URigVMPin::SplitPinPathAtEnd(PinPath, ParentPinPath, PinName))
+		const TGuardValue<bool> GuardNotifications(bSuspendNotifications, true);
+	
+		AddNodePin(InNode, TraitPin);
+
+		AddPinsForStruct(InTraitScriptStruct, InNode, TraitPin, TraitPin->GetDirection(), DefaultValue, true);
+
+		FRigVMPinInfoArray ProgrammaticPins;
+		Trait->GetProgrammaticPins(this, INDEX_NONE, TraitPin, DefaultValue, ProgrammaticPins);
+
+		const FRigVMRegistry& Registry = FRigVMRegistry::Get();
+		const FRigVMPinInfoArray PreviousPins;
+
+		for (int32 PinIndex = 0; PinIndex < ProgrammaticPins.Num(); ++PinIndex)
 		{
-			OuterForPin = TraitPin->FindSubPin(ParentPinPath);
+			const FString& PinPath = ProgrammaticPins.GetPinPath(PinIndex);
+			FString ParentPinPath, PinName;
+			UObject* OuterForPin = TraitPin;
+			if (URigVMPin::SplitPinPathAtEnd(PinPath, ParentPinPath, PinName))
+			{
+				OuterForPin = TraitPin->FindSubPin(ParentPinPath);
+			}
+
+			CreatePinFromPinInfo(Registry, PreviousPins, ProgrammaticPins[PinIndex], PinPath, OuterForPin);
 		}
 
-		CreatePinFromPinInfo(Registry, PreviousPins, ProgrammaticPins[PinIndex], PinPath, OuterForPin);
+		// move the the pin to the right index as required
+		if(TraitPin->GetPinIndex() != InPinIndex &&
+			InPinIndex >=0 && InPinIndex < InNode->GetPins().Num())
+		{
+			URigVMPin* LastPin =  InNode->Pins.Pop();
+			InNode->Pins.Insert(LastPin, InPinIndex);
+		}
+
+		InNode->UpdateTraitRootPinNames();
 	}
 
-	// move the the pin to the right index as required
-	if(TraitPin->GetPinIndex() != InPinIndex &&
-		InPinIndex >=0 && InPinIndex < InNode->GetPins().Num())
-	{
-		URigVMPin* LastPin =  InNode->Pins.Pop();
-		InNode->Pins.Insert(LastPin, InPinIndex);
-	}
+	Notify(ERigVMGraphNotifType::PinAdded, TraitPin);
 
-	InNode->UpdateTraitRootPinNames();
 	Trait->OnTraitAdded(this, InNode);
 
 	if (bSetupUndoRedo)
@@ -17857,9 +18379,7 @@ void URigVMController::ConfigurePinFromProperty(FProperty* InProperty, URigVMPin
 
 #endif
 
-	FString ExtendedCppType;
-	InOutPin->CPPType = InProperty->GetCPPType(&ExtendedCppType);
-	InOutPin->CPPType += ExtendedCppType;
+	InOutPin->CPPType = RigVMTypeUtils::GetCPPTypeFromProperty(InProperty);
 
 	InOutPin->bIsDynamicArray = false;
 	FProperty* PropertyForType = InProperty;
@@ -17970,7 +18490,7 @@ void URigVMController::ConfigurePinFromProperty(FProperty* InProperty, URigVMPin
 	}
 }
 
-void URigVMController::ConfigurePinFromPin(URigVMPin* InOutPin, URigVMPin* InPin, bool bCopyDisplayName)
+void URigVMController::ConfigurePinFromPin(URigVMPin* InOutPin, const URigVMPin* InPin, bool bCopyDisplayName)
 {
 	// it is important we copy things that define the identity of the pin
 	// things that defines the state of the pin is copied during GetPinState()
@@ -18282,7 +18802,7 @@ void URigVMController::GenerateRepopulatePinsNodeData(TArray<FRepopulatePinsNode
 	}
 
 	FRigVMControllerCompileBracketScope CompileBracketScope(this);
-	FScopeLock Lock(&PinPathCoreRedirectorsLock);
+	UE::TScopeLock Lock(PinPathCoreRedirectorsLock);
 
 	FRepopulatePinsNodeData NodeData;
 	NodeData.Node = InNode;
@@ -18335,7 +18855,7 @@ void URigVMController::GenerateRepopulatePinsNodeData(TArray<FRepopulatePinsNode
 void URigVMController::OrphanPins(const TArray<FRepopulatePinsNodeData>& NodesPinData)
 {
 	FRigVMControllerCompileBracketScope CompileBracketScope(this);
-	FScopeLock Lock(&PinPathCoreRedirectorsLock);
+	UE::TScopeLock Lock(PinPathCoreRedirectorsLock);
 
 	for (const FRepopulatePinsNodeData& NodeData : NodesPinData)
 	{
@@ -18387,7 +18907,7 @@ void URigVMController::OrphanPins(const TArray<FRepopulatePinsNodeData>& NodesPi
 void URigVMController::RepopulatePins(const TArray<FRepopulatePinsNodeData>& NodesPinData)
 {
 	FRigVMControllerCompileBracketScope CompileBracketScope(this);
-	FScopeLock Lock(&PinPathCoreRedirectorsLock);
+	UE::TScopeLock Lock(PinPathCoreRedirectorsLock);
 
 	const FRigVMRegistry& Registry = FRigVMRegistry::Get();
 	for (const FRepopulatePinsNodeData& NodeData : NodesPinData)
@@ -18405,7 +18925,7 @@ void URigVMController::RepopulatePinsOnNode(URigVMNode* InNode, bool bFollowCore
 	}
 
 	FRigVMControllerCompileBracketScope CompileBracketScope(this);
-	FScopeLock Lock(&PinPathCoreRedirectorsLock);
+	UE::TScopeLock Lock(PinPathCoreRedirectorsLock);
 
 	TArray<FRepopulatePinsNodeData> NodesPinData;
 	GenerateRepopulatePinsNodeData(NodesPinData, InNode, bFollowCoreRedirectors, bSetupOrphanedPins, bRecreateLinks);
@@ -18434,11 +18954,15 @@ bool URigVMController::GenerateNewPinInfos(const FRigVMRegistry& Registry, URigV
 			return false;
 		}
 
-		FString NodeColorMetadata;
-		ScriptStruct->GetStringMetaDataHierarchical(URigVMNode::NodeColorName, &NodeColorMetadata);
-		if (!NodeColorMetadata.IsEmpty())
+		// Only update the node color from struct metadata if it is indicated that the color still comes from there
+		if(UnitNode->NodeColorType == ERigVMNodeColorType::FromMetadata)
 		{
-			UnitNode->NodeColor = GetColorFromMetadata(NodeColorMetadata);
+			FString NodeColorMetadata;
+			ScriptStruct->GetStringMetaDataHierarchical(URigVMNode::NodeColorName, &NodeColorMetadata);
+			if (!NodeColorMetadata.IsEmpty())
+			{
+				UnitNode->NodeColor = GetColorFromMetadata(NodeColorMetadata);
+			}
 		}
 
 		const TSharedPtr<FStructOnScope> DefaultValueContent = UnitNode->ConstructStructInstance(false);
@@ -19453,7 +19977,7 @@ TMap<FString, FString> URigVMController::GetRedirectedPinPaths(URigVMNode* InNod
 	return RedirectedPinPaths;
 }
 
-URigVMController::FPinState URigVMController::GetPinState(URigVMPin* InPin, bool bStoreWeakInjectionInfos) const
+URigVMController::FPinState URigVMController::GetPinState(const URigVMPin* InPin, bool bStoreWeakInjectionInfos) const
 {
 	FPinState State;
 	State.Direction = InPin->GetDirection();
@@ -19525,7 +20049,13 @@ void URigVMController::ApplyPinState(URigVMPin* InPin, const FPinState& InPinSta
 {
 	for (URigVMInjectionInfo* InjectionInfo : InPinState.InjectionInfos)
 	{
-		if (InjectionInfo)
+		// Copy over the old unit node if the content is from prior to that property being deprecated.
+		if (InjectionInfo && !InjectionInfo->Node)
+		{
+			InjectionInfo->Node = InjectionInfo->UnitNode_DEPRECATED;
+		}
+
+		if (InjectionInfo && InjectionInfo->Node)
 		{
 			RenameObject(InjectionInfo, nullptr, InPin);
 			InjectionInfo->InputPin = InjectionInfo->InputPin ? InjectionInfo->Node->FindPin(InjectionInfo->InputPin->GetName()) : nullptr;
@@ -19574,12 +20104,15 @@ void URigVMController::ApplyPinState(URigVMPin* InPin, const FPinState& InPinSta
 
 	if (!InPinState.DefaultValue.IsEmpty() || InPin->IsWildCard())
 	{
-		FString DefaultValue = InPinState.DefaultValue;
-		PostProcessDefaultValue(InPin, DefaultValue);
-		if(!DefaultValue.IsEmpty() || InPin->IsWildCard())
+		if(InPinState.Direction != ERigVMPinDirection::Output)
 		{
-			FRigVMDefaultValueTypeGuard _(this, InPinState.DefaultValueType, true);
-			SetPinDefaultValue(InPin, DefaultValue, true, bSetupUndoRedo, false);
+			FString DefaultValue = InPinState.DefaultValue;
+			PostProcessDefaultValue(InPin, DefaultValue);
+			if(!DefaultValue.IsEmpty() || InPin->IsWildCard())
+			{
+				FRigVMDefaultValueTypeGuard _(this, InPinState.DefaultValueType, true);
+				SetPinDefaultValue(InPin, DefaultValue, true, bSetupUndoRedo, false);
+			}
 		}
 	}
 
@@ -19681,6 +20214,21 @@ URigVMPin* URigVMController::CreatePinFromPinInfo(const FRigVMRegistry& InRegist
 	Notify(ERigVMGraphNotifType::PinAdded, Pin);
 
 	return Pin;
+}
+
+void URigVMController::UpdateGraphSectionsIfRequired()
+{
+	if (UpdateGraphSectionsBracket > 1)
+	{
+		return;
+	}
+	
+	URigVMGraph* Graph = GetGraph();
+	if (Graph == nullptr)
+	{
+		return;
+	}
+	Graph->UpdateSections();
 }
 
 void URigVMController::ReportInfo(const FString& InMessage) const
@@ -19828,6 +20376,14 @@ void URigVMController::SendUserFacingNotification(const FString& InMessage, floa
 		NotificationPtr->SetCompletionState(SNotificationItem::CS_Fail);
 	}
 #endif
+}
+
+void URigVMController::RequestJumpToHyperLink(const URigVMNode* InSubject)
+{
+	if(RequestJumpToHyperlinkDelegate.IsBound())
+	{
+		RequestJumpToHyperlinkDelegate.Execute(InSubject);
+	}
 }
 
 void URigVMController::CreateDefaultValueForStructIfRequired(UScriptStruct* InStruct, FString& InOutDefaultValue)
@@ -20026,6 +20582,8 @@ bool URigVMController::FullyResolveTemplateNode(URigVMTemplateNode* InNode, int3
 	{
 		return true;
 	}
+
+	FRigVMControllerGraphSectionsScope GraphSectionsScope(this);
 
 	FRigVMTemplate* Template = const_cast<FRigVMTemplate*>(InNode->GetTemplate());
 	const FRigVMDispatchFactory* Factory = Template->GetDispatchFactory();
@@ -20306,6 +20864,8 @@ bool URigVMController::FullyResolveTemplateNode(URigVMTemplateNode* InNode, int3
 		CloseUndoBracket();
 	}
 
+	UpdateGraphSectionsIfRequired();
+
 	return true;
 }
 
@@ -20416,6 +20976,8 @@ bool URigVMController::ResolveWildCardPin(URigVMPin* InPin, TRigVMTypeIndex InTy
 		return false;
 	}
 
+	FRigVMControllerGraphSectionsScope GraphSectionsScope(this);
+
 	URigVMPin* RootPin = InPin;
 	TRigVMTypeIndex Type = InTypeIndex;	
 	while (RootPin->IsArrayElement())
@@ -20482,6 +21044,8 @@ bool URigVMController::ResolveWildCardPin(URigVMPin* InPin, TRigVMTypeIndex InTy
 	{
 		GetActionStack()->EndAction(Action);
 	}
+
+	UpdateGraphSectionsIfRequired();
 	
 	return true;
 
@@ -20988,6 +21552,8 @@ bool URigVMController::ChangePinType(URigVMPin* InPin, const FString& InCPPType,
 	{
 		return false;
 	}
+
+	FRigVMControllerGraphSectionsScope GraphSectionsScope(this);
 
 	UObject* CPPTypeObject = RigVMTypeUtils::FindObjectFromCPPTypeObjectPath(InCPPTypeObjectPath.ToString());
 
@@ -22056,27 +22622,44 @@ TArray<URigVMController::FLinkedPath> URigVMController::RemapLinkedPaths(
 			return InPinPath;
 		}
 
-		FString PinPath = InPinPath;
-		FString RemappedPinPath;
+		const FString OldNodeName = NodeName;
+		FString RemappedPinPath = InPinPath;
 
 		if (InSettings.bFollowCoreRedirectors)
 		{
 			FString RedirectedSourcePinPath;
-			if (ShouldRedirectPin(PinPath, RedirectedSourcePinPath))
+			if (ShouldRedirectPin(RemappedPinPath, RedirectedSourcePinPath))
 			{
 				RemappedPinPath = RedirectedSourcePinPath;
 			}
 		}
 
-		if(const FRigVMController_PinPathRemapDelegate* RemapDelegate = InSettings.RemapDelegates.Find(NodeName))
+		if(const FRigVMController_PinPathRemapDelegate* RemapDelegateForOldName = InSettings.RemapDelegates.Find(OldNodeName))
 		{
-			RemappedPinPath = RemapDelegate->Execute(PinPath, bAsInput);
+			FString NewRemappedPinPath = RemapDelegateForOldName->Execute(RemappedPinPath, bAsInput);
+			if (!NewRemappedPinPath.IsEmpty() && !NewRemappedPinPath.Equals(RemappedPinPath, ESearchCase::CaseSensitive))
+			{
+				RemappedPinPath = NewRemappedPinPath;
+				(void)URigVMPin::SplitPinPathAtStart(RemappedPinPath, NodeName, SegmentPath);
+			}
 		}
-		else if(const FString* RemappedNodeName = InSettings.NodeNameMap.Find(NodeName))
+
+		if(const FString* RemappedNodeName = InSettings.NodeNameMap.Find(NodeName))
 		{
+			NodeName = *RemappedNodeName;
 			RemappedPinPath = URigVMPin::JoinPinPath(*RemappedNodeName, SegmentPath);
 		}
 
+		if(const FRigVMController_PinPathRemapDelegate* RemapDelegateForNewName = InSettings.RemapDelegates.Find(NodeName))
+		{
+			FString NewRemappedPinPath = RemapDelegateForNewName->Execute(RemappedPinPath, bAsInput);
+			if (!NewRemappedPinPath.IsEmpty() && !NewRemappedPinPath.Equals(RemappedPinPath, ESearchCase::CaseSensitive))
+			{
+				RemappedPinPath = NewRemappedPinPath;
+				(void)URigVMPin::SplitPinPathAtStart(RemappedPinPath, NodeName, SegmentPath);
+			}
+		}
+		
 		// if the pin cannot be found based on this path the pin may be a sub pin on something that
 		// hasn't resolved its type yet.
 		if(InSettings.bIsImportingFromText && !RemappedPinPath.IsEmpty() && GetGraph()->FindPin(RemappedPinPath) == nullptr)
@@ -22106,10 +22689,10 @@ TArray<URigVMController::FLinkedPath> URigVMController::RemapLinkedPaths(
 
 		if(!RemappedPinPath.IsEmpty() && GetGraph()->FindPin(RemappedPinPath))
 		{
-			PinPath = RemappedPinPath;
+			return RemappedPinPath;
 		}
 
-		return PinPath;
+		return InPinPath;
 	};
 
 	TArray<FLinkedPath> RemappedLinkedPaths;
@@ -22128,7 +22711,6 @@ TArray<URigVMController::FLinkedPath> URigVMController::RemapLinkedPaths(
 		
 		if(InSettings.bRelayToOrphanPins && (SourcePin != nullptr) && (TargetPin != nullptr))
 		{
-			check(SourcePin->IsLinkedTo(TargetPin) == TargetPin->IsLinkedTo(SourcePin));
 			if (!SourcePin->IsLinkedTo(TargetPin))
 			{
 				if (!URigVMPin::CanLink(SourcePin, TargetPin, nullptr, nullptr, ERigVMPinDirection::IO, true))
@@ -22417,7 +22999,8 @@ void URigVMController::RegisterUseOfTemplate(const URigVMTemplateNode* InNode)
 	const FName& Notation = Template->GetNotation();
 	FRigVMController_CommonTypePerTemplate& TypesForTemplate = Settings->TemplateDefaultTypes.FindOrAdd(Notation);
 
-	const FString TypesString = FRigVMTemplate::GetStringFromArgumentTypes(Template->GetTypesForPermutation(ResolvedPermutation));
+	FRigVMRegistryReadLock ReadLock;
+	const FString TypesString = FRigVMTemplate::GetStringFromArgumentTypes(Template->GetTypesForPermutation(ResolvedPermutation), ReadLock);
 	int32& Count = TypesForTemplate.Counts.FindOrAdd(TypesString);
 	Count++;
 }

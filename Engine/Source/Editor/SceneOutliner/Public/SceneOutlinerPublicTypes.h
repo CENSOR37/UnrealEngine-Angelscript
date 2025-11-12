@@ -8,6 +8,8 @@
 
 #include "SceneOutlinerFilters.h"
 
+#define UE_API SCENEOUTLINER_API
+
 #define LOCTEXT_NAMESPACE "SceneOutlinerPublicTypes"
 
 class FExtender;
@@ -106,7 +108,7 @@ struct FSceneOutlinerColumnInfo
 };
 
 /** Settings for the scene outliner which can be quieried publicly */
-struct SCENEOUTLINER_API FSharedSceneOutlinerData
+struct FSharedSceneOutlinerData
 {
 	/**	Invoked whenever the user attempts to delete an actor from within a Scene Outliner in the actor browsing mode */
 	FCustomSceneOutlinerDeleteDelegate CustomDelete;
@@ -136,7 +138,7 @@ public:
 	{}
 
 	/** Set up a default array of columns for this outliner */
-	void UseDefaultColumns();
+	UE_API void UseDefaultColumns();
 };
 
 /* Settings for the Filter Bar attached to the Scene Outliner. Can be specified through FSceneOutlinerInitializationOptions */
@@ -201,6 +203,9 @@ struct FSceneOutlinerInitializationOptions : FSharedSceneOutlinerData
 	/** Init options related to the filter bar */
 	FSceneOutlinerFilterBarOptions FilterBarOptions;
 
+	/** The primary column for this outliner, used to determine initial sorting and where the hierarchy arrows appear */
+	FName PrimaryColumnName;
+
 public:
 
 	/** Constructor */
@@ -213,6 +218,7 @@ public:
 		, Filters( new FSceneOutlinerFilters )
 		, ModeFactory()
 		, OutlinerIdentifier(NAME_None)
+		, PrimaryColumnName(FSceneOutlinerBuiltInColumnTypes::Label())
 	{}
 };
 
@@ -225,15 +231,17 @@ struct FSceneOutlinerDefaultTreeItemMetrics
 };
 
 /** A struct which gets, and caches the visibility of a tree item */
-struct SCENEOUTLINER_API FSceneOutlinerVisibilityCache
+struct FSceneOutlinerVisibilityCache
 {
 	/** Map of tree item to visibility */
 	mutable TMap<const ISceneOutlinerTreeItem*, bool> VisibilityInfo;
 
 	/** Get an item's visibility based on its children */
-	bool RecurseChildren(const ISceneOutlinerTreeItem& Item) const;
+	UE_API bool RecurseChildren(const ISceneOutlinerTreeItem& Item) const;
 
-	bool GetVisibility(const ISceneOutlinerTreeItem& Item) const;
+	UE_API bool GetVisibility(const ISceneOutlinerTreeItem& Item) const;
 };
 
 #undef LOCTEXT_NAMESPACE
+
+#undef UE_API

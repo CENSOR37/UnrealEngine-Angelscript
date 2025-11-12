@@ -1,6 +1,8 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "PyUtil.h"
+
+#include "IPythonScriptPlugin.h"
 #include "PyCore.h"
 #include "PyConversion.h"
 #include "PyGIL.h"
@@ -35,6 +37,7 @@
 #include "UObject/StructOnScope.h"
 #include "UObject/TextProperty.h"
 #include "UObject/UnrealType.h"
+#include "UObject/UObjectThreadContext.h"
 
 #if WITH_EDITOR
 #include "EditorSubsystem.h"
@@ -1129,7 +1132,9 @@ void AddSitePackagesPath(const FString& InPath)
 	{
 		return;
 	}
-
+	
+#if PY_MAJOR_VERSION >= 3 && PY_MINOR_VERSION >= 13
+	// We can safely call site.addsitedir on Python 3.13 as it is now decoded first with utf-8 https://docs.python.org/3/library/site.html
 	if (FPyObjectPtr PySiteModule = FPyObjectPtr::StealReference(PyImport_ImportModule("site")))
 	{
 		PyObject* PySiteDict = PyModule_GetDict(PySiteModule);
@@ -1139,9 +1144,36 @@ void AddSitePackagesPath(const FString& InPath)
 			if (PyConversion::Pythonize(InPath, PyPath.Get(), PyConversion::ESetErrorState::No))
 			{
 				FPyObjectPtr PyAddSiteDirResult = FPyObjectPtr::StealReference(PyObject_CallFunctionObjArgs(PyAddSiteDirFunc, PyPath.Get(), nullptr));
+				
+				if (!PyAddSiteDirResult)
+				{
+					PyUtil::LogPythonError(); // Ensure the error is logged and cleared
+				}
 			}
 		}
 	}
+#else
+	// Before Python 3.13, we cannot call site.addsitedir directly as it uses a TextIOWrapper with a default "locale" encoding to read .pth files 
+	// (which is inconsistent depending on the platform) while we need the .pth to be consistently read as utf-8.
+	// As a workaround, we temporarily redefine TextIOWrapper to force a utf-8 encoding
+	FString PyCommandStr = FString::Printf(TEXT(
+	"import io\n"
+	"import site\n"
+	
+	"old_TextIOWrapper = io.TextIOWrapper\n" // Save the existing io.TextIOWrapper implementation
+	"def TextIOWrapper_utf8(buffer, encoding = None):\n"
+	"    return old_TextIOWrapper(buffer, encoding='utf-8')\n" // Create a new io.TextIOWrapper forcing the encoding to be utf-8
+	
+	"io.TextIOWrapper = TextIOWrapper_utf8\n" // Redefine io.TextIOWrapper
+	
+	"try:\n"
+	"    site.addsitedir(r\"%s\")\n" // sets the sitedir
+	"finally:\n"
+	"    io.TextIOWrapper = old_TextIOWrapper\n" // Reset io.TextIOWrapper to the original implementation
+	), *InPath);
+	
+	ensure(IPythonScriptPlugin::Get()->ExecPythonCommand(*PyCommandStr));
+#endif
 }
 
 void AddSystemPath(const FString& InPath)
@@ -1715,6 +1747,24 @@ void CollectGarbage(int32 Generations)
 			}
 		}
 	}
+}
+
+bool CanTickPython()
+{
+	// Do not tick into Python while Python is already running on the stack
+	// Doing so could cause re-entrancy issues and confuse exception handling
+	if (UE::Python::Private::GIsRunningUserScript)
+	{
+		return false;
+	}
+
+	// Do not tick into Python when it may not be safe to call back into C++
+	if (GIsSavingPackage || IsGarbageCollecting() || FUObjectThreadContext::Get().IsRoutingPostLoad)
+	{
+		return false;
+	}
+
+	return true;
 }
 
 }

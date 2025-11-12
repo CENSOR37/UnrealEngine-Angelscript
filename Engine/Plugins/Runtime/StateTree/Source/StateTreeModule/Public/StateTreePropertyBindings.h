@@ -143,14 +143,6 @@ struct FStateTreeBindableStructDesc : public FPropertyBindingBindableStructDescr
 	{
 	}
 
-	UE_DEPRECATED(5.5, "Use constructor with StatePath instead.")
-	FStateTreeBindableStructDesc(const FName InName, const UStruct* InStruct, const FStateTreeDataHandle InDataHandle, const EStateTreeBindableStructSource InDataSource, const FGuid InGuid)
-		: FPropertyBindingBindableStructDescriptor(InName, InStruct, InGuid)
-		, DataHandle(InDataHandle)
-		, DataSource(InDataSource)
-	{
-	}
-
 	virtual FString GetSection() const override
 	{
 		return StatePath;
@@ -194,7 +186,7 @@ struct UE_DEPRECATED(5.6, "Use FPropertyBindingPath instead") STATETREEMODULE_AP
 
 
 USTRUCT()
-struct UE_DEPRECATED(all, "Use FPropertyBindingPath instead.") STATETREEMODULE_API FStateTreeEditorPropertyPath
+struct UE_DEPRECATED(all, "Use FPropertyBindingPath instead.") FStateTreeEditorPropertyPath
 {
 	GENERATED_BODY()
 
@@ -225,14 +217,28 @@ struct FStateTreePropertyPathBinding : public FPropertyBindingBinding
 PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	FStateTreePropertyPathBinding() = default;
 
-	FStateTreePropertyPathBinding(const FPropertyBindingPath& InSourcePath, const FPropertyBindingPath& InTargetPath)
+	FStateTreePropertyPathBinding(const FPropertyBindingPath& InSourcePath, const FPropertyBindingPath& InTargetPath, const bool bInIsOutputBinding)
 		: FPropertyBindingBinding(InSourcePath, InTargetPath)
+		, bIsOutputBinding(bInIsOutputBinding)
 	{
 	}
 
-	FStateTreePropertyPathBinding(const FStateTreeDataHandle InSourceDataHandle, const FPropertyBindingPath& InSourcePath, const FPropertyBindingPath& InTargetPath)
+	UE_DEPRECATED(5.7, "Use the version with bInIsOutputBinding instead.")
+	FStateTreePropertyPathBinding(const FPropertyBindingPath& InSourcePath, const FPropertyBindingPath& InTargetPath)
+		: FStateTreePropertyPathBinding(InSourcePath, InTargetPath, false)
+	{
+	}
+
+	FStateTreePropertyPathBinding(const FStateTreeDataHandle InSourceDataHandle, const FPropertyBindingPath& InSourcePath, const FPropertyBindingPath& InTargetPath, const bool bInIsOutputBinding)
 		: FPropertyBindingBinding(InSourcePath, InTargetPath)
 		, SourceDataHandle(InSourceDataHandle)
+		, bIsOutputBinding(bInIsOutputBinding)
+	{
+	}
+
+	UE_DEPRECATED(5.7, "Use the version with bInIsOutputBinding instead.")
+	FStateTreePropertyPathBinding(const FStateTreeDataHandle InSourceDataHandle, const FPropertyBindingPath& InSourcePath, const FPropertyBindingPath& InTargetPath)
+		: FStateTreePropertyPathBinding(InSourceDataHandle, InSourcePath, InTargetPath, false)
 	{
 	}
 
@@ -259,6 +265,16 @@ UE_API PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		return SourceDataHandle;
 	}
 
+	void SetIsOutputBinding(const bool bInIsOutputBinding)
+	{
+		bIsOutputBinding = bInIsOutputBinding;
+	}
+
+	bool IsOutputBinding() const
+	{
+		return bIsOutputBinding;
+	}
+
 protected:
 	virtual FConstStructView GetSourceDataHandleStruct() const override
 	{
@@ -269,6 +285,10 @@ private:
 	/** Describes how to get the source data pointer for the binding. */
 	UPROPERTY()
 	FStateTreeDataHandle SourceDataHandle = FStateTreeDataHandle::Invalid;
+
+	/** Whether this binding is reversed(i.e., copying from target to source). */
+	UPROPERTY()
+	bool bIsOutputBinding = false;
 
 #if WITH_EDITORONLY_DATA
 PRAGMA_DISABLE_DEPRECATION_WARNINGS
@@ -495,6 +515,7 @@ UE_API PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	UE_API virtual int32 GetNumBindableStructDescriptors() const override;
 	UE_API virtual const FPropertyBindingBindableStructDescriptor* GetBindableStructDescriptorFromHandle(FConstStructView InSourceHandleView) const override;
 	UE_API virtual void VisitSourceStructDescriptorInternal(TFunctionRef<EVisitResult(const FPropertyBindingBindableStructDescriptor& Descriptor)> InFunction) const override;
+	[[nodiscard]] UE_API virtual bool ResolveBindingCopyInfo(const FPropertyBindingBinding& InResolvedBinding, const FPropertyBindingPathIndirection& InBindingSourceLeafIndirection, const FPropertyBindingPathIndirection& InBindingTargetLeafIndirection, FPropertyBindingCopyInfo& OutCopyInfo) override;
 	//~ End FPropertyBindingBindingCollection overrides
 protected:
 
@@ -538,9 +559,6 @@ PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	UE_DEPRECATED(5.6, "Use the overload taking FPropertyBindingPathIndirection instead")
 	[[nodiscard]] static UE_API bool ResolveCopyType(const FStateTreePropertyPathIndirection& SourceIndirection, const FStateTreePropertyPathIndirection& TargetIndirection, FStateTreePropertyCopy& OutCopy);
 
-	UE_DEPRECATED(5.5, "DebugPrintInternalLayout is deprecated. Use DebugAsString instead.")
-	UE_API void DebugPrintInternalLayout(FString& OutString) const;
-
 private:
 	UE_DEPRECATED(5.6, "Use the version taking FPropertyBindingPropertyIndirection instead.")
 	[[nodiscard]] UE_API bool ResolvePath(const UStruct* Struct, const FPropertyBindingPath& Path, FStateTreePropertyIndirection& OutFirstIndirection, FPropertyBindingPathIndirection& OutLeafIndirection);
@@ -556,7 +574,9 @@ private:
 
 	UE_DEPRECATED(5.6, "Use the version taking FPropertyBinding types instead.")
 	UE_API uint8* GetAddress(FStateTreeDataView InStructView, const FStateTreePropertyIndirection& FirstIndirection, const FProperty* LeafProperty) const;
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
+private:
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 	/** Array of expected source structs. */
 	UPROPERTY()

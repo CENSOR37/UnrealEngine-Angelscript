@@ -13,6 +13,8 @@
 #include "GameplayCamerasDelegates.h"
 #include "ToolMenus.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(CameraNodeGraphNode)
+
 UCameraNodeGraphNode::UCameraNodeGraphNode(const FObjectInitializer& ObjInit)
 	: UObjectTreeGraphNode(ObjInit)
 {
@@ -123,15 +125,15 @@ void UCameraNodeGraphNode::AllocateDefaultPins()
 				PinType.PinSubCategoryObject = StructProperty->Struct;
 				PinToolTip = StructProperty->Struct->GetDisplayNameText().ToString();
 			}
+			else if (FClassProperty* ClassProperty = CastField<FClassProperty>(DataProperty))
+			{
+				PinType.PinSubCategory = UEnum::GetValueAsName(ECameraContextDataType::Class);
+				PinType.PinSubCategoryObject = ClassProperty->MetaClass;
+			}
 			else if (FObjectProperty* ObjectProperty = CastField<FObjectProperty>(DataProperty))
 			{
 				PinType.PinSubCategory = UEnum::GetValueAsName(ECameraContextDataType::Object);
 				PinType.PinSubCategoryObject = ObjectProperty->PropertyClass;
-			}
-			else if (FClassProperty* ClassProperty = CastField<FClassProperty>(DataProperty))
-			{
-				PinType.PinSubCategory = UEnum::GetValueAsName(ECameraContextDataType::Class);
-				PinType.PinSubCategoryObject = ClassProperty->PropertyClass;
 			}
 			else
 			{

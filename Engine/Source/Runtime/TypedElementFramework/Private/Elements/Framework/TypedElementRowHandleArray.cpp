@@ -9,6 +9,7 @@
 #include "Algo/IndexOf.h"
 #include "HAL/UnrealMemory.h"
 #include "Templates/Sorting.h"
+#include "Templates/UnrealTemplate.h"
 
 namespace UE::Editor::DataStorage
 {
@@ -35,19 +36,30 @@ namespace UE::Editor::DataStorage
 		Rows.Shrink();
 	}
 
-	void FRowHandleArray::Add(RowHandle Row)
+	void FRowHandleArray::Add(RowHandle Row, EFlags Guarantee)
 	{
 		bIsSorted = bIsSorted && (Rows.IsEmpty() || Rows.Last() <= Row);
-		bIsUnique = bIsUnique && bIsSorted && (Rows.IsEmpty() || Rows.Last() < Row);
+		bIsUnique = bIsUnique && (bIsSorted ? (Rows.IsEmpty() || Rows.Last() < Row) : (EnumHasAllFlags(Guarantee, EFlags::IsUnique)));
 		Rows.Add(Row);
 	}
 
-	void FRowHandleArray::Append(TConstArrayView<RowHandle> AdditionalRows)
+	void FRowHandleArray::Append(TConstArrayView<RowHandle> AdditionalRows, EFlags Guarantee)
 	{
 		if (!AdditionalRows.IsEmpty())
 		{
-			bIsSorted = false;
-			bIsUnique = false;
+			if (!Rows.IsEmpty())
+			{
+				RowHandle CurrentLast = Rows.Last();
+				RowHandle FirstNew = *AdditionalRows.begin();
+				bIsSorted = bIsSorted && EnumHasAllFlags(Guarantee, EFlags::IsSorted) && (CurrentLast <= FirstNew);
+				bIsUnique = bIsSorted && bIsUnique && EnumHasAllFlags(Guarantee, EFlags::IsUnique) && (CurrentLast < FirstNew);
+			}
+			else
+			{
+				bIsSorted = EnumHasAllFlags(Guarantee, EFlags::IsSorted);
+				bIsUnique = EnumHasAllFlags(Guarantee, EFlags::IsUnique);
+			}
+
 			int32 StartIndex = Rows.AddUninitialized(AdditionalRows.Num());
 			FMemory::Memcpy(Rows.GetData() + StartIndex, AdditionalRows.GetData(), AdditionalRows.NumBytes());
 		}
@@ -365,12 +377,33 @@ namespace UE::Editor::DataStorage
 		}
 	}
 
+	void FRowHandleArray::InvertOrder()
+	{
+		if (!Rows.IsEmpty())
+		{
+			RowHandle* Front = Rows.GetData();
+			RowHandle* End = Front + Rows.Num() - 1;
+			while (Front < End)
+			{
+				Swap(*Front++, *End--);
+			}
+			bIsSorted = false;
+		}
+	}
+
 	FRowHandleArrayView FRowHandleArray::GetRows() const
 	{
 		FRowHandleArrayView::EFlags Flags = FRowHandleArrayView::EFlags::None;
 		Flags |= bIsSorted ? FRowHandleArrayView::EFlags::IsSorted : FRowHandleArrayView::EFlags::None;
 		Flags |= bIsUnique ? FRowHandleArrayView::EFlags::IsUnique : FRowHandleArrayView::EFlags::None;
 		return FRowHandleArrayView(Rows, Flags);
+	}
+
+	TArrayView<RowHandle> FRowHandleArray::GetMutableRows(EFlags Guarantee)
+	{
+		bIsSorted = bIsSorted && EnumHasAllFlags(Guarantee, EFlags::IsSorted);
+		bIsUnique = bIsUnique && EnumHasAllFlags(Guarantee, EFlags::IsUnique);
+		return TArrayView<RowHandle>(Rows);
 	}
 
 	bool FRowHandleArray::IsSorted() const
@@ -386,6 +419,64 @@ namespace UE::Editor::DataStorage
 	bool FRowHandleArray::IsEmpty() const
 	{
 		return Rows.IsEmpty();
+	}
+
+	bool FRowHandleArray::IsSame(const FRowHandleArray& Rhs) const
+	{
+		if (this == &Rhs)
+		{
+			return true;
+		}
+
+		if (Rows.Num() == Rhs.Num())
+		{
+			const bool bRhsIsSorted = Rhs.IsSorted();
+			if (bIsSorted && bRhsIsSorted)
+			{
+				// If both lists are sorted do a fast memory compare.
+				const SIZE_T CompareByteCount = static_cast<SIZE_T>(Rows.NumBytes());
+				int32 Result = FMemory::Memcmp(Rows.GetData(), Rhs.GetRows().GetData(), CompareByteCount); 
+				return Result == 0;
+			}
+			else if (bRhsIsSorted)
+			{
+				// If the right side is sorted (meaning the left side isn't) prefer to search in the right side
+				// as it allows a binary search.
+				for (RowHandle Row : Rows)
+				{
+					if (Algo::BinarySearch(Rhs.Rows, Row) < 0)
+					{
+						return false;
+					}
+				}
+				return true;
+			}
+			else if (bIsSorted)
+			{
+				// Same as the previous but now prefer the left as that's the sorted list.
+				for (RowHandle RhsRow : Rhs.GetRows())
+				{
+					if (Algo::BinarySearch(Rows, RhsRow) < 0)
+					{
+						return false;
+					}
+				}
+				return true;
+			}
+			else
+			{
+				// Both lists are unsorted so do a linear search through one of them.
+				for (RowHandle RhsRow : Rhs.GetRows())
+				{
+					if (Algo::IndexOf(Rows, RhsRow) < 0)
+					{
+						return false;
+					}
+				}
+				return true;
+			}
+		}
+		return false;
 	}
 
 	void FRowHandleArray::SortedMergeInternal(FRowHandleArrayView AddedRows)

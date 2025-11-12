@@ -31,6 +31,7 @@
 #if WITH_EDITOR
 #include "Misc/FileHelper.h"
 #endif
+#include "Templates/Greater.h"
 
 IMPLEMENT_MODULE(FMaterialBakingModule, MaterialBaking);
 
@@ -214,7 +215,7 @@ namespace
 				Desc.AddFlags(ETextureCreateFlags::SRGB);
 			}
 
-			return RHICreateTexture(Desc);
+			return RHICmdList.CreateTexture(Desc);
 		}
 
 		void ReleaseStagingBufferForUnmap_AnyThread(FTextureRHIRef& Texture2DRHIRef)
@@ -675,7 +676,7 @@ private:
 			const FMaterialDataEx* CurrentMaterialSettings = MaterialSettings[MaterialIndex];
 
 			TArray<UTexture*> MaterialTextures;
-			CurrentMaterialSettings->Material->GetUsedTextures(MaterialTextures, EMaterialQualityLevel::Num, true, GMaxRHIFeatureLevel, true);
+			CurrentMaterialSettings->Material->GetUsedTextures(MaterialTextures);
 
 			// Force load materials used by the current material
 			{

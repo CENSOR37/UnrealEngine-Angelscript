@@ -1858,6 +1858,16 @@ protected:
 	static UNREALED_API bool VerifyUserWantsVariableTypeChanged(const FName& InVarName);
 
 	/**
+	 * Helper function to warn user that we are about to search for a reference, which can incur an expensive
+	 * indexing operation
+	 *
+	 * @param Reason		The reason the search would be requested, logged if search is suppressed
+	 * @param SearchString	The search string that will be used if the user wants to search, logged if search is suppressed
+	 * @return				TRUE if the user wants to perform the search operation
+	 */
+	static UNREALED_API bool VerifyUserWantsToSearch(FText Reason, const FString& SearchString);
+
+	/**
 	 * Helper function to warn user of the results of changing a RepNotify variable name by displaying a suppressible dialog
 	 *
 	 * @param InVarName		Variable name to display in the dialog message
@@ -1965,6 +1975,11 @@ public:
 	 * Returns true if this BP is currently based on a type that returns true for the UObject::ImplementsGetWorld() call:
 	 */
 	static UNREALED_API bool ImplementsGetWorld(const UBlueprint* BP);
+
+	/**
+	 * Returns true if this BP needs to show world context pins, because it does not implement GetWorld or has ShowWorldContextPin set
+	 */
+	static UNREALED_API bool ShouldShowWorldContextPin(const UBlueprint* BP);
 
 	/*
 	 * Checks a function for 'blueprint thread safety'. Note this is not strict thread safety and does not perform any

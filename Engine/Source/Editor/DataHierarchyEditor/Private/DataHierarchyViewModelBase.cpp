@@ -18,11 +18,32 @@
 #include "Framework/Notifications/NotificationManager.h"
 #include "ToolMenus.h"
 #include "Logging/StructuredLog.h"
+#include "DataHierarchyElementCustomVersion.h"
 #include "Widgets/Notifications/SNotificationList.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(DataHierarchyViewModelBase)
 
 #define LOCTEXT_NAMESPACE "DataHierarchyEditor"
 
-const TArray<UHierarchyElement*>& UHierarchyElement::GetChildren() const
+FName UDataHierarchyViewModelBase::AllSectionHierarchyObjectName = "AllSection_Hierarchy";
+FName UDataHierarchyViewModelBase::AllSectionSourceObjectName = "AllSection_Source";
+FText UDataHierarchyViewModelBase::AllSectionDisplayName = LOCTEXT("AllSectionDisplayName", "All");
+
+FText FHierarchyElementViewModel::FDefaultUserFeedback::UneditableTarget = LOCTEXT("DefaultUserFeedback_UneditableTarget", "{0} is not editable.");
+FText FHierarchyElementViewModel::FDefaultUserFeedback::TargetCantContainType = LOCTEXT("DefaultUserFeedback_ViewModelCantContainChildType", "{0} can't contain elements of type {1}");
+FText FHierarchyElementViewModel::FDefaultUserFeedback::AddElementFromSourceToHierarchy = LOCTEXT("DefaultUserFeedback_AddElementFromSourceToHierarchy", "Add {0} to {1}");
+FText FHierarchyElementViewModel::FDefaultUserFeedback::MoveElementWithinHierarchy = LOCTEXT("DefaultUserFeedback_MoveElementWithinHierarchy", "Move {0} to {1}");
+
+UHierarchyElement::UHierarchyElement()
+{
+	const uint64 DeterministicSeed = 0x377206996352438CLL;
+
+	TStringBuilder<256> PathName;
+	GetPathName(nullptr, PathName);
+	Identity.Guids.Add(FGuid::NewDeterministicGuid(PathName.ToView(), DeterministicSeed));
+}
+
+TConstArrayView<const TObjectPtr<UHierarchyElement>> UHierarchyElement::GetChildren() const
 {
 	return Children;
 }
@@ -122,6 +143,18 @@ TArray<FHierarchyElementIdentity> UHierarchyElement::GetParentIdentities() const
 	return ParentIdentities;
 }
 
+TArray<const TObjectPtr<UHierarchyElement>> UHierarchyElement::GetParentElements() const
+{
+	TArray<const TObjectPtr<UHierarchyElement>> Result;
+
+	for(UHierarchyElement* Parent = Cast<UHierarchyElement>(GetOuter()); Parent != nullptr; Parent = Cast<UHierarchyElement>(Parent->GetOuter()))
+	{
+		Result.Add(Parent);
+	}
+
+	return Result;
+}
+
 bool UHierarchyElement::Modify(bool bAlwaysMarkDirty)
 {
 	bool bSavedToTransactionBuffer = true;
@@ -134,6 +167,13 @@ bool UHierarchyElement::Modify(bool bAlwaysMarkDirty)
 	bSavedToTransactionBuffer &= UObject::Modify(bAlwaysMarkDirty);
 
 	return bSavedToTransactionBuffer;
+}
+
+void UHierarchyElement::Serialize(FArchive& Ar)
+{
+	Super::Serialize(Ar);
+	
+	Ar.UsingCustomVersion(FDataHierarchyElementCustomVersion::Guid);
 }
 
 void UHierarchyElement::PostLoad()
@@ -162,35 +202,9 @@ void UHierarchyElement::PostLoad()
 	Super::PostLoad();
 }
 
-UHierarchySection* UHierarchyRoot::AddSection(FText InNewSectionName, int32 InsertIndex, TSubclassOf<UHierarchySection> SectionClass)
-{
-	TSet<FName> ExistingSectionNames;
-	
-	for(FName& SectionName : GetSections())
-	{
-		ExistingSectionNames.Add(SectionName);
-	}
-	
-	FName NewName = UE::DataHierarchyEditor::GetUniqueName(FName(InNewSectionName.ToString()), ExistingSectionNames);
-	UHierarchySection* NewSectionItem = NewObject<UHierarchySection>(this, SectionClass);
-	NewSectionItem->SetSectionName(NewName);
-	NewSectionItem->SetFlags(RF_Transactional);
-	
-	if(InsertIndex == INDEX_NONE)
-	{
-		Sections.Add(NewSectionItem);
-	}
-	else
-	{
-		Sections.Insert(NewSectionItem, InsertIndex);
-	}
-	
-	return NewSectionItem;
-}
-
 UHierarchySection* UHierarchyRoot::FindSectionByIdentity(FHierarchyElementIdentity SectionIdentity)
 {
-	for(UHierarchySection* Section : Sections)
+	for(UHierarchySection* Section : GetSectionDataMutable())
 	{
 		if(Section->GetPersistentIdentity() == SectionIdentity)
 		{
@@ -211,32 +225,10 @@ void UHierarchyRoot::DuplicateSectionFromOtherRoot(const UHierarchySection& Sect
 	Sections.Add(Cast<UHierarchySection>(StaticDuplicateObject(&SectionToCopy, this)));
 }
 
-void UHierarchyRoot::RemoveSection(FText SectionName)
-{
-	if(Sections.ContainsByPredicate([SectionName](UHierarchySection* Section)
-	{
-		return Section->GetSectionNameAsText().EqualTo(SectionName);
-	}))
-	{
-		Sections.RemoveAll([SectionName](UHierarchySection* Section)
-		{
-			return Section->GetSectionNameAsText().EqualTo(SectionName);
-		});
-	}
-}
-
-void UHierarchyRoot::RemoveSectionByIdentity(FHierarchyElementIdentity SectionIdentity)
-{
-	Sections.RemoveAll([SectionIdentity](UHierarchySection* Section)
-	{
-		return Section->GetPersistentIdentity() == SectionIdentity;
-	});
-}
-
-TSet<FName> UHierarchyRoot::GetSections() const
+TSet<FName> UHierarchyRoot::GetSectionNames() const
 {
 	TSet<FName> OutSections;
-	for(UHierarchySection* Section : Sections)
+	for(const UHierarchySection* Section : Sections)
 	{
 		OutSections.Add(Section->GetSectionName());
 	}
@@ -288,30 +280,14 @@ void UHierarchyRoot::Serialize(FStructuredArchive::FRecord Record)
 	Super::Serialize(Record);
 }
 
-bool FHierarchyCategoryViewModel::IsTopCategoryActive() const
+FHierarchyElementViewModel::FResultWithUserFeedback FHierarchyCategoryViewModel::CanContainInternal(TSubclassOf<UHierarchyElement> InHierarchyElement)
 {
-	if(UHierarchyCategory* Category = GetDataMutable<UHierarchyCategory>())
-	{
-		const UHierarchyCategory* Result = Category;
-		const UHierarchyCategory* TopLevelCategory = Result;
-		
-		for (; TopLevelCategory != nullptr; TopLevelCategory = TopLevelCategory->GetTypedOuter<UHierarchyCategory>() )
-		{
-			if(TopLevelCategory != nullptr)
-			{
-				Result = TopLevelCategory;
-			}
-		}
-		
-		return HierarchyViewModel->IsHierarchySectionActive(Result->GetSection());
-	}
-
-	return false;	
+	return (InHierarchyElement->IsChildOf<UHierarchyItem>() || InHierarchyElement->IsChildOf<UHierarchyCategory>());	
 }
 
-FHierarchyElementViewModel::FCanPerformActionResults FHierarchyCategoryViewModel::CanDropOnInternal(TSharedPtr<FHierarchyElementViewModel> DraggedElement, EItemDropZone ItemDropZone)
+FHierarchyElementViewModel::FResultWithUserFeedback FHierarchyCategoryViewModel::CanDropOnInternal(TSharedPtr<FHierarchyElementViewModel> DraggedElement, EItemDropZone ItemDropZone)
 {
-	FCanPerformActionResults Results(false);
+	FResultWithUserFeedback Results(false);
 	
 	TArray<TSharedPtr<FHierarchyCategoryViewModel>> TargetChildrenCategories;
 	GetChildrenViewModelsForType<UHierarchyCategory, FHierarchyCategoryViewModel>(TargetChildrenCategories);
@@ -319,96 +295,80 @@ FHierarchyElementViewModel::FCanPerformActionResults FHierarchyCategoryViewModel
 	TArray<TSharedPtr<FHierarchyCategoryViewModel>> SiblingCategories;
 	Parent.Pin()->GetChildrenViewModelsForType<UHierarchyCategory, FHierarchyCategoryViewModel>(SiblingCategories);
 	
-	// we only allow drops if some general conditions are fulfilled
-	if(DraggedElement->GetData() != GetData() &&
-		(!DraggedElement->HasParent(AsShared(), false) || ItemDropZone != EItemDropZone::OntoItem)  &&
-		!HasParent(DraggedElement, true))
+	// categories can be dropped on categories, but only if the resulting sibling categories or children categories have different names
+	if(DraggedElement->GetData()->IsA<UHierarchyCategory>())
 	{
-		// categories can be dropped on categories, but only if the resulting sibling categories or children categories have different names
-		if(DraggedElement->GetData()->IsA<UHierarchyCategory>())
+		if(ItemDropZone != EItemDropZone::OntoItem)
 		{
-			if(ItemDropZone != EItemDropZone::OntoItem)
+			bool bContainsSiblingWithSameName = SiblingCategories.ContainsByPredicate([DraggedElement](TSharedPtr<FHierarchyCategoryViewModel> HierarchyCategoryViewModel)
+				{
+					return DraggedElement->ToString() == HierarchyCategoryViewModel->ToString() && DraggedElement != HierarchyCategoryViewModel;
+				});
+
+			if(bContainsSiblingWithSameName)
 			{
-				bool bContainsSiblingWithSameName = SiblingCategories.ContainsByPredicate([DraggedElement](TSharedPtr<FHierarchyCategoryViewModel> HierarchyCategoryViewModel)
-					{
-						return DraggedElement->ToString() == HierarchyCategoryViewModel->ToString() && DraggedElement != HierarchyCategoryViewModel;
-					});
+				Results.bResult = false;
+				Results.UserFeedback = LOCTEXT("CantDropCategorNextToCategorySameSiblingNames", "A category of the same name already exists here, potentially in a different section. Please rename your category first.");
+				return Results;
+			}
 
-				if(bContainsSiblingWithSameName)
+			Results.UserFeedback = LOCTEXT("MoveCategoryText", "Move category here");
+
+			// if we are making a category a sibling of another at the root level, the section will be set to the currently active section. Let that be known.
+			if(Parent.Pin()->GetData()->IsA<UHierarchyRoot>())
+			{
+				UHierarchyCategory* DraggedCategory = Cast<UHierarchyCategory>(DraggedElement->GetDataMutable());
+				
+				FDataHierarchyElementMetaData_SectionAssociation SectionAssociation = DraggedCategory->FindMetaDataOfTypeOrDefault<FDataHierarchyElementMetaData_SectionAssociation>();					
+				if(SectionAssociation.Section != HierarchyViewModel->GetActiveHierarchySectionData())
 				{
-					Results.bCanPerform = false;
-					Results.CanPerformMessage = LOCTEXT("CantDropCategorNextToCategorySameSiblingNames", "A category of the same name already exists here, potentially in a different section. Please rename your category first.");
-					return Results;
+					FText SectionChangeBaseText = LOCTEXT("CategorySectionWillUpdateDueToDrop", "The section of the category will change to {0} after the drop");
+					FText ActualSectionChangeText = FText::FormatOrdered(SectionChangeBaseText, HierarchyViewModel->GetActiveHierarchySectionViewModel()->GetSectionNameAsText());
+					Results.UserFeedback = FText::FormatOrdered(FText::AsCultureInvariant("{0}\n{1}"), Results.UserFeedback.Get(FText::GetEmpty()), ActualSectionChangeText);
 				}
-
-				Results.CanPerformMessage = LOCTEXT("MoveCategoryText", "Move category here");
-
-				// if we are making a category a sibling of another at the root level, the section will be set to the currently active section. Let that be known.
-				if(Parent.Pin()->GetData()->IsA<UHierarchyRoot>())
+			}
+		}
+		else
+		{
+			bool bContainsChildrenCategoriesWithSameName = TargetChildrenCategories.ContainsByPredicate([DraggedElement](TSharedPtr<FHierarchyCategoryViewModel> HierarchyCategoryViewModel)
 				{
-					UHierarchyCategory* DraggedCategory = Cast<UHierarchyCategory>(DraggedElement->GetDataMutable());
-					if(DraggedCategory->GetSection() != HierarchyViewModel->GetActiveHierarchySectionData())
-					{
-						FText SectionChangeBaseText = LOCTEXT("CategorySectionWillUpdateDueToDrop", "The section of the category will change to {0} after the drop");
-						FText ActualSectionChangeText = FText::FormatOrdered(SectionChangeBaseText, HierarchyViewModel->GetActiveHierarchySectionData() == nullptr ? FText::FromString("All") : HierarchyViewModel->GetActiveHierarchySectionData()->GetSectionNameAsText());
-						Results.CanPerformMessage = FText::FormatOrdered(FText::AsCultureInvariant("{0}\n{1}"), Results.CanPerformMessage, ActualSectionChangeText);
-					}
-				}
+					return DraggedElement->ToString() == HierarchyCategoryViewModel->ToString();
+				});
+
+			if(bContainsChildrenCategoriesWithSameName)
+			{
+				Results.bResult = false;
+				Results.UserFeedback = LOCTEXT("CantDropCategoryOnCategorySameChildCategoryName", "A sub-category of the same name already exists! Please rename your category first.");
+				return Results;
+			}
+
+			Results.UserFeedback = LOCTEXT("CreateSubcategory", "Drop category here to create a sub-category");
+		}
+
+		Results.bResult = true;
+		return Results;
+	}
+	else if(DraggedElement->GetData()->IsA<UHierarchyItem>())
+	{
+		// items can generally be dropped onto categories
+		Results.bResult = EItemDropZone::OntoItem == ItemDropZone;
+
+		if(Results.bResult)
+		{
+			if(DraggedElement->IsForHierarchy() == false)
+			{
+				FText Message = LOCTEXT("AddItemToCategoryDragMessage", "Add {0} to {1}");
+				Results.UserFeedback = FText::FormatOrdered(Message, FText::FromString(DraggedElement->ToString()), FText::FromString(ToString()));
 			}
 			else
 			{
-				bool bContainsChildrenCategoriesWithSameName = TargetChildrenCategories.ContainsByPredicate([DraggedElement](TSharedPtr<FHierarchyCategoryViewModel> HierarchyCategoryViewModel)
-					{
-						return DraggedElement->ToString() == HierarchyCategoryViewModel->ToString();
-					});
-
-				if(bContainsChildrenCategoriesWithSameName)
-				{
-					Results.bCanPerform = false;
-					Results.CanPerformMessage = LOCTEXT("CantDropCategoryOnCategorySameChildCategoryName", "A sub-category of the same name already exists! Please rename your category first.");
-					return Results;
-				}
-
-				Results.CanPerformMessage = LOCTEXT("CreateSubcategory", "Drop category here to create a sub-category");
-			}
-
-			Results.bCanPerform = true;
-			return Results;
-		}
-		else if(DraggedElement->GetData()->IsA<UHierarchyItem>())
-		{
-			// items can generally be dropped onto categories
-			Results.bCanPerform = EItemDropZone::OntoItem == ItemDropZone;
-
-			if(Results.bCanPerform)
-			{
-				if(DraggedElement->IsForHierarchy() == false)
-				{
-					FText Message = LOCTEXT("AddItemToCategoryDragMessage", "Add {0} to {1}");
-					Results.CanPerformMessage = FText::FormatOrdered(Message, FText::FromString(DraggedElement->ToString()), FText::FromString(ToString()));
-				}
-				else
-				{
-					FText Message = LOCTEXT("MoveItemToCategoryDragMessage", "Move {0} to {1}");
-					Results.CanPerformMessage = FText::FormatOrdered(Message, FText::FromString(DraggedElement->ToString()), FText::FromString(ToString()));
-				}
+				FText Message = LOCTEXT("MoveItemToCategoryDragMessage", "Move {0} to {1}");
+				Results.UserFeedback = FText::FormatOrdered(Message, FText::FromString(DraggedElement->ToString()), FText::FromString(ToString()));
 			}
 		}
 	}
 
 	return Results;
-}
-
-void UHierarchyCategory::FixupSectionLinkage()
-{
-	UHierarchyRoot* OwningRoot = GetTypedOuter<UHierarchyRoot>();
-
-	if(Section != nullptr && Section->GetTypedOuter<UHierarchyRoot>() != OwningRoot)
-	{
-		UHierarchySection* CorrectSection = OwningRoot->FindSectionByIdentity(Section->GetPersistentIdentity());
-		ensure(CorrectSection != nullptr);
-		Section = CorrectSection;
-	}
 }
 
 FHierarchyElementIdentity UHierarchyCategory::ConstructIdentity()
@@ -427,6 +387,18 @@ void UHierarchyCategory::PostLoad()
 	if(Identity.IsValid() == false)
 	{
 		SetIdentity(UHierarchyCategory::ConstructIdentity());
+	}
+	
+	const int32 CustomVer = GetLinkerCustomVersion(FDataHierarchyElementCustomVersion::Guid);
+	
+	if(CustomVer < FDataHierarchyElementCustomVersion::Type::MetaDataIntroduction)
+	{
+		if(Section_DEPRECATED)
+		{
+			FDataHierarchyElementMetaData_SectionAssociation* SectionAssociation = FindOrAddMetaDataOfType<FDataHierarchyElementMetaData_SectionAssociation>();
+			SectionAssociation->Section = Section_DEPRECATED;
+			Section_DEPRECATED = nullptr;
+		}
 	}
 }
 
@@ -484,10 +456,11 @@ void UDataHierarchyViewModelBase::Initialize()
 	
 	HierarchyRootViewModel->Initialize();
 	HierarchyRootViewModel->AddChildFilter(FHierarchyElementViewModel::FOnFilterChild::CreateUObject(this, &UDataHierarchyViewModelBase::FilterForHierarchySection));
-	HierarchyRootViewModel->AddChildFilter(FHierarchyElementViewModel::FOnFilterChild::CreateUObject(this, &UDataHierarchyViewModelBase::FilterForUncategorizedRootItemsInAllSection));
 	HierarchyRootViewModel->SyncViewModelsToData();
 
-	DefaultHierarchySectionViewModel = MakeShared<FHierarchySectionViewModel>(nullptr, GetHierarchyRootViewModel().ToSharedRef(), this);
+	AllSection = NewObject<UHierarchySection>(this, AllSectionHierarchyObjectName, RF_Transient);
+	DefaultHierarchySectionViewModel = MakeShared<FHierarchySectionViewModel>(AllSection, GetHierarchyRootViewModel().ToSharedRef(), this);
+	DefaultHierarchySectionViewModel->SetSectionName(FName(AllSectionDisplayName.ToString()));
 	SetActiveHierarchySection(DefaultHierarchySectionViewModel);
 	
 	InitializeInternal();
@@ -572,7 +545,7 @@ void UDataHierarchyViewModelBase::ForceFullRefreshOnTimer()
 
 void UDataHierarchyViewModelBase::RequestFullRefreshNextFrame()
 {
-	if(!FullRefreshNextFrameHandle.IsValid() && GEditor != nullptr)
+	if(!FullRefreshNextFrameHandle.IsValid() && GEditor != nullptr && GEditor->IsTimerManagerValid())
 	{
 		FullRefreshNextFrameHandle = GEditor->GetTimerManager()->SetTimerForNextTick(FTimerDelegate::CreateUObject(this, &UDataHierarchyViewModelBase::ForceFullRefreshOnTimer));
 	}
@@ -623,32 +596,17 @@ bool UDataHierarchyViewModelBase::MatchesContext(const FTransactionContext& InCo
 
 bool UDataHierarchyViewModelBase::FilterForHierarchySection(TSharedPtr<const FHierarchyElementViewModel> ViewModel) const
 {
-	if(ActiveHierarchySection.IsValid())
+	if(ActiveHierarchySectionViewModel.IsValid())
 	{
 		// If the currently selected section data is nullptr, it's the All section, and we let everything pass
-		if(ActiveHierarchySection.Pin()->GetData() == nullptr)
+		if(ActiveHierarchySectionViewModel.Pin()->IsAllSection())
 		{
 			return true;
 		}
 
 		// if not, we check against identical section data
-		return ActiveHierarchySection.Pin()->GetData() == ViewModel->GetSection();
-	}
-
-	return true;
-}
-
-bool UDataHierarchyViewModelBase::FilterForUncategorizedRootItemsInAllSection(TSharedPtr<const FHierarchyElementViewModel> ViewModel) const
-{
-	if(ActiveHierarchySection.IsValid())
-	{
-		// we want to filter out all items that are directly added to the root if we aren't in the 'All' section
-		if(ActiveHierarchySection.Pin()->GetData() == nullptr)
-		{
-			return true;
-		}
-		
-		return ViewModel->GetData<UHierarchyCategory>() != nullptr;
+		FDataHierarchyElementMetaData_SectionAssociation SectionAssociation = ViewModel->GetData()->FindMetaDataOfTypeOrDefault<FDataHierarchyElementMetaData_SectionAssociation>();		
+		return ActiveHierarchySectionViewModel.Pin()->GetSectionData() == SectionAssociation.Section;
 	}
 
 	return true;
@@ -755,24 +713,24 @@ void UDataHierarchyViewModelBase::OnGetChildren(TSharedPtr<FHierarchyElementView
 
 void UDataHierarchyViewModelBase::SetActiveHierarchySection(TSharedPtr<FHierarchySectionViewModel> Section)
 {
-	ActiveHierarchySection = Section;	
+	ActiveHierarchySectionViewModel = Section;	
 	RefreshHierarchyView(true);
 	OnHierarchySectionActivatedDelegate.ExecuteIfBound(Section);
 }
 
-TSharedPtr<FHierarchySectionViewModel> UDataHierarchyViewModelBase::GetActiveHierarchySection() const
+TSharedPtr<FHierarchySectionViewModel> UDataHierarchyViewModelBase::GetActiveHierarchySectionViewModel() const
 {
-	return ActiveHierarchySection.Pin();
+	return ActiveHierarchySectionViewModel.Pin();
 }
 
-UHierarchySection* UDataHierarchyViewModelBase::GetActiveHierarchySectionData() const
+const UHierarchySection* UDataHierarchyViewModelBase::GetActiveHierarchySectionData() const
 {
-	return ActiveHierarchySection.Pin()->GetDataMutable<UHierarchySection>();
+	return ActiveHierarchySectionViewModel.IsValid() ? ActiveHierarchySectionViewModel.Pin()->GetSectionData() : nullptr;
 }
 
 bool UDataHierarchyViewModelBase::IsHierarchySectionActive(const UHierarchySection* Section) const
 {
-	return ActiveHierarchySection.Pin()->GetData() == Section;
+	return ActiveHierarchySectionViewModel.IsValid() ? ActiveHierarchySectionViewModel.Pin()->GetSectionData() == Section : false;
 }
 
 FString UDataHierarchyViewModelBase::OnElementToStringDebug(TSharedPtr<FHierarchyElementViewModel> ElementViewModel) const
@@ -786,17 +744,24 @@ FHierarchyElementViewModel::~FHierarchyElementViewModel()
 	FilteredChildren.Empty();
 }
 
-UHierarchyElement* FHierarchyElementViewModel::AddChild(TSubclassOf<UHierarchyElement> NewChildClass, FHierarchyElementIdentity ChildIdentity)
+TSharedPtr<FHierarchyElementViewModel> FHierarchyElementViewModel::AddChild(TSubclassOf<UHierarchyElement> NewChildClass, int32 InsertIndex, FHierarchyElementIdentity ChildIdentity)
 {
-	UHierarchyElement* NewChild = NewObject<UHierarchyElement>(GetDataMutable(), NewChildClass);
+	UHierarchyElement* NewChild = GetDataMutable()->AddChild<UHierarchyElement>(NewChildClass, InsertIndex);
 	NewChild->SetFlags(RF_Transactional);
-	NewChild->Modify();
 	NewChild->SetIdentity(ChildIdentity);
-	GetDataMutable()->GetChildrenMutable().Add(NewChild);
+	NewChild->Modify();
 	
 	SyncViewModelsToData();
+
+	TSharedPtr<FHierarchyElementViewModel> ElementViewModel = FindViewModelForChild(NewChild);
+	ensureMsgf(ElementViewModel.IsValid(), TEXT("Invalid view model detected after syncing view models to data."));
+	
+	TInstancedStruct<FHierarchyElementChangedPayload_AddedElement> Payload = TInstancedStruct<FHierarchyElementChangedPayload_AddedElement>::Make();
+	Payload.GetMutable<FHierarchyElementChangedPayload_AddedElement>().AddedElementViewModel = ElementViewModel;
+	HierarchyViewModel->OnHierarchyElementChanged().ExecuteIfBound(Payload);
+	
 	HierarchyViewModel->OnHierarchyChanged().Broadcast();
-	return NewChild;
+	return ElementViewModel;
 }
 
 void FHierarchyElementViewModel::Tick(float DeltaTime)
@@ -896,7 +861,7 @@ const TArray<TSharedPtr<FHierarchyElementViewModel>>& FHierarchyElementViewModel
 {
 	FilteredChildren.Empty();
 
-	if(CanHaveChildren())
+	if(CanHaveChildren().bResult)
 	{
 		for(TSharedPtr<FHierarchyElementViewModel> Child : Children)
 		{
@@ -921,12 +886,12 @@ const TArray<TSharedPtr<FHierarchyElementViewModel>>& FHierarchyElementViewModel
 	return FilteredChildren;
 }
 
-void FHierarchyElementViewModel::SortChildrenData() const
+void FHierarchyElementViewModel::SortChildrenData()
 {
 	GetDataMutable()->GetChildrenMutable().StableSort([](const UHierarchyElement& ItemA, const UHierarchyElement& ItemB)
-		{
-			return ItemA.IsA<UHierarchyCategory>() && ItemB.IsA<UHierarchyItem>();
-		});
+	{
+		return ItemA.IsA<UHierarchyCategory>() && ItemB.IsA<UHierarchyItem>();
+	});
 }
 
 int32 FHierarchyElementViewModel::GetHierarchyDepth() const
@@ -1002,7 +967,7 @@ TSharedRef<FHierarchyElementViewModel> FHierarchyElementViewModel::ReparentToThi
 	return ViewModel.ToSharedRef();
 }
 
-TSharedPtr<FHierarchyElementViewModel> FHierarchyElementViewModel::FindViewModelForChild(UHierarchyElement* Child, bool bSearchRecursively) const
+TSharedPtr<FHierarchyElementViewModel> FHierarchyElementViewModel::FindViewModelForChild(const UHierarchyElement* Child, bool bSearchRecursively) const
 {
 	int32 Index = FindIndexOfChild(Child);
 	if(Index != INDEX_NONE)
@@ -1052,7 +1017,7 @@ TSharedPtr<FHierarchyElementViewModel> FHierarchyElementViewModel::FindViewModel
 	return nullptr;
 }
 
-int32 FHierarchyElementViewModel::FindIndexOfChild(UHierarchyElement* Child) const
+int32 FHierarchyElementViewModel::FindIndexOfChild(const UHierarchyElement* Child) const
 {
 	return Children.FindLastByPredicate([Child](TSharedPtr<FHierarchyElementViewModel> Item)
 	{
@@ -1060,14 +1025,14 @@ int32 FHierarchyElementViewModel::FindIndexOfChild(UHierarchyElement* Child) con
 	});
 }
 
-int32 FHierarchyElementViewModel::FindIndexOfDataChild(TSharedPtr<FHierarchyElementViewModel> Child) const
+int32 FHierarchyElementViewModel::FindIndexOfDataChild(TSharedPtr<const FHierarchyElementViewModel> Child) const
 {
-	return GetData()->GetChildren().Find(Child->GetDataMutable());
+	return GetData()->GetChildren().IndexOfByKey(Child->GetData());
 }
 
-int32 FHierarchyElementViewModel::FindIndexOfDataChild(UHierarchyElement* Child) const
+int32 FHierarchyElementViewModel::FindIndexOfDataChild(const UHierarchyElement* Child) const
 {
-	return GetData()->GetChildren().Find(Child);
+	return GetData()->GetChildren().IndexOfByKey(Child);
 }
 
 void FHierarchyElementViewModel::Delete()
@@ -1081,15 +1046,22 @@ void FHierarchyElementViewModel::DeleteChild(TSharedPtr<FHierarchyElementViewMod
 	GetDataMutable()->Modify();
 	GetDataMutable()->GetChildrenMutable().Remove(Child->GetDataMutable());
 	Children.Remove(Child);
+
+	TInstancedStruct<FHierarchyElementChangedPayload_DeletedElement> Payload = TInstancedStruct<FHierarchyElementChangedPayload_DeletedElement>::Make();
+	Payload.GetMutable<FHierarchyElementChangedPayload_DeletedElement>().DeletedElementViewModel = Child;
+	HierarchyViewModel->OnHierarchyElementChanged().ExecuteIfBound(Payload);
 }
 
 TOptional<EItemDropZone> FHierarchyElementViewModel::OnCanRowAcceptDrop(const FDragDropEvent& DragDropEvent, EItemDropZone ItemDropZone, TSharedPtr<FHierarchyElementViewModel> Item)
 {
 	if(TSharedPtr<FHierarchyDragDropOp> DragDropOp = DragDropEvent.GetOperationAs<FHierarchyDragDropOp>())
 	{
-		FCanPerformActionResults Results = CanDropOn(DragDropOp->GetDraggedElement().Pin(), ItemDropZone);
-		DragDropOp->SetDescription(Results.CanPerformMessage);
-		return Results.bCanPerform ? ItemDropZone : TOptional<EItemDropZone>();
+		FResultWithUserFeedback Results = CanDropOn(DragDropOp->GetDraggedElement().Pin(), ItemDropZone);
+		if(Results.UserFeedback.IsSet())
+		{
+			DragDropOp->SetDescription(Results.UserFeedback.GetValue());
+		}
+		return Results.bResult ? ItemDropZone : TOptional<EItemDropZone>();
 	}
 
 	return TOptional<EItemDropZone>();
@@ -1114,10 +1086,10 @@ void FHierarchyElementViewModel::OnRowDragLeave(const FDragDropEvent& DragDropEv
 	}
 }
 
-FHierarchyElementViewModel::FCanPerformActionResults FHierarchyElementViewModel::CanDrag()
+FHierarchyElementViewModel::FResultWithUserFeedback FHierarchyElementViewModel::CanDrag()
 {
-	FCanPerformActionResults Results = IsEditableByUser();
-	if(Results.bCanPerform == false)
+	FResultWithUserFeedback Results = IsEditableByUser();
+	if(Results.bResult == false)
 	{
 		return Results;
 	}
@@ -1125,9 +1097,205 @@ FHierarchyElementViewModel::FCanPerformActionResults FHierarchyElementViewModel:
 	return CanDragInternal();
 }
 
-FHierarchyElementViewModel::FCanPerformActionResults FHierarchyElementViewModel::CanDropOnInternal(TSharedPtr<FHierarchyElementViewModel>, EItemDropZone ItemDropZone)
+bool FHierarchyElementViewModel::IsExpandedByDefault() const
 {
-	return false;
+	// Otherwise, let the element decide
+	return IsExpandedByDefaultInternal();
+}
+
+FHierarchyElementViewModel::FResultWithUserFeedback FHierarchyElementViewModel::CanDropOn(TSharedPtr<FHierarchyElementViewModel> DraggedElement, EItemDropZone ItemDropZone)
+{
+	TOptional<FResultWithUserFeedback> CanDropOnOverrideResult = CanDropOnOverride(DraggedElement, ItemDropZone);
+	if(CanDropOnOverrideResult.IsSet())
+	{
+		return CanDropOnOverrideResult.GetValue();
+	}
+	
+	// Editability check
+	{
+		FResultWithUserFeedback Results = IsEditableByUser();
+		if(Results.bResult == false)
+		{
+			if(Results.UserFeedback.IsSet() == false)
+			{
+				Results.UserFeedback = FText::FormatOrdered(FDefaultUserFeedback::UneditableTarget, this->ToStringAsText());
+			}
+			
+			return Results;
+		}
+	}
+
+	// Self identity check
+	if(DraggedElement->GetData() == GetData())
+	{
+		return false;
+	}
+
+	// Immediate parent check; refuse if we are already parented to the target
+	if(DraggedElement->HasParent(AsShared(), false) && ItemDropZone == EItemDropZone::OntoItem)
+	{
+		return false;
+	}
+
+	// Recursive child check; refuse if we try to drag a parent onto its child
+	if(HasParent(DraggedElement, true))
+	{
+		return false;
+	}
+	
+	// Can Contain checks
+	if(ItemDropZone == EItemDropZone::OntoItem)
+	{
+		FResultWithUserFeedback Results = CanContain(DraggedElement->GetData()->GetClass());
+		if(Results.bResult == false)
+		{
+			if(Results.UserFeedback.IsSet() == false)
+			{
+				Results.UserFeedback = FText::FormatOrdered(FDefaultUserFeedback::TargetCantContainType,
+					GetData()->GetClass()->GetDisplayNameText(), DraggedElement->GetData()->GetClass()->GetDisplayNameText());
+			}
+			
+			return Results;
+		}
+	}
+	else
+	{
+		if(Parent.IsValid())
+		{
+			FResultWithUserFeedback Results = Parent.Pin()->CanContain(DraggedElement->GetData()->GetClass());
+			if(Results.bResult == false)
+			{
+				if(Results.UserFeedback.IsSet() == false)
+				{
+					Results.UserFeedback = FText::FormatOrdered(FDefaultUserFeedback::TargetCantContainType,
+						GetData()->GetClass()->GetDisplayNameText(), Parent.Pin()->GetData()->GetClass()->GetDisplayNameText());
+				}
+				
+				return Results;
+			}
+		}
+	}
+
+	// Internal check
+	FResultWithUserFeedback Results = CanDropOnInternal(DraggedElement, ItemDropZone);
+	
+	if(Results.bResult && Results.UserFeedback.IsSet() == false)
+	{
+		if(DraggedElement->IsForHierarchy() == false)
+		{
+			Results.UserFeedback = FText::FormatOrdered(FDefaultUserFeedback::AddElementFromSourceToHierarchy, DraggedElement->ToStringAsText(), this->ToStringAsText());
+		}
+		else
+		{
+			Results.UserFeedback = FText::FormatOrdered(FDefaultUserFeedback::MoveElementWithinHierarchy, DraggedElement->ToStringAsText(), this->ToStringAsText());
+		}
+	}
+	
+	return Results;
+}
+
+void FHierarchyElementViewModel::OnDroppedOn(TSharedPtr<FHierarchyElementViewModel> DroppedItem, EItemDropZone ItemDropZone)
+{
+	if(OnDroppedOnOverride(DroppedItem, ItemDropZone).IsSet())
+	{
+		return;
+	}
+	
+	FScopedTransaction Transaction(LOCTEXT("Transaction_MovedItem", "Moved an item in the hierarchy"));
+	HierarchyViewModel->GetHierarchyRoot()->Modify();
+
+	// We calculate the target view model (this if OntoItem, Parent if Above/Below the current item)
+	// and the insert index (INDEX_NONE means adding at the end)
+	TSharedPtr<FHierarchyElementViewModel> TargetViewModel;
+	int32 InsertIndex = INDEX_NONE;
+	if(ItemDropZone == EItemDropZone::OntoItem)
+	{
+		TargetViewModel = AsShared();
+		InsertIndex = INDEX_NONE;
+	}
+	else
+	{
+		if(Parent.IsValid())
+		{
+			TargetViewModel =  Parent.Pin();
+			int32 IndexOfThis = Parent.Pin()->FindIndexOfDataChild(AsShared());
+
+			// If above an item, we insert at this item's index
+			if(ItemDropZone == EItemDropZone::AboveItem)
+			{
+				InsertIndex = FMath::Max(IndexOfThis, 0);
+			}
+			// If below an item, we insert one index behind this item's index
+			else
+			{
+				InsertIndex = FMath::Min(IndexOfThis+1, Parent.Pin()->GetChildren().Num());
+			}
+		}
+	}
+
+	TSharedPtr<FHierarchyElementViewModel> NewItemViewModel;
+	if(ensure(TargetViewModel.IsValid()))
+	{
+		// If the dropped item is from the source, we duplicate it over
+		if(DroppedItem->IsForHierarchy() == false)
+		{
+			NewItemViewModel = TargetViewModel->DuplicateToThis(DroppedItem, InsertIndex);
+		}
+		// If the dropped item is from the hierarchy, we simply move it over
+		else
+		{
+			NewItemViewModel = TargetViewModel->ReparentToThis(DroppedItem, InsertIndex);
+		}
+	}
+	
+	if(NewItemViewModel.IsValid())
+	{
+		NewItemViewModel->PostAddFixup();
+
+		TargetViewModel->PostOnDroppedOn(NewItemViewModel);
+		
+		HierarchyViewModel->RefreshHierarchyView();
+		HierarchyViewModel->RefreshSourceView();
+	}
+	else
+	{
+		Transaction.Cancel();
+	}
+}
+
+FHierarchyElementViewModel::FResultWithUserFeedback FHierarchyElementViewModel::CanContain(TSubclassOf<UHierarchyElement> HierarchyElementType)
+{
+	// Editability check
+	{
+		FResultWithUserFeedback Results = IsEditableByUser();
+		if(Results.bResult == false)
+		{
+			return Results;
+		}
+	}
+
+	// Allow children check
+	{
+		FResultWithUserFeedback Results = CanHaveChildren();
+		if(Results.bResult == false)
+		{
+			return Results;
+		}
+	}
+
+	// Internal check
+	return CanContainInternal(HierarchyElementType);
+}
+
+bool FHierarchyElementViewModel::IsExpandedByDefaultInternal() const
+{
+	// By default, we expand all high-level elements
+	return GetHierarchyDepth() <= 1;
+}
+
+FHierarchyElementViewModel::FResultWithUserFeedback FHierarchyElementViewModel::CanDropOnInternal(TSharedPtr<FHierarchyElementViewModel> DraggedElement, EItemDropZone ItemDropZone)
+{
+	return true;
 }
 
 void FHierarchyElementViewModel::PropagateOnChildSynced()
@@ -1137,7 +1305,7 @@ void FHierarchyElementViewModel::PropagateOnChildSynced()
 
 FReply FHierarchyElementViewModel::OnDragDetected(const FGeometry& Geometry, const FPointerEvent& PointerEvent,	bool bIsSource)
 {
-	FCanPerformActionResults CanDragResults = CanDrag();
+	FResultWithUserFeedback CanDragResults = CanDrag();
 	if(CanDragResults == true)
 	{
 		// if the drag is coming from source, we check if any of the hierarchy data already contains that element and we don't start a drag drop in that case
@@ -1174,9 +1342,9 @@ FReply FHierarchyElementViewModel::OnDragDetected(const FGeometry& Geometry, con
 	else
 	{
 		// if we can't drag and have a message, we show it as a slate notification
-		if(CanDragResults.CanPerformMessage.IsEmpty() == false)
+		if(CanDragResults.UserFeedback.IsSet())
 		{
-			FNotificationInfo CantDragInfo(CanDragResults.CanPerformMessage);
+			FNotificationInfo CantDragInfo(CanDragResults.UserFeedback.GetValue());
 			FSlateNotificationManager::Get().AddNotification(CantDragInfo);
 		}
 	}
@@ -1194,95 +1362,68 @@ void FHierarchyRootViewModel::Initialize()
 	GetOnSynced().BindSP(this, &FHierarchyRootViewModel::PropagateOnSynced);
 }
 
-FHierarchyElementViewModel::FCanPerformActionResults FHierarchyRootViewModel::CanDropOnInternal(TSharedPtr<FHierarchyElementViewModel> DraggedElement, EItemDropZone ItemDropZone)
+FHierarchyElementViewModel::FResultWithUserFeedback FHierarchyRootViewModel::CanContainInternal(TSubclassOf<UHierarchyElement> InHierarchyElementType)
 {
-	FCanPerformActionResults Results(false);
-	
-	// we only allow drops if some general conditions are fulfilled
-	if(DraggedElement->GetData() != GetData() &&
-		(!DraggedElement->HasParent(AsShared(), false) || ItemDropZone != EItemDropZone::OntoItem)  &&
-		!HasParent(DraggedElement, true))
-	{
-		Results.bCanPerform = 
-			// items can be dropped onto the root directly if the section is set to "All"
-			(DraggedElement->GetData()->IsA<UHierarchyItem>() && HierarchyViewModel->GetActiveHierarchySectionData() == nullptr)
-				||
-			// categories can be dropped onto the root always
-			(DraggedElement->GetData()->IsA<UHierarchyCategory>());
+	// The root generally accepts items and categories as children; sections are not handled as typical children, but they are considered as such for this function.
+	FResultWithUserFeedback Results(InHierarchyElementType->IsChildOf<UHierarchyItem>() || InHierarchyElementType->IsChildOf<UHierarchyCategory>() || InHierarchyElementType->IsChildOf<UHierarchySection>());
+	return Results;
+}
 
-		if(Results.bCanPerform)
-		{
-			if(DraggedElement->IsForHierarchy() == false)
-			{
-				FText Message = LOCTEXT("CanDropSourceItemOnRootDragMessage", "Add {0} to the hierarchy root.");
-				Message = FText::FormatOrdered(Message, FText::FromString(DraggedElement->ToString()));
-				Results.CanPerformMessage = Message;
-			}
-			else
-			{
-				FText Message = LOCTEXT("CanDropHierarchyItemOnRootDragMessage", "Move {0} to the hierarchy root.");
-				Message = FText::FormatOrdered(Message, FText::FromString(DraggedElement->ToString()));
-				Results.CanPerformMessage = Message;
-			}			
-		}
-		else
-		{
-			FText Message = LOCTEXT("CantDropHierarchyItemOnRootDragMessage", "Can not add {0} here. Please add it to a category!");
-			Message = FText::FormatOrdered(Message, FText::FromString(DraggedElement->ToString()));
-			Results.CanPerformMessage = Message;
-		}
+FHierarchyElementViewModel::FResultWithUserFeedback FHierarchyRootViewModel::CanDropOnInternal(TSharedPtr<FHierarchyElementViewModel> DraggedElement, EItemDropZone ItemDropZone)
+{
+	FResultWithUserFeedback Results(true);
+
+	// We don't allow sections to be dropped on the root directly. This disables the Root Drop Zone while still allowing the drop between sections
+	if(DraggedElement->GetData()->IsA<UHierarchySection>() && ItemDropZone == EItemDropZone::OntoItem)
+	{
+		return false;
+	}
+	
+	// If we are not in the All section, we only accept categories to drop directly on the root
+	if(HierarchyViewModel->GetActiveHierarchySectionViewModel()->IsAllSection() == false && !DraggedElement->GetData()->IsA<UHierarchyCategory>())
+	{
+		Results.bResult = false;
+		FText BaseMessage = LOCTEXT("RootCanOnlyContainCategories", "While section {0} is active, the root only accepts categories. Switch to the All section first.");
+		Results.UserFeedback = FText::FormatOrdered(BaseMessage, HierarchyViewModel->GetActiveHierarchySectionViewModel()->GetSectionNameAsText());
 	}
 	
 	return Results;
 }
 
-void FHierarchyRootViewModel::OnDroppedOnInternal(TSharedPtr<FHierarchyElementViewModel> DroppedItem, EItemDropZone ItemDropZone)
-{
-	FScopedTransaction Transaction(LOCTEXT("Transaction_OnDropOnRoot", "Dropped item on root"));
-	HierarchyViewModel->GetHierarchyRoot()->Modify();
-
-	if(DroppedItem->GetDataMutable()->IsA<UHierarchyItem>() || DroppedItem->GetDataMutable()->IsA<UHierarchyCategory>())
-	{
-		TSharedPtr<FHierarchyElementViewModel> NewViewModel;
-		// we duplicate the item if the dragged item is from source
-		if(DroppedItem->IsForHierarchy() == false)
-		{
-			NewViewModel = DuplicateToThis(DroppedItem);
-		}
-		else
-		{
-			NewViewModel = ReparentToThis(DroppedItem);
-		}
-
-		if(UHierarchyCategory* AsCategory = Cast<UHierarchyCategory>(NewViewModel->GetDataMutable()))
-		{
-			AsCategory->SetSection(HierarchyViewModel->GetActiveHierarchySectionData());
-		}
-
-		HierarchyViewModel->RefreshHierarchyView();
-	}
-}
-
 TSharedPtr<FHierarchySectionViewModel> FHierarchyRootViewModel::AddSection()
 {
-	FScopedTransaction ScopedTransaction(LOCTEXT("NewSectionAdded","Added Section"));
+	FScopedTransaction ScopedTransaction(LOCTEXT("NewSectionAdded", "Added Section"));
 	HierarchyViewModel->GetHierarchyRoot()->Modify();
 	
-	UHierarchySection* SectionData = GetDataMutable<UHierarchyRoot>()->AddSection(LOCTEXT("HierarchyEditorDefaultNewSectionName", "Section"), 0, HierarchyViewModel->GetSectionDataClass());
-	SectionData->Modify();
-	TSharedPtr<FHierarchyElementViewModel> ViewModel = HierarchyViewModel->CreateViewModelForElement(SectionData, StaticCastSharedRef<FHierarchyRootViewModel>(AsShared()));
-	TSharedPtr<FHierarchySectionViewModel> SectionViewModel = StaticCastSharedPtr<FHierarchySectionViewModel>(ViewModel);
-	if(!ensureMsgf(SectionViewModel.IsValid(), TEXT("Make sure that CreateViewModelForData creates a FHierarchySectionViewModel (or derived) for UHierarchySection elements")))
+	TSet<FName> ExistingSectionNames;
+    	
+	for(FName& SectionName : GetData<UHierarchyRoot>()->GetSectionNames())
 	{
-		return nullptr;	
+		ExistingSectionNames.Add(SectionName);
 	}
-	
-	SectionViewModels.Add(SectionViewModel);
-	SyncViewModelsToData();
-	HierarchyViewModel->SetActiveHierarchySection(SectionViewModel);
 
+	FName NewName = UE::DataHierarchyEditor::GetUniqueName(FName(LOCTEXT("HierarchyEditorDefaultNewSectionName", "Section").ToString()), ExistingSectionNames);
+
+	UHierarchySection* NewSection = NewObject<UHierarchySection>(GetDataMutable(), HierarchyViewModel->GetSectionDataClass());
+	GetDataMutable<UHierarchyRoot>()->GetSectionDataMutable().Insert(NewSection, 0);
+	SyncViewModelsToData();
+	
+	TSharedPtr<FHierarchySectionViewModel> SectionViewModel = SectionViewModels[0];
+	ensureMsgf(SectionViewModel->GetData() == NewSection, TEXT("The section view model for a new section should always be at index 0 after syncing view models."));
+	
+	SectionViewModel->SetSectionName(NewName);
+	SectionViewModel->GetDataMutable()->Modify();
+	
+	HierarchyViewModel->SetActiveHierarchySection(SectionViewModel);
+	
 	OnSectionAddedDelegate.ExecuteIfBound(SectionViewModel);
+	
+	TInstancedStruct<FHierarchyElementChangedPayload_AddedElement> Payload = TInstancedStruct<FHierarchyElementChangedPayload_AddedElement>::Make();
+	Payload.GetMutable<FHierarchyElementChangedPayload_AddedElement>().AddedElementViewModel = SectionViewModel;
+	HierarchyViewModel->OnHierarchyElementChanged().ExecuteIfBound(Payload);
+	
 	OnSectionsChangedDelegate.ExecuteIfBound();
+	
 	return SectionViewModel;
 }
 
@@ -1293,12 +1434,12 @@ void FHierarchyRootViewModel::DeleteSection(TSharedPtr<FHierarchyElementViewMode
 	SectionViewModels.Remove(SectionViewModel);
 
 	OnSectionDeletedDelegate.ExecuteIfBound(SectionViewModel);
+	
+	TInstancedStruct<FHierarchyElementChangedPayload_DeletedElement> Payload = TInstancedStruct<FHierarchyElementChangedPayload_DeletedElement>::Make();
+	Payload.GetMutable<FHierarchyElementChangedPayload_DeletedElement>().DeletedElementViewModel = SectionViewModel;
+	HierarchyViewModel->OnHierarchyElementChanged().ExecuteIfBound(Payload);
+	
 	OnSectionsChangedDelegate.ExecuteIfBound();
-}
-
-void FHierarchyRootViewModel::PropagateOnSynced()
-{
-	OnSyncPropagatedDelegate.ExecuteIfBound();
 }
 
 void FHierarchyRootViewModel::SyncViewModelsToDataInternal()
@@ -1337,8 +1478,8 @@ void FHierarchyRootViewModel::SyncViewModelsToDataInternal()
 
 		if(SectionViewModel == nullptr)
 		{
-			SectionViewModel = MakeShared<FHierarchySectionViewModel>(Section, StaticCastSharedRef<FHierarchyRootViewModel>(AsShared()), HierarchyViewModel);
-			SectionViewModel->SyncViewModelsToData();;
+			SectionViewModel = StaticCastSharedPtr<FHierarchySectionViewModel>(HierarchyViewModel->CreateViewModelForElement(Section, StaticCastSharedRef<FHierarchyRootViewModel>(AsShared())));
+			SectionViewModel->SyncViewModelsToData();
 		}
 		
 		NewSectionViewModels.Add(SectionViewModel);
@@ -1359,6 +1500,41 @@ void FHierarchyRootViewModel::SyncViewModelsToDataInternal()
 				<
 			GetDataMutable<UHierarchyRoot>()->GetSectionData().Find(Cast<UHierarchySection>(ItemB->GetDataMutable())); 
 		});
+}
+
+void FHierarchyRootViewModel::PostOnDroppedOn(TSharedPtr<FHierarchyElementViewModel> DroppedElementViewModel)
+{
+	// If we are in the all section, we clear the section association
+	if(HierarchyViewModel->GetActiveHierarchySectionViewModel()->IsAllSection())
+	{
+		DroppedElementViewModel->GetDataMutable()->DeleteMetaDataOfType<FDataHierarchyElementMetaData_SectionAssociation>();
+	}
+	// If not, we update the section association
+	else
+	{
+		FDataHierarchyElementMetaData_SectionAssociation* SectionAssociation = DroppedElementViewModel->GetDataMutable()->FindOrAddMetaDataOfType<FDataHierarchyElementMetaData_SectionAssociation>();
+		SectionAssociation->Section = HierarchyViewModel->GetActiveHierarchySectionViewModel()->GetSectionData();
+	}
+}
+
+void FHierarchyRootViewModel::PropagateOnSynced()
+{
+	OnSyncPropagatedDelegate.ExecuteIfBound();
+}
+
+FHierarchySectionViewModel::FHierarchySectionViewModel(UHierarchySection* InItem, TSharedRef<FHierarchyRootViewModel> InParent, TWeakObjectPtr<UDataHierarchyViewModelBase> InHierarchyViewModel)
+	: FHierarchyElementViewModel(InItem, InParent, InHierarchyViewModel, InParent->IsForHierarchy())
+{
+}
+
+const UHierarchySection* FHierarchySectionViewModel::GetSectionData() const
+{
+	if(IsAllSection())
+	{
+		return nullptr;
+	}
+
+	return GetData<UHierarchySection>();
 }
 
 FString FHierarchySectionViewModel::ToString() const
@@ -1388,139 +1564,68 @@ void FHierarchySectionViewModel::SetSectionNameAsText(const FText& Text)
 
 FText FHierarchySectionViewModel::GetSectionNameAsText() const
 {
-	if(UHierarchySection* Section = Cast<UHierarchySection>(Element))
-	{
-		return Section->GetSectionNameAsText();
-	}
-
-	return LOCTEXT("DefaultSectionName", "All");
+	return Cast<UHierarchySection>(Element)->GetSectionNameAsText();
 }
 
 FText FHierarchySectionViewModel::GetSectionTooltip() const
 {
-	if(UHierarchySection* Section = Cast<UHierarchySection>(Element))
-	{
-		return Section->GetTooltip();
-	}
-	
-	return FText::GetEmpty();
+	return Cast<UHierarchySection>(Element)->GetTooltip();
 }
 
-FHierarchyElementViewModel::FCanPerformActionResults FHierarchySectionViewModel::CanDragInternal()
+bool FHierarchySectionViewModel::AllowEditingInDetailsPanel() const
 {
-	// We only allow hierarchy sections to be dragged, excluding the All section that has no valid data
-	return IsForHierarchy() && GetData() != nullptr;
+	return IsForHierarchy() && !IsAllSection();
+}
+
+FHierarchyElementViewModel::FResultWithUserFeedback FHierarchySectionViewModel::IsEditableByUser()
+{
+	// We generally leave the All section for the hierarchy editable as we still need to allow drag & drop on it
+	return FResultWithUserFeedback(IsForHierarchy());
+}
+
+FHierarchyElementViewModel::FResultWithUserFeedback FHierarchySectionViewModel::CanDragInternal()
+{
+	return IsForHierarchy() && !IsAllSection();
 }
 
 bool FHierarchySectionViewModel::CanRenameInternal()
 {
-	return IsForHierarchy() && GetData() != nullptr;
+	return IsForHierarchy() && !IsAllSection();
 }
 
 bool FHierarchySectionViewModel::CanDeleteInternal()
 {
-	return IsForHierarchy() && GetData() != nullptr;
+	return IsForHierarchy() && !IsAllSection();
 }
 
-FHierarchyElementViewModel::FCanPerformActionResults FHierarchySectionViewModel::CanDropOnInternal(TSharedPtr<FHierarchyElementViewModel> DraggedElement, EItemDropZone ItemDropZone)
+TOptional<bool> FHierarchySectionViewModel::OnDroppedOnOverride(TSharedPtr<FHierarchyElementViewModel> DroppedElementViewModel, EItemDropZone ItemDropZone)
 {
-	if(bDropDisallowed)
-	{
-		return false;
-	}
-	
-	FCanPerformActionResults Results(false);
-	// we don't allow dropping onto source sections and we don't specify a message as the sections aren't going to light up as valid drop targets
-	if(IsForHierarchy() == false)
-	{
-		return false;
-	}
-	
-	if(const UHierarchyCategory* Category = Cast<UHierarchyCategory>(DraggedElement->GetData()))
-	{
-		if(ItemDropZone == EItemDropZone::OntoItem)
-		{
-			FText Message = LOCTEXT("DropCategoryOnSectionDragMessage", "Add {0} to section {1}");
-			Message = FText::FormatOrdered(Message, FText::FromString(DraggedElement->ToString()), FText::FromString(ToString()));
-			
-			Results.bCanPerform = GetData() != Category->GetSection();
-			Results.CanPerformMessage = Results.bCanPerform ? Message : FText::GetEmpty();
-		}
-	}
-	else if(UHierarchySection* DraggedSection = Cast<UHierarchySection>(DraggedElement->GetDataMutable()))
-	{
-		const bool bSameSection = GetData() == DraggedSection;
-
-		// If we drag a section onto a section, nothing happens
-		if(ItemDropZone == EItemDropZone::OntoItem)
-		{
-			Results.bCanPerform = false;
-			return Results;
-		}
-
-		// The 'All' section does not accept any drop actions.
-		if(GetData() == nullptr)
-		{
-			Results.bCanPerform = false;
-			return Results;
-		}
-		
-		int32 DraggedSectionIndex = GetHierarchyViewModel()->GetHierarchyRoot()->GetSectionIndex(DraggedSection);
-		int32 InsertionIndex = GetHierarchyViewModel()->GetHierarchyRoot()->GetSectionIndex(GetDataMutable<UHierarchySection>());
-		// we add 1 to the insertion index if it's below an item because we either want to insert at the current index to place the item above, or at current+1 for below
-		InsertionIndex += ItemDropZone == EItemDropZone::AboveItem ? -1 : 1;
-
-		Results.bCanPerform = !bSameSection && DraggedSectionIndex != InsertionIndex;
-
-		if(Results.bCanPerform)
-		{
-			if(ItemDropZone != EItemDropZone::OntoItem)
-			{
-				FText Message = LOCTEXT("MoveSectionLeftDragMessage", "Move section here");
-				Message = FText::FormatOrdered(Message, FText::FromString(DraggedElement->ToString()));
-				Results.CanPerformMessage = Message;
-			}
-		}
-	}
-	else if(UHierarchyItem* Item = Cast<UHierarchyItem>(DraggedElement->GetDataMutable()))
-	{
-		FText Message = LOCTEXT("CantDropItemOnSectionDragMessage", "Can't drop items onto sections. Please drag a category onto section {0}");
-		Message = FText::FormatOrdered(Message, FText::FromString(ToString()));
-		Results.bCanPerform = false;
-		Results.CanPerformMessage = Message;
-	}
-
-	return Results;
-}
-
-void FHierarchySectionViewModel::OnDroppedOnInternal(TSharedPtr<FHierarchyElementViewModel> DroppedItem, EItemDropZone ItemDropZone)
-{
-	if(DroppedItem->GetData()->IsA<UHierarchySection>())
+	if(DroppedElementViewModel->GetData()->IsA<UHierarchySection>())
 	{
 		FScopedTransaction Transaction(LOCTEXT("Transaction_OnSectionMoved", "Moved section"));
 		HierarchyViewModel->GetHierarchyRoot()->Modify();
-
-		UHierarchySection* DraggedSectionData = DroppedItem->GetDataMutable<UHierarchySection>();
-
+	
+		UHierarchySection* DraggedSectionData = DroppedElementViewModel->GetDataMutable<UHierarchySection>();
+	
 		int32 IndexOfThis = HierarchyViewModel->GetHierarchyRoot()->GetSectionData().Find(GetDataMutable<UHierarchySection>());
 		int32 DraggedSectionIndex = HierarchyViewModel->GetHierarchyRoot()->GetSectionData().Find(DraggedSectionData);
-
+	
 		TArray<TObjectPtr<UHierarchySection>>& SectionData = HierarchyViewModel->GetHierarchyRoot()->GetSectionDataMutable();
 		int32 Count = SectionData.Num();
-
+	
 		bool bDropSucceeded = false;
 		// above constitutes to the left here
 		if(ItemDropZone == EItemDropZone::AboveItem)
 		{
 			SectionData.RemoveAt(DraggedSectionIndex);
 			SectionData.Insert(DraggedSectionData, FMath::Max(IndexOfThis, 0));
-
+	
 			bDropSucceeded = true;
 		}
 		else if(ItemDropZone == EItemDropZone::BelowItem)
 		{
 			SectionData.RemoveAt(DraggedSectionIndex);
-
+	
 			if(IndexOfThis + 1 > SectionData.Num())
 			{
 				SectionData.Add(DraggedSectionData);
@@ -1529,204 +1634,162 @@ void FHierarchySectionViewModel::OnDroppedOnInternal(TSharedPtr<FHierarchyElemen
 			{
 				SectionData.Insert(DraggedSectionData, FMath::Min(IndexOfThis+1, Count));
 			}
-
+	
 			bDropSucceeded = true;
-
 		}
-
+	
 		if(bDropSucceeded)
 		{
 			HierarchyViewModel->ForceFullRefresh();
 			HierarchyViewModel->OnHierarchyChanged().Broadcast();
 		}
+		
+		return true;
 	}
-	else if(UHierarchyCategory* HierarchyCategory = DroppedItem->GetDataMutable<UHierarchyCategory>())
+
+	if(UHierarchyElement* DroppedElement = DroppedElementViewModel->GetDataMutable())
 	{
-		FScopedTransaction Transaction(LOCTEXT("Transaction_OnSectionDrop", "Moved category to section"));
+		FScopedTransaction Transaction(LOCTEXT("Transaction_OnSectionDrop", "Moved element to section"));
 		HierarchyViewModel->GetHierarchyRoot()->Modify();
 		
-		HierarchyCategory->SetSection(GetDataMutable<UHierarchySection>());
-
-		// we null out any sections for all contained categories
-		TArray<UHierarchyCategory*> AllChildCategories;
-		HierarchyCategory->GetChildrenOfType<UHierarchyCategory>(AllChildCategories, true);
-		for(UHierarchyCategory* ChildCategory : AllChildCategories)
+		// If we are in the all section, we clear the section association
+		if(IsAllSection())
 		{
-			ChildCategory->SetSection(nullptr);
+			DroppedElement->DeleteMetaDataOfType<FDataHierarchyElementMetaData_SectionAssociation>();
 		}
-
-		// we only need to reparent if the parent isn't already the root. This stops unnecessary reordering
-		if(DroppedItem->GetParent() != HierarchyViewModel->GetHierarchyRootViewModel())
+		// If not, we update the section association
+		else
 		{
-			HierarchyViewModel->GetHierarchyRootViewModel()->ReparentToThis(DroppedItem);
+			FDataHierarchyElementMetaData_SectionAssociation* SectionAssociation = DroppedElement->FindOrAddMetaDataOfType<FDataHierarchyElementMetaData_SectionAssociation>();
+			SectionAssociation->Section = GetSectionData();
+		}
+		
+		// we only need to reparent if the parent isn't already the root. This stops unnecessary reordering
+		if(DroppedElementViewModel->GetParent() != HierarchyViewModel->GetHierarchyRootViewModel())
+		{
+			HierarchyViewModel->GetHierarchyRootViewModel()->ReparentToThis(DroppedElementViewModel);
 		}
 		
 		HierarchyViewModel->RefreshHierarchyView();
 		HierarchyViewModel->OnHierarchyChanged().Broadcast();
+		
+		return true;
 	}
+
+	return true;
+}
+
+FHierarchyElementViewModel::FResultWithUserFeedback FHierarchySectionViewModel::CanContainInternal(TSubclassOf<UHierarchyElement> InHierarchyElementType)
+{
+	// While a section doesn't actually 'contain' a category as a child, semantically it gets treated as such in the drag & drop logic
+	if(InHierarchyElementType->IsChildOf<UHierarchyCategory>())
+	{
+		return true;
+	}
+
+	FResultWithUserFeedback Results(false);
+	Results.UserFeedback = LOCTEXT("SectionsCanOnlyContainCategoriesFeedback", "Sections can only contain categories.");
+	return Results;
+}
+
+FHierarchyElementViewModel::FResultWithUserFeedback FHierarchySectionViewModel::CanDropOnInternal(TSharedPtr<FHierarchyElementViewModel> DraggedElementViewModel, EItemDropZone ItemDropZone)
+{
+	FResultWithUserFeedback Results(false);
+	// we don't allow dropping onto source sections and we don't specify a message as the sections aren't going to light up as valid drop targets
+	if(IsForHierarchy() == false)
+	{
+		return false;
+	}
+	
+	if(UHierarchySection* DraggedSection = Cast<UHierarchySection>(DraggedElementViewModel->GetDataMutable()))
+	{
+		TSharedPtr<FHierarchySectionViewModel> DraggedSectionViewModel = StaticCastSharedPtr<FHierarchySectionViewModel>(DraggedElementViewModel);
+		const bool bSameSection = GetSectionData() == DraggedSectionViewModel->GetSectionData();
+
+		// If we drag a section onto a section, nothing happens
+		if(ItemDropZone == EItemDropZone::OntoItem)
+		{
+			Results.bResult = false;
+			return Results;
+		}
+
+		// The 'All' section does not accept any section drop actions.
+		if(IsAllSection())
+		{
+			Results.bResult = false;
+			return Results;
+		}
+		
+		int32 DraggedSectionIndex = GetHierarchyViewModel()->GetHierarchyRoot()->GetSectionIndex(DraggedSection);
+		int32 ThisSectionIndex = GetHierarchyViewModel()->GetHierarchyRoot()->GetSectionIndex(GetDataMutable<UHierarchySection>());
+
+		// We add +1 if below the item, or -1 if above the item, to determine if we'd land on the same index as we currently are.
+		// For example, if we have [Section1] [Section2] [Section3], and we drag [Section2] onto the left part of [Section3] or right part of [Section1], nothing should happen
+		ThisSectionIndex += ItemDropZone == EItemDropZone::AboveItem ? -1 : 1;
+		
+		Results.bResult = !bSameSection && DraggedSectionIndex != ThisSectionIndex;
+
+		if(Results.bResult)
+		{
+			if(ItemDropZone != EItemDropZone::OntoItem)
+			{
+				FText Message = LOCTEXT("MoveSectionLeftDragMessage", "Move section {0} here");
+				Message = FText::FormatOrdered(Message, FText::FromString(DraggedElementViewModel->ToString()));
+				Results.UserFeedback = Message;
+			}
+		}
+	}
+	// For any element other than sections, we let the CanContain check handle that will be called before this filter out invalid element types
+	// If it's a valid type, we assume it's generally allowed to be dropped onto a section
+	else
+	{
+		if(ItemDropZone == EItemDropZone::OntoItem)
+		{
+			// We only allow adding to a section if the element isn't already part of that section
+			FDataHierarchyElementMetaData_SectionAssociation SectionAssociation = DraggedElementViewModel->GetData()->FindMetaDataOfTypeOrDefault<FDataHierarchyElementMetaData_SectionAssociation>();
+			
+			Results.bResult = SectionAssociation.Section != GetSectionData();
+			if(Results.bResult == true)
+			{
+				FText Message = LOCTEXT("AssociateElementWithSectionDragMessage", "Associate element {0} with section {1}");
+				Results.UserFeedback = FText::FormatOrdered(Message, FText::FromString(DraggedElementViewModel->ToString()), GetSectionNameAsText()); 
+			}
+		}
+		
+		return Results;
+	}
+
+	return Results;
 }
 
 void FHierarchySectionViewModel::FinalizeInternal()
 {
-	if(HierarchyViewModel->GetActiveHierarchySection() == AsShared())
+	if(HierarchyViewModel->GetActiveHierarchySectionViewModel() == AsShared())
 	{
 		HierarchyViewModel->SetActiveHierarchySection(HierarchyViewModel->GetDefaultHierarchySectionViewModel());
 	}
-
-	// we make sure to reset all categories' section entry that were referencing this section
-	TArray<UHierarchyCategory*> AllCategories;
-	HierarchyViewModel->GetHierarchyRoot()->GetChildrenOfType<UHierarchyCategory>(AllCategories, true);
-
-	for(UHierarchyCategory* Category : AllCategories)
-	{
-		if(Category->GetSection() == GetData())
-		{
-			Category->SetSection(nullptr);
-		}
-	}
 }
 
-::FHierarchyElementViewModel::FCanPerformActionResults FHierarchyItemViewModel::CanDropOnInternal(TSharedPtr<FHierarchyElementViewModel> DraggedElement, EItemDropZone ItemDropZone)
+FHierarchyElementViewModel::FResultWithUserFeedback FHierarchyItemViewModel::CanContainInternal(TSubclassOf<UHierarchyElement> InHierarchyElement)
 {
-	bool bAllowDrop = false;
-	
-	TSharedPtr<FHierarchyElementViewModel> SourceDropItem = DraggedElement;
-	TSharedPtr<FHierarchyElementViewModel> TargetDropItem = AsShared();
-
-	// we only allow drops if some general conditions are fulfilled
-	if(SourceDropItem->GetData() != TargetDropItem->GetData() &&
-		(!SourceDropItem->HasParent(TargetDropItem, false) || ItemDropZone != EItemDropZone::OntoItem)  &&
-		!TargetDropItem->HasParent(SourceDropItem, true))
-	{
-		// items can be generally be dropped above/below other items
-		bAllowDrop = (SourceDropItem->GetData()->IsA<UHierarchyItem>() && ItemDropZone != EItemDropZone::OntoItem);
-	}
-
-	return bAllowDrop;
+	// By default, items can't contain other children
+	return false;
 }
 
-void FHierarchyItemViewModel::OnDroppedOnInternal(TSharedPtr<FHierarchyElementViewModel> DroppedItem, EItemDropZone ItemDropZone)
+FHierarchyElementViewModel::FResultWithUserFeedback FHierarchyItemViewModel::CanDropOnInternal(TSharedPtr<FHierarchyElementViewModel> DraggedElement, EItemDropZone ItemDropZone)
 {
-	FScopedTransaction Transaction(LOCTEXT("Transaction_MovedItem", "Moved an item in the hierarchy"));
-	HierarchyViewModel->GetHierarchyRoot()->Modify();
-	
-	bool bDropSucceeded = false;
-	if(ItemDropZone == EItemDropZone::AboveItem)
-	{
-		int32 IndexOfThis = Parent.Pin()->FindIndexOfDataChild(AsShared());
-
-		if(DroppedItem->IsForHierarchy() == false)
-		{
-			Parent.Pin()->DuplicateToThis(DroppedItem, FMath::Max(IndexOfThis, 0));
-		}
-		else
-		{
-			Parent.Pin()->ReparentToThis(DroppedItem, FMath::Max(IndexOfThis, 0));
-		}
-
-		bDropSucceeded = true;
-	}
-	else if(ItemDropZone == EItemDropZone::BelowItem)
-	{
-		int32 IndexOfThis = Parent.Pin()->FindIndexOfDataChild(AsShared());
-		
-		if(DroppedItem->IsForHierarchy() == false)
-		{
-			Parent.Pin()->DuplicateToThis(DroppedItem, FMath::Min(IndexOfThis+1, Parent.Pin()->GetChildren().Num()));
-		}
-		else
-		{
-			Parent.Pin()->ReparentToThis(DroppedItem, FMath::Min(IndexOfThis+1, Parent.Pin()->GetChildren().Num()));
-		}
-
-		bDropSucceeded = true;
-	}
-
-	if(bDropSucceeded)
-	{
-		HierarchyViewModel->RefreshHierarchyView();
-		HierarchyViewModel->RefreshSourceView();
-	}
-	else
-	{
-		Transaction.Cancel();
-	}
+	// items can be generally be dropped above/below other items
+	return (GetData()->IsA<UHierarchyItem>() && ItemDropZone != EItemDropZone::OntoItem);
 }
 
-void FHierarchyCategoryViewModel::OnDroppedOnInternal(TSharedPtr<FHierarchyElementViewModel> DroppedItem, EItemDropZone ItemDropZone)
+const FTableRowStyle* FHierarchyItemViewModel::GetRowStyle() const
 {
-	FScopedTransaction Transaction(LOCTEXT("Transaction_OnCategoryDrop", "Dropped item on/above/below category"));
-	HierarchyViewModel->GetHierarchyRoot()->Modify();
-	
-	if(UHierarchyCategory* Category = DroppedItem->GetDataMutable<UHierarchyCategory>())
-	{
-		// if we are dragging a category above/below another category and the new parent is going to be the root, we update its section to the active section
-		if(ItemDropZone != EItemDropZone::OntoItem)
-		{
-			if(Parent.IsValid() && Parent == HierarchyViewModel->GetHierarchyRootViewModel())
-			{
-				Category->SetSection(HierarchyViewModel->GetActiveHierarchySectionData());
+	return &FAppStyle::Get().GetWidgetStyle<FTableRowStyle>("TableView.Row");
+}
 
-				// we null out any sections for all contained categories
-				TArray<UHierarchyCategory*> AllChildCategories;
-				Category->GetChildrenOfType<UHierarchyCategory>(AllChildCategories, true);
-				for(UHierarchyCategory* ChildCategory : AllChildCategories)
-				{
-					ChildCategory->SetSection(nullptr);
-				}
-			}				
-		}
-		// if we are dragging a category onto another category, we null out its section instead
-		else
-		{
-			Category->SetSection(nullptr);
-
-			// we null out any sections for all contained categories
-			TArray<UHierarchyCategory*> AllChildCategories;
-			Category->GetChildrenOfType<UHierarchyCategory>(AllChildCategories, true);
-			for(UHierarchyCategory* ChildCategory : AllChildCategories)
-			{
-				ChildCategory->SetSection(nullptr);
-			}
-		}			
-	}
-
-	// the actual moving of the item happens here
-	if(ItemDropZone == EItemDropZone::OntoItem)
-	{
-		if(DroppedItem->IsForHierarchy() == false)
-		{
-			DuplicateToThis(DroppedItem);
-		}
-		else
-		{
-			ReparentToThis(DroppedItem);
-		}
-	}
-	else if(ItemDropZone == EItemDropZone::AboveItem)
-	{
-		int32 IndexOfThis = Parent.Pin()->FindIndexOfDataChild(AsShared());
-		if(DroppedItem->IsForHierarchy() == false)
-		{
-			Parent.Pin()->DuplicateToThis(DroppedItem, FMath::Max(IndexOfThis, 0));
-		}
-		else
-		{				
-			Parent.Pin()->ReparentToThis(DroppedItem, FMath::Max(IndexOfThis, 0));
-		}
-	}
-	else if(ItemDropZone == EItemDropZone::BelowItem)
-	{
-		int32 IndexOfThis = Parent.Pin()->FindIndexOfDataChild(AsShared());
-		if(DroppedItem->IsForHierarchy() == false)
-		{
-			Parent.Pin()->DuplicateToThis(DroppedItem, FMath::Min(IndexOfThis+1, Parent.Pin()->GetChildren().Num()));
-		}
-		else
-		{
-			Parent.Pin()->ReparentToThis(DroppedItem, FMath::Min(IndexOfThis+1, Parent.Pin()->GetChildren().Num()));
-		}
-	}
+const FTableRowStyle* FHierarchyCategoryViewModel::GetRowStyle() const
+{
+	return &FDataHierarchyEditorStyle::Get().GetWidgetStyle<FTableRowStyle>("HierarchyEditor.Row.Category");
 }
 
 void UDataHierarchyViewModelBase::AddCategory(TSharedPtr<FHierarchyElementViewModel> CategoryParent) const
@@ -1752,13 +1815,12 @@ void UDataHierarchyViewModelBase::AddCategory(TSharedPtr<FHierarchyElementViewMo
 
 	UClass* CategoryClass = GetCategoryDataClass();
 	
-	UHierarchyCategory* Category = Cast<UHierarchyCategory>(CategoryParent->AddChild(CategoryClass, UHierarchyCategory::ConstructIdentity()));
-	
-	TSharedPtr<FHierarchyElementViewModel> ViewModel = CategoryParent->FindViewModelForChild(Category, false);
-	if(ensureMsgf(ViewModel.IsValid(), TEXT("Could not find view model for new category of type '%s'. Please ensure your 'CreateViewModelForData' function creates a view model."), *CategoryClass->GetName()))
+	TSharedPtr<FHierarchyCategoryViewModel> CategoryViewModel = StaticCastSharedPtr<FHierarchyCategoryViewModel>(CategoryParent->AddChild(CategoryClass, INDEX_NONE, UHierarchyCategory::ConstructIdentity()));
+	if(ensureMsgf(CategoryViewModel.IsValid(), TEXT("Could not find view model for new category of type '%s'. Please ensure your 'CreateViewModelForData' function creates a view model."), *CategoryClass->GetName()))
 	{		
 		TArray<UHierarchyCategory*> SiblingCategories;
-		Category->GetTypedOuter<UHierarchyElement>()->GetChildrenOfType<UHierarchyCategory>(SiblingCategories);
+
+		CategoryViewModel->GetParent().Pin()->GetData()->GetChildrenOfType<UHierarchyCategory>(SiblingCategories);
 		
 		TSet<FName> CategoryNames;
 		for(const auto& SiblingCategory : SiblingCategories)
@@ -1766,22 +1828,12 @@ void UDataHierarchyViewModelBase::AddCategory(TSharedPtr<FHierarchyElementViewMo
 			CategoryNames.Add(SiblingCategory->GetCategoryName());
 		}
 
-		Category->SetCategoryName(UE::DataHierarchyEditor::GetUniqueName(FName("New Category"), CategoryNames));
-		
-		// we only set the section property if the current section isn't set to "All"
-		Category->SetSection(GetActiveHierarchySectionData());
+		CategoryViewModel->SetCategoryName(UE::DataHierarchyEditor::GetUniqueName(FName("New Category"), CategoryNames));
 		
 		RefreshHierarchyView();
-
-		OnElementAddedDelegate.ExecuteIfBound(ViewModel);
+		
+		//OnElementAddedDelegate.ExecuteIfBound(ViewModel);
 	}
-}
-
-void UDataHierarchyViewModelBase::AddSection() const
-{
-	TSharedPtr<FHierarchySectionViewModel> SectionViewModel = GetHierarchyRootViewModel()->AddSection();	
-	OnElementAddedDelegate.ExecuteIfBound(SectionViewModel);
-	OnHierarchyChangedDelegate.Broadcast();
 }
 
 void UDataHierarchyViewModelBase::GenerateDynamicContextMenu(UToolMenu* ToolMenu)
@@ -1811,18 +1863,56 @@ void UDataHierarchyViewModelBase::GenerateDynamicContextMenuInternal(UToolMenu* 
 		return;
 	}
 
-	UDataHierarchyViewModelBase* HierarchyViewModel = HierarchyMenuContext->HierarchyViewModel.Get();
+	// Disclaimer: We aren't simply using the commands with the command list, because the regular commandlist logic does not allow us to pass in tool menu contexts.
+	// CommandLists work with shortcuts, meaning there might not be a menu to work with.
+	// This means for something like a 'Delete' action, we have to figure out 'what' to delete without context, which is difficult since we have 2 tree views & selected sections.
+	// When we DO have a menu, we want to use the better ToolMenu logic that tells us what elements we are operating on.
+	
+	// Find
+	{
+		FToolUIAction Action;
+		Action.ExecuteAction = FToolMenuExecuteAction::CreateUObject(this, &UDataHierarchyViewModelBase::ToolMenuNavigateTo);
+		Action.CanExecuteAction = FToolMenuCanExecuteAction::CreateUObject(this, &UDataHierarchyViewModelBase::ToolMenuCanNavigateTo);
+		Action.IsActionVisibleDelegate = FToolMenuIsActionButtonVisible::CreateUObject(this, &UDataHierarchyViewModelBase::ToolMenuCanNavigateTo);
 
-	DynamicToolMenu->AddMenuEntry("Dynamic", FToolMenuEntry::InitMenuEntryWithCommandList(FDataHierarchyEditorCommands::Get().FindInHierarchy, HierarchyViewModel->GetCommands(), TAttribute<FText>(), TAttribute<FText>(), FSlateIcon(FAppStyle::GetAppStyleSetName(), "Icons.Find")));
-	DynamicToolMenu->AddMenuEntry("Dynamic", FToolMenuEntry::InitMenuEntryWithCommandList(FGenericCommands::Get().Rename, HierarchyViewModel->GetCommands()));
-	DynamicToolMenu->AddMenuEntry("Dynamic", FToolMenuEntry::InitMenuEntryWithCommandList(FGenericCommands::Get().Delete, HierarchyViewModel->GetCommands()));
+		TSharedPtr<FUICommandInfo> Command = FDataHierarchyEditorCommands::Get().FindInHierarchy;
+		FToolMenuEntry MenuEntry = FToolMenuEntry::InitMenuEntry(Command->GetCommandName(), Command->GetLabel(), Command->GetDescription(), Command->GetIcon(), Action);
+		MenuEntry.InputBindingLabel = Command->GetInputText();
+		DynamicToolMenu->AddMenuEntry("Dynamic", MenuEntry);
+	}
+	
+	// Rename
+	{
+		FToolUIAction Action;
+		Action.ExecuteAction = FToolMenuExecuteAction::CreateUObject(this, &UDataHierarchyViewModelBase::ToolMenuRequestRename);
+		Action.CanExecuteAction = FToolMenuCanExecuteAction::CreateUObject(this, &UDataHierarchyViewModelBase::ToolMenuCanRequestRename);
+		Action.IsActionVisibleDelegate = FToolMenuIsActionButtonVisible::CreateUObject(this, &UDataHierarchyViewModelBase::ToolMenuCanRequestRename);
+
+		TSharedPtr<FUICommandInfo> Command = FGenericCommands::Get().Rename;
+		FToolMenuEntry MenuEntry = FToolMenuEntry::InitMenuEntry(Command->GetCommandName(), Command->GetLabel(), Command->GetDescription(), Command->GetIcon(), Action);
+		MenuEntry.InputBindingLabel = Command->GetInputText();
+		DynamicToolMenu->AddMenuEntry("Dynamic", MenuEntry);
+	}
+
+	// Delete
+	{
+		FToolUIAction Action;
+		Action.ExecuteAction = FToolMenuExecuteAction::CreateUObject(this, &UDataHierarchyViewModelBase::ToolMenuDelete);
+		Action.CanExecuteAction = FToolMenuCanExecuteAction::CreateUObject(this, &UDataHierarchyViewModelBase::ToolMenuCanDelete);
+		Action.IsActionVisibleDelegate = FToolMenuIsActionButtonVisible::CreateUObject(this, &UDataHierarchyViewModelBase::ToolMenuCanDelete);
+		
+		TSharedPtr<FUICommandInfo> Command = FGenericCommands::Get().Delete;
+		FToolMenuEntry MenuEntry = FToolMenuEntry::InitMenuEntry(Command->GetCommandName(), Command->GetLabel(), Command->GetDescription(), Command->GetIcon(), Action);
+		MenuEntry.InputBindingLabel = Command->GetInputText();
+		DynamicToolMenu->AddMenuEntry("Dynamic", MenuEntry);
+	}
 }
 
-UHierarchyElement* UDataHierarchyViewModelBase::AddElementUnderRoot(TSubclassOf<UHierarchyElement> NewChildClass, FHierarchyElementIdentity ChildIdentity)
+void UDataHierarchyViewModelBase::AddElementUnderRoot(TSubclassOf<UHierarchyElement> NewChildClass, FHierarchyElementIdentity ChildIdentity)
 {
 	FScopedTransaction Transaction(LOCTEXT("Transaction_AddItem", "Add hierarchy item"));
 	HierarchyRoot->Modify();
-	return GetHierarchyRootViewModel()->AddChild(NewChildClass, ChildIdentity);
+	GetHierarchyRootViewModel()->AddChild(NewChildClass, INDEX_NONE, ChildIdentity);
 }
 
 void UDataHierarchyViewModelBase::DeleteElementWithIdentity(FHierarchyElementIdentity Identity)
@@ -1845,7 +1935,9 @@ void UDataHierarchyViewModelBase::DeleteElementWithIdentity(FHierarchyElementIde
 		}
 	}
 	
-	TArray<TSharedPtr<FHierarchySectionViewModel>> SectionViewModels = HierarchyRootViewModel->GetSectionViewModels();
+	TArray<TSharedPtr<FHierarchySectionViewModel>> SectionViewModels; 
+	HierarchyRootViewModel->GetChildrenViewModelsForType<UHierarchySection, FHierarchySectionViewModel>(SectionViewModels);
+	
 	for(TSharedPtr<FHierarchySectionViewModel> SectionViewModel : SectionViewModels)
 	{
 		if(SectionViewModel->GetData()->GetPersistentIdentity() == Identity && SectionViewModel->CanDelete())

@@ -25,6 +25,7 @@
 #include "UObject/UObjectBaseUtility.h"
 #include "UObject/Package.h"
 #include "Materials/Material.h"
+#include "Materials/MaterialInstanceConstant.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Misc/ScopedSlowTask.h"
 #include "Modules/ModuleManager.h"
@@ -1737,7 +1738,11 @@ void FMeshMergeUtilities::CreateProxyMesh(const TArray<UStaticMeshComponent*>& I
 
 			for (const FPropertyEntry& Entry : Options->Properties)
 			{
-				if (!Entry.bUseConstantValue && Material->IsPropertyActive(Entry.Property) && Entry.Property != MP_MAX)
+				// With substrate, we cannot use connection on the root node to infer Active or Constant properties. So we activate all material input for now. 
+				// SUBSTRATE_TODO: gather information about the material used input, maybe using Material->GetSubstrateCompilationConfig().
+				const float bIsSubstrateEnabled = Substrate::IsSubstrateEnabled();
+
+				if ((bIsSubstrateEnabled || (!Entry.bUseConstantValue && Material->IsPropertyActive(Entry.Property))) && Entry.Property != MP_MAX)
 				{
 					MaterialSettings.PropertySizes.Add(Entry.Property, Entry.bUseCustomSize ? Entry.CustomSize : Options->TextureSize);
 				}
@@ -2640,10 +2645,11 @@ void FMeshMergeUtilities::MergeComponentsToStaticMesh(const TArray<UPrimitiveCom
 		{
 			if (Material && (!Material->IsAsset() && InOuter != GetTransientPackage()))
 			{
-				// MIDs are not assets, duplicate them and outer them to the static mesh.
-				if (UMaterialInstanceDynamic* MID = Cast<UMaterialInstanceDynamic>(Material))
+				// Only allow duplication for MIDs and MICs
+				if (Material->IsA<UMaterialInstanceDynamic>() || Material->IsA<UMaterialInstanceConstant>())
 				{
-					Material = DuplicateObject<UMaterialInstanceDynamic>(MID, StaticMesh);
+					// Duplicate them and outer them to the static mesh.
+					Material = DuplicateObject<UMaterialInterface>(Material, StaticMesh);
 				}
 				else
 				{
@@ -2711,11 +2717,11 @@ void FMeshMergeUtilities::MergeComponentsToStaticMesh(const TArray<UPrimitiveCom
 		StaticMesh->GetOriginalSectionInfoMap().CopyFrom(SectionInfoMap);
 
 		//Set the Imported version before calling the build
-		StaticMesh->ImportVersion = EImportStaticMeshVersion::LastVersion;
+		StaticMesh->SetImportVersion(EImportStaticMeshVersion::LastVersion);
 		StaticMesh->SetLightMapResolution(InSettings.bComputedLightMapResolution ? DataTracker.GetLightMapDimension() : InSettings.TargetLightMapResolution);
 
 		// Nanite settings
-		StaticMesh->NaniteSettings = InSettings.NaniteSettings;
+		StaticMesh->SetNaniteSettings(InSettings.NaniteSettings);
 
 #if WITH_EDITOR
 		//If we are running the automation test
@@ -2742,11 +2748,6 @@ void FMeshMergeUtilities::MergeComponentsToStaticMesh(const TArray<UPrimitiveCom
 		BuildParameters.bInSilent = true;
 		BuildParameters.bInRebuildUVChannelData = true;
 		BuildParameters.bInEnforceLightmapRestrictions = true;
-		
-		// Nanite meshes can sometime contain smaller triangles that could be discarded in the proxy mesh.
-		// If those are found on the outskirt of a merged mesh, the static mesh build will complain about
-		// the bounds delta being too high.
-		BuildParameters.bIgnoreBoundsDiff = StaticMesh->NaniteSettings.bEnabled;
 
 		StaticMesh->Build(BuildParameters);
 

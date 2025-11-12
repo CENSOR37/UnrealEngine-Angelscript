@@ -265,7 +265,10 @@ int32 GLumenSceneDumpStats = 0;
 FAutoConsoleVariableRef CVarLumenSceneDumpStats(
 	TEXT("r.LumenScene.DumpStats"),
 	GLumenSceneDumpStats,
-	TEXT("Whether to log Lumen scene stats on the next frame. 2 - dump mesh DF. 3 - dump LumenScene objects."),
+	TEXT("Whether to log Lumen scene stats on the next frame.\n")
+	TEXT("2 - dump mesh DF\n")
+	TEXT("3 - dump LumenScene primitive culling infos\n")
+	TEXT("4 - dump LumenScene objects"),
 	ECVF_RenderThreadSafe
 );
 
@@ -732,9 +735,10 @@ void SetupVisualizeParameters(
 	FRDGBuilder& GraphBuilder,
 	const FViewInfo& View, 
 	const FIntRect& ViewRect, 
+	EReflectionsMethod ReflectionsMethod,
 	FRDGTextureRef ColorGradingTexture,
 	FRDGBufferRef EyeAdaptationBuffer,
-	int32 VisualizeMode, 
+	int32 VisualizeMode,
 	int32 VisualizeTileIndex, 
 	FLumenVisualizeSceneSoftwareRayTracingParameters& VisualizeParameters)
 {
@@ -812,7 +816,7 @@ void SetupVisualizeParameters(
 		CommonParameters.MaxRefractionBounces = MaxRefractionBounces;
 		CommonParameters.MeshCardsIndexToCardSharingIdBuffer = GraphBuilder.CreateSRV(MeshCardsIndexToCardSharingIdBuffer, PF_R32_UINT);
 
-		LumenReflections::SetupCompositeParameters(View, CommonParameters.ReflectionsCompositeParameters);
+		LumenReflections::SetupCompositeParameters(View, ReflectionsMethod, CommonParameters.ReflectionsCompositeParameters);
 		CommonParameters.PreIntegratedGF = GSystemTextures.PreintegratedGF->GetRHI();
 		CommonParameters.PreIntegratedGFSampler = TStaticSamplerState<SF_Bilinear, AM_Clamp, AM_Clamp, AM_Clamp>::GetRHI();
 
@@ -866,7 +870,8 @@ void FDeferredShadingSceneRenderer::RenderLumenMiscVisualizations(FRDGBuilder& G
 		LumenSceneData.DumpStats(
 			DistanceFieldSceneData,
 			/*bDumpMeshDistanceFields*/ GLumenSceneDumpStats == 2,
-			/*bDumpPrimitiveGroups*/ GLumenSceneDumpStats == 3);
+			/*bDumpPrimitiveCullingInfos*/ GLumenSceneDumpStats == 3,
+			/*bDumpPrimitiveGroups*/ GLumenSceneDumpStats == 4);
 
 		GLumenSceneDumpStats = 0;
 	}
@@ -896,12 +901,13 @@ void VisualizeLumenScene(
 	FSceneTextureShaderParameters SceneTextures,
 	int32 VisualizeMode,
 	int32 VisualizeTileIndex,
-	EDiffuseIndirectMethod DiffuseIndirectMethod)
+	EDiffuseIndirectMethod DiffuseIndirectMethod,
+	EReflectionsMethod ReflectionsMethod)
 {
 	FRDGTextureUAVRef SceneColorUAV = GraphBuilder.CreateUAV(FRDGTextureUAVDesc(Output.Texture));
 
 	FLumenVisualizeSceneSoftwareRayTracingParameters VisualizeParameters;
-	SetupVisualizeParameters(GraphBuilder, View, Output.ViewRect, ColorGradingTexture, EyeAdaptationBuffer, VisualizeMode, VisualizeTileIndex, VisualizeParameters);
+	SetupVisualizeParameters(GraphBuilder, View, Output.ViewRect, ReflectionsMethod, ColorGradingTexture, EyeAdaptationBuffer, VisualizeMode, VisualizeTileIndex, VisualizeParameters);
 
 	FLumenCardTracingParameters TracingParameters;
 	GetLumenCardTracingParameters(GraphBuilder, View, *Scene->GetLumenSceneData(View), FrameTemporaries, LumenVisualize::UseSurfaceCacheFeedback(ShowFlags), TracingParameters);
@@ -1024,7 +1030,7 @@ int32 GetLumenVisualizeMode(const FViewInfo& View)
 	return VisualizeMode;
 }
 
-FScreenPassTexture AddVisualizeLumenScenePass(FRDGBuilder& GraphBuilder, const FViewInfo& View, bool bAnyLumenActive, EDiffuseIndirectMethod DiffuseIndirectMethod, const FVisualizeLumenSceneInputs& Inputs, FLumenSceneFrameTemporaries& FrameTemporaries)
+FScreenPassTexture AddVisualizeLumenScenePass(FRDGBuilder& GraphBuilder, const FViewInfo& View, EDiffuseIndirectMethod DiffuseIndirectMethod, EReflectionsMethod ReflectionsMethod, const FVisualizeLumenSceneInputs& Inputs, FLumenSceneFrameTemporaries& FrameTemporaries)
 {
 	check(Inputs.SceneColor.IsValid());
 
@@ -1033,7 +1039,8 @@ FScreenPassTexture AddVisualizeLumenScenePass(FRDGBuilder& GraphBuilder, const F
 	const FScene* Scene = (const FScene*)View.Family->Scene;
 	const FSceneViewFamily& ViewFamily = *View.Family;
 
-	if (Lumen::IsLumenFeatureAllowedForView(Scene, View) && bAnyLumenActive)
+	if (Lumen::IsLumenFeatureAllowedForView(Scene, View) 
+		&& (DiffuseIndirectMethod == EDiffuseIndirectMethod::Lumen || ReflectionsMethod == EReflectionsMethod::Lumen))
 	{
 		RenderVisualizeTraces(GraphBuilder, View, Inputs.ColorGradingTexture, Inputs.EyeAdaptationBuffer);
 
@@ -1101,7 +1108,20 @@ FScreenPassTexture AddVisualizeLumenScenePass(FRDGBuilder& GraphBuilder, const F
 
 				for (int32 TileIndex = 0; TileIndex < LumenVisualize::NumOverviewTilesPerRow; ++TileIndex)
 				{
-					VisualizeLumenScene(Scene, GraphBuilder, ViewFamily.EngineShowFlags, View, FrameTemporaries, Output, Inputs.ColorGradingTexture, Inputs.EyeAdaptationBuffer, Inputs.SceneTextures, VisualizeTiles[TileIndex].Mode, TileIndex, DiffuseIndirectMethod);
+					VisualizeLumenScene(
+						Scene,
+						GraphBuilder,
+						ViewFamily.EngineShowFlags,
+						View,
+						FrameTemporaries,
+						Output,
+						Inputs.ColorGradingTexture,
+						Inputs.EyeAdaptationBuffer,
+						Inputs.SceneTextures,
+						VisualizeTiles[TileIndex].Mode,
+						TileIndex,
+						DiffuseIndirectMethod,
+						ReflectionsMethod);
 				}
 
 				AddDrawCanvasPass(GraphBuilder, RDG_EVENT_NAME("LumenVisualizeLabels"), View, FScreenPassRenderTarget(Output, ERenderTargetLoadAction::ELoad),
@@ -1132,7 +1152,7 @@ FScreenPassTexture AddVisualizeLumenScenePass(FRDGBuilder& GraphBuilder, const F
 				};
 
 				LumenReflections::FCompositeParameters ReflectionCompositeParameters;
-				LumenReflections::SetupCompositeParameters(View, ReflectionCompositeParameters);
+				LumenReflections::SetupCompositeParameters(View, ReflectionsMethod, ReflectionCompositeParameters);
 
 				FVisualizeTile VisualizeTiles[1];
 				VisualizeTiles[0].Mode = VISUALIZE_MODE_DEDICATED_REFLECTION_RAYS;
@@ -1145,7 +1165,20 @@ FScreenPassTexture AddVisualizeLumenScenePass(FRDGBuilder& GraphBuilder, const F
 
 				for (int32 TileIndex = 0; TileIndex < UE_ARRAY_COUNT(VisualizeTiles); ++TileIndex)
 				{
-					VisualizeLumenScene(Scene, GraphBuilder, ViewFamily.EngineShowFlags, View, FrameTemporaries, Output, Inputs.ColorGradingTexture, Inputs.EyeAdaptationBuffer, Inputs.SceneTextures, VisualizeTiles[TileIndex].Mode, TileIndex, DiffuseIndirectMethod);
+					VisualizeLumenScene(
+						Scene,
+						GraphBuilder,
+						ViewFamily.EngineShowFlags,
+						View,
+						FrameTemporaries,
+						Output,
+						Inputs.ColorGradingTexture,
+						Inputs.EyeAdaptationBuffer,
+						Inputs.SceneTextures,
+						VisualizeTiles[TileIndex].Mode,
+						TileIndex,
+						DiffuseIndirectMethod,
+						ReflectionsMethod);
 				}
 
 				AddDrawCanvasPass(GraphBuilder, RDG_EVENT_NAME("LumenVisualizeLabels"), View, FScreenPassRenderTarget(Output, ERenderTargetLoadAction::ELoad),
@@ -1200,7 +1233,20 @@ FScreenPassTexture AddVisualizeLumenScenePass(FRDGBuilder& GraphBuilder, const F
 			}
 			else
 			{
-				VisualizeLumenScene(Scene, GraphBuilder, ViewFamily.EngineShowFlags, View, FrameTemporaries, Output, Inputs.ColorGradingTexture, Inputs.EyeAdaptationBuffer, Inputs.SceneTextures, VisualizeMode, /*VisualizeTileIndex*/ -1, DiffuseIndirectMethod);
+				VisualizeLumenScene(
+					Scene,
+					GraphBuilder,
+					ViewFamily.EngineShowFlags,
+					View,
+					FrameTemporaries,
+					Output,
+					Inputs.ColorGradingTexture,
+					Inputs.EyeAdaptationBuffer,
+					Inputs.SceneTextures,
+					VisualizeMode,
+					/*VisualizeTileIndex*/ -1,
+					DiffuseIndirectMethod,
+					ReflectionsMethod);
 			}
 		}
 	}
@@ -1228,7 +1274,7 @@ FScreenPassTexture AddVisualizeLumenScenePass(FRDGBuilder& GraphBuilder, const F
 		FRDGTextureUAVRef SceneColorUAV = GraphBuilder.CreateUAV(FRDGTextureUAVDesc(Output.Texture));
 
 		FLumenVisualizeSceneSoftwareRayTracingParameters VisualizeParameters;
-		SetupVisualizeParameters(GraphBuilder, View, Output.ViewRect, Inputs.ColorGradingTexture, Inputs.EyeAdaptationBuffer, 0, 0, VisualizeParameters);
+		SetupVisualizeParameters(GraphBuilder, View, Output.ViewRect, ReflectionsMethod, Inputs.ColorGradingTexture, Inputs.EyeAdaptationBuffer, 0, 0, VisualizeParameters);
 
 		FLumenCardTracingParameters TracingParameters;
 		GetLumenCardTracingParameters(GraphBuilder, View, *Scene->GetLumenSceneData(View), FrameTemporaries, LumenVisualize::UseSurfaceCacheFeedback(ViewFamily.EngineShowFlags), TracingParameters);

@@ -19,6 +19,7 @@
 #include "UserInterface/PropertyEditor/SPropertyEditorAsset.h"
 #include "UserInterface/PropertyEditor/PropertyEditorAssetConstants.h"
 #include "Widgets/Layout/SBox.h"
+#include "Settings/EditorStyleSettings.h"
 
 #define LOCTEXT_NAMESPACE "PropertyEditor"
 
@@ -169,10 +170,16 @@ void SPropertyMenuAssetPicker::Construct( const FArguments& InArgs )
 
 		AssetPickerWidget = ContentBrowserModule.Get().CreateAssetPicker(AssetPickerConfig);
 
+		// Adjust widget size by Editor Preferences AssetPickerSizeScale
+		const UEditorStyleSettings* EditorSettings = GetDefault<UEditorStyleSettings>();
+		const float AssetPickerSizeScale = EditorSettings->AssetPickerSizeScale;
+		float WidgetWidth = static_cast<float>(PropertyEditorAssetConstants::ContentBrowserWindowSize.X) * AssetPickerSizeScale;
+		float WidgetHeight = static_cast<float>(PropertyEditorAssetConstants::ContentBrowserWindowSize.Y) * AssetPickerSizeScale;
+
 		TSharedRef<SWidget> MenuContent =
 			SNew(SBox)
-			.WidthOverride(static_cast<float>(PropertyEditorAssetConstants::ContentBrowserWindowSize.X))
-			.HeightOverride(static_cast<float>(PropertyEditorAssetConstants::ContentBrowserWindowSize.Y))
+			.WidthOverride(WidgetWidth)
+			.HeightOverride(WidgetHeight)
 			[
 				AssetPickerWidget.ToSharedRef()
 			];
@@ -352,18 +359,45 @@ void SPropertyMenuAssetPicker::SetValue( const FAssetData& AssetData )
 
 void SPropertyMenuAssetPicker::OnCreateNewAssetSelected(TWeakObjectPtr<UFactory> FactoryPtr)
 {
-	if (FactoryPtr.IsValid())
+	if (!FactoryPtr.IsValid())
 	{
-		UFactory* FactoryInstance = DuplicateObject<UFactory>(FactoryPtr.Get(), GetTransientPackage());
-		// Ensure this object is not GC for the duration of CreateAssetWithDialog
-		FactoryInstance->AddToRoot();
-		FAssetToolsModule& AssetToolsModule = FAssetToolsModule::GetModule();
-		UObject* NewAsset = AssetToolsModule.Get().CreateAssetWithDialog(FactoryInstance->GetSupportedClass(), FactoryInstance);
+		return;
+	}
+
+	UFactory* FactoryInstance = DuplicateObject<UFactory>(FactoryPtr.Get(), GetTransientPackage());
+	// Ensure this object is not GC for the duration of CreateAssetWithDialog
+	TStrongObjectPtr<UFactory> FactoryStrong(FactoryInstance);
+	FAssetToolsModule& AssetToolsModule = FAssetToolsModule::GetModule();
+
+	static const FName ContextNameMetaTag = "AssetFactoryContextName";
+	FName ContextName;
+	if (PropertyHandle && PropertyHandle->HasMetaData(ContextNameMetaTag))
+	{
+		ContextName = FName(PropertyHandle->GetMetaData(ContextNameMetaTag));
+	}
+
+	if (EnumHasAnyFlags(FactoryInstance->GetSupportedWorkflows(), EFactoryCreateWorkflow::Asynchronous))
+	{
+		AssetToolsModule.Get().CreateAssetWithDialogAsync(
+			FactoryInstance->GetSupportedClass(), 
+			FactoryInstance,
+			FAssetCreateComplete::CreateSPLambda(
+				this,
+				[this](UFactory* Factory, UObject* InObject)
+				{
+					SetValue(InObject);
+				}),
+			FAssetCreateCancelled(),
+			ContextName
+		);
+	}
+	else if (EnumHasAnyFlags(FactoryInstance->GetSupportedWorkflows(), EFactoryCreateWorkflow::Default))
+	{
+		UObject* NewAsset = AssetToolsModule.Get().CreateAssetWithDialog(FactoryInstance->GetSupportedClass(), FactoryInstance, ContextName);
 		if (NewAsset != nullptr)
 		{
 			SetValue(NewAsset);
 		}
-		FactoryInstance->RemoveFromRoot();
 	}
 }
 

@@ -21,9 +21,11 @@
 #include "Editor.h"
 #include "Misc/ScopedSlowTask.h"
 #include "EditorSupportDelegates.h"
+#include "IMaterialEditor.h"
 #include "MaterialGraph/MaterialGraph.h"
 #include "MaterialEditingLibrary.h"
 #include "AssetRegistry/AssetRegistryHelpers.h"
+#include "Subsystems/AssetEditorSubsystem.h"
 #include "UObject/UObjectIterator.h"
 
 #define LOCTEXT_NAMESPACE "AssetVTConversion"
@@ -139,6 +141,7 @@ void FVirtualTextureConversionWorker::FindAllTexturesAndMaterials_Iteration(TSet
 
 		// Check all materials using texture, make sure we're able to convert this texture
 		bool bIsVirtualTextureValid = true;
+		/*
 		for (UMaterialInterface* Material : MaterialsUsingTexture)
 		{
 			if (!bConvertBackward && !IsVirtualTextureValidForMaterial(Material, Tex2D))
@@ -150,6 +153,7 @@ void FVirtualTextureConversionWorker::FindAllTexturesAndMaterials_Iteration(TSet
 				break;
 			}
 		}
+		*/
 
 		if (bIsVirtualTextureValid)
 		{
@@ -716,7 +720,18 @@ void FVirtualTextureConversionWorker::DoConvert()
 
 		UMaterialEditingLibrary::UpdateMaterialFunctions(ModifiedMaterialFunctions, UMaterialEditingLibrary::FOnItemComplete::CreateLambda([&MaterialTask]() { MaterialTask.EnterProgressFrame(); }));
 
-		// update the world's viewports
+		// Update expression previews for any open materials.
+		UAssetEditorSubsystem* AssetEditorSubsystem = GEditor->GetEditorSubsystem<UAssetEditorSubsystem>();
+		for (UMaterial* Mat : ModifiedMaterials)
+		{
+			if (IAssetEditorInstance* FoundAssetEditor = AssetEditorSubsystem->FindEditorForAsset(Mat, false))
+			{
+				IMaterialEditor* MaterialEditor = static_cast<IMaterialEditor*>(FoundAssetEditor);
+				MaterialEditor->ForceRefreshExpressionPreviews();
+			}
+		}
+
+		// Update the world's viewports.
 		UE_LOG(LogVirtualTextureConversion, Display, TEXT("Broadcasting to editor."));
 		FEditorDelegates::RefreshEditor.Broadcast();
 		FEditorSupportDelegates::RedrawAllViewports.Broadcast();

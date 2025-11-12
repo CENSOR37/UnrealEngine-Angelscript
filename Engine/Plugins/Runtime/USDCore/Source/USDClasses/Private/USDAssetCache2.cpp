@@ -23,6 +23,8 @@
 #include "UObject/ObjectRedirector.h"
 #include "UObject/Package.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(USDAssetCache2)
+
 static bool GOnDemandCachedAssetLoading = true;
 static FAutoConsoleVariableRef COnDemandCachedAssetLoading(
 	TEXT("USD.OnDemandCachedAssetLoading"),
@@ -163,7 +165,7 @@ namespace UE::AssetCache::Private
 				else
 				{
 					// look up the object by fully qualified pathname
-					Obj = FindObject<UObject>(nullptr, *LoadedString, false);
+					Obj = FindObject<UObject>(nullptr, *LoadedString, EFindObjectFlags::None);
 					// If we couldn't find it, and we want to load it, do that
 					if (!Obj && bLoadIfFindFails)
 					{

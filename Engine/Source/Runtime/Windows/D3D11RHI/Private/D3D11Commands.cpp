@@ -381,7 +381,7 @@ struct FD3D11ResourceBinder
 	{
 		FD3D11ShaderResourceView* D3D11ShaderResourceView = FD3D11DynamicRHI::ResourceCast(InShaderResourceView);
 		FD3D11ViewableResource* D3D11ViewableResource = D3D11ShaderResourceView ? D3D11ShaderResourceView->GetBaseResource() : nullptr;
-		ID3D11ShaderResourceView* D3D11SRV = D3D11ShaderResourceView ? D3D11ShaderResourceView->View : nullptr;
+		ID3D11ShaderResourceView* D3D11SRV = D3D11ShaderResourceView ? D3D11ShaderResourceView->View.GetReference() : nullptr;
 
 		RHI.SetShaderResourceView<ShaderFrequency>(
 			D3D11ViewableResource,
@@ -638,7 +638,7 @@ void FD3D11DynamicRHI::InternalSetUAVCS(uint32 BindIndex, FD3D11UnorderedAccessV
 		ConditionalClearShaderResource(UnorderedAccessViewRHI->GetBaseResource(), true);
 	}
 
-	ID3D11UnorderedAccessView* D3D11UAV = UnorderedAccessViewRHI ? UnorderedAccessViewRHI->View : nullptr;
+	ID3D11UnorderedAccessView* D3D11UAV = UnorderedAccessViewRHI ? UnorderedAccessViewRHI->View.GetReference() : nullptr;
 
 	uint32 InitialCount = -1;
 	Direct3DDeviceIMContext->CSSetUnorderedAccessViews(BindIndex, 1, &D3D11UAV, &InitialCount);
@@ -827,7 +827,7 @@ void FD3D11DynamicRHI::SetRenderTargets(
 	for(uint32 RenderTargetIndex = 0;RenderTargetIndex < MaxSimultaneousRenderTargets;++RenderTargetIndex)
 	{
 		ID3D11RenderTargetView* RenderTargetView = NULL;
-		if(RenderTargetIndex < NewNumSimultaneousRenderTargets && NewRenderTargetsRHI[RenderTargetIndex].Texture != nullptr)
+		if(RenderTargetIndex < NewNumSimultaneousRenderTargets && NewRenderTargetsRHI[RenderTargetIndex].Texture != nullptr) //-V522
 		{
 			int32 RTMipIndex = NewRenderTargetsRHI[RenderTargetIndex].MipIndex;
 			int32 RTSliceIndex = NewRenderTargetsRHI[RenderTargetIndex].ArraySliceIndex;
@@ -1727,16 +1727,55 @@ void FD3D11GPUFence::Wait(FRHICommandListImmediate& RHICmdList, FRHIGPUMask GPUM
 		// Enqueue a command here that will block and wait for the fence if it still hasn't signalled by the time
 		// the RHI thread is done with all prior commands.
 		//
-		RHICmdList.EnqueueLambda([Event = Event](FRHICommandListImmediate&)
-		{
-			if (!Event->IsComplete())
-			{
-				PollFencesUntil(Event);
-			}
-		});
-		RHICmdList.ImmediateFlush(EImmediateFlushType::DispatchToRHIThread);
 
-		Event->Wait();
+		//
+		// Debug code to investigate FORT-856705 and FORT-900082
+		// 
+		//  - Canary value to determine if the below EnqueueLambda command has actually executed before the hang detector fires.
+		//  - Volatile to ensure this appears in the minidump on the render thread's stack.
+		//  - Critical section and TSharedPtr logic to ensure the RHI thread doesn't set the value on the RT's stack if the RT returns before the command runs.
+		//
+		volatile uint64 Canary = 0x3344334433443344;
+
+		struct FDebugScope
+		{
+			FCriticalSection CS;
+			volatile uint64* Ptr = nullptr;
+		};
+
+		TSharedPtr<FDebugScope> ScopeRef = MakeShared<FDebugScope>();
+		ScopeRef->Ptr = &Canary;
+
+		{
+			RHICmdList.EnqueueLambda([Event = Event, Ref = ScopeRef.ToWeakPtr()](FRHICommandListImmediate&)
+			{
+				if (Event == nullptr)
+				{
+					UE_LOG(LogD3D11RHI, Fatal, TEXT("FD3D11GPUFence::Wait Lambda - Event is nullptr."));
+				}
+				else if (!Event->IsComplete())
+				{
+					PollFencesUntil(Event);
+				}
+
+				// Mark this command as having executed
+				if (TSharedPtr<FDebugScope> Ptr = Ref.Pin())
+				{
+					FScopeLock Lock(&Ptr->CS);
+					if (Ptr->Ptr != nullptr)
+					{
+						*Ptr->Ptr = 0x7788778877887788;
+					}
+				}
+			});
+			RHICmdList.ImmediateFlush(EImmediateFlushType::DispatchToRHIThread);
+
+			Event->Wait();
+		}
+
+		FScopeLock Lock(&ScopeRef->CS);
+		ScopeRef->Ptr = nullptr;
+		Canary = 0x5566556655665566;
 	}
 }
 
@@ -1744,13 +1783,12 @@ void FD3D11GPUFence::PollFencesUntil(FGraphEvent* Target)
 {
 	FD3D11DynamicRHI& RHI = FD3D11DynamicRHI::Get();
 
+	// Flush the queue if we have a specific fence to wait for, otherwise the commands that signal the
+	// fence may be stuck in the driver's command queue and never reach the GPU, causing an infinite loop.
+	UINT const Flags = Target ? 0 : D3D11_ASYNC_GETDATA_DONOTFLUSH;
+
 	while (FD3D11Sync* Sync = ActiveSyncs.Peek())
 	{
-		bool const bTarget = Sync->Event == Target;
-
-		// Wait forever if this fence is the one we're looking for specifically, otherwise just poll.
-		UINT const Flags = bTarget ? 0 : D3D11_ASYNC_GETDATA_DONOTFLUSH;
-
 	Retry:
 		BOOL Value = 0;
 		HRESULT Result = RHI.GetDeviceContext()->GetData(Sync->Query, &Value, sizeof(Value), Flags);
@@ -1758,7 +1796,7 @@ void FD3D11GPUFence::PollFencesUntil(FGraphEvent* Target)
 		if (Result == S_FALSE || (Result == S_OK && !Value))
 		{
 			// Fence is not done
-			if (bTarget)
+			if (Target)
 			{
 				// We're waiting for a specific fence. Spin until it passes.
 				goto Retry;
@@ -1771,18 +1809,20 @@ void FD3D11GPUFence::PollFencesUntil(FGraphEvent* Target)
 
 		VERIFYD3D11RESULT(Result);
 
+		bool bFoundTarget = Sync->Event == Target;
+
 		// The fence has completed. Signal the graph event and remove the node.
 		Sync->Event->DispatchSubsequents();
 		ActiveSyncs.Pop();
 
-		if (bTarget)
+		if (bFoundTarget)
 		{
 			// We found the fence we wanted. Stop polling.
 			return;
 		}
 	}
 
-	checkf(!Target, TEXT("Attempt to poll for a specific fence, but it was not found in the queue."));
+	UE_CLOG(Target, LogD3D11RHI, Fatal, TEXT("FD3D11GPUFence::PollFencesUntil - Attempt to poll for a specific fence (0x%p), but it was not found in the queue."), Target);
 }
 
 void FD3D11GPUFence::WriteGPUFence_TopOfPipe(FRHICommandListBase& RHICmdList)

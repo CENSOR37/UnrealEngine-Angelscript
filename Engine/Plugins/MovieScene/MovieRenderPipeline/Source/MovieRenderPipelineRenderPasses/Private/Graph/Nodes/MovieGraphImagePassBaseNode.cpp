@@ -3,6 +3,8 @@
 #include "Graph/Nodes/MovieGraphImagePassBaseNode.h"
 #include "Graph/MovieGraphRenderLayerSubsystem.h" 
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(MovieGraphImagePassBaseNode)
+
 
 static TAutoConsoleVariable<bool> CVarMoviePipelineFlushRenderingPerLayerHack(
 	TEXT("MoviePipeline.FlushLayersDebug"),
@@ -19,6 +21,7 @@ FString UMovieGraphImagePassBaseNode::DefaultMotionVectorsAsset = TEXT("/MovieRe
 
 UMovieGraphImagePassBaseNode::UMovieGraphImagePassBaseNode()
 {
+	RendererName = TEXT("UnnamedImageRenderPass");
 	ShowFlags = CreateDefaultSubobject<UMovieGraphShowFlags>(TEXT("ShowFlags"));
 }
 

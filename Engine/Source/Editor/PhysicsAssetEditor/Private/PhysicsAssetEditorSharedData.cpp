@@ -12,6 +12,7 @@
 #include "PhysicsEngine/RigidBodyIndexPair.h"
 #include "Math/Axis.h"
 #include "Misc/MessageDialog.h"
+#include "Misc/StringOutputDevice.h"
 #include "Modules/ModuleManager.h"
 #include "UObject/UObjectIterator.h"
 #include "Widgets/SWindow.h"
@@ -44,12 +45,16 @@
 #include "Widgets/Text/STextBlock.h"
 #include "Widgets/Notifications/SNotificationList.h"
 #include "Framework/Notifications/NotificationManager.h"
+#include "ClothingSimulationInstance.h"
 #include "ClothingSimulationInteractor.h"
 #include "UnrealExporter.h"
 #include "Exporters/Exporter.h"
 #include "Factories.h"
 #include "HAL/PlatformApplicationMisc.h"
 #include "SPrimaryButton.h"
+#include "Templates/Greater.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(PhysicsAssetEditorSharedData)
 
 #define LOCTEXT_NAMESPACE "PhysicsAssetEditorShared"
 
@@ -3563,7 +3568,10 @@ TSharedRef<SWidget> FPhysicsAssetEditorSharedData::CreateGenerateBodiesWidget(co
 	FPropertyEditorModule& PropertyEditorModule = FModuleManager::LoadModuleChecked<FPropertyEditorModule>("PropertyEditor");
 	TSharedRef<IDetailsView> DetailsView = PropertyEditorModule.CreateDetailView(DetailsViewArgs);
 
-	GetMutableDefault<UPhysicsAssetGenerationSettings>()->LoadConfig();
+	UPhysicsAssetGenerationSettings* PhysicsAssetGenerationSettings = GetMutableDefault<UPhysicsAssetGenerationSettings>();
+	PhysicsAssetGenerationSettings->LoadConfig();
+	// LodIndex value must be reset to zero when opening the dialog
+	PhysicsAssetGenerationSettings->CreateParams.LodIndex = 0;
 	DetailsView->SetObject(GetMutableDefault<UPhysicsAssetGenerationSettings>());
 	DetailsView->OnFinishedChangingProperties().AddLambda([](const FPropertyChangedEvent& InEvent){ GetMutableDefault<UPhysicsAssetGenerationSettings>()->SaveConfig(); });
 
@@ -3725,9 +3733,15 @@ void FPhysicsAssetEditorSharedData::ForceDisableSimulation()
 
 void FPhysicsAssetEditorSharedData::UpdateClothPhysics()
 {
-	if(EditorSkelComp && EditorSkelComp->GetClothingSimulationInteractor())
+	if (EditorSkelComp)
 	{
-		EditorSkelComp->GetClothingSimulationInteractor()->PhysicsAssetUpdated();
+		for (const FClothingSimulationInstance& ClothingSimulationInstance : EditorSkelComp->GetClothingSimulationInstances())
+		{
+			if (ClothingSimulationInstance.GetClothingSimulationInteractor())
+			{
+				ClothingSimulationInstance.GetClothingSimulationInteractor()->PhysicsAssetUpdated();
+			}
+		}
 	}
 }
 

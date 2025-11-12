@@ -38,6 +38,7 @@
 #include "ViewModels/Stack/NiagaraStackModuleItemOutputCollection.h"
 #include "NiagaraEditorModule.h"
 #include "Toolkits/NiagaraSystemToolkit.h"
+#include "Widgets/SToolTip.h"
 
 // TODO: Remove these
 #include "ViewModels/Stack/NiagaraStackErrorItem.h"
@@ -119,6 +120,39 @@ FText UNiagaraStackModuleItem::GetTooltipText() const
 	}
 }
 
+bool UNiagaraStackModuleItem::UsesCustomTooltipWidget() const
+{
+	return GetDefault<UNiagaraEditorSettings>()->bDisplayPreviewMoviesInTooltips && FunctionCallNode != nullptr && FunctionCallNode->FunctionScript != nullptr;
+}
+
+TSharedPtr<IToolTip> UNiagaraStackModuleItem::GetCustomTooltipWidget() const
+{
+	using namespace FNiagaraEditorUtilities::Tooltips;
+	if(FunctionCallNode != nullptr && FunctionCallNode->FunctionScript != nullptr)
+	{
+		if (TSharedPtr<FNiagaraSystemViewModel> SystemViewModelPtr = UNiagaraStackEntry::GetSystemViewModelPtr())
+		{
+			FAssetData AssetData(FunctionCallNode->FunctionScript);
+			if (GetDefault<UNiagaraEditorSettings>()->bDisplayPreviewMoviesInTooltips && SystemViewModelPtr->GetPreviewMovieViewModel()->IsPlayingPreviewMovieForAsset(AssetData) == false)
+			{
+				SystemViewModelPtr->GetPreviewMovieViewModel()->PlayMovieForAsset(AssetData);
+			}
+
+			if (TooltipCache.IsValid() == false)
+			{
+				FCreateTooltipArguments CreateTooltipArguments;
+				CreateTooltipArguments.bTryCreatePreviewMovie = GetDefault<UNiagaraEditorSettings>()->bDisplayPreviewMoviesInTooltips;
+				CreateTooltipArguments.PreviewMovieOwner = GetSystemViewModel()->GetPreviewMovieViewModel();
+				TooltipCache = CreateTooltipForScript(*FunctionCallNode->FunctionScript, FunctionCallNode->SelectedScriptVersion, CreateTooltipArguments);
+			}
+
+			return TooltipCache.ToSharedRef();
+		}
+	}
+	
+	return nullptr; 
+}
+
 INiagaraStackItemGroupAddUtilities* UNiagaraStackModuleItem::GetGroupAddUtilities()
 {
 	return GroupAddUtilities;
@@ -140,6 +174,7 @@ void UNiagaraStackModuleItem::RefreshChildrenInternal(const TArray<UNiagaraStack
 	bCanMoveAndDeleteCache.Reset();
 	bIsScratchModuleCache.Reset();
 	DisplayNameCache.Reset();
+	TooltipCache.Reset();
 
 	if (FunctionCallNode != nullptr &&
 		(FunctionCallNode->HasValidScriptAndGraph() || FunctionCallNode->Signature.IsValid()) &&
@@ -1070,7 +1105,7 @@ void UNiagaraStackModuleItem::RefreshIssues(TArray<FStackIssue>& NewIssues)
 				ScriptData->NoteMessage,
 				GetStackEditorDataKey(),
 				true);
-			NoteIssue.SetIsExpandedByDefault(false);
+			NoteIssue.SetIsExpandedByDefault(GetDefault<UNiagaraEditorSettings>()->bExpandModuleNotesByDefault);
 			NewIssues.Add(NoteIssue);
 		}
 	}
@@ -1658,7 +1693,7 @@ void UNiagaraStackModuleItem::Copy(UNiagaraClipboardContent* ClipboardContent) c
 	InputRoot->ToClipboardFunctionInputs(ClipboardFunction, MutableView(ClipboardFunction->Inputs));
 	ClipboardContent->Functions.Add(ClipboardFunction);
 
-	OnCopyPasteDelegate.ExecuteIfBound();
+	RequestPulse();
 }
 
 bool UNiagaraStackModuleItem::TestCanPasteWithMessage(const UNiagaraClipboardContent* ClipboardContent, FText& OutMessage) const

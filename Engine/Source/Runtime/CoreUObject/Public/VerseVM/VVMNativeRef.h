@@ -33,7 +33,15 @@ struct VNativeRef : VCell
 
 	COREUOBJECT_API FOpResult Get(FAllocationContext Context);
 
-	COREUOBJECT_API static FOpResult Get(FAllocationContext Context, void* Container, FProperty* Property);
+	COREUOBJECT_API static FOpResult Get(FAllocationContext Context, const void* Container, FProperty* Property);
+
+	/**
+	 * Returns:
+	 * - FOpResult::Return on success, with a populated struct in the result's Value.
+	 * - FOpResult::Fail if the passed-in UScriptStruct does not correspond to any Verse or UE struct.
+	 * - FOpResult::Error if a runtime error occurred while populating the struct.
+	 */
+	COREUOBJECT_API static FOpResult GetStruct(FAllocationContext Context, const void* Data, UScriptStruct* Struct);
 
 	COREUOBJECT_API FOpResult Set(FAllocationContext Context, VValue Value);
 
@@ -52,7 +60,7 @@ struct VNativeRef : VCell
 		return *new (Context.AllocateFastCell(sizeof(VNativeRef))) VNativeRef(Context, *Base, Property);
 	}
 
-	COREUOBJECT_API FOpResult FreezeImpl(FAllocationContext Context);
+	COREUOBJECT_API FOpResult FreezeImpl(FAllocationContext Context, VTask*, FOp* AwaitPC);
 
 private:
 	VNativeRef(FAllocationContext Context, VValue InBase, FProperty* InProperty)
@@ -61,7 +69,6 @@ private:
 		, UProperty(InProperty)
 		, Type(EType::FProperty)
 	{
-		V_DIE_IF(InProperty->IsA<FVRestValueProperty>());
 		SetIsDeeplyMutable();
 	}
 };

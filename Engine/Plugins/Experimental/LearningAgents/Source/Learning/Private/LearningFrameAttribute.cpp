@@ -1290,7 +1290,7 @@ namespace UE::Learning
 						{
 							check(FrameIdx - StartFrameIndex > 0);
 							AddedRangeStarts.Add(StartFrame + StartFrameIndex);
-							AddedRangeLengths.Add(StartFrame + FrameIdx - StartFrameIndex);
+							AddedRangeLengths.Add(FrameIdx - StartFrameIndex);
 							StartFrameIndex = INDEX_NONE;
 						}
 					}
@@ -1299,7 +1299,7 @@ namespace UE::Learning
 					{
 						check(FrameNum - StartFrameIndex > 0);
 						AddedRangeStarts.Add(StartFrame + StartFrameIndex);
-						AddedRangeLengths.Add(StartFrame + FrameNum - StartFrameIndex);
+						AddedRangeLengths.Add(FrameNum - StartFrameIndex);
 					}
 				}
 
@@ -1728,7 +1728,7 @@ namespace UE::Learning
 				const TLearningArrayView<1, const int32> RangeOffsets,
 				const TLearningArrayView<1, const int32> RangeLengths) {
 
-					const int32 ChannelNum = Out.GetChannelNum();
+					const int32 ChannelNum = In.GetChannelNum();
 
 					Array::Zero(Out.GetAttributeData());
 

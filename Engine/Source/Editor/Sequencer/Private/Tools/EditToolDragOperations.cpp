@@ -291,13 +291,14 @@ void FResizeSection::OnDrag(const FPointerEvent& MouseEvent, FVector2D LocalMous
 	FFrameNumber DeltaTime = (VirtualTrackArea.PixelToFrame(LocalMousePos.X) - MouseDownTime).RoundToFrame();
 
 	// Snapping
+	const bool bSnapEnabled = (Settings->GetIsSnapEnabled() || MouseEvent.IsShiftDown());
 	const bool bSnapToInterval = Settings->GetForceWholeFrames();
-	const bool bSnapToLikeTypes = ((Settings->GetIsSnapEnabled() || MouseEvent.IsShiftDown()) && Settings->GetSnapSectionTimesToElements());
+	const bool bSnapToLikeTypes = bSnapEnabled && Settings->GetSnapSectionTimesToElements();
 	
 	SnapField.GetValue().SetSnapToInterval(bSnapToInterval);
 	SnapField.GetValue().SetSnapToLikeTypes(bSnapToLikeTypes);
 
-	if (bSnapToInterval || bSnapToLikeTypes)
+	if (bSnapEnabled || bSnapToInterval)
 	{
 		TArray<FFrameTime> SectionTimes;
 		for (UMovieSceneSection* Section : Sections)
@@ -326,19 +327,6 @@ void FResizeSection::OnDrag(const FPointerEvent& MouseEvent, FVector2D LocalMous
 			TRange<FFrameNumber> SectionBoundaries = GetSectionBoundaries(Section);
 			LeftMovementMaximum = UE::MovieScene::DiscreteInclusiveLower(SectionBoundaries);
 			RightMovementMaximum = UE::MovieScene::DiscreteExclusiveUpper(SectionBoundaries);
-		}
-
-		if ((Settings->GetIsSnapEnabled() || MouseEvent.IsShiftDown()) && Settings->GetSnapKeysAndSectionsToPlayRange() && !Settings->ShouldKeepPlayRangeInSectionBounds())
-		{
-			if (!LeftMovementMaximum.IsSet() || LeftMovementMaximum.GetValue() < Sequencer.GetPlaybackRange().GetLowerBoundValue())
-			{
-				LeftMovementMaximum = Sequencer.GetPlaybackRange().GetLowerBoundValue();
-			}
-
-			if (!RightMovementMaximum.IsSet() || RightMovementMaximum.GetValue() > Sequencer.GetPlaybackRange().GetUpperBoundValue())
-			{
-				RightMovementMaximum = Sequencer.GetPlaybackRange().GetUpperBoundValue();
-			}
 		}
 	};
 	
@@ -634,13 +622,14 @@ void FManipulateSectionEasing::OnDrag(const FPointerEvent& MouseEvent, FVector2D
 	}
 
 	// Snapping
+	const bool bSnapEnabled = Settings->GetIsSnapEnabled() || MouseEvent.IsShiftDown();
 	const bool bSnapToInterval = Settings->GetForceWholeFrames();
-	const bool bSnapToLikeTypes = ((Settings->GetIsSnapEnabled() || MouseEvent.IsShiftDown()) && Settings->GetSnapSectionTimesToElements());
+	const bool bSnapToLikeTypes = bSnapEnabled && Settings->GetSnapSectionTimesToElements();
 
 	SnapField.GetValue().SetSnapToInterval(bSnapToInterval);
 	SnapField.GetValue().SetSnapToLikeTypes(bSnapToLikeTypes);
 
-	if (bSnapToInterval || bSnapToLikeTypes)
+	if (bSnapEnabled || bSnapToInterval)
 	{
 		TArray<FFrameTime> SnapTimes;
 		if (bEaseIn)
@@ -846,14 +835,15 @@ void FMoveKeysAndSections::OnDrag(const FPointerEvent& MouseEvent, FVector2D Loc
 	TArray<FFrameTime> ValidSnapMarkers;
 
 	// If they have both keys and settings selected then we snap to the interval if either one of them is enabled, otherwise respect the individual setting.
-	const bool bSnapToInterval = Settings->GetForceWholeFrames() && (KeysAsArray.Num() > 0 || Sections.Num());
-	const bool bSnapToLikeTypes = (Settings->GetIsSnapEnabled() || MouseEvent.IsShiftDown()) && ( (KeysAsArray.Num() > 0 && Settings->GetSnapKeyTimesToElements()) || (Sections.Num() > 0 && Settings->GetSnapSectionTimesToElements()) );
+	const bool bSnapEnabled = (Settings->GetIsSnapEnabled() || MouseEvent.IsShiftDown());
+	const bool bSnapToInterval = (Settings->GetForceWholeFrames() && (KeysAsArray.Num() > 0 || Sections.Num()));
+	const bool bSnapToLikeTypes = bSnapEnabled && ((KeysAsArray.Num() > 0 && Settings->GetSnapKeyTimesToElements()) || (Sections.Num() > 0 && Settings->GetSnapSectionTimesToElements()));
 
 	SnapField.GetValue().SetSnapToInterval(bSnapToInterval);
 	SnapField.GetValue().SetSnapToLikeTypes(bSnapToLikeTypes);
 
 	// RelativeSnapOffsets contains both our sections and our keys, and we add them all as potential things that can snap to stuff.
-	if (bSnapToLikeTypes || bSnapToInterval)
+	if (bSnapEnabled || bSnapToInterval)
 	{
 		ValidSnapMarkers.SetNumUninitialized(RelativeSnapOffsets.Num());
 		for (int32 Index = 0; Index < RelativeSnapOffsets.Num(); ++Index)
@@ -865,7 +855,7 @@ void FMoveKeysAndSections::OnDrag(const FPointerEvent& MouseEvent, FVector2D Loc
 	// Now we'll try and snap all of these points to the closest valid snap marker (which may be a section or interval)
 	TOptional<FSequencerSnapField::FSnapResult> SnappedTime;
 
-	if (bSnapToLikeTypes || bSnapToInterval)
+	if (bSnapEnabled || bSnapToInterval)
 	{
 		// This may or may not set the SnappedTime depending on if there are any sections within the threshold.
 		SnappedTime = SnapField->Snap(ValidSnapMarkers, SnapThreshold);
@@ -879,11 +869,6 @@ void FMoveKeysAndSections::OnDrag(const FPointerEvent& MouseEvent, FVector2D Loc
 		MouseTime += (SnappedTime->SnappedTime - SnappedTime->OriginalTime);
 	}
 
-	if ((Settings->GetIsSnapEnabled() || MouseEvent.IsShiftDown()) && Settings->GetSnapKeysAndSectionsToPlayRange() && !Settings->ShouldKeepPlayRangeInSectionBounds())
-	{
-		MouseTime = UE::MovieScene::ClampToDiscreteRange(MouseTime, Sequencer.GetPlaybackRange());
-	}
-
 	// We'll calculate a DeltaX based on limits on movement (snapping, section collision) and then use them on keys and sections below.
 	TOptional<FFrameNumber> MaxDeltaX = GetMovementDeltaX(MouseEvent, MouseTime);
 
@@ -894,7 +879,7 @@ void FMoveKeysAndSections::OnDrag(const FPointerEvent& MouseEvent, FVector2D Loc
 	bool bSectionMovementModifiedStructure = HandleSectionMovement(MouseTime, VirtualMousePos, LocalMousePos, MaxDeltaX, MouseDeltaTime);
 
 	// Update our key times by moving them by our delta.
-	HandleKeyMovement(MaxDeltaX, MouseDeltaTime);
+	HandleKeyMovement(MouseEvent, MaxDeltaX, MouseDeltaTime);
 
 	// Update our marked frames by moving them by our delta.
 	HandleMarkedFrameMovement(MaxDeltaX, MouseDeltaTime);
@@ -937,6 +922,14 @@ void FMoveKeysAndSections::OnEndDrag(const FPointerEvent& MouseEvent, FVector2D 
 	{
 		return;
 	}
+
+	TArray<FKeyHandle> KeyHandles;
+	for (const FSequencerSelectedKey& Key : KeysAsArray)
+	{
+		KeyHandles.Add(Key.KeyHandle);
+	}
+	const FKeySelection& KeySelection = Sequencer.GetViewModel()->GetSelection()->KeySelection;
+	SequencerHelpers::RemoveDuplicateKeys(KeySelection, MakeArrayView(KeyHandles));
 
 	InitialSectionRowIndicies.Empty();
 	ModifiedNonSelectedObjects.Empty();
@@ -1040,19 +1033,6 @@ TOptional<FFrameNumber> FMoveKeysAndSections::GetMovementDeltaX(const FPointerEv
 			RightMovementMaximum = UE::MovieScene::DiscreteExclusiveUpper(SectionBoundaries);
 		}
 		
-		if ((Settings->GetIsSnapEnabled() || MouseEvent.IsShiftDown()) && Settings->GetSnapKeysAndSectionsToPlayRange() && !Settings->ShouldKeepPlayRangeInSectionBounds())
-		{
-			if (!LeftMovementMaximum.IsSet() || LeftMovementMaximum.GetValue() < Sequencer.GetPlaybackRange().GetLowerBoundValue())
-			{
-				LeftMovementMaximum = Sequencer.GetPlaybackRange().GetLowerBoundValue();
-			}
-
-			if (!RightMovementMaximum.IsSet() || RightMovementMaximum.GetValue() > Sequencer.GetPlaybackRange().GetUpperBoundValue())
-			{
-				RightMovementMaximum = Sequencer.GetPlaybackRange().GetUpperBoundValue();
-			}
-		}
-
 		if (LeftMovementMaximum.IsSet())
 		{
 			if (Section->HasStartFrame())
@@ -1077,43 +1057,6 @@ TOptional<FFrameNumber> FMoveKeysAndSections::GetMovementDeltaX(const FPointerEv
 				if (NewEndTime > RightMovementMaximum.GetValue())
 				{
 					FFrameNumber ClampedDeltaTime = RightMovementMaximum.GetValue() - Section->GetExclusiveEndFrame();
-					if (!DeltaX.IsSet() || DeltaX.GetValue() > ClampedDeltaTime)
-					{
-						DeltaX = ClampedDeltaTime;
-					}
-				}
-			}
-		}
-	}
-
-	if ((Settings->GetIsSnapEnabled() || MouseEvent.IsShiftDown()) && Settings->GetSnapKeysAndSectionsToPlayRange() && !Settings->ShouldKeepPlayRangeInSectionBounds())
-	{
-		TArray<FFrameNumber> CurrentKeyTimes;
-		CurrentKeyTimes.SetNum(KeysAsArray.Num());
-		GetKeyTimes(KeysAsArray, CurrentKeyTimes);
-
-		for (int32 Index = 0; Index < CurrentKeyTimes.Num(); ++Index)
-		{
-			FSequencerSelectedKey& SelectedKey = KeysAsArray[Index];
-			const bool bOwningSectionIsSelected = Sections.Contains(SelectedKey.Section);
-
-			// We don't want to apply delta if we have the key's section selected as well, otherwise they get double
-			// transformed (moving the section moves the keys + we add the delta to the key positions).
-			if (!bOwningSectionIsSelected)
-			{
-				FFrameNumber NewKeyTime = CurrentKeyTimes[Index] + MouseDeltaTime;
-				if (NewKeyTime < Sequencer.GetPlaybackRange().GetLowerBoundValue())
-				{
-					FFrameNumber ClampedDeltaTime = CurrentKeyTimes[Index] - Sequencer.GetPlaybackRange().GetLowerBoundValue();
-					if (!DeltaX.IsSet() || DeltaX.GetValue() > ClampedDeltaTime)
-					{
-						DeltaX = ClampedDeltaTime;
-					}
-				}
-
-				if (NewKeyTime > Sequencer.GetPlaybackRange().GetUpperBoundValue())
-				{
-					FFrameNumber ClampedDeltaTime = Sequencer.GetPlaybackRange().GetUpperBoundValue() - CurrentKeyTimes[Index];
 					if (!DeltaX.IsSet() || DeltaX.GetValue() > ClampedDeltaTime)
 					{
 						DeltaX = ClampedDeltaTime;
@@ -1435,7 +1378,7 @@ bool FMoveKeysAndSections::HandleSectionMovement(FFrameTime MouseTime, FVector2D
 	return bRowIndexChanged;
 }
 
-void FMoveKeysAndSections::HandleKeyMovement(TOptional<FFrameNumber> MaxDeltaX, FFrameNumber DesiredDeltaX)
+void FMoveKeysAndSections::HandleKeyMovement(const FPointerEvent& MouseEvent, TOptional<FFrameNumber> MaxDeltaX, FFrameNumber DesiredDeltaX)
 {
 	if (KeysAsArray.Num() == 0)
 	{
@@ -1487,7 +1430,10 @@ void FMoveKeysAndSections::HandleKeyMovement(TOptional<FFrameNumber> MaxDeltaX, 
 
 
 	// Snap the play time to the new dragged key time if all the keyframes were dragged to the same time
-	if (Settings->GetSnapPlayTimeToDraggedKey() && CurrentKeyTimes.Num())
+	const bool bSnapPlayTimeToDraggedKey = 
+		((Settings->GetIsSnapEnabled() && Settings->GetSnapPlayTimeToDraggedKey()) || (MouseEvent.IsShiftDown() && MouseEvent.IsMouseButtonDown(EKeys::LeftMouseButton))) &&
+		CurrentKeyTimes.Num();
+	if (bSnapPlayTimeToDraggedKey)
 	{
 		FFrameNumber FirstFrame = CurrentKeyTimes[0];
 		auto         EqualsFirstFrame = [=](FFrameNumber In)

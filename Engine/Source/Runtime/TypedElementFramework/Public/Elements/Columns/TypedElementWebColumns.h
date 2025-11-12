@@ -2,7 +2,7 @@
 
 #pragma once
 
-#include "Elements/Common/TypedElementCommonTypes.h"
+#include "DataStorage/CommonTypes.h"
 #include "UObject/ObjectMacros.h"
 
 #include "TypedElementWebColumns.generated.h"
@@ -27,8 +27,6 @@ USTRUCT(meta = (DisplayName = "WebImage", EditorDataStorage_DynamicColumnTemplat
 struct FEditorDataStorageWebImageColumn final : public FEditorDataStorageColumn
 {
 	GENERATED_BODY()
-
-	struct EditorDataStorage_DynamicColumnTemplate{};
 
 	/** URL to the image in string form. Can be used with for instance with WebImage(Cache) to create a local image. */
 	UPROPERTY()

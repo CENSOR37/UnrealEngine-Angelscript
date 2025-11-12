@@ -17,13 +17,18 @@
 #include "Common/PagedArray.h"
 #include "HAL/CriticalSection.h"
 #include "HAL/Platform.h"
-#include "TraceServices/Model/AnalysisSession.h"
-#include "TraceServices/Model/Modules.h"
-#include <atomic>
-
 #include "symslib.h"
 
-namespace TraceServices {
+// TraceServices
+#include "TraceServices/Model/AnalysisSession.h"
+#include "TraceServices/Model/Modules.h"
+
+#include <atomic>
+
+DECLARE_LOG_CATEGORY_EXTERN(LogSymslib, Log, All);
+
+namespace TraceServices
+{
 
 class FSymslibResolver
 {
@@ -32,11 +37,13 @@ public:
 
 	FSymslibResolver(IAnalysisSession& InSession, IResolvedSymbolFilter& InSymbolFilter);
 	~FSymslibResolver();
+
 	void QueueModuleLoad(const uint8* ImageId, uint32 ImageIdSize, FModule* Module);
 	void QueueModuleReload(FModule* Module, const TCHAR* Path, TFunction<void(SymbolArray&)> ResolveOnSuccess);
 	void QueueSymbolResolve(uint64 Address, FResolvedSymbol* Symbol);
 	void OnAnalysisComplete();
 	void GetStats(IModuleProvider::FStats* OutStats) const;
+	bool HasFinishedResolving() const;
 	void EnumerateSymbolSearchPaths(TFunctionRef<void(FStringView Path)> Callback) const;
 
 private:
@@ -123,6 +130,8 @@ private:
 	std::atomic<uint32> ModulesDiscovered;
 	std::atomic<uint32> ModulesFailed;
 	std::atomic<uint32> ModulesLoaded;
+	std::atomic<uint32> AlreadyResolvedSymbols;
+	std::atomic<uint32> NoModuleSymbols;
 	std::atomic<uint64> SymbolBytesAllocated;
 	std::atomic<uint64> SymbolBytesWasted;
 

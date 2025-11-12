@@ -58,9 +58,6 @@
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(Texture2D)
 
-#if WITH_EDITORONLY_DATA
-#endif
-
 #define LOCTEXT_NAMESPACE "UTexture2D"
 
 UTexture2D::UTexture2D(const FObjectInitializer& ObjectInitializer)
@@ -140,7 +137,7 @@ struct FStreamingRenderAsset;
 struct FRenderAssetStreamingManager;
 
 /** Turn on ENABLE_RENDER_ASSET_TRACKING in ContentStreaming.cpp and setup GTrackedTextures to track specific textures/meshes through the streaming system. */
-extern bool TrackTextureEvent( FStreamingRenderAsset* StreamingTexture, UStreamableRenderAsset* Texture, bool bForceMipLevelsToBeResident, const FRenderAssetStreamingManager* Manager );
+extern bool TrackRenderAssetEvent( FStreamingRenderAsset* StreamingTexture, UStreamableRenderAsset* Texture, bool bForceMipLevelsToBeResident, const FRenderAssetStreamingManager* Manager );
 
 /*-----------------------------------------------------------------------------
 	FTexture2DMipMap
@@ -809,7 +806,7 @@ void UTexture2D::BeginDestroy()
 	// Route BeginDestroy.
 	Super::BeginDestroy();
 
-	TrackTextureEvent( NULL, this, false, 0 );
+	TrackRenderAssetEvent(nullptr, this, false, 0);
 }
 
 FString UTexture2D::GetDesc()
@@ -1555,6 +1552,7 @@ FVirtualTexture2DResource::FVirtualTexture2DResource(const UTexture2D* InOwner, 
 
 	TextureName = InOwner->GetFName();
 	PackageName = InOwner->GetOutermost()->GetFName();
+	FullNameHash = GetTypeHash(InOwner->GetName().ToLower());
 
 	UTextureLODSettings* TextureLODSettings = UDeviceProfileManager::Get().GetActiveProfile()->GetTextureLODSettings();
 	Filter = (ESamplerFilter)TextureLODSettings->GetSamplerFilter(InOwner);
@@ -1638,7 +1636,7 @@ void FVirtualTexture2DResource::InitRHI(FRHICommandListBase& RHICmdList)
 
 	FVTProducerDescription ProducerDesc;
 	ProducerDesc.Name = TextureName;
-	ProducerDesc.FullNameHash = GetTypeHash(TextureName);
+	ProducerDesc.FullNameHash = FullNameHash;
 	ProducerDesc.Dimensions = 2;
 	ProducerDesc.TileSize = VTData->TileSize;
 	ProducerDesc.TileBorderSize = VTData->TileBorderSize;
@@ -1665,7 +1663,7 @@ void FVirtualTexture2DResource::InitRHI(FRHICommandListBase& RHICmdList)
 
 	// Only create the miptails mini-texture in-editor.
 #if WITH_EDITOR
-	InitializeEditorResources(VirtualTexture);
+	InitializeEditorResources(RHICmdList, VirtualTexture);
 #endif
 
 	if (TextureRHI.IsValid())
@@ -1675,7 +1673,7 @@ void FVirtualTexture2DResource::InitRHI(FRHICommandListBase& RHICmdList)
 }
 
 #if WITH_EDITOR
-void FVirtualTexture2DResource::InitializeEditorResources(IVirtualTexture* InVirtualTexture)
+void FVirtualTexture2DResource::InitializeEditorResources(FRHICommandListBase& RHICmdList, IVirtualTexture* InVirtualTexture)
 {
 	// Create a texture resource for use when we try to access the VT as a regular texture.
 	// This may happen for debugging or when we are in a preview mode that doesn't support VT.
@@ -1709,19 +1707,23 @@ void FVirtualTexture2DResource::InitializeEditorResources(IVirtualTexture* InVir
 		if (bUseFallbackTexture)
 		{
 			// Fallback to simple 1x1 texture of the fallback color.
-			FRHITextureCreateDesc TextureDesc = FRHITextureCreateDesc::Create2D(*Name, 1, 1, EPixelFormat::PF_B8G8R8A8);
-			TextureDesc.SetFlags(TexCreateFlags);
-			
-			const FColor Color = VTData->LayerFallbackColors[0].ToFColor(true);
-			FResourceBulkDataArrayView BulkDataInterface(&Color, sizeof(FColor));
-			TextureDesc.SetBulkData(&BulkDataInterface);
+			const FRHITextureCreateDesc TextureDesc =
+				FRHITextureCreateDesc::Create2D(*Name, 1, 1, EPixelFormat::PF_B8G8R8A8)
+				.AddFlags(TexCreateFlags)
+				.SetInitActionInitializer();
 
-			Texture2DRHI = RHICreateTexture(TextureDesc);
+			FRHITextureInitializer Initializer = RHICmdList.CreateTextureInitializer(TextureDesc);
+
+			{
+				FRHITextureSubresourceInitializer Subresource = Initializer.GetTexture2DSubresource(0);
+				Subresource.WriteColor(VTData->LayerFallbackColors[0].ToFColor(true));
+			}
+
+			Texture2DRHI = Initializer.Finalize();
 		}
 		else
 		{
-			FRHICommandListImmediate& RHICommandList = FRHICommandListExecutor::GetImmediateCommandList();
-			FRDGBuilder GraphBuilder(RHICommandList);
+			FRDGBuilder GraphBuilder(RHICmdList.GetAsImmediate());
 
 			// We want to strip borders when compositing tiles since we're just laying out tiles in a regular texture.
 			// But if we have block compressed formats with border not divisible by 4 then doing this will lead to an unaligned copy. We keep the small unwanted borders in that case.
@@ -1735,8 +1737,7 @@ void FVirtualTexture2DResource::InitializeEditorResources(IVirtualTexture* InVir
 			// Get or create the target texture to composite tiles to.
 			// First try reusing the current referenced texture.
 			// We do that because swapping the referenced texture can be expensive if we are doing a recreate of all textures.
-			FRHITexture* ReferencedTexture = TextureReferenceRHI->GetReferencedTexture();
-			if (ReferencedTexture != nullptr)
+			if (FRHITexture* ReferencedTexture = TextureReferenceRHI->GetReferencedTexture())
 			{
 				FRHITextureDesc const& ExistingDesc = ReferencedTexture->GetDesc();
 				if (ExistingDesc.Format == PixelFormat && ExistingDesc.GetSize() == FIntVector(MipWidthInTiles * TileSizeInPixels, MipHeightInTiles * TileSizeInPixels, 1))
@@ -1752,7 +1753,7 @@ void FVirtualTexture2DResource::InitializeEditorResources(IVirtualTexture* InVir
 					FRHITextureCreateDesc::Create2D(TEXT("VTEditorResource"), MipWidthInTiles * TileSizeInPixels, MipHeightInTiles * TileSizeInPixels, PixelFormat)
 					.SetFlags(ETextureCreateFlags::ShaderResource);
 
-				Texture2DRHI = RHICreateTexture(Desc);
+				Texture2DRHI = RHICmdList.CreateTexture(Desc);
 			}
 			
 			TRefCountPtr<IPooledRenderTarget> PooledRenderTarget = CreateRenderTarget(Texture2DRHI, TEXT("VTEditorResource"));
@@ -1765,7 +1766,7 @@ void FVirtualTexture2DResource::InitializeEditorResources(IVirtualTexture* InVir
 				for (uint32 TileX = 0u; TileX < MipWidthInTiles; ++TileX)
 				{
 					const uint32 vAddress = FMath::MortonCode2(TileX) | (FMath::MortonCode2(TileY) << 1);
-					const FVTRequestPageResult RequestResult = InVirtualTexture->RequestPageData(RHICommandList, ProducerHandle, LayerMask, MipLevel, vAddress, EVTRequestPagePriority::High);
+					const FVTRequestPageResult RequestResult = InVirtualTexture->RequestPageData(RHICmdList, ProducerHandle, LayerMask, MipLevel, vAddress, EVTRequestPagePriority::High);
 
 					// High priority request should never be Saturated.
 					// It's possible for status to be Invalid, if requesting data from a mip level that doesn't exist for the given producer (when using sparse UDIMs).
@@ -1777,7 +1778,7 @@ void FVirtualTexture2DResource::InitializeEditorResources(IVirtualTexture* InVir
 						TargetLayer.pPageLocation = FIntVector(TileX, TileY, 0);
 
 						IVirtualTextureFinalizer* Finalizer = InVirtualTexture->ProducePageData(
-							RHICommandList,
+							RHICmdList,
 							GMaxRHIFeatureLevel,
 							bCopyUnwantedBordersForAlignment ? EVTProducePageFlags::None : EVTProducePageFlags::SkipPageBorders,
 							ProducerHandle, LayerMask, MipLevel, vAddress,
@@ -1798,16 +1799,16 @@ void FVirtualTexture2DResource::InitializeEditorResources(IVirtualTexture* InVir
 			}
 
 			GraphBuilder.Execute();
+
+			RHICmdList.BindDebugLabelName(Texture2DRHI, *Name);
 		}
 
 		TextureRHI = Texture2DRHI;
-		TextureRHI->SetName(TextureName);
-		RHIBindDebugLabelName(TextureRHI, *Name);
 		
 		// Only update texture reference if necessary.
 		if (TextureRHI != TextureReferenceRHI->GetReferencedTexture())
 		{
-			RHIUpdateTextureReference(TextureReferenceRHI, TextureRHI);
+			RHICmdList.UpdateTextureReference(TextureReferenceRHI, TextureRHI);
 		}
 	}
 }
@@ -2000,7 +2001,7 @@ bool UTexture2D::StreamIn(int32 NewMipCount, bool bHighPrio)
 			if (HasDerivedData(this))
 			{
 				// If the future texture is to be a virtual texture, use the virtual stream in path.
-				if (Texture2DResource->bUsePartiallyResidentMips)
+				if (Texture2DResource && Texture2DResource->bUsePartiallyResidentMips)
 				{
 					PendingUpdate = new UE::FTexture2DStreamIn_DerivedData_Virtual(this, bHighPrio);
 				}
@@ -2018,7 +2019,7 @@ bool UTexture2D::StreamIn(int32 NewMipCount, bool bHighPrio)
 			else
 			{
 				// If the future texture is to be a virtual texture, use the virtual stream in path.
-				if (Texture2DResource->bUsePartiallyResidentMips)
+				if (Texture2DResource && Texture2DResource->bUsePartiallyResidentMips)
 				{
 					PendingUpdate = new FTexture2DStreamIn_IO_Virtual(this, bHighPrio);
 				}
@@ -2050,7 +2051,7 @@ bool UTexture2D::StreamIn(int32 NewMipCount, bool bHighPrio)
 				DefaultMipDataProvider = new FTexture2DMipDataProvider_IO(this, bHighPrio);
 			}
 
-			if (Texture2DResource->bUsePartiallyResidentMips)
+			if (Texture2DResource && Texture2DResource->bUsePartiallyResidentMips)
 			{
 				MipAllocator = new FTexture2DMipAllocator_Virtual(this);
 			}
@@ -2090,7 +2091,7 @@ bool UTexture2D::StreamOut(int32 NewMipCount)
 	FTexture2DResource* Texture2DResource = TextureResource ? TextureResource->GetTexture2DResource() : nullptr;
 	if (!HasPendingInitOrStreaming() && CachedSRRState.StreamOut(NewMipCount) && ensure(Texture2DResource))
 	{
-		if (Texture2DResource->bUsePartiallyResidentMips)
+		if (Texture2DResource && Texture2DResource->bUsePartiallyResidentMips)
 		{
 			PendingUpdate = new FTexture2DStreamOut_Virtual(this);
 		}

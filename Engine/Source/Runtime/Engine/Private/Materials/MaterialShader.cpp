@@ -35,6 +35,7 @@
 #include "PSOPrecacheMaterial.h"
 #include "PSOPrecacheValidation.h"
 #include "ProfilingDebugging/CsvProfiler.h"
+#include "Hash/Blake3.h"
 
 #if WITH_ODSC
 #include "ODSC/ODSCManager.h"
@@ -44,6 +45,7 @@
 #include "Algo/Sort.h"
 #include "Containers/AnsiString.h"
 #include "Cooker/CookDependency.h"
+#include "Cooker/CookDependencyContext.h"
 #include "Cooker/CookEvents.h"
 #include "Interfaces/ITargetPlatform.h"
 #include "MaterialCachedData.h"
@@ -113,7 +115,7 @@ bool PoolSpecialMaterialsCompileJobs();
 
 static inline bool ShouldCacheMaterialShader(const FMaterialShaderType* ShaderType, EShaderPlatform Platform, EShaderPermutationFlags PermutationFlags, const FMaterial* Material, int32 PermutationId)
 {
-	return ShaderType->ShouldCompilePermutation(Platform, Material, PermutationId, PermutationFlags) && Material->ShouldCache(Platform, ShaderType, nullptr);
+	return ShaderType->ShouldCompilePermutation(Platform, Material, PermutationId, PermutationFlags) && Material->ShouldCache(ShaderType, nullptr);
 }
 
 
@@ -212,10 +214,11 @@ FString GetMaterialShaderMapKeyString(const FMaterialShaderMapId& ShaderMapId,
 	bool bIncludeKeyStringShaderDependencies)
 {
 	FString ShaderMapKeyString;
-	ShaderMapKeyString.Reserve(16384);
+	ShaderMapKeyString.Reserve(1024 * 1024 * 2);
 	FMaterialKeyGeneratorContext Context(ShaderMapKeyString, Platform);
 	Context.SetFlags(EMaterialKeyInclude::ShaderDependencies, bIncludeKeyStringShaderDependencies);
 	RecordOrEmitMaterialShaderMapKey(Context, ShaderMapId, ShaderParameters);
+	ShaderMapKeyString.Shrink();
 
 	return ShaderMapKeyString;
 }
@@ -266,7 +269,10 @@ void RecordOrEmitMaterialShaderMapKey(FMaterialKeyGeneratorContext& Context,
 		KeyGen.Append(GetTargetPlatformManagerRef().ShaderFormatVersion(Format));
 		KeyGen.AppendSeparator();
 
-		ShaderMapAppendKey(Platform, KeyGen);
+		if (Context.HasAllFlags(EMaterialKeyInclude::Globals))
+		{
+			ShaderMapAppendKey(Platform, KeyGen);
+		}
 		ShaderMapId.RecordAndEmit(Context);
 
 		FMemoryHasherBlake3 EnvHasher;
@@ -411,8 +417,36 @@ bool LoadFromCompactBinary(FCbFieldView Field,
 namespace UE::MaterialInterface::Private
 {
 
-// DDC Key for Material struct updates, bump when changing related classes which can be loaded/saved to CompactBinary
-#define MATERIAL_CLASS_DERIVEDDATA_VER TEXT("6623D4F4-1CB7-45E7-A809-4D4660884D49")
+// DDC Key for Material structs saved in incremental cook artifacts, bump when changing related classes which
+// can be loaded/saved to CompactBinary
+#define MATERIAL_CLASS_INCREMENTALCOOK_VER TEXT("B127B459-4F59-4075-905F-0B17A982933E")
+
+TMap<EShaderPlatform, FBlake3Hash> GShaderMapPlatformHashes;
+FRWLock GShaderMapPlatformHashesLock;
+
+FBlake3Hash GetShaderPlatformIncrementalCookHash(EShaderPlatform ShaderPlatform)
+{
+	{
+		FReadScopeLock ScopeLock(GShaderMapPlatformHashesLock);
+		const FBlake3Hash* ExistingHash = GShaderMapPlatformHashes.Find(ShaderPlatform);
+		if (ExistingHash)
+		{
+			return *ExistingHash;
+		}
+	}
+
+	FBlake3 Hasher;
+	FShaderKeyGenerator KeyGen([&Hasher](const void* Data, uint64 Size)
+		{
+			Hasher.Update(Data, Size);
+		});
+	ShaderMapAppendKey(ShaderPlatform, KeyGen);
+	FBlake3Hash Hash = Hasher.Finalize();
+
+	FWriteScopeLock ScopeLock(GShaderMapPlatformHashesLock);
+	GShaderMapPlatformHashes.FindOrAdd(ShaderPlatform, Hash);
+	return Hash;
+}
 
 void HashMaterialStaticClassDependenciesForCook(FAppendToClassSchemaContext& Context)
 {
@@ -447,7 +481,7 @@ void HashMaterialStaticClassDependenciesForCook(FAppendToClassSchemaContext& Con
 		Context.Update(*FeatureLevelNameStr, FeatureLevelNameStr.Len() * sizeof((*FeatureLevelNameStr)[0]));
 	}
 
-	FStringView VersionString(MATERIAL_CLASS_DERIVEDDATA_VER);
+	FStringView VersionString(MATERIAL_CLASS_INCREMENTALCOOK_VER);
 	Context.Update(VersionString.GetData(), VersionString.Len() * sizeof(VersionString[0]));
 }
 
@@ -488,6 +522,12 @@ void HashMaterialDependenciesForCook(FCbFieldViewIterator Args, UE::Cook::FCookD
 			}
 			Context.Update(&Hash->Hash, sizeof(Hash->Hash));
 		}
+		const FMaterialShaderMapLayout& Layout = AcquireMaterialShaderMapLayout(Resource.ShaderPlatform,
+			GetShaderPermutationFlags(Resource.ShaderMapId.LayoutParams), Resource.ShaderParameters);
+		Context.Update(&Layout.ShaderCompileHash.Hash, sizeof(Layout.ShaderCompileHash.Hash));
+
+		FBlake3Hash ShaderMapPlatformHash = GetShaderPlatformIncrementalCookHash(Resource.ShaderPlatform);
+		Context.Update(&ShaderMapPlatformHash.GetBytes(), sizeof(ShaderMapPlatformHash.GetBytes()));
 	}
 }
 
@@ -518,7 +558,10 @@ void RecordMaterialDependenciesForCook(UE::Cook::FCookEventContext CookContext,
 		FRecordedMaterialResourceForCooking& RecordedResource = RecordedResources.Emplace_GetRef();
 		RecordedResource.ShaderPlatform = ResourceForCooking.Platform;
 		RecordedResource.ShaderParameters = FMaterialShaderParameters(&Resource);
-		Resource.GetShaderMapId(RecordedResource.ShaderPlatform, TargetPlatform, RecordedResource.ShaderMapId);
+
+		EMaterialKeyInclude IncludeFlags = EMaterialKeyInclude::All & ~EMaterialKeyInclude::Globals;
+		Resource.BuildShaderMapId(RecordedResource.ShaderMapId, TargetPlatform,
+			IncludeFlags);
 
 		TSet<FString>& ExpressionIncludes = Resource.GetCachedExpressionData().EditorOnlyData->ExpressionIncludeFilePaths;
 		// ExpressionIncludeFilePaths is already deterministically sorted, so no need to sort it here.
@@ -541,6 +584,140 @@ void RecordMaterialDependenciesForCook(UE::Cook::FCookEventContext CookContext,
 }
 
 } // namespace UE::MaterialInterface::Private
+
+namespace UE::MaterialTranslatorUtils
+{
+
+const TCHAR* GetVTAddressMode(TextureAddress Address)
+{
+	switch (Address)
+	{
+		case TA_Wrap: return TEXT("VTADDRESSMODE_WRAP");
+		case TA_Clamp: return TEXT("VTADDRESSMODE_CLAMP");
+		case TA_Mirror: return TEXT("VTADDRESSMODE_MIRROR");
+		default: checkNoEntry(); return nullptr;
+	}
+}
+
+void GetTextureAddressForSamplerSource(const UTexture* InTexture, ESamplerSourceMode InSamplerSource, TextureAddress& OutStaticAddressX, TextureAddress& OutStaticAddressY, TextureAddress& OutStaticAddressZ)
+{
+	// StaticAddress mode at time of compile
+	// This may not be 100% correct, if SamplerSource is set to 'SSM_FromTextureAsset', as texture parameter may change the address mode in a derived instance
+	OutStaticAddressX = TA_Wrap;
+	OutStaticAddressY = TA_Wrap;
+	OutStaticAddressZ = TA_Wrap;
+
+	if (InTexture && InTexture->Source.GetNumBlocks() > 1)
+	{
+		// UDIM (multi-block) texture are forced to use wrap address mode
+		// This is important for supporting VT stacks made from UDIMs with differing number of blocks, as this requires wrapping vAddress for certain layers
+		OutStaticAddressX = TA_Wrap;
+		OutStaticAddressY = TA_Wrap;
+		OutStaticAddressZ = TA_Wrap;
+	}
+	else
+	{
+		switch (InSamplerSource)
+		{
+			case SSM_FromTextureAsset:
+				if (InTexture)
+				{
+					OutStaticAddressX = InTexture->GetTextureAddressX();
+					OutStaticAddressY = InTexture->GetTextureAddressY();
+					OutStaticAddressZ = InTexture->GetTextureAddressZ();
+				}
+				break;
+			case SSM_Wrap_WorldGroupSettings:
+				OutStaticAddressX = TA_Wrap;
+				OutStaticAddressY = TA_Wrap;
+				OutStaticAddressZ = TA_Wrap;
+				break;
+			case SSM_Clamp_WorldGroupSettings:
+			case SSM_TerrainWeightmapGroupSettings:
+				OutStaticAddressX = TA_Clamp;
+				OutStaticAddressY = TA_Clamp;
+				OutStaticAddressZ = TA_Clamp;
+				break;
+			default:
+				checkNoEntry();
+				break;
+			}
+	}
+}
+
+bool IsLWCEnabled()
+{
+	static IConsoleVariable* CVarLWCIsEnabled = IConsoleManager::Get().FindConsoleVariable(TEXT("r.MaterialEditor.LWCEnabled"));
+	const bool bLWCIsEnabled = CVarLWCIsEnabled ? CVarLWCIsEnabled->GetBool() : true;
+	return bLWCIsEnabled;
+}
+
+int32 GetLWCTruncateMode()
+{
+	static const auto CVar = IConsoleManager::Get().FindTConsoleVariableDataInt(TEXT("r.MaterialEditor.LWCTruncateMode"));
+	const int32 LWCTruncateValue = CVar ? CVar->GetValueOnAnyThread() : 0;
+	return LWCTruncateValue;
+}
+
+EMaterialCommonBasis GetMaterialCommonBasis(EMaterialVectorCoordTransformSource X)
+{
+	static const EMaterialCommonBasis ConversionTable[] = {
+		MCB_Tangent,					// TRANSFORMSOURCE_Tangent
+		MCB_Local,						// TRANSFORMSOURCE_Local
+		MCB_World,						// TRANSFORMSOURCE_World
+		MCB_View,						// TRANSFORMSOURCE_View
+		MCB_Camera,						// TRANSFORMSOURCE_Camera
+		MCB_MeshParticle,				// TRANSFORMSOURCE_Particle
+		MCB_Instance,					// TRANSFORMSOURCE_Instance
+	};
+	static_assert(
+		EMaterialVectorCoordTransformSource::TRANSFORMSOURCE_MAX == UE_ARRAY_COUNT(ConversionTable),
+		"Mapping of enum EMaterialVectorCoordTransformSource to EMaterialCommonBasis is out of sync; ConversionTable[] array needs to be updated!");
+	return ConversionTable[X];
+}
+
+EMaterialCommonBasis GetMaterialCommonBasis(EMaterialVectorCoordTransform X)
+{
+	static const EMaterialCommonBasis ConversionTable[] = {
+		MCB_Tangent,					// TRANSFORM_Tangent
+		MCB_Local,						// TRANSFORM_Local
+		MCB_World,						// TRANSFORM_World
+		MCB_View,						// TRANSFORM_View
+		MCB_Camera,						// TRANSFORM_Camera
+		MCB_MeshParticle,				// TRANSFORM_Particle
+		MCB_Instance,					// TRANSFORM_Instance
+	};
+	static_assert(
+		EMaterialVectorCoordTransform::TRANSFORM_MAX == UE_ARRAY_COUNT(ConversionTable),
+		"Mapping of enum EMaterialVectorCoordTransform to EMaterialCommonBasis is out of sync; ConversionTable[] array needs to be updated!");
+	return ConversionTable[X];
+}
+
+EMaterialCommonBasis GetMaterialCommonBasis(EMaterialPositionTransformSource X)
+{
+	static const EMaterialCommonBasis ConversionTable[] = {
+		MCB_Local,						// TRANSFORMPOSSOURCE_Local
+		MCB_World,						// TRANSFORMPOSSOURCE_World
+		MCB_PeriodicWorld,				// TRANSFORMPOSSOURCE_PeriodicWorld
+		MCB_TranslatedWorld,			// TRANSFORMPOSSOURCE_TranslatedWorld
+		MCB_FirstPerson,				// TRANSFORMPOSSOURCE_FirstPersonTranslatedWorld
+		MCB_View,						// TRANSFORMPOSSOURCE_View
+		MCB_Camera,						// TRANSFORMPOSSOURCE_Camera
+		MCB_MeshParticle,				// TRANSFORMPOSSOURCE_Particle
+		MCB_Instance,					// TRANSFORMPOSSOURCE_Instance
+	};
+	static_assert(
+		EMaterialPositionTransformSource::TRANSFORMPOSSOURCE_MAX == UE_ARRAY_COUNT(ConversionTable),
+		"Mapping of enum EMaterialPositionTransformSource to EMaterialCommonBasis is out of sync; ConversionTable[] array needs to be updated!");
+	return ConversionTable[X];
+}
+
+bool IsFloatPowerOfTwo(float InValue)
+{
+	return ((*reinterpret_cast<int*>(&InValue)) & 0x007FFFFF) == 0; // zero mantisse
+}
+
+} // namespace UE::MaterialTranslatorUtils
 
 #endif // WITH_EDITOR
 
@@ -632,7 +809,6 @@ void FStaticTerrainLayerWeightParameter::Append(FShaderKeyGenerator& KeyGen) con
 {
 	KeyGen.Append(LayerName);
 	KeyGen.Append(WeightmapIndex);
-	KeyGen.AppendBoolInt(bWeightBasedBlend);
 }
 
 FStaticParameterSet::FStaticParameterSet(const FStaticParameterSet& InValue) = default;
@@ -720,6 +896,7 @@ void FStaticParameterSet::SerializeLegacy(FArchive& Ar)
 
 void FStaticParameterSet::UpdateLegacyTerrainLayerWeightData()
 {
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	int32 ParameterIndex = 0;
 	while (ParameterIndex < EditorOnly.TerrainLayerWeightParameters.Num())
 	{
@@ -735,6 +912,7 @@ void FStaticParameterSet::UpdateLegacyTerrainLayerWeightData()
 			EditorOnly.TerrainLayerWeightParameters.RemoveAt(ParameterIndex);
 		}
 	}
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 }
 
 void FStaticParameterSet::UpdateLegacyMaterialLayersData()
@@ -1107,11 +1285,13 @@ void FMaterialShaderMapId::Serialize(FArchive& Ar, bool bLoadingCooked)
 		if (!bIsLegacyPackage)
 		{
 			Ar << bUsingNewHLSLGenerator;
+			Ar << PreferredShaderCodeFormat;
 			Ar << ExternalCodeReferencesHash;
 		}
 		else
 		{
 			bUsingNewHLSLGenerator = false;
+			PreferredShaderCodeFormat = NAME_None;
 			ExternalCodeReferencesHash = FSHAHash();
 		}
 
@@ -1216,6 +1396,12 @@ void FMaterialShaderMapId::GetMaterialHash(FSHAHash& OutHash, bool bWithStaticPa
 
 	HashState.Update((const uint8*)&bUsingNewHLSLGenerator, sizeof(bUsingNewHLSLGenerator));
 
+	if (PreferredShaderCodeFormat != NAME_None)
+	{
+		const FString PreferredShaderCodeFormatString = PreferredShaderCodeFormat.ToString();
+		HashState.Update((const uint8*)PreferredShaderCodeFormatString.GetCharArray().GetData(), PreferredShaderCodeFormatString.GetCharArray().NumBytes());
+	}
+
 	HashState.Update((const uint8*)&ExternalCodeReferencesHash, sizeof(ExternalCodeReferencesHash));
 
 	SubstrateCompilationConfig.UpdateHash(HashState);
@@ -1243,6 +1429,11 @@ bool FMaterialShaderMapId::Equals(const FMaterialShaderMapId& ReferenceSet, bool
 	}
 
 	if (bUsingNewHLSLGenerator != ReferenceSet.bUsingNewHLSLGenerator)
+	{
+		return false;
+	}
+
+	if (PreferredShaderCodeFormat != ReferenceSet.PreferredShaderCodeFormat)
 	{
 		return false;
 	}
@@ -1457,12 +1648,6 @@ void FMaterialShaderMapId::UpdateFromParameterSet(const FStaticParameterSet& Sta
 
 uint32 GetTypeHash(FPlatformTypeLayoutParameters Params) { return HashCombine(Params.Flags, Params.MaxFieldAlignment); }
 
-void FMaterialShaderMapId::AppendStaticParametersString(FString& ParamsString) const
-{
-	FShaderKeyGenerator KeyGen(ParamsString);
-	AppendStaticParameters(KeyGen);
-}
-
 void FMaterialShaderMapId::AppendStaticParameters(FShaderKeyGenerator& KeyGen) const
 {
 	for (const FStaticSwitchParameter& StaticSwitchParameter : StaticSwitchParameters)
@@ -1600,6 +1785,11 @@ void FMaterialShaderMapId::RecordAndEmit(FMaterialKeyGeneratorContext& Context)
 
 	Context.Record("bUsingNewHLSLGenerator", bUsingNewHLSLGenerator);
 
+	if (PreferredShaderCodeFormat != NAME_None)
+	{
+		Context.RecordAndEmit("PreferredShaderCodeFormat", PreferredShaderCodeFormat);
+	}
+
 	// Recording of some fields necessary for IncludeUObjectData is not yet implemented; we only support emitting them
 	check(!Context.HasAllFlags(EMaterialKeyInclude::UObjectData) || !Context.IsRecording());
 	if (Context.HasAllFlags(EMaterialKeyInclude::UObjectData) && Context.IsEmitting())
@@ -1657,6 +1847,7 @@ static void PrepareMaterialShaderCompileJob(EShaderPlatform Platform,
 	const FShaderCompileJobKey& Key = NewJob->Key;
 	const FMaterialShaderType* ShaderType = Key.ShaderType->AsMaterialShaderType();
 
+	NewJob->bBypassCache = Material->IsPreview() || !Material->IsPersistent();
 	NewJob->Input.SharedEnvironment = MaterialEnvironment;
 	FShaderCompilerEnvironment& ShaderEnvironment = NewJob->Input.Environment;
 
@@ -1665,7 +1856,7 @@ static void PrepareMaterialShaderCompileJob(EShaderPlatform Platform,
 	//update material shader stats
 	UpdateMaterialShaderCompilingStats(Material);
 
-	Material->SetupExtraCompilationSettings(Platform, NewJob->Input.ExtraSettings);
+	Material->SetupExtraCompilationSettings(NewJob->Input.ExtraSettings);
 
 	// Allow the shader type to modify the compile environment.
 	ShaderType->SetupCompileEnvironment(Platform, Material, Key.PermutationId, PermutationFlags, ShaderEnvironment);
@@ -1970,7 +2161,7 @@ TSharedRef<FMaterialShaderMap::FAsyncLoadContext> FMaterialShaderMap::BeginLoadF
 			{
 				FCacheGetRequest Request;
 				Request.Name = GetMaterialShaderMapName(Material->GetFullPath(), ShaderMapId, InPlatform);
-				Request.Key = GetMaterialShaderMapKey(Result->DataKey);
+				Request.Key = CacheKey;
 				Result->Material = Material;
 				Result->Platform = InPlatform;
 
@@ -2174,7 +2365,7 @@ void FMaterialShaderMap::LoadForRemoteRecompile(FArchive& Ar, EShaderPlatform Sh
 							// Second pass: assign shader maps with a specified quality level to only the appropriate material resource
 							|| (PassIndex == 1 && QualityLevelIndex == LoadedQualityLevel))
 						{
-							FMaterialResource* MaterialResource = MatchingMaterial->GetMaterialResource(GetMaxSupportedFeatureLevel(ShaderPlatform), (EMaterialQualityLevel::Type)QualityLevelIndex);
+							FMaterialResource* MaterialResource = MatchingMaterial->GetMaterialResource(ShaderPlatform, (EMaterialQualityLevel::Type)QualityLevelIndex);
 							MaterialResource->SetGameThreadShaderMap(LoadedShaderMap);
 						}
 					}
@@ -2332,7 +2523,7 @@ int32 FMaterialShaderMap::SubmitCompileJobs(uint32 CompilingShaderMapId,
 		for (const FShaderLayoutEntry& Shader : MeshLayout.Shaders)
 		{
 			FMeshMaterialShaderType* ShaderType = static_cast<FMeshMaterialShaderType*>(Shader.ShaderType);
-			if (!Material->ShouldCache(ShaderPlatform, ShaderType, MeshLayout.VertexFactoryType))
+			if (!Material->ShouldCache(ShaderType, MeshLayout.VertexFactoryType))
 			{
 				continue;
 			}
@@ -2366,7 +2557,7 @@ int32 FMaterialShaderMap::SubmitCompileJobs(uint32 CompilingShaderMapId,
 		// Now the pipeline jobs; if it's a shareable pipeline, do not add duplicate jobs
 		for (FShaderPipelineType* Pipeline : MeshLayout.ShaderPipelines)
 		{
-			if (!Material->ShouldCachePipeline(ShaderPlatform, Pipeline, MeshLayout.VertexFactoryType))
+			if (!Material->ShouldCachePipeline(Pipeline, MeshLayout.VertexFactoryType))
 			{
 				continue;
 			}
@@ -2436,7 +2627,7 @@ int32 FMaterialShaderMap::SubmitCompileJobs(uint32 CompilingShaderMapId,
 	for (const FShaderLayoutEntry& Shader : Layout.Shaders)
 	{
 		FMaterialShaderType* ShaderType = static_cast<FMaterialShaderType*>(Shader.ShaderType);
-		if (!Material->ShouldCache(ShaderPlatform, ShaderType, nullptr))
+		if (!Material->ShouldCache(ShaderType, nullptr))
 		{
 			continue;
 		}
@@ -2471,7 +2662,7 @@ int32 FMaterialShaderMap::SubmitCompileJobs(uint32 CompilingShaderMapId,
 	{
 		for (FShaderPipelineType* Pipeline : Layout.ShaderPipelines)
 		{
-			if (!Material->ShouldCachePipeline(ShaderPlatform, Pipeline, nullptr))
+			if (!Material->ShouldCachePipeline(Pipeline, nullptr))
 			{
 				continue;
 			}
@@ -2557,11 +2748,7 @@ void FMaterialShaderMap::Compile(
 	check(!Material->bContainsInlineShaders);
 
 	// Assign a unique identifier so that shaders from this shader map can be associated with it after a deferred compile
-	AcquireCompilingId(MaterialEnvironment);
-
-#if DEBUG_INFINITESHADERCOMPILE
-	UE_LOG(LogTemp, Display, TEXT("Added material ShaderMap 0x%08X%08X with Material 0x%08X%08X to ShaderMapsBeingCompiled"), (int)((int64)(this) >> 32), (int)((int64)(this)), (int)((int64)(Material) >> 32), (int)((int64)(Material)));
-#endif  
+	AcquireCompilingId(MaterialEnvironment); 
 
 	FMaterialShaderMapContent* NewContent = new FMaterialShaderMapContent(InPlatform);
 	NewContent->MaterialCompilationOutput = InMaterialCompilationOutput;
@@ -2982,6 +3169,13 @@ private:
 		const TArray<FShaderPipelineType*>& SortedMeshMaterialPipelineTypes = FShaderPipelineType::GetSortedTypes(FShaderType::EShaderTypeForDynamicCast::MeshMaterial);
 
 		FSHA1 Hasher;
+#if WITH_EDITOR
+		// GetSourceHash is only available if AllowShaderCompiling (it asserts otherwise).
+		// We only need the hash of sources in the editor, to support incremental cooking's need to know
+		// when to recook the Material.
+		check(AllowShaderCompiling());
+		FSHA1 ShaderCompileHasher;
+#endif
 
 		for (FShaderType* BaseShaderType : SortedMaterialShaderTypes)
 		{
@@ -2994,9 +3188,13 @@ private:
 				{
 					Layout.Shaders.Add(FShaderLayoutEntry(ShaderType, PermutationId));
 
-					const FHashedName& TypeName = ShaderType->GetHashedName();
-					Hasher.Update((uint8*)&TypeName, sizeof(TypeName));
+					const uint64 TypeNameHash = ShaderType->GetHashedName().GetHash();
+					Hasher.Update((uint8*)&TypeNameHash, sizeof(TypeNameHash));
 					Hasher.Update((uint8*)&PermutationId, sizeof(PermutationId));
+#if WITH_EDITOR
+					const FSHAHash& Hash = ShaderType->GetSourceHash(Platform);
+					ShaderCompileHasher.Update((uint8*)&Hash, sizeof(Hash));
+#endif
 				}
 			}
 		}
@@ -3010,8 +3208,12 @@ private:
 				{
 					Layout.ShaderPipelines.Add(ShaderPipelineType);
 
-					const FHashedName& TypeName = ShaderPipelineType->GetHashedName();
-					Hasher.Update((uint8*)&TypeName, sizeof(TypeName));
+					const uint64 TypeNameHash = ShaderPipelineType->GetHashedName().GetHash();
+					Hasher.Update((uint8*)&TypeNameHash, sizeof(TypeNameHash));
+#if WITH_EDITOR
+					const FSHAHash& Hash = ShaderPipelineType->GetSourceHash(Platform);
+					ShaderCompileHasher.Update((uint8*)&Hash, sizeof(Hash));
+#endif
 				}
 			}
 		}
@@ -3028,6 +3230,11 @@ private:
 					continue;
 				}
 
+#if WITH_EDITOR
+				const FSHAHash& VertexFactorySourceHash = VertexFactoryType->GetSourceHash(Platform);
+				ShaderCompileHasher.Update((uint8*)&VertexFactorySourceHash, sizeof(VertexFactorySourceHash));
+#endif
+
 				const int32 PermutationCount = ShaderType->GetPermutationCount();
 				for (int32 PermutationId = 0; PermutationId < PermutationCount; ++PermutationId)
 				{
@@ -3039,9 +3246,13 @@ private:
 						}
 						MeshLayout->Shaders.Add(FShaderLayoutEntry(ShaderType, PermutationId));
 
-						const FHashedName& TypeName = ShaderType->GetHashedName();
-						Hasher.Update((uint8*)&TypeName, sizeof(TypeName));
+						const uint64 TypeNameHash = ShaderType->GetHashedName().GetHash();
+						Hasher.Update((uint8*)&TypeNameHash, sizeof(TypeNameHash));
 						Hasher.Update((uint8*)&PermutationId, sizeof(PermutationId));
+#if WITH_EDITOR
+						const FSHAHash& Hash = ShaderType->GetSourceHash(Platform);
+						ShaderCompileHasher.Update((uint8*)&Hash, sizeof(Hash));
+#endif
 					}
 				}
 			}
@@ -3064,8 +3275,12 @@ private:
 						}
 						MeshLayout->ShaderPipelines.Add(ShaderPipelineType);
 
-						const FHashedName& TypeName = ShaderPipelineType->GetHashedName();
-						Hasher.Update((uint8*)&TypeName, sizeof(TypeName));
+						const uint64 TypeNameHash = ShaderPipelineType->GetHashedName().GetHash();
+						Hasher.Update((uint8*)&TypeNameHash, sizeof(TypeNameHash));
+#if WITH_EDITOR
+						const FSHAHash& Hash = ShaderPipelineType->GetSourceHash(Platform);
+						ShaderCompileHasher.Update((uint8*)&Hash, sizeof(Hash));
+#endif
 					}
 				}
 			}
@@ -3073,6 +3288,11 @@ private:
 
 		Hasher.Final();
 		Hasher.GetHash(Layout.ShaderMapHash.Hash);
+#if WITH_EDITOR
+		ShaderCompileHasher.Update((uint8*)&Layout.ShaderMapHash, sizeof(Layout.ShaderMapHash));
+		ShaderCompileHasher.Final();
+		ShaderCompileHasher.GetHash(Layout.ShaderCompileHash.Hash);
+#endif
 	}
 
 	TArray<TUniquePtr<FMaterialShaderMapLayout>> ShaderMapLayouts;
@@ -3113,7 +3333,7 @@ bool FMaterialShaderMap::IsComplete(const FMaterial* Material, bool bSilent)
 		{
 			if (!LocalContent->HasShader(Shader.ShaderType, Shader.PermutationId))
 			{
-				if (!PipelinedShaderFilter.IsPipelinedType(Shader.ShaderType) && Material->ShouldCache(Platform, Shader.ShaderType, nullptr))
+				if (!PipelinedShaderFilter.IsPipelinedType(Shader.ShaderType) && Material->ShouldCache(Shader.ShaderType, nullptr))
 				{
 					if (!bSilent)
 					{
@@ -3129,7 +3349,7 @@ bool FMaterialShaderMap::IsComplete(const FMaterial* Material, bool bSilent)
 	{
 		if (!LocalContent->HasShaderPipeline(Pipeline))
 		{
-			if (Material->ShouldCachePipeline(Platform, Pipeline, nullptr))
+			if (Material->ShouldCachePipeline(Pipeline, nullptr))
 			{
 				if (!bSilent)
 				{
@@ -3147,7 +3367,7 @@ bool FMaterialShaderMap::IsComplete(const FMaterial* Material, bool bSilent)
 
 		for (const FShaderLayoutEntry& Shader : MeshLayout.Shaders)
 		{
-			if (Material->ShouldCache(Platform, Shader.ShaderType, MeshLayout.VertexFactoryType))
+			if (Material->ShouldCache(Shader.ShaderType, MeshLayout.VertexFactoryType))
 			{
 				if (!PipelinedShaderFilter.IsPipelinedType(Shader.ShaderType) && (!MeshShaderMap || !MeshShaderMap->HasShader(Shader.ShaderType, Shader.PermutationId)))
 				{
@@ -3171,7 +3391,7 @@ bool FMaterialShaderMap::IsComplete(const FMaterial* Material, bool bSilent)
 		{
 			if (!MeshShaderMap || !MeshShaderMap->HasShaderPipeline(Pipeline))
 			{
-				if (Material->ShouldCachePipeline(Platform, Pipeline, MeshLayout.VertexFactoryType))
+				if (Material->ShouldCachePipeline(Pipeline, MeshLayout.VertexFactoryType))
 				{
 					if (!bSilent)
 					{
@@ -3619,7 +3839,7 @@ FMaterialShaderMap::~FMaterialShaderMap()
 
 	// This is an unsavory hack to repair STAT_Shaders_NumShadersLoaded not being calculated right in the superclass because the Content class isn't allowed to have virtual functions atm.
 	// A better way is tracked in UE-127112
-#if STATS
+#if STATS || CSV_PROFILER_STATS
 	if (GetContent())
 	{
 		// Account for the extra shaders we missed because Content's GetNumShaders() isn't virtual and add them here. Note: Niagara needs the same
@@ -3628,12 +3848,12 @@ FMaterialShaderMap::~FMaterialShaderMap()
 		uint32 OwnShaders = TotalShadersIncludingBaseClass - BaseClassShaders;
 		DEC_DWORD_STAT_BY(STAT_Shaders_NumShadersLoaded, OwnShaders);
 
-#if (CSV_PROFILER_STATS && !UE_BUILD_SHIPPING) 
-		TCsvPersistentCustomStat<int>* CsvStatNumShadersLoaded = FCsvProfiler::Get()->GetOrCreatePersistentCustomStatInt(TEXT("NumShadersLoaded"), CSV_CATEGORY_INDEX(Shaders));
+#if CSV_PROFILER_STATS 
+		static TCsvPersistentCustomStat<int>* CsvStatNumShadersLoaded = FCsvProfiler::Get()->GetOrCreatePersistentCustomStatInt(TEXT("NumShadersLoaded"), CSV_CATEGORY_INDEX(Shaders));
 		CsvStatNumShadersLoaded->Sub(OwnShaders);
-#endif
+#endif // CSV_PROFILER_STATS
 	}
-#endif
+#endif // STATS || CSV_PROFILER_STATS
 }
 
 #if WITH_EDITOR
@@ -3679,14 +3899,6 @@ FMaterialShaderMap* FMaterialShaderMap::GetFinalizedClone() const
 }
 #endif // WITH_EDITOR
 
-bool FMaterialShaderMap::Serialize(FArchive& Ar, bool bInlineShaderResources, bool bLoadingCooked, bool bInlineShaderCode, const FName& SerializingAsset)
-{
-	FShaderSerializeContext Ctx(Ar);
-	Ctx.bLoadingCooked = bLoadingCooked;
-	Ctx.SerializingAsset = SerializingAsset;
-	return Serialize(Ctx);
-}
-
 bool FMaterialShaderMap::Serialize(FShaderSerializeContext& Ctx)
 {
 	SCOPED_LOADTIMER(FMaterialShaderMap_Serialize);
@@ -3696,7 +3908,7 @@ bool FMaterialShaderMap::Serialize(FShaderSerializeContext& Ctx)
 	FArchive& Ar = Ctx.GetMainArchive();
 	ShaderMapId.Serialize(Ar, Ctx.bLoadingCooked);
 	bool bSerialized = Super::Serialize(Ctx);
-#if STATS
+#if STATS || CSV_PROFILER_STATS
 	// This is an unsavory hack to repair STAT_Shaders_NumShadersLoaded not being calculated right in the superclass because the Content class isn't allowed to have virtual functions atm.
 	// A better way is tracked in UE-127112
 	if (bSerialized && Ar.IsLoading())
@@ -3707,12 +3919,12 @@ bool FMaterialShaderMap::Serialize(FShaderSerializeContext& Ctx)
 		uint32 OwnShaders = TotalShadersIncludingBaseClass - BaseClassShaders;
 		INC_DWORD_STAT_BY(STAT_Shaders_NumShadersLoaded, OwnShaders);
 
-#if (CSV_PROFILER_STATS && !UE_BUILD_SHIPPING) 
-		TCsvPersistentCustomStat<int>* CsvStatNumShadersLoaded = FCsvProfiler::Get()->GetOrCreatePersistentCustomStatInt(TEXT("NumShadersLoaded"), CSV_CATEGORY_INDEX(Shaders));
+#if CSV_PROFILER_STATS
+		static TCsvPersistentCustomStat<int>* CsvStatNumShadersLoaded = FCsvProfiler::Get()->GetOrCreatePersistentCustomStatInt(TEXT("NumShadersLoaded"), CSV_CATEGORY_INDEX(Shaders));
 		CsvStatNumShadersLoaded->Add(OwnShaders);
-#endif
+#endif // CSV_PROFILER_STATS
 	}
-#endif // STATS
+#endif // STATS || CSV_PROFILER_STATS
 	return bSerialized;
 }
 

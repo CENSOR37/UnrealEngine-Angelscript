@@ -1,11 +1,12 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
-#include "bodyshapeeditor/BodyShapeEditor.h"
-#include "bodyshapeeditor/BodyMeasurement.h"
-#include "bodyshapeeditor/SerializationHelper.h"
-#include "dna/Reader.h"
-#include "rig/RigLogic.h"
-
+#include <bodyshapeeditor/BodyShapeEditor.h>
+#include <bodyshapeeditor/BodyMeasurement.h>
+#include <bodyshapeeditor/SerializationHelper.h>
+#include <bodyshapeeditor/BodyJointEstimator.h>
+#include <rig/RigLogic.h>
+#include <rig/TwistSwingLogic.h>
+#include <trio/Stream.h>
 #include <Eigen/src/Core/Map.h>
 #include <arrayview/ArrayView.h>
 #include <carbon/Algorithm.h>
@@ -14,6 +15,7 @@
 #include <carbon/utils/StringReplace.h>
 #include <carbon/utils/StringUtils.h>
 #include <carbon/utils/Timer.h>
+#include <regex>
 #include <terse/archives/binary/InputArchive.h>
 #include <terse/archives/binary/OutputArchive.h>
 #include <rig/BodyGeometry.h>
@@ -95,13 +97,13 @@ struct SparseMatrixPCA
         {
             return;
         }
-        auto modelStr = TITAN_NAMESPACE::Base64Decode(std::string{ modelStr64.begin(), modelStr64.end() });
+        auto modelStr = TITAN_NAMESPACE::Base64Decode(std::string { modelStr64.begin(), modelStr64.end() });
         auto stream = pma::makeScoped<trio::MemoryStream>(modelStr.size());
         stream->open();
         stream->write(modelStr.data(), modelStr.size());
         stream->seek(0);
         modelStr.clear();
-        terse::BinaryInputArchive<trio::MemoryStream> archive{ stream.get() };
+        terse::BinaryInputArchive<trio::MemoryStream> archive { stream.get() };
 
         std::vector<std::uint32_t> rows;
         std::vector<std::uint32_t> cols;
@@ -125,16 +127,113 @@ struct SparseMatrixPCA
         mean.resize(rowCount, colCount);
         mean.setFromTriplets(triplets.begin(), triplets.end());
 
+        auto archiveDynMatrix = [&](Eigen::MatrixXf& matrix)
+        {
+            Eigen::MatrixXf::Index colCount;
+            Eigen::MatrixXf::Index rowCount;
+            archive(colCount);
+            archive(rowCount);
+            std::vector<float> values;
+            archive(values);
+            matrix = Eigen::Map<Eigen::MatrixXf> { values.data(), rowCount, colCount };
+        };
 
-        auto archiveDynMatrix = [&](Eigen::MatrixXf& matrix) {
-                Eigen::MatrixXf::Index colCount;
-                Eigen::MatrixXf::Index rowCount;
-                archive(colCount);
-                archive(rowCount);
-                std::vector<float> values;
-                archive(values);
-                matrix = Eigen::Map<Eigen::MatrixXf>{ values.data(), rowCount, colCount };
-            };
+        decltype(mods)::size_type modCount;
+        archive(modCount);
+
+        mods.resize(modCount);
+        for (std::size_t mi = 0u; mi < modCount; ++mi)
+        {
+            archiveDynMatrix(mods[mi]);
+        }
+
+        archive(rowsPerPart);
+        archive(colIndicesPerRow);
+        archiveDynMatrix(globalToMods);
+    }
+
+    void WriteToStream(trio::BoundedIOStream* stream)
+    {
+        terse::BinaryOutputArchive<trio::BoundedIOStream> archive { stream };
+        std::string serializationVersion = ("0.0.2");
+        archive(serializationVersion);
+        std::vector<std::uint32_t> rows;
+        std::vector<std::uint32_t> cols;
+        std::vector<float> values;
+        for (int k = 0; k < mean.outerSize(); ++k)
+        {
+            for (SparseMatrix<float>::InnerIterator it(mean, k); it; ++it)
+            {
+                rows.push_back(it.row());
+                cols.push_back(it.col());
+                values.push_back(it.value());
+            }
+        }
+        archive(mean.cols());
+        archive(mean.rows());
+        archive(rows);
+        archive(cols);
+        archive(values);
+        archive(mods.size());
+        for (const auto& mod : mods)
+        {
+            archive(mod.cols());
+            archive(mod.rows());
+            archive(std::vector<float>(mod.data(), mod.data() + mod.size()));
+        }
+
+        archive(rowsPerPart);
+        archive(colIndicesPerRow);
+        archive(globalToMods.cols());
+        archive(globalToMods.rows());
+        archive(std::vector<float>(globalToMods.data(), globalToMods.data() + globalToMods.size()));
+    }
+
+    void ReadFromStream(trio::BoundedIOStream* stream)
+    {
+        terse::BinaryInputArchive<trio::BoundedIOStream> archive { stream };
+        std::string serializationVersion;
+        archive(serializationVersion);
+
+        if (serializationVersion != "0.0.2")
+        {
+            CARBON_CRITICAL("Serialization version mismatch: expected 0.0.2, got {}", serializationVersion.c_str());
+        }
+
+        std::vector<std::uint32_t> rows;
+        std::vector<std::uint32_t> cols;
+        std::vector<float> values;
+
+        SparseMatrix<float>::Index colCount;
+        SparseMatrix<float>::Index rowCount;
+        archive(colCount);
+        archive(rowCount);
+        archive(rows);
+        archive(cols);
+        archive(values);
+        CARBON_ASSERT(rows.size() == cols.size(), "Model matrix has wrong entries");
+        std::vector<Eigen::Triplet<float>> triplets;
+        triplets.reserve(values.size());
+        CARBON_ASSERT(rows.size() == values.size(), "Model matrix has wrong entries");
+        for (size_t j = 0; j < rows.size(); j++)
+        {
+            triplets.push_back(Eigen::Triplet<float>(rows[j], cols[j], values[j]));
+        }
+        {
+            mean.resize(rowCount, colCount);
+            mean.setFromTriplets(triplets.begin(), triplets.end());
+        }
+
+        auto archiveDynMatrix = [&](Eigen::MatrixXf& matrix)
+        {
+            Eigen::MatrixXf::Index colCount;
+            Eigen::MatrixXf::Index rowCount;
+            archive(colCount);
+            archive(rowCount);
+            std::vector<float> values;
+            archive(values);
+            matrix = Eigen::Map<Eigen::MatrixXf> { values.data(), rowCount, colCount };
+        };
 
         decltype(mods)::size_type modCount;
         archive(modCount);
@@ -184,15 +283,174 @@ struct SparseMatrixPCA
     }
 };
 
+template <typename T>
+std::shared_ptr<BodyLogic<T>> PoseLogicFromString(const std::vector<std::string>& lines,
+    const std::shared_ptr<BodyLogic<T>>& rl,
+    const std::shared_ptr<BodyGeometry<T>>& bg,
+    const std::vector<int>& coreJoints,
+    const std::string controlNamePrefix = "pose_")
+{
+    // create a copy of the input logic
+    std::shared_ptr<BodyLogic<T>> logic = rl->Clone();
+
+    // dof lookup table
+    static const std::array<std::string, 6> dofNames = { "tx", "ty", "tz", "rx", "ry", "rz" };
+    auto getDofIndex = [&](const std::string& name)
+    {
+        for (int id = 0; id < 6; id++)
+        {
+            if (dofNames[id] == name)
+            {
+                return id;
+            }
+        }
+        return -1;
+    };
+
+    // regex splitting line up into [parameter name] [limit min] [limit max] [limit weight] [joint group]
+    std::regex parameterEx("(\\S*)\\s*\\[\\s*([+-]?[0-9]*[.]?[0-9]+)\\s*,\\s*([+-]?[0-9]*[.]?[0-9]+),\\s*([+-]?[0-9]*[.]?[0-9]+)\\s*\\]\\s*->\\s*(.*)");
+    std::regex jointEx("\\s*([+-]?[0-9]*[.]?[0-9]+)\\s*\\*\\s*(\\w*).([tr][xyz])\\s*,*");
+
+    // go through all lines of the string
+    std::smatch res;
+
+    std::vector<Eigen::Triplet<T>> jointTriplets;
+
+    SparseMatrix<T> jointMatrix = logic->GetJointMatrix(0);
+    auto replaceAllLR = [](std::string s, char side)
+    {
+        const std::string from = "_LR";
+        const std::string to(1, side); 
+        size_t pos = 0;
+        while ((pos = s.find(from, pos)) != std::string::npos)
+        {
+            s.replace(pos + 1, from.length() - 1, to);
+            pos += to.length();
+        }
+        return s;
+    };
+    const auto parseLine = [&](const std::string& line)
+    {
+        if (std::regex_search(line, res, parameterEx) && (res.size() == 6))
+        {
+
+            std::string controlName = res[1].str();
+            std::string prefix = controlNamePrefix + "anatomical_";
+            if (controlName.starts_with("pelvis") || controlName.starts_with("root"))
+            {
+                prefix = controlNamePrefix + "rigid_";
+            }
+            std::string name = prefix + res[1].str();
+            const T limitMin = static_cast<T>(std::stod(res[2]));
+            const T limitMax = static_cast<T>(std::stod(res[3]));
+
+            const int guiIndex = logic->NumGUIControls();
+            const int rawIndex = logic->NumRawControls();
+            logic->GuiControlNames().push_back(name);
+            logic->RawControlNames().push_back(name);
+            logic->GuiToRawMapping().push_back({ guiIndex, rawIndex, limitMin, limitMax, 1.0f, 0.0f });
+            logic->GuiControlRanges().conservativeResize(2, logic->GuiControlRanges().cols() + 1);
+            logic->GuiControlRanges()(0, guiIndex) = limitMin;
+            logic->GuiControlRanges()(1, guiIndex) = limitMax;
+
+            jointMatrix.conservativeResize(jointMatrix.rows(), jointMatrix.cols() + 1);
+
+            const std::string jointData = res[5];
+            for (std::sregex_iterator i = std::sregex_iterator(jointData.begin(), jointData.end(), jointEx); i != std::sregex_iterator(); i++)
+            {
+                std::smatch jmap = *i;
+                if (jmap.size() == 4)
+                {
+                    const int jointId = bg->GetJointIndex(jmap[2]);
+                    const int dofId = getDofIndex(jmap[3]);
+                    const T weight = static_cast<T>(std::stod(jmap[1]));
+
+                    // check for invalid joint names
+                    if ((jointId < 0) || (dofId < 0))
+                    {
+                        continue;
+                    }
+
+                    // add entry to the joint matrix
+                    jointMatrix.coeffRef(jointId * 9 + dofId, rawIndex) = weight;
+                }
+            }
+        }
+    };
+
+
+    for (const auto& line : lines)
+    {
+        if (line.empty() || (line[0] == '#'))
+        {
+            continue;
+        }
+
+        if (line.find("_LR") != std::string::npos)
+        {
+            parseLine(replaceAllLR(line, 'l'));
+            parseLine(replaceAllLR(line, 'r'));
+        } else 
+        {
+            parseLine(line);
+        }
+    }
+    for (int ji : coreJoints)
+    {
+        if (ji < 2)
+        {
+            // we want to skip pelvis and root
+            continue;
+        }
+        int i = 0;
+        const std::string jointName = bg->GetJointNames()[ji];
+        T limitMin = static_cast<T>(-CARBON_PI / 8.0);
+        T limitMax = static_cast<T>(CARBON_PI / 8.0);
+        if(jointName.find("toe_", 0) != std::string::npos)
+        {
+            continue;
+        }
+        for (const auto& prefix : { "pinky_0", "ring_0", "index_0", "thumb_0", "middle_0" })
+        {
+            if (jointName.starts_with(prefix))
+            {
+                limitMin = static_cast<T>(-0.1);
+                limitMax = static_cast<T>(1.2);
+                i = 2;
+                break;
+            }
+        }
+
+        for (; i < 3; ++i)
+        {
+            const int guiIndex = logic->NumGUIControls();
+            const int rawIndex = logic->NumRawControls();
+            std::string name = controlNamePrefix + "driver_" + bg->GetJointNames()[ji] + "." + dofNames[3 + i];
+            logic->GuiControlNames().push_back(name);
+            logic->RawControlNames().push_back(name);
+            logic->GuiToRawMapping().push_back({ guiIndex, rawIndex, limitMin, limitMax, 1.0f, 0.0f });
+            logic->GuiControlRanges().conservativeResize(2, logic->GuiControlRanges().cols() + 1);
+            logic->GuiControlRanges()(0, guiIndex) = limitMin;
+            logic->GuiControlRanges()(1, guiIndex) = limitMax;
+            jointMatrix.conservativeResize(jointMatrix.rows(), jointMatrix.cols() + 1);
+            jointMatrix.coeffRef(ji * 9 + 3 + i, rawIndex) = 1.0f;
+        }
+    }
+
+    logic->GetJointMatrix(0) = jointMatrix;
+
+    return logic;
+}
+
 } // namespace
 
 struct BodyShapeEditor::State::Private
 {
     Eigen::VectorXf RawControls;
-    Eigen::Vector3f ModelTranslation = Eigen::Vector3f::Zero();
     Eigen::Matrix<float, 3, -1> VertexDeltas;
     Eigen::Matrix<float, 3, -1> JointDeltas;
-    float VertexDeltaScale{ 1.0f };
+    Eigen::VectorXf CustomPose;
+    float VertexDeltaScale { 1.0f };
 
     Eigen::VectorXf GuiControls;
     std::vector<Mesh<float>> RigMeshes;
@@ -205,41 +463,57 @@ struct BodyShapeEditor::State::Private
     bool UseSymmetry = true;
     float SemanticWeight = 10.0f;
     bool FloorOffsetApplied = true;
-	std::string ModelVersion;
+    std::string ModelVersion;
 
     // tmp
     //! gui controls prior (e.g. from blending or from template2MH)
     Eigen::VectorXf GuiControlsPrior;
+    SparseMatrix<float> CustomSkinning;
 };
 
-BodyShapeEditor::State::State() : m{new Private()}
-{}
+BodyShapeEditor::State::State()
+    : m { new Private() }
+{
+}
 
 BodyShapeEditor::State::~State()
-{}
+{
+}
 
 BodyShapeEditor::State::State(const State& other)
     : m(new Private(*other.m))
-{}
+{
+}
 
 void BodyShapeEditor::State::SetSymmetry(const bool sym) { m->UseSymmetry = sym; }
 bool BodyShapeEditor::State::GetSymmetric() const { return m->UseSymmetry; }
 float BodyShapeEditor::State::GetSemanticWeight() { return m->SemanticWeight; }
 void BodyShapeEditor::State::SetSemanticWeight(float weight) { m->SemanticWeight = weight; }
-
 bool BodyShapeEditor::State::GetApplyFloorOffset() const { return m->FloorOffsetApplied; }
-
+void BodyShapeEditor::State::SetApplyFloorOffset(bool floorOffset) { m->FloorOffsetApplied = floorOffset; }
+void BodyShapeEditor::State::SetVertexInfluenceWeights(const SparseMatrix<float>& vertexInfluenceWeights) {m->CustomSkinning = vertexInfluenceWeights;}
 float BodyShapeEditor::State::VertexDeltaScale() const { return m->VertexDeltaScale; }
 void BodyShapeEditor::State::SetVertexDeltaScale(float VertexDeltaScale) { m->VertexDeltaScale = VertexDeltaScale; }
 
-const Eigen::VectorX<float>& BodyShapeEditor::State::GetPose() const
-{ return m->GuiControls; }
+const Eigen::VectorX<float>& BodyShapeEditor::State::GetPCACoeff() const
+{
+    return m->GuiControls;
+}
+
+const Eigen::VectorX<float>& BodyShapeEditor::State::GetCustomPose() const 
+{
+    return m->CustomPose;
+}
 
 const Mesh<float>& BodyShapeEditor::State::GetMesh(int lod) const
-{ return m->RigMeshes[static_cast<size_t>(lod)]; }
+{
+    return m->RigMeshes[static_cast<size_t>(lod)];
+}
 
 const std::vector<Eigen::Transform<float, 3, Eigen::Affine>>& BodyShapeEditor::State::GetJointBindMatrices() const
-{ return m->JointBindMatrices; }
+{
+    return m->JointBindMatrices;
+}
 
 const Eigen::VectorXf& BodyShapeEditor::State::GetNamedConstraintMeasurements() const
 {
@@ -295,9 +569,10 @@ const std::string& BodyShapeEditor::State::GetConstraintName(int ConstraintIndex
 bool BodyShapeEditor::State::GetConstraintTarget(int ConstraintIndex, float& OutTarget) const
 {
     auto it = std::find_if(m->TargetMeasurements.begin(), m->TargetMeasurements.end(),
-                           [ConstraintIndex](const std::pair<int, float>& el) {
-        return el.first == ConstraintIndex;
-    });
+        [ConstraintIndex](const std::pair<int, float>& el)
+        {
+            return el.first == ConstraintIndex;
+        });
 
     if (it != m->TargetMeasurements.end())
     {
@@ -314,11 +589,12 @@ void BodyShapeEditor::State::SetConstraintTarget(int ConstraintIndex, float Targ
     {
         CARBON_CRITICAL("Invalid ConstraintIndex");
     }
-    std::pair<int, float> TargetMeasurement{ ConstraintIndex, Target };
+    std::pair<int, float> TargetMeasurement { ConstraintIndex, Target };
     auto it = std::lower_bound(m->TargetMeasurements.begin(), m->TargetMeasurements.end(), TargetMeasurement,
-                               [](const std::pair<int, float>& elA, const std::pair<int, float>& elB) {
-        return elA.first < elB.first;
-    });
+        [](const std::pair<int, float>& elA, const std::pair<int, float>& elB)
+        {
+            return elA.first < elB.first;
+        });
 
     if (it != m->TargetMeasurements.end())
     {
@@ -338,9 +614,10 @@ void BodyShapeEditor::State::RemoveConstraintTarget(int ConstraintIndex)
         CARBON_CRITICAL("Invalid ConstraintIndex");
     }
     auto it = std::find_if(m->TargetMeasurements.begin(), m->TargetMeasurements.end(),
-                           [ConstraintIndex](const std::pair<int, float>& el) {
-        return el.first == ConstraintIndex;
-    });
+        [ConstraintIndex](const std::pair<int, float>& el)
+        {
+            return el.first == ConstraintIndex;
+        });
 
     if (it != m->TargetMeasurements.end())
     {
@@ -352,12 +629,15 @@ struct BodyShapeEditor::Private
 {
     std::unique_ptr<SymmetricControls<float>> symControls;
     std::shared_ptr<BodyLogic<float>> rigLogic;
+    std::shared_ptr<BodyLogic<float>> poseLogic;
+    std::shared_ptr<RBFLogic<float>> rbfLogic;
+    std::shared_ptr<TwistSwingLogic<float>> twistSwingLogic;
     std::shared_ptr<BodyGeometry<float>> rigGeometry;
     std::shared_ptr<BodyGeometry<float>> combinedBodyArchetypeRigGeometry;
     std::vector<Eigen::VectorX<std::uint16_t>> jointGroupInputIndices;
     std::vector<Eigen::VectorX<std::uint16_t>> jointGroupOutputIndices;
     std::string ModelVersion;
-	std::vector<BodyMeasurement> Constraints;
+    std::vector<BodyMeasurement> Constraints;
     std::vector<std::pair<std::vector<std::string>, std::vector<std::string>>> solveSteps;
     std::vector<int> localIndices;
     std::vector<int> globalIndices;
@@ -369,7 +649,6 @@ struct BodyShapeEditor::Private
     std::shared_ptr<const LodGeneration<float>> combinedLodGenerationData;
     std::vector<Eigen::Matrix<int, 3, -1>> meshTriangles;
     SparseMatrix<float> gwm;
-    std::map<std::string, std::pair<int, int>> helperJointMap;
     ObjectPool<BodyGeometry<float>::State> StatePool;
     ObjectPool<BodyGeometry<float>::State> StatePoolJacobian;
     std::shared_ptr<Mesh<float>> triTopology;
@@ -377,9 +656,15 @@ struct BodyShapeEditor::Private
     std::shared_ptr<TaskThreadPool> threadPool;
     std::vector<float> minMeasurementInput;
     std::vector<float> maxMeasurementInput;
+	std::vector<std::pair<float, float>> variableMinMeasurementInput;
+	std::vector<std::pair<float, float>> variableMaxMeasurementInput;
+	int heightConstraintIndex = -1;
 
     std::vector<int> combinedFittingIndices;
     std::vector<std::vector<int>> neckSeamIndices;
+    std::vector<int> keypoints;
+
+    std::map<std::string, SparseMatrixPCA> skinningModels; 
 
     SparseMatrixPCA rbfPCA;
     SparseMatrixPCA skinWeightsPCA;
@@ -387,7 +672,7 @@ struct BodyShapeEditor::Private
     std::vector<std::string> regionNames;
 
     //! map of skeleton pca region to affectedJoints
-	std::map<std::string, std::set<int>> regionToJoints;
+    std::map<std::string, std::set<int>> regionToJoints;
     //! map of skeleton pca region to raw controls
     std::map<std::string, std::vector<int>> skeletonPcaControls;
     //! map of shape pca region to raw controls
@@ -413,7 +698,10 @@ struct BodyShapeEditor::Private
     //! identity vertex evaluation matrix from symmetric controls
     Eigen::SparseMatrix<float, Eigen::RowMajor> symmetricIdentityVertexEvaluationMatrix;
 
-    int floorIndex{ -1 };
+    BodyJointEstimator jointEstimator;
+
+    int floorIndex { -1 };
+    int rbfControlOffset { 0 };
 
     void CalculateCombinedLods(BodyShapeEditor::State& state) const;
     std::vector<int> maxSkinWeights = { 12, 8, 8, 4 };
@@ -421,10 +709,11 @@ struct BodyShapeEditor::Private
     std::vector<SnapConfig<float>> skinningWeightSnapConfigs;
 
     //! calculate the skinning weight snap config for the specified lod
-    SnapConfig<float> CalcNeckSeamSkinningWeightsSnapConfig(int lod)const;
+    SnapConfig<float> CalcNeckSeamSkinningWeightsSnapConfig(int lod) const;
 
     public:
         static constexpr int32_t MagicNumber = 0x8c3b5f5e;
+	void SetMinMaxMeasurements(const State& State);
 };
 
 BodyShapeEditor::~BodyShapeEditor()
@@ -432,9 +721,22 @@ BodyShapeEditor::~BodyShapeEditor()
     delete m;
 }
 
-BodyShapeEditor::BodyShapeEditor() : m{new Private()}
-{}
+BodyShapeEditor::BodyShapeEditor()
+    : m { new Private() }
+{
+}
 
+int BodyShapeEditor::GetNumLOD0MeshVertices(bool bInCombined) const
+{
+	if (bInCombined)
+	{
+		return m->rigGeometry->GetMesh(0).NumVertices();
+	}
+	else
+	{
+		return static_cast<int>(m->bodyToCombinedMapping[0].size());
+	}
+}
 
 const std::vector<int>& BodyShapeEditor::GetMaxSkinWeights() const
 {
@@ -467,7 +769,7 @@ void BodyShapeEditor::Private::CalculateCombinedLods(BodyShapeEditor::State& sta
         {
             int lod = combinedLodGenerationData->LodForMesh(lodVertices.first);
             state.m->RigMeshes[static_cast<size_t>(lod)].SetVertices(lodVertices.second);
-            state.m->RigMeshes[static_cast<size_t>(lod)].CalculateVertexNormals(true, VertexNormalComputationType::AreaWeighted, /*stableNormalize=*/ true);
+            state.m->RigMeshes[static_cast<size_t>(lod)].CalculateVertexNormals(true, VertexNormalComputationType::AreaWeighted, /*stableNormalize=*/true);
         }
     }
 }
@@ -478,30 +780,18 @@ std::shared_ptr<BodyShapeEditor::State> BodyShapeEditor::CreateState() const
     state->m->GuiControls = Eigen::VectorX<float>::Zero(m->rigLogic->NumGUIControls());
     state->m->Constraints = m->Constraints;
     state->m->JointBindMatrices = m->rigGeometry->GetBindMatrices();
-	state->m->ModelVersion = m->ModelVersion;
-    UpdateState(*state);
-
+    state->m->JointDeltas = Eigen::Matrix<float, 3, -1>::Zero(3,m->rigGeometry->NumJoints());
+    state->m->VertexDeltas = Eigen::Matrix<float,3 , -1>::Zero(3, m->rigGeometry->GetMesh(0).Vertices().cols());
+    state->m->CustomPose = Eigen::VectorXf::Zero(m->rigGeometry->NumJoints() * 9u);
+    state->m->ModelVersion = m->ModelVersion;
+    EvaluateState(*state);
     return state;
 }
 
-void BodyShapeEditor::UpdateState(State& State, const Eigen::VectorXf& Pose) const
+void BodyShapeEditor::EvaluateState(State& State) const
 {
-    if (Pose.size() != State.m->GuiControls.size())
-    {
-        CARBON_CRITICAL("pose has incorrect size: expected {}, but got {}", State.m->GuiControls.size(), Pose.size());
-    }
-    State.m->GuiControls = Pose;
-    UpdateState(State);
-}
-
-void BodyShapeEditor::UpdateState(State& State) const
-{
+    State.m->CustomSkinning.resize(0, 0);
     State.m->RawControls = m->rigLogic->EvaluateRawControls(State.m->GuiControls).Value();
-    EvaluateState(State, /*applyFloorOffset=*/ true);
-}
-
-void BodyShapeEditor::EvaluateState(State& State, bool applyFloorOffset) const
-{
     Eigen::Matrix3Xf vertices;
     if (State.m->RawControls(m->rawPoseIndices).squaredNorm() > 0)
     {
@@ -510,25 +800,17 @@ void BodyShapeEditor::EvaluateState(State& State, bool applyFloorOffset) const
         const DiffData<float> joints = m->rigLogic->EvaluateJoints(0, State.m->RawControls);
         if (State.m->VertexDeltas.size() > 0)
         {
-            m->rigGeometry->EvaluateBodyGeometryWithOffset(0, (State.m->VertexDeltaScale * State.m->VertexDeltas).colwise() + State.m->ModelTranslation, joints, State.m->RawControls, geometryState);
+            m->rigGeometry->EvaluateBodyGeometryWithOffset(0,
+                State.m->VertexDeltaScale * State.m->VertexDeltas,
+                joints,
+                State.m->RawControls,
+                geometryState);
         }
         else
         {
             m->rigGeometry->EvaluateBodyGeometry(0, joints, State.m->RawControls, geometryState);
         }
         vertices = geometryState.Vertices().Matrix();
-
-        // update bind matrices using the linear matrix as the pose does not affect the bind pose
-        Eigen::VectorXf rawLocalControls = State.m->RawControls(m->rawLocalIndices);
-        Eigen::VectorXf jointDeltas = m->identityJointEvaluationMatrix * rawLocalControls;
-        for (int ji = 0; ji < (int)m->rigGeometry->GetBindMatrices().size(); ++ji)
-        {
-            State.m->JointBindMatrices[ji].translation() = jointDeltas.segment(3 * ji, 3) + m->rigGeometry->GetBindMatrices()[ji].translation() + State.m->ModelTranslation;
-            if (State.m->JointDeltas.cols() > 0)
-            {
-                State.m->JointBindMatrices[ji].translation() += State.m->VertexDeltaScale * State.m->JointDeltas.col(ji);
-            }
-        }
     }
     else
     {
@@ -547,7 +829,6 @@ void BodyShapeEditor::EvaluateState(State& State, bool applyFloorOffset) const
             {
                 vertices += m->rigGeometry->GetMesh(0).Vertices();
             }
-            vertices.colwise() += State.m->ModelTranslation;
         }
         else
         {
@@ -556,21 +837,41 @@ void BodyShapeEditor::EvaluateState(State& State, bool applyFloorOffset) const
             {
                 vertices += State.m->VertexDeltaScale * State.m->VertexDeltas;
             }
-            vertices.colwise() += State.m->ModelTranslation;
-        }
-        Eigen::VectorXf jointDeltas = m->identityJointEvaluationMatrix * rawLocalControls;
-        for (int ji = 0; ji < (int)m->rigGeometry->GetBindMatrices().size(); ++ji)
-        {
-            State.m->JointBindMatrices[ji].translation() = jointDeltas.segment(3 * ji, 3) + m->rigGeometry->GetBindMatrices()[ji].translation() + State.m->ModelTranslation;
-            if (State.m->JointDeltas.cols() > 0)
-            {
-                State.m->JointBindMatrices[ji].translation() += State.m->VertexDeltaScale * State.m->JointDeltas.col(ji);
-            }
         }
     }
+    Eigen::Vector3f ModelTranslation = State.m->CustomPose({0,1,2});
+    vertices.colwise() += ModelTranslation;
+    Eigen::VectorXf jointDeltas = m->identityJointEvaluationMatrix *  State.m->RawControls(m->rawLocalIndices);
+    
+    for(int ji : m->jointEstimator.CoreJoints())
+    {
+        State.m->JointBindMatrices[ji].translation() = jointDeltas.segment(3 * ji, 3) + m->rigGeometry->GetBindMatrices()[ji].translation() + ModelTranslation;
+        if (State.m->JointDeltas.cols() > 0)
+        {
+            State.m->JointBindMatrices[ji].translation() += State.m->VertexDeltaScale * State.m->JointDeltas.col(ji);
+        }
+    }
+    Eigen::Matrix<float, 3, -1> jointBindPose;
+    jointBindPose.resize(3, State.m->JointBindMatrices.size());
+    for(int ji = 0; ji < jointBindPose.cols(); ji++)
+    {
+        jointBindPose.col(ji) = State.m->JointBindMatrices[ji].translation();
+    }
 
-    State.m->FloorOffsetApplied = applyFloorOffset;
-    if (applyFloorOffset)
+    const auto& vjm = m->jointEstimator.VertexJointMatrix();
+    const auto& jjm = m->jointEstimator.JointJointMatrix();
+    const auto dependentJoints = (jointBindPose * jjm).eval();
+    for(int ji : m->jointEstimator.DependentJoints())
+    {
+        State.m->JointBindMatrices[ji].translation() = dependentJoints.col(ji);
+    }
+    const auto surfaceJoints = (vertices * vjm).eval();
+    for(int ji : m->jointEstimator.SurfaceJoints())
+    {
+        State.m->JointBindMatrices[ji].translation() = surfaceJoints.col(ji) + State.m->VertexDeltaScale * State.m->JointDeltas.col(ji);
+    }
+
+    if (State.m->FloorOffsetApplied)
     {
         // get floor position (using index or lowest vertex in the mesh) and move vertices and joints
         float floorOffset = 0;
@@ -602,13 +903,11 @@ void BodyShapeEditor::EvaluateState(State& State, bool applyFloorOffset) const
     }
     // update LOD0
     State.m->RigMeshes[0].SetVertices(vertices);
-    State.m->RigMeshes[0].CalculateVertexNormals(true, VertexNormalComputationType::AreaWeighted, /*stableNormalize=*/ true, m->threadPool.get());
+    State.m->RigMeshes[0].CalculateVertexNormals(true, VertexNormalComputationType::AreaWeighted, /*stableNormalize=*/true, m->threadPool.get());
 
     // update other LODs
     m->CalculateCombinedLods(State);
-
-    UpdateHelperJoints(vertices, State.m->JointBindMatrices);
-    BodyMeasurement::UpdateBodyMeasurementPoints(State.m->Constraints, vertices, State.m->RigMeshes[0].VertexNormals(), *m->heTopology, nullptr);// m->threadPool.get());
+    BodyMeasurement::UpdateBodyMeasurementPoints(State.m->Constraints, vertices, State.m->RigMeshes[0].VertexNormals(), *m->heTopology, nullptr); // m->threadPool.get());
     State.m->ConstraintMeasurements = BodyMeasurement::GetBodyMeasurements(State.m->Constraints, State.m->RigMeshes[0].Vertices(), State.m->RawControls);
 }
 
@@ -616,7 +915,7 @@ void BodyShapeEditor::UpdateGuiFromRawControls(State& state) const
 {
     const Eigen::VectorXf prevRawControls = state.m->RawControls;
 
-    state.m->GuiControls = Eigen::VectorXf::Zero(state.m->GuiControls.size());
+    state.m->GuiControls = Eigen::VectorXf::Zero(m->rigLogic->NumGUIControls());
     state.m->GuiControls(m->globalIndices) = m->rawToGlobalGuiControlsSolveMatrix * prevRawControls;
     Eigen::VectorXf newRawControls = m->rigLogic->EvaluateRawControls(state.m->GuiControls).Value();
     for (int vID = 0; vID < (int)m->rawToGuiControls.size(); ++vID)
@@ -698,239 +997,526 @@ int ClosestIndex(int queryIndex, std::vector<int>& targetIndices, const Eigen::M
     return resultIndex;
 }
 
-void BodyShapeEditor::SolveForTemplateMesh(Eigen::VectorXf& InOutResult,
-                                           float& scale,
-                                           Affine<float, 3, 3>& transform,
-                                           Eigen::Vector3<float>& modelTranslation,
-                                           const Eigen::Ref<const Eigen::Matrix<float, 3, -1>>& InVertices,
-                                           const Eigen::Ref<const Eigen::Matrix<float, 3, -1>>& InJoints,
-                                           const FitToTargetOptions& fitToTargetOptions,
-                                           const std::vector<int>& vertexMapping)
+const BodyJointEstimator& BodyShapeEditor::JointEstimator() { return m->jointEstimator; }
+
+void BodyShapeEditor::UpdateSkinningAndRBF(const Eigen::VectorXf& rawControls, const Eigen::VectorXf& joints, std::shared_ptr<BodyGeometry<float>> poseGeometry, std::shared_ptr<BodyLogic<float>> poseLogic) const
 {
-    std::vector<int> controlsToFit;
-    std::vector<int> fixedControls;
+    Eigen::Matrix3Xf restPoses = poseGeometry->GetJointRestPoses();
+    // poseGeometry->GetVertexInfluenceWeights(0) = m->skinWeightsPCA.calculateResult(m->rawToGlobalGuiControlsSolveMatrix * rawControls);
+    BodyGeometry<float>::State state;
+    m->rigGeometry->EvaluateBodyGeometry(0, joints, rawControls, state);
+    std::vector<Eigen::Affine3f> world = state.GetWorldMatrices();
+    const SparseMatrix<float> jointVertexMatrix = m->jointEstimator.VertexJointMatrix().transpose();
 
-    scale = 1.0f;
-    transform = Affine<float, 3, 3>();
-
-    if (!fitToTargetOptions.fitSkeleton)
+    for (int jID : m->jointEstimator.SurfaceJoints())
     {
-        for (const auto& [name, indices] : m->skeletonPcaControls)
-        {
-            fixedControls.insert(fixedControls.end(), indices.begin(), indices.end());
-        }
-        fixedControls.insert(fixedControls.end(), m->globalIndices.begin(), m->globalIndices.end());
+        SparseMatrix<float>::InnerIterator it(jointVertexMatrix, jID);
+        const int vID = it.col();
+        int parentID = m->rigGeometry->GetJointParentIndices()[jID];
+        auto affine = world[jID]; 
+        affine.translation() = state.Vertices().Matrix().col(vID);
+        restPoses.col(jID) = (world[parentID].inverse() * affine).translation();
     }
-    if (!fitToTargetOptions.fitShape)
-    {
-        for (const auto& [name, indices] : m->shapePcaControls)
-        {
-            fixedControls.insert(fixedControls.end(), indices.begin(), indices.end());
-        }
-        fixedControls.insert(fixedControls.end(), m->globalIndices.begin(), m->globalIndices.end());
-    }
-
-    controlsToFit = FindMissing(static_cast<int>(InOutResult.size()), fixedControls);
-
-    if (controlsToFit.empty())
-    {
-        LOG_WARNING("No parameters to fit. Skipping FitToTarget.");
-        return;
-    }
-
-    Eigen::VectorXf fixedResult = InOutResult(fixedControls);
-
-    Eigen::MatrixXf identityEvaluationMatrix =
-        Eigen::MatrixXf::Zero((InVertices.cols() >
-                               0 ? m->identityVertexEvaluationMatrix.rows() : 0) + (InJoints.cols() > 0 ? m->identityJointEvaluationMatrix.rows() : 0),
-                              m->identityVertexEvaluationMatrix.cols());
-
-    if (InVertices.cols() > 0)
-    {
-        identityEvaluationMatrix.topRows(m->identityVertexEvaluationMatrix.rows()) = m->identityVertexEvaluationMatrix;
-    }
-    if (InJoints.cols() > 0)
-    {
-        identityEvaluationMatrix.bottomRows(m->identityJointEvaluationMatrix.rows()) = m->identityJointEvaluationMatrix;
-    }
-
-    std::vector<int> evaluationIndices(InVertices.size() + InJoints.size());
-    for (int i = 0; i < (int)InVertices.cols(); ++i)
-    {
-         evaluationIndices[3 * i + 0] = 3 * vertexMapping[i] + 0;
-         evaluationIndices[3 * i + 1] = 3 * vertexMapping[i] + 1;
-         evaluationIndices[3 * i + 2] = 3 * vertexMapping[i] + 2;
-    }
-
-    for (int i = 0; i < (int)InJoints.cols(); ++i)
-    {
-        evaluationIndices[3 * (int)InVertices.cols() + 3 * i + 0] = (InVertices.cols() > 0 ? (int)m->identityVertexEvaluationMatrix.rows() : 0) + 3 * i + 0;
-        evaluationIndices[3 * (int)InVertices.cols() + 3 * i + 1] = (InVertices.cols() > 0 ? (int)m->identityVertexEvaluationMatrix.rows() : 0) + 3 * i + 1;
-        evaluationIndices[3 * (int)InVertices.cols() + 3 * i + 2] = (InVertices.cols() > 0 ? (int)m->identityVertexEvaluationMatrix.rows() : 0) + 3 * i + 2;
-    }
-
-    identityEvaluationMatrix *= m->guiToRawMappingMatrix;
-
-    Eigen::MatrixXf A = identityEvaluationMatrix(evaluationIndices, controlsToFit);
-
-    Eigen::Matrix3Xf target = Eigen::Matrix3Xf::Zero(3, InJoints.cols() + InVertices.cols());
-    Eigen::Matrix3Xf meanVertices = Eigen::Matrix3Xf::Zero(3, InJoints.cols() + InVertices.cols());
-    if (InVertices.cols() > 0)
-    {
-        target.leftCols(InVertices.cols()) = InVertices;
-        meanVertices.leftCols(vertexMapping.size()) = m->rigGeometry->GetMesh(0).Vertices()(Eigen::all, vertexMapping);
-    }
-    if (InJoints.cols() > 0)
-    {
-        if (InJoints.cols() == m->rigGeometry->NumJoints())
-        {
-            target.rightCols(InJoints.cols()) = InJoints;
-            Eigen::Matrix<float, 3, -1> jointPositions(3, (int)m->rigGeometry->GetBindMatrices().size());
-            for (size_t i = 0; i < m->rigGeometry->GetBindMatrices().size(); ++i)
-            {
-                jointPositions.col(i) = m->rigGeometry->GetBindMatrices()[i].translation();
-            }
-            meanVertices.rightCols(InJoints.cols()) = jointPositions;
-        }
-    }
-
-    if (fitToTargetOptions.fitRigidAndScale)
-    {
-        const auto& [pScale, pTransform] = Procrustes<float, 3>::AlignRigidAndScale(target, meanVertices);
-        target = pTransform.Transform(pScale * target);
-        scale = pScale;
-        transform = pTransform;
-    }
-
-    if (fitToTargetOptions.fitSkeleton)
-    {
-        A.conservativeResize(A.rows(), A.cols() + 3);
-
-        for (int vID = 0; vID < int(meanVertices.cols()); ++vID) {
-            A.block(3 * vID, controlsToFit.size(), 3, 3) = Eigen::Matrix<float, 3, 3>::Identity();
-        }
-    }
-
-    //if (fitToTargetOptions.optimizeEdges)
-    //{
-    //    // fit edges
-    //    const std::vector<std::pair<int, int>> edges = m->rigGeometry->GetMesh(0).GetEdges(vertexMapping);
-    //    std::vector<Eigen::Triplet<float>> triplets;
-    //    for (int i = 0; i < (int)edges.size(); ++i)
-    //    {
-    //        for (int k = 0; k < 3; ++k)
-    //        {
-    //            triplets.push_back(Eigen::Triplet<float>(3 * i + k, 3 * edges[i].first + k, 1.0f));
-    //            triplets.push_back(Eigen::Triplet<float>(3 * i + k, 3 * edges[i].second + k, -1.0f));
-    //        }
-    //    }
-    //    Eigen::SparseMatrix<float> edgeMatrix(3 * edges.size(), evaluationMatrix.rows());
-    //    edgeMatrix.setFromTriplets(triplets.begin(), triplets.end());
-    //    Eigen::MatrixXf A = edgeMatrix * evaluationMatrix;
-    //    const Eigen::VectorXf B = edgeMatrix * ((target.reshaped() - meanVertices.reshaped()) - fixedControlsMatrix * fixedResult);
-    //    Eigen::MatrixXf I = Eigen::MatrixXf::Zero(A.cols(), A.cols());
-    //    I.topLeftCorner(controlsToFit.size(), controlsToFit.size()) = Eigen::MatrixXf::Identity(controlsToFit.size(), controlsToFit.size());
-          
-    //    const Eigen::VectorXf x = (A.transpose() * A + fitToTargetOptions.regularization * I).llt().solve(A.transpose() * B);
-    //    InOutResult(controlsToFit) = x.head(controlsToFit.size());
-    //}
-    Eigen::VectorXf B = (target.reshaped() - meanVertices.reshaped());
-    if (!fixedControls.empty())
-    {
-        Eigen::MatrixXf fixedControlsMatrix = identityEvaluationMatrix(evaluationIndices, fixedControls);
-        if (!fitToTargetOptions.fitSkeleton)
-        {
-            fixedControlsMatrix.conservativeResize(fixedControlsMatrix.rows(), fixedControlsMatrix.cols() + 3);
-
-            for (int vID = 0; vID < int(meanVertices.cols()); ++vID) {
-                fixedControlsMatrix.block(3 * vID, fixedControls.size(), 3, 3) = Eigen::Matrix<float, 3, 3>::Identity();
-            }
-
-            fixedResult.conservativeResize(fixedResult.size() + 3);
-            fixedResult.tail(3) = modelTranslation;
-        }
-
-        B -= fixedControlsMatrix * fixedResult;
-    }
-
-    Eigen::MatrixXf I = Eigen::MatrixXf::Zero(A.cols(), A.cols());
-    I.topLeftCorner(controlsToFit.size(), controlsToFit.size()) = Eigen::MatrixXf::Identity(controlsToFit.size(), controlsToFit.size());
-
-    const Eigen::VectorXf x = (A.transpose() * A + fitToTargetOptions.regularization * I).llt().solve(A.transpose() * B);
-    InOutResult(controlsToFit) = x.head(controlsToFit.size());
-
-    if (fitToTargetOptions.fitSkeleton)
-    {
-        modelTranslation = x.tail(3);
-    }
+    poseGeometry->GetJointRestPoses() = restPoses;
+    poseGeometry->UpdateBindPoses();
+    poseLogic->GetRbfJointMatrix(0) = m->rbfPCA.calculateResult(m->rawToGlobalGuiControlsSolveMatrix * rawControls);
 }
 
-Eigen::VectorXf BodyShapeEditor::SolveForTemplateMesh(ConstArrayView<int> indices_,
-                                                      const Eigen::Matrix<float, 3, -1>& targets,
-                                                      float regularization,
-                                                      int iterations)
+Vector<float> BodyShapeEditor::SolveForTemplateMesh(State& State, const Eigen::Ref<const Eigen::Matrix<float, 3, -1>>& TargetMesh,  const FitToTargetOptions& options, ConstArrayView<float> inJointRotations, Eigen::VectorXf vertexWeightOverride, IterationFunc iterationFunc)
 {
-    const Eigen::VectorXi targetIndices { Eigen::Map<const Eigen::VectorXi>{ indices_.data(), static_cast<Eigen::Index>(indices_.size()) } };
-    std::shared_ptr<BodyGeometry<float>::State> geometryState = m->StatePoolJacobian.Aquire();
-    std::vector<int> indices{ indices_.data(), indices_.data() + indices_.size() };
-    Eigen::VectorXf m_targetWeights = Eigen::VectorXf::Ones(indices.size());
-    VectorVariable<float> v{ m->rigLogic->NumGUIControls() };
-    v.SetZero();
+    std::vector<int> keyPoints = m->keypoints;
+    auto poseGeometry = m->rigGeometry->Clone();
+    auto poseLogic = m->poseLogic->Clone();
+    int combinedVertexCount = m->rigGeometry->GetMesh(0).Vertices().cols();
+    Eigen::Matrix<float, 3, -1> TargetMeshCombined(3, combinedVertexCount);
+    State.m->JointDeltas.setZero(); 
+    TargetMeshCombined.setZero();
+    const auto& ArchBindMatrices = m->rigGeometry->GetBindMatrices();
+    for (int i = 0; i < m->rigGeometry->NumJoints(); ++i)
+    {
+        State.m->JointBindMatrices[i].linear() = ArchBindMatrices[i].linear();
+    }
 
-    // define cost function
-    std::function<Cost<float>(Context<float>*)> costFunction = [&](Context<float>* context) {
-            Cost<float> cost;
+    Vector<float> vertexWeights = Vector<float>::Zero(TargetMeshCombined.cols());
 
-            // evaluate mesh
-            DiffData<float> guiControls = v.Evaluate(context);
+    if (TargetMesh.cols() != combinedVertexCount)
+    {
+        keyPoints.erase(std::remove_if(keyPoints.begin(), keyPoints.end(), [&](int vi)
+                            { return m->combinedToBodyMapping[0].find(vi) == m->combinedToBodyMapping[0].end(); }),
+            keyPoints.end());
+        for (int i = 0; i < m->bodyToCombinedMapping[0].size(); ++i)
+        {
+            if (m->bodyToCombinedMapping[0][i] >= 0 && m->bodyToCombinedMapping[0][i] < combinedVertexCount)
+            {
+                TargetMeshCombined.col(m->bodyToCombinedMapping[0][i]) = TargetMesh.col(i);
+            }
+        }
+        for (int idx : m->bodyToCombinedMapping[0])
+        {
+            vertexWeights[idx] = 1.0f;
+        }
+    }
+    else
+    {
+        TargetMeshCombined = TargetMesh;
+        vertexWeights.setConstant(1.0f);
+    }
+    for (int vID : keyPoints)
+    {
+        vertexWeights[vID] = 4.0f;
+    }
+    if(vertexWeightOverride.size() == vertexWeights.size() )
+    {
+        vertexWeights = vertexWeightOverride;
+    }
+
+    int iteration = 0;
+
+    auto startsWith = [](const std::vector<std::string>& prefixes, const std::vector<std::string>& names)
+    {
+        std::vector<int> result;
+        for (int i = 0; i < (int)names.size(); ++i)
+        {
+            const auto& name = names[i];
+            for (const auto& prefix : prefixes)
+            {
+                if (name.starts_with(prefix))
+                {
+                    result.push_back(i);
+                    break;
+                }
+            }
+        }
+        return result;
+    };
 
 
-            const DiffData<float> rawControls = m->rigLogic->EvaluateRawControls(guiControls);
-            DiffData<float> joints = m->rigLogic->EvaluateJoints(0, rawControls);
-            m->rigGeometry->EvaluateIndexedBodyGeometry(0, joints, rawControls, indices, *geometryState);
+    // std::function<void(Cost<float>&, std::shared_ptr<BodyGeometry<float>::State>)> addJointCost = [](Cost<float>&, std::shared_ptr<BodyGeometry<float>::State>) { };
+    // if (TargetJoints.cols() > 0 && options.fitSkeleton)
+    // {
+    //     std::vector<int> jointIndices;
+    //     for (int j : m->jointEstimator.CoreJoints())
+    //     {
+    //         // skipping root joint and invalid joints
+    //         if (j != 0 && TargetJoints.col(j).squaredNorm() > 0.0f)
+    //         {
+    //             jointIndices.push_back(j);
+    //         }
+    //     }
+    //     Vector<float> jointWeights = Vector<float>::Ones(jointIndices.size());
+    //     std::vector<std::string> coreJointsNames;
+    //     coreJointsNames.reserve(jointIndices.size());
+    //     for (int ji : jointIndices)
+    //     {
+    //         coreJointsNames.push_back(poseGeometry->GetJointNames()[ji]);
+    //     }
 
-            cost.Add(PointPointConstraintFunction<float, 3>::Evaluate(
-                         geometryState->Vertices(),
-                         targetIndices,
-                         targets,
-                         m_targetWeights,
-                         1e-4f * 1.0f), 1.0f, "Keypoints");
-            cost.Add(m->gwm * guiControls, regularization, "", false);
-            return cost;
-        };
-    Context<float> context;
+    //     const auto setJointWeight = [&](const std::vector<std::string>& joints, float value)
+    //     {
+    //         for (int i : startsWith(joints, coreJointsNames))
+    //         {
+    //             jointWeights(i) = value;
+    //         }
+    //     };
+    //     setJointWeight({ "hand" }, 20.f);
+    //     setJointWeight({ "pinky_01", "pinky_02", "ring_01", "ring_02", "middle_01", "middle_02", "index_01", "index_02", "thumb_01", "thumb_02" }, 5.0f);
+    //     setJointWeight({ "pinky_03", "ring_03", "middle_03", "index_03", "thumb_03" }, 10.0f);
+    //     setJointWeight({ "upperarm" }, 20.f);
+    //     setJointWeight({ "thigh", "calf", "lowerarm" }, 20.0f);
+
+    //     Eigen::Matrix<float, 3, -1> target(3, jointIndices.size());
+    //     for (int i = 0; i < jointIndices.size(); ++i)
+    //     {
+    //         int idx = jointIndices[i];
+    //         target.col(i) = TargetJoints.col(idx);
+    //     }
+
+    //     addJointCost = [jointIndices, target, jointWeights](Cost<float>& cost, std::shared_ptr<BodyGeometry<float>::State> state)
+    //     {
+    //         const auto& worldMatrices = state->GetWorldMatrices();
+    //         const auto& worldMatricesJacobian = state->GetWorldMatricesJacobian();
+
+    //         Eigen::Matrix<float, 3, -1> jointTranslations(3, jointIndices.size());
+    //         auto jointTranslationJacobian = std::make_shared<Eigen::Matrix<float, -1, -1, Eigen::RowMajor>>(jointIndices.size() * 3, worldMatricesJacobian.cols());
+    //         for (int i = 0; i < jointIndices.size(); i++)
+    //         {
+    //             int ji = jointIndices[i];
+    //             int rowStart = ji * 12;
+    //             jointTranslations.col(i) = worldMatrices[ji].translation();
+    //             jointTranslationJacobian->middleRows(i * 3, 3) = worldMatricesJacobian.block(rowStart + 9, 0, 3, worldMatricesJacobian.cols());
+    //         }
+    //         auto jointWorldTranslations = DiffDataMatrix<float, 3, -1>(std::move(jointTranslations),
+    //             std::make_shared<DenseJacobian<float>>(std::move(jointTranslationJacobian), 0));
+
+    //         cost.Add(PointPointConstraintFunction<float, 3>::Evaluate(jointWorldTranslations,
+    //                      target,
+    //                      jointWeights,
+    //                      1e-4f),
+    //             1.0f, "Joints");
+    //     };
+    // }
+    BoundedVectorVariable<float> pose { poseLogic->NumGUIControls() };
+    Context<float> context {};
     SimpleGaussNewtonSolver<float> solver;
-    solver.Solve(costFunction,
-                 context,
-                 iterations,
-                 0.0f,
-                 1e-4f,
-                 0.0f,
-                 TaskThreadPool::GlobalInstance(true).get());
-    return v.Value();
+    std::vector<int> constantIndices {};
+    bool solveForPose = options.solveForPose;
+
+    if (solveForPose && options.enforceAnatomicalPose)
+    {
+        Eigen::Matrix<float, 2, -1> ranges = poseLogic->GuiControlRanges();
+        for (int i : startsWith({ "local_" }, poseLogic->GuiControlNames()))
+        {
+            ranges.coeffRef(0,i) = -100.0f;
+            ranges.coeffRef(1,i) = 100.0f;
+        }
+        pose.SetBounds(ranges);
+        const auto directJointIndices = startsWith({ "pose_driver" }, poseLogic->GuiControlNames());
+        constantIndices.insert(constantIndices.end(), directJointIndices.begin(), directJointIndices.end());
+    }
+
+    if (solveForPose && inJointRotations.size() == static_cast<std::size_t>(m->rigGeometry->NumJoints()) * 3u)
+    {
+        Vector<float> poseWithLockedValues = pose.Value();
+        
+        const auto& jointHierarchy = m->rigGeometry->GetJointParentIndices();
+
+        const auto getJointParent = [&jointHierarchy](std::uint16_t jointIndex)
+        {
+            return jointHierarchy[jointIndex];
+        };
+
+        const std::vector<Eigen::Transform<float, 3, Eigen::Affine>>& jointMatrices = State.GetJointBindMatrices();
+        std::vector<float> jointRotations;
+        jointRotations.resize(m->rigGeometry->NumJoints() * 3);
+
+        for (std::uint16_t jointIndex = 0; jointIndex < m->rigGeometry->NumJoints(); jointIndex++)
+        {
+            Eigen::Transform<float, 3, Eigen::Affine> localTransform;
+            const int parentJointIndex = getJointParent(jointIndex);
+            if (parentJointIndex >= 0)
+            {
+                auto parentTransform = jointMatrices[parentJointIndex];
+                localTransform = parentTransform.inverse() * jointMatrices[jointIndex];
+            }
+            else
+            {
+                localTransform = jointMatrices[jointIndex];
+            }
+
+            Eigen::Matrix<float, 3, 3> InJointRotation = EulerXYZ(inJointRotations[jointIndex * 3 + 0], inJointRotations[jointIndex * 3 + 1], inJointRotations[jointIndex * 3 + 2]);
+            Eigen::Vector3f euler = RotationMatrixToEulerXYZ<float>( localTransform.linear().inverse() * InJointRotation);
+            jointRotations[jointIndex * 3 + 0] = euler[0]; 
+            jointRotations[jointIndex * 3 + 1] = euler[1]; 
+            jointRotations[jointIndex * 3 + 2] = euler[2]; 
+        }
+
+        for (auto ji : m->jointEstimator.CoreJoints()) 
+        {
+            if (ji < 2)
+            {
+                // we want to skip pelvis and root
+                continue;
+            }
+            std::string jointControlNamePrefix = "pose_driver_" + m->rigGeometry->GetJointNames()[ji] + ".";
+            auto jointControlIndices = startsWith({jointControlNamePrefix}, poseLogic->GuiControlNames());
+            if (jointControlIndices.size() == 3)
+            {
+                poseWithLockedValues(jointControlIndices[0]) = jointRotations[ji * 3 + 0];
+                poseWithLockedValues(jointControlIndices[1]) = jointRotations[ji * 3 + 1];
+                poseWithLockedValues(jointControlIndices[2]) = jointRotations[ji * 3 + 2];
+            }
+        }
+        pose = poseWithLockedValues;
+        solveForPose = false;
+    }
+    if(!solveForPose)
+    {
+        const auto directIndices = startsWith({ "pose_driver" }, poseLogic->GuiControlNames());
+        constantIndices.insert(constantIndices.end(), directIndices.begin(), directIndices.end());
+        const auto anatomicalIndices = startsWith({ "pose_ana" }, poseLogic->GuiControlNames());
+        constantIndices.insert(constantIndices.end(), anatomicalIndices.begin(), anatomicalIndices.end());
+        const auto pelvisRotation = startsWith({ "pose_rigid_pelvis.r" }, poseLogic->GuiControlNames());
+        const auto rootRotation = startsWith({ "pose_rigid_root.r" }, poseLogic->GuiControlNames());
+        constantIndices.insert(constantIndices.begin(), pelvisRotation.begin(), pelvisRotation.end());
+        constantIndices.insert(constantIndices.begin(), rootRotation.begin(), rootRotation.end());
+    }
+    State.SetApplyFloorOffset(false);
+
+    pose.MakeIndividualIndicesConstant(constantIndices);
+    auto state = m->StatePoolJacobian.Aquire();
+    std::function<Cost<float>(Context<float>*)> costFunctionAll = [&](Context<float>* context)
+    {
+        Cost<float> cost;
+        DiffData<float> guiControls = pose.Evaluate(context);
+        const DiffData<float> rawControls = poseLogic->EvaluateRawControls(guiControls);
+        const DiffData<float> joints = poseLogic->EvaluateJoints(0, rawControls);
+        const DiffData<float> rbfPsd = m->rbfLogic->EvaluatePoseControlsFromJoints(joints, true);
+        //UpdateSkinningAndRBF(rawControls.Value().head(m->rigLogic->NumRawControls()), joints.Value(), poseGeometry, poseLogic);
+        const DiffData<float> rbfJoints = poseLogic->EvaluateRbfJoints(0, rbfPsd);
+        const DiffData<float> twistedJoints = m->twistSwingLogic->EvaluateJointsFromJoints(joints + rbfJoints);
+        poseGeometry->EvaluateBodyGeometry(0, twistedJoints, rawControls, *state);
+        cost.Add(PointPointConstraintFunction<float, 3>::Evaluate(state->Vertices(), TargetMeshCombined,
+                     vertexWeights,
+                     1e-4f),
+            1.0f, "Mesh");
+
+        cost.Add(LimitConstraintFunction<float>::Evaluate(
+                         guiControls, *poseLogic, 0.01f), 1.0f, "Limit");
+        // addJointCost(cost, state);
+        iterationFunc(state->Vertices().Matrix(), iteration, cost.Value().squaredNorm(), state->GetWorldMatrices());
+        iteration++;
+
+        return cost;
+    };
+
+    solver.Solve(costFunctionAll, context, options.iterations, 0.0f, options.epsilon1, options.epsilon2, m->threadPool.get());
+    State.m->JointDeltas.setZero();
+    State.m->RawControls.conservativeResize(m->rawLocalIndices.size());
+    const DiffData<float> rawControls = poseLogic->EvaluateRawControls(pose.Value());
+    {
+        const DiffData<float> joints = poseLogic->EvaluateJoints(0, rawControls);
+        const DiffData<float> rbfPsd = m->rbfLogic->EvaluatePoseControlsFromJoints(joints, true);
+        const DiffData<float> rbfJoints = poseLogic->EvaluateRbfJoints(0, rbfPsd);
+        const DiffData<float> twistedJoints = m->twistSwingLogic->EvaluateJointsFromJoints(joints + rbfJoints);
+        poseGeometry->EvaluateBodyGeometry(0, twistedJoints, rawControls, *state);
+    }
+    
+    State.m->VertexDeltas = poseGeometry->EvaluateInverseSkinning(0, *state, TargetMeshCombined) - poseGeometry->EvaluateInverseSkinning(0, *state, state->Vertices().Matrix());
+
+    State.m->RawControls.head(m->rigLogic->NumRawControls()) = rawControls.Value().head(m->rigLogic->NumRawControls());
+    State.m->CustomPose = poseLogic->EvaluateJoints(0, rawControls).Value();
+    if (TargetMesh.cols() != TargetMeshCombined.cols())
+    {
+        Eigen::Matrix<float, 3, -1> tempTargetDeltas = Eigen::Matrix<float, 3, -1>::Zero(3, TargetMeshCombined.cols());
+        for (auto [i, _] : m->combinedToBodyMapping[0])
+        {
+            tempTargetDeltas.col(i) = State.m->VertexDeltas.col(i);
+        }
+        State.m->VertexDeltas = tempTargetDeltas;
+        Eigen::Matrix<float, 3 , -1> vertices = (m->identityVertexEvaluationMatrix * State.m->RawControls + m->rigGeometry->GetMesh(0).Vertices().reshaped()).reshaped(3, TargetMeshCombined.cols());
+
+        DeformationModelVertex<float> defModelVertex;
+
+        auto config = defModelVertex.GetConfiguration();
+        config["vertexOffsetRegularization"] = 0.0f;
+        config["vertexLaplacian"] = 5.0f;
+        defModelVertex.SetConfiguration(config);
+        defModelVertex.SetMeshTopology(m->rigGeometry->GetMesh(0));
+        defModelVertex.SetRestVertices(vertices);
+        defModelVertex.MakeVerticesConstant(m->bodyToCombinedMapping[0]);
+        defModelVertex.SetVertexOffsets(State.m->VertexDeltas);
+
+        std::function<DiffData<float>(Context<float>*)> evaluationFunction = [&](Context<float>* context)
+        {
+            Cost<float> cost;
+            cost.Add(defModelVertex.EvaluateModelConstraints(context));
+            return cost.CostToDiffData();
+        };
+
+        const float startEnergy = evaluationFunction(nullptr).Value().squaredNorm();
+        if (GaussNewtonSolver<float>().Solve(evaluationFunction, 3))
+        {
+            const float finalEnergy = evaluationFunction(nullptr).Value().squaredNorm();
+            LOG_INFO("energy changed from {} to {}", startEnergy, finalEnergy);
+        }
+        else
+        {
+            LOG_ERROR("could not solve optimization problem");
+        }
+        iterationFunc(defModelVertex.DeformedVertices(), 0, 0, std::vector<Eigen::Affine3f>{});
+        State.m->VertexDeltas = defModelVertex.DeformedVertices() - vertices;
+    }
+    
+    // if (TargetJoints.cols() > 0 && options.fitSkeleton)
+    // {
+    //     Maybe we can use this part for some joint assisted solving, but for now its not needed 
+    //     DiffData<float> guiControls = pose.Value();
+    //     const DiffData<float> rawControls = poseLogic->EvaluateRawControls(guiControls);
+    //     const DiffData<float> joints = poseLogic->EvaluateJoints(0, rawControls);
+
+    //     BodyGeometry<float>::State restState;
+    //     poseGeometry->EvaluateBodyGeometry(0, Eigen::VectorXf::Zero(joints.Value().rows()).eval(), Eigen::VectorXf::Zero(rawControls.Value().rows()).eval(), restState);
+
+    //     std::vector<Eigen::Affine3f> estimatedWorldPose(state->GetWorldMatrices());
+    //     std::vector<Eigen::Affine3f> estimatedLocalPose(estimatedWorldPose.size());
+    //     auto estimatedJointDiff = Eigen::VectorXf::Zero( estimatedWorldPose.size()*9).eval();
+
+    //     for(int j : m->jointEstimator.CoreJoints())
+    //     {
+    //         if( j != 0 && TargetJoints.col(j).squaredNorm() > 0.0f)
+    //         {
+    //             estimatedWorldPose[j].translation() = TargetJoints.col(j);
+    //         }
+    //     }
+    //     for (int j : m->jointEstimator.CoreJoints()) {
+    //         int parent = m->rigGeometry->GetParentIndex(j);
+    //         if (parent < 0) {
+    //             estimatedLocalPose[j] = estimatedWorldPose[j];
+    //         } else {
+    //             estimatedLocalPose[j] = estimatedWorldPose[parent].inverse() * estimatedWorldPose[j];
+    //         }
+    //         const Eigen::Matrix4f local = state->GetLocalMatrices()[j].matrix();
+    //         const Eigen::Matrix3f rs = restState.GetLocalMatrices()[j].matrix().topLeftCorner<3, 3>().inverse() * local.topLeftCorner<3, 3>();
+    //         const Eigen::Vector3f r = RotationMatrixToEulerXYZ(rs);
+    //         const Eigen::Vector3f t = estimatedLocalPose[j].translation() - restState.GetLocalMatrices()[j].translation();
+    //         estimatedJointDiff(j * 9 + 0) = t.x();
+    //         estimatedJointDiff(j * 9 + 1) = t.y();
+    //         estimatedJointDiff(j * 9 + 2) = t.z();
+    //         estimatedJointDiff(j * 9 + 3) = r.x();
+    //         estimatedJointDiff(j * 9 + 4) = r.y();
+    //         estimatedJointDiff(j * 9 + 5) = r.z();
+    //     }
+    //     const auto correctedWorldMatrices = poseGeometry->EvaluateBodyGeometry(0, estimatedJointDiff, Eigen::VectorXf::Zero(rawControls.Value().rows()).eval()).GetWorldMatrices();
+    //     State.m->JointDeltas.conservativeResize(3, correctedWorldMatrices.size());
+    //     for( int i =0; i < correctedWorldMatrices.size(); ++i)
+    //     {
+    //         State.m->JointDeltas.col(i) =  correctedWorldMatrices[i].translation() - state->GetWorldMatrices()[i].translation();
+    //     }
+    // }
+    State.SetApplyFloorOffset(false);
+    UpdateGuiFromRawControls(State);
+    State.m->GuiControlsPrior = State.m->GuiControls;
+    EvaluateState(State);
+    return pose.Value();
+}
+
+void BodyShapeEditor::SetNeutralJointsTranslations(State& state, const Eigen::Ref<const Eigen::Matrix<float, 3, -1>>& InJoints)
+{
+    Eigen::Matrix<float, 3, -1> jointPositions(3, (int)state.GetJointBindMatrices().size());
+    for (size_t i = 0; i < m->rigGeometry->GetBindMatrices().size(); ++i)
+    {
+        jointPositions.col(i) = state.GetJointBindMatrices()[i].translation();
+    }
+    state.m->JointDeltas = InJoints - (jointPositions - state.m->JointDeltas);
+    EvaluateState(state);
+}
+
+void BodyShapeEditor::SetNeutralJointRotations(State& state, av::ConstArrayView<float> inJointRotations)
+{
+    std::vector<Eigen::Transform<float, 3, Eigen::Affine>>& jointMatrices = state.m->JointBindMatrices;
+    std::vector<float> jointRotations;
+    jointRotations.resize(m->rigGeometry->NumJoints() * 3);
+    const auto getJointParent = [this](std::uint16_t jointIndex)
+    {
+        return m->rigGeometry->GetJointParentIndices()[jointIndex];
+    };
+    for (std::uint16_t jointIndex = 0; jointIndex < m->rigGeometry->NumJoints(); jointIndex++)
+    {
+        Eigen::Transform<float, 3, Eigen::Affine>& localTransform = jointMatrices[jointIndex];
+        const int parentJointIndex = getJointParent(jointIndex);
+        if (parentJointIndex > -1)
+        {
+            auto parentTransform = jointMatrices[parentJointIndex];
+            localTransform = parentTransform.inverse() * jointMatrices[jointIndex];
+        }
+        else
+        {
+            localTransform = jointMatrices[jointIndex];
+        }
+        Eigen::Matrix<float, 3, 3> InJointRotation = EulerXYZ(inJointRotations[jointIndex * 3 + 0], inJointRotations[jointIndex * 3 + 1], inJointRotations[jointIndex * 3 + 2]);
+        localTransform.linear() = InJointRotation;
+        if(parentJointIndex > -1)
+        {
+            localTransform = jointMatrices[parentJointIndex] * localTransform;
+        }
+    } 
+}
+
+void BodyShapeEditor::VolumetricallyFitHandAndFeetJoints(State& State)
+{
+    auto translationEstimates = m->jointEstimator.EstimateJointWorldTranslations(State.m->RigMeshes[0].Vertices());
+    const std::vector<int>& jointHierarchy = m->rigGeometry->GetJointParentIndices();
+    const std::vector<std::string>& jointNames = m->rigGeometry->GetJointNames();
+    const int n = static_cast<int>(jointHierarchy.size());
+    
+    std::unordered_map<std::string, int> nameToIdx;
+    nameToIdx.reserve(n);
+    for (int i = 0; i < n; ++i) 
+    {
+        nameToIdx.emplace(jointNames[i], i);
+    }
+    std::vector<int> jointIndicesToUpdate; 
+    std::vector<char> mark(n, 0);
+    auto markIfFound = [&](const char* nm){
+        auto it = nameToIdx.find(nm);
+        if (it != nameToIdx.end())
+        {
+            mark[it->second] = 1;
+            jointIndicesToUpdate.push_back(it->second);
+        }
+    };
+    markIfFound("hand_l");
+    markIfFound("hand_r");
+    markIfFound("foot_l");
+    markIfFound("foot_r");
+    
+    for (int i = 0; i < n; ++i) {
+        int p = jointHierarchy[i];
+        if (mark[i] != 1 && p > 0 && mark[p] == 1) 
+        {
+            mark[i] = 1;
+            jointIndicesToUpdate.push_back(i);
+        }
+    }
+
+    std::vector<Eigen::Transform<float, 3, Eigen::Affine>> jointMatrices = State.GetJointBindMatrices();
+    Eigen::Matrix<float, 3, -1> jointPositions(3, (int)jointMatrices.size());
+    for (size_t i = 0; i < m->rigGeometry->GetBindMatrices().size(); ++i)
+    {
+        jointPositions.col(i) = jointMatrices[i].translation();
+    }
+    for (int  i : jointIndicesToUpdate) {
+        jointPositions.col(i) = translationEstimates.col(i);
+        jointMatrices[i].translation() = translationEstimates.col(i);
+    }
+    SetNeutralJointsTranslations(State, jointPositions);
+    
+    jointIndicesToUpdate.push_back(jointHierarchy[nameToIdx["hand_l"]]);
+    jointIndicesToUpdate.push_back(jointHierarchy[nameToIdx["hand_r"]]);
+    jointIndicesToUpdate.push_back(jointHierarchy[nameToIdx["foot_l"]]);
+    jointIndicesToUpdate.push_back(jointHierarchy[nameToIdx["foot_r"]]);
+    m->jointEstimator.FixJointOrients(*m->rigGeometry, State.m->JointBindMatrices, State.GetMesh(0).Vertices());
+    
+}
+
+void BodyShapeEditor::SetNeutralMesh(State& state, const Eigen::Ref<const Eigen::Matrix<float, 3, -1>>& inMesh)
+{
+    const auto baseMesh = state.GetMesh(0).Vertices() - state.m->VertexDeltas;
+    const auto& mapping = m->bodyToCombinedMapping[0]; 
+    if(inMesh.cols() == static_cast<int>(mapping.size()))
+    {
+        for (size_t i = 0; i < mapping.size(); ++i)
+        {
+            int targetCol = mapping[i];
+            state.m->VertexDeltas.col(targetCol) = inMesh.col(i) - baseMesh.col(targetCol);
+        }
+    } else {
+        state.m->VertexDeltas = inMesh - baseMesh; 
+    }
+    EvaluateState(state);
 }
 
 void BodyShapeEditor::Init(std::shared_ptr<BodyLogic<float>> bodyLogic,
-                           std::shared_ptr<BodyGeometry<float>> combinedBodyArchetypeGeometry,
-                           std::shared_ptr<RigLogic<float>> CombinedBodyRigLogic,
-                           std::shared_ptr<BodyGeometry<float>> bodyGeometry,
-                           av::ConstArrayView<BodyMeasurement> contours,
-                           const std::vector<std::map<std::string, std::map<std::string, float>>>& jointSkinningWeightLodPropagationMap,
-                           const std::vector<int>& maxSkinWeightsPerVertexForEachLod,
-                           std::shared_ptr<const LodGeneration<float>> combinedLodGenerationData,
-                           const std::map<std::string, std::pair<int, int>>& helperJointMap,
-                           const std::map<std::string, VertexWeights<float>>& partWeights)
+    std::shared_ptr<BodyGeometry<float>> combinedBodyArchetypeGeometry,
+    std::shared_ptr<RigLogic<float>> CombinedBodyRigLogic,
+    std::shared_ptr<BodyGeometry<float>> bodyGeometry,
+    av::ConstArrayView<BodyMeasurement> contours,
+    const std::vector<std::map<std::string, std::map<std::string, float>>>& jointSkinningWeightLodPropagationMap,
+    const std::vector<int>& maxSkinWeightsPerVertexForEachLod,
+    std::shared_ptr<const LodGeneration<float>> combinedLodGenerationData,
+    const std::map<std::string, VertexWeights<float>>& partWeights)
 {
     m->minMeasurementInput.clear();
     m->maxMeasurementInput.clear();
+	m->variableMinMeasurementInput.clear();
+	m->variableMaxMeasurementInput.clear();
+	m->heightConstraintIndex = -1;
     m->rigLogic = bodyLogic;
-
-
     m->rigGeometry = bodyGeometry;
     m->combinedBodyArchetypeRigGeometry = combinedBodyArchetypeGeometry;
-    m->helperJointMap = helperJointMap;
     m->combinedLodGenerationData = combinedLodGenerationData;
     m->partWeights = partWeights;
+    m->rbfControlOffset = CombinedBodyRigLogic->NumRawControls() + CombinedBodyRigLogic->NumMLControls() + CombinedBodyRigLogic->NumPsdControls();
     if (!m->threadPool)
     {
         m->threadPool = TaskThreadPool::GlobalInstance(true);
@@ -996,14 +1582,14 @@ void BodyShapeEditor::Init(std::shared_ptr<BodyLogic<float>> bodyLogic,
     }
 
 
-	Eigen::SparseMatrix<float, Eigen::ColMajor> invertedJointMatrix = m->rigLogic->GetJointMatrix(0);
+    Eigen::SparseMatrix<float, Eigen::ColMajor> invertedJointMatrix = m->rigLogic->GetJointMatrix(0);
 
     std::map<std::string, std::vector<int>> skeletonPcaControls;
     std::map<std::string, std::vector<int>> shapePcaControls;
     std::map<std::string, std::string> symmetricPartMapping;
     std::set<std::string> regionNamesSet;
-	std::vector<int> jointControls;
-	std::vector<int> shapeControls;
+    std::vector<int> jointControls;
+    std::vector<int> shapeControls;
     for (int i = 0; i < int(rawControlNames.size()); ++i)
     {
         std::string name = rawControlNames[i];
@@ -1022,19 +1608,20 @@ void BodyShapeEditor::Init(std::shared_ptr<BodyLogic<float>> bodyLogic,
             // skeleton pca
             partname = ReplaceSubstring(partname, "local_", "");
             skeletonPcaControls[partname].push_back(i);
-			jointControls.push_back(i);	
+            jointControls.push_back(i);
 
-        	auto regionName = ReplaceSubstring(partname, "joint_", "");
-        	for (Eigen::SparseMatrix<float, Eigen::ColMajor>::InnerIterator it(invertedJointMatrix, i); it; ++it) {
-        		m->regionToJoints[regionName].emplace(it.row()/9);
-        	}
+            auto regionName = ReplaceSubstring(partname, "joint_", "");
+            for (Eigen::SparseMatrix<float, Eigen::ColMajor>::InnerIterator it(invertedJointMatrix, i); it; ++it)
+            {
+                m->regionToJoints[regionName].emplace(static_cast<int>(it.row() / 9));
+            }
         }
         else if (StringStartsWith(name, "local_"))
         {
             // shape pca
             partname = ReplaceSubstring(partname, "local_", "");
             shapePcaControls[partname].push_back(i);
-        	shapeControls.push_back(i);
+            shapeControls.push_back(i);
         }
         else if (!isPose)
         {
@@ -1043,9 +1630,18 @@ void BodyShapeEditor::Init(std::shared_ptr<BodyLogic<float>> bodyLogic,
 
         if (!isPose)
         {
-            if (isLeft) { symmetricPartMapping[partname] = partname.substr(0, partname.size() - 2) + "_r"; }
-            else if (isRight) { symmetricPartMapping[partname] = partname.substr(0, partname.size() - 2) + "_l"; }
-            else { symmetricPartMapping[partname] = partname; }
+            if (isLeft)
+            {
+                symmetricPartMapping[partname] = partname.substr(0, partname.size() - 2) + "_r";
+            }
+            else if (isRight)
+            {
+                symmetricPartMapping[partname] = partname.substr(0, partname.size() - 2) + "_l";
+            }
+            else
+            {
+                symmetricPartMapping[partname] = partname;
+            }
             regionNamesSet.insert(partname);
         }
     }
@@ -1105,7 +1701,7 @@ void BodyShapeEditor::Init(std::shared_ptr<BodyLogic<float>> bodyLogic,
     Eigen::VectorXf guiWeight = Eigen::VectorXf::Zero(m->rigLogic->NumGUIControls());
     for (const auto& index : m->localIndices)
     {
-	   guiWeight[index] = 1.0f; 
+        guiWeight[index] = 1.0f;
     }
     for (const auto& index : m->globalIndices)
     {
@@ -1129,37 +1725,37 @@ void BodyShapeEditor::Init(std::shared_ptr<BodyLogic<float>> bodyLogic,
         m->rigGeometry->EvaluateBodyGeometry(0, zeroJoints, zeroRawControls, zeroState);
         Eigen::Matrix3Xf zeroVertices = zeroState.Vertices().Matrix();
 
-		auto calcVertexEvalMatrices = [&](int start, int end) {
-			const auto& blendShapeMap = m->rigGeometry->GetBlendshapeMap(0);
-			const auto& blendShapes = m->rigGeometry->GetBlendshapeMatrix(0);
-			for (int i = start; i < end; ++i)
-                        {
-							const int rawControlIndex = shapeControls[i];
-                            identityEvaluationMatrix.col(rawControlIndex) = blendShapes.col(blendShapeMap[rawControlIndex]);
-                        }
-                    };
-    	
-        auto calcJointMatrices = [&](int start, int end) {
-                BodyGeometry<float>::State geometryState;
-                for (int i = start; i < end; ++i)
+        auto calcVertexEvalMatrices = [&](int start, int end)
+        {
+            const auto& blendShapeMap = m->rigGeometry->GetBlendshapeMap(0);
+            const auto& blendShapes = m->rigGeometry->GetBlendshapeMatrix(0);
+            for (int i = start; i < end; ++i)
+            {
+                const int rawControlIndex = shapeControls[i];
+                identityEvaluationMatrix.col(rawControlIndex) = blendShapes.col(blendShapeMap[rawControlIndex]);
+            }
+        };
+
+        auto calcJointMatrices = [&](int start, int end)
+        {
+            BodyGeometry<float>::State geometryState;
+            for (int i = start; i < end; ++i)
+            {
+                const int rawControlIndex = jointControls[i];
+                Eigen::VectorXf rawControls = Eigen::VectorXf::Zero(m->rigLogic->NumRawControls());
+                rawControls[rawControlIndex] = 1.0f;
+                DiffData<float> joints = m->rigLogic->EvaluateJoints(0, rawControls);
+                m->rigGeometry->EvaluateBodyGeometry(0, joints, rawControls, geometryState);
+                identityEvaluationMatrix.col(rawControlIndex) = (geometryState.Vertices().Matrix() - zeroVertices).reshaped();
+                for (int ji = 0; ji < (int)geometryState.GetWorldMatrices().size(); ++ji)
                 {
-					const int rawControlIndex = jointControls[i];	
-                    Eigen::VectorXf rawControls = Eigen::VectorXf::Zero(m->rigLogic->NumRawControls());
-                    rawControls[rawControlIndex] = 1.0f;
-                    DiffData<float> joints = m->rigLogic->EvaluateJoints(0, rawControls);
-                    m->rigGeometry->EvaluateBodyGeometry(0, joints, rawControls, geometryState);
-                	identityEvaluationMatrix.col(rawControlIndex) = (geometryState.Vertices().Matrix()-zeroVertices).reshaped();
-                    for (int ji = 0; ji < (int)geometryState.GetWorldMatrices().size(); ++ji)
-                    {
-                        jointEvaluationMatrix.col(rawControlIndex).segment(3 * ji,
-                                                             3) = geometryState.GetWorldMatrices()[ji].translation() -
-                            m->rigGeometry->GetBindMatrices()[ji].translation();
-                    }
+                    jointEvaluationMatrix.col(rawControlIndex).segment(3 * ji, 3) = geometryState.GetWorldMatrices()[ji].translation() - m->rigGeometry->GetBindMatrices()[ji].translation();
                 }
-            };
-    	
+            }
+        };
+
         m->threadPool->AddTaskRangeAndWait((int)jointControls.size(), calcJointMatrices);
-		m->threadPool->AddTaskRangeAndWait((int)shapeControls.size(), calcVertexEvalMatrices);
+        m->threadPool->AddTaskRangeAndWait((int)shapeControls.size(), calcVertexEvalMatrices);
         m->identityVertexEvaluationMatrix = identityEvaluationMatrix.sparseView(0, 0);
         m->identityVertexEvaluationMatrix.makeCompressed();
 
@@ -1197,6 +1793,8 @@ void BodyShapeEditor::Init(std::shared_ptr<BodyLogic<float>> bodyLogic,
     }
 }
 
+std::shared_ptr<BodyLogic<float>> BodyShapeEditor::GetBodyLogic() const { return m->poseLogic; }
+
 std::vector<std::vector<int>> ReadBodyToCombinedMapping(const JsonElement& json)
 {
     std::vector<std::vector<int>> mappings {};
@@ -1220,6 +1818,23 @@ std::vector<std::vector<int>> ReadBodyToCombinedMapping(const JsonElement& json)
     return mappings;
 }
 
+std::vector<int> ReadKeypoints(const JsonElement& json)
+{
+    std::vector<int> keypoints {};
+
+    if (!json.Contains("keypoints"))
+    {
+        CARBON_CRITICAL("Invalid json file. Missing \"keypoints\" mapping.");
+    }
+
+    const auto& keyPointsJson = json["keypoints"].Array();
+    for (const auto& keyPoint : keyPointsJson)
+    {
+        keypoints.push_back(keyPoint["index"].Get<int>());
+    }
+    return keypoints;
+}
+
 std::vector<std::vector<int>> ReadBodyToCombinedMapping(const std::string& jsonString)
 {
     const JsonElement json = ReadJson(jsonString);
@@ -1227,12 +1842,14 @@ std::vector<std::vector<int>> ReadBodyToCombinedMapping(const std::string& jsonS
 }
 
 void BodyShapeEditor::Init(const dna::Reader* reader,
-                           dna::Reader* InCombinedArchetypeBodyDnaReader,
-                           const std::vector<std::map<std::string,
-                                                      std::map<std::string,
-                                                               float>>>& JointSkinningWeightLodPropagationMap,
-                           const std::vector<int>& maxSkinWeightsPerVertexForEachLod,
-                           std::shared_ptr<const LodGeneration<float>> combinedLodGenerationData)
+    trio::BoundedIOStream* rbfModelStream,
+    trio::BoundedIOStream* skinModelStream,
+    dna::Reader* InCombinedArchetypeBodyDnaReader,
+    const std::vector<std::map<std::string,
+        std::map<std::string,
+            float>>>& JointSkinningWeightLodPropagationMap,
+    const std::vector<int>& maxSkinWeightsPerVertexForEachLod,
+    std::shared_ptr<const LodGeneration<float>> combinedLodGenerationData)
 {
     if (!m->threadPool)
     {
@@ -1267,53 +1884,96 @@ void BodyShapeEditor::Init(const dna::Reader* reader,
     const auto pcaJsonStringView = reader->getMetaDataValue("pca_model");
     const JsonElement pcaModelJson = ReadJson(std::string { pcaJsonStringView.data(), pcaJsonStringView.size() });
     const std::vector<BodyMeasurement> contours = BodyMeasurement::FromJSON(pcaModelJson, rigGeometry->GetMesh(0).Vertices());
-    std::map<std::string, std::pair<int, int>> helperJointMap;
-    if (pcaModelJson.Contains("joint_correspondence"))
+
+    if (pcaModelJson.Contains("joint_estimator"))
     {
-        for (const auto& element : pcaModelJson["joint_correspondence"].Array())
-        {
-            const std::string jointName = element["joint_name"].String();
-            const int jointIndex = rigGeometry->GetJointIndex(jointName);
-            helperJointMap[jointName] = std::pair<int, int>(jointIndex, element["vID"].Get<int>());
-        }
+        m->jointEstimator.Init(pcaModelJson["joint_estimator"]);
     }
+
+    if (pcaModelJson.Contains("pose_logic"))
+    {
+        std::vector<std::string> poseLogicLines;
+        for (const auto& line : pcaModelJson["pose_logic"].Array())
+        {
+            poseLogicLines.push_back(line.String());
+        }
+        m->poseLogic = PoseLogicFromString(poseLogicLines, rigLogic, rigGeometry, m->jointEstimator.CoreJoints());
+        m->poseLogic->InitRBFJointMatrix(InCombinedArchetypeBodyDnaReader);
+        m->rbfLogic = std::make_shared<RBFLogic<float>>();
+        m->rbfLogic->Init(InCombinedArchetypeBodyDnaReader);
+        m->twistSwingLogic = std::make_shared<TwistSwingLogic<float>>();
+        m->twistSwingLogic->Init(InCombinedArchetypeBodyDnaReader, true);
+    }
+
     if (pcaModelJson.Contains("solve_hierarchy"))
     {
         m->solveSteps = pcaModelJson["solve_hierarchy"].Get<std::vector<std::pair<std::vector<std::string>, std::vector<std::string>>>>();
-    	for (auto& pair : m->solveSteps)
-    	{
-    		for (auto& name : pair.first)
-    		{
-    			name = BodyMeasurement::GetAlias(name);	
-    		}
-    	}
-    	
+        for (auto& pair : m->solveSteps)
+        {
+            for (auto& name : pair.first)
+            {
+                name = BodyMeasurement::GetAlias(name);
+            }
+        }
     }
-	if (pcaModelJson.Contains("model_version")){
-		m->ModelVersion = pcaModelJson["model_version"].Get<std::string>();
-	} else {
-		m->ModelVersion = "0.4.4";
-	}
+    if (pcaModelJson.Contains("model_version"))
+    {
+        m->ModelVersion = pcaModelJson["model_version"].Get<std::string>();
+    }
+    else
+    {
+        m->ModelVersion = "0.4.4";
+    }
+
     std::map<std::string, VertexWeights<float>> partWeights;
     if (pcaModelJson.Contains("part_weights"))
     {
         partWeights = VertexWeights<float>::LoadAllVertexWeights(pcaModelJson["part_weights"], rigGeometry->GetMesh(0).NumVertices());
     }
-    m->skinWeightsPCA.ReadFromDNA(reader, "skin_model");
-    m->rbfPCA.ReadFromDNA(reader, "rbf_model");
+    if (skinModelStream == nullptr)
+    {
+        m->skinWeightsPCA.ReadFromDNA(reader, "skin_model");
+    }
+    else
+    {
+        m->skinWeightsPCA.ReadFromStream(skinModelStream);
+    }
 
+    for (std::uint32_t i = 0; i < reader->getMetaDataCount(); ++i)
+    {
+        auto keyView = reader->getMetaDataKey(i); 
+        const char* prefix = "skin_model-";
+        size_t prefixLen = std::strlen(prefix);
+        if (keyView.size() >= prefixLen && std::strncmp(keyView.data(), prefix, prefixLen) == 0)
+        {
+            auto skinModelVersionView = keyView.subview(prefixLen, keyView.size() - prefixLen);
+            std::string skinModelVersion {skinModelVersionView.begin(), skinModelVersionView.end()};
+            SparseMatrixPCA smPCA;
+            smPCA.ReadFromDNA(reader, {keyView.begin(), keyView.end()}); 
+            m->skinningModels.try_emplace(skinModelVersion, std::move(smPCA)); 
+        }
+    }
+
+    if (rbfModelStream == nullptr)
+    {
+        m->rbfPCA.ReadFromDNA(reader, "rbf_model");
+    }
+    else
+    {
+        m->rbfPCA.ReadFromStream(rbfModelStream);
+    }
     Init(rigLogic,
-         combinedArchetypeRigGeometry,
-         combinedArchetypeRigLogic,
-         rigGeometry,
-         contours,
-         JointSkinningWeightLodPropagationMap,
-         maxSkinWeightsPerVertexForEachLod,
-         combinedLodGenerationData,
-         helperJointMap,
-         partWeights);
+        combinedArchetypeRigGeometry,
+        combinedArchetypeRigLogic,
+        rigGeometry,
+        contours,
+        JointSkinningWeightLodPropagationMap,
+        maxSkinWeightsPerVertexForEachLod,
+        combinedLodGenerationData,
+        partWeights);
 
     m->bodyToCombinedMapping = ReadBodyToCombinedMapping(pcaModelJson);
+    m->keypoints = ReadKeypoints(pcaModelJson);
 
     // create the reverse mapping
     m->combinedToBodyMapping = std::vector<std::map<int, int>>(m->bodyToCombinedMapping.size());
@@ -1348,7 +2008,7 @@ void BodyShapeEditor::SetBodyToCombinedMapping(int lod, const std::vector<int>& 
         m->bodyToCombinedMapping.resize(lod + 1u);
     }
     m->bodyToCombinedMapping[lod].assign(bodyToCombinedMapping.begin(),
-                                         bodyToCombinedMapping.end());
+        bodyToCombinedMapping.end());
 }
 
 const std::vector<int>& BodyShapeEditor::GetBodyToCombinedMapping(int lod) const
@@ -1356,75 +2016,156 @@ const std::vector<int>& BodyShapeEditor::GetBodyToCombinedMapping(int lod) const
     return m->bodyToCombinedMapping[lod];
 }
 
-void BodyShapeEditor::EvaluateConstraintRange(const State& State, av::ArrayView<float> MinValues, av::ArrayView<float> MaxValues) const
+void BodyShapeEditor::Private::SetMinMaxMeasurements(const State& State)
 {
-    const auto& Constraints = State.m->Constraints;
-    if ((MinValues.size() != MaxValues.size()) || (MinValues.size() != Constraints.size()))
-    {
-        CARBON_CRITICAL("Output values buffer is not of right size");
-    }
-    if (!m->minMeasurementInput.empty())
-    {
-        std::copy_n(m->maxMeasurementInput.data(), m->maxMeasurementInput.size(), MaxValues.data());
-        std::copy_n(m->minMeasurementInput.data(), m->minMeasurementInput.size(), MinValues.data());
-        return;
-    }
+	minMeasurementInput.resize(Constraints.size());
+	maxMeasurementInput.resize(Constraints.size());
+	variableMinMeasurementInput.resize(Constraints.size());
+	variableMaxMeasurementInput.resize(Constraints.size());
 
-    m->maxMeasurementInput.resize(m->Constraints.size());
-    m->minMeasurementInput.resize(m->Constraints.size());
-    std::vector<int> missingIndices{};
-    for (int i = 0; i < m->Constraints.size(); i++)
-    {
-        m->maxMeasurementInput[i] = m->Constraints[i].GetMaxInputValue();
-        m->minMeasurementInput[i] = m->Constraints[i].GetMinInputValue();
-        if ((m->minMeasurementInput[i] == BodyMeasurement::InvalidValue) || (m->maxMeasurementInput[i] == BodyMeasurement::InvalidValue))
+	std::vector<int> missingIndices {};
+	for (int i = 0; i < Constraints.size(); i++)
+	{
+		minMeasurementInput[i] = Constraints[i].GetFixedMinInput();
+		maxMeasurementInput[i] = Constraints[i].GetFixedMaxInput();
+		variableMinMeasurementInput[i] = Constraints[i].GetVariableMinInput();
+		variableMaxMeasurementInput[i] = Constraints[i].GetVariableMaxInput();
+
+		bool fixedMeasurementsSet = minMeasurementInput[i] != BodyMeasurement::InvalidValue &&
+			maxMeasurementInput[i] != BodyMeasurement::InvalidValue;
+		
+		bool variableMeasurementsSet = variableMinMeasurementInput[i].first != BodyMeasurement::InvalidValue &&
+			variableMinMeasurementInput[i].second != BodyMeasurement::InvalidValue &&
+			variableMaxMeasurementInput[i].first != BodyMeasurement::InvalidValue &&
+			variableMaxMeasurementInput[i].second != BodyMeasurement::InvalidValue;
+
+		if (!fixedMeasurementsSet && !variableMeasurementsSet)
+		{
+			missingIndices.push_back(i);
+		}
+		else if (fixedMeasurementsSet && !variableMeasurementsSet)
+		{
+			variableMinMeasurementInput[i].first = minMeasurementInput[i];
+			variableMinMeasurementInput[i].second = minMeasurementInput[i];
+			variableMaxMeasurementInput[i].first = maxMeasurementInput[i];
+			variableMaxMeasurementInput[i].second = maxMeasurementInput[i];
+		}
+		else if (!fixedMeasurementsSet && variableMeasurementsSet)
+		{
+			minMeasurementInput[i] = variableMinMeasurementInput[i].first;
+			maxMeasurementInput[i] = variableMaxMeasurementInput[i].second;
+		}
+	}
+
+	if (missingIndices.empty())
+	{
+		return;
+	}
+
+	const auto GetMeasurements = [&](const Eigen::VectorXf& pose)
+	{
+		const DiffData<float> rawControls = rigLogic->EvaluateRawControls(pose);
+		const DiffData<float> joints = rigLogic->EvaluateJoints(0, rawControls);
+		BodyGeometry<float>::State state;
+		rigGeometry->EvaluateBodyGeometry(0, joints, rawControls, state);
+		return BodyMeasurement::GetBodyMeasurements(State.m->Constraints, state.Vertices().Matrix(), rawControls.Value());
+	};
+
+	Eigen::VectorXf minVals = Eigen::VectorXf::Constant(State.m->Constraints.size(), 1000000.0f);
+	Eigen::VectorXf maxVals = Eigen::VectorXf::Constant(State.m->Constraints.size(), -1000000.0f);
+	Eigen::VectorXf pose = Eigen::VectorXf::Zero(rigLogic->NumGUIControls());
+	const float rawControlRange = 5.f;
+
+	for (size_t i = 0; i < globalIndices.size(); i++)
+	{
+	    pose.setZero();
+		pose[globalIndices[i]] = rawControlRange;
+		Eigen::VectorXf measurements = GetMeasurements(pose);
+		minVals = minVals.cwiseMin(measurements);
+		maxVals = maxVals.cwiseMax(measurements);
+		pose[globalIndices[i]] = -rawControlRange;
+		measurements = GetMeasurements(pose);
+		minVals = minVals.cwiseMin(measurements);
+		maxVals = maxVals.cwiseMax(measurements);
+	}
+
+	for (int i : missingIndices)
+	{
+		if (State.m->Constraints[i].GetType() == BodyMeasurement::type_t::Semantic)
+		{
+			minVals[i] *= 1.5f;
+			maxVals[i] *= 1.5f;
+		}
+        minMeasurementInput[i] = minVals[i];
+        maxMeasurementInput[i] = maxVals[i];
+		variableMinMeasurementInput[i] = {minVals[i], minVals[i]};
+		variableMaxMeasurementInput[i] = {maxVals[i], maxVals[i]};
+	}
+}
+
+void BodyShapeEditor::EvaluateConstraintRange(const State& State, av::ArrayView<float> MinValues, av::ArrayView<float> MaxValues, bool bScaleWithHeight) const
+{
+	const auto& constraints = State.m->Constraints;
+	if ((MinValues.size() != MaxValues.size()) || (MinValues.size() != constraints.size()))
+	{
+		CARBON_CRITICAL("Output values buffer is not of right size");
+	}
+	
+	if (m->variableMinMeasurementInput.empty() || m->variableMaxMeasurementInput.empty() || m->minMeasurementInput.empty() || m->maxMeasurementInput.empty())
+	{
+		m->SetMinMaxMeasurements(State);
+	}
+
+	if (bScaleWithHeight)
+	{
+		if (m->heightConstraintIndex < 0)
+		{
+			for (int i = 0; i < constraints.size(); i++)
+			{
+				const BodyMeasurement& constraint = constraints[i];
+				if (constraint.GetName() == "Height" || constraint.GetName() == "height")
+				{
+					m->heightConstraintIndex = i;
+					break;
+				}
+			}
+		}
+
+		if (m->heightConstraintIndex < 0 || m->heightConstraintIndex >= constraints.size())
+		{
+			CARBON_CRITICAL("Constraints must include a valid Height constraint");
+		}
+
+		// Get height constraint range and height measurement. Calculate height ratio to lerp ranges with.
+		const auto& measurements = State.GetNamedConstraintMeasurements();
+
+        float height = 177.5f;
+        // Get height from constraint target if available, otherwise from measurement 
+        if (!State.GetConstraintTarget(m->heightConstraintIndex, height)) 
         {
-            missingIndices.push_back(i);
+            height = measurements[m->heightConstraintIndex];
         }
-    }
+		
+		float min = m->variableMinMeasurementInput[m->heightConstraintIndex].first;
+		float max = m->variableMaxMeasurementInput[m->heightConstraintIndex].second;
+		if (max <= min)
+		{
+			CARBON_CRITICAL("Height constraint invalid. Max is less than or equal to Min ");
+		}
+		float heightRatio = (height - min) / (max - min);
+		heightRatio = std::clamp(heightRatio, 0.f, 1.f);
 
-    if (missingIndices.empty())
-    {
-        return;
-    }
-
-    const auto GetMeasurements = [&](const Eigen::VectorXf& pose) {
-            const DiffData<float> rawControls = m->rigLogic->EvaluateRawControls(pose);
-            const DiffData<float> joints = m->rigLogic->EvaluateJoints(0, rawControls);
-            BodyGeometry<float>::State state;
-            m->rigGeometry->EvaluateBodyGeometry(0, joints, rawControls, state);
-            return BodyMeasurement::GetBodyMeasurements(State.m->Constraints, state.Vertices().Matrix(), rawControls.Value());
-        };
-    Eigen::VectorXf minVals = Eigen::VectorXf::Constant(Constraints.size(), 1000000.0f);
-    Eigen::VectorXf maxVals = Eigen::VectorXf::Constant(Constraints.size(), -1000000.0f);
-    Eigen::VectorXf pose = Eigen::VectorXf::Zero(m->rigLogic->NumGUIControls());
-    const float rawControlRange = 5.f;
-
-    for (size_t i = 0; i < m->globalIndices.size(); i++)
-    {
-        pose.setZero();
-        pose[m->globalIndices[i]] = rawControlRange;
-        Eigen::VectorXf measurements = GetMeasurements(pose);
-        minVals = minVals.cwiseMin(measurements);
-        maxVals = maxVals.cwiseMax(measurements);
-        pose[m->globalIndices[i]] = -rawControlRange;
-        measurements = GetMeasurements(pose);
-        minVals = minVals.cwiseMin(measurements);
-        maxVals = maxVals.cwiseMax(measurements);
-    }
-    for (int i : missingIndices)
-    {
-        if (Constraints[i].GetType() == BodyMeasurement::type_t::Semantic)
-        {
-            minVals[i] *= 1.5f;
-            maxVals[i] *= 1.5f;
-        }
-        m->minMeasurementInput[i] = minVals[i];
-        m->maxMeasurementInput[i] = maxVals[i];
-    }
-
-    std::copy_n(m->maxMeasurementInput.data(), m->maxMeasurementInput.size(), MaxValues.data());
-    std::copy_n(m->minMeasurementInput.data(), m->minMeasurementInput.size(), MinValues.data());
+		for (int i = 0; i < m->variableMinMeasurementInput.size(); ++i)
+		{
+			MinValues[i] = std::lerp(m->variableMinMeasurementInput[i].first, m->variableMinMeasurementInput[i].second, heightRatio);
+			MaxValues[i] = std::lerp(m->variableMaxMeasurementInput[i].first, m->variableMaxMeasurementInput[i].second, heightRatio);
+		}
+	}
+	else
+	{
+		std::copy_n(m->minMeasurementInput.data(), m->minMeasurementInput.size(), MinValues.data());
+		std::copy_n(m->maxMeasurementInput.data(), m->maxMeasurementInput.size(), MaxValues.data());
+	}
 }
 
 std::shared_ptr<BodyShapeEditor::State> BodyShapeEditor::RestoreState(trio::BoundedIOStream* InputStream)
@@ -1435,135 +2176,160 @@ std::shared_ptr<BodyShapeEditor::State> BodyShapeEditor::RestoreState(trio::Boun
     state->m->RawControls = Eigen::VectorX<float>::Zero(m->rigLogic->NumRawControls());
     state->m->Constraints = m->Constraints;
     state->m->JointBindMatrices = m->rigGeometry->GetBindMatrices();
-
-    uint64_t startPos = InputStream->tell();
+    state->m->JointDeltas = Eigen::Matrix<float, 3, -1>::Zero(3, m->rigGeometry->NumJoints());
+    state->m->CustomPose = Eigen::VectorXf::Zero(m->rigGeometry->NumJoints());
     bool success = true;
+    MHCBinaryInputArchive archive(InputStream);
+
+    int32_t MagicNumber = { -1 };
+    int32_t Version = { -1 };
+    archive(MagicNumber);
+    archive(Version);
+    if (MagicNumber != m->MagicNumber)
     {
-        MHCBinaryInputArchive archive(InputStream);
+        LOG_ERROR("stream does not contain a MHC body state");
+        success = false;
+    }
+    if ((Version < 1) || (Version > 8))
+    {
+        LOG_ERROR("version {} is not supported", Version);
+        success = false;
+    }
 
-        int32_t MagicNumber = { -1 };
-        int32_t Version = { -1 };
-        archive(MagicNumber);
-        archive(Version);
-        if (MagicNumber != m->MagicNumber)
+    SparseMatrix<float> PreviousSkinning;
+    if (success)
+    {
+        if (Version > 3)
         {
-            LOG_ERROR("stream does not contain a MHC body state");
-            success = false;
+            archive(state->m->ModelVersion);
         }
-        if ((Version < 1) || (Version > 5))
+        else
         {
-            LOG_ERROR("version {} is not supported", Version);
-            success = false;
+            state->m->ModelVersion = "0.4.4";
+        }
+        DeserializeEigenMatrix(archive, InputStream, state->m->GuiControls);
+        if (state->m->GuiControls.size() != m->rigLogic->NumGUIControls())
+        {
+            state->m->GuiControls.setZero(m->rigLogic->NumGUIControls());
+        }
+        state->m->GuiControlsPrior = state->m->GuiControls;
+
+        // Target Measurements
+        if (Version > 3)
+        {
+            std::size_t targetMeasurementsSize;
+            archive(targetMeasurementsSize);
+            state->m->TargetMeasurements.reserve(targetMeasurementsSize);
+            for (std::size_t i = 0; i < targetMeasurementsSize; i++)
+            {
+                std::string targetName;
+                float targetValue;
+
+                archive(targetName);
+                targetName = BodyMeasurement::GetAlias(targetName);
+                archive(targetValue);
+                auto constraintIter = std::find_if(m->Constraints.begin(), m->Constraints.end(), [&targetName](const auto& Constraint)
+                    { return Constraint.GetName() == targetName; });
+                if (constraintIter != m->Constraints.end())
+                {
+                    state->m->TargetMeasurements.push_back({ static_cast<int>(std::distance(m->Constraints.begin(), constraintIter)), targetValue });
+                }
+            }
+        }
+        else
+        {
+            archive(state->m->TargetMeasurements);
+            // We cant be sure if indices will be respected in newer version of model, hopefully by then everyone will migrate to 0.4.5
+            if ((m->ModelVersion != "0.4.5") && (m->ModelVersion != "0.4.6"))
+            {
+                state->m->TargetMeasurements.clear();
+            }
         }
 
-        if (success)
+        DeserializeEigenMatrix(archive, InputStream, state->m->VertexDeltas);
+        if (Version > 4)
         {
-            if (Version > 3)
+            DeserializeEigenMatrix(archive, InputStream, state->m->JointDeltas);
+            if (state->m->JointDeltas.cols()==0) 
             {
-                archive(state->m->ModelVersion);
-            } else
-            {
-                state->m->ModelVersion = "0.4.4";
+                state->m->JointDeltas = Eigen::Matrix<float, 3, -1>::Zero(3, m->rigGeometry->NumJoints());
             }
-            DeserializeEigenMatrix(archive, InputStream, state->m->GuiControls);
-            if (state->m->GuiControls.size() != m->rigLogic->NumGUIControls())
-            {
-                state->m->GuiControls.setZero(m->rigLogic->NumGUIControls());
+            if (Version > 5){
+                DeserializeEigenMatrix(archive, InputStream, state->m->CustomPose);
             }
-            state->m->GuiControlsPrior = state->m->GuiControls;
+            if(state->m->CustomPose.rows() == 0)
+            {
+                state->m->CustomPose = Eigen::VectorXf::Zero(m->rigGeometry->NumJoints());
+            }
+        }
+        Eigen::Matrix<float, 3, -1> vertices;
+        DeserializeEigenMatrix(archive, InputStream, vertices);
+        Eigen::Matrix<float, 3, -1> jointPositions;
+        if (Version > 1)
+        {
+            DeserializeEigenMatrix(archive, InputStream, jointPositions);
+            for (size_t i = 0; i < std::min<int>((int)state->m->JointBindMatrices.size(), (int)jointPositions.cols()); ++i)
+            {
+                state->m->JointBindMatrices[i].translation() = jointPositions.col(i);
+            }
+        }
 
-            // Target Measurements
-            if(Version > 3)
+        if (Version > 7 )
+        {
+            Eigen::Matrix<float, 3 ,-1> allLinear;
+            DeserializeEigenMatrix(archive, InputStream, allLinear);
+            for (size_t i = 0; i < std::min<int>((int)state->m->JointBindMatrices.size(), (int)allLinear.cols()); ++i)
             {
-                std::size_t targetMeasurementsSize;
-                archive(targetMeasurementsSize);
-                state->m->TargetMeasurements.reserve(targetMeasurementsSize);
-                for (std::size_t i = 0; i < targetMeasurementsSize; i++)
-                {
-                    std::string targetName;
-                    float targetValue;
-                	
-                    archive(targetName);
-                	targetName = BodyMeasurement::GetAlias(targetName);
-                	archive(targetValue);
-                    auto constraintIter = std::find_if(m->Constraints.begin(), m->Constraints.end(), [&targetName](const auto& Constraint)
-                    {
-                        return Constraint.GetName() == targetName;
-                    });
-                    if (constraintIter != m->Constraints.end())
-                    {
-                        state->m->TargetMeasurements.push_back({std::distance(m->Constraints.begin(), constraintIter), targetValue});
-                    }
-                }
-            } else
-            {
-                archive(state->m->TargetMeasurements);
-                // We cant be sure if indices will be respected in newer version of model, hopefully by then everyone will migrate to 0.4.5
-                if (m->ModelVersion != "0.4.5" && m->ModelVersion != "0.4.6")
-                {
-                    state->m->TargetMeasurements.clear();
-                }
+                state->m->JointBindMatrices[i].linear() = allLinear.block<3,3>(0, i * 3);
             }
-            
-            DeserializeEigenMatrix(archive, InputStream, state->m->VertexDeltas);
-            if (Version > 4)
-            {
-                DeserializeEigenMatrix(archive, InputStream, state->m->JointDeltas);
-            }
-            Eigen::Matrix<float, 3, -1> vertices;
-            DeserializeEigenMatrix(archive, InputStream, vertices);
-            Eigen::Matrix<float, 3, -1> jointPositions;
-            if (Version > 1)
-            {
-                DeserializeEigenMatrix(archive, InputStream, jointPositions);
-                for (size_t i = 0; i < std::min<int>((int)state->m->JointBindMatrices.size(), (int)jointPositions.cols()); ++i)
-                {
-                    state->m->JointBindMatrices[i].translation() = jointPositions.col(i);
-                }
-            }
-            if (Version > 2)
-            {
-                DeserializeEigenMatrix(archive, InputStream, state->m->ModelTranslation);
-            }
-            if (Version > 4)
-            {
-                archive(state->m->VertexDeltaScale);
-                archive(state->m->FloorOffsetApplied);
-            }
+        }
 
-            //We need to update the state to new model version
-            if (state->m->ModelVersion != m->ModelVersion)
+        if (Version > 2 && Version < 7) 
+        {
+            Eigen::VectorXf translation;
+            DeserializeEigenMatrix(archive, InputStream, translation);
+            if (translation.squaredNorm() > 0.0f)
             {
-                FitToTarget(*state, FitToTargetOptions{}, vertices, jointPositions);
-                const auto& newMesurements = state->GetNamedConstraintMeasurements();
-                for (auto& [k, v] : state->m->TargetMeasurements)
-                {
-                    v = newMesurements[k];
-                }
+                state->m->CustomPose({0,1,2}) = translation;
+            }
+        }
+
+        if (Version > 4)
+        {
+            archive(state->m->VertexDeltaScale);
+            archive(state->m->FloorOffsetApplied);
+        }
+
+        // We need to update the state to new model version
+        if (state->m->ModelVersion != m->ModelVersion)
+        {
+            FitToTargetOptions options;
+            auto previousPCA = state->m->GuiControls;
+            SolveForTemplateMesh(*state, vertices, options);
+            SetNeutralMesh(*state, vertices);
+            SetNeutralJointsTranslations(*state, jointPositions);
+            if(m->skinningModels.contains(state->m->ModelVersion))
+            {
+                PreviousSkinning = m->skinningModels[state->m->ModelVersion].calculateResult(previousPCA(m->globalIndices));
+            }
+            const auto& newMesurements = state->GetNamedConstraintMeasurements();
+            for (auto& [k, v] : state->m->TargetMeasurements)
+            {
+                v = newMesurements[k];
             }
         }
     }
 
-    if (!success)
-    {
-        // try loading the data using old stream
-        InputStream->seek(startPos);
-        terse::BinaryInputArchive<trio::BoundedIOStream> archive{ InputStream };
-        std::vector<float> tempValues;
-        archive(tempValues);
-        state->m->GuiControls = Eigen::Map<const Eigen::VectorX<float>>{ tempValues.data(), static_cast<Eigen::VectorXf::Index>(tempValues.size()) };
-        archive(state->m->TargetMeasurements);
-    }
-
-    UpdateState(*state);
+    EvaluateState(*state);
+    state->m->CustomSkinning = PreviousSkinning; 
     return state;
 }
 
 void BodyShapeEditor::DumpState(const State& state, trio::BoundedIOStream* OutputStream)
 {
-    MHCBinaryOutputArchive archive{ OutputStream };
+    MHCBinaryOutputArchive archive { OutputStream };
 
-    int32_t Version = 5;
+    int32_t Version = 8;
     archive(m->MagicNumber);
     archive(Version);
     archive(m->ModelVersion);
@@ -1580,24 +2346,27 @@ void BodyShapeEditor::DumpState(const State& state, trio::BoundedIOStream* Outpu
     // archive the vertex deltas
     SerializeEigenMatrix(archive, OutputStream, state.m->VertexDeltas);
     SerializeEigenMatrix(archive, OutputStream, state.m->JointDeltas);
+    SerializeEigenMatrix(archive, OutputStream, state.m->CustomPose);
     // archive the actual body vertices (in order to be able to reconstruct the body in a future release)
     SerializeEigenMatrix(archive, OutputStream, state.m->RigMeshes[0].Vertices());
     // archive the joint positions
     Eigen::Matrix<float, 3, -1> jointPositions(3, (int)state.m->JointBindMatrices.size());
+    Eigen::Matrix<float, 3, -1> allLinear(3, 3 * (int)state.m->JointBindMatrices.size());
     for (size_t i = 0; i < state.m->JointBindMatrices.size(); ++i)
     {
         jointPositions.col(i) = state.m->JointBindMatrices[i].translation();
+        allLinear.block<3,3>(0, i * 3) = state.m->JointBindMatrices[i].linear();
     }
     SerializeEigenMatrix(archive, OutputStream, jointPositions);
-    SerializeEigenMatrix(archive, OutputStream, state.m->ModelTranslation);
+    SerializeEigenMatrix(archive, OutputStream, allLinear);
     archive(state.m->VertexDeltaScale);
     archive(state.m->FloorOffsetApplied);
 }
 
 template <typename T>
 std::pair<T, Eigen::RowVectorX<T>> EvaluateLength(const Eigen::Matrix<T, 3, -1>& vertices,
-                                                  const Eigen::SparseMatrix<T, Eigen::RowMajor>& evaluationMatrix,
-                                                  const std::vector<BarycentricCoordinates<T>>& lines)
+    const Eigen::SparseMatrix<T, Eigen::RowMajor>& evaluationMatrix,
+    const std::vector<BarycentricCoordinates<T>>& lines)
 {
     T length = 0;
     Eigen::RowVectorX<T> jacobian = Eigen::RowVectorX<T>::Zero(evaluationMatrix.cols());
@@ -1629,9 +2398,9 @@ std::pair<T, Eigen::RowVectorX<T>> EvaluateLength(const Eigen::Matrix<T, 3, -1>&
 
 template <typename T>
 std::pair<T, Eigen::RowVectorX<T>> EvaluateDistance(const Eigen::Matrix<T, 3, -1>& vertices,
-                                                    const Eigen::SparseMatrix<T, Eigen::RowMajor>& evaluationMatrix,
-                                                    int vID1,
-                                                    int vID2)
+    const Eigen::SparseMatrix<T, Eigen::RowMajor>& evaluationMatrix,
+    int vID1,
+    int vID2)
 {
     Eigen::RowVectorX<T> jacobian = evaluationMatrix.row(3 * vID2 + 1) - evaluationMatrix.row(3 * vID1 + 1);
     return { vertices(1, vID2) - vertices(1, vID1), jacobian };
@@ -1677,7 +2446,6 @@ std::vector<int> GetUsedVertexIndices(int numVertices, const std::vector<BodyMea
 void BodyShapeEditor::Solve(State& State, float priorWeight, const int /*iterations*/) const
 {
     const int numVertices = m->rigGeometry->GetMesh(0).NumVertices();
-
     // list of vertices that's being controlled
     const std::vector<int> indices = GetUsedVertexIndices(numVertices, State.m->Constraints);
 
@@ -1779,9 +2547,9 @@ void BodyShapeEditor::Solve(State& State, float priorWeight, const int /*iterati
                     {
                         // axis costs
                         auto [dist, jacobian] = EvaluateDistance<float>(currVertices,
-                                                                        symEvalMat,
-                                                                        State.m->Constraints[ConstraintIndex].GetVertexIDs()[0],
-                                                                        State.m->Constraints[ConstraintIndex].GetVertexIDs()[1]);
+                            symEvalMat,
+                            State.m->Constraints[ConstraintIndex].GetVertexIDs()[0],
+                            State.m->Constraints[ConstraintIndex].GetVertexIDs()[1]);
                         AtA.template triangularView<Eigen::Lower>() += jacobian.transpose() * jacobian;
                         Atb += jacobian.transpose() * (ConstraintWeight - dist);
                     }
@@ -1835,8 +2603,8 @@ void BodyShapeEditor::Solve(State& State, float priorWeight, const int /*iterati
     const float rawStdDev = std::sqrt((rawControls.array() - rawMean).square().sum() / rawControls.size());
     for (int i = 0; i < State.m->RawControls.size(); ++i)
     {
-    	const auto& rawControlName = m->rigLogic->RawControlNames()[i];
-        if (rawControlName.starts_with("local_groin") || rawControlName.starts_with("local_pelvis_0") )
+        const auto& rawControlName = m->rigLogic->RawControlNames()[i];
+        if (rawControlName.starts_with("local_groin") || rawControlName.starts_with("local_pelvis_0"))
         {
             auto& groinControl = State.m->RawControls[i];
             if (groinControl < rawMean - 2 * rawStdDev)
@@ -1850,16 +2618,7 @@ void BodyShapeEditor::Solve(State& State, float priorWeight, const int /*iterati
         }
     }
     UpdateGuiFromRawControls(State);
-    UpdateState(State);
-}
-
-void BodyShapeEditor::UpdateHelperJoints(const Eigen::Matrix<float, 3, -1>& vertices,
-                                         std::vector<Eigen::Transform<float, 3, Eigen::Affine>>& bindMatrices) const
-{
-    for (const auto& [jointName, jointId_vID] : m->helperJointMap)
-    {
-        bindMatrices[jointId_vID.first].translation() = vertices.col(jointId_vID.second);
-    }
+    EvaluateState(State);
 }
 
 void BodyShapeEditor::StateToDna(const State& State, dna::Writer* InOutDnaWriter, bool combinedBodyAndFace) const
@@ -1952,9 +2711,10 @@ void BodyShapeEditor::StateToDna(const State& State, dna::Writer* InOutDnaWriter
 
     const auto& jointHierarchy = m->rigGeometry->GetJointParentIndices();
 
-    const auto getJointParent = [&jointHierarchy](std::uint16_t jointIndex) {
-            return jointHierarchy[jointIndex];
-        };
+    const auto getJointParent = [&jointHierarchy](std::uint16_t jointIndex)
+    {
+        return jointHierarchy[jointIndex];
+    };
 
     const std::vector<Eigen::Transform<float, 3, Eigen::Affine>>& jointMatrices = State.GetJointBindMatrices();
 
@@ -1982,7 +2742,7 @@ void BodyShapeEditor::StateToDna(const State& State, dna::Writer* InOutDnaWriter
     if (m->rbfPCA.mods.size() > 0)
     {
         auto rbfMatrix = m->rbfPCA.calculateResult(State.m->GuiControls(m->globalIndices));
-        for (int jg = 0; jg < m->jointGroupInputIndices.size(); ++jg)
+        for (std::uint16_t jg = 0; jg < m->jointGroupInputIndices.size(); ++jg)
         {
             const auto& inputIndices = m->jointGroupInputIndices[jg];
             const auto& outputIndices = m->jointGroupOutputIndices[jg];
@@ -1990,50 +2750,55 @@ void BodyShapeEditor::StateToDna(const State& State, dna::Writer* InOutDnaWriter
             values.reserve(inputIndices.size() * outputIndices.size());
             for (const auto oi : outputIndices)
             {
+                float multiplier = 1.0f;
+                if (oi % 9 > 2 && oi % 9 < 6){
+                    multiplier = rad2deg;
+                }
                 for (const auto ii : inputIndices)
                 {
-                    values.push_back(rbfMatrix.coeff(oi, ii));
+                    values.push_back(rbfMatrix.coeff(oi, ii - m->rbfControlOffset) * multiplier);
                 }
             }
+            InOutDnaWriter->setJointGroupValues(jg, values.data(), static_cast<std::uint32_t>(values.size()));
         }
     }
-
-
-    // TODO: add RBF
 }
 
 int BodyShapeEditor::NumJoints() const
 {
-	return m->rigGeometry->NumJoints();
+    return m->rigGeometry->NumJoints();
 }
 
-void BodyShapeEditor::GetNeutralJointTransform(const State& State, std::uint16_t JointIndex, Eigen::Vector3f& OutJointTranslation, Eigen::Vector3f& OutJointRotation) const
+void BodyShapeEditor::GetNeutralJointTransform(const State& State,
+    std::uint16_t JointIndex,
+    Eigen::Vector3f& OutJointTranslation,
+    Eigen::Vector3f& OutJointRotation) const
 {
-	constexpr float rad2deg = float(180.0 / CARBON_PI);
+    constexpr float rad2deg = float(180.0 / CARBON_PI);
 
     if (JointIndex >= m->rigGeometry->NumJoints())
-	{
-		CARBON_CRITICAL("JointIndex out of range");
-	}
+    {
+        CARBON_CRITICAL("JointIndex out of range");
+    }
 
     const auto& jointHierarchy = m->rigGeometry->GetJointParentIndices();
 
     const std::vector<Eigen::Transform<float, 3, Eigen::Affine>>& jointMatrices = State.GetJointBindMatrices();
 
-	Eigen::Transform<float, 3, Eigen::Affine> localTransform;
-	const int parentJointIndex = jointHierarchy[JointIndex];
-	if (parentJointIndex >= 0)
-	{
-		auto parentTransform = jointMatrices[parentJointIndex];
-		localTransform = parentTransform.inverse() * jointMatrices[JointIndex];
-	}
-	else
-	{
-		localTransform = jointMatrices[JointIndex];
-	}
+    Eigen::Transform<float, 3, Eigen::Affine> localTransform;
+    const int parentJointIndex = jointHierarchy[JointIndex];
+    if (parentJointIndex >= 0)
+    {
+        auto parentTransform = jointMatrices[parentJointIndex];
+        localTransform = parentTransform.inverse() * jointMatrices[JointIndex];
+    }
+    else
+    {
+        localTransform = jointMatrices[JointIndex];
+    }
 
-	OutJointTranslation = localTransform.translation();
-	OutJointRotation = rad2deg * RotationMatrixToEulerXYZ<float>(localTransform.linear());
+    OutJointTranslation = localTransform.translation();
+    OutJointRotation = rad2deg * RotationMatrixToEulerXYZ<float>(localTransform.linear());
 }
 
 Eigen::Matrix<float, 3, -1> ScatterCol(const Eigen::Matrix<float, 3, -1>& input, const std::vector<int>& ids, int numCols)
@@ -2046,124 +2811,13 @@ Eigen::Matrix<float, 3, -1> ScatterCol(const Eigen::Matrix<float, 3, -1>& input,
     return target;
 }
 
-void BodyShapeEditor::FitToTarget(State& State,
-                                  const FitToTargetOptions& options,
-                                  const Eigen::Ref<const Eigen::Matrix<float, 3, -1>>& InVertices,
-                                  const Eigen::Ref<const Eigen::Matrix<float, 3, -1>>& InJoints)
-{
-    if ((InVertices.cols() == 0) && (InJoints.cols() == 0)) { return; }
-
-    const int meshId = 0;
-    std::vector<int> mapping, fittingMapping;
-    Eigen::Matrix<float, 3, -1> InVerticesFiltered;
-
-    if ((int)InVertices.cols() == (int)(m->rigGeometry->GetMesh(0).NumVertices()))
-    {
-        mapping.resize(InVertices.cols());
-        std::iota(mapping.begin(), mapping.end(), 0);
-        fittingMapping = NonZeroMaskVerticesIntersection(mapping, m->combinedFittingIndices);
-        InVerticesFiltered = InVertices(Eigen::all, fittingMapping);
-    }
-    else if ((int)InVertices.cols() == (int)GetBodyToCombinedMapping(meshId).size())
-    {
-        mapping = GetBodyToCombinedMapping(meshId);
-        Eigen::Matrix<float, 3, -1> InVerticesScattered = ScatterCol(InVertices, mapping, m->rigGeometry->GetMesh(0).NumVertices());
-        fittingMapping = NonZeroMaskVerticesIntersection(mapping, m->combinedFittingIndices);;
-
-        InVerticesFiltered = InVerticesScattered(Eigen::all, fittingMapping);
-    }
-    else if (((int)InJoints.cols() > 0) && ((int)InVertices.cols() == 0))
-    {
-        mapping.resize(0);
-    }
-    else
-    {
-        CARBON_CRITICAL("Failed to fit to target. Invalid number of input vertices or joints.");
-    }
-
-    Affine<float, 3, 3> transform;
-    float scale = 1.0f;
-
-    Eigen::VectorXf x = State.m->GuiControls;
-
-    SolveForTemplateMesh(x, scale, transform, State.m->ModelTranslation, InVerticesFiltered, InJoints, options, fittingMapping);
-    State.m->RawControls = m->guiToRawMappingMatrix * x;
-
-    Eigen::VectorXf resultVerticesVector = m->rigGeometry->GetMesh(0).Vertices().reshaped() + m->identityVertexEvaluationMatrix * State.m->RawControls;
-    Eigen::Matrix3Xf resultVertices = Eigen::Map<Eigen::Matrix3Xf>(resultVerticesVector.data(), 3, m->rigGeometry->GetMesh(0).NumVertices());
-    Eigen::Matrix3Xf transformedTargets = transform.Transform(scale * InVertices);
-    Eigen::Matrix3Xf translatedResult = resultVertices.colwise() + State.m->ModelTranslation;
-
-    if ((int)InVertices.cols() != (int)(m->rigGeometry->GetMesh(0).NumVertices()))
-    {
-        Eigen::Matrix<float, 3, -1> transformedScatteredTargets = ScatterCol(transformedTargets, mapping, m->rigGeometry->GetMesh(0).NumVertices());
-        DeformationModelVertex<float> defModelVertex;
-
-        auto config = defModelVertex.GetConfiguration();
-        config["vertexOffsetRegularization"] = 0.0f;
-        config["vertexLaplacian"] = 5.0f;
-        defModelVertex.SetConfiguration(config);
-        defModelVertex.SetMeshTopology(m->rigGeometry->GetMesh(0));
-        defModelVertex.SetRestVertices(translatedResult);
-        defModelVertex.MakeVerticesConstant(mapping);
-
-        Eigen::Matrix3Xf offsets = Eigen::Matrix3Xf::Zero(3, m->rigGeometry->GetMesh(0).NumVertices());
-        offsets(Eigen::all, mapping) = transformedScatteredTargets(Eigen::all, mapping) - translatedResult(Eigen::all, mapping);
-        defModelVertex.SetVertexOffsets(offsets);
-
-        std::function<DiffData<float>(Context<float>*)> evaluationFunction = [&](Context<float>* context)
-            {
-                Cost<float> cost;
-                cost.Add(defModelVertex.EvaluateModelConstraints(context));
-                return cost.CostToDiffData();
-            };
-
-        GaussNewtonSolver<float> solver;
-        const float startEnergy = evaluationFunction(nullptr).Value().squaredNorm();
-        if (solver.Solve(evaluationFunction, 3))
-        {
-            const float finalEnergy = evaluationFunction(nullptr).Value().squaredNorm();
-            LOG_INFO("energy changed from {} to {}", startEnergy, finalEnergy);
-        }
-        else
-        {
-            LOG_ERROR("could not solve optimization problem");
-        }
-        State.m->VertexDeltas = defModelVertex.DeformedVertices() - translatedResult;
-    }
-    else
-    {
-        State.m->VertexDeltas = transformedTargets - translatedResult;
-    }
-
-    if (InJoints.cols() > 0)
-    {
-        Eigen::Matrix<float, 3, -1> jointPositions(3, (int)m->rigGeometry->GetBindMatrices().size());
-        for (size_t i = 0; i < m->rigGeometry->GetBindMatrices().size(); ++i)
-        {
-            jointPositions.col(i) = m->rigGeometry->GetBindMatrices()[i].translation();
-        }
-
-        Eigen::VectorXf resultJointsVector = jointPositions.reshaped() + m->identityJointEvaluationMatrix * State.m->RawControls;
-        Eigen::Matrix3Xf resultJoints = Eigen::Map<Eigen::Matrix3Xf>(resultJointsVector.data(), 3, m->rigGeometry->NumJoints());
-        Eigen::Matrix3Xf translatedJoints = resultJoints.colwise() +  State.m->ModelTranslation;
-        Eigen::Matrix3Xf targetJoints = transform.Transform(scale * InJoints);
-
-        State.m->JointDeltas = targetJoints - translatedJoints;
-    }
-    else
-    {
-        State.m->JointDeltas = Eigen::Matrix<float, 3, -1>::Zero(3, (int)m->rigGeometry->GetBindMatrices().size());
-    }
-
-    UpdateGuiFromRawControls(State);
-    State.m->GuiControlsPrior = State.m->GuiControls;
-    EvaluateState(State, options.snapToFloor);
-}
 
 void BodyShapeEditor::SetCustomGeometryToState(State& State, std::shared_ptr<const BodyGeometry<float>> Geometry, bool Fit)
 {
-    if (!Geometry) { return; }
+    if (!Geometry)
+    {
+        return;
+    }
 
     if (Fit)
     {
@@ -2177,8 +2831,8 @@ void BodyShapeEditor::SetCustomGeometryToState(State& State, std::shared_ptr<con
         {
             InJoints.col(i) = Geometry->GetBindMatrices()[i].translation();
         }
-
-        FitToTarget(State, fitToTargetOptions, Geometry->GetMesh(0).Vertices(), InJoints);
+        SolveForTemplateMesh(State, Geometry->GetMesh(0).Vertices(),fitToTargetOptions);
+        SetNeutralJointsTranslations(State, InJoints);
     }
     else
     {
@@ -2187,7 +2841,7 @@ void BodyShapeEditor::SetCustomGeometryToState(State& State, std::shared_ptr<con
         {
             State.m->RigMeshes[lod].SetTriangles(m->meshTriangles[lod]);
             State.m->RigMeshes[lod].SetVertices(Geometry->GetMesh(lod).Vertices());
-            State.m->RigMeshes[lod].CalculateVertexNormals(false, VertexNormalComputationType::AreaWeighted, /*stableNormalize=*/ true, m->threadPool.get());
+            State.m->RigMeshes[lod].CalculateVertexNormals(false, VertexNormalComputationType::AreaWeighted, /*stableNormalize=*/true, m->threadPool.get());
         }
         State.m->JointBindMatrices = Geometry->GetBindMatrices();
     }
@@ -2203,80 +2857,83 @@ bool BodyShapeEditor::Blend(State& state, int RegionIndex, const std::vector<std
     const int numRegions = (int)m->regionNames.size();
     Eigen::VectorXf rawControls = state.m->RawControls;
     Eigen::Matrix3Xf VertexDeltas = state.m->VertexDeltas;
-	Eigen::Matrix3Xf JointDeltas = state.m->JointDeltas;
+    Eigen::Matrix3Xf JointDeltas = state.m->JointDeltas;
     if (VertexDeltas.size() == 0)
     {
         VertexDeltas = Eigen::Matrix3Xf::Zero(3, m->rigGeometry->GetMesh(0).NumVertices());
     }
-	if (JointDeltas.size() == 0)
-	{
-		JointDeltas = Eigen::Matrix3Xf::Zero(3, m->rigGeometry->NumJoints());
-	}
+    if (JointDeltas.size() == 0)
+    {
+        JointDeltas = Eigen::Matrix3Xf::Zero(3, m->rigGeometry->NumJoints());
+    }
 
-    auto BlendRegion = [&](int idx) {
-            if ((idx < 0) || (idx >= (int)m->regionNames.size())) { return; }
-            for (const auto& [alpha, otherState] : States)
+    auto BlendRegion = [&](int idx)
+    {
+        if ((idx < 0) || (idx >= (int)m->regionNames.size()))
+        {
+            return;
+        }
+        for (const auto& [alpha, otherState] : States)
+        {
+            if ((Type == BodyAttribute::Skeleton) || (Type == BodyAttribute::Both))
             {
-                if ((Type == BodyAttribute::Skeleton) || (Type == BodyAttribute::Both))
+                auto it = m->skeletonPcaControls.find("joint_" + m->regionNames[idx]);
+                if (it != m->skeletonPcaControls.end())
                 {
-                    auto it = m->skeletonPcaControls.find("joint_" + m->regionNames[idx]);
-                    if (it != m->skeletonPcaControls.end())
-                    {
-                        rawControls(it->second) += alpha * (otherState->m->RawControls(it->second) - rawControls(it->second));
-                    	
-                    }
-                	if ((otherState->m->JointDeltas.size() > 0) || (state.m->JointDeltas.size() > 0))
-                	{
-                		for (int ji : m->regionToJoints[m->regionNames[idx]])
-                		{
-                			if (ji < otherState->m->JointDeltas.cols() && ji< state.m->JointDeltas.cols())
-                			{
-                				JointDeltas.col(ji) += alpha * (otherState->m->VertexDeltaScale * otherState->m->JointDeltas.col(ji)) - state.m->JointDeltas.col(ji);
-                			}
-                			else if (ji < otherState->m->JointDeltas.cols())
-                			{
-                				JointDeltas.col(ji) += alpha * (otherState->m->VertexDeltaScale * otherState->m->JointDeltas.col(ji));
-                			}
-                			else
-                			{
-                				JointDeltas.col(ji) -= alpha * state.m->JointDeltas.col(ji);
-                			}
-                		}
-                	}
+                    rawControls(it->second) += alpha * (otherState->m->RawControls(it->second) - rawControls(it->second));
                 }
-                if ((Type == BodyAttribute::Shape) || (Type == BodyAttribute::Both))
+                if ((otherState->m->JointDeltas.size() > 0) || (state.m->JointDeltas.size() > 0))
                 {
-                    auto it = m->shapePcaControls.find(m->regionNames[idx]);
-                    if (it != m->shapePcaControls.end())
+                    for (int ji : m->regionToJoints[m->regionNames[idx]])
                     {
-                        rawControls(it->second) += alpha * (otherState->m->RawControls(it->second) - rawControls(it->second));
-                    }
-
-                    if ((otherState->m->VertexDeltas.size() > 0) || (state.m->VertexDeltas.size() > 0))
-                    {
-                        auto it2 = m->partWeights.find(m->regionNames[idx]);
-                        if (it2 != m->partWeights.end())
+                        if ((ji < otherState->m->JointDeltas.cols()) && (ji < state.m->JointDeltas.cols()))
                         {
-                            for (const auto& [vID, weight] : it2->second.NonzeroVerticesAndWeights())
+                            JointDeltas.col(ji) += alpha * (otherState->m->VertexDeltaScale * otherState->m->JointDeltas.col(ji)) - state.m->JointDeltas.col(ji);
+                        }
+                        else if (ji < otherState->m->JointDeltas.cols())
+                        {
+                            JointDeltas.col(ji) += alpha * (otherState->m->VertexDeltaScale * otherState->m->JointDeltas.col(ji));
+                        }
+                        else
+                        {
+                            JointDeltas.col(ji) -= alpha * state.m->JointDeltas.col(ji);
+                        }
+                    }
+                }
+            }
+            if ((Type == BodyAttribute::Shape) || (Type == BodyAttribute::Both))
+            {
+                auto it = m->shapePcaControls.find(m->regionNames[idx]);
+                if (it != m->shapePcaControls.end())
+                {
+                    rawControls(it->second) += alpha * (otherState->m->RawControls(it->second) - rawControls(it->second));
+                }
+
+                if ((otherState->m->VertexDeltas.size() > 0) || (state.m->VertexDeltas.size() > 0))
+                {
+                    auto it2 = m->partWeights.find(m->regionNames[idx]);
+                    if (it2 != m->partWeights.end())
+                    {
+                        for (const auto& [vID, weight] : it2->second.NonzeroVerticesAndWeights())
+                        {
+                            if ((vID < otherState->m->VertexDeltas.cols()) && (vID < state.m->VertexDeltas.cols()))
                             {
-                            	if ((vID < otherState->m->VertexDeltas.cols()) && (vID < state.m->VertexDeltas.cols()))
-                            	{
-                            		VertexDeltas.col(vID) += weight * alpha * ((otherState->m->VertexDeltaScale * otherState->m->VertexDeltas.col(vID)) - state.m->VertexDeltas.col(vID));
-                            	}
-                            	else if (vID < otherState->m->VertexDeltas.cols())
-                            	{
-                            		VertexDeltas.col(vID) += (weight * alpha * otherState->m->VertexDeltaScale) * (otherState->m->VertexDeltas.col(vID));
-                            	}
-                                else
-                                {
-                                    VertexDeltas.col(vID) -= weight * alpha * (state.m->VertexDeltas.col(vID));
-                                }
+                                VertexDeltas.col(vID) += weight * alpha * ((otherState->m->VertexDeltaScale * otherState->m->VertexDeltas.col(vID)) - state.m->VertexDeltas.col(vID));
+                            }
+                            else if (vID < otherState->m->VertexDeltas.cols())
+                            {
+                                VertexDeltas.col(vID) += (weight * alpha * otherState->m->VertexDeltaScale) * (otherState->m->VertexDeltas.col(vID));
+                            }
+                            else
+                            {
+                                VertexDeltas.col(vID) -= weight * alpha * (state.m->VertexDeltas.col(vID));
                             }
                         }
                     }
                 }
             }
-        };
+        }
+    };
 
     if ((RegionIndex < 0) || (RegionIndex >= numRegions))
     {
@@ -2313,28 +2970,21 @@ bool BodyShapeEditor::Blend(State& state, int RegionIndex, const std::vector<std
     }
 
     UpdateGuiFromRawControls(state);
-    EvaluateState(state, /*applyFloorOffset=*/ true);
+    EvaluateState(state);
     state.m->GuiControlsPrior = state.m->GuiControls;
     state.m->TargetMeasurements.clear();
-    // std::set<std::string> alwaysON{ "Height", "Body Type", "Fat", "Muscularity" };
-    // for (size_t i = 0; i < state.m->Constraints.size(); ++i)
-    // {
-    //     if (alwaysON.contains(state.m->Constraints[i].GetName()))
-    //     {
-    //         state.m->TargetMeasurements.push_back({ (int)i, state.m->ConstraintMeasurements[i] });
-    //     }
-    // }
+
     return true;
 }
 
 bool BodyShapeEditor::GetMeasurements(Eigen::Ref<const Eigen::Matrix<float, 3, -1>> combinedBodyAndFaceVertices, Eigen::VectorXf& measurements,
-                                      std::vector<std::string>& measurementNames) const
+    std::vector<std::string>& measurementNames) const
 {
     if ((int)combinedBodyAndFaceVertices.cols() != m->rigGeometry->GetMesh(0).NumVertices())
     {
         CARBON_CRITICAL("vertices have incorrect size for combined body and face: {}, but expected {}",
-                        combinedBodyAndFaceVertices.cols(),
-                        m->rigGeometry->GetMesh(0).NumVertices());
+            combinedBodyAndFaceVertices.cols(),
+            m->rigGeometry->GetMesh(0).NumVertices());
     }
 
     std::vector<BodyMeasurement> Constraints;
@@ -2349,10 +2999,10 @@ bool BodyShapeEditor::GetMeasurements(Eigen::Ref<const Eigen::Matrix<float, 3, -
     }
     Eigen::Matrix<float, 3, -1> vertexNormals;
     m->triTopology->CalculateVertexNormals(combinedBodyAndFaceVertices,
-                                           vertexNormals,
-                                           VertexNormalComputationType::AreaWeighted,
-                                           /*stableNormalize*/ true,
-                                           m->threadPool.get());
+        vertexNormals,
+        VertexNormalComputationType::AreaWeighted,
+        /*stableNormalize*/ true,
+        m->threadPool.get());
     BodyMeasurement::UpdateBodyMeasurementPoints(Constraints, combinedBodyAndFaceVertices, vertexNormals, *m->heTopology, m->threadPool.get());
     measurements = BodyMeasurement::GetBodyMeasurements(Constraints, combinedBodyAndFaceVertices, Eigen::VectorXf());
 
@@ -2360,9 +3010,9 @@ bool BodyShapeEditor::GetMeasurements(Eigen::Ref<const Eigen::Matrix<float, 3, -
 }
 
 bool BodyShapeEditor::GetMeasurements(Eigen::Ref<const Eigen::Matrix<float, 3, -1>> faceVertices,
-                                      Eigen::Ref<const Eigen::Matrix<float, 3, -1>> bodyVertices,
-                                      Eigen::VectorXf& measurements,
-                                      std::vector<std::string>& measurementNames) const
+    Eigen::Ref<const Eigen::Matrix<float, 3, -1>> bodyVertices,
+    Eigen::VectorXf& measurements,
+    std::vector<std::string>& measurementNames) const
 {
     if (m->bodyToCombinedMapping.empty())
     {
@@ -2382,7 +3032,7 @@ bool BodyShapeEditor::GetMeasurements(Eigen::Ref<const Eigen::Matrix<float, 3, -
     return GetMeasurements(combinedBodyAndFaceVertices, measurements, measurementNames);
 }
 
-SnapConfig<float> BodyShapeEditor::Private::CalcNeckSeamSkinningWeightsSnapConfig(int lod)const
+SnapConfig<float> BodyShapeEditor::Private::CalcNeckSeamSkinningWeightsSnapConfig(int lod) const
 {
     SnapConfig<float> curSnapConfig;
     curSnapConfig.sourceVertexIndices = neckSeamIndices[0];
@@ -2418,25 +3068,35 @@ void BodyShapeEditor::GetVertexInfluenceWeights(const State& state, std::vector<
     {
         vertexInfluenceWeights.resize(size_t(NumLODs()));
         vertexInfluenceWeights.resize(NumLODs());
-        vertexInfluenceWeights[0] = m->skinWeightsPCA.calculateResult(state.m->GuiControls(m->globalIndices));
+        if (state.m->CustomSkinning.size() > 0)
+        {
+            vertexInfluenceWeights[0] = state.m->CustomSkinning; 
+        }
+        else 
+        {
+            vertexInfluenceWeights[0] =  m->skinWeightsPCA.calculateResult(state.m->GuiControls(m->globalIndices));
+        }
         skinningweightutils::SortPruneAndRenormalizeSkinningWeights(vertexInfluenceWeights[0], GetMaxSkinWeights()[0]);
 
         // now propagate the skinning weights to higher lods
         std::map<std::string, std::vector<BarycentricCoordinates<float>>> lod0MeshClosestPointBarycentricCoordinates;
-        m->combinedLodGenerationData->GetDriverMeshClosestPointBarycentricCoordinates(lod0MeshClosestPointBarycentricCoordinates);
+        if (m->combinedLodGenerationData)
+        {
+            m->combinedLodGenerationData->GetDriverMeshClosestPointBarycentricCoordinates(lod0MeshClosestPointBarycentricCoordinates);
+        }
 
         for (int lod = 1; lod < NumLODs(); ++lod)
         {
             std::vector<BarycentricCoordinates<float>> curLodBarycentricCoordinates = lod0MeshClosestPointBarycentricCoordinates.at(
                 m->combinedLodGenerationData->HigherLodMeshNames()[lod - 1]);
             skinningweightutils::PropagateSkinningWeightsToHigherLOD<float>(curLodBarycentricCoordinates,
-                                                                            m->combinedBodyArchetypeRigGeometry->GetMesh(0).Vertices(),
-                                                                            vertexInfluenceWeights[0],
-                                                                            m->jointSkinningWeightLodPropagationMap[lod - 1],
-                                                                            m->skinningWeightSnapConfigs[size_t(lod - 1)],
-                                                                            *m->combinedBodyArchetypeRigGeometry,
-                                                                            GetMaxSkinWeights()[size_t(lod)],
-                                                                            vertexInfluenceWeights[size_t(lod)]);
+                m->combinedBodyArchetypeRigGeometry->GetMesh(0).Vertices(),
+                vertexInfluenceWeights[0],
+                m->jointSkinningWeightLodPropagationMap[lod - 1],
+                m->skinningWeightSnapConfigs[size_t(lod - 1)],
+                *m->combinedBodyArchetypeRigGeometry,
+                GetMaxSkinWeights()[size_t(lod)],
+                vertexInfluenceWeights[size_t(lod)]);
         }
     }
 }
@@ -2447,3 +3107,4 @@ int BodyShapeEditor::GetJointIndex(const std::string& JointName) const
 }
 
 CARBON_NAMESPACE_END(TITAN_NAMESPACE)
+

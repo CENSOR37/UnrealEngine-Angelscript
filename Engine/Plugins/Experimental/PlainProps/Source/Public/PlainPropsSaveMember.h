@@ -12,12 +12,12 @@
 namespace PlainProps 
 {
 
-FORCEINLINE bool Track(bool bDiff, const FBindContext&, FMemberBindType, FMemberId, FDiffMetadata, const void*, const void*)
+inline bool Track(bool bDiff, const FBindContext&, FMemberBindType, FMemberId, FDiffMetadata, const void*, const void*)
 {
 	return bDiff;
 }
 
-FORCEINLINE bool Track(bool bDiff, FDiffContext& Ctx, FMemberBindType Type, FMemberId Name, FDiffMetadata Meta, const void* A, const void* B)
+inline bool Track(bool bDiff, FDiffContext& Ctx, FMemberBindType Type, FMemberId Name, FDiffMetadata Meta, const void* A, const void* B)
 {
 	if (bDiff)
 	{
@@ -29,20 +29,22 @@ FORCEINLINE bool Track(bool bDiff, FDiffContext& Ctx, FMemberBindType Type, FMem
 
 // TMemberSerializer helper
 template<typename T>
-struct TStructSerializer
+struct TStructSerializer : FBothStructId
 {
 	static constexpr EMemberKind Kind = EMemberKind::Struct;
 
 	template<class Ids>
-	TStructSerializer(TCustomInit<Ids> Init, TConstArrayView<FMemberId> Names, FBothStructId Both = GetStructBothId<Ids, T>())
-	: Id(Both.BindId)
+	TStructSerializer(TCustomInit<Ids>& Init, TConstArrayView<FMemberId> Names, FBothStructId Both = GetStructBothId<Ids, T>())
+	: FBothStructId(Both)
 	{
 		Init.RegisterInnerStruct(Both, Names);
 	}
 
+	FMemberSpec SpecMember() const { return FMemberSpec(DeclId); }
+
 	FTypedValue SaveMember(const T& Value, const FSaveContext& Ctx) const
 	{
-		FMemberSchema Schema = { DefaultStructType, DefaultStructType, 0, FInnerId(Id), nullptr};
+		FMemberSchema Schema = { DefaultStructType, DefaultStructType, 0, FInnerId(BindId), nullptr};
 		return { Schema, {.Struct = SaveItem(Value, Ctx)} };
 	}
 
@@ -67,7 +69,7 @@ struct TStructSerializer
 	template<class ContextType>
 	bool DiffMember(const T& A, const T& B, FMemberId Name, ContextType& Ctx) const
 	{
-		return Track(DiffStructs(&A, &B, Id, Ctx), Ctx, DefaultStructBindType, Name, {.Struct = Id}, &A, &B);
+		return Track(DiffStructs(&A, &B, BindId, Ctx), Ctx, DefaultStructBindType, Name, {.Struct = BindId}, &A, &B);
 	}
 
 	////////// TRangeSaver API //////////
@@ -76,15 +78,13 @@ struct TStructSerializer
 
 	FBuiltStruct* SaveItem(const T& Value, const FSaveContext& Ctx) const
 	{
-		return SaveStruct(&Value, Id, Ctx);
+		return SaveStruct(&Value, BindId, Ctx);
 	}
 
-	FMemberSchema MakeMemberRangeSchema(ERangeSizeType MaxSize) const
+	FMemberSchema MakeMemberRangeSchema(ESizeType MaxSize) const
 	{
-		return { FMemberType(MaxSize), DefaultStructType, 1, FInnerId(Id), nullptr };
+		return { FMemberType(MaxSize), DefaultStructType, 1, FInnerId(BindId), nullptr };
 	}
-
-	const FBindId Id;
 };
 
 //////////////////////////////////////////////////////////////////////////
@@ -124,31 +124,40 @@ struct TRangeSerializer
 	static constexpr uint16			NumTypes = NumRanges + 1;
 
 	FRangeBinding const* const		Bindings = nullptr;
-	FOptionalInnerId				InnermostSchema;
+	FOptionalInnerId				InnermostId;
+	FOptionalInnerId				InnermostSpecId;
 	FMemberBindTypeInitializer		BindTypes[NumTypes];
 	FMemberType						Types[NumTypes];
 
 	template<class Ids>
-	TRangeSerializer(TCustomInit<Ids> Init, TConstArrayView<FMemberId> Names)
+	TRangeSerializer(TCustomInit<Ids>& Init, TConstArrayView<FMemberId> Names)
 	: Bindings(GetRangeBindings<RangeBinding, Ids, NumRanges>().GetData())
 	{
 		for (uint16 Idx = 0; Idx < NumRanges; ++Idx)
 		{
-			ERangeSizeType MaxSize = Bindings[Idx].GetSizeType();
+			ESizeType MaxSize = Bindings[Idx].GetSizeType();
 			Types[Idx] = FMemberType(MaxSize);
 			BindTypes[Idx].Value = FMemberBindType(MaxSize);
 		}
 
 		using InnermostType = typename TInnermostType<RangeBinding, NumRanges>::Type;
 		Types[NumRanges] = ReflectInnermostType<InnermostType>();
-		BindTypes[NumRanges].Value = BindInnermostType<InnermostType, Ids>(/* out */ InnermostSchema);
 		
+		FMemberSpec Spec;
+		BindTypes[NumRanges].Value = BindInnermostType<InnermostType, Ids>(/* out */ InnermostId, /* out */ Spec);
+		InnermostSpecId = InnermostId;
 
 		if constexpr (!LeafType<InnermostType>)
 		{			
-			FBothStructId Id = {InnermostSchema.Get().AsStructBindId(), GetStructDeclId<Ids, InnermostType>()};
-			Init.RegisterInnerStruct(Id, Names);
+			FBothStructId Both = {InnermostId.Get().AsStructBindId(), GetStructDeclId<Ids, InnermostType>() };
+			InnermostSpecId = FInnerId(Both.DeclId);
+			Init.RegisterInnerStruct(Both, Names);
 		}
+	}
+
+	FMemberSpec SpecMember() const
+	{
+		return FMemberSpec(Types, InnermostSpecId);
 	}
 
 	void LoadMember(T& Dst, /* in-out */ FMemberLoader& Src) const
@@ -176,7 +185,7 @@ struct TRangeSerializer
 		}
 		else if constexpr (Kind == EMemberKind::Struct)
 		{
-			return DiffRanges(A, B, Binding, InnermostSchema.Get().AsStructBindId(), Ctx);
+			return DiffRanges(A, B, Binding, InnermostId.Get().AsStructBindId(), Ctx);
 		}
 		else
 		{
@@ -188,11 +197,11 @@ struct TRangeSerializer
 	{
 		if constexpr (Kind == EMemberKind::Leaf)
 		{
-			return { .Leaf = ToOptionalEnum(InnermostSchema) };
+			return { .Leaf = ToOptionalEnum(InnermostId) };
 		}
 		else if constexpr (Kind == EMemberKind::Struct)
 		{
-			return { .Struct = InnermostSchema.Get().AsStructBindId() };
+			return { .Struct = InnermostId.Get().AsStructBindId() };
 		}
 		else
 		{
@@ -203,28 +212,28 @@ struct TRangeSerializer
 	template<typename ContextType>
 	bool DiffMember(const T& A, const T& B, FMemberId Name, ContextType& Ctx) const
 	{
-		bool bDiff = bLeafRange ? Bindings[0].AsLeafBinding().DiffLeaves(A, B)
+		bool bDiff = bLeafRange ? Bindings[0].AsLeafBinding().DiffLeaves(&A, &B)
 			: DiffItems(&A, &B, Bindings[0].AsItemBinding(), Ctx);
-		return Track(bDiff, Ctx, Types[0], Name, MakeDiffMetadata(), &A, &B);
+		return Track(bDiff, Ctx, BindTypes[0].Value, Name, MakeDiffMetadata(), &A, &B);
 	}
 		
 	FMemberSchema MakeMemberSchema() const
 	{
-		return { Types[0], Types[1], NumRanges, InnermostSchema, NumRanges > 1 ? Types + 1 : nullptr };
+		return { Types[0], Types[1], NumRanges, InnermostId, NumRanges > 1 ? Types + 1 : nullptr };
 	}
 
 	FRangeMemberBinding MakeInnerRangeBinding() const
 	{
-		return { &BindTypes[1].Value, Bindings, NumRanges, InnermostSchema, /* offset */ 0 };
+		return { &BindTypes[1].Value, Bindings, NumRanges, InnermostId, /* offset */ 0 };
 	}
 
 	////////// TRangeSaver API //////////
 
 	using BuiltItemType = FBuiltRange*;
 
-	FMemberSchema MakeMemberRangeSchema(ERangeSizeType MaxSize) const
+	FMemberSchema MakeMemberRangeSchema(ESizeType MaxSize) const
 	{
-		return { FMemberType(MaxSize), Types[0], NumTypes, InnermostSchema, Types };
+		return { FMemberType(MaxSize), Types[0], NumTypes, InnermostId, Types };
 	}
 
 	FBuiltRange* SaveItem(const T& Item, const FSaveContext& Ctx) const
@@ -235,6 +244,7 @@ struct TRangeSerializer
 		}
 		else
 		{
+			FRangeMemberBinding MemberBinding = { &BindTypes[1].Value, Bindings, NumRanges, InnermostId, /* offset */ 0 };
 			return SaveRange(&Item, MakeInnerRangeBinding(), Ctx);
 		}
 	}
@@ -276,8 +286,13 @@ struct TArithmeticSerializer : TLeafSerializer<T>
 	static constexpr FMemberBindType MemberBindType{ReflectArithmetic<T>};
 
 	template<class Ids>
-	TArithmeticSerializer(TCustomInit<Ids>, TConstArrayView<FMemberId>)
+	TArithmeticSerializer(TCustomInit<Ids>&, TConstArrayView<FMemberId>)
 	{}
+
+	static FMemberSpec SpecMember()
+	{
+		return Specify<T>();
+	}
 
 	static FTypedValue SaveMember(T Value, const FSaveContext&)
 	{
@@ -292,7 +307,7 @@ struct TArithmeticSerializer : TLeafSerializer<T>
 
 	////////// TRangeSaver API //////////
 
-	FMemberSchema MakeMemberRangeSchema(ERangeSizeType MaxSize) const
+	FMemberSchema MakeMemberRangeSchema(ESizeType MaxSize) const
 	{
 		return { FMemberType(MaxSize), MemberType, 1, NoId, nullptr };
 	}
@@ -308,10 +323,15 @@ struct TEnumSerializer : TLeafSerializer<T>
 	const FEnumId Id;
 
 	template<class Ids>
-	TEnumSerializer(TCustomInit<Ids>, TConstArrayView<FMemberId>)
+	TEnumSerializer(TCustomInit<Ids>&, TConstArrayView<FMemberId>)
 	: Id(GetEnumId<Ids, T>())
 	{}
 
+	FMemberSpec SpecMember() const
+	{
+		return Specify<T>(Id);
+	}
+	
 	FTypedValue SaveMember(T Value, const FSaveContext& Ctx) const
 	{
 		return TLeafSerializer<T>::SaveLeaf(MemberType, Id, Value);
@@ -325,7 +345,7 @@ struct TEnumSerializer : TLeafSerializer<T>
 
 	////////// TRangeSaver API //////////
 
-	FMemberSchema MakeMemberRangeSchema(ERangeSizeType MaxSize) const
+	FMemberSchema MakeMemberRangeSchema(ESizeType MaxSize) const
 	{
 		return { FMemberType(MaxSize), MemberType, 1, FInnerId(Id), nullptr };
 	}
@@ -412,7 +432,7 @@ public:
 		FRangeSaverBase::AddBuiltItem(Schema.SaveItem(Item, Ctx));
 	}
 
-	[[nodiscard]] FTypedRange Finalize(ERangeSizeType MaxSize)
+	[[nodiscard]] FTypedRange Finalize(ESizeType MaxSize)
 	{
 		return FRangeSaverBase::Finalize(Schema.MakeMemberRangeSchema(MaxSize));
 	}

@@ -564,6 +564,15 @@ namespace UnrealBuildTool
 					return false;
 				}
 			}
+			else if (CompilerVersion.StartsWith('<') && VersionNumber.TryParse(CompilerVersion[1..], out VersionNumber? LessThanToolChainVersion))
+			{
+				ToolChain = SelectToolChain(ToolChains.Where(x => x.Version < LessThanToolChainVersion && x.Family < LessThanToolChainVersion), x => x, Architecture);
+				if (ToolChain == null || !(ToolChain.Version < LessThanToolChainVersion || ToolChain.Family < LessThanToolChainVersion))
+				{
+					DumpToolChains(ToolChains, x => x.ThenByDescending(x => x.Version < LessThanToolChainVersion).ThenByDescending(x => x.Family < LessThanToolChainVersion), Architecture, Logger);
+					throw new BuildException("Unable to find valid <{0} C++ toolchain for {1} {2}", LessThanToolChainVersion, Compiler, Architecture.ToString());
+				}
+			}
 			else if (VersionNumber.TryParse(CompilerVersion, out VersionNumber? ToolChainVersion))
 			{
 				ToolChain = SelectToolChain(ToolChains, x => x.ThenByDescending(x => x.Version == ToolChainVersion).ThenByDescending(x => x.Family == ToolChainVersion), Architecture);
@@ -612,6 +621,8 @@ namespace UnrealBuildTool
 			{
 				case WindowsCompiler.VisualStudio2022:
 					return "Visual Studio 2022";
+				case WindowsCompiler.VisualStudio2026:
+					return "Visual Studio 2026";
 				default:
 					return Compiler.ToString();
 			}
@@ -744,8 +755,9 @@ namespace UnrealBuildTool
 							AddClangToolChain(Compiler, new DirectoryReference(LlvmPath), ToolChains, IsAutoSdk: false, Logger);
 						}
 
-						// Check for installations bundled with Visual Studio 2022
-						foreach (VisualStudioInstallation Installation in FindVisualStudioInstallations(WindowsCompiler.VisualStudio2022, Logger))
+						// Check for installations bundled with Visual Studio
+						foreach (VisualStudioInstallation Installation in FindVisualStudioInstallations(WindowsCompiler.VisualStudio2022, Logger)
+							.Concat(FindVisualStudioInstallations(WindowsCompiler.VisualStudio2026, Logger)))
 						{
 							AddClangToolChain(Compiler, DirectoryReference.Combine(Installation.BaseDir, "VC", "Tools", "Llvm"), ToolChains, IsAutoSdk: false, Logger);
 							AddClangToolChain(Compiler, DirectoryReference.Combine(Installation.BaseDir, "VC", "Tools", "Llvm", "x64"), ToolChains, IsAutoSdk: false, Logger);
@@ -769,8 +781,11 @@ namespace UnrealBuildTool
 					else if (Compiler == WindowsCompiler.ClangRTFM)
 					{
 						// the AutoRTFM Clang compiler is in-tree
-						DirectoryReference AutoRTFMDir = DirectoryReference.Combine(Unreal.EngineDirectory, "Restricted", "NotForLicensees", "Binaries", "Win64", "AutoRTFM");
-						AddClangToolChain(Compiler, AutoRTFMDir, ToolChains, IsAutoSdk: false, Logger);
+						DirectoryReference AutoRTFMBaseDir = DirectoryReference.Combine(Unreal.EngineDirectory, "Restricted", "NotForLicensees", "Binaries", "Win64", "AutoRTFM");
+						foreach (DirectoryReference AutoRTFMDir in DirectoryReference.EnumerateDirectories(AutoRTFMBaseDir))
+						{
+							AddClangToolChain(Compiler, AutoRTFMDir, ToolChains, IsAutoSdk: false, Logger);
+						}
 
 						// Check for AutoSDK paths
 						DirectoryReference? AutoSdkDir;
@@ -857,6 +872,7 @@ namespace UnrealBuildTool
 							switch (Compiler)
 							{
 								case WindowsCompiler.VisualStudio2022: VSDir = "VS2022"; break;
+								case WindowsCompiler.VisualStudio2026: VSDir = "VS2026"; break;
 							}
 
 							if (!String.IsNullOrEmpty(VSDir))
@@ -974,7 +990,11 @@ namespace UnrealBuildTool
 						int MajorVersion = Version.GetComponent(0);
 
 						WindowsCompiler Compiler;
-						if (Version >= MicrosoftPlatformSDK.MinimumVisualStudio2022Version) // Treat any newer versions as 2022, until we have an explicit enum for them
+						if (Version >= MicrosoftPlatformSDK.MinimumVisualStudio2026Version) // Treat any newer versions as 2026, until we have an explicit enum for them
+						{
+							Compiler = WindowsCompiler.VisualStudio2026;
+						}
+						else if (Version >= MicrosoftPlatformSDK.MinimumVisualStudio2022Version)
 						{
 							Compiler = WindowsCompiler.VisualStudio2022;
 						}
@@ -997,11 +1017,11 @@ namespace UnrealBuildTool
 						Logger.LogDebug("Found {VisualStudio} installation: {BaseDir} (Product={ProductId}, Version={Version})", Compiler, BaseDir, ProductId, Version);
 					}
 
-					Installations = Installations.OrderByDescending(x => x.Compiler)
+					Installations = [.. Installations.OrderBy(x => x.Compiler)
 						.ThenBy(x => x.bCommunity)
 						.ThenBy(x => x.ReleaseChannel)
 						.ThenByDescending(x => x.Version)
-						.ToList();
+					];
 				}
 				catch (Exception Ex)
 				{
@@ -1112,15 +1132,15 @@ namespace UnrealBuildTool
 			int FamilyRank = PreferredVisualCppVersions.TakeWhile(x => !x.Contains(Family)).Count();
 
 			string? Error = null;
-			if (Version < MinimumVisualCppVersion)
-			{
-				Error = $"UnrealBuildTool requires at minimum the MSVC {MinimumVisualCppVersion} toolchain. Please install a later toolchain such as {PreferredVisualCppVersions.Select(x => x.Min).Max()} from the Visual Studio installer.";
-			}
 
 			VersionNumberRange? Banned = BannedVisualCppVersions.FirstOrDefault(x => x.Contains(Version));
 			if (Banned != null)
 			{
 				Error = $"UnrealBuildTool has banned the MSVC {Banned} toolchains due to compiler issues. Please install a different toolchain such as {PreferredVisualCppVersions.Select(x => x.Min).Max()} by opening the generated solution and installing recommended components or from the Visual Studio installer.";
+			}
+			else if (Version < MinimumVisualCppVersion)
+			{
+				Error = $"UnrealBuildTool requires at minimum the MSVC {MinimumVisualCppVersion} toolchain. Please install a later toolchain such as {PreferredVisualCppVersions.Select(x => x.Min).Max()} from the Visual Studio installer.";
 			}
 
 			if (HasX64ToolChain(ToolChainDir, HostArchitecture))
@@ -1134,11 +1154,8 @@ namespace UnrealBuildTool
 				Logger.LogDebug("Found Visual Studio toolchain: {ToolChainDir} (Family={Family}, FamilyRank={FamilyRank}, Version={Version}, HostArchitecture={HostArchitecture}, ReleaseChannel={ReleaseChannel}, Architecture={Arch}, Error={Error}, Redist={RedistDir})", ToolChainDir, Family, FamilyRank, Version, HostArchitecture, ReleaseChannel, UnrealArch.Arm64.ToString(), Error != null, RedistDir);
 				ToolChains.Add(new ToolChainInstallation(Family, FamilyRank, Version, HostArchitecture, ReleaseChannel, UnrealArch.Arm64, Error, ToolChainDir, RedistDir, IsAutoSdk));
 
-				if (HasArm64ECToolChain(ToolChainDir))
-				{
-					Logger.LogDebug("Found Visual Studio toolchain: {ToolChainDir} (Family={Family}, FamilyRank={FamilyRank}, Version={Version}, HostArchitecture={HostArchitecture}, ReleaseChannel={ReleaseChannel}, Architecture={Arch}, Error={Error}, Redist={RedistDir})", ToolChainDir, Family, FamilyRank, Version, HostArchitecture, ReleaseChannel, UnrealArch.Arm64ec.ToString(), Error != null, RedistDir);
-					ToolChains.Add(new ToolChainInstallation(Family, FamilyRank, Version, HostArchitecture, ReleaseChannel, UnrealArch.Arm64ec, Error, ToolChainDir, RedistDir, IsAutoSdk));
-				}
+				Logger.LogDebug("Found Visual Studio toolchain: {ToolChainDir} (Family={Family}, FamilyRank={FamilyRank}, Version={Version}, HostArchitecture={HostArchitecture}, ReleaseChannel={ReleaseChannel}, Architecture={Arch}, Error={Error}, Redist={RedistDir})", ToolChainDir, Family, FamilyRank, Version, HostArchitecture, ReleaseChannel, UnrealArch.Arm64ec.ToString(), Error != null, RedistDir);
+				ToolChains.Add(new ToolChainInstallation(Family, FamilyRank, Version, HostArchitecture, ReleaseChannel, UnrealArch.Arm64ec, Error, ToolChainDir, RedistDir, IsAutoSdk));
 			}
 		}
 
@@ -1254,8 +1271,6 @@ namespace UnrealBuildTool
 
 				Logger.LogDebug("Found Intel OneAPI toolchain: {ToolChainDir} (Version={Version}, HostArchitecture={HostArchitecture}, Rank={Rank}, Error={Error})", ToolChainDir, Version, Is64Bit, Rank, Error != null);
 				ToolChains.Add(new ToolChainInstallation(Family, Rank, Version, HostArchitecture, WindowsCompilerChannel.Any, UnrealArch.X64, Error, ToolChainDir, null, IsAutoSdk));
-				ToolChains.Add(new ToolChainInstallation(Family, Rank, Version, HostArchitecture, WindowsCompilerChannel.Any, UnrealArch.Arm64, Error, ToolChainDir, null, IsAutoSdk));
-				ToolChains.Add(new ToolChainInstallation(Family, Rank, Version, HostArchitecture, WindowsCompilerChannel.Any, UnrealArch.Arm64ec, Error, ToolChainDir, null, IsAutoSdk));
 			}
 		}
 
@@ -1409,16 +1424,6 @@ namespace UnrealBuildTool
 		}
 
 		/// <summary>
-		/// Checks if the given directory contains an arm64ec toolchain.
-		/// </summary>
-		/// <param name="ToolChainDir">Directory to check</param>
-		/// <returns>True if the given directory contains the arm64ec toolchain</returns>
-		static bool HasArm64ECToolChain(DirectoryReference ToolChainDir)
-		{
-			return FileReference.Exists(FileReference.Combine(ToolChainDir, "lib", "arm64ec", "binmode.obj"));
-		}
-
-		/// <summary>
 		/// Determines if an IDE for the given compiler is installed.
 		/// </summary>
 		/// <param name="Compiler">Compiler to check for</param>
@@ -1441,6 +1446,7 @@ namespace UnrealBuildTool
 			// Get the Visual Studio install directory
 #pragma warning disable CS0618 // Type or member is obsolete
 			IEnumerable<DirectoryReference> InstallDirs = FindVisualStudioInstallations(WindowsCompiler.VisualStudio2022, Logger)
+				.Concat(FindVisualStudioInstallations(WindowsCompiler.VisualStudio2026, Logger))
 				.Concat(FindVisualStudioInstallations(WindowsCompiler.VisualStudioUnsupported, Logger))
 				.Select(x => x.BaseDir);
 #pragma warning restore CS0618 // Type or member is obsolete
@@ -1517,6 +1523,7 @@ namespace UnrealBuildTool
 					switch (Compiler)
 					{
 						case WindowsCompiler.VisualStudio2022: VSDir = "VS2022"; break;
+						case WindowsCompiler.VisualStudio2026: VSDir = "VS2026"; break;
 					}
 
 					if (!String.IsNullOrEmpty(VSDir))

@@ -78,6 +78,52 @@ bool D3D12_ShouldBreakOnD3DDebugWarnings()
 	return GD3D12DebugCvar.GetValueOnAnyThread() == 3;
 }
 
+// 1 for now (e.g. EBs only on platforms where that's the only available implementation type)
+// There's a hole in the EB API that means we have to do some hacking to make it "work" and that's
+// not guaranteed to do the right thing on a wide range of drivers so we can't use them by default
+int32 GPreferredBarrierImplementation = 1;
+static FAutoConsoleVariableRef CVarPreferredBarrierImplementation(
+	TEXT("r.D3D12.PreferredBarrierImplementation"),
+	GPreferredBarrierImplementation,
+	TEXT("The preferred barrier implementation to use\n")
+	TEXT("0 Default\n")
+	TEXT("1 Legacy Barriers\n")
+	TEXT("2 Enhanced Barriers\n")
+	TEXT("All other values treated as Default"),
+	ECVF_ReadOnly);
+
+static ED3D12BarrierImplementationType GetImplementationTypeFromCVarValue(
+	int32 CVarValue)
+{
+	switch (CVarValue)
+	{
+	default:
+	case 0:
+		return ED3D12BarrierImplementationType::Invalid;
+	case 1:
+		return ED3D12BarrierImplementationType::Legacy;
+	case 2:
+		return ED3D12BarrierImplementationType::Enhanced;
+	}
+}
+
+static const TCHAR* GetImplementationTypeString(ED3D12BarrierImplementationType ImplType)
+{
+	switch (ImplType)
+	{
+	case ED3D12BarrierImplementationType::Legacy:
+		return TEXT("Legacy");
+	case ED3D12BarrierImplementationType::Enhanced:
+		return TEXT("Enhanced");
+	default:
+		checkNoEntry();
+		return TEXT("Unknown");
+	}
+}
+
+ED3D12BarrierImplementationType FD3D12Adapter::PreferredBarrierImplType = ED3D12BarrierImplementationType::Invalid;
+TUniquePtr<const FD3D12BarriersFactory::BarriersForAdapterType> FD3D12Adapter::Barriers = nullptr;
+
 #if PLATFORM_WINDOWS
 
 enum class ED3D12DredMode
@@ -384,6 +430,12 @@ FD3D12Adapter::FD3D12Adapter(FD3D12AdapterDesc& DescIn)
 	, StaticGraphicsWithConstantsRootSignature(this)
 	, StaticComputeRootSignature(this)
 	, StaticComputeWithConstantsRootSignature(this)
+#if PLATFORM_SUPPORTS_BINDLESS_RENDERING
+	, StaticBindlessGraphicsRootSignature(this)
+	, StaticBindlessGraphicsWithConstantsRootSignature(this)
+	, StaticBindlessComputeRootSignature(this)
+	, StaticBindlessComputeWithConstantsRootSignature(this)
+#endif
 	, StaticRayTracingGlobalRootSignature(this)
 	, StaticRayTracingLocalRootSignature(this)
 #endif
@@ -916,11 +968,6 @@ void FD3D12Adapter::CreateD3DInfoQueue()
 #endif
 }
 
-void FD3D12Adapter::SetDrawingViewport(FD3D12Viewport* InViewport)
-{
-	DrawingViewport = InViewport;
-}
-
 FD3D12TransientHeapCache& FD3D12Adapter::GetOrCreateTransientHeapCache()
 {
 	if (!TransientMemoryCache)
@@ -1076,8 +1123,8 @@ void FD3D12Adapter::InitializeDevices()
 			//     ResourceDescriptorHeap/SamplerDescriptorHeap must be supported on devices that support both D3D12_RESOURCE_BINDING_TIER_3 and D3D_SHADER_MODEL_6_6
 			if (GetHighestShaderModel() >= D3D_SHADER_MODEL_6_6 && GetResourceBindingTier() >= D3D12_RESOURCE_BINDING_TIER_3)
 			{
-				GRHIBindlessSupport = GMaxRHIFeatureLevel == ERHIFeatureLevel::SM5 ? ERHIBindlessSupport::RayTracingOnly : ERHIBindlessSupport::AllShaderTypes;
-				UE_LOG(LogD3D12RHI, Log, TEXT("Bindless resources are supported"));
+				GRHIGlobals.bSupportsBindless = (GMaxRHIFeatureLevel > ERHIFeatureLevel::SM5);
+				UE_LOG(LogD3D12RHI, Log, TEXT("Bindless is supported. MaxNonSamplerDescriptors: %d, MaxSamplerDescriptors: %d"), MaxNonSamplerDescriptors, MaxSamplerDescriptors);
 			}
 
 			{
@@ -1093,14 +1140,11 @@ void FD3D12Adapter::InitializeDevices()
 
 			// Detect availability of shader model 6.0 wave operations
 			{
-				if (GMaxRHIFeatureLevel >= ERHIFeatureLevel::SM6)
-				{
-					D3D12_FEATURE_DATA_D3D12_OPTIONS1 Features{};
-					RootDevice->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS1, &Features, sizeof(Features));
-					GRHISupportsWaveOperations = Features.WaveOps;
-					GRHIMinimumWaveSize = Features.WaveLaneCountMin;
-					GRHIMaximumWaveSize = Features.WaveLaneCountMax;
-				}
+				D3D12_FEATURE_DATA_D3D12_OPTIONS1 Features{};
+				RootDevice->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS1, &Features, sizeof(Features));
+				GRHISupportsWaveOperations = Features.WaveOps;
+				GRHIMinimumWaveSize = Features.WaveLaneCountMin;
+				GRHIMaximumWaveSize = Features.WaveLaneCountMax;
 
 				if (GRHISupportsWaveOperations)
 				{
@@ -1120,6 +1164,51 @@ void FD3D12Adapter::InitializeDevices()
 				GRHIGlobals.SupportsNative16BitOps = Features.Native16BitShaderOpsSupported;
 			}
 
+			bool bEnhancedBarriersSupported = false;
+#if D3D12RHI_SUPPORTS_ENHANCED_BARRIERS
+			{
+				D3D12_FEATURE_DATA_D3D12_OPTIONS12 options12 = {};
+				if (SUCCEEDED(RootDevice->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS12, &options12, sizeof(options12))))
+				{
+					bEnhancedBarriersSupported = options12.EnhancedBarriersSupported;
+				}
+			}
+#endif
+			PreferredBarrierImplType =
+				[bEnhancedBarriersSupported]()
+				{
+					const ED3D12BarrierImplementationType CVarImplType =
+						GetImplementationTypeFromCVarValue(GPreferredBarrierImplementation);
+					switch (CVarImplType)
+					{
+					case ED3D12BarrierImplementationType::Invalid:
+						return bEnhancedBarriersSupported ?
+								ED3D12BarrierImplementationType::Enhanced :
+								ED3D12BarrierImplementationType::Legacy;
+					default:
+						return CVarImplType;
+					}
+				}();
+
+			const auto BoolToYesNo = [](bool bValue) { return bValue ? TEXT("Yes") : TEXT("No"); };
+			UE_LOG(LogD3D12RHI, Log, TEXT("     Legacy Barriers Present in Build: %s"), BoolToYesNo(!!D3D12RHI_SUPPORTS_LEGACY_BARRIERS));
+			UE_LOG(LogD3D12RHI, Log, TEXT("   Enhanced Barriers Present in Build: %s"), BoolToYesNo(!!D3D12RHI_SUPPORTS_ENHANCED_BARRIERS));
+			UE_LOG(LogD3D12RHI, Log, TEXT("     Enhanced Barriers Driver Support: %s"), BoolToYesNo(bEnhancedBarriersSupported));
+			UE_LOG(LogD3D12RHI, Log, TEXT("Preferred Barrier Implementation Type: %s"), GetImplementationTypeString(PreferredBarrierImplType));
+
+			check(!Barriers);
+			Barriers = TUniquePtr<FD3D12BarriersFactory::BarriersForAdapterType>(FD3D12BarriersFactory::CreateBarriersForAdapter(PreferredBarrierImplType));
+			check(Barriers);
+			if (!Barriers)
+			{
+				UE_LOG(LogD3D12RHI, Fatal, TEXT("Unable to find a D3D12 barrier implementation!"));
+			}
+			UE_LOG(LogD3D12RHI, Log, TEXT("        Chosen Barrier Implementation: %s"), Barriers->GetImplementationName());
+
+			GRHITransitionPrivateData_SizeInBytes = Barriers->GetTransitionDataSizeBytes();
+			GRHITransitionPrivateData_AlignInBytes = Barriers->GetTransitionDataAlignmentBytes();
+			Barriers->ConfigureDevice(RootDevice, bWithD3DDebug);
+
 #if D3D12_RHI_RAYTRACING
 #if PLATFORM_WINDOWS
 			D3D12_FEATURE_DATA_D3D12_OPTIONS5 D3D12Caps5 = {};
@@ -1134,7 +1223,7 @@ void FD3D12Adapter::InitializeDevices()
 					&& !FParse::Param(FCommandLine::Get(), TEXT("noraytracing")))
 				{
 					if (D3D12Caps5.RaytracingTier >= D3D12_RAYTRACING_TIER_1_1
-						&& GRHIBindlessSupport != ERHIBindlessSupport::Unsupported
+						&& GRHIGlobals.bSupportsBindless
 						&& RootDevice7)
 					{
 						if (bRayTracingAllowedOnCurrentShaderPlatform)
@@ -1144,10 +1233,10 @@ void FD3D12Adapter::InitializeDevices()
 							GRHISupportsRayTracing = RHISupportsRayTracing(GMaxRHIShaderPlatform);
 							GRHISupportsRayTracingShaders = GRHISupportsRayTracing && RHISupportsRayTracingShaders(GMaxRHIShaderPlatform);
 
-							ERHIBindlessConfiguration BindlessResourcesConfiguration = RHIGetRuntimeBindlessResourcesConfiguration(GMaxRHIShaderPlatform);
+							const ERHIBindlessConfiguration BindlessConfiguration = RHIGetRuntimeBindlessConfiguration(GMaxRHIShaderPlatform);
 
 							GRHISupportsRayTracingPSOAdditions = true;
-							GRHISupportsInlineRayTracing = GRHISupportsRayTracing && RHISupportsInlineRayTracing(GMaxRHIShaderPlatform) && (GMaxRHIFeatureLevel >= ERHIFeatureLevel::SM6) && (BindlessResourcesConfiguration != ERHIBindlessConfiguration::Disabled);
+							GRHISupportsInlineRayTracing = GRHISupportsRayTracing && RHISupportsInlineRayTracing(GMaxRHIShaderPlatform) && (GMaxRHIFeatureLevel >= ERHIFeatureLevel::SM6) && !IsBindlessDisabled(BindlessConfiguration);
 														
 							// Inline RayTracing SBT is required
 							GRHIGlobals.RayTracing.RequiresInlineRayTracingSBT = GRHISupportsInlineRayTracing;
@@ -1157,7 +1246,7 @@ void FD3D12Adapter::InitializeDevices()
  							UE_LOG(LogD3D12RHI, Log, TEXT("Ray tracing is disabled because SM6 shader platform is required."));
 						}
 					}
-					else if (GRHIBindlessSupport == ERHIBindlessSupport::Unsupported)
+					else if (GRHIGlobals.bSupportsBindless)
 					{
 						UE_LOG(LogD3D12RHI, Log, TEXT("Ray tracing is disabled because bindless resources are not supported (Shader Model 6.6 and Resource Binding Tier 3 are required)."));
 					}
@@ -1199,6 +1288,12 @@ void FD3D12Adapter::InitializeDevices()
 				if (GMaxRHIFeatureLevel >= ERHIFeatureLevel::SM6)
 				{
 					GRHISupportsMeshShadersTier0 = GRHISupportsMeshShadersTier1 = (D3D12Caps7.MeshShaderTier >= D3D12_MESH_SHADER_TIER_1);
+				}
+
+				// If SM 6.0 is supported, DXIL is the preferred shader code format for preview platforms. Multi-patform cooks can still share their shader code betweeen D3D11 and D3D12 from the DDC.
+				if (Desc.MaxSupportedShaderModel >= D3D_SHADER_MODEL_6_0)
+				{
+					GRHIGlobals.PreferredPreviewShaderCodeFormat = TEXT("DXIL");
 				}
 
 				if (D3D12Caps7.MeshShaderTier >= D3D12_MESH_SHADER_TIER_1)
@@ -1343,19 +1438,17 @@ void FD3D12Adapter::InitializeDevices()
 		bTrackAllAllocation = (GD3D12TrackAllAllocations || UE::RHI::UseGPUCrashDebugging() || bTraceMemAlloc) && (GetResourceHeapTier() == D3D12_RESOURCE_HEAP_TIER_2);
 #endif
 
-		ERHIBindlessConfiguration BindlessResourcesConfig = ERHIBindlessConfiguration::Disabled;
-		ERHIBindlessConfiguration BindlessSamplersConfig = ERHIBindlessConfiguration::Disabled;
-
 #if PLATFORM_SUPPORTS_BINDLESS_RENDERING
+		ERHIBindlessConfiguration BindlessConfig = ERHIBindlessConfiguration::Disabled;
+
 		if (Desc.MaxSupportedFeatureLevel >= D3D_FEATURE_LEVEL_12_0 && Desc.MaxSupportedShaderModel >= D3D_SHADER_MODEL_6_6 && Desc.ResourceBindingTier >= D3D12_RESOURCE_BINDING_TIER_3)
 		{
 			// Needs to happen before device creation below
 			BindlessDescriptorAllocator.Init();
 
-			BindlessResourcesConfig = BindlessDescriptorAllocator.GetResourcesConfiguration();
-			BindlessSamplersConfig = BindlessDescriptorAllocator.GetSamplersConfiguration();
+			BindlessConfig = BindlessDescriptorAllocator.GetConfiguration();
 
-			GRHIGlobals.ShaderBundles.RequiresSharedBindlessParameters = (BindlessResourcesConfig == ERHIBindlessConfiguration::AllShaders || BindlessSamplersConfig == ERHIBindlessConfiguration::AllShaders);
+			GRHIGlobals.ShaderBundles.RequiresSharedBindlessParameters = (BindlessConfig > ERHIBindlessConfiguration::RayTracing);
 		}
 #endif
 
@@ -1404,30 +1497,35 @@ void FD3D12Adapter::InitializeDevices()
 #if PLATFORM_SUPPORTS_MESH_SHADERS
 		EnumAddFlags(GraphicsFlags, EShaderBindingLayoutFlags::AllowMeshShaders);
 #endif
-		if (BindlessResourcesConfig == ERHIBindlessConfiguration::AllShaders)
-		{
-			EnumAddFlags(GraphicsFlags, EShaderBindingLayoutFlags::BindlessResources);
-		}
-		if (BindlessSamplersConfig == ERHIBindlessConfiguration::AllShaders)
-		{
-			EnumAddFlags(GraphicsFlags, EShaderBindingLayoutFlags::BindlessSamplers);
-		}
 
 		StaticGraphicsRootSignature.InitStaticGraphicsRootSignature(GraphicsFlags);
 		StaticGraphicsWithConstantsRootSignature.InitStaticGraphicsRootSignature(GraphicsFlags | EShaderBindingLayoutFlags::RootConstants);
 		StaticComputeRootSignature.InitStaticComputeRootSignatureDesc(GraphicsFlags);
 		StaticComputeWithConstantsRootSignature.InitStaticComputeRootSignatureDesc(GraphicsFlags | EShaderBindingLayoutFlags::RootConstants);
 
+#if PLATFORM_SUPPORTS_BINDLESS_RENDERING
+		if (BindlessConfig > ERHIBindlessConfiguration::RayTracing)
+		{
+			EnumAddFlags(GraphicsFlags, EShaderBindingLayoutFlags::BindlessResources);
+			EnumAddFlags(GraphicsFlags, EShaderBindingLayoutFlags::BindlessSamplers);
+
+			StaticBindlessGraphicsRootSignature.InitStaticGraphicsRootSignature(GraphicsFlags);
+			StaticBindlessGraphicsWithConstantsRootSignature.InitStaticGraphicsRootSignature(GraphicsFlags | EShaderBindingLayoutFlags::RootConstants);
+			StaticBindlessComputeRootSignature.InitStaticComputeRootSignatureDesc(GraphicsFlags);
+			StaticBindlessComputeWithConstantsRootSignature.InitStaticComputeRootSignatureDesc(GraphicsFlags | EShaderBindingLayoutFlags::RootConstants);
+		}
+#endif
+
 #if D3D12_RHI_RAYTRACING
 		EShaderBindingLayoutFlags RayTracingFlags{};
-		if (BindlessResourcesConfig != ERHIBindlessConfiguration::Disabled)
+
+#if PLATFORM_SUPPORTS_BINDLESS_RENDERING
+		if (BindlessConfig != ERHIBindlessConfiguration::Disabled)
 		{
 			EnumAddFlags(RayTracingFlags, EShaderBindingLayoutFlags::BindlessResources);
-		}
-		if (BindlessSamplersConfig != ERHIBindlessConfiguration::Disabled)
-		{
 			EnumAddFlags(RayTracingFlags, EShaderBindingLayoutFlags::BindlessSamplers);
 		}
+#endif
 
 		if (RHIGetStaticShaderBindingLayoutSupport(GMaxRHIShaderPlatform) != ERHIStaticShaderBindingLayoutSupport::Unsupported)
 		{
@@ -1522,7 +1620,6 @@ FD3D12Adapter::~FD3D12Adapter()
 	}
 
 	Viewports.Empty();
-	DrawingViewport = nullptr;
 
 	for (uint32 GPUIndex : FRHIGPUMask::All())
 	{
@@ -2095,4 +2192,22 @@ void FD3D12Adapter::SetResidencyPriority(ID3D12Pageable* Pageable, D3D12_RESIDEN
 #endif // D3D12_RHI_RAYTRACING
 }
 
+void FD3D12Adapter::CreateTransition(
+	FRHITransition* Transition,
+	const FRHITransitionCreateInfo& CreateInfo)
+{
+	check(Barriers);
+	return Barriers->CreateTransition(Transition, CreateInfo);
+}
 
+void FD3D12Adapter::ReleaseTransition(FRHITransition* Transition)
+{
+	check(Barriers);
+	return Barriers->ReleaseTransition(Transition);
+}
+
+TUniquePtr<FD3D12BarriersFactory::BarriersForContextType> FD3D12Adapter::CreateBarriersForContext()
+{
+	return TUniquePtr<FD3D12BarriersFactory::BarriersForContextType>(
+		FD3D12BarriersFactory::CreateBarriersForContext(PreferredBarrierImplType));
+}

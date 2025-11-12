@@ -428,7 +428,7 @@ protected:
 	virtual void NotifyFinishedScrolling() = 0;
 
 	/** Util Function so templates classes don't need to include SlateApplication */
-	SLATE_API void NavigateToWidget(const uint32 UserIndex, const TSharedPtr<SWidget>& NavigationDestination, ENavigationSource NavigationSource = ENavigationSource::FocusedWidget) const;
+	SLATE_API void NavigateToWidget(const uint32 UserIndex, const TSharedPtr<SWidget>& NavigationDestination, ENavigationSource NavigationSource = ENavigationSource::FocusedWidget, EUINavigation NavigationType = EUINavigation::Invalid) const;
 
 	/** Util function to find the child index under the given position. */
 	SLATE_API int32 FindChildUnderPosition(FArrangedChildren& ArrangedChildren, const FVector2D& ArrangedSpacePosition) const;
@@ -447,6 +447,12 @@ protected:
 
 	/** Delegate to call when the table view is scrolled */
 	FOnTableViewScrolled OnTableViewScrolled;
+
+	/** Gets the component of a vector in the direction of scrolling based on the Orientation property. */
+	inline float GetScrollComponentFromVector(FVector2f Vector) const
+	{
+		return float(Orientation == Orient_Vertical ? Vector.Y : Vector.X);
+	}
 
 	/** 
 	 * The fixed offset in lines to always apply to the top/left (depending on orientation) of the list.
@@ -546,8 +552,20 @@ protected:
 	/** Passing over the clipping to SListPanel */
 	SLATE_API virtual void OnClippingChanged() override;
 
+	/** Should Use ShdadowBox Styling */
+	bool bShouldUseShadowBoxStyle = false;
+
+	/** Style resource for the Shadow Box when scrolling */
+	const FScrollBoxStyle* ShadowBoxStyle;
+
 	/** Brush resource representing the background area of the view */
 	FInvalidatableBrushAttribute BackgroundBrush;
+	
+	/** Does the user need a hint that they can scroll to the start of the list? */
+	FSlateColor GetStartShadowOpacity() const;
+	
+	/** Does the user need a hint that they can scroll to the end of the list? */
+	FSlateColor GetEndShadowOpacity() const;
 
 protected:
 
@@ -573,6 +591,9 @@ protected:
 	/** How we should handle scrolling with the mouse wheel */
 	EConsumeMouseWheel ConsumeMouseWheel;
 
+	float GetSmoothDeltaTime(float InDeltaTime);
+	void UpdateSmoothDeltaTime(float InDeltaTime);
+
 private:
 	/** When true, a refresh should occur the next tick */
 	bool bItemsNeedRefresh = false;
@@ -582,6 +603,21 @@ private:
 
 	/** Whether or not the current scroll is inertial */
 	bool bIsInertialScroll = false;
+	
+	/** Construct the vertical shadow box when enabled*/
+	TSharedRef<SWidget> ConstructVerticalShadowBox(TSharedRef<SWidget> Content);
+	
+	/** Construct the horizontal shadow box when enabled */
+	TSharedRef<SWidget> ConstructHorizontalShadowBox(TSharedRef<SWidget> Content);
+
+	const float ShadowFadeDistance = 32.0f;
+
+	TArray<float> DeltaTimeQueue;
+	int32 DeltaTimeCircularIndex = 0;
+	TArray<float> SortedDeltaTimes;
+
+	// Initialized at -1.0f to detect if the variable has been set and is usable since DeltaTimes cannot be negative.
+	float SmoothDeltaTime = -1.0f;
 
 	union
 	{

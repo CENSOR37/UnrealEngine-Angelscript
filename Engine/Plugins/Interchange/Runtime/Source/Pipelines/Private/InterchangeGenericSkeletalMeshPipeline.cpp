@@ -12,6 +12,7 @@
 #include "InterchangePhysicsAssetFactoryNode.h"
 #include "InterchangePipelineLog.h"
 #include "InterchangePipelineMeshesUtilities.h"
+#include "InterchangeSceneComponentNodes.h"
 #include "InterchangeSceneNode.h"
 #include "InterchangeSkeletalMeshFactoryNode.h"
 #include "InterchangeSkeletalMeshLodDataNode.h"
@@ -68,31 +69,6 @@ namespace UE::Interchange::SkeletalMeshGenericPipeline
 				NodeUids.RemoveAt(NodeIndex);
 			}
 		}
-	}
-
-	void RenameSkeletalMeshLikeLegacyFbx(FString& DisplayLabel, const UInterchangeMeshNode* MeshNode, const TArray<const UInterchangeSourceData*>& SourceDatas, UInterchangePipelineBase* OuterMostPipeline)
-	{
-		if(!MeshNode || !SourceDatas.IsValidIndex(0))
-		{
-			return;
-		}
-		bool bRenameLikeLegacyFbx = false;
-		MeshNode->GetBooleanAttribute(TEXT("RenameLikeLegacyFbx"), bRenameLikeLegacyFbx);
-		if (!bRenameLikeLegacyFbx)
-		{
-			return;
-		}
-
-		FString BaseFilename = FPaths::GetBaseFilename(SourceDatas[0]->GetFilename());
-		FString MeshName;
-		if (UInterchangeGenericAssetsPipeline* GenericAssetPipeline = Cast<UInterchangeGenericAssetsPipeline>(OuterMostPipeline))
-		{
-			if (!GenericAssetPipeline->bUseSourceNameForAsset && !DisplayLabel.IsEmpty())
-			{
-				MeshName = TEXT("_") + DisplayLabel;
-			}
-		}
-		DisplayLabel = BaseFilename + MeshName;
 	}
 }
 
@@ -163,16 +139,16 @@ void UInterchangeGenericMeshPipeline::ExecutePreImportPipelineSkeletalMesh()
 					if (MeshInstance.LodGroupNode == nullptr
 						&& MeshInstance.SceneNodePerLodIndex.Num() == 1
 						&& MeshInstance.SceneNodePerLodIndex.Contains(LodIndexZero)
-						&& MeshInstance.SceneNodePerLodIndex[LodIndexZero].SceneNodes.Num() == 1)
+						&& MeshInstance.SceneNodePerLodIndex[LodIndexZero].BaseNodes.Num() == 1)
 					{
-						const UInterchangeSceneNode* SceneNode = MeshInstance.SceneNodePerLodIndex[LodIndexZero].SceneNodes[0];
+						const UInterchangeBaseNode* BaseNode = MeshInstance.SceneNodePerLodIndex[LodIndexZero].BaseNodes[0];
 						//This mesh must be added to all existing LODs over 0
 						for (TPair<int32, TArray<FString>>& MeshUidsPerLodIndexPair : MeshUidsPerLodIndex)
 						{
 							if (MeshUidsPerLodIndexPair.Key > LodIndexZero)
 							{
 								TArray<FString>& TranslatedNodes = MeshUidsPerLodIndexPair.Value;
-								TranslatedNodes.AddUnique(SceneNode->GetUniqueID());
+								TranslatedNodes.AddUnique(BaseNode->GetUniqueID());
 							}
 						}
 					}
@@ -187,6 +163,7 @@ void UInterchangeGenericMeshPipeline::ExecutePreImportPipelineSkeletalMesh()
 					SetSkeletalMeshDependencies(SkeletonRootUid, SkeletalMeshFactoryNode);
 					SkeletonFactoryNodes.Add(SkeletonFactoryNode);
 					SkeletalMeshFactoryNodes.Add(SkeletalMeshFactoryNode);
+					UpdateAssemblyPartDependencyTable(SkeletalMeshFactoryNode, MeshUidsPerLodIndex);
 					bFoundInstances = true;
 				}
 			}
@@ -232,9 +209,9 @@ void UInterchangeGenericMeshPipeline::ExecutePreImportPipelineSkeletalMesh()
 								const int32 LodIndex = LodIndexAndSceneNodeContainer.Key;
 								const FInterchangeLodSceneNodeContainer& SceneNodeContainer = LodIndexAndSceneNodeContainer.Value;
 								TArray<FString>& TranslatedNodes = MeshUidsPerLodIndex.FindOrAdd(LodIndex);
-								for (const UInterchangeSceneNode* SceneNode : SceneNodeContainer.SceneNodes)
+								for (const UInterchangeBaseNode* BaseNode : SceneNodeContainer.BaseNodes)
 								{
-									TranslatedNodes.Add(SceneNode->GetUniqueID());
+									TranslatedNodes.Add(BaseNode->GetUniqueID());
 								}
 							}
 						}
@@ -256,9 +233,9 @@ void UInterchangeGenericMeshPipeline::ExecutePreImportPipelineSkeletalMesh()
 #endif
 		};
 
-
-		PipelineMeshesUtilities->GetCombinedSkinnedMeshInstances(MeshUidsPerSkeletonRootUid);
-		bool bUseMeshInstance = true;
+		const bool bUseSingleBoneForConvertedMeshes = CommonMeshesProperties->ForceAllMeshAsType == EInterchangeForceMeshType::IFMT_SkeletalMesh && CommonMeshesProperties->bSingleBoneSkeleton;
+		PipelineMeshesUtilities->GetCombinedSkinnedMeshInstances(MeshUidsPerSkeletonRootUid, bUseSingleBoneForConvertedMeshes);
+		constexpr bool bUseMeshInstance = true;
 		CreatePerSkeletonRootUidCombinedSkinnedMesh(bUseMeshInstance);
 	}
 	else
@@ -310,9 +287,9 @@ void UInterchangeGenericMeshPipeline::ExecutePreImportPipelineSkeletalMesh()
 							const int32 LodIndex = LodIndexAndSceneNodeContainer.Key;
 							const FInterchangeLodSceneNodeContainer& SceneNodeContainer = LodIndexAndSceneNodeContainer.Value;
 							TArray<FString>& TranslatedNodes = MeshUidsPerLodIndex.FindOrAdd(LodIndex);
-							for (const UInterchangeSceneNode* SceneNode : SceneNodeContainer.SceneNodes)
+							for (const UInterchangeBaseNode* BaseNode : SceneNodeContainer.BaseNodes)
 							{
-								TranslatedNodes.Add(SceneNode->GetUniqueID());
+								TranslatedNodes.Add(BaseNode->GetUniqueID());
 							}
 						}
 					}
@@ -336,6 +313,8 @@ void UInterchangeGenericMeshPipeline::ExecutePreImportPipelineSkeletalMesh()
 		bool bUseMeshInstance = true;
 		CreatePerSkeletonRootUidSkinnedMesh(bUseMeshInstance);
 	}
+
+	CreateAssemblyPartDependencies();
 }
 
 UInterchangeSkeletalMeshFactoryNode* UInterchangeGenericMeshPipeline::CreateSkeletalMeshFactoryNode(const FString& RootJointUid, const TMap<int32, TArray<FString>>& MeshUidsPerLodIndex)
@@ -360,45 +339,95 @@ UInterchangeSkeletalMeshFactoryNode* UInterchangeGenericMeshPipeline::CreateSkel
 	{
 		return nullptr;
 	}
-	
-	auto GetFirstNodeInfo = [this, &MeshUidsPerLodIndex](const int32 Index, FString& OutFirstMeshNodeUid, int32& OutSceneNodeCount)->const UInterchangeBaseNode*
+
+	auto HasNaniteAssemblyDependencies = [this, &MeshUidsPerLodIndex](const int32 LodIndex)
 	{
-		OutSceneNodeCount = 0;
-		if (!ensure(Index >= 0 && MeshUidsPerLodIndex.Num() > Index))
+		if (!PipelineMeshesUtilities || !PipelineMeshesUtilities->HasAssemblyMeshDependencies())
 		{
-			//Log an error
-			return nullptr;
+			return false;
 		}
-		for (const TPair<int32, TArray<FString>>& LodIndexAndMeshUids : MeshUidsPerLodIndex)
+
+		const TArray<FString>* MeshUids = MeshUidsPerLodIndex.Find(LodIndex);
+		if (ensure(MeshUids))
 		{
-			if (Index == LodIndexAndMeshUids.Key)
+			for (const FString& MeshUid : *MeshUids)
 			{
-				const TArray<FString>& MeshUids = LodIndexAndMeshUids.Value;
-				if (MeshUids.Num() > 0)
+				if (const UInterchangeMeshNode* MeshNode = Cast<const UInterchangeMeshNode>(BaseNodeContainer->GetNode(MeshUid)))
 				{
-					const FString& MeshUid = MeshUids[0];
-					const UInterchangeMeshNode* MeshNode = Cast<const UInterchangeMeshNode>(BaseNodeContainer->GetNode(MeshUid));
-					if (MeshNode)
+					if (MeshNode->GetAssemblyPartDependenciesCount() > 0)
 					{
-						OutFirstMeshNodeUid = MeshUid;
-						return MeshNode;
+						return true;
 					}
-					const UInterchangeSceneNode* SceneNode = Cast<const UInterchangeSceneNode>(BaseNodeContainer->GetNode(MeshUid));
-					if (SceneNode)
+				}
+
+				if (const UInterchangeSceneNode* SceneNode = Cast<const UInterchangeSceneNode>(BaseNodeContainer->GetNode(MeshUid)))
+				{
+					FString MeshNodeUid;
+					if (SceneNode->GetCustomAssetInstanceUid(MeshNodeUid))
 					{
-						FString MeshNodeUid;
-						if (SceneNode->GetCustomAssetInstanceUid(MeshNodeUid))
+						if (const UInterchangeMeshNode* MeshNode = Cast<UInterchangeMeshNode>(BaseNodeContainer->GetNode(MeshNodeUid)))
 						{
-							OutSceneNodeCount = MeshUids.Num();
-							OutFirstMeshNodeUid = MeshNodeUid;
-							return SceneNode;
+							if (MeshNode->GetAssemblyPartDependenciesCount() > 0)
+							{
+								return true;
+							}
 						}
 					}
 				}
-				//We found the lod but there is no valid Mesh node to return the Uid
-				break;
 			}
 		}
+
+		return false;
+	};
+	
+	auto GetFirstNodeInfo = [this, &MeshUidsPerLodIndex](const int32 LodIndex, FString& OutFirstMeshNodeUid, int32& OutSceneNodeCount)->const UInterchangeBaseNode*
+	{
+		OutSceneNodeCount = 0;
+		const TArray<FString>* MeshUids = MeshUidsPerLodIndex.Find(LodIndex);
+		if (ensure(MeshUids))
+		{
+			FString FirstNodeUid = MeshUids->Num() > 0 ? (*MeshUids)[0] : FString();
+			for (int32 Index = 1; Index < MeshUids->Num(); ++Index)
+			{
+				if ((*MeshUids)[Index] < FirstNodeUid)
+				{
+					FirstNodeUid = (*MeshUids)[Index];
+				}
+			}
+
+			if (!FirstNodeUid.IsEmpty())
+			{
+				if (const UInterchangeMeshNode* MeshNode = Cast<const UInterchangeMeshNode>(BaseNodeContainer->GetNode(FirstNodeUid)))
+				{
+					OutFirstMeshNodeUid = FirstNodeUid;
+					return MeshNode;
+				}
+
+				if (const UInterchangeSceneNode* SceneNode = Cast<const UInterchangeSceneNode>(BaseNodeContainer->GetNode(FirstNodeUid)))
+				{
+					FString MeshNodeUid;
+					if (SceneNode->GetCustomAssetInstanceUid(MeshNodeUid))
+					{
+						OutSceneNodeCount = MeshUids->Num();
+						OutFirstMeshNodeUid = MeshNodeUid;
+						return SceneNode;
+					}
+				}
+				if (const UInterchangeInstancedStaticMeshComponentNode* ISMComponentNode = Cast<const UInterchangeInstancedStaticMeshComponentNode>(BaseNodeContainer->GetNode(FirstNodeUid)))
+				{
+					FString AssetInstanceUid;
+					if (ISMComponentNode->GetCustomInstancedAssetUid(AssetInstanceUid))
+					{
+						OutSceneNodeCount = MeshUids->Num();
+						OutFirstMeshNodeUid = AssetInstanceUid;
+
+						return ISMComponentNode;
+					}
+				}
+			}
+		}
+
+		//Log an error
 		return nullptr;
 	};
 
@@ -424,8 +453,6 @@ UInterchangeSkeletalMeshFactoryNode* UInterchangeGenericMeshPipeline::CreateSkel
 		//Use the first scene node uid this skeletalmesh reference, add backslash since this uid is not asset typed (\\Mesh\\) like FirstMeshNodeUid
 		SkeletalMeshUid_MeshNamePart = TEXT("\\") + FirstSceneNode->GetUniqueID();
 	}
-
-	UE::Interchange::SkeletalMeshGenericPipeline::RenameSkeletalMeshLikeLegacyFbx(DisplayLabel, FirstMeshNode, SourceDatas, GetMostPipelineOuter());
 
 	const FString SkeletalMeshUid = UInterchangeFactoryBaseNode::BuildFactoryNodeUid(SkeletalMeshUid_MeshNamePart + SkeletonUid);
 	UInterchangeSkeletalMeshFactoryNode* SkeletalMeshFactoryNode = NewObject<UInterchangeSkeletalMeshFactoryNode>(BaseNodeContainer, NAME_None);
@@ -526,9 +553,18 @@ UInterchangeSkeletalMeshFactoryNode* UInterchangeGenericMeshPipeline::CreateSkel
 		SkeletalMeshFactoryNode->SetEnabled(false);
 	}
 
+	// When Nanite is enabled, recomputed tangents are unused. Nanite generates its own tangents
+	// unless explicit tangent data is provided, so we can safely skip recomputation here.
+	bool bRecomputeTangents = CommonMeshesProperties->bRecomputeTangents;
+	if (bRecomputeTangents && HasNaniteAssemblyDependencies(BaseLodIndex))
+	{
+		UE_LOG(LogInterchangePipeline, Log, TEXT("UInterchangeGenericMeshPipeline: Disabling unnecessary tangent recomputation on Nanite skeletalmesh %s"), *DisplayLabel);
+		bRecomputeTangents = false;
+	}
+
 	//Common meshes build options
 	SkeletalMeshFactoryNode->SetCustomRecomputeNormals(CommonMeshesProperties->bRecomputeNormals);
-	SkeletalMeshFactoryNode->SetCustomRecomputeTangents(CommonMeshesProperties->bRecomputeTangents);
+	SkeletalMeshFactoryNode->SetCustomRecomputeTangents(bRecomputeTangents);
 	SkeletalMeshFactoryNode->SetCustomUseMikkTSpace(CommonMeshesProperties->bUseMikkTSpace);
 	SkeletalMeshFactoryNode->SetCustomComputeWeightedNormals(CommonMeshesProperties->bComputeWeightedNormals);
 	SkeletalMeshFactoryNode->SetCustomUseHighPrecisionTangentBasis(CommonMeshesProperties->bUseHighPrecisionTangentBasis);
@@ -590,7 +626,12 @@ void UInterchangeGenericMeshPipeline::AddLodDataToSkeletalMesh(const UInterchang
 		TArray<FString> NodeUids = NodeUidsPerLodIndex.Contains(LodIndex) ? NodeUidsPerLodIndex.FindChecked(LodIndex) : EmptyLodData;
 		if (!CommonSkeletalMeshesAndAnimationsProperties->bImportMeshesInBoneHierarchy)
 		{
-			UE::Interchange::SkeletalMeshGenericPipeline::RemoveNestedMeshNodes(BaseNodeContainer, SkeletonFactoryNode, NodeUids);
+			//Unless ForceAllMeshAsType is set to SkeletalMesh (UE-317102)
+			//In this case we need to keep nested static meshes since they might be the only meshes used to generate this skeletal mesh.
+			if (CommonMeshesProperties->ForceAllMeshAsType != EInterchangeForceMeshType::IFMT_SkeletalMesh)
+			{
+				UE::Interchange::SkeletalMeshGenericPipeline::RemoveNestedMeshNodes(BaseNodeContainer, SkeletonFactoryNode, NodeUids);
+			}
 		}
 
 		//Create a lod data node with all the meshes for this LOD
@@ -610,8 +651,10 @@ void UInterchangeGenericMeshPipeline::AddLodDataToSkeletalMesh(const UInterchang
 		constexpr bool bAddSourceNodeName = true;
 		for (const FString& NodeUid : NodeUids)
 		{
+			const UInterchangeBaseNode* BaseNode = BaseNodeContainer->GetNode(NodeUid);
+
 			TMap<FString, FString> SlotMaterialDependencies;
-			if (const UInterchangeSceneNode* SceneNode = Cast<UInterchangeSceneNode>(BaseNodeContainer->GetNode(NodeUid)))
+			if (const UInterchangeSceneNode* SceneNode = Cast<UInterchangeSceneNode>(BaseNode))
 			{
 				FString MeshDependency;
 				SceneNode->GetCustomAssetInstanceUid(MeshDependency);
@@ -621,7 +664,7 @@ void UInterchangeGenericMeshPipeline::AddLodDataToSkeletalMesh(const UInterchang
 					UInterchangeUserDefinedAttributesAPI::DuplicateAllUserDefinedAttribute(MeshDependencyNode, SkeletalMeshFactoryNode, bAddSourceNodeName);
 					SkeletalMeshFactoryNode->AddTargetNodeUid(MeshDependency);
 					MeshDependencyNode->AddTargetNodeUid(SkeletalMeshFactoryNode->GetUniqueID());
-					
+
 					MeshDependencyNode->GetSlotMaterialDependencies(SlotMaterialDependencies);
 				}
 				else
@@ -630,13 +673,26 @@ void UInterchangeGenericMeshPipeline::AddLodDataToSkeletalMesh(const UInterchang
 				}
 				UInterchangeUserDefinedAttributesAPI::DuplicateAllUserDefinedAttribute(SceneNode, SkeletalMeshFactoryNode, bAddSourceNodeName);
 			}
-			else if (const UInterchangeMeshNode* MeshNode = Cast<UInterchangeMeshNode>(BaseNodeContainer->GetNode(NodeUid)))
+			else if (const UInterchangeMeshNode* MeshNode = Cast<UInterchangeMeshNode>(BaseNode))
 			{
 				UInterchangeUserDefinedAttributesAPI::DuplicateAllUserDefinedAttribute(MeshNode, SkeletalMeshFactoryNode, bAddSourceNodeName);
 				SkeletalMeshFactoryNode->AddTargetNodeUid(NodeUid);
 				MeshNode->AddTargetNodeUid(SkeletalMeshFactoryNode->GetUniqueID());
 
 				MeshNode->GetSlotMaterialDependencies(SlotMaterialDependencies);
+			}
+			else if (const UInterchangeInstancedStaticMeshComponentNode* ISMComponentNode = Cast<UInterchangeInstancedStaticMeshComponentNode>(BaseNode))
+			{
+				FString MeshDependency;
+				ISMComponentNode->GetCustomInstancedAssetUid(MeshDependency);
+				if (const UInterchangeMeshNode* MeshDependencyNode = Cast<UInterchangeMeshNode>(BaseNodeContainer->GetNode(MeshDependency)))
+				{
+					UInterchangeUserDefinedAttributesAPI::DuplicateAllUserDefinedAttribute(MeshDependencyNode, SkeletalMeshFactoryNode, bAddSourceNodeName);
+					SkeletalMeshFactoryNode->AddTargetNodeUid(MeshDependency);
+					MeshDependencyNode->AddTargetNodeUid(SkeletalMeshFactoryNode->GetUniqueID());
+
+					MeshDependencyNode->GetSlotMaterialDependencies(SlotMaterialDependencies);
+				}
 			}
 
 			UE::Interchange::MeshesUtilities::ApplySlotMaterialDependencies(*SkeletalMeshFactoryNode, SlotMaterialDependencies, *BaseNodeContainer, &ExistingLodSlotMaterialDependencies);

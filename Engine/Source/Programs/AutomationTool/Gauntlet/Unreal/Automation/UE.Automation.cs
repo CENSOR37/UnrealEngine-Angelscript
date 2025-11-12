@@ -369,6 +369,11 @@ namespace UE
 				AppConfig.CommandLine += string.Format(" -LogCmds=\"{0}\"", LogCmdsString);
 			}
 
+			if (!string.IsNullOrEmpty(TagFilter))
+			{
+				AppConfig.CommandLine += string.Format(" -ExecCmds=\"Automation SetTagFilter {0}\"", TagFilter);
+			}
+
 		}
 	}
 
@@ -458,7 +463,7 @@ namespace UE
 
 		private DateTime LastAutomationEntryTime = DateTime.MinValue;
 
-		private float IdleTimeoutSec = 30 * 60;
+		protected float IdleTimeoutSec = 30 * 60;
 
 		/// Maximum of events display per test
 		protected virtual int MaxEventsDisplayPerTest { get; set; } = 10;
@@ -500,13 +505,18 @@ namespace UE
 			get
 			{
 				string BaseSuite = base.Suite;
-				var Config = GetCachedConfiguration();
-				if (Config is AutomationTestConfig)
+				if (GetCachedConfiguration() is AutomationTestConfig AutomationConfig)
 				{
-					var AutomationConfig = Config as AutomationTestConfig;
-					if (!string.IsNullOrEmpty(AutomationConfig.RunTest) && AutomationConfig.RunTest.ToLower().StartsWith("group:"))
+					if (!string.IsNullOrEmpty(AutomationConfig.RunTest))
 					{
-						BaseSuite  = AutomationConfig.RunTest.Substring(6);
+						// try to get a usefull identification token
+						int StartPos = AutomationConfig.RunTest.ToLower().StartsWith("group:") ? 6 : AutomationConfig.RunTest.LastIndexOf('.') + 1;
+						BaseSuite = AutomationConfig.RunTest.Substring(StartPos);
+						if (string.IsNullOrEmpty(BaseSuite))
+						{
+							// get the token before if the first one is empty
+							BaseSuite = AutomationConfig.RunTest.Substring(0, StartPos - 1).Substring(AutomationConfig.RunTest.LastIndexOf('.', StartPos - 2) + 1);
+						}
 					}
 				}
 
@@ -866,7 +876,7 @@ namespace UE
 								if (TempReport.AttachArtifact(Artifact.LogPath, LogName) && Artifact.SessionRole.RoleType == MainRole.Type)
 								{
 									// Reference last run instance log
-									JsonTestPassResults.Devices.Last().AppInstanceLog = Gauntlet.FileUtils.ConvertPathToUri(Path.GetRelativePath(Globals.UnrealRootDir, Path.Combine(HordeArtifactPath, LogName)));
+									JsonTestPassResults.Devices.Last().AppInstanceLog = Gauntlet.FileUtils.ConvertPathToUnix(Path.GetRelativePath(Globals.UnrealRootDir, Path.Combine(HordeArtifactPath, LogName)));
 								}
 							}
 							JsonTestPassResults.WriteToJson();
@@ -971,6 +981,31 @@ namespace UE
 			}
 
 			return UnrealResult;
+		}
+
+		public override IEnumerable<UnrealRoleArtifacts> SaveRoleArtifacts(string OutputPath)
+		{
+			// Clean Automation/Tmp and Screenshots folders before copy to avoid duplication of screenshot comparison files
+			foreach (UnrealSessionInstance.RoleInstance RoleInstance in TestInstance.RunningRoles)
+			{
+				DirectoryInfo SrcDirectory = new DirectoryInfo(RoleInstance.AppInstance.ArtifactPath);
+				if (SrcDirectory.Exists)
+				{
+					foreach (DirectoryInfo Dir in SrcDirectory.GetDirectories())
+					{
+						if (Dir.Name.Equals("Screenshots", StringComparison.OrdinalIgnoreCase))
+						{
+							try { Dir.Delete(true); } catch { Log.Verbose("Could not delete directory: {Dir}", Dir.FullName); }
+						}
+						else if (Dir.Name.Equals("Automation", StringComparison.OrdinalIgnoreCase))
+						{
+							Dir.GetDirectories("Tmp", SearchOption.TopDirectoryOnly).ToList().ForEach(T => { try { T.Delete(true); } catch { Log.Verbose("Could not delete directory: {Dir}", T.FullName); } });
+						}
+					}
+				}
+			}
+
+			return base.SaveRoleArtifacts(OutputPath);
 		}
 
 		/// <summary>

@@ -31,6 +31,7 @@
 #include "ISourceControlModule.h"
 #include "Algo/Sort.h"
 #include "Cooker/CookDependency.h"
+#include "Cooker/CookDependencyContext.h"
 #include "UObject/ICookInfo.h"
 #include "Editor.h"
 #include "PropertyHandle.h"
@@ -41,6 +42,7 @@ FSimpleMulticastDelegate UGameplayTagsManager::OnEditorRefreshGameplayTagTree;
 #include "HAL/RunnableThread.h"
 #include "Containers/Queue.h"
 #include "Templates/Function.h"
+#include "Templates/Greater.h"
 #include "UObject/StrongObjectPtr.h"
 #include "Async/Async.h"
 
@@ -312,11 +314,7 @@ void UGameplayTagsManager::LoadGameplayTagTables(bool bAllowAsyncLoad)
 		// will not be initialized correctly.
 		if (TagTable)
 		{
-			FLinkerLoad* TagLinker = TagTable->GetLinker();
-			if (TagLinker)
-			{
-				TagTable->GetLinker()->Preload(TagTable);
-			}
+			TagTable->ConditionalPreload();
 		}
 		GameplayTagTables.Add(TagTable);
 	}
@@ -478,6 +476,8 @@ void UGameplayTagsManager::AddTagsFromAdditionalLooseIniFiles(const TArray<FStri
 		{
 			continue;
 		}
+
+		UE::TScopeLock Lock(GameplayTagMapCritical);
 
 		FGameplayTagSource* FoundSource = FindOrAddTagSource(TagSource, EGameplayTagSourceType::TagList);
 
@@ -917,37 +917,45 @@ void UGameplayTagsManager::SingleGameplayTagLoaded(FGameplayTag& Tag, FProperty*
 void UGameplayTagsManager::RedirectTagsForContainer(FGameplayTagContainer& Container, FProperty* SerializingProperty) const
 {
 	TArray<FName> NamesToRemove;
-	TArray<const FGameplayTag*> TagsToAdd;
+	TArray<FGameplayTag> TagsToAdd;
 
 	// First populate the NamesToRemove and TagsToAdd sets by finding tags in the container that have redirects
-	for (auto TagIt = Container.CreateConstIterator(); TagIt; ++TagIt)
 	{
-		const FName TagName = TagIt->GetTagName();
-		const FGameplayTag* NewTag = FGameplayTagRedirectors::Get().RedirectTag(TagName);
-		if (NewTag)
+		// Lock the tag map to safely iterate over gameplay tags using non-thread-safe functions
+		UE::TScopeLock Lock(GameplayTagMapCritical);
+
+		for (auto TagIt = Container.CreateConstIterator(); TagIt; ++TagIt)
 		{
-			NamesToRemove.Add(TagName);
-			if (NewTag->IsValid())
+			const FName TagName = TagIt->GetTagName();
+
+			FGameplayTag NewTag;
+			if (FGameplayTagRedirectors::Get().RedirectTag(TagName, NewTag))
 			{
-				TagsToAdd.Add(NewTag);
-			}
-		}
-#if WITH_EDITOR
-		else if (SerializingProperty)
-		{
-			// Warn about invalid tags at load time in editor builds, too late to fix it in cooked builds
-			FGameplayTag OldTag = RequestGameplayTag(TagName, false);
-			if (!OldTag.IsValid())
-			{
-				if (ShouldWarnOnInvalidTags())
+				NamesToRemove.Add(TagName);
+				if (NewTag.IsValid())
 				{
-					FUObjectSerializeContext* LoadContext = FUObjectThreadContext::Get().GetSerializeContext();
-					UObject* LoadingObject = LoadContext ? LoadContext->SerializedObject : nullptr;
-					UE_ASSET_LOG(LogGameplayTags, Warning, *GetPathNameSafe(LoadingObject), TEXT("Invalid GameplayTag %s found in property %s."), *TagName.ToString(), *GetPathNameSafe(SerializingProperty));
+					TagsToAdd.Add(MoveTemp(NewTag));
 				}
 			}
+		#if WITH_EDITOR
+			else if (SerializingProperty)
+			{
+				// Warn about invalid tags at load time in editor builds, too late to fix it in cooked builds
+				FGameplayTag OldTag = RequestGameplayTag(TagName, false);
+				if (!OldTag.IsValid())
+				{
+					if (ShouldWarnOnInvalidTags())
+					{
+						FUObjectSerializeContext* LoadContext = FUObjectThreadContext::Get().GetSerializeContext();
+						UObject* LoadingObject = LoadContext ? LoadContext->SerializedObject : nullptr;
+						UPackage* LoadingPackage = LoadingObject ? LoadingObject->GetPackage() : nullptr;
+						UE_ASSET_LOG(LogGameplayTags, Warning, *GetPathNameSafe(LoadingObject), TEXT("Invalid GameplayTag %s found in property %s. Package: %s"), *TagName.ToString(), *GetPathNameSafe(SerializingProperty), *GetNameSafe(LoadingPackage));
+					}
+				}
+			}
+		#endif
 		}
-#endif
+		
 	}
 
 	// Remove all tags from the NamesToRemove set
@@ -957,20 +965,23 @@ void UGameplayTagsManager::RedirectTagsForContainer(FGameplayTagContainer& Conta
 	}
 
 	// Add all tags from the TagsToAdd set
-	for (const FGameplayTag* AddTag : TagsToAdd)
+	for (FGameplayTag& AddTag : TagsToAdd)
 	{
-		Container.AddTag(*AddTag);
+		Container.AddTag(MoveTemp(AddTag));
 	}
 }
 
 void UGameplayTagsManager::RedirectSingleGameplayTag(FGameplayTag& Tag, FProperty* SerializingProperty) const
 {
+	UE::TScopeLock Lock(GameplayTagMapCritical);
+
 	const FName TagName = Tag.GetTagName();
-	if (const FGameplayTag* NewTag = FGameplayTagRedirectors::Get().RedirectTag(TagName))
+	FGameplayTag NewTag;
+	if (FGameplayTagRedirectors::Get().RedirectTag(TagName, NewTag))
 	{
-		if (NewTag->IsValid())
+		if (NewTag.IsValid())
 		{
-			Tag = *NewTag;
+			Tag = NewTag;
 		}
 	}
 #if WITH_EDITOR
@@ -984,7 +995,8 @@ void UGameplayTagsManager::RedirectSingleGameplayTag(FGameplayTag& Tag, FPropert
 			{
 				FUObjectSerializeContext* LoadContext = FUObjectThreadContext::Get().GetSerializeContext();
 				UObject* LoadingObject = LoadContext ? LoadContext->SerializedObject : nullptr;
-				UE_ASSET_LOG(LogGameplayTags, Warning, *GetPathNameSafe(LoadingObject), TEXT("Invalid GameplayTag %s found in property %s."), *TagName.ToString(), *GetPathNameSafe(SerializingProperty));
+				UPackage* LoadingPackage = LoadingObject ? LoadingObject->GetPackage() : nullptr;
+				UE_ASSET_LOG(LogGameplayTags, Warning, *GetPathNameSafe(LoadingObject), TEXT("Invalid GameplayTag %s found in property %s. Package:%s"), *TagName.ToString(), *GetPathNameSafe(SerializingProperty), *GetNameSafe(LoadingPackage));
 			}			
 		}
 	}
@@ -999,10 +1011,12 @@ bool UGameplayTagsManager::ImportSingleGameplayTag(FGameplayTag& Tag, FName Impo
 		return true;
 	}
 
+	UE::TScopeLock Lock(GameplayTagMapCritical);
 	bool bRetVal = false;
-	if (const FGameplayTag* RedirectedTag = FGameplayTagRedirectors::Get().RedirectTag(ImportedTagName))
+	FGameplayTag RedirectedTag;
+	if (FGameplayTagRedirectors::Get().RedirectTag(ImportedTagName, RedirectedTag))
 	{
-		Tag = *RedirectedTag;
+		Tag = RedirectedTag;
 		bRetVal = true;
 	}
 	else if (ValidateTagCreation(ImportedTagName))
@@ -1020,16 +1034,17 @@ bool UGameplayTagsManager::ImportSingleGameplayTag(FGameplayTag& Tag, FName Impo
 			// These are more elaborate checks to ensure we're actually loading a UObject, and not pasting it, compiling it, or other possible paths into this function.
 			const FUObjectSerializeContext* LoadContext = FUObjectThreadContext::Get().GetSerializeContext();
 			const UObject* LoadingObject = LoadContext ? LoadContext->SerializedObject : nullptr;
+			UPackage* LoadingPackage = LoadingObject ? LoadingObject->GetPackage() : nullptr;
 			if (LoadingObject)
 			{
 				// We need to defer the check until after native gameplay tags are done loading (in case the tag has not yet been defined)
 				CallOrRegister_OnDoneAddingNativeTagsDelegate(FSimpleMulticastDelegate::FDelegate::CreateWeakLambda(this,
-					[this, ImportedTagName, AssetName = GetPathNameSafe(LoadingObject), FullObjectPath = LoadingObject->GetFullName()]()
+					[this, ImportedTagName, AssetName = GetPathNameSafe(LoadingObject), FullObjectPath = LoadingObject->GetFullName(), PackageNameString = GetNameSafe(LoadingPackage)]()
 					{
 						// Verify it again -- it could have been a late-loading native tag
 						if (!ValidateTagCreation(ImportedTagName))
 						{
-							UE_ASSET_LOG(LogGameplayTags, Warning, *AssetName, TEXT("Invalid GameplayTag %s found in object %s."), *ImportedTagName.ToString(), *FullObjectPath);
+							UE_ASSET_LOG(LogGameplayTags, Warning, *AssetName, TEXT("Invalid GameplayTag %s found in object %s. Package: %s"), *ImportedTagName.ToString(), *FullObjectPath, *PackageNameString);
 						}
 					}));
 			}
@@ -2172,12 +2187,13 @@ FGameplayTag UGameplayTagsManager::RequestGameplayTag(FName TagName, bool ErrorI
 
 	// Check if there are redirects for this tag. If so and the redirected tag is in the node map, return it.
 	// Redirects take priority, even if the tag itself may exist.
-	if (const FGameplayTag* RedirectedTag = FGameplayTagRedirectors::Get().RedirectTag(TagName))
+	FGameplayTag RedirectedTag;
+	if (FGameplayTagRedirectors::Get().RedirectTag(TagName, RedirectedTag))
 	{
 		// Check if the redirected tag exists in the node map
-		if (GameplayTagNodeMap.Contains(*RedirectedTag))
+		if (GameplayTagNodeMap.Contains(RedirectedTag))
 		{
-			return *RedirectedTag;
+			return RedirectedTag;
 		}
 
 		// The tag that was redirected to was not found. Error if that was requested.
@@ -2186,7 +2202,7 @@ FGameplayTag UGameplayTagsManager::RequestGameplayTag(FName TagName, bool ErrorI
 			static TSet<FName> MissingRedirectedTagNames;
 			if (!MissingRedirectedTagNames.Contains(TagName))
 			{
-				const FString RedirectedToName = RedirectedTag->GetTagName().ToString();
+				const FString RedirectedToName = RedirectedTag.GetTagName().ToString();
 				ensureAlwaysMsgf(false, TEXT("Requested Gameplay Tag %s was redirected to %s but %s was not found. Fix or remove the redirect from config."), *TagName.ToString(), *RedirectedToName, *RedirectedToName);
 				MissingRedirectedTagNames.Add(TagName);
 			}
@@ -2865,4 +2881,3 @@ void FGameplayTagNode::ResetNode()
 }
 
 #undef LOCTEXT_NAMESPACE
-

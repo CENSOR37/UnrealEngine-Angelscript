@@ -2,6 +2,8 @@
  
 #pragma once
 
+#include "Containers/ContainersFwd.h"
+#include "Containers/Map.h"
 #include "StructUtils/PropertyBag.h"
 #include "UObject/Object.h"
  
@@ -53,6 +55,8 @@ protected:
 public:
 	/** Initialization routine. Called after the parent container has setup data for this property */
 	virtual void Init() {}
+
+	virtual void InitPropertyBagPropertyDescription(FPropertyBagPropertyDesc& InOutPropertyDesc) {}
 
 	/**
 	 * @brief Called internally when entity Ids are renewed.
@@ -176,6 +180,10 @@ public:
 	/** Get Byte value from Virtual Property */
 	UFUNCTION(BlueprintCallable, Category = "Remote Control Behaviour")
 	bool GetValueByte(uint8& OutByte) const;
+
+	/** Get raw Enum value from Virtual Property */
+	UFUNCTION(BlueprintCallable, Category = "Remote Control Behaviour")
+	bool GetValueEnum(uint8& OutByte) const;
 
 	/** Get Int16 value from Virtual Property */
 	UFUNCTION()
@@ -344,6 +352,8 @@ public:
 
 	/** Updates the display index of the virtual property (transaction aware) */
 	void SetDisplayIndex(const int32 InDisplayIndex);
+
+	virtual void UpdateEntityUsage(const URemoteControlPreset* InPreset, TMap<FGuid, TSet<UObject*>>& InEntityToBehavior) const {}
 
 public:
 	/** Unique property name */

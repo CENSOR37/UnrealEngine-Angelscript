@@ -35,6 +35,8 @@ StructuredBuffer<FSkyLightVisibilityRays> SkyLightVisibilityRays;
 // bGBufferSampleOrigin - Indicates that the sample coordinate and world position were acquired from a g-buffer sample and that camera relative depth biasing should be used instead of just normal biased.
 // DeviceZ - The DeviceZ value from the g-buffer's depth buffer if bGBufferSampleOrigin is set to true, otherwise ignored.
 // bDecoupleSampleGeneration - Indicates weather or not to use decoupled sample generation for generating visibility rays, requires that the visibility ray buffer has been populated by the GenerateSkyLightVisibilityRaysCS pass.
+
+// UE_DEPRECATED 5.7 - Deprecated by Substrate
 void SkyLightEvaluate(
 	in const uint2 SampleCoord,
 	in const uint2 PixelCoord,
@@ -87,11 +89,10 @@ void SkyLightEvaluate(
 		}
 		else
 		{
-			RandomSequence RandSequence;
-			RandomSequence_Initialize(RandSequence, PixelCoord, SampleIndex, View.StateFrameIndex, SamplesPerPixel);
+			FRandomSequence RandSequence = RandomSequenceCreate(uint3(PixelCoord, View.StateFrameIndex), SampleIndex, SamplesPerPixel);
 
 			// Determine sky light or lambert ray
-			float2 RandSample = RandomSequence_GenerateSample2D(RandSequence);
+			float2 RandSample = RandSequence.Get2D();
 
 			// Generate a visibility ray for the current sample
 			float SkyLightPdf = 0;
@@ -174,9 +175,8 @@ void SkyLightEvaluate(
 		if (GBufferData.ShadingModelID != SHADINGMODELID_HAIR)
 		{
 			const float HairOcclusionThreshold = 1;
-			RandomSequence RandSequence;
 			uint LinearIndex = CalcLinearIndex(PixelCoord);
-			RandomSequence_Initialize(RandSequence, LinearIndex, View.StateFrameIndex);
+			FRandomSequence RandSequence = RandomSequenceCreate(LinearIndex, View.StateFrameIndex); // TODO: should include the SampleIndex here
 			MinimalPayload.HitT = TraverseHair(PixelCoord, RandSequence, Ray.Origin, Ray.Direction, MinimalPayload.HitT, VirtualVoxel.Raytracing_SkyOcclusionThreshold);
 		}
 		#endif
@@ -290,7 +290,7 @@ void SkyLightEvaluate(
 	}
 }
 
-
+// UE_DEPRECATED 5.7 - Deprecated by Substrate
 // special case of pixel coord == sample coord
 void SkyLightEvaluate(
 	in const uint2 SampleCoord,

@@ -19,6 +19,7 @@ namespace UnrealBuildTool.Rules
 			PrivateDependencyModuleNames.AddRange(
 			new string[]
 			{
+				"AnimationCore",
 				"HeadMountedDisplay",
 				"InputCore",
 				"LiveLinkAnimationCore", //Adding dependency to make sure this runtime module is pulled when packaging if LiveLink plugin is enabled. 
@@ -27,7 +28,8 @@ namespace UnrealBuildTool.Rules
 				"Projects",
 				"SlateCore",
 				"Slate",
-				"TimeManagement"
+				"TimeManagement",
+				"CinematicCamera" // Used for the broadcast component to populate camera data.
 			});
 
 			if (Target.bBuildEditor)

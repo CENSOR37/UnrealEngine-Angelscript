@@ -1605,9 +1605,7 @@ uint32 FOnlineSessionEOS::CreateEOSSession(int32 HostingPlayerNum, FNamedOnlineS
 
 	if (!IsRunningDedicatedServer() && IsNetDriverEOS(NAME_GameNetDriver))
 	{
-		// Because some platforms remap ports, we will use the ID of the name of the net driver to be our port instead
-		const FString NetDriverName = GetDefault<UNetDriverEOS>()->NetDriverName.ToString();
-		FInternetAddrEOS TempAddr(Options.LocalUserId, NetDriverName, GetTypeHash(NetDriverName));
+		FInternetAddrEOS TempAddr(Options.LocalUserId);
 		HostAddr = TempAddr.ToString(true);
 	}
 	else
@@ -2586,9 +2584,7 @@ uint32 FOnlineSessionEOS::FindEOSSession(int32 SearchingPlayerNum, const TShared
 		const FOnlineSessionSearchParam& SearchParam = It.Value();
 
 		// Game server keys are skipped
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-		if (Key == SEARCH_DEDICATED_ONLY || Key == SETTING_MAPNAME || Key == SEARCH_EMPTY_SERVERS_ONLY || Key == SEARCH_SECURE_SERVERS_ONLY || Key == SEARCH_PRESENCE || Key == SEARCH_LOBBIES)
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
+		if (Key == SEARCH_DEDICATED_ONLY || Key == SETTING_MAPNAME || Key == SEARCH_EMPTY_SERVERS_ONLY || Key == SEARCH_SECURE_SERVERS_ONLY || Key == SEARCH_LOBBIES)
 		{
 			continue;
 		}
@@ -2877,7 +2873,7 @@ bool FOnlineSessionEOS::JoinSession(int32 PlayerNum, FName SessionName, const FO
 				}
 				else
 				{
-					Return = JoinEOSSession(PlayerNum, Session, &DesiredSession.Session);
+					Return = JoinEOSSession(PlayerNum, Session);
 				}
 			}
 			else
@@ -2941,7 +2937,7 @@ struct FJoinSessionOptions :
 
 typedef TEOSCallback<EOS_Sessions_OnJoinSessionCallback, EOS_Sessions_JoinSessionCallbackInfo, FOnlineSessionEOS> FJoinSessionCallback;
 
-uint32 FOnlineSessionEOS::JoinEOSSession(int32 PlayerNum, FNamedOnlineSession* Session, const FOnlineSession* SearchSession)
+uint32 FOnlineSessionEOS::JoinEOSSession(int32 PlayerNum, FNamedOnlineSession* Session)
 {
 	if (!Session->SessionInfo.IsValid())
 	{
@@ -2960,10 +2956,6 @@ uint32 FOnlineSessionEOS::JoinEOSSession(int32 PlayerNum, FNamedOnlineSession* S
 		UE_LOG_ONLINE_SESSION(Error, TEXT("Session (%s) has invalid session id"), *Session->SessionName.ToString());
 		return ONLINE_FAIL;
 	}
-
-	// Copy the session info over
-	TSharedPtr<const FOnlineSessionInfoEOS> SearchSessionInfo = StaticCastSharedPtr<const FOnlineSessionInfoEOS>(SearchSession->SessionInfo);
-	EOSSessionInfo->HostAddr = SearchSessionInfo->HostAddr->Clone();
 
 	Session->SessionState = EOnlineSessionState::Pending;
 
@@ -2998,6 +2990,7 @@ uint32 FOnlineSessionEOS::JoinEOSSession(int32 PlayerNum, FNamedOnlineSession* S
 	FJoinSessionOptions Options(TCHAR_TO_UTF8(*Session->SessionName.ToString()));
 	Options.LocalUserId = ProductUserId;
 	Options.SessionHandle = EOSSessionInfo->SessionHandle->SessionDetailsHandle;
+	Options.bPresenceEnabled = Session->SessionSettings.bUsesPresence;
 	EOS_Sessions_JoinSession(EOSSubsystem->SessionsHandle, &Options, CallbackObj, CallbackObj->GetCallbackPtr());
 
 	return ONLINE_IO_PENDING;
@@ -3252,14 +3245,7 @@ static bool GetConnectStringFromSessionInfo(TSharedPtr<FOnlineSessionInfoEOS>& S
 		return false;
 	}
 
-	if (PortOverride != 0)
-	{
-		ConnectInfo = FString::Printf(TEXT("[%s]:%d"), *SessionInfo->HostAddr->ToString(false), PortOverride);
-	}
-	else
-	{
-		ConnectInfo = SessionInfo->HostAddr->ToString(true);
-	}
+	ConnectInfo = FString::Printf(TEXT("[%s]:%d"), *SessionInfo->HostAddr->ToString(false), PortOverride);
 
 	if (SocketNameOverride != NAME_None)
 	{
@@ -4164,7 +4150,7 @@ uint32 FOnlineSessionEOS::CreateLobbySession(int32 HostingPlayerNum, FNamedOnlin
 				TSharedPtr<FOnlineSessionInfoEOS> SessionInfo = MakeShared<FOnlineSessionInfoEOS>(FOnlineSessionInfoEOS::Create(FUniqueNetIdEOSLobby::Create(UTF8_TO_TCHAR(Data->LobbyId))));
 				
 				const FName NetDriverName = GetDefault<UNetDriverEOS>()->NetDriverName;
-				SessionInfo->HostAddr = MakeShared<FInternetAddrEOS>(LocalProductUserId, NetDriverName.ToString(), FURL::UrlConfig.DefaultPort);
+				SessionInfo->HostAddr = MakeShared<FInternetAddrEOS>(LocalProductUserId);
 
 				Session->SessionInfo = SessionInfo;
 
@@ -4699,9 +4685,7 @@ uint32 FOnlineSessionEOS::FindLobbySession(int32 SearchingPlayerNum, const TShar
 			const FOnlineSessionSearchParam& SearchParam = It.Value();
 
 			// Game server keys are skipped
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-			if (Key == SEARCH_DEDICATED_ONLY || Key == SETTING_MAPNAME || Key == SEARCH_EMPTY_SERVERS_ONLY || Key == SEARCH_SECURE_SERVERS_ONLY || Key == SEARCH_PRESENCE || Key == SEARCH_LOBBIES)
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
+			if (Key == SEARCH_DEDICATED_ONLY || Key == SETTING_MAPNAME || Key == SEARCH_EMPTY_SERVERS_ONLY || Key == SEARCH_SECURE_SERVERS_ONLY || Key == SEARCH_LOBBIES)
 			{
 				continue;
 			}
@@ -4846,7 +4830,7 @@ void FOnlineSessionEOS::AddLobbySearchResult(const TSharedRef<FLobbyDetailsEOS>&
 		TSharedPtr<FOnlineSessionInfoEOS> SessionInfo = MakeShared<FOnlineSessionInfoEOS>(FOnlineSessionInfoEOS::Create(FUniqueNetIdEOSLobby::Create(UTF8_TO_TCHAR(LobbyDetailsInfo->LobbyId)), LobbyDetails));
 
 		const FName NetDriverName = GetDefault<UNetDriverEOS>()->NetDriverName;
-		SessionInfo->HostAddr = MakeShared<FInternetAddrEOS>(LobbyDetailsInfo->LobbyOwnerUserId, NetDriverName.ToString(), FURL::UrlConfig.DefaultPort);
+		SessionInfo->HostAddr = MakeShared<FInternetAddrEOS>(LobbyDetailsInfo->LobbyOwnerUserId);
 
 		SearchResult.Session.SessionInfo = SessionInfo;
 
@@ -5158,7 +5142,7 @@ bool FOnlineSessionEOS::HandleSessionExec(UWorld* InWorld, const TCHAR* Cmd, FOu
 #if !UE_BUILD_SHIPPING
 	bool bWasHandled = true;
 
-	if (FParse::Command(&Cmd, TEXT("FindFriendSession"))) /* ONLINE (EOS if using EOSPlus) SESSION FindFriendSession LocalUserNum=0 FriendListName=default FriendIndex=0 */
+	if (FParse::Command(&Cmd, TEXT("FindFriendSession"))) /* ONLINE SESSION FindFriendSession LocalUserNum=0 FriendListName=default FriendIndex=0 */
 	{
 		int LocalUserNum = 0;
 		FParse::Value(Cmd, TEXT("LocalUserNum="), LocalUserNum);

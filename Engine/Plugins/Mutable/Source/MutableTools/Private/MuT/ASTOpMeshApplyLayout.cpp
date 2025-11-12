@@ -1,15 +1,15 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "MuT/ASTOpMeshApplyLayout.h"
-#include "MuT/ASTOpMeshAddTags.h"
 #include "MuT/ASTOpSwitch.h"
+#include "MuT/ASTOpMeshAddMetadata.h"
 
 #include "HAL/PlatformMath.h"
 #include "MuR/ModelPrivate.h"
 #include "MuR/RefCounted.h"
 #include "MuR/Types.h"
 
-namespace mu
+namespace UE::Mutable::Private
 {
 
 	ASTOpMeshApplyLayout::ASTOpMeshApplyLayout()
@@ -103,12 +103,12 @@ namespace mu
 
 		switch (MeshOpType)
 		{
-			case EOpType::ME_ADDTAGS:
+			case EOpType::ME_ADDMETADATA:
 			{
-				Ptr<ASTOpMeshAddTags> New = mu::Clone<ASTOpMeshAddTags>(MeshAt);
+				Ptr<ASTOpMeshAddMetadata> New = UE::Mutable::Private::Clone<ASTOpMeshAddMetadata>(MeshAt);
 				if (New->Source)
 				{
-					Ptr<ASTOpMeshApplyLayout> NewApplyPose = mu::Clone<ASTOpMeshApplyLayout>(this);
+					Ptr<ASTOpMeshApplyLayout> NewApplyPose = UE::Mutable::Private::Clone<ASTOpMeshApplyLayout>(this);
 					NewApplyPose->Mesh = New->Source.child();
 					New->Source = NewApplyPose;
 				}
@@ -122,11 +122,11 @@ namespace mu
 				if (bLayoutIsConstant)
 				{
 					// Move the apply down all the paths
-					Ptr<ASTOpSwitch> NewSwitch = mu::Clone<ASTOpSwitch>(MeshAt);
+					Ptr<ASTOpSwitch> NewSwitch = UE::Mutable::Private::Clone<ASTOpSwitch>(MeshAt);
 
 					if (NewSwitch->Default)
 					{
-						Ptr<ASTOpMeshApplyLayout> defOp = mu::Clone<ASTOpMeshApplyLayout>(this);
+						Ptr<ASTOpMeshApplyLayout> defOp = UE::Mutable::Private::Clone<ASTOpMeshApplyLayout>(this);
 						defOp->Mesh = NewSwitch->Default.child();
 						NewSwitch->Default = defOp;
 					}
@@ -136,7 +136,7 @@ namespace mu
 					{
 						if (NewSwitch->Cases[CaseIndex].Branch)
 						{
-							Ptr<ASTOpMeshApplyLayout> bOp = mu::Clone<ASTOpMeshApplyLayout>(this);
+							Ptr<ASTOpMeshApplyLayout> bOp = UE::Mutable::Private::Clone<ASTOpMeshApplyLayout>(this);
 							bOp->Mesh = NewSwitch->Cases[CaseIndex].Branch.child();
 							NewSwitch->Cases[CaseIndex].Branch = bOp;
 						}

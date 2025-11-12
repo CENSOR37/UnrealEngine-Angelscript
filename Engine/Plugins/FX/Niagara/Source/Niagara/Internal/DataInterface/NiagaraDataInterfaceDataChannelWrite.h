@@ -35,7 +35,7 @@ struct FNDIDataChannelWriteCompiledData : public FNDIDataChannelCompiledData
 	UPROPERTY()
 	FNiagaraDataSetCompiledData DataLayout;
 
-	bool Init(UNiagaraSystem* System, UNiagaraDataInterfaceDataChannelWrite* OwnerDI);
+	bool Init(const UNiagaraSystem* System, UNiagaraDataInterfaceDataChannelWrite* OwnerDI);
 };
 
 USTRUCT()
@@ -160,8 +160,17 @@ public:
 	UPROPERTY(EditAnywhere, Category = "Data Channel")
 	TObjectPtr<UNiagaraDataChannelAsset> Channel;
 
+	/** Access Context used when accessing NDC data. Controls which of the NDCs internal data it will return for this Interface to write into. */
+	UPROPERTY(EditAnywhere, Category = "Data Channel")
+	FNDCAccessContextInst AccessContext;
+
 	//UObject Interface
 	NIAGARA_API virtual void PostInitProperties() override;
+	NIAGARA_API virtual void PostLoad() override;
+
+#if WITH_EDITOR
+	NIAGARA_API virtual void PostEditChangeProperty(struct FPropertyChangedEvent& PropertyChangedEvent) override;
+#endif
 	//UObject Interface End
 
 	//UNiagaraDataInterface Interface
@@ -173,7 +182,7 @@ public:
 	NIAGARA_API virtual bool GetFunctionHLSL(const FNiagaraDataInterfaceHlslGenerationContext& HlslGenContext, FString& OutHLSL) override;
 	NIAGARA_API virtual void GetParameterDefinitionHLSL(const FNiagaraDataInterfaceHlslGenerationContext& HlslGenContext, FString& OutHLSL) override;
 
-	NIAGARA_API virtual void PostCompile()override;
+	NIAGARA_API virtual void PostCompile(const UNiagaraSystem& OwningSystem) override;
 #endif
 	NIAGARA_API virtual void BuildShaderParameters(FNiagaraShaderParametersBuilder& ShaderParametersBuilder) const override;
 	NIAGARA_API virtual void SetShaderParameters(const FNiagaraDataInterfaceSetShaderParametersContext& Context) const override;

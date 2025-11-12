@@ -17,10 +17,12 @@
 #include "MaterialCacheDefinitions.h"
 #include "RendererModule.h"
 #include "MaterialCache/MaterialCache.h"
+#include "MaterialCache/MaterialCacheAttribute.h"
 #include "MaterialCache/MaterialCacheMeshProcessor.h"
 #include "MaterialCache/MaterialCachePrimitiveData.h"
 #include "MaterialCache/MaterialCacheSceneExtension.h"
 #include "MaterialCache/MaterialCacheStackProvider.h"
+#include "MaterialCache/MaterialCacheVirtualTextureRenderProxy.h"
 #include "Materials/MaterialRenderProxy.h"
 
 static void MaterialCacheInvalidateRenderStates(IConsoleVariable*)
@@ -46,19 +48,27 @@ static FAutoConsoleVariableRef CVarMaterialCacheEnableVertexInvariant(
 	ECVF_RenderThreadSafe | ECVF_Scalability
 );
 
-bool GMaterialCacheComamndCaching = false;
+bool GMaterialCacheCommandCaching = false;
 static FAutoConsoleVariableRef CVarMaterialCacheCommandCaching(
 	TEXT("r.MaterialCache.CommandCaching"),
-	GMaterialCacheComamndCaching,
+	GMaterialCacheCommandCaching,
 	TEXT("Enable caching of mesh commands and layer shading commands"),
 	FConsoleVariableDelegate::CreateStatic(MaterialCacheInvalidateRenderStates),
 	ECVF_RenderThreadSafe | ECVF_Scalability
 );
 
+static_assert(MaterialCacheMaxRuntimeLayers == 8, "Max runtime layers out of sync with FMaterialCacheABufferParameters");
+
 BEGIN_SHADER_PARAMETER_STRUCT(FMaterialCacheABufferParameters, )
-	SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2DArray<float4>, RWABuffer0)
-	SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2DArray<float4>, RWABuffer1)
-	SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2DArray<float4>, RWABuffer2)
+	/** Array declarations not supported for this type, lay them out manually */
+	SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2DArray<float4>, RWABuffer_0)
+	SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2DArray<float4>, RWABuffer_1)
+	SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2DArray<float4>, RWABuffer_2)
+	SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2DArray<float4>, RWABuffer_3)
+	SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2DArray<float4>, RWABuffer_4)
+	SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2DArray<float4>, RWABuffer_5)
+	SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2DArray<float4>, RWABuffer_6)
+	SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2DArray<float4>, RWABuffer_7)
 END_SHADER_PARAMETER_STRUCT()
 
 BEGIN_GLOBAL_SHADER_PARAMETER_STRUCT(FMaterialCacheUniformParameters, RENDERER_API)
@@ -66,6 +76,8 @@ BEGIN_GLOBAL_SHADER_PARAMETER_STRUCT(FMaterialCacheUniformParameters, RENDERER_A
 	SHADER_PARAMETER_STRUCT(FSceneTextureUniformParameters, SceneTextures)
 	SHADER_PARAMETER_RDG_BUFFER_SRV(Buffer<uint4>, ShadingBinData)
 	SHADER_PARAMETER(uint32, SvPagePositionModMask)
+	SHADER_PARAMETER(FUintVector4, TileParams)
+	SHADER_PARAMETER(FUintVector4, TileOrderingParams)
 END_GLOBAL_SHADER_PARAMETER_STRUCT()
 
 BEGIN_SHADER_PARAMETER_STRUCT(FMaterialCacheRastShadeParameters, )
@@ -129,9 +141,16 @@ struct FMaterialCacheGenericCSPrimitiveBatch
 {
 	const FPrimitiveSceneProxy* Proxy = nullptr;
 
+	TArray<uint32, SceneRenderingAllocator> Pages;
+
+	/** Start into indirection table for pages */
 	uint32_t PageIndirectionOffset = 0;
 
-	TArray<uint32, SceneRenderingAllocator> Pages;
+	/** Optional, shading bin for Nanite */
+	uint32 ShadingBin = UINT32_MAX;
+
+	/** The coordinate used for unwrapping */
+	uint32 UVCoordinateIndex = UINT32_MAX;
 
 	FMaterialCacheLayerShadingCSCommand* ShadingCommand = nullptr;
 };
@@ -154,7 +173,11 @@ struct FMaterialCacheGenericCSBatch
 
 struct FMaterialCacheStaticMeshCommand
 {
-	uint32 PageIndex;
+	/** Actual page index, not indirection table */
+	uint32 PageIndex = UINT32_MAX;
+
+	/** The coordinate used for unwrapping */
+	uint32 UVCoordinateIndex = UINT32_MAX;
 	
 	FVector4f UnwrapMinAndInvSize;
 };
@@ -222,43 +245,20 @@ struct FMaterialCacheABuffer
 
 	TArray<FMaterialCachePageEntry> Pages;
 
-	TArray<FRDGTextureRef, TInlineAllocator<3u>> ABufferTextures;
+	TArray<FRDGTextureRef, TInlineAllocator<MaterialCacheMaxRuntimeLayers>> ABufferTextures;
 };
 
 struct FMaterialCacheRenderData
 {
+	FMaterialCachePendingTagBucket* Bucket = nullptr;
+	
 	FMaterialCachePageCollection PageCollections[static_cast<uint32>(EMaterialCacheRenderPath::Count)];
-
+	
 	FMaterialCacheABuffer ABuffer;
 
 	FMaterialCacheNaniteRenderData Nanite;
 
 	TArray<FMaterialCacheLayerRenderData, SceneRenderingAllocator> Layers;
-};
-
-static constexpr uint32 ABufferPageIndexNotProduced = UINT32_MAX;
-
-struct FMaterialCachePendingPageEntry
-{
-	FMaterialCachePageEntry Page;
-
-	uint32 ABufferPageIndex = ABufferPageIndexNotProduced;
-};
-
-struct FMaterialCacheBlackboardPendingEntry
-{
-	FMaterialCacheSetup Setup;
-
-	TArray<FMaterialCachePendingPageEntry, SceneRenderingAllocator> Pages;
-};
-
-struct FMaterialCacheBlackboardData
-{
-	/** Aggregated data */
-	TArray<FMaterialCacheBlackboardPendingEntry, SceneRenderingAllocator> PendingEntries;
-
-	/** Batched render data */
-	FMaterialCacheRenderData RenderData;
 };
 
 struct FMaterialCacheHardwareContext
@@ -277,14 +277,45 @@ struct FMaterialCacheVertexInvariantContext
 	FMaterialCacheUniformParameters* PassUniformParameters = nullptr;
 };
 
-RDG_REGISTER_BLACKBOARD_STRUCT(FMaterialCacheBlackboardData);
-
-static EMaterialCacheRenderPath GetMaterialCacheRenderPath(FSceneRenderer* Renderer, const FPrimitiveSceneProxy* Proxy, const FMaterialCacheStackEntry& StackEntry)
+static FMaterialCacheVirtualTextureRenderProxy* GetMaterialCacheRenderProxy(const FPrimitiveSceneProxy* Proxy, const FGuid& Tag)
 {
-	// If the material doesn't make use of non-uv derived expressions, push it through the vertex invariant path
-	if (FMaterialResource* Resource = StackEntry.Material->GetMaterialInterface()->GetMaterialResource(Renderer->FeatureLevel))
+	// Find the first render proxy that represents the tag
+	for (FMaterialCacheVirtualTextureRenderProxy* RenderProxy : Proxy->MaterialCacheRenderProxies)
 	{
-		if (GMaterialCacheVertexInvariantEnable && !Resource->GetCachedExpressionData().bMaterialCacheHasNonUVDerivedExpression)
+		if (RenderProxy->TagGuid == Tag)
+		{
+			return RenderProxy;
+		}
+	}
+
+	// Shouldn't happen, any primitive that's been pushed through for rendering must have a valid proxy for a given tag
+	return nullptr;
+}
+
+static EMaterialCacheRenderPath GetMaterialCacheRenderPath(FSceneRendererBase* Renderer, const FPrimitiveSceneProxy* Proxy, const FMaterialCacheVirtualTextureRenderProxy* CacheProxy, const FGuid& TagGuid, const FMaterialCacheStackEntry& StackEntry)
+{
+	if (GMaterialCacheVertexInvariantEnable)
+	{
+		bool bMaterialCacheHasNonPrimaryUVDerivedData = false;
+		for (const FMaterialRenderProxy* SectionMaterial : StackEntry.SectionMaterials)
+		{
+			if (FMaterialResource* Resource = SectionMaterial->GetMaterialInterface()->GetMaterialResource(Renderer->Scene->GetShaderPlatform()))
+			{
+				const FMaterialCachedExpressionData& ExpressionData = Resource->GetCachedExpressionData();
+
+				// If there's any non-uv derived data, we can't
+				bMaterialCacheHasNonPrimaryUVDerivedData |= ExpressionData.bMaterialCacheHasNonUVDerivedExpression;
+
+				// If the material reads a UV channel that's different from the primary one, it's no longer implicit
+				if (ExpressionData.MaterialCacheUVCoordinatesUsedMask != (1ull << CacheProxy->UVCoordinateIndex))
+				{
+					bMaterialCacheHasNonPrimaryUVDerivedData = true;
+				}
+			}
+		}
+		
+		// If the material doesn't make use of non-uv derived expressions, push it through the vertex invariant path
+		if (!bMaterialCacheHasNonPrimaryUVDerivedData)
 		{
 			return EMaterialCacheRenderPath::VertexInvariant;
 		}
@@ -338,9 +369,9 @@ struct FMaterialCachePageAllocation
 	bool bAllocated = false;
 };
 
-FMaterialCacheGenericCSPrimitiveBatch& MaterialCacheAllocateGenericCSShadePage(FSceneRenderer* Renderer, const FMaterialCacheBlackboardPendingEntry& Entry, const FMaterialCachePendingPageEntry& Page, FMaterialCacheStackEntry StackEntry, const FPrimitiveSceneProxy* PrimitiveSceneProxy, FMaterialCacheGenericCSBatch& RenderData, FMaterialCachePageAllocation PageAllocation)
+FMaterialCacheGenericCSPrimitiveBatch& MaterialCacheAllocateGenericCSShadePage(FSceneRendererBase* Renderer, const FMaterialCachePendingEntry& Entry, const FMaterialCachePendingPageEntry& Page, const FMaterialRenderProxy* MaterialRenderProxy, const FPrimitiveSceneProxy* PrimitiveSceneProxy, FMaterialCacheGenericCSBatch& RenderData, FMaterialCachePageAllocation PageAllocation)
 {
-	FMaterialCacheGenericCSMaterialBatch& MaterialBatch = GetOrCreateCSMaterialBatch(RenderData, StackEntry.Material);
+	FMaterialCacheGenericCSMaterialBatch& MaterialBatch = GetOrCreateCSMaterialBatch(RenderData, MaterialRenderProxy);
 	FMaterialCacheGenericCSPrimitiveBatch& PrimitiveBatch = GetOrCreateCSPrimitiveBatch(MaterialBatch, PrimitiveSceneProxy);
 
 	PrimitiveBatch.Pages.Add(PageAllocation.PageIndex);
@@ -350,10 +381,12 @@ FMaterialCacheGenericCSPrimitiveBatch& MaterialCacheAllocateGenericCSShadePage(F
 	return PrimitiveBatch;
 }
 
-static FMaterialCachePrimitiveCachedLayerCommands& GetCachedLayerCommands(FMaterialCachePrimitiveData* PrimitiveData, const FMaterialRenderProxy* RenderProxy)
+static FMaterialCachePrimitiveCachedLayerCommands& GetCachedLayerCommands(FMaterialCachePrimitiveData* PrimitiveData, const FGuid& TagGuid, const FMaterialRenderProxy* RenderProxy)
 {
-	TUniquePtr<FMaterialCachePrimitiveCachedLayerCommands>& LayerCache = PrimitiveData->CachedCommands.Layers.FindOrAdd(RenderProxy->GetMaterialInterface());
+	FMaterialCachePrimitiveCachedTagCommands&               TagCache   = PrimitiveData->CachedCommands.Tags.FindOrAdd(TagGuid);
+	TUniquePtr<FMaterialCachePrimitiveCachedLayerCommands>& LayerCache = TagCache.Layers.FindOrAdd(RenderProxy->GetMaterialInterface());
 
+	// Layer command cache is persistent (until scene proxy invalidation)
 	if (!LayerCache)
 	{
 		LayerCache = MakeUnique<FMaterialCachePrimitiveCachedLayerCommands>();
@@ -362,10 +395,8 @@ static FMaterialCachePrimitiveCachedLayerCommands& GetCachedLayerCommands(FMater
 	return *LayerCache.Get();
 }
 
-void MaterialCacheAllocateNaniteRasterPage(FSceneRenderer* Renderer, FRDGBuilder& GraphBuilder, const FMaterialCacheBlackboardPendingEntry& Entry, const FMaterialCachePendingPageEntry& Page, FMaterialCacheStackEntry StackEntry, const FPrimitiveSceneProxy* PrimitiveSceneProxy, const FPrimitiveSceneInfo* PrimitiveSceneInfo, FMaterialCachePrimitiveData* PrimitiveData, FMaterialCacheNaniteRenderData& RenderData, FMaterialCacheNaniteLayerRenderData& LayerRenderData, FMaterialCachePageAllocation PageAllocation)
+void MaterialCacheAllocateNaniteRasterPage(FSceneRendererBase* Renderer, FRDGBuilder& GraphBuilder, const FGuid& TagGuid, const FMaterialCachePendingEntry& Entry, const FMaterialCachePendingPageEntry& Page, FMaterialCacheStackEntry StackEntry, const FPrimitiveSceneProxy* PrimitiveSceneProxy, const FMaterialCacheVirtualTextureRenderProxy* CacheProxy, const FPrimitiveSceneInfo* PrimitiveSceneInfo, FMaterialCachePrimitiveData* PrimitiveData, FMaterialCacheNaniteRenderData& RenderData, FMaterialCacheNaniteLayerRenderData& LayerRenderData, FMaterialCachePageAllocation PageAllocation)
 {
-	FMaterialCacheGenericCSPrimitiveBatch& Batch = MaterialCacheAllocateGenericCSShadePage(Renderer, Entry, Page, StackEntry, PrimitiveSceneProxy, LayerRenderData.GenericCSBatch, PageAllocation);
-
 	if (PageAllocation.bAllocated)
 	{
 		const int32 NumInstances = PrimitiveSceneInfo->GetNumInstanceSceneDataEntries();
@@ -376,51 +407,76 @@ void MaterialCacheAllocateNaniteRasterPage(FSceneRenderer* Renderer, FRDGBuilder
 			RenderData.InstanceDraws.Add(Nanite::FInstanceDraw{
 				static_cast<uint32>(PrimitiveSceneInfo->GetInstanceSceneDataOffset()) + InstanceIndex,
 				PageAllocation.PageIndex
-				});
+			});
 		}
 	}
 
-	if (!Batch.ShadingCommand)
+	// Batch up per section
+	for (int32 SectionIndex = 0; SectionIndex < StackEntry.SectionMaterials.Num(); SectionIndex++)
 	{
-		FMaterialCachePrimitiveCachedLayerCommands& LayerCache = GetCachedLayerCommands(PrimitiveData, StackEntry.Material);
+		const FMaterialRenderProxy* SectionMaterial = StackEntry.SectionMaterials[SectionIndex];
+		
+		FMaterialCacheGenericCSPrimitiveBatch& Batch = MaterialCacheAllocateGenericCSShadePage(Renderer, Entry, Page, SectionMaterial, PrimitiveSceneProxy, LayerRenderData.GenericCSBatch, PageAllocation);
 
-		if (!LayerCache.NaniteLayerShadingCommand.IsSet())
+		if (!Batch.ShadingCommand)
 		{
-			CreateMaterialCacheComputeLayerShadingCommand<FMaterialCacheNaniteShadeCS>(
-				*Renderer->Scene,
-				PrimitiveSceneProxy,
-				StackEntry.Material,
-				false,
-				GraphBuilder.RHICmdList,
-				LayerCache.NaniteLayerShadingCommand.Emplace()
-			);
-		}
+			FMaterialCachePrimitiveCachedLayerCommands& LayerCache = GetCachedLayerCommands(PrimitiveData, TagGuid, SectionMaterial);
 
-		Batch.ShadingCommand = LayerCache.NaniteLayerShadingCommand.GetPtrOrNull();
+			if (!LayerCache.NaniteLayerShadingCommand.IsSet())
+			{
+				CreateMaterialCacheComputeLayerShadingCommand<FMaterialCacheNaniteShadeCS>(
+					*Renderer->Scene,
+					PrimitiveSceneProxy,
+					SectionMaterial,
+					false,
+					TagGuid,
+					GraphBuilder.RHICmdList,
+					LayerCache.NaniteLayerShadingCommand.Emplace()
+				);
+			}
+
+			Batch.ShadingCommand    = LayerCache.NaniteLayerShadingCommand.GetPtrOrNull();
+			Batch.UVCoordinateIndex = CacheProxy->UVCoordinateIndex;
+
+			// Assign shading bin by section
+			const TArray<FNaniteShadingBin>& ShadingBins = PrimitiveSceneInfo->NaniteShadingBins[static_cast<uint32>(ENaniteMeshPass::MaterialCache)];
+			if (ShadingBins.IsValidIndex(SectionIndex))
+			{
+				Batch.ShadingBin = ShadingBins[SectionIndex].BinIndex;
+			}
+			else
+			{
+				Batch.ShadingBin = 0;
+			}
+		}
 	}
 }
 
-void MaterialCacheAllocateVertexInvariantPage(FSceneRenderer* Renderer, FRDGBuilder& GraphBuilder, const FMaterialCacheBlackboardPendingEntry& Entry, const FMaterialCachePendingPageEntry& Page, FMaterialCacheStackEntry StackEntry, const FPrimitiveSceneProxy* PrimitiveSceneProxy, const FPrimitiveSceneInfo* PrimitiveSceneInfo, FMaterialCachePrimitiveData* PrimitiveData, FMaterialCacheVertexInvariantLayerRenderData& RenderData, FMaterialCachePageAllocation PageAllocation)
+void MaterialCacheAllocateVertexInvariantPage(FSceneRendererBase* Renderer, FRDGBuilder& GraphBuilder, const FGuid& TagGuid, const FMaterialCachePendingEntry& Entry, const FMaterialCachePendingPageEntry& Page, FMaterialCacheStackEntry StackEntry, const FPrimitiveSceneProxy* PrimitiveSceneProxy, const FPrimitiveSceneInfo* PrimitiveSceneInfo, FMaterialCachePrimitiveData* PrimitiveData, FMaterialCacheVertexInvariantLayerRenderData& RenderData, FMaterialCachePageAllocation PageAllocation)
 {
-	FMaterialCacheGenericCSPrimitiveBatch& Batch = MaterialCacheAllocateGenericCSShadePage(Renderer, Entry, Page, StackEntry, PrimitiveSceneProxy, RenderData.GenericCSBatch, PageAllocation);
-
-	if (!Batch.ShadingCommand)
+	for (const FMaterialRenderProxy* SectionMaterial : StackEntry.SectionMaterials)
 	{
-		FMaterialCachePrimitiveCachedLayerCommands& LayerCache = GetCachedLayerCommands(PrimitiveData, StackEntry.Material);
+		FMaterialCacheGenericCSPrimitiveBatch& Batch = MaterialCacheAllocateGenericCSShadePage(Renderer, Entry, Page, SectionMaterial, PrimitiveSceneProxy, RenderData.GenericCSBatch, PageAllocation);
 
-		if (!LayerCache.VertexInvariantShadingCommand.IsSet())
+		if (!Batch.ShadingCommand)
 		{
-			CreateMaterialCacheComputeLayerShadingCommand<FMaterialCacheShadeCS>(
-				*Renderer->Scene,
-				PrimitiveSceneProxy,
-				StackEntry.Material,
-				false,
-				GraphBuilder.RHICmdList,
-				LayerCache.VertexInvariantShadingCommand.Emplace()
-			);
-		}
+			FMaterialCachePrimitiveCachedLayerCommands& LayerCache = GetCachedLayerCommands(PrimitiveData, TagGuid, SectionMaterial);
 
-		Batch.ShadingCommand = LayerCache.VertexInvariantShadingCommand.GetPtrOrNull();
+			if (!LayerCache.VertexInvariantShadingCommand.IsSet())
+			{
+				CreateMaterialCacheComputeLayerShadingCommand<FMaterialCacheShadeCS>(
+					*Renderer->Scene,
+					PrimitiveSceneProxy,
+					SectionMaterial,
+					false,
+					TagGuid,
+					GraphBuilder.RHICmdList,
+					LayerCache.VertexInvariantShadingCommand.Emplace()
+				);
+			}
+
+			Batch.ShadingCommand = LayerCache.VertexInvariantShadingCommand.GetPtrOrNull();
+		}
 	}
 }
 
@@ -434,48 +490,60 @@ static FVector4f GetPageUnwrapMinAndInvSize(const FMaterialCachePageEntry& Page)
 	};
 }
 
-void MaterialCacheAllocateHardwareRasterPage(FSceneRenderer* Renderer, const FMaterialCacheBlackboardPendingEntry& Entry, const FMaterialCachePendingPageEntry& Page, FMaterialCacheStackEntry StackEntry, const FPrimitiveSceneProxy* PrimitiveSceneProxy, const FPrimitiveSceneInfo* PrimitiveSceneInfo, FMaterialCachePrimitiveData* PrimitiveData, FMaterialCacheHardwareLayerRenderData& RenderData, FMaterialCachePageAllocation PageAllocation)
+void MaterialCacheAllocateHardwareRasterPage(FSceneRendererBase* Renderer, const FGuid& TagGuid, const FMaterialCachePendingEntry& Entry, const FMaterialCachePendingPageEntry& Page, FMaterialCacheStackEntry StackEntry, const FPrimitiveSceneProxy* PrimitiveSceneProxy, const FMaterialCacheVirtualTextureRenderProxy* CacheProxy, const FPrimitiveSceneInfo* PrimitiveSceneInfo, FMaterialCachePrimitiveData* PrimitiveData, FMaterialCacheHardwareLayerRenderData& RenderData, FMaterialCachePageAllocation PageAllocation)
 {
-	FMaterialCachePrimitiveCachedLayerCommands& LayerCache = GetCachedLayerCommands(PrimitiveData, StackEntry.Material);
-
-	if (LayerCache.StaticMeshBatchCommands.IsEmpty())
+	for (const FMaterialRenderProxy* SectionMaterial : StackEntry.SectionMaterials)
 	{
-		for (int32 i = 0; i < PrimitiveSceneInfo->StaticMeshes.Num(); i++)
+		FMaterialCachePrimitiveCachedLayerCommands& LayerCache = GetCachedLayerCommands(PrimitiveData, TagGuid, SectionMaterial);
+
+		if (LayerCache.StaticMeshBatchCommands.IsEmpty())
 		{
-			CreateMaterialCacheStaticLayerDrawCommand(
-				*Renderer->Scene,
-				PrimitiveSceneProxy,
-				StackEntry.Material,
-				PrimitiveSceneInfo->StaticMeshes[i],
-				LayerCache.StaticMeshBatchCommands.Emplace_GetRef()
-			);
+			for (int32 i = 0; i < PrimitiveSceneInfo->StaticMeshes.Num(); i++)
+			{
+				FMaterialCacheMeshDrawCommand Command;
+		
+				bool bResult = CreateMaterialCacheStaticLayerDrawCommand(
+					*Renderer->Scene,
+					PrimitiveSceneProxy,
+					SectionMaterial,
+					PrimitiveSceneInfo->StaticMeshes[i],
+					TagGuid,
+					Command
+				);
+
+				if (bResult)
+				{
+					LayerCache.StaticMeshBatchCommands.Emplace(MoveTemp(Command));
+				}
+			}
 		}
-	}
 
-	for (const FMaterialCacheMeshDrawCommand& MeshDrawCommand : LayerCache.StaticMeshBatchCommands)
-	{
-		FVisibleMeshDrawCommand Command;
-		Command.Setup(
-			&MeshDrawCommand.Command,
-			PrimitiveSceneInfo->GetMDCIdInfo(),
-			-1,
-			MeshDrawCommand.CommandInfo.MeshFillMode,
-			MeshDrawCommand.CommandInfo.MeshCullMode,
-			MeshDrawCommand.CommandInfo.Flags,
-			MeshDrawCommand.CommandInfo.SortKey,
-			MeshDrawCommand.CommandInfo.CullingPayload,
-			EMeshDrawCommandCullingPayloadFlags::NoScreenSizeCull,
-			nullptr,
-			0
-		);
+		for (const FMaterialCacheMeshDrawCommand& MeshDrawCommand : LayerCache.StaticMeshBatchCommands)
+		{
+			FVisibleMeshDrawCommand Command;
+			Command.Setup(
+				&MeshDrawCommand.Command,
+				PrimitiveSceneInfo->GetMDCIdInfo(),
+				-1,
+				MeshDrawCommand.CommandInfo.MeshFillMode,
+				MeshDrawCommand.CommandInfo.MeshCullMode,
+				MeshDrawCommand.CommandInfo.Flags,
+				MeshDrawCommand.CommandInfo.SortKey,
+				MeshDrawCommand.CommandInfo.CullingPayload,
+				EMeshDrawCommandCullingPayloadFlags::NoScreenSizeCull,
+				nullptr,
+				0
+			);
 
-		FMaterialCacheStaticMeshCommand Cmd;
-		Cmd.UnwrapMinAndInvSize = GetPageUnwrapMinAndInvSize(Page.Page);
-		Cmd.PageIndex = PageAllocation.PageIndex;
+			FMaterialCacheStaticMeshCommand Cmd;
+			Cmd.UnwrapMinAndInvSize = GetPageUnwrapMinAndInvSize(Page.Page);
+			Cmd.PageIndex           = PageAllocation.PageIndex;
+			Cmd.UVCoordinateIndex   = CacheProxy->UVCoordinateIndex;
 
-		RenderData.MeshCommands.Add(Cmd);
-		RenderData.VisibleMeshCommands.Add(Command);
-		RenderData.PrimitiveIds.Add(PrimitiveSceneInfo->GetIndex());
+			RenderData.MeshCommands.Add(Cmd);
+			RenderData.VisibleMeshCommands.Add(Command);
+			RenderData.PrimitiveIds.Add(PrimitiveSceneInfo->GetIndex());
+		}
 	}
 }
 
@@ -538,54 +606,37 @@ void CreatePageIndirectionBuffer(FRDGBuilder& GraphBuilder, FMaterialCacheGeneri
 	);
 }
 
-static const FMaterialRenderProxy* GetMaterialCacheDefaultMaterial(const FPrimitiveSceneProxy* Proxy, const FPrimitiveSceneInfo* SceneInfo)
+static void GetMaterialCacheDefaultMaterials(const FPrimitiveSceneProxy* Proxy, const FPrimitiveSceneInfo* SceneInfo, FMaterialCacheStackEntry& StackEntry)
 {
-	// TODO: Support multiple sections for default path
-	
 	if (Proxy->IsNaniteMesh())
 	{
-		const auto* NaniteProxy = static_cast<const Nanite::FSceneProxy*>(Proxy);
+		const Nanite::FSceneProxy* NaniteProxy = static_cast<const Nanite::FSceneProxy*>(Proxy);
+
+		StackEntry.SectionMaterials.Reserve(NaniteProxy->GetMaterialSections().Num());
 		
-		if (NaniteProxy->GetMaterialSections().IsEmpty())
+		for (const Nanite::FSceneProxyBase::FMaterialSection& MaterialSection : NaniteProxy->GetMaterialSections())
 		{
-			return nullptr;
+			StackEntry.SectionMaterials.Add(MaterialSection.ShadingMaterialProxy);
 		}
-		
-		return NaniteProxy->GetMaterialSections()[0].ShadingMaterialProxy;
 	}
 	else
 	{
-		if (SceneInfo->StaticMeshes.IsEmpty())
+		StackEntry.SectionMaterials.Reserve(SceneInfo->StaticMeshes.Num());
+
+		for (const FStaticMeshBatch& Mesh : SceneInfo->StaticMeshes)
 		{
-			return nullptr;
+			StackEntry.SectionMaterials.Add(Mesh.MaterialRenderProxy);
 		}
-		
-		return SceneInfo->StaticMeshes[0].MaterialRenderProxy;
 	}
 }
 
-static void MaterialCacheAllocateAndBatchPages(FSceneRenderer* Renderer, FRDGBuilder& GraphBuilder, FMaterialCacheSceneExtension& SceneExtension, FMaterialCacheBlackboardData& Data)
+static void MaterialCacheAllocateAndBatchPages(FSceneRendererBase* Renderer, FRDGBuilder& GraphBuilder, FMaterialCacheSceneExtension& SceneExtension, FMaterialCacheRenderData& RenderData)
 {
-	FMaterialCacheRenderData& RenderData = Data.RenderData;
-
-	for (int32 EntryIndex = 0; EntryIndex < Data.PendingEntries.Num(); EntryIndex++)
+	for (int32 EntryIndex = 0; EntryIndex < RenderData.Bucket->PendingEntries.Num(); EntryIndex++)
 	{
-		FMaterialCacheBlackboardPendingEntry& Entry = Data.PendingEntries[EntryIndex];
+		FMaterialCachePendingEntry& Entry = RenderData.Bucket->PendingEntries[EntryIndex];
 
-		const FPrimitiveSceneProxy* PrimitiveSceneProxy = SceneExtension.GetSceneProxy(Entry.Setup.PrimitiveComponentId);
-		if (!PrimitiveSceneProxy)
-		{
-			UE_LOG(LogRenderer, Error, TEXT("Failed to get primitive scene proxy"));
-			continue;
-		}
-
-		const FPrimitiveSceneInfo* PrimitiveSceneInfo = PrimitiveSceneProxy->GetPrimitiveSceneInfo();
-		if (!PrimitiveSceneInfo)
-		{
-			UE_LOG(LogRenderer, Error, TEXT("Failed to get primitive scene info"));
-			continue;
-		}
-		
+		// Get the render-thread safe primitive data
 		FMaterialCachePrimitiveData* PrimitiveData = SceneExtension.GetPrimitiveData(Entry.Setup.PrimitiveComponentId);
 		if (!PrimitiveData)
 		{
@@ -593,13 +644,20 @@ static void MaterialCacheAllocateAndBatchPages(FSceneRenderer* Renderer, FRDGBui
 			continue;
 		}
 
-		// If caching is disabled, always rebuild
-		if (!GMaterialCacheComamndCaching)
+		// Must have a scene info
+		const FPrimitiveSceneInfo* PrimitiveSceneInfo = PrimitiveData->Proxy->GetPrimitiveSceneInfo();
+		if (!PrimitiveSceneInfo)
 		{
-			PrimitiveData->CachedCommands = {};
+			UE_LOG(LogRenderer, Error, TEXT("Failed to get primitive scene info"));
+			continue;
 		}
 
-		UMaterialCacheStackProvider* Provider = PrimitiveData->Provider.StackProvider.Get();
+		// Try to find the render proxy for the tag
+		FMaterialCacheVirtualTextureRenderProxy* RenderProxy = GetMaterialCacheRenderProxy(PrimitiveData->Proxy, RenderData.Bucket->TagLayout.Guid);
+		if (!RenderProxy)
+		{
+			continue;
+		}
 
 		for (FMaterialCachePendingPageEntry& Page : Entry.Pages)
 		{
@@ -607,21 +665,20 @@ static void MaterialCacheAllocateAndBatchPages(FSceneRenderer* Renderer, FRDGBui
 
 			// Providers are optional, if none is supplied, just assume the primary material as a stack entry
 			FMaterialCacheStack Stack;
-			if (Provider)
+			if (RenderProxy->StackProviderRenderProxy)
 			{
-				Provider->Evaluate(Page.Page.UVRect, &Stack);
-
-				// Do not produce pages for empty stacks
-				if (Stack.Stack.IsEmpty())
-				{
-					continue;
-				}
+				RenderProxy->StackProviderRenderProxy->Evaluate(&Stack);
 			}
 			else
 			{
-				FMaterialCacheStackEntry StackEntry;
-				StackEntry.Material = GetMaterialCacheDefaultMaterial(PrimitiveSceneProxy, PrimitiveSceneInfo);
-				Stack.Stack.Add(StackEntry);
+				FMaterialCacheStackEntry& StackEntry = Stack.Stack.Emplace_GetRef();
+				GetMaterialCacheDefaultMaterials(PrimitiveData->Proxy, PrimitiveSceneInfo, StackEntry);
+			}
+
+			// Do not produce pages for empty stacks
+			if (Stack.Stack.IsEmpty())
+			{
+				continue;
 			}
 			
 			if (Stack.Stack.Num() > RenderData.Layers.Num())
@@ -635,7 +692,7 @@ static void MaterialCacheAllocateAndBatchPages(FSceneRenderer* Renderer, FRDGBui
 			{
 				const FMaterialCacheStackEntry& StackEntry = Stack.Stack[StackIndex];
 
-				if (!StackEntry.Material)
+				if (!StackEntry.SectionMaterials.Num())
 				{
 					UE_LOG(LogRenderer, Error, TEXT("Invalid stack entry"));
 					continue;
@@ -643,7 +700,7 @@ static void MaterialCacheAllocateAndBatchPages(FSceneRenderer* Renderer, FRDGBui
 
 				FMaterialCacheLayerRenderData& Layer = RenderData.Layers[StackIndex];
 
-				EMaterialCacheRenderPath RenderPath = GetMaterialCacheRenderPath(Renderer, PrimitiveSceneProxy, StackEntry);
+				EMaterialCacheRenderPath RenderPath = GetMaterialCacheRenderPath(Renderer, PrimitiveData->Proxy, RenderProxy, RenderData.Bucket->TagLayout.Guid, StackEntry);
 
 				const FMaterialCachePageAllocation RenderPathPageIndex = AllocateMaterialCacheRenderPathPage(RenderData, Page, EntryIndex, RenderPath, PageAllocationSet);
 				
@@ -653,13 +710,13 @@ static void MaterialCacheAllocateAndBatchPages(FSceneRenderer* Renderer, FRDGBui
 					checkNoEntry();
 					break;
 				case EMaterialCacheRenderPath::HardwareRaster:
-					MaterialCacheAllocateHardwareRasterPage(Renderer, Entry, Page, StackEntry, PrimitiveSceneProxy, PrimitiveSceneInfo, PrimitiveData, Layer.Hardware, RenderPathPageIndex);
+					MaterialCacheAllocateHardwareRasterPage(Renderer, RenderData.Bucket->TagLayout.Guid, Entry, Page, StackEntry, PrimitiveData->Proxy, RenderProxy, PrimitiveSceneInfo, PrimitiveData, Layer.Hardware, RenderPathPageIndex);
 					break;
 				case EMaterialCacheRenderPath::NaniteRaster:
-					MaterialCacheAllocateNaniteRasterPage(Renderer, GraphBuilder, Entry, Page, StackEntry, PrimitiveSceneProxy, PrimitiveSceneInfo, PrimitiveData, RenderData.Nanite, Layer.Nanite, RenderPathPageIndex);
+					MaterialCacheAllocateNaniteRasterPage(Renderer, GraphBuilder, RenderData.Bucket->TagLayout.Guid, Entry, Page, StackEntry, PrimitiveData->Proxy, RenderProxy, PrimitiveSceneInfo, PrimitiveData, RenderData.Nanite, Layer.Nanite, RenderPathPageIndex);
 					break;
 				case EMaterialCacheRenderPath::VertexInvariant:
-					MaterialCacheAllocateVertexInvariantPage(Renderer, GraphBuilder, Entry, Page, StackEntry, PrimitiveSceneProxy, PrimitiveSceneInfo, PrimitiveData, Layer.VertexInvariant, RenderPathPageIndex);
+					MaterialCacheAllocateVertexInvariantPage(Renderer, GraphBuilder, RenderData.Bucket->TagLayout.Guid, Entry, Page, StackEntry, PrimitiveData->Proxy, PrimitiveSceneInfo, PrimitiveData, Layer.VertexInvariant, RenderPathPageIndex);
 					break;
 				}
 			}
@@ -679,73 +736,85 @@ static FIntPoint GetMaterialCacheTileSize()
 	return FIntPoint(Width, Width);
 }
 
+static FIntPoint GetMaterialCacheRenderTileSize()
+{
+	static uint32 Width = GetMaterialCacheTileWidth() + GetMaterialCacheTileBorderWidth() * 2;
+	return FIntPoint(Width, Width);
+}
+
 static void MaterialCacheCreateABuffer(FRDGBuilder& GraphBuilder, FMaterialCacheRenderData& RenderData)
 {
-	FIntPoint TileSize = GetMaterialCacheTileSize();
+	FRDGTextureDesc Desc;
 
-	TArray<EPixelFormat, TInlineAllocator<MaterialCacheMaxABuffers>> Formats;
-	GetMaterialCacheABufferFormats({}, Formats);
-
-	ETextureCreateFlags Flags =
-		ETextureCreateFlags::ShaderResource | 
+	// Shared flags
+	ETextureCreateFlags CommonFlags =
+		ETextureCreateFlags::ShaderResource |
 		ETextureCreateFlags::UAV |
-		ETextureCreateFlags::TargetArraySlicesIndependently |
 		ETextureCreateFlags::RenderTargetable;
 
-	FRDGTextureDesc Desc;
+	// Setup the generic ABuffer description
 	if (GRHISupportsArrayIndexFromAnyShader && GMaterialCacheStaticMeshEnableViewportFromVS)
 	{
 		Desc = FRDGTextureDesc::Create2DArray(
-			TileSize,
+			GetMaterialCacheRenderTileSize(),
 			PF_Unknown,
 			FClearValueBinding::Black,
-			Flags,
+			CommonFlags | ETextureCreateFlags::TargetArraySlicesIndependently,
 			RenderData.ABuffer.Pages.Num()
 		);
 
+		// Sliced layout (PageX, PageY, PageIndex)
 		RenderData.ABuffer.Layout = EMaterialCacheABufferTileLayout::Sliced;
 	}
 	else
 	{
 		// TODO[MP]: This needs to be atlassed instead, we do have size limitations...
 		Desc = FRDGTextureDesc::Create2DArray(
-			TileSize * FIntPoint(RenderData.ABuffer.Pages.Num(), 1),
+			GetMaterialCacheRenderTileSize() * FIntPoint(RenderData.ABuffer.Pages.Num(), 1),
 			PF_Unknown,
 			FClearValueBinding::Black,
-			Flags,
+			CommonFlags,
 			1
 		);
 
+		// Horizontal layout (PageX + Stride * PageIndex, PageY)
 		RenderData.ABuffer.Layout = EMaterialCacheABufferTileLayout::Horizontal;
 	}
 
-	// Must have static lifetimes
-	static const TCHAR* ABufferNames[] = {
-		TEXT("MaterialCacheABuffer0"),
-		TEXT("MaterialCacheABuffer1"),
-		TEXT("MaterialCacheABuffer2"),
+	// Names, must have static lifetimes
+	static const TCHAR* ABufferNames[MaterialCacheMaxRuntimeLayers] = {
+		TEXT("MaterialCache::ABuffer0"),
+		TEXT("MaterialCache::ABuffer1"),
+		TEXT("MaterialCache::ABuffer2"),
+		TEXT("MaterialCache::ABuffer3"),
+		TEXT("MaterialCache::ABuffer4"),
+		TEXT("MaterialCache::ABuffer5"),
+		TEXT("MaterialCache::ABuffer6"),
+		TEXT("MaterialCache::ABuffer7")
 	};
 
-	for (int32 ABufferIndex = 0; ABufferIndex < Formats.Num(); ABufferIndex++)
+	// Create all ABuffers
+	for (int32 ABufferIndex = 0; ABufferIndex < RenderData.Bucket->TagLayout.Layers.Num(); ABufferIndex++)
 	{
-		Desc.Format = Formats[ABufferIndex];
-		RenderData.ABuffer.ABufferTextures.Add(GraphBuilder.CreateTexture(Desc, ABufferNames[ABufferIndex]));
+		// Override the format
+		Desc.Format = RenderData.Bucket->TagLayout.Layers[ABufferIndex].RenderFormat;
+
+		// Create the texture
+		FRDGTextureRef Texture = GraphBuilder.CreateTexture(Desc, ABufferNames[ABufferIndex]);
+		RenderData.ABuffer.ABufferTextures.Add(Texture);
+		
+		// TODO[MP]: This is a clear per-slice, which is inefficient
+		// There should be something better somewhere
+		FRDGTextureClearInfo TextureClearInfo;
+		TextureClearInfo.ClearColor = FLinearColor(0, 0, 0, 0);
+		TextureClearInfo.NumSlices  = Desc.ArraySize;
+		AddClearRenderTargetPass(GraphBuilder, Texture, TextureClearInfo);
 	}
-
-	FRDGTextureClearInfo TextureClearInfo;
-	TextureClearInfo.ClearColor = FLinearColor(0, 0, 0, 0);
-	TextureClearInfo.NumSlices  = Desc.ArraySize;
-
-	// TODO[MP]: This is a clear per-slice, which is inefficient
-	// There should be something better somewhere
-	AddClearRenderTargetPass(GraphBuilder, RenderData.ABuffer.ABufferTextures[0], TextureClearInfo);
-	AddClearRenderTargetPass(GraphBuilder, RenderData.ABuffer.ABufferTextures[1], TextureClearInfo);
-	AddClearRenderTargetPass(GraphBuilder, RenderData.ABuffer.ABufferTextures[2], TextureClearInfo);
 }
 
 static FUintVector3 GetMaterialCacheABufferTilePhysicalLocation(const FMaterialCacheRenderData& RenderData, uint32_t ABufferPageIndex)
 {
-	const FIntPoint TileSize = GetMaterialCacheTileSize();
+	const FIntPoint RenderTileSize = GetMaterialCacheRenderTileSize();
 
 	switch (RenderData.ABuffer.Layout)
 	{
@@ -753,21 +822,23 @@ static FUintVector3 GetMaterialCacheABufferTilePhysicalLocation(const FMaterialC
 		checkNoEntry();
 		return {};
 	case EMaterialCacheABufferTileLayout::Horizontal:
-		return FUintVector3(TileSize.X * ABufferPageIndex, 0, 0);
+		return FUintVector3(RenderTileSize.X * ABufferPageIndex, 0, 0);
 	case EMaterialCacheABufferTileLayout::Sliced:
 		return FUintVector3(0, 0, ABufferPageIndex);
 	}
 }
 
-static void GetShadingBinData(const FMaterialCacheBlackboardData& Data, FMaterialCacheSceneExtension& SceneExtension, const FMaterialCachePageCollection& Collection, FRDGUploadData<UE::HLSL::FMaterialCacheBinData>& Out, const FIntPoint& TileSize)
+static void GetShadingBinData(const FMaterialCacheRenderData& RenderData, FMaterialCacheSceneExtension& SceneExtension, const FMaterialCachePageCollection& Collection, FRDGUploadData<UE::HLSL::FMaterialCacheBinData>& Out)
 {
+	static FIntPoint RenderTileSize = GetMaterialCacheRenderTileSize();
+	
 	for (int32 PageIndex = 0; PageIndex < Collection.Pages.Num(); PageIndex++)
 	{
 		const FMaterialCachePageInfo& Info = Collection.Pages[PageIndex];
 
 		UE::HLSL::FMaterialCacheBinData& BinData = Out[PageIndex];
 
-		BinData.ABufferPhysicalPosition = GetMaterialCacheABufferTilePhysicalLocation(Data.RenderData, Info.ABufferPageIndex);
+		BinData.ABufferPhysicalPosition = GetMaterialCacheABufferTilePhysicalLocation(RenderData, Info.ABufferPageIndex);
 
 		BinData.UVMinAndInvSize = FVector4f{
 			Info.Page.UVRect.Min.X,
@@ -779,19 +850,79 @@ static void GetShadingBinData(const FMaterialCacheBlackboardData& Data, FMateria
 		FVector2f UVRange = Info.Page.UVRect.Max - Info.Page.UVRect.Min;
 		BinData.UVMinAndThreadAdvance = FVector4f(
 			Info.Page.UVRect.Min,
-			FVector2f(1.0f / TileSize.X, 1.0f / TileSize.Y) * UVRange
+			FVector2f(1.0f / RenderTileSize.X, 1.0f / RenderTileSize.Y) * UVRange
 		);
 
-		const FMaterialCacheBlackboardPendingEntry& Entry = Data.PendingEntries[Info.SetupEntryIndex];
+		const FMaterialCachePendingEntry& Entry = RenderData.Bucket->PendingEntries[Info.SetupEntryIndex];
 
-		if (const FPrimitiveSceneProxy* PrimitiveSceneProxy = SceneExtension.GetSceneProxy(Entry.Setup.PrimitiveComponentId))
+		if (const FMaterialCachePrimitiveData* PrimitiveData = SceneExtension.GetPrimitiveData(Entry.Setup.PrimitiveComponentId))
 		{
-			BinData.PrimitiveData = PrimitiveSceneProxy->GetPrimitiveSceneInfo()->GetPersistentIndex().Index;
+			BinData.PrimitiveData = PrimitiveData->Proxy->GetPrimitiveSceneInfo()->GetPersistentIndex().Index;
 		}
 	}
 }
 
-static void MaterialCacheSetupHardwareContext(FSceneRenderer* Renderer, FRDGBuilder& GraphBuilder, FMaterialCacheSceneExtension& SceneExtension, FMaterialCacheBlackboardData& Data, FMaterialCacheRenderData& RenderData, FMaterialCacheHardwareContext& Context)
+static uint32 GetMaterialCacheTileThreadCount()
+{
+	uint32 TileWidth       = GetMaterialCacheTileWidth();
+	uint32 TileBorderWidth = GetMaterialCacheTileBorderWidth();
+
+	// Unaligned border width and total thread count (excl. last tile)
+	uint32 UnalignedWidth           = TileBorderWidth * 2;
+	uint32 UnalignedTileThreadCount = UnalignedWidth * UnalignedWidth;
+
+	// Aligned (intra-tile) and unaligned thread count (inc. last tile)
+	uint32 AlignedThreadCount   = TileWidth * TileWidth;
+	uint32 UnalignedThreadCount = UnalignedWidth * TileWidth * 2 + UnalignedTileThreadCount;
+	return AlignedThreadCount + UnalignedThreadCount;
+}
+
+static FUintVector4 GetMaterialCacheTileParams()
+{
+	uint32 TileWidth       = GetMaterialCacheTileWidth();
+	uint32 TileBorderWidth = GetMaterialCacheTileBorderWidth();
+	uint32 UnalignedWidth  = TileBorderWidth * 2;
+
+	return FUintVector4(
+		/* Standard width of a tile */
+		TileWidth,
+
+		/* The number of aligned threads  */
+		TileWidth * TileWidth,
+
+		/* The number of unaligned threads in a single axis */
+		UnalignedWidth * TileWidth,
+
+		/* The unaligned offset, same on each axis */
+		TileWidth + UnalignedWidth
+	);
+}
+
+static FUintVector4 GetMaterialCacheTileOrderingParams()
+{
+	uint32 TileWidth       = GetMaterialCacheTileWidth();
+	uint32 TileBorderWidth = GetMaterialCacheTileBorderWidth();
+
+	// Unaligned border width and total thread count (excl. last tile)
+	uint32_t UnalignedWidth       = TileBorderWidth * 2;
+	uint32_t UnalignedThreadCount = UnalignedWidth  * UnalignedWidth;
+
+	return FUintVector4(
+		/* Unaligned tile morton window bit-mask */
+		(1u << FMath::FloorLog2NonZero(UnalignedThreadCount)) - 1,
+		
+		/* Unaligned tile divisor as SHR */
+		FMath::FloorLog2NonZero(UnalignedThreadCount),
+		
+		/* Unaligned tile y-offset as SHL */
+		FMath::FloorLog2NonZero(UnalignedWidth),
+		
+		/* Assumed border width, a bit out of place */
+		TileBorderWidth
+	);
+}
+
+static void MaterialCacheSetupHardwareContext(FSceneRendererBase* Renderer, FRDGBuilder& GraphBuilder, FMaterialCacheSceneExtension& SceneExtension, FMaterialCacheRenderData& RenderData, FMaterialCacheHardwareContext& Context)
 {
 	const FMaterialCachePageCollection& Collection = RenderData.PageCollections[static_cast<uint32>(EMaterialCacheRenderPath::HardwareRaster)];
 
@@ -800,11 +931,9 @@ static void MaterialCacheSetupHardwareContext(FSceneRenderer* Renderer, FRDGBuil
 		return;
 	}
 	
-	const FIntPoint TileSize = GetMaterialCacheTileSize();
-
 	// All shading data, one per page
 	FRDGUploadData<UE::HLSL::FMaterialCacheBinData> ShadingDataArray(GraphBuilder, Collection.Pages.Num());
-	GetShadingBinData(Data, SceneExtension, Collection, ShadingDataArray, TileSize);
+	GetShadingBinData(RenderData, SceneExtension, Collection, ShadingDataArray);
 
 	FRDGBufferRef ShadingBinData = GraphBuilder.CreateBuffer(
 		FRDGBufferDesc::CreateBufferDesc(sizeof(FUintVector4), ShadingDataArray.NumBytes() / sizeof(FUintVector4)),
@@ -816,14 +945,16 @@ static void MaterialCacheSetupHardwareContext(FSceneRenderer* Renderer, FRDGBuil
 	FMaterialCacheUniformParameters* PassUniformParameters = GraphBuilder.AllocParameters<FMaterialCacheUniformParameters>();
 	PassUniformParameters->ShadingBinData = GraphBuilder.CreateSRV(ShadingBinData, PF_R32G32B32A32_UINT);
 	PassUniformParameters->SvPagePositionModMask = GetMaterialCacheTileWidth() - 1u;
-	SetupSceneTextureUniformParameters(GraphBuilder, &Renderer->GetActiveSceneTextures(), Renderer->Scene->GetFeatureLevel(), ESceneTextureSetupMode::None, PassUniformParameters->SceneTextures);
+	PassUniformParameters->TileParams = GetMaterialCacheTileParams();
+	PassUniformParameters->TileOrderingParams = GetMaterialCacheTileOrderingParams();
+	SetupSceneTextureUniformParameters(GraphBuilder, nullptr, Renderer->Scene->GetFeatureLevel(), ESceneTextureSetupMode::None, PassUniformParameters->SceneTextures);
 
 	Context.PassUniformParameters = PassUniformParameters;
 }
 
 static FUintVector4 GetMaterialCacheABufferTilePhysicalViewport(const FMaterialCacheRenderData& RenderData, uint32_t ABufferPageIndex)
 {
-	const FIntPoint TileSize = GetMaterialCacheTileSize();
+	const FIntPoint RenderTileSize = GetMaterialCacheRenderTileSize();
 
 	switch (RenderData.ABuffer.Layout)
 	{
@@ -832,15 +963,15 @@ static FUintVector4 GetMaterialCacheABufferTilePhysicalViewport(const FMaterialC
 		return {};
 	case EMaterialCacheABufferTileLayout::Horizontal:
 		return FUintVector4(
-			TileSize.X * ABufferPageIndex, 0,
-			TileSize.X * (ABufferPageIndex + 1), TileSize.Y
+			RenderTileSize.X * ABufferPageIndex, 0,
+			RenderTileSize.X * (ABufferPageIndex + 1), RenderTileSize.Y
 		);
 	case EMaterialCacheABufferTileLayout::Sliced:
-		return FUintVector4(0, 0, TileSize.X, TileSize.Y);
+		return FUintVector4(0, 0, RenderTileSize.X, RenderTileSize.Y);
 	}
 }
 
-static void MaterialCacheRenderHardwarePages(FSceneRenderer* Renderer, FRDGBuilder& GraphBuilder, FMaterialCacheRenderData& RenderData, FMaterialCacheLayerRenderData& LayerRenderData, FMaterialCacheHardwareContext& Context, uint32 LayerBatchIndex)
+static void MaterialCacheRenderHardwarePages(FSceneRendererBase* Renderer, FRDGBuilder& GraphBuilder, FMaterialCacheRenderData& RenderData, FMaterialCacheLayerRenderData& LayerRenderData, FMaterialCacheHardwareContext& Context, uint32 LayerBatchIndex)
 {
 	const FMaterialCachePageCollection& Collection = RenderData.PageCollections[static_cast<uint32>(EMaterialCacheRenderPath::HardwareRaster)];
 
@@ -851,7 +982,7 @@ static void MaterialCacheRenderHardwarePages(FSceneRenderer* Renderer, FRDGBuild
 	
 	const bool bUseArrayTargetablePages = GRHISupportsArrayIndexFromAnyShader && GMaterialCacheStaticMeshEnableViewportFromVS;
 
-	const FIntPoint TileSize = GetMaterialCacheTileSize();
+	const FIntPoint RenderTileSize = GetMaterialCacheRenderTileSize();
 
 	FInstanceCullingResult   InstanceCullingResult;
 	FInstanceCullingContext* InstanceCullingContext = nullptr;
@@ -922,7 +1053,7 @@ static void MaterialCacheRenderHardwarePages(FSceneRenderer* Renderer, FRDGBuild
 		ERDGPassFlags::Raster | ERDGPassFlags::SkipRenderPass,
 		[
 			bUseArrayTargetablePages, Flags,
-			Renderer, PrimitiveIdVertexBuffer, TileSize, MeshPassParameters, InstanceCullingContext, &LayerRenderData, &Collection, &RenderData
+			Renderer, PrimitiveIdVertexBuffer, RenderTileSize, MeshPassParameters, InstanceCullingContext, &LayerRenderData, &Collection, &RenderData
 		](FRDGAsyncTask, FRHICommandList& RHICmdList) mutable
 		{
 			FMeshDrawCommandStateCache StateCache;
@@ -941,10 +1072,9 @@ static void MaterialCacheRenderHardwarePages(FSceneRenderer* Renderer, FRDGBuild
 				RHICmdList.SetStaticUniformBuffer(InstanceCullingContext->InstanceCullingStaticSlot, OverrideArgs.InstanceCullingStaticUB);
 			}
 			
-			// TODO: Borders
 			if (bUseArrayTargetablePages)
 			{
-				RHICmdList.SetViewport(0, 0, 0, TileSize.X, TileSize.Y, 1.0f);
+				RHICmdList.SetViewport(0, 0, 0, RenderTileSize.X, RenderTileSize.Y, 1.0f);
 			}
 
 			for (int32 CommandIndex = 0; CommandIndex < LayerRenderData.Hardware.MeshCommands.Num(); CommandIndex++)
@@ -968,8 +1098,8 @@ static void MaterialCacheRenderHardwarePages(FSceneRenderer* Renderer, FRDGBuild
 				SceneArgs.RootConstants = FUintVector4(
 					Command.PageIndex,
 					PageInfo.ABufferPageIndex,
-					static_cast<uint32>(Flags),
-					0
+					Flags,
+					Command.UVCoordinateIndex
 				);
 
 				SceneArgs.PrimitiveIdOffset = CommandIndex * FInstanceCullingContext::GetInstanceIdBufferStride(Renderer->Scene->GetShaderPlatform());
@@ -1013,13 +1143,12 @@ static void MaterialCacheRenderHardwarePages(FSceneRenderer* Renderer, FRDGBuild
 					);
 				}
 			}
-		});
+		}
+	);
 }
 
-static void MaterialCacheRenderNanitePages(FSceneRenderer* Renderer, FRDGBuilder& GraphBuilder, FMaterialCacheBlackboardData& Data, FMaterialCacheRenderData& RenderData, FMaterialCacheLayerRenderData& LayerRenderData, FMaterialCacheNaniteContext& Context, uint32 LayerBatchIndex)
+static void MaterialCacheRenderNanitePages(FSceneRendererBase* Renderer, FRDGBuilder& GraphBuilder, FMaterialCacheRenderData& RenderData, FMaterialCacheLayerRenderData& LayerRenderData, FMaterialCacheNaniteContext& Context, uint32 LayerBatchIndex)
 {
-	const FIntPoint TileSize = GetMaterialCacheTileSize();
-
 	const FMaterialCachePageCollection& Collection = RenderData.PageCollections[static_cast<uint32>(EMaterialCacheRenderPath::NaniteRaster)];
 
 	if (Collection.Pages.IsEmpty())
@@ -1044,7 +1173,7 @@ static void MaterialCacheRenderNanitePages(FSceneRenderer* Renderer, FRDGBuilder
 		Params,
 		ERDGPassFlags::Compute | ERDGPassFlags::NeverCull,
 		[
-			Flags, TileSize, Params, &LayerRenderData
+			Params, &LayerRenderData, Flags
 		](FRHICommandList& RHICmdList) mutable
 		{
 			// Subsequent batches can run in parallel without issue
@@ -1052,7 +1181,7 @@ static void MaterialCacheRenderNanitePages(FSceneRenderer* Renderer, FRDGBuilder
 			{
 				for (FMaterialCacheGenericCSPrimitiveBatch& PrimitiveBatch : MaterialBatch.PrimitiveBatches)
 				{
-					auto Shader = TShaderRef<FMaterialCacheNaniteShadeCS>::Cast(PrimitiveBatch.ShadingCommand->ComputeShader);
+					TShaderRefBase<FMaterialCacheNaniteShadeCS, FShaderMapPointerTable> Shader = TShaderRef<FMaterialCacheNaniteShadeCS>::Cast(PrimitiveBatch.ShadingCommand->ComputeShader);
 
 					if (!Shader.IsValid())
 					{
@@ -1062,11 +1191,15 @@ static void MaterialCacheRenderNanitePages(FSceneRenderer* Renderer, FRDGBuilder
 
 					SetComputePipelineState(RHICmdList, Shader.GetComputeShader());
 
+					// TODO: Case with no root support
+					check(GRHISupportsShaderRootConstants);
+
 					FUintVector4 RootData;
 					RootData.X = PrimitiveBatch.PageIndirectionOffset;
-					RootData.Y = 0;
+					RootData.Y = PrimitiveBatch.ShadingBin;
 					RootData.Z = static_cast<uint32>(ENaniteMeshPass::MaterialCache);
-					RootData.W = static_cast<uint32>(Flags);
+					RootData.W = Flags;
+					RHICmdList.SetShaderRootConstants(RootData);
 
 					// Bind parameters
 					FRHIBatchedShaderParameters& ShadingParameters = RHICmdList.GetScratchShaderParameters();
@@ -1074,13 +1207,9 @@ static void MaterialCacheRenderNanitePages(FSceneRenderer* Renderer, FRDGBuilder
 					Shader->SetPassParameters(ShadingParameters, RootData, Params->PageIndirections->GetRHI());
 					RHICmdList.SetBatchedShaderParameters(Shader.GetComputeShader(), ShadingParameters);
 
-					// TODO: Case with no root support
-					check(GRHISupportsShaderRootConstants);
-					RHICmdList.SetShaderRootConstants(RootData);
-
 					// Dispatch the bin over all pages
 					RHICmdList.DispatchComputeShader(
-						FMath::DivideAndRoundUp(TileSize.X * TileSize.Y, 64),
+						FMath::DivideAndRoundUp(GetMaterialCacheTileThreadCount(), 64u),
 						PrimitiveBatch.Pages.Num(),
 						1
 					);
@@ -1089,10 +1218,8 @@ static void MaterialCacheRenderNanitePages(FSceneRenderer* Renderer, FRDGBuilder
 		});
 }
 
-static void MaterialCacheSetupVertexInvariantContext(FSceneRenderer* Renderer, FRDGBuilder& GraphBuilder, FMaterialCacheSceneExtension& SceneExtension, FMaterialCacheBlackboardData& Data, FMaterialCacheRenderData& RenderData, FMaterialCacheVertexInvariantContext& Context)
+static void MaterialCacheSetupVertexInvariantContext(FSceneRendererBase* Renderer, FRDGBuilder& GraphBuilder, FMaterialCacheSceneExtension& SceneExtension, FMaterialCacheRenderData& RenderData, FMaterialCacheVertexInvariantContext& Context)
 {
-	const FIntPoint TileSize = GetMaterialCacheTileSize();
-
 	const FMaterialCachePageCollection& Collection = RenderData.PageCollections[static_cast<uint32>(EMaterialCacheRenderPath::VertexInvariant)];
 
 	if (Collection.Pages.IsEmpty())
@@ -1102,7 +1229,7 @@ static void MaterialCacheSetupVertexInvariantContext(FSceneRenderer* Renderer, F
 
 	// All shading data, one per page
 	FRDGUploadData<UE::HLSL::FMaterialCacheBinData> ShadingDataArray(GraphBuilder, Collection.Pages.Num());
-	GetShadingBinData(Data, SceneExtension, Collection, ShadingDataArray, TileSize);
+	GetShadingBinData(RenderData, SceneExtension, Collection, ShadingDataArray);
 
 	FRDGBufferRef ShadingBinData = CreateStructuredBuffer(
 		GraphBuilder,
@@ -1114,15 +1241,15 @@ static void MaterialCacheSetupVertexInvariantContext(FSceneRenderer* Renderer, F
 
 	FMaterialCacheUniformParameters* PassUniformParameters = GraphBuilder.AllocParameters<FMaterialCacheUniformParameters>();
 	PassUniformParameters->ShadingBinData = GraphBuilder.CreateSRV(ShadingBinData);
-	SetupSceneTextureUniformParameters(GraphBuilder, &Renderer->GetActiveSceneTextures(), Renderer->Scene->GetFeatureLevel(), ESceneTextureSetupMode::None, PassUniformParameters->SceneTextures);
+	PassUniformParameters->TileParams = GetMaterialCacheTileParams();
+	PassUniformParameters->TileOrderingParams = GetMaterialCacheTileOrderingParams();
+	SetupSceneTextureUniformParameters(GraphBuilder, nullptr, Renderer->Scene->GetFeatureLevel(), ESceneTextureSetupMode::None, PassUniformParameters->SceneTextures);
 
 	Context.PassUniformParameters = PassUniformParameters;
 }
 
-static void MaterialCacheRenderVertexInvariantPages(FSceneRenderer* Renderer, FRDGBuilder& GraphBuilder, FMaterialCacheBlackboardData& Data, FMaterialCacheRenderData& RenderData, FMaterialCacheLayerRenderData& LayerRenderData, FMaterialCacheVertexInvariantContext& Context, uint32 LayerBatchIndex)
+static void MaterialCacheRenderVertexInvariantPages(FSceneRendererBase* Renderer, FRDGBuilder& GraphBuilder, FMaterialCacheRenderData& RenderData, FMaterialCacheLayerRenderData& LayerRenderData, FMaterialCacheVertexInvariantContext& Context, uint32 LayerBatchIndex)
 {
-	const FIntPoint TileSize = GetMaterialCacheTileSize();
-
 	const FMaterialCachePageCollection& Collection = RenderData.PageCollections[static_cast<uint32>(EMaterialCacheRenderPath::VertexInvariant)];
 
 	if (Collection.Pages.IsEmpty())
@@ -1148,7 +1275,7 @@ static void MaterialCacheRenderVertexInvariantPages(FSceneRenderer* Renderer, FR
 		Params,
 		ERDGPassFlags::Compute | ERDGPassFlags::NeverCull,
 		[
-			&LayerRenderData, Flags, TileSize, Params
+			&LayerRenderData, Flags, Params
 		](FRHICommandList& RHICmdList) mutable
 		{
 			// Subsequent batches can run in parallel without issue
@@ -1156,7 +1283,7 @@ static void MaterialCacheRenderVertexInvariantPages(FSceneRenderer* Renderer, FR
 			{
 				for (const FMaterialCacheGenericCSPrimitiveBatch& PrimitiveBatch : MaterialBatch.PrimitiveBatches)
 				{
-					auto Shader = TShaderRef<FMaterialCacheShadeCS>::Cast(PrimitiveBatch.ShadingCommand->ComputeShader);
+					TShaderRefBase<FMaterialCacheShadeCS, FShaderMapPointerTable> Shader = TShaderRef<FMaterialCacheShadeCS>::Cast(PrimitiveBatch.ShadingCommand->ComputeShader);
 					if (!Shader.IsValid())
 					{
 						UE_LOG(LogRenderer, Error, TEXT("Invalid shading command"));
@@ -1165,25 +1292,24 @@ static void MaterialCacheRenderVertexInvariantPages(FSceneRenderer* Renderer, FR
 
 					SetComputePipelineState(RHICmdList, Shader.GetComputeShader());
 
+					// TODO: Case with no root support
+					check(GRHISupportsShaderRootConstants);
+
 					FUintVector4 RootData;
 					RootData.X = PrimitiveBatch.PageIndirectionOffset;
 					RootData.Y = static_cast<uint32>(Flags);
-					RootData.Z = 0;
-					RootData.W = 0;
+					RootData.Z = PrimitiveBatch.UVCoordinateIndex;
+					RHICmdList.SetShaderRootConstants(RootData);
 
 					// Bind parameters
 					FRHIBatchedShaderParameters& ShadingParameters = RHICmdList.GetScratchShaderParameters();
 					PrimitiveBatch.ShadingCommand->ShaderBindings.SetParameters(ShadingParameters);
 					Shader->SetPassParameters(ShadingParameters, RootData, Params->PageIndirections->GetRHI());
 					RHICmdList.SetBatchedShaderParameters(Shader.GetComputeShader(), ShadingParameters);
-
-					// TODO: Case with no root support
-					check(GRHISupportsShaderRootConstants);
-					RHICmdList.SetShaderRootConstants(RootData);
-
+					
 					// Dispatch the bin over all pages
 					RHICmdList.DispatchComputeShader(
-						FMath::DivideAndRoundUp(TileSize.X * TileSize.Y, 64),
+						FMath::DivideAndRoundUp(GetMaterialCacheTileThreadCount(), 64u),
 						PrimitiveBatch.Pages.Num(),
 						1
 					);
@@ -1193,22 +1319,50 @@ static void MaterialCacheRenderVertexInvariantPages(FSceneRenderer* Renderer, FR
 	);
 }
 
-static void GetNaniteRectArray(const FMaterialCachePageCollection& Collection, const FIntPoint& TileSize, FRDGUploadData<FUintVector4>& Out)
+static void GetNaniteRectArray(const FMaterialCachePageCollection& Collection, const FIntPoint& RenderTileSize, const TArrayView<FIntPoint>& TileOffsets, FRDGUploadData<FUintVector4>& Out)
 {
 	for (int32 PageIndex = 0; PageIndex < Collection.Pages.Num(); PageIndex++)
 	{
+		const FIntPoint& TileOffset = TileOffsets[PageIndex];
+				
 		Out[PageIndex] = FUintVector4(
-			TileSize.X * PageIndex,
-			0,
-			TileSize.X * (PageIndex + 1),
-			TileSize.Y
+			TileOffset.X,
+			TileOffset.Y,
+			TileOffset.X + RenderTileSize.X,
+			TileOffset.Y + RenderTileSize.Y
 		);
 	}
 }
 
-static void MaterialCacheSetupNaniteContext(FSceneRenderer* Renderer, FRDGBuilder& GraphBuilder, FMaterialCacheSceneExtension& SceneExtension, FMaterialCacheBlackboardData& Data, FMaterialCacheRenderData& RenderData, FMaterialCacheNaniteContext& Context)
+static FIntPoint MaterialCacheArrangeRenderTiles(const FMaterialCachePageCollection& Collection, const FIntPoint RenderTileSize, TArray<FIntPoint, SceneRenderingAllocator>& TileOffsets)
 {
-	const FIntPoint TileSize = GetMaterialCacheTileSize();
+	FIntPoint ContextSize = FIntPoint::ZeroValue;
+	TileOffsets.SetNumZeroed(Collection.Pages.Num());
+
+	// Arrange horizontally, wrap around on limits
+	FIntPoint ContextTileOffset = FIntPoint::ZeroValue;
+	for (int32 PageIndex = 0; PageIndex < Collection.Pages.Num(); PageIndex++)
+	{
+		TileOffsets[PageIndex] = ContextTileOffset;
+		ContextSize = ContextSize.ComponentMax(ContextTileOffset + RenderTileSize);
+
+		// Advance X
+		ContextTileOffset.X += RenderTileSize.X;
+
+		// Wrap around if needed
+		if (ContextTileOffset.X + RenderTileSize.X >= GRHIGlobals.MaxTextureDimensions)
+		{
+			ContextTileOffset.X = 0;
+			ContextTileOffset.Y += RenderTileSize.Y;
+		}
+	}
+
+	return ContextSize;
+}
+
+static void MaterialCacheSetupNaniteContext(FSceneRendererBase* Renderer, FRDGBuilder& GraphBuilder, FMaterialCacheSceneExtension& SceneExtension, FMaterialCacheRenderData& RenderData, FMaterialCacheNaniteContext& Context)
+{
+	const FIntPoint RenderTileSize = GetMaterialCacheRenderTileSize();
 	
 	const FMaterialCachePageCollection& Collection = RenderData.PageCollections[static_cast<uint32>(EMaterialCacheRenderPath::NaniteRaster)];
 
@@ -1231,16 +1385,19 @@ static void MaterialCacheSetupNaniteContext(FSceneRenderer* Renderer, FRDGBuilde
 		RenderData.Nanite.ShadingCommands,
 		Nanite::EBuildShadingCommandsMode::Custom
 	);
-
+	
+	TArray<FIntPoint, SceneRenderingAllocator> TileOffsets;
+	FIntPoint RasterContextSize = MaterialCacheArrangeRenderTiles(Collection, RenderTileSize, TileOffsets);;
+	
 	// Create a view per page, we render all views laid out horizontally across the vis-buffer
 	Nanite::FPackedViewArray* NaniteViews = Nanite::FPackedViewArray::CreateWithSetupTask(
 		GraphBuilder,
 		Collection.Pages.Num(),
-		[&Data, TileSize, Renderer, &Collection](Nanite::FPackedViewArray::ArrayType& OutViews)
+		[RenderTileSize, RasterContextSize, Renderer, &TileOffsets, &Collection](Nanite::FPackedViewArray::ArrayType& OutViews)
 		{
 			const FMatrix ProjectionMatrix = FReversedZOrthoMatrix(
-				0, TileSize.X,
-				0, TileSize.Y,
+				0, RenderTileSize.X,
+				0, RenderTileSize.Y,
 				1.0f,
 				0
 			);
@@ -1251,12 +1408,13 @@ static void MaterialCacheSetupNaniteContext(FSceneRenderer* Renderer, FRDGBuilde
 			Initializer.ProjectionMatrix = ProjectionMatrix;
 			Initializer.ConstrainedViewRect = Renderer->Views[0].SceneViewInitOptions.GetConstrainedViewRect();
 			Initializer.StereoPass = Renderer->Views[0].SceneViewInitOptions.StereoPass;
-			auto ViewMatrices = FViewMatrices(Initializer);
+			FViewMatrices ViewMatrices = FViewMatrices(Initializer);
 
+			// Shared view parameters
 			Nanite::FPackedViewParams Params;
 			Params.ViewMatrices = ViewMatrices;
 			Params.PrevViewMatrices = ViewMatrices;
-			Params.RasterContextSize = FIntPoint(TileSize.X * Collection.Pages.Num(), TileSize.Y);
+			Params.RasterContextSize = RasterContextSize;
 			Params.Flags = 0x0;
 			Params.StreamingPriorityCategory = 3;
 			Params.MinBoundsRadius = 0;
@@ -1266,47 +1424,47 @@ static void MaterialCacheSetupNaniteContext(FSceneRenderer* Renderer, FRDGBuilde
 			Params.GlobalClippingPlane = Renderer->Views[0].GlobalClippingPlane;
 			Params.SceneRendererPrimaryViewId = Renderer->Views[0].SceneRendererPrimaryViewId;
 
-			uint32_t PageOffset = 0;
-
-			for (const FMaterialCacheBlackboardPendingEntry& PendingEntry : Data.PendingEntries)
+			// Setup pages
+			for (int32 PageIndex = 0; PageIndex < Collection.Pages.Num(); PageIndex++)
 			{
-				for (const FMaterialCachePendingPageEntry& Page : PendingEntry.Pages)
-				{
-					Params.ViewRect = FIntRect(
-						TileSize.X * PageOffset,
-						0,
-						TileSize.X * (PageOffset + 1),
-						TileSize.Y
-					);
+				const FMaterialCachePageInfo& PageInfo = Collection.Pages[PageIndex];
 
-					Nanite::FPackedView View = Nanite::CreatePackedView(Params);
+				const FIntPoint& TileOffset = TileOffsets[PageIndex];
+				
+				Params.ViewRect = FIntRect(
+					TileOffset.X,
+					TileOffset.Y,
+					TileOffset.X + RenderTileSize.X,
+					TileOffset.Y + RenderTileSize.Y
+				);
 
-					View.MaterialCacheUnwrapMinAndInvSize = FVector4f(
-						Page.Page.UVRect.Min.X,
-						Page.Page.UVRect.Min.Y,
-						1.0f / (Page.Page.UVRect.Max.X - Page.Page.UVRect.Min.X),
-						1.0f / (Page.Page.UVRect.Max.Y - Page.Page.UVRect.Min.Y)
-					);
+				Nanite::FPackedView View = Nanite::CreatePackedView(Params);
 
-					View.MaterialCachePageAdvanceAndInvCount = FVector4f(
-						PageOffset / static_cast<float>(Collection.Pages.Num()),
-						1.0f / Collection.Pages.Num()
-					);
+				View.MaterialCacheUnwrapMinAndInvSize = FVector4f(
+					PageInfo.Page.UVRect.Min.X,
+					PageInfo.Page.UVRect.Min.Y,
+					1.0f / (PageInfo.Page.UVRect.Max.X - PageInfo.Page.UVRect.Min.X),
+					1.0f / (PageInfo.Page.UVRect.Max.Y - PageInfo.Page.UVRect.Min.Y)
+				);
 
-					OutViews.Add(MoveTemp(View));
+				View.MaterialCachePageOffsetAndInvSize = FVector4f(
+					TileOffset.X / static_cast<float>(RasterContextSize.X),
+					TileOffset.Y / static_cast<float>(RasterContextSize.Y),
+					RenderTileSize.X / static_cast<float>(RasterContextSize.X),
+					RenderTileSize.Y / static_cast<float>(RasterContextSize.Y)
+				);
 
-					PageOffset++;
-				}
+				OutViews.Add(MoveTemp(View));
 			}
 		});
 
 	// Rasterization view rectangles, one per page
 	FRDGUploadData<FUintVector4> RasterRectArray(GraphBuilder, Collection.Pages.Num());
-	GetNaniteRectArray(Collection, TileSize, RasterRectArray);
+	GetNaniteRectArray(Collection, RenderTileSize, TileOffsets, RasterRectArray);
 
 	// All shading data, one per page
 	FRDGUploadData<UE::HLSL::FMaterialCacheBinData> ShadingDataArray(GraphBuilder, Collection.Pages.Num());
-	GetShadingBinData(Data, SceneExtension, Collection, ShadingDataArray, TileSize);
+	GetShadingBinData(RenderData, SceneExtension, Collection, ShadingDataArray);
 
 	FRDGBufferRef RasterRectBuffer = CreateUploadBuffer(
 		GraphBuilder,
@@ -1340,9 +1498,9 @@ static void MaterialCacheSetupNaniteContext(FSceneRenderer* Renderer, FRDGBuilde
 	Nanite::FRasterContext RasterContext = Nanite::InitRasterContext(
 		GraphBuilder,
 		SharedContext,
-		Renderer->ViewFamily,
-		FIntPoint(TileSize.X * Collection.Pages.Num(), TileSize.Y),
-		FIntRect(0, 0, TileSize.X * Collection.Pages.Num(), TileSize.Y),
+		*Renderer->GetViewFamily(),
+		RasterContextSize,
+		FIntRect(0, 0, RasterContextSize.X, RasterContextSize.Y),
 		Nanite::EOutputBufferMode::VisBuffer,
 		true,
 		false,
@@ -1397,6 +1555,7 @@ static void MaterialCacheSetupNaniteContext(FSceneRenderer* Renderer, FRDGBuilde
 	ShadingUniformParameters->ClusterPageData = Nanite::GStreamingManager.GetClusterPageDataSRV(GraphBuilder);
 	ShadingUniformParameters->HierarchyBuffer = Nanite::GStreamingManager.GetHierarchySRV(GraphBuilder);
 	ShadingUniformParameters->VisibleClustersSWHW = GraphBuilder.CreateSRV(RasterResults.VisibleClustersSWHW);
+	ShadingUniformParameters->AssemblyTransforms = GraphBuilder.CreateSRV(RasterResults.AssemblyTransforms);
 	ShadingUniformParameters->VisBuffer64 = RasterContext.VisBuffer64;
 	ShadingUniformParameters->DbgBuffer64 = SystemTextures.Black;
 	ShadingUniformParameters->DbgBuffer32 = SystemTextures.Black;
@@ -1416,11 +1575,13 @@ static void MaterialCacheSetupNaniteContext(FSceneRenderer* Renderer, FRDGBuilde
 
 	FMaterialCacheUniformParameters* PassUniformParameters = GraphBuilder.AllocParameters<FMaterialCacheUniformParameters>();
 	PassUniformParameters->ShadingBinData = GraphBuilder.CreateSRV(ShadingBinData);
-	SetupSceneTextureUniformParameters(GraphBuilder, &Renderer->GetActiveSceneTextures(), Renderer->Scene->GetFeatureLevel(), ESceneTextureSetupMode::None, PassUniformParameters->SceneTextures);
+	PassUniformParameters->TileParams = GetMaterialCacheTileParams();
+	PassUniformParameters->TileOrderingParams = GetMaterialCacheTileOrderingParams();
+	SetupSceneTextureUniformParameters(GraphBuilder, nullptr, Renderer->Scene->GetFeatureLevel(), ESceneTextureSetupMode::None, PassUniformParameters->SceneTextures);
 	Context.PassUniformParameters = PassUniformParameters;
 }
 
-static void MaterialCacheFinalizePages(FSceneRenderer* Renderer, FRDGBuilder& GraphBuilder, FMaterialCacheBlackboardData& Data, FMaterialCacheRenderData& RenderData)
+static void MaterialCacheFinalizePages(FSceneRendererBase* Renderer, FRDGBuilder& GraphBuilder, FMaterialCacheSceneExtension& SceneExtension, FMaterialCacheRenderData& RenderData)
 {
 	RDG_EVENT_SCOPE(GraphBuilder, "Finalize Pages");
 
@@ -1429,8 +1590,6 @@ static void MaterialCacheFinalizePages(FSceneRenderer* Renderer, FRDGBuilder& Gr
 		return;
 	}
 
-	const FIntPoint TileSize = GetMaterialCacheTileSize();
-
 	FRDGUploadData<UE::HLSL::FMaterialCachePageWriteData> PageWriteDataArray(GraphBuilder, RenderData.ABuffer.Pages.Num());
 
 	for (int32 PageIndex = 0; PageIndex < RenderData.ABuffer.Pages.Num(); PageIndex++)
@@ -1438,7 +1597,7 @@ static void MaterialCacheFinalizePages(FSceneRenderer* Renderer, FRDGBuilder& Gr
 		const FMaterialCachePageEntry& Page = RenderData.ABuffer.Pages[PageIndex];
 
 		UE::HLSL::FMaterialCachePageWriteData& BinData = PageWriteDataArray[PageIndex];
-		BinData.ABufferPhysicalPosition = GetMaterialCacheABufferTilePhysicalLocation(Data.RenderData, PageIndex);
+		BinData.ABufferPhysicalPosition = GetMaterialCacheABufferTilePhysicalLocation(RenderData, PageIndex);
 		BinData.VTPhysicalPosition = FUintVector2(Page.TileRect.Min.X, Page.TileRect.Min.Y);
 	}
 
@@ -1449,29 +1608,88 @@ static void MaterialCacheFinalizePages(FSceneRenderer* Renderer, FRDGBuilder& Gr
 		PageWriteDataArray.NumBytes()
 	);
 
-	auto* PassParameters = GraphBuilder.AllocParameters<FMaterialCacheABufferWritePagesCS::FParameters>();
-	PassParameters->PageWriteData = GraphBuilder.CreateSRV(PageWriteData);
-	PassParameters->ABuffer0 = GraphBuilder.CreateSRV(RenderData.ABuffer.ABufferTextures[0]);
-	PassParameters->ABuffer1 = GraphBuilder.CreateSRV(RenderData.ABuffer.ABufferTextures[1]);
-	PassParameters->ABuffer2 = GraphBuilder.CreateSRV(RenderData.ABuffer.ABufferTextures[2]);
-	PassParameters->RWVTLayer0 = GraphBuilder.CreateUAV(GraphBuilder.RegisterExternalTexture(Data.PendingEntries[0].Setup.PhysicalRenderTargets[0]));
-	PassParameters->RWVTLayer1 = GraphBuilder.CreateUAV(GraphBuilder.RegisterExternalTexture(Data.PendingEntries[0].Setup.PhysicalRenderTargets[1]));
-	PassParameters->RWVTLayer2 = GraphBuilder.CreateUAV(GraphBuilder.RegisterExternalTexture(Data.PendingEntries[0].Setup.PhysicalRenderTargets[2]));
+	const uint32 BlockSH = 2;
+	const uint32 TexelThreadCountX = GetMaterialCacheTileWidth() + GetMaterialCacheTileBorderWidth() * 2;
+	const uint32 BlockThreadCountX = TexelThreadCountX >> BlockSH;
 
-	FComputeShaderUtils::AddPass(
-		GraphBuilder,
-		RDG_EVENT_NAME("WritePages"),
-		Renderer->Views[0].ShaderMap->GetShader<FMaterialCacheABufferWritePagesCS>(),
-		PassParameters,
-		FIntVector(FMath::DivideAndRoundUp(TileSize.X * TileSize.Y, 64), RenderData.ABuffer.Pages.Num(), 1));
+	// The ABuffer layout is generated, to avoid generating a page writers potentially per-tag we instead
+	// only permute on the render and compressed formats, and invoke it for each respective ABuffer.
+	for (int32 ABufferIndex = 0; ABufferIndex < RenderData.ABuffer.ABufferTextures.Num(); ABufferIndex++)
+	{
+		// Destination target
+		IPooledRenderTarget* RenderTarget = RenderData.Bucket->PendingEntries[0].Setup.PhysicalRenderTargets[ABufferIndex];
+
+		// The "compressed" format of this layer
+		// TODO: Maybe just call it storage format?
+		EPixelFormat CompressedFormat = RenderData.Bucket->TagLayout.Layers[ABufferIndex].CompressedFormat;
+
+		// Are we writing to a compressed format?
+		const bool bIsCompressed = IsBlockCompressedFormat(CompressedFormat);
+		
+		FMaterialCacheABufferWritePagesCS::FParameters* PassParameters = GraphBuilder.AllocParameters<FMaterialCacheABufferWritePagesCS::FParameters>();
+		PassParameters->PageWriteData = GraphBuilder.CreateSRV(PageWriteData);
+		PassParameters->ABuffer = GraphBuilder.CreateSRV(RenderData.ABuffer.ABufferTextures[ABufferIndex]);
+		PassParameters->TextureSampler = TStaticSamplerState<SF_Bilinear>::GetRHI();
+		PassParameters->TexelSize = FVector2f(1.0f / RenderData.ABuffer.ABufferTextures[0]->Desc.Extent.X, 1.0f / RenderData.ABuffer.ABufferTextures[0]->Desc.Extent.Y);
+		PassParameters->bSRGB = RenderData.Bucket->TagLayout.Layers[ABufferIndex].bIsSRGB;
+		PassParameters->BlockOrThreadCount = bIsCompressed ? BlockThreadCountX : TexelThreadCountX;
+
+		// If compressed, bind the compressed aliased format, otherwise the uncompressed
+		if (bIsCompressed)
+		{
+			PassParameters->RWVTLayerCompressed = GraphBuilder.CreateUAV(GraphBuilder.RegisterExternalTexture(RenderTarget, ERDGTextureFlags::ForceImmediateFirstBarrier));
+			PassParameters->RWVTLayerUncompressed = PassParameters->RWVTLayerCompressed;
+		}
+		else
+		{
+			PassParameters->RWVTLayerUncompressed = GraphBuilder.CreateUAV(GraphBuilder.RegisterExternalTexture(RenderTarget, ERDGTextureFlags::ForceImmediateFirstBarrier),  ERDGUnorderedAccessViewFlags::None, CompressedFormat);
+			PassParameters->RWVTLayerCompressed = PassParameters->RWVTLayerUncompressed;
+		}
+
+		FMaterialCacheABufferWritePagesCS::FPermutationDomain PermutationVector;
+		PermutationVector.Set<FMaterialCacheABufferWritePagesCS::FCompressMode>(FMaterialCacheABufferWritePagesCS::GetCompressMode(CompressedFormat));
+		
+		GraphBuilder.AddPass(
+			RDG_EVENT_NAME("WritePages"),
+			PassParameters,
+			ERDGPassFlags::Compute,
+			[Renderer, &RenderData, PermutationVector, PassParameters](FRDGAsyncTask, FRHIComputeCommandList& RHICmdList)
+		{
+			FComputeShaderUtils::Dispatch(
+				RHICmdList,
+				Renderer->Views[0].ShaderMap->GetShader<FMaterialCacheABufferWritePagesCS>(PermutationVector),
+				*PassParameters,
+				FIntVector(
+					FMath::DivideAndRoundUp(PassParameters->BlockOrThreadCount, 8u),
+					FMath::DivideAndRoundUp(PassParameters->BlockOrThreadCount, 8u),
+					RenderData.ABuffer.Pages.Num()
+				)
+			);
+		});
+	}
+}
+
+static FRDGTextureRef GetMaterialCacheABufferTexture(FMaterialCacheRenderData& RenderData, int32 Index)
+{
+	if (!RenderData.ABuffer.ABufferTextures.IsValidIndex(Index))
+	{
+		return RenderData.ABuffer.ABufferTextures[0];
+	}
+	
+	return RenderData.ABuffer.ABufferTextures[Index];
 }
 
 static void SetMaterialCacheABufferParameters(FRDGBuilder& GraphBuilder, FMaterialCacheRenderData& RenderData, FMaterialCacheHardwareContext& HardwareContext, FMaterialCacheNaniteContext& NaniteContext, FMaterialCacheVertexInvariantContext& VertexInvariantContext)
 {
 	FMaterialCacheABufferParameters PassParameters;
-	PassParameters.RWABuffer0 = GraphBuilder.CreateUAV(RenderData.ABuffer.ABufferTextures[0], ERDGUnorderedAccessViewFlags::SkipBarrier);
-	PassParameters.RWABuffer1 = GraphBuilder.CreateUAV(RenderData.ABuffer.ABufferTextures[1], ERDGUnorderedAccessViewFlags::SkipBarrier);
-	PassParameters.RWABuffer2 = GraphBuilder.CreateUAV(RenderData.ABuffer.ABufferTextures[2], ERDGUnorderedAccessViewFlags::SkipBarrier);
+	PassParameters.RWABuffer_0 = GraphBuilder.CreateUAV(GetMaterialCacheABufferTexture(RenderData, 0), ERDGUnorderedAccessViewFlags::SkipBarrier);
+	PassParameters.RWABuffer_1 = GraphBuilder.CreateUAV(GetMaterialCacheABufferTexture(RenderData, 1), ERDGUnorderedAccessViewFlags::SkipBarrier);
+	PassParameters.RWABuffer_2 = GraphBuilder.CreateUAV(GetMaterialCacheABufferTexture(RenderData, 2), ERDGUnorderedAccessViewFlags::SkipBarrier);
+	PassParameters.RWABuffer_3 = GraphBuilder.CreateUAV(GetMaterialCacheABufferTexture(RenderData, 3), ERDGUnorderedAccessViewFlags::SkipBarrier);
+	PassParameters.RWABuffer_4 = GraphBuilder.CreateUAV(GetMaterialCacheABufferTexture(RenderData, 4), ERDGUnorderedAccessViewFlags::SkipBarrier);
+	PassParameters.RWABuffer_5 = GraphBuilder.CreateUAV(GetMaterialCacheABufferTexture(RenderData, 5), ERDGUnorderedAccessViewFlags::SkipBarrier);
+	PassParameters.RWABuffer_6 = GraphBuilder.CreateUAV(GetMaterialCacheABufferTexture(RenderData, 6), ERDGUnorderedAccessViewFlags::SkipBarrier);
+	PassParameters.RWABuffer_7 = GraphBuilder.CreateUAV(GetMaterialCacheABufferTexture(RenderData, 7), ERDGUnorderedAccessViewFlags::SkipBarrier);
 
 	if (HardwareContext.PassUniformParameters)
 	{
@@ -1489,9 +1707,8 @@ static void SetMaterialCacheABufferParameters(FRDGBuilder& GraphBuilder, FMateri
 	}
 }
 
-static void MaterialCacheRenderLayers(FSceneRenderer* Renderer, FRDGBuilder& GraphBuilder, FMaterialCacheSceneExtension& SceneExtension, FMaterialCacheBlackboardData& Data)
+static void MaterialCacheRenderLayers(FSceneRendererBase* Renderer, FRDGBuilder& GraphBuilder, FMaterialCacheSceneExtension& SceneExtension, FMaterialCacheRenderData& RenderData)
 {
-	FMaterialCacheRenderData& RenderData = Data.RenderData;
 	MaterialCacheCreateABuffer(GraphBuilder, RenderData);
 
 	// Scope for timings, composite all pages
@@ -1500,13 +1717,13 @@ static void MaterialCacheRenderLayers(FSceneRenderer* Renderer, FRDGBuilder& Gra
 		RDG_GPU_STAT_SCOPE(GraphBuilder, MaterialCacheCompositePages);
 
 		FMaterialCacheHardwareContext HardwareContext;
-		MaterialCacheSetupHardwareContext(Renderer, GraphBuilder, SceneExtension, Data, RenderData, HardwareContext);
+		MaterialCacheSetupHardwareContext(Renderer, GraphBuilder, SceneExtension, RenderData, HardwareContext);
 
 		FMaterialCacheNaniteContext NaniteContext;
-		MaterialCacheSetupNaniteContext(Renderer, GraphBuilder, SceneExtension, Data, RenderData, NaniteContext);
+		MaterialCacheSetupNaniteContext(Renderer, GraphBuilder, SceneExtension, RenderData, NaniteContext);
 
 		FMaterialCacheVertexInvariantContext VertexInvariantContext;
-		MaterialCacheSetupVertexInvariantContext(Renderer, GraphBuilder, SceneExtension, Data, RenderData, VertexInvariantContext);
+		MaterialCacheSetupVertexInvariantContext(Renderer, GraphBuilder, SceneExtension, RenderData, VertexInvariantContext);
 
 		for (int32 LayerIndex = 0; LayerIndex < RenderData.Layers.Num(); LayerIndex++)
 		{
@@ -1518,34 +1735,46 @@ static void MaterialCacheRenderLayers(FSceneRenderer* Renderer, FRDGBuilder& Gra
 
 			// Render all pages for this layer
 			MaterialCacheRenderHardwarePages(Renderer, GraphBuilder, RenderData, Layer, HardwareContext, LayerIndex);
-			MaterialCacheRenderNanitePages(Renderer, GraphBuilder, Data, RenderData, Layer, NaniteContext, LayerIndex);
-			MaterialCacheRenderVertexInvariantPages(Renderer, GraphBuilder, Data, RenderData, Layer, VertexInvariantContext, LayerIndex);
+			MaterialCacheRenderNanitePages(Renderer, GraphBuilder, RenderData, Layer, NaniteContext, LayerIndex);
+			MaterialCacheRenderVertexInvariantPages(Renderer, GraphBuilder, RenderData, Layer, VertexInvariantContext, LayerIndex);
 		}
 	}
 
 	RDG_EVENT_SCOPE_STAT(GraphBuilder, MaterialCacheFinalize, "MaterialCacheFinalize");
 	RDG_GPU_STAT_SCOPE(GraphBuilder, MaterialCacheFinalize);
 
-	MaterialCacheFinalizePages(Renderer, GraphBuilder, Data, RenderData);
+	MaterialCacheFinalizePages(Renderer, GraphBuilder, SceneExtension, RenderData);
 }
 
 void MaterialCacheEnqueuePages(
 	FRDGBuilder& GraphBuilder,
+	const FMaterialCacheTagLayout& TagLayout,
 	const FMaterialCacheSetup& Setup,
 	const TArrayView<FMaterialCachePageEntry>& Pages
 )
 {
-	if (Pages.IsEmpty())
+	FSceneRendererBase* Renderer = FSceneRendererBase::GetActiveInstance(GraphBuilder);
+	if (!Renderer || Pages.IsEmpty())
 	{
 		return;
 	}
 
-	auto& Data = GraphBuilder.Blackboard.GetOrCreate<FMaterialCacheBlackboardData>();
+	FMaterialCacheSceneExtension& SceneExtension = Renderer->Scene->GetExtension<FMaterialCacheSceneExtension>();
 
-	FMaterialCacheBlackboardPendingEntry& Entry = Data.PendingEntries.Emplace_GetRef();
+	// Get or create a new bucket for the tag
+	FMaterialCachePendingTagBucket* Bucket = SceneExtension.TagBuckets.Find(TagLayout.Guid);
+	if (!Bucket)
+	{
+		Bucket = &SceneExtension.TagBuckets.Add(TagLayout.Guid);
+		Bucket->TagLayout = TagLayout;
+	}
+
+	// Initialize entry
+	FMaterialCachePendingEntry& Entry = Bucket->PendingEntries.Emplace_GetRef();
 	Entry.Setup = Setup;
 	Entry.Pages.SetNumUninitialized(Pages.Num());
 
+	// Copy over page batch
 	for (int32 PageIndex = 0; PageIndex < Pages.Num(); PageIndex++)
 	{
 		FMaterialCachePendingPageEntry& Page = Entry.Pages[PageIndex];
@@ -1554,21 +1783,48 @@ void MaterialCacheEnqueuePages(
 	}
 }
 
-void MaterialCacheRenderPages(FRDGBuilder& GraphBuilder, FSceneRenderer* Renderer)
+void MaterialCacheRenderPages(FRDGBuilder& GraphBuilder)
 {
-	auto& Data = GraphBuilder.Blackboard.GetOrCreate<FMaterialCacheBlackboardData>();
-	if (Data.PendingEntries.IsEmpty())
+	FSceneRendererBase* Renderer = FSceneRendererBase::GetActiveInstance(GraphBuilder);
+	if (!Renderer)
 	{
 		return;
 	}
 
-	RDG_EVENT_SCOPE(GraphBuilder, "MaterialCache");
+	FMaterialCacheSceneExtension& SceneExtension = Renderer->Scene->GetExtension<FMaterialCacheSceneExtension>();
 
-	auto& SceneExtension = Renderer->Scene->GetExtension<FMaterialCacheSceneExtension>();
+	// TODO: We should just have a single finalizer, which avoids all the trouble around command invalidation
+	if (SceneExtension.TagBuckets.IsEmpty())
+	{
+		return;
+	}
 
-	MaterialCacheAllocateAndBatchPages(Renderer, GraphBuilder, SceneExtension, Data);
+	// If caching is disabled, always rebuild
+	if (!GMaterialCacheCommandCaching)
+	{
+		SceneExtension.ClearCachedPrimitiveData();
+	}
+	
+	// Render serially over the tag set
+	// Tags can realistically never be batched, given that the ABuffer layout is different
+	// TODO: Is is worth it to "try" to batch for matching tag layouts, over tag guids? It would increase complexity
+	for (auto&& [Guid, Bucket] : SceneExtension.TagBuckets)
+	{
+		RDG_EVENT_SCOPE(GraphBuilder, "MaterialCache");
 
-	MaterialCacheRenderLayers(Renderer, GraphBuilder, SceneExtension, Data);
+		// Create render data on the graph's lifetime
+		FMaterialCacheRenderData& RenderData = *GraphBuilder.AllocObject<FMaterialCacheRenderData>();
+		RenderData.Bucket = &Bucket;
 
-	Data.PendingEntries.Empty();
+		// First, allocate and batch all pages
+		MaterialCacheAllocateAndBatchPages(Renderer, GraphBuilder, SceneExtension, RenderData);
+
+		// Then, render them with their allotted layers
+		if (!RenderData.ABuffer.Pages.IsEmpty())
+		{
+			MaterialCacheRenderLayers(Renderer, GraphBuilder, SceneExtension, RenderData);
+		}
+	}
+
+	SceneExtension.TagBuckets.Empty();
 }

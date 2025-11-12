@@ -8,6 +8,8 @@
 #include "UObject/Class.h"
 #include "VectorVMTypes.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(VectorVM)
+
 IMPLEMENT_MODULE(FDefaultModuleImpl, VectorVM);
 
 DECLARE_STATS_GROUP(TEXT("VectorVM"), STATGROUP_VectorVM, STATCAT_Advanced);
@@ -24,7 +26,7 @@ uint8 GetNumOpCodes()
 #if WITH_EDITOR
 UEnum* VectorVMOperandEnum = nullptr;
 
-#define VVM_OP_XM(n, ...) TEXT("#n"),
+#define VVM_OP_XM(n, ...) #n,
 static const TArray<FString> VVM_OP_NAMES
 {
 	VVM_OP_XM_LIST

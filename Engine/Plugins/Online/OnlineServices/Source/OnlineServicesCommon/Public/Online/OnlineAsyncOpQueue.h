@@ -3,7 +3,9 @@
 #pragma once
 
 
-#include "Containers/SpscQueue.h"
+#include "Containers/Ticker.h"
+#include "Containers/TransactionallySafeSpscQueue.h"
+#include "HAL/PlatformTime.h"
 #include "Online/OnlineAsyncOpHandle.h"
 
 namespace UE::Online { template <typename OpType> class TOnlineAsyncOp; }
@@ -26,9 +28,9 @@ public:
 	}
 
 	template <typename OpType>
-	void Enqueue(TOnlineAsyncOp<OpType>& Op)
+	void Enqueue(TOnlineAsyncOp<OpType>& Op, double DelayInSeconds = 0.0)
 	{
-		QueuedOperations.Enqueue(MakeShared<TWrappedOp<OpType>>(Op));
+		QueuedOperations.Enqueue(MakeShared<TWrappedOp<OpType>>(Op, DelayInSeconds));
 		TryStartOperations();
 	}
 
@@ -51,8 +53,10 @@ protected:
 	public:
 		virtual ~TWrappedOp() {}
 
-		TWrappedOp(TOnlineAsyncOp<OpType>& InOp)
+		TWrappedOp(TOnlineAsyncOp<OpType>& InOp, double InDelayInSeconds)
 			: Op(InOp.AsShared())
+			, DelayInSeconds(InDelayInSeconds)
+			, EnqueueCycles(InDelayInSeconds > 0.0 ? FPlatformTime::Cycles64() : 0)
 		{
 		}
 
@@ -66,12 +70,41 @@ protected:
 					OnCompleteEvent.Broadcast();
 				}
 			});
-			Op->Start();
+			if (DelayInSeconds > 0.0)
+			{
+				const double ElapsedTime = FPlatformTime::ToSeconds64(FPlatformTime::Cycles64() - EnqueueCycles);
+				if (DelayInSeconds > ElapsedTime)
+				{
+					TickerHandle = FTSTicker::GetCoreTicker().AddTicker(TEXT("StartDelayedOnlineAsyncOp"), DelayInSeconds - ElapsedTime,
+						[WeakOp = Op.ToWeakPtr()](float)
+						{
+							TSharedPtr<TOnlineAsyncOp<OpType>> PinnedOp = WeakOp.Pin();
+							if (PinnedOp.IsValid())
+							{
+								PinnedOp->Start();
+							}
+							return false;
+						});
+				}
+				else
+				{
+					Op->Start();
+				}
+			}
+			else
+			{
+				Op->Start();
+			}
 		}
 
 		virtual void Cancel(const FOnlineError& Reason) override final
 		{
 			Op->Cancel(Reason);
+
+			if (TickerHandle.IsValid())
+			{
+				FTSTicker::RemoveTicker(TickerHandle);
+			}
 		}
 
 		virtual bool IsComplete() const override final
@@ -86,11 +119,14 @@ protected:
 
 	private:
 		TSharedRef<TOnlineAsyncOp<OpType>> Op;
+		const double DelayInSeconds = 0.0;
+		const uint64 EnqueueCycles = 0;
 		TOnlineEventCallable<void(void)> OnCompleteEvent;
 		FOnlineEventDelegateHandle OnCompleteHandle;
+		FTSTicker::FDelegateHandle TickerHandle;
 	};
 
-	TSpscQueue<TSharedRef<IWrappedOp>> QueuedOperations;
+	TTransactionallySafeSpscQueue<TSharedRef<IWrappedOp>> QueuedOperations;
 };
 
 class FOnlineAsyncOpQueueParallel : public FOnlineAsyncOpQueue

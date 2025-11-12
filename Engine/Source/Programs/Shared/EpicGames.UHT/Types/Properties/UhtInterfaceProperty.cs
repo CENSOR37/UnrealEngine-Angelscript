@@ -1,10 +1,12 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
+using System;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.Text;
 using System.Text.Json.Serialization;
 using EpicGames.Core;
+using EpicGames.UHT.Exporters.CodeGen;
 using EpicGames.UHT.Tables;
 using EpicGames.UHT.Tokenizer;
 using EpicGames.UHT.Utils;
@@ -76,20 +78,22 @@ namespace EpicGames.UHT.Types
 		}
 
 		/// <inheritdoc/>
-		public override void CollectReferencesInternal(IUhtReferenceCollector collector, bool templateProperty)
+		public override void CollectReferencesInternal(IUhtReferenceCollector collector, bool addForwardDeclarations, bool isTemplateProperty)
 		{
-			collector.AddCrossModuleReference(InterfaceClass, false);
-		}
-
-		/// <inheritdoc/>
-		public override string? GetForwardDeclarations()
-		{
-			UhtClass? exportClass = InterfaceClass;
-			while (exportClass != null && !exportClass.ClassFlags.HasAnyFlags(EClassFlags.Native))
+			base.CollectReferencesInternal(collector, addForwardDeclarations, isTemplateProperty);
+			collector.AddCrossModuleReference(InterfaceClass, UhtSingletonType.Unregistered);
+			if (addForwardDeclarations)
 			{
-				exportClass = exportClass.SuperClass;
+				UhtClass? exportClass = InterfaceClass;
+				while (exportClass != null && !exportClass.ClassFlags.HasAnyFlags(EClassFlags.Native))
+				{
+					exportClass = exportClass.SuperClass;
+				}
+				if (exportClass != null)
+				{
+					collector.AddForwardDeclaration(exportClass);
+				}
 			}
-			return exportClass != null ? $"class {exportClass.SourceName};" : null;
 		}
 
 		/// <inheritdoc/>
@@ -129,8 +133,17 @@ namespace EpicGames.UHT.Types
 		{
 			// FScriptInterface<USomeInterface> is valid so in that case we need to pass in the interface class and not the alternate object (which in the end is the same object)
 			AppendMemberDefStart(builder, context, name, nameSuffix, offset, tabs, "FInterfacePropertyParams", "UECodeGen_Private::EPropertyGenFlags::Interface");
-			AppendMemberDefRef(builder, context, InterfaceClass.AlternateObject ?? InterfaceClass, false);
+			AppendMemberDefRef(builder, context, InterfaceClass.AlternateObject ?? InterfaceClass, Exporters.CodeGen.UhtSingletonType.Unregistered);
 			AppendMemberDefEnd(builder, context, name, nameSuffix);
+			return builder;
+		}
+
+		/// <inheritdoc/>
+		public override StringBuilder AppendConstInitMemberDef(StringBuilder builder, IUhtPropertyMemberContext context, string name, string nameSuffix, Action<StringBuilder>? outerFunc, string? offset, int tabs)
+		{
+			AppendConstInitMemberDefStart(builder, context, name, nameSuffix, outerFunc, offset, tabs);
+			AppendMemberDefRef(builder, context, InterfaceClass.AlternateObject ?? InterfaceClass, Exporters.CodeGen.UhtSingletonType.ConstInit);
+			AppendConstInitMemberDefEnd(builder, context);
 			return builder;
 		}
 

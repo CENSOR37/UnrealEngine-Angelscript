@@ -2,6 +2,7 @@
 
 #include "AnimNodes/AnimNode_RotationOffsetBlendSpace.h"
 #include "Animation/AnimInstanceProxy.h"
+#include "Animation/AnimInstance.h"
 #include "AnimationRuntime.h"
 #include "Animation/AnimTrace.h"
 
@@ -80,7 +81,7 @@ void FAnimNode_RotationOffsetBlendSpace::Evaluate_AnyThread(FPoseContext& Contex
 	// Evaluate base pose
 	BasePose.Evaluate(Context);
 
-	if (bIsLODEnabled && FAnimWeight::IsRelevant(ActualAlpha))
+	if (bIsLODEnabled && FAnimWeight::IsRelevant(ActualAlpha) && GetBlendSpace())
 	{
 		// Evaluate MeshSpaceRotation additive blendspace
 		FPoseContext MeshSpaceRotationAdditivePoseContext(Context);

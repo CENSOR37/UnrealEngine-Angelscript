@@ -13,6 +13,8 @@
 #include "IContentBrowserSingleton.h"
 #include "ContentBrowserModule.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(AnimBankFactory)
+
 #define LOCTEXT_NAMESPACE "AnimBankFactory"
 
 UAnimBankFactory::UAnimBankFactory(const FObjectInitializer& ObjectInitializer)
@@ -81,6 +83,18 @@ void UAnimBankFactory::OnTargetSkeletonSelected(const FAssetData& SelectedAsset)
 {
 	TargetSkeleton = Cast<USkeleton>(SelectedAsset.GetAsset());
 	PickerWindow->RequestDestroyWindow();
+}
+
+UAnimBankDataFactory::UAnimBankDataFactory(const FObjectInitializer& ObjectInitializer)
+: Super(ObjectInitializer)
+{
+	SupportedClass = UAnimBankData::StaticClass();
+	ProviderDataClass = UAnimBankData::StaticClass();
+}
+
+bool UAnimBankDataFactory::ConfigureProperties()
+{
+	return true;
 }
 
 #undef LOCTEXT_NAMESPACE

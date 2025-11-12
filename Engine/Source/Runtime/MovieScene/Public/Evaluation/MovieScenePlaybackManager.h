@@ -5,6 +5,7 @@
 #include "EntitySystem/MovieSceneSharedPlaybackState.h"
 #include "Evaluation/MovieScenePlayback.h"
 #include "Evaluation/MovieSceneSequenceTransform.h"
+#include "Misc/Optional.h"
 #include "MovieSceneFwd.h"
 
 class UMovieSceneSequence;
@@ -85,6 +86,14 @@ public:
 	MOVIESCENE_API void UpdateTo(const FFrameTime NextTime, FContexts& OutContexts);
 
 	/**
+	 * Updates the playback state over only the current tick. This generally does not advance the
+	 * current time by one tick, but by one *tick bound*. That is, if the current time is tick 0,
+	 * this will evaluate the [0, 0] range, advancing to an exclusive lower bound, so that the
+	 * next update will be (0, XYZ).
+	 */
+	MOVIESCENE_API FMovieSceneContext UpdateToNextTick();
+
+	/**
 	 * Returns an evaluation context for the current time, i.e. using a zero-width evaluation
 	 * range set around the current time.
 	 */
@@ -95,6 +104,8 @@ public:
 
 	/** Sets the current playback position, in display rate. */
 	MOVIESCENE_API void SetCurrentTime(const FFrameTime& InFrameTime);
+	/** Sets the current playback position, in display rate, as an offset from the effective start time. */
+	MOVIESCENE_API void SetCurrentTimeOffset(const FFrameTime& InFrameTimeOffset);
 
 	/** Get the effective playback range, in display rate, taking into account start/end offsets. */
 	MOVIESCENE_API TRange<FFrameTime> GetEffectivePlaybackRange() const;
@@ -167,6 +178,13 @@ public:
 	/** Sets the end time of the playback in display rate. */
 	MOVIESCENE_API void SetEndOffsetAsTime(const FFrameTime& InEndTime);
 
+	/** Gets the time to stop at on the last loop of playback. */
+	MOVIESCENE_API TOptional<FFrameTime> GetPlaybackEndTime() const;
+	/** Sets the time to stop at on the last loop of playback. */
+	MOVIESCENE_API void SetPlaybackEndTime(const FFrameTime& InEndTime);
+	/** Removes any previously specified time to stop at. */
+	MOVIESCENE_API void ClearPlaybackEndTime();
+
 	/** Gets whether the playback time transform should be applied to time updates. */
 	bool ShouldTransformPlaybackTime() const { return bTransformPlaybackTime; }
 	/** Sets whether the playback time transform should be applied to time updates. */
@@ -209,6 +227,8 @@ private:
 	FFrameNumber StartOffsetTicks;
 	FFrameNumber EndOffsetTicks;
 
+	TOptional<FFrameNumber> PlaybackEndTick;
+
 	int32 NumLoopsToPlay = 1;
 	int32 NumLoopsCompleted = 0;
 
@@ -218,7 +238,6 @@ private:
 
 	EMovieSceneLoopDissection DissectLooping = EMovieSceneLoopDissection::DissectOne;
 
-	bool bSupportsTimeWarp = true;
 	bool bPingPongPlayback = false;
 	bool bTransformPlaybackTime = false;
 };

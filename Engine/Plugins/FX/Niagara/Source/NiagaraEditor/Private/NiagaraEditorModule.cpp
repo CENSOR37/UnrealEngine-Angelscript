@@ -42,6 +42,7 @@
 #include "TypeEditorUtilities/NiagaraDataInterfaceCurveTypeEditorUtilities.h"
 #include "TypeEditorUtilities/NiagaraDistributionPropertyEditorUtilities.h"
 
+#include "NiagaraActorPlacement.h"
 #include "NiagaraSystemCompilingManager.h"
 #include "NiagaraEditorStyle.h"
 #include "NiagaraEditorCommands.h"
@@ -59,6 +60,7 @@
 #include "DataInterface/NiagaraDataInterfaceDataChannelRead.h"
 #include "DataInterface/NiagaraDataInterfaceDataChannelWrite.h"
 #include "DataInterface/NiagaraDataInterfaceDataTable.h"
+#include "DataInterface/NiagaraDataInterfaceDynamicMesh.h"
 #include "DataInterface/NiagaraDataInterfaceMemoryBuffer.h"
 #include "DataInterface/NiagaraDataInterfaceSimpleCounter.h"
 #include "NiagaraDataInterfaceRenderTarget2D.h"
@@ -108,6 +110,7 @@
 #include "Sections/ColorPropertySection.h"
 
 #include "Customizations/NiagaraComponentDetails.h"
+#include "Customizations/NiagaraEditorPreviewActorCustomization.h"
 #include "Customizations/NiagaraFunctionCallNodeDetails.h"
 #include "Customizations/NiagaraParameterBindingCustomization.h"
 #include "Customizations/NiagaraPlatformSetCustomization.h"
@@ -124,6 +127,7 @@
 #include "Customizations/NiagaraDataChannelDetails.h"
 #include "Customizations/SimCache/NiagaraArraySimCacheVisualizer.h"
 #include "Customizations/SimCache/FNiagaraDataChannelSimCacheVisualizer.h"
+#include "Customizations/SimCache/NiagaraDynamicMeshSimCacheVisualizer.h"
 #include "Customizations/SimCache/NiagaraMemoryBufferSimCacheVisualizer.h"
 #include "Customizations/SimCache/NiagaraRenderTargetSimCacheVisualizer.h"
 #include "Customizations/SimCache/NiagaraRenderTargetVolumeSimCacheVisualizer.h"
@@ -147,6 +151,8 @@
 
 #include "AssetCompilingManager.h"
 #include "Editor.h"
+#include "FileHelpers.h"
+#include "FileMediaSource.h"
 #include "ILevelSequenceModule.h"
 #include "HAL/PlatformFileManager.h"
 #include "HAL/FileManager.h"
@@ -165,24 +171,21 @@
 
 #include "LevelEditor.h"
 #include "LevelEditorOutlinerSettings.h"
+#include "NiagaraAssetTagDefinitions.h"
 #include "Filters/CustomClassFilterData.h"
 
 #include "Widgets/SNiagaraDebugger.h"
-#include "Widgets/AssetBrowser/NiagaraAssetBrowserConfig.h"
-#include "Widgets/AssetBrowser/SNiagaraAssetBrowser.h"
 
 #include "NiagaraDebugVis.h"
 #include "NiagaraPerfBaseline.h"
 #include "NiagaraGraphDataCache.h"
 #include "NiagaraDecalRendererProperties.h"
-#include "NiagaraEditorMenuHelpers.h"
 #include "NiagaraLightRendererProperties.h"
 #include "NiagaraRibbonRendererProperties.h"
 #include "NiagaraSpriteRendererProperties.h"
 #include "NiagaraVolumeRendererProperties.h"
 
 #include "Engine/AssetManager.h"
-#include "Widgets/AssetBrowser/SNiagaraSelectedAssetDetails.h"
 #include "NiagaraRecentAndFavoritesManager.h"
 #include "Customizations/Stack/NiagaraStackObjectPropertyCustomization_StatelessModule_DynamicMaterialParameters.h"
 #include "Stateless/Modules/NiagaraStatelessModule_DynamicMaterialParameters.h"
@@ -190,6 +193,12 @@
 
 #include "TraversalCache/TraversalBuilder.h"
 #include "TraversalCache/TraversalCache.h"
+
+#include "UserAssetTagMenuHelpers.h"
+#include "Config/TaggedAssetBrowserConfig.h"
+#include "UserAssetTagEditorUtilities.h"
+#include "Widgets/STaggedAssetBrowser.h"
+#include "Widgets/SUserAssetTagBrowserSelectedAssetDetails.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(NiagaraEditorModule)
 
@@ -229,13 +238,62 @@ static FAutoConsoleVariableRef CVarEnableCustomInlineDynamicInputFormats(
 	TEXT("If > 0 and experimental inline editors for dynamic input trees are enabled, custom formats which are defined on scripts will be applied.\n"),
 	ECVF_Default);
 
-int32 GbEnableTraversalCache = 0;
-static FAutoConsoleVariableRef CVarEnableTraversalCache(
-	TEXT("fx.Niagara.EnableTraversalCache"),
-	GbEnableTraversalCache,
-	TEXT("If > 0 the new traversal cache will be used to speed up utilities like GetStackFunctionInputs.\n"),
-	ECVF_Default);
+static FAutoConsoleCommand LogFolderPermissionsCommand = FAutoConsoleCommand(
+	TEXT("fx.Niagara.MigrateInternalTagsToUserAssetTags"),
+	TEXT("Finds and resaves Niagara assets within the current Content Browser view (recursive) that were tagged with an internal Niagara Asset Tag (such as Template, Hidden, Deprecated etc.)"),
+	FConsoleCommandWithArgsDelegate::CreateLambda(
+		[](const TArray<FString>& Args)
+		{
+			FContentBrowserModule& ContentBrowserModule = FModuleManager::Get().LoadModuleChecked<FContentBrowserModule>("ContentBrowser");
+			FContentBrowserItemPath CurrentPath = ContentBrowserModule.Get().GetCurrentPath();
+				
+			if(CurrentPath.HasInternalPath())
+			{
+				UE_LOG(LogNiagaraEditor, Display, TEXT("Trying to find tagged Niagara assets under path %s"), *CurrentPath.GetInternalPathString());
+				
+				FAssetRegistryModule& AssetRegistryModule = FModuleManager::Get().LoadModuleChecked<FAssetRegistryModule>("AssetRegistry");
+				
+				FARFilter Filter;
+				Filter.ClassPaths.Add(UNiagaraEmitter::StaticClass()->GetClassPathName());
+				Filter.ClassPaths.Add(UNiagaraSystem::StaticClass()->GetClassPathName());
+				Filter.PackagePaths.Add(CurrentPath.GetInternalPathName());
+				Filter.bRecursivePaths = true;
 
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+				for(const FNiagaraAssetTagDefinition* Definition : INiagaraModule::Get().GetInternalAssetTagDefinitions())
+				{
+					Filter.TagsAndValues.Add(FName(Definition->GetGuidAsString()));
+				}
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+				
+				TArray<FAssetData> OutAssetData;
+				AssetRegistryModule.Get().GetAssets(Filter, OutAssetData);
+
+				TArray<UPackage*> PackagesToResave;
+				Algo::Transform(OutAssetData, PackagesToResave, [](const FAssetData& AssetData)
+				{
+					return AssetData.GetPackage();
+				});
+
+				for(UPackage* Package : PackagesToResave)
+				{
+					Package->MarkPackageDirty();
+				}
+
+				if(PackagesToResave.Num() > 0)
+				{
+					UEditorLoadingAndSavingUtils::SavePackagesWithDialog(PackagesToResave, false);
+				}
+				else
+				{
+					UE_LOG(LogNiagaraEditor, Warning, TEXT("Didn't find any assets to resave under %s"), *CurrentPath.GetInternalPathString());
+				}
+			}
+			else
+			{
+				UE_LOG(LogNiagaraEditor, Warning, TEXT("No valid path found"));	
+			}
+		}));
 // this is required for gpu script compilation ticks
 static FNiagaraShaderQueueTickable NiagaraShaderQueueProcessor;
 
@@ -369,6 +427,78 @@ class FNiagaraEditorOnlyDataUtilities : public INiagaraEditorOnlyDataUtilities
 		}
 
 		return SystemStateData;
+	}
+
+	virtual bool GetResetSimulationOnParameterChange() const override
+	{
+		const UNiagaraEditorSettings* NiagaraEditorSettings = GetDefault<UNiagaraEditorSettings>();
+		return NiagaraEditorSettings->GetResetSimulationOnChange();
+	}
+
+	virtual void MoveUserAssetTagsToMetaData(UObject* NiagaraAsset) const override
+	{
+		check(NiagaraAsset->IsA<UNiagaraEmitter>() || NiagaraAsset->IsA<UNiagaraSystem>());
+
+		TArray<FNiagaraAssetTagDefinitionReference>* References = nullptr;
+		if(UNiagaraEmitter* Emitter = Cast<UNiagaraEmitter>(NiagaraAsset))
+		{
+			References = &Emitter->AssetTags_DEPRECATED;
+		}
+		else if(UNiagaraSystem* System = Cast<UNiagaraSystem>(NiagaraAsset))
+		{
+			References = &System->AssetTags_DEPRECATED;
+		}
+
+		if(References && References->Num() > 0)
+		{
+			TMap<FGuid, const FNiagaraAssetTagDefinition*> AllTags;
+			FAssetRegistryModule& AssetRegistryModule = FModuleManager::Get().LoadModuleChecked<FAssetRegistryModule>("AssetRegistry");
+
+			FARFilter Filter;
+			Filter.ClassPaths.Add(UDEPRECATED_NiagaraAssetTagDefinitions::StaticClass()->GetClassPathName());
+
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+			for(const FNiagaraAssetTagDefinition* InternalTagDefinition : INiagaraModule::Get().GetInternalAssetTagDefinitions())
+			{
+				AllTags.Add(InternalTagDefinition->TagGuid, InternalTagDefinition);
+			}
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
+			TArray<FAssetData> AssetTagDefinitionAssets;
+			AssetRegistryModule.Get().GetAssets(Filter, AssetTagDefinitionAssets);
+
+			for(const FAssetData& AssetTagDefinitionAsset : AssetTagDefinitionAssets)
+			{
+				UDEPRECATED_NiagaraAssetTagDefinitions* TagDefinitionsAsset = Cast<UDEPRECATED_NiagaraAssetTagDefinitions>(AssetTagDefinitionAsset.GetAsset());
+
+				for(const FNiagaraAssetTagDefinition& TagDefinition : TagDefinitionsAsset->GetAssetTagDefinitions())
+				{
+					AllTags.Add(TagDefinition.TagGuid, &TagDefinition);
+				}
+			}
+
+			TArray<const FNiagaraAssetTagDefinition*> FoundTagDefinitions;
+			for(const FNiagaraAssetTagDefinitionReference& AssetTagDefinitionReference : *References)
+			{
+				FGuid TagGuid = AssetTagDefinitionReference.GetTagDefinitionReferenceGuid();
+				if(AllTags.Contains(TagGuid))
+				{
+					FoundTagDefinitions.Add(AllTags[TagGuid]);
+				}
+			}
+
+			for(const FNiagaraAssetTagDefinition* Definition : FoundTagDefinitions)
+			{
+				if(Definition == nullptr)
+				{
+					continue;
+				}
+
+				UE::UserAssetTags::AddUserAssetTag(NiagaraAsset, FName(Definition->AssetTag.ToString()));
+			}
+
+			References->Empty();
+		}
 	}
 };
 
@@ -516,7 +646,7 @@ void DumpParameterStore(const FNiagaraParameterStore& ParameterStore)
 
 void DumpRapidIterationParametersForScript(UNiagaraScript* Script, const FString& HeaderName)
 {
-	UEnum* NiagaraScriptUsageEnum = FindObjectChecked<UEnum>(nullptr, TEXT("/Script/Niagara.ENiagaraScriptUsage"), true);
+	UEnum* NiagaraScriptUsageEnum = FindObjectChecked<UEnum>(nullptr, TEXT("/Script/Niagara.ENiagaraScriptUsage"), EFindObjectFlags::ExactClass);
 	FString UsageName = NiagaraScriptUsageEnum->GetNameByValue((int64)Script->GetUsage()).ToString();
 	UE_LOG(LogNiagaraEditor, Log, TEXT("%s - %s - %s"), *Script->GetPathName(), *HeaderName, *UsageName);
 	DumpParameterStore(Script->RapidIterationParameters);
@@ -524,11 +654,14 @@ void DumpRapidIterationParametersForScript(UNiagaraScript* Script, const FString
 
 void DumpRapidIterationParametersForEmitter(FVersionedNiagaraEmitter Emitter, const FString& EmitterName)
 {
-	TArray<UNiagaraScript*> Scripts;
-	Emitter.GetEmitterData()->GetScripts(Scripts, false);
-	for (UNiagaraScript* Script : Scripts)
+	if (FVersionedNiagaraEmitterData* EmitterData = Emitter.GetEmitterData())
 	{
-		DumpRapidIterationParametersForScript(Script, EmitterName);
+		TArray<UNiagaraScript*> Scripts;
+		EmitterData->GetScripts(Scripts, false);
+		for (UNiagaraScript* Script : Scripts)
+		{
+			DumpRapidIterationParametersForScript(Script, EmitterName);
+		}
 	}
 }
 
@@ -773,11 +906,14 @@ void DumpCompileIdDataForEmitter(const FVersionedNiagaraEmitter& VersionedEmitte
 	MakeIndent(IndentLevel, Indent);
 	Dump.Append(FString::Printf(TEXT("%sEmitter: %s\n"), *Indent, *VersionedEmitter.Emitter->GetUniqueEmitterName()));
 
-	TArray<UNiagaraScript*> Scripts;
-	VersionedEmitter.GetEmitterData()->GetScripts(Scripts, false);
-	for (UNiagaraScript* Script : Scripts)
+	if (FVersionedNiagaraEmitterData* EmitterData = VersionedEmitter.GetEmitterData())
 	{
-		DumpCompileIdDataForScript(Script, IndentLevel + 1, Dump);
+		TArray<UNiagaraScript*> Scripts;
+		EmitterData->GetScripts(Scripts, false);
+		for (UNiagaraScript* Script : Scripts)
+		{
+			DumpCompileIdDataForScript(Script, IndentLevel + 1, Dump);
+		}
 	}
 }
 
@@ -1098,16 +1234,15 @@ void FNiagaraEditorModule::StartupModule()
 
 	RecentAndFavoritesManager = MakeShared<FNiagaraRecentAndFavoritesManager>();
 	RecentAndFavoritesManager->Initialize();
-
-	UNiagaraAssetBrowserConfig::Initialize();
-
 	// We have to call shutdown before the exit actually happens to be able to save to disk
 	FEditorDelegates::OnEditorPreExit.AddLambda([]()
 	{
 		UNiagaraFavoriteActionsConfig::Shutdown();
 	});
 	
-	FNiagaraAssetDetailDatabase::Init();
+	InitializeTaggedAssetBrowserDetails();
+
+	RegisterMenuExtensions();
 
 	TempPackage = NewObject<UPackage>(nullptr, TEXT("/Temp/NiagaraEditor"), RF_Transient);
 	TempPackage->AddToRoot();
@@ -1167,6 +1302,8 @@ void FNiagaraEditorModule::StartupModule()
 	FCoreDelegates::OnEnginePreExit.AddRaw(this, &FNiagaraEditorModule::OnPreExit);
 
 	OnAssetsPreDeleteHandle = FEditorDelegates::OnAssetsPreDelete.AddRaw(this, &FNiagaraEditorModule::OnAssetsPreDelete);
+
+	OnModulesChangedHandle = FModuleManager::Get().OnModulesChanged().AddRaw(this, &FNiagaraEditorModule::OnModulesChanged);
 	
 	// register details customization
 	FPropertyEditorModule& PropertyModule = FModuleManager::LoadModuleChecked<FPropertyEditorModule>("PropertyEditor");
@@ -1174,6 +1311,10 @@ void FNiagaraEditorModule::StartupModule()
 	PropertyModule.RegisterCustomClassLayout(
 		UNiagaraComponent::StaticClass()->GetFName(),
 		FOnGetDetailCustomizationInstance::CreateStatic(&FNiagaraComponentDetails::MakeInstance));
+
+	PropertyModule.RegisterCustomClassLayout(
+		FNiagaraEditorPreviewActorCustomization::GetCustomizationTypeName(),
+		FOnGetDetailCustomizationInstance::CreateStatic(&FNiagaraEditorPreviewActorCustomization::MakeInstance));
 
 	PropertyModule.RegisterCustomClassLayout(
 		UNiagaraNodeStaticSwitch::StaticClass()->GetFName(),
@@ -1328,16 +1469,19 @@ void FNiagaraEditorModule::StartupModule()
 		FNiagaraRendererMaterialStaticBoolParameter::StaticStruct()->GetFName(),
 		FOnGetPropertyTypeCustomizationInstance::CreateStatic(&FNiagaraRendererMaterialStaticBoolParameterCustomization::MakeInstance));
 
-	// Outliner Customizations end.
+	PropertyModule.RegisterCustomPropertyTypeLayout(
+		FNiagaraDataChannelReference::StaticStruct()->GetFName(),
+		FOnGetPropertyTypeCustomizationInstance::CreateStatic(&FNiagaraDataChannelReferenceDetailsCustomization::MakeInstance));
+
+	RegisterDynamicCustomizations();
+
+	// details customizations end.
 
 	//Register Stack Object Issue Generators.
 	RegisterStackIssueGenerator(FNiagaraPlatformSet::StaticStruct()->GetFName(), new FNiagaraPlatformSetIssueGenerator());
 
 	RegisterDefaultStackObjectCustomizations();
 	
-	NiagaraEditorMenuHelpers::RegisterToolMenus();
-	NiagaraEditorMenuHelpers::RegisterMenuExtensions();
-
 	FNiagaraEditorStyle::Register();
 	ReinitializeStyleCommand = IConsoleManager::Get().RegisterConsoleCommand(
 		TEXT("fx.NiagaraEditor.ReinitializeStyle"),
@@ -1415,6 +1559,8 @@ void FNiagaraEditorModule::StartupModule()
 	RegisterPropertyUtilities(FNiagaraDistributionRangeVector2::StaticStruct(), MakeShared<FNiagaraDistributionPropertyEditorUtilities, ESPMode::ThreadSafe>());
 	RegisterPropertyUtilities(FNiagaraDistributionRangeVector3::StaticStruct(), MakeShared<FNiagaraDistributionPropertyEditorUtilities, ESPMode::ThreadSafe>());
 	RegisterPropertyUtilities(FNiagaraDistributionRangeColor::StaticStruct(), MakeShared<FNiagaraDistributionPropertyEditorUtilities, ESPMode::ThreadSafe>());
+	RegisterPropertyUtilities(FNiagaraDistributionCurveFloat::StaticStruct(), MakeShared<FNiagaraDistributionPropertyEditorUtilities, ESPMode::ThreadSafe>());
+	RegisterPropertyUtilities(FNiagaraDistributionCurveVector3::StaticStruct(), MakeShared<FNiagaraDistributionPropertyEditorUtilities, ESPMode::ThreadSafe>());
 
 	FEdGraphUtilities::RegisterVisualPinFactory(GraphPanelPinFactory);
 
@@ -1592,6 +1738,7 @@ void FNiagaraEditorModule::StartupModule()
 
 	// Register sim cache visualizers
 	RegisterDataInterfaceCacheVisualizer(UNiagaraDataInterfaceDataChannelWrite::StaticClass(), MakeShared<FNiagaraDataChannelSimCacheVisualizer>());
+	RegisterDataInterfaceCacheVisualizer(UNiagaraDataInterfaceDynamicMesh::StaticClass(), MakeShared<FNiagaraDynamicMeshSimCacheVisualizer>());
 	RegisterDataInterfaceCacheVisualizer(UNiagaraDataInterfaceMemoryBuffer::StaticClass(), MakeShared<FNiagaraMemoryBufferSimCacheVisualizer>());
 	RegisterDataInterfaceCacheVisualizer(UNiagaraDataInterfaceRenderTarget2D::StaticClass(), MakeShared<FNiagaraRenderTargetSimCacheVisualizer>());
 	RegisterDataInterfaceCacheVisualizer(UNiagaraDataInterfaceRenderTargetVolume::StaticClass(), MakeShared<FNiagaraRenderTargetVolumeSimCacheVisualizer>());
@@ -1627,6 +1774,8 @@ void FNiagaraEditorModule::StartupModule()
 
 void FNiagaraEditorModule::ShutdownModule()
 {
+	FNiagaraActorPlacement::Unregister();
+
 	MenuExtensibilityManager.Reset();
 	ToolBarExtensibilityManager.Reset();
 
@@ -1647,6 +1796,8 @@ void FNiagaraEditorModule::ShutdownModule()
 	FCoreUObjectDelegates::GetPostGarbageCollect().RemoveAll(this);
 	FCoreDelegates::OnPostEngineInit.RemoveAll(this);
 	FCoreDelegates::OnEnginePreExit.RemoveAll(this);
+
+	FModuleManager::Get().OnModulesChanged().Remove(OnModulesChangedHandle);
 	
 	if (GEditor)
 	{
@@ -1761,6 +1912,8 @@ void FNiagaraEditorModule::OnPostEngineInit()
 {
 	if (GIsEditor)
 	{
+		FNiagaraActorPlacement::Register();
+
 		UThumbnailManager::Get().RegisterCustomRenderer(UNiagaraEmitter::StaticClass(), UNiagaraEmitterThumbnailRenderer::StaticClass());
 		UThumbnailManager::Get().RegisterCustomRenderer(UNiagaraSystem::StaticClass(), UNiagaraSystemThumbnailRenderer::StaticClass());
 		bThumbnailRenderersRegistered = true;
@@ -2289,6 +2442,7 @@ void FNiagaraEditorModule::RegisterSettings()
 	if (SettingsModule != nullptr)
 	{
 		SequencerSettings = USequencerSettingsContainer::GetOrCreate<USequencerSettings>(TEXT("NiagaraSequenceEditor"));
+		SequencerSettings->SetStopPlayingWhenJumpingToStartOrEnd(true);
 
 		SettingsModule->RegisterSettings("Editor", "ContentEditors", "NiagaraSequenceEditor",
 			LOCTEXT("NiagaraSequenceEditorSettingsName", "Niagara Sequence Editor"),
@@ -2304,6 +2458,151 @@ void FNiagaraEditorModule::UnregisterSettings()
 	if (SettingsModule != nullptr)
 	{
 		SettingsModule->UnregisterSettings("Editor", "ContentEditors", "NiagaraSequenceEditor");
+	}
+}
+
+void FNiagaraEditorModule::InitializeTaggedAssetBrowserDetails()
+{	
+	// Now we add information on how to display emitters & systems in the tagged asset browser
+	// Emitters
+	{
+		FAssetDetailsDisplayInfo EmitterClassInfo;
+	
+		// Inheritance
+		FDisplayedPropertyData InheritanceProperty;
+		InheritanceProperty.ShouldDisplayPropertyDelegate = FDisplayedPropertyData::FShouldDisplayProperty::CreateLambda([](const FAssetData& AssetData)
+		{
+			if(AssetData.FindTag(GET_MEMBER_NAME_CHECKED(UNiagaraEmitter, bIsInheritable)))
+			{
+				return true;
+			}
+			
+			return false; 
+		});
+		InheritanceProperty.NameWidgetDelegate = FDisplayedPropertyData::FGenerateWidget::CreateLambda([](const FAssetData& AssetData) -> TSharedRef<SWidget>
+		{
+			return SNew(STextBlock)
+			.Text(LOCTEXT("Inheritance", "Inheritance"));
+		});
+		InheritanceProperty.ValueWidgetDelegate = FDisplayedPropertyData::FGenerateWidget::CreateLambda([](const FAssetData& AssetData) -> TSharedRef<SWidget>
+		{
+			bool bUseInheritance = false;
+			if(FNiagaraEditorUtilities::GetIsInheritableFromAssetRegistryTags(AssetData, bUseInheritance))
+			{
+				return SNew(STextBlock).Text(bUseInheritance
+					? LOCTEXT("Emitter_UseInheritance_Yes", "Yes")
+					: LOCTEXT("Emitter_UseInheritance_No", "No")
+					);
+			}
+	
+			return SNullWidget::NullWidget;
+		});
+		
+		// Simulation Target
+		FName SimulationTargetTag("HasGPUEmitter");
+	
+		FDisplayedPropertyData SimulationTargetProperty;
+		SimulationTargetProperty.ShouldDisplayPropertyDelegate = FDisplayedPropertyData::FShouldDisplayProperty::CreateLambda([SimulationTargetTag](const FAssetData& Asset)
+		{
+			return Asset.FindTag(SimulationTargetTag);
+		});
+		SimulationTargetProperty.NameWidgetDelegate = FDisplayedPropertyData::FGenerateWidget::CreateLambda([](const FAssetData& AssetData) -> TSharedRef<SWidget>
+		{
+			return SNew(STextBlock)
+			.Text(LOCTEXT("SimulationTargetLabel", "Runs on"));
+		});
+		SimulationTargetProperty.ValueWidgetDelegate = FDisplayedPropertyData::FGenerateWidget::CreateLambda([SimulationTargetTag](const FAssetData& Asset)
+		{
+			return SNew(SImage)
+			.Image_Lambda([Asset, SimulationTargetTag]() -> const FSlateBrush*
+			{
+				if(Asset.FindTag(SimulationTargetTag))
+				{
+					FString Value;
+					if(Asset.GetTagValue(SimulationTargetTag, Value))
+					{
+						if(Value == "True")
+						{
+							return FNiagaraEditorStyle::Get().GetBrush("NiagaraEditor.Stack.GPUIcon");
+						}
+						else
+						{
+							return FNiagaraEditorStyle::Get().GetBrush("NiagaraEditor.Stack.CPUIcon");
+						}
+					}
+				}
+	
+				return FAppStyle::GetNoBrush();
+			});
+		});
+	
+		EmitterClassInfo.DisplayedProperties =
+		{
+			InheritanceProperty,
+			SimulationTargetProperty
+		};
+		
+		EmitterClassInfo.GetDescriptionDelegate = FAssetDetailsDisplayInfo::FGetDescription::CreateLambda([](const FAssetData& AssetData)
+		{
+			FName DescriptionTagName("TemplateAssetDescription");
+			if(AssetData.FindTag(DescriptionTagName))
+			{
+				FString Description;
+				AssetData.GetTagValue(DescriptionTagName, Description);
+				return FText::FromString(Description);
+			}
+	
+			return FText::GetEmpty();
+		});
+
+		FTaggedAssetBrowserDetailsDisplayDatabase::RegisterClass(UNiagaraEmitter::StaticClass(), EmitterClassInfo);
+	}
+	
+	// Systems
+	{
+		FAssetDetailsDisplayInfo SystemClassInfo;
+	
+		// Number of emitters
+		FDisplayedPropertyData NumEmittersProperty;
+		NumEmittersProperty.ShouldDisplayPropertyDelegate = FDisplayedPropertyData::FShouldDisplayProperty::CreateLambda([](const FAssetData& AssetData) -> bool
+		{
+			return AssetData.FindTag("NumEmitters");
+		});
+		NumEmittersProperty.NameWidgetDelegate = FDisplayedPropertyData::FGenerateWidget::CreateLambda([](const FAssetData& AssetData) -> TSharedRef<SWidget>
+		{
+			return SNew(STextBlock)
+			.Text(LOCTEXT("NumberOfEmitters", "Number of Emitters"));
+		});
+		NumEmittersProperty.ValueWidgetDelegate =  FDisplayedPropertyData::FGenerateWidget::CreateLambda([](const FAssetData& AssetData) -> TSharedRef<SWidget>
+		{
+			int32 NumEmitters = INDEX_NONE;
+			if(AssetData.GetTagValue("NumEmitters", NumEmitters))
+			{
+				return SNew(STextBlock).Text(FText::AsNumber(NumEmitters));
+			}
+	
+			return SNullWidget::NullWidget;
+		});
+		
+		SystemClassInfo.DisplayedProperties =
+		{
+			NumEmittersProperty
+		};
+		
+		SystemClassInfo.GetDescriptionDelegate = FAssetDetailsDisplayInfo::FGetDescription::CreateLambda([](const FAssetData& AssetData)
+		{
+			FName DescriptionTagName("TemplateAssetDescription");
+			if(AssetData.FindTag(DescriptionTagName))
+			{
+				FString Description;
+				AssetData.GetTagValue(DescriptionTagName, Description);
+				return FText::FromString(Description);
+			}
+		
+			return FText::GetEmpty();
+		});
+		
+		FTaggedAssetBrowserDetailsDisplayDatabase::RegisterClass(UNiagaraSystem::StaticClass(), SystemClassInfo);
 	}
 }
 
@@ -2343,24 +2642,31 @@ void FNiagaraEditorModule::OnExecParticleInvoked(const TCHAR* Str)
 	// Very similar logic to UEditorEngine::Exec_Particle
 	if (FParse::Command(&Str, TEXT("RESET")))
 	{
-		TArray<AEmitter*> EmittersToReset;
+		auto ReinitActorComponents =
+			[](AActor* Actor)
+			{
+				TArray<UNiagaraComponent*, TInlineAllocator<1>> ComponentsToReset;
+				for (UActorComponent* AC : Actor->GetComponents())
+				{
+					if (UNiagaraComponent* NiagaraComponent = Cast<UNiagaraComponent>(AC))
+					{
+						ComponentsToReset.Add(NiagaraComponent);
+					}
+				}
+
+				for (UNiagaraComponent* NiagaraComponent : ComponentsToReset)
+				{
+					NiagaraComponent->ReinitializeSystem();
+				}
+			};
+
 		if (FParse::Command(&Str, TEXT("SELECTED")))
 		{
 			// Reset any selected emitters in the level
 			for (FSelectionIterator It(GEditor->GetSelectedActorIterator()); It; ++It)
 			{
-				AActor* Actor = static_cast<AActor*>(*It);
-				checkSlow(Actor->IsA(AActor::StaticClass()));
-
-				for (UActorComponent* AC : Actor->GetComponents())
-				{
-					UNiagaraComponent* NiagaraComponent = Cast<UNiagaraComponent>(AC);
-					if (NiagaraComponent)
-					{
-						NiagaraComponent->Activate(true);
-						NiagaraComponent->ReregisterComponent();
-					}
-				}
+				AActor* Actor = CastChecked<AActor>(*It);
+				ReinitActorComponents(Actor);
 			}
 		}
 		else if (FParse::Command(&Str, TEXT("ALL")))
@@ -2368,15 +2674,7 @@ void FNiagaraEditorModule::OnExecParticleInvoked(const TCHAR* Str)
 			// Reset ALL emitters in the level
 			for (TObjectIterator<AActor> It; It; ++It)
 			{
-				for (UActorComponent* AC : It->GetComponents())
-				{
-					UNiagaraComponent* NiagaraComponent = Cast<UNiagaraComponent>(AC);
-					if (NiagaraComponent)
-					{
-						NiagaraComponent->Activate(true);
-						NiagaraComponent->ReregisterComponent();
-					}
-				}
+				ReinitActorComponents(*It);
 			}
 		}
 	}
@@ -2447,9 +2745,154 @@ void FNiagaraEditorModule::OnAssetsPreDelete(const TArray<UObject*>& Objects)
 	}
 }
 
+void FNiagaraEditorModule::OnModulesChanged(FName Module, EModuleChangeReason Reason)
+{	
+	//Refresh any dynamic customizations for potentially newly loaded types.
+	if (Reason == EModuleChangeReason::ModuleLoaded)
+	{
+		RegisterDynamicCustomizations();
+	}
+}
+
+void FNiagaraEditorModule::RegisterDynamicCustomizations()
+{
+	//Register any dynamic/discovered class customizations.
+	FPropertyEditorModule& PropertyModule = FModuleManager::LoadModuleChecked<FPropertyEditorModule>("PropertyEditor");
+	
+	for (TObjectIterator<UScriptStruct> It; It; ++It)
+	{
+		UScriptStruct* Struct = *It;
+		
+		//Ensure we don't register the struct again.
+		//If the module is unloaded / reloaded we'll still have it's correct customizer in place.
+		if(RegisteredDynamicStructs.Contains(Struct->GetFName()))
+		{
+			continue;
+		}
+
+		//Register customizations for Niagara Data Channel Access Context types.
+		if (Struct->IsChildOf(FNDCAccessContextBase::StaticStruct()))
+		{
+			PropertyModule.RegisterCustomPropertyTypeLayout(
+				Struct->GetFName(),
+				FOnGetPropertyTypeCustomizationInstance::CreateStatic(&FNDCAccessContextDetailsCustomization::MakeInstance));
+
+			RegisteredDynamicStructs.Add(Struct->GetFName());
+		}
+	}
+}
+
+void FNiagaraEditorModule::RegisterMenuExtensions()
+{
+	RegisterMenuExtension_MigrateToUserAssetTags();
+}
+
+void FNiagaraEditorModule::RegisterMenuExtension_MigrateToUserAssetTags()
+{
+	UToolMenus::RegisterStartupCallback(FSimpleMulticastDelegate::FDelegate::CreateLambda([]()
+	{
+		UToolMenu* MenuExtension = UToolMenus::Get()->ExtendMenu("ContentBrowser.AssetContextMenu.NiagaraAssetTagDefinitions");
+		FToolMenuSection& Section = MenuExtension->FindOrAddSection("GetAssetActions");
+		Section.AddDynamicEntry("MigrateToUserAssetTagsDynamic", FNewToolMenuSectionDelegate::CreateLambda([](FToolMenuSection& InSection)
+			{
+				UContentBrowserAssetContextMenuContext* Context = InSection.FindContext<UContentBrowserAssetContextMenuContext>();
+				if (Context)
+				{
+					if(Context->SelectedAssets.Num() > 0)
+					{
+						InSection.AddMenuEntry(
+							"MigrateToUserAssetTags",
+							LOCTEXT("MigrateToUserAssetTags_Label", "Migrate Tagged Assets to User Asset Tags"),
+							LOCTEXT("MigrateToUserAssetTags_Tooltip",
+								"Migrate the assets that were tagged using tags from this Tag Definitions assets to the new User Asset Tag system."),
+							FSlateIcon(FAppStyle::GetAppStyleSetName(), "Icons.Tag"),
+							FExecuteAction::CreateLambda([InSelectedAssets = Context->SelectedAssets]()
+								{
+									TArray<UObject*> SelectedObjects;
+									SelectedObjects.Reserve(InSelectedAssets.Num());
+
+									for(const FAssetData& Asset : InSelectedAssets)
+									{
+										if(UObject* LoadedAsset = Asset.GetAsset())
+										{
+											SelectedObjects.Add(LoadedAsset);
+										}
+									}
+
+									FAssetRegistryModule& AssetRegistryModule = FModuleManager::Get().LoadModuleChecked<FAssetRegistryModule>("AssetRegistry");
+									FARFilter Filter;
+									Filter.ClassPaths.Add(UNiagaraEmitter::StaticClass()->GetClassPathName());
+									Filter.ClassPaths.Add(UNiagaraSystem::StaticClass()->GetClassPathName());
+									
+									for(UObject* SelectedObject : SelectedObjects)
+									{
+										UDEPRECATED_NiagaraAssetTagDefinitions* DefinitionsAsset = Cast<UDEPRECATED_NiagaraAssetTagDefinitions>(SelectedObject);
+										for(const FNiagaraAssetTagDefinition& Definition : DefinitionsAsset->GetAssetTagDefinitions())
+										{
+											Filter.TagsAndValues.Add(FName(Definition.GetGuidAsString()));
+										}
+									}
+
+									TArray<FAssetData> OutAssetData;
+									AssetRegistryModule.Get().GetAssets(Filter, OutAssetData);
+
+									TArray<UPackage*> PackagesToResave;
+									Algo::Transform(OutAssetData, PackagesToResave, [](const FAssetData& AssetData)
+									{
+										return AssetData.GetPackage();
+									});
+
+									for(UPackage* Package : PackagesToResave)
+									{
+										Package->MarkPackageDirty();
+									}
+									
+									if(PackagesToResave.Num() > 0)
+									{
+										UEditorLoadingAndSavingUtils::SavePackagesWithDialog(PackagesToResave, false);
+									}
+									else
+									{
+										UE_LOG(LogNiagaraEditor, Warning, TEXT("Didn't find any assets to resave"));
+									}
+								}));
+					}
+				}
+			}));
+	}));
+}
+
 FNiagaraEditorModule::FOnScriptApplied& FNiagaraEditorModule::OnScriptApplied()
 {
 	return OnScriptAppliedDelegate;
+}
+
+const FNiagaraEditorModule::FMoviePreviewObjects& FNiagaraEditorModule::FindOrAddMoviePreviewObjects(const FAssetData& AssetData)
+{
+	if(MoviePreviewObjects.Contains(AssetData))
+	{
+		return MoviePreviewObjects[AssetData];
+	}
+	
+	FString PreviewMoviePathString;
+	bool bHasMovieSequence = AssetData.GetTagValue("PreviewMoviePath", PreviewMoviePathString);
+	FSoftObjectPath PreviewMoviePath(PreviewMoviePathString);
+	UObject* MoviePreviewObject = PreviewMoviePath.TryLoad();
+	UFileMediaSource* MediaSource = Cast<UFileMediaSource>(MoviePreviewObject);
+	
+	FMoviePreviewObjects& PreviewObjects = MoviePreviewObjects.Add(AssetData);
+	PreviewObjects.MediaPlayer.Reset(NewObject<UMediaPlayer>(GetTransientPackage(), UMediaPlayer::StaticClass()));
+	PreviewObjects.MediaTexture.Reset(NewObject<UMediaTexture>(GetTransientPackage()));
+
+	PreviewObjects.MediaPlayer->SetLooping(true);
+	PreviewObjects.MediaPlayer->AffectedByPIEHandling = false;
+	PreviewObjects.MediaPlayer->OpenSource(MediaSource);
+	PreviewObjects.MediaTexture->SetMediaPlayer(PreviewObjects.MediaPlayer.Get());
+	PreviewObjects.MediaTexture->UpdateResource();
+	PreviewObjects.MediaPlayer->Play();
+	PreviewObjects.ImageBrush = new FSlateImageBrush(PreviewObjects.MediaTexture.Get(), {80.f, 80.f});
+
+	return PreviewObjects;
 }
 
 UNiagaraParameterCollection* FNiagaraEditorModule::FindCollectionForVariable(const FString& VariableName)

@@ -14,6 +14,7 @@
 #include "IDocumentationPage.h"
 #include "Internationalization/Internationalization.h"
 #include "K2Node.h"
+#include "RigVMBlueprintUtils.h"
 #include "Kismet2/BlueprintEditorUtils.h"
 #include "Kismet2/KismetEditorUtilities.h"
 #include "Math/UnrealMathSSE.h"
@@ -26,6 +27,8 @@
 #include "Textures/SlateIcon.h"
 #include "UObject/ObjectPtr.h"
 #include "UObject/UObjectGlobals.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(RigVMActionMenuItem)
 
 class UBlueprint;
 struct FSlateBrush;
@@ -80,13 +83,17 @@ namespace FBlueprintMenuActionItemImpl
 //------------------------------------------------------------------------------
 static void FBlueprintMenuActionItemImpl::DirtyBlueprintFromNewNode(UEdGraphNode* SpawnedNode)
 {
+	if (!SpawnedNode)
+	{
+		return; 
+	}
 	UEdGraph const* const NodeGraph = SpawnedNode->GetGraph();
 	check(NodeGraph != nullptr);
 	
-	UBlueprint* Blueprint = FBlueprintEditorUtils::FindBlueprintForGraphChecked(NodeGraph);
+	FRigVMAssetInterfacePtr Blueprint = FRigVMBlueprintUtils::FindAssetForGraph(NodeGraph);
 	check(Blueprint != nullptr);
 
-	if (SpawnedNode->GetSchema()->MarkBlueprintDirtyFromNewNode(Blueprint, SpawnedNode))
+	if (!Blueprint || !SpawnedNode)
 	{
 		return;
 	}
@@ -97,11 +104,11 @@ static void FBlueprintMenuActionItemImpl::DirtyBlueprintFromNewNode(UEdGraphNode
 	// non-k2 nodes structurally modify the blueprint)
 	if ((K2Node == nullptr) || K2Node->NodeCausesStructuralBlueprintChange())
 	{
-		FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(Blueprint);
+		Blueprint->MarkAssetAsStructurallyModified();
 	}
 	else
 	{
-		FBlueprintEditorUtils::MarkBlueprintAsModified(Blueprint);
+		Blueprint->MarkAssetAsModified();
 	}
 }
 

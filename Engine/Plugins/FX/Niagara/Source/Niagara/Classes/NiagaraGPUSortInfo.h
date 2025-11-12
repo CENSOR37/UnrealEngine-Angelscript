@@ -37,6 +37,10 @@ struct FNiagaraGPUSortInfo
 {
 	static constexpr uint32 MaxCullPlanes = 12;
 
+#if STATS
+	// Owner name, used to find who instigated sorting
+	FName OwnerName;
+#endif
 	// The number of particles in the system.
 	int32 ParticleCount = 0;
 	// How the particles should be sorted.
@@ -78,7 +82,7 @@ struct FNiagaraGPUSortInfo
 	EGPUSortFlags SortFlags = EGPUSortFlags::None;
 
 	// Set the SortFlags based on the emitter and material constraints.
-	FORCEINLINE void SetSortFlags(bool bHighPrecisionKeys, ENiagaraGpuComputeTickStage::Type ReadyTickStage)
+	inline void SetSortFlags(bool bHighPrecisionKeys, ENiagaraGpuComputeTickStage::Type ReadyTickStage)
 	{
 		SortFlags =
 			EGPUSortFlags::ValuesAsInt32 | 

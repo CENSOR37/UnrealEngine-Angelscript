@@ -52,7 +52,9 @@
 #include "SequencerTools.h"
 #include "EditMode/Tween/ControlRigTweenModel.h"
 #include "Math/Abstraction/KeyBlendingAbstraction.h"
+#include "Tools/EvaluateSequencerTools.h"
 #include "Sequencer/AnimLayers/AnimLayers.h"
+#include "Sequencer/SelectionSets/SelectionSets.h"
 
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(ControlRigSequencerEditorLibrary)
@@ -75,7 +77,7 @@ TArray<FControlRigSequencerBindingProxy> UControlRigSequencerEditorLibrary::GetC
 	TArray<FControlRigSequencerBindingProxy> ControlRigBindingProxies;
 	if (LevelSequence)
 	{
-		UMovieScene* MovieScene = LevelSequence->GetMovieScene();
+		const UMovieScene* MovieScene = LevelSequence->GetMovieScene();
 		if (MovieScene)
 		{
 			const TArray<FMovieSceneBinding>& Bindings = MovieScene->GetBindings();
@@ -515,7 +517,7 @@ UTickableConstraint* UControlRigSequencerEditorLibrary::AddConstraint(UWorld* Wo
 	else
 	{
 		FConstraintsManagerController& Controller = FConstraintsManagerController::Get(World);
-		Controller.StaticConstraintCreated(World, Constraint);
+		Controller.StaticConstraintCreated(Constraint);
 	}
 	return Constraint;
 }
@@ -1037,8 +1039,8 @@ TArray<FTransform> UControlRigSequencerEditorLibrary::GetControlRigWorldTransfor
 static void LocalSetControlRigWorldTransforms(ULevelSequence* LevelSequence,UControlRig* ControlRig, FName ControlName, EControlRigSetKey SetKey, const TArray<FFrameNumber>& InFrames, 
 	const TArray<FTransform>& WorldTransforms, EMovieSceneTimeUnit TimeUnit)
 {
-	TWeakPtr<ISequencer> WeakSequencer = GetSequencerFromAsset();
-	if (WeakSequencer.IsValid() && ControlRig)
+	TSharedPtr<ISequencer> SequencerPtr = GetSequencerFromAsset();
+	if (SequencerPtr && ControlRig)
 	{
 		if (TSharedPtr<IControlRigObjectBinding> ObjectBinding = ControlRig->GetObjectBinding())
 		{
@@ -1048,38 +1050,47 @@ static void LocalSetControlRigWorldTransforms(ULevelSequence* LevelSequence,UCon
 				AActor* Actor = Component->GetTypedOuter< AActor >();
 				if (Actor)
 				{
-					TArray<FFrameNumber> Frames;
-					ConvertFramesToTickResolution(LevelSequence->GetMovieScene(), InFrames, TimeUnit, Frames);
-
-					UMovieScene* MovieScene = WeakSequencer.Pin().Get()->GetFocusedMovieSceneSequence()->GetMovieScene();
-					FFrameRate TickResolution = MovieScene->GetTickResolution();
-					FRigControlModifiedContext Context;
-					Context.SetKey = SetKey;
-
-					ControlRig->Modify();
-					TArray<FTransform> ControlRigParentWorldTransforms;
-					FActorForWorldTransforms ControlRigActorSelection;
-					ControlRigActorSelection.Actor = Actor;
-					MovieSceneToolHelpers::GetActorWorldTransforms(WeakSequencer.Pin().Get(), ControlRigActorSelection, Frames, ControlRigParentWorldTransforms);
-					FControlRigSnapper Snapper;
-					
-					TArray<FFrameNumber> OneFrame;
-					OneFrame.SetNum(1);
-					TArray<FTransform> CurrentControlRigTransform, CurrentParentWorldTransform;
-					CurrentControlRigTransform.SetNum(1);
-					CurrentParentWorldTransform.SetNum(1);
-					
-					for (int32 Index = 0; Index < WorldTransforms.Num(); ++Index)
+					if (FRigControlElement* ControlElement = ControlRig->GetHierarchy()->Find<FRigControlElement>((FRigElementKey(ControlName, ERigElementType::Control))))
 					{
-						OneFrame[0] = Frames[Index];
-						CurrentParentWorldTransform[0] = ControlRigParentWorldTransforms[Index];
-						//this will evaluate at the current frame which we want
-						Snapper.GetControlRigControlTransforms(WeakSequencer.Pin().Get(), ControlRig, ControlName, OneFrame, CurrentParentWorldTransform, CurrentControlRigTransform);
-							
-						const FFrameNumber& FrameNumber = Frames[Index];
-						Context.LocalTime = TickResolution.AsSeconds(FFrameTime(FrameNumber));
-						FTransform GlobalTransform = WorldTransforms[Index].GetRelativeTransform(ControlRigParentWorldTransforms[Index]);
-						ControlRig->SetControlGlobalTransform(ControlName, GlobalTransform, true, Context, false /*undo*/, false /*bPrintPython*/, true/* bFixEulerFlips*/);
+
+						TArray<FFrameNumber> Frames;
+						ConvertFramesToTickResolution(LevelSequence->GetMovieScene(), InFrames, TimeUnit, Frames);
+
+						UMovieScene* MovieScene = SequencerPtr->GetFocusedMovieSceneSequence()->GetMovieScene();
+						FFrameRate TickResolution = MovieScene->GetTickResolution();
+						FRigControlModifiedContext Context;
+						Context.SetKey = SetKey;
+
+						ControlRig->Modify();
+						TArray<FTransform> ControlRigParentWorldTransforms;
+						FActorForWorldTransforms ControlRigActorSelection;
+						ControlRigActorSelection.Actor = Actor;
+						MovieSceneToolHelpers::GetActorWorldTransforms(SequencerPtr.Get(), ControlRigActorSelection, Frames, ControlRigParentWorldTransforms);
+						FControlRigSnapper Snapper;
+
+						TArray<FFrameNumber> OneFrame;
+						OneFrame.SetNum(1);
+						TArray<FTransform> CurrentControlRigTransform, CurrentParentWorldTransform;
+						CurrentControlRigTransform.SetNum(1);
+						CurrentParentWorldTransform.SetNum(1);
+
+						for (int32 Index = 0; Index < WorldTransforms.Num(); ++Index)
+						{
+							OneFrame[0] = Frames[Index];
+							CurrentParentWorldTransform[0] = ControlRigParentWorldTransforms[Index];
+							//this will evaluate at the current frame which we want
+							Snapper.GetControlRigControlTransforms(SequencerPtr.Get(), ControlRig, ControlName, OneFrame, CurrentParentWorldTransform, CurrentControlRigTransform);
+
+							const FFrameNumber& FrameNumber = Frames[Index];
+							Context.LocalTime = TickResolution.AsSeconds(FFrameTime(FrameNumber));
+							FTransform GlobalTransform = WorldTransforms[Index].GetRelativeTransform(ControlRigParentWorldTransforms[Index]);
+
+							constexpr ERigTransformType::Type TransformType = ERigTransformType::CurrentGlobal;
+							FRigControlValue Value = ControlRig->GetControlValueFromGlobalTransform(ControlName, GlobalTransform, TransformType);
+							GlobalTransform = Value.GetAsTransform(ControlElement->Settings.ControlType, ControlElement->Settings.PrimaryAxis);
+							FEulerTransform EulerTransform(GlobalTransform);
+							UE::AIE::FSetTransformHelpers::SetControlTransform(EulerTransform, ControlRig, ControlElement, Context);
+						}
 					}
 				}
 			}
@@ -1216,10 +1227,15 @@ bool UControlRigSequencerEditorLibrary::BakeToControlRig(UWorld* World, ULevelSe
 
 	ALevelSequenceActor* OutActor = nullptr;
 	FMovieSceneSequencePlaybackSettings Settings;
-	FMovieSceneSequenceIDRef Template = MovieSceneSequenceID::Root;
+	FMovieSceneSequenceID Template = MovieSceneSequenceID::Root;
+	if (const TSharedPtr<ISequencer> ParentSequencer = WeakSequencer.Pin())
+	{
+		Template = ParentSequencer->GetFocusedTemplateID();
+	}
 	FMovieSceneSequenceTransform RootToLocalTransform;
 	IMovieScenePlayer* Player = nullptr;
 	ULevelSequencePlayer* LevelPlayer = nullptr;
+	UMovieScene* MovieSceneForSpawnableRestore = nullptr;
 	if (WeakSequencer.IsValid())
 	{
 		Player = WeakSequencer.Pin().Get();
@@ -1227,6 +1243,7 @@ bool UControlRigSequencerEditorLibrary::BakeToControlRig(UWorld* World, ULevelSe
 	else
 	{
 		Player = LevelPlayer = ULevelSequencePlayer::CreateLevelSequencePlayer(World, LevelSequence, Settings, OutActor);
+		MovieSceneForSpawnableRestore = MovieScene;
 	}
 	if (Player == nullptr)
 	{
@@ -1236,7 +1253,7 @@ bool UControlRigSequencerEditorLibrary::BakeToControlRig(UWorld* World, ULevelSe
 	bool bResult = false;
 	const FScopedTransaction Transaction(LOCTEXT("BakeToControlRig_Transaction", "Bake To Control Rig"));
 	{
-		FSpawnableRestoreState SpawnableRestoreState(MovieScene, Player->GetSharedPlaybackState().ToSharedPtr());
+		FAllSpawnableRestoreState SpawnableRestoreState(Player->GetSharedPlaybackState().ToSharedPtr(), MovieSceneForSpawnableRestore);
 
 		if (LevelPlayer && SpawnableRestoreState.bWasChanged)
 		{
@@ -1244,8 +1261,8 @@ bool UControlRigSequencerEditorLibrary::BakeToControlRig(UWorld* World, ULevelSe
 			FFrameTime StartTime = FFrameRate::TransformTime(UE::MovieScene::DiscreteInclusiveLower(MovieScene->GetPlaybackRange()).Value, MovieScene->GetTickResolution(), MovieScene->GetDisplayRate());
 			LevelPlayer->SetPlaybackPosition(FMovieSceneSequencePlaybackParams(StartTime, EUpdatePositionMethod::Play));
 		}
-		TArrayView<TWeakObjectPtr<>>  Result = Player->FindBoundObjects(Binding.BindingID, Template);
-	
+		TArrayView<TWeakObjectPtr<>>  Result = Player->FindBoundObjects(Binding.BindingID, static_cast<FMovieSceneSequenceIDRef>(Template));
+		
 		if (Result.Num() > 0 && Result[0].IsValid())
 		{
 			UObject* BoundObject = Result[0].Get();
@@ -1376,14 +1393,17 @@ bool UControlRigSequencerEditorLibrary::BakeToControlRig(UWorld* World, ULevelSe
 					if (SkelTrack)
 					{
 						SkelTrack->Modify();
-						//can't just turn off the track so need to mute the sections
-						const TArray<UMovieSceneSection*>& Sections = SkelTrack->GetAllSections();
-						for (UMovieSceneSection* Section : Sections)
+
+						// Disable the entire track or each of the rows
+						if (SkelTrack->GetMaxRowIndex() == 0)
 						{
-							if (Section)
+							SkelTrack->SetEvalDisabled(true);
+						}
+						else
+						{
+							for (int32 RowIndex = 0; RowIndex <= SkelTrack->GetMaxRowIndex(); ++RowIndex)
 							{
-								Section->TryModify();
-								Section->SetIsActive(false);
+								SkelTrack->SetRowEvalDisabled(true, RowIndex);
 							}
 						}
 					}
@@ -1608,30 +1628,105 @@ TArray<float> UControlRigSequencerEditorLibrary::GetLocalControlRigFloats(ULevel
 	return Values;
 }
 
-void UControlRigSequencerEditorLibrary::SetLocalControlRigFloat(ULevelSequence* LevelSequence, UControlRig* ControlRig, FName ControlName, FFrameNumber Frame, float Value, EMovieSceneTimeUnit TimeUnit, bool bSetKey)
+namespace UE::Private
 {
-	if (LevelSequence == nullptr || ControlRig == nullptr)
+	FRigControlModifiedContext GetContext(FFrameNumber InFrame, const UMovieScene* InMovieScene, const EMovieSceneTimeUnit InTimeUnit, const bool bInSetKey)
+	{
+		const FFrameRate TickResolution = InMovieScene->GetTickResolution();
+		if (InTimeUnit == EMovieSceneTimeUnit::DisplayRate)
+		{
+			InFrame = FFrameRate::TransformTime(FFrameTime(InFrame, 0), InMovieScene->GetDisplayRate(), TickResolution).RoundToFrame();
+		}
+		
+		FRigControlModifiedContext Context;
+		Context.SetKey = bInSetKey ? EControlRigSetKey::Always : EControlRigSetKey::DoNotCare;
+		Context.LocalTime = TickResolution.AsSeconds(FFrameTime(InFrame));
+
+		return MoveTemp(Context);
+	}
+	
+	struct FRigSetterContext
+	{
+	public:
+		FRigSetterContext(UControlRig* InControlRig, const FName InControlName)
+			: ControlRig(InControlRig)
+			, ControlName(InControlName)
+		{}
+
+		FRigControlElement* GetControl(const TFunctionRef<bool(const ERigControlType ControlType)>& InTypeFilter) const
+		{
+			if (!ControlRig)
+			{
+				UE_LOG(LogControlRig, Error, TEXT("ControlRig is null."));
+				return nullptr;
+			}
+			
+			FRigControlElement* Control = ControlRig->FindControl(ControlName);
+			if (!Control)
+			{
+				UE_LOG(LogControlRig, Error, TEXT("Control '%s' not found."), *ControlName.ToString());
+				return nullptr;
+			}
+
+			if (!InTypeFilter(Control->Settings.ControlType))
+			{
+				UE_LOG(LogControlRig, Error, TEXT("Control Rig Wrong Type"));
+				return nullptr;
+			}
+
+			return Control;
+		}
+
+		FRigControlElement* GetControl(const ERigControlType InControlType) const
+		{
+			return GetControl([InControlType](const ERigControlType ControlType)
+			{
+				return ControlType == InControlType;
+			});
+		}
+		
+	private:
+		UControlRig* ControlRig = nullptr;
+		FName ControlName = NAME_None;
+	};
+
+	static bool bIsInteracting = false;
+}
+
+void UControlRigSequencerEditorLibrary::SetInteraction(bool bIsInteracting)
+{
+	UE::Private::bIsInteracting = bIsInteracting;
+}
+
+void UControlRigSequencerEditorLibrary::SetLocalControlRigFloat(ULevelSequence* LevelSequence, UControlRig* ControlRig, FName ControlName,
+	FFrameNumber Frame, float Value, EMovieSceneTimeUnit TimeUnit, bool bSetKey)
+{
+	const UMovieScene* MovieScene = LevelSequence ? LevelSequence->GetMovieScene() : nullptr;
+	if (MovieScene == nullptr || ControlRig == nullptr)
 	{
 		return;
 	}
-	if (FRigControlElement* Element = ControlRig->FindControl(ControlName))
+
+	const UE::Private::FRigSetterContext Setter(ControlRig, ControlName);
+	const FRigControlElement* Control = Setter.GetControl([](const ERigControlType ControlType)
 	{
-		if (Element->Settings.ControlType != ERigControlType::Float && Element->Settings.ControlType != ERigControlType::ScaleFloat)
-		{
-			UE_LOG(LogControlRig, Error, TEXT("Control Rig Wrong Type"));
-			return;
-		}
+		return ControlType == ERigControlType::Float || ControlType == ERigControlType::ScaleFloat;
+	});
+
+	if (!Control)
+	{
+		return;
 	}
-	if (UMovieScene* MovieScene = LevelSequence->GetMovieScene())
+	
+	const FRigControlModifiedContext Context = UE::Private::GetContext(Frame, MovieScene, TimeUnit, bSetKey);
+	if (UE::Private::bIsInteracting)
 	{
-		FFrameRate TickResolution = MovieScene->GetTickResolution();
-		if (TimeUnit == EMovieSceneTimeUnit::DisplayRate)
-		{
-			Frame = FFrameRate::TransformTime(FFrameTime(Frame, 0), MovieScene->GetDisplayRate(), MovieScene->GetTickResolution()).RoundToFrame();
-		}
-		FRigControlModifiedContext Context;
-		Context.SetKey = bSetKey ? EControlRigSetKey::Always : EControlRigSetKey::DoNotCare;
-		Context.LocalTime = TickResolution.AsSeconds(FFrameTime(Frame));
+		FControlRigInteractionScope InteractionScope(ControlRig, Control->GetKey());
+		ControlRig->SetControlValue<float>(ControlName, Value, true, Context);
+		ControlRig->Evaluate_AnyThread();
+	}
+	else
+	{
 		ControlRig->SetControlValue<float>(ControlName, Value, true, Context);
 	}
 }
@@ -1639,34 +1734,39 @@ void UControlRigSequencerEditorLibrary::SetLocalControlRigFloat(ULevelSequence* 
 void UControlRigSequencerEditorLibrary::SetLocalControlRigFloats(ULevelSequence* LevelSequence, UControlRig* ControlRig, FName ControlName, const TArray<FFrameNumber>& Frames, const TArray<float> Values,
 	EMovieSceneTimeUnit TimeUnit)
 {
-	if (LevelSequence == nullptr || ControlRig == nullptr || (Frames.Num() != Values.Num()))
+	const UMovieScene* MovieScene = LevelSequence ? LevelSequence->GetMovieScene() : nullptr;
+	if (MovieScene == nullptr || ControlRig == nullptr || (Frames.Num() != Values.Num()))
 	{
 		return;
 	}
-	if (FRigControlElement* Element = ControlRig->FindControl(ControlName))
+
+	const UE::Private::FRigSetterContext Setter(ControlRig, ControlName);
+	const FRigControlElement* Control = Setter.GetControl([](const ERigControlType ControlType)
 	{
-		if (Element->Settings.ControlType != ERigControlType::Float && Element->Settings.ControlType != ERigControlType::ScaleFloat)
-		{
-			UE_LOG(LogControlRig, Error, TEXT("Control Rig Wrong Type"));
-			return;
-		}
+		return ControlType == ERigControlType::Float || ControlType == ERigControlType::ScaleFloat;
+	});
+
+	if (!Control)
+	{
+		return;
 	}
-	if (UMovieScene* MovieScene = LevelSequence->GetMovieScene())
+
+	const FFrameRate TickResolution = MovieScene->GetTickResolution();
+	const FFrameRate DisplayRate = MovieScene->GetDisplayRate();
+	
+	FRigControlModifiedContext Context;
+	Context.SetKey = EControlRigSetKey::Always;
+	
+	for (int32 Index = 0; Index < Frames.Num(); ++Index)
 	{
-		FFrameRate TickResolution = MovieScene->GetTickResolution();
-		FRigControlModifiedContext Context;
-		Context.SetKey = EControlRigSetKey::Always;
-		for (int32 Index = 0; Index < Frames.Num(); ++Index)
+		FFrameNumber Frame = Frames[Index];
+		if (TimeUnit == EMovieSceneTimeUnit::DisplayRate)
 		{
-			FFrameNumber Frame = Frames[Index];
-			if (TimeUnit == EMovieSceneTimeUnit::DisplayRate)
-			{
-				Frame = FFrameRate::TransformTime(FFrameTime(Frame, 0), MovieScene->GetDisplayRate(), MovieScene->GetTickResolution()).RoundToFrame();
-			}
-			float  Value = Values[Index];
-			Context.LocalTime = TickResolution.AsSeconds(FFrameTime(Frame));
-			ControlRig->SetControlValue<float>(ControlName, Value, true, Context);
+			Frame = FFrameRate::TransformTime(FFrameTime(Frame, 0), DisplayRate, TickResolution).RoundToFrame();
 		}
+		float  Value = Values[Index];
+		Context.LocalTime = TickResolution.AsSeconds(FFrameTime(Frame));
+		ControlRig->SetControlValue<float>(ControlName, Value, true, Context);
 	}
 }
 
@@ -1724,65 +1824,69 @@ TArray<bool> UControlRigSequencerEditorLibrary::GetLocalControlRigBools(ULevelSe
 	return Values;
 }
 
-void UControlRigSequencerEditorLibrary::SetLocalControlRigBool(ULevelSequence* LevelSequence, UControlRig* ControlRig, FName ControlName, FFrameNumber Frame, bool Value, EMovieSceneTimeUnit TimeUnit, bool bSetKey)
+void UControlRigSequencerEditorLibrary::SetLocalControlRigBool(ULevelSequence* LevelSequence, UControlRig* ControlRig, FName ControlName,
+	FFrameNumber Frame, bool Value, EMovieSceneTimeUnit TimeUnit, bool bSetKey)
 {
-	if (LevelSequence == nullptr || ControlRig == nullptr)
+	const UMovieScene* MovieScene = LevelSequence ? LevelSequence->GetMovieScene() : nullptr;
+	if (!MovieScene || !ControlRig)
 	{
 		return;
 	}
-	if (UMovieScene* MovieScene = LevelSequence->GetMovieScene())
+
+	const UE::Private::FRigSetterContext Setter(ControlRig, ControlName);
+	const FRigControlElement* Control = Setter.GetControl(ERigControlType::Bool);
+	if (!Control)
 	{
-		if (FRigControlElement* Element = ControlRig->FindControl(ControlName))
-		{
-			if (Element->Settings.ControlType != ERigControlType::Bool)
-			{
-				UE_LOG(LogControlRig, Error, TEXT("Control Rig Wrong Type"));
-				return;
-			}
-		}
-		FFrameRate TickResolution = MovieScene->GetTickResolution();
-		if (TimeUnit == EMovieSceneTimeUnit::DisplayRate)
-		{
-			Frame = FFrameRate::TransformTime(FFrameTime(Frame, 0), MovieScene->GetDisplayRate(), MovieScene->GetTickResolution()).RoundToFrame();
-		}
-		FRigControlModifiedContext Context;
-		Context.SetKey = bSetKey ? EControlRigSetKey::Always : EControlRigSetKey::DoNotCare;
-		Context.LocalTime = TickResolution.AsSeconds(FFrameTime(Frame));
+		return;
+	}
+
+	const FRigControlModifiedContext Context = UE::Private::GetContext(Frame, MovieScene, TimeUnit, bSetKey);
+	
+	if (UE::Private::bIsInteracting)
+	{
+		FControlRigInteractionScope InteractionScope(ControlRig, Control->GetKey());
+		ControlRig->SetControlValue<bool>(ControlName, Value, true, Context);
+		ControlRig->Evaluate_AnyThread();
+	}
+	else
+	{
 		ControlRig->SetControlValue<bool>(ControlName, Value, true, Context);
 	}
 }
 
 void UControlRigSequencerEditorLibrary::SetLocalControlRigBools(ULevelSequence* LevelSequence, UControlRig* ControlRig, FName ControlName, const TArray<FFrameNumber>& Frames,
 	const TArray<bool> Values, EMovieSceneTimeUnit TimeUnit)
-{
-	if (LevelSequence == nullptr || ControlRig == nullptr || (Frames.Num() != Values.Num()))
+{	
+	const UMovieScene* MovieScene = LevelSequence ? LevelSequence->GetMovieScene() : nullptr;
+	if (MovieScene == nullptr || ControlRig == nullptr || (Frames.Num() != Values.Num()))
 	{
 		return;
 	}
-	if (UMovieScene* MovieScene = LevelSequence->GetMovieScene())
+
+	const UE::Private::FRigSetterContext Setter(ControlRig, ControlName);
+	const FRigControlElement* Control = Setter.GetControl(ERigControlType::Bool);
+	if (!Control)
 	{
-		if (FRigControlElement* Element = ControlRig->FindControl(ControlName))
+		return;
+	}
+
+	const FFrameRate TickResolution = MovieScene->GetTickResolution();
+	const FFrameRate DisplayRate = MovieScene->GetDisplayRate();
+	
+	FRigControlModifiedContext Context;
+	Context.SetKey = EControlRigSetKey::Always;
+
+	for (int32 Index = 0; Index < Frames.Num(); ++Index)
+	{
+		FFrameNumber Frame = Frames[Index];
+		if (TimeUnit == EMovieSceneTimeUnit::DisplayRate)
 		{
-			if (Element->Settings.ControlType != ERigControlType::Bool)
-			{
-				UE_LOG(LogControlRig, Error, TEXT("Control Rig Wrong Type"));
-				return;
-			}
+			Frame = FFrameRate::TransformTime(FFrameTime(Frame, 0), DisplayRate, TickResolution).RoundToFrame();
 		}
-		FFrameRate TickResolution = MovieScene->GetTickResolution();
-		FRigControlModifiedContext Context;
-		Context.SetKey = EControlRigSetKey::Always;
-		for (int32 Index = 0; Index < Frames.Num(); ++Index)
-		{
-			FFrameNumber Frame = Frames[Index];
-			if (TimeUnit == EMovieSceneTimeUnit::DisplayRate)
-			{
-				Frame = FFrameRate::TransformTime(FFrameTime(Frame, 0), MovieScene->GetDisplayRate(), MovieScene->GetTickResolution()).RoundToFrame();
-			}
-			bool Value = Values[Index];
-			Context.LocalTime = TickResolution.AsSeconds(FFrameTime(Frame));
-			ControlRig->SetControlValue<bool>(ControlName, Value, true, Context);
-		}
+		
+		bool Value = Values[Index];
+		Context.LocalTime = TickResolution.AsSeconds(FFrameTime(Frame));
+		ControlRig->SetControlValue<bool>(ControlName, Value, true, Context);
 	}
 }
 
@@ -1839,30 +1943,32 @@ TArray<int32> UControlRigSequencerEditorLibrary::GetLocalControlRigInts(ULevelSe
 	return Values;
 }
 
-void UControlRigSequencerEditorLibrary::SetLocalControlRigInt(ULevelSequence* LevelSequence, UControlRig* ControlRig, FName ControlName, FFrameNumber Frame, int32 Value, EMovieSceneTimeUnit TimeUnit,bool bSetKey)
+void UControlRigSequencerEditorLibrary::SetLocalControlRigInt(ULevelSequence* LevelSequence, UControlRig* ControlRig, FName ControlName,
+	FFrameNumber Frame, int32 Value, EMovieSceneTimeUnit TimeUnit,bool bSetKey)
 {
-	if (LevelSequence == nullptr || ControlRig == nullptr)
+	const UMovieScene* MovieScene = LevelSequence ? LevelSequence->GetMovieScene() : nullptr;
+	if (!MovieScene || !ControlRig)
 	{
 		return;
 	}
-	if (FRigControlElement* Element = ControlRig->FindControl(ControlName))
+
+	const UE::Private::FRigSetterContext Setter(ControlRig, ControlName);
+	const FRigControlElement* Control = Setter.GetControl(ERigControlType::Integer);
+	if (!Control)
 	{
-		if (Element->Settings.ControlType != ERigControlType::Integer)
-		{
-			UE_LOG(LogControlRig, Error, TEXT("Control Rig Wrong Type"));
-			return;
-		}
+		return;
 	}
-	if (UMovieScene* MovieScene = LevelSequence->GetMovieScene())
+
+	const FRigControlModifiedContext Context = UE::Private::GetContext(Frame, MovieScene, TimeUnit, bSetKey);
+
+	if (UE::Private::bIsInteracting)
 	{
-		FFrameRate TickResolution = MovieScene->GetTickResolution();
-		if (TimeUnit == EMovieSceneTimeUnit::DisplayRate)
-		{
-			Frame = FFrameRate::TransformTime(FFrameTime(Frame, 0), MovieScene->GetDisplayRate(), MovieScene->GetTickResolution()).RoundToFrame();
-		}
-		FRigControlModifiedContext Context;
-		Context.SetKey = bSetKey ? EControlRigSetKey::Always : EControlRigSetKey::DoNotCare;
-		Context.LocalTime = TickResolution.AsSeconds(FFrameTime(Frame));
+		FControlRigInteractionScope InteractionScope(ControlRig, Control->GetKey());
+		ControlRig->SetControlValue<int32>(ControlName, Value, true, Context);
+		ControlRig->Evaluate_AnyThread();
+	}
+	else
+	{
 		ControlRig->SetControlValue<int32>(ControlName, Value, true, Context);
 	}
 }
@@ -1870,34 +1976,35 @@ void UControlRigSequencerEditorLibrary::SetLocalControlRigInt(ULevelSequence* Le
 void UControlRigSequencerEditorLibrary::SetLocalControlRigInts(ULevelSequence* LevelSequence, UControlRig* ControlRig, FName ControlName, const TArray<FFrameNumber>& Frames,
 	const TArray<int32> Values , EMovieSceneTimeUnit TimeUnit)
 {
-	if (LevelSequence == nullptr || ControlRig == nullptr || (Frames.Num() != Values.Num()))
+	const UMovieScene* MovieScene = LevelSequence ? LevelSequence->GetMovieScene() : nullptr;
+	if (MovieScene == nullptr || ControlRig == nullptr || (Frames.Num() != Values.Num()))
 	{
 		return;
 	}
-	if (FRigControlElement* Element = ControlRig->FindControl(ControlName))
+	
+	const UE::Private::FRigSetterContext Setter(ControlRig, ControlName);
+	const FRigControlElement* Control = Setter.GetControl(ERigControlType::Integer);
+	if (!Control)
 	{
-		if (Element->Settings.ControlType != ERigControlType::Integer)
-		{
-			UE_LOG(LogControlRig, Error, TEXT("Control Rig Wrong Type"));
-			return;
-		}
+		return;
 	}
-	if (UMovieScene* MovieScene = LevelSequence->GetMovieScene())
+	
+	const FFrameRate TickResolution = MovieScene->GetTickResolution();
+	const FFrameRate DisplayRate = MovieScene->GetDisplayRate();
+	
+	FRigControlModifiedContext Context;
+	Context.SetKey = EControlRigSetKey::Always;
+	
+	for (int32 Index = 0; Index < Frames.Num(); ++Index)
 	{
-		FFrameRate TickResolution = MovieScene->GetTickResolution();
-		FRigControlModifiedContext Context;
-		Context.SetKey = EControlRigSetKey::Always;
-		for (int32 Index = 0; Index < Frames.Num(); ++Index)
+		FFrameNumber Frame = Frames[Index];
+		if (TimeUnit == EMovieSceneTimeUnit::DisplayRate)
 		{
-			FFrameNumber Frame = Frames[Index];
-			if (TimeUnit == EMovieSceneTimeUnit::DisplayRate)
-			{
-				Frame = FFrameRate::TransformTime(FFrameTime(Frame, 0), MovieScene->GetDisplayRate(), MovieScene->GetTickResolution()).RoundToFrame();
-			}
-			int32 Value = Values[Index];
-			Context.LocalTime = TickResolution.AsSeconds(FFrameTime(Frame));
-			ControlRig->SetControlValue<int32>(ControlName, Value, true, Context);
+			Frame = FFrameRate::TransformTime(FFrameTime(Frame, 0), DisplayRate, TickResolution).RoundToFrame();
 		}
+		int32 Value = Values[Index];
+		Context.LocalTime = TickResolution.AsSeconds(FFrameTime(Frame));
+		ControlRig->SetControlValue<int32>(ControlName, Value, true, Context);
 	}
 }
 
@@ -1957,30 +2064,31 @@ TArray<FVector2D> UControlRigSequencerEditorLibrary::GetLocalControlRigVector2Ds
 
 }
 
-void UControlRigSequencerEditorLibrary::SetLocalControlRigVector2D(ULevelSequence* LevelSequence, UControlRig* ControlRig, FName ControlName, FFrameNumber Frame, FVector2D Value, EMovieSceneTimeUnit TimeUnit,bool bSetKey)
+void UControlRigSequencerEditorLibrary::SetLocalControlRigVector2D(ULevelSequence* LevelSequence, UControlRig* ControlRig, FName ControlName,
+	FFrameNumber Frame, FVector2D Value, EMovieSceneTimeUnit TimeUnit,bool bSetKey)
 {
-	if (LevelSequence == nullptr || ControlRig == nullptr)
+	const UMovieScene* MovieScene = LevelSequence ? LevelSequence->GetMovieScene() : nullptr;
+	if (MovieScene == nullptr || ControlRig == nullptr)
 	{
 		return;
 	}
-	if (FRigControlElement* Element = ControlRig->FindControl(ControlName))
+
+	const UE::Private::FRigSetterContext Setter(ControlRig, ControlName);
+	const FRigControlElement* Control = Setter.GetControl(ERigControlType::Vector2D);
+	if (!Control)
 	{
-		if (Element->Settings.ControlType != ERigControlType::Vector2D)
-		{
-			UE_LOG(LogControlRig, Error, TEXT("Control Rig Wrong Type"));
-			return;
-		}
+		return;
 	}
-	if (UMovieScene* MovieScene = LevelSequence->GetMovieScene())
+
+	const FRigControlModifiedContext Context = UE::Private::GetContext(Frame, MovieScene, TimeUnit, bSetKey);
+	if (UE::Private::bIsInteracting)
 	{
-		FFrameRate TickResolution = MovieScene->GetTickResolution();
-		if (TimeUnit == EMovieSceneTimeUnit::DisplayRate)
-		{
-			Frame = FFrameRate::TransformTime(FFrameTime(Frame, 0), MovieScene->GetDisplayRate(), MovieScene->GetTickResolution()).RoundToFrame();
-		}
-		FRigControlModifiedContext Context;
-		Context.SetKey = bSetKey ? EControlRigSetKey::Always : EControlRigSetKey::DoNotCare;
-		Context.LocalTime = TickResolution.AsSeconds(FFrameTime(Frame));
+		FControlRigInteractionScope InteractionScope(ControlRig, Control->GetKey());
+		ControlRig->SetControlValue<FVector3f>(ControlName, FVector3f(Value.X, Value.Y, 0.f), true, Context);
+		ControlRig->Evaluate_AnyThread();
+	}
+	else
+	{
 		ControlRig->SetControlValue<FVector3f>(ControlName, FVector3f(Value.X, Value.Y, 0.f), true, Context);
 	}
 }
@@ -1988,34 +2096,34 @@ void UControlRigSequencerEditorLibrary::SetLocalControlRigVector2D(ULevelSequenc
 void UControlRigSequencerEditorLibrary::SetLocalControlRigVector2Ds(ULevelSequence* LevelSequence, UControlRig* ControlRig, FName ControlName, const TArray<FFrameNumber>& Frames, 
 	const TArray<FVector2D> Values, EMovieSceneTimeUnit TimeUnit)
 {
-	if (LevelSequence == nullptr || ControlRig == nullptr || (Frames.Num() != Values.Num()))
+	const UMovieScene* MovieScene = LevelSequence ? LevelSequence->GetMovieScene() : nullptr;
+	if (MovieScene == nullptr || ControlRig == nullptr || (Frames.Num() != Values.Num()))
 	{
 		return;
 	}
-	if (FRigControlElement* Element = ControlRig->FindControl(ControlName))
+
+	const UE::Private::FRigSetterContext Setter(ControlRig, ControlName);
+	const FRigControlElement* Control = Setter.GetControl(ERigControlType::Vector2D);
+	if (!Control)
 	{
-		if (Element->Settings.ControlType != ERigControlType::Vector2D)
-		{
-			UE_LOG(LogControlRig, Error, TEXT("Control Rig Wrong Type"));
-			return;
-		}
+		return;
 	}
-	if (UMovieScene* MovieScene = LevelSequence->GetMovieScene())
+	
+	const FFrameRate TickResolution = MovieScene->GetTickResolution();
+	const FFrameRate DisplayRate = MovieScene->GetDisplayRate();
+	
+	FRigControlModifiedContext Context;
+	Context.SetKey = EControlRigSetKey::Always;
+	for (int32 Index = 0; Index < Frames.Num(); ++Index)
 	{
-		FFrameRate TickResolution = MovieScene->GetTickResolution();
-		FRigControlModifiedContext Context;
-		Context.SetKey = EControlRigSetKey::Always;
-		for (int32 Index = 0; Index < Frames.Num(); ++Index)
+		FFrameNumber Frame = Frames[Index];
+		if (TimeUnit == EMovieSceneTimeUnit::DisplayRate)
 		{
-			FFrameNumber Frame = Frames[Index];
-			if (TimeUnit == EMovieSceneTimeUnit::DisplayRate)
-			{
-				Frame = FFrameRate::TransformTime(FFrameTime(Frame, 0), MovieScene->GetDisplayRate(), MovieScene->GetTickResolution()).RoundToFrame();
-			}
-			FVector2D Value = Values[Index];
-			Context.LocalTime = TickResolution.AsSeconds(FFrameTime(Frame));
-			ControlRig->SetControlValue<FVector3f>(ControlName, FVector3f(Value.X, Value.Y, 0.f), true, Context);
+			Frame = FFrameRate::TransformTime(FFrameTime(Frame, 0), DisplayRate, TickResolution).RoundToFrame();
 		}
+		FVector2D Value = Values[Index];
+		Context.LocalTime = TickResolution.AsSeconds(FFrameTime(Frame));
+		ControlRig->SetControlValue<FVector3f>(ControlName, FVector3f(Value.X, Value.Y, 0.f), true, Context);
 	}
 }
 
@@ -2073,30 +2181,32 @@ TArray<FVector> UControlRigSequencerEditorLibrary::GetLocalControlRigPositions(U
 	return Values;
 }
 
-void UControlRigSequencerEditorLibrary::SetLocalControlRigPosition(ULevelSequence* LevelSequence, UControlRig* ControlRig, FName ControlName, FFrameNumber Frame, FVector Value, EMovieSceneTimeUnit TimeUnit,bool bSetKey)
+void UControlRigSequencerEditorLibrary::SetLocalControlRigPosition(ULevelSequence* LevelSequence, UControlRig* ControlRig, FName ControlName,
+	FFrameNumber Frame, FVector Value, EMovieSceneTimeUnit TimeUnit,bool bSetKey)
 {
-	if (LevelSequence == nullptr || ControlRig == nullptr)
+	const UMovieScene* MovieScene = LevelSequence ? LevelSequence->GetMovieScene() : nullptr;
+	if (MovieScene == nullptr || ControlRig == nullptr)
 	{
 		return;
 	}
-	if (FRigControlElement* Element = ControlRig->FindControl(ControlName))
+
+	const UE::Private::FRigSetterContext Setter(ControlRig, ControlName);
+	const FRigControlElement* Control = Setter.GetControl(ERigControlType::Position);
+	if (!Control)
 	{
-		if (Element->Settings.ControlType != ERigControlType::Position)
-		{
-			UE_LOG(LogControlRig, Error, TEXT("Control Rig Wrong Type"));
-			return;
-		}
+		return;
 	}
-	if (UMovieScene* MovieScene = LevelSequence->GetMovieScene())
+	
+	const FRigControlModifiedContext Context = UE::Private::GetContext(Frame, MovieScene, TimeUnit, bSetKey);
+
+	if (UE::Private::bIsInteracting)
 	{
-		FFrameRate TickResolution = MovieScene->GetTickResolution();
-		if (TimeUnit == EMovieSceneTimeUnit::DisplayRate)
-		{
-			Frame = FFrameRate::TransformTime(FFrameTime(Frame, 0), MovieScene->GetDisplayRate(), MovieScene->GetTickResolution()).RoundToFrame();
-		}
-		FRigControlModifiedContext Context;
-		Context.SetKey = bSetKey ? EControlRigSetKey::Always : EControlRigSetKey::DoNotCare;
-		Context.LocalTime = TickResolution.AsSeconds(FFrameTime(Frame));
+		FControlRigInteractionScope InteractionScope(ControlRig, Control->GetKey());
+		ControlRig->SetControlValue<FVector3f>(ControlName, (FVector3f)Value, true, Context);
+		ControlRig->Evaluate_AnyThread();
+	}
+	else
+	{
 		ControlRig->SetControlValue<FVector3f>(ControlName, (FVector3f)Value, true, Context);
 	}
 }
@@ -2104,34 +2214,34 @@ void UControlRigSequencerEditorLibrary::SetLocalControlRigPosition(ULevelSequenc
 void UControlRigSequencerEditorLibrary::SetLocalControlRigPositions(ULevelSequence* LevelSequence, UControlRig* ControlRig, FName ControlName, const TArray<FFrameNumber>& Frames, 
 	const TArray<FVector> Values, EMovieSceneTimeUnit TimeUnit)
 {
-	if (LevelSequence == nullptr || ControlRig == nullptr || (Frames.Num() != Values.Num()))
+	const UMovieScene* MovieScene = LevelSequence ? LevelSequence->GetMovieScene() : nullptr;
+	if (MovieScene == nullptr || ControlRig == nullptr || (Frames.Num() != Values.Num()))
 	{
 		return;
 	}
-	if (FRigControlElement* Element = ControlRig->FindControl(ControlName))
+	
+	const UE::Private::FRigSetterContext Setter(ControlRig, ControlName);
+	const FRigControlElement* Control = Setter.GetControl(ERigControlType::Position);
+	if (!Control)
 	{
-		if (Element->Settings.ControlType != ERigControlType::Position)
-		{
-			UE_LOG(LogControlRig, Error, TEXT("Control Rig Wrong Type"));
-			return;
-		}
+		return;
 	}
-	if (UMovieScene* MovieScene = LevelSequence->GetMovieScene())
+
+	const FFrameRate TickResolution = MovieScene->GetTickResolution();
+	const FFrameRate DisplayRate = MovieScene->GetDisplayRate();
+	
+	FRigControlModifiedContext Context;
+	Context.SetKey = EControlRigSetKey::Always;
+	for (int32 Index = 0; Index < Frames.Num(); ++Index)
 	{
-		FFrameRate TickResolution = MovieScene->GetTickResolution();
-		FRigControlModifiedContext Context;
-		Context.SetKey = EControlRigSetKey::Always;
-		for (int32 Index = 0; Index < Frames.Num(); ++Index)
+		FFrameNumber Frame = Frames[Index];
+		if (TimeUnit == EMovieSceneTimeUnit::DisplayRate)
 		{
-			FFrameNumber Frame = Frames[Index];
-			if (TimeUnit == EMovieSceneTimeUnit::DisplayRate)
-			{
-				Frame = FFrameRate::TransformTime(FFrameTime(Frame, 0), MovieScene->GetDisplayRate(), MovieScene->GetTickResolution()).RoundToFrame();
-			}
-			FVector Value = Values[Index];
-			Context.LocalTime = TickResolution.AsSeconds(FFrameTime(Frame));
-			ControlRig->SetControlValue<FVector3f>(ControlName, (FVector3f)Value, true, Context);
+			Frame = FFrameRate::TransformTime(FFrameTime(Frame, 0), DisplayRate, TickResolution).RoundToFrame();
 		}
+		FVector Value = Values[Index];
+		Context.LocalTime = TickResolution.AsSeconds(FFrameTime(Frame));
+		ControlRig->SetControlValue<FVector3f>(ControlName, (FVector3f)Value, true, Context);
 	}
 }
 
@@ -2189,36 +2299,35 @@ TArray<FRotator> UControlRigSequencerEditorLibrary::GetLocalControlRigRotators(U
 	return Values;
 }
 
-void UControlRigSequencerEditorLibrary::SetLocalControlRigRotator(ULevelSequence* LevelSequence, UControlRig* ControlRig, FName ControlName, FFrameNumber Frame, FRotator Value, EMovieSceneTimeUnit TimeUnit, bool bSetKey)
+void UControlRigSequencerEditorLibrary::SetLocalControlRigRotator(ULevelSequence* LevelSequence, UControlRig* ControlRig, FName ControlName,
+	FFrameNumber Frame, FRotator Value, EMovieSceneTimeUnit TimeUnit, bool bSetKey)
 {
-	if (LevelSequence == nullptr || ControlRig == nullptr)
+	const UMovieScene* MovieScene = LevelSequence ? LevelSequence->GetMovieScene() : nullptr;
+	if (MovieScene == nullptr || ControlRig == nullptr)
 	{
 		return;
 	}
-	FRigControlElement* Element = ControlRig->FindControl(ControlName);
-	if (!Element)
-	{
-		UE_LOG(LogControlRig, Error, TEXT("Control name not found."));
-		return;
-	}
-	if (Element->Settings.ControlType != ERigControlType::Rotator)
-	{
-		UE_LOG(LogControlRig, Error, TEXT("Control Rig Wrong Type"));
-		return;
-	}
-	if (UMovieScene* MovieScene = LevelSequence->GetMovieScene())
-	{
-		FFrameRate TickResolution = MovieScene->GetTickResolution();
-		if (TimeUnit == EMovieSceneTimeUnit::DisplayRate)
-		{
-			Frame = FFrameRate::TransformTime(FFrameTime(Frame, 0), MovieScene->GetDisplayRate(), MovieScene->GetTickResolution()).RoundToFrame();
-		}
-		FRigControlModifiedContext Context;
-		Context.SetKey = bSetKey ? EControlRigSetKey::Always : EControlRigSetKey::DoNotCare;
-		Context.LocalTime = TickResolution.AsSeconds(FFrameTime(Frame));
 
-		const FVector EulerAngle(Value.Roll, Value.Pitch, Value.Yaw);
-		ControlRig->GetHierarchy()->SetControlSpecifiedEulerAngle(Element, EulerAngle);
+	const UE::Private::FRigSetterContext Setter(ControlRig, ControlName);
+	FRigControlElement* Control = Setter.GetControl(ERigControlType::Rotator);
+	if (!Control)
+	{
+		return;
+	}
+
+	const FVector EulerAngle(Value.Roll, Value.Pitch, Value.Yaw);
+	ControlRig->GetHierarchy()->SetControlSpecifiedEulerAngle(Control, EulerAngle);
+
+	const FRigControlModifiedContext Context = UE::Private::GetContext(Frame, MovieScene, TimeUnit, bSetKey);
+
+	if (UE::Private::bIsInteracting)
+	{
+		FControlRigInteractionScope InteractionScope(ControlRig, Control->GetKey());
+		ControlRig->SetControlValue<FVector3f>(ControlName, (FVector3f)Value.Euler(), true, Context);
+		ControlRig->Evaluate_AnyThread();
+	}
+	else
+	{
 		ControlRig->SetControlValue<FVector3f>(ControlName, (FVector3f)Value.Euler(), true, Context);
 	}
 }
@@ -2226,39 +2335,37 @@ void UControlRigSequencerEditorLibrary::SetLocalControlRigRotator(ULevelSequence
 void UControlRigSequencerEditorLibrary::SetLocalControlRigRotators(ULevelSequence* LevelSequence, UControlRig* ControlRig, FName ControlName, const TArray<FFrameNumber>& Frames,
 	const TArray<FRotator> Values, EMovieSceneTimeUnit TimeUnit)
 {
-	if (LevelSequence == nullptr || ControlRig == nullptr || (Frames.Num() != Values.Num()))
+	const UMovieScene* MovieScene = LevelSequence ? LevelSequence->GetMovieScene() : nullptr;
+	if (MovieScene == nullptr || ControlRig == nullptr || (Frames.Num() != Values.Num()))
 	{
 		return;
 	}
-	FRigControlElement* Element = ControlRig->FindControl(ControlName);
-	if (!Element)
+
+	const UE::Private::FRigSetterContext Setter(ControlRig, ControlName);
+	FRigControlElement* Control = Setter.GetControl(ERigControlType::Rotator);
+	if (!Control)
 	{
-		UE_LOG(LogControlRig, Error, TEXT("Control name not found."));
 		return;
 	}
-	if (Element->Settings.ControlType != ERigControlType::Rotator)
+
+	const FFrameRate TickResolution = MovieScene->GetTickResolution();
+	const FFrameRate DisplayRate = MovieScene->GetDisplayRate();
+	
+	FRigControlModifiedContext Context;
+	Context.SetKey = EControlRigSetKey::Always;
+	for (int32 Index = 0; Index < Frames.Num(); ++Index)
 	{
-		UE_LOG(LogControlRig, Error, TEXT("Control Rig Wrong Type"));
-		return;
-	}
-	if (UMovieScene* MovieScene = LevelSequence->GetMovieScene())
-	{
-		FFrameRate TickResolution = MovieScene->GetTickResolution();
-		FRigControlModifiedContext Context;
-		Context.SetKey = EControlRigSetKey::Always;
-		for (int32 Index = 0; Index < Frames.Num(); ++Index)
+		FFrameNumber Frame = Frames[Index];
+		if (TimeUnit == EMovieSceneTimeUnit::DisplayRate)
 		{
-			FFrameNumber Frame = Frames[Index];
-			if (TimeUnit == EMovieSceneTimeUnit::DisplayRate)
-			{
-				Frame = FFrameRate::TransformTime(FFrameTime(Frame, 0), MovieScene->GetDisplayRate(), MovieScene->GetTickResolution()).RoundToFrame();
-			}
-			const FRotator Value = Values[Index];
-			Context.LocalTime = TickResolution.AsSeconds(FFrameTime(Frame));
-			const FVector EulerAngle(Value.Roll, Value.Pitch, Value.Yaw);
-			ControlRig->GetHierarchy()->SetControlSpecifiedEulerAngle(Element, EulerAngle);
-			ControlRig->SetControlValue<FVector3f>(ControlName, (FVector3f)Value.Euler(), true, Context);
+			Frame = FFrameRate::TransformTime(FFrameTime(Frame, 0), DisplayRate, TickResolution).RoundToFrame();
 		}
+		Context.LocalTime = TickResolution.AsSeconds(FFrameTime(Frame));
+
+		const FRotator Value = Values[Index];
+		const FVector EulerAngle(Value.Roll, Value.Pitch, Value.Yaw);
+		ControlRig->GetHierarchy()->SetControlSpecifiedEulerAngle(Control, EulerAngle);
+		ControlRig->SetControlValue<FVector3f>(ControlName, (FVector3f)Value.Euler(), true, Context);
 	}
 }
 
@@ -2316,30 +2423,32 @@ TArray<FVector>UControlRigSequencerEditorLibrary::GetLocalControlRigScales(ULeve
 	return Values;
 }
 
-void UControlRigSequencerEditorLibrary::SetLocalControlRigScale(ULevelSequence* LevelSequence, UControlRig* ControlRig, FName ControlName, FFrameNumber Frame, FVector Value, EMovieSceneTimeUnit TimeUnit, bool bSetKey)
+void UControlRigSequencerEditorLibrary::SetLocalControlRigScale(ULevelSequence* LevelSequence, UControlRig* ControlRig, FName ControlName,
+	FFrameNumber Frame, FVector Value, EMovieSceneTimeUnit TimeUnit, bool bSetKey)
 {
-	if (LevelSequence == nullptr || ControlRig == nullptr)
+	const UMovieScene* MovieScene = LevelSequence ? LevelSequence->GetMovieScene() : nullptr;
+	if (MovieScene == nullptr || ControlRig == nullptr)
 	{
 		return;
 	}
-	if (FRigControlElement* Element = ControlRig->FindControl(ControlName))
+
+	const UE::Private::FRigSetterContext Setter(ControlRig, ControlName);
+	const FRigControlElement* Control = Setter.GetControl(ERigControlType::Scale);
+	if (!Control)
 	{
-		if (Element->Settings.ControlType != ERigControlType::Scale)
-		{
-			UE_LOG(LogControlRig, Error, TEXT("Control Rig Wrong Type"));
-			return;
-		}
+		return;
 	}
-	if (UMovieScene* MovieScene = LevelSequence->GetMovieScene())
+	
+	const FRigControlModifiedContext Context = UE::Private::GetContext(Frame, MovieScene, TimeUnit, bSetKey);
+	
+	if (UE::Private::bIsInteracting)
 	{
-		FFrameRate TickResolution = MovieScene->GetTickResolution();
-		if (TimeUnit == EMovieSceneTimeUnit::DisplayRate)
-		{
-			Frame = FFrameRate::TransformTime(FFrameTime(Frame, 0), MovieScene->GetDisplayRate(), MovieScene->GetTickResolution()).RoundToFrame();
-		}
-		FRigControlModifiedContext Context;
-		Context.SetKey = bSetKey ? EControlRigSetKey::Always : EControlRigSetKey::DoNotCare;
-		Context.LocalTime = TickResolution.AsSeconds(FFrameTime(Frame));
+		FControlRigInteractionScope InteractionScope(ControlRig, Control->GetKey());
+		ControlRig->SetControlValue<FVector3f>(ControlName, (FVector3f)Value, true, Context);
+		ControlRig->Evaluate_AnyThread();
+	}
+	else
+	{
 		ControlRig->SetControlValue<FVector3f>(ControlName, (FVector3f)Value, true, Context);
 	}
 }
@@ -2347,34 +2456,34 @@ void UControlRigSequencerEditorLibrary::SetLocalControlRigScale(ULevelSequence* 
 void UControlRigSequencerEditorLibrary::SetLocalControlRigScales(ULevelSequence* LevelSequence, UControlRig* ControlRig, FName ControlName, const TArray<FFrameNumber>& Frames, 
 	const TArray<FVector> Values, EMovieSceneTimeUnit TimeUnit)
 {
-	if (LevelSequence == nullptr || ControlRig == nullptr || (Frames.Num() != Values.Num()))
+	const UMovieScene* MovieScene = LevelSequence ? LevelSequence->GetMovieScene() : nullptr;
+	if (MovieScene == nullptr || ControlRig == nullptr || (Frames.Num() != Values.Num()))
 	{
 		return;
 	}
-	if (FRigControlElement* Element = ControlRig->FindControl(ControlName))
+	
+	const UE::Private::FRigSetterContext Setter(ControlRig, ControlName);
+	const FRigControlElement* Control = Setter.GetControl(ERigControlType::Scale);
+	if (!Control)
 	{
-		if (Element->Settings.ControlType != ERigControlType::Scale)
-		{
-			UE_LOG(LogControlRig, Error, TEXT("Control Rig Wrong Type"));
-			return;
-		}
+		return;
 	}
-	if (UMovieScene* MovieScene = LevelSequence->GetMovieScene())
+
+	const FFrameRate TickResolution = MovieScene->GetTickResolution();
+	const FFrameRate DisplayRate = MovieScene->GetDisplayRate();
+	
+	FRigControlModifiedContext Context;
+	Context.SetKey = EControlRigSetKey::Always;
+	for (int32 Index = 0; Index < Frames.Num(); ++Index)
 	{
-		FFrameRate TickResolution = MovieScene->GetTickResolution();
-		FRigControlModifiedContext Context;
-		Context.SetKey = EControlRigSetKey::Always;
-		for (int32 Index = 0; Index < Frames.Num(); ++Index)
+		FFrameNumber Frame = Frames[Index];
+		if (TimeUnit == EMovieSceneTimeUnit::DisplayRate)
 		{
-			FFrameNumber Frame = Frames[Index];
-			if (TimeUnit == EMovieSceneTimeUnit::DisplayRate)
-			{
-				Frame = FFrameRate::TransformTime(FFrameTime(Frame, 0), MovieScene->GetDisplayRate(), MovieScene->GetTickResolution()).RoundToFrame();
-			}
-			FVector Value = Values[Index];
-			Context.LocalTime = TickResolution.AsSeconds(FFrameTime(Frame));
-			ControlRig->SetControlValue<FVector3f>(ControlName, (FVector3f)Value, true, Context);
+			Frame = FFrameRate::TransformTime(FFrameTime(Frame, 0), DisplayRate, TickResolution).RoundToFrame();
 		}
+		FVector Value = Values[Index];
+		Context.LocalTime = TickResolution.AsSeconds(FFrameTime(Frame));
+		ControlRig->SetControlValue<FVector3f>(ControlName, (FVector3f)Value, true, Context);
 	}
 }
 
@@ -2435,33 +2544,31 @@ TArray<FEulerTransform> UControlRigSequencerEditorLibrary::GetLocalControlRigEul
 void UControlRigSequencerEditorLibrary::SetLocalControlRigEulerTransform(ULevelSequence* LevelSequence, UControlRig* ControlRig, FName ControlName, FFrameNumber Frame, FEulerTransform Value,
 	EMovieSceneTimeUnit TimeUnit, bool bSetKey)
 {
-	if (LevelSequence == nullptr || ControlRig == nullptr)
+	const UMovieScene* MovieScene = LevelSequence ? LevelSequence->GetMovieScene() : nullptr;
+	if (MovieScene == nullptr || ControlRig == nullptr)
 	{
 		return;
 	}
-	if (FRigControlElement* Element = ControlRig->FindControl(ControlName))
+	
+	const UE::Private::FRigSetterContext Setter(ControlRig, ControlName);
+	FRigControlElement* Control = Setter.GetControl(ERigControlType::EulerTransform);
+	if (!Control)
 	{
-		if (Element->Settings.ControlType != ERigControlType::EulerTransform)
-		{
-			UE_LOG(LogControlRig, Error, TEXT("Control Rig Wrong Type"));
-			return;
-		}
+		return;
 	}
-	if (UMovieScene* MovieScene = LevelSequence->GetMovieScene())
+
+	const FVector EulerAngle(Value.Rotation.Roll, Value.Rotation.Pitch, Value.Rotation.Yaw);
+	ControlRig->GetHierarchy()->SetControlSpecifiedEulerAngle(Control, EulerAngle);
+
+	const FRigControlModifiedContext Context = UE::Private::GetContext(Frame, MovieScene, TimeUnit, bSetKey);
+	if (UE::Private::bIsInteracting)
 	{
-		FFrameRate TickResolution = MovieScene->GetTickResolution();
-		if (TimeUnit == EMovieSceneTimeUnit::DisplayRate)
-		{
-			Frame = FFrameRate::TransformTime(FFrameTime(Frame, 0), MovieScene->GetDisplayRate(), MovieScene->GetTickResolution()).RoundToFrame();
-		}
-		FRigControlModifiedContext Context;
-		Context.SetKey = bSetKey ? EControlRigSetKey::Always : EControlRigSetKey::DoNotCare;
-		Context.LocalTime = TickResolution.AsSeconds(FFrameTime(Frame));
-		if (FRigControlElement* ControlElement = ControlRig->FindControl(ControlName))
-		{
-			FVector EulerAngle(Value.Rotation.Roll, Value.Rotation.Pitch, Value.Rotation.Yaw);
-			ControlRig->GetHierarchy()->SetControlSpecifiedEulerAngle(ControlElement, EulerAngle);
-		}
+		FControlRigInteractionScope InteractionScope(ControlRig, Control->GetKey());
+		ControlRig->SetControlValue<FRigControlValue::FEulerTransform_Float>(ControlName, Value, true, Context);
+		ControlRig->Evaluate_AnyThread();
+	}
+	else
+	{
 		ControlRig->SetControlValue<FRigControlValue::FEulerTransform_Float>(ControlName, Value, true, Context);
 	}
 }
@@ -2469,40 +2576,38 @@ void UControlRigSequencerEditorLibrary::SetLocalControlRigEulerTransform(ULevelS
 void UControlRigSequencerEditorLibrary::SetLocalControlRigEulerTransforms(ULevelSequence* LevelSequence, UControlRig* ControlRig, FName ControlName, const TArray<FFrameNumber>& Frames,
 	const TArray<FEulerTransform> Values, EMovieSceneTimeUnit TimeUnit)
 {
-	if (LevelSequence == nullptr || ControlRig == nullptr || (Frames.Num() != Values.Num()))
+	const UMovieScene* MovieScene = LevelSequence ? LevelSequence->GetMovieScene() : nullptr;
+	if (MovieScene == nullptr || ControlRig == nullptr || (Frames.Num() != Values.Num()))
 	{
 		return;
 	}
-	if (FRigControlElement* Element = ControlRig->FindControl(ControlName))
-	{
-		if (Element->Settings.ControlType != ERigControlType::EulerTransform)
-		{
-			UE_LOG(LogControlRig, Error, TEXT("Control Rig Wrong Type"));
-			return;
-		}
-	}
-	if (UMovieScene* MovieScene = LevelSequence->GetMovieScene())
-	{
-		FFrameRate TickResolution = MovieScene->GetTickResolution();
-		FRigControlModifiedContext Context;
-		Context.SetKey = EControlRigSetKey::Always;
-		for (int32 Index = 0; Index < Frames.Num(); ++Index)
-		{
-			FFrameNumber Frame = Frames[Index];
-			if (TimeUnit == EMovieSceneTimeUnit::DisplayRate)
-			{
-				Frame = FFrameRate::TransformTime(FFrameTime(Frame, 0), MovieScene->GetDisplayRate(), MovieScene->GetTickResolution()).RoundToFrame();
-			}
-			FEulerTransform Value = Values[Index];
-			Context.LocalTime = TickResolution.AsSeconds(FFrameTime(Frame));
 
-			if (FRigControlElement* ControlElement = ControlRig->FindControl(ControlName))
-			{
-				FVector EulerAngle(Value.Rotation.Roll, Value.Rotation.Pitch, Value.Rotation.Yaw);
-				ControlRig->GetHierarchy()->SetControlSpecifiedEulerAngle(ControlElement, EulerAngle);
-			}
-			ControlRig->SetControlValue<FRigControlValue::FEulerTransform_Float>(ControlName, Value, true, Context);
+	const UE::Private::FRigSetterContext Setter(ControlRig, ControlName);
+	FRigControlElement* Control = Setter.GetControl(ERigControlType::EulerTransform);
+	if (!Control)
+	{
+		return;
+	}
+	
+	URigHierarchy* Hierarchy = ControlRig->GetHierarchy();
+	const FFrameRate TickResolution = MovieScene->GetTickResolution();
+	const FFrameRate DisplayRate = MovieScene->GetDisplayRate();
+	
+	FRigControlModifiedContext Context;
+	Context.SetKey = EControlRigSetKey::Always;
+	for (int32 Index = 0; Index < Frames.Num(); ++Index)
+	{
+		FFrameNumber Frame = Frames[Index];
+		if (TimeUnit == EMovieSceneTimeUnit::DisplayRate)
+		{
+			Frame = FFrameRate::TransformTime(FFrameTime(Frame, 0), DisplayRate, TickResolution).RoundToFrame();
 		}
+		FEulerTransform Value = Values[Index];
+		Context.LocalTime = TickResolution.AsSeconds(FFrameTime(Frame));
+
+		const FVector EulerAngle(Value.Rotation.Roll, Value.Rotation.Pitch, Value.Rotation.Yaw);
+		Hierarchy->SetControlSpecifiedEulerAngle(Control, EulerAngle);
+		ControlRig->SetControlValue<FRigControlValue::FEulerTransform_Float>(ControlName, Value, true, Context);
 	}
 }
 
@@ -2560,31 +2665,31 @@ TArray<FTransformNoScale> UControlRigSequencerEditorLibrary::GetLocalControlRigT
 	return Values;
 }
 
-void UControlRigSequencerEditorLibrary::SetLocalControlRigTransformNoScale(ULevelSequence* LevelSequence, UControlRig* ControlRig, FName ControlName, FFrameNumber Frame, FTransformNoScale Value,
-	EMovieSceneTimeUnit TimeUnit,bool bSetKey)
+void UControlRigSequencerEditorLibrary::SetLocalControlRigTransformNoScale(ULevelSequence* LevelSequence, UControlRig* ControlRig, FName ControlName,
+	FFrameNumber Frame, FTransformNoScale Value, EMovieSceneTimeUnit TimeUnit,bool bSetKey)
 {
-	if (LevelSequence == nullptr || ControlRig == nullptr)
+	const UMovieScene* MovieScene = LevelSequence ? LevelSequence->GetMovieScene() : nullptr;
+	if (MovieScene == nullptr || ControlRig == nullptr)
 	{
 		return;
 	}
-	if (FRigControlElement* Element = ControlRig->FindControl(ControlName))
+	
+	const UE::Private::FRigSetterContext Setter(ControlRig, ControlName);
+	const FRigControlElement* Control = Setter.GetControl(ERigControlType::TransformNoScale);
+	if (!Control)
 	{
-		if (Element->Settings.ControlType != ERigControlType::TransformNoScale)
-		{
-			UE_LOG(LogControlRig, Error, TEXT("Control Rig Wrong Type"));
-			return;
-		}
+		return;
 	}
-	if (UMovieScene* MovieScene = LevelSequence->GetMovieScene())
+
+	const FRigControlModifiedContext Context = UE::Private::GetContext(Frame, MovieScene, TimeUnit, bSetKey);
+	if (UE::Private::bIsInteracting)
 	{
-		FFrameRate TickResolution = MovieScene->GetTickResolution();
-		if (TimeUnit == EMovieSceneTimeUnit::DisplayRate)
-		{
-			Frame = FFrameRate::TransformTime(FFrameTime(Frame, 0), MovieScene->GetDisplayRate(), MovieScene->GetTickResolution()).RoundToFrame();
-		}
-		FRigControlModifiedContext Context;
-		Context.SetKey = bSetKey ? EControlRigSetKey::Always : EControlRigSetKey::DoNotCare;
-		Context.LocalTime = TickResolution.AsSeconds(FFrameTime(Frame));
+		FControlRigInteractionScope InteractionScope(ControlRig, Control->GetKey());
+		ControlRig->SetControlValue<FRigControlValue::FTransformNoScale_Float>(ControlName, Value, true, Context);
+		ControlRig->Evaluate_AnyThread();
+	}
+	else
+	{
 		ControlRig->SetControlValue<FRigControlValue::FTransformNoScale_Float>(ControlName, Value, true, Context);
 	}
 }
@@ -2592,34 +2697,34 @@ void UControlRigSequencerEditorLibrary::SetLocalControlRigTransformNoScale(ULeve
 void UControlRigSequencerEditorLibrary::SetLocalControlRigTransformNoScales(ULevelSequence* LevelSequence, UControlRig* ControlRig, FName ControlName, const TArray<FFrameNumber>& Frames, 
 	const TArray<FTransformNoScale> Values, EMovieSceneTimeUnit TimeUnit)
 {
-	if (LevelSequence == nullptr || ControlRig == nullptr || (Frames.Num() != Values.Num()))
+	const UMovieScene* MovieScene = LevelSequence ? LevelSequence->GetMovieScene() : nullptr;
+	if (MovieScene == nullptr || ControlRig == nullptr || (Frames.Num() != Values.Num()))
 	{
 		return;
 	}
-	if (FRigControlElement* Element = ControlRig->FindControl(ControlName))
+
+	const UE::Private::FRigSetterContext Setter(ControlRig, ControlName);
+	const FRigControlElement* Control = Setter.GetControl(ERigControlType::TransformNoScale);
+	if (!Control)
 	{
-		if (Element->Settings.ControlType != ERigControlType::TransformNoScale)
-		{
-			UE_LOG(LogControlRig, Error, TEXT("Control Rig Wrong Type"));
-			return;
-		}
+		return;
 	}
-	if (UMovieScene* MovieScene = LevelSequence->GetMovieScene())
+
+	const FFrameRate TickResolution = MovieScene->GetTickResolution();
+	const FFrameRate DisplayRate = MovieScene->GetDisplayRate();
+	
+	FRigControlModifiedContext Context;
+	Context.SetKey = EControlRigSetKey::Always;
+	for (int32 Index = 0; Index < Frames.Num(); ++Index)
 	{
-		FFrameRate TickResolution = MovieScene->GetTickResolution();
-		FRigControlModifiedContext Context;
-		Context.SetKey = EControlRigSetKey::Always;
-		for (int32 Index = 0; Index < Frames.Num(); ++Index)
+		FFrameNumber Frame = Frames[Index];
+		if (TimeUnit == EMovieSceneTimeUnit::DisplayRate)
 		{
-			FFrameNumber Frame = Frames[Index];
-			if (TimeUnit == EMovieSceneTimeUnit::DisplayRate)
-			{
-				Frame = FFrameRate::TransformTime(FFrameTime(Frame, 0), MovieScene->GetDisplayRate(), MovieScene->GetTickResolution()).RoundToFrame();
-			}
-			FTransformNoScale Value = Values[Index];
-			Context.LocalTime = TickResolution.AsSeconds(FFrameTime(Frame));
-			ControlRig->SetControlValue<FRigControlValue::FTransformNoScale_Float>(ControlName, Value, true, Context);
+			Frame = FFrameRate::TransformTime(FFrameTime(Frame, 0), DisplayRate, TickResolution).RoundToFrame();
 		}
+		FTransformNoScale Value = Values[Index];
+		Context.LocalTime = TickResolution.AsSeconds(FFrameTime(Frame));
+		ControlRig->SetControlValue<FRigControlValue::FTransformNoScale_Float>(ControlName, Value, true, Context);
 	}
 }
 
@@ -2677,31 +2782,32 @@ TArray<FTransform> UControlRigSequencerEditorLibrary::GetLocalControlRigTransfor
 	return Values;
 }
 
-void UControlRigSequencerEditorLibrary::SetLocalControlRigTransform(ULevelSequence* LevelSequence, UControlRig* ControlRig, FName ControlName, FFrameNumber Frame, FTransform Value,
-	EMovieSceneTimeUnit TimeUnit,bool bSetKey)
+void UControlRigSequencerEditorLibrary::SetLocalControlRigTransform(ULevelSequence* LevelSequence, UControlRig* ControlRig, FName ControlName,
+	FFrameNumber Frame, FTransform Value, EMovieSceneTimeUnit TimeUnit, bool bSetKey)
 {
-	if (LevelSequence == nullptr || ControlRig == nullptr)
+	const UMovieScene* MovieScene = LevelSequence ? LevelSequence->GetMovieScene() : nullptr;
+	if (MovieScene == nullptr || ControlRig == nullptr)
 	{
 		return;
 	}
-	if (FRigControlElement* Element = ControlRig->FindControl(ControlName))
+
+
+	const UE::Private::FRigSetterContext Setter(ControlRig, ControlName);
+	const FRigControlElement* Control = Setter.GetControl(ERigControlType::Transform);
+	if (!Control)
 	{
-		if (Element->Settings.ControlType != ERigControlType::Transform)
-		{
-			UE_LOG(LogControlRig, Error, TEXT("Control Rig Wrong Type"));
-			return;
-		}
+		return;
 	}
-	if (UMovieScene* MovieScene = LevelSequence->GetMovieScene())
+
+	const FRigControlModifiedContext Context = UE::Private::GetContext(Frame, MovieScene, TimeUnit, bSetKey);
+	if (UE::Private::bIsInteracting)
 	{
-		FFrameRate TickResolution = MovieScene->GetTickResolution();
-		if (TimeUnit == EMovieSceneTimeUnit::DisplayRate)
-		{
-			Frame = FFrameRate::TransformTime(FFrameTime(Frame, 0), MovieScene->GetDisplayRate(), MovieScene->GetTickResolution()).RoundToFrame();
-		}
-		FRigControlModifiedContext Context;
-		Context.SetKey = bSetKey ? EControlRigSetKey::Always : EControlRigSetKey::DoNotCare;
-		Context.LocalTime = TickResolution.AsSeconds(FFrameTime(Frame));
+		FControlRigInteractionScope InteractionScope(ControlRig, Control->GetKey());
+		ControlRig->SetControlValue<FRigControlValue::FTransform_Float>(ControlName, Value, true, Context);
+		ControlRig->Evaluate_AnyThread();
+	}
+	else
+	{
 		ControlRig->SetControlValue<FRigControlValue::FTransform_Float>(ControlName, Value, true, Context);
 	}
 }
@@ -2709,34 +2815,34 @@ void UControlRigSequencerEditorLibrary::SetLocalControlRigTransform(ULevelSequen
 void UControlRigSequencerEditorLibrary::SetLocalControlRigTransforms(ULevelSequence* LevelSequence, UControlRig* ControlRig, FName ControlName, const TArray<FFrameNumber>& Frames, 
 	const TArray<FTransform> Values, EMovieSceneTimeUnit TimeUnit)
 {
-	if (LevelSequence == nullptr || ControlRig == nullptr || (Frames.Num() != Values.Num()))
+	const UMovieScene* MovieScene = LevelSequence ? LevelSequence->GetMovieScene() : nullptr;
+	if (MovieScene == nullptr || ControlRig == nullptr || (Frames.Num() != Values.Num()))
 	{
 		return;
 	}
-	if (FRigControlElement* Element = ControlRig->FindControl(ControlName))
+	
+	const UE::Private::FRigSetterContext Setter(ControlRig, ControlName);
+	const FRigControlElement* Control = Setter.GetControl(ERigControlType::Transform);
+	if (!Control)
 	{
-		if (Element->Settings.ControlType != ERigControlType::Transform)
-		{
-			UE_LOG(LogControlRig, Error, TEXT("Control Rig Wrong Type"));
-			return;
-		}
+		return;
 	}
-	if (UMovieScene* MovieScene = LevelSequence->GetMovieScene())
+	
+	const FFrameRate TickResolution = MovieScene->GetTickResolution();
+	const FFrameRate DisplayRate = MovieScene->GetDisplayRate();
+	
+	FRigControlModifiedContext Context;
+	Context.SetKey = EControlRigSetKey::Always;
+	for (int32 Index = 0; Index < Frames.Num(); ++Index)
 	{
-		FFrameRate TickResolution = MovieScene->GetTickResolution();
-		FRigControlModifiedContext Context;
-		Context.SetKey = EControlRigSetKey::Always;
-		for (int32 Index = 0; Index < Frames.Num(); ++Index)
+		FFrameNumber Frame = Frames[Index];
+		if (TimeUnit == EMovieSceneTimeUnit::DisplayRate)
 		{
-			FFrameNumber Frame = Frames[Index];
-			if (TimeUnit == EMovieSceneTimeUnit::DisplayRate)
-			{
-				Frame = FFrameRate::TransformTime(FFrameTime(Frame, 0), MovieScene->GetDisplayRate(), MovieScene->GetTickResolution()).RoundToFrame();
-			}
-			FTransform Value = Values[Index];
-			Context.LocalTime = TickResolution.AsSeconds(FFrameTime(Frame));
-			ControlRig->SetControlValue<FRigControlValue::FTransform_Float>(ControlName, Value, true, Context);
+			Frame = FFrameRate::TransformTime(FFrameTime(Frame, 0), DisplayRate, TickResolution).RoundToFrame();
 		}
+		FTransform Value = Values[Index];
+		Context.LocalTime = TickResolution.AsSeconds(FFrameTime(Frame));
+		ControlRig->SetControlValue<FRigControlValue::FTransform_Float>(ControlName, Value, true, Context);
 	}
 }
 
@@ -2776,6 +2882,36 @@ bool UControlRigSequencerEditorLibrary::ImportFBXToControlRigTrack(UWorld* World
 		}
 	}
 	return bValid;
+}
+
+bool UControlRigSequencerEditorLibrary::ControlRigCopyVectorParameterCurvesToTransform(UMovieSceneControlRigParameterTrack* InTrack,
+	const FName& InControlName, ERigControlType InType)
+{
+	if (InTrack == nullptr)
+	{
+		UE_LOG(LogControlRig, Error, TEXT("UControlRigSequencerEditorLibrary::ControlRigCopyVectorParameterCurvesToTransform:  Track is null"));
+		return false;
+	}
+	bool bPassed = false;
+	for (UMovieSceneSection* Section : InTrack->GetAllSections())
+	{
+		if (Section)
+		{
+			UMovieSceneControlRigParameterSection* CRSection = Cast<UMovieSceneControlRigParameterSection>(Section);
+			if (CRSection)
+			{
+				if (CRSection->CopyVectorParameterCurvesToTransform(InControlName, InType))
+				{
+					bPassed = true;
+				}
+			}
+		}
+	}
+	if (bPassed == false)
+	{
+		UE_LOG(LogControlRig, Error, TEXT("UControlRigSequencerEditorLibrary::ControlRigCopyVectorParameterCurvesToTransform:  No Sections Converted"));
+	}
+	return bPassed;
 }
 
 bool UControlRigSequencerEditorLibrary::ExportFBXFromControlRigSection(ULevelSequence* Sequence, const UMovieSceneControlRigParameterSection* Section, const UMovieSceneUserExportFBXControlRigSettings* ExportFBXControlRigSettings)
@@ -2853,8 +2989,21 @@ bool UControlRigSequencerEditorLibrary::SetControlRigSpace(ULevelSequence* Level
 		if (FRigControlElement* Element = ControlRig->FindControl(ControlName))
 		{
 			TSharedPtr<ISequencer>  Sequencer = WeakSequencer.Pin();
+			
+			constexpr bool bDoNotCreate = false;
+			FSpaceChannelAndSection SpaceChannelAndSection = FControlRigSpaceChannelHelpers::FindSpaceChannelAndSectionForControl(ControlRig, ControlName, Sequencer.Get(), bDoNotCreate);
+			if (!SpaceChannelAndSection.SpaceChannel)
+			{
+				// no need to create a space channel if InSpaceKey is the current parent
+				const FRigElementKey ControlKey(ControlName, ERigElementType::Control);
+				if (ControlRig->GetHierarchy()->GetActiveParent(ControlKey) == InSpaceKey)
+				{
+					return true;
+				}
+			}
+			
 			FScopedTransaction Transaction(LOCTEXT("KeyControlRigSpace", "Key Control Rig Space"));
-			FSpaceChannelAndSection SpaceChannelAndSection = FControlRigSpaceChannelHelpers::FindSpaceChannelAndSectionForControl(ControlRig, ControlName, Sequencer.Get(), true /*bCreateIfNeeded*/);
+			SpaceChannelAndSection = FControlRigSpaceChannelHelpers::FindSpaceChannelAndSectionForControl(ControlRig, ControlName, Sequencer.Get(), true /*bCreateIfNeeded*/);
 			if (SpaceChannelAndSection.SpaceChannel)
 			{
 				if (TimeUnit == EMovieSceneTimeUnit::DisplayRate)
@@ -3108,7 +3257,7 @@ bool UControlRigSequencerEditorLibrary::RenameControlRigControlChannels(ULevelSe
 	bool bValid = false;
 
 
-	UMovieScene* MovieScene = LevelSequence->GetMovieScene();
+	const UMovieScene* MovieScene = LevelSequence->GetMovieScene();
 	if (MovieScene)
 	{
 		const TArray<FMovieSceneBinding>& Bindings = MovieScene->GetBindings();
@@ -3428,7 +3577,8 @@ int32 UControlRigSequencerEditorLibrary::AddAnimLayerFromSelection()
 		return INDEX_NONE;
 	}
 	TSharedPtr<ISequencer> SequencerPtr = WeakSequencer.Pin();
-	if (UAnimLayers* AnimLayers = UAnimLayers::GetAnimLayers(SequencerPtr.Get()))
+	constexpr bool bAddIfDoesNotExist = true;
+	if (UAnimLayers* AnimLayers = UAnimLayers::GetAnimLayers(SequencerPtr.Get(), bAddIfDoesNotExist))
 	{
 		return AnimLayers->AddAnimLayerFromSelection(SequencerPtr.Get());
 	}
@@ -3481,7 +3631,7 @@ bool UControlRigSequencerEditorLibrary::MergeAnimLayersWithSettings(const TArray
 	return false;
 }
 
-TArray<UAnimLayer*> UControlRigSequencerEditorLibrary::GetAnimLayers()
+TArray<UAnimLayer*> UControlRigSequencerEditorLibrary::GetAnimLayers(bool bAddIfDoesNotExist)
 {
 	TArray<UAnimLayer*> AnimLayersArray;
 	TWeakPtr<ISequencer> WeakSequencer = GetSequencerFromAsset();
@@ -3491,7 +3641,7 @@ TArray<UAnimLayer*> UControlRigSequencerEditorLibrary::GetAnimLayers()
 		return AnimLayersArray;
 	}
 	TSharedPtr<ISequencer> SequencerPtr = WeakSequencer.Pin();
-	if (UAnimLayers* AnimLayers = UAnimLayers::GetAnimLayers(SequencerPtr.Get()))
+	if (UAnimLayers* AnimLayers = UAnimLayers::GetAnimLayers(SequencerPtr.Get(), bAddIfDoesNotExist))
 	{
 		return AnimLayers->AnimLayers;
 	}
@@ -3520,6 +3670,19 @@ int32 UControlRigSequencerEditorLibrary::GetAnimLayerIndex(UAnimLayer* AnimLayer
 		UE_LOG(LogControlRig, Error, TEXT("GetAnimLayerIndex: No Anim Layers on Level Sequence"));
 	}
 	return INDEX_NONE;
+}
+
+
+UAIESelectionSets* UControlRigSequencerEditorLibrary::GetSelectionSets(bool bAddIfDoesNotExist)
+{
+	if (TSharedPtr<ISequencer> SequencerPtr = UAIESelectionSets::GetSequencerFromAsset())
+	{
+		if (UAIESelectionSets* SelectionSets = UAIESelectionSets::GetSelectionSets(SequencerPtr, bAddIfDoesNotExist))
+		{
+			return SelectionSets;
+		}
+	}
+	return nullptr;
 }
 
 #undef LOCTEXT_NAMESPACE

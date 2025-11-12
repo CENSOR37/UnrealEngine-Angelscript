@@ -59,7 +59,7 @@ public:
 public:
 
 #if ENABLE_NAN_DIAGNOSTIC
-	FORCEINLINE void DiagnosticCheckNaN() const
+	inline void DiagnosticCheckNaN() const
 	{
 		if (ContainsNaN())
 		{
@@ -68,7 +68,7 @@ public:
 		}
 	}
 
-	FORCEINLINE void DiagnosticCheckNaN(const TCHAR* Message) const
+	inline void DiagnosticCheckNaN(const TCHAR* Message) const
 	{
 		if (ContainsNaN())
 		{
@@ -77,8 +77,8 @@ public:
 		}
 	}
 #else
-	FORCEINLINE void DiagnosticCheckNaN() const {}
-	FORCEINLINE void DiagnosticCheckNaN(const TCHAR* Message) const {}
+	UE_FORCEINLINE_HINT void DiagnosticCheckNaN() const {}
+	UE_FORCEINLINE_HINT void DiagnosticCheckNaN(const TCHAR* Message) const {}
 #endif
 
 	/**
@@ -91,7 +91,7 @@ public:
 	 *
 	 * @param InF Value to set all components to.
 	 */
-	[[nodiscard]] explicit FORCEINLINE TRotator(T InF);
+	[[nodiscard]] explicit UE_FORCEINLINE_HINT TRotator(T InF);
 
 	/**
 	 * Constructor.
@@ -100,14 +100,14 @@ public:
 	 * @param InYaw Yaw in degrees.
 	 * @param InRoll Roll in degrees.
 	 */
-	[[nodiscard]] FORCEINLINE TRotator( T InPitch, T InYaw, T InRoll );
+	[[nodiscard]] UE_FORCEINLINE_HINT TRotator( T InPitch, T InYaw, T InRoll );
 
 	/**
 	 * Constructor.
 	 *
 	 * @param EForceInit Force Init Enum.
 	 */
-	[[nodiscard]] explicit FORCEINLINE TRotator( EForceInit );
+	[[nodiscard]] explicit UE_FORCEINLINE_HINT TRotator( EForceInit );
 
 	/**
 	 * Constructor.
@@ -143,7 +143,7 @@ public:
 	 * @return The result of scaling.
 	 */
 	template<typename FArg UE_REQUIRES(std::is_arithmetic_v<FArg>)>
-	[[nodiscard]] FORCEINLINE TRotator operator*( FArg Scale ) const
+	[[nodiscard]] UE_FORCEINLINE_HINT TRotator operator*( FArg Scale ) const
 	{
 		return TRotator(Pitch * Scale, Yaw * Scale, Roll * Scale);
 	}
@@ -155,7 +155,7 @@ public:
 	 * @return Copy of the rotator after scaling.
 	 */
 	template<typename FArg UE_REQUIRES(std::is_arithmetic_v<FArg>)>
-	FORCEINLINE TRotator operator*=( FArg Scale )
+	inline TRotator operator*=( FArg Scale )
 	{
 		Pitch = Pitch * Scale; Yaw = Yaw * Scale; Roll = Roll * Scale;
 		DiagnosticCheckNaN();
@@ -552,56 +552,56 @@ inline FArchive& operator<<(FArchive& Ar, TRotator<double>& R)
  * @return Scaled rotator.
  */
 template<typename T, typename FArg UE_REQUIRES(std::is_arithmetic_v<FArg>)>
-FORCEINLINE TRotator<T> operator*(FArg Scale, const TRotator<T>& R )
+UE_FORCEINLINE_HINT TRotator<T> operator*(FArg Scale, const TRotator<T>& R )
 {
 	return R.operator*( Scale );
 }
 
 template<typename T>
-FORCEINLINE TRotator<T>::TRotator( T InF ) 
+inline TRotator<T>::TRotator( T InF ) 
 	:	Pitch(InF), Yaw(InF), Roll(InF) 
 {
 	DiagnosticCheckNaN();
 }
 
 template<typename T>
-FORCEINLINE TRotator<T>::TRotator( T InPitch, T InYaw, T InRoll )
+inline TRotator<T>::TRotator( T InPitch, T InYaw, T InRoll )
 	:	Pitch(InPitch), Yaw(InYaw), Roll(InRoll) 
 {
 	DiagnosticCheckNaN();
 }
 
 template<typename T>
-FORCEINLINE TRotator<T>::TRotator(EForceInit)
+UE_FORCEINLINE_HINT TRotator<T>::TRotator(EForceInit)
 	: Pitch(0), Yaw(0), Roll(0)
 {}
 
 template<typename T>
-FORCEINLINE TRotator<T> TRotator<T>::operator+( const TRotator<T>& R ) const
+UE_FORCEINLINE_HINT TRotator<T> TRotator<T>::operator+( const TRotator<T>& R ) const
 {
 	return TRotator( Pitch+R.Pitch, Yaw+R.Yaw, Roll+R.Roll );
 }
 
 template<typename T>
-FORCEINLINE TRotator<T> TRotator<T>::operator-( const TRotator<T>& R ) const
+UE_FORCEINLINE_HINT TRotator<T> TRotator<T>::operator-( const TRotator<T>& R ) const
 {
 	return TRotator( Pitch-R.Pitch, Yaw-R.Yaw, Roll-R.Roll );
 }
 
 template<typename T>
-FORCEINLINE bool TRotator<T>::operator==( const TRotator<T>& R ) const
+UE_FORCEINLINE_HINT bool TRotator<T>::operator==( const TRotator<T>& R ) const
 {
 	return Pitch==R.Pitch && Yaw==R.Yaw && Roll==R.Roll;
 }
 
 template<typename T>
-FORCEINLINE bool TRotator<T>::operator!=( const TRotator<T>& V ) const
+UE_FORCEINLINE_HINT bool TRotator<T>::operator!=( const TRotator<T>& V ) const
 {
 	return Pitch!=V.Pitch || Yaw!=V.Yaw || Roll!=V.Roll;
 }
 
 template<typename T>
-FORCEINLINE TRotator<T> TRotator<T>::operator+=( const TRotator<T>& R )
+inline TRotator<T> TRotator<T>::operator+=( const TRotator<T>& R )
 {
 	Pitch += R.Pitch; Yaw += R.Yaw; Roll += R.Roll;
 	DiagnosticCheckNaN();
@@ -609,7 +609,7 @@ FORCEINLINE TRotator<T> TRotator<T>::operator+=( const TRotator<T>& R )
 }
 
 template<typename T>
-FORCEINLINE TRotator<T> TRotator<T>::operator-=( const TRotator<T>& R )
+inline TRotator<T> TRotator<T>::operator-=( const TRotator<T>& R )
 {
 	Pitch -= R.Pitch; Yaw -= R.Yaw; Roll -= R.Roll;
 	DiagnosticCheckNaN();
@@ -617,7 +617,7 @@ FORCEINLINE TRotator<T> TRotator<T>::operator-=( const TRotator<T>& R )
 }
 
 template<typename T>
-FORCEINLINE bool TRotator<T>::IsNearlyZero(T Tolerance) const
+inline bool TRotator<T>::IsNearlyZero(T Tolerance) const
 {
 #if PLATFORM_ENABLE_VECTORINTRINSICS
 	const TVectorRegisterType<T> RegA = VectorLoadFloat3_W0(this);
@@ -633,13 +633,13 @@ FORCEINLINE bool TRotator<T>::IsNearlyZero(T Tolerance) const
 }
 
 template<typename T>
-FORCEINLINE bool TRotator<T>::IsZero() const
+UE_FORCEINLINE_HINT bool TRotator<T>::IsZero() const
 {
 	return (ClampAxis(Pitch)==0.f) && (ClampAxis(Yaw)==0.f) && (ClampAxis(Roll)==0.f);
 }
 
 template<typename T>
-FORCEINLINE bool TRotator<T>::Equals(const TRotator<T>& R, T Tolerance) const
+inline bool TRotator<T>::Equals(const TRotator<T>& R, T Tolerance) const
 {
 #if PLATFORM_ENABLE_VECTORINTRINSICS
 	const TVectorRegisterType<T> RegA = VectorLoadFloat3_W0(this);
@@ -661,7 +661,7 @@ bool TRotator<T>::EqualsOrientation(const TRotator<T>& R, T Tolerance) const
 }
 
 template<typename T>
-FORCEINLINE TRotator<T> TRotator<T>::Add( T DeltaPitch, T DeltaYaw, T DeltaRoll )
+inline TRotator<T> TRotator<T>::Add( T DeltaPitch, T DeltaYaw, T DeltaRoll )
 {
 	Yaw   += DeltaYaw;
 	Pitch += DeltaPitch;
@@ -671,7 +671,7 @@ FORCEINLINE TRotator<T> TRotator<T>::Add( T DeltaPitch, T DeltaYaw, T DeltaRoll 
 }
 
 template<typename T>
-FORCEINLINE TRotator<T> TRotator<T>::GridSnap( const TRotator<T>& RotGrid ) const
+inline TRotator<T> TRotator<T>::GridSnap( const TRotator<T>& RotGrid ) const
 {
 	return TRotator
 		(
@@ -682,13 +682,13 @@ FORCEINLINE TRotator<T> TRotator<T>::GridSnap( const TRotator<T>& RotGrid ) cons
 }
 
 template<typename T>
-FORCEINLINE TRotator<T> TRotator<T>::Clamp() const
+UE_FORCEINLINE_HINT TRotator<T> TRotator<T>::Clamp() const
 {
 	return TRotator(ClampAxis(Pitch), ClampAxis(Yaw), ClampAxis(Roll));
 }
 
 template<typename T>
-FORCEINLINE T TRotator<T>::ClampAxis( T Angle )
+inline T TRotator<T>::ClampAxis( T Angle )
 {
 	// returns Angle in the range (-360,360)
 	Angle = FMath::Fmod(Angle, (T)360.0);
@@ -703,7 +703,7 @@ FORCEINLINE T TRotator<T>::ClampAxis( T Angle )
 }
 
 template<typename T>
-FORCEINLINE T TRotator<T>::NormalizeAxis( T Angle )
+inline T TRotator<T>::NormalizeAxis( T Angle )
 {
 	// returns Angle in the range [0,360)
 	Angle = ClampAxis(Angle);
@@ -718,35 +718,35 @@ FORCEINLINE T TRotator<T>::NormalizeAxis( T Angle )
 }
 
 template<typename T>
-FORCEINLINE uint8 TRotator<T>::CompressAxisToByte( T Angle )
+UE_FORCEINLINE_HINT uint8 TRotator<T>::CompressAxisToByte( T Angle )
 {
 	// map [0->360) to [0->256) and mask off any winding
 	return FMath::RoundToInt(Angle * (T)256.f / (T)360.f) & 0xFF;
 }
 
 template<typename T>
-FORCEINLINE T TRotator<T>::DecompressAxisFromByte( uint8 Angle )
+UE_FORCEINLINE_HINT T TRotator<T>::DecompressAxisFromByte( uint8 Angle )
 {
 	// map [0->256) to [0->360)
 	return (Angle * (T)360.f / (T)256.f);
 }
 
 template<typename T>
-FORCEINLINE uint16 TRotator<T>::CompressAxisToShort( T Angle )
+UE_FORCEINLINE_HINT uint16 TRotator<T>::CompressAxisToShort( T Angle )
 {
 	// map [0->360) to [0->65536) and mask off any winding
 	return FMath::RoundToInt(Angle * (T)65536.f / (T)360.f) & 0xFFFF;
 }
 
 template<typename T>
-FORCEINLINE T TRotator<T>::DecompressAxisFromShort( uint16 Angle )
+UE_FORCEINLINE_HINT T TRotator<T>::DecompressAxisFromShort( uint16 Angle )
 {
 	// map [0->65536) to [0->360)
 	return (Angle * (T)360.f / (T)65536.f);
 }
 
 template<typename T>
-FORCEINLINE TRotator<T> TRotator<T>::GetNormalized() const
+inline TRotator<T> TRotator<T>::GetNormalized() const
 {
 	TRotator Rot = *this;
 	Rot.Normalize();
@@ -754,7 +754,7 @@ FORCEINLINE TRotator<T> TRotator<T>::GetNormalized() const
 }
 
 template<typename T>
-FORCEINLINE TRotator<T> TRotator<T>::GetDenormalized() const
+inline TRotator<T> TRotator<T>::GetDenormalized() const
 {
 	TRotator Rot = *this;
 	Rot.Pitch	= ClampAxis(Rot.Pitch);
@@ -764,7 +764,7 @@ FORCEINLINE TRotator<T> TRotator<T>::GetDenormalized() const
 }
 
 template<typename T>
-FORCEINLINE void TRotator<T>::Normalize()
+inline void TRotator<T>::Normalize()
 {
 #if PLATFORM_ENABLE_VECTORINTRINSICS
 	TVectorRegisterType<T> VRotator = VectorLoadFloat3_W0(this);
@@ -779,7 +779,7 @@ FORCEINLINE void TRotator<T>::Normalize()
 }
 
 template<typename T>
-FORCEINLINE T TRotator<T>::GetComponentForAxis(EAxis::Type Axis) const
+inline T TRotator<T>::GetComponentForAxis(EAxis::Type Axis) const
 {
 	switch (Axis)
 	{
@@ -796,7 +796,7 @@ FORCEINLINE T TRotator<T>::GetComponentForAxis(EAxis::Type Axis) const
 }
 
 template<typename T>
-FORCEINLINE void TRotator<T>::SetComponentForAxis(EAxis::Type Axis, T Component)
+inline void TRotator<T>::SetComponentForAxis(EAxis::Type Axis, T Component)
 {
 	switch (Axis)
 	{
@@ -816,13 +816,13 @@ FORCEINLINE void TRotator<T>::SetComponentForAxis(EAxis::Type Axis, T Component)
 }
 
 template<typename T>
-FORCEINLINE FString TRotator<T>::ToString() const
+UE_FORCEINLINE_HINT FString TRotator<T>::ToString() const
 {
 	return FString::Printf(TEXT("P=%f Y=%f R=%f"), Pitch, Yaw, Roll );
 }
 
 template<typename T>
-FORCEINLINE FString TRotator<T>::ToCompactString() const
+inline FString TRotator<T>::ToCompactString() const
 {
 	if( IsNearlyZero() )
 	{
@@ -859,7 +859,7 @@ FORCEINLINE FString TRotator<T>::ToCompactString() const
 }
 
 template<typename T>
-FORCEINLINE bool TRotator<T>::InitFromString( const FString& InSourceString )
+inline bool TRotator<T>::InitFromString( const FString& InSourceString )
 {
 	Pitch = Yaw = Roll = 0;
 
@@ -870,7 +870,7 @@ FORCEINLINE bool TRotator<T>::InitFromString( const FString& InSourceString )
 }
 
 template<typename T>
-FORCEINLINE bool TRotator<T>::ContainsNaN() const
+inline bool TRotator<T>::ContainsNaN() const
 {
 	return (!FMath::IsFinite(Pitch) ||
 			!FMath::IsFinite(Yaw) ||
@@ -878,19 +878,19 @@ FORCEINLINE bool TRotator<T>::ContainsNaN() const
 }
 
 template<typename T>
-FORCEINLINE T TRotator<T>::GetManhattanDistance(const TRotator<T> & Rotator) const
+UE_FORCEINLINE_HINT T TRotator<T>::GetManhattanDistance(const TRotator<T> & Rotator) const
 {
 	return FMath::Abs<T>(Yaw - Rotator.Yaw) + FMath::Abs<T>(Pitch - Rotator.Pitch) + FMath::Abs<T>(Roll - Rotator.Roll);
 }
 
 template<typename T>
-FORCEINLINE TRotator<T> TRotator<T>::GetEquivalentRotator() const
+UE_FORCEINLINE_HINT TRotator<T> TRotator<T>::GetEquivalentRotator() const
 {
 	return TRotator(180.0f - Pitch,Yaw + 180.0f, Roll + 180.0f);
 }
 
 template<typename T>
-FORCEINLINE void TRotator<T>::SetClosestToMe(TRotator& MakeClosest) const
+inline void TRotator<T>::SetClosestToMe(TRotator& MakeClosest) const
 {
 	TRotator OtherChoice = MakeClosest.GetEquivalentRotator();
 	T FirstDiff = GetManhattanDistance(MakeClosest);
@@ -930,21 +930,21 @@ struct TCustomLerp<UE::Math::TRotator<T>>
 	using RotatorType = UE::Math::TRotator<T>;
 
 	template<class U>
-	static FORCEINLINE_DEBUGGABLE RotatorType Lerp(const RotatorType& A, const RotatorType& B, const U& Alpha)
+	static UE_FORCEINLINE_HINT RotatorType Lerp(const RotatorType& A, const RotatorType& B, const U& Alpha)
 	{
 		return A + (B - A).GetNormalized() * Alpha;
 	}
 };
 
 template< typename T, typename U >
-FORCEINLINE_DEBUGGABLE UE::Math::TRotator<T> FMath::LerpRange(const UE::Math::TRotator<T>& A, const UE::Math::TRotator<T>& B, U Alpha)
+UE_FORCEINLINE_HINT UE::Math::TRotator<T> FMath::LerpRange(const UE::Math::TRotator<T>& A, const UE::Math::TRotator<T>& B, U Alpha)
 {
 	// Similar to Lerp, but does not take the shortest path. Allows interpolation over more than 180 degrees.
 	return (A * ((T)1.0 - (T)Alpha) + B * Alpha).GetNormalized();
 }
 
 template<typename T>
-FORCEINLINE_DEBUGGABLE T FMath::ClampAngle(T AngleDegrees, T MinAngleDegrees, T MaxAngleDegrees)
+inline T FMath::ClampAngle(T AngleDegrees, T MinAngleDegrees, T MaxAngleDegrees)
 {
 	const T MaxDelta = UE::Math::TRotator<T>::ClampAxis(MaxAngleDegrees - MinAngleDegrees) * 0.5f;			// 0..180
 	const T RangeCenter = UE::Math::TRotator<T>::ClampAxis(MinAngleDegrees + MaxDelta);						// 0..360

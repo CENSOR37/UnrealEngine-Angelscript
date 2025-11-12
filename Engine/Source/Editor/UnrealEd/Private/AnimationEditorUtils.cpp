@@ -65,9 +65,17 @@ void SCreateAnimationAssetDlg::Construct(const FArguments& InArgs)
 	AssetPath = FText::FromString(FPackageName::GetLongPackagePath(InArgs._DefaultAssetPath.ToString()));
 	AssetName = FText::FromString(FPackageName::GetLongPackageAssetName(InArgs._DefaultAssetPath.ToString()));
 
-	if (AssetPath.IsEmpty())
+	const bool bPrioritizeLastPathUsed = InArgs._PrioritizeLastPathUsed;
+	
+	if (AssetPath.IsEmpty() || (bPrioritizeLastPathUsed && !LastUsedAssetPath.IsEmpty()))
 	{
 		AssetPath = LastUsedAssetPath;
+
+		// If the AssetPath is still empty, fall back to the Game dir
+		if (AssetPath.IsEmpty())
+		{
+			AssetPath = FText::FromString(TEXT("/Game"));
+		}
 	}
 	else
 	{
@@ -496,7 +504,8 @@ namespace AnimationEditorUtils
 					// set the unique asset as a default name
 					TSharedRef<SCreateAnimationAssetDlg> NewAnimDlg =
 						SNew(SCreateAnimationAssetDlg)
-						.DefaultAssetPath(FText::FromString(PackageName));
+						.DefaultAssetPath(FText::FromString(PackageName))
+						.PrioritizeLastPathUsed(true);
 
 					// show a dialog to determine a new asset name
 					if (NewAnimDlg->ShowModal() == EAppReturnType::Cancel)
@@ -515,7 +524,7 @@ namespace AnimationEditorUtils
 
 				if (bAllowReplaceExisting)
 				{
-					UPackage* ExistingPackage = FindPackage(nullptr, *PackageName);
+					UPackage* ExistingPackage = LoadPackage(nullptr, *PackageName, LOAD_None);
 					UObject* ExistingObject = StaticFindObject(AssetClass.Get(), ExistingPackage, *Name);
 					if (ExistingObject)
 					{

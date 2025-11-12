@@ -3,6 +3,7 @@
 #include "Sound/SoundWave.h"
 
 #include "Audio/AudioTimingLog.h"
+#include "Audio/AudioTraceUtil.h"
 #include "AudioCompressionSettingsUtils.h"
 #include "AudioDecompress.h"
 #include "AudioDerivedData.h"
@@ -52,6 +53,8 @@
 
 // WARNING: This cvar is used as part of incremental cook invalidation. Changing the name of the variable
 // will invalidate all cooked sound wave packages.
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(SoundWave)
 static const TCHAR* SoundWaveDefaultLoadingBehaviorCVarName = TEXT("au.streamcache.SoundWaveDefaultLoadingBehavior");
 static int32 SoundWaveDefaultLoadingBehaviorCVar = static_cast<int32>(ESoundWaveLoadingBehavior::LoadOnDemand);
 FAutoConsoleVariableRef CVarSoundWaveDefaultLoadingBehavior(
@@ -114,9 +117,19 @@ UE_TRACE_EVENT_BEGIN(Audio, SoundWaveStart)
 	UE_TRACE_EVENT_FIELD(uint64, Timestamp)
 	UE_TRACE_EVENT_FIELD(uint32, PlayOrder)
 	UE_TRACE_EVENT_FIELD(uint32, ActiveSoundPlayOrder)
-	UE_TRACE_EVENT_FIELD(UE::Trace::WideString, Name)
+	UE_TRACE_EVENT_FIELD(UE::Trace::WideString, AssetPath)
 	UE_TRACE_EVENT_FIELD(UE::Trace::WideString, SoundClassName)
-	UE_TRACE_EVENT_FIELD(UE::Trace::WideString, SoundSuperClassName)
+	UE_TRACE_EVENT_FIELD(UE::Trace::WideString, ActorLabel)
+UE_TRACE_EVENT_END()
+
+UE_TRACE_EVENT_BEGIN(Audio, SoundWaveIsAlivePing)
+	UE_TRACE_EVENT_FIELD(uint32, DeviceId)
+	UE_TRACE_EVENT_FIELD(uint64, Timestamp)
+	UE_TRACE_EVENT_FIELD(uint32, PlayOrder)
+	UE_TRACE_EVENT_FIELD(uint32, ActiveSoundPlayOrder)
+	UE_TRACE_EVENT_FIELD(UE::Trace::WideString, AssetPath)
+	UE_TRACE_EVENT_FIELD(UE::Trace::WideString, SoundClassName)
+	UE_TRACE_EVENT_FIELD(UE::Trace::WideString, ActorLabel)
 UE_TRACE_EVENT_END()
 
 UE_TRACE_EVENT_BEGIN(Audio, SoundPriority)
@@ -995,7 +1008,7 @@ USoundWave::USoundWave(const FObjectInitializer& ObjectInitializer)
 	EnvelopeFollowerReleaseTime = 100;
 	bEnableCloudStreaming = false;
 
-	CuePointOrigin = ESoundWaveCuePointOrigin::WaveFile;
+	CuePointOrigin = ESoundWaveCuePointOrigin::MarkerTransformation;
 #endif
 
 	bCachedSampleRateFromPlatformSettings = false;
@@ -1307,7 +1320,7 @@ void USoundWave::Serialize( FArchive& Ar )
 	}
 
 	bool bSupportsStreaming = false;
-	if (Ar.IsLoading() && FPlatformProperties::SupportsAudioStreaming())
+	if (Ar.IsLoading() && FPlatformProperties::SupportsAudioStreaming() && !IsRunningDedicatedServer())
 	{
 		bSupportsStreaming = true;
 	}
@@ -1537,6 +1550,22 @@ void USoundWave::SetSoundWaveCuePoints(const TArray<FSoundWaveCuePoint>& InCuePo
 	CuePoints = InCuePoints;
 	SetAllCuePoints(InCuePoints);
 }
+
+const ESoundWaveCuePointOrigin USoundWave::GetCuePointOrigin() const
+{
+	return CuePointOrigin;
+}
+
+void USoundWave::SetCuePointOrigin(const ESoundWaveCuePointOrigin InCuePointOrigin)
+{
+	CuePointOrigin = InCuePointOrigin;
+}
+
+void USoundWave::SetLoudnessValues(const float InLUFS, const float InSamplePeakDB)
+{
+	LUFS = InLUFS;
+	SamplePeakDB = InSamplePeakDB;
+}
 #endif //WITH_EDITOR
 
 TArray<FSoundWaveCuePoint> USoundWave::GetLoopRegions() const
@@ -1547,6 +1576,18 @@ TArray<FSoundWaveCuePoint> USoundWave::GetLoopRegions() const
 FName USoundWave::GetRuntimeFormat() const
 {
 	return SoundWaveDataPtr->GetRuntimeFormat();
+}
+
+void USoundWave::ResetInvalidTemplateArguments()
+{
+	NumChannels = 0;
+
+#if WITH_EDITOR
+	TotalSamples = 0;
+	ChannelOffsets.Reset();
+	ChannelSizes.Reset();
+	Transformations.Empty();
+#endif //WITH_EDITOR
 }
 
 float USoundWave::GetSubtitlePriority() const
@@ -1685,18 +1726,86 @@ bool USoundWave::GetImportedSoundWaveData(TArray<uint8>& OutRawPCMData, uint32& 
 				SPEAKER_RightBack
 			};
 
+			TFunction<bool(const FWaveModInfo& WaveModInfo)> ValidateWaveModInfo = [](const FWaveModInfo& WaveModInfo)
+			{
+				// Check for valid channel count
+				if (1 != *WaveModInfo.pChannels)
+				{
+					UE_LOG(LogAudio, Warning, TEXT("Cannot handle audio format. Expected single channel audio but read %d channels"), *WaveModInfo.pChannels);
+					
+					return false;
+				}
+
+				// Check for valid bit depth
+				if (16 != *WaveModInfo.pBitsPerSample)
+				{
+					UE_LOG(LogAudio, Warning, TEXT("Cannot handle audio format. Expected 16bit audio but found %d bit audio"), *WaveModInfo.pBitsPerSample);
+					
+					return false;
+				}
+
+				return true;
+			};
+
 			check(ChannelOffsets.Num() == ChannelSizes.Num());
 			check(ChannelOffsets.Num() == SPEAKER_Count);
 
 			// Multichannel audio with more than 2 channels must be accessed by
 			// inspecting the channel offsets and channel sizes of the USoundWave.
 
-			bool bIsOutputInitialized = false;
+			// Determine which channel is the smallest and read the wave for the number of frames so we can truncate larger channels if needed
+			int32 SmallestValidChannelIndex = INDEX_NONE;
+			int32 SmallestChannelSize = INT32_MAX;
 
-			int32 NumFrames = 0;
-			int32 NumSamples = 0;
-			OutSampleRate = 0;
+			for (int32 Index = 0; Index < ChannelOffsets.Num(); Index++)
+			{
+				if (ChannelSizes[Index] > 0 && ChannelSizes[Index] < SmallestChannelSize)
+				{
+					SmallestValidChannelIndex = Index;
+					SmallestChannelSize = ChannelSizes[Index];
+				}
+			}
+			
+			if (SmallestValidChannelIndex == INDEX_NONE)
+			{
+				UE_LOG(LogAudio, Warning, TEXT("Failed to read wave data: %s."), *GetFullName());
+				
+				return false;
+			}
 
+			FWaveModInfo SmallestChannelWaveInfo;
+			if (!SmallestChannelWaveInfo.ReadWaveHeader(Data, ChannelSizes[SmallestValidChannelIndex], ChannelOffsets[SmallestValidChannelIndex]))
+			{
+				UE_LOG(LogAudio, Warning, TEXT("Failed to read wave data: %s."), *GetFullName());
+				
+				return false;
+			}
+
+			if (!ValidateWaveModInfo(SmallestChannelWaveInfo))
+			{
+				return false;
+			}
+
+			check(SmallestChannelWaveInfo.SampleDataSize)
+
+			// The largest number of frames a channel should have in this soundwave
+			// Bad chunk data can lead to NumFramesPerChannel being a decimal value but the data truncation to int32 removes the bad sample.
+			int32 NumFramesPerChannel = SmallestChannelWaveInfo.SampleDataSize / sizeof(int16);
+			int32 NumSamples = NumFramesPerChannel * NumChannels; // Number of total samples across all channels
+			OutSampleRate = *SmallestChannelWaveInfo.pSamplesPerSec;
+
+			if (NumSamples > 0)
+			{
+				// Translate NumSamples to bytes because OutRawPCMData is in bytes. 
+				const int32 NumBytes = NumSamples * sizeof(int16);
+				OutRawPCMData.AddZeroed(NumBytes);
+			}
+			else
+			{
+				UE_LOG(LogAudio, Warning, TEXT("Zero samples found in wave data: %s."), *GetFullName());
+
+				return false;
+			}
 
 			// Determine which channels have data and Interleave channel data
 			for (int32 ChannelIndex = 0; ChannelIndex < ChannelOffsets.Num(); ChannelIndex++)
@@ -1715,64 +1824,52 @@ bool USoundWave::GetImportedSoundWaveData(TArray<uint8>& OutRawPCMData, uint32& 
 					return false;
 				}
 
-				// Check for valid channel count
-				if (1 != *WaveInfo.pChannels)
+				if (!ValidateWaveModInfo(WaveInfo))
 				{
-					UE_LOG(LogAudio, Warning, TEXT("Cannot audio handle format. Expected single channel audio but read %d channels"), *WaveInfo.pChannels);
-					return false;
-				}
-
-				// Check for valid bit depth
-				if (16 != *WaveInfo.pBitsPerSample)
-				{
-					UE_LOG(LogAudio, Warning, TEXT("Cannot audio handle format. Expected 16bit audio but found %d bit audio"), *WaveInfo.pBitsPerSample);
 					return false;
 				}
 
 				// Set output channel type
 				OutChannelOrder.Add(DefaultChannelOrder[ChannelIndex]);
 
-				// The output info needs to be initialized from the first channel's wave info.
-				if (!bIsOutputInitialized)
-				{
-					OutSampleRate = *WaveInfo.pSamplesPerSec;
-
-					NumFrames = WaveInfo.SampleDataSize / sizeof(int16);
-					NumSamples = NumFrames * NumChannels;
-
-					if (NumSamples > 0)
-					{
-						// Translate NumSamples to bytes because OutRawPCMData is in bytes. 
-						const int32 NumBytes = NumSamples * sizeof(int16);
-						OutRawPCMData.AddZeroed(NumBytes);
-					}
-					
-					bIsOutputInitialized = true;
-				}
-
-
 				check(OutSampleRate == *WaveInfo.pSamplesPerSec);
 				const int32 ThisChannelNumFrames = WaveInfo.SampleDataSize / sizeof(int16);
 
-				if (ensureMsgf(ThisChannelNumFrames == NumFrames, TEXT("Audio channels contain varying number of frames (%d vs %d)"), NumFrames, ThisChannelNumFrames))
+				TArrayView<const int16> ChannelArrayView;
+				// If not all channels have the same number of frames we will have to copy the channel data and alter it
+				TArray<int16> ChannelArrayCopy;
+
+				if (ThisChannelNumFrames == NumFramesPerChannel)
 				{
-					TArrayView<int16> OutPCM(reinterpret_cast<int16*>(OutRawPCMData.GetData()), NumSamples);
-					TArrayView<const int16> ChannelArrayView(reinterpret_cast<const int16*>(WaveInfo.SampleDataStart), NumFrames);
-
-					int32 DestSamplePos = OutChannelOrder.Num() - 1;
-					int32 SourceSamplePos = 0;
-
-					while (DestSamplePos < NumSamples)
-					{
-						OutPCM[DestSamplePos] = ChannelArrayView[SourceSamplePos];
-
-						SourceSamplePos++;
-						DestSamplePos += NumChannels;
-					}
+					ChannelArrayView = TArrayView<const int16>(reinterpret_cast<const int16*>(WaveInfo.SampleDataStart), NumFramesPerChannel);
 				}
-				else
+				else // Adjust if not all channels have the same number of frames
 				{
-					return false;
+					UE_LOG(LogAudio, Warning, TEXT("Audio channels contain varying number of frames (%d vs %d). Truncating frames."), NumFramesPerChannel, ThisChannelNumFrames);
+					check(NumFramesPerChannel < ThisChannelNumFrames);
+
+					// Copy the data instead of referencing it directly so we don't modify the imported WaveInfo
+					ChannelArrayCopy.Append(reinterpret_cast<const int16*>(WaveInfo.SampleDataStart), ThisChannelNumFrames);
+
+					constexpr EAllowShrinking AllowShrinking = EAllowShrinking::Yes;
+					ChannelArrayCopy.SetNum(NumFramesPerChannel, AllowShrinking); //Truncate 
+
+					ChannelArrayView = TArrayView<const int16>(ChannelArrayCopy);
+				}
+
+				// Interleave each channel's data into one multichannel audio buffer
+				TArrayView<int16> OutPCM(reinterpret_cast<int16*>(OutRawPCMData.GetData()), NumSamples);
+
+				check(OutChannelOrder.Num() >= 1);
+				int32 DestSamplePos = OutChannelOrder.Num() - 1;
+				int32 SourceSamplePos = 0;
+
+				while (DestSamplePos < NumSamples)
+				{
+					OutPCM[DestSamplePos] = ChannelArrayView[SourceSamplePos];
+
+					SourceSamplePos++;
+					DestSamplePos += NumChannels;
 				}
 			}
 		}
@@ -1787,9 +1884,23 @@ bool USoundWave::GetImportedSoundWaveData(TArray<uint8>& OutRawPCMData, uint32& 
 				return false;
 			}
 
+			check(NumChannels > 0);
+			const bool InvalidDataSize = (WaveInfo.SampleDataSize % sizeof(int16) != 0);
+			uint32 NumSamples = WaveInfo.SampleDataSize / sizeof(int16);
+
+			if (InvalidDataSize || NumSamples % NumChannels != 0)
+			{
+				UE_LOG(LogAudio, Warning, TEXT("Invalid Sample Data Size compared to NumChannels for: %s. Adjusting sample count"), *GetFullName());
+
+				NumSamples -= NumSamples % NumChannels;
+			}
+
+			// NumSamples * sizeof(int16) can be different from WaveInfo.DataSize if the file contains bad data
+			const uint32 SampleDataSize = NumSamples * sizeof(int16);
+
 			// Copy the raw PCM data and the header info that was parsed
-			OutRawPCMData.AddUninitialized(WaveInfo.SampleDataSize);
-			FMemory::Memcpy(OutRawPCMData.GetData(), WaveInfo.SampleDataStart, WaveInfo.SampleDataSize);
+			OutRawPCMData.AddUninitialized(SampleDataSize);
+			FMemory::Memcpy(OutRawPCMData.GetData(), WaveInfo.SampleDataStart, SampleDataSize);
 
 			OutSampleRate = *WaveInfo.pSamplesPerSec;
 			
@@ -2600,7 +2711,7 @@ TArray<FSoundWaveCuePoint> USoundWave::GetCuePointsScaledForSampleRate(const flo
 		CuePointsScaled = CuePoints;
 		break;
 	case ESoundWaveCuePointOrigin::MarkerTransformation:
-		CuePointsScaled = GetWaveformTransformationInfo().AllCuePoints;
+		CuePointsScaled = GetWaveformTransformationInfo().AllCuePointsRelativeToStartTime;
 		break;
 	default:
 		CuePointsScaled = CuePoints;
@@ -3130,10 +3241,17 @@ void USoundWave::PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEv
 
 	if (PropertyChangedEvent.Property == nullptr) 
 	{
-		//an empty event property field might mean the update comes from an undo
-		//we can't discern what properties where reverted so we update the asset and bakes
+		// An empty event property field might mean the update comes from an undo or an import.
+		// We are making an educated wish that an import task would still have async tasks running
+		// when we get to the PostEditChange and an undo would not. This will help prevent us
+		// from updating the asset twice on import, blocking the UI for the previous Update task
+		// to complete. 
 	
-		UpdateAsset();
+		if (IsAsyncWorkComplete())
+		{
+			UpdateAsset();
+		}
+	
 		BakeFFTAnalysis();
 		BakeEnvelopeAnalysis();
 
@@ -3170,11 +3288,15 @@ void USoundWave::PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEv
 			if (IsValid(LastModifiedUserData))
 			{
 				USubtitleAssetUserData* UserDataAsSubtitle = Cast<USubtitleAssetUserData>(LastModifiedUserData.Get() );
-				if (IsValid(UserDataAsSubtitle) && UserDataAsSubtitle->Duration == SubtitleDefaultDuration && UserDataAsSubtitle->Text.IsEmpty())
+				if (IsValid(UserDataAsSubtitle) && !UserDataAsSubtitle->Subtitles.IsEmpty())
 				{
-					// If the sound is looping indefinitely, the subtitle duration will default to the length of the first loop.
-					// It is still editable by the user after this default is set.
-					UserDataAsSubtitle->Duration = Duration;
+					FSubtitleAssetData& Subtitle = UserDataAsSubtitle->Subtitles.Last();
+					if(Subtitle.Duration == SubtitleDefaultDuration && Subtitle.Text.IsEmpty())
+					{
+						// If the sound is looping indefinitely, the subtitle duration will default to the length of the first loop.
+						// It is still editable by the user after this default is set.
+						Subtitle.Duration = Duration;
+					}
 				}
 			}
 		}
@@ -3506,16 +3628,6 @@ void USoundWave::Parse(FAudioDevice* AudioDevice, const UPTRINT NodeWaveInstance
 		}
 
 		WaveInstance = &HandleStart(ActiveSound, NodeWaveInstanceHash);
-
-		IModularFeatures& ModularFeatures = IModularFeatures::Get();
-		if (ModularFeatures.IsModularFeatureAvailable(ISubtitlesAndClosedCaptionsModule::GetModularFeatureName()))
-		{
-			const ISubtitlesAndClosedCaptionsModule& SubtitlesModule = ModularFeatures.GetModularFeature<ISubtitlesAndClosedCaptionsModule>(ISubtitlesAndClosedCaptionsModule::GetModularFeatureName());
-			if (const UAssetUserData * Subtitle{ GetAssetUserDataOfClass(SubtitlesModule.GetAssetUserDataClass()) })
-			{
-				FSubtitlesAndClosedCaptionsDelegates::QueueSubtitle.ExecuteIfBound(FQueueSubtitleParameters{*Subtitle}, ESubtitleTiming::InternallyTimed);
-			}
-		}
 	}
 	else
 	{
@@ -3572,14 +3684,22 @@ void USoundWave::Parse(FAudioDevice* AudioDevice, const UPTRINT NodeWaveInstance
 	WaveInstance->AmbientZoneFilterFrequency = ParseParams.AmbientZoneFilterFrequency;
 	WaveInstance->bApplyRadioFilter = ActiveSound.bApplyRadioFilter;
 
-	// Procedural sounds do not have a duration that  makes sense to fmod with
-	if (!bProcedural && IsLooping())
+	WaveInstance->StartTime = ParseParams.StartTime;
+	// Override the start time for seek restart virtualization mode
+	if (ActiveSound.SeekRestartTimes.Contains(WaveInstance->WaveInstanceHash))
 	{
-		WaveInstance->StartTime = FMath::Fmod(ParseParams.StartTime, Duration);
-	}
-	else
-	{
-		WaveInstance->StartTime = ParseParams.StartTime;
+		float SeekRestartTime = ActiveSound.SeekRestartTimes[WaveInstance->WaveInstanceHash];
+		// For sounds with a defined duration, we wrap the seek time so that it sounds like it properly looped.
+		// Procedural sounds will get the unwrapped time, which they can use how they see fit.
+		const bool bWrapSeekTime = !bProcedural && (ParseParams.bLooping || IsLooping());
+		if (bWrapSeekTime)
+		{
+			WaveInstance->StartTime = FMath::Fmod(SeekRestartTime, Duration);
+		}
+		else
+		{
+			WaveInstance->StartTime = SeekRestartTime;
+		}
 	}
 
 	WaveInstance->UserIndex = ActiveSound.UserIndex;
@@ -3815,16 +3935,21 @@ void USoundWave::Parse(FAudioDevice* AudioDevice, const UPTRINT NodeWaveInstance
 	}
 	else //if this is a preview sound, ignore Submix sends
 	{
+#if WITH_EDITORONLY_DATA
 		// Only allow submix sends if this is a metasound preview
-		if (EnableSubmixSendsOnPreview())
+		if (!WaveInstance->ActiveSound->bIsDryPreviewPlayback)
 		{
+#endif //WITH_EDITORONLY_DATA
 			WaveInstance->bEnableSubmixSends = ParseParams.bEnableSubmixSends;
 			WaveInstance->bEnableBaseSubmix = ParseParams.bEnableBaseSubmix;
+#if WITH_EDITORONLY_DATA
 		}
 		else
 		{
 			WaveInstance->bEnableBaseSubmix = true;
 		}
+#endif //WITH_EDITORONLY_DATA
+
 		WaveInstance->bEnableBusSends = ParseParams.bEnableBusSends;
 	}
 
@@ -3871,26 +3996,44 @@ void USoundWave::Parse(FAudioDevice* AudioDevice, const UPTRINT NodeWaveInstance
 	const bool bChannelEnabled = UE_TRACE_CHANNELEXPR_IS_ENABLED(AudioMixerChannel);
 	const bool bWaveIsActive = bIsWavePlaying || !ActiveSound.bFinished;
 
-	if (bChannelEnabled && bWaveIsActive)
+	if (bChannelEnabled && bWaveIsActive && WaveInstance->SoundClass != nullptr)
 	{
-		if (bIsNewWave && WaveInstance->SoundClass != nullptr)
+		if (bIsNewWave)
 		{
 			const TObjectPtr<UObject> SoundWaveObjectPtr = FSoftObjectPath(WaveInstance->WaveData->GetPathName()).ResolveObject();
 			if (SoundWaveObjectPtr)
 			{
-				const FString SoundWaveClassName = SoundWaveObjectPtr->GetClass()->GetName();
-
-				const TObjectPtr<UClass> SoundWaveSuperClass = SoundWaveObjectPtr->GetClass()->GetSuperClass();
-				const FString SoundWaveSuperClassName = SoundWaveSuperClass ? SoundWaveSuperClass->GetName() : FString();
+				const FString SoundWaveBaseAssetName = Audio::Trace::Util::GetSoundBaseAssetName(SoundWaveObjectPtr->GetClass());
+				const FString OwnerActorLabel = Audio::Trace::Util::GetOwnerActorLabel(ActiveSound);
 
 				UE_TRACE_LOG(Audio, SoundWaveStart, AudioMixerChannel)
 					<< SoundWaveStart.DeviceId(AudioDevice->DeviceID)
 					<< SoundWaveStart.Timestamp(FPlatformTime::Cycles64())
 					<< SoundWaveStart.PlayOrder(WaveInstance->GetPlayOrder())
 					<< SoundWaveStart.ActiveSoundPlayOrder(ActiveSound.GetPlayOrder())
-					<< SoundWaveStart.Name(*SoundWaveObjectPtr->GetPathName())
-					<< SoundWaveStart.SoundClassName(*SoundWaveClassName)
-					<< SoundWaveStart.SoundSuperClassName(*SoundWaveSuperClassName);
+					<< SoundWaveStart.AssetPath(*SoundWaveObjectPtr->GetPathName())
+					<< SoundWaveStart.SoundClassName(*SoundWaveBaseAssetName)
+					<< SoundWaveStart.ActorLabel(*OwnerActorLabel);
+			}
+		}
+		// Occasionally send a ping to Audio Insights to confirm the sound is still playing.
+		// This is to ensure long duration sounds (such as ambiences) will still appear in snapshot files if their start action was before the snapshot start
+		else if (FMath::Floor(ActiveSound.PlaybackTimeUnscaled + AudioDevice->GetDeviceDeltaTime()) - FMath::Floor(ActiveSound.PlaybackTimeUnscaled) > 0.0f)
+		{
+			const TObjectPtr<UObject> SoundWaveObjectPtr = FSoftObjectPath(WaveInstance->WaveData->GetPathName()).ResolveObject();
+			if (SoundWaveObjectPtr)
+			{
+				const FString SoundWaveBaseAssetName = Audio::Trace::Util::GetSoundBaseAssetName(SoundWaveObjectPtr->GetClass());
+				const FString OwnerActorLabel = Audio::Trace::Util::GetOwnerActorLabel(ActiveSound);
+
+				UE_TRACE_LOG(Audio, SoundWaveIsAlivePing, AudioMixerChannel)
+					<< SoundWaveIsAlivePing.DeviceId(AudioDevice->DeviceID)
+					<< SoundWaveIsAlivePing.Timestamp(FPlatformTime::Cycles64())
+					<< SoundWaveIsAlivePing.PlayOrder(WaveInstance->GetPlayOrder())
+					<< SoundWaveIsAlivePing.ActiveSoundPlayOrder(ActiveSound.GetPlayOrder())
+					<< SoundWaveIsAlivePing.AssetPath(*SoundWaveObjectPtr->GetPathName())
+					<< SoundWaveIsAlivePing.SoundClassName(*SoundWaveBaseAssetName)
+					<< SoundWaveIsAlivePing.ActorLabel(*OwnerActorLabel);
 			}
 		}
 
@@ -4827,9 +4970,13 @@ const FWaveTransformUObjectConfiguration& USoundWave::UpdateTransformations()
 	return TransformationChainConfig;
 }
 
-void USoundWave::OverwriteSoundWaveDataWithTransformationData()
+void USoundWave::OverwriteSoundWaveDataWithTransformationData(const TArrayView<TObjectPtr<UWaveformTransformationBase>> InTransformations)
 {
-	for (TObjectPtr<UWaveformTransformationBase>& Transformation : Transformations)
+	// If InTransformations array is empty, use the current soundwaves transformations
+	TArrayView<TObjectPtr<UWaveformTransformationBase>> TransformationsView = InTransformations.IsEmpty() ? 
+		TArrayView<TObjectPtr<UWaveformTransformationBase>>(Transformations) : InTransformations;
+
+	for (const TObjectPtr<UWaveformTransformationBase>& Transformation : TransformationsView)
 	{
 		if (Transformation)
 		{
@@ -4876,6 +5023,17 @@ void USoundWave::OverwriteSoundWaveDataWithTransformationData()
 	TFuture<FSharedBuffer> FutureBuffer = RawData.GetPayload();
 	TArray<uint8> InWaveFileData;
 	InWaveFileData.Append((uint8*)FutureBuffer.Get().GetData(), FutureBuffer.Get().GetSize());
+
+	// CreateCueAndSampleChunks errors out if there are more than 2 channels
+	if (NumChannels > 2)
+	{
+		if (!WaveCues.IsEmpty() && !WaveSampleLoops.IsEmpty())
+		{
+			UE_LOG(LogAudio, Warning, TEXT("Files with a channel count > 2 are not currently supported so new cue points or loop regions were not written to the RawData in file: %s"), *GetPathName());
+		}
+
+		return;
+	}
 
 	Audio::SoundFileUtils::CreateCueAndSampleChunks(InWaveFileData, WaveFileData, WaveCues, WaveSampleLoops);
 
@@ -4969,7 +5127,7 @@ void USoundWave::SerializeCuePoints(FArchive& Ar, const bool bIsLoadingFromCooke
 			PlatformCuePoints = CuePoints;
 			break;
 		case ESoundWaveCuePointOrigin::MarkerTransformation:
-			PlatformCuePoints = GetWaveformTransformationInfo().AllCuePoints;
+			PlatformCuePoints = GetWaveformTransformationInfo().AllCuePointsRelativeToStartTime;
 			break;
 		default:
 			PlatformCuePoints = CuePoints;
@@ -4978,7 +5136,7 @@ void USoundWave::SerializeCuePoints(FArchive& Ar, const bool bIsLoadingFromCooke
 
 		float ResampleRatio = -1.0f;
 		const ITargetPlatform* CookingTarget = Ar.CookingTarget();
-		if (ensure(CookingTarget))
+		if (ensure(CookingTarget) && CookingTarget != nullptr)
 		{
 			if (const FPlatformAudioCookOverrides* Overrides = FPlatformCompressionUtilities::GetCookOverrides(*CookingTarget->IniPlatformName()))
 			{
@@ -5072,8 +5230,6 @@ FSoundWaveProxy::FSoundWaveProxy(USoundWave* InWave)
 
 	// this should have been allocated by the USoundWave and should always be valid
 	check(SoundWaveDataPtr);
-
-	checkf(!InWave->bProcedural, TEXT("FSoundWaveProxy can not  be made from a procedural sound wave."));
 
 	bool bIsStreaming = InWave->IsStreaming(nullptr);
 

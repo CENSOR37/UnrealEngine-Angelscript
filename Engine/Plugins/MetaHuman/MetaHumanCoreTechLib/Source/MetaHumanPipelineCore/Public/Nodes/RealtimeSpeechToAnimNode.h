@@ -5,6 +5,10 @@
 #include "Pipeline/Node.h"
 #include "Pipeline/PipelineData.h"
 
+#include "AudioDrivenAnimationMood.h"
+
+#define UE_API METAHUMANPIPELINECORE_API
+
 namespace UE::NNE
 {
 	class IModelInstanceGPU;
@@ -13,17 +17,26 @@ namespace UE::NNE
 namespace UE::MetaHuman::Pipeline
 {
 
-class METAHUMANPIPELINECORE_API FRealtimeSpeechToAnimNode : public FNode
+class FRealtimeSpeechToAnimNode : public FNode
 {
 public:
 
-	FRealtimeSpeechToAnimNode(const FString& InName);
+	UE_API FRealtimeSpeechToAnimNode(const FString& InName);
 
-	virtual bool Start(const TSharedPtr<FPipelineData>& InPipelineData) override;
-	virtual bool Process(const TSharedPtr<FPipelineData>& InPipelineData) override;
-	virtual bool End(const TSharedPtr<FPipelineData>& InPipelineData) override;
+	UE_API virtual bool Start(const TSharedPtr<FPipelineData>& InPipelineData) override;
+	UE_API virtual bool Process(const TSharedPtr<FPipelineData>& InPipelineData) override;
+	UE_API virtual bool End(const TSharedPtr<FPipelineData>& InPipelineData) override;
 
-	bool LoadModels();
+	UE_API bool LoadModels();
+
+	UE_API void SetMood(EAudioDrivenAnimationMood InMood);
+	UE_API EAudioDrivenAnimationMood GetMood(void);
+
+	UE_API void SetMoodIntensity(float InMoodIntensity);
+	UE_API float GetMoodIntensity(void);
+
+	UE_API void SetLookahead(int32 InLookahead);
+	UE_API int32 GetLookahead(void);
 
 	enum ErrorCode
 	{
@@ -39,7 +52,14 @@ private:
 
 	TArray<float> AudioBuffer;
 	TArray<float> CurveValues;
-	TArray<float> KalmanBuffer;
+	TArray<int64> Step;
+
+	EAudioDrivenAnimationMood Mood = EAudioDrivenAnimationMood::Neutral;
+	float MoodIntensity = 1.0;
+	FCriticalSection MoodMutex;
+
+	int32 Lookahead = 80;
+	FCriticalSection LookaheadMutex;
 
 	TArray<float> InputBuffer;
 	TArray<float> FrameBuffer;
@@ -48,3 +68,5 @@ private:
 };
 
 }
+
+#undef UE_API

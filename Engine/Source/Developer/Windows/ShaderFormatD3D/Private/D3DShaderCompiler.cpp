@@ -9,11 +9,14 @@
 #include "ShaderFormatD3D.h"
 #include "ShaderCompilerCommon.h"
 #include "ShaderCompilerDefinitions.h"
+#include "ShaderCompileWorkerUtil.h"
 #include "ShaderMinifier.h"
 #include "ShaderParameterParser.h"
 #include "ShaderPreprocessTypes.h"
 #include "SpirvCommon.h"
 #include "Algo/Transform.h"
+#include "HlslParserInternal.h"
+#include "ShaderSDCE.h"
 
 #define DEBUG_SHADERS 0
 
@@ -392,7 +395,11 @@ public:
 private:
 	FxcCompilerFunctions()
 	{
+#if  PLATFORM_CPU_ARM_FAMILY && !PLATFORM_WINDOWS_ARM64EC
+		FString CompilerPath = FPaths::EngineDir() / TEXT("Binaries/ThirdParty/Windows/DirectX/arm64/d3dcompiler_47.dll");
+#else
 		FString CompilerPath = FPaths::EngineDir() / TEXT("Binaries/ThirdParty/Windows/DirectX/x64/d3dcompiler_47.dll");
+#endif
 		CompilerDLL = LoadLibrary(*CompilerPath);
 		if (!CompilerDLL)
 		{
@@ -492,11 +499,11 @@ static bool PatchHlslWithReorderedIOVariables(
 	FString& HlslSourceString,
 	const FString& OriginalShaderSource,
 	const FString& OriginalEntryPoint,
-	EShaderParameterStorageClass StageVariablesStorageClass,
+	UE::HlslParser::EShaderParameterStorageClass StageVariablesStorageClass,
 	TArray<FShaderCompilerError>& OutErrors)
 {
 	// Find declaration struct for stage variables
-	const FStringView StageVariableDeclarationName = (StageVariablesStorageClass == EShaderParameterStorageClass::Input ? TEXTVIEW("SPIRV_Cross_Input") : TEXTVIEW("SPIRV_Cross_Output"));
+	const FStringView StageVariableDeclarationName = (StageVariablesStorageClass == UE::HlslParser::EShaderParameterStorageClass::Input ? TEXTVIEW("SPIRV_Cross_Input") : TEXTVIEW("SPIRV_Cross_Output"));
 	const int32 StageVariableDeclarationBegin = HlslSourceString.Find(StageVariableDeclarationName, ESearchCase::CaseSensitive);
 	if (StageVariableDeclarationBegin == INDEX_NONE)
 	{
@@ -517,7 +524,7 @@ static bool PatchHlslWithReorderedIOVariables(
 
 	// Parse variable names from SPIR-V input
 	TArray<FString> Variables, ParsingErrors;
-	if (!FindEntryPointParameters(OriginalShaderSource, OriginalEntryPoint, StageVariablesStorageClass, {}, Variables, ParsingErrors))
+	if (!UE::HlslParser::FindEntryPointParameters(OriginalShaderSource, OriginalEntryPoint, StageVariablesStorageClass, {}, Variables, ParsingErrors))
 	{
 		for (FString& Error : ParsingErrors)
 		{
@@ -693,7 +700,7 @@ static void PatchHlslForPrecompilation(
 	if (Frequency == SF_Vertex)
 	{
 		// Ensure order of output variables remains the same as declared in original shader source
-		PatchHlslWithReorderedIOVariables(HlslSourceString, OriginalShaderSource, OriginalEntryPoint, EShaderParameterStorageClass::Output, OutErrors);
+		PatchHlslWithReorderedIOVariables(HlslSourceString, OriginalShaderSource, OriginalEntryPoint, UE::HlslParser::EShaderParameterStorageClass::Output, OutErrors);
 	}
 	else if (Frequency == SF_Pixel)
 	{
@@ -713,7 +720,7 @@ static void PatchHlslForPrecompilation(
 		}
 
 		// Ensure order of input variables remains the same as declared in original shader source
-		PatchHlslWithReorderedIOVariables(HlslSourceString, OriginalShaderSource, OriginalEntryPoint, EShaderParameterStorageClass::Input, OutErrors);
+		PatchHlslWithReorderedIOVariables(HlslSourceString, OriginalShaderSource, OriginalEntryPoint, UE::HlslParser::EShaderParameterStorageClass::Input, OutErrors);
 	}
 
 	// Return new HLSL source
@@ -1168,15 +1175,8 @@ static bool CompileAndProcessD3DShaderFXCExt(
 			Output.bSucceeded = false;
 		}
 		
-		TArray<FString> FilteredErrorsFromResourceCounts;
-		if (!ValidateResourceCounts(CompileData, FilteredErrorsFromResourceCounts))
+		if (!ValidateResourceCounts(CompileData, Output.Errors))
 		{
-			for (FString& error : FilteredErrorsFromResourceCounts)
-			{
-				FShaderCompilerError NewError;
-				NewError.StrippedErrorMessage = error;
-				Output.Errors.Add(NewError);
-			}
 			Result = E_FAIL;
 			Output.bSucceeded = false;
 		}
@@ -1394,7 +1394,8 @@ struct FD3DShaderParameterParserPlatformConfiguration : public FShaderParameterP
 
 	virtual FString GenerateBindlessAccess(EBindlessConversionType BindlessType, FStringView FullTypeString, FStringView ArrayNameOverride, FStringView IndexString) const final
 	{
-		// GetResourceFromHeap(Type, Index) ResourceDescriptorHeap[Index]
+		// GetSRVFromHeap(Type, Index) ResourceDescriptorHeap[Index]
+		// GetUAVFromHeap(Type, Index) ResourceDescriptorHeap[Index]
 		// GetSamplerFromHeap(Type, Index)  SamplerDescriptorHeap[Index]
 
 		const TCHAR* HeapString = BindlessType == EBindlessConversionType::Sampler ? TEXT("SamplerDescriptorHeap") : TEXT("ResourceDescriptorHeap");
@@ -1426,6 +1427,17 @@ struct FD3DShaderParameterParserPlatformConfiguration : public FShaderParameterP
 			IndexString.Len(), IndexString.GetData()
 		);
 	}
+
+	virtual FString GetStableConstantBufferRegisterString(EShaderFrequency ShaderFrequency) const override
+	{
+		const uint32 Space = GetAutoBindingSpace(ShaderFrequency);
+		if (Space != 0)
+		{
+			return FString::Printf(TEXT(" : register(b0, space%d)"), Space);
+		}
+
+		return TEXT(" : register(b0)");
+	}
 	
 	const bool bIsRayTracingShader;
 	const FString HitGroupSystemIndexBufferName;
@@ -1455,7 +1467,10 @@ void CompileD3DShader(const FShaderCompilerInput& Input, const FShaderPreprocess
 		return;
 	}
 
-	if (ShaderParameterParser.DidModifyShader())
+	// Perform symbolic elimination
+	bool bSDCEMinified = UE::ShaderMinifier::SDCE::MinifyInPlace(Input, InPreprocessOutput, PreprocessedSource);
+
+	if (ShaderParameterParser.DidModifyShader() || bSDCEMinified)
 	{
 		Output.ModifiedShaderSource = PreprocessedSource;
 	}
@@ -1496,7 +1511,7 @@ void CompileD3DShader(const FShaderCompilerInput& Input, const FShaderPreprocess
 			TEXTVIEW("SV_CullDistance7"),
 		};
 
-		TArray<FScopedDeclarations> ScopedDeclarations;
+		TArray<UE::HlslParser::FScopedDeclarations> ScopedDeclarations;
 		const FStringView GlobalSymbols[] =
 		{
 			TEXTVIEW("RayDesc"),
@@ -1504,7 +1519,7 @@ void CompileD3DShader(const FShaderCompilerInput& Input, const FShaderPreprocess
 		ScopedDeclarations.Emplace(TConstArrayView<FStringView>(), GlobalSymbols);
 
 		TArray<FString> Errors;
-		if (!RemoveUnusedOutputs(PreprocessedSource, UsedOutputs, Exceptions, ScopedDeclarations, EntryPointName, Errors))
+		if (!UE::HlslParser::RemoveUnusedOutputs(PreprocessedSource, UsedOutputs, Exceptions, ScopedDeclarations, EntryPointName, Errors))
 		{
 			UE_LOG(LogD3DShaderCompiler, Warning, TEXT("Failed to remove unused outputs from shader: %s"), *Input.GenerateShaderName());
 			for (const FString& ErrorReport : Errors)

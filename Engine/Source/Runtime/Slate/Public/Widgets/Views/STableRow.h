@@ -68,6 +68,14 @@ DECLARE_DELEGATE_OneParam(FOnTableRowDragEnter, FDragDropEvent const&);
 DECLARE_DELEGATE_OneParam(FOnTableRowDragLeave, FDragDropEvent const&);
 DECLARE_DELEGATE_RetVal_OneParam(FReply, FOnTableRowDrop, FDragDropEvent const&);
 
+template<typename ItemType>
+class STableRow;
+
+template <typename ItemType>
+struct TWidgetTypeTraits<STableRow<ItemType>>
+{
+	static constexpr bool SupportsInvalidation() { return true; }
+};
 
 /**
  * The ListView is populated by Selectable widgets.
@@ -1295,6 +1303,15 @@ private:
 
 
 template<typename ItemType>
+class SMultiColumnTableRow;
+
+template <typename ItemType>
+struct TWidgetTypeTraits<SMultiColumnTableRow<ItemType>>
+{
+	static constexpr bool SupportsInvalidation() { return true; }
+};
+
+template<typename ItemType>
 class SMultiColumnTableRow : public STableRow<ItemType>
 {
 public:
@@ -1382,75 +1399,83 @@ protected:
 					CellContents = GenerateWidgetForColumn(Column.ColumnId);
 				}
 
+				bool bAddAlignedColumnCell = true;
 				if ( CellContents != SNullWidget::NullWidget )
 				{
 					CellContents->SetClipping(EWidgetClipping::OnDemand);
 				}
-
-				switch (Column.SizeRule)
+				else if ( !InColumnHeaders->ShouldGenerateEmptyColumnForSpacing(Column.ColumnId) )
 				{
-				case EColumnSizeMode::Fill:
-				{
-					TAttribute<float> WidthBinding;
-					WidthBinding.BindRaw(&Column, &SHeaderRow::FColumn::GetWidth);
-
-					Box->AddSlot()
-					.HAlign(Column.CellHAlignment)
-					.VAlign(Column.CellVAlignment)
-					.FillWidth(WidthBinding)
-					[
-						CellContents
-					];
+					bAddAlignedColumnCell = false;
 				}
-				break;
 
-				case EColumnSizeMode::Fixed:
+				if (bAddAlignedColumnCell)
 				{
-					Box->AddSlot()
-					.AutoWidth()
-					[
-						SNew(SBox)
-						.WidthOverride(Column.Width.Get())
-						.HAlign(Column.CellHAlignment)
-						.VAlign(Column.CellVAlignment)
-						.Clipping(EWidgetClipping::OnDemand)
-						[
-							CellContents
-						]
-					];
-				}
-				break;
-
-				case EColumnSizeMode::Manual:
-				case EColumnSizeMode::FillSized:
-				{
-					auto GetColumnWidthAsOptionalSize = [&Column]() -> FOptionalSize
+					switch (Column.SizeRule)
 					{
-						const float DesiredWidth = Column.GetWidth();
-						return FOptionalSize(DesiredWidth);
-					};
+					case EColumnSizeMode::Fill:
+					{
+						TAttribute<float> WidthBinding;
+						WidthBinding.BindRaw(&Column, &SHeaderRow::FColumn::GetWidth);
 
-					TAttribute<FOptionalSize> WidthBinding;
-					WidthBinding.Bind(TAttribute<FOptionalSize>::FGetter::CreateLambda(GetColumnWidthAsOptionalSize));
-
-					Box->AddSlot()
-					.AutoWidth()
-					[
-						SNew(SBox)
-						.WidthOverride(WidthBinding)
+						Box->AddSlot()
 						.HAlign(Column.CellHAlignment)
 						.VAlign(Column.CellVAlignment)
-						.Clipping(EWidgetClipping::OnDemand)
+						.FillWidth(WidthBinding)
 						[
 							CellContents
-						]
-					];
-				}
-				break;
-
-				default:
-					ensure(false);
+						];
+					}
 					break;
+
+					case EColumnSizeMode::Fixed:
+					{
+						Box->AddSlot()
+						.AutoWidth()
+						[
+							SNew(SBox)
+							.WidthOverride(Column.Width.Get())
+							.HAlign(Column.CellHAlignment)
+							.VAlign(Column.CellVAlignment)
+							.Clipping(EWidgetClipping::OnDemand)
+							[
+								CellContents
+							]
+						];
+					}
+					break;
+
+					case EColumnSizeMode::Manual:
+					case EColumnSizeMode::FillSized:
+					{
+						auto GetColumnWidthAsOptionalSize = [&Column]() -> FOptionalSize
+						{
+							const float DesiredWidth = Column.GetWidth();
+							return FOptionalSize(DesiredWidth);
+						};
+
+						TAttribute<FOptionalSize> WidthBinding;
+						WidthBinding.Bind(TAttribute<FOptionalSize>::FGetter::CreateLambda(GetColumnWidthAsOptionalSize));
+
+						Box->AddSlot()
+						.AutoWidth()
+						[
+							SNew(SBox)
+							.WidthOverride(WidthBinding)
+							.HAlign(Column.CellHAlignment)
+							.VAlign(Column.CellVAlignment)
+							.Clipping(EWidgetClipping::OnDemand)
+							[
+								CellContents
+							]
+						];
+					}
+					break;
+
+					default:
+						ensure(false);
+						break;
+					}
 				}
 
 				NewColumnIdToSlotContents.Add(Column.ColumnId, CellContents);

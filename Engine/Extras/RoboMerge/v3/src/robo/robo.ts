@@ -13,7 +13,7 @@ import { Mailer } from '../common/mailer';
 import { initializePerforce, PerforceContext } from '../common/perforce';
 import { BuildVersion, VersionReader } from '../common/version';
 import { CertFiles } from '../common/webserver';
-import { addBranchGraph, Graph, GraphAPI } from '../new/graph';
+import { addBranchGraph, Graph, GraphAPI } from './graph';
 import { AutoBranchUpdater } from './autobranchupdater';
 import { Branch } from './branch-interfaces';
 import { Gate } from './gate';
@@ -23,10 +23,10 @@ import { NodeBot } from './nodebot';
 import { roboAnalytics, setGlobalAnalytics } from './roboanalytics';
 import { RoboServer } from './roboserver';
 import { notificationsInit } from './notifications'
-import { roboArgsInit } from './roboargs'
+import { RoboArgs } from './roboargs'
 import { settingsInit } from './settings'
 import { Vault } from './vault'
-import * as Preview from './preview'
+import { doDBPersistedMessagesHousekeeping } from './persistedmessages';
 
 /*************************
  * RoboMerge main process
@@ -155,6 +155,19 @@ const COMMAND_LINE_ARGS: {[param: string]: Arg<any>} = {
 		dflt: 100
 	},
 
+	runningFunctionalTests: {
+		match: /^(-runningFunctionalTests)$/,
+		parse: str => str === "false" ? false : true,
+		env: 'ROBO_RUNNING_FUNCTIONAL_TESTS',
+		dflt: false
+	},
+
+	helpPageURL: {
+		match: /^-helpPageURL=(.+)$/,
+		env: 'HELP_PAGE_URL',
+		dflt: '/help'
+	},
+
 	// Sentry environment designation -- use 'PROD' to enable Sentry bug tracking
 	epicEnv: {
 		match: /^(-epicEnv)$/,
@@ -190,6 +203,11 @@ const COMMAND_LINE_ARGS: {[param: string]: Arg<any>} = {
 		env: 'ROBO_SLACK_DOMAIN',
 		dflt: 'https://slack.com'
 	},
+	mongoDB_URI: {
+		match: /^-mongoDB_URI=(.+)$/,
+		env: 'ROBO_MONGODB_URI',
+		dflt: ''
+	},
 	persistenceDir: {
 		match: /^-persistenceDir=(.+)$/,
 		env: 'ROBO_PERSISTENCE_DIR',
@@ -220,12 +238,24 @@ if (!maybeNullArgs) {
 	process.exit(1)
 }
 const args = maybeNullArgs!
+RoboArgs.Init(args)
 
 const vault = new Vault(args.vault)
 notificationsInit(args, vault)
-roboArgsInit(args)
 settingsInit(args)
-Preview.init(args.branchSpecsRootPath)
+
+/**
+ * Connect to MongoDB.
+ */
+if (RoboArgs.useMongo()) {
+	var mongoose = require('mongoose')
+	mongoose.connect(args.mongoDB_URI)
+	mongoose.connection.on('connected', () => doDBPersistedMessagesHousekeeping())
+	mongoose.connection.on('error', (err: any) => {
+		console.log(`MongoDB Connection Error: ${err}`)
+		process.exit(1);
+	})
+}
 
 const env = args.epicEnv || (args.nodeEnv === "production" ? "prod" : "dev")
 const sentryEnv = `${env}-${args.epicDeployment}`
@@ -491,7 +521,7 @@ if (!args.noIPC) {
 	})
 }
 else {
-	const sendMessage = (name: string, args?: any[]) => ipc.handle({name:name, args:args}).catch(err => console.log('IPC error! ' + err.toString()));
+	const sendMessage = (name: string, args?: any[]) => ipc.handle({name:name, args:args}).catch(err => console.log(`IPC error! ${err.toString()}\n${err.stack}`));
 
 	const ws = new RoboServer(args.externalUrl, sendMessage, () => roboStartupLogger.getLogTail(),
 		() => roboStartupLogger.info('Received: getLastCrash'),

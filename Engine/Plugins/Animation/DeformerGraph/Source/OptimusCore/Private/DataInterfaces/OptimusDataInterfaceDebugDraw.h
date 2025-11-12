@@ -88,10 +88,8 @@ class UOptimusDebugDrawDataProvider : public UComputeDataProvider
 	GENERATED_BODY()
 
 public:
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Binding)
-	TObjectPtr<UPrimitiveComponent> PrimitiveComponent = nullptr;
+	TWeakObjectPtr<UPrimitiveComponent> PrimitiveComponent = nullptr;
 
-	UPROPERTY()
 	FOptimusDebugDrawParameters DebugDrawParameters;
 
 	//~ Begin UComputeDataProvider Interface
@@ -106,7 +104,7 @@ public:
 
 	//~ Begin FComputeDataProviderRenderProxy Interface
 	bool IsValid(FValidationData const& InValidationData) const override;
-	void AllocateResources(FRDGBuilder& GraphBuilder) override;
+	void AllocateResources(FRDGBuilder& GraphBuilder, FAllocationData const& InAllocationData) override;
 	void GatherDispatchData(FDispatchData const& InDispatchData) override;
 	//~ End FComputeDataProviderRenderProxy Interface
 

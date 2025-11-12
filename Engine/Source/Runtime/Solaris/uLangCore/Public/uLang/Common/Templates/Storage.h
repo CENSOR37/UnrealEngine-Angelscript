@@ -186,17 +186,19 @@ template <typename RefType, typename AssignedType = RefType>
 struct TGuardValue : private CNoncopyable
 {
 	TGuardValue(RefType& ReferenceValue, const AssignedType& NewValue)
-	: RefValue(ReferenceValue), OldValue(ReferenceValue)
+	    : RefValue(ReferenceValue), OldValue(Move(ReferenceValue))
 	{
 		RefValue = NewValue;
 	}
+
     explicit TGuardValue(RefType& ReferenceValue)
         : RefValue(ReferenceValue), OldValue(ReferenceValue)
     {
     }
+
 	~TGuardValue()
 	{
-		RefValue = OldValue;
+		RefValue = Move(OldValue);
 	}
 
 	/**

@@ -4,7 +4,6 @@
 
 #include <atomic>
 #include "CoreGlobals.h"
-#include "GameInputBaseIncludes.h"
 #include "GameInputKeyTypes.h"
 #include "GameInputLogging.h"
 #include "HAL/CriticalSection.h"
@@ -12,15 +11,6 @@
 #include "Misc/App.h"
 #include "Modules/ModuleManager.h"
 #include "Tasks/Task.h"
-
-#if GAME_INPUT_SUPPORT
-THIRD_PARTY_INCLUDES_START
-#include "Microsoft/AllowMicrosoftPlatformTypes.h"
-#include <GameInput.h>
-#include "Microsoft/HideMicrosoftPlatformTypes.h"
-THIRD_PARTY_INCLUDES_END
-#include "Microsoft/COMPointer.h"
-#endif
 
 #define LOCTEXT_NAMESPACE "GameInputBaseModule" 
 

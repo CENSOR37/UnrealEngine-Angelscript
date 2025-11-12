@@ -2,13 +2,13 @@
 
 #pragma once
 
+#if !defined(NO_UE_INCLUDES)
 #include <HAL/FileManager.h>
 #include <Misc/Paths.h>
+#endif
 
 namespace UE::IoStore::HTTP
 {
-
-// {{{1 test ...................................................................
 
 #if !(UE_BUILD_SHIPPING|UE_BUILD_TEST)
 
@@ -16,6 +16,7 @@ namespace UE::IoStore::HTTP
 static void MiscTest()
 {
 #define CRLF "\r\n"
+#if 0
 	struct {
 		FAnsiStringView Input;
 		int32 Output;
@@ -31,6 +32,7 @@ static void MiscTest()
 	{
 		check(FindMessageTerminal(Input.GetData(), Input.Len()) == Output);
 	}
+#endif // 0
 
 	FMessageOffsets MsgOut;
 	check(ParseMessage("", MsgOut) == -1);
@@ -66,24 +68,26 @@ static void MiscTest()
 	EnumerateHeaders("foo:bar" CRLF " ",	IsBar); check(AllIsWell);
 	EnumerateHeaders("foo:bar" CRLF "n:ej",	IsBar); check(AllIsWell);
 
-	check(CrudeToInt("") < 0);
-	check(CrudeToInt("X") < 0);
-	check(CrudeToInt("/") < 0);
-	check(CrudeToInt(":") < 0);
-	check(CrudeToInt("-1") < -1);
-	check(CrudeToInt("0") == 0);
-	check(CrudeToInt("9") == 9);
-	check(CrudeToInt("493") == 493);
+	check(CrudeToInt(FAnsiStringView("")) < 0);
+	check(CrudeToInt(FAnsiStringView("X")) < 0);
+	check(CrudeToInt(FAnsiStringView("/")) < 0);
+	check(CrudeToInt(FAnsiStringView(":")) < 0);
+	check(CrudeToInt(FAnsiStringView("-1")) < -1);
+	check(CrudeToInt(FAnsiStringView("0")) == 0);
+	check(CrudeToInt(FAnsiStringView("9")) == 9);
+	check(CrudeToInt(FAnsiStringView("493")) == 493);
 
-	check(CrudeToInt<16>("56") == 0x56);
-	check(CrudeToInt<16>("1") == 0x01);
-	check(CrudeToInt<16>("9") == 0x09);
-	check(CrudeToInt<16>("a") == 0x0a); check(CrudeToInt<16>("A") == 0x0a);
-	check(CrudeToInt<16>("f") == 0x0f); check(CrudeToInt<16>("F") == 0x0f);
-	check(CrudeToInt<16>("g") < 0);
-	check(CrudeToInt<16>("49e") == 0x49e);
-	check(CrudeToInt<16>("aBcD") == 0xabcd);
-	check(CrudeToInt<16>("eEeE") == 0xeeee);
+	check(CrudeToInt<16>(FAnsiStringView("56")) == 0x56);
+	check(CrudeToInt<16>(FAnsiStringView("1")) == 0x01);
+	check(CrudeToInt<16>(FAnsiStringView("9")) == 0x09);
+	check(CrudeToInt<16>(FAnsiStringView("a")) == 0x0a);
+	check(CrudeToInt<16>(FAnsiStringView("A")) == 0x0a);
+	check(CrudeToInt<16>(FAnsiStringView("f")) == 0x0f);
+	check(CrudeToInt<16>(FAnsiStringView("F")) == 0x0f);
+	check(CrudeToInt<16>(FAnsiStringView("g")) < 0);
+	check(CrudeToInt<16>(FAnsiStringView("49e")) == 0x49e);
+	check(CrudeToInt<16>(FAnsiStringView("aBcD")) == 0xabcd);
+	check(CrudeToInt<16>(FAnsiStringView("eEeE")) == 0xeeee);
 
 	FUrlOffsets UrlOut;
 
@@ -118,7 +122,7 @@ static void MiscTest()
 
 	for (int32 i : { 0x10, 0x20, 0x40, 0x7f, 0xff })
 	{
-		char Url[] = "http://stockholm.patchercache.epicgames.net:123";
+		char Url[] = "http://sweden.denmark.finland.norway.iceland:123";
 		char Buffer[512];
 		std::memset(Buffer, i, sizeof(Buffer));
 		std::memcpy(Buffer, Url, sizeof(Url) - 1);
@@ -150,6 +154,17 @@ static void MiscTest()
 	check(FOutcome::Waiting().IsOk() == false);
 	check(FOutcome::Waiting().IsWaiting());
 	check(FOutcome::Waiting().IsError() == false);
+	check(FOutcome::Waiting().IsWaitData() == true);
+	check(FOutcome::Waiting().IsWaitBuffer() == false);
+	check(FOutcome::Waiting().IsWaitStream() == false);
+
+	check(FOutcome::WaitBuffer().IsWaitData() == false);
+	check(FOutcome::WaitBuffer().IsWaitBuffer() == true);
+	check(FOutcome::WaitBuffer().IsWaitStream() == false);
+
+	check(FOutcome::WaitStream().IsWaitData() == false);
+	check(FOutcome::WaitStream().IsWaitBuffer() == false);
+	check(FOutcome::WaitStream().IsWaitStream() == true);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -202,9 +217,12 @@ static void ThrottleTest(FAnsiStringView TestUrl)
 	}
 }
 
+#if IAS_HTTP_HAS_OPENSSL
+
 ////////////////////////////////////////////////////////////////////////////////
 static void TlsLoadRootCerts()
 {
+#if !defined(NO_UE_INCLUDES)
 	IFileManager& Ifm = IFileManager::Get();
 	FString PemPath = FPaths::EngineDir() / TEXT("Content/Certificates/ThirdParty/cacert.pem");
 	FArchive* Reader = Ifm.CreateFileReader(*PemPath);
@@ -218,6 +236,7 @@ static void TlsLoadRootCerts()
 	FCertRoots::SetDefault(MoveTemp(CaRoots));
 
 	delete Reader;
+#endif // NO_UE_INCLUDES
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -234,27 +253,18 @@ static void TlsTest()
 		if (Status.GetId() == FTicketStatus::EId::Response)
 		{
 			FResponse& Response = Status.GetResponse();
-			check(Response.GetStatusCode() == 200);
+			check(Response.GetStatus() == EStatusCodeClass::Successful);
 			Response.SetDestination(&Dest);
 			return;
 		}
 		check(Status.GetId() == FTicketStatus::EId::Content);
 	};
 
-	auto NotOkSink = [Dest=FIoBuffer()] (const FTicketStatus& Status) mutable {
-		check(Status.GetId() == FTicketStatus::EId::Error);
-	};
-
-	static const ANSICHAR* Url = "https://httpbin.org/get";
+	static const ANSICHAR* Url = "http://epicgames.com";
 
 	{
-		FRequest Request = Loop.Get(Url);
-		Loop.Send(MoveTemp(Request), OkSink);
-		WaitForLoopIdle();
-	}
-
-	if (false) {
-		FRequest Request = Loop.Request("HEAD", "https://github.com/mridgers/clink/releases/download/1.0.0a4/clink-1.0.0a4.zip");
+		FEventLoop::FRequestParams RequestParams = { .bAutoRedirect = true };
+		FRequest Request = Loop.Request("HEAD", Url, &RequestParams);
 		Loop.Send(MoveTemp(Request), OkSink);
 		WaitForLoopIdle();
 	}
@@ -264,6 +274,8 @@ static void TlsTest()
 		check(NotACert.IsValid() == false);
 	}
 }
+
+#endif // IAS_HTTP_HAS_OPENSSL
 
 ////////////////////////////////////////////////////////////////////////////////
 static void RedirectTest(const ANSICHAR* TestHost, FCertRootsRef VerifyCert)
@@ -317,6 +329,13 @@ static void RedirectTest(const ANSICHAR* TestHost, FCertRootsRef VerifyCert)
 
 	for (auto ReTest : { ReAbs, ReAbsTls, ReRel, ReRelTls })
 	{
+#if !IAS_HTTP_HAS_OPENSSL
+		if (ReTest & 1)
+		{
+			continue;
+		}
+#endif
+
 		RequestParams.VerifyCert = (ReTest & 1) ? VerifyCert : 0;
 		RecvCount = 0;
 		for (uint32 Code : TestCodes)
@@ -337,6 +356,13 @@ static void RedirectTest(const ANSICHAR* TestHost, FCertRootsRef VerifyCert)
 
 	for (auto ReTest : { ReAbs, ReAbsTls, ReRel, ReRelTls })
 	{
+#if !IAS_HTTP_HAS_OPENSSL
+		if (ReTest & 1)
+		{
+			continue;
+		}
+#endif
+
 		FConnectionPool::FParams Params;
 		Params.SetHostFromUrl(BuildUrl(ReTest, 0));
 		Params.VerifyCert = (ReTest & 1) ? VerifyCert : 0;
@@ -363,8 +389,10 @@ static void ChunkedTest(const ANSICHAR* TestHost)
 {
 	FEventLoop Loop;
 
-	auto WaitForLoopIdle = [&] {
-		for (; Loop.Tick(-1); FPlatformProcess::SleepNoStats(0.02f));
+	auto WaitForLoopIdle = [&]
+	{
+		while (Loop.Tick(0))
+			;
 	};
 
 	TAnsiStringBuilder<64> Url;
@@ -395,7 +423,7 @@ static void ChunkedTest(const ANSICHAR* TestHost)
 
 	struct FTestState
 	{
-		uint32	Size = 0;
+		int32	Size = 0;
 		uint32	Hash = 0x493;
 		uint32	ExpectedHash = 0;
 		int32	ExpectedSize = -1;
@@ -436,7 +464,11 @@ static void ChunkedTest(const ANSICHAR* TestHost)
 	};
 
 	// General soak test
-	for (FAnsiStringView UrlSuffix : { "", "/ext" })
+	FAnsiStringView UrlSuffices[] = {
+		"",
+	//	"/ext", /* chunk-ext support was removed */
+	};
+	for (FAnsiStringView UrlSuffix : UrlSuffices)
 	{
 		for (uint32 Mixer : { 1, 2, 3, 17, 71, 4931, 0xa9e })
 		{
@@ -469,12 +501,22 @@ static void ChunkedTest(const ANSICHAR* TestHost)
 		FAnsiStringView Reason = Status.GetError().Reason;
 		ErrorMarks |= Reason.Contains("ERRTRAIL",   ESearchCase::CaseSensitive) ? 1 : 0;
 		ErrorMarks |= Reason.Contains("ERRNOCHUNK", ESearchCase::CaseSensitive) ? 2 : 0;
+		ErrorMarks |= Reason.Contains("ERREXT", 	ESearchCase::CaseSensitive) ? 4 : 0;
 	};
 	ErrorMarks = 0;
 	BuildUrl(16 << 10, "/trailer");
 	Loop.Send(Loop.Get(Url), ExpectError);
 	WaitForLoopIdle();
 	check(ErrorMarks == 1);
+
+	// Chunk extensions are not supported
+	{
+		ErrorMarks = 0;
+		BuildUrl(493, "/ext");
+		Loop.Send(Loop.Get(Url), ExpectError);
+		WaitForLoopIdle();
+		check(ErrorMarks == 4);
+	}
 
 	// Disabling of chunked transfers 
 	{
@@ -621,9 +663,7 @@ static void HttpTest(const ANSICHAR* TestHost, FCertRootsRef VerifyCert)
 	{
 		FRequest Request = Loop.Request("GET", BuildUrl("/data/67"), ReqParams);
 		Request.Accept(EMimeType::Json);
-
-		FTicket Ticket = Loop.Send(MoveTemp(Request), HashSink);
-
+		Loop.Send(MoveTemp(Request), HashSink);
 		WaitForLoopIdle();
 	}
 
@@ -631,18 +671,17 @@ static void HttpTest(const ANSICHAR* TestHost, FCertRootsRef VerifyCert)
 	{
 		FRequest Request = Loop.Get(BuildUrl("/data"), ReqParams).Accept(EMimeType::Json);
 
-		FTicket Tickets[] = {
-			Loop.Send(Loop.Get(BuildUrl("/data"), ReqParams).Accept(EMimeType::Json), HashSink),
-			Loop.Send(MoveTemp(Request), HashSink),
-			Loop.Send(Loop.Get("http://httpbin.org/get"), NoErrorSink),
-		};
+		Loop.Send(Loop.Get(BuildUrl("/data"), ReqParams).Accept(EMimeType::Json), HashSink),
+		Loop.Send(MoveTemp(Request), HashSink),
+		Loop.Send(Loop.Get("http://epicgames.com"), NoErrorSink),
+
 		WaitForLoopIdle();
 	}
 
 	// convenience
 	{
 		FRequest Request = Loop.Get(BuildUrl("/data"), ReqParams).Accept(EMimeType::Json);
-		FTicket Ticket = Loop.Send(MoveTemp(Request), HashSink);
+		Loop.Send(MoveTemp(Request), HashSink);
 		WaitForLoopIdle();
 	}
 
@@ -660,6 +699,23 @@ static void HttpTest(const ANSICHAR* TestHost, FCertRootsRef VerifyCert)
 			Path << "/data?pool=" << i << "x" << j;
 			FRequest Request = Loop.Get(Path, Pool);
 			Loop.Send(MoveTemp(Request), HashSink);
+		}
+		WaitForLoopIdle();
+	}
+
+	// head barage
+	{
+		FConnectionPool::FParams Params;
+		Params.SetHostFromUrl(BuildUrl());
+		Params.VerifyCert = VerifyCert;
+		Params.ConnectionCount = 1;
+		FConnectionPool Pool(Params);
+		for (int32 i = 0; i < 61; ++i)
+		{
+			TAnsiStringBuilder<16> Path;
+			Path << "/data?head";
+			FRequest Request = Loop.Request("HEAD", Path, Pool);
+			Loop.Send(MoveTemp(Request), NullSink);
 		}
 		WaitForLoopIdle();
 	}
@@ -737,7 +793,6 @@ static void HttpTest(const ANSICHAR* TestHost, FCertRootsRef VerifyCert)
 		char AsciiData[257];
 		for (char& c : AsciiData)
 		{
-			int32 i = int32(ptrdiff_t(&c - AsciiData));
 			c = 0x41 + (MixTh() % 26);
 			c += (MixTh() & 2) ? 0x20 : 0;
 		}
@@ -912,6 +967,7 @@ IOSTOREHTTPCLIENT_API void IasHttpTest(const ANSICHAR* TestHost="localhost", uin
 
 	MiscTest();
 
+#if IAS_HTTP_HAS_OPENSSL
 	FCertRoots TestServerCaChain;
 	{
 		TAnsiStringBuilder<64> CaUrl;
@@ -921,6 +977,8 @@ IOSTOREHTTPCLIENT_API void IasHttpTest(const ANSICHAR* TestHost="localhost", uin
 
 		FEventLoop Loop;
 		FRequest Request = Loop.Get(CaUrl);
+		Request.Header("X-TestServer-M", "Girders");
+		Request.Header("X-TestServer-R", "RedRigs");
 		Loop.Send(MoveTemp(Request), [&] (const FTicketStatus& Status) {
 			check(Status.GetId() != FTicketStatus::EId::Error);
 
@@ -935,18 +993,22 @@ IOSTOREHTTPCLIENT_API void IasHttpTest(const ANSICHAR* TestHost="localhost", uin
 		TestServerCaChain = FCertRoots(CertBuffer.GetView());
 	}
 	FCertRootsRef TestServerCertRef = FCertRoots::Explicit(TestServerCaChain);
+#else
+	FCertRootsRef TestServerCertRef = FCertRoots::NoTls();
+#endif // IAS_HTTP_HAS_OPENSSL
 
 	SeedHttp(TestHost, Seed);
 	HttpTest(TestHost, FCertRoots::NoTls());
-	HttpTest(TestHost, TestServerCertRef);
 	ChunkedTest(TestHost);
 	RedirectTest(TestHost, TestServerCertRef);
+
+#if IAS_HTTP_HAS_OPENSSL
+	HttpTest(TestHost, TestServerCertRef);
 	TlsLoadRootCerts();
 	TlsTest();
+#endif
 }
 
 #endif // !SHIP|TEST
-
-// }}}
 
 } // namespace UE::IoStore::HTTP

@@ -76,6 +76,13 @@ FLwsWebSocketsManager& FLwsWebSocketsManager::Get()
 void FLwsWebSocketsManager::UpdateConfigs()
 {
 	const bool bWasPollingService = bPollService;
+	// For forked dedicated servers, the parent process may be running in single threaded mode, which will force bPollService to true below
+	// Restore bPollService to its code defined default to avoid the code specified default not applying to a post-fork multithreaded server
+#if UE_WEBSOCKETS_PLATFORM_SUPPORT_EVENT_LOOP
+	bPollService = false;
+#else
+	bPollService = true;
+#endif
 	GConfig->GetBool(TEXT("WebSockets.LibWebSockets"), TEXT("bPollService"), bPollService, GEngineIni);
 	GConfig->GetInt(TEXT("WebSockets.LibWebSockets"), TEXT("ServiceTimeoutMs"), ServiceTimeoutMs, GEngineIni);
 	GConfig->GetDouble(TEXT("WebSockets.LibWebSockets"), TEXT("ThreadTargetFrameTimeInSeconds"), ThreadTargetFrameTimeInSeconds, GEngineIni);
@@ -288,12 +295,6 @@ void FLwsWebSocketsManager::ShutdownWebSockets()
 		OnChildEndFramePostForkHandle.Reset();
 	}
 
-	if (LwsContext)
-	{
-		// Cancel service which may be blocking the HTTP thread, before we attempt the kill Thread below 
-		lws_cancel_service(LwsContext);
-	}
-
 	if (Thread)
 	{
 		Thread->Kill(true);
@@ -359,6 +360,11 @@ uint32 FLwsWebSocketsManager::Run()
 void FLwsWebSocketsManager::Stop()
 {
 	ExitRequest.Set(true);
+
+	if (LwsContext)
+	{
+		WakeService();
+	}
 }
 
 void FLwsWebSocketsManager::Exit()

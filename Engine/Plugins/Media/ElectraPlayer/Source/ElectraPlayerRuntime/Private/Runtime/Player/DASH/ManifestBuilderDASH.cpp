@@ -58,11 +58,6 @@ namespace Electra
 
 namespace
 {
-	const TCHAR* const Custom_EpicStaticStart = TEXT("EpicStaticStart");
-	const TCHAR* const Custom_EpicDynamicStart = TEXT("EpicDynamicStart");
-	const TCHAR* const Custom_EpicUTCUrl = TEXT("EpicUTCUrl");
-	const TCHAR* const Custom_EpicUTCNow = TEXT("EpicUTCNow");
-
 	const TCHAR* const XLinkActuateOnLoad = TEXT("onLoad");
 	const TCHAR* const XLinkActuateOnRequest = TEXT("onRequest");
 	const TCHAR* const XLinkResolveToZero = TEXT("urn:mpeg:dash:resolve-to-zero:2013");
@@ -253,18 +248,9 @@ namespace DASHUrlHelpers
 					{
 						nxt.CDN = bu->GetServiceLocation();
 						// An empty serviceLocation on an absolute URL uses the URL as the serviceLocation according to DVB-DASH.
-						if (nxt.CDN.IsEmpty())
+						if (nxt.CDN.IsEmpty() && bIsDVBDash)
 						{
-							if (bIsDVBDash)
-							{
-								nxt.CDN = nxt.URL;
-							}
-							else
-							{
-								// For non-DVB DASH we use the host as serviceLocation, mostly because it is a shorter string
-								// used in debugging...
-								nxt.CDN = nxt.Parsed.GetHost();
-							}
+							nxt.CDN = nxt.URL;
 						}
 						if (bu->GetDVBPriority().IsSet() && bu->GetDVBPriority().Value() < 0)
 						{
@@ -1161,16 +1147,17 @@ void FManifestDASHInternal::InjectEpicTimingSources()
 {
 	const TArray<TSharedPtrTS<FDashMPD_DescriptorType>>& UTCTimings = MPDRoot->GetUTCTimings();
 
-	for(int32 i=0,iMax=URLFragmentComponents.Num(); i<iMax; ++i)
+	const TArray<FURL_RFC3986::FQueryParam>& frgs(ReplayEventParams.GetUrlFragmentParams());
+	for(int32 i=0,iMax=frgs.Num(); i<iMax; ++i)
 	{
-		if (URLFragmentComponents[i].Name.Equals(Custom_EpicUTCUrl))
+		if (frgs[i].Name.Equals(CustomOptions::Custom_EpicUTCUrl))
 		{
-			MPDRoot->AddUTCTimingElement(FString(), DASH::Schemes::TimingSources::Scheme_urn_mpeg_dash_utc_httpxsdate2014, FString(), URLFragmentComponents[i].Value);
+			MPDRoot->AddUTCTimingElement(FString(), DASH::Schemes::TimingSources::Scheme_urn_mpeg_dash_utc_httpxsdate2014, FString(), frgs[i].Value);
 			bDidInjectUTCTimingElements = true;
 		}
-		else if (URLFragmentComponents[i].Name.Equals(Custom_EpicUTCNow))
+		else if (frgs[i].Name.Equals(CustomOptions::Custom_EpicUTCNow))
 		{
-			MPDRoot->AddUTCTimingElement(FString(), DASH::Schemes::TimingSources::Scheme_urn_mpeg_dash_utc_direct2014, FString(), URLFragmentComponents[i].Value);
+			MPDRoot->AddUTCTimingElement(FString(), DASH::Schemes::TimingSources::Scheme_urn_mpeg_dash_utc_direct2014, FString(), frgs[i].Value);
 			bDidInjectUTCTimingElements = true;
 		}
 	}
@@ -1184,16 +1171,25 @@ void FManifestDASHInternal::TransformIntoEpicEvent()
 		FString Arg;
 		bool bStaticStart = false;
 		bool bDynamicStart = false;
-		for(int32 i=0,iMax=URLFragmentComponents.Num(); i<iMax; ++i)
+
+		const TArray<FURL_RFC3986::FQueryParam>& frgs(ReplayEventParams.GetUrlFragmentParams());
+		for(int32 i=0,iMax=frgs.Num(); i<iMax; ++i)
 		{
-			bStaticStart = URLFragmentComponents[i].Name.Equals(Custom_EpicStaticStart);
-			bDynamicStart = URLFragmentComponents[i].Name.Equals(Custom_EpicDynamicStart);
+			bStaticStart = frgs[i].Name.Equals(CustomOptions::Custom_EpicStaticStart);
+			bDynamicStart = frgs[i].Name.Equals(CustomOptions::Custom_EpicDynamicStart);
 			if (bStaticStart || bDynamicStart)
 			{
-				Arg = URLFragmentComponents[i].Value;
+				Arg = frgs[i].Value;
 				break;
 			}
 		}
+
+		// Any indication that this is a replay event?
+		if (!bStaticStart && !bDynamicStart)
+		{
+			return;
+		}
+
 		TArray<FString> Params;
 		if (!Arg.IsEmpty())
 		{
@@ -1202,6 +1198,7 @@ void FManifestDASHInternal::TransformIntoEpicEvent()
 		}
 		if (Params.Num())
 		{
+			OriginalPresentationDuration = GetDuration();
 			EpicEventType = bStaticStart ? EEpicEventType::Static : EEpicEventType::Dynamic;
 			// Get the event start time. This is either a Posix time in seconds since the Epoch (1/1/1970) or the special
 			// word 'now' optionally followed by a value to be added or subtracted from now.
@@ -1257,6 +1254,25 @@ void FManifestDASHInternal::TransformIntoEpicEvent()
 	}
 }
 
+void FManifestDASHInternal::PrepareEpicEventForLooping(int32 InNumLoopsToAdd)
+{
+	if (OriginalPresentationDuration.IsValid())
+	{
+		FTimeValue ast = GetAnchorTime();
+		FTimeValue AddDur = OriginalPresentationDuration * InNumLoopsToAdd;
+		FTimeValue Start = ast + AddDur;
+		MPDRoot->SetAvailabilityStartTime(Start);
+		if (EpicEventType == EEpicEventType::Dynamic)
+		{
+			MPDRoot->SetPublishTime(Start);
+		}
+		for(auto &Period : GetPeriods())
+		{
+			Period->StartAST += AddDur;
+			Period->EndAST += AddDur;
+		}
+	}
+}
 
 
 FErrorDetail FManifestDASHInternal::Build(IPlayerSessionServices* InPlayerSessionServices, TSharedPtr<FDashMPD_MPDType, ESPMode::ThreadSafe> InMPDRoot, TArray<TWeakPtrTS<IDashMPDElement>> InXLinkElements)

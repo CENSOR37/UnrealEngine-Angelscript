@@ -6,6 +6,7 @@
 #include "RHIBufferInitializer.h"
 #include "RHICore.h"
 #include "RHICommandList.h"
+#include "RHICoreInitializerCommon.h"
 
 namespace UE::RHICore
 {
@@ -46,33 +47,6 @@ namespace UE::RHICore
 		}
 	};
 
-	// Utility class for RHIs to use when they need to malloc aligned data up-front and make sure it's freed correctly by the Buffer Initializer lambda destruction
-	struct FScopedMemory : public FNoncopyable
-	{
-		FScopedMemory(void* InPointer)
-			: Pointer(InPointer)
-		{
-		}
-		FScopedMemory(size_t InSize, uint32 InAlignment)
-			: FScopedMemory(FMemory::Malloc(InSize, InAlignment))
-		{
-		}
-		FScopedMemory(FScopedMemory&& InOther)
-			: Pointer(InOther.Pointer)
-		{
-			InOther.Pointer = nullptr;
-		}
-		~FScopedMemory()
-		{
-			if (Pointer)
-			{
-				FMemory::Free(Pointer);
-			}
-		}
-
-		void* Pointer{};
-	};
-
 	// Buffer initializer with custom implementation. This type is necessary for access to the FRHIBufferInitializer protected constructor.
 	struct FCustomBufferInitializer : public FRHIBufferInitializer
 	{
@@ -82,11 +56,20 @@ namespace UE::RHICore
 		}
 	};
 
+	class FInvalidBuffer : public FRHIBuffer
+	{
+	public:
+		FInvalidBuffer(const FRHIBufferCreateDesc& CreateDesc)
+			: FRHIBuffer(CreateDesc)
+		{
+		}
+	};
+
 	static FRHIBufferInitializer HandleUnknownBufferInitializerInitAction(FRHICommandListBase& RHICmdList, const FRHIBufferCreateDesc& CreateDesc)
 	{
 		UE_LOG(LogRHICore, Fatal, TEXT("Unknown or unhandled ERHIBufferInitAction: %d"), static_cast<uint32>(CreateDesc.InitAction));
 
-		FRHIBuffer* Buffer = new FRHIBuffer(CreateDesc);
+		FInvalidBuffer* Buffer = new FInvalidBuffer(CreateDesc);
 		return UE::RHICore::FDefaultBufferInitializer(RHICmdList, Buffer);
 	}
 

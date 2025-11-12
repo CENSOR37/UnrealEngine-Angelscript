@@ -78,7 +78,7 @@ public:
     CORE_API FVirtualStackAllocator(size_t RequestedStackSize, EVirtualStackAllocatorDecommitMode Mode);
     CORE_API ~FVirtualStackAllocator();
 
-	FORCEINLINE FScopedStackAllocatorBookmark CreateScopedBookmark()
+	UE_FORCEINLINE_HINT FScopedStackAllocatorBookmark CreateScopedBookmark()
     {
         // Note that this depends on mandatory Return Value Optimization to ensure the memory is only freed once
         return FScopedStackAllocatorBookmark(NextAllocationStart, this);
@@ -106,15 +106,12 @@ private:
 
 	FVirtualStackAllocator();
 
-	FORCEINLINE void Free(void* RestorePointer)
+	inline void Free(void* RestorePointer)
 	{
 		check(RestorePointer <= NextAllocationStart);
 
-#if PLATFORM_HAS_ASAN_INCLUDE
-		UE_AUTORTFM_OPEN
-		{
-			ASAN_POISON_MEMORY_REGION(RestorePointer, static_cast<uint8*>(NextAllocationStart) - static_cast<uint8*>(RestorePointer));
-		};
+#if PLATFORM_HAS_ASAN_INCLUDE && !UE_AUTORTFM // Disable poisoning when running with AutoRTFM, as poisoning cannot be safely rolled back.
+		ASAN_POISON_MEMORY_REGION(RestorePointer, static_cast<uint8*>(NextAllocationStart) - static_cast<uint8*>(RestorePointer));
 #endif
 
 		NextAllocationStart = RestorePointer;

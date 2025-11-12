@@ -4,6 +4,7 @@
 
 #include "AudioDeviceHandle.h"
 #include "AudioDynamicParameter.h"
+#include "AudioMixerTrace.h"
 #include "AudioVirtualLoop.h"
 #include "Components/AudioComponent.h"
 #include "HAL/LowLevelMemStats.h"
@@ -354,10 +355,6 @@ struct FAttenuationListenerData
 	const FSoundAttenuationSettings* AttenuationSettings;
 
 	/** Computes and returns some geometry related to the listener and the given sound transform. */
-	UE_DEPRECATED(4.25, "Use FAttenuationListenerData::Create that passes a ListenerIndex")
-	static FAttenuationListenerData Create(const FAudioDevice& AudioDevice, const FTransform& InListenerTransform, const FTransform& InSoundTransform, const FSoundAttenuationSettings& InAttenuationSettings);
-
-	/** Computes and returns some geometry related to the listener and the given sound transform. */
 	static FAttenuationListenerData Create(const FAudioDevice& AudioDevice, int32 ListenerIndex, const FTransform& InSoundTransform, const FSoundAttenuationSettings& InAttenuationSettings);
 
 private:
@@ -626,11 +623,13 @@ public:
 	 */
 	ENGINE_API virtual void Precache(USoundWave* SoundWave, bool bSynchronous = false, bool bTrackMemory = true, bool bForceFullDecompression = false);
 
+	UE_DEPRECATED(5.7, "With PCM audio caching removed, this hueristic is no longer used.")
 	ENGINE_API float GetCompressionDurationThreshold(const FSoundGroup &SoundGroup);
 
 	/**
 	 * Returns true if a sound wave should be decompressed.
 	 */
+	UE_DEPRECATED(5.7, "Most of these arguments are no longer used, replace calls with the caller's value for bForceFullDecompression")
 	ENGINE_API bool ShouldUseRealtimeDecompression(bool bForceFullDecompression, const FSoundGroup &SoundGroup, USoundWave* SoundWave, float CompressedDurationThreshold) const;
 
 	/**
@@ -684,16 +683,8 @@ public:
 	 */
 	ENGINE_API void SetListener(UWorld* World, int32 InListenerIndex, const FTransform& ListenerTransform, float InDeltaSeconds);
 
-	/** Sets an override for the listener to do attenuation calculations. */
-	UE_DEPRECATED(4.25, "Use SetListenerAttenuationOverride that passes a ListenerIndex instead")
-	void SetListenerAttenuationOverride(const FVector AttenuationPosition) { SetListenerAttenuationOverride(0, AttenuationPosition); }
-
 	/** Sets an override position for the specified listener to do attenuation calculations. */
 	ENGINE_API void SetListenerAttenuationOverride(int32 ListenerIndex, const FVector AttenuationPosition);
-
-	/** Removes a listener attenuation override. */
-	UE_DEPRECATED(4.25, "Use ClearListenerAttenuationOverride that passes a ListenerIndex instead")
-	void ClearListenerAttenuationOverride() { ClearListenerAttenuationOverride(0); }
 
 	/** Removes a listener attenuation override for the specified listener. */
 	ENGINE_API void ClearListenerAttenuationOverride(int32 ListenerIndex);
@@ -761,15 +752,24 @@ public:
 	 * @param	Params				An optional list of audio component params to immediately apply to a sound.
 	 */
 	ENGINE_API void PlaySoundAtLocation(USoundBase* Sound, UWorld* World, float VolumeMultiplier, float PitchMultiplier, float StartTime, const FVector& Location, const FRotator& Rotation, USoundAttenuation* AttenuationSettings = nullptr, USoundConcurrency* ConcurrencySettings = nullptr, const TArray<FAudioParameter>* Params = nullptr, const AActor* OwningActor = nullptr);
+	/** As above, but supporting move semantics to reduce copying of Params */
+	ENGINE_API void PlaySoundAtLocation(USoundBase* Sound, UWorld* World, float VolumeMultiplier, float PitchMultiplier, float StartTime, const FVector& Location, const FRotator& Rotation, USoundAttenuation* AttenuationSettings, USoundConcurrency* Concurrency, TArray<FAudioParameter>&& Params, const AActor* OwningActor = nullptr);
+
 
 	/**
 	 * Adds an active sound to the audio device
 	 */
-	ENGINE_API void AddNewActiveSound(const FActiveSound& ActiveSound, const TArray<FAudioParameter>* InDefaultParams = nullptr);
+	ENGINE_API void AddNewActiveSound(const FActiveSound& ActiveSound, const TArray<FAudioParameter>* InDefaultParams = nullptr, const FString* EventLogID = nullptr);
+
+	/**
+	 * Adds an active sound to the audio device
+	*/
+	ENGINE_API void AddNewActiveSound(TSharedRef<FActiveSound> ActiveSound, TArray<FAudioParameter>&& InDefaultParams, const FString* EventLogID = nullptr);
 
 	/**
 	 * Adds an active sound to the audio device
 	 */
+	UE_DEPRECATED(5.7, "Use AddNewActiveSound which accepts a TSharedRef<>")
 	ENGINE_API void AddNewActiveSound(const FActiveSound& ActiveSound, TArray<FAudioParameter>&& InDefaultParams);
 
 	/**
@@ -780,12 +780,12 @@ public:
 	/**
 	 * Removes the active sound for the specified audio component
 	 */
-	ENGINE_API void StopActiveSound(uint64 AudioComponentID);
+	ENGINE_API void StopActiveSound(uint64 AudioComponentID, const FString* EventLogID = nullptr);
 
 	/**
 	* (Deprecated in favor of AddSoundToStop). Stops the active sound
 	*/
-	ENGINE_API void StopActiveSound(FActiveSound* ActiveSound);
+	ENGINE_API void StopActiveSound(FActiveSound* ActiveSound, const FString* EventLogID = nullptr);
 
 	/**
 	* Pauses the active sound for the specified audio component
@@ -894,9 +894,7 @@ protected:
 		NotifySubsystemsActiveSoundDeleting(ActiveSound);
 	}
 
-	/**
-	 * Notifies subsystems an owning object has been associated with a sound.
-	 */
+	UE_DEPRECATED(5.7, "NotifySubsystemsSetOwner is deprecated. Use ActiveSound.GetOwnerKey instead.")
 	ENGINE_API void NotifySubsystemsSetOwner(FActiveSound& ActiveSound, const UObject* Owner) const;
 
 public:
@@ -1014,12 +1012,6 @@ public:
 	ENGINE_API bool LocationIsAudible(const FVector& Location, const float MaxDistance) const;
 
 	/**
-	* Checks to see if a coordinate is within a distance of the given listener
-	*/
-	UE_DEPRECATED(4.25, "Use LocationIsAudible that passes a ListenerIndex to check against a specific Listener")
-	ENGINE_API bool LocationIsAudible(const FVector& Location, const FTransform& ListenerTransform, const float MaxDistance) const;
-
-	/**
 	* Checks to see if a coordinate is within a distance of a specific listener
 	*/
 	ENGINE_API bool LocationIsAudible(const FVector& Location, int32 ListenerIndex, const float MaxDistance) const;
@@ -1028,9 +1020,6 @@ public:
 	* Returns the distance to the nearest listener from the given location
 	*/
 	ENGINE_API float GetDistanceToNearestListener(const FVector& Location) const;
-
-	UE_DEPRECATED(4.25, "Use GetDistanceSquaredToListener to check against a specific Listener")
-	ENGINE_API float GetSquaredDistanceToListener(const FVector& Location, const FTransform& ListenerTransform) const;
 
 	/**
 	* Sets OutSqDistance to the distance from location to the appropriate listener representation, depending on calling thread.
@@ -1151,15 +1140,17 @@ public:
 	virtual bool HasCompressedAudioInfoClass(USoundWave* SoundWave) { return false; }
 
 	/** Whether this device supports realtime decompression of sound waves (i.e. DTYPE_RealTime) */
+	UE_DEPRECATED(5.7, "Realtime decpmpression is available on all platforms")
 	virtual bool SupportsRealtimeDecompression() const
 	{
-		return false;
+		return true;
 	}
 
 	/** Whether or not the platform disables caching of decompressed PCM data (i.e. to save memory on fixed memory platforms */
+	UE_DEPRECATED(5.7, "PCM Audio Caching is a leagacy feature that is now disabled for all platforms")
 	virtual bool DisablePCMAudioCaching() const
 	{
-		return false;
+		return true;
 	}
 
 	/**
@@ -1534,6 +1525,13 @@ private:
 	 * Adds an active sound to the audio device. Can be a new active sound or one provided by the re-triggering
 	 * loop system.
 	 */
+	void AddNewActiveSoundInternal(TSharedRef<FActiveSound> InActiveSound, TArray<FAudioParameter>&& InDefaultParams, FAudioVirtualLoop* InVirtualLoopToRetrigger = nullptr);
+
+
+	/**
+	 * Adds an active sound to the audio device. Can be a new active sound or one provided by the re-triggering
+	 * loop system.
+	*/
 	void AddNewActiveSoundInternal(const FActiveSound& InActiveSound, TArray<FAudioParameter>&& InDefaultParams, FAudioVirtualLoop* InVirtualLoopToRetrigger = nullptr);
 
 	/**
@@ -1686,6 +1684,9 @@ private:
 #if UE_AUDIO_PROFILERTRACE_ENABLED
 	/** Notify Audio Insights that an active sound has started playing. */
 	void SendSoundStartedTraceMessage(const FActiveSound& InActiveSound) const;
+
+	/** Notify Audio Insights that an active sound is still alive and playing. */
+	void SendSoundIsAlivePingTraceMessage(const FActiveSound& InActiveSound) const;
 #endif // UE_AUDIO_PROFILERTRACE_ENABLED
 
 public:
@@ -1826,16 +1827,8 @@ public:
 	/** Returns the game's delta time */
 	ENGINE_API float GetGameDeltaTime() const;
 
-	/** Whether device is using listener attenuation override or not. */
-	UE_DEPRECATED(4.25, "Use ParseAttenuation that passes a ListenerIndex instead")
-	bool IsUsingListenerAttenuationOverride() const { return IsUsingListenerAttenuationOverride(0); }
-
 	/** Returns if the specific listener is using an attenuation override position. */
 	ENGINE_API bool IsUsingListenerAttenuationOverride(int32 ListenerIndex) const;
-
-	/** Returns the listener attenuation override */
-	UE_DEPRECATED(4.25, "Use ParseAttenuation that passes a ListenerIndex instead")
-	const FVector& GetListenerAttenuationOverride() const { return GetListenerAttenuationOverride(0); }
 
 	/** Returns the listener attenuation override for the specified listener */
 	ENGINE_API const FVector& GetListenerAttenuationOverride(int32 ListenerIndex) const;
@@ -1919,13 +1912,6 @@ public:
 
 	ENGINE_API const TMap<FName, FActivatedReverb>& GetActiveReverb() const;
 
-	UE_DEPRECATED(4.13, "Direct access of SoundClasses is no longer allowed. Instead you should use the SoundMixClassOverride system")
-	const TMap<USoundClass*, FSoundClassProperties>& GetSoundClassPropertyMap() const
-	{
-		check(IsInAudioThread());
-		return SoundClasses;
-	}
-
 	/** Whether play when silent is enabled for all sounds associated with this audio device*/
 	bool PlayWhenSilentEnabled() const { return bAllowPlayWhenSilent; }
 
@@ -1965,7 +1951,7 @@ public:
 	 * returns nullptr if the Subsystem cannot be found or the AudioDeviceHandle is invalid
 	 */
 	template <typename TSubsystemClass>
-	static FORCEINLINE TSubsystemClass* GetSubsystem(const FAudioDeviceHandle& InHandle)
+	static inline TSubsystemClass* GetSubsystem(const FAudioDeviceHandle& InHandle)
 	{
 		if (InHandle.IsValid())
 		{
@@ -1976,18 +1962,6 @@ public:
 
 	/**
 	 * Gets all Subsystems of specified type, this is only necessary for interfaces that can have multiple implementations instanced at a time.
-	 * Do not hold onto this Array reference unless you are sure the lifetime is less than that of the audio device
-	 */
-	template <typename TSubsystemClass>
-	UE_DEPRECATED(5.4, "This function is unsafe for re-entrancy and has been deprecated. Use ForEachSubsystem or GetSubsystemArrayCopy instead")
-	const TArray<TSubsystemClass*>& GetSubsystemArray() const
-	{
-		return SubsystemCollection.GetSubsystemArray<TSubsystemClass>(TSubsystemClass::StaticClass());
-	}
-
-	/**
-	 * Gets all Subsystems of specified type, this is only necessary for interfaces that can have multiple implementations instanced at a time.
-	 * Do not hold onto this Array reference unless you are sure the lifetime is less than that of the audio device
 	 */
 	template <typename TSubsystemClass>
 	TArray<TSubsystemClass*> GetSubsystemArrayCopy() const
@@ -2179,7 +2153,8 @@ private:
 
 public:
 	/** HACK: Temporarily disable audio caching.  This will be done better by changing the decompression pool size in the future */
-	uint8 bDisableAudioCaching:1;
+	UE_DEPRECATED(5.7, "bDisableAudioCaching has no effect and will be removed in 5.8")
+	uint8 bDisableAudioCaching:1 = false;
 
 	/** Whether or not the lower-level audio device hardware initialized. */
 	uint8 bIsAudioDeviceHardwareInitialized : 1;
@@ -2244,7 +2219,7 @@ protected:
 	float DeviceDeltaTime;
 
 	/** Whether the device was initialized. */
-	FORCEINLINE bool IsInitialized() const { return bIsInitialized; }
+	inline bool IsInitialized() const { return bIsInitialized; }
 
 private:
 

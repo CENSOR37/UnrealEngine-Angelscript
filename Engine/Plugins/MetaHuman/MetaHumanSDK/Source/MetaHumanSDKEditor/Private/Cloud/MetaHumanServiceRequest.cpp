@@ -24,6 +24,8 @@
 #include "JsonDomBuilder.h"
 #include "Editor.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(MetaHumanServiceRequest)
+
 
 #define LOCTEXT_NAMESPACE "MetaHumanServiceClient"
 DEFINE_LOG_CATEGORY_STATIC(LogMetaHumanServiceClient, Log, All)
@@ -44,6 +46,12 @@ namespace UE::MetaHuman
 	FRequestContextBase::FRequestContextBase()
 	{
 		BaseImpl = MakePimpl<FImpl>();
+	}
+
+	FRequestContextBase::FRequestContextBase(TSharedRef<FMetaHumanServiceRequestBase> Owner)
+	{
+		BaseImpl = MakePimpl<FImpl>();
+		BaseImpl->RequestOwner = Owner;
 	}
 
 	namespace
@@ -121,39 +129,32 @@ namespace UE::MetaHuman
 		{
 			CheckCreateClient();
 
-			if (bLoginStatusChecked)
+			bool bNotBusy = false;
+			if (bAuthBusy.compare_exchange_strong(bNotBusy, true))
 			{
-				OnCheckHasLoggedInUserCompleteDelegate.ExecuteIfBound(bLoggedIn);
+				AuthClient->HasLoggedInUser(FOnCheckHasLoggedInUserCompleteDelegate::CreateLambda([OnCheckHasLoggedInUserCompleteDelegate = MoveTemp(OnCheckHasLoggedInUserCompleteDelegate)](bool bUserLoggedIn, FString InUserId, FString InUserName)
+					{
+						CompleteLogin(bUserLoggedIn);
+						OnCheckHasLoggedInUserCompleteDelegate.ExecuteIfBound(bLoggedIn, InUserId, InUserName);
+						bAuthBusy = false;
+					}));
 			}
 			else
 			{
-				bool bNotBusy = false;
-				if (bAuthBusy.compare_exchange_strong(bNotBusy, true))
+				AsyncTask(ENamedThreads::Type::AnyBackgroundThreadNormalTask, [OnCheckHasLoggedInUserCompleteDelegate = Forward<FOnCheckHasLoggedInUserCompleteDelegate>(OnCheckHasLoggedInUserCompleteDelegate)] () mutable
 				{
-					AuthClient->HasLoggedInUser(FOnCheckHasLoggedInUserCompleteDelegate::CreateLambda([OnCheckHasLoggedInUserCompleteDelegate = MoveTemp(OnCheckHasLoggedInUserCompleteDelegate)](bool bUserLoggedIn)
-						{
-							CompleteLogin(bUserLoggedIn);
-							bAuthBusy = false;
-							OnCheckHasLoggedInUserCompleteDelegate.ExecuteIfBound(bLoggedIn);
-						}));
-				}
-				else
-				{
-					AsyncTask(ENamedThreads::Type::AnyBackgroundThreadNormalTask, [OnCheckHasLoggedInUserCompleteDelegate = Forward<FOnCheckHasLoggedInUserCompleteDelegate>(OnCheckHasLoggedInUserCompleteDelegate)] () mutable
+					while (!bShuttingDown && bAuthBusy)
 					{
-						while (!bShuttingDown && bAuthBusy)
-						{
-							FPlatformProcess::Sleep(0.75f);
-						}
-						if (!bShuttingDown)
-						{
-							// move to the game task since most of the delegates for this deal with UI or Rendering in some form
-							AsyncTask(ENamedThreads::Type::GameThread, [OnCheckHasLoggedInUserCompleteDelegate = MoveTemp(OnCheckHasLoggedInUserCompleteDelegate)]() {
-								OnCheckHasLoggedInUserCompleteDelegate.ExecuteIfBound(bLoggedIn);
-							});
-						}
-					});
-				}
+						FPlatformProcess::Sleep(0.75f);
+					}
+					if (!bShuttingDown)
+					{
+						// move to the game task since most of the delegates for this deal with UI or Rendering in some form
+						AsyncTask(ENamedThreads::Type::GameThread, [OnCheckHasLoggedInUserCompleteDelegate = MoveTemp(OnCheckHasLoggedInUserCompleteDelegate)]() {
+							OnCheckHasLoggedInUserCompleteDelegate.ExecuteIfBound(bLoggedIn, AuthClient->GetLoggedInAccountId(), AuthClient->GetLoggedInAccountUserName());
+						});
+					}
+				});
 			}
 		}
 
@@ -183,7 +184,7 @@ namespace UE::MetaHuman
 				AuthClient->LoginAsync(Authentication::FOnLoginCompleteDelegate::CreateLambda([LoginCompleteDelegate = MoveTemp(OnLoginCompleteDelegate)](TSharedRef<Authentication::FClient> EosAuthClient)
 					{
 						CompleteLogin(true);
-						LoginCompleteDelegate.ExecuteIfBound();
+						LoginCompleteDelegate.ExecuteIfBound(EosAuthClient->GetLoggedInAccountId());
 					}),
 				Authentication::FOnLoginFailedDelegate::CreateLambda([LoginFailedDelegate = MoveTemp(OnLoginFailedDelegate)]()
 					{
@@ -205,6 +206,13 @@ namespace UE::MetaHuman
 				// force authentication by sending an invalid token
 				Request->SetHeader(TEXT("Authorization"), TEXT("Bearer TOKEN"));
 			}
+		}
+
+		void TickAuthClient()
+		{
+			CheckCreateClient();
+
+			AuthClient->Tick();
 		}
 	}
 	using namespace ServiceAuthentication;
@@ -271,7 +279,6 @@ namespace UE::MetaHuman
 		}
 		return Result;
 	}
-
 	
 	void FRequestContextBase::FImpl::CheckRequestStatus()
 	{

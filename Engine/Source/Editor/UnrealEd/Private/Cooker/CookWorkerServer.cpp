@@ -205,7 +205,10 @@ void FCookWorkerServer::SendCrashDiagnostics()
 				Verbosity = ELogVerbosity::Error;
 			}
 			bLoggedErrorMessage |= Verbosity == ELogVerbosity::Error;
-			FMsg::Logf(__FILE__, __LINE__, Category, Verbosity, TEXT("[CookWorker %d]: %.*s"),
+			// NOTE:  If you change the format of [CookWorker %d] you must also change
+			// the corresponding hash aononymization in HashedIssueHandler.cs, and generally
+			// search for [CookWorker as it's cut and pasted around a few spots. 
+			FMsg::Logf(__FILE__, __LINE__, UE_FNAME_TO_LOG_CATEGORY_NAME(Category), Verbosity, TEXT("[CookWorker %d]: %.*s"),
 				ProfileId, Message.Len(), Message.GetData());
 		}
 	}
@@ -703,15 +706,7 @@ void FCookWorkerServer::SendPendingPackages()
 
 	for (FPackageData* PackageData : PackagesToAssign)
 	{
-		FAssignPackageData& AssignData = AssignDatas.Emplace_GetRef();
-		AssignData.ConstructData = PackageData->CreateConstructData();
-		AssignData.ParentGenerator = PackageData->GetParentGenerator();
-		AssignData.DoesGeneratedRequireGenerator = PackageData->DoesGeneratedRequireGenerator();
-		AssignData.Reachability = Reachability;
-		AssignData.Instigator = PackageData->GetInstigator(Reachability);
-		AssignData.Urgency = PackageData->GetUrgency();
 		SessionPlatformNeedsCommit.Init(false, OrderedSessionPlatforms.Num());
-
 		int32 PlatformIndex = 0;
 		int32 NumNeedCommitPlatforms = 0;
 		for (const ITargetPlatform* SessionPlatform : OrderedSessionPlatforms)
@@ -736,15 +731,35 @@ void FCookWorkerServer::SendPendingPackages()
 						? EReachability::Runtime : EReachability::Build) ? TEXT("true") : TEXT("false"),
 					PlatformPair.Value.IsCommitted() ? TEXT("true") : TEXT("false"));
 			}
-			checkf(false,
-				TEXT("Package %s was assigned to worker, but at sendmessage time it has no platforms needing commit. State = %s. CookPhase = %s. [ %s ]"),
+			UE_LOG(LogCook, Warning, TEXT("Package %s was assigned to worker, but at sendmessage time it has no platforms needing commit. State = %s. CookPhase = %s. [ %s ]"),
 				*PackageData->GetPackageName().ToString(), LexToString(PackageData->GetState()),
 					LexToString(CookPhase), *PlatformDataText);
+			// SendPendingMessages is called from the communication thread, so we cannot demote this package to idle
+			// immediately; that has to be done on the scheduler thread. To avoid adding special case code to handle
+			// this edge case, instead add a received message for it.
+			FPackageResultsMessage DemoteMessage;
+			FPackageRemoteResult& DemoteResult = DemoteMessage.Results.Emplace_GetRef();
+			DemoteResult.SetPackageName(PackageData->GetPackageName());
+			DemoteResult.SetSuppressCookReason(ESuppressCookReason::AlreadyCooked);
+			DemoteResult.SetPlatforms(OrderedSessionPlatforms);
+			ReceiveMessages.Add(MarshalToCompactBinaryTCP(DemoteMessage));
+			continue;
 		}
+
+		FAssignPackageData& AssignData = AssignDatas.Emplace_GetRef();
+		AssignData.ConstructData = PackageData->CreateConstructData();
+		AssignData.ParentGenerator = PackageData->GetParentGenerator();
+		AssignData.DoesGeneratedRequireGenerator = PackageData->DoesGeneratedRequireGenerator();
+		AssignData.Reachability = Reachability;
+		AssignData.Instigator = PackageData->GetInstigator(Reachability);
+		AssignData.Urgency = PackageData->GetUrgency();
+
 		AssignData.NeedCommitPlatforms = FDiscoveredPlatformSet(SessionPlatformNeedsCommit);
 		FAssignPackageExtraData* ExtraData = PackagesToAssignExtraDatas.Find(PackageData);
 		if (ExtraData)
 		{
+			AssignData.bSkipSaveExistingGenerator = ExtraData->bSkipSaveExistingGenerator;
+			AssignData.bQueuedGeneratedPackagesFencePassed = ExtraData->bQueuedGeneratedPackagesFencePassed;
 			AssignData.GeneratorPerPlatformPreviousGeneratedPackages.Reserve(
 				ExtraData->GeneratorPerPlatformPreviousGeneratedPackages.Num());
 			for (TPair<const ITargetPlatform*, TMap<FName, FAssetPackageData>>& PlatformPair
@@ -872,6 +887,18 @@ void FCookWorkerServer::HandleReceiveMessagesInternal()
 			else
 			{
 				HandleGeneratorMessage(GeneratorMessage);
+			}
+		}
+		else if (Message.MessageType == FFileTransferMessage::MessageType)
+		{
+			FFileTransferMessage FileTransferMessage;
+			if (!FileTransferMessage.TryRead(Message.Object))
+			{
+				LogInvalidMessage(TEXT("FFileTransferMessage"));
+			}
+			else
+			{
+				Director.HandleFileTransferMessage(*this, MoveTemp(FileTransferMessage));
 			}
 		}
 		else
@@ -1161,6 +1188,14 @@ void FCookWorkerServer::RecordResults(FPackageResultsMessage& Message)
 						ParentGenerationHelper->MarkPackageSavedRemotely(COTFS, *PackageData, TargetPlatform, GetWorkerId());
 					}
 				}
+				// ReleaseCookedPlatformData will called when we leave the SaveState during PromoteToSaveComplete or
+				// SendToState below, but we need to call it now before we SetParentGenerationHelper(nullptr), so that
+				// it can call ParentGenerationHelper->ResetSaveState. It is safe to call twice, so call it now and it
+				// will be a noop during SaveState. Call with EStateChangeReason::DoneForNow and
+				// EPackageState::AssignedToWorker so that it does the minimum shutdown for leaving the SaveState
+				// and lets us handle the work to return to idle ourselves in our required order.
+				COTFS.ReleaseCookedPlatformData(*PackageData, EStateChangeReason::DoneForNow,
+					EPackageState::AssignedToWorker);
 				PackageData->SetParentGenerationHelper(nullptr, StateChangeReason);
 			}
 		}
@@ -1453,6 +1488,8 @@ void FAssignPackageData::Write(FCbWriter& Writer,
 	static_assert(sizeof(EUrgency) <= sizeof(uint8), "We are storing it in a uint8");
 	Writer << static_cast<uint8>(Reachability);
 	static_assert(sizeof(EReachability) <= sizeof(uint8), "We are storing it in a uint8");
+	Writer << bSkipSaveExistingGenerator;
+	Writer << bQueuedGeneratedPackagesFencePassed;
 	WriteToCompactBinary(Writer, NeedCommitPlatforms, OrderedSessionPlatforms);
 	{
 		Writer.BeginArray();
@@ -1505,6 +1542,8 @@ bool FAssignPackageData::TryRead(FCbFieldView Field, TConstArrayView<const ITarg
 	{
 		bOk = false;
 	}
+	bOk = LoadFromCompactBinary(*It++, bSkipSaveExistingGenerator) & bOk;
+	bOk = LoadFromCompactBinary(*It++, bQueuedGeneratedPackagesFencePassed) & bOk;
 	bOk = LoadFromCompactBinary(*It++, NeedCommitPlatforms, OrderedSessionPlatforms) & bOk;
 	{
 		FCbFieldView PlatformArrayFieldView = *It++;
@@ -1996,4 +2035,20 @@ void FPackageWriterMPCollector::ServerReceiveMessage(FMPCollectorServerMessageCo
 
 FGuid FPackageWriterMPCollector::MessageType(TEXT("D2B1CE3FD26644AF9EC28FBADB1BD331"));
 
+void FFileTransferMessage::Write(FCbWriter& Writer) const
+{
+	Writer << "S" << TempFileName;
+	Writer << "T" << TargetFileName;
 }
+
+bool FFileTransferMessage::TryRead(FCbObjectView Object)
+{
+	bool bOk = true;
+	bOk = LoadFromCompactBinary(Object["S"], TempFileName) & bOk;
+	bOk = LoadFromCompactBinary(Object["T"], TargetFileName) & bOk;
+	return bOk;
+}
+
+FGuid FFileTransferMessage::MessageType(0x49205105, 0x9D62427F, 0xAA3F2F7C, 0x118152E0);
+
+} // namespace UE::Cook

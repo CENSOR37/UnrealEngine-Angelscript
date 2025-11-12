@@ -1,9 +1,5 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "NiagaraDataChannelCommon.h"
-#include "Components/SceneComponent.h"
 
-FVector FNiagaraDataChannelSearchParameters::GetLocation()const
-{
-	return OwningComponent && !bOverrideLocation ? OwningComponent->GetComponentLocation() : Location;
-}
+#include UE_INLINE_GENERATED_CPP_BY_NAME(NiagaraDataChannelCommon)

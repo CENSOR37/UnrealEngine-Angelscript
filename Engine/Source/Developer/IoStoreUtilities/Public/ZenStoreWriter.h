@@ -16,7 +16,7 @@
 #include "HAL/CriticalSection.h"
 #include "HAL/Platform.h"
 #include "IO/IoDispatcher.h"
-#include "IO/PackageStore.h"
+#include "Serialization/PackageStore.h"
 #include "Misc/AssertionMacros.h"
 #include "Misc/ScopeLock.h"
 #include "Misc/ScopeRWLock.h"
@@ -71,14 +71,23 @@ public:
 		return this;
 	};
 
-	// Delegates to forward PackageWriter events onto UCookOnTheFlyServer when cooking
-	void SetBeginCacheCallback(FBeginCacheCallback&& InBeginCacheCallback)
+	virtual void SetCooker(UE::PackageWriter::Private::ICookerInterface* CookerInterface) override
 	{
-		BeginCacheCallback = MoveTemp(InBeginCacheCallback);
+		Cooker = CookerInterface;
 	}
-	void SetRegisterDeterminismHelperCallback(FRegisterDeterminismHelperCallback&& InRegisterDeterminismHelperCallback)
+
+	typedef TUniqueFunction<EPackageWriterResult(FBeginCacheForCookedPlatformDataInfo& Info)> 
+		FDeprecatedBeginCacheCallback;
+	typedef TUniqueFunction<void(UObject* SourceObject,
+		const TRefCountPtr<UE::Cook::IDeterminismHelper>& DeterminismHelper)>
+		FDeprecatedRegisterDeterminismHelperCallback;
+	UE_DEPRECATED(5.7, "Use SetCooker instead")
+	void SetBeginCacheCallback(FDeprecatedBeginCacheCallback&&)
 	{
-		RegisterDeterminismHelperCallback = MoveTemp(InRegisterDeterminismHelperCallback);
+	}
+	UE_DEPRECATED(5.7, "Use SetCooker instead")
+	void SetRegisterDeterminismHelperCallback(FDeprecatedRegisterDeterminismHelperCallback&&)
+	{
 	}
 
 	struct ZenHostInfo
@@ -92,7 +101,7 @@ public:
 	virtual FCapabilities GetCapabilities() const override
 	{
 		FCapabilities Result;
-		Result.bDeterminismDebug = (bool)RegisterDeterminismHelperCallback;
+		Result.bDeterminismDebug = Cooker ? Cooker->IsDeterminismDebug() : false;
 		return Result;
 	}
 
@@ -150,12 +159,14 @@ public:
 	IOSTOREUTILITIES_API virtual void GetOplogAttachments(TArrayView<FName> PackageNames,
 		TArrayView<FUtf8StringView> AttachmentKeys,
 		TUniqueFunction<void(FName PackageName, FUtf8StringView AttachmentKey, FCbObject&& Attachment)>&& Callback) override;
+	IOSTOREUTILITIES_API virtual void GetBaseGameOplogAttachments(TArrayView<FName> PackageNames,
+		TArrayView<FUtf8StringView> AttachmentKeys,
+		TUniqueFunction<void(FName PackageName, FUtf8StringView AttachmentKey, FCbObject&& Attachment)>&& Callback) override;
 	IOSTOREUTILITIES_API virtual ECommitStatus GetCommitStatus(FName PackageName) override;
 
 	IOSTOREUTILITIES_API virtual void RemoveCookedPackages(TArrayView<const FName> PackageNamesToRemove) override;
 	IOSTOREUTILITIES_API virtual void RemoveCookedPackages() override;
-	IOSTOREUTILITIES_API virtual void UpdatePackageModificationStatus(FName PackageName, bool bIncrementallyUnmodified,
-		bool& bInOutShouldIncrementallySkip) override;
+	IOSTOREUTILITIES_API virtual void UpdatePackageModifiedStatus(FUpdatePackageModifiedStatusContext& Context) override;
 	IOSTOREUTILITIES_API bool GetPreviousCookedBytes(const FPackageInfo& Info, FPreviousCookedBytesData& OutData) override;
 	IOSTOREUTILITIES_API void CompleteExportsArchiveForDiff(FPackageInfo& Info, FLargeMemoryWriter& ExportsArchive) override;
 	IOSTOREUTILITIES_API virtual EPackageWriterResult BeginCacheForCookedPlatformData(FBeginCacheForCookedPlatformDataInfo& Info) override;
@@ -251,6 +262,7 @@ private:
 	const ITargetPlatform&				TargetPlatform;
 	const FName							TargetPlatformFName;
 	FString								ProjectId;
+	FString								ParentProjectId;
 	FString								OplogId;
 	FString								OutputPath;
 	FString								MetadataDirectoryPath;
@@ -266,8 +278,7 @@ private:
 	TUniquePtr<FZenFileSystemManifest>	ZenFileSystemManifest;
 	TMap<FName, TArray<FString>>		PackageAdditionalFiles;
 
-	FBeginCacheCallback					BeginCacheCallback;
-	FRegisterDeterminismHelperCallback RegisterDeterminismHelperCallback;
+	UE::PackageWriter::Private::ICookerInterface* Cooker = nullptr;
 
 	FEntryCreatedEvent					EntryCreatedEvent;
 	FCriticalSection					CommitEventCriticalSection;

@@ -75,6 +75,10 @@ public:
 	UPROPERTY(meta = (PCG_Overridable))
 	FTransform ActorPivot;
 
+	/** Comma-separated list of tags to add to the newly created target actor. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Settings, meta = (PCG_Overridable))
+	FString CommaSeparatedActorTags;
+
 	/** Override the default property values on the created target actor. Applied before post-process functions. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Settings)
 	TArray<FPCGObjectPropertyOverrideDescription> PropertyOverrideDescriptions;
@@ -99,7 +103,7 @@ public:
 
 protected:
 	UPROPERTY(BlueprintReadOnly, EditAnywhere, Category = Settings, meta = (OnlyPlaceable, DisallowCreateNew))
-	TSubclassOf<AActor> TemplateActorClass = nullptr;
+	TSubclassOf<AActor> TemplateActorClass;
 
 	// TODO: make this InlineEditConditionToggle, not done because property changed event does not propagate correctly so we can't track accurately the need to create the target actor
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Settings)

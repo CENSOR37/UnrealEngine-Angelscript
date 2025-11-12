@@ -6,10 +6,12 @@
 #if WITH_EDITOR
 
 
-FLandscapeComponentDataInterfaceBase::FLandscapeComponentDataInterfaceBase(ULandscapeComponent* InComponent, int32 InMipLevel, bool InWorkOnEditingLayer): 
-	MipLevel(InMipLevel)
+FLandscapeComponentDataInterfaceBase::FLandscapeComponentDataInterfaceBase(ULandscapeComponent* InComponent, int32 InMipLevel, bool bInWorkOnEditingLayer)
+	: MipLevel(InMipLevel)
 {
-	UTexture2D* HeightMapTexture = InComponent->GetHeightmap(InWorkOnEditingLayer);
+	check(IsInParallelGameThread() || IsInGameThread());
+
+	UTexture2D* HeightMapTexture = InComponent->GetHeightmap(bInWorkOnEditingLayer);
 	HeightmapStride = HeightMapTexture->Source.GetSizeX() >> InMipLevel;
 	HeightmapComponentOffsetX = FMath::RoundToInt((HeightMapTexture->Source.GetSizeX() >> InMipLevel) * InComponent->HeightmapScaleBias.Z);
 	HeightmapComponentOffsetY = FMath::RoundToInt((HeightMapTexture->Source.GetSizeY() >> InMipLevel) * InComponent->HeightmapScaleBias.W);
@@ -21,39 +23,35 @@ FLandscapeComponentDataInterfaceBase::FLandscapeComponentDataInterfaceBase(ULand
 	ComponentNumSubsections = InComponent->NumSubsections;
 }
 
-LANDSCAPE_API FLandscapeComponentDataInterface::FLandscapeComponentDataInterface(ULandscapeComponent* InComponent, int32 InMipLevel, bool InWorkOnEditingLayer) :
-	FLandscapeComponentDataInterfaceBase(InComponent, InMipLevel, InWorkOnEditingLayer),
-	Component(InComponent),
-	bWorkOnEditingLayer(InWorkOnEditingLayer),
-	HeightMipData(NULL),
-	XYOffsetMipData(NULL)
+FLandscapeComponentDataInterface::FLandscapeComponentDataInterface(ULandscapeComponent* InComponent, int32 InMipLevel, bool bInWorkOnEditingLayer)
+	: FLandscapeComponentDataInterfaceBase(InComponent, InMipLevel, bInWorkOnEditingLayer)
+	, Component(InComponent)
+	, bWorkOnEditingLayer(bInWorkOnEditingLayer)
+	, HeightMipData(nullptr)
 {
-	UTexture2D* HeightMapTexture = Component->GetHeightmap(bWorkOnEditingLayer);
+	check(IsInParallelGameThread() || IsInGameThread());
+
+	UTexture2D* HeightMapTexture = InComponent->GetHeightmap(bWorkOnEditingLayer);
 	if (MipLevel < HeightMapTexture->Source.GetNumMips())
 	{
 		HeightMipData = (FColor*)DataInterface.LockMip(HeightMapTexture, MipLevel);
-		if (Component->XYOffsetmapTexture)
-		{
-			XYOffsetMipData = (FColor*)DataInterface.LockMip(Component->XYOffsetmapTexture, MipLevel);
-		}
 	}
 }
 
-LANDSCAPE_API FLandscapeComponentDataInterface::~FLandscapeComponentDataInterface()
+FLandscapeComponentDataInterface::~FLandscapeComponentDataInterface()
 {
+	check(IsInParallelGameThread() || IsInGameThread());
+
 	if (HeightMipData)
 	{
 		UTexture2D* HeightMapTexture = Component->GetHeightmap(bWorkOnEditingLayer);
 		DataInterface.UnlockMip(HeightMapTexture, MipLevel);
-		if (Component->XYOffsetmapTexture)
-		{
-			DataInterface.UnlockMip(Component->XYOffsetmapTexture, MipLevel);
-		}
 	}
 }
 
-LANDSCAPE_API void FLandscapeComponentDataInterface::GetHeightmapTextureData(TArray<FColor>& OutData, bool bOkToFail)
+void FLandscapeComponentDataInterface::GetHeightmapTextureData(TArray<FColor>& OutData, bool bOkToFail)
 {
+	check(IsInParallelGameThread() || IsInGameThread());
 	if (bOkToFail && !HeightMipData)
 	{
 		OutData.Empty();
@@ -79,8 +77,9 @@ LANDSCAPE_API void FLandscapeComponentDataInterface::GetHeightmapTextureData(TAr
 	}
 }
 
-LANDSCAPE_API bool FLandscapeComponentDataInterface::GetWeightmapTextureData(ULandscapeLayerInfoObject* InLayerInfo, TArray<uint8>& OutData, bool bInUseEditingWeightmap, bool bInRemoveSubsectionDuplicates)
+bool FLandscapeComponentDataInterface::GetWeightmapTextureData(ULandscapeLayerInfoObject* InLayerInfo, TArray<uint8>& OutData, bool bInUseEditingWeightmap, bool bInRemoveSubsectionDuplicates)
 {
+	check(IsInParallelGameThread() || IsInGameThread());
 	int32 LayerIdx = INDEX_NONE;
 	const TArray<FWeightmapLayerAllocationInfo>& ComponentWeightmapLayerAllocations = Component->GetWeightmapLayerAllocations(bInUseEditingWeightmap);
 	const TArray<UTexture2D*>& ComponentWeightmapTextures = Component->GetWeightmapTextures(bInUseEditingWeightmap);
@@ -132,37 +131,24 @@ LANDSCAPE_API bool FLandscapeComponentDataInterface::GetWeightmapTextureData(ULa
 	return true;
 }
 
-LANDSCAPE_API FColor* FLandscapeComponentDataInterface::GetXYOffsetData(int32 LocalX, int32 LocalY) const
+// Deprecated
+FColor* FLandscapeComponentDataInterface::GetXYOffsetData(int32 LocalX, int32 LocalY) const
 {
-#if LANDSCAPE_VALIDATE_DATA_ACCESS
-	check(Component);
-	check(LocalX >= 0 && LocalY >= 0 && LocalX < ComponentSizeQuads + 1 && LocalY < ComponentSizeQuads + 1);
-#endif
-
-	const int32 WeightmapSize = ((Component->SubsectionSizeQuads + 1) * Component->NumSubsections) >> MipLevel;
-	int32 SubNumX;
-	int32 SubNumY;
-	int32 SubX;
-	int32 SubY;
-	ComponentXYToSubsectionXY(LocalX, LocalY, SubNumX, SubNumY, SubX, SubY);
-
-	return &XYOffsetMipData[SubX + SubNumX*SubsectionSizeVerts + (SubY + SubNumY*SubsectionSizeVerts)*WeightmapSize];
+	return nullptr;
 }
 
-LANDSCAPE_API FVector FLandscapeComponentDataInterface::GetLocalVertex(int32 LocalX, int32 LocalY) const
+FVector FLandscapeComponentDataInterface::GetLocalVertex(int32 LocalX, int32 LocalY) const
 {
 	const float ScaleFactor = (float)ComponentSizeQuads / (float)(ComponentSizeVerts - 1);
-	float XOffset, YOffset;
-	GetXYOffset(LocalX, LocalY, XOffset, YOffset);
-	return FVector(LocalX * ScaleFactor + XOffset, LocalY * ScaleFactor + YOffset, LandscapeDataAccess::GetLocalHeight(GetHeight(LocalX, LocalY)));
+	return FVector(LocalX * ScaleFactor, LocalY * ScaleFactor, LandscapeDataAccess::GetLocalHeight(GetHeight(LocalX, LocalY)));
 }
 
-LANDSCAPE_API FVector FLandscapeComponentDataInterface::GetWorldVertex(int32 LocalX, int32 LocalY) const
+FVector FLandscapeComponentDataInterface::GetWorldVertex(int32 LocalX, int32 LocalY) const
 {
 	return Component->GetComponentTransform().TransformPosition(GetLocalVertex(LocalX, LocalY));
 }
 
-LANDSCAPE_API void FLandscapeComponentDataInterface::GetWorldTangentVectors(int32 LocalX, int32 LocalY, FVector& WorldTangentX, FVector& WorldTangentY, FVector& WorldTangentZ) const
+void FLandscapeComponentDataInterface::GetWorldTangentVectors(int32 LocalX, int32 LocalY, FVector& WorldTangentX, FVector& WorldTangentY, FVector& WorldTangentZ) const
 {
 	FColor* Data = GetHeightData(LocalX, LocalY);
 	WorldTangentZ = LandscapeDataAccess::UnpackNormal(*Data);
@@ -174,7 +160,7 @@ LANDSCAPE_API void FLandscapeComponentDataInterface::GetWorldTangentVectors(int3
 	WorldTangentZ = Component->GetComponentTransform().TransformVectorNoScale(WorldTangentZ);
 }
 
-LANDSCAPE_API void FLandscapeComponentDataInterface::GetWorldPositionTangents(int32 LocalX, int32 LocalY, FVector& WorldPos, FVector& WorldTangentX, FVector& WorldTangentY, FVector& WorldTangentZ) const
+void FLandscapeComponentDataInterface::GetWorldPositionTangents(int32 LocalX, int32 LocalY, FVector& WorldPos, FVector& WorldTangentX, FVector& WorldTangentY, FVector& WorldTangentZ) const
 {
 	FColor* Data = GetHeightData(LocalX, LocalY);
 	WorldTangentZ = LandscapeDataAccess::UnpackNormal(*Data);
@@ -184,9 +170,7 @@ LANDSCAPE_API void FLandscapeComponentDataInterface::GetWorldPositionTangents(in
 	float Height = LandscapeDataAccess::UnpackHeight(*Data);
 
 	const float ScaleFactor = (float)ComponentSizeQuads / (float)(ComponentSizeVerts - 1);
-	float XOffset, YOffset;
-	GetXYOffset(LocalX, LocalY, XOffset, YOffset);
-	WorldPos = Component->GetComponentTransform().TransformPosition(FVector(LocalX * ScaleFactor + XOffset, LocalY * ScaleFactor + YOffset, Height));
+	WorldPos = Component->GetComponentTransform().TransformPosition(FVector(LocalX * ScaleFactor, LocalY * ScaleFactor, Height));
 	WorldTangentX = Component->GetComponentTransform().TransformVectorNoScale(WorldTangentX);
 	WorldTangentY = Component->GetComponentTransform().TransformVectorNoScale(WorldTangentY);
 	WorldTangentZ = Component->GetComponentTransform().TransformVectorNoScale(WorldTangentZ);
@@ -194,11 +178,13 @@ LANDSCAPE_API void FLandscapeComponentDataInterface::GetWorldPositionTangents(in
 
 int32 FLandscapeComponentDataInterface::GetHeightmapSizeX(int32 MipIndex) const
 {
+	check(IsInParallelGameThread() || IsInGameThread());
 	return Component->GetHeightmap(bWorkOnEditingLayer)->Source.GetSizeX() >> MipIndex;
 }
 
 int32 FLandscapeComponentDataInterface::GetHeightmapSizeY(int32 MipIndex) const
 {
+	check(IsInParallelGameThread() || IsInGameThread());
 	return Component->GetHeightmap(bWorkOnEditingLayer)->Source.GetSizeY() >> MipIndex;
 }
 

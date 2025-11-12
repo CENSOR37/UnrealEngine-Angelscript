@@ -9,7 +9,6 @@
 #include "Templates/SharedPointer.h"
 
 class FName;
-class FMessageLog;
 
 namespace UE {
 namespace Trace {
@@ -90,14 +89,20 @@ public:
 	 */
 	virtual void UpdateDurationSeconds(double Duration) = 0;
 
+	/**
+	 * Getter for the unix timestamp at the start of all analysis.
+	 * This function should be used as an offset for any relative (session) timestamps to calculate
+	 * real UTC timestamps.
+	 */
+	virtual double GetBaseDateTime() const = 0;
+	virtual void SetBaseDateTime(double InBaseDateTime) = 0;
+
 	virtual uint32 GetMetadataCount() const = 0;
 	virtual void EnumerateMetadata(TFunctionRef<void(const FTraceSessionMetadata& Metadata)> Callback) const = 0;
 	virtual void AddMetadata(FName InName, int64 InValue) = 0;
 	virtual void AddMetadata(FName InName, double InValue) = 0;
 	virtual void AddMetadata(FName InName, FString InValue) = 0;
 
-	UE_DEPRECATED(5.3, "No longer used.")
-	virtual FMessageLog* GetLog() const = 0;
 	/** Get the number of pending messages. Can be called without lock */
 	virtual uint32 GetNumPendingMessages() const = 0;
 	/** Moves pending messages to the return array. */

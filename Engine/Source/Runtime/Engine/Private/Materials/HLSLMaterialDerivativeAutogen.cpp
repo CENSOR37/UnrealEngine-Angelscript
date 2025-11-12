@@ -2,6 +2,8 @@
 #include "HLSLMaterialDerivativeAutogen.h"
 #include "HLSLMaterialTranslator.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(HLSLMaterialDerivativeAutogen)
+
 #if WITH_EDITORONLY_DATA
 
 static int32 GDebugGenerateAllFunctionsEnabled = 0;
@@ -122,6 +124,7 @@ EDerivativeType GetDerivType(EMaterialValueType ValueType, bool bAllowNonFloat)
 	case MCT_StaticBool:
 	case MCT_Float:
 	case MCT_Float1:
+	case MCT_UInt1:
 		return EDerivativeType::Float1;
 	case MCT_Float2:
 		return EDerivativeType::Float2;

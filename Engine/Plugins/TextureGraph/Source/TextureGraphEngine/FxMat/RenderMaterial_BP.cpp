@@ -17,7 +17,6 @@
 #include "FxMaterial_DrawMaterial.h"
 #include "Job/Job.h"
 
-
 TSharedPtr<FMaterialInstanceStaticSwitchPermutationMap> FMaterialInstanceStaticSwitchPermutationMap::Create(UMaterialInterface* InMaterial)
 {
 	TSharedPtr<FMaterialInstanceStaticSwitchPermutationMap> MISSPMap;
@@ -104,10 +103,11 @@ bool RenderMaterial_BP::ValidateMaterialCompatible(UMaterialInterface* InMateria
 	return FxMaterial_QuadDrawMaterial::ValidateMaterial(InMaterial);
 }
 
-RenderMaterial_BP::RenderMaterial_BP(FString Name, UMaterialInterface* InMaterial)
+RenderMaterial_BP::RenderMaterial_BP(FString Name, UMaterialInterface* InMaterial, int32 InNumWarmupFrames)
 	: RenderMaterial(!Name.IsEmpty() ? Name : InMaterial->GetName())
 	, Material(InMaterial)
 	, FXMaterialObj(std::make_shared<FxMaterial_QuadDrawMaterial>())
+	, VirtualTextureNumWarmupFrames(InNumWarmupFrames)
 {
 	// Cast to or build a MIC to be used by this RenderMaterial and its duplicates
 	if (Material && Material->IsA< UMaterialInstanceConstant>())
@@ -140,6 +140,7 @@ RenderMaterial_BP::RenderMaterial_BP(FString Name, UMaterialInterface* InMateria
 	HashValue = std::make_shared<CHash>(DataUtil::Hash((uint8*)Material, sizeof(UMaterial*)), true);
 
 	std::static_pointer_cast<FxMaterial_QuadDrawMaterial>(FXMaterialObj)->Material = MaterialInstance.Get();
+	std::static_pointer_cast<FxMaterial_QuadDrawMaterial>(FXMaterialObj)->VirtualTextureNumWarmupFrames = VirtualTextureNumWarmupFrames;
 }
 
 RenderMaterial_BP::~RenderMaterial_BP()
@@ -204,7 +205,7 @@ std::shared_ptr<BlobTransform> RenderMaterial_BP::DuplicateInstance(FString InNa
 	if (InName.IsEmpty())
 		InName = Name;
 
-	RenderMaterial_BPPtr MaterialBP = std::make_shared<RenderMaterial_BP>(InName, MaterialInstance.Get()); //Reuse the same material instance for every invocations
+	RenderMaterial_BPPtr MaterialBP = std::make_shared<RenderMaterial_BP>(InName, MaterialInstance.Get(), GetVirtualTextureNumWarmupFrames()); //Reuse the same material instance for every invocations
 
 	MaterialBP->MaterialInstanceValidated = MaterialInstanceValidated;
 	std::shared_ptr<BlobTransform> Result = std::static_pointer_cast<RenderMaterial>(MaterialBP);
@@ -278,7 +279,7 @@ void RenderMaterial_BP::BlitTo(FRHICommandListImmediate& RHI, UTextureRenderTarg
 		FTextureRenderTarget2DResource* RTRes = (FTextureRenderTarget2DResource*)RT->GetRenderTargetResource();
 		check(RTRes);
 
-		FTextureRHIRef TextureRHI = RTRes->GetTextureRHI();
+		FTextureRHIRef TextureRHI = RTRes->GetShaderResourceTexture();
 		check(TextureRHI);
 
 		TextureRHI->SetName(FName(*RT->GetName()));

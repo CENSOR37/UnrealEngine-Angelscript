@@ -297,6 +297,7 @@ namespace BuildPatchServices
 		bool AsyncRun();
 		void HandleDownloadComplete(int32 RequestId, const FDownloadRef& Download);
 
+		void ExportPatchDescriptorFiles(const TSet<FString>& InstallTags, FBuildPatchAppManifestPtr OldManifest, FBuildPatchAppManifestPtr NewManifest);
 	private:
 		const FDiffManifestsConfiguration Configuration;
 		FTSTicker& CoreTicker;
@@ -393,6 +394,175 @@ namespace BuildPatchServices
 		return Thread.Get();
 	}
 
+	void FDiffManifests::ExportPatchDescriptorFiles(const TSet<FString>& InstallTags, FBuildPatchAppManifestPtr OldManifest, FBuildPatchAppManifestPtr NewManifest)
+	{
+		UE_LOG(LogDiffManifests, Display, TEXT("Generating PatchDescription Files for %d tags and writing to %s"), InstallTags.Num(), *Configuration.OutputPatchDescriptorPath);
+
+		// We want a separate report for each tag, since tags can't assume files from other tags are installed and it's easy to 
+		// accumulate after if we care.
+		for (const FString& InstallTag : InstallTags)
+		{
+			UE_LOG(LogDiffManifests, Display, TEXT("%s:"), *InstallTag);
+			TSet<FString> CurrentInstallTag;
+			CurrentInstallTag.Add(InstallTag);
+
+			TSet<FString> OldFiles;
+			OldManifest->GetTaggedFileList(CurrentInstallTag, OldFiles);
+
+			TArray<FString> NewFiles;
+			NewManifest->GetTaggedFileList(CurrentInstallTag, NewFiles);
+						
+			// Filter to files that need data sent. We don't use GetOutdatedFiles since we don't want files that get deleted.
+			// We have to use a Set here for GetChunksRequiredForFiles later.
+			TSet<FString> FilesToPatch;
+			for (const FString& NewFile : NewFiles)
+			{
+				const FFileManifest* FileManifest = NewManifest->GetFileManifest(NewFile);
+				if (!OldFiles.Contains(NewFile))
+				{
+					FilesToPatch.Add(NewFile);
+					continue;
+				}
+
+				// File exists in both - check if anything changed
+				FSHAHash NewHash;
+				FSHAHash OldHash;
+				bool bNewHashExists = NewManifest->GetFileHash(NewFile, NewHash);
+				bool bOldHashExists = OldManifest->GetFileHash(NewFile, OldHash);
+
+				if (!bNewHashExists || !bOldHashExists)
+				{
+					UE_LOG(LogDiffManifests, Error, TEXT("Hash missing for file! %s Old: %d New: %d"), *NewFile, bOldHashExists, bNewHashExists);
+					continue;
+				}
+
+				if (NewHash != OldHash)
+				{
+					FilesToPatch.Add(NewFile);
+				}
+			}
+
+			// OK got the list of files that need patching for this tag list - we need to generate the chunks we need.
+			TSet<FGuid> ChunksForNewFiles;
+			NewManifest->GetChunksRequiredForFiles(FilesToPatch, ChunksForNewFiles);
+
+			// Now we need to get the chunks that the old installation can provide *for this tag list*
+			TSet<FGuid> ChunksOnDisk;
+			TSet<FGuid> ChunksForOldFiles;
+			OldManifest->GetChunksRequiredForFiles(OldFiles, ChunksForOldFiles);
+			OldManifest->EnumerateProducibleChunks(CurrentInstallTag, ChunksForOldFiles, ChunksOnDisk);
+
+			TSet<FGuid> ChunksToDownload = ChunksForNewFiles.Difference(ChunksOnDisk);
+			uint64 TotalNewChunkBytes = 0;
+			uint64 TotalNewChunkDownloadBytes = 0;
+
+			for (FGuid& Guid : ChunksToDownload)
+			{
+				const BuildPatchServices::FChunkInfo* ChunkInfo = NewManifest->GetChunkInfo(Guid);
+				TotalNewChunkBytes += ChunkInfo->WindowSize;
+				TotalNewChunkDownloadBytes += ChunkInfo->FileSize;
+			}
+
+			// These numbers are different than the actual patch sizes since we might not be using the entire
+			// chunk, and we might be using parts more than once.
+			UE_LOG(LogDiffManifests, Display, TEXT("    Chunk uncompressed / download sizes: %s, %s"), 
+				*FText::AsNumber(TotalNewChunkBytes).ToString(),
+				*FText::AsNumber(TotalNewChunkDownloadBytes).ToString()
+			);
+
+			// Now we know which chunks have to be downloaded vs are available on disk, we can iterate the
+			// chunk parts and report whether its New or Matched in the format. We try to accumulate runs
+			// rather than send a string of adjacent matches.
+			uint64 TotalBytesWritten = 0;
+			uint64 TotalNewBytes = 0;
+			TSet<FGuid> ReferencedChunks;
+			for (const FString& PatchFile : FilesToPatch)
+			{
+				const FFileManifest* FileManifest = NewManifest->GetFileManifest(PatchFile);
+
+				TArray<TPair<uint64, bool>> MatchedOrNot;
+
+				uint64 FileOffset = 0;
+				for (const FChunkPart& ChunkPart : FileManifest->ChunkParts)
+				{
+					if (ChunksOnDisk.Contains(ChunkPart.Guid))
+					{
+						// Match - add if we don't have any entries, or we're not currently matching (i.e. can't extend)
+						if (!MatchedOrNot.Num() || !MatchedOrNot.Top().Value)
+						{
+							MatchedOrNot.Emplace(FileOffset, true);
+						}
+					}
+					else
+					{
+						ReferencedChunks.Add(ChunkPart.Guid);
+						TotalNewBytes += ChunkPart.Size;
+
+						// Patch - add if we don't have any entries, or we are currently matching (i.e. can't extend)
+						if (!MatchedOrNot.Num() || MatchedOrNot.Top().Value)
+						{
+							MatchedOrNot.Emplace(FileOffset, false);
+						}
+					}
+					FileOffset += ChunkPart.Size;
+				}
+				TotalBytesWritten += FileOffset;
+
+				// Emit the listing for this file.
+				TUtf8StringBuilder<1024> Listing;
+				for (int32 i = 0; i < MatchedOrNot.Num(); i++)
+				{
+					uint64 Offset = MatchedOrNot[i].Key;
+					bool bIsMatch = MatchedOrNot[i].Value;
+
+					uint64 End = FileOffset;
+					if (i < MatchedOrNot.Num() - 1)
+					{
+						End = MatchedOrNot[i+1].Key;
+					}
+
+					if (bIsMatch)
+					{
+						// The final 0 is supposed to be the offset in the source file where the data comes from,
+						// but we don't have that data (and we don't need it for the purposes of this utility, which is
+						// just to evaluate which parts of a file changed).
+						Listing.Appendf(UTF8TEXT("M,%llu,%llu,0\r\n"), Offset, End-Offset);
+					}
+					else
+					{
+						Listing.Appendf(UTF8TEXT("N,%llu,%llu\r\n"), Offset, End-Offset);
+					}
+				}
+
+				FString FileName = (Configuration.OutputPatchDescriptorPath / PatchFile) + ".patch";
+
+				TUniquePtr<FArchive> Ar(IFileManager::Get().CreateFileWriter(*FileName, 0));
+				if (!Ar)
+				{
+					UE_LOG(LogTemp, Warning, TEXT("Unable to open output file: %s"), *FileName);
+				}
+				else
+				{
+					FUtf8StringView OutputView = MakeStringView(Listing);
+					UTF8CHAR UTF8BOM[] = { (UTF8CHAR)0xEF, (UTF8CHAR)0xBB, (UTF8CHAR)0xBF };
+					Ar->Serialize(&UTF8BOM, sizeof(UTF8BOM));
+					Ar->Serialize((void*)OutputView.GetData(), OutputView.Len() * sizeof(UTF8CHAR));
+					Ar->Close();
+				}
+						
+			} // end each file
+
+			// This can be more than the uncompressed download size if chunks are reused, or smaller if we didn't need
+			// an entire chunk.
+			UE_LOG(LogDiffManifests, Display, TEXT("    Tag patches %d files, with %s new uncompressed bytes out of %s total bytes (%.1f %%)."), 
+				FilesToPatch.Num(), 
+				*FText::AsNumber(TotalNewBytes).ToString(),
+				*FText::AsNumber(TotalBytesWritten).ToString(),
+				TotalBytesWritten ? (100.0f * TotalNewBytes / TotalBytesWritten) : 0
+			);
+		}
+	}
+
 	bool FDiffManifests::AsyncRun()
 	{
 		FBuildPatchAppManifestPtr ManifestA = FutureManifestA.Get();
@@ -413,11 +583,17 @@ namespace BuildPatchServices
 			// Check for delta file, replacing ManifestB if we find one
 			FOptimisedDeltaConfiguration OptimisedDeltaConfiguration(ManifestB.ToSharedRef());
 			OptimisedDeltaConfiguration.SourceManifest = ManifestA;
-			OptimisedDeltaConfiguration.DeltaPolicy = EDeltaPolicy::TryFetchContinueWithout;
+			OptimisedDeltaConfiguration.DeltaPolicy = Configuration.bRequireOptimizedDelta ? EDeltaPolicy::Expect : EDeltaPolicy::TryFetchContinueWithout;
 			OptimisedDeltaConfiguration.CloudDirectories = { FPaths::GetPath(Configuration.ManifestBUri) };
 			FOptimisedDeltaDependencies OptimisedDeltaDependencies;
 			OptimisedDeltaDependencies.DownloadService = DownloadService.Get();
 			TUniquePtr<IOptimisedDelta> OptimisedDelta(FOptimisedDeltaFactory::Create(OptimisedDeltaConfiguration, MoveTemp(OptimisedDeltaDependencies)));
+			if (OptimisedDelta->GetResult().HasError())
+			{
+				UE_LOG(LogDiffManifests, Error, TEXT("Optimized delta not found and RequireOptimizedDelta was passed - failing"));
+				bShouldRun = false;
+				return false;
+			}
 			ManifestB = OptimisedDelta->GetResult().GetValue();
 			const int32 MetaDownloadBytes = OptimisedDelta->GetMetaDownloadSize();
 
@@ -431,6 +607,19 @@ namespace BuildPatchServices
 			if (Configuration.TagSetB.Num() > 0)
 			{
 				TagsB = TagsB.Intersect(Configuration.TagSetB);
+			}
+
+			if (Configuration.OutputPatchDescriptorPath.Len())
+			{
+				TSet<FString> SharedTags = TagsA.Intersect(TagsB);
+				ExportPatchDescriptorFiles(SharedTags, ManifestA, ManifestB);
+
+				if (Configuration.bOnlyPatchDescriptors)
+				{
+					// Early out. 
+					bShouldRun = false;
+					return true;
+				}
 			}
 
 			int64 NewChunksCount = 0;
@@ -582,45 +771,49 @@ namespace BuildPatchServices
 			}
 
 			// Hit a destructive and nondestructive simulation for a few different specs.
-			TArray<DiffHelpers::FSimConfig> SimConfigs;
-			// Add some lower spec values, taken from around 25 percentile of stats at the time of writing [July 2019].
-			SimConfigs.AddDefaulted_GetRef().InstallMode = EInstallMode::DestructiveInstall;
-			SimConfigs.AddDefaulted_GetRef().InstallMode = EInstallMode::NonDestructiveInstall;
-			SimConfigs[0].DownloadSpeed  = SimConfigs[1].DownloadSpeed  =   1200000.0; // 1.2 MB/s
-			SimConfigs[0].DiskReadSpeed  = SimConfigs[1].DiskReadSpeed  =  30000000.0; // 30 MB/s
-			SimConfigs[0].DiskWriteSpeed = SimConfigs[1].DiskWriteSpeed =  25000000.0; // 25 MB/s
-			// We didn't have stats for BackupSerialisationSpeed, but it runs much slower than disk speed and so we tune it to be sure destructive is relatively penalizing.
-			SimConfigs[0].BackupSerialisationSpeed = SimConfigs[1].BackupSerialisationSpeed = 10000000.0; // 10 MB/s
-			// Add some lower spec values, taken from around 50 percentile of stats at the time of writing [July 2019].
-			SimConfigs.AddDefaulted_GetRef().InstallMode = EInstallMode::DestructiveInstall;
-			SimConfigs.AddDefaulted_GetRef().InstallMode = EInstallMode::NonDestructiveInstall;
-			SimConfigs[2].DownloadSpeed  = SimConfigs[3].DownloadSpeed  =   3500000.0; // 3.5 MB/s
-			SimConfigs[2].DiskReadSpeed  = SimConfigs[3].DiskReadSpeed  = 145000000.0; // 145 MB/s
-			SimConfigs[2].DiskWriteSpeed = SimConfigs[3].DiskWriteSpeed =  75000000.0; // 75 MB/s
-			// We didn't have stats for BackupSerialisationSpeed, but it runs much slower than disk speed and so we tune it to be sure destructive is relatively penalizing.
-			SimConfigs[2].BackupSerialisationSpeed = SimConfigs[3].BackupSerialisationSpeed = 20000000.0; // 20 MB/s
-			// Add some higher spec values, taken from around 75 percentile of stats at the time of writing [July 2019].
-			SimConfigs.AddDefaulted_GetRef().InstallMode = EInstallMode::DestructiveInstall;
-			SimConfigs.AddDefaulted_GetRef().InstallMode = EInstallMode::NonDestructiveInstall;
-			SimConfigs[4].DownloadSpeed  = SimConfigs[5].DownloadSpeed  =  13000000.0; // 13 MB/s
-			SimConfigs[4].DiskReadSpeed  = SimConfigs[5].DiskReadSpeed  = 295000000.0; // 295 MB/s
-			SimConfigs[4].DiskWriteSpeed = SimConfigs[5].DiskWriteSpeed = 125000000.0; // 125 MB/s
-			// We didn't have stats for BackupSerialisationSpeed, but it runs much slower than disk speed and so we tune it to be sure destructive is relatively penalizing.
-			SimConfigs[4].BackupSerialisationSpeed = SimConfigs[5].BackupSerialisationSpeed = 40000000.0; // 40 MB/s
+			TArray<double> InstallTimeCoefficients;
+			if (Configuration.bEmitInstallTime)
+			{
+				TArray<DiffHelpers::FSimConfig> SimConfigs;
+				// Add some lower spec values, taken from around 25 percentile of stats at the time of writing [July 2019].
+				SimConfigs.AddDefaulted_GetRef().InstallMode = EInstallMode::DestructiveInstall;
+				SimConfigs.AddDefaulted_GetRef().InstallMode = EInstallMode::NonDestructiveInstall;
+				SimConfigs[0].DownloadSpeed  = SimConfigs[1].DownloadSpeed  =   1200000.0; // 1.2 MB/s
+				SimConfigs[0].DiskReadSpeed  = SimConfigs[1].DiskReadSpeed  =  30000000.0; // 30 MB/s
+				SimConfigs[0].DiskWriteSpeed = SimConfigs[1].DiskWriteSpeed =  25000000.0; // 25 MB/s
+				// We didn't have stats for BackupSerialisationSpeed, but it runs much slower than disk speed and so we tune it to be sure destructive is relatively penalizing.
+				SimConfigs[0].BackupSerialisationSpeed = SimConfigs[1].BackupSerialisationSpeed = 10000000.0; // 10 MB/s
+				// Add some lower spec values, taken from around 50 percentile of stats at the time of writing [July 2019].
+				SimConfigs.AddDefaulted_GetRef().InstallMode = EInstallMode::DestructiveInstall;
+				SimConfigs.AddDefaulted_GetRef().InstallMode = EInstallMode::NonDestructiveInstall;
+				SimConfigs[2].DownloadSpeed  = SimConfigs[3].DownloadSpeed  =   3500000.0; // 3.5 MB/s
+				SimConfigs[2].DiskReadSpeed  = SimConfigs[3].DiskReadSpeed  = 145000000.0; // 145 MB/s
+				SimConfigs[2].DiskWriteSpeed = SimConfigs[3].DiskWriteSpeed =  75000000.0; // 75 MB/s
+				// We didn't have stats for BackupSerialisationSpeed, but it runs much slower than disk speed and so we tune it to be sure destructive is relatively penalizing.
+				SimConfigs[2].BackupSerialisationSpeed = SimConfigs[3].BackupSerialisationSpeed = 20000000.0; // 20 MB/s
+				// Add some higher spec values, taken from around 75 percentile of stats at the time of writing [July 2019].
+				SimConfigs.AddDefaulted_GetRef().InstallMode = EInstallMode::DestructiveInstall;
+				SimConfigs.AddDefaulted_GetRef().InstallMode = EInstallMode::NonDestructiveInstall;
+				SimConfigs[4].DownloadSpeed  = SimConfigs[5].DownloadSpeed  =  13000000.0; // 13 MB/s
+				SimConfigs[4].DiskReadSpeed  = SimConfigs[5].DiskReadSpeed  = 295000000.0; // 295 MB/s
+				SimConfigs[4].DiskWriteSpeed = SimConfigs[5].DiskWriteSpeed = 125000000.0; // 125 MB/s
+				// We didn't have stats for BackupSerialisationSpeed, but it runs much slower than disk speed and so we tune it to be sure destructive is relatively penalizing.
+				SimConfigs[4].BackupSerialisationSpeed = SimConfigs[5].BackupSerialisationSpeed = 40000000.0; // 40 MB/s
 
-			// Run the calculations and log.
-			TArray<double> InstallTimeCoefficients = DiffHelpers::CalculateInstallTimeCoefficient(ManifestA.ToSharedRef(), TagsA, ManifestB.ToSharedRef(), TagsB, SimConfigs);
-			checkf(6 == InstallTimeCoefficients.Num() && 6 == SimConfigs.Num(), TEXT("Unexpected result size from CalculateInstallTimeCoefficient."));
-			UE_LOG(LogDiffManifests, Display, TEXT(""));
-			UE_LOG(LogDiffManifests, Display, TEXT("Install time coefficients are not accurate timing representations, but are comparable from patch to patch."));
-			UE_LOG(LogDiffManifests, Display, TEXT("They can be used to spot out of the ordinary time requirements for installing an update."));
-			UE_LOG(LogDiffManifests, Display, TEXT("Install Time Coefficients:"));
-			UE_LOG(LogDiffManifests, Display, TEXT("    Low-Spec  DestructiveInstall:    %s"), *FPlatformTime::PrettyTime(InstallTimeCoefficients[0]));
-			UE_LOG(LogDiffManifests, Display, TEXT("    Low-Spec  NonDestructiveInstall: %s"), *FPlatformTime::PrettyTime(InstallTimeCoefficients[1]));
-			UE_LOG(LogDiffManifests, Display, TEXT("    Mid-Spec  DestructiveInstall:    %s"), *FPlatformTime::PrettyTime(InstallTimeCoefficients[2]));
-			UE_LOG(LogDiffManifests, Display, TEXT("    Mid-Spec  NonDestructiveInstall: %s"), *FPlatformTime::PrettyTime(InstallTimeCoefficients[3]));
-			UE_LOG(LogDiffManifests, Display, TEXT("    High-Spec DestructiveInstall:    %s"), *FPlatformTime::PrettyTime(InstallTimeCoefficients[4]));
-			UE_LOG(LogDiffManifests, Display, TEXT("    High-Spec NonDestructiveInstall: %s"), *FPlatformTime::PrettyTime(InstallTimeCoefficients[5]));
+				// Run the calculations and log.
+				InstallTimeCoefficients = DiffHelpers::CalculateInstallTimeCoefficient(ManifestA.ToSharedRef(), TagsA, ManifestB.ToSharedRef(), TagsB, SimConfigs);
+				checkf(6 == InstallTimeCoefficients.Num() && 6 == SimConfigs.Num(), TEXT("Unexpected result size from CalculateInstallTimeCoefficient."));
+				UE_LOG(LogDiffManifests, Display, TEXT(""));
+				UE_LOG(LogDiffManifests, Display, TEXT("Install time coefficients are not accurate timing representations, but are comparable from patch to patch."));
+				UE_LOG(LogDiffManifests, Display, TEXT("They can be used to spot out of the ordinary time requirements for installing an update."));
+				UE_LOG(LogDiffManifests, Display, TEXT("Install Time Coefficients:"));
+				UE_LOG(LogDiffManifests, Display, TEXT("    Low-Spec  DestructiveInstall:    %s"), *FPlatformTime::PrettyTime(InstallTimeCoefficients[0]));
+				UE_LOG(LogDiffManifests, Display, TEXT("    Low-Spec  NonDestructiveInstall: %s"), *FPlatformTime::PrettyTime(InstallTimeCoefficients[1]));
+				UE_LOG(LogDiffManifests, Display, TEXT("    Mid-Spec  DestructiveInstall:    %s"), *FPlatformTime::PrettyTime(InstallTimeCoefficients[2]));
+				UE_LOG(LogDiffManifests, Display, TEXT("    Mid-Spec  NonDestructiveInstall: %s"), *FPlatformTime::PrettyTime(InstallTimeCoefficients[3]));
+				UE_LOG(LogDiffManifests, Display, TEXT("    High-Spec DestructiveInstall:    %s"), *FPlatformTime::PrettyTime(InstallTimeCoefficients[4]));
+				UE_LOG(LogDiffManifests, Display, TEXT("    High-Spec NonDestructiveInstall: %s"), *FPlatformTime::PrettyTime(InstallTimeCoefficients[5]));
+			}
 
 			// Save the output.
 			if (bSuccess && Configuration.OutputFilePath.IsEmpty() == false)

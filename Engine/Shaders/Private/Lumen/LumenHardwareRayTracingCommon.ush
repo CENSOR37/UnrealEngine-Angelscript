@@ -43,7 +43,6 @@
 #include "../RayTracing/TraceRayInline.ush"
 #endif
 
-#include "LumenReflectionsCombine.ush"
 #include "LumenTracingCommon.ush"
 #include "SurfaceCache/LumenSurfaceCacheSampling.ush"
 
@@ -541,7 +540,7 @@ FLumenMinimalRayResult TraceLumenMinimalRay(
 					);
 					
 					float3 LocalEdges[2];
-					GetNaniteTriangleEdges(PrimitiveData.NaniteRayTracingDataOffset + HitGroupFirstPrimitive + TraceResult.PrimitiveIndex, LocalEdges[0], LocalEdges[1]);
+					GetNaniteTriangleEdges(PrimitiveData.NaniteRayTracingDataOffset + HitGroupFirstPrimitive + TraceResult.PrimitiveIndex, PrimitiveData.NaniteAssemblyTransformOffset, LocalEdges[0], LocalEdges[1]);
 
 					float3 LocalNormal = cross(LocalEdges[1], LocalEdges[0]);
 					WorldNormal = normalize(mul(LocalNormal, (float3x3)TraceResult.WorldToObject3x4));
@@ -702,7 +701,7 @@ float3 CalculateDirectLighting(
 	in FRayDesc Ray,
 	in FRayTracedLightingContext Context,
 	inout FPackedMaterialClosestHitPayload Payload,
-	RandomSequence RandSequence,
+	FRandomSequence RandSequence,
 	float3 RayHitTranslatedWorldPosition,
 	float3 RayHitWorldNormal)
 {
@@ -759,7 +758,7 @@ FLumenHitLightingMaterial GetLumenHitLightingMaterial(FRayTracedLightingContext 
 	float3 DiffuseAndSubsurfaceColor = 0.0f;
 	float3 SpecularColor = 0.0f;
 
-	#if SUBTRATE_GBUFFER_FORMAT==1
+	#if SUBSTRATE_GBUFFER_FORMAT==1
 	{
 		#if SUBSTRATE_MATERIALCONTAINER_IS_VIEWRESOURCE == 0
 		const float3 V = -Ray.Direction;
@@ -812,10 +811,10 @@ FLumenHitLightingMaterial GetLumenHitLightingMaterial(FRayTracedLightingContext 
 			DiffuseAndSubsurfaceColor += Pow2(PackedPayload.GetCustomData().xyz);
 		}
 	}
-	#endif // SUBTRATE_GBUFFER_FORMAT==1
+	#endif // SUBSTRATE_GBUFFER_FORMAT==1
 
 	LumenMaterial.DiffuseColor = ApplyDiffuseColorBoost(DiffuseAndSubsurfaceColor, DiffuseColorBoost);
-#if SUBTRATE_GBUFFER_FORMAT==1
+#if SUBSTRATE_GBUFFER_FORMAT==1
 	LumenMaterial.ApproxFullyRoughSpecularColor = SpecularColor; // Match behavior in LumenCardPixelShader.usf
 
 	LumenMaterial.Ior = PackedPayload.GetRayCone().Width;
@@ -837,7 +836,7 @@ float3 CalculateLightingAtHit(
 	RaytracingAccelerationStructure FarFieldTLAS,
 	FRayDesc Ray,
 	FRayTracedLightingContext Context,
-	RandomSequence RandSequence,
+	FRandomSequence RandSequence,
 	FLumenHitLightingMaterial LumenMaterial,
 	float NextReflectionRayAlpha,
 	inout FPackedMaterialClosestHitPayload Payload)
@@ -931,8 +930,7 @@ FRayTracedLightingResult TraceAndCalculateRayTracedLighting(
 	inout FLumenRayHitBookmark Bookmark
 )
 {
-	RandomSequence RandSequence;
-	RandomSequence_Initialize(RandSequence, Context.LinearCoord, View.StateFrameIndex);
+	FRandomSequence RandSequence = RandomSequenceCreate(Context.LinearCoord, View.StateFrameIndex);
 
 	FRayTracedLightingResult Result = CreateRayTracedLightingResult(Ray);
 	Result.bIsHit = false;
@@ -1066,7 +1064,7 @@ FRayTracedLightingResult TraceAndCalculateRayTracedLighting(
 						// According to opacity
 						// Coverage needs to be factored into the refracted througput with Substrate.
 						NextRefractionPathVertexThroughput = 1.0f - SurfaceCoverage;
-					#if SUBTRATE_GBUFFER_FORMAT==1
+					#if SUBSTRATE_GBUFFER_FORMAT==1
 						NextRefractionPathVertexThroughput += LumenMaterial.RefractedThroughputPreCoverage * SurfaceCoverage;
 					#endif
 					}
@@ -1081,7 +1079,7 @@ FRayTracedLightingResult TraceAndCalculateRayTracedLighting(
 					float3 ReflectedRayOrigin = Ray.Origin + Ray.Direction * Payload.HitT + 0.05f * Payload.GetGeometryNormal();
 				
 					float GGXSamplingBias = 0.1f;
-					float2 E = RandomSequence_GenerateSample2D(RandSequence);
+					float2 E = RandSequence.Get2D();
 					E.y *= 1.0f - GGXSamplingBias;
 
 					float3x3 TangentBasis = GetTangentBasis(Payload.GetWorldNormal());

@@ -24,6 +24,7 @@
 #include "MVVM/ViewModels/PossessableModel.h"
 #include "MVVM/Views/SOutlinerView.h"
 #include "MVVM/Extensions/IDeletableExtension.h"
+#include "MVVM/Extensions/IClockExtension.h"
 #include "MVVM/CurveEditorExtension.h"
 #include "MVVM/CurveEditorIntegrationExtension.h"
 #include "MVVM/ObjectBindingModelStorageExtension.h"
@@ -82,6 +83,7 @@
 #include "SequencerPropertyKeyedStatus.h"
 #include "SequencerSettings.h"
 #include "SequencerLog.h"
+#include "ISequencerObjectSchema.h"
 #include "SequencerEdMode.h"
 #include "MovieSceneBindingProxy.h"
 #include "MovieSceneSequence.h"
@@ -134,7 +136,6 @@
 #include "LevelSequenceActor.h"
 #include "IVREditorModule.h"
 #include "HAL/PlatformApplicationMisc.h"
-#include "SequencerKeyActor.h"
 #include "ISequencerChannelInterface.h"
 #include "IMovieRendererInterface.h"
 #include "MVVM/ViewModels/OutlinerColumns/IOutlinerColumn.h"
@@ -186,6 +187,7 @@
 #include "Bindings/MovieSceneSpawnableBinding.h"
 #include "Bindings/MovieSceneSpawnableActorBinding.h"
 #include "Bindings/MovieSceneReplaceableActorBinding.h"
+#include "Decorations/MovieSceneMuteSoloDecoration.h"
 #include "TrackEditors/TimeWarpTrackEditor.h"
 #include "Variants/MovieSceneTimeWarpGetter.h"
 
@@ -637,6 +639,11 @@ void FSequencer::InitSequencer(const FSequencerInitParams& InitParams
 	UpdateTimeBases();
 	PlayPosition.Reset(ConvertFrameTime(GetPlaybackRange().GetLowerBoundValue(), GetRootTickResolution(), PlayPosition.GetInputRate()));
 
+	if (!GetSelectionRange().IsEmpty() && GetLoopMode() != SLM_LoopSelectionRange)
+	{
+		Settings->SetLoopMode(SLM_LoopSelectionRange);
+	}
+
 	FilterBar = MakeShared<FSequencerFilterBar>(*this);
 
 	// Make internal widgets
@@ -835,6 +842,7 @@ FSequencer::FSequencer()
 	, bUpdatingExternalSelection( false )
 	, bNeedsEvaluate(false)
 	, bNeedsInvalidateCachedData(false)
+	, TimeControllerState(ETimeControllerState::ReadyToPlay)
 {
 	// Exposes the sequencer and curve editor command lists to subscribers from other systems
 	FInputBindingManager::Get().RegisterCommandList(FSequencerCommands::Get().GetContextName(), SequencerCommandBindings);
@@ -1059,6 +1067,12 @@ void FSequencer::Tick(float InDeltaTime)
 	UObject* PlaybackContext = GetPlaybackContext();
 	UWorld* World = PlaybackContext ? PlaybackContext->GetWorld() : nullptr;
 	float Dilation = World ? World->GetWorldSettings()->CinematicTimeDilation : 1.f;
+
+	if (TimeControllerState == ETimeControllerState::PreparingToPlay && TimeController->IsReadyToPlay())
+	{
+		SetPlaybackStatus(EMovieScenePlayerStatus::Playing);
+		TimeControllerState = ETimeControllerState::ReadyToPlay;
+	}
 
 	TimeController->Tick(InDeltaTime, PlaybackSpeed * Dilation);
 
@@ -1832,6 +1846,18 @@ void FSequencer::GetConstructionScriptActors(UMovieScene* MovieScene, FMovieScen
 	{
 		FGuid ThisGuid = MovieScene->GetPossessable(Index).GetGuid();
 
+		FMovieSceneBinding* MovieSceneBinding = MovieScene->FindBinding(ThisGuid);
+		if (MovieSceneBinding)
+		{
+			if (UMovieSceneMuteSoloDecoration* MuteSoloDecoration = MovieSceneBinding->FindDecoration<UMovieSceneMuteSoloDecoration>())
+			{
+				if (MuteSoloDecoration->IsMuted())
+				{
+					continue;
+				}
+			}
+		}
+		
 		for (TWeakObjectPtr<> WeakObject : FindBoundObjects(ThisGuid, SequenceID))
 		{
 			AActor* Actor = Cast<AActor>(WeakObject.Get());
@@ -1846,6 +1872,18 @@ void FSequencer::GetConstructionScriptActors(UMovieScene* MovieScene, FMovieScen
 	for (int32 Index = 0; Index < MovieScene->GetSpawnableCount(); ++Index)
 	{
 		FGuid ThisGuid = MovieScene->GetSpawnable(Index).GetGuid();
+
+		FMovieSceneBinding* MovieSceneBinding = MovieScene->FindBinding(ThisGuid);
+		if (MovieSceneBinding)
+		{
+			if (UMovieSceneMuteSoloDecoration* MuteSoloDecoration = MovieSceneBinding->FindDecoration<UMovieSceneMuteSoloDecoration>())
+			{
+				if (MuteSoloDecoration->IsMuted())
+				{
+					continue;
+				}
+			}
+		}
 
 		for (TWeakObjectPtr<> WeakObject : FindBoundObjects(ThisGuid, SequenceID))
 		{
@@ -2713,7 +2751,7 @@ void FSequencer::NotifyMovieSceneDataChanged( EMovieSceneDataChangeType DataChan
 			UE_LOG(LogSequencer, Error, TEXT("Fatal error, focused movie scene no longer valid and there is no root sequence to default to."));
 		}
 	}
-
+	bool bResetCache = true;
 	if (DataChangeType == EMovieSceneDataChangeType::RefreshTree)
 	{
 		bNeedTreeRefresh = true;
@@ -2736,6 +2774,7 @@ void FSequencer::NotifyMovieSceneDataChanged( EMovieSceneDataChangeType DataChan
 	{
 		// Evaluate now
 		EvaluateInternal(PlayPosition.GetCurrentPositionAsRange());
+		bResetCache = false;
 	}
 	else if (DataChangeType == EMovieSceneDataChangeType::RefreshAllImmediately)
 	{
@@ -2743,6 +2782,7 @@ void FSequencer::NotifyMovieSceneDataChanged( EMovieSceneDataChangeType DataChan
 
 		// Evaluate now
 		EvaluateInternal(PlayPosition.GetCurrentPositionAsRange());
+		//not sure ? bResetCache = false;
 	}
 	else
 	{
@@ -2754,24 +2794,19 @@ void FSequencer::NotifyMovieSceneDataChanged( EMovieSceneDataChangeType DataChan
 		{
 			bNeedTreeRefresh = true;
 		}
-	}
-
-	if (DataChangeType == EMovieSceneDataChangeType::TrackValueChanged || 
-		DataChangeType == EMovieSceneDataChangeType::TrackValueChangedRefreshImmediately || 
-		DataChangeType == EMovieSceneDataChangeType::Unknown ||
-		DataChangeType == EMovieSceneDataChangeType::MovieSceneStructureItemRemoved)
-	{
-		FSequencerEdMode* SequencerEdMode = (FSequencerEdMode*)(GLevelEditorModeTools().GetActiveMode(FSequencerEdMode::EM_SequencerMode));
-		if (SequencerEdMode != nullptr)
+		if (DataChangeType == EMovieSceneDataChangeType::TrackValueChanged)
 		{
-			SequencerEdMode->CleanUpMeshTrails();
+			bResetCache = false;
 		}
 	}
 
 	bGlobalMarkedFramesCached = false;
 	bNeedsEvaluate = true;
 	PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	State.ClearObjectCaches(*this);
+	if(bResetCache == true)
+	{ 
+		State.ClearObjectCaches(*this);
+	}
 	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 	UpdatePlaybackRange();
@@ -2953,7 +2988,10 @@ void FSequencer::SelectInSelectionRange(const TSharedPtr<UE::Sequencer::FViewMod
 	{
 		TArray<FKeyHandle> HandlesScratch;
 
-		for (TSharedPtr<FChannelModel> Channel : Item->GetDescendantsOfType<FChannelModel>())
+		TSet<TSharedPtr<FChannelModel>> Channels;
+		SequencerHelpers::GetAllChannels(Item, Channels);
+
+		for (TSharedPtr<FChannelModel> Channel : Channels)
 		{
 			TSharedPtr<IKeyArea> KeyArea = Channel->GetKeyArea();
 			UMovieSceneSection*  Section = KeyArea->GetOwningSection();
@@ -3311,7 +3349,7 @@ void FSequencer::UpdatePlaybackRange()
 		}
 
 		// When the playback range is determined by the section bounds, don't mark the change in the playback range otherwise the scene will be marked dirty
-		if (!NewBounds.IsDegenerate())
+		if (!NewBounds.IsDegenerate() && !NewBounds.IsEmpty())
 		{
 			// Playback ranges should always have exclusive upper bounds
 			if (NewBounds.GetUpperBound().IsInclusive())
@@ -3618,6 +3656,16 @@ void FSequencer::SnapSequencerTime(FFrameTime& ScrubTime)
 		{
 			// Snap (round) to display rate
 			ScrubTime = FFrameRate::Snap(ScrubTime, TickResolution, DisplayRate);
+		}
+	}
+	
+	if (GetSequencerSettings()->GetIsSnapEnabled())
+	{
+		using namespace UE::Sequencer;
+		TViewModelPtr<IClockExtension> Clock = GetViewModel()->GetRootSequenceModel().ImplicitCast();
+		if (Clock.IsValid() && Clock->SupportsSnapping() && Clock->ShouldSnapFrameTime())
+		{
+			ScrubTime = Clock->SnapFrameTime(ScrubTime);
 		}
 	}
 }
@@ -4254,6 +4302,8 @@ UMovieSceneFolder* FSequencer::CreateFoldersRecursively(const TArray<FName>& Fol
 
 FGuid FSequencer::GetHandleToObject( UObject* Object, bool bCreateHandleIfMissing, const FName& CreatedFolderName )
 {
+	using namespace UE::Sequencer;
+
 	if (Object == nullptr)
 	{
 		return FGuid();
@@ -4270,6 +4320,16 @@ FGuid FSequencer::GetHandleToObject( UObject* Object, bool bCreateHandleIfMissin
 	if (FocusedMovieScene->IsReadOnly())
 	{
 		return FGuid();
+	}
+
+	ISequencerModule& Module = FModuleManager::Get().LoadModuleChecked<ISequencerModule>("Sequencer");
+	if (TSharedPtr<IObjectSchema> Schema = Module.FindObjectSchema(Object))
+	{
+		Object = Schema->GetRedirectedBoundObject(Object);
+		if (!Object)
+		{
+			return FGuid();
+		}
 	}
 
 	// Attempt to resolve the object through the movie scene instance first, 
@@ -4495,6 +4555,10 @@ void FSequencer::SetPlaybackStatus(EMovieScenePlayerStatus::Type InPlaybackStatu
 	}
 	else if (InPlaybackStatus == EMovieScenePlayerStatus::Stopped || InPlaybackStatus == EMovieScenePlayerStatus::Scrubbing || InPlaybackStatus == EMovieScenePlayerStatus::Stepping)
 	{
+		// We may have been waiting for our time controller to tell us it was ready to play,
+		// so TimeControllerState may be ETimeControllerState::PreparingToPlay. Here we reset that back to its
+		// initialized state of true.
+		TimeControllerState = ETimeControllerState::ReadyToPlay;
 		SequencerState = ESS_Paused;
 	}
 	
@@ -4740,8 +4804,8 @@ TSharedRef<SWidget> FSequencer::OnCreateTransportSetPlaybackStart()
 		.IsFocusable(false)
 		[
 			SNew(SImage)
-			.ColorAndOpacity(FLinearColor::Green)
-			.Image(FAppStyle::Get().GetBrush("Sequencer.Transport.SetPlayStart"))
+				.ColorAndOpacity_Lambda([this]() { return Settings->GetPlaybackRangeStartColor(); })
+				.Image(FAppStyle::Get().GetBrush("Sequencer.Transport.SetPlayStart"))
 		];
 }
 
@@ -4791,7 +4855,7 @@ TSharedRef<SWidget> FSequencer::OnCreateTransportSetPlaybackEnd()
 		.IsFocusable(false)
 		[
 			SNew(SImage)
-			.ColorAndOpacity(FLinearColor::Red)
+			.ColorAndOpacity_Lambda([this]() { return Settings->GetPlaybackRangeEndColor(); })
 			.Image(FAppStyle::Get().GetBrush("Sequencer.Transport.SetPlayEnd"))
 		];
 }
@@ -5035,7 +5099,16 @@ FReply FSequencer::OnPlay(bool bTogglePlay)
 		SpeedIndexBeforePlay = CurrentSpeedIndex;
 		PlaybackSpeedBeforePlay = PlaybackSpeed;
 
-		SetPlaybackStatus(EMovieScenePlayerStatus::Playing);
+		TimeController->PrepareToPlay(GetGlobalTime());
+		if (TimeController->IsReadyToPlay())
+		{
+			SetPlaybackStatus(EMovieScenePlayerStatus::Playing);
+			TimeControllerState = ETimeControllerState::ReadyToPlay;
+		}
+		else
+		{
+			TimeControllerState = ETimeControllerState::PreparingToPlay;
+		}
 
 		// Make sure Slate ticks during playback
 		SequencerWidget->RegisterActiveTimerForPlayback();
@@ -5122,14 +5195,24 @@ FReply FSequencer::OnStepBackward(FFrameNumber Increment)
 
 FReply FSequencer::OnJumpToStart()
 {
+	
+	const bool bWasPlaying = Settings->GetStopPlayingWhenJumpingToStartOrEnd() == false && (GetPlaybackStatus() == EMovieScenePlayerStatus::Playing);
+
 	SetPlaybackStatus(EMovieScenePlayerStatus::Stepping);
 	SetLocalTime(UE::MovieScene::DiscreteInclusiveLower(GetTimeBounds()), ESnapTimeMode::STM_None);
+	
+	if (bWasPlaying)
+	{
+		SetPlaybackStatus(EMovieScenePlayerStatus::Playing);
+	}
 	return FReply::Handled();
 }
 
 
 FReply FSequencer::OnJumpToEnd()
 {
+	const bool bWasPlaying = Settings->GetStopPlayingWhenJumpingToStartOrEnd() == false && (GetPlaybackStatus() == EMovieScenePlayerStatus::Playing);
+
 	SetPlaybackStatus(EMovieScenePlayerStatus::Stepping);
 	const bool bInsetDisplayFrame = ScrubStyle == ESequencerScrubberStyle::FrameBlock && Settings->GetForceWholeFrames();
 
@@ -5142,6 +5225,11 @@ FReply FSequencer::OnJumpToEnd()
 	FFrameTime NewTime = UE::MovieScene::DiscreteExclusiveUpper(GetTimeBounds()) - OneFrame;
 
 	SetLocalTime(NewTime, ESnapTimeMode::STM_None);
+
+	if (bWasPlaying)
+	{
+		SetPlaybackStatus(EMovieScenePlayerStatus::Playing);
+	}
 	return FReply::Handled();
 }
 
@@ -5838,6 +5926,8 @@ FString FSequencer::GetFrameTimeText() const
 		? &RootToWarpedLocalTransform
 		: &RootToUnwarpedLocalTransform;
 
+	FFrameTime LocalTime = bWarpedTime ? GlobalPlaybackWarpTransform.TransformTime(GetGlobalTime().Time) : GetGlobalTime().Time;
+
 	if (ScrubPositionParent.IsSet() && ScrubPositionParent.GetValue() != MovieSceneSequenceID::Root)
 	{
 		if (const FMovieSceneSequenceHierarchy* Hierarchy = CompiledDataManager->FindHierarchy(RootTemplateInstance.GetCompiledDataID()))
@@ -5853,9 +5943,9 @@ FString FSequencer::GetFrameTimeText() const
 				}
 			}
 		}
+		LocalTime = RootToParentChainTransform->TransformTime(GetGlobalTime().Time, FTransformTimeParams().IgnoreClamps());
 	}
 
-	FFrameTime LocalTime = RootToParentChainTransform->TransformTime(GetGlobalTime().Time, FTransformTimeParams().IgnoreClamps());
 	return GetNumericTypeInterface()->ToString(LocalTime.GetFrame().Value);
 }
 
@@ -5881,7 +5971,14 @@ TArray<FMovieSceneSequenceID> FSequencer::GetScrubPositionParentChain() const
 
 void FSequencer::OnScrubPositionParentChanged(FMovieSceneSequenceID InScrubPositionParent)
 {
-	ScrubPositionParent = InScrubPositionParent;
+	if (InScrubPositionParent == GetFocusedTemplateID())
+	{
+		ScrubPositionParent.Reset();
+	}
+	else
+	{
+		ScrubPositionParent = InScrubPositionParent;
+	}
 }
 
 void FSequencer::StartAutoscroll(float UnitsPerS)
@@ -6481,17 +6578,6 @@ void FSequencer::HandleSelectedOutlinerNodesChanged()
 
 	SynchronizeExternalSelectionWithSequencerSelection();
 
-	FSequencerEdMode* SequencerEdMode = (FSequencerEdMode*)(GLevelEditorModeTools().GetActiveMode(FSequencerEdMode::EM_SequencerMode));
-	if (SequencerEdMode != nullptr)
-	{
-		AActor* NewlySelectedActor = GEditor->GetSelectedActors()->GetTop<AActor>();
-		// If we selected an Actor or a node for an Actor that is a potential autokey candidate, clean up any existing mesh trails
-		if (NewlySelectedActor && !NewlySelectedActor->IsEditorOnly())
-		{
-			SequencerEdMode->CleanUpMeshTrails();
-		}
-	}
-
 	TSet<UMovieSceneTrack*> SelectedTracks;
 	for (TViewModelPtr<ITrackExtension> TrackModel : ViewModel->GetSelection()->Outliner.Filter<ITrackExtension>())
 	{
@@ -6510,7 +6596,7 @@ void FSequencer::HandleSelectedOutlinerNodesChanged()
 		}
 	}
 
-	OnSelectionChangedObjectGuidsDelegate.Broadcast(ViewModel->GetSelection()->GetBoundObjectsGuids());
+	OnSelectionChangedObjectGuidsDelegate.Broadcast(ViewModel->GetSelection()->GetBoundObjectsGuids().Array());
 	OnSelectionChangedTracksDelegate.Broadcast(SelectedTracks.Array());
 	OnSelectionChangedSectionsDelegate.Broadcast(SelectedSections);
 }
@@ -6715,7 +6801,7 @@ void FSequencer::SynchronizeExternalSelectionWithSequencerSelection()
 			: OutlinerItem->FindAncestorOfType<IObjectBindingExtension>(true);
 
 		// If the closest node is an object node, try to get the actor/component nodes from it.
-	if (ObjectBinding)
+		if (ObjectBinding)
 		{
 			for (auto RuntimeObject : FindBoundObjects(ObjectBinding->GetObjectGuid(), ActiveTemplateIDs.Top()) )
 			{
@@ -6890,7 +6976,8 @@ void FSequencer::SynchronizeSequencerSelectionWithExternalSelection()
 		return;
 	}
 
-	if (!Sequence || !Sequence->GetMovieScene())
+	const UMovieScene* MovieScene = Sequence ? Sequence->GetMovieScene() : nullptr;
+	if (!MovieScene)
 	{
 		return;
 	}
@@ -6905,16 +6992,13 @@ void FSequencer::SynchronizeSequencerSelectionWithExternalSelection()
 	USelection* ActorSelection = GEditor->GetSelectedActors();
 	
 	// Get the selected sequencer keys for viewport interaction
-	TArray<ASequencerKeyActor*> SelectedSequencerKeyActors;
-	ActorSelection->GetSelectedObjects<ASequencerKeyActor>(SelectedSequencerKeyActors);
-
 	TSharedPtr<FSequencerSelection> Selection = ViewModel->GetSelection();
 
 	FObjectBindingModelStorageExtension* ObjectModelStorage = ViewModel->GetRootModel()->CastDynamic<FObjectBindingModelStorageExtension>();
 	check(ObjectModelStorage);
 
 	TSet<TSharedPtr<FObjectBindingModel>> NodesToSelect;
-	for (const FMovieSceneBinding& Binding : Sequence->GetMovieScene()->GetBindings())
+	for (const FMovieSceneBinding& Binding : MovieScene->GetBindings())
 	{
 		TSharedPtr<FObjectBindingModel> ObjectModel = ObjectModelStorage->FindModelForObjectBinding(Binding.GetObjectGuid());
 		if (!ObjectModel)
@@ -6928,20 +7012,6 @@ void FSequencer::SynchronizeSequencerSelectionWithExternalSelection()
 			if (RuntimeObject == nullptr)
 			{
 				continue;
-			}
-
-			for (ASequencerKeyActor* KeyActor : SelectedSequencerKeyActors)
-			{
-				if (KeyActor->IsEditorOnly())
-				{
-					AActor* TrailActor = KeyActor->GetAssociatedActor();
-					if (TrailActor != nullptr && RuntimeObject == TrailActor)
-					{
-						NodesToSelect.Add(ObjectModel);
-						bAllAlreadySelected = false;
-						break;
-					}
-				}
 			}
 
 			AActor* Actor = Cast<AActor>(RuntimeObject);
@@ -7091,60 +7161,6 @@ bool FSequencer::IsTrackVisible(const UMovieSceneTrack* InTrack)
 	return true;
 }
 
-void FSequencer::OnNodePathChanged(const FString& OldPath, const FString& NewPath)
-{
-	if (!OldPath.Equals(NewPath))
-	{
-		UMovieScene* MovieScene = GetFocusedMovieSceneSequence()->GetMovieScene();
-
-		MovieScene->GetNodeGroups().UpdateNodePath(OldPath, NewPath);
-
-		// If the node is in the solo list, replace it with it's new path
-		if (MovieScene->GetSoloNodes().Remove(OldPath))
-		{
-			MovieScene->GetSoloNodes().Add(NewPath);
-		}
-
-		// If the node is in the mute list, replace it with it's new path
-		if (MovieScene->GetMuteNodes().Remove(OldPath))
-		{
-			MovieScene->GetMuteNodes().Add(NewPath);
-		}
-
-		// Find any solo/muted nodes with a path that is a child of the renamed node, and rename their paths as well
-		FString PathPrefix = OldPath + '.';
-
-		auto RenamePathsInArray = [this, &NewPath, &PathPrefix](TArray<FString>& InArray)
-		{
-			TArray<FString> PathsToRename;
-			for (const FString& NodePath : InArray)
-			{
-				if (NodePath.StartsWith(PathPrefix) && NodePath != NewPath)
-				{
-					PathsToRename.Add(NodePath);
-				}
-			}
-
-			for (const FString& NodePath : PathsToRename)
-			{
-				FString NewNodePath = NodePath;
-				if (NewNodePath.RemoveFromStart(PathPrefix))
-				{
-					NewNodePath = NewPath + '.' + NewNodePath;
-					if (NodeTree->GetNodeAtPath(NewNodePath))
-					{
-						InArray.Remove(NodePath);
-						InArray.Add(NewNodePath);
-					}
-				}
-			}
-		};
-
-		RenamePathsInArray(MovieScene->GetSoloNodes());
-		RenamePathsInArray(MovieScene->GetMuteNodes());
-	}
-}
-
 void FSequencer::OnSelectedNodesOnlyChanged()
 {
 	RefreshTree();
@@ -7292,7 +7308,7 @@ void FSequencer::GetSelectedFolders(TArray<UMovieSceneFolder*>& OutSelectedFolde
 
 void FSequencer::GetSelectedObjects(TArray<FGuid>& Objects)
 {
-	Objects = GetSelection().GetBoundObjectsGuids();
+	Objects = GetSelection().GetBoundObjectsGuids().Array();
 }
 
 void FSequencer::GetSelectedKeyAreas(TArray<const IKeyArea*>& OutSelectedKeyAreas, bool bIncludeSelectedKeys)
@@ -7583,6 +7599,19 @@ void FSequencer::SelectObject(FGuid ObjectBinding)
 	if (TSharedPtr<FObjectBindingModel> Model = ObjectStorage->FindModelForObjectBinding(ObjectBinding))
 	{
 		ViewModel->GetSelection()->Outliner.Select(Model);
+	}
+}
+
+void FSequencer::DeselectObject(FGuid ObjectBinding)
+{
+	using namespace UE::Sequencer;
+
+	FObjectBindingModelStorageExtension* ObjectStorage = ViewModel->GetRootModel()->CastDynamic<FObjectBindingModelStorageExtension>();
+	check(ObjectStorage);
+
+	if (TSharedPtr<FObjectBindingModel> Model = ObjectStorage->FindModelForObjectBinding(ObjectBinding))
+	{
+		ViewModel->GetSelection()->Outliner.Deselect(Model);
 	}
 }
 
@@ -8386,7 +8415,7 @@ void FSequencer::CopySelectedTracks(TArray<TSharedPtr<FViewModel>>& TrackNodes, 
 	{
 		bool bIsParentSelected = false;
 		TSharedPtr<FViewModel> ParentNode = TrackNode->GetParent();
-		while (ParentNode.IsValid() && !ParentNode->IsA<FFolderModel>())
+		while (ParentNode.IsValid())
 		{
 			if (ViewModel->GetSelection()->Outliner.IsSelected(CastViewModel<IOutlinerExtension>(ParentNode)))
 			{
@@ -9375,13 +9404,14 @@ void FixSortingOrders(UMovieSceneTrack* InTrack, const TArray<UMovieSceneTrack*>
 	}
 }
 
-void FixSortingOrders(FMovieSceneBinding* InBinding, UMovieScene* MovieScene)
+void FixSortingOrders(FMovieSceneBinding* InBinding, const UMovieScene* MovieScene)
 {
 	// Fix the sorting orders if InBinding is going to conflict with any of the existing bindings (ie. same class and same name)
 	TOptional<int32> MaxSortingOrder;
+	FText InBindingName = MovieScene->GetObjectDisplayName(InBinding->GetObjectGuid());
 	for (const FMovieSceneBinding& Binding : MovieScene->GetBindings())
 	{
-		if (&Binding != InBinding && Binding.GetName() == InBinding->GetName())
+		if (&Binding != InBinding && MovieScene->GetObjectDisplayName(Binding.GetObjectGuid()).EqualTo(InBindingName))
 		{
 			if (MaxSortingOrder.IsSet())
 			{
@@ -10273,6 +10303,8 @@ void FSequencer::ToggleMarkAtPlayPosition()
 
 		FocusedMovieScene->Modify();
 		FocusedMovieScene->DeleteMarkedFrame(MarkedFrameIndex);
+
+		NotifyMovieSceneDataChanged(EMovieSceneDataChangeType::MovieSceneStructureItemsChanged);
 	}
 	else
 	{
@@ -10280,6 +10312,8 @@ void FSequencer::ToggleMarkAtPlayPosition()
 
 		FocusedMovieScene->Modify();
 		FocusedMovieScene->AddMarkedFrame(FMovieSceneMarkedFrame(TickFrameNumber));
+
+		NotifyMovieSceneDataChanged(EMovieSceneDataChangeType::MovieSceneStructureItemsChanged);
 	}
 
 	ViewModel->GetSelection()->MarkedFrames.Empty();
@@ -10333,6 +10367,8 @@ void FSequencer::AddMarkedFrame(FFrameNumber FrameNumber)
 
 	FocusedMovieScene->Modify();
 	FocusedMovieScene->AddMarkedFrame(FMovieSceneMarkedFrame(FrameNumber));
+
+	NotifyMovieSceneDataChanged(EMovieSceneDataChangeType::MovieSceneStructureItemsChanged);
 }
 
 void FSequencer::DeleteMarkedFrame(int32 InMarkIndex)
@@ -10363,6 +10399,8 @@ void FSequencer::DeleteMarkedFrame(int32 InMarkIndex)
 		FocusedMovieScene->DeleteMarkedFrame(InMarkIndex);
 
 		ViewModel->GetSelection()->MarkedFrames.Empty();
+
+		NotifyMovieSceneDataChanged(EMovieSceneDataChangeType::MovieSceneStructureItemsChanged);
 	}
 }
 
@@ -10392,6 +10430,8 @@ void FSequencer::DeleteAllMarkedFrames()
 	FocusedMovieScene->DeleteMarkedFrames();
 
 	ViewModel->GetSelection()->MarkedFrames.Empty();
+
+	NotifyMovieSceneDataChanged(EMovieSceneDataChangeType::MovieSceneStructureItemsChanged);
 }
 
 void FSequencer::StepToNextMark()
@@ -10584,6 +10624,7 @@ void FSequencer::CopySelection()
 
 		FString ObjectsExportedText;
 		FString TracksExportedText;
+		FString TracksInFoldersExportedText;
 		FString FoldersExportedText;
 
 		if (ObjectsToCopy.Num())
@@ -10598,13 +10639,14 @@ void FSequencer::CopySelection()
 
 		if (FoldersToCopy.Num())
 		{
-			CopySelectedFolders(FoldersToCopy, FoldersExportedText, ObjectsExportedText, TracksExportedText);
+			CopySelectedFolders(FoldersToCopy, FoldersExportedText, ObjectsExportedText, TracksInFoldersExportedText);
 		}
 
 		FString ExportedText;
 		ExportedText += ObjectsExportedText;
 		ExportedText += TracksExportedText;
 		ExportedText += FoldersExportedText;
+		ExportedText += TracksInFoldersExportedText;
 
 		FPlatformApplicationMisc::ClipboardCopy(*ExportedText);
 	}
@@ -10999,7 +11041,7 @@ void FSequencer::TrimOrExtendSection(bool bTrimOrExtendLeft)
 		{
 			MovieSceneToolHelpers::TrimOrExtendSection(Track, TOptional<int32>(), GetLocalTime(), bTrimOrExtendLeft, Settings->GetDeleteKeysWhenTrimming());
 		}
-		for (const FMovieSceneBinding& Binding : MovieScene->GetBindings())
+		for (const FMovieSceneBinding& Binding : ((const UMovieScene*)MovieScene)->GetBindings())
 		{
 			for (UMovieSceneTrack* Track : Binding.GetTracks())
 			{
@@ -11425,12 +11467,6 @@ void FSequencer::BindCommands()
 		FIsActionChecked::CreateLambda( [this]{ return Settings->GetSnapSectionTimesToElements(); } ) );
 
 	SequencerCommandBindings->MapAction(
-		Commands.ToggleSnapKeysAndSectionsToPlayRange,
-		FExecuteAction::CreateLambda([this] { Settings->SetSnapKeysAndSectionsToPlayRange(!Settings->GetSnapKeysAndSectionsToPlayRange()); }),
-		FCanExecuteAction::CreateLambda([] { return true; }),
-		FIsActionChecked::CreateLambda([this] { return Settings->GetSnapKeysAndSectionsToPlayRange(); }));
-
-	SequencerCommandBindings->MapAction(
 		Commands.ToggleSnapPlayTimeToKeys,
 		FExecuteAction::CreateLambda( [this]{ Settings->SetSnapPlayTimeToKeys( !Settings->GetSnapPlayTimeToKeys() ); } ),
 		FCanExecuteAction::CreateLambda( []{ return true; } ),
@@ -11630,6 +11666,12 @@ void FSequencer::BindCommands()
 		FIsActionChecked::CreateLambda( [this]{ return this->UsesDynamicWeighting(); } ) );
 
 	SequencerCommandBindings->MapAction(
+		Commands.ToggleLoopCuts,
+		FExecuteAction::CreateLambda( [this]{ this->ToggleLoopCuts(); } ),
+		FCanExecuteAction::CreateLambda( []{ return true; } ),
+		FIsActionChecked::CreateLambda( [this]{ return this->UsesLoopCuts(); } ) );
+
+	SequencerCommandBindings->MapAction(
 		Commands.ToggleKeepCursorInPlaybackRangeWhileScrubbing,
 		FExecuteAction::CreateLambda([this] { Settings->SetKeepCursorInPlayRangeWhileScrubbing(!Settings->ShouldKeepCursorInPlayRangeWhileScrubbing()); }),
 		FCanExecuteAction::CreateLambda([] { return true; }),
@@ -11670,7 +11712,7 @@ void FSequencer::BindCommands()
 		} ),
 		FCanExecuteAction(),
 		FIsActionChecked(),
-		FIsActionButtonVisible::CreateLambda([this] { return ExactCast<ULevelSequence>(GetFocusedMovieSceneSequence()) != nullptr && IVREditorModule::Get().IsVREditorModeActive() == false; }) //@todo VREditor: Creating a camera while in VR mode disrupts the hmd. This is a temporary fix by hiding the button when in VR mode.
+		FIsActionButtonVisible::CreateLambda([this] { return Cast<ULevelSequence>(GetFocusedMovieSceneSequence()) != nullptr; })
 	);
 
 	SequencerCommandBindings->MapAction(
@@ -12027,6 +12069,8 @@ void FSequencer::BindCommands()
 		CurveEditorSharedBindings->MapAction(Commands.StepToNextMark, *SequencerCommandBindings->GetActionForCommand(Commands.StepToNextMark));
 		CurveEditorSharedBindings->MapAction(Commands.StepToPreviousMark, *SequencerCommandBindings->GetActionForCommand(Commands.StepToPreviousMark));
 		CurveEditorSharedBindings->MapAction(Commands.ToggleMarkAtPlayPosition, *SequencerCommandBindings->GetActionForCommand(Commands.ToggleMarkAtPlayPosition));
+		CurveEditorSharedBindings->MapAction(Commands.SetStartPlaybackRange, *SequencerCommandBindings->GetActionForCommand(Commands.SetStartPlaybackRange));
+		CurveEditorSharedBindings->MapAction(Commands.SetEndPlaybackRange, *SequencerCommandBindings->GetActionForCommand(Commands.SetEndPlaybackRange));
 
 		CurveEditorSharedBindings->MapAction(Commands.AddTransformKey, *SequencerCommandBindings->GetActionForCommand(Commands.AddTransformKey));
 		CurveEditorSharedBindings->MapAction(Commands.AddTranslationKey, *SequencerCommandBindings->GetActionForCommand(Commands.AddTranslationKey));
@@ -12462,7 +12506,7 @@ void FSequencer::ToggleDynamicWeighting()
 	EMovieSceneSequenceFlags NewFlags = Sequence->GetFlags();
 	NewFlags ^= EMovieSceneSequenceFlags::DynamicWeighting;
 
-	FScopedTransaction Transaction(EnumHasAnyFlags(NewFlags, EMovieSceneSequenceFlags::DynamicWeighting) ? LOCTEXT("DisableDynamicWeighting", "Disable Dynamic Weighting") : LOCTEXT("EnableDynamicWeighting", "Enable Dynamic Weighting"));
+	FScopedTransaction Transaction(EnumHasAnyFlags(NewFlags, EMovieSceneSequenceFlags::DynamicWeighting) ? LOCTEXT("EnableDynamicWeighting", "Enable Dynamic Weighting") : LOCTEXT("DisableDynamicWeighting", "Disable Dynamic Weighting"));
 
 	Sequence->Modify();
 	Sequence->SetSequenceFlags(NewFlags);
@@ -12471,6 +12515,24 @@ void FSequencer::ToggleDynamicWeighting()
 bool FSequencer::UsesDynamicWeighting()
 {
 	return EnumHasAnyFlags(GetFocusedMovieSceneSequence()->GetFlags(), EMovieSceneSequenceFlags::DynamicWeighting);
+}
+
+void FSequencer::ToggleLoopCuts()
+{
+	UMovieSceneSequence* Sequence = GetFocusedMovieSceneSequence();
+
+	EMovieSceneSequenceFlags NewFlags = Sequence->GetFlags();
+	NewFlags ^= EMovieSceneSequenceFlags::LoopCuts;
+
+	FScopedTransaction Transaction(EnumHasAnyFlags(NewFlags, EMovieSceneSequenceFlags::LoopCuts) ? LOCTEXT("EnableLoopCuts", "Enable Loop Cuts") : LOCTEXT("DisableLoopCuts", "Disable Loop Cuts"));
+
+	Sequence->Modify();
+	Sequence->SetSequenceFlags(NewFlags);
+}
+
+bool FSequencer::UsesLoopCuts()
+{
+	return EnumHasAnyFlags(GetFocusedMovieSceneSequence()->GetFlags(), EMovieSceneSequenceFlags::LoopCuts);
 }
 
 UE::Sequencer::FSequencerSelection& FSequencer::GetSelection()

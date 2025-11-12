@@ -17,6 +17,7 @@ using EpicGames.Horde.Agents.Telemetry;
 using EpicGames.Horde.Artifacts;
 using EpicGames.Horde.Commits;
 using EpicGames.Horde.Dashboard;
+using EpicGames.Horde.Devices;
 using EpicGames.Horde.Jobs;
 using EpicGames.Horde.Jobs.Graphs;
 using EpicGames.Horde.Logs;
@@ -60,7 +61,12 @@ namespace EpicGames.Horde
 		/// Name of clients used for anonymous requests.
 		/// </summary>
 		public const string AnonymousHttpClientName = "HordeAnonymousHttpClient";
-
+		
+		/// <summary>
+		/// Name of clients created for storage operations
+		/// </summary>
+		public const string StorageHttpClientName = "HordeStorageHttpClient";
+		
 		/// <summary>
 		/// Name of clients created from the http client factory for handling upload redirects. Should not contain Horde auth headers.
 		/// </summary>
@@ -344,14 +350,26 @@ namespace EpicGames.Horde
 		}
 
 		/// <summary>
-		/// Retrieve information about a specific project
+		/// Retrieve information about a specific secret
 		/// </summary>
 		/// <param name="secretId">Id of the secret to retrieve</param>
 		/// <param name="cancellationToken">Cancellation token for the operation</param>
-		/// <returns>Information about the requested project</returns>
+		/// <returns>Information about the requested secret</returns>
 		public Task<GetSecretResponse> GetSecretAsync(SecretId secretId, CancellationToken cancellationToken = default)
 		{
 			return GetAsync<GetSecretResponse>(_httpClient, $"api/v1/secrets/{secretId}", cancellationToken);
+		}
+
+		/// <summary>
+		/// Retrieve information about a specific secret and property
+		/// </summary>
+		/// <param name="value">A string representation of a secret to retrieve.
+		/// A string that contains the "horde:secret:" prefix followed by secret id and property name e.g. 'horde:secret:my-secret.property' </param>
+		/// <param name="cancellationToken">Cancellation token for the operation</param>
+		/// <returns>Information about the requested secret</returns>
+		public Task<GetSecretPropertyResponse> ResolveSecretAsync(string value, CancellationToken cancellationToken = default)
+		{
+			return GetAsync<GetSecretPropertyResponse>(_httpClient, $"api/v1/secrets/resolve/{value}", cancellationToken);
 		}
 
 		#endregion
@@ -499,6 +517,20 @@ namespace EpicGames.Horde
 		{
 			return GetAsync<GetJobResponse>(_httpClient, $"api/v1/jobs/{id}", cancellationToken);
 		}
+
+		/// <summary>
+		/// Apply metadata tags to jobs and steps
+		/// </summary>
+		/// <param name="id"></param>
+		/// <param name="jobMetaData"></param>
+		/// <param name="stepMetaData"></param>
+		/// <param name="cancellationToken"></param>
+		/// <returns></returns>
+		public Task PutJobMetadataAsync(JobId id, IEnumerable<string>? jobMetaData = null, Dictionary<string, List<string>>? stepMetaData = null, CancellationToken cancellationToken = default)
+		{
+			return PutAsync(_httpClient, $"api/v1/jobs/{id}/metadata", new PutJobMetadataRequest() {JobMetaData = jobMetaData?.ToList(), StepMetaData = stepMetaData}, cancellationToken);
+		}		
+
 		#endregion
 
 		#region Log
@@ -567,6 +599,42 @@ namespace EpicGames.Horde
 			{
 				throw new ArgumentException($"StreamId '{streamId.ToString()} is invalid'");
 			}
+		}
+		#endregion
+
+		#region Devices
+
+		/// <summary>
+		/// Retrieves information about all devices
+		/// </summary>
+		/// <param name="cancellationToken">Cancellation token for the operation</param>
+		/// <returns>Collection of GetDeviceResponse containing information about all devices</returns>
+		public Task<List<GetDeviceResponse>> GetDevicesAsync(CancellationToken cancellationToken = default)
+		{
+			return GetAsync<List<GetDeviceResponse>>(_httpClient, $"/api/v2/devices", cancellationToken);
+		}
+
+		/// <summary>
+		/// Retrieves information about the specified device
+		/// </summary>
+		/// <param name="deviceId">Id of the device to query</param>
+		/// <param name="cancellationToken">Cancellation token for the operation</param>
+		/// <returns>GetDeviceResponse containing information about the device</returns>
+		public Task<GetDeviceResponse> GetDeviceAsync(string deviceId, CancellationToken cancellationToken = default)
+		{
+			return GetAsync<GetDeviceResponse>(_httpClient, $"/api/v2/devices/{deviceId}", cancellationToken);
+		}
+
+		/// <summary>
+		/// Updates an individual device with the requested fields
+		/// </summary>
+		/// <param name="deviceId">Id of the device to update</param>
+		/// <param name="request">Request object containing the fields to update</param>
+		/// <param name="cancellationToken">Cancellation token for the operation</param>
+		/// <returns>The response message from the http request</returns>
+		public Task<HttpResponseMessage> PutDeviceUpdateAsync(string deviceId, UpdateDeviceRequest request, CancellationToken cancellationToken = default)
+		{
+			return PutAsync(_httpClient, $"/api/v2/devices/{deviceId}", request, cancellationToken);
 		}
 		#endregion
 	}

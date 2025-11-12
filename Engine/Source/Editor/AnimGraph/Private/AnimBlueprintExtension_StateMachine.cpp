@@ -16,6 +16,8 @@
 #include "IAnimBlueprintCompilerCreationContext.h"
 #include "IAnimBlueprintCompilationContext.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(AnimBlueprintExtension_StateMachine)
+
 #define LOCTEXT_NAMESPACE "AnimBlueprintExtension_StateMachine"
 
 void UAnimBlueprintExtension_StateMachine::HandleBeginCompilation(IAnimBlueprintCompilerCreationContext& InCreationContext)
@@ -472,7 +474,12 @@ void UAnimBlueprintExtension_StateMachine::AutoWireAnimGetter(class UK2Node_Anim
 		}
 		else if(Pin->PinName == TEXT("StateIndex") || Pin->PinName == TEXT("TransitionIndex"))
 		{
-			Pin->DefaultValue = FString::FromInt(SubNodeIndex);
+			// Don't write an invalid state index which can occur for aliases.
+			// Alias nodes set their default index earlier in UAnimGraphNode_StateMachineBase::OnProcessDuringCompilation
+			if (SubNodeIndex != INDEX_NONE)
+			{
+				Pin->DefaultValue = FString::FromInt(SubNodeIndex);
+			}
 		}
 	}
 }

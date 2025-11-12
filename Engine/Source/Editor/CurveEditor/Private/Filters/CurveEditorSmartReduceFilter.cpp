@@ -26,6 +26,8 @@
 
 
 // cache of times and positions based on the frame rate.
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(CurveEditorSmartReduceFilter)
 struct FCurveCache
 {
 	double Step = 0.1;
@@ -209,7 +211,6 @@ void UCurveEditorSmartReduceFilter::SmartReduce(FCurveModel* Curve, const FSmart
 
 	TArray<double> Velocities;
 	Difference(Cache.Positions, Velocities);
-	Curve->Modify();
 	Curve->RemoveKeys(KeyHandles, 0.0);
 	FKeyAttributes NewDefaultAttribute;
 	NewDefaultAttribute.SetInterpMode(ERichCurveInterpMode::RCIM_Cubic);

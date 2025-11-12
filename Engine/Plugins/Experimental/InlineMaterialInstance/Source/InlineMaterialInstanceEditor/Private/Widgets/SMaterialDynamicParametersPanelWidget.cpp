@@ -317,19 +317,16 @@ void SMaterialDynamicParametersOverviewTreeItem::Construct(const FArguments& InA
 	auto GenerateLeftAndRightWidgets = [&](IDetailTreeNode& InNode)
 	{
 		const FNodeWidgets NodeWidgets = InNode.CreateNodeWidgets();
-		LeftSideWidget = NodeWidgets.NameWidget.ToSharedRef();
-
-		RightSideWidget = SNew(SHorizontalBox)
-				+SHorizontalBox::Slot()
-				.FillWidth(1.f)
-				[
-					NodeWidgets.ValueWidget.ToSharedRef()
-				]
-				+ SHorizontalBox::Slot()
-				.AutoWidth()
-				[
-					GetRowExtensionButtons(InNode.CreatePropertyHandle())
-				];
+		if (NodeWidgets.NameWidget.IsValid() && NodeWidgets.ValueWidget.IsValid())
+		{
+			LeftSideWidget = NodeWidgets.NameWidget.ToSharedRef();
+			RightSideWidget = SNew(SHorizontalBox)
+					+SHorizontalBox::Slot()
+					.FillWidth(1.f)
+					[
+						NodeWidgets.ValueWidget.ToSharedRef()
+					];
+		}
 	};
 
 // GROUP --------------------------------------------------
@@ -689,6 +686,7 @@ void SMaterialDynamicParametersPanelWidget::Refresh()
 				]
 				+ SVerticalBox::Slot()
 				.Padding(0.0f)
+				.MaxHeight(300.f)
 				[
 					SNew(SHorizontalBox)
 					+ SHorizontalBox::Slot()

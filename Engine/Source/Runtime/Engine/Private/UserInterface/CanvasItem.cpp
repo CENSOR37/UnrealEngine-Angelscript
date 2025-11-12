@@ -30,6 +30,7 @@ DECLARE_CYCLE_STAT(TEXT("CanvasTileMaterialItem Time"),STAT_Canvas_TileMaterialI
 DECLARE_CYCLE_STAT(TEXT("CanvasTextItem Time"),STAT_Canvas_TextItemTime,STATGROUP_Canvas);
 DECLARE_CYCLE_STAT(TEXT("CanvasLineItem Time"),STAT_Canvas_LineItemTime,STATGROUP_Canvas);
 DECLARE_CYCLE_STAT(TEXT("CanvasBoxItem Time"),STAT_Canvas_BoxItemTime,STATGROUP_Canvas);
+DECLARE_CYCLE_STAT(TEXT("CanvasDashedBoxItem Time"),STAT_Canvas_DashedBoxItemTime,STATGROUP_Canvas);
 DECLARE_CYCLE_STAT(TEXT("CanvasTriTextureItem Time"),STAT_Canvas_TriTextureItemTime,STATGROUP_Canvas);
 DECLARE_CYCLE_STAT(TEXT("CanvasTriMaterialItem Time"), STAT_Canvas_TriMaterialItemTime, STATGROUP_Canvas);
 DECLARE_CYCLE_STAT(TEXT("CanvasBorderItem Time"),STAT_Canvas_BorderItemTime,STATGROUP_Canvas);
@@ -867,8 +868,10 @@ void FCanvasTextItemBase::Draw( class FCanvas* InCanvas )
 		// EnableShadow will set a default ShadowOffset value
 		EnableShadow( FLinearColor::Black );
 	}
+
+	const bool bWriteAlpha = InCanvas->IsWriteDestinationAlphaSet();
 	BlendMode = GetTextBlendMode( bHasShadow );
-	if (InCanvas->IsUsingInternalTexture())
+	if (InCanvas->IsUsingInternalTexture() || bWriteAlpha)
 	{
 		BlendMode = SE_BLEND_TranslucentAlphaOnlyWriteAlpha;
 	}
@@ -1422,7 +1425,7 @@ ESimpleElementBlendMode FCanvasShapedTextItem::GetTextBlendMode( const bool bHas
 	ESimpleElementBlendMode BlendModeToUse = BlendMode;
 
 	// The runtime font cache uses an alpha-only texture, so we have to force this blend mode so we use the correct shader
-	check(BlendModeToUse == SE_BLEND_Translucent || BlendModeToUse == SE_BLEND_TranslucentAlphaOnly);
+	check(BlendModeToUse == SE_BLEND_Translucent || BlendModeToUse == SE_BLEND_TranslucentAlphaOnly || BlendModeToUse == SE_BLEND_TranslucentAlphaOnlyWriteAlpha);
 	BlendModeToUse = SE_BLEND_TranslucentAlphaOnly;
 
 	return BlendModeToUse;
@@ -1614,6 +1617,77 @@ void FCanvasBoxItem::SetupBox()
 	Corners.AddUnique( FVector( Position.X, Position.Y + Size.Y, 0.0f ) );
 }
 
+void FCanvasDashedBoxItem::Draw(class FCanvas* InCanvas)
+{
+	SCOPE_CYCLE_COUNTER(STAT_Canvas_DashedBoxItemTime);
+
+	if (DashLength <= 0.0f || DashGap <= 0.0f)
+	{
+		return;
+	}
+	
+	FBatchedElements* BatchedElements = InCanvas->GetBatchedElements( FCanvas::ET_Line );
+	FHitProxyId HitProxyId = InCanvas->GetHitProxyId();
+
+	TArray<FVector, TInlineAllocator<4>> Corners;
+	// Top
+	Corners.AddUnique( FVector( Position.X , Position.Y, 0.0f ) );
+	// Right
+	Corners.AddUnique( FVector( Position.X + Size.X , Position.Y, 0.0f ) );
+	// Bottom
+	Corners.AddUnique( FVector( Position.X + Size.X , Position.Y + Size.Y, 0.0f ) );
+	// Left
+	Corners.AddUnique( FVector( Position.X, Position.Y + Size.Y, 0.0f ) );
+	
+	if (Corners.Num() < 2)
+	{
+		return;
+	}
+	
+	FVector CurrentPosition = Corners[0];
+	bool bIsDash = true;
+	float NextDistance = DashLength;
+	
+	// Draw the four dashed edges
+	for (int32 EdgeIndex = 0; EdgeIndex < Corners.Num() ; EdgeIndex++)
+	{
+		int32 NextCornerIndex = ( ( EdgeIndex + 1 ) % Corners.Num() );
+		
+		bool bMoveNext = false;
+		
+		while (!bMoveNext)
+		{
+			FVector ToCornerDelta = Corners[NextCornerIndex] - CurrentPosition;
+			bool bFlipDash = false;
+		
+			FVector NextPosition;
+			if (ToCornerDelta.SquaredLength() < NextDistance * NextDistance)
+			{
+				NextPosition = Corners[NextCornerIndex];
+				NextDistance = NextDistance - ToCornerDelta.Length();
+				bMoveNext = true;
+			}
+			else
+			{
+				NextPosition = CurrentPosition + ToCornerDelta.GetSafeNormal() * NextDistance;
+				bFlipDash = true;
+				NextDistance = bIsDash ? DashGap : DashLength;
+			}
+		
+			if (bIsDash)
+			{
+				BatchedElements->AddLine( CurrentPosition, NextPosition, Color, HitProxyId, DashThickness );
+			}
+		
+			CurrentPosition = NextPosition;
+			
+			if (bFlipDash)
+			{
+				bIsDash = !bIsDash;
+			}
+		}
+	}
+}
 
 void FCanvasTriangleItem::Draw( class FCanvas* InCanvas )
 {

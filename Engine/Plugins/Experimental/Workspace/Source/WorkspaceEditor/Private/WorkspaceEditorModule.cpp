@@ -19,6 +19,7 @@
 #include "Modules/ModuleManager.h"
 #include "Styling/AppStyle.h"
 #include "WorkspaceAssetReferenceItemDetails.h"
+#include "WorkspaceGroupItemDetails.h"
 
 #define LOCTEXT_NAMESPACE "WorkspaceEditorModule"
 
@@ -34,7 +35,7 @@ FWorkspaceDocument::FWorkspaceDocument(const FWorkspaceOutlinerItemExport& InExp
 	const FObjectDocumentArgs* FoundArgs = WorkspaceEditorModule.ObjectDocumentArgs.Find(InObject->GetClass()->GetClassPathName());
 	while(FoundArgs && FoundArgs->OnRedirectWorkspaceContext.IsBound())
 	{
-		InObject = FoundArgs->OnRedirectWorkspaceContext.Execute(InObject);
+		InObject = FoundArgs->OnRedirectWorkspaceContext.Execute(*this);
 		FoundArgs = WorkspaceEditorModule.ObjectDocumentArgs.Find(InObject->GetClass()->GetClassPathName());
 	}
 
@@ -54,7 +55,10 @@ void FWorkspaceEditorModule::StartupModule()
 	FWorkspaceAssetEditorCommands::Register();
 	
 	TSharedPtr<FWorkspaceAssetReferenceOutlinerItemDetails> ReferenceItemDetails = MakeShareable<FWorkspaceAssetReferenceOutlinerItemDetails>(new FWorkspaceAssetReferenceOutlinerItemDetails());
-	RegisterWorkspaceItemDetails(Workspace::FOutlinerItemDetailsId(FWorkspaceOutlinerAssetReferenceItemData::StaticStruct()->GetFName()), StaticCastSharedPtr<UE::Workspace::IWorkspaceOutlinerItemDetails>(ReferenceItemDetails));	
+	RegisterWorkspaceItemDetails(Workspace::FOutlinerItemDetailsId(FWorkspaceOutlinerAssetReferenceItemData::StaticStruct()->GetFName()), StaticCastSharedPtr<UE::Workspace::IWorkspaceOutlinerItemDetails>(ReferenceItemDetails));
+
+	TSharedPtr<FWorkspaceGroupOutlinerItemDetails> GroupItemDetails = MakeShareable<FWorkspaceGroupOutlinerItemDetails>(new FWorkspaceGroupOutlinerItemDetails());
+	RegisterWorkspaceItemDetails(Workspace::FOutlinerItemDetailsId(FWorkspaceOutlinerGroupItemData::StaticStruct()->GetFName()), StaticCastSharedPtr<UE::Workspace::IWorkspaceOutlinerItemDetails>(GroupItemDetails));
 }
 
 void FWorkspaceEditorModule::RegisterObjectDocumentType(const FTopLevelAssetPath& InClassPath, const FObjectDocumentArgs& InParams)
@@ -90,7 +94,7 @@ FObjectDocumentArgs FWorkspaceEditorModule::CreateGraphDocumentArgs(const FGraph
 	Args.OnMakeDocumentWidget = FOnMakeDocumentWidget::CreateLambda([InArgs](const FWorkspaceEditorContext& InContext)
 	{
 		TWeakPtr<FWorkspaceEditor> WeakWorkspaceEditor = StaticCastSharedRef<FWorkspaceEditor>(InContext.WorkspaceEditor);
-		return SNew(SGraphDocument, StaticCastSharedRef<FWorkspaceEditor>(InContext.WorkspaceEditor), InContext.Document)
+		TSharedRef<SWidget> Widget = SNew(SGraphDocument, StaticCastSharedRef<FWorkspaceEditor>(InContext.WorkspaceEditor), InContext.Document)
 			.OnCreateActionMenu_Lambda([OnCreateActionMenu = InArgs.OnCreateActionMenu](const FWorkspaceEditorContext& InContext, UEdGraph* InGraph, const FVector2D& InNodePosition, const TArray<UEdGraphPin*>& InDraggedPins, bool bInAutoExpand, SGraphEditor::FActionMenuClosed InOnMenuClosed)
 			{
 				if(OnCreateActionMenu.IsBound())
@@ -113,7 +117,14 @@ FObjectDocumentArgs FWorkspaceEditorModule::CreateGraphDocumentArgs(const FGraph
 			.OnDuplicateSelectedNodes(InArgs.OnDuplicateSelectedNodes)
 			.OnNavigateHistoryForward_Lambda([WeakWorkspaceEditor](){ if(const TSharedPtr<FWorkspaceEditor> SharedWorkspaceEditor = WeakWorkspaceEditor.Pin()) SharedWorkspaceEditor->NavigateForward(); })
 			.OnNavigateHistoryBack_Lambda([WeakWorkspaceEditor](){ if(const TSharedPtr<FWorkspaceEditor> SharedWorkspaceEditor = WeakWorkspaceEditor.Pin()) SharedWorkspaceEditor->NavigateBack(); })
-			.OnNodeDoubleClicked(InArgs.OnNodeDoubleClicked);
+			.OnNodeDoubleClicked(InArgs.OnNodeDoubleClicked)
+			.OnCanOpenInNewTab(InArgs.OnCanOpenInNewTab)
+			.OnOpenInNewTab(InArgs.OnOpenInNewTab);
+
+		// Let listeners know that the document widget has been created 
+		InArgs.OnGraphDocumentCreated.ExecuteIfBound(InContext, Widget);
+
+		return Widget;
 	});
 	Args.OnGetTabIcon = FOnGetTabIcon::CreateLambda([](const FWorkspaceEditorContext& InContext)
 	{
@@ -121,7 +132,7 @@ FObjectDocumentArgs FWorkspaceEditorModule::CreateGraphDocumentArgs(const FGraph
 	});
 	Args.OnGetTabName = FOnGetTabName::CreateLambda([](const FWorkspaceEditorContext& InContext)
 	{
-		if(UEdGraph* Graph = Cast<UEdGraph>(InContext.Document.Object))
+		if(UEdGraph* Graph = InContext.Document.GetTypedObject<UEdGraph>())
 		{
 			if (const UEdGraphSchema* Schema = Graph->GetSchema())
 			{
@@ -149,7 +160,7 @@ FObjectDocumentArgs FWorkspaceEditorModule::CreateGraphDocumentArgs(const FGraph
 			GraphDocument->GraphEditor->GetViewLocation(ViewLocation, ZoomAmount);
 		}
 	
-		return TInstancedStruct<FGraphDocumentState>::Make(InContext.Document.Object, InContext.Document.Export, FDeprecateSlateVector2D(ViewLocation), ZoomAmount);
+		return TInstancedStruct<FGraphDocumentState>::Make(InContext.Document.GetObject(), InContext.Document.Export, FDeprecateSlateVector2D(ViewLocation), ZoomAmount);
 	});
 	Args.OnSetDocumentState = FOnSetDocumentState::CreateLambda([](const FWorkspaceEditorContext& InContext, TSharedRef<SWidget> InWidget, const TInstancedStruct<FWorkspaceDocumentState>& InDocumentState)
 	{
@@ -235,53 +246,51 @@ bool FWorkspaceEditorModule::GetExportedAssetsForWorkspace(const FAssetData& InW
 
 	IWorkspaceEditor* WorkspaceEditor = nullptr;
 
-	auto HandleNewWorkspace = [InObject, &WorkspaceEditor, WorkSpaceFactoryClass]()
+	auto HandleNewWorkspace = [InObject, &WorkspaceEditor](TObjectPtr<UWorkspace> NewWorkspace)
 	{
-		UWorkspaceFactory* Factory = NewObject<UWorkspaceFactory>(GetTransientPackage(), WorkSpaceFactoryClass.Get());
-		UPackage* Package = CreatePackage(nullptr);
-		FName PackageName = *FPaths::GetBaseFilename(Package->GetName());
-		if (Factory->ConfigureProperties())
-		{
-			UWorkspace* NewWorkspace = CastChecked<UWorkspace>(Factory->FactoryCreateNew(UWorkspace::StaticClass(), Package, PackageName, RF_Public | RF_Standalone, NULL, GWarn));
-			NewWorkspace->AddAsset(InObject, false);
-			NewWorkspace->MarkPackageDirty();
+		NewWorkspace->AddAsset(InObject, false);
+		NewWorkspace->MarkPackageDirty();
 
-			UAssetEditorSubsystem* AssetEditorSubsystem = GEditor->GetEditorSubsystem<UAssetEditorSubsystem>();
-			UWorkspaceAssetEditor* AssetEditor = NewObject<UWorkspaceAssetEditor>(AssetEditorSubsystem, NAME_None, RF_Transient);
-			AssetEditor->SetObjectToEdit(NewWorkspace);
-			AssetEditor->Initialize();
-			
-			WorkspaceEditor = static_cast<IWorkspaceEditor*>(GEditor->GetEditorSubsystem<UAssetEditorSubsystem>()->FindEditorForAsset(NewWorkspace, true));
-		}
+		UAssetEditorSubsystem* AssetEditorSubsystem = GEditor->GetEditorSubsystem<UAssetEditorSubsystem>();
+		UWorkspaceAssetEditor* AssetEditor = NewObject<UWorkspaceAssetEditor>(AssetEditorSubsystem, NAME_None, RF_Transient);
+		AssetEditor->SetObjectToEdit(NewWorkspace);
+		AssetEditor->Initialize();
+		
+		WorkspaceEditor = static_cast<IWorkspaceEditor*>(GEditor->GetEditorSubsystem<UAssetEditorSubsystem>()->FindEditorForAsset(NewWorkspace, true));
 	};
 
-	auto HandleExistingWorkspace = [InObject, &WorkspaceEditor](const FAssetData& InAssetData)
+	auto HandleExistingWorkspace = [InObject, &WorkspaceEditor](TObjectPtr<UWorkspace> ExistingWorkspace)
 	{
-		if(UWorkspace* ExistingWorkspace = Cast<UWorkspace>(InAssetData.GetAsset()))
-		{
-			GEditor->GetEditorSubsystem<UAssetEditorSubsystem>()->OpenEditorForAsset(ExistingWorkspace);
+		GEditor->GetEditorSubsystem<UAssetEditorSubsystem>()->OpenEditorForAsset(ExistingWorkspace);
 
-			WorkspaceEditor = static_cast<IWorkspaceEditor*>(GEditor->GetEditorSubsystem<UAssetEditorSubsystem>()->FindEditorForAsset(ExistingWorkspace, true));
-		}
+		WorkspaceEditor = static_cast<IWorkspaceEditor*>(GEditor->GetEditorSubsystem<UAssetEditorSubsystem>()->FindEditorForAsset(ExistingWorkspace, true));
 	};
 
 	if(InOpenMethod == EOpenWorkspaceMethod::AlwaysOpenNewWorkspace || RelevantWorkspaceAssets.Num() == 0)
 	{
 		// No relevant workspaces, so open a new one and add the asset
-		HandleNewWorkspace();
+		UWorkspaceFactory* Factory = NewObject<UWorkspaceFactory>(GetTransientPackage(), WorkSpaceFactoryClass.Get());
+		UPackage* Package = CreatePackage(nullptr);
+		FName PackageName = *FPaths::GetBaseFilename(Package->GetName());
+		if (Factory->ConfigureProperties())
+		{
+			TObjectPtr<UWorkspace> SelectedWorkspace = CastChecked<UWorkspace>(Factory->FactoryCreateNew(UWorkspace::StaticClass(), Package, PackageName, RF_Public | RF_Standalone, nullptr, GWarn));
+			HandleNewWorkspace(SelectedWorkspace);
+		}
 	}
 	else if(RelevantWorkspaceAssets.Num() == 1)
 	{
 		// One existing workspace, open it
-		HandleExistingWorkspace(RelevantWorkspaceAssets[0]);
+		HandleExistingWorkspace(CastChecked<UWorkspace>(RelevantWorkspaceAssets[0].GetAsset()));
 	}
 	else
 	{
 		// Multiple existing workspaces, present a window to let the user choose one to open with
 		TSharedRef<SWorkspacePicker> WorkspacePicker = SNew(SWorkspacePicker)
 			.WorkspaceAssets(RelevantWorkspaceAssets)
-			.OnAssetSelected_Lambda(HandleExistingWorkspace)
-			.OnNewAsset_Lambda(HandleNewWorkspace);
+			.OnExistingWorkspaceSelected_Lambda(HandleExistingWorkspace)
+			.OnNewWorkspaceCreated_Lambda(HandleNewWorkspace)
+			.WorkspaceFactoryClass(WorkSpaceFactoryClass.Get());
 
 		WorkspacePicker->ShowModal();
 	}
@@ -294,13 +303,22 @@ bool FWorkspaceEditorModule::GetExportedAssetsForWorkspace(const FAssetData& InW
 	return WorkspaceEditor;
 }
 
-const FObjectDocumentArgs* FWorkspaceEditorModule::FindObjectDocumentType(const UObject* InObject) const
+ TSharedPtr<IWorkspacePicker> FWorkspaceEditorModule::CreateWorkspacePicker(const IWorkspacePicker::FConfig& Config) const
+ {
+	TSharedRef<SWorkspacePicker> WorkspacePicker = SNew(SWorkspacePicker)
+		.HintText(Config.HintText)
+		.WorkspaceFactoryClass(Config.WorkspaceFactoryClass);
+
+	return WorkspacePicker;
+ }
+
+const FObjectDocumentArgs* FWorkspaceEditorModule::FindObjectDocumentType(const FWorkspaceDocument& Document) const
 {
-	const FObjectDocumentArgs* FoundArgs = ObjectDocumentArgs.Find(InObject->GetClass()->GetClassPathName());
+	const FObjectDocumentArgs* FoundArgs = ObjectDocumentArgs.Find(Document.GetObject()->GetClass()->GetClassPathName());
 	while(FoundArgs && FoundArgs->OnRedirectWorkspaceContext.IsBound())
 	{
-		InObject = FoundArgs->OnRedirectWorkspaceContext.Execute(const_cast<UObject*>(InObject));
-		FoundArgs = InObject ? ObjectDocumentArgs.Find(InObject->GetClass()->GetClassPathName()) : nullptr;
+		UObject* Object = FoundArgs->OnRedirectWorkspaceContext.Execute(Document);
+		FoundArgs = Object ? ObjectDocumentArgs.Find(Object->GetClass()->GetClassPathName()) : nullptr;
 	}
 
 	return FoundArgs;
@@ -347,6 +365,26 @@ TSharedPtr<IWorkspaceOutlinerItemDetails> FWorkspaceEditorModule::GetOutlinerIte
 	TSharedPtr<IWorkspaceOutlinerItemDetails>* FoundDetails = OutlinerItemDetails.Find(InItemDetailsId);
 	return FoundDetails ? *FoundDetails : nullptr;
 }
+
+void FWorkspaceEditorModule::RegisterViewportControllerFactory(const UClass* InClassPath, const FWorkspaceViewportControllerFactory InControllerFactory)
+{
+	ViewportControllerFactories.Add(InClassPath->GetFName(), InControllerFactory);	
+}
+	
+void FWorkspaceEditorModule::UnregisterViewportControllerFactory(const UClass* InClassPath)
+{
+	ViewportControllerFactories.Remove(InClassPath->GetFName());
+}
+	
+TUniquePtr<IWorkspaceViewportController> FWorkspaceEditorModule::CreateViewportController(const UClass* InClassPath) const
+{
+	if (const FWorkspaceViewportControllerFactory* ControllerFactory = ViewportControllerFactories.Find(InClassPath->GetFName()))
+	{
+		return (*ControllerFactory)();
+	}
+	return nullptr;
+}
+
 }
 
 IMPLEMENT_MODULE(UE::Workspace::FWorkspaceEditorModule, WorkspaceEditor);

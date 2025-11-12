@@ -500,22 +500,10 @@ FThreadLocalData::~FThreadLocalData()
 
 ///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
-FWaitState Wait(const void* Address, const TFunctionRef<bool()>& CanWait, const TFunctionRef<void()>& BeforeWait)
-{
-	return WaitUntil(Address, CanWait, BeforeWait, FMonotonicTimePoint::Infinity());
-}
-
-FWaitState WaitFor(const void* Address, const TFunctionRef<bool()>& CanWait, const TFunctionRef<void()>& BeforeWait, FMonotonicTimeSpan WaitTime)
-{
-	return WaitUntil(Address, CanWait, BeforeWait, FMonotonicTimePoint::Now() + WaitTime);
-}
-
 UE_AUTORTFM_NOAUTORTFM
-FWaitState WaitUntil(const void* Address, const TFunctionRef<bool()>& CanWait, const TFunctionRef<void()>& BeforeWait, FMonotonicTimePoint WaitTime)
+FWaitState Wait(const void* Address, bool (*CanWait)(void*), void* CanWaitContext, void (*BeforeWait)(void*), void* BeforeWaitContext)
 {
 	using namespace Private;
-
-	check(!WaitTime.IsNaN());
 
 	TRefCountPtr<FThread> Self = FThreadLocalData::Get();
 
@@ -528,7 +516,7 @@ FWaitState WaitUntil(const void* Address, const TFunctionRef<bool()>& CanWait, c
 	{
 		TDynamicUniqueLock<FWordMutex> BucketLock;
 		FBucket& Bucket = FTable::FindOrCreateBucket(Address, BucketLock);
-		State.bDidWait = CanWait();
+		State.bDidWait = !CanWait || CanWait(CanWaitContext);
 		if (!State.bDidWait)
 		{
 			return State;
@@ -539,10 +527,62 @@ FWaitState WaitUntil(const void* Address, const TFunctionRef<bool()>& CanWait, c
 	}
 
 	// BeforeWait must be invoked after the bucket is unlocked.
-	BeforeWait();
+	if (BeforeWait)
+	{
+		BeforeWait(BeforeWaitContext);
+	}
+
+	// Wait until the thread has been dequeued.
+	Self->Event.Wait();
+
+	// WaitAddress is reset when the thread is dequeued.
+	verifySlow(!Self->WaitAddress.load(std::memory_order_relaxed));
+	State.bDidWake = true;
+	State.WakeToken = Self->WakeToken;
+	Self->WakeToken = 0;
+	return State;
+}
+
+static FWaitState TimedWait(
+	const void* Address,
+	bool (*CanWait)(void*),
+	void* CanWaitContext,
+	void (*BeforeWait)(void*),
+	void* BeforeWaitContext,
+	void (*WaitOnEvent)(void*, FPlatformManualResetEvent&),
+	void* WaitOnEventContext)
+{
+	using namespace Private;
+
+	TRefCountPtr<FThread> Self = FThreadLocalData::Get();
+
+	checkfSlow(!Self->WaitAddress.load(std::memory_order_relaxed), TEXT("WaitAddress must be null. This can happen if Wait is called by BeforeWait."));
+	checkfSlow(Self->WakeToken == 0, TEXT("WakeToken must be 0. This is an error in ParkingLot."));
+
+	FWaitState State;
+
+	// Enqueue the thread if CanWait returns true while the bucket is locked.
+	{
+		TDynamicUniqueLock<FWordMutex> BucketLock;
+		FBucket& Bucket = FTable::FindOrCreateBucket(Address, BucketLock);
+		State.bDidWait = !CanWait || CanWait(CanWaitContext);
+		if (!State.bDidWait)
+		{
+			return State;
+		}
+		Self->WaitAddress.store(Address, std::memory_order_relaxed);
+		Self->Event.Reset();
+		Bucket.Enqueue(&*Self);
+	}
+
+	// BeforeWait must be invoked after the bucket is unlocked.
+	if (BeforeWait)
+	{
+		BeforeWait(BeforeWaitContext);
+	}
 
 	// Wait until the timeout or until the thread has been dequeued.
-	Self->Event.WaitUntil(WaitTime);
+	WaitOnEvent(WaitOnEventContext, Self->Event);
 
 	// WaitAddress is reset when the thread is dequeued.
 	if (!Self->WaitAddress.load(std::memory_order_relaxed))
@@ -583,8 +623,32 @@ FWaitState WaitUntil(const void* Address, const TFunctionRef<bool()>& CanWait, c
 	return State;
 }
 
+static void WaitForTime(void* WaitTime, FPlatformManualResetEvent& Event)
+{
+	Event.WaitFor(*(FMonotonicTimeSpan*)WaitTime);
+}
+
 UE_AUTORTFM_NOAUTORTFM
-void WakeOne(const void* Address, const TFunctionRef<uint64(FWakeState)>& OnWakeState)
+FWaitState WaitFor(const void* Address, bool (*CanWait)(void*), void* CanWaitContext, void (*BeforeWait)(void*), void* BeforeWaitContext, FMonotonicTimeSpan WaitTime)
+{
+	check(!WaitTime.IsNaN());
+	return TimedWait(Address, CanWait, CanWaitContext, BeforeWait, BeforeWaitContext, WaitForTime, &WaitTime);
+}
+
+static void WaitUntilTime(void* WaitTime, FPlatformManualResetEvent& Event)
+{
+	Event.WaitUntil(*(FMonotonicTimePoint*)WaitTime);
+}
+
+UE_AUTORTFM_NOAUTORTFM
+FWaitState WaitUntil(const void* Address, bool (*CanWait)(void*), void* CanWaitContext, void (*BeforeWait)(void*), void* BeforeWaitContext, FMonotonicTimePoint WaitTime)
+{
+	check(!WaitTime.IsNaN());
+	return TimedWait(Address, CanWait, CanWaitContext, BeforeWait, BeforeWaitContext, WaitUntilTime, &WaitTime);
+}
+
+UE_AUTORTFM_NOAUTORTFM
+void WakeOne(const void* Address, uint64 (*OnWakeState)(void*, FWakeState), void* OnWakeStateContext)
 {
 	using namespace Private;
 
@@ -606,16 +670,21 @@ void WakeOne(const void* Address, const TFunctionRef<uint64(FWakeState)>& OnWake
 		FWakeState WakeState;
 		WakeState.bDidWake = !!WakeThread;
 		WakeState.bHasWaitingThreads = !Bucket.IsEmpty();
-		WakeToken = OnWakeState(WakeState);
+		WakeToken = OnWakeState ? OnWakeState(OnWakeStateContext, WakeState) : 0;
 	}
 
 	if (WakeThread)
 	{
-		checkSlow(WakeThread->WaitAddress.load(std::memory_order_relaxed) == Address);
 		WakeThread->WakeToken = WakeToken;
 		WakeThread->WaitAddress.store(nullptr, std::memory_order_relaxed);
 		WakeThread->Event.Notify();
 	}
+}
+
+static uint64 CopyWakeState(void* OutState, FWakeState State)
+{
+	*(FWakeState*)OutState = State;
+	return 0;
 }
 
 } // UE::ParkingLot::Private
@@ -626,11 +695,7 @@ namespace UE::ParkingLot
 FWakeState WakeOne(const void* Address)
 {
 	FWakeState OutState;
-	Private::WakeOne(Address, [&OutState](FWakeState State) -> uint64
-	{
-		OutState = State;
-		return 0;
-	});
+	Private::WakeOne(Address, Private::CopyWakeState, &OutState);
 	return OutState;
 }
 
@@ -656,7 +721,6 @@ uint32 WakeMultiple(const void* const Address, const uint32 WakeCount)
 
 	for (FThread* WakeThread : WakeThreads)
 	{
-		checkSlow(WakeThread->WaitAddress.load(std::memory_order_relaxed) == Address);
 		WakeThread->WaitAddress.store(nullptr, std::memory_order_relaxed);
 		WakeThread->Event.Notify();
 	}

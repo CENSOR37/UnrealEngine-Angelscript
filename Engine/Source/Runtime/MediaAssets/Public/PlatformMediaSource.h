@@ -55,6 +55,11 @@ public:
 	MEDIAASSETS_API virtual FString GetUrl() const override;
 	MEDIAASSETS_API virtual bool Validate() const override;
 
+#if WITH_EDITOR
+	virtual FString GetDescriptionString() const override;
+	virtual void GetDetailsPanelInfoElements(TArray<FInfoElement>& OutInfoElements) const override;
+#endif //WITH_EDITOR
+	
 public:
 
 	//~ IMediaOptions interface

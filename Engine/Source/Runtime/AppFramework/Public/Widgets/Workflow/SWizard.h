@@ -180,6 +180,7 @@ public:
 		, _ShowBreadcrumbs(false)
 		, _BreadcrumbButtonStyle(&FCoreStyle::Get().GetWidgetStyle< FButtonStyle >("BreadcrumbButton"))
 		, _BreadcrumbTextStyle(&FCoreStyle::Get().GetWidgetStyle< FTextBlockStyle >("NormalText"))
+		, _ShowHistoryButtons(true)
 		, _ShowPageTitle(false)
 		, _PageTitleTextStyle(&FCoreStyle::Get().GetWidgetStyle< FTextBlockStyle >("Wizard.PageTitle"))
 		, _PageFooter()
@@ -253,6 +254,9 @@ public:
 		/** The text style to use for breadcrumbs if ShowBreadcrumbs is set to true. */
 		SLATE_STYLE_ARGUMENT(FTextBlockStyle, BreadcrumbTextStyle);
 
+		/** Holds a flag indicating whether the previous and next buttons can be shown (default = true) */
+		SLATE_ARGUMENT(bool, ShowHistoryButtons)
+
 		/** Holds a flag indicating whether a page title should be shown for each page (default = false) */
 		SLATE_ARGUMENT(bool, ShowPageTitle)
 
@@ -311,6 +315,9 @@ public:
 
 	/** Shows the page with the specified index, but preserves page history. */
 	APPFRAMEWORK_API void AdvanceToPage( int32 PageIndex );
+
+	/** Get the widget to focus on activation */
+	APPFRAMEWORK_API TSharedPtr<SWidget> GetWidgetToFocusOnActivate();
 
 public:
 
@@ -392,6 +399,11 @@ private:
 
 	// Holds the breadcrumb trail.
 	TSharedPtr<SBreadcrumbTrail<int32>> BreadcrumbTrail;
+
+	// Whether to show the "Previous" and "Next" buttons
+	bool bShowHistoryButtons;
+
+	TSharedPtr<SWidget> FinishButton;
 
 private:
 

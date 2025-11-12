@@ -106,31 +106,6 @@ void FNiagaraEditorStyle::InitAssetPicker()
 
 }
 
-void FNiagaraEditorStyle::InitAssetBrowser()
-{
-	const FTextBlockStyle NormalText = FAppStyle::GetWidgetStyle<FTextBlockStyle>("NormalText");
-
-	Set("NiagaraEditor.AssetBrowser.PropertySeparator", new FSlateColorBrush(FStyleColors::White25));
-
-	FTextBlockStyle AssetBrowserAssetTitleStyle = FAppStyle::GetWidgetStyle<FTextBlockStyle>("NormalText.Important");
-	AssetBrowserAssetTitleStyle.Font.Size = 12.f;
-	Set("NiagaraEditor.AssetBrowser.AssetTitle", AssetBrowserAssetTitleStyle);
-	
-	FTextBlockStyle AssetBrowserAssetTypeStyle = FAppStyle::GetWidgetStyle<FTextBlockStyle>("NormalText.Subdued");
-	AssetBrowserAssetTypeStyle.Font.Size = 10.f;
-	Set("NiagaraEditor.AssetBrowser.AssetType", AssetBrowserAssetTypeStyle);
-	
-	Set("NiagaraEditor.AssetBrowser.AssetTag.OuterBorder", new FSlateRoundedBoxBrush(FStyleColors::AccentGray, 4.f));
-	Set("NiagaraEditor.AssetBrowser.AssetTag.InnerBorder", new FSlateRoundedBoxBrush(FStyleColors::Black, 4.f));
-
-	FTextBlockStyle AssetTagText = NormalText;
-
-	FSlateFontInfo Font = FStyleFonts::Get().Normal;
-	Font.Size = 10.f;
-	AssetTagText.SetFont(Font);
-	Set("NiagaraEditor.AssetBrowser.AssetTag.Text", AssetTagText);
-}
-
 void FNiagaraEditorStyle::InitActionMenu()
 {
 	const FTextBlockStyle NormalText = FAppStyle::GetWidgetStyle<FTextBlockStyle>("NormalText");
@@ -307,6 +282,7 @@ void FNiagaraEditorStyle::InitParameters()
 		.SetEditableTextBoxStyle(InlineEditableTextBlockEditable);
 	Set("NiagaraEditor.Graph.Node.InlineEditablePinName", InlineEditableTextBlockStyle);
 	
+	Set("NiagaraEditor.StaticInputIcon", new IMAGE_BRUSH_SVG("Icons/StaticInput", Icon12x12));
 	Set("NiagaraEditor.StaticIcon", new IMAGE_BRUSH("Icons/staticpill_16x", Icon16x16));
 	Set("NiagaraEditor.Pins.StaticConnected", new IMAGE_BRUSH("Icons/StaticPin_Connected", Icon16x16));
 	Set("NiagaraEditor.Pins.StaticDisconnected", new IMAGE_BRUSH("Icons/StaticPin_Disconnected", Icon16x16));
@@ -440,6 +416,7 @@ void FNiagaraEditorStyle::InitIcons()
 	SlateBrush->TintColor = FLinearColor(0.01f, 0.01f, 0.01f);
 	Set("NiagaraEditor.Module.InputTypeBorder", SlateBrush);
 
+	Set("NiagaraEditor.DistributionEditor.Array", new IMAGE_BRUSH("Icons/DistributionEditor/Array", Icon20x20));
 	Set("NiagaraEditor.DistributionEditor.Binding", new IMAGE_BRUSH_SVG("Icons/DistributionEditor/Binding", Icon20x20));
 	Set("NiagaraEditor.DistributionEditor.UniformConstant", new IMAGE_BRUSH_SVG("Icons/DistributionEditor/UniformConstant", Icon20x20));
 	Set("NiagaraEditor.DistributionEditor.NonUniformConstant", new IMAGE_BRUSH_SVG("Icons/DistributionEditor/NonUniformConstant", Icon20x20));
@@ -451,8 +428,8 @@ void FNiagaraEditorStyle::InitIcons()
 
 	Set("NiagaraEditor.DistributionEditor.UniformCurve", new IMAGE_BRUSH_SVG("Icons/DistributionEditor/UniformCurve", Icon20x20));
 	Set("NiagaraEditor.DistributionEditor.NonUniformCurve", new IMAGE_BRUSH_SVG("Icons/DistributionEditor/NonUniformCurve", Icon20x20));
-	Set("NiagaraEditor.DistributionEditor.ColorGradient", new IMAGE_BRUSH_SVG("Icons/DistributionEditor/ColorGradient", Icon20x20));
-	
+	Set("NiagaraEditor.DistributionEditor.ColorGradient", new IMAGE_BRUSH("Icons/DistributionEditor/ColorGradient", Icon20x20));
+
 	Set("NiagaraEditor.DistributionEditor.CurveKeyHandle", new IMAGE_BRUSH_SVG("Icons/DistributionEditor/CurveKeyHandle", Icon20x20));
 }
 
@@ -498,6 +475,7 @@ void FNiagaraEditorStyle::InitAssetColors()
 	Set("NiagaraEditor.AssetColors.ParameterDefinitions", FLinearColor(0.57f, 0.82f, 0.06f));
 	Set("NiagaraEditor.AssetColors.EffectType", FLinearColor(1.f, 1.f, 1.f));
 	Set("NiagaraEditor.AssetColors.SimCache", FLinearColor(0.9f, 0.3f, 0.25f));
+	Set("NiagaraEditor.AssetColors.StatelessEmitterTemplate", FLinearColor(0.9f, 0.3f, 0.25f));
 	Set("NiagaraEditor.AssetColors.ValidationRuleSet", FLinearColor(0.25f, 0.25f, 0.25f));
 	Set("NiagaraEditor.AssetColors.DataChannelDefinitions", FLinearColor(0.5f, 0.0f, 1.0f));
 	Set("NiagaraEditor.AssetColors.StatelessConversionData", FLinearColor(1.0f, 1.0f, 1.0f));
@@ -532,6 +510,7 @@ void FNiagaraEditorStyle::InitStackIcons()
 	//GPU/CPU icons
 	Set("NiagaraEditor.Stack.GPUIcon", new IMAGE_BRUSH("Icons/Simulate_GPU_x40", Icon16x16));
 	Set("NiagaraEditor.Stack.CPUIcon", new IMAGE_BRUSH("Icons/Simulate_CPU_x40", Icon16x16));
+	Set("NiagaraEditor.Stack.LWEIcon", new IMAGE_BRUSH("Icons/Simulate_LW_x40", Icon16x16));
 }
 
 void FNiagaraEditorStyle::InitStackWidgets()
@@ -895,7 +874,6 @@ FNiagaraEditorStyle::FNiagaraEditorStyle() : FSlateStyleSet("NiagaraEditorStyle"
 
 	InitStats();
 	InitAssetPicker();
-	InitAssetBrowser();
 	InitActionMenu();
 	InitEmitterHeader();
 	InitParameters();

@@ -3,6 +3,8 @@
 #include "BaseGizmos/ParameterToTransformAdapters.h"
 #include "BaseGizmos/GizmoMath.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(ParameterToTransformAdapters)
+
 
 void UGizmoAxisTranslationParameterSource::SetParameter(float NewValue)
 {
@@ -90,8 +92,11 @@ void UGizmoPlaneTranslationParameterSource::SetParameter(const FVector2D& NewVal
 	FVector SnappedPos;
 	if (PositionConstraintFunction(NewTransform.GetTranslation(), SnappedPos))
 	{
-		FVector PlanePos = GizmoMath::ProjectPointOntoPlane(SnappedPos, CurTranslationOrigin, CurTranslationNormal);
-		NewTransform.SetTranslation(PlanePos);
+		if (bProjectConstrainedPosition)
+		{
+			SnappedPos = GizmoMath::ProjectPointOntoPlane(SnappedPos, CurTranslationOrigin, CurTranslationNormal);
+		}
+		NewTransform.SetTranslation(SnappedPos);
 	}
 
 	TransformSource->SetTransform(NewTransform);

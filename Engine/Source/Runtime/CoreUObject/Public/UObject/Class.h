@@ -11,13 +11,17 @@
 #include "Concepts/StaticStructProvider.h"
 #include "Concepts/StructSerializableWithDefaults.h"
 #include "Containers/Array.h"
+#include "Containers/ContainersFwd.h"
 #include "Containers/EnumAsByte.h"
 #include "Containers/Map.h"
 #include "Containers/Set.h"
 #include "Containers/StringFwd.h"
 #include "Containers/UnrealString.h"
 #include "CoreTypes.h"
+#include "Algo/MaxElement.h"
 #include "Async/Mutex.h"
+#include "Async/SharedLock.h"
+#include "Async/SharedMutex.h"
 #include "Async/UniqueLock.h"
 #include "HAL/CriticalSection.h"
 #include "HAL/PlatformCrt.h"
@@ -49,11 +53,13 @@
 #include "Serialization/StructuredArchiveAdapters.h"
 #include "Templates/AlignmentTemplates.h"
 #include "Templates/EnableIf.h"
+#include "Templates/Identity.h"
 #include "Templates/IsAbstract.h"
 #include "Templates/IsEnum.h"
 #include "Templates/IsPODType.h"
 #include "Templates/IsUECoreType.h"
 #include "Templates/Models.h"
+#include "Templates/NoDestroy.h"
 #include "Templates/Tuple.h"
 #include "Templates/TypeCompatibleBytes.h"
 #include "Templates/UnrealTemplate.h"
@@ -70,20 +76,32 @@
 #include "UObject/PropertyVisitor.h"
 #include "UObject/ReflectedTypeAccessors.h"
 #include "UObject/Script.h"
+#include "UObject/StructOpsTypeTraits.h"
 #include "UObject/TopLevelAssetPath.h"
 #include "UObject/UObjectGlobals.h"
 #include "UObject/UnrealNames.h"
 #include "UObject/ObjectPtr.h"
+#include "UObject/ObjectPtrLinkedListBuilder.h"
+#include "UObject/ObjectPtrLinkedListIterator.h"
 #include <type_traits>
 #include <atomic>
+
+#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_5
+#include "Templates/IsTriviallyDestructible.h"
+#endif
+
+#include "Class.generated.h"
 
 class FArchive;
 class FEditPropertyChain;
 class FField;
 class FOutputDevice;
 class FProperty;
+class FReferenceCollector;
 class FStructProperty;
 class FStructuredArchiveRecord;
+class UObject;
+class UPackageMap;
 class UPropertyWrapper;
 struct CGetTypeHashable;
 struct FArchiveFieldName;
@@ -102,6 +120,12 @@ struct FFrame;
 struct FInt32Interval;
 struct FInt32Range;
 struct FInt32RangeBound;
+struct FInterpCurveFloat;
+struct FInterpCurveLinearColor;
+struct FInterpCurveQuat;
+struct FInterpCurveTwoVectors;
+struct FInterpCurveVector2D;
+struct FInterpCurveVector;
 struct FLinearColor;
 struct FNetDeltaSerializeInfo;
 struct FObjectInstancingGraph;
@@ -114,7 +138,11 @@ enum class EPropertyObjectReferenceType : uint32;
 COREUOBJECT_API DECLARE_LOG_CATEGORY_EXTERN(LogClass, Log, All);
 COREUOBJECT_API DECLARE_LOG_CATEGORY_EXTERN(LogScriptSerialization, Log, All);
 
-#if PLATFORM_FORCE_UE_LOCK_USAGE
+#if UE_WITH_CONSTINIT_UOBJECT
+	typedef UE::TSharedLock<UE::FSharedMutex> FUClassFuncScopeReadLock;
+	typedef UE::TUniqueLock<UE::FSharedMutex> FUClassFuncScopeWriteLock;
+	typedef UE::FSharedMutex FUClassFuncLock;
+#elif PLATFORM_FORCE_UE_LOCK_USAGE
 	typedef UE::TUniqueLock<UE::FMutex> FUClassFuncScopeReadLock;
 	typedef UE::TUniqueLock<UE::FMutex> FUClassFuncScopeWriteLock;
 	typedef UE::FMutex FUClassFuncLock;
@@ -148,18 +176,39 @@ struct FRepRecord
 //
 // Base class of reflection data objects.
 //
+UCLASS(MinimalAPI, Abstract, Config = Engine)
 class UField : public UObject
 {
-	DECLARE_CASTED_CLASS_INTRINSIC_WITH_API(UField, UObject, CLASS_Abstract, TEXT("/Script/CoreUObject"), CASTCLASS_UField, COREUOBJECT_API)
+	GENERATED_BODY()
+public:
 
 	typedef UField BaseFieldClass;
 	typedef UClass FieldTypeClass;
 
 	/** Next Field in the linked list */
-	UField*			Next;
+	UPROPERTY(SkipSerialization)
+	TObjectPtr<UField>			Next;
 
 	// Constructors.
+	UField(const FObjectInitializer& ObjectInitializer) 
+	: Super(ObjectInitializer)
+	{
+	}
+
 	UField(EStaticConstructor, EObjectFlags InFlags);
+	
+#if UE_WITH_CONSTINIT_UOBJECT
+	consteval UField(
+		UE::CodeGen::ConstInit::FObjectParams ObjectParams,
+		UE::CodeGen::ConstInit::FUFieldParams FieldParams
+	)
+		: Super(ObjectParams)
+		, Next(FieldParams.Next)
+	{
+	}
+#endif // UE_WITH_CONSTINIT_UOBJECT
+
+	~UField() = default;
 
 	// UObject interface.
 	COREUOBJECT_API virtual void Serialize( FArchive& Ar ) override;
@@ -343,7 +392,7 @@ class UField : public UObject
 	COREUOBJECT_API virtual void SetAssociatedFField(FField* InField);
 #endif // WITH_EDITORONLY_DATA
 
-	using FLinkedListBuilder = TLinkedListBuilder<UField>;
+	using FLinkedListBuilder = TObjectPtrLinkedListBuilder<UField>;
 };
 
 #if WITH_EDITORONLY_DATA
@@ -359,56 +408,95 @@ enum class EPropertyValueFlags : uint8
 };
 #endif // WITH_EDITORONLY_DATA
 
-#if USTRUCT_FAST_ISCHILDOF_IMPL == USTRUCT_ISCHILDOF_STRUCTARRAY
 class FStructBaseChain
 {
+#if USTRUCT_FAST_ISCHILDOF_IMPL == USTRUCT_ISCHILDOF_STRUCTARRAY
 protected:
-	COREUOBJECT_API FStructBaseChain();
+	FStructBaseChain() = default;
+public:
 	COREUOBJECT_API ~FStructBaseChain();
-
-	// Non-copyable
-	FStructBaseChain(const FStructBaseChain&) = delete;
-	FStructBaseChain& operator=(const FStructBaseChain&) = delete;
+	UE_NONCOPYABLE(FStructBaseChain);
+	
+#if UE_WITH_CONSTINIT_UOBJECT
+	consteval FStructBaseChain(TArrayView<const FStructBaseChain*> InBases)
+		: StructBaseChainArray(InBases.GetData())
+		, NumStructBasesInChainMinusOne(InBases.Num()-1)
+	{
+	}
+#endif // UE_WITH_CONSTINIT_UOBJECT
 
 	COREUOBJECT_API void ReinitializeBaseChainArray();
 
-	FORCEINLINE bool IsChildOfUsingStructArray(const FStructBaseChain& Parent) const
+	[[nodiscard]] inline bool IsChildOfUsingStructArray(const FStructBaseChain& Parent) const
 	{
 		int32 NumParentStructBasesInChainMinusOne = Parent.NumStructBasesInChainMinusOne;
 		return NumParentStructBasesInChainMinusOne <= NumStructBasesInChainMinusOne && StructBaseChainArray[NumParentStructBasesInChainMinusOne] == &Parent;
 	}
 
 private:
-	FStructBaseChain** StructBaseChainArray;
-	int32 NumStructBasesInChainMinusOne;
+	const FStructBaseChain** StructBaseChainArray = nullptr;
+	int32 NumStructBasesInChainMinusOne = -1;
 
 	friend class UStruct;
+#endif // USTRUCT_FAST_ISCHILDOF_IMPL == USTRUCT_ISCHILDOF_STRUCTARRAY
 };
-#endif
+
+namespace UE::Private
+{
+consteval FStructBaseChain* AsStructBaseChain(UStruct* Struct);
+
+template<typename... Classes>
+struct TIntrinsicClassBaseChainImpl;
+}
 
 /*-----------------------------------------------------------------------------
 	UStruct.
 -----------------------------------------------------------------------------*/
 enum class EStructStateFlags : uint16;
 
+/** Provides more explicit control over if a property is added to PostConstruct & Destructor collections */
+enum class EStructPropertyLinkFlags : uint8
+{
+	/** Property should not be added to any link lists */
+	None = 0,
+
+	/** If set, add the property to the post constructor link list */
+	LinkPostConstruct = 1 << 0,
+
+	/** If set, add the property to the destructor link list */
+	LinkDestructor = 1 << 1,
+};
+ENUM_CLASS_FLAGS(EStructPropertyLinkFlags)
+
 /**
  * Base class for all UObject types that contain fields.
  */
+PLATFORM_EMPTY_BASES // FStructBaseChain may be empty
+UCLASS(MinimalAPI, Config = Engine)
 class UStruct : public UField
-#if USTRUCT_FAST_ISCHILDOF_IMPL == USTRUCT_ISCHILDOF_STRUCTARRAY
+#if CPP // UHT objects to FStructBaseChain not being public because it assumes it might be a UInterface
 	, private FStructBaseChain
 #endif
 {
-	DECLARE_CASTED_CLASS_INTRINSIC_WITH_API(UStruct, UField, CLASS_MatchedSerializers, TEXT("/Script/CoreUObject"), CASTCLASS_UStruct, COREUOBJECT_API)
+	GENERATED_BODY()
 
 	// Variables.
 protected:
+	// For construction of intrinsic class GC schema 
 	friend struct Z_Construct_UClass_UStruct_Statics;
+	// For access to struct base chain from internal code
+	friend consteval FStructBaseChain* UE::Private::AsStructBaseChain(UStruct*);
+	// For access to struct base chain from possible non-internal intrinsic classes
+	template<typename... Classes>
+	friend struct UE::Private::TIntrinsicClassBaseChainImpl;
 private:
 	/** Struct this inherits from, may be null */
-	ObjectPtr_Private::TNonAccessTrackedObjectPtr<UStruct> SuperStruct;
+	UPROPERTY(SkipSerialization)
+	TObjectPtr<UStruct> SuperStruct;
+
 public:
 	/** Pointer to start of linked list of child fields */
+	UPROPERTY(SkipSerialization)
 	TObjectPtr<UField> Children;
 	
 	/** Pointer to start of linked list of child fields */
@@ -421,12 +509,22 @@ public:
 
 private:
 	/** State flags -- Access via HasAllStructStateFlags() **/
-	std::atomic<uint16> StructStateFlags;
+	std::atomic<uint16> StructStateFlags = 0;
 
 public:
 
-	/** Script bytecode associated with this object */
-	TArray<uint8> Script;
+	union
+	{
+		/** Script bytecode associated with this object */
+		TArray<uint8> Script = {};
+#if UE_WITH_CONSTINIT_UOBJECT && WITH_METADATA
+		/** 
+		 * Metadata parameters stored in this object at compile time from UHT
+		 * This union member is active until full compiled-in object construction in ProcessNewlyLoadedUObjects
+		 */
+		TConstArrayView<UE::CodeGen::ConstInit::FMetaData> CompiledInMetaData;
+#endif // UE_WITH_CONSTINIT_UOBJECT && WITH_METADATA
+	};
 
 	/** In memory only: Linked list of properties from most-derived to base */
 	FProperty* PropertyLink;
@@ -438,6 +536,7 @@ public:
 	FProperty* PostConstructLink;
 
 	/** Array of object references embedded in script code and referenced by FProperties. Mirrored for easy access by realtime garbage collection code */
+	UPROPERTY(SkipSerialization)
 	TArray<TObjectPtr<UObject>> ScriptAndPropertyObjectReferences;
 
 	typedef TArray<TPair<TFieldPath<FField>, int32>> FUnresolvedScriptPropertiesArray;
@@ -446,13 +545,14 @@ public:
 
 #if WITH_EDITORONLY_DATA
 	/** List of wrapper UObjects for FProperties */
+	UPROPERTY(SkipSerialization)
 	TArray<TObjectPtr<UPropertyWrapper>> PropertyWrappers;
 	/** Unique id incremented each time this class properties get destroyed */
 	int32 FieldPathSerialNumber;
 
 	/** Number of fields, inclusive of base fields and fixed-size array elements. Generated during Link(). */
 	UE_INTERNAL int32 TotalFieldCount = 0;
-#endif
+#endif // WITH_EDITORONLY_DATA
 
 	/** Cached schema for optimized unversioned and filtereditoronly property serialization, owned by this. */
 	mutable std::atomic<const struct FUnversionedStructSchema*> UnversionedGameSchema = nullptr;
@@ -466,21 +566,66 @@ public:
 protected:
 	/** True if this struct has Asset Registry searchable properties */
 	bool bHasAssetRegistrySearchableProperties;
-#endif
+#endif // WITH_EDITORONLY_DATA
 
 public:
+	using FSuperStructIterator = TObjectPtrLinkedListIterator<UStruct, &UStruct::SuperStruct, true>;
+	using FConstSuperStructIterator = TObjectPtrLinkedListIteratorConst<UStruct, &UStruct::SuperStruct, true>;
+
 	// Constructors.
+	UStruct(const FObjectInitializer& ObjectInitializer) 
+	: Super(ObjectInitializer)
+	{
+	}
 	COREUOBJECT_API UStruct( EStaticConstructor, int32 InSize, int32 InAlignment, EObjectFlags InFlags );
 	COREUOBJECT_API explicit UStruct(UStruct* InSuperStruct, SIZE_T ParamsSize = 0, SIZE_T Alignment = 0);
 	COREUOBJECT_API explicit UStruct(const FObjectInitializer& ObjectInitializer, UStruct* InSuperStruct, SIZE_T ParamsSize = 0, SIZE_T Alignment = 0 );
 	COREUOBJECT_API virtual ~UStruct();
+#if UE_WITH_CONSTINIT_UOBJECT
+	consteval UStruct(
+		UE::CodeGen::ConstInit::FObjectParams ObjectParams,
+		UE::CodeGen::ConstInit::FUFieldParams FieldParams,
+		UE::CodeGen::ConstInit::FStructParams StructParams
+	)
+		: Super(ObjectParams, FieldParams)
+#if USTRUCT_FAST_ISCHILDOF_IMPL == USTRUCT_ISCHILDOF_STRUCTARRAY
+		, FStructBaseChain(StructParams.BaseChain)
+#endif
+		, SuperStruct(StructParams.Super)
+		, Children(StructParams.FirstChild)
+		, ChildProperties(StructParams.ChildProperties)
+		, PropertiesSize(StructParams.PropertiesSize)
+		, MinAlignment(StructParams.MinAlignment)
+#if WITH_METADATA
+		, CompiledInMetaData(StructParams.MetaData)
+#else
+		, Script(ConstEval)
+#endif
+		, PropertyLink(nullptr)
+		, RefLink(nullptr)
+		, DestructorLink(nullptr)
+		, PostConstructLink(nullptr)
+		, ScriptAndPropertyObjectReferences(ConstEval)
+		, UnresolvedScriptProperties(nullptr)
+#if WITH_EDITORONLY_DATA
+		, PropertyWrappers(ConstEval)
+#endif
+#if WITH_EDITORONLY_DATA
+		, FieldPathSerialNumber(0)
+		, bHasAssetRegistrySearchableProperties(false)
+#endif
+	{
+	}
+#endif // UE_WITH_CONSTINIT_UOBJECT
 
 	// UObject interface.
 	COREUOBJECT_API virtual void Serialize(FArchive& Ar) override;
 	COREUOBJECT_API virtual void Serialize(FStructuredArchive::FRecord Record) override;
 	COREUOBJECT_API virtual void PostLoad() override;
 	COREUOBJECT_API virtual void FinishDestroy() override;
+#if !UE_WITH_CONSTINIT_UOBJECT
 	COREUOBJECT_API virtual void RegisterDependencies() override;
+#endif // !UE_WITH_CONSTINIT_UOBJECT
 	static COREUOBJECT_API void AddReferencedObjects(UObject* InThis, FReferenceCollector& Collector);
 	COREUOBJECT_API virtual void GetPreloadDependencies(TArray<UObject*>& OutDeps) override;
 	COREUOBJECT_API virtual void TagSubobjects(EObjectFlags NewFlags) override;
@@ -508,7 +653,7 @@ public:
 	 * @param	Owner						the object that contains the component currently located at Data
 	 * @param	InstanceGraph				contains the mappings of instanced objects and components to their templates
 	 */
-	COREUOBJECT_API void InstanceSubobjectTemplates( TNotNull<void*> Data, void const* DefaultData, UStruct* DefaultStruct, TNotNull<UObject*> Owner, FObjectInstancingGraph* InstanceGraph );
+	COREUOBJECT_API void InstanceSubobjectTemplates(TNotNull<void*> Data, const void* DefaultData, const UStruct* DefaultStruct, TNotNull<UObject*> Owner, FObjectInstancingGraph* InstanceGraph);
 
 	/** Returns the structure used for inheritance, may be changed by child types */
 	virtual UStruct* GetInheritanceSuper() const {return GetSuperStruct();}
@@ -564,13 +709,13 @@ public:
 	COREUOBJECT_API void SerializeBinEx( FStructuredArchive::FSlot Slot, void* Data, void const* DefaultData, UStruct* DefaultStruct ) const;
 
 	/** Serializes list of properties, using property tags to handle mismatches */
-	virtual void SerializeTaggedProperties(FArchive& Ar, uint8* Data, UStruct* DefaultsStruct, uint8* Defaults, const UObject* BreakRecursionIfFullyLoad = nullptr) const final 
+	virtual void SerializeTaggedProperties(FArchive& Ar, uint8* Data, const UStruct* DefaultsStruct, const uint8* Defaults, const UObject* BreakRecursionIfFullyLoad = nullptr) const final 
 	{
 		SerializeTaggedProperties(FStructuredArchiveFromArchive(Ar).GetSlot(), Data, DefaultsStruct, Defaults, BreakRecursionIfFullyLoad);
 	}
 
 	/** Serializes list of properties, using property tags to handle mismatches */
-	COREUOBJECT_API virtual void SerializeTaggedProperties(FStructuredArchive::FSlot Slot, uint8* Data, UStruct* DefaultsStruct, uint8* Defaults, const UObject* BreakRecursionIfFullyLoad = nullptr) const;
+	COREUOBJECT_API virtual void SerializeTaggedProperties(FStructuredArchive::FSlot Slot, uint8* Data, const UStruct* DefaultsStruct, const uint8* Defaults, const UObject* BreakRecursionIfFullyLoad = nullptr) const;
 
 	/**
 	 * Preloads all fields that belong to this struct
@@ -615,19 +760,19 @@ public:
 	virtual const TCHAR* GetPrefixCPP() const { return TEXT("F"); }
 
 	/** Total size of all UProperties, the allocated structure may be larger due to alignment */
-	FORCEINLINE int32 GetPropertiesSize() const
+	UE_FORCEINLINE_HINT int32 GetPropertiesSize() const
 	{
 		return PropertiesSize;
 	}
 
 	/** Alignment of structure in memory, structure will be at least this large */
-	FORCEINLINE int32 GetMinAlignment() const
+	UE_FORCEINLINE_HINT int32 GetMinAlignment() const
 	{
 		return MinAlignment;
 	}
 
 	/** Returns actual allocated size of structure in memory */
-	FORCEINLINE int32 GetStructureSize() const
+	UE_FORCEINLINE_HINT int32 GetStructureSize() const
 	{
 		return Align(PropertiesSize,MinAlignment);
 	}
@@ -638,7 +783,7 @@ public:
 		PropertiesSize = NewSize;
 	}
 
-	/** Returns true if this struct either is class T, or is a child of class T. This will not crash on null structs */
+	/** Returns true if this struct either is class T, or is a child of class T. */
 	template<class T>
 	bool IsChildOf() const
 	{
@@ -657,7 +802,7 @@ public:
 		}
 	}
 
-	/** Returns true if this struct either is SomeBase, or is a child of SomeBase. This will not crash on null structs */
+	/** Returns true if this struct either is SomeBase, or is a child of SomeBase. */
 #if USTRUCT_FAST_ISCHILDOF_COMPARE_WITH_OUTERWALK || USTRUCT_FAST_ISCHILDOF_IMPL == USTRUCT_ISCHILDOF_OUTERWALK
 	COREUOBJECT_API bool IsChildOf( const UStruct* SomeBase ) const;
 #else
@@ -666,6 +811,17 @@ public:
 		return (SomeBase ? IsChildOfUsingStructArray(*SomeBase) : false);
 	}
 #endif
+
+	/** Returns an iterate to traverse the super chain without doing TObjectPtr access tracking, starting with this struct */
+	FSuperStructIterator GetSuperStructIterator()
+	{
+		return FSuperStructIterator(this);
+	}
+	/** Returns an iterate to traverse the super chain without doing TObjectPtr access tracking, starting with this struct */
+	FConstSuperStructIterator GetSuperStructIterator() const
+	{
+		return FConstSuperStructIterator(this);
+	}
 
 	/** Struct this inherits from, may be null */
 	UStruct* GetSuperStruct() const
@@ -737,7 +893,7 @@ public:
 	UE_INTERNAL COREUOBJECT_API virtual void TrackDefaultInitializedProperties(void* DefaultData) const;
 
 	/* Returns true if this struct has Asset Registry searchable properties */
-	FORCEINLINE bool HasAssetRegistrySearchableProperties() const
+	UE_FORCEINLINE_HINT bool HasAssetRegistrySearchableProperties() const
 	{
 		return bHasAssetRegistrySearchableProperties;
 	}
@@ -754,7 +910,7 @@ public:
 	}
 
 	/** Deletes the UnresolvedScriptProperties array */
-	FORCEINLINE void DeleteUnresolvedScriptProperties()
+	inline void DeleteUnresolvedScriptProperties()
 	{
 		if (UnresolvedScriptProperties)
 		{
@@ -830,7 +986,7 @@ protected:
 #endif // WITH_EDITORONLY_DATA
 
 	/** Serializes list of properties to a te, using property tags to handle mismatches */
-	COREUOBJECT_API void LoadTaggedPropertiesFromText(FStructuredArchive::FSlot Slot, uint8* Data, UStruct* DefaultsStruct, uint8* Defaults, const UObject* BreakRecursionIfFullyLoad) const;
+	COREUOBJECT_API void LoadTaggedPropertiesFromText(FStructuredArchive::FSlot Slot, uint8* Data, const UStruct* DefaultsStruct, const uint8* Defaults, const UObject* BreakRecursionIfFullyLoad) const;
 
 private:
 #if USTRUCT_FAST_ISCHILDOF_IMPL == USTRUCT_ISCHILDOF_STRUCTARRAY
@@ -846,8 +1002,16 @@ private:
 	/** This method is private to discourage extension of the StructStateFlags. Returns true if StructStateFlags contains all the TestStructStateFlags specified. */
 	bool HasAllStructStateFlags(EStructStateFlags TestStructStateFlags) const;
 
-	COREUOBJECT_API void SerializeVersionedTaggedProperties(FStructuredArchive::FSlot Slot, uint8* Data, UStruct* DefaultsStruct, uint8* Defaults, const UObject* BreakRecursionIfFullyLoad) const;
+	void SerializeVersionedTaggedProperties(FStructuredArchive::FSlot Slot, uint8* Data, const UStruct* DefaultsStruct, const uint8* Defaults, const UObject* BreakRecursionIfFullyLoad) const;
 };
+
+#if UE_WITH_CONSTINIT_UOBJECT
+// Private access to protected base class for UHT generated code
+UE_INTERNAL inline consteval FStructBaseChain* UE::Private::AsStructBaseChain(UStruct* Struct)
+{
+	return Struct;
+}
+#endif // UE_WITH_CONSTINIT_UOBJECT
 
 /**
  * Flags describing a struct
@@ -939,46 +1103,6 @@ enum EStructFlags
 };
 
 
-/** type traits to cover the custom aspects of a script struct **/
-template <class CPPSTRUCT>
-struct TStructOpsTypeTraitsBase2
-{
-	enum
-	{
-		WithZeroConstructor            = false,                         // struct can be constructed as a valid object by filling its memory footprint with zeroes.
-		WithNoInitConstructor          = false,                         // struct has a constructor which takes an EForceInit parameter which will force the constructor to perform initialization, where the default constructor performs 'uninitialization'.
-		WithNoDestructor               = false,                         // struct will not have its destructor called when it is destroyed.
-		WithCopy                       = !TIsPODType<CPPSTRUCT>::Value, // struct can be copied via its copy assignment operator.
-		WithIdenticalViaEquality       = false,                         // struct can be compared via its operator==.  This should be mutually exclusive with WithIdentical.
-		WithIdentical                  = false,                         // struct can be compared via an Identical(const T* Other, uint32 PortFlags) function.  This should be mutually exclusive with WithIdenticalViaEquality.
-		WithExportTextItem             = false,                         // struct has an ExportTextItem function used to serialize its state into a string.
-		WithImportTextItem             = false,                         // struct has an ImportTextItem function used to deserialize a string into an object of that class.
-		WithAddStructReferencedObjects = false,                         // struct has an AddStructReferencedObjects function which allows it to add references to the garbage collector.
-		WithSerializer                 = false,                         // struct has a Serialize function for serializing its state to an FArchive.
-		WithStructuredSerializer       = false,                         // struct has a Serialize function for serializing its state to an FStructuredArchive.
-		WithPostSerialize              = false,                         // struct has a PostSerialize function which is called after it is serialized
-		WithNetSerializer              = false,                         // struct has a NetSerialize function for serializing its state to an FArchive used for network replication.
-		WithNetDeltaSerializer         = false,                         // struct has a NetDeltaSerialize function for serializing differences in state from a previous NetSerialize operation.
-		WithSerializeFromMismatchedTag = false,                         // struct has a SerializeFromMismatchedTag function for converting from other property tags.
-		WithStructuredSerializeFromMismatchedTag = false,               // struct has an FStructuredArchive-based SerializeFromMismatchedTag function for converting from other property tags.
-		WithPostScriptConstruct        = false,                         // struct has a PostScriptConstruct func tion which is called after it is constructed in blueprints
-		WithNetSharedSerialization     = false,                         // struct has a NetSerialize function that does not require the package map to serialize its state.
-		WithGetPreloadDependencies     = false,                         // struct has a GetPreloadDependencies function to return all objects that will be Preload()ed when the struct is serialized at load time.
-		WithPureVirtual                = false,                         // struct has PURE_VIRTUAL functions and cannot be constructed when CHECK_PUREVIRTUALS is true
-		WithFindInnerPropertyInstance  = false,							// struct has a FindInnerPropertyInstance function that can provide an FProperty and data pointer when given a property FName
-		WithCanEditChange			   = false,							// struct has an editor-only CanEditChange function that can conditionally make child properties read-only in the details panel (same idea as UObject::CanEditChange)
-		WithClearOnFinishDestroy	   = false,							// struct should be cleared during owner UObject's FinishDestroy. Clearing calls destructor and initializes again to default value. This is intended for structs which may need to access UObject pointer members during destruction. Referenced objects may already have their FinishDestroy() called. Clearing should ensure that no UObject pointer members are used during the final destruction.
-		WithVisitor					   = false,							// struct has Visit function that allows to visit additional properties
-		WithIntrusiveOptionalSafeForGC = false,							// struct with an intrusive unset state for TOptional certifies that object fields it contains are nulled in the unset state
-	};
-
-	static constexpr EPropertyObjectReferenceType WithSerializerObjectReferences = EPropertyObjectReferenceType::Conservative; // struct's Serialize method(s) may serialize object references of these types - default Conservative means unknown and object reference collector archives should serialize this struct 
-};
-
-template<class CPPSTRUCT>
-struct TStructOpsTypeTraits : public TStructOpsTypeTraitsBase2<CPPSTRUCT>
-{
-};
 
 #if CHECK_PUREVIRTUALS
 #define DISABLE_ABSTRACT_CONSTRUCT TStructOpsTypeTraits<CPPSTRUCT>::WithPureVirtual
@@ -991,7 +1115,7 @@ struct TStructOpsTypeTraits : public TStructOpsTypeTraitsBase2<CPPSTRUCT>
 	 * Selection of AddStructReferencedObjects check.
 	 */
 	template<class CPPSTRUCT>
-	FORCEINLINE void AddStructReferencedObjectsOrNot(void* A, FReferenceCollector& Collector)
+	inline void AddStructReferencedObjectsOrNot(void* A, FReferenceCollector& Collector)
 	{
 		if constexpr (TStructOpsTypeTraits<CPPSTRUCT>::WithAddStructReferencedObjects)
 		{
@@ -999,93 +1123,672 @@ struct TStructOpsTypeTraits : public TStructOpsTypeTraitsBase2<CPPSTRUCT>
 		}
 	}
 
+namespace UE::CodeGen::ConstInit
+{
+	struct FScriptStructParams;
+}
+
+namespace UE::CoreUObject::Private
+{
+	/** Filled by implementation classes to report their capabilities */
+	struct FCapabilities
+	{
+		EPropertyFlags ComputedPropertyFlags;
+		EPropertyObjectReferenceType HasSerializerObjectReferences;
+		bool HasNoopConstructor : 1;
+		bool HasZeroConstructor : 1;
+		bool HasDestructor : 1;
+		bool HasSerializer : 1;
+		bool HasStructuredSerializer : 1;
+		bool HasPostSerialize : 1;
+		bool HasNetSerializer : 1;
+		bool HasNetSharedSerialization : 1;
+		bool HasNetDeltaSerializer : 1;
+		bool HasPostScriptConstruct : 1;
+		bool IsPlainOldData : 1;
+		bool IsUECoreType : 1;
+		bool IsUECoreVariant : 1;
+		bool HasCopy : 1;
+		bool HasIdentical : 1;
+		bool HasExportTextItem : 1;
+		bool HasImportTextItem : 1;
+		bool HasAddStructReferencedObjects : 1;
+		bool HasSerializeFromMismatchedTag : 1;
+		bool HasStructuredSerializeFromMismatchedTag : 1;
+		bool HasGetTypeHash : 1;
+		bool HasIntrusiveUnsetOptionalState : 1;
+		bool IsAbstract : 1;
+		bool HasFindInnerPropertyInstance : 1;
+		bool ClearOnFinishDestroy : 1;
+#if WITH_EDITOR
+		bool HasCanEditChange : 1;
+#endif
+		bool HasVisitor : 1;
+		bool HasGetPreloadDependencies : 1;
+		bool IsIntrusiveOptionalSafeForGC : 1;
+	};
+
+	template <typename CppStruct>
+	constexpr FCapabilities GetCapabilities()
+	{
+		using TraitsType = TStructOpsTypeTraits<CppStruct>;
+
+		constexpr FCapabilities Capabilities {
+			.ComputedPropertyFlags =
+				(TIsPODType<CppStruct>::Value ? CPF_IsPlainOldData : CPF_None) |
+				(std::is_trivially_destructible_v<CppStruct> ? CPF_NoDestructor : CPF_None) |
+				(TIsZeroConstructType<CppStruct>::Value ? CPF_ZeroConstructor : CPF_None) |
+				(TModels_V<CGetTypeHashable, CppStruct> ? CPF_HasGetValueTypeHash : CPF_None),
+			.HasSerializerObjectReferences				= TraitsType::WithSerializerObjectReferences,
+			.HasNoopConstructor							= TraitsType::WithNoInitConstructor,
+			.HasZeroConstructor							= TraitsType::WithZeroConstructor,
+			.HasDestructor								= !(TraitsType::WithNoDestructor || TIsPODType<CppStruct>::Value),
+			.HasSerializer								= TraitsType::WithSerializer,
+			.HasStructuredSerializer					= TraitsType::WithStructuredSerializer,
+			.HasPostSerialize							= TraitsType::WithPostSerialize,
+			.HasNetSerializer							= TraitsType::WithNetSerializer,
+			.HasNetSharedSerialization					= TraitsType::WithNetSharedSerialization,
+			.HasNetDeltaSerializer						= TraitsType::WithNetDeltaSerializer,
+			.HasPostScriptConstruct						= TraitsType::WithPostScriptConstruct,
+			.IsPlainOldData								= TIsPODType<CppStruct>::Value,
+			.IsUECoreType								= TIsUECoreType<CppStruct>::Value,
+			.IsUECoreVariant							= TIsUECoreVariant<CppStruct>::Value,
+			.HasCopy									= TraitsType::WithCopy,
+			.HasIdentical								= TraitsType::WithIdentical || TraitsType::WithIdenticalViaEquality,
+			.HasExportTextItem							= TraitsType::WithExportTextItem,
+			.HasImportTextItem							= TraitsType::WithImportTextItem,
+			.HasAddStructReferencedObjects				= TraitsType::WithAddStructReferencedObjects,
+			.HasSerializeFromMismatchedTag				= TraitsType::WithSerializeFromMismatchedTag,
+			.HasStructuredSerializeFromMismatchedTag	= TraitsType::WithStructuredSerializeFromMismatchedTag,
+			.HasGetTypeHash								= TModels_V<CGetTypeHashable, CppStruct>,
+			.HasIntrusiveUnsetOptionalState				= ::HasIntrusiveUnsetOptionalState<CppStruct>(),
+			.IsAbstract									= TIsAbstract<CppStruct>::Value,
+			.HasFindInnerPropertyInstance				= TraitsType::WithFindInnerPropertyInstance,
+			.ClearOnFinishDestroy						= TraitsType::WithClearOnFinishDestroy,
+#if WITH_EDITOR
+			.HasCanEditChange							= TraitsType::WithCanEditChange,
+#endif
+			.HasVisitor									= TraitsType::WithVisitor,
+			.HasGetPreloadDependencies					= TraitsType::WithGetPreloadDependencies,
+			.IsIntrusiveOptionalSafeForGC				= TraitsType::WithIntrusiveOptionalSafeForGC,
+		};
+		return Capabilities;
+	}
+
+	template <typename CppStruct>
+		requires (!TStructOpsTypeTraits<CppStruct>::WithZeroConstructor)
+	void Construct(void* Dest)
+	{
+		using TraitsType = TStructOpsTypeTraits<CppStruct>;
+
+#if CHECK_PUREVIRTUALS
+		if constexpr (!TraitsType::WithPureVirtual)
+#endif
+		{
+			if constexpr (TraitsType::WithNoInitConstructor)
+			{
+				::new (Dest) CppStruct(ForceInit);
+			}
+			else
+			{
+				::new (Dest) CppStruct();
+			}
+		}
+	}
+
+#if !(UE_BUILD_TEST || UE_BUILD_SHIPPING)
+	template <typename CppStruct>
+		requires (!TStructOpsTypeTraits<CppStruct>::WithZeroConstructor)
+	void ConstructForTests(void* Dest)
+	{
+		using TraitsType = TStructOpsTypeTraits<CppStruct>;
+
+#if CHECK_PUREVIRTUALS
+		if constexpr (!TraitsType::WithPureVirtual)
+#endif
+		{
+			if constexpr (TraitsType::WithNoInitConstructor)
+			{
+				::new (Dest) CppStruct(ForceInit);
+			}
+			else
+			{
+				// NOTE: unlike regular "Construct", no value init here! (missing "()")
+				::new (Dest) CppStruct;
+			}
+		}
+	}
+#endif
+
+	template <typename CppStruct>
+		requires (!TStructOpsTypeTraits<CppStruct>::WithNoDestructor && !TIsPODType<CppStruct>::Value)
+	void Destruct(void* Dest)
+	{
+		DestructItem((CppStruct*)Dest);
+	}
+
+	template <typename CppStruct>
+		requires (!!TStructOpsTypeTraits<CppStruct>::WithSerializer)
+	bool SerializeArchive(FArchive& Ar, void* Data, UStruct* DefaultsStruct, const void* Defaults)
+	{
+		if constexpr (TModels_V<CStructSerializableWithDefaults, CppStruct>)
+		{
+			return ((CppStruct*)Data)->Serialize(Ar, DefaultsStruct, Defaults);
+		}
+		else
+		{
+			return ((CppStruct*)Data)->Serialize(Ar);
+		}
+	}
+
+	template <typename CppStruct>
+		requires (!!TStructOpsTypeTraits<CppStruct>::WithStructuredSerializer)
+	bool SerializeSlot(FStructuredArchive::FSlot Slot, void* Data, UStruct* DefaultsStruct, const void* Defaults)
+	{
+		if constexpr (TModels_V<CStructStructuredSerializableWithDefaults, CppStruct>)
+		{
+			return ((CppStruct*)Data)->Serialize(Slot, DefaultsStruct, Defaults);
+		}
+		else
+		{
+			return ((CppStruct*)Data)->Serialize(Slot);
+		}
+	}
+
+	template <typename CppStruct>
+		requires (!!TStructOpsTypeTraits<CppStruct>::WithPostSerialize)
+	void PostSerialize(const FArchive& Ar, void *Data)
+	{
+		((CppStruct*)Data)->PostSerialize(Ar);
+	}
+
+	template <typename CppStruct>
+		requires (!!TStructOpsTypeTraits<CppStruct>::WithNetSerializer)
+	bool NetSerialize(FArchive& Ar, UPackageMap* Map, bool& bOutSuccess, void* Data)
+	{
+		return ((CppStruct*)Data)->NetSerialize(Ar, Map, bOutSuccess);
+	}
+
+	template <typename CppStruct>
+		requires (!!TStructOpsTypeTraits<CppStruct>::WithNetDeltaSerializer)
+	bool NetDeltaSerialize(FNetDeltaSerializeInfo& DeltaParms, void* Data)
+	{
+		return ((CppStruct*)Data)->NetDeltaSerialize(DeltaParms);
+	}
+
+	template <typename CppStruct>
+		requires (!!TStructOpsTypeTraits<CppStruct>::WithPostScriptConstruct)
+	void PostScriptConstruct(void* Data)
+	{
+		((CppStruct*)Data)->PostScriptConstruct();
+	}
+
+	template <typename CppStruct>
+		requires (!!TStructOpsTypeTraits<CppStruct>::WithGetPreloadDependencies)
+	void GetPreloadDependencies(void* Data, TArray<UObject*>& OutDeps)
+	{
+		((CppStruct*)Data)->GetPreloadDependencies(OutDeps);
+	}
+
+	template <typename CppStruct>
+		requires (!!TStructOpsTypeTraits<CppStruct>::WithCopy)
+	bool Copy(void* Dest, void const* Src, int32 ArrayDim)
+	{
+		static_assert((!TIsPODType<CppStruct>::Value), "You probably don't want custom copy for a POD type.");
+
+		CppStruct* TypedDest = (CppStruct*)Dest;
+		const CppStruct* TypedSrc  = (const CppStruct*)Src;
+
+		for (; ArrayDim; --ArrayDim)
+		{
+			*TypedDest++ = *TypedSrc++;
+		}
+		return true;
+	}
+
+	// If you get an overload resolution error here, it's likely you've specified both WithIdentical and WithIdenticalViaEquality
+	// in your TStructOpsTypeTraits, which is not supported.
+	template <typename CppStruct>
+		requires (!!TStructOpsTypeTraits<CppStruct>::WithIdentical)
+	bool Identical(const void* A, const void* B, uint32 PortFlags, bool& bOutResult)
+	{
+		bOutResult = ((const CppStruct*)A)->Identical((const CppStruct*)B, PortFlags);
+		return true;
+	}
+	template <typename CppStruct>
+		requires (!!TStructOpsTypeTraits<CppStruct>::WithIdenticalViaEquality)
+	bool Identical(const void* A, const void* B, uint32 PortFlags, bool& bOutResult)
+	{
+		bOutResult = (*(const CppStruct*)A == *(const CppStruct*)B);
+		return true;
+	}
+
+	template <typename CppStruct>
+		requires (!!TStructOpsTypeTraits<CppStruct>::WithExportTextItem)
+	bool ExportTextItem(FString& ValueStr, const void* PropertyValue, const void* DefaultValue, UObject* Parent, int32 PortFlags, UObject* ExportRootScope)
+	{
+		if (DefaultValue)
+		{
+			return ((const CppStruct*)PropertyValue)->ExportTextItem(ValueStr, *(const CppStruct*)DefaultValue, Parent, PortFlags, ExportRootScope);
+		}
+		else
+		{
+			TTypeCompatibleBytes<CppStruct> TmpDefaultValue;
+			FMemory::Memzero(TmpDefaultValue.GetTypedPtr(), sizeof(CppStruct));
+			if constexpr (!GetCapabilities<CppStruct>().HasZeroConstructor)
+			{
+				Construct<CppStruct>(TmpDefaultValue.GetTypedPtr());
+			}
+
+			const bool bResult = ((const CppStruct*)PropertyValue)->ExportTextItem(ValueStr, *(const CppStruct*)TmpDefaultValue.GetTypedPtr(), Parent, PortFlags, ExportRootScope);
+
+			if constexpr (GetCapabilities<CppStruct>().HasDestructor)
+			{
+				Destruct<CppStruct>(TmpDefaultValue.GetTypedPtr());
+			}
+
+			return bResult;
+		}
+	}
+
+	template <typename CppStruct>
+		requires (!!TStructOpsTypeTraits<CppStruct>::WithImportTextItem)
+	bool ImportTextItem(const TCHAR*& Buffer, void* Data, int32 PortFlags, UObject* OwnerObject, FOutputDevice* ErrorText)
+	{
+		return ((CppStruct*)Data)->ImportTextItem(Buffer, PortFlags, OwnerObject, ErrorText);
+	}
+
+	template <typename CppStruct>
+		requires (!!TStructOpsTypeTraits<CppStruct>::WithFindInnerPropertyInstance)
+	bool FindInnerPropertyInstance(FName PropertyName, const void* Data, const FProperty*& OutProp, const void*& OutData)
+	{
+		return ((CppStruct*)Data)->FindInnerPropertyInstance(PropertyName, OutProp, OutData);
+	}
+
+	template <typename CppStruct>
+		requires (!!TStructOpsTypeTraits<CppStruct>::WithAddStructReferencedObjects)
+	void (*AddStructReferencedObjects())(void* A, FReferenceCollector& Collector)
+	{
+		return &AddStructReferencedObjectsOrNot<CppStruct>;
+	}
+
+	template <typename CppStruct>
+		requires (!!TStructOpsTypeTraits<CppStruct>::WithSerializeFromMismatchedTag)
+	bool SerializeFromMismatchedTag(FPropertyTag const& Tag, FArchive& Ar, void* Data)
+	{
+		if constexpr (TIsUECoreType<CppStruct>::Value)
+		{
+			// Custom version of SerializeFromMismatchedTag for core types, which don't have access to FPropertyTag.
+			FName StructName;
+			if (Tag.GetType().GetName() == NAME_StructProperty && Tag.GetType().GetParameterCount() >= 1)
+			{
+				StructName = Tag.GetType().GetParameterName(0);
+			}
+			return ((CppStruct*)Data)->SerializeFromMismatchedTag(StructName, Ar);
+		}
+		else
+		{
+			return ((CppStruct*)Data)->SerializeFromMismatchedTag(Tag, Ar);
+		}
+	}
+
+	template <typename CppStruct>
+		requires (!!TStructOpsTypeTraits<CppStruct>::WithStructuredSerializeFromMismatchedTag)
+	bool StructuredSerializeFromMismatchedTag(FPropertyTag const& Tag, FStructuredArchive::FSlot Slot, void* Data)
+	{
+		if constexpr (TIsUECoreType<CppStruct>::Value)
+		{
+			// Custom version of SerializeFromMismatchedTag for core types, which don't understand FPropertyTag.
+			FName StructName;
+			if (Tag.GetType().GetName() == NAME_StructProperty && Tag.GetType().GetParameterCount() >= 1)
+			{
+				StructName = Tag.GetType().GetParameterName(0);
+			}
+			return ((CppStruct*)Data)->SerializeFromMismatchedTag(StructName, Slot);
+		}
+		else
+		{
+			return ((CppStruct*)Data)->SerializeFromMismatchedTag(Tag, Slot);
+		}
+	}
+
+	template <typename CppStruct>
+		requires (TModels_V<CGetTypeHashable, CppStruct>)
+	uint32 GetStructTypeHash(const void* Src)
+	{
+		return GetTypeHashHelper(*(const CppStruct*)Src);
+	}
+
+	template <typename CppStruct>
+		requires (HasIntrusiveUnsetOptionalState<CppStruct>())
+	void InitializeIntrusiveUnsetOptionalValue(void* Data)
+	{
+		new (Data) TOptional<CppStruct>();
+	}
+
+	template <typename CppStruct>
+		requires (HasIntrusiveUnsetOptionalState<CppStruct>())
+	bool IsIntrusiveOptionalValueSet(const void* Data)
+	{
+		return reinterpret_cast<const TOptional<CppStruct>*>(Data)->IsSet();
+	}
+
+	template <typename CppStruct>
+		requires (HasIntrusiveUnsetOptionalState<CppStruct>())
+	void ClearIntrusiveOptionalValue(void* Data)
+	{
+		reinterpret_cast<TOptional<CppStruct>*>(Data)->Reset();
+	}
+
+#if WITH_EDITOR
+	template <typename CppStruct>
+		requires (!!TStructOpsTypeTraits<CppStruct>::WithCanEditChange)
+	bool CanEditChange(const FEditPropertyChain& PropertyChain, const void* Data)
+	{
+		return ((const CppStruct*)Data)->CanEditChange(PropertyChain);
+	}
+	#define UE_FOREACH_FAKE_VTABLE_FUNC_EDITOR_ONLY(...) __VA_ARGS__
+#else
+	#define UE_FOREACH_FAKE_VTABLE_FUNC_EDITOR_ONLY(...)
+#endif // WITH_EDITOR
+
+#if !(UE_BUILD_TEST || UE_BUILD_SHIPPING)
+	#define UE_FOREACH_FAKE_VTABLE_FUNC_WITH_TESTS_ONLY(...) __VA_ARGS__
+#else
+	#define UE_FOREACH_FAKE_VTABLE_FUNC_WITH_TESTS_ONLY(...)
+#endif
+
+	template <typename CppStruct>
+		requires (!!TStructOpsTypeTraits<CppStruct>::WithVisitor)
+	EPropertyVisitorControlFlow Visit(FPropertyVisitorContext& Context, const TFunctionRef<EPropertyVisitorControlFlow(const FPropertyVisitorContext& Context)> InFunc)
+	{
+		CppStruct* Struct = (CppStruct*)Context.Data.PropertyData;
+		return Struct->Visit(Context, InFunc);
+	}
+
+	template <typename CppStruct>
+		requires (!!TStructOpsTypeTraits<CppStruct>::WithVisitor)
+	void* ResolveVisitedPathInfo(void* Data, const FPropertyVisitorInfo& Info)
+	{
+		return ((CppStruct*)Data)->ResolveVisitedPathInfo(Info);
+	}
+
+	#define UE_FOREACH_FAKE_VTABLE_FUNC(IndexNameFunctype) \
+		IndexNameFunctype(0,	Construct,								void(void* Address)) \
+		UE_FOREACH_FAKE_VTABLE_FUNC_WITH_TESTS_ONLY( \
+		IndexNameFunctype(1,	ConstructForTests,						void(void* Address)) \
+		) \
+		IndexNameFunctype(2,	Destruct,								void(void* Address)) \
+		IndexNameFunctype(3,	SerializeArchive,						bool(FArchive& Ar, void* Data, UStruct* DefaultsStruct, const void* Defaults)) \
+		IndexNameFunctype(4,	SerializeSlot,							bool(FStructuredArchive::FSlot Slot, void* Data, UStruct* DefaultsStruct, const void* Defaults)) \
+		IndexNameFunctype(5,	PostSerialize,							void(const FArchive& Ar, void* Data)) \
+		IndexNameFunctype(6,	NetSerialize,							bool(FArchive& Ar, UPackageMap* Map, bool& bOutSuccess, void* Data)) \
+		IndexNameFunctype(7,	NetDeltaSerialize,						bool(FNetDeltaSerializeInfo& DeltaParms, void* Data)) \
+		IndexNameFunctype(8,	PostScriptConstruct,					void(void* Data)) \
+		IndexNameFunctype(9,	GetPreloadDependencies,					void(void* Data, TArray<UObject*>& OutDeps)) \
+		IndexNameFunctype(10,	Copy,									bool(void* Dest, void const* Src, int32 ArrayDim)) \
+		IndexNameFunctype(11,	Identical,								bool(const void* A, const void* B, uint32 PortFlags, bool& bOutResult)) \
+		IndexNameFunctype(12,	ExportTextItem,							bool(FString& ValueStr, const void* PropertyValue, const void* DefaultValue, UObject* Parent, int32 PortFlags, UObject* ExportRootScope)) \
+		IndexNameFunctype(13,	ImportTextItem,							bool(const TCHAR*& Buffer, void* Data, int32 PortFlags, UObject* OwnerObject, FOutputDevice* ErrorText)) \
+		IndexNameFunctype(14,	FindInnerPropertyInstance,				bool(FName PropertyName, const void* Data, const FProperty*& OutProp, const void*& OutData)) \
+		IndexNameFunctype(15,	AddStructReferencedObjects,				void(*())(void* A, FReferenceCollector& Collector)) \
+		IndexNameFunctype(16,	SerializeFromMismatchedTag,				bool(FPropertyTag const& Tag, FArchive& Ar, void* Data)) \
+		IndexNameFunctype(17,	StructuredSerializeFromMismatchedTag,	bool(FPropertyTag const& Tag, FStructuredArchive::FSlot Slot, void* Data)) \
+		IndexNameFunctype(18,	GetStructTypeHash,						uint32(const void* Src)) \
+		IndexNameFunctype(19,	InitializeIntrusiveUnsetOptionalValue,	void(void* Data)) \
+		IndexNameFunctype(20,	IsIntrusiveOptionalValueSet,			bool(const void* Data)) \
+		IndexNameFunctype(21,	ClearIntrusiveOptionalValue,			void(void* Data)) \
+		UE_FOREACH_FAKE_VTABLE_FUNC_EDITOR_ONLY( \
+		IndexNameFunctype(22,	CanEditChange,							bool(const FEditPropertyChain& PropertyChain, const void* Data)) \
+		) \
+		IndexNameFunctype(23,	Visit,									EPropertyVisitorControlFlow(FPropertyVisitorContext& Context, const TFunctionRef<EPropertyVisitorControlFlow(const FPropertyVisitorContext& Context)> InFunc)) \
+		IndexNameFunctype(24,	ResolveVisitedPathInfo,					void*(void* Data, const FPropertyVisitorInfo& Info))
+
+	// These represent one function per optional function in the fake vtable.
+	enum class EStructOpsFakeVTableFlags : uint32
+	{
+		None = 0,
+
+		#define UE_VTABLE_ENUM(Index, Name, Functype) Name = 1u << Index,
+		UE_FOREACH_FAKE_VTABLE_FUNC(UE_VTABLE_ENUM)
+		#undef UE_VTABLE_ENUM
+	};
+	ENUM_CLASS_FLAGS(EStructOpsFakeVTableFlags)
+
+	template <EStructOpsFakeVTableFlags Flag>
+	struct THandlingFunctionType;
+	template <typename CppStruct, EStructOpsFakeVTableFlags Flag>
+	struct THandlingFunctionPtr;
+
+	#define UE_VTABLE_FUNC(Index, Name, Functype) \
+		template <> \
+		struct THandlingFunctionType<EStructOpsFakeVTableFlags::Name> \
+		{ \
+			using Type = Functype; \
+		}; \
+		template <typename CppStruct> \
+		struct THandlingFunctionPtr<CppStruct, EStructOpsFakeVTableFlags::Name> \
+		{ \
+			inline static constexpr TIdentity_T<Functype>* Value = &Name<CppStruct>; \
+		};
+	UE_FOREACH_FAKE_VTABLE_FUNC(UE_VTABLE_FUNC)
+	#undef UE_VTABLE_FUNC
+
+	template <typename CppStruct>
+	constexpr EStructOpsFakeVTableFlags GetStructOpsFakeVTableFlags()
+	{
+		using TraitsType = TStructOpsTypeTraits<CppStruct>;
+
+		EStructOpsFakeVTableFlags Result = EStructOpsFakeVTableFlags::None;
+
+		#define UE_VTABLE_SETFLAG(Index, Name, Functype) \
+			if constexpr (requires(TIdentity_T<Functype>*& PtrRef) { PtrRef = &Name<CppStruct>; }) /* assignment to RefPtr shouldn't be needed, but is a workaround for MSVC bug: https://developercommunity.microsoft.com/t/Compiler-fails-overload-resolution-when/10939568 */ \
+			{ \
+				Result |= EStructOpsFakeVTableFlags::Name; \
+			}
+		UE_FOREACH_FAKE_VTABLE_FUNC(UE_VTABLE_SETFLAG)
+		#undef UE_VTABLE_SETFLAG
+
+		return Result;
+	}
+
+	struct FStructOpsFakeVTable
+	{
+		// These flags will indicate which functions are present in the HandlingFunctions array.
+		EStructOpsFakeVTableFlags Flags;
+
+		/** Struct capabilities */
+		FCapabilities Capabilities;
+
+// MSVC doesn't like zero-sized arrays in the middle of structs
+#ifndef _MSC_VER
+		// One function pointer will exist in this array for every corresponding flag in Flags.
+		// The function pointer types will be different, depending on the required signature, and
+		// will need to be cast to the right type before being called.
+		void (*HandlingFunctions[0])();
+#endif
+
+		// Retrieves a handling func associated with a particular flag.
+		template <EStructOpsFakeVTableFlags FuncFlag>
+		UE_REWRITE auto GetHandlingFunc() const
+		{
+			// Ensure a single flag is passed
+			static_assert(EnumNumSetFlags(FuncFlag) == 1);
+
+#ifdef _MSC_VER
+	#pragma warning(push)
+	#pragma warning(disable : 4191) // unsafe conversion from 'function pointer type A' to 'function pointer type B'
+#endif
+			return (typename THandlingFunctionType<FuncFlag>::Type*)this->GetHandlingFuncImpl(FuncFlag);
+#ifdef _MSC_VER
+	#pragma warning(pop)
+#endif
+		}
+
+	private:
+		void (*GetHandlingFuncImpl(EStructOpsFakeVTableFlags FuncFlag) const)()
+		{
+			// Ensure that the fake vtable actually contains an entry for the requested function
+			check(!!(this->Flags & FuncFlag));
+
+			// Mask off all higher flags
+			uint32 StructFlagsInt = (uint32)this->Flags;
+			StructFlagsInt &= (uint32)FuncFlag - 1;
+
+			// The number of remaining flags will be the index of the function into the function table.
+			// Hopefully this turns into a popcnt.
+			uint32 Index = 0;
+			while (StructFlagsInt != 0)
+			{
+				StructFlagsInt &= StructFlagsInt - 1;
+				++Index;
+			}
+
+#ifdef _MSC_VER
+			// Ensure that the end of the struct is where the start of the function pointer array in TStructOpsFakeVTable will be.
+			static_assert(alignof(FStructOpsFakeVTable) == alignof(void(*)()));
+			return ((void(**)())(this + 1))[Index];
+#else
+			return this->HandlingFunctions[Index];
+#endif
+		}
+	};
+
+	template <auto... Funcs>
+	struct TStructOpsFakeVTable : public FStructOpsFakeVTable 
+	{
+		TTuple<decltype(Funcs)...> Functions;
+	};
+
+	template <>
+	struct TStructOpsFakeVTable<> : public FStructOpsFakeVTable 
+	{
+	};
+
+	// This represents an array of function pointers to handling functions and a header describing the capabilities
+	// of the struct. Only one pointer exists per handling function. The index of the handling function is the index
+	// of the set bit in the capabilities.
+	//
+	// Example: a struct S containing HasDestructor and HasIdentical would be laid out like this in memory:
+	//   ComputedPropertyFlags
+    //   HasSerializerObjectReferences
+	//   ...:                         false
+	//   HasDestructor:               true
+	//   ...:                         false
+	//   HasIdentical:                true
+	//   ...:                         false
+	//   void(*HandlingFunctions[2]): { &Destruct<S>, &Identical<S> }
+	//
+	template <typename CppStruct, auto... Funcs>
+	inline constexpr const TStructOpsFakeVTable<Funcs...> TStructOpsFakeVTableInstance = 
+	{
+		{
+			GetStructOpsFakeVTableFlags<CppStruct>(),
+			GetCapabilities<CppStruct>()
+		},
+		MakeTuple(Funcs...)
+	};
+	template <typename CppStruct>
+	inline constexpr const TStructOpsFakeVTable<> TStructOpsFakeVTableInstance<CppStruct> = 
+	{
+		{
+			GetStructOpsFakeVTableFlags<CppStruct>(),
+			GetCapabilities<CppStruct>()
+		}
+	};
+
+	template <typename CppStruct, EStructOpsFakeVTableFlags Flags, auto... Funcs>
+	struct TStructOpsFakeVTableForTypeImpl : TStructOpsFakeVTableForTypeImpl<CppStruct, EnumRemoveLowestSetFlag(Flags), Funcs..., THandlingFunctionPtr<CppStruct, EnumLowestSetFlag(Flags)>::Value>
+	{
+	};
+
+	template <typename CppStruct, auto... Funcs>
+	struct TStructOpsFakeVTableForTypeImpl<CppStruct, EStructOpsFakeVTableFlags::None, Funcs...>
+	{
+		inline static constexpr const FStructOpsFakeVTable* Value = &TStructOpsFakeVTableInstance<CppStruct, Funcs...>;
+	};
+
+	template <typename CppStruct>
+	using TStructOpsFakeVTableForType = TStructOpsFakeVTableForTypeImpl<CppStruct, GetStructOpsFakeVTableFlags<CppStruct>()>;
+}
+
 /**
  * Reflection data for a standalone structure declared in a header or as a user defined struct
  */
+UCLASS(MinimalAPI, Config = Engine)
 class UScriptStruct : public UStruct
 {
+	GENERATED_BODY()
 public:
 	/** Interface to template to manage dynamic access to C++ struct construction and destruction **/
 	struct ICppStructOps
 	{
-		/** Filled by implementation classes to report their capabilities */
-		struct FCapabilities
-		{
-			EPropertyFlags ComputedPropertyFlags;
-			EPropertyObjectReferenceType HasSerializerObjectReferences;
-			bool HasNoopConstructor : 1;
-			bool HasZeroConstructor : 1;
-			bool HasDestructor : 1;
-			bool HasSerializer : 1;
-			bool HasStructuredSerializer : 1;
-			bool HasPostSerialize : 1;
-			bool HasNetSerializer : 1;
-			bool HasNetSharedSerialization : 1;
-			bool HasNetDeltaSerializer : 1;
-			bool HasPostScriptConstruct : 1;
-			bool IsPlainOldData : 1;
-			bool IsUECoreType : 1;
-			bool IsUECoreVariant : 1;
-			bool HasCopy : 1;
-			bool HasIdentical : 1;
-			bool HasExportTextItem : 1;
-			bool HasImportTextItem : 1;
-			bool HasAddStructReferencedObjects : 1;
-			bool HasSerializeFromMismatchedTag : 1;
-			bool HasStructuredSerializeFromMismatchedTag : 1;
-			bool HasGetTypeHash : 1;
-			bool HasIntrusiveUnsetOptionalState : 1;
-			bool IsAbstract : 1;
-			bool HasFindInnerPropertyInstance : 1;
-			bool ClearOnFinishDestroy : 1;
-#if WITH_EDITOR
-			bool HasCanEditChange : 1;
-#endif
-			bool HasVisitor : 1;
-		};
+		using FCapabilities = UE::CoreUObject::Private::FCapabilities;
+
+		const UE::CoreUObject::Private::FStructOpsFakeVTable* FakeVPtr;
 
 		/**
 		 * Constructor
 		 * @param InSize: sizeof() of the structure
 		 */
-		ICppStructOps(int32 InSize, int32 InAlignment)
+		constexpr ICppStructOps(int32 InSize, int32 InAlignment)
 			: Size(InSize)
 			, Alignment(InAlignment)
 		{
 		}
-		virtual ~ICppStructOps() {}
 
 		/** returns struct capabilities */
-		virtual FCapabilities GetCapabilities() const = 0;
+		const FCapabilities& GetCapabilities() const
+		{
+			return FakeVPtr->Capabilities;
+		}
 
 		/** return true if this class has a no-op constructor and takes EForceInit to init **/
 		bool HasNoopConstructor() const
 		{
 			return GetCapabilities().HasNoopConstructor;
 		}
+
 		/** return true if memset can be used instead of the constructor **/
 		bool HasZeroConstructor() const
 		{
 			return GetCapabilities().HasZeroConstructor;
 		}
+
 		/** Call the C++ constructor **/
-		virtual void Construct(void *Dest) = 0;
+		void Construct(void *Dest)
+		{
+			FakeVPtr->GetHandlingFunc<UE::CoreUObject::Private::EStructOpsFakeVTableFlags::Construct>()(Dest);
+		}
+
+#if !(UE_BUILD_TEST || UE_BUILD_SHIPPING)
 		/** Call the C++ constructor without value-init (new T instead of new T()) **/
-		virtual void ConstructForTests(void* Dest) = 0;
+		void ConstructForTests(void* Dest)
+		{
+			FakeVPtr->GetHandlingFunc<UE::CoreUObject::Private::EStructOpsFakeVTableFlags::ConstructForTests>()(Dest);
+		}
+#endif
+
 		/** return false if this destructor can be skipped **/
 		bool HasDestructor() const
 		{
 			return GetCapabilities().HasDestructor;
 		}
+
 		/** Call the C++ destructor **/
-		virtual void Destruct(void *Dest) = 0;
+		void Destruct(void *Dest)
+		{
+			FakeVPtr->GetHandlingFunc<UE::CoreUObject::Private::EStructOpsFakeVTableFlags::Destruct>()(Dest);
+		}
+
 		/** return the sizeof() of this structure **/
-		FORCEINLINE int32 GetSize() const
+		UE_FORCEINLINE_HINT int32 GetSize() const
 		{
 			return Size;
 		}
+
 		/** return the alignof() of this structure **/
-		FORCEINLINE int32 GetAlignment() const
+		UE_FORCEINLINE_HINT int32 GetAlignment() const
 		{
 			return Alignment;
 		}
@@ -1095,6 +1798,7 @@ public:
 		{
 			return GetCapabilities().HasSerializer;
 		}
+
 		/** return true if this class can serialize to a structured archive**/
 		bool HasStructuredSerializer() const
 		{
@@ -1102,13 +1806,13 @@ public:
 		}
 
 		UE_DEPRECATED(5.6, "Use the overload of Serialize with defaults.")
-		virtual bool Serialize(FArchive& Ar, void* Data)
+		bool Serialize(FArchive& Ar, void* Data)
 		{
 			return Serialize(Ar, Data, nullptr, nullptr);
 		}
 
 		UE_DEPRECATED(5.6, "Use the overload of Serialize with defaults.")
-		virtual bool Serialize(FStructuredArchive::FSlot Slot, void* Data)
+		bool Serialize(FStructuredArchive::FSlot Slot, void* Data)
 		{
 			return Serialize(Slot, Data, nullptr, nullptr);
 		}
@@ -1117,16 +1821,26 @@ public:
 		 * Serialize this structure.
 		 * @return true if serialization was handled, false to fall back to standard script struct serialization.
 		 */
-		virtual bool Serialize(FArchive& Ar, void* Data, UStruct* DefaultsStruct, const void* Defaults) = 0;
-		virtual bool Serialize(FStructuredArchive::FSlot Slot, void* Data, UStruct* DefaultsStruct, const void* Defaults) = 0;
+		bool Serialize(FArchive& Ar, void* Data, UStruct* DefaultsStruct, const void* Defaults)
+		{
+			return FakeVPtr->GetHandlingFunc<UE::CoreUObject::Private::EStructOpsFakeVTableFlags::SerializeArchive>()(Ar, Data, DefaultsStruct, Defaults);
+		}
+		bool Serialize(FStructuredArchive::FSlot Slot, void* Data, UStruct* DefaultsStruct, const void* Defaults)
+		{
+			return FakeVPtr->GetHandlingFunc<UE::CoreUObject::Private::EStructOpsFakeVTableFlags::SerializeSlot>()(Slot, Data, DefaultsStruct, Defaults);
+		}
 
 		/** return true if this class implements a post serialize call **/
 		bool HasPostSerialize() const
 		{
 			return GetCapabilities().HasPostSerialize;
 		}
+
 		/** Call PostSerialize on this structure */
-		virtual void PostSerialize(const FArchive& Ar, void *Data) = 0;
+		void PostSerialize(const FArchive& Ar, void *Data)
+		{
+			return FakeVPtr->GetHandlingFunc<UE::CoreUObject::Private::EStructOpsFakeVTableFlags::PostSerialize>()(Ar, Data);
+		}
 
 		/** return true if this struct can net serialize **/
 		bool HasNetSerializer() const
@@ -1139,33 +1853,57 @@ public:
 		{
 			return GetCapabilities().HasNetSharedSerialization;
 		}
+
 		/** 
 		 * Net serialize this structure 
 		 * @return true if the struct was serialized, otherwise it will fall back to ordinary script struct net serialization
 		 */
-		virtual bool NetSerialize(FArchive& Ar, class UPackageMap* Map, bool& bOutSuccess, void *Data) = 0;
+		bool NetSerialize(FArchive& Ar, UPackageMap* Map, bool& bOutSuccess, void *Data)
+		{
+			return HasNetSerializer() && FakeVPtr->GetHandlingFunc<UE::CoreUObject::Private::EStructOpsFakeVTableFlags::NetSerialize>()(Ar, Map, bOutSuccess, Data);
+		}
 
 		/** return true if this struct can net delta serialize delta (serialize a network delta from a base state) **/
 		bool HasNetDeltaSerializer() const
 		{
 			return GetCapabilities().HasNetDeltaSerializer;
 		}
+
 		/** 
 		 * Net serialize delta this structure. Serialize a network delta from a base state
 		 * @return true if the struct was serialized, otherwise it will fall back to ordinary script struct net delta serialization
 		 */
-		virtual bool NetDeltaSerialize(FNetDeltaSerializeInfo & DeltaParms, void *Data) = 0;
+		bool NetDeltaSerialize(FNetDeltaSerializeInfo & DeltaParms, void *Data)
+		{
+			return HasNetDeltaSerializer() && FakeVPtr->GetHandlingFunc<UE::CoreUObject::Private::EStructOpsFakeVTableFlags::NetDeltaSerialize>()(DeltaParms, Data);
+		}
 
 		/** return true if this class implements a post script construct call **/
 		bool HasPostScriptConstruct() const
 		{
 			return GetCapabilities().HasPostScriptConstruct;
 		}
+
 		/** Call PostScriptConstruct on this structure */
-		virtual void PostScriptConstruct(void *Data) = 0;
+		void PostScriptConstruct(void *Data)
+		{
+			FakeVPtr->GetHandlingFunc<UE::CoreUObject::Private::EStructOpsFakeVTableFlags::PostScriptConstruct>()(Data);
+		}
+
+		/** return true if this struct has GetPreloadDependencies **/
+		bool HasGetPreloadDependencies() const
+		{
+			return GetCapabilities().HasGetPreloadDependencies;
+		}
 
 		/** Call PreloadDependencies on this structure */
-		virtual void GetPreloadDependencies(void* Data, TArray<UObject*>& OutDeps) = 0;
+		void GetPreloadDependencies(void* Data, TArray<UObject*>& OutDeps)
+		{
+			if (HasGetPreloadDependencies())
+			{
+				FakeVPtr->GetHandlingFunc<UE::CoreUObject::Private::EStructOpsFakeVTableFlags::GetPreloadDependencies>()(Data, OutDeps);
+			}
+		}
 
 		/** return true if this struct should be memcopied **/
 		bool IsPlainOldData() const
@@ -1190,73 +1928,101 @@ public:
 		{
 			return GetCapabilities().HasCopy;
 		}
+
 		/** 
 		 * Copy this structure 
 		 * @return true if the copy was handled, otherwise it will fall back to CopySingleValue
 		 */
-		virtual bool Copy(void* Dest, void const* Src, int32 ArrayDim) = 0;
+		bool Copy(void* Dest, void const* Src, int32 ArrayDim)
+		{
+			return HasCopy() && FakeVPtr->GetHandlingFunc<UE::CoreUObject::Private::EStructOpsFakeVTableFlags::Copy>()(Dest, Src, ArrayDim);
+		}
 
 		/** return true if this struct can compare **/
 		bool HasIdentical() const
 		{
 			return GetCapabilities().HasIdentical;
 		}
+
 		/** 
 		 * Compare this structure
 		 * @return true if the comparison was performed. bOutResult contains the result of the comparison.
 		 */
-		virtual bool Identical(const void* A, const void* B, uint32 PortFlags, bool& bOutResult) = 0;
+		bool Identical(const void* A, const void* B, uint32 PortFlags, bool& bOutResult)
+		{
+			return FakeVPtr->GetHandlingFunc<UE::CoreUObject::Private::EStructOpsFakeVTableFlags::Identical>()(A, B, PortFlags, bOutResult);
+		}
 
 		/** return true if this struct can export **/
 		bool HasExportTextItem() const
 		{
 			return GetCapabilities().HasExportTextItem;
 		}
+
 		/** 
 		 * export this structure 
 		 * @return true if the copy was exported, otherwise it will fall back to FStructProperty::ExportTextItem
 		 */
-		virtual bool ExportTextItem(FString& ValueStr, const void* PropertyValue, const void* DefaultValue, class UObject* Parent, int32 PortFlags, class UObject* ExportRootScope) = 0;
+		bool ExportTextItem(FString& ValueStr, const void* PropertyValue, const void* DefaultValue, UObject* Parent, int32 PortFlags, UObject* ExportRootScope)
+		{
+			return FakeVPtr->GetHandlingFunc<UE::CoreUObject::Private::EStructOpsFakeVTableFlags::ExportTextItem>()(ValueStr, PropertyValue, DefaultValue, Parent, PortFlags, ExportRootScope);
+		}
 
 		/** return true if this struct can import **/
 		bool HasImportTextItem() const
 		{
 			return GetCapabilities().HasImportTextItem;
 		}
+
 		/** 
 		 * import this structure 
 		 * @return true if the copy was imported, otherwise it will fall back to FStructProperty::ImportText
 		 */
-		virtual bool ImportTextItem(const TCHAR*& Buffer, void* Data, int32 PortFlags, class UObject* OwnerObject, FOutputDevice* ErrorText) = 0;
+		bool ImportTextItem(const TCHAR*& Buffer, void* Data, int32 PortFlags, UObject* OwnerObject, FOutputDevice* ErrorText)
+		{
+			return FakeVPtr->GetHandlingFunc<UE::CoreUObject::Private::EStructOpsFakeVTableFlags::ImportTextItem>()(Buffer, Data, PortFlags, OwnerObject, ErrorText);
+		}
 
 		bool HasFindInnerPropertyInstance() const
 		{
 			return GetCapabilities().HasFindInnerPropertyInstance;
 		}
-		virtual bool FindInnerPropertyInstance(FName PropertyName, const void* Data, const FProperty*& OutProp, const void*& OutData) const = 0;
+
+		bool FindInnerPropertyInstance(FName PropertyName, const void* Data, const FProperty*& OutProp, const void*& OutData) const
+		{
+			return FakeVPtr->GetHandlingFunc<UE::CoreUObject::Private::EStructOpsFakeVTableFlags::FindInnerPropertyInstance>()(PropertyName, Data, OutProp, OutData);
+		}
 
 		/** return true if this struct has custom GC code **/
 		bool HasAddStructReferencedObjects() const
 		{
 			return GetCapabilities().HasAddStructReferencedObjects;
 		}
+
 		/** returns true if the native serialize functions may serialize object references of the given type **/
 		bool HasSerializerObjectReferences(EPropertyObjectReferenceType Type) const
 		{
 			return EnumHasAnyFlags(GetCapabilities().HasSerializerObjectReferences, Type);
 		}
+
 		/** 
 		 * return a pointer to a function that can add referenced objects
 		 * @return true if the copy was imported, otherwise it will fall back to FStructProperty::ImportText
 		 */
-		typedef void (*TPointerToAddStructReferencedObjects)(void* A, class FReferenceCollector& Collector);
-		virtual TPointerToAddStructReferencedObjects AddStructReferencedObjects() = 0;
+		using PointerToAddStructReferencedObjectsType = void (*)(void* A, FReferenceCollector& Collector);
+		using TPointerToAddStructReferencedObjects UE_DEPRECATED(5.7, "TPointerToAddStructReferencedObjects has been deprecated, please use PointerToAddStructReferencedObjectsType instead.") = PointerToAddStructReferencedObjectsType;
+
+		PointerToAddStructReferencedObjectsType AddStructReferencedObjects()
+		{
+			return FakeVPtr->GetHandlingFunc<UE::CoreUObject::Private::EStructOpsFakeVTableFlags::AddStructReferencedObjects>()();
+		}
 
 		/** return true if this class wants to serialize from some other tag (usually for conversion purposes) **/
 		bool HasSerializeFromMismatchedTag() const
 		{
 			return GetCapabilities().HasSerializeFromMismatchedTag;
 		}
+
 		bool HasStructuredSerializeFromMismatchedTag() const
 		{
 			return GetCapabilities().HasStructuredSerializeFromMismatchedTag;
@@ -1266,8 +2032,15 @@ public:
 		 * Serialize this structure, from some other tag
 		 * @return true if this succeeded, false will trigger a warning and not serialize at all
 		 */
-		virtual bool SerializeFromMismatchedTag(struct FPropertyTag const& Tag, FArchive& Ar, void *Data) = 0;
-		virtual bool StructuredSerializeFromMismatchedTag(struct FPropertyTag const& Tag, FStructuredArchive::FSlot Slot, void *Data) = 0;
+		bool SerializeFromMismatchedTag(FPropertyTag const& Tag, FArchive& Ar, void *Data)
+		{
+			return FakeVPtr->GetHandlingFunc<UE::CoreUObject::Private::EStructOpsFakeVTableFlags::SerializeFromMismatchedTag>()(Tag, Ar, Data);
+		}
+
+		bool StructuredSerializeFromMismatchedTag(FPropertyTag const& Tag, FStructuredArchive::FSlot Slot, void *Data)
+		{
+			return FakeVPtr->GetHandlingFunc<UE::CoreUObject::Private::EStructOpsFakeVTableFlags::StructuredSerializeFromMismatchedTag>()(Tag, Slot, Data);
+		}
 
 		/** return true if this struct has a GetTypeHash */
 		bool HasGetTypeHash() const
@@ -1276,7 +2049,17 @@ public:
 		}
 
 		/** Calls GetTypeHash if enabled */
-		virtual uint32 GetStructTypeHash(const void* Src) = 0;
+		uint32 GetStructTypeHash(const void* Src)
+		{
+			if (HasGetTypeHash())
+			{
+				return FakeVPtr->GetHandlingFunc<UE::CoreUObject::Private::EStructOpsFakeVTableFlags::GetStructTypeHash>()(Src);
+			}
+			else
+			{
+				return 0;
+			}
+		}
 
 		/** Returns property flag values that can be computed at compile time */
 		EPropertyFlags GetComputedPropertyFlags() const
@@ -1301,17 +2084,33 @@ public:
 		{
 			return GetCapabilities().HasIntrusiveUnsetOptionalState;
 		}
+
 		/** Construct an unset optional value */
-		virtual void InitializeIntrusiveUnsetOptionalValue(void* Data) const = 0;
+		void InitializeIntrusiveUnsetOptionalValue(void* Data) const
+		{
+			FakeVPtr->GetHandlingFunc<UE::CoreUObject::Private::EStructOpsFakeVTableFlags::InitializeIntrusiveUnsetOptionalValue>()(Data);
+		}
+
 		/** Return true if the optional value at Data is in an unset state */
-		virtual bool IsIntrusiveOptionalValueSet(const void* Data) const = 0;
+		bool IsIntrusiveOptionalValueSet(const void* Data) const
+		{
+			return FakeVPtr->GetHandlingFunc<UE::CoreUObject::Private::EStructOpsFakeVTableFlags::IsIntrusiveOptionalValueSet>()(Data);
+		}
+
 		/** Reset an optional value to its unset state */
-		virtual void ClearIntrusiveOptionalValue(void* Data) const = 0;
+		void ClearIntrusiveOptionalValue(void* Data) const
+		{
+			FakeVPtr->GetHandlingFunc<UE::CoreUObject::Private::EStructOpsFakeVTableFlags::ClearIntrusiveOptionalValue>()(Data);
+		}
+
 		/** 
 		 * Used for assertions only: confirms that this type has certified that its object reference fields are safe 
 		 * for the GC to visit while the struct is in its intrusive unset optional state.
 		*/
-		virtual bool IsIntrusiveOptionalSafeForGC() const = 0;
+		bool IsIntrusiveOptionalSafeForGC() const
+		{
+			return GetCapabilities().IsIntrusiveOptionalSafeForGC;
+		}
 
 #if WITH_EDITOR
 		/** Returns true if this struct wants to indicate whether a property can be edited in the details panel */
@@ -1319,8 +2118,12 @@ public:
 		{
 			return GetCapabilities().HasCanEditChange;
 		}
+
 		/** Returns true if this struct would allow the given property to be edited in the details panel. */
-		virtual bool CanEditChange(const FEditPropertyChain& PropertyChain, const void* Data) const = 0;
+		bool CanEditChange(const FEditPropertyChain& PropertyChain, const void* Data) const
+		{
+			return HasCanEditChange() && FakeVPtr->GetHandlingFunc<UE::CoreUObject::Private::EStructOpsFakeVTableFlags::CanEditChange>()(PropertyChain, Data);
+		}
 #endif
 
 		/** Returns true if this struct wants to indicate whether it has a custom impl for visiting properties */
@@ -1328,9 +2131,31 @@ public:
 		{
 			return GetCapabilities().HasVisitor;
 		}
+
 		/** Structs property visitor signature */
-		virtual EPropertyVisitorControlFlow Visit(FPropertyVisitorContext& Context, const TFunctionRef<EPropertyVisitorControlFlow(const FPropertyVisitorContext& /*Context*/)> InFunc) const = 0;
-		virtual void* ResolveVisitedPathInfo(void* Data, const FPropertyVisitorInfo& Info) const = 0;
+		EPropertyVisitorControlFlow Visit(FPropertyVisitorContext& Context, const TFunctionRef<EPropertyVisitorControlFlow(const FPropertyVisitorContext& Context)> InFunc) const
+		{
+			if (HasVisitor())
+			{
+				return FakeVPtr->GetHandlingFunc<UE::CoreUObject::Private::EStructOpsFakeVTableFlags::Visit>()(Context, InFunc);
+			}
+			else
+			{
+				return EPropertyVisitorControlFlow::StepOver;
+			}
+		}
+
+		void* ResolveVisitedPathInfo(void* Data, const FPropertyVisitorInfo& Info) const
+		{
+			if (HasVisitor())
+			{
+				return FakeVPtr->GetHandlingFunc<UE::CoreUObject::Private::EStructOpsFakeVTableFlags::ResolveVisitedPathInfo>()(Data, Info);
+			}
+			else
+			{
+				return nullptr;
+			}
+		}
 
 	private:
 		/** sizeof() of the structure **/
@@ -1339,424 +2164,25 @@ public:
 		const int32 Alignment;
 	};
 
-
 	/** Template to manage dynamic access to C++ struct construction and destruction **/
 	template<class CPPSTRUCT>
 	struct TCppStructOps final : public ICppStructOps
 	{
 		typedef TStructOpsTypeTraits<CPPSTRUCT> TTraits;
-		TCppStructOps()
+		constexpr TCppStructOps()
 			: ICppStructOps(sizeof(CPPSTRUCT), alignof(CPPSTRUCT))
 		{
 			static_assert(!(TTraits::WithAddStructReferencedObjects && alignof(CPPSTRUCT) < alignof(UObject*)), "AddStructReferencedObjects() requires pointer alignment");
-		}
 
-		virtual FCapabilities GetCapabilities() const override
-		{
-			constexpr FCapabilities Capabilities {
-				(TIsPODType<CPPSTRUCT>::Value ? CPF_IsPlainOldData : CPF_None)
-				| (std::is_trivially_destructible_v<CPPSTRUCT> ? CPF_NoDestructor : CPF_None)
-				| (TIsZeroConstructType<CPPSTRUCT>::Value ? CPF_ZeroConstructor : CPF_None)
-				| (TModels_V<CGetTypeHashable, CPPSTRUCT> ? CPF_HasGetValueTypeHash : CPF_None),
-				TTraits::WithSerializerObjectReferences,
-				TTraits::WithNoInitConstructor,
-				TTraits::WithZeroConstructor,
-				!(TTraits::WithNoDestructor || TIsPODType<CPPSTRUCT>::Value),
-				TTraits::WithSerializer,
-				TTraits::WithStructuredSerializer,
-				TTraits::WithPostSerialize,
-				TTraits::WithNetSerializer,
-				TTraits::WithNetSharedSerialization,
-				TTraits::WithNetDeltaSerializer,
-				TTraits::WithPostScriptConstruct,
-				TIsPODType<CPPSTRUCT>::Value,
-				TIsUECoreType<CPPSTRUCT>::Value,
-				TIsUECoreVariant<CPPSTRUCT>::Value,
-				TTraits::WithCopy,
-				TTraits::WithIdentical || TTraits::WithIdenticalViaEquality,
-				TTraits::WithExportTextItem,
-				TTraits::WithImportTextItem,
-				TTraits::WithAddStructReferencedObjects,
-				TTraits::WithSerializeFromMismatchedTag,
-				TTraits::WithStructuredSerializeFromMismatchedTag,
-				TModels_V<CGetTypeHashable, CPPSTRUCT>,
-				::HasIntrusiveUnsetOptionalState<CPPSTRUCT>(),
-				TIsAbstract<CPPSTRUCT>::Value,
-				TTraits::WithFindInnerPropertyInstance,
-				TTraits::WithClearOnFinishDestroy,
-#if WITH_EDITOR
-				TTraits::WithCanEditChange,
-#endif
-				TTraits::WithVisitor,
-			};
-			return Capabilities;
-		}
-		virtual void Construct(void* Dest) override
-		{
-			check(!TTraits::WithZeroConstructor); // don't call this if we have indicated it is not necessary
-			// that could have been an if statement, but we might as well force optimization above the virtual call
-			// could also not attempt to call the constructor for types where this is not possible, but I didn't do that here
-#if CHECK_PUREVIRTUALS
-			if constexpr (!TStructOpsTypeTraits<CPPSTRUCT>::WithPureVirtual)
-#endif
-			{
-				if constexpr (TStructOpsTypeTraits<CPPSTRUCT>::WithNoInitConstructor)
-				{
-					::new (Dest) CPPSTRUCT(ForceInit);
-				}
-				else
-				{
-					::new (Dest) CPPSTRUCT();
-				}
-			}
-		}
-		virtual void ConstructForTests(void* Dest) override
-		{
-			check(!TTraits::WithZeroConstructor); // don't call this if we have indicated it is not necessary
-			// that could have been an if statement, but we might as well force optimization above the virtual call
-			// could also not attempt to call the constructor for types where this is not possible, but I didn't do that here
-#if CHECK_PUREVIRTUALS
-			if constexpr (!TStructOpsTypeTraits<CPPSTRUCT>::WithPureVirtual)
-#endif
-			{
-				if constexpr (TStructOpsTypeTraits<CPPSTRUCT>::WithNoInitConstructor)
-				{
-					::new (Dest) CPPSTRUCT(ForceInit);
-				}
-				else
-				{
-					::new (Dest) CPPSTRUCT;
-				}
-			}
-		}
-		virtual void Destruct(void *Dest) override
-		{
-			check(!(TTraits::WithNoDestructor || TIsPODType<CPPSTRUCT>::Value)); // don't call this if we have indicated it is not necessary
-			// that could have been an if statement, but we might as well force optimization above the virtual call
-			// could also not attempt to call the destructor for types where this is not possible, but I didn't do that here
-			DestructItem((CPPSTRUCT*)Dest);
-		}
-		virtual bool Serialize(FArchive& Ar, void* Data, UStruct* DefaultsStruct, const void* Defaults) override
-		{
-			check(TTraits::WithSerializer); // don't call this if we have indicated it is not necessary
-			if constexpr (TStructOpsTypeTraits<CPPSTRUCT>::WithSerializer)
-			{
-				if constexpr (TModels_V<CStructSerializableWithDefaults, CPPSTRUCT>)
-				{
-					return ((CPPSTRUCT*)Data)->Serialize(Ar, DefaultsStruct, Defaults);
-				}
-				else
-				{
-					return ((CPPSTRUCT*)Data)->Serialize(Ar);
-				}
-			}
-			else
-			{
-				return false;
-			}
-		}
-		virtual bool Serialize(FStructuredArchive::FSlot Slot, void* Data, UStruct* DefaultsStruct, const void* Defaults) override
-		{
-			check(TTraits::WithStructuredSerializer); // don't call this if we have indicated it is not necessary
-			if constexpr (TStructOpsTypeTraits<CPPSTRUCT>::WithStructuredSerializer)
-			{
-				if constexpr (TModels_V<CStructStructuredSerializableWithDefaults, CPPSTRUCT>)
-				{
-					return ((CPPSTRUCT*)Data)->Serialize(Slot, DefaultsStruct, Defaults);
-				}
-				else
-				{
-					return ((CPPSTRUCT*)Data)->Serialize(Slot);
-				}
-			}
-			else
-			{
-				return false;
-			}
-		}
-		virtual void PostSerialize(const FArchive& Ar, void *Data) override
-		{
-			check(TTraits::WithPostSerialize); // don't call this if we have indicated it is not necessary
-			if constexpr (TStructOpsTypeTraits<CPPSTRUCT>::WithPostSerialize)
-			{
-				((CPPSTRUCT*)Data)->PostSerialize(Ar);
-			}
-		}
-		virtual bool NetSerialize(FArchive& Ar, class UPackageMap* Map, bool& bOutSuccess, void *Data) override
-		{
-			if constexpr (TStructOpsTypeTraits<CPPSTRUCT>::WithNetSerializer)
-			{
-				return ((CPPSTRUCT*)Data)->NetSerialize(Ar, Map, bOutSuccess);
-			}
-			else
-			{
-				return false;
-			}
-		}
-		virtual bool NetDeltaSerialize(FNetDeltaSerializeInfo & DeltaParms, void *Data) override
-		{
-			if constexpr (TStructOpsTypeTraits<CPPSTRUCT>::WithNetDeltaSerializer)
-			{
-				return ((CPPSTRUCT*)Data)->NetDeltaSerialize(DeltaParms);
-			}
-			else
-			{
-				return false;
-			}
-		}
-		virtual void PostScriptConstruct(void *Data) override
-		{
-			check(TTraits::WithPostScriptConstruct); // don't call this if we have indicated it is not necessary
-			if constexpr (TStructOpsTypeTraits<CPPSTRUCT>::WithPostScriptConstruct)
-			{
-				((CPPSTRUCT*)Data)->PostScriptConstruct();
-			}
-		}
-		virtual void GetPreloadDependencies(void* Data, TArray<UObject*>& OutDeps) override
-		{
-			if constexpr (TStructOpsTypeTraits<CPPSTRUCT>::WithGetPreloadDependencies)
-			{
-				((CPPSTRUCT*)Data)->GetPreloadDependencies(OutDeps);
-			}
-		}
-		virtual bool Copy(void* Dest, void const* Src, int32 ArrayDim) override
-		{
-			if constexpr (TStructOpsTypeTraits<CPPSTRUCT>::WithCopy)
-			{
-				static_assert((!TIsPODType<CPPSTRUCT>::Value), "You probably don't want custom copy for a POD type.");
+			FakeVPtr = UE::CoreUObject::Private::TStructOpsFakeVTableForType<CPPSTRUCT>::Value;
 
-				CPPSTRUCT* TypedDest = (CPPSTRUCT*)Dest;
-				const CPPSTRUCT* TypedSrc  = (const CPPSTRUCT*)Src;
-
-				for (; ArrayDim; --ArrayDim)
-				{
-					*TypedDest++ = *TypedSrc++;
-				}
-				return true;
-			}
-			else
-			{
-				return false;
-			}
-		}
-		virtual bool Identical(const void* A, const void* B, uint32 PortFlags, bool& bOutResult) override
-		{
-			check((TTraits::WithIdentical || TTraits::WithIdenticalViaEquality)); // don't call this if we have indicated it is not necessary
-			if constexpr (TStructOpsTypeTraits<CPPSTRUCT>::WithIdentical)
-			{
-				static_assert(!TStructOpsTypeTraits<CPPSTRUCT>::WithIdenticalViaEquality, "Should not have both WithIdenticalViaEquality and WithIdentical.");
-
-				bOutResult = ((const CPPSTRUCT*)A)->Identical((const CPPSTRUCT*)B, PortFlags);
-				return true;
-			}
-			else if constexpr (TStructOpsTypeTraits<CPPSTRUCT>::WithIdenticalViaEquality)
-			{
-				bOutResult = (*(const CPPSTRUCT*)A == *(const CPPSTRUCT*)B);
-				return true;
-			}
-			else
-			{
-				bOutResult = false;
-				return false;
-			}
-		}
-		virtual bool ExportTextItem(FString& ValueStr, const void* PropertyValue, const void* DefaultValue, class UObject* Parent, int32 PortFlags, class UObject* ExportRootScope) override
-		{
-			check(TTraits::WithExportTextItem); // don't call this if we have indicated it is not necessary
-			if constexpr (TStructOpsTypeTraits<CPPSTRUCT>::WithExportTextItem)
-			{
-				if (DefaultValue)
-				{
-					return ((const CPPSTRUCT*)PropertyValue)->ExportTextItem(ValueStr, *(const CPPSTRUCT*)DefaultValue, Parent, PortFlags, ExportRootScope);
-				}
-				else
-				{
-					TTypeCompatibleBytes<CPPSTRUCT> TmpDefaultValue;
-					FMemory::Memzero(TmpDefaultValue.GetTypedPtr(), sizeof(CPPSTRUCT));
-					if (!HasZeroConstructor())
-					{
-						Construct(TmpDefaultValue.GetTypedPtr());
-					}
-
-					const bool bResult = ((const CPPSTRUCT*)PropertyValue)->ExportTextItem(ValueStr, *(const CPPSTRUCT*)TmpDefaultValue.GetTypedPtr(), Parent, PortFlags, ExportRootScope);
-
-					if (HasDestructor())
-					{
-						Destruct(TmpDefaultValue.GetTypedPtr());
-					}
-
-					return bResult;
-				}
-			}
-			else
-			{
-				return false;
-			}
-		}
-		virtual bool ImportTextItem(const TCHAR*& Buffer, void* Data, int32 PortFlags, class UObject* OwnerObject, FOutputDevice* ErrorText) override
-		{
-			check(TTraits::WithImportTextItem); // don't call this if we have indicated it is not necessary
-			if constexpr (TStructOpsTypeTraits<CPPSTRUCT>::WithImportTextItem)
-			{
-				return ((CPPSTRUCT*)Data)->ImportTextItem(Buffer, PortFlags, OwnerObject, ErrorText);
-			}
-			else
-			{
-				return false;
-			}
-		}
-		
-		virtual bool FindInnerPropertyInstance(FName PropertyName, const void* Data, const FProperty*& OutProp, const void*& OutData) const override
-		{
-			check(TTraits::WithFindInnerPropertyInstance); // don't call this if we have indicated it is not necessary
-			if constexpr (TStructOpsTypeTraits<CPPSTRUCT>::WithFindInnerPropertyInstance)
-            {
-            	return ((CPPSTRUCT*)Data)->FindInnerPropertyInstance(PropertyName, OutProp, OutData);
-            }
-            else
-            {
-            	return false;
-            }
-		}
-
-		virtual TPointerToAddStructReferencedObjects AddStructReferencedObjects() override
-		{
-			check(TTraits::WithAddStructReferencedObjects); // don't call this if we have indicated it is not necessary
-			return &AddStructReferencedObjectsOrNot<CPPSTRUCT>;
-		}
-		virtual bool SerializeFromMismatchedTag(struct FPropertyTag const& Tag, FArchive& Ar, void *Data) override
-		{
-			check(TTraits::WithSerializeFromMismatchedTag); // don't call this if we have indicated it is not allowed
-			if constexpr (TStructOpsTypeTraits<CPPSTRUCT>::WithSerializeFromMismatchedTag)
-			{
-				if constexpr (TIsUECoreType<CPPSTRUCT>::Value)
-				{
-					// Custom version of SerializeFromMismatchedTag for core types, which don't have access to FPropertyTag.
-					FName StructName;
-					if (Tag.GetType().GetName() == NAME_StructProperty && Tag.GetType().GetParameterCount() >= 1)
-					{
-						StructName = Tag.GetType().GetParameterName(0);
-					}
-					return ((CPPSTRUCT*)Data)->SerializeFromMismatchedTag(StructName, Ar);
-				}
-				else
-				{
-					return ((CPPSTRUCT*)Data)->SerializeFromMismatchedTag(Tag, Ar);
-				}
-			}
-			else
-			{
-				return false;
-			}
-		}
-		virtual bool StructuredSerializeFromMismatchedTag(struct FPropertyTag const& Tag, FStructuredArchive::FSlot Slot, void *Data) override
-		{
-			check(TTraits::WithStructuredSerializeFromMismatchedTag); // don't call this if we have indicated it is not allowed
-			if constexpr (TStructOpsTypeTraits<CPPSTRUCT>::WithStructuredSerializeFromMismatchedTag)
-			{
-				if constexpr (TIsUECoreType<CPPSTRUCT>::Value)
-				{
-					// Custom version of SerializeFromMismatchedTag for core types, which don't understand FPropertyTag.
-					FName StructName;
-					if (Tag.GetType().GetName() == NAME_StructProperty && Tag.GetType().GetParameterCount() >= 1)
-					{
-						StructName = Tag.GetType().GetParameterName(0);
-					}
-					return ((CPPSTRUCT*)Data)->SerializeFromMismatchedTag(StructName, Slot);
-				}
-				else
-				{
-					return ((CPPSTRUCT*)Data)->SerializeFromMismatchedTag(Tag, Slot);
-				}
-			}
-			else
-			{
-				return false;
-			}
+			// We need some guarantees that TCppStructOps can be deleted via a ICppStructOps, until we fix up uses of TCppStructOps
+			static_assert(sizeof(TCppStructOps) == sizeof(ICppStructOps));
+			static_assert(std::is_trivially_destructible_v<TCppStructOps>);
+			static_assert(!std::is_polymorphic_v<TCppStructOps>);
 		}
 
 		static_assert(!(TTraits::WithSerializeFromMismatchedTag && TTraits::WithStructuredSerializeFromMismatchedTag), "Structs cannot have both WithSerializeFromMismatchedTag and WithStructuredSerializeFromMismatchedTag set");
-
-		uint32 GetStructTypeHash(const void* Src) override
-		{
-			ensure(HasGetTypeHash());
-
-			if constexpr (TModels_V<CGetTypeHashable, CPPSTRUCT>)
-			{
-				return GetTypeHashHelper(*(const CPPSTRUCT*)Src);
-			}
-			else
-			{
-				return 0;
-			}
-		}
-
-		/** Construct an unset optional value */
-		virtual void InitializeIntrusiveUnsetOptionalValue(void* Data) const override
-		{
-			new (Data) TOptional<CPPSTRUCT>();
-		}
-
-		/** Return true if the optional value at Data is in an unset state */
-		virtual bool IsIntrusiveOptionalValueSet(const void* Data) const override
-		{
-			return reinterpret_cast<const TOptional<CPPSTRUCT>*>(Data)->IsSet();
-		}
-
-		/** Reset an optional value to its unset state */
-		virtual void ClearIntrusiveOptionalValue(void* Data) const override
-		{
-			reinterpret_cast<TOptional<CPPSTRUCT>*>(Data)->Reset();
-		}
-
-		/** 
-		 * Used for assertions only: confirms that this type has certified that its object reference fields are safe 
-		 * for the GC to visit while the struct is in its intrusive unset optional state.
-		*/
-		virtual bool IsIntrusiveOptionalSafeForGC() const
-		{
-			return TTraits::WithIntrusiveOptionalSafeForGC;
-		}
-
-#if WITH_EDITOR
-
-		virtual bool CanEditChange(const FEditPropertyChain& PropertyChain, const void* Data) const override
-		{
-			if constexpr (TStructOpsTypeTraits<CPPSTRUCT>::WithCanEditChange)
-			{
-				return ((const CPPSTRUCT*)Data)->CanEditChange(PropertyChain);
-			}
-			else
-			{
-				return false;
-			}
-		}
-#endif // WITH_EDITOR
-
-		virtual EPropertyVisitorControlFlow Visit(FPropertyVisitorContext& Context, const TFunctionRef<EPropertyVisitorControlFlow(const FPropertyVisitorContext& Context)> InFunc) const override
-		{
-			if constexpr (TStructOpsTypeTraits<CPPSTRUCT>::WithVisitor)
-			{
-				CPPSTRUCT* Struct = (CPPSTRUCT*)Context.Data.PropertyData;
-				return Struct->Visit(Context, InFunc);
-			}
-			else
-			{
-				return EPropertyVisitorControlFlow::StepOver;
-			}
-		}
-
-		virtual void* ResolveVisitedPathInfo(void* Data, const FPropertyVisitorInfo& Info) const override
-		{
-			if constexpr (TStructOpsTypeTraits<CPPSTRUCT>::WithVisitor)
-			{
-				return ((CPPSTRUCT*)Data)->ResolveVisitedPathInfo(Info);
-			}
-			else
-			{
-				return nullptr;
-			}
-		}
 	};
 
 	/** Template for noexport classes to autoregister before main starts **/
@@ -1764,9 +2190,16 @@ public:
 	struct TAutoCppStructOps
 	{
 		TAutoCppStructOps(FTopLevelAssetPath InName)
+		: Name(InName)
 		{
-			DeferCppStructOps(InName,new TCppStructOps<CPPSTRUCT>);
+			DeferCppStructOps(Name,new TCppStructOps<CPPSTRUCT>);
 		}
+
+		~TAutoCppStructOps()
+		{
+			RemoveDeferredCppStructOps(Name);
+		}
+		FTopLevelAssetPath Name;
 	};
 	#define IMPLEMENT_STRUCT(BaseName) \
 		UE_DEPRECATED_MACRO(5.1, "IMPLEMENT_STRUCT has been deprecated. Use UE_IMPLEMENT_STRUCT and provide struct package name as well as struct name") static UScriptStruct::TAutoCppStructOps<F##BaseName> BaseName##_Ops(FTopLevelAssetPath(TEXT("/Script/CoreUObject"), TEXT(#BaseName))); 
@@ -1774,11 +2207,18 @@ public:
 	#define UE_IMPLEMENT_STRUCT(PackageNameText, BaseName) \
 		static UScriptStruct::TAutoCppStructOps<F##BaseName> BaseName##_Ops(FTopLevelAssetPath(TEXT(PackageNameText), TEXT(#BaseName))); 
 
-	DECLARE_CASTED_CLASS_INTRINSIC_NO_CTOR(UScriptStruct, UStruct, CLASS_MatchedSerializers, TEXT("/Script/CoreUObject"), CASTCLASS_UScriptStruct, COREUOBJECT_API)
-
 	COREUOBJECT_API UScriptStruct( EStaticConstructor, int32 InSize, int32 InAlignment, EObjectFlags InFlags );
 	COREUOBJECT_API explicit UScriptStruct(const FObjectInitializer& ObjectInitializer, UScriptStruct* InSuperStruct, ICppStructOps* InCppStructOps = nullptr, EStructFlags InStructFlags = STRUCT_NoFlags, SIZE_T ExplicitSize = 0, SIZE_T ExplicitAlignment = 0);
 	COREUOBJECT_API explicit UScriptStruct(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get());
+
+#if UE_WITH_CONSTINIT_UOBJECT
+	consteval UScriptStruct(
+		UE::CodeGen::ConstInit::FObjectParams ObjectParams,
+		UE::CodeGen::ConstInit::FUFieldParams FieldParams,
+		UE::CodeGen::ConstInit::FStructParams StructParams,
+		UE::CodeGen::ConstInit::FScriptStructParams Params
+	);
+#endif
 
 public:
 	EStructFlags StructFlags;
@@ -1819,6 +2259,19 @@ public:
 	 */
 	static COREUOBJECT_API void DeferCppStructOps(FTopLevelAssetPath Target, ICppStructOps* InCppStructOps);
 
+	/**
+	 * On module unload, remove the entry from the stash
+	 * @param Target Name of the struct
+	 */
+	static COREUOBJECT_API void RemoveDeferredCppStructOps(FTopLevelAssetPath Target);
+
+	/**
+	 * On module unload, remove all entries in a package from the stash
+	 * The package name should be the full package name, such as "/Script/Engine"
+	 * @param PackageName Name of the package
+	 */
+	static COREUOBJECT_API void RemoveAllDeferredCppStructOps(FName PackageName);
+
 	template<class CPPSTRUCT>
 	static void DeferCppStructOps(FTopLevelAssetPath Target)
 	{
@@ -1836,7 +2289,7 @@ public:
 	virtual COREUOBJECT_API void PrepareCppStructOps();
 
 	/** Returns the CppStructOps that can be used to do custom operations */
-	FORCEINLINE ICppStructOps* GetCppStructOps() const
+	inline ICppStructOps* GetCppStructOps() const
 	{
 		checkf(bPrepareCppStructOpsCompleted, TEXT("GetCppStructOps: PrepareCppStructOps() has not been called for class %s"), *GetPathName());
 		return CppStructOps;
@@ -1854,7 +2307,7 @@ public:
 	 * If it is native, it is assumed to have defaults because it has a constructor
 	 * @return true if this struct has defaults
 	 */
-	FORCEINLINE bool HasDefaults() const
+	UE_FORCEINLINE_HINT bool HasDefaults() const
 	{
 		return !!GetCppStructOps();
 	}
@@ -2018,10 +2471,10 @@ public:
 //
 // Reflection data for a replicated or Kismet callable function.
 //
+UCLASS(MinimalAPI, Within=Object, Config = Engine)
 class UFunction : public UStruct
 {
-	DECLARE_CASTED_CLASS_INTRINSIC_WITH_API(UFunction, UStruct, 0, TEXT("/Script/CoreUObject"), CASTCLASS_UFunction, COREUOBJECT_API)
-	DECLARE_WITHIN(UClass)
+	GENERATED_BODY()
 public:
 	// Persistent variables.
 
@@ -2067,7 +2520,7 @@ public:
 	 *
 	 * @return The native function pointer.
 	 */
-	FORCEINLINE FNativeFuncPtr GetNativeFunc() const
+	UE_FORCEINLINE_HINT FNativeFuncPtr GetNativeFunc() const
 	{
 		return Func;
 	}
@@ -2077,7 +2530,7 @@ public:
 	 *
 	 * @param InFunc - The new function pointer.
 	 */
-	FORCEINLINE void SetNativeFunc(FNativeFuncPtr InFunc)
+	UE_FORCEINLINE_HINT void SetNativeFunc(FNativeFuncPtr InFunc)
 	{
 		Func = InFunc;
 	}
@@ -2092,8 +2545,35 @@ public:
 	COREUOBJECT_API void Invoke(UObject* Obj, FFrame& Stack, RESULT_DECL);
 
 	// Constructors.
+	UFunction(const FObjectInitializer& ObjectInitializer) 
+	: Super(ObjectInitializer)
+	{
+	}
 	COREUOBJECT_API explicit UFunction(const FObjectInitializer& ObjectInitializer, UFunction* InSuperFunction, EFunctionFlags InFunctionFlags = FUNC_None, SIZE_T ParamsSize = 0 );
 	COREUOBJECT_API explicit UFunction(UFunction* InSuperFunction, EFunctionFlags InFunctionFlags = FUNC_None, SIZE_T ParamsSize = 0);
+
+#if UE_WITH_CONSTINIT_UOBJECT
+	consteval UFunction(
+		UE::CodeGen::ConstInit::FObjectParams ObjectParams,
+		UE::CodeGen::ConstInit::FUFieldParams FieldParams,
+		UE::CodeGen::ConstInit::FStructParams StructParams,
+		UE::CodeGen::ConstInit::FFunctionParams Params)
+		: Super(ObjectParams, FieldParams, StructParams)
+		, FunctionFlags(Params.FunctionFlags)
+		, NumParms(0) 
+		, ParmsSize(0) 
+		, ReturnValueOffset(0) 
+		, RPCId(Params.RPCId) 
+		, RPCResponseId(Params.RPCResponseId) 
+		, FirstPropertyToInit(nullptr) 
+#if UE_BLUEPRINT_EVENTGRAPH_FASTCALLS
+		, EventGraphFunction(nullptr) 
+		, EventGraphCallOffset(INDEX_NONE)
+#endif
+		, Func(Params.NativeFunction) 
+	{
+	}
+#endif // UE_WITH_CONSTINIT_UOBJECT
 
 	/** Initializes transient members like return value offset */
 	COREUOBJECT_API void InitializeDerivedMembers();
@@ -2115,8 +2595,19 @@ public:
 	/** Returns the return value property if there is one, or null */
 	COREUOBJECT_API FProperty* GetReturnProperty() const;
 
+	/** UFunction cannot be marked Within=Class because it has derived classes that may be within other types */
+	UE_FORCEINLINE_HINT UClass* GetOuterUClass() const
+	{
+		UObject* Outer = GetOuter();
+		if (Outer && Outer->IsA<UClass>())
+		{
+			return reinterpret_cast<UClass*>(Outer);
+		}
+		return nullptr;
+	}
+
 	/** Returns the owning UClass* without branching */
-	FORCEINLINE UClass* GetOuterUClassUnchecked() const
+	UE_FORCEINLINE_HINT UClass* GetOuterUClassUnchecked() const
 	{
 		// declaration order mandates reinterpret_cast:
 		return reinterpret_cast<UClass*>(GetOuter());
@@ -2130,7 +2621,7 @@ public:
 	 * @return	true if the passed in flag is set, false otherwise
 	 *			(including no flag passed in, unless the FlagsToCheck is CLASS_AllFlags)
 	 */
-	FORCEINLINE bool HasAnyFunctionFlags( EFunctionFlags FlagsToCheck ) const
+	UE_FORCEINLINE_HINT bool HasAnyFunctionFlags( EFunctionFlags FlagsToCheck ) const
 	{
 		return (FunctionFlags&FlagsToCheck) != 0 || FlagsToCheck == FUNC_AllFlags;
 	}
@@ -2141,7 +2632,7 @@ public:
 	 * @param FlagsToCheck	Function flags to check for
 	 * @return true if all of the passed in flags are set (including no flags passed in), false otherwise
 	 */
-	FORCEINLINE bool HasAllFunctionFlags( EFunctionFlags FlagsToCheck ) const
+	UE_FORCEINLINE_HINT bool HasAllFunctionFlags( EFunctionFlags FlagsToCheck ) const
 	{
 		return ((FunctionFlags & FlagsToCheck) == FlagsToCheck);
 	}
@@ -2149,7 +2640,7 @@ public:
 	/**
 	 * Returns the flags that are ignored by default when comparing function signatures.
 	 */
-	FORCEINLINE static uint64 GetDefaultIgnoredSignatureCompatibilityFlags()
+	inline static uint64 GetDefaultIgnoredSignatureCompatibilityFlags()
 	{
 		//@TODO: UCREMOVAL: CPF_ConstParm added as a hack to get blueprints compiling with a const DamageType parameter.
 		const uint64 IgnoreFlags = CPF_PersistentInstance | CPF_ExportObject | CPF_InstancedReference 
@@ -2185,30 +2676,88 @@ public:
 //
 // Function definition used by dynamic delegate declarations
 //
+UCLASS(MinimalAPI)
 class UDelegateFunction : public UFunction
 {
-	DECLARE_CASTED_CLASS_INTRINSIC_WITH_API(UDelegateFunction, UFunction, 0, TEXT("/Script/CoreUObject"), CASTCLASS_UDelegateFunction, COREUOBJECT_API)
-	DECLARE_WITHIN(UObject)
+	GENERATED_BODY()
+
 public:
+	explicit UDelegateFunction(const FObjectInitializer& ObjectInitializer)
+		: Super(ObjectInitializer)
+	{
+	}
 	COREUOBJECT_API explicit UDelegateFunction(const FObjectInitializer& ObjectInitializer, UFunction* InSuperFunction, EFunctionFlags InFunctionFlags = FUNC_None, SIZE_T ParamsSize = 0);
 	COREUOBJECT_API explicit UDelegateFunction(UFunction* InSuperFunction, EFunctionFlags InFunctionFlags = FUNC_None, SIZE_T ParamsSize = 0);
+
+#if UE_WITH_CONSTINIT_UOBJECT
+	consteval UDelegateFunction(
+		UE::CodeGen::ConstInit::FObjectParams ObjectParams,
+		UE::CodeGen::ConstInit::FUFieldParams FieldParams,
+		UE::CodeGen::ConstInit::FStructParams StructParams,
+		UE::CodeGen::ConstInit::FFunctionParams Params
+	)
+		: Super(ObjectParams, FieldParams, StructParams, Params)
+	{
+	}
+#endif // UE_WITH_CONSTINIT_UOBJECT
 };
 
 //
 // Function definition used by sparse dynamic delegate declarations
 //
+UCLASS(MinimalAPI)
 class USparseDelegateFunction : public UDelegateFunction
 {
-	DECLARE_CASTED_CLASS_INTRINSIC_WITH_API(USparseDelegateFunction, UDelegateFunction, 0, TEXT("/Script/CoreUObject"), CASTCLASS_USparseDelegateFunction, COREUOBJECT_API)
-	DECLARE_WITHIN(UObject)
+	GENERATED_BODY()
+
 public:
+	explicit USparseDelegateFunction(const FObjectInitializer& ObjectInitializer)
+		: Super(ObjectInitializer)
+	{
+	}
 	COREUOBJECT_API explicit USparseDelegateFunction(const FObjectInitializer& ObjectInitializer, UFunction* InSuperFunction, EFunctionFlags InFunctionFlags = FUNC_None, SIZE_T ParamsSize = 0);
 	COREUOBJECT_API explicit USparseDelegateFunction(UFunction* InSuperFunction, EFunctionFlags InFunctionFlags = FUNC_None, SIZE_T ParamsSize = 0);
 
+#if UE_WITH_CONSTINIT_UOBJECT
+	consteval USparseDelegateFunction(
+		UE::CodeGen::ConstInit::FObjectParams ObjectParams,
+		UE::CodeGen::ConstInit::FUFieldParams FieldParams,
+		UE::CodeGen::ConstInit::FStructParams StructParams,
+		UE::CodeGen::ConstInit::FFunctionParams FunctionParams,
+		UE::CodeGen::ConstInit::FSparseDelegateParams Params
+	)
+		: Super(ObjectParams, FieldParams, StructParams, FunctionParams)
+		, CompiledInOwningClassName(Params.SparseOwningClassNameUTF8)
+		, CompiledInDelegateName(Params.SparseDelegateNameUTF8)
+	{
+	}
+#endif // UE_WITH_CONSTINIT_UOBJECT
+
 	COREUOBJECT_API virtual void Serialize(FArchive& Ar) override;
 
-	FName OwningClassName;
-	FName DelegateName;
+	// CONSTINIT_UOBJECT_TODO: Size increase
+	union
+	{
+		FName OwningClassName = {};
+#if UE_WITH_CONSTINIT_UOBJECT
+		/** 
+		 * Stored at compile time form UHT
+		 * This union member is active until full compiled-in object construction in ProcessNewlyLoadedUObjects
+		 */
+		const UTF8CHAR* CompiledInOwningClassName;
+#endif // UE_WITH_CONSTINIT_UOBJECT
+	};
+	union
+	{ 
+		FName DelegateName = {};
+#if UE_WITH_CONSTINIT_UOBJECT
+		/** 
+		 * Stored at compile time form UHT
+		 * This union member is active until full compiled-in object construction in ProcessNewlyLoadedUObjects
+		 */
+		const UTF8CHAR* CompiledInDelegateName;
+#endif // UE_WITH_CONSTINIT_UOBJECT
+	};
 };
 
 /*-----------------------------------------------------------------------------
@@ -2237,12 +2786,14 @@ ENUM_CLASS_FLAGS(EGetByNameFlags)
 //
 // Reflection data for an enumeration.
 //
+UCLASS(MinimalAPI, Config = Engine)
 class UEnum : public UField
 {
-	DECLARE_CASTED_CLASS_INTRINSIC_NO_CTOR(UEnum, UField, 0, TEXT("/Script/CoreUObject"), CASTCLASS_UEnum, COREUOBJECT_API)
-	COREUOBJECT_API UEnum(const FObjectInitializer& ObjectInitialzer);
+	GENERATED_BODY()
 
 public:
+	COREUOBJECT_API UEnum(const FObjectInitializer& ObjectInitialzer);
+
 	/** How this enum is declared in C++, affects the internal naming of enum values */
 	enum class ECppForm : uint8
 	{
@@ -2251,8 +2802,40 @@ public:
 		EnumClass
 	};
 
-	/** This will be the true type of the enum as a string, e.g. "ENamespacedEnum::InnerType" or "ERegularEnum" or "EEnumClass" */
-	FString CppType;
+#if UE_WITH_CONSTINIT_UOBJECT
+	consteval UEnum(
+		UE::CodeGen::ConstInit::FObjectParams ObjectParams,
+		UE::CodeGen::ConstInit::FUFieldParams FieldParams,
+		UE::CodeGen::ConstInit::FEnumParams EnumParams
+	)
+		: Super(ObjectParams, FieldParams)
+		, CppTypeStaticUTF8(EnumParams.CppTypeStaticUTF8)
+		, Names(EnumParams.EnumValues.Num(), EnumParams.StaticNamesUTF8.GetData(), EnumParams.EnumValues.GetData())
+		, CppForm((ECppForm)EnumParams.CppForm)
+		, EnumFlags(EnumParams.EnumFlags)
+		, EnumDisplayNameFn(EnumParams.DisplayNameFn)
+	{
+		check(EnumParams.StaticNamesUTF8.Num() == EnumParams.EnumValues.Num());
+	}
+#endif // UE_WITH_CONSTINIT_UOBJECT
+
+	union 
+	{ 
+		/** This will be the true type of the enum as a string, e.g. "ENamespacedEnum::InnerType" or "ERegularEnum" or "EEnumClass" */
+		FString CppType = {};		
+#if UE_WITH_CONSTINIT_UOBJECT
+		/** 
+		 * Static string stored by UHT
+		 * This union member is active until full compiled-in UObject construction in ProcessNewlyLoadedObjects
+		 */
+		const UTF8CHAR* CppTypeStaticUTF8;
+#endif // UE_WITH_CONSTINIT_UOBJECT
+	};
+
+#if WITH_METADATA && UE_WITH_CONSTINIT_UOBJECT
+	// Nothing to alias with here to save space, but builds with metadata enabled are less space constrained
+	TConstArrayView<UE::CodeGen::ConstInit::FMetaData> CompiledInMetaData;
+#endif // WITH_METADATA && UE_WITH_CONSTINIT_UOBJECT
 
 	// Index is the internal index into the Enum array, and is not useful outside of the Enum system
 	// Value is the value set in the Enum Class in C++ or Blueprint
@@ -2260,7 +2843,7 @@ public:
 	// It is not safe to cast an Index to a Enum Class, always do that with a Value instead
 
 	/** Gets the internal index for an enum value. Returns INDEX_None if not valid */
-	FORCEINLINE int32 GetIndexByValue(int64 InValue) const
+	inline int32 GetIndexByValue(int64 InValue) const
 	{
 		for (int32 i = 0; i < Names.Num(); ++i)
 		{
@@ -2273,7 +2856,7 @@ public:
 	}
 
 	/** Gets enum value by index in Names array. Asserts on invalid index */
-	FORCEINLINE int64 GetValueByIndex(int32 Index) const
+	inline int64 GetValueByIndex(int32 Index) const
 	{
 		check(Names.IsValidIndex(Index));
 		return Names[Index].Value;
@@ -2482,6 +3065,15 @@ public:
 	 */
 	COREUOBJECT_API virtual bool SetEnums(TArray<TPair<FName, int64>>& InNames, ECppForm InCppForm, EEnumFlags InFlags = EEnumFlags::None, bool bAddMaxKeyIfMissing = true);
 
+#if UE_WITH_CONSTINIT_UOBJECT
+	/**
+	 * Creates the array of enum names & values from compiled-in data.
+	 * 
+	 * @param bAddMaxKeyIfMissing 
+	 */
+	COREUOBJECT_API void InitializeNames();
+#endif // UE_WITH_CONSTINIT_UOBJECT
+
 	/**
 	 * @return	 The number of enum names.
 	 */
@@ -2497,6 +3089,14 @@ public:
 	 *			cannot be found, returns the full name of the enum.
 	 */
 	COREUOBJECT_API FString GenerateEnumPrefix() const;
+
+	/**
+	 * @brief Find the longest common prefix of all enum names in the provided list.
+	 *
+	 * @return	the longest common prefix between all items in the enum.  If a common prefix
+	 *			cannot be found, returns the full name of the enum.
+	 */
+	COREUOBJECT_API static FString GenerateEnumPrefix(const TArray<TPair<FName, int64>>& InNames, FName InEnumName);
 
 #if WITH_EDITOR
 	/**
@@ -2558,7 +3158,7 @@ public:
 	 * @return the string associated with the enumerator for the specified enum value for the enum specified by a path.
 	 */
 	template <typename T>
-	FORCEINLINE static FString GetValueAsString( const TCHAR* EnumPath, const T EnumeratorValue)
+	inline static FString GetValueAsString( const TCHAR* EnumPath, const T EnumeratorValue)
 	{
 		// For the C++ enum.
 		static_assert(TIsEnum<T>::Value, "Should only call this with enum types");
@@ -2566,19 +3166,19 @@ public:
 	}
 
 	template <typename T>
-	FORCEINLINE static FString GetValueAsString( const TCHAR* EnumPath, const TEnumAsByte<T> EnumeratorValue)
+	UE_FORCEINLINE_HINT static FString GetValueAsString( const TCHAR* EnumPath, const TEnumAsByte<T> EnumeratorValue)
 	{
 		return GetValueAsString_Internal(EnumPath, (int64)EnumeratorValue.GetValue());
 	}
 
 	template< class T >
-	FORCEINLINE static void GetValueAsString( const TCHAR* EnumPath, const T EnumeratorValue, FString& out_StringValue )
+	UE_FORCEINLINE_HINT static void GetValueAsString( const TCHAR* EnumPath, const T EnumeratorValue, FString& out_StringValue )
 	{
 		out_StringValue = GetValueAsString( EnumPath, EnumeratorValue );
 	}
 
 	template <typename T>
-	FORCEINLINE static FString GetValueOrBitfieldAsString(const TCHAR* EnumPath, const T EnumeratorValue)
+	inline static FString GetValueOrBitfieldAsString(const TCHAR* EnumPath, const T EnumeratorValue)
 	{
 		// For the C++ enum.
 		static_assert(TIsEnum<T>::Value, "Should only call this with enum types");
@@ -2586,13 +3186,13 @@ public:
 	}
 
 	template <typename T>
-	FORCEINLINE static FString GetValueOrBitfieldAsString(const TCHAR* EnumPath, const TEnumAsByte<T> EnumeratorValue)
+	UE_FORCEINLINE_HINT static FString GetValueOrBitfieldAsString(const TCHAR* EnumPath, const TEnumAsByte<T> EnumeratorValue)
 	{
 		return GetValueOrBitfieldAsString_Internal(EnumPath, (int64)EnumeratorValue.GetValue());
 	}
 
 	template< class T >
-	FORCEINLINE static void GetValueOrBitfieldAsString(const TCHAR* EnumPath, const T EnumeratorValue, FString& out_StringValue)
+	UE_FORCEINLINE_HINT static void GetValueOrBitfieldAsString(const TCHAR* EnumPath, const T EnumeratorValue, FString& out_StringValue)
 	{
 		out_StringValue = GetValueOrBitfieldAsString( EnumPath, EnumeratorValue );
 	}
@@ -2603,7 +3203,7 @@ public:
 	 * @return the localized display string associated with the specified enum value for the enum specified by a path
 	 */
 	template <typename T>
-	FORCEINLINE static FText GetDisplayValueAsText( const TCHAR* EnumPath, const T EnumeratorValue )
+	inline static FText GetDisplayValueAsText( const TCHAR* EnumPath, const T EnumeratorValue )
 	{
 		// For the C++ enum.
 		static_assert(TIsEnum<T>::Value, "Should only call this with enum types");
@@ -2611,13 +3211,13 @@ public:
 	}
 
 	template <typename T>
-	FORCEINLINE static FText GetDisplayValueAsText( const TCHAR* EnumPath, const TEnumAsByte<T> EnumeratorValue)
+	UE_FORCEINLINE_HINT static FText GetDisplayValueAsText( const TCHAR* EnumPath, const TEnumAsByte<T> EnumeratorValue)
 	{
 		return GetDisplayValueAsText_Internal(EnumPath, (int64)EnumeratorValue.GetValue());
 	}
 
 	template< class T >
-	FORCEINLINE static void GetDisplayValueAsText( const TCHAR* EnumPath, const T EnumeratorValue, FText& out_TextValue )
+	UE_FORCEINLINE_HINT static void GetDisplayValueAsText( const TCHAR* EnumPath, const T EnumeratorValue, FText& out_TextValue )
 	{
 		out_TextValue = GetDisplayValueAsText( EnumPath, EnumeratorValue);
 	}
@@ -2628,7 +3228,7 @@ public:
 	 * @return the name associated with the enumerator for the specified enum value for the enum specified by the template type.
 	 */
 	template<typename EnumType>
-	FORCEINLINE static FName GetValueAsName(const EnumType EnumeratorValue)
+	inline static FName GetValueAsName(const EnumType EnumeratorValue)
 	{
 		// For the C++ enum.
 		static_assert(TIsEnum<EnumType>::Value, "Should only call this with enum types");
@@ -2638,13 +3238,13 @@ public:
 	}
 
 	template<typename EnumType>
-	FORCEINLINE static FName GetValueAsName(const TEnumAsByte<EnumType> EnumeratorValue)
+	UE_FORCEINLINE_HINT static FName GetValueAsName(const TEnumAsByte<EnumType> EnumeratorValue)
 	{
 		return GetValueAsName(EnumeratorValue.GetValue());
 	}
 
 	template<typename EnumType>
-	FORCEINLINE static void GetValueAsName(const EnumType EnumeratorValue, FName& out_NameValue )
+	UE_FORCEINLINE_HINT static void GetValueAsName(const EnumType EnumeratorValue, FName& out_NameValue )
 	{
 		out_NameValue = GetValueAsName(EnumeratorValue);
 	}
@@ -2655,7 +3255,7 @@ public:
 	 * @return the string associated with the enumerator for the specified enum value for the enum specified by the template type.
 	 */
 	template<typename EnumType>
-	FORCEINLINE static FString GetValueAsString(const EnumType EnumeratorValue)
+	inline static FString GetValueAsString(const EnumType EnumeratorValue)
 	{
 		// For the C++ enum.
 		static_assert(TIsEnum<EnumType>::Value, "Should only call this with enum types");
@@ -2663,13 +3263,13 @@ public:
 	}
 
 	template<typename EnumType>
-	FORCEINLINE static FString GetValueAsString(const TEnumAsByte<EnumType> EnumeratorValue)
+	UE_FORCEINLINE_HINT static FString GetValueAsString(const TEnumAsByte<EnumType> EnumeratorValue)
 	{
 		return GetValueAsString(EnumeratorValue.GetValue());
 	}
 
 	template<typename EnumType>
-	FORCEINLINE static void GetValueAsString(const EnumType EnumeratorValue, FString& out_StringValue )
+	UE_FORCEINLINE_HINT static void GetValueAsString(const EnumType EnumeratorValue, FString& out_StringValue )
 	{
 		out_StringValue = GetValueAsString(EnumeratorValue );
 	}
@@ -2683,7 +3283,7 @@ public:
 		typename EnumType
 		UE_REQUIRES(TIsEnum<EnumType>::Value)
 	>
-	FORCEINLINE static FString GetValueOrBitfieldAsString(const EnumType EnumeratorValue)
+	inline static FString GetValueOrBitfieldAsString(const EnumType EnumeratorValue)
 	{
 		// For the C++ enum.
 		static_assert(TIsEnum<EnumType>::Value, "Should only call this with enum types");
@@ -2698,7 +3298,7 @@ public:
 		typename EnumType
 		UE_REQUIRES(!TIsEnumClass<EnumType>::Value)
 	>
-	FORCEINLINE static FString GetValueOrBitfieldAsString(const TEnumAsByte<EnumType> EnumeratorValue)
+	UE_FORCEINLINE_HINT static FString GetValueOrBitfieldAsString(const TEnumAsByte<EnumType> EnumeratorValue)
 	{
 		return GetValueOrBitfieldAsString(EnumeratorValue.GetValue());
 	}
@@ -2708,7 +3308,7 @@ public:
 		typename IntegralType
 		UE_REQUIRES(TIsEnum<EnumType>::Value && std::is_integral_v<IntegralType>)
 	>
-	FORCEINLINE static FString GetValueOrBitfieldAsString(const IntegralType EnumeratorValue)
+	inline static FString GetValueOrBitfieldAsString(const IntegralType EnumeratorValue)
 	{
 		// For the C++ enum.
 		static_assert(TIsEnum<EnumType>::Value, "Should only call this with enum types");
@@ -2718,7 +3318,7 @@ public:
 	}
 
 	template<typename EnumType>
-	FORCEINLINE static void GetValueOrBitfieldAsString(const EnumType EnumeratorValue, FString& out_StringValue)
+	UE_FORCEINLINE_HINT static void GetValueOrBitfieldAsString(const EnumType EnumeratorValue, FString& out_StringValue)
 	{
 		out_StringValue = GetValueOrBitfieldAsString(EnumeratorValue);
 	}
@@ -2728,7 +3328,7 @@ public:
 		typename IntegralType
 		UE_REQUIRES(TIsEnum<EnumType>::Value && std::is_integral_v<IntegralType>)
 	>
-	FORCEINLINE static void GetValueOrBitfieldAsString(const IntegralType EnumeratorValue, FString& out_StringValue)
+	UE_FORCEINLINE_HINT static void GetValueOrBitfieldAsString(const IntegralType EnumeratorValue, FString& out_StringValue)
 	{
 		out_StringValue = GetValueOrBitfieldAsString<EnumType>(EnumeratorValue);
 	}
@@ -2739,7 +3339,7 @@ public:
 	 * @return the localized display string associated with the specified enum value for the enum specified by the template type.
 	 */
 	template<typename EnumType>
-	FORCEINLINE static FText GetDisplayValueAsText(const EnumType EnumeratorValue )
+	inline static FText GetDisplayValueAsText(const EnumType EnumeratorValue )
 	{
 		// For the C++ enum.
 		static_assert(TIsEnum<EnumType>::Value, "Should only call this with enum types");
@@ -2749,13 +3349,13 @@ public:
 	}
 
 	template<typename EnumType>
-	FORCEINLINE static FText GetDisplayValueAsText(const TEnumAsByte<EnumType> EnumeratorValue)
+	UE_FORCEINLINE_HINT static FText GetDisplayValueAsText(const TEnumAsByte<EnumType> EnumeratorValue)
 	{
 		return GetDisplayValueAsText(EnumeratorValue.GetValue());
 	}
 
 	template<typename EnumType>
-	FORCEINLINE static void GetDisplayValueAsText(const EnumType EnumeratorValue, FText& out_TextValue )
+	UE_FORCEINLINE_HINT static void GetDisplayValueAsText(const EnumType EnumeratorValue, FText& out_TextValue )
 	{
 		out_TextValue = GetDisplayValueAsText(EnumeratorValue);
 	}
@@ -2767,9 +3367,175 @@ public:
 
 	COREUOBJECT_API ~UEnum();
 
+	// Helper function for UHT - calculate max enum value when UHT was not able to parse all enum values
+	consteval static inline int64 CalculateMaxEnumValue(std::initializer_list<int64> Values, EEnumFlags InFlags)
+	{
+		check(Values.size() != 0); // UHT should only generate a call to this when there are values
+		if (EnumHasAllFlags(InFlags, EEnumFlags::Flags))
+		{
+			int64 CombinedFlags = 0;
+			for (int64 Val : Values)
+			{
+				if (FMath::IsPowerOfTwo(Val))
+				{
+					CombinedFlags |= Val;
+				}
+			}
+			return 1 + CombinedFlags;
+		}
+		return 1 + *Algo::MaxElement(Values);
+	}
+
 protected:
-	/** List of pairs of all enum names and values. */
-	TArray<TPair<FName, int64>> Names;
+	class FNameData
+	{
+		// Tag bit to show wehther a pointer is dynamically allocated, or points to a static allocation
+		static inline constexpr UPTRINT TagDynamic = 0x1;
+		// Mask to retrieve a readable pointer from the tagged pointer regardless of whether it is static or dynamic
+		static inline constexpr UPTRINT MaskPointer = ~0x1;
+		union
+		{
+#if UE_WITH_CONSTINIT_UOBJECT
+			// Immutable array of string constants from UHT. This union member is active until full compiled-in UObject construction in ProcessNewlyLoadedUObjects
+			const UTF8CHAR* const* StaticNamesUTF8;
+#endif // UE_WITH_CONSTINIT_UOBJECT
+			// Tagged FName* pointer, noting whether array is dynamically allocated 
+			UPTRINT TaggedNames = 0;
+		};
+		union
+		{
+#if UE_WITH_CONSTINIT_UOBJECT
+			// Immutable array of values from UHT. This union member may be active for the entire process lifetime.
+			const int64* StaticValues;
+#endif // UE_WITH_CONSTINIT_UOBJECT
+			// Tagged int64* pointer noting whether array is dynamically allocated
+			UPTRINT TaggedValues = 0;
+		};
+		// Both arrays contain same number of values
+		int32 NumValues = 0;
+
+		void DeleteNames();
+		void DeleteValues();
+
+		FName* AllocateNames(int32 InNum);
+		int64* AllocateValues(int32 InNum);
+
+	public:
+		UE_NONCOPYABLE(FNameData)
+		constexpr FNameData() = default;
+#if UE_WITH_CONSTINIT_UOBJECT
+		consteval FNameData(int32 InNum, const UTF8CHAR* const* InStaticNamesUTF8, const int64* InValues)
+		: StaticNamesUTF8(InStaticNamesUTF8)
+		, StaticValues(InValues)
+		, NumValues(InNum)
+		{
+		}
+#endif // UE_WITH_CONSTINIT_UOBJECT
+		~FNameData();
+
+		[[nodiscard]] inline int32 Num() const 
+		{ 
+			return NumValues; 
+		}
+
+		[[nodiscard]] inline bool IsValidIndex(int32 Index) const
+		{
+			return Index >= 0 && Index < NumValues;
+		}
+
+		[[nodiscard]] inline TPair<FName, int64> operator[](int32 Index) const
+		{
+			check(IsValidIndex(Index));
+			return { GetNames()[Index], GetValues()[Index] };
+		} 
+
+#if UE_WITH_CONSTINIT_UOBJECT
+		// Initialize from constinit data
+		void InitializeFromCompiledInData();
+#endif //UE_WITH_CONSTINIT_UOBJECT
+		// Initialize from legacy serialization of names without values
+		void Initialize(const TArray<FName>& InNames);
+		// Initialize from legacy serialization of names with byte values
+        void Initialize(const TArray<TPair<FName, uint8>>& InNames);
+		// Initialize from names and int64 values
+		void Initialize(const TArray<TPair<FName, int64>>& InNames);
+		// Initialize from names and int64 values with a placeholder to generate a max element
+		COREUOBJECT_API void InitializeWithPlaceholder(const TArray<TPair<FName, int64>>& InNames, int64 MaxValue);
+		// If necessary, replace values with sequential values counting up from zero
+		COREUOBJECT_API void MakeValuesSequentialFromZero();
+		// Deallocate arrays - ConstInit objects should not delete the values as they are a static array created by UHT.
+		COREUOBJECT_API void Empty();
+
+		COREUOBJECT_API void UsePlaceholder(FName InName, int64 InValue);
+		COREUOBJECT_API void DiscardPlaceholder();
+
+		// Get a mutable view over the names
+		[[nodiscard]] inline TArrayView<FName> GetMutableNames()
+		{
+			checkfSlow(!!(TaggedNames & TagDynamic), TEXT("This function should only be used after compiled-in enums have copied their static string names into FNames"));
+			return MakeArrayView(reinterpret_cast<FName*>(TaggedNames & MaskPointer), NumValues);
+		}
+
+		// Get an immutable view over the names 
+		[[nodiscard]] inline TConstArrayView<FName> GetNames() const
+		{
+			checkfSlow(!!(TaggedNames & TagDynamic), TEXT("This function should only be used after compiled-in enums have copied their static string names into FNames"));
+			return MakeConstArrayView(reinterpret_cast<const FName*>(TaggedNames & MaskPointer), NumValues);
+		}
+
+		// Get an immutable view over the values
+		[[nodiscard]] inline TConstArrayView<int64> GetValues() const
+		{
+			return MakeConstArrayView(reinterpret_cast<int64*>(TaggedValues & MaskPointer), NumValues);
+		}
+
+		// Read-only ranged-for support.
+		struct FIteratorEnd
+		{
+		};
+		struct FIterator
+		{
+			void operator++()
+			{
+				++Index;
+			}
+
+			bool operator==(FIteratorEnd) const
+			{
+				return Index >= Num;
+			}
+
+#if !PLATFORM_COMPILER_HAS_GENERATED_COMPARISON_OPERATORS
+			bool operator!=(FIteratorEnd) const
+			{
+				return Index < Num;
+			}
+#endif
+
+			TPair<FName, int64> operator*() const
+			{
+				return { Names[Index], Values[Index] };
+			}
+
+			int32 Index = 0;
+			int32 Num;
+			const FName* Names;
+			const int64* Values;
+		};
+
+		inline FIterator begin() const 
+		{ 
+			return FIterator{ 
+				.Num = Num(),
+				.Names = reinterpret_cast<FName*>(TaggedNames & MaskPointer),
+				.Values = reinterpret_cast<int64*>(TaggedValues & MaskPointer) 
+			};
+		}
+		inline FIteratorEnd end() const 
+		{
+			return FIteratorEnd(); 
+		}
+	} Names;
 
 	/** How the enum was originally defined. */
 	ECppForm CppForm;
@@ -2799,6 +3565,9 @@ protected:
 	/** adds the Names in this enum to the primary AllEnumNames list */
 	COREUOBJECT_API void AddNamesToPrimaryList();
 
+	/** Gets max value of Enum. Defaults to zero if there are no entries. Static version to calculate during construction. */
+	COREUOBJECT_API static int64 GetMaxEnumValue(const TArray<TPair<FName, int64>>& InNames, EEnumFlags InFlags);
+
 private:
 
 	/**
@@ -2810,21 +3579,21 @@ private:
 	 */
 	static UEnum* LookupAllEnumNamesWithOptions(FName PackageName, EFindFirstObjectOptions Options, TFunctionRef<bool(FName)> CompareNameFunction);
 
-	FORCEINLINE static FString GetValueAsString_Internal( const TCHAR* EnumPath, const int64 EnumeratorValue)
+	inline static FString GetValueAsString_Internal( const TCHAR* EnumPath, const int64 EnumeratorValue)
 	{
 		UEnum* EnumClass = FindObject<UEnum>( nullptr, EnumPath );
 		UE_CLOG( !EnumClass, LogClass, Fatal, TEXT("Couldn't find enum '%s'"), EnumPath );
 		return EnumClass->GetNameStringByValue(EnumeratorValue);
 	}
 
-	FORCEINLINE static FString GetValueOrBitfieldAsString_Internal(const TCHAR* EnumPath, const int64 EnumeratorValue)
+	inline static FString GetValueOrBitfieldAsString_Internal(const TCHAR* EnumPath, const int64 EnumeratorValue)
 	{
 		UEnum* EnumClass = FindObject<UEnum>(nullptr, EnumPath);
 		UE_CLOG(!EnumClass, LogClass, Fatal, TEXT("Couldn't find enum '%s'"), EnumPath);
 		return EnumClass->GetValueOrBitfieldAsString(EnumeratorValue);
 	}
 
-	FORCEINLINE static FText GetDisplayValueAsText_Internal( const TCHAR* EnumPath, const int64 EnumeratorValue )
+	inline static FText GetDisplayValueAsText_Internal( const TCHAR* EnumPath, const int64 EnumeratorValue )
 	{
 		UEnum* EnumClass = FindObject<UEnum>(nullptr, EnumPath);
 		UE_CLOG(!EnumClass, LogClass, Fatal, TEXT("Couldn't find enum '%s'"), EnumPath);
@@ -2890,7 +3659,7 @@ struct FCppClassTypeInfoStatic
 /** Implements the type information interface for specific C++ class types */
 struct FCppClassTypeInfo : ICppClassTypeInfo
 {
-	explicit FCppClassTypeInfo(const FCppClassTypeInfoStatic* InInfo)
+	constexpr explicit FCppClassTypeInfo(const FCppClassTypeInfoStatic* InInfo)
 		: Info(InInfo)
 	{
 	}
@@ -2925,11 +3694,15 @@ struct FImplementedInterface
 		, PointerOffset(0)
 		, bImplementedByK2(false)
 	{}
-	FImplementedInterface(UClass* InClass, int32 InOffset, bool InImplementedByK2)
+	explicit FImplementedInterface(UClass* InClass, int32 InOffset, bool InImplementedByK2)
 		: Class(InClass)
 		, PointerOffset(InOffset)
 		, bImplementedByK2(InImplementedByK2)
 	{}
+
+#if UE_WITH_CONSTINIT_UOBJECT
+	explicit FImplementedInterface(UE::CodeGen::ConstInit::FClassImplementedInterface InCompiledIn);
+#endif // UE_WITH_CONSTINIT_UOBJECT
 
 	friend COREUOBJECT_API FArchive& operator<<(FArchive& Ar, FImplementedInterface& A);
 };
@@ -2940,6 +3713,13 @@ struct FNativeFunctionLookup
 {
 	FName Name;
 	FNativeFuncPtr Pointer;
+
+#if UE_WITH_CONSTINIT_UOBJECT
+	explicit FNativeFunctionLookup(UE::CodeGen::FClassNativeFunction InCompiledIn)
+		:	Name(InCompiledIn.NameUTF8)
+		,	Pointer(InCompiledIn.Pointer)
+	{}
+#endif // UE_WITH_CONSTINIT_UOBJECT
 
 	FNativeFunctionLookup(FName InName, FNativeFuncPtr InPointer)
 		:	Name(InName)
@@ -2964,24 +3744,54 @@ struct FClassFunctionLinkInfo
 };
 
 
+/**
+ * Flag describing desired behavior of GetSparseClassData in the case where the SparseClassData has not been created.
+ * The class's instance is guaranteed already created if the class has sparse data of its own, so the only differences
+ * in behavior are when the class does not have sparse data of its own.
+ */
 enum class EGetSparseClassDataMethod : uint8
 {
-	/** Create a new instance when this class doesn't have any sparse data of its own */
+	/**
+	 * If not yet created, store and return a new instance, whether or not the class can use its archetype's instance.
+	 */
 	CreateIfNull,
-	/** Use the archetype instance (if possible) when this class doesn't have any sparse data of its own */
+	/**
+	 * If not yet created, return the archetype instance (if possible to use for this class). If not possible to use
+	 * the archetype's instance, store and return a new instance.
+	 */
 	ArchetypeIfNull,
-	/** Return null when this class doesn't have any sparse data of its own */
+	/**
+	 * This is an advanced flag and should usually be avoided. Callers should instead call with ArchetypeIfNull if they
+	 * are currently allowed to create an instance, or with DeferIfNull if not. Callers that want to know whether the
+	 * class has sparse data of its own beyond what the archetype has should compare
+	 * GetSparseClassDataStruct() != GetSparseClassDataArchetypeStruct().
+	 * 
+	 * If not yet created, return null. An instance might still be created later when called with ArchetypeIfNull.
+	 * This call never creates an instance.
+	 */
 	ReturnIfNull,
+	/**
+	 * If not yet created, return the archetype's instance (if possible to use for this class). If not possible to use
+	 * the archetype's instance, return null. User should call later with ArchetypeIfNull when they are allowed to
+	 * create an instance.
+	 * This call never creates an instance.
+	 */
+	DeferIfNull,
 };
 
+template<class T>
+void InternalConstructor( const FObjectInitializer& X );
+
+template<class T>
+UObject* InternalVTableHelperCtorCaller(FVTableHelper& Helper);
 
 /**
  * An object class.
  */
+UCLASS(MinimalAPI, Within=Package, Config = Engine)
 class UClass : public UStruct
 {
-	DECLARE_CASTED_CLASS_INTRINSIC_NO_CTOR(UClass, UStruct, 0, TEXT("/Script/CoreUObject"), CASTCLASS_UClass, COREUOBJECT_API)
-	DECLARE_WITHIN_UPACKAGE()
+	GENERATED_BODY()
 
 public:
 	friend class FRestoreClassInfo;
@@ -3016,10 +3826,12 @@ public:
 	EClassCastFlags ClassCastFlags;
 
 	/** The required type for the outer of instances of this class */
+	UPROPERTY(SkipSerialization)
 	TObjectPtr<UClass> ClassWithin;
 
 #if WITH_EDITORONLY_DATA
 	/** This is the blueprint that caused the generation of this class, or null if it is a native compiled-in class */
+	UPROPERTY(SkipSerialization)
 	TObjectPtr<UObject> ClassGeneratedBy;
 
 	/** Linked list of properties to be destroyed when this class is destroyed that couldn't be destroyed in PurgeClass **/
@@ -3038,14 +3850,26 @@ public:
 	virtual void FlushCompilationQueueForLevel() {}
 #endif //WITH_EDITOR
 
-	/** Which Name.ini file to load Config variables out of */
-	FName ClassConfigName;
+	union
+	{
+		/** Which Name.ini file to load Config variables out of */
+		FName ClassConfigName = {};
+#if UE_WITH_CONSTINIT_UOBJECT
+  		// CONSTINIT_UOBJECT_TODO: Size increase
+		/**
+		 * Name stored from UHT as a static string
+		 * This union member is active until initial compiled-in UObject construction in UObjectProcessRegistrants
+		 */
+		const TCHAR* CompiledInClassConfigName;
+#endif // UE_WITH_CONSTINIT_UOBJECT
+	};
 
 	/** List of replication records */
 	TArray<FRepRecord> ClassReps;
 
 	/** List of network relevant fields (functions) */
-	TArray<UField*> NetFields;
+	UPROPERTY(SkipSerialization)
+	TArray<TObjectPtr<UField>> NetFields;
 
 #if WITH_EDITOR
 	// Editor only properties
@@ -3066,7 +3890,7 @@ public:
 	 * @param This Object to call ARO on.
 	 * @param Collector Reference collector.
 	 */
-	FORCEINLINE void CallAddReferencedObjects(UObject* This, FReferenceCollector& Collector) const
+	inline void CallAddReferencedObjects(UObject* This, FReferenceCollector& Collector) const
 	{
 		// The object must of this class type.
 		check(This->IsA(this)); 
@@ -3100,6 +3924,7 @@ public:
 
 	/** The class default object; used for delta serialization and object initialization */
 	UE_DEPRECATED(5.6, "ClassDefaultObject will be made private in the next release. For general purpose access to the CDO consider using the global GetDefault<>() or GetMutableDefault<>() functions.")
+	UPROPERTY(SkipSerialization)
 	TObjectPtr<UObject> ClassDefaultObject;
 
 protected:
@@ -3112,6 +3937,9 @@ protected:
 
 	/** The struct used to store sparse class data. */
 	TObjectPtr<UScriptStruct> SparseClassDataStruct;
+
+	/** TRUE if this class should not rely exclusively on instanced property semantics for subobject template instancing. */
+	bool bNeedsDynamicSubobjectInstancing = false;
 
 public:
 	/**
@@ -3173,17 +4001,39 @@ private:
 	mutable FUClassFuncLock AllFunctionsCacheLock;
 
 public:
-	/**
-	 * The list of interfaces which this class implements, along with the pointer property that is located at the offset of the interface's vtable.
-	 * If the interface class isn't native, the property will be null.
-	 */
-	TArray<FImplementedInterface> Interfaces;
+	union
+	{ 
+		/**
+		* The list of interfaces which this class implements, along with the pointer property that is located at the offset of the interface's vtable.
+		* If the interface class isn't native, the property will be null.
+		*/
+		TArray<FImplementedInterface> Interfaces = {};
+
+#if UE_WITH_CONSTINIT_UOBJECT
+		/**
+		 * Static data about compiled in interfaces from UHT
+		 * This union member is active until full compiled-in UObject construction in ProcessNewlyLoadedUObjects
+		 */
+		TConstArrayView<UE::CodeGen::ConstInit::FClassImplementedInterface> CompiledInInterfaces;
+#endif // UE_WITH_CONSTINIT_UOBJECT
+	};
 
 	/** GC schema, finalized in AssembleReferenceTokenStream */
 	UE::GC::FSchemaOwner ReferenceSchema;
 
-	/** This class's native functions. */
-	TArray<FNativeFunctionLookup> NativeFunctionLookupTable;
+	union
+	{ 
+		/** This class's native functions. */
+		TArray<FNativeFunctionLookup> NativeFunctionLookupTable = {};
+
+#if UE_WITH_CONSTINIT_UOBJECT
+		/** 
+		 * Pairs of name/function ptr from UHT at compile time to populate NativeFunctionLookupTable 
+		 * This union member is active until initial compiled-in UObject construction in UObjectProcessRegistrants
+		 */
+		TConstArrayView<UE::CodeGen::FClassNativeFunction> CompiledInNativeFunctions;
+#endif // UE_WITH_CONSTINIT_UOBJECT
+	};
 
 public:
 	// Constructors
@@ -3193,6 +4043,14 @@ public:
 		const TCHAR* InClassConfigName, EObjectFlags InFlags, ClassConstructorType InClassConstructor,
 		ClassVTableHelperCtorCallerType InClassVTableHelperCtorCaller,
 		FUObjectCppClassStaticFunctions&& InCppClassStaticFunctions);
+#if UE_WITH_CONSTINIT_UOBJECT
+	consteval UClass(
+		UE::CodeGen::ConstInit::FObjectParams ObjectParams,
+		UE::CodeGen::ConstInit::FUFieldParams FieldParams,
+		UE::CodeGen::ConstInit::FStructParams StructParams,
+		UE::CodeGen::ConstInit::FClassParams Params
+	);
+#endif
 
 	// Destructor
 	COREUOBJECT_API ~UClass();
@@ -3270,7 +4128,12 @@ public:
 		}
 	}
 
+#if UE_WITH_CONSTINIT_UOBJECT
+	/** Add all functions from the Children linked list to the function map */
+	void InitFuncMap();
+#else 
 	COREUOBJECT_API void CreateLinkAndAddChildFunctionsToMap(const FClassFunctionLinkInfo* Functions, uint32 NumFunctions);
+#endif // UE_WITH_CONSTINIT_UOBJECT
 
 	/** Remove a function from the function map */
 	void RemoveFunctionFromFunctionMap(UFunction* Function)
@@ -3331,6 +4194,7 @@ public:
 	COREUOBJECT_API virtual void Link(FArchive& Ar, bool bRelinkExistingProperties) override;
 	COREUOBJECT_API virtual void SetSuperStruct(UStruct* NewSuperStruct) override;
 	COREUOBJECT_API virtual bool IsStructTrashed() const override;
+	UE_INTERNAL COREUOBJECT_API virtual EStructPropertyLinkFlags GetPropertyLinkFlags(UStruct* ContainerStruct, FProperty* Property) const;
 	// End of UStruct interface.
 
 #if WITH_EDITORONLY_DATA
@@ -3345,7 +4209,7 @@ public:
 	/**
 	 * Returns class path name as a package + class FName pair
 	 */
-	FORCEINLINE FTopLevelAssetPath GetClassPathName() const
+	UE_FORCEINLINE_HINT FTopLevelAssetPath GetClassPathName() const
 	{
 		return GetStructPathName();
 	}
@@ -3358,7 +4222,7 @@ public:
 	 * @param InShortNameOrPathName Class name
 	 * @return Pointer to a type object if successful, nullptr otherwise
 	 */
-	static COREUOBJECT_API UField* TryFindTypeSlow(UClass* TypeClass, const FString& InPathNameOrShortName, EFindFirstObjectOptions InOptions = EFindFirstObjectOptions::None);
+	static COREUOBJECT_API UField* TryFindTypeSlow(UClass* TypeClass, FStringView InPathNameOrShortName, EFindFirstObjectOptions InOptions = EFindFirstObjectOptions::None);
 
 	/**
 	 * Utility function that tries to find a type (class/struct/enum) given a path name or a short name however it will throw a warning (with a callstack) if it's the latter.
@@ -3368,7 +4232,7 @@ public:
 	 * @return Pointer to a type object if successful, false otherwise
 	 */
 	template <typename T>
-	static T* TryFindTypeSlow(const FString& InShortNameOrPathName, EFindFirstObjectOptions InOptions = EFindFirstObjectOptions::None)
+	static T* TryFindTypeSlow(FStringView InShortNameOrPathName, EFindFirstObjectOptions InOptions = EFindFirstObjectOptions::None)
 	{
 		return (T*)TryFindTypeSlow(T::StaticClass(), InShortNameOrPathName, InOptions);
 	}
@@ -3382,7 +4246,7 @@ public:
 	 * @param InShortNameOrPathName Class name
 	 * @return Pointer to a type object if successful, nullptr otherwise
 	 */
-	static COREUOBJECT_API UField* TryFindTypeSlowSafe(UClass* TypeClass, const FString& InPathNameOrShortName, EFindFirstObjectOptions InOptions = EFindFirstObjectOptions::None);
+	static COREUOBJECT_API UField* TryFindTypeSlowSafe(UClass* TypeClass, FStringView InPathNameOrShortName, EFindFirstObjectOptions InOptions = EFindFirstObjectOptions::None);
 
 	/**
 	 * Utility function that tries to find a type (class/struct/enum) given a path name or a short name however it will throw a warning (with a callstack) if it's the latter.
@@ -3393,7 +4257,7 @@ public:
 	 * @return Pointer to a type object if successful, nullptr otherwise
 	 */
 	template <typename T>
-	static T* TryFindTypeSlowSafe(const FString& InShortNameOrPathName, EFindFirstObjectOptions InOptions = EFindFirstObjectOptions::None)
+	static T* TryFindTypeSlowSafe(FStringView InShortNameOrPathName, EFindFirstObjectOptions InOptions = EFindFirstObjectOptions::None)
 	{
 		return (T*)TryFindTypeSlowSafe(T::StaticClass(), InShortNameOrPathName, InOptions);
 	}
@@ -3407,7 +4271,7 @@ public:
 	 * @param AmbiguousClassMessage Additional message to log when class name is ambiguous (e.g. current operation) 
 	 * @return Class path name if successful. Empty FTopLevelAssetPath otherwise.
 	 */
-	static COREUOBJECT_API FTopLevelAssetPath TryConvertShortTypeNameToPathName(UClass* TypeClass, const FString& InShortTypeName, ELogVerbosity::Type AmbiguousMessageVerbosity = ELogVerbosity::NoLogging, const TCHAR* AmbiguousClassMessage = nullptr);
+	static COREUOBJECT_API FTopLevelAssetPath TryConvertShortTypeNameToPathName(UClass* TypeClass, FStringView InShortTypeName, ELogVerbosity::Type AmbiguousMessageVerbosity = ELogVerbosity::NoLogging, const TCHAR* AmbiguousClassMessage = nullptr);
 
 	/**
 	 * Tries to convert short class name to class path name. This will only work if the class exists in memory
@@ -3417,7 +4281,7 @@ public:
 	 * @return Class path name if successful. Empty FTopLevelAssetPath otherwise.
 	 */
 	template <typename T>
-	static FTopLevelAssetPath TryConvertShortTypeNameToPathName(const FString& InShortTypeName, ELogVerbosity::Type AmbiguousMessageVerbosity = ELogVerbosity::NoLogging, const TCHAR* AmbiguousClassMessage = nullptr)
+	static FTopLevelAssetPath TryConvertShortTypeNameToPathName(FStringView InShortTypeName, ELogVerbosity::Type AmbiguousMessageVerbosity = ELogVerbosity::NoLogging, const TCHAR* AmbiguousClassMessage = nullptr)
 	{
 		return TryConvertShortTypeNameToPathName(T::StaticClass(), InShortTypeName, AmbiguousMessageVerbosity, AmbiguousClassMessage);
 	}
@@ -3545,7 +4409,7 @@ public:
 	 * @param	AlignmentCheck address alignment to check
 	 * @return	true if the CDO is valid
 	 */
-	FORCEINLINE bool CheckDefaultObjectIsValidLowLevelFast(const int32 AlignmentCheck) const
+	inline bool CheckDefaultObjectIsValidLowLevelFast(const int32 AlignmentCheck) const
 	{
 		PRAGMA_DISABLE_DEPRECATION_WARNINGS
 		return ClassDefaultObject != nullptr && ((UPTRINT)ObjectPtr_Private::Friend::NoAccessTrackingGet(ClassDefaultObject) & AlignmentCheck) == 0;
@@ -3645,7 +4509,7 @@ public:
 	 * @return	true if the passed in flag is set, false otherwise
 	 *			(including no flag passed in, unless the FlagsToCheck is CLASS_AllFlags)
 	 */
-	FORCEINLINE bool HasAnyClassFlags( EClassFlags FlagsToCheck ) const
+	UE_FORCEINLINE_HINT bool HasAnyClassFlags( EClassFlags FlagsToCheck ) const
 	{
 		return EnumHasAnyFlags(ClassFlags, FlagsToCheck) != 0;
 	}
@@ -3656,7 +4520,7 @@ public:
 	 * @param FlagsToCheck	Class flags to check for
 	 * @return true if all of the passed in flags are set (including no flags passed in), false otherwise
 	 */
-	FORCEINLINE bool HasAllClassFlags( EClassFlags FlagsToCheck ) const
+	UE_FORCEINLINE_HINT bool HasAllClassFlags( EClassFlags FlagsToCheck ) const
 	{
 		return EnumHasAllFlags(ClassFlags, FlagsToCheck);
 	}
@@ -3666,7 +4530,7 @@ public:
 	 *
 	 * @return	The class flags.
 	 */
-	FORCEINLINE EClassFlags GetClassFlags() const
+	UE_FORCEINLINE_HINT EClassFlags GetClassFlags() const
 	{
 		return ClassFlags;
 	}
@@ -3679,11 +4543,11 @@ public:
 	 * @return	true if the passed in flag is set, false otherwise
 	 *			(including no flag passed in)
 	 */
-	FORCEINLINE bool HasAnyCastFlag(EClassCastFlags FlagToCheck) const
+	UE_FORCEINLINE_HINT bool HasAnyCastFlag(EClassCastFlags FlagToCheck) const
 	{
 		return (ClassCastFlags&FlagToCheck) != 0;
 	}
-	FORCEINLINE bool HasAllCastFlags(EClassCastFlags FlagsToCheck) const
+	UE_FORCEINLINE_HINT bool HasAllCastFlags(EClassCastFlags FlagsToCheck) const
 	{
 		return (ClassCastFlags&FlagsToCheck) == FlagsToCheck;
 	}
@@ -3777,7 +4641,8 @@ public:
 	COREUOBJECT_API virtual UObject* GetArchetypeForCDO() const;
 
 	/** Returns archetype for sparse class data */
-	COREUOBJECT_API const void* GetArchetypeForSparseClassData() const;
+	COREUOBJECT_API const void* GetArchetypeForSparseClassData(
+		const EGetSparseClassDataMethod GetMethod = EGetSparseClassDataMethod::ArchetypeIfNull) const;
 
 	/** Returns the struct used by the sparse class data archetype */
 	COREUOBJECT_API UScriptStruct* GetSparseClassDataArchetypeStruct() const;
@@ -3825,7 +4690,10 @@ public:
 	 * Returns true if the object instancing graph should analyze default data at runtime to determine which of its object
 	 * properties need to be instanced at construction time, rather than exclusively relying on reflected property semantics.
 	 */
-	COREUOBJECT_API bool ShouldUseDynamicSubobjectInstancing() const;
+	inline bool ShouldUseDynamicSubobjectInstancing() const
+	{
+		return bNeedsDynamicSubobjectInstancing;
+	}
 
 private:
 	/** 
@@ -3880,16 +4748,6 @@ protected:
 	 **/
 	COREUOBJECT_API virtual UObject* CreateDefaultObject();
 
-	/**
-	 * Subtypes can optionally override to return true. This will enable dynamic subobject
-	 * instancing, which will use default data to determine which properties need instancing
-	 * at construction/serialization time rather than reflected property 'Instanced' semantics.
-	 */
-	virtual bool SupportsDynamicInstancedReference() const
-	{
-		return false;
-	}
-
 #if WITH_EDITOR
 	/**
 	 * Internal helper method for GetReinstancedClassPathName(). Subclasses can choose to override the default
@@ -3898,6 +4756,58 @@ protected:
 	virtual FTopLevelAssetPath GetReinstancedClassPathName_Impl() const { return nullptr; }
 #endif
 };
+
+#if UE_WITH_CONSTINIT_UOBJECT
+extern COREUOBJECT_API TNoDestroy<UClass> Z_ConstInit_UClass_UClass;
+extern COREUOBJECT_API TNoDestroy<UClass> Z_ConstInit_UClass_UObject;
+consteval UClass::UClass(
+	UE::CodeGen::ConstInit::FObjectParams ObjectParams,
+	UE::CodeGen::ConstInit::FUFieldParams FieldParams,
+	UE::CodeGen::ConstInit::FStructParams StructParams,
+	UE::CodeGen::ConstInit::FClassParams Params
+)
+	// Initialization of class for UClass passes null because of constexpr evaluation order and TNoDestroy wrapper
+	: Super(ObjectParams.SetClassIfUnset(&Z_ConstInit_UClass_UClass), FieldParams, StructParams)
+	, ClassConstructor(Params.ClassConstructor)
+	, ClassVTableHelperCtorCaller(Params.ClassVTableHelperCtorCaller)
+	, CppClassStaticFunctions(Params.CppClassStaticFunctions)
+	, ClassUnique(0)
+	, bCooked(false)
+	, bLayoutChanging(false)
+	, ClassFlags(Params.ClassFlags | CLASS_Native)
+	, ClassCastFlags(Params.ClassCastFlags)
+	, ClassWithin(ConstEval, Params.ClassWithin ? Params.ClassWithin : &Z_ConstInit_UClass_UObject)
+#if WITH_EDITORONLY_DATA
+	, PropertiesPendingDestruction(nullptr)
+#endif
+	, CompiledInClassConfigName(Params.ConfigName)
+	, ClassReps(ConstEval)
+	, NetFields(ConstEval)
+	, SparseClassData(nullptr)
+	, SparseClassDataStruct(Params.SparseClassDataStruct)
+#if WITH_EDITOR
+	, CppTypeInfo(InClassParams.Place, InCppClassTypeInfo)
+#endif
+	, FuncMap(ConstEval)
+	, FuncMapLock()
+	, AllFunctionsCache(ConstEval)
+	, AllFunctionsCacheLock()
+	, CompiledInInterfaces(Params.Interfaces)
+	, CompiledInNativeFunctions(Params.NativeFunctions)
+{
+	if (StructParams.Super == nullptr)
+	{
+		checkf(Params.NativeFunctions.Num() == 0, TEXT("UObject must have no native functions because ScriptCore will try and override it"));
+	}
+}
+
+inline FImplementedInterface::FImplementedInterface(UE::CodeGen::ConstInit::FClassImplementedInterface InCompiledIn)
+	: Class(InCompiledIn.Class)
+	, PointerOffset(InCompiledIn.PointerOffset)
+	, bImplementedByK2(InCompiledIn.bImplementedByK2)
+{
+}
+#endif // UE_WITH_CONSTINIT_UOBJECT
 
 /**
  * Helper template to call the default constructor for a class
@@ -3969,6 +4879,30 @@ COREUOBJECT_API void GetPrivateStaticClassBody(
 	FUObjectCppClassStaticFunctions&& InCppClassStaticFunctions,
 	UClass::StaticClassFunctionType InSuperClassFn,
 	UClass::StaticClassFunctionType InWithinClassFn);
+
+#if UE_WITH_CONSTINIT_UOBJECT
+namespace UE::CodeGen::ConstInit
+{
+	struct FScriptStructParams
+	{
+		EStructFlags StructFlags; 
+		UScriptStruct::ICppStructOps* StructOps;
+	};
+}
+
+consteval UScriptStruct::UScriptStruct(
+	UE::CodeGen::ConstInit::FObjectParams ObjectParams,
+	UE::CodeGen::ConstInit::FUFieldParams FieldParams,
+	UE::CodeGen::ConstInit::FStructParams StructParams,
+	UE::CodeGen::ConstInit::FScriptStructParams Params
+)
+	: UStruct(ObjectParams, FieldParams, StructParams)
+	, StructFlags(Params.StructFlags)
+	, bPrepareCppStructOpsCompleted(false)
+	, CppStructOps(Params.StructOps)
+{
+}
+#endif // UE_WITH_CONSTINIT_UOBJECT
 
 /*-----------------------------------------------------------------------------
 	FObjectInstancingGraph.
@@ -4159,14 +5093,6 @@ public:
 		return SubobjectInstantiationExclusionList.Contains(Property);
 	}
 
-	/**
-	 * Returns whether dynamic subobject instancing has been enabled for this object graph
-	 */
-	bool CanUseDynamicInstancing() const
-	{
-		return bCanUseDynamicInstancing;
-	}
-
 private:
 	/**
 	 * Returns whether DestinationRoot corresponds to an archetype object.
@@ -4240,14 +5166,14 @@ private:
 	bool										bLoadingObject = false;
 
 	/**
-	 * If true, allow instancing based on default data analysis at runtime when we can't instance based on reflected property semantics.
-	 */
-	bool										bCanUseDynamicInstancing = false;
-
-	/**
 	 * Maps the source (think archetype) to the destination (think instance)
 	 */
 	TMap<class UObject*,class UObject*>			SourceToDestinationMap;
+
+	/**
+	 * Reverse maps the destination back to the source for dynamic instancing
+	 */
+	TMap<class UObject*, class UObject*>		DestinationToSourceMap;
 
 	/** List of member variable properties that should not instantiate subobjects */
 	TSet<const FProperty*>						SubobjectInstantiationExclusionList;
@@ -4273,7 +5199,7 @@ inline UFunction* UFunction::GetSuperFunction() const
  * Returns true if this object implements the interface T, false otherwise.
  */
 template<class T>
-FORCEINLINE bool UObject::Implements() const
+inline bool UObject::Implements() const
 {
 	UClass const* const MyClass = GetClass();
 	return MyClass && MyClass->ImplementsInterface(T::StaticClass());
@@ -4294,7 +5220,7 @@ FORCEINLINE bool UObject::Implements() const
  * @see GetMutableDefault
  */
 template< class T > 
-inline const T* GetDefault(UClass *Class)
+inline const T* GetDefault(const UClass* Class)
 {
 	check(Class->GetDefaultObject()->IsA(T::StaticClass()));
 	return (const T*)Class->GetDefaultObject();
@@ -4335,14 +5261,6 @@ struct FStructUtils
 	COREUOBJECT_API static int32 AttemptToFindShortTypeNamesInMetaData();
 #endif // WITH_METADATA
 #endif // !(UE_BUILD_TEST || UE_BUILD_SHIPPING)
-};
-
-// Helper struct to test if member initialization tests work properly
-struct FTestUninitializedScriptStructMembersTest
-{
-	UObject* UninitializedObjectReference;
-	UObject* InitializedObjectReference = nullptr;
-	float UnusedValue;
 };
 
 /*-----------------------------------------------------------------------------
@@ -4542,32 +5460,10 @@ template<> struct TBaseStructure<FFrameRate>
 };
 
 struct FSoftObjectPath;
-
-template<> struct TBaseStructure<FSoftObjectPath>
-{
-	static COREUOBJECT_API UScriptStruct* Get();
-};
-
 struct FSoftClassPath;
 
-template<> struct TBaseStructure<FSoftClassPath>
-{
-	static COREUOBJECT_API UScriptStruct* Get();
-};
-
 struct FPrimaryAssetType;
-
-template<> struct TBaseStructure<FPrimaryAssetType>
-{
-	static COREUOBJECT_API UScriptStruct* Get();
-};
-
 struct FPrimaryAssetId;
-
-template<> struct TBaseStructure<FPrimaryAssetId>
-{
-	static COREUOBJECT_API UScriptStruct* Get();
-};
 
 struct FDateTime;
 
@@ -4584,31 +5480,31 @@ template<> struct TBaseStructure<FPolyglotTextData>
 };
 
 struct FAssetBundleData;
-
-template<> struct TBaseStructure<FAssetBundleData>
-{
-	static COREUOBJECT_API UScriptStruct* Get();
-};
-
-template<> struct TBaseStructure<FTestUninitializedScriptStructMembersTest>
-{
-	static COREUOBJECT_API UScriptStruct* Get();
-};
-
 struct FTopLevelAssetPath;
-
-template<> struct TBaseStructure<FTopLevelAssetPath>
-{
-	static COREUOBJECT_API UScriptStruct* Get();
-};
 
 template<> struct TBaseStructure<FRemoteObjectId>
 {
 	static COREUOBJECT_API UScriptStruct* Get();
 };
 
+template<>
+struct TStructOpsTypeTraits<FRemoteObjectId> : public TStructOpsTypeTraitsBase2<FRemoteObjectId>
+{
+	enum
+	{
+		WithNetSerializer = true,
+		WithSerializer = true,
+	};
+};
+
 struct FRemoteObjectTables;
 template<> struct TBaseStructure<FRemoteObjectTables>
+{
+	static COREUOBJECT_API UScriptStruct* Get();
+};
+
+struct FRemoteObjectPathName;
+template<> struct TBaseStructure<FRemoteObjectPathName>
 {
 	static COREUOBJECT_API UScriptStruct* Get();
 };
@@ -4634,6 +5530,16 @@ template<> struct TBaseStructure<FRemoteObjectData>
 template<> struct TBaseStructure<FRemoteServerId>
 {
 	static COREUOBJECT_API UScriptStruct* Get();
+};
+
+template<>
+struct TStructOpsTypeTraits<FRemoteServerId> : public TStructOpsTypeTraitsBase2<FRemoteServerId>
+{
+	enum
+	{
+		WithNetSerializer = true,
+		WithSerializer = true,
+	};
 };
 
 struct FRemoteObjectReference;
@@ -4666,7 +5572,3 @@ UE_DECLARE_CORE_VARIANT_TYPE(Ray3,		Ray);
 UE_DECLARE_CORE_VARIANT_TYPE(Sphere3, Sphere);
 
 #undef UE_DECLARE_CORE_VARIANT_TYPE
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_5
-#include "Templates/IsTriviallyDestructible.h"
-#endif

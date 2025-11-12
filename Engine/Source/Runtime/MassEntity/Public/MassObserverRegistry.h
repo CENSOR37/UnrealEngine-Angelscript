@@ -4,6 +4,7 @@
 
 #include "MassEntityTypes.h"
 #include "MassProcessor.h"
+#include "UObject/ObjectKey.h"
 #include "MassObserverRegistry.generated.h"
 
 #define UE_API MASSENTITY_API
@@ -14,7 +15,7 @@ struct FMassObserverManager;
 /**
  * A wrapper type for a TArray to support having map-of-arrays UPROPERTY members in FMassEntityObserverClassesMap
  */
-USTRUCT()
+USTRUCT(meta = (Deprecated = "5.7", DepracationMessage = "FMassProcessorClassCollection is no longer being used and will be removed in the upcoming engine released"))
 struct FMassProcessorClassCollection
 {
 	GENERATED_BODY()
@@ -26,7 +27,7 @@ struct FMassProcessorClassCollection
 /**
  * A wrapper type for a TMap to support having array-of-maps UPROPERTY members in UMassObserverRegistry
  */
-USTRUCT()
+USTRUCT(meta = (Deprecated = "5.7", DepracationMessage = "FMassEntityObserverClassesMap is no longer being used and will be removed in the upcoming engine released"))
 struct FMassEntityObserverClassesMap
 {
 	GENERATED_BODY()
@@ -58,14 +59,31 @@ public:
 	static UMassObserverRegistry& GetMutable() { return *GetMutableDefault<UMassObserverRegistry>(); }
 	static const UMassObserverRegistry& Get() { return *GetDefault<UMassObserverRegistry>(); }
 
-	UE_API void RegisterObserver(const UScriptStruct& ObservedType, const EMassObservedOperation Operation, TSubclassOf<UMassProcessor> ObserverClass);
+	UE_API void RegisterObserver(TNotNull<const UScriptStruct*> ObservedType, uint8 OperationFlags, TSubclassOf<UMassProcessor> ObserverClass);
 
+	void RegisterObserver(TNotNull<const UScriptStruct*> ObservedType, EMassObservedOperationFlags OperationFlags, TSubclassOf<UMassProcessor> ObserverClass)
+	{
+		RegisterObserver(ObservedType, static_cast<uint8>(OperationFlags), ObserverClass);
+	}
+
+	UE_API void RegisterObserver(const UScriptStruct& ObservedType, EMassObservedOperation Operation, TSubclassOf<UMassProcessor> ObserverClass);
+
+	using FObserverClassesMap = TMap<TObjectKey<const UScriptStruct>, TArray<FSoftClassPath>>;
 protected:
-	friend FMassObserverManager;
 
+	void OnModulePackagesUnloaded(TConstArrayView<UPackage*> Packages);
+
+	FDelegateHandle ModulesUnloadedHandle;
+
+	friend FMassObserverManager;
+	FObserverClassesMap FragmentObserverMaps[static_cast<uint8>(EMassObservedOperation::MAX)];
+	FObserverClassesMap TagObserverMaps[static_cast<uint8>(EMassObservedOperation::MAX)];
+
+	UE_DEPRECATED(5.7, "Use FragmentObserverMaps instead")
 	UPROPERTY()
 	FMassEntityObserverClassesMap FragmentObservers[(uint8)EMassObservedOperation::MAX];
 
+	UE_DEPRECATED(5.7, "Use TagObserverMaps instead")
 	UPROPERTY()
 	FMassEntityObserverClassesMap TagObservers[(uint8)EMassObservedOperation::MAX];
 };

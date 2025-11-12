@@ -5,6 +5,7 @@
 #include "Misc/MessageDialog.h"
 #include "HAL/FileManager.h"
 #include "Misc/ScopedSlowTask.h"
+#include "Misc/StringOutputDevice.h"
 #include "Modules/ModuleManager.h"
 #include "Framework/Application/SlateApplication.h"
 #include "Styling/AppStyle.h"
@@ -62,6 +63,7 @@
 #include "AssetEditorModeManager.h"
 #include "StaticMeshEditorViewportClient.h"
 #include "AdvancedPreviewScene.h"
+#include "SnappingUtils.h"
 
 #define LOCTEXT_NAMESPACE "StaticMeshEditor"
 
@@ -1293,7 +1295,7 @@ void FStaticMeshEditor::DuplicateSelectedPrims(const FVector* InOffset)
 		// Update views/property windows
 		GetStaticMeshViewport()->RefreshViewport();
 
-		StaticMesh->bCustomizedCollision = true;	//mark the static mesh for collision customization
+		StaticMesh->SetCustomizedCollision(true);	//mark the static mesh for collision customization
 	}
 }
 
@@ -1375,7 +1377,7 @@ int32 FStaticMeshEditor::PasteCopiedPrims()
 					GEditor->EndTransaction();
 					StaticMesh->MarkPackageDirty();
 					GetStaticMeshViewport()->RefreshViewport();
-					StaticMesh->bCustomizedCollision = true;
+					StaticMesh->SetCustomizedCollision(true);
 				}
 			}
 		}
@@ -1445,10 +1447,7 @@ void FStaticMeshEditor::ScaleSelectedPrims(const FVector& InScale)
 	FKAggregateGeom* AggGeom = &StaticMesh->GetBodySetup()->AggGeom;
 
 	FVector ModifiedScale = InScale;
-	if (GEditor->UsePercentageBasedScaling())
-	{
-		ModifiedScale = InScale * ((GEditor->GetScaleGridSize() / 100.0f) / GEditor->GetGridSize());
-	}
+	FSnappingUtils::AdjustPercentageBasedScale(ModifiedScale);
 
 	//Multiply in estimated size of the mesh so scaling of sphere, box and sphyl is similar speed to other scaling
 	float SimplePrimitiveScaleSpeedFactor = static_cast<float>( StaticMesh->GetBounds().SphereRadius );
@@ -1482,7 +1481,7 @@ void FStaticMeshEditor::ScaleSelectedPrims(const FVector& InScale)
 			}
 		}
 
-		StaticMesh->bCustomizedCollision = true;	//mark the static mesh for collision customization
+		StaticMesh->SetCustomizedCollision(true);	//mark the static mesh for collision customization
 	}
 
 	// refresh collision change back to staticmesh components
@@ -1612,7 +1611,7 @@ void FStaticMeshEditor::SetPrimTransform(const FPrimData& InPrimData, const FTra
 		break;
 	}
 
-	StaticMesh->bCustomizedCollision = true;	//mark the static mesh for collision customization
+	StaticMesh->SetCustomizedCollision(true);	//mark the static mesh for collision customization
 }
 
 bool FStaticMeshEditor::OverlapsExistingPrim(const FPrimData& InPrimData) const
@@ -2080,7 +2079,7 @@ void FStaticMeshEditor::OnRemoveCollision(void)
 	// Update views/property windows
 	GetStaticMeshViewport()->RefreshViewport();
 
-	StaticMesh->bCustomizedCollision = true;	//mark the static mesh for collision customization
+	StaticMesh->SetCustomizedCollision(true);	//mark the static mesh for collision customization
 }
 
 bool FStaticMeshEditor::CanRemoveCollision()
@@ -2168,7 +2167,7 @@ void FStaticMeshEditor::OnConvertBoxToConvexCollision()
 				// Update views/property windows
 				GetStaticMeshViewport()->RefreshViewport();
 
-				StaticMesh->bCustomizedCollision = true;	//mark the static mesh for collision customization
+				StaticMesh->SetCustomizedCollision(true);	//mark the static mesh for collision customization
 			}
 		}
 	}
@@ -2215,7 +2214,7 @@ void FStaticMeshEditor::OnCopyCollisionFromSelectedStaticMesh()
 	// Update views/property windows
 	GetStaticMeshViewport()->RefreshViewport();
 
-	StaticMesh->bCustomizedCollision = true;	//mark the static mesh for collision customization
+	StaticMesh->SetCustomizedCollision(true);	//mark the static mesh for collision customization
 }
 
 bool FStaticMeshEditor::CanCopyCollisionFromSelectedStaticMesh() const
@@ -2453,7 +2452,7 @@ void FStaticMeshEditor::DoDecomp(uint32 InHullCount, int32 InMaxHullVerts, uint3
 		// Update screen.
 		GetStaticMeshViewport()->RefreshViewport();
 
-		StaticMesh->bCustomizedCollision = true;	//mark the static mesh for collision customization
+		StaticMesh->SetCustomizedCollision(true);	//mark the static mesh for collision customization
 	}
 }
 
@@ -2567,7 +2566,7 @@ void FStaticMeshEditor::DeleteSelectedPrims()
 		// Update views/property windows
 		GetStaticMeshViewport()->RefreshViewport();
 
-		StaticMesh->bCustomizedCollision = true;	//mark the static mesh for collision customization
+		StaticMesh->SetCustomizedCollision(true);	//mark the static mesh for collision customization
 	}
 }
 
@@ -2619,9 +2618,9 @@ bool FStaticMeshEditor::CanRenameSelected() const
 
 void FStaticMeshEditor::ExecuteFindInExplorer()
 {
-	if ( ensure(StaticMesh->AssetImportData) )
+	if ( ensure(StaticMesh->GetAssetImportData()) )
 	{
-		const FString SourceFilePath = StaticMesh->AssetImportData->GetFirstFilename();
+		const FString SourceFilePath = StaticMesh->GetAssetImportData()->GetFirstFilename();
 		if ( SourceFilePath.Len() && IFileManager::Get().FileSize( *SourceFilePath ) != INDEX_NONE )
 		{
 			FPlatformProcess::ExploreFolder( *FPaths::GetPath(SourceFilePath) );
@@ -2631,12 +2630,12 @@ void FStaticMeshEditor::ExecuteFindInExplorer()
 
 bool FStaticMeshEditor::CanExecuteSourceCommands() const
 {
-	if ( !StaticMesh->AssetImportData )
+	if ( !StaticMesh->GetAssetImportData() )
 	{
 		return false;
 	}
 
-	const FString& SourceFilePath = StaticMesh->AssetImportData->GetFirstFilename();
+	const FString& SourceFilePath = StaticMesh->GetAssetImportData()->GetFirstFilename();
 
 	return SourceFilePath.Len() && IFileManager::Get().FileSize(*SourceFilePath) != INDEX_NONE;
 }
@@ -2756,7 +2755,7 @@ void FStaticMeshEditor::NotifyPostChange( const FPropertyChangedEvent& PropertyC
 		StaticMesh->GetBodySetup()->CreatePhysicsMeshes();
 		RemoveInvalidPrims();
 
-		if (GET_MEMBER_NAME_CHECKED(UStaticMesh, LODGroup) == PropertyChangedEvent.GetPropertyName())
+		if (UStaticMesh::GetLODGroupMemberName() == PropertyChangedEvent.GetPropertyName())
 		{
 			RefreshTool();
 		}

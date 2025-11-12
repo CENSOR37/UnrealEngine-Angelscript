@@ -439,7 +439,7 @@ namespace UE::Chaos::ClothAsset
 		} // namespace Private::Resizing
 	} // Private
 
-	void FClothDataflowTools::AddRenderPatternFromSkeletalMeshSection(const TSharedRef<FManagedArrayCollection>& ClothCollection, const FSkeletalMeshLODModel& SkeletalMeshModel, const int32 SectionIndex, const FString& RenderMaterialPathName)
+	void FClothDataflowTools::AddRenderPatternFromSkeletalMeshSection(const TSharedRef<FManagedArrayCollection>& ClothCollection, const FSkeletalMeshLODModel& SkeletalMeshModel, const int32 SectionIndex, const FSoftObjectPath& RenderMaterialPathName)
 	{
 		check(SectionIndex < SkeletalMeshModel.Sections.Num());
 
@@ -498,7 +498,7 @@ namespace UE::Chaos::ClothAsset
 				SkeletalMeshModel.IndexBuffer[IndexOffset + 2] - Section.BaseVertexIndex + VertexOffset
 			);
 		}
-		ClothPatternFacade.SetRenderMaterialPathName(RenderMaterialPathName);
+		ClothPatternFacade.SetRenderMaterialSoftObjectPathName(RenderMaterialPathName);
 	}
 	
 	void FClothDataflowTools::AddSimPatternsFromSkeletalMeshSection(const TSharedRef<FManagedArrayCollection>& ClothCollection, const FSkeletalMeshLODModel& SkeletalMeshModel, const int32 SectionIndex, const int32 UVChannelIndex, const FVector2f& UVScale, bool bImportNormals, TArray<int32>* OutSim2DToSourceVertex)
@@ -1055,8 +1055,7 @@ namespace UE::Chaos::ClothAsset
 		if (ClothFacade.IsValid(EClothCollectionExtendedSchemas::Resizing))
 		{
 			UE::Geometry::FDynamicMesh3 SourceMesh;
-			FMeshDescriptionToDynamicMesh Converter;
-			Converter.Convert(&SourceMeshDescription, SourceMesh, true);
+			bool bIsSourceMeshValid = false;
 
 			TConstArrayView<FString> ClothSetNames = ClothFacade.GetCustomResizingRegionSet();
 			TConstArrayView<int32> ClothSetTypes = ClothFacade.GetCustomResizingRegionType();
@@ -1066,6 +1065,13 @@ namespace UE::Chaos::ClothAsset
 				TSet<int32> SetValues;
 				if (FClothGeometryTools::ConvertSelectionToNewGroupType(ClothCollection, FName(ClothSetNames[GroupIndex]), ClothCollectionGroup::RenderVertices, SetValues))
 				{
+					if (!bIsSourceMeshValid)
+					{
+						FMeshDescriptionToDynamicMesh Converter;
+						Converter.Convert(&SourceMeshDescription, SourceMesh, true);
+						bIsSourceMeshValid = true;
+					}
+
 					UE::MeshResizing::FCustomRegionResizing::GenerateCustomRegion(ClothFacade.GetRenderPosition(), SourceMesh, SetValues, OutResizingGroupData[GroupIndex]);
 				}
 			}

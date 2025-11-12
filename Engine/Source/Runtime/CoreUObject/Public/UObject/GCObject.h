@@ -9,9 +9,13 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Concepts/DerivedFrom.h"
+#include "Traits/IsTriviallyRelocatable.h"
 #include "UObject/ObjectMacros.h"
 #include "UObject/Object.h"
 #include "UObject/ObjectPtr.h"
+
+#include "GCObject.generated.h"
 
 class FGCObject;
 
@@ -20,6 +24,7 @@ class FGCObject;
  * UObject classes and the UObject system. It handles forwarding all
  * calls of AddReferencedObjects() to objects/ classes that register with it.
  */
+UCLASS(Transient, MinimalAPI)
 class UGCObjectReferencer : public UObject
 {
 	struct FImpl;
@@ -31,7 +36,7 @@ class UGCObjectReferencer : public UObject
 	friend struct FReplaceReferenceHelper;
 
 public:
-	DECLARE_CASTED_CLASS_INTRINSIC_WITH_API_NO_CTOR(UGCObjectReferencer, UObject, CLASS_Transient, TEXT("/Script/CoreUObject"), CASTCLASS_None, NO_API);
+	GENERATED_BODY()
 
 	COREUOBJECT_API UGCObjectReferencer(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get());
 	COREUOBJECT_API UGCObjectReferencer(FVTableHelper& Helper);
@@ -87,7 +92,7 @@ public:
 
 #if WITH_EDITORONLY_DATA
 	/** Called when a new FGCObject is added to this referencer */
-	DECLARE_MULTICAST_DELEGATE_OneParam(FGCObjectAddedDelegate, FGCObject*);
+	DECLARE_TS_MULTICAST_DELEGATE_OneParam(FGCObjectAddedDelegate, FGCObject*);
 
 private:
 
@@ -109,6 +114,15 @@ public:
  * This class provides common registration for garbage collection for
  * non-UObject classes. It is an abstract base class requiring you to implement
  * the AddReferencedObjects() method.
+ *
+ * Note: FGCObject instances are not trivially relocatable, and are therefore not
+ * suited for being stored in Unreal container types by value.
+ * For example, this won't work:
+ * class FMyClass : public FGCObject {};
+ * struct FSomeStruct {
+ *     TArray<FMyClass> Instances; // Storing anything here might crash GC at 
+ *                                 // reachability analysis
+ * };
  */
 class FGCObject
 {
@@ -199,7 +213,7 @@ private:
 
 ENUM_CLASS_FLAGS(FGCObject::EFlags);
 
-FORCEINLINE_DEBUGGABLE FGCObject::FGCObject(EFlags Flags)
+inline FGCObject::FGCObject(EFlags Flags)
 : bCanMakeInitialReferences(EnumHasAllFlags(Flags, EFlags::AddStableNativeReferencesOnly))
 {
 	if (!EnumHasAnyFlags(Flags, EFlags::RegisterLater))
@@ -207,3 +221,10 @@ FORCEINLINE_DEBUGGABLE FGCObject::FGCObject(EFlags Flags)
 		RegisterGCObject();
 	}
 }
+
+// Types derived from FGCObject are not trivially relocatable, so flag their use in containers and other contexts.
+template <UE::CDerivedFrom<FGCObject> T>
+struct TIsTriviallyRelocatable<T>
+{
+	static inline constexpr bool Value = false;
+};

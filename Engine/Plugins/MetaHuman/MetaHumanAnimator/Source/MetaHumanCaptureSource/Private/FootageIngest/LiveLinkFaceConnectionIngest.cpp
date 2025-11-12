@@ -14,13 +14,14 @@
 #include "TimerManager.h"
 #include "Editor.h"
 
+
 #define ENSURE_AND_RET(InCondition, InReturn, InFormat, ...) if (!ensureMsgf(InCondition, InFormat, ##__VA_ARGS__)) { return InReturn; }
 #define ENSURE_AND_RET_VOID(InCondition, InFormat, ...) if (!ensureMsgf(InCondition, InFormat, ##__VA_ARGS__)) { return; }
 #define CHECK_AND_PRINT_RET(InCondition, InReturn, InFormat, ...) if (!InCondition) { UE_LOG(LogMetaHumanCaptureSource, Warning, InFormat, ##__VA_ARGS__); return InReturn; }
 
 #define LOCTEXT_NAMESPACE "LiveLinkFaceConnectionIngest"
 
-
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 FLiveLinkFaceConnectionIngest::FLiveLinkFaceConnectionIngest(const FString& InDeviceIPAddress,
                                                              uint16 InDeviceControlPort,
 															 bool bInShouldCompressDepthFiles)
@@ -39,8 +40,8 @@ FLiveLinkFaceConnectionIngest::~FLiveLinkFaceConnectionIngest()
 {
 	Shutdown();
 }
-
 void FLiveLinkFaceConnectionIngest::Startup(ETakeIngestMode InMode)
+
 {
 	FLiveLinkFaceIngestBase::Startup(InMode);
 
@@ -733,6 +734,7 @@ bool FLiveLinkFaceConnectionIngest::StartCaptureHandler(TSharedPtr<FBaseCommandA
 										   StartCapture.Scenario,
 										   StartCapture.Tags);
 
+		
 		TProtocolResult<FStartRecordingTakeResponse> Response = ControlMessenger.SendRequest(MoveTemp(Request));
 
 		if (Response.IsError())
@@ -753,7 +755,6 @@ bool FLiveLinkFaceConnectionIngest::StopCaptureHandler(TSharedPtr<FBaseCommandAr
 	if (bIsConnected.load())
 	{
 		TProtocolResult<FStopRecordingTakeResponse> Response = ControlMessenger.SendRequest(FStopRecordingTakeRequest());
-
 		if (Response.IsError())
 		{
 			UE_LOG(LogMetaHumanCaptureSource, Error, TEXT("Failed to stop recording."));
@@ -818,7 +819,7 @@ void FLiveLinkFaceConnectionIngest::OnEvent(TSharedPtr<FControlUpdate> InEvent)
 void FLiveLinkFaceConnectionIngest::AddTakeByName(const FString& InTakeName)
 {
 	FGetTakeMetadataRequest TakeMetadataRequest({ InTakeName });
-
+	
 	ControlMessenger.SendAsyncRequest(MoveTemp(TakeMetadataRequest),
 									  FControlMessenger::FOnControlResponse<FGetTakeMetadataRequest>::CreateLambda([this](TProtocolResult<FGetTakeMetadataResponse> InResponse)
 	{
@@ -861,5 +862,7 @@ bool FLiveLinkFaceConnectionIngest::TakeContainsFiles(const FGetTakeMetadataResp
 	}
 	return true;
 }
+
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 #undef LOCTEXT_NAMESPACE

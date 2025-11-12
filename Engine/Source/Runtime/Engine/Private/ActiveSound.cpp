@@ -2,9 +2,11 @@
 #include "ActiveSound.h"
 
 #include "Audio/AudioDebug.h"
+#include "Audio/AudioTraceUtil.h"
 #include "Misc/App.h"
 #include "AudioDevice.h"
 #include "AudioLinkSettingsAbstract.h"
+#include "Sound/SoundConcurrency.h"
 #include "Sound/SoundCue.h"
 #include "Engine/Engine.h"
 #include "Engine/HitResult.h"
@@ -12,7 +14,6 @@
 #include "Sound/SoundNodeAttenuation.h"
 #include "IAudioParameterTransmitter.h"
 #include "SubtitleManager.h"
-
 
 static int32 AudioOcclusionDisabledCvar = 0;
 FAutoConsoleVariableRef CVarAudioOcclusionEnabled(
@@ -119,6 +120,10 @@ FActiveSound::FActiveSound()
 	, bReverb(false)
 	, bCenterChannelOnly(false)
 	, bIsPreviewSound(false)
+#if WITH_EDITORONLY_DATA
+	, bIsDryPreviewPlayback(false)
+#endif //WITH_EDITORONLY_DATA
+
 	, bGotInteriorSettings(false)
 	, bApplyInteriorVolumes(false)
 #if !(NO_LOGGING || UE_BUILD_SHIPPING || UE_BUILD_TEST)
@@ -147,6 +152,7 @@ FActiveSound::FActiveSound()
 	, bIsOccluded(false)
 	, bAsyncOcclusionPending(false)
 	, PlaybackTime(0.0f)
+	, PlaybackTimeUnscaled(0.0f)
 	, PlaybackTimeNonVirtualized(0.0f)
 	, MinCurrentPitch(1.0f)
 	, RequestedStartTime(0.0f)
@@ -475,6 +481,7 @@ void FActiveSound::ClearAudioComponent()
 
 	OwnerID = 0;
 	OwnerName = NAME_None;
+	OwnerKey = FObjectKey{};
 }
 
 void FActiveSound::SetAudioComponent(const FActiveSound& ActiveSound)
@@ -485,6 +492,7 @@ void FActiveSound::SetAudioComponent(const FActiveSound& ActiveSound)
 
 	OwnerID = ActiveSound.OwnerID;
 	OwnerName = ActiveSound.OwnerName;
+	OwnerKey = ActiveSound.OwnerKey;
 }
 
 void FActiveSound::SetAudioComponent(const UAudioComponent& Component)
@@ -506,11 +514,13 @@ void FActiveSound::SetOwner(const AActor* Actor)
 	{
 		OwnerID = Actor->GetUniqueID();
 		OwnerName = Actor->GetFName();
+		OwnerKey = FObjectKey{Actor};
 	}
 	else
 	{
 		OwnerID = 0;
 		OwnerName = NAME_None;
+		OwnerKey = FObjectKey{};
 	}
 }
 
@@ -683,6 +693,10 @@ void FActiveSound::Stop()
 {
 	if (AudioDevice)
 	{
+#if UE_AUDIO_PROFILERTRACE_ENABLED
+		Audio::Trace::EventLog::SendActiveSoundEvent(*this, Audio::Trace::EventLog::ID::StopRequestActiveSound);
+#endif // UE_AUDIO_PROFILERTRACE_ENABLED
+
 		AudioDevice->AddSoundToStop(this);
 	}
 }
@@ -928,13 +942,24 @@ void FActiveSound::UpdateInterfaceParameters(const TArray<FListener>& InListener
 
 int32 FActiveSound::GetClosestListenerIndex() const
 {
-	// If we haven't cached the cloest listener index, just directly query it from the audio device.
-	// This is cached in UpdateWaveInstances.
+	// If we haven't cached the closest listener index, just directly query it from the audio device.
 	if (ClosestListenerIndex == INDEX_NONE && AudioDevice)
 	{
-		return AudioDevice->FindClosestListenerIndex(Transform);
+		CacheClosestListener();
 	}
 	return ClosestListenerIndex;
+}
+
+void FActiveSound::CacheClosestListener() const
+{
+	// Early outs.
+	if (!AudioDevice || Sound == nullptr || !Sound->IsPlayable())
+	{
+		return;
+	}
+
+	SCOPE_CYCLE_COUNTER(STAT_AudioFindNearestLocation);
+	ClosestListenerIndex = AudioDevice->FindClosestListenerIndex(Transform);
 }
 
 void FActiveSound::UpdateWaveInstances(TArray<FWaveInstance*> &InWaveInstances, const float DeltaTime)
@@ -949,11 +974,6 @@ void FActiveSound::UpdateWaveInstances(TArray<FWaveInstance*> &InWaveInstances, 
 	if (!AudioDevice || Sound == nullptr || !Sound->IsPlayable())
 	{
 		return;
-	}
-
-	{
-		SCOPE_CYCLE_COUNTER(STAT_AudioFindNearestLocation);
-		ClosestListenerIndex = AudioDevice->FindClosestListenerIndex(Transform);
 	}
 
 	FocusData.PriorityHighest = 1.0f;
@@ -1906,19 +1926,9 @@ void FActiveSound::AddVolumeSubmixSends(FSoundParseParameters& ParseParams, EAud
 	}
 }
 
-void FActiveSound::ParseAttenuation(FSoundParseParameters& OutParseParams, const FListener& InListener, const FSoundAttenuationSettings& InAttenuationSettings)
-{
-	UpdateAttenuation(0.0f, OutParseParams, InListener.ListenerIndex, &InAttenuationSettings);
-}
-
 void FActiveSound::ParseAttenuation(FSoundParseParameters& OutParseParams, int32 ListenerIndex, const FSoundAttenuationSettings& InAttenuationSettings)
 {
 	UpdateAttenuation(0.0f, OutParseParams, ListenerIndex, &InAttenuationSettings);
-}
-
-void FActiveSound::UpdateAttenuation(float DeltaTime, FSoundParseParameters& ParseParams, const FListener& Listener, const FSoundAttenuationSettings* SettingsAttenuationNode)
-{
-	UpdateAttenuation(DeltaTime, ParseParams, Listener.ListenerIndex, SettingsAttenuationNode);
 }
 
 void FActiveSound::UpdateAttenuation(float DeltaTime, FSoundParseParameters& ParseParams, int32 ListenerIndex, const FSoundAttenuationSettings* SettingsAttenuationNode)

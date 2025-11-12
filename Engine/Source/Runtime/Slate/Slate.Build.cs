@@ -18,6 +18,10 @@ public class Slate : ModuleRules
 				"SlateCore",
 				"ImageWrapper"
 			});
+		PrivateDependencyModuleNames.AddRange(
+			new string[] {
+				"TraceLog",
+			});
 
 		if (Target.bCompileAgainstApplicationCore)
 		{
@@ -30,7 +34,7 @@ public class Slate : ModuleRules
 		}
 		else if (Target.IsInPlatformGroup(UnrealPlatformGroup.Linux))
 		{
-			AddEngineThirdPartyPrivateStaticDependencies(Target, "SDL2");
+			AddEngineThirdPartyPrivateStaticDependencies(Target, "SDL3");
 		}
 
 		// Add slate runtime dependencies

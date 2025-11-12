@@ -44,6 +44,8 @@
 #include "ToolTargetManager.h"
 #include "Engine/StaticMeshActor.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(PatternTool)
+
 
 using namespace UE::Geometry;
 
@@ -899,14 +901,29 @@ void UPatternTool::InitializeElements()
 		if (UStaticMeshComponent* StaticMeshComp = Cast<UStaticMeshComponent>(Element.SourceComponent))
 		{
 			Element.SourceStaticMesh = StaticMeshComp->GetStaticMesh();
-			Element.LocalBounds = Element.SourceStaticMesh->GetBounds().GetBox();
+			if (Element.SourceStaticMesh != nullptr)
+			{
+				Element.LocalBounds = Element.SourceStaticMesh->GetBounds().GetBox();
+			}
+			else
+			{
+				Element.bValid = false;
+			}
 		}	
 		else if (UDynamicMeshComponent* DynamicMeshComp = Cast<UDynamicMeshComponent>(Element.SourceComponent))
 		{
 			Element.SourceDynamicMesh = DynamicMeshComp->GetDynamicMesh();
-			Element.SourceDynamicMesh->ProcessMesh([&](const FDynamicMesh3& Mesh) {
-				Element.LocalBounds = Mesh.GetBounds(true);
-			});
+			if (Element.SourceDynamicMesh != nullptr)
+			{
+				Element.SourceDynamicMesh->ProcessMesh([&](const FDynamicMesh3& Mesh) {
+					Element.LocalBounds = Mesh.GetBounds(true);
+					});
+			}
+			else
+			{
+				Element.bValid = false;
+			}
+
 		}
 		else
 		{

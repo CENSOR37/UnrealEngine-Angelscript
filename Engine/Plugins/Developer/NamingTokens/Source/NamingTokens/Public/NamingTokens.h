@@ -22,6 +22,7 @@ public:
 	UE_API UNamingTokens();
 
 	UE_API virtual void PostInitProperties() override;
+	UE_API virtual UWorld* GetWorld() const override;
 
 	/** Validate internal values including namespace and token keys. */
 	UE_API void Validate() const;
@@ -95,6 +96,9 @@ public:
 	const FString& GetNamespace() const { return Namespace; }
 	/** The name of the namespace property. */
 	static FName GetNamespacePropertyName() { return GET_MEMBER_NAME_CHECKED(UNamingTokens, Namespace); }
+
+	/** Retrieve the namespace's friendly display name. */
+	const FText& GetNamespaceDisplayName() const { return NamespaceDisplayName; }
 	
 	/** Delegate when pre evaluate is called. */
 	DECLARE_MULTICAST_DELEGATE_OneParam(FOnPreEvaluate, const FNamingTokensEvaluationData& InEvaluationData);
@@ -102,10 +106,12 @@ public:
 	/** Delegate when post evaluate is called. */
 	DECLARE_MULTICAST_DELEGATE_OneParam(FOnPostEvaluate, const FNamingTokenResultData& InResultData);
 	FOnPostEvaluate& GetOnPostEvaluateEvent() { return OnPostEvaluateEvent; }
-protected:
+
 	/** Retrieve the current datetime. By default, this uses shared data so results are consistent across runs. */
 	UFUNCTION(BlueprintCallable, BlueprintNativeEvent, Category = "NamingTokens")
 	UE_API FDateTime GetCurrentDateTime() const;
+	
+protected:
 	UE_API virtual FDateTime GetCurrentDateTime_Implementation() const;
 
 public:
@@ -152,7 +158,7 @@ private:
 	FOnPostEvaluate OnPostEvaluateEvent;
 	
 	/** Process a token if is defined and return evaluated text. */
-	UE_API FText ProcessToken(const FNamingTokenData& InToken, const FString& InUserTokenString, FText& InOutFormattedText);
+	UE_API FText ProcessToken(const FNamingTokenData& InToken, const FString& InUserProvidedNamespace, const FString& InUserTokenString, FText& InOutFormattedText);
 	
 	/** Return a blueprint function for a token processor if it exists. */
 	UE_API UFunction* FindBlueprintFunctionForToken(const FNamingTokenData& InTokenData) const;
@@ -180,6 +186,12 @@ protected:
 	 */
 	UPROPERTY(EditDefaultsOnly, AssetRegistrySearchable, Category = "NamingTokens")
 	FString Namespace;
+
+	/**
+	 * The full display name of the namespace to use in UI and filtering.
+	 */
+	UPROPERTY(EditDefaultsOnly, AssetRegistrySearchable, Category = "NamingTokens")
+	FText NamespaceDisplayName;
 	
 #if WITH_EDITORONLY_DATA
 private:

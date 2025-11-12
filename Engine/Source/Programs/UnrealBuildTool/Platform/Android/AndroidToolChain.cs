@@ -1,13 +1,13 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
+using EpicGames.Core;
+using Microsoft.Extensions.Logging;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
-using EpicGames.Core;
-using Microsoft.Extensions.Logging;
 using UnrealBuildBase;
 
 namespace UnrealBuildTool
@@ -132,7 +132,7 @@ namespace UnrealBuildTool
 			Options = ToolchainOptions;
 			ProjectFile = InProjectFile;
 
-			string? NDKPath = AndroidPlatformSDK.GetNDKRoot();
+			string? NDKPath = AndroidPlatformSDK.GetNDKRoot(InLogger);
 
 			// don't register if we don't have an NDKROOT specified
 			if (String.IsNullOrEmpty(NDKPath))
@@ -257,7 +257,7 @@ namespace UnrealBuildTool
 
 		protected override ClangToolChainInfo GetToolChainInfo()
 		{
-			return new ClangToolChainInfo(DirectoryReference.FromString(AndroidPlatformSDK.GetNDKRoot()), FileReference.FromString(ClangPath)!, FileReference.FromString(ArPathArm64)!, Logger);
+			return new ClangToolChainInfo(DirectoryReference.FromString(AndroidPlatformSDK.GetNDKRoot(Logger)), FileReference.FromString(ClangPath)!, FileReference.FromString(ArPathArm64)!, Logger);
 		}
 
 		public static string GetGLESVersion(bool bBuildForES31)
@@ -312,9 +312,9 @@ namespace UnrealBuildTool
 			return Ini.GetBool("/Script/AndroidRuntimeSettings.AndroidRuntimeSettings", "bDisableLibCppSharedDependencyValidation", out bDisableLibCppSharedDependencyValidation) && bDisableLibCppSharedDependencyValidation;
 		}
 
-		private string GetVersionScriptFilename(LinkEnvironment LinkEnvironment)
+		private FileReference GetVersionScriptFileName(LinkEnvironment LinkEnvironment)
 		{
-			return Path.Combine(LinkEnvironment.IntermediateDirectory!.FullName, "ExportSymbols.ldscript");
+			return FileReference.Combine(LinkEnvironment.IntermediateDirectory!, "ExportSymbols.ldscript");
 		}
 
 		public int GetNdkApiLevelInt(int MinNdk = MinimumNDKAPILevel)
@@ -497,7 +497,7 @@ namespace UnrealBuildTool
 		/// <inheritdoc/>
 		protected override void GetCompileArguments_Optimizations(CppCompileEnvironment CompileEnvironment, List<string> Arguments)
 		{
-			// @todo the base has PGO options that are a little different than what we want - it would be nice to merge these
+			base.GetCompileArguments_Optimizations(CompileEnvironment, Arguments);
 
 			// optimization level
 			if (!CompileEnvironment.bOptimizeCode)
@@ -522,47 +522,6 @@ namespace UnrealBuildTool
 				{
 					Arguments.Add("-O3");
 				}
-			}
-
-			if (CompileEnvironment.bAllowLTCG)
-			{
-				if ((Options & ClangToolChainOptions.EnableThinLTO) != 0)
-				{
-					Arguments.Add("-flto=thin");
-				}
-				else
-				{
-					Arguments.Add("-flto");
-				}
-			}
-
-			// Profile Guided Optimization (PGO) and Link Time Optimization (LTO)
-			if (CompileEnvironment.bPGOOptimize)
-			{
-				//
-				// Clang emits warnings for each compiled object file that doesn't have a matching entry in the profile data.
-				// This can happen when the profile data is older than the binaries we're compiling.
-				//
-				// Disable these warnings. They are far too verbose.
-				//
-				Arguments.Add("-Wno-profile-instr-out-of-date");
-				Arguments.Add("-Wno-profile-instr-unprofiled");
-				// apparently there can be hashing conflicts with PGO which can result in:
-				// 'Function control flow change detected (hash mismatch)' warnings. 
-				Arguments.Add("-Wno-backend-plugin");
-				Arguments.Add(String.Format(" -fprofile-use=\"{0}.profdata\"", Path.Combine(CompileEnvironment.PGODirectory!, CompileEnvironment.PGOFilenamePrefix!).Replace("\\", "/")));
-			}
-			else if (CompileEnvironment.bPGOProfile)
-			{
-				// Android supports only LLVM IR-based for instrumentation-based PGO.
-				Arguments.Add("-fprofile-generate");
-				//  for sampling-based profile collection to generate minimal debug information:
-				Arguments.Add("-gline-tables-only");
-			}
-
-			if (!CompileEnvironment.bUseInlining)
-			{
-				Arguments.Add("-fno-inline-functions");
 			}
 
 			Arguments.Add("-fdebug-types-section");
@@ -735,7 +694,16 @@ namespace UnrealBuildTool
 			return TargetFile;
 		}
 
-		protected virtual string GetLinkArguments(LinkEnvironment LinkEnvironment, UnrealArch Architecture)
+		protected override void GetLinkArguments_Sanitizers(LinkEnvironment linkEnvironment, List<string> arguments)
+		{
+			ClangSanitizer Sanitizer = BuildWithSanitizer();
+			if (Sanitizer != ClangSanitizer.None)
+			{
+				arguments.Add($"-fsanitize={GetCompilerOption(Sanitizer)}");
+			}
+		}
+
+		protected virtual string GetLinkArguments(LinkEnvironment LinkEnvironment, UnrealArch Architecture, IActionGraphBuilder Graph)
 		{
 			string Result = string.Join(' ', AdditionalPaths(LinkEnvironment.RootPaths));
 
@@ -770,9 +738,13 @@ namespace UnrealBuildTool
 				Result += " -march=armv8-a";
 			}
 
+			if (TargetRules?.bIdenticalCodeFolding == true)
+			{
+				Result += "-Wl,--icf=all";
+			}
+
 			if (LinkEnvironment.Configuration == CppConfiguration.Shipping)
 			{
-				Result += " -Wl,--icf=all"; // Enables ICF (Identical Code Folding). [all, safe] safe == fold functions that can be proven not to have their address taken.
 				Result += " -Wl,-O3";
 			}
 
@@ -784,60 +756,22 @@ namespace UnrealBuildTool
 			// make sure the DT_SONAME field is set properly (or we can a warning toast at startup on new Android)
 			Result += " -Wl,-soname,libUnreal.so";
 
+			if (!LinkEnvironment.AdditionalArguments.Contains("--version-script"))
 			{
-				string VersionScriptFile = GetVersionScriptFilename(LinkEnvironment);
-				using (StreamWriter Writer = File.CreateText(VersionScriptFile))
-				{
-					// Make all symbols hidden (except new/delete operators and ones called from Java)
-					Writer.WriteLine("{ global: _Znwm*; _Znam*; _ZdlPv*; _ZdaPv*; Java_*; ANativeActivity_onCreate; JNI_OnLoad; local: *; };");
-				}
-				Result += " -Wl,--version-script=\"" + VersionScriptFile + "\"";
+				FileReference VersionScriptFileName = GetVersionScriptFileName(LinkEnvironment);
+				// Make all symbols hidden (except new/delete operators and ones called from Java)
+				Graph.CreateIntermediateTextFile(VersionScriptFileName, "{ global: _Znwm*; _Znam*; _ZdlPv*; _ZdaPv*; Java_*; ANativeActivity_onCreate; JNI_OnLoad; local: *; };");
+				Result += " -Wl,--version-script=\"" + VersionScriptFileName + "\"";
+			}
+			else
+			{
+				Logger.LogInformation("Linker version script already passed through linker environment additional arguments.");
 			}
 
 			Result += " -Wl,--build-id=sha1";               // add build-id to make debugging easier
 
-			if (LinkEnvironment.bPGOOptimize)
-			{
-				//
-				// Clang emits warnings for each compiled object file that doesn't have a matching entry in the profile data.
-				// This can happen when the profile data is older than the binaries we're compiling.
-				//
-				// Disable these warnings. They are far too verbose.
-				//
-				Result += " -Wno-profile-instr-out-of-date";
-				Result += " -Wno-profile-instr-unprofiled";
-
-				Result += String.Format(" -fprofile-use=\"{0}.profdata\"", Path.Combine(LinkEnvironment.PGODirectory!, LinkEnvironment.PGOFilenamePrefix!).Replace("\\", "/"));
-			}
-			else if (LinkEnvironment.bPGOProfile)
-			{
-				// Android supports only LLVM IR-based for instrumentation-based PGO.
-				Result += " -fprofile-generate";
-				//  for sampling-based profile collection to generate minimal debug information:
-				Result += " -gline-tables-only";
-			}
-
-			if (LinkEnvironment.bAllowLTCG)
-			{
-				if ((Options & ClangToolChainOptions.EnableThinLTO) != 0)
-				{
-					Result += " -flto=thin";
-					Result += " -Wl,--thinlto-jobs=all";
-				}
-				else
-				{
-					Result += " -flto";
-				}
-			}
-
 			// verbose output from the linker
 			// Result += " -v";
-
-			ClangSanitizer Sanitizer = BuildWithSanitizer();
-			if (Sanitizer != ClangSanitizer.None)
-			{
-				Result += " -fsanitize=" + GetCompilerOption(Sanitizer);
-			}
 
 			if (EnableAdvancedBinaryCompression())
 			{
@@ -861,17 +795,17 @@ namespace UnrealBuildTool
 			// Enable support for non-4k virtual page sizes
 			Result += " -z max-page-size=16384";
 
-			return Result;
-		}
-
-		protected virtual void ModifyLibraries(LinkEnvironment LinkEnvironment)
-		{
-			// @todo Lumin: verify this works with base android
-			if (GetNdkApiLevelInt() >= 21)
 			{
-				// this file was added in NDK11 so use existence to detect (RELEASE.TXT no longer present)
-				//string NDKRoot = Environment.GetEnvironmentVariable("NDKROOT").Replace("\\", "/");
+				List<string> globalArguments = [];
+				GetLinkArguments_Global(LinkEnvironment, globalArguments);
+				if (globalArguments.Count > 0)
+				{
+					Result += " ";
+					Result += String.Join(' ', globalArguments);
+				}
 			}
+
+			return Result;
 		}
 
 		static string GetArArguments(LinkEnvironment LinkEnvironment)
@@ -1119,12 +1053,6 @@ namespace UnrealBuildTool
 
 		public override FileItem? LinkFiles(LinkEnvironment LinkEnvironment, bool bBuildImportLibraryOnly, IActionGraphBuilder Graph)
 		{
-			if (!LinkEnvironment.bIsBuildingLibrary)
-			{
-				// @todo Lumin: will this add them multiple times?
-				ModifyLibraries(LinkEnvironment);
-			}
-
 			UnrealArch Arch = LinkEnvironment.Architecture;
 
 			// Create an action that invokes the linker.
@@ -1153,7 +1081,7 @@ namespace UnrealBuildTool
 			LinkAction.WorkingDirectory = LinkEnvironment.IntermediateDirectory!;
 
 			// Get link arguments.
-			LinkAction.CommandArguments = LinkEnvironment.bIsBuildingLibrary ? GetArArguments(LinkEnvironment) : GetLinkArguments(LinkEnvironment, Arch);
+			LinkAction.CommandArguments = LinkEnvironment.bIsBuildingLibrary ? GetArArguments(LinkEnvironment) : GetLinkArguments(LinkEnvironment, Arch, Graph);
 
 			// Add the output file as a production of the link action.
 			FileItem OutputFile;
@@ -1343,8 +1271,8 @@ namespace UnrealBuildTool
 			// Only execute linking on the local PC.
 			LinkAction.bCanExecuteRemotely = false;
 
-			string VersionScriptFileItem = GetVersionScriptFilename(LinkEnvironment);
-			LinkAction.PrerequisiteItems.Add(FileItem.GetItemByPath(VersionScriptFileItem));
+			FileReference VersionScriptFileName = GetVersionScriptFileName(LinkEnvironment);
+			LinkAction.PrerequisiteItems.Add(FileItem.GetItemByFileReference(VersionScriptFileName));
 
 			Logger.LogInformation("Link: {LinkActionCommandPathFullName} {LinkActionCommandArguments}", LinkAction.CommandPath.FullName, LinkAction.CommandArguments);
 

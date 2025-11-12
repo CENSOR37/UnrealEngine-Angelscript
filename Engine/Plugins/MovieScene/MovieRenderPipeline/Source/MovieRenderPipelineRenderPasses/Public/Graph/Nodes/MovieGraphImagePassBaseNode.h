@@ -10,6 +10,8 @@
 #include "MoviePipelineDeferredPasses.h"
 #include "MovieGraphImagePassBaseNode.generated.h"
 
+#define UE_API MOVIERENDERPIPELINERENDERPASSES_API
+
 // Forward Declare
 struct FMovieGraphRenderPassSetupData;
 struct FMovieGraphTimeStepData;
@@ -20,29 +22,35 @@ struct FMovieGraphTimeStepData;
 * UMovieGraphRenderPassNode), but this node provides a helpful set of functions and default values
 * for constructing the required matrices and settings for viewport-like renders.
 */
-UCLASS(Abstract)
-class MOVIERENDERPIPELINERENDERPASSES_API UMovieGraphImagePassBaseNode : public UMovieGraphRenderPassNode
+UCLASS(MinimalAPI, Abstract)
+class UMovieGraphImagePassBaseNode : public UMovieGraphRenderPassNode
 {
 	GENERATED_BODY()
 public:
-	UMovieGraphImagePassBaseNode();
+	UE_API UMovieGraphImagePassBaseNode();
 
-	static void AddReferencedObjects(UObject* InThis, FReferenceCollector& Collector);
+	static UE_API void AddReferencedObjects(UObject* InThis, FReferenceCollector& Collector);
 		
 	/** Gets the view mode index that should be active for this renderer. */
-	virtual EViewModeIndex GetViewModeIndex() const;
+	UE_API virtual EViewModeIndex GetViewModeIndex() const;
 
 	/** Gets the show flags that should be active for this renderer. */
-	virtual FEngineShowFlags GetShowFlags() const;
+	UE_API virtual FEngineShowFlags GetShowFlags() const;
 
 	/** Gets any show flags that should be applied as defaults, before user changes are applied. */
-	virtual TArray<uint32> GetDefaultShowFlags() const;
+	UE_API virtual TArray<uint32> GetDefaultShowFlags() const;
 
 	/** Should each individual sample rendered be written out for debugging? */
 	virtual bool GetWriteAllSamples() const { return false; }
 
 	/** Get an array of user-added post-process materials for the render */
 	virtual TArray<FMoviePipelinePostProcessPass> GetAdditionalPostProcessMaterials() const { return {}; }
+
+	/**
+	 * Get the post-process material file name format string, if any. If empty, no file name format override will be used for PPMs, and the
+	 * value on the output node will be used.
+	 */
+	virtual FString GetPPMFileNameFormatString() const { return FString(); }
 
 	/** How many spatial samples should be rendered each frame? */
 	virtual int32 GetNumSpatialSamples() const { return 1; }
@@ -73,6 +81,12 @@ public:
 
 	/** Whether this pass allows other passes to be composited on it. */
 	virtual bool GetAllowsCompositing() const { return true; }
+
+	/** Whether this node's beauty pass should be written to disk. For some nodes, this will have no effect because there is no "beauty" pass. */
+	virtual bool GetWriteBeautyPassToDisk() const { return true; }
+
+	/** Whether lossless compression must be forced on for this node. */
+	virtual bool GetForceLosslessCompression() const { return false; }
 	
 	/** Are we using high resolution tiling? */
 	virtual bool GetEnableHighResolutionTiling() const { return false; }
@@ -88,6 +102,7 @@ public:
 	
 	/** If using high resolution tiling, do we keep a unique scene view history for each tile? */
 	virtual bool GetEnableHistoryPerTile() const { return false; }
+
 protected:
 	// Note: Since *individual* show flags are overridden instead of the entire ShowFlags property, manually set to
 	// overridden so the traversal picks the changes up (otherwise they will be ignored).
@@ -100,18 +115,19 @@ protected:
 
 	TArray<TUniquePtr<UE::MovieGraph::Rendering::FMovieGraphImagePassBase>> CurrentInstances;
 
-	static FString DefaultDepthAsset;
-	static FString DefaultMotionVectorsAsset;
+	static UE_API FString DefaultDepthAsset;
+	static UE_API FString DefaultMotionVectorsAsset;
 
 protected:
 	// UMovieGraphRenderPassNode Interface
-	virtual FString GetRendererNameImpl() const { return TEXT("UnnamedImageRenderPass"); }
-	virtual void SetupImpl(const FMovieGraphRenderPassSetupData& InSetupData) override;
-	virtual void TeardownImpl() override;
-	virtual void RenderImpl(const FMovieGraphTraversalContext& InFrameTraversalContext, const FMovieGraphTimeStepData& InTimeData) override;
-	virtual void GatherOutputPassesImpl(UMovieGraphEvaluatedConfig* InConfig, TArray<FMovieGraphRenderDataIdentifier>& OutExpectedPasses) const override;
+	UE_API virtual void SetupImpl(const FMovieGraphRenderPassSetupData& InSetupData) override;
+	UE_API virtual void TeardownImpl() override;
+	UE_API virtual void RenderImpl(const FMovieGraphTraversalContext& InFrameTraversalContext, const FMovieGraphTimeStepData& InTimeData) override;
+	UE_API virtual void GatherOutputPassesImpl(UMovieGraphEvaluatedConfig* InConfig, TArray<FMovieGraphRenderDataIdentifier>& OutExpectedPasses) const override;
 	virtual int32 GetNumSceneViewsRenderedImpl() const { return CurrentInstances.Num(); }
     // ~UMovieGraphRenderPassNode Interface
 
 	virtual TUniquePtr<UE::MovieGraph::Rendering::FMovieGraphImagePassBase> CreateInstance() const { return nullptr; }
 };
+
+#undef UE_API

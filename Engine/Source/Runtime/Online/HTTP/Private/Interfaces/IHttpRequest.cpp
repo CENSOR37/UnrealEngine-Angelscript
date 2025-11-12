@@ -2,6 +2,19 @@
 
 #include "Interfaces/IHttpRequest.h"
 
+const TCHAR* LexToString(EHttpRequestMode Mode)
+{
+	switch (Mode)
+	{
+		case EHttpRequestMode::ThreadedRequest: return TEXT("ThreadedRequest");
+		case EHttpRequestMode::ImmediateRequest: return TEXT("ImmediateRequest");
+
+		default:
+		checkf(false, TEXT("Please, implement new modes here"));
+		return TEXT("Unknown");
+	}
+}
+
 class FArchiveWithDelegateV2 final : public FArchive
 {
 public:
@@ -23,19 +36,6 @@ public:
 private:
 	FHttpRequestStreamDelegateV2 StreamDelegateV2;
 };
-
-
-PRAGMA_DISABLE_DEPRECATION_WARNINGS 
-bool IHttpRequest::SetContentFromStreamDelegate(FHttpRequestStreamDelegate StreamDelegate) 
-{ 
-	return SetContentFromStream(MakeShared<FArchiveWithDelegate>(StreamDelegate)); 
-}
-
-bool IHttpRequest::SetResponseBodyReceiveStreamDelegate(FHttpRequestStreamDelegate StreamDelegate) 
-{ 
-	return SetResponseBodyReceiveStream(MakeShared<FArchiveWithDelegate>(StreamDelegate)); 
-}
-PRAGMA_ENABLE_DEPRECATION_WARNINGS 
 
 bool IHttpRequest::SetResponseBodyReceiveStreamDelegateV2(FHttpRequestStreamDelegateV2 StreamDelegate) 
 { 

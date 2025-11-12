@@ -1,7 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "ControlRigSchema.h"
-#include "ControlRigBlueprint.h"
+#include "ControlRigBlueprintLegacy.h"
 #include "RigVMModel/RigVMController.h"
 #include "Rigs/RigHierarchyPose.h"
 #include "Rigs/RigPhysics.h"
@@ -9,6 +9,8 @@
 #include "Units/RigUnitContext.h"
 #include "Units/Modules/RigUnit_ConnectorExecution.h"
 #include "Units/Modules/RigUnit_ConnectionCandidates.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(ControlRigSchema)
 
 UControlRigSchema::UControlRigSchema(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)

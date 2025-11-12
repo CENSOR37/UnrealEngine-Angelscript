@@ -53,6 +53,9 @@ RHI_API bool IsRHIDeviceIntel();
 RHI_API bool IsRHIDeviceNVIDIA();
 
 // to trigger GPU specific optimizations and fallbacks
+RHI_API bool IsRHIDeviceQualcomm();
+
+// to trigger GPU specific optimizations and fallbacks
 RHI_API bool IsRHIDeviceApple();
 
 namespace UE::RHI
@@ -279,8 +282,6 @@ struct FRasterizerStateInitializerRHI
 	float SlopeScaleDepthBias = 0.0f;
 	ERasterizerDepthClipMode DepthClipMode = ERasterizerDepthClipMode::DepthClip;
 	bool bAllowMSAA = false;
-	UE_DEPRECATED(5.4, "bEnableLineAA is unsupported")
-	bool bEnableLineAA = false;
 
 	PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	FRasterizerStateInitializerRHI() = default;
@@ -297,25 +298,6 @@ struct FRasterizerStateInitializerRHI
 	}
 
 	FRasterizerStateInitializerRHI(ERasterizerFillMode InFillMode, ERasterizerCullMode InCullMode, float InDepthBias, float InSlopeScaleDepthBias, ERasterizerDepthClipMode InDepthClipMode, bool bInAllowMSAA)
-		: FillMode(InFillMode)
-		, CullMode(InCullMode)
-		, DepthBias(InDepthBias)
-		, SlopeScaleDepthBias(InSlopeScaleDepthBias)
-		, DepthClipMode(InDepthClipMode)
-		, bAllowMSAA(bInAllowMSAA)
-	{
-	}
-
-	UE_DEPRECATED(5.4, "bEnableLineAA is unsupported")
-	FRasterizerStateInitializerRHI(ERasterizerFillMode InFillMode, ERasterizerCullMode InCullMode, bool bInAllowMSAA, bool bInEnableLineAA)
-		: FillMode(InFillMode)
-		, CullMode(InCullMode)
-		, bAllowMSAA(bInAllowMSAA)
-	{
-	}
-
-	UE_DEPRECATED(5.4, "bEnableLineAA is unsupported")
-	FRasterizerStateInitializerRHI(ERasterizerFillMode InFillMode, ERasterizerCullMode InCullMode, float InDepthBias, float InSlopeScaleDepthBias, ERasterizerDepthClipMode InDepthClipMode, bool bInAllowMSAA, bool bInEnableLineAA)
 		: FillMode(InFillMode)
 		, CullMode(InCullMode)
 		, DepthBias(InDepthBias)
@@ -632,6 +614,21 @@ inline uint32 GetExpectedFeatureLevelMaxTextureSamplers(const FStaticFeatureLeve
 	return 16;
 }
 
+RHI_API bool RHIGetShaderPlatformConfigurationInt(int32& OutSetting, FConfigCacheIni* Config, EShaderPlatform Platform, const TCHAR* SettingName);
+RHI_API bool RHIGetShaderPlatformConfigurationString(FString& OutSetting, FConfigCacheIni* Config, EShaderPlatform Platform, const TCHAR* SettingName);
+
+RHI_API TOptional<ERHIBindlessConfiguration> RHIGetForcedBindlessConfiguration();
 RHI_API ERHIBindlessConfiguration RHIParseBindlessConfiguration(EShaderPlatform Platform, const FString& ConfigSetting, const FString& CvarSetting);
-RHI_API ERHIBindlessConfiguration RHIGetRuntimeBindlessResourcesConfiguration(EShaderPlatform Platform);
-RHI_API ERHIBindlessConfiguration RHIGetRuntimeBindlessSamplersConfiguration(EShaderPlatform Platform);
+RHI_API ERHIBindlessConfiguration RHIGetRuntimeBindlessConfiguration(EShaderPlatform Platform);
+
+UE_DEPRECATED(5.7, "RHIGetRuntimeBindlessConfiguration should be used")
+inline ERHIBindlessConfiguration RHIGetRuntimeBindlessResourcesConfiguration(EShaderPlatform Platform)
+{
+	return RHIGetRuntimeBindlessConfiguration(Platform);
+}
+
+UE_DEPRECATED(5.7, "RHIGetRuntimeBindlessConfiguration should be used")
+inline ERHIBindlessConfiguration RHIGetRuntimeBindlessSamplersConfiguration(EShaderPlatform Platform)
+{
+	return RHIGetRuntimeBindlessConfiguration(Platform);
+}

@@ -175,6 +175,16 @@ void FOnlineSubsystemEOS::ModuleShutdown()
 /** Common method for creating the EOS platform */
 bool FOnlineSubsystemEOS::PlatformCreate()
 {
+	const FEOSSettings& EOSSettings = UEOSSettings::GetSettings();
+
+	if (EOSSettings.bUseNamedPlatformConfig)
+	{
+		EOSPlatformHandle = EOSSDKManager->CreatePlatform(EOSSettings.PlatformConfigName, InstanceName == FOnlineSubsystemImpl::DefaultInstanceName ? NAME_None : InstanceName);
+		UE_CLOG_ONLINE(!EOSPlatformHandle.IsValid(), Error, TEXT("FOnlineSubsystemEOS::PlatformCreate() PlatformConfigName=%s failed"),
+			*EOSSettings.PlatformConfigName);
+		return EOSPlatformHandle.IsValid();
+	}
+
 	FEOSArtifactSettings ArtifactSettings;
 	if (!UEOSSettings::GetSelectedArtifactSettings(ArtifactSettings))
 	{
@@ -203,7 +213,6 @@ bool FOnlineSubsystemEOS::PlatformCreate()
 	PlatformOptions.Reserved = nullptr;
 	PlatformOptions.TaskNetworkTimeoutSeconds = nullptr;
 
-	FEOSSettings EOSSettings = UEOSSettings::GetSettings();
 	uint64 OverlayFlags = 0;
 	if (!EOSSettings.bEnableOverlay)
 	{
@@ -240,10 +249,11 @@ bool FOnlineSubsystemEOS::PlatformCreate()
 
 #if WITH_EOS_RTC
 	EOS_Platform_RTCOptions RtcOptions = { 0 };
-	RtcOptions.ApiVersion = 2;
-	UE_EOS_CHECK_API_MISMATCH(EOS_PLATFORM_RTCOPTIONS_API_LATEST, 2);
+	RtcOptions.ApiVersion = 3;
+	UE_EOS_CHECK_API_MISMATCH(EOS_PLATFORM_RTCOPTIONS_API_LATEST, 3);
 	RtcOptions.PlatformSpecificOptions = nullptr;
 	RtcOptions.BackgroundMode = EOSSettings.RTCBackgroundMode;
+	RtcOptions.Reserved = nullptr;
 	PlatformOptions.RTCOptions = EOSSettings.bUseEOSRTC ? &RtcOptions : nullptr;
 #endif
 
@@ -372,16 +382,41 @@ bool FOnlineSubsystemEOS::Init()
 	}
 
 	// We set the product id
-	FEOSArtifactSettings ArtifactSettings;
-	if (UEOSSettings::GetSelectedArtifactSettings(ArtifactSettings))
+	FString EncryptionKey, ArtifactName;
+
+	const FEOSSettings& EOSSettings = UEOSSettings::GetSettings();
+	if (EOSSettings.bUseNamedPlatformConfig)
 	{
-		ProductId = ArtifactSettings.ProductId;
+		if (const FEOSSDKPlatformConfig* PlatformConfig = EOSSDKManager->GetPlatformConfig(EOSSettings.PlatformConfigName))
+		{
+			ProductId = PlatformConfig->ProductId;
+			EncryptionKey = PlatformConfig->EncryptionKey;
+			ArtifactName = PlatformConfig->Name;
+		}
+		else
+		{
+			// it souldn't be possible to get here if PlatformCreate succeeded
+			checkNoEntry();
+			UE_LOG_ONLINE(Error, TEXT("[FOnlineSubsystemEOS::Init] GetPlatformConfig failed"));
+			return false;
+		}
 	}
 	else
 	{
-		// This really should not be possible, if we made it past PlatformCreate.
-		checkNoEntry();
-		UE_LOG_ONLINE(Warning, TEXT("[FOnlineSubsystemEOS::Init] GetSelectedArtifactSettings failed, ProductIdAnsi not set."));
+		FEOSArtifactSettings ArtifactSettings;
+		if (UEOSSettings::GetSelectedArtifactSettings(ArtifactSettings))
+		{
+			ProductId = ArtifactSettings.ProductId;
+			EncryptionKey = ArtifactSettings.EncryptionKey;
+			ArtifactName = ArtifactSettings.ArtifactName;
+		}
+		else
+		{
+			// it souldn't be possible to get here if PlatformCreate succeeded
+			checkNoEntry();
+			UE_LOG_ONLINE(Error, TEXT("[FOnlineSubsystemEOS::Init] GetSelectedArtifactSettings failed"));
+			return false;
+		}
 	}
 
 	TitleStorageHandle = EOS_Platform_GetTitleStorageInterface(*EOSPlatformHandle);
@@ -389,9 +424,9 @@ bool FOnlineSubsystemEOS::Init()
 	{
 		TitleFileInterfacePtr = MakeShared<FOnlineTitleFileEOS>(this);
 	}
-	else if (ArtifactSettings.EncryptionKey.IsEmpty())
+	else if (EncryptionKey.IsEmpty())
 	{
-		UE_LOG_ONLINE(Verbose, TEXT("FOnlineSubsystemEOS: ArtifactName=[%s] EncryptionKey unset, TitleFile interface unavailable."), *ArtifactSettings.ArtifactName);
+		UE_LOG_ONLINE(Verbose, TEXT("FOnlineSubsystemEOS: ArtifactName=[%s] EncryptionKey unset, TitleFile interface unavailable."), *ArtifactName);
 	}
 	else
 	{
@@ -404,9 +439,9 @@ bool FOnlineSubsystemEOS::Init()
 	{
 		UserCloudInterfacePtr = MakeShared<FOnlineUserCloudEOS>(this);
 	}
-	else if (ArtifactSettings.EncryptionKey.IsEmpty())
+	else if (EncryptionKey.IsEmpty())
 	{
-		UE_LOG_ONLINE(Verbose, TEXT("FOnlineSubsystemEOS: ArtifactName=[%s] EncryptionKey unset, UserCloud interface unavailable."), *ArtifactSettings.ArtifactName);
+		UE_LOG_ONLINE(Verbose, TEXT("FOnlineSubsystemEOS: ArtifactName=[%s] EncryptionKey unset, UserCloud interface unavailable."), *ArtifactName);
 	}
 	else
 	{
@@ -503,27 +538,27 @@ bool FOnlineSubsystemEOS::Exec(UWorld* InWorld, const TCHAR* Cmd, FOutputDevice&
 	}
 
 	bool bWasHandled = false;
-	if (UserManager != nullptr && FParse::Command(&Cmd, TEXT("FRIENDS"))) /* ONLINE (EOS if using EOSPlus) FRIENDS ... */
+	if (UserManager != nullptr && FParse::Command(&Cmd, TEXT("FRIENDS"))) /* ONLINE FRIENDS ... */
 	{
 		bWasHandled = UserManager->HandleFriendsExec(InWorld, Cmd, Ar);
 	}
-	else if (StoreInterfacePtr != nullptr && FParse::Command(&Cmd, TEXT("ECOM"))) /* ONLINE (EOS if using EOSPlus) ECOM ... */
+	else if (StoreInterfacePtr != nullptr && FParse::Command(&Cmd, TEXT("ECOM"))) /* ONLINE ECOM ... */
 	{
 		bWasHandled = StoreInterfacePtr->HandleEcomExec(InWorld, Cmd, Ar);
 	}
-	else if (LeaderboardsInterfacePtr != nullptr && FParse::Command(&Cmd, TEXT("LEADERBOARDS"))) /* ONLINE (EOS if using EOSPlus) LEADERBOARDS ... */
+	else if (LeaderboardsInterfacePtr != nullptr && FParse::Command(&Cmd, TEXT("LEADERBOARDS"))) /* ONLINE LEADERBOARDS ... */
 	{
 		bWasHandled = LeaderboardsInterfacePtr->HandleLeaderboardsExec(InWorld, Cmd, Ar);
 	}
-	else if (SessionInterfacePtr != nullptr && FParse::Command(&Cmd, TEXT("SESSION"))) /* ONLINE (EOS if using EOSPlus) SESSION ... */
+	else if (SessionInterfacePtr != nullptr && FParse::Command(&Cmd, TEXT("SESSION"))) /* ONLINE SESSION ... */
 	{
 		bWasHandled = SessionInterfacePtr->HandleSessionExec(InWorld, Cmd, Ar);
 	}
-	else if (TitleFileInterfacePtr != nullptr && FParse::Command(&Cmd, TEXT("TITLEFILE"))) /* ONLINE (EOS if using EOSPlus) TITLEFILE ... */
+	else if (TitleFileInterfacePtr != nullptr && FParse::Command(&Cmd, TEXT("TITLEFILE"))) /* ONLINE TITLEFILE ... */
 	{
 		bWasHandled = TitleFileInterfacePtr->HandleTitleFileExec(InWorld, Cmd, Ar);
 	}
-	else if (UserCloudInterfacePtr != nullptr && FParse::Command(&Cmd, TEXT("USERCLOUD"))) /* ONLINE (EOS if using EOSPlus) USERCLOUD ... */
+	else if (UserCloudInterfacePtr != nullptr && FParse::Command(&Cmd, TEXT("USERCLOUD"))) /* ONLINE USERCLOUD ... */
 	{
 		bWasHandled = UserCloudInterfacePtr->HandleUserCloudExec(InWorld, Cmd, Ar);
 	}

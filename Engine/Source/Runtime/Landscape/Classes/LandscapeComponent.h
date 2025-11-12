@@ -211,11 +211,11 @@ struct FLandscapeComponentGrassData
 
 	// Guid per material instance in the hierarchy between the assigned landscape material (instance) and the root UMaterial
 	// used to detect changes to material instance parameters or the root material that could affect the grass maps
-	UE_DEPRECATED(5.5, "GenerationHash is now used") 
+	UE_DEPRECATED(all, "GenerationHash is now used") 
 	TArray<FGuid, TInlineAllocator<2>> MaterialStateIds_DEPRECATED;
 	// cached component rotation when material world-position-offset is used,
 	// as this will affect the direction of world-position-offset deformation (included in the HeightData below)
-	UE_DEPRECATED(5.5, "GenerationHash is now used") 
+	UE_DEPRECATED(all, "GenerationHash is now used") 
 	FQuat RotationForWPO_DEPRECATED;
 
 	// Variable used to detect when grass data needs to be regenerated:
@@ -395,9 +395,8 @@ static const uint32 DefaultSplineHash = 0xFFFFFFFF;
 
 #endif
 
-// TODO [jonathan.bard] : Deprecate : this is now kinda redundant with ELandscapeToolTargetType
 UENUM()
-enum ELandscapeClearMode : int
+enum UE_DEPRECATED(5.7, "Use ELandscapeToolTargetTypeFlags instead.") ELandscapeClearMode : int
 {
 	Clear_Weightmap = 1 << 0 UMETA(DisplayName = "Paint"),
 	Clear_Heightmap = 1 << 1 UMETA(DisplayName = "Sculpt"),
@@ -448,7 +447,7 @@ class ULandscapeComponent : public UPrimitiveComponent
 	TArray<FLandscapeComponentMaterialOverride> OverrideMaterials_DEPRECATED;
 	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
-	UE_DEPRECATED(5.5, "MaterialInstance has been deprecated, use MaterialInstances instead.")
+	UE_DEPRECATED(all, "MaterialInstance has been deprecated, use MaterialInstances instead.")
 	UPROPERTY()
 	TObjectPtr<UMaterialInstanceConstant> MaterialInstance_DEPRECATED;
 #endif // WITH_EDITORONLY_DATA
@@ -463,9 +462,9 @@ class ULandscapeComponent : public UPrimitiveComponent
 	UPROPERTY(TextExportTransient)
 	TArray<int8> LODIndexToMaterialIndex;
 
-	/** XYOffsetmap texture reference */
+	UE_DEPRECATED(5.7, "RetopologizeTool/XYOffset deprecated with the removal of non-edit layer landscapes")
 	UPROPERTY()
-	TObjectPtr<UTexture2D> XYOffsetmapTexture;
+	TObjectPtr<UTexture2D> XYOffsetmapTexture_DEPRECATED;
 
 	/** UV offset to component's weightmap data from component local coordinates*/
 	UPROPERTY()
@@ -495,7 +494,7 @@ class ULandscapeComponent : public UPrimitiveComponent
 	TArray<double> MipToMipMaxDeltas;
 
 #if WITH_EDITORONLY_DATA
-	UE_DEPRECATED(5.5, "CollisionComponent has been deprecated and will be removed in a future version")
+	UE_DEPRECATED(all, "CollisionComponent has been deprecated")
 	UPROPERTY()
 	TLazyObjectPtr<ULandscapeHeightfieldCollisionComponent> CollisionComponent_DEPRECATED;
 #endif // !WITH_EDITORONLY_DATA
@@ -521,6 +520,11 @@ private:
 	UPROPERTY()
 	TMap<FGuid, FLandscapeLayerComponentData> LayersData;
 
+	/** Obsolete edit layers (Edit layers not tracked by ALandscape). During registration, moves obsolete layer data out of active LayersData into
+	* this transient storage. When obsolete layers exists, creates an additional duplicate of the final merged data on initial registration mapped to FGuid() */
+	UPROPERTY(Transient)
+	TMap<FGuid, FLandscapeLayerComponentData> ObsoleteEditLayerData;
+
 	// Final layer data
 	UPROPERTY(Transient)
 	TArray<TObjectPtr<ULandscapeWeightmapUsage>> WeightmapTexturesUsage;
@@ -535,6 +539,9 @@ private:
 	bool bPendingLayerCollisionDataUpdate;
 
 	bool bUndoChangedWeightmapAllocs = false;
+
+	// Physical material has been invalidated and no new physical material task has been started since then
+	bool bPendingPhysicalMaterialInvalidation = false;
 
 	/** Dirtied collision height region when painting (only used by Landscape Layer System) */
 	FIntRect LayerDirtyCollisionHeightData;
@@ -616,10 +623,6 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category=LandscapeComponent)
 	int32 LODBias;
 
-	UE_DEPRECATED(5.5, "StateId is unused and will be removed in a future version")
-	UPROPERTY()
-	FGuid StateId;
-
 	/** When the component has registered a heightmap texture edge fixup,
 	  * a reference to the edge fixup and the group are stored here for easy access
 	  *  (the fixup is also referenced via the heightmap AssetUserDatas,
@@ -631,7 +634,7 @@ public:
 
 #if WITH_EDITORONLY_DATA
 	/**	Legacy irrelevant lights */
-	UE_DEPRECATED(5.5, "IrrelevantLights is officially deprecated now and will be removed in a future version")
+	UE_DEPRECATED(all, "IrrelevantLights is officially deprecated now")
 	UPROPERTY()
 	TArray<FGuid> IrrelevantLights_DEPRECATED;
 
@@ -648,11 +651,11 @@ public:
 	FLandscapeEditToolRenderData EditToolRenderData;
 
 	/** Hash of source for mobile generated data. Used determine if we need to re-generate mobile pixel data. */
-	UPROPERTY(DuplicateTransient)
+	UPROPERTY(NonPIEDuplicateTransient)
 	FGuid MobileDataSourceHash;
 
 	/** Represent the chosen material for each LOD */
-	UPROPERTY(DuplicateTransient)
+	UPROPERTY(NonPIEDuplicateTransient)
 	TMap<TObjectPtr<UMaterialInterface>, int8> MaterialPerLOD;
 
 	/** Represents hash of last weightmap usage update */
@@ -669,11 +672,11 @@ public:
 	UPROPERTY(Transient)
 	uint32 LastSavedPhysicalMaterialHash;
 
-	UE_DEPRECATED(5.5, "MobileMaterialInterface has been deprecated and will be removed in a future version")
+	UE_DEPRECATED(all, "MobileMaterialInterface has been deprecated and will be removed in a future version")
 	UPROPERTY(NonPIEDuplicateTransient)
 	TObjectPtr<UMaterialInterface> MobileMaterialInterface_DEPRECATED;
 
-    UE_DEPRECATED(5.5, "MobileCombinationMaterialInstance has been deprecated and will be removed in a future version")
+    UE_DEPRECATED(all, "MobileCombinationMaterialInstance has been deprecated and will be removed in a future version")
 	UPROPERTY(NonPIEDuplicateTransient)
 	TObjectPtr<UMaterialInstanceConstant> MobileCombinationMaterialInstance_DEPRECATED;
 #endif // WITH_EDITORONLY_DATA
@@ -777,6 +780,7 @@ public:
 	virtual ELightMapInteractionType GetStaticLightingType() const override;
 	virtual void GetStreamingRenderAssetInfo(FStreamingTextureLevelContext& LevelContext, TArray<FStreamingRenderAssetPrimitiveInfo>& OutStreamingRenderAssets) const override;
 	virtual bool IsPrecomputedLightingValid() const override;
+	virtual void OnUpdateTransform(EUpdateTransformFlags UpdateTransformFlags, ETeleportType TeleportType) override;
 
 	virtual TArray<URuntimeVirtualTexture*> const& GetRuntimeVirtualTextures() const override;
 	virtual ERuntimeVirtualTextureMainPassType GetVirtualTextureRenderPassType() const override;
@@ -822,6 +826,15 @@ public:
 	LANDSCAPE_API bool HasLayersData() const;
 	LANDSCAPE_API const FLandscapeLayerComponentData* GetLayerData(const FGuid& InLayerGuid) const;
 	LANDSCAPE_API FLandscapeLayerComponentData* GetLayerData(const FGuid& InLayerGuid);
+
+	void CopyComponentDataToEditLayer(const FGuid& InSourceEditLayerGuid, const FGuid& InDestEditLayerGuid, bool bInUseObsoleteLayerData, TSet<UTexture2D*>& OutProcessedHeightmaps, TSet<UTexture2D*>& OutProcessedWeightmaps);
+
+	// Obsolete edit layer helpers
+	const TMap<FGuid, FLandscapeLayerComponentData>& GetObsoleteEditLayersData() const;
+	const FLandscapeLayerComponentData* GetObsoleteEditLayerData(const FGuid& InLayerGuid) const; 
+	void RemoveObsoleteEditLayerData(const FGuid& InLayerGuid);
+	void InitializeObsoleteEditLayerData(const TSet<FGuid>& InParentEditLayerGuids);
+
 	LANDSCAPE_API void AddLayerData(const FGuid& InLayerGuid, const FLandscapeLayerComponentData& InData);
 	LANDSCAPE_API void AddDefaultLayerData(const FGuid& InLayerGuid, const TArray<ULandscapeComponent*>& InComponentsUsingHeightmap, TMap<UTexture2D*, UTexture2D*>& InOutCreatedHeightmapTextures);
 	LANDSCAPE_API void RemoveLayerData(const FGuid& InLayerGuid);
@@ -833,8 +846,6 @@ public:
 
 	/** Get the Landscape Actor's editing layer GUID */
 	FGuid GetEditingLayerGUID() const;
-
-	void CopyFinalLayerIntoEditingLayer(FLandscapeEditDataInterface& DataInterface, TSet<UTexture2D*>& ProcessedHeightmaps);
 
 	void SetPendingCollisionDataUpdate(bool bInPendingCollisionDataUpdate) { bPendingCollisionDataUpdate = bInPendingCollisionDataUpdate; }
 	bool GetPendingCollisionDataUpdate() const { return bPendingCollisionDataUpdate; }
@@ -875,6 +886,9 @@ public:
 
 	/** Gets the landscape info object for this landscape */
 	LANDSCAPE_API ULandscapeInfo* GetLandscapeInfo() const;
+
+	UFUNCTION(BlueprintCallable, Category = "Landscape|Grass", meta=(DisplayName = "GetGrassTypes", Tooltip = "Returns the grass types used by the landscape material on this component"))
+	const TArray<ULandscapeGrassType*>& GetGrassTypesBP() const { return ObjectPtrDecay(GrassTypes); }
 
 	/** Returns the array of grass types used by the landscape material. Call UpdateGrassTypes first to ensure this array is up to date. */
 	const TArray<TObjectPtr<ULandscapeGrassType>>& GetGrassTypes() const { return GrassTypes; }
@@ -966,7 +980,7 @@ public:
 #endif
 
 	int32 GetCurrentRuntimeMaterialInstanceCount() const;
-	class UMaterialInterface* GetCurrentRuntimeMaterialInterface(int32 InIndex);
+	class UMaterialInterface* GetCurrentRuntimeMaterialInterface(int32 InIndex) const;
 
 	LANDSCAPE_API int32 GetMaterialInstanceCount(bool InDynamic = true) const;
 	LANDSCAPE_API class UMaterialInstance* GetMaterialInstance(int32 InIndex, bool InDynamic = true) const;
@@ -1060,6 +1074,8 @@ public:
 	/** Returns the components's LandscapeHoleMaterial, or the Component's OverrideLandscapeHoleMaterial if set */
 	LANDSCAPE_API UMaterialInterface* GetLandscapeHoleMaterial() const;
 
+	FBox ComputeApproximateBounds();
+
 #if WITH_EDITOR
 	/**
 	 * Recalculate cached bounds using height values.  Returns true when the bounds were changed.
@@ -1130,10 +1146,8 @@ public:
 	 * @param HeightmapTextureMipData: heightmap data
 	 * @param ComponentX1, ComponentY1, ComponentX2, ComponentY2: region to update
 	 * @param bUpdateBounds: Whether to update bounds from render component.
-	 * @param XYOffsetTextureMipData: xy-offset map data
-	 * @returns True if CollisionComponent was created in this update.
 	 */
-	void UpdateCollisionHeightData(const FColor* HeightmapTextureMipData, const FColor* SimpleCollisionHeightmapTextureData, int32 ComponentX1=0, int32 ComponentY1=0, int32 ComponentX2=MAX_int32, int32 ComponentY2=MAX_int32, bool bUpdateBounds=false, const FColor* XYOffsetTextureMipData=nullptr, bool bInUpdateHeightfieldRegion=true);
+	void UpdateCollisionHeightData(const FColor* HeightmapTextureMipData, const FColor* SimpleCollisionHeightmapTextureData, int32 ComponentX1=0, int32 ComponentY1=0, int32 ComponentX2=MAX_int32, int32 ComponentY2=MAX_int32, bool bUpdateBounds=false, bool bInUpdateHeightfieldRegion=true);
 
 	/**
 	 * Deletes Collision Component
@@ -1142,7 +1156,7 @@ public:
 
 	/** Updates collision component height data for the entire component, locking and unlocking heightmap textures
 	 */
-	void UpdateCollisionData(bool bInUpdateHeightfieldRegion = true);
+	LANDSCAPE_API void UpdateCollisionData(bool bInUpdateHeightfieldRegion = true);
 
 	/** Cumulates component's dirtied collision region that will need to be updated (used by Layer System)*/
 	void UpdateDirtyCollisionHeightData(FIntRect Region);
@@ -1163,6 +1177,8 @@ public:
 	 */
 	LANDSCAPE_API void UpdateCollisionLayerData();
 
+	/** Invalidate current or pending physical material data */
+	void InvalidatePhysicalMaterial();
 	/** Returns true if we can currently update physical materials. */
 	bool CanUpdatePhysicalMaterial();
 	/** Update physical material render tasks. */
@@ -1171,12 +1187,6 @@ public:
 	void FinalizePhysicalMaterial(bool bInImmediatePhysicsRebuild);
 	/** Update collision component physical materials from render task results. */
 	void UpdateCollisionPhysicalMaterialData(TArray<UPhysicalMaterial*> const& InPhysicalMaterials, TArray<uint8> const& InMaterialIds);
-
-	/**
-	 * Create weightmaps for this component for the layers specified in the WeightmapLayerAllocations array, works in the landscape current edit layer when InCanUseEditingWeightmap is true
-	 */
-	UE_DEPRECATED(5.5, "Use the new prototype of ReallocateWeightmaps : note : this is very internal stuff, normally, you shouldn't have to use this function at all")
-	LANDSCAPE_API void ReallocateWeightmaps(FLandscapeEditDataInterface* DataInterface = nullptr, bool InCanUseEditingWeightmap = true, bool InSaveToTransactionBuffer = true, bool InForceReallocate = false, ALandscapeProxy* InTargetProxy = nullptr, TArray<UTexture*>* OutNewCreatedTextures = nullptr);
 
 	/**
 	 * Create weightmaps for this component for the layers specified in the WeightmapLayerAllocations array, works in the specified edit layer
@@ -1280,9 +1290,8 @@ protected:
 #if WITH_EDITOR
 	void RecreateCollisionComponent(bool bUseSimpleCollision);
 	void UpdateCollisionHeightBuffer(int32 InComponentX1, int32 InComponentY1, int32 InComponentX2, int32 InComponentY2, int32 InCollisionMipLevel, int32 InHeightmapSizeU, int32 InHeightmapSizeV,
-		const FColor* const InHeightmapTextureMipData, uint16* CollisionHeightData, uint16* GrassHeightData,
-		const FColor* const InXYOffsetTextureMipData, uint16* CollisionXYOffsetData);
-	void UpdateDominantLayerBuffer(int32 InComponentX1, int32 InComponentY1, int32 InComponentX2, int32 InComponentY2, int32 InCollisionMipLevel, int32 InWeightmapSizeU, int32 InDataLayerIdx, const TArray<uint8*>& InCollisionDataPtrs, const TArray<ULandscapeLayerInfoObject*>& InLayerInfos, uint8* DominantLayerData);
+		const FColor* const InHeightmapTextureMipData, uint16* CollisionHeightData, uint16* GrassHeightData);
+	void UpdateDominantLayerBuffer(int32 InComponentX1, int32 InComponentY1, int32 InComponentX2, int32 InComponentY2, int32 InCollisionMipLevel, int32 InWeightmapSizeU, int32 InVisibilityLayerIdx, const TArray<uint8*>& InCollisionDataPtrs, const TArray<ULandscapeLayerInfoObject*>& InLayerInfos, uint8* DominantLayerData);
 #endif
 
 	/** Whether the component type supports static lighting. */

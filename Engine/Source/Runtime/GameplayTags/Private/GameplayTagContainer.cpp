@@ -14,10 +14,8 @@
 #include "JsonObjectConverter.h"
 
 // For dynamic serialization support
-#if UE_WITH_IRIS
 #include "Net/Core/NetToken/NetTokenExportContext.h"
 #include "GameplayTagTokenStore.h"
-#endif
 #include <Net/Core/Trace/NetTrace.h>
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(GameplayTagContainer)
@@ -154,6 +152,9 @@ private:
 	bool EvalAnyTagsMatch(FGameplayTagContainer const& Tags, bool bSkip);
 	bool EvalAllTagsMatch(FGameplayTagContainer const& Tags, bool bSkip);
 	bool EvalNoTagsMatch(FGameplayTagContainer const& Tags, bool bSkip);
+	bool EvalAnyTagsExactMatch(FGameplayTagContainer const& Tags, bool bSkip);
+	bool EvalAllTagsExactMatch(FGameplayTagContainer const& Tags, bool bSkip);
+	
 
 	bool EvalAnyExprMatch(FGameplayTagContainer const& Tags, bool bSkip);
 	bool EvalAllExprMatch(FGameplayTagContainer const& Tags, bool bSkip);
@@ -396,6 +397,83 @@ bool FQueryEvaluator::EvalNoTagsMatch(FGameplayTagContainer const& Tags, bool bS
 	return Result;
 }
 
+bool FQueryEvaluator::EvalAnyTagsExactMatch(FGameplayTagContainer const& Tags, bool bSkip)
+{
+	bool bShortCircuit = bSkip;
+	bool Result = false;
+
+	// parse tagset
+	int32 const NumTags = GetToken();
+	if (bReadError)
+	{
+		return false;
+	}
+
+	for (int32 Idx = 0; Idx < NumTags; ++Idx)
+	{
+		int32 const TagIdx = GetToken();
+		if (bReadError)
+		{
+			return false;
+		}
+
+		if (bShortCircuit == false)
+		{
+			FGameplayTag Tag = Query.GetTagFromIndex(TagIdx);
+
+			bool bHasTag = Tags.HasTagExact(Tag);
+
+			if (bHasTag)
+			{
+				// one match is sufficient for a true result!
+				bShortCircuit = true;
+				Result = true;
+			}
+		}
+	}
+
+	return Result;
+}
+
+bool FQueryEvaluator::EvalAllTagsExactMatch(FGameplayTagContainer const& Tags, bool bSkip)
+{
+	bool bShortCircuit = bSkip;
+
+	// assume true until proven otherwise
+	bool Result = true;
+
+	// parse tagset
+	int32 const NumTags = GetToken();
+	if (bReadError)
+	{
+		return false;
+	}
+
+	for (int32 Idx = 0; Idx < NumTags; ++Idx)
+	{
+		int32 const TagIdx = GetToken();
+		if (bReadError)
+		{
+			return false;
+		}
+
+		if (bShortCircuit == false)
+		{
+			FGameplayTag const Tag = Query.GetTagFromIndex(TagIdx);
+			bool const bHasTag = Tags.HasTagExact(Tag);
+
+			if (bHasTag == false)
+			{
+				// one failed match is sufficient for a false result
+				bShortCircuit = true;
+				Result = false;
+			}
+		}
+	}
+
+	return Result;
+}
+
 bool FQueryEvaluator::EvalAnyExprMatch(FGameplayTagContainer const& Tags, bool bSkip)
 {
 	bool bShortCircuit = bSkip;
@@ -505,6 +583,10 @@ bool FQueryEvaluator::EvalExpr(FGameplayTagContainer const& Tags, bool bSkip)
 		return EvalAllTagsMatch(Tags, bSkip);
 	case EGameplayTagQueryExprType::NoTagsMatch:
 		return EvalNoTagsMatch(Tags, bSkip);
+	case EGameplayTagQueryExprType::AnyTagsExactMatch:
+		return EvalAnyTagsExactMatch(Tags, bSkip);
+	case EGameplayTagQueryExprType::AllTagsExactMatch:
+		return EvalAllTagsExactMatch(Tags, bSkip);
 
 	case EGameplayTagQueryExprType::AnyExprMatch:
 		return EvalAnyExprMatch(Tags, bSkip);
@@ -561,25 +643,6 @@ bool FGameplayTagContainer::operator!=(FGameplayTagContainer const& Other) const
 {
 	return !operator==(Other);
 }
-
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-
-bool FGameplayTagContainer::ComplexHasTag(FGameplayTag const& TagToCheck, TEnumAsByte<EGameplayTagMatchType::Type> TagMatchType, TEnumAsByte<EGameplayTagMatchType::Type> TagToCheckMatchType) const
-{
-	check(TagMatchType != EGameplayTagMatchType::Explicit || TagToCheckMatchType != EGameplayTagMatchType::Explicit);
-
-	if (TagMatchType == EGameplayTagMatchType::IncludeParentTags)
-	{
-		FGameplayTagContainer ExpandedConatiner = GetGameplayTagParents();
-		return ExpandedConatiner.HasTagFast(TagToCheck, EGameplayTagMatchType::Explicit, TagToCheckMatchType);
-	}
-	else
-	{
-		return TagToCheck.GetSingleTagContainer().DoesTagContainerMatch(*this, EGameplayTagMatchType::IncludeParentTags, EGameplayTagMatchType::Explicit, EGameplayContainerMatchType::Any);
-	}
-}
-
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 bool FGameplayTagContainer::RemoveTagByExplicitName(const FName& TagName)
 {
@@ -896,6 +959,7 @@ bool FGameplayTagContainer::Serialize(FStructuredArchive::FSlot Slot)
 FString FGameplayTagContainer::ToString() const
 {
 	FString ExportString;
+	ExportString.Reserve(2048);
 	FGameplayTagContainer::StaticStruct()->ExportText(ExportString, this, this, nullptr, 0, nullptr);
 
 	return ExportString;
@@ -1007,9 +1071,9 @@ bool FGameplayTagContainer::NetSerialize(FArchive& Ar, class UPackageMap* Map, b
 
 	if (Ar.IsSaving())
 	{
-		uint8 NumTags = IntCastChecked<uint8, int32>(GameplayTags.Num());
-		uint8 MaxSize = (1 << NumBitsForContainerSize) - 1;
-		if (!ensureMsgf(NumTags <= MaxSize, TEXT("TagContainer has %d elements when max is %d! Tags: %s"), NumTags, MaxSize, *ToStringSimple()))
+		uint16 NumTags = IntCastChecked<uint16, int32>(GameplayTags.Num());
+		const uint16 MaxSize = (1 << NumBitsForContainerSize) - 1;
+		if (!ensureMsgf(GameplayTags.Num() <= MaxSize, TEXT("TagContainer has %d elements when max is %d! Tags: %s"), GameplayTags.Num(), MaxSize, *ToStringSimple()))
 		{
 			NumTags = MaxSize;
 		}
@@ -1028,12 +1092,12 @@ bool FGameplayTagContainer::NetSerialize(FArchive& Ar, class UPackageMap* Map, b
 	else
 	{
 		// No Common Container tags, just replicate this like normal
-		uint8 NumTags = 0;
+		uint16 NumTags = 0;
 		Ar.SerializeBits(&NumTags, NumBitsForContainerSize);
 
 		GameplayTags.Empty(NumTags);
 		GameplayTags.AddDefaulted(NumTags);
-		for (uint8 idx = 0; idx < NumTags; ++idx)
+		for (int32 idx = 0; idx < NumTags; ++idx)
 		{
 			GameplayTags[idx].NetSerialize_Packed(Ar, Map, bOutSuccess);
 		}
@@ -1170,7 +1234,7 @@ bool FGameplayTag::MatchesTag(const FGameplayTag& TagToCheck) const
 
 	// If a non-empty tag has not been registered, it will not exist in the tag database so this function may return the incorrect value
 	// All tags must be registered from code or data before being used in matching functions and this tag may have been deleted with active references
-	ensureMsgf(!IsValid(), TEXT("MatchesTag passed invalid gameplay tag %s, only registered tags can be used in containers"), *GetTagName().ToString());
+	ensureMsgf(!IsValid(), TEXT("MatchesTag called on an invalid gameplay tag %s, only registered tags can be used in containers"), *GetTagName().ToString());
 
 	return false;
 }
@@ -1188,7 +1252,7 @@ bool FGameplayTag::MatchesAny(const FGameplayTagContainer& ContainerToCheck) con
 
 	// If a non-empty tag has not been registered, it will not exist in the tag database so this function may return the incorrect value
 	// All tags must be registered from code or data before being used in matching functions and this tag may have been deleted with active references
-	ensureMsgf(!IsValid(), TEXT("MatchesAny passed invalid gameplay tag %s, only registered tags can be used in containers"), *GetTagName().ToString());
+	ensureMsgf(!IsValid(), TEXT("MatchesAny called on an invalid gameplay tag %s, only registered tags can be used in containers"), *GetTagName().ToString());
 
 	return false;
 }
@@ -1320,10 +1384,8 @@ bool FGameplayTag::NetSerialize_ForReplayUsingFastReplication(FArchive& Ar, UPac
 	return true;
 }
 
-// DynamicSerialization currently relies on experimental code only available when compiling with Iris.
 namespace UE::GameplayTags::GameplayTagDynamicSerialization
 {
-#if UE_WITH_IRIS
 	// Can we make this generic and handle arbitrary export payloads? Probably something that should be handled in PackageMapClient
 	static bool NetSerialize_ForReplay(FGameplayTag& GameplayTag, FArchive& Ar, UPackageMapClient& PackageMapClient)
 	{
@@ -1491,13 +1553,6 @@ namespace UE::GameplayTags::GameplayTagDynamicSerialization
 		}
 		return false;
 	}
-#else
-	bool NetSerialize(FGameplayTag& GameplayTag, FArchive& Ar, UPackageMap* Map)
-	{
-		LowLevelFatalError(TEXT("Cannot use dynamic serialization without compiling with Iris."));
-		return false;
-	}
-#endif
 }
 
 
@@ -1799,6 +1854,28 @@ FGameplayTagQuery FGameplayTagQuery::MakeQuery_MatchNoTags(FGameplayTagContainer
 }
 
 // static
+FGameplayTagQuery FGameplayTagQuery::MakeQuery_ExactMatchAnyTags(FGameplayTagContainer const& InTags)
+{
+	return FGameplayTagQuery::BuildQuery
+		(
+		FGameplayTagQueryExpression()
+		.AnyTagsExactMatch()
+		.AddTags(InTags)
+		);
+}
+
+// static
+FGameplayTagQuery FGameplayTagQuery::MakeQuery_ExactMatchAllTags(FGameplayTagContainer const& InTags)
+{
+	return FGameplayTagQuery::BuildQuery
+		(
+		FGameplayTagQueryExpression()
+		.AllTagsExactMatch()
+		.AddTags(InTags)
+		);
+}
+
+// static
 FGameplayTagQuery FGameplayTagQuery::MakeQuery_MatchTag(FGameplayTag const & InTag)
 {
 	return FGameplayTagQuery::BuildQuery
@@ -1867,6 +1944,12 @@ UEditableGameplayTagQueryExpression* FQueryEvaluator::ReadEditableQueryExpr(UObj
 	case EGameplayTagQueryExprType::NoExprMatch:
 		ExprClass = UEditableGameplayTagQueryExpression_NoExprMatch::StaticClass();
 		break;
+	case EGameplayTagQueryExprType::AnyTagsExactMatch:
+		ExprClass = UEditableGameplayTagQueryExpression_AnyTagsExactMatch::StaticClass();
+		break;
+	case EGameplayTagQueryExprType::AllTagsExactMatch:
+		ExprClass = UEditableGameplayTagQueryExpression_AllTagsExactMatch::StaticClass();
+		break;
 	}
 
 	UEditableGameplayTagQueryExpression* NewExpr = nullptr;
@@ -1880,6 +1963,8 @@ UEditableGameplayTagQueryExpression* FQueryEvaluator::ReadEditableQueryExpr(UObj
 			case EGameplayTagQueryExprType::AnyTagsMatch:
 			case EGameplayTagQueryExprType::AllTagsMatch:
 			case EGameplayTagQueryExprType::NoTagsMatch:
+			case EGameplayTagQueryExprType::AnyTagsExactMatch:
+			case EGameplayTagQueryExprType::AllTagsExactMatch:
 				ReadEditableQueryTags(NewExpr);
 				break;
 			case EGameplayTagQueryExprType::AnyExprMatch:
@@ -1909,6 +1994,14 @@ void FQueryEvaluator::ReadEditableQueryTags(UEditableGameplayTagQueryExpression*
 	else if (EditableQueryExpr->IsA(UEditableGameplayTagQueryExpression_NoTagsMatch::StaticClass()))
 	{
 		Tags = &((UEditableGameplayTagQueryExpression_NoTagsMatch*)EditableQueryExpr)->Tags;
+	}
+	else if (EditableQueryExpr->IsA(UEditableGameplayTagQueryExpression_AnyTagsExactMatch::StaticClass()))
+	{
+		Tags = &((UEditableGameplayTagQueryExpression_AnyTagsExactMatch*)EditableQueryExpr)->Tags;
+	}
+	else if (EditableQueryExpr->IsA(UEditableGameplayTagQueryExpression_AllTagsExactMatch::StaticClass()))
+	{
+		Tags = &((UEditableGameplayTagQueryExpression_AllTagsExactMatch*)EditableQueryExpr)->Tags;
 	}
 	ensure(Tags);
 
@@ -2138,6 +2231,42 @@ void UEditableGameplayTagQueryExpression_NoTagsMatch::EmitTokens(TArray<uint8>& 
 	}
 }
 
+void UEditableGameplayTagQueryExpression_AnyTagsExactMatch::EmitTokens(TArray<uint8>& TokenStream, TArray<FGameplayTag>& TagDictionary,
+	FString* DebugString) const
+{
+	TokenStream.Add((uint8)EGameplayTagQueryExprType::AnyTagsExactMatch);
+
+	if (DebugString)
+	{
+		DebugString->Append(TEXT(" ANY_EXACT("));
+	}
+	
+	EmitTagTokens(Tags, TokenStream, TagDictionary, DebugString);
+
+	if (DebugString)
+	{
+		DebugString->Append(TEXT(" )"));
+	}
+}
+
+void UEditableGameplayTagQueryExpression_AllTagsExactMatch::EmitTokens(TArray<uint8>& TokenStream, TArray<FGameplayTag>& TagDictionary,
+	FString* DebugString) const
+{
+	TokenStream.Add((uint8)EGameplayTagQueryExprType::AllTagsExactMatch);
+
+	if (DebugString)
+	{
+		DebugString->Append(TEXT(" ALL_EXACT("));
+	}
+	
+	EmitTagTokens(Tags, TokenStream, TagDictionary, DebugString);
+
+	if (DebugString)
+	{
+		DebugString->Append(TEXT(" )"));
+	}
+}
+
 void UEditableGameplayTagQueryExpression_AnyExprMatch::EmitTokens(TArray<uint8>& TokenStream, TArray<FGameplayTag>& TagDictionary, FString* DebugString) const
 {
 	TokenStream.Add((uint8)EGameplayTagQueryExprType::AnyExprMatch);
@@ -2208,6 +2337,8 @@ void FGameplayTagQueryExpression::EmitTokens(TArray<uint8>& TokenStream, TArray<
 	case EGameplayTagQueryExprType::AnyTagsMatch:
 	case EGameplayTagQueryExprType::AllTagsMatch:
 	case EGameplayTagQueryExprType::NoTagsMatch:
+	case EGameplayTagQueryExprType::AnyTagsExactMatch:
+	case EGameplayTagQueryExprType::AllTagsExactMatch:
 	{
 		// emit tagset
 		uint8 NumTags = (uint8)TagSet.Num();

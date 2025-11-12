@@ -24,9 +24,12 @@
 #include "UObject/Object.h"
 #include "UObject/ObjectMacros.h"
 #include "UObject/ObjectPtr.h"
+#include "UObject/StructOpsTypeTraits.h"
 #include "UObject/TopLevelAssetPath.h"
 #include "UObject/UObjectGlobals.h"
 #include "UObject/UObjectHash.h"
+
+#include "SoftObjectPath.generated.h"
 
 class FArchive;
 class FCbWriter;
@@ -48,8 +51,12 @@ constexpr inline auto FSoftObjectPath_DefaultPreFixupForPIEFunction = [](int32, 
  * This is stored internally as an FTopLevelAssetPath pointing to the top level asset (/package/path.assetname) and an optional string subobject path.
  * If the MetaClass metadata is applied to a FProperty with this the UI will restrict to that type of asset.
  */
+USTRUCT(BlueprintType, meta=(HasNativeMake="/Script/Engine.KismetSystemLibrary.MakeSoftObjectPath", HasNativeBreak="/Script/Engine.KismetSystemLibrary.BreakSoftObjectPath"))
 struct FSoftObjectPath
 {
+	GENERATED_BODY()
+public:
+
 	[[nodiscard]] FSoftObjectPath() = default;
 	[[nodiscard]] FSoftObjectPath(const FSoftObjectPath& Other) = default;
 	[[nodiscard]] FSoftObjectPath(FSoftObjectPath&& Other) = default;
@@ -218,7 +225,7 @@ struct FSoftObjectPath
 	}
 
 	/** Returns string version of asset path, including both package and asset but not sub object */
-	[[nodiscard]] FORCEINLINE FString GetAssetPathString() const
+	[[nodiscard]] inline FString GetAssetPathString() const
 	{
 		if (AssetPath.IsNull())
 		{
@@ -230,21 +237,21 @@ struct FSoftObjectPath
 
 	/** Returns the sub path, which is often empty */
 	UE_SOFTOBJECTPATH_FSTRING_DEPRECATED(5.6, "FSoftObjectPath::GetSubPathString has been deprecated - please use GetSubPathUtf8String() instead.")
-	[[nodiscard]] FORCEINLINE FString GetSubPathString() const
+	[[nodiscard]] UE_FORCEINLINE_HINT FString GetSubPathString() const
 	{
 		return FString(SubPathString);
 	}
-	[[nodiscard]] FORCEINLINE const FUtf8String& GetSubPathUtf8String() const
+	[[nodiscard]] UE_FORCEINLINE_HINT const FUtf8String& GetSubPathUtf8String() const
 	{
 		return SubPathString;
 	}
 
 	UE_SOFTOBJECTPATH_FSTRING_DEPRECATED(5.6, "FSoftObjectPath::ConstructFromAssetPathAndSubpath with a wide string subpath has been deprecated - please use a UTF8 subpath instead.")
-	FORCEINLINE void SetSubPathString(TStringOverload<FWideString> InSubPathString)
+	UE_FORCEINLINE_HINT void SetSubPathString(TStringOverload<FWideString> InSubPathString)
 	{
 		SubPathString = FUtf8String(InSubPathString.MoveTemp());
 	}
-	FORCEINLINE void SetSubPathString(TStringOverload<FUtf8String> InSubPathString)
+	UE_FORCEINLINE_HINT void SetSubPathString(TStringOverload<FUtf8String> InSubPathString)
 	{
 		SubPathString = InSubPathString.MoveTemp();
 	}
@@ -333,25 +340,25 @@ struct FSoftObjectPath
 	}
 	
 	/** Check if this could possibly refer to a real object, or was initialized to null */
-	[[nodiscard]] FORCEINLINE bool IsValid() const
+	[[nodiscard]] UE_FORCEINLINE_HINT bool IsValid() const
 	{
 		return AssetPath.IsValid();
 	}
 
 	/** Checks to see if this is initialized to null */
-	[[nodiscard]] FORCEINLINE bool IsNull() const
+	[[nodiscard]] UE_FORCEINLINE_HINT bool IsNull() const
 	{
 		return AssetPath.IsNull();
 	}
 
 	/** Check if this represents an asset, meaning it is not null but does not have a sub path */
-	[[nodiscard]] FORCEINLINE bool IsAsset() const
+	[[nodiscard]] UE_FORCEINLINE_HINT bool IsAsset() const
 	{
 		return !AssetPath.IsNull() && SubPathString.IsEmpty();
 	}
 
 	/** Check if this represents a sub object, meaning it has a sub path */
-	[[nodiscard]] FORCEINLINE bool IsSubobject() const
+	[[nodiscard]] UE_FORCEINLINE_HINT bool IsSubobject() const
 	{
 		return !AssetPath.IsNull() && !SubPathString.IsEmpty();
 	}
@@ -418,7 +425,7 @@ struct FSoftObjectPath
 	/** Fixes soft object path for CoreRedirects to handle renamed native objects, returns true if it was modified */
 	COREUOBJECT_API bool FixupCoreRedirects();
 
-	[[nodiscard]] FORCEINLINE friend uint32 GetTypeHash(FSoftObjectPath const& This)
+	[[nodiscard]] inline friend uint32 GetTypeHash(FSoftObjectPath const& This)
 	{
 		uint32 Hash = GetTypeHash(This.AssetPath);
 			
@@ -431,12 +438,12 @@ struct FSoftObjectPath
 	}
 
 	[[nodiscard]] static COREUOBJECT_API FSoftObjectPath GetOrCreateIDForObject(FObjectPtr Object);
-	[[nodiscard]] static FORCEINLINE FSoftObjectPath GetOrCreateIDForObject(const UObject* Object)
+	[[nodiscard]] static UE_FORCEINLINE_HINT FSoftObjectPath GetOrCreateIDForObject(const UObject* Object)
 	{
 		return GetOrCreateIDForObject(FObjectPtr(const_cast<UObject*>(Object)));
 	}
 	template <typename T>
-	[[nodiscard]] static FORCEINLINE FSoftObjectPath GetOrCreateIDForObject(TObjectPtr<T> Object)
+	[[nodiscard]] static UE_FORCEINLINE_HINT FSoftObjectPath GetOrCreateIDForObject(TObjectPtr<T> Object)
 	{
 		// This needs to be a template instead of TObjectPtr<const UObject> because C++ does derived-to-base
 		// pointer conversions ('standard conversion sequences') in more cases than TSmartPtr<Derived>-to-TSmartPtr<Base>
@@ -462,9 +469,11 @@ struct FSoftObjectPath
 #endif
 private:
 	/** Asset path, patch to a top level object in a package. This is /package/path.assetname */
+	UPROPERTY()
 	FTopLevelAssetPath AssetPath;
 
 	/** Optional FString for subobject within an asset. This is the sub path after the : */
+	UPROPERTY()
 	FUtf8String SubPathString;
 
 	/** Package names currently being duplicated, needed by FixupForPIE */
@@ -475,6 +484,23 @@ private:
 	COREUOBJECT_API friend void SerializeForLog(FCbWriter& Writer, const FSoftObjectPath& Value);
 	friend struct Z_Construct_UScriptStruct_FSoftObjectPath_Statics;
 };
+
+template<>
+struct TStructOpsTypeTraits<FSoftObjectPath> : public TStructOpsTypeTraitsBase2<FSoftObjectPath>
+{
+	enum
+	{
+		WithZeroConstructor = true,
+		WithStructuredSerializer = true,
+		WithCopy = true,
+		WithIdenticalViaEquality = true,
+		WithExportTextItem = true,
+		WithImportTextItem = true,
+		WithStructuredSerializeFromMismatchedTag = true,
+	};
+	static constexpr EPropertyObjectReferenceType WithSerializerObjectReferences = EPropertyObjectReferenceType::Soft;
+};
+
 
 /** Fast non-alphabetical order that is only stable during this process' lifetime. */
 struct FSoftObjectPathFastLess
@@ -508,8 +534,11 @@ inline FUtf8StringBuilderBase& operator<<(FUtf8StringBuilderBase& Builder, const
 /**
  * A struct that contains a string reference to a class, can be used to make soft references to classes
  */
+USTRUCT(BlueprintType, meta=(HasNativeMake="/Script/Engine.KismetSystemLibrary.MakeSoftClassPath", HasNativeBreak="/Script/Engine.KismetSystemLibrary.BreakSoftClassPath"))
 struct FSoftClassPath : public FSoftObjectPath
 {
+	GENERATED_BODY()
+public:
 	[[nodiscard]] FSoftClassPath() = default;
 	[[nodiscard]] FSoftClassPath(const FSoftClassPath& Other) = default;
 	[[nodiscard]] FSoftClassPath(FSoftClassPath&& Other) = default;
@@ -568,11 +597,35 @@ private:
 	static COREUOBJECT_API FSoftObjectPath GetOrCreateIDForObject(const UObject *Object);
 };
 
+template<>
+struct TStructOpsTypeTraits<FSoftClassPath> : public TStructOpsTypeTraitsBase2<FSoftClassPath>
+{
+	enum
+	{
+		WithZeroConstructor = true,
+		WithSerializer = true,
+		WithCopy = true,
+		WithIdenticalViaEquality = true,
+		WithExportTextItem = true,
+		WithImportTextItem = true,
+		WithStructuredSerializeFromMismatchedTag = true,
+	};
+	static constexpr EPropertyObjectReferenceType WithSerializerObjectReferences = EPropertyObjectReferenceType::Soft;
+};
+
 /** Options for how to set soft object path collection */
 enum class ESoftObjectPathCollectType : uint8
 {
-	/** The SoftObjectPath being loaded is not in a package, so we do not need to record it in inclusion or exclusion lists*/
+	/**
+	 * The SoftObjectPath being loaded is not in a package, so we do not need to record it in inclusion or exclusion lists,
+	 * or translate redirects for it.
+	 */
 	NonPackage,
+	/**
+	 * The SoftObjectPath being loaded is in a package header, not in an Object, so we do not need to record it in
+	 * inclusion or exclusion lists, but we do need to translate redirects for it.
+	 */
+	PackageHeader,
 	/** References is not tracked in any situation, transient reference */
 	NeverCollect,
 	/** Editor only reference, this is tracked for redirector fixup but not for cooking */
@@ -580,6 +633,38 @@ enum class ESoftObjectPathCollectType : uint8
 	/** Game reference, this is gathered for both redirector fixup and cooking */
 	AlwaysCollect,
 };
+
+namespace UE::SoftObjectPath
+{
+
+/**
+ * Whether the CollectType indicates that this SoftObjectPath is from a package, either in its header or in an object
+ * within the package.
+ */
+inline bool IsPackageType(ESoftObjectPathCollectType CollectType)
+{
+	return CollectType != ESoftObjectPathCollectType::NonPackage;
+}
+
+/** Whether the CollectType indicates that this SoftObjectPath is in a UObject in a package. */
+inline bool IsObjectType(ESoftObjectPathCollectType CollectType)
+{
+	return (CollectType != ESoftObjectPathCollectType::NonPackage)
+		& (CollectType != ESoftObjectPathCollectType::PackageHeader);
+}
+
+/**
+ * Whether the CollectType is one of the ones that should always or sometimes be collected. This means only ObjectType
+ * CollectTypes that are not NeverCollect.
+ */
+inline bool IsCollectable(ESoftObjectPathCollectType CollectType)
+{
+	return (CollectType != ESoftObjectPathCollectType::NonPackage)
+		& (CollectType != ESoftObjectPathCollectType::PackageHeader)
+		& (CollectType != ESoftObjectPathCollectType::NeverCollect);
+}
+
+}
 
 /** Rules for actually serializing the internals of soft object paths */
 enum class ESoftObjectPathSerializeType : uint8
@@ -664,20 +749,28 @@ struct FSoftObjectPathSerializationScope
 };
 
 /** Structure for file paths that are displayed in the editor with a picker UI. */
+USTRUCT(BlueprintType)
 struct FFilePath
 {
+	GENERATED_BODY()
+
 	/**
 	 * The path to the file.
 	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = FilePath)
 	FString FilePath;
 };
 
 /** Structure for directory paths that are displayed in the editor with a picker UI. */
+USTRUCT(BlueprintType)
 struct FDirectoryPath
 {
+	GENERATED_BODY()
+
 	/**
 	 * The path to the directory.
 	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Path)
 	FString Path;
 };
 

@@ -44,7 +44,8 @@ namespace UE::Interchange::Private
 		FReferenceSkeletonModifier RefSkelModifier(RefSkeleton, SkeletonAsset);
 		TArray <FJointInfo> JointInfos;
 		TArray<FString> BoneNotBindNames;
-		RecursiveAddBones(NodeContainer, RootJointNodeId, JointInfos, INDEX_NONE, RefBonesBinary, bUseTimeZeroAsBindPose, bOutDiffPose, BoneNotBindNames, bImportSockets);
+		TSet<FName> UsedBoneNames;
+		RecursiveAddBones(NodeContainer, RootJointNodeId, JointInfos, INDEX_NONE, RefBonesBinary, UsedBoneNames, bUseTimeZeroAsBindPose, bOutDiffPose, BoneNotBindNames, bImportSockets);
 		if (bOutDiffPose)
 		{
 			//bOutDiffPose can only be true if the user ask to bind with time zero transform.
@@ -85,6 +86,7 @@ namespace UE::Interchange::Private
 		return true;
 	}
 
+	// This function should match USkeleton::IsCompatibleMesh semantic for consistency with the "Failed to merge bones" dialog that shows up when skeletons are incompatible.
 	bool FSkeletonHelper::IsCompatibleSkeleton(const USkeleton* Skeleton
 		, const FString RootJoinUid
 		, const UInterchangeBaseNodeContainer* BaseNodeContainer
@@ -244,48 +246,59 @@ namespace UE::Interchange::Private
 		, TArray <FJointInfo>& JointInfos
 		, int32 ParentIndex
 		, TArray<SkeletalMeshImportData::FBone>& RefBonesBinary
+		, TSet<FName>& UsedBoneNames
 		, const bool bUseTimeZeroAsBindPose
 		, bool& bOutDiffPose
 		, TArray<FString>& OutBoneNotBindNames
-		, bool bImportSockets
-		, bool bAllowNonJoints)
+		, bool bImportSockets)
 	{
-		const UInterchangeSceneNode* JointNode = Cast<UInterchangeSceneNode>(NodeContainer->GetNode(JointNodeId));
+		// Produces a unique bone name for a particular node, and stores it on UsedBoneNames
+		auto GetBoneNameForNode = [&UsedBoneNames](const UInterchangeBaseNode* Node)
+		{
+			FString Name = Node->GetDisplayLabel();
+
+			if (UsedBoneNames.Contains(*Name))
+			{
+				const FString UniqueId = Node->GetUniqueID();
+				Name += TEXT("_") + FMD5::HashAnsiString(*UniqueId);
+			}
+
+			ensure(!UsedBoneNames.Contains(*Name));
+			UsedBoneNames.Add(*Name);
+			return Name;
+		};
+
+		const UInterchangeBaseNode* BaseNode = NodeContainer->GetNode(JointNodeId);
+		const UInterchangeSceneNode* JointNode = Cast<UInterchangeSceneNode>(BaseNode);
 		if (!JointNode)
 		{
-			UE_LOG(LogInterchangeImport, Warning, TEXT("Invalid Skeleton Joint"));
-			return;
-		}
-		
-		//Do not add non-joint Nodes as Bones.
-		//	Exception is when a Skeleton was created in order to create AnimSeqence from LevelSequence.
-		//	Which can be tracked against by checking the first Node that this function is executed on: if it does not have Joint Specialization then we add all non-joint nodes.
-
-		if (ParentIndex == INDEX_NONE)
-		{
-			if (JointNode->IsSpecializedTypeContains(UE::Interchange::FSceneNodeStaticData::GetJointSpecializeTypeString()))
+			if (JointInfos.Num() == 0 && BaseNode)
 			{
-				bAllowNonJoints = false;
+				FJointInfo& Info = JointInfos.AddZeroed_GetRef();
+				Info.Name = GetBoneNameForNode(BaseNode);
+				Info.ParentIndex = INDEX_NONE;
+				Info.LocalTransform = FTransform::Identity;
+
+				SkeletalMeshImportData::FBone& Bone = RefBonesBinary.AddZeroed_GetRef();
+				Bone.Name = Info.Name;
+				Bone.ParentIndex = Info.ParentIndex;
+				Bone.BonePos.Transform = FTransform3f::Identity;
+				Bone.BonePos.Length = 0.0f;
+				Bone.BonePos.XSize = 1.0f;
+				Bone.BonePos.YSize = 1.0f;
+				Bone.BonePos.ZSize = 1.0f;
 			}
 			else
 			{
-				bAllowNonJoints = true;
+				UE_LOG(LogInterchangeImport, Warning, TEXT("Invalid Skeleton Joint"));
 			}
-		}
-
-		if (!bAllowNonJoints && !JointNode->IsSpecializedTypeContains(UE::Interchange::FSceneNodeStaticData::GetJointSpecializeTypeString()))
-		{
-			const TArray<FString> ChildrenIds = NodeContainer->GetNodeChildrenUids(JointNodeId);
-			for (int32 ChildIndex = 0; ChildIndex < ChildrenIds.Num(); ++ChildIndex)
-			{
-				RecursiveAddBones(NodeContainer, ChildrenIds[ChildIndex], JointInfos, ParentIndex, RefBonesBinary, bUseTimeZeroAsBindPose, bOutDiffPose, OutBoneNotBindNames, bImportSockets, bAllowNonJoints);
-			}
+			
 			return;
 		}
 
 		int32 JointInfoIndex = JointInfos.Num();
 		FJointInfo& Info = JointInfos.AddZeroed_GetRef();
-		Info.Name = JointNode->GetDisplayLabel();
+		Info.Name = GetBoneNameForNode(JointNode);
 
 		FTransform LocalTransform;
 		FTransform TimeZeroLocalTransform;
@@ -293,7 +306,7 @@ namespace UE::Interchange::Private
 		FTransform BindPoseLocalTransform;
 		bool bHasBindPoseTransform = false;
 
-		ensure(JointNode->GetCustomLocalTransform(LocalTransform));
+		JointNode->GetCustomLocalTransform(LocalTransform);
 		bHasTimeZeroTransform = JointNode->GetCustomTimeZeroLocalTransform(TimeZeroLocalTransform);
 		bHasBindPoseTransform = JointNode->GetCustomBindPoseLocalTransform(BindPoseLocalTransform);
 
@@ -360,7 +373,7 @@ namespace UE::Interchange::Private
 					//We dont want a socket to be a skeleton joint
 					continue;
 				}
-				RecursiveAddBones(NodeContainer, ChildrenIds[ChildIndex], JointInfos, JointInfoIndex, RefBonesBinary, bUseTimeZeroAsBindPose, bOutDiffPose, OutBoneNotBindNames, bImportSockets, bAllowNonJoints);
+				RecursiveAddBones(NodeContainer, ChildrenIds[ChildIndex], JointInfos, JointInfoIndex, RefBonesBinary, UsedBoneNames, bUseTimeZeroAsBindPose, bOutDiffPose, OutBoneNotBindNames, bImportSockets);
 			}
 		}
 	}

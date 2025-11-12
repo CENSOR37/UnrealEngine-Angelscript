@@ -846,9 +846,6 @@ void ExportRigidBodySphylElements(const FKAggregateGeom& AggGeom, TNavStatArray<
 		const int32 NumSides = 16;
 		const int32 NumRings = (NumSides/2) + 1;
 
-		// The first/last arc are on top of each other.
-		const int32 NumVerts = (NumSides+1) * (NumRings+1);
-
 		ArcVerts.Reset();
 		ArcVerts.AddZeroed(NumRings+1);
 		for (int32 RingIdx=0; RingIdx<NumRings+1; RingIdx++)
@@ -925,9 +922,6 @@ void ExportRigidBodySphereElements(const FKAggregateGeom& AggGeom, TNavStatArray
 
 		const int32 NumSides = 16;
 		const int32 NumRings = (NumSides/2) + 1;
-
-		// The first/last arc are on top of each other.
-		const int32 NumVerts = (NumSides+1) * (NumRings+1);
 
 		ArcVerts.Reset();
 		ArcVerts.AddZeroed(NumRings+1);
@@ -2184,11 +2178,20 @@ void FRecastTileGenerator::GatherNavigationDataGeometry(const TSharedRef<FNaviga
 		bDumpGeometryData = true;
 	}
 
-	// Temporary change to help narrow down a rare crash:
-	// Was: const FCompositeNavModifier ModifierInstance = ElementData->GetModifierForAgent(&OwnerNavDataConfig);
-	const FCompositeNavModifier& ModifierInstance = ElementData.Modifiers.HasMetaAreas()
-		? ElementData.Modifiers.GetInstantiatedMetaModifier(&OwnerNavDataConfig, ElementData.SourceElement->GetWeakUObject())
-		: ElementData.Modifiers;
+	// Not using the ternary operator to avoid a lvalue-to-rvalue conversion which causes copies of FCompositeNavModifier even when no meta area is used.
+	// This is to avoid performance hit when using FCompositeNavModifier with a lot of internal content.
+	TOptional<FCompositeNavModifier> Storage;
+	const FCompositeNavModifier* ModifierInstancePtr;
+	if (ElementData.Modifiers.HasMetaAreas())
+	{
+		Storage = ElementData.Modifiers.GetInstantiatedMetaModifier(&OwnerNavDataConfig, ElementData.SourceElement->GetWeakUObject());
+		ModifierInstancePtr = &Storage.GetValue();
+	}
+	else
+	{
+		ModifierInstancePtr = &ElementData.Modifiers;
+	}
+	const FCompositeNavModifier& ModifierInstance = *ModifierInstancePtr;
 
 	const bool bExportGeometry = bGeometryChanged && ElementData.HasGeometry();
 	if (bExportGeometry)
@@ -2518,10 +2521,35 @@ void FRecastTileGenerator::AppendModifier(const FCompositeNavModifier& Modifier,
 			return;
 		}
 	}
-		
+
 	ModifierElement.Areas = Modifier.GetAreas();
 	ModifierElement.bMaskFillCollisionUnderneathForNavmesh = Modifier.GetMaskFillCollisionUnderneathForNavmesh();
 	ModifierElement.NavMeshResolution = Modifier.GetNavMeshResolution();
+
+#if RECAST_INTERNAL_DEBUG_DATA
+	if (IsTileDebugActive())
+	{
+		FStringBuilderBase StrBuilder;
+		for (const FTransform& Transform : ModifierElement.PerInstanceTransform)
+		{
+			StrBuilder += FString::Printf(TEXT(" %s"), *Transform.ToString());
+		}
+		UE_LOG(LogNavigation, Log, TEXT("    Modifier transforms [%d]:%s"), ModifierElement.PerInstanceTransform.Num(), StrBuilder.ToString());
+
+		for (const FAreaNavModifier& AreaNavModifier : ModifierElement.Areas)
+		{
+			UE_LOG(LogNavigation, Log, TEXT("    Adding area modifier:\n"
+										"                           Type: %s\n"
+										"                           ApplyMode: %s\n"
+										"                           AreaClass: %s\n"
+										"                           Bounds: %s"),
+			*LexToString(AreaNavModifier.GetShapeType()),
+			*LexToString(AreaNavModifier.GetApplyMode()),
+			*AreaNavModifier.GetAreaClass()->GetName(),
+			*AreaNavModifier.GetBounds().ToString());
+		}
+	}
+#endif
 
 	Modifiers.Add(MoveTemp(ModifierElement));
 }
@@ -3827,8 +3855,112 @@ struct FTileGenerationContext
 	TArray<FNavMeshTileData> NavigationData;
 };
 
+static void AddGeneratedLinks(
+	TArray<FGeneratedNavigationLink>& OutGeneratedLinks,
+	const dtLinkBuilderConfig& linkBuilderConfig,
+	const dtNavLinkBuilder& linkBuilder)
+{
+	auto AddLinkSharedLambda = [&OutGeneratedLinks](const dtNavLinkBuilderJumpConfig& config) -> FGeneratedNavigationLink&
+	{
+		FGeneratedNavigationLink& NewLink = OutGeneratedLinks.Emplace_GetRef();
+		NewLink.bIsGenerated = true;
+		NewLink.NavLinkId = FNavLinkId(config.linkUserId);
+		return NewLink;
+	};
+
+	// Used when we're provided with identical up and down areas. In this situation, a single bidirectional link is sufficient for our needs
+	auto AddBidirectionalLinkLambda = [&AddLinkSharedLambda](const dtNavLinkBuilderJumpConfig& config, const dtReal* posA, const dtReal* posB)
+	{
+		FGeneratedNavigationLink& NewLink = AddLinkSharedLambda(config);
+		NewLink.generatedLinkArea = config.downDirArea;
+		NewLink.generatedLinkPolyFlag = config.downDirPolyFlag;
+		NewLink.Left = Recast2UnrealPoint(posA);
+		NewLink.Right = Recast2UnrealPoint(posB);
+	};
+
+	// Used when we're provided with different up and down areas. In this situation, we need to create two different one-way link representations in order to meet our needs
+	auto AddDirectionalLinksLambda = [&AddLinkSharedLambda](const dtNavLinkBuilderJumpConfig& config, const dtReal* posA, const dtReal* posB)
+	{
+		const FVector UnrealPosA = Recast2UnrealPoint(posA);
+		const FVector UnrealPosB = Recast2UnrealPoint(posB);
+
+		const bool bABDown = UnrealPosA.Z > UnrealPosB.Z;
+
+		const FVector DownLinkLeft = bABDown ? UnrealPosA : UnrealPosB;
+		const FVector DownLinkRight = bABDown ? UnrealPosB : UnrealPosA;
+
+		if (config.downDirArea != RECAST_NULL_AREA)
+		{
+			FGeneratedNavigationLink& DownLink = AddLinkSharedLambda(config);
+			DownLink.generatedLinkArea = config.downDirArea;
+			DownLink.generatedLinkPolyFlag = config.downDirPolyFlag;
+			DownLink.Left = DownLinkLeft;
+			DownLink.Right = DownLinkRight;
+			DownLink.Direction = ENavLinkDirection::LeftToRight;
+		}
+
+		if (config.upDirArea != RECAST_NULL_AREA)
+		{
+			// Note that in order for this link to be recognized by the navigation system, it needs to have unique left/right points, which is why the left and right points are flipped and we're marking this link as left-to-right
+			FGeneratedNavigationLink& UpLink = AddLinkSharedLambda(config);
+			UpLink.generatedLinkArea = config.upDirArea;
+			UpLink.generatedLinkPolyFlag = config.upDirPolyFlag;
+			UpLink.Left = DownLinkRight;
+			UpLink.Right = DownLinkLeft;
+			UpLink.Direction = ENavLinkDirection::LeftToRight;
+		}
+	};
+
+	// Make FGeneratedNavigationLinks
+	for (const dtNavLinkBuilder::JumpLink& link : linkBuilder.m_links)
+	{
+		if (link.flags == dtNavLinkBuilder::FILTERED)
+			continue;
+
+		const dtNavLinkBuilderJumpConfig& jumpConfig = linkBuilderConfig.jumpConfigs[link.configIndex];
+		if (!ensure(jumpConfig.enabled))
+			continue;
+
+		const bool bBidirectionalJumpDownLinks = jumpConfig.downDirArea == jumpConfig.upDirArea;
+		TFunctionRef<void(const dtNavLinkBuilderJumpConfig&, const dtReal*, const dtReal*)> AddLinkLambda =
+			bBidirectionalJumpDownLinks ?
+				TFunctionRef<void(const dtNavLinkBuilderJumpConfig&, const dtReal*, const dtReal*)>(AddBidirectionalLinkLambda) :
+				TFunctionRef<void(const dtNavLinkBuilderJumpConfig&, const dtReal*, const dtReal*)>(AddDirectionalLinksLambda);
+		
+		if (jumpConfig.linkBuilderFlags & DT_NAVLINK_CREATE_CENTER_POINT_LINK)
+		{
+			// Make a link using the center of the range.
+			dtReal midA[3];
+			dtVlerp(midA, &link.spine0[0], &link.spine1[0], 0.5);
+			dtReal midB[3];
+			dtVlerp(midB, &link.spine0[(link.nspine-1)*3], &link.spine1[(link.nspine-1)*3], 0.5);
+			// Since trajectory validation starts at agentClimb height to ignore small bumps, remove the offset for the actual link height.
+			midA[1] -= linkBuilderConfig.agentClimb;
+			midB[1] -= linkBuilderConfig.agentClimb;
+			AddLinkLambda(jumpConfig, midA, midB);
+		}
+
+		if (jumpConfig.linkBuilderFlags & DT_NAVLINK_CREATE_EXTREMITY_LINKS)
+		{
+			dtReal posA[3];
+			dtReal posB[3];
+			dtVcopy(posA, &link.spine0[0]);
+			dtVcopy(posB, &link.spine0[(link.nspine-1)*3]);
+			posA[1] -= linkBuilderConfig.agentClimb;
+			posB[1] -= linkBuilderConfig.agentClimb;
+			AddLinkLambda(jumpConfig, posA, posB);
+
+			dtVcopy(posA, &link.spine1[0]);
+			dtVcopy(posB, &link.spine1[(link.nspine-1)*3]);
+			posA[1] -= linkBuilderConfig.agentClimb;
+			posB[1] -= linkBuilderConfig.agentClimb;
+			AddLinkLambda(jumpConfig, posA, posB);
+		}
+	}
+}
+
 dtStatus FRecastTileGenerator::BuildTileCacheLinks(FNavMeshBuildContext& BuildContext, dtTileCacheAlloc* alloc, const dtTileCacheLayer& layer,
-	const dtTileCacheContourSet& lcset, TArray<FGeneratedNavigationLink>& OutGeneratedLinks) const
+                                                   const dtTileCacheContourSet& lcset, TArray<FGeneratedNavigationLink>& OutGeneratedLinks) const
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(FRecastTileGenerator::BuildTileCacheLinks);
 	BuildContext.log(RC_LOG_PROGRESS, "Building Links:");
@@ -3836,11 +3968,13 @@ dtStatus FRecastTileGenerator::BuildTileCacheLinks(FNavMeshBuildContext& BuildCo
 	
 	duDebugDraw* dd = nullptr;
 	int32 DebugEdge = -1;
+	int32 DebugConfig = -1;
 
 #if RECAST_INTERNAL_DEBUG_DATA
 	if (IsTileDebugActive() && (TileDebugSettings.LinkGenerationDebugFlags != 0))
 	{
 		DebugEdge = TileDebugSettings.LinkGenerationSelectedEdge;
+		DebugConfig = TileDebugSettings.LinkGenerationSelectedConfig;
 		dd = &BuildContext.InternalDebugData;
 	}
 	const uint16 DebugFlags = TileDebugSettings.LinkGenerationDebugFlags;
@@ -3866,13 +4000,15 @@ dtStatus FRecastTileGenerator::BuildTileCacheLinks(FNavMeshBuildContext& BuildCo
 	const dtReal* orig = layer.header->bmin;
 
 	dtLinkBuilderConfig linkBuilderConfig;
-	linkBuilderConfig.jumpDownConfig = TileConfig.JumpDownConfig;
-	if (linkBuilderConfig.jumpDownConfig.enabled)
+
+	linkBuilderConfig.jumpConfigs = TileConfig.JumpConfigs;
+	for (dtNavLinkBuilderJumpConfig& jumpConfig : linkBuilderConfig.jumpConfigs)
 	{
-		linkBuilderConfig.jumpDownConfig.init();
+		if (jumpConfig.enabled)
+		{
+			jumpConfig.init();
+		}
 	}
-	
-	linkBuilderConfig.jumpOverConfig = TileConfig.JumpOverConfig;
 	
 	linkBuilderConfig.agentRadius = TileConfig.walkableRadius * TileConfig.cs;
 	linkBuilderConfig.agentHeight = TileConfig.walkableHeight * TileConfig.ch;
@@ -3898,143 +4034,47 @@ dtStatus FRecastTileGenerator::BuildTileCacheLinks(FNavMeshBuildContext& BuildCo
 		LogOnExit();
 		return DT_SUCCESS;	
 	}
-	
-	if (DebugEdge == -1)
-	{
-		rcContext& context = BuildContext;
-		if (linkBuilderConfig.jumpDownConfig.enabled)
-		{
-			TRACE_CPUPROFILER_EVENT_SCOPE(RecastBuildLinks_JumpDown);
-			linkBuilder.buildForAllEdges(context, linkBuilderConfig, DT_LINK_ACTION_JUMP_DOWN);
-		}
 
-		if (linkBuilderConfig.jumpOverConfig.enabled)
+	const bool bAllEdges = DebugEdge == -1;
+	const bool bAllConfigs = DebugConfig == -1;
+	
+	if (bAllEdges && bAllConfigs)
+	{
+		for (const dtNavLinkBuilderJumpConfig& jumpConfig : linkBuilderConfig.jumpConfigs)
 		{
-			TRACE_CPUPROFILER_EVENT_SCOPE(RecastBuildLinks_JumpOver);
-			linkBuilder.buildForAllEdges(context, linkBuilderConfig, DT_LINK_ACTION_JUMP_OVER);
+			if (jumpConfig.enabled)
+			{
+				TRACE_CPUPROFILER_EVENT_SCOPE(RecastBuildLinks_JumpConfig);
+				linkBuilder.buildForAllEdges(BuildContext, linkBuilderConfig, jumpConfig);
+			}
 		}
 
 #if RECAST_INTERNAL_DEBUG_DATA
-		duDebugDrawNavLinkBuilder(dd, linkBuilder, DebugFlags, nullptr);
+		duDebugDrawNavLinkBuilder(dd, linkBuilder, DebugFlags, nullptr /*edgeSampler*/);
 	}
 	else
 	{
-		if (linkBuilderConfig.jumpDownConfig.enabled)
+		for (const dtNavLinkBuilderJumpConfig& jumpConfig : linkBuilderConfig.jumpConfigs)
 		{
-			dtNavLinkBuilder::EdgeSampler sampler1;
-			linkBuilder.debugBuildEdge(linkBuilderConfig, DT_LINK_ACTION_JUMP_DOWN, DebugEdge, sampler1);
-			duDebugDrawNavLinkBuilder(dd, linkBuilder, DebugFlags, &sampler1);
+			if (jumpConfig.enabled && (bAllConfigs || jumpConfig.ConfigIndex == DebugConfig))
+			{
+				if (bAllEdges)
+				{
+					linkBuilder.buildForAllEdges(BuildContext, linkBuilderConfig, jumpConfig);
+					duDebugDrawNavLinkBuilder(dd, linkBuilder, DebugFlags, nullptr /*edgeSampler*/);
+				}
+				else
+				{
+					dtNavLinkBuilder::EdgeSampler sampler;
+					linkBuilder.debugBuildEdge(linkBuilderConfig, DebugEdge, sampler, jumpConfig);
+					duDebugDrawNavLinkBuilder(dd, linkBuilder, DebugFlags, &sampler);
+				}
+			}
 		}
-		
-		if (linkBuilderConfig.jumpOverConfig.enabled)
-		{
-			dtNavLinkBuilder::EdgeSampler sampler2;
-			linkBuilder.debugBuildEdge(linkBuilderConfig, DT_LINK_ACTION_JUMP_OVER, DebugEdge, sampler2);
-			duDebugDrawNavLinkBuilder(dd, linkBuilder, DebugFlags, &sampler2);
-		}
-#endif // RECAST_INTERNAL_DEBUG_DATA		
+#endif // RECAST_INTERNAL_DEBUG_DATA
 	}
 
-	if (linkBuilderConfig.jumpDownConfig.enabled)
-	{
-		auto AddLinkSharedLambda = [&OutGeneratedLinks](const dtNavLinkBuilderJumpDownConfig& config) -> FGeneratedNavigationLink&
-		{
-			FGeneratedNavigationLink& NewLink = OutGeneratedLinks.Emplace_GetRef();
-			NewLink.bIsGenerated = true;
-			NewLink.NavLinkId = FNavLinkId(config.linkUserId);
-			return NewLink;
-		};
-
-		// Used when we're provided with identical up and down areas. In this situation, a single bidirectional link is sufficient for our needs
-		auto AddBidirectionalLinkLambda = [&AddLinkSharedLambda](const dtNavLinkBuilderJumpDownConfig& config, const dtReal* posA, const dtReal* posB)
-		{
-			FGeneratedNavigationLink& NewLink = AddLinkSharedLambda(config);
-			NewLink.generatedLinkArea = config.downDirArea;
-			NewLink.generatedLinkPolyFlag = config.downDirPolyFlag;
-			NewLink.Left = Recast2UnrealPoint(posA);
-			NewLink.Right = Recast2UnrealPoint(posB);
-		};
-
-		// Used when we're provided with different up and down areas. In this situation, we need to create two different one-way link representations in order to meet our needs
-		auto AddDirectionalLinksLambda = [&AddLinkSharedLambda](const dtNavLinkBuilderJumpDownConfig& config, const dtReal* posA, const dtReal* posB)
-		{
-			const FVector UnrealPosA = Recast2UnrealPoint(posA);
-			const FVector UnrealPosB = Recast2UnrealPoint(posB);
-
-			const bool bABDown = UnrealPosA.Z > UnrealPosB.Z;
-
-			const FVector DownLinkLeft = bABDown ? UnrealPosA : UnrealPosB;
-			const FVector DownLinkRight = bABDown ? UnrealPosB : UnrealPosA;
-
-
-			if (config.downDirArea != RECAST_NULL_AREA)
-			{
-				FGeneratedNavigationLink& DownLink = AddLinkSharedLambda(config);
-				DownLink.generatedLinkArea = config.downDirArea;
-				DownLink.generatedLinkPolyFlag = config.downDirPolyFlag;
-				DownLink.Left = DownLinkLeft;
-				DownLink.Right = DownLinkRight;
-				DownLink.Direction = ENavLinkDirection::LeftToRight;
-			}
-
-			if (config.upDirArea != RECAST_NULL_AREA)
-			{
-				// Note that in order for this link to be recognized by the navigation system, it needs to have unique left/right points, which is why the left and right points are flipped and we're marking this link as left-to-right
-				FGeneratedNavigationLink& UpLink = AddLinkSharedLambda(config);
-				UpLink.generatedLinkArea = config.upDirArea;
-				UpLink.generatedLinkPolyFlag = config.upDirPolyFlag;
-				UpLink.Left = DownLinkRight;
-				UpLink.Right = DownLinkLeft;
-				UpLink.Direction = ENavLinkDirection::LeftToRight;
-			}
-		};
-
-		const bool bBidirectionalJumpDownLinks = linkBuilderConfig.jumpDownConfig.downDirArea == linkBuilderConfig.jumpDownConfig.upDirArea;
-		TFunctionRef<void(const dtNavLinkBuilderJumpDownConfig&, const dtReal*, const dtReal*)> AddLinkLambda = bBidirectionalJumpDownLinks ? TFunctionRef<void(const dtNavLinkBuilderJumpDownConfig&, const dtReal*, const dtReal*)>(AddBidirectionalLinkLambda) : TFunctionRef<void(const dtNavLinkBuilderJumpDownConfig&, const dtReal*, const dtReal*)>(AddDirectionalLinksLambda);
-
-		// Make FGeneratedNavigationLinks
-		for (const dtNavLinkBuilder::JumpLink& link : linkBuilder.m_links)
-		{
-			if (link.flags == dtNavLinkBuilder::FILTERED)
-				continue;
-
-			// Only "JumpDownConfig are expected for now
-			if (link.action != DT_LINK_ACTION_JUMP_DOWN)
-			{
-				continue;
-			}
-
-			if (TileConfig.JumpDownConfig.linkBuilderFlags & DT_NAVLINK_CREATE_CENTER_POINT_LINK)
-			{
-				// Make a link using the center of the range.
-				dtReal midA[3];
-				dtVlerp(midA, &link.spine0[0], &link.spine1[0], 0.5);
-				dtReal midB[3];
-				dtVlerp(midB, &link.spine0[(link.nspine-1)*3], &link.spine1[(link.nspine-1)*3], 0.5);
-				// Since trajectory validation starts at agentClimb height to ignore small bumps, remove the offset for the actual link height.
-				midA[1] -= linkBuilderConfig.agentClimb;
-				midB[1] -= linkBuilderConfig.agentClimb;
-				AddLinkLambda(linkBuilderConfig.jumpDownConfig, midA, midB);
-			}
-
-			if (TileConfig.JumpDownConfig.linkBuilderFlags & DT_NAVLINK_CREATE_EXTREMITY_LINKS)
-			{
-				dtReal posA[3];
-				dtReal posB[3];
-				dtVcopy(posA, &link.spine0[0]);
-				dtVcopy(posB, &link.spine0[(link.nspine-1)*3]);
-				posA[1] -= linkBuilderConfig.agentClimb;
-				posB[1] -= linkBuilderConfig.agentClimb;
-				AddLinkLambda(linkBuilderConfig.jumpDownConfig, posA, posB);
-
-				dtVcopy(posA, &link.spine1[0]);
-				dtVcopy(posB, &link.spine1[(link.nspine-1)*3]);
-				posA[1] -= linkBuilderConfig.agentClimb;
-				posB[1] -= linkBuilderConfig.agentClimb;
-				AddLinkLambda(linkBuilderConfig.jumpDownConfig, posA, posB);
-			}
-		}
-	}
+	AddGeneratedLinks(OutGeneratedLinks, linkBuilderConfig, linkBuilder);
 
 	LogOnExit();
 	return DT_SUCCESS;
@@ -5032,8 +5072,32 @@ int32 CalculateMaxTilesCount(const TNavStatArray<FBox>& NavigableAreas, FVector:
 			GridCellsCount += (XSize*YSize);
 		}
 	}
+
+	const int64 MaxTilesCount = FMath::CeilToInt(static_cast<FVector::FReal>(GridCellsCount) * AvgLayersPerGridCell);
+
+	// Output warning with details when overflowing
+	UE_SUPPRESS(LogNavigationDataBuild, Warning,
+	{
+		if (!IntFitsIn<int32>(MaxTilesCount))
+		{
+			TStringBuilder<2048> DebugInformation;
+			
+			DebugInformation.Appendf(TEXT("%hs Computed maximum tile count is over limit. "
+				"Check inputs for a abnormally high values.\n"
+				"  MaxTilesCount: %llu, GridCellsCount: %llu, AvgLayersPerGridCell: %f, TileSizeInWorldUnits: %f \n"),
+				__FUNCTION__, MaxTilesCount, GridCellsCount, AvgLayersPerGridCell, TileSizeInWorldUnits);
+
+			DebugInformation.Appendf(TEXT("  Navigable areas:\n"));
+			for (const FBox& AreaBounds : NavigableAreas)
+			{
+				DebugInformation.Appendf(TEXT("    AreaBounds: %s"), *AreaBounds.ToString());
+			}
+			
+			UE_LOG(LogNavigationDataBuild, Warning, TEXT("%s"), DebugInformation.ToString());
+		}
+	});
 	
-	return IntCastChecked<int32>(FMath::CeilToInt(static_cast<FVector::FReal>(GridCellsCount) * AvgLayersPerGridCell));
+	return IntCastChecked<int32>(FMath::Clamp(MaxTilesCount, 0, TNumericLimits<int32>::Max()));
 }
 } // UE::NavMesh::Private
 
@@ -5156,12 +5220,18 @@ void FRecastNavMeshGenerator::ConfigureBuildProperties(FRecastBuildConfig& OutCo
 	if (IsGeneratingLinks())
 	{
 		// NavLink builder configuration
-		const FNavLinkGenerationJumpDownConfig& JumpDown = DestNavMesh->NavLinkJumpDownConfig;
-		JumpDown.CopyToDetourConfig(OutConfig.JumpDownConfig);
+		check(OutConfig.JumpConfigs.IsEmpty());
+		for (uint8 Index = 0; Index < DestNavMesh->NavLinkJumpConfigs.Num() && Index < TNumericLimits<uint8>::Max(); Index++)
+		{
+			const FNavLinkGenerationJumpConfig& JumpConfig = DestNavMesh->NavLinkJumpConfigs[Index];
 
-		const float JumpDownSpillDistance = JumpDown.bEnabled ? JumpDown.JumpLength - JumpDown.JumpDistanceFromEdge : 0.f;
-		constexpr float JumpOverSpillDistance = 0.f; //JumpOver.bEnabled ? JumpOver.JumpDistanceFromGapCenter : 0.f;		// @todo: jump over config is not exposed for now
-		OutConfig.LinkSpillDistance = FMath::Max(JumpDownSpillDistance, JumpOverSpillDistance);
+			dtNavLinkBuilderJumpConfig& DetourJumpConfig = OutConfig.JumpConfigs.AddDefaulted_GetRef();
+			JumpConfig.CopyToDetourConfig(DetourJumpConfig);
+			DetourJumpConfig.ConfigIndex = Index;
+
+			const float JumpSpillDistance = JumpConfig.bEnabled ? JumpConfig.JumpLength - JumpConfig.JumpDistanceFromEdge : 0.f;
+			OutConfig.LinkSpillDistance = FMath::Max(JumpSpillDistance, OutConfig.LinkSpillDistance);
+		}
 	}
 	
 	// store original sizes
@@ -5497,7 +5567,10 @@ void FRecastNavMeshGenerator::ResolveGeneratedLinkAreas(FRecastBuildConfig& OutC
 				if (AreaIDPtr != nullptr)
 				{
 					OutAreaID = IntCastChecked<unsigned char>(*AreaIDPtr);
-					OutPolyFlags = AdditionalCachedData.FlagsPerArea[*AreaIDPtr];
+
+					// Using FlagsPerOffMeshLinkArea rather than FlagsPerArea because this function, ResolveGeneratedLinkAreas, 
+					// is concerned only with navlinks (a.k.a. off-mesh links).
+					OutPolyFlags = AdditionalCachedData.FlagsPerOffMeshLinkArea[*AreaIDPtr];
 				}
 				else
 				{
@@ -5506,14 +5579,22 @@ void FRecastNavMeshGenerator::ResolveGeneratedLinkAreas(FRecastBuildConfig& OutC
 			}
 		};
 
-		const FNavLinkGenerationJumpDownConfig& JumpDown = DestNavMesh->NavLinkJumpDownConfig;
-		GetAreaIDAndPolyFlags(JumpDown.DownDirectionAreaClass, OutConfig.JumpDownConfig.downDirArea, OutConfig.JumpDownConfig.downDirPolyFlag);
-		GetAreaIDAndPolyFlags(JumpDown.UpDirectionAreaClass, OutConfig.JumpDownConfig.upDirArea, OutConfig.JumpDownConfig.upDirPolyFlag);
-
-		if (OutConfig.JumpDownConfig.downDirArea == RECAST_NULL_AREA && OutConfig.JumpDownConfig.upDirArea == RECAST_NULL_AREA)
+		if (ensureMsgf(DestNavMesh->NavLinkJumpConfigs.Num() == OutConfig.JumpConfigs.Num(), TEXT("Link configuration sizes are expected to match.")))
 		{
-			UE_LOG(LogNavigation, Warning, TEXT("FRecastTileGenerator: no area class has been defined for the jump down links. Disabling them"));
-			OutConfig.JumpDownConfig.enabled = false;
+			for (int32 Index = 0; Index < DestNavMesh->NavLinkJumpConfigs.Num(); Index++)
+			{
+				const FNavLinkGenerationJumpConfig& JumpConfig = DestNavMesh->NavLinkJumpConfigs[Index];
+				dtNavLinkBuilderJumpConfig& DetourJumpConfig = OutConfig.JumpConfigs[Index];
+
+				GetAreaIDAndPolyFlags(JumpConfig.DownDirectionAreaClass, DetourJumpConfig.downDirArea, DetourJumpConfig.downDirPolyFlag);
+				GetAreaIDAndPolyFlags(JumpConfig.UpDirectionAreaClass, DetourJumpConfig.upDirArea, DetourJumpConfig.upDirPolyFlag);
+
+				if (DetourJumpConfig.downDirArea == RECAST_NULL_AREA && DetourJumpConfig.upDirArea == RECAST_NULL_AREA)
+				{
+					UE_LOG(LogNavigation, Warning, TEXT("FRecastTileGenerator: no area class has been defined for the jump down links. Disabling them"));
+					DetourJumpConfig.enabled = false;
+				}
+			}
 		}
 	}
 }
@@ -6153,11 +6234,6 @@ bool FRecastNavMeshGenerator::IsAllowedToAddTileLayers(const FIntPoint Tile) con
 }
 
 #if !UE_BUILD_SHIPPING
-// Deprecated
-void FRecastNavMeshGenerator::LogDirtyAreas(const TMap<FPendingTileElement, TArray<FNavigationDirtyAreaPerTileDebugInformation>>& DirtyAreasDebuggingInformation) const
-{
-}
-
 void FRecastNavMeshGenerator::LogDirtyAreas(const UObject& OwnerNav,
 	const TMap<FPendingTileElement, TArray<FNavigationDirtyAreaPerTileDebugInformation>>& DirtyAreasDebuggingInformation) const
 {
@@ -7416,16 +7492,6 @@ void FRecastNavMeshGenerator::GetDebugGeometry(const FNavigationRelevantData& En
 #endif // !UE_BUILD_SHIPPING
 
 // Deprecated
-void FRecastNavMeshGenerator::ExportComponentGeometry(UActorComponent* InOutComponent, FNavigationRelevantData& OutData)
-{
-	if (INavRelevantInterface* NavRelevantInterface = Cast<INavRelevantInterface>(InOutComponent))
-	{
-		const TSharedRef<const FNavigationElement> TmpElement = FNavigationElement::CreateFromNavRelevantInterface(*NavRelevantInterface);
-		FRecastGeometryExport::ExportElementGeometry(TmpElement.Get(), OutData);
-	}
-}
-
-// Deprecated
 void FRecastNavMeshGenerator::ExportNavRelevantObjectGeometry(INavRelevantInterface& InOutNavRelevantInterface, FNavigationRelevantData& OutData)
 {
 	const TSharedRef<const FNavigationElement> TmpElement = FNavigationElement::CreateFromNavRelevantInterface(InOutNavRelevantInterface);
@@ -7463,16 +7529,6 @@ void FRecastGeometryExport::ExportVertexSoupGeometry(const TArray<FVector>& InVe
 	RecastGeometryExport::StoreCollisionCache(GeomExport);
 }
 
-// Deprecated
-void FRecastNavMeshGenerator::ExportRigidBodyGeometry(
-	UBodySetup& InOutBodySetup,
-	TNavStatArray<FVector>& OutVertexBuffer,
-	TNavStatArray<int32>& OutIndexBuffer,
-	const FTransform& LocalToWorld)
-{
-	FBox TempBounds;
-	FRecastGeometryExport::ExportRigidBodyGeometry(InOutBodySetup, OutVertexBuffer, OutIndexBuffer, TempBounds, LocalToWorld);
-}
 
 // Deprecated
 void FRecastNavMeshGenerator::ExportRigidBodyGeometry(
@@ -7497,27 +7553,6 @@ void FRecastGeometryExport::ExportRigidBodyGeometry(UBodySetup& InOutBodySetup, 
 	}
 }
 
-// Deprecated
-void FRecastNavMeshGenerator::ExportRigidBodyGeometry(
-	UBodySetup& InOutBodySetup,
-	TNavStatArray<FVector>& OutTriMeshVertexBuffer,
-	TNavStatArray<int32>& OutTriMeshIndexBuffer,
-	TNavStatArray<FVector>& OutConvexVertexBuffer,
-	TNavStatArray<int32>& OutConvexIndexBuffer,
-	TNavStatArray<int32>& OutShapeBuffer,
-	const FTransform& LocalToWorld)
-{
-	FBox TempBounds;
-	FRecastGeometryExport::ExportRigidBodyGeometry(
-		InOutBodySetup,
-		OutTriMeshVertexBuffer,
-		OutTriMeshIndexBuffer,
-		OutConvexVertexBuffer,
-		OutConvexIndexBuffer,
-		OutShapeBuffer,
-		TempBounds,
-		LocalToWorld);
-}
 
 // Deprecated
 void FRecastNavMeshGenerator::ExportRigidBodyGeometry(
@@ -7566,18 +7601,6 @@ void FRecastGeometryExport::ExportRigidBodyGeometry(UBodySetup& InOutBodySetup, 
 	{
 		OutConvexVertexBuffer.Add(FVector(VertCoords[i + 0], VertCoords[i + 1], VertCoords[i + 2]));
 	}
-}
-
-// Deprecated
-void FRecastNavMeshGenerator::ExportAggregatedGeometry(
-	const FKAggregateGeom& AggGeom,
-	TNavStatArray<FVector>& OutConvexVertexBuffer,
-	TNavStatArray<int32>& OutConvexIndexBuffer,
-	TNavStatArray<int32>& OutShapeBuffer,
-	const FTransform& LocalToWorld)
-{
-	FBox TempBounds;
-	FRecastGeometryExport::ExportAggregatedGeometry(AggGeom, OutConvexVertexBuffer, OutConvexIndexBuffer, OutShapeBuffer, TempBounds, LocalToWorld);
 }
 
 // Deprecated

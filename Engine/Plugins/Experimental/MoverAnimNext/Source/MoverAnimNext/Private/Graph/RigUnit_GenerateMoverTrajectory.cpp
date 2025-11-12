@@ -10,7 +10,7 @@
 FRigUnit_GenerateMoverTrajectory_Execute()
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(FRigUnit_GenerateMoverTrajectory_Execute);
-	using namespace UE::AnimNext;
+	using namespace UE::UAF;
 
 	// Note this logic is based on UPoseSearchTrajectoryLibrary::PoseSearchGeneratePredictorTrajectory
 
@@ -38,5 +38,5 @@ FRigUnit_GenerateMoverTrajectory_Execute()
 	UPoseSearchTrajectoryLibrary::InitTrajectorySamples(InOutTrajectory, CurrentPosition, CurrentFacing, TrajectoryDataSampling, DeltaTime);
 	UPoseSearchTrajectoryLibrary::UpdateHistory_TransformHistory(InOutTrajectory, CurrentPosition, CurrentVelocity, TrajectoryDataSampling, DeltaTime);
 	UMoverTrajectoryPredictor::Predict(*MoverComponent, InOutTrajectory,
-		NumPredictionSamples + 1, PredictionSamplingInterval, NumHistorySamples);
+		NumPredictionSamples, PredictionSamplingInterval, NumHistorySamples, static_cast<float>(MoverSamplingFrameRate.AsInterval()));
 }

@@ -56,33 +56,24 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	friend class UE::Dataflow::FGraph;
 	friend struct FDataflowConnection;
 
-	UE_DEPRECATED(5.5, "Will be made private in 5.7, use Get/Set methods instead.")
-	FGuid Guid;
-	UE_DEPRECATED(5.5, "Will be made private in 5.7, use Get/Set methods instead.")
-	FName Name;
-	UE_DEPRECATED(5.5, "Will be made private in 5.7, use Get/Set methods instead.")
-	UE::Dataflow::FTimestamp LastModifiedTimestamp;
-
-	UE_DEPRECATED(5.5, "Inputs type has changed and has been made private (see ExpandedInputs)")
-	TMap< int, FDataflowInput* > Inputs;
 	UE_DEPRECATED(5.6, "Outputs type has changed and has been made private (see ExpandedOutputs)")
 	TMap< int, FDataflowOutput* > Outputs;
 
-	UE_DEPRECATED(5.6, "Will be made private in 5.8, use IsActive function instead.")
-	UPROPERTY(EditAnywhere, Category = "Dataflow", Meta = (DisplayAfter = "FreezeActions"))
-	bool bActive = true;
-
-	UPROPERTY(EditAnywhere, Category = "Dataflow", meta = (InlineEditConditionToggle))
+	UE_DEPRECATED(5.7, "Will be made private in 5.9, use IsColorOverriden() instead.")
+	UPROPERTY(EditAnywhere, Category = "Dataflow", meta = (InlineEditConditionToggle, DisplayAfter = "bActive"))
 	bool bOverrideColor = false;
 
+	UE_DEPRECATED(5.7, "Will be made private in 5.9, use GetOverrideColor() instead.")
 	UPROPERTY(EditAnywhere, Category = "Dataflow", meta = (EditCondition="bOverrideColor"))
 	FLinearColor OverrideColor = FLinearColor::White;
 
 	DATAFLOWCORE_API FDataflowNode();
 	DATAFLOWCORE_API FDataflowNode(const UE::Dataflow::FNodeParameters& Param, FGuid InGuid = FGuid::NewGuid());
 
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	virtual ~FDataflowNode() { ClearInputs(); ClearOutputs(); }
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
 	// Warning: FDataflowNodes aren't actually safe to copy/move yet. These are here to disable deprecation warnings from the implicit operators that were getting created anyways.
 	// (Deleting the operators would require tagging all derived classes since this is a USTRUCT, so also not doing that here).
 	FDataflowNode& operator=(const FDataflowNode& Other)
@@ -95,7 +86,6 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	FName GetName() const { return Name; }
 	void SetName(FName InName) { Name = InName; }
 	UE::Dataflow::FTimestamp GetTimestamp() const { return LastModifiedTimestamp;  }
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	DATAFLOWCORE_API uint32 GetValueHash();
 
 	static FName StaticType() { return FName("FDataflowNode"); }
@@ -117,8 +107,8 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	UE_DEPRECATED(5.4, "FDataflowNode::IsExperimental is deprecated.")
 	virtual bool IsExperimental() { return false; }
 
-	/** Override if the node could generate primitives .*/
-	virtual bool HasPrimitives() const
+	/** Override if node will generate primitives from the RenderCollection.*/
+	virtual bool HasRenderCollectionPrimitives() const
 	{
 		return false;
 	}
@@ -150,6 +140,8 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	virtual void DebugDraw(UE::Dataflow::FContext& Context,
 		IDataflowDebugDrawInterface& DataflowRenderingInterface,
 		const FDebugDrawParameters& DebugDrawParameters) const {}
+
+	virtual void OnDoubleClicked() const {};
 #endif
 
 	//
@@ -158,42 +150,17 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 	DATAFLOWCORE_API TArray<UE::Dataflow::FPin> GetPins() const;
 
-	UE_DEPRECATED(5.5, "Use AddPins method instead")
-	virtual UE::Dataflow::FPin AddPin() { return UE::Dataflow::FPin::InvalidPin; }
 	/** Override this function to add the AddOptionPin functionality to the node's context menu. */
 	virtual TArray<UE::Dataflow::FPin> AddPins()
 	{
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-		const UE::Dataflow::FPin DeprecatedAddPin = AddPin();
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
-		if(DeprecatedAddPin == UE::Dataflow::FPin::InvalidPin)
-		{
-			return TArray<UE::Dataflow::FPin>();
-		}
-		return { DeprecatedAddPin };
+		return TArray<UE::Dataflow::FPin>();
 	}
 	/** Override this function to add the AddOptionPin functionality to the node's context menu. */
 	virtual bool CanAddPin() const { return false; }
-	UE_DEPRECATED(5.5, "Use GetPinsToRemove method instead")
-	virtual UE::Dataflow::FPin GetPinToRemove() const { return UE::Dataflow::FPin::InvalidPin; }
-	UE_DEPRECATED(5.4, "Use GetPinsToRemove and OnPinRemoved instead.")
-	virtual UE::Dataflow::FPin RemovePin()
-	{
-		PRAGMA_DISABLE_DEPRECATION_WARNINGS
-		return GetPinToRemove();
-		PRAGMA_ENABLE_DEPRECATION_WARNINGS
-	}
 	/** Override this function to add the RemoveOptionPin functionality to the node's context menu. OnPinRemoved will be called in this order.*/
 	virtual TArray<UE::Dataflow::FPin> GetPinsToRemove() const
 	{
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-		const UE::Dataflow::FPin DeprecatedRemovePin = GetPinToRemove();
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
-		if (DeprecatedRemovePin == UE::Dataflow::FPin::InvalidPin)
-		{
-			return TArray<UE::Dataflow::FPin>();
-		}
-		return { DeprecatedRemovePin };
+		return TArray<UE::Dataflow::FPin>();
 	}
 	/** 
 	 * Override this to update any bookkeeping when a pin is being removed.
@@ -257,6 +224,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	static DATAFLOWCORE_API const FName DataflowOutput;
 	static DATAFLOWCORE_API const FName DataflowPassthrough;
 	static DATAFLOWCORE_API const FName DataflowIntrinsic;
+	static DATAFLOWCORE_API const FName DataflowSkipConnection;
 
 	static DATAFLOWCORE_API const FLinearColor DefaultNodeTitleColor;
 	static DATAFLOWCORE_API const FLinearColor DefaultNodeBodyTintColor;
@@ -392,11 +360,6 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	{
 		UnregisterInputConnection(GetKeyFromReference(Reference));
 	}
-	UE_DEPRECATED(5.5, "PropertyName is no longer needed to unregister connections")
-	void UnregisterInputConnection(const void* Reference, const FName& PropertyName)
-	{
-		return UnregisterInputConnection(GetKeyFromReference(Reference));
-	}
 	DATAFLOWCORE_API void UnregisterInputConnection(const UE::Dataflow::FConnectionKey& Key);
 	/** Unregister the connection if one exists matching this pin, then invalidate the graph. */
 	DATAFLOWCORE_API void UnregisterPinConnection(const UE::Dataflow::FPin& Pin);
@@ -431,12 +394,16 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 	bool IsColorOverriden() const
 	{
+PRAGMA_DISABLE_DEPRECATION_WARNINGS  // UE_DEPRECATED(5.7, "Will be made private in 5.9, use IsColorOverriden() instead.")
 		return bOverrideColor;
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	}
 
 	const FLinearColor& GetOverrideColor() const
 	{
+PRAGMA_DISABLE_DEPRECATION_WARNINGS  // UE_DEPRECATED(5.7, "Will be made private in 5.9, use GetOverrideColor() instead.")
 		return OverrideColor;
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	}
 
 	/**
@@ -444,9 +411,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	 */
 	static const FName GetActivePropertyName()
 	{
-		PRAGMA_DISABLE_DEPRECATION_WARNINGS
 		return GET_MEMBER_NAME_CHECKED(FDataflowNode, bActive);
-		PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	}
 
 	/** 
@@ -465,28 +430,41 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	*   @param Reference : Pointer to a member of this node that corresponds with the output to set.
 	*						*Reference will be used as the default if the input is not connected. 
 	*/
-	template<class T, typename = std::enable_if_t<!std::is_base_of_v<FDataflowAnyType, T>>>
+	template<class T UE_REQUIRES(!std::is_base_of_v<FDataflowAnyType, T>)>
 	const T& GetValue(UE::Dataflow::FContext& Context, const UE::Dataflow::TConnectionReference<T>& Reference) const
 	{
 		checkSlow(FindInput(Reference));
 		return FindInput(Reference)->template GetValue<T>(Context, *static_cast<const T*>(Reference.Reference));
 	}
 
-	template<typename TAnyType, typename = std::enable_if_t<std::is_base_of_v<FDataflowAnyType, TAnyType>>>
+	template<typename TAnyType UE_REQUIRES(std::is_base_of_v<FDataflowAnyType, TAnyType> && !std::is_same_v<typename TAnyType::FStorageType, void>)>
 	typename TAnyType::FStorageType GetValue(UE::Dataflow::FContext& Context, const UE::Dataflow::TConnectionReference<TAnyType>& Reference) const
 	{
 		checkSlow(Reference.Reference && FindInput(Reference));
 		return FindInput(Reference)->template GetValueFromAnyType<TAnyType>(Context, static_cast<const TAnyType*>(Reference.Reference)->Value);
 	}
 
-	template<class T, typename = std::enable_if_t<!std::is_base_of_v<FDataflowAnyType, T>>>
+	template<typename TAnyType UE_REQUIRES(std::is_base_of_v<FDataflowAnyType, TAnyType> && std::is_same_v<typename TAnyType::FStorageType, void>)>
+	typename UE::Dataflow::FContextValue GetValue(UE::Dataflow::FContext& Context, const UE::Dataflow::TConnectionReference<TAnyType>& Reference) const
+	{
+		checkSlow(Reference.Reference && FindInput(Reference));
+		return FindInput(Reference)->template GetValueFromAnyType<TAnyType>(Context);
+	}
+
+	template<class T UE_REQUIRES(!std::is_base_of_v<FDataflowAnyType, T>)>
 	const T& GetValue(UE::Dataflow::FContext& Context, const T* Reference) const
 	{
 		return GetValue(Context, UE::Dataflow::TConnectionReference<T>(Reference));
 	}
-
-	template<typename TAnyType, typename = std::enable_if_t<std::is_base_of_v<FDataflowAnyType, TAnyType>>>
+	
+	template<typename TAnyType UE_REQUIRES(std::is_base_of_v<FDataflowAnyType, TAnyType> && !std::is_same_v<typename TAnyType::FStorageType, void>)>
 	typename TAnyType::FStorageType GetValue(UE::Dataflow::FContext& Context, const TAnyType* Reference) const
+	{
+		return GetValue(Context, UE::Dataflow::TConnectionReference<TAnyType>(Reference));
+	}
+
+	template<typename TAnyType UE_REQUIRES(std::is_base_of_v<FDataflowAnyType, TAnyType> && std::is_same_v<typename TAnyType::FStorageType, void>)>
+	typename UE::Dataflow::FContextValue GetValue(UE::Dataflow::FContext& Context, const TAnyType* Reference) const
 	{
 		return GetValue(Context, UE::Dataflow::TConnectionReference<TAnyType>(Reference));
 	}
@@ -549,7 +527,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	*   @param Value : The value to store in the contexts data store. 
 	*   @param Reference : Pointer to a member of this node that corresponds with the output to set. 
 	*/
-	template<class T, class U, typename = std::enable_if_t<!std::is_base_of_v<FDataflowAnyType, U>>>
+	template<class T, class U UE_REQUIRES(!std::is_base_of_v<FDataflowAnyType, U>)>
 	void SetValue(UE::Dataflow::FContext& Context, T&& Value, const U* Reference) const
 	{
 		using FInValueType = typename TDecay<decltype(Value)>::Type;
@@ -561,11 +539,11 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		}
 		else
 		{
-			checkfSlow(false, TEXT("This output could not be found within this node, check this has been properly registered in the node constructor"));
+			ensureMsgf(false, TEXT("This output could not be found within this node, check this has been properly registered in the node constructor"));
 		}
 	}
 
-	template<typename TAnyType, typename = std::enable_if_t<std::is_base_of_v<FDataflowAnyType, TAnyType>>>
+	template<typename TAnyType UE_REQUIRES(std::is_base_of_v<FDataflowAnyType, TAnyType> && !std::is_same_v<typename TAnyType::FStorageType, void>)>
 	void SetValue(UE::Dataflow::FContext& Context, const typename TAnyType::FStorageType& Value, const TAnyType* Reference) const
 	{
 		if (const FDataflowOutput* Output = FindOutput(Reference))
@@ -574,7 +552,20 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		}
 		else
 		{
-			checkfSlow(false, TEXT("This output could not be found within this node, check this has been properly registered in the node constructor"));
+			ensureMsgf(false, TEXT("This output could not be found within this node, check this has been properly registered in the node constructor"));
+		}
+	}
+
+	template<typename TAnyType UE_REQUIRES(std::is_base_of_v<FDataflowAnyType, TAnyType> && std::is_same_v<typename TAnyType::FStorageType, void>)>
+	void SetValue(UE::Dataflow::FContext& Context, UE::Dataflow::FContextValue&& Value, const TAnyType* Reference) const
+	{
+		if (const FDataflowOutput* Output = FindOutput(Reference))
+		{
+			Output->SetValue(Forward<UE::Dataflow::FContextValue>(Value), Context);
+		}
+		else
+		{
+			ensureMsgf(false, TEXT("This output could not be found within this node, check this has been properly registered in the node constructor"));
 		}
 	}
 
@@ -631,6 +622,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	* When called, the input will be pulled as a result.
 	* If the input is not an array, the value set on the output will be 0
 	*/
+	UE_DEPRECATED(5.7, "Use UE::Dataflow::FContextValue from calling GetValue on the node to access the same functionality")
 	DATAFLOWCORE_API void SetArraySizeFromInput(UE::Dataflow::FContext& Context, const UE::Dataflow::FConnectionReference& InputReference, const int32* OutputReference)  const;
 
 	/**
@@ -638,6 +630,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	* When called, the input will be pulled as a result.
 	* If the input is not an array or if the index is out of bounds, a null value will be set on the output (which will result in a default value when read from) 
 	*/
+	UE_DEPRECATED(5.7, "Use UE::Dataflow::FContextValue from calling GetValue on the node to access the same functionality")
 	DATAFLOWCORE_API void SetArrayElementFromInput(UE::Dataflow::FContext& Context, const UE::Dataflow::FConnectionReference& InputReference, int32 Index, const void* OutputReference) const;
 
 	/*
@@ -724,10 +717,15 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	// if the node creates a connection, returns its pointer
 	virtual const FDataflowConnection* OnDropConnectionOnNode(const FDataflowConnection& DroppedConnection) { return nullptr; }
 
-	virtual bool ShouldInvalidateOnPropertyChanged(const FPropertyChangedEvent& InPropertyChangedEvent) const { return true; };
+	// Override when a property change musn't invalidate the node. Must return the base implementation when the property name isn't recognised.
+	DATAFLOWCORE_API virtual bool ShouldInvalidateOnPropertyChanged(const FPropertyChangedEvent& InPropertyChangedEvent) const;
 
 	// returns true to disable node properties in its detail view when the corresponding input is connected ( default is true )
 	virtual bool MakeConnectedPropertiesReadOnly() const { return true; }
+
+	// this method is called when the construction viewport render a specific output in the viewport 
+	// this allow the node to be able to set extra properties on the component or set it up differently 
+	virtual void OnRenderOutput(UE::Dataflow::FContext& Context, const FName OutputName, const FName RenderGroup, const TArray<UPrimitiveComponent*>& RenderComponents) const {};
 
 	bool HasValidConnections() const { return bHasValidConnections; }
 
@@ -857,6 +855,10 @@ private:
 
 	virtual TArray<UE::Dataflow::FRenderingParameter> GetRenderParametersImpl() const { return TArray<UE::Dataflow::FRenderingParameter>(); }
 
+	FGuid Guid;
+	FName Name;
+	UE::Dataflow::FTimestamp LastModifiedTimestamp;
+
 	bool bHasValidConnections = true;
 	TMap<UE::Dataflow::FConnectionKey, FDataflowInput*> ExpandedInputs;
 	TMap<uint32, const FArrayProperty*> InputArrayProperties; // Used to calculate ContainerElementOffsets
@@ -871,6 +873,10 @@ private:
 	FDataflowFreezeActions FreezeActions;
 #endif
 #endif
+
+	UPROPERTY(EditAnywhere, Category = "Dataflow")
+	bool bActive = true;
+
 
 	UPROPERTY()
 	FInstancedPropertyBag FrozenProperties;  // Property bag for frozen outputs
@@ -945,8 +951,8 @@ private:
 #define DATAFLOW_NODE_DEFINE_INTERNAL(TYPE, DISPLAY_NAME, CATEGORY, TAGS)			\
 public:																				\
 	static FName StaticType() {return #TYPE;}										\
-	static FName StaticDisplay() {return DISPLAY_NAME;}								\
-	static FName StaticCategory() {return CATEGORY;}								\
+	static const char* StaticDisplay() {return DISPLAY_NAME;}						\
+	static const char* StaticCategory() {return CATEGORY;}							\
 	static FString StaticTags() {return TAGS;}										\
 	static FString StaticToolTip() {return FString("Create a dataflow node.");}		\
 	virtual FName GetType() const { return #TYPE; }									\

@@ -22,6 +22,7 @@
 class STableViewBase;
 class ITableRow;
 class UInterchangeGenericAnimationPipeline;
+class UInterchangeGenericGroomPipeline;
 class UInterchangeGenericMaterialPipeline;
 class UInterchangeGenericMeshPipeline;
 class UInterchangeGenericTexturePipeline;
@@ -102,6 +103,14 @@ public:
 	//////	MATERIALS_CATEGORY Properties //////
 	UPROPERTY(VisibleAnywhere, BlueprintReadWrite, Instanced, Category = "Materials")
 	TObjectPtr<UInterchangeGenericMaterialPipeline> MaterialPipeline;
+
+	//////	GROOMS_CATEGORY Properties //////
+	UPROPERTY(VisibleAnywhere, BlueprintReadWrite, Instanced, Category = "Grooms")
+	TObjectPtr<UInterchangeGenericGroomPipeline> GroomPipeline;
+
+	/** Internal property to cache the name of the sub-folder prefix for use during reimport */
+	UPROPERTY(meta = (PipelineInternalEditionData = "True"))
+	FString SceneNameFolderPrefix;
 
 	UE_API virtual void PreDialogCleanup(const FName PipelineStackName) override;
 
@@ -276,7 +285,7 @@ protected:
 	TSharedPtr<SListView<TSharedPtr<FListItem>>> MaterialList;
 };
 
-enum EInterchangeSkeletonCompareSection
+enum class EInterchangeSkeletonCompareSection : uint8
 {
 	Skeleton = 0,
 	References,
@@ -332,7 +341,7 @@ private:
 
 	//////////////////////////////////////////////////////////////////////////
 	//Collapse generic
-	bool bShowSectionFlag[EInterchangeSkeletonCompareSection::Count];
+	bool bShowSectionFlag[(uint8)EInterchangeSkeletonCompareSection::Count];
 	FReply OnExpandToConflict();
 	FReply SetSectionVisible(EInterchangeSkeletonCompareSection SectionIndex);
 	EVisibility IsSectionVisible(EInterchangeSkeletonCompareSection SectionIndex);

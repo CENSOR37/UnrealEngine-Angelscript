@@ -9,6 +9,7 @@
 #include "NiagaraCommon.h"
 #include "NiagaraEditorCommon.h"
 #include "NiagaraEditorModule.h"
+#include "NiagaraPreviewMovieViewModel.h"
 #include "NiagaraOverviewNode.h"
 #include "NiagaraSystemScalabilityViewModel.h"
 #include "NiagaraUserParameterPanelViewModel.h"
@@ -494,9 +495,13 @@ public:
 	/** Rename a parameter within the RenameScope and update associated tracking metadata such as Parameter Definition synchronization. */
 	bool RenameParameter(const FNiagaraVariable TargetParameter, const FName NewName, ENiagaraGetGraphParameterReferencesMode RenameScopeMode);
 
+	bool DeleteParameter(const FNiagaraVariableBase Parameter);
+
 	const TSharedPtr<FNiagaraSystemGraphSelectionViewModel>& GetSystemGraphSelectionViewModel() const { return SystemGraphSelectionViewModel; };
 
 	TSharedPtr<FNiagaraUserParameterPanelViewModel> GetUserParameterPanelViewModel() const { return UserParameterPanelViewModel; }
+
+	TSharedPtr<FNiagaraPreviewMovieViewModel> GetPreviewMovieViewModel() const { return PreviewMovieViewModel; }
 	
 	/** Utility method to gather all graphs. */
 	TArray<UNiagaraGraph*> GetAllGraphs();
@@ -665,6 +670,9 @@ private:
 	/** The view model for the System script. */
 	TSharedPtr<FNiagaraSystemScriptViewModel> SystemScriptViewModel;
 
+	/** The view model that owns and manages the singular movie player available to an asset. */
+	TSharedPtr<FNiagaraPreviewMovieViewModel> PreviewMovieViewModel;
+	
 	/** Handles linking change events from the sequencer movie scene. */
 	UE::MovieScene::TNonIntrusiveEventHandler<UE::MovieScene::ISignedObjectEventHandler> MovieSceneEventHandler;
 

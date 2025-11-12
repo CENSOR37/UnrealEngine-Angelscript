@@ -5,6 +5,8 @@
 #include "MovieSceneTransformTypes.h"
 #include <type_traits>
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(MovieSceneTimeWarpVariantPayloads)
+
 static_assert(std::is_trivially_copyable_v<FMovieSceneTimeWarpFixedFrame>, "FMovieSceneTimeWarpFixedFrame must be trivially copyable");
 static_assert(std::is_trivially_copyable_v<FMovieSceneTimeWarpFrameRate>, "FMovieSceneTimeWarpFrameRate must be trivially copyable");
 static_assert(std::is_trivially_copyable_v<FMovieSceneTimeWarpLoop>, "FMovieSceneTimeWarpLoop must be trivially copyable");
@@ -397,8 +399,8 @@ FMovieSceneTimeWarpFrameRate::FMovieSceneTimeWarpFrameRate(FFrameRate InRate)
 	int32 Denominator = InRate.Denominator;
 
 	// Do not allow 8 most significant bits, offset by the sign bit (our sign bit becomes bit index 23)
-	check( (Numerator   & InvalidBits) == 0 );
-	check( (Denominator & InvalidBits) == 0 );
+	ensureMsgf((Numerator & InvalidBits) == 0, TEXT("Found invalid numerator: %d, in frame rate: %s"), Numerator, *InRate.ToPrettyText().ToString());
+	ensureMsgf((Denominator & InvalidBits) == 0, TEXT("Found invalid denominator: %d, in frame rate: %s"), Denominator, *InRate.ToPrettyText().ToString());
 
 	// Move the sign bit
 	Numerator   |= ( (Numerator   & SignBit32) >> 8 );

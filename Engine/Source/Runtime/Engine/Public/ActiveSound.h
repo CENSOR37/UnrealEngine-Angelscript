@@ -2,7 +2,6 @@
 
 #pragma once
 
-#include "CoreMinimal.h"
 #include "WorldCollision.h"
 #include "Sound/SoundAttenuation.h"
 #include "HAL/ThreadSafeBool.h"
@@ -13,7 +12,6 @@
 #include "DSP/VolumeFader.h"
 #include "IAudioExtensionPlugin.h"
 #include "Sound/AudioVolume.h"
-#include "Sound/SoundConcurrency.h"
 #include "Sound/SoundSourceBus.h"
 #include "Sound/QuartzQuantizationUtilities.h"
 
@@ -25,6 +23,7 @@ struct FSoundSubmixSendInfo;
 struct FSoundSourceBusSendInfo;
 struct FWaveInstance;
 class USoundWave;
+class USoundConcurrency;
 struct FListener;
 struct FAttenuationListenerData;
 
@@ -305,6 +304,8 @@ private:
 	FName AudioComponentName;
 	FName OwnerName;
 
+	FObjectKey OwnerKey;
+
 	uint32 PlayOrder;
 
 public:
@@ -508,6 +509,11 @@ public:
 	/** Whether or not this active sound is a preview sound */
 	uint8 bIsPreviewSound:1;
 
+#if WITH_EDITORONLY_DATA
+	/** Whether or not this sound uses submix sends if it is a preview sound */
+	uint8 bIsDryPreviewPlayback : 1;
+#endif //WITH_EDITORONLY_DATA
+
 	/** Whether we have queried for the interior settings at least once */
 	uint8 bGotInteriorSettings:1;
 
@@ -575,12 +581,17 @@ public:
 	/** Duration between now and when the sound has been started. */
 	float PlaybackTime;
 
+	/** Unscaled duration between now and when the sound has been started. This value is not scaled by the playback rate of the sound */
+	float PlaybackTimeUnscaled;
+
 	/** If virtualized, duration between last time virtualized and now. */
 	float PlaybackTimeNonVirtualized;
 
 	float MinCurrentPitch;
 	float RequestedStartTime;
 
+	TSortedMap<UPTRINT, float> SeekRestartTimes;
+	
 	float VolumeMultiplier;
 	float PitchMultiplier;
 
@@ -767,6 +778,9 @@ public:
 	/** Returns the unique ID of the active sound's owner if it exists. Returns 0 if the sound doesn't have an owner. */
 	FSoundOwnerObjectID GetOwnerID() const { return OwnerID; }
 
+	/** Returns the unique Key of the active sound's owner if it exists. Returns default FObjectKey() if the sound doesn't have an owner. */
+	FObjectKey GetOwnerKey() const { return OwnerKey; }
+
 	/** Gets the sound concurrency handles applicable to this sound instance*/
 	ENGINE_API void GetConcurrencyHandles(TArray<FConcurrencyHandle>& OutConcurrencyHandles) const;
 
@@ -774,10 +788,6 @@ public:
 
 	/** Delegate callback function when an async occlusion trace completes */
 	static ENGINE_API void OcclusionTraceDone(const FTraceHandle& TraceHandle, FTraceDatum& TraceDatum);
-
-	/** Applies the active sound's attenuation settings to the input parse params using the given listener */
-	UE_DEPRECATED(4.25, "Use ParseAttenuation that passes a ListenerIndex instead")
-	ENGINE_API void ParseAttenuation(FSoundParseParameters& OutParseParams, const FListener& InListener, const FSoundAttenuationSettings& InAttenuationSettings);
 
 	/** Applies the active sound's attenuation settings to the input parse params using the given listener */
 	ENGINE_API void ParseAttenuation(FSoundParseParameters& OutParseParams, int32 ListenerIndex, const FSoundAttenuationSettings& InAttenuationSettings);
@@ -795,10 +805,6 @@ public:
 
 	/** Sets the amount of audio from this active sound to send to the source bus. */
 	ENGINE_API void SetSourceBusSend(EBusSendType BusSendType, const FSoundSourceBusSendInfo& SourceBusSendInfo);
-
-	/** Updates the active sound's attenuation settings to the input parse params using the given listener */
-	UE_DEPRECATED(4.25, "Use UpdateAttenuation that passes a ListenerIndex instead")
-	ENGINE_API void UpdateAttenuation(float DeltaTime, FSoundParseParameters& ParseParams, const FListener& Listener, const FSoundAttenuationSettings* SettingsAttenuationNode = nullptr);
 
 	/** Updates the active sound's attenuation settings to the input parse params using the given listener */
 	ENGINE_API void UpdateAttenuation(float DeltaTime, FSoundParseParameters& ParseParams, int32 ListenerIndex, const FSoundAttenuationSettings* SettingsAttenuationNode = nullptr);
@@ -822,7 +828,9 @@ private:
 	static ENGINE_API FTraceDelegate ActiveSoundTraceDelegate;
 
 	/** Cached index to the closest listener. So we don't have to do the work to find it twice. */
-	int32 ClosestListenerIndex = INDEX_NONE;
+	mutable int32 ClosestListenerIndex = INDEX_NONE;
+
+	void CacheClosestListener() const;
 
 	/** This is a friend so the audio device can call Stop() on the active sound. */
 	friend class FAudioDevice;

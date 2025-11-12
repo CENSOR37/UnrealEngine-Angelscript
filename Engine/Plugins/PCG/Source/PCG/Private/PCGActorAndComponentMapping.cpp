@@ -234,7 +234,7 @@ UWorld* FPCGActorAndComponentMapping::GetWorld() const
 	return PCGSubsystem->GetWorld();
 }
 
-TArray<FPCGTaskId> FPCGActorAndComponentMapping::DispatchToRegisteredLocalComponents(UPCGComponent* OriginalComponent, const TFunctionRef<FPCGTaskId(UPCGComponent*)>& InFunc) const
+TArray<FPCGTaskId> FPCGActorAndComponentMapping::DispatchToRegisteredLocalComponents(UPCGComponent* OriginalComponent, const TFunctionRef<FPCGTaskId(UPCGComponent*, const TArray<FPCGTaskId>&)>& InFunc) const
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(FPCGActorAndComponentMapping::DispatchToRegisteredLocalComponents);
 	if (!ensure(OriginalComponent))
@@ -256,10 +256,11 @@ TArray<FPCGTaskId> FPCGActorAndComponentMapping::DispatchToRegisteredLocalCompon
 	return DispatchToLocalComponents(OriginalComponent, *PartitionActorsPtr, InFunc);
 }
 
-TArray<FPCGTaskId> FPCGActorAndComponentMapping::DispatchToLocalComponents(UPCGComponent* OriginalComponent, const TSet<TObjectPtr<APCGPartitionActor>>& PartitionActors, const TFunctionRef<FPCGTaskId(UPCGComponent*)>& InFunc) const
+TArray<FPCGTaskId> FPCGActorAndComponentMapping::DispatchToLocalComponents(UPCGComponent* OriginalComponent, const TSet<TObjectPtr<APCGPartitionActor>>& PartitionActors, const TFunctionRef<FPCGTaskId(UPCGComponent*, const TArray<FPCGTaskId>&)>& InFunc) const
 {
 	TArray<FPCGTaskId> TaskIds;
-	for (APCGPartitionActor* PartitionActor : PartitionActors)
+
+	auto DispatchLambda = [this, OriginalComponent, &InFunc, &TaskIds](const TObjectPtr<APCGPartitionActor>& PartitionActor)
 	{
 		if (PartitionActor)
 		{
@@ -268,7 +269,17 @@ TArray<FPCGTaskId> FPCGActorAndComponentMapping::DispatchToLocalComponents(UPCGC
 				// Add check to avoid infinite loop
 				if (ensure(!LocalComponent->IsPartitioned()))
 				{
-					FPCGTaskId LocalTask = InFunc(LocalComponent);
+					FPCGTaskId LocalTask = InvalidPCGTaskId;
+#if WITH_EDITOR
+					if (bChainedDispatchToLocalComponents && TaskIds.Num() > 0)
+					{
+						LocalTask = InFunc(LocalComponent, { TaskIds.Last() });
+					}
+					else
+#endif // WITH_EDITOR
+					{
+						LocalTask = InFunc(LocalComponent, { });
+					}
 
 					if (LocalTask != InvalidPCGTaskId)
 					{
@@ -277,6 +288,23 @@ TArray<FPCGTaskId> FPCGActorAndComponentMapping::DispatchToLocalComponents(UPCGC
 				}
 			}
 		}
+	};
+
+#if WITH_EDITOR
+	if (bChainedDispatchToLocalComponents)
+	{
+		TArray<TObjectPtr<APCGPartitionActor>> SortedPartitionActors = PartitionActors.Array();
+		SortedPartitionActors.Remove(nullptr);
+		SortedPartitionActors.Sort([](const APCGPartitionActor& ActorA, const APCGPartitionActor& ActorB)
+		{
+			return ActorA.GetPathName() < ActorB.GetPathName();
+		});
+		Algo::ForEach(SortedPartitionActors, DispatchLambda);
+	}
+	else
+#endif // WITH_EDITOR
+	{
+		Algo::ForEach(PartitionActors, DispatchLambda);
 	}
 
 	return TaskIds;
@@ -537,9 +565,15 @@ void FPCGActorAndComponentMapping::UnregisterPartitionedPCGComponent(UPCGCompone
 		}
 	}
 
-	for (APCGPartitionActor* Actor : PartitionActorsToCleanUp)
+#if WITH_EDITOR
+	// Avoid removing graph instances when we are being unloaded (non-destructive)
+	if(!InComponent->bUnregisteredThroughLoading)
+#endif
 	{
-		Actor->RemoveGraphInstance(InComponent);
+		for (APCGPartitionActor* Actor : PartitionActorsToCleanUp)
+		{
+			Actor->RemoveGraphInstance(InComponent);
+		}
 	}
 }
 
@@ -1206,10 +1240,10 @@ bool FPCGActorAndComponentMapping::IsActorTracked(const AActor* InActor) const
 
 	TSet<FName> EmptySet;
 
-	FSoftObjectPath ActorPath(InActor);
-	auto Matching = [InActor, &ActorPath, &EmptySet](const TPair<FPCGSelectionKey, TSet<UPCGComponent*>>& It) -> bool
+	const FPCGSelectionKey ActorKey = FPCGSelectionKey::CreateFromObjectPtr(InActor);
+	auto Matching = [&ActorKey, &EmptySet](const TPair<FPCGSelectionKey, TSet<UPCGComponent*>>& It) -> bool
 	{
-		return It.Key.IsMatching(InActor, ActorPath, EmptySet, It.Value, nullptr);
+		return It.Key.IsMatching(ActorKey, EmptySet, It.Value, nullptr);
 	};
 
 	return Algo::AnyOf(CulledTrackedKeysToComponentsMap, Matching) || Algo::AnyOf(AlwaysTrackedKeysToComponentsMap, Matching);
@@ -1415,18 +1449,28 @@ void FPCGActorAndComponentMapping::OnPackageReloaded(const EPackageReloadPhase I
 	}
 	else if (InPackageReloadPhase == EPackageReloadPhase::PostPackageFixup)
 	{
+		TSet<UPCGGraphInstance*> GraphInstancesToRefresh;
+
 		for (const auto& RepointedObjectPair : InPackageReloadedEvent->GetRepointedObjects())
 		{
 			if (RepointedObjectPair.Value && RepointedObjectPair.Value->IsAsset() && RepointedObjectPair.Value->IsA<UPCGGraphInterface>())
 			{
-				ForEachObjectOfClass(UPCGGraphInstance::StaticClass(), [NewGraphInterface = RepointedObjectPair.Value](UObject* InObj)
+				ForEachObjectOfClass(UPCGGraphInstance::StaticClass(), [&GraphInstancesToRefresh, NewGraphInterface = RepointedObjectPair.Value](UObject* InObj)
 				{
 					if (UPCGGraphInstance* GraphInstance = Cast<UPCGGraphInstance>(InObj); GraphInstance && GraphInstance->Graph == NewGraphInterface)
 					{
-						GraphInstance->SetupCallbacks();
-						GraphInstance->OnGraphParametersChanged(EPCGGraphParameterEvent::GraphChanged, NAME_None);
+						GraphInstancesToRefresh.Add(GraphInstance);
 					}
 				});
+			}
+		}
+
+		for (UPCGGraphInstance* GraphInstance : GraphInstancesToRefresh)
+		{
+			if (GraphInstance)
+			{
+				GraphInstance->SetupCallbacks();
+				GraphInstance->OnGraphParametersChanged(EPCGGraphParameterEvent::GraphChanged, NAME_None);
 			}
 		}
 	}
@@ -1794,24 +1838,59 @@ void FPCGActorAndComponentMapping::OnObjectChanged(UObject* InObject, const ECha
 
 	ensure(!Actor || Actor->GetWorld() == GetWorld());
 
-	/** First gather all the components that are tracking this actor */
-	TSet<UPCGComponent*> CulledTrackedComponents;
-	TSet<UPCGComponent*> AlwaysTrackedComponents;
-	TArray<FPCGSelectionKey> MatchedKeys;
-
 	TSet<FName> RemovedTags;
 	if (Actor && InPreviousData && !InPreviousData->Get<1>().IsEmpty())
 	{
 		RemovedTags = InPreviousData->Get<1>().Difference(TSet<FName>(Actor->Tags));
 	}
 
-	FSoftObjectPath ObjectPath(InObject);
-	FSoftObjectPath InOriginatingChangeObjectPath(InOriginatingChangeObject);
-	auto Gather = [InObject, &ObjectPath, &RemovedTags, &MatchedKeys, InOriginatingChangeObject, &InOriginatingChangeObjectPath](const TMap<FPCGSelectionKey, TSet<UPCGComponent*>>& InMap, TSet<UPCGComponent*>& OutSet)
+	FPCGSelectionKey SelectionKey = FPCGSelectionKey::CreateFromObjectPtr(InObject);
+	
+	TArray<FBox, TInlineAllocator<2>> Bounds;
+	const FBox ActorBounds = Actor ? PCGHelpers::GetActorBounds(Actor, /*bIgnorePCGCreatedComponents=*/false) : FBox{ EForceInit::ForceInit };
+	Bounds.Add(ActorBounds);
+	// Also provide previous bounds if we do have previous data
+	if (InPreviousData)
+	{
+		const FBox& PreviousBounds = InPreviousData->Get<0>();
+		if (PreviousBounds.IsValid && !PreviousBounds.Equals(ActorBounds))
+		{
+			Bounds.Add(PreviousBounds);
+		}
+	}
+
+	OnSelectionKeyChanged(SelectionKey, InOriginatingChangeObject, RemovedTags, bNoRefreshOwner, Bounds);
+}
+
+void FPCGActorAndComponentMapping::OnSelectionKeyChanged(const FPCGSelectionKey& InSelectionKey, const UObject* InOriginatingChangeObject, TArrayView<const FBox> InBounds)
+{
+	const UObject* ChangedObject = InSelectionKey.GetObjectFromPath();
+	ensure(ChangedObject);
+
+	const AActor* Actor = Cast<AActor>(ChangedObject);
+
+	OnSelectionKeyChanged(InSelectionKey, InOriginatingChangeObject, {}, /*bInNoRefreshOwner=*/false, InBounds);
+}
+
+void FPCGActorAndComponentMapping::OnSelectionKeyChanged(const FPCGSelectionKey& InSelectionKey, const UObject* InOriginatingChangeObject, const TSet<FName>& InRemovedTags, bool bInNoRefreshOwner, TArrayView<const FBox> InBounds)
+{
+	TRACE_CPUPROFILER_EVENT_SCOPE(FPCGActorAndComponentMapping::OnSelectionKeyChanged);
+		
+	/** First gather all the components that are tracking this actor */
+	TSet<UPCGComponent*> CulledTrackedComponents;
+	TSet<UPCGComponent*> AlwaysTrackedComponents;
+	TArray<FPCGSelectionKey> MatchedKeys;
+	
+	FPCGSelectionKey InOriginatingSelectionKey = FPCGSelectionKey::CreateFromObjectPtr(InOriginatingChangeObject);
+	
+	const UObject* ChangedObject = InSelectionKey.GetObjectFromPath();
+	ensure(ChangedObject);
+
+	auto Gather = [InSelectionKey, InOriginatingSelectionKey, &InRemovedTags, &MatchedKeys](const TMap<FPCGSelectionKey, TSet<UPCGComponent*>>& InMap, TSet<UPCGComponent*>& OutSet)
 	{
 		for (const auto& It : InMap)
 		{
-			if (It.Key.IsMatching(InObject, ObjectPath, RemovedTags, It.Value, &OutSet) || It.Key.IsMatching(InOriginatingChangeObject, InOriginatingChangeObjectPath, RemovedTags, It.Value, &OutSet))
+			if (It.Key.IsMatching(InSelectionKey, InRemovedTags, It.Value, &OutSet) || It.Key.IsMatching(InOriginatingSelectionKey, InRemovedTags, It.Value, &OutSet))
 			{
 				MatchedKeys.Add(It.Key);
 			}
@@ -1827,21 +1906,40 @@ void FPCGActorAndComponentMapping::OnObjectChanged(UObject* InObject, const ECha
 		return;
 	}
 
-	TArray<const UObject*, TInlineAllocator<2>> ChangedObjects = {InObject};
+	TArray<const UObject*, TInlineAllocator<2>> ChangedObjects = { ChangedObject };
 	ChangedObjects.AddUnique(InOriginatingChangeObject);
+
+	TOptional<FPCGDynamicTrackingPriority> ChangedObjectDynamicTrackingPriority;
+	// @todo_pcg: Find a better way to get this info as this doesn't work for managed objects that were spawned under a different outer
+	if (AActor* OuterActor = InOriginatingChangeObject ? InOriginatingChangeObject->GetTypedOuter<AActor>() : nullptr)
+	{
+		TArray<UPCGComponent*> OriginatingComponents;
+		OuterActor->GetComponents<UPCGComponent>(OriginatingComponents);
+		for (UPCGComponent* OriginatingComponent : OriginatingComponents)
+		{
+			if (!OriginatingComponent->IsCleaningUp() && OriginatingComponent->IsAnyObjectManagedByResource(ChangedObjects))
+			{
+				ChangedObjectDynamicTrackingPriority = OriginatingComponent->GetExecutionState().GetDynamicTrackingPriority();
+				break;
+			}
+		}
+	}
 
 	// We discard the component if:
 	//   * It is null.
 	//   * It is one of the objects that changed.
 	//   * We should not refresh the owner and its owner is one of the objects that changed.
-	//   * It is generating and one of the objects that changed is managed by it (safe-guard, would probably induce an infinite loop).
+	//   * The objects that changed are managed by it (safe-guard, would probably induce an infinite loop).
+	//   * The objects that changed are managed by a lower tracking priority component. (lower tracking priority value means higher priority)
 	//   * One of the objects that changed is ignored by its original component.
-	auto ShouldDiscardComponent = [&ChangedObjects, bNoRefreshOwner](const UPCGComponent* InComponent)
+	auto ShouldDiscardComponent = [&ChangedObjects, &ChangedObjectDynamicTrackingPriority, bInNoRefreshOwner](const UPCGComponent* InComponent)
 	{
 		if (!InComponent
 			|| ChangedObjects.Contains(InComponent)
-			|| (bNoRefreshOwner && ChangedObjects.Contains(InComponent->GetOwner()))
-			|| (InComponent->IsGenerating() && InComponent->IsAnyObjectManagedByResource(ChangedObjects)))
+			|| (bInNoRefreshOwner && ChangedObjects.Contains(InComponent->GetOwner()))
+			|| InComponent->IsCleaningUp()
+			|| InComponent->IsAnyObjectManagedByResource(ChangedObjects)
+			|| (ChangedObjectDynamicTrackingPriority.IsSet() && InComponent->GetExecutionState().GetDynamicTrackingPriority() < ChangedObjectDynamicTrackingPriority.GetValue()))
 		{
 			return true;
 		}
@@ -1861,13 +1959,10 @@ void FPCGActorAndComponentMapping::OnObjectChanged(UObject* InObject, const ECha
 	TSet<UPCGComponent*> DirtyComponents;
 
 	EPCGComponentDirtyFlag DirtyFlag = EPCGComponentDirtyFlag::Actor;
-	if (InObject->IsA<ALandscapeProxy>())
+	if (ChangedObject->IsA<ALandscapeProxy>())
 	{
 		DirtyFlag = DirtyFlag | EPCGComponentDirtyFlag::Landscape;
 	}
-
-	// We need the actor bounds to know if we are intersecting, for the culled settings to be dirtied.
-	const FBox ActorBounds = Actor ? PCGHelpers::GetActorBounds(Actor, /*bIgnorePCGCreatedComponents=*/false) : FBox{EForceInit::ForceInit};
 
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(FPCGActorAndComponentMapping::OnObjectChanged::AlwaysTrackedUpdate);
@@ -1881,8 +1976,8 @@ void FPCGActorAndComponentMapping::OnObjectChanged(UObject* InObject, const ECha
 
 			// Don't mark "Owner changed" if the change originate from a PCG Component. It will be delegated to the ClearCacheForActor.
 			// It is necessary to avoid infine loops when there are multiple PCG components on one actor, and one component was generated.
-			const bool bOwnerChanged = (PCGComponent->GetOwner() == InObject) && (!InOriginatingChangeObject || !InOriginatingChangeObject->IsA<UPCGComponent>());
-			bool bShouldDirty = bOwnerChanged || (PCGComponent->ShouldTrackLandscape() && InObject->IsA<ALandscapeProxy>());
+			const bool bOwnerChanged = (PCGComponent->GetOwner() == ChangedObject) && (!InOriginatingChangeObject || !InOriginatingChangeObject->IsA<UPCGComponent>());
+			bool bShouldDirty = bOwnerChanged || (PCGComponent->ShouldTrackLandscape() && ChangedObject->IsA<ALandscapeProxy>());
 
 			// Since when we clear the cache for a settings, we clear it all, it's only necessary to do it once on the original component. And we will dirty all the local components (with dirty dispatch)
 			if (!DirtyComponents.Contains(PCGComponent))
@@ -1902,13 +1997,10 @@ void FPCGActorAndComponentMapping::OnObjectChanged(UObject* InObject, const ECha
 
 	if (!CulledTrackedComponents.IsEmpty())
 	{
-		// Keep a pointer to the current bounds we are looking at for the partition case. Set it to Actorbounds first, then will be set to old bounds if necessary.
-		const FBox* CurrentActorBoundsPtr = &ActorBounds;
-
 		// Then do an octree find to get all components that intersect with this actor.
 		// If the actor has moved, we also need to find components that intersected with it before
 		// We first do it for non-partitioned, then we do it for partitioned
-		auto UpdateNonPartitioned = [this, &DirtyComponents, InObject, CulledTrackedComponents, &RemovedTags, DirtyFlag, InOriginatingChangeObject, bNoRefreshOwner, &MatchedKeys, &ShouldDiscardComponent](const FPCGComponentRef& ComponentRef) -> void
+		auto UpdateNonPartitioned = [this, &DirtyComponents, ChangedObject, CulledTrackedComponents, &InRemovedTags, DirtyFlag, InOriginatingChangeObject, bInNoRefreshOwner, &MatchedKeys, &ShouldDiscardComponent](const FPCGComponentRef& ComponentRef, const FBox& InBounds) -> void
 		{
 			TRACE_CPUPROFILER_EVENT_SCOPE(FPCGActorAndComponentMapping::OnObjectChanged::UpdateNonPartitioned);
 
@@ -1920,7 +2012,7 @@ void FPCGActorAndComponentMapping::OnObjectChanged(UObject* InObject, const ECha
 				return;
 			}
 
-			bool bShouldDirty = ComponentRef.Component->ShouldTrackLandscape() && InObject->IsA<ALandscapeProxy>();
+			bool bShouldDirty = ComponentRef.Component->ShouldTrackLandscape() && ChangedObject->IsA<ALandscapeProxy>();
 			bShouldDirty |= ClearCacheForKeys(MatchedKeys, ComponentRef.Component, /*bIntersect=*/true, InOriginatingChangeObject);
 			if (bShouldDirty)
 			{
@@ -1929,11 +2021,9 @@ void FPCGActorAndComponentMapping::OnObjectChanged(UObject* InObject, const ECha
 			}
 		};
 
-		NonPartitionedOctree.FindElementsWithBoundsTest(ActorBounds, UpdateNonPartitioned);
-
 		// For partitioned, we first need check if the original component intersect with the bounds, then forward the dirty call only to locals that intersect with the bounds.
 		// Note: CurrentActorBoundsPtr is passed by reference because it will be modified between lambda calls (cf comment above).
-		auto UpdatePartitioned = [this, &DirtyComponents, InObject, CulledTrackedComponents, &CurrentActorBoundsPtr, &RemovedTags, DirtyFlag, InOriginatingChangeObject, bNoRefreshOwner, &MatchedKeys, &ShouldDiscardComponent](const FPCGComponentRef& ComponentRef)  -> void
+		auto UpdatePartitioned = [this, &DirtyComponents, ChangedObject, CulledTrackedComponents, &InRemovedTags, DirtyFlag, InOriginatingChangeObject, bInNoRefreshOwner, &MatchedKeys, &ShouldDiscardComponent](const FPCGComponentRef& ComponentRef, const FBox& InBounds)  -> void
 		{
 			TRACE_CPUPROFILER_EVENT_SCOPE(FPCGActorAndComponentMapping::OnObjectChanged::UpdatePartitioned);
 
@@ -1946,23 +2036,22 @@ void FPCGActorAndComponentMapping::OnObjectChanged(UObject* InObject, const ECha
 				return;
 			}
 
-			check(CurrentActorBoundsPtr);
 			const FBox ComponentBounds = ComponentRef.Bounds.GetBox();
-			const bool bIntersect = CurrentActorBoundsPtr->Intersect(ComponentBounds);
+			const bool bIntersect = InBounds.Intersect(ComponentBounds);
 			if (!bIntersect)
 			{
 				return;
 			}
 
-			const FBox Overlap = CurrentActorBoundsPtr->Overlap(ComponentBounds);
-			bool bShouldDirty = ComponentRef.Component->ShouldTrackLandscape() && InObject->IsA<ALandscapeProxy>();
+			const FBox Overlap = InBounds.Overlap(ComponentBounds);
+			bool bShouldDirty = ComponentRef.Component->ShouldTrackLandscape() && ChangedObject->IsA<ALandscapeProxy>();
 			bShouldDirty |= ClearCacheForKeys(MatchedKeys, ComponentRef.Component, /*bIntersect=*/true, InOriginatingChangeObject);
 			bool bWasDirtied = false;
 
 			// Since when we clear the cache for a settings, we clear it all, it's only necessary to do it once on the original component, then only dirty the local that intersects.
 			if (bShouldDirty)
 			{
-				ForAllIntersectingPartitionActors(Overlap, [InObject, Component = ComponentRef.Component, &bWasDirtied, DirtyFlag, InOriginatingChangeObject](APCGPartitionActor* InPartitionActor) -> void
+				ForAllIntersectingPartitionActors(Overlap, [ChangedObject, Component = ComponentRef.Component, &bWasDirtied, DirtyFlag, InOriginatingChangeObject](APCGPartitionActor* InPartitionActor) -> void
 				{
 					if (UPCGComponent* LocalComponent = InPartitionActor->GetLocalComponent(Component))
 					{
@@ -1980,21 +2069,11 @@ void FPCGActorAndComponentMapping::OnObjectChanged(UObject* InObject, const ECha
 			}
 		};
 
-		PartitionedOctree.FindElementsWithBoundsTest(ActorBounds, UpdatePartitioned);
-
-		// If it has moved, redo it with the old bounds.
-		if (InPreviousData)
+		// Gather for all bounds
+		for (const FBox& Bounds : InBounds)
 		{
-			const FBox& PreviousBounds = InPreviousData->Get<0>();
-			if (PreviousBounds.IsValid && !PreviousBounds.Equals(ActorBounds))
-			{
-				TRACE_CPUPROFILER_EVENT_SCOPE(FPCGActorAndComponentMapping::OnObjectChanged::SecondUpdateHasMoved);
-
-				// Set the actor bounds with the old one, to have the right Overlap in the Partition case.
-				CurrentActorBoundsPtr = &PreviousBounds;
-				NonPartitionedOctree.FindElementsWithBoundsTest(PreviousBounds, UpdateNonPartitioned);
-				PartitionedOctree.FindElementsWithBoundsTest(PreviousBounds, UpdatePartitioned);
-			}
+			NonPartitionedOctree.FindElementsWithBoundsTest(Bounds, [&Bounds, &UpdateNonPartitioned](const FPCGComponentRef& ComponentRef) { UpdateNonPartitioned(ComponentRef, Bounds); });
+			PartitionedOctree.FindElementsWithBoundsTest(Bounds, [&Bounds, &UpdatePartitioned](const FPCGComponentRef& ComponentRef) { UpdatePartitioned(ComponentRef, Bounds); });
 		}
 	}
 
@@ -2002,7 +2081,7 @@ void FPCGActorAndComponentMapping::OnObjectChanged(UObject* InObject, const ECha
 
 	// If it is a landscape and we should discard the refresh, early out.
 	bool bIsInEditingMode = false;
-	ALandscapeProxy* Landscape = Cast<ALandscapeProxy>(InObject);
+	const ALandscapeProxy* Landscape = Cast<ALandscapeProxy>(ChangedObject);
 	if (PCGActorAndComponentMapping::ShouldDiscardLandscapeRefresh(Landscape, bIsInEditingMode, bIsCurrentlyExitingLandscapeEditMode))
 	{
 		// If we are in editing, keep track of all the dirtied landscape to refresh them when we exit.
@@ -2043,10 +2122,12 @@ void FPCGActorAndComponentMapping::OnObjectChanged(UObject* InObject, const ECha
 			}
 		}
 
-		const bool bOwnerHasChanged = Component->GetOwner() == InObject;
+		const bool bOwnerHasChanged = Component->GetOwner() == ChangedObject;
 
-		if ((!bNoRefreshOwner || !bOwnerHasChanged) && (!Component->bOnlyTrackItself || bOwnerHasChanged))
+		if ((!bInNoRefreshOwner || !bOwnerHasChanged) && (!Component->bOnlyTrackItself || bOwnerHasChanged))
 		{
+			const AActor* Actor = Cast<AActor>(ChangedObject);
+
 			// When an object changes, we need to make sure that we don't trigger a refresh on PCG components that are "higher" in the
 			// level hierarchy, otherwise we will end up generating in the Level Instance level, which is wrong.
 			// Note that in some instances (e.g. when something happens at the Level Instance level) we need to make sure that the
@@ -2152,7 +2233,7 @@ void FPCGActorAndComponentMapping::OnPCGGraphStartsGenerating(UPCGComponent* InC
 	auto IsKeyTrackingPCGData = [](const FPCGSelectionKey& InKey) { return InKey.OptionalExtraDependency && InKey.OptionalExtraDependency->IsChildOf(UPCGComponent::StaticClass()); };
 
 	AActor* Actor = InComponent->GetOwner();
-	FSoftObjectPath ActorPath(Actor);
+	const FPCGSelectionKey ActorKey = FPCGSelectionKey::CreateFromObjectPtr(Actor);
 
 	for (TPair<FPCGSelectionKey, TSet<UPCGComponent*>>& It : CulledTrackedKeysToComponentsMap)
 	{
@@ -2162,7 +2243,7 @@ void FPCGActorAndComponentMapping::OnPCGGraphStartsGenerating(UPCGComponent* InC
 		}
 
 		TSet<UPCGComponent*> TempTrackedComponents;
-		It.Key.IsMatching(Actor, ActorPath, RemovedTags, It.Value, &TempTrackedComponents);
+		It.Key.IsMatching(ActorKey, RemovedTags, It.Value, &TempTrackedComponents);
 
 		// Removing all components that aren't intersecting with it, since it won't contribute to refresh
 		for (UPCGComponent* TrackedComponent : TempTrackedComponents)
@@ -2181,7 +2262,7 @@ void FPCGActorAndComponentMapping::OnPCGGraphStartsGenerating(UPCGComponent* InC
 			continue;
 		}
 
-		It.Key.IsMatching(Actor, ActorPath, RemovedTags, It.Value, &TrackedComponents);
+		It.Key.IsMatching(ActorKey, RemovedTags, It.Value, &TrackedComponents);
 	}
 
 	for (UPCGComponent* Component : TrackedComponents)

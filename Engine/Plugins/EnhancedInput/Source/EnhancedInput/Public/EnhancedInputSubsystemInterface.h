@@ -20,13 +20,12 @@ class UInputAction;
 class UEnhancedPlayerInput;
 class UInputModifier;
 class UInputTrigger;
-class UPlayerMappableInputConfig;
 class UWorldSubsystem;
 class UEnhancedInputUserSettings;
 class UEnhancedPlayerMappableKeyProfile;
 
 // Subsystem interface
-UINTERFACE(MinimalAPI, meta=(CannotImplementInterfaceInBlueprint))
+UINTERFACE(MinimalAPI, meta=(CannotImplementInterfaceInBlueprint, CannotGenerateMessageNodes=true))
 class UEnhancedInputSubsystemInterface : public UInterface
 {
 	GENERATED_BODY()
@@ -239,6 +238,11 @@ public:
 	 */
 	UFUNCTION(BlueprintCallable, Category="Input")
 	UE_API virtual void StopContinuousInputInjectionForPlayerMapping(UPARAM(Meta=(GetOptions="EnhancedInput.PlayerMappableKeySettings.GetKnownMappingNames")) const FName MappingName);
+	
+	/**
+	 * Determines if there is a continuous input injection for the given action.
+	 */
+	UE_API bool HasContinuousInputInjectionForAction(const UInputAction* Action) const;
 	
 	/**
 	 * Remove all applied mapping contexts.

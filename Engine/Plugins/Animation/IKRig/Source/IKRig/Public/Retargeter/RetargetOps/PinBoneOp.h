@@ -4,6 +4,7 @@
 
 #include "Retargeter/IKRetargeter.h"
 #include "Retargeter/IKRetargetOps.h"
+#include "Retargeter/IKRetargetProcessor.h"
 
 #include "PinBoneOp.generated.h"
 
@@ -24,11 +25,7 @@ USTRUCT(BlueprintType)
 struct FPinBoneData
 {
 	GENERATED_BODY()
-
-	void PostSerialize(const FArchive& Ar);
 	
-	static const FTransform& GetParentTransform(int32 BoneIndex, const FRetargetSkeleton& Skeleton, const TArray<FTransform>& Pose);
-
 	void CachePinData(ERetargetSourceOrTarget InSkeletonToCopyFrom, const FIKRetargetProcessor& Processor);
 
 	// The bone to copy FROM.
@@ -39,10 +36,10 @@ struct FPinBoneData
 	FBoneReference BoneToCopyTo;
 
 	// the scale factor used to calculate all the cached offset (lazy evaluated when scale factor is modified)
-	double SourceScaleFactor;
+	FRetargetPoseScaleWithPivot LastUsedSourceScale;
 	// the local transform of the BoneToCopyTo in the ref pose
 	FTransform LocalRefPoseBoneToCopyTo;
-	// the local transform of the BoneToCopyTo in the ref pose
+	// the local transform of the BoneToCopyFrom in the ref pose
 	FTransform LocalRefPoseBoneToCopyFrom;
 	// the relative transform between the BoneToCopyFrom and BoneToCopyTo in the reference pose
 	FTransform OffsetFromBoneToCopyFromInRefPose;
@@ -52,6 +49,8 @@ struct FPinBoneData
 	FName BoneToPin_DEPRECATED;
 	UPROPERTY(meta=(DeprecatedProperty))
 	FName BoneToPinTo_DEPRECATED;
+
+	void PostSerialize(const FArchive& Ar);
 };
 
 template<>
@@ -139,6 +138,15 @@ struct FIKRetargetPinBoneOpSettings : public FIKRetargetOpSettingsBase
 #if WITH_EDITOR
 	UE_API virtual USkeleton* GetSkeleton(const FName InPropertyName) override;
 #endif
+
+	virtual void PostLoad(const FIKRigObjectVersion::Type InVersion) override;
+	bool Serialize(FArchive& Ar);
+};
+
+template<>
+struct TStructOpsTypeTraits<FIKRetargetPinBoneOpSettings> : public TStructOpsTypeTraitsBase2<FIKRetargetPinBoneOpSettings>
+{
+	enum { WithSerializer = true };
 };
 
 USTRUCT(BlueprintType, meta = (DisplayName = "Pin Bones"))
@@ -164,7 +172,7 @@ struct FIKRetargetPinBoneOp : public FIKRetargetOpBase
 	UE_API virtual const UScriptStruct* GetSettingsType() const override;
 	
 	UE_API virtual const UScriptStruct* GetType() const override;
-
+	
 	UPROPERTY()
 	FIKRetargetPinBoneOpSettings Settings;
 	
@@ -204,7 +212,7 @@ public:
 	UFUNCTION(BlueprintCallable, Category = BonePairs)
 	UE_API void ClearAllBonePairs();
 
-	/* Clear all the bone pairs
+	/* Add a pair of bones to copy animation between.
 	 * @param InBoneToCopyFrom the name of the bone to copy animation from
 	 * @param InBoneToCopyTo the name of the bone to apply animation to
 	 * NOTE: if the bone to copy to is already present in the op, it will be updated with the new bone to copy from. */
@@ -221,7 +229,7 @@ public:
 // BEGIN LEGACY UOBJECT-based OP
 //
 
-// NOTE: This type has been replaced with FIKRetargetCurveRemapOp.
+// NOTE: This type has been replaced with FIKRetargetPinBoneOp.
 UCLASS(MinimalAPI)
 class UPinBoneOp : public URetargetOpBase
 {

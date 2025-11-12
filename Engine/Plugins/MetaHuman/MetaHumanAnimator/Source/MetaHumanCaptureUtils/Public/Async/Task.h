@@ -13,16 +13,23 @@ class FAbortableAsyncTask
 public:
 	using FTaskFunction = TFunction<void(const FStopToken&)>;
 
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	FAbortableAsyncTask(FTaskFunction InTaskFunction) :
 		AsyncTask(MakeUnique<FAsyncTask<FAsyncTaskInternal>>(StopToken, MoveTemp(InTaskFunction)))
 	{
 	}
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 	~FAbortableAsyncTask()
 	{
 		Abort();
 		AsyncTask->EnsureCompletion();
 	}
+
+	FAbortableAsyncTask(const FAbortableAsyncTask&) = delete;
+	FAbortableAsyncTask& operator=(const FAbortableAsyncTask&) = delete;
+	FAbortableAsyncTask(FAbortableAsyncTask&&) = delete;
+	FAbortableAsyncTask& operator=(FAbortableAsyncTask&&) = delete;
 
 	bool IsDone()
 	{
@@ -59,7 +66,7 @@ private:
 			TaskFunction(StopToken);
 		}
 
-		FORCEINLINE TStatId GetStatId() const
+		inline TStatId GetStatId() const
 		{
 			RETURN_QUICK_DECLARE_CYCLE_STAT(FAbortableAsyncTask_FAsyncTaskInternal, STATGROUP_ThreadPoolAsyncTasks);
 		}

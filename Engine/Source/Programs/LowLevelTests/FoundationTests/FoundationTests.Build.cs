@@ -41,6 +41,8 @@ public class FoundationTests : TestModuleRules
 	}
 	public FoundationTests(ReadOnlyTargetRules Target) : base(Target, true)
 	{
+		bAllowUETypesInNamespaces = true;
+
 		PrivateDependencyModuleNames.AddRange(
 			new string[] {
 				"Core",
@@ -51,6 +53,10 @@ public class FoundationTests : TestModuleRules
 				"Serialization",
 			});
 
+		PrivateIncludePathModuleNames.AddRange(new string[] { 
+			"NetCore"
+		});
+
 		if (Target.bBuildWithEditorOnlyData)
 		{
 			PrivateDependencyModuleNames.AddRange(
@@ -58,6 +64,11 @@ public class FoundationTests : TestModuleRules
 					"DesktopPlatform",
 					"ShaderPreprocessor"
 				});
+		}
+
+		if (Target.bCompileAgainstEngine)
+		{
+			PrivateIncludePathModuleNames.AddRange(new string[]{ "SlateCore" });
 		}
 
 		if (Target.bBuildWithEditorOnlyData &&

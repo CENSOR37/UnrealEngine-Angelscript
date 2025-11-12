@@ -4,7 +4,6 @@
 
 #include "Misc/StringBuilder.h"
 #include "Engine/HitResult.h"
-#include "NetworkPredictionTickState.h"
 #include "MoverLog.h"
 #include "Kismet/BlueprintFunctionLibrary.h"
 #include "NativeGameplayTags.h"
@@ -88,38 +87,21 @@ struct FMoverTimeStep
 {
 	GENERATED_BODY()
 	
-	FMoverTimeStep() 
-	{ 
-		bIsResimulating=false; 
-	}
-	
-	FMoverTimeStep(const FNetSimTimeStep& InNetSimTimeStep, bool InIsResimulating)
-		: ServerFrame(InNetSimTimeStep.Frame)
-		, BaseSimTimeMs(InNetSimTimeStep.TotalSimulationTime)
-		, StepMs(InNetSimTimeStep.StepMS)
-		, bIsResimulating(InIsResimulating)
-	{
-	}
 
-	FMoverTimeStep(const FNetSimTimeStep& InNetSimTimeStep)
-		: FMoverTimeStep(InNetSimTimeStep, false)
-	{
-	}
-
-	// The server simulation frame this timestep is associated with
+	// The server simulation frame this timestep is associated with. This is the frame that's being worked on now.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category=Mover)
 	int32 ServerFrame=-1;
 
 	// Starting simulation time (in server simulation timespace)
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category=Mover)
-	float BaseSimTimeMs=-1.f;
+	double BaseSimTimeMs=-1.0;
 
 	// The delta time step for this tick
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category=Mover)
-	float StepMs=1.f;
+	float StepMs=1.0;
 
 	// Indicates whether this time step is re-simulating based on prior inputs, such as during a correction
-	uint8 bIsResimulating : 1;
+	uint8 bIsResimulating : 1 = 0;
 
 };
 
@@ -180,6 +162,10 @@ struct FMoverDataStructBase
 	 * Override for: Types that compose INPUT data for physics-based movement
 	 */
 	virtual void Decay(float DecayAmount) {};
+
+
+	/** Used to differentiate between this type, and a proxy data type. RARELY overridden by derived types. */
+	UE_API virtual const UScriptStruct* GetDataScriptStruct() const;
 };
 
 template<>
@@ -235,6 +221,9 @@ struct FMoverDataCollection
 
 	/** Decay input based on DecayAmount for resimulation and forward prediction */
 	UE_API void Decay(float DecayAmount);
+
+	/** Checks only whether there are matching structs inside, but NOT necessarily identical states of each one */
+	UE_API bool HasSameContents(const FMoverDataCollection& Other) const;
 
 	/** Exposes references to GC system */
 	UE_API void AddStructReferencedObjects(FReferenceCollector& Collector) const;
@@ -293,8 +282,28 @@ struct FMoverDataCollection
 		return *(static_cast<T*>(AddDataByType(T::StaticStruct())));
 	}
 
-	/** Adds data to the collection. If an existing data struct of the same type is already there, it will be removed first. */
+	/** Find data of a specific type in the collection (mutable version). If not found, a new default instance will be added. Outputs if the state was added or not. */
+	template <typename T>
+	T& FindOrAddMutableDataByType(bool& bOutAdded)
+	{
+		if (T* ExistingData = FindMutableDataByType<T>())
+		{
+			bOutAdded = false;
+			return *ExistingData;
+		}
+
+		bOutAdded = true;
+		return *(static_cast<T*>(AddDataByType(T::StaticStruct())));
+	}
+
+	/** Adds this data instance to the collection, taking ownership of it. If an existing data struct of the same type is already there, it will be removed first. */
 	UE_API void AddOrOverwriteData(const TSharedPtr<FMoverDataStructBase> DataInstance);
+
+	/** Adds data to the collection by copying over an existing struct or cloning the provided struct if no matching struct exists. 
+	 *  This is different than AddOrOverwriteData because the instance isn't touched, avoiding memory allocation & array changing if a matching struct exists.
+	 */
+	UE_API void AddDataByCopy(const FMoverDataStructBase* DataInstanceToCopy);
+
 
 	const TArray< TSharedPtr<FMoverDataStructBase> >& GetDataArray() const
 	{
@@ -315,7 +324,7 @@ protected:
 	static UE_API TSharedPtr<FMoverDataStructBase> CreateDataByType(const UScriptStruct* DataStructType);
 	
 	/** Helper function for serializing array of data */
-	static UE_API void NetSerializeDataArray(FArchive& Ar, TArray<TSharedPtr<FMoverDataStructBase>>& DataArray);
+	static UE_API void NetSerializeDataArray(FArchive& Ar, UPackageMap* Map, TArray<TSharedPtr<FMoverDataStructBase>>& DataArray);
 
 	/** All data in this collection */
 	TArray< TSharedPtr<FMoverDataStructBase> > DataArray;
@@ -360,6 +369,16 @@ struct FMoverDataPersistence
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Mover)
 	bool bCopyFromPriorFrame = true;
 };
+
+// Information about a change in movement mode
+struct FMovementModeChangeRecord
+{
+	FName ModeName;
+	FName PrevModeName;
+	uint32 Frame;
+	double SimTimeMs;
+};
+
 
 
 // Blueprint helper functions for working with a Mover data collection

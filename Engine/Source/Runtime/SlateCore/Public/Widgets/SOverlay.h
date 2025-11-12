@@ -18,6 +18,13 @@ class FArrangedChildren;
 class FPaintArgs;
 class FSlateWindowElementList;
 
+
+template <>
+struct TWidgetTypeTraits<class SOverlay>
+{
+	static constexpr bool SupportsInvalidation() { return true; }
+};
+
 /**
  * Implements an overlay widget.
  *

@@ -11,7 +11,7 @@
 #include "Misc/AssertionMacros.h"
 
 
-namespace mu
+namespace UE::Mutable::Private
 {
 
 	ASTOpInstanceAdd::ASTOpInstanceAdd()
@@ -45,7 +45,7 @@ namespace mu
 	}
 
 
-	mu::Ptr<ASTOp> ASTOpInstanceAdd::Clone(MapChildFuncRef mapChild) const
+	UE::Mutable::Private::Ptr<ASTOp> ASTOpInstanceAdd::Clone(MapChildFuncRef mapChild) const
 	{
 		Ptr<ASTOpInstanceAdd> n = new ASTOpInstanceAdd();
 		n->type = type;
@@ -100,6 +100,8 @@ namespace mu
 
 	void ASTOpInstanceAdd::Link(FProgram& program, FLinkerOptions*)
 	{
+		check(type != EOpType::NONE);
+		
 		// Already linked?
 		if (!linkedAddress)
 		{
@@ -141,11 +143,11 @@ namespace mu
 
 				if (it != INDEX_NONE)
 				{
-					Args.relevantParametersListIndex = it;
+					Args.RelevantParametersListIndex = it;
 				}
 				else
 				{
-					Args.relevantParametersListIndex = uint32_t(program.ParameterLists.Num());
+					Args.RelevantParametersListIndex = uint32_t(program.ParameterLists.Num());
 					program.ParameterLists.Add(params);
 				}
 			}
@@ -199,15 +201,15 @@ namespace mu
 
 				if (bCanSink)
 				{
-					Ptr<ASTOpConditional> NewOp = mu::Clone<ASTOpConditional>(ValueAt);
+					Ptr<ASTOpConditional> NewOp = UE::Mutable::Private::Clone<ASTOpConditional>(ValueAt);
 					NewOp->type = EOpType::IN_CONDITIONAL;
 
-					Ptr<ASTOpInstanceAdd> TrueOp = mu::Clone<ASTOpInstanceAdd>(this);
+					Ptr<ASTOpInstanceAdd> TrueOp = UE::Mutable::Private::Clone<ASTOpInstanceAdd>(this);
 					TrueOp->instance = TypedSource ? TypedSource->yes.child() : nullptr; 
 					TrueOp->value = TypedValue->yes.child();
 					NewOp->yes = TrueOp;
 
-					Ptr<ASTOpInstanceAdd> FalseOp = mu::Clone<ASTOpInstanceAdd>(this);
+					Ptr<ASTOpInstanceAdd> FalseOp = UE::Mutable::Private::Clone<ASTOpInstanceAdd>(this);
 					FalseOp->instance = TypedSource ? TypedSource->no.child() : nullptr; 
 					FalseOp->value = TypedValue->no.child();
 					NewOp->no = FalseOp;

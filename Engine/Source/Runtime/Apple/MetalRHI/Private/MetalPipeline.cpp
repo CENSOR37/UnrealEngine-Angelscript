@@ -40,6 +40,9 @@ static FAutoConsoleVariableRef CVarMetalBinaryCacheDebugOutput(
     GMetalBinaryCacheDebugOutput,
     TEXT("Enable to output logging information for PSO Binary cache default(0) \n"), ECVF_ReadOnly);
 
+extern int32 GMetalShaderValidationType;
+extern FString GMetalShaderValidationShaderName;
+
 static uint32 BlendBitOffsets[] = { Offset_BlendState0, Offset_BlendState1, Offset_BlendState2, Offset_BlendState3, Offset_BlendState4, Offset_BlendState5, Offset_BlendState6, Offset_BlendState7 };
 static uint32 RTBitOffsets[] = { Offset_RenderTargetFormat0, Offset_RenderTargetFormat1, Offset_RenderTargetFormat2, Offset_RenderTargetFormat3, Offset_RenderTargetFormat4, Offset_RenderTargetFormat5, Offset_RenderTargetFormat6, Offset_RenderTargetFormat7 };
 static_assert(Offset_RasterEnd < 64 && Offset_End < 128, "Offset_RasterEnd must be < 64 && Offset_End < 128");
@@ -130,7 +133,6 @@ struct FMetalGraphicsPipelineKey
 		}
 		
 		uint8 DepthFormatKey = 0;
-		uint8 StencilFormatKey = 0;
 		switch(Init.DepthStencilTargetFormat)
 		{
 			case PF_DepthStencil:
@@ -139,10 +141,6 @@ struct FMetalGraphicsPipelineKey
 				if (Init.DepthTargetLoadAction != ERenderTargetLoadAction::ENoAction || Init.DepthTargetStoreAction != ERenderTargetStoreAction::ENoAction)
 				{
 					DepthFormatKey = GetMetalPixelFormatKey(MetalFormat);
-				}
-				if (Init.StencilTargetLoadAction != ERenderTargetLoadAction::ENoAction || Init.StencilTargetStoreAction != ERenderTargetStoreAction::ENoAction)
-				{
-					StencilFormatKey = GetMetalPixelFormatKey(MTL::PixelFormatStencil8);
 				}
 				bHasActiveTargets |= true;
 				break;
@@ -169,7 +167,6 @@ struct FMetalGraphicsPipelineKey
 		}
 		
 		Key.SetHashValue(Offset_DepthFormat, NumBits_DepthFormat, DepthFormatKey);
-		Key.SetHashValue(Offset_StencilFormat, NumBits_StencilFormat, StencilFormatKey);
 
 		Key.SetHashValue(Offset_SampleCount, NumBits_SampleCount, Init.NumSamples);
 
@@ -402,39 +399,34 @@ FMetalShaderPipeline::~FMetalShaderPipeline()
     
 }
 
-void FMetalShaderPipeline::InitResourceMask()
+void FMetalShaderPipeline::InitResourceMask(const FGraphicsPipelineStateInitializer& Init)
 {
 	if (RenderPipelineReflection)
 	{
-		InitResourceMask(EMetalShaderVertex);
-		InitResourceMask(EMetalShaderFragment);
+		InitResourceMask(EMetalShaderVertex, ResourceCast(Init.BoundShaderState.GetVertexShader())->SideTableBinding);
+		InitResourceMask(EMetalShaderFragment, Init.BoundShaderState.GetPixelShader() ? ResourceCast(Init.BoundShaderState.GetPixelShader())->SideTableBinding : -1);
 		
 		if (Device.GetRuntimeDebuggingLevel() < EMetalDebugLevelValidation)
 		{
 			RenderPipelineReflection.reset();
 		}
 	}
+}
+
+void FMetalShaderPipeline::InitResourceMask(const FComputePipelineStateInitializer& Init)
+{
 	if (ComputePipelineReflection)
 	{
-		InitResourceMask(EMetalShaderCompute);
+		InitResourceMask(EMetalShaderCompute, ResourceCast(Init.ComputeShader)->SideTableBinding);
 		
 		if (Device.GetRuntimeDebuggingLevel() < EMetalDebugLevelValidation)
 		{
 			ComputePipelineReflection.reset();
 		}
 	}
-	if (StreamPipelineReflection)
-	{
-		InitResourceMask(EMetalShaderStream);
-		
-		if (Device.GetRuntimeDebuggingLevel() < EMetalDebugLevelValidation)
-		{
-			StreamPipelineReflection.reset();
-		}
-	}
 }
 
-void FMetalShaderPipeline::InitResourceMask(EMetalShaderFrequency Frequency)
+void FMetalShaderPipeline::InitResourceMask(EMetalShaderFrequency Frequency, uint8 SideTableBinding)
 {
     if (@available(macOS 13.0, iOS 16.0, *))
     {
@@ -459,12 +451,6 @@ void FMetalShaderPipeline::InitResourceMask(EMetalShaderFrequency Frequency)
                 Bindings = ComputePipelineReflection->bindings();
                 break;
             }
-            case EMetalShaderStream:
-            {
-                check(StreamPipelineReflection);
-                Bindings = StreamPipelineReflection->vertexBindings();
-                break;
-            }
             default:
                 check(false);
                 break;
@@ -486,7 +472,7 @@ void FMetalShaderPipeline::InitResourceMask(EMetalShaderFrequency Frequency)
                 {
                     MTL::BufferBinding* BufferBinding = (MTL::BufferBinding*)Binding;
                     checkf(Binding->index() < ML_MaxBuffers, TEXT("Metal buffer index exceeded!"));
-                    if (NSStringToFString(Binding->name()) != TEXT("BufferSizes") && NSStringToFString(Binding->name()) != TEXT("spvBufferSizeConstants"))
+                    if (NSStringToFString(Binding->name()) != TEXT("BufferSizes") && SideTableBinding != Binding->index())
                     {
                         ResourceMask[Frequency].BufferMask |= (1 << Binding->index());
                         
@@ -544,12 +530,6 @@ void FMetalShaderPipeline::InitResourceMask(EMetalShaderFrequency Frequency)
                 Arguments = ComputePipelineReflection->arguments();
                 break;
             }
-            case EMetalShaderStream:
-            {
-                check(StreamPipelineReflection);
-                Arguments = StreamPipelineReflection->vertexArguments();
-                break;
-            }
             default:
                 check(false);
                 break;
@@ -570,7 +550,7 @@ void FMetalShaderPipeline::InitResourceMask(EMetalShaderFrequency Frequency)
                 case MTL::ArgumentTypeBuffer:
                 {
                     checkf(Argument->index() < ML_MaxBuffers, TEXT("Metal buffer index exceeded!"));
-                    if (NSStringToFString(Argument->name()) != TEXT("BufferSizes") && NSStringToFString(Argument->name()) != TEXT("spvBufferSizeConstants"))
+                    if (NSStringToFString(Argument->name()) != TEXT("BufferSizes") && SideTableBinding != Argument->index())
                     {
                         ResourceMask[Frequency].BufferMask |= (1 << Argument->index());
                         
@@ -647,6 +627,8 @@ static bool ConfigureRenderPipelineDescriptor(FMetalDevice& Device, TDescriptorT
 	constexpr bool bIsRenderPipelineDesc = std::is_same_v<TDescriptorType, MTL::RenderPipelineDescriptor>;
 	
 	FMetalPixelShader* PixelShader = (FMetalPixelShader*)Init.BoundShaderState.PixelShaderRHI;
+	FMetalVertexShader* VertexShader = Init.BoundShaderState.VertexShaderRHI ? (FMetalVertexShader*)Init.BoundShaderState.VertexShaderRHI : nullptr;
+	
 	uint32 const NumActiveTargets = Init.ComputeNumValidRenderTargets();
 	check(NumActiveTargets <= MaxSimultaneousRenderTargets);
 	if (PixelShader)
@@ -654,6 +636,36 @@ static bool ConfigureRenderPipelineDescriptor(FMetalDevice& Device, TDescriptorT
 		const uint32 MaxNumActiveTargets = __builtin_popcount(PixelShader->Bindings.InOutMask.Bitmask & ((1u << CrossCompiler::FShaderBindingInOutMask::MaxIndex) - 1));
 		UE_CLOG((NumActiveTargets < MaxNumActiveTargets), LogMetal, Verbose, TEXT("NumActiveTargets doesn't match pipeline's pixel shader output mask: %u, %hx"), NumActiveTargets, PixelShader->Bindings.InOutMask.Bitmask);
 	}
+	
+#if !UE_BUILD_SHIPPING
+	bool bEnableValidation = false;
+	if(Device.IsShaderValidationEnabled())
+	{
+		switch((EMetalShaderValidationType)GMetalShaderValidationType)
+		{
+			case EMetalShaderValidationType::All:
+			case EMetalShaderValidationType::RenderPipelineOnly:
+				bEnableValidation = true;
+				break;
+			case EMetalShaderValidationType::ShaderName:
+			{
+				if(PixelShader && FString(PixelShader->GetShaderName()).Contains(GMetalShaderValidationShaderName) ||
+				   VertexShader && FString(VertexShader->GetShaderName()).Contains(GMetalShaderValidationShaderName)) 
+				{
+					bEnableValidation = true;
+				}
+			}
+			case EMetalShaderValidationType::ComputeOnly:
+			default:
+				break;
+		}
+		
+		if(bEnableValidation)
+		{
+			RenderPipelineDesc->setShaderValidation(MTL::ShaderValidationEnabled);
+		}
+	}
+#endif
 	
 	FMetalBlendState* BlendState = (FMetalBlendState*)Init.BlendState;
 	
@@ -706,22 +718,8 @@ static bool ConfigureRenderPipelineDescriptor(FMetalDevice& Device, TDescriptorT
 		case PF_DepthStencil:
 		{
 			MTL::PixelFormat MetalFormat = (MTL::PixelFormat)GPixelFormats[Init.DepthStencilTargetFormat].PlatformFormat;
-			if(MetalFormat == MTL::PixelFormatDepth32Float)
-			{
-				if (Init.DepthTargetLoadAction != ERenderTargetLoadAction::ENoAction || Init.DepthTargetStoreAction != ERenderTargetStoreAction::ENoAction)
-				{
-					RenderPipelineDesc->setDepthAttachmentPixelFormat(MetalFormat);
-				}
-				if (Init.StencilTargetLoadAction != ERenderTargetLoadAction::ENoAction || Init.StencilTargetStoreAction != ERenderTargetStoreAction::ENoAction)
-				{
-					RenderPipelineDesc->setStencilAttachmentPixelFormat(MTL::PixelFormatStencil8);
-				}
-			}
-			else
-			{
-				RenderPipelineDesc->setDepthAttachmentPixelFormat(MetalFormat);
-				RenderPipelineDesc->setStencilAttachmentPixelFormat(MetalFormat);
-			}
+			RenderPipelineDesc->setDepthAttachmentPixelFormat(MetalFormat);
+			RenderPipelineDesc->setStencilAttachmentPixelFormat(MetalFormat);
 			break;
 		}
 		case PF_ShadowDepth:
@@ -769,40 +767,13 @@ static bool ConfigureRenderPipelineDescriptor(FMetalDevice& Device, TDescriptorT
 	}
 #endif
 	
-	if (Device.SupportsFeature(EMetalFeaturesPipelineBufferMutability))
+	if constexpr(bIsRenderPipelineDesc)
 	{
-		if constexpr(bIsRenderPipelineDesc)
+		MTL::PipelineBufferDescriptorArray* VertexPipelineBuffers = RenderPipelineDesc->vertexBuffers();
+		FMetalShaderBindings& VertexBindings = VertexShader->Bindings;
+		int8 VertexSideTable = VertexShader->SideTableBinding;
 		{
-			FMetalVertexShader* VertexShader = (FMetalVertexShader*)Init.BoundShaderState.VertexShaderRHI;
-			
-			MTL::PipelineBufferDescriptorArray* VertexPipelineBuffers = RenderPipelineDesc->vertexBuffers();
-			FMetalShaderBindings& VertexBindings = VertexShader->Bindings;
-			int8 VertexSideTable = VertexShader->SideTableBinding;
-			{
-				uint32 ImmutableBuffers = VertexBindings.ConstantBuffers | VertexBindings.ArgumentBuffers;
-				while(ImmutableBuffers)
-				{
-					uint32 Index = __builtin_ctz(ImmutableBuffers);
-					ImmutableBuffers &= ~(1 << Index);
-					
-					if (Index < ML_MaxBuffers)
-					{
-						MTL::PipelineBufferDescriptor* PipelineBuffer = VertexPipelineBuffers->object(Index);
-						PipelineBuffer->setMutability(MTL::MutabilityImmutable);
-					}
-				}
-				if (VertexSideTable > 0)
-				{
-					MTL::PipelineBufferDescriptor* PipelineBuffer = VertexPipelineBuffers->object(VertexSideTable);
-					PipelineBuffer->setMutability(MTL::MutabilityImmutable);
-				}
-			}
-		}
-		
-		if (PixelShader)
-		{
-            MTL::PipelineBufferDescriptorArray* FragmentPipelineBuffers = RenderPipelineDesc->fragmentBuffers();
-			uint32 ImmutableBuffers = PixelShader->Bindings.ConstantBuffers | PixelShader->Bindings.ArgumentBuffers;
+			uint32 ImmutableBuffers = VertexBindings.ConstantBuffers | VertexBindings.ArgumentBuffers;
 			while(ImmutableBuffers)
 			{
 				uint32 Index = __builtin_ctz(ImmutableBuffers);
@@ -810,15 +781,37 @@ static bool ConfigureRenderPipelineDescriptor(FMetalDevice& Device, TDescriptorT
 				
 				if (Index < ML_MaxBuffers)
 				{
-					MTL::PipelineBufferDescriptor* PipelineBuffer = FragmentPipelineBuffers->object(Index);
+					MTL::PipelineBufferDescriptor* PipelineBuffer = VertexPipelineBuffers->object(Index);
 					PipelineBuffer->setMutability(MTL::MutabilityImmutable);
 				}
 			}
-			if (PixelShader->SideTableBinding > 0)
+			if (VertexSideTable > 0)
 			{
-				MTL::PipelineBufferDescriptor* PipelineBuffer = FragmentPipelineBuffers->object(PixelShader->SideTableBinding);
+				MTL::PipelineBufferDescriptor* PipelineBuffer = VertexPipelineBuffers->object(VertexSideTable);
 				PipelineBuffer->setMutability(MTL::MutabilityImmutable);
 			}
+		}
+	}
+	
+	if (PixelShader)
+	{
+		MTL::PipelineBufferDescriptorArray* FragmentPipelineBuffers = RenderPipelineDesc->fragmentBuffers();
+		uint32 ImmutableBuffers = PixelShader->Bindings.ConstantBuffers | PixelShader->Bindings.ArgumentBuffers;
+		while(ImmutableBuffers)
+		{
+			uint32 Index = __builtin_ctz(ImmutableBuffers);
+			ImmutableBuffers &= ~(1 << Index);
+			
+			if (Index < ML_MaxBuffers)
+			{
+				MTL::PipelineBufferDescriptor* PipelineBuffer = FragmentPipelineBuffers->object(Index);
+				PipelineBuffer->setMutability(MTL::MutabilityImmutable);
+			}
+		}
+		if (PixelShader->SideTableBinding > 0)
+		{
+			MTL::PipelineBufferDescriptor* PipelineBuffer = FragmentPipelineBuffers->object(PixelShader->SideTableBinding);
+			PipelineBuffer->setMutability(MTL::MutabilityImmutable);
 		}
 	}
 	
@@ -857,13 +850,13 @@ static uint32_t GPSOHarvestCount = 0;
 
 static NS::URL* PipelineCacheSaveLocation()
 {
-	NSString* path = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES)[0];
-	if (!path)
+	NSString* dir = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES)[0];
+	if (!dir)
 	{
 		UE_LOG(LogMetal, Error, TEXT("Metal Pipeline Cache: Unable to find Documents folder"));
 	}
-	NSURL* url = [NSURL fileURLWithPath : [NSString stringWithFormat : @"%@/mtlarchive.bin", path] ];
-    NS::URL* NativeURL = NS::URL::fileURLWithPath(NS::String::string(url.absoluteString.UTF8String, NS::UTF8StringEncoding));
+	NSString* path = [dir stringByAppendingString : @"/mtlarchive.bin"];
+	NS::URL* NativeURL = NS::URL::fileURLWithPath(NS::String::string(path.UTF8String, NS::UTF8StringEncoding));
 	return NativeURL;
 }
 
@@ -1036,6 +1029,11 @@ static FMetalShaderPipelinePtr CreateMTLRenderPipeline(FMetalDevice& Device, boo
 		MTLRenderPipelineDescriptorPtr RenderPipelineDesc = NS::TransferPtr(MTL::RenderPipelineDescriptor::alloc()->init());
         check(RenderPipelineDesc);
         
+		if ((GPSOCacheMode == CacheMode::Append) || (GPSOCacheMode == CacheMode::Use))
+		{
+			RenderPipelineDesc->setBinaryArchives(NS::Array::array(GPSOBinaryArchive));
+		}
+		
         MTLComputePipelineDescriptorPtr ComputePipelineDesc;
 		
 		if (!ConfigureRenderPipelineDescriptor(Device, RenderPipelineDesc.get(), Key, Init))
@@ -1060,7 +1058,7 @@ static FMetalShaderPipelinePtr CreateMTLRenderPipeline(FMetalDevice& Device, boo
 				dispatch_data_t LibraryData = dispatch_data_create(State->StageInFunctionBytecode.GetData(), State->StageInFunctionBytecode.Num(), nil, DISPATCH_DATA_DESTRUCTOR_DEFAULT);
 				
 				NS::Error* error = nullptr;
-				MTLLibraryPtr StageInLib = NS::TransferPtr(MetalDevice->newLibrary(LibraryData, &error));
+				MTLLibraryPtr StageInLib = NS::RetainPtr(MetalDevice->newLibrary(LibraryData, &error));
 				MTL::LinkedFunctions* StageInFunction = MTL::LinkedFunctions::alloc()->init();
 				StageInFunction->setFunctions(NS::Array::array(
 															   StageInLib->newFunction(NS::String::string("irconverter_stage_in_shader", NS::UTF8StringEncoding))
@@ -1143,7 +1141,6 @@ static FMetalShaderPipelinePtr CreateMTLRenderPipeline(FMetalDevice& Device, boo
 		Pipeline = new FMetalShaderPipeline(Device);
 		METAL_DEBUG_OPTION(FMemory::Memzero(Pipeline->ResourceMask, sizeof(Pipeline->ResourceMask)));
 		
-		MTLRenderPipelineDescriptorPtr DebugPipelineDesc = NS::TransferPtr(MTL::RenderPipelineDescriptor::alloc()->init());
 		MTLMeshRenderPipelineDescriptorPtr MeshPipelineDesc = NS::TransferPtr(MTL::MeshRenderPipelineDescriptor::alloc()->init());
 		MeshPipelineDesc->setObjectFunction(vertexFunction.get());
 		MeshPipelineDesc->setMeshFunction(geometryFunction.get());
@@ -1237,7 +1234,6 @@ static FMetalShaderPipelinePtr CreateMTLRenderPipeline(FMetalDevice& Device, boo
         Pipeline = new FMetalShaderPipeline(Device);
         METAL_DEBUG_OPTION(FMemory::Memzero(Pipeline->ResourceMask, sizeof(Pipeline->ResourceMask)));
 
-		MTLRenderPipelineDescriptorPtr DebugPipelineDesc 	= NS::TransferPtr(MTL::RenderPipelineDescriptor::alloc()->init());
 		MTLMeshRenderPipelineDescriptorPtr MeshPipelineDesc = NS::TransferPtr(MTL::MeshRenderPipelineDescriptor::alloc()->init());
         MeshPipelineDesc->setObjectFunction(amplificationFunction.get());
         MeshPipelineDesc->setMeshFunction(meshFunction.get());
@@ -1312,7 +1308,7 @@ static FMetalShaderPipelinePtr CreateMTLRenderPipeline(FMetalDevice& Device, boo
 
 	if (Pipeline && Device.GetRuntimeDebuggingLevel() >= EMetalDebugLevelFastValidation)
 	{
-		Pipeline->InitResourceMask();
+		Pipeline->InitResourceMask(Init);
 	}
 	
     return !bSync ? nullptr : FMetalShaderPipelinePtr(Pipeline);

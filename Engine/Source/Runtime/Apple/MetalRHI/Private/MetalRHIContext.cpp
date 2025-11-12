@@ -13,17 +13,23 @@
 #import <CompositorServices/CompositorServices.h>
 #endif
 
-static int32 GMetalSampleBlitEncoderTimings = 1;
+static int32 GMetalSampleBlitEncoderTimings = 0;
 static FAutoConsoleVariableRef CVarMetalSampleBlitEncoderTimings(
 	TEXT("rhi.Metal.SampleBlitEncoderTimings"),
 	GMetalSampleBlitEncoderTimings,
-	TEXT("Whether to include Blit Encoder Timings in GPU Stats, can cause poor perf due to splitting encoders: on"));
+	TEXT("Whether to include Blit Encoder Timings in GPU Stats, can cause poor perf due to splitting encoders: off"));
 
-static int32 GMetalSampleComputeEncoderTimings = 1;
+static int32 GMetalSampleComputeEncoderTimings = 0;
 static FAutoConsoleVariableRef CVarMetalSampleComputeEncoderTimings(
 	TEXT("rhi.Metal.SampleComputeEncoderTimings"),
 	GMetalSampleComputeEncoderTimings,
 	TEXT("Whether to include Compute Encoder Timings in GPU Stats, can cause poor perf due to splitting encoders: on"));
+
+static int32 GMetalConcurrentDispatch = 1;
+static FAutoConsoleVariableRef CVarMetalConcurrentDispatch(
+	TEXT("rhi.Metal.ConcurrentDispatch"),
+	GMetalConcurrentDispatch,
+	TEXT("Whether concurrent dispatch is on or off: default on"));
 
 void METALRHI_API SafeReleaseMetalObject(NS::Object* Object)
 {
@@ -53,7 +59,7 @@ FMetalRHICommandContext::FMetalRHICommandContext(FMetalDevice& MetalDevice, clas
 	, CommandQueue(Device.GetCommandQueue(EMetalQueueType::Direct))
 	, CommandList(Device.GetCommandQueue(EMetalQueueType::Direct))
 	, CurrentEncoder(MetalDevice, CommandList)
-	, StateCache(MetalDevice, true)
+	, StateCache(MetalDevice)
 	, QueryBuffer(new FMetalQueryBufferPool(MetalDevice))
 	, RenderPassDesc(nullptr)
 	, Profiler(InProfiler)
@@ -70,7 +76,7 @@ FMetalRHICommandContext::~FMetalRHICommandContext()
 void FMetalRHICommandContext::ResetContext()
 {
 #if PLATFORM_SUPPORTS_BINDLESS_RENDERING
-	check(!ComputeDescriptorIndices.Num());
+	check(!PendingDescriptorUpdates.Num());
 #endif
 	
 	// Reset cached state in the encoder
@@ -145,9 +151,12 @@ void FMetalRHICommandContext::BeginComputeEncoder()
 		if(CurrentEncoder.IsAnyCommandEncoderActive())
 		{
 			CurrentEncoderFence = CurrentEncoder.EndEncoding();
+			StateCache.ResetBindings();
 		}
-		bool bUseStageCounterSamples = Device.SupportsFeature(EMetalFeaturesStageCounterSampling) && GMetalSampleComputeEncoderTimings;
-		CurrentEncoder.BeginComputeCommandEncoding(MTL::DispatchTypeSerial,
+		bool bUseStageCounterSamples = Device.SupportsFeature(EMetalFeaturesStageCounterSampling);
+		
+		MTL::DispatchType DispatchType = GMetalConcurrentDispatch ? MTL::DispatchTypeConcurrent : MTL::DispatchTypeSerial;
+		CurrentEncoder.BeginComputeCommandEncoding(DispatchType,
 												   bUseStageCounterSamples ? Device.GetCounterSampler() : nullptr);
 	}
 	
@@ -169,9 +178,9 @@ void FMetalRHICommandContext::EndComputeEncoder()
 	if(Device.SupportsFeature(EMetalFeaturesStageCounterSampling) && GMetalSampleComputeEncoderTimings)
 	{
 		CurrentEncoderFence = CurrentEncoder.EndEncoding();
+		StateCache.ResetBindings();
 	}
 #endif
-	StateCache.SetRenderTargetsActive(false);
 }
 
 
@@ -193,9 +202,10 @@ void FMetalRHICommandContext::BeginBlitEncoder()
 		if(CurrentEncoder.IsAnyCommandEncoderActive())
 		{
 			CurrentEncoderFence = CurrentEncoder.EndEncoding();
+			StateCache.ResetBindings();
 		}
 
-		bool bUseStageCounterSamples = Device.SupportsFeature(EMetalFeaturesStageCounterSampling) && GMetalSampleBlitEncoderTimings;
+		bool bUseStageCounterSamples = Device.SupportsFeature(EMetalFeaturesStageCounterSampling);
 		CurrentEncoder.BeginBlitCommandEncoding(bUseStageCounterSamples ? Device.GetCounterSampler() : nullptr);
 	}
 	
@@ -216,10 +226,9 @@ void FMetalRHICommandContext::EndBlitEncoder()
 	if(Device.SupportsFeature(EMetalFeaturesStageCounterSampling) && GMetalSampleBlitEncoderTimings)
 	{
 		CurrentEncoderFence = CurrentEncoder.EndEncoding();
+		StateCache.ResetBindings();
 	}
 #endif
-	
-	StateCache.SetRenderTargetsActive(false);
 }
 
 void FMetalRHICommandContext::PushDescriptorUpdates()
@@ -227,12 +236,12 @@ void FMetalRHICommandContext::PushDescriptorUpdates()
 	MTL_SCOPED_AUTORELEASE_POOL;
 
 #if PLATFORM_SUPPORTS_BINDLESS_RENDERING
-	if(IsMetalBindlessEnabled())
+	if (PendingDescriptorUpdates.Num())
 	{
 		check(!bWithinRenderPass);
-		Device.GetBindlessDescriptorManager()->UpdateDescriptorsWithGPU(this, MoveTemp(ComputeDescriptorEntries), MoveTemp(ComputeDescriptorIndices));
-		ComputeDescriptorEntries.Empty();
-		ComputeDescriptorIndices.Empty();
+
+		Device.GetBindlessDescriptorManager()->FlushPendingDescriptorUpdates(*this, PendingDescriptorUpdates);
+		PendingDescriptorUpdates.Empty();
 	}
 #endif
 }
@@ -268,7 +277,11 @@ void FMetalRHICommandContext::RHIBeginParallelRenderPass(TSharedPtr<FRHIParallel
 	StateCache.StartRenderPass(RenderPassInfo, VisBuffer, nullptr, false);
 	RenderPassDesc = StateCache.GetRenderPassDescriptor();
 	
-	check(!CurrentEncoder.IsAnyCommandEncoderActive());
+	if(CurrentEncoder.IsAnyCommandEncoderActive())
+	{
+		CurrentEncoder.EndEncoding();
+	}
+	
 	check(IsInParallelRenderingThread());
 	
 	CurrentEncoder.SetRenderPassDescriptor(RenderPassDesc);
@@ -308,6 +321,7 @@ void FMetalRHICommandContext::RHIEndParallelRenderPass()
 	StateCache.FlushVisibilityResults(CurrentEncoder);
 	
 	CurrentEncoder.EndEncoding();
+	StateCache.ResetBindings();
 	
 	bWithinRenderPass = false;
 	
@@ -317,7 +331,6 @@ void FMetalRHICommandContext::RHIEndParallelRenderPass()
 		ResolveTexture(Info);
 	});
 	
-	StateCache.SetRenderTargetsActive(false);
 	RenderPassDesc = nullptr;
 	
 	delete ParallelRenderPassInfo;
@@ -355,6 +368,7 @@ void FMetalRHICommandContext::RHIBeginRenderPass(const FRHIRenderPassInfo& InInf
 		if(CurrentEncoder.IsAnyCommandEncoderActive())
 		{
 			CurrentEncoderFence = CurrentEncoder.EndEncoding();
+			StateCache.ResetBindings();
 		}
 		CurrentEncoder.SetRenderPassDescriptor(RenderPassDesc);
 		bool bUseStageCounterSamples = Device.SupportsFeature(EMetalFeaturesStageCounterSampling);
@@ -402,7 +416,7 @@ void FMetalRHICommandContext::RHIEndRenderPass()
 	});
 	
 	StateCache.EndRenderPass();
-	StateCache.SetRenderTargetsActive(false);
+	StateCache.ResetBindings();
 	RenderPassDesc = nullptr;
 }
 
@@ -484,6 +498,7 @@ void FMetalRHICommandContext::RHINextSubpass()
 #endif
 }
 
+#if (RHI_NEW_GPU_PROFILER == 0)
 void FMetalRHICommandContext::RHICalibrateTimers(FRHITimestampCalibrationQuery* CalibrationQuery)
 {
     MTL::Device* MTLDevice = Device.GetDevice();
@@ -494,6 +509,7 @@ void FMetalRHICommandContext::RHICalibrateTimers(FRHITimestampCalibrationQuery* 
     CalibrationQuery->CPUMicroseconds[0] = uint64(CPUTimeStamp / 1000.0);
     CalibrationQuery->GPUMicroseconds[0] = uint64(GPUTimestamp / 1000.0);
 }
+#endif
 
 void FMetalRHICommandContext::FillBuffer(MTL::Buffer* Buffer, NS::Range Range, uint8 Value)
 {
@@ -619,6 +635,8 @@ void FMetalRHICommandContext::Finalize(TArray<FMetalPayload*>& OutPayloads)
 		GetPayload(EPhase::Signal)->SyncPointsToSignal.Append(BatchedSyncPoints.ToSignal);
 		BatchedSyncPoints.ToSignal.Reset();
 	}
+	
+	ContextSyncPoint = nullptr;
 	
 	OutPayloads.Append(MoveTemp(Payloads));
 }

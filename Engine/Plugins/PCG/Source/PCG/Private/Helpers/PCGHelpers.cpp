@@ -4,6 +4,7 @@
 
 #include "PCGComponent.h"
 #include "PCGContext.h"
+#include "PCGData.h"
 #include "PCGGraph.h"
 #include "PCGModule.h"
 #include "PCGSettings.h"
@@ -11,11 +12,15 @@
 #include "PCGWorldActor.h"
 #include "Grid/PCGPartitionActor.h"
 #include "Helpers/PCGActorHelpers.h"
+#include "Metadata/Accessors/PCGAttributeAccessorHelpers.h"
 
 #include "Components/BillboardComponent.h"
 #include "Landscape.h"
+#include "LandscapeProxy.h"
 #include "Algo/AnyOf.h"
 #include "UObject/UObjectIterator.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(PCGHelpers)
 
 #if WITH_EDITOR
 #include "Editor.h"
@@ -131,7 +136,7 @@ namespace PCGHelpers
 			}
 		}
 		// TODO: verify this works as expected in non-editor builds
-		else if (const ALandscapeProxy* LandscapeActor = Cast<const ALandscape>(Actor))
+		else if (const ALandscapeProxy* LandscapeActor = Cast<const ALandscapeProxy>(Actor))
 		{
 			Bounds = GetLandscapeBounds(LandscapeActor);
 		}
@@ -286,7 +291,7 @@ namespace PCGHelpers
 		}
 		else
 		{
-			return GetActorBounds(InLandscape);
+			return InLandscape->GetProxyBounds();
 		}
 	}
 
@@ -515,6 +520,14 @@ namespace PCGHelpers
 			}
 		}
 	}
+
+	bool IsInWorldPartitionBuilderCommandletContext()
+	{
+		static const UClass* WorldPartitionBuilderCommandletClass = FindObject<UClass>(nullptr, TEXT("/Script/UnrealEd.WorldPartitionBuilderCommandlet"), EFindObjectFlags::ExactClass);
+		check(WorldPartitionBuilderCommandletClass);
+		const UClass* RunningCommandletClass = GetRunningCommandletClass();
+		return RunningCommandletClass && RunningCommandletClass->IsChildOf(WorldPartitionBuilderCommandletClass);
+	}
 #endif
 
 	bool IsNewObjectAndNotDefault(const UObject* InObject, bool bCheckHierarchy)
@@ -554,26 +567,12 @@ namespace PCGHelpers
 
 	int32 GetGenerationGridSize(const IPCGGraphExecutionSource* InExecutionSource)
 	{
-		if (const UPCGComponent* PCGComponent = Cast<UPCGComponent>(InExecutionSource))
-		{
-			return PCGComponent->GetGenerationGridSize();
-		}
-		else
-		{
-			return PCGHiGenGrid::UninitializedGridSize();
-		}
+		return InExecutionSource ? InExecutionSource->GetExecutionState().GetGenerationGridSize() : PCGHiGenGrid::UninitializedGridSize();
 	}
 
 	bool IsRuntimeGeneration(const IPCGGraphExecutionSource* InExecutionSource)
 	{
-		if (const UPCGComponent* PCGComponent = Cast<UPCGComponent>(InExecutionSource))
-		{
-			return PCGComponent->IsManagedByRuntimeGenSystem();
-		}
-		else
-		{
-			return false;
-		}
+		return InExecutionSource && InExecutionSource->GetExecutionState().IsManagedByRuntimeGenSystem();
 	}
 
 #if WITH_EDITOR
@@ -744,7 +743,52 @@ namespace PCGHelpers
 		return RandomIndices;
 	}
 
+	bool IsServer(const UWorld* InWorld)
+	{
+		return IsDedicatedServer(InWorld) || IsListenServer(InWorld);
+	}
+	
+	bool IsDedicatedServer(const UWorld* InWorld)
+	{
+		if (InWorld)
+		{
+			const ENetMode NetMode = InWorld->GetNetMode();
+			return NetMode == NM_DedicatedServer;
+		}
+		else
+		{
+			return false;
+		}
+	}
+
+	bool IsListenServer(const UWorld* InWorld)
+	{
+		if (InWorld)
+		{
+			const ENetMode NetMode = InWorld->GetNetMode();
+			return NetMode == NM_ListenServer;
+		}
+		else
+		{
+			return false;
+		}
+	}
+
+	int32 GetNumberOfElements(const UPCGData* InData)
+	{
+		if (!InData->IsSupportedMetadataDomainID(PCGMetadataDomainID::Elements))
+		{
+			return 0;
+		}
+		
+		FPCGAttributePropertyInputSelector ElementSelector;
+		ElementSelector.SetAttributeName(NAME_None);
+		InData->SetDomainFromDomainID(PCGMetadataDomainID::Elements, ElementSelector);
+		TUniquePtr<const IPCGAttributeAccessorKeys> ElementKeys = PCGAttributeAccessorHelpers::CreateConstKeys(InData, ElementSelector);
+		return ElementKeys ? ElementKeys->GetNum() : 0;
+	}
 #if UE_ENABLE_DEBUG_DRAWING
+
 	void DebugDrawGenerationVolume(FPCGContext* InContext, const FColor* InOverrideColor)
 	{
 		if (!InContext || !InContext->ExecutionSource.IsValid())
@@ -757,6 +801,8 @@ namespace PCGHelpers
 
 		PCGHelpers::ExecuteOnGameThread(TEXT("Execution debug"), [ExecutionSource = InContext->ExecutionSource, Color]()
 		{
+			LLM_SCOPE_BYTAG(PCG);
+
 			UWorld* World = ExecutionSource.IsValid() ? ExecutionSource->GetExecutionState().GetWorld() : nullptr;
 			if (!World)
 			{

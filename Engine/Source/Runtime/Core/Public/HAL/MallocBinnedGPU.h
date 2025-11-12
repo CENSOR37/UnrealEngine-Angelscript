@@ -105,7 +105,7 @@ class FMallocBinnedGPU final : public FMalloc
 			CANARY_VALUE = 0xc3
 		};
 
-		FORCEINLINE FFreeBlock(uint32 InPageSize, uint32 InBlockSize, uint32 InPoolIndex, uint8 MinimumAlignmentShift)
+		inline FFreeBlock(uint32 InPageSize, uint32 InBlockSize, uint32 InPoolIndex, uint8 MinimumAlignmentShift)
 			: BlockSizeShifted(InBlockSize >> MinimumAlignmentShift)
 			, PoolIndex(InPoolIndex)
 			, Canary(CANARY_VALUE)
@@ -115,16 +115,16 @@ class FMallocBinnedGPU final : public FMalloc
 			NumFreeBlocks = InPageSize / InBlockSize;
 		}
 
-		FORCEINLINE uint32 GetNumFreeRegularBlocks() const
+		UE_FORCEINLINE_HINT uint32 GetNumFreeRegularBlocks() const
 		{
 			return NumFreeBlocks;
 		}
-		FORCEINLINE bool IsCanaryOk() const
+		UE_FORCEINLINE_HINT bool IsCanaryOk() const
 		{
 			return Canary == FFreeBlock::CANARY_VALUE;
 		}
 
-		FORCEINLINE void CanaryTest() const
+		inline void CanaryTest() const
 		{
 			if (!IsCanaryOk())
 			{
@@ -133,7 +133,7 @@ class FMallocBinnedGPU final : public FMalloc
 		}
 		void CanaryFail() const;
 
-		FORCEINLINE void* AllocateRegularBlock(uint8 MinimumAlignmentShift)
+		inline void* AllocateRegularBlock(uint8 MinimumAlignmentShift)
 		{
 			--NumFreeBlocks;
 			return (uint8*)(((FGPUMemoryBlockProxy*)this)->GPUMemory) + NumFreeBlocks * (uint32(BlockSizeShifted) << MinimumAlignmentShift);
@@ -185,14 +185,14 @@ class FMallocBinnedGPU final : public FMalloc
 			MaxHashBuckets = AddressLimit >> HashKeyShift;
 		}
 
-		FORCEINLINE void GetHashBucketAndPoolIndices(const void* InPtr, uint32& OutBucketIndex, UPTRINT& OutBucketCollision, uint32& OutPoolIndex) const
+		inline void GetHashBucketAndPoolIndices(const void* InPtr, uint32& OutBucketIndex, UPTRINT& OutBucketCollision, uint32& OutPoolIndex) const
 		{
 			OutBucketCollision = (UPTRINT)InPtr >> HashKeyShift;
 			OutBucketIndex = uint32(OutBucketCollision & (MaxHashBuckets - 1));
 			OutPoolIndex = ((UPTRINT)InPtr >> PtrToPoolPageBitShift) & PoolMask;
 		}
 
-		FORCEINLINE uint64 GetMaxHashBuckets() const
+		UE_FORCEINLINE_HINT uint64 GetMaxHashBuckets() const
 		{
 			return MaxHashBuckets;
 		}
@@ -220,18 +220,18 @@ class FMallocBinnedGPU final : public FMalloc
 
 	struct FBundle
 	{
-		FORCEINLINE FBundle()
+		UE_FORCEINLINE_HINT FBundle()
 		{
 			Reset();
 		}
 
-		FORCEINLINE void Reset()
+		inline void Reset()
 		{
 			Head = nullptr;
 			Count = 0;
 		}
 
-		FORCEINLINE void PushHead(FBundleNode* Node)
+		inline void PushHead(FBundleNode* Node)
 		{
 			Node->NextNodeInCurrentBundle = Head;
 			Node->NextBundle = nullptr;
@@ -239,7 +239,7 @@ class FMallocBinnedGPU final : public FMalloc
 			Count++;
 		}
 
-		FORCEINLINE FBundleNode* PopHead()
+		inline FBundleNode* PopHead()
 		{
 			FBundleNode* Result = Head;
 
@@ -255,7 +255,7 @@ class FMallocBinnedGPU final : public FMalloc
 	struct FFreeBlockList
 	{
 		// return true if we actually pushed it
-		FORCEINLINE bool PushToFront(FMallocBinnedGPU& Allocator, void* InPtr, uint32 InPoolIndex, uint32 InBlockSize, const FArenaParams& LocalArenaParams)
+		inline bool PushToFront(FMallocBinnedGPU& Allocator, void* InPtr, uint32 InPoolIndex, uint32 InBlockSize, const FArenaParams& LocalArenaParams)
 		{
 			check(InPtr);
 
@@ -272,11 +272,11 @@ class FMallocBinnedGPU final : public FMalloc
 			MBG_STAT(Allocator.GPUProxyMemory += sizeof(FGPUMemoryBlockProxy);)
 			return true;
 		}
-		FORCEINLINE bool CanPushToFront(uint32 InPoolIndex, uint32 InBlockSize, const FArenaParams& LocalArenaParams)
+		UE_FORCEINLINE_HINT bool CanPushToFront(uint32 InPoolIndex, uint32 InBlockSize, const FArenaParams& LocalArenaParams)
 		{
 			return !((!!FullBundle.Head) & ((PartialBundle.Count >= (uint32)LocalArenaParams.MaxBlocksPerBundle) | (PartialBundle.Count * InBlockSize >= (uint32)LocalArenaParams.MaxSizePerBundle)));
 		}
-		FORCEINLINE void* PopFromFront(FMallocBinnedGPU& Allocator, uint32 InPoolIndex)
+		inline void* PopFromFront(FMallocBinnedGPU& Allocator, uint32 InPoolIndex)
 		{
 			if ((!PartialBundle.Head) & (!!FullBundle.Head))
 			{
@@ -306,7 +306,7 @@ class FMallocBinnedGPU final : public FMalloc
 
 	struct FPerThreadFreeBlockLists
 	{
-		FORCEINLINE static FPerThreadFreeBlockLists* Get(uint32 BinnedGPUTlsSlot)
+		UE_FORCEINLINE_HINT static FPerThreadFreeBlockLists* Get(uint32 BinnedGPUTlsSlot)
 		{
 			return FPlatformTLS::IsValidTlsSlot(BinnedGPUTlsSlot) ? (FPerThreadFreeBlockLists*)FPlatformTLS::GetTlsValue(BinnedGPUTlsSlot) : nullptr;
 		}
@@ -319,17 +319,17 @@ class FMallocBinnedGPU final : public FMalloc
 			FreeLists.AddDefaulted(PoolCount);
 		}
 
-		FORCEINLINE void* Malloc(FMallocBinnedGPU& Allocator, uint32 InPoolIndex)
+		UE_FORCEINLINE_HINT void* Malloc(FMallocBinnedGPU& Allocator, uint32 InPoolIndex)
 		{
 			return FreeLists[InPoolIndex].PopFromFront(Allocator, InPoolIndex);
 		}
 		// return true if the pointer was pushed
-		FORCEINLINE bool Free(FMallocBinnedGPU& Allocator, void* InPtr, uint32 InPoolIndex, uint32 InBlockSize, const FArenaParams& LocalArenaParams)
+		UE_FORCEINLINE_HINT bool Free(FMallocBinnedGPU& Allocator, void* InPtr, uint32 InPoolIndex, uint32 InBlockSize, const FArenaParams& LocalArenaParams)
 		{
 			return FreeLists[InPoolIndex].PushToFront(Allocator, InPtr, InPoolIndex, InBlockSize, LocalArenaParams);
 		}
 		// return true if a pointer can be pushed
-		FORCEINLINE bool CanFree(uint32 InPoolIndex, uint32 InBlockSize, const FArenaParams& LocalArenaParams)
+		UE_FORCEINLINE_HINT bool CanFree(uint32 InPoolIndex, uint32 InBlockSize, const FArenaParams& LocalArenaParams)
 		{
 			return FreeLists[InPoolIndex].CanPushToFront(InPoolIndex, InBlockSize, LocalArenaParams);
 		}
@@ -401,7 +401,7 @@ class FMallocBinnedGPU final : public FMalloc
 	};
 
 
-	FORCEINLINE uint64 PoolIndexFromPtr(const void* Ptr) 
+	inline uint64 PoolIndexFromPtr(const void* Ptr) 
 	{
 		if (PoolSearchDiv == 0)
 		{
@@ -443,24 +443,24 @@ class FMallocBinnedGPU final : public FMalloc
 		return PoolIndex;
 	}
 
-	FORCEINLINE uint8* PoolBasePtr(uint32 InPoolIndex)
+	UE_FORCEINLINE_HINT uint8* PoolBasePtr(uint32 InPoolIndex)
 	{
 		return PoolBaseVMPtr[InPoolIndex];
 	}
-	FORCEINLINE uint64 PoolIndexFromPtrChecked(const void* Ptr)
+	inline uint64 PoolIndexFromPtrChecked(const void* Ptr)
 	{
 		uint64 Result = PoolIndexFromPtr(Ptr);
 		check(Result < ArenaParams.PoolCount);
 		return Result;
 	}
 
-	FORCEINLINE bool IsOSAllocation(const void* Ptr)
+	UE_FORCEINLINE_HINT bool IsOSAllocation(const void* Ptr)
 	{
 		return PoolIndexFromPtr(Ptr) >= ArenaParams.PoolCount;
 	}
 
 
-	FORCEINLINE void* BlockOfBlocksPointerFromContainedPtr(const void* Ptr, uint8 PagesPlatformForBlockOfBlocks, uint32& OutBlockOfBlocksIndex)
+	inline void* BlockOfBlocksPointerFromContainedPtr(const void* Ptr, uint8 PagesPlatformForBlockOfBlocks, uint32& OutBlockOfBlocksIndex)
 	{
 		uint32 PoolIndex = PoolIndexFromPtrChecked(Ptr);
 		uint8* PoolStart = PoolBasePtr(PoolIndex);
@@ -472,7 +472,7 @@ class FMallocBinnedGPU final : public FMalloc
 		check(Result < PoolStart + ArenaParams.MaxMemoryPerBlockSize);
 		return Result;
 	}
-	FORCEINLINE uint8* BlockPointerFromIndecies(uint32 InPoolIndex, uint32 BlockOfBlocksIndex, uint32 BlockOfBlocksSize)
+	inline uint8* BlockPointerFromIndecies(uint32 InPoolIndex, uint32 BlockOfBlocksIndex, uint32 BlockOfBlocksSize)
 	{
 		uint8* PoolStart = PoolBasePtr(InPoolIndex);
 		uint8* Ptr = PoolStart + BlockOfBlocksIndex * uint64(BlockOfBlocksSize);
@@ -482,7 +482,7 @@ class FMallocBinnedGPU final : public FMalloc
 	CORE_API FPoolInfoSmall* PushNewPoolToFront(FMallocBinnedGPU& Allocator, uint32 InBlockSize, uint32 InPoolIndex, uint32& OutBlockOfBlocksIndex);
 	CORE_API FPoolInfoSmall* GetFrontPool(FPoolTable& Table, uint32 InPoolIndex, uint32& OutBlockOfBlocksIndex);
 
-	FORCEINLINE bool AdjustSmallBlockSizeForAlignment(SIZE_T& InOutSize, uint32 Alignment)
+	inline bool AdjustSmallBlockSizeForAlignment(SIZE_T& InOutSize, uint32 Alignment)
 	{
 		if ((InOutSize <= ArenaParams.MaxPoolSize) & (Alignment <= ArenaParams.MinimumAlignment)) // one branch, not two
 		{
@@ -522,7 +522,7 @@ public:
 
 	// FMalloc interface.
 	CORE_API virtual bool IsInternallyThreadSafe() const override;
-	FORCEINLINE virtual void* Malloc(SIZE_T Size, uint32 Alignment) override
+	inline virtual void* Malloc(SIZE_T Size, uint32 Alignment) override
 	{
 		Alignment = FMath::Max<uint32>(Alignment, ArenaParams.MinimumAlignment);
 
@@ -552,13 +552,13 @@ public:
 
 		return Result;
 	}
-	FORCEINLINE virtual void* Realloc(void* Ptr, SIZE_T NewSize, uint32 Alignment) override
+	inline virtual void* Realloc(void* Ptr, SIZE_T NewSize, uint32 Alignment) override
 	{
 		check(!"MallocBinnedGPU cannot realloc memory because the memory is assumed to not be writable by the CPU");
 		return nullptr;
 	}
 
-	FORCEINLINE virtual void Free(void* Ptr) override
+	inline virtual void Free(void* Ptr) override
 	{
 		uint64 PoolIndex = PoolIndexFromPtr(Ptr);
 		if (PoolIndex < ArenaParams.PoolCount)
@@ -576,7 +576,7 @@ public:
 		}
 		FreeExternal(Ptr);
 	}
-	FORCEINLINE virtual bool GetAllocationSize(void *Ptr, SIZE_T &SizeOut) override
+	inline virtual bool GetAllocationSize(void *Ptr, SIZE_T &SizeOut) override
 	{
 		uint64 PoolIndex = PoolIndexFromPtr(Ptr);
 		if (PoolIndex < ArenaParams.PoolCount)
@@ -587,7 +587,7 @@ public:
 		return GetAllocationSizeExternal(Ptr, SizeOut);
 	}
 
-	FORCEINLINE virtual SIZE_T QuantizeSize(SIZE_T Count, uint32 Alignment) override
+	inline virtual SIZE_T QuantizeSize(SIZE_T Count, uint32 Alignment) override
 	{
 		check(DEFAULT_ALIGNMENT <= ArenaParams.MinimumAlignment); // used below
 		checkSlow((Alignment & (Alignment - 1)) == 0); // Check the alignment is a power of two
@@ -622,7 +622,7 @@ public:
 	/** Dumps current allocator stats to the log. */
 	CORE_API virtual void DumpAllocatorStats(class FOutputDevice& Ar) override;
 
-	FORCEINLINE uint32 BoundSizeToPoolIndex(SIZE_T Size)
+	inline uint32 BoundSizeToPoolIndex(SIZE_T Size)
 	{
 		auto Index = ((Size + ArenaParams.MinimumAlignment - 1) >> ArenaParams.MinimumAlignmentShift);
 		checkSlow(Index >= 0 && Index <= (ArenaParams.MaxPoolSize >> ArenaParams.MinimumAlignmentShift)); // and it should be in the table
@@ -630,7 +630,7 @@ public:
 		checkSlow(PoolIndex >= 0 && PoolIndex < ArenaParams.PoolCount);
 		return PoolIndex;
 	}
-	FORCEINLINE uint32 PoolIndexToBlockSize(uint32 PoolIndex)
+	UE_FORCEINLINE_HINT uint32 PoolIndexToBlockSize(uint32 PoolIndex)
 	{
 		return uint32(SmallBlockSizesReversedShifted[ArenaParams.PoolCount - PoolIndex - 1]) << ArenaParams.MinimumAlignmentShift;
 	}

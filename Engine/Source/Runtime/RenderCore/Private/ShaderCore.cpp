@@ -37,6 +37,7 @@
 #include "ShaderCompilerCore.h"
 #include "ShaderCompilerDefinitions.h"
 #include "ShaderCompilerJobTypes.h"
+#include "ShaderCompileWorkerUtil.h"
 #include "ShaderDiagnostics.h"
 #include "Stats/StatsMisc.h"
 #include "String/Find.h"
@@ -59,7 +60,7 @@ namespace FShaderStatTagNames
 	extern RENDERCORE_API const FName AnalysisArtifactsName = TEXT("ShaderStatTags.AnalysisArtifacts");
 }
 
-bool operator==(const FShaderStatVariant LHS, const FShaderStatVariant RHS)
+bool operator==(const FShaderStatVariant& LHS, const FShaderStatVariant& RHS)
 {
 	if (LHS.IsType<bool>() && RHS.IsType<bool>())
 	{
@@ -83,6 +84,57 @@ bool operator==(const FShaderStatVariant LHS, const FShaderStatVariant RHS)
 	}
 
 	return false;
+}
+
+bool operator<(const FShaderStatVariant& LHS, const FShaderStatVariant& RHS)
+{
+	if (LHS.IsType<bool>() && RHS.IsType<bool>())
+	{
+		return LHS.Get<bool>() < RHS.Get<bool>();
+	}
+	else if (LHS.IsType<float>() && RHS.IsType<float>()) 
+	{
+		return LHS.Get<float>() < RHS.Get<float>();
+	}
+	else if (LHS.IsType<int32>() && RHS.IsType<int32>())
+	{
+		return LHS.Get<int32>() < RHS.Get<int32>();
+	}
+	else if (LHS.IsType<uint32>() && RHS.IsType<uint32>())
+	{
+		return LHS.Get<uint32>() < RHS.Get<uint32>();
+	}
+	else if (LHS.IsType<FString>() && RHS.IsType<FString>())
+	{
+		return LHS.Get<FString>() < RHS.Get<FString>();
+	}
+
+	return false;
+}
+
+FStringBuilderBase& operator<<(FStringBuilderBase& Builder, const FShaderStatVariant& Variant)
+{
+	if (Variant.IsType<bool>())
+	{
+		Builder << Variant.Get<bool>();
+	}
+	else if (Variant.IsType<float>())
+	{
+		Builder << Variant.Get<float>();
+	}
+	else if (Variant.IsType<int32>())
+	{
+		Builder << Variant.Get<int32>();
+	}
+	else if (Variant.IsType<uint32>())
+	{
+		Builder << Variant.Get<uint32>();
+	}
+	else if (Variant.IsType<FString>())
+	{
+		Builder << Variant.Get<FString>();
+	}
+	return Builder;
 }
 
 void FGenericShaderStat::StreamArchive(FArchive& Ar)
@@ -119,6 +171,41 @@ void FGenericShaderStat::StreamArchive(FArchive& Ar)
 bool FGenericShaderStat::operator==(const FGenericShaderStat& RHS) const
 {
 	return (StatName == RHS.StatName) && (Value == RHS.Value) && (Flags == RHS.Flags) && (TagName == RHS.TagName);
+}
+
+bool FGenericShaderStat::operator<(const FGenericShaderStat& RHS) const
+{
+	int32 NameComp = StatName.Compare(RHS.StatName);
+	if (NameComp != 0)
+	{
+		return NameComp < 0;
+	}
+	
+	if (!(Value == RHS.Value))
+	{
+		return Value < RHS.Value;
+	}
+	
+	if (Flags != RHS.Flags)
+	{
+		return Flags < RHS.Flags;
+	}
+
+	return TagName.Compare(RHS.TagName) < 0;
+}
+
+FStringBuilderBase& operator<<(FStringBuilderBase& Builder, const FGenericShaderStat& Stat)
+{
+	Builder << Stat.StatName << TEXT("=") << Stat.Value;
+	if (!Stat.TagName.IsNone())
+	{
+		Builder.Appendf(TEXT(" (Tag=%s)"), *Stat.TagName.ToString());
+	}
+	if (Stat.Flags == FGenericShaderStat::EFlags::Hidden)
+	{
+		Builder << TEXT(" (hidden)");
+	}
+	return Builder;
 }
 
 static TAutoConsoleVariable<bool> CVarDumpDebugInfoForCacheHits(
@@ -240,13 +327,13 @@ void FShaderCompilerDefinitions::InitializeInitialDefines(const FShaderCompilerD
 
 struct FShaderFileCacheEntry
 {
-	FString Source;
+	FShaderSharedStringPtr Source;
 	FShaderSharedAnsiStringPtr StrippedSource;				// Source with comments stripped out, and converted to ANSICHAR
 	FShaderPreprocessDependenciesShared Dependencies;		// Stripped source with include dependencies, all in one shareable struct
 	
 	bool IsEmpty() const
 	{
-		return Source.IsEmpty() && !StrippedSource.IsValid() && !Dependencies.IsValid();
+		return !Source.IsValid() && !StrippedSource.IsValid() && !Dependencies.IsValid();
 	}
 };
 
@@ -695,16 +782,14 @@ public:
 	}
 };
 
-inline ERHIBindlessConfiguration GetBindlessConfiguration(FName ShaderFormat, const TCHAR* SettingName, IConsoleVariable* CVar)
+inline ERHIBindlessConfiguration GetBindlessConfiguration(EShaderPlatform ShaderPlatform, const TCHAR* SettingName, IConsoleVariable* CVar)
 {
-	const EShaderPlatform ShaderPlatform = ShaderFormatToLegacyShaderPlatform(ShaderFormat);
-
 	FString SettingValue;
 #if WITH_EDITOR
+	const FName ShaderFormat = FDataDrivenShaderPlatformInfo::GetShaderFormat(ShaderPlatform);
 	if (FConfigCacheIni* PlatformConfig = FShaderSettingHelper::GetPlatformConfigForFormat(ShaderFormat))
 	{
-		const FString ShaderFormatStr = ShaderFormat.ToString();
-		SettingValue = PlatformConfig->GetStr(*ShaderFormatStr, SettingName, GEngineIni);
+		RHIGetShaderPlatformConfigurationString(SettingValue, PlatformConfig, ShaderPlatform, SettingName);
 	}
 #endif
 
@@ -717,17 +802,70 @@ inline ERHIBindlessConfiguration GetBindlessConfiguration(FName ShaderFormat, co
 	return RHIParseBindlessConfiguration(ShaderPlatform, SettingValue, CVarString);
 }
 
-ERHIBindlessConfiguration UE::ShaderCompiler::GetBindlessResourcesConfiguration(FName ShaderFormat)
+ERHIBindlessConfiguration UE::ShaderCompiler::GetBindlessConfiguration(EShaderPlatform ShaderPlatform)
 {
-	static IConsoleVariable* const BindlessResourcesCVar = IConsoleManager::Get().FindConsoleVariable(TEXT("rhi.Bindless.Resources"));
-	return GetBindlessConfiguration(ShaderFormat, TEXT("BindlessResources"), BindlessResourcesCVar);
+	static IConsoleVariable* const BindlessResourcesCVar = IConsoleManager::Get().FindConsoleVariable(TEXT("rhi.Bindless"));
+	return GetBindlessConfiguration(ShaderPlatform, TEXT("BindlessConfiguration"), BindlessResourcesCVar);
 }
 
+// deprecated
+ERHIBindlessConfiguration UE::ShaderCompiler::GetBindlessResourcesConfiguration(FName ShaderFormat)
+{
+	return GetBindlessConfiguration(ShaderFormatToLegacyShaderPlatform(ShaderFormat));
+}
+
+// deprecated
 ERHIBindlessConfiguration UE::ShaderCompiler::GetBindlessSamplersConfiguration(FName ShaderFormat)
 {
-	static IConsoleVariable* const BindlessSamplersCVar = IConsoleManager::Get().FindConsoleVariable(TEXT("rhi.Bindless.Samplers"));
-	return GetBindlessConfiguration(ShaderFormat, TEXT("BindlessSamplers"), BindlessSamplersCVar);
+	return GetBindlessConfiguration(ShaderFormatToLegacyShaderPlatform(ShaderFormat));
 }
+
+static bool CheckCombinedCompilerFlags(const FShaderCompilerInput& Input, ECompilerFlags InFlags)
+{
+	return Input.Environment.CompilerFlags.Contains(InFlags) || (Input.SharedEnvironment.IsValid() && Input.SharedEnvironment->CompilerFlags.Contains(InFlags));
+}
+
+bool UE::ShaderCompiler::ShouldCompileWithBindlessEnabled(EShaderPlatform ShaderPlatform, const FShaderCompilerInput& Input)
+{
+	if (!FDataDrivenShaderPlatformInfo::GetSupportsBindless(Input.Target.GetPlatform()) || Input.Environment.CompilerFlags.Contains(CFLAG_ForceBindful))
+	{
+		return false;
+	}
+
+	// If inline raytracing is enabled and bindless is required, make sure bindless is enabled for raytracing at least
+	if (Input.Environment.CompilerFlags.Contains(CFLAG_InlineRayTracing) && FDataDrivenShaderPlatformInfo::GetRequiresBindlessForInlineRayTracing(Input.Target.GetPlatform()))
+	{
+		check(UE::ShaderCompiler::GetBindlessConfiguration(ShaderPlatform) != ERHIBindlessConfiguration::Disabled);
+		return true;
+	}
+
+	const ERHIBindlessConfiguration BindlessConfig = UE::ShaderCompiler::GetBindlessConfiguration(ShaderPlatform);
+
+	switch (BindlessConfig)
+	{
+	case ERHIBindlessConfiguration::All:
+		return true;
+
+	case ERHIBindlessConfiguration::Minimal:
+		if (CheckCombinedCompilerFlags(Input, CFLAG_SupportsMinimalBindless))
+		{
+			return true;
+		}
+		[[fallthrough]];
+
+	case ERHIBindlessConfiguration::RayTracing:
+		if (IsRayTracingShaderFrequency(Input.Target.GetFrequency()))
+		{
+			return true;
+		}
+		[[fallthrough]];
+
+	default:
+	case ERHIBindlessConfiguration::Disabled:
+		return false;
+	}
+}
+
 
 bool ShouldGenerateShaderSymbols(FName ShaderFormat)
 {
@@ -817,6 +955,38 @@ bool GetShaderSymbolPathOverride(FString& OutPathOverride, FName ShaderFormat)
 		return !OutPathOverride.IsEmpty();
 	}
 	return false;
+}
+
+bool GetShaderFileNameOverride(FString& OutFileNameOverride, const TCHAR* Cvar, FName ShaderFormat, FName PlatformName)
+{
+	FString OutFileName;
+	const FShaderSymbolSettingHelper SymbolFileNameOverride(Cvar);
+	if (SymbolFileNameOverride.GetString(OutFileName, ShaderFormat))
+	{
+		if (!OutFileName.IsEmpty())
+		{
+			// Allow the user to specify the location of the per-platform string.
+			OutFileName = OutFileName.Replace(TEXT("{Platform}"), *PlatformName.ToString(), ESearchCase::IgnoreCase);
+
+			// Allow adding name of the DLC if any to differentiate cooks, and one or more optional formatting dashes
+			FString DLCName;
+			FParse::Value(FCommandLine::Get(), TEXT("-dlcname="), DLCName);
+			OutFileName = OutFileName.Replace(TEXT("{?DLC-}"), DLCName.IsEmpty() ? TEXT("") : TEXT("-"), ESearchCase::IgnoreCase);
+			OutFileName = OutFileName.Replace(TEXT("{DLC}"), *DLCName, ESearchCase::IgnoreCase);
+
+			// Sanitize for safety
+			OutFileName.TrimStartAndEndInline();
+			OutFileName = FPaths::MakeValidFileName(OutFileName, TEXT('_'));
+		}
+	}
+
+	if (OutFileName.IsEmpty())
+	{
+		return false;
+	}
+
+	OutFileNameOverride = OutFileName;
+	return true;
 }
 
 EWriteShaderSymbols GetWriteShaderSymbolsOptions(FName ShaderFormat)
@@ -1328,18 +1498,6 @@ void FShaderCompilerEnvironment::SetDefine(FShaderCompilerDefineNameCache& Name,
 	}
 }
 
-int32 FShaderCompilerEnvironment::GetIntegerValue(FName Name) const
-{
-	checkf(Definitions.IsValid(), TEXT("GetIntegerValue is not supported on FShaderCompilerEnvironment in hashing mode"));
-	return Definitions->GetIntegerValue(Name);
-}
-
-int32 FShaderCompilerEnvironment::GetIntegerValue(FShaderCompilerDefineNameCache& NameCache, int32 ResultIfNotFound) const
-{
-	checkf(Definitions.IsValid(), TEXT("GetIntegerValue is not supported on FShaderCompilerEnvironment in hashing mode"));
-	return Definitions->GetIntegerValue(NameCache, ResultIfNotFound);
-}
-
 bool FShaderCompilerEnvironment::ContainsDefinition(FName Name) const
 {
 	if (Definitions.IsValid())
@@ -1655,19 +1813,30 @@ public:
 				UE_DEBUG_BREAK();
 			}
 		}
+		double PreprocessStartTime = FPlatformTime::Seconds();
 		Job.PreprocessOutput.bSucceeded = Backend->PreprocessShader(Job.Input, Environment, Job.PreprocessOutput);
+		Job.PreprocessOutput.PreprocessTime = FPlatformTime::Seconds() - PreprocessStartTime;
+
 		if (Job.PreprocessOutput.bSucceeded && Backend->RequiresSecondaryCompile(Job.Input, Environment, Job.PreprocessOutput))
 		{
+			PreprocessStartTime = FPlatformTime::Seconds();
+			// check that we're not compiling for a pipeline; this would be theretically possible to support but we'd have to enforce that all jobs in the pipeline
+			// have a secondary compile if any do, to ensure interpolators match across pipeline stages. currently there's no such guarantee so this is a safety measure.
+			checkf(!Job.Input.bCompilingForShaderPipeline, TEXT("Cannot combine shader pipeline interpolator removal optimization with secondary compilation at this time"));
 			Job.SecondaryPreprocessOutput = MakeUnique<FShaderPreprocessOutput>();
 			Job.SecondaryPreprocessOutput->bIsSecondary = true;
-			Job.PreprocessOutput.bSucceeded &= Backend->PreprocessShader(Job.Input, Environment, *Job.SecondaryPreprocessOutput);
+			Job.SecondaryPreprocessOutput->bSucceeded = Backend->PreprocessShader(Job.Input, Environment, *Job.SecondaryPreprocessOutput);
+			Job.SecondaryPreprocessOutput->PreprocessTime = FPlatformTime::Seconds() - PreprocessStartTime;
+
+			// Mark the main job preprocess output as failed if the secondary preprocess fails, even if the primary succeeds
+			// This means the job submission code only needs to check one flag to determine whether to actually submit the job 
+			// (no point in trying to compile if either of the two preprocess steps fail)
+			Job.PreprocessOutput.bSucceeded &= Job.SecondaryPreprocessOutput->bSucceeded;
 		}
 	}
 
 	static bool PreprocessShaderInternal(const IShaderFormat* Backend, FShaderCompileJob& Job)
 	{
-		const double StartPreprocessTime = FPlatformTime::Seconds();
-
 		if (IsValidRef(Job.Input.SharedEnvironment))
 		{
 			// only create new environment & merge if necessary, save some allocs
@@ -1682,43 +1851,63 @@ public:
 			PreprocessShaderInternal(Backend, Job, Job.Input.Environment);
 		}
 
-		if (Job.PreprocessOutput.bSucceeded)
-		{
-			if (!Job.Input.Environment.CompilerFlags.Contains(CFLAG_DisableSourceStripping))
+		bool bSucceeded = true;
+
+		auto PostPreprocessFunc = [&Job, &bSucceeded](FShaderPreprocessOutput& PreprocessOutput, FStringView DiagPrefix = FStringView())
 			{
-				// if the preprocessed job cache is enabled we strip the preprocessed code if not explicitly disabled; this removes comments, 
-				// line directives and blank lines to improve deduplication (and populates data required to remap diagnostic messages to correct
-				// filenames and line numbers)
-				Job.PreprocessOutput.StripCode(Job.Input.NeedsOriginalShaderSource());
-
-				FShaderCompilerInputHash Hash = Job.GetInputHash();
-				// Replace the placeholder debug hash value appended in StripCode with the real job input hash
-				FShaderSource::FViewType DebugHashStr = GetShaderSourceDebugHashPrefix();
-				FShaderSource::FViewType SourceView = Job.PreprocessOutput.GetSourceView();
-				int32 DebugHashLoc = SourceView.Find(DebugHashStr) + DebugHashStr.Len();
-				int32 NewlineLoc = SourceView.Find(ANSITEXTVIEW("\n"), DebugHashLoc);
-				FShaderSource::TStringBuilder<2 * sizeof(FShaderCompilerInputHash::ByteArray) + 1> HashStr;
-				HashStr << Hash;
-				// handle case where we didn't add the debug hash association (this can be disabled by a cvar for debugging purposes)
-				if (NewlineLoc - DebugHashLoc == HashStr.Len())
+				if (PreprocessOutput.bSucceeded)
 				{
-					FMemory::Memcpy(Job.PreprocessOutput.EditSource().GetData() + DebugHashLoc, HashStr.GetData(), sizeof(FShaderSource::CharType) * HashStr.Len());
+					if (!Job.Input.Environment.CompilerFlags.Contains(CFLAG_DisableSourceStripping))
+					{
+						// if the preprocessed job cache is enabled we strip the preprocessed code if not explicitly disabled; this removes comments, 
+						// line directives and blank lines to improve deduplication (and populates data required to remap diagnostic messages to correct
+						// filenames and line numbers)
+						PreprocessOutput.StripCode(Job.Input.NeedsOriginalShaderSource());
+						FShaderCompilerInputHash Hash = Job.GetInputHash();
+						// Replace the placeholder debug hash value appended in StripCode with the real job input hash
+						FShaderSource::FViewType DebugHashStr = GetShaderSourceDebugHashPrefix();
+						FShaderSource::FViewType SourceView = PreprocessOutput.GetSourceView();
+						int32 DebugHashLoc = SourceView.Find(DebugHashStr) + DebugHashStr.Len();
+						int32 NewlineLoc = SourceView.Find(ANSITEXTVIEW("\n"), DebugHashLoc);
+						FShaderSource::TStringBuilder<2 * sizeof(FShaderCompilerInputHash::ByteArray) + 1> HashStr;
+						HashStr << Hash;
+						// handle case where we didn't add the debug hash association (this can be disabled by a cvar for debugging purposes)
+						if (NewlineLoc - DebugHashLoc == HashStr.Len())
+						{
+							FMemory::Memcpy(PreprocessOutput.EditSource().GetData() + DebugHashLoc, HashStr.GetData(), sizeof(FShaderSource::CharType) * HashStr.Len());
+						}
+					}
+					// always compress the code after stripping to minimize memory footprint
+					PreprocessOutput.CompressCode();
 				}
-			}
+				
+				// append a prefix to secondary job error messages to distinguish them from the primary compilation
+				if (!DiagPrefix.IsEmpty())
+				{
+					for (FShaderCompilerError& Error : PreprocessOutput.Errors)
+					{
+						Error.StrippedErrorMessage = DiagPrefix + Error.StrippedErrorMessage;
+					}
+				}
+				Job.Output.Errors.Append(PreprocessOutput.Errors);
+				bSucceeded &= PreprocessOutput.bSucceeded;
+			};
 
-			// always compress the code after stripping to minimize memory footprint
-			Job.PreprocessOutput.CompressCode();
+		PostPreprocessFunc(Job.PreprocessOutput);
+		if (Job.SecondaryPreprocessOutput.IsValid())
+		{
+			TStringBuilder<128> DiagPrefix;
+			DiagPrefix << "(" << Backend->GetSecondaryCompileName() << ") ";
+			PostPreprocessFunc(*Job.SecondaryPreprocessOutput, DiagPrefix);
 		}
 
-		Job.PreprocessOutput.ElapsedTime = FPlatformTime::Seconds() - StartPreprocessTime;
-		Job.Output.PreprocessTime = Job.PreprocessOutput.ElapsedTime;
-		Job.Output.ShaderDiagnosticDatas = Job.PreprocessOutput.GetDiagnosticDatas();
-		Job.Output.Errors.Append(Job.PreprocessOutput.Errors);
-		return Job.PreprocessOutput.bSucceeded;
+		return bSucceeded;
 	}
 
-	static void CombineOutputs(const IShaderFormat* Compiler, FShaderCompileJob& Job)
+	static void CombineCodeOutputs(const IShaderFormat* Compiler, FShaderCompileJob& Job)
 	{
+		check(Job.SecondaryOutput.IsValid());
+
 		// Pack shader code results together
 		// [int32 key][uint32 primary length][uint32 secondary length][full primary shader code][full secondary shader code]
 		TArray<uint8> CombinedSource;
@@ -1744,6 +1933,10 @@ public:
 		Job.Output.ShaderCode = {};
 		Job.Output.ShaderCode.GetWriteAccess() = MoveTemp(CombinedSource);
 		Job.Output.ShaderCode.FinalizeShaderCode(SymbolsBuffer);
+
+		// note: we intentionally keep the secondary output object around so duplicate/cache hit jobs can also dump debug info. it's a bit of memory overhead but preferable
+		// to requiring that enabling/disabling debug information mutates the DDC key (which would be necessary if we cleared it, since we output separate debug information 
+		// for the secondary jobs).
 	}
 
 	static void InvokeCompile(const IShaderFormat* Compiler, FShaderCompileJob& Job, const FString& WorkingDirectory, FString& OutExceptionMsg, FString& OutExceptionCallstack)
@@ -1752,9 +1945,13 @@ public:
 		__try
 #endif
 		{
+			// decompress if necessary; this is a no-op if source is not compressed.
+			Job.PreprocessOutput.DecompressCode();
+
 			if (Job.SecondaryOutput.IsValid())
 			{
 				check(Job.SecondaryPreprocessOutput.IsValid());
+				Job.SecondaryPreprocessOutput->DecompressCode();
 				Compiler->CompilePreprocessedShader(Job.Input, Job.PreprocessOutput, *Job.SecondaryPreprocessOutput, Job.Output, *Job.SecondaryOutput, WorkingDirectory);
 			}
 			else
@@ -1773,41 +1970,34 @@ public:
 	static void CompileShaderInternal(const IShaderFormat* Compiler, FShaderCompileJob& Job, const FString& WorkingDirectory, FString& OutExceptionMsg, FString& OutExceptionCallstack, int32* CompileCount)
 	{
 		double TimeStart = FPlatformTime::Seconds();
-		if (!Job.PreprocessOutput.GetSucceeded())
-		{
-			PreprocessShaderInternal(Compiler, Job);
-		}
+
+		// the only intended case where we can get to the compile step on a job which failed preprocessing is 
+		// when running the dumped debug compile for such a job. this is intended to allow inspection of the
+		// contents of the FShaderCompileInput (and by extension FShaderCompilerEnvironment(s)) for the job;
+		// so having a check here is a convenience to break the debugger at a point where these things can
+		// easily be inspected.
+		check(Job.PreprocessOutput.GetSucceeded());
 
 		Job.Output.Errors.Append(Job.PreprocessOutput.Errors);
 		
-		// decompress if necessary; this is a no-op if source is not compressed.
-		Job.PreprocessOutput.DecompressCode();
-
-		if (Job.PreprocessOutput.bSucceeded)
+		if (Job.SecondaryPreprocessOutput.IsValid())
 		{
-			if (Job.SecondaryPreprocessOutput.IsValid())
-			{
-				Job.SecondaryOutput = MakeUnique<FShaderCompilerOutput>();
-			}
-			InvokeCompile(Compiler, Job, WorkingDirectory, OutExceptionMsg, OutExceptionCallstack);
-			if (Job.SecondaryOutput.IsValid())
-			{
-				Job.Output.bSucceeded = Job.Output.bSucceeded && Job.SecondaryOutput->bSucceeded;
-				// ensure the target field is set on the job output struct as we use it for validation during serialization
-				Job.SecondaryOutput->Target = Job.Input.Target;
-				// also set the job input hash on the output struct for validation purposes
-				Job.SecondaryOutput->ValidateInputHash = Job.Input.Hash;
-				Job.SecondaryOutput->ShaderCode.FinalizeShaderCode();
-				if (Job.SecondaryOutput->bSucceeded)
-				{
-					Job.SecondaryOutput->GenerateOutputHash();
-				}
-				CombineOutputs(Compiler, Job);
-			}
+			Job.SecondaryOutput = MakeUnique<FShaderCompilerOutput>();
 		}
-		else
+		InvokeCompile(Compiler, Job, WorkingDirectory, OutExceptionMsg, OutExceptionCallstack);
+		if (Job.SecondaryOutput.IsValid())
 		{
-			Job.Output.bSucceeded = false;
+			Job.Output.bSucceeded = Job.Output.bSucceeded && Job.SecondaryOutput->bSucceeded;
+			// ensure the target field is set on the job output struct as we use it for validation during serialization
+			Job.SecondaryOutput->Target = Job.Input.Target;
+			// also set the job input hash on the output struct for validation purposes
+			Job.SecondaryOutput->ValidateInputHash = Job.Input.Hash;
+			Job.SecondaryOutput->ShaderCode.FinalizeShaderCode();
+			if (Job.SecondaryOutput->bSucceeded)
+			{
+				Job.SecondaryOutput->GenerateOutputHash();
+			}
+			CombineCodeOutputs(Compiler, Job);
 		}
 
 		// ensure the target field is set on the job output struct as we use it for validation during serialization
@@ -1996,15 +2186,9 @@ void AddShaderSourceFileEntry(TArray<FString>& OutVirtualFilePaths, FString Virt
 	{
 		OutVirtualFilePaths.Add(VirtualFilePath);
 
-		TArray<FString> ShaderIncludes;
-
 		const uint32 DepthLimit = 100;
 		const bool bPreprocessDependencies = true;
 		InternalGetShaderIncludes(*VirtualFilePath, *VirtualFilePath, OutVirtualFilePaths, ShaderPlatform, DepthLimit, false, ShaderPlatformName, bPreprocessDependencies);
-		for( int32 IncludeIdx=0; IncludeIdx < ShaderIncludes.Num(); IncludeIdx++ )
-		{
-			OutVirtualFilePaths.AddUnique(ShaderIncludes[IncludeIdx]);
-		}
 	}
 }
 
@@ -2290,12 +2474,16 @@ inline int NewlineCharCount(TCHAR First, TCHAR Second)
 // Given an FString containing the contents of a shader source file, populates the given array with contents of
 // that source file with all comments stripped. This is needed since the STB preprocessor itself does not strip 
 // comments.
-void ShaderConvertAndStripComments(const FString& ShaderSource, TArray<ANSICHAR>& OutStripped)
+void ShaderConvertAndStripComments(const FString& ShaderSource, TArray<ANSICHAR>& OutStripped, EConvertAndStripFlags Flags)
 {
+	bool bSkipSimdPadding = EnumHasAnyFlags(Flags, EConvertAndStripFlags::NoSimdPadding);
+	// need extra null chars at the end of the stripped string - one null terminator plus 15 optional padding characters for SIMD-safe reads
+	const uint8 NullCharCount = bSkipSimdPadding ? 1 : 16;
+	
 	// STB preprocessor does not strip comments, so we do so here before returning the loaded source
 	// Doing so is barely more costly than the memcopy we require anyways so has negligible overhead.
 	// Reserve worst case (i.e. assuming there are no comments at all) to avoid reallocation
-	int32 BufferSize = ShaderSource.Len() + 16;		// need extra for null terminator plus padding for SSE read operations at the end of the buffer
+	int32 BufferSize = ShaderSource.Len() + NullCharCount;
 	OutStripped.SetNumUninitialized(BufferSize);
 
 	ANSICHAR* CurrentOut = OutStripped.GetData();
@@ -2522,9 +2710,10 @@ void ShaderConvertAndStripComments(const FString& ShaderSource, TArray<ANSICHAR>
 			}
 		}
 	}
+
 	// Null terminate after comment-stripped copy, plus 15 zero padding characters for SSE safe reads
-	check(CurrentOut + 16 <= (OutStripped.GetData() + BufferSize));
-	for (int32 TerminateAndPadIndex = 0; TerminateAndPadIndex < 16; TerminateAndPadIndex++)
+	check(CurrentOut + NullCharCount <= (OutStripped.GetData() + BufferSize));
+	for (int32 TerminateAndPadIndex = 0; TerminateAndPadIndex < NullCharCount; TerminateAndPadIndex++)
 	{
 		*CurrentOut++ = 0;
 	}
@@ -2533,7 +2722,7 @@ void ShaderConvertAndStripComments(const FString& ShaderSource, TArray<ANSICHAR>
 	OutStripped.SetNum(CurrentOut - OutStripped.GetData(), EAllowShrinking::No);
 }
 
-bool LoadShaderSourceFile(const TCHAR* InVirtualFilePath, EShaderPlatform ShaderPlatform, FString* OutFileContents, TArray<FShaderCompilerError>* OutCompileErrors, const FName* ShaderPlatformName, FShaderSharedAnsiStringPtr* OutStrippedContents) // TODO: const FString&
+bool LoadCachedShaderSourceFile(const TCHAR* InVirtualFilePath, EShaderPlatform ShaderPlatform, FShaderSharedStringPtr* OutFileContents, TArray<FShaderCompilerError>* OutCompileErrors, const FName* ShaderPlatformName, FShaderSharedAnsiStringPtr* OutStrippedContents)
 {
 #if WITH_EDITORONLY_DATA
 	// it's not expected that cooked platforms get here, but if they do, this is the final out
@@ -2543,7 +2732,6 @@ bool LoadShaderSourceFile(const TCHAR* InVirtualFilePath, EShaderPlatform Shader
 	}
 
 	bool bResult = false;
-	bool bFoundValidFile = false;
 
 	STAT(double ShaderFileLoadingTime = 0);
 
@@ -2553,26 +2741,34 @@ bool LoadShaderSourceFile(const TCHAR* InVirtualFilePath, EShaderPlatform Shader
 		FString VirtualFilePath(InVirtualFilePath);
 		FixupShaderFilePath(VirtualFilePath, ShaderPlatform, ShaderPlatformName);
 
-		bResult = 
-			GShaderFileCache.FindOrTryProduceAndApply(VirtualFilePath,
-				[&VirtualFilePath, &OutCompileErrors](FShaderFileCacheEntry& CachedFile)
+		GShaderFileCache.FindOrTryProduceAndApply(VirtualFilePath,
+			[&VirtualFilePath, OutCompileErrors](FShaderFileCacheEntry& CachedFile)
+			{
+				FString ShaderFilePath = GetShaderSourceFilePath(VirtualFilePath, OutCompileErrors);
+
+				if (!ShaderFilePath.IsEmpty())
 				{
-					FString ShaderFilePath = GetShaderSourceFilePath(VirtualFilePath, OutCompileErrors);
+					FShaderSharedStringPtr SourceFile = MakeShared<FString>();
 
 					// verify SHA hash of shader files on load. missing entries trigger an error
-					if (!ShaderFilePath.IsEmpty() && FFileHelper::LoadFileToString(CachedFile.Source, *ShaderFilePath, FFileHelper::EHashOptions::EnableVerify | FFileHelper::EHashOptions::ErrorMissingHash))
+					if (FFileHelper::LoadFileToString(*SourceFile, *ShaderFilePath, FFileHelper::EHashOptions::EnableVerify | FFileHelper::EHashOptions::ErrorMissingHash))
 					{
+						CachedFile.Source = MoveTemp(SourceFile);
+
 						TArray<ANSICHAR>* StrippedSource = new TArray<ANSICHAR>;
-						ShaderConvertAndStripComments(CachedFile.Source, *StrippedSource);
+						ShaderConvertAndStripComments(*CachedFile.Source, *StrippedSource);
 						CachedFile.StrippedSource = MakeShareable(StrippedSource);
 
 						return true;
 					}
+				}
 
-					// Create an empty entry if missing files are being cached.
-					return FMissingShaderFileCacheGuard::IsEnabled();
-				},
-				[&bFoundValidFile, &OutFileContents, &OutStrippedContents](const FShaderFileCacheEntry& CachedFile)
+				// Create an empty entry if missing files are being cached.
+				return FMissingShaderFileCacheGuard::IsEnabled();
+			},
+			[&bResult, OutFileContents, OutStrippedContents](const FShaderFileCacheEntry& CachedFile)
+			{
+				if (CachedFile.Source.IsValid())
 				{
 					if (OutFileContents)
 					{
@@ -2582,18 +2778,10 @@ bool LoadShaderSourceFile(const TCHAR* InVirtualFilePath, EShaderPlatform Shader
 					{
 						*OutStrippedContents = CachedFile.StrippedSource;
 					}
-					if (FMissingShaderFileCacheGuard::IsEnabled())
-					{
-						bFoundValidFile = !CachedFile.IsEmpty();
-					}
+					bResult = true;
 				}
-			);
-	}
-
-	// When caching missing files, the map find will always return true, so the result is based on whether it is an empty entry or not.
-	if (FMissingShaderFileCacheGuard::IsEnabled())
-	{
-		bResult = bFoundValidFile;
+			}
+		);
 	}
 
 	INC_FLOAT_STAT_BY(STAT_ShaderCompiling_LoadingShaderFiles,(float)ShaderFileLoadingTime);
@@ -2602,6 +2790,25 @@ bool LoadShaderSourceFile(const TCHAR* InVirtualFilePath, EShaderPlatform Shader
 #else
 	return false;
 #endif // WITH_EDITORONLY_DATA
+}
+
+bool LoadShaderSourceFile(const TCHAR* InVirtualFilePath, EShaderPlatform ShaderPlatform, FString* OutFileContents, TArray<FShaderCompilerError>* OutCompileErrors, const FName* ShaderPlatformName, FShaderSharedAnsiStringPtr* OutStrippedContents) // TODO: const FString&
+{
+#if WITH_EDITORONLY_DATA
+	FShaderSharedStringPtr LocalFileContents;
+	FShaderSharedStringPtr* pFileContents = OutFileContents ? &LocalFileContents : nullptr;
+
+	const bool bResult = LoadCachedShaderSourceFile(InVirtualFilePath, ShaderPlatform, pFileContents, OutCompileErrors, ShaderPlatformName, OutStrippedContents);
+
+	if (OutFileContents && LocalFileContents.IsValid())
+	{
+		*OutFileContents = *LocalFileContents;
+	}
+
+	return bResult;
+#else
+	return false;
+#endif
 }
 
 static FString FormatErrorCantFindSourceFile(const TCHAR* VirtualFilePath)
@@ -2758,7 +2965,7 @@ static void AddPreprocessDependency(FShaderPreprocessDependencies& Dependencies,
 /**
  * Recursively populates IncludeFilenames with the unique include filenames found in the shader file named Filename.
  */
-static void InternalGetShaderIncludes(const TCHAR* EntryPointVirtualFilePath, const TCHAR* VirtualFilePath, const FString& FileContents, TArray<FString>& IncludeVirtualFilePaths, EShaderPlatform ShaderPlatform, uint32 DepthLimit, bool AddToIncludeFile, const FName* ShaderPlatformName, FShaderPreprocessDependencies* OutDependencies)
+static void InternalGetShaderIncludes(const TCHAR* EntryPointVirtualFilePath, const TCHAR* VirtualFilePath, FStringView FileContents, TArray<FString>& IncludeVirtualFilePaths, EShaderPlatform ShaderPlatform, uint32 DepthLimit, bool AddToIncludeFile, const FName* ShaderPlatformName, FShaderPreprocessDependencies* OutDependencies)
 {
 	//avoid an infinite loop with a 0 length string
 	if (FileContents.Len() > 0)
@@ -2769,7 +2976,7 @@ static void InternalGetShaderIncludes(const TCHAR* EntryPointVirtualFilePath, co
 		}
 
 		//find the first include directive
-		const TCHAR* IncludeBegin = FindFirstInclude(*FileContents);
+		const TCHAR* IncludeBegin = FindFirstInclude(GetData(FileContents));
 
 		uint32 SearchCount = 0;
 		const uint32 MaxSearchCount = 200;
@@ -2842,11 +3049,14 @@ static void InternalGetShaderIncludes(const TCHAR* EntryPointVirtualFilePath, co
 							}
 
 							// First element in Dependencies is root file, so initialize the StrippedSource pointer in it
-							FString IncludedFileContents;
-							LoadShaderSourceFile(*ExtractedIncludeFilename, ShaderPlatform, &IncludedFileContents, nullptr, ShaderPlatformName,
+							FShaderSharedStringPtr IncludedFileContents;
+							LoadCachedShaderSourceFile(*ExtractedIncludeFilename, ShaderPlatform, &IncludedFileContents, nullptr, ShaderPlatformName,
 								ExtractedIncludeDependencies ? &ExtractedIncludeDependencies->Dependencies[0].StrippedSource : nullptr);
 
-							InternalGetShaderIncludes(EntryPointVirtualFilePath, *ExtractedIncludeFilename, IncludedFileContents, IncludeVirtualFilePaths, ShaderPlatform, DepthLimit - 1, true, ShaderPlatformName, ExtractedIncludeDependencies.Get());
+							if (IncludedFileContents.IsValid())
+							{
+								InternalGetShaderIncludes(EntryPointVirtualFilePath, *ExtractedIncludeFilename, *IncludedFileContents, IncludeVirtualFilePaths, ShaderPlatform, DepthLimit - 1, true, ShaderPlatformName, ExtractedIncludeDependencies.Get());
+							}
 
 							if (ExtractedIncludeDependencies)
 							{
@@ -2968,10 +3178,13 @@ static void InternalGetShaderIncludes(const TCHAR* EntryPointVirtualFilePath, co
 	}
 
 	// First element in Dependencies is root file, so initialize the StrippedSource pointer in it
-	FString FileContents;
-	LoadShaderSourceFile(VirtualFilePath, ShaderPlatform, &FileContents, nullptr, ShaderPlatformName, PreprocessDependencies ? &PreprocessDependencies->Dependencies[0].StrippedSource : nullptr);
+	FShaderSharedStringPtr FileContents;
+	LoadCachedShaderSourceFile(VirtualFilePath, ShaderPlatform, &FileContents, nullptr, ShaderPlatformName, PreprocessDependencies ? &PreprocessDependencies->Dependencies[0].StrippedSource : nullptr);
 
-	InternalGetShaderIncludes(EntryPointVirtualFilePath, VirtualFilePath, FileContents, IncludeVirtualFilePaths, ShaderPlatform, DepthLimit, AddToIncludeFile, ShaderPlatformName, PreprocessDependencies.Get());
+	if (FileContents.IsValid())
+	{
+		InternalGetShaderIncludes(EntryPointVirtualFilePath, VirtualFilePath, *FileContents, IncludeVirtualFilePaths, ShaderPlatform, DepthLimit, AddToIncludeFile, ShaderPlatformName, PreprocessDependencies.Get());
+	}
 
 	if (PreprocessDependencies)
 	{
@@ -3010,8 +3223,8 @@ static bool TryUpdateSingleShaderFilehash(FSHA1& InOutHashState, const TCHAR* Vi
 	for (int32 IncludeIndex = 0; IncludeIndex < IncludeVirtualFilePaths.Num(); IncludeIndex++)
 	{
 		// Load the include file and hash it
-		FString IncludeFileContents;
-		if (!LoadShaderSourceFile(*IncludeVirtualFilePaths[IncludeIndex], ShaderPlatform, &IncludeFileContents, nullptr))
+		FShaderSharedStringPtr IncludeFileContents;
+		if (!LoadCachedShaderSourceFile(*IncludeVirtualFilePaths[IncludeIndex], ShaderPlatform, &IncludeFileContents, nullptr))
 		{
 			if (OutErrorMessage)
 			{
@@ -3019,7 +3232,7 @@ static bool TryUpdateSingleShaderFilehash(FSHA1& InOutHashState, const TCHAR* Vi
 			}
 			return false;
 		}
-		InOutHashState.UpdateWithString(*IncludeFileContents, IncludeFileContents.Len());
+		InOutHashState.UpdateWithString(GetData(*IncludeFileContents), GetNum(*IncludeFileContents));
 #if WITH_EDITOR &&  !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
 		if (UE_LOG_ACTIVE(LogShaders, Verbose))
 		{
@@ -3032,8 +3245,8 @@ static bool TryUpdateSingleShaderFilehash(FSHA1& InOutHashState, const TCHAR* Vi
 	}
 
 	// Load the source file and hash it
-	FString FileContents;
-	if (!LoadShaderSourceFile(VirtualFilePath, ShaderPlatform, &FileContents, nullptr))
+	FShaderSharedStringPtr FileContents;
+	if (!LoadCachedShaderSourceFile(VirtualFilePath, ShaderPlatform, &FileContents, nullptr))
 	{
 		if (OutErrorMessage)
 		{
@@ -3041,7 +3254,8 @@ static bool TryUpdateSingleShaderFilehash(FSHA1& InOutHashState, const TCHAR* Vi
 		}
 		return false;
 	}
-	InOutHashState.UpdateWithString(*FileContents, FileContents.Len());
+	checkf(FileContents.IsValid(), TEXT("LoadCachedShaderSourceFile(\"%s\") returned true but did not provide a valid shared pointer for the shader content"), VirtualFilePath);
+	InOutHashState.UpdateWithString(GetData(*FileContents), GetNum(*FileContents));
 	if (OutErrorMessage)
 	{
 		OutErrorMessage->Reset();
@@ -4020,29 +4234,23 @@ FArchive& operator<<(FArchive& Ar, FShaderCode& Output)
 
 FArchive& operator<<(FArchive& Ar, FShaderCompilerInput& Input)
 {
+	auto SerializeName = [&Ar](FName& Name)
+		{
+			FString NameString(Name.ToString());
+			Ar << NameString;
+			Name = FName(*NameString);
+		};
+
 	// Note: this serialize is used to pass between UE and the shader compile worker, recompile both when modifying
 	Ar << Input.Target;
-	{
-		FString ShaderFormatString(Input.ShaderFormat.ToString());
-		Ar << ShaderFormatString;
-		Input.ShaderFormat = FName(*ShaderFormatString);
-	}
-	{
-		FString CompressionFormatString(Input.CompressionFormat.ToString());
-		Ar << CompressionFormatString;
-		Input.CompressionFormat = FName(*CompressionFormatString);
-	}
-	{
-		FString ShaderPlatformNameString(Input.ShaderPlatformName.ToString());
-		Ar << ShaderPlatformNameString;
-		Input.ShaderPlatformName = FName(*ShaderPlatformNameString);
-	}
+	SerializeName(Input.ShaderFormat);
+	SerializeName(Input.CompressionFormat);
+	SerializeName(Input.ShaderPlatformName);
+	SerializeName(Input.PreferredShaderCodeFormat);
 	Ar << Input.VirtualSourceFilePath;
 	Ar << Input.EntryPointName;
 	Ar << Input.ShaderName;
 	Ar << Input.SupportedHardwareMask;
-	Ar << Input.bCompilingForShaderPipeline;
-	Ar << Input.bIncludeUsedOutputs;
 	Ar << Input.UsedOutputs;
 	Ar << Input.DumpDebugInfoRootPath;
 	Ar << Input.DumpDebugInfoPath;
@@ -4055,6 +4263,9 @@ FArchive& operator<<(FArchive& Ar, FShaderCompilerInput& Input)
 	Ar << Input.ExtraSettings;
 	Ar << reinterpret_cast<uint8&>(Input.OodleCompressor);
 	Ar << reinterpret_cast<uint8&>(Input.OodleLevel);
+	Ar << Input.bCompilingForShaderPipeline;
+	Ar << Input.bIncludeUsedOutputs;
+	Ar << Input.bBindlessEnabled;
 
 	// Note: skipping Input.SharedEnvironment, which is handled by FShaderCompileUtilities::DoWriteTasks in order to maintain sharing
 
@@ -4155,6 +4366,8 @@ FShaderCompilerInputHash FShaderCompileJob::GetInputHash()
 
 	uint32 FormatVersion = GetTargetPlatformManagerRef().ShaderFormatVersion(Input.ShaderFormat);
 	Hasher << FormatVersion;
+
+	Hasher << Input.PreferredShaderCodeFormat;
 	
 	FShaderTarget Target = Input.Target;
 	Hasher << Target;
@@ -4162,6 +4375,8 @@ FShaderCompilerInputHash FShaderCompileJob::GetInputHash()
 
 	// Include this flag, so shader pipeline jobs get a different hash from single shader jobs, even if the preprocessed shader is otherwise the same.
 	Hasher << Input.bCompilingForShaderPipeline;
+
+	Hasher << Input.bBindlessEnabled;
 
 	FShaderCompilerEnvironment MergedEnvironment = Input.Environment;
 	if (Input.SharedEnvironment)
@@ -4231,12 +4446,18 @@ void FShaderCompileJob::SerializeOutput(FShaderCacheSerializeContext& Ctx, int32
 	}
 }
 
-void FShaderCompileJob::OnComplete()
+void FShaderCompileJob::OnComplete(FShaderDebugDataContext& Ctx)
 {
-	if (Input.NeedsOriginalShaderSource())
+	const IShaderFormat* ShaderFormat = nullptr;
+	FCompressedBuffer SymbolsBuffer = Output.bSucceeded ? Output.GetFinalizedCodeResource().GetSymbolsBuffer() : FCompressedBuffer();
+	bool bHasSecondary = SecondaryOutput.IsValid();
+
+	const bool bHasSymbols = SymbolsBuffer.GetRawSize() > 0;
+	if (bHasSymbols || Input.DumpDebugInfoEnabled() || bHasSecondary)
 	{
-		// Decompress the code if needed by debug info or source extraction
-		PreprocessOutput.DecompressCode();
+		// don't bother looking up the shader format unless needed, this can have non-trivial cost due to thread safety
+		// and the possibility of available target platforms needing to be refreshed
+		ShaderFormat = GetTargetPlatformManagerRef().FindShaderFormat(Input.ShaderFormat);
 	}
 
 	// For jobs which applied source stripping, we need to remap error messages whether or not the job was actually the one that ran
@@ -4244,20 +4465,53 @@ void FShaderCompileJob::OnComplete()
 	if (!Input.Environment.CompilerFlags.Contains(CFLAG_DisableSourceStripping))
 	{
 		PreprocessOutput.RemapErrors(Output);
+		if (bHasSecondary)
+		{
+			check(SecondaryPreprocessOutput.IsValid());
+			SecondaryPreprocessOutput->RemapErrors(*SecondaryOutput);
+		}
 	}
 
-	// always set the preprocess time on the output struct, regardless of whether this job hit the cache or actually compiled, since
-	// we always run preprocessing as a first step when the job was submitted.
-	Output.PreprocessTime = PreprocessOutput.ElapsedTime;
-
-	const IShaderFormat* ShaderFormat = nullptr;
-	FCompressedBuffer SymbolsBuffer = Output.bSucceeded ? Output.GetFinalizedCodeResource().GetSymbolsBuffer() : FCompressedBuffer();
-	const bool bHasSymbols = SymbolsBuffer.GetRawSize() > 0;
-	if (bHasSymbols || Input.DumpDebugInfoEnabled())
+	if (bHasSecondary)
 	{
-		// don't bother looking up the shader format unless needed, this can have non-trivial cost due to thread safety
-		// and the possibility of available target platforms needing to be refreshed
-		ShaderFormat = GetTargetPlatformManagerRef().FindShaderFormat(Input.ShaderFormat);
+		check(ShaderFormat);
+
+		// append a prefix to secondary job error messages to distinguish them from the primary compilation
+		FStringView SecondaryName = ShaderFormat->GetSecondaryCompileName();
+		if (!SecondaryName.IsEmpty())
+		{
+			TStringBuilder<128> Prefix;
+			Prefix << "(" << SecondaryName << ") ";
+			for (FShaderCompilerError& Error : SecondaryOutput->Errors)
+			{
+				Error.StrippedErrorMessage.InsertAt(0, Prefix.ToString());
+			}
+		}
+		Output.Errors.Append(SecondaryOutput->Errors);
+	}
+
+	if (Input.NeedsOriginalShaderSource())
+	{
+		// Decompress the code if needed by debug info or source extraction
+		PreprocessOutput.DecompressCode();
+		if (SecondaryPreprocessOutput.IsValid())
+		{
+			SecondaryPreprocessOutput->DecompressCode();
+		}
+	}
+
+	auto AppendPreprocessInfo = [this](const FShaderPreprocessOutput& InPreprocessOutput)
+		{
+			// intentionally adding to main output's diagnostic data array and preprocess time here; at this point 
+			// outputs are already merged and we want to store the merged results of both of these in the cache.
+			Output.PreprocessTime += InPreprocessOutput.PreprocessTime;
+			Output.ShaderDiagnosticDatas.Append(InPreprocessOutput.GetDiagnosticDatas());
+		};
+
+	AppendPreprocessInfo(PreprocessOutput);
+	if (SecondaryPreprocessOutput.IsValid())
+	{
+		AppendPreprocessInfo(*SecondaryPreprocessOutput);
 	}
 
 	// output debug info for the job if either the job was the one which actually executed the compile, or debug info is requested 
@@ -4267,24 +4521,34 @@ void FShaderCompileJob::OnComplete()
 	// job which executed compilation)
 	if (Input.DumpDebugInfoEnabled())
 	{
+		bool bShouldDump = CVarDumpDebugInfoForCacheHits.GetValueOnAnyThread() || !JobStatusPtr->WasCompilationSkipped();
+
 		check(ShaderFormat);
 		if (!PreprocessOutput.bSucceeded)
 		{
 			// output minimal debug info for preprocessing failures
-			ShaderFormat->OutputDebugDataMinimal(Input);
+			ShaderFormat->OutputDebugDataMinimal(Input, Ctx);
 		}
-		else if (CVarDumpDebugInfoForCacheHits.GetValueOnAnyThread() || Output.CompileTime > 0.0f)
+		else if (bShouldDump)
 			// if we only want debug info for jobs which actually compiled, check the CompileTime
 			// (jobs deserialized from the cache/wait list/ddc will have a compiletime of 0.0)
 		{
 			if (SecondaryPreprocessOutput.IsValid() && SecondaryOutput.IsValid())
 			{
-				ShaderFormat->OutputDebugData(Input, PreprocessOutput, *SecondaryPreprocessOutput, Output, *SecondaryOutput);
+				ShaderFormat->OutputDebugData(Input, PreprocessOutput, *SecondaryPreprocessOutput, Output, *SecondaryOutput, Ctx);
 			}
 			else
 			{
-				ShaderFormat->OutputDebugData(Input, PreprocessOutput, Output);
+				ShaderFormat->OutputDebugData(Input, PreprocessOutput, Output, Ctx);
 			}
+		}
+
+		if (bShouldDump && !Ctx.bIsPipeline)
+		{
+			// only need to output the debug compile input/cmdline here if we're not part of a pipeline, otherwise 
+			// it's done at the pipeline level and symlinked in the appropriate place
+			// note that we can't use FShaderCompilerInput::bCompilingForShaderPipeline as that is not set for all stages of a pipeline job
+			FShaderCompileWorkerUtil::DumpDebugCompileInput(*this, Ctx);
 		}
 	}
 
@@ -4394,6 +4658,21 @@ void FShaderCompileJob::SerializeWorkerInput(FArchive& Ar)
 	}
 }
 
+void FShaderCompileJob::SerializeWorkerInputNoSource(FArchive& Ar)
+{
+	FShaderSource SourceTemp = MoveTemp(PreprocessOutput.PreprocessedSource);
+	bool bHasSecondary = SecondaryPreprocessOutput.IsValid();
+	FShaderSource SecondarySourceTemp = bHasSecondary ? MoveTemp(SecondaryPreprocessOutput->PreprocessedSource) : FShaderSource();
+
+	SerializeWorkerInput(Ar);
+
+	PreprocessOutput.PreprocessedSource = MoveTemp(SourceTemp);
+	if (bHasSecondary)
+	{
+		SecondaryPreprocessOutput->PreprocessedSource = MoveTemp(SecondarySourceTemp);
+	}
+}
+
 void FShaderCompileJob::SerializeArtifact(FArchive& Ar)
 {
 	SerializeWorkerInput(Ar);
@@ -4485,11 +4764,40 @@ void FShaderPipelineCompileJob::SerializeOutput(FShaderCacheSerializeContext& Ct
 	}
 }
 
-void FShaderPipelineCompileJob::OnComplete()
+void FShaderPipelineCompileJob::OnComplete(FShaderDebugDataContext& Ctx)
 {
+	Ctx.bIsPipeline = true;
 	for (int32 Index = 0, Num = StageJobs.Num(); Index < Num; ++Index)
 	{
-		StageJobs[Index]->OnComplete();
+		StageJobs[Index]->OnComplete(Ctx);
+	}
+
+	bool bShouldDump = !Ctx.DebugSourceFiles.IsEmpty() && (CVarDumpDebugInfoForCacheHits.GetValueOnAnyThread() || !JobStatusPtr->WasCompilationSkipped());
+	if (bShouldDump)
+	{
+		if (Ctx.DebugSourceFiles.Num() == StageJobs.Num())
+		{
+			FShaderCompileWorkerUtil::DumpDebugCompileInput(*this, Ctx);
+		}
+		else
+		{
+			TArray<const FShaderCompileJob*> MissingStages;
+			for (int32 Index = 0, Num = StageJobs.Num(); Index < Num; ++Index)
+			{
+				FShaderCompileJob* StageJob = StageJobs[Index];
+				if (!Ctx.DebugSourceFiles.Contains(StageJob->Input.Target.GetFrequency()))
+				{
+					MissingStages.Add(StageJob);
+				}
+			}
+			FString MissingStagesStr = FString::JoinBy(MissingStages, TEXT("\n"), [](const FShaderCompileJob* StageJob)
+				{
+					bool bDebugInfoEnabled = StageJob->Input.DumpDebugInfoEnabled();
+					return FString::Printf(TEXT("%s (debug info %s)"), *StageJob->Input.DebugGroupName, (bDebugInfoEnabled ? TEXT("enabled") : TEXT("disabled")));
+				}
+			);
+			UE_LOG(LogShaders, Warning, TEXT("Cannot dump debug compile input for pipeline job; the following stage job(s) failed to dump source files: \n%s"), *MissingStagesStr);
+		}
 	}
 }
 

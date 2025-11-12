@@ -195,6 +195,9 @@ struct FNiagaraDataInterfaceArrayImplInternal
 
 #if WITH_EDITORONLY_DATA
 	NIAGARA_API static void GetFunctions(TArray<FNiagaraFunctionSignature>& OutFunctions, UClass* DIClass, FNiagaraTypeDefinition ValueTypeDef, bool bSupportsCPU, bool bSupportsGPU, bool bSupportsAtomicOps);
+	static void GetImmutableFunctions(TArray<FNiagaraFunctionSignature>& OutFunctions, const FNiagaraFunctionSignature& DefaultImmutableSig, FNiagaraTypeDefinition ValueTypeDef);
+	static void GetMutableFunctions(TArray<FNiagaraFunctionSignature>& OutFunctions, const FNiagaraFunctionSignature& DefaultMutableSig, FNiagaraTypeDefinition ValueTypeDef);
+	static void GetAtomicOpFunctions(TArray<FNiagaraFunctionSignature>& OutFunctions, const FNiagaraFunctionSignature& DefaultMutableSig, FNiagaraTypeDefinition ValueTypeDef);
 	NIAGARA_API static bool UpgradeFunctionCall(FNiagaraFunctionSignature& FunctionSignature);
 #endif
 	static const TCHAR* GetHLSLTemplateFile(bool bIsRWArray)
@@ -581,6 +584,7 @@ struct FNDIArrayProxyImpl : public INDIArrayProxyBase
 		ensure(PerInstanceData_GameThread.Num() <= 1);
 
 		BeginSetArrayFromBP(true);
+		ON_SCOPE_EXIT { EndSetArrayFromBP(); };
 
 		TArray<TArrayType>& ArrayRef = Owner->GetArrayReference();
 		if (!ArrayRef.IsValidIndex(Index))
@@ -592,8 +596,6 @@ struct FNDIArrayProxyImpl : public INDIArrayProxyBase
 			ArrayRef.AddDefaulted(Index + 1 - ArrayRef.Num());
 		}
 		FNDIArrayImplHelper<TArrayType>::CopyCpuToCpuMemory(ArrayRef.GetData() + Index, &Value, 1);
-
-		EndSetArrayFromBP();
 	}
 
 	template<typename TToArrayType>

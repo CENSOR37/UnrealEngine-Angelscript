@@ -145,6 +145,25 @@ static FAutoConsoleVariableRef CVarMetalForceNoHeap(
 	TEXT("[IOS] When enabled, act as if -nometalheap was on the commandline\n")
 	TEXT("(On by default (1))"));
 
+int32 GMetalShaderValidationType = 0;
+static FAutoConsoleVariableRef CVarMetalShaderValidationAll(
+	TEXT("rhi.Metal.ShaderValidation.Type"),
+	GMetalShaderValidationType,
+	TEXT("Enable to set shader validation on specific types\n")
+	TEXT("0: All shaders (slow, default) \n")
+	TEXT("1: All compute shaders \n")
+	TEXT("2: All render pipeline shaders \n")
+	TEXT("3: Match shader name \n")
+	TEXT("Enable to set shader validation on specific types\n"),
+	ECVF_ReadOnly);
+
+FString GMetalShaderValidationShaderName = "";
+static FAutoConsoleVariableRef CVarMetalShaderValidationShaderName(
+	TEXT("rhi.Metal.ShaderValidation.ShaderName"),
+	GMetalShaderValidationShaderName,
+	TEXT("Enable to set shader validation on compute shaders with a name\n"), ECVF_ReadOnly);
+
+
 #if PLATFORM_MAC
 static NS::Object* GMetalDeviceObserver;
 static MTL::Device* GetMTLDevice(uint32& DeviceIndex)
@@ -330,6 +349,11 @@ FMetalDevice* FMetalDevice::CreateDevice()
 	
 	FMetalDevice* MetalDevice = new FMetalDevice(Device, DeviceIndex);
 	
+#if !UE_BUILD_SHIPPING
+	bool bShaderValidationEnabled = FParse::Param(FCommandLine::Get(), TEXT("metalshadervalidation"));
+	MetalDevice->bShaderValidationEnabled = bShaderValidationEnabled;
+#endif
+	
 	if (MetalDevice->SupportsFeature(EMetalFeaturesFences))
 	{
 		FMetalFencePool::Get().Initialise(Device);
@@ -444,173 +468,76 @@ FMetalDevice::~FMetalDevice()
 
 void FMetalDevice::EnumerateFeatureSupport()
 {
-#if PLATFORM_MAC
-	const TCHAR* const Settings = TEXT("/Script/MacTargetPlatform.MacTargetSettings");
-#else
-	const TCHAR* const Settings = TEXT("/Script/IOSRuntimeSettings.IOSRuntimeSettings");
-#endif
+	FString DeviceName(Device->name()->cString(NS::UTF8StringEncoding));
+
+	bool bSupportsMetal3 = Device->supportsFamily(MTL::GPUFamilyMetal3);
+	bool bSupportsMac2 = Device->supportsFamily(MTL::GPUFamilyMac2);
+	bool bSupportsMac2Minimum = bSupportsMac2 || bSupportsMetal3;
 	
-	int32 IndirectArgumentTier = 0;
-	
-	if(!GConfig->GetInt(Settings, TEXT("IndirectArgumentTier"), IndirectArgumentTier, GEngineIni))
+	if (!GForceNoMetalFence && FParse::Param(FCommandLine::Get(),TEXT("metalfence")))
 	{
-		IndirectArgumentTier = 0;
+		Features |= EMetalFeaturesFences;
+	}
+
+	if (!DeviceName.Contains(TEXT("Intel")) &&
+		  Device->hasUnifiedMemory() 
+#if !PLATFORM_MAC
+		&& !GForceNoMetalHeap
+		&& FParse::Param(FCommandLine::Get(),TEXT("metalheap"))
+#endif
+		)
+	{
+		Features |= EMetalFeaturesHeaps;
 	}
 	
-#if PLATFORM_IOS
-	Features |= EMetalFeaturesSetBufferOffset | EMetalFeaturesSetBytes;
-	
-#if PLATFORM_TVOS	
-	if(Device->supportsFeatureSet(MTL::FeatureSet_tvOS_GPUFamily2_v1))
+	if(bSupportsMac2Minimum || Device->supportsFamily(MTL::GPUFamilyApple3))
 	{
 		Features |= EMetalFeaturesCountingQueries | EMetalFeaturesBaseVertexInstance | EMetalFeaturesIndirectBuffer | EMetalFeaturesMSAADepthResolve | EMetalFeaturesMSAAStoreAndResolve;
 	}
-
+	
+#if PLATFORM_MAC // on iOS we use emulate_cube_array with SPIRV
+	if(bSupportsMac2Minimum || Device->supportsFamily(MTL::GPUFamilyApple4))
+	{
+		Features |= EMetalFeaturesCubemapArrays;
+	}
+#endif // PLATFORM_MAC
+	
+	if(bSupportsMac2Minimum || Device->supportsFamily(MTL::GPUFamilyApple5))
+	{
+		Features |= EMetalFeaturesLayeredRendering;
+	}
+	
+	if(Device->supportsRaytracing())
+	{
+		Features |= EMetalFeaturesRayTracing;
+	}
+	
+#if PLATFORM_IOS
 	Features |= EMetalFeaturesPrivateBufferSubAllocation;
-
-	Features |= EMetalFeaturesGPUCaptureManager | EMetalFeaturesBufferSubAllocation | EMetalFeaturesParallelRenderEncoders | EMetalFeaturesPipelineBufferMutability;
-
-	Features |= EMetalFeaturesMaxThreadsPerThreadgroup;
-
-	if (FParse::Param(FCommandLine::Get(), TEXT("metalfence")))
-	{
-		Features |= EMetalFeaturesFences;
-	}
-					
-	if (FParse::Param(FCommandLine::Get(),TEXT("metalheap")))
-	{
-		Features |= EMetalFeaturesHeaps;
-	}
-
-	Features |= EMetalFeaturesTextureBuffers;
-#else
-	if (Device->supportsFeatureSet(MTL::FeatureSet_iOS_GPUFamily3_v1))
-	{
-		Features |= EMetalFeaturesCountingQueries | EMetalFeaturesBaseVertexInstance | EMetalFeaturesIndirectBuffer | EMetalFeaturesMSAADepthResolve;
-	}
-		
-	if(Device->supportsFeatureSet(MTL::FeatureSet_iOS_GPUFamily3_v2) || Device->supportsFeatureSet(MTL::FeatureSet_iOS_GPUFamily2_v3) || Device->supportsFeatureSet(MTL::FeatureSet_iOS_GPUFamily1_v3))
-	{
-		if (FParse::Param(FCommandLine::Get(),TEXT("metalfence")))
-		{
-			Features |= EMetalFeaturesFences;
-		}
-			
-		if (FParse::Param(FCommandLine::Get(),TEXT("metalheap")))
-		{
-			Features |= EMetalFeaturesHeaps;
-		}
-	}
-		
-	if(Device->supportsFeatureSet(MTL::FeatureSet_iOS_GPUFamily3_v2))
-	{
-		Features |= EMetalFeaturesMSAAStoreAndResolve;
-	}
-
-	// Turning the below option on will allocate more buffer memory which isn't generally desirable on iOS
-	// Features |= EMetalFeaturesEfficientBufferBlits;
-			
-	// These options are fine however as thye just change how we allocate small buffers
 	Features |= EMetalFeaturesBufferSubAllocation;
-	Features |= EMetalFeaturesPrivateBufferSubAllocation;
-
-	Features |= EMetalFeaturesPresentMinDuration | EMetalFeaturesGPUCaptureManager | EMetalFeaturesBufferSubAllocation | EMetalFeaturesParallelRenderEncoders | EMetalFeaturesPipelineBufferMutability;
-
-	Features |= EMetalFeaturesMaxThreadsPerThreadgroup;
-	if (!GForceNoMetalFence && !FParse::Param(FCommandLine::Get(), TEXT("nometalfence")))
-	{
-		Features |= EMetalFeaturesFences;
-	}
-					
-	if (!GForceNoMetalHeap && !FParse::Param(FCommandLine::Get(),TEXT("nometalheap")))
-	{
-		Features |= EMetalFeaturesHeaps;
-	}
-
-	Features |= EMetalFeaturesTextureBuffers;
-
-	if (Device->supportsFeatureSet(MTL::FeatureSet_iOS_GPUFamily4_v1))
+	
+	if(Device->supportsFamily(MTL::GPUFamilyApple4))
 	{
 		Features |= EMetalFeaturesTileShaders;
 	}
 					
-	if (Device->supportsFeatureSet(MTL::FeatureSet_iOS_GPUFamily5_v1))
-	{
-		Features |= EMetalFeaturesLayeredRendering;
-	}
+#if !PLATFORM_TVOS
+	Features |= EMetalFeaturesPresentMinDuration;	
 #endif
+
+	// Turning the below option on will allocate more buffer memory which isn't generally desirable on iOS
+	// Features |= EMetalFeaturesEfficientBufferBlits;
+
 #else // Assume that Mac & other platforms all support these from the start. They can diverge later.
-	Features = EMetalFeaturesCountingQueries | EMetalFeaturesBaseVertexInstance | EMetalFeaturesIndirectBuffer |
-				EMetalFeaturesLayeredRendering | EMetalFeaturesCubemapArrays | EMetalFeaturesSetBufferOffset;
 
-	FString DeviceName(Device->name()->cString(NS::UTF8StringEncoding));
-	
-	Features |= EMetalFeaturesMSAADepthResolve | EMetalFeaturesMSAAStoreAndResolve;
-	
-	// Assume that set*Bytes only works on macOS Sierra and above as no-one has tested it anywhere else.
-	Features |= EMetalFeaturesSetBytes;
-	
-	// On earlier OS versions Intel Broadwell couldn't suballocate properly
-	if (!(DeviceName.Contains(TEXT("Intel")) && (DeviceName.Contains(TEXT("5300")) || DeviceName.Contains(TEXT("6000")) || DeviceName.Contains(TEXT("6100")))))
-	{
-		// Using Private Memory & BlitEncoders for Vertex & Index data should be *much* faster.
-		Features |= EMetalFeaturesEfficientBufferBlits;
-		
-		Features |= EMetalFeaturesBufferSubAllocation;
-				
-		// On earlier OS versions Vega didn't like non-zero blit offsets
-		if (!DeviceName.Contains(TEXT("Vega")))
-		{
-			Features |= EMetalFeaturesPrivateBufferSubAllocation;
-		}
-	}
-	
-	if (!FParse::Param(FCommandLine::Get(), TEXT("nometalparallelencoder")))
-	{
-		Features |= EMetalFeaturesParallelRenderEncoders;
-	}
-	Features |= EMetalFeaturesTextureBuffers;
-	if (IndirectArgumentTier >= 1)
-	{
-		Features |= EMetalFeaturesIABs;
+	// Using Private Memory & BlitEncoders for Vertex & Index data should be *much* faster.
+	Features |= EMetalFeaturesEfficientBufferBlits;
+	Features |= EMetalFeaturesBufferSubAllocation;
 			
-		if (IndirectArgumentTier >= 2)
-		{
-			Features |= EMetalFeaturesTier2IABs;
-		}
-	}
-
-	// The editor spawns so many viewports and preview icons that we can run out of hardware fences!
-	// Need to figure out a way to safely flush the rendering and reuse the fences when that happens.
-#if WITH_EDITORONLY_DATA
-	if (!GIsEditor)
-#endif
+	// On earlier OS versions Vega didn't like non-zero blit offsets
+	if (!DeviceName.Contains(TEXT("Vega")))
 	{
-		if (FParse::Param(FCommandLine::Get(),TEXT("metalfence")))
-		{
-			Features |= EMetalFeaturesFences;
-		}
-	}
-	
-	// Temporarily only support heaps for devices with unified memory
-	// Disable this by default code while we work on metal heaps
-	if (!DeviceName.Contains(TEXT("Intel")) &&
-		  Device->hasUnifiedMemory() &&
-		  FParse::Param(FCommandLine::Get(),TEXT("metalheap")))
-	{
-		Features |= EMetalFeaturesHeaps;
-	}
-	
-	Features |= EMetalFeaturesMultipleViewports | EMetalFeaturesPipelineBufferMutability | EMetalFeaturesGPUCaptureManager;
-	
-	if (FParse::Param(FCommandLine::Get(),TEXT("metalfence")))
-	{
-		Features |= EMetalFeaturesFences;
-	}
-	
-	if (FParse::Param(FCommandLine::Get(),TEXT("metaliabs")))
-	{
-		Features |= EMetalFeaturesIABs;
+		Features |= EMetalFeaturesPrivateBufferSubAllocation;
 	}
 #endif
 	

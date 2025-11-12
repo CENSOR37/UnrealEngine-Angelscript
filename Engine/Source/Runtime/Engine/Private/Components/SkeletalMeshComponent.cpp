@@ -36,7 +36,8 @@
 #include "Animation/AnimNode_LinkedInputPose.h"
 
 #include "ClothCollisionSource.h"
-#include "ClothingSimulationInterface.h"
+#include "ClothingSimulationFactory.h"
+#include "ClothingSimulationInstance.h"
 #include "ClothingSimulationInteractor.h"
 #include "ClothingSimulationTeleportHelpers.h"
 #include "Features/IModularFeatures.h"
@@ -487,12 +488,6 @@ USkeletalMeshComponent::USkeletalMeshComponent(const FObjectInitializer& ObjectI
 	CachedAnimCurveUidVersion = 0;
 	ResetRootBodyIndex();
 
-	ClothingSimulationFactory = UClothingSimulationFactory::GetDefaultClothingSimulationFactoryClass();
-
-	ClothingSimulation = nullptr;
-	ClothingSimulationContext = nullptr;
-	ClothingInteractor = nullptr;
-
 	bAllowClothActors = true;
 	bPostEvaluatingAnimation = false;
 	bAllowAnimCurveEvaluation = true;
@@ -798,7 +793,12 @@ bool USkeletalMeshComponent::ShouldRunClothTick() const
 		return false;
 	}
 
-	if(CanSimulateClothing())
+	if(!CanSimulateClothing())
+	{
+		return false;
+	}
+
+	if (GetSkeletalMeshAsset()->HasActiveClothingAssetsForLOD(GetPredictedLODLevel()))
 	{
 		return true;
 	}
@@ -866,6 +866,11 @@ void USkeletalMeshComponent::FinalizeAttributeEvaluationResults(const FBoneConta
 
 bool USkeletalMeshComponent::NeedToSpawnAnimScriptInstance() const
 {
+	if (!IsRegistered())
+	{
+		return false;
+	}
+
 	USkeletalMesh* MeshAsset = GetSkeletalMeshAsset();
 	IAnimClassInterface* AnimClassInterface = IAnimClassInterface::GetFromClass(AnimClass);
 	USkeleton* AnimSkeleton = (AnimClassInterface) ? AnimClassInterface->GetTargetSkeleton() : nullptr;
@@ -958,89 +963,7 @@ void USkeletalMeshComponent::OnRegister()
 		SetComponentTickEnabled(false);
 	}
 
-	// If no simulation factory is currently set, set it to the default factory
-	if (!ClothingSimulationFactory)
-	{
-		ClothingSimulationFactory = UClothingSimulationFactory::GetDefaultClothingSimulationFactoryClass();
-	}
-
-	USkeletalMesh* SkelMesh = GetSkeletalMeshAsset();
-	// Look up for the best simulation factory to support each asset
-	if (ClothingSimulationFactory && SkelMesh)
-	{
-		// Check whether all clothing assets are supported by the current factory
-		bool bSupportsAllAssets = true;
-
-		UClothingSimulationFactory* const DefaultObject = ClothingSimulationFactory->GetDefaultObject<UClothingSimulationFactory>();
-		for (UClothingAssetBase* const ClothingAsset : SkelMesh->GetMeshClothingAssets())
-		{
-			if (ClothingAsset && !DefaultObject->SupportsAsset(ClothingAsset))
-			{
-				bSupportsAllAssets = false;
-
-				UE_LOG(LogSkeletalMesh, Display,
-					TEXT("OnRegister[%s]: [%s] is currently unable to provide a fully functional simulation for each of this SkeletalMesh's clothing assets."),
-					*GetPathNameSafe(SkelMesh),
-					*ClothingSimulationFactory->GetName());
-				UE_LOG(LogSkeletalMesh, Display,
-					TEXT("OnRegister[%s]: The ClothingSimulationFactory property will now be automatically updated to use the most functional simulation that can be found."),
-					*GetPathNameSafe(SkelMesh));
-
-				break;
-			}
-		}
-
-		// Try to find a new clothing factory that matches most asset requirements
-		if (!bSupportsAllAssets)
-		{
-			int MostSupportedNumAssets = 0;
-
-			const TArray<IClothingSimulationFactoryClassProvider*> ClassProviders = IModularFeatures::Get().GetModularFeatureImplementations<IClothingSimulationFactoryClassProvider>(IClothingSimulationFactoryClassProvider::FeatureName);
-			for (const IClothingSimulationFactoryClassProvider* const ClassProvider : ClassProviders)
-			{
-				if (ClassProvider)
-				{
-					if (const TSubclassOf<UClothingSimulationFactory> NewClothingSimulationFactory = ClassProvider->GetClothingSimulationFactoryClass())
-					{
-						int NumAssets = 0;
-						int SupportedNumAssets = 0;
-						UClothingSimulationFactory* const NewDefaultObject = NewClothingSimulationFactory->GetDefaultObject<UClothingSimulationFactory>();
-						for (UClothingAssetBase* const ClothingAsset : SkelMesh->GetMeshClothingAssets())
-						{
-							if (ClothingAsset)
-							{
-								if (NewDefaultObject->SupportsAsset(ClothingAsset))
-								{
-									++SupportedNumAssets;
-								}
-								++NumAssets;
-							}
-						}
-
-						if (SupportedNumAssets > MostSupportedNumAssets)
-						{
-							ClothingSimulationFactory = NewClothingSimulationFactory;
-							MostSupportedNumAssets = SupportedNumAssets;
-							if (SupportedNumAssets == NumAssets)
-							{
-								bSupportsAllAssets = true;
-								break;  // Stop at the first factory that supports all assets
-							}
-						}
-					}
-				}
-			}
-
-			UE_CLOG(!MostSupportedNumAssets, LogSkeletalMesh, Warning,
-				TEXT("OnRegister[%s]: There is no clothing simulation factory available that supports any of this SkeletalMesh's clothing assets."),
-				*GetPathNameSafe(SkelMesh));
-
-			UE_CLOG(MostSupportedNumAssets && !bSupportsAllAssets, LogSkeletalMesh, Warning,
-				TEXT("OnRegister[%s]: The most suitable clothing simulation factory available only partially supports this SkeletalMesh's clothing assets."),
-				*GetPathNameSafe(SkelMesh));
-		}
-	}
-
+	// Create clothing simulations
 	RecreateClothingActors();
 }
 
@@ -1051,9 +974,6 @@ void USkeletalMeshComponent::OnUnregister()
 
 	// Wait for any in flight animation evaluation to complete
 	HandleExistingParallelEvaluationTask(bBlockOnTask, bPerformPostAnimEvaluation);
-
-	// Wait for any in flight clothing simulation to complete
-	HandleExistingParallelClothSimulation();
 
 	//clothing actors will be re-created in TickClothing
 	ReleaseAllClothingResources();
@@ -1076,18 +996,6 @@ void USkeletalMeshComponent::OnUnregister()
 	if(PostProcessAnimInstance)
 	{
 		PostProcessAnimInstance->UninitializeAnimation();
-	}
-
-	UClothingSimulationFactory* SimFactory = GetClothingSimFactory();
-	if(ClothingSimulation && SimFactory)
-	{
-		ClothingSimulation->DestroyContext(ClothingSimulationContext);
-		ClothingSimulation->DestroyActors();
-		ClothingSimulation->Shutdown();
-
-		SimFactory->DestroySimulation(ClothingSimulation);
-		ClothingSimulation = nullptr;
-		ClothingSimulationContext = nullptr;
 	}
 
 	if (DeferredKinematicUpdateIndex != INDEX_NONE)
@@ -1226,10 +1134,15 @@ bool USkeletalMeshComponent::InitializeAnimScriptInstance(bool bForceReinit, boo
 	bool bInitializedMainInstance = false;
 	bool bInitializedPostInstance = false;
 
-	if (IsRegistered())
+	USkeletalMesh* SkelMesh = GetSkeletalMeshAsset();
+	if (SkelMesh && IsRegistered())
 	{
-		USkeletalMesh* SkelMesh = GetSkeletalMeshAsset();
-		check(SkelMesh);
+		// We may be doing parallel evaluation on the current anim instance
+		// Calling this here with true will block this init till that thread completes
+		// and it is safe to continue
+		const bool bBlockOnTask = true; // wait on evaluation task so it is safe to continue with Init
+		const bool bPerformPostAnimEvaluation = true; // That will swap buffer back to ComponentTransform, and finish evaluate. This is required - otherwise, we won't have a buffer.
+		HandleExistingParallelEvaluationTask(bBlockOnTask, bPerformPostAnimEvaluation);
 
 		if (NeedToSpawnAnimScriptInstance())
 		{
@@ -1962,35 +1875,41 @@ void USkeletalMeshComponent::TickComponent(float DeltaTime, enum ELevelTick Tick
 	}
 #endif
 
-	if(!PrimaryComponentTick.bRunOnAnyThread)
-	{
-		if (ClothingSimulation)
-		{
-			ClothingSimulation->UpdateWorldForces(this);
-		}
-
-		UpdateEndPhysicsTickRegisteredState();
-		UpdateClothTickRegisteredState();
-
-		// If we are suspended, we will not simulate clothing, but as clothing is simulated in local space
-		// relative to a root bone we need to extract simulation positions as this bone could be animated.
-		if((!CVarEnableClothPhysics.GetValueOnGameThread() || bClothingSimulationSuspended) && ClothingSimulation)
-		{
-			CSV_SCOPED_TIMING_STAT(Animation, Cloth);
-
-			// First update the simulation context, since the simulation isn't ticking
-			// and it is still required to get the correct simulation data and bounds.
-			constexpr bool bIsInitialization = false;
-			ClothingSimulation->FillContext(this, DeltaTime, ClothingSimulationContext, bIsInitialization);
-
-			ClothingSimulation->GetSimulationData(CurrentSimulationData, this, Cast<USkeletalMeshComponent>(LeaderPoseComponent.Get()));
-		}
-	}
-
 	Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
 
 	if(!PrimaryComponentTick.bRunOnAnyThread)
 	{
+		// Cloth work must be done after Super::TickComponent so that it has the correct PredictedLOD
+
+		UpdateEndPhysicsTickRegisteredState();
+		UpdateClothTickRegisteredState();
+		if(!ClothTickFunction.IsTickFunctionRegistered())
+		{
+			// Do any cloth work that needs to be done when it doesn't tick.
+			CSV_SCOPED_TIMING_STAT(Animation, Cloth);
+			const int32 PredictedLOD = GetPredictedLODLevel();
+
+			// If we are suspended, we will not simulate clothing, but as clothing is simulated in local space
+			// relative to a root bone we need to extract simulation positions as this bone could be animated.
+			if (!CVarEnableClothPhysics.GetValueOnGameThread() || bClothingSimulationSuspended)
+			{
+				for (FClothingSimulationInstance& ClothingSimulationInstance : ClothingSimulationInstances)
+				{
+					// First update the simulation context, since the simulation isn't ticking
+					// and it is still required to get the correct simulation data and bounds.
+					constexpr bool bIsInitialization = false;
+					ClothingSimulationInstance.FillContextAndPrepareTick(this, DeltaTime, bIsInitialization);
+				}
+
+				WritebackClothingSimulationData();
+			}
+			else
+			{
+				// Since cloth isn't ticking, force a teleport and reset the next time it does.
+				ForceClothNextUpdateTeleportAndReset();
+			}
+		}
+
 		PendingRadialForces.Reset();
 
 		// Update bOldForceRefPose
@@ -2208,10 +2127,15 @@ void USkeletalMeshComponent::ComputeRequiredBones(TArray<FBoneIndexType>& OutReq
 	const TArray<uint8>& EditableBoneVisibilityStates = SkeletalMeshComponent->GetEditableBoneVisibilityStates();
 	if (SkeletalMeshComponent->ShouldUpdateBoneVisibility() && EditableBoneVisibilityStates.Num() > 0)
 	{
-		check(EditableBoneVisibilityStates.Num() == SkeletalMeshComponent->GetNumComponentSpaceTransforms());
+		if (!ensureMsgf(EditableBoneVisibilityStates.Num() == SkeletalMeshComponent->GetNumComponentSpaceTransforms(),
+		TEXT("Skeletal Mesh asset '%s' has incorrect BoneVisibilityStates. # of BoneVisibilityStates (%d), # of SkeletalMeshComponent->GetNumComponentSpaceTransforms() (%d)"),
+		*SkeletalMesh->GetName(), EditableBoneVisibilityStates.Num(), SkeletalMeshComponent->GetNumComponentSpaceTransforms()))
+		{
+			return;
+		}
 
 		if (ensureMsgf(EditableBoneVisibilityStates.Num() >= OutRequiredBones.Num(),
-			TEXT("Skeletal Mesh asset '%s' has incorrect BoneVisibilityStates. # of BoneVisibilityStatese (%d), # of OutRequiredBones (%d)"),
+			TEXT("Skeletal Mesh asset '%s' has incorrect BoneVisibilityStates. # of BoneVisibilityStates (%d), # of OutRequiredBones (%d)"),
 			*SkeletalMesh->GetName(), EditableBoneVisibilityStates.Num(), OutRequiredBones.Num()))
 		{
 			int32 VisibleBoneWriteIndex = 0;
@@ -2508,31 +2432,71 @@ void USkeletalMeshComponent::EvaluatePostProcessMeshInstance(TArray<FTransform>&
 	}
 }
 
+// UE_DEPRECATED(5.7, "Use GetClothingSimulationInstances instead.")
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 const IClothingSimulation* USkeletalMeshComponent::GetClothingSimulation() const
 {
-	return ClothingSimulation;
+	if (const IClothingSimulationInterface* const ClothingSimulation = GetClothingSimulationInstances().Num() ? ClothingSimulationInstances[0].GetClothingSimulation() : nullptr)
+	{
+		return ClothingSimulation->DynamicCastToIClothingSimulation();
+	}
+	return nullptr;
 }
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
+// UE_DEPRECATED(5.7, "Use GetClothingSimulationInstances instead.")
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 IClothingSimulation* USkeletalMeshComponent::GetClothingSimulation()
 {
-	return ClothingSimulation;
+	if (IClothingSimulationInterface* const ClothingSimulation = GetClothingSimulationInstances().Num() ? ClothingSimulationInstances[0].GetClothingSimulation() : nullptr)
+	{
+		return ClothingSimulation->DynamicCastToIClothingSimulation();
+	}
+	return nullptr;
 }
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
+// UE_DEPRECATED(5.7, "Use GetClothingSimulationInstances instead.")
 const IClothingSimulationContext* USkeletalMeshComponent::GetClothingSimulationContext() const
 {
-	return ClothingSimulationContext;
+	return GetClothingSimulationInstances().Num() ? ClothingSimulationInstances[0].GetClothingSimulationContext() : nullptr;
 }
 
+// UE_DEPRECATED(5.7, "Use GetClothingSimulationInstances instead.")
 IClothingSimulationContext* USkeletalMeshComponent::GetClothingSimulationContext()
 {
 	check(IsInGameThread());
-	return ClothingSimulationContext;
+	return GetClothingSimulationInstances().Num() ? ClothingSimulationInstances[0].GetClothingSimulationContext() : nullptr;
 }
 
-UClothingSimulationInteractor* USkeletalMeshComponent::GetClothingSimulationInteractor() const
+UClothingSimulationInteractor* USkeletalMeshComponent::GetClothingSimulationInteractor(const FName ClothingDataName) const
 {
 	check(IsInGameThread());
-	return ClothingInteractor;
+	if (ClothingDataName != NAME_None)
+	{
+		for (const FClothingSimulationInstance& ClothingSimulationInstance : GetClothingSimulationInstances())
+		{
+			if (UClothingSimulationInteractor* const ClothingSimulationInteractor = ClothingSimulationInstance.GetClothingSimulationInteractor())
+			{
+				if (ClothingSimulationInteractor->ClothingInteractors.Contains(ClothingDataName))
+				{
+					return ClothingSimulationInteractor;
+				}
+			}
+		}
+	}
+	else if (ClothingSimulationInstances.Num())
+	{
+		// For legacy blueprint compatibility only, return the first simulation's interactor
+		UE_CLOG(
+			ClothingSimulationInstances.Num() > 1,
+			LogSkeletalMesh,
+			Warning,
+			TEXT("GetClothingSimulationInteractor must be passed a valid Clothing Data name to retrieve a Clothing Simulation Interactor for Skeletal Mesh [%s], because this asset requires multiple simulation types."),
+			GetSkeletalMeshAsset() ? *GetSkeletalMeshAsset()->GetName() : TEXT(""));
+		return ClothingSimulationInstances[0].GetClothingSimulationInteractor();
+	}
+	return nullptr;
 }
 
 void USkeletalMeshComponent::CompleteParallelClothSimulation()
@@ -2573,21 +2537,18 @@ void USkeletalMeshComponent::UpdateClothSimulationContext(float InDeltaTime)
 		UpdateClothTransformImp();
 	}
 
-	// Fill the context for the next simulation
-	if(ClothingSimulation)
+	// Fill the contexts for the next simulation
+	const int32 PredictedLOD = GetPredictedLODLevel();
+	for (FClothingSimulationInstance& ClothingSimulationInstance : ClothingSimulationInstances)
 	{
-		const bool bIsInitialization = false;
-		ClothingSimulation->FillContext(this, InDeltaTime, ClothingSimulationContext, bIsInitialization);
-
-		if(ClothingInteractor)
+		constexpr bool bIsInitialization = false;
+		ClothingSimulationInstance.FillContextAndPrepareTick(this, InDeltaTime, bIsInitialization);
+		if (bNeedsHardReset)
 		{
-			if (bNeedsHardReset)
-			{
-				ClothingInteractor->ClothConfigUpdated();
-			}
-
-			ClothingInteractor->Sync(ClothingSimulation, ClothingSimulationContext);
+			ClothingSimulationInstance.HardResetSimulation();
 		}
+
+		ClothingSimulationInstance.SyncClothingInteractor();
 	}
 
 	PendingTeleportType = ETeleportType::None;
@@ -2618,37 +2579,42 @@ void USkeletalMeshComponent::HandleExistingParallelClothSimulation()
 
 void USkeletalMeshComponent::WritebackClothingSimulationData()
 {
-	if(ClothingSimulation)
+	if (ClothingSimulationInstances.Num())
 	{
 		CSV_SCOPED_TIMING_STAT(Animation, Cloth);
 
-		USkinnedMeshComponent* OverrideComponent = nullptr;
-		if(LeaderPoseComponent.IsValid())
+		const USkinnedMeshComponent* OverrideComponent = nullptr;
+		if (LeaderPoseComponent.IsValid())
 		{
 			OverrideComponent = LeaderPoseComponent.Get();
 
 			// Check if our bone map is actually valid, if not there is no clothing data to build
-			if(LeaderBoneMap.Num() == 0)
+			if (LeaderBoneMap.Num() == 0)
 			{
 				CurrentSimulationData.Reset();
 				return;
 			}
 		}
 
-		ClothingSimulation->GetSimulationData(CurrentSimulationData, this, OverrideComponent);
-	}
-}
+		// Reset all existing CurrentSimulationData so that the ClothingSimulationInstances can append their data.
+		for (TMap<int32, FClothSimulData>::TIterator DataIter = CurrentSimulationData.CreateIterator(); DataIter; ++DataIter)
+		{
+			DataIter.Value().Reset();
+		}
 
-UClothingSimulationFactory* USkeletalMeshComponent::GetClothingSimFactory() const
-{
-	UClass* SimFactoryClass = *ClothingSimulationFactory;
-	if(SimFactoryClass)
-	{
-		return SimFactoryClass->GetDefaultObject<UClothingSimulationFactory>();
-	}
+		for (const FClothingSimulationInstance& ClothingSimulationInstance : ClothingSimulationInstances)
+		{
+			ClothingSimulationInstance.AppendSimulationData(CurrentSimulationData, this, OverrideComponent);
+		}
 
-	// No simulation factory set
-	return nullptr;
+		for (TMap<int32, FClothSimulData>::TIterator DataIter = CurrentSimulationData.CreateIterator(); DataIter; ++DataIter)
+		{
+			if (DataIter.Value().IsReset())
+			{
+				DataIter.RemoveCurrent();
+			}
+		}
+	}
 }
 
 void USkeletalMeshComponent::DoInstancePreEvaluation()
@@ -3331,7 +3297,7 @@ void USkeletalMeshComponent::SetSkeletalMesh(USkeletalMesh* InSkelMesh, bool bRe
 	}
 
 	// Stop any existing cloth simulation prior to replacing the asset
-	RemoveAllClothingActors();
+	ReleaseAllClothingResources();
 
 	// Update property alias
 #if WITH_EDITORONLY_DATA
@@ -3491,6 +3457,15 @@ class UClass* USkeletalMeshComponent::GetAnimClass()
 
 void USkeletalMeshComponent::SetAnimInstanceClass(class UClass* NewClass)
 {
+	if (bPostEvaluatingAnimation
+#if DO_CHECK
+		|| (AnimScriptInstance && (AnimScriptInstance->IsUpdatingAnimation() || AnimScriptInstance->IsPostUpdatingAnimation()))
+#endif
+		)
+	{
+		UE_LOG(LogAnimation, Warning, TEXT("USkeletalMeshComponent::SetAnimInstanceClass: Cannot set anim instance class while animation is still updating/evaluating. Apply a delay or perform the switch elsewhere."));
+		return;
+	}
 	if (NewClass != nullptr)
 	{
 		// set the animation mode
@@ -4771,19 +4746,20 @@ bool USkeletalMeshComponent::HandleExistingParallelEvaluationTask(bool bBlockOnT
 			// If we try and complete existing parallel evaluation in a transaction, we have to abort the transaction
 			// and retry up to this point. This is because we can only have started parallel evaluation outside of a
 			// transaction, and thus it is only safe to complete the work outside of a transaction too! For instance
-			// if the paralle animation evaluation task depended on something that was trying to take a mutex that we
+			// if the parallel animation evaluation task depended on something that was trying to take a mutex that we
 			// had also taken in the transaction, we'd have caused a deadlock if we didn't have this here.
 			if (AutoRTFM::IsTransactional())
 			{
 				(void)AutoRTFM::Close([&]
 				{
-					AutoRTFM::CascadingRetryTransaction([strong_this = TObjectPtr<USkeletalMeshComponent>(this), bPerformPostAnimEvaluation]
+					AutoRTFM::OnComplete([strong_this = TObjectPtr<USkeletalMeshComponent>(this), bPerformPostAnimEvaluation]
 					{
 						UE_LOG(LogSkeletalMesh, Display, TEXT("A call to `HandleExistingParallelEvaluationTask` that is blocking is causing Verse to abort and retry."));
 						const bool bBlockOnTask = true; // Was true from the if block above!
 						strong_this->HandleExistingParallelEvaluationTask(bBlockOnTask, bPerformPostAnimEvaluation);
 						UE_LOG(LogSkeletalMesh, Display, TEXT("`HandleExistingParallelEvaluationTask` has completed after Verse aborted, and we are now retrying."));
 					});
+					AutoRTFM::CascadingRetryTransaction();
 				});
 				return true;
 			}
@@ -4824,7 +4800,7 @@ void USkeletalMeshComponent::BindClothToLeaderPoseComponent()
 			return;
 		}
 
-		if(ClothingSimulation && LeaderComp->ClothingSimulation)
+		if(ClothingSimulationInstances.Num() && LeaderComp->ClothingSimulationInstances.Num())
 		{
 			bDisableClothSimulation = true;
 
@@ -4839,7 +4815,7 @@ void USkeletalMeshComponent::UnbindClothFromLeaderPoseComponent(bool bRestoreSim
 	USkeletalMeshComponent* LeaderComp = Cast<USkeletalMeshComponent>(LeaderPoseComponent.Get());
 	if(LeaderComp && bBindClothToLeaderComponent)
 	{
-		if(ClothingSimulation)
+		if(ClothingSimulationInstances.Num())
 		{
 			bDisableClothSimulation = false;
 		}

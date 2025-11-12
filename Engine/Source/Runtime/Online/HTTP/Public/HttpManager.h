@@ -8,6 +8,7 @@
 #include "Containers/Ticker.h"
 #include "Containers/Ticker.h"
 #include "Containers/UnrealString.h"
+#include "Containers/Utf8String.h"
 #include "CoreMinimal.h"
 #include "CoreTypes.h"
 #include "HAL/CriticalSection.h"
@@ -27,8 +28,6 @@ enum class EHttpFlushReason : uint8
 {
 	/** Reasonable, typically higher time limits */
 	Default,
-	/** Shorter time limits depending on platform requirements */
-	Background UE_DEPRECATED(5.5, "Flush when go into background is no longer used and will be removed"),
 	/** Shorter time limits depending on platform requirements */
 	Shutdown,
 	/** Infinite wait, should only be used in non-game scenarios where longer waits are acceptable */
@@ -89,20 +88,6 @@ struct FHttpStats
 	std::atomic<int64> HttpDurationMsAvg = 0;
 	/** The optional http stats on specific platform */
 	TOptional<FHttpStatsPlatform> PlatformStats;
-
-	UE_DEPRECATED(5.5, "operator== for FHttpStats has been deprecated and will be removed.")
-	bool operator==(const FHttpStats& Other) const
-	{
-		return RequestsInQueue == Other.RequestsInQueue
-			&& RequestsInFlight == Other.RequestsInFlight
-			&& MaxRequestsInQueue == Other.MaxRequestsInQueue
-			&& MaxRequestsInFlight == Other.MaxRequestsInFlight
-			&& TotalDownloadedBytes == Other.TotalDownloadedBytes
-			&& BandwidthMbps == Other.BandwidthMbps
-			&& HttpDurationMsAvg == Other.HttpDurationMsAvg
-			&& FMath::IsNearlyEqual(MaxTimeToConnect, Other.MaxTimeToConnect)
-			&& FMath::IsNearlyEqual(MaxTimeToWaitInQueue, Other.MaxTimeToWaitInQueue);
-	}
 
 	FHttpStats()
 	{
@@ -334,9 +319,7 @@ protected:
 
 	HTTP_API void UpdateUrlPatternsToLogResponse(IConsoleVariable* CVar);
 	HTTP_API void UpdateUrlPatternsToDisableFailedLog(IConsoleVariable* CVar);
-	HTTP_API void UpdateUrlPatternsToMockFailure(IConsoleVariable* CVar);
-
-	HTTP_API void AddRequest(const FHttpRequestRef& Request);
+	HTTP_API void UpdateUrlPatternsToMockResponse(IConsoleVariable* CVar);
 
 protected:
 	/** List of Http requests that are actively being processed */
@@ -412,15 +395,24 @@ protected:
 	TArray<FString> UrlPatternsToDisableFailedLog;
 	mutable FCriticalSection UrlPatternsToDisableFailedLogCriticalSection;
 
-	TMap<FString, int32> UrlPatternsToMockFailure;
-	mutable FCriticalSection UrlPatternsToMockFailureCriticalSection;
-
 #if !UE_BUILD_SHIPPING
 	mutable FCriticalSection ThreadsCompletingRequestCriticalSection;
 	TMap<uint32, bool> ThreadsCompletingRequest;
 #endif
 
 PACKAGE_SCOPE:
+	struct FMockResponse
+	{
+		int32 StatusCode = 0;
+		FUtf8String ResponsePayload;
+		TMap<FString, FString> ResponseHeaders;
+	};
+
+	struct FUrlToMatch
+	{
+		FString Str;
+		FString Verb;
+	};
 
 	/** Used to lock access to add/remove/find requests */
 	mutable FCriticalSection RequestLock;
@@ -458,8 +450,19 @@ PACKAGE_SCOPE:
 	HTTP_API bool ShouldLogResponse(FStringView Url) const;
 	HTTP_API bool ShouldDisableFailedLog(FStringView Url) const;
 
-	HTTP_API TOptional<int32> GetMockFailure(FStringView Url) const;
+	HTTP_API TOptional<FMockResponse> GetMockResponse(FStringView Url, FStringView Verb) const;
 
 	HTTP_API void MarkCurrentThreadCompletingRequest(bool bCompleting);
 	HTTP_API bool IsCurrentThreadCompletingRequest() const;
+
+	/**
+	 * Add a http request to the manager without enqueueing the threaded execution
+	 * 
+	 * @param Request - the request object to add
+	 */
+	HTTP_API void AddRequest(const FHttpRequestRef& Request);
+
+protected:
+	TArray<TPair<FUrlToMatch, FMockResponse>> UrlPatternsToMockResponse;
+	mutable FCriticalSection UrlPatternsToMockResponseCriticalSection;
 };

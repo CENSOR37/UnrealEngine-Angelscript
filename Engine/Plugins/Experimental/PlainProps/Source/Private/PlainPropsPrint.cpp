@@ -23,7 +23,7 @@ static constexpr bool PrintWithComments = true;
 
 const FLiterals GLiterals;
 
-FAnsiStringView ToString(ERangeSizeType Width)
+FAnsiStringView ToString(ESizeType Width)
 {
 	return GLiterals.Ranges[(uint8)Width];
 }
@@ -56,13 +56,13 @@ void FIdIndexerBase::InitParameterNames()
 	{
 		for (uint32 W = 0; W < 4; ++W)
 		{
-			Leaves[T][W] = InitParameterName(GLiterals.Leaves[T][W].GetData());
+			Leaves[T][W] = InitParameterName(GLiterals.Leaves[T][W]);
 		}
 	}
 
 	for (uint32 S = 0; S < 9; ++S)
 	{
-		Ranges[S] = InitParameterName(GLiterals.Ranges[S].GetData());
+		Ranges[S] = InitParameterName(GLiterals.Ranges[S]);
 	}
 }
 
@@ -1113,7 +1113,7 @@ void FMemberPrinter::PrintMembersInternal(FStructType StructType, FStructView St
 
 void FMemberPrinter::PrintRangeInternal(FRangeType RangeType, const FRangeView& RangeView)
 {
-	const FRangeSchema& Schema = RangeView.Schema;
+	FRangeSchema Schema = GetSchema(RangeView);
 	if (RangeView.Num() > 0)
 	{
 		PrintSchemaComment(RangeType, Schema);
@@ -1141,7 +1141,7 @@ void FMemberPrinter::PrintRangeInternal(FRangeType RangeType, const FRangeView& 
 
 bool FMemberPrinter::IsUnicodeString(const FRangeView& RangeView)
 {
-	FMemberType Type = RangeView.Schema.ItemType;
+	FMemberType Type = GetSchema(RangeView).ItemType;
 	return RangeView.Num() > 0 && Type.IsLeaf() && Type.AsLeaf().Type == ELeafType::Unicode;
 }
 
@@ -1178,7 +1178,7 @@ void FMemberPrinter::PrintUnicodeRangeAsLeaf(FOptionalMemberId Id, FRangeType Ra
 	}
 
 	const FLeafRangeView LeafRange = RangeView.AsLeaves();
-	const FUnpackedLeafType Leaf = RangeView.Schema.ItemType.AsLeaf();
+	const FUnpackedLeafType Leaf = GetSchema(RangeView).ItemType.AsLeaf();
 
 	switch (Leaf.Width)
 	{
@@ -1188,7 +1188,7 @@ void FMemberPrinter::PrintUnicodeRangeAsLeaf(FOptionalMemberId Id, FRangeType Ra
 		case ELeafWidth::B64:	check(false);															break;
 	};
 	
-	PrintSchemaComment(FRangeType(RangeType), RangeView.Schema);
+	PrintSchemaComment(FRangeType(RangeType), GetSchema(RangeView));
 }
 
 ///////////////////////////////////////////////////////////////////////////////

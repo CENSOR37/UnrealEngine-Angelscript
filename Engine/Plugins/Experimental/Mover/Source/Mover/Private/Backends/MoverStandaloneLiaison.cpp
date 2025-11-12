@@ -6,6 +6,8 @@
 #include "GameFramework/Controller.h"
 #include "MoverComponent.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(MoverStandaloneLiaison)
+
 namespace MoverStandaloneBackendCVars
 {
 	static void OnRunProduceInputOnAnyThreadChanged(IConsoleVariable* Var)
@@ -49,7 +51,8 @@ namespace MoverStandaloneBackendCVars
 		TEXT("Whether to allow Mover simulation ticks to run on any thread. Requires use of threadsafe movement modes that do not modify scene components.\nIndividuals must also have their UseAsyncMovementSimulationTick option enabled.\n0: Game thread only, 1: Any thread"),
 		FConsoleVariableDelegate::CreateStatic(&OnRunMovementSimOnAnyThreadChanged),
 		ECVF_Default);
-}
+
+}	// end MoverStandaloneBackendCVars
 
 UMoverStandaloneLiaisonComponent::UMoverStandaloneLiaisonComponent(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
@@ -86,7 +89,7 @@ UMoverStandaloneLiaisonComponent::UMoverStandaloneLiaisonComponent(const FObject
 
 }
 
-float UMoverStandaloneLiaisonComponent::GetCurrentSimTimeMs()
+double UMoverStandaloneLiaisonComponent::GetCurrentSimTimeMs()
 {
 	return CurrentSimTimeMs;
 }
@@ -118,6 +121,7 @@ bool UMoverStandaloneLiaisonComponent::WritePendingSyncState(const FMoverSyncSta
 	{
 		FRWScopeLock Lock(StateDataLock, SLT_Write);
 		CachedLastSyncState = SyncStateToWrite;
+		bIsCachedStateDirty = true;
 	}
 
 	return true;
@@ -139,6 +143,7 @@ void UMoverStandaloneLiaisonComponent::BeginPlay()
 
 			FRWScopeLock Lock(StateDataLock, SLT_Write);
 			MoverComp->InitializeSimulationState(OUT &CachedLastSyncState, OUT &CachedLastAuxState);
+			bIsCachedStateDirty = true;
 		}
 		else
 		{
@@ -355,6 +360,8 @@ void UMoverStandaloneLiaisonComponent::TickMovementSimulation(float DeltaSeconds
 
 	WorkingStartData.InputCmd = LastProducedInputCmd;
 
+	WorkingEndData.InitForNewFrame();
+
 	{
 		FRWScopeLock Lock(StateDataLock, SLT_ReadOnly);
 		WorkingStartData.SyncState = CachedLastSyncState;
@@ -367,12 +374,19 @@ void UMoverStandaloneLiaisonComponent::TickMovementSimulation(float DeltaSeconds
 	}
 
 	{
-		FRWScopeLock Lock(StateDataLock, SLT_Write);
-		CachedLastSyncState = WorkingEndData.SyncState;
-		CachedLastAuxState = WorkingEndData.AuxState;
+		if (!CachedLastSyncState.HasSameContents(WorkingEndData.SyncState) ||
+			!WorkingEndData.MovementEndState.bEndedWithNoChanges)
+		{
+			FRWScopeLock Lock(StateDataLock, SLT_Write);
+			CachedLastSyncState = WorkingEndData.SyncState;
+			CachedLastAuxState = WorkingEndData.AuxState;
+			bIsCachedStateDirty = true;
+		}
 	}
 
 }
+
+
 
 void UMoverStandaloneLiaisonComponent::TickApplySimulationState(float DeltaSeconds)
 {
@@ -381,8 +395,23 @@ void UMoverStandaloneLiaisonComponent::TickApplySimulationState(float DeltaSecon
 	{
 		SCOPED_NAMED_EVENT(StandaloneMoverBackendLiaison_Tick_FinalizeFrame, FColor::Green);
 
-		FRWScopeLock Lock(StateDataLock, SLT_ReadOnly);
-		MoverComp->FinalizeFrame(&CachedLastSyncState, &CachedLastAuxState);
+		bool bNeedsFinalizeUnchanged = true;
+
+		{
+			FRWScopeLock Lock(StateDataLock, SLT_ReadOnly);
+			if (bIsCachedStateDirty)
+			{
+				MoverComp->FinalizeFrame(&CachedLastSyncState, &CachedLastAuxState);
+
+				bIsCachedStateDirty = false;
+				bNeedsFinalizeUnchanged = false;
+			}
+		}
+
+		if (bNeedsFinalizeUnchanged)
+		{
+			MoverComp->FinalizeUnchangedFrame();
+		}
 	}
 }
 

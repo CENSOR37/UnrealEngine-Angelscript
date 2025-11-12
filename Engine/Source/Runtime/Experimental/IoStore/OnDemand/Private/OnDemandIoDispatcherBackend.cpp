@@ -4,6 +4,7 @@
 
 #include "Containers/BitArray.h"
 #include "Containers/StringView.h"
+#include "CVarUtilities.h"
 #include "DistributionEndpoints.h"
 #include "HAL/Event.h"
 #include "HAL/LowLevelMemTracker.h"
@@ -36,7 +37,6 @@
 #include "OnDemandIoStore.h"
 #include "ProfilingDebugging/IoStoreTrace.h"
 #include "Statistics.h"
-#include "String/Numeric.h"
 #include "Tasks/Task.h"
 #include "ThreadSafeIntrusiveQueue.h"
 
@@ -48,13 +48,10 @@
 #include <catch2/generators/catch_generators.hpp>
 #endif
 
-/** When enabled the IAS system can add additional debug console commands for development use */
-#define UE_IAS_DEBUG_CONSOLE_CMDS (1 && !NO_CVARS && !UE_BUILD_SHIPPING)
-
 /** When enabled we will run some limited testing on start up for issues that are hard to reproduce with normal gameplay */
 #define UE_ENABLE_IAS_TESTING 0 && !UE_BUILD_SHIPPING
 
-/** When enabled it is possible to disable request cancellation via the cvar '' */
+/** When enabled it is possible to disable request cancellation via the cvar 'ias.EnableCancelation' */
 #define UE_ALLOW_DISABLE_CANCELLING 1 && !UE_BUILD_SHIPPING
 
 namespace UE::IoStore
@@ -153,6 +150,13 @@ static FAutoConsoleVariableRef CVar_WriteOnlyDecoding(
 	TEXT("Enables the use of 'WriteOnly' flag when decoding to buffers with the 'HardwareTargetBuffer' flag")
 );
 
+bool GIasEnableRequestHandleClear = true;
+static FAutoConsoleVariableRef CVar_EnableRequestHandleClear(
+	TEXT("ias.EnableRequestHandleClear"),
+	GIasEnableRequestHandleClear,
+	TEXT("When enabled FChunkRequest::HttpRequest will be cleared when the request callback is triggered")
+);
+
 #if UE_ALLOW_DISABLE_CANCELLING
 bool GIasCancelationEnabled = true;
 static FAutoConsoleVariableRef CVar_IasCancelationEnabled(
@@ -163,7 +167,7 @@ static FAutoConsoleVariableRef CVar_IasCancelationEnabled(
 #endif //UE_ALLOW_DISABLE_CANCELLING
 
 #if !UE_BUILD_SHIPPING
-static int32 GIasPoisonCache = false;
+bool GIasPoisonCache = false;
 static FAutoConsoleVariableRef CVar_IasPoisonCache(
 	TEXT("ias.PoisonCache"),
 	GIasPoisonCache,
@@ -600,6 +604,15 @@ class FOnDemandIoBackend final
 			return false;
 		}
 
+		void OnHttpRequestCompleted(FChunkRequest* Request)
+		{
+			if (GIasEnableRequestHandleClear)
+			{
+				FScopeLock _(&Mutex);
+				Request->HttpRequest = 0;
+			}
+		}
+
 		FIoChunkId GetChunkId(FChunkRequest* Request)
 		{
 			FScopeLock _(&Mutex);
@@ -658,7 +671,6 @@ public:
 
 	// I/O Http backend
 	virtual void SetBulkOptionalEnabled(bool bEnabled) override;
-	virtual void AbandonCache() override;
 	
 	virtual void ReportAnalytics(TArray<FAnalyticsEventAttribute>& OutAnalyticsArray) const override;
 	virtual TUniquePtr<IAnalyticsRecording> StartAnalyticsRecording() const override;
@@ -676,11 +688,6 @@ private:
 	bool CreateDefaultHostGroup();
 	bool ResolveDistributedEndpoint(const FDistributedEndpointUrl& Url, TArray<FString>& OutUrls);
 	int32 WaitForCompleteRequestTasks(float WaitTimeSeconds, float PollTimeSeconds);
-	void OnThreadTickIdle();
-
-#if UE_IAS_DEBUG_CONSOLE_CMDS
-	void RunRequestTest(const TArray<FString>& Args) const;
-#endif // UE_IAS_DEBUG_CONSOLE_CMDS
 
 	FOnDemandIoStore& IoStore;
 	FOnDemandHttpThread& HttpClient;
@@ -694,14 +701,14 @@ private:
 	FDistributedEndpointUrl DistributionUrl;
 	FEventRef DistributedEndpointEvent;
 	FIASHostGroup DefaultHostGroup;
-	FDelegateHandle OnThreadTickIdleHandle;
 	mutable FRWLock Lock;
+	UE::Tasks::FTask HostGroupTask;
 	std::atomic_uint32_t InflightCacheRequestCount{0};
 	std::atomic_bool bStopRequested{false};
 
-#if UE_IAS_DEBUG_CONSOLE_CMDS
-	TArray<IConsoleCommand*> DynamicConsoleCommands;
-#endif // UE_IAS_DEBUG_CONSOLE_CMDS
+#if UE_ALLOW_DROP_CACHE
+	FConsoleCommandPtr DropCacheCommand;
+#endif // UE_ALLOW_DROP_CACHE
 };
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -728,51 +735,23 @@ FOnDemandIoBackend::FOnDemandIoBackend(const FOnDemandEndpointConfig& Config, FO
 	BackendStatus.SetHttpEnabled(false);
 	BackendStatus.SetCacheEnabled(Cache.IsValid());
 
-#if UE_IAS_DEBUG_CONSOLE_CMDS
-	DynamicConsoleCommands.Emplace(
-	IConsoleManager::Get().RegisterConsoleCommand(
-		TEXT("ias.InvokeHttpFailure"),
-		TEXT("Marks the current ias http connections as failed and forcing them  to try to reconnect"),
-		FConsoleCommandDelegate::CreateLambda([this]()
+#if UE_ALLOW_DROP_CACHE
+	DropCacheCommand = FConsoleCommandPtr(IConsoleManager::Get().RegisterConsoleCommand(
+		TEXT("ias.DropCache"),
+		TEXT("Resets the IAS cache and deletes the data from disk."),
+		FConsoleCommandDelegate::CreateLambda([this]() -> void
 			{
-				UE_LOG(LogIas, Display, TEXT("User invoked http error via 'ias.InvokeHttpFailure'"));
-				FHostGroupManager::Get().DisconnectAll();
-			}),
-		ECVF_Default)
-	);
-
-	DynamicConsoleCommands.Emplace(
-		IConsoleManager::Get().RegisterConsoleCommand(
-			TEXT("ias.AbandonCache"),
-			TEXT("Simulate code calling FOnDemandIoBackend::AbandonCache()"),
-			FConsoleCommandDelegate::CreateLambda([this]()
+				if (Cache)
 				{
-					UE_LOG(LogIas, Display, TEXT("User invoked a cache abandon via 'ias.AbandonCache' (disable the IAS cache)"));
-					AbandonCache();
-				}),
-			ECVF_Default)
-	);
-
-	DynamicConsoleCommands.Emplace(
-		IConsoleManager::Get().RegisterConsoleCommand(
-			TEXT("ias.RunRequestTest"),
-			TEXT("[optional Number of requests to make] Creates a number of requests for chunks that can be found in that IAS system"),
-			FConsoleCommandWithArgsDelegate::CreateRaw(this, &FOnDemandIoBackend::RunRequestTest),
-			ECVF_Default)
-	);
-
-#endif // UE_IAS_DEBUG_CONSOLE_CMDS
+					Cache->Drop();
+				}
+			}),
+		ECVF_Default));
+#endif // UE_ALLOW_DROP_CACHE
 }
 
 FOnDemandIoBackend::~FOnDemandIoBackend()
 {
-#if UE_IAS_DEBUG_CONSOLE_CMDS
-	for (IConsoleCommand* Cmd : DynamicConsoleCommands)
-	{
-		IConsoleManager::Get().UnregisterConsoleObject(Cmd);
-	}
-#endif // UE_IAS_DEBUG_CONSOLE_CMDS
-
 	Shutdown();
 }
 
@@ -783,7 +762,6 @@ void FOnDemandIoBackend::Initialize(TSharedRef<const FIoDispatcherBackendContext
 	UE_LOG(LogIas, Log, TEXT("Initializing on demand I/O dispatcher backend"));
 	BackendContext = Context;
 	BeginCreateDefaultHostGroup();
-	OnThreadTickIdleHandle = HttpClient.OnTickIdle().AddRaw(this, &FOnDemandIoBackend::OnThreadTickIdle);
 }
 
 void FOnDemandIoBackend::Shutdown()
@@ -797,11 +775,10 @@ void FOnDemandIoBackend::Shutdown()
 
 	UE_LOG(LogIas, Log, TEXT("Shutting down on demand I/O dispatcher backend"));
 
-	if (OnThreadTickIdleHandle.IsValid())
-	{
-		HttpClient.OnTickIdle().Remove(OnThreadTickIdleHandle);
-		OnThreadTickIdleHandle.Reset();
-	}
+	bStopRequested.store(true, std::memory_order_relaxed);
+	DistributedEndpointEvent->Trigger();
+
+	HostGroupTask.Wait();
 
 	// The CompleteRequest tasks may still be executing a while after the IoDispatcher has been notified about the completed io requests.
 	const int32 NumPending = WaitForCompleteRequestTasks(5.0f, 0.1f);
@@ -810,23 +787,9 @@ void FOnDemandIoBackend::Shutdown()
 	BackendContext.Reset();
 }
 
-void FOnDemandIoBackend::OnThreadTickIdle()
-{
-	if (BackendStatus.ShouldAbandonCache())
-	{
-		BackendStatus.SetAbandonCache(false);
-		check(BackendStatus.IsCacheEnabled() == false);
-		if (Cache.IsValid())
-		{
-			UE_LOG(LogIas, Log, TEXT("Abandoning cache, local file cache is no longer available"));
-			Cache.Release()->Abandon(); // Will delete its self
-		}
-	}
-}
-
 void FOnDemandIoBackend::BeginCreateDefaultHostGroup()
 {
-	UE::Tasks::Launch(UE_SOURCE_LOCATION, [this]()
+	HostGroupTask = UE::Tasks::Launch(UE_SOURCE_LOCATION, [this]()
 		{
 			if (CreateDefaultHostGroup())
 			{
@@ -840,6 +803,7 @@ void FOnDemandIoBackend::IssueHttpRequest(FChunkRequest* ChunkRequest)
 	ChunkRequest->HttpRequest = HttpClient.IssueRequest(ChunkRequest->Params.ChunkInfo, ChunkRequest->Params.ChunkRange, ChunkRequest->Priority,
 		[this, ChunkRequest](uint32 StatusCode, FStringView ErrorReason, FIoBuffer&& Data)
 		{
+			ChunkRequests.OnHttpRequestCompleted(ChunkRequest); // Sets HttpRequest to 0
 			ChunkRequest->Chunk = MoveTemp(Data);
 
 			if (IsHttpStatusOk(StatusCode))
@@ -851,6 +815,7 @@ void FOnDemandIoBackend::IssueHttpRequest(FChunkRequest* ChunkRequest)
 			}
 			else
 			{
+				// Failed or canceled requests
 				CompleteRequest(ChunkRequest);
 			}
 		}, EHttpRequestType::Streaming);
@@ -1210,7 +1175,8 @@ bool FOnDemandIoBackend::CreateDefaultHostGroup()
 		return false;
 	}
 
-	if (ConnectionTest(DefaultHostGroup.GetPrimaryHostUrl(), DefaultHostGroup.GetTestPath(), GIasHttpTimeOutMs))
+	const bool bResult = ConnectionTest(DefaultHostGroup.GetPrimaryHostUrl(), DefaultHostGroup.GetTestPath(), GIasHttpTimeOutMs);
+	if (bResult)
 	{
 		Stats.OnHttpConnected();
 	}
@@ -1220,7 +1186,7 @@ bool FOnDemandIoBackend::CreateDefaultHostGroup()
 	}
 
 	const double InitTime = FPlatformTime::Seconds() - InitStart;
-	UE_LOG(LogIas, Display, TEXT("HostGroup init took %.3f seconds"), InitTime);
+	UE_LOG(LogIas, Display, TEXT("HostGroup init took %.3f seconds (%s)"), InitTime , bResult ? TEXT("Succeeded") : TEXT("Failed"));
 
 	return true;
 }
@@ -1290,7 +1256,7 @@ bool FOnDemandIoBackend::ResolveDistributedEndpoint(const FDistributedEndpointUr
 	while (!bStopRequested)
 	{
 		FDistributionEndpoints Resolver;
-		FDistributionEndpoints::EResult Result = Resolver.ResolveEndpoints(DistributedEndpointUrl.EndpointUrl, OutUrls, *DistributedEndpointEvent.Get());
+		FDistributionEndpoints::EResult Result = Resolver.ResolveEndpoints(DistributedEndpointUrl.EndpointUrl, OutUrls);
 		if (Result == FDistributionEndpoints::EResult::Success)
 		{
 			Stats.OnHttpDistributedEndpointResolved();
@@ -1308,8 +1274,10 @@ bool FOnDemandIoBackend::ResolveDistributedEndpoint(const FDistributedEndpointUr
 
 		if (!bStopRequested)
 		{
+			UE_LOG(LogIas, Error, TEXT("ResolveDistributedEndpoint failed, waiting for %d seconds"), GDistributedEndpointRetryWaitTime);
 			const uint32 WaitTime = GDistributedEndpointRetryWaitTime >= 0 ? (static_cast<uint32>(GDistributedEndpointRetryWaitTime) * 1000) : MAX_uint32;
 			DistributedEndpointEvent->Wait(WaitTime);
+			UE_LOG(LogIas, Error, TEXT("ResolveDistributedEndpoint ready to try again"));
 		}
 	}
 
@@ -1319,12 +1287,6 @@ bool FOnDemandIoBackend::ResolveDistributedEndpoint(const FDistributedEndpointUr
 void FOnDemandIoBackend::SetBulkOptionalEnabled(bool bEnabled)
 {
 	BackendStatus.SetHttpOptionalBulkEnabled(bEnabled);
-}
-
-void FOnDemandIoBackend::AbandonCache()
-{
-	BackendStatus.SetCacheEnabled(false);
-	BackendStatus.SetAbandonCache(true);
 }
 
 void FOnDemandIoBackend::ReportAnalytics(TArray<FAnalyticsEventAttribute>& OutAnalyticsArray) const
@@ -1360,7 +1322,7 @@ FOnDemandStreamingCacheUsage FOnDemandIoBackend::GetCacheUsage() const
 	FOnDemandStreamingCacheUsage Usage;
 	if (Cache.IsValid())
 	{
-		Cache->GetCacheUsage(Usage.TotalSize, Usage.MaxSize);
+		Stats.GetIasCacheStats(Usage.TotalSize, Usage.MaxSize);
 	}
 
 	return Usage; 
@@ -1376,49 +1338,6 @@ int32 FOnDemandIoBackend::WaitForCompleteRequestTasks(float WaitTimeSeconds, flo
 
 	return ChunkRequests.Num();
 }
-
-#if UE_IAS_DEBUG_CONSOLE_CMDS
-void FOnDemandIoBackend::RunRequestTest(const TArray<FString>& Args) const
-{
-	int32 NumToRequest = 1000;
-
-	if (Args.Num() > 1)
-	{
-		UE_LOG(LogIas, Error, TEXT("Too many args for 'ias.RequestTestCount'"));
-		return;
-	}
-	else if (Args.Num() == 1)
-	{
-		int32 ArgValue = TCString<TCHAR>::Atoi(*Args[0]);
-
-		if (!UE::String::IsNumericOnlyDigits(Args[0]) || ArgValue <= 0)
-		{
-			UE_LOG(LogIas, Error, TEXT("Invalid arg for 'ias.RequestTestCount', value must be a postive integer"));
-			return;
-		}
-
-		NumToRequest = ArgValue;
-	}
-
-	UE_LOG(LogIas, Display, TEXT("Running IAS Request Test with %d requests..."), NumToRequest);
-
-	TArray<FIoChunkId> RequestIds = IoStore.DebugFindStreamingChunkIds(NumToRequest);
-
-	FIoBatch IoBatch;
-	for (const FIoChunkId& Id : RequestIds)
-	{
-		IoBatch.Read(Id, FIoReadOptions(), IoDispatcherPriority_Medium);
-	}
-
-	const double StartTime = FPlatformTime::Seconds();
-
-	IoBatch.IssueWithCallback([StartTime]()
-		{
-			const double TotalTime = FPlatformTime::Seconds() - StartTime;
-			UE_LOG(LogIas, Display, TEXT("IAS Request Test took %.3f(s)"), TotalTime);
-		});
-}
-#endif // UE_IAS_DEBUG_CONSOLE_CMDS
 
 TSharedPtr<IOnDemandIoDispatcherBackend> MakeOnDemandIoDispatcherBackend(
 	const FOnDemandEndpointConfig& Config,
@@ -1876,4 +1795,3 @@ static void Trace(
 
 #undef UE_ALLOW_DISABLE_CANCELLING
 #undef UE_ENABLE_IAS_TESTING
-#undef UE_IAS_DEBUG_CONSOLE_CMDS

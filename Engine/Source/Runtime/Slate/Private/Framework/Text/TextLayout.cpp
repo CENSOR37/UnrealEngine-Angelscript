@@ -9,6 +9,7 @@
 #include "Internationalization/BreakIterator.h"
 #include "Internationalization/Culture.h"
 #include "Internationalization/Internationalization.h"
+#include "Internationalization/TextChar.h"
 #include "Internationalization/TextTransformer.h"
 #include "Framework/Text/ShapedTextCache.h"
 
@@ -74,7 +75,7 @@ FTextLayout::FBreakCandidate FTextLayout::CreateBreakCandidate( int32& OutRunInd
 		WhitespaceStopIndex = StopIndex = FMath::Min( Range.EndIndex, CurrentBreak );
 		int32 BeginIndex = FMath::Max( PreviousBreak, Range.BeginIndex );
 
-		while( WhitespaceStopIndex > BeginIndex && FText::IsWhitespace( (*Line.Text)[ WhitespaceStopIndex - 1 ] ) )
+		while( WhitespaceStopIndex > BeginIndex && FTextChar::IsWhitespace( (*Line.Text)[ WhitespaceStopIndex - 1 ] ) )
 		{
 			--WhitespaceStopIndex;
 		}
@@ -638,7 +639,7 @@ void FTextLayout::FlowLineLayout(const int32 LineModelIndex, const float Wrappin
 					float BreakWidth = 0.0f;
 					for (int32 BreakRunIndex = CurrentRunIndex; BreakRunIndex < LineModel.Runs.Num(); ++BreakRunIndex)
 					{
-						const FRunModel& RunModel = LineModel.Runs[CurrentRunIndex];
+						const FRunModel& RunModel = LineModel.Runs[BreakRunIndex];
 						const FTextRange RunRange = RunModel.GetTextRange();
 
 						const int32 StartIndex = FMath::Max(RunRange.BeginIndex - NonBreakingStringIndexOffset, PreviousBreak);
@@ -1155,7 +1156,7 @@ void FTextLayout::CreateLineWrappingCache(FLineModel& LineModel)
 	// If we've not yet been provided with a custom line break iterator, then just use the default one
 	if (!LineBreakIterator.IsValid())
 	{
-		LineBreakIterator = FBreakIterator::CreateLineBreakIterator();
+		LineBreakIterator = GSlateUseSharedBreakIterator  ? FBreakIterator::GetLineBreakIterator() : FBreakIterator::CreateLineBreakIterator();
 	}
 
 	LineBreakIterator->SetStringRef(&LineModel.Text.Get());
@@ -1220,8 +1221,8 @@ FTextLayout::FTextLayout()
 	, ViewSize( ForceInitToZero )
 	, ScrollOffset( ForceInitToZero )
 	, LineBreakIterator() // Initialized in FTextLayout::CreateWrappingCache if no custom iterator is provided
-	, GraphemeBreakIterator(FBreakIterator::CreateCharacterBoundaryIterator())
-	, WordBreakIterator(FBreakIterator::CreateWordBreakIterator())
+	, GraphemeBreakIterator(GSlateUseSharedBreakIterator  ? FBreakIterator::GetCharacterBoundaryIterator() : FBreakIterator::CreateCharacterBoundaryIterator())
+	, WordBreakIterator(GSlateUseSharedBreakIterator  ? FBreakIterator::GetWordBreakIterator() : FBreakIterator::CreateWordBreakIterator())
 	, TextBiDiDetection(TextBiDi::CreateTextBiDi())
 	, TextOverflowPolicyOverride()
 {
@@ -2518,7 +2519,7 @@ FTextSelection FTextLayout::GetWordAt(const FTextLocation& Location) const
 		bool HasLetter = false;
 		for (int32 Index = CurrentBreak; Index < PreviousBreak; Index++)
 		{
-			if (!FText::IsWhitespace((*LineModel.Text)[Index]))
+			if (!FTextChar::IsWhitespace((*LineModel.Text)[Index]))
 			{
 				HasLetter = true;
 				break;

@@ -267,6 +267,21 @@ void FRHICommandListBase::FinishRecording()
 
 		UE_LOG(LogRHI, Fatal, TEXT("Detected pending buffer uploads on RHICmdList submission: %s"), BufferList.ToString());
 	}
+	if (PendingTextureUploads.Num() > 0)
+	{
+		FStringBuilderBase TextureList;
+
+		for (const FRHITexture* Texture : PendingTextureUploads)
+		{
+			if (TextureList.Len() > 0)
+			{
+				TextureList.Append(TEXT(", "));
+			}
+			TextureList.Append(Texture->GetName().ToString());
+		}
+
+		UE_LOG(LogRHI, Fatal, TEXT("Detected pending texture uploads on RHICmdList submission: %s"), TextureList.ToString());
+	}
 
 	// "Complete" the dispatch event.
 	DispatchEvent->DispatchSubsequents();
@@ -1885,24 +1900,6 @@ void FRHICommandListImmediate::UnStallRHIThread()
 	}
 }
 
-void FRHICommandListImmediate::BeginDrawingViewport(FRHIViewport* Viewport, FRHITexture* RenderTargetRHI)
-{
-	check(IsImmediate() && IsInRenderingThread());
-	if (Bypass())
-	{
-		GetContext().RHIBeginDrawingViewport(Viewport, RenderTargetRHI);
-		return;
-	}
-	ALLOC_COMMAND(FRHICommandBeginDrawingViewport)(Viewport, RenderTargetRHI);
-	if (!IsRunningRHIInSeparateThread())
-	{
-		// if we aren't running an RHIThread, there is no good reason to buffer this frame advance stuff and that complicates state management, so flush everything out now
-		QUICK_SCOPE_CYCLE_COUNTER(BeginDrawingViewport_Flush);
-		CSV_SCOPED_TIMING_STAT(RHITFlushes, BeginDrawingViewport);
-		ImmediateFlush(EImmediateFlushType::FlushRHIThread);
-	}
-}
-
 void FRHICommandListImmediate::EndDrawingViewport(FRHIViewport* Viewport, bool bPresent, bool bLockToVsync)
 {
 	// Make sure all prior graphics and async compute work has been submitted.
@@ -1926,7 +1923,7 @@ void FRHICommandListImmediate::EndDrawingViewport(FRHIViewport* Viewport, bool b
 		}
 	}
 
-	RHIAdvanceFrameForGetViewportBackBuffer(Viewport);
+	GDynamicRHI->RHIAdvanceFrameForGetViewportBackBuffer(Viewport, bPresent);
 }
 
 void FRHICommandListImmediate::EndFrame()
@@ -2332,12 +2329,6 @@ void FRHICommandListExecutor::CleanupGraphEvents()
 
 	DispatchPipe.CleanupGraphEvents();
 	RHIThreadPipe.CleanupGraphEvents();
-}
-
-UE_DEPRECATED(5.5, "GenerateMips on RHI command lists is deprecated and no longer functions. Use the FGenerateMips helper class from the RenderCore module to generate mips on textures.")
-void FRHICommandList::GenerateMips(FRHITexture*)
-{
-	UE_LOG(LogRHI, Fatal, TEXT("GenerateMips on RHI command lists is deprecated and no longer functions. Use the FGenerateMips helper class from the RenderCore module to generate mips on textures."));
 }
 
 void FRHICommandListBase::InvalidBufferFatalError(const FRHIBufferCreateDesc& CreateDesc)

@@ -30,6 +30,7 @@
 #include "Substrate/Substrate.h"
 #include "SingleLayerWaterRendering.h"
 #include "Engine/NeuralProfile.h"
+#include "PathTracing.h"
 
 namespace
 {
@@ -149,7 +150,7 @@ static FRHIBlendState* GetMaterialBlendState(const FMaterial* Material)
 
 	check(Material);
 
-	if (Substrate::IsSubstrateEnabled())
+	if (Material->IsSubstrateMaterial())
 	{
 		switch (Material->GetBlendMode())
 		{
@@ -304,7 +305,8 @@ public:
 
 	class FManualStencilTestDim : SHADER_PERMUTATION_BOOL("MANUAL_STENCIL_TEST");
 	class FNeuralPostProcessPrePass : SHADER_PERMUTATION_BOOL("NEURAL_POSTPROCESS_PREPASS");
-	using FPermutationDomain = TShaderPermutationDomain<FManualStencilTestDim,FNeuralPostProcessPrePass>;
+	class FPathTracingDim : SHADER_PERMUTATION_BOOL("PATH_TRACING_POST_PROCESS_MATERIAL");
+	using FPermutationDomain = TShaderPermutationDomain<FManualStencilTestDim,FNeuralPostProcessPrePass,FPathTracingDim>;
 
 	FPostProcessMaterialPS() = default;
 	FPostProcessMaterialPS(const ShaderMetaType::CompiledShaderInitializerType& Initializer)
@@ -324,7 +326,19 @@ public:
 		// See comments in CustomDepthRendering.h for more details.
 		if (PermutationVector.Get<FManualStencilTestDim>())
 		{
-			return Parameters.MaterialParameters.bIsStencilTestEnabled && DoesPlatformSupportNanite(Parameters.Platform);
+			if (!(Parameters.MaterialParameters.bIsStencilTestEnabled && DoesPlatformSupportNanite(Parameters.Platform)))
+			{
+				return false;
+			}
+		}
+
+		// Only enable the path tracing specialization when path tracing is enabled on the project
+		if (PermutationVector.Get<FPathTracingDim>())
+		{
+			if (!PathTracing::ShouldCompilePathTracingShadersForProject(Parameters.Platform))
+			{
+				return false;
+			}
 		}
 
 		return true;
@@ -357,6 +371,7 @@ static bool GetMaterialShaders(
 	const FMaterial& Material, 
 	bool bManualStencilTest, 
 	bool bNeuralPostProcessPrepass,
+	bool bPathTracingEnabled,
 	TShaderRef<FPostProcessMaterialVS>& OutVertexShader,
 	TShaderRef<FPostProcessMaterialPS>& OutPixelShader)
 {
@@ -365,6 +380,7 @@ static bool GetMaterialShaders(
 	FPostProcessMaterialPS::FPermutationDomain PermutationVectorPS;
 	PermutationVectorPS.Set<FPostProcessMaterialPS::FManualStencilTestDim>(bManualStencilTest);
 	PermutationVectorPS.Set<FPostProcessMaterialPS::FNeuralPostProcessPrePass>(bNeuralPostProcessPrepass);
+	PermutationVectorPS.Set<FPostProcessMaterialPS::FPathTracingDim>(bPathTracingEnabled);
 
 	ShaderTypes.AddShaderType<FPostProcessMaterialVS>();
 	ShaderTypes.AddShaderType<FPostProcessMaterialPS>(PermutationVectorPS.ToDimensionValueId());
@@ -384,6 +400,7 @@ static bool GetMaterialShaders(
 static void GetMaterialInfo(
 	const UMaterialInterface* InMaterialInterface,
 	ERHIFeatureLevel::Type InFeatureLevel,
+	const bool bPathTracingEnabled,
 	const FPostProcessMaterialInputs& Inputs,
 	const FMaterial*& OutMaterial,
 	const FMaterialRenderProxy*& OutMaterialProxy,
@@ -403,7 +420,7 @@ static void GetMaterialInfo(
 		if (Material && Material->GetMaterialDomain() == MD_PostProcess)
 		{
 			const bool bManualStencilTest = Inputs.bManualStencilTest && Material->IsStencilTestEnabled();
-			if (GetMaterialShaders(*Material, bManualStencilTest, bNeuralPostProcessPrepass, OutVertexShader, OutPixelShader))
+			if (GetMaterialShaders(*Material, bManualStencilTest, bNeuralPostProcessPrepass, bPathTracingEnabled, OutVertexShader, OutPixelShader))
 			{
 				break;
 			}
@@ -574,13 +591,14 @@ void AddNeuralPostProcessPass(
 	const FScreenPassTexture SceneColor = FScreenPassTexture::CopyFromSlice(GraphBuilder, Inputs.GetInput(EPostProcessMaterialInput::SceneColor));
 
 	const ERHIFeatureLevel::Type FeatureLevel = View.GetFeatureLevel();
+	const bool bPathTracingEnabled = View.Family->EngineShowFlags.PathTracing;
 
 	const FMaterial* Material = nullptr;
 	const FMaterialRenderProxy* MaterialRenderProxy = nullptr;
 	const FMaterialShaderMap* MaterialShaderMap = nullptr;
 	TShaderRef<FPostProcessMaterialVS> NeuralPostProcessPassVertexShader;
 	TShaderRef<FPostProcessMaterialPS> NeuralPostProcessPassPixelShader;
-	GetMaterialInfo(MaterialInterface, FeatureLevel, Inputs, Material, MaterialRenderProxy, MaterialShaderMap, NeuralPostProcessPassVertexShader, NeuralPostProcessPassPixelShader, true);
+	GetMaterialInfo(MaterialInterface, FeatureLevel, bPathTracingEnabled, Inputs, Material, MaterialRenderProxy, MaterialShaderMap, NeuralPostProcessPassVertexShader, NeuralPostProcessPassPixelShader, true);
 	
 	check(NeuralPostProcessPassVertexShader.IsValid());
 	check(NeuralPostProcessPassPixelShader.IsValid());
@@ -637,9 +655,6 @@ void AddNeuralPostProcessPass(
 	RDG_EVENT_SCOPE(GraphBuilder, "PostProcessMaterial::NeuralPass");
 
 	const uint32 MaterialStencilRef = Material->GetStencilRefValue();
-
-	const bool bMobilePlatform = IsMobilePlatform(View.GetShaderPlatform());
-
 
 	EScreenPassDrawFlags ScreenPassFlags = EScreenPassDrawFlags::AllowHMDHiddenAreaMask;
 
@@ -723,13 +738,14 @@ FScreenPassTexture AddPostProcessMaterialPass(
 	Inputs.Validate();
 
 	const ERHIFeatureLevel::Type FeatureLevel = View.GetFeatureLevel();
+	const bool bPathTracingEnabled = View.Family->EngineShowFlags.PathTracing;
 
 	const FMaterial* Material = nullptr;
 	const FMaterialRenderProxy* MaterialRenderProxy = nullptr;
 	const FMaterialShaderMap* MaterialShaderMap = nullptr;
 	TShaderRef<FPostProcessMaterialVS> VertexShader;
 	TShaderRef<FPostProcessMaterialPS> PixelShader;
-	GetMaterialInfo(MaterialInterface, FeatureLevel, Inputs, Material, MaterialRenderProxy, MaterialShaderMap, VertexShader, PixelShader);
+	GetMaterialInfo(MaterialInterface, FeatureLevel, bPathTracingEnabled, Inputs, Material, MaterialRenderProxy, MaterialShaderMap, VertexShader, PixelShader);
 
 	EBlendableLocation BlendableLocation = MaterialRenderProxy->GetBlendableLocation(Material);
 	const FScreenPassTextureSlice SceneColorOutput = Inputs.GetSceneColorOutput(BlendableLocation);
@@ -756,7 +772,7 @@ FScreenPassTexture AddPostProcessMaterialPass(
 
 	FRHIBlendState* DefaultBlendState = FScreenPassPipelineState::FDefaultBlendState::GetRHI();
 	FRHIBlendState* BlendState = DefaultBlendState;
-	
+
 	if (IsMaterialBlendEnabled(Material))
 	{
 		BlendState = GetMaterialBlendState(Material);
@@ -865,8 +881,6 @@ FScreenPassTexture AddPostProcessMaterialPass(
 
 	const uint32 MaterialStencilRef = Material->GetStencilRefValue();
 
-	const bool bMobilePlatform = IsMobilePlatform(View.GetShaderPlatform());
-
 	EScreenPassDrawFlags ScreenPassFlags = EScreenPassDrawFlags::AllowHMDHiddenAreaMask;
 
 	// check if we can skip that draw call in case if all pixels will fail the stencil test of the material
@@ -881,7 +895,6 @@ FScreenPassTexture AddPostProcessMaterialPass(
 		// Always check against clear value, since a material might want to perform operations against that value
 		const uint32 StencilClearValue = Inputs.CustomDepthTexture ? Inputs.CustomDepthTexture->Desc.ClearValue.Value.DSValue.Stencil : 0;
 		bFailStencil &= PostProcessStencilTest(StencilClearValue, StencilComp, MaterialStencilRef);
-
 
 		for (const uint32& Value : View.CustomDepthStencilValues)
 		{
@@ -898,7 +911,6 @@ FScreenPassTexture AddPostProcessMaterialPass(
 
 	if (!bSkipPostProcess)
 	{
-
 		FNeuralPostProcessResource NeuralPostProcessResource;
 		const bool bShouldApplyNeuralPostProcessing = ShouldApplyNeuralPostProcessForMaterial(Material);
 
@@ -1521,8 +1533,7 @@ class FPostProcessMaterialPSOCollector : public IPSOCollector
 {
 public:
 	FPostProcessMaterialPSOCollector(ERHIFeatureLevel::Type InFeatureLevel) : 
-	IPSOCollector(FPSOCollectorCreateManager::GetIndex(GetFeatureLevelShadingPath(InFeatureLevel), PostProcessMaterialPSOCollectorName)),
-	FeatureLevel(InFeatureLevel)
+	IPSOCollector(FPSOCollectorCreateManager::GetIndex(GetFeatureLevelShadingPath(InFeatureLevel), PostProcessMaterialPSOCollectorName))
 	{
 	}
 
@@ -1533,10 +1544,6 @@ public:
 		const FPSOPrecacheParams& PreCacheParams,
 		TArray<FPSOPrecacheData>& PSOInitializers
 	) override final;
-
-private:
-
-	ERHIFeatureLevel::Type FeatureLevel;
 };
 
 void FPostProcessMaterialPSOCollector::CollectPSOInitializers(
@@ -1558,8 +1565,11 @@ void FPostProcessMaterialPSOCollector::CollectPSOInitializers(
 		TShaderRef<FPostProcessMaterialVS> VertexShader;
 		TShaderRef<FPostProcessMaterialPS> PixelShader;
 
+		// PSO Precaching will not take into account the following features for now as they are less frequently used
 		bool bNeuralPostProcessPrepass = false;
-		if (!GetMaterialShaders(Material, bManualStencilTest, bNeuralPostProcessPrepass, VertexShader, PixelShader))
+		bool bPathTracingEnabled = false;
+
+		if (!GetMaterialShaders(Material, bManualStencilTest, bNeuralPostProcessPrepass, bPathTracingEnabled, VertexShader, PixelShader))
 		{
 			return;
 		}
@@ -1611,3 +1621,4 @@ IPSOCollector* CreatePostProcessMaterialPSOCollector(ERHIFeatureLevel::Type Feat
 	return new FPostProcessMaterialPSOCollector(FeatureLevel);
 }
 FRegisterPSOCollectorCreateFunction RegisterPostProcessMaterialPSOCollector(&CreatePostProcessMaterialPSOCollector, EShadingPath::Deferred, PostProcessMaterialPSOCollectorName);
+FRegisterPSOCollectorCreateFunction RegisterMobilePostProcessMaterialPSOCollector(&CreatePostProcessMaterialPSOCollector, EShadingPath::Mobile, PostProcessMaterialPSOCollectorName);

@@ -100,6 +100,24 @@ struct FBytecodePrinter
 			}
 		}
 
+		{
+			TUniquePtr<BytecodeAnalysis::FCFG> CFG = BytecodeAnalysis::MakeBytecodeCFG(Procedure);
+			TUniquePtr<BytecodeAnalysis::FLiveness> Liveness = BytecodeAnalysis::ComputeBytecodeLiveness(*CFG, Procedure);
+			TArray<BytecodeAnalysis::FLiveRange> LiveRanges = BytecodeAnalysis::ComputeLiveRanges(Procedure, *Liveness);
+			String += TEXT("    LiveRanges:\n");
+			for (uint32 I = 0; I < LiveRanges.Num(); ++I)
+			{
+				if (LiveRanges[I].IsDead())
+				{
+					String += FString::Printf(TEXT("      r%u: [dead]\n"), I);
+				}
+				else
+				{
+					String += FString::Printf(TEXT("      r%u: [%u, %u]\n"), I, LiveRanges[I].Begin, LiveRanges[I].End);
+				}
+			}
+		}
+
 		// Print the procedure's ops.
 		if (CVarDumpBytecodeAsCFG.GetValueOnAnyThread())
 		{
@@ -144,11 +162,9 @@ struct FBytecodePrinter
 				String += FString::Printf(TEXT("  live in: %s\n"), *GetLiveness(Liveness->LiveIn[BlockIndex]));
 				String += FString::Printf(TEXT("  Predecessors: %s\n"), *GetBlocks(Block->Predecessors));
 
-				FOp* Op = Procedure.GetPCForOffset(Block->First());
-				FOp* End = Procedure.GetPCForOffset(Block->Last());
-				while (Op <= End)
+				for (FOp *Op = Procedure.GetPCForOffset(Block->First()), *Last = Procedure.GetPCForOffset(Block->Last()); Op <= Last;)
 				{
-					Op = DispatchOp(Op, *this);
+					Op = DispatchOp(*Op, *this);
 				}
 
 				String += FString::Printf(TEXT("  live out: %s\n"), *GetLiveness(Liveness->LiveOut[BlockIndex]));
@@ -176,7 +192,7 @@ struct FBytecodePrinter
 	}
 
 	template <typename OpType>
-	void operator()(OpType& Op)
+	FOp* operator()(OpType& Op)
 	{
 		PrintLabelIfNeeded(&Op);
 
@@ -185,6 +201,8 @@ struct FBytecodePrinter
 		PrintOpWithOperands(Op);
 
 		String += TEXT('\n');
+
+		return &Op + 1;
 	}
 
 private:

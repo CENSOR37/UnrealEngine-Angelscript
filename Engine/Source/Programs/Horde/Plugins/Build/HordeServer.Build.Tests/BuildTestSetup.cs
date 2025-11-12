@@ -35,7 +35,7 @@ using HordeServer.Jobs.TestData;
 using HordeServer.Jobs.Timing;
 using HordeServer.Logs;
 using HordeServer.Notifications;
-using HordeServer.Perforce;
+using HordeServer.VersionControl.Perforce;
 using HordeServer.Server;
 using HordeServer.Storage;
 using HordeServer.Streams;
@@ -99,6 +99,7 @@ namespace HordeServer.Tests
 		public TestDataService TestDataService => ServiceProvider.GetRequiredService<TestDataService>();
 		public ComputeService ComputeService => ServiceProvider.GetRequiredService<ComputeService>();
 
+		public StreamsController StreamsController => GetStreamsController();
 		public JobsController JobsController => GetJobsController();
 		public AgentsController AgentsController => GetAgentsController();
 		public PoolsController PoolsController => GetPoolsController();
@@ -196,6 +197,13 @@ namespace HordeServer.Tests
 		public Task<Fixture> CreateFixtureAsync()
 		{
 			return Fixture.CreateAsync(ConfigService, GraphCollection, TemplateCollection, JobService, AgentService, PluginCollection, ServerSettings);
+		}
+
+		private StreamsController GetStreamsController()
+		{
+			StreamsController streamCtrl = ActivatorUtilities.CreateInstance<StreamsController>(ServiceProvider);
+			streamCtrl.ControllerContext = GetControllerContext();
+			return streamCtrl;
 		}
 
 		private JobsController GetJobsController()

@@ -8,6 +8,7 @@
 #include "ControlRigComponent.h"
 #include "IControlRigObjectBinding.h"
 #include "ControlRigObjectBinding.h"
+#include "Misc/TransactionallySafeCriticalSection.h"
 #include "ModularRig.h"
 #include "Transform/TransformableHandleUtils.h"
 #include "Rigs/RigHierarchyElements.h"
@@ -30,7 +31,7 @@ namespace UE::Private
 	}
 
 	// only allow notification from one thread at a time
-	FCriticalSection NotificationLock;
+	FTransactionallySafeCriticalSection NotificationLock;
 	
 	struct FControlPoseChangedNotifier
 	{
@@ -250,7 +251,7 @@ FTransform UTransformableControlHandle::GetGlobalTransform() const
 		return FTransform::Identity;
 	}
 	
-	const USceneComponent* BoundComponent = GetBoundComponent();
+	USceneComponent* BoundComponent = GetBoundComponent();
 	if (!BoundComponent)
 	{
 		return FTransform::Identity;
@@ -259,8 +260,18 @@ FTransform UTransformableControlHandle::GetGlobalTransform() const
 	const FTransform& ComponentTransform = BoundComponent->GetComponentTransform();
 	if (TransformableHandleUtils::SkipTicking())
 	{
-		TransformableHandleUtils::EvaluateComponent( GetSkeletalMesh(), GetEvaluationTask() );
-		return Cache * ComponentTransform;
+		if (USkeletalMeshComponent* SkeletalMeshComponent = Cast<USkeletalMeshComponent>(BoundComponent))
+		{
+			if (!ControlRig->IsEvaluating())
+			{
+				const UE::Anim::FAnimationEvaluator& Evaluator = TransformableHandleUtils::EvaluateComponent( SkeletalMeshComponent, GetEvaluationTask() );
+				if (BoundComponent->GetAttachParent())
+				{
+					return Cache * Evaluator.GetGlobalTransform(NAME_None);
+				}
+			}
+			return Cache * ComponentTransform;
+		}
 	}
 
 	const FRigElementKey& ControlKey = ControlElement->GetKey();
@@ -403,16 +414,17 @@ bool UTransformableControlHandle::HasDirectDependencyWith(const UTransformableHa
 		// at this point, we know that both handles belong to the same rig
 		FRigControlElement* PossibleParent = AllControls[IndexOfPossibleParent];
 
-		auto IsParentedTo = [ControlElement, PossibleParent](UControlRig* InControlRig, const URigHierarchy* InRigHierarchy)
+		auto CanCauseCycle = [ControlElement, PossibleParent](UControlRig* InControlRig, const URigHierarchy* InRigHierarchy)
 		{
 			if (InControlRig && InRigHierarchy)
 			{
-#if WITH_EDITOR
-				const FRigVMDependenciesProvider SameModuleDependencyProvider(InRigHierarchy, InControlRig->GetVM());
-				return InRigHierarchy->IsParentedTo(ControlElement, PossibleParent, SameModuleDependencyProvider);
-#else
-				return InRigHierarchy->IsParentedTo(ControlElement, PossibleParent);
-#endif			
+			#if WITH_EDITOR
+				FRigDependenciesProviderForControlRig DependencyProvider(InControlRig);
+				DependencyProvider.SetInteractiveDialogEnabled(true);
+				return InRigHierarchy->CanCauseCycle(PossibleParent, ControlElement, DependencyProvider);
+            #else
+				return InRigHierarchy->CanCauseCycle(PossibleParent, ControlElement);
+            #endif	
 			}
 			return false;
 		};
@@ -442,7 +454,7 @@ bool UTransformableControlHandle::HasDirectDependencyWith(const UTransformableHa
 					}
 
 					// NOTE: we'd like to call this here but read URigHierarchy::GetDependenciesForVM about using this function with modular rigs
-					// if (IsParentedTo(ModuleRig, ModuleHierarchy))
+					// if (CanCauseCycle(ModuleRig, ModuleHierarchy))
 					// {
 					// 	return true;
 					// }
@@ -463,7 +475,7 @@ bool UTransformableControlHandle::HasDirectDependencyWith(const UTransformableHa
 		}
 
 		// default control rig test
-		if (IsParentedTo(ControlRigPtr, Hierarchy))
+		if (CanCauseCycle(ControlRigPtr, Hierarchy))
 		{
 			return true;
 		}
@@ -526,9 +538,10 @@ const UE::Anim::FAnimationEvaluationTask& UTransformableControlHandle::GetEvalua
 		const int32 CtrlIndex = Hierarchy->GetIndex(Control->GetKey());
 		EvaluationTask.PostEvaluationFunction = [&CacheRef = Cache, CtrlIndex, WeakHierarchy = TWeakObjectPtr<URigHierarchy>(Hierarchy)]()
 		{
-			if (WeakHierarchy.IsValid())
+			const URigHierarchy* Hierarchy = WeakHierarchy.IsValid() ? WeakHierarchy.Get() : nullptr;
+			if (Hierarchy && CtrlIndex > INDEX_NONE)
 			{
-				CacheRef = WeakHierarchy->GetGlobalTransform(CtrlIndex);
+				CacheRef = Hierarchy->GetGlobalTransform(CtrlIndex);
 			}
 		};
 	}
@@ -668,7 +681,7 @@ void UTransformableControlHandle::OnControlModified(
 
 		if (InControl->GetFName() == ControlName)
 		{
-			FScopeLock ScopeLock(&UE::Private::NotificationLock);
+			UE::TScopeLock ScopeLock(UE::Private::NotificationLock);
 			
 			// if that handle is wrapping InControl
 			if (InContext.bConstraintUpdate)
@@ -695,7 +708,7 @@ void UTransformableControlHandle::OnControlModified(
 			// the control being modified is not the one wrapped by this handle 
 			if (const FRigControlElement* Control = ControlRig->FindControl(ControlName))
 			{
-				FScopeLock ScopeLock(&UE::Private::NotificationLock);
+				UE::TScopeLock ScopeLock(UE::Private::NotificationLock);
 			
 				if (InContext.bConstraintUpdate)
 				{
@@ -836,7 +849,7 @@ bool UTransformableControlHandle::AddTransformKeys(const TArray<FFrameNumber>& I
 //for control rig need to check to see if the control rig is different then we may need to update it based upon what we are now bound to
 void UTransformableControlHandle::ResolveBoundObjects(FMovieSceneSequenceID LocalSequenceID, TSharedRef<UE::MovieScene::FSharedPlaybackState> SharedPlaybackState, UObject* SubObject)
 {
-	if (const UControlRig* InControlRig = Cast<UControlRig>(SubObject))
+	if (UControlRig* InControlRig = Cast<UControlRig>(SubObject))
 	{
 		// nothing to do
 		if (ControlRig == InControlRig)
@@ -858,7 +871,7 @@ void UTransformableControlHandle::ResolveBoundObjects(FMovieSceneSequenceID Loca
 			if (InControlRig->GetObjectBinding() && InControlRig->GetObjectBinding()->GetBoundObject() == Bindable)
 			{
 				UnregisterDelegates();
-				ControlRig = const_cast<UControlRig*>(InControlRig);
+				ControlRig = InControlRig;
 				RegisterDelegates();
 			}
 		}

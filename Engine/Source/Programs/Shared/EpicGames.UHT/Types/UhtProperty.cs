@@ -5,10 +5,10 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
-using System.Linq;
 using System.Text;
 using System.Text.Json.Serialization;
 using EpicGames.Core;
+using EpicGames.UHT.Exporters.CodeGen;
 using EpicGames.UHT.Parsers;
 using EpicGames.UHT.Tables;
 using EpicGames.UHT.Tokenizer;
@@ -26,82 +26,102 @@ namespace EpicGames.UHT.Types
 		/// <summary>
 		/// Property should be exported as public
 		/// </summary>
-		Public = 0x00000001,
+		Public = 1 << 0,
 
 		/// <summary>
 		/// Property should be exported as private
 		/// </summary>
-		Private = 0x00000002,
+		Private = 1 << 1,
 
 		/// <summary>
 		/// Property should be exported as protected
 		/// </summary>
-		Protected = 0x00000004,
+		Protected = 1 << 2,
 
 		/// <summary>
 		/// The BlueprintPure flag was set in software and should not be considered an error
 		/// </summary>
-		ImpliedBlueprintPure = 0x00000008,
+		ImpliedBlueprintPure = 1 << 3,
 
 		/// <summary>
 		/// If true, the property has a getter function
 		/// </summary>
-		GetterSpecified = 0x00000010,
+		GetterSpecified = 1 << 4,
 
 		/// <summary>
 		/// If true, the property has a setter function
 		/// </summary>
-		SetterSpecified = 0x00000020,
+		SetterSpecified = 1 << 5,
 
 		/// <summary>
 		/// If true, the getter has been disabled in the specifiers
 		/// </summary>
-		GetterSpecifiedNone = 0x00000040,
+		GetterSpecifiedNone = 1 << 6,
 
 		/// <summary>
 		/// If true, the setter has been disabled in the specifiers
 		/// </summary>
-		SetterSpecifiedNone = 0x00000080,
+		SetterSpecifiedNone = 1 << 7,
 
 		/// <summary>
 		/// If true, the getter function was found
 		/// </summary>
-		GetterFound = 0x00000100,
+		GetterFound = 1 << 8,
 
 		/// <summary>
 		/// If true, the property has a setter function
 		/// </summary>
-		SetterFound = 0x00000200,
+		SetterFound = 1 << 9,
 
 		/// <summary>
 		/// Property is marked as a field notify
 		/// </summary>
-		FieldNotify = 0x00000400,
+		FieldNotify = 1 << 10,
 
 		/// <summary>
 		/// If true, the property should have a generated getter function
 		/// </summary>
-		GetterSpecifiedAuto = 0x00001000,
-		
+		GetterSpecifiedAuto = 1 << 11,
+
 		/// <summary>
 		/// If true, the property should have a generated setter function
 		/// </summary>
-		SetterSpecifiedAuto = 0x00002000,
+		SetterSpecifiedAuto = 1 << 12,
 
 		/// <summary>
 		/// If true, the type is a TVal
 		/// </summary>
-		TVal = 0x00004000,
+		TVal = 1 << 13,
 
 		/// <summary>
 		/// If true, the type is a TPtr
 		/// </summary>
-		TPtr = 0x00008000,
+		TPtr = 1 << 14,
 
 		/// <summary>
 		/// If true, the type is a TVerseTask
 		/// </summary>
-		TVerseTask = 0x00010000,
+		TVerseTask = 1 << 15,
+
+		/// <summary>
+		/// If true, the type is a TVerseCall
+		/// </summary>
+		TVerseCall = 1 << 16,
+
+		/// <summary>
+		/// If true, the type is a TNonNullPtr 
+		/// </summary>
+		TNonNullPtr = 1 << 17,
+
+		/// <summary>
+		/// If true, this function argument is named
+		/// </summary>
+		VerseNamed = 1 << 18,
+
+		/// <summary>
+		/// If true, this function argument has a default value
+		/// </summary>
+		VerseDefaultValue = 1 << 19,
 	};
 
 	/// <summary>
@@ -414,6 +434,11 @@ namespace EpicGames.UHT.Types
 		/// If true, the property type can be TOptional value
 		/// </summary>
 		CanBeOptionalValue = 1 << 16,
+
+		/// <summary>
+		/// If true, the property type can be used in conjunction with verse
+		/// </summary>
+		SupportsVerse = 1 << 17,
 	}
 
 	/// <summary>
@@ -622,12 +647,17 @@ namespace EpicGames.UHT.Types
 	/// <summary>
 	/// Property member context provides extra context when formatting the member declaration and definitions.
 	/// </summary>
-	public interface IUhtPropertyMemberContext
+	public interface IUhtPropertyMemberContext : IUhtSingletonNameProvider, IUhtSessionSettingsProvider
 	{
 		/// <summary>
 		/// The outer/owning structure
 		/// </summary>
 		public UhtStruct OuterStruct { get; }
+
+		/// <summary>
+		/// The outer/owning structure namespace name.  In some cases, this can differ from the OuterStruct.Namespace.FullName
+		/// </summary>
+		public string OuterStructNamespaceName { get; }
 
 		/// <summary>
 		/// The outer/owning structure source name.  In some cases, this can differ from the OuterStruct.SourceName
@@ -656,13 +686,6 @@ namespace EpicGames.UHT.Types
 		/// <returns>Hash code</returns>
 		public uint GetTypeHash(UhtObject obj);
 
-		/// <summary>
-		/// Return the singleton name for the given object
-		/// </summary>
-		/// <param name="obj">Object in question</param>
-		/// <param name="registered">If true, the singleton that returns the registered object is returned.</param>
-		/// <returns>Singleton function name</returns>
-		public string GetSingletonName(UhtObject? obj, bool registered);
 	}
 
 	/// <summary>
@@ -918,7 +941,7 @@ namespace EpicGames.UHT.Types
 			ParentSettings = null;
 			SourceName = property.SourceName;
 			EngineName = property.EngineName;
-			VerseName = property.VerseName;
+			VerseName = property.VerseNameOverride;
 			MetaData = property.MetaData;
 			Outer = property.Outer;
 			LineNumber = property.LineNumber;
@@ -1017,9 +1040,14 @@ namespace EpicGames.UHT.Types
 		#endregion
 
 		/// <summary>
+		/// If set, the name was set via a UPROPERTY or UPARAM
+		/// </summary>
+		public string VerseNameOverride { get; set; } = String.Empty;
+
+		/// <summary>
 		/// Verse name of the property 
 		/// </summary>
-		public string VerseName { get; set; } = String.Empty;
+		public string VerseName => String.IsNullOrEmpty(VerseNameOverride) ? SourceName : VerseNameOverride;
 
 		/// <summary>
 		/// Property category
@@ -1075,7 +1103,7 @@ namespace EpicGames.UHT.Types
 		/// Collection of tokens that declare the type of the property.
 		/// </summary>
 		[JsonIgnore]
-		public UhtTypeTokensRef TypeTokens { get; init; }
+		public UhtTypeTokensRef TypeTokens { get; set; }
 
 		/// <summary>
 		/// Replication notify name
@@ -1112,6 +1140,10 @@ namespace EpicGames.UHT.Types
 		///<inheritdoc/>
 		[JsonIgnore]
 		public override UhtEngineType EngineType => UhtEngineType.Property;
+
+		///<inheritdoc/>
+		[JsonIgnore]
+		public override UhtClass? EngineClass => null; // Properties do not have a UObject derived class
 
 		///<inheritdoc/>
 		[JsonIgnore]
@@ -1154,6 +1186,16 @@ namespace EpicGames.UHT.Types
 		/// </summary>
 		[JsonIgnore]
 		public bool IsEditorOnlyProperty => PropertyFlags.HasAnyFlags(EPropertyFlags.EditorOnly);
+
+		/// <summary>
+		/// After properties are fully resolved, points to the next property in the owning struct in each define scope.
+		/// </summary>
+		public UhtDefineScopeLink<UhtProperty>? NextProperty { get; set; }
+
+		/// <summary>
+		/// Returns whether this property has a setter or getter function and therefor needs to be wrapped in a template property type
+		/// </summary>
+		public bool HasGetterOrSetter => PropertyExportFlags.HasAnyFlags(UhtPropertyExportFlags.SetterFound | UhtPropertyExportFlags.GetterFound);
 
 		/// <summary>
 		/// Return the root property for the given property.  If the property is outside of a container, 
@@ -1199,7 +1241,7 @@ namespace EpicGames.UHT.Types
 			{
 				EngineName = propertySettings.EngineName;
 			}
-			VerseName = propertySettings.VerseName;
+			VerseNameOverride = propertySettings.VerseName;
 			PropertyCategory = propertySettings.PropertyCategory;
 			PropertyFlags = propertySettings.PropertyFlags;
 			DisallowPropertyFlags = propertySettings.DisallowPropertyFlags;
@@ -1314,7 +1356,7 @@ namespace EpicGames.UHT.Types
 		/// <returns>Output builder</returns>
 		public virtual StringBuilder AppendMetaDataDecl(StringBuilder builder, IUhtPropertyMemberContext context, string name, string nameSuffix, int tabs)
 		{
-			return builder.AppendMetaDataDecl(this, context.NamePrefix, name, nameSuffix, context.MetaDataSuffix, tabs);
+			return builder.AppendMetaDataDefinition(this, context, context.NamePrefix, name, nameSuffix, context.MetaDataSuffix, tabs);
 		}
 
 		/// <summary>
@@ -1327,6 +1369,24 @@ namespace EpicGames.UHT.Types
 		/// <param name="tabs">Number of tabs prefix the line with</param>
 		/// <returns>Output builder</returns>
 		public abstract StringBuilder AppendMemberDecl(StringBuilder builder, IUhtPropertyMemberContext context, string name, string nameSuffix, int tabs);
+
+		/// <summary>
+		/// Append a declaration of the given property as a constinit variable.
+		/// For non-compound properties this is simply a declaration of a single variable of the appropriate type.
+		/// For comound properties this must be overridden to declare the inner/key/value property.
+		/// </summary>
+		/// <param name="builder">Output builder</param>
+		/// <param name="context">Current context</param>
+		/// <param name="name">Name of the property.  This is needed in some cases where the name in the declarations doesn't match the property name.</param>
+		/// <param name="nameSuffix">Suffix to the property name</param>
+		/// <param name="tabs">Number of tabs prefix the line with</param>
+		/// <returns>Output builder</returns>
+		public virtual StringBuilder AppendConstInitMemberDecl(StringBuilder builder, IUhtPropertyMemberContext context, string name, string nameSuffix, int tabs)
+		{
+			string? typePrefix = HasGetterOrSetter ? "TPropertyWithSetterAndGetter<" : null;
+			string? typeSuffix = HasGetterOrSetter ? ">" : null;
+			return builder.AppendTabs(tabs).Append($"static UE_CONSTINIT_UOBJECT_DECL TNoDestroy<{typePrefix}F{EngineClassName}{typeSuffix}> ").AppendNameDecl(context, name, nameSuffix).Append(";\r\n");
+		}
 
 		/// <summary>
 		/// Append the required code to declare the property as a member
@@ -1355,6 +1415,19 @@ namespace EpicGames.UHT.Types
 		/// <param name="tabs">Number of tabs prefix the line with</param>
 		/// <returns>Output builder</returns>
 		public abstract StringBuilder AppendMemberDef(StringBuilder builder, IUhtPropertyMemberContext context, string name, string nameSuffix, string? offset, int tabs);
+
+		/// <summary>
+		/// Append a full definition of constinit variable(s) for this property
+		/// </summary>
+		/// <param name="builder">Output builder</param>
+		/// <param name="context">Context of the call</param>
+		/// <param name="name">Name of the property.  This is needed in some cases where the name in the declarations doesn't match the property name.</param>
+		/// <param name="nameSuffix">Suffix to the property name</param>
+		/// <param name="outerFunc">Optional function to append an expression for the address of the outer property of this property</param>
+		/// <param name="offset">Offset of the property</param>
+		/// <param name="tabs">Number of tabs prefix the line with</param>
+		/// <returns>Output builder</returns>
+		public abstract StringBuilder AppendConstInitMemberDef(StringBuilder builder, IUhtPropertyMemberContext context, string name, string nameSuffix, Action<StringBuilder>? outerFunc, string? offset, int tabs);
 
 		/// <summary>
 		/// Append the required start of code to define the property as a member
@@ -1410,9 +1483,125 @@ namespace EpicGames.UHT.Types
 				}
 				else
 				{
-					builder.Append("STRUCT_OFFSET(").Append(context.OuterStructSourceName).Append(", ").Append(SourceName).Append("), ");
+					builder.Append("STRUCT_OFFSET(").Append(context.OuterStructNamespaceName).Append(context.OuterStructSourceName).Append(", ").Append(SourceName).Append("), ");
 				}
 			}
+			return builder;
+		}
+
+		/// <summary>
+		/// Append the required start of code to define a constinit property variable for the member
+		/// </summary>
+		/// <param name="builder">Output builder</param>
+		/// <param name="context">Context of the call</param>
+		/// <param name="name">Name of the property.  This is needed in some cases where the name in the declarations doesn't match the property name.</param>
+		/// <param name="nameSuffix">Suffix to the property name</param>
+		/// <param name="outerFunc">Optional function to append an expression for the outer property of this property</param>
+		/// <param name="offset">Offset of the property</param>
+		/// <param name="tabs">Number of tabs prefix the line with</param>
+		/// <returns>Output builder</returns>
+		public StringBuilder AppendConstInitMemberDefStart(StringBuilder builder, IUhtPropertyMemberContext context, string name, string nameSuffix, Action<StringBuilder>? outerFunc, string? offset, int tabs)
+		{
+			string? typePrefix = HasGetterOrSetter ? "TPropertyWithSetterAndGetter<" : null;
+			string? typeSuffix = HasGetterOrSetter ? ">" : null;
+			builder.AppendTabs(tabs)
+			 	.Append($"UE_CONSTINIT_UOBJECT_DECL TNoDestroy<{typePrefix}F{EngineClassName}{typeSuffix}> ")
+				.AppendNameDef(context, name, nameSuffix).Append("{NoDestroyConstEval, ");
+
+			if (HasGetterOrSetter)
+			{
+				if (PropertyExportFlags.HasAnyFlags(UhtPropertyExportFlags.SetterFound))
+				{
+					builder.Append('&').Append(Outer!.SourceName).Append("::").AppendPropertySetterWrapperName(this).Append(", ");
+				}
+				else
+				{
+					builder.Append("nullptr, ");
+				}
+
+				if (PropertyExportFlags.HasAnyFlags(UhtPropertyExportFlags.GetterFound))
+				{
+					builder.Append('&').Append(Outer!.SourceName).Append("::").AppendPropertyGetterWrapperName(this).Append(", ");
+				}
+				else
+				{
+					builder.Append("nullptr, ");
+				}
+			}
+
+			builder.Append($"UE::CodeGen::ConstInit::FPropertyParams{{ .FieldClass = &F{EngineClassName}::ConstInitClass, .Owner = ");
+			if (outerFunc is not null)
+			{
+				outerFunc(builder);
+				builder.Append(", ");
+			}
+			else if (Outer is UhtObject obj)
+			{
+				builder.Append($"&{context.GetSingletonName(obj, UhtSingletonType.ConstInit)}, ");
+			}
+			else
+			{
+				throw new UhtException("Property had an outer which was not a UhtObject and no outerFunc was passed");
+			}
+			// Only properties inside UhtStruct have a next property - properties inside other properties do not 
+			if (NextProperty is not null)
+			{
+				builder.Append(".NextProperty = ");
+				if (NextProperty!.Next.Count > 1)
+				{
+					// Call the GetNextProperty function we defined
+					builder.Append($"GetNextProperty_{EngineName}(), ");
+				}
+				else 
+				{
+					// 0 or 1, so we should be appending null or a property defined in the same scopes as this. Otherwise the builder should have appended an explicit null
+					UhtProperty? next = NextProperty!.Next[0];
+					builder.AppendConstInitMemberPtr(next, context, next?.EngineName, "", 0, ", ");
+				}
+			}
+			builder.Append(".NameUTF8 = UTF8TEXT(").AppendUTF8LiteralString(EngineName).Append("), ");
+			if (RepNotifyName is not null)
+			{
+				builder.Append(".RepNotifyFuncUTF8 = UTF8TEXT(").AppendUTF8LiteralString(RepNotifyName).Append("), ");
+			}
+			builder.Append(".PropertyFlags = ").AppendFlags(PropertyFlags).Append(", ");
+			builder.Append(".ObjectFlags = ").Append(ObjectFlags).Append(", ");
+
+			builder.Append(".ArrayDim = ").AppendArrayDim(this, context).Append(", ");
+
+			if (!String.IsNullOrEmpty(offset))
+			{
+				builder.Append($".Offset = {offset}, ");
+			}
+			else
+			{
+				builder.Append($".Offset = STRUCT_OFFSET({context.OuterStructNamespaceName}{context.OuterStructSourceName}, {SourceName}), ");
+			}
+			builder.Append(".ElementSize = 0, "); // At present this is overridden by properties with reference to cpp type info. In future this can be used to provide size for e.g. optional properties by referencing inner property type.
+			if (MetaData.IsEmpty())
+			{
+				builder.Append("IF_WITH_METADATA(.MetaData = {},)");
+			}
+			else
+			{
+				builder.Append("IF_WITH_METADATA(.MetaData = MakeConstArrayView(").AppendNameDef(context, name, nameSuffix).Append($"{context.MetaDataSuffix}),)");
+			}
+			builder.Append("}, ");
+			return builder;
+		}
+
+		/// <summary>
+		/// Append the required end of code to define the property as a member
+		/// </summary>
+		/// <param name="builder">Output builder</param>
+		/// <param name="context">Context of the call</param>
+		/// <returns>Output builder</returns>
+		protected StringBuilder AppendConstInitMemberDefEnd(StringBuilder builder, IUhtPropertyMemberContext context)
+		{
+			builder
+				.Append(" };")
+				.AppendObjectHashes(this, context)
+				.Append("\r\n");
 			return builder;
 		}
 
@@ -1440,14 +1629,18 @@ namespace EpicGames.UHT.Types
 		/// <param name="builder">Output builder</param>
 		/// <param name="context">Context of the call</param>
 		/// <param name="obj">Referenced object</param>
-		/// <param name="registered">True if the registered singleton name is to be used</param>
+		/// <param name="type">Type of declaration to get</param>
 		/// <param name="appendNull">True if a "nullptr" is to be appended if the object is null</param>
 		/// <returns>Output builder</returns>
-		protected static StringBuilder AppendMemberDefRef(StringBuilder builder, IUhtPropertyMemberContext context, UhtObject? obj, bool registered, bool appendNull = false)
+		protected static StringBuilder AppendMemberDefRef(StringBuilder builder, IUhtPropertyMemberContext context, UhtObject? obj, UhtSingletonType type, bool appendNull = false)
 		{
 			if (obj != null)
 			{
-				builder.AppendSingletonName(context, obj, registered).Append(", ");
+				if (type == UhtSingletonType.ConstInit)
+				{
+					builder.Append('&');
+				}
+				builder.AppendSingletonName(context, obj, type).Append(", ");
 			}
 			else if (appendNull)
 			{
@@ -1468,6 +1661,40 @@ namespace EpicGames.UHT.Types
 		public virtual StringBuilder AppendMemberPtr(StringBuilder builder, IUhtPropertyMemberContext context, string name, string nameSuffix, int tabs)
 		{
 			builder.AppendTabs(tabs).Append("(const UECodeGen_Private::FPropertyParamsBase*)&").AppendNameDef(context, name, nameSuffix).Append(",\r\n");
+			return builder;
+		}
+
+		/// <summary>
+		/// Append an expression to get a pointer to the property object
+		/// </summary>
+		/// <param name="builder">Output builder</param>
+		/// <param name="context">Context of the call</param>
+		/// <param name="name">Name of the property.  This is needed in some cases where the name in the declarations doesn't match the property name.</param>
+		/// <param name="nameSuffix">Suffix to the property name</param>
+		/// <param name="tabs">Number of tabs prefix the line with</param>
+		/// <returns>Output builder</returns>
+		public virtual StringBuilder AppendConstInitMemberPtr(StringBuilder builder, IUhtPropertyMemberContext context, string name, string nameSuffix, int tabs)
+		{
+			builder.AppendTabs(tabs).Append('&').AppendNameDef(context, name, nameSuffix);
+			return builder;
+		}
+
+		/// <summary>
+		/// If this property needs a different 'next property' pointer under different preprocessor definitions, append an inline function that returns 
+		/// the correct property in each preprocessor state.
+		/// </summary>
+		/// <param name="builder"></param>
+		/// <param name="context"></param>
+		/// <param name="tabs"></param>
+		public StringBuilder AppendGetNextProperty(StringBuilder builder, IUhtPropertyMemberContext context, int tabs)
+		{
+			if (NextProperty?.Next?.Count > 1)
+			{
+				// Note that the caller is responsible for ensuring this is scoped to when this property is defined
+				builder.AppendTabs(tabs).Append("static consteval FProperty* GetNextProperty_").Append(EngineName).Append("() {\r\n");
+				builder.AppendScopeLink(NextProperty, UhtDefineScopeNames.Standard, context, tabs + 1, "return ", ";\r\n");
+				builder.AppendTabs(tabs).Append("}\r\n");
+			}
 			return builder;
 		}
 
@@ -1515,7 +1742,7 @@ namespace EpicGames.UHT.Types
 						break;
 
 					case UhtPGetArgumentType.TypeText:
-						builder.AppendPropertyText(this, UhtPropertyTextType.FunctionThunkParameterArgType).Append(',');
+						builder.AppendFunctionThunkParameterArgType(this).Append(',');
 						break;
 				}
 			}
@@ -1534,7 +1761,7 @@ namespace EpicGames.UHT.Types
 		}
 
 		/// <summary>
-		/// Apppend the name of a function thunk paramter
+		/// Append the name of a function thunk parameter
 		/// </summary>
 		/// <param name="builder">Output builder</param>
 		/// <returns>Output builder</returns>
@@ -1547,6 +1774,40 @@ namespace EpicGames.UHT.Types
 			}
 			builder.Append(EngineName);
 			return builder;
+		}
+
+		/// <summary>
+		/// Append the Verse function unmarshaling for the given argument
+		/// </summary>
+		/// <param name="builder">Output builder</param>
+		/// <param name="isVerseVM">If true this is Verse VM and not BPVM</param>
+		/// <returns></returns>
+		/// <exception cref="UhtIceException"></exception>
+		public StringBuilder AppendVerseArgumentUnmarshal(StringBuilder builder, bool isVerseVM)
+		{
+			if (PropertyExportFlags.HasAnyFlags(UhtPropertyExportFlags.VerseNamed))
+			{
+				if (!isVerseVM && (PropertyExportFlags.HasAnyFlags(UhtPropertyExportFlags.VerseDefaultValue) || DefaultValueTokens != null))
+				{
+					return AppendTypedVerseArgumentUnmarshal(builder);
+				}
+				else
+				{
+					return builder.Append($"V_MARSHAL_PARAM_TYPED({SourceName}, V_COMMA_SEPARATED(").AppendFunctionThunkParameterArgType(this, true).Append("))");
+				}
+			}
+			return AppendTypedVerseArgumentUnmarshal(builder);
+		}
+
+		/// <summary>
+		/// Append the Verse function marshaling for the given argument
+		/// </summary>
+		/// <param name="builder"></param>
+		/// <returns></returns>
+		/// <exception cref="UhtIceException"></exception>
+		protected virtual StringBuilder AppendTypedVerseArgumentUnmarshal(StringBuilder builder)
+		{
+			return builder.Append($"V_MARSHAL_PARAM_TYPED({SourceName}, V_COMMA_SEPARATED(").AppendFunctionThunkParameterArgType(this, true).Append("))");
 		}
 
 		/// <summary>
@@ -1599,13 +1860,9 @@ namespace EpicGames.UHT.Types
 			{
 				return (false, EngineName);
 			}
-			if (!String.IsNullOrEmpty(VerseName))
-            {
-				return (false, VerseName);
-            }
 			if (Outer is UhtField fieldObj && fieldObj.IsVerseField)
 			{
-				return VerseNameMangling.MangleCasedName(String.IsNullOrEmpty(VerseName) ? StrippedEngineName : VerseName);
+				return VerseNameMangling.MangleCasedName(String.IsNullOrEmpty(VerseNameOverride) ? StrippedEngineName : VerseNameOverride);
 			}
 			return (false, EngineName);
 		}
@@ -1895,9 +2152,18 @@ namespace EpicGames.UHT.Types
 				this.LogError($"'TPtr' is only valid on member variables");
 			}
 
-			if (PropertyExportFlags.HasAnyFlags(UhtPropertyExportFlags.TVerseTask) && (PropertyCategory != UhtPropertyCategory.Return || !outerStruct.IsVerseField))
+			if (PropertyExportFlags.HasAnyFlags(UhtPropertyExportFlags.TVerseTask))
 			{
-				this.LogError($"'TVerseTask' is only valid on the return value for Verse functions");
+				bool isValid = PropertyCategory == UhtPropertyCategory.Return && outerStruct.IsVerseField && outerStruct is UhtFunction function && function.FunctionExportFlags.HasAnyFlags(UhtFunctionExportFlags.VerseNativeCallable);
+				if (!isValid)
+				{
+					this.LogError($"'TVerseTask' is only valid on the return value for Verse native_callable functions");
+				}
+			}
+
+			if (outerStruct.IsVerseField && !PropertyCaps.HasAnyFlags(UhtPropertyCaps.SupportsVerse))
+			{
+				this.LogError($"Property type '{outermostProperty.TypeTokens.ToString()}' isn't support as a Verse type");
 			}
 
 			if (!options.HasAnyFlags(UhtValidationOptions.IsKeyOrValue))
@@ -2087,13 +2353,19 @@ namespace EpicGames.UHT.Types
 		}
 
 		/// <summary>
-		/// Test to see if the property contains any editor only properties.  This does not 
-		/// test to see if the property itself is editor only.  This is implemented for struct properties.
+		/// Test to see if this property (and it's fields for a struct) are allowed in Optional classes. Due to how
+		/// we choose to save the properties when saving (while filtering editor-only), just marking a struct property
+		/// as allowed in optional (with AllowedInOptional metadata) won't force all nested properties to be serialized,
+		/// so the whole hierarchy of properties must be non-EditorOnly or be marked with AllowedInOptional. So, this
+		/// function checks itself and all children properties, looking for any EditorOnly properties without AllowedInOptional
+		/// Additionally, if any bad property is found, it will return a string describing the path to the property
 		/// </summary>
-		/// <returns></returns>
-		public virtual bool ContainsEditorOnlyProperties()
+		/// <param name="propPath">A displayable string to show the path to the property that is editor only</param>
+		/// <returns>True if his and child properties are allowed in Optional classes</returns>
+		public virtual bool IsAllowedInOptionalClass([NotNullWhen(false)] out string? propPath)
 		{
-			return false;
+			propPath = null;
+			return true;
 		}
 		#endregion
 
@@ -2101,10 +2373,10 @@ namespace EpicGames.UHT.Types
 		/// <inheritdoc/>
 		public override void CollectReferences(IUhtReferenceCollector collector)
 		{
-			CollectReferencesInternal(collector, false);
-			if (PropertyFlags.HasAnyFlags(EPropertyFlags.ParmFlags))
+			CollectReferencesInternal(collector, PropertyFlags.HasAnyFlags(EPropertyFlags.ParmFlags), false);
+			if (Outer is UhtObject outerObject)
 			{
-				collector.AddForwardDeclaration(GetForwardDeclarations());
+				collector.AddCrossModuleReference(outerObject, UhtSingletonType.ConstInit);
 			}
 		}
 
@@ -2113,20 +2385,10 @@ namespace EpicGames.UHT.Types
 		/// collect the contained property's references.
 		/// </summary>
 		/// <param name="collector">Reference collector</param>
+		/// <param name="addForwardDeclarations">If true, forward declarations should be added</param>
 		/// <param name="isTemplateProperty">If true, this is a property in a container</param>
-		public virtual void CollectReferencesInternal(IUhtReferenceCollector collector, bool isTemplateProperty)
+		public virtual void CollectReferencesInternal(IUhtReferenceCollector collector, bool addForwardDeclarations, bool isTemplateProperty)
 		{
-		}
-
-		/// <summary>
-		/// Return a string of all the forward declarations.
-		/// This method should be removed once C++ UHT is removed.
-		/// This information can be collected via CollectReferences.
-		/// </summary>
-		/// <returns></returns>
-		public virtual string? GetForwardDeclarations()
-		{
-			return null;
 		}
 
 		/// <summary>
@@ -2135,7 +2397,7 @@ namespace EpicGames.UHT.Types
 		/// <returns>Type enumerator</returns>
 		public virtual IEnumerable<UhtType> EnumerateReferencedTypes()
 		{
-			return Enumerable.Empty<UhtType>();
+			return [];
 		}
 		#endregion
 
@@ -2250,6 +2512,21 @@ namespace EpicGames.UHT.Types
 		}
 
 		/// <summary>
+		/// Append a declaration of a constinit variable representing the given property.
+		/// </summary>
+		/// <param name="builder">Destination builder</param>
+		/// <param name="property">Property in question</param>
+		/// <param name="context">Context of the property</param>
+		/// <param name="name">Property name</param>
+		/// <param name="nameSuffix">Name suffix</param>
+		/// <param name="tabs">Number of tabs in the formatting</param>
+		/// <returns>Destination builder</returns>
+		public static StringBuilder AppendConstInitMemberDecl(this StringBuilder builder, UhtProperty property, IUhtPropertyMemberContext context, string name, string nameSuffix, int tabs)
+		{
+			return property.AppendConstInitMemberDecl(builder, context, name, nameSuffix, tabs);
+		}
+
+		/// <summary>
 		/// Append the member definition
 		/// </summary>
 		/// <param name="builder">Destination builder</param>
@@ -2266,6 +2543,23 @@ namespace EpicGames.UHT.Types
 		}
 
 		/// <summary>
+		/// Append a definition of the constinit variable representing the property
+		/// </summary>
+		/// <param name="builder">Destination builder</param>
+		/// <param name="property">Property in question</param>
+		/// <param name="context">Context of the property</param>
+		/// <param name="name">Property name</param>
+		/// <param name="nameSuffix">Name suffix</param>
+		/// <param name="outerFunc">Optional function to add expression for outer property</param>
+		/// <param name="offset">Offset of the property in the parent</param>
+		/// <param name="tabs">Number of tabs in the formatting</param>
+		/// <returns>Destination builder</returns>
+		public static StringBuilder AppendConstInitMemberDef(this StringBuilder builder, UhtProperty property, IUhtPropertyMemberContext context, string name, string nameSuffix, Action<StringBuilder>? outerFunc, string? offset, int tabs)
+		{
+			return property.AppendConstInitMemberDef(builder, context, name, nameSuffix, outerFunc, offset, tabs);
+		}
+
+		/// <summary>
 		/// Append the member pointer
 		/// </summary>
 		/// <param name="builder">Destination builder</param>
@@ -2278,6 +2572,26 @@ namespace EpicGames.UHT.Types
 		public static StringBuilder AppendMemberPtr(this StringBuilder builder, UhtProperty property, IUhtPropertyMemberContext context, string name, string nameSuffix, int tabs)
 		{
 			return property.AppendMemberPtr(builder, context, name, nameSuffix, tabs);
+		}
+
+		/// <summary>
+		/// Append an expression resolving to a pointer to the constinit object instance for this property
+		/// </summary>
+		/// <param name="builder">Destination builder</param>
+		/// <param name="property">Property in question</param>
+		/// <param name="context">Context of the property</param>
+		/// <param name="name">Property name</param>
+		/// <param name="nameSuffix">Name suffix</param>
+		/// <param name="tabs">Number of tabs in the formatting</param>
+		/// <param name="post">String to append afterwards</param>
+		/// <returns>Destination builder</returns>
+		public static StringBuilder AppendConstInitMemberPtr(this StringBuilder builder, UhtProperty? property, IUhtPropertyMemberContext context, string? name, string nameSuffix, int tabs, string? post)
+		{
+			if (property is null)
+			{
+				return builder.Append("nullptr").Append(post);
+			}
+			return property.AppendConstInitMemberPtr(builder, context, name ?? property.EngineName, nameSuffix, tabs).Append(post);
 		}
 
 		/// <summary>
@@ -2314,6 +2628,18 @@ namespace EpicGames.UHT.Types
 		public static StringBuilder AppendFunctionThunkParameterArrayType(this StringBuilder builder, UhtProperty property, bool isTemplateArgument = false)
 		{
 			return property.AppendText(builder, UhtPropertyTextType.FunctionThunkParameterArrayType, isTemplateArgument);
+		}
+
+		/// <summary>
+		/// Append the function thunk parameter argument type
+		/// </summary>
+		/// <param name="builder">Destination builder</param>
+		/// <param name="property">Property in question</param>
+		/// <param name="isTemplateArgument">If true, this is a template argument instead of the top level property</param>
+		/// <returns>Destination builder</returns>
+		public static StringBuilder AppendFunctionThunkParameterArgType(this StringBuilder builder, UhtProperty property, bool isTemplateArgument = false)
+		{
+			return property.AppendText(builder, UhtPropertyTextType.FunctionThunkParameterArgType, isTemplateArgument);
 		}
 
 		/// <summary>
@@ -2415,7 +2741,7 @@ namespace EpicGames.UHT.Types
 		{
 			if (property.ArrayDimensions != null)
 			{
-				builder.Append("CPP_ARRAY_DIM(").Append(property.SourceName).Append(", ").Append(context.OuterStruct.SourceName).Append(')');
+				builder.Append("CPP_ARRAY_DIM(").Append(property.SourceName).Append(", ").Append(context.OuterStructNamespaceName).Append(context.OuterStruct.SourceName).Append(')');
 			}
 			else
 			{
@@ -2495,13 +2821,13 @@ namespace EpicGames.UHT.Types
 		/// Append the singleton name for the given type
 		/// </summary>
 		/// <param name="builder">Destination builder</param>
-		/// <param name="context">Context of the property</param>
+		/// <param name="provider">Object to provide the names of singletons</param>
 		/// <param name="type">Type to append</param>
-		/// <param name="registered">If true, append the registered type singleton.</param>
+		/// <param name="singletonType">Type of declaration to append</param>
 		/// <returns>Destination builder</returns>
-		public static StringBuilder AppendSingletonName(this StringBuilder builder, IUhtPropertyMemberContext context, UhtObject? type, bool registered)
+		public static StringBuilder AppendSingletonName(this StringBuilder builder, IUhtSingletonNameProvider provider, UhtObject? type, UhtSingletonType singletonType)
 		{
-			return builder.Append(context.GetSingletonName(type, registered));
+			return builder.Append(provider.GetSingletonName(type, singletonType));
 		}
 
 		/// <summary>
@@ -2535,6 +2861,19 @@ namespace EpicGames.UHT.Types
 		public static StringBuilder AppendPropertyVerseMangledType(this StringBuilder builder, UhtProperty property)
 		{
 			return property.AppendText(builder, UhtPropertyTextType.VerseMangledType, false);
+		}
+
+		/// <summary>
+		/// Append the Verse function marshaling for the given argument
+		/// </summary>
+		/// <param name="builder">Destination builder</param>
+		/// <param name="property">Property in question</param>
+		/// <param name="isVerseVM">If true, this is verse VM and not BPVM</param>
+		/// <returns></returns>
+		/// <exception cref="UhtIceException"></exception>
+		public static StringBuilder AppendVerseArgumentUnmarshal(this StringBuilder builder, UhtProperty property, bool isVerseVM)
+		{
+			return property.AppendVerseArgumentUnmarshal(builder, isVerseVM);
 		}
 	}
 }

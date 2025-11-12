@@ -20,7 +20,6 @@ public class NiagaraEditor : ModuleRules
 				"Json",
 				"Slate", 
 				"SlateCore",
-				"SlateNullRenderer",
 				"Kismet",
                 "EditorStyle",
 				"VectorVM",
@@ -53,6 +52,7 @@ public class NiagaraEditor : ModuleRules
 				"AssetTools",
 				"LevelSequence",
 				"SparseVolumeTexture",
+				"PlacementMode",
 				"EngineSettings",
 				"EditorConfig"
 			}
@@ -89,7 +89,9 @@ public class NiagaraEditor : ModuleRules
                 "AppFramework",
 				"ToolWidgets",
 				"Sequencer",
-				"DataHierarchyEditor"
+				"DataHierarchyEditor", 
+				"MediaAssets",
+				"UserAssetTagsEditor"
             }
         );
 

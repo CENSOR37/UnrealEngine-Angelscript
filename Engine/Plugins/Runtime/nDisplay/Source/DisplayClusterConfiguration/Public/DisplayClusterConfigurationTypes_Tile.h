@@ -60,4 +60,12 @@ public:
 	/** Overscan value for all sides. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tile Overscan", meta = (DisplayName = "Overscan Value", EditCondition = "bEnabled == true"))
 	float AllSides = 10;
+
+	 /**
+	  * Defines how the overscan blend width is interpreted.
+	  * Allows blending between tiles to be specified in
+	  * a percentage of the overscan size, or disabled entirely.
+	  */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tile Overscan", meta = (DisplayName = "Blend Mode", EditCondition = "bEnabled == true"))
+	EDisplayClusterConfigurationViewportOverscanBlendMode OverscanBlendMode = EDisplayClusterConfigurationViewportOverscanBlendMode::Percent50;
 };

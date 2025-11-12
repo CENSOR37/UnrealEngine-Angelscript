@@ -12,9 +12,12 @@ using UnrealBuildBase;	// for Unreal.RootDirectory
 using UnrealBuildTool;	// for UnrealTargetPlatform
 
 using static AutomationTool.CommandUtils;
-using UE;
-using System.Configuration;
+using System.Diagnostics;
 using System.Reflection;
+using System.Text;
+using static Gauntlet.HordeReport.AutomatedTestSessionData;
+using AutomatedTestSessionData = Gauntlet.HordeReport.AutomatedTestSessionData;
+using AutomatedPerfTesting;
 
 namespace AutomatedPerfTest
 {
@@ -42,6 +45,7 @@ namespace AutomatedPerfTest
 			Log.Info("Your Test GUID is :\n" + TestGuid.ToString() + '\n');
 
 			InitHandledErrors();
+			AutoTestBridge.ActivateTestBridges(GetType(), InContext.BuildInfo.ProjectName);
 
 			LogParser = null;
 		}
@@ -75,6 +79,11 @@ namespace AutomatedPerfTest
 		}
 
 		/// <summary>
+		/// Should we archive dev artifacts even if -dev is passed down.
+		/// </summary>
+		private readonly bool ForceArchiveDevArtifacts = true;
+
+		/// <summary>
 		/// List of errors with special-cased gauntlet messages.
 		/// </summary>
 		public List<HandledError> HandledErrors { get; set; }
@@ -90,18 +99,23 @@ namespace AutomatedPerfTest
 		public string BaseOutputPath { get; protected set; }
 
 		/// <summary>
+		/// The Horde job link.
+		/// </summary>
+		public string HordeJobLink { get; protected set; }
+
+		/// <summary>
 		/// Returns the APT Performance Artifact Path. 
 		/// </summary>
 		/// <param name="Platform"></param>
 		/// <returns>{ProjectName}/Saved/Performance/{SubTest}/{Platform}</returns>
-		public string GetPerformanceReportArtifactOutputPath(UnrealTargetPlatform Platform)
-		{ 
-			if(BaseOutputPath == null)
+		public string GetPerformanceReportArtifactOutputPath(UnrealTargetPlatform Platform, TConfigClass Config = null)
+		{
+			if (BaseOutputPath == null)
 			{
 				return TempPerfCSVDir.FullName;
 			}
 
-			return Path.Combine(BaseOutputPath, GetSubtestName(GetCachedConfiguration()), Platform.ToString());
+			return Path.Combine(BaseOutputPath, GetSubtestName(Config ?? GetCachedConfiguration()), Platform.ToString());
 		}
 
 		/// <summary>
@@ -323,15 +337,26 @@ namespace AutomatedPerfTest
 
 		public override ITestReport CreateReport(TestResult Result, UnrealTestContext Context, UnrealBuildSource Build, IEnumerable<UnrealRoleResult> Artifacts, string ArtifactPath)
 		{
+			UnrealTargetPlatform Platform = Context.GetRoleContext(UnrealTargetRole.Client).Platform;
+			TConfigClass Config = GetCachedConfiguration();
+			string OutputPath = GetPerformanceReportArtifactOutputPath(Platform);
+			HordeJobLink = Globals.Params.ParseValue("JobDetails", "");
+			string DataSourceName = GetConfiguration().DataSourceName;
+			string PRSReportLink = "";
+
+			// Always render reshape reports, failed tests may contain validation of interest
+			if (Config.DoGPUReshape)
+			{
+				Config.WriteTestResultsForHorde = true;
+				RenderGPUReshapeReport(ArtifactPath, OutputPath);
+			}
+			
 			if (Result == TestResult.Passed)
 			{
-				UnrealTargetPlatform Platform = Context.GetRoleContext(UnrealTargetRole.Client).Platform;
-				TConfigClass Config = GetCachedConfiguration();
-				string OutputPath = GetPerformanceReportArtifactOutputPath(Platform);
-
+				string InsightsTraceFile = string.Empty;
 				if (Config.DoInsightsTrace)
 				{
-					CopyInsightsTraceToOutput(ArtifactPath, OutputPath);
+					CopyInsightsTraceToOutput(ArtifactPath, OutputPath, out InsightsTraceFile);
 				}
 				
 				if (GetCurrentPass() <= GetNumPasses() && Config.DoCSVProfiler)
@@ -357,11 +382,11 @@ namespace AutomatedPerfTest
 					{
 						Dictionary<string, dynamic> CommonDataSourceFields = new Dictionary<string, dynamic>
 						{
-							{"HordeJobUrl", Globals.Params.ParseValue("JobDetails", null)}
+							{"HordeJobUrl", HordeJobLink}
 						};
 						
 						Log.Info("Creating perf server importer with build name {BuildName}", OriginalBuildName);
-						string DataSourceName = GetConfiguration().DataSourceName;
+						
 						string ImportDirOverride = Globals.Params.ParseValue("PerfReportServerImportDir", null);
 						Log.Info("Creating PRS Importer for data source '{0}' and import dir override (if any) '{1}'.",
 							DataSourceName, ImportDirOverride);
@@ -386,7 +411,7 @@ namespace AutomatedPerfTest
 							{
 								string InsightsFilename = Path.GetFileNameWithoutExtension(CsvImportEntries.First().CsvFilename);
 
-								InsightsFilename = GetNormalizedInsightsFileName(InsightsFilename);
+								InsightsFilename = string.IsNullOrEmpty(InsightsTraceFile) ? GetNormalizedInsightsFileName(InsightsFilename) : InsightsTraceFile + ".utrace";
 
 								// recursively look for trace files that match the CSV's filename in the artifact path
 								string[] MatchingTraces = FindFiles($"*{InsightsFilename}", true, ArtifactPath);
@@ -424,7 +449,8 @@ namespace AutomatedPerfTest
 							}
 
 							// Create the import batch
-							Importer.Import(CsvImportEntries);
+							Importer.Import(CsvImportEntries, out PRSReportLink);
+
 							// trust blindly for now...
 							bGeneratedPRSReport = true;
 						}
@@ -451,8 +477,38 @@ namespace AutomatedPerfTest
 				Log.Warning("Skipping performance report generation because the perf report test failed.");
 			}
 
-			return base.CreateReport(Result, Context, Build, Artifacts, ArtifactPath);
+			ITestReport Report = base.CreateReport(Result, Context, Build, Artifacts, ArtifactPath);
+
+			if (Config.DoGPUReshape)
+			{
+				string ReportName = $"GPU Reshape - {Config.GPUReshapeWorkspace}";
+				string FileFilter = "*GRS.Report.html";
+
+				AddTestReportArtifacts(Result, Report, ReportName, OutputPath, FileFilter);
+			}
+
+			if (Config.DoInsightsTrace)
+			{
+				string UtraceLocation = Path.Combine(OutputPath, "Traces");
+				string FileFilter = "*.utrace";
+				string ArtifactReportName = "Trace Insights Report";
+				string PRSReportName = "PRS Report Upload";
+
+				AddTestReportArtifacts(Result, Report, ArtifactReportName, UtraceLocation, FileFilter);
+				AddLinkToReport(Report, PRSReportName, PRSReportLink);
+			}
+
+			if(Report != null)
+			{
+				Report.SetMetadata("PerfType", GetSubtestName(Config));
+				Report.SetMetadata("PerfTest", string.IsNullOrEmpty(Config.TestID)? "Default" : Config.TestID);
+			}
+
+			return Report;
 		}
+
+		/// <inheritdoc/>
+		protected override string HordeReportTestKey => base.HordeReportTestKey + (string.IsNullOrEmpty(GetCachedConfiguration().TestID) ? "" : $".{GetCachedConfiguration().TestID}");
 
 		/// <summary>
 		/// Get report type for current configuration
@@ -676,43 +732,55 @@ namespace AutomatedPerfTest
 				return;
 			}
 
-			// Grab all the csv files that have valid metadata.
-			// We don't want to convert to binary in place as the legacy reports require the raw csv.
-			List<FileInfo> CsvFiles = ReportGenUtils.CollectValidCsvFiles(CSVPath);
-			if (CsvFiles.Count > 0)
+			FileInfo LogFileInfo = new FileInfo(ClientLogPath);
+			if (LogFileInfo.Exists)
 			{
-				// We only want to copy the latest file as the other will have already been copied when this was run for those iterations.
-				CsvFiles.SortBy(Info => Info.LastWriteTimeUtc);
-				FileInfo LatestCsvFile = CsvFiles.Last();
-
 				// Create a subdir for each pass as we want to store the csv and log together in the same dir to make it easier to find them later.
 				string PassDir = Path.Combine(ToOutputDir, "Logs");
 				Directory.CreateDirectory(PassDir);
 
-				FileInfo LogFileInfo = new FileInfo(ClientLogPath);
-				if (LogFileInfo.Exists)
-				{
-					string Guid = TestGuid.ToString();
-					string DestLogFile = $"CL{Context.BuildInfo.Changelist}-Pass{GetCurrentPass()}-{Guid.Substring(0, Guid.IndexOf("-"))}-{LogFileInfo.Name}";
-					string LogDestPath = Path.Combine(PassDir, DestLogFile);
-					Log.Info("Copying Log {ClientLogPath} To {LogDest}", ClientLogPath, LogDestPath);
-					LogFileInfo.CopyTo(LogDestPath, true);
-				}
-				else
-				{
-					Log.Warning("No log file was found at {ClientLogPath}", ClientLogPath);
-				}
-
-				string Extension = LatestCsvFile.Extension;
-				string OutputCSVFile = $"{LatestCsvFile.Name.Replace(Extension, "")}-Pass{GetCurrentPass()}{Extension}";
-				string CsvDestPath = Path.Combine(CSVDirectory.FullName, OutputCSVFile);
-				Log.Info("Copying Csv {CsvPath} To {CsvDestPath}", LatestCsvFile.FullName, CsvDestPath);
-				LatestCsvFile.CopyTo(CsvDestPath, true);
+				string Guid = TestGuid.ToString();
+				string DestLogFile = $"CL{Context.BuildInfo.Changelist}-Pass{GetCurrentPass()}-{Guid.Substring(0, Guid.IndexOf("-"))}-{LogFileInfo.Name}";
+				string LogDestPath = Path.Combine(PassDir, DestLogFile);
+				Log.Info("Copying Log {ClientLogPath} To {LogDest}", ClientLogPath, LogDestPath);
+				LogFileInfo.CopyTo(LogDestPath, true);
 			}
 			else
 			{
+				Log.Warning("No log file was found at {ClientLogPath}", ClientLogPath);
+			}
+
+			// Grab all the csv files that have valid metadata.
+			// We don't want to convert to binary in place as the legacy reports require the raw csv.
+			List<FileInfo> CsvFiles = ReportGenUtils.CollectValidCsvFiles(CSVPath);
+			if (!CopyCSVs(CsvFiles, CSVDirectory))
+			{
 				Log.Warning("No valid csv files found in {CSVPath}", CSVPath);
 			}
+		}
+
+		protected virtual bool CopyCSVs(List<FileInfo> CsvFiles, DirectoryInfo CSVDirectory)
+		{
+			if (CsvFiles.Count > 0)
+			{
+				// We only want to copy the latest file as the other will have
+				// already been copied when this was run for those iterations.
+				CsvFiles.SortBy(Info => Info.LastWriteTimeUtc);
+				FileInfo LatestCsvFile = CsvFiles.Last();
+				CopyCSV(LatestCsvFile, CSVDirectory);
+				return true;
+			}
+
+			return false;
+		}
+
+		protected void CopyCSV(FileInfo CSVFile, DirectoryInfo CSVDirectory)
+		{
+			string Extension = CSVFile.Extension;
+			string OutputCSVFile = $"{CSVFile.Name.Replace(Extension, "")}-Pass{GetCurrentPass()}{Extension}";
+			string CsvDestPath = Path.Combine(CSVDirectory.FullName, OutputCSVFile);
+			Log.Info("Copying Csv {CsvPath} To {CsvDestPath}", CSVFile.FullName, CsvDestPath);
+			CSVFile.CopyTo(CsvDestPath, true);
 		}
 		
 		protected virtual string GetSubtestName(TConfigClass Config)
@@ -757,7 +825,7 @@ namespace AutomatedPerfTest
 			TConfigClass Config = base.GetConfiguration();
 			Config.MaxDuration = Context.TestParams.ParseValue("MaxDuration", 60 * 60);  // 1 hour max
 
-			if(string.IsNullOrEmpty(Config.PerfOutputPath))
+			if (string.IsNullOrEmpty(Config.PerfOutputPath))
 			{
 				Config.PerfOutputPath = Path.Combine(Context.BuildInfo.ProjectPath.Directory.FullName, "Saved", "Performance");
 			}
@@ -768,8 +836,11 @@ namespace AutomatedPerfTest
 			// the controller will be added by the subclasses
 
 			ClientRole.CommandLineParams.AddOrAppendParamValue("logcmds", "LogHttp Verbose, LogAutomatedPerfTest Verbose");
+
+			// force the screen to stay awake during the test
+			ClientRole.CommandLineParams.Add("keepscreenawake");
 			
-			ClientRole.CommandLineParams.Add("-deterministic");
+			ClientRole.CommandLineParams.Add("deterministic");
 
 			Log.Info("AutomatedPerfTestNode<>.GetConfiguration(): Config.DoFPSChart={0}, Config.DoCSVProfiler={1}, Config.DoVideoCapture={2}, Config.DoInsightsTrace={3}, Config.DoLLM={4}", 
 				Config.DoFPSChart, Config.DoCSVProfiler, Config.DoVideoCapture, Config.DoInsightsTrace, Config.DoLLM);
@@ -783,6 +854,7 @@ namespace AutomatedPerfTest
 
 			if (Config.DoInsightsTrace)
 			{
+				ClientRole.CommandLineParams.Add("statnamedevents");
 				ClientRole.CommandLineParams.Add("AutomatedPerfTest.DoInsightsTrace");
 				if (Config.TraceChannels != String.Empty)
 				{
@@ -794,6 +866,16 @@ namespace AutomatedPerfTest
 			{
 				ClientRole.CommandLineParams.Add("llm");
 				ClientRole.CommandLineParams.Add("llmcsv");
+			}
+
+			if (Config.WaitForAttach)
+			{
+				ClientRole.CommandLineParams.Add("waitforattach");
+			}
+
+			if (!String.IsNullOrEmpty(Config.NullOSSPlatforms) && Config.NullOSSPlatforms.Split("+").Contains(Context.GetRoleContext(UnrealTargetRole.Client).Platform.ToString()))
+			{
+				ClientRole.CommandLineParams.Add("ini:Engine:[OnlineSubsystem]:DefaultPlatformService=Null");
 			}
 
 			if (Config.DoGPUPerf)
@@ -812,6 +894,7 @@ namespace AutomatedPerfTest
 				ClientRole.CommandLineParams.AddOrAppendParamValue("execcmds", "r.AmbientOcclusion.Compute 1"); // 1 here means compute on the graphics pipe
 				ClientRole.CommandLineParams.AddOrAppendParamValue("execcmds", "r.LocalFogVolume.TileCullingUseAsync 0");
 				ClientRole.CommandLineParams.AddOrAppendParamValue("execcmds", "r.SkyAtmosphereASyncCompute 0");
+				ClientRole.CommandLineParams.AddOrAppendParamValue("execcmds", "r.Substrate.AsyncClassification 0");
 			}
 
 			if (Config.DoGPUPerf || Config.LockDynamicRes)
@@ -834,11 +917,159 @@ namespace AutomatedPerfTest
 				ClientRole.CommandLineParams.Add("AutomatedPerfTest.DoVideoCapture");
 			}
 
+			if(Config.WaitForDebugger)
+			{
+				// Useful if you want to attach the debugger on the client
+				ClientRole.CommandLineParams.Add("WaitForDebugger");
+			}
+
+			// Setting default to true as tests which do not require
+			// server role do not need MCP.
+			Config.NoMCP = true;
+
+			// Get config bridge if specified. This is useful if we want project
+			// specific configuration which can be injected via params 
+			if (!string.IsNullOrEmpty(Config.ConfigBridges))
+			{
+				AutoTestBridge.Initialize(Config.ConfigBridges.Split(","));
+			}
+
+			AutoTestBridge.Configure(Context, Config);
+			AutoTestBridge.ConfigureClient(ClientRole, Context, Config);
+
+			if (AutoTestBridge.IsServerRoleRequired())
+			{
+				// Override default if server role is required. 
+				Config.NoMCP = Context.TestParams.ParseParam("NoMCP");
+				string DefaultClientSenderId = $"{Context.BuildInfo.ProjectName}Client";
+				ConfigureServerRole(Config);
+
+				// Some fun necessary commandlines to make sure our sockets are working properly. 
+				string BindAddress = Context.TestParams.ParseValue("bindaddress", "any");
+				ClientRole.CommandLineParams.Add("ini:Engine:[HTTPServer.Listeners]:DefaultBindAddress", BindAddress);
+				ClientRole.CommandLineParams.Add("ini:Engine:[HTTPServer.Listeners]:DefaultReuseAddressAndPort", true);
+				ClientRole.CommandLineParams.Add("logcmds", "LogSockets VeryVerbose");
+
+				// Tell client and server where to send messages to communicate with Gauntlet, and give them standardized names.
+				ClientRole.CommandLineParams.AddUnique("externalrpclistenaddress", RpcExecutor.GetListenAddressAndPort());
+				ClientRole.CommandLineParams.AddUnique("rpcsenderid", DefaultClientSenderId);
+			}
+
+			if (!string.IsNullOrEmpty(Config.ManagedAcountPool))
+			{
+				OverrideManagedAccountPool(Config.ManagedAcountPool);
+			}
+
+			if(!IsBuildMachine && Config.OverrideArtifactOutputPath)
+			{
+				// If we are on a build machine, artifacts are stored and handled as expected. On build machines, reports
+				// are eventually copied to this location before being processed. When generating local reports, it is
+				// possible artifacts are being output to a place not expected by APT, so we let the runtime know to 
+				// output the artifacts to this location directly if required. 
+
+				UnrealTargetPlatform Platform = Context.GetRoleContext(UnrealTargetRole.Client).Platform;
+				if (PlatformTargetSupport.IsHostMountingSupported(Platform))
+				{
+					string ArtifactOutputPath = GetPerformanceReportArtifactOutputPath(Platform, Config);
+					ClientRole.CommandLineParams.AddUnique("AutomatedPerfTest.ArtifactOutputPath", PlatformTargetSupport.GetHostMountedPath(Platform, ArtifactOutputPath));
+				}
+			}
+
+			ClientRole.ArchiveDevArtifacts = ForceArchiveDevArtifacts;
+
 			return Config;
 		}
-		
-		public void CopyInsightsTraceToOutput(string FromArtifactPath, string ToOutputPath)
+
+		private void RenderGPUReshapeReport(string ArtifactPath, string OutputPath)
 		{
+			InternalUtils.SafeCreateDirectory(OutputPath, true);
+			
+			// Hardcoded path, for now
+			// Raytracing serves as the current development branch
+			string GPUReshapeBranch = "Raytracing";
+			string GPUReshapePath   = Path.Combine(Unreal.RootDirectory.FullName, $"Engine/Binaries/ThirdParty/GPUReshape/Win64/{GPUReshapeBranch}/GPUReshape.exe");
+			
+			// Get all reports, search each test case
+			var Reports = Directory.GetFiles(ArtifactPath, "*GRS.Report.json", SearchOption.AllDirectories).ToList();
+			if (Reports.Count == 0)
+			{
+				Log.Error($"No GPU-Reshape reports found in '{ArtifactPath}'");
+				return;
+			}
+
+			foreach (string ReportPath in Reports)
+			{
+				// Default to HTML report, for now
+				string RenderName = Path.GetFileNameWithoutExtension(ReportPath);
+				string RenderPath = Path.Combine(OutputPath, $"{RenderName}.html");
+
+				// Setup arguemnts
+				StringBuilder Arguments = new();
+				Arguments.Append("render");
+				Arguments.Append($" -report=\"{ReportPath}\"");
+				Arguments.Append($" -out=\"{RenderPath}\"");
+
+				// Render the report
+				Log.Info($"Rendering GPUReshape ('{GPUReshapePath}') report with arguments `{Arguments}`");
+				if (Process.Start(GPUReshapePath, Arguments.ToString()) is not {} process)
+				{
+					Log.Error("Failed to start render process");
+					continue;
+				}
+				
+				process.WaitForExit();
+			}
+		}
+
+		private void AddTestReportArtifacts(TestResult Result, ITestReport Report, string ArtifactName, string OutputPath, string FileFilter)
+		{
+			// Attach Report Info
+			if (Report is AutomatedTestSessionData SessionReport)
+			{
+				TestEventStream Stream = SessionReport.GetEventStream();
+				string[] FoundFiles = FindFiles(FileFilter, true, OutputPath);
+				List<string> HTMLFiles = FoundFiles.Where(F => F.EndsWith(".html", StringComparison.OrdinalIgnoreCase)).ToList();
+				List<string> FilteredFiles = FoundFiles.Except(HTMLFiles).ToList();
+				if (HTMLFiles.Any())
+				{
+					foreach (string AbsoluteFilePath in HTMLFiles)
+					{
+						string EntryName = Path.GetFileName(AbsoluteFilePath);
+						string RelativePath = Path.GetRelativePath(OutputPath, AbsoluteFilePath);
+						EmbeddedHTMLFile EmbeddedFile = new EmbeddedHTMLFile(EntryName, RelativePath, OutputPath);
+						Stream.AddArtifact(DateTime.UtcNow, Microsoft.Extensions.Logging.LogLevel.Information, $"{{{EmbeddedFile.Token}}}", EmbeddedFile);
+					}
+				}
+				if (FilteredFiles.Any())
+				{
+					Dictionary<string, string> Files = new Dictionary<string, string>();
+					foreach (string AbsoluteFilePath in FilteredFiles)
+					{
+						string EntryName = Path.GetFileName(AbsoluteFilePath);
+						string RelativePath = Path.GetRelativePath(OutputPath, AbsoluteFilePath);
+						Files.Add(EntryName, RelativePath);
+					}
+					ArtifactFiles ArtifactFiles = new ArtifactFiles(ArtifactName, Files, OutputPath);
+					Stream.AddArtifact(DateTime.UtcNow, Microsoft.Extensions.Logging.LogLevel.Information, $"{{{ArtifactFiles.Token}}}", ArtifactFiles);
+				}
+			}
+			else if (Report != null)
+			{
+				foreach (string AbsoluteFilePath in FindFiles(FileFilter, true, OutputPath))
+				{
+					string BaseFileName = Path.GetFileName(AbsoluteFilePath);
+					Report.AttachArtifact(AbsoluteFilePath, BaseFileName);
+				}
+			}
+			else
+			{
+				Log.Warning("Test Report is null");
+			}
+		}
+
+		public void CopyInsightsTraceToOutput(string FromArtifactPath, string ToOutputPath, out string OutTraceName)
+		{
+			OutTraceName = string.Empty;
 			Log.Info("Copying test insights trace from artifact path to report cache");
 			
 			// find all the available trace paths
@@ -879,6 +1110,7 @@ namespace AutomatedPerfTest
 				{
 					InternalUtils.SafeCreateDirectory(Path.GetDirectoryName(PerfTracePath), true);
 					File.Copy(SortedTraces[0], PerfTracePath);
+					OutTraceName = Filename;
 				}
 				catch (Exception e)
 				{
@@ -903,14 +1135,32 @@ namespace AutomatedPerfTest
 			ClientRole.CommandLineParams.Add("AutomatedPerfTest.DoCSVProfiler");
 			ClientRole.CommandLineParams.Add("csvGpuStats");
 
+			if(string.IsNullOrEmpty(Config.TestBuildVersion))
+			{
+				Config.TestBuildVersion = OriginalBuildName;
+			}
+
+			if(string.IsNullOrEmpty(Config.BuildVersion))
+			{
+				// If build version has been overridden for any reason,
+				// this ensures that the CSV metadata matches the test
+				// build version since this var is used while instantiating
+				// perf report importer. 
+				Config.BuildVersion = OriginalBuildName;
+			}
+
+			OriginalBuildName = Config.BuildVersion;
+
+			Log.Info($"Using Test Build Version {Config.TestBuildVersion}");
+
 			// Add CSV metadata
 			List<string> CsvMetadata =
 			[
 				$"testname={Context.BuildInfo.ProjectName}",
 				"gauntletTestType=AutomatedPerfTest",
 				$"gauntletSubTest={GetSubtestName(Config)}",
-				"testBuildIsPreflight=" + (ReportGenUtils.IsTestingPreflightBuild(OriginalBuildName) ? "1" : "0"),
-				$"testBuildVersion={OriginalBuildName}",
+				"testBuildIsPreflight=" + (ReportGenUtils.IsTestingPreflightBuild(Config.TestBuildVersion) ? "1" : "0"),
+				$"testBuildVersion={Config.TestBuildVersion}",
 				"testconfigname=" + Config.TestConfigName,
 			];
 
@@ -926,6 +1176,36 @@ namespace AutomatedPerfTest
 			}
 
 			ClientRole.CommandLineParams.Add("csvMetadata", "\"" + String.Join(",", CsvMetadata) + "\"");
+		}
+
+		private void ConfigureServerRole(TConfigClass Config)
+		{
+			// Assumed default base port. TODO: Should be overridable. 
+			const int DefaultBasePort = 12321;
+			string DefaultServerSenderId = $"{Context.BuildInfo.ProjectName}Server";
+			UnrealTestRole ServerRole = Config.RequireRole(UnrealTargetRole.Server);
+
+			ServerRole.CommandLineParams.AddUnique("rpcport", DefaultBasePort + 1);
+			ServerRole.CommandLineParams.AddUnique("externalrpclistenaddress", RpcExecutor.GetListenAddressAndPort());
+			ServerRole.CommandLineParams.AddUnique("rpcsenderid", DefaultServerSenderId);
+
+			AutoTestBridge.ConfigureServer(ServerRole, Context, Config);
+		}
+
+		private static void OverrideManagedAccountPool(string ManagedAccountPool)
+		{
+			if (!string.IsNullOrEmpty(ManagedAccountPool))
+			{
+				Type ManagedAccountPoolType = Util.GetTypeWithInterface<IManagedAccountPool>(ManagedAccountPool);
+				MethodInfo InitGenericMethod = typeof(AccountPool).GetMethods(BindingFlags.Static | BindingFlags.Public)
+					.Where(Info => Info.Name == "Initialize" && Info.IsGenericMethod)
+					.First();
+
+				// Invokes Initialize<T>() with given Managed Account Pool implementation
+				// type which will override the existing instance, if any.
+				MethodInfo InitMethodRef = InitGenericMethod.MakeGenericMethod(ManagedAccountPoolType);
+				InitMethodRef.Invoke(null, null);
+			}
 		}
 
 		static protected void GetConfigValues(UnrealTestContext Context, string IniSection, string IniElement, out IReadOnlyList<string> Values)
@@ -1042,9 +1322,16 @@ namespace AutomatedPerfTest
 			{
 				foreach (UnrealTestRole ClientRole in Config.GetRequiredRoles(UnrealTargetRole.Client))
 				{
-					UnrealTargetPlatform Platform = Context.GetRoleContext(UnrealTargetRole.Client).Platform;
+					UnrealTestRoleContext RoleContext = Context.GetRoleContext(UnrealTargetRole.Client);
+					UnrealTargetPlatform Platform = RoleContext.Platform;
 					if (Device.Platform == Platform && ClientRole.FilesToCopy.Any())
 					{
+						UnrealSessionRole Role = new(RoleContext.Type, Platform, RoleContext.Configuration);
+						UnrealAppConfig AppConfig = Context.BuildInfo.CreateConfiguration(Role);
+
+						// needed so AFS will work on CopyAdditional files
+						_ = Device.CreateAppInstall(AppConfig);
+
 						Device.CopyAdditionalFiles(ClientRole.FilesToCopy);
 					}
 				}
@@ -1057,12 +1344,6 @@ namespace AutomatedPerfTest
 			
 			Config.DataSourceName = Config.GetDataSourceName(Context.BuildInfo.ProjectName, ReplayDataSourceName);
 
-			// Since we do not have a device instance at this stage. These platform support
-			// instances would help if we would still like to know if the target platform has
-			// certain features or functionality we need to be aware of in order to pass the
-			// right configuration to Gauntlet.
-			IEnumerable<IPlatformTargetSupport> PlatformSupportInstances = Gauntlet.Utils.InterfaceHelpers.FindImplementations<IPlatformTargetSupport>();
-
 			IEnumerable<UnrealTestRole> ClientRoles = Config.GetRequiredRoles(UnrealTargetRole.Client);
 			// extend the role(s) that we initialized in the base class
 			if (ClientRoles.Any())
@@ -1073,10 +1354,6 @@ namespace AutomatedPerfTest
 					ClientRole.FilesToCopy.Clear();
 
 					UnrealTargetPlatform Platform = Context.GetRoleContext(UnrealTargetRole.Client).Platform;
-					IPlatformTargetSupport MountablePlatform = PlatformSupportInstances
-						.Where(TargetSupport => TargetSupport.IsHostMountingSupported() && TargetSupport.Platform == Platform)
-						.FirstOrDefault();
-
 					List<string> ReplaysFromConfig = GetTestsFromConfig();
 
 					// Replay name not provided
@@ -1120,10 +1397,10 @@ namespace AutomatedPerfTest
 						throw new AutomationException($"Replay file '{Config.ReplayName}' not found");
 					}
 
-					if (MountablePlatform != null) 
+					if (PlatformTargetSupport.IsHostMountingSupported(Platform)) 
 					{
 						// If current device supports host mounting of files, update the path and use host mounting 
-						ReplayName = MountablePlatform.GetHostMountedPath(ReplayName);
+						ReplayName = PlatformTargetSupport.GetHostMountedPath(Platform, ReplayName);
 						Log.Info($"Host Mountable Platform Detected. Updated Replay File Path to: {ReplayName} ");
 					}
 					else
@@ -1298,6 +1575,120 @@ namespace AutomatedPerfTest
 		{
 			return GetNormalizedInsightsFileName(CSVFileName, "_Materials");
 		}
+	}
+
+	public abstract class AutomatedProfileGoTestNode<TConfigClass> : AutomatedPerfTestNode<TConfigClass>, IAutomatedPerfTest
+		where TConfigClass : AutomatedProfileGoTestConfig, new()
+	{
+		public AutomatedProfileGoTestNode(UnrealTestContext InContext) : base(InContext)
+		{
+			ProfileGoConfig = new ProfileGoConfig();
+			AutoParam.ApplyParamsAndDefaults(ProfileGoConfig, InContext.TestParams.AllArguments);
+		}
+
+		public List<string> GetTestsFromConfig()
+		{
+			List<string> List = new List<string>();
+			return List;
+		}
+
+		public override TConfigClass GetConfiguration()
+		{
+			TConfigClass Config = base.GetConfiguration();
+			string DefaultConfigPath = Path.Combine(Context.BuildInfo.ProjectPath.Directory.FullName, "Build", "ProfileGo", "ProfileGo.json"); 
+			UnrealTargetPlatform Platform = Context.GetRoleContext(UnrealTargetRole.Client).Platform;
+			Config.DataSourceName = Config.GetDataSourceName(Context.BuildInfo.ProjectName, "ProfileGo");
+			if (Config.GetRequiredRoles(UnrealTargetRole.Client).Any())
+			{
+				foreach (UnrealTestRole ClientRole in Config.GetRequiredRoles(UnrealTargetRole.Client))
+				{
+					ClientRole.Controllers.Add("AutomatedProfileGoTest");
+
+					// Copy json config file if available. 
+					string ConfigFile = string.IsNullOrEmpty(ProfileGoConfig.ConfigFile) || !File.Exists(ProfileGoConfig.ConfigFile) ? DefaultConfigPath : ProfileGoConfig.ConfigFile;
+					if (File.Exists(ConfigFile))
+					{
+						if (PlatformTargetSupport.IsHostMountingSupported(Platform))
+						{
+							// If current device supports host mounting of files, update the path and use host mounting 
+							ProfileGoConfig.ConfigFile = PlatformTargetSupport.GetHostMountedPath(Platform, ConfigFile);
+							Log.Info($"Host Mountable Platform Detected. Updated ProfileGo Config File Path to: {ConfigFile} ");
+						}
+						else
+						{
+							Log.Info($"Copying Config File to Device: {ConfigFile}");
+							UnrealFileToCopy FileToCopy = new UnrealFileToCopy(ConfigFile, EIntendedBaseCopyDirectory.Profiling, Path.GetFileName(ConfigFile));
+							ClientRole.FilesToCopy.Add(FileToCopy);
+						}
+					}
+				}
+			}
+
+			ApplyProfileGoParams(Config);
+			Config.ProfileGoConfig = ProfileGoConfig;
+			return Config;
+		}
+
+		protected override string GetNormalizedInsightsFileName(string CSVFileName)
+		{
+			return GetNormalizedInsightsFileName(CSVFileName, "_ProfileGo");
+		}
+
+		protected virtual void ApplyProfileGoParams(TConfigClass Config)
+		{
+			// FYI: ProfileGo in APT is WIP and is subject to change.
+			// Applying default values if none available.
+			if (string.IsNullOrEmpty(ProfileGoConfig.Scenario))
+			{
+				ProfileGoConfig.Scenario = "Default";
+			}
+
+			if (string.IsNullOrEmpty(ProfileGoConfig.RunCommands))
+			{
+				ProfileGoConfig.RunCommands = "profileperfspinning,screenshotnamed,meshstats";
+			}
+
+			foreach (UnrealTestRole ClientRole in Config.RequiredRoles[UnrealTargetRole.Client])
+			{
+				if (string.IsNullOrEmpty(ProfileGoConfig.ConfigFile) == false) { ClientRole.CommandLineParams.Add("profilego.config", ProfileGoConfig.ConfigFile); }
+				if (string.IsNullOrEmpty(ProfileGoConfig.ProfileGoCommand) == false) { ClientRole.CommandLineParams.Add("profilegocmd", ProfileGoConfig.ProfileGoCommand); }
+				if (string.IsNullOrEmpty(ProfileGoConfig.Scenario) == false) { ClientRole.CommandLineParams.Add("profilego", ProfileGoConfig.Scenario); }
+				if (string.IsNullOrEmpty(ProfileGoConfig.PreCmds) == false) { ClientRole.CommandLineParams.Add("profilego.precmds", ProfileGoConfig.PreCmds); }
+				if (string.IsNullOrEmpty(ProfileGoConfig.RunCommands) == false) { ClientRole.CommandLineParams.Add("profilego.run", ProfileGoConfig.RunCommands); }
+				if (string.IsNullOrEmpty(ProfileGoConfig.RunFirstCommands) == false) { ClientRole.CommandLineParams.Add("profilego.runfirst", ProfileGoConfig.RunFirstCommands); }
+				if (string.IsNullOrEmpty(ProfileGoConfig.RunLastCommands) == false) { ClientRole.CommandLineParams.Add("profilego.runlast", ProfileGoConfig.RunLastCommands); }
+				if (string.IsNullOrEmpty(ProfileGoConfig.ExtraArgs) == false) { ClientRole.CommandLineParams.Add("profilego.extraargs", ProfileGoConfig.ExtraArgs); }
+				if (ProfileGoConfig.bUncapped) { ClientRole.CommandLineParams.Add("profilego.uncapped"); }
+				if (ProfileGoConfig.bExit) { ClientRole.CommandLineParams.Add("profilego.exit"); }
+				if (ProfileGoConfig.Settle > 0.0f) { ClientRole.CommandLineParams.Add("profilego.settle", ProfileGoConfig.Settle); }
+				if (ProfileGoConfig.bDisablePlayerInput) { ClientRole.CommandLineParams.Add("profilego.disableplayerinput"); }
+			}
+		}
+
+		protected override bool CopyCSVs(List<FileInfo> CsvFiles, DirectoryInfo CSVDirectory)
+		{
+			// For ProfileGo, each "scenario" can generate a CSV file, so we have
+			// to ensure we copy all valid CSVs to output directory
+			if(CsvFiles.Count == 0)
+			{
+				return false;
+			}
+
+			foreach (FileInfo CsvFile in CsvFiles)
+			{
+				CopyCSV(CsvFile, CSVDirectory);
+			}
+
+			return true;
+		}
+
+		private ProfileGoConfig ProfileGoConfig;
+	}
+
+	public class ProfileGoTest : AutomatedProfileGoTestNode<AutomatedProfileGoTestConfig>
+	{
+		public ProfileGoTest(UnrealTestContext InContext)
+			: base(InContext) { }
 	}
 
 	/// <summary>

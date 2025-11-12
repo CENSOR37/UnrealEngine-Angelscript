@@ -559,7 +559,7 @@ TSharedRef<FEditorViewportClient> SDataprepEditorViewport::MakeEditorViewportCli
 	return EditorViewportClient.ToSharedRef();
 }
 
-TSharedPtr<SWidget> SDataprepEditorViewport::MakeViewportToolbar()
+TSharedPtr<SWidget> SDataprepEditorViewport::BuildViewportToolbar()
 {
 	return SNew(SDataprepEditorViewportToolbar, SharedThis(this));
 }
@@ -588,7 +588,7 @@ void SDataprepEditorViewport::PopulateViewportOverlays(TSharedRef<SOverlay> Over
 	.HAlign(HAlign_Right)
 	.Padding(5.0f)
 	[
-		BuildFeatureLevelWidget()
+		BuildShaderPlatformWidget()
 	];
 }
 

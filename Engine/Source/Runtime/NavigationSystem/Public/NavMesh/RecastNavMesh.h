@@ -155,11 +155,11 @@ struct FRecastDebugPathfindingNode
 	FRecastDebugPathfindingNode() : PolyRef(0), ParentRef(0), NumVerts(0), bOpenSet(0), bOffMeshLink(0), bModified(0) {}
 	FRecastDebugPathfindingNode(NavNodeRef InPolyRef) : PolyRef(InPolyRef), ParentRef(0), NumVerts(0), bOpenSet(0), bOffMeshLink(0), bModified(0) {}
 
-	FORCEINLINE bool operator==(const NavNodeRef& OtherPolyRef) const { return PolyRef == OtherPolyRef; }
-	FORCEINLINE bool operator==(const FRecastDebugPathfindingNode& Other) const { return PolyRef == Other.PolyRef; }
-	FORCEINLINE friend uint32 GetTypeHash(const FRecastDebugPathfindingNode& Other) { return GetTypeHash(Other.PolyRef); }
+	inline bool operator==(const NavNodeRef& OtherPolyRef) const { return PolyRef == OtherPolyRef; }
+	inline bool operator==(const FRecastDebugPathfindingNode& Other) const { return PolyRef == Other.PolyRef; }
+	inline friend uint32 GetTypeHash(const FRecastDebugPathfindingNode& Other) { return GetTypeHash(Other.PolyRef); }
 
-	FORCEINLINE FVector::FReal GetHeuristicCost() const { return TotalCost - Cost; }
+	inline FVector::FReal GetHeuristicCost() const { return TotalCost - Cost; }
 };
 
 namespace ERecastDebugPathfindingFlags
@@ -285,7 +285,7 @@ struct FNavTileRef
 
 	bool IsValid() const { return TileRef != (uint64)FNavTileRef(); }
 
-	FORCEINLINE friend uint32 GetTypeHash(const FNavTileRef& NavTileRef) { return GetTypeHash(NavTileRef.TileRef); }
+	inline friend uint32 GetTypeHash(const FNavTileRef& NavTileRef) { return GetTypeHash(NavTileRef.TileRef); }
 
 	/** Those 2 functions are used for backward compatibility of the following deprecated functions in FRecastNavMeshGenerator and ARecastNavMesh:
 	*	  RemoveTileLayers
@@ -430,10 +430,14 @@ struct FRecastNavMeshTileGenerationDebug
 	UPROPERTY(EditAnywhere, Category = Debug, meta = (Bitmask, BitmaskEnum = "/Script/NavigationSystem.ELinkGenerationDebugFlags"))
 	uint16 LinkGenerationDebugFlags;
 
-	/** Using -1 as no selected edge. */
+	/** Using -1 as 'no edge selected'. */
 	UPROPERTY(EditAnywhere, Category = Debug, meta=(UIMin=-1, ClampMin=-1))
 	int32 LinkGenerationSelectedEdge;
 
+	/** Using -1 as 'no config selected'. */
+	UPROPERTY(EditAnywhere, Category = Debug, meta=(UIMin=-1, ClampMin=-1))
+	int32 LinkGenerationSelectedConfig;
+	
 	/** Indicates if the tile coordinate in parameter is within the tile coordinate selected to debug.
 	 *  Either equal to TileCoordinate or inside the rectangle formed by TileCoordinate and MaxTileCoordinate. */
 	NAVIGATIONSYSTEM_API bool IsWithinTileCoordinates(const int32 TileX, const int32 TileY) const;
@@ -505,29 +509,29 @@ struct FNavMeshTileData
 	
 	explicit FNavMeshTileData(uint8* RawData, int32 RawDataSize, int32 LayerIdx = 0, FBox LayerBounds = FBox(ForceInit));
 		
-	FORCEINLINE uint8* GetData()
+	inline uint8* GetData()
 	{
 		check(NavData.IsValid());
 		return NavData->GetMutableRawNavData();
 	}
 
-	FORCEINLINE const uint8* GetData() const
+	inline const uint8* GetData() const
 	{
 		check(NavData.IsValid());
 		return NavData->GetRawNavData();
 	}
 
-	FORCEINLINE uint8* GetDataSafe()
+	inline uint8* GetDataSafe()
 	{
 		return NavData.IsValid() ? NavData->GetMutableRawNavData() : NULL;
 	}
 
-	FORCEINLINE bool operator==(const uint8* RawData) const
+	inline bool operator==(const uint8* RawData) const
 	{
 		return GetData() == RawData;
 	}
 
-	FORCEINLINE bool IsValid() const { return NavData.IsValid() && GetData() != nullptr && DataSize > 0; }
+	inline bool IsValid() const { return NavData.IsValid() && GetData() != nullptr && DataSize > 0; }
 
 	uint8* Release();
 
@@ -627,6 +631,10 @@ class ARecastNavMesh : public ANavigationData
 	UPROPERTY(EditAnywhere, Category=Display)
 	uint32 bDrawPolygonFlags:1;
 
+	/** Draw a label for every poly that indicates its area id and the list of all NavAreaClass used in the displayed tiles. */
+	UPROPERTY(EditAnywhere, Category=Display)
+	uint32 bDrawPolygonAreaIDs:1;
+
 	UPROPERTY(EditAnywhere, Category=Display)
 	uint32 bDrawLabelsOnPathNodes:1;
 
@@ -699,17 +707,17 @@ class ARecastNavMesh : public ANavigationData
 	float AgentMaxStepHeight;
 
 	/** Resolution params 
-	 * If using multiple resolutions, it's recommended to chose the highest resolution first and 
+	 * If using multiple resolutions, it's recommended to choose the highest resolution first and 
 	 * set it according to the highest desired precision and then the other resolutions. */
 	UPROPERTY(EditAnywhere, Category = Generation, config)
 	FNavMeshResolutionParam NavMeshResolutionParams[(uint8)ENavigationDataResolution::MAX];
 
 	/** Radius of smallest agent to traverse this navmesh */
-	UPROPERTY(EditAnywhere, Category = Generation, config, meta = (ClampMin = "0.0"))
+	UPROPERTY(EditAnywhere, Category = Generation, config, meta = (ClampMin = "0.0", ClampMax = "100000.0", UIMin = "0.0", UIMax = "100000.0"))
 	float AgentRadius;
 
 	/** Size of the tallest agent that will path with this navmesh. */
-	UPROPERTY(EditAnywhere, Category = Generation, config, meta = (ClampMin = "0.0"))
+	UPROPERTY(EditAnywhere, Category = Generation, config, meta = (ClampMin = "0.0", ClampMax = "100000.0", UIMin = "0.0", UIMax = "100000.0"))
 	float AgentHeight;
 
 	/* The maximum slope (angle) that the agent can move on. */ 
@@ -814,7 +822,7 @@ class ARecastNavMesh : public ANavigationData
 	uint32 bIsWorldPartitioned : 1;
 
 	/** Experimental: if set, navlinks will be automatically generated.
-	 * @see FNavLinkGenerationJumpDownConfig */ 
+	 * @see FNavLinkGenerationJumpConfig */ 
 	UPROPERTY(EditAnywhere, Category=Generation, config)
 	uint32 bGenerateNavLinks : 1;
 	
@@ -890,10 +898,19 @@ protected:
 	uint32 bAllowWorldPartitionedNavMesh : 1;
 #endif // WITH_EDITORONLY_DATA
 
+#if WITH_EDITORONLY_DATA
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	/** Experimental configuration to generate vertical links. */
-	UPROPERTY(EditAnywhere, Category=Generation, config)
+	UE_DEPRECATED(5.7, "Use the NavLinkJumpConfigs array instead.")
+	UPROPERTY(config)
 	FNavLinkGenerationJumpDownConfig NavLinkJumpDownConfig;
-	
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+#endif // WITH_EDITORONLY_DATA
+
+	/** Experimental configurations to generate jump links. */
+	UPROPERTY(EditAnywhere, Category=Generation, config)
+	TArray<FNavLinkGenerationJumpConfig> NavLinkJumpConfigs;
+
 private:
 	/** @returns true if there were no tiles when the navmesh was loaded. */
 	bool bHasNoTileData : 1 = false;
@@ -941,9 +958,9 @@ public:
 			FMemory::Memzero(CorridorCost);
 		}
 
-		FORCEINLINE int32 GetMaxCorridorSize() const { return MAX_PATH_CORRIDOR_POLYS; }
-		FORCEINLINE bool HasHit() const { return HitTime != TNumericLimits<FVector::FReal>::Max(); }
-		FORCEINLINE NavNodeRef GetLastNodeRef() const { return CorridorPolysCount > 0 ? CorridorPolys[CorridorPolysCount - 1] : INVALID_NAVNODEREF; }
+		inline int32 GetMaxCorridorSize() const { return MAX_PATH_CORRIDOR_POLYS; }
+		inline bool HasHit() const { return HitTime != TNumericLimits<FVector::FReal>::Max(); }
+		inline NavNodeRef GetLastNodeRef() const { return CorridorPolysCount > 0 ? CorridorPolys[CorridorPolysCount - 1] : INVALID_NAVNODEREF; }
 	};
 
 	//----------------------------------------------------------------------//
@@ -960,11 +977,11 @@ public:
 	/** broadcast for navmesh updates */
 	FOnNavMeshUpdate OnNavMeshUpdate;
 
-	FORCEINLINE static void SetDrawDistance(FVector::FReal NewDistance) { DrawDistanceSq = NewDistance * NewDistance; }
-	FORCEINLINE static FVector::FReal GetDrawDistanceSq() { return DrawDistanceSq; }
+	inline static void SetDrawDistance(FVector::FReal NewDistance) { DrawDistanceSq = NewDistance * NewDistance; }
+	inline static FVector::FReal GetDrawDistanceSq() { return DrawDistanceSq; }
 
-	FORCEINLINE static void SetMinimumSizeForChaosNavMeshInfluence(float NewSize) { MinimumSizeForChaosNavMeshInfluenceSq = NewSize * NewSize; }
-	FORCEINLINE static float GetMinimumSizeForChaosNavMeshInfluenceSq() { return MinimumSizeForChaosNavMeshInfluenceSq; }
+	inline static void SetMinimumSizeForChaosNavMeshInfluence(float NewSize) { MinimumSizeForChaosNavMeshInfluenceSq = NewSize * NewSize; }
+	inline static float GetMinimumSizeForChaosNavMeshInfluenceSq() { return MinimumSizeForChaosNavMeshInfluenceSq; }
 	
 
 	//////////////////////////////////////////////////////////////////////////
@@ -1050,11 +1067,6 @@ public:
 
 	NAVIGATIONSYSTEM_API virtual void AttachNavMeshDataChunk(URecastNavMeshDataChunk& NavDataChunk);
 	NAVIGATIONSYSTEM_API virtual void DetachNavMeshDataChunk(URecastNavMeshDataChunk& NavDataChunk);
-
-	UE_DEPRECATED(5.4, "Use GetActiveTileSet instead.")
-	NAVIGATIONSYSTEM_API const TArray<FIntPoint>& GetActiveTiles() const;
-	UE_DEPRECATED(5.4, "Use GetActiveTileSet instead.")
-	NAVIGATIONSYSTEM_API TArray<FIntPoint>& GetActiveTiles(); 
 
 	NAVIGATIONSYSTEM_API const TSet<FIntPoint>& GetActiveTileSet() const;
 	NAVIGATIONSYSTEM_API TSet<FIntPoint>& GetActiveTileSet(); 
@@ -1183,7 +1195,7 @@ public:
 protected:
 	NAVIGATIONSYSTEM_API virtual void FillConfig(FNavDataConfig& Dest) override;
 
-	FORCEINLINE const FNavigationQueryFilter& GetRightFilterRef(FSharedConstNavQueryFilter Filter) const 
+	inline const FNavigationQueryFilter& GetRightFilterRef(FSharedConstNavQueryFilter Filter) const 
 	{
 		return *(Filter.IsValid() ? Filter.Get() : GetDefaultQueryFilter().Get());
 	}
@@ -1441,7 +1453,7 @@ public:
 	NAVIGATIONSYSTEM_API int32 DebugPathfinding(const FPathFindingQuery& Query, TArray<FRecastDebugPathfindingData>& Steps);
 
 	static NAVIGATIONSYSTEM_API const FRecastQueryFilter* GetNamedFilter(ERecastNamedFilter::Type FilterType);
-	FORCEINLINE static FNavPolyFlags GetNavLinkFlag() { return NavLinkFlag; }
+	inline static FNavPolyFlags GetNavLinkFlag() { return NavLinkFlag; }
 	
 	NAVIGATIONSYSTEM_API virtual bool NeedsRebuild() const override;
 	NAVIGATIONSYSTEM_API virtual bool SupportsRuntimeGeneration() const override;
@@ -1472,7 +1484,14 @@ public:
 	NAVIGATIONSYSTEM_API const TMap<FIntPoint, struct FRecastInternalDebugData>* GetDebugDataMap() const;
 #endif
 
+#if WITH_EDITORONLY_DATA
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	UE_DEPRECATED(5.7, "Use GetNavLinkJumpConfigs instead.")
 	const FNavLinkGenerationJumpDownConfig& GetNavLinkJumpDownConfig() const { return NavLinkJumpDownConfig; }
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+#endif // WITH_EDITORONLY_DATA
+
+	const TArray<FNavLinkGenerationJumpConfig>& GetNavLinkJumpConfigs() const { return NavLinkJumpConfigs; }
 
 protected:
 
@@ -1491,8 +1510,12 @@ protected:
 	void UnregisterGeneratedLinksProxy();
 
 	/* Create and register links proxy. It's expected to be called on load or when the navmesh is rebuilt. */
+	UE_DEPRECATED(5.7, "Use the override using an FNavLinkGenerationJumpConfig instead.")
 	void CreateAndRegisterJumpDownLinksProxy(const FNavLinkId LinkProxyId = FNavLinkId::GenerateUniqueId());
 
+	/* Create and register links proxy. It's expected to be called on load or when the navmesh is rebuilt. */
+	void CreateAndRegisterJumpLinksProxy(FNavLinkGenerationJumpConfig& InOutNavLinkJumpConfig, const FNavLinkId LinkProxyId = FNavLinkId::GenerateUniqueId());
+	
 private:
 	friend struct FRecastGraphWrapper;
 	friend FRecastNavMeshGenerator;
@@ -1586,13 +1609,13 @@ public:
 };
 
 #if WITH_RECAST
-FORCEINLINE
+inline
 bool ARecastNavMesh::NavMeshRaycast(const ANavigationData* Self, const FVector& RayStart, const FVector& RayEnd, FVector& HitLocation, FSharedConstNavQueryFilter QueryFilter, const UObject* Querier)
 {
 	return NavMeshRaycast(Self, RayStart, RayEnd, HitLocation, nullptr, QueryFilter, Querier);
 }
 
-FORCEINLINE
+inline
 bool ARecastNavMesh::NavMeshRaycast(const ANavigationData* Self, const FVector& RayStart, const FVector& RayEnd, FVector& HitLocation, FNavigationRaycastAdditionalResults* AdditionalResults, FSharedConstNavQueryFilter QueryFilter, const UObject* Querier)
 {
 	FRaycastResult Result;

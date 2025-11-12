@@ -2,6 +2,7 @@
 
 #include "MetasoundFrontendNodeTemplateRegistry.h"
 
+#include "MetasoundDynamicOperatorTransactor.h"
 #include "MetasoundFrontendDocument.h"
 #include "MetasoundFrontendDocumentBuilder.h"
 #include "MetasoundFrontendNodeClassRegistry.h"
@@ -11,6 +12,7 @@
 #include "MetasoundLog.h"
 #include "MetasoundTrace.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(MetasoundFrontendNodeTemplateRegistry)
 
 namespace Metasound::Frontend
 {
@@ -126,6 +128,11 @@ namespace Metasound::Frontend
 		return nullptr;
 	}
 
+	TInstancedStruct<FMetaSoundFrontendTemplateNodeConfiguration> FNodeTemplateBase::CreateFrontendTemplateNodeConfiguration() const
+	{
+		return TInstancedStruct<FMetaSoundFrontendTemplateNodeConfiguration>();
+	}
+
 #if WITH_EDITOR
 	FText FNodeTemplateBase::GetNodeDisplayName(const IMetaSoundDocumentInterface& Interface, const FGuid& InPageID, const FGuid& InNodeID) const
 	{
@@ -146,6 +153,32 @@ namespace Metasound::Frontend
 	{
 		return true;
 	}
+
+	bool FNodeTemplateBase::OnEdgeAdded(const FTemplateNodeEdgeTransactionContext& TransactionContext, DynamicGraph::FDynamicOperatorTransactor& OutTransactor) const
+	{
+		return false;
+	}
+
+	bool FNodeTemplateBase::OnNodeAdded(const FTemplateNodeTransactionContext& TransactionContext, DynamicGraph::FDynamicOperatorTransactor& OutTransactor) const
+	{
+		return false;
+	}
+
+	bool FNodeTemplateBase::OnNodeConfigurationUpdated(const FTemplateNodeTransactionContext& TransactionContext, DynamicGraph::FDynamicOperatorTransactor& OutTransactor) const
+	{
+		return false;
+	}
+
+	bool FNodeTemplateBase::OnRemoveSwappingEdge(const FTemplateNodeEdgeRemoveTransactionContext& TransactionContext, DynamicGraph::FDynamicOperatorTransactor& OutTransactor) const
+	{
+		return false;
+	}
+
+	bool FNodeTemplateBase::OnRemoveSwappingNode(const FTemplateNodeTransactionContext& TransactionContext, DynamicGraph::FDynamicOperatorTransactor& OutTransactor) const
+	{
+		return false;
+	}
+
 #endif // WITH_EDITOR
 
 	void RegisterNodeTemplate(TUniquePtr<INodeTemplate>&& InTemplate)

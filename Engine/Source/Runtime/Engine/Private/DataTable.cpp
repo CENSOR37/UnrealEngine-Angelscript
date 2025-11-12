@@ -112,18 +112,24 @@ void UDataTable::PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEv
 
 void UDataTable::LoadStructData(FStructuredArchiveSlot Slot)
 {
+	int32 NumRows;
+	FStructuredArchiveArray Array = Slot.EnterArray(NumRows);
+
 	UScriptStruct* LoadUsingStruct = RowStruct;
 	if (!LoadUsingStruct)
 	{
+		if (NumRows > 0 && Slot.GetUnderlyingArchive().UseUnversionedPropertySerialization())
+		{
+			UE_LOG(LogDataTable, Error, TEXT("Failed to load DataTable '%s' with %d rows. The rows can't be loaded with UnversionedPropertySerialization when the RowStruct is missing."), *GetPathName(), NumRows);
+			Slot.GetUnderlyingArchive().SetError();
+			return;
+		}
 		if (!HasAnyFlags(RF_ClassDefaultObject) && GetOutermost() != GetTransientPackage())
 		{
 			UE_LOG(LogDataTable, Warning, TEXT("Missing RowStruct while loading DataTable '%s', NeedLoad: '%s'!"), *GetPathName(), HasAnyFlags(RF_NeedLoad) ? TEXT("true") : TEXT("false"));
 		}
 		LoadUsingStruct = FTableRowBase::StaticStruct();
 	}
-
-	int32 NumRows;
-	FStructuredArchiveArray Array = Slot.EnterArray(NumRows);
 
 	DATATABLE_CHANGE_SCOPE();
 
@@ -237,7 +243,7 @@ void UDataTable::HandleDataTableChanged(FName ChangedRowName)
 			//Avoid iterating on the full table when a specific row was modified. 
 			if (ChangedRowName != NAME_None)
 			{
-				FTableRowBase* CurRow = reinterpret_cast<FTableRowBase*>(RowMap[ChangedRowName]);
+				FTableRowBase* CurRow = reinterpret_cast<FTableRowBase*>(FindRowUnchecked(ChangedRowName));
 				
 				if (CurRow)
 				{
@@ -274,13 +280,9 @@ void UDataTable::Serialize(FStructuredArchiveRecord Record)
 
 	Super::Serialize(Record); // When loading, this should load our RowStruct!	
 
-	if (RowStruct && RowStruct->HasAnyFlags(RF_NeedLoad))
+	if (RowStruct)
 	{
-		auto RowStructLinker = RowStruct->GetLinker();
-		if (RowStructLinker)
-		{
-			RowStructLinker->Preload(RowStruct);
-		}
+		RowStruct->ConditionalPreload();
 	}
 
 	if(BaseArchive.IsLoading())
@@ -1052,6 +1054,59 @@ TArray<FName> UDataTable::GetRowNames() const
 	TArray<FName> Keys;
 	RowMap.GetKeys(Keys);
 	return Keys;
+}
+
+bool UDataTable::CommonTypeCheck(UScriptStruct* Type, const TCHAR* MethodName, const TCHAR* ContextString) const
+{
+	if (RowStruct == nullptr)
+	{
+		UE_LOG(LogDataTable, Error, TEXT("%s : DataTable '%s' has no RowStruct specified (%s)."), MethodName, *GetPathName(), ContextString);
+		return false;
+	}
+	else if (!RowStruct->IsChildOf(Type))
+	{
+		UE_LOG(LogDataTable, Error, TEXT("%s : Incorrect type specified for DataTable '%s' (%s)."), MethodName, *GetPathName(), ContextString);
+		return false;
+	}
+
+	return true;
+}
+
+uint8* UDataTable::FindRowInternal(UScriptStruct* Type, FName RowName, const TCHAR* ContextString, bool bWarnIfRowMissing) const
+{
+	// NOTE: not quite the same as CommonTypeCheck - if the IsChildOf() test below fails, only warn if bWarnIfRowMissing.
+	if(RowStruct == nullptr)
+	{
+		UE_LOG(LogDataTable, Error, TEXT("UDataTable::FindRow : '%s' specified no row for DataTable '%s'."), ContextString, *GetPathName());
+		return nullptr;
+	}
+
+	if(!RowStruct->IsChildOf(Type))
+	{
+		UE_CLOG(bWarnIfRowMissing, LogDataTable, Error, TEXT("UDataTable::FindRow : '%s' specified incorrect type for DataTable '%s'."), ContextString, *GetPathName());
+		return nullptr;
+	}
+
+	if(RowName.IsNone())
+	{
+		UE_CLOG(bWarnIfRowMissing, LogDataTable, Warning, TEXT("UDataTable::FindRow : '%s' requested invalid row 'None' from DataTable '%s'."), ContextString, *GetPathName());
+		return nullptr;
+	}
+
+	uint8* const* RowDataPtr = GetRowMap().Find(RowName);
+	if (RowDataPtr == nullptr)
+	{
+		if (bWarnIfRowMissing)
+		{
+			UE_LOG(LogDataTable, Warning, TEXT("UDataTable::FindRow : '%s' requested row '%s' not in DataTable '%s'."), ContextString, *RowName.ToString(), *GetPathName());
+		}
+		return nullptr;
+	}
+
+	uint8* RowData = *RowDataPtr;
+	check(RowData);
+
+	return RowData;
 }
 
 bool FDataTableRowHandle::operator==(FDataTableRowHandle const& Other) const

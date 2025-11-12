@@ -11,20 +11,54 @@
 #include "Nanite/NaniteShading.h"
 #include "Nanite/NaniteShared.h"
 #include "MeshPassProcessor.inl"
+#include "MaterialCache/MaterialCacheStackProvider.h"
+#include "MaterialCache/MaterialCacheVirtualTextureRenderProxy.h"
 #include "Materials/Material.h"
 
 extern bool GMaterialCacheStaticMeshEnableViewportFromVS;
+
+static uint32 GetMaterialCacheTagShaderIndex(const FMaterial* Material, const FGuid& Guid)
+{
+	FMaterialShaderMap* ShaderMap = Material->GetRenderingThreadShaderMap();
+	if (!ensureMsgf(ShaderMap, TEXT("Material without rendering thread shader map")))
+	{
+		return UINT32_MAX;
+	}
+	
+	TConstArrayView<FMaterialCacheTagStack> Stacks = ShaderMap->GetUniformExpressionSet().GetMaterialCacheTagStacks();
+
+	// Linear search for the right stack index
+	for (int32 i = 0; i < Stacks.Num(); i++)
+	{
+		if (Stacks[i].TagGuid == Guid)
+		{
+			return i;
+		}
+	}
+
+	// No valid stack for this material
+	// This is not an error, may be rendering a mesh with multiple sections, only some relevant
+	return UINT32_MAX;
+}
 
 template<bool bSupportsViewportFromVS>
 static bool GetMaterialCacheShaders(
 	const FMaterial& Material,
 	const FVertexFactoryType* VertexFactoryType,
+	const FGuid& TagGuid,
 	TShaderRef<FMaterialCacheUnwrapVSBase>& VertexShader,
 	TShaderRef<FMaterialCacheUnwrapPS>& PixelShader)
 {
+	// Find the shader index
+	uint32 ShaderTagIndex = GetMaterialCacheTagShaderIndex(&Material, TagGuid);
+	if (ShaderTagIndex == UINT32_MAX)
+	{
+		return false;
+	}
+	
 	FMaterialShaderTypes ShaderTypes;
-	ShaderTypes.AddShaderType<FMaterialCacheUnwrapVS<bSupportsViewportFromVS>>();
-	ShaderTypes.AddShaderType<FMaterialCacheUnwrapPS>();
+	ShaderTypes.AddShaderType<FMaterialCacheUnwrapVS<bSupportsViewportFromVS>>(ShaderTagIndex);
+	ShaderTypes.AddShaderType<FMaterialCacheUnwrapPS>(ShaderTagIndex);
 
 	FMaterialShaders Shaders;
 	if (!Material.TryGetShaders(ShaderTypes, VertexFactoryType, Shaders))
@@ -42,6 +76,7 @@ static bool LoadShadingMaterial(
 	ERHIFeatureLevel::Type FeatureLevel,
 	const FMaterialRenderProxy* MaterialProxy,
 	const FVertexFactoryType* NaniteVertexFactoryType,
+	uint32 ShaderTagIndex,
 	TShaderRef<T>& ComputeShader)
 {
 	const FMaterial& ShadingMaterial = MaterialProxy->GetIncompleteMaterialWithFallback(FeatureLevel);
@@ -49,7 +84,7 @@ static bool LoadShadingMaterial(
 	check(Nanite::IsSupportedBlendMode(ShadingMaterial));
 
 	FMaterialShaderTypes ShaderTypes;
-	ShaderTypes.AddShaderType<T>();
+	ShaderTypes.AddShaderType<T>(ShaderTagIndex);
 
 	FMaterialShaders Shaders;
 	if (!ShadingMaterial.TryGetShaders(ShaderTypes, NaniteVertexFactoryType, Shaders))
@@ -66,6 +101,7 @@ bool CreateMaterialCacheComputeLayerShadingCommand(
 	const FPrimitiveSceneProxy* SceneProxy,
 	const FMaterialRenderProxy* Material,
 	bool bAllowDefaultFallback,
+	const FGuid& TagGuid,
 	FRHICommandListBase& RHICmdList,
 	FMaterialCacheLayerShadingCSCommand& OutShadingCommand)
 {
@@ -76,9 +112,11 @@ bool CreateMaterialCacheComputeLayerShadingCommand(
 
 	// Get first available material
 	const FMaterialRenderProxy* MaterialProxy = Material;
+	const FMaterial* BaseMaterial = nullptr;
 	while (MaterialProxy)
 	{
-		if (MaterialProxy->GetMaterialNoFallback(FeatureLevel))
+		BaseMaterial = MaterialProxy->GetMaterialNoFallback(FeatureLevel);
+		if (BaseMaterial)
 		{
 			break;
 		}
@@ -92,18 +130,24 @@ bool CreateMaterialCacheComputeLayerShadingCommand(
 		return false;
 	}
 
-	TShaderRef<T> ShadeCS;
-	
-	if (!LoadShadingMaterial(FeatureLevel, MaterialProxy, NaniteVertexFactoryType, ShadeCS))
+	// Find the shader index
+	int32 ShaderTagIndex = GetMaterialCacheTagShaderIndex(BaseMaterial, TagGuid);
+	if (ShaderTagIndex == UINT32_MAX)
 	{
-		MaterialProxy = UMaterial::GetDefaultMaterial(MD_Surface)->GetRenderProxy();
+		return false;
+	}
 
+	TShaderRef<T> ShadeCS;
+	if (!LoadShadingMaterial(FeatureLevel, MaterialProxy, NaniteVertexFactoryType, ShaderTagIndex, ShadeCS))
+	{
 		if (!bAllowDefaultFallback)
 		{
 			return false;
 		}
 		
-		if (!LoadShadingMaterial(FeatureLevel, MaterialProxy, NaniteVertexFactoryType, ShadeCS))
+		MaterialProxy = UMaterial::GetDefaultMaterial(MD_Surface)->GetRenderProxy();
+		
+		if (!LoadShadingMaterial(FeatureLevel, MaterialProxy, NaniteVertexFactoryType, ShaderTagIndex, ShadeCS))
 		{
 			return false;
 		}
@@ -126,6 +170,7 @@ bool LoadMaterialCacheNaniteShadingPipeline(
 	const FScene& Scene,
 	const Nanite::FSceneProxyBase* SceneProxy,
 	const Nanite::FSceneProxyBase::FMaterialSection& Section,
+	uint32 ShaderTagIndex,
 	FNaniteShadingPipeline& ShadingPipeline)
 {
 	const ERHIFeatureLevel::Type FeatureLevel = Scene.GetFeatureLevel();
@@ -153,11 +198,11 @@ bool LoadMaterialCacheNaniteShadingPipeline(
 
 	TShaderRef<FMaterialCacheNaniteShadeCS> ShadeCS;
 	
-	if (!LoadShadingMaterial(FeatureLevel, MaterialProxy, NaniteVertexFactoryType, ShadeCS))
+	if (!LoadShadingMaterial(FeatureLevel, MaterialProxy, NaniteVertexFactoryType, ShaderTagIndex, ShadeCS))
 	{
 		MaterialProxy = UMaterial::GetDefaultMaterial(MD_Surface)->GetRenderProxy();
 
-		if (!LoadShadingMaterial(FeatureLevel, MaterialProxy, NaniteVertexFactoryType, ShadeCS))
+		if (!LoadShadingMaterial(FeatureLevel, MaterialProxy, NaniteVertexFactoryType, ShaderTagIndex, ShadeCS))
 		{
 			return false;
 		}
@@ -170,7 +215,7 @@ bool LoadMaterialCacheNaniteShadingPipeline(
 	ShadingPipeline.bIsTwoSided       = Section.MaterialRelevance.bTwoSided;
 	ShadingPipeline.bIsMasked         = Section.MaterialRelevance.bMasked;
 	ShadingPipeline.bNoDerivativeOps  = Nanite::HasNoDerivativeOps(ShadingPipeline.ComputeShader);
-	ShadingPipeline.MaterialBitFlags  = Nanite::PackMaterialBitFlags(*ShadingPipeline.Material, ShadingPipeline.BoundTargetMask, ShadingPipeline.bNoDerivativeOps);
+	ShadingPipeline.MaterialBitFlags  = Nanite::PackMaterialBitFlags(*ShadingPipeline.Material, ShadingPipeline.BoundTargetMask, ShadingPipeline.bNoDerivativeOps, false);
 	ShadingPipeline.MaterialCacheData = MakePimpl<FNaniteMaterialCacheData, EPimplPtrMode::DeepCopy>();
 	ShadingPipeline.ShaderBindings    = MakePimpl<FMeshDrawShaderBindings, EPimplPtrMode::DeepCopy>();
 	
@@ -192,14 +237,14 @@ bool FMaterialCacheMeshProcessor::TryAddMeshBatch(const FMeshBatch& RESTRICT Mes
 
 	if (GRHISupportsArrayIndexFromAnyShader && GMaterialCacheStaticMeshEnableViewportFromVS)
 	{
-		if (!GetMaterialCacheShaders<true>(*Material, MeshBatch.VertexFactory->GetType(), PassShaders.VertexShader, PassShaders.PixelShader))
+		if (!GetMaterialCacheShaders<true>(*Material, MeshBatch.VertexFactory->GetType(), TagGuid, PassShaders.VertexShader, PassShaders.PixelShader))
 		{
 			return false;
 		}
 	}
 	else
 	{
-		if (!GetMaterialCacheShaders<false>(*Material, MeshBatch.VertexFactory->GetType(), PassShaders.VertexShader, PassShaders.PixelShader))
+		if (!GetMaterialCacheShaders<false>(*Material, MeshBatch.VertexFactory->GetType(), TagGuid, PassShaders.VertexShader, PassShaders.PixelShader))
 		{
 			return false;
 		}
@@ -231,45 +276,81 @@ bool FMaterialCacheMeshProcessor::TryAddMeshBatch(const FMeshBatch& RESTRICT Mes
 }
 
 #if WITH_EDITOR
-bool IsMaterialCacheMaterialReady(ERHIFeatureLevel::Type FeatureLevel, const FPrimitiveSceneProxy* Proxy)
+static bool QueryOrSignalMaterialCacheShaderMap(EShaderPlatform ShaderPlatform, const FMaterialRenderProxy* Proxy)
 {
-	bool bAnyCaching = false;
-	
-	if (Proxy->IsNaniteMesh())
+	UMaterialInterface* Interface = Proxy->GetMaterialInterface();
+	if (!Interface)
 	{
-		const auto* NaniteProxy = static_cast<const Nanite::FSceneProxy*>(Proxy);
-		
-		for (const Nanite::FSceneProxyBase::FMaterialSection& MaterialSection : NaniteProxy->GetMaterialSections())
-		{
-			if (const FMaterial* Material = MaterialSection.RasterMaterialProxy->GetMaterialNoFallback(FeatureLevel))
-			{
-				bAnyCaching |= Material->IsCachingShaders();
-			}
-
-			if (const FMaterial* Material = MaterialSection.ShadingMaterialProxy->GetMaterialNoFallback(FeatureLevel))
-			{
-				bAnyCaching |= Material->IsCachingShaders();
-			}
-		}
+		return false;
 	}
-	else
+
+	FMaterialResource* Resource = Interface->GetMaterialResource(ShaderPlatform);
+	if (!Resource)
 	{
-		const FPrimitiveSceneInfo* PrimitiveSceneInfo = Proxy->GetPrimitiveSceneInfo();
-		if (!PrimitiveSceneInfo)
+		return false;
+	}
+
+	if (!Resource->IsRenderingThreadShaderMapComplete())
+	{
+		Resource->SubmitCompileJobs_RenderThread(EShaderCompileJobPriority::High);
+		return false;
+	}
+
+	return true;
+}
+
+bool IsMaterialCacheMaterialReady(EShaderPlatform InShaderPlatform, const FPrimitiveSceneProxy* Proxy)
+{
+	// Validate each contained render proxy
+	for (FMaterialCacheVirtualTextureRenderProxy* RenderProxy : Proxy->MaterialCacheRenderProxies)
+	{
+		if (!RenderProxy)
 		{
 			return false;
 		}
 
-		for (const FStaticMeshBatch& StaticMesh : PrimitiveSceneInfo->StaticMeshes)
+		// If there's a stack provider, make sure that the associated resources are ready
+		if (RenderProxy->StackProviderRenderProxy && !RenderProxy->StackProviderRenderProxy->IsMaterialResourcesReady())
 		{
-			if (const FMaterial* Material = StaticMesh.MaterialRenderProxy->GetMaterialNoFallback(FeatureLevel))
+			return false;
+		}
+	
+		if (Proxy->IsNaniteMesh())
+		{
+			const Nanite::FSceneProxy* NaniteProxy = static_cast<const Nanite::FSceneProxy*>(Proxy);
+		
+			for (const Nanite::FSceneProxyBase::FMaterialSection& MaterialSection : NaniteProxy->GetMaterialSections())
 			{
-				bAnyCaching |= Material->IsCachingShaders();
+				if (!QueryOrSignalMaterialCacheShaderMap(InShaderPlatform, MaterialSection.RasterMaterialProxy))
+				{
+					return false;
+				}
+
+				if (!QueryOrSignalMaterialCacheShaderMap(InShaderPlatform, MaterialSection.ShadingMaterialProxy))
+				{
+					return false;
+				}
+			}
+		}
+		else
+		{
+			const FPrimitiveSceneInfo* PrimitiveSceneInfo = Proxy->GetPrimitiveSceneInfo();
+			if (!PrimitiveSceneInfo)
+			{
+				return false;
+			}
+
+			for (const FStaticMeshBatch& StaticMesh : PrimitiveSceneInfo->StaticMeshes)
+			{
+				if (!QueryOrSignalMaterialCacheShaderMap(InShaderPlatform, StaticMesh.MaterialRenderProxy))
+				{
+					return false;
+				}
 			}
 		}
 	}
 
-	return !bAnyCaching;
+	return true;
 }
 #endif // WITH_EDITOR
 
@@ -310,14 +391,14 @@ void FMaterialCacheMeshProcessor::CollectPSOInitializers(const FSceneTexturesCon
 
 	if (GRHISupportsArrayIndexFromAnyShader && GMaterialCacheStaticMeshEnableViewportFromVS)
 	{
-		if (!GetMaterialCacheShaders<true>(Material, VertexFactoryData.VertexFactoryType, PassShaders.VertexShader, PassShaders.PixelShader))
+		if (!GetMaterialCacheShaders<true>(Material, VertexFactoryData.VertexFactoryType, TagGuid, PassShaders.VertexShader, PassShaders.PixelShader))
 		{
 			return;
 		}
 	}
 	else
 	{
-		if (!GetMaterialCacheShaders<false>(Material, VertexFactoryData.VertexFactoryType, PassShaders.VertexShader, PassShaders.PixelShader))
+		if (!GetMaterialCacheShaders<false>(Material, VertexFactoryData.VertexFactoryType, TagGuid, PassShaders.VertexShader, PassShaders.PixelShader))
 		{
 			return;
 		}
@@ -364,7 +445,7 @@ void FMaterialCacheMeshPassContext::FinalizeCommand(
 	MeshDrawCommand.SetDrawParametersAndFinalize(MeshBatch, BatchElementIndex, PipelineId, ShadersForDebugging);
 
 	Command.Command = MeshDrawCommand;
-	Command.CommandInfo = FCachedMeshDrawCommandInfo(EMeshPass::MaterialCacheProjection);
+	Command.CommandInfo = FCachedMeshDrawCommandInfo(EMeshPass::Num);
 	Command.CommandInfo.SortKey = SortKey;
 	Command.CommandInfo.CullingPayload = CreateCullingPayload(MeshBatch, MeshBatch.Elements[BatchElementIndex]);
 	Command.CommandInfo.MeshFillMode = MeshFillMode;
@@ -372,19 +453,21 @@ void FMaterialCacheMeshPassContext::FinalizeCommand(
 	Command.CommandInfo.Flags = Flags;
 }
 
-FMaterialCacheMeshProcessor::FMaterialCacheMeshProcessor(const FScene* Scene, ERHIFeatureLevel::Type FeatureLevel, const FSceneView* InViewIfDynamicMeshCommand, const FMeshPassProcessorRenderState& InPassDrawRenderState, FMeshPassDrawListContext* InDrawListContext, const FMaterialRenderProxy* OverrideLayerMaterialProxy)
-	: FMeshPassProcessor(EMeshPass::MaterialCacheProjection, Scene, FeatureLevel, InViewIfDynamicMeshCommand, InDrawListContext)
+FMaterialCacheMeshProcessor::FMaterialCacheMeshProcessor(const FScene* Scene, ERHIFeatureLevel::Type FeatureLevel, const FGuid& TagGuid, const FSceneView* InViewIfDynamicMeshCommand, const FMeshPassProcessorRenderState& InPassDrawRenderState, FMeshPassDrawListContext* InDrawListContext, const FMaterialRenderProxy* OverrideLayerMaterialProxy)
+	: FMeshPassProcessor(EMeshPass::Num, Scene, FeatureLevel, InViewIfDynamicMeshCommand, InDrawListContext)
 	, OverrideLayerMaterialProxy(OverrideLayerMaterialProxy)
+	, TagGuid(TagGuid)
 	, PassDrawRenderState(InPassDrawRenderState)
 {
 	
 }
 
-void CreateMaterialCacheStaticLayerDrawCommand(
+bool CreateMaterialCacheStaticLayerDrawCommand(
 	FScene& Scene,
 	const FPrimitiveSceneProxy* Proxy,
 	const FMaterialRenderProxy* MaterialRenderProxy,
 	const FStaticMeshBatch& MeshBatch,
+	const FGuid& TagGuid,
 	FMaterialCacheMeshDrawCommand& OutMeshCommand)
 {
 	FMaterialCacheMeshPassContext Context;
@@ -396,21 +479,14 @@ void CreateMaterialCacheStaticLayerDrawCommand(
 
 	// Process the command
 	// TODO[MP]: Consider instantiating once somewhere
-	FMaterialCacheMeshProcessor Processor(&Scene, Scene.GetFeatureLevel(), nullptr, PassState, &Context, MaterialRenderProxy);
+	FMaterialCacheMeshProcessor Processor(&Scene, Scene.GetFeatureLevel(), TagGuid, nullptr, PassState, &Context, MaterialRenderProxy);
 	Processor.AddMeshBatch(MeshBatch, ~0ull, Proxy);
 	OutMeshCommand = Context.Command;
-}
 
-FMeshPassProcessor* CreateMaterialCacheMeshProcessor(ERHIFeatureLevel::Type FeatureLevel, const FScene* Scene, const FSceneView* InViewIfDynamicMeshCommand, FMeshPassDrawListContext* InDrawListContext)
-{
-	FMeshPassProcessorRenderState PassState;
-	PassState.SetDepthStencilState(TStaticDepthStencilState<false, CF_Always>::GetRHI());
-	PassState.SetBlendState(TStaticBlendState<CW_RGBA, BO_Add, BF_One, BF_One>::GetRHI());
-	return new FMaterialCacheMeshProcessor(Scene, FeatureLevel, InViewIfDynamicMeshCommand, PassState, InDrawListContext, nullptr);
+	// May have failed for a number of reasons
+	return Context.Command.Command.CachedPipelineId.IsValid();
 }
-
-REGISTER_MESHPASSPROCESSOR_AND_PSOCOLLECTOR(MaterialCacheMesh, CreateMaterialCacheMeshProcessor, EShadingPath::Deferred, EMeshPass::MaterialCacheProjection, EMeshPassFlags::CachedMeshCommands);
 
 /** Instantiate per shading command */
-template bool CreateMaterialCacheComputeLayerShadingCommand<FMaterialCacheShadeCS>(const FScene& Scene, const FPrimitiveSceneProxy* SceneProxy, const FMaterialRenderProxy* Material, bool bAllowDefaultFallback, FRHICommandListBase& RHICmdList, FMaterialCacheLayerShadingCSCommand& Out);
-template bool CreateMaterialCacheComputeLayerShadingCommand<FMaterialCacheNaniteShadeCS>(const FScene& Scene, const FPrimitiveSceneProxy* SceneProxy, const FMaterialRenderProxy* Material, bool bAllowDefaultFallback, FRHICommandListBase& RHICmdList, FMaterialCacheLayerShadingCSCommand& Out);
+template bool CreateMaterialCacheComputeLayerShadingCommand<FMaterialCacheShadeCS>(const FScene& Scene, const FPrimitiveSceneProxy* SceneProxy, const FMaterialRenderProxy* Material, bool bAllowDefaultFallback, const FGuid& TagGuid, FRHICommandListBase& RHICmdList, FMaterialCacheLayerShadingCSCommand& Out);
+template bool CreateMaterialCacheComputeLayerShadingCommand<FMaterialCacheNaniteShadeCS>(const FScene& Scene, const FPrimitiveSceneProxy* SceneProxy, const FMaterialRenderProxy* Material, bool bAllowDefaultFallback, const FGuid& TagGuid, FRHICommandListBase& RHICmdList, FMaterialCacheLayerShadingCSCommand& Out);

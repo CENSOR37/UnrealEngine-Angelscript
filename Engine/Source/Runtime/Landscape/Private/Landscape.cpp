@@ -6,6 +6,10 @@ Landscape.cpp: Terrain rendering
 
 #include "Landscape.h"
 
+#include "Algo/Count.h"
+#include "Algo/ForEach.h"
+#include "Algo/IsSorted.h"
+#include "Algo/Transform.h"
 #include "Serialization/MemoryWriter.h"
 #include "Serialization/BufferArchive.h"
 #include "Serialization/MemoryReader.h"
@@ -31,6 +35,7 @@ Landscape.cpp: Terrain rendering
 #include "LandscapeMeshProxyComponent.h"
 #include "LandscapeNaniteComponent.h"
 #include "LandscapeRender.h"
+#include "LandscapeModule.h"
 #include "LandscapePrivate.h"
 #include "Logging/StructuredLog.h"
 #include "Logging/TokenizedMessage.h"
@@ -74,7 +79,6 @@ Landscape.cpp: Terrain rendering
 #include "GlobalShader.h"
 #include "ShaderParameterStruct.h"
 #include "PixelShaderUtils.h"
-#include "LandscapeEditResources.h"
 #include "Rendering/Texture2DResource.h"
 #include "RenderCaptureInterface.h"
 #include "VisualLogger/VisualLogger.h"
@@ -94,18 +98,16 @@ Landscape.cpp: Terrain rendering
 #include "LandscapeNotification.h"
 #include "LandscapeHeightfieldCollisionComponent.h"
 #include "SystemTextures.h"
-#include "Algo/BinarySearch.h"
-#include "Algo/Count.h"
-#include "Algo/Transform.h"
-#include "Algo/AllOf.h"
 #include "WorldPartition/WorldPartition.h"
 #include "WorldPartition/WorldPartitionHelpers.h"
 #include "WorldPartition/WorldPartitionHandle.h"
 #include "WorldPartition/Landscape/LandscapeActorDesc.h"
 #include "WorldPartition/WorldPartitionActorDescInstance.h"
 #include "Engine/Texture2DArray.h"
+#include "Modules/ModuleManager.h"
 
 #if WITH_EDITOR
+#include "Cooker/CookEvents.h"
 #include "Rendering/StaticLightingSystemInterface.h"
 #include "Misc/ScopedSlowTask.h"
 #include "UnrealEdGlobals.h"
@@ -119,7 +121,11 @@ Landscape.cpp: Terrain rendering
 #include "Engine/Texture2D.h"
 #include "AssetCompilingManager.h"
 #include "FileHelpers.h"
+#include "ScopedTransaction.h"
+#include "LandscapeSettings.h"
 #endif
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(Landscape)
 
 /** Landscape stats */
 
@@ -230,18 +236,20 @@ static FAutoConsoleVariable CVarAllowGrassStripping(
 	true,
 	TEXT("Enables the conditional stripping of grass data during cook.  Disabling this means the bStripGrassWhenCooked* will be ignored."));
 
+static const TCHAR* CVarLandscapeHeightmapCompressionModeName = TEXT("landscape.HeightmapCompressionMode");
 int32 GLandscapeHeightmapCompressionMode = 1;
 static FAutoConsoleVariableRef CVarLandscapeHeightmapCompressionMode(
-	TEXT("landscape.HeightmapCompressionMode"),
+	CVarLandscapeHeightmapCompressionModeName,
 	GLandscapeHeightmapCompressionMode,
 	TEXT("Defines whether compression is applied to landscapes.  Can be defined per platform.\n")
 	TEXT(" 0: force disable heightmap compression on all landscapes\n")
 	TEXT(" 1: force enable heightmap compression on all landscapes (default)\n"),
 	ECVF_Preview | ECVF_ReadOnly);
 
+static const TCHAR* CVarLandscapeHeightmapCompressionMipThresholdName = TEXT("landscape.HeightmapCompressionMipThreshold");
 int32 GLandscapeHeightmapCompressionMipThreshold = 32;
 static FAutoConsoleVariableRef CVarLandscapeHeightmapCompressionMipThreshold(
-	TEXT("landscape.HeightmapCompressionMipThreshold"),
+	CVarLandscapeHeightmapCompressionMipThresholdName,
 	GLandscapeHeightmapCompressionMipThreshold,
 	TEXT("Sets the minimum size for which heightmap mips are stored in a compressed layout.  Can be defined per platform.\n")
 	TEXT("Below this size, mips are stored in an uncompressed layout.\n")
@@ -372,7 +380,7 @@ int32 ULandscapeComponent::GetCurrentRuntimeMaterialInstanceCount() const
 	return GetMaterialInstanceCount(bDynamic);
 }
 
-class UMaterialInterface* ULandscapeComponent::GetCurrentRuntimeMaterialInterface(int32 InIndex)
+class UMaterialInterface* ULandscapeComponent::GetCurrentRuntimeMaterialInterface(int32 InIndex) const
 {
 	ALandscapeProxy* Proxy = GetLandscapeProxy();
 	const ERHIFeatureLevel::Type FeatureLevel = GetLandscapeProxy()->GetWorld()->GetFeatureLevel();
@@ -459,6 +467,12 @@ FGraphEventRef ALandscapeProxy::UpdateNaniteRepresentationAsync(const ITargetPla
 			UE_LOG(LogLandscape, Display, TEXT("Landscape Nanite out of date. Map requires resaving. Actor: '%s' Package: '%s'"), *GetActorNameOrLabel(), *GetPackage()->GetName());
 		}
 
+		// When nanite content is out of date update the source landscape components for each nanite component
+		if (bNaniteContentDirty)
+		{
+			SetSourceComponentsForNaniteComponents();
+		}
+
 		FGraphEventArray UpdateDependencies;
 		for (int32 i = 0; i < NumNewNaniteComponents; ++i)
 		{
@@ -466,7 +480,7 @@ FGraphEventRef ALandscapeProxy::UpdateNaniteRepresentationAsync(const ITargetPla
 
 			if (bNaniteContentDirty)
 			{
-				FGraphEventRef ComponentProcessTask = NaniteComponents[i]->InitializeForLandscapeAsync(this, NaniteContentId, GatherSourceComponentsForNaniteComponent(i), i);
+				FGraphEventRef ComponentProcessTask = NaniteComponents[i]->InitializeForLandscapeAsync(this, NaniteContentId, NaniteComponents[i]->GetSourceLandscapeComponents(), i);
 				SingleProxyDependencies.Add(ComponentProcessTask);
 			}
 
@@ -590,7 +604,7 @@ FGuid ALandscapeProxy::GetNaniteContentId() const
 				return true;
 			}
 			if (!B)
-		{
+			{
 				return false;
 			}
 			// Sort components based on their SectionBase (i.e. 2D index relative to the entire landscape) to ensure stable ID generation
@@ -658,6 +672,8 @@ FGuid ALandscapeProxy::GetNaniteContentId() const
 
 void ULandscapeComponent::CheckGenerateMobilePlatformData(bool bIsCooking, const ITargetPlatform* TargetPlatform)
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(ULandscapeComponent::CheckGenerateMobilePlatformData);
+
 	// Regenerate platform data only when it's missing or there is a valid hash-mismatch.
 	FBufferArchive ComponentStateAr;
 	SerializeStateHashes(ComponentStateAr);
@@ -822,7 +838,6 @@ void ULandscapeComponent::Serialize(FArchive& Ar)
 
 		TArray<UObject**> TexturesAndMaterials;
 		TexturesAndMaterials.Add((UObject**)&HeightmapTexture);
-		TexturesAndMaterials.Add((UObject**)&XYOffsetmapTexture);
 		for (TObjectPtr<UTexture2D>& WeightmapTexture : WeightmapTextures)
 		{
 			TexturesAndMaterials.Add((UObject**)&static_cast<UTexture2D*&>(WeightmapTexture));
@@ -883,17 +898,14 @@ void ULandscapeComponent::Serialize(FArchive& Ar)
 		if (!Ar.CookingTarget()->SupportsFeature(ETargetPlatformFeatures::DeferredRendering))
 		{
 			// These are used for SM5 rendering
-			UTexture2D* BackupXYOffsetmapTexture = nullptr;
 			TArray<TObjectPtr<UMaterialInstanceConstant>> BackupMaterialInstances;
 			TArray<TObjectPtr<UTexture2D>> BackupWeightmapTextures;
 
-			Exchange(BackupXYOffsetmapTexture, XYOffsetmapTexture);
 			Exchange(BackupMaterialInstances, MaterialInstances);
 			Exchange(BackupWeightmapTextures, WeightmapTextures);
 
 			Super::Serialize(Ar);
 
-			Exchange(BackupXYOffsetmapTexture, XYOffsetmapTexture);
 			Exchange(BackupMaterialInstances, MaterialInstances);
 			Exchange(BackupWeightmapTextures, WeightmapTextures);
 		}
@@ -1236,14 +1248,7 @@ void ULandscapeComponent::PostLoad()
 		SetupPrecachePSOParams(PrecachePSOParams);
 
 		FPSOPrecacheVertexFactoryDataList VertexFactoryDataList;
-		if (!XYOffsetmapTexture)
-		{
-			VertexFactoryDataList.Add(FPSOPrecacheVertexFactoryData(&FLandscapeVertexFactory::StaticType));
-		}
-		else
-		{
-			VertexFactoryDataList.Add(FPSOPrecacheVertexFactoryData(&FLandscapeXYOffsetVertexFactory::StaticType));
-		}
+		VertexFactoryDataList.Add(FPSOPrecacheVertexFactoryData(&FLandscapeVertexFactory::StaticType));
 
 		// we need the fixed grid vertex factory for both virtual texturing and grass
 		if (NeedsFixedGridVertexFactory(GMaxRHIShaderPlatform))
@@ -1278,8 +1283,8 @@ void ULandscapeComponent::PostLoad()
 
 		// check SectionBaseX/Y are correct
 		const FVector LocalRelativeLocation = GetRelativeLocation();
-		int32 CheckSectionBaseX = FMath::RoundToInt32(LocalRelativeLocation.X) + LandscapeProxy->LandscapeSectionOffset.X;
-		int32 CheckSectionBaseY = FMath::RoundToInt32(LocalRelativeLocation.Y) + LandscapeProxy->LandscapeSectionOffset.Y;
+		int32 CheckSectionBaseX = FMath::RoundToInt32(LocalRelativeLocation.X) + LandscapeProxy->GetSectionBase().X;
+		int32 CheckSectionBaseY = FMath::RoundToInt32(LocalRelativeLocation.Y) + LandscapeProxy->GetSectionBase().Y;
 		if (CheckSectionBaseX != SectionBaseX ||
 			CheckSectionBaseY != SectionBaseY)
 		{
@@ -1290,12 +1295,12 @@ void ULandscapeComponent::PostLoad()
 		}
 	}
 
-	if (GIsEditor && !HasAnyFlags(RF_ClassDefaultObject))
+	if (GIsEditor && !HasAnyFlags(RF_ClassDefaultObject) && ensure(LandscapeProxy))
 	{
 		// This is to ensure that component relative location is exact section base offset value
 		FVector LocalRelativeLocation = GetRelativeLocation();
-		float CheckRelativeLocationX = float(SectionBaseX - LandscapeProxy->LandscapeSectionOffset.X);
-		float CheckRelativeLocationY = float(SectionBaseY - LandscapeProxy->LandscapeSectionOffset.Y);
+		float CheckRelativeLocationX = float(SectionBaseX - LandscapeProxy->GetSectionBase().X);
+		float CheckRelativeLocationY = float(SectionBaseY - LandscapeProxy->GetSectionBase().Y);
 		if (!FMath::IsNearlyEqual(CheckRelativeLocationX, LocalRelativeLocation.X, UE_DOUBLE_KINDA_SMALL_NUMBER) ||
 			!FMath::IsNearlyEqual(CheckRelativeLocationY, LocalRelativeLocation.Y, UE_DOUBLE_KINDA_SMALL_NUMBER))
 		{
@@ -1405,7 +1410,6 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	};
 
 	ReparentObject(HeightmapTexture);
-	ReparentObject(XYOffsetmapTexture);
 
 	for (UTexture2D* WeightmapTexture : WeightmapTextures)
 	{
@@ -1627,7 +1631,6 @@ ALandscapeProxy::ALandscapeProxy(const FObjectInitializer& ObjectInitializer)
 
 	RootComponent->SetRelativeScale3D(FVector(128.0f, 128.0f, 256.0f)); // Old default scale, preserved for compatibility. See ULandscapeEditorObject::NewLandscape_Scale
 	RootComponent->Mobility = EComponentMobility::Static;
-	LandscapeSectionOffset = FIntPoint::ZeroValue;
 
 	StaticLightingResolution = 1.0f;
 	StreamingDistanceMultiplier = 1.0f;
@@ -1644,7 +1647,6 @@ ALandscapeProxy::ALandscapeProxy(const FObjectInitializer& ObjectInitializer)
 	bGenerateOverlapEvents = false;
 #if WITH_EDITORONLY_DATA
 	MaxPaintedLayersPerComponent = 0;
-	bHasLayersContent = false;
 	HLODTextureSizePolicy = ELandscapeHLODTextureSizePolicy::SpecificSize;
 	HLODTextureSize = 256;
 	HLODMeshSourceLODPolicy = ELandscapeHLODMeshSourceLODPolicy::LowestDetailLOD;
@@ -1667,12 +1669,8 @@ ALandscapeProxy::ALandscapeProxy(const FObjectInitializer& ObjectInitializer)
 
 		VisibilityLayer = ConstructorStatics.LandscapeVisibilityLayerInfoFinder.Get();
 		check(VisibilityLayer);
-#if WITH_EDITORONLY_DATA
-		// This layer should be no weight blending
-		VisibilityLayer->bNoWeightBlend = true;
-#endif
-		VisibilityLayer->LayerName = UMaterialExpressionLandscapeVisibilityMask::ParameterName;
-		VisibilityLayer->LayerUsageDebugColor = FLinearColor(0, 0, 0, 0);
+		VisibilityLayer->SetLayerName(UMaterialExpressionLandscapeVisibilityMask::ParameterName, /*bInModify =*/ false);
+		VisibilityLayer->SetLayerUsageDebugColor(FLinearColor(0, 0, 0, 0), /*bInModify =*/ false, /*InChangeType = */EPropertyChangeType::ValueSet);
 		VisibilityLayer->AddToRoot();
 	}
 
@@ -1707,12 +1705,7 @@ ALandscape::ALandscape(const FObjectInitializer& ObjectInitializer)
 	WasCompilingShaders = false;
 	LayerContentUpdateModes = 0;
 	bSplineLayerUpdateRequested = false;
-	CombinedLayersWeightmapAllMaterialLayersResource = nullptr;
-	CurrentLayersWeightmapAllMaterialLayersResource = nullptr;
-	WeightmapScratchExtractLayerTextureResource = nullptr;
-	WeightmapScratchPackLayerTextureResource = nullptr;
 	bLandscapeLayersAreInitialized = false;
-	bLandscapeLayersForceResourceReset = true;
 	LandscapeEdMode = nullptr;
 	bGrassUpdateEnabled = true;
 	bIsSpatiallyLoaded = false;
@@ -1811,7 +1804,7 @@ FTransform ALandscapeProxy::LandscapeActorToWorld() const
 {
 	FTransform TM = ActorToWorld();
 	// Add this proxy landscape section offset to obtain landscape actor transform
-	TM.AddToTranslation(TM.TransformVector(-FVector(LandscapeSectionOffset)));
+	TM.AddToTranslation(TM.TransformVector(-FVector(SectionBase)));
 	return TM;
 }
 
@@ -1898,11 +1891,6 @@ TArray<UTexture*> ULandscapeComponent::GetGeneratedTextures() const
 	}
 
 	OutTextures.Append(WeightmapTextures);
-
-	if (XYOffsetmapTexture)
-	{
-		OutTextures.Add(XYOffsetmapTexture);
-	}
 
 	TArray<UMaterialInstance*> OutMaterials;
 	for (UMaterialInstance* MaterialInstance : MaterialInstances)
@@ -2007,6 +1995,15 @@ const FMeshMapBuildData* ULandscapeComponent::GetMeshMapBuildData() const
 	return NULL;
 }
 
+void ULandscapeComponent::OnUpdateTransform(EUpdateTransformFlags UpdateTransformFlags, ETeleportType TeleportType)
+{
+	// if registered with a group, we need to update our registration to reflect the new transform
+	if (RegisteredLandscapeGroup != nullptr)
+	{
+		RegisteredLandscapeGroup->OnTransformUpdated(this);
+	}
+}
+
 bool ULandscapeComponent::IsPrecomputedLightingValid() const
 {
 	return GetMeshMapBuildData() != NULL;
@@ -2086,7 +2083,20 @@ void ULandscapeComponent::BeginDestroy()
 
 FPrimitiveSceneProxy* ULandscapeComponent::CreateSceneProxy()
 {
-	return new FLandscapeComponentSceneProxy(this);
+	FPrimitiveSceneProxy* LocalSceneProxy = nullptr;
+
+	ILandscapeModule& LandscapeModule = FModuleManager::GetModuleChecked<ILandscapeModule>("Landscape");
+	const UE::Landscape::FCreateLandscapeComponentSceneProxyDelegate& CreateProxyDelegate = LandscapeModule.GetCreateLandscapeComponentSceneProxyDelegate();
+	if (CreateProxyDelegate.IsBound())
+	{
+		LocalSceneProxy = CreateProxyDelegate.Execute(this);
+	}
+	
+	if (LocalSceneProxy == nullptr)
+	{
+		LocalSceneProxy = new FLandscapeComponentSceneProxy(this);
+	}
+	return LocalSceneProxy;
 }
 
 bool ULandscapeComponent::IsShown(const FEngineShowFlags& ShowFlags) const
@@ -2551,42 +2561,6 @@ const FLandscapeLayerComponentData* ULandscapeComponent::GetEditingLayer() const
 	return nullptr;
 }
 
-void ULandscapeComponent::CopyFinalLayerIntoEditingLayer(FLandscapeEditDataInterface& DataInterface, TSet<UTexture2D*>& ProcessedHeightmaps)
-{
-	Modify();
-	GetLandscapeProxy()->Modify();
-
-	// Heightmap	
-	UTexture2D* EditingTexture = GetHeightmap(true);
-	if (!ProcessedHeightmaps.Contains(EditingTexture))
-	{
-		DataInterface.CopyTextureFromHeightmap(EditingTexture, this, 0);
-		ProcessedHeightmaps.Add(EditingTexture);
-	}
-
-	// Weightmap
-	const TArray<FWeightmapLayerAllocationInfo>& FinalWeightmapLayerAllocations = GetWeightmapLayerAllocations();
-	TArray<FWeightmapLayerAllocationInfo>& EditingLayerWeightmapLayerAllocations = GetWeightmapLayerAllocations(GetEditingLayerGUID());
-
-	// Add missing Alloc Infos
-	for (const FWeightmapLayerAllocationInfo& FinalAllocInfo : FinalWeightmapLayerAllocations)
-	{
-		int32 Index = EditingLayerWeightmapLayerAllocations.IndexOfByPredicate([&FinalAllocInfo](const FWeightmapLayerAllocationInfo& EditingAllocInfo) { return EditingAllocInfo.LayerInfo == FinalAllocInfo.LayerInfo; });
-		if (Index == INDEX_NONE)
-		{
-			new (EditingLayerWeightmapLayerAllocations) FWeightmapLayerAllocationInfo(FinalAllocInfo.LayerInfo);
-		}
-	}
-
-	ReallocateWeightmaps(&DataInterface, GetEditingLayerGUID(), /*bInSaveToTransactionBuffer = */true, /*bool bInForceReallocate = */false, /*InTargetProxy = */nullptr, /*InRestrictSharingToComponents = */nullptr);
-
-	const TArray<TObjectPtr<UTexture2D>>& EditingWeightmapTextures = GetWeightmapTextures(true);
-	for (const FWeightmapLayerAllocationInfo& AllocInfo : EditingLayerWeightmapLayerAllocations)
-	{
-		DataInterface.CopyTextureFromWeightmap(EditingWeightmapTextures[AllocInfo.WeightmapTextureIndex], AllocInfo.WeightmapTextureChannel, this, AllocInfo.LayerInfo, 0);
-	}
-}
-
 FGuid ULandscapeComponent::GetEditingLayerGUID() const
 {
 	ALandscape* Landscape = GetLandscapeActor();
@@ -2608,6 +2582,185 @@ FLandscapeLayerComponentData* ULandscapeComponent::GetLayerData(const FGuid& InL
 	return LayersData.Find(InLayerGuid);
 }
 
+void ULandscapeComponent::CopyComponentDataToEditLayer(const FGuid& InSourceEditLayerGuid, const FGuid& InDestEditLayerGuid, bool bInUseObsoleteLayerData, TSet<UTexture2D*>& OutProcessedHeightmaps, TSet<UTexture2D*>& OutProcessedWeightmaps)
+{
+	const ALandscapeProxy* LandscapeProxy = GetLandscapeProxy();
+	FLandscapeLayerComponentData* DestLayerComponentData = GetLayerData(InDestEditLayerGuid);
+
+	if (!InDestEditLayerGuid.IsValid() || DestLayerComponentData == nullptr || !DestLayerComponentData->IsInitialized() || !LandscapeProxy)
+	{
+		UE_LOG(LogLandscape, Error, TEXT("CopyDataToEditLayer: Failed to copy data to component: %s. Destination edit layer is invalid or Proxy is not yet registered with ALandscape"), *GetName());
+		return;
+	}
+
+	// Determine the source data: uses the given edit layer data when valid, or the final merged data
+	const FLandscapeLayerComponentData* DataToCopy = nullptr;
+	FLandscapeLayerComponentData CurrentFinalLayerData;
+
+	if (InSourceEditLayerGuid.IsValid())
+	{
+		DataToCopy = bInUseObsoleteLayerData ? GetObsoleteEditLayerData(InSourceEditLayerGuid) : GetLayerData(InSourceEditLayerGuid);
+	}
+	else
+	{
+		CurrentFinalLayerData.HeightmapData.Texture = GetHeightmap();
+		CurrentFinalLayerData.WeightmapData.LayerAllocations = GetWeightmapLayerAllocations();
+		CurrentFinalLayerData.WeightmapData.Textures = GetWeightmapTextures();
+		CurrentFinalLayerData.WeightmapData.TextureUsages = GetWeightmapTexturesUsage();
+
+		DataToCopy = bInUseObsoleteLayerData ? GetObsoleteEditLayerData(FGuid()) : &CurrentFinalLayerData;
+	}
+
+	if (DataToCopy == nullptr || !DataToCopy->IsInitialized())
+	{
+		UE_LOG(LogLandscape, Error, TEXT("CopyDataToEditLayer: Failed to copy data to destination layer for %s : Component: %s. Source layer GUID is invalid or data is not initialized properly"),
+			*LandscapeProxy->GetName(), *GetName());
+		return;
+	}
+
+	Modify();
+
+	// Heightmap: 
+	UTexture2D* SourceHeightmap = DataToCopy->HeightmapData.Texture;
+	if (!OutProcessedHeightmaps.Contains(SourceHeightmap))
+	{
+		OutProcessedHeightmaps.Add(SourceHeightmap);
+
+		UTexture* DestinationHeightmap = DestLayerComponentData->HeightmapData.Texture;
+		check(DestinationHeightmap != nullptr);
+
+		// Only copy Mip0 as other mips will get regenerated
+		TArray64<uint8> ExistingMip0Data;
+		SourceHeightmap->Source.GetMipData(ExistingMip0Data, 0);
+
+		// Mark transactional for Undo operations 
+		DestinationHeightmap->SetFlags(RF_Transactional);
+
+		// Calling modify here makes sure that async texture compilation finishes so we can Lock the mip
+		DestinationHeightmap->Modify();
+		FColor* Mip0Data = (FColor*)DestinationHeightmap->Source.LockMip(0);
+		FMemory::Memcpy(Mip0Data, ExistingMip0Data.GetData(), ExistingMip0Data.Num());
+		DestinationHeightmap->Source.UnlockMip(0);
+
+		DestinationHeightmap->UpdateResource();
+		DestinationHeightmap->ClearFlags(RF_Transactional);
+	}
+
+	// Weightmaps:
+	const TArray<UTexture2D*>& SourceWeightmapTextures = DataToCopy->WeightmapData.Textures;
+	const TArray<FWeightmapLayerAllocationInfo>& SourceLayerAllocations = DataToCopy->WeightmapData.LayerAllocations;
+
+	DestLayerComponentData->WeightmapData.Textures.Empty(SourceWeightmapTextures.Num());
+	DestLayerComponentData->WeightmapData.LayerAllocations.Empty(SourceLayerAllocations.Num());
+	DestLayerComponentData->WeightmapData.TextureUsages.Empty();
+
+	DestLayerComponentData->WeightmapData.Textures.AddDefaulted(SourceWeightmapTextures.Num());
+
+	for (int32 TextureIndex = 0; TextureIndex < SourceWeightmapTextures.Num(); ++TextureIndex)
+	{
+		UTexture2D* ComponentWeightmap = SourceWeightmapTextures[TextureIndex];
+		if (OutProcessedWeightmaps.Contains(ComponentWeightmap))
+		{
+			DestLayerComponentData->WeightmapData.Textures[TextureIndex] = ComponentWeightmap;
+		}
+		else
+		{
+			// No need for mip chain on edit layers : 
+			check(LandscapeProxy);
+			UTexture2D* DestLayerWeightmapTexture = LandscapeProxy->CreateLandscapeTexture(ComponentWeightmap->Source.GetSizeX(), ComponentWeightmap->Source.GetSizeY(), TEXTUREGROUP_Terrain_Weightmap,
+				ComponentWeightmap->Source.GetFormat(), /*OptionalOverrideOuter = */ nullptr, /*bCompress = */false, /*bMipChain = */false);
+
+			// Only copy Mip0 as other mips will get regenerated
+			TArray64<uint8> ExistingMip0Data;
+			ComponentWeightmap->Source.GetMipData(ExistingMip0Data, 0);
+
+			// Mark transactional for Undo operations
+			DestLayerWeightmapTexture->SetFlags(RF_Transactional);
+
+			// Calling modify here makes sure that async texture compilation finishes so we can Lock the mip
+			DestLayerWeightmapTexture->Modify();
+			FColor* Mip0Data = (FColor*)DestLayerWeightmapTexture->Source.LockMip(0);
+			FMemory::Memcpy(Mip0Data, ExistingMip0Data.GetData(), ExistingMip0Data.Num());
+			DestLayerWeightmapTexture->Source.UnlockMip(0);
+
+			DestLayerComponentData->WeightmapData.Textures[TextureIndex] = DestLayerWeightmapTexture;
+
+			// Copy weightmap layer allocations 
+			for (const FWeightmapLayerAllocationInfo& Allocation : SourceLayerAllocations)
+			{
+				if (Allocation.WeightmapTextureIndex == TextureIndex)
+				{
+					DestLayerComponentData->WeightmapData.LayerAllocations.Add(Allocation);
+				}
+			}
+
+			DestLayerWeightmapTexture->UpdateResource();
+			DestLayerWeightmapTexture->ClearFlags(RF_Transactional);
+
+			OutProcessedWeightmaps.Add(DestLayerWeightmapTexture);
+		}
+	}
+
+	// Recalculate weightmap usage based on Textures/Allocations instead of relying on copies from source data
+	InitializeLayersWeightmapUsage(InDestEditLayerGuid);
+}
+
+const TMap<FGuid, FLandscapeLayerComponentData>& ULandscapeComponent::GetObsoleteEditLayersData() const
+{
+	return ObsoleteEditLayerData;
+}
+
+const FLandscapeLayerComponentData* ULandscapeComponent::GetObsoleteEditLayerData(const FGuid& InLayerGuid) const
+{
+	return ObsoleteEditLayerData.Find(InLayerGuid);
+}
+
+void ULandscapeComponent::RemoveObsoleteEditLayerData(const FGuid& InLayerGuid)
+{
+	Modify();
+	ObsoleteEditLayerData.Remove(InLayerGuid);
+}
+
+void ULandscapeComponent::InitializeObsoleteEditLayerData(const TSet<FGuid>& InParentEditLayerGuids)
+{
+	// Data should only be set during first registration
+	check(!GetLandscapeProxy() || GetLandscapeProxy()->RegistrationCount == 0);
+
+	// Move all obsolete layer data from the active layers data to transient storage
+	ForEachLayer([&InParentEditLayerGuids, this](const FGuid& LayerGuid, FLandscapeLayerComponentData& LayerData)
+	{
+		if (LayerGuid.IsValid() && !InParentEditLayerGuids.Contains(LayerGuid))
+		{
+			ObsoleteEditLayerData.Add(LayerGuid, *GetLayerData(LayerGuid));
+		}
+	});
+
+	if (!ObsoleteEditLayerData.IsEmpty())
+	{
+		Modify();
+
+		// Obsolete data has been added to transient storage
+		// Remove layer data from active layers list so it is not included in merge
+		for (TPair<FGuid, FLandscapeLayerComponentData>& ObsoleteLayer : ObsoleteEditLayerData)
+		{
+			RemoveLayerData(ObsoleteLayer.Key);
+		}
+
+		// Create duplicate textures of the final data mapped to FGuid()
+		FLandscapeLayerComponentData CurrentFinalLayerData;
+		CurrentFinalLayerData.HeightmapData.Texture = HeightmapTexture;
+		CurrentFinalLayerData.WeightmapData.LayerAllocations = WeightmapLayerAllocations;
+		CurrentFinalLayerData.WeightmapData.Textures = WeightmapTextures;
+		CurrentFinalLayerData.WeightmapData.TextureUsages = WeightmapTexturesUsage;
+
+		FLandscapeLayerComponentData FinalLayerDataCopy("Obsolete Final Data OnLoad");
+		UE::Landscape::Private::CreateLandscapeComponentLayerDataDuplicate(CurrentFinalLayerData, FinalLayerDataCopy);
+		ObsoleteEditLayerData.Add(FGuid(), FinalLayerDataCopy);
+
+		GetLandscapeActor()->RequestLayersContentUpdateForceAll();
+	}
+}
+
 void ULandscapeComponent::ForEachLayer(TFunctionRef<void(const FGuid&, struct FLandscapeLayerComponentData&)> Fn)
 {
 	for (auto& Pair : LayersData)
@@ -2623,6 +2776,11 @@ void ULandscapeComponent::AddLayerData(const FGuid& InLayerGuid, const FLandscap
 	Data = InData;
 }
 
+// TODO [jonathan.bard] : When removing texture sharing, this can be simplified : 
+//  - InComponentsUsingHeightmap is only ever used in 1 case : ALandscapeProxy::InitializeLayerWithEmptyContent. This is the only place where texture sharing should actually occur. 
+//   In all other places, we pass a single component to this array : the component itself
+//  - InOutCreatedHeightmapTextures isn't being used anywhere and can be removed safely as well
+//  - We should also assert or early-out in the cases where !LandscapeEditLayer->NeedsPersistentTextures() : in this case, we don't need any texture at all for this component on this edit layer
 void ULandscapeComponent::AddDefaultLayerData(const FGuid& InLayerGuid, const TArray<ULandscapeComponent*>& InComponentsUsingHeightmap, TMap<UTexture2D*, UTexture2D*>& InOutCreatedHeightmapTextures)
 {
 	Modify();
@@ -2931,6 +3089,15 @@ void ALandscapeProxy::PostRegisterAllComponents()
 	if ((LandscapeInfo != nullptr) && !IsPendingKillPending() && LandscapeGuid.IsValid())
 	{
 		LandscapeInfo->FixupProxiesTransform();
+
+		if (LandscapeInfo->IsLandscapeEditableWorld())
+		{
+			// Register to data change events on the layer info object so that we can update the landscape and react to changes : 
+			Algo::ForEach(GetValidTargetLayerObjects(), [this](ULandscapeLayerInfoObject* InLayerInfoObject)
+				{
+					InLayerInfoObject->OnLayerInfoChanged().AddUObject(this, &ALandscapeProxy::OnLayerInfoObjectDataChanged);
+				});
+		}
 	}
 #endif // WITH_EDITOR
 }
@@ -2946,6 +3113,16 @@ void ALandscapeProxy::UnregisterAllComponents(const bool bForReregister)
 		ULandscapeInfo* LandscapeInfo = GetLandscapeInfo();
 		if (LandscapeInfo)
 		{
+#if WITH_EDITOR
+			if (LandscapeInfo->IsLandscapeEditableWorld())
+			{
+				// Unregister from data change events on the layer info objects
+				Algo::ForEach(GetValidTargetLayerObjects(), [this](ULandscapeLayerInfoObject* InLayerInfoObject)
+					{
+						InLayerInfoObject->OnLayerInfoChanged().RemoveAll(this);
+					});
+			}
+#endif // WITH_EDITOR
 			LandscapeInfo->UnregisterActor(this);
 		}
 
@@ -3074,22 +3251,28 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		}
 	}
 
-	// In case we're a landscape with edit layers but we actually lack a layer (e.g. it was removed by the test above, because its edit layer class is unknown), let's create one all the same 
-	//  because we're always supposed to have at least 1 : 
-	if (CanHaveLayersContent())
+	bool bIsEditLayerLandscape = true;
+
+	// Non-edit layer landscapes are marked for auto-conversion in ALandscapeProxy::PostLoad. Run validations on serialized edit layer landscapes only
+	if (GetLinkerCustomVersion(FFortniteMainBranchObjectVersion::GUID) < FFortniteMainBranchObjectVersion::MigrateLandscapeNonEditLayerToEditLayer)
+	{
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+		bIsEditLayerLandscape = bCanHaveLayersContent_DEPRECATED;
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	}
+
+	// In case we're a landscape with edit layers but we actually lack a layer (e.g. it was removed by the test above, because its edit layer class is unknown),
+	// Create a default layer because we're always supposed to have at least 1, then copy over relevant data if needed :
+	if (bIsEditLayerLandscape)
 	{
 		if (LandscapeEditLayers.IsEmpty())
 		{
 			// Create a default layer
 			CreateDefaultLayer();
-			ensure(!LandscapeEditLayers.IsEmpty());
 		}
 
-		// Ensure a valid edit layer is selected post load
-		if (!LandscapeEditLayers.IsValidIndex(SelectedEditLayerIndex))
-		{
-			SetSelectedEditLayerIndex(0);
-		}
+		ensure(!LandscapeEditLayers.IsEmpty());
+		ensure(SelectedEditLayerIndex == 0);
 	}
 #endif // WITH_EDITOR
 
@@ -3138,6 +3321,8 @@ public:
 
 	static void ModifyCompilationEnvironment(const FGlobalShaderPermutationParameters& InParameters, FShaderCompilerEnvironment& OutEnvironment)
 	{
+		UE::Landscape::ModifyShaderCompilerEnvironmentForDebug(OutEnvironment);
+
 		OutEnvironment.SetDefine(TEXT("MERGE_TEXTURE"), 1);
 	}
 
@@ -3203,6 +3388,8 @@ public:
 
 	static void ModifyCompilationEnvironment(const FGlobalShaderPermutationParameters& InParameters, FShaderCompilerEnvironment& OutEnvironment)
 	{
+		UE::Landscape::ModifyShaderCompilerEnvironmentForDebug(OutEnvironment);
+
 		OutEnvironment.SetDefine(TEXT("RESAMPLE_MERGED_TEXTURE"), 1);
 	}
 
@@ -3248,6 +3435,8 @@ public:
 
 	static void ModifyCompilationEnvironment(const FGlobalShaderPermutationParameters& InParameters, FShaderCompilerEnvironment& OutEnvironment)
 	{
+		UE::Landscape::ModifyShaderCompilerEnvironmentForDebug(OutEnvironment);
+
 		OutEnvironment.SetDefine(TEXT("PACK_RGBA_CHANNELS"), 1);
 	}
 
@@ -3272,6 +3461,23 @@ IMPLEMENT_GLOBAL_SHADER(FLandscapePackRGBAChannelsPS, "/Engine/Private/Landscape
 // Render-thread version of the data / functions we need for the local merge of edit layers : 
 namespace UE::Landscape::Private::RenderMergedTexture_RenderThread
 {
+	// Describes a texture and an associated subregion (for heightmap texture sharing), and, optionally, a single channel (for weightmap texture sharing) :
+	struct FTexture2DResourceSubregion
+	{
+		FTexture2DResourceSubregion() = default;
+
+		FTexture2DResourceSubregion(FTexture2DResource* InTexture, const FIntRect& InSubregion, int32 InChannelIndex = INDEX_NONE)
+			: Texture(InTexture)
+			, Subregion(InSubregion)
+			, ChannelIndex(InChannelIndex)
+		{
+		}
+
+		FTexture2DResource* Texture = nullptr;
+		FIntRect Subregion;
+		int32 ChannelIndex = INDEX_NONE;
+	};
+
 	struct FRenderInfo
 	{
 		// Transform to go from the output render area space ((0,0) in the lower left corner, (1,1) in the upper-right) to the temporary render target space
@@ -3617,7 +3823,7 @@ bool ALandscape::RenderMergedTextureInternal(const FTransform& InRenderAreaWorld
 
 				// Effective area of the texture affecting this component (because of texture sharing) :
 				FIntRect SourceTextureSubregion(SourceTextureOffset, SourceTextureOffset + ComponentSize);
-				MergeTextureRenderInfo.ComponentTexturesToRender.Add(ComponentKey, FTexture2DResourceSubregion(SourceTextureResource->GetTexture2DResource(), SourceTextureSubregion, SourceTextureChannel));
+				MergeTextureRenderInfo.ComponentTexturesToRender.Add(ComponentKey, RenderMergedTexture_RenderThread::FTexture2DResourceSubregion(SourceTextureResource->GetTexture2DResource(), SourceTextureSubregion, SourceTextureChannel));
 
 				// Since this component will be rendered in the render target, we can now expand the render target's bounds :
 				RenderTargetComponentIndicesBoundingRect.Union(FIntRect(ComponentKey, ComponentKey + FIntPoint(1)));
@@ -3845,6 +4051,19 @@ void ALandscapeProxy::BeginCacheForCookedPlatformData(const ITargetPlatform* Tar
 	InstallOrUpdateTextureUserDatas(TargetPlatform);
 	Super::BeginCacheForCookedPlatformData(TargetPlatform);
 }
+
+void ALandscapeProxy::OnCookEvent(UE::Cook::ECookEvent CookEvent, UE::Cook::FCookEventContext& CookContext)
+{
+	using namespace UE::Cook;
+	Super::OnCookEvent(CookEvent, CookContext);
+
+	if (CookEvent == ECookEvent::PlatformCookDependencies && CookContext.IsCooking())
+	{
+		CookContext.AddLoadBuildDependency(FCookDependency::ConsoleVariable(FStringView(CVarLandscapeHeightmapCompressionModeName), CookContext.GetTargetPlatform(), /*bFallbackToNonPlatform*/true));
+		CookContext.AddLoadBuildDependency(FCookDependency::ConsoleVariable(FStringView(CVarLandscapeHeightmapCompressionMipThresholdName), CookContext.GetTargetPlatform(), /*bFallbackToNonPlatform*/true));
+	}
+}
+
 #endif
 
 
@@ -3885,7 +4104,7 @@ void ALandscapeProxy::PreSave(FObjectPreSaveContext ObjectSaveContext)
 	}
 
 	// Update nanite (and block to wait for it).  Don't update nanite on auto-save, since its so slow.
-	if ((ObjectSaveContext.GetSaveFlags() & SAVE_FromAutosave) == 0)
+	if (!ObjectSaveContext.IsFromAutoSave())
 	{
 		if (ULandscapeInfo* LandscapeInfo = GetLandscapeInfo())
 		{
@@ -3920,9 +4139,16 @@ void ALandscapeProxy::PreSave(FObjectPreSaveContext ObjectSaveContext)
 			{
 				LandscapeComponent->PhysicalMaterialTask.Flush();
 			}
-			check(LandscapeComponent->PhysicalMaterialTask.IsComplete());
-			// IsInProgress tests the render thread status.  Now finish the last steps on the game thread.
-			LandscapeComponent->UpdatePhysicalMaterialTasks();
+
+			if (LandscapeComponent->PhysicalMaterialTask.IsComplete())
+			{
+				// IsInProgress tests the render thread status.  Now finish the last steps on the game thread.
+				LandscapeComponent->UpdatePhysicalMaterialTasks();
+			}
+			else
+			{
+				UE_LOG(LogLandscape, Error, TEXT("Landscape physical material failed to complete before saving. That could be due to the landscape material failing to compile on this component (%s)"), *LandscapeComponent->GetFullName());
+			}
 		}
 
 		// Ensure the component's cached bounds are correct
@@ -4027,18 +4253,10 @@ void ALandscapeProxy::AddReferencedObjects(UObject* InThis, FReferenceCollector&
 
 FName FLandscapeInfoLayerSettings::GetLayerName() const
 {
-	checkSlow(LayerInfoObj == nullptr || LayerInfoObj->LayerName == LayerName);
+	checkSlow(LayerInfoObj == nullptr || LayerInfoObj->GetLayerName() == LayerName);
 
 	return LayerName;
 }
-
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-FLandscapeEditorLayerSettings& FLandscapeInfoLayerSettings::GetEditorSettings() const
-{
-	static FLandscapeEditorLayerSettings DeprecatedSettings;
-	return DeprecatedSettings;
-}
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 const FLandscapeTargetLayerSettings& FLandscapeInfoLayerSettings::GetTargetLayerSettings() const
 {
@@ -4046,12 +4264,6 @@ const FLandscapeTargetLayerSettings& FLandscapeInfoLayerSettings::GetTargetLayer
 
 	ULandscapeInfo* LandscapeInfo = Owner->GetLandscapeInfo();
 	return LandscapeInfo->GetTargetLayerSettings(LayerInfoObj);
-}
-
-FLandscapeTargetLayerSettings& ULandscapeInfo::GetLayerEditorSettings(ULandscapeLayerInfoObject* LayerInfo) const
-{
-	static FLandscapeTargetLayerSettings DeprecatedSettings;
-	return DeprecatedSettings;
 }
 
 const FLandscapeTargetLayerSettings& ULandscapeInfo::GetTargetLayerSettings(ULandscapeLayerInfoObject* LayerInfo) const
@@ -4064,7 +4276,7 @@ const FLandscapeTargetLayerSettings& ULandscapeInfo::GetTargetLayerSettings(ULan
 	}
 	else
 	{
-		return Proxy->AddTargetLayer(LayerInfo->LayerName, FLandscapeTargetLayerSettings(LayerInfo));
+		return Proxy->AddTargetLayer(LayerInfo->GetLayerName(), FLandscapeTargetLayerSettings(LayerInfo));
 	}
 }
 
@@ -4072,13 +4284,13 @@ void ULandscapeInfo::CreateTargetLayerSettingsFor(ULandscapeLayerInfoObject* Lay
 {
 	ForEachLandscapeProxy([LayerInfo](ALandscapeProxy* Proxy)
 	{
-		if (Proxy->HasTargetLayer(LayerInfo->LayerName))
+		if (Proxy->HasTargetLayer(LayerInfo->GetLayerName()))
 		{
-			Proxy->UpdateTargetLayer(LayerInfo->LayerName, FLandscapeTargetLayerSettings(LayerInfo));
+			Proxy->UpdateTargetLayer(LayerInfo->GetLayerName(), FLandscapeTargetLayerSettings(LayerInfo));
 		}
 		else
 		{
-			Proxy->AddTargetLayer(LayerInfo->LayerName, FLandscapeTargetLayerSettings(LayerInfo));
+			Proxy->AddTargetLayer(LayerInfo->GetLayerName(), FLandscapeTargetLayerSettings(LayerInfo));
 		}
 
 		return true;
@@ -4090,7 +4302,7 @@ ULandscapeLayerInfoObject* ULandscapeInfo::GetLayerInfoByName(FName LayerName, A
 	ULandscapeLayerInfoObject* LayerInfo = nullptr;
 	for (int32 j = 0; j < Layers.Num(); j++)
 	{
-		if (Layers[j].LayerInfoObj && Layers[j].LayerInfoObj->LayerName == LayerName
+		if (Layers[j].LayerInfoObj && Layers[j].LayerInfoObj->GetLayerName() == LayerName
 			&& (Owner == nullptr || Layers[j].Owner == Owner))
 		{
 			LayerInfo = Layers[j].LayerInfoObj;
@@ -4191,7 +4403,7 @@ bool ULandscapeInfo::UpdateLayerInfoMapInternal(ALandscapeProxy* Proxy)
 	// Add Visibility Layer info if not initialized
 	if (ALandscapeProxy::VisibilityLayer != nullptr)
 	{
-		int32 LayerInfoIndex = GetLayerInfoIndex(ALandscapeProxy::VisibilityLayer->LayerName);
+		int32 LayerInfoIndex = GetLayerInfoIndex(ALandscapeProxy::VisibilityLayer->GetLayerName());
 
 		if ((LayerInfoIndex != INDEX_NONE) && (Layers[LayerInfoIndex].LayerInfoObj == nullptr))
 		{
@@ -4209,7 +4421,7 @@ bool ULandscapeInfo::UpdateLayerInfoMap(ALandscapeProxy* Proxy /*= nullptr*/, bo
 	if (GIsEditor)
 	{
 		ALandscape* Landscape = LandscapeActor.Get();
-		if (Landscape && Landscape->HasLayersContent())
+		if (Landscape && !Landscape->IsTemplate())
 		{
 			Landscape->RequestLayersInitialization(/*bInRequestContentUpdate*/false, /*bInForceLayerResourceReset*/false);
 		}
@@ -4299,18 +4511,9 @@ void ALandscapeProxy::PostLoad()
 		}
 	}
 
-	// Fix up bHasLayersContent if needed : there was a point where there was a missing call (when adding new components) that was leading to  it not being 
-	//  properly updated even though there was some layer content. We need to fix it now, so that we don't attempt to migrate data from non-edit layers to 
-	//  edit layers later on, since that would stomp the edit layer data : 
-	if (!bHasLayersContent && !LandscapeComponents.IsEmpty() && (LandscapeComponents[0] != nullptr) && LandscapeComponents[0]->HasLayersData())
-	{
-		bHasLayersContent = true;
-	}
+	// Store edit layer state before fixup edit layer data is run. If edit layers do not exist, proxy is a legacy non-edit layer landscape
+	bHasEditLayersOnLoad = !LandscapeComponents.IsEmpty() && (LandscapeComponents[0] != nullptr) && LandscapeComponents[0]->HasLayersData();
 #endif // WITH_EDITOR
-
-	// save the load time state of layers content before doing anything else (specifically FixupSharedData can stomp it)
-	check(!HadLayersContentAtPostLoadTime.IsSet());
-	HadLayersContentAtPostLoadTime = bHasLayersContent;
 
 	Super::PostLoad();
 
@@ -4396,7 +4599,7 @@ PRAGMA_DISABLE_DEPRECATION_WARNINGS
 		{
 			if (EditorLayerSetting.LayerInfoObj != nullptr)
 			{
-				TargetLayersForFixup.Add(EditorLayerSetting.LayerInfoObj->LayerName, EditorLayerSetting.LayerInfoObj);
+				TargetLayersForFixup.Add(EditorLayerSetting.LayerInfoObj->GetLayerName(), EditorLayerSetting.LayerInfoObj);
 			}
 		}
 		EditorLayerSettings_DEPRECATED.Reset();
@@ -4604,15 +4807,12 @@ PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	}
 PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
-	// Fix for nanite components that have lost their link to their source landscape components
-	for (int32 i = 0; i < NaniteComponents.Num(); ++i)
+	if (GIsEditor)
 	{
-		if (NaniteComponents[i] && NaniteComponents[i]->GetSourceLandscapeComponents().Num() == 0)
-		{
-			NaniteComponents[i]->SetSourceLandscapeComponents(GatherSourceComponentsForNaniteComponent(i));
-		}
+		// Fix for empty nanite components that have lost their link to their source landscape components
+		SetSourceComponentsForNaniteComponents(/*bSetEmptyComponentsOnly=*/ true);
 	}
-
+	
 	// Handle Nanite representation invalidation on load: 
 	if (!HasAnyFlags(RF_ClassDefaultObject) && !FPlatformProperties::RequiresCookedData())
 	{
@@ -4646,12 +4846,44 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 #endif // WITH_EDITOR
 }
 
+// Deprecated
 FIntPoint ALandscapeProxy::GetSectionBaseOffset() const
 {
-	return LandscapeSectionOffset;
+	return SectionBase;
+}
+
+FIntPoint ALandscapeProxy::GetSectionBase() const
+{
+	return SectionBase;
 }
 
 #if WITH_EDITOR
+void ALandscapeProxy::SetSectionBase(FIntPoint InSectionBase)
+{
+	FIntPoint Difference = InSectionBase - SectionBase;
+	SectionBase = InSectionBase;
+
+	RecreateComponentsRenderState([Difference](ULandscapeComponent* Comp)
+		{
+			FIntPoint AbsoluteSectionBase = Comp->GetSectionBase() + Difference;
+			Comp->SetSectionBase(AbsoluteSectionBase);
+		});
+
+	for (int32 CompIdx = 0; CompIdx < CollisionComponents.Num(); CompIdx++)
+	{
+		ULandscapeHeightfieldCollisionComponent* Comp = CollisionComponents[CompIdx];
+		if (Comp)
+		{
+			FIntPoint AbsoluteSectionBase = Comp->GetSectionBase() + Difference;
+			Comp->SetSectionBase(AbsoluteSectionBase);
+		}
+	}
+
+	// LandscapeInfo sorts on section base
+	ULandscapeInfo* LandscapeInfo = GetLandscapeInfo();
+	check(LandscapeInfo);
+	LandscapeInfo->SortStreamingProxies();
+}
 
 void ALandscapeProxy::Destroyed()
 {
@@ -5048,12 +5280,81 @@ void ALandscapeProxy::UpgradeSharedProperties(ALandscape* InParentLandscape)
 	}
 }
 
+void ALandscapeProxy::DisplayObsoleteEditLayerMapCheck(ALandscape* InParentLandscape)
+{
+	ULandscapeInfo* LandscapeInfo = GetLandscapeInfo();
+	ULandscapeSubsystem* LandscapeSubsystem = GetWorld() ? GetWorld()->GetSubsystem<ULandscapeSubsystem>() : nullptr;
+	checkf(LandscapeInfo != nullptr && LandscapeSubsystem != nullptr, TEXT("DisplayObsoleteEditLayerMapCheck can only be called after the proxies are registered to ULandscapeInfo"));
+
+	TMap<FGuid, FName> ObsoleteEditLayers = GetObsoleteEditLayersInComponents();
+
+	if (!ObsoleteEditLayers.IsEmpty())
+	{
+		TWeakObjectPtr<ALandscapeProxy> LandscapeProxy = this;
+		TWeakObjectPtr<ALandscape> ParentLandscape = InParentLandscape;
+
+		auto CanUpdateObsoleteLayersLamda = [LandscapeProxy]()
+		{
+			if (LandscapeProxy.IsValid() && !LandscapeProxy->GetObsoleteEditLayersInComponents().IsEmpty())
+			{
+				ULandscapeInfo* LandscapeInfo = LandscapeProxy->GetLandscapeInfo();
+				return LandscapeInfo && LandscapeInfo->IsLandscapeEditableWorld();
+			}
+
+			return false;
+		};
+
+		// TODO [jared.ritchie] in the future we can show an entry for each obsolete edit layer (instead of only allowing copy of final data) 
+		// TODO [jared.ritchie] in the future, add options for Copy to Layer X (instead of default layer only)
+		FFormatNamedArguments Arguments;
+		Arguments.Add(TEXT("Proxy"), FText::FromString(LandscapeProxy->GetActorNameOrLabel()));
+		Arguments.Add(TEXT("Landscape"), FText::FromString(ParentLandscape->GetActorNameOrLabel()));
+		TSharedRef<FTokenizedMessage> Message = FMessageLog("MapCheck").Warning()
+			->AddToken(FUObjectToken::Create(LandscapeProxy.Get(), FText::FromString(LandscapeProxy->GetActorNameOrLabel())))
+			->AddToken(FTextToken::Create(LOCTEXT("MapCheck_Message_LandscapeProxy_CheckForObsoleteEditLayers", "has data on edit layers that do not exist on it's parent landscape actor. Saving will delete this data for good unless copied to a valid edit layer.")))
+			->AddToken(FActionToken::Create(LOCTEXT("MapCheck_CheckForObsoleteEditLayers_Copy_Default", "Copy Data to Default Edit Layer"), LOCTEXT("MapCheck_CheckForObsoleteEditLayers_Copy_Default_Desc", "Copy the final merged data from all obsolete layers to the default edit layer. Marks proxy dirty"),
+				FOnActionTokenExecuted::CreateLambda([LandscapeProxy, ParentLandscape]()
+				{
+					if (LandscapeProxy.IsValid() && ParentLandscape.IsValid())
+					{
+						FScopedTransaction Transaction(LOCTEXT("Landscape_CopyObsoleteLayerToDefault", "Copy Obsolete Edit Layer Data to Default Layer"));
+						// First Copy the final merged data from all obsolete layers to the default edit layer
+						ParentLandscape->CopyDataToEditLayer(LandscapeProxy.Get(), FGuid(), FGuid(), /*bInUseObsoleteLayerData =*/ true); 
+						LandscapeProxy->RemoveObsoleteEditLayers(/*bShowMapCheckWarning =*/ false);
+					}
+				}),
+				FCanExecuteActionToken::CreateLambda(CanUpdateObsoleteLayersLamda)))
+			->AddToken(FTextToken::Create(LOCTEXT("MapCheck_Message_LandscapeProxy_CheckForObsoleteEditLayers_Or", " or ")))
+			->AddToken(FActionToken::Create(LOCTEXT("MapCheck_CheckForObsoleteEditLayers_Delete", "Delete Obsolete Edit Layer Data"), LOCTEXT("MapCheck_CheckForObsoleteEditLayers_Delete_Desc", "Deletes all of this proxy's obsolete edit layer data for good. Marks proxy dirty"),
+				FOnActionTokenExecuted::CreateLambda([LandscapeProxy]()
+				{
+					if (LandscapeProxy.IsValid())
+					{
+						FScopedTransaction Transaction(LOCTEXT("Landscape_CopyObsoleteDeleteLayers", "Delete Obsolete Layer Data"));
+						LandscapeProxy->RemoveObsoleteEditLayers(/*bShowMapCheckWarning =*/ true);
+					}
+				}),
+				FCanExecuteActionToken::CreateLambda(CanUpdateObsoleteLayersLamda)));
+
+		Message->AddToken(FMapErrorToken::Create(FMapErrors::LandscapeComponentPostLoad_Warning));
+
+		// Show MapCheck window
+		FMessageLog("MapCheck").Open(EMessageSeverity::Warning);
+	}
+}
+
 void ALandscapeProxy::FixupSharedData(ALandscape* Landscape, const bool bMapCheck)
 {
 	if ((Landscape == nullptr) || (Landscape == this))
 	{
 		return;
 	}
+	
+	ULandscapeInfo* LandscapeInfo = GetLandscapeInfo();
+	checkf(LandscapeInfo != nullptr, TEXT("FixupSharedData can only be called after the proxies are registered to ULandscapeInfo"));
+
+	bool bUpdated = false;
+	TArray<FName> SynchronizedProperties;
 
 	const bool bUpgradeSharedPropertiesPerformedBefore = bUpgradeSharedPropertiesPerformed;
 	if (!bUpgradeSharedPropertiesPerformed && 
@@ -5065,59 +5366,35 @@ void ALandscapeProxy::FixupSharedData(ALandscape* Landscape, const bool bMapChec
 	}
 	else
 	{
-		ULandscapeInfo* LandscapeInfo = GetLandscapeInfo();
-		checkf(LandscapeInfo != nullptr, TEXT("FixupSharedData can only be called after the proxies are registered to ULandscapeInfo"));
+		SynchronizedProperties = SynchronizeSharedProperties(Landscape);
+		bUpdated |= !SynchronizedProperties.IsEmpty();
+	}
 
-		TArray<FName> SynchronizedProperties = SynchronizeSharedProperties(Landscape);
-		bool bUpdated = !SynchronizedProperties.IsEmpty();
+	for (const ULandscapeEditLayerBase* EditLayer : Landscape->GetEditLayersConst())
+	{
+		bUpdated |= AddLayer(EditLayer->GetGuid());
+	}
 
-		TSet<FGuid> LayerGuids;
-		Algo::Transform(Landscape->GetEditLayersConst(), LayerGuids, [](const ULandscapeEditLayerBase* EditLayer) { return EditLayer->GetGuid(); });
-		bUpdated |= RemoveObsoleteLayers(LayerGuids);
+	if (bUpdated)
+	{
+		// In cases where LandscapeInfo is not fully ready yet, we forward the provided ALandscape. If ALandscape is available in LandscapeInfo, we let the object function naturally.
+		const ALandscape* LandscapeActor = (LandscapeInfo->LandscapeActor == nullptr) ? Landscape : nullptr;
 
-		for (const ULandscapeEditLayerBase* EditLayer : Landscape->GetEditLayersConst())
+		// Force resave the proxy through the modified landscape system, so that the user can then use the Build > Save Modified Landscapes (or Build > Build Landscape) button and therefore manually trigger the re-save of all modified proxies. * /
+		bool bNeedsManualResave = LandscapeInfo->MarkObjectDirty(/*InObject = */this, /*bInForceResave = */true, LandscapeActor);
+
+		if (bMapCheck && bNeedsManualResave && !SynchronizedProperties.IsEmpty())
 		{
-			bUpdated |= AddLayer(EditLayer->GetGuid());
-		}
-
-		if (bUpdated)
-		{
-			// In cases where LandscapeInfo is not fully ready yet, we forward the provided ALandscape. If ALandscape is available in LandscapeInfo, we let the object function naturally.
-			const ALandscape* LandscapeActor = (LandscapeInfo->LandscapeActor == nullptr) ? Landscape : nullptr;
-
-			// Force resave the proxy through the modified landscape system, so that the user can then use the Build > Save Modified Landscapes (or Build > Build Landscape) button and therefore manually trigger the re-save of all modified proxies. * /
-			bool bNeedsManualResave = LandscapeInfo->MarkObjectDirty(/*InObject = */this, /*bInForceResave = */true, LandscapeActor);
-
-			if (bMapCheck && bNeedsManualResave && !SynchronizedProperties.IsEmpty())
-			{
-				UE::Landscape::Private::DisplaySynchronizedPropertiesMapcheckWarning(SynchronizedProperties, /*InSynchronizedProxy = */*this, *Landscape);
-			}
+			UE::Landscape::Private::DisplaySynchronizedPropertiesMapcheckWarning(SynchronizedProperties, /*InSynchronizedProxy = */*this, *Landscape);
 		}
 	}
 
 	OnLandscapeProxyFixupSharedDataDelegate.Broadcast(/*Proxy = */this, FOnLandscapeProxyFixupSharedDataParams { .Landscape = Landscape, .bUpgradeSharedPropertiesPerformed = bUpgradeSharedPropertiesPerformedBefore });
 }
 
+// Deprecated
 void ALandscapeProxy::SetAbsoluteSectionBase(FIntPoint InSectionBase)
 {
-	FIntPoint Difference = InSectionBase - LandscapeSectionOffset;
-	LandscapeSectionOffset = InSectionBase;
-
-	RecreateComponentsRenderState([Difference](ULandscapeComponent* Comp)
-	{
-		FIntPoint AbsoluteSectionBase = Comp->GetSectionBase() + Difference;
-		Comp->SetSectionBase(AbsoluteSectionBase);
-	});
-	
-	for (int32 CompIdx = 0; CompIdx < CollisionComponents.Num(); CompIdx++)
-	{
-		ULandscapeHeightfieldCollisionComponent* Comp = CollisionComponents[CompIdx];
-		if (Comp)
-		{
-			FIntPoint AbsoluteSectionBase = Comp->GetSectionBase() + Difference;
-			Comp->SetSectionBase(AbsoluteSectionBase);
-		}
-	}
 }
 
 void ALandscapeProxy::RecreateComponentsState()
@@ -5506,7 +5783,7 @@ ALandscapeProxy* ULandscapeInfo::GetLandscapeProxy() const
 	}
 
 	// any proxy in the world
-	for (TWeakObjectPtr<ALandscapeStreamingProxy> ProxyPtr : StreamingProxies)
+	for (TWeakObjectPtr<ALandscapeStreamingProxy> ProxyPtr : SortedStreamingProxies)
 	{
 		ALandscapeStreamingProxy* Proxy = ProxyPtr.Get();
 		USceneComponent* ProxyRootComponent = (Proxy != nullptr) ? Proxy->GetRootComponent() : nullptr;
@@ -5526,7 +5803,7 @@ void ULandscapeInfo::Reset()
 {
 	LandscapeActor.Reset();
 
-	StreamingProxies.Empty();
+	SortedStreamingProxies.Empty();
 	XYtoComponentMap.Empty();
 	XYtoAddCollisionMap.Empty();
 
@@ -5547,7 +5824,7 @@ void ULandscapeInfo::FixupProxiesTransform(bool bDirty)
 	}
 
 	// Make sure section offset of all proxies is multiple of ALandscapeProxy::ComponentSizeQuads
-	for (TWeakObjectPtr<ALandscapeStreamingProxy> ProxyPtr : StreamingProxies)
+	for (TWeakObjectPtr<ALandscapeStreamingProxy> ProxyPtr : SortedStreamingProxies)
 	{
 		ALandscapeProxy* Proxy = ProxyPtr.Get();
 		if (!Proxy)
@@ -5560,25 +5837,25 @@ void ULandscapeInfo::FixupProxiesTransform(bool bDirty)
 			Proxy->Modify();
 		}
 
-		FIntPoint LandscapeSectionOffset = Proxy->LandscapeSectionOffset - Landscape->LandscapeSectionOffset;
+		FIntPoint LandscapeSectionOffset = Proxy->GetSectionBase() - Landscape->GetSectionBase();
 		FIntPoint LandscapeSectionOffsetRem(
 			LandscapeSectionOffset.X % Proxy->ComponentSizeQuads,
 			LandscapeSectionOffset.Y % Proxy->ComponentSizeQuads);
 
 		if (LandscapeSectionOffsetRem.X != 0 || LandscapeSectionOffsetRem.Y != 0)
 		{
-			FIntPoint NewLandscapeSectionOffset = Proxy->LandscapeSectionOffset - LandscapeSectionOffsetRem;
+			FIntPoint NewLandscapeSectionOffset = Proxy->GetSectionBase() - LandscapeSectionOffsetRem;
 
 			UE_LOG(LogLandscape, Warning, TEXT("Landscape section base is not multiple of component size, attempted automated fix: '%s', %d,%d vs %d,%d."),
-				*Proxy->GetFullName(), Proxy->LandscapeSectionOffset.X, Proxy->LandscapeSectionOffset.Y, NewLandscapeSectionOffset.X, NewLandscapeSectionOffset.Y);
+				*Proxy->GetFullName(), Proxy->GetSectionBase().X, Proxy->GetSectionBase().Y, NewLandscapeSectionOffset.X, NewLandscapeSectionOffset.Y);
 
-			Proxy->SetAbsoluteSectionBase(NewLandscapeSectionOffset);
+			Proxy->SetSectionBase(NewLandscapeSectionOffset);
 		}
 	}
 
 	FTransform LandscapeTM = Landscape->LandscapeActorToWorld();
 	// Update transformations of all linked landscape proxies
-	for (TWeakObjectPtr<ALandscapeStreamingProxy> ProxyPtr : StreamingProxies)
+	for (TWeakObjectPtr<ALandscapeStreamingProxy> ProxyPtr : SortedStreamingProxies)
 	{
 		ALandscapeProxy* Proxy = ProxyPtr.Get();
 		if (!Proxy)
@@ -5586,7 +5863,7 @@ void ULandscapeInfo::FixupProxiesTransform(bool bDirty)
 			continue;
 		}
 
-		FTransform ProxyRelativeTM(FVector(Proxy->LandscapeSectionOffset));
+		FTransform ProxyRelativeTM(FVector(Proxy->GetSectionBase()));
 		FTransform ProxyTransform = ProxyRelativeTM * LandscapeTM;
 
 		if (!Proxy->GetTransform().Equals(ProxyTransform))
@@ -5687,7 +5964,7 @@ ULandscapeInfo* ULandscapeInfo::Find(UWorld* InWorld, const FGuid& LandscapeGuid
 	ULandscapeInfo* LandscapeInfo = nullptr;
 	if (InWorld != nullptr && LandscapeGuid.IsValid())
 	{
-		auto& LandscapeInfoMap = ULandscapeInfoMap::GetLandscapeInfoMap(InWorld);
+		ULandscapeInfoMap& LandscapeInfoMap = ULandscapeInfoMap::GetLandscapeInfoMap(InWorld);
 		LandscapeInfo = LandscapeInfoMap.Map.FindRef(LandscapeGuid);
 	}
 	return LandscapeInfo;
@@ -5700,7 +5977,7 @@ ULandscapeInfo* ULandscapeInfo::FindOrCreate(UWorld* InWorld, const FGuid& Lands
 	check(LandscapeGuid.IsValid());
 	check(InWorld);
 
-	auto& LandscapeInfoMap = ULandscapeInfoMap::GetLandscapeInfoMap(InWorld);
+	ULandscapeInfoMap& LandscapeInfoMap = ULandscapeInfoMap::GetLandscapeInfoMap(InWorld);
 	LandscapeInfo = LandscapeInfoMap.Map.FindRef(LandscapeGuid);
 
 	if (!LandscapeInfo)
@@ -5714,9 +5991,29 @@ ULandscapeInfo* ULandscapeInfo::FindOrCreate(UWorld* InWorld, const FGuid& Lands
 	return LandscapeInfo;
 }
 
+int32 ULandscapeInfo::RemoveLandscapeInfo(UWorld* InWorld, const FGuid& LandscapeGuid)
+{
+	check(LandscapeGuid.IsValid());
+	check(InWorld);
+
+	ULandscapeInfoMap& LandscapeInfoMap = ULandscapeInfoMap::GetLandscapeInfoMap(InWorld);
+	return LandscapeInfoMap.Map.Remove(LandscapeGuid);
+}
+
 void ULandscapeInfo::Initialize(UWorld* InWorld, const FGuid& InLandscapeGuid)
 {
 	LandscapeGuid = InLandscapeGuid;
+}
+
+const TArray<TWeakObjectPtr<ALandscapeStreamingProxy>>& ULandscapeInfo::GetSortedStreamingProxies() const
+{
+	check(Algo::IsSorted(SortedStreamingProxies, UE::Landscape::LandscapeProxySortPredicate));
+	return SortedStreamingProxies;
+}
+
+void ULandscapeInfo::SortStreamingProxies()
+{
+	SortedStreamingProxies.Sort(UE::Landscape::LandscapeProxySortPredicate);
 }
 
 void ULandscapeInfo::ForEachLandscapeProxy(TFunctionRef<bool(ALandscapeProxy*)> Fn) const
@@ -5733,7 +6030,9 @@ void ULandscapeInfo::ForEachLandscapeProxy(TFunctionRef<bool(ALandscapeProxy*)> 
 		
 	}
 
-	for (TWeakObjectPtr<ALandscapeStreamingProxy> StreamingProxyPtr : StreamingProxies)
+	// Gather the proxies in a local list so it won't be updated through a re-register while iterating 
+	const TArray <TWeakObjectPtr<ALandscapeStreamingProxy>> SortedStreamingProxiesCopy(SortedStreamingProxies);
+	for (TWeakObjectPtr<ALandscapeStreamingProxy> StreamingProxyPtr : SortedStreamingProxiesCopy)
 	{
 		if (ALandscapeProxy* LandscapeProxy = StreamingProxyPtr.Get())
 		{
@@ -5798,7 +6097,7 @@ bool ULandscapeInfo::IsRegistered(const ALandscapeProxy* Proxy) const
 	else if (const ALandscapeStreamingProxy *StreamingProxy = Cast<ALandscapeStreamingProxy>(Proxy))
 	{
 		TWeakObjectPtr<const ALandscapeStreamingProxy> StreamingProxyPtr = StreamingProxy;
-		bResult = StreamingProxies.Contains(StreamingProxyPtr);
+		bResult = SortedStreamingProxies.Contains(StreamingProxyPtr);
 	}
 
 #if WITH_EDITORONLY_DATA
@@ -5819,7 +6118,6 @@ bool ULandscapeInfo::IsRegistered(const ALandscapeProxy* Proxy) const
 	return bResult;
 }
 
-
 // this function contains all of the registration code that requires the ALandscape actor to be present
 void ULandscapeInfo::RegisterLandscapeActorWithProxyInternal(ALandscapeProxy* Proxy, bool bMapCheck)
 {
@@ -5828,6 +6126,9 @@ void ULandscapeInfo::RegisterLandscapeActorWithProxyInternal(ALandscapeProxy* Pr
 
 	if (ALandscapeStreamingProxy* StreamingProxy = Cast<ALandscapeStreamingProxy>(Proxy))
 	{
+		// If Guids mismatch, PostLoad has failed to fixup properties and this proxy is being registered to the wrong ULandscapeInfo
+		check(Landscape->GetLandscapeGuid() == StreamingProxy->GetLandscapeGuid());
+
 		// streaming proxy specific setup here
 		StreamingProxy->SetLandscapeActor(Landscape);
 
@@ -5865,24 +6166,89 @@ void ULandscapeInfo::RegisterLandscapeActorWithProxyInternal(ALandscapeProxy* Pr
 		{
 			Proxy->FixupWeightmaps();
 		}
-
-		Proxy->UpdateCachedHasLayersContent(true);
-
-		if (Proxy->HadLayersContentAtPostLoadTime.IsSet())
+		
+		// Check for legacy non-edit layer landscapes and obsolete edit layer data on first registration only
+		if (Proxy->RegistrationCount == 0)
 		{
-			bool bHasLayersContentBefore = Proxy->HadLayersContentAtPostLoadTime.GetValue();
-			check(Proxy->WeightmapFixupVersion == Proxy->CurrentVersion);
-			const bool bNeedOldDataMigration = !bHasLayersContentBefore && CanHaveLayersContent();
-			if (bNeedOldDataMigration && LandscapeActor->HasLayersContent())
+			TSet<FGuid> ParentEditLayerGuids;
+			Algo::Transform(Landscape->GetEditLayersConst(), ParentEditLayerGuids, [](const ULandscapeEditLayerBase* EditLayer) { return EditLayer->GetGuid(); });
+
+			// If there are obsolete layers on initial registration, move them out of the active LayersData and store duplicate of the current final layer data
+			UWorld* World = Landscape->GetWorld();
+			
+			for (ULandscapeComponent* Component : Proxy->LandscapeComponents)
 			{
-				LandscapeActor->CopyOldDataToDefaultLayer(Proxy);
-				Proxy->HadLayersContentAtPostLoadTime = false;
+				if (Component != nullptr)
+				{
+					if (IsLandscapeEditableWorld())
+					{
+						Component->InitializeObsoleteEditLayerData(ParentEditLayerGuids);
+					}
+				}
+			}
+			
+			if (IsLandscapeEditableWorld())
+			{
+				Proxy->DisplayObsoleteEditLayerMapCheck(Landscape);
+			}
+			
+			// Non-edit layer auto conversion can only happen once on initial load
+			// All proxy data fixup is complete - CopyOldDataToDefaultLayer will only migrate data once this flag is set
+			Proxy->bIsLandscapeActorRegisteredWithLandscapeInfo = true;
+
+			/*
+			Automatically enable edit layers for non-edit layer landscapes here (since FixupSharedData can stomp updates in PostLoad)
+
+			There are two possibilities for the ALandscape on registration
+			1. ALandscape has layers content -> No conversion needed
+			2. ALandscape does not have layers content -> Trigger full auto conversion to an edit layer based landscape
+
+			There are two possibilities for any ALandscapeProxy on registration
+			1. Proxy does not have layers content -> Proxy needs to copy data to default edit layer
+				* Conditions - the entire landscape had edit layers disabled, or edit layers were enabled and serialized only on the ALandscape in a WP setup
+			2. Proxy has layers content -> If ALandscape does not support layers content on load, copy data to the default edit layer
+				* Conditions - the entire landscape had edit layers enabled, or edit layers are enabled and serialized on just the ALandscapeProxy in a WP setup
+				* If the proxy has edit layer content but the ALandscape doesn't, the data exists on an obsolete layer. MapCheck will display allowing user to decide if data is copied
+			*/
+
+			const bool bIsLandscapeActor = Proxy == LandscapeActor;
+			const bool bProxyRequiresNonEditLayerConversion = bIsLandscapeActor ? LandscapeActor->GetEditLayersConst().IsEmpty() : (!Proxy->HasEditLayersDataOnLoad() && !Proxy->LandscapeComponents.IsEmpty());
+
+			if (!LandscapeActor->IsTemplate() && bProxyRequiresNonEditLayerConversion)
+			{
+				if (bIsLandscapeActor)
+				{
+					UE_LOG(LogLandscape, Log, TEXT("RegisterLandscapeActorWithProxyInternal: Automatically enabling edit layers on ALandscape: %s"), *Proxy->GetFullName());
+
+					// Create a default edit layer and copy the ALandscape data
+					// Streaming proxy data gets copied as proxies complete registration
+					LandscapeActor->ConvertNonEditLayerLandscape();
+					check(!LandscapeActor->GetEditLayers().IsEmpty());
+				}
+				else
+				{
+					UE_LOG(LogLandscape, Log, TEXT("RegisterLandscapeActorWithProxyInternal: Automatically enabling edit layers on Proxy: %s"), *Proxy->GetFullName());
+
+					// As proxies are registered, copy the data to edit layer based landscape. Proxies with edit layer data will be flattened to the default layer
+					// Proxy data should not be copied before this point in registration to ensure data is fixed up
+					LandscapeActor->CopyOldDataToDefaultLayer(Proxy);
+
+					// After copying, ensure the InProxy's components are valid and have an edit layer in their LayersData map (Default edit layer)
+					check(!Proxy->LandscapeComponents.IsEmpty() && (Proxy->LandscapeComponents[0] != nullptr) && Proxy->LandscapeComponents[0]->HasLayersData());
+				}
+
+				Proxy->RemoveXYOffsets();
+				Proxy->ValidateProxyLayersWeightmapUsage();
+
+				// Mark the proxy dirty to display the 'Requires Save' warning to the user
+				MarkObjectDirty(/*InObject = */ Proxy, /*bInForceResave =*/ true, /*InLandscapeOverride =*/ Landscape);
 			}
 		}
 	}
-#endif // WITH_EDITOR
 
 	Proxy->bIsLandscapeActorRegisteredWithLandscapeInfo = true;
+	Proxy->RegistrationCount++;
+#endif // WITH_EDITOR
 }
 
 void ULandscapeInfo::RegisterActor(ALandscapeProxy* Proxy, bool bMapCheck, bool bUpdateAllAddCollisions)
@@ -5948,7 +6314,7 @@ void ULandscapeInfo::RegisterActor(ALandscapeProxy* Proxy, bool bMapCheck, bool 
 
 			// run post-landscape actor registration on the LandscapeActor first, then on each streaming proxy
 			RegisterLandscapeActorWithProxyInternal(Landscape, bMapCheck);
-			for (TWeakObjectPtr<ALandscapeStreamingProxy> StreamingProxyPtr : StreamingProxies)
+			for (TWeakObjectPtr<ALandscapeStreamingProxy> StreamingProxyPtr : SortedStreamingProxies)
 			{
 				if (ALandscapeStreamingProxy* StreamingProxy = StreamingProxyPtr.Get())
 				{
@@ -5977,37 +6343,15 @@ void ULandscapeInfo::RegisterActor(ALandscapeProxy* Proxy, bool bMapCheck, bool 
 		}
 #endif // WITH_EDITORONLY_DATA
 
-		auto LamdbdaLowerBound = [](TWeakObjectPtr<ALandscapeProxy> APtr, TWeakObjectPtr<ALandscapeProxy> BPtr)
-		{
-			ALandscapeProxy *A = APtr.Get();
-			ALandscapeProxy *B = BPtr.Get();
-
-			// sort nulls, assuming null < !null
-			if (!A || !B)
-			{
-				return !!B;
-			}
-			
-			FIntPoint SectionBaseA = A->GetSectionBaseOffset();
-			FIntPoint SectionBaseB = B->GetSectionBaseOffset();
-
-			if (SectionBaseA.X != SectionBaseB.X)
-			{
-				return SectionBaseA.X < SectionBaseB.X;
-			}
-
-			return SectionBaseA.Y < SectionBaseB.Y;
-		};
-
 		// Insert Proxies in a sorted fashion into the landscape info Proxies list, for generating deterministic results in the Layer system
 		ALandscapeStreamingProxy* StreamingProxy = CastChecked<ALandscapeStreamingProxy>(Proxy);
 		TWeakObjectPtr<ALandscapeStreamingProxy> StreamingProxyPtr = StreamingProxy;
-		if (!StreamingProxies.Contains(StreamingProxyPtr))
+		if (!SortedStreamingProxies.Contains(StreamingProxyPtr))
 		{
 			// NOTE: if a streaming proxy somehow gets garbage collected without de-registering from the Proxies list, then
 			// this search may return a non-deterministic index because the Proxies list will contain a null
-			uint32 InsertIndex = Algo::LowerBound(StreamingProxies, StreamingProxyPtr, LamdbdaLowerBound);
-			StreamingProxies.Insert(StreamingProxyPtr, InsertIndex);
+			uint32 InsertIndex = Algo::LowerBound(SortedStreamingProxies, StreamingProxyPtr, UE::Landscape::LandscapeProxySortPredicate);
+			SortedStreamingProxies.Insert(StreamingProxyPtr, InsertIndex);
 		}
 
 #if WITH_EDITORONLY_DATA
@@ -6059,7 +6403,7 @@ void ULandscapeInfo::UnregisterActor(ALandscapeProxy* Proxy)
 		}
 
 		// update proxies reference to landscape actor
-		for (TWeakObjectPtr<ALandscapeStreamingProxy> StreamingProxyPtr : StreamingProxies)
+		for (TWeakObjectPtr<ALandscapeStreamingProxy> StreamingProxyPtr : SortedStreamingProxies)
 		{
 			if (ALandscapeStreamingProxy* StreamingProxy = StreamingProxyPtr.Get())
 			{
@@ -6071,7 +6415,7 @@ void ULandscapeInfo::UnregisterActor(ALandscapeProxy* Proxy)
 	{
 		ALandscapeStreamingProxy* StreamingProxy = CastChecked<ALandscapeStreamingProxy>(Proxy);
 		TWeakObjectPtr<ALandscapeStreamingProxy> StreamingProxyPtr = StreamingProxy;
-		StreamingProxies.Remove(StreamingProxyPtr);
+		SortedStreamingProxies.Remove(StreamingProxyPtr);
 
 		FLandscapeGroup::UnregisterAllComponentsOnStreamingProxy(StreamingProxy);
 	}
@@ -6418,21 +6762,43 @@ void ULandscapeInfo::UnregisterActorComponent(ULandscapeComponent* Component)
 
 namespace LandscapeInfoBoundsHelper
 {
-	void AccumulateBounds(ALandscapeProxy* Proxy, FBox& Bounds)
+	template<class ComponentClass>
+	void AccumulateComponentBounds(TConstArrayView<TObjectPtr<ComponentClass>> InComponents, FBox& InOutBounds)
 	{
-		const bool bOnlyCollidingComponents = false;
-		const bool bIncludeChildActors = false;
-		FVector Origin;
-		FVector BoxExtents;
-
-		Proxy->GetActorBounds(bOnlyCollidingComponents, Origin, BoxExtents, bIncludeChildActors);
-
-		// Reject invalid bounds
-		if (BoxExtents != FVector::Zero())
+		for (TObjectPtr<ComponentClass> Component : InComponents)
 		{
-			Bounds += FBox::BuildAABB(Origin, BoxExtents);
+			if ((Component != nullptr) && Component->IsRegistered())
+			{
+				// Reject invalid bounds
+				const FBox& ComponentBox = Component->Bounds.GetBox();
+				if (ComponentBox.IsValid && ComponentBox.GetSize() != FVector::Zero())
+				{
+					InOutBounds += ComponentBox;
+				}
+			}
+		};
+	}
+
+	void AccumulateBounds(const ALandscapeProxy* InLandscapeProxy, FBox& InOutBounds)
+	{
+		FBox LandscapeProxyBounds = InLandscapeProxy->GetProxyBounds();
+		if (LandscapeProxyBounds.IsValid && LandscapeProxyBounds.GetSize() != FVector::Zero())
+		{
+			InOutBounds += LandscapeProxyBounds;
 		}
 	}
+}
+
+FBox ALandscapeProxy::GetProxyBounds() const
+{
+	FBox Bounds(EForceInit::ForceInit);
+	
+	// Only accumulate bounds from landscape components, so that bounds don't get artificially inflated by other components like spawned HISM (grass) components.
+	//  We include collision components, so that if this ever gets called on the server, where landscape components are missing, this is consistent
+	LandscapeInfoBoundsHelper::AccumulateComponentBounds(MakeConstArrayView(LandscapeComponents), Bounds);
+	LandscapeInfoBoundsHelper::AccumulateComponentBounds(MakeConstArrayView(CollisionComponents), Bounds);
+
+	return Bounds;
 }
 
 FBox ULandscapeInfo::GetLoadedBounds() const
@@ -6808,36 +7174,104 @@ void ALandscapeProxy::UpdateNaniteSharedPropertiesFromActor()
 	}
 }
 
-TArray<ULandscapeComponent*> ALandscapeProxy::GatherSourceComponentsForNaniteComponent(int32 NaniteComponentIndex) const
+void ALandscapeProxy::SetSourceComponentsForNaniteComponents(bool bSetEmptyComponentsOnly) const
 {
-	const int32 StartComponentIndex = NaniteComponentIndex * NaniteMaxComponents;
-	const int32 EndComponentIndex = FMath::Min(LandscapeComponents.Num(), (NaniteComponentIndex + 1) * NaniteMaxComponents);
-	const int32 NumComponents = EndComponentIndex - StartComponentIndex;
+	TRACE_CPUPROFILER_EVENT_SCOPE(ALandscapeProxy::SetSourceComponentsForNaniteComponents);
 
-	if (NumComponents <= 0 || !LandscapeComponents.IsValidIndex(StartComponentIndex))
+	// Nanite components are reset after invalidation, early out until new components are created
+	if (!IsNaniteEnabled() || NaniteComponents.IsEmpty())
 	{
-		return TArray<ULandscapeComponent*>();
+		return;
+	}
+	// Ensure we have the correct number of nanite components based on the proxy component count
+	check(NaniteComponents.Num() == NumNaniteRequiredComponents());
+
+	TArray<ULandscapeComponent*> StableOrderComponents(LandscapeComponents);
+	for (int32 NaniteComponentIndex = 0; NaniteComponentIndex < NaniteComponents.Num(); ++NaniteComponentIndex)
+	{
+		const int32 StartComponentIndex = NaniteComponentIndex * NaniteMaxComponents;
+		const int32 EndComponentIndex = FMath::Min(LandscapeComponents.Num(), (NaniteComponentIndex + 1) * NaniteMaxComponents);
+		const int32 NumComponents = EndComponentIndex - StartComponentIndex;
+		ULandscapeNaniteComponent* NaniteComponent = NaniteComponents[NaniteComponentIndex];
+		if (NaniteComponent == nullptr)
+		{
+			UE_LOG(LogLandscape, Warning, TEXT("Landscape Nanite failed to set source components for NaniteComponents[%d]. Landscape Nanite requires rebuild. Actor: '%s' Package: '%s'"), NaniteComponentIndex, *GetActorNameOrLabel(), *GetPackage()->GetName());
+			continue;
+		}
+		// Optionally skip nanite components that already have valid source components set
+		if (NumComponents <= 0 || !LandscapeComponents.IsValidIndex(StartComponentIndex) || (!NaniteComponent->GetSourceLandscapeComponents().IsEmpty() && bSetEmptyComponentsOnly))
+		{
+			continue;
+		}
+		// Select the next available components from our distance sorted component pool each iteration
+		TArrayView<ULandscapeComponent*> StableOrderComponentsView = TArrayView<ULandscapeComponent*>(&StableOrderComponents[StartComponentIndex], LandscapeComponents.Num() - StartComponentIndex);
+		ULandscapeComponent** const MinComponent = Algo::MinElementBy(StableOrderComponentsView,
+			[](const ULandscapeComponent* Component) { return Component->GetSectionBase(); },
+			[](const FIntPoint& A, const FIntPoint& B) { return (A.Y == B.Y) ? (A.X < B.X) : (A.Y < B.Y); }
+		);
+		check(MinComponent);
+		Algo::Sort(StableOrderComponentsView, FCompareULandscapeComponentClosest((*MinComponent)->GetSectionBase()));
+		TArray<ULandscapeComponent*> Result(StableOrderComponentsView.GetData(), NumComponents);
+		NaniteComponent->SetSourceLandscapeComponents(Result);
+	}
+}
+
+void ALandscapeProxy::OnLayerInfoObjectDataChanged(const FOnLandscapeLayerInfoDataChangedParams& InParams)
+{
+	const ULandscapeSettings* LandscapeSettings = GetDefault<ULandscapeSettings>();
+	ALandscape* LandscapeActor = GetLandscapeActor();
+	check(LandscapeSettings != nullptr && LandscapeActor);
+	const bool bIsLandscapeActor = LandscapeActor == this;
+
+	const FName MemberPropertyName = InParams.PropertyChangedEvent.MemberProperty ? InParams.PropertyChangedEvent.MemberProperty->GetFName() : NAME_None;
+	// On Undo, we do not have access to the property. Force and update of everything
+	const bool bUpdateAll = MemberPropertyName.IsNone();
+
+	if (MemberPropertyName == ULandscapeLayerInfoObject::GetPhysicalMaterialMemberName()
+		|| MemberPropertyName == ULandscapeLayerInfoObject::GetMinimumCollisionRelevanceWeightMemberName()
+		|| bUpdateAll)
+	{
+		ChangedPhysMaterial();
 	}
 
-	TArrayView<const TObjectPtr<ULandscapeComponent>> ComponentsView(&LandscapeComponents[StartComponentIndex], LandscapeComponents.Num() - StartComponentIndex);
-	TArray<ULandscapeComponent*> Result(ComponentsView);
+	if (MemberPropertyName == ULandscapeLayerInfoObject::GetLayerUsageDebugColorMemberName() || bUpdateAll)
+	{
+		if (GetWorld() && !GetWorld()->IsPlayInEditor())
+		{
+			MarkComponentsRenderStateDirty();
+		}
+	}
 
-	ULandscapeComponent**const MinComponent = Algo::MinElementBy(Result,
-		[](const ULandscapeComponent* Component) { return Component->GetSectionBase(); },
-		[](const FIntPoint& A, const FIntPoint& B) { return (A.Y == B.Y) ? (A.X < B.X) : (A.Y < B.Y); }
-	);
-	check(MinComponent);
+#if WITH_EDITORONLY_DATA
+	if (MemberPropertyName == ULandscapeLayerInfoObject::GetSplineFalloffModulationTextureMemberName()
+		|| MemberPropertyName == ULandscapeLayerInfoObject::GetSplineFalloffModulationColorMaskMemberName()
+		|| MemberPropertyName == ULandscapeLayerInfoObject::GetSplineFalloffModulationBiasMemberName()
+		|| MemberPropertyName == ULandscapeLayerInfoObject::GetSplineFalloffModulationScaleMemberName()
+		|| MemberPropertyName == ULandscapeLayerInfoObject::GetSplineFalloffModulationTilingMemberName()
+		|| bUpdateAll)
+	{
+		const bool bAllowLandscapeSplineFalloffModulationUpdate = (InParams.PropertyChangedEvent.ChangeType != EPropertyChangeType::Interactive) || LandscapeSettings->GetShouldUpdateEditLayersDuringInteractiveChanges();
+		if (bIsLandscapeActor && bAllowLandscapeSplineFalloffModulationUpdate)
+		{
+			check(InParams.LayerInfoObject != nullptr);
+			LandscapeActor->OnLayerInfoSplineFalloffModulationChanged(InParams.LayerInfoObject);
+		}
+	}
+#endif // WITH_EDITORONLY_DATA
 
-	Algo::Sort(Result, FCompareULandscapeComponentClosest((*MinComponent)->GetSectionBase()));
-	Result.SetNum(NumComponents);
-	return Result;
+	// Request landscape update if needed
+	const bool bAllowLandscapeUpdate = (InParams.PropertyChangedEvent.ChangeType != EPropertyChangeType::Interactive) || LandscapeSettings->GetShouldUpdateEditLayersDuringInteractiveChanges();
+	if (InParams.bRequiresLandscapeUpdate && bAllowLandscapeUpdate)
+	{
+		LandscapeActor->RequestLayersContentUpdateForceAll(ELandscapeLayerUpdateMode::Update_All, InParams.bUserTriggered);
+	}
 }
 
 void ALandscapeProxy::InvalidatePhysicalMaterial()
 {
 	for (ULandscapeComponent* Component : LandscapeComponents)
 	{
-		Component->PhysicalMaterialHash = 0;
+		Component->InvalidatePhysicalMaterial();
 	}
 }
 
@@ -6888,6 +7322,12 @@ void ALandscapeProxy::UpdatePhysicalMaterialTasksStatus(TSet<ULandscapeComponent
 
 bool ALandscapeProxy::UpdatePhysicalMaterialTasks(bool bInShouldMarkDirty)
 {
+	if (ALandscape* Landscape = GetLandscapeActor())
+	{
+		// Physical material depends on the weightmaps, so make sure they are controlled by the texture streaming manager.
+		Landscape->PrepareTextureResourcesLimited(false);
+	}
+
 	TSet<ULandscapeComponent*> OutdatedComponents;
 	int32 PendingComponentsToBeSaved = 0;
 	UpdatePhysicalMaterialTasksStatus(&OutdatedComponents, &PendingComponentsToBeSaved);
@@ -6932,15 +7372,19 @@ void ALandscapeProxy::EnableNaniteComponents(bool bInNaniteActive)
 }
 
 #if WITH_EDITOR
-bool ALandscapeProxy::HasLayer(ULandscapeLayerInfoObject* LayerInfoObject) const
-{
-	return TargetLayers.FindKey(FLandscapeTargetLayerSettings(LayerInfoObject)) == nullptr;
-}
-
 bool ALandscapeProxy::RemoveTargetLayer(const FName& Name,  bool bPostEditChange)
 {
 	Modify();
 	
+	// Remove data changed event listeners. The LayerInfoObjectAsset will not be reachable from the TargetLayers list in the next UnregisterAllComponents
+	if (FLandscapeTargetLayerSettings* LayerSettings = TargetLayers.Find(Name))
+	{
+		if (LayerSettings && LayerSettings->LayerInfoObj)
+		{
+			LayerSettings->LayerInfoObj->OnLayerInfoChanged().RemoveAll(this);
+		}
+	}
+
 	int32 NumItemsRemoved = TargetLayers.Remove(Name);
 	if (FProperty* Property = StaticClass()->FindPropertyByName(GET_MEMBER_NAME_CHECKED(ALandscapeProxy, TargetLayers)); Property != nullptr && bPostEditChange)
 	{
@@ -6960,6 +7404,7 @@ FLandscapeTargetLayerSettings& ALandscapeProxy::AddTargetLayer(const FName& Name
 {
 	Modify();
 
+	// LayerInfoObjectAsset events will be registered in PostRegisterAllComponents after PostEditChangeProperty runs
 	FLandscapeTargetLayerSettings& Settings = TargetLayers.Add(Name.IsNone() ? GenerateUniqueTargetLayerName() : Name, TargetLayerSettings);
 	if (FProperty* Property = StaticClass()->FindPropertyByName(GET_MEMBER_NAME_CHECKED(ALandscapeProxy, TargetLayers)); Property != nullptr && bPostEditChange)
 	{
@@ -6990,8 +7435,16 @@ bool ALandscapeProxy::UpdateTargetLayer(const FName& Name, const FLandscapeTarge
 	if (TargetLayerSettings)
 	{
 		Modify();
+
+		// We may be updating the layer info asset here. The removed LayerInfoObjectAsset will not be reachable from the TargetLayers list in the next UnregisterAllComponents
+		if (TargetLayerSettings->LayerInfoObj != nullptr)
+		{
+			TargetLayerSettings->LayerInfoObj->OnLayerInfoChanged().RemoveAll(this);
+		}
+
 		*TargetLayerSettings = InTargetLayerSettings;
 		
+		// LayerInfoObjectAsset event listeners will be re-registered in PostRegisterAllComponents after PostEditChangeProperty runs
 		if (FProperty* Property = StaticClass()->FindPropertyByName(GET_MEMBER_NAME_CHECKED(ALandscapeProxy, TargetLayers));  Property != nullptr && bPostEditChange)
 		{
 			FPropertyChangedEvent PropertyChangedEvent(Property);
@@ -7029,6 +7482,21 @@ bool ALandscapeProxy::HasTargetLayer(const ULandscapeLayerInfoObject* LayerInfoO
 const TMap<FName, FLandscapeTargetLayerSettings>& ALandscapeProxy::GetTargetLayers() const
 {
 	return TargetLayers;
+}
+
+TSet<ULandscapeLayerInfoObject*> ALandscapeProxy::GetValidTargetLayerObjects() const
+{
+	TSet<ULandscapeLayerInfoObject*> ValidLayerInfoObjects;
+	Algo::ForEach(TargetLayers, [&ValidLayerInfoObjects](const TPair<FName, FLandscapeTargetLayerSettings>& InPair)
+		{
+			if (!InPair.Key.IsNone() && (InPair.Value.LayerInfoObj != nullptr))
+			{
+				check(!ValidLayerInfoObjects.Contains(InPair.Value.LayerInfoObj)); // There should be no duplicate
+				check(InPair.Value.LayerInfoObj->GetLayerName() == InPair.Key); // And the name in the layer info object should match with the key
+				ValidLayerInfoObjects.Add(InPair.Value.LayerInfoObj);
+			}
+		});
+	return ValidLayerInfoObjects;
 }
 #endif
 

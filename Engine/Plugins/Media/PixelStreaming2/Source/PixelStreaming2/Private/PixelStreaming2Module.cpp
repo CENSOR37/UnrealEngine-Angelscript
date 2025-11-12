@@ -9,8 +9,7 @@
 #include "PixelStreaming2Common.h"
 #include "PixelStreaming2Delegates.h"
 #include "PixelStreaming2PluginSettings.h"
-#include "RHI.h"
-#include "Thread.h"
+#include "PixelStreamingThread.h"
 #include "UtilsCoder.h"
 #include "UtilsCore.h"
 #include "VideoProducer.h"
@@ -56,27 +55,7 @@ namespace UE::PixelStreaming2
 		}
 
 		// Initialize PixelStreaming thread. Handles tasks like audio pushing and conference ticking
-		PixelStreamingThread = MakeShared<FPixelStreamingThread>();
-
-		// Extra Initialisations post loading console commands
-		IConsoleManager::Get().RegisterConsoleCommand(
-			TEXT("PixelStreaming.StartStreaming"),
-			TEXT("Start all streaming sessions"),
-			FConsoleCommandDelegate::CreateLambda([DefaultStreamer = this->DefaultStreamer]() {
-				if (DefaultStreamer)
-				{
-					DefaultStreamer->StartStreaming();
-				}
-			}));
-		IConsoleManager::Get().RegisterConsoleCommand(
-			TEXT("PixelStreaming.StopStreaming"),
-			TEXT("End any existing streaming sessions."),
-			FConsoleCommandDelegate::CreateLambda([DefaultStreamer = this->DefaultStreamer]() {
-				if (DefaultStreamer)
-				{
-					DefaultStreamer->StopStreaming();
-				}
-			}));
+		PixelStreamingThread = GetOrCreatePixelStreamingThread();
 
 		FCoreDelegates::OnAllModuleLoadingPhasesComplete.AddLambda([this]() {
 			if (!IsPlatformSupported())
@@ -138,6 +117,28 @@ namespace UE::PixelStreaming2
 					DefaultStreamer->StartStreaming();
 				}
 			}
+
+			// Extra Initialisations post loading console commands
+			TWeakPtr<IPixelStreaming2Streamer> WeakDefaultStreamer = DefaultStreamer;
+			IConsoleManager::Get().RegisterConsoleCommand(
+				TEXT("PixelStreaming.StartStreaming"),
+				TEXT("Start all streaming sessions"),
+				FConsoleCommandDelegate::CreateLambda([WeakDefaultStreamer]() {
+					if (TSharedPtr<IPixelStreaming2Streamer> PinnedDefaultStreamer = WeakDefaultStreamer.Pin(); PinnedDefaultStreamer)
+					{
+						PinnedDefaultStreamer->StartStreaming();
+					}
+			}));
+		
+			IConsoleManager::Get().RegisterConsoleCommand(
+				TEXT("PixelStreaming.StopStreaming"),
+				TEXT("End any existing streaming sessions."),
+				FConsoleCommandDelegate::CreateLambda([WeakDefaultStreamer]() {
+					if (TSharedPtr<IPixelStreaming2Streamer> PinnedDefaultStreamer = WeakDefaultStreamer.Pin(); PinnedDefaultStreamer)
+					{
+						PinnedDefaultStreamer->StopStreaming();
+					}
+			}));
 		});
 	}
 
@@ -217,12 +218,11 @@ namespace UE::PixelStreaming2
 
 	TSharedPtr<IPixelStreaming2VideoProducer> FPixelStreaming2Module::CreateVideoProducer()
 	{
-		return FVideoProducer::Create();
+		return nullptr;
 	}
 
 	TSharedPtr<IPixelStreaming2AudioProducer> FPixelStreaming2Module::CreateAudioProducer()
 	{
-		// TODO (william.belcher): This will be fixed with the refactor to audio mixing.
 		return nullptr;
 	}
 
@@ -300,6 +300,16 @@ namespace UE::PixelStreaming2
 				Func(Streamer);
 			}
 		}
+	}
+
+	TSharedPtr<FPixelStreamingThread> FPixelStreaming2Module::GetOrCreatePixelStreamingThread()
+	{
+		if (!PixelStreamingThread)
+		{
+			PixelStreamingThread = MakeShared<FPixelStreamingThread>();
+		}
+
+		return PixelStreamingThread;
 	}
 
 	void FPixelStreaming2Module::InitDefaultStreamer()

@@ -9,12 +9,14 @@
 #include "CoreMinimal.h"
 #include "UnrealType.h"
 
+#include "UnrealTypePrivate.generated.h"
+
 #define USE_UPROPERTY_LOAD_DEFERRING (USE_CIRCULAR_DEPENDENCY_LOAD_DEFERRING && WITH_EDITORONLY_DATA)
 
+UCLASS(Abstract, Config=Engine)
 class UProperty : public UField
 {
-	DECLARE_CASTED_CLASS_INTRINSIC_NO_CTOR(UProperty, UField, CLASS_Abstract, TEXT("/Script/CoreUObject"), CASTCLASS_FProperty, NO_API)
-	DECLARE_WITHIN(UObject)
+	GENERATED_BODY()
 
 public:
 
@@ -73,7 +75,7 @@ public:
 		return Result;
 	}
 
-	FORCEINLINE bool HasAnyPropertyFlags( uint64 FlagsToCheck ) const
+	UE_FORCEINLINE_HINT bool HasAnyPropertyFlags( uint64 FlagsToCheck ) const
 	{
 		return (PropertyFlags & FlagsToCheck) != 0 || FlagsToCheck == CPF_AllFlags;
 	}
@@ -87,7 +89,7 @@ public:
 	 *
 	 * @return true if all of the passed in flags are set (including no flags passed in), false otherwise
 	 */
-	FORCEINLINE bool HasAllPropertyFlags( uint64 FlagsToCheck ) const
+	UE_FORCEINLINE_HINT bool HasAllPropertyFlags( uint64 FlagsToCheck ) const
 	{
 		return ((PropertyFlags & FlagsToCheck) == FlagsToCheck);
 	}
@@ -99,14 +101,14 @@ public:
 	 *		Boolean properties (may affect GCC_BITFIELD_MAGIC computation)
 	 *		Native properties (native serialisation)
 	 */
-	FORCEINLINE bool IsEditorOnlyProperty() const
+	UE_FORCEINLINE_HINT bool IsEditorOnlyProperty() const
 	{
 		return (PropertyFlags & CPF_DevelopmentAssets) != 0;
 	}
 
 private:
 
-	FORCEINLINE void* ContainerVoidPtrToValuePtrInternal(void* ContainerPtr, int32 ArrayIndex) const
+	inline void* ContainerVoidPtrToValuePtrInternal(void* ContainerPtr, int32 ArrayIndex) const
 	{
 		check(ArrayIndex < ArrayDim);
 		check(ContainerPtr);
@@ -120,7 +122,7 @@ private:
 		return (uint8*)ContainerPtr + Offset_Internal + ElementSize * ArrayIndex;
 	}
 
-	FORCEINLINE void* ContainerUObjectPtrToValuePtrInternal(UObject* ContainerPtr, int32 ArrayIndex) const
+	inline void* ContainerUObjectPtrToValuePtrInternal(UObject* ContainerPtr, int32 ArrayIndex) const
 	{
 		check(ArrayIndex < ArrayDim);
 		check(ContainerPtr);
@@ -150,22 +152,22 @@ private:
 public:
 
 	template<typename ValueType>
-	FORCEINLINE ValueType* ContainerPtrToValuePtr(UObject* ContainerPtr, int32 ArrayIndex = 0) const
+	UE_FORCEINLINE_HINT ValueType* ContainerPtrToValuePtr(UObject* ContainerPtr, int32 ArrayIndex = 0) const
 	{
 		return (ValueType*)ContainerUObjectPtrToValuePtrInternal(ContainerPtr, ArrayIndex);
 	}
 	template<typename ValueType>
-	FORCEINLINE ValueType* ContainerPtrToValuePtr(void* ContainerPtr, int32 ArrayIndex = 0) const
+	UE_FORCEINLINE_HINT ValueType* ContainerPtrToValuePtr(void* ContainerPtr, int32 ArrayIndex = 0) const
 	{
 		return (ValueType*)ContainerVoidPtrToValuePtrInternal(ContainerPtr, ArrayIndex);
 	}
 	template<typename ValueType>
-	FORCEINLINE ValueType const* ContainerPtrToValuePtr(UObject const* ContainerPtr, int32 ArrayIndex = 0) const
+	UE_FORCEINLINE_HINT ValueType const* ContainerPtrToValuePtr(UObject const* ContainerPtr, int32 ArrayIndex = 0) const
 	{
 		return ContainerPtrToValuePtr<ValueType>((UObject*)ContainerPtr, ArrayIndex);
 	}
 	template<typename ValueType>
-	FORCEINLINE ValueType const* ContainerPtrToValuePtr(void const* ContainerPtr, int32 ArrayIndex = 0) const
+	UE_FORCEINLINE_HINT ValueType const* ContainerPtrToValuePtr(void const* ContainerPtr, int32 ArrayIndex = 0) const
 	{
 		return ContainerPtrToValuePtr<ValueType>((void*)ContainerPtr, ArrayIndex);
 	}
@@ -179,9 +181,16 @@ public:
 #endif // WITH_EDITORONLY_DATA
 };
 
+UCLASS(Abstract, Config = Engine)
 class UNumericProperty : public UProperty
 {
-	DECLARE_CASTED_CLASS_INTRINSIC(UNumericProperty, UProperty, CLASS_Abstract, TEXT("/Script/CoreUObject"), CASTCLASS_FNumericProperty)
+	GENERATED_BODY()
+
+public:
+	UNumericProperty(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get())
+	: Super(ObjectInitializer)
+	{
+	}
 
 	UNumericProperty(ECppProperty, int32 InOffset, EPropertyFlags InFlags)
 		: UProperty(FObjectInitializer::Get(), EC_CppProperty, InOffset, InFlags)
@@ -192,14 +201,21 @@ class UNumericProperty : public UProperty
 	{}
 };
 
+UCLASS(Config = Engine)
 class UByteProperty : public UNumericProperty
 {
-	DECLARE_CASTED_CLASS_INTRINSIC(UByteProperty, UNumericProperty, 0, TEXT("/Script/CoreUObject"), CASTCLASS_FByteProperty)
+	GENERATED_BODY()
 
 public:
 
 	// Variables.
+	UPROPERTY(SkipSerialization)
 	TObjectPtr<UEnum> Enum;
+
+	UByteProperty(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get())
+	: Super(ObjectInitializer)
+	{
+	}
 
 	UByteProperty(ECppProperty, int32 InOffset, EPropertyFlags InFlags, UEnum* InEnum = nullptr)
 	: UNumericProperty(FObjectInitializer::Get(), EC_CppProperty, InOffset, InFlags)
@@ -215,13 +231,19 @@ public:
 
 	// UObject interface.
 	COREUOBJECT_API virtual void Serialize( FArchive& Ar ) override;
-	static COREUOBJECT_API void AddReferencedObjects(UObject* InThis, FReferenceCollector& Collector);
 	// End of UObject interface
 };
 
+UCLASS(Config = Engine)
 class UInt8Property : public UNumericProperty
 {
-	DECLARE_CASTED_CLASS_INTRINSIC(UInt8Property, UNumericProperty, 0, TEXT("/Script/CoreUObject"), CASTCLASS_FInt8Property)
+	GENERATED_BODY()
+
+public:
+ 	UInt8Property(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get())
+	: Super(ObjectInitializer)
+	{
+	}
 
 	UInt8Property(ECppProperty, int32 InOffset, EPropertyFlags InFlags)
 		: UNumericProperty(FObjectInitializer::Get(), EC_CppProperty, InOffset, InFlags)
@@ -234,9 +256,16 @@ class UInt8Property : public UNumericProperty
 	}
 };
 
+UCLASS(Config = Engine)
 class UInt16Property : public UNumericProperty
 {
-	DECLARE_CASTED_CLASS_INTRINSIC(UInt16Property, UNumericProperty, 0, TEXT("/Script/CoreUObject"), CASTCLASS_FInt16Property)
+	GENERATED_BODY()
+
+public:
+ 	UInt16Property(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get())
+	: Super(ObjectInitializer)
+	{
+	}
 
 	UInt16Property(ECppProperty, int32 InOffset, EPropertyFlags InFlags)
 	: UNumericProperty(FObjectInitializer::Get(), EC_CppProperty, InOffset, InFlags)
@@ -249,9 +278,16 @@ class UInt16Property : public UNumericProperty
 	}
 };
 
+UCLASS(Config = Engine)
 class UIntProperty : public UNumericProperty
 {
-	DECLARE_CASTED_CLASS_INTRINSIC(UIntProperty, UNumericProperty, 0, TEXT("/Script/CoreUObject"), CASTCLASS_FIntProperty)
+	GENERATED_BODY()
+
+public:
+ 	UIntProperty(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get())
+	: Super(ObjectInitializer)
+	{
+	}
 
 	UIntProperty(ECppProperty, int32 InOffset, EPropertyFlags InFlags)
 	: UNumericProperty(FObjectInitializer::Get(), EC_CppProperty, InOffset, InFlags)
@@ -264,9 +300,16 @@ class UIntProperty : public UNumericProperty
 	}
 };
 
+UCLASS(Config = Engine)
 class UInt64Property : public UNumericProperty
 {
-	DECLARE_CASTED_CLASS_INTRINSIC(UInt64Property, UNumericProperty, 0, TEXT("/Script/CoreUObject"), CASTCLASS_FInt64Property)
+	GENERATED_BODY()
+
+public:
+ 	UInt64Property(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get())
+	: Super(ObjectInitializer)
+	{
+	}
 
 	UInt64Property(ECppProperty, int32 InOffset, EPropertyFlags InFlags)
 	: UNumericProperty(FObjectInitializer::Get(), EC_CppProperty, InOffset, InFlags)
@@ -279,9 +322,16 @@ class UInt64Property : public UNumericProperty
 	}
 };
 
+UCLASS(Config = Engine)
 class UUInt16Property : public UNumericProperty
 {
-	DECLARE_CASTED_CLASS_INTRINSIC(UUInt16Property, UNumericProperty, 0, TEXT("/Script/CoreUObject"), CASTCLASS_FUInt16Property)
+	GENERATED_BODY()
+
+public:
+ 	UUInt16Property(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get())
+	: Super(ObjectInitializer)
+	{
+	}
 
 	UUInt16Property(ECppProperty, int32 InOffset, EPropertyFlags InFlags)
 	: UNumericProperty(FObjectInitializer::Get(), EC_CppProperty, InOffset, InFlags)
@@ -294,9 +344,16 @@ class UUInt16Property : public UNumericProperty
 	}
 };
 
+UCLASS(Config = Engine)
 class UUInt32Property : public UNumericProperty
 {
-	DECLARE_CASTED_CLASS_INTRINSIC(UUInt32Property, UNumericProperty, 0, TEXT("/Script/CoreUObject"), CASTCLASS_FUInt32Property)
+	GENERATED_BODY()
+
+public:
+	UUInt32Property(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get())
+	: Super(ObjectInitializer)
+	{
+	}
 
 	UUInt32Property( const FObjectInitializer& ObjectInitializer, ECppProperty, int32 InOffset, EPropertyFlags InFlags )
 	: UNumericProperty( ObjectInitializer, EC_CppProperty, InOffset, InFlags )
@@ -304,9 +361,16 @@ class UUInt32Property : public UNumericProperty
 	}
 };
 
+UCLASS(Config = Engine)
 class UUInt64Property : public UNumericProperty
 {
-	DECLARE_CASTED_CLASS_INTRINSIC(UUInt64Property, UNumericProperty, 0, TEXT("/Script/CoreUObject"), CASTCLASS_FUInt64Property)
+	GENERATED_BODY()
+
+public:
+	UUInt64Property(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get())
+	: Super(ObjectInitializer)
+	{
+	}
 
 	UUInt64Property(ECppProperty, int32 InOffset, EPropertyFlags InFlags)
 	: UNumericProperty(FObjectInitializer::Get(), EC_CppProperty, InOffset, InFlags)
@@ -319,9 +383,16 @@ class UUInt64Property : public UNumericProperty
 	}
 };
 
+UCLASS(Config = Engine)
 class UFloatProperty : public UNumericProperty
 {
-	DECLARE_CASTED_CLASS_INTRINSIC(UFloatProperty, UNumericProperty, 0, TEXT("/Script/CoreUObject"), CASTCLASS_FFloatProperty)
+	GENERATED_BODY()
+
+public:
+	UFloatProperty(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get())
+	: Super(ObjectInitializer)
+	{
+	}
 
 	UFloatProperty(ECppProperty, int32 InOffset, EPropertyFlags InFlags)
 	: UNumericProperty(FObjectInitializer::Get(), EC_CppProperty, InOffset, InFlags)
@@ -334,9 +405,16 @@ class UFloatProperty : public UNumericProperty
 	}
 };
 
+UCLASS(Config=Engine)
 class UDoubleProperty : public UNumericProperty
 {
-	DECLARE_CASTED_CLASS_INTRINSIC(UDoubleProperty, UNumericProperty, 0, TEXT("/Script/CoreUObject"), CASTCLASS_FDoubleProperty)
+	GENERATED_BODY()
+
+public:
+	UDoubleProperty(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get())
+	: Super(ObjectInitializer)
+	{
+	}
 
 	UDoubleProperty(ECppProperty, int32 InOffset, EPropertyFlags InFlags)
 	: UNumericProperty(FObjectInitializer::Get(), EC_CppProperty, InOffset, InFlags)
@@ -349,9 +427,10 @@ class UDoubleProperty : public UNumericProperty
 	}
 };
 
+UCLASS(Config = Engine)
 class UBoolProperty : public UProperty
 {
-	DECLARE_CASTED_CLASS_INTRINSIC_NO_CTOR(UBoolProperty, UProperty, 0, TEXT("/Script/CoreUObject"), CASTCLASS_FBoolProperty, NO_API)
+	GENERATED_BODY()
 
 	// Variables.
 public:
@@ -410,20 +489,27 @@ public:
 	/**
 	 * If the return value is true this UBoolProperty represents C++ bool type.
 	 */
-	FORCEINLINE bool IsNativeBool() const
+	UE_FORCEINLINE_HINT bool IsNativeBool() const
 	{
 		return FieldMask == 0xff;
 	}
 };
 
+UCLASS(Abstract, Config = Engine)
 class UObjectPropertyBase : public UProperty
 {
-	DECLARE_CASTED_CLASS_INTRINSIC(UObjectPropertyBase, UProperty, CLASS_Abstract, TEXT("/Script/CoreUObject"), CASTCLASS_FObjectPropertyBase)
+	GENERATED_BODY()
 
 public:
 
 	// Variables.
+	UPROPERTY(SkipSerialization)
 	TObjectPtr<class UClass> PropertyClass;
+
+	UObjectPropertyBase(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get())
+		: Super(ObjectInitializer)
+	{
+	}
 
 	UObjectPropertyBase(ECppProperty, int32 InOffset, EPropertyFlags InFlags, UClass* InClass = NULL)
 		: UProperty(FObjectInitializer::Get(), EC_CppProperty, InOffset, InFlags)
@@ -437,20 +523,26 @@ public:
 
 	// UObject interface
 	COREUOBJECT_API virtual void Serialize( FArchive& Ar ) override;
-	static COREUOBJECT_API void AddReferencedObjects(UObject* InThis, FReferenceCollector& Collector);
 	COREUOBJECT_API virtual void BeginDestroy() override;
 	// End of UObject interface
 
 #if USE_UPROPERTY_LOAD_DEFERRING
 	COREUOBJECT_API void SetPropertyClass(UClass* NewPropertyClass);
 #else
-	FORCEINLINE void SetPropertyClass(UClass* NewPropertyClass) { PropertyClass = NewPropertyClass; }
+	UE_FORCEINLINE_HINT void SetPropertyClass(UClass* NewPropertyClass) { PropertyClass = NewPropertyClass; }
 #endif // USE_UPROPERTY_LOAD_DEFERRING
 };
 
+UCLASS(Config = Engine)
 class UObjectProperty : public UObjectPropertyBase
 {
-	DECLARE_CASTED_CLASS_INTRINSIC(UObjectProperty, UObjectPropertyBase, 0, TEXT("/Script/CoreUObject"), CASTCLASS_FObjectProperty)
+	GENERATED_BODY()
+
+public:
+	UObjectProperty(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get())
+		: Super(ObjectInitializer)
+	{
+	}
 
 	UObjectProperty(ECppProperty, int32 InOffset, EPropertyFlags InFlags, UClass* InClass)
 		: UObjectPropertyBase(FObjectInitializer::Get(), EC_CppProperty, InOffset, InFlags, InClass)
@@ -463,9 +555,16 @@ class UObjectProperty : public UObjectPropertyBase
 	}
 };
 
+UCLASS(Config = Engine)
 class UWeakObjectProperty : public UObjectPropertyBase
 {
-	DECLARE_CASTED_CLASS_INTRINSIC(UWeakObjectProperty, UObjectPropertyBase, 0, TEXT("/Script/CoreUObject"), CASTCLASS_FWeakObjectProperty)
+	GENERATED_BODY()
+
+public:
+	UWeakObjectProperty(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get())
+	: Super(ObjectInitializer)
+	{
+	}
 
 	UWeakObjectProperty(ECppProperty, int32 InOffset, EPropertyFlags InFlags, UClass* InClass)
 	: UObjectPropertyBase(FObjectInitializer::Get(), EC_CppProperty, InOffset, InFlags, InClass)
@@ -478,9 +577,16 @@ class UWeakObjectProperty : public UObjectPropertyBase
 	}
 };
 
+UCLASS(Config = Engine)
 class ULazyObjectProperty : public UObjectPropertyBase
 {
-	DECLARE_CASTED_CLASS_INTRINSIC(ULazyObjectProperty, UObjectPropertyBase, 0, TEXT("/Script/CoreUObject"), CASTCLASS_FLazyObjectProperty)
+	GENERATED_BODY()
+
+public:
+	ULazyObjectProperty(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get())
+	: Super(ObjectInitializer)
+	{
+	}
 
 	ULazyObjectProperty(ECppProperty, int32 InOffset, EPropertyFlags InFlags, UClass* InClass)
 	: UObjectPropertyBase(FObjectInitializer::Get(), EC_CppProperty, InOffset, InFlags, InClass)
@@ -493,9 +599,16 @@ class ULazyObjectProperty : public UObjectPropertyBase
 	}
 };
 
+UCLASS(Config = Engine)
 class USoftObjectProperty : public UObjectPropertyBase
 {
-	DECLARE_CASTED_CLASS_INTRINSIC(USoftObjectProperty, UObjectPropertyBase, 0, TEXT("/Script/CoreUObject"), CASTCLASS_FSoftObjectProperty)
+	GENERATED_BODY()
+
+public:
+	USoftObjectProperty(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get())
+	: Super(ObjectInitializer)
+	{
+	}
 
 	USoftObjectProperty(ECppProperty, int32 InOffset, EPropertyFlags InFlags, UClass* InClass)
 	: UObjectPropertyBase(FObjectInitializer::Get(), EC_CppProperty, InOffset, InFlags, InClass)
@@ -506,14 +619,21 @@ class USoftObjectProperty : public UObjectPropertyBase
 	{}
 };
 
+UCLASS(Config = Engine)
 class UClassProperty : public UObjectProperty
 {
-	DECLARE_CASTED_CLASS_INTRINSIC(UClassProperty, UObjectProperty, 0, TEXT("/Script/CoreUObject"), CASTCLASS_FClassProperty)
+	GENERATED_BODY()
 
 public:
 
 	// Variables.
+	UPROPERTY(SkipSerialization)
 	TObjectPtr<class UClass> MetaClass;
+
+	UClassProperty(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get())
+		: Super(ObjectInitializer)
+	{
+	}
 
 	UClassProperty(ECppProperty, int32 InOffset, EPropertyFlags InFlags, UClass* InMetaClass, UClass* InClassType)
 		: UObjectProperty(FObjectInitializer::Get(), EC_CppProperty, InOffset, InFlags, InClassType ? InClassType : UClass::StaticClass())
@@ -529,7 +649,6 @@ public:
 
 	// UObject interface
 	COREUOBJECT_API virtual void Serialize( FArchive& Ar ) override;
-	static COREUOBJECT_API void AddReferencedObjects(UObject* InThis, FReferenceCollector& Collector);
 	COREUOBJECT_API virtual void BeginDestroy() override;
 	// End of UObject interface
 
@@ -545,18 +664,25 @@ public:
 #if USE_UPROPERTY_LOAD_DEFERRING
 	COREUOBJECT_API void SetMetaClass(UClass* NewMetaClass);
 #else
-	FORCEINLINE void SetMetaClass(UClass* NewMetaClass) { MetaClass = NewMetaClass; }
+	UE_FORCEINLINE_HINT void SetMetaClass(UClass* NewMetaClass) { MetaClass = NewMetaClass; }
 #endif // USE_UPROPERTY_LOAD_DEFERRING
 };
 
+UCLASS(Config = Engine)
 class USoftClassProperty : public USoftObjectProperty
 {
-	DECLARE_CASTED_CLASS_INTRINSIC(USoftClassProperty, USoftObjectProperty, 0, TEXT("/Script/CoreUObject"), CASTCLASS_FSoftClassProperty)
+	GENERATED_BODY()
 
 public:
 
 	// Variables.
+	UPROPERTY(SkipSerialization)
 	TObjectPtr<class UClass> MetaClass;
+
+	USoftClassProperty(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get())
+		: Super(ObjectInitializer)
+	{
+	}
 
 	USoftClassProperty(ECppProperty, int32 InOffset, EPropertyFlags InFlags, UClass* InMetaClass)
 		: Super(FObjectInitializer::Get(), EC_CppProperty, InOffset, InFlags, UClass::StaticClass())
@@ -570,7 +696,6 @@ public:
 
 	// UObject interface
 	COREUOBJECT_API virtual void Serialize( FArchive& Ar ) override;
-	static COREUOBJECT_API void AddReferencedObjects(UObject* InThis, FReferenceCollector& Collector);
 	COREUOBJECT_API virtual void BeginDestroy() override;
 	// End of UObject interface
 
@@ -586,18 +711,25 @@ public:
 #if USE_UPROPERTY_LOAD_DEFERRING
 	COREUOBJECT_API void SetMetaClass(UClass* NewMetaClass);
 #else
-	FORCEINLINE void SetMetaClass(UClass* NewMetaClass) { MetaClass = NewMetaClass; }
+	UE_FORCEINLINE_HINT void SetMetaClass(UClass* NewMetaClass) { MetaClass = NewMetaClass; }
 #endif // USE_UPROPERTY_LOAD_DEFERRING
 };
 
+UCLASS(Config = Engine)
 class UInterfaceProperty : public UProperty
 {
-	DECLARE_CASTED_CLASS_INTRINSIC(UInterfaceProperty, UProperty, 0, TEXT("/Script/CoreUObject"), CASTCLASS_FInterfaceProperty)
+	GENERATED_BODY()
 
 public:
 
 	/** The native interface class that this interface property refers to */
+	UPROPERTY(SkipSerialization)
 	TObjectPtr<class	UClass>		InterfaceClass;
+
+	UInterfaceProperty(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get())
+	: Super(ObjectInitializer)
+	{
+	}
 
 	UInterfaceProperty(ECppProperty, int32 InOffset, EPropertyFlags InFlags, UClass* InInterfaceClass)
 	: UProperty(FObjectInitializer::Get(), EC_CppProperty, InOffset, (InFlags & ~CPF_InterfaceClearMask))
@@ -614,7 +746,6 @@ public:
 	// UObject interface
 	COREUOBJECT_API virtual void Serialize( FArchive& Ar ) override;
 	COREUOBJECT_API virtual void BeginDestroy() override;
-	static COREUOBJECT_API void AddReferencedObjects(UObject* InThis, FReferenceCollector& Collector);
 	// End of UObject interface
 
 	/**
@@ -629,14 +760,20 @@ public:
 #if USE_UPROPERTY_LOAD_DEFERRING
 	COREUOBJECT_API void SetInterfaceClass(UClass* NewInterfaceClass);
 #else
-	FORCEINLINE void SetInterfaceClass(UClass* NewInterfaceClass) { InterfaceClass = NewInterfaceClass; }
+	UE_FORCEINLINE_HINT void SetInterfaceClass(UClass* NewInterfaceClass) { InterfaceClass = NewInterfaceClass; }
 #endif // USE_UPROPERTY_LOAD_DEFERRING
 };
 
+UCLASS(Config = Engine)
 class UNameProperty : public UProperty
 {
-	DECLARE_CASTED_CLASS_INTRINSIC(UNameProperty, UProperty, 0, TEXT("/Script/CoreUObject"), CASTCLASS_FNameProperty)
+	GENERATED_BODY()
 public:
+
+	UNameProperty(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get())
+	: Super(ObjectInitializer)
+	{
+	}
 
 	UNameProperty(ECppProperty, int32 InOffset, EPropertyFlags InFlags)
 	: UProperty(FObjectInitializer::Get(), EC_CppProperty, InOffset, InFlags)
@@ -649,10 +786,16 @@ public:
 	}
 };
 
+UCLASS(Config = Engine)
 class UStrProperty : public UProperty
 {
-	DECLARE_CASTED_CLASS_INTRINSIC(UStrProperty, UProperty, 0, TEXT("/Script/CoreUObject"), CASTCLASS_FStrProperty)
+	GENERATED_BODY()
 public:
+
+	UStrProperty(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get())
+	: Super(ObjectInitializer)
+	{
+	}
 
 	UStrProperty(ECppProperty, int32 InOffset, EPropertyFlags InFlags)
 	: UProperty(FObjectInitializer::Get(), EC_CppProperty, InOffset, InFlags)
@@ -665,14 +808,21 @@ public:
 	}
 };
 
+UCLASS(Config = Engine)
 class UArrayProperty : public UProperty
 {
-	DECLARE_CASTED_CLASS_INTRINSIC(UArrayProperty, UProperty, 0, TEXT("/Script/CoreUObject"), CASTCLASS_FArrayProperty)
+	GENERATED_BODY()
 
 public:
 
 	// Variables.
+	UPROPERTY(SkipSerialization)
 	TObjectPtr<UProperty> Inner;
+
+	UArrayProperty(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get())
+	: Super(ObjectInitializer)
+	{
+	}
 
 	UArrayProperty(ECppProperty, int32 InOffset, EPropertyFlags InFlags)
 	: UProperty(FObjectInitializer::Get(), EC_CppProperty, InOffset, InFlags)
@@ -686,73 +836,95 @@ public:
 
 	// UObject interface
 	COREUOBJECT_API virtual void Serialize( FArchive& Ar ) override;
-	static COREUOBJECT_API void AddReferencedObjects(UObject* InThis, FReferenceCollector& Collector);
 	// End of UObject interface
 };
 
+UCLASS(Config = Engine)
 class UMapProperty : public UProperty
 {
-	DECLARE_CASTED_CLASS_INTRINSIC(UMapProperty, UProperty, 0, TEXT("/Script/CoreUObject"), CASTCLASS_FMapProperty)
+	GENERATED_BODY()
 
 public:
 
 	// Properties representing the key type and value type of the contained pairs
+	UPROPERTY(SkipSerialization)
 	TObjectPtr<UProperty>       KeyProp;
+	UPROPERTY(SkipSerialization)
 	TObjectPtr<UProperty>       ValueProp;
 	FScriptMapLayout MapLayout;
 
+	UMapProperty(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get())
+	: Super(ObjectInitializer)
+	{
+	}
 	COREUOBJECT_API UMapProperty(const FObjectInitializer& ObjectInitializer, ECppProperty, int32 InOffset, EPropertyFlags InFlags);
 
 	// UObject interface
 	COREUOBJECT_API virtual void Serialize(FArchive& Ar) override;
-	static COREUOBJECT_API void AddReferencedObjects(UObject* InThis, FReferenceCollector& Collector);
 	// End of UObject interface
 };
 
+UCLASS(Config = Engine)
 class USetProperty : public UProperty
 {
-	DECLARE_CASTED_CLASS_INTRINSIC(USetProperty, UProperty, 0, TEXT("/Script/CoreUObject"), CASTCLASS_FSetProperty)
+	GENERATED_BODY()
 
 public:
 
 	// Properties representing the key type and value type of the contained pairs
+	UPROPERTY(SkipSerialization)
 	TObjectPtr<UProperty>       ElementProp;
 	FScriptSetLayout SetLayout;
 
+	USetProperty(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get())
+	: Super(ObjectInitializer)
+	{
+	}
 	COREUOBJECT_API USetProperty(const FObjectInitializer& ObjectInitializer, ECppProperty, int32 InOffset, EPropertyFlags InFlags);
 
 	// UObject interface
 	COREUOBJECT_API virtual void Serialize(FArchive& Ar) override;
-	static COREUOBJECT_API void AddReferencedObjects(UObject* InThis, FReferenceCollector& Collector);
 	// End of UObject interface
 };
 
+UCLASS(Config = Engine)
 class UStructProperty : public UProperty
 {
-	DECLARE_CASTED_CLASS_INTRINSIC(UStructProperty, UProperty, 0, TEXT("/Script/CoreUObject"), CASTCLASS_FStructProperty)
+	GENERATED_BODY()
 
 public:
 
 	// Variables.
+	UPROPERTY(SkipSerialization)
 	TObjectPtr<class UScriptStruct> Struct;
 
+	UStructProperty(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get())
+	: Super(ObjectInitializer)
+	{
+	}
 	COREUOBJECT_API UStructProperty(ECppProperty, int32 InOffset, EPropertyFlags InFlags, UScriptStruct* InStruct);
 	COREUOBJECT_API UStructProperty( const FObjectInitializer& ObjectInitializer, ECppProperty, int32 InOffset, EPropertyFlags InFlags, UScriptStruct* InStruct );
 
 	// UObject interface
 	COREUOBJECT_API virtual void Serialize( FArchive& Ar ) override;
-	static COREUOBJECT_API void AddReferencedObjects(UObject* InThis, FReferenceCollector& Collector);
 	// End of UObject interface
 };
 
+UCLASS(Config = Engine)
 class UDelegateProperty : public UProperty
 {
-	DECLARE_CASTED_CLASS_INTRINSIC(UDelegateProperty, UProperty, 0, TEXT("/Script/CoreUObject"), CASTCLASS_FDelegateProperty)
+	GENERATED_BODY()
 
 public:
 
 	/** Points to the source delegate function (the function declared with the delegate keyword) used in the declaration of this delegate property. */
-	UFunction* SignatureFunction;
+	UPROPERTY(SkipSerialization)
+	TObjectPtr<UFunction> SignatureFunction;
+
+	UDelegateProperty(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get())
+	: Super(ObjectInitializer)
+	{
+	}
 
 	UDelegateProperty(ECppProperty, int32 InOffset, EPropertyFlags InFlags, UFunction* InSignatureFunction = NULL)
 	: UProperty(FObjectInitializer::Get(), EC_CppProperty, InOffset, InFlags)
@@ -772,14 +944,21 @@ public:
 	// End of UObject interface
 };
 
+UCLASS(Abstract, Config = Engine)
 class UMulticastDelegateProperty : public UProperty
 {
-	DECLARE_CASTED_CLASS_INTRINSIC(UMulticastDelegateProperty, UProperty, CLASS_Abstract, TEXT("/Script/CoreUObject"), CASTCLASS_FMulticastDelegateProperty)
+	GENERATED_BODY()
 
 public:
 
 	/** Points to the source delegate function (the function declared with the delegate keyword) used in the declaration of this delegate property. */
-	UFunction* SignatureFunction;
+	UPROPERTY(SkipSerialization)
+	TObjectPtr<UFunction> SignatureFunction;
+
+	UMulticastDelegateProperty(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get())
+		: Super(ObjectInitializer)
+	{
+	}
 
 	UMulticastDelegateProperty(const FObjectInitializer& ObjectInitializer, ECppProperty, int32 InOffset, EPropertyFlags InFlags, UFunction* InSignatureFunction = nullptr)
 		: UProperty(ObjectInitializer, EC_CppProperty, InOffset, InFlags)
@@ -793,11 +972,16 @@ public:
 	// End of UObject interface
 };
 
+UCLASS(Config = Engine)
 class UMulticastInlineDelegateProperty : public UMulticastDelegateProperty
 {
-	DECLARE_CASTED_CLASS_INTRINSIC(UMulticastInlineDelegateProperty, UMulticastDelegateProperty, 0, TEXT("/Script/CoreUObject"), CASTCLASS_FMulticastInlineDelegateProperty)
+	GENERATED_BODY()
 
 public:
+	UMulticastInlineDelegateProperty(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get())
+	: Super(ObjectInitializer)
+	{
+	}
 
 	UMulticastInlineDelegateProperty(ECppProperty, int32 InOffset, EPropertyFlags InFlags, UFunction* InSignatureFunction = nullptr)
 	: UMulticastDelegateProperty(FObjectInitializer::Get(), EC_CppProperty, InOffset, InFlags, InSignatureFunction)
@@ -810,11 +994,17 @@ public:
 	}
 };
 
+UCLASS(Config = Engine)
 class UMulticastSparseDelegateProperty : public UMulticastDelegateProperty
 {
-	DECLARE_CASTED_CLASS_INTRINSIC(UMulticastSparseDelegateProperty, UMulticastDelegateProperty, 0, TEXT("/Script/CoreUObject"), CASTCLASS_FMulticastSparseDelegateProperty)
+	GENERATED_BODY()
 
 public:
+
+	UMulticastSparseDelegateProperty(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get())
+	: Super(ObjectInitializer)
+	{
+	}
 
 	UMulticastSparseDelegateProperty(ECppProperty, int32 InOffset, EPropertyFlags InFlags, UFunction* InSignatureFunction = nullptr)
 	: UMulticastDelegateProperty(FObjectInitializer::Get(), EC_CppProperty, InOffset, InFlags, InSignatureFunction)
@@ -827,28 +1017,41 @@ public:
 	}
 };
 
+
+UCLASS(Config = Engine)
 class UEnumProperty : public UProperty
 {
-	DECLARE_CASTED_CLASS_INTRINSIC(UEnumProperty, UProperty, 0, TEXT("/Script/CoreUObject"), CASTCLASS_FEnumProperty)
+	GENERATED_BODY()
 
 public:
+	UEnumProperty(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get()) 
+	: Super(ObjectInitializer)
+	{
+	}
 	COREUOBJECT_API UEnumProperty(const FObjectInitializer& ObjectInitializer, UEnum* InEnum);
 	COREUOBJECT_API UEnumProperty(const FObjectInitializer& ObjectInitializer, ECppProperty, int32 InOffset, EPropertyFlags InFlags, UEnum* InEnum);
 
 	// UObject interface
 	COREUOBJECT_API virtual void Serialize(FArchive& Ar) override;
-	static COREUOBJECT_API void AddReferencedObjects(UObject* InThis, FReferenceCollector& Collector);
 	// End of UObject interface
 
+	UPROPERTY(SkipSerialization)
 	TObjectPtr<UNumericProperty> UnderlyingProp; // The property which represents the underlying type of the enum
+	UPROPERTY(SkipSerialization)
 	TObjectPtr<UEnum> Enum; // The enum represented by this property
 };
 
+UCLASS(Config = Engine)
 class UTextProperty : public UProperty
 {
-	DECLARE_CASTED_CLASS_INTRINSIC(UTextProperty, UProperty, 0, TEXT("/Script/CoreUObject"), CASTCLASS_FTextProperty)
+	GENERATED_BODY()
 
 public:
+
+	UTextProperty(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get())
+	: UProperty(ObjectInitializer)
+	{
+	}
 
 	UTextProperty(ECppProperty, int32 InOffset, EPropertyFlags InFlags)
 	: UProperty(FObjectInitializer::Get(), EC_CppProperty, InOffset, InFlags)

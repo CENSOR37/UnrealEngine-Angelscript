@@ -96,6 +96,8 @@ public:
 	void SetIsGenerator(bool bValue);
 	bool HasCalledPopulate() const;
 	void SetHasCalledPopulate(bool bValue);
+	bool IsCopyChunkAssignmentFromGenerator() const;
+	void SetCopyChunkAssignmentFromGenerator(bool bValue);
 
 	/**
 	 * Steal the list of cached objects to call BeginCacheForCookedPlatformData on from the PackageData,
@@ -178,6 +180,7 @@ private:
 	bool bIssuedUndeclaredMovedObjectsWarning : 1;
 	bool bGenerator : 1;
 	bool bHasCalledPopulate : 1;
+	bool bCopyChunkAssignmentFromGenerator : 1;
 
 	friend UE::Cook::FGenerationHelper;
 };
@@ -246,7 +249,17 @@ public:
 	 */
 	bool IsValid();
 
-	/** Accessor for the packages to generate, will be empty if invalid or if TryGenerateList was not yet called. */
+	/**
+	 * True if ReportGenerationManifest requested that the generator package should be cooksaved as well. Returns true
+	 * if not initialized. Does not call Initialize. 
+	 */
+	bool IsSaveGenerator() const;
+	/**
+	 * True if we detected that we need to skip save of the generator package because it was already cooked in the
+	 * basegame and we only need to cook any new generated packages that it has.
+	 */
+	bool IsSkipSaveExistingGenerator() const;
+	/** Accessor for the packages to generate, empty if invalid or TryReportGenerationManifest was not yet called. */
 	TArrayView<FCookGenerationInfo> GetPackagesToGenerate();
 	/** Return the GenerationInfo used to save the generator package's UPackage. Does not call Initialize. */
 	FCookGenerationInfo& GetOwnerInfo();
@@ -295,15 +308,28 @@ public:
 	 * Does not call initialize.
 	 */
 	TArray<FName> ReleaseExternalActorDependencies();
-
-	/** Call the Splitter's GetGenerateList and create the PackageDatas. Logs errors and returns false on failure. */
-	bool TryGenerateList();
 	/**
-	 * Call the Splitter's PopulateGeneratorPackage if not yet called. Assumes GenerateList has been called. Logs
-	 * errors and returns false on failure.
+	 * Return whether PumpRequests on the director has processed all of the generated package requests, and we have
+	 * done any followup configuration based on data about those generated packages in previous cooks.
+	 */
+	bool IsQueuedGeneratedPackagesFencePassed() const;
+
+	/**
+	 * Call the Splitter's ReportGenerationManifest and create the PackageDatas. Logs errors and returns false
+	 * on failure.
+	 */
+	bool TryReportGenerationManifest();
+	/**
+	 * Call the Splitter's PopulateGeneratorPackage if not yet called. Assumes GenerateList has been called.
+	 * This function executes support operations, needed for Populate and other calls, even if
+	 * PopulateGeneratorPackage is not allowed to be called due to skipping of the Generator's package save.
+	 * bPopulateCallAllowed=false executes those support functions without calling Populate.
+	 *
+	 * Logs errors and returns false on failure.
 	 */
 	bool TryCallPopulateGeneratorPackage(
-		TArray<ICookPackageSplitter::FGeneratedPackageForPopulate>& InOutGeneratedPackagesForPresave);
+		TArray<ICookPackageSplitter::FGeneratedPackageForPopulate>& InOutGeneratedPackagesForPresave,
+		bool bPopulateCallAllowed = true);
 	/**
 	 * Call the Splitter's PopulateGeneratedPackage if not yet called. Assumes GenerateList has been called. Logs
 	 * errors and returns false on failure.
@@ -331,6 +357,11 @@ public:
 	 * Calls the proper followup events locally and on all Workers. Does not call Initialize.
 	 */
 	void OnRequestFencePassed(UCookOnTheFlyServer& COTFS);
+	/**
+	 * Called on Directors and CookWorkers when we discover that the generator was saved in the basegame and we should
+	 * skip its save in this session but still save any new generatedpackages.
+	 */
+	void OnSkipSaveExistingGenerator();
 	/**
 	 * Called on Directors and Workers when the RequestFence added from EndQueueGeneratedPackages has passed.
 	 * Does not call Initialize.
@@ -447,7 +478,7 @@ public:
 	int32& GetMPCookNextAssignmentIndex();
 
 	/**
-	 * Called for each of the generated packages that were discovered when TryGenerateList was called on a
+	 * Called for each of the generated packages that were discovered when TryReportGenerationManifest was called on a
 	 * remote CookWorker. Does not call Initialize.
 	 */
 	void TrackGeneratedPackageListedRemotely(UCookOnTheFlyServer& COTFS, FPackageData& PackageData,
@@ -589,13 +620,16 @@ private:
 		ICookPackageSplitter::EGeneratedRequiresGenerator::None;
 	bool bUseInternalReferenceToAvoidGarbageCollect = false;
 	bool bRequiresGeneratorPackageDestructBeforeResplit = false;
-	bool bGeneratedList = false;
+	bool bReportedManifest = false;
+	bool bSaveGenerator = true;
+	bool bSkipSaveExistingGenerator = false;
 	bool bCurrentGCHasKeptGeneratorPackage = false;
 	bool bCurrentGCHasKeptGeneratorKeepPackages = false;
 	bool bKeepForAllSavedOrGC = false;
 	bool bKeepForCompletedAllSavesMessage = false;
 	bool bNeedConfirmGeneratorPackageDestroyed = false;
 	bool bHasFinishedQueueGeneratedPackages = false;
+	bool bQueuedGeneratedPackagesFencePassed = false;
 	bool bDeferEvents = false;
 	bool bSentAllSavesCompleted = false;
 
@@ -693,6 +727,16 @@ inline void FCookGenerationInfo::SetHasCalledPopulate(bool bValue)
 	bHasCalledPopulate = bValue;
 }
 
+inline bool FCookGenerationInfo::IsCopyChunkAssignmentFromGenerator() const
+{
+	return bCopyChunkAssignmentFromGenerator;
+}
+
+inline void FCookGenerationInfo::SetCopyChunkAssignmentFromGenerator(bool bValue)
+{
+	bCopyChunkAssignmentFromGenerator = bValue;
+}
+
 inline TConstArrayView<FAssetDependency> FCookGenerationInfo::GetDependencies() const
 {
 	return PackageDependencies;
@@ -778,6 +822,16 @@ inline bool FGenerationHelper::IsValid()
 	return InitializeStatus == EInitializeStatus::Valid;
 }
 
+inline bool FGenerationHelper::IsSaveGenerator() const
+{
+	return bSaveGenerator;
+}
+
+inline bool FGenerationHelper::IsSkipSaveExistingGenerator() const
+{
+	return bSkipSaveExistingGenerator;
+}
+
 inline TArrayView<UE::Cook::FCookGenerationInfo> FGenerationHelper::GetPackagesToGenerate()
 {
 	ConditionalInitialize();
@@ -849,6 +903,11 @@ inline TArray<FName> FGenerationHelper::ReleaseExternalActorDependencies()
 	TArray<FName> Result = MoveTemp(ExternalActorDependencies);
 	ExternalActorDependencies.Empty();
 	return Result;
+}
+
+inline bool FGenerationHelper::IsQueuedGeneratedPackagesFencePassed() const
+{
+	return bQueuedGeneratedPackagesFencePassed;
 }
 
 inline const TMap<FName, FAssetPackageData>& FGenerationHelper::GetPreviousGeneratedPackages(

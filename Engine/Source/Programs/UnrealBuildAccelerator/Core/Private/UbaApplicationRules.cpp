@@ -131,6 +131,11 @@ namespace uba
 		{
 			return true; // .pch
 		}
+
+		virtual bool CanExist(StringView file) const override
+		{
+			return !file.EndsWith(TCV("vctip.exe")); // This is hacky but we don't want to start vctip.exe
+		}
 	};
 
 	class ApplicationRulesVcLink : public ApplicationRulesVC
@@ -157,9 +162,9 @@ namespace uba
 			return fileName.Contains(TCV(".sup.")); // .sup.lib/exp are throw-away files that we don't want created
 		}
 
-		virtual bool CanExist(const tchar* file) const override
+		virtual bool CanExist(StringView file) const override
 		{
-			return Contains(file, TC("vctip.exe")) == false; // This is hacky but we don't want to start vctip.exe
+			return !file.EndsWith(TCV("vctip.exe")); // This is hacky but we don't want to start vctip.exe
 		}
 
 		virtual u64 FileTypeMaxSize(const StringView& file, bool isSystemOrTempFile) const override
@@ -244,6 +249,11 @@ namespace uba
 				|| fileName.Contains(TCV(".pdb.tmp"))
 				|| (fileName.EndsWith(TCV(".manifest")) && fileName.Contains(systemTemp)) // Used between lld-link.exe and mt.exe (test compiling AutoRTFMEngineTests)
 				;
+		}
+
+		virtual bool CloseFileMappingAfterUse(StringView fileName) const override
+		{
+			return true;
 		}
 	};
 
@@ -367,7 +377,7 @@ namespace uba
 
 		virtual bool KeepInMemory(StringView fileName, StringView systemTemp, bool isRunningRemote, bool isWrite) const override
 		{
-			return fileName.StartsWith(systemTemp);
+			return fileName.count > systemTemp.count && fileName.StartsWith(systemTemp);
 		}
 	};
 
@@ -386,6 +396,11 @@ namespace uba
 		}
 
 		virtual bool CanDependOnCompressedFiles() override
+		{
+			return true;
+		}
+
+		virtual bool CloseFileMappingAfterUse(StringView fileName) const override
 		{
 			return true;
 		}
@@ -458,6 +473,11 @@ namespace uba
 		{
 			return true;
 		}
+
+		virtual bool CloseFileMappingAfterUse(StringView fileName) const override
+		{
+			return true;
+		}
 	};
 
 	class ApplicationRulesClangPlusPlusExePlatform2 : public ApplicationRulesClangPlusPlusExe
@@ -497,6 +517,11 @@ namespace uba
 		}
 
 		virtual bool CanDependOnCompressedFiles() override
+		{
+			return true;
+		}
+
+		virtual bool CloseFileMappingAfterUse(StringView fileName) const override
 		{
 			return true;
 		}
@@ -630,7 +655,6 @@ namespace uba
 		{
 			return fileName.EndsWith(TCV(".c.d"))
 				|| fileName.EndsWith(TCV(".h.d"))
-				|| fileName.EndsWith(TCV(".h.d"))
 				|| fileName.EndsWith(TCV(".cc.d"))
 				|| fileName.EndsWith(TCV(".cpp.d"))
 				|| fileName.EndsWith(TCV(".iwyu"))
@@ -678,6 +702,11 @@ namespace uba
 		{
 			return DependencyCrawlerType_MsvcLinker;
 		}
+
+		virtual bool ReportAllExceptions() const override
+		{
+			return true;
+		}
 	};
 
 	class ApplicationRulesUbaTestApp : public ApplicationRules
@@ -690,6 +719,15 @@ namespace uba
 		virtual bool IsInvisible(const StringView& fileName) const override
 		{
 			return fileName.EndsWith(TCV(".out"));
+		}
+	};
+
+	class ApplicationRulesIcxExe : public ApplicationRulesClangClExe
+	{
+		using Super = ApplicationRulesClangClExe;
+		virtual bool IsOutputFile(StringView fileName, StringView systemTemp) const override
+		{
+			return Super::IsOutputFile(fileName, systemTemp) || (fileName.count > systemTemp.count && fileName.StartsWith(systemTemp));
 		}
 	};
 
@@ -749,11 +787,14 @@ namespace uba
 			{ ApplicationHash(TC("instr-clang-cl.exe")),		new ApplicationRulesClangClExe() },
 			{ ApplicationHash(TC("include-what-you-use.exe")),	new ApplicationRulesIWYU() },
 			{ ApplicationHash(TC("ubatestapp.exe")),			new ApplicationRulesUbaTestApp() },
+			{ ApplicationHash(TC("pgocvt.exe")),				new ApplicationRulesLinkExe() },
+			{ ApplicationHash(TC("icx.exe")),					new ApplicationRulesIcxExe() },
 			//{ L"MSBuild.dll"),				new ApplicationRules() },
 			//{ L"BreakpadSymbolEncoder.exe"),	new ApplicationRulesClang() },
 			//{ L"cmd.exe"),		new ApplicationRules() },
 #else
 			{ ApplicationHash(TC("clang++")),					new ApplicationRulesClangPlusPlusExe() },
+			{ ApplicationHash(TC("verse-clang++")),				new ApplicationRulesClangPlusPlusExe() },
 			{ ApplicationHash(TC("ld.lld")),					new ApplicationRulesLdLLdExe() },
 			{ ApplicationHash(TC("ispc")),						new ApplicationRulesISPCExe() },
 			{ ApplicationHash(TC("shadercompileworker")),		new ApplicationRulesShaderCompileWorker() },

@@ -2,50 +2,11 @@
 
 #pragma once
 
-#include "IMessageContext.h"
+#include "ILiveLinkHubClientsModel.h"
 #include "LiveLinkHubMessages.h"
 
 #include "LiveLinkHubUEClientInfo.generated.h"
 
-/**
- * Identifier for a UE client receiving data from the hub.
- */
-USTRUCT()
-struct FLiveLinkHubClientId
-{
-	GENERATED_BODY()
-
-	/** Default constructor, should only be used by the reflection code. */
-	FLiveLinkHubClientId() = default;
-
-	static FLiveLinkHubClientId NewId()
-	{
-		FLiveLinkHubClientId Id{};
-		Id.Guid = FGuid::NewGuid();
-		return Id;
-	}
-
-	bool IsValid() const
-	{
-		return Guid.IsValid();
-	}
-
-	/** Get the hash of this ID. */
-	friend uint32 GetTypeHash(FLiveLinkHubClientId Id)
-	{
-		return GetTypeHash(Id.Guid);
-	}
-
-	bool operator==(const FLiveLinkHubClientId& Other) const
-	{
-		return Guid == Other.Guid;
-	}
-
-private:
-	/** Unique identifier for this client. */
-	UPROPERTY()
-	FGuid Guid;
-};
 
 /** Wrapper around FLiveLinkClientInfoMessage that adds additional info. Used mainly to display information about a client in the UI. */
 USTRUCT()
@@ -55,8 +16,8 @@ struct FLiveLinkHubUEClientInfo
 
 	FLiveLinkHubUEClientInfo() = default;
 
-	explicit FLiveLinkHubUEClientInfo(const FLiveLinkClientInfoMessage& InClientInfo)
-		: Id(FLiveLinkHubClientId::NewId())
+	explicit FLiveLinkHubUEClientInfo(const FLiveLinkClientInfoMessage& InClientInfo, FLiveLinkHubClientId InClientId = FLiveLinkHubClientId::NewId())
+		: Id(InClientId)
 		, LongName(InClientInfo.LongName)
 		, Status(InClientInfo.Status)
 		, IPAddress(TEXT("192.168.0.1 (Placeholder)"))
@@ -83,26 +44,26 @@ struct FLiveLinkHubUEClientInfo
 	FLiveLinkHubClientId Id;
 
 	/** Full name used to identify this client. (ie.UEFN_sessionID_LDN_WSYS_9999) */
-	UPROPERTY(VisibleAnywhere, Category = "Client Details")
+	UPROPERTY(VisibleAnywhere, Category = "Client")
    	FString LongName;
 	
 	/** Status of the client, ie. is it actively doing a take record at the moment? */
 	UPROPERTY(transient)
 	ELiveLinkClientStatus Status = ELiveLinkClientStatus::Disconnected;
 	
-	UPROPERTY(VisibleAnywhere, Category = "Client Details", meta = (DisplayName = "IP Address"))
+	UPROPERTY(VisibleAnywhere, Category = "Client", meta = (DisplayName = "IP Address"))
 	FString IPAddress;
 	
 	/** Name of the host of the UE client */
-	UPROPERTY(VisibleAnywhere, Category = "Client Details")
+	UPROPERTY(VisibleAnywhere, Category = "Client")
 	FString Hostname;
 
 	/** Name of the current project. */
-	UPROPERTY(VisibleAnywhere, Category = "Client Details")
+	UPROPERTY(VisibleAnywhere, Category = "Client")
 	FString ProjectName;
 	
 	/** Name of the current level opened. */
-	UPROPERTY(VisibleAnywhere, Category = "Client Details")
+	UPROPERTY(VisibleAnywhere, Category = "Client")
 	FString CurrentLevel;
 
 	/** If this is representing a LiveLinkHub instance in Hub mode, this holds the LiveLink provider name, otherwise it's empty. */

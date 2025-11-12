@@ -74,7 +74,7 @@ int64 GDDCHits = 0;
 int64 GDDCMisses = 0;
 #endif
 
-bool ListFilesInPak(const TCHAR * InPakFilename, int64 SizeFilter, bool bIncludeDeleted, const FString& CSVFilename, bool bExtractToMountPoint, const FKeyChain& InKeyChain, bool bAppendFile);
+bool ListFilesInPak(const TCHAR * InPakFilename, int64 SizeFilter, bool bIncludeDeleted, const FString& CSVFilename, bool bExtractToMountPoint, const FKeyChain& InKeyChain, bool bAppendFile, bool bIncludeFooter);
 
 bool SignPakFile(const FString& InPakFilename, const FRSAKeyHandle InSigningKey)
 {
@@ -1964,6 +1964,12 @@ void LoadKeyChain(const TCHAR* CmdLine, FKeyChain& OutCryptoSettings)
  */
 FArchive* CreatePakWriter(const TCHAR* Filename, const FKeyChain& InKeyChain, bool bSign)
 {
+	if (IFileManager::Get().FileExists(Filename))
+	{
+		UE_LOG(LogPakFile, Error, TEXT("Failed to create pak at %s. File already exists at that location."), Filename);
+		return nullptr;
+	}
+
 	FArchive* Writer = IFileManager::Get().CreateFileWriter(Filename);
 
 	if (Writer)
@@ -3060,7 +3066,8 @@ bool FPakWriterContext::Flush()
 				CsvFilename,
 				bExtractToMountPoint,
 				OutputPakFile->KeyChain,
-				bAppendFile);
+				bAppendFile,
+				false);
 			if (!bPerPakCsvFiles)
 			{
 				bAppendFile = true;
@@ -3264,7 +3271,7 @@ bool TestPakFile(const TCHAR* Filename, bool TestHashes)
 	}
 }
 
-bool ListFilesInPak(const TCHAR * InPakFilename, int64 SizeFilter, bool bIncludeDeleted, const FString& CSVFilename, bool bExtractToMountPoint, const FKeyChain& InKeyChain, bool bAppendFile)
+bool ListFilesInPak(const TCHAR * InPakFilename, int64 SizeFilter, bool bIncludeDeleted, const FString& CSVFilename, bool bExtractToMountPoint, const FKeyChain& InKeyChain, bool bAppendFile, bool bIncludeFooter)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(ListFilesInPak);
 	IPlatformFile* LowerLevelPlatformFile = &FPlatformFileManager::Get().GetPlatformFile();
@@ -3343,6 +3350,22 @@ bool ListFilesInPak(const TCHAR * InPakFilename, int64 SizeFilter, bool bInclude
 					bWasCompressed ? TEXT("true") : TEXT("false"),
 					Entry.CompressionMethodIndex);
 			}
+			if (bIncludeFooter)
+			{
+				// If desired, emit a pseudoentry for our metadata. This is all stored at the end of the file
+				// so rather than ask the pak file anything we just assign it to everything past the end of the 
+				// records.
+				int64 RecordEndOffset = 0;
+				if (Records.Num())
+				{
+					const FPakEntry& LastEntry = Records[Records.Num()-1].Value;
+					RecordEndOffset = LastEntry.Offset + LastEntry.Size;
+				}
+				OutputArchive->Logf(
+					TEXT("<Footer>, %lld, %lld, 0, false, false, 0"),
+					RecordEndOffset, PakFile.TotalSize() - RecordEndOffset);
+			}
+
 			OutputArchive->Flush();
 			UE_LOG(LogPakFile, Display, TEXT("Saved CSV file to %s"), *CSVFilename);
 			return true;
@@ -4103,6 +4126,7 @@ bool ExtractFilesFromPak(const TCHAR* InPakFilename, TMap<FString, FFileInfo>& I
 					const FPakEntry& Entry = It.Info();
 					if (Entry.IsDeleteRecord())
 					{
+						checkSlow(OutDeletedEntries);
 						UE_LOG(LogPakFile, Display, TEXT("Found delete record for \"%s\"."), *EntryFileName);
 
 						FPakInputPair DeleteRecord;
@@ -4960,90 +4984,101 @@ void RemoveIdenticalFiles( TArray<FPakInputPair>& FilesToPak, const FString& Sou
 	{
 		UAssetToUexpMapping.Add(-1);
 	}
-	for (int i = 0; i<FilesToPak.Num(); i++)
-	{
-		const auto& NewFile = FilesToPak[i];
-		FString Ext(FPaths::GetExtension(FilesToPak[i].Source));
-		if (Ext.Equals("uasset", ESearchCase::IgnoreCase) || Ext.Equals("umap", ESearchCase::IgnoreCase))
+
+	ParallelFor(FilesToPak.Num(), [&FilesToPak, &SourceFileToIndex, &UAssetToUexpMapping](int32 Idx)
 		{
-			FString UexpDestFilename = FPaths::ChangeExtension(NewFile.Source, "uexp");
-			int32 *UexpIndexPtr = SourceFileToIndex.Find(UexpDestFilename);
-			if (UexpIndexPtr)
+			const auto& NewFile = FilesToPak[Idx];
+			FString Ext(FPaths::GetExtension(FilesToPak[Idx].Source));
+			if (Ext.Equals("uasset", ESearchCase::IgnoreCase) || Ext.Equals("umap", ESearchCase::IgnoreCase))
 			{
-				UAssetToUexpMapping[*UexpIndexPtr] = i;
-				UAssetToUexpMapping[i] = *UexpIndexPtr;
+				FString UexpDestFilename = FPaths::ChangeExtension(NewFile.Source, "uexp");
+				int32* UexpIndexPtr = SourceFileToIndex.Find(UexpDestFilename);
+				if (UexpIndexPtr)
+				{
+					UAssetToUexpMapping[*UexpIndexPtr] = Idx;
+					UAssetToUexpMapping[Idx] = *UexpIndexPtr;
+				}
 			}
-		}
-	}
+		});
 	TArray<int64> FileSizes;
 	FileSizes.AddDefaulted(FilesToPak.Num());
 
-
-
+	TArray<FString> ChangedFilesArchiveArray;
+	ChangedFilesArchiveArray.SetNum(FilesToPak.Num());
     // Mark files to remove if they're unchanged
-	for (int i= 0; i<FilesToPak.Num(); i++)
-	{
-		const auto& NewFile = FilesToPak[i];
-		if( NewFile.bIsDeleteRecord )
+	ParallelFor(FilesToPak.Num(), [SourceDirectory, ChangedFilesArchive, &FilesToPak, &FileHashes, &FileSizes, &IncludeFilesMask, &ChangedFilesArchiveArray](int32 Idx)
 		{
-			continue;
-		}
-		FString SourceFileNoMountPoint =  NewFile.Dest.Replace(TEXT("../../../"), TEXT(""));
-		FString SourceFilename = SourceDirectory / SourceFileNoMountPoint;
-		
-		const FFileInfo* FoundFileHash = FileHashes.Find(SourceFileNoMountPoint);
-		if (!FoundFileHash)
-		{
-			FoundFileHash = FileHashes.Find(NewFile.Dest);
-		}
-		
- 		if ( !FoundFileHash )
- 		{
- 			UE_LOG(LogPakFile, Display, TEXT("Didn't find hash for %s No mount %s"), *SourceFilename, *SourceFileNoMountPoint);
- 		}
- 
+			const auto& NewFile = FilesToPak[Idx];
+			if (NewFile.bIsDeleteRecord)
+			{
+				return;
+			}
+			FString SourceFileNoMountPoint = NewFile.Dest.Replace(TEXT("../../../"), TEXT(""));
+			FString SourceFilename = SourceDirectory / SourceFileNoMountPoint;
+
+			const FFileInfo* FoundFileHash = FileHashes.Find(SourceFileNoMountPoint);
+			if (!FoundFileHash)
+			{
+				FoundFileHash = FileHashes.Find(NewFile.Dest);
+			}
+
+			if (!FoundFileHash)
+			{
+				UE_LOG(LogPakFile, Display, TEXT("Didn't find hash for %s No mount %s"), *SourceFilename, *SourceFileNoMountPoint);
+			}
+
 #if GUARANTEE_UASSET_AND_UEXP_IN_SAME_PAK
-		// uexp files are always handled with their corresponding uasset file
-		bool bForceInclude = false;
-		if (!FPaths::GetExtension(SourceFilename).Equals("uexp", ESearchCase::IgnoreCase))
-		{
-			bForceInclude = FoundFileHash && FoundFileHash->bForceInclude;
-		}
+			// uexp files are always handled with their corresponding uasset file
+			bool bForceInclude = false;
+			if (!FPaths::GetExtension(SourceFilename).Equals("uexp", ESearchCase::IgnoreCase))
+			{
+				bForceInclude = FoundFileHash && FoundFileHash->bForceInclude;
+			}
 #else
-		bool bForceInclude = FoundFileHash && FoundFileHash->bForceInclude;
+			bool bForceInclude = FoundFileHash && FoundFileHash->bForceInclude;
 #endif
 
-		FString DestFilename = NewFile.Source;
-		bool bFileIsIdentical = FileIsIdentical(SourceFilename, DestFilename, FoundFileHash, &FileSizes[i]);
+			FString DestFilename = NewFile.Source;
+			bool bFileIsIdentical = FileIsIdentical(SourceFilename, DestFilename, FoundFileHash, &FileSizes[Idx]);
 
-		if (ChangedFilesArchive && !bFileIsIdentical)
-		{
-			ChangedFilesArchive->Logf(TEXT("%s\n"),*DestFilename);
-		}
+			if (ChangedFilesArchive && !bFileIsIdentical)
+			{
+				ChangedFilesArchiveArray[Idx] = DestFilename;
+			}
 
-		if (!bForceInclude && bFileIsIdentical)
+			if (!bForceInclude && bFileIsIdentical)
+			{
+				UE_LOG(LogPakFile, Display, TEXT("Source file %s matches dest file %s and will not be included in patch"), *SourceFilename, *DestFilename);
+				// remove from the files to pak list
+				IncludeFilesMask[Idx] = false;
+			}
+		});
+	if (ChangedFilesArchive)
+	{
+		for (const FString& Log : ChangedFilesArchiveArray)
 		{
-			UE_LOG(LogPakFile, Display, TEXT("Source file %s matches dest file %s and will not be included in patch"), *SourceFilename, *DestFilename);
-			// remove from the files to pak list
-			IncludeFilesMask[i] = false;
+			if (!Log.IsEmpty())
+			{
+				ChangedFilesArchive->Logf(TEXT("%s\n"), *Log);
+			}
 		}
 	}
 
 	// Add corresponding UExp/UBulk files to the patch if one is included but not the other (uassets and uexp files must be in the same pak)
 #if GUARANTEE_UASSET_AND_UEXP_IN_SAME_PAK
-	for (int i = 0; i < FilesToPak.Num(); i++)
-	{
-		int32 CounterpartFileIndex= UAssetToUexpMapping[i];
-		if (CounterpartFileIndex != -1)
+	ParallelFor(FilesToPak.Num(), [&FilesToPak, &UAssetToUexpMapping, &IncludeFilesMask](int32 Idx)
 		{
-			if (IncludeFilesMask[i] != IncludeFilesMask[CounterpartFileIndex])
+			int32 CounterpartFileIndex = UAssetToUexpMapping[Idx];
+			if (CounterpartFileIndex != -1)
 			{
-				UE_LOG(LogPakFile, Display, TEXT("One of %s and %s is different from source, so both will be included in patch"), *FilesToPak[i].Source, *FilesToPak[CounterpartFileIndex].Source);
-				IncludeFilesMask[i] = true;
-				IncludeFilesMask[CounterpartFileIndex] = true;
+				if (IncludeFilesMask[Idx] != IncludeFilesMask[CounterpartFileIndex])
+				{
+					UE_LOG(LogPakFile, Display, TEXT("One of %s and %s is different from source, so both will be included in patch"), *FilesToPak[Idx].Source, *FilesToPak[CounterpartFileIndex].Source);
+					IncludeFilesMask[Idx] = true;
+					IncludeFilesMask[CounterpartFileIndex] = true;
+				}
 			}
-		}
-	}
+		});
 #endif
 
 	if (SeekOptParams.Mode != ESeekOptMode::None)
@@ -5056,10 +5091,10 @@ void RemoveIdenticalFiles( TArray<FPakInputPair>& FilesToPak, const FString& Sou
 	for ( int ReadIndex=0; ReadIndex<IncludeFilesMask.Num(); ReadIndex++)
 	{
 		if (IncludeFilesMask[ReadIndex])
-	{
+		{
 			FilesToPak[WriteIndex++] = FilesToPak[ReadIndex];
+		}
 	}
-}
 	int NumToRemove = FilesToPak.Num() - WriteIndex;
 	FilesToPak.RemoveAt(WriteIndex, NumToRemove, EAllowShrinking::Yes);
 
@@ -5257,17 +5292,34 @@ TArray<FPakInputPair> GetNewDeleteRecords( const TArray<FPakInputPair>& InFilesT
 	return DeleteRecords;
 }
 
+bool AtLeastOnePakFileExists(const FString& PakFilename)
+{
+	if (IFileManager::Get().FileExists(*PakFilename))
+	{
+		return true;
+	}
+	else
+	{
+		// If file doesn't exist try using it as a search string, it may contain wild cards
+		TArray<FString> PakFileList;
+		FString PakFileDirectory = FPaths::GetPath(PakFilename);
+		IFileManager::Get().FindFiles(PakFileList, *PakFileDirectory, *FPaths::GetCleanFilename(PakFilename));
+
+		return PakFileList.Num() > 0;
+	}
+}
+
 FString GetPakPath(const TCHAR* SpecifiedPath, bool bIsForCreation)
 {
 	FString PakFilename(SpecifiedPath);
 	FPaths::MakeStandardFilename(PakFilename);
 	
 	// if we are trying to open (not create) it, but BaseDir relative doesn't exist, look in LaunchDir
-	if (!bIsForCreation && !FPaths::FileExists(PakFilename))
+	if (!bIsForCreation && !AtLeastOnePakFileExists(PakFilename))
 	{
 		PakFilename = FPaths::LaunchDir() + SpecifiedPath;
 
-		if (!FPaths::FileExists(PakFilename))
+		if (!AtLeastOnePakFileExists(PakFilename))
 		{
 			UE_LOG(LogPakFile, Fatal, TEXT("Existing pak file %s could not be found (checked against binary and launch directories)"), SpecifiedPath);
 			return TEXT("");
@@ -5678,15 +5730,88 @@ bool ExecuteUnrealPak(const TCHAR* CmdLine)
 
 		bool bExcludeDeleted = FParse::Param( CmdLine, TEXT("ExcludeDeleted") );
 
-		FString PakFilename = GetPakPath(*NonOptionArguments[0], false);
+		// Handle if we're trying to list an entire directory or anything with wildcards.
+		// This gets a little weird because GetPakPath does a bunch of normalization, and this
+		// is trying to somewhat match behavior in IostoreUtilities.cpp.
+		FString RawFileName = NonOptionArguments[0];
+		TArray<FString> FilesToList;
+		if (IFileManager::Get().DirectoryExists(*RawFileName))
+		{
+			// List the whole directory.
+			FString Directory = RawFileName;
+			FPaths::NormalizeDirectoryName(Directory);
 
+			TArray<FString> FoundPaks;
+			IFileManager::Get().FindFiles(FoundPaks, *(Directory / TEXT("*.pak")), true, false);
+
+			for (const FString& Filename : FoundPaks)
+			{
+				FilesToList.Emplace(Directory / Filename);
+			}
+		}
+		else if (RawFileName.Contains("*"))
+		{
+			// Technically GetPakPath handles wildcards, but it also only returns a single filename (?),
+			// so we now assume if they include a wildcard they want multiple listings.
+			FString Directory = FPaths::GetPath(RawFileName);
+			FPaths::NormalizeDirectoryName(Directory);
+
+			TArray<FString> FoundPaks;
+			IFileManager::Get().FindFiles(FoundPaks, *RawFileName, true, false);
+
+			for (const FString& Filename : FoundPaks)
+			{
+				FilesToList.Emplace(Directory / Filename);
+			}
+		}
+		else
+		{
+			// Otherwise, use the old system so we don't break anything.
+			FilesToList.Emplace(GetPakPath(*NonOptionArguments[0], false));
+		}
+		
 		FString CSVFilename;
 		FParse::Value(CmdLine, TEXT("csv="), CSVFilename);
 
-		bool bExtractToMountPoint = FParse::Param(CmdLine, TEXT("ExtractToMountPoint"));
-		bool bAppendFile = false;
+		const bool bOutputCSV = !CSVFilename.IsEmpty();
 
-		return ListFilesInPak(*PakFilename, SizeFilter, !bExcludeDeleted, *CSVFilename, bExtractToMountPoint, KeyChain, bAppendFile);
+		// If CSV is a path, then dump multiple CSVs. If it's a single CSV, then append.
+		bool bAppendCSV = false;
+		if (bOutputCSV)
+		{
+			if (FilesToList.Num() > 1)
+			{
+				bAppendCSV = !IFileManager::Get().DirectoryExists(*CSVFilename);
+			}
+			else
+			{
+				// If it's a single file, then if it's a directory use the pak filename as a base
+				if (IFileManager::Get().DirectoryExists(*CSVFilename))
+				{
+					CSVFilename = CSVFilename / FPaths::GetCleanFilename(FilesToList[0]) + TEXT(".csv");
+				}
+			}
+		}
+
+		bool bExtractToMountPoint = FParse::Param(CmdLine, TEXT("ExtractToMountPoint"));
+		bool bIncludeFooter = FParse::Param(CmdLine, TEXT("IncludeFooters"));
+
+		bool bAllSucceeded = true;
+		for (const FString& PakFilename : FilesToList)
+		{
+			FString ThisPaksCSV = CSVFilename;
+			if (bOutputCSV && !bAppendCSV && FilesToList.Num() > 1)
+			{
+				// It's a directory.
+				ThisPaksCSV = CSVFilename / FPaths::GetCleanFilename(PakFilename) + TEXT(".csv");
+			}
+
+			if (!ListFilesInPak(*PakFilename, SizeFilter, !bExcludeDeleted, *ThisPaksCSV, bExtractToMountPoint, KeyChain, bAppendCSV, bIncludeFooter))
+			{
+				bAllSucceeded = false;
+			}
+		}
+		return bAllSucceeded;
 	}
 
 	if (FParse::Param(CmdLine, TEXT("Info")))

@@ -53,6 +53,8 @@
 #include "Settings/BlueprintEditorProjectSettings.h"
 #include "ToolMenu.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(K2Node_CallFunction)
+
 #define LOCTEXT_NAMESPACE "K2Node"
 
 namespace UE::K2NodeCallFunction::Private
@@ -1392,7 +1394,7 @@ UFunction* UK2Node_CallFunction::GetTargetFunctionFromSkeletonClass() const
 	UFunction* TargetFunction = nullptr;
 	UClass* ParentClass = FunctionReference.GetMemberParentClass( GetBlueprintClassFromNode() );
 	UBlueprint* OwningBP = ParentClass ? Cast<UBlueprint>( ParentClass->ClassGeneratedBy ) : nullptr;
-	if( UClass* SkeletonClass = OwningBP ? OwningBP->SkeletonGeneratedClass : nullptr )
+	if( UClass* SkeletonClass = OwningBP ? *OwningBP->SkeletonGeneratedClass : nullptr )
 	{
 		TargetFunction = SkeletonClass->FindFunctionByName( FunctionReference.GetMemberName() );
 	}
@@ -1683,123 +1685,9 @@ void UK2Node_CallFunction::GeneratePinTooltipFromFunction(UEdGraphPin& Pin, cons
 		return;
 	}
 
-	// figure what tag we should be parsing for (is this a return-val pin, or a parameter?)
-	FString ParamName;
-	FString TagStr = TEXT("@param");
 	const bool bReturnPin = Pin.PinName == UEdGraphSchema_K2::PN_ReturnValue;
-	if (bReturnPin)
-	{
-		TagStr = TEXT("@return");
-	}
-	else
-	{
-		ParamName = Pin.PinName.ToString();
-	}
-
-	// grab the the function's comment block for us to parse
-	FString FunctionToolTipText = Function->GetToolTipText().ToString();
-	
-	int32 CurStrPos = INDEX_NONE;
-	int32 FullToolTipLen = FunctionToolTipText.Len();
-	// parse the full function tooltip text, looking for tag lines
-	do 
-	{
-		CurStrPos = FunctionToolTipText.Find(TagStr, ESearchCase::IgnoreCase, ESearchDir::FromStart, CurStrPos);
-		if (CurStrPos == INDEX_NONE) // if the tag wasn't found
-		{
-			break;
-		}
-
-		// advance past the tag
-		CurStrPos += TagStr.Len();
-
-		// handle people having done @returns instead of @return
-		if (bReturnPin && CurStrPos < FullToolTipLen && FunctionToolTipText[CurStrPos] == TEXT('s'))
-		{
-			++CurStrPos;
-		}
-
-		// advance past whitespace
-		while(CurStrPos < FullToolTipLen && FChar::IsWhitespace(FunctionToolTipText[CurStrPos]))
-		{
-			++CurStrPos;
-		}
-
-		// if this is a parameter pin
-		if (!ParamName.IsEmpty())
-		{
-			FString TagParamName;
-
-			// copy the parameter name
-			while (CurStrPos < FullToolTipLen && !FChar::IsWhitespace(FunctionToolTipText[CurStrPos]))
-			{
-				TagParamName.AppendChar(FunctionToolTipText[CurStrPos++]);
-			}
-
-			// if this @param tag doesn't match the param we're looking for
-			if (TagParamName != ParamName)
-			{
-				continue;
-			}
-		}
-
-		// advance past whitespace (get to the meat of the comment)
-		// since many doxygen style @param use the format "@param <param name> - <comment>" we also strip - if it is before we get to any other non-whitespace
-		while(CurStrPos < FullToolTipLen && (FChar::IsWhitespace(FunctionToolTipText[CurStrPos]) || FunctionToolTipText[CurStrPos] == '-'))
-		{
-			++CurStrPos;
-		}
-
-
-		FString ParamDesc;
-		// collect the param/return-val description
-		while (CurStrPos < FullToolTipLen && FunctionToolTipText[CurStrPos] != TEXT('@'))
-		{
-			// advance past newline
-			while(CurStrPos < FullToolTipLen && FChar::IsLinebreak(FunctionToolTipText[CurStrPos]))
-			{
-				++CurStrPos;
-
-				// advance past whitespace at the start of a new line
-				while(CurStrPos < FullToolTipLen && FChar::IsWhitespace(FunctionToolTipText[CurStrPos]))
-				{
-					++CurStrPos;
-				}
-
-				// replace the newline with a single space
-				if(CurStrPos < FullToolTipLen && !FChar::IsLinebreak(FunctionToolTipText[CurStrPos]))
-				{
-					ParamDesc.AppendChar(TEXT(' '));
-				}
-			}
-
-			if (CurStrPos < FullToolTipLen && FunctionToolTipText[CurStrPos] != TEXT('@'))
-			{
-				ParamDesc.AppendChar(FunctionToolTipText[CurStrPos++]);
-			}
-		}
-
-		// trim any trailing whitespace from the descriptive text
-		ParamDesc.TrimEndInline();
-
-		// if we came up with a valid description for the param/return-val
-		if (!ParamDesc.IsEmpty())
-		{
-			Pin.PinToolTip += ParamDesc;
-			break; // we found a match, so there's no need to continue
-		}
-
-	} while (CurStrPos < FullToolTipLen);
-
-	// If we have no parameter or return value descriptions the full description will be relevant in describing the return value:
-	if( bReturnPin && 
-		Pin.PinToolTip.IsEmpty() && 
-		FunctionToolTipText.Find(TEXT("@param")) == INDEX_NONE && 
-		FunctionToolTipText.Find(TEXT("@return")) == INDEX_NONE)
-	{
-		// for the return pin, default to using the function description if no @return tag was provided:
-		Pin.PinToolTip = Function->GetToolTipText().ToString();
-	}
+	const FString ParamTooltip = bReturnPin ? ObjectTools::GetDefaultTooltipForFunctionReturn(Function) : ObjectTools::GetDefaultTooltipForFunctionParam(Function, Pin.PinName.ToString());
+	Pin.PinToolTip += ParamTooltip;
 
 	GetDefault<UEdGraphSchema_K2>()->ConstructBasicPinTooltip(Pin, FText::FromString(Pin.PinToolTip), Pin.PinToolTip);
 }
@@ -2232,7 +2120,7 @@ void UK2Node_CallFunction::ValidateNodeDuringCompilation(class FCompilerResultsL
 		MessageLog.Warning(*FText::Format(LOCTEXT("EnumToExecExpansionFailedFmt", "Unable to find enum parameter with name '{0}' to expand for @@"), FText::FromString(EnumParamName)).ToString(), this);
 	}
 
-	const UClass* BlueprintClass = Blueprint ? Blueprint->ParentClass : nullptr;
+	const UClass* BlueprintClass = Blueprint ? *Blueprint->ParentClass : nullptr;
 	const bool bIsEditorOnlyBlueprintBaseClass = !BlueprintClass || IsEditorOnlyObject(BlueprintClass);
 	static bool bAllowUnsafeBlueprintCalls = FParse::Param(FCommandLine::Get(), TEXT("AllowUnsafeBlueprintCalls"));
 
@@ -2304,26 +2192,29 @@ void UK2Node_CallFunction::ValidateNodeDuringCompilation(class FCompilerResultsL
 		// enforce WorldContext restrictions
 		const bool bInsideBpFuncLibrary = Blueprint && (BPTYPE_FunctionLibrary == Blueprint->BlueprintType);
 		
-		// go through all of the pins and verify if we have a visible world context or not.
-		bool bVisibleWorldContext = false;
-		for (const UEdGraphPin* Pin : Pins)
-		{
-			if (!Pin->bHidden && Pin->PinName.IsEqual(FName("WorldContextObject")))
-			{
-				bVisibleWorldContext = true;
-				break;
-			}
-		}
 		if (!bInsideBpFuncLibrary &&
 			Function->HasMetaData(FBlueprintMetadata::MD_WorldContext) && 
-			(!Function->HasMetaData(FBlueprintMetadata::MD_CallableWithoutWorldContext) && !bVisibleWorldContext))
+			(!Function->HasMetaData(FBlueprintMetadata::MD_CallableWithoutWorldContext)))
 		{
 			check(Blueprint);
 			UClass* ParentClass = Blueprint->ParentClass;
 			check(ParentClass);
-			if (ParentClass && !FBlueprintEditorUtils::ImplementsGetWorld(Blueprint) && !ParentClass->HasMetaDataHierarchical(FBlueprintMetadata::MD_ShowWorldContextPin))
+
+			// go through all of the pins and verify if we have a connected world context or not.
+			const FName ContextParam = FName(*Function->GetMetaData(FBlueprintMetadata::MD_WorldContext));
+			bool bConnectedWorldContext = false;
+			for (const UEdGraphPin* Pin : Pins)
 			{
-				MessageLog.Warning(*LOCTEXT("FunctionUnsafeInContext", "Function '@@' is unsafe to call from blueprints of class '@@'.").ToString(), this, ParentClass);
+				if (Pin->PinName.IsEqual(ContextParam) && Pin->LinkedTo.Num() > 0)
+				{
+					bConnectedWorldContext = true;
+					break;
+				}
+			}
+
+			if (!bConnectedWorldContext && ParentClass && !FBlueprintEditorUtils::ImplementsGetWorld(Blueprint) && !ParentClass->HasMetaDataHierarchical(FBlueprintMetadata::MD_ShowWorldContextPin))
+			{
+				MessageLog.Warning(*LOCTEXT("FunctionUnsafeInContext", "Function '@@' is unsafe to call from blueprints of class '@@' without connecting a World Context Object.").ToString(), this, ParentClass);
 			}
 		}
 
@@ -2588,7 +2479,9 @@ void UK2Node_CallFunction::ExpandNode(class FKismetCompilerContext& CompilerCont
 				}
 			};
 			FStructConnectHelper::Connect(DefaultToSelfMetaValue, this, BetterSelfPin, Schema, CompilerContext.MessageLog);
-			if (!Function->HasMetaData(FBlueprintMetadata::MD_CallableWithoutWorldContext))
+
+			// Attempt to connect, even if it's optional because of MD_CallableWithoutWorldContext
+			if (!WorldContextMetaValue.IsEmpty())
 			{
 				FStructConnectHelper::Connect(WorldContextMetaValue, this, BetterSelfPin, Schema, CompilerContext.MessageLog);
 			}

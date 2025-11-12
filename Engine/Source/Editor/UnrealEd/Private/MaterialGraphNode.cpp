@@ -57,6 +57,8 @@
 #include "MaterialEditor/MaterialNodes/SGraphNodeMaterialBase.h"
 #include "SourceCodeNavigation.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(MaterialGraphNode)
+
 #define LOCTEXT_NAMESPACE "MaterialGraphNode"
 
 static FText SpaceText = LOCTEXT("Space", " ");
@@ -498,6 +500,11 @@ void UMaterialGraphNode::GetNodeContextMenuActions(UToolMenu* Menu, UGraphNodeCo
 			}
 		}
 
+		{
+			FToolMenuSection& Section = Menu->AddSection("MaterialSchemaNodeNavigation", LOCTEXT("NodeNavigationMenuHeader", "Navigation"));
+			Section.AddMenuEntry(FGraphEditorCommands::Get().OpenInNewTab);
+		}
+		
 		// Separate the above frequently used options from the below less frequently used common options
 		
 		{

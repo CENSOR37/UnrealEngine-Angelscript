@@ -153,7 +153,11 @@ public:
 	TArray<FPCGStackFrame>& GetStackFramesMutable() { return StackFrames; }
 
 	/** Component given by first stack frame. */
+	UE_DEPRECATED(5.7, "Use GetRootSource instead")
 	UE_API const UPCGComponent* GetRootComponent() const;
+
+	/** Execution source given by first stack frame. */
+	UE_API const IPCGGraphExecutionSource* GetRootSource() const;
 
 	/** First (top) graph frame in stack (or null if no graph frames present). */
 	UE_API const UPCGGraph* GetRootGraph(int32* OutRootFrameIndex = nullptr) const;

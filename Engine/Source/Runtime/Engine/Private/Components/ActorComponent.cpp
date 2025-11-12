@@ -48,14 +48,16 @@
 #include "Kismet2/ComponentEditorUtils.h"
 #include "ObjectCacheEventSink.h"
 #include "StaticMeshCompiler.h"
+#include "Elements/Columns/TypedElementMiscColumns.h"
+#include "DataStorage/Features.h"
+#include "Elements/Interfaces/TypedElementDataStorageCompatibilityInterface.h"
+#include "WorldPartition/WorldPartitionActorDesc.h"
 #endif
 
-#if UE_WITH_IRIS
 #include "Iris/Core/IrisLog.h"
 #include "Iris/ReplicationSystem/ReplicationFragment.h"
 #include "Iris/ReplicationSystem/ReplicationFragmentUtil.h"
 #include "Net/Iris/ReplicationSystem/ReplicationSystemUtil.h"
-#endif // UE_WITH_IRIS
 
 #if UE_WITH_REMOTE_OBJECT_HANDLE
 #include "UObject/UObjectMigrationContext.h"
@@ -561,6 +563,7 @@ UActorComponent::UActorComponent(const FObjectInitializer& ObjectInitializer /*=
 	PrimaryComponentTick.bRunTransactionally = true;
 	PrimaryComponentTick.SetTickFunctionEnable(false);
 
+	MarkedForEndOfFrameUpdateState = 0;
 	MarkedForEndOfFrameUpdateArrayIndex = INDEX_NONE;
 	UCSSerializationIndex = INDEX_NONE;
 
@@ -578,6 +581,8 @@ UActorComponent::UActorComponent(const FObjectInitializer& ObjectInitializer /*=
 	bNavigationRelevant = false;
 
 	bMarkedForPreEndOfFrameSync = false;
+	bReadyForEarlyEndOfFrameUpdate = false;
+	bRenderStateUpdating = false;
 	bAsyncPhysicsTickEnabled = false;
 	bCallAsyncPhysicsStateCreatedDelegate = false;
 
@@ -589,7 +594,15 @@ void UActorComponent::PostInitProperties()
 	Super::PostInitProperties();
 
 #if WITH_EDITOR
-	UEngineElementsLibrary::CreateEditorComponentElement(this);
+	if (IsInGameThread())
+	{
+		UEngineElementsLibrary::CreateEditorComponentElement(this);
+		using namespace UE::Editor::DataStorage;
+		if (ICompatibilityProvider* Storage = UE::Editor::DataStorage::GetMutableDataStorageFeature<ICompatibilityProvider>(CompatibilityFeatureName))
+		{
+			Storage->AddCompatibleObject(this);
+		}
+	}
 #endif	// WITH_EDITOR
 
 	// Instance components will be added during the owner's initialization
@@ -713,14 +726,25 @@ void UActorComponent::PostMigrate(const struct FUObjectMigrationContext& Migrati
 	if (MigrationContext.MigrationSide == EObjectMigrationSide::Send)
 	{
 		const EObjectMigrationSendType SendType = MigrationContext.GetObjectMigrationSendType(this);
+		UE_LOG(LogActorComponent, VeryVerbose, TEXT("%hs: %s %s"), __func__, ToString(SendType), *GetName());
 
+		// Remove the actor and it's sub-objects from the network id cache since these objects are now considered remote. It's assumed that the
+		// network id cache will borrow any objects that are not in the cache but are considered remote.
+		//
+		// Loan is an exception because the server is still retaining ownership of this object and can still be dereferenced.
+		if (SendType != EObjectMigrationSendType::Loan)
+		{
+			GetWorld()->GetNetDriver()->RemoveObjectFromNetworkIdCache(this);
+		}
+
+		// If we're loaning, we're keeping ownership; in all other cases we either don't own, or won't own the object after it's migrated
 		const bool bKeepOwnership = (SendType == EObjectMigrationSendType::Loan);
 		if (bKeepOwnership)
 		{
 			checkfSlow(!RemoteObjects_LoanedStates.GetAnnotationMap().Find(this), TEXT("%hs: Expected no existing Loaned State for %s (it should have been consumed when received, or not loaned out twice in a row)"), __func__, *GetName());
 			RemoteObjects_LoanedStates.AddAnnotation(this, NewState);
 		}
-		else // if (!bKeepOwnership)
+		else
 		{
 			// If we're transferring ownership, make sure we don't keep anything registered locally
 			if (IsRegistered())
@@ -735,6 +759,14 @@ void UActorComponent::PostMigrate(const struct FUObjectMigrationContext& Migrati
 	else if (ensureMsgf(MigrationContext.MigrationSide == EObjectMigrationSide::Receive, TEXT("Invalid MigrationContext: Side was not Send or Receive")))
 	{
 		const EObjectMigrationRecvType RecvType = MigrationContext.GetObjectMigrationRecvType(this);
+		UE_LOG(LogActorComponent, VeryVerbose, TEXT("%hs: %s %s"), __func__, ToString(RecvType), *GetName());
+
+		// Add the actor and it's sub-objects to the network id cache since these objects are no longer considered remote and can be derferenced
+		// through the network id cache (e.g. by RPC argument and object deserialization).
+		if (HasBegunPlay())
+		{
+			GetWorld()->GetNetDriver()->AddObjectToNetworkIdCache(this);
+		}
 
 		// We are expecting this flow from AActor, but now we must do this per-component in such a way
 		// that we are not mutating our previously deserialized data.
@@ -885,6 +917,15 @@ void UActorComponent::PostRename(UObject* OldOuter, const FName OldName)
 				OwnerPrivate->AddOwnedComponent(this);
 			}
 
+#if WITH_EDITOR
+			using namespace UE::Editor::DataStorage;
+			if (ICoreProvider* Storage = UE::Editor::DataStorage::GetMutableDataStorageFeature<ICoreProvider>(StorageFeatureName))
+			{
+				RowHandle ComponentRow = Storage->LookupMappedRow(ICompatibilityProvider::ObjectMappingDomain, FMapKeyView(this));
+				Storage->AddColumns<FTypedElementSyncFromWorldTag>(ComponentRow);
+			}
+#endif
+
 			TArray<UObject*> Children;
 			GetObjectsWithOuter(this, Children, /*bIncludeNestedObjects=*/false);
 
@@ -966,6 +1007,28 @@ void UActorComponent::DetermineUCSSerializationIndexForLegacyComponent()
 #endif
 
 #if WITH_EDITOR
+TUniquePtr<FWorldPartitionComponentDesc> UActorComponent::CreateClassComponentDesc() const
+{
+	return nullptr;
+}
+
+TUniquePtr<FWorldPartitionComponentDesc> UActorComponent::CreateComponentDesc() const
+{
+	TUniquePtr<FWorldPartitionComponentDesc> ComponentDesc(CreateClassComponentDesc());
+
+	if (ComponentDesc.IsValid())
+	{
+		ComponentDesc->Init(this);
+	}
+
+	return ComponentDesc;
+}
+
+TUniquePtr<class FWorldPartitionComponentDesc> UActorComponent::StaticCreateClassComponentDesc(const TSubclassOf<UActorComponent>& ComponentClass)
+{
+	return CastChecked<UActorComponent>(ComponentClass->GetDefaultObject())->CreateClassComponentDesc();
+}
+
 void UActorComponent::CheckForErrors()
 {
 	if (AActor* MyOwner = GetOwner())
@@ -1110,6 +1173,11 @@ void UActorComponent::BeginDestroy()
 	}
 
 #if WITH_EDITOR
+	using namespace UE::Editor::DataStorage;
+	if (ICompatibilityProvider* Storage = UE::Editor::DataStorage::GetMutableDataStorageFeature<ICompatibilityProvider>(CompatibilityFeatureName))
+	{
+		Storage->RemoveCompatibleObject(this);
+	}
 	UEngineElementsLibrary::DestroyEditorComponentElement(this);
 #endif	// WITH_EDITOR
 
@@ -1560,12 +1628,10 @@ void UActorComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
 
 	check(bHasBegunPlay);
 
-#if UE_WITH_IRIS
 	if (EndPlayReason != EEndPlayReason::EndPlayInEditor && EndPlayReason != EEndPlayReason::Quit)
 	{
-		EndReplication();
+		UE::Net::FReplicationSystemUtil::StopReplicatingActorComponent(this);
 	}
-#endif
 
 	// If we're in the process of being garbage collected it is unsafe to call out to blueprints
 	if (!HasAnyFlags(RF_BeginDestroyed) && !IsUnreachable() && (GetClass()->HasAnyClassFlags(CLASS_CompiledFromBlueprint) || !GetClass()->HasAnyClassFlags(CLASS_Native)))
@@ -1590,6 +1656,14 @@ void FActorComponentTickFunction::ExecuteTick(float DeltaTime, enum ELevelTick T
 	{
 		Target->TickComponent(DilatedTime, TickType, this);
 	});
+
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+	UE_AUTORTFM_OPEN
+	{
+		CachedDiagnosticContext = DiagnosticContext(true);
+		CachedDiagnosticMessage = DiagnosticMessage();
+	};
+#endif
 }
 
 FString FActorComponentTickFunction::DiagnosticMessage()
@@ -1951,8 +2025,8 @@ void UActorComponent::RegisterComponentWithWorld(UWorld* InWorld, FRegisterCompo
 		}
 
 	}
-
-	if (MyOwner && MyOwner->InputComponent && GetDefault<UInputSettings>()->bEnableDynamicComponentInputBinding)
+	
+	if (MyOwner && MyOwner->InputComponent)
 	{
 		UInputDelegateBinding::BindInputDelegates(GetClass(), MyOwner->InputComponent, this);
 	}
@@ -2088,6 +2162,16 @@ void UActorComponent::OnComponentDestroyed(bool bDestroyingHierarchy)
 {
 	// @TODO: Would be nice to ensure(bHasBeenCreated), but there are still many places where components are created without calling OnComponentCreated
 	bHasBeenCreated = false;
+
+#if WITH_EDITOR
+	{
+		using namespace UE::Editor::DataStorage;
+		if (ICompatibilityProvider* Storage = UE::Editor::DataStorage::GetMutableDataStorageFeature<ICompatibilityProvider>(CompatibilityFeatureName))
+		{
+			Storage->RemoveCompatibleObject(this);
+		}
+	}
+#endif
 }
 
 void UActorComponent::K2_DestroyComponent(UObject* Object)
@@ -2595,7 +2679,7 @@ void UActorComponent::MarkRenderDynamicDataDirty()
 	}
 }
 
-void UActorComponent::MarkForNeededEndOfFrameUpdate()
+void UActorComponent::MarkForNeededEndOfFrameUpdate(bool bReadyForEarlyUpdate)
 {
 	if (bNeverNeedsRenderUpdate)
 	{
@@ -2605,6 +2689,16 @@ void UActorComponent::MarkForNeededEndOfFrameUpdate()
 	UWorld* ComponentWorld = GetWorld();
 	if (ComponentWorld)
 	{
+		if (bReadyForEarlyUpdate)
+		{
+			if (!bReadyForEarlyEndOfFrameUpdate && MarkedForEndOfFrameUpdateArrayIndex != INDEX_NONE)
+			{
+				ComponentWorld->ClearActorComponentEndOfFrameUpdate(this);
+			}
+
+			bReadyForEarlyEndOfFrameUpdate = true;
+		}
+
 		ComponentWorld->MarkActorComponentForNeededEndOfFrameUpdate(this, RequiresGameThreadEndOfFrameUpdates());
 	}
 	else if (!IsUnreachable())
@@ -2954,7 +3048,6 @@ bool UActorComponent::CanEditChange(const FProperty* InProperty) const
 }
 #endif
 
-#if UE_WITH_IRIS
 void UActorComponent::RegisterReplicationFragments(UE::Net::FFragmentRegistrationContext& Context, UE::Net::EFragmentRegistrationFlags RegistrationFlags)
 {
 	if (CreationMethod == EComponentCreationMethod::UserConstructionScript)
@@ -2970,16 +3063,22 @@ void UActorComponent::RegisterReplicationFragments(UE::Net::FFragmentRegistratio
 	UE::Net::FReplicationFragmentUtil::CreateAndRegisterFragmentsForObject(this, Context, RegistrationFlags);
 }
 
+void UActorComponent::OnReplicationStartedForIris(const FOnReplicationStartedParams&)
+{
+}
+
+void UActorComponent::OnStopReplicationForIris(const FOnStopReplicationParams&)
+{
+}
+
 void UActorComponent::BeginReplication()
 {
-	UE::Net::FReplicationSystemUtil::BeginReplicationForActorComponent(GetOwner(), this);
 }
 
 void UActorComponent::EndReplication()
 {
-	UE::Net::FReplicationSystemUtil::EndReplicationForActorComponent(this);
 }
-#endif // UE_WITH_IRIS
+
 
 bool UActorComponent::IsEditableWhenInherited() const
 {

@@ -1,6 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "RigVMFunctions/RigVMFunction_Name.h"
+#include "RigVMFunctions/RigVMFunction_String.h"
 #if WITH_DEV_AUTOMATION_TESTS
 #include "RigVMCore/RigVMStructTest.h"
 #endif
@@ -252,3 +253,39 @@ IMPLEMENT_RIGVMSTRUCT_AUTOMATION_TEST(FRigVMFunction_Contains)
 	return true;
 }
 #endif
+
+FRigVMFunction_IsNone_Execute()
+{
+	Result = Name.IsNone();
+}
+
+FRigVMFunction_IsNameValid_Execute()
+{
+	Result = !Value.IsNone();
+}
+
+FRigVMFunction_GetNameNumericSuffix_Execute()
+{
+	Suffix = INDEX_NONE;
+	Success = false;
+
+	if (Name.IsNone())
+	{
+		return;
+	}
+
+	if (Name.GetNumber() != NAME_NO_NUMBER_INTERNAL)
+	{
+		Suffix = NAME_INTERNAL_TO_EXTERNAL(Name.GetNumber());
+		Success = true;
+		return;
+	}
+
+	FRigVMFunction_StringToInteger::StaticExecute(
+		ExecuteContext, 
+		Name.ToString(),
+		true, // chop left
+		false, // chop right
+		Suffix,
+		Success);
+}

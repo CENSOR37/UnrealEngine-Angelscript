@@ -31,25 +31,35 @@
 #include "LightFunctionAtlas.h"
 #include "AnisotropyRendering.h"
 
+static FAutoConsoleVariableDeprecated CVarUseClusteredDeferredShadingDep(TEXT("r.UseClusteredDeferredShading"), TEXT("r.UseClusteredDeferredShading_ToBeRemoved"), TEXT("5.7"));
+
 // This is used to switch on and off the clustered deferred shading implementation, that uses the light grid to perform shading.
 int32 GUseClusteredDeferredShading = 0;
 static FAutoConsoleVariableRef CVarUseClusteredDeferredShading(
-	TEXT("r.UseClusteredDeferredShading"),
+	TEXT("r.UseClusteredDeferredShading_ToBeRemoved"),
 	GUseClusteredDeferredShading,
+	TEXT("NOTE: The clustered deferred shading implementation will be removed in a future release due to low utility and thus use.\n")
 	TEXT("Toggle use of clustered deferred shading for lights that support it. 0 is off (default), 1 is on (also required is SM5 to actually turn on)."),
 	ECVF_RenderThreadSafe
 );
+
+// The project setting (disable runtime and shader code)
+static TAutoConsoleVariable<int32> CVarClusteredDeferredShadingEnableForProject(
+	TEXT("r.ClusteredDeferredShading.EnableForProject"),
+	1,
+	TEXT("Enables Clustered Deferred Shading rendering and shader code."),
+	ECVF_ReadOnly | ECVF_RenderThreadSafe);
 
 DECLARE_GPU_STAT_NAMED(ClusteredShading, TEXT("Clustered Shading"));
 
 using namespace LightFunctionAtlas;
 
-bool FDeferredShadingSceneRenderer::ShouldUseClusteredDeferredShading() const
+bool FDeferredShadingSceneRenderer::ShouldUseClusteredDeferredShading(EShaderPlatform InPlatform) const
 {
 	// The feature level is the same as in the shader compile conditions below, maybe we don't need SM5?
 	// NOTE: should also take into account the conditions for building the light grid, since these 
 	//       shaders might have another feature level.
-	return GUseClusteredDeferredShading != 0 && Scene->GetFeatureLevel() >= ERHIFeatureLevel::SM5;
+	return CVarClusteredDeferredShadingEnableForProject.GetValueOnAnyThread() > 0 && GUseClusteredDeferredShading != 0 && Scene->GetFeatureLevel() >= ERHIFeatureLevel::SM6 && DoesPlatformSupportVirtualShadowMaps(InPlatform);
 }
 
 bool FDeferredShadingSceneRenderer::AreLightsInLightGrid() const
@@ -74,8 +84,7 @@ class FClusteredShadingVS : public FGlobalShader
 
 	static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters)
 	{
-		// OLATODO: what level do we actually need for this?
-		return IsFeatureLevelSupported(Parameters.Platform, ERHIFeatureLevel::SM5);
+		return IsFeatureLevelSupported(Parameters.Platform, ERHIFeatureLevel::SM5) && CVarClusteredDeferredShadingEnableForProject.GetValueOnAnyThread() > 0;
 	}
 
 	static void ModifyCompilationEnvironment(const FGlobalShaderPermutationParameters& Parameters, FShaderCompilerEnvironment& OutEnvironment)
@@ -97,11 +106,10 @@ class FClusteredShadingPS : public FGlobalShader
 
 	class FVisualizeLightCullingDim : SHADER_PERMUTATION_BOOL("VISUALIZE_LIGHT_CULLING");
 	class FHairStrandsLighting : SHADER_PERMUTATION_BOOL("USE_HAIR_LIGHTING");
-	class FSubstrateTileType : SHADER_PERMUTATION_INT("SUBSTRATE_TILETYPE", 4);
 	class FLightFunctionAtlasDim : SHADER_PERMUTATION_BOOL("USE_LIGHT_FUNCTION_ATLAS");
 	class FRectLight : SHADER_PERMUTATION_BOOL("USE_RECT_LIGHT");
 	class FAnistropicMaterials : SHADER_PERMUTATION_BOOL("SUPPORTS_ANISOTROPIC_MATERIALS");
-	using FPermutationDomain = TShaderPermutationDomain<FVisualizeLightCullingDim, FHairStrandsLighting, FSubstrateTileType, FLightFunctionAtlasDim, FRectLight, FAnistropicMaterials>;
+	using FPermutationDomain = TShaderPermutationDomain<FVisualizeLightCullingDim, FHairStrandsLighting, Substrate::FSubstrateTileType, FLightFunctionAtlasDim, FRectLight, FAnistropicMaterials>;
 
 	BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
 		SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FForwardLightUniformParameters, ForwardLightStruct)
@@ -122,7 +130,8 @@ class FClusteredShadingPS : public FGlobalShader
 	static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters)
 	{
 		FPermutationDomain PermutationVector(Parameters.PermutationId);
-		if (!Substrate::IsSubstrateEnabled() && PermutationVector.Get<FSubstrateTileType>() != 0)
+
+		if (!Substrate::ShouldCompileSubstrateTileTypePermutations(PermutationVector.Get<Substrate::FSubstrateTileType>(), Parameters.Platform))
 		{
 			return false;
 		}
@@ -131,8 +140,13 @@ class FClusteredShadingPS : public FGlobalShader
 			return false;
 		}
 
-		// OLATODO: what level do we actually need for this?
-		return IsFeatureLevelSupported(Parameters.Platform, ERHIFeatureLevel::SM5);
+		// Cluster shading requires VSM support
+		if (!DoesPlatformSupportVirtualShadowMaps(Parameters.Platform))
+		{
+			return false;
+		}
+
+		return IsFeatureLevelSupported(Parameters.Platform, ERHIFeatureLevel::SM6) && CVarClusteredDeferredShadingEnableForProject.GetValueOnAnyThread() > 0;
 	}
 
 	static void ModifyCompilationEnvironment(const FGlobalShaderPermutationParameters& Parameters, FShaderCompilerEnvironment& OutEnvironment)
@@ -239,7 +253,7 @@ static void InternalAddClusteredDeferredShadingPass(
 		FClusteredShadingPS::FPermutationDomain PermutationVector;
 		PermutationVector.Set<FClusteredShadingPS::FVisualizeLightCullingDim>(View.Family->EngineShowFlags.VisualizeLightCulling);
 		PermutationVector.Set<FClusteredShadingPS::FHairStrandsLighting>(bHairStrands);
-		PermutationVector.Set<FClusteredShadingPS::FSubstrateTileType>(bSubstrate ? TileType : 0);
+		PermutationVector.Set<Substrate::FSubstrateTileType>(bSubstrate ? TileType : 0);
 		PermutationVector.Set<FClusteredShadingPS::FRectLight>(bHasRectLights);
 		PermutationVector.Set<FClusteredShadingPS::FLightFunctionAtlasDim>(bLightFunctionAtlas);
 		PermutationVector.Set<FClusteredShadingPS::FAnistropicMaterials>(bSupportAnisotropyPermutation);
@@ -310,7 +324,7 @@ void FDeferredShadingSceneRenderer::AddClusteredDeferredShadingPass(
 	FRDGTextureRef HairStrandsShadowMaskBits,
 	FRDGTextureRef LightingChannelsTexture)
 {
-	check(GUseClusteredDeferredShading);
+	check(ShouldUseClusteredDeferredShading(ViewFamily.GetShaderPlatform()));
 
 	const int32 NumLightsToRender = SortedLightsSet.ClusteredSupportedEnd;
 
@@ -329,61 +343,73 @@ void FDeferredShadingSceneRenderer::AddClusteredDeferredShadingPass(
 			{
 				SubstrateSceneData = &Scene->SubstrateSceneData;
 
-				InternalAddClusteredDeferredShadingPass(
-					GraphBuilder,
-					ViewIndex,
-					View,
-					SceneTextures,
-					SortedLightsSet,
-					EClusterPassInputType::Substrate,
-					ESubstrateTileType::EComplexSpecial,
-					LightingChannelsTexture,
-					ShadowMaskBits,
-					VirtualShadowMapArray,
-					nullptr,
-					SubstrateSceneData);
+				if (Substrate::GetSubstrateUsesTileType(View, ESubstrateTileType::EComplexSpecial))
+				{
+					InternalAddClusteredDeferredShadingPass(
+						GraphBuilder,
+						ViewIndex,
+						View,
+						SceneTextures,
+						SortedLightsSet,
+						EClusterPassInputType::Substrate,
+						ESubstrateTileType::EComplexSpecial,
+						LightingChannelsTexture,
+						ShadowMaskBits,
+						VirtualShadowMapArray,
+						nullptr,
+						SubstrateSceneData);
+				}
 
-				InternalAddClusteredDeferredShadingPass(
-					GraphBuilder,
-					ViewIndex,
-					View,
-					SceneTextures,
-					SortedLightsSet,
-					EClusterPassInputType::Substrate,
-					ESubstrateTileType::EComplex,
-					LightingChannelsTexture,
-					ShadowMaskBits,
-					VirtualShadowMapArray,
-					nullptr,
-					SubstrateSceneData);
+				if (Substrate::GetSubstrateUsesTileType(View, ESubstrateTileType::EComplex))
+				{
+					InternalAddClusteredDeferredShadingPass(
+						GraphBuilder,
+						ViewIndex,
+						View,
+						SceneTextures,
+						SortedLightsSet,
+						EClusterPassInputType::Substrate,
+						ESubstrateTileType::EComplex,
+						LightingChannelsTexture,
+						ShadowMaskBits,
+						VirtualShadowMapArray,
+						nullptr,
+						SubstrateSceneData);
+				}
 
-				InternalAddClusteredDeferredShadingPass(
-					GraphBuilder,
-					ViewIndex,
-					View,
-					SceneTextures,
-					SortedLightsSet,
-					EClusterPassInputType::Substrate,
-					ESubstrateTileType::ESingle,
-					LightingChannelsTexture,
-					ShadowMaskBits,
-					VirtualShadowMapArray,
-					nullptr,
-					SubstrateSceneData);
+				if (Substrate::GetSubstrateUsesTileType(View, ESubstrateTileType::ESingle))
+				{
+					InternalAddClusteredDeferredShadingPass(
+						GraphBuilder,
+						ViewIndex,
+						View,
+						SceneTextures,
+						SortedLightsSet,
+						EClusterPassInputType::Substrate,
+						ESubstrateTileType::ESingle,
+						LightingChannelsTexture,
+						ShadowMaskBits,
+						VirtualShadowMapArray,
+						nullptr,
+						SubstrateSceneData);
+				}
 
-				InternalAddClusteredDeferredShadingPass(
-					GraphBuilder,
-					ViewIndex,
-					View,
-					SceneTextures,
-					SortedLightsSet,
-					EClusterPassInputType::Substrate,
-					ESubstrateTileType::ESimple,
-					LightingChannelsTexture,
-					ShadowMaskBits,
-					VirtualShadowMapArray,
-					nullptr, 
-					SubstrateSceneData);
+				if (Substrate::GetSubstrateUsesTileType(View, ESubstrateTileType::ESimple))
+				{
+					InternalAddClusteredDeferredShadingPass(
+						GraphBuilder,
+						ViewIndex,
+						View,
+						SceneTextures,
+						SortedLightsSet,
+						EClusterPassInputType::Substrate,
+						ESubstrateTileType::ESimple,
+						LightingChannelsTexture,
+						ShadowMaskBits,
+						VirtualShadowMapArray,
+						nullptr, 
+						SubstrateSceneData);
+				}
 			}
 			else
 			{

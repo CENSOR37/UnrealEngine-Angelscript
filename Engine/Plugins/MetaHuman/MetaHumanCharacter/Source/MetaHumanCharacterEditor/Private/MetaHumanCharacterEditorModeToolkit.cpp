@@ -33,6 +33,7 @@
 #include "UI/Views/SMetaHumanCharacterEditorBlendToolView.h"
 #include "UI/Views/SMetaHumanCharacterEditorBodyModelToolView.h"
 #include "UI/Views/SMetaHumanCharacterEditorConformToolView.h"
+#include "UI/Views/SMetaHumanCharacterEditorBodyConformToolView.h"
 #include "UI/Views/SMetaHumanCharacterEditorCostumeToolView.h"
 #include "UI/Views/SMetaHumanCharacterEditorEyesToolView.h"
 #include "UI/Views/SMetaHumanCharacterEditorFaceToolView.h"
@@ -105,7 +106,7 @@ void FMetaHumanCharacterEditorModeToolkit::Init(const TSharedPtr<IToolkitHost>& 
 	// but we want more control over which transactions are created for the MH editing tools, so no transaction will
 	// will be created by default when activating a tool
 	ToolsContext->ToolManager->ConfigureChangeTrackingMode(EToolChangeTrackingMode::NoChangeTracking);
-
+	
 	ToolsContext->OnToolNotificationMessage.AddSP(this, &FMetaHumanCharacterEditorModeToolkit::PostNotification);
 	ToolsContext->OnToolWarningMessage.AddSP(this, &FMetaHumanCharacterEditorModeToolkit::PostWarning);
 }
@@ -159,6 +160,7 @@ void FMetaHumanCharacterEditorModeToolkit::OnToolEnded(UInteractiveToolManager* 
 {
 	FModeToolkit::OnToolEnded(InManager, InTool);
 
+	HandleToolShutdown();
 	ActiveToolName = FText::GetEmpty();
 
 	UpdateSubToolsToolbar();
@@ -301,7 +303,7 @@ TSharedRef<SWidget> FMetaHumanCharacterEditorModeToolkit::CreateSubToolsToolbar(
 	return SubToolsToolbar;
 }
 
-TSharedRef<SWidget> FMetaHumanCharacterEditorModeToolkit::CreateToolView(UInteractiveTool* Tool) const
+TSharedRef<SWidget> FMetaHumanCharacterEditorModeToolkit::CreateToolView(UInteractiveTool* Tool)
 {
 	if (UMetaHumanCharacterEditorPresetsTool* PresetsTool = Cast<UMetaHumanCharacterEditorPresetsTool>(Tool))
 	{
@@ -329,7 +331,7 @@ TSharedRef<SWidget> FMetaHumanCharacterEditorModeToolkit::CreateToolView(UIntera
 	}
 	else if (UMetaHumanCharacterEditorBodyConformTool* BodyConformTool = Cast<UMetaHumanCharacterEditorBodyConformTool>(Tool))
 	{
-		return SNew(SMetaHumanCharacterEditorConformToolView, BodyConformTool);
+		return SNew(SMetaHumanCharacterEditorBodyConformToolView, BodyConformTool);
 	}
 	else if (UMetaHumanCharacterEditorBodyModelTool* BodyModelTool = Cast<UMetaHumanCharacterEditorBodyModelTool>(Tool))
 	{
@@ -369,6 +371,7 @@ TSharedRef<SWidget> FMetaHumanCharacterEditorModeToolkit::CreateToolView(UIntera
 	}
 	else
 	{
+		bHasToolView = false;
 		return CreateToolDetailsView(Tool);
 	}
 }
@@ -525,11 +528,14 @@ void FMetaHumanCharacterEditorModeToolkit::UpdateActiveToolViewWidget()
 
 	if (bIsToolInActivePalette)
 	{
-		const TSharedRef<SWidget> ActiveToolView = CreateToolView(ActiveTool);
+		bHasToolView = true;
+		ActiveToolView = CreateToolView(ActiveTool);
 		ToolViewVerticalBox->AddSlot()
 			[
-				ActiveToolView
+				ActiveToolView.ToSharedRef()
 			];
+
+		UpdateActiveToolViewStatus();
 	}
 }
 
@@ -566,6 +572,58 @@ void FMetaHumanCharacterEditorModeToolkit::UpdateSubToolsToolbar()
 			[
 				SubToolsToolbar
 			];
+	}
+}
+
+void FMetaHumanCharacterEditorModeToolkit::UpdateActiveToolViewStatus()
+{
+	TSharedPtr<SMetaHumanCharacterEditorToolView> ToolView = StaticCastSharedPtr<SMetaHumanCharacterEditorToolView>(ActiveToolView);
+	if (!ToolView.IsValid() || !bHasToolView)
+	{
+		return;
+	}
+
+	if (ToolNameToLastScrollOffsetMap.Contains(*ActiveToolName.ToString()))
+	{
+		const float ScrollOffset = ToolNameToLastScrollOffsetMap.FindChecked(*ActiveToolName.ToString());
+		ToolView->SetScrollOffset(ScrollOffset);
+	}
+
+	if (!ToolViewNameToStatusMap.Contains(ToolView->GetToolViewNameID()) ||
+		!ToolViewNameToStatusArrayMap.Contains(ToolView->GetToolViewNameID()))
+	{
+		return;
+	}
+
+	const FMetaHumanCharacterAssetViewsPanelStatus& Status = ToolViewNameToStatusMap.FindChecked(ToolView->GetToolViewNameID());
+	const TArray<FMetaHumanCharacterAssetViewStatus>& StatusArray = ToolViewNameToStatusArrayMap.FindChecked(ToolView->GetToolViewNameID());
+	if (ActiveToolView->GetType() == SMetaHumanCharacterEditorWardrobeToolView::StaticWidgetClass().GetWidgetType())
+	{
+		const TSharedPtr<SMetaHumanCharacterEditorWardrobeToolView> WardrobeToolView = StaticCastSharedPtr<SMetaHumanCharacterEditorWardrobeToolView>(ActiveToolView);
+		if (WardrobeToolView.IsValid())
+		{
+			WardrobeToolView->SetAssetViewsPanelStatus(Status);
+			WardrobeToolView->SetAssetViewsStatus(StatusArray);
+		}
+	}
+	else if (ActiveToolView->GetType() == SMetaHumanCharacterEditorHeadBlendToolView::StaticWidgetClass().GetWidgetType() ||
+			 ActiveToolView->GetType() == SMetaHumanCharacterEditorBodyBlendToolView::StaticWidgetClass().GetWidgetType())
+	{
+		const TSharedPtr<SMetaHumanCharacterEditorBlendToolView> BlendToolView = StaticCastSharedPtr<SMetaHumanCharacterEditorBlendToolView>(ActiveToolView);
+		if (BlendToolView.IsValid() && ToolViewNameToStatusMap.Contains(BlendToolView->GetToolViewNameID()))
+		{
+			BlendToolView->SetAssetViewsPanelStatus(Status);
+			BlendToolView->SetAssetViewsStatus(StatusArray);
+		}
+	}
+	else if (ActiveToolView->GetType() == SMetaHumanCharacterEditorPresetsToolView::StaticWidgetClass().GetWidgetType())
+	{
+		const TSharedPtr<SMetaHumanCharacterEditorPresetsToolView> PresetsToolView = StaticCastSharedPtr<SMetaHumanCharacterEditorPresetsToolView>(ActiveToolView);
+		if (PresetsToolView.IsValid() && ToolViewNameToStatusMap.Contains(PresetsToolView->GetToolViewNameID()))
+		{
+			PresetsToolView->SetAssetViewsPanelStatus(Status);
+			PresetsToolView->SetAssetViewsStatus(StatusArray);
+		}
 	}
 }
 
@@ -628,6 +686,45 @@ void FMetaHumanCharacterEditorModeToolkit::HandleLastToolActivation(UInteractive
 	if (ToolWithSubTools && !ToolWithSubTools->OnPropertySetsModified.IsBoundToObject(this))
 	{
 		ToolWithSubTools->OnPropertySetsModified.AddSP(this, &FMetaHumanCharacterEditorModeToolkit::OnSubToolPropertySetsModified, Tool, ToolName);
+	}
+}
+
+void FMetaHumanCharacterEditorModeToolkit::HandleToolShutdown()
+{
+	const TSharedPtr<SMetaHumanCharacterEditorToolView> ToolView = StaticCastSharedPtr<SMetaHumanCharacterEditorToolView>(ActiveToolView);
+	if (ToolView.IsValid() && bHasToolView)
+	{
+		const float ScrollOffset = ToolView->GetScrollOffset();
+		ToolNameToLastScrollOffsetMap.Add(*ActiveToolName.ToString(), ScrollOffset);
+	}
+
+	if (ActiveToolView->GetType() == SMetaHumanCharacterEditorWardrobeToolView::StaticWidgetClass().GetWidgetType())
+	{
+		const TSharedPtr<SMetaHumanCharacterEditorWardrobeToolView> WardrobeToolView = StaticCastSharedPtr<SMetaHumanCharacterEditorWardrobeToolView>(ActiveToolView);
+		if (WardrobeToolView.IsValid())
+		{
+			ToolViewNameToStatusMap.Add(WardrobeToolView->GetToolViewNameID(), WardrobeToolView->GetAssetViewsPanelStatus());
+			ToolViewNameToStatusArrayMap.Add(WardrobeToolView->GetToolViewNameID(), WardrobeToolView->GetAssetViewsStatusArray());
+		}
+	}
+	else if (ActiveToolView->GetType() == SMetaHumanCharacterEditorHeadBlendToolView::StaticWidgetClass().GetWidgetType() ||
+			 ActiveToolView->GetType() == SMetaHumanCharacterEditorBodyBlendToolView::StaticWidgetClass().GetWidgetType())
+	{
+		const TSharedPtr<SMetaHumanCharacterEditorBlendToolView> BlendToolView = StaticCastSharedPtr<SMetaHumanCharacterEditorBlendToolView>(ActiveToolView);
+		if (BlendToolView.IsValid())
+		{
+			ToolViewNameToStatusMap.Add(BlendToolView->GetToolViewNameID(), BlendToolView->GetAssetViewsPanelStatus());
+			ToolViewNameToStatusArrayMap.Add(BlendToolView->GetToolViewNameID(), BlendToolView->GetAssetViewsStatusArray());
+		}
+	}
+	else if (ActiveToolView->GetType() == SMetaHumanCharacterEditorPresetsToolView::StaticWidgetClass().GetWidgetType())
+	{
+		const TSharedPtr<SMetaHumanCharacterEditorPresetsToolView> PresetsToolView = StaticCastSharedPtr<SMetaHumanCharacterEditorPresetsToolView>(ActiveToolView);
+		if (PresetsToolView.IsValid())
+		{
+			ToolViewNameToStatusMap.Add(PresetsToolView->GetToolViewNameID(), PresetsToolView->GetAssetViewsPanelStatus());
+			ToolViewNameToStatusArrayMap.Add(PresetsToolView->GetToolViewNameID(), PresetsToolView->GetAssetViewsStatusArray());
+		}
 	}
 }
 

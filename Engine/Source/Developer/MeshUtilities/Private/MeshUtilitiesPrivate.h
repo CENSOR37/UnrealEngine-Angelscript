@@ -69,6 +69,8 @@ private:
 		bool bGenerateAsIfTwoSided,
 		class FDistanceFieldVolumeData& OutData) override;
 	
+	virtual int64 MemoryForGenerateMeshCardRepresentation(uint64_t IndexCount);
+
 	virtual bool GenerateCardRepresentationData(
 		FString MeshName,
 		const FMeshDataForDerivedDataTask& MeshData,
@@ -109,7 +111,7 @@ private:
 	 */
 	virtual void CalculateTriangleTangent(const FSoftSkinVertex& VertexA, const FSoftSkinVertex& VertexB, const FSoftSkinVertex& VertexC, TArray<FVector3f>& OutTangents, float CompareThreshold) override;
 
-	virtual void CalcBoneVertInfos(USkeletalMesh* SkeletalMesh, TArray<FBoneVertInfo>& Infos, bool bOnlyDominant) override;
+	virtual void CalcBoneVertInfos(USkeletalMesh* SkeletalMesh, TArray<FBoneVertInfo>& Infos, bool bOnlyDominant, int32 LodIndex = 0) override;
 
 	/** 
 	 * Convert a set of mesh components in their current pose to a static mesh. 

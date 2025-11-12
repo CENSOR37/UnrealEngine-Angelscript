@@ -8,17 +8,18 @@
 #include "PCGSettingsWithDynamicInputs.h"
 #include "Metadata/PCGDefaultValueInterface.h"
 
-#include "PCGEditorGraphNodeBase.h"
+#include "Nodes/PCGEditorGraphNodeBase.h"
 #include "PCGEditorStyle.h"
 #include "Metadata/PCGMetadataAttributeTraits.h"
 #include "Pins/SPCGEditorGraphPinBool.h"
 #include "Pins/SPCGEditorGraphPinNumSlider.h"
 #include "Pins/SPCGEditorGraphPinString.h"
 #include "Pins/SPCGEditorGraphPinVectorSlider.h"
+#include "Schema/PCGEditorGraphSchema.h"
 
 #include "GraphEditorSettings.h"
 #include "IDocumentation.h"
-#include "PCGEditorGraphNode.h"
+#include "Nodes/PCGEditorGraphNode.h"
 #include "SCommentBubble.h"
 #include "SGraphPin.h"
 #include "SPinTypeSelector.h"
@@ -116,7 +117,7 @@ TSharedPtr<SGraphPin> SPCGEditorGraphNode::CreatePinWidget(UEdGraphPin* InPin) c
 	if (InPin && NodeSettings && NodeSettings->Implements<UPCGSettingsDefaultValueProvider>())
 	{
 		const IPCGSettingsDefaultValueProvider* DefaultValueInterface = CastChecked<IPCGSettingsDefaultValueProvider>(NodeSettings);
-		if (DefaultValueInterface->DefaultValuesAreEnabled() && DefaultValueInterface->IsPinDefaultValueActivated(InPin->PinName))
+		if (!InPin->HasAnyConnections() && DefaultValueInterface->DefaultValuesAreEnabled() && DefaultValueInterface->IsPinDefaultValueActivated(InPin->PinName))
 		{
 			// Set the string default value to match the settings' source of truth.
 			InPin->DefaultValue = DefaultValueInterface->GetPinDefaultValueAsString(InPin->PinName);
@@ -134,25 +135,34 @@ TSharedPtr<SGraphPin> SPCGEditorGraphNode::CreatePinWidget(UEdGraphPin* InPin) c
 			{
 				case EPCGMetadataTypes::Name: // fall-through
 				case EPCGMetadataTypes::String:
-					return SNew(SPCGEditorGraphPinString, InPin, std::move(OnModify));
+				{
+					const EPCGSettingDefaultValueExtraFlags Flags = DefaultValueInterface->GetDefaultValueExtraFlags(InPin->PinName);
+					const bool bIsWide = EnumHasAnyFlags(Flags, EPCGSettingDefaultValueExtraFlags::WideText);
+					const bool bIsMultiLine = EnumHasAnyFlags(Flags, EPCGSettingDefaultValueExtraFlags::MultiLineText);
+					return SNew(SPCGEditorGraphPinString, InPin, MoveTemp(OnModify))
+						.MinDesiredBoxWidth(bIsWide ? 150.f : 60.f)
+						.MaxDesiredBoxWidth(bIsWide ? 600.f : 200.f)
+						.IsMultiline(bIsMultiLine)
+						.OverflowPolicy(bIsMultiLine ? ETextOverflowPolicy::MultilineEllipsis : ETextOverflowPolicy::Ellipsis);
+				}
 				// Float is converted to double by the property accessor under the hood
 				case EPCGMetadataTypes::Float: // fall-through
 				case EPCGMetadataTypes::Double:
-					return SNew(SPCGEditorGraphPinNumSlider<double>, InPin, std::move(OnModify));
+					return SNew(SPCGEditorGraphPinNumSlider<double>, InPin, MoveTemp(OnModify));
 				case EPCGMetadataTypes::Integer32:
-					return SNew(SPCGEditorGraphPinNumSlider<int32>, InPin, std::move(OnModify))
+					return SNew(SPCGEditorGraphPinNumSlider<int32>, InPin, MoveTemp(OnModify))
 						.MinDesiredBoxWidth(40.f);
 				case EPCGMetadataTypes::Integer64:
-					return SNew(SPCGEditorGraphPinNumSlider<int64>, InPin, std::move(OnModify))
+					return SNew(SPCGEditorGraphPinNumSlider<int64>, InPin, MoveTemp(OnModify))
 						.MinDesiredBoxWidth(40.f);
 				case EPCGMetadataTypes::Vector:
-					return SNew(SPCGEditorGraphPinVectorSlider<FVector>, InPin, std::move(OnModify));
+					return SNew(SPCGEditorGraphPinVectorSlider<FVector>, InPin, MoveTemp(OnModify));
 				case EPCGMetadataTypes::Vector2:
-					return SNew(SPCGEditorGraphPinVectorSlider<FVector2D>, InPin, std::move(OnModify));
+					return SNew(SPCGEditorGraphPinVectorSlider<FVector2D>, InPin, MoveTemp(OnModify));
 				case EPCGMetadataTypes::Vector4:
-					return SNew(SPCGEditorGraphPinVectorSlider<FVector4>, InPin, std::move(OnModify));
+					return SNew(SPCGEditorGraphPinVectorSlider<FVector4>, InPin, MoveTemp(OnModify));
 				case EPCGMetadataTypes::Rotator:
-					return SNew(SPCGEditorGraphPinVectorSlider<FRotator>, InPin, std::move(OnModify));
+					return SNew(SPCGEditorGraphPinVectorSlider<FRotator>, InPin, MoveTemp(OnModify));
 				case EPCGMetadataTypes::Boolean:
 					return SNew(SPCGEditorGraphPinBool, InPin, std::move(OnModify));
 				// @todo_pcg: Will be added once widgets are created.
@@ -200,62 +210,21 @@ void SPCGEditorGraphNode::AddPin(const TSharedRef<SGraphPin>& PinToAdd)
 
 		if(UPCGPin* Pin = (bIsInPin ? PCGNode->GetInputPin(PinName) : PCGNode->GetOutputPin(PinName)))
 		{
-			const bool bIsMultiData = Pin->Properties.bAllowMultipleData;
-			const bool bIsMultiConnections = Pin->AllowsMultipleConnections();
-
-			// Check for special types
-			if (Pin->GetCurrentTypes() == EPCGDataType::Param)
+			if (!ensure(Pin))
 			{
-				const FSlateBrush* ConnectedBrush = FPCGEditorStyle::Get().GetBrush(bIsInPin ? PCGEditorStyleConstants::Pin_Param_IN_C : PCGEditorStyleConstants::Pin_Param_OUT_C);
-				const FSlateBrush* DisconnectedBrush = FPCGEditorStyle::Get().GetBrush(bIsInPin ? PCGEditorStyleConstants::Pin_Param_IN_DC : PCGEditorStyleConstants::Pin_Param_OUT_DC);
-
-				PinToAdd->SetCustomPinIcon(ConnectedBrush, DisconnectedBrush);
+				return;
 			}
-			else if (Pin->GetCurrentTypes() == EPCGDataType::Spatial)
+			
+			const FPCGDataTypeIdentifier PinType = Pin->GetCurrentTypesID();
+			TTuple<const FSlateBrush*, const FSlateBrush*> PinBrushes = FPCGModule::GetConstDataTypeRegistry().GetPinIcons(PinType, Pin->Properties, bIsInPin);
+
+			// If any of the pin brushes are null, error and fallback on default ones
+			if (PinBrushes.Get<0>() == nullptr || PinBrushes.Get<1>() == nullptr)
 			{
-				const FSlateBrush* ConnectedBrush = FPCGEditorStyle::Get().GetBrush(bIsInPin ? PCGEditorStyleConstants::Pin_Composite_IN_C : PCGEditorStyleConstants::Pin_Composite_OUT_C);
-				const FSlateBrush* DisconnectedBrush = FPCGEditorStyle::Get().GetBrush(bIsInPin ? PCGEditorStyleConstants::Pin_Composite_IN_DC : PCGEditorStyleConstants::Pin_Composite_OUT_DC);
-
-				PinToAdd->SetCustomPinIcon(ConnectedBrush, DisconnectedBrush);
+				PinBrushes = FPCGModule::GetConstDataTypeRegistry().GetPinIcons(FPCGDataTypeInfo::AsId(), Pin->Properties, bIsInPin);
 			}
-			else if (Pin->Properties.Usage == EPCGPinUsage::DependencyOnly)
-			{
-				const FSlateBrush* ConnectedBrush = FPCGEditorStyle::Get().GetBrush(PCGEditorStyleConstants::Pin_Graph_Dependency_C);
-				const FSlateBrush* DisconnectedBrush = FPCGEditorStyle::Get().GetBrush(PCGEditorStyleConstants::Pin_Graph_Dependency_DC);
 
-				PinToAdd->SetCustomPinIcon(ConnectedBrush, DisconnectedBrush);
-			}
-			else
-			{
-				// Node outputs are always single collection (SC).
-				static const FName* PinBrushes[] =
-				{
-					&PCGEditorStyleConstants::Pin_SD_SC_IN_C,
-					&PCGEditorStyleConstants::Pin_SD_SC_IN_DC,
-					&PCGEditorStyleConstants::Pin_SD_MC_IN_C,
-					&PCGEditorStyleConstants::Pin_SD_MC_IN_DC,
-					&PCGEditorStyleConstants::Pin_MD_SC_IN_C,
-					&PCGEditorStyleConstants::Pin_MD_SC_IN_DC,
-					&PCGEditorStyleConstants::Pin_MD_MC_IN_C,
-					&PCGEditorStyleConstants::Pin_MD_MC_IN_DC,
-					&PCGEditorStyleConstants::Pin_SD_SC_OUT_C,
-					&PCGEditorStyleConstants::Pin_SD_SC_OUT_DC,
-					&PCGEditorStyleConstants::Pin_SD_SC_OUT_C,
-					&PCGEditorStyleConstants::Pin_SD_SC_OUT_DC,
-					&PCGEditorStyleConstants::Pin_MD_SC_OUT_C,
-					&PCGEditorStyleConstants::Pin_MD_SC_OUT_DC,
-					&PCGEditorStyleConstants::Pin_MD_SC_OUT_C,
-					&PCGEditorStyleConstants::Pin_MD_SC_OUT_DC
-				};
-
-				const int32 ConnectedIndex = (bIsInPin ? 0 : 8) + (bIsMultiData ? 4 : 0) + (bIsMultiConnections ? 2 : 0);
-				const int32 DisconnectedIndex = ConnectedIndex + 1;
-
-				const FSlateBrush* ConnectedBrush = FPCGEditorStyle::Get().GetBrush(*PinBrushes[ConnectedIndex]);
-				const FSlateBrush* DisconnectedBrush = FPCGEditorStyle::Get().GetBrush(*PinBrushes[DisconnectedIndex]);
-
-				PinToAdd->SetCustomPinIcon(ConnectedBrush, DisconnectedBrush);
-			}
+			PinToAdd->SetCustomPinIcon(PinBrushes.Get<0>(), PinBrushes.Get<1>());
 		}
 	}
 
@@ -341,13 +310,13 @@ void SPCGEditorGraphNode::GetOverlayBrushes(bool bSelected, const FVector2f& Wid
 
 	if (const UPCGNode* PCGNode = PCGEditorGraphNode->GetPCGNode())
 	{
-		if (PCGNode->GetSettingsInterface() && PCGNode->GetSettingsInterface()->bDebug)
+		if (PCGNode->GetSettingsInterface() && PCGNode->GetSettingsInterface()->bDebug && UsesDebugBrush())
 		{
 			AddOverlayBrush(TEXT("PCG.NodeOverlay.Debug"));
 		}
 	}
 
-	if (PCGEditorGraphNode->GetInspected())
+	if (PCGEditorGraphNode->GetInspected() && UsesInspectBrush())
 	{
 		AddOverlayBrush(TEXT("PCG.NodeOverlay.Inspect"));
 	}
@@ -376,6 +345,20 @@ bool SPCGEditorGraphNode::UsesHiGenOverlay() const
 bool SPCGEditorGraphNode::UsesGPUOverlay() const
 {
 	return PCGEditorGraphNode->GetSettings() && PCGEditorGraphNode->GetSettings()->ShouldExecuteOnGPU();
+}
+
+bool SPCGEditorGraphNode::UsesInspectBrush() const
+{
+	const UEdGraph* Graph = PCGEditorGraphNode->GetGraph();
+	const UPCGEditorGraphSchema* Schema = Graph ? Cast<UPCGEditorGraphSchema>(Graph->GetSchema()) : nullptr;
+	return Schema ? Schema->ShouldAddInspectBrushOnNode() : true;
+}
+
+bool SPCGEditorGraphNode::UsesDebugBrush() const
+{
+	const UEdGraph* Graph = PCGEditorGraphNode->GetGraph();
+	const UPCGEditorGraphSchema* Schema = Graph ? Cast<UPCGEditorGraphSchema>(Graph->GetSchema()) : nullptr;
+	return Schema ? Schema->ShouldAddDebugBrushOnNode() : true;
 }
 
 FLinearColor SPCGEditorGraphNode::GetGridLabelColor(EPCGHiGenGrid NodeGrid)

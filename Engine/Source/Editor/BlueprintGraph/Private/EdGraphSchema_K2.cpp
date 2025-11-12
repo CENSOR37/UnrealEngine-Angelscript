@@ -106,6 +106,8 @@
 //////////////////////////////////////////////////////////////////////////
 
 // How to display PC_Real pin types to users
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(EdGraphSchema_K2)
 enum class EBlueprintRealDisplayMode : uint8
 {
 	Real,
@@ -816,31 +818,7 @@ bool UEdGraphSchema_K2::CanFunctionBeUsedInGraph(const UClass* InClass, const UF
 			return false;
 		}
 
-		const bool bRequiresWorldContext = InFunction->HasMetaData(FBlueprintMetadata::MD_WorldContext);
-		if (bRequiresWorldContext)
-		{
-			if (InDestGraph && !InFunction->HasMetaData(FBlueprintMetadata::MD_CallableWithoutWorldContext))
-			{
-				const FString& ContextParam = InFunction->GetMetaData(FBlueprintMetadata::MD_WorldContext);
-				if (InFunction->FindPropertyByName(FName(*ContextParam)) != nullptr)
-				{
-					UBlueprint* BP = FBlueprintEditorUtils::FindBlueprintForGraph(InDestGraph);
-					const bool bIsFunctLib = BP && (EBlueprintType::BPTYPE_FunctionLibrary == BP->BlueprintType);
-					const bool bIsMacroLib = BP && (EBlueprintType::BPTYPE_MacroLibrary == BP->BlueprintType);
-					UClass* ParentClass = BP ? BP->ParentClass : NULL;
-					const bool bIncompatibleParent = ParentClass && (!FBlueprintEditorUtils::ImplementsGetWorld(BP) && !ParentClass->HasMetaDataHierarchical(FBlueprintMetadata::MD_ShowWorldContextPin));
-					if (!bIsMacroLib && !bIsFunctLib && bIncompatibleParent)
-					{
-						if (OutReason != nullptr)
-						{
-							*OutReason = LOCTEXT("FunctionRequiresWorldContext", "Function requires a world context.");
-						}
-
-						return false;
-					}
-				}	
-			}
-		}
+		// We no longer block functions that require world contexts as it will add the pin when needed
 
 		const bool bFunctionStatic = InFunction->HasAllFunctionFlags(FUNC_Static);
 		const bool bHasReturnParams = (InFunction->GetReturnProperty() != NULL);
@@ -1333,6 +1311,18 @@ bool UEdGraphSchema_K2::IsPropertyExposedOnSpawn(const FProperty* Property)
 	return false;
 }
 
+bool UEdGraphSchema_K2::IsPropertyDeprecated(const FProperty* Property)
+{
+	Property = FBlueprintEditorUtils::GetMostUpToDateProperty(Property);
+	if (Property)
+	{
+		const bool bMeta = Property->HasMetaData(FBlueprintMetadata::MD_DeprecatedProperty);
+		const bool bFlag = Property->HasAllPropertyFlags(CPF_Deprecated);
+		return bMeta || bFlag;
+	}
+	return false;
+}
+
 // if node is a get/set variable and the variable it refers to does not exist
 static bool IsUsingNonExistantVariable(const UEdGraphNode* InGraphNode, UBlueprint* OwnerBlueprint)
 {
@@ -1388,7 +1378,7 @@ bool UEdGraphSchema_K2::PinHasSplittableStructType(const UEdGraphPin* InGraphPin
 				if (!bCanSplit)
 				{
 					const FString& MetaData = StructType->GetMetaData(FBlueprintMetadata::MD_NativeMakeFunction);
-					UFunction* Function = FindObject<UFunction>(nullptr, *MetaData, true);
+					UFunction* Function = FindObject<UFunction>(nullptr, *MetaData, EFindObjectFlags::ExactClass);
 					bCanSplit = (Function != nullptr);
 				}
 			}
@@ -1398,7 +1388,7 @@ bool UEdGraphSchema_K2::PinHasSplittableStructType(const UEdGraphPin* InGraphPin
 				if (!bCanSplit)
 				{
 					const FString& MetaData = StructType->GetMetaData(FBlueprintMetadata::MD_NativeBreakFunction);
-					UFunction* Function = FindObject<UFunction>(nullptr, *MetaData, true);
+					UFunction* Function = FindObject<UFunction>(nullptr, *MetaData, EFindObjectFlags::ExactClass);
 					bCanSplit = (Function != nullptr);
 				}
 			}
@@ -1702,6 +1692,12 @@ void UEdGraphSchema_K2::GetContextMenuActions(UToolMenu* Menu, UGraphNodeContext
 
 				// Select referenced actors in the level
 				Section.AddMenuEntry(FGraphEditorCommands::Get().SelectReferenceInLevel);
+			}
+
+			{
+				FToolMenuSection& Section = Menu->AddSection("EdGraphSchemaNodeNavigation", LOCTEXT("NodeNavigationMenuHeader", "Navigation"));
+				// Opens a function, macro or collapsed graph in a new tab
+				Section.AddMenuEntry(FGraphEditorCommands::Get().OpenInNewTab);
 			}
 
 			if (!bIsDebugging)
@@ -3227,34 +3223,50 @@ void UEdGraphSchema_K2::ConstructBasicPinTooltip(const UEdGraphPin& Pin, const F
 		FFormatNamedArguments Args;
 		Args.Add(TEXT("PinType"), TypeToText(Pin.PinType));
 
+		if (Pin.bDeprecated && !Pin.DeprecationMessage.IsEmpty())
+		{
+			Args.Add(TEXT("DeprecationWarning"), FText::FromString(Pin.DeprecationMessage));
+			Args.Add(TEXT("LineFeed1"), FText::FromString(TEXT("\n")));
+		}
+		else if (Pin.bDeprecated)
+		{
+			Args.Add(TEXT("DeprecationWarning"), LOCTEXT("Deprecated", "Deprecated"));
+			Args.Add(TEXT("LineFeed1"), FText::FromString(TEXT("\n")));
+		}
+		else
+		{
+			Args.Add(TEXT("DeprecationWarning"), FText::GetEmpty());
+			Args.Add(TEXT("LineFeed1"), FText::GetEmpty());
+		}
+
 		if (UEdGraphNode* PinNode = Pin.GetOwningNode())
 		{
 			UEdGraphSchema_K2 const* const K2Schema = Cast<const UEdGraphSchema_K2>(PinNode->GetSchema());
 			if (ensure(K2Schema != NULL)) // ensure that this node belongs to this schema
 			{
 				Args.Add(TEXT("DisplayName"), GetPinDisplayName(&Pin));
-				Args.Add(TEXT("LineFeed1"), FText::FromString(TEXT("\n")));
+				Args.Add(TEXT("LineFeed2"), FText::FromString(TEXT("\n")));
 			}
 		}
 		else
 		{
 				Args.Add(TEXT("DisplayName"), FText::GetEmpty());
-				Args.Add(TEXT("LineFeed1"), FText::GetEmpty());
+				Args.Add(TEXT("LineFeed2"), FText::GetEmpty());
 		}
 
 
 		if (!PinDescription.IsEmpty())
 		{
 			Args.Add(TEXT("Description"), PinDescription);
-			Args.Add(TEXT("LineFeed2"), FText::FromString(TEXT("\n\n")));
+			Args.Add(TEXT("LineFeed3"), FText::FromString(TEXT("\n\n")));
 		}
 		else
 		{
 			Args.Add(TEXT("Description"), FText::GetEmpty());
-			Args.Add(TEXT("LineFeed2"), FText::GetEmpty());
+			Args.Add(TEXT("LineFeed3"), FText::GetEmpty());
 		}
 	
-		TooltipOut = FText::Format(LOCTEXT("PinTooltip", "{DisplayName}{LineFeed1}{PinType}{LineFeed2}{Description}"), Args).ToString(); 
+		TooltipOut = FText::Format(LOCTEXT("PinTooltip", "{DeprecationWarning}{LineFeed1}{DisplayName}{LineFeed2}{PinType}{LineFeed3}{Description}"), Args).ToString(); 
 	}
 }
 
@@ -5361,7 +5373,7 @@ void UEdGraphSchema_K2::ValidateExistingConnections(UEdGraphPin* Pin)
 
 	const UBlueprint* Blueprint = FBlueprintEditorUtils::FindBlueprintForNode(Pin->GetOwningNodeUnchecked());
 	const UClass* CallingContext = Blueprint
-		? ((Blueprint->GeneratedClass != nullptr) ? Blueprint->GeneratedClass : Blueprint->ParentClass)
+		? ((Blueprint->GeneratedClass != nullptr) ? *Blueprint->GeneratedClass : *Blueprint->ParentClass)
 		: nullptr;
 
 	// Break any newly invalid links
@@ -5861,6 +5873,9 @@ bool UEdGraphSchema_K2::IsStaticFunctionGraph( const UEdGraph* TestEdGraph ) con
 
 void UEdGraphSchema_K2::DroppedAssetsOnGraph(const TArray<FAssetData>& Assets, const FVector2f& GraphPosition, UEdGraph* Graph) const 
 {
+	UBlueprint* Blueprint = FBlueprintEditorUtils::FindBlueprintForGraph(Graph);
+	TSharedPtr<IAssetReferenceFilter> AssetReferenceFilter = MakeAssetReferenceFilter(Blueprint);
+
 	// only want to spawn event nodes in an event graph
 	if (FBlueprintEditorUtils::IsEventGraph(Graph))
 	{
@@ -5871,12 +5886,14 @@ void UEdGraphSchema_K2::DroppedAssetsOnGraph(const TArray<FAssetData>& Assets, c
 			// if we can find any actions we want to try to spawn the node - only spawning Input Action event nodes currently
 			if (const FAssetBlueprintGraphActions* GraphActions = Module.GetAssetBlueprintGraphActions(AssetData.GetClass()))
 			{
-				GraphActions->TryCreatingAssetNode(AssetData, Graph, FDeprecateSlateVector2D(GraphPosition), EK2NewNodeFlags::SelectNewNode);
+				if (!AssetReferenceFilter || AssetReferenceFilter->PassesFilter(AssetData))
+				{
+					GraphActions->TryCreatingAssetNode(AssetData, Graph, FDeprecateSlateVector2D(GraphPosition), EK2NewNodeFlags::SelectNewNode);
+				}
 			}
 		}
 	}
 
-	UBlueprint* Blueprint = FBlueprintEditorUtils::FindBlueprintForGraph(Graph);
 	if ((Blueprint != nullptr) && FBlueprintEditorUtils::IsActorBased(Blueprint))
 	{
 		float XOffset = 0.0f;
@@ -5916,6 +5933,11 @@ void UEdGraphSchema_K2::DroppedAssetsOnGraph(const TArray<FAssetData>& Assets, c
 			// Make sure we have an asset type that's registered with the component list
 			if (DestinationComponentType != nullptr)
 			{
+				if (AssetReferenceFilter.IsValid() && !AssetReferenceFilter->PassesFilter(Assets[AssetIdx]))
+				{
+					continue;
+				}
+
 				const FScopedTransaction Transaction(LOCTEXT("CreateAddComponentFromAsset", "Add Component From Asset"), UEdGraphSchemaImpl::ShouldActuallyTransact());
 
 				FComponentTypeEntry ComponentType = { FString(), FString(), DestinationComponentType.GetGCPtr() };
@@ -5945,47 +5967,56 @@ void UEdGraphSchema_K2::DroppedAssetsOnPin(const TArray<FAssetData>& Assets, con
 	if ((Pin->PinType.PinCategory == PC_Object) || (Pin->PinType.PinCategory == PC_Interface))
 	{
 		UClass* PinClass = Cast<UClass>(Pin->PinType.PinSubCategoryObject.Get());
-		if(PinClass != NULL)
+		if(PinClass != nullptr)
 		{
 			// Find first asset of type of the pin
-			UObject* Asset = FAssetData::GetFirstAssetDataOfClass(Assets, PinClass).GetAsset(); //-V758
-			if(Asset != NULL)
+			FAssetData AssetData = FAssetData::GetFirstAssetDataOfClass(Assets, PinClass);
+			if (AssetData.IsValid())
 			{
-				TrySetDefaultObject(*Pin, Asset);
+				TSharedPtr<IAssetReferenceFilter> AssetReferenceFilter = MakeAssetReferenceFilter(FBlueprintEditorUtils::FindBlueprintForNode(Pin->GetOwningNode()));
+				if (!AssetReferenceFilter || AssetReferenceFilter->PassesFilter(AssetData))
+				{
+					UObject* Asset = AssetData.GetAsset(); //-V758
+					if (Asset != nullptr)
+					{
+						TrySetDefaultObject(*Pin, Asset);
+					}
+				}
 			}
 		}
 	}
 }
 
-void UEdGraphSchema_K2::GetAssetsNodeHoverMessage(const TArray<FAssetData>& Assets, const UEdGraphNode* HoverNode, FString& OutTooltipText, bool& OutOkIcon) const 
+void UEdGraphSchema_K2::GetAssetsPinHoverMessage(const TArray<FAssetData>& Assets, const UEdGraphPin* HoverPin, FString& OutTooltipText, bool& OutOkIcon) const
 { 
-	// No comment at the moment because this doesn't do anything
-	OutTooltipText = TEXT("");
-	OutOkIcon = false;
-}
-
-void UEdGraphSchema_K2::GetAssetsPinHoverMessage(const TArray<FAssetData>& Assets, const UEdGraphPin* HoverPin, FString& OutTooltipText, bool& OutOkIcon) const 
-{ 
-	OutTooltipText = TEXT("");
+	OutTooltipText.Reset();
 	OutOkIcon = false;
 
 	// If dropping onto an 'object' pin, try and set the literal
 	if ((HoverPin->PinType.PinCategory == PC_Object) || (HoverPin->PinType.PinCategory == PC_Interface))
 	{
 		UClass* PinClass = Cast<UClass>(HoverPin->PinType.PinSubCategoryObject.Get());
-		if(PinClass != NULL)
+		if(PinClass != nullptr)
 		{
 			// Find first asset of type of the pin
 			FAssetData AssetData = FAssetData::GetFirstAssetDataOfClass(Assets, PinClass);
 			if(AssetData.IsValid())
 			{
-				OutOkIcon = true;
-				OutTooltipText = FString::Printf(TEXT("Assign %s to this pin"), *(AssetData.AssetName.ToString()));
+				TSharedPtr<IAssetReferenceFilter> AssetReferenceFilter = MakeAssetReferenceFilter(FBlueprintEditorUtils::FindBlueprintForNode(HoverPin->GetOwningNode()));
+				FText FailureReason;
+				if (AssetReferenceFilter.IsValid() && !AssetReferenceFilter->PassesFilter(AssetData, &FailureReason))
+				{
+					OutTooltipText = FailureReason.ToString();
+				}
+				else
+				{
+					OutOkIcon = true;
+					OutTooltipText = FText::FormatOrdered(LOCTEXT("SupportedAssetTypeForPinDragDrop", "Assign {0} to this pin"), FText::FromName(AssetData.AssetName)).ToString();
+				}
 			}
 			else
 			{
-				OutOkIcon = false;
-				OutTooltipText = FString::Printf(TEXT("Not compatible with this pin"));
+				OutTooltipText = LOCTEXT("UnsupportedAssetTypeForPinDragDrop", "Not compatible with this pin").ToString();
 			}
 		}
 	}
@@ -5994,35 +6025,43 @@ void UEdGraphSchema_K2::GetAssetsPinHoverMessage(const TArray<FAssetData>& Asset
 
 void UEdGraphSchema_K2::GetAssetsGraphHoverMessage(const TArray<FAssetData>& Assets, const UEdGraph* HoverGraph, FString& OutTooltipText, bool& OutOkIcon) const
 {
+	OutTooltipText.Reset();
 	OutOkIcon = false;
 
 	UBlueprint* Blueprint = FBlueprintEditorUtils::FindBlueprintForGraph(HoverGraph);
 	if ((Blueprint != nullptr) && FBlueprintEditorUtils::IsActorBased(Blueprint))
 	{
-		OutTooltipText = LOCTEXT("UnsupportedAssetTypeForGraphDragDrop", "Cannot create a node from this type of asset").ToString();
+		TSharedPtr<IAssetReferenceFilter> AssetReferenceFilter = MakeAssetReferenceFilter(Blueprint);
+
 		const FBlueprintGraphModule& Module = FModuleManager::LoadModuleChecked<FBlueprintGraphModule>("BlueprintGraph");
-		bool bFoundCustomText = false;
 		for (const FAssetData& AssetData : Assets)
 		{
 			// check asset to see if we can get some AssetBlueprintGraphActions for it
 			if (const FAssetBlueprintGraphActions* GraphActions = Module.GetAssetBlueprintGraphActions(AssetData.GetClass()))
 			{
-				// get the text from the module we loaded
-				FText CustomText = GraphActions->GetGraphHoverMessage(AssetData, HoverGraph);
-				if (!CustomText.IsEmpty())
+				if (AssetReferenceFilter)
 				{
-					// want to make sure the hover message properly represents that Input Action nodes can only be dragged onto event graphs
-					if (FBlueprintEditorUtils::IsEventGraph(HoverGraph))
+					FText FailureReason;
+					if (!AssetReferenceFilter->PassesFilter(AssetData, &FailureReason))
 					{
-						OutOkIcon = true;
-						OutTooltipText = CustomText.ToString();
+						if (OutTooltipText.IsEmpty())
+						{
+							OutTooltipText = FailureReason.ToString();
+						}
+						continue;
 					}
-					else
-					{
-						OutOkIcon = false;
-						OutTooltipText = LOCTEXT("UnsupportedAssetTypeForGraphDragDropEventGraph", "Cannot create a node from this type of asset in this graph").ToString();
-					}
+				}
+
+				// want to make sure the hover message properly represents that Input Action nodes can only be dragged onto event graphs
+				if (FBlueprintEditorUtils::IsEventGraph(HoverGraph))
+				{
+					OutTooltipText = GraphActions->GetGraphHoverMessage(AssetData, HoverGraph).ToString();
+					OutOkIcon = true;
 					return;
+				}
+				else
+				{
+					OutTooltipText = LOCTEXT("UnsupportedAssetTypeForGraphDragDropEventGraph", "Cannot create a node from this type of asset in this graph").ToString();
 				}
 			}
 
@@ -6052,11 +6091,29 @@ void UEdGraphSchema_K2::GetAssetsGraphHoverMessage(const TArray<FAssetData>& Ass
 
 				if (DestinationComponentType != nullptr)
 				{
+					if (AssetReferenceFilter)
+					{
+						FText FailureReason;
+						if (!AssetReferenceFilter->PassesFilter(AssetData, &FailureReason))
+						{
+							if (OutTooltipText.IsEmpty())
+							{
+								OutTooltipText = FailureReason.ToString();
+							}
+							continue;
+						}
+					}
+
 					OutOkIcon = true;
-					OutTooltipText = TEXT("");
+					OutTooltipText.Reset();
 					return;
 				}
 			}
+		}
+
+		if (OutTooltipText.IsEmpty())
+		{
+			OutTooltipText = LOCTEXT("UnsupportedAssetTypeForGraphDragDrop", "Cannot create a node from this type of asset").ToString();
 		}
 	}
 	else
@@ -7259,7 +7316,7 @@ UK2Node* UEdGraphSchema_K2::CreateSplitPinNode(UEdGraphPin* Pin, const FCreateSp
 		else
 		{
 			const FString& MetaData = StructType->GetMetaData(FBlueprintMetadata::MD_NativeMakeFunction);
-			const UFunction* Function = FindObject<UFunction>(nullptr, *MetaData, true);
+			const UFunction* Function = FindObject<UFunction>(nullptr, *MetaData, EFindObjectFlags::ExactClass);
 
 			UK2Node_CallFunction* CallFunctionNode;
 
@@ -7307,7 +7364,7 @@ UK2Node* UEdGraphSchema_K2::CreateSplitPinNode(UEdGraphPin* Pin, const FCreateSp
 		else
 		{
 			const FString& MetaData = StructType->GetMetaData(FBlueprintMetadata::MD_NativeBreakFunction);
-			const UFunction* Function = FindObject<UFunction>(nullptr, *MetaData, true);
+			const UFunction* Function = FindObject<UFunction>(nullptr, *MetaData, EFindObjectFlags::ExactClass);
 
 			UK2Node_CallFunction* CallFunctionNode;
 
@@ -7339,7 +7396,12 @@ void UEdGraphSchema_K2::SplitPin(UEdGraphPin* Pin, const bool bNotify) const
 {
 	// Under some circumstances we can get here when PinSubCategoryObject is not set, so we just can't split the pin in that case
 	UScriptStruct* StructType = Cast<UScriptStruct>(Pin->PinType.PinSubCategoryObject.Get());
-	if (StructType == nullptr)
+	const bool bCanSplit =
+		(StructType != nullptr) &&
+		(!Pin->PinType.IsContainer())
+	;
+
+	if (!bCanSplit)
 	{
 		return;
 	}
@@ -7387,6 +7449,8 @@ void UEdGraphSchema_K2::SplitPin(UEdGraphPin* Pin, const bool bNotify) const
 
 			SubPin->DefaultValue = MoveTemp(ProtoPin->DefaultValue);
 			SubPin->AutogeneratedDefaultValue = MoveTemp(ProtoPin->AutogeneratedDefaultValue);
+			SubPin->bDeprecated = ProtoPin->bDeprecated;
+			SubPin->DeprecationMessage = ProtoPin->DeprecationMessage;
 
 			SubPin->ParentPin = Pin;
 
@@ -7714,11 +7778,25 @@ void UEdGraphSchema_K2::HandleParameterDefaultValueChanged(UK2Node* InTargetNode
 			return;
 		}
 
-		FParamsChangedHelper ParamsChangedHelper;
-		ParamsChangedHelper.ModifiedBlueprints.Add(FBlueprintEditorUtils::FindBlueprintForNode(InTargetNode));
-		FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(FBlueprintEditorUtils::FindBlueprintForNode(InTargetNode));
+		// Make sure we have a valid Blueprint owner before proceeding, so we don't crash the editor attempting to modify it below.
+		UBlueprint* TargetBlueprint = FBlueprintEditorUtils::FindBlueprintForNode(EditablePinNode);
+		if (!ensureMsgf(TargetBlueprint, TEXT("UEdGraphSchema_K2::HandleParameterDefaultValueChanged(): Failed to find a Blueprint for target node: %s"), *GetPathNameSafe(EditablePinNode)))
+		{
+			return;
+		}
 
-		ParamsChangedHelper.Broadcast(FBlueprintEditorUtils::FindBlueprintForNode(InTargetNode), EditablePinNode, InTargetNode->GetGraph());
+		// Make sure we have a valid outer graph object before proceeding, so we don't crash the editor attempting to modify it below.
+		UEdGraph* EditablePinNodeGraph = EditablePinNode->GetGraph();
+		if (!ensureMsgf(EditablePinNodeGraph, TEXT("UEdGraphSchema_K2::HandleParameterDefaultValueChanged(): Failed to find a valid graph for target node: %s"), *GetPathNameSafe(EditablePinNode)))
+		{
+			return;
+		}
+
+		FParamsChangedHelper ParamsChangedHelper;
+		ParamsChangedHelper.ModifiedBlueprints.Add(TargetBlueprint);
+		FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(TargetBlueprint);
+
+		ParamsChangedHelper.Broadcast(TargetBlueprint, EditablePinNode, EditablePinNodeGraph);
 
 		for (UEdGraph* ModifiedGraph : ParamsChangedHelper.ModifiedGraphs)
 		{
@@ -7806,6 +7884,18 @@ bool UEdGraphSchema_K2::SafeDeleteNodeFromGraph(UEdGraph* Graph, UEdGraphNode* N
 	FBlueprintEditorUtils::RemoveNode(OwnerBlueprint, Node, /*bDontRecompile=*/ true);
 	FBlueprintEditorUtils::MarkBlueprintAsModified(OwnerBlueprint);
 	return true;
+}
+
+TSharedPtr<IAssetReferenceFilter> UEdGraphSchema_K2::MakeAssetReferenceFilter(const UBlueprint* Blueprint)
+{
+	if (GEditor && Blueprint)
+	{
+		FAssetReferenceFilterContext AssetReferenceFilterContext;
+		AssetReferenceFilterContext.AddReferencingAsset(Blueprint);
+		return GEditor->MakeAssetReferenceFilter(AssetReferenceFilterContext);
+	}
+
+	return {};
 }
 
 #if WITH_EDITORONLY_DATA

@@ -36,13 +36,14 @@ bool FBone::HasChild(const FBone* Bone)
 
 void FBone::UpdateFromInputs()
 {
-	if (!Parent)
+	if (!bIsPartOfSolvedBranch || !Parent)
 	{
 		return;
 	}
 
-	LocalPositionFromInput = Parent->Rotation.Inverse() * (Position - Parent->Position);
-	LocalRotationFromInput = Parent->Rotation.Inverse() * Rotation;
+	const FQuat ParentRotInv = Parent->Rotation.Inverse();
+	LocalPositionFromInput = ParentRotInv * (Position - Parent->Position);
+	LocalRotationFromInput = ParentRotInv * Rotation;
 	Length = LocalPositionFromInput.Size();
 }
 
@@ -56,9 +57,6 @@ void FRigidBody::Initialize(const FBone* SolverRoot)
 {
 	// calculate transform and mass of body based on the skeleton
 	UpdateTransformAndMassFromBones();
-
-	// store initial rotation from ref pose
-	InitialRotation = Rotation;
 	
 	// calculate num bones distance to root
 	NumBonesToRoot = 0;
@@ -95,13 +93,6 @@ void FRigidBody::UpdateTransformAndMassFromBones()
 	Position = InputPosition = Centroid;
 	Rotation = InitialRotation = Bone->Rotation;
 	BoneLocalPosition = Bone->Rotation.Inverse() * (Bone->Position - Centroid);
-
-	ChildLocalPositions.Empty(Bone->Children.Num());
-	for (const FBone* Child : Bone->Children)
-	{
-		FVector ChildLocalPos = Rotation.Inverse() * (Child->Position - Centroid);
-		ChildLocalPositions.Add(ChildLocalPos);
-	}
 }
 
 int FRigidBody::GetNumBonesToRoot() const
@@ -137,7 +128,8 @@ void FRigidBody::ApplyPushToRotateBody(const FVector& Push, const FVector& Offse
 	}
 	
 	// equation 8 in "Detailed Rigid Body Simulation with XPBD"
-	const FVector Omega = InvMass * (1.0f - J.RotationStiffness) * FVector::CrossProduct(Offset, Push);
+	const float Lambda = InvMass * (1.0f - J.RotationStiffness) * SolverSettings->OverRelaxation;
+	const FVector Omega = Lambda * FVector::CrossProduct(Offset, Push);
 	const FQuat DeltaQ(Omega.X, Omega.Y, Omega.Z, 0.0f);
 	ApplyRotationDelta(DeltaQ);
 }
@@ -167,17 +159,7 @@ void FRigidBody::ApplyRotationDelta(const FQuat& DeltaQ)
 	{
 		ClampedDQ *= MaxPhi / Phi;
 	}
-
-	/** DeltaQ is assumed to be a "pure" quaternion representing an infintesimal rotation */
-	FQuat Delta = ClampedDQ * Rotation;
-	Delta.X *= 0.5f;
-	Delta.Y *= 0.5f;
-	Delta.Z *= 0.5f;
-	Delta.W *= 0.5f;
-	Rotation.X = Rotation.X + Delta.X;
-	Rotation.Y = Rotation.Y + Delta.Y;
-	Rotation.Z = Rotation.Z + Delta.Z;
-	Rotation.W = Rotation.W + Delta.W;
-	Rotation.Normalize();
+	
+	Rotation += (ClampedDQ * Rotation) * 0.5f;
 }
 } // namespace

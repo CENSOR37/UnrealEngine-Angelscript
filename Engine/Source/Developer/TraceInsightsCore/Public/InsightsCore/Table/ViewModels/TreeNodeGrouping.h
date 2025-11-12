@@ -20,6 +20,8 @@
 
 #include <atomic>
 
+#define UE_API TRACEINSIGHTSCORE_API
+
 struct FSlateBrush;
 
 namespace UE::Insights
@@ -29,98 +31,137 @@ class FTable;
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
-class TRACEINSIGHTSCORE_API ITreeNodeGrouping
+class ITreeNodeGrouping
 {
-	INSIGHTS_DECLARE_RTTI_BASE(ITreeNodeGrouping)
+	INSIGHTS_DECLARE_RTTI_BASE(ITreeNodeGrouping, UE_API)
 
 public:
 	virtual FText GetShortName() const = 0;
 	virtual FText GetTitleName() const = 0;
 	virtual FText GetDescription() const = 0;
 
-	UE_DEPRECATED(5.6, "GetBrushName() is not used")
-	virtual FName GetBrushName() const { return NAME_None; }
-
 	virtual const FSlateBrush* GetIcon() const = 0;
+	virtual const FLinearColor& GetColor() const = 0;
 
 	virtual FName GetColumnId() const = 0;
 };
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
-struct TRACEINSIGHTSCORE_API FTreeNodeGroupInfo
+class FTreeNodeGroupInfo
 {
+public:
+	FTreeNodeGroupInfo() = default;
+
+	FTreeNodeGroupInfo(const FName& InName, bool bInIsExpanded = false)
+		: Name(InName)
+		, bIsExpanded(bInIsExpanded)
+	{
+	}
+
+	FTreeNodeGroupInfo(const FName& InName, bool bInIsExpanded, const FLinearColor& InColor)
+		: Name(InName)
+		, bIsExpanded(bInIsExpanded)
+		, bIsCustom(true)
+		, Icon(nullptr)
+		, IconColor(InColor)
+		, Color(InColor)
+	{
+	}
+
+	FTreeNodeGroupInfo(const FName& InName, bool bInIsExpanded, const FSlateBrush* InIcon, const FLinearColor& InIconColor, const FLinearColor& InColor)
+		: Name(InName)
+		, bIsExpanded(bInIsExpanded)
+		, bIsCustom(true)
+		, Icon(InIcon)
+		, IconColor(InIconColor)
+		, Color(InColor)
+	{
+	}
+
+	const FName& GetName() const { return Name; }
+
+	bool IsExpanded() const { return bIsExpanded; }
+	bool IsCustom() const { return bIsCustom; }
+
+	const FSlateBrush* GetIcon() const { return Icon; }
+	const FLinearColor& GetIconColor() const { return IconColor; }
+	const FLinearColor& GetColor() const { return Color; }
+
+private:
 	FName Name;
-	bool IsExpanded;
+	bool bIsExpanded = false;
+	bool bIsCustom = false;
+	const FSlateBrush* Icon = nullptr;
+	FLinearColor IconColor;
+	FLinearColor Color;
 };
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
-class TRACEINSIGHTSCORE_API FTreeNodeGrouping : public ITreeNodeGrouping
+class FTreeNodeGrouping : public ITreeNodeGrouping
 {
-	INSIGHTS_DECLARE_RTTI(FTreeNodeGrouping, ITreeNodeGrouping)
+	INSIGHTS_DECLARE_RTTI(FTreeNodeGrouping, ITreeNodeGrouping, UE_API)
 
 public:
-	FTreeNodeGrouping() : Icon(nullptr) {}
-	FTreeNodeGrouping(const FText& InShortName, const FText& InTitleName, const FText& InDescription, const FSlateBrush* InIcon);
-
-	UE_DEPRECATED(5.6, "BrushName is not used")
-	FTreeNodeGrouping(const FText& InShortName, const FText& InTitleName, const FText& InDescription, const FName InBrushName, const FSlateBrush* InIcon);
+	UE_API FTreeNodeGrouping();
+	UE_API FTreeNodeGrouping(const FText& InShortName, const FText& InTitleName, const FText& InDescription, const FSlateBrush* InIcon);
 
 	FTreeNodeGrouping(const FTreeNodeGrouping&) = delete;
 	FTreeNodeGrouping& operator=(FTreeNodeGrouping&) = delete;
 
 	virtual ~FTreeNodeGrouping() {}
 
+	// ITreeNodeGrouping
 	virtual FText GetShortName() const override { return ShortName; }
 	virtual FText GetTitleName() const override { return TitleName; }
 	virtual FText GetDescription() const override { return Description; }
-
-	UE_DEPRECATED(5.6, "GetBrushName() is not used")
-	virtual FName GetBrushName() const override;
-
 	virtual const FSlateBrush* GetIcon() const override { return Icon; }
-
+	virtual const FLinearColor& GetColor() const override { return Color; }
 	virtual FName GetColumnId() const override { return NAME_None; }
 
-	virtual FTreeNodeGroupInfo GetGroupForNode(const FBaseTreeNodePtr InNode) const { return { FName(), false }; }
-	virtual void GroupNodes(const TArray<FTableTreeNodePtr>& Nodes, FTableTreeNode& ParentGroup, TWeakPtr<FTable> InParentTable, IAsyncOperationProgress& InAsyncOperationProgress) const;
+	virtual void SetIcon(const FSlateBrush* InIcon) { Icon = InIcon; }
+	virtual void SetColor(const FLinearColor& InColor) { Color = InColor; }
+
+	virtual FTreeNodeGroupInfo GetGroupForNode(const FBaseTreeNodePtr InNode) const { return FTreeNodeGroupInfo(); }
+	UE_API virtual void GroupNodes(const TArray<FTableTreeNodePtr>& Nodes, FTableTreeNode& ParentGroup, TWeakPtr<FTable> InParentTable, IAsyncOperationProgress& InAsyncOperationProgress) const;
+
+	static UE_API FLinearColor MakeDistinctColor(const FName& InName);
 
 protected:
 	FText ShortName;
 	FText TitleName;
 	FText Description;
-	UE_DEPRECATED(5.6, "BrushName is not used")
-	FName BrushName;
-	const FSlateBrush* Icon;
+	const FSlateBrush* Icon = nullptr;
+	FLinearColor Color;
 };
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
 /** Creates a single group for all nodes. */
-class TRACEINSIGHTSCORE_API FTreeNodeGroupingFlat : public FTreeNodeGrouping
+class FTreeNodeGroupingFlat : public FTreeNodeGrouping
 {
-	INSIGHTS_DECLARE_RTTI(FTreeNodeGroupingFlat, FTreeNodeGrouping)
+	INSIGHTS_DECLARE_RTTI(FTreeNodeGroupingFlat, FTreeNodeGrouping, UE_API)
 
 public:
-	FTreeNodeGroupingFlat();
+	UE_API FTreeNodeGroupingFlat();
 	virtual ~FTreeNodeGroupingFlat() {}
 
-	virtual void GroupNodes(const TArray<FTableTreeNodePtr>& Nodes, FTableTreeNode& ParentGroup, TWeakPtr<FTable> InParentTable, IAsyncOperationProgress& InAsyncOperationProgress) const override;
+	UE_API virtual void GroupNodes(const TArray<FTableTreeNodePtr>& Nodes, FTableTreeNode& ParentGroup, TWeakPtr<FTable> InParentTable, IAsyncOperationProgress& InAsyncOperationProgress) const override;
 };
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
 /** Creates a group for each unique value. */
-class TRACEINSIGHTSCORE_API FTreeNodeGroupingByUniqueValue : public FTreeNodeGrouping
+class FTreeNodeGroupingByUniqueValue : public FTreeNodeGrouping
 {
-	INSIGHTS_DECLARE_RTTI(FTreeNodeGroupingByUniqueValue, FTreeNodeGrouping);
+	INSIGHTS_DECLARE_RTTI(FTreeNodeGroupingByUniqueValue, FTreeNodeGrouping, UE_API);
 
 public:
-	FTreeNodeGroupingByUniqueValue(TSharedRef<FTableColumn> InColumnRef);
+	UE_API FTreeNodeGroupingByUniqueValue(TSharedRef<FTableColumn> InColumnRef);
 	virtual ~FTreeNodeGroupingByUniqueValue() {}
 
-	virtual FTreeNodeGroupInfo GetGroupForNode(const FBaseTreeNodePtr InNode) const override;
+	UE_API virtual FTreeNodeGroupInfo GetGroupForNode(const FBaseTreeNodePtr InNode) const override;
 
 	virtual FName GetColumnId() const override { return ColumnRef->GetId(); }
 	TSharedRef<FTableColumn> GetColumn() const { return ColumnRef; }
@@ -198,7 +239,7 @@ void TTreeNodeGroupingByUniqueValue<Type>::GroupNodes(const TArray<FTableTreeNod
 			if (!GroupPtrPtr)
 			{
 				const FName GroupName = GetGroupName(Column, *NodePtr);
-				GroupPtr = MakeShared<FTableTreeNode>(GroupName, InParentTable);
+				GroupPtr = MakeShared<FCustomTableTreeNode>(GroupName, InParentTable, GetColor());
 				GroupPtr->SetExpansion(false);
 				ParentGroup.AddChildAndSetParent(GroupPtr);
 				GroupMap.Add(Value, GroupPtr);
@@ -231,58 +272,58 @@ typedef TTreeNodeGroupingByUniqueValue<double> FTreeNodeGroupingByUniqueValueDou
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
 /** Creates a group for each unique value (assumes data type of cell values is const TCHAR*). */
-class TRACEINSIGHTSCORE_API FTreeNodeGroupingByUniqueValueCString : public FTreeNodeGroupingByUniqueValue
+class FTreeNodeGroupingByUniqueValueCString : public FTreeNodeGroupingByUniqueValue
 {
 public:
 	FTreeNodeGroupingByUniqueValueCString(TSharedRef<FTableColumn> InColumnRef) : FTreeNodeGroupingByUniqueValue(InColumnRef) {}
 	virtual ~FTreeNodeGroupingByUniqueValueCString() {}
 
-	virtual void GroupNodes(const TArray<FTableTreeNodePtr>& Nodes, FTableTreeNode& ParentGroup, TWeakPtr<FTable> InParentTable, IAsyncOperationProgress& InAsyncOperationProgress) const override;
+	UE_API virtual void GroupNodes(const TArray<FTableTreeNodePtr>& Nodes, FTableTreeNode& ParentGroup, TWeakPtr<FTable> InParentTable, IAsyncOperationProgress& InAsyncOperationProgress) const override;
 
 private:
-	static FName GetGroupName(const TCHAR* Value);
+	static UE_API FName GetGroupName(const TCHAR* Value);
 };
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
 /** Creates a group for each first letter of node names. */
-class TRACEINSIGHTSCORE_API FTreeNodeGroupingByNameFirstLetter : public FTreeNodeGrouping
+class FTreeNodeGroupingByNameFirstLetter : public FTreeNodeGrouping
 {
-	INSIGHTS_DECLARE_RTTI(FTreeNodeGroupingByNameFirstLetter, FTreeNodeGrouping);
+	INSIGHTS_DECLARE_RTTI(FTreeNodeGroupingByNameFirstLetter, FTreeNodeGrouping, UE_API);
 
 public:
-	FTreeNodeGroupingByNameFirstLetter();
+	UE_API FTreeNodeGroupingByNameFirstLetter();
 	virtual ~FTreeNodeGroupingByNameFirstLetter() {}
 
-	virtual FTreeNodeGroupInfo GetGroupForNode(const FBaseTreeNodePtr InNode) const override;
+	UE_API virtual FTreeNodeGroupInfo GetGroupForNode(const FBaseTreeNodePtr InNode) const override;
 };
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
 /** Creates a group for each type. */
-class TRACEINSIGHTSCORE_API FTreeNodeGroupingByType : public FTreeNodeGrouping
+class FTreeNodeGroupingByType : public FTreeNodeGrouping
 {
-	INSIGHTS_DECLARE_RTTI(FTreeNodeGroupingByType, FTreeNodeGrouping);
+	INSIGHTS_DECLARE_RTTI(FTreeNodeGroupingByType, FTreeNodeGrouping, UE_API);
 
 public:
-	FTreeNodeGroupingByType();
+	UE_API FTreeNodeGroupingByType();
 	virtual ~FTreeNodeGroupingByType() {}
 
-	virtual FTreeNodeGroupInfo GetGroupForNode(const FBaseTreeNodePtr InNode) const override;
+	UE_API virtual FTreeNodeGroupInfo GetGroupForNode(const FBaseTreeNodePtr InNode) const override;
 };
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
 /** Creates a tree hierarchy out of the path structure of string values. */
-class TRACEINSIGHTSCORE_API FTreeNodeGroupingByPathBreakdown : public FTreeNodeGrouping
+class FTreeNodeGroupingByPathBreakdown : public FTreeNodeGrouping
 {
-	INSIGHTS_DECLARE_RTTI(FTreeNodeGroupingByPathBreakdown, FTreeNodeGrouping);
+	INSIGHTS_DECLARE_RTTI(FTreeNodeGroupingByPathBreakdown, FTreeNodeGrouping, UE_API);
 
 public:
-	FTreeNodeGroupingByPathBreakdown(TSharedRef<FTableColumn> InColumnRef);
+	UE_API FTreeNodeGroupingByPathBreakdown(TSharedRef<FTableColumn> InColumnRef);
 	virtual ~FTreeNodeGroupingByPathBreakdown() {}
 
-	virtual void GroupNodes(const TArray<FTableTreeNodePtr>& Nodes, FTableTreeNode& ParentGroup, TWeakPtr<FTable> InParentTable, IAsyncOperationProgress& InAsyncOperationProgress) const override;
+	UE_API virtual void GroupNodes(const TArray<FTableTreeNodePtr>& Nodes, FTableTreeNode& ParentGroup, TWeakPtr<FTable> InParentTable, IAsyncOperationProgress& InAsyncOperationProgress) const override;
 
 	virtual FName GetColumnId() const override { return ColumnRef->GetId(); }
 	TSharedRef<FTableColumn> GetColumn() const { return ColumnRef; }
@@ -294,3 +335,5 @@ private:
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
 } // namespace UE::Insights
+
+#undef UE_API

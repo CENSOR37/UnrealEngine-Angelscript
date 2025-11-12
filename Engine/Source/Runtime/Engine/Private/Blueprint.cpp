@@ -41,8 +41,11 @@
 #include "Engine/InheritableComponentHandler.h"
 
 #if WITH_EDITORONLY_DATA
+#include "HAL/IConsoleManager.h"
 #include "Kismet2/KismetDebugUtilities.h"
 #endif
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(Blueprint)
 
 #if WITH_EDITOR
 namespace UE::Private
@@ -187,14 +190,17 @@ void FBPVariableDescription::RemoveMetaData(const FName Key)
 // UBlueprintCore
 
 #if WITH_EDITORONLY_DATA
-namespace
+namespace BlueprintLocalization
 {
-	void GatherBlueprintForLocalization(const UObject* const Object, FPropertyLocalizationDataGatherer& PropertyLocalizationDataGatherer, const EPropertyLocalizationGathererTextFlags GatherTextFlags)
+	static bool bSkipGraphProperties = true;
+	static FAutoConsoleVariableRef CVarSkipGraphProperties(TEXT("Localization.SkipBlueprintGraphProperties"), bSkipGraphProperties, TEXT("True to skip BP graph properties from the localization gather, or false to mark them as editor-only"));
+
+	void GatherForLocalization(const UObject* const Object, FPropertyLocalizationDataGatherer& PropertyLocalizationDataGatherer, const EPropertyLocalizationGathererTextFlags GatherTextFlags)
 	{
 		const UBlueprintCore* const BlueprintCore = CastChecked<UBlueprintCore>(Object);
 
 		// Blueprint assets never exist at runtime, so treat all of their properties as editor-only, but allow their script (which is available at runtime) to be gathered by a game
-		EPropertyLocalizationGathererTextFlags BlueprintGatherFlags = GatherTextFlags | EPropertyLocalizationGathererTextFlags::ForceEditorOnlyProperties;
+		EPropertyLocalizationGathererTextFlags BlueprintGatherFlags = GatherTextFlags | (bSkipGraphProperties ? EPropertyLocalizationGathererTextFlags::SkipProperties : EPropertyLocalizationGathererTextFlags::ForceEditorOnlyProperties);
 
 #if WITH_EDITOR
 		if (const UBlueprint* const Blueprint = Cast<UBlueprint>(Object))
@@ -272,7 +278,7 @@ UBlueprintCore::UBlueprintCore(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
 {
 #if WITH_EDITORONLY_DATA
-	{ static const FAutoRegisterLocalizationDataGatheringCallback AutomaticRegistrationOfLocalizationGatherer(UBlueprintCore::StaticClass(), &GatherBlueprintForLocalization); }
+	{ static const FAutoRegisterLocalizationDataGatheringCallback AutomaticRegistrationOfLocalizationGatherer(UBlueprintCore::StaticClass(), &BlueprintLocalization::GatherForLocalization); }
 #endif
 
 	bLegacyNeedToPurgeSkelRefs = true;
@@ -453,9 +459,9 @@ void UBlueprint::Serialize(FArchive& Ar)
 		for (UClass* ClassIt = ParentClass; ClassIt && !ClassIt->HasAnyClassFlags(CLASS_Native); ClassIt = ClassIt->GetSuperClass())
 		{
 			// In some cases, a non-native parent class may not have an associated Blueprint asset - we consider that to be ok here since we're just preloading.
-			if (ClassIt->ClassGeneratedBy && ClassIt->ClassGeneratedBy->HasAnyFlags(RF_NeedLoad))
+			if (ClassIt->ClassGeneratedBy)
 			{
-				ClassIt->ClassGeneratedBy->GetLinker()->Preload(ClassIt->ClassGeneratedBy);
+				ClassIt->ClassGeneratedBy->ConditionalPreload();
 			}
 		}
 	}
@@ -500,7 +506,8 @@ void UBlueprint::Serialize(FArchive& Ar)
 	}
 
 	// cooked BP macros don't work well in cooked editor mixing with uncooked BPs, so we load pacakges with macros as uncooked
-	if (!HasAnyFlags(RF_ClassDefaultObject) && Ar.IsPersistent() && BlueprintType == EBlueprintType::BPTYPE_MacroLibrary)
+	// @todo: temporarily marking all BPs to be uncooked, must check in to get a build overnight
+	if (!HasAnyFlags(RF_ClassDefaultObject) && Ar.IsPersistent())// && BlueprintType == EBlueprintType::BPTYPE_MacroLibrary)
 	{
 		GetOutermost()->ThisShouldLoadUncooked(Ar);
 	}
@@ -1214,7 +1221,7 @@ void UBlueprint::ThreadedPostLoadAssetRegistryTagsOverride(FPostLoadAssetRegistr
 
 void UBlueprint::PostLoadBlueprintAssetRegistryTags(const FAssetData& InAssetData, TArray<FAssetRegistryTag>& OutTagsAndValuesToUpdate)
 {
-	FPostLoadAssetRegistryTagsContext Context(InAssetData, OutTagsAndValuesToUpdate);
+	FPostLoadAssetRegistryTagsContext Context(InAssetData, OutTagsAndValuesToUpdate, IsInGameThread());
 	PostLoadBlueprintAssetRegistryTags(Context);
 }
 
@@ -1339,6 +1346,7 @@ bool UBlueprint::ForceLoad(UObject* Obj)
 	if (Linker && !Obj->HasAnyFlags(RF_LoadCompleted))
 	{
 		check(!GEventDrivenLoaderEnabled);
+		UE::TUniqueLock LinkerLock(Linker->Mutex);
 		Obj->SetFlags(RF_NeedLoad);
 		Linker->Preload(Obj);
 		return true;

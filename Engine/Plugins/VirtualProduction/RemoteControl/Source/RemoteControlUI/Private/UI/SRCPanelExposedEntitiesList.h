@@ -89,6 +89,11 @@ public:
 	virtual void Tick(const FGeometry& AllottedGeometry, const double InCurrentTime, const float InDeltaTime) override;
 	//~ End SWidget Interface
 
+	URemoteControlPreset* GetPreset() const
+	{
+		return PresetWeak.Get();
+	}
+
 	/** Get the currently selected group. */
 	TSharedPtr<SRCPanelTreeNode> GetSelectedGroup() const;
 	
@@ -133,6 +138,9 @@ public:
 
 	/** Update the Search */
 	void UpdateSearch();
+
+	/** Update the In Use flag on entities. */
+	void UpdateEntityUsage();
 
 private:
 	/** Handles label to be shown in the entity list header.  */
@@ -272,6 +280,11 @@ private:
 
 	/** Recalls the list settings */
 	void RecallListSettings();
+	
+	/** Selects the source of the currently selected entity. */
+	void SelectSource_Execute();
+
+	void UpdateEntityUsage_Execute();
 
 private:
 	/** Command list to use if specified */
@@ -302,8 +315,8 @@ private:
 	TAttribute<bool> bIsInLiveMode;
 	/** Whether the panel is in protocols mode. */
 	TAttribute<bool> bIsInProtocolsMode;
-	/** Holds the preset asset. */
-	TStrongObjectPtr<URemoteControlPreset> Preset;
+	/** Holds a weak reference to the preset asset. */
+	TWeakObjectPtr<URemoteControlPreset> PresetWeak;
 	/** Handle to the delegate called when an object property change is detected. */
 	FDelegateHandle OnPropertyChangedHandle;
 	/** Handle to the delegate called when a binding is added or removed. */
@@ -326,6 +339,8 @@ private:
 	bool bFilterApplicationRequested;
 	/** If true, the entity items will be refreshed next frame. */
 	bool bSearchRequested;
+	/** If true, the entity list will have its in use flag updated next frame. */
+	bool bUpdateEntityUsage;
 	/** Panel Style reference. */
 	const FRCPanelStyle* RCPanelStyle;
 	/** Holds the header row of entities list. */

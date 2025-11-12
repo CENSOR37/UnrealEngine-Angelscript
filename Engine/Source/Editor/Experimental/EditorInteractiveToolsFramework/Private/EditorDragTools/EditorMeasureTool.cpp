@@ -21,8 +21,13 @@ FEditorMeasureTool::FEditorMeasureTool(FEditorViewportClient* InViewportClient)
 	bConvertDelta = false;
 }
 
-void FEditorMeasureTool::Render(const FSceneView* InView, FCanvas* InCanvas)
+void FEditorMeasureTool::Render(const FSceneView* InView, FCanvas* InCanvas, EViewInteractionState InInteractionState)
 {
+	if (InInteractionState != EViewInteractionState::Focused)
+	{
+		return;
+	}
+
 	FEditorViewportClient* const EditorViewportClient = EditorViewportClientProxy->GetEditorViewportClient();
 	if (!EditorViewportClient)
 	{
@@ -89,7 +94,7 @@ FInputRayHit FEditorMeasureTool::CanBeginClickDragSequence(const FInputDeviceRay
 		if (IsCurrentModeSupported())
 		{
 			// This Box Selection is for Orthographic viewports only
-			if (EditorViewportClient->IsOrtho() && ! IEditorViewportClientProxy::IsMouseOnWidgetAxis(EditorViewportClientProxy))
+			if (EditorViewportClient->IsOrtho())
 			{
 				return FInputRayHit(TNumericLimits<float>::Max());
 			}

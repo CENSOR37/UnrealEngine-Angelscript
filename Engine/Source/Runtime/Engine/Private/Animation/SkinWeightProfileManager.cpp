@@ -42,6 +42,14 @@ static TAutoConsoleVariable<int32> CVarForceSkinWeightProfileManagerAsyncTaskOnG
 	ECVF_Default | ECVF_RenderThreadSafe
 );
 
+static int32 GSkipLODWithoutDataOrStreamingRequest = 0;
+static FAutoConsoleVariableRef CVarSkipLODWithoutDataOrStreamingRequest(
+	TEXT("SkinWeightProfileManager.SkipLODWithoutDataOrStreamingRequest"),
+	GSkipLODWithoutDataOrStreamingRequest,
+	TEXT(""),
+	ECVF_Default | ECVF_RenderThreadSafe
+);
+
 FSkinWeightProfileManager::FSkinWeightProfileManager(UWorld* InWorld) : LastGamethreadProfileIndex(INDEX_NONE), WeakWorld(nullptr)
 {
 	if (InWorld)
@@ -177,6 +185,8 @@ void FSkinWeightProfileManager::RequestSkinWeightProfileStack(
 		int32& NumRequestsForMesh = PendingMeshes.FindOrAdd(Mesh, 0);
 		++NumRequestsForMesh;
 
+		WaitingForStreaming = false;
+
 		TickFunction.SetTickFunctionEnable(true);
 	}
 }
@@ -189,6 +199,7 @@ void FSkinWeightProfileManager::CancelSkinWeightProfileRequest(UObject* Requeste
 	{
 		if (Request.IdentifyingObject == Requester || Request.WeakSkeletalMesh == Requester)
 		{
+			WaitingForStreaming = false;
 			CanceledRequest.Add(Request);
 			UE_LOG(LogSkinWeightProfileManager, Display, TEXT("Cancel [%s]"), *Requester->GetName());			
 		}
@@ -209,17 +220,27 @@ void FSkinWeightProfileManager::DoTick(float DeltaTime, ENamedThreads::Type Curr
 
 	if (PendingSetProfileRequests.Num())
 	{
+		if (ShouldSkipTick())
+		{
+			return;
+		}
+
+		WaitingForStreaming = false;
+
 		if (AsyncTask.IsValid())
 		{
 			FTaskGraphInterface::Get().WaitUntilTaskCompletes(AsyncTask, ENamedThreads::GameThread);
 			AsyncTask.SafeRelease();
 		}
 
+		bool bInProgressRequestsExist = false;
 		for (int32 RequestIndex = 0; RequestIndex < PendingSetProfileRequests.Num(); ++RequestIndex)
 		{
 			QUICK_SCOPE_CYCLE_COUNTER(STAT_SkinWeightProfileManager_TickMesh);
 
-			const FSetProfileRequest& Request = PendingSetProfileRequests[RequestIndex];
+			FSetProfileRequest& Request = PendingSetProfileRequests[RequestIndex];
+
+			Request.ExpectedResidentLODs = INDEX_NONE;
 			
 			// Remove if canceled or objects have gone stale 
 			bool bRemove = Request.IdentifyingObject.IsStale() || Request.WeakSkeletalMesh.IsStale() ||
@@ -235,15 +256,37 @@ void FSkinWeightProfileManager::DoTick(float DeltaTime, ENamedThreads::Type Curr
 
 			if (!bRemove)
 			{	
+				check(SkeletalMesh);
 				bool bAllBuffersReady = true;
-				for (const int32 LODIndex : Request.LODIndices)
+				int32 MinResidentLODsToWaitFor = INDEX_NONE;
+				for (int32 LODProfileArrayIndex = 0; LODProfileArrayIndex < Request.LODIndices.Num(); ++LODProfileArrayIndex)
 				{
-					if (!RenderData->LODRenderData[LODIndex].SkinWeightProfilesData.ContainsOverrideBuffer(Request.ProfileStack))
+					int32 LODRenderDataArrayIndex = Request.LODIndices[LODProfileArrayIndex];
+					const FSkinWeightProfilesData& SkinWeightProfilesData = RenderData->LODRenderData[LODRenderDataArrayIndex].SkinWeightProfilesData;
+					if (!SkinWeightProfilesData.ContainsOverrideBuffer(Request.ProfileStack))
 					{
 						bAllBuffersReady = false;
-						break;
+						int32 NumResidentLODsRequired = ConvertLODIndexToCount(*SkeletalMesh, LODRenderDataArrayIndex);
+						if (ShouldIgnoreLOD(SkinWeightProfilesData, *SkeletalMesh, NumResidentLODsRequired))
+						{
+							// This LOD isn't streamed in and has no requests for that. There may be several such LODs for the current model.
+							// We will create a record in StreamingBlockedMeshes to track when any of these LODs will be streamed in
+							MinResidentLODsToWaitFor = (MinResidentLODsToWaitFor == INDEX_NONE) ?
+								NumResidentLODsRequired :
+								FMath::Min(MinResidentLODsToWaitFor, NumResidentLODsRequired);
+						}
+						else
+						{
+							bInProgressRequestsExist = true;
+							if (!GSkipLODWithoutDataOrStreamingRequest)
+							{
+								break;
+							}
+						}
 					}
 				}
+
+				Request.ExpectedResidentLODs = MinResidentLODsToWaitFor;
 
 				if (bAllBuffersReady)
 				{
@@ -265,13 +308,21 @@ void FSkinWeightProfileManager::DoTick(float DeltaTime, ENamedThreads::Type Curr
 			}
 		}
 
-		// This is the last index that we will process asynchronously, while the task is running we do not remove request from the array so access should be safe
-		LastGamethreadProfileIndex = PendingSetProfileRequests.Num() - 1;
-
-		if (MyCompletionGraphEvent)
+		if (bInProgressRequestsExist || !GSkipLODWithoutDataOrStreamingRequest)
 		{
-			AsyncTask = TGraphTask<FSkinWeightProfileManagerAsyncTask>::CreateTask(nullptr, CurrentThread).ConstructAndDispatchWhenReady(this);
-			TickFunction.GetCompletionHandle()->DontCompleteUntil(AsyncTask);
+			// This is the last index that we will process asynchronously, while the task is running we do not remove request from the array so access should be safe
+			LastGamethreadProfileIndex = PendingSetProfileRequests.Num() - 1;
+
+			if (MyCompletionGraphEvent)
+			{
+				AsyncTask = TGraphTask<FSkinWeightProfileManagerAsyncTask>::CreateTask(nullptr, CurrentThread).ConstructAndDispatchWhenReady(this);
+				TickFunction.GetCompletionHandle()->DontCompleteUntil(AsyncTask);
+			}
+		}
+		else
+		{
+			// This is set when we still have pending requests, but all their unprocessed LODs have not been streamed in.
+			WaitingForStreaming = true;
 		}
 	}
 	else
@@ -323,6 +374,61 @@ void FSkinWeightProfileManager::CleanupRequest(const FSetProfileRequest& Request
 		}
 	}
 	
+}
+
+bool FSkinWeightProfileManager::ShouldIgnoreLOD(const FSkinWeightProfilesData& SkinWeightProfilesData, const USkeletalMesh& SkeletalMesh, int32 NumResidentLODsRequired) const
+{
+	if (!GSkipLODWithoutDataOrStreamingRequest)
+	{
+		return false;
+	}
+
+	// Do we have enough LODs in memory?
+	const FStreamableRenderResourceState& SRRState = SkeletalMesh.GetStreamableResourceState();
+	if (SRRState.NumResidentLODs >= NumResidentLODsRequired)
+	{
+		return false;
+	}
+
+	// Are they scheduled to be streamed in?
+	if (SkeletalMesh.HasPendingInitOrStreaming())
+	{
+		return false;
+	}
+
+	// This mesh LOD isn't loaded and not scheduled for streaming, we can ignore it
+	return true;
+}
+
+// Used to return early from DoTick if the entire request queue consists of LOD meshes that have not yet been streamed in.
+bool FSkinWeightProfileManager::ShouldSkipTick() const
+{
+	if (!WaitingForStreaming || PendingSetProfileRequests.IsEmpty() || !GSkipLODWithoutDataOrStreamingRequest)
+	{
+		return false;
+	}
+
+	for (const FSetProfileRequest& Request : PendingSetProfileRequests)
+	{
+		if (Request.ExpectedResidentLODs == INDEX_NONE || Request.IdentifyingObject.IsStale())
+		{
+			return false; // Continue ticking because there are stale requests to clean up
+		}
+
+		const USkeletalMesh* Mesh = Request.WeakSkeletalMesh.Get();
+		if (!Mesh || (Mesh->GetStreamableResourceState().NumResidentLODs >= Request.ExpectedResidentLODs))
+		{
+			return false; // Continue ticking to clean up or because something was streamed in
+		}
+	}
+
+	return true; // All current requests are still waiting for streaming, we can end current tick early
+}
+
+int32 FSkinWeightProfileManager::ConvertLODIndexToCount(const USkeletalMesh& SkeletalMesh, int32 Index) const
+{
+	const FStreamableRenderResourceState& SRRState = SkeletalMesh.GetStreamableResourceState();
+	return (SRRState.MaxNumLODs - (Index - SRRState.AssetLODBias));
 }
 
 bool FSkinWeightProfileManager::IsTickableWhenPaused() const

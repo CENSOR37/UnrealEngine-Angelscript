@@ -12,6 +12,7 @@
 #include "ScenePrivate.h"
 #include "RendererModule.h"
 #include "ShaderPlatformCachedIniValue.h"
+#include "Quantization.h"
 
 namespace
 {
@@ -515,51 +516,6 @@ static_assert(UE_ARRAY_COUNT(kTAAPassNames) == int32(ETAAPassConfig::MAX), "Miss
 static_assert(UE_ARRAY_COUNT(kTAAQualityNames) == int32(ETAAQuality::MAX), "Missing TAA quality name.");
 } //! namespace
 
-FVector3f ComputePixelFormatQuantizationError(EPixelFormat PixelFormat)
-{
-	FIntVector ColorMantissaBits = FIntVector(1, 1, 1);
-	switch (PixelFormat)
-	{
-	case PF_FloatR11G11B10:
-		ColorMantissaBits = FIntVector(6, 6, 5);
-		break;
-
-	case PF_FloatRGBA:
-		ColorMantissaBits = FIntVector(10, 10, 10);
-		break;
-
-	case PF_A32B32G32R32F:
-		ColorMantissaBits = FIntVector(23, 23, 23);
-		break;
-
-	case PF_R5G6B5_UNORM:
-		ColorMantissaBits = FIntVector(5, 6, 5);
-		break;
-
-	case PF_B8G8R8A8:
-	case PF_R8G8B8A8:
-		ColorMantissaBits = FIntVector(8, 8, 8);
-		break;
-
-	case PF_A2B10G10R10:
-		ColorMantissaBits = FIntVector(10, 10, 10);
-		break;
-
-	case PF_A16B16G16R16:
-		ColorMantissaBits = FIntVector(16, 16, 16);
-		break;
-
-	default:
-		unimplemented();
-	}
-
-	FVector3f Error;
-	Error.X = FMath::Pow(0.5f, ColorMantissaBits.X);
-	Error.Y = FMath::Pow(0.5f, ColorMantissaBits.Y);
-	Error.Z = FMath::Pow(0.5f, ColorMantissaBits.Z);
-	return Error;
-}
-
 float GetTemporalAAHistoryUpscaleFactor(const FViewInfo& View)
 {
 	float UpscaleFactor = 1.0f;
@@ -575,7 +531,8 @@ float GetTemporalAAHistoryUpscaleFactor(const FViewInfo& View)
 
 bool DoesTemporalAAUseComputeShader(EShaderPlatform Platform)
 {
-	return !IsMobilePlatform(Platform) || CVarTemporalAAMobileUseCompute.GetValueOnAnyThread() > 0;
+	static FShaderPlatformCachedIniValue<int32> TemporalAAMobileUseCompute(TEXT("r.TemporalAA.Mobile.UseCompute"));
+	return !IsMobilePlatform(Platform) || (TemporalAAMobileUseCompute.Get(Platform) > 0);
 }
 
 FIntPoint FTAAPassParameters::GetOutputExtent() const

@@ -12,6 +12,8 @@
 #include "Misc/NamePermissionList.h"
 #include "WidgetEditingProjectSettings.generated.h"
 
+#define UE_API UMGEDITOR_API
+
 class UWidgetCompilerRule;
 class UUserWidget;
 class UWidgetBlueprint;
@@ -119,15 +121,15 @@ public:
 /**
  * Implements the settings for the UMG Editor Project Settings
  */
-UCLASS(Abstract, config=Editor, defaultconfig)
-class UMGEDITOR_API UWidgetEditingProjectSettings : public UDeveloperSettings
+UCLASS(MinimalAPI, Abstract, config=Editor, defaultconfig)
+class UWidgetEditingProjectSettings : public UDeveloperSettings
 {
 	GENERATED_BODY()
 
 public:
-	UWidgetEditingProjectSettings();
+	UE_API UWidgetEditingProjectSettings();
 
-	virtual void PostInitProperties() override;
+	UE_API virtual void PostInitProperties() override;
 
 public:
 	UPROPERTY(EditAnywhere, config, Category = "Compiler")
@@ -189,7 +191,7 @@ public:
 	UPROPERTY(EditAnywhere, Category = "Designer|Window")
 	bool bEnablePaletteWindow;
 
-	/** Set true to enabled the LIbrary window in the UMG editor. */
+	/** Set true to enabled the Library window in the UMG editor. */
 	UPROPERTY(EditAnywhere, Category = "Designer|Window")
 	bool bEnableLibraryWindow;
 
@@ -209,6 +211,15 @@ public:
 	UPROPERTY(EditAnywhere, Category = "Class Settings")
 	bool bCanCallInitializedWithoutPlayerContext;
 
+	UPROPERTY(EditAnywhere, Category = "Class Settings")
+	bool bEnableUIComponentsProperty;
+
+	/** Use the new version of the binding in the details view. */
+	bool bUseNewBindingFromDetailsView = false;
+
+	/** Use compact link button (just display the link) or complete one (with info about the current binding in the extension part of the detail view. */
+	bool bUseCompactLinkButtonInExtension = false;
+
 	/**
 	 * The list of parent classes to choose from for newly constructed widget blueprints.
 	 * The classes must have empty widget hierarchies.
@@ -219,18 +230,18 @@ public:
 	UPROPERTY(EditAnywhere, config, Category=Designer)
 	TArray<FDebugResolution> DebugResolutions;
 
-	bool CompilerOption_AllowBlueprintTick(const class UWidgetBlueprint* WidgetBlueprint) const;
-	bool CompilerOption_AllowBlueprintPaint(const class UWidgetBlueprint* WidgetBlueprint) const;
-	EPropertyBindingPermissionLevel CompilerOption_PropertyBindingRule(const class UWidgetBlueprint* WidgetBlueprint) const;
-	TArray<UWidgetCompilerRule*> CompilerOption_Rules(const class UWidgetBlueprint* WidgetBlueprint) const;
+	UE_API bool CompilerOption_AllowBlueprintTick(const class UWidgetBlueprint* WidgetBlueprint) const;
+	UE_API bool CompilerOption_AllowBlueprintPaint(const class UWidgetBlueprint* WidgetBlueprint) const;
+	UE_API EPropertyBindingPermissionLevel CompilerOption_PropertyBindingRule(const class UWidgetBlueprint* WidgetBlueprint) const;
+	UE_API TArray<UWidgetCompilerRule*> CompilerOption_Rules(const class UWidgetBlueprint* WidgetBlueprint) const;
 
 	/** Get the permission list that controls which categories are exposed in config palette filtering */
-	FNamePermissionList& GetAllowedPaletteCategories();
-	const FNamePermissionList& GetAllowedPaletteCategories() const;
+	UE_API FNamePermissionList& GetAllowedPaletteCategories();
+	UE_API const FNamePermissionList& GetAllowedPaletteCategories() const;
 
 	/** Get the permission list that controls which widgets are exposed in config palette filtering */
-	FPathPermissionList& GetAllowedPaletteWidgets();
-	const FPathPermissionList& GetAllowedPaletteWidgets() const;
+	UE_API FPathPermissionList& GetAllowedPaletteWidgets();
+	UE_API const FPathPermissionList& GetAllowedPaletteWidgets() const;
 
 private:
 	template<typename ReturnType, typename T>
@@ -244,10 +255,10 @@ private:
 		return bValue;
 	}
 
-	void GetCompilerOptionsForWidget(const class UWidgetBlueprint* WidgetBlueprint, TFunctionRef<bool(const FWidgetCompilerOptions&)> Operator) const;
+	UE_API void GetCompilerOptionsForWidget(const class UWidgetBlueprint* WidgetBlueprint, TFunctionRef<bool(const FWidgetCompilerOptions&)> Operator) const;
 
 protected:
-	virtual void PerformUpgradeStepForVersion(int32 ForVersion);
+	UE_API virtual void PerformUpgradeStepForVersion(int32 ForVersion);
 
 	UPROPERTY(config)
 	int32 Version;
@@ -261,3 +272,5 @@ protected:
 	/** Individual widgets to always allow when using permission list palette filtering, regardless of category */
 	FPathPermissionList AllowedPaletteWidgets;
 };
+
+#undef UE_API

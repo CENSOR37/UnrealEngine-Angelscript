@@ -43,7 +43,7 @@ struct FBehaviorTreeNodeDebugContext
 	FString RuntimeDescription;
 };
 
-UCLASS(Abstract,config=Game, MinimalAPI)
+UCLASS(Abstract, config=Game, MinimalAPI)
 class UBTNode : public UObject, public IGameplayTaskOwnerInterface
 {
 	GENERATED_UCLASS_BODY()
@@ -233,76 +233,83 @@ private:
 #endif
 
 	/** depth first index (execution order) */
+	UPROPERTY(transient)
 	uint16 ExecutionIndex;
 
 	/** instance memory offset */
+	UPROPERTY(transient)
 	uint16 MemoryOffset;
 
 	/** depth in tree */
+	UPROPERTY(transient)
 	uint8 TreeDepth;
 
 	/** set automatically for node instances. Should never be set manually */
+	UPROPERTY(transient)
 	uint8 bIsInstanced : 1;
 
 	/** if set, node is injected by subtree. Should never be set manually */
+	UPROPERTY(transient)
 	uint8 bIsInjected : 1;
 
 protected:
 
 	/** if set, node will be instanced instead of using memory block and template shared with all other BT components */
+	UPROPERTY(transient)
 	uint8 bCreateNodeInstance : 1;
 
 	/** set to true if task owns any GameplayTasks. Note this requires tasks to be created via NewBTAITask
 	 *	Otherwise specific BT task node class is responsible for ending the gameplay tasks on node finish */
+	UPROPERTY(transient)
 	uint8 bOwnsGameplayTasks : 1;
 };
 
 //////////////////////////////////////////////////////////////////////////
 // Inlines
 
-FORCEINLINE UBehaviorTree* UBTNode::GetTreeAsset() const
+inline UBehaviorTree* UBTNode::GetTreeAsset() const
 {
 	return TreeAsset;
 }
 
-FORCEINLINE UBTCompositeNode* UBTNode::GetParentNode() const
+inline UBTCompositeNode* UBTNode::GetParentNode() const
 {
 	return ParentNode;
 }
 
 #if USE_BEHAVIORTREE_DEBUGGER
-FORCEINLINE UBTNode* UBTNode::GetNextNode() const
+inline UBTNode* UBTNode::GetNextNode() const
 {
 	return NextExecutionNode.Get();
 }
 #endif
 
-FORCEINLINE uint16 UBTNode::GetExecutionIndex() const
+inline uint16 UBTNode::GetExecutionIndex() const
 {
 	return ExecutionIndex;
 }
 
-FORCEINLINE uint16 UBTNode::GetMemoryOffset() const
+inline uint16 UBTNode::GetMemoryOffset() const
 {
 	return MemoryOffset;
 }
 
-FORCEINLINE uint8 UBTNode::GetTreeDepth() const
+inline uint8 UBTNode::GetTreeDepth() const
 {
 	return TreeDepth;
 }
 
-FORCEINLINE void UBTNode::MarkInjectedNode()
+inline void UBTNode::MarkInjectedNode()
 {
 	bIsInjected = true;
 }
 
-FORCEINLINE bool UBTNode::IsInjected() const
+inline bool UBTNode::IsInjected() const
 {
 	return bIsInjected;
 }
 
-FORCEINLINE void UBTNode::ForceInstancing(bool bEnable)
+inline void UBTNode::ForceInstancing(bool bEnable)
 {
 	// allow only in not initialized trees, side effect: root node always blocked
 	check(ParentNode == NULL);
@@ -310,12 +317,12 @@ FORCEINLINE void UBTNode::ForceInstancing(bool bEnable)
 	bCreateNodeInstance = bEnable;
 }
 
-FORCEINLINE bool UBTNode::HasInstance() const
+inline bool UBTNode::HasInstance() const
 {
 	return bCreateNodeInstance;
 }
 
-FORCEINLINE bool UBTNode::IsInstanced() const
+inline bool UBTNode::IsInstanced() const
 {
 	return bIsInstanced;
 }

@@ -12,6 +12,8 @@ class FIoBuffer;
 class FIoReadOptions;
 struct FIoHash;
 
+#define UE_ALLOW_DROP_CACHE !UE_BUILD_SHIPPING
+
 namespace UE::IoStore
 {
 
@@ -26,6 +28,9 @@ public:
 	be released prior to abandonment; TUniquePtr->Release()->Abandon(). Be sure
 	to cancel and collect any Get() tasks beforehand. */
 	virtual void Abandon() = 0;
+
+	/** Clears out the cache and resets it back to the default state. */
+	virtual void Drop() = 0;
 
 	/** Returns whether the specified cache key is present in the cache. */
 	virtual bool ContainsChunk(const FIoHash& Key) const = 0;
@@ -48,9 +53,6 @@ public:
 
 	/** Insert a new chunk into the cache. */
 	virtual FIoStatus Put(const FIoHash& Key, FIoBuffer& Data) = 0;
-
-	/** Get cache usage information. */
-	virtual void GetCacheUsage(uint64& OutDiskSize, uint64& OutMaxDiskSize) const = 0;
 
 	/** Evict an item from the cache. For example it might be corrupt */
 	virtual FIoStatus Evict(const FIoHash& Key) = 0;
@@ -82,6 +84,6 @@ struct FIasCacheConfig
 	bool		DropCache = false;
 };
 
-TUniquePtr<IIasCache> MakeIasCache(const TCHAR* RootDir, const FIasCacheConfig& Config);
+TUniquePtr<IIasCache> MakeIasCache(const TCHAR* RootDir, const FIasCacheConfig& Config, class FDiskCacheGovernor& Governor);
 
 } // namespace UE::IoStore

@@ -192,6 +192,8 @@ namespace EMobileAntiAliasingMethod
 		TemporalAA = AAM_TemporalAA UMETA(DisplayName = "Temporal Anti-Aliasing (TAA)"),
 		/** Only supported with forward shading.  MSAA sample count is controlled by r.MSAACount. */
 		MSAA = AAM_MSAA UMETA(DisplayName = "Multisample Anti-Aliasing (MSAA)"),
+		TSR = AAM_TSR UMETA(DisplayName = "Temporal Super-Resolution (TSR)"),
+		SMAA = AAM_SMAA UMETA(DisplayName = "Subpixel Morphological Anti-Aliasing (SMAA)"),
 	};
 }
 
@@ -314,24 +316,12 @@ class URendererSettings : public UDeveloperSettings
 	TEnumAsByte<EMobileShadingPath::Type> MobileShadingPath;
 
 	UPROPERTY(config, EditAnywhere, Category = Mobile, meta = (
-		ConsoleVariable = "r.Mobile.AllowDeferredShadingOpenGL", DisplayName = "Allow Deferred Shading on OpenGL",
-		ToolTip = "Whether to allow Deferred Shading on OpenGL, requires the DXC shader compiler and Mobile Shading set to deferred",
-		ConfigRestartRequired = true))
-	uint32 bMobileSupportDeferredOnOpenGL : 1;
-
-	UPROPERTY(config, EditAnywhere, Category = Mobile, meta = (
-		ConsoleVariable = "r.Mobile.SupportGPUScene", DisplayName = "Enable GPUScene on Mobile",
-		ToolTip = "Whether to enable GPUScene on mobile. GPUScene is required for mesh auto-instancing. Changing this setting requires restarting the editor.",
-		ConfigRestartRequired = true))
-	uint32 bMobileSupportGPUScene : 1;
-
-	UPROPERTY(config, EditAnywhere, Category = Mobile, meta = (
-		ConsoleVariable = "r.Mobile.AntiAliasing", DisplayName = "Mobile Anti-Aliasing Method",
+		ConsoleVariable = "r.Mobile.AntiAliasing", DisplayName = "Anti-Aliasing Method",
 		ToolTip = "The mobile default anti-aliasing method."))
 	TEnumAsByte<EMobileAntiAliasingMethod::Type> MobileAntiAliasing;
 
 	UPROPERTY(config, EditAnywhere, Category = Mobile, meta = (
-		ConsoleVariable = "r.Mobile.FloatPrecisionMode", DisplayName = "Mobile Float Precision Mode",
+		ConsoleVariable = "r.Mobile.FloatPrecisionMode", DisplayName = "Float Precision Mode",
 		ToolTip = "Project wide mobile float precision mode for shaders and materials. Changing this setting requires restarting the editor.",
 		ConfigRestartRequired = true))
 	TEnumAsByte<EMobileFloatPrecisionMode::Type> MobileFloatPrecisionMode;
@@ -340,7 +330,7 @@ class URendererSettings : public UDeveloperSettings
 		ConsoleVariable="r.Mobile.AllowDitheredLODTransition", DisplayName="Allow Dithered LOD Transition",
 		ToolTip="Whether to support 'Dithered LOD Transition' material option on mobile platforms. Enabling this may degrade performance as rendering will not benefit from Early-Z optimization.",
 		ConfigRestartRequired=true))
-	uint32 bMobileAllowDitheredLODTransition:1;
+	bool bMobileAllowDitheredLODTransition;
 
 	UPROPERTY(config, EditAnywhere, Category = Mobile, meta = (
 		EditCondition = "bVirtualTextures",
@@ -1022,6 +1012,15 @@ class URendererSettings : public UDeveloperSettings
 		ToolTip = "Enable cloud shadow on translucent surface not relying on the translucenct lighting volume, e.g. using Forward lighting. This is evaluated per vertex to reduce GPU cost and requires extra samplers/textures to be bound to vertex shaders. This is not implemented on mobile as VolumetricClouds are not available on these platforms.",
 		ConfigRestartRequired = true))
 		uint32 bSupportCloudShadowOnForwardLitTranslucent : 1;
+		
+	/**
+	"When enabled, the height fog scattering lob will match the volumetric fog phase function."
+	*/
+	UPROPERTY(config, EditAnywhere, Category = Optimizations, meta = (
+		ConsoleVariable = "r.ClusteredDeferredShading.EnableForProject", DisplayName = "Support Clustered Deferred Shading",
+		ToolTip = "Whether to support Clustered Deferred Shading for the project. When enabled, more shaders are compiled and the feature can be toggled on/off at runtime using r.UseClusteredDeferredShading.",
+		ConfigRestartRequired = true))
+		uint32 bClusteredDeferredShadingenableForProject : 1;
 
 	/**
 	"Select the format of the light function atlas texture."
@@ -1137,7 +1136,7 @@ class URendererSettings : public UDeveloperSettings
 		uint32 bMeshStreaming : 1;
 
 	UPROPERTY(config, EditAnywhere, Category = "Heterogeneous Volumes", meta = (
-		ConsoleVariable = "r.HeterogeneousVolumes", DisplayName = "Heterogeneous Volumes (Experimental)",
+		ConsoleVariable = "r.HeterogeneousVolumes", DisplayName = "Heterogeneous Volumes (Beta)",
 		ToolTip = "Enable rendering with the heterogeneous volumes subsystem.",
 		ConfigRestartRequired = false))
 	uint32 bEnableHeterogeneousVolumes : 1;
@@ -1145,7 +1144,7 @@ class URendererSettings : public UDeveloperSettings
 	UPROPERTY(config, EditAnywhere, Category = "Heterogeneous Volumes", meta = (
 		ConsoleVariable = "r.HeterogeneousVolumes.Shadows", DisplayName = "Shadow Casting",
 		ToolTip = "Enable heterogeneous volumes to cast shadows onto the environment.",
-		ConfigRestartRequired = true))
+		ConfigRestartRequired = false))
 		uint32 bShouldHeterogeneousVolumesCastShadows : 1;
 
 	UPROPERTY(config, EditAnywhere, Category = "Heterogeneous Volumes", meta = (
@@ -1203,20 +1202,66 @@ class URendererSettings : public UDeveloperSettings
 		uint32 bSupportCloudShadowOnSingleLayerWater : 1;
 
 	/**
-	"Enable Substrate materials (Beta)."
+	"Enable Substrate materials."
 	*/
 	UPROPERTY(config, EditAnywhere, Category = Substrate, meta = (
-		ConsoleVariable = "r.Substrate", DisplayName = "Substrate materials (Beta)",
-		ToolTip = "Enable Substrate materials (Beta).",
+		ConsoleVariable = "r.Substrate", DisplayName = "Substrate materials",
+		ToolTip = "Enable Substrate materials.",
 		ConfigRestartRequired = true))
 		uint32 bEnableSubstrate : 1;
+
+	/**
+	"Enable Substrate storage format."
+	*/
+	UPROPERTY(config, EditAnywhere, Category = Substrate, meta = (
+		ConsoleVariable = "r.Substrate.ProjectGBufferFormat",
+		DisplayName = "Substrate GBuffer Format (Project)",
+		ToolTip = "Select the GBuffer format used for this project.\n - Blendable GBuffer is supported on all platforms (=> 1 closure and 20 bytes per pixel maximum). \n - Adaptive GBuffer is supported on certains platforms. Unsupported platforms will fallback onto 'Blendable GBuffer' format.\nChanging this setting requires restarting the editor.",
+		ConfigRestartRequired = true))
+	TEnumAsByte<ESubstrateStorageFormat::Type> SubstrateGBufferFormat;
+
+	/**
+	"Substrate maximum number of closure evaluated per pixel for this project."
+	*/
+	UPROPERTY(config, EditAnywhere, Category = Substrate, meta = (
+		ConsoleVariable = "r.Substrate.ProjectClosuresPerPixel", 
+		DisplayName = "Substrate Closure Per Pixel (Project)",
+		ToolTip = "Define the maximum number of closures evaluated per pixel for this project. Materials with a number of closures beyond this limit will be simplified until it fits the requirements. This only applies when Adaptive GBuffer is enabled. On platforms not supporting Adaptive GBuffer, the material will be simplified into a single closure",
+		ClampMin = "1", ClampMax = "8", 
+		EditCondition = "SubstrateGBufferFormat == 1",
+		ConfigRestartRequired = true))
+	uint32 SubstrateProjectClosuresPerPixel;
+
+	/**
+	"Substrate maximum number of closure evaluated per pixel override behavior."
+	*/
+	UPROPERTY(config, EditAnywhere, Category = Substrate, meta = (
+		ConsoleVariable = "r.Substrate.ProjectClosuresPerPixelOverride",
+		DisplayName = "Substrate Closure-Per-Pixel Override",
+		ToolTip = "Select how the maximum number of closures evaluated per pixel is defined for each platform.\n - Use Platform Closure Count: Use the minimum between the platform's closure count and the project's closure count.\n - Force Closure Count: Force the project's closure count on platforms supporting Adaptive GBuffer.",
+		EditCondition = "SubstrateGBufferFormat == 1",
+		ConfigRestartRequired = true))
+	TEnumAsByte<ESubstrateClosureConfig::Type> SubstrateClosurePerPixelOverride;
+
+	/**
+	"Substrate maximum number of bytes allocated per pixels for storing GBuffer information for this project with Adaptive GBuffer."
+	*/
+	UPROPERTY(config, EditAnywhere, Category = Substrate, meta = (
+		ConsoleVariable = "r.Substrate.BytesPerPixel", 
+		DisplayName = "Substrate Bytes Per Pixel",
+		ToolTip = "Define the maximum number of bytes per pixel allocated. Materials requiring memory beyond this limit will be simplified until it fits the requirements. This only applies when Adaptive GBuffer is enabled. On platforms not supporting Adaptive GBuffer, the material will be simplified to a smaller fix limit.",
+		ClampMin = "20", ClampMax = "256", 
+		EditCondition = "SubstrateGBufferFormat == 1",
+		ConfigRestartRequired = true))
+	uint32 SubstrateProjectBytesPerPixel;
 
 	/**
 	"Enable Substrate opaque material rough refractions effect from top layers over layers below."
 	*/
 	UPROPERTY(config, EditAnywhere, Category = Substrate, meta = (
 		ConsoleVariable = "r.Substrate.OpaqueMaterialRoughRefraction", DisplayName = "Substrate opaque material rough refraction (Experimental)",
-		ToolTip = "Enable Substrate opaque material rough refractions effect from top layers over layers below. (Experimental for now since this is not a path validated in production)",
+		ToolTip = "Enable Substrate opaque material rough refractions effect from top layers over layers below. (Experimental for now since this is not a path validated in production). Requires adaptive GBuffer format and at least 2 closures per pixel.",
+		EditCondition = "SubstrateGBufferFormat == 1 && SubstrateProjectClosuresPerPixel > 1",
 		ConfigRestartRequired = true))
 		uint32 SubstrateOpaqueMaterialRoughRefraction : 1;
 		
@@ -1344,14 +1389,14 @@ class URendererSettings : public UDeveloperSettings
 
 	UPROPERTY(config, EditAnywhere, Category = Mobile, meta = (
 		ConsoleVariable = "r.Mobile.Forward.EnableLocalLights",
-		DisplayName = "Mobile Local Light Setting",
+		DisplayName = "Local Light Setting (When using ForwardShading)",
 		ToolTip = "Select which Local Light Setting to use for Mobile. Changing this setting requires restarting the editor.",
 		ConfigRestartRequired = true))
 		TEnumAsByte<EMobileLocalLightSetting> MobileLocalLightSetting;
 
 	UPROPERTY(config, EditAnywhere, Category = Mobile, meta = (
 		ConsoleVariable = "r.Mobile.Forward.EnableClusteredReflections",
-		DisplayName = "Enable clustered reflections on mobile forward",
+		DisplayName = "Clustered reflections (When using ForwardShading)",
 		ToolTip = "Whether to enable clustered reflections on mobile forward (including translucency in deferred). Always supported for opaque geometry on mobile deferred. Changing this setting requires restarting the editor.",
 		ConfigRestartRequired = true))
 		uint32 bMobileForwardEnableClusteredReflections : 1;
@@ -1395,16 +1440,28 @@ class URendererSettings : public UDeveloperSettings
 		uint32 bSupportReversedIndexBuffers : 1;
 
 	UPROPERTY(config, EditAnywhere, Category = Mobile, meta = (
-		ConsoleVariable = "r.Mobile.AmbientOcclusion", DisplayName = "Mobile Ambient Occlusion",
+		ConsoleVariable = "r.Mobile.AmbientOcclusion", DisplayName = "Ambient Occlusion (When using ForwardShading)",
 		ToolTip = "Mobile Ambient Occlusion. Causion: An extra sampler will be occupied in mobile base pass pixel shader after enable the mobile ambient occlusion. Changing this setting requires restarting the editor.",
 		ConfigRestartRequired = true))
-		uint32 bMobileAmbientOcclusion : 1;
+	uint32 bMobileAmbientOcclusion : 1;
+
+	UPROPERTY(config, EditAnywhere, Category = Mobile, meta = (
+		ConsoleVariable = "r.Mobile.ScreenSpaceReflections", DisplayName = "Screen Space Reflections (When using Forward Shading)",
+		ToolTip = "Support Screen Space Reflections with mobile rendering. Screen Space Reflections on mobile require TAA Changing this setting requires restarting the editor.",
+		ConfigRestartRequired = true))
+	uint32 bMobileScreenSpaceReflections : 1;
 
 	UPROPERTY(config, EditAnywhere, Category = Mobile, meta = (
 		ConsoleVariable = "r.Mobile.DBuffer", DisplayName = "Mobile DBuffer Decals",
 		ToolTip = "Whether to accumulate decal properties to a buffer before the base pass with mobile rendering. DBuffer enabled forces a full prepass. Changing this setting requires restarting the editor.",
 		ConfigRestartRequired = true))
 		uint32 bMobileDBuffer : 1;
+
+	UPROPERTY(config, EditAnywhere, Category = Mobile, meta = (
+		ConsoleVariable = "r.Mobile.PropagateAlpha", DisplayName = "Mobile Alpha Output",
+		ToolTip = "Enable r.Mobile.PropagateAlpha to enforce alpha in scene color (overriding r.SceneColorFormat if necessary) and propagate it through the mobile renderer's post-processing chain.",
+		ConfigRestartRequired = true))
+	uint32 bMobileEnableAlphaChannelInPostProcessing : 1;
 
 	UPROPERTY(config, EditAnywhere, Category = Skinning, meta = (
 		ConsoleVariable = "r.GPUSkin.UnlimitedBoneInfluences", DisplayName = "Use Unlimited Bone Influences",
@@ -1443,17 +1500,11 @@ class URendererSettings : public UDeveloperSettings
 	UPROPERTY()
 	uint8 MobilePlanarReflectionMode;
 
-	UPROPERTY(config, EditAnywhere, Category = Mobile, meta = (
-		ConsoleVariable = "r.Mobile.ScreenSpaceReflections", DisplayName = "Support Screen Space Reflections on mobile",
-		ToolTip = "Support Screen Space Reflections with mobile rendering. Screen Space Reflections on mobile require TAA Changing this setting requires restarting the editor.",
+	UPROPERTY(config, EditAnywhere, Category = Nanite, meta = (
+		ConsoleVariable = "r.Nanite.Foliage", DisplayName = "Nanite Foliage (Experimental)",
+		ToolTip = "Enables experimental features required to support Nanite Foliage.",
 		ConfigRestartRequired = true))
-		uint32 bMobileScreenSpaceReflections : 1;
-
-	UPROPERTY(config, EditAnywhere, Category = Mobile, meta = (
-		ConsoleVariable = "r.Mobile.SupportsGen4TAA", DisplayName = "Support desktop Gen4 TAA on mobile",
-		ToolTip = "Support desktop Gen4 TAA with mobile rendering. Changing this setting requires restarting the editor.",
-		ConfigRestartRequired = true))
-		uint32 bMobileSupportsGen4TAA : 1;
+	uint32 bEnableNaniteFoliage : 1;
 
 	UPROPERTY(config, EditAnywhere, Category="Mesh Streaming|Skeletal Mesh", meta=(
 		EditCondition = "bMeshStreaming",
@@ -1514,8 +1565,7 @@ private:
 	void FixAntiAliasingOnShadingPathChange(FPropertyChangedEvent& PropertyChangedEvent);
 #endif // WITH_EDITOR
 
-	void SanatizeReflectionCaptureResolution();
-
+	void SanitizeReflectionCaptureResolution();
 	void UpdateWorkingColorSpaceAndChromaticities();
 };
 

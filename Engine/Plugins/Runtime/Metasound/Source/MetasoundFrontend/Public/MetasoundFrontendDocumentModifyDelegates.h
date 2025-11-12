@@ -9,6 +9,7 @@
 
 
 // TODO: Move these to namespace
+DECLARE_MULTICAST_DELEGATE(FOnMetaSoundFrontendDocumentMutateMetadata);
 DECLARE_MULTICAST_DELEGATE_OneParam(FOnMetaSoundFrontendDocumentMutateArray, int32 /* Index */);
 DECLARE_MULTICAST_DELEGATE_OneParam(FOnMetaSoundFrontendDocumentMutateInterfaceArray, const FMetasoundFrontendInterface& /* Interface */);
 DECLARE_MULTICAST_DELEGATE_TwoParams(FOnMetaSoundFrontendDocumentRemoveSwappingArray, int32 /* Index */, int32 /* LastIndex */);
@@ -16,12 +17,22 @@ DECLARE_MULTICAST_DELEGATE_TwoParams(FOnMetaSoundFrontendDocumentRenameClass, co
 DECLARE_MULTICAST_DELEGATE_ThreeParams(FOnMetaSoundFrontendDocumentMutateNodeInputLiteralArray, int32 /* NodeIndex */, int32 /* VertexIndex */, int32 /* LiteralIndex */);
 DECLARE_MULTICAST_DELEGATE_TwoParams(FOnMetaSoundFrontendDocumentRenameVertex, FName /* OldName */, FName /* NewName */);
 
+#if WITH_EDITOR
+DECLARE_MULTICAST_DELEGATE_OneParam(FOnMetaSoundFrontendDocumentMutateMember, FGuid /* Member ID*/);
+#endif // WITH_EDITOR
+
 namespace Metasound::Frontend
 {
 	struct FDocumentMutatePageArgs
 	{
 		FGuid PageID;
 	};
+
+	struct FDocumentPresetStateChangedArgs
+	{
+	};
+
+	DECLARE_MULTICAST_DELEGATE_OneParam(FOnDocumentPresetStateChanged, const FDocumentPresetStateChangedArgs& /* Args */);
 
 	DECLARE_MULTICAST_DELEGATE_OneParam(FOnDocumentPageAdded, const FDocumentMutatePageArgs& /* Args */);
 	DECLARE_MULTICAST_DELEGATE_OneParam(FOnDocumentRemovingPage, const FDocumentMutatePageArgs& /* Args */);
@@ -40,29 +51,40 @@ namespace Metasound::Frontend
 		FOnMetaSoundFrontendDocumentMutateInterfaceArray OnRemovingInterface;
 
 		FOnMetaSoundFrontendDocumentMutateArray OnInputAdded;
-
-// Currently only used in editor contexts  
-// so only enabled there to avoid unnecessary delegate overhead
-// but may be changed in the future 
-#if WITH_EDITOR
-		FOnMetaSoundFrontendDocumentMutateArray OnInputDataTypeChanged;
-#endif // WITH_EDITOR
-		FOnMetaSoundFrontendDocumentMutateArray OnInputDefaultChanged;
-
-		FOnMetaSoundFrontendDocumentRenameVertex OnInputNameChanged;
 		FOnMetaSoundFrontendDocumentMutateArray OnRemovingInput;
+		FOnMetaSoundFrontendDocumentRenameVertex OnInputNameChanged;
+		FOnMetaSoundFrontendDocumentMutateArray OnInputDataTypeChanged;
+		FOnMetaSoundFrontendDocumentMutateArray OnInputDefaultChanged;
+		FOnMetaSoundFrontendDocumentMutateArray OnInputIsConstructorPinChanged;
+		FOnMetaSoundFrontendDocumentMutateArray OnInputInheritsDefaultChanged;
+
+#if WITH_EDITOR
+		FOnMetaSoundFrontendDocumentMutateArray OnInputDisplayNameChanged;
+		FOnMetaSoundFrontendDocumentMutateArray OnInputDescriptionChanged;
+		FOnMetaSoundFrontendDocumentMutateArray OnInputSortOrderIndexChanged;
+		FOnMetaSoundFrontendDocumentMutateArray OnInputIsAdvancedDisplayChanged;
+#endif // WITH_EDITOR
 
 		FOnMetaSoundFrontendDocumentMutateArray OnOutputAdded;
-#if WITH_EDITOR
-		FOnMetaSoundFrontendDocumentMutateArray OnOutputDataTypeChanged;
-#endif // WITH_EDITOR
-		FOnMetaSoundFrontendDocumentRenameVertex OnOutputNameChanged;
 		FOnMetaSoundFrontendDocumentMutateArray OnRemovingOutput;
+		FOnMetaSoundFrontendDocumentRenameVertex OnOutputNameChanged;
+		FOnMetaSoundFrontendDocumentMutateArray OnOutputDataTypeChanged;
+		FOnMetaSoundFrontendDocumentMutateArray OnOutputIsConstructorPinChanged;
+#if WITH_EDITOR
+		FOnMetaSoundFrontendDocumentMutateArray OnOutputDisplayNameChanged;
+		FOnMetaSoundFrontendDocumentMutateArray OnOutputDescriptionChanged;
+		FOnMetaSoundFrontendDocumentMutateArray OnOutputSortOrderIndexChanged;
+		FOnMetaSoundFrontendDocumentMutateArray OnOutputIsAdvancedDisplayChanged;
+
+		FOnMetaSoundFrontendDocumentMutateMember OnMemberMetadataSet;
+		FOnMetaSoundFrontendDocumentMutateMember OnRemovingMemberMetadata;
+#endif // WITH_EDITOR
 	};
 
 	struct FNodeModifyDelegates
 	{
 		FOnMetaSoundFrontendDocumentMutateArray OnNodeAdded;
+		FOnMetaSoundFrontendDocumentMutateArray OnNodeConfigurationUpdated;
 		FOnMetaSoundFrontendDocumentRemoveSwappingArray OnRemoveSwappingNode;
 
 		FOnMetaSoundFrontendDocumentMutateNodeInputLiteralArray OnNodeInputLiteralSet;
@@ -75,63 +97,51 @@ namespace Metasound::Frontend
 		FOnMetaSoundFrontendDocumentRemoveSwappingArray OnRemoveSwappingEdge;
 	};
 
+	struct FGraphModifyDelegates
+	{
+		FEdgeModifyDelegates EdgeDelegates;
+		FNodeModifyDelegates NodeDelegates;
+	};
+
 	struct FDocumentModifyDelegates : TSharedFromThis<FDocumentModifyDelegates>
 	{
 		UE_API FDocumentModifyDelegates();
-		UE_API FDocumentModifyDelegates(const FDocumentModifyDelegates& InModifyDelegates);
-		UE_API FDocumentModifyDelegates(FDocumentModifyDelegates&&);
 		UE_API FDocumentModifyDelegates(const FMetasoundFrontendDocument& Document);
-		UE_API FDocumentModifyDelegates& operator=(const FDocumentModifyDelegates&);
-		UE_API FDocumentModifyDelegates& operator=(FDocumentModifyDelegates&&);
 
+		~FDocumentModifyDelegates() = default;
 
+		FOnMetaSoundFrontendDocumentMutateMetadata OnDocumentMetadataChanged;
 		FOnMetaSoundFrontendDocumentMutateArray OnDependencyAdded;
 		FOnMetaSoundFrontendDocumentRemoveSwappingArray OnRemoveSwappingDependency;
 		FOnMetaSoundFrontendDocumentRenameClass OnRenamingDependencyClass;
 
+		FOnDocumentPresetStateChanged OnPresetStateChanged;
+
 		FPageModifyDelegates PageDelegates;
 		FInterfaceModifyDelegates InterfaceDelegates;
 
-		UE_DEPRECATED(5.5, "Public exposition of NodeDelegates will be removed in a future build.  Use accessor 'FindNodeDelegates' instead")
-		FNodeModifyDelegates NodeDelegates;
+	private:
+		TSortedMap<FGuid, FGraphModifyDelegates> GraphDelegates;
 
-		UE_DEPRECATED(5.5, "Public exposition of EdgeDelegates will be removed in a future build.  Use accessor 'FindEdgeDelegates' instead")
-		FEdgeModifyDelegates EdgeDelegates;
-
+	public:
 		UE_API void AddPageDelegates(const FGuid& InPageID);
 		UE_API void RemovePageDelegates(const FGuid& InPageID, bool bBroadcastNotify = true);
 
-	private:
-		TSortedMap<FGuid, FNodeModifyDelegates> PageNodeDelegates;
-		TSortedMap<FGuid, FEdgeModifyDelegates> PageEdgeDelegates;
-
-	public:
+		UE_DEPRECATED(5.7, "Use FindGraphDelegatesChecked instead")
 		UE_API FNodeModifyDelegates& FindNodeDelegatesChecked(const FGuid& InPageID);
+
+		UE_DEPRECATED(5.7, "Use FindGraphDelegatesChecked instead")
 		UE_API FEdgeModifyDelegates& FindEdgeDelegatesChecked(const FGuid& InPageID);
 
-		void IterateGraphEdgeDelegates(TFunctionRef<void(FEdgeModifyDelegates&)> Func)
-		{
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-			Func(EdgeDelegates);
+		UE_DEPRECATED(5.7, "Use IterateGraphDelegates instead")
+		UE_API void IterateGraphEdgeDelegates(TFunctionRef<void(FEdgeModifyDelegates&)> Func);
 
-			for (TPair<FGuid, FEdgeModifyDelegates>& Delegates : PageEdgeDelegates)
-			{
-				Func(Delegates.Value);
-			}
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
-		}
+		UE_DEPRECATED(5.7, "Use IterateGraphDelegates instead")
+		UE_API void IterateGraphNodeDelegates(TFunctionRef<void(FNodeModifyDelegates&)> Func);
 
-		void IterateGraphNodeDelegates(TFunctionRef<void(FNodeModifyDelegates&)> Func)
-		{
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-			Func(NodeDelegates);
+		UE_API FGraphModifyDelegates& FindGraphDelegatesChecked(const FGuid& InPageID);
 
-			for (TPair<FGuid, FNodeModifyDelegates>& Delegates : PageNodeDelegates)
-			{
-				Func(Delegates.Value);
-			}
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
-		}
+		UE_API void IterateGraphDelegates(TFunctionRef<void(FGraphModifyDelegates&)> Func);
 	};
 
 	class IDocumentBuilderTransactionListener : public TSharedFromThis<IDocumentBuilderTransactionListener>

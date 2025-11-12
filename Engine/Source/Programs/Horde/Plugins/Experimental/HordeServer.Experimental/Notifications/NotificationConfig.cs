@@ -4,6 +4,7 @@ using EpicGames.Core;
 using EpicGames.Horde.Jobs.Templates;
 using EpicGames.Horde.Streams;
 using HordeServer.Configuration;
+using HordeServer.Streams;
 using HordeServer.Utilities;
 using System.Diagnostics.CodeAnalysis;
 using System.Text.RegularExpressions;
@@ -106,6 +107,11 @@ namespace HordeServer
 		public List<StreamId> Streams { get; set; } = new List<StreamId>();
 
 		/// <summary>
+		/// List of enabled tags for a stream for this notification
+		/// </summary>
+		public List<string> EnabledStreamTags { get; set; } = new List<string>();
+
+		/// <summary>
 		/// Configuration for sending experimental Job Summary Slack notifications
 		/// </summary>
 		public List<JobNotificationConfig> JobNotifications { get; set; } = new List<JobNotificationConfig>();
@@ -120,14 +126,13 @@ namespace HordeServer
 			_notificationLookup.Clear();
 			foreach (JobNotificationConfig notificationConfig in JobNotifications)
 			{
-				List<JobNotificationConfig>? configs;
-				if (!_notificationLookup.TryGetValue(notificationConfig.Template, out configs))
+				if (!_notificationLookup.TryGetValue(notificationConfig.Template, out List<JobNotificationConfig>? configs))
 				{
 					configs = new List<JobNotificationConfig>();
+					_notificationLookup[notificationConfig.Template] = configs;
 				}
 
 				configs.Add(notificationConfig);
-				_notificationLookup[notificationConfig.Template] = configs;
 			}
 		}
 
@@ -167,6 +172,7 @@ namespace HordeServer
 		public List<ConfigInclude> Include { get; set; } = new List<ConfigInclude>();
 
 		readonly Dictionary<StreamId, HashSet<NotificationStreamConfig>> _streamLookup = new Dictionary<StreamId, HashSet<NotificationStreamConfig>>();
+		readonly Dictionary<string, HashSet<NotificationStreamConfig>> _streamTagLookup = new Dictionary<string, HashSet<NotificationStreamConfig>>();
 
 		/// <summary>
 		/// Called after the store has been deserialized to compute cached values
@@ -180,14 +186,24 @@ namespace HordeServer
 
 				foreach (StreamId streamId in notificationStream.Streams)
 				{
-					HashSet<NotificationStreamConfig>? configs;
-					if (!_streamLookup.TryGetValue(streamId, out configs))
+					if (!_streamLookup.TryGetValue(streamId, out HashSet<NotificationStreamConfig>? configs))
 					{
 						configs = new HashSet<NotificationStreamConfig>();
+						_streamLookup[streamId] = configs;
 					}
 
 					configs.Add(notificationStream);
-					_streamLookup[streamId] = configs;
+				}
+
+				foreach (string streamTag in notificationStream.EnabledStreamTags)
+				{
+					if (!_streamTagLookup.TryGetValue(streamTag, out HashSet<NotificationStreamConfig>? configs))
+					{
+						configs = new HashSet<NotificationStreamConfig>();
+						_streamTagLookup[streamTag] = configs;
+					}
+
+					configs.Add(notificationStream);
 				}
 			}
 		}
@@ -220,6 +236,45 @@ namespace HordeServer
 						if (notificationConfig.Enabled || includeDisabledConfigs)
 						{
 							jobNotificationConfigs.Add(notificationConfig);
+						}
+					}
+				}
+			}
+
+			return jobNotificationConfigs.Count != 0;
+		}
+
+		/// <summary>
+		/// Attempt to get config for a given list of stream tags and template
+		/// </summary>
+		/// <param name="streamTags">List of tags for a stream</param>
+		/// <param name="templateId">Template id</param>
+		/// <param name="jobNotificationConfigs">Receives the list of config objects on success</param>
+		/// <param name="includeDisabledConfigs">Flag on whether or not disabled configs should be included</param>
+		/// <returns>True if the job notification configs were found</returns>
+		public bool TryGetJobNofications(List<StreamTag> streamTags, TemplateId templateId, [NotNullWhen(true)] out HashSet<JobNotificationConfig>? jobNotificationConfigs, bool includeDisabledConfigs = false)
+		{
+			jobNotificationConfigs = new HashSet<JobNotificationConfig>();
+
+			HashSet<NotificationStreamConfig>? streamConfigList;
+			foreach (StreamTag streamTag in streamTags)
+			{
+				if (!streamTag.Enabled || !_streamTagLookup.TryGetValue(streamTag.Name, out streamConfigList))
+				{
+					continue;
+				}
+
+				foreach (NotificationStreamConfig streamConfig in streamConfigList)
+				{
+					List<JobNotificationConfig>? notificationConfigList;
+					if (streamConfig.TryGetTemplateConfigs(templateId, out notificationConfigList))
+					{
+						foreach (JobNotificationConfig notificationConfig in notificationConfigList)
+						{
+							if (notificationConfig.Enabled || includeDisabledConfigs)
+							{
+								jobNotificationConfigs.Add(notificationConfig);
+							}
 						}
 					}
 				}

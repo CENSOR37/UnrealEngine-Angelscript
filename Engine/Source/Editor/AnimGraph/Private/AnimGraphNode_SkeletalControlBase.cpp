@@ -16,6 +16,8 @@
 /////////////////////////////////////////////////////
 // UAnimGraphNode_SkeletalControlBase
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(AnimGraphNode_SkeletalControlBase)
+
 #define LOCTEXT_NAMESPACE "A3Nodes"
 
 UAnimGraphNode_SkeletalControlBase::UAnimGraphNode_SkeletalControlBase(const FObjectInitializer& ObjectInitializer)
@@ -53,6 +55,25 @@ int32 UAnimGraphNode_SkeletalControlBase::ChangeToNextWidgetMode(const USkeletal
 FName UAnimGraphNode_SkeletalControlBase::FindSelectedBone()
 {
 	return NAME_None;
+}
+
+void UAnimGraphNode_SkeletalControlBase::Serialize(FArchive& Ar)
+{
+	// Handle change of default blend type
+	Ar.UsingCustomVersion(FFortniteMainBranchObjectVersion::GUID);
+	if (Ar.IsLoading())
+	{
+		const int32 CustomVersion = Ar.CustomVer(FFortniteMainBranchObjectVersion::GUID);
+		if (CustomVersion < FFortniteMainBranchObjectVersion::ChangeDefaultAlphaBlendType)
+		{
+			// Switch the default back to Linear so old data remains the same
+			// Important: this is done before loading so if data has changed from default it still works
+			FAnimNode_SkeletalControlBase* SkeletalControlBase = static_cast<FAnimNode_SkeletalControlBase*>(GetFNode());
+			SkeletalControlBase->AlphaBoolBlend.BlendOption = EAlphaBlendOption::Linear;
+		}
+	}
+	
+	Super::Serialize(Ar);
 }
 
 FLinearColor UAnimGraphNode_SkeletalControlBase::GetNodeTitleColor() const

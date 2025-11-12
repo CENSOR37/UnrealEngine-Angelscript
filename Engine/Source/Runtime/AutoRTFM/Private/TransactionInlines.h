@@ -53,49 +53,12 @@ UE_AUTORTFM_FORCEINLINE bool FTransaction::IsOnStack(const void* LogicalAddress)
 
 UE_AUTORTFM_FORCEINLINE bool FTransaction::ShouldRecordWrite(void* LogicalAddress) const
 {
-    // We cannot record writes to stack memory used within the transaction, as
-    // undoing the writes may corrupt stack memory that has been unwound or
-    // is now being used for a different variable from the one the write was
-    // made.
-    if (!IsOnStack(LogicalAddress))
-    {
-        return true;
-    }
-
-    // Writes to the stack under a scoped-transaction can be safely ignored,
-    // because the values on the stack are not visible outside of the scope of
-    // the transaction. In other words, if a scoped-transaction aborts that
-    // memory will cease to be meaningful anyway.
-
-    // Non-scoped transactions, as the name implies, do not impose a lexical
-    // scope that encompasses the transaction. Instead a non-scoped transaction
-    // is started with a call to StartTransaction() and ended with a call to
-    // either AbortTransaction() or CommitTransaction(). Unlike a
-    // scoped transaction, there's no precise stack range for a non-scoped
-    // transaction, as the scope can freely grow or shrink between the calls to
-    // [Start|Abort|Commit]Transaction() and any recorded writes. The only
-    // guarantee we have is that a non-scoped transaction cannot shrink past the
-    // outer scoped transaction. For this reason, non-scoped transactions
-    // adopt the stack range of the outer transaction, as this is guaranteed
-    // to encompass the non-scoped transaction's scope range.
-
-    // For non-scoped transactions, we assert that we're not writing to a
-    // memory address that's in the transaction's stack range as this cannot be
-    // safely undone, and stack variables may be visible once the transaction is
-    // aborted. We make an exception for stack variables declared within the
-    // scope of a Close(), as writing to these stack variables can be safely
-    // ignored (they have the same constrained visibility as stack variables in
-    // a scoped transaction).
-
-    // Hitting this assert?
-    // Consider moving the variable being written to an inner scoped
-    // transaction, or move the variable outside of the nearest parent
-    // scoped-transaction.
-    AUTORTFM_ASSERT(bIsStackScoped || LogicalAddress < FContext::Get()->GetClosedStackAddress());
-
-    return false;
+	// We cannot record writes to stack memory used within the transaction, as
+	// undoing the writes may corrupt stack memory that has been unwound or
+	// is now being used for a different variable from the one the write was
+	// made.
+	return !IsOnStack(LogicalAddress);
 }
-
 
 AUTORTFM_NO_ASAN UE_AUTORTFM_FORCEINLINE
 void FTransaction::RecordWrite(void* LogicalAddress, size_t Size, bool bNoMemoryValidation /* = false */)
@@ -135,23 +98,13 @@ void FTransaction::RecordWrite(void* LogicalAddress, size_t Size, bool bNoMemory
 
 	Stats.Collect<EStatsKind::NewMemoryTrackerMiss>();
 
-	FWriteLogEntry WriteLogEntry{};
-	WriteLogEntry.LogicalAddress = static_cast<std::byte*>(LogicalAddress);
-	WriteLogEntry.Data = static_cast<std::byte*>(LogicalAddress);
-	WriteLogEntry.bNoMemoryValidation = bNoMemoryValidation;
-	if (AUTORTFM_UNLIKELY(Size > FWriteLogEntry::MaxSize))
+	WriteLog.Push(FWriteLogEntry
 	{
-		WriteLogEntry.Size = FWriteLogEntry::MaxSize;
-		while (Size > FWriteLogEntry::MaxSize)
-		{
-			WriteLog.Push(WriteLogEntry);
-			WriteLogEntry.LogicalAddress += FWriteLogEntry::MaxSize;
-			WriteLogEntry.Data += FWriteLogEntry::MaxSize;
-			Size -= FWriteLogEntry::MaxSize;
-		}
-	}
-	WriteLogEntry.Size = Size;
-	WriteLog.Push(WriteLogEntry);
+		.LogicalAddress = static_cast<std::byte*>(LogicalAddress),
+		.Data = static_cast<std::byte*>(LogicalAddress),
+		.Size = Size,
+		.bNoMemoryValidation = bNoMemoryValidation
+	});
 }
 
 template<unsigned SIZE> AUTORTFM_NO_ASAN UE_AUTORTFM_FORCEINLINE void FTransaction::RecordWrite(void* LogicalAddress)
@@ -207,12 +160,7 @@ template<unsigned SIZE> AUTORTFM_NO_ASAN UE_AUTORTFM_FORCENOINLINE void FTransac
 
 	Stats.Collect<EStatsKind::NewMemoryTrackerMiss>();
 
-	FWriteLogEntry WriteLogEntry{};
-	WriteLogEntry.LogicalAddress = static_cast<std::byte*>(LogicalAddress);
-	WriteLogEntry.Data = static_cast<std::byte*>(LogicalAddress);
-	WriteLogEntry.Size = SIZE;
-
-	WriteLog.Push(WriteLogEntry);
+	WriteLog.PushSmall<SIZE>(static_cast<std::byte*>(LogicalAddress));
 }
 
 UE_AUTORTFM_FORCEINLINE void FTransaction::DidAllocate(void* LogicalAddress, const size_t Size)
@@ -249,6 +197,15 @@ UE_AUTORTFM_FORCEINLINE void FTransaction::DeferUntilCommit(TTask<void()>&& Call
     CommitTasks.Add(std::move(Copy));
 }
 
+UE_AUTORTFM_FORCEINLINE void FTransaction::DeferUntilPreAbort(TTask<void()>&& Callback)
+{
+	// We explicitly must copy the function here because the original was allocated
+	// within a transactional context, and thus the memory is allocating under
+	// transactionalized conditions. By copying, we create an open copy of the callback.
+	TTask<void()> Copy(Callback);
+    PreAbortTasks.Add(std::move(Copy));
+}
+
 UE_AUTORTFM_FORCEINLINE void FTransaction::DeferUntilAbort(TTask<void()>&& Callback)
 {
 	// We explicitly must copy the function here because the original was allocated
@@ -256,6 +213,22 @@ UE_AUTORTFM_FORCEINLINE void FTransaction::DeferUntilAbort(TTask<void()>&& Callb
 	// transactionalized conditions. By copying, we create an open copy of the callback.
 	TTask<void()> Copy(Callback);
     AbortTasks.Add(std::move(Copy));
+}
+
+UE_AUTORTFM_FORCEINLINE void FTransaction::DeferUntilComplete(TTask<void()>&& Callback)
+{
+	// Completion tasks are always stored directly on the root level of a transaction.
+	FTransaction* Transaction = this;
+	while (FTransaction* Above = Transaction->Parent)
+	{
+		Transaction = Above;
+	}
+
+	// We explicitly must copy the function here because the original was allocated
+	// within a transactional context, and thus the memory is allocating under
+	// transactionalized conditions. By copying, we create an open copy of the callback.
+	TTask<void()> Copy(Callback);
+	Transaction->CompletionTasks->Add(std::move(Copy));
 }
 
 UE_AUTORTFM_FORCEINLINE void FTransaction::PushDeferUntilCommitHandler(const void* Key, TTask<void()>&& Callback)
@@ -322,6 +295,9 @@ UE_AUTORTFM_FORCEINLINE void FTransaction::CollectStats() const
 
     Stats.Collect<EStatsKind::AverageCommitTasks>(CommitTasks.Num());
     Stats.Collect<EStatsKind::MaximumCommitTasks>(CommitTasks.Num());
+
+    Stats.Collect<EStatsKind::AveragePreAbortTasks>(PreAbortTasks.Num());
+    Stats.Collect<EStatsKind::MaximumPreAbortTasks>(PreAbortTasks.Num());
 
     Stats.Collect<EStatsKind::AverageAbortTasks>(AbortTasks.Num());
     Stats.Collect<EStatsKind::MaximumAbortTasks>(AbortTasks.Num());

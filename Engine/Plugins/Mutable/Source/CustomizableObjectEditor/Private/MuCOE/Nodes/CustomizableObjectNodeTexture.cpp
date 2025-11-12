@@ -13,6 +13,8 @@
 #include "Widgets/SOverlay.h"
 #include "Modules/ModuleManager.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(CustomizableObjectNodeTexture)
+
 class UCustomizableObjectNodeRemapPins;
 struct FGeometry;
 
@@ -30,7 +32,7 @@ void UCustomizableObjectNodeTexture::AllocateDefaultPins(UCustomizableObjectNode
 	const UEdGraphSchema_CustomizableObject* Schema = GetDefault<UEdGraphSchema_CustomizableObject>();
 
 	FString PinName = TEXT("Texture");
-	UEdGraphPin* PinImagePin = CustomCreatePin(EGPD_Output, Schema->PC_Image, FName(*PinName));
+	UEdGraphPin* PinImagePin = CustomCreatePin(EGPD_Output, Schema->PC_Texture, FName(*PinName));
 	PinImagePin->bDefaultValueIsIgnored = true;
 }
 
@@ -67,8 +69,7 @@ FText UCustomizableObjectNodeTexture::GetNodeTitle(ENodeTitleType::Type TitleTyp
 
 FLinearColor UCustomizableObjectNodeTexture::GetNodeTitleColor() const
 {
-	const UEdGraphSchema_CustomizableObject* Schema = GetDefault<UEdGraphSchema_CustomizableObject>();
-	return Schema->GetPinTypeColor(Schema->PC_Image);
+	return UEdGraphSchema_CustomizableObject::GetPinTypeColor(UEdGraphSchema_CustomizableObject::PC_Texture);
 }
 
 

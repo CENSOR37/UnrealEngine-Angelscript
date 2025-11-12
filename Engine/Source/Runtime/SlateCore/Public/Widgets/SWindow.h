@@ -803,6 +803,9 @@ public:
 	/** @return true if the window accepts input; false if the window is non-interactive */
 	SLATECORE_API bool AcceptsInput() const;
 
+	/** If true the window will accept input if window type supports it*/
+	void SetAcceptsInput(bool bEnabled) { bAcceptsInput = bEnabled; }
+
 	/** @return true if the user decides the size of the window */
 	SLATECORE_API bool IsUserSized() const;
 
@@ -1196,6 +1199,9 @@ protected:
 	/** True if this window allows global invalidation of its contents */
 	bool bAllowFastUpdate : 1;
 
+	/** If true, window will accept user inputs */
+	bool bAcceptsInput: 1;
+	
 	/** When should the window be activated upon being shown */
 	EWindowActivationPolicy WindowActivationPolicy;
 
@@ -1430,9 +1436,9 @@ private:
 
 struct FScopedSwitchWorldHack
 {
-	FORCEINLINE FScopedSwitchWorldHack(const FWidgetPath& WidgetPath) { }
-	FORCEINLINE FScopedSwitchWorldHack(TSharedPtr<SWindow> InWindow) { }
-	FORCEINLINE ~FScopedSwitchWorldHack() { }
+	inline FScopedSwitchWorldHack(const FWidgetPath& WidgetPath) { }
+	inline FScopedSwitchWorldHack(TSharedPtr<SWindow> InWindow) { }
+	inline ~FScopedSwitchWorldHack() { }
 };
 
 #endif

@@ -4,7 +4,10 @@
 
 #include "InteractiveTool.h"
 #include "MetaHumanCharacterEditorStyle.h"
+#include "MetaHumanCharacterEditorSubsystem.h"
 #include "Tools/MetaHumanCharacterEditorMakeupTool.h"
+#include "Tools/MetaHumanCharacterEditorToolTargetUtil.h"
+#include "UI/Widgets/SMetaHumanCharacterEditorColorPalettePicker.h"
 #include "UI/Widgets/SMetaHumanCharacterEditorTileView.h"
 #include "UI/Widgets/SMetaHumanCharacterEditorToolPanel.h"
 #include "Widgets/Layout/SScrollBox.h"
@@ -65,18 +68,26 @@ void SMetaHumanCharacterEditorMakeupToolView::MakeToolView()
 
 TSharedRef<SWidget> SMetaHumanCharacterEditorMakeupToolView::CreateMakeupToolViewFoundationSection()
 {
+	UMetaHumanCharacterEditorMakeupTool* MakeupTool = Cast<UMetaHumanCharacterEditorMakeupTool>(Tool);
+	const UMetaHumanCharacter* Character = IsValid(MakeupTool) ? UE::ToolTarget::GetTargetMetaHumanCharacter(MakeupTool->GetTarget()) : nullptr;
+
 	UMetaHumanCharacterEditorMakeupToolProperties* MakeupToolProperties = Cast<UMetaHumanCharacterEditorMakeupToolProperties>(GetToolProperties());
 	void* FoundationProperties = IsValid(MakeupToolProperties) ? &MakeupToolProperties->Foundation : nullptr;
-	if (!FoundationProperties)
+	if (!Character|| !FoundationProperties)
 	{
 		return SNullWidget::NullWidget;
 	}
 
 	FProperty* ApplyFoundationProperty = FMetaHumanCharacterFoundationMakeupProperties::StaticStruct()->FindPropertyByName(GET_MEMBER_NAME_CHECKED(FMetaHumanCharacterFoundationMakeupProperties, bApplyFoundation));
 	FProperty* ColorProperty = FMetaHumanCharacterFoundationMakeupProperties::StaticStruct()->FindPropertyByName(GET_MEMBER_NAME_CHECKED(FMetaHumanCharacterFoundationMakeupProperties, Color));
+	FProperty* PresetIndexProperty = FMetaHumanCharacterFoundationMakeupProperties::StaticStruct()->FindPropertyByName(GET_MEMBER_NAME_CHECKED(FMetaHumanCharacterFoundationMakeupProperties, PresetIndex));
 	FProperty* IntensityProperty = FMetaHumanCharacterFoundationMakeupProperties::StaticStruct()->FindPropertyByName(GET_MEMBER_NAME_CHECKED(FMetaHumanCharacterFoundationMakeupProperties, Intensity));
 	FProperty* RoughnessProperty = FMetaHumanCharacterFoundationMakeupProperties::StaticStruct()->FindPropertyByName(GET_MEMBER_NAME_CHECKED(FMetaHumanCharacterFoundationMakeupProperties, Roughness));
 	FProperty* ConcealerProperty = FMetaHumanCharacterFoundationMakeupProperties::StaticStruct()->FindPropertyByName(GET_MEMBER_NAME_CHECKED(FMetaHumanCharacterFoundationMakeupProperties, Concealer));
+
+	const FVector2f UV = FVector2f(Character->SkinSettings.Skin.U, Character->SkinSettings.Skin.V);
+	const UMetaHumanCharacterEditorSubsystem* Subsystem = UMetaHumanCharacterEditorSubsystem::Get();
+	const FLinearColor DefaultPaletteColor = Subsystem->GetSkinTone(UV);
 
 	const TSharedRef<SWidget> FoundationSectionWidget =
 		SNew(SMetaHumanCharacterEditorToolPanel)
@@ -91,16 +102,21 @@ TSharedRef<SWidget> SMetaHumanCharacterEditorMakeupToolView::CreateMakeupToolVie
 			.Padding(2.f, 0.f)
 			.AutoHeight()
 			[
-				CreatePropertyCheckBoxWidget(TEXT("Apply Foundation"), ApplyFoundationProperty, FoundationProperties)
+				CreatePropertyCheckBoxWidget(ApplyFoundationProperty->GetDisplayNameText(), ApplyFoundationProperty, FoundationProperties)
 			]
 
-			// Color color picker section
+			// Foundation color picker section
 			+SVerticalBox::Slot()
 			.MinHeight(24.f)
 			.Padding(2.f, 0.f)
 			.AutoHeight()
 			[
-				CreatePropertyColorPickerWidget(TEXT("Color"), ColorProperty, FoundationProperties)
+				CreatePropertyPalettePickerWidget(ColorProperty,
+												  PresetIndexProperty,
+												  FoundationProperties,
+												  FMetaHumanCharacterSkinMaterials::FoundationPaletteColumns,
+												  FMetaHumanCharacterSkinMaterials::FoundationPaletteRows,
+												  ColorProperty->GetDisplayNameText(), DefaultPaletteColor)
 			]
 
 			// Intensity spinbox section
@@ -109,7 +125,7 @@ TSharedRef<SWidget> SMetaHumanCharacterEditorMakeupToolView::CreateMakeupToolVie
 			.Padding(2.f, 0.f)
 			.AutoHeight()
 			[
-				CreatePropertySpinBoxWidget(TEXT("Intensity"), IntensityProperty, FoundationProperties)
+				CreatePropertySpinBoxWidget(IntensityProperty->GetDisplayNameText(), IntensityProperty, FoundationProperties)
 			]
 
 			// Roughness spinbox section
@@ -118,7 +134,7 @@ TSharedRef<SWidget> SMetaHumanCharacterEditorMakeupToolView::CreateMakeupToolVie
 			.Padding(2.f, 0.f)
 			.AutoHeight()
 			[
-				CreatePropertySpinBoxWidget(TEXT("Roughness"), RoughnessProperty, FoundationProperties)
+				CreatePropertySpinBoxWidget(RoughnessProperty->GetDisplayNameText(), RoughnessProperty, FoundationProperties)
 			]
 
 			// Concealer spinbox section
@@ -127,7 +143,7 @@ TSharedRef<SWidget> SMetaHumanCharacterEditorMakeupToolView::CreateMakeupToolVie
 			.Padding(2.f, 0.f)
 			.AutoHeight()
 			[
-				CreatePropertySpinBoxWidget(TEXT("Concealer"), ConcealerProperty, FoundationProperties)
+				CreatePropertySpinBoxWidget(ConcealerProperty->GetDisplayNameText(), ConcealerProperty, FoundationProperties)
 			]
 		];
 
@@ -183,7 +199,7 @@ TSharedRef<SWidget> SMetaHumanCharacterEditorMakeupToolView::CreateMakeupToolVie
 			.Padding(2.f, 0.f)
 			.AutoHeight()
 			[
-				CreatePropertyColorPickerWidget(TEXT("Primary Color"), PrimaryColorProperty, EyesProperties)
+				CreatePropertyColorPickerWidget(PrimaryColorProperty->GetDisplayNameText(), PrimaryColorProperty, EyesProperties)
 			]
 
 			// Secondary Color color picker section
@@ -192,7 +208,7 @@ TSharedRef<SWidget> SMetaHumanCharacterEditorMakeupToolView::CreateMakeupToolVie
 			.Padding(2.f, 0.f)
 			.AutoHeight()
 			[
-				CreatePropertyColorPickerWidget(TEXT("Secondary Color"), SecondaryColorProperty, EyesProperties)
+				CreatePropertyColorPickerWidget(SecondaryColorProperty->GetDisplayNameText(), SecondaryColorProperty, EyesProperties)
 			]
 
 			// Roughness spinbox section
@@ -201,7 +217,7 @@ TSharedRef<SWidget> SMetaHumanCharacterEditorMakeupToolView::CreateMakeupToolVie
 			.Padding(2.f, 0.f)
 			.AutoHeight()
 			[
-				CreatePropertySpinBoxWidget(TEXT("Roughness"), RoughnessProperty, EyesProperties)
+				CreatePropertySpinBoxWidget(RoughnessProperty->GetDisplayNameText(), RoughnessProperty, EyesProperties)
 			]
 
 			// Opacity spinbox section
@@ -210,7 +226,7 @@ TSharedRef<SWidget> SMetaHumanCharacterEditorMakeupToolView::CreateMakeupToolVie
 			.Padding(2.f, 0.f)
 			.AutoHeight()
 			[
-				CreatePropertySpinBoxWidget(TEXT("Opacity"), OpacityProperty, EyesProperties)
+				CreatePropertySpinBoxWidget(OpacityProperty->GetDisplayNameText(), OpacityProperty, EyesProperties)
 			]
 
 			// Metalness spinbox section
@@ -219,7 +235,7 @@ TSharedRef<SWidget> SMetaHumanCharacterEditorMakeupToolView::CreateMakeupToolVie
 			.Padding(2.f, 0.f)
 			.AutoHeight()
 			[
-				CreatePropertySpinBoxWidget(TEXT("Metalness"), MetalnessProperty, EyesProperties)
+				CreatePropertySpinBoxWidget(MetalnessProperty->GetDisplayNameText(), MetalnessProperty, EyesProperties)
 			]
 		];
 
@@ -273,7 +289,7 @@ TSharedRef<SWidget> SMetaHumanCharacterEditorMakeupToolView::CreateMakeupToolVie
 			.Padding(2.f, 0.f)
 			.AutoHeight()
 			[
-				CreatePropertyColorPickerWidget(TEXT("Color"), ColorProperty, BlushProperties)
+				CreatePropertyColorPickerWidget(ColorProperty->GetDisplayNameText(), ColorProperty, BlushProperties)
 			]
 
 			// Intensity spinbox section
@@ -282,7 +298,7 @@ TSharedRef<SWidget> SMetaHumanCharacterEditorMakeupToolView::CreateMakeupToolVie
 			.Padding(2.f, 0.f)
 			.AutoHeight()
 			[
-				CreatePropertySpinBoxWidget(TEXT("Intensity"), IntensityProperty, BlushProperties)
+				CreatePropertySpinBoxWidget(IntensityProperty->GetDisplayNameText(), IntensityProperty, BlushProperties)
 			]
 
 			// Roughness spinbox section
@@ -291,7 +307,7 @@ TSharedRef<SWidget> SMetaHumanCharacterEditorMakeupToolView::CreateMakeupToolVie
 			.Padding(2.f, 0.f)
 			.AutoHeight()
 			[
-				CreatePropertySpinBoxWidget(TEXT("Roughness"), RoughnessProperty, BlushProperties)
+				CreatePropertySpinBoxWidget(RoughnessProperty->GetDisplayNameText(), RoughnessProperty, BlushProperties)
 			]
 		];
 
@@ -346,7 +362,7 @@ TSharedRef<SWidget> SMetaHumanCharacterEditorMakeupToolView::CreateMakeupToolVie
 			.Padding(2.f, 0.f)
 			.AutoHeight()
 			[
-				CreatePropertyColorPickerWidget(TEXT("Color"), ColorProperty, LipsProperties)
+				CreatePropertyColorPickerWidget(ColorProperty->GetDisplayNameText(), ColorProperty, LipsProperties)
 			]
 
 			// Roughness spinbox section
@@ -355,7 +371,7 @@ TSharedRef<SWidget> SMetaHumanCharacterEditorMakeupToolView::CreateMakeupToolVie
 			.Padding(2.f, 0.f)
 			.AutoHeight()
 			[
-				CreatePropertySpinBoxWidget(TEXT("Roughness"), RoughnessProperty, LipsProperties)
+				CreatePropertySpinBoxWidget(RoughnessProperty->GetDisplayNameText(), RoughnessProperty, LipsProperties)
 			]
 
 			// Opacity spinbox section
@@ -364,7 +380,7 @@ TSharedRef<SWidget> SMetaHumanCharacterEditorMakeupToolView::CreateMakeupToolVie
 			.Padding(2.f, 0.f)
 			.AutoHeight()
 			[
-				CreatePropertySpinBoxWidget(TEXT("Opacity"), OpacityProperty, LipsProperties)
+				CreatePropertySpinBoxWidget(OpacityProperty->GetDisplayNameText(), OpacityProperty, LipsProperties)
 			]
 
 			// Metalness spinbox
@@ -373,7 +389,7 @@ TSharedRef<SWidget> SMetaHumanCharacterEditorMakeupToolView::CreateMakeupToolVie
 			.Padding(2.f, 0.f)
 			.AutoHeight()
 			[
-				CreatePropertySpinBoxWidget(MetalnessProperty->GetDisplayNameText().ToString(), MetalnessProperty, LipsProperties)
+				CreatePropertySpinBoxWidget(MetalnessProperty->GetDisplayNameText(), MetalnessProperty, LipsProperties)
 			]
 		];
 

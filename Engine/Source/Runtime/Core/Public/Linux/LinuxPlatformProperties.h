@@ -20,42 +20,42 @@ template<bool HAS_EDITOR_DATA, bool IS_DEDICATED_SERVER, bool IS_CLIENT_ONLY, bo
 struct FLinuxPlatformProperties
 	: public FGenericPlatformProperties
 {
-	static constexpr FORCEINLINE bool HasEditorOnlyData()
+	static constexpr UE_FORCEINLINE_HINT bool HasEditorOnlyData()
 	{
 		return HAS_EDITOR_DATA;
 	}
 
-	static constexpr FORCEINLINE const char* IniPlatformName()
+	static constexpr UE_FORCEINLINE_HINT const char* IniPlatformName()
 	{
 		return IS_ARM64 ? "LinuxArm64" : "Linux";
 	}
 
-	static constexpr FORCEINLINE const TCHAR* GetRuntimeSettingsClassName()
+	static constexpr UE_FORCEINLINE_HINT const TCHAR* GetRuntimeSettingsClassName()
 	{
 		return TEXT("/Script/LinuxTargetPlatform.LinuxTargetSettings");
 	}
 
-	static constexpr FORCEINLINE bool IsGameOnly()
+	static constexpr UE_FORCEINLINE_HINT bool IsGameOnly()
 	{
 		return UE_GAME;
 	}
 
-	static constexpr FORCEINLINE bool IsServerOnly()
+	static constexpr UE_FORCEINLINE_HINT bool IsServerOnly()
 	{
 		return IS_DEDICATED_SERVER;
 	}
 
-	static constexpr FORCEINLINE bool IsClientOnly()
+	static constexpr UE_FORCEINLINE_HINT bool IsClientOnly()
 	{
 		return IS_CLIENT_ONLY;
 	}
 
-	static constexpr FORCEINLINE bool IsArm64()
+	static constexpr UE_FORCEINLINE_HINT bool IsArm64()
 	{
 		return IS_ARM64;
 	}
 
-	static constexpr FORCEINLINE const char* PlatformName()
+	static constexpr inline const char* PlatformName()
 	{
 		if (IS_DEDICATED_SERVER)
 		{
@@ -75,22 +75,22 @@ struct FLinuxPlatformProperties
 		return IS_ARM64 ? "LinuxArm64" : "Linux";
 	}
 
-	static constexpr FORCEINLINE bool RequiresCookedData()
+	static constexpr UE_FORCEINLINE_HINT bool RequiresCookedData()
 	{
 		return !HAS_EDITOR_DATA;
 	}
 
-	static constexpr FORCEINLINE bool HasSecurePackageFormat()
+	static constexpr UE_FORCEINLINE_HINT bool HasSecurePackageFormat()
 	{
 		return IS_DEDICATED_SERVER;
 	}
 
-	static constexpr FORCEINLINE bool RequiresUserCredentials()
+	static constexpr UE_FORCEINLINE_HINT bool RequiresUserCredentials()
 	{
 		return true;
 	}
 
-	static constexpr FORCEINLINE bool SupportsAutoSDK()
+	static constexpr inline bool SupportsAutoSDK()
 	{
 // linux cross-compiling / cross-building from windows supports AutoSDK.  But hosted linux doesn't yet.
 #if PLATFORM_WINDOWS
@@ -100,37 +100,37 @@ struct FLinuxPlatformProperties
 #endif
 	}
 
-	static constexpr FORCEINLINE bool SupportsMultipleGameInstances()
+	static constexpr UE_FORCEINLINE_HINT bool SupportsMultipleGameInstances()
 	{
 		return true;
 	}
 
-	static constexpr FORCEINLINE bool HasFixedResolution()
+	static constexpr UE_FORCEINLINE_HINT bool HasFixedResolution()
 	{
 		return false;
 	}
 
-	static constexpr FORCEINLINE bool SupportsWindowedMode()
+	static constexpr UE_FORCEINLINE_HINT bool SupportsWindowedMode()
 	{
 		return !IS_DEDICATED_SERVER;
 	}
 
-	static constexpr FORCEINLINE bool AllowsFramerateSmoothing()
+	static constexpr UE_FORCEINLINE_HINT bool AllowsFramerateSmoothing()
 	{
 		return true;
 	}
 
-	static constexpr FORCEINLINE bool SupportsRayTracing()
+	static constexpr UE_FORCEINLINE_HINT bool SupportsRayTracing()
 	{
 		return true;
 	}
 
-	static constexpr FORCEINLINE bool SupportsQuit()
+	static constexpr UE_FORCEINLINE_HINT bool SupportsQuit()
 	{
 		return true;
 	}
 
-	static constexpr FORCEINLINE float GetVariantPriority()
+	static constexpr inline float GetVariantPriority()
 	{
 		if (IS_DEDICATED_SERVER)
 		{
@@ -150,17 +150,17 @@ struct FLinuxPlatformProperties
 		return 1.0f;
 	}
 
-	static constexpr FORCEINLINE bool AllowsCallStackDumpDuringAssert()
+	static constexpr UE_FORCEINLINE_HINT bool AllowsCallStackDumpDuringAssert()
 	{
 		return true;
 	}
 
-	static constexpr FORCEINLINE bool SupportsAudioStreaming()
+	static constexpr UE_FORCEINLINE_HINT bool SupportsAudioStreaming()
 	{
 		return !IsServerOnly();
 	}
 
-	static constexpr FORCEINLINE int64 GetMemoryMappingAlignment()
+	static constexpr UE_FORCEINLINE_HINT int64 GetMemoryMappingAlignment()
 	{
 		return 4096;
 	}

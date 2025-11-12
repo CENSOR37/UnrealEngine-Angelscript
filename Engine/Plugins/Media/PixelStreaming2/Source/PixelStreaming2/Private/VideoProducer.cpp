@@ -6,26 +6,36 @@ namespace UE::PixelStreaming2
 {
 	namespace VideoProducerIdentifiers
 	{
-		const FString FVideoProducer = TEXT("The default video producer - override me");
+		const FString FVideoProducerBase = TEXT("The default video producer - override me");
 		const FString FVideoProducerBackBuffer = TEXT("the Back Buffer");
 		const FString FVideoProducerMediaCapture = TEXT("a Media Capture Video Input");
 		const FString FVideoProducerPIEViewport = TEXT("the PIE Viewport");
 		const FString FVideoProducerRenderTarget = TEXT("a Render Target");
 	}
 
-	TSharedPtr<FVideoProducer> FVideoProducer::Create()
+	TSharedPtr<FVideoProducerBase> FVideoProducerBase::Create()
 	{
-		return TSharedPtr<FVideoProducer>(new FVideoProducer());
+		return TSharedPtr<FVideoProducerBase>(new FVideoProducerBase());
 	}
 
-	void FVideoProducer::PushFrame(const IPixelCaptureInputFrame& InputFrame)
+	FString FVideoProducerBase::ToString()
 	{
-		OnFramePushed.Broadcast(InputFrame);
+		return VideoProducerIdentifiers::FVideoProducerBase;
 	}
 
-	FString FVideoProducer::ToString()
+	ETextureCreateFlags FVideoProducerBase::GetTexCreateFlags()
 	{
-		return VideoProducerIdentifiers::FVideoProducer;
-	}
+		ETextureCreateFlags Flags = TexCreate_RenderTargetable | TexCreate_UAV;
 
+		if (RHIGetInterfaceType() == ERHIInterfaceType::Vulkan)
+		{
+			Flags |= TexCreate_External;
+		}
+		else if (RHIGetInterfaceType() == ERHIInterfaceType::D3D11 || RHIGetInterfaceType() == ERHIInterfaceType::D3D12)
+		{
+			Flags |= TexCreate_Shared;
+		}
+
+		return Flags;
+	}
 } // namespace UE::PixelStreaming2

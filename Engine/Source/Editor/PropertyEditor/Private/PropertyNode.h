@@ -744,7 +744,7 @@ public:
 	/**
 	 * Helper function to centralize logic for duplcating an array entry and ensuring that instanced object references are correctly handled
 	 */
-	static void DuplicateArrayEntry(FProperty* NodeProperty, FScriptArrayHelper& ArrayHelper, int32 Index);
+	static void DuplicateArrayEntry(UObject* ModifiedObject, FProperty* NodeProperty, FScriptArrayHelper& ArrayHelper, int32 Index);
 
 	/**
 	 * Gather the list of all instances that will be affected by a container property change
@@ -789,6 +789,15 @@ public:
 	/** Broadcasts when this property is reset to default */
 	DECLARE_EVENT(FPropertyNode, FPropertyResetToDefaultEvent);
 	FPropertyResetToDefaultEvent& OnPropertyResetToDefault() { return PropertyResetToDefaultEvent; }
+
+	/**
+	 * Broadcasts before an item in a container is being mutated, giving it a chance to back out.
+	 * If an error occurs, it's sent by ChangeBlockedEvent.
+	 */
+	FCanPropertyItemChange& OnCanItemChangeEvent() { return CanItemChangeEvent; }
+
+	/** Broadcasts before an item in a container is being mutated, giving it a chance to back out */
+	FPropertyChangeBlocked& OnChangeBlockedEvent() { return ChangeBlockedEvent; }
 
 	/**
 	 * Marks window's seem due to filtering flags
@@ -1264,6 +1273,12 @@ protected:
 
 	/** Called when the property is reset to default */
 	FPropertyResetToDefaultEvent PropertyResetToDefaultEvent;
+
+	/** Called before a container element is changed */
+	FCanPropertyItemChange CanItemChangeEvent;
+
+	/** Called when an attempted property change has been disallowed */
+	FPropertyChangeBlocked ChangeBlockedEvent;
 
 	/** The property being displayed/edited. */
 	TWeakFieldPtr<FProperty> Property;

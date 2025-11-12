@@ -1,8 +1,10 @@
-﻿// Copyright Epic Games, Inc. All Rights Reserved.
+// Copyright Epic Games, Inc. All Rights Reserved.
 
 #pragma once
 
-#include "NavigationToolItemType.h"
+#include "MVVM/ViewModelTypeID.h"
+
+#define UE_API SEQUENCENAVIGATOR_API
 
 namespace UE::SequenceNavigator
 {
@@ -15,12 +17,16 @@ enum class EItemContainsPlayhead
 };
 ENUM_CLASS_FLAGS(EItemContainsPlayhead)
 
-class IPlayheadExtension : public INavigationToolItemTypeCastable
+class IPlayheadExtension
 {
 public:
-	UE_NAVIGATIONTOOL_INHERITS(IPlayheadExtension, INavigationToolItemTypeCastable)
+	UE_SEQUENCER_DECLARE_VIEW_MODEL_TYPE_ID_API(UE_API, IPlayheadExtension)
 
-	SEQUENCENAVIGATOR_API virtual EItemContainsPlayhead ContainsPlayhead() const = 0;
+	virtual ~IPlayheadExtension() = default;
+
+	virtual EItemContainsPlayhead ContainsPlayhead() const = 0;
 };
 
 } // namespace UE::SequenceNavigator
+
+#undef UE_API

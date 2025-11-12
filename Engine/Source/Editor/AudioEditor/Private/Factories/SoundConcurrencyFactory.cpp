@@ -5,6 +5,8 @@
 #include "Sound/SoundConcurrency.h"
 #include "Templates/SubclassOf.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(SoundConcurrencyFactory)
+
 class FFeedbackContext;
 class UClass;
 class UObject;
@@ -20,6 +22,9 @@ USoundConcurrencyFactory::USoundConcurrencyFactory(const FObjectInitializer& Obj
 
 UObject* USoundConcurrencyFactory::FactoryCreateNew(UClass* Class, UObject* InParent, FName Name, EObjectFlags Flags, UObject* Context, FFeedbackContext* Warn)
 {
-	return NewObject<USoundConcurrency>(InParent, Name, Flags);
-}
+	USoundConcurrency* NewConcurrency = NewObject<USoundConcurrency>(InParent, Name, Flags);
 
+	// bEnableMaxCountPlatformScaling is set to false for back compat, but most use cases will call for this being true.
+	NewConcurrency->Concurrency.SetEnableMaxCountPlatformScaling(true);
+	return NewConcurrency;
+}

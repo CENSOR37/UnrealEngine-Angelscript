@@ -248,17 +248,17 @@ namespace UnrealBuildTool
 		/// <summary>
 		/// Cache of individual config files
 		/// </summary>
-		static ConcurrentDictionary<FileReference, ConfigFile?> LocationToConfigFile = new ConcurrentDictionary<FileReference, ConfigFile?>();
+		static ConcurrentDictionary<FileReference, Lazy<ConfigFile?>> LocationToConfigFile = [];
 
 		/// <summary>
 		/// Cache of config hierarchies by project
 		/// </summary>
-		static ConcurrentDictionary<ConfigHierarchyKey, ConfigHierarchy> HierarchyKeyToHierarchy = new ConcurrentDictionary<ConfigHierarchyKey, ConfigHierarchy>();
+		static ConcurrentDictionary<ConfigHierarchyKey, Lazy<ConfigHierarchy>> HierarchyKeyToHierarchy = [];
 
 		/// <summary>
 		/// Cache of config fields by type
 		/// </summary>
-		static ConcurrentDictionary<Type, List<ConfigMember>> TypeToConfigMembers = new ConcurrentDictionary<Type, List<ConfigMember>>();
+		static ConcurrentDictionary<Type, Lazy<List<ConfigMember>>> TypeToConfigMembers = [];
 
 		/// <summary>
 		/// Attempts to read a config file (or retrieve it from the cache)
@@ -268,7 +268,7 @@ namespace UnrealBuildTool
 		/// <returns>True if the file exists and was read, false otherwise</returns>
 		internal static bool TryReadFile(FileReference Location, [NotNullWhen(true)] out ConfigFile? ConfigFile)
 		{
-			ConfigFile = LocationToConfigFile.GetOrAdd(Location, _ =>
+			ConfigFile = LocationToConfigFile.GetOrAdd(Location, static Location => new Lazy<ConfigFile?>(() =>
 			{
 				if (FileReference.Exists(Location))
 				{
@@ -277,7 +277,7 @@ namespace UnrealBuildTool
 
 				// Note: it's important to keep the null value here so we don't keep checking for files that don't exist
 				return null;
-			});
+			})).Value;
 			return ConfigFile != null;
 		}
 
@@ -369,42 +369,49 @@ namespace UnrealBuildTool
 
 			// Try to get the cached hierarchy with this key
 			Logger.LogInformation($"Requested Hierarchy: {Type},{ProjectDir},{Platform},{CustomConfig}");
-			return HierarchyKeyToHierarchy.GetOrAdd(Key, _ =>
+			return HierarchyKeyToHierarchy.GetOrAdd(Key, new Lazy<ConfigHierarchy>(() => InternalReadHierarchy(Logger, Type, ProjectDir, Platform, CustomConfig, HotfixDir, IncludePluginsForTargetType, OverrideStrings))).Value;
+		}
+
+		static ConfigHierarchy InternalReadHierarchy(ILogger Logger, ConfigHierarchyType Type, DirectoryReference? ProjectDir, UnrealTargetPlatform Platform, string CustomConfig
+			, DirectoryReference? HotfixDir, TargetType? IncludePluginsForTargetType, List<string> OverrideStrings)
+		{
+			// Find all the input files
+			List<ConfigFile> Files = new List<ConfigFile>();
+			IEnumerable<FileReference> IniFileNames = ConfigHierarchy.EnumerateConfigFileLocations(Type, ProjectDir, Platform, CustomConfig, IncludePluginsForTargetType);
+			List<FileReference> ReadFiles = [];
+			foreach (FileReference IniFileName in IniFileNames)
 			{
-				// Find all the input files
-				List<ConfigFile> Files = new List<ConfigFile>();
-				foreach (FileReference IniFileName in ConfigHierarchy.EnumerateConfigFileLocations(Type, ProjectDir, Platform, CustomConfig, IncludePluginsForTargetType))
+				ConfigFile? File;
+				Logger.LogInformation($"Trying to load: {IniFileName}");
+				if (TryReadFile(IniFileName, out File))
 				{
-					ConfigFile? File;
-					Logger.LogInformation($"Trying to load: {IniFileName}");
-					if (TryReadFile(IniFileName, out File))
+					Logger.LogInformation($"    Found!");
+					Files.Add(File);
+					ReadFiles.Add(IniFileName);
+				}
+
+				if (HotfixDir != null)
+				{
+					FileReference HotfixFile = FileReference.Combine(HotfixDir, IniFileName.GetFileName());
+
+					if (TryReadFile(HotfixFile, out File))
 					{
-						Logger.LogInformation($"    Found!");
+						Logger.LogInformation($"    Hotfixed with '{HotfixFile}'");
 						Files.Add(File);
-					}
-
-					if (HotfixDir != null)
-					{
-						FileReference HotfixFile = FileReference.Combine(HotfixDir, IniFileName.GetFileName());
-
-						if (TryReadFile(HotfixFile, out File))
-						{
-							Logger.LogInformation($"    Hotfixed with '{HotfixFile}'");
-							Files.Add(File);
-						}
+						ReadFiles.Add(HotfixFile);
 					}
 				}
+			}
 
-				foreach (string OverrideString in OverrideStrings)
-				{
-					ConfigFile OverrideFile = new ConfigFile(OverrideString);
-					Files.Add(OverrideFile);
-					Logger.LogInformation($"Trying to load override: {OverrideFile}");
-				}
+			foreach (string OverrideString in OverrideStrings)
+			{
+				ConfigFile OverrideFile = new ConfigFile(OverrideString);
+				Files.Add(OverrideFile);
+				Logger.LogInformation($"Trying to load override: {OverrideFile}");
+			}
 
-				// Create the hierarchy
-				return new ConfigHierarchy(Files);
-			});
+			// Create the hierarchy
+			return new ConfigHierarchy(Files, ReadFiles);
 		}
 
 		/// <summary>
@@ -414,7 +421,7 @@ namespace UnrealBuildTool
 		/// <returns>List of config fields for the given type</returns>
 		static List<ConfigMember> FindConfigMembersForType(Type TargetObjectType)
 		{
-			return TypeToConfigMembers.GetOrAdd(TargetObjectType, _ =>
+			return TypeToConfigMembers.GetOrAdd(TargetObjectType, static TargetObjectType => new Lazy<List<ConfigMember>>(() =>
 			{
 				List<ConfigMember> Members = new List<ConfigMember>();
 				if (TargetObjectType.BaseType != null)
@@ -430,7 +437,7 @@ namespace UnrealBuildTool
 					ProcessConfigTypeMember<PropertyInfo>(TargetObjectType, PropertyInfo, Members, (PropertyInfo, Attribute) => new ConfigProperty(PropertyInfo, Attribute));
 				}
 				return Members;
-			});
+			})).Value;
 		}
 
 		static void ProcessConfigTypeMember<MEMBER>(Type TargetType, MEMBER MemberInfo, List<ConfigMember> Members, Func<MEMBER, ConfigFileAttribute, ConfigMember> CreateConfigMember)

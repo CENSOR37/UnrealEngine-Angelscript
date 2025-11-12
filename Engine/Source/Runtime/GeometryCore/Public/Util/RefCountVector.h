@@ -28,9 +28,20 @@ public:
 
 	FRefCountVector() = default;
 	FRefCountVector(const FRefCountVector&) = default;
-	FRefCountVector(FRefCountVector&&) = default;
+	FRefCountVector(FRefCountVector&& From) : 
+		RefCounts(MoveTemp(From.RefCounts)), FreeIndices(MoveTemp(From.FreeIndices)), UsedCount(From.UsedCount)
+	{
+		From.UsedCount = 0;
+	}
 	FRefCountVector& operator=(const FRefCountVector&) = default;
-	FRefCountVector& operator=(FRefCountVector&&) = default;
+	FRefCountVector& operator=(FRefCountVector&& From)
+	{
+		RefCounts = MoveTemp(From.RefCounts);
+		FreeIndices = MoveTemp(From.FreeIndices);
+		UsedCount = From.UsedCount;
+		From.UsedCount = 0;
+		return *this;
+	}
 
 	bool IsEmpty() const
 	{
@@ -325,6 +336,14 @@ public:
 		UsedCount = 0;
 	}
 
+	// initialize and set all refcounts to given value
+	void InitDense(int Size, uint16 RefCountValue = 1)
+	{
+		FreeIndices.Clear();
+		RefCounts.Clear();
+		RefCounts.Resize(Size, RefCountValue);
+		UsedCount = Size;
+	}
 	//
 	// Iterators
 	//

@@ -25,6 +25,8 @@
 #include "MassSignalSubsystem.h"
 #include "MassStationaryISMSwitcherProcessor.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(InstancedActorsStationaryLODBatchProcessor)
+
 
 DECLARE_CYCLE_STAT(TEXT("InstancedActors LODBatchProcessor"), STAT_InstancedActorsStationaryLODBatchProcessor_Execute, STATGROUP_Mass);
 
@@ -229,7 +231,17 @@ void UInstancedActorsStationaryLODBatchProcessor::Execute(FMassEntityManager& En
 			(FInstancedActorsDataSharedFragment& ManagerSharedFragment) -> double
 			{
 				double NextTickTime = CurrentTime + DelayPerBulkLOD[(int)EInstancedActorsBulkLOD::Off];
-				if (UInstancedActorsData* InstanceData = ManagerSharedFragment.InstanceData.Get())
+
+				UInstancedActorsData* InstanceData = ManagerSharedFragment.InstanceData.Get();
+				if (UE::InstancedActors::CVars::bFlagSharedFragmentInsteadOfNullify)
+				{
+					if (ManagerSharedFragment.bInstancedActorsDataDespawnedEntities)
+					{
+						InstanceData = nullptr;
+					}
+				}
+
+				if (InstanceData != nullptr)
 				{
 					const FInstancedActorsSettings& Settings = InstanceData->GetSettings<const FInstancedActorsSettings>();
 					
@@ -341,7 +353,7 @@ void UInstancedActorsStationaryLODBatchProcessor::Execute(FMassEntityManager& En
 						// NOTE: Forcibly updates the mass LOD to off or low when bulk LOD is smaller than Detailed
 						if (ManagerSharedFragment.BulkLOD == EInstancedActorsBulkLOD::Detailed && InstanceData->CanHydrate())
 						{
-							EntityManager.Defer().PushCommand<UE::InstancedActors::FEnableDetailedLODCommand>(InstanceData->Entities);
+							EntityManager.Defer().PushCommand<UE::InstancedActors::FEnableDetailedLODCommand>(InstanceData, EInstancedActorsBulkLOD::Detailed);
 						}
 						else
 						{
@@ -381,7 +393,7 @@ void UInstancedActorsStationaryLODBatchProcessor::Execute(FMassEntityManager& En
 								});
 
 							// Removes a bunch of tags from all mass entities that belong to an InstancedActorsData, so that we don't spend MassProcessor time on them
-							EntityManager.Defer().PushCommand<UE::InstancedActors::FEnableBatchLODCommand>(InstanceData->Entities);
+							EntityManager.Defer().PushCommand<UE::InstancedActors::FEnableBatchLODCommand>(InstanceData, ManagerSharedFragment.BulkLOD);
 						}
 					}
 				}

@@ -7,7 +7,7 @@
 #include "ICurveEditorDragOperation.h"
 #include "Layout/SlateRect.h"
 #include "Math/Vector2D.h"
-#include "Modification/Utils/ScopedSelectionTransaction.h"
+#include "Modification/Utils/ScopedSelectionChange.h"
 
 class FCurveEditor;
 class FSlateWindowElementList;
@@ -20,7 +20,7 @@ class FCurveEditorDragOperation_Marquee : public ICurveEditorDragOperation
 public:
 
 	FCurveEditorDragOperation_Marquee(FCurveEditor* InCurveEditor);
-	FCurveEditorDragOperation_Marquee(FCurveEditor* InCurveEditor, SCurveEditorView*  InLockedToView);
+	FCurveEditorDragOperation_Marquee(FCurveEditor* InCurveEditor, SCurveEditorView* InLockedToView);
 
 	virtual void OnBeginDrag(FVector2D InitialPosition, FVector2D CurrentPosition, const FPointerEvent& MouseEvent) override;
 	virtual void OnDrag(FVector2D InitialPosition, FVector2D CurrentPosition, const FPointerEvent& MouseEvent) override;
@@ -29,8 +29,8 @@ public:
 
 private:
 
-	/** Makes this change undo / redo able. */
-	const UE::CurveEditor::FScopedSelectionTransaction SelectionChange;
+	/** Makes this change undo / redo able. Set for the duration of the drag. */
+	TOptional<UE::CurveEditor::FScopedSelectionChange> SelectionChange;
 
 	/** The current marquee rectangle */
 	FSlateRect Marquee;

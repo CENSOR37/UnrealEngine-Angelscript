@@ -15,12 +15,15 @@
 #include "Materials/MaterialInstanceConstant.h"
 #include "Materials/MaterialExpressionParameter.h"
 #include "Materials/MaterialDependencyWalker.h"
+#include "Templates/Greater.h"
 #include "MaterialShared.h"
 #include "CollectionManagerTypes.h"
 #include "ICollectionManager.h"
 #include "CollectionManagerModule.h"
 #include "Misc/EngineVersion.h"
 #include "Experimental/Containers/RobinHoodHashTable.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(DumpMaterialShaderTypes)
 
 DEFINE_LOG_CATEGORY_STATIC(LogDumpMaterialShaderTypesCommandlet, Log, All);
 
@@ -593,14 +596,14 @@ static void ProcessSwitchOptimizer(const ITargetPlatform* TargetPlatform, const 
 			TArray<FMaterialResource*> ResourcesToCache;
 			for (int32 QualityLevel = 0; QualityLevel < EMaterialQualityLevel::Num; QualityLevel++)
 			{
-				FMaterialResource* Resource = FindOrCreateMaterialResource(ResourcesToCache, Material, nullptr, GMaxRHIFeatureLevel, EMaterialQualityLevel::Type(QualityLevel));
+				FMaterialResource* Resource = FindOrCreateMaterialResource(ResourcesToCache, Material, nullptr, GMaxRHIShaderPlatform, EMaterialQualityLevel::Type(QualityLevel));
 				FMaterialShaderMapId ShaderMapId;
-				Resource->GetShaderMapId(ShaderPlatform, TargetPlatform, ShaderMapId);
+				Resource->BuildShaderMapId(ShaderMapId, TargetPlatform);
 				StaticSwitchGroupSet& InnerHashMap = *ShaderMapHashMap.FindOrAdd(ShaderMapId, StaticSwitchGroupSet());
 				MaterialAndSizeSet& InnerValue = *InnerHashMap.FindOrAdd(ShaderMapId.GetStaticSwitchParameters(), MaterialAndSizeSet());
 
 				OutShaderInfo.Reset();
-				Resource->GetShaderTypes(ShaderPlatform, LayoutParams, OutShaderInfo);
+				Resource->GetShaderTypes(LayoutParams, OutShaderInfo);
 				uint32 TotalNumShaders = GetTotalShaders(OutShaderInfo);
 				if(TotalNumShaders)
 				{
@@ -625,14 +628,14 @@ static void ProcessSwitchOptimizer(const ITargetPlatform* TargetPlatform, const 
 			for (int32 QualityLevel = 0; QualityLevel < EMaterialQualityLevel::Num; QualityLevel++)
 			{
 				UMaterial* BaseMaterial = MaterialInstance->GetMaterial();
-				FMaterialResource* Resource = FindOrCreateMaterialResource(ResourcesToCache, BaseMaterial, MaterialInstance, GMaxRHIFeatureLevel, EMaterialQualityLevel::Type(QualityLevel));
+				FMaterialResource* Resource = FindOrCreateMaterialResource(ResourcesToCache, BaseMaterial, MaterialInstance, GMaxRHIShaderPlatform, EMaterialQualityLevel::Type(QualityLevel));
 				FMaterialShaderMapId ShaderMapId;
-				Resource->GetShaderMapId(ShaderPlatform, TargetPlatform, ShaderMapId);
+				Resource->BuildShaderMapId(ShaderMapId, TargetPlatform);
 				StaticSwitchGroupSet& InnerHashMap = *ShaderMapHashMap.FindOrAdd(ShaderMapId, StaticSwitchGroupSet());
 				MaterialAndSizeSet& InnerValue = *InnerHashMap.FindOrAdd(ShaderMapId.GetStaticSwitchParameters(), MaterialAndSizeSet());
 
 				OutShaderInfo.Reset();
-				Resource->GetShaderTypes(ShaderPlatform, LayoutParams, OutShaderInfo);
+				Resource->GetShaderTypes(LayoutParams, OutShaderInfo);
 				uint32 TotalNumShaders = GetTotalShaders(OutShaderInfo);
 				if (TotalNumShaders)
 				{

@@ -27,6 +27,11 @@ public:
 
 	AMetaHumanCharacterEditorActor();
 
+	//~Begin AActor interface
+	virtual void PostRegisterAllComponents() override;
+	virtual void OnConstruction(const FTransform& InTransform) override;
+	//~End AActor interface
+
 	// Begin IMetaHumanCharacterEditorActorInterface
 	virtual void InitializeMetaHumanCharacterEditorActor(
 		TNotNull<const UMetaHumanCharacterInstance*> InCharacterInstance,
@@ -44,16 +49,24 @@ public:
 	virtual TNotNull<const USkeletalMeshComponent*> GetBodyComponent() const override;
 	virtual void OnFaceMeshUpdated() override;
 	virtual void OnBodyMeshUpdated() override;
+	virtual void SetActorDrivingAnimationMode(EMetaHumanActorDrivingAnimationMode InDrivingAnimationMode) override;
 	virtual void SetDrivingSkeletalMesh(USkeletalMeshComponent* DrivingSkelMeshComponent) override;
 	virtual void UpdateFaceComponentMesh(USkeletalMesh* InFaceMesh) override;
-	virtual void UpdateBodyComponentMesh(USkeletalMesh* InBodyMesh) override;
+	virtual void UpdateBodyComponentMesh(USkeletalMesh* InBodyMesh) override;	
 	virtual void ReinitAnimation() override;
 	virtual void ResetAnimation() override;
 	virtual void SetHairVisibilityState(EMetaHumanHairVisibilityState State) override;
 	virtual void SetClothingVisibilityState(EMetaHumanClothingVisibilityState State, UMaterialInterface* OverrideMaterial = nullptr) override;
+	virtual void SetShowNormalsOnFace(const bool InShowNormals) override;
+	virtual void SetShowNormalsOnBody(const bool InShowNormals) override;
+	virtual void SetShowTangentsOnFace(const bool InShowTangents) override;
+	virtual void SetShowTangentsOnBody(const bool InShowTangents) override;
+	virtual void SetShowBinormalsOnFace(const bool InShowBinormals) override;
+	virtual void SetShowBinormalsOnBody(const bool InShowBinormals) override;
 	// End IMetaHumanCharacterEditorActorInterface
 
 protected:
+
 	/** Any hair components should be set to the given visibility state */
 	UFUNCTION(BlueprintImplementableEvent, Category = "Character", meta = (DisplayName = "SetHairVisibilityState"))
 	void Blueprint_SetHairVisibilityState(EMetaHumanHairVisibilityState State);
@@ -68,14 +81,19 @@ protected:
 	UFUNCTION(BlueprintImplementableEvent, Category = "Character", meta = (DisplayName = "SetClothingVisibilityState"))
 	void Blueprint_SetClothingVisibilityState(EMetaHumanClothingVisibilityState State, UMaterialInterface* OverrideMaterial);
 
+	/**
+	 * Called when the character rigging state changes
+	 */
+	void OnRiggingStateChanged();
+
 	UPROPERTY(BlueprintReadOnly, Category = "Character")
 	TObjectPtr<const class UMetaHumanCharacterInstance> CharacterInstance;
 
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Character")
-	TObjectPtr<class USkeletalMeshComponent> BodyComponent;
+	TObjectPtr<class UDebugSkelMeshComponent> BodyComponent;
 
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Character")
-	TObjectPtr<class USkeletalMeshComponent> FaceComponent;
+	TObjectPtr<class UDebugSkelMeshComponent> FaceComponent;
 
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Character")
 	TObjectPtr<class ULODSyncComponent> LODSyncComponent;
@@ -87,6 +105,10 @@ protected:
 	// IK retargeter used by the retarget component.
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Retargeting")
 	TObjectPtr<class UIKRetargeter> IKRetargeter;
+
+	// How the actor should handle animation
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Animation")
+	EMetaHumanActorDrivingAnimationMode ActorDrivingAnimationMode = EMetaHumanActorDrivingAnimationMode::Manual;
 
 private:
 	/**

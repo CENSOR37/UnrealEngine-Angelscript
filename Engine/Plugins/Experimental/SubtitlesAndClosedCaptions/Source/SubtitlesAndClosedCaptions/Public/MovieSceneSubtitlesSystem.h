@@ -17,7 +17,7 @@
 
 #include "MovieSceneSubtitlesSystem.generated.h"
 
-struct SUBTITLESANDCLOSEDCAPTIONS_API FEvaluateSubtitles
+struct FEvaluateSubtitles
 {
 
 	FEvaluateSubtitles(const UE::MovieScene::FInstanceRegistry& InInstanceRegistry)
@@ -56,9 +56,9 @@ struct SUBTITLESANDCLOSEDCAPTIONS_API FEvaluateSubtitles
 		{
 			return;
 		}
-		const USubtitleAssetUserData* Subtitle = SubtitleData.SubtitleSection->GetSubtitle();
-		const UAssetUserData& AssetUserData = *CastChecked<const UAssetUserData>(Subtitle);
-		if (!ensureMsgf(Subtitle, TEXT("No valid subtitle found in subtitle section!")))
+
+		const USubtitleAssetUserData* SubtitleAsset = SubtitleData.SubtitleSection->GetSubtitle();
+		if (!ensureMsgf(SubtitleAsset, TEXT("No valid subtitle found in subtitle section!")))
 		{
 			return;
 		}
@@ -86,26 +86,48 @@ struct SUBTITLESANDCLOSEDCAPTIONS_API FEvaluateSubtitles
 			FSubtitlesAndClosedCaptionsDelegates::StopAllSubtitles.ExecuteIfBound();
 		}
 
-		// Only queue up the subtitle if it isn't already active so we don't spam queueing of subtitles every frame
 		if (FSubtitlesAndClosedCaptionsDelegates::IsSubtitleActive.IsBound())
 		{
 			const FFrameNumber LastSubtitleFrame = SubtitleSection->GetRange().GetUpperBoundValue();
 			const FFrameNumber FirstSubtitleFrame = SubtitleSection->GetRange().GetLowerBoundValue();
 			const FFrameNumber LastEvaluatedFrame = Context.GetFrameNumberRange().GetUpperBoundValue();
 
-			if (!FSubtitlesAndClosedCaptionsDelegates::IsSubtitleActive.Execute(AssetUserData))
+			// Only try to play subtitles if inside the section's first and last frames.
+			if (LastEvaluatedFrame >= FirstSubtitleFrame && LastEvaluatedFrame < LastSubtitleFrame)
 			{
-				// If not already active, queue the subtitle. It will remain visible until manually stopped; if the frame is frozen on a subtitle then display that subtitle forever.
-				if (LastEvaluatedFrame >= FirstSubtitleFrame && LastEvaluatedFrame < LastSubtitleFrame)
+				const FFrameRate FrameRate = Context.GetFrameRate();
+				for (const FSubtitleAssetData& Entry : SubtitleAsset->Subtitles)
 				{
-					FQueueSubtitleParameters Params{ AssetUserData };
-					FSubtitlesAndClosedCaptionsDelegates::QueueSubtitle.ExecuteIfBound(Params, ESubtitleTiming::ExternallyTimed);
+					// The subtitle asset may have several subtitles.
+					// To ensure each is queued at the correct time, check the start and end times of each against the current playback position.
+					const FFrameTime StartOffset = Entry.StartOffset * FrameRate;
+					const FFrameNumber FirstOffsetSubtitleFrame = FirstSubtitleFrame + StartOffset.FrameNumber;
+
+					const FFrameTime LastFrameTime = Entry.Duration * FrameRate;
+					const FFrameNumber LastOffsetSubtitleFrame = FirstOffsetSubtitleFrame + LastFrameTime.FrameNumber;
+
+					if (LastEvaluatedFrame >= FirstOffsetSubtitleFrame && LastEvaluatedFrame < LastOffsetSubtitleFrame)
+					{
+						// Queue the subtitle to display in short (1/10th second) increments whenever playback is over the subtitle.
+						// This allows for jumping and scrubbing the sequence without the subtitle getting stuck on or off.
+						FQueueSubtitleParameters Params{ Entry };
+						Params.Duration = 0.1f;
+						Params.StartOffset = 0.f;
+
+						FSubtitlesAndClosedCaptionsDelegates::QueueSubtitle.ExecuteIfBound(Params, ESubtitleTiming::InternallyTimed);
+					}
 				}
 			}
 			else if(LastSubtitleFrame <= LastEvaluatedFrame)
 			{
-				// If the subtitle is already active and outside the range of frames it should display for, remove it.
-				FSubtitlesAndClosedCaptionsDelegates::StopSubtitle.ExecuteIfBound(AssetUserData);
+				for (const FSubtitleAssetData& Entry : SubtitleAsset->Subtitles)
+				{
+					if (FSubtitlesAndClosedCaptionsDelegates::IsSubtitleActive.Execute(Entry))
+					{
+						// If the subtitle is already active and outside the range of frames it should display for, remove it.
+						FSubtitlesAndClosedCaptionsDelegates::StopSubtitle.ExecuteIfBound(Entry);
+					}
+				}
 			}
 		}
 	}

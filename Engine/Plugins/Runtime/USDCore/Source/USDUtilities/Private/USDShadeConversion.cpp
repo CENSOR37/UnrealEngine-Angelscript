@@ -26,6 +26,7 @@
 #include "IImageWrapper.h"
 #include "IImageWrapperModule.h"
 #include "ImageUtils.h"
+#include "Internationalization/Regex.h"
 #include "Materials/Material.h"
 #include "Materials/MaterialExpressionConstant.h"
 #include "Materials/MaterialExpressionConstant4Vector.h"
@@ -39,6 +40,7 @@
 #include "Modules/ModuleManager.h"
 #include "RenderUtils.h"
 #include "TextureResource.h"
+#include "UDIMUtilities.h"
 
 #if WITH_EDITOR
 #include "Factories/TextureFactory.h"
@@ -62,12 +64,6 @@
 #include "pxr/usd/usdShade/nodeDefAPI.h"
 
 #include "USDIncludesEnd.h"
-
-#if WITH_EDITOR && PLATFORM_WINDOWS
-#include "MaterialXFormat/Util.h"
-
-namespace mx = MaterialX;
-#endif
 
 // Required for packaging
 class UTextureFactory;
@@ -514,13 +510,15 @@ namespace UE::UsdShadeConversion::Private
 		}
 	}
 
-	bool GetTextureParameterValue(pxr::UsdShadeInput& ShadeInput, TextureGroup Group, UsdToUnreal::FParameterValue& OutValue)
+	// This works for both pxr::UsdShadeInput and pxr::UsdShadeOutput
+	template<typename InputOrOutputType>
+	bool GetTextureParameterValue(InputOrOutputType& InputOrOutput, TextureGroup Group, UsdToUnreal::FParameterValue& OutValue)
 	{
 		FScopedUsdAllocs UsdAllocs;
 
-		const bool bIsNormalInput =
-			(ShadeInput.GetTypeName() == pxr::SdfValueTypeNames->Normal3f || ShadeInput.GetTypeName() == pxr::SdfValueTypeNames->Normal3fArray
-			 || ShadeInput.GetBaseName() == UnrealIdentifiers::Normal);
+		const bool bIsNormalInput = (InputOrOutput.GetTypeName() == pxr::SdfValueTypeNames->Normal3f 
+								  || InputOrOutput.GetTypeName() == pxr::SdfValueTypeNames->Normal3fArray
+			 					  || InputOrOutput.GetBaseName() == UnrealIdentifiers::Normal);
 
 		pxr::UsdShadeConnectableAPI UsdUVTextureSource;
 		pxr::TfToken UsdUVTextureSourceName;
@@ -530,7 +528,7 @@ namespace UE::UsdShadeConversion::Private
 		OutValue.Set<float>(0.0f);
 
 		if (pxr::UsdShadeConnectableAPI::GetConnectedSource(
-				ShadeInput.GetAttr(),
+				InputOrOutput.GetAttr(),
 				&UsdUVTextureSource,
 				&UsdUVTextureSourceName,
 				&UsdUVTextureAttributeType
@@ -620,6 +618,21 @@ namespace UE::UsdShadeConversion::Private
 				}
 				else
 				{
+					// Prefer to retrieve the original filepath string as this TexturePath will likely just
+					// be the empty string if we failed to resolve
+					FString RawFilePath = TexturePath;
+					if (FileInput)
+					{
+						pxr::SdfAssetPath AssetPath;
+						FileInput.Get<pxr::SdfAssetPath>(&AssetPath);
+						RawFilePath = UsdToUnreal::ConvertString(AssetPath.GetAssetPath());
+					}
+
+					USD_LOG_WARNING(
+						TEXT("Failed to find the file '%s', used by shader prim '%s'."),
+						*RawFilePath,
+						*UsdToUnreal::ConvertPath(InputOrOutput.GetPrim().GetPrimPath())
+					);
 					return false;
 				}
 
@@ -706,20 +719,19 @@ namespace UE::UsdShadeConversion::Private
 	{
 		FScopedUsdAllocs Allocs;
 
-		pxr::UsdShadeInput Input = Connectable.GetInput(InputName);
-		if (!Input)
+		auto ProcessPort = [&InputName, &OutValue, &DefaultValue]<typename PortType>(const PortType& Port) -> bool
 		{
-			return false;
-		}
-
-		// If we have another shader/node connected
-		pxr::UsdShadeConnectableAPI Source;
-		pxr::TfToken SourceName;
-		pxr::UsdShadeAttributeType AttributeType;
-		if (pxr::UsdShadeConnectableAPI::GetConnectedSource(Input.GetAttr(), &Source, &SourceName, &AttributeType))
-		{
-			if (!GetTextureParameterValue(Input, TEXTUREGROUP_WorldSpecular, OutValue))
+			// If we have another shader/node connected
+			pxr::UsdShadeConnectableAPI Source;
+			pxr::TfToken SourceName;
+			pxr::UsdShadeAttributeType AttributeType;
+			if (pxr::UsdShadeConnectableAPI::GetConnectedSource(Port.GetAttr(), &Source, &SourceName, &AttributeType))
 			{
+				if (GetTextureParameterValue(Port, TEXTUREGROUP_WorldSpecular, OutValue))
+				{
+					return true;
+				}
+
 				// Check if we have a fallback input that we can use instead, since we don't have a valid texture value
 				if (const pxr::UsdShadeInput FallbackInput = Source.GetInput(UnrealIdentifiers::Fallback))
 				{
@@ -735,21 +747,42 @@ namespace UE::UsdShadeConversion::Private
 				// (e.g. when shader input is just "hoisted" and connected to the parent material input)
 				return GetFloatParameterValue(Source, SourceName, DefaultValue, OutValue);
 			}
-		}
-		// No other node connected, so we must have some value
-		else
+			// No other node connected, so we must have some value
+			else
+			{
+				float InputValue = DefaultValue;
+
+				if constexpr (std::is_same_v<PortType, pxr::UsdShadeInput>)
+				{
+					Port.template Get<float>(&InputValue);
+				}
+
+				OutValue.Set<float>(InputValue);
+				return true;
+			}
+
+			return false;
+		};
+
+		pxr::UsdShadeInput Input = Connectable.GetInput(InputName);
+		if (Input)
 		{
-			float InputValue = DefaultValue;
-			Input.Get<float>(&InputValue);
-
-			OutValue.Set<float>(InputValue);
+			return ProcessPort(Input);
 		}
 
-		return true;
+		// Check if we're connected to another NodeGraph output instead, and try climbing through that
+		pxr::UsdShadeOutput Output = Connectable.GetOutput(InputName);
+		if (Output)
+		{
+			return ProcessPort(Output);
+		}
+
+		return false;
 	}
 
+	template<typename InputOrOutputType>
 	bool GetPrimvarReaderParameterValue(
-		const pxr::UsdShadeInput& Input,
+		const InputOrOutputType& Input,
 		const pxr::TfToken& PrimvarReaderShaderId,
 		const FLinearColor& DefaultValue,
 		UsdToUnreal::FParameterValue& OutValue
@@ -837,28 +870,27 @@ namespace UE::UsdShadeConversion::Private
 	{
 		FScopedUsdAllocs Allocs;
 
-		pxr::UsdShadeInput Input = Connectable.GetInput(InputName);
-		if (!Input)
+		auto ProcessPort = [Group, &InputName, &OutValue, &DefaultValue]<typename PortType>(const PortType& Port) -> bool
 		{
-			return false;
-		}
-
-		// If we have another shader/node connected
-		pxr::UsdShadeConnectableAPI Source;
-		pxr::TfToken SourceName;
-		pxr::UsdShadeAttributeType AttributeType;
-		if (pxr::UsdShadeConnectableAPI::GetConnectedSource(Input.GetAttr(), &Source, &SourceName, &AttributeType))
-		{
-			if (!GetTextureParameterValue(Input, Group, OutValue))
+			// Check if we're connected to something
+			pxr::UsdShadeConnectableAPI Source;
+			pxr::TfToken SourceName;
+			pxr::UsdShadeAttributeType AttributeType;
+			if (pxr::UsdShadeConnectableAPI::GetConnectedSource(Port.GetAttr(), &Source, &SourceName, &AttributeType))
 			{
-				// Check whether this input receives its value through a connection to a
-				// primvar reader shader.
-				if (GetPrimvarReaderParameterValue(Input, UnrealIdentifiers::UsdPrimvarReader_float3, DefaultValue, OutValue))
+				// Check if we're connected to a UsdUVTexture prim
+				if (GetTextureParameterValue(Port, Group, OutValue))
 				{
 					return true;
 				}
 
-				// Check if we have a fallback input that we can use instead, since we don't have a valid texture value
+				// Check whether this input receives its value through a connection to a primvar reader shader
+				if (GetPrimvarReaderParameterValue(Port, UnrealIdentifiers::UsdPrimvarReader_float3, DefaultValue, OutValue))
+				{
+					return true;
+				}
+
+				// Check if we have a fallback input on the connection, since we don't have a valid texture value
 				if (const pxr::UsdShadeInput FallbackInput = Source.GetInput(UnrealIdentifiers::Fallback))
 				{
 					pxr::GfVec3f UsdFallbackVec3;
@@ -888,24 +920,44 @@ namespace UE::UsdShadeConversion::Private
 					}
 				}
 
-				// This shader doesn't have anything: Traverse into the input connectable itself
+				// We're connected to something else, so try traversing into the input connectable itself
 				return GetVec3ParameterValue(Source, SourceName, DefaultValue, OutValue, Group);
 			}
-		}
-		// No other node connected, so we must have some value
-		else if (InputName != UnrealIdentifiers::Normal)
-		{
-			FLinearColor DiffuseColor = DefaultValue;
-			pxr::GfVec3f UsdDiffuseColor;
-			if (Input.Get<pxr::GfVec3f>(&UsdDiffuseColor))
+			// Has a value directly on the port
+			else if (InputName != UnrealIdentifiers::Normal)
 			{
-				DiffuseColor = UsdToUnreal::ConvertColor(UsdDiffuseColor);
+				FLinearColor DiffuseColor = DefaultValue;
+
+				if constexpr (std::is_same_v<PortType, pxr::UsdShadeInput>)
+				{
+					pxr::GfVec3f UsdDiffuseColor;
+					if (Port.template Get<pxr::GfVec3f>(&UsdDiffuseColor))
+					{
+						DiffuseColor = UsdToUnreal::ConvertColor(UsdDiffuseColor);
+					}
+				}
+
+				OutValue.Set<FVector>(FVector(DiffuseColor));
+				return true;
 			}
 
-			OutValue.Set<FVector>(FVector(DiffuseColor));
+			return false;
+		};
+
+		pxr::UsdShadeInput Input = Connectable.GetInput(InputName);
+		if (Input)
+		{
+			return ProcessPort(Input);
 		}
 
-		return true;
+		// Check if we're connected to another NodeGraph output instead, and try climbing through that
+		pxr::UsdShadeOutput Output = Connectable.GetOutput(InputName);
+		if (Output)
+		{
+			return ProcessPort(Output);
+		}
+
+		return false;
 	}
 
 	bool GetBoolParameterValue(
@@ -1198,7 +1250,8 @@ namespace UE::UsdShadeConversion::Private
 		TextureGroup Group,
 		EObjectFlags ObjectFlags,
 		UObject* Outer,
-		bool bForceLinear
+		bool bForceLinear,
+		bool bIsUDIM
 	)
 	{
 		UTexture* Texture = nullptr;
@@ -1218,17 +1271,19 @@ namespace UE::UsdShadeConversion::Private
 		// To maintain existing behavior, ColorSpaceMode is left at auto if linear is not requested
 		TextureFactory->ColorSpaceMode = bForceLinear ? ETextureSourceColorSpace::Linear : ETextureSourceColorSpace::Auto;
 
-		const bool bIsSupportedUdimTexture = ResolvedTexturePath.Contains(TEXT("<UDIM>"));
-		if (bIsSupportedUdimTexture)
+		if (bIsUDIM)
 		{
-			FString BaseFileName = FPaths::GetBaseFilename(ResolvedTexturePath);
+			const static FRegexPattern RegexPattern(TEXT(R"((.+[._])(\d{4}|<UDIM>)(.*))"));
+			const FString BaseFileName = FPaths::GetBaseFilename(ResolvedTexturePath);
+			FRegexMatcher RegexMatcher(RegexPattern, BaseFileName);
+			if (RegexMatcher.FindNext())
+			{
+				FString BaseFileNameBeforeUdim = RegexMatcher.GetCaptureGroup(1);
+				FString BaseFileNameAfterUdim = RegexMatcher.GetCaptureGroup(3);
 
-			FString BaseFileNameBeforeUdim;
-			FString BaseFileNameAfterUdim;
-			BaseFileName.Split(TEXT("<UDIM>"), &BaseFileNameBeforeUdim, &BaseFileNameAfterUdim);
-
-			FString UdimRegexPattern = FString::Printf(TEXT(R"((%s)(\d{4})(%s))"), *BaseFileNameBeforeUdim, *BaseFileNameAfterUdim);
-			TextureFactory->UdimRegexPattern = MoveTemp(UdimRegexPattern);
+				FString UdimRegexPattern = FString::Printf(TEXT(R"((%s)(\d{4})(%s))"), *BaseFileNameBeforeUdim, *BaseFileNameAfterUdim);
+				TextureFactory->UdimRegexPattern = MoveTemp(UdimRegexPattern);
+			}
 		}
 
 		if (!ResolvedTexturePath.IsEmpty())
@@ -1304,10 +1359,8 @@ namespace UE::UsdShadeConversion::Private
 		bool bInDecayTexturesToSinglePixel
 	)
 	{
-		const bool bAllQualityLevels = true;
-		const bool bAllFeatureLevels = true;
 		TArray<UTexture*> MaterialTextures;
-		Material.GetUsedTextures(MaterialTextures, EMaterialQualityLevel::Num, bAllQualityLevels, GMaxRHIFeatureLevel, bAllFeatureLevels);
+		Material.GetUsedTextures(MaterialTextures);
 
 		// Precache all used textures, otherwise could get everything rendered with low-res textures.
 		for (UTexture* Texture : MaterialTextures)
@@ -2025,12 +2078,14 @@ namespace UE::UsdShadeConversion::Private
 
 			const EObjectFlags DesiredFlags = RF_Public | RF_Standalone | RF_Transactional;
 
+			const bool bIsUDIM = TextureParameter->bIsUDIM || TextureParameter->TextureFilePath.Contains(TEXT("<UDIM>"));
+
 			bool bCreatedTexture = false;
 			UTexture* Texture = TexturesCache->GetOrCreateCustomCachedAsset<UTexture2D>(
 				PrefixedTextureHash,
 				DesiredTextureName,
 				DesiredFlags,
-				[TextureParameter, TexturesCache, bSRGB](UPackage* Outer, FName SanitizedName, EObjectFlags DesiredFlags)
+				[TextureParameter, TexturesCache, bSRGB, bIsUDIM](UPackage* Outer, FName SanitizedName, EObjectFlags DesiredFlags)
 				{
 					return UsdUtils::CreateTexture(
 						TextureParameter->TextureFilePath,
@@ -2038,7 +2093,8 @@ namespace UE::UsdShadeConversion::Private
 						TextureParameter->Group,
 						DesiredFlags,
 						Outer,
-						!bSRGB
+						!bSRGB,
+						bIsUDIM
 					);
 				},
 				&bCreatedTexture
@@ -2048,8 +2104,11 @@ namespace UE::UsdShadeConversion::Private
 			{
 				TextureParameter->Texture = Texture;
 
+				const bool bNeedVirtualTextureStreaming = bIsUDIM;
+
 				// The texture resource needs to be updated only if the following settings have changed from their default values
 				bool bNeedUpdateResource = false;
+				bNeedUpdateResource |= bNeedVirtualTextureStreaming != Texture->VirtualTextureStreaming;
 				bNeedUpdateResource |= TextureParameter->AddressX != TextureAddress::TA_Wrap;
 				bNeedUpdateResource |= TextureParameter->AddressY != TextureAddress::TA_Wrap;
 #if !WITH_EDITOR
@@ -2063,6 +2122,11 @@ namespace UE::UsdShadeConversion::Private
 #if WITH_EDITOR
 					Texture->PreEditChange(nullptr);
 #endif	  // WITH_EDITOR
+					if (bNeedVirtualTextureStreaming)
+					{
+						Texture->VirtualTextureStreaming = true;
+					}
+
 					Texture->SRGB = bSRGB;
 					Texture->CompressionSettings = CompressionSettings;
 					if (UTexture2D* Texture2D = Cast<UTexture2D>(Texture))
@@ -2730,7 +2794,8 @@ UTexture* UsdUtils::CreateTexture(
 	TextureGroup Group,
 	EObjectFlags Flags,
 	UObject* Outer,
-	bool bForceLinear
+	bool bForceLinear,
+	bool bIsUDIMPath
 )
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(UsdUtils::CreateTexture);
@@ -2738,7 +2803,7 @@ UTexture* UsdUtils::CreateTexture(
 	// Standalone game does have WITH_EDITOR defined, but it can't use the texture factories, so we need to check this instead
 	if (GIsEditor)
 	{
-		return UsdShadeConversionImpl::CreateTextureWithEditor(ResolvedTexturePath, SanitizedName, Group, Flags, Outer, bForceLinear);
+		return UsdShadeConversionImpl::CreateTextureWithEditor(ResolvedTexturePath, SanitizedName, Group, Flags, Outer, bForceLinear, bIsUDIMPath);
 	}
 	else
 	{
@@ -3424,6 +3489,44 @@ bool UsdUtils::HasSurfaceOutput(const pxr::UsdPrim& MaterialPrim, const FName& R
 	}
 
 	pxr::UsdShadeOutput MaterialOutput = ShadeMaterial.GetSurfaceOutput(UnrealToUsd::ConvertToken(*RenderContext.ToString()).Get());
+	return static_cast<bool>(MaterialOutput);
+}
+
+bool UsdUtils::HasDisplacementOutput(const pxr::UsdPrim& MaterialPrim, const FName& RenderContext)
+{
+	if (!MaterialPrim)
+	{
+		return false;
+	}
+
+	FScopedUsdAllocs UsdAllocs;
+
+	pxr::UsdShadeMaterial ShadeMaterial{MaterialPrim};
+	if (!ShadeMaterial)
+	{
+		return false;
+	}
+
+	pxr::UsdShadeOutput MaterialOutput = ShadeMaterial.GetDisplacementOutput(UnrealToUsd::ConvertToken(*RenderContext.ToString()).Get());
+	return static_cast<bool>(MaterialOutput);
+}
+
+bool UsdUtils::HasVolumeOutput(const pxr::UsdPrim& MaterialPrim, const FName& RenderContext)
+{
+	if (!MaterialPrim)
+	{
+		return false;
+	}
+
+	FScopedUsdAllocs UsdAllocs;
+
+	pxr::UsdShadeMaterial ShadeMaterial{MaterialPrim};
+	if (!ShadeMaterial)
+	{
+		return false;
+	}
+
+	pxr::UsdShadeOutput MaterialOutput = ShadeMaterial.GetVolumeOutput(UnrealToUsd::ConvertToken(*RenderContext.ToString()).Get());
 	return static_cast<bool>(MaterialOutput);
 }
 

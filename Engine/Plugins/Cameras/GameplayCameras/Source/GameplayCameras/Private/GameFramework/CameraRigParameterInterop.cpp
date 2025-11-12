@@ -82,8 +82,7 @@ DEFINE_FUNCTION(UCameraRigParameterInterop::execGetCameraParameter)
 		}
 		else
 		{
-			const FInstancedPropertyBag& DefaultParameters = CameraRig->GetDefaultParameters();
-			const UPropertyBag* PropertyBag = DefaultParameters.GetPropertyBagStruct();
+			bool bGotValue = false;
 
 			if (ParameterDefinition->ParameterType == ECameraObjectInterfaceParameterType::Blendable)
 			{
@@ -92,6 +91,7 @@ DEFINE_FUNCTION(UCameraRigParameterInterop::execGetCameraParameter)
 				if (RawValue)
 				{
 					TargetProperty->CopyCompleteValue(TargetPtr, RawValue);
+					bGotValue = true;
 				}
 			}
 			else if (ParameterDefinition->ParameterType == ECameraObjectInterfaceParameterType::Data)
@@ -101,7 +101,30 @@ DEFINE_FUNCTION(UCameraRigParameterInterop::execGetCameraParameter)
 				if (RawValue)
 				{
 					TargetProperty->CopyCompleteValue(TargetPtr, RawValue);
+					bGotValue = true;
 				}
+			}
+
+			if (!bGotValue)
+			{
+				const FInstancedPropertyBag& DefaultParameters = CameraRig->GetDefaultParameters();
+				const UPropertyBag* DefaultParametersStruct = DefaultParameters.GetPropertyBagStruct();
+				const FPropertyBagPropertyDesc* PropertyDesc = DefaultParametersStruct->FindPropertyDescByID(ParameterDefinition->ParameterGuid);
+				if (PropertyDesc && PropertyDesc->CachedProperty)
+				{
+					const void* RawDefaultValue = PropertyDesc->CachedProperty->ContainerPtrToValuePtr<void>((const void*)DefaultParameters.GetValue().GetMemory());
+					TargetProperty->CopyCompleteValue(TargetPtr, RawDefaultValue);
+					bGotValue = true;
+				}
+			}
+
+			if (!bGotValue)
+			{
+				FBlueprintExceptionInfo ExceptionInfo(
+						EBlueprintExceptionType::NonFatalError,
+						FText::Format(LOCTEXT("NoDefaultValueFound", "Parameter {0} does not exist on camera rig {1}"), FText::FromName(ParameterName), FText::FromName(CameraRig->GetFName()))
+						);
+				FBlueprintCoreDelegates::ThrowScriptException(P_THIS, Stack, ExceptionInfo);
 			}
 		}
 
@@ -163,18 +186,42 @@ DEFINE_FUNCTION(UCameraRigParameterInterop::execSetCameraParameter)
 		}
 		else
 		{
-			const FInstancedPropertyBag& DefaultParameters = CameraRig->GetDefaultParameters();
-			const UPropertyBag* PropertyBag = DefaultParameters.GetPropertyBagStruct();
-
 			if (ParameterDefinition->ParameterType == ECameraObjectInterfaceParameterType::Blendable)
 			{
 				FCameraVariableTable& VariableTable = CameraData.GetResult()->VariableTable;
-				VariableTable.TrySetValue(ParameterDefinition->VariableID, ParameterDefinition->VariableType, ParameterDefinition->BlendableStructType, SourcePtr);
+				const bool bDidSet = VariableTable.TrySetValue(ParameterDefinition->VariableID, ParameterDefinition->VariableType, ParameterDefinition->BlendableStructType, SourcePtr);
+				if (!bDidSet)
+				{
+					UCameraObjectInterfaceBlendableParameter* BlendableParameter = CameraRig->Interface.FindBlendableParameterByGuid(ParameterDefinition->ParameterGuid);
+					if (ensureMsgf(
+								BlendableParameter, 
+								TEXT("Can't find parameter '%s' on camera rig '%s', was it changed since it was last built?"), 
+								*ParameterDefinition->ParameterName.ToString(), *GetNameSafe(CameraRig)))
+					{
+						FCameraVariableDefinition VariableDefinition = BlendableParameter->GetVariableDefinition();
+						VariableDefinition.bIsPrivate = false;  // If the parameter isn't in the table, it's probably meant for another rig, so let's make sure it propagates.
+						VariableTable.AddVariable(VariableDefinition);
+						VariableTable.SetValue(ParameterDefinition->VariableID, ParameterDefinition->VariableType, ParameterDefinition->BlendableStructType, SourcePtr);
+					}
+				}
 			}
 			else if (ParameterDefinition->ParameterType == ECameraObjectInterfaceParameterType::Data)
 			{
 				FCameraContextDataTable& ContextDataTable = CameraData.GetResult()->ContextDataTable;
 				uint8* RawValue = ContextDataTable.TryGetMutableRawDataPtr(ParameterDefinition->DataID, ParameterDefinition->DataType, ParameterDefinition->DataTypeObject);
+				if (!RawValue)
+				{
+					UCameraObjectInterfaceDataParameter* DataParameter = CameraRig->Interface.FindDataParameterByGuid(ParameterDefinition->ParameterGuid);
+					if (ensureMsgf(
+								DataParameter, 
+								TEXT("Can't find parameter '%s' on camera rig '%s', was it changed since it was last built?"), 
+								*ParameterDefinition->ParameterName.ToString(), *GetNameSafe(CameraRig)))
+					{
+						FCameraContextDataDefinition DataDefinition = DataParameter->GetDataDefinition();
+						ContextDataTable.AddData(DataDefinition);
+						RawValue = ContextDataTable.TryGetMutableRawDataPtr(ParameterDefinition->DataID, ParameterDefinition->DataType, ParameterDefinition->DataTypeObject);
+					}
+				}
 				if (RawValue)
 				{
 					SourceProperty->CopyCompleteValue(RawValue, SourcePtr);

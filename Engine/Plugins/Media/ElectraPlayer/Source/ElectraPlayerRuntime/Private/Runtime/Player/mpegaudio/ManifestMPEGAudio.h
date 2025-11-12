@@ -19,7 +19,14 @@ namespace Electra
 
 struct FMPEGAudioInfoHeader
 {
+	enum class EType
+	{
+		Unknown,
+		ISO_11172_3,		// MPEG1/2 layer 1,2 and 3
+		ISO_14496_3			// AAC
+	};
 	TSharedPtrTS<MPEG::FID3V2Metadata> ID3v2;
+	EType Type = EType::Unknown;
 	uint32 MPEGHeaderMask = 0;
 	uint32 MPEGHeaderExpectedValue = 0;
 	int32 MPEGVersion = 0;
@@ -72,6 +79,8 @@ public:
 	FErrorDetail Build(const FMPEGAudioInfoHeader& InHeader, const FString& URL);
 
 	EType GetPresentationType() const override;
+	EReplayEventType GetReplayType() const override
+	{ return IManifest::EReplayEventType::NoReplay; }
 	TSharedPtrTS<const FLowLatencyDescriptor> GetLowLatencyDescriptor() const override;
 	FTimeValue CalculateCurrentLiveLatency(const FTimeValue& InCurrentPlaybackPosition, const FTimeValue& InEncoderLatency, bool bViaLatencyElement) const override;
 	FTimeValue GetAnchorTime() const override
@@ -100,6 +109,8 @@ public:
 	TRangeSet<double> GetPossiblePlaybackRates(EPlayRateType InForType) const override;
 	TSharedPtrTS<IProducerReferenceTimeInfo> GetProducerReferenceTimeInfo(int64 ID) const override;
 	void UpdateDynamicRefetchCounter() override;
+	void PrepareForLooping(int32 InNumLoopsToAdd) override
+	{ }
 	void TriggerClockSync(EClockSyncType InClockSyncType) override;
 	void TriggerPlaylistRefresh() override;
 	void ReachedStableBuffer() override

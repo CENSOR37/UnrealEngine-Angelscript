@@ -14,6 +14,8 @@
 #include "Expressions/TG_Expression.h"
 #include "Expressions/Procedural/TG_Expression_Pattern.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(TG_Var)
+
 template <> FString TG_Var_LogValue(uint8& Value)
 {
 	FString LogMessage = FString::FromInt(Value);
@@ -641,7 +643,7 @@ void FTG_Var::CopyFrom(FTG_Var* InVar)
 }
 
 //////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
-#define VAR_ARCHIVE_SERIALIZER(name, function)	{ TEXT(name), std::bind(&function, std::placeholders::_1) }
+#define VAR_ARCHIVE_SERIALIZER(name, function)	{ TEXT(name), &function }
 #define VAR_ARCHIVE_SERIALIZER_DEF(name)		VAR_ARCHIVE_SERIALIZER(#name, VarArchiveSerializer_##name)
 
 template <typename T_ValueType>

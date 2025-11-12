@@ -9,6 +9,11 @@
 #include "ViewportDragOperation.h"
 #include "VIGizmoHandleMeshComponent.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(VIBaseTransformGizmo)
+
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+
+
 namespace VREd
 {
 	static FAutoConsoleVariable GizmoSelectionAnimationDuration( TEXT( "VI.GizmoSelectionAnimationDuration" ), 0.15f, TEXT( "How long to animate the gizmo after objects are selected" ) );
@@ -260,3 +265,6 @@ void FTransformGizmoHandlePlacement::GetCenterHandleCountAndFacingAxisIndex( int
 		OutCenterAxisIndex = INDEX_NONE;
 	}
 }
+
+
+PRAGMA_ENABLE_DEPRECATION_WARNINGS

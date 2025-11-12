@@ -1,6 +1,6 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
-#include "PCGEditorGraphNodeBase.h"
+#include "Nodes/PCGEditorGraphNodeBase.h"
 
 #include "PCGComponent.h"
 #include "PCGEdge.h"
@@ -20,9 +20,9 @@
 #include "PCGEditorCommands.h"
 #include "PCGEditorCommon.h"
 #include "PCGEditorGraph.h"
-#include "PCGEditorGraphSchema.h"
 #include "PCGEditorSettings.h"
 #include "PCGEditorStyle.h"
+#include "Schema/PCGEditorGraphSchema.h"
 
 #include "CoreGlobals.h"
 #include "GraphEditorActions.h"
@@ -34,6 +34,8 @@
 #include "UObject/FortniteMainBranchObjectVersion.h"
 
 #include "Widgets/Colors/SColorPicker.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(PCGEditorGraphNodeBase)
 
 #define LOCTEXT_NAMESPACE "PCGEditorGraphNodeBase"
 
@@ -54,7 +56,7 @@ namespace PCGEditorGraphNodeBase
 	}
 
 	/** Whether this node was culled during graph compilation or during graph execution. */
-	bool ShouldDisplayAsActive(const UPCGEditorGraphNodeBase* InNode, const UPCGComponent* InComponentBeingDebugged, const FPCGStack* InStackBeingInspected)
+	bool ShouldDisplayAsActive(const UPCGEditorGraphNodeBase* InNode, const IPCGGraphExecutionSource* InSourceBeingDebugged, const FPCGStack* InStackBeingInspected)
 	{
 		if (!InNode)
 		{
@@ -69,7 +71,7 @@ namespace PCGEditorGraphNodeBase
 
 		// Don't display as culled while component is executing or about to refresh as nodes will flash to culled state and back
 		// which looks disturbing.
-		if (!InComponentBeingDebugged || InComponentBeingDebugged->IsGenerating() || InComponentBeingDebugged->IsRefreshInProgress())
+		if (!InSourceBeingDebugged || InSourceBeingDebugged->GetExecutionState().IsGenerating() || InSourceBeingDebugged->GetExecutionState().IsRefreshInProgress())
 		{
 			return true;
 		}
@@ -84,7 +86,7 @@ namespace PCGEditorGraphNodeBase
 			if (!Settings || !Settings->IsA<UPCGRerouteSettings>())
 			{
 				// Task will be displayed as active if it was executed.
-				return InComponentBeingDebugged->GetExecutionState().GetInspection().WasNodeExecuted(PCGNode, *InStackBeingInspected);
+				return InSourceBeingDebugged->GetExecutionState().GetInspection().WasNodeExecuted(PCGNode, *InStackBeingInspected);
 			}
 			else
 			{
@@ -94,7 +96,7 @@ namespace PCGEditorGraphNodeBase
 					const UPCGNode* DeclarationPCGNode = RerouteUsageSettings->Declaration ? Cast<UPCGNode>(RerouteUsageSettings->Declaration->GetOuter()) : nullptr;
 					const UPCGEditorGraph* EditorGraph = Cast<UPCGEditorGraph>(InNode->GetOuter());
 					const UPCGEditorGraphNodeBase* DeclarationNode = EditorGraph ? EditorGraph->GetEditorNodeFromPCGNode(DeclarationPCGNode) : nullptr;
-					return !DeclarationNode || ShouldDisplayAsActive(DeclarationNode, InComponentBeingDebugged, InStackBeingInspected);
+					return !DeclarationNode || ShouldDisplayAsActive(DeclarationNode, InSourceBeingDebugged, InStackBeingInspected);
 				}
 
 				// Special case - reroute culled state is evaluated here based on upstream connections. Reroutes are always culled/never executed, but still need
@@ -107,7 +109,7 @@ namespace PCGEditorGraphNodeBase
 						{
 							if (const UPCGEditorGraphNodeBase* UpstreamNode = LinkedPin ? Cast<UPCGEditorGraphNodeBase>(LinkedPin->GetOwningNode()) : nullptr)
 							{
-								const bool bUpstreamNodeActive = ShouldDisplayAsActive(UpstreamNode, InComponentBeingDebugged, InStackBeingInspected);
+								const bool bUpstreamNodeActive = ShouldDisplayAsActive(UpstreamNode, InSourceBeingDebugged, InStackBeingInspected);
 								const bool bUpstreamPinActive = UpstreamNode->IsOutputPinActive(LinkedPin);
 
 								if (bUpstreamNodeActive && bUpstreamPinActive)
@@ -168,8 +170,8 @@ void UPCGEditorGraphNodeBase::Construct(UPCGNode* InPCGNode)
 	// Update to current graph/inspection state.
 	const UPCGEditorGraph* Graph = Cast<UPCGEditorGraph>(GetOuter());
 	const FPCGEditor* Editor = Graph ? Graph->GetEditor().Pin().Get() : nullptr;
-	UpdateStructuralVisualization(Editor ? Editor->GetPCGComponentBeingInspected() : nullptr, Editor ? Editor->GetStackBeingInspected() : nullptr, /*bNewlyPlaced=*/true);
-	UpdateGPUVisualization(Editor ? Editor->GetPCGComponentBeingInspected() : nullptr, Editor ? Editor->GetStackBeingInspected() : nullptr);
+	UpdateStructuralVisualization(Editor ? Editor->GetPCGSourceBeingInspected() : nullptr, Editor ? Editor->GetStackBeingInspected() : nullptr, /*bNewlyPlaced=*/true);
+	UpdateGPUVisualization(Editor ? Editor->GetPCGSourceBeingInspected() : nullptr, Editor ? Editor->GetStackBeingInspected() : nullptr);
 }
 
 void UPCGEditorGraphNodeBase::BeginDestroy()
@@ -318,12 +320,12 @@ void UPCGEditorGraphNodeBase::GetNodeContextMenuActions(UToolMenu* Menu, class U
 			}
 
 			// Operation to convert a node in place into something else, such as a different node.
-			const TArray<FPCGPreconfiguredInfo> ConversionInfo = Settings->GetConversionInfo();
+			TArray<FPCGPreconfiguredInfo> ConversionInfo = Settings->GetConversionInfo();
 			if (!ConversionInfo.IsEmpty())
 			{
 				const int32 NumConversions = ConversionInfo.Num();
 
-				auto AddEntries = [this, &Section, ConversionInfo = std::move(ConversionInfo)](UToolMenu* AlignmentMenu)
+				auto AddEntries = [this, &Section, ConversionInfo = MoveTemp(ConversionInfo)](UToolMenu* AlignmentMenu)
 				{
 					FToolMenuSection& SubSection = (ConversionInfo.Num() > 1) ? AlignmentMenu->AddSection("EdGraphSchemaConversion", ConversionHeaderLabel) : Section;
 
@@ -522,7 +524,7 @@ void UPCGEditorGraphNodeBase::SetInspected(bool bInIsInspecting)
 			const FPCGEditor* Editor = EditorGraph ? EditorGraph->GetEditor().Pin().Get() : nullptr;
 
 			// Force refresh/regenerate.
-			if (UPCGComponent* Component = Editor ? Editor->GetPCGComponentBeingInspected() : nullptr)
+			if (UPCGComponent* Component = Editor ? Cast<UPCGComponent>(Editor->GetPCGSourceBeingInspected()) : nullptr)
 			{
 				if (Component->IsManagedByRuntimeGenSystem())
 				{
@@ -692,7 +694,7 @@ EPCGChangeType UPCGEditorGraphNodeBase::UpdateErrorsAndWarnings()
 	return bStateChanged ? EPCGChangeType::Cosmetic : EPCGChangeType::None;
 }
 
-EPCGChangeType UPCGEditorGraphNodeBase::UpdateStructuralVisualization(UPCGComponent* InComponentBeingDebugged, const FPCGStack* InStackBeingInspected, bool bNewlyPlaced)
+EPCGChangeType UPCGEditorGraphNodeBase::UpdateStructuralVisualization(const IPCGGraphExecutionSource* InSourceBeingDebugged, const FPCGStack* InStackBeingInspected, bool bNewlyPlaced)
 {
 	const UPCGGraph* Graph = PCGNode ? PCGNode->GetGraph() : nullptr;
 	if (!Graph)
@@ -700,11 +702,11 @@ EPCGChangeType UPCGEditorGraphNodeBase::UpdateStructuralVisualization(UPCGCompon
 		return EPCGChangeType::None;
 	}
 
-	const bool bInspecting = InComponentBeingDebugged && InStackBeingInspected && !InStackBeingInspected->GetStackFrames().IsEmpty();
+	const bool bInspecting = InSourceBeingDebugged && InStackBeingInspected && !InStackBeingInspected->GetStackFrames().IsEmpty();
 
 	EPCGChangeType ChangeType = EPCGChangeType::None;
 
-	const uint64 NewInactiveMask = bInspecting ? InComponentBeingDebugged->GetNodeInactivePinMask(PCGNode, *InStackBeingInspected) : 0;
+	const uint64 NewInactiveMask = bInspecting ? InSourceBeingDebugged->GetExecutionState().GetInspection().GetNodeInactivePinMask(PCGNode, *InStackBeingInspected) : 0;
 	if (NewInactiveMask != InactiveOutputPinMask)
 	{
 		InactiveOutputPinMask = NewInactiveMask;
@@ -715,13 +717,14 @@ EPCGChangeType UPCGEditorGraphNodeBase::UpdateStructuralVisualization(UPCGCompon
 	const UPCGGraph* TopGraph = bInspecting ? InStackBeingInspected->GetRootGraph() : Graph;
 	const bool HiGenEnabled = TopGraph && TopGraph->IsHierarchicalGenerationEnabled();
 
+	const UPCGComponent* ComponentBeingDebugged = Cast<const UPCGComponent>(InSourceBeingDebugged);
 	// Set the inspected grid size - this is used for grid size visualization.
 	uint32 InspectingGridSize = PCGHiGenGrid::UninitializedGridSize();
 	EPCGHiGenGrid InspectingGrid = EPCGHiGenGrid::Uninitialized;
-	if (TopGraph && TopGraph->IsHierarchicalGenerationEnabled() && InComponentBeingDebugged && (InComponentBeingDebugged->IsPartitioned() || InComponentBeingDebugged->IsLocalComponent()))
+	if (TopGraph && TopGraph->IsHierarchicalGenerationEnabled() && ComponentBeingDebugged && (ComponentBeingDebugged->IsPartitioned() || ComponentBeingDebugged->IsLocalComponent()))
 	{
-		InspectingGridSize = InComponentBeingDebugged->GetGenerationGridSize();
-		InspectingGrid = InComponentBeingDebugged->GetGenerationGrid();
+		InspectingGridSize = ComponentBeingDebugged->GetGenerationGridSize();
+		InspectingGrid = ComponentBeingDebugged->GetGenerationGrid();
 	}
 
 	if (InspectedGenerationGrid != InspectingGrid)
@@ -740,14 +743,14 @@ EPCGChangeType UPCGEditorGraphNodeBase::UpdateStructuralVisualization(UPCGCompon
 		bShouldDisplayAsDisabled = (Graph != TopGraph) || !TopGraph->IsHierarchicalGenerationEnabled();
 
 		// If we're inspecting a component, it must either be a partitioned OC or an LC (because higen requires partitioning).
-		if (!bShouldDisplayAsDisabled && InComponentBeingDebugged)
+		if (!bShouldDisplayAsDisabled && ComponentBeingDebugged)
 		{
-			bShouldDisplayAsDisabled = !InComponentBeingDebugged->IsPartitioned() && !InComponentBeingDebugged->IsLocalComponent();
+			bShouldDisplayAsDisabled = !ComponentBeingDebugged->IsPartitioned() && !ComponentBeingDebugged->IsLocalComponent();
 		}
 	}
 
 	// Don't do culling visualization on newly placed nodes. Let the execution complete notification update that.
-	bool bIsCulled = !bNewlyPlaced && !PCGEditorGraphNodeBase::ShouldDisplayAsActive(this, InComponentBeingDebugged, InStackBeingInspected);
+	bool bIsCulled = !bNewlyPlaced && !PCGEditorGraphNodeBase::ShouldDisplayAsActive(this, InSourceBeingDebugged, InStackBeingInspected);
 
 	EPCGHiGenGrid ThisGrid = EPCGHiGenGrid::Uninitialized;
 
@@ -806,14 +809,14 @@ EPCGChangeType UPCGEditorGraphNodeBase::UpdateStructuralVisualization(UPCGCompon
 	return ChangeType;
 }
 
-EPCGChangeType UPCGEditorGraphNodeBase::UpdateGPUVisualization(class UPCGComponent* InComponentBeingDebugged, const FPCGStack* InStackBeingInspected)
+EPCGChangeType UPCGEditorGraphNodeBase::UpdateGPUVisualization(const IPCGGraphExecutionSource* InSourceBeingDebugged, const FPCGStack* InStackBeingInspected)
 {
 	EPCGChangeType ChangeType = EPCGChangeType::None;
 
 	const UPCGNode* Node = GetPCGNode();
 
-	const bool bTriggeredUpload = InComponentBeingDebugged && InStackBeingInspected && Node
-		&& InComponentBeingDebugged->GetExecutionState().GetInspection().DidNodeTriggerCPUToGPUUpload(Node, *InStackBeingInspected);
+	const bool bTriggeredUpload = InSourceBeingDebugged && InStackBeingInspected && Node
+		&& InSourceBeingDebugged->GetExecutionState().GetInspection().DidNodeTriggerCPUToGPUUpload(Node, *InStackBeingInspected);
 
 	if (bTriggeredUpload != GetTriggeredGPUUpload())
 	{
@@ -821,8 +824,8 @@ EPCGChangeType UPCGEditorGraphNodeBase::UpdateGPUVisualization(class UPCGCompone
 		ChangeType |= EPCGChangeType::Cosmetic;
 	}
 
-	const bool bTriggeredReadback = InComponentBeingDebugged && InStackBeingInspected && Node
-		&& InComponentBeingDebugged->GetExecutionState().GetInspection().DidNodeTriggerGPUToCPUReadback(Node, *InStackBeingInspected);
+	const bool bTriggeredReadback = InSourceBeingDebugged && InStackBeingInspected && Node
+		&& InSourceBeingDebugged->GetExecutionState().GetInspection().DidNodeTriggerGPUToCPUReadback(Node, *InStackBeingInspected);
 
 	if (bTriggeredReadback != GetTriggeredGPUReadback())
 	{
@@ -1171,11 +1174,11 @@ FEdGraphPinType UPCGEditorGraphNodeBase::GetPinType(const UPCGPin* InPin)
 	EdPinType.ResetToDefaults();
 
 	check(InPin);
-	const EPCGDataType PinType = InPin->GetCurrentTypes();
+	const FPCGDataTypeIdentifier PinType = InPin->GetCurrentTypesID();
 
-	auto CheckType = [PinType](EPCGDataType AllowedType)
+	auto CheckType = [PinType](FPCGDataTypeIdentifier AllowedType)
 	{
-		return !!(PinType & AllowedType) && !(PinType & ~AllowedType);
+		return !!(PinType & AllowedType) && !PinType.IsWider(AllowedType);
 	};
 
 	if (CheckType(EPCGDataType::Concrete))
@@ -1267,36 +1270,22 @@ void UPCGEditorGraphNodeBase::GetPinHoverText(const UEdGraphPin& Pin, FString& H
 {
 	const bool bIsInputPin = (Pin.Direction == EGPD_Input);
 	UPCGPin* MatchingPin = (PCGNode ? (bIsInputPin ? PCGNode->GetInputPin(Pin.PinName) : PCGNode->GetOutputPin(Pin.PinName)) : nullptr);
+	const FPCGDataTypeIdentifier Type = MatchingPin ? MatchingPin->GetCurrentTypesID() : FPCGDataTypeIdentifier{};
 
-	auto PCGDataTypeToText = [](EPCGDataType DataType)
-	{
-		TArray<FText> BitFlags;
-
-		for (uint64 BitIndex = 1; BitIndex < 8 * sizeof(EPCGDataType); ++BitIndex)
-		{
-			const int64 BitValue = static_cast<__underlying_type(EPCGDataType)>(DataType) & (1 << BitIndex);
-			if (BitValue)
-			{
-				BitFlags.Add(StaticEnum<EPCGDataType>()->GetDisplayNameTextByValue(BitValue));
-			}
-		}
-
-		return FText::Join(FText(LOCTEXT("Delimiter", " | ")), BitFlags);
-	};
-
-	auto PinTypeToText = [&PCGDataTypeToText](const FName& Category, UPCGPin* MatchingPin)
+	auto PinTypeToText = [&Type](const FName& Category)
 	{
 		if (Category != NAME_None)
 		{
 			return FText::FromName(Category);
 		}
-		else if (MatchingPin && MatchingPin->GetCurrentTypes() == EPCGDataType::Any)
+
+		if (Type == EPCGDataType::Any)
 		{
 			return FText::FromName(FName("Any"));
 		}
-		else if (MatchingPin)
+		else if (Type.IsValid())
 		{
-			return PCGDataTypeToText(MatchingPin->GetCurrentTypes());
+			return Type.ToDisplayText();
 		}
 		else
 		{
@@ -1304,8 +1293,8 @@ void UPCGEditorGraphNodeBase::GetPinHoverText(const UEdGraphPin& Pin, FString& H
 		}
 	};
 
-	const FText DataTypeText = PinTypeToText(Pin.PinType.PinCategory, MatchingPin);
-	const FText DataSubtypeText = PinTypeToText(Pin.PinType.PinSubCategory, MatchingPin);
+	const FText DataTypeText = PinTypeToText(Pin.PinType.PinCategory);
+	const FText DataSubtypeText = Type.GetSubtypeTooltip();
 
 	FText Description;
 	if (MatchingPin)
@@ -1343,6 +1332,12 @@ void UPCGEditorGraphNodeBase::GetPinHoverText(const UEdGraphPin& Pin, FString& H
 		Required,
 		MultiDataSupport,
 		MultiConnectionSupport).ToString();
+
+	const FText ExtraTooltip = Type.GetExtraTooltip();
+	if (!ExtraTooltip.IsEmpty())
+	{
+		HoverTextOut = FText::Format(INVTEXT("{0}\n{1}"), FText::FromString(HoverTextOut), ExtraTooltip).ToString();
+	}
 }
 
 UObject* UPCGEditorGraphNodeBase::GetJumpTargetForDoubleClick() const
@@ -1476,6 +1471,8 @@ void UPCGEditorGraphNodeBase::OnConvertNode(const FPCGPreconfiguredInfo& Convers
 		{
 			FText ConversionTransactionName = FText::Format(INVTEXT("{0}: {1}"), LOCTEXT("PCGEditorConvertNode", "Convert Node"), PCGNode->GetDefaultTitle());
 			FScopedTransaction Transaction(*FPCGEditorCommon::ContextIdentifier, std::move(ConversionTransactionName), PCGGraph);
+			PCGNode->Modify();
+			PCGNode->GetSettings()->Modify();
 
 			if (!PCGNode->GetSettings()->ConvertNode(ConversionInfo))
 			{

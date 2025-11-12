@@ -24,6 +24,80 @@
 
 #define LOCTEXT_NAMESPACE "MetaHumanCharacterEditor"
 
+class FPipelineToolCommandChange : public FToolCommandChange
+{
+public:
+
+	FPipelineToolCommandChange(const FMetaHumanCharacterAssemblySettings& InOldAssemblySettings,
+		const FMetaHumanCharacterAssemblySettings& InNewAssemblySettings,
+		TNotNull<UInteractiveToolManager*> InToolManager)
+		: OldAssemblySettings{ InOldAssemblySettings }
+		, NewAssemblySettings{ InNewAssemblySettings }
+		, ToolManager{ InToolManager }
+	{
+	}
+
+	//~Begin FToolCommandChange interface
+	virtual FString ToString() const override
+	{
+		return TEXT("MetaHuman Character Edit Assembly");
+	}
+
+	virtual bool HasExpired(UObject* InObject) const override
+	{
+		return !ToolManager.IsValid();
+	}
+
+	void Apply(UObject* InObject) override
+	{
+		UMetaHumanCharacter* Character = CastChecked<UMetaHumanCharacter>(InObject);
+
+		Character->Modify();
+		Character->AssemblySettings = NewAssemblySettings;
+
+		UpdatePipelineToolProperties(NewAssemblySettings);
+	}
+
+	void Revert(UObject* InObject) override
+	{
+		UMetaHumanCharacter* Character = CastChecked<UMetaHumanCharacter>(InObject);
+
+		Character->Modify();
+		Character->AssemblySettings = OldAssemblySettings;
+
+		UpdatePipelineToolProperties(OldAssemblySettings);
+	}
+	//~End FToolCommandChange interface
+
+protected:
+
+	void UpdatePipelineToolProperties(const FMetaHumanCharacterAssemblySettings& InAssemblySettings)
+	{
+		if (ToolManager.IsValid())
+		{
+			if (UMetaHumanCharacterEditorPipelineTool* PipelineTool = Cast<UMetaHumanCharacterEditorPipelineTool>(ToolManager->GetActiveTool(EToolSide::Left)))
+			{
+				UMetaHumanCharacterEditorPipelineToolProperties* PipelineToolProperties = nullptr;
+				if (PipelineTool->GetToolProperties().FindItemByClass<UMetaHumanCharacterEditorPipelineToolProperties>(&PipelineToolProperties))
+				{
+					PipelineToolProperties->CopyFrom(InAssemblySettings);
+					PipelineToolProperties->SilentUpdateWatched();
+
+					PipelineTool->PreviousAssemblySettings = InAssemblySettings;
+				}
+			}
+		}
+	}
+
+protected:
+
+	FMetaHumanCharacterAssemblySettings OldAssemblySettings;
+	FMetaHumanCharacterAssemblySettings NewAssemblySettings;
+
+	TWeakObjectPtr<UInteractiveToolManager> ToolManager;
+
+};
+
 bool UMetaHumanCharacterEditorPipelineToolBuilder::CanBuildTool(const FToolBuilderState& InSceneState) const
 {
 	const int32 NumTargets = InSceneState.TargetManager->CountSelectedAndTargetableWithPredicate(InSceneState, GetTargetRequirements(), [](UActorComponent& Component)
@@ -85,13 +159,48 @@ void UMetaHumanCharacterEditorPipelineToolProperties::PostEditChangeProperty(FPr
 	}
 }
 
+void UMetaHumanCharacterEditorPipelineToolProperties::CopyFrom(const FMetaHumanCharacterAssemblySettings& InAssemblySettings)
+{
+	PipelineQuality = InAssemblySettings.PipelineQuality;
+	PipelineType = InAssemblySettings.PipelineType;
+
+	DefaultAnimationSystemNameAnimBP = InAssemblySettings.AnimationSystemNameAnimBP;
+	AnimationSystemName = InAssemblySettings.AnimationSystemName;
+	ArchiveName = InAssemblySettings.ArchiveName;
+	NameOverride = InAssemblySettings.NameOverride.IsEmpty() ? DefaultName : InAssemblySettings.NameOverride;
+
+	CommonDirectory = InAssemblySettings.CommonDirectory;
+	RootDirectory = InAssemblySettings.RootDirectory;
+	OutputFolder = InAssemblySettings.OutputFolder;
+
+	bBakeMakeup = InAssemblySettings.bBakeMakeup;
+	bExportZipFile = InAssemblySettings.bExportZipFile;
+}
+
+void UMetaHumanCharacterEditorPipelineToolProperties::CopyTo(FMetaHumanCharacterAssemblySettings& OutAssemblySettings)
+{
+	OutAssemblySettings.PipelineQuality = PipelineQuality;
+	OutAssemblySettings.PipelineType = PipelineType;
+
+	OutAssemblySettings.AnimationSystemName = AnimationSystemName;
+	OutAssemblySettings.ArchiveName = ArchiveName;
+	OutAssemblySettings.NameOverride = NameOverride.IsEmpty() ? DefaultName : NameOverride;
+
+	OutAssemblySettings.CommonDirectory = CommonDirectory;
+	OutAssemblySettings.RootDirectory = RootDirectory;
+	OutAssemblySettings.OutputFolder = OutputFolder;
+
+	OutAssemblySettings.bBakeMakeup = bBakeMakeup;
+	OutAssemblySettings.bExportZipFile = bExportZipFile;
+}
+
 void UMetaHumanCharacterEditorPipelineToolProperties::UpdateSelectedPipeline()
 {
 	TSoftClassPtr<UMetaHumanCharacterPipeline> PipelineClassPtr = GetSelectedPipelineClass();
 	if (PipelineClassPtr != nullptr)
 	{
-		TNotNull<UMetaHumanCharacterEditorPipelineTool*> SkinTool = GetTypedOuter<UMetaHumanCharacterEditorPipelineTool>();
-		TNotNull<UMetaHumanCharacter*> Character = UE::ToolTarget::GetTargetMetaHumanCharacter(SkinTool->GetTarget());
+		TNotNull<UMetaHumanCharacterEditorPipelineTool*> PipelineTool = GetTypedOuter<UMetaHumanCharacterEditorPipelineTool>();
+		TNotNull<UMetaHumanCharacter*> Character = UE::ToolTarget::GetTargetMetaHumanCharacter(PipelineTool->GetTarget());
 
 		TObjectPtr<UMetaHumanCollectionPipeline>& CollectionPipeline = Character->PipelinesPerClass.FindOrAdd(GetSelectedPipelineClass().LoadSynchronous());
 		if (CollectionPipeline == nullptr)
@@ -108,8 +217,8 @@ TObjectPtr<UMetaHumanCollectionPipeline> UMetaHumanCharacterEditorPipelineToolPr
 	TSoftClassPtr<UMetaHumanCollectionPipeline> PipelineClassPtr = GetSelectedPipelineClass();
 	if (PipelineClassPtr != nullptr)
 	{
-		TNotNull<UMetaHumanCharacterEditorPipelineTool*> SkinTool = GetTypedOuter<UMetaHumanCharacterEditorPipelineTool>();
-		TNotNull<UMetaHumanCharacter*> Character = UE::ToolTarget::GetTargetMetaHumanCharacter(SkinTool->GetTarget());
+		TNotNull<UMetaHumanCharacterEditorPipelineTool*> PipelineTool = GetTypedOuter<UMetaHumanCharacterEditorPipelineTool>();
+		TNotNull<UMetaHumanCharacter*> Character = UE::ToolTarget::GetTargetMetaHumanCharacter(PipelineTool->GetTarget());
 
 		return Character->PipelinesPerClass.FindOrAdd(GetSelectedPipelineClass().LoadSynchronous());
 	}
@@ -117,7 +226,7 @@ TObjectPtr<UMetaHumanCollectionPipeline> UMetaHumanCharacterEditorPipelineToolPr
 	return nullptr;
 }
 
-TObjectPtr<UMetaHumanCharacterEditorPipeline> UMetaHumanCharacterEditorPipelineToolProperties::GetSelectedEditorPipeline() const
+TObjectPtr<UMetaHumanCollectionEditorPipeline> UMetaHumanCharacterEditorPipelineToolProperties::GetSelectedEditorPipeline() const
 {
 	if (TObjectPtr<UMetaHumanCollectionPipeline> ActivePipeline = GetSelectedPipeline())
 	{
@@ -127,11 +236,18 @@ TObjectPtr<UMetaHumanCharacterEditorPipeline> UMetaHumanCharacterEditorPipelineT
 	return nullptr;
 }
 
-FMetaHumanCharacterEditorBuildParameters UMetaHumanCharacterEditorPipelineToolProperties::InitParametersForCollectionPipeline() const
+FMetaHumanCharacterEditorBuildParameters UMetaHumanCharacterEditorPipelineToolProperties::InitBuildParameters() const
 {
 	FMetaHumanCharacterEditorBuildParameters BuildParams;
+	BuildParams.PipelineOverride = GetSelectedPipeline();
+	BuildParams.PipelineType = PipelineType;
+	BuildParams.PipelineQuality = PipelineQuality;
+	BuildParams.AnimationSystemName = AnimationSystemName;
 
-	BuildParams.NameOverride = NameOverride;
+	if (BuildParams.PipelineType == EMetaHumanDefaultPipelineType::Cinematic)
+	{
+		BuildParams.PipelineQuality = EMetaHumanQualityLevel::Cinematic;
+	}
 
 	if (PipelineType == EMetaHumanDefaultPipelineType::Cinematic || PipelineType == EMetaHumanDefaultPipelineType::Optimized)
 	{
@@ -156,51 +272,48 @@ FMetaHumanCharacterEditorBuildParameters UMetaHumanCharacterEditorPipelineToolPr
 		}
 
 		BuildParams.CommonFolderPath = CommonDirectory.Path;
+		BuildParams.NameOverride = NameOverride;
+	}
+	else if (PipelineType == EMetaHumanDefaultPipelineType::UEFN)
+	{
+		BuildParams.NameOverride = NameOverride;
+	}
+	else if (PipelineType == EMetaHumanDefaultPipelineType::DCC)
+	{
+		BuildParams.AbsoluteBuildPath = OutputFolder.Path;
+		BuildParams.NameOverride = ArchiveName;
+		BuildParams.bBakeMakeup = bBakeMakeup;
+		BuildParams.bExportZipFile = bExportZipFile;
 	}
 
 	return BuildParams;
 }
 
-FMetaHumanCharacterEditorDCCExportParameters UMetaHumanCharacterEditorPipelineToolProperties::InitParametersForDCCPipeline() const
-{
-	FMetaHumanCharacterEditorDCCExportParameters ExportParams;
-	ExportParams.OutputFolderPath = OutputFolder.Path;
-	ExportParams.ArchiveName = ArchiveName;
-	ExportParams.bBakeFaceMakeup = bBakeMakeup;
-	ExportParams.bExportZipFile = bExportZipFile;
-
-	return ExportParams;
-}
-
 TSoftClassPtr<UMetaHumanCollectionPipeline> UMetaHumanCharacterEditorPipelineToolProperties::GetSelectedPipelineClass() const
 {
-	TSoftClassPtr<UMetaHumanCollectionPipeline> OutPipelineClass;
-	
-	if (const UMetaHumanCharacterPaletteProjectSettings* Settings = GetDefault<UMetaHumanCharacterPaletteProjectSettings>())
-	{
-		switch (PipelineType)
-		{
-		case EMetaHumanDefaultPipelineType::Cinematic:
-			OutPipelineClass = Settings->DefaultCharacterLegacyPipelines[EMetaHumanQualityLevel::Cinematic];
-			break;
-		case EMetaHumanDefaultPipelineType::Optimized:
-			OutPipelineClass = Settings->DefaultCharacterLegacyPipelines[PipelineQuality];
-			break;
-		case EMetaHumanDefaultPipelineType::UEFN:
-		{
-			const EMetaHumanQualityLevel ValidQuality = PipelineQuality != EMetaHumanQualityLevel::Cinematic ? PipelineQuality : EMetaHumanQualityLevel::High;
-			OutPipelineClass = Settings->DefaultCharacterUEFNPipelines[ValidQuality];
-		}
-			break;
-		case EMetaHumanDefaultPipelineType::DCC:
-			break;
+	return FMetaHumanCharacterEditorBuild::GetDefaultPipelineClass(PipelineType, PipelineQuality);
+}
 
-		default:
-			checkNoEntry()
+TArray<FName> UMetaHumanCharacterEditorPipelineToolProperties::GetAnimationSystemOptions() const
+{
+	TArray<FName> Options = { DefaultAnimationSystemNameAnimBP };
+
+	if (IModularFeatures::Get().IsModularFeatureAvailable(IMetaHumanCharacterBuildExtender::FeatureName))
+	{
+		TArray<IMetaHumanCharacterBuildExtender*> Extenders = IModularFeatures::Get().GetModularFeatureImplementations<IMetaHumanCharacterBuildExtender>(IMetaHumanCharacterBuildExtender::FeatureName);
+		for (IMetaHumanCharacterBuildExtender* Extender : Extenders)
+		{
+			Options += Extender->GetAnimationSystemOptions();
 		}
 	}
 
-	return OutPipelineClass;
+	return Options;
+}
+
+bool UMetaHumanCharacterEditorPipelineToolProperties::InitializeAnimationSystemNameVisibility() const
+{
+	return ((PipelineType == EMetaHumanDefaultPipelineType::Cinematic || PipelineType == EMetaHumanDefaultPipelineType::Optimized) &&
+		(GetAnimationSystemOptions().Num() > 1));
 }
 
 void UMetaHumanCharacterEditorPipelineTool::Setup()
@@ -212,20 +325,12 @@ void UMetaHumanCharacterEditorPipelineTool::Setup()
 	TNotNull<UMetaHumanCharacter*> Character = UE::ToolTarget::GetTargetMetaHumanCharacter(Target);
 
 	PropertyObject = NewObject<UMetaHumanCharacterEditorPipelineToolProperties>(this);
-	
-	// We are not storing the previous selection, so start for the first
-	PropertyObject->PipelineType = EMetaHumanDefaultPipelineType::Cinematic;
-	PropertyObject->UpdateSelectedPipeline();
-
-	// Set the MH SDK settings path as the default
-	if (const UMetaHumanSDKSettings* Settings = GetDefault<UMetaHumanSDKSettings>())
-	{
-		// TODO: store these with the character asset?
-		PropertyObject->RootDirectory.Path = Settings->CinematicImportPath.Path;
-		PropertyObject->NameOverride = Character->GetName();
-	}
-
+	PropertyObject->DefaultName = Character->GetName();
 	AddToolPropertySource(PropertyObject);
+
+	PreviousAssemblySettings = Character->AssemblySettings;
+	PropertyObject->CopyFrom(PreviousAssemblySettings);
+	PropertyObject->UpdateSelectedPipeline();
 
 	PropertyObject->RestoreProperties(this, Character->GetName());
 }
@@ -236,18 +341,57 @@ void UMetaHumanCharacterEditorPipelineTool::Shutdown(EToolShutdownType ShutdownT
 
 	PropertyObject->SaveProperties(this, Character->GetName());
 
+	FMetaHumanCharacterAssemblySettings CurrentAssemblySettings;
+	PropertyObject->CopyTo(CurrentAssemblySettings);
+
+	Character->Modify();
+	Character->AssemblySettings = CurrentAssemblySettings;
+
+	// Add the undo command
+	TUniquePtr<FPipelineToolCommandChange> CommandChange = MakeUnique<FPipelineToolCommandChange>(PreviousAssemblySettings, CurrentAssemblySettings, GetToolManager());
+	GetToolManager()->GetContextTransactionsAPI()->AppendChange(Character, MoveTemp(CommandChange), LOCTEXT("PipelineToolCommandChangeTransaction", "Edit Assembly"));
+	
 	PropertyObject->OnPipelineSelectionChanged.Unbind();
+}
+
+void UMetaHumanCharacterEditorPipelineTool::OnPropertyModified(UObject* InPropertySet, FProperty* InProperty)
+{
+	if (InPropertySet == PropertyObject)
+	{
+		if (UMetaHumanCharacter* Character = UE::ToolTarget::GetTargetMetaHumanCharacter(Target))
+		{
+			FMetaHumanCharacterAssemblySettings NewAssemblySettings;
+			PropertyObject->CopyTo(NewAssemblySettings);
+
+			TUniquePtr<FPipelineToolCommandChange> CommandChange = MakeUnique<FPipelineToolCommandChange>(PreviousAssemblySettings, NewAssemblySettings, GetToolManager());
+			GetToolManager()->GetContextTransactionsAPI()->AppendChange(Character, MoveTemp(CommandChange), LOCTEXT("PipelineToolCommandChange", "Edit Assembly"));
+
+			PreviousAssemblySettings = NewAssemblySettings;
+		}
+	}
 }
 
 bool UMetaHumanCharacterEditorPipelineTool::CanBuild(FText& OutErrorMsg) const
 {
-	UMetaHumanCharacter* Character = UE::ToolTarget::GetTargetMetaHumanCharacter(Target);
-	if (!Character)
+	if (UMetaHumanCharacter* Character = UE::ToolTarget::GetTargetMetaHumanCharacter(Target))
 	{
-		return false;
+		const bool bCanBuildCharacter = UMetaHumanCharacterEditorSubsystem::Get()->CanBuildMetaHuman(Character, OutErrorMsg);
+		bool bCanBuildPipeline = true;
+
+		if (UMetaHumanCollectionEditorPipeline* SelectedPipeline = PropertyObject->GetSelectedEditorPipeline())
+		{
+			bCanBuildPipeline = SelectedPipeline->CanBuild();
+
+			if (!bCanBuildPipeline)
+			{
+				OutErrorMsg = LOCTEXT("CantBuildPipeline", "Selected pipeline can't be built. Please check that all values are correct and valid");
+			}
+		}
+
+		return bCanBuildCharacter && bCanBuildPipeline;
 	}
 
-	return UMetaHumanCharacterEditorSubsystem::Get()->CanBuildMetaHuman(Character, OutErrorMsg);
+	return false;
 }
 
 void UMetaHumanCharacterEditorPipelineTool::Build() const
@@ -255,46 +399,32 @@ void UMetaHumanCharacterEditorPipelineTool::Build() const
 	UMetaHumanCharacter* Character = UE::ToolTarget::GetTargetMetaHumanCharacter(Target);
 	if (Character)
 	{
-		if (PropertyObject->PipelineType == EMetaHumanDefaultPipelineType::DCC)
-		{
-			FMetaHumanCharacterEditorDCCExportParameters ExportParams = PropertyObject->InitParametersForDCCPipeline();
+		FPlatformMemoryStats Stats;
 
-			FMetaHumanCharacterEditorDCCExport::ExportCharacterForDCC(Character, ExportParams);
-		}
-		else if (TObjectPtr<UMetaHumanCollectionPipeline> SelectedPipeline = PropertyObject->GetSelectedPipeline())
+		FPlatformMemoryStats MemoryStats = FPlatformMemory::GetStats();
+		constexpr uint64 GB = 1024 * 1024 * 1024;
+		if (MemoryStats.AvailableVirtual < (10 * GB))
 		{
-			if (SelectedPipeline->GetEditorPipeline()->CanBuild())
+			const FText NotEnoughMemoryTitle = LOCTEXT("NotEnoughMemoryDialogTitle", "Not enough memory to assemble MetaHuman");
+			const FText NotEnoughMemoryMessage = FText::Format(LOCTEXT("PipelineNotEnoughMemoryDialogMessage", "Assembling a MetaHuman Character requires at least 10 GiB of free memory but only {0} is available.\n"
+															   "If you proceed the editor might crash. Would you like to continue?"),
+															   FText::AsMemory(MemoryStats.AvailableVirtual));
+
+			FSuppressableWarningDialog::FSetupInfo SetupInfo(NotEnoughMemoryMessage, NotEnoughMemoryTitle, TEXT("MetaHumanCharacterSupressNotEnoughMemory"));
+			SetupInfo.ConfirmText = LOCTEXT("PipelineNotEnoughMemoryDialogConfirmText", "Yes");
+			SetupInfo.CancelText = LOCTEXT("PipelineNotEnoughMemoryDialogCancelText", "Cancel");
+
+			const FSuppressableWarningDialog NotEnoughMemoryDialog{ SetupInfo };
+
+			const FSuppressableWarningDialog::EResult Result = NotEnoughMemoryDialog.ShowModal();
+			if (Result == FSuppressableWarningDialog::EResult::Cancel)
 			{
-				FPlatformMemoryStats Stats;
-
-				FPlatformMemoryStats MemoryStats = FPlatformMemory::GetStats();
-				constexpr uint64 GB = 1024 * 1024 * 1024;
-				if (MemoryStats.AvailableVirtual < (10 * GB))
-				{
-					const FText NotEnoughMemoryTitle = LOCTEXT("NotEnoughMemoryDialogTitle", "Not enough memory to assemble MetaHuman");
-					const FText NotEnoughMemoryMessage = FText::Format(LOCTEXT("PipelineNotEnoughMemoryDialogMessage", "Assembling a MetaHuman Character requires at least 10 GiB of free memory but only {0} is available.\n"
-																											   "If you proceed the editor might crash. Would you like to continue?"),
-																	   FText::AsMemory(MemoryStats.AvailableVirtual));
-
-					FSuppressableWarningDialog::FSetupInfo SetupInfo(NotEnoughMemoryMessage, NotEnoughMemoryTitle, TEXT("MetaHumanCharacterSupressNotEnoughMemory"));
-					SetupInfo.ConfirmText = LOCTEXT("PipelineNotEnoughMemoryDialogConfirmText", "Yes");
-					SetupInfo.CancelText = LOCTEXT("PipelineNotEnoughMemoryDialogCancelText", "Cancel");
-
-					const FSuppressableWarningDialog NotEnoughMemoryDialog{ SetupInfo };
-
-					const FSuppressableWarningDialog::EResult Result = NotEnoughMemoryDialog.ShowModal();
-					if (Result == FSuppressableWarningDialog::EResult::Cancel)
-					{
-						return;
-					}
-				}
-
-				FMetaHumanCharacterEditorBuildParameters BuildParams = PropertyObject->InitParametersForCollectionPipeline();
-				BuildParams.PipelineOverride = SelectedPipeline;
-
-				FMetaHumanCharacterEditorBuild::BuildMetaHumanCharacter(Character, BuildParams);
+				return;
 			}
 		}
+
+		const FMetaHumanCharacterEditorBuildParameters BuildParams = PropertyObject->InitBuildParameters();
+		UMetaHumanCharacterEditorSubsystem::Get()->BuildMetaHuman(Character, BuildParams);
 	}
 }
 

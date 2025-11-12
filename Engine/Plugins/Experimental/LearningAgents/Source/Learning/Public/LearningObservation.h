@@ -6,6 +6,8 @@
 
 #include "UObject/NameTypes.h"
 
+#define UE_API LEARNING_API
+
 namespace UE::NNE::RuntimeBasic
 {
 	class FModelBuilderElement;
@@ -22,10 +24,10 @@ namespace UE::Learning::Observation
 	enum class EType : uint8
 	{
 		// Empty Observation
-		Null		= 0,	
+		Null = 0,
 
 		// Vector of continuous float observations
-		Continuous	= 1,	
+		Continuous = 1,
 
 		// Set of exclusive discrete actions
 		DiscreteExclusive = 2,
@@ -40,7 +42,7 @@ namespace UE::Learning::Observation
 		NamedDiscreteInclusive = 5,
 
 		// Combination of multiple observations
-		And			= 6,
+		And = 6,
 
 		// Exclusive choice from a set of observations
 		OrExclusive = 7,
@@ -49,19 +51,25 @@ namespace UE::Learning::Observation
 		OrInclusive = 8,
 
 		// Fixed sized array of observations
-		Array		= 9,
+		Array = 9,
 
 		// Variable sized, unordered set of observations
-		Set			= 10,
+		Set = 10,
 
 		// Encoding of another observation 
-		Encoding	= 11,
+		Encoding = 11,
+
+		// 1d convolution of another observation 
+		Conv1d = 12,
+
+		// 2d convolution of another observation 
+		Conv2d = 13,
 	};
 
 	/**
 	 * Observation Schema Element
 	 *
-	 * A single element in the observation schema representing a part of an observation. Internally this consists of a index used by the schema to 
+	 * A single element in the observation schema representing a part of an observation. Internally this consists of a index used by the schema to
 	 * look up the associated observation data and a generation id which can be used to check when this index is no longer valid.
 	 */
 	struct FSchemaElement { int32 Index = INDEX_NONE; uint32 Generation = INDEX_NONE; };
@@ -174,6 +182,13 @@ namespace UE::Learning::Observation
 		GELU = 3,
 	};
 
+	/** Enum of Padding Mode */
+	enum class EPaddingMode : uint8
+	{
+		Zeros = 0,
+		Circular = 1,
+	};
+
 	struct FSchemaEncodingParameters
 	{
 		// The sub-element.
@@ -189,66 +204,133 @@ namespace UE::Learning::Observation
 		EEncodingActivationFunction ActivationFunction = EEncodingActivationFunction::ELU;
 	};
 
+	struct FSchemaConv1dParameters
+	{
+		// The sub-element.
+		FSchemaElement Element;
+
+		// Length of the 1d convolution input.
+		int32 InputLength = 0;
+
+		// Number of input channels.
+		int32 InChannels = 0;
+
+		// Number of output channels after convolution.
+		int32 OutChannels = 0;
+
+		// Size of the convolving kernel.
+		int32 KernelSize = 3;
+
+		// The amount of padding to add to both sides of the input.
+		int32 Padding = 1;
+
+		// Zeros or Circular.
+		EPaddingMode PaddingMode = EPaddingMode::Zeros;
+
+		// The activation function to use for the convolution layer.
+		EEncodingActivationFunction ActivationFunction = EEncodingActivationFunction::ReLU;
+	};
+
+	struct FSchemaConv2dParameters
+	{
+		// The sub-element.
+		FSchemaElement Element;
+
+		// Height of the 2d convolution input.
+		int32 InputHeight = 0;
+		
+		// Width of the 2d convolution input.
+		int32 InputWidth = 0;
+
+		// Number of input channels.
+		int32 InChannels = 0;
+
+		// Number of output channels after convolution.
+		int32 OutChannels = 0;
+
+		// Size of the convolving kernel.
+		int32 KernelSize = 3;
+
+		// Size of the convolution stride.
+		int32 Stride = 1;
+
+		// The amount of padding to add to both sides of the input.
+		int32 Padding = 1;
+
+		// Zeros or Circular.
+		EPaddingMode PaddingMode = EPaddingMode::Zeros;
+
+		// The activation function to use for the convolution layer.
+		EEncodingActivationFunction ActivationFunction = EEncodingActivationFunction::ReLU;
+	};
+
 	/**
 	 * Observation Schema
 	 *
-	 * This object allows you to construct a description of the kind of observations you might want to provide as input to a policy. Internally this 
-	 * object contains a pool of individual elements. This allows them to be constructed performantly and in a cache efficient way. This object is 
+	 * This object allows you to construct a description of the kind of observations you might want to provide as input to a policy. Internally this
+	 * object contains a pool of individual elements. This allows them to be constructed performantly and in a cache efficient way. This object is
 	 * therefore required to access any data about the individual observation elements that are created.
 	 */
-	struct LEARNING_API FSchema
+	struct FSchema
 	{
-		FSchemaElement CreateNull(const FName Tag = NAME_None);
-		FSchemaElement CreateContinuous(const FSchemaContinuousParameters Parameters, const FName Tag = NAME_None);
-		FSchemaElement CreateDiscreteExclusive(const FSchemaDiscreteExclusiveParameters Parameters, const FName Tag = NAME_None);
-		FSchemaElement CreateDiscreteInclusive(const FSchemaDiscreteInclusiveParameters Parameters, const FName Tag = NAME_None);
-		FSchemaElement CreateNamedDiscreteExclusive(const FSchemaNamedDiscreteExclusiveParameters Parameters, const FName Tag = NAME_None);
-		FSchemaElement CreateNamedDiscreteInclusive(const FSchemaNamedDiscreteInclusiveParameters Parameters, const FName Tag = NAME_None);
-		FSchemaElement CreateAnd(const FSchemaAndParameters Parameters, const FName Tag = NAME_None);
-		FSchemaElement CreateOrExclusive(const FSchemaOrExclusiveParameters Parameters, const FName Tag = NAME_None);
-		FSchemaElement CreateOrInclusive(const FSchemaOrInclusiveParameters Parameters, const FName Tag = NAME_None);
-		FSchemaElement CreateArray(const FSchemaArrayParameters Parameters, const FName Tag = NAME_None);
-		FSchemaElement CreateSet(const FSchemaSetParameters Parameters, const FName Tag = NAME_None);
-		FSchemaElement CreateEncoding(const FSchemaEncodingParameters Parameters, const FName Tag = NAME_None);
+		UE_API FSchemaElement CreateNull(const FName Tag = NAME_None);
+		UE_API FSchemaElement CreateContinuous(const FSchemaContinuousParameters Parameters, const FName Tag = NAME_None);
+		UE_API FSchemaElement CreateDiscreteExclusive(const FSchemaDiscreteExclusiveParameters Parameters, const FName Tag = NAME_None);
+		UE_API FSchemaElement CreateDiscreteInclusive(const FSchemaDiscreteInclusiveParameters Parameters, const FName Tag = NAME_None);
+		UE_API FSchemaElement CreateNamedDiscreteExclusive(const FSchemaNamedDiscreteExclusiveParameters Parameters, const FName Tag = NAME_None);
+		UE_API FSchemaElement CreateNamedDiscreteInclusive(const FSchemaNamedDiscreteInclusiveParameters Parameters, const FName Tag = NAME_None);
+		UE_API FSchemaElement CreateAnd(const FSchemaAndParameters Parameters, const FName Tag = NAME_None);
+		UE_API FSchemaElement CreateOrExclusive(const FSchemaOrExclusiveParameters Parameters, const FName Tag = NAME_None);
+		UE_API FSchemaElement CreateOrInclusive(const FSchemaOrInclusiveParameters Parameters, const FName Tag = NAME_None);
+		UE_API FSchemaElement CreateArray(const FSchemaArrayParameters Parameters, const FName Tag = NAME_None);
+		UE_API FSchemaElement CreateSet(const FSchemaSetParameters Parameters, const FName Tag = NAME_None);
+		UE_API FSchemaElement CreateEncoding(const FSchemaEncodingParameters Parameters, const FName Tag = NAME_None);
+		UE_API FSchemaElement CreateConv1d(const FSchemaConv1dParameters Parameters, const FName Tag = NAME_None);
+		UE_API FSchemaElement CreateConv2d(const FSchemaConv2dParameters Parameters, const FName Tag = NAME_None);
 
-		FSchemaContinuousParameters GetContinuous(const FSchemaElement Element) const;
-		FSchemaDiscreteExclusiveParameters GetDiscreteExclusive(const FSchemaElement Element) const;
-		FSchemaDiscreteInclusiveParameters GetDiscreteInclusive(const FSchemaElement Element) const;
-		FSchemaNamedDiscreteExclusiveParameters GetNamedDiscreteExclusive(const FSchemaElement Element) const;
-		FSchemaNamedDiscreteInclusiveParameters GetNamedDiscreteInclusive(const FSchemaElement Element) const;
-		FSchemaAndParameters GetAnd(const FSchemaElement Element) const;
-		FSchemaOrExclusiveParameters GetOrExclusive(const FSchemaElement Element) const;
-		FSchemaOrInclusiveParameters GetOrInclusive(const FSchemaElement Element) const;
-		FSchemaArrayParameters GetArray(const FSchemaElement Element) const;
-		FSchemaSetParameters GetSet(const FSchemaElement Element) const;
-		FSchemaEncodingParameters GetEncoding(const FSchemaElement Element) const;
+		UE_API FSchemaContinuousParameters GetContinuous(const FSchemaElement Element) const;
+		UE_API FSchemaDiscreteExclusiveParameters GetDiscreteExclusive(const FSchemaElement Element) const;
+		UE_API FSchemaDiscreteInclusiveParameters GetDiscreteInclusive(const FSchemaElement Element) const;
+		UE_API FSchemaNamedDiscreteExclusiveParameters GetNamedDiscreteExclusive(const FSchemaElement Element) const;
+		UE_API FSchemaNamedDiscreteInclusiveParameters GetNamedDiscreteInclusive(const FSchemaElement Element) const;
+		UE_API FSchemaAndParameters GetAnd(const FSchemaElement Element) const;
+		UE_API FSchemaOrExclusiveParameters GetOrExclusive(const FSchemaElement Element) const;
+		UE_API FSchemaOrInclusiveParameters GetOrInclusive(const FSchemaElement Element) const;
+		UE_API FSchemaArrayParameters GetArray(const FSchemaElement Element) const;
+		UE_API FSchemaSetParameters GetSet(const FSchemaElement Element) const;
+		UE_API FSchemaEncodingParameters GetEncoding(const FSchemaElement Element) const;
+		UE_API FSchemaConv1dParameters GetConv1d(const FSchemaElement Element) const;
+		UE_API FSchemaConv2dParameters GetConv2d(const FSchemaElement Element) const;
 
 		// Checks if the given element is valid
-		bool IsValid(const FSchemaElement Element) const;
+		UE_API bool IsValid(const FSchemaElement Element) const;
 
 		// Gets the type of the given element
-		EType GetType(const FSchemaElement Element) const;
+		UE_API EType GetType(const FSchemaElement Element) const;
 
 		// Gets the tag of the given element
-		FName GetTag(const FSchemaElement Element) const;
+		UE_API FName GetTag(const FSchemaElement Element) const;
 
 		// Get the observation vector size of the given element
-		int32 GetObservationVectorSize(const FSchemaElement Element) const;
+		UE_API int32 GetObservationVectorSize(const FSchemaElement Element) const;
 
 		// Get the encoded vector size of the given element
-		int32 GetEncodedVectorSize(const FSchemaElement Element) const;
+		UE_API int32 GetEncodedVectorSize(const FSchemaElement Element) const;
+
+		// Get the observation distribution vector size of the given element
+		UE_API int32 GetObservationDistributionVectorSize(const FSchemaElement Element) const;
 
 		// Get the current generation
-		uint32 GetGeneration() const;
+		UE_API uint32 GetGeneration() const;
 
 		// Checks if the given schema is empty of elements.
-		bool IsEmpty() const;
+		UE_API bool IsEmpty() const;
 
 		// Empty all internal buffers of elements. This invalidates all existing elements.
-		void Empty();
+		UE_API void Empty();
 
 		// Reset all internal buffers (without freeing memory). This invalidates all existing elements.
-		void Reset();
+		UE_API void Reset();
 
 	private:
 
@@ -325,6 +407,32 @@ namespace UE::Learning::Observation
 			EEncodingActivationFunction ActivationFunction = EEncodingActivationFunction::ELU;
 		};
 
+		struct FConv1dData
+		{
+			int32 ElementIndex = INDEX_NONE;
+			int32 InputLength = INDEX_NONE;
+			int32 InChannels = INDEX_NONE;
+			int32 OutChannels = INDEX_NONE;
+			int32 KernelSize = INDEX_NONE;
+			int32 Padding = INDEX_NONE;
+			EPaddingMode PaddingMode = EPaddingMode::Zeros;
+			EEncodingActivationFunction ActivationFunction = EEncodingActivationFunction::ReLU;
+		};
+
+		struct FConv2dData
+		{
+			int32 ElementIndex = INDEX_NONE;
+			int32 InputHeight = INDEX_NONE;
+			int32 InputWidth = INDEX_NONE;
+			int32 InChannels = INDEX_NONE;
+			int32 OutChannels = INDEX_NONE;
+			int32 KernelSize = INDEX_NONE;
+			int32 Stride = INDEX_NONE;
+			int32 Padding = INDEX_NONE;
+			EPaddingMode PaddingMode = EPaddingMode::Zeros;
+			EEncodingActivationFunction ActivationFunction = EEncodingActivationFunction::ReLU;
+		};
+
 		uint32 Generation = 0;
 
 		/** These have entries for each Schema Element */
@@ -332,8 +440,9 @@ namespace UE::Learning::Observation
 		TArray<FName> Tags;
 		TArray<int32> ObservationVectorSizes;
 		TArray<int32> EncodedVectorSizes;
+		TArray<int32> ObservationDistributionVectorSizes;
 		TArray<int32> TypeDataIndices;
-		
+
 		/** These are indexed based on the Type using TypeDataIndices */
 		TArray<FContinuousData> ContinuousData;
 		TArray<FDiscreteExclusiveData> DiscreteExclusiveData;
@@ -346,6 +455,8 @@ namespace UE::Learning::Observation
 		TArray<FArrayData> ArrayData;
 		TArray<FSetData> SetData;
 		TArray<FEncodingData> EncodingData;
+		TArray<FConv1dData> Conv1dData;
+		TArray<FConv2dData> Conv2dData;
 
 		/** This is an array of all the SubElements and their names, referenced by other elements */
 		TArray<FName> SubElementNames;
@@ -355,7 +466,7 @@ namespace UE::Learning::Observation
 	/**
 	 * Observation Object Element
 	 *
-	 * A single element in the observation object representing part of an observation. Internally this consists of a index used by the object to look 
+	 * A single element in the observation object representing part of an observation. Internally this consists of a index used by the object to look
 	 * up the associated observation data and a generation id which can be used to check when this index is no longer valid.
 	 */
 	struct FObjectElement { int32 Index = INDEX_NONE; uint32 Generation = INDEX_NONE; };
@@ -435,6 +546,18 @@ namespace UE::Learning::Observation
 		FObjectElement Element;
 	};
 
+	struct FObjectConv1dParameters
+	{
+		// Encoded sub-element.
+		FObjectElement Element;
+	};
+
+	struct FObjectConv2dParameters
+	{
+		// Encoded sub-element.
+		FObjectElement Element;
+	};
+
 	/**
 	 * Observation Object
 	 *
@@ -442,53 +565,57 @@ namespace UE::Learning::Observation
 	 * contains a pool of individual elements. This allows them to be constructed performantly and in a cache efficient way. This object is therefore
 	 * required to access any data about the individual observation elements that are created.
 	 */
-	struct LEARNING_API FObject
+	struct FObject
 	{
-		FObjectElement CreateNull(const FName Tag = NAME_None);
-		FObjectElement CreateContinuous(const FObjectContinuousParameters Parameters, const FName Tag = NAME_None);
-		FObjectElement CreateDiscreteExclusive(const FObjectDiscreteExclusiveParameters Parameters, const FName Tag = NAME_None);
-		FObjectElement CreateDiscreteInclusive(const FObjectDiscreteInclusiveParameters Parameters, const FName Tag = NAME_None);
-		FObjectElement CreateNamedDiscreteExclusive(const FObjectNamedDiscreteExclusiveParameters Parameters, const FName Tag = NAME_None);
-		FObjectElement CreateNamedDiscreteInclusive(const FObjectNamedDiscreteInclusiveParameters Parameters, const FName Tag = NAME_None);
-		FObjectElement CreateAnd(const FObjectAndParameters Parameters, const FName Tag = NAME_None);
-		FObjectElement CreateOrExclusive(const FObjectOrExclusiveParameters Parameters, const FName Tag = NAME_None);
-		FObjectElement CreateOrInclusive(const FObjectOrInclusiveParameters Parameters, const FName Tag = NAME_None);
-		FObjectElement CreateArray(const FObjectArrayParameters Parametes, const FName Tag = NAME_None);
-		FObjectElement CreateSet(const FObjectSetParameters Parameters, const FName Tag = NAME_None);
-		FObjectElement CreateEncoding(const FObjectEncodingParameters Parameters, const FName Tag = NAME_None);
+		UE_API FObjectElement CreateNull(const FName Tag = NAME_None);
+		UE_API FObjectElement CreateContinuous(const FObjectContinuousParameters Parameters, const FName Tag = NAME_None);
+		UE_API FObjectElement CreateDiscreteExclusive(const FObjectDiscreteExclusiveParameters Parameters, const FName Tag = NAME_None);
+		UE_API FObjectElement CreateDiscreteInclusive(const FObjectDiscreteInclusiveParameters Parameters, const FName Tag = NAME_None);
+		UE_API FObjectElement CreateNamedDiscreteExclusive(const FObjectNamedDiscreteExclusiveParameters Parameters, const FName Tag = NAME_None);
+		UE_API FObjectElement CreateNamedDiscreteInclusive(const FObjectNamedDiscreteInclusiveParameters Parameters, const FName Tag = NAME_None);
+		UE_API FObjectElement CreateAnd(const FObjectAndParameters Parameters, const FName Tag = NAME_None);
+		UE_API FObjectElement CreateOrExclusive(const FObjectOrExclusiveParameters Parameters, const FName Tag = NAME_None);
+		UE_API FObjectElement CreateOrInclusive(const FObjectOrInclusiveParameters Parameters, const FName Tag = NAME_None);
+		UE_API FObjectElement CreateArray(const FObjectArrayParameters Parametes, const FName Tag = NAME_None);
+		UE_API FObjectElement CreateSet(const FObjectSetParameters Parameters, const FName Tag = NAME_None);
+		UE_API FObjectElement CreateEncoding(const FObjectEncodingParameters Parameters, const FName Tag = NAME_None);
+		UE_API FObjectElement CreateConv1d(const FObjectConv1dParameters Parameters, const FName Tag = NAME_None);
+		UE_API FObjectElement CreateConv2d(const FObjectConv2dParameters Parameters, const FName Tag = NAME_None);
 
-		FObjectContinuousParameters GetContinuous(const FObjectElement Element) const;
-		FObjectDiscreteExclusiveParameters GetDiscreteExclusive(const FObjectElement Element) const;
-		FObjectDiscreteInclusiveParameters GetDiscreteInclusive(const FObjectElement Element) const;
-		FObjectNamedDiscreteExclusiveParameters GetNamedDiscreteExclusive(const FObjectElement Element) const;
-		FObjectNamedDiscreteInclusiveParameters GetNamedDiscreteInclusive(const FObjectElement Element) const;
-		FObjectAndParameters GetAnd(const FObjectElement Element) const;
-		FObjectOrExclusiveParameters GetOrExclusive(const FObjectElement Element) const;
-		FObjectOrInclusiveParameters GetOrInclusive(const FObjectElement Element) const;
-		FObjectArrayParameters GetArray(const FObjectElement Element) const;
-		FObjectSetParameters GetSet(const FObjectElement Element) const;
-		FObjectEncodingParameters GetEncoding(const FObjectElement Element) const;
+		UE_API FObjectContinuousParameters GetContinuous(const FObjectElement Element) const;
+		UE_API FObjectDiscreteExclusiveParameters GetDiscreteExclusive(const FObjectElement Element) const;
+		UE_API FObjectDiscreteInclusiveParameters GetDiscreteInclusive(const FObjectElement Element) const;
+		UE_API FObjectNamedDiscreteExclusiveParameters GetNamedDiscreteExclusive(const FObjectElement Element) const;
+		UE_API FObjectNamedDiscreteInclusiveParameters GetNamedDiscreteInclusive(const FObjectElement Element) const;
+		UE_API FObjectAndParameters GetAnd(const FObjectElement Element) const;
+		UE_API FObjectOrExclusiveParameters GetOrExclusive(const FObjectElement Element) const;
+		UE_API FObjectOrInclusiveParameters GetOrInclusive(const FObjectElement Element) const;
+		UE_API FObjectArrayParameters GetArray(const FObjectElement Element) const;
+		UE_API FObjectSetParameters GetSet(const FObjectElement Element) const;
+		UE_API FObjectEncodingParameters GetEncoding(const FObjectElement Element) const;
+		UE_API FObjectConv1dParameters GetConv1d(const FObjectElement Element) const;
+		UE_API FObjectConv2dParameters GetConv2d(const FObjectElement Element) const;
 
 		// Checks if the given element is valid
-		bool IsValid(const FObjectElement Element) const;
+		UE_API bool IsValid(const FObjectElement Element) const;
 
 		// Gets the type of the given element
-		EType GetType(const FObjectElement Element) const;
+		UE_API EType GetType(const FObjectElement Element) const;
 
 		// Gets the tag of the given element
-		FName GetTag(const FObjectElement Element) const;
+		UE_API FName GetTag(const FObjectElement Element) const;
 
 		// Get the current generation
-		uint32 GetGeneration() const;
+		UE_API uint32 GetGeneration() const;
 
 		// Checks if the given object is empty of elements.
-		bool IsEmpty() const;
+		UE_API bool IsEmpty() const;
 
 		// Empty all internal buffers of elements. This invalidates all existing elements.
-		void Empty();
+		UE_API void Empty();
 
 		// Reset all internal buffers (without freeing memory). This invalidates all existing elements.
-		void Reset();
+		UE_API void Reset();
 
 	private:
 
@@ -518,7 +645,7 @@ namespace UE::Learning::Observation
 	 * @param SchemaElement				Observation Schema Element
 	 * @param Salt						Hash salt
 	 */
-	LEARNING_API int32 GetSchemaObjectsCompatibilityHash(
+	UE_API int32 GetSchemaObjectsCompatibilityHash(
 		const FSchema& Schema,
 		const FSchemaElement SchemaElement,
 		const int32 Salt = 0x62625165);
@@ -532,7 +659,7 @@ namespace UE::Learning::Observation
 	 * @param SchemaElementB			Second Schema Element
 	 * @returns							true when the schemas are compatible
 	 */
-	LEARNING_API bool AreSchemaObjectsCompatible(
+	UE_API bool AreSchemaObjectsCompatible(
 		const FSchema& SchemaA,
 		const FSchemaElement SchemaElementA,
 		const FSchema& SchemaB,
@@ -548,7 +675,7 @@ namespace UE::Learning::Observation
 	/**
 	 * Settings for building a network from a schema.
 	 */
-	struct LEARNING_API FNetworkSettings
+	struct FNetworkSettings
 	{
 		// If to use compressed linear layers. This reduces the memory usage by half at the cost of some small impact on quality and evaluation speed.
 		bool bUseCompressedLinearLayers = false;
@@ -567,7 +694,7 @@ namespace UE::Learning::Observation
 	 * @param SchemaElement				Observation Schema Element
 	 * @param NetworkSettings			Network Generation Settings
 	 */
-	LEARNING_API void MakeEncoderNetworkModelBuilderElementFromSchema(
+	UE_API void MakeEncoderNetworkModelBuilderElementFromSchema(
 		NNE::RuntimeBasic::FModelBuilderElement& OutElement,
 		NNE::RuntimeBasic::FModelBuilder& Builder,
 		const FSchema& Schema,
@@ -586,7 +713,7 @@ namespace UE::Learning::Observation
 	 * @param NetworkSettings			Network Generation Settings
 	 * @param Seed						The random seed used in initializing the network weights
 	 */
-	LEARNING_API void GenerateEncoderNetworkFileDataFromSchema(
+	UE_API void GenerateEncoderNetworkFileDataFromSchema(
 		TArray<uint8>& OutFileData,
 		uint32& OutInputSize,
 		uint32& OutOutputSize,
@@ -604,7 +731,7 @@ namespace UE::Learning::Observation
 	 * @param Object					Observation Object
 	 * @param ObjectElement				Observation Object Element
 	 */
-	LEARNING_API void SetVectorFromObject(
+	UE_API void SetVectorFromObject(
 		TLearningArrayView<1, float> OutObservationVector,
 		const FSchema& Schema,
 		const FSchemaElement SchemaElement,
@@ -620,7 +747,7 @@ namespace UE::Learning::Observation
 	 * @param SchemaElement				Observation Schema Element
 	 * @param ObservationVector			Input Observation vector
 	 */
-	LEARNING_API void GetObjectFromVector(
+	UE_API void GetObjectFromVector(
 		FObject& OutObject,
 		FObjectElement& OutObjectElement,
 		const FSchema& Schema,
@@ -628,19 +755,64 @@ namespace UE::Learning::Observation
 		const TLearningArrayView<1, const float> ObservationVector);
 
 	/**
-	 * Add Gaussian noise to all the continuous parts of an observation vector.
+	 * Outputs a vector mask which has 1s for entries in the observation vector which correspond to continuous observation values and 0s elsewhere. 
+	 * This can be useful if you want to apply some kind of numerical modifications to observation vectors such as adding noise or clamping, without 
+	 * breaking the parts of the vector which encode the structure.  
 	 *
-	 * @param InOutRandomState			Random State/Seed to use when sampling the noise
-	 * @param InOutObservationVector	Observation vector to add the noise to
+	 * @param OutObservationVectorMask	Observation vector mask
+	 * @param InObservationVector		Input observation vector
 	 * @param Schema					Observation Schema
 	 * @param SchemaElement				Observation Schema Element
-	 * @param NoiseScale				Scale of the noise to apply
 	 */
-	LEARNING_API void AddGaussianNoiseToVector(
-		uint32& InOutRandomState,
-		TLearningArrayView<1, float> InOutObservationVector,
+	UE_API void GetContinuousActionVectorMask(
+		TLearningArrayView<1, bool> OutObservationVectorMask,
+		const TLearningArrayView<1, const float> InObservationVector,
 		const FSchema& Schema,
-		const FSchemaElement SchemaElement,
-		const float NoiseScale = 1.0f);
+		const FSchemaElement SchemaElement);
+
+	/**
+	 * Initializes mins and maxs for observation distribution vectors. Should be called before any calls to FitObservationDistributionMinMax
+	 *
+	 * @param OutObservationDistributionMin		Minimum values for observations
+	 * @param OutObservationDistributionMax		Maximum values for observations
+	 */
+	UE_API void InitObservationDistributionMinMax(
+		TLearningArrayView<1, float> OutObservationDistributionMin,
+		TLearningArrayView<1, float> OutObservationDistributionMax);
+
+	/**
+	 * Fits the mins and the maxs of each continuous observation in the observation vector. Typically you will want to call this function 
+	 * in a loop over multiple observation vectors to refine the fitted mins and maxs since this updates them in place.
+	 *
+	 * @param InOutObservationDistributionMin		Minimum values for observations
+	 * @param InOutObservationDistributionMax		Maximum values for observations
+	 * @param InObservationVector					Observation vector to fit the mins and maxs from
+	 * @param Schema								Observation Schema
+	 * @param SchemaElement							Observation Schema Element
+	 */
+	UE_API void FitObservationDistributionMinMax(
+		TLearningArrayView<1, float> InOutObservationDistributionMin,
+		TLearningArrayView<1, float> InOutObservationDistributionMax,
+		const TLearningArrayView<1, const float> InObservationVector,
+		const FSchema& Schema,
+		const FSchemaElement SchemaElement);
+
+	/**
+	 * Clamps an observation vector using mins and maxs given by two observation distribution vectors.
+	 *
+	 * @param InOutObservationVector				Observation vector to clamp
+	 * @param ObservationDistributionMin			Minimum values for observations
+	 * @param ObservationDistributionMax			Maximum values for observations
+	 * @param Schema								Observation Schema
+	 * @param SchemaElement							Observation Schema Element
+	 */
+	UE_API void ClampToObservationDistributionMinMax(
+		TLearningArrayView<1, float> InOutObservationVector,
+		const TLearningArrayView<1, const float> ObservationDistributionMin,
+		const TLearningArrayView<1, const float> ObservationDistributionMax,
+		const FSchema& Schema,
+		const FSchemaElement SchemaElement);
 
 }
+
+#undef UE_API

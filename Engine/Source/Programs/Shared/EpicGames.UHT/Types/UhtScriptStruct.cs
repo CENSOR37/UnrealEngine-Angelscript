@@ -5,6 +5,7 @@ using System.Collections.Generic;
 using System.Text;
 using System.Text.Json.Serialization;
 using EpicGames.Core;
+using EpicGames.UHT.Exporters.CodeGen;
 using EpicGames.UHT.Parsers;
 using EpicGames.UHT.Tables;
 using EpicGames.UHT.Utils;
@@ -725,11 +726,23 @@ namespace EpicGames.UHT.Types
 		public bool HasNoOpConstructor => ScriptStructExportFlags.HasAnyFlags(UhtScriptStructExportFlags.HasNoOpConstructor);
 
 		/// <inheritdoc/>
-		public override string EngineClassName => "ScriptStruct";
+		public override string EngineClassName => IsVerseField ? "VerseStruct" : "ScriptStruct";
+
+		/// <inheritdoc/>
+		public override string EngineLinkClassName => "ScriptStruct";
+
+		/// <inheritdoc/>
+		public override UhtClass? EngineClass => IsVerseField ? Session.UVerseStruct : Session.UScriptStruct;
 
 		/// <inheritdoc/>
 		[JsonIgnore]
 		public override string EngineNamePrefix => IsVerseField ? "" : (Session.Config!.IsStructWithTPrefix(EngineName) ? "T" : "F");
+
+		/// <summary>
+		/// In certain cases (usually with NoExportTypes), a locally generated version of the structures is created and we do code 
+		/// generation based on it.  In such cases, we can't use the namespace.
+		/// </summary>
+		public string NamespaceExportName => !ScriptStructFlags.HasAnyFlags(EStructFlags.Native) && !IsAlwaysAccessible ? "" : Namespace.FullSourceName;
 
 		///<inheritdoc/>
 		[JsonIgnore]
@@ -745,9 +758,10 @@ namespace EpicGames.UHT.Types
 		/// Construct a new script struct
 		/// </summary>
 		/// <param name="headerFile">Header being parsed</param>
+		/// <param name="namespaceObj">Namespace where the field was defined</param>
 		/// <param name="outer">Outer type</param>
 		/// <param name="lineNumber">Line number of the definition</param>
-		public UhtScriptStruct(UhtHeaderFile headerFile, UhtType outer, int lineNumber) : base(headerFile, outer, lineNumber)
+		public UhtScriptStruct(UhtHeaderFile headerFile, UhtNamespace namespaceObj, UhtType outer, int lineNumber) : base(headerFile, namespaceObj, outer, lineNumber)
 		{
 		}
 
@@ -884,10 +898,16 @@ namespace EpicGames.UHT.Types
 
 			if (ScriptStructFlags.HasAnyFlags(EStructFlags.Immutable))
 			{
-				if (HeaderFile != Session.UObject.HeaderFile)
+				if (HeaderFile != Session.NoExportTypesHeader)
 				{
-					this.LogError("Immutable is being phased out in favor of SerializeNative, and is only legal on the mirror structs declared in UObject");
+					this.LogError("Immutable is being phased out in favor of SerializeNative, and is only legal on the mirror structs declared in NoExportTypes.h");
 				}
+			}
+
+			// Make sure that we don't have too many base structs or classes
+			if (BaseIdentifiers != null && BaseIdentifiers.Count > 0)
+			{
+				this.LogError("USTRUCTs can only have one USTRUCT base.  Wrap any extra bases in a '#if CPP' block.  Replication will not be supported on any extra bases.");
 			}
 
 			// Validate the engine name
@@ -950,24 +970,29 @@ namespace EpicGames.UHT.Types
 		}
 		#endregion
 
-
 		/// <inheritdoc/>
-		protected override void AppendVersePath(StringBuilder builder, UhtVerseFullNameMode mode, bool isTopLevel)
+		protected override void AppendVerseMyScope(StringBuilder builder, UhtVerseNameMode mode, bool isTopLevel)
 		{
-			if (!isTopLevel || (mode == UhtVerseFullNameMode.Qualified && ScriptStructExportFlags.HasAnyFlags(UhtScriptStructExportFlags.IsVerseParametric)))
+			if (!isTopLevel || (mode == UhtVerseNameMode.Qualified && ScriptStructExportFlags.HasAnyFlags(UhtScriptStructExportFlags.IsVerseParametric)))
 			{
 				builder.Append('/').Append(VerseName);
 			}
 		}
 
 		/// <inheritdoc/>
-		protected override void AppendVerseName(StringBuilder builder, UhtVerseFullNameMode mode)
+		protected override void AppendVerseName(StringBuilder builder, UhtVerseNameMode mode)
 		{
 			builder.Append(VerseName);
-			if (mode == UhtVerseFullNameMode.Qualified && ScriptStructExportFlags.HasAnyFlags(UhtScriptStructExportFlags.IsVerseParametric))
+			if (mode == UhtVerseNameMode.Qualified && ScriptStructExportFlags.HasAnyFlags(UhtScriptStructExportFlags.IsVerseParametric))
 			{
 				builder.Append("(t)");
 			}
+		}
+
+		/// <inheritdoc/>
+		public override StringBuilder AppendForwardDeclaration(StringBuilder builder)
+		{
+			return builder.Append($"struct {SourceName};");
 		}
 
 		/// <inheritdoc/>
@@ -978,16 +1003,22 @@ namespace EpicGames.UHT.Types
 				collector.AddSingleton(this);
 			}
 			collector.AddExportType(this);
-			collector.AddDeclaration(this, true);
-			collector.AddCrossModuleReference(this, true);
+			collector.AddDeclaration(this, UhtSingletonType.Registered);
+			collector.AddCrossModuleReference(this, UhtSingletonType.Registered);
 			if (SuperScriptStruct != null)
 			{
-				collector.AddCrossModuleReference(SuperScriptStruct, true);
+				collector.AddCrossModuleReference(SuperScriptStruct, UhtSingletonType.Registered);
 			}
-			collector.AddCrossModuleReference(Package, true);
+			collector.AddCrossModuleReference(Package, UhtSingletonType.Registered);
 			foreach (UhtType child in Children)
 			{
 				child.CollectReferences(collector);
+			}
+
+			collector.AddCrossModuleReference(Session.UScriptStruct, UhtSingletonType.ConstInit);
+			for (UhtStruct? superStruct = SuperScriptStruct; superStruct is not null; superStruct = superStruct.SuperStruct)
+			{
+				collector.AddCrossModuleReference(superStruct, UhtSingletonType.ConstInit);
 			}
 		}
 

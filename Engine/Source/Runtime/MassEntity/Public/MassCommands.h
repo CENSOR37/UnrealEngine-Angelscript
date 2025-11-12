@@ -8,6 +8,7 @@
 #include "MassEntityTypes.h"
 #include "MassEntityUtils.h"
 #include "MassEntityManager.h"
+#include "MassDebuggerBreakpoints.h"
 #include "MassCommands.generated.h"
 
 /**
@@ -75,6 +76,18 @@ namespace UE::Mass::Utils
 	}
 } // namespace UE::Mass::Utils
 
+namespace UE::Mass::Command
+{
+	template<typename T>
+	struct TCommandTraits final
+	{
+		enum
+		{
+			RequiresUniqueHandling = false
+		};
+	};
+};
+
 struct FMassBatchedCommand
 {
 	FMassBatchedCommand() = default;
@@ -87,9 +100,24 @@ struct FMassBatchedCommand
 		, DebugName(DebugName)
 	{}
 #endif // CSV_PROFILER_STATS || WITH_MASSENTITY_DEBUG
-	virtual ~FMassBatchedCommand() { Reset(); }
+	virtual ~FMassBatchedCommand()
+	{
+		Reset();
+	}
 
-	virtual void Execute(FMassEntityManager& EntityManager) const = 0;
+	UE_DEPRECATED(5.7, "Mass Commands: CONST Execute function is deprecated in 5.7 and will be removed by 5.9. Use Run instead.")
+	virtual void Execute(FMassEntityManager& EntityManager) const
+	{
+		ensureMsgf(false, TEXT("FMassBatchedCommand::Execute is DEPRECATED, override Run function instead."));
+	}
+
+	virtual void Run(FMassEntityManager& EntityManager)
+	{
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+		Execute(EntityManager);
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	}
+
 	virtual void Reset()
 	{
 		bHasWork = false;
@@ -189,8 +217,16 @@ struct FMassCommandDestroyEntities : public FMassBatchedEntityCommand
 	{
 	}
 
+#if WITH_MASSENTITY_DEBUG
+	template<typename T>
+	static bool CheckBreakpoints(T Entity)
+	{
+		return UE::Mass::Debug::FBreakpoint::CheckDestroyEntityBreakpoints(Entity);
+	}
+#endif // WITH_MASSENTITY_DEBUG
+
 protected:
-	virtual void Execute(FMassEntityManager& EntityManager) const override
+	virtual void Run(FMassEntityManager& EntityManager) override
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(MassCommandDestroyEntities_Execute);
 
@@ -212,8 +248,16 @@ struct FMassCommandAddFragmentsInternal : public FMassBatchedEntityCommand
 		, FragmentsAffected(UE::Mass::Utils::ConstructFragmentBitSet<CheckTime, TTypes...>())
 	{}
 
+#if WITH_MASSENTITY_DEBUG
+	template<typename T>
+	static bool CheckBreakpoints(T Entity, TTypes... InFragments)
+	{
+		return UE::Mass::Debug::FBreakpoint::CheckFragmentAddBreakpoints(Entity, Forward<TTypes>(InFragments)...);
+	}
+#endif // WITH_MASSENTITY_DEBUG
+
 protected:
-	virtual void Execute(FMassEntityManager& EntityManager) const override
+	virtual void Run(FMassEntityManager& EntityManager) override
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(MassCommandAddFragments_Execute);
 		TArray<FMassArchetypeEntityCollection> EntityCollections;
@@ -235,8 +279,16 @@ struct FMassCommandRemoveFragmentsInternal : public FMassBatchedEntityCommand
 		, FragmentsAffected(UE::Mass::Utils::ConstructFragmentBitSet<CheckTime, TTypes...>())
 	{}
 
+#if WITH_MASSENTITY_DEBUG
+	template<typename T>
+	static bool CheckBreakpoints(T Entity, TTypes... InFragments)
+	{
+		return UE::Mass::Debug::FBreakpoint::CheckFragmentRemoveBreakpoints(Entity, Forward<TTypes>(InFragments)...);
+	}
+#endif // WITH_MASSENTITY_DEBUG
+
 protected:
-	virtual void Execute(FMassEntityManager& EntityManager) const override
+	virtual void Run(FMassEntityManager& EntityManager) override
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(MassCommandRemoveFragments_Execute);
 		TArray<FMassArchetypeEntityCollection> EntityCollections;
@@ -266,7 +318,7 @@ struct FMassCommandChangeTags : public FMassBatchedEntityCommand
 	{}
 
 protected:
-	virtual void Execute(FMassEntityManager& EntityManager) const override
+	virtual void Run(FMassEntityManager& EntityManager) override
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(MassCommandChangeTags_Execute);
 		TArray<FMassArchetypeEntityCollection> EntityCollections;
@@ -314,6 +366,14 @@ struct FMassCommandRemoveTagsInternal : public FMassCommandChangeTags
 			UE::Mass::Utils::ConstructTagBitSet<CheckTime, TTypes...>()
 			DEBUG_NAME("RemoveTags"))
 	{}
+
+#if WITH_MASSENTITY_DEBUG
+	template<typename T>
+	static bool CheckBreakpoints(T Entity, TTypes... InFragments)
+	{
+		return UE::Mass::Debug::FBreakpoint::CheckFragmentAddBreakpoints(Entity, Forward<TTypes>(InFragments)...);
+	}
+#endif // WITH_MASSENTITY_DEBUG
 };
 
 template<typename T>
@@ -357,6 +417,13 @@ struct FMassCommandAddFragmentInstances : public FMassBatchedEntityCommand
 		Fragments.Add(InFragments...);
 	}
 
+#if WITH_MASSENTITY_DEBUG
+	static bool CheckBreakpoints(const FMassEntityHandle Entity, TOthers... InFragments)
+	{
+		return UE::Mass::Debug::FBreakpoint::CheckFragmentAddBreakpoints(Entity, Forward<TOthers>(InFragments)...);
+	}
+#endif // WITH_MASSENTITY_DEBUG
+
 protected:
 	virtual void Reset() override
 	{
@@ -369,7 +436,7 @@ protected:
 		return Super::GetAllocatedSize() + Fragments.GetAllocatedSize() + FragmentsAffected.GetAllocatedSize();
 	}
 
-	virtual void Execute(FMassEntityManager& EntityManager) const override
+	virtual void Run(FMassEntityManager& EntityManager) override
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(MassCommandAddFragmentInstances_Execute);
 
@@ -388,6 +455,38 @@ protected:
 	const FMassFragmentBitSet FragmentsAffected;
 };
 
+/**
+ * Command capable of adding any element type, be it a fragment or a tag.
+ * Note that this type of command can only be added via PushUniqueCommand
+ */
+struct FMassCommandAddElement : public FMassBatchedEntityCommand
+{
+	using Super = FMassBatchedEntityCommand;
+
+	FMassCommandAddElement(const TNotNull<const UScriptStruct*> InElementType)
+		: Super(EMassCommandOperationType::Add DEBUG_NAME("AddElement"))
+		, ElementType(InElementType)
+	{}
+
+protected:
+	virtual void Run(FMassEntityManager& EntityManager) override
+	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(MassCommandAddElement_Execute);
+		EntityManager.AddElementToEntities(TargetEntities, ElementType);
+	}
+
+	TNotNull<const UScriptStruct*> ElementType;
+};
+
+template<>
+struct UE::Mass::Command::TCommandTraits<FMassCommandAddElement> final
+{
+	enum
+	{
+		RequiresUniqueHandling = true
+	};
+};;
+
 template<typename... TOthers>
 struct FMassCommandBuildEntity : public FMassCommandAddFragmentInstances<TOthers...>
 {
@@ -398,9 +497,16 @@ struct FMassCommandBuildEntity : public FMassCommandAddFragmentInstances<TOthers
 	{
 	}
 
+#if WITH_MASSENTITY_DEBUG
+	static bool CheckBreakpoints(TOthers... InFragments)
+	{
+		return UE::Mass::Debug::FBreakpoint::CheckCreateEntityBreakpoints(Forward<TOthers>(InFragments)...);
+	}
+#endif // WITH_MASSENTITY_DEBUG
+
 protected:
 
-	virtual void Execute(FMassEntityManager& EntityManager) const override
+	virtual void Run(FMassEntityManager& EntityManager) override
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(MassCommandBuildEntity_Execute);
 
@@ -450,6 +556,14 @@ struct FMassCommandBuildEntityWithSharedFragments : public FMassBatchedCommand
 		bHasWork = true;
 	}
 
+#if WITH_MASSENTITY_DEBUG
+	static bool CheckBreakpoints(TOthers... InFragments)
+	{
+		// debugger doesn't currently support shared fragment filtering, so just send the others
+		return UE::Mass::Debug::FBreakpoint::CheckCreateEntityBreakpoints(Forward<TOthers>(InFragments)...);
+	}
+#endif // WITH_MASSENTITY_DEBUG
+
 protected:
 	virtual SIZE_T GetAllocatedSize() const override
 	{
@@ -463,7 +577,7 @@ protected:
 		return TotalSize;
 	}
 
-	virtual void Execute(FMassEntityManager& EntityManager) const 
+	virtual void Run(FMassEntityManager& EntityManager) override
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(MassCommandBuildEntityWithSharedFragments_Execute);
 
@@ -560,7 +674,7 @@ protected:
 		return DeferredFunctions.GetAllocatedSize();
 	}
 
-	virtual void Execute(FMassEntityManager& EntityManager) const override
+	virtual void Run(FMassEntityManager& EntityManager) override
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(MassDeferredCommand_Execute);
 

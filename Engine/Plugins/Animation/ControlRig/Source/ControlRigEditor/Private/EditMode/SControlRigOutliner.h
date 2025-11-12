@@ -14,6 +14,8 @@
 #include "Editor/SRigHierarchyTreeView.h"
 #include "Widgets/SBoxPanel.h"
 
+#define UE_API CONTROLRIGEDITOR_API
+
 
 class ISequencer;
 class SExpandableArea;
@@ -34,7 +36,7 @@ typedef STreeView<TSharedPtr<FMultiRigTreeElement>>::FOnSetExpansionRecursive FO
 
 uint32 GetTypeHash(const FMultiRigData& Data);
 
-struct CONTROLRIGEDITOR_API FMultiRigTreeDelegates
+struct FMultiRigTreeDelegates
 {
 	FOnGetRigTreeDisplaySettings OnGetDisplaySettings;
 	FOnMultiRigTreeSelectionChanged OnSelectionChanged;
@@ -79,7 +81,7 @@ struct CONTROLRIGEDITOR_API FMultiRigTreeDelegates
 		OnSelectionChanged.ExecuteIfBound(Selection, SelectInfo);
 	}
 
-	static FRigTreeDisplaySettings DefaultDisplaySettings;
+	static UE_API FRigTreeDisplaySettings DefaultDisplaySettings;
 	bool bIsChangingRigHierarchy;
 };
 
@@ -88,7 +90,7 @@ class FMultiRigData
 {
 
 public:
-	enum EMultiRigDataType
+	enum EMultiRigDataType : uint8
 	{
 		EMultiRigDataType_ControlRig,
 		EMultiRigDataType_Element,
@@ -96,7 +98,8 @@ public:
 		EMultiRigDataType_Component,
 		EMultiRigDataType_Actor,
 
-		EMultiRigDataType_MAX
+		EMultiRigDataType_MAX,
+		EMultiRigDataType_Invalid = EMultiRigDataType_MAX,
 	};
 	
 	FMultiRigData() { Type = EMultiRigDataType_ControlRig; };
@@ -108,6 +111,7 @@ public:
 	FText GetToolTipText(const FRigTreeDisplaySettings& Settings) const;
 	bool operator == (const FMultiRigData & Other) const;
 	bool IsValid() const;
+	void Reset() { Type = EMultiRigDataType_Invalid; }
 	URigHierarchy* GetHierarchy() const;
 	bool IsModularRig() const;
 	FRigModuleInstance* GetModuleInstance() const;
@@ -123,6 +127,7 @@ public:
 	
 	void SetElementKey(const FRigElementKey& InKey) { Type = EMultiRigDataType_Element; Key = InKey; }
 	void SetItemName(EMultiRigDataType InType, const FName& InName) { Type = InType; Name = InName; }
+	void SetUniqueID(const uint32 InID) { UniqueID = InID; }
 	
 	TWeakObjectPtr<UControlRig> WeakControlRig;
 	EMultiRigDataType Type;
@@ -131,6 +136,7 @@ private:
 	
 	TOptional<FName> Name;
 	TOptional<FRigElementKey> Key;
+	TOptional<uint32> UniqueID;
 	
 	mutable TOptional<FText> CachedDisplayName;
 };
@@ -256,12 +262,12 @@ public:
 	TArray<URigHierarchy*> GetHierarchy() const;
 	void SetControlRigs(const TArrayView<TWeakObjectPtr<UControlRig>>& InControlRigs);
 
-	/** Requests a tree view refresh. The actual refresh will be done lazily.
-	 * Note that the refresh function will be set to RefreshTreeView if no function is passed. 
-	 * InRefreshFunction can capture what's necessary if anything has to be done once the tree rebuilt. */
-	void RequestTreeViewRefresh(TFunction<void()>&& InRefreshFunction = nullptr);
+	/** Requests a tree view refresh. The actual refresh will be done lazily. */
+	void RequestTreeViewRefresh();
 
 	TSharedPtr<FMultiRigTreeElement> GetParentElement(TSharedPtr<FMultiRigTreeElement> InElement) const;
+
+	void ScrollToElement(const FMultiRigData& InElement);
 	
 private:
 
@@ -285,6 +291,8 @@ private:
 
 	/** Pending function to refresh the tree view. */
 	TWeakPtr<FActiveTimerHandle> PendingTreeViewRefreshHandle;
+	bool bRefreshPending = false;
+	FMultiRigData ScrollToElementAfterRefresh;
 	void UnregisterPendingRefresh();
 	void RefreshTreeView();
 };
@@ -317,6 +325,9 @@ public:
 	bool CanToggleModuleManipulators() const;
 	bool IsFocusingOnSelection() const;
 	void ToggleFocusOnSelection();
+	void SetMultiRigMode(const EMultiRigTreeDisplayMode InMode);
+	bool IsMultiRigMode(const EMultiRigTreeDisplayMode InMode);
+	EMultiRigTreeDisplayMode GetMultiRigMode();
 
 private:
 
@@ -342,6 +353,7 @@ class SControlRigOutliner : public FControlRigBaseDockableView, public SCompound
 	void Construct(const FArguments& InArgs, FControlRigEditMode& InEditMode);
 
 	//FControlRigBaseDockableView overrides
+	virtual TSharedRef<FControlRigBaseDockableView> AsSharedWidget() override { return SharedThis(this); }
 	virtual void SetEditMode(FControlRigEditMode& InEditMode) override;
 private:
 	virtual void HandleControlAdded(UControlRig* ControlRig, bool bIsAdded) override;
@@ -368,3 +380,5 @@ private:
 	//set of control rigs we are bound too and need to clear delegates from
 	TArray<TWeakObjectPtr<UControlRig>> BoundControlRigs;
 };
+
+#undef UE_API

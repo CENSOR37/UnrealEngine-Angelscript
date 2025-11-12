@@ -5,6 +5,7 @@
 #include "UObject/Class.h"
 #include "StructUtils.h"
 #include "StructUtils/StructView.h"
+#include <type_traits>
 
 ///////////////////////////////////////////////////////////////// FStructArrayView /////////////////////////////////////////////////////////////////
 
@@ -21,7 +22,7 @@ struct FStructArrayView
 	template<typename T>
 	explicit FStructArrayView(TArray<T>& InArray)
 		: DataPtr(InArray.GetData())
-		, ScriptStruct(StaticStruct<typename TRemoveReference<T>::Type>())
+		, ScriptStruct(StaticStruct<std::remove_reference_t<T>>())
 		, ElementSize(sizeof(T))
 		, ArrayNum(InArray.Num())
 	{}
@@ -29,7 +30,7 @@ struct FStructArrayView
 	template<typename T>
 	explicit FStructArrayView(TArrayView<T> InArrayView)
 		: DataPtr(InArrayView.GetData())
-		, ScriptStruct(StaticStruct<typename TRemoveReference<T>::Type>())
+		, ScriptStruct(StaticStruct<std::remove_reference_t<T>>())
 		, ElementSize(sizeof(T))
 		, ArrayNum(InArrayView.Num())
 	{}
@@ -151,7 +152,7 @@ struct FStructArrayView
 	 *
 	 * @returns Size in bytes of array type.
 	 */
-	FORCEINLINE_DEBUGGABLE uint32 GetTypeSize() const
+	UE_FORCEINLINE_HINT uint32 GetTypeSize() const
 	{
 		return ElementSize;
 	}
@@ -353,13 +354,13 @@ struct FStructArrayView
 			return (*Owner)[Index];
 		}
 
-		FORCEINLINE bool operator == (const FIterator& Other) const
+		inline bool operator == (const FIterator& Other) const
 		{
 			return Owner == Other.Owner
 				&& Index == Other.Index;
 		}
 
-		FORCEINLINE bool operator != (const FIterator& Other) const
+		UE_FORCEINLINE_HINT bool operator != (const FIterator& Other) const
 		{
 			return !(*this == Other);
 		}
@@ -370,11 +371,11 @@ struct FStructArrayView
 	};
 
 	/** Ranged iteration support. DO NOT USE DIRECTLY. */
-	FORCEINLINE FIterator begin() const { return FIterator(*this, 0); }
-	FORCEINLINE FIterator end() const { return FIterator(*this, Num()); }
+	UE_FORCEINLINE_HINT FIterator begin() const { return FIterator(*this, 0); }
+	UE_FORCEINLINE_HINT FIterator end() const { return FIterator(*this, Num()); }
 
 	/** Swaps the elements at the specified Indicies. The indicies must be valid! */
-	FORCEINLINE void Swap(const int32 Index1, const int32 Index2)
+	UE_FORCEINLINE_HINT void Swap(const int32 Index1, const int32 Index2)
 	{
 		FMemory::Memswap(GetDataAt(Index1), GetDataAt(Index2), ElementSize); // GetDataAt() calls RangeCheck().
 	}
@@ -400,7 +401,7 @@ struct FConstStructArrayView
 	template<typename T>
 	explicit FConstStructArrayView(TArray<T>& InArray)
 		: DataPtr(InArray.GetData())
-		, ScriptStruct(StaticStruct<typename TRemoveReference<T>::Type>())
+		, ScriptStruct(StaticStruct<std::remove_reference_t<T>>())
 		, ElementSize(sizeof(T))
 		, ArrayNum(InArray.Num())
 	{}
@@ -408,7 +409,7 @@ struct FConstStructArrayView
 	template<typename T>
 	explicit FConstStructArrayView(TArrayView<T> InArrayView)
 		: DataPtr(InArrayView.GetData())
-		, ScriptStruct(StaticStruct<typename TRemoveReference<T>::Type>())
+		, ScriptStruct(StaticStruct<std::remove_reference_t<T>>())
 		, ElementSize(sizeof(T))
 		, ArrayNum(InArrayView.Num())
 	{}
@@ -471,7 +472,7 @@ struct FConstStructArrayView
 	 * @param Index Starting index of the slice.
 	 * @param InNum Length of the slice.
 	 */
-	FORCEINLINE void SliceRangeCheck(int32 Index, int32 InNum) const
+	inline void SliceRangeCheck(int32 Index, int32 InNum) const
 	{
 		checkf(Index >= 0, TEXT("Invalid index (%d)"), Index);
 		checkf(InNum >= 0, TEXT("Invalid count (%d)"), InNum);
@@ -528,7 +529,7 @@ struct FConstStructArrayView
 	 *
 	 * @returns Size in bytes of array type.
 	 */
-	FORCEINLINE_DEBUGGABLE uint32 GetTypeSize()
+	UE_FORCEINLINE_HINT uint32 GetTypeSize()
 	{
 		return ElementSize;
 	}
@@ -552,7 +553,8 @@ struct FConstStructArrayView
 	 * @returns const pointer to indexed element.
 	 */
 	template<typename T>
-	constexpr typename TEnableIf<TIsConst<T>::Value, T*>::Type GetPtrAt(const int32 Index) const
+		requires (std::is_const_v<T>)
+	constexpr T* GetPtrAt(const int32 Index) const
 	{
 		return UE::StructUtils::GetStructPtr<T>(ScriptStruct, GetDataAt(Index)); // GetDataAt() calls RangeCheck().
 	}
@@ -565,7 +567,8 @@ struct FConstStructArrayView
 	 * @returns const reference to indexed element.
 	 */
 	template<typename T>
-	constexpr typename TEnableIf<TIsConst<T>::Value, T&>::Type GetAt(const int32 Index) const
+		requires (std::is_const_v<T>)
+	constexpr T& GetAt(const int32 Index) const
 	{
 		return UE::StructUtils::GetStructRef<T>(ScriptStruct, GetDataAt(Index)); // GetDataAt() calls RangeCheck().
 	}
@@ -589,7 +592,8 @@ struct FConstStructArrayView
 	 * @returns const reference to n-th last element from the array.
 	 */
 	template<typename T>
-	constexpr typename TEnableIf<TIsConst<T>::Value, T&>::Type Last(int32 IndexFromTheEnd = 0) const
+		requires (std::is_const_v<T>)
+	constexpr T& Last(int32 IndexFromTheEnd = 0) const
 	{
 		return GetAt<T>(ArrayNum - IndexFromTheEnd - 1);
 	}
@@ -691,13 +695,13 @@ struct FConstStructArrayView
 			return (*Owner)[Index];
 		}
 
-		FORCEINLINE bool operator == (const FIterator& Other) const
+		inline bool operator == (const FIterator& Other) const
 		{
 			return Owner == Other.Owner
 				&& Index == Other.Index;
 		}
 
-		FORCEINLINE bool operator != (const FIterator& Other) const
+		UE_FORCEINLINE_HINT bool operator != (const FIterator& Other) const
 		{
 			return !(*this == Other);
 		}
@@ -708,8 +712,8 @@ struct FConstStructArrayView
 	};
 
 	/** Ranged iteration support. DO NOT USE DIRECTLY. */
-	FORCEINLINE FIterator begin() const { return FIterator(*this, 0); }
-	FORCEINLINE FIterator end() const { return FIterator(*this, Num()); }
+	UE_FORCEINLINE_HINT FIterator begin() const { return FIterator(*this, 0); }
+	UE_FORCEINLINE_HINT FIterator end() const { return FIterator(*this, Num()); }
 
 private:
 	const void* DataPtr = nullptr;

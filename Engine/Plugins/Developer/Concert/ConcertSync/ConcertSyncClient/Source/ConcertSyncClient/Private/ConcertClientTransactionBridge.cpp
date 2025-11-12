@@ -22,12 +22,15 @@
 #include "UObject/SoftObjectPath.h"
 #include "UObject/WeakObjectPtr.h"
 
+
 #if WITH_EDITOR
 	#include "Editor.h"
 	#include "UnrealEdGlobals.h"
 	#include "Editor/UnrealEdEngine.h"
 	#include "Editor/TransBuffer.h"
 	#include "Engine/Selection.h"
+
+	#include "Framework/Commands/UIAction.h"
 
 	#include "Elements/Framework/EngineElementsLibrary.h"
 	#include "Elements/Framework/TypedElementSelectionSet.h"
@@ -45,6 +48,33 @@ static TAutoConsoleVariable<int32> CVarIgnoreTransactionIncludeFilter(TEXT("Conc
 static TAutoConsoleVariable<int32> CVarAlwaysSuspendBroadcastUndoRedo(TEXT("Concert.AlwaysSuspendBroadcastUndoRedo"), 0,
 																	  TEXT("Always suspend the undo/redo broadcast message. Can help with transactions that steal user focus."));
 
+#if WITH_EDITOR
+
+void ReportCurrentTransactionState()
+{
+	UE_LOG(LogConcert, Display, TEXT("Undo/Redo GIsTransacting is %s."), GIsTransacting ? TEXT("true") : TEXT("false"));
+	UE_LOG(LogConcert, Display, TEXT("GEditor->CanTransact() is %s."), GEditor && GEditor->CanTransact() ? TEXT("true") : TEXT("false"));
+	UE_LOG(LogConcert, Display, TEXT("GEditor->IsTransactionActive() is %s."), GEditor && GEditor->IsTransactionActive() ? TEXT("true") : TEXT("false"));
+}
+
+void ResetTransaction()
+{
+	if (GEditor)
+	{
+		GEditor->ResetTransaction(LOCTEXT("ConcertDebugCvarReset", "Reset by console variable command."));
+	}
+}
+
+FAutoConsoleCommand CVarReportCurrentTransactionState(TEXT("Concert.Debug.ReportTransactionState"),
+	TEXT("Report to the log file the current transaction state."),
+	FExecuteAction::CreateStatic(&ReportCurrentTransactionState));
+
+FAutoConsoleCommand CVarResetTransaction(TEXT("Concert.Debug.ResetTransaction"),
+	TEXT("Reset the current open transaction."),
+	FExecuteAction::CreateStatic(&ResetTransaction));
+
+#endif // WITH_EDITOR
+	   
 UClass* LoadClassHelper(const FSoftClassPath& ClassPath)
 {
 	static TMap<FSoftClassPath, TWeakObjectPtr<UClass>> ClassCache;
@@ -332,7 +362,7 @@ struct FEditorTransactionNotification
 #endif
 
 
-void ProcessTransactionEvent(const FConcertTransactionEventBase& InEvent, const FConcertSessionVersionInfo* InVersionInfo, const TArray<FName>& InPackagesToProcess, const FConcertLocalIdentifierTable* InLocalIdentifierTablePtr, const bool bIsSnapshot, const FConcertSyncWorldRemapper& WorldRemapper, const bool bIncludeEditorOnlyProperties)
+void ProcessTransactionEvent(const FConcertTransactionEventBase& InEvent, const FConcertSessionVersionInfo* InVersionInfo, const TArray<FName>& InPackagesToProcess, const FConcertLocalIdentifierTable* InLocalIdentifierTablePtr, const bool bIsSnapshot, const FConcertSyncWorldRemapper& WorldRemapper, const bool bIncludeEditorOnlyProperties, IConcertClientTransactionBridge::FRemoteTransactionResult* ResultInfo)
 {
 	// Transactions are applied in multiple-phases...
 	//	0) Sort the objects to be processed; creation needs to happen parent->child, and update needs to happen child->parent
@@ -485,10 +515,41 @@ void ProcessTransactionEvent(const FConcertTransactionEventBase& InEvent, const 
 			}
 		}
 
-		// Run any deferred object factory initialization
-		for (const TTuple<const UConcertClientObjectFactory*, TArray<UObject*>>& ObjectsPendingInitializationPair : ObjectsPendingInitialization)
+		// Track the extended result info for the objects, if requested
+		if (ResultInfo)
 		{
-			ObjectsPendingInitializationPair.Key->InitializeObjects(ObjectsPendingInitializationPair.Value);
+			for (int32 ObjectIndex = 0; ObjectIndex < SortedExportedObjects.Num(); ++ObjectIndex)
+			{
+				ConcertSyncClientUtil::FGetObjectResult& TransactionObjectRef = TransactionObjects[ObjectIndex];
+				const FConcertExportedObject& ObjectUpdate = *SortedExportedObjects[ObjectIndex];
+
+				if (TransactionObjectRef.Obj)
+				{
+					IConcertClientTransactionBridge::FRemoteTransactionObjectResult& ObjectResultInfo = ResultInfo->Objects.AddDefaulted_GetRef();
+					ObjectResultInfo.ObjectPath = TransactionObjectRef.Obj;
+					ObjectResultInfo.ObjectIndex = &ObjectUpdate - InEvent.ExportedObjects.GetData();
+					ObjectResultInfo.bNewlyCreated = NewlyCreatedObjects.Contains(TransactionObjectRef.Obj);
+				}
+			}
+		}
+
+		// Run any deferred object factory initialization
+		if (ObjectsPendingInitialization.Num() > 0)
+		{
+			// If factories have initialization order dependencies, then make sure and respect those
+			TArray<const UConcertClientObjectFactory*, TInlineAllocator<4>> SortedFactories;
+			ObjectsPendingInitialization.GetKeys(SortedFactories);
+			Algo::Sort(SortedFactories,
+				[](const UConcertClientObjectFactory* ThisFactory, const UConcertClientObjectFactory* OtherFactory)
+				{
+					return ThisFactory->ShouldInitializeObjectsBefore(OtherFactory);
+				});
+
+			for (const UConcertClientObjectFactory* Factory : SortedFactories)
+			{
+				const TArray<UObject*>& Objects = ObjectsPendingInitialization.FindChecked(Factory);
+				Factory->InitializeObjects(Objects);
+			}
 		}
 	}
 
@@ -566,7 +627,6 @@ void ProcessTransactionEvent(const FConcertTransactionEventBase& InEvent, const 
 				FEditPropertyChain PropertyChain;
 				PropertyChain.AddHead(TransactionProp);
 				FCoreUObjectDelegates::OnPreObjectPropertyChanged.Broadcast(TransactionObject, PropertyChain);
-				FOverridableManager::Get().PreOverrideProperty(TransactionObject, PropertyChain);
 			}
 		}
 	}
@@ -657,11 +717,11 @@ void ProcessTransactionEvent(const FConcertTransactionEventBase& InEvent, const 
 					TransactionObject->PostEditChange();
 				}
 
-				FPropertyChangedEvent PropertyChangedEvent(TransactionProp, bIsSnapshot ? EPropertyChangeType::Interactive : EPropertyChangeType::Unspecified);
-				FCoreUObjectDelegates::OnObjectPropertyChanged.Broadcast(TransactionObject, PropertyChangedEvent);
 				FEditPropertyChain PropertyChain;
 				PropertyChain.AddHead(TransactionProp);
-				FOverridableManager::Get().PostOverrideProperty(TransactionObject, PropertyChangedEvent, PropertyChain);
+				FPropertyChangedEvent PropertyChangedEvent(TransactionProp, bIsSnapshot ? EPropertyChangeType::Interactive : EPropertyChangeType::Unspecified);
+				FPropertyChangedChainEvent PropertyChangedChainEvent (PropertyChain, PropertyChangedEvent);
+				FCoreUObjectDelegates::OnPostObjectPropertyChanged.Broadcast(TransactionObject, PropertyChangedChainEvent);
 			}
 		}
 
@@ -785,14 +845,14 @@ FOnConcertConflictResolutionForPendingSend& FConcertClientTransactionBridge::OnC
 }
 
 
-void FConcertClientTransactionBridge::ApplyRemoteTransaction(const FConcertTransactionEventBase& InEvent, const FConcertSessionVersionInfo* InVersionInfo, const TArray<FName>& InPackagesToProcess, const FConcertLocalIdentifierTable* InLocalIdentifierTablePtr, const bool bIsSnapshot)
+void FConcertClientTransactionBridge::ApplyRemoteTransaction(const FConcertTransactionEventBase& InEvent, const FConcertSessionVersionInfo* InVersionInfo, const TArray<FName>& InPackagesToProcess, const FConcertLocalIdentifierTable* InLocalIdentifierTablePtr, const bool bIsSnapshot, FRemoteTransactionResult* ResultInfo)
 {
-	ConcertClientTransactionBridgeUtil::ProcessTransactionEvent(InEvent, InVersionInfo, InPackagesToProcess, InLocalIdentifierTablePtr, bIsSnapshot, FConcertSyncWorldRemapper(), bIncludeEditorOnlyProperties);
+	ConcertClientTransactionBridgeUtil::ProcessTransactionEvent(InEvent, InVersionInfo, InPackagesToProcess, InLocalIdentifierTablePtr, bIsSnapshot, FConcertSyncWorldRemapper(), bIncludeEditorOnlyProperties, ResultInfo);
 }
 
-void FConcertClientTransactionBridge::ApplyRemoteTransaction(const FConcertTransactionEventBase& InEvent, const FConcertSessionVersionInfo* InVersionInfo, const TArray<FName>& InPackagesToProcess, const FConcertLocalIdentifierTable* InLocalIdentifierTablePtr, const bool bIsSnapshot, const FConcertSyncWorldRemapper& ConcertSyncWorldRemapper)
+void FConcertClientTransactionBridge::ApplyRemoteTransaction(const FConcertTransactionEventBase& InEvent, const FConcertSessionVersionInfo* InVersionInfo, const TArray<FName>& InPackagesToProcess, const FConcertLocalIdentifierTable* InLocalIdentifierTablePtr, const bool bIsSnapshot, const FConcertSyncWorldRemapper& ConcertSyncWorldRemapper, FRemoteTransactionResult* ResultInfo)
 {
-	ConcertClientTransactionBridgeUtil::ProcessTransactionEvent(InEvent, InVersionInfo, InPackagesToProcess, InLocalIdentifierTablePtr, bIsSnapshot, ConcertSyncWorldRemapper, bIncludeEditorOnlyProperties);
+	ConcertClientTransactionBridgeUtil::ProcessTransactionEvent(InEvent, InVersionInfo, InPackagesToProcess, InLocalIdentifierTablePtr, bIsSnapshot, ConcertSyncWorldRemapper, bIncludeEditorOnlyProperties, ResultInfo);
 }
 
 bool& FConcertClientTransactionBridge::GetIgnoreLocalTransactionsRef()

@@ -12,7 +12,7 @@
 #include "MuR/SerialisationPrivate.h"
 
 
-namespace mu
+namespace UE::Mutable::Private
 {
 	MUTABLE_IMPLEMENT_POD_SERIALISABLE(float);    
 	MUTABLE_IMPLEMENT_POD_SERIALISABLE(double);   
@@ -96,7 +96,7 @@ namespace mu
     }
 
 	
-    FInputMemoryStream::FInputMemoryStream( const void* InBuffer, uint64 InSize )
+	FInputMemoryStream::FInputMemoryStream( const void* InBuffer, uint64 InSize )
     {
         Buffer = InBuffer;
         Size = InSize;

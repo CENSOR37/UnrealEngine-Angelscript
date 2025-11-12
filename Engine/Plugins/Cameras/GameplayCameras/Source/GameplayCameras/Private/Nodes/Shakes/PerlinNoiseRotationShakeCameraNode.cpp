@@ -10,6 +10,8 @@
 #include "Debug/CameraDebugRenderer.h"
 #include "Math/PerlinNoise.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(PerlinNoiseRotationShakeCameraNode)
+
 #define LOCTEXT_NAMESPACE "PerlinNoiseRotationShakeCameraNode"
 
 namespace UE::Cameras
@@ -109,9 +111,7 @@ void FPerlinNoiseRotationShakeCameraNodeEvaluator::OnRun(const FCameraNodeEvalua
 
 void FPerlinNoiseRotationShakeCameraNodeEvaluator::OnShakeResult(const FCameraNodeShakeParams& Params, FCameraNodeShakeResult& OutResult)
 {
-	FRotator3d Rotation = OutResult.ShakenResult.CameraPose.GetRotation();
-	Rotation += NoiseValue;
-	OutResult.ShakenResult.CameraPose.SetRotation(Rotation);
+	OutResult.ShakeDelta.Rotation += NoiseValue;
 	OutResult.ShakeTimeLeft = -1.f;
 }
 

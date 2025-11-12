@@ -87,6 +87,8 @@ void SDataflowEdNode::Construct(const FArguments& InArgs, UDataflowEdNode* InNod
 	DataflowGraphNode = Cast<UDataflowEdNode>(InNode);
 	DataflowInterface = InArgs._DataflowInterface;
 
+	this->TitleBorderMargin = FMargin(5.f, 5.f, 5.f, 5.f);
+
 	UpdateGraphNode();
 
 	//
@@ -121,8 +123,6 @@ TSharedPtr<SGraphPin> SDataflowEdNode::CreatePinWidget(UEdGraphPin* Pin) const
 
 			if (Pin->Direction == EEdGraphPinDirection::EGPD_Output)
 			{
-
-
 				if (FDataflowOutput* Output = DataflowNode->FindOutput(Pin->GetFName()))
 				{
 					if (const TSharedPtr<UE::Dataflow::FContext> DataflowContext = DataflowInterface->GetDataflowContext())
@@ -138,11 +138,8 @@ TSharedPtr<SGraphPin> SDataflowEdNode::CreatePinWidget(UEdGraphPin* Pin) const
 						//
 						bIsOutputInvalid = !NumKeys ||
 							!CacheKeys.Contains(Output->CacheKey()) ||
-						PRAGMA_DISABLE_DEPRECATION_WARNINGS  // Until LastModifiedTimestamp becomes private
-							DataflowNode->LastModifiedTimestamp.IsInvalid() ||
-							!DataflowContext->IsCacheEntryAfterTimestamp(Output->CacheKey(), DataflowNode->LastModifiedTimestamp);
-						PRAGMA_ENABLE_DEPRECATION_WARNINGS
-
+							DataflowNode->GetTimestamp().IsInvalid() ||
+							!DataflowContext->IsCacheEntryAfterTimestamp(Output->CacheKey(), DataflowNode->GetTimestamp());
 					}
 				}
 			}
@@ -188,7 +185,7 @@ TSharedRef<SWidget> SDataflowEdNode::CreateTitleRightWidget()
 				{
 					const bool bShouldWireframeRenderNode = (NewState == ECheckBoxState::Checked);
 					DataflowGraphNode->SetShouldWireframeRenderNode(bShouldWireframeRenderNode);
-					DataflowInterface->OnRenderToggleChanged();
+					DataflowInterface->OnRenderToggleChanged(DataflowGraphNode);
 				}
 			})
 				.IsEnabled_Lambda([this]()->bool
@@ -207,10 +204,12 @@ TSharedRef<SWidget> SDataflowEdNode::CreateTitleRightWidget()
 						.Image(this, &SDataflowEdNode::GetPinButtonImage)
 				];
 
+	const TSharedPtr<const FDataflowNode> DataflowNode = DataflowGraphNode ? DataflowGraphNode->GetDataflowNode() : TSharedPtr<const FDataflowNode>();
+
 	const bool bHasRenderingCheckBox = (
-		DataflowInterface->NodesHaveToggleWidget() && 
-		DataflowGraphNode->GetDataflowNode() &&
-		(DataflowGraphNode->GetDataflowNode()->GetRenderParameters().Num() || DataflowGraphNode->GetDataflowNode()->CanDebugDraw())
+		DataflowInterface->NodesHaveToggleWidget() &&
+		DataflowNode && 
+		(DataflowNode->NumOutputs() > 0 || DataflowNode->CanDebugDraw())
 		);
 
 	if (bHasRenderingCheckBox)
@@ -269,7 +268,17 @@ TArray<FOverlayWidgetInfo> SDataflowEdNode::GetOverlayWidgets(bool bSelected, co
 					FmtOptions.MaximumFractionalDigits = 2;
 					FmtOptions.MinimumFractionalDigits = 2;
 
-					PerfWidget->SetText(FText::Format(LOCTEXT("DataflowNodePerfDataFormat", "Time: {0} ms"), FText::AsNumber(PerfData.ExclusiveTimeMs, &FmtOptions)));
+					FText PerfText;
+					if (PerfData.NumCalls > 1)
+					{
+						PerfText = FText::Format(LOCTEXT("DataflowNodePerfDataWithCallFormat", "Time: {0} ms - {1} calls"), FText::AsNumber(PerfData.ExclusiveTimeMs, &FmtOptions), FText::AsNumber(PerfData.NumCalls));
+					}
+					else
+					{
+						PerfText = FText::Format(LOCTEXT("DataflowNodePerfDataFormat", "Time: {0} ms"), FText::AsNumber(PerfData.ExclusiveTimeMs, &FmtOptions));
+					}
+					
+					PerfWidget->SetText(PerfText);
 				}
 				else
 				{
@@ -314,7 +323,7 @@ TArray<FOverlayWidgetInfo> SDataflowEdNode::GetOverlayWidgets(bool bSelected, co
 	return Widgets;
 }
 
-const FSlateColor CExperimentalColor(FColor(26, 188, 156, 255)); // Turquoise
+const FSlateColor CExperimentalColor(FColor(13, 94, 78, 255)); // Darker Turquoise
 const FSlateColor CDeprecatedColor(FColor(46, 204, 113, 255)); // Emerald
 const FSlateColor CFailedColor(FColor(243, 156, 18, 255)); // Orange
 
@@ -375,25 +384,33 @@ void SDataflowEdNode::UpdateErrorInfo()
 
 FReply SDataflowEdNode::OnMouseButtonDoubleClick(const FGeometry& InMyGeometry, const FPointerEvent& InMouseEvent)
 {
-	if (InMouseEvent.GetModifierKeys().IsControlDown())
+	TSharedPtr<FDataflowNode> Node;
+	if (GraphNode)
 	{
-		if (GraphNode)
+		if (UDataflowEdNode* DataflowNode = Cast<UDataflowEdNode>(GraphNode))
 		{
-			if (UDataflowEdNode* DataflowNode = Cast<UDataflowEdNode>(GraphNode))
+			if (TSharedPtr<UE::Dataflow::FGraph> Graph = DataflowNode->GetDataflowGraph())
 			{
-				if (TSharedPtr<UE::Dataflow::FGraph> Graph = DataflowNode->GetDataflowGraph())
-				{
-					if (TSharedPtr<FDataflowNode> Node = Graph->FindBaseNode(DataflowNode->GetDataflowNodeGuid()))
-					{
-						if (FSourceCodeNavigation::CanNavigateToStruct(Node->TypedScriptStruct()))
-						{
-							FSourceCodeNavigation::NavigateToStruct(Node->TypedScriptStruct());
-						}
-					}
-				}
+				Node = Graph->FindBaseNode(DataflowNode->GetDataflowNodeGuid());
 			}
 		}
 	}
+
+	if (Node)
+	{
+		if (InMouseEvent.GetModifierKeys().IsControlDown())
+		{
+			if (FSourceCodeNavigation::CanNavigateToStruct(Node->TypedScriptStruct()))
+			{
+				FSourceCodeNavigation::NavigateToStruct(Node->TypedScriptStruct());
+			}
+		}
+		else
+		{
+			Node->OnDoubleClicked();
+		}
+	}
+	
 	return Super::OnMouseButtonDoubleClick(InMyGeometry, InMouseEvent);
 }
 
@@ -509,7 +526,8 @@ FReply SDataflowEdNode::OnShowHideInputs()
 				{
 					if (Input->GetCanHidePin())
 					{
-						MenuBuilder.AddMenuEntry(FText::FromName(Input->GetName()), LOCTEXT("UnhidePinTooltip", "Show/Hide pin"), FSlateIcon(),
+						FText InputName = DataflowNode->GetPinDisplayName(Input->GetName(), UE::Dataflow::FPin::EDirection::INPUT);
+						MenuBuilder.AddMenuEntry(InputName, LOCTEXT("UnhidePinTooltip", "Show/Hide pin"), FSlateIcon(),
 							FUIAction(
 								FExecuteAction::CreateUObject(DataflowGraphNode, &UDataflowEdNode::ToggleHideInputPin, Input->GetName()),
 								FCanExecuteAction::CreateUObject(DataflowGraphNode, &UDataflowEdNode::CanToggleHideInputPin, Input->GetName()),

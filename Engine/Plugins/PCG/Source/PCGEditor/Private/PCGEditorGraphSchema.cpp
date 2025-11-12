@@ -1,6 +1,6 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
-#include "PCGEditorGraphSchema.h"
+#include "Schema/PCGEditorGraphSchema.h"
 
 #include "PCGComponent.h"
 #include "PCGDataAsset.h"
@@ -14,20 +14,25 @@
 #include "Elements/PCGMakeConcreteElement.h"
 #include "Elements/PCGReroute.h"
 #include "Elements/PCGUserParameterGet.h"
+#include "Helpers/PCGHelpers.h"
+#include "Helpers/PCGPropertyHelpers.h"
+#include "Helpers/PCGSubgraphHelpers.h"
 
 #include "PCGEditor.h"
 #include "PCGEditorCommon.h"
 #include "PCGEditorGraph.h"
-#include "PCGEditorGraphSchemaActions.h"
 #include "PCGEditorSettings.h"
 #include "PCGEditorUtils.h"
-#include "Helpers/PCGPropertyHelpers.h"
 #include "Nodes/PCGEditorGraphNodeBase.h"
 #include "Nodes/PCGEditorGraphNodeReroute.h"
+#include "Schema/PCGEditorGraphSchemaActions.h"
 
 #include "AssetRegistry/AssetData.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "Blueprint/BlueprintSupport.h"
+#include "Editor.h"
+#include "Editor/AssetReferenceFilter.h"
+#include "Editor/EditorEngine.h"
 #include "Engine/Blueprint.h"
 #include "Framework/Application/SlateApplication.h"
 #include "ScopedTransaction.h"
@@ -35,16 +40,15 @@
 
 #include "SGraphPanel.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(PCGEditorGraphSchema)
+
 #define LOCTEXT_NAMESPACE "PCGEditorGraphSchema"
 
-FPCGActionsFilter::FPCGActionsFilter(const UEdGraph* InEdGraph, EPCGElementType InElementFilterType)
+FPCGActionsFilter::FPCGActionsFilter(const UEdGraph* InEdGraph, EPCGElementType InElementFilterType, FPCGGraphEditorCustomization InCustomization)
 	: FilterType(InElementFilterType)
 	, Graph(Cast<UPCGEditorGraph>(InEdGraph))
+	, Customization(MoveTemp(InCustomization))
 {
-	if (Graph && Graph->GetPCGGraph())
-	{
-		Customization = Graph->GetPCGGraph()->GraphCustomization;
-	}
 }
 
 bool FPCGActionsFilter::Accepts(const FText& InCategory) const
@@ -57,10 +61,20 @@ void UPCGEditorGraphSchema::GetPaletteActions(FGraphActionMenuBuilder& ActionMen
 	GetGraphActions(ActionMenuBuilder, ActionFilter, /*bIsContextual=*/false);
 }
 
+const FPCGGraphEditorCustomization& UPCGEditorGraphSchema::GetGraphEditorCustomization(const UEdGraph* InEdGraph) const
+{
+	static const FPCGGraphEditorCustomization Default{};
+	const UPCGEditorGraph* PCGGraph = Cast<UPCGEditorGraph>(InEdGraph);
+	return (PCGGraph && PCGGraph->GetPCGGraph()) ? PCGGraph->GetPCGGraph()->GraphCustomization : Default;
+}
+
 void UPCGEditorGraphSchema::GetGraphContextActions(FGraphContextMenuBuilder& ContextMenuBuilder) const
 {
 	Super::GetGraphContextActions(ContextMenuBuilder);
-	GetGraphActions(ContextMenuBuilder, FPCGActionsFilter(ContextMenuBuilder.CurrentGraph), /*bIsContextual=*/true);
+
+	FPCGActionsFilter ActionFilter(ContextMenuBuilder.CurrentGraph, GetElementTypeFiltering(), GetGraphEditorCustomization(ContextMenuBuilder.CurrentGraph));
+
+	GetGraphActions(ContextMenuBuilder, ActionFilter, /*bIsContextual=*/true);
 }
 
 void UPCGEditorGraphSchema::GetGraphActions(FGraphActionMenuBuilder& ActionMenuBuilder, const FPCGActionsFilter& ActionFilter, bool bIsContextual) const
@@ -92,11 +106,6 @@ void UPCGEditorGraphSchema::GetGraphActions(FGraphActionMenuBuilder& ActionMenuB
 		GetNamedRerouteUsageActions(ActionMenuBuilder, ActionFilter);
 		GetExtraElementActions(ActionMenuBuilder, ActionFilter);
 	}
-}
-
-FLinearColor UPCGEditorGraphSchema::GetPinTypeColor(const FEdGraphPinType& PinType) const
-{
-	return GetDefault<UPCGEditorSettings>()->GetPinColor(PinType);
 }
 
 FConnectionDrawingPolicy* UPCGEditorGraphSchema::CreateConnectionDrawingPolicy(int32 InBackLayerID, int32 InFrontLayerID, float InZoomFactor, const FSlateRect& InClippingRect, class FSlateWindowElementList& InDrawElements, class UEdGraph* InGraphObj) const
@@ -146,23 +155,22 @@ const FPinConnectionResponse UPCGEditorGraphSchema::CanCreateConnection(const UE
 		return FPinConnectionResponse(CONNECT_RESPONSE_DISALLOW, LOCTEXT("ConnectionFailed", "Unable to verify pins"));
 	}
 
-	if (!InputPin->IsCompatible(OutputPin))
-	{
-		return FPinConnectionResponse(CONNECT_RESPONSE_DISALLOW, LOCTEXT("ConnectionTypesIncompatible", "Pins are incompatible"));
-	}
+	FText CustomCompatiblityMessage{};
+	const EPCGDataTypeCompatibilityResult Compatibility = InputPin->GetCompatibilityWithOtherPin(OutputPin, &CustomCompatiblityMessage);
 
-	const EPCGTypeConversion RequiredTypeConversion = InputPin->GetRequiredTypeConversion(OutputPin);
-	if (RequiredTypeConversion == EPCGTypeConversion::CollapseToPoint)
+	switch (Compatibility)
 	{
-		return FPinConnectionResponse(CONNECT_RESPONSE_MAKE_WITH_CONVERSION_NODE, LOCTEXT("ConnectionConversionToPoint", "Convert to Point"));
-	}
-	else if (RequiredTypeConversion == EPCGTypeConversion::Filter)
-	{
-		return FPinConnectionResponse(CONNECT_RESPONSE_MAKE_WITH_CONVERSION_NODE, LOCTEXT("ConnectionUsingFilter", "Filter data to match type"));
-	}
-	else if (RequiredTypeConversion == EPCGTypeConversion::MakeConcrete)
-	{
-		return FPinConnectionResponse(CONNECT_RESPONSE_MAKE_WITH_CONVERSION_NODE, LOCTEXT("ConnectionUsingMakeConcrete", "Make data concrete"));
+	case EPCGDataTypeCompatibilityResult::RequireFilter:
+		return FPinConnectionResponse(CONNECT_RESPONSE_MAKE_WITH_CONVERSION_NODE, CustomCompatiblityMessage.IsEmpty() ? LOCTEXT("ConnectionUsingFilter", "Filter data to match type") : CustomCompatiblityMessage);
+	case EPCGDataTypeCompatibilityResult::RequireConversion:
+		return FPinConnectionResponse(CONNECT_RESPONSE_MAKE_WITH_CONVERSION_NODE, CustomCompatiblityMessage.IsEmpty() ? LOCTEXT("ConnectionConversion", "Convert data to match type") : CustomCompatiblityMessage);
+	case EPCGDataTypeCompatibilityResult::TypeCompatibleSubtypeNotCompatible: // fall-through
+	case EPCGDataTypeCompatibilityResult::NotCompatible: // fall-through
+	case EPCGDataTypeCompatibilityResult::UnknownType:
+		return FPinConnectionResponse(CONNECT_RESPONSE_DISALLOW, CustomCompatiblityMessage.IsEmpty() ? LOCTEXT("ConnectionTypesIncompatible", "Pins are incompatible") : CustomCompatiblityMessage);
+	case EPCGDataTypeCompatibilityResult::Compatible:// fall-through
+	default:
+		break;
 	}
 
 	if (!InputPin->AllowsMultipleConnections() && InputPin->EdgeCount() > 0)
@@ -212,10 +220,13 @@ bool UPCGEditorGraphSchema::TryCreateConnectionInternal(UEdGraphPin* InA, UEdGra
 	UPCGNode* PCGNodeB = PCGEdGraphNodeB->GetPCGNode();
 	check(PCGNodeA && PCGNodeB);
 
-	const UPCGPin* PCGPinA = PCGNodeA->GetOutputPin(A->PinName);
-	const UPCGPin* PCGPinB = PCGNodeB->GetInputPin(B->PinName);
+	UPCGPin* PCGPinA = PCGNodeA->GetOutputPin(A->PinName);
+	UPCGPin* PCGPinB = PCGNodeB->GetInputPin(B->PinName);
 	check(PCGPinA && PCGPinB);
-	if (!PCGPinA->IsCompatible(PCGPinB))
+
+	const EPCGDataTypeCompatibilityResult Compatibility = PCGPinA->GetCompatibilityWithOtherPin(PCGPinB);
+	
+	if (!PCGDataTypeCompatibilityResult::IsValid(Compatibility))
 	{
 		return false;
 	}
@@ -226,129 +237,66 @@ bool UPCGEditorGraphSchema::TryCreateConnectionInternal(UEdGraphPin* InA, UEdGra
 	// UPCGEditorGraphSchema::TryCreateConnectionInternal is called directly by FDragConnection::DroppedOnPin
 	PCGGraph->PrimeGraphCompilationCache();
 
-	// Creates a connection via an intermediate conversion node.
-	auto ConnectViaIntermediate = [this, NodeA, NodeB](UPCGNode* IntermediateNode, UEdGraphPin* A, UEdGraphPin* B)
+	bool bShouldReconstruct = false;
+	
+	if (Compatibility == EPCGDataTypeCompatibilityResult::RequireFilter && bAddConversionNodeIfNeeded)
 	{
-		UEdGraph* Graph = NodeA->GetGraph();
-		check(Graph);
-		Graph->Modify();
-
-		FGraphNodeCreator<UPCGEditorGraphNode> NodeCreator(*Graph);
-		UPCGEditorGraphNode* ConversionNode = NodeCreator.CreateUserInvokedNode(/*bSelectNewNode=*/false);
-		ConversionNode->Construct(IntermediateNode);
-
-		// Put the conversion node between A & B but make it stay within a radius of B to keep things tidy.
+		UPCGNode* ConversionPCGNode = FPCGSubgraphHelpers::SpawnNodeAndConnect(PCGGraph, PCGPinA, PCGPinB, UPCGFilterByTypeSettings::StaticClass(), [PCGPinB](UPCGSettings* NodeSettings)
 		{
-			// Initially place at mid point
-			ConversionNode->NodePosX = (NodeA->NodePosX + NodeB->NodePosX) / 2;
-			ConversionNode->NodePosY = (NodeA->NodePosY + NodeB->NodePosY) / 2;
+			UPCGFilterByTypeSettings* Settings = CastChecked<UPCGFilterByTypeSettings>(NodeSettings);
+			Settings->TargetType = PCGPinB->Properties.AllowedTypes;
+			return true;
+		});
 
-			// A hand tweaked distance that keeps it reasonably close.
-			constexpr float MaxDistFromB = 200;
-			const FVector2D OffsetFromB(ConversionNode->NodePosX - NodeB->NodePosX, ConversionNode->NodePosY - NodeB->NodePosY);
-			const float Dist = OffsetFromB.Length();
-			if (Dist > MaxDistFromB)
+		if (ConversionPCGNode)
+		{
+			bShouldReconstruct = true;
+		}
+	}
+	else if (Compatibility == EPCGDataTypeCompatibilityResult::RequireConversion && bAddConversionNodeIfNeeded)
+	{
+		const FPCGDataTypeRegistry& Registry = FPCGModule::GetConstDataTypeRegistry();
+
+		const FPCGDataTypeIdentifier PinATypes = PCGPinA->GetCurrentTypesID();
+		const FPCGDataTypeIdentifier PinBTypes = PCGPinB->GetCurrentTypesID();
+
+		auto AddConversionNodes = [&Registry, PCGPinA, PCGPinB, &PinATypes, &PinBTypes, PCGGraph, &bShouldReconstruct](const FPCGDataTypeBaseId& Id, bool bIsInput) -> bool
+		{
+			const FPCGDataTypeInfo* TypeInfo = Registry.GetTypeInfo(Id);
+
+			if (bIsInput && TypeInfo && TypeInfo->AddConversionNodesTo(PinATypes, PinBTypes, PCGGraph, PCGPinA, PCGPinB).IsSet())
 			{
-				const float Scale = MaxDistFromB / Dist;
-				ConversionNode->NodePosX = NodeB->NodePosX + Scale * OffsetFromB.X;
-				ConversionNode->NodePosY = NodeB->NodePosY + Scale * OffsetFromB.Y;
+				bShouldReconstruct = true;
+				return true;
+			}
+			else if (!bIsInput && TypeInfo && TypeInfo->AddConversionNodesFrom(PinATypes, PinBTypes, PCGGraph, PCGPinA, PCGPinB).IsSet())
+			{
+				bShouldReconstruct = true;
+				return true;
+			}
+
+			return false;
+		};
+
+		// Try for both pins
+		for (const FPCGDataTypeBaseId& Id : PinATypes.GetIds())
+		{
+			if (AddConversionNodes(Id, /*bIsInput=*/ true))
+			{
+				break;
 			}
 		}
 
-		NodeCreator.Finalize();
-
-		IntermediateNode->PositionX = ConversionNode->NodePosX;
-		IntermediateNode->PositionY = ConversionNode->NodePosY;
-
-		bool bModifiedA = false, bModifiedB = false;
-
-		UEdGraphPin*const* ConversionInputPin = ConversionNode->GetAllPins().FindByPredicate([](const UEdGraphPin* InPin)
+		if (!bShouldReconstruct)
 		{
-			return InPin->Direction == EGPD_Input && InPin->GetFName() == PCGPinConstants::DefaultInputLabel;
-		});
-
-		if (ensure(ConversionInputPin && *ConversionInputPin))
-		{
-			// Last argument: don't allow recursively adding conversion nodes.
-			bModifiedA = TryCreateConnectionInternal(A, *ConversionInputPin, /*bAddConversionNodeIfNeeded=*/false);
+			for (const FPCGDataTypeBaseId& Id : PinBTypes.GetIds())
+			{
+				if (AddConversionNodes(Id, /*bIsInput=*/ false))
+				{
+					break;
+				}
+			}
 		}
-
-		// Call GetAllPins() a second time. It's important that we wire up the pins one at a time. Wiring a pin can change dynamic pin types
-		// which can refresh the node, so we must re-query the pins after each connection is made.
-		UEdGraphPin*const* ConversionOutputPin = ConversionNode->GetAllPins().FindByPredicate([](const UEdGraphPin* InPin)
-		{
-			return InPin->Direction == EGPD_Output && (InPin->GetFName() == PCGPinConstants::DefaultOutputLabel || InPin->GetFName() == PCGPinConstants::DefaultInFilterLabel);
-		});
-
-		if (ensure(ConversionOutputPin && *ConversionOutputPin))
-		{
-			// Last argument: don't allow recursively adding conversion nodes.
-			bModifiedB = TryCreateConnectionInternal(*ConversionOutputPin, B, /*bAddConversionNodeIfNeeded=*/false);
-		}
-
-		return bModifiedA || bModifiedB;
-	};
-
-	const EPCGTypeConversion Conversion = bAddConversionNodeIfNeeded ? PCGPinA->GetRequiredTypeConversion(PCGPinB) : EPCGTypeConversion::NoConversionRequired;
-	if (Conversion == EPCGTypeConversion::CollapseToPoint)
-	{
-		UPCGSettings* NodeSettings = nullptr;
-		UPCGNode* ConversionPCGNode = PCGGraph->AddNodeOfType(UPCGCollapseSettings::StaticClass(), NodeSettings);
-
-		return ConnectViaIntermediate(ConversionPCGNode, A, B);
-	}
-	else if (Conversion == EPCGTypeConversion::Filter)
-	{
-		UPCGSettings* NodeSettings = nullptr;
-		UPCGNode* ConversionPCGNode = PCGGraph->AddNodeOfType(UPCGFilterByTypeSettings::StaticClass(), NodeSettings);
-
-		FName PinAName = A->GetFName();
-		FName PinBName = B->GetFName();
-
-		// Setup the output pin based on the conversion target type, before new node is finalized.
-		UPCGFilterByTypeSettings* Settings = CastChecked<UPCGFilterByTypeSettings>(NodeSettings);
-		Settings->TargetType = PCGPinB->Properties.AllowedTypes;
-		ConversionPCGNode->UpdateAfterSettingsChangeDuringCreation();
-
-		// Requery A & B because the update might have changed the pins.
-		UEdGraphPin* const* NewA = NodeA->GetAllPins().FindByPredicate([&PinAName](const UEdGraphPin* InPin)
-		{
-			return InPin->Direction == EGPD_Output && InPin->GetName() == PinAName;
-		});
-
-		if (NewA)
-		{
-			A = *NewA;
-		}
-
-		UEdGraphPin* const* NewB = NodeB->GetAllPins().FindByPredicate([&PinBName](const UEdGraphPin* InPin)
-		{
-			return InPin->Direction == EGPD_Input && InPin->GetName() == PinBName;
-		});
-
-		if (NewB)
-		{
-			B = *NewB;
-		}
-
-		return ConnectViaIntermediate(ConversionPCGNode, A, B);
-	}
-	else if (Conversion == EPCGTypeConversion::MakeConcrete)
-	{
-		UPCGSettings* NodeSettings = nullptr;
-		UPCGNode* ConversionPCGNode = PCGGraph->AddNodeOfType(UPCGMakeConcreteSettings::StaticClass(), NodeSettings);
-
-		return ConnectViaIntermediate(ConversionPCGNode, A, B);
-	}
-	else if (Conversion == EPCGTypeConversion::SplineToSurface)
-	{
-		UPCGSettings* NodeSettings = nullptr;
-		UPCGNode* ConversionPCGNode = PCGGraph->AddNodeOfType(UPCGCreateSurfaceFromSplineSettings::StaticClass(), NodeSettings);
-
-		UPCGCreateSurfaceFromSplineSettings* Settings = CastChecked<UPCGCreateSurfaceFromSplineSettings>(NodeSettings);
-		Settings->bShouldDrawNodeCompact = true;
-
-		return ConnectViaIntermediate(ConversionPCGNode, A, B);
 	}
 	else
 	{
@@ -360,6 +308,16 @@ bool UPCGEditorGraphSchema::TryCreateConnectionInternal(UEdGraphPin* InA, UEdGra
 
 		return bModified;
 	}
+
+	if (bShouldReconstruct)
+	{
+		if (UPCGEditorGraph* Graph = Cast<UPCGEditorGraph>(NodeA->GetGraph()); ensure(Graph))
+		{
+			Graph->ReconstructGraph();
+		}
+	}
+
+	return bShouldReconstruct;
 }
 
 void UPCGEditorGraphSchema::BreakPinLinks(UEdGraphPin& TargetPin, bool bSendsNodeNotification) const
@@ -410,13 +368,37 @@ void UPCGEditorGraphSchema::BreakSinglePinLink(UEdGraphPin* SourcePin, UEdGraphP
 
 void UPCGEditorGraphSchema::GetNativeElementActions(FGraphActionMenuBuilder& ActionMenuBuilder, const FPCGActionsFilter& ActionFilter) const
 {
+	// TO BE REMOVED IN 5.8
+	// @todo_pcg: alogut
+	// We'll design a extensible way to specify which settings is compatible to which editor in 5.8.
+	// In the meantime, hide all Procedural Vegetation node in other editors than the PVEditor.
+	const UPackage* PVPackage = FindPackage(nullptr, TEXT("/Script/ProceduralVegetation"));
+	const UPackage* PVEPackage = FindPackage(nullptr, TEXT("/Script/ProceduralVegetationEditor"));
+	const bool bIsPVEditor = GetClass() && GetClass()->GetOuterUPackage() == PVEPackage;
+
+	// Returns true if it is a PV node in a non-PV editor.
+	auto ExtraPVEFilter = [PVPackage, bIsPVEditor](TSubclassOf<UPCGSettings> InSettingsClass)
+	{
+		return !bIsPVEditor && PVPackage && InSettingsClass && InSettingsClass->GetOuterUPackage() == PVPackage;
+	};
+	
 	TArray<UClass*> SettingsClasses;
 	for (TObjectIterator<UClass> It; It; ++It)
 	{
-		UClass* Class = *It;
+		TSubclassOf<UPCGSettings> Class(*It);
 
-		if (Class->IsChildOf(UPCGSettings::StaticClass()) &&
-			!Class->HasAnyClassFlags(CLASS_Abstract | CLASS_Deprecated | CLASS_Hidden))
+		// TO BE REMOVED IN 5.8
+		// @todo_pcg: alogut
+		// We'll design a extensible way to specify which settings is compatible to which editor in 5.8.
+		// In the meantime, hide all Procedural Vegetation node in other editors than the PVEditor.
+		if (ExtraPVEFilter(Class))
+		{
+			continue;
+		}
+
+		if (*Class &&
+			!Class->HasAnyClassFlags(CLASS_Abstract | CLASS_Deprecated | CLASS_Hidden) &&
+			(!ActionFilter.Customization.FiltersSettings() || !ActionFilter.Customization.FilterSettings(Class)))
 		{
 			SettingsClasses.Add(Class);
 		}
@@ -500,14 +482,14 @@ void UPCGEditorGraphSchema::GetBlueprintElementActions(FGraphActionMenuBuilder& 
 {
 	PCGEditorUtils::ForEachPCGBlueprintAssetData([&ActionMenuBuilder, &ActionFilter](const FAssetData& AssetData)
 	{
-		const bool bExposeToLibrary = AssetData.GetTagValueRef<bool>(GET_MEMBER_NAME_CHECKED(UPCGBlueprintElement, bExposeToLibrary));
-		const bool bOnlyExposePreconfiguredSettings = AssetData.GetTagValueRef<bool>(GET_MEMBER_NAME_CHECKED(UPCGBlueprintElement, bOnlyExposePreconfiguredSettings));
+		const bool bExposeToLibrary = AssetData.GetTagValueRef<bool>(GET_MEMBER_NAME_CHECKED(UPCGBlueprintBaseElement, bExposeToLibrary));
+		const bool bOnlyExposePreconfiguredSettings = AssetData.GetTagValueRef<bool>(GET_MEMBER_NAME_CHECKED(UPCGBlueprintBaseElement, bOnlyExposePreconfiguredSettings));
 
 		if (bExposeToLibrary)
 		{
 			const FText MenuDesc = FText::FromString(FName::NameToDisplayString(AssetData.AssetName.ToString(), false));
-			const FText Category = AssetData.GetTagValueRef<FText>(GET_MEMBER_NAME_CHECKED(UPCGBlueprintElement, Category));
-			const FText Description = AssetData.GetTagValueRef<FText>(GET_MEMBER_NAME_CHECKED(UPCGBlueprintElement, Description));
+			const FText Category = AssetData.GetTagValueRef<FText>(GET_MEMBER_NAME_CHECKED(UPCGBlueprintBaseElement, Category));
+			const FText Description = AssetData.GetTagValueRef<FText>(GET_MEMBER_NAME_CHECKED(UPCGBlueprintBaseElement, Description));
 
 			if (!ActionFilter.Accepts(Category))
 			{
@@ -518,10 +500,10 @@ void UPCGEditorGraphSchema::GetBlueprintElementActions(FGraphActionMenuBuilder& 
 
 			// Only load the class if we have enabled preconfigured settings.
 			TArray<FPCGPreConfiguredSettingsInfo> AllPreconfiguredInfo;
-			if (AssetData.GetTagValueRef<bool>(GET_MEMBER_NAME_CHECKED(UPCGBlueprintElement, bEnablePreconfiguredSettings)))
+			if (AssetData.GetTagValueRef<bool>(GET_MEMBER_NAME_CHECKED(UPCGBlueprintBaseElement, bEnablePreconfiguredSettings)))
 			{
-				TSubclassOf<UPCGBlueprintElement> BlueprintClass = GeneratedClass.TryLoadClass<UPCGBlueprintElement>();
-				const UPCGBlueprintElement* BlueprintElement = BlueprintClass ? Cast<UPCGBlueprintElement>(BlueprintClass->GetDefaultObject()) : nullptr;
+				TSubclassOf<UPCGBlueprintBaseElement> BlueprintClass = GeneratedClass.TryLoadClass<UPCGBlueprintBaseElement>();
+				const UPCGBlueprintBaseElement* BlueprintElement = BlueprintClass ? Cast<UPCGBlueprintBaseElement>(BlueprintClass->GetDefaultObject()) : nullptr;
 
 				AllPreconfiguredInfo = BlueprintElement ? BlueprintElement->PreconfiguredInfo : TArray<FPCGPreConfiguredSettingsInfo>{};
 			}
@@ -562,9 +544,9 @@ void UPCGEditorGraphSchema::GetSettingsElementActions(FGraphActionMenuBuilder& A
 		if (bExposeToLibrary)
 		{
 			const FText MenuDesc = FText::FromString(FName::NameToDisplayString(AssetData.AssetName.ToString(), false));
-			const FText Category = AssetData.GetTagValueRef<FText>(TEXT("Category"));
-			const FText MenuAndSubCategory = FText::Join(LOCTEXT("MenuDelimiter", "|"), Category, MenuDesc);
-			const FText Description = AssetData.GetTagValueRef<FText>(TEXT("Description"));
+			const FText AssetCategory = AssetData.GetTagValueRef<FText>(TEXT("Category"));
+			const FText Category = AssetCategory.IsEmptyOrWhitespace() ? LOCTEXT("AssetMenuDescriptionUncategorized", "Uncategorized Assets") : AssetCategory;
+			const FText Description = FText::Format(INVTEXT("{0}\n{1}"), FText::FromString(AssetData.GetObjectPathString()), AssetData.GetTagValueRef<FText>(TEXT("Description")));
 
 			if (!bIsContextual && ActionFilter.Accepts(Category))
 			{
@@ -572,14 +554,14 @@ void UPCGEditorGraphSchema::GetSettingsElementActions(FGraphActionMenuBuilder& A
 				NewSettingsAction->SettingsObjectPath = AssetData.GetSoftObjectPath();
 				ActionMenuBuilder.AddAction(NewSettingsAction);
 			}
-			else if(bIsContextual && ActionFilter.Accepts(MenuAndSubCategory))
+			else if(bIsContextual && ActionFilter.Accepts(Category))
 			{
-				TSharedPtr<FPCGEditorGraphSchemaAction_NewSettingsElement> NewSettingsActionCopy(new FPCGEditorGraphSchemaAction_NewSettingsElement(MenuAndSubCategory, LOCTEXT("ContextMenuCopySettings", "Copy"), Description, 0));
+				TSharedPtr<FPCGEditorGraphSchemaAction_NewSettingsElement> NewSettingsActionCopy(new FPCGEditorGraphSchemaAction_NewSettingsElement(Category, MenuDesc, Description, 0));
 				NewSettingsActionCopy->SettingsObjectPath = AssetData.GetSoftObjectPath();
 				NewSettingsActionCopy->Behavior = EPCGEditorNewSettingsBehavior::ForceCopy;
 				ActionMenuBuilder.AddAction(NewSettingsActionCopy);
 
-				TSharedPtr<FPCGEditorGraphSchemaAction_NewSettingsElement> NewSettingsActionInstance(new FPCGEditorGraphSchemaAction_NewSettingsElement(MenuAndSubCategory, LOCTEXT("ContextMenuInstanceSettings", "Instance"), Description, 0));
+				TSharedPtr<FPCGEditorGraphSchemaAction_NewSettingsElement> NewSettingsActionInstance(new FPCGEditorGraphSchemaAction_NewSettingsElement(Category, MenuDesc, Description, 0));
 				NewSettingsActionInstance->SettingsObjectPath = AssetData.GetSoftObjectPath();
 				NewSettingsActionInstance->Behavior = EPCGEditorNewSettingsBehavior::ForceInstance;
 				ActionMenuBuilder.AddAction(NewSettingsActionInstance);
@@ -755,6 +737,8 @@ void UPCGEditorGraphSchema::GetDataAssetActions(FGraphActionMenuBuilder& ActionM
 
 void UPCGEditorGraphSchema::DroppedAssetsOnGraph(const TArray<FAssetData>& Assets, const FVector2f& GraphPosition, UEdGraph* Graph) const
 {
+	const TSharedPtr<IAssetReferenceFilter> AssetReferenceFilter = MakeAssetReferenceFilter(Graph);
+
 	FVector2f GraphPositionOffset = GraphPosition;
 	constexpr float PositionOffsetIncrementY = 50.f;
 	UEdGraphPin* NullFromPin = nullptr;
@@ -767,6 +751,11 @@ void UPCGEditorGraphSchema::DroppedAssetsOnGraph(const TArray<FAssetData>& Asset
 
 	for (const FAssetData& AssetData : Assets)
 	{
+		if (AssetReferenceFilter.IsValid() && !AssetReferenceFilter->PassesFilter(AssetData))
+		{
+			continue;
+		}
+
 		if(const UClass* AssetClass = AssetData.GetClass())
 		{
 			if(AssetClass->IsChildOf(UPCGGraphInterface::StaticClass()))
@@ -821,8 +810,13 @@ void UPCGEditorGraphSchema::DroppedAssetsOnGraph(const TArray<FAssetData>& Asset
 	}
 }
 
-void UPCGEditorGraphSchema::GetAssetsGraphHoverMessage(const TArray<FAssetData>& Assets, const UEdGraph* /*HoverGraph*/, FString& OutTooltipText, bool& OutOkIcon) const
+void UPCGEditorGraphSchema::GetAssetsGraphHoverMessage(const TArray<FAssetData>& Assets, const UEdGraph* HoverGraph, FString& OutTooltipText, bool& OutOkIcon) const
 {
+	OutTooltipText.Reset();
+	OutOkIcon = false;
+
+	const TSharedPtr<IAssetReferenceFilter> AssetReferenceFilter = MakeAssetReferenceFilter(HoverGraph);
+
 	for (const FAssetData& AssetData : Assets)
 	{
 		// TODO: get class from asset data, shouldn't require loading
@@ -830,20 +824,37 @@ void UPCGEditorGraphSchema::GetAssetsGraphHoverMessage(const TArray<FAssetData>&
 		{
 			if(AssetClass->IsChildOf(UPCGGraphInterface::StaticClass()) || AssetClass->IsChildOf(UPCGSettings::StaticClass()) || AssetClass->IsChildOf(UPCGDataAsset::StaticClass()) || PCGEditorUtils::IsAssetPCGBlueprint(AssetData))
 			{
+				if (AssetReferenceFilter)
+				{
+					FText FailureReason;
+					if (!AssetReferenceFilter->PassesFilter(AssetData, &FailureReason))
+					{
+						if (OutTooltipText.IsEmpty())
+						{
+							OutTooltipText = FailureReason.ToString();
+						}
+						continue;
+					}
+				}
+
+				OutTooltipText.Reset();
 				OutOkIcon = true;
 				return;
 			}
 			else if(AssetClass->IsChildOf(UBlueprint::StaticClass()))
 			{
-				OutTooltipText = LOCTEXT("PCGEditorDropAssetInvalidBP", "Blueprint does not derive from UPCGBlueprintElement").ToString();
-				OutOkIcon = false;
-				return;
+				if (OutTooltipText.IsEmpty())
+				{
+					OutTooltipText = LOCTEXT("PCGEditorDropAssetInvalidBP", "Blueprint does not derive from UPCGBlueprintBaseElement").ToString();
+				}
 			}
 		}
 	}
 
-	OutTooltipText = LOCTEXT("PCGEditorDropAssetInvalid", "Can't create a node for this asset").ToString();
-	OutOkIcon = false;
+	if (OutTooltipText.IsEmpty())
+	{
+		OutTooltipText = LOCTEXT("PCGEditorDropAssetInvalid", "Can't create a node for this asset").ToString();
+	}
 }
 
 void UPCGEditorGraphSchema::OnPinConnectionDoubleCicked(UEdGraphPin* PinA, UEdGraphPin* PinB, const FVector2f& GraphPosition) const
@@ -933,7 +944,6 @@ FLinearColor UPCGEditorGraphSchema::GetMetadataTypeColor(const EPCGMetadataTypes
 			return GraphSettings->SoftClassPinTypeColor;
 		default: // fall-through
 		case EPCGMetadataTypes::Unknown:
-			ensure(false);
 			return FLinearColor::White;
 	}
 }
@@ -1018,6 +1028,47 @@ FLinearColor UPCGEditorGraphSchema::GetPropertyBagTypeColor(const FPropertyBagPr
 	return FLinearColor::White;
 }
 
+FLinearColor UPCGEditorGraphSchema::GetPinColor(const UEdGraphPin* InPin) const
+{
+	if (!InPin)
+	{
+		return GetDefault<UPCGEditorSettings>()->DefaultPinColor;
+	}
+	
+	const UPCGEditorGraphNodeBase* EditorNode = CastChecked<const UPCGEditorGraphNodeBase>(InPin->GetOwningNode());
+	const UPCGNode* PCGNode = EditorNode ? EditorNode->GetPCGNode() : nullptr;
+	const UPCGPin* PCGPin = nullptr;
+	
+	if (InPin->Direction == EGPD_Input)
+	{
+		PCGPin = PCGNode ? PCGNode->GetInputPin(InPin->GetFName()) : nullptr;
+	}
+	else
+	{
+		PCGPin = PCGNode ? PCGNode->GetOutputPin(InPin->GetFName()) : nullptr;
+	}
+	
+	return PCGPin ? FPCGModule::GetConstDataTypeRegistry().GetPinColor(PCGPin->GetCurrentTypesID()) : GetDefault<UPCGEditorSettings>()->DefaultPinColor;
+}
+
+TSharedPtr<IAssetReferenceFilter> UPCGEditorGraphSchema::MakeAssetReferenceFilter(const UEdGraph* Graph)
+{
+	if (const UPCGEditorGraph* EditorGraph = Cast<const UPCGEditorGraph>(Graph))
+	{
+		if (const UPCGGraph* PCGGraph = EditorGraph->GetPCGGraph())
+		{
+			if (GEditor)
+			{
+				FAssetReferenceFilterContext AssetReferenceFilterContext;
+				AssetReferenceFilterContext.AddReferencingAsset(PCGGraph);
+				return GEditor->MakeAssetReferenceFilter(AssetReferenceFilterContext);
+			}
+		}
+	}
+
+	return {};
+}
+
 FPCGEditorConnectionDrawingPolicy::FPCGEditorConnectionDrawingPolicy(int32 InBackLayerID, int32 InFrontLayerID, float InZoomFactor, const FSlateRect& InClippingRect, FSlateWindowElementList& InDrawElements, UEdGraph* InGraph)
 	: FConnectionDrawingPolicy(InBackLayerID, InFrontLayerID, InZoomFactor, InClippingRect, InDrawElements)
 	, Graph(CastChecked<UPCGEditorGraph>(InGraph))
@@ -1056,9 +1107,9 @@ bool FPCGEditorConnectionDrawingPolicy::UpdateParamsIfDebugging(UEdGraphPin* Out
 
 	const FPCGEditor* Editor = Graph->GetEditor().Pin().Get();
 	const FPCGStack* PCGStack = Editor ? Editor->GetStackBeingInspected() : nullptr;
-	UPCGComponent* PCGComponent = Editor ? Editor->GetPCGComponentBeingInspected() : nullptr;
+	IPCGGraphExecutionSource* PCGSource = Editor ? Editor->GetPCGSourceBeingInspected() : nullptr;
 
-	if (!Editor || !PCGStack || !PCGComponent || !PCGComponent->GetExecutionState().GetInspection().IsInspecting())
+	if (!Editor || !PCGStack || !PCGSource || !PCGSource->GetExecutionState().GetInspection().IsInspecting())
 	{
 		return false;
 	}
@@ -1069,7 +1120,7 @@ bool FPCGEditorConnectionDrawingPolicy::UpdateParamsIfDebugging(UEdGraphPin* Out
 	StackFrames.Emplace(NodeToInspect);
 	StackFrames.Emplace(PinToInspect);
 
-	if (const FPCGDataCollection* DataCollection = PCGComponent->GetExecutionState().GetInspection().GetInspectionData(Stack))
+	if (const FPCGDataCollection* DataCollection = PCGSource->GetExecutionState().GetInspection().GetInspectionData(Stack))
 	{
 		if (DataCollection->TaggedData.Num() > 1)
 		{
@@ -1097,9 +1148,12 @@ void FPCGEditorConnectionDrawingPolicy::DetermineWiringStyle(UEdGraphPin* Output
 	}
 
 	// Base the color of the wire on the color of the output pin
-	if (OutputPin)
+	if (OutputPin && Graph->GetSchema())
 	{
-		Params.WireColor = GetDefault<UPCGEditorSettings>()->GetPinColor(OutputPin->PinType);
+		if (const UPCGEditorGraphSchema* Schema = Cast<UPCGEditorGraphSchema>(Graph->GetSchema()))
+		{
+			Params.WireColor = Schema->GetPinColor(OutputPin);
+		}
 	}
 
 	// Desaturate connection if downstream node is disabled or if the data on this wire won't be used

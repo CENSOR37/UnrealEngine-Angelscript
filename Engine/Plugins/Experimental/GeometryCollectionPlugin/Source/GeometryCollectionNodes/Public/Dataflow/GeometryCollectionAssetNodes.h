@@ -29,6 +29,9 @@ struct FDataflowRootProxyMesh
 
 	UPROPERTY(EditAnywhere, Category = RootProxyMesh);
 	FTransform Transform;
+
+	UPROPERTY(EditAnywhere, Category = RootProxyMesh);
+	TArray<TObjectPtr<UMaterialInterface>> OverrideMaterials;
 };
 
 /**
@@ -49,6 +52,9 @@ private:
 	/** transform to use for the proxy, relative to the asset it will be used for */
 	UPROPERTY(EditAnywhere, Category = RootProxyMesh, meta = (DataflowInput));
 	FTransform Transform;
+
+	UPROPERTY(EditAnywhere, Category = RootProxyMesh, meta = (DataflowInput));
+	TArray<TObjectPtr<UMaterialInterface>> OverrideMaterials;
 
 	/** mesh to use as a proxy */
 	UPROPERTY(meta = (DataflowOutput));
@@ -113,7 +119,6 @@ struct FGeometryCollectionTerminalDataflowNode_v2 : public FDataflowTerminalNode
 {
 	GENERATED_USTRUCT_BODY()
 	DATAFLOW_NODE_DEFINE_INTERNAL(FGeometryCollectionTerminalDataflowNode_v2, "GeometryCollectionTerminal", "Terminal", "")
-		DATAFLOW_NODE_RENDER_TYPE("SurfaceRender", FGeometryCollection::StaticType(), "Collection")
 
 private:
 	UPROPERTY(meta = (DataflowInput, DataflowOutput, DataflowPassthrough = "Collection"))
@@ -146,7 +151,6 @@ struct FGeometryCollectionTerminalDataflowNode : public FDataflowTerminalNode
 {
 	GENERATED_USTRUCT_BODY()
 	DATAFLOW_NODE_DEFINE_INTERNAL(FGeometryCollectionTerminalDataflowNode, "GeometryCollectionTerminal", "Terminal", "")
-	DATAFLOW_NODE_RENDER_TYPE("SurfaceRender",FGeometryCollection::StaticType(),  "Collection")
 
 public:
 
@@ -252,6 +256,7 @@ public:
 
 /**
  * create a geometry collection from a set of geometry sources
+ * if the source array is not connected, the source array from the current asset is going to be used
   */
 USTRUCT(meta = (DataflowGeometryCollection))
 struct FCreateGeometryCollectionFromSourcesDataflowNode_v2 : public FDataflowNode
@@ -295,7 +300,6 @@ struct FGeometryCollectionToCollectionDataflowNode : public FDataflowNode
 {
 	GENERATED_USTRUCT_BODY()
 	DATAFLOW_NODE_DEFINE_INTERNAL(FGeometryCollectionToCollectionDataflowNode, "GeometryCollectionToCollection", "GeometryCollection|Asset", "")
-	DATAFLOW_NODE_RENDER_TYPE("SurfaceRender",FGeometryCollection::StaticType(),  "Collection")
 
 public:
 	/** Asset input */
@@ -330,7 +334,6 @@ struct FGeometryCollectionToCollectionDataflowNode_v2 : public FDataflowNode
 {
 	GENERATED_USTRUCT_BODY()
 	DATAFLOW_NODE_DEFINE_INTERNAL(FGeometryCollectionToCollectionDataflowNode_v2, "GeometryCollectionToCollection", "GeometryCollection|Asset", "")
-		DATAFLOW_NODE_RENDER_TYPE("SurfaceRender", FGeometryCollection::StaticType(), "Collection")
 
 public:
 	FGeometryCollectionToCollectionDataflowNode_v2(const UE::Dataflow::FNodeParameters& InParam, FGuid InGuid = FGuid::NewGuid());
@@ -368,7 +371,6 @@ private:
  {
  	GENERATED_USTRUCT_BODY()
  	DATAFLOW_NODE_DEFINE_INTERNAL(FBlueprintToCollectionDataflowNode, "BlueprintToCollection", "GeometryCollection|Asset", "")
-	DATAFLOW_NODE_RENDER_TYPE("SurfaceRender",FGeometryCollection::StaticType(),  "Collection")
 
  public:
  	/** Asset input */
@@ -408,7 +410,6 @@ USTRUCT(meta = (DataflowContext = "GeometryCollection", DataflowGeometryCollecti
 {
 	GENERATED_USTRUCT_BODY()
 	DATAFLOW_NODE_DEFINE_INTERNAL(FBlueprintToCollectionDataflowNode_v2, "BlueprintToCollection", "GeometryCollection|Asset", "")
-	DATAFLOW_NODE_RENDER_TYPE("SurfaceRender", FGeometryCollection::StaticType(), "Collection")
 
 public:
 	FBlueprintToCollectionDataflowNode_v2(const UE::Dataflow::FNodeParameters& InParam, FGuid InGuid = FGuid::NewGuid());

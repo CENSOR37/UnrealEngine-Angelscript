@@ -2,7 +2,10 @@
 
 #include "SRCPanelExposedEntitiesList.h"
 
+#include "Action/RCAction.h"
+#include "Behaviour/RCBehaviour.h"
 #include "Commands/RemoteControlCommands.h"
+#include "Controller/RCController.h"
 #include "Editor.h"
 #include "Engine/Selection.h"
 #include "Filters/SRCPanelFilter.h"
@@ -137,7 +140,6 @@ public:
 	}
 
 private:
-
 	//~ SWidget Interface
 	virtual FReply OnMouseButtonDoubleClick(const FGeometry& InMyGeometry, const FPointerEvent& InMouseEvent) override
 	{
@@ -147,80 +149,7 @@ private:
 			{
 				if (const TSharedPtr<FRemoteControlEntity> ExposedEntity = ExposedEntityWidget->GetEntity())
 				{
-					if (const TSharedPtr<FRemoteControlField> RCField = StaticCastSharedPtr<FRemoteControlField>(ExposedEntity))
-					{
-						TArray<UObject*> BoundObjects = RCField->GetBoundObjects();
-						TSet<UObject*> Objects = TSet<UObject*>{ BoundObjects };
-
-						TArray<UObject*> OwnerActors;
-						for (UObject* Object : Objects)
-						{
-							if (Object->IsA<AActor>())
-							{
-								OwnerActors.Add(Object);
-							}
-							else
-							{
-								OwnerActors.Add(Object->GetTypedOuter<AActor>());
-							}
-						}
-
-						if (RCField->GetStruct() == FRemoteControlProperty::StaticStruct())
-						{
-							const TSharedPtr<FRemoteControlProperty> RCProp = StaticCastSharedPtr<FRemoteControlProperty>(RCField);
-
-							// Resolve it to get the property path.
-							RCProp->FieldPathInfo.Resolve(RCProp->GetBoundObject());
-							if (RCProp->FieldPathInfo.IsResolved())
-							{
-								TSharedRef<FPropertyPath> PropertyPath = RCProp->FieldPathInfo.ToPropertyPath();
-
-								for (auto It = BoundObjects.CreateIterator(); It; ++It)
-								{
-									if (AActor* OwnerActor = (*It)->GetTypedOuter<AActor>())
-									{
-										const UObject* BindingObject = *It;
-
-										// When we encounter a non-component object, 
-										if (!BindingObject->IsA<UActorComponent>())
-										{
-											BoundObjects.Add(OwnerActor);
-											It.RemoveCurrent();
-										}
-
-										// --- Special NDisplay handling because of their customization ---
-										// Since display cluster config data is not created as a default subobject, therefore we have no way of retrieving the CurrentConfigData property from the config object itself.
-										static FName DisplayClusterConfigDataClassName = "DisplayClusterConfigurationData";
-										if (BindingObject->GetClass()->GetFName() == DisplayClusterConfigDataClassName)
-										{
-											if (FProperty* Property = OwnerActor->GetClass()->FindPropertyByName("CurrentConfigData"))
-											{
-												// Append "CurrentConfigData" to the beginning of the path.
-												TSharedRef<FPropertyPath> NewPropertyPath = FPropertyPath::Create(Property);
-												for (int32 Index = 0; Index < PropertyPath->GetNumProperties(); Index++)
-												{
-													NewPropertyPath->AddProperty(PropertyPath->GetPropertyInfo(Index));
-												}
-
-												PropertyPath = NewPropertyPath;
-											}
-										}
-									}
-								}
-
-								FRemoteControlUIModule::Get().SelectObjects(BoundObjects);
-								
-								FTimerHandle Handle;
-								const FTimerDelegate Delegate = FTimerDelegate::CreateLambda(([PropertyPath]()
-									{
-										FRemoteControlUIModule::Get().HighlightPropertyInDetailsPanel(*PropertyPath);
-									}));
-								
-								// Needed because modifying the selection set is asynchronous.
-								GEditor->GetTimerManager()->SetTimer(Handle, Delegate, 0.1, false, -1);
-							}
-						}
-					}
+					FRemoteControlUIModule::Get().SelectSource(ExposedEntity);
 				}
 			}
 		}
@@ -239,11 +168,23 @@ private:
 
 void SRCPanelExposedEntitiesList::Construct(const FArguments& InArgs, URemoteControlPreset* InPreset, TWeakPtr<FRCPanelWidgetRegistry> InWidgetRegistry)
 {
-	CommandList = InArgs._CommandList;
+	CommandList = MakeShared<FUICommandList>();
+
+	if (InArgs._CommandList.IsValid())
+	{
+		CommandList->Append(InArgs._CommandList.ToSharedRef());
+	}
+
+	const FRemoteControlCommands& Commands = FRemoteControlCommands::Get();
+
+	CommandList->MapAction(
+		Commands.SelectSource,
+		FUIAction(FExecuteAction::CreateSP(this, &SRCPanelExposedEntitiesList::SelectSource_Execute))
+	);
 
 	bIsInLiveMode = InArgs._LiveMode;
 	bIsInProtocolsMode = InArgs._ProtocolsMode;
-	Preset = TStrongObjectPtr<URemoteControlPreset>(InPreset);
+	PresetWeak = InPreset;
 	OnEntityListUpdatedDelegate = InArgs._OnEntityListUpdated;
 	WidgetRegistry = MoveTemp(InWidgetRegistry);
 
@@ -257,6 +198,7 @@ void SRCPanelExposedEntitiesList::Construct(const FArguments& InArgs, URemoteCon
 
 	bFilterApplicationRequested = false;
 	bSearchRequested = false;
+	bUpdateEntityUsage = false; // Perform this on creation
 	
 	RecallListSettings();
 
@@ -272,9 +214,9 @@ void SRCPanelExposedEntitiesList::Construct(const FArguments& InArgs, URemoteCon
 	const TArray<FName>& HiddenColumns = Settings->EntitiesListHiddenColumns.Array();
 
 	// The Default group will be selected by default.
-	if (Preset.IsValid())
+	if (InPreset)
 	{
-		const FRemoteControlPresetGroup& DefaultGroup = Preset->Layout.GetDefaultGroup();
+		const FRemoteControlPresetGroup& DefaultGroup = InPreset->Layout.GetDefaultGroup();
 
 		CurrentlySelectedGroup = DefaultGroup.Id;
 	}
@@ -392,7 +334,7 @@ void SRCPanelExposedEntitiesList::Construct(const FArguments& InArgs, URemoteCon
 			{
 				return bIsInProtocolsMode.Get() ? ActiveProtocol : NAME_None;
 			});
-		const TSharedRef<SWidget> ExtenderWidget = Extender->MakeWidget(Preset.Get(), Args);
+		const TSharedRef<SWidget> ExtenderWidget = Extender->MakeWidget(InPreset, Args);
 
 		ExposedEntitiesPanelContent->AddSlot()
 			.AutoHeight()
@@ -526,7 +468,7 @@ void SRCPanelExposedEntitiesList::Construct(const FArguments& InArgs, URemoteCon
 
 	// Per Preset Protocol Settings
 	const TSharedRef<SRCPanelPerPresetProtocolSettings> PerPresetProtocolSettings =
-		SNew(SRCPanelPerPresetProtocolSettings, Preset.Get())
+		SNew(SRCPanelPerPresetProtocolSettings, InPreset)
 		.Visibility_Lambda([this]()
 			{
 				return bIsInProtocolsMode.Get() ? EVisibility::Visible : EVisibility::Collapsed;
@@ -607,6 +549,16 @@ void SRCPanelExposedEntitiesList::Tick(const FGeometry& AllottedGeometry, const 
 	}
 
 	ExposedEntitiesNodesRefresh();
+
+	if (bUpdateEntityUsage)
+	{
+		if (URemoteControlPreset* Preset = GetPreset())
+		{
+			Preset->UpdateEntityUsage();
+		}
+
+		bUpdateEntityUsage = false;
+	}
 }
 
 TSharedPtr<SRCPanelTreeNode> SRCPanelExposedEntitiesList::GetSelectedGroup() const
@@ -802,7 +754,8 @@ void SRCPanelExposedEntitiesList::ExposedEntitiesNodesRefresh()
 
 void SRCPanelExposedEntitiesList::OnPropertyIdRenamed(const FName InNewId, TSharedPtr<SRCPanelTreeNode> InNode)
 {
-	if (IsEntitySelected(InNode))
+	URemoteControlPreset* const Preset = GetPreset();
+	if (Preset && IsEntitySelected(InNode))
 	{
 		TArray<TSharedPtr<SRCPanelTreeNode>> SelectedEntities = GetSelectedEntities();
 		for (const TSharedPtr<SRCPanelTreeNode>& Entity : SelectedEntities)
@@ -826,6 +779,12 @@ void SRCPanelExposedEntitiesList::OnPropertyIdRenamed(const FName InNewId, TShar
 
 void SRCPanelExposedEntitiesList::OnLabelModified(const FName InOldName, const FName InNewName)
 {
+	URemoteControlPreset* const Preset = GetPreset();
+	if (!Preset)
+	{
+		return;
+	}
+
 	TArray<TSharedPtr<SRCPanelTreeNode>> SelectedEntities = GetSelectedEntities();
 	for (const TSharedPtr<SRCPanelTreeNode>& EntityNode : SelectedEntities)
 	{
@@ -842,7 +801,7 @@ void SRCPanelExposedEntitiesList::OnLabelModified(const FName InOldName, const F
 			ExposedField.Pin()->Rename(InNewName);
 			const FName NewName = ExposedField.Pin()->GetLabel();
 			EntityNode->SetName(NewName);
-			Preset->OnFieldRenamed().Broadcast(Preset.Get(), OldLabel, NewName);
+			Preset->OnFieldRenamed().Broadcast(Preset, OldLabel, NewName);
 		}
 	}
 }
@@ -891,7 +850,7 @@ void SRCPanelExposedEntitiesList::StoreListSettings()
 		Settings.FieldGroupType = CurrentGroupType;
 		Settings.FieldGroupOrder = CurrentGroupSortType;
 
-		(*SettingsPtr)->OnSettingsChanged(Preset.Get(), Settings);
+		(*SettingsPtr)->OnSettingsChanged(GetPreset(), Settings);
 	}
 	else
 	{
@@ -908,7 +867,7 @@ void SRCPanelExposedEntitiesList::RecallListSettings()
 
 	if (SettingsPtr)
 	{
-		const FRCPanelExposedEntitiesListSettingsData Settings = (*SettingsPtr)->GetListSettings(Preset.Get());
+		const FRCPanelExposedEntitiesListSettingsData Settings = (*SettingsPtr)->GetListSettings(GetPreset());
 		CurrentGroupType = Settings.FieldGroupType;
 		CurrentGroupSortType = Settings.FieldGroupOrder;
 	}
@@ -922,8 +881,45 @@ void SRCPanelExposedEntitiesList::RecallListSettings()
 	OrderGroups();
 }
 
+void SRCPanelExposedEntitiesList::SelectSource_Execute()
+{
+	TSharedPtr<SRCPanelTreeNode> SelectedEntity = GetSelectedEntity();
+
+	if (!SelectedEntity.IsValid() || SelectedEntity->GetRCType() == SRCPanelTreeNode::FieldGroup)
+	{
+		return;
+	}
+
+	TSharedPtr<FRemoteControlEntity> Entity = StaticCastSharedPtr<SRCPanelExposedEntity>(SelectedEntity)->GetEntity();
+
+	if (!Entity.IsValid())
+	{
+		return;
+	}
+
+	FRemoteControlUIModule::Get().SelectSource(Entity);
+}
+
+void SRCPanelExposedEntitiesList::UpdateEntityUsage_Execute()
+{
+	if (URemoteControlPreset* Preset = GetPreset())
+	{
+		Preset->UpdateEntityUsage();
+	}
+}
+
+void SRCPanelExposedEntitiesList::UpdateEntityUsage()
+{
+	bUpdateEntityUsage = true;
+}
+
 void SRCPanelExposedEntitiesList::OnObjectPropertyChange(UObject* InObject, FPropertyChangedEvent& InChangeEvent)
 {
+	if (!InObject)
+	{
+		return;
+	}
+
 	static constexpr EPropertyChangeType::Type TypesNeedingRefresh = EPropertyChangeType::ArrayAdd | EPropertyChangeType::ArrayClear | EPropertyChangeType::ArrayRemove | EPropertyChangeType::ValueSet | EPropertyChangeType::Duplicate;
 	auto IsRelevantProperty = [](FFieldClass* PropertyClass)
 	{
@@ -947,7 +943,7 @@ void SRCPanelExposedEntitiesList::OnObjectPropertyChange(UObject* InObject, FPro
 			}
 		}
 
-		if (Preset)
+		if (URemoteControlPreset* const Preset = GetPreset())
 		{
 			// If the modified property is a parent of an exposed property, re-enable the edit condition.
 			// This is useful in case we re-add an array element which contains a nested property that is exposed.
@@ -1004,7 +1000,8 @@ void SRCPanelExposedEntitiesList::TryRefreshingSearch(const FText& InSearchText,
 {
 	FieldEntities.Reset();
 
-	if (FieldWidgetMap.IsEmpty() || !Preset.IsValid())
+	URemoteControlPreset* const Preset = GetPreset();
+	if (FieldWidgetMap.IsEmpty() || !Preset)
 	{
 		FieldsListView->RequestListRefresh();
 
@@ -1054,6 +1051,12 @@ void SRCPanelExposedEntitiesList::GenerateListWidgets()
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(SRCPanelExposedEntitiesList::GenerateListWidgets);
 
+	URemoteControlPreset* const Preset = GetPreset();
+	if (!Preset)
+	{
+		return;
+	}
+
 	TArray<FGuid> OrderMap = Preset->Layout.GetDefaultGroupOrder();
 	FieldWidgetMap.Reset();
 	CachedEntityOwners.Reset();
@@ -1072,7 +1075,7 @@ void SRCPanelExposedEntitiesList::GenerateListWidgets()
 
 			FGenerateWidgetArgs Args;
 			Args.Entity = Entity;
-			Args.Preset = Preset.Get();
+			Args.Preset = Preset;
 			Args.WidgetRegistry = WidgetRegistry;
 			Args.ColumnSizeData = ColumnSizeData;
 			Args.bIsInLiveMode = bIsInLiveMode;
@@ -1116,7 +1119,8 @@ void SRCPanelExposedEntitiesList::GenerateListWidgets(const FRemoteControlPreset
 		return;
 	}
 
-	if (Preset->Layout.IsDefaultGroup(FromGroup.Id))
+	URemoteControlPreset* const Preset = GetPreset();
+	if (Preset && Preset->Layout.IsDefaultGroup(FromGroup.Id))
 	{
 		FieldWidgetMap.GenerateValueArray(CachedFieldEntities);
 		CreateGroupsAndSort();
@@ -1132,11 +1136,17 @@ void SRCPanelExposedEntitiesList::GenerateListWidgets(const FRemoteControlPreset
 
 void SRCPanelExposedEntitiesList::RefreshGroups()
 {
+	URemoteControlPreset* const Preset = GetPreset();
+	if (!Preset)
+	{
+		return;
+	}
+
 	FieldGroups.Reset(Preset->Layout.GetGroups().Num());
 
 	for (const FRemoteControlPresetGroup& RCGroup : Preset->Layout.GetGroups())
 	{
-		TSharedRef<SRCPanelGroup> FieldGroup = SNew(SRCPanelGroup, Preset.Get(), ColumnSizeData)
+		TSharedRef<SRCPanelGroup> FieldGroup = SNew(SRCPanelGroup, Preset, ColumnSizeData)
 			.Id(RCGroup.Id)
 			.Name(RCGroup.Name)
 			.OnFieldDropEvent(this, &SRCPanelExposedEntitiesList::OnDropOnGroup)
@@ -1223,7 +1233,8 @@ void SRCPanelExposedEntitiesList::OnGetNodeChildren(TSharedPtr<SRCPanelTreeNode>
 
 void SRCPanelExposedEntitiesList::OnSelectionChanged(TSharedPtr<SRCPanelTreeNode> Node, ESelectInfo::Type SelectInfo)
 {
-	if (!Node || SelectInfo != ESelectInfo::OnMouseClick)
+	URemoteControlPreset* const Preset = GetPreset();
+	if (!Node || SelectInfo != ESelectInfo::OnMouseClick || !Preset)
 	{
 		FieldsListView->ClearSelection();
 
@@ -1255,6 +1266,12 @@ void SRCPanelExposedEntitiesList::OnSelectionChanged(TSharedPtr<SRCPanelTreeNode
 FReply SRCPanelExposedEntitiesList::OnDropOnGroup(const TSharedPtr<FDragDropOperation>& DragDropOperation, const TSharedPtr<SRCPanelTreeNode>& TargetEntity, const TSharedPtr<SRCPanelTreeNode>& DragTargetGroup)
 {
 	checkSlow(DragTargetGroup);
+
+	URemoteControlPreset* const Preset = GetPreset();
+	if (!Preset)
+	{
+		return FReply::Unhandled();
+	}
 
 	// will be changed, for now as long as you have a grouping type active you will not be able to drag fields to re-order them
 	if (DragDropOperation->IsOfType<FExposedEntityDragDrop>() && CurrentGroupType == ERCFieldGroupType::None)
@@ -1346,27 +1363,36 @@ FReply SRCPanelExposedEntitiesList::OnDropOnGroup(const TSharedPtr<FDragDropOper
 FGuid SRCPanelExposedEntitiesList::GetGroupId(const FGuid& EntityId)
 {
 	FGuid GroupId;
-	if (FRemoteControlPresetGroup* Group = Preset->Layout.FindGroupFromField(EntityId))
+	if (URemoteControlPreset* Preset = GetPreset())
 	{
-		GroupId = Group->Id;
+		if (FRemoteControlPresetGroup* Group = Preset->Layout.FindGroupFromField(EntityId))
+		{
+			GroupId = Group->Id;
+		}
 	}
-
 	return GroupId;
 }
 
 FReply SRCPanelExposedEntitiesList::OnCreateGroup()
 {
-	FScopedTransaction Transaction(LOCTEXT("CreateGroup", "Create Group"));
-	Preset->Modify();
-	Preset->Layout.CreateGroup();
-	return FReply::Handled();
+	if (URemoteControlPreset* Preset = GetPreset())
+	{
+		FScopedTransaction Transaction(LOCTEXT("CreateGroup", "Create Group"));
+		Preset->Modify();
+		Preset->Layout.CreateGroup();
+		return FReply::Handled();
+	}
+	return FReply::Unhandled();
 }
 
 void SRCPanelExposedEntitiesList::OnDeleteGroup(const FGuid& GroupId)
 {
-	FScopedTransaction Transaction(LOCTEXT("DeleteGroup", "Delete Group"));
-	Preset->Modify();
-	Preset->Layout.DeleteGroup(GroupId);
+	if (URemoteControlPreset* Preset = GetPreset())
+	{
+		FScopedTransaction Transaction(LOCTEXT("DeleteGroup", "Delete Group"));
+		Preset->Modify();
+		Preset->Layout.DeleteGroup(GroupId);
+	}
 }
 
 void SRCPanelExposedEntitiesList::OnEntityRebind(const FGuid& InEntityGuid)
@@ -1467,9 +1493,9 @@ void SRCPanelExposedEntitiesList::OnSearchTextCommitted(const FText& InFilterTex
 
 void SRCPanelExposedEntitiesList::PopulateSearchStrings(const SRCPanelTreeNode& Item, TArray<FString>& OutSearchStrings) const
 {
-	if (Preset.IsValid())
+	if (const URemoteControlPreset* Preset = GetPreset())
 	{
-		if (const TSharedPtr<FRemoteControlEntity> Entity = Preset->GetExposedEntity<FRemoteControlEntity>(Item.GetRCId()).Pin())
+		if (const TSharedPtr<const FRemoteControlEntity> Entity = Preset->GetExposedEntity<FRemoteControlEntity>(Item.GetRCId()).Pin())
 		{
 			OutSearchStrings.Add(Entity->GetLabel().ToString());
 		}
@@ -1584,6 +1610,12 @@ void SRCPanelExposedEntitiesList::OnCreateFieldGroup(ERCFieldGroupType InFieldGr
 
 void SRCPanelExposedEntitiesList::CreateFieldGroup()
 {
+	URemoteControlPreset* const Preset = GetPreset();
+	if (!Preset)
+	{
+		return;
+	}
+
 	FieldEntitiesGroups.Reset();
 	TSet<FName> GroupKeys;
 	if (CurrentGroupType == ERCFieldGroupType::PropertyId)
@@ -1595,7 +1627,7 @@ void SRCPanelExposedEntitiesList::CreateFieldGroup()
 				if (!GroupKeys.Contains(ExposedField->GetPropertyId()))
 				{
 					GroupKeys.Add(ExposedField->GetPropertyId());
-					TSharedRef<SRCPanelExposedEntitiesGroup> GroupWidget = SNew(SRCPanelExposedEntitiesGroup, CurrentGroupType, Preset.Get())
+					TSharedRef<SRCPanelExposedEntitiesGroup> GroupWidget = SNew(SRCPanelExposedEntitiesGroup, CurrentGroupType, Preset)
 						.FieldKey(ExposedField->GetPropertyId())
 						.OnGroupPropertyIdChanged(this, &SRCPanelExposedEntitiesList::CreateGroupsAndSort);
 
@@ -1617,7 +1649,7 @@ void SRCPanelExposedEntitiesList::CreateFieldGroup()
 				{
 					GroupKeys.Add(OwnerPathName);
 
-					TSharedRef<SRCPanelExposedEntitiesGroup> GroupWidget = SNew(SRCPanelExposedEntitiesGroup, CurrentGroupType, Preset.Get())
+					TSharedRef<SRCPanelExposedEntitiesGroup> GroupWidget = SNew(SRCPanelExposedEntitiesGroup, CurrentGroupType, Preset)
 						.FieldKey(OwnerPathName);
 
 					GroupWidget->AssignChildren(CachedFieldEntities);
@@ -1728,6 +1760,12 @@ void SRCPanelExposedEntitiesList::CreateGroupsAndSort()
 
 void SRCPanelExposedEntitiesList::RegisterPresetDelegates()
 {
+	URemoteControlPreset* const Preset = GetPreset();
+	if (!Preset)
+	{
+		return;
+	}
+
 	FRemoteControlPresetLayout& Layout = Preset->Layout;
 	Layout.OnGroupAdded().AddSP(this, &SRCPanelExposedEntitiesList::OnGroupAdded);
 	Layout.OnGroupDeleted().AddSP(this, &SRCPanelExposedEntitiesList::OnGroupDeleted);
@@ -1742,7 +1780,7 @@ void SRCPanelExposedEntitiesList::RegisterPresetDelegates()
 
 void SRCPanelExposedEntitiesList::UnregisterPresetDelegates()
 {
-	if (Preset)
+	if (URemoteControlPreset* Preset = GetPreset())
 	{
 		FRemoteControlPresetLayout& Layout = Preset->Layout;
 		Preset->OnEntitiesUpdated().RemoveAll(this);
@@ -1759,23 +1797,28 @@ void SRCPanelExposedEntitiesList::UnregisterPresetDelegates()
 
 void SRCPanelExposedEntitiesList::OnEntityAdded(const FGuid& InEntityId)
 {
-	auto ExposeEntity = [this, InEntityId](TSharedPtr<SRCPanelTreeNode>&& Node)
+	URemoteControlPreset* const Preset = GetPreset();
+	if (!Preset)
+	{
+		return;
+	}
+
+	auto ExposeEntity = [This=this, Preset, InEntityId](TSharedPtr<SRCPanelTreeNode>&& Node)
 	{
 		if (Node)
 		{
-			FieldWidgetMap.Add(InEntityId, Node);
+			This->FieldWidgetMap.Add(InEntityId, Node);
 
-			if (TSharedPtr<SRCPanelGroup> SRCGroup = FindGroupById(GetGroupId(InEntityId)))
+			if (TSharedPtr<SRCPanelGroup> SRCGroup = This->FindGroupById(This->GetGroupId(InEntityId)))
 			{
 				SRCGroup->GetNodes().Add(MoveTemp(Node));
-
-				GenerateListWidgets(*Preset->Layout.GetGroup(GetGroupId(InEntityId)));
+				This->GenerateListWidgets(*Preset->Layout.GetGroup(This->GetGroupId(InEntityId)));
 			}
 		}
 	};
 	
 	FGenerateWidgetArgs Args;
-	Args.Preset = Preset.Get();
+	Args.Preset = Preset;
 	Args.WidgetRegistry = WidgetRegistry;
 	Args.ColumnSizeData = ColumnSizeData;
 	Args.bIsInLiveMode = bIsInLiveMode;
@@ -1805,13 +1848,22 @@ void SRCPanelExposedEntitiesList::OnEntityRemoved(const FGuid& InGroupId, const 
 	}
 
 	FieldWidgetMap.Remove(InEntityId);
-	
-	GenerateListWidgets(*Preset->Layout.GetGroup(InGroupId));
+
+	if (URemoteControlPreset* Preset = GetPreset())
+	{
+		GenerateListWidgets(*Preset->Layout.GetGroup(InGroupId));
+	}
 }
 
 void SRCPanelExposedEntitiesList::OnGroupAdded(const FRemoteControlPresetGroup& Group)
 {
-	TSharedRef<SRCPanelGroup> FieldGroup = SNew(SRCPanelGroup, Preset.Get(), ColumnSizeData)
+	URemoteControlPreset* const Preset = GetPreset();
+	if (!Preset)
+	{
+		return;
+	}
+
+	TSharedRef<SRCPanelGroup> FieldGroup = SNew(SRCPanelGroup, Preset, ColumnSizeData)
 		.Id(Group.Id)
 		.Name(Group.Name)
 		.OnFieldDropEvent(this, &SRCPanelExposedEntitiesList::OnDropOnGroup)
@@ -1916,6 +1968,7 @@ void SRCPanelExposedEntitiesList::OnFieldOrderChanged(const FGuid& GroupId, cons
 
 		if (*Group)
 		{
+			URemoteControlPreset* const Preset = GetPreset();
 			if (Preset && Preset->Layout.IsDefaultGroup((*Group)->GetRCId()))
 			{
 				FieldWidgetMap.ValueSort(
@@ -1963,6 +2016,12 @@ void SRCPanelExposedEntitiesList::OnEntitiesUpdated(URemoteControlPreset*, const
 
 void SRCPanelExposedEntitiesList::ApplyFilters()
 {
+	URemoteControlPreset* const Preset = GetPreset();
+	if (!Preset)
+	{
+		return;
+	}
+
 	if (BackendFilter.HasAnyActiveFilters())
 	{
 		// If we are not actively searching anything then include all the entities.
@@ -2020,7 +2079,8 @@ void SRCPanelExposedEntitiesList::RequestSearchOrFilter()
 
 FReply SRCPanelExposedEntitiesList::RequestDeleteAllEntities()
 {
-	if (!FieldsListView.IsValid() || !Preset.IsValid())
+	URemoteControlPreset* const Preset = GetPreset();
+	if (!FieldsListView.IsValid() || !Preset)
 	{
 		return FReply::Unhandled();
 	}
@@ -2045,7 +2105,8 @@ FReply SRCPanelExposedEntitiesList::RequestDeleteAllEntities()
 
 FReply SRCPanelExposedEntitiesList::RequestDeleteAllGroups()
 {
-	if (!GroupsListView.IsValid() || !Preset.IsValid())
+	URemoteControlPreset* const Preset = GetPreset();
+	if (!GroupsListView.IsValid() || !Preset)
 	{
 		return FReply::Unhandled();
 	}
@@ -2263,7 +2324,7 @@ void SRCPanelExposedEntitiesList::ProcessRefresh()
 
 	RefreshGroups();
 
-	if (Preset.IsValid())
+	if (URemoteControlPreset* const Preset = GetPreset())
 	{
 		constexpr bool bForceMouseClick = true;
 

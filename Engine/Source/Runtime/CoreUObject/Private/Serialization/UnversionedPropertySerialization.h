@@ -4,13 +4,12 @@
 
 #include "UObject/UnrealType.h"
 
+#include "Serialization/UnversionedPropertySerializationInternal.h"
+
 struct FBlake3Hash;
 
-// Check if unversioned property serialization is configured to be used on target platform
-bool CanUseUnversionedPropertySerialization(const ITargetPlatform* Target);
-
 // Serialize sparse unversioned properties for a particular struct
-void SerializeUnversionedProperties(const UStruct* Struct, FStructuredArchive::FSlot Slot, uint8* Data, UStruct* DefaultsStruct, uint8* Defaults);
+void SerializeUnversionedProperties(const UStruct* Struct, FStructuredArchive::FSlot Slot, uint8* Data, const UStruct* DefaultsStruct, const uint8* Defaults);
 
 void DestroyUnversionedSchema(const UStruct* Struct);
 

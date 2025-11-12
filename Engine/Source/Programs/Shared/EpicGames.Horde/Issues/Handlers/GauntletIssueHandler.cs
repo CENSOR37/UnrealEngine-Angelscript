@@ -111,6 +111,21 @@ namespace EpicGames.Horde.Issues.Handlers
 			KnownLogEvents.Gauntlet_UnrealEngineTestEvent
 		};
 
+		/// <summary>
+		///   Gauntlet events to skip issue generation
+		/// </summary>
+		static readonly HashSet<EventId> s_skipGauntletEvents = new HashSet<EventId>
+		{
+			KnownLogEvents.Gauntlet_DeviceEvent
+		};
+
+		/// <summary>
+		///  Known summaries that are not specific enough
+		/// </summary>
+		static readonly string[] s_unspecificSummaries = [
+			"Unhandled Exception: EXCEPTION_ACCESS_VIOLATION reading address"
+		];
+
 		/// <inheritdoc/>
 		public override int Priority => 10;
 
@@ -159,12 +174,14 @@ namespace EpicGames.Horde.Issues.Handlers
 					key += $":{_context.StreamId}:{_context.NodeName}";
 				}
 				keys.Add(key, IssueKeyType.None);
+				issueEvent.AuditLogger?.LogDebug("Fingerprint key: '{Key}' generated from event: '{Event}'", key, issueEvent.Render());
 				metadata.Add("Hash", hash.ToString());
 			}
 			else
 			{
 				// Not enough information, make it an issue associated with only the job step
 				keys.Add($"{_context.StreamId}:{_context.NodeName}", IssueKeyType.None);
+				issueEvent.AuditLogger?.LogDebug("Fingerprint key: '{Key}' generated from event: '{Event}'", $"{_context.StreamId}:{_context.NodeName}", issueEvent.Render());
 			}
 			metadata.Add("Node", _context.NodeName);
 		}
@@ -172,7 +189,13 @@ namespace EpicGames.Horde.Issues.Handlers
 		private static bool TryGetHash(IssueEvent issueEvent, out Md5Hash hash)
 		{
 			// Use only the summary if one is found instead of the full callstack
-			string sanitized = GetSummaryProperty(issueEvent) ?? issueEvent.Render();
+			string? summary = GetSummaryProperty(issueEvent);
+			// Discard summaries that are too broad
+			if (summary != null && s_unspecificSummaries.Any(k => summary.Contains(k, StringComparison.InvariantCultureIgnoreCase)))
+			{
+				summary = null;
+			}
+			string sanitized = summary ?? issueEvent.Render();
 			sanitized = String.Join("\n", sanitized.Split("\n", MaxLines + 1).Take(MaxLines)); // Limit the number of lines to consider
 			sanitized = sanitized.Length > MaxMessageLength ? sanitized.Substring(0, MaxMessageLength) : sanitized;
 			sanitized = sanitized.Trim().ToUpperInvariant();
@@ -256,6 +279,12 @@ namespace EpicGames.Horde.Issues.Handlers
 		{
 			if (issueEvent.EventId != null && IsMatchingEventId(issueEvent.EventId.Value))
 			{
+				if (s_skipGauntletEvents.Contains(issueEvent.EventId.Value))
+				{
+					// ignore Device event
+					return true;
+				}
+
 				bool isSevereEvent = s_knownSevereGauntletEvents.Contains(issueEvent.EventId.Value);
 				bool isTestEvent = !isSevereEvent && s_knownTestGauntletEvents.Contains(issueEvent.EventId.Value);
 				bool isErrorEvent = issueEvent.Severity >= LogLevel.Error;

@@ -4,6 +4,7 @@
 #include "Misc/AssertionMacros.h"
 #include "Misc/DateTime.h"
 #include "Internationalization/Text.h"
+#include "Internationalization/TextChar.h"
 #include "Internationalization/TextChronoFormatter.h"
 #include "Internationalization/TextTransformer.h"
 #include "Internationalization/Internationalization.h"
@@ -45,9 +46,69 @@ FString FTextTransformer::ToUpper(const FString& InStr)
 	return InStr.ToUpper();
 }
 
-bool FText::IsWhitespace(const TCHAR Char)
+bool FTextChar::IsAlpha(const UTF32CHAR Codepoint)
 {
-	return FChar::IsWhitespace(Char);
+	return FChar::IsAlpha(static_cast<TCHAR>(Codepoint));
+}
+
+bool FTextChar::IsGraph(const UTF32CHAR Codepoint)
+{
+	return FChar::IsGraph(static_cast<TCHAR>(Codepoint));
+}
+
+bool FTextChar::IsPrint(const UTF32CHAR Codepoint)
+{
+	return FChar::IsPrint(static_cast<TCHAR>(Codepoint));
+}
+
+bool FTextChar::IsPunct(const UTF32CHAR Codepoint)
+{
+	return FChar::IsPunct(static_cast<TCHAR>(Codepoint));
+}
+
+bool FTextChar::IsAlnum(const UTF32CHAR Codepoint)
+{
+	return FChar::IsAlnum(static_cast<TCHAR>(Codepoint));
+}
+
+bool FTextChar::IsDigit(const UTF32CHAR Codepoint)
+{
+	return FChar::IsDigit(static_cast<TCHAR>(Codepoint));
+}
+
+bool FTextChar::IsHexDigit(const UTF32CHAR Codepoint)
+{
+	return FChar::IsHexDigit(static_cast<TCHAR>(Codepoint));
+}
+
+bool FTextChar::IsControl(const UTF32CHAR Codepoint)
+{
+	return FChar::IsControl(static_cast<TCHAR>(Codepoint));
+}
+
+bool FTextChar::IsWhitespace(const UTF32CHAR Codepoint)
+{
+	return FChar::IsWhitespace(static_cast<TCHAR>(Codepoint));
+}
+
+bool FTextChar::IsUpper(const UTF32CHAR Codepoint)
+{
+	return FChar::IsUpper(static_cast<TCHAR>(Codepoint));
+}
+
+bool FTextChar::IsLower(const UTF32CHAR Codepoint)
+{
+	return FChar::IsLower(static_cast<TCHAR>(Codepoint));
+}
+
+UTF32CHAR FTextChar::ToLower(const UTF32CHAR Codepoint)
+{
+	return FChar::ToLower(static_cast<TCHAR>(Codepoint));
+}
+
+UTF32CHAR FTextChar::ToUpper(const UTF32CHAR Codepoint)
+{
+	return FChar::ToUpper(static_cast<TCHAR>(Codepoint));
 }
 
 int32 FTextComparison::CompareTo( const FString& A, const FString& B, const ETextComparisonLevel::Type ComparisonLevel )
@@ -78,11 +139,6 @@ FText::FSortPredicate::FSortPredicate(const ETextComparisonLevel::Type Compariso
 bool FText::FSortPredicate::operator()(const FText& A, const FText& B) const
 {
 	return A.ToString() < B.ToString();
-}
-
-bool FUnicodeChar::CodepointToString(const uint32 InCodepoint, FString& OutString)
-{
-	return false;
 }
 
 namespace TextBiDi

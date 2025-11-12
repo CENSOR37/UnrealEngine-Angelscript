@@ -5,12 +5,15 @@
 #include "UObject/SoftObjectPtr.h"
 #include "UObject/UnrealType.h"
 #include "Blueprint/BlueprintSupport.h"
+#include "UObject/ICookInfo.h"
 #include "UObject/LinkerPlaceholderBase.h"
 #include "UObject/LinkerPlaceholderExportObject.h"
 #include "UObject/LinkerPlaceholderClass.h"
 #include "UObject/PropertyHelper.h"
 #include "UObject/RemoteObjectTransfer.h"
 #include "UObject/CoreNet.h"
+#include "UObject/ObjectPathId.h"
+#include "UObject/PackedObjectRef.h"
 
 /*-----------------------------------------------------------------------------
 	FObjectProperty.
@@ -34,14 +37,14 @@ FObjectProperty::FObjectProperty(UField* InField)
 }
 #endif // WITH_EDITORONLY_DATA
 
-FString FObjectProperty::GetCPPTypeCustom(FString* ExtendedTypeText, uint32 CPPExportFlags, const FString& InnerNativeTypeName)  const
+FString FObjectProperty::GetCPPType(FString* ExtendedTypeText, uint32 CPPExportFlags)  const
 {
-	ensure(!InnerNativeTypeName.IsEmpty());
+	check(PropertyClass);
 	if (HasAnyPropertyFlags(CPF_TObjectPtr) && !(CPPExportFlags & CPPF_NoTObjectPtr))
 	{
-		return FString::Printf(TEXT("TObjectPtr<%s>"), *InnerNativeTypeName);
+		return FString::Printf(TEXT("TObjectPtr<%s%s>"), PropertyClass->GetPrefixCPP(), *PropertyClass->GetName());
 	}
-	return FString::Printf(TEXT("%s*"), *InnerNativeTypeName);
+	return FString::Printf(TEXT("%s%s*"), PropertyClass->GetPrefixCPP(), *PropertyClass->GetName());
 }
 
 FString FObjectProperty::GetCPPMacroType( FString& ExtendedTypeText ) const
@@ -55,8 +58,9 @@ FString FObjectProperty::GetCPPMacroType( FString& ExtendedTypeText ) const
 	return TEXT("OBJECT");
 }
 
-EConvertFromTypeResult FObjectProperty::ConvertFromType(const FPropertyTag& Tag, FStructuredArchive::FSlot Slot, uint8* Data, UStruct* DefaultsStruct, const uint8* Defaults)
+EConvertFromTypeResult FObjectProperty::ConvertFromType(const FPropertyTag& Tag, FStructuredArchive::FSlot Slot, uint8* Data, const UStruct* DefaultsStruct, const uint8* Defaults)
 {
+	using namespace UE::CoreUObject::Private;
 	static FName NAME_AssetObjectProperty = "AssetObjectProperty"; // old name of soft object property
 
 	if (Tag.Type == NAME_SoftObjectProperty || Tag.Type == NAME_AssetObjectProperty)
@@ -64,31 +68,67 @@ EConvertFromTypeResult FObjectProperty::ConvertFromType(const FPropertyTag& Tag,
 		// This property used to be a TSoftObjectPtr<Foo> but is now a raw FObjectProperty Foo*, we can convert without loss of data
 		FSoftObjectPtr PreviousValue;
 		Slot << PreviousValue;
+		ECookLoadType CookLoadType = this->IsEditorOnlyProperty() ? ECookLoadType::EditorOnly : ECookLoadType::UsedInGame;
 
 		UObject* PreviousValueObj = nullptr;
 
+		bool bLazyResolve = false;
 		// If we're async loading, only zenloader supports synchronous loads from the async loading thread.
 		// Other loaders are not safe to do a sync load because they may crash or fail to set the variable, so throw an error if it's not already in memory
 		ELoaderType LoaderType = GetLoaderType();
-		if (!IsInGameThread() && (LoaderType != ELoaderType::ZenLoader))
+		if (!IsInGameThread())
 		{
 			PreviousValueObj = PreviousValue.Get();
 
 			if (!PreviousValueObj && !PreviousValue.IsNull())
 			{
-				UE_LOG(LogClass, Error, TEXT("Failed to convert soft path %s to unloaded object as this is not supported during async loading with the currently active loader '%s'. Load and resave %s in the editor to fix!"), *PreviousValue.ToString(), LexToString(LoaderType), *Slot.GetUnderlyingArchive().GetArchiveName());
+				if (LoaderType != ELoaderType::ZenLoader)
+				{
+					UE_LOG(LogClass, Error, TEXT("Failed to convert soft path %s to unloaded object as this is not supported during async loading with the currently active loader '%s'. Load and resave %s in the editor to fix!"), *PreviousValue.ToString(), LexToString(LoaderType), *Slot.GetUnderlyingArchive().GetArchiveName());
+				}
+#if WITH_EDITOR
+				// Only for the parallel loading path first so that we can do some opt-in testing
+				else if (IsInParallelLoadingThread())
+				{
+					const FSoftObjectPath SoftObjectPath = PreviousValue.ToSoftObjectPath();
+
+					const FObjectRef ImportRef(SoftObjectPath.GetLongPackageFName(), NAME_None, NAME_None, FObjectPathId(PreviousValue.GetAssetName()));
+					const FPackedObjectRef PackedObjectRef = MakePackedObjectRef(ImportRef);
+					PreviousValueObj = (UObject*)PackedObjectRef.EncodedRef;
+
+					UE_LOG(LogProperty, Log, TEXT("ConvertFromType is replacing softobjectpath %s with lazyref %p"), *SoftObjectPath.GetLongPackageFName().ToString(), PreviousValueObj);
+
+					SoftObjectPath.LoadAsync(
+						FLoadSoftObjectPathAsyncDelegate(),
+						FLoadAssetAsyncOptionalParams
+						{
+							.PackagePriority = MAX_int32
+						}
+					);
+					bLazyResolve = true;
+				}
+#endif
+				else
+				{
+					FCookLoadScope CookLoadScope(CookLoadType);
+					PreviousValueObj = PreviousValue.LoadSynchronous();
+				}
 			}
 		}
 		else
 		{
+			FCookLoadScope CookLoadScope(CookLoadType);
 			PreviousValueObj = PreviousValue.LoadSynchronous();
 		}
 
 		// Now copy the value into the object's address space
 		SetPropertyValue_InContainer(Data, PreviousValueObj, Tag.ArrayIndex);
 
-		// Validate the type is proper
-		CheckValidObject(GetPropertyValuePtr_InContainer(Data, Tag.ArrayIndex), PreviousValueObj, Defaults);
+		if (!bLazyResolve)
+		{
+			// Validate the type is proper
+			CheckValidObject(GetPropertyValuePtr_InContainer(Data, Tag.ArrayIndex), PreviousValueObj, Defaults);
+		}
 
 		return EConvertFromTypeResult::Converted;
 	}
@@ -119,8 +159,9 @@ bool FObjectProperty::Identical(const void* A, const void* B, uint32 PortFlags) 
 		return false;
 	}
 
-	TObjectPtr<UObject> ObjectA = A ? GetPropertyValue(A) : nullptr;
-	TObjectPtr<UObject> ObjectB = B ? GetPropertyValue(B) : nullptr;
+	const TObjectPtr<UObject> NullValue = nullptr;
+	const TObjectPtr<UObject>& ObjectA = A ? GetPropertyValue(A) : NullValue;
+	const TObjectPtr<UObject>& ObjectB = B ? GetPropertyValue(B) : NullValue;
 
 	if (ObjectA == ObjectB)
 	{
@@ -283,8 +324,8 @@ void FObjectProperty::PostSerializeObjectItem(FArchive& SerializingArchive, void
 		{
 			UE_LOG(LogProperty, Warning,
 				TEXT("Failed to serialize value for non-nullable property %s (previously: %s). Reference will be nulled%s - will cause a runtime error if accessed."),
-				*GetFullNameSafe(CurrentValue),
 				*GetFullName(),
+				*GetFullNameSafe(CurrentValue),
 				*DefaultValueFailureReason
 			);
 		}
@@ -292,8 +333,8 @@ void FObjectProperty::PostSerializeObjectItem(FArchive& SerializingArchive, void
 		{
 			UE_LOG(LogProperty, Error,
 				TEXT("Failed to serialize value for non-nullable property %s (previously: %s). Reference will be nulled%s - will cause a runtime error if accessed."),
-				*GetFullNameSafe(CurrentValue),
 				*GetFullName(),
+				*GetFullNameSafe(CurrentValue),
 				*DefaultValueFailureReason
 			);
 		}
@@ -328,7 +369,7 @@ void FObjectProperty::PostSerializeObjectItem(FArchive& SerializingArchive, void
 		//        to accommodate this (as it depends on finding itself as the set value)
 #endif // USE_CIRCULAR_DEPENDENCY_LOAD_DEFERRING
 
-		if (!SerializingArchive.IsSaving())
+		if (!SerializingArchive.IsSaving() && !UE::IsSavingPackage(nullptr))
 		{
 			CheckValidObject(Value, ObjectValue, Defaults);
 		}

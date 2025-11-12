@@ -4525,7 +4525,7 @@ FPakPlatformFile::~FPakPlatformFile()
 {
 	UE_LOG(LogPakFile, Log, TEXT("Destroying PakPlatformFile"));
 
-	FTSTicker::GetCoreTicker().RemoveTicker(RetireReadersHandle);
+	FTSTicker::RemoveTicker(RetireReadersHandle);
 
 	UE::FEncryptionKeyManager::Get().OnKeyAdded().RemoveAll(this);
 	FCoreDelegates::OnFEngineLoopInitComplete.RemoveAll(this);
@@ -5572,7 +5572,7 @@ bool FPakPlatformFile::ShouldBeUsed(IPlatformFile* Inner, const TCHAR* CmdLine) 
 		GetPakFolders(CmdLine, PakFolders);
 		if (!CheckIfPakFilesExist(Inner, PakFolders))
 		{
-			UE_LOG(LogPakFile, Warning, TEXT("No Pak files were found when checking to make Pak Environment"));
+			UE_LOG(LogPakFile, Log, TEXT("No Pak files were found when checking to make Pak Environment"));
 		}
 		return true;
 	}
@@ -5762,7 +5762,7 @@ void FPakPlatformFile::InitializeNewAsyncIO()
 uint64 GetRecursiveAllocatedSize(const FPakDirectory& Index)
 {
 	uint64 Size = Index.GetAllocatedSize();
-	for (const TPair<FString, FPakEntryLocation>& kvpair : Index)
+	for (const TPair<FUtf8String, FPakEntryLocation>& kvpair : Index)
 	{
 		Size += kvpair.Key.GetAllocatedSize();
 	}
@@ -6050,9 +6050,7 @@ bool FPakPlatformFile::Mount(const FPakMountArgs& MountArgs, FIoStatus* OutIoMou
 
 					if (MountResult.IsOk())
 					{
-						UE_LOG(LogPakFile, Display, TEXT("Mounted IoStore container \"%s\""), *UtocPath);
 						Pak->IoContainerHeader = MakeUnique<FIoContainerHeader>(MountResult.ConsumeValueOrDie());
-						PackageStoreBackend->Mount(Pak->IoContainerHeader.Get(), PakOrder);
 #if WITH_EDITOR
 						FString OptionalSegmentUtocPath = FPaths::ChangeExtension(InPakFilename, FString::Printf(TEXT("%s.utoc"), FPackagePath::GetOptionalSegmentExtensionModifier()));
 						if (FPlatformFileManager::Get().GetPlatformFile().FileExists(*OptionalSegmentUtocPath))
@@ -6062,6 +6060,9 @@ bool FPakPlatformFile::Mount(const FPakMountArgs& MountArgs, FIoStatus* OutIoMou
 
 							if (MountResult.IsOk())
 							{
+								PackageStoreBackend->Mount(Pak->IoContainerHeader.Get(), PakOrder);
+								UE_LOG(LogPakFile, Display, TEXT("Mounted IoStore container \"%s\""), *UtocPath);
+
 								Pak->OptionalSegmentIoContainerHeader = MakeUnique<FIoContainerHeader>(MountResult.ConsumeValueOrDie());
 								PackageStoreBackend->Mount(Pak->OptionalSegmentIoContainerHeader.Get(), PakOrder);
 								UE_LOG(LogPakFile, Display, TEXT("Mounted optional segment extension IoStore container \"%s\""), *OptionalSegmentUtocPath);
@@ -6069,13 +6070,23 @@ bool FPakPlatformFile::Mount(const FPakMountArgs& MountArgs, FIoStatus* OutIoMou
 							else
 							{
 								UE_LOG(LogPakFile, Warning, TEXT("Failed to mount optional segment extension IoStore container \"%s\" [%s]"), *OptionalSegmentUtocPath, *MountResult.Status().ToString());
+								FCoreDelegates::PakFileMountFailedDelegate.Broadcast(OptionalSegmentUtocPath);
 							}
 						}
+						else
+						{
+							PackageStoreBackend->Mount(Pak->IoContainerHeader.Get(), PakOrder);
+							UE_LOG(LogPakFile, Display, TEXT("Mounted IoStore container \"%s\""), *UtocPath);
+						}
+#else
+						PackageStoreBackend->Mount(Pak->IoContainerHeader.Get(), PakOrder);
+						UE_LOG(LogPakFile, Display, TEXT("Mounted IoStore container \"%s\""), *UtocPath);
 #endif
 					}
 					else
 					{
-						UE_LOG(LogPakFile, Warning, TEXT("Failed to mount IoStore container \"%s\" [%s]"), *UtocPath, *MountResult.Status().ToString());
+						UE_LOG(LogPakFile, Warning, TEXT("Failed to mount IoStore container \"%s\" [%s]"), *UtocPath, *MountResult.Status().ToString()); 
+						FCoreDelegates::PakFileMountFailedDelegate.Broadcast(InPakFilename);
 					}
 				}
 				else
@@ -6084,6 +6095,7 @@ bool FPakPlatformFile::Mount(const FPakMountArgs& MountArgs, FIoStatus* OutIoMou
 					{
 						IoStoreSuccess = FIoStatus(EIoErrorCode::NotFound, TEXT("utoc not found"));
 						UE_LOG(LogPakFile, Warning, TEXT("IoStore container \"%s\" not found"), *UtocPath);
+						FCoreDelegates::PakFileMountFailedDelegate.Broadcast(UtocPath);
 					}
 					else
 					{
@@ -6121,15 +6133,6 @@ bool FPakPlatformFile::Mount(const FPakMountArgs& MountArgs, FIoStatus* OutIoMou
 				double OnPakFileMounted2Time = 0.0;
 				{
 					FScopedDurationTimer Timer(OnPakFileMounted2Time);
-
-					PRAGMA_DISABLE_DEPRECATION_WARNINGS
-					if (FCoreDelegates::OnPakFileMounted2.IsBound())
-					{
-						// Avoid calling Broadcast if not in use; Broadcast even on an unsubscribed
-						// non-threadsafe delegate is not threadsafe.
-						FCoreDelegates::OnPakFileMounted2.Broadcast(*Pak);
-					}
-					PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 					FCoreDelegates::GetOnPakFileMounted2().Broadcast(*Pak);
 				}
@@ -6208,6 +6211,7 @@ bool FPakPlatformFile::Unmount(const TCHAR* InPakFilename)
 
 	if (UnmountedPak)
 	{
+		FCoreDelegates::GetOnPakFileUnmounting().Broadcast(*UnmountedPak);
 		RemoveCachedPakSignaturesFile(*UnmountedPak->GetFilename());
 	}
 
@@ -6248,6 +6252,11 @@ bool FPakPlatformFile::Unmount(const TCHAR* InPakFilename)
 		{
 			UnmountedPak->SetIsMounted(false);
 		}
+	}
+
+	if (UnmountedPak)
+	{
+		FCoreDelegates::GetOnPakFileUnmounted().Broadcast(*UnmountedPak);
 	}
 	return UnmountedPak.IsValid() || bRemovedContainerFile;
 }
@@ -6600,9 +6609,6 @@ IFileHandle* FPakPlatformFile::OpenRead(const TCHAR* Filename, bool bAllowWrite)
 
 		if (Result)
 		{
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-			FCoreDelegates::OnFileOpenedForReadFromPakFile.Broadcast(*PakFile->GetFilename(), Filename);
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
 			FCoreDelegates::GetOnFileOpenedForReadFromPakFile().Broadcast(*PakFile->GetFilename(), Filename);
 		}
 	}

@@ -42,6 +42,7 @@ namespace UE::ChooserEditor
 	class FChooserTableEditor : public FAssetEditorToolkit, public FSelfRegisteringEditorUndoClient, public FNotifyHook
 	{
 	public:
+		
 		/** Delegate that, given an array of assets, returns an array of objects to use in the details view of an FSimpleAssetEditor */
 		DECLARE_DELEGATE_RetVal_OneParam(TArray<UObject*>, FGetDetailsViewObjects, const TArray<UObject*>&);
 
@@ -75,6 +76,7 @@ namespace UE::ChooserEditor
 		virtual bool IsPrimaryEditor() const override { return true; }
 		virtual bool IsSimpleAssetEditor() const override { return false; }
 		virtual void InitToolMenuContext(FToolMenuContext& MenuContext) override;
+		virtual void SaveAsset_Execute() override;
 
 		/** FEditorUndoClient Interface */
 		virtual bool MatchesContext( const FTransactionContext& InContext, const TArray<TPair<UObject*, FTransactionObjectEvent>>& TransactionObjectContexts ) const override;
@@ -93,7 +95,8 @@ namespace UE::ChooserEditor
 		void PushChooserTableToEdit(UChooserTable* Chooser);
 		void PopChooserTableToEdit();
 		void RefreshAll();
-		void RefreshNestedChoosers();
+		void QueueRefreshAll();
+		void RefreshNestedObjectTree();
 	
 		/** Used to show or hide certain properties */
 		void SetPropertyVisibilityDelegate(FIsPropertyVisible InVisibilityDelegate);
@@ -141,6 +144,7 @@ namespace UE::ChooserEditor
 		void MoveRows(int TargetIndex);
 		int MoveRow(int SourceRowIndex, int TargetIndex);
 		int MoveColumn(int SourceIndex, int TargetIndex);
+		void SelectRows(const TArrayView<int32>& Rows);
 		void SelectRow(int32 RowIndex, bool bClear = true);
 		void ClearSelectedRows(); 
 		bool IsRowSelected(int32 RowIndex);
@@ -191,6 +195,13 @@ namespace UE::ChooserEditor
 		/** Details view */
 		TSharedPtr< class IDetailsView > DetailsView;
 
+		
+		bool bQueueRefreshAll = false;
+
+		FTSTicker::FDelegateHandle TickDelegateHandle;
+		
+		bool HandleTicker(float DeltaTime);
+		
 		/** App Identifier. */
 		static const FName ChooserEditorAppIdentifier;
 
@@ -209,8 +220,10 @@ namespace UE::ChooserEditor
 		/** The root chooser asset being edited in this editor */
 		UChooserTable* RootChooser = nullptr;
 
-		UChooserColumnDetails* SelectedColumn = nullptr;
+		TStrongObjectPtr<UChooserColumnDetails> SelectedColumn;
 		TArray<TObjectPtr<UChooserRowDetails>> SelectedRows;
+		// cache of objects to reuse for SelectedRows
+		TArray<TStrongObjectPtr<UChooserRowDetails>> SelectedRowsCache;
 
 		TSharedPtr<SBreadcrumbTrail<UChooserTable*>> BreadcrumbTrail;
 		TRingBuffer<UChooserTable*> History;

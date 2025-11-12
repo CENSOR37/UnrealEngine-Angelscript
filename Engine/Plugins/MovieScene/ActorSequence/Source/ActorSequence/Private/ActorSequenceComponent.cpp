@@ -4,6 +4,8 @@
 #include "ActorSequence.h"
 #include "ActorSequencePlayer.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(ActorSequenceComponent)
+
 UActorSequenceComponent::UActorSequenceComponent(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
 {
@@ -21,6 +23,14 @@ void UActorSequenceComponent::PlaySequence()
 	if (SequencePlayer != nullptr)
 	{
 		SequencePlayer->Play();
+	}
+}
+
+void UActorSequenceComponent::PlaySequenceReverse()
+{
+	if (SequencePlayer != nullptr)
+	{
+		SequencePlayer->PlayReverse();
 	}
 }
 

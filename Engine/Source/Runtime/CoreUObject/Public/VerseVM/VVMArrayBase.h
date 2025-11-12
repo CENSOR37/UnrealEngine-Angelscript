@@ -14,6 +14,7 @@
 #include "VerseVM/VVMGlobalTrivialEmergentTypePtr.h"
 #include "VerseVM/VVMHeap.h"
 #include "VerseVM/VVMLog.h"
+#include "VerseVM/VVMVerse.h"
 #include "VerseVM/VVMWriteBarrier.h"
 
 namespace Verse
@@ -22,7 +23,6 @@ namespace Verse
 enum class ECompares : uint8;
 enum class EValueStringFormat;
 struct VInt;
-struct FOpResult;
 
 enum class EArrayType : uint8
 {
@@ -271,6 +271,7 @@ protected:
 			uint32 Index = 0;
 			for (VValue Value : InitList)
 			{
+				V_DIE_UNLESS(Value);
 				SetValue(Context, Index++, Value);
 			}
 		}
@@ -280,15 +281,38 @@ protected:
 	VArrayBase(FAllocationContext Context, uint32 NumValues, InitIndexFunc&& InitFunc, VEmergentType* Type)
 		: VHeapValue(Context, Type)
 	{
+		AutoRTFM::UnreachableIfClosed("#jira SOL-8415");
+
 		SetIsDeeplyMutable();
 
 		if (NumValues)
 		{
-			VValue Elem0 = InitFunc(0); // Avoid invoking InitFunc twice for element 0
-			SetBufferWithoutStoreBarrier(Context, VBuffer(Context, NumValues, DetermineArrayType(Elem0)));
-			for (uint32 Index = 0; Index < NumValues; ++Index)
+			// If an uninitialized VValue is returned from the InitFunc, the caller is requesting an immediate halt.
+			// Stop processing and leave the array with an empty buffer.
+			if (VValue Elem0 = InitFunc(0); Elem0)
 			{
-				SetValue(Context, Index, Index > 0 ? InitFunc(Index) : Elem0);
+				// Initialize the VBuffer based on the type of the initial VValue.
+				SetBufferWithoutStoreBarrier(Context, VBuffer(Context, NumValues, DetermineArrayType(Elem0)));
+				SetValue(Context, 0, Elem0);
+			}
+			else
+			{
+				return;
+			}
+
+			// Populate the rest of the buffer. As before, stop immediately (and jettison the buffer) if an
+			// uninitialized VValue is returned.
+			for (uint32 Index = 1; Index < NumValues; ++Index)
+			{
+				if (VValue ElemN = InitFunc(Index); ElemN)
+				{
+					SetValue(Context, Index, ElemN);
+				}
+				else
+				{
+					SetBufferWithoutStoreBarrier(Context, VBuffer());
+					return;
+				}
 			}
 		}
 	}
@@ -433,7 +457,8 @@ public:
 
 	void VisitMembersImpl(FAllocationContext Context, FDebuggerVisitor& Visitor);
 
-	COREUOBJECT_API void AppendToStringImpl(FUtf8StringBuilderBase& Builder, FAllocationContext Context, EValueStringFormat Format, uint32 RecursionDepth);
+	COREUOBJECT_API void AppendToStringImpl(FAllocationContext Context, FUtf8StringBuilderBase& Builder, EValueStringFormat Format, TSet<const void*>& VisitedObjects, uint32 RecursionDepth);
+	COREUOBJECT_API TSharedPtr<FJsonValue> ToJSONImpl(FRunningContext Context, EValueJSONFormat Format, TMap<const void*, EVisitState>& VisitedObjects, const VerseVMToJsonCallback& Callback, uint32 RecursionDepth, FJsonObject* Defs);
 
 	template <typename ArrayType>
 	static void SerializeLayoutImpl(FAllocationContext Context, ArrayType*& This, FStructuredArchiveVisitor& Visitor);
@@ -453,12 +478,12 @@ public:
 		EArrayType ArrayType;
 
 	public:
-		FORCEINLINE VValue operator*() const
+		inline VValue operator*() const
 		{
 			switch (ArrayType)
 			{
 				case EArrayType::VValue:
-					return Barrier->Get();
+					return Barrier->Get().Follow();
 				case EArrayType::Int32:
 					return VValue::FromInt32(*Int32);
 				case EArrayType::Char8:
@@ -472,10 +497,10 @@ public:
 		}
 
 		// Don't need to worry about the data-type here as we are just doing pointer comparison
-		FORCEINLINE bool operator==(const FConstIterator& Rhs) const { return Barrier == Rhs.Barrier; }
-		FORCEINLINE bool operator!=(const FConstIterator& Rhs) const { return Barrier != Rhs.Barrier; }
+		V_FORCEINLINE bool operator==(const FConstIterator& Rhs) const { return Barrier == Rhs.Barrier; }
+		V_FORCEINLINE bool operator!=(const FConstIterator& Rhs) const { return Barrier != Rhs.Barrier; }
 
-		FORCEINLINE FConstIterator& operator++()
+		inline FConstIterator& operator++()
 		{
 			switch (ArrayType)
 			{
@@ -500,19 +525,19 @@ public:
 
 	private:
 		friend struct VArrayBase;
-		FORCEINLINE FConstIterator(const TWriteBarrier<VValue>* InCurrentValue)
+		inline FConstIterator(const TWriteBarrier<VValue>* InCurrentValue)
 			: Barrier(InCurrentValue)
 			, ArrayType(EArrayType::VValue) {}
-		FORCEINLINE FConstIterator(const int32* InCurrentValue)
+		inline FConstIterator(const int32* InCurrentValue)
 			: Int32(InCurrentValue)
 			, ArrayType(EArrayType::Int32) {}
-		FORCEINLINE FConstIterator(const UTF8CHAR* InCurrentValue)
+		inline FConstIterator(const UTF8CHAR* InCurrentValue)
 			: Char(InCurrentValue)
 			, ArrayType(EArrayType::Char8) {}
-		FORCEINLINE FConstIterator(const UTF32CHAR* InCurrentValue)
+		inline FConstIterator(const UTF32CHAR* InCurrentValue)
 			: Char32(InCurrentValue)
 			, ArrayType(EArrayType::Char32) {}
-		FORCEINLINE FConstIterator(const void* InCurrentValue)
+		inline FConstIterator(const void* InCurrentValue)
 			: None(InCurrentValue)
 			, ArrayType(EArrayType::None) {}
 	};

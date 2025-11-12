@@ -64,7 +64,7 @@ namespace Private
 		return TSharedPtr<FBindingEntry>();
 	}
 	
-	TSharedPtr<FBindingEntry> FindEvent(UMVVMBlueprintViewEvent* Event, TConstArrayView<TSharedPtr<FBindingEntry>> Entries)
+	TSharedPtr<FBindingEntry> FindEvent(const UMVVMBlueprintViewEvent* Event, TConstArrayView<TSharedPtr<FBindingEntry>> Entries)
 	{
 		for (const TSharedPtr<FBindingEntry>& Entry : Entries)
 		{
@@ -81,7 +81,7 @@ namespace Private
 		return TSharedPtr<FBindingEntry>();
 	}
 
-	TSharedPtr<FBindingEntry> FindCondition(UMVVMBlueprintViewCondition* Condition, TConstArrayView<TSharedPtr<FBindingEntry>> Entries)
+	TSharedPtr<FBindingEntry> FindCondition(const UMVVMBlueprintViewCondition* Condition, TConstArrayView<TSharedPtr<FBindingEntry>> Entries)
 	{
 		for (const TSharedPtr<FBindingEntry>& Entry : Entries)
 		{
@@ -98,8 +98,87 @@ namespace Private
 		return TSharedPtr<FBindingEntry>();
 	}
 
-	void FilterEntryList(FString FilterString, const TArray<TSharedPtr<FBindingEntry>>& RootGroups, TArray<TSharedPtr<FBindingEntry>>& FilteredRootGroups, UMVVMBlueprintView* BlueprintView, UMVVMWidgetBlueprintExtension_View* MVVMExtensionPtr)
+	TSharedPtr<FBindingEntry> FindParameter(FMVVMBlueprintPinId PinId, TConstArrayView<TSharedPtr<FBindingEntry>> Entries)
 	{
+		for (const TSharedPtr<FBindingEntry>& Entry : Entries)
+		{
+			if (Entry->GetRowType() == FBindingEntry::ERowType::ConditionParameter)
+			{
+				if (Entry->GetConditionParameterId() == PinId)
+				{
+					return Entry;
+				}
+			}
+			else if (Entry->GetRowType() == FBindingEntry::ERowType::EventParameter)
+			{
+				if (Entry->GetEventParameterId() == PinId)
+				{
+					return Entry;
+				}
+			}
+
+			TSharedPtr<FBindingEntry> Result = FindParameter(PinId, Entry->GetAllChildren());
+			if (Result)
+			{
+				return Result;
+			}
+		}
+		return TSharedPtr<FBindingEntry>();
+	}
+
+	void FilterEntryList(FString FilterString, TOptional<SBindingsList::EFilterMode> FilterMode, const TArray<TSharedPtr<FBindingEntry>>& RootGroups, TArray<TSharedPtr<FBindingEntry>>& FilteredRootGroups, UMVVMBlueprintView* BlueprintView, UMVVMWidgetBlueprintExtension_View* MVVMExtensionPtr)
+	{
+		TArray<TSharedPtr<FBindingEntry>> FirstFilterRootGroups;
+
+		// First filtering pass: filter based on the filter mode.
+		if (FilterMode.IsSet() && FilterMode.GetValue() != SBindingsList::EFilterMode::All)
+		{
+			for (const TSharedPtr<FBindingEntry>& GroupEntry : RootGroups)
+			{
+				bool bNeedGroupEntry = false;
+				for (TSharedPtr<FBindingEntry> Entry : GroupEntry->GetAllChildren())
+				{
+					FBindingEntry* EntryPtr = Entry.Get();
+
+					const bool bEntryHasLink = EntryPtr->GetHasPathToVerseVariable() || EntryPtr->GetHasPathToViewModel();
+					const bool bEntryHasMatchingLink = (FilterMode.GetValue() == SBindingsList::EFilterMode::Viewmodel && EntryPtr->GetHasPathToViewModel()) ||
+													   (FilterMode.GetValue() == SBindingsList::EFilterMode::Verse && EntryPtr->GetHasPathToVerseVariable());
+
+					bool bChildHasLink = false;
+					bool bChildHasMatchingLink = false;
+					for (TSharedPtr<FBindingEntry> ChildEntry : EntryPtr->GetAllChildren())
+					{
+						bChildHasLink |= ChildEntry->GetHasPathToVerseVariable() || ChildEntry->GetHasPathToViewModel();
+
+						bChildHasMatchingLink |= (FilterMode.GetValue() == SBindingsList::EFilterMode::Viewmodel && ChildEntry->GetHasPathToViewModel()) ||
+												 (FilterMode.GetValue() == SBindingsList::EFilterMode::Verse && ChildEntry->GetHasPathToVerseVariable());
+					}
+
+					// Keep entries that are not linked to any field, or if they are linked, keep any that have at least one link we want.
+					// An entry that is not tied to a viewmodel or a verse field will always be kept, and an entry that is linked to both will also always be kept, so they will be displayed whatever the filter mode is.
+					const bool bHasLink = bEntryHasLink || bChildHasLink;
+					if (!bHasLink || bEntryHasMatchingLink || bChildHasMatchingLink)
+					{
+						GroupEntry->AddFilteredChild(Entry);
+						bNeedGroupEntry = true;
+					}
+					else
+					{
+						GroupEntry->SetUseFilteredChildList();
+					}
+				}
+				if (bNeedGroupEntry)
+				{
+					FirstFilterRootGroups.Add(GroupEntry);
+				}
+			}
+		}
+		else
+		{
+			FirstFilterRootGroups = RootGroups;
+		}
+
+		// Second filtering pass: filter based on the filter string.
 		if (!FilterString.TrimStartAndEnd().IsEmpty())
 		{
 			TArray<FString> SearchKeywords;
@@ -128,22 +207,26 @@ namespace Private
 					, WidgetBlueprint(InWidgetBlueprint)
 					, BlueprintView(InBlueprintView)
 				{}
-				void operator()(TSharedPtr<FBindingEntry> ParentEntry)
+				bool operator()(TSharedPtr<FBindingEntry> ParentEntry)
 				{
-					for (TSharedPtr<FBindingEntry> Entry : ParentEntry->GetAllChildren())
+					bool bMatchFound = false;
+
+					//Work on a copy of the array, as following code will modify it and we want a second pass of filtering, that will remove children, not add ones.
+ 					TConstArrayView<TSharedPtr<FBindingEntry>> FilteredChildren = ParentEntry->GetFilteredChildren();
+ 					ParentEntry->ResetFilteredChildren();
+
+ 					for (TSharedPtr<FBindingEntry> Entry : FilteredChildren)
 					{
-						FString EntryString = Entry->GetSearchNameString(BlueprintView, WidgetBlueprint);
-						if (IsAllKeywordsInString(EntryString, SearchKeywords))
+						const FString EntryString = Entry->GetSearchNameString(BlueprintView, WidgetBlueprint);
+						const bool bEntryMatchFound = IsAllKeywordsInString(EntryString, SearchKeywords) || (*this)(Entry);
+						if (bEntryMatchFound)
 						{
-							// If the filter text is found in the group name, we keep the entire group.
 							ParentEntry->AddFilteredChild(Entry);
-						}
-						else
-						{
-							(*this)(Entry);
+							bMatchFound = true;
 						}
 					}
 					ParentEntry->SetUseFilteredChildList();
+					return bMatchFound;
 				}
 				FIsAllKeywordsInString& IsAllKeywordsInString;
 				TArray<FString>& SearchKeywords;
@@ -152,7 +235,7 @@ namespace Private
 			};
 			FAddFilteredEntry AddFilteredEntry = FAddFilteredEntry(IsAllKeywordsInString, SearchKeywords, BlueprintView, MVVMExtensionPtr->GetWidgetBlueprint());
 
-			for (const TSharedPtr<FBindingEntry>& GroupEntry : RootGroups)
+			for (const TSharedPtr<FBindingEntry>& GroupEntry : FirstFilterRootGroups)
 			{
 				FString EntryString = GroupEntry->GetSearchNameString(BlueprintView, MVVMExtensionPtr->GetWidgetBlueprint());
 
@@ -163,8 +246,7 @@ namespace Private
 				}
 				else
 				{
-					AddFilteredEntry(GroupEntry);
-					if (GroupEntry->GetFilteredChildren().Num() > 0)
+					if (AddFilteredEntry(GroupEntry))
 					{
 						FilteredRootGroups.Add(GroupEntry);
 					}
@@ -173,7 +255,7 @@ namespace Private
 		}
 		else
 		{
-			FilteredRootGroups = RootGroups;
+			FilteredRootGroups = FirstFilterRootGroups;
 		}
 	}
 
@@ -365,6 +447,45 @@ void SBindingsList::Refresh()
 			return GroupEntry;
 		};
 
+		auto IsVerseFieldVariable = [&WidgetBlueprint](const FMVVMBlueprintPropertyPath& Path) -> bool
+		{
+			if (Path.GetSource(WidgetBlueprint) != EMVVMBlueprintFieldPathSource::SelfContext)
+			{
+				return false;
+			}
+
+			TArray<UE::MVVM::FMVVMConstFieldVariant> Fields = Path.GetCompleteFields(WidgetBlueprint);
+			if (Fields.Num() != 1 || !Fields[0].IsProperty())
+			{
+				return false;
+			}
+
+			const FBPVariableDescription* FoundVariable = WidgetBlueprint->NewVariables.FindByPredicate(
+				[Field = Fields[0]](const FBPVariableDescription& NewVariable)
+				{
+					return NewVariable.VarName == Field.GetName();
+				}
+			);
+			if (!FoundVariable)
+			{
+				return false;
+			}
+
+			return FoundVariable->HasMetaData("VerseVariable");
+		};
+
+		auto UpdateEntryPathInfo = [&WidgetBlueprint, IsVerseFieldVariable](TSharedPtr<FBindingEntry> BindingEntry, const FMVVMBlueprintPropertyPath& Path)
+		{
+			BindingEntry->SetHasPathToVerseVariable(IsVerseFieldVariable(Path));
+			BindingEntry->SetHasPathToViewModel(Path.GetSource(WidgetBlueprint) == EMVVMBlueprintFieldPathSource::ViewModel);
+		};
+
+		auto UpdateEntryPathsInfo = [&WidgetBlueprint, IsVerseFieldVariable](TSharedPtr<FBindingEntry>  BindingEntry, const FMVVMBlueprintPropertyPath& Path1, const FMVVMBlueprintPropertyPath& Path2)
+		{
+			BindingEntry->SetHasPathToVerseVariable(IsVerseFieldVariable(Path1) || IsVerseFieldVariable(Path2));
+			BindingEntry->SetHasPathToViewModel(Path1.GetSource(WidgetBlueprint) == EMVVMBlueprintFieldPathSource::ViewModel || Path2.GetSource(WidgetBlueprint) == EMVVMBlueprintFieldPathSource::ViewModel);
+		};
+			
 		for (const FMVVMBlueprintViewBinding& Binding : BlueprintView->GetBindings())
 		{
 			// Make sure the graph for the bindings is generated
@@ -420,6 +541,8 @@ void SBindingsList::Refresh()
 
 					NewEntries.Add(BindingEntry);
 				}
+
+				UpdateEntryPathsInfo(BindingEntry, Binding.DestinationPath, Binding.SourcePath);
 				GroupEntry->AddChild(BindingEntry);
 			}
 
@@ -462,6 +585,8 @@ void SBindingsList::Refresh()
 
 						NewEntries.Add(ArgumentEntry);
 					}
+
+					UpdateEntryPathInfo(ArgumentEntry, Pin.GetPath());
 					BindingEntry->AddChild(ArgumentEntry);
 				}
 			}
@@ -516,6 +641,8 @@ void SBindingsList::Refresh()
 
 					NewEntries.Add(EventEntry);
 				}
+
+				UpdateEntryPathsInfo(EventEntry, Event->GetEventPath(), Event->GetDestinationPath());
 				GroupEntry->AddChild(EventEntry);
 			}
 
@@ -553,6 +680,8 @@ void SBindingsList::Refresh()
 
 					NewEntries.Add(ArgumentEntry);
 				}
+
+				UpdateEntryPathInfo(ArgumentEntry, Pin.GetPath());
 				EventEntry->AddChild(ArgumentEntry);
 			}
 		}
@@ -589,6 +718,8 @@ void SBindingsList::Refresh()
 
 					NewEntries.Add(ConditionEntry);
 				}
+
+				UpdateEntryPathsInfo(ConditionEntry, Condition->GetConditionPath(), Condition->GetDestinationPath());
 				GroupEntry->AddChild(ConditionEntry);
 			}
 
@@ -626,11 +757,21 @@ void SBindingsList::Refresh()
 
 					NewEntries.Add(ArgumentEntry);
 				}
+
+				UpdateEntryPathInfo(ArgumentEntry, Pin.GetPath());
 				ConditionEntry->AddChild(ArgumentEntry);
 			}
 		}
 
-		Private::FilterEntryList(FilterText.ToString(), AllRootGroups, FilteredRootGroups, BlueprintView, MVVMExtensionPtr);
+		TOptional<SBindingsList::EFilterMode> FilterModeToUse;
+		if (TSharedPtr<SBindingsPanel> BindingPanelPtr = BindingPanel.Pin())
+		{
+			if (BindingPanelPtr->IsFilterModeEnabled())
+			{
+				FilterModeToUse = FilterMode;
+			}
+		}
+		Private::FilterEntryList(FilterText.ToString(), FilterModeToUse, AllRootGroups, FilteredRootGroups, BlueprintView, MVVMExtensionPtr);
 	}
 
 	if (TreeView.IsValid())
@@ -674,12 +815,12 @@ TSharedRef<ITableRow> SBindingsList::GenerateEntryRow(TSharedPtr<FBindingEntry> 
 		{
 			case FBindingEntry::ERowType::Group:
 			{
-				Row = SNew(UE::MVVM::BindingEntry::SGroupRow, OwnerTable, WeakBlueprintEditor.Pin(), MVVMExtensionPtr->GetWidgetBlueprint(), Entry);
+				Row = SNew(UE::MVVM::BindingEntry::SGroupRow, this, OwnerTable, WeakBlueprintEditor.Pin(), MVVMExtensionPtr->GetWidgetBlueprint(), Entry);
 				break;
 			}
 			case FBindingEntry::ERowType::Binding:
 			{
-				Row = SNew(UE::MVVM::BindingEntry::SBindingRow, OwnerTable, WeakBlueprintEditor.Pin(), MVVMExtensionPtr->GetWidgetBlueprint(), Entry);
+				Row = SNew(UE::MVVM::BindingEntry::SBindingRow, this, OwnerTable, WeakBlueprintEditor.Pin(), MVVMExtensionPtr->GetWidgetBlueprint(), Entry);
 				break;
 			}
 			case FBindingEntry::ERowType::BindingParameter:
@@ -691,26 +832,40 @@ TSharedRef<ITableRow> SBindingsList::GenerateEntryRow(TSharedPtr<FBindingEntry> 
 					ensureMsgf(false, TEXT("Corrupted Binding Parameter."));
 					return SNew(STableRow<TSharedPtr<FBindingEntry>>, OwnerTable);
 				}
-				Row = SNew(UE::MVVM::BindingEntry::SFunctionParameterRow, OwnerTable, WeakBlueprintEditor.Pin(), MVVMExtensionPtr->GetWidgetBlueprint(), Entry);
+				Row = SNew(UE::MVVM::BindingEntry::SFunctionParameterRow, this, OwnerTable, WeakBlueprintEditor.Pin(), MVVMExtensionPtr->GetWidgetBlueprint(), Entry);
 				break;
 			}
 			case FBindingEntry::ERowType::Event:
 			{
-				Row = SNew(UE::MVVM::BindingEntry::SEventRow, OwnerTable, WeakBlueprintEditor.Pin(), MVVMExtensionPtr->GetWidgetBlueprint(), Entry);
+				Row = SNew(UE::MVVM::BindingEntry::SEventRow, this, OwnerTable, WeakBlueprintEditor.Pin(), MVVMExtensionPtr->GetWidgetBlueprint(), Entry);
 				break;
 			}
 			case FBindingEntry::ERowType::Condition:
 			{
-				Row = SNew(UE::MVVM::BindingEntry::SConditionRow, OwnerTable, WeakBlueprintEditor.Pin(), MVVMExtensionPtr->GetWidgetBlueprint(), Entry);
+				Row = SNew(UE::MVVM::BindingEntry::SConditionRow, this, OwnerTable, WeakBlueprintEditor.Pin(), MVVMExtensionPtr->GetWidgetBlueprint(), Entry);
 				break;
 			}
 		}
+	
+		//If this row was not spawned from the blueprint editor. Disable modifying, visual only
+		Row->GetContent()->SetEnabled(WeakBlueprintEditor.IsValid());
 
 		return Row.ToSharedRef();
 	}
 
 	ensureMsgf(false, TEXT("Failed to create binding or widget row."));
 	return SNew(STableRow<TSharedPtr<FBindingEntry>>, OwnerTable);
+}
+
+SBindingsList::EFilterMode SBindingsList::GetActiveFilterMode() const
+{
+	return FilterMode;
+}
+
+void SBindingsList::OnActiveFilterModeChanged(EFilterMode InFilterMode)
+{
+	FilterMode = InFilterMode;
+	Refresh();
 }
 
 void SBindingsList::OnFilterTextChanged(const FText& InFilterText)
@@ -758,6 +913,70 @@ void SBindingsList::RequestNavigateToCondition(UMVVMBlueprintViewCondition* Cond
 	if (Entry && TreeView)
 	{
 		TreeView->RequestNavigateToItem(Entry);
+	}
+}
+
+void SBindingsList::SelectBinding(FGuid BindingId, bool bShouldScrollIntoView)
+{	
+	if (TSharedPtr<FBindingEntry> Entry = Private::FindBinding(BindingId, FilteredRootGroups))
+	{
+		SetSelection(MakeConstArrayView({Entry}));
+		if (bShouldScrollIntoView && TreeView)
+		{
+			TreeView->RequestNavigateToItem(Entry);
+		}
+	}
+	else
+	{
+		SetSelection(MakeConstArrayView<TSharedPtr<FBindingEntry>>({}));
+	}
+}
+
+void SBindingsList::SelectEvent(const UMVVMBlueprintViewEvent* Event, bool bShouldScrollIntoView)
+{	
+	if (TSharedPtr<FBindingEntry> Entry = Private::FindEvent(Event, FilteredRootGroups))
+	{
+		SetSelection(MakeConstArrayView({Entry}));
+		if (bShouldScrollIntoView && TreeView)
+		{
+			TreeView->RequestNavigateToItem(Entry);
+		}
+	}
+	else
+	{
+		SetSelection(MakeConstArrayView<TSharedPtr<FBindingEntry>>({}));
+	}
+}
+
+void SBindingsList::SelectCondition(const UMVVMBlueprintViewCondition* Condition, bool bShouldScrollIntoView)
+{	
+	if (TSharedPtr<FBindingEntry> Entry = Private::FindCondition(Condition, FilteredRootGroups))
+	{
+		SetSelection(MakeConstArrayView({Entry}));
+		if (bShouldScrollIntoView && TreeView)
+		{
+			TreeView->RequestNavigateToItem(Entry);
+		}
+	}
+	else
+	{
+		SetSelection(MakeConstArrayView<TSharedPtr<FBindingEntry>>({}));
+	}
+}
+
+void SBindingsList::SelectParameter(const FMVVMBlueprintPinId& PinId, bool bShouldScrollIntoView)
+{
+	if (TSharedPtr<FBindingEntry> Entry = Private::FindParameter(PinId, FilteredRootGroups))
+	{
+		SetSelection(MakeConstArrayView({Entry}));
+		if (bShouldScrollIntoView && TreeView)
+		{
+			TreeView->RequestNavigateToItem(Entry);
+		}
+	}
+	else
+	{
+		SetSelection(MakeConstArrayView<TSharedPtr<FBindingEntry>>({}));
 	}
 }
 

@@ -7,6 +7,8 @@
 #include "Misc/CommandLine.h"
 #include "UObject/ReflectedTypeAccessors.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(PixelStreaming2PluginSettings)
+
 namespace
 {
 	template <typename TEnumType>
@@ -206,6 +208,7 @@ static const TSet<TPair<FString, FString>> GetCmdArg = {
 	{ "PixelStreaming2.WebRTC.VideoPacing.MaxDelay", "WebRTCVideoPacingMaxDelay" },
 	{ "PixelStreaming2.WebRTC.VideoPacing.Factor", "WebRTCVideoPacingFactor" },
 	{ "PixelStreaming2.Editor.StartOnLaunch", "EditorStartOnLaunch" },
+	{ "PixelStreaming2.Editor.AutoStreamPIE", "AutoStreamPlayInEditor" },
 	{ "PixelStreaming2.Editor.UseRemoteSignallingServer", "EditorUseRemoteSignallingServer" },
 	{ "PixelStreaming2.HMD.Enable", "HMDEnable" },
 	{ "PixelStreaming2.HMD.MatchAspectRatio", "HMDMatchAspectRatio" },
@@ -403,11 +406,13 @@ TAutoConsoleVariable<bool> UPixelStreaming2PluginSettings::CVarEncoderEnableSimu
 	FConsoleVariableDelegate::CreateLambda([](IConsoleVariable* Var) { VerifyCVarVideoSettings(nullptr); Delegates()->OnSimulcastEnabledChanged.Broadcast(Var); }),
 	ECVF_Default);
 
+FString UE::PixelStreaming2::GSelectedCodec = TEXT("H264");
+
 TAutoConsoleVariable<FString> UPixelStreaming2PluginSettings::CVarEncoderCodec(
 	TEXT("PixelStreaming2.Encoder.Codec"),
-	"H264",
+	UE::PixelStreaming2::GSelectedCodec,
 	TEXT("PixelStreaming default encoder codec. Supported values are: `H264`, `VP8`, `VP9` or `AV1`"),
-	FConsoleVariableDelegate::CreateStatic(&VerifyCVarVideoSettings),
+	FConsoleVariableDelegate::CreateLambda([](IConsoleVariable* Var) { UE::PixelStreaming2::GSelectedCodec = Var->GetString(); VerifyCVarVideoSettings(nullptr); }),
 	ECVF_Default);
 
 TAutoConsoleVariable<FString> UPixelStreaming2PluginSettings::CVarEncoderScalabilityMode(
@@ -534,6 +539,12 @@ TAutoConsoleVariable<bool> UPixelStreaming2PluginSettings::CVarEditorStartOnLaun
 	TEXT("PixelStreaming2.Editor.StartOnLaunch"),
 	false,
 	TEXT("Start Editor Streaming as soon as the Unreal Editor is launched. Default: false"),
+	ECVF_Default);
+
+TAutoConsoleVariable<bool> UPixelStreaming2PluginSettings::CVarAutoStreamPIE(
+	TEXT("PixelStreaming2.Editor.AutoStreamPIE"),
+	true,
+	TEXT("Automatically start streaming when playing in the editor. Default: true"),
 	ECVF_Default);
 
 TAutoConsoleVariable<bool> UPixelStreaming2PluginSettings::CVarEditorUseRemoteSignallingServer(
@@ -1346,6 +1357,10 @@ void UPixelStreaming2PluginSettings::PostInitProperties()
 
 	// Handle parsing of legacy command line args (such as -PixelStreamingUrl) after .ini and new commandline args.
 	ParseLegacyCommandlineArgs();
+
+	// These cvars don't have matching properties so need to be manually parsed
+	ParseLegacyCommandLineOption(*ConsoleVariableToCommandArgParam(TEXT("PixelStreaming2.Encoder.DumpDebugFrames")), CVarEncoderDebugDumpFrame);
+	ParseLegacyCommandLineOption(*ConsoleVariableToCommandArgParam(TEXT("PixelStreaming2.DumpDebugAudio")), CVarDebugDumpAudio);
 }
 
 UPixelStreaming2PluginSettings::FDelegates* UPixelStreaming2PluginSettings::Delegates()

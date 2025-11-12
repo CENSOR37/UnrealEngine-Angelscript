@@ -3,6 +3,7 @@
 #include "VideoDecoder_D3D12_H265.h"
 #include "D3D12VideoDecodersElectraModule.h"
 #include "Utils/MPEG/ElectraBitstreamProcessor_H265.h"
+#include "PixelFormat.h"
 
 
 namespace ElectraVideoDecodersD3D12Video
@@ -14,8 +15,8 @@ const uint8 FD3D12VideoDecoder_H265::ScanOrderDiag8[64] = { 0, 8, 1, 16, 9, 2, 2
 											28, 21, 14, 7, 57, 50, 43, 36, 29, 22, 15, 58, 51, 44, 37, 30,
 											23, 59, 52, 45, 38, 31, 60, 53, 46, 39, 61, 54, 47, 62, 55, 63 };
 
-FD3D12VideoDecoder_H265::FD3D12VideoDecoder_H265(const FCodecFormatHelper::FCodecInfo& InCodecInfo, const D3D12_FEATURE_DATA_VIDEO_DECODE_SUPPORT& InDecodeSupport, const TMap<FString, FVariant>& InOptions, TSharedPtr<IElectraDecoderResourceDelegate, ESPMode::ThreadSafe> InResourceDelegate, const TRefCountPtr<ID3D12Device>& InD3D12Device, const TRefCountPtr<ID3D12VideoDevice>& InVideoDevice, uint32 InVideoDeviceNodeIndex)
-	: FD3D12VideoDecoder(InCodecInfo, InDecodeSupport, InOptions, InResourceDelegate, InD3D12Device, InVideoDevice, InVideoDeviceNodeIndex)
+FD3D12VideoDecoder_H265::FD3D12VideoDecoder_H265(const FCodecFormatHelper::FCodecInfo& InCodecInfo, const D3D12_FEATURE_DATA_VIDEO_DECODE_SUPPORT& InDecodeSupport, const TMap<FString, FVariant>& InOptions, const TRefCountPtr<ID3D12Device>& InD3D12Device, const TRefCountPtr<ID3D12VideoDevice>& InVideoDevice, uint32 InVideoDeviceNodeIndex)
+	: FD3D12VideoDecoder(InCodecInfo, InDecodeSupport, InOptions, InD3D12Device, InVideoDevice, InVideoDeviceNodeIndex)
 {
 }
 
@@ -65,11 +66,6 @@ IElectraDecoder::ECSDCompatibility FD3D12VideoDecoder_H265::IsCompatibleWith(con
 #else
 	return IElectraDecoder::ECSDCompatibility::DrainAndReset;
 #endif
-}
-
-TSharedPtr<IElectraDecoderDefaultOutputFormat, ESPMode::ThreadSafe> FD3D12VideoDecoder_H265::GetDefaultOutputFormatFromCSD(const TMap<FString, FVariant>& CSDAndAdditionalOptions)
-{
-	return nullptr;
 }
 
 TSharedPtr<IElectraDecoderBitstreamProcessor, ESPMode::ThreadSafe> FD3D12VideoDecoder_H265::CreateBitstreamProcessor()
@@ -182,7 +178,7 @@ IElectraDecoder::EDecoderError FD3D12VideoDecoder_H265::DecodeAccessUnit(const F
 			SliceInfo.NalUnitType = (uint8)NalUnitType;
 			SliceInfo.NuhLayerId = (uint8)NuhLayerId;
 			SliceInfo.NumTemporalIdPlus1 = (uint8)NumTemporalIdPlus1;
-			ElectraDecodersUtil::MPEG::H265::FBitstreamReader br;
+			ElectraDecodersUtil::MPEG::H265::FBitstreamReaderH265 br;
 			TUniquePtr<ElectraDecodersUtil::MPEG::H265::FRBSP> SliceRBSP;
 			if (!ElectraDecodersUtil::MPEG::H265::ParseSliceHeader(SliceRBSP, br, SliceInfo.Header, BitstreamParamsH265.VPSs, BitstreamParamsH265.SPSs, BitstreamParamsH265.PPSs, Start+4, NaluLength))
 			{
@@ -787,17 +783,17 @@ IElectraDecoder::EDecoderError FD3D12VideoDecoder_H265::DecodeSlicesH265(const F
 	InDec->NumBits = InSequenceParameterSet.bit_depth_luma_minus8 + 8;
 	if (InDec->NumBits == 8)
 	{
-		InDec->BufferFormat = EElectraDecoderPlatformPixelFormat::NV12;
-		InDec->BufferEncoding = EElectraDecoderPlatformPixelEncoding::Native;
-		InDec->ExtraValues.Emplace(TEXT("pixfmt"), FVariant((int64)EElectraDecoderPlatformPixelFormat::NV12));
-		InDec->ExtraValues.Emplace(TEXT("pixenc"), FVariant((int64)EElectraDecoderPlatformPixelEncoding::Native));
+		InDec->BufferFormat = EPixelFormat::PF_NV12;
+		InDec->BufferEncoding = EElectraTextureSamplePixelEncoding::Native;
+		InDec->ExtraValues.Emplace(TEXT("pixfmt"), FVariant((int64)EPixelFormat::PF_NV12));
+		InDec->ExtraValues.Emplace(TEXT("pixenc"), FVariant((int64)EElectraTextureSamplePixelEncoding::Native));
 	}
 	else
 	{
-		InDec->BufferFormat = EElectraDecoderPlatformPixelFormat::P010;
-		InDec->BufferEncoding = EElectraDecoderPlatformPixelEncoding::Native;
-		InDec->ExtraValues.Emplace(TEXT("pixfmt"), FVariant((int64)EElectraDecoderPlatformPixelFormat::P010));
-		InDec->ExtraValues.Emplace(TEXT("pixenc"), FVariant((int64)EElectraDecoderPlatformPixelEncoding::Native));
+		InDec->BufferFormat = EPixelFormat::PF_P010;
+		InDec->BufferEncoding = EElectraTextureSamplePixelEncoding::Native;
+		InDec->ExtraValues.Emplace(TEXT("pixfmt"), FVariant((int64)EPixelFormat::PF_P010));
+		InDec->ExtraValues.Emplace(TEXT("pixenc"), FVariant((int64)EElectraTextureSamplePixelEncoding::Native));
 	}
 	InSequenceParameterSet.GetAspect(InDec->AspectW, InDec->AspectH);
 	auto FrameRate = InSequenceParameterSet.GetTiming();

@@ -33,9 +33,7 @@ void FMetaHumanCharacterEditorCommands::RegisterCommands()
 	UI_COMMAND(AutoRigFaceBlendShapes, "Create Full Rig", "Calls Auto-Rigging service and retrieves full DNA (blend shapes included).", EUserInterfaceActionType::Button, FInputChord{});
 	UI_COMMAND(AutoRigFaceJointsOnly, "Create Joints Only Rig", "Calls Auto-Rigging service and retrieves joints-only DNA.", EUserInterfaceActionType::Button, FInputChord{});
 	UI_COMMAND(RemoveFaceRig, "Remove Rig", "Remove rig from the character allowing it to be edited", EUserInterfaceActionType::Button, FInputChord{});
-	UI_COMMAND(DownloadHighResTextures2k, "Download 2k Resolution Textures", "Request to download 2k resolution textures", EUserInterfaceActionType::Button, FInputChord{});
-	UI_COMMAND(DownloadHighResTextures4k, "Download 4k Resolution Textures", "Request to download 4k resolution textures", EUserInterfaceActionType::Button, FInputChord{});
-	UI_COMMAND(DownloadHighResTextures8k, "Download 8k Resolution Textures", "Request to download 8k resolution textures", EUserInterfaceActionType::Button, FInputChord{});
+	UI_COMMAND(DownloadTextureSources, "Download Texture Sources", "Request to download texture sources", EUserInterfaceActionType::Button, FInputChord{});
 
 	UI_COMMAND(RefreshPreview, "Refresh Preview", "Rebuild the preview actor", EUserInterfaceActionType::Button, FInputChord{});
 }
@@ -54,7 +52,7 @@ void FMetaHumanCharacterEditorDebugCommands::RegisterCommands()
 {
 	UI_COMMAND(ExportFaceSkelMesh, "Export Face Skeletal Mesh", "Exports the preview actor face to the project as a skeletal mesh", EUserInterfaceActionType::Button, FInputChord{});
 	UI_COMMAND(ExportBodySkelMesh, "Export Body Skeletal Mesh", "Exports the preview actor body to the project as a skeletal mesh", EUserInterfaceActionType::Button, FInputChord{});
-	UI_COMMAND(ExportCombinedSkelMesh, "Export Combined Skel Mesh", "Exports a combined face and body skeletal mesh skinned to the body skeleton.\nDoes not support facial animation.\nCan be used as a source body for resizing Chaos Outfits.", EUserInterfaceActionType::Button, FInputChord{});
+	UI_COMMAND(ExportCombinedSkelMesh, "Export Outfit Body Skel Mesh", "Exports a combined face and body skeletal mesh skinned to the body skeleton.\nDoes not support facial animation or Conform workflows.\nCan be used as a source body for resizing Chaos Outfits.", EUserInterfaceActionType::Button, FInputChord{});
 	UI_COMMAND(SaveFaceState, "Save Face State", "Saves the internal state of the edited face to a file", EUserInterfaceActionType::Button, FInputChord{});
 	UI_COMMAND(SaveFaceStateToDNA, "Save Face State to DNA", "Saves the internal state of the edited face to a DNA file", EUserInterfaceActionType::Button, FInputChord{});
 	UI_COMMAND(DumpFaceStateDataForAR, "Dump Face Data for AR", "Dumps Auto Rigging debug data for the face state to a folder", EUserInterfaceActionType::Button, FInputChord{});

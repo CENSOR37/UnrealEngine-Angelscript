@@ -7,12 +7,6 @@
 #include "NiagaraDefines.h"
 #include "NiagaraScalabilityState.h"
 #include "NiagaraTickBehaviorEnum.h"
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "NiagaraCommon.h"
-#include "NiagaraComponentPool.h"
-#include "NiagaraSystemInstanceController.h"
-#include "PrimitiveSceneProxy.h"
-#endif
 #include "NiagaraUserRedirectionParameterStore.h"
 #include "NiagaraVariant.h"
 #include "PrimitiveViewRelevance.h"
@@ -117,6 +111,12 @@ private:
 
 	UPROPERTY(EditAnywhere, Category="Niagara")
 	TMap<FNiagaraVariableBase, FNiagaraVariant> InstanceParameterOverrides;
+
+	UPROPERTY(transient)
+	TMap<FNiagaraVariableBase, FNiagaraVariant> TemplateParameterOverridesCache;
+
+	UPROPERTY(transient)
+	TMap<FNiagaraVariableBase, FNiagaraVariant> InstanceParameterOverridesCache;
 
 	FOnSystemInstanceChanged OnSystemInstanceChangedDelegate;
 
@@ -281,6 +281,8 @@ public:
 
 	NIAGARA_API void OnPooledReuse(UWorld* NewWorld);
 
+	bool IsActiveForUpdateContext() const;
+
 	/*
 	Switch which asset the component is using.
 	This requires Niagara to wait for concurrent execution and the override parameter store to be synchronized with the new asset.
@@ -290,19 +292,19 @@ public:
 	NIAGARA_API void SetAsset(UNiagaraSystem* InAsset, bool bResetExistingOverrideParameters = true);
 
 	UFUNCTION(BlueprintCallable, Category = Niagara, meta = (DisplayName = "Get Niagara System Asset"))
-	NIAGARA_API UNiagaraSystem* GetAsset() const { return Asset; }
+	UNiagaraSystem* GetAsset() const { return Asset; }
 
 	UFUNCTION(BlueprintCallable, Category = Niagara)
 	NIAGARA_API void SetOcclusionQueryMode(ENiagaraOcclusionQueryMode Mode);
 
 	UFUNCTION(BlueprintCallable, Category = Niagara)
-	NIAGARA_API ENiagaraOcclusionQueryMode GetOcclusionQueryMode() const { return OcclusionQueryMode; }
+	ENiagaraOcclusionQueryMode GetOcclusionQueryMode() const { return OcclusionQueryMode; }
 
 	UFUNCTION(BlueprintCallable, Category = Niagara, meta = (DisplayName = "Set Forced Solo Mode"))
 	NIAGARA_API void SetForceSolo(bool bInForceSolo);
 
 	UFUNCTION(BlueprintCallable, Category = Niagara, meta = (DisplayName = "Is In Forced Solo Mode"))
-	NIAGARA_API bool GetForceSolo() const { return bForceSolo; }
+	bool GetForceSolo() const { return bForceSolo; }
 
 private:
 	NIAGARA_API bool RequiresSoloMode() const;
@@ -320,7 +322,7 @@ public:
 	NIAGARA_API void SetCustomTimeDilation(float Dilation = 1.0f);
 
 	UFUNCTION(BlueprintCallable, Category = Niagara)
-	NIAGARA_API float GetCustomTimeDilation() const { return CustomTimeDilation; }
+	float GetCustomTimeDilation() const { return CustomTimeDilation; }
 
 	UFUNCTION(BlueprintCallable, Category = Niagara, meta = (DisplayName = "Get Age Update Mode"))
 	NIAGARA_API ENiagaraAgeUpdateMode GetAgeUpdateMode() const;
@@ -561,6 +563,46 @@ public:
 	UFUNCTION(BlueprintCallable, Category = Niagara, meta = (DisplayName = "Set Niagara Variable (TextureRenderTarget)"))
 	NIAGARA_API void SetVariableTextureRenderTarget(FName InVariableName, class UTextureRenderTarget* TextureRenderTarget);
 
+	/** Gets a Niagara bool parameter by name. */
+	UFUNCTION(BlueprintCallable, Category = Niagara, meta = (DisplayName = "Get Niagara Variable (Bool)", Keywords = "user parameter variable bool"))
+	[[nodiscard]] NIAGARA_API bool GetVariableBool(FName InVariableName, bool& bIsValid) const;
+
+	/** Gets a Niagara int parameter by name. */
+	UFUNCTION(BlueprintCallable, Category = Niagara, meta = (DisplayName = "Get Niagara Variable (Int32)", Keywords = "user parameter variable int"))
+	[[nodiscard]] NIAGARA_API int32 GetVariableInt(FName InVariableName, bool& bIsValid) const;
+
+	/** Gets a Niagara float parameter by name. */
+	UFUNCTION(BlueprintCallable, Category = Niagara, meta = (DisplayName = "Get Niagara Variable (Float)", Keywords = "user parameter variable float"))
+	[[nodiscard]] NIAGARA_API float GetVariableFloat(FName InVariableName, bool& bIsValid) const;
+
+	/** Gets a Niagara Vector2 parameter by name. */
+	UFUNCTION(BlueprintCallable, Category = Niagara, meta = (DisplayName = "Get Niagara Variable (Vector2)", Keywords = "user parameter variable vector"))
+	[[nodiscard]] NIAGARA_API FVector2D GetVariableVec2(FName InVariableName, bool& bIsValid) const;
+
+	/** Gets a Niagara Vector3 parameter by name. */
+	UFUNCTION(BlueprintCallable, Category = Niagara, meta = (DisplayName = "Get Niagara Variable (Vector3)", Keywords = "user parameter variable vector"))
+	[[nodiscard]] NIAGARA_API FVector GetVariableVec3(FName InVariableName, bool& bIsValid) const;
+
+	/** Gets a Niagara Vector4 parameter by name. */
+	UFUNCTION(BlueprintCallable, Category = Niagara, meta = (DisplayName = "Get Niagara Variable (Vector4)", Keywords = "user parameter variable vector"))
+	[[nodiscard]] NIAGARA_API FVector4 GetVariableVec4(FName InVariableName, bool& bIsValid) const;
+
+	/** Gets a Niagara Position parameter by name. */
+	UFUNCTION(BlueprintCallable, Category = Niagara, meta = (DisplayName = "Get Niagara Variable (Position)", Keywords = "user parameter variable vector position lwc"))
+	[[nodiscard]] NIAGARA_API FVector GetVariablePosition(FName InVariableName, bool& bIsValid) const;
+
+	/** Gets a Niagara Linear Color parameter by name. */
+	UFUNCTION(BlueprintCallable, Category = Niagara, meta = (DisplayName = "Get Niagara Variable (LinearColor)", Keywords = "user parameter variable color"))
+	[[nodiscard]] NIAGARA_API FLinearColor GetVariableColor(FName InVariableName, bool& bIsValid) const;
+
+	/** Gets a Niagara quaternion parameter by name. */
+	UFUNCTION(BlueprintCallable, Category = Niagara, meta = (DisplayName = "Get Niagara Variable (Quaternion)", Keywords = "user parameter variable quaternion rotation"))
+	[[nodiscard]] NIAGARA_API FQuat GetVariableQuat(FName InVariableName, bool& bIsValid) const;
+
+	/** Gets a Niagara matrix parameter by name. */
+	UFUNCTION(BlueprintCallable, Category = Niagara, meta = (DisplayName = "Get Niagara Variable (Matrix)", Keywords = "user parameter variable matrix"))
+	[[nodiscard]] NIAGARA_API FMatrix GetVariableMatrix(FName InVariableName, bool& bIsValid) const;
+
 	/** Resets the System to it's initial pre-simulated state. */
 	UFUNCTION(BlueprintCallable, Category = Niagara, meta = (DisplayName = "Reset System"))
 	NIAGARA_API void ResetSystem();
@@ -640,10 +682,10 @@ public:
 	NIAGARA_API void SetPreviewLODDistance(bool bEnablePreviewLODDistance, float PreviewLODDistance, float PreviewMaxDistance);
 
 	UFUNCTION(BlueprintCallable, Category = Preview, meta = (Keywords = "preview LOD Distance scalability"))
-	NIAGARA_API FORCEINLINE bool GetPreviewLODDistanceEnabled()const;
+	inline bool GetPreviewLODDistanceEnabled()const;
 
 	UFUNCTION(BlueprintCallable, Category = Preview, meta = (Keywords = "preview LOD Distance scalability"))
-	NIAGARA_API FORCEINLINE float GetPreviewLODDistance()const;
+	inline float GetPreviewLODDistance()const;
 
 	/**
 	Initializes this component for capturing a performance baseline.
@@ -690,6 +732,9 @@ private:
 	NIAGARA_API void CopyParametersFromAsset(bool bResetExistingOverrideParameters = true);
 
 #if WITH_EDITOR
+	void CacheAndClearEditorParameterOverrides();
+	void CopyCachedEditorParameterOverrides();
+
 	NIAGARA_API void SetOverrideParameterStoreValue(const FNiagaraVariableBase& InKey, const FNiagaraVariant& InValue);
 	NIAGARA_API void ApplyOverridesToParameterStore();
 
@@ -761,6 +806,9 @@ public:
 #if WITH_EDITORONLY_DATA
 	UPROPERTY(EditAnywhere, Category = Compilation)
 	uint32 bWaitForCompilationOnActivate : 1;
+
+	UPROPERTY(EditAnywhere, Category = "Niagara Utilities", meta = (UIMin="1", ClampMin="1", DisplayName="NumFramesToCapture"))
+	TOptional<int32> SimCacheDebugNumFramesToCapture;
 #endif
 
 	/**
@@ -809,18 +857,18 @@ public:
 	UFUNCTION(BlueprintGetter)
 	NIAGARA_API bool GetForceLocalPlayerEffect()const;
 
-	FORCEINLINE bool IsRegisteredWithScalabilityManager()const { return ScalabilityManagerHandle != INDEX_NONE; }
-	FORCEINLINE int32 GetScalabilityManagerHandle()const { return ScalabilityManagerHandle; }
+	inline bool IsRegisteredWithScalabilityManager()const { return ScalabilityManagerHandle != INDEX_NONE; }
+	inline int32 GetScalabilityManagerHandle()const { return ScalabilityManagerHandle; }
 
-	FORCEINLINE void BeginUpdateContextReset(){ bDuringUpdateContextReset = true; }
-	FORCEINLINE void EndUpdateContextReset(){ bDuringUpdateContextReset = false; }
+	inline void BeginUpdateContextReset(){ bDuringUpdateContextReset = true; }
+	inline void EndUpdateContextReset(){ bDuringUpdateContextReset = false; }
 
 #if WITH_NIAGARA_DEBUGGER	
 	//Cache our scalability state in the component so we have access to it easily and also after it has been removed from the scalability manager.
 	FNiagaraScalabilityState DebugCachedScalabilityState;
 #endif
 
-	FORCEINLINE bool IsUsingCullProxy()const { return CullProxy != nullptr; }
+	inline bool IsUsingCullProxy()const { return CullProxy != nullptr; }
 
 	NIAGARA_API bool ResolveOwnerAllowsScalability(bool bRegister=true);
 
@@ -911,5 +959,5 @@ public:
 	NIAGARA_API FParticlePerfStatsContext GetPerfStatsContext();
 };
 
-FORCEINLINE bool UNiagaraComponent::GetPreviewLODDistanceEnabled()const { return bEnablePreviewLODDistance; }
-FORCEINLINE float UNiagaraComponent::GetPreviewLODDistance()const { return bEnablePreviewLODDistance ? PreviewLODDistance : 0.0f; }
+inline bool UNiagaraComponent::GetPreviewLODDistanceEnabled()const { return bEnablePreviewLODDistance; }
+inline float UNiagaraComponent::GetPreviewLODDistance()const { return bEnablePreviewLODDistance ? PreviewLODDistance : 0.0f; }

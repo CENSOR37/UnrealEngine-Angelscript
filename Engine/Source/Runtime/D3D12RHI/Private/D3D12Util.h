@@ -10,6 +10,7 @@
 #include "Containers/Queue.h"
 #include "D3D12RHICommon.h"
 #include "D3D12Queue.h"
+#include "D3D12Access.h"
 #include "DXGIUtilities.h"
 #include "RenderUtils.h"
 #include "ShaderCore.h"
@@ -49,10 +50,20 @@ namespace D3D12RHI
 
 using namespace D3D12RHI;
 
+class FD3D12Buffer;
 class FD3D12Resource;
+class FD3D12ResourceLocation;
+class FD3D12Texture;
 
-void SetName(ID3D12Object* const Object, const TCHAR* const Name);
-void SetName(FD3D12Resource* const Resource, const TCHAR* const Name);
+bool ShouldSetD3D12ResourceName(const FD3D12ResourceLocation& ResourceLocation);
+
+void SetD3D12ObjectName(ID3D12Object* Object, const TCHAR* Name);
+
+void SetD3D12ResourceName(FD3D12ResourceLocation& ResourceLocation, const TCHAR* Name);
+void SetD3D12ResourceName(FD3D12Resource* Resource, const TCHAR* Name);
+void SetD3D12ResourceName(FD3D12Buffer* Resource, const TCHAR* Name);
+void SetD3D12ResourceName(FD3D12Texture* Resource, const TCHAR* Name);
+
 FString GetD312ObjectName(ID3D12Object* const Object);
 
 enum EShaderVisibility
@@ -255,27 +266,6 @@ private:
 };
 
 void LogExecuteCommandLists(uint32 NumCommandLists, ID3D12CommandList *const *ppCommandLists);
-FString ConvertToResourceStateString(uint32 ResourceState);
-void LogResourceBarriers(TConstArrayView<D3D12_RESOURCE_BARRIER> Barriers, ID3D12CommandList *const pCommandList, ED3D12QueueType QueueType, const FString& ResourceName);
-
-// Custom resource states
-// To Be Determined (TBD) means we need to fill out a resource barrier before the command list is executed.
-#define D3D12_RESOURCE_STATE_TBD D3D12_RESOURCE_STATES(-1 ^ (1 << 31))
-#define D3D12_RESOURCE_STATE_CORRUPT D3D12_RESOURCE_STATES(-2 ^ (1 << 31))
-
-static bool IsValidD3D12ResourceState(D3D12_RESOURCE_STATES InState)
-{
-	return (InState != D3D12_RESOURCE_STATE_TBD && InState != D3D12_RESOURCE_STATE_CORRUPT);
-}
-
-static bool IsDirectQueueExclusiveD3D12State(D3D12_RESOURCE_STATES InState)
-{
-	return EnumHasAnyFlags(InState, D3D12_RESOURCE_STATE_RENDER_TARGET | D3D12_RESOURCE_STATE_DEPTH_WRITE | D3D12_RESOURCE_STATE_DEPTH_READ | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
-}
-
-class FD3D12Texture;
-
-D3D12_RESOURCE_STATES GetD3D12ResourceState(ERHIAccess InRHIAccess, ED3D12QueueType QueueType, FD3D12Texture* InRHID3D12Texture);
 
 /**
  * The base class of threadsafe reference counted objects.
@@ -392,16 +382,16 @@ inline bool IsCPUAccessible(D3D12_HEAP_TYPE HeapType, const D3D12_HEAP_PROPERTIE
 	return !IsGPUOnly(HeapType, pCustomHeapProperties);
 }
 
-inline D3D12_RESOURCE_STATES DetermineInitialResourceState(D3D12_HEAP_TYPE HeapType, const D3D12_HEAP_PROPERTIES *pCustomHeapProperties = nullptr)
+inline ED3D12Access DetermineInitialBufferD3D12Access(D3D12_HEAP_TYPE HeapType, const D3D12_HEAP_PROPERTIES* pCustomHeapProperties = nullptr)
 {
 	if (HeapType == D3D12_HEAP_TYPE_DEFAULT || IsCPUWritable(HeapType, pCustomHeapProperties))
 	{
-		return D3D12_RESOURCE_STATE_GENERIC_READ;
+		return ED3D12Access::GenericRead;
 	}
 	else
 	{
 		check(HeapType == D3D12_HEAP_TYPE_READBACK);
-		return D3D12_RESOURCE_STATE_COPY_DEST;
+		return ED3D12Access::CopyDest;
 	}
 }
 

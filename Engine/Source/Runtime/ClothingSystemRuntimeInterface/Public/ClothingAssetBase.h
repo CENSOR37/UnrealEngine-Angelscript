@@ -8,6 +8,10 @@
 
 class USkeletalMesh;
 
+#define UE_API CLOTHINGSYSTEMRUNTIMEINTERFACE_API
+
+UE_API DECLARE_LOG_CATEGORY_EXTERN(LogClothingAsset, Log, All);
+
 /**
  * An interface object for any clothing asset the engine can use.
  * Any clothing asset concrete object should derive from this.
@@ -26,14 +30,14 @@ public:
 	* @param InSubmeshIdx Submesh in this asset to replace section with
 	* @param InAssetLodIndex Internal clothing LOD to use
 	*/
-	CLOTHINGSYSTEMRUNTIMEINTERFACE_API virtual bool BindToSkeletalMesh(USkeletalMesh* InSkelMesh, const int32 InMeshLodIndex, const int32 InSectionIndex, const int32 InAssetLodIndex)
+	virtual bool BindToSkeletalMesh(USkeletalMesh* InSkelMesh, const int32 InMeshLodIndex, const int32 InSectionIndex, const int32 InAssetLodIndex)
 	PURE_VIRTUAL(UClothingAssetBase::BindToSkeletalMesh, return false;);
 
 	/**
 	* Unbinds this clothing asset from the provided skeletal mesh, will remove all LODs
 	* @param InSkelMesh skeletal mesh to remove from
 	*/
-	CLOTHINGSYSTEMRUNTIMEINTERFACE_API virtual void UnbindFromSkeletalMesh(USkeletalMesh* InSkelMesh)
+	virtual void UnbindFromSkeletalMesh(USkeletalMesh* InSkelMesh)
 	PURE_VIRTUAL(UClothingAssetBase::UnbindFromSkeletalMesh, );
 
 	/**
@@ -41,27 +45,30 @@ public:
 	* @param InSkelMesh skeletal mesh to remove from
 	* @param InMeshLodIndex Mesh LOD to remove this asset from (could still be bound to other LODs)
 	*/
-	CLOTHINGSYSTEMRUNTIMEINTERFACE_API virtual void UnbindFromSkeletalMesh(USkeletalMesh* InSkelMesh, const int32 InMeshLodIndex)
+	virtual void UnbindFromSkeletalMesh(USkeletalMesh* InSkelMesh, const int32 InMeshLodIndex)
 	PURE_VIRTUAL(UClothingAssetBase::UnbindFromSkeletalMesh,);
 
 	/**
 	 * Update all extra LOD deformer mappings.
 	 * This should be called whenever the raytracing LOD bias is changed.
 	 */
-	CLOTHINGSYSTEMRUNTIMEINTERFACE_API virtual void UpdateAllLODBiasMappings(USkeletalMesh* SkeletalMesh)
+	virtual void UpdateAllLODBiasMappings(USkeletalMesh* SkeletalMesh)
 	PURE_VIRTUAL(UClothingAssetBase::UpdateAllLODBiasMappings,);
 
 	/** Add a new LOD class instance. */
-	CLOTHINGSYSTEMRUNTIMEINTERFACE_API virtual int32 AddNewLod()
-	PURE_VIRTUAL(UClothingAssetBase::AddNewLod(), return INDEX_NONE;);
+	UE_DEPRECATED(5.7, "Use UClothingAssetCommon::AddNewLod() instead.")
+	virtual int32 AddNewLod()
+	{
+		return INDEX_NONE;
+	}
 
 	/**
 	*	Builds the LOD transition data
 	*	When we transition between LODs we skin the incoming mesh to the outgoing mesh
 	*	in exactly the same way the render mesh is skinned to create a smooth swap
 	*/
-	CLOTHINGSYSTEMRUNTIMEINTERFACE_API virtual void BuildLodTransitionData()
-	PURE_VIRTUAL(UClothingAssetBase::BuildLodTransitionData(), );
+	UE_DEPRECATED(5.7, "Use UClothingAssetCommon::BuildLodTransitionData() instead.")
+	virtual void BuildLodTransitionData() {}
 #endif
 
 #if WITH_EDITORONLY_DATA
@@ -69,8 +76,8 @@ public:
 	 * Called on the clothing asset when the base data (physical mesh, config etc.)
 	 * has changed, so any intermediate generated data can be regenerated.
 	 */
-	CLOTHINGSYSTEMRUNTIMEINTERFACE_API virtual void InvalidateAllCachedData()
-	PURE_VIRTUAL(UClothingAssetBase::InvalidateAllCachedData(),);
+	UE_DEPRECATED(5.7, "Use UClothingAssetCommon::InvalidateAllCachedData() instead.")
+	virtual void InvalidateAllCachedData() {}
 #endif // WITH_EDITORONLY_DATA
 
 	/** 
@@ -79,19 +86,31 @@ public:
 	 * data.
 	 * @param InSkelMesh - The mesh to use to remap the bones
 	 */
-	CLOTHINGSYSTEMRUNTIMEINTERFACE_API virtual void RefreshBoneMapping(USkeletalMesh* InSkelMesh)
+	virtual void RefreshBoneMapping(USkeletalMesh* InSkelMesh)
 	PURE_VIRTUAL(UClothingAssetBase::RefreshBoneMapping, );
 
+	/** Check the validity of this clothing data, for example for when it is dependent from an asset that isn't ready or accessible. */
+	virtual bool IsValid() const
+	{
+		return true;
+	}
+
 	/** Check the validity of a LOD index */
-	CLOTHINGSYSTEMRUNTIMEINTERFACE_API virtual bool IsValidLod(int32 InLodIndex) const
-	PURE_VIRTUAL(UClothingAssetBase::IsValidLod(), return false;);
+	UE_DEPRECATED(5.7, "Use UClothingAssetCommon::IsValidLod() instead.")
+	virtual bool IsValidLod(int32 InLodIndex) const
+	{
+		return false;
+	}
 
 	/** Get the number of LODs defined in the clothing asset */
-	CLOTHINGSYSTEMRUNTIMEINTERFACE_API virtual int32 GetNumLods() const
-	PURE_VIRTUAL(UClothingAssetBase::GetNumLods(), return 0;);
+	UE_DEPRECATED(5.7, "Use UClothingAssetCommon::GetNumLods() instead.")
+	virtual int32 GetNumLods() const
+	{
+		return 0;
+	}
 
 	/** Called after all cloth assets sharing the same simulation are added or loaded */
-	CLOTHINGSYSTEMRUNTIMEINTERFACE_API virtual void PostUpdateAllAssets()
+	virtual void PostUpdateAllAssets()
 	PURE_VIRTUAL(UClothingAssetBase::PostUpdateAllAssets(), );
 
 	/** Get the guid identifying this asset */
@@ -111,7 +130,14 @@ protected:
 	/** The asset factory should have access, as it will assign the asset guid when building assets */
 	friend class UClothingAssetFactory;
 
+#if WITH_EDITOR
+	/** Warn using slate's notification manager. Use this method to notify binding issues back to the user. */
+	static UE_API void WarningNotification(const FText& Text);
+#endif
+
 	/** Guid to identify this asset. Will be embedded into chunks that are created using this asset */
 	UPROPERTY()
 	FGuid AssetGuid;
 };
+
+#undef UE_API

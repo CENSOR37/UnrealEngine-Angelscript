@@ -22,6 +22,13 @@
 
 DEFINE_LOG_CATEGORY(LogInterchangeEditor);
 
+static bool GInterchangeSyncToBrowser = true;
+static FAutoConsoleVariableRef CCvarInterchangeSyncToBrowser(
+	TEXT("Interchange.FeatureFlags.Import.SyncToBrowser"),
+	GInterchangeSyncToBrowser,
+	TEXT("Whether to select the imported assets inside the content browser once the import is done. Disabling this option can prevent the editor from freezing when importing a large number of assets."),
+	ECVF_Default);
+
 namespace UE::Interchange::InterchangeEditorModule
 {
 	static bool bOldAutoSaveState = false;
@@ -67,7 +74,9 @@ namespace UE::Interchange::InterchangeEditorModule
 				}
 			}
 
-			LogListing->AddMessages(TokenizedMessages);
+			// UInterchangeManager::ReleaseAsyncHelper has output logs turned on. To avoid duplication, turning it off here.
+			const bool bMirrorToOutputLog = GIsAutomationTesting;
+			LogListing->AddMessages(TokenizedMessages, bMirrorToOutputLog);
 			LogListing->NotifyIfAnyMessages(NSLOCTEXT("Interchange", "LogAndNotify", "There were issues with the import."), EMessageSeverity::Info);
 		}
 	}

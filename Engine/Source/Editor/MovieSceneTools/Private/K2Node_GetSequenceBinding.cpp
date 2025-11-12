@@ -24,6 +24,8 @@
 #include "Editor.h"
 #include "ScopedTransaction.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(K2Node_GetSequenceBinding)
+
 static const FName OutputPinName(TEXT("Output"));
 static const FName SequencePinName(TEXT("Sequence"));
 
@@ -36,19 +38,11 @@ void EnsureFullyPreloaded(UObject* Object)
 		return;
 	}
 
-	FLinkerLoad* Linker = Object->GetLinker();
-	if (Object->HasAnyFlags(RF_NeedLoad))
-	{
-		if (ensure(Linker))
-		{
-			Linker->Preload(Object);
-			check(!Object->HasAnyFlags(RF_NeedLoad));
-		}
-	}
+	Object->ConditionalPreload();
 
 	// We only want to ensure that _loaded_ objects have RF_LoadCompleted set.
 	// Some objects can be created during postload, so we don't need to verify RF_LoadCompleted in those cases.
-	if (Linker)
+	if (FLinkerLoad* Linker = Object->GetLinker())
 	{
 		check(Object->HasAnyFlags(RF_LoadCompleted));
 	}
@@ -91,7 +85,10 @@ public:
 			if (Pin->Direction == EGPD_Output && Pin->LinkedTo.Num())
 			{
 				FBPTerminal* Term = RegisterLiteral(Context, Pin);
-				FMovieSceneObjectBindingID::StaticStruct()->ExportText(Term->Name, &BindingNode->Binding, nullptr, nullptr, 0, nullptr);
+
+				// Intentionally pass BindingPtr to both the data and defaults for ExportText to ensure that we always disable delta-serialization on the struct
+				FMovieSceneObjectBindingID* BindingPtr = &BindingNode->Binding;
+				FMovieSceneObjectBindingID::StaticStruct()->ExportText(Term->Name, BindingPtr, BindingPtr, nullptr, 0, nullptr);
 			}
 		}
 	}

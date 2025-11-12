@@ -12,6 +12,11 @@
 template <typename FuncType>
 class TFunction;
 
+struct FDefaultTSDelegateUserPolicy;
+
+template <typename FuncType, typename UserPolicy>
+class TMulticastDelegateRegistration;
+
 /**
 * iOS implementation of the misc OS functions
 **/
@@ -66,6 +71,11 @@ struct CORE_API FIOSPlatformMisc : public FApplePlatformMisc
 	static bool SupportsBrightness() { return true; }
     static bool IsInLowPowerMode();
 
+	// These two functions can be used to see if we're in designed for ipad mode explicltly
+	// on vision os or mac. This check may not be valid in the future, but will do the trick for now
+	static bool IsDesignedForIpadOnVisionOS();
+	static bool IsDesignedForIpadOnMacOS();
+
 	//////// Notifications
 	static void RegisterForRemoteNotifications();
 	static bool IsRegisteredForRemoteNotifications();
@@ -117,7 +127,10 @@ struct CORE_API FIOSPlatformMisc : public FApplePlatformMisc
 	static FString GetDeviceId();
 	static FString GetOSVersion();
 	static FString GetUniqueAdvertisingId();
-	static bool GetDiskTotalAndFreeSpace(const FString& InPath, uint64& TotalNumberOfBytes, uint64& NumberOfFreeBytes);
+
+	// bInIncludeFreeable determines whether to use the "Important" iOS free space value or the actual free space (Capacity). 
+	// The "Important" value is almost certainly what you want - but it's slow (upwards of 100ms).
+	static bool GetDiskTotalAndFreeSpace(const FString& InPath, uint64& OutTotalNumberOfBytes, uint64& OutNumberOfFreeBytes, bool bInIncludeFreeable = true);
 	
 	static void RequestStoreReview();
 
@@ -228,6 +241,25 @@ struct CORE_API FIOSPlatformMisc : public FApplePlatformMisc
 	}
 
 	static bool RequestDeviceCheckToken(TFunction<void(const TArray<uint8>&)> QuerySucceededFunc, TFunction<void(const FString&, const FString&)> QueryFailedFunc);
+	
+	// Information about the properties of the network that a connection uses.
+	struct FNetworkConnectionCharacteristics
+	{
+		// Indndicating whether the used network interface has a DNS server configured.
+		bool bSupportsDNS   : 1 = false;
+		// Indicating whether the used network interface can route IPv4 traffic.
+		bool bSupportsIPv4  : 1 = false;
+		// Indicating whether the used network interface can route IPv6 traffic.
+		bool bSupportsIPv6  : 1 = false;
+		// Indicating whether the used network interface is in Low Data Mode.
+		// It is applicable to both WiFi & cellular connections.
+		bool bIsConstrained : 1 = false;
+		// Indicating whether the used network interface is considered
+		// expensive, such as cellular or a personal hotspot.
+		bool bIsExpensive   : 1 = false;
+	};
+	// Thread-safe even that is fired from a task-thread.
+	static TMulticastDelegateRegistration<void(FNetworkConnectionCharacteristics), FDefaultTSDelegateUserPolicy>& OnNetworkConnectionCharacteristicsChanged();
     
 	FORCEINLINE static void ChooseHDRDeviceAndColorGamut(uint32 DeviceId, uint32 DisplayNitLevel, EDisplayOutputFormat& OutputDevice, EDisplayColorGamut& ColorGamut)
 	{

@@ -2,6 +2,7 @@
 #include "Insights/Providers/ModulationMatrixTraceProvider.h"
 
 #include "AudioDeviceManager.h"
+#include "AudioInsightsUtils.h"
 #include "Trace/Analyzer.h"
 #include "TraceServices/Model/AnalysisSession.h"
 
@@ -72,6 +73,8 @@ namespace AudioModulationEditor
 
 	bool FModulationMatrixTraceProvider::ProcessMessages()
 	{
+		using namespace UE::Audio::Insights;
+
 		// Helper lambdas
 		auto BumpEntryFunc = [this](const FModulationMatrixMessageBase& Msg)
 		{
@@ -127,11 +130,11 @@ namespace AudioModulationEditor
 			{
 				if (TMap<FBusId, FString>* FoundBusInfoPtr = ModulatingSourceIdToBusesInfoMap.Find(Msg.ModulatingSourceId))
 				{
-					FoundBusInfoPtr->FindOrAdd(Msg.SourceId, Msg.BusName);
+					FoundBusInfoPtr->FindOrAdd(Msg.SourceId, AudioInsightsUtils::ResolveObjectDisplayName(Msg.BusName));
 				}
 				else
 				{
-					ModulatingSourceIdToBusesInfoMap.Emplace(Msg.ModulatingSourceId).Emplace(Msg.SourceId, Msg.BusName);
+					ModulatingSourceIdToBusesInfoMap.Emplace(Msg.ModulatingSourceId).Emplace(Msg.SourceId, AudioInsightsUtils::ResolveObjectDisplayName(Msg.BusName));
 				}
 			});
 
@@ -140,6 +143,7 @@ namespace AudioModulationEditor
 			{
 				FModulationMatrixDashboardEntry& EntryRef = *OutEntry->Get();
 				EntryRef.Name = *Msg.Name;
+				EntryRef.DisplayName = AudioInsightsUtils::ResolveObjectDisplayName(Msg.Name);
 				EntryRef.EntryType = EModulationMatrixEntryType::BusMix;
 
 				UpdateActiveModulatorSourceIds(Msg.DeviceId, EntryRef.SourceId);
@@ -150,6 +154,7 @@ namespace AudioModulationEditor
 			{
 				FModulationMatrixDashboardEntry& EntryRef = *OutEntry->Get();
 				EntryRef.Name = *Msg.Name;
+				EntryRef.DisplayName = EntryRef.GetDisplayName().ToString();
 				EntryRef.EntryType = EModulationMatrixEntryType::Generator;
 
 				UpdateActiveModulatorSourceIds(Msg.DeviceId, EntryRef.SourceId);
@@ -203,7 +208,8 @@ namespace AudioModulationEditor
 			if (EntryRef.Name.IsEmpty())
 			{
 				static const FString BusFinalValuesEntryName("Final Values: ");
-				EntryRef.Name      = BusFinalValuesEntryName;
+				EntryRef.Name = BusFinalValuesEntryName;
+				EntryRef.DisplayName = BusFinalValuesEntryName;
 				EntryRef.EntryType = EModulationMatrixEntryType::BusFinalValues;
 			}
 
@@ -261,7 +267,7 @@ namespace AudioModulationEditor
 				Builder.RouteEvent(RouteId_Deactivate, "Audio", "ModulatingSourceDeactivate");
 			}
 
-			virtual bool OnEvent(uint16 RouteId, UE::Trace::IAnalyzer::EStyle Style, const UE::Trace::IAnalyzer::FOnEventContext& Context) override
+			virtual bool OnHandleEvent(uint16 RouteId, UE::Trace::IAnalyzer::EStyle Style, const UE::Trace::IAnalyzer::FOnEventContext& Context) override
 			{
 				LLM_SCOPE_BYNAME(TEXT("Insights/FModulationMatrixTraceAnalyzer"));
 

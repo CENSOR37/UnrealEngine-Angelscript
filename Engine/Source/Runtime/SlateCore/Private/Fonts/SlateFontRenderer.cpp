@@ -64,7 +64,7 @@ void AppendGlyphFlags(const FFreeTypeFace& InFace, const FFontData& InFontData, 
 		case EFontHinting::Monochrome:	InOutGlyphFlags |= FT_LOAD_TARGET_MONO | FT_LOAD_FORCE_AUTOHINT; break;
 		case EFontHinting::None:		InOutGlyphFlags |= FT_LOAD_NO_AUTOHINT | FT_LOAD_NO_HINTING; break;
 		case EFontHinting::Default:
-		default:						InOutGlyphFlags |= FT_LOAD_TARGET_NORMAL; break;
+		default:						InOutGlyphFlags |= FT_LOAD_TARGET_NORMAL; break; //-V616
 		}
 	}
 	else
@@ -303,7 +303,8 @@ int8 FSlateFontRenderer::GetKerning(const FFontData& InFontData, const float InS
 	{
 		const FT_UInt FirstIndex = FT_Get_Char_Index(FontFace, First);
 		const FT_UInt SecondIndex = FT_Get_Char_Index(FontFace, Second);
-		TSharedPtr<FFreeTypeKerningCache> KerningCache = GetKerningCache(InFontData, InSize, InScale);
+		const uint32 FontRenderSize = FreeTypeUtils::ComputeFontPixelSize(InSize, InScale);
+		TSharedPtr<FFreeTypeKerningCache> KerningCache = GetKerningCache(InFontData, FontRenderSize);
 		if (KerningCache)
 		{
 			FT_Vector KerningVector;
@@ -318,11 +319,11 @@ int8 FSlateFontRenderer::GetKerning(const FFontData& InFontData, const float InS
 	return 0;
 }
 
-TSharedPtr<FFreeTypeKerningCache> FSlateFontRenderer::GetKerningCache(const FFontData& InFontData, const float InSize, const float InScale) const
+TSharedPtr<FFreeTypeKerningCache> FSlateFontRenderer::GetKerningCache(const FFontData& InFontData, const uint32 FontRenderSize) const
 {
 #if WITH_FREETYPE
 	FT_Face FontFace = GetFontFace(InFontData);
-	return FTCacheDirectory->GetKerningCache(FontFace, FT_KERNING_DEFAULT, InSize, InScale);
+	return FTCacheDirectory->GetKerningCache(FontFace, FT_KERNING_DEFAULT, FontRenderSize);
 #else
 	return nullptr;
 #endif // WITH_FREETYPE
@@ -656,12 +657,22 @@ bool FSlateFontRenderer::GetRenderDataInternal(const FFreeTypeFaceGlyphData& InF
 		}
 
 		// Note: in order to render the stroke properly AND to get proper measurements this must be done after rendering the stroke
-		FT_Render_Glyph(Slot, bIsMonochromeRendered ? FT_RENDER_MODE_MONO : FT_RENDER_MODE_NORMAL);
+		FT_Error Error = FT_Render_Glyph(Slot, bIsMonochromeRendered ? FT_RENDER_MODE_MONO : FT_RENDER_MODE_NORMAL);
+		if (Error != 0)
+		{
+			UE_LOG(LogSlate, Warning, TEXT("FreeType error %x while trying to render glyph index %u from face %s %s (from outline path)"), Error, Slot->glyph_index, UTF8_TO_TCHAR(Face->family_name), UTF8_TO_TCHAR(Face->style_name));
+			return false;
+		}
 	}
 	else
 	{
-		// This path renders a standard font with no outline.  This may occur if the outline failed to generate
-		FT_Render_Glyph(Slot, bIsMonochromeRendered ? FT_RENDER_MODE_MONO : FT_RENDER_MODE_NORMAL);
+		// This path renders a standard font with no outline.
+		FT_Error Error = FT_Render_Glyph(Slot, bIsMonochromeRendered ? FT_RENDER_MODE_MONO : FT_RENDER_MODE_NORMAL);
+		if (Error != 0)
+		{
+			UE_LOG(LogSlate, Warning, TEXT("FreeType error %x while trying to render glyph index %u from face %s %s (from standard path)"), Error, Slot->glyph_index, UTF8_TO_TCHAR(Face->family_name), UTF8_TO_TCHAR(Face->style_name));
+			return false;
+		}
 
 		FT_Bitmap* Bitmap = nullptr;
 		FT_Bitmap TmpBitmap;

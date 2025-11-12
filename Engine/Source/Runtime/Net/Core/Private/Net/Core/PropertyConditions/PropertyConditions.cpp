@@ -12,10 +12,8 @@ DECLARE_CYCLE_STAT(TEXT("PropertyConditions PostGarbageCollect"), STAT_PropertyC
 
 namespace UE::Net::Private
 {
-#if UE_WITH_IRIS
 FPropertyConditionDelegates::FOnPropertyCustomConditionChanged FPropertyConditionDelegates::OnPropertyCustomConditionChangedDelegate;
 FPropertyConditionDelegates::FOnPropertyDynamicConditionChanged FPropertyConditionDelegates::OnPropertyDynamicConditionChangedDelegate;
-#endif // UE_WITH_IRIS
 
 FNetPropertyConditionManager::FNetPropertyConditionManager()
 {
@@ -126,7 +124,7 @@ void FNetPropertyConditionManager::PostGarbageCollect()
 	{
 		if (
 #if UE_WITH_REMOTE_OBJECT_HANDLE
-			!FObjectPtr(It.Key().GetRemoteId()).IsResolved() ||
+			FObjectPtr(It.Key().GetRemoteId()).IsRemote() ||
 #endif
 			!It.Key().ResolveObjectPtr())
 		{

@@ -83,10 +83,6 @@ struct FIKRetargetStrideWarpingOpSettings : public FIKRetargetOpSettingsBase
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Warping, meta = (UIMin = "0.0", UIMax = "2.0", ClampMin = "0.0"))
 	double WarpSplay = 1.0f;
 
-	/** Enable debug drawing for this op. */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Debug)
-	bool bEnableDebugDraw = true;
-
 	/** Adjust the size of the debug drawing */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Debug)
 	double DebugDrawSize = 5.0;
@@ -102,6 +98,18 @@ struct FIKRetargetStrideWarpingOpSettings : public FIKRetargetOpSettingsBase
 	static UE_API FVector GetAxisVector(const EBasicAxis& Axis);
 
 	UE_API bool operator==(const FIKRetargetStrideWarpingOpSettings& Other) const;
+
+	UPROPERTY(meta = (DeprecatedProperty))
+	bool bEnableDebugDraw_DEPRECATED = true;
+
+	virtual void PostLoad(const FIKRigObjectVersion::Type InVersion) override;
+	bool Serialize(FArchive& Ar);
+};
+
+template<>
+struct TStructOpsTypeTraits<FIKRetargetStrideWarpingOpSettings> : public TStructOpsTypeTraitsBase2<FIKRetargetStrideWarpingOpSettings>
+{
+	enum { WithSerializer = true };
 };
 
 struct FStrideWarpGoalData
@@ -134,6 +142,8 @@ struct FIKRetargetStrideWarpingOp : public FIKRetargetOpBase
 
 	UE_API virtual void OnAddedToStack(const UIKRetargeter* InRetargetAsset, const FIKRetargetOpBase* InParentOp) override;
 
+	UE_API virtual void OnAssignIKRig(const ERetargetSourceOrTarget SourceOrTarget, const UIKRigDefinition* InIKRig, const FIKRetargetOpBase* InParentOp) override;
+
 	UE_API virtual FIKRetargetOpSettingsBase* GetSettings() override;
 	
 	UE_API virtual const UScriptStruct* GetSettingsType() const override;
@@ -145,16 +155,21 @@ struct FIKRetargetStrideWarpingOp : public FIKRetargetOpBase
 	UE_API virtual void OnTargetChainRenamed(const FName InOldChainName, const FName InNewChainName) override;
 
 	UE_API virtual void OnParentReinitPropertyEdited(const FIKRetargetOpBase& InParentOp, const FPropertyChangedEvent* InPropertyChangedEvent) override;
-
+	
 	UPROPERTY()
 	FIKRetargetStrideWarpingOpSettings Settings;
 
 #if WITH_EDITOR
+	
 	UE_API virtual void DebugDraw(
 		FPrimitiveDrawInterface* InPDI,
+		const FTransform& InSourceTransform,
 		const FTransform& InComponentTransform,
 		const double InComponentScale,
 		const FIKRetargetDebugDrawState& InEditorState) const override;
+
+	virtual bool HasDebugDrawing() override { return true; };
+	
 	FTransform DebugStrideWarpingFrame;
 	static UE_API FCriticalSection DebugDataMutex;
 

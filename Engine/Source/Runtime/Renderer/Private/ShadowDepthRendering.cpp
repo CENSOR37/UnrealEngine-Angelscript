@@ -126,12 +126,6 @@ static TAutoConsoleVariable<int32> CVarShouldBeginDeferredCullingAfterShadowRend
 	TEXT("Temporary: If turned on, a new deferred scope of instance culling will be started directly after shadow depth rendering (iff instance occlusion culling is enabled) to work around a bug."),
 	ECVF_RenderThreadSafe);
 
-static TAutoConsoleVariable<int32> CVarShadowForceSerialSingleRenderPass(
-	TEXT("r.Shadow.ForceSerialSingleRenderPass"),
-	0,
-	TEXT("Force Serial shadow passes to render in 1 pass."),
-	ECVF_RenderThreadSafe);
-
 TAutoConsoleVariable<int32> CVarNaniteShadows(
 	TEXT("r.Shadow.Nanite"),
 	1,
@@ -735,8 +729,8 @@ void FProjectedShadowInfo::SetStateForView(FRHICommandList& RHICmdList, bool bRe
 			true,
 			X + BorderSize,
 			Y + BorderSize,
-			X + ResolutionX,
-			Y + ResolutionY
+			X + ResolutionX + BorderSize,
+			Y + ResolutionY + BorderSize
 		);
 	}
 }
@@ -1150,7 +1144,7 @@ void FProjectedShadowInfo::RenderDepth(
 
 	ShadowDepthPass.BuildRenderingCommands(GraphBuilder, Scene->GPUScene, PassParameters->InstanceCullingDrawParams);
 
-	bool bRequiresBorderClamp = !FProjectedShadowInfo::HasShadowStencilCulling(SceneRenderer->ShaderPlatform);
+	bool bRequiresBorderClamp = !SupportsShadowStencilCulling(SceneRenderer->ShaderPlatform);
 
 	if (bDoParallelDispatch)
 	{
@@ -1465,8 +1459,8 @@ static void RenderShadowDepthAtlasNanite(
 			// NOTE: Rendering into an atlas like this is not going to work properly with HZB, but we are not currently using HZB here.
 			// It might be worthwhile going through the virtual SM rendering path even for "dense" cases even just for proper handling of all the details.
 			FIntRect FullAtlasViewRect(FIntPoint(0, 0), AtlasSize);
-			TRefCountPtr<IPooledRenderTarget> PrevAtlasHZB = bUseHZB ? PrevAtlasHZBs[AtlasIndex] : nullptr;
-	
+			FRDGTextureRef PrevAtlasHZB = (bUseHZB && PrevAtlasHZBs[AtlasIndex]) ? GraphBuilder.RegisterExternalTexture(PrevAtlasHZBs[AtlasIndex]) : nullptr;
+
 			Nanite::FConfiguration CullingConfig = { 0 };
 			CullingConfig.bIsShadowPass = true;
 			CullingConfig.bTwoPassOcclusion = true;
@@ -1681,20 +1675,15 @@ void FSceneRenderer::RenderShadowDepthMapAtlases(FRDGBuilder& GraphBuilder)
 	ExternalAccessQueue.Submit(GraphBuilder);
 }
 
-void FSceneRenderer::RenderShadowDepthMaps(FRDGBuilder& GraphBuilder, FDynamicShadowsTaskData* DynamicShadowsTaskData, FInstanceCullingManager& InstanceCullingManager, FRDGExternalAccessQueue& ExternalAccessQueue)
-{
-	auto DummyExtraShadowDepthRenderFunc = [](bool){}; 
-	RenderShadowDepthMaps(GraphBuilder, DynamicShadowsTaskData, InstanceCullingManager, ExternalAccessQueue, DummyExtraShadowDepthRenderFunc);
-}
-
-void FSceneRenderer::RenderShadowDepthMaps(FRDGBuilder& GraphBuilder, FDynamicShadowsTaskData* DynamicShadowsTaskData, FInstanceCullingManager &InstanceCullingManager, FRDGExternalAccessQueue& ExternalAccessQueue, TFunctionRef<void(bool bNaniteEnabled)> RenderAdditionalShadowDepths)
+void FSceneRenderer::RenderShadowDepthMaps(FRDGBuilder& GraphBuilder, FDynamicShadowsTaskData* DynamicShadowsTaskData, FInstanceCullingManager &InstanceCullingManager, FRDGExternalAccessQueue& ExternalAccessQueue)
 {
 	ensureMsgf(!bShadowDepthRenderCompleted, TEXT("RenderShadowDepthMaps called twice in the same frame"));
+
+	FShadowSceneRenderer* ShadowSceneRenderer = GetSceneExtensionsRenderers().GetRendererPtr<FShadowSceneRenderer>();
 
 	// Exit early if dynamic shadows are disabled (avoids the unnecessary BeginDeferredCulling call, and prevents RenderShadowDepthMapAtlases from overwriting Scene->PrevAtlasHZBs)
 	if (!ViewFamily.EngineShowFlags.DynamicShadows)
 	{
-		const FShadowSceneRenderer* ShadowSceneRenderer = GetSceneExtensionsRenderers().GetRendererPtr<FShadowSceneRenderer>();
 		// Earlier code should not have added shadows to be processed, or created dynamic shadow related tasks or queries, if DynamicShadows are disabled
 		check(SortedShadowsForShadowDepthPass.IsEmpty() && DynamicShadowsTaskData == nullptr && (ShadowSceneRenderer == nullptr || !ShadowSceneRenderer->HasNaniteVisibilityQuery()));
 
@@ -1725,7 +1714,10 @@ void FSceneRenderer::RenderShadowDepthMaps(FRDGBuilder& GraphBuilder, FDynamicSh
 		ViewFamily.EngineShowFlags.NaniteMeshes &&
 		Nanite::GStreamingManager.HasResourceEntries();
 
-	RenderAdditionalShadowDepths(bNaniteEnabled);
+	if (ShadowSceneRenderer)
+	{
+		ShadowSceneRenderer->RenderVirtualShadowMaps(GraphBuilder, bNaniteEnabled);
+	}
 
 	// Render non-VSM shadows
 	RenderShadowDepthMapAtlases(GraphBuilder);
@@ -1807,7 +1799,7 @@ void FSceneRenderer::RenderShadowDepthMaps(FRDGBuilder& GraphBuilder, FDynamicSh
 					SharedContext.ShaderMap = GetGlobalShaderMap(SharedContext.FeatureLevel);
 					SharedContext.Pipeline = Nanite::EPipeline::Shadows;
 					
-					TRefCountPtr<IPooledRenderTarget> PrevHZB = (PrevShadowState && bUseHZB) ? PrevShadowState->HZB : nullptr;
+					FRDGTextureRef PrevHZB = (bUseHZB && PrevShadowState && PrevShadowState->HZB) ? GraphBuilder.RegisterExternalTexture(PrevShadowState->HZB) : nullptr;
 
 					Nanite::FConfiguration CullingConfig = { 0 };
 					CullingConfig.bIsShadowPass	= true;
@@ -1968,7 +1960,7 @@ void FSceneRenderer::RenderShadowDepthMaps(FRDGBuilder& GraphBuilder, FDynamicSh
 	}
 
 	if (ShouldRenderHeterogeneousVolumes(Scene) && ShouldHeterogeneousVolumesCastShadows() &&
-		(HeterogeneousVolumes::GetShadowMode() == HeterogeneousVolumes::EShadowMode::LiveShading))
+		(HeterogeneousVolumes::GetShadowPipeline() == HeterogeneousVolumes::EShadowPipeline::LiveShading))
 	{
 		for (int32 ViewIndex = 0; ViewIndex < Views.Num(); ViewIndex++)
 		{
@@ -2147,6 +2139,7 @@ bool FShadowDepthPassMeshProcessor::TryAddMeshBatch(const FMeshBatch& RESTRICT M
 
 	bool bResult = true;
 	if (bShouldCastShadow
+		&& GetShadowQuality() != 0
 		&& ShouldIncludeDomainInMeshPass(Material.GetMaterialDomain())
 		&& ShouldIncludeMaterialInDefaultOpaquePass(Material)
 		&& EnumHasAnyFlags(MeshSelectionMask, MeshBatch.VertexFactory->SupportsGPUScene(FeatureLevel) ? EShadowMeshSelection::VSM : EShadowMeshSelection::SM))
@@ -2199,7 +2192,7 @@ void FShadowDepthPassMeshProcessor::CollectPSOInitializers(const FSceneTexturesC
 	if (!PreCacheParams.bDefaultMaterial && 
 		(GetShadowQuality() == 0 ||
 		!Material.ShouldCastDynamicShadows() ||
-		!ShouldIncludeDomainInMeshPass(Material.GetMaterialDomain()) ||
+		Material.GetMaterialDomain() != MD_Surface ||
 		!ShouldIncludeMaterialInDefaultOpaquePass(Material) ||
 		!EnumHasAnyFlags(MeshSelectionMask, VertexFactoryData.VertexFactoryType->SupportsPrimitiveIdStream() ? EShadowMeshSelection::VSM : EShadowMeshSelection::SM)))
 	{
@@ -2227,7 +2220,7 @@ void FShadowDepthPassMeshProcessor::CollectPSOInitializers(const FSceneTexturesC
 			if (VertexFactoryData.CustomDefaultVertexDeclaration)
 			{
 				EMaterialQualityLevel::Type ActiveQualityLevel = GetCachedScalabilityCVars().MaterialQualityLevel;
-				EffectiveMaterial = UMaterial::GetDefaultMaterial(MD_Surface)->GetMaterialResource(FeatureLevel, ActiveQualityLevel);
+				EffectiveMaterial = UMaterial::GetDefaultMaterial(MD_Surface)->GetMaterialResource(SceneTexturesConfig.ShaderPlatform, ActiveQualityLevel);
 			}
 			else
 			{

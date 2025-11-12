@@ -3,208 +3,42 @@
 #if WITH_STATETREE_TRACE_DEBUGGER
 
 #include "SStateTreeDebuggerView.h"
-#include "SStateTreeDebuggerViewRow.h"
-#include "Debugger/StateTreeDebugger.h"
-#include "DetailsViewArgs.h"
+#include "Debugger/SStateTreeFrameEventsView.h"
 #include "Editor.h"
-#include "Factories.h"
+#include "Framework/Docking/TabManager.h"
 #include "Framework/MultiBox/MultiBoxBuilder.h"
+#include "IGameplayProvider.h"
+#include "IRewindDebuggerModule.h"
 #include "Kismet2/DebuggerCommands.h"
+#include "LevelEditor.h"
 #include "Modules/ModuleManager.h"
-#include "PropertyEditorModule.h"
 #include "SStateTreeDebuggerInstanceTree.h"
 #include "SStateTreeDebuggerTimelines.h"
-#include "StateTree.h"
-#include "StateTreeCompiler.h"
 #include "StateTreeDebuggerCommands.h"
 #include "StateTreeDebuggerTrack.h"
 #include "StateTreeDelegates.h"
 #include "StateTreeEditorData.h"
-#include "StateTreeEditorModule.h"
 #include "StateTreeEditorSettings.h"
 #include "StateTreeEditorStyle.h"
 #include "StateTreeModule.h"
-#include "StateTreeState.h"
 #include "StateTreeViewModel.h"
+#include "SWarningOrErrorBox.h"
+#include "Widgets/Docking/SDockTab.h"
 #include "Widgets/Input/SComboButton.h"
-#include "Widgets/Layout/SBorder.h"
 #include "Widgets/Layout/SScrollBox.h"
 
 #define LOCTEXT_NAMESPACE "StateTreeEditor"
 
-
-namespace UE::StateTreeDebugger
-{
-/**
- * Iterates over all tree elements for the frame events
- * @param Elements Container of hierarchical tree element to visit
- * @param InFunc function called at each element, should return true if visiting is continued or false to stop.
- */
-void VisitEventTreeElements(const TConstArrayView<TSharedPtr<FStateTreeDebuggerEventTreeElement>> Elements, TFunctionRef<bool(TSharedPtr<FStateTreeDebuggerEventTreeElement>& VisitedElement)> InFunc)
-{
-	TArray<TSharedPtr<FStateTreeDebuggerEventTreeElement>> Stack;
-	bool bContinue = true;
-
-	for (const TSharedPtr<FStateTreeDebuggerEventTreeElement>& RootElement : Elements)
-	{
-		if (RootElement == nullptr)
-		{
-			continue;
-		}
-
-		Stack.Add(RootElement);
-
-		while (!Stack.IsEmpty() && bContinue)
-		{
-			TSharedPtr<FStateTreeDebuggerEventTreeElement> StackedElement = Stack[0];
-			check(StackedElement);
-
-			Stack.RemoveAt(0);
-
-			bContinue = InFunc(StackedElement);
-
-			if (bContinue)
-			{
-				for (const TSharedPtr<FStateTreeDebuggerEventTreeElement>& Child : StackedElement->Children)
-				{
-					if (Child.IsValid())
-					{
-						Stack.Add(Child);
-					}
-				}
-			}
-		}
-
-		if (!bContinue)
-		{
-			break;
-		}
-	}
-}
-
-//----------------------------------------------------------------------//
-// FTraceTextObjectFactory
-//----------------------------------------------------------------------//
-struct FTraceTextObjectFactory : FCustomizableTextObjectFactory
-{
-	UObject* NodeInstanceObject = nullptr;
-	FTraceTextObjectFactory() : FCustomizableTextObjectFactory(GWarn) {}
-
-protected:
-	virtual bool CanCreateClass(UClass* ObjectClass, bool& bOmitSubObjs) const override
-	{
-		return true;
-	}
-
-	virtual void ProcessConstructedObject(UObject* CreatedObject) override
-	{
-		NodeInstanceObject = CreatedObject;
-	}
-};
-
-/**
- * Prototype methode to try import struct/object from exported text.
- * Currently not used since it might fail if type is not found and for requires every property to be created
- * but some types (i.e. Object based) will simply set none as the imported value but for the debugger we still
- * want text to describe the dumped values.
- */
-void GenerateElementForProperties(const TCHAR* TypeAsText, const TCHAR* ValueAsText, TSharedRef<FStateTreeDebuggerEventTreeElement>& ParentElement)
-{
-	const UStruct* StructTypeToVisit = nullptr;
-	const void* StructValueToVisit = nullptr;
-
-	// UStruct
-	UScriptStruct* ScriptStruct = FindObject<UScriptStruct>(nullptr, TypeAsText, /*ExactClass*/false);
-	if (ScriptStruct == nullptr)
-	{
-		ScriptStruct = LoadObject<UScriptStruct>(nullptr, TypeAsText);
-	}
-
-	FInstancedStruct NodeDataStruct;
-	if (ScriptStruct != nullptr)
-	{
-		NodeDataStruct.InitializeAs(ScriptStruct);
-
-		ScriptStruct->ImportText(ValueAsText, NodeDataStruct.GetMutableMemory(), /*OwnerObject*/nullptr, PPF_None, GLog, ScriptStruct->GetName());
-		StructTypeToVisit = ScriptStruct;
-		StructValueToVisit = NodeDataStruct.GetMemory();
-	}
-
-	// UObject
-	UClass* Class = FindObject<UClass>(nullptr, TypeAsText, /*ExactClass*/false);
-	if (Class == nullptr)
-	{
-		Class = LoadObject<UClass>(nullptr, TypeAsText);
-	}
-
-	TWeakObjectPtr<> NodeDataObject;
-	if (Class != nullptr)
-	{
-		FTraceTextObjectFactory ObjectFactory;
-		if (ObjectFactory.CanCreateObjectsFromText(ValueAsText))
-		{
-			ObjectFactory.ProcessBuffer(GetTransientPackage(), RF_Transactional, ValueAsText);
-			if (ObjectFactory.NodeInstanceObject)
-			{
-				NodeDataObject = ObjectFactory.NodeInstanceObject;
-				NodeDataObject->AddToRoot();
-
-				StructTypeToVisit = ObjectFactory.NodeInstanceObject->GetClass();
-				StructValueToVisit = ObjectFactory.NodeInstanceObject;
-			}
-		}
-	}
-
-	if (StructTypeToVisit != nullptr && StructValueToVisit != nullptr)
-	{
-		for (TPropertyValueIterator<const FProperty> PropertyIt(StructTypeToVisit, StructValueToVisit); PropertyIt; ++PropertyIt)
-		{
-			const FProperty* const Property = PropertyIt.Key();
-			check(Property);
-			const EStateTreePropertyUsage Usage = UE::StateTree::GetUsageFromMetaData(Property);
-
-			// If the property is set to one of these usages, display it even if it is not edit on instance.
-			// It is a common mistake to forget to set the "eye" on these properties it and wonder why it does not show up.
-			const bool bShouldShowByUsage = Usage == EStateTreePropertyUsage::Input || Usage == EStateTreePropertyUsage::Output || Usage == EStateTreePropertyUsage::Context;
-			const bool bIsEditable = Property->HasAllPropertyFlags(CPF_Edit) && !Property->HasAllPropertyFlags(CPF_DisableEditOnInstance);
-
-			if (bShouldShowByUsage || bIsEditable)
-			{
-				FText Name = Property->GetDisplayNameText();
-				FString ValueString;
-				Property->ExportTextItem_Direct(ValueString, PropertyIt.Value(), nullptr, nullptr, PPF_None);
-
-				// Create new property Log
-				FStateTreeTracePropertyEvent PropertyEvent(/*RecordingWorldTime*/0, FString::Printf(TEXT("%s = %s"), *Name.ToString(), *ValueString));
-
-				// Create Tree element to hold the event
-				const TSharedPtr<FStateTreeDebuggerEventTreeElement> NewChildElement = MakeShareable(new FStateTreeDebuggerEventTreeElement(
-						ParentElement->Frame,
-						FStateTreeTraceEventVariantType(TInPlaceType<FStateTreeTracePropertyEvent>(), PropertyEvent),
-						ParentElement->WeakStateTree.Get()));
-
-				ParentElement->Children.Add(NewChildElement);
-			}
-		}
-	}
-}
-
-} // UE::StateTreeDebugger
-
 //----------------------------------------------------------------------//
 // SStateTreeDebuggerView
 //----------------------------------------------------------------------//
-SStateTreeDebuggerView::SStateTreeDebuggerView()
-{
-	FEditorDelegates::BeginPIE.AddRaw(this, &SStateTreeDebuggerView::OnPIEStarted);
-	FEditorDelegates::EndPIE.AddRaw(this, &SStateTreeDebuggerView::OnPIEStopped);
-	FEditorDelegates::PausePIE.AddRaw(this, &SStateTreeDebuggerView::OnPIEPaused);
-	FEditorDelegates::ResumePIE.AddRaw(this, &SStateTreeDebuggerView::OnPIEResumed);
-	FEditorDelegates::SingleStepPIE.AddRaw(this, &SStateTreeDebuggerView::OnPIESingleStepped);
-}
-
 SStateTreeDebuggerView::~SStateTreeDebuggerView()
 {
+	if (StateTreeViewModel)
+	{
+		StateTreeViewModel->RemoveAllBreakpoints();
+	}
+
 	UE::StateTree::Delegates::OnTracingStateChanged.RemoveAll(this);
 
 	check(Debugger);
@@ -212,15 +46,14 @@ SStateTreeDebuggerView::~SStateTreeDebuggerView()
 	Debugger->OnBreakpointHit.Unbind();
 	Debugger->OnNewSession.Unbind();
 	Debugger->OnNewInstance.Unbind();
-	Debugger->OnSelectedInstanceCleared.Unbind();
 
 	Debugger->ClearSelection();
 
-	FEditorDelegates::BeginPIE.RemoveAll(this);
-	FEditorDelegates::EndPIE.RemoveAll(this);
-	FEditorDelegates::PausePIE.RemoveAll(this);
-	FEditorDelegates::ResumePIE.RemoveAll(this);
-	FEditorDelegates::SingleStepPIE.RemoveAll(this);
+	FEditorDelegates::BeginPIE.Remove(BeginPIEHandle);
+	FEditorDelegates::PausePIE.Remove(PausePIEHandle);
+	FEditorDelegates::ResumePIE.Remove(ResumePIEHandle);
+	FEditorDelegates::SingleStepPIE.Remove(SingleStepPIEHandle);
+	FEditorDelegates::ShutdownPIE.Remove(ShutdownPIEHandle);
 }
 
 void SStateTreeDebuggerView::StartRecording()
@@ -231,7 +64,7 @@ void SStateTreeDebuggerView::StartRecording()
 		Debugger->ClearSelection();
 
 		// Stop the current analysis so we have a chance to reconnect to an existing instance
-		// if there is existing data and it is still active.
+		// if there is existing data, and it is still active.
 		Debugger->StopSessionAnalysis();
 
 		// We give priority to the Editor actions even if an analysis was active (remote process)
@@ -244,30 +77,49 @@ void SStateTreeDebuggerView::StopRecording()
 {
 	if (CanStopRecording())
 	{
+		// Calling StopTraces on the module will notify all registered views through OnTracesStateChanged delegate.
 		IStateTreeModule& StateTreeModule = FModuleManager::GetModuleChecked<IStateTreeModule>("StateTreeModule");
 		StateTreeModule.StopTraces();
-		
-		bRecording = false;
+	}
+}
 
-		// Update max duration from current recording until track data gets reset
-		check(Debugger);
-		MaxTrackRecordingDuration = FMath::Max(MaxTrackRecordingDuration, Debugger->GetRecordingDuration());
+void SStateTreeDebuggerView::HandleTracesStateChanged(const EStateTreeTraceStatus TraceStatus)
+{
+	if (TraceStatus == EStateTreeTraceStatus::TracesStarted)
+	{
+		bRecording = true;
+	}
+	else
+	{
+		HandleTracesStopped();
+	}
+}
 
-		// Mark all tracks from the stopped session as stale to have different look.
-		for (const TSharedPtr<RewindDebugger::FRewindDebuggerTrack>& DebugTrack : InstanceOwnerTracks)
+void SStateTreeDebuggerView::HandleTracesStopped()
+{
+	bRecording = false;
+
+	// Update max duration from current recording until track data gets reset
+	check(Debugger);
+	MaxTrackRecordingDuration = FMath::Max(MaxTrackRecordingDuration, ExtrapolatedRecordedWorldTime);
+
+	// Mark all tracks from the stopped session as stale to have different look.
+	for (const TSharedPtr<RewindDebugger::FRewindDebuggerTrack>& DebugTrack : InstanceOwnerTracks)
+	{
+		if (FStateTreeDebuggerBaseTrack* StateTreeTrack = static_cast<FStateTreeDebuggerBaseTrack*>(DebugTrack.Get()))
 		{
-			if (FStateTreeDebuggerBaseTrack* StateTreeTrack = static_cast<FStateTreeDebuggerBaseTrack*>(DebugTrack.Get()))
-			{
-				StateTreeTrack->MarkAsStale();
-			}
+			StateTreeTrack->MarkAsStale(ExtrapolatedRecordedWorldTime);
 		}
 	}
+
+	// Reset the extrapolated time for next runs
+	ExtrapolatedRecordedWorldTime = 0;
 }
 
 bool SStateTreeDebuggerView::CanResumeDebuggerAnalysis() const
 {
 	check(Debugger);
-	return Debugger->IsAnalysisSessionPaused() && Debugger->HasHitBreakpoint(); 
+	return Debugger->IsAnalysisSessionPaused() && Debugger->HasHitBreakpoint();
 }
 
 void SStateTreeDebuggerView::ResumeDebuggerAnalysis() const
@@ -276,6 +128,15 @@ void SStateTreeDebuggerView::ResumeDebuggerAnalysis() const
 	if (Debugger->IsAnalysisSessionPaused())
 	{
 		Debugger->ResumeSessionAnalysis();
+	}
+
+	// Resume PIE session if possible
+	if (FPlayWorldCommands::Get().ResumePlaySession.IsValid())
+	{
+		if (CommandList->CanExecuteAction(FPlayWorldCommands::Get().ResumePlaySession.ToSharedRef()))
+		{
+			CommandList->ExecuteAction(FPlayWorldCommands::Get().ResumePlaySession.ToSharedRef());
+		}
 	}
 }
 
@@ -307,7 +168,8 @@ void SStateTreeDebuggerView::ResetTracks()
 
 void SStateTreeDebuggerView::OnPIEStarted(const bool bIsSimulating)
 {
-	if (UStateTreeEditorSettings::Get().bShouldDebuggerAutoRecordOnPIE)
+	if (UStateTreeEditorSettings::Get().bEnableLegacyDebuggerWindow
+		&& UStateTreeEditorSettings::Get().bShouldDebuggerAutoRecordOnPIE)
 	{
 		StartRecording();
 	}
@@ -339,23 +201,62 @@ void SStateTreeDebuggerView::OnPIESingleStepped(bool bSimulating) const
 	Debugger->SyncToCurrentSessionDuration();
 }
 
-void SStateTreeDebuggerView::Construct(const FArguments& InArgs, const UStateTree& InStateTree, const TSharedRef<FStateTreeViewModel>& InStateTreeViewModel, const TSharedRef<FUICommandList>& InCommandList)
+void SStateTreeDebuggerView::Construct(const FArguments& InArgs
+	, const TNotNull<const UStateTree*> InStateTree
+	, const TSharedRef<FStateTreeViewModel>& InStateTreeViewModel
+	, const TSharedRef<FUICommandList>& InCommandList)
 {
-	StateTreeViewModel = InStateTreeViewModel;
-	StateTree = &InStateTree;
-	StateTreeEditorData = Cast<UStateTreeEditorData>(InStateTree.EditorData.Get());
 	CommandList = InCommandList;
 
+	StateTreeViewModel = InStateTreeViewModel;
+	StateTree = InStateTree;
+	StateTreeEditorData = Cast<UStateTreeEditorData>(InStateTree->EditorData.Get());
 	Debugger = InStateTreeViewModel->GetDebugger();
 	check(Debugger);
 
-	IStateTreeModule& StateTreeModule = FModuleManager::GetModuleChecked<IStateTreeModule>("StateTreeModule");
+	const IStateTreeModule& StateTreeModule = FModuleManager::GetModuleChecked<IStateTreeModule>("StateTreeModule");
 	bRecording = StateTreeModule.IsTracing();
-	UE::StateTree::Delegates::OnTracingStateChanged.AddSPLambda(this, [&bRecording=bRecording](const EStateTreeTraceStatus TraceStatus)
-		{
-			bRecording = TraceStatus == EStateTreeTraceStatus::TracesStarted;
-		});
+	UE::StateTree::Delegates::OnTracingStateChanged.AddSP(this, &SStateTreeDebuggerView::HandleTracesStateChanged);
 
+	Debugger->OnBreakpointHit.BindSP(this, &SStateTreeDebuggerView::OnBreakpointHit, InCommandList);
+
+	// Put debugger in proper simulation state when view is constructed after PIE/SIE was started
+	if (FPlayWorldCommandCallbacks::HasPlayWorldAndPaused())
+	{
+		Debugger->PauseSessionAnalysis();
+	}
+
+	BeginPIEHandle = FEditorDelegates::BeginPIE.AddSP(this, &SStateTreeDebuggerView::OnPIEStarted);
+	PausePIEHandle = FEditorDelegates::PausePIE.AddSP(this, &SStateTreeDebuggerView::OnPIEPaused);
+	ResumePIEHandle = FEditorDelegates::ResumePIE.AddSP(this, &SStateTreeDebuggerView::OnPIEResumed);
+	SingleStepPIEHandle = FEditorDelegates::SingleStepPIE.AddSP(this, &SStateTreeDebuggerView::OnPIESingleStepped);
+	// Using ShutdownPIE instead of EndPIE to make sure all traces emitted during world EndPlay get processed before disabling channels
+	ShutdownPIEHandle = FEditorDelegates::ShutdownPIE.AddSP(this, &SStateTreeDebuggerView::OnPIEStopped);
+
+	if (GetDefault<UStateTreeEditorSettings>()->bEnableLegacyDebuggerWindow)
+	{
+		ConstructLegacyView(InCommandList);
+	}
+	else
+	{
+		ConstructView(InCommandList);
+	}
+
+	if (bRecording && !Debugger->IsAnalysisSessionActive())
+	{
+		// Auto-select session if there is only one available and that we are tracing
+		// Do that after creating all our widgets in case we receive a callback
+		TArray<FStateTreeDebugger::FTraceDescriptor> TraceDescriptors;
+		Debugger->GetLiveTraces(TraceDescriptors);
+		if (TraceDescriptors.Num() == 1)
+		{
+			Debugger->RequestSessionAnalysis(TraceDescriptors.Last());
+		}
+	}
+}
+
+void SStateTreeDebuggerView::ConstructLegacyView(const TSharedRef<FUICommandList>& InCommandList)
+{
 	// Registers a delegate to be notified when the associated StateTree asset get successfully recompiled
 	// to clear any previous recorded data that could mismatch new compiled tree data version.
 	UE::StateTree::Delegates::OnPostCompile.AddSPLambda(this, [this](const UStateTree& RecompiledStateTree)
@@ -370,17 +271,9 @@ void SStateTreeDebuggerView::Construct(const FArguments& InArgs, const UStateTre
 	Debugger->OnNewSession.BindSP(this, &SStateTreeDebuggerView::OnNewSession);
 	Debugger->OnNewInstance.BindSP(this, &SStateTreeDebuggerView::OnNewInstance);
 	Debugger->OnScrubStateChanged.BindSP(this, &SStateTreeDebuggerView::OnDebuggerScrubStateChanged);
-	Debugger->OnBreakpointHit.BindSP(this, &SStateTreeDebuggerView::OnBreakpointHit, InCommandList);
-	Debugger->OnSelectedInstanceCleared.BindSP(this, &SStateTreeDebuggerView::OnSelectedInstanceCleared);
 
 	// Bind our scrub time attribute to follow the value computed by the debugger
-	ScrubTimeAttribute = TAttribute<double>(InStateTreeViewModel->GetDebugger(), &FStateTreeDebugger::GetScrubTime);
-
-	// Put debugger in proper simulation state when view is constructed after PIE/SIE was started
-	if (FPlayWorldCommandCallbacks::HasPlayWorldAndPaused())
-	{
-		Debugger->PauseSessionAnalysis();
-	}
+	ScrubTimeAttribute = TAttribute<double>(StateTreeViewModel->GetDebugger(), &FStateTreeDebugger::GetScrubTime);
 
 	// Add & Bind commands
 	BindDebuggerToolbarCommands(InCommandList);
@@ -447,7 +340,7 @@ void SStateTreeDebuggerView::Construct(const FArguments& InArgs, const UStateTre
 	}
 	RightToolbar.EndSection();
 
-	// Place holder toolbar for now but the intent to add more functionalities (e.g. Search)
+	// Placeholder toolbar for now but the intent to add more functionalities (e.g. Search)
 	FSlimHorizontalToolBarBuilder FrameDetailsToolbar(nullptr, FMultiBoxCustomization::None);
 	FrameDetailsToolbar.BeginSection("FrameDetails");
 	{
@@ -469,10 +362,10 @@ void SStateTreeDebuggerView::Construct(const FArguments& InArgs, const UStateTre
 			})
 		];
 
-	const TSharedPtr<SScrollBar> ScrollBar = SNew(SScrollBar); 
-	
+	const TSharedPtr<SScrollBar> ScrollBar = SNew(SScrollBar);
+
 	// Instances TreeView
-	InstancesTreeView =	SNew(SStateTreeDebuggerInstanceTree)
+	InstancesTreeView = SNew(SStateTreeDebuggerInstanceTree)
 		.ExternalScrollBar(ScrollBar)
 		.OnExpansionChanged_Lambda([this]() { InstanceTimelinesTreeView->RestoreExpansion(); })
 		.OnScrolled_Lambda([this](double ScrollOffset)
@@ -489,7 +382,7 @@ void SStateTreeDebuggerView::Construct(const FArguments& InArgs, const UStateTre
 					StateTreeTrack->OnSelected();
 				}
 			});
-	
+
 	// Timelines TreeView
 	InstanceTimelinesTreeView = SNew(SStateTreeDebuggerTimelines)
 		.ExternalScrollbar(ScrollBar)
@@ -501,32 +394,6 @@ void SStateTreeDebuggerView::Construct(const FArguments& InArgs, const UStateTre
 		.OnViewRangeChanged_Lambda([this](TRange<double> NewRange) { ViewRange = NewRange; })
 		.ScrubPosition(ScrubTimeAttribute)
 		.OnScrubPositionChanged_Lambda([this](double NewScrubTime, bool bIsScrubbing) { OnTimeLineScrubPositionChanged(NewScrubTime, bIsScrubbing); });
-
-	// EventsTreeView scrollbars
-	TSharedRef<SScrollBar> HorizontalScrollBar = SNew(SScrollBar)
-		.Orientation(Orient_Horizontal)
-		.Thickness(FVector2D(12.0f, 12.0f));
-
-	TSharedRef<SScrollBar> VerticalScrollBar = SNew(SScrollBar)
-		.Orientation(Orient_Vertical)
-		.Thickness(FVector2D(12.0f, 12.0f));
-
-	// EventsTreeView
-	EventsTreeView = SNew(STreeView<TSharedPtr<FStateTreeDebuggerEventTreeElement>>)
-			.OnGenerateRow_Lambda([this](const TSharedPtr<FStateTreeDebuggerEventTreeElement>& InElement, const TSharedRef<STableViewBase>& InOwnerTableView)
-			{
-				return SNew(SStateTreeDebuggerViewRow, InOwnerTableView, InElement);
-			})
-			.OnGetChildren_Lambda([](const TSharedPtr<const FStateTreeDebuggerEventTreeElement>& InParent, TArray<TSharedPtr<FStateTreeDebuggerEventTreeElement>>& OutChildren)
-			{
-				if (const FStateTreeDebuggerEventTreeElement* Parent = InParent.Get())
-				{
-					OutChildren.Append(Parent->Children);
-				}
-			})
-		.TreeItemsSource(&EventsTreeElements)
-		.AllowOverscroll(EAllowOverscroll::No)
-		.ExternalScrollbar(VerticalScrollBar);
 
 	ChildSlot
 	[
@@ -619,7 +486,7 @@ void SStateTreeDebuggerView::Construct(const FArguments& InArgs, const UStateTre
 								[
 									InstanceTimelinesTreeView.ToSharedRef()
 								]
-								+ SOverlay::Slot().HAlign(EHorizontalAlignment::HAlign_Right)
+								+ SOverlay::Slot().HAlign(HAlign_Right)
 								[
 									ScrollBar.ToSharedRef()
 								]
@@ -638,45 +505,172 @@ void SStateTreeDebuggerView::Construct(const FArguments& InArgs, const UStateTre
 					+ SVerticalBox::Slot()
 					.FillHeight(1.0f)
 					[
-						SNew(SHorizontalBox)
-						+ SHorizontalBox::Slot()
-						.FillWidth(1.0f)
-						.Padding(0.0f)
-						[
-							SNew(SScrollBox)
-							.Orientation(Orient_Horizontal)
-							.ExternalScrollbar(HorizontalScrollBar)
-							+ SScrollBox::Slot()
-							.FillSize(1.0f)
-							[
-								EventsTreeView.ToSharedRef()
-							]
-						]
-
-						+ SHorizontalBox::Slot()
-						.AutoWidth()
-						[
-							VerticalScrollBar
-						]
-					]
-					+SVerticalBox::Slot()
-					.AutoHeight()
-					[
-						HorizontalScrollBar
+						SAssignNew(EventsView, UE::StateTreeDebugger::SFrameEventsView, StateTree.Get())
 					]
 				]
 			]
 		]
 	];
-	
-	// Auto-select session if there is only one available and that we are trac
-	// Do that after creating all our widgets in case we receive a callback
-	TArray<FStateTreeDebugger::FTraceDescriptor> TraceDescriptors;
-	Debugger->GetLiveTraces(TraceDescriptors);
-	if (TraceDescriptors.Num() == 1 && bRecording)
+
+	if (Debugger->IsAnalysisSessionActive())
 	{
-		Debugger->RequestSessionAnalysis(TraceDescriptors.Last());
+		// Creating the view for an already active analysis session
+		// so rebuild track views for all instances and scrub to the analysis current time
+
+		TArray<const TSharedRef<const UE::StateTreeDebugger::FInstanceDescriptor>> InstanceDescriptors;
+		Debugger->GetSessionInstanceDescriptors(InstanceDescriptors);
+		for (const TSharedRef<const UE::StateTreeDebugger::FInstanceDescriptor>& InstanceDescriptor : InstanceDescriptors)
+		{
+			OnNewInstance(InstanceDescriptor->Id);
+		}
+
+		Debugger->SetScrubTime(Debugger->GetScrubTime());
 	}
+}
+
+void SStateTreeDebuggerView::ConstructView(const TSharedRef<FUICommandList>& InCommandList)
+{
+	// Add & Bind commands
+	BindDebuggingToolbarCommands(InCommandList);
+
+	// Register the play world commands (to pause/resume PIE when hitting breakpoint)
+	InCommandList->Append(FPlayWorldCommands::GlobalPlayWorldActions.ToSharedRef());
+
+	// Toolbars
+	FSlimHorizontalToolBarBuilder LeftToolbar(InCommandList, FMultiBoxCustomization::None, /*InExtender*/ nullptr, /*InForceSmallIcons*/ true);
+	LeftToolbar.BeginSection(TEXT("Debugging"));
+	{
+		const FStateTreeDebuggerCommands& DebuggerCommands = FStateTreeDebuggerCommands::Get();
+
+		LeftToolbar.SetLabelVisibility(EVisibility::Visible);
+		LeftToolbar.AddToolBarButton(DebuggerCommands.OpenRewindDebugger);
+		LeftToolbar.SetLabelVisibility(EVisibility::Hidden);
+
+		LeftToolbar.AddToolBarButton(DebuggerCommands.ResumeDebuggerAnalysis);
+	}
+	LeftToolbar.EndSection();
+
+	// Instance selection combo
+	const TSharedRef<SWidget> InstanceSelectionBox = SNew(SComboButton)
+		.OnGetMenuContent_Lambda([Debugger = Debugger]
+			{
+				TArray<const TSharedRef<const UE::StateTreeDebugger::FInstanceDescriptor>> InstanceDescriptors;
+				Debugger->GetSessionInstanceDescriptors(InstanceDescriptors);
+
+				FMenuBuilder MenuBuilder(/*bInShouldCloseWindowAfterMenuSelection*/true, /*InCommandList*/nullptr);
+				for (const TSharedRef<const UE::StateTreeDebugger::FInstanceDescriptor>& InstanceDescriptor : InstanceDescriptors)
+				{
+					if (InstanceDescriptor.Get().StateTree != Debugger->GetAsset())
+					{
+						continue;
+					}
+					const FText Label = Debugger->DescribeInstance(InstanceDescriptor.Get());
+
+					FUIAction ItemAction(FExecuteAction::CreateSPLambda(Debugger.ToSharedRef(), [Debugger, InstanceId = InstanceDescriptor.Get().Id]
+						{
+							Debugger->SelectInstance(InstanceId);
+
+							// Make sure to open RewindDebugger to create the global instance
+							// or to bring focus on the selected instance
+							if (CanOpenRewindDebugger())
+							{
+								OpenRewindDebugger();
+							}
+
+							IRewindDebugger* RewindDebugger = IRewindDebugger::Instance();
+							if (RewindDebugger == nullptr)
+							{
+								UE_LOG(LogStateTree, Error, TEXT("Unable to access or create instance of RewindDebugger"));
+								return;
+							}
+
+							// By default, we set the debug object associated to the StateTree instance
+							RewindDebugger::FObjectId ObjectToDebug{InstanceId.ToUint64()};
+
+							// Then if possible we traverse its outer chain until the last outer before the level or world.
+							if (const TraceServices::IAnalysisSession* AnalysisSession = RewindDebugger->GetAnalysisSession())
+							{
+								const IGameplayProvider* GameplayProvider = AnalysisSession->ReadProvider<IGameplayProvider>("GameplayProvider");
+								TraceServices::FAnalysisSessionReadScope SessionReadScope(*AnalysisSession);
+								const FClassInfo* LevelClass = GameplayProvider->FindClassInfo(TEXT("/Script/Engine.Level"));
+								const FClassInfo* WorldClass = GameplayProvider->FindClassInfo(TEXT("/Script/Engine.World"));
+								const FObjectInfo* ObjectInfo = GameplayProvider->FindObjectInfo(RewindDebugger::FObjectId{InstanceId.ToUint64()});
+								while (ObjectInfo != nullptr)
+								{
+									if ((LevelClass != nullptr && ObjectInfo->ClassId == LevelClass->Id)
+										|| (WorldClass != nullptr && ObjectInfo->ClassId == WorldClass->Id))
+									{
+										break;
+									}
+
+									ObjectToDebug = ObjectInfo->GetId();
+									ObjectInfo = GameplayProvider->FindObjectInfo(ObjectInfo->GetOuterId());
+								}
+							}
+							RewindDebugger->SetObjectToDebug(ObjectToDebug);
+							RewindDebugger->SelectTrack(RewindDebugger::FObjectId{InstanceId.ToUint64()});
+						}));
+					MenuBuilder.AddMenuEntry(Label, TAttribute<FText>(), FSlateIcon(), ItemAction);
+				}
+
+				// Failsafe when no match
+				if (InstanceDescriptors.Num() == 0)
+				{
+					const FText Desc = LOCTEXT("NoActiveInstances", "Can't find active instances");
+					MenuBuilder.AddMenuEntry(Desc, TAttribute<FText>(), FSlateIcon(), FUIAction());
+				}
+
+				return MenuBuilder.MakeWidget();
+			})
+		.ButtonContent()
+		[
+			SNew(STextBlock)
+				.ToolTipText(LOCTEXT("SelectInstance", "Pick instance to debug"))
+				.Text_Lambda([Debugger = Debugger]
+					{
+						check(Debugger);
+						const TSharedPtr<const UE::StateTreeDebugger::FInstanceDescriptor> DebuggedInstance = Debugger->GetSelectedDescriptor();
+						return Debugger->DescribeInstance(DebuggedInstance ? *DebuggedInstance : UE::StateTreeDebugger::FInstanceDescriptor{});
+					})
+		];
+
+	ChildSlot
+	[
+		SNew(SBorder)
+		.Padding(4.0f)
+		.BorderImage(FAppStyle::GetBrush("ToolPanel.GroupBorder"))
+		[
+			SNew(SVerticalBox)
+			+ SVerticalBox::Slot()
+			.AutoHeight()
+			.MinHeight(48.f)
+			[
+				SNew(SHorizontalBox)
+					+ SHorizontalBox::Slot()
+					.AutoWidth()
+					.VAlign(VAlign_Center)
+					[
+						LeftToolbar.MakeWidget()
+					]
+					+ SHorizontalBox::Slot()
+					.AutoWidth()
+					.VAlign(VAlign_Center)
+					[
+						InstanceSelectionBox
+					]
+			]
+			+ SVerticalBox::Slot()
+			.AutoHeight()
+			[
+				SNew(SWarningOrErrorBox)
+				.MessageStyle(EMessageStyle::Warning)
+				.Message(LOCTEXT("MigrationToRewindDebugger",
+					"Note that recording and visualization of the recorded data has been migrated to RewindDebugger.\n"
+					"It is still possible to use the previous visualization by using 'Enable Legacy Debugger Window'"
+					" under the StateTree Editor plugin section of the Editor Preferences."))
+			]
+		]
+	];
 }
 
 FReply SStateTreeDebuggerView::OnPreviewKeyDown(const FGeometry& MyGeometry, const FKeyEvent& InKeyEvent)
@@ -707,21 +701,36 @@ void SStateTreeDebuggerView::Tick(const FGeometry& AllottedGeometry, const doubl
 
 	check(Debugger);
 
-	const double RecordingDuration = Debugger->GetRecordingDuration();
-	const bool bHasMoreRecentData = LastUpdatedTrackRecordingDuration != RecordingDuration;
-	LastUpdatedTrackRecordingDuration = RecordingDuration;
-	MaxTrackRecordingDuration = FMath::Max(MaxTrackRecordingDuration, RecordingDuration);
-	
+	const double LastProcessedRecordedWorldTime = Debugger->GetLastProcessedRecordedWorldTime();
+	const bool bHasMoreRecentData = LastUpdatedTrackRecordingDuration != LastProcessedRecordedWorldTime;
+	LastUpdatedTrackRecordingDuration = LastProcessedRecordedWorldTime;
+
+	if (bHasMoreRecentData)
+	{
+		// Prevent extrapolated value from going back, can only catch up
+		ExtrapolatedRecordedWorldTime = FMath::Max(LastProcessedRecordedWorldTime, ExtrapolatedRecordedWorldTime);
+	}
+
+	MaxTrackRecordingDuration = FMath::Max(MaxTrackRecordingDuration, MaxTrackRecordingDuration);
+
 	if ((Debugger->IsAnalysisSessionActive() && !Debugger->IsAnalysisSessionPaused())
 		|| bHasMoreRecentData)
 	{
+		// When no events are processed this frame we force timeline to progress to make UI feel more responsive,
+		// This is useful when debugging a live recording where events are produced in realtime and can't be read faster from a saved recording.
+		// Note that we update regardless of autoscroll to maintain a valid value if it gets enabled.
+		if (!bHasMoreRecentData && bRecording)
+		{
+			ExtrapolatedRecordedWorldTime += InDeltaTime;
+		}
+
 		if (bAutoScroll)
 		{
 			// Stick to most recent data if auto scroll is enabled.
 			// Autoscroll is disabled when paused.
 			// This allows the user to pause the analysis, inspect the data, and continue and the autoscroll will catch up with latest.
 			// Complementary logic in OnTimeLineScrubPositionChanged().
-			Debugger->SetScrubTime(Debugger->GetRecordingDuration());
+			Debugger->SetScrubTime(ExtrapolatedRecordedWorldTime);
 		}
 		else
 		{
@@ -729,7 +738,7 @@ void SStateTreeDebuggerView::Tick(const FGeometry& AllottedGeometry, const doubl
 			Debugger->SetScrubTime(Debugger->GetScrubTime());
 		}
 	}
-	
+
 	RefreshTracks();
 }
 
@@ -743,8 +752,16 @@ void SStateTreeDebuggerView::RefreshTracks()
 
 	if (bChanged)
 	{
-		InstancesTreeView->Refresh();
-		InstanceTimelinesTreeView->Refresh();
+		if (InstancesTreeView)
+		{
+			InstancesTreeView->Refresh();
+		}
+
+		if (InstanceTimelinesTreeView)
+		{
+			InstanceTimelinesTreeView->Refresh();
+		}
+
 		TrackCursor();
 	}
 }
@@ -766,7 +783,7 @@ void SStateTreeDebuggerView::BindDebuggerToolbarCommands(const TSharedRef<FUICom
 		FCanExecuteAction::CreateSP(this, &SStateTreeDebuggerView::CanStopRecording),
 		FIsActionChecked(),
 		FIsActionButtonVisible::CreateRaw(this, &SStateTreeDebuggerView::CanStopRecording));
-	
+
 	ToolkitCommands->MapAction(
 		Commands.PreviousFrameWithStateChange,
 		FExecuteAction::CreateSP(this, &SStateTreeDebuggerView::StepBackToPreviousStateChange),
@@ -796,6 +813,63 @@ void SStateTreeDebuggerView::BindDebuggerToolbarCommands(const TSharedRef<FUICom
 		Commands.ResetTracks,
 		FExecuteAction::CreateSP(this, &SStateTreeDebuggerView::ResetTracks),
 		FCanExecuteAction::CreateSP(this, &SStateTreeDebuggerView::CanResetTracks));
+}
+
+void SStateTreeDebuggerView::BindDebuggingToolbarCommands(const TSharedRef<FUICommandList> ToolkitCommands)
+{
+	const FStateTreeDebuggerCommands& Commands = FStateTreeDebuggerCommands::Get();
+
+	ToolkitCommands->MapAction(
+		Commands.OpenRewindDebugger,
+		FExecuteAction::CreateStatic(&SStateTreeDebuggerView::OpenRewindDebugger),
+		FCanExecuteAction::CreateStatic(&SStateTreeDebuggerView::CanOpenRewindDebugger));
+
+	ToolkitCommands->MapAction(
+		Commands.ResumeDebuggerAnalysis,
+		FExecuteAction::CreateSP(this, &SStateTreeDebuggerView::ResumeDebuggerAnalysis),
+		FCanExecuteAction::CreateSP(this, &SStateTreeDebuggerView::CanResumeDebuggerAnalysis));
+}
+
+bool SStateTreeDebuggerView::CanOpenRewindDebugger()
+{
+	if (const FLevelEditorModule* LevelEditorModule = FModuleManager::GetModulePtr<FLevelEditorModule>("LevelEditor"))
+	{
+		if (const TSharedPtr<FTabManager> LevelEditorTabManager = LevelEditorModule->GetLevelEditorTabManager())
+		{
+			if (const IRewindDebuggerModule* RewindDebuggerModule = FModuleManager::GetModulePtr<IRewindDebuggerModule>("RewindDebugger"))
+			{
+				return LevelEditorTabManager->FindTabSpawnerFor(RewindDebuggerModule->GetMainTabName()).IsValid();
+			}
+		}
+	}
+	return false;
+}
+
+void SStateTreeDebuggerView::OpenRewindDebugger()
+{
+	if (const FLevelEditorModule* LevelEditorModule = FModuleManager::GetModulePtr<FLevelEditorModule>("LevelEditor"))
+	{
+		if (const TSharedPtr<FTabManager> LevelEditorTabManager = LevelEditorModule->GetLevelEditorTabManager())
+		{
+			if (const IRewindDebuggerModule* RewindDebuggerModule = FModuleManager::GetModulePtr<IRewindDebuggerModule>("RewindDebugger"))
+			{
+				if (const TSharedPtr<SDockTab> Tab = LevelEditorTabManager->GetOwnerTab())
+				{
+					Tab->ActivateInParent(SetDirectly);
+				}
+
+				if (const TSharedPtr<SDockTab> Tab = LevelEditorTabManager->TryInvokeTab(RewindDebuggerModule->GetMainTabName()))
+				{
+					LevelEditorTabManager->DrawAttention(Tab.ToSharedRef());
+				}
+
+				if (const TSharedPtr<SDockTab> Tab = LevelEditorTabManager->TryInvokeTab(RewindDebuggerModule->GetDetailsTabName()))
+				{
+					LevelEditorTabManager->DrawAttention(Tab.ToSharedRef());
+				}
+			}
+		}
+	}
 }
 
 bool SStateTreeDebuggerView::CanUseScrubButtons() const
@@ -874,244 +948,7 @@ void SStateTreeDebuggerView::OnDebuggerScrubStateChanged(const UE::StateTreeDebu
 {
 	TrackCursor();
 
-	// Rebuild frame details from the events of that frame
-	EventsTreeElements.Reset();
-	ON_SCOPE_EXIT
-	{
-		EventsTreeView->ClearExpandedItems();
-		ExpandAll(EventsTreeElements);
-		EventsTreeView->RequestTreeRefresh();
-	};
-
-	const UE::StateTreeDebugger::FInstanceEventCollection& EventCollection = ScrubState.GetEventCollection();
-	const TConstArrayView<const FStateTreeTraceEventVariantType> Events = EventCollection.Events;
-
-	if (Events.IsEmpty() || ScrubState.IsInBounds() == false)
-	{
-		return;
-	}
-
-	const TConstArrayView<UE::StateTreeDebugger::FFrameSpan> Spans = EventCollection.FrameSpans;
-	check(Spans.Num());
-	check(StateTree.IsValid());
-
-	TArray<TSharedPtr<FStateTreeDebuggerEventTreeElement>, TInlineAllocator<8>> ScopeStack;
-
-	const int32 SpanIdx = ScrubState.GetFrameSpanIndex();
-
-	if (!Spans.IsValidIndex(SpanIdx))
-	{
-		UE_LOG(LogStateTreeEditor, Error, TEXT("Invalid index in span: Idx: %i, Num Spans: %i"), SpanIdx, Spans.Num());
-		return;
-	}
-
-	const int32 FirstEventIdx = Spans[SpanIdx].EventIdx;
-	const TraceServices::FFrame Frame = Spans[SpanIdx].Frame;
-	const int32 MaxEventIdx = Spans.IsValidIndex(SpanIdx+1) ? Spans[SpanIdx+1].EventIdx : Events.Num();
-
-	const UStateTree* const RootTree = StateTree.Get();
-	const UStateTree* ActiveTree = RootTree;
-	
-	for (int32 EventIdx = FirstEventIdx; EventIdx < MaxEventIdx; EventIdx++)
-	{
-		const FStateTreeTraceEventVariantType& Event = Events[EventIdx];
-		FString CustomDescription;
-		bool bShouldAddToScopeStack = false;
-		bool bShouldPopScopeStack = false;
-
-		if (const FStateTreeTraceStateEvent* StateEvent = Event.TryGet<FStateTreeTraceStateEvent>())
-		{
-			if (StateEvent->EventType == EStateTreeTraceEventType::OnEntering
-			 	|| StateEvent->EventType == EStateTreeTraceEventType::OnExiting
-				|| StateEvent->EventType == EStateTreeTraceEventType::Push)
-			{
-				bShouldAddToScopeStack = true;
-			}
-			else if (StateEvent->EventType == EStateTreeTraceEventType::OnEntered
-				|| StateEvent->EventType == EStateTreeTraceEventType::OnExited
-				|| StateEvent->EventType == EStateTreeTraceEventType::Pop)
-			{
-				bShouldPopScopeStack = true;
-			}
-		}
-		else if (const FStateTreeTracePhaseEvent* PhaseEvent = Event.TryGet<FStateTreeTracePhaseEvent>())
-		{
-			if (PhaseEvent->EventType == EStateTreeTraceEventType::Push)
-			{
-				bShouldAddToScopeStack = true;
-			}
-			else if (PhaseEvent->EventType == EStateTreeTraceEventType::Pop)
-			{
-				bShouldPopScopeStack = true;
-			}
-		}
-		else if (const FStateTreeTraceInstanceFrameEvent* FrameEvent = Event.TryGet<FStateTreeTraceInstanceFrameEvent>())
-		{
-			ActiveTree = FrameEvent->WeakStateTree.Get();
-			check(ActiveTree);
-
-			// We don't want to create an entry.
-			continue;
-		}
-
-		if (bShouldPopScopeStack)
-		{
-			// Pop scope and remove associated element if empty
-			if (ensureMsgf(ScopeStack.Num() > 0, TEXT("Expected to pop an entry in the scope stack but it is already empty.")))
-			{
-				TSharedPtr<FStateTreeDebuggerEventTreeElement> Scope = ScopeStack.Pop();
-				if (Scope->Children.IsEmpty())
-				{
-					TArray<TSharedPtr<FStateTreeDebuggerEventTreeElement>>& TreeElements = ScopeStack.IsEmpty() ? EventsTreeElements : ScopeStack.Top()->Children;
-					TreeElements.Remove(Scope);
-				}
-			}
-			// We don't want to create a child when a scope is popped.
-			continue;
-		}
-
-		const TSharedRef<FStateTreeDebuggerEventTreeElement> NewElement = MakeShareable(new FStateTreeDebuggerEventTreeElement(Frame, Event, ActiveTree));
-		NewElement->Description = CustomDescription;
-
-		TArray<TSharedPtr<FStateTreeDebuggerEventTreeElement>>& TreeElements = ScopeStack.IsEmpty() ? EventsTreeElements : ScopeStack.Top()->Children;
-		const TSharedPtr<FStateTreeDebuggerEventTreeElement>& ElementPtr = TreeElements.Add_GetRef(NewElement);
-
-		if (bShouldAddToScopeStack)
-		{
-			ScopeStack.Push(ElementPtr);
-		}
-
-		GenerateElementsForProperties(Event, NewElement);
-	}
-}
-
-void SStateTreeDebuggerView::GenerateElementsForProperties(const FStateTreeTraceEventVariantType& Event, const TSharedRef<FStateTreeDebuggerEventTreeElement>& ParentElement)
-{
-	FString TypePath;
-	FString InstanceDataAsString;
-	FString DebugText;
-
-	Visit([&TypePath, &InstanceDataAsString, &DebugText](auto& TypedEvent)
-		{
-			TypePath = TypedEvent.GetDataTypePath();
-			InstanceDataAsString = TypedEvent.GetDataAsText();
-			DebugText = TypedEvent.GetDebugText();
-		}, Event);
-
-	auto CreateTreeElement = [ParentElement]<typename EventType>(const FString& Line)
-		{
-			// Create new event
-			EventType Event(/*RecordingWorldTime*/0, ELogVerbosity::Verbose, *Line);
-
-			// Create Tree element to hold the event
-			const TSharedPtr<FStateTreeDebuggerEventTreeElement> NewChildElement = MakeShareable(new FStateTreeDebuggerEventTreeElement(
-				ParentElement->Frame,
-				FStateTreeTraceEventVariantType(TInPlaceType<EventType>(), Event),
-				ParentElement->WeakStateTree.Get()));
-
-			ParentElement->Children.Add(NewChildElement);
-		};
-
-	if (!InstanceDataAsString.IsEmpty())
-	{
-		auto CreatePropertyElement = [ParentElement, &CreateTreeElement](const FStringView Line, const int32 NestedCount = 0)
-			{
-				constexpr int32 Indent = 4;
-				FString ConvertedString = FString::Printf(TEXT("%*s"), NestedCount * Indent, TEXT(""));
-				ConvertedString.Append(Line);
-				ConvertedString.ReplaceInline(TEXT("="), TEXT(" = "));
-				ConvertedString.ReplaceInline(TEXT("\""), TEXT(""));
-				CreateTreeElement.template operator()<FStateTreeTracePropertyEvent>(ConvertedString);
-			};
-
-		// Try to parse Struct for which properties are exported between '(' and ')' 
-		if (InstanceDataAsString.StartsWith("(") && InstanceDataAsString.EndsWith(")"))
-		{
-			const FStringView View(GetData(InstanceDataAsString) + 1, InstanceDataAsString.Len() - 2);
-			const TCHAR* ViewIt = View.GetData();
-			const TCHAR* const ViewEnd = ViewIt + View.Len();
-			const TCHAR* NextToken = ViewIt;
-			int32 NestedCount = 0;
-			
-			for (; ViewIt != ViewEnd; ++ViewIt)
-			{
-				int32 LocalNestedCount = 0;
-				if (*ViewIt == TCHAR('('))
-				{
-					LocalNestedCount++;
-				}
-				else if (*ViewIt == TCHAR(')'))
-				{
-					LocalNestedCount--;
-				}
-				else if (*ViewIt != TCHAR(','))
-				{
-					continue;
-				}
-
-				if (ViewIt != NextToken)
-				{
-					CreatePropertyElement(FStringView(NextToken, UE_PTRDIFF_TO_INT32(ViewIt - NextToken)), NestedCount);
-				}
-				NextToken = ViewIt+1;
-				NestedCount += LocalNestedCount;
-			}
-
-			if (ViewIt != NextToken)
-			{
-				CreatePropertyElement(FStringView(NextToken, UE_PTRDIFF_TO_INT32(ViewIt - NextToken)), NestedCount);
-			}
-		}
-		else
-		{
-			const TCHAR* Buffer = *InstanceDataAsString;
-			FParse::Next(&Buffer);
-			FString StrLine;
-			while (FParse::Line(&Buffer, StrLine))
-			{
-				const TCHAR* Str = *StrLine;
-				if (!FParse::Command(&Str, TEXT("BEGIN OBJECT"))
-					&& !FParse::Command(&Str, TEXT("END OBJECT")))
-				{
-					CreatePropertyElement(Str);
-				}
-			}
-		}
-	}
-
-	if (!DebugText.IsEmpty())
-	{
-		CreateTreeElement.template operator()<FStateTreeTraceLogEvent>(DebugText);
-	}
-}
-
-void SStateTreeDebuggerView::ExpandAll(const TArray<TSharedPtr<FStateTreeDebuggerEventTreeElement>>& Items)
-{
-	for (const TSharedPtr<FStateTreeDebuggerEventTreeElement>& Item : Items)
-	{
-		bool bExpand = true;
-		if (Item->Children.Num() > 0)
-		{
-			if (const FStateTreeDebuggerEventTreeElement* FirstChild = Item->Children[0].Get())
-			{
-				if (const FStateTreeTraceLogEvent* LogEvent = FirstChild->Event.TryGet<FStateTreeTraceLogEvent>())
-				{
-					// Do not auto expand verbose logs
-					bExpand = (LogEvent->Verbosity < ELogVerbosity::Verbose);
-				}
-				else if (FirstChild->Event.IsType<FStateTreeTracePropertyEvent>())
-				{
-					bExpand = false;
-				}
-			}
-		}
-
-		if (bExpand)
-		{
-			EventsTreeView->SetItemExpansion(Item, true);
-			ExpandAll(Item->Children);
-		}
-	}
+	EventsView->RequestRefresh(ScrubState);
 }
 
 void SStateTreeDebuggerView::OnBreakpointHit(const FStateTreeInstanceDebugId InstanceId, const FStateTreeDebuggerBreakpoint Breakpoint, const TSharedRef<FUICommandList> ActionList) const
@@ -1133,24 +970,12 @@ void SStateTreeDebuggerView::OnBreakpointHit(const FStateTreeInstanceDebugId Ins
 	}
 
 	// Find matching event in the tree view and select it
-	if (EventsTreeView.IsValid())
+	if (EventsView.IsValid())
 	{
-		TSharedPtr<FStateTreeDebuggerEventTreeElement> MatchingElement = nullptr;
-		UE::StateTreeDebugger::VisitEventTreeElements(EventsTreeElements, [&MatchingElement, Breakpoint](const TSharedPtr<FStateTreeDebuggerEventTreeElement>& VisitedElement)
+		EventsView->SelectByPredicate([Breakpoint](const FStateTreeTraceEventVariantType& Event)
 			{
-				if (Breakpoint.IsMatchingEvent(VisitedElement->Event))
-				{
-					MatchingElement = VisitedElement;
-				}
-
-				// Continue visit until we find a matching event
-				return MatchingElement.IsValid() == false;
+				return Breakpoint.IsMatchingEvent(Event);
 			});
-
-		if (MatchingElement.IsValid())
-		{
-			EventsTreeView->SetSelection(MatchingElement);
-		}
 	}
 }
 
@@ -1162,12 +987,13 @@ void SStateTreeDebuggerView::OnNewSession()
 	//  - if previous analysis was not an Editor session
 	check(Debugger);
 	if (!Debugger->IsAnalyzingEditorSession()
-		|| UStateTreeEditorSettings::Get().bShouldDebuggerResetDataOnNewPIESession
+		|| (UStateTreeEditorSettings::Get().bEnableLegacyDebuggerWindow
+			&& UStateTreeEditorSettings::Get().bShouldDebuggerResetDataOnNewPIESession)
 		|| !Debugger->WasAnalyzingEditorSession())
 	{
 		ResetTracks();
 	}
-	else if (Debugger->GetSelectedInstanceDescriptor() == nullptr)
+	else if (Debugger->GetSelectedInstanceId().IsInvalid())
 	{
 		// In PIE it is possible to stop/start the recording multiple times during the same game session,
 		// in this case we try to reselect the currently selected instance in case it can be reactivated.
@@ -1184,7 +1010,7 @@ void SStateTreeDebuggerView::OnNewSession()
 void SStateTreeDebuggerView::OnNewInstance(FStateTreeInstanceDebugId InstanceId)
 {
 	check(Debugger);
-	const UE::StateTreeDebugger::FInstanceDescriptor* FoundDescriptor = Debugger->GetInstanceDescriptor(InstanceId);
+	const TSharedPtr<const UE::StateTreeDebugger::FInstanceDescriptor> FoundDescriptor = Debugger->GetDescriptor(InstanceId);
 	if (!ensureMsgf(FoundDescriptor != nullptr, TEXT("This callback is from the Debugger so we expect to be able to find matching descriptor.")))
 	{
 		return;
@@ -1203,8 +1029,8 @@ void SStateTreeDebuggerView::OnNewInstance(FStateTreeInstanceDebugId InstanceId)
 
 	if (FStateTreeDebuggerOwnerTrack* OwnerTrack = static_cast<FStateTreeDebuggerOwnerTrack*>(ExistingOwnerTrack->Get()))
 	{
-		const FString TrackName = FString::Printf(TEXT("Execution #%d"), OwnerTrack->NumSubTracks()+1);
-		const TSharedPtr<FStateTreeDebuggerInstanceTrack> SubTrack = MakeShared<FStateTreeDebuggerInstanceTrack>(Debugger, InstanceId, FText::FromString(TrackName), ViewRange);
+		const FString TrackName = FString::Printf(TEXT("Execution #%d"), OwnerTrack->NumSubTracks() + 1);
+		const TSharedPtr<FStateTreeDebuggerInstanceTrack> SubTrack = MakeShared<FStateTreeDebuggerInstanceTrack>(SharedThis(this), Debugger.ToSharedRef(), InstanceId, FText::FromString(TrackName), ViewRange);
 		OwnerTrack->AddSubTrack(SubTrack);
 
 		// Look at current selection; if nothing selected or stale track then select new track
@@ -1225,15 +1051,6 @@ void SStateTreeDebuggerView::OnNewInstance(FStateTreeInstanceDebugId InstanceId)
 
 	InstancesTreeView->Refresh();
 	InstanceTimelinesTreeView->Refresh();
-}
-
-void SStateTreeDebuggerView::OnSelectedInstanceCleared()
-{
-	EventsTreeElements.Reset();
-	if (EventsTreeView)
-	{
-		EventsTreeView->RequestTreeRefresh();
-	}
 }
 
 TSharedRef<SWidget> SStateTreeDebuggerView::OnGetDebuggerTracesMenu() const

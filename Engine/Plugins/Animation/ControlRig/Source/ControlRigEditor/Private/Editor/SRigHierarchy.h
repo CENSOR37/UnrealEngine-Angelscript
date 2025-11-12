@@ -7,7 +7,7 @@
 #include "Engine/SkeletalMesh.h"
 #include "Editor/SRigHierarchyTreeView.h"
 #include "Units/RigUnitContext.h"
-#include "ControlRigBlueprint.h"
+#include "ControlRigBlueprintLegacy.h"
 #include "ControlRigSchematicModel.h"
 #include "ControlRigDragOps.h"
 #include "SRigHierarchy.generated.h"
@@ -32,7 +32,7 @@ struct FRigHierarchyImportSettings
 	: Mesh(nullptr)
 	{}
 
-	UPROPERTY(EditAnywhere, Category = "Hierachy Import")
+	UPROPERTY(EditAnywhere, Category = "Hierarchy Import")
 	TObjectPtr<USkeletalMesh> Mesh;
 };
 
@@ -58,7 +58,7 @@ public:
 
 private:
 
-	void OnEditorClose(IControlRigBaseEditor* InEditor, UControlRigBlueprint* InBlueprint);
+	void OnEditorClose(IControlRigBaseEditor* InEditor, FControlRigAssetInterfacePtr InBlueprint);
 
 	/** Bind commands that this widget handles */
 	void BindCommands();
@@ -166,7 +166,7 @@ private:
 	/** Tree view widget */
 	TSharedPtr<SRigHierarchyTreeView> TreeView;
 
-	TWeakObjectPtr<UControlRigBlueprint> ControlRigBlueprint;
+	TWeakInterfacePtr<IControlRigAssetInterface> ControlRigBlueprint;
 	TWeakObjectPtr<UControlRig> ControlRigBeingDebuggedPtr;
 	
 	/** Command list we bind to */
@@ -198,10 +198,23 @@ private:
 	void UpdateMesh(USkeletalMesh* InMesh, const bool bImport) const;
 
 	void HandleResetTransform(bool bSelectionOnly);
-	void HandleResetInitialTransform();
-	void HandleSetInitialTransformFromCurrentTransform();
-	void HandleSetInitialTransformFromClosestBone();
-	void HandleSetShapeTransformFromCurrent();
+
+	/* Sets the transform of the control as offset, zeroes the initial and current transform */
+	void HandleZeroControls();
+	bool CanHandleZeroControls() const;
+
+	/* Sets the offset to the transform of the closest bone, zeroes the initial and current transform */
+	void HandleZeroControlsFromClosestBone();
+	bool CanHandleZeroControlsFromClosestBone() const;
+
+	/* Sets the current shape relative to the control's offset, zeroes the control's initial and current transform */
+	void HandleZeroControlShape();
+	bool CanHandleZeroControlShape() const;
+
+	/* Set the current transform of selected bone, null or connector as its initial and current transform */
+	void HandleSetInitialTransformsAsCurrent();
+	bool CanHandleSetInitialTransformsAsCurrent() const;
+
 	void HandleFrameSelection();
 	void HandleControlBoneOrSpaceTransform();
 	void HandleUnparent();
@@ -222,7 +235,7 @@ private:
 	void OnHierarchyModified(ERigHierarchyNotification InNotif, URigHierarchy* InHierarchy, const FRigNotificationSubject& InSubject);
 	void OnHierarchyModified_AnyThread(ERigHierarchyNotification InNotif, URigHierarchy* InHierarchy, const FRigNotificationSubject& InSubject);
 	void OnModularRigModified(EModularRigNotification InNotif, const FRigModuleReference* InModule);
-	void HandleRefreshEditorFromBlueprint(URigVMBlueprint* InBlueprint);
+	void HandleRefreshEditorFromBlueprint(FRigVMAssetInterfacePtr InBlueprint);
 	void HandleSetObjectBeingDebugged(UObject* InObject);
 	void OnPreConstruction_AnyThread(UControlRig* InRig, const FName& InEventName);
 	void OnPostConstruction_AnyThread(UControlRig* InRig, const FName& InEventName);

@@ -236,6 +236,14 @@ public:
 	 * Forces all advanced property sections to be in expanded state:
 	 */
 	virtual void ShowAllAdvancedProperties() = 0;
+
+	/**
+	 * Sets the expansion state all root nodes and optionally all of their children
+	 *
+	 * @param bExpand			The new expansion state
+	 * @param bRecurse			Whether or not to apply the expansion change to any children
+	 */
+	virtual void SetRootExpansionStates(const bool bExpand, const bool bRecurse) = 0;
 	
 	/**
 	 * Refreshes the visibility of root objects in this details view. 
@@ -276,7 +284,10 @@ public:
 	/** Sets the tab manager of the hosting toolkit (can be nullptr if the details panel is not hosted within a tab) */
 	virtual void SetHostTabManager(TSharedPtr<FTabManager> InTabManager) = 0;
 
-	/** Force refresh */
+	/** Request the details view to be refreshed (new widgets generated) with the current set of objects on the next Tick */
+	virtual void RequestForceRefresh() = 0;
+
+	/** Causes the details view to be refreshed (new widgets generated) with the current set of objects */
 	virtual void ForceRefresh() = 0;
 
 	/** Invalidates any cached state without necessarily doing a complete rebuild. */
@@ -326,4 +337,12 @@ public:
 	virtual FVector2D GetScrollDistanceRemaining() = 0;
 	virtual TSharedRef<SWidget> GetScrollWidget() = 0;
 	// End of IScrollableWidget interface
+
+	/**
+	 * Resets the selected sections to the default 'All' section.
+	 *
+	 * @return whether the operation succeeded.
+	 */
+	virtual bool ResetToDefaultSection() = 0;
+
 };

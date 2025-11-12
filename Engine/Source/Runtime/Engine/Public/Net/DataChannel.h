@@ -216,8 +216,7 @@ DEFINE_CONTROL_CHANNEL_MESSAGE(BeaconAssignGUID, 27, UE::Net::FNetIDVariant); //
 DEFINE_CONTROL_CHANNEL_MESSAGE(BeaconNetGUIDAck, 28, FString); // server received NetGUIDAck from client, connection established successfully
 
 DEFINE_CONTROL_CHANNEL_MESSAGE(IrisProtocolMismatch, 29, uint64); // client has a different protocol hash from the server
-DEFINE_CONTROL_CHANNEL_MESSAGE(IrisNetRefHandleError, 30, UE::Net::ENetRefHandleError, uint64); // a specific handle caused an error and we want the remote connection to log all information it has on it
-DEFINE_CONTROL_CHANNEL_MESSAGE(IrisNetRefHandleErrorWithArray, 33, UE::Net::ENetRefHandleError, uint64, TArray<uint64>); // a specific handle caused 
+DEFINE_CONTROL_CHANNEL_MESSAGE(IrisNetRefHandleError, 30, UE::Net::ENetRefHandleError, uint64, TArray<uint64>); // a specific handle caused an error and we want the remote connection to log all information it has on it
 
 // Called in place of Join or JoinSplit during connection handshake, and will created a connection that has the following properties:
 //	* Won't spawn an instance of APawn.
@@ -225,8 +224,19 @@ DEFINE_CONTROL_CHANNEL_MESSAGE(IrisNetRefHandleErrorWithArray, 33, UE::Net::ENet
 //	* Spawns ANoPawnPlayerController instead of using the class in AGameMode::PlayerControllerClass.
 //	* Network relevency will be based on the location of ANoPawnPlayerController.
 //
+// Relevancy: Since network relevancy will be based on the location of ANoPawnPlayerController, it's important to set the location of
+//			  the actor using the RPC ANoPawnPlayerController::SetViewTargetPosition(), either from the server or client using this connection.
+//
 // These messages are only intended to be used when called from one game server to another game server. For this reason it is disabled
 // by default and must be explicitly enabled on the receiving server using the cvar net.EnableSupportForNoPawnConnection or calling
 // UNetDriver::SetSupportForNoPawnConnection() directly.
 DEFINE_CONTROL_CHANNEL_MESSAGE(JoinNoPawn, 31);
 DEFINE_CONTROL_CHANNEL_MESSAGE(JoinNoPawnSplit, 32, FString, FUniqueNetIdRepl);
+
+// Close a child connection remotely without closing all other child and parent connections.
+//
+// The argument to this message is the value of NetPlayerIndex associated with the child connection that must be closed.
+//
+// It is expected that the local child connection will be cleaned up manually and does not depend on this message being 
+// successfully processed by the remote server.
+DEFINE_CONTROL_CHANNEL_MESSAGE(CloseChildConnection, 34, int32);

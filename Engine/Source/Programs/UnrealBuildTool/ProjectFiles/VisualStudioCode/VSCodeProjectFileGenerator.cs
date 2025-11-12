@@ -439,8 +439,17 @@ namespace UnrealBuildTool
 			{
 				public string Name;
 				public TargetType Type;
+				// For native projects only
+				public TargetRules? TargetRules;
 				public List<BuildProduct> BuildProducts = new List<BuildProduct>();
 
+				public Target(Project InParentProject, TargetRules InTargetRules)
+				{
+					Name = InTargetRules.Name;
+					Type = InTargetRules.Type;
+					TargetRules = InTargetRules;
+					InParentProject.Targets.Add(this);
+				}
 				public Target(Project InParentProject, string InName, TargetType InType)
 				{
 					Name = InName;
@@ -496,7 +505,7 @@ namespace UnrealBuildTool
 						UnrealTargetConfiguration[] Configs = (UnrealTargetConfiguration[])Enum.GetValues(typeof(UnrealTargetConfiguration));
 						List<UnrealTargetPlatform> Platforms = new List<UnrealTargetPlatform>(Target.TargetRules!.GetSupportedPlatforms());
 
-						ProjectData.Target NewTarget = new ProjectData.Target(NewProject, Target.TargetRules.Name, Target.TargetRules.Type);
+						ProjectData.Target NewTarget = new ProjectData.Target(NewProject, Target.TargetRules);
 
 						if (HostPlatform != UnrealTargetPlatform.Win64)
 						{
@@ -706,17 +715,17 @@ namespace UnrealBuildTool
 				OutFile.EndArray();
 			}
 
+			OutFile.AddField("cStandard", "c17");
+
 			switch (CppStandard)
 			{
-				case CppStandardVersion.Cpp17:
-					OutFile.AddField("cStandard", "c17");
-					OutFile.AddField("cppStandard", "c++17");
-					break;
 				case CppStandardVersion.Cpp20:
-				case CppStandardVersion.Latest:
-					OutFile.AddField("cStandard", "c17");
 					OutFile.AddField("cppStandard", "c++20");
 					break;
+				case CppStandardVersion.Cpp23:
+					OutFile.AddField("cppStandard", "c++23");
+					break;
+				case CppStandardVersion.Latest:
 				default:
 					throw new BuildException($"Unsupported C++ standard type set: {CppStandard}");
 			}
@@ -1397,34 +1406,22 @@ namespace UnrealBuildTool
 						OutFile.AddField("type", "lldb");
 					}
 
-					Dictionary<DirectoryReference, DirectoryReference> SourceFileMap = new();
-					if (Unreal.OriginalCompilationRootDirectory != ProjectRoot)
-					{
-						SourceFileMap.Add(Unreal.OriginalCompilationRootDirectory, ProjectRoot);
-					}
-					CppRootPaths RootPaths = new();
-					RootPaths[CppRootPathFolder.Root] = Unreal.RootDirectory;
-					if (BuildProduct.UProjectFile != null)
-					{
-						RootPaths[CppRootPathFolder.Project] = BuildProduct.UProjectFile.Directory;
-					}
-					foreach ((uint id, DirectoryReference vfs, DirectoryReference local) entry in RootPaths)
-					{
-						SourceFileMap.Add(entry.vfs, entry.local);
-					}
-
-					if (SourceFileMap.Any())
-					{
-						OutFile.BeginObject("sourceFileMap");
+					if (Target.TargetRules is not null)
+					{ 
+						Dictionary<DirectoryReference, DirectoryReference> SourceFileMap = GenerateSourceMap(Target.TargetRules, BuildProduct.UProjectFile);
+						if (SourceFileMap.Any())
 						{
-							foreach (KeyValuePair<DirectoryReference, DirectoryReference> entry in SourceFileMap)
+							OutFile.BeginObject("sourceFileMap");
 							{
-								OutFile.AddField(
-									MakeUnquotedPathString(entry.Key, EPathType.Absolute),
-									MakeUnquotedPathString(entry.Value, EPathType.Absolute));
+								foreach (KeyValuePair<DirectoryReference, DirectoryReference> entry in SourceFileMap)
+								{
+									OutFile.AddField(
+										MakeUnquotedPathString(entry.Key, EPathType.Absolute),
+										MakeUnquotedPathString(entry.Value, EPathType.Absolute));
+								}
 							}
+							OutFile.EndObject();
 						}
-						OutFile.EndObject();
 					}
 				}
 				OutFile.EndObject();

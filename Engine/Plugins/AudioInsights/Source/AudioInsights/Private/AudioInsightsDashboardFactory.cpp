@@ -7,6 +7,7 @@
 #include "Framework/MultiBox/MultiBoxBuilder.h"
 #include "Internationalization/Text.h"
 #include "Templates/SharedPointer.h"
+#include "Widgets/Images/SImage.h"
 #include "Widgets/Input/SButton.h"
 #include "Widgets/Input/SCheckBox.h"
 #include "Widgets/Layout/SBox.h"
@@ -26,6 +27,8 @@ namespace UE::Audio::Insights
 		static const FText EnableThemNowText = LOCTEXT("AudioDashboard_EnableNowText", "Enable them now?");
 		static const FText TraceControllerUnavailabledWarning = LOCTEXT("AudioDashboard_TraceControllerUnavailableWarning", "The Trace Controller API is currently unavailable.");
 		static const FText TryEnablingMessagingText = LOCTEXT("AudioDashboard_TryEnablingMessagingText", "Make sure you have launched this package with the -Messaging command line argument.");
+		static const FText SaveSnapshotText = LOCTEXT("AudioDashboard_SnapshotButton_Text", "Save Snapshot");
+		static const FText SaveSnapshotTooltipText = LOCTEXT("AudioDashboard_SnapshotButton_TooltipText", "Saves a snapshot of the most recent trace data to a .utrace file. By default snapshots are limited to 4MB and can be accessed in Unreal Insights. To specify a custom snapshot size (in MB) launch the game executable with the -tracetailmb=<size> option.");
 	}
 
 	::Audio::FDeviceId FDashboardFactory::GetDeviceId() const
@@ -56,19 +59,26 @@ namespace UE::Audio::Insights
 #endif	// !WITH_EDITOR
 
 				SNew(SVerticalBox)
+				// Menu bar (File | View | etc.)
 				+ SVerticalBox::Slot()
 				.AutoHeight()
 				[
 					MakeMenuBarWidget()
 				]
-
+				// Main Toolbar (for general Audio Insights buttons)
 				+ SVerticalBox::Slot()
-
+				.AutoHeight()
+				[
+					MakeMainToolbarWidget()
+				]
+				// Spacing
+				+ SVerticalBox::Slot()
 				.AutoHeight()
 				[
 					SNew(SBox)
 					.HeightOverride(4.0f)
 				]
+				// Dashboards area
 				+ SVerticalBox::Slot()
 				[
 					DashboardTabManager->RestoreFrom(TabLayout->AsShared(), Args.GetOwnerWindow()).ToSharedRef()
@@ -171,7 +181,9 @@ namespace UE::Audio::Insights
 					);
 
 					if (const EDefaultDashboardTabStack DefaultTabStack = DashboardViewFactories[FactoryName]->GetDefaultTabStack();
-						DefaultTabStack == EDefaultDashboardTabStack::Log || DefaultTabStack == EDefaultDashboardTabStack::AudioMeters)
+						DefaultTabStack == EDefaultDashboardTabStack::Log 
+						|| DefaultTabStack == EDefaultDashboardTabStack::AudioMeters
+						|| DefaultTabStack == EDefaultDashboardTabStack::Plots)
 					{
 						MenuBuilder.AddMenuSeparator();
 					}
@@ -182,6 +194,62 @@ namespace UE::Audio::Insights
 
 		return MenuBarBuilder.MakeWidget();
 	}
+
+	TSharedRef<SWidget> FDashboardFactory::MakeMainToolbarWidget()
+	{
+		return SNew(SHorizontalBox)
+			// Save snapshot button
+			+ SHorizontalBox::Slot()
+			.HAlign(HAlign_Left)
+			.VAlign(VAlign_Center)
+			.AutoWidth()
+			.Padding(12.0f, 0.0f, 0.0f, 0.0f)
+			[
+				MakeSnapshotButtonWidget()
+			];
+	}
+
+	TSharedRef<SWidget> FDashboardFactory::MakeSnapshotButtonWidget()
+	{
+		using namespace DashboardFactoryPrivate;
+
+		return SNew(SButton)
+			.ButtonStyle(&FAppStyle::Get().GetWidgetStyle<FButtonStyle>("SimpleButton"))
+			.ToolTipText(SaveSnapshotTooltipText)
+			.OnClicked_Lambda([]()
+			{
+				FTraceModule& AudioInsightsTraceModule = static_cast<FTraceModule&>(FAudioInsightsModule::GetChecked().GetTraceModule());
+				AudioInsightsTraceModule.SaveTraceSnapshot();
+
+				return FReply::Handled();
+			})
+			[
+				SNew(SBox)
+				.HeightOverride(16.0f)
+				[
+					SNew(SHorizontalBox)
+					// Trace snapshot icon
+					+ SHorizontalBox::Slot()
+					.VAlign(VAlign_Center)
+					.AutoWidth()
+					[
+						SNew(SImage)
+						.Image(FSlateStyle::Get().GetBrush("AudioInsights.Icon.Trace.Snapshot"))
+						.ColorAndOpacity(FSlateColor::UseForeground())
+					]
+					// Trace snapshot text
+					+ SHorizontalBox::Slot()
+					.VAlign(VAlign_Center)
+					.AutoWidth()
+					.Padding(6.0f, 1.0f, 0.0f, 0.0f)
+					[
+						SNew(STextBlock)
+						.Justification(ETextJustify::Center)
+						.Text(SaveSnapshotText)
+					]
+				]
+			];
+	}
 	
 	TSharedPtr<FTabManager::FLayout> FDashboardFactory::GetDefaultTabLayout()
 	{
@@ -189,6 +257,9 @@ namespace UE::Audio::Insights
 
 		TSharedRef<FTabManager::FStack> LogTabStack = FTabManager::NewStack();
 		TSharedRef<FTabManager::FStack> AnalysisTabStack = FTabManager::NewStack();
+		TSharedRef<FTabManager::FStack> AudioMetersTabStack = FTabManager::NewStack();
+		TSharedRef<FTabManager::FStack> AudioAnalyzerRackTabStack = FTabManager::NewStack();
+		TSharedRef<FTabManager::FStack> PlotsTabStack = FTabManager::NewStack();
 
 		for (const auto& [FactoryName, Factory] : DashboardViewFactories)
 		{
@@ -207,6 +278,24 @@ namespace UE::Audio::Insights
 					AnalysisTabStack->AddTab(FactoryName, ETabState::OpenedTab);
 				}
 				break;
+
+				case EDefaultDashboardTabStack::AudioMeters:
+				{
+					AudioMetersTabStack->AddTab(FactoryName, ETabState::OpenedTab);
+				}
+				break;
+
+				case EDefaultDashboardTabStack::AudioAnalyzerRack:
+				{
+					AudioAnalyzerRackTabStack->AddTab(FactoryName, ETabState::OpenedTab);
+				}
+				break;
+
+				case EDefaultDashboardTabStack::Plots:
+				{
+					PlotsTabStack->AddTab(FactoryName, ETabState::OpenedTab);
+				}
+				break;
 				
 				default:
 					break;
@@ -215,13 +304,14 @@ namespace UE::Audio::Insights
 
 		AnalysisTabStack->SetForegroundTab(FName("Sounds"));
 
-		return FTabManager::NewLayout("AudioDashboard_Layout_v1")
+		return FTabManager::NewLayout("AudioDashboard_Layout_v2")
 		->AddArea
 		(
 			FTabManager::NewPrimaryArea()
 			->SetOrientation(Orient_Vertical)
 			->Split
 			(
+				// Left column
 				FTabManager::NewSplitter()
 				->SetOrientation(Orient_Horizontal)
 				->Split
@@ -229,10 +319,51 @@ namespace UE::Audio::Insights
 					LogTabStack
 					->SetSizeCoefficient(0.25f)
 				)
+
+				// Middle column
 				->Split
 				(
-					AnalysisTabStack
-					->SetSizeCoefficient(0.75f)
+					// Top
+					FTabManager::NewSplitter()
+					->SetOrientation(Orient_Vertical)
+					->SetSizeCoefficient(0.6f) // Column width
+					->Split
+					(
+						FTabManager::NewSplitter()
+						->SetOrientation(Orient_Vertical)
+						->SetSizeCoefficient(0.6f) // Row width
+						->Split
+						(
+							AnalysisTabStack
+							->SetSizeCoefficient(0.58f)
+						)
+						// Bottom
+						->Split
+						(
+							// Top
+							FTabManager::NewSplitter()
+							->SetOrientation(Orient_Horizontal)
+							->SetSizeCoefficient(0.42f) // Row width
+							->Split
+							(
+								PlotsTabStack
+								->SetSizeCoefficient(0.5f)
+							)
+							// Bottom
+							->Split
+							(
+								AudioMetersTabStack
+								->SetSizeCoefficient(0.5f)
+							)
+						)
+					)
+				)
+
+				// Right column
+				->Split
+				(
+					AudioAnalyzerRackTabStack
+					->SetSizeCoefficient(0.25f)
 				)
 			)
 		);
@@ -415,7 +546,7 @@ namespace UE::Audio::Insights
 	FReply FDashboardFactory::ToggleAutoEnableAudioTraces()
 	{
 		IAudioInsightsTraceModule& TraceModule = FAudioInsightsModule::GetChecked().GetTraceModule();
-		TraceModule.StartTraceAnalysis(false);
+		TraceModule.StartTraceAnalysis(false, ETraceMode::Recording);
 
 		return FReply::Handled();
 	}

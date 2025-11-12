@@ -391,24 +391,27 @@ bool FShaderParameterParser::ParseParameters(
 				EBindlessConversionType BindlessConversionType = EBindlessConversionType::None;
 				EShaderParameterType ParsedConstantBufferType = ParsedParameterType;
 
-				if ((bBindlessResources || bBindlessSamplers) && ParsedParameterType == EShaderParameterType::LooseData)
+				if (bBindlessEnabled && ParsedParameterType == EShaderParameterType::LooseData)
 				{
 					ParsedParameterType = ParseParameterType(Type);
 
-					if (bBindlessResources && ParsedParameterType == EShaderParameterType::SRV)
+					if (bBindlessEnabled)
 					{
-						BindlessConversionType = EBindlessConversionType::SRV;
-						ParsedConstantBufferType = EShaderParameterType::BindlessSRV;
-					}
-					else if (bBindlessResources && ParsedParameterType == EShaderParameterType::UAV)
-					{
-						BindlessConversionType = EBindlessConversionType::UAV;
-						ParsedConstantBufferType = EShaderParameterType::BindlessUAV;
-					}
-					else if (bBindlessSamplers && ParsedParameterType == EShaderParameterType::Sampler)
-					{
-						BindlessConversionType = EBindlessConversionType::Sampler;
-						ParsedConstantBufferType = EShaderParameterType::BindlessSampler;
+						if (ParsedParameterType == EShaderParameterType::SRV)
+						{
+							BindlessConversionType = EBindlessConversionType::SRV;
+							ParsedConstantBufferType = EShaderParameterType::BindlessSRV;
+						}
+						else if (ParsedParameterType == EShaderParameterType::UAV)
+						{
+							BindlessConversionType = EBindlessConversionType::UAV;
+							ParsedConstantBufferType = EShaderParameterType::BindlessUAV;
+						}
+						else if (ParsedParameterType == EShaderParameterType::Sampler)
+						{
+							BindlessConversionType = EBindlessConversionType::Sampler;
+							ParsedConstantBufferType = EShaderParameterType::BindlessSampler;
+						}
 					}
 
 					if (BindlessConversionType != EBindlessConversionType::None && Leftovers.Contains(TEXT("register")))
@@ -935,6 +938,7 @@ static FStringView GetBindlessArrayHeapPrefix(EBindlessConversionType InConversi
 FString FShaderParameterParser::GenerateBindlessParameterDeclaration(const FParsedShaderParameter& ParsedParameter) const
 {
 	const bool bIsSampler = (ParsedParameter.BindlessConversionType == EBindlessConversionType::Sampler);
+	const bool bIsUAV = (ParsedParameter.BindlessConversionType == EBindlessConversionType::UAV);
 	const FStringView Name = ParsedParameter.ParsedName;
 	const FStringView Type = ParsedParameter.ParsedType;
 	const TCHAR* StorageClass = ParsedParameter.bGloballyCoherent ? TEXT("globallycoherent ") : TEXT("");
@@ -979,9 +983,10 @@ FString FShaderParameterParser::GenerateBindlessParameterDeclaration(const FPars
 	}
 
 	const FString BindlessAccess = PlatformConfiguration.GenerateBindlessAccess(ParsedParameter.BindlessConversionType, FullType, HeapName, IndexString);
-	const TCHAR* FunctionPrefix = bIsSampler ? TEXT("GetBindlessSampler") : TEXT("GetBindlessResource");
+	const TCHAR* FunctionPrefix = bIsSampler ? TEXT("GetBindlessSampler") : bIsUAV ? TEXT("GetBindlessUAV") : TEXT("GetBindlessSRV");
 
-	// e.g. `Type GetBindlessResource##Name() { return GetResourceFromHeap(Type, BindlessResource_##Name); } static const Type Name = GetBindlessResource##Name()`
+	// e.g. `Type GetBindlessSRV##Name() { return GetSRVFromHeap(Type, BindlessSRV_##Name); } static const Type Name = GetBindlessSRV##Name()`
+	// e.g. `Type GetBindlessUAV##Name() { return GetUAVFromHeap(Type, BindlessUAV_##Name); } static const Type Name = GetBindlessUAV##Name()`
 	// or   `Type GetBindlessSampler##Name() { return GetSamplerFromHeap(Type, BindlessSampler_##Name); } static const Type Name = GetBindlessSampler##Name()`
 	Result << FullType << TEXT(" ") << FunctionPrefix << Name << TEXT("() { return ") << BindlessAccess << TEXT("; } ");
 	Result << TEXT("static const ") << FullType << TEXT(" ") << Name << TEXT(" = ") << FunctionPrefix << Name << TEXT("();");
@@ -991,7 +996,7 @@ FString FShaderParameterParser::GenerateBindlessParameterDeclaration(const FPars
 
 void FShaderParameterParser::ApplyBindlessModifications(FString& PreprocessedShaderSource)
 {
-	if (bBindlessResources || bBindlessSamplers)
+	if (bBindlessEnabled)
 	{
 		// Array of modifications to do on PreprocessedShaderSource
 		struct FShaderCodeModifications
@@ -1108,6 +1113,7 @@ static const TCHAR* GetConstantSwizzle(uint16 ByteOffset)
 
 bool FShaderParameterParser::MoveShaderParametersToRootConstantBuffer(
 	const FShaderParametersMetadata* RootParametersStructure,
+	EShaderFrequency ShaderFrequency,
 	FString& PreprocessedShaderSource)
 {
 	bool bSuccess = true;
@@ -1115,9 +1121,7 @@ bool FShaderParameterParser::MoveShaderParametersToRootConstantBuffer(
 	// Generate the root cbuffer content.
 	if (RootParametersStructure && bNeedToMoveToRootConstantBuffer)
 	{
-		FStringBuilderBase ConstantBufferCode;
-
-		ConstantBufferCode << PlatformConfiguration.ConstantBufferType << TEXT(" ") << FShaderParametersMetadata::kRootUniformBufferBindingName << TEXT("\n{\n");
+		FStringBuilderBase ConstantBufferMembers;
 
 		IterateShaderParameterMembers(
 			*RootParametersStructure,
@@ -1137,7 +1141,7 @@ bool FShaderParameterParser::MoveShaderParametersToRootConstantBuffer(
 				{
 					const FStringView Prefix = GetBindlessParameterPrefix(ParsedParameter->ConstantBufferParameterType);
 
-					ConstantBufferCode.Appendf(
+					ConstantBufferMembers.Appendf(
 						TEXT("uint %.*s%.*s : packoffset(c%d%s);\n"),
 						SVARG(Prefix),
 						SVARG(ParsedParameter->ParsedName),
@@ -1149,7 +1153,7 @@ bool FShaderParameterParser::MoveShaderParametersToRootConstantBuffer(
 				{
 					if (!ParsedParameter->ParsedArraySize.IsEmpty())
 					{
-						ConstantBufferCode.Appendf(
+						ConstantBufferMembers.Appendf(
 							TEXT("%.*s %s[%.*s] : packoffset(c%d%s);\n"),
 							SVARG(ParsedParameter->ParsedType),
 							ShaderBindingName,
@@ -1160,7 +1164,7 @@ bool FShaderParameterParser::MoveShaderParametersToRootConstantBuffer(
 					}
 					else
 					{
-						ConstantBufferCode.Appendf(
+						ConstantBufferMembers.Appendf(
 							TEXT("%.*s %s : packoffset(c%d%s);\n"),
 							SVARG(ParsedParameter->ParsedType),
 							ShaderBindingName,
@@ -1173,16 +1177,23 @@ bool FShaderParameterParser::MoveShaderParametersToRootConstantBuffer(
 			}
 		});
 
-		ConstantBufferCode << TEXT("}\n\n");
+		if (ConstantBufferMembers.Len() > 0)
+		{
+			FStringBuilderBase ConstantBufferCode;
 
-		FString NewShaderCode = (
-			MakeInjectedShaderCodeBlock(TEXT("MoveShaderParametersToRootConstantBuffer"), *ConstantBufferCode) +
-			PreprocessedShaderSource);
+			ConstantBufferCode << PlatformConfiguration.StableConstantBufferType << TEXT(" ") << FShaderParametersMetadata::kRootUniformBufferBindingName << PlatformConfiguration.GetStableConstantBufferRegisterString(ShaderFrequency) << TEXT("\n{\n");
+			ConstantBufferCode << ConstantBufferMembers;
+			ConstantBufferCode << TEXT("}\n\n");
 
-		PreprocessedShaderSource = MoveTemp(NewShaderCode);
+			FString NewShaderCode = (
+				MakeInjectedShaderCodeBlock(TEXT("MoveShaderParametersToRootConstantBuffer"), *ConstantBufferCode) +
+				PreprocessedShaderSource);
 
-		bMovedLoosedParametersToRootConstantBuffer = true;
-		bModifiedShader = true;
+			PreprocessedShaderSource = MoveTemp(NewShaderCode);
+
+			bMovedLoosedParametersToRootConstantBuffer = true;
+			bModifiedShader = true;
+		}
 	} // if (CompilerInput.RootParametersStructure && bNeedToMoveToRootConstantBuffer)
 
 	return bSuccess;
@@ -1190,15 +1201,14 @@ bool FShaderParameterParser::MoveShaderParametersToRootConstantBuffer(
 
 bool FShaderParameterParser::ParseAndModify(const FShaderCompilerInput& CompilerInput, TArray<FShaderCompilerError>& OutErrors, FString& PreprocessedShaderSource)
 {
-	bBindlessResources = CompilerInput.Environment.CompilerFlags.Contains(CFLAG_BindlessResources);
-	bBindlessSamplers = CompilerInput.Environment.CompilerFlags.Contains(CFLAG_BindlessSamplers);
+	bBindlessEnabled = CompilerInput.IsBindlessEnabled();
 
 	const bool bUseStableConstantBuffer = EnumHasAnyFlags(PlatformConfiguration.Flags, EShaderParameterParserConfigurationFlags::UseStableConstantBuffer);
 	const bool bSupportsBindless = EnumHasAnyFlags(PlatformConfiguration.Flags, EShaderParameterParserConfigurationFlags::SupportsBindless);
 	const bool bAlwaysParseParams = EnumHasAnyFlags(PlatformConfiguration.Flags, EShaderParameterParserConfigurationFlags::AlwaysParseParams);
 	const bool bHasRootParameters = (CompilerInput.RootParametersStructure != nullptr);
 	const bool bRootParametersModification = bUseStableConstantBuffer && (CompilerInput.IsRayTracingShader() || CompilerInput.ShouldUseStableConstantBuffer());
-	const bool bBindlessModifications = bSupportsBindless && (bBindlessResources || bBindlessSamplers);
+	const bool bBindlessModifications = bSupportsBindless && bBindlessEnabled;
 
 	const bool bShouldModify = bRootParametersModification || bBindlessModifications;
 
@@ -1232,7 +1242,7 @@ bool FShaderParameterParser::ParseAndModify(const FShaderCompilerInput& Compiler
 
 		if (bNeedToMoveToRootConstantBuffer)
 		{
-			bResult = MoveShaderParametersToRootConstantBuffer(CompilerInput.RootParametersStructure, PreprocessedShaderSource);
+			bResult = MoveShaderParametersToRootConstantBuffer(CompilerInput.RootParametersStructure, CompilerInput.Target.GetFrequency(), PreprocessedShaderSource);
 		}
 
 #if DO_GUARD_SLOW

@@ -435,6 +435,12 @@ private:
             return GenBranch(static_cast<CExprBranch&>(AstNode));
         case EAstNodeType::Concurrent_Spawn:         // CExprSpawn        - spawn {Coro()}
             return GenSpawn(static_cast<CExprSpawn&>(AstNode));
+        case EAstNodeType::Concurrent_Await:         // CExprAwait        - await {X}
+            return GenAwait(static_cast<CExprAwait&>(AstNode));
+        case EAstNodeType::Concurrent_Upon:         // CExprUpon          - upon(E1) {E2}
+            return GenBinaryAwaitOp(static_cast<CExprUpon&>(AstNode));
+        case EAstNodeType::Concurrent_When:         // CExprWhen          - when(E1) {E2}
+            return GenWhen(static_cast<CExprWhen&>(AstNode));
 
         // Definitions
         case EAstNodeType::Definition_Module:      // CExprModuleDefinition
@@ -461,6 +467,8 @@ private:
             return GenExprWhere(static_cast<CExprWhere&>(AstNode));
         case EAstNodeType::Definition_Var:         // CExprVar
             return GenVar(static_cast<CExprVar&>(AstNode));
+        case EAstNodeType::Definition_Live:        // CExprLive
+            return GenLive(static_cast<CExprLive&>(AstNode));
         case EAstNodeType::Definition_ScopedAccessLevel:       // CScopedAccessLevelDefinition
             return GenAccessLevelDefinition(static_cast<CExprScopedAccessLevelDefinition&>(AstNode));
 
@@ -505,6 +513,7 @@ private:
         {
             IrNode->IrSetResultType(AstNode.GetResultType(*_SemanticProgram));
         }
+		IrNode->_Attributes = AstNode._Attributes;
         return IrNode;
     }
 
@@ -526,10 +535,11 @@ private:
         return AstNode ? GenNode(*AstNode) : TSPtr<CExpressionBase>();
     }
 
-    TArray<TSRef<CExpressionBase>> GenNodes(const TArray<TSRef<CExpressionBase>>& AstNodes)
+    template <typename TContainer>
+    TContainer GenNodes(const TContainer& AstNodes)
     {
-        TArray<TSRef<CExpressionBase>> IrNodes;
-        for (TSRef<CExpressionBase> AstNode : AstNodes)
+        TContainer IrNodes;
+        for (auto&& AstNode : AstNodes)
         {
             IrNodes.Add(GenNode(*AstNode));
         }
@@ -541,12 +551,13 @@ private:
         const CTypeBase* ArgumentType = Argument->GetResultType(*_SemanticProgram);
         TSRef<CExprQueryValue> QueryValue = NewIrNode<CExprQueryValue>(Move(Argument));
         const CFunction* CalleeFunction = _SemanticProgram->_OptionQueryOp;
-        const CFunctionType* CalleeType = SemanticTypeUtils::Instantiate(CalleeFunction->_Signature.GetFunctionType());
+        uint32_t UploadedAtFNVersion = CalleeFunction->GetPackage()->_UploadedAtFNVersion;
+        const CFunctionType* CalleeType = SemanticTypeUtils::Instantiate(CalleeFunction->_Signature.GetFunctionType(), UploadedAtFNVersion);
         TSPtr<CExpressionBase> Callee = NewIrNode<CExprIdentifierFunction>(
             *CalleeFunction,
             CalleeType);
         QueryValue->SetCallee(Move(Callee));
-        bool bConstrained = SemanticTypeUtils::Constrain(ArgumentType, &CalleeType->GetParamsType());
+        bool bConstrained = SemanticTypeUtils::Constrain(ArgumentType, &CalleeType->GetParamsType(), UploadedAtFNVersion);
         ULANG_ASSERTF(
             bConstrained,
             "`ArgumentType` must be a subtype of `CalleeType->GetParamsType()`");
@@ -861,10 +872,11 @@ private:
                 TSRef<CExprInvocation> MakeRationalFromInt = NewIrNode<CExprInvocation>(Move(Value));
 
                 const CFunction* MakeRationalFromIntFunction = _Program._MakeRationalFromInt;
-                const CFunctionType* MakeRationalFromIntFunctionType = SemanticTypeUtils::Instantiate(MakeRationalFromIntFunction->_Signature.GetFunctionType());
+                uint32_t UploadedAtFNVersion = MakeRationalFromIntFunction->GetPackage()->_UploadedAtFNVersion;
+                const CFunctionType* MakeRationalFromIntFunctionType = SemanticTypeUtils::Instantiate(MakeRationalFromIntFunction->_Signature.GetFunctionType(), UploadedAtFNVersion);
                 MakeRationalFromInt->SetCallee(TSRef<CExprIdentifierFunction>::New(*MakeRationalFromIntFunction, MakeRationalFromIntFunctionType));
 
-                bool bConstrained = SemanticTypeUtils::Constrain(SourceType, &MakeRationalFromIntFunctionType->GetParamsType());
+                bool bConstrained = SemanticTypeUtils::Constrain(SourceType, &MakeRationalFromIntFunctionType->GetParamsType(), UploadedAtFNVersion);
                 ULANG_ASSERTF(
                     bConstrained,
                     "`DivArgumentType` must be a subtype of `DivFunctionType->GetParamsType()`");
@@ -1598,6 +1610,7 @@ private:
             TArray<SInstantiatedTypeVariable>{},
             SourceType,
             AstNode._ConstructorNegativeReturnType,
+            AstNode._ConstructorCaptureScope,
             Move(IrContext),
             GenNode(AstNode.Qualifier()),
             AstNode._bSuperQualified);
@@ -1650,6 +1663,7 @@ private:
             TArray<SInstantiatedTypeVariable>{},
             PrototypeCalleeType,
             AstIdentifierFunction._ConstructorNegativeReturnType,
+            AstIdentifierFunction._ConstructorCaptureScope,
             Move(IrContext),
             Move(IrQualifier),
             AstIdentifierFunction._bSuperQualified);
@@ -1879,13 +1893,15 @@ private:
 
     TSRef<CExprSet> GenSet(CExprSet& AstNode)
     {
-        return NewIrNode<CExprSet>(GenNode(*AstNode.Operand()));
+        return NewIrNode<CExprSet>(AstNode._bIsLive, AstNode._LiveScope, GenNode(*AstNode.Operand()));
     }
 
     TSRef<CExprNewPointer> GenNewPointer(CExprNewPointer& AstNode)
     {
-        TSRef<CExprNewPointer> IrNode = NewIrNode<CExprNewPointer>(static_cast<const CPointerType*>(AstNode.GetResultType(_Program)), GenNode(*AstNode._Value));
-        return IrNode;
+        return NewIrNode<CExprNewPointer>(
+            static_cast<const CPointerType*>(AstNode.GetResultType(_Program)),
+            AstNode._LiveScope,
+            GenNode(*AstNode._Value));
     }
 
     TSRef<CExprReferenceToValue> GenReferenceToValue(CExprReferenceToValue& AstNode)
@@ -1935,7 +1951,7 @@ private:
     {
         TSRef<CExprSubtype> IrNode = NewIrNode<CExprSubtype>(GenNode(*AstNode.GetInnerTypeAst()));
         IrNode->_TypeType = AstNode._TypeType;
-        IrNode->_bRequiresCastable = AstNode._bRequiresCastable;
+        IrNode->_SubtypeConstraint = AstNode._SubtypeConstraint;
         return IrNode;
     }
 
@@ -1963,7 +1979,8 @@ private:
         TSRef<CExprArchetypeInstantiation> IrNode = NewIrNode<CExprArchetypeInstantiation>(
             GenNode(*AstNode._ClassAst),
             CreateClause(AstNode._BodyAst),
-            AstNode.GetResultType(*_SemanticProgram));
+            AstNode.GetResultType(*_SemanticProgram),
+            AstNode._bIsDynamicConcreteType);
         for (const TSRef<CExpressionBase>& Argument : AstNode.Arguments())
         {
             if (Argument->GetNodeType() == EAstNodeType::Definition)
@@ -2260,6 +2277,32 @@ private:
         return IrNode;
     }
 
+    TSRef<CExprAwait> GenAwait(CExprAwait& AstNode)
+    {
+        const TSPtrArray<CExpressionBase>& SubExprs = AstNode.GetSubExprs();
+        TSRef<CExprAwait> IrNode = NewIrNode<CExprAwait>(SubExprs.Num());
+        for (const TSPtr<CExpressionBase>& SubExpr : AstNode.GetSubExprs())
+        {
+            IrNode->AppendSubExpr(GenNode(*SubExpr));
+        }
+        return IrNode;
+    }
+
+    TSRef<CExprWhen> GenWhen(const CExprWhen& AstNode)
+    {
+        TSRef<CExprWhen> Result = GenBinaryAwaitOp(AstNode);
+        Result->_DomainScope = AstNode._DomainScope;
+        return Result;
+    }
+
+    template <typename T>
+    TSRef<T> GenBinaryAwaitOp(const T& AstNode)
+    {
+        return NewIrNode<T>(
+            GenNodes(AstNode.GetDomainExprs()),
+            GenNodes(AstNode.GetRangeExprs()));
+    }
+
     TSRef<CExprModuleDefinition> GenModuleDefinition(CExprModuleDefinition& AstNode)
     {
         TGuardValue<CScope*> ScopeGuard(_Scope, AstNode._SemanticModule);
@@ -2330,44 +2373,45 @@ private:
         IrNode->SetMembers(Move(Members));
         AstNode._Interface.SetIrNode(IrNode);
    
-        CInterface& SemanticInterface = AstNode._Interface;
-
-        // If data member has value then add a new definition to enclosing definition, this is true even if this is an external unit. 
-        // i := interface { V:t = e }
-        // =>
-        // V_def:t = e
-        // i := interface { V:t = V_def }
-        // This transformation is only okay for effect-free e, but we already has that restriction due to the use of CDO.
-        uLang::CScope* EnclosingScope = GetModuleScopeForBindings(&SemanticInterface._EnclosingScope);
-        for (uLang::CDataDefinition* DataMember : SemanticInterface.GetDefinitionsOfKind<uLang::CDataDefinition>())
+        if (_TargetVM == SBuildParams::EWhichVM::BPVM)
         {
-            // No override of data members in interfaces, due to semantics
-            if (DataMember->GetOverriddenDefinition() != nullptr)
+            CInterface& SemanticInterface = AstNode._Interface;
+            // If data member has value then add a new definition to enclosing definition, this is true even if this is an external unit. 
+            // i := interface { V:t = e }
+            // =>
+            // V_def:t = e
+            // i := interface { V:t = V_def }
+            // This transformation is only okay for effect-free e, but we already has that restriction due to the use of CDO.
+            uLang::CScope* EnclosingScope = GetModuleScopeForBindings(&SemanticInterface._EnclosingScope);
+            for (uLang::CDataDefinition* DataMember : SemanticInterface.GetDefinitionsOfKind<uLang::CDataDefinition>())
             {
-                continue;
-            }
+                // No override of data members in interfaces, due to semantics
+                if (DataMember->GetOverriddenDefinition() != nullptr)
+                {
+                    continue;
+                }
 
-            // don't generate a property for data members that have getters/setters
-            if (DataMember->_OptionalAccessors)
-            {
-                continue;
-            }
+                // don't generate a property for data members that have getters/setters
+                if (DataMember->_OptionalAccessors)
+                {
+                    continue;
+                }
 
-            // Create definition for init value of property, if any
-            if (DataMember->HasInitializer())
-            {
-                ULANG_ASSERT(EnclosingScope);
-                uLang::CSymbol NewName = _SemanticProgram->GetSymbols()->AddChecked(uLang::CUTF8String("%s_def", GetQualifiedNameString(*DataMember).AsCString()), true);
-                uLang::TSRef<uLang::CDataDefinition> DefaultDataDefinition = EnclosingScope->CreateDataDefinition(NewName, DataMember->GetType());
-                DefaultDataDefinition->SetHasInitializer();
-                uLang::CExprDefinition* DataIrNode = DataMember->GetIrNode();
-                DefaultDataDefinition->SetIrNode(DataIrNode);
-                // Create a default value for the data member in the interface
-                uLang::TSRef<uLang::CExprIdentifierData> DefaultValue = uLang::TSRef<uLang::CExprIdentifierData>::New(*_SemanticProgram, *DefaultDataDefinition);
-                DataMember->DefaultValue = DefaultValue;
+                // Create definition for init value of property, if any
+                if (DataMember->HasInitializer())
+                {
+                    ULANG_ASSERT(EnclosingScope);
+                    uLang::CSymbol NewName = _SemanticProgram->GetSymbols()->AddChecked(uLang::CUTF8String("%s_def", GetQualifiedNameString(*DataMember).AsCString()), true);
+                    uLang::TSRef<uLang::CDataDefinition> DefaultDataDefinition = EnclosingScope->CreateDataDefinition(NewName, DataMember->GetType());
+                    DefaultDataDefinition->SetHasInitializer();
+                    uLang::CExprDefinition* DataIrNode = DataMember->GetIrNode();
+                    DefaultDataDefinition->SetIrNode(DataIrNode);
+                    // Create a default value for the data member in the interface
+                    uLang::TSRef<uLang::CExprIdentifierData> DefaultValue = uLang::TSRef<uLang::CExprIdentifierData>::New(*_SemanticProgram, *DefaultDataDefinition);
+                    DataMember->DefaultValue = DefaultValue;
+                }
             }
         }
-
         return IrNode;
     }
 
@@ -2411,9 +2455,7 @@ private:
                 {
                     const CDataDefinition& OverriddenPrototypeDefinition = *DataDefinition->GetBaseOverriddenDefinition().GetPrototypeDefinition();
 
-                    const CTypeBase* PrototypeInitializerType = OverriddenPrototypeDefinition.IsVar()
-                        ? OverriddenPrototypeDefinition.GetType()->GetNormalType().AsChecked<CPointerType>().PositiveValueType()
-                        : OverriddenPrototypeDefinition.GetType();
+                    const CTypeBase* PrototypeInitializerType = OverriddenPrototypeDefinition.GetType();
 
                     DefinitionIr.SetValue(CoerceToType(DefinitionIr.TakeValue().AsRef(), PrototypeInitializerType));
                 }
@@ -2614,13 +2656,19 @@ private:
 
     TSRef<CExprVar> GenVar(CExprVar& AstNode)
     {
-        return NewIrNode<CExprVar>(GenNode(*AstNode.Operand()));
+        return NewIrNode<CExprVar>(AstNode._bIsLive, GenNode(*AstNode.Operand()));
+    }
+
+    TSRef<CExprLive> GenLive(CExprLive& AstNode)
+    {
+        return NewIrNode<CExprLive>(GenNode(*AstNode.Operand()));
     }
 
     TSRef<CExpressionBase> GenMakeNamed(CExprMakeNamed& AstNode)
     {
         return NewIrNode<CExprMakeNamed>(
             AstNode.GetName(),
+            GenNode(*AstNode.GetNameIdentifier()),
             GenNode(*AstNode.GetValue()));
     }
 

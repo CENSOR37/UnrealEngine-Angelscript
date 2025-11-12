@@ -13,6 +13,8 @@ namespace uba
 	class TraceView
 	{
 	public:
+		enum ProcessType : u8 { ProcessType_Normal, ProcessType_CacheFetchTest, ProcessType_CacheFetchDownload, ProcessType_Task };
+
 		struct Process
 		{
 			u32 id = 0;
@@ -24,8 +26,8 @@ namespace uba
 			TString breadcrumbs;
 			HBITMAP bitmap = 0;
 			u32 bitmapOffset = 0;
+			ProcessType type = ProcessType_Normal;
 			bool bitmapDirty = true;
-			bool cacheFetch = false;
 			bool isRemote = false;
 			bool isReuse = false;
 			u64 createFilesTime = 0;
@@ -95,11 +97,17 @@ namespace uba
 			Vector<u64> writeBytes;
 		};
 
+		struct SessionInfo
+		{
+			TString text;
+			TString hyperlink;
+		};
+
 		struct Session
 		{
 			TString name;
-			TString fullName;
-			TString hyperlink;
+			TString machineId;
+			List<SessionInfo> infos;
 			Guid clientUid;
 			Vector<Processor> processors;
 			Vector<u64> updates;
@@ -139,6 +147,8 @@ namespace uba
 
 			TString proxyName;
 			bool proxyCreated = false;
+
+			void GetFullName(StringBufferBase& out);
 		};
 
 		struct ProcessLocation
@@ -153,7 +163,7 @@ namespace uba
 		{
 			u64 start = 0;
 			u64 end = 0;
-			u64 bytesSent = 0;
+			Vector<u8> stats;
 			bool success = false;
 		};
 
@@ -167,7 +177,13 @@ namespace uba
 			u16 count;
 		};
 
+		struct CacheSummary
+		{
+			Vector<TString> lines;
+		};
+
 		Vector<Session> sessions;
+		Vector<CacheSummary> cacheSummaries;
 		Vector<WorkTrack> workTracks;
 		Vector<tchar*> strings;
 		Vector<ActiveProcessCount> activeProcessCounts;
@@ -177,6 +193,9 @@ namespace uba
 		u64 traceSystemStartTimeUs = 0;
 		u64 startTime = 0;
 		u64 frequency = 0;
+		u64 lastKillProcessTime = 0;
+		u64 lastSpawningDelayStartTime = 0;
+		u64 lastSpawningDelayEndTime = 0;
 		u32 totalProcessActiveCount = 0;
 		u32 totalProcessExitedCount = 0;
 		u32 activeSessionCount = 0;
@@ -223,8 +242,10 @@ namespace uba
 		TraceView::Session& GetSession(TraceView& out, u32 sessionIndex);
 		TraceView::Session* GetSession(TraceView& out, const Guid& clientUid);
 
-		TraceView::Process* ProcessBegin(TraceView& out, u32 sessionIndex, u32 id, u64 time, const StringView& description, const StringView& breadcrumbs);
+		TraceView::Process* ProcessBegin(TraceView& out, u32 sessionIndex, u32 id, u64 time, TString&& description, TString&& breadcrumbs, TraceView::ProcessType type);
 		TraceView::Process* ProcessEnd(TraceView& out, u32& outSessionIndex, u32 id, u64 time);
+
+		TraceView::SessionInfo ReadSessionInfo(StringBufferBase& info);
 
 		UnorderedMap<u32, TraceView::ProcessLocation> m_activeProcesses;
 

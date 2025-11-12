@@ -22,9 +22,31 @@
 #define SIMD_ALIGNMENT (alignof(VectorRegister))
 
 
+namespace UE::Math::VectorRegisterPrivate
+{
+	// Have to do this with partial specializations to work around Clang bug on Windows
+	template<typename T>
+	struct TVectorRegisterTypeHelper
+	{
+		using Type = void;
+	};
+
+	template<>
+	struct TVectorRegisterTypeHelper<float>
+	{
+		using Type = VectorRegister4Float;
+	};
+
+	template<>
+	struct TVectorRegisterTypeHelper<double>
+	{
+		using Type = VectorRegister4Double;
+	};
+}
+
 // Alias which helps resolve a template type (float/double) to the appropriate VectorRegister type (VectorRegister4Float/VectorRegister4Double).
 template<typename T>
-using TVectorRegisterType = std::conditional_t<std::is_same_v<T, float>, VectorRegister4Float, std::conditional_t<std::is_same_v<T, double>, VectorRegister4Double, void> >;
+using TVectorRegisterType = typename UE::Math::VectorRegisterPrivate::TVectorRegisterTypeHelper<T>::Type;
 
 // 'Cross-platform' vector intrinsics (built on the platform-specific ones defined above)
 #include "Math/UnrealMathVectorCommon.h.inl"
@@ -46,31 +68,31 @@ struct alignas(16) PersistentVectorRegister4Double
 {
 	double XYZW[4];
 
-	FORCEINLINE PersistentVectorRegister4Double() = default;
+	UE_FORCEINLINE_HINT PersistentVectorRegister4Double() = default;
 
-	FORCEINLINE PersistentVectorRegister4Double(const VectorRegister4Double& Register)
+	UE_FORCEINLINE_HINT PersistentVectorRegister4Double(const VectorRegister4Double& Register)
 	{
 		VectorStore(Register, XYZW);
 	}
 
-	FORCEINLINE PersistentVectorRegister4Double(const VectorRegister4Float& Register)
+	UE_FORCEINLINE_HINT PersistentVectorRegister4Double(const VectorRegister4Float& Register)
 	{
 		VectorStore(VectorRegister4Double(Register), XYZW);
 	}
 
-	FORCEINLINE PersistentVectorRegister4Double& operator=(const VectorRegister4Double& Register)
+	inline PersistentVectorRegister4Double& operator=(const VectorRegister4Double& Register)
 	{
 		VectorStore(Register, XYZW);
 		return *this;
 	}
 
-	FORCEINLINE PersistentVectorRegister4Double& operator=(const VectorRegister4Float& Register)
+	inline PersistentVectorRegister4Double& operator=(const VectorRegister4Float& Register)
 	{
 		VectorStore(VectorRegister4Double(Register), XYZW);
 		return *this;
 	}
 
-	FORCEINLINE operator VectorRegister4Double() const
+	UE_FORCEINLINE_HINT operator VectorRegister4Double() const
 	{
 		return VectorLoad(XYZW);
 	}

@@ -2,7 +2,6 @@
 
 #pragma once
 
-#if WITH_VERSE_BPVM
 #include "Misc/NotNull.h"
 #include "UObject/DynamicallyTypedValue.h"
 #include "UObject/UnrealType.h"
@@ -24,6 +23,13 @@ public:
 	 **/
 	COREUOBJECT_API FVerseDynamicProperty(FFieldVariant InOwner, const UECodeGen_Private::FVerseValuePropertyParams& Prop);
 
+#if UE_WITH_CONSTINIT_UOBJECT
+	explicit consteval FVerseDynamicProperty(UE::CodeGen::ConstInit::FPropertyParams InBaseParams)
+		: Super(InBaseParams)
+	{
+	}
+#endif
+
 	// UHT interface
 	COREUOBJECT_API virtual FString GetCPPMacroType(FString& ExtendedTypeText) const override;
 	// End of UHT interface
@@ -43,4 +49,3 @@ public:
 	}
 	// End of FProperty interface
 };
-#endif

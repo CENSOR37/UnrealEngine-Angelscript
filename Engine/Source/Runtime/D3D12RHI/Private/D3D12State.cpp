@@ -404,10 +404,6 @@ FDepthStencilStateRHIRef FD3D12DynamicRHI::RHICreateDepthStencilState(const FDep
 	{
 		DepthStencilDesc.BackFace = DepthStencilDesc.FrontFace;
 	}
-#if PLATFORM_WINDOWS
-	// Currently, the initializer doesn't include depth bound test info, we have to track it separately.
-	DepthStencilDesc.DepthBoundsTestEnable = false;
-#endif
 
 	const bool bStencilOpIsKeep =
 		Initializer.FrontFaceStencilFailStencilOp == SO_Keep
@@ -508,7 +504,7 @@ uint64 FD3D12DynamicRHI::RHIComputeStatePrecachePSOHash(const FGraphicsPipelineS
 {
 	if (bDriverCacheAwarePSOPrecaching)
 	{
-		if (IsRHIDeviceNVIDIA() && GMaxRHIFeatureLevel == ERHIFeatureLevel::SM6)
+		if (IsRHIDeviceNVIDIA())
 		{
 			// NVIDIA drivers only care about the shaders for PSO caching.
 			struct FHashKey
@@ -590,7 +586,7 @@ uint64 FD3D12DynamicRHI::RHIComputePrecachePSOHash(const FGraphicsPipelineStateI
 
 	if (bDriverCacheAwarePSOPrecaching)
 	{
-		if (IsRHIDeviceNVIDIA() && GMaxRHIFeatureLevel == ERHIFeatureLevel::SM6)
+		if (IsRHIDeviceNVIDIA())
 		{
 			// We already hashed everything we needed.
 			return Initializer.StatePrecachePSOHash;
@@ -808,9 +804,9 @@ FD3D12SamplerState::FD3D12SamplerState(FD3D12Device* InParent, const D3D12_SAMPL
 	GetParentDevice()->CreateSamplerInternal(Desc, OfflineDescriptor);
 
 #if PLATFORM_SUPPORTS_BINDLESS_RENDERING
-	if (InParent->GetBindlessDescriptorAllocator().GetSamplersConfiguration() != ERHIBindlessConfiguration::Disabled)
+	if (InParent->GetBindlessDescriptorAllocator().GetConfiguration() != ERHIBindlessConfiguration::Disabled)
 	{
-		BindlessHandle = FirstLinkedObject ? FirstLinkedObject->BindlessHandle : InParent->GetBindlessDescriptorAllocator().AllocateSamplerHandle();
+		BindlessHandle = FirstLinkedObject ? FirstLinkedObject->BindlessHandle : InParent->GetBindlessDescriptorAllocator().AllocateDescriptor(ERHIDescriptorType::Sampler);
 
 		InParent->GetBindlessDescriptorManager().InitializeDescriptor(BindlessHandle, this);
 	}

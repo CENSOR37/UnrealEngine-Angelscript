@@ -12,6 +12,7 @@ FDiscoveryPacket::FDiscoveryPacket(EMessageType InMessageType, TArray<uint8> InP
 {
 }
 
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 TProtocolResult<FDiscoveryPacket> FDiscoveryPacket::Deserialize(const TConstArrayView<uint8>& InData)
 {
     if (InData.Num() < Header.Num() + 1)
@@ -50,6 +51,7 @@ TProtocolResult<TArray<uint8>> FDiscoveryPacket::Serialize(const FDiscoveryPacke
 
     return OutData;
 }
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 const FDiscoveryPacket::EMessageType FDiscoveryPacket::GetMessageType() const
 {

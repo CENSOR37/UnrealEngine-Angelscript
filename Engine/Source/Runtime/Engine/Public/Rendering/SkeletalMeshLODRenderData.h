@@ -100,23 +100,23 @@ struct FSkelMeshRenderSection
 		, bDisabled(false)
 	{}
 
-	FORCEINLINE bool HasClothingData() const
+	inline bool HasClothingData() const
 	{
 		constexpr int32 ClothLODBias = 0;  // Must at least have the mapping for the matching cloth LOD
 		return ClothMappingDataLODs.Num() && ClothMappingDataLODs[ClothLODBias].Num();
 	}
 
-	FORCEINLINE int32 GetVertexBufferIndex() const
+	inline int32 GetVertexBufferIndex() const
 	{
 		return BaseVertexIndex;
 	}
 
-	FORCEINLINE int32 GetNumVertices() const
+	inline int32 GetNumVertices() const
 	{
 		return NumVertices;
 	}
 
-	FORCEINLINE bool IsValid() const
+	inline bool IsValid() const
 	{
 		return NumTriangles > 0 && !bDisabled;
 	}
@@ -188,7 +188,7 @@ public:
 	*
 	* @param Parent Parent mesh
 	*/
-	void InitResources(bool bNeedsVertexColors, int32 LODIndex, TArray<class UMorphTarget*>& InMorphTargets, USkinnedAsset* Owner);
+	void InitResources(bool bNeedsVertexColors, int32 LODIndex, USkinnedAsset* Owner);
 
 	void InitMorphResources();
 
@@ -214,7 +214,7 @@ public:
 		}
 	}
 
-	FORCEINLINE ~FSkeletalMeshLODRenderData()
+	inline ~FSkeletalMeshLODRenderData()
 	{
 		check(GetRefCount() == 0);
 	}

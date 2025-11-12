@@ -21,19 +21,15 @@
 #include "Templates/SharedPointer.h"
 #include "Templates/Tuple.h"
 
-namespace mu::MemoryCounters
+namespace UE::Mutable::Private::MemoryCounters
 {
 	struct FStreamingMemoryCounter
 	{
-		MUTABLERUNTIME_API static std::atomic<SSIZE_T>& Get()
-		{
-			static std::atomic<SSIZE_T> Counter{0};
-			return Counter;
-		}
+		static MUTABLERUNTIME_API std::atomic<SSIZE_T>& Get();
 	};
 }
 
-namespace  mu
+namespace  UE::Mutable::Private
 {
 	class FModel;
 	class FParameters;
@@ -48,20 +44,31 @@ namespace  mu
 	public:
 		static TSharedRef<CodeRunner> Create(
 				const FSettings&, 
-				class FSystem::Private*, 
+				FSystem::Private*, 
 				EExecutionStrategy,
 				const TSharedPtr<const FModel>&, 
 				const FParameters* Params,
-				OP::ADDRESS At, uint32 LodMask, uint8 ExecutionOptions, int32 InImageLOD, FScheduledOp::EType);
-		// Private constructor to prevent stack allocation. In general we can not call AsShared() if the lifetime is
+				OP::ADDRESS At,
+				uint32 LodMask,
+				uint8 ExecutionOptions,
+				int32 InImageLOD,
+				FScheduledOp::EType Type,
+				const TSharedPtr<FExternalResourceProvider>& ExternalResourceProvider);
+
+    	// Private constructor to prevent stack allocation. In general we can not call AsShared() if the lifetime is
 		// bounded.
 		explicit CodeRunner(FPrivateToken, 
 			const FSettings&, 
-			class FSystem::Private*, 
+			FSystem::Private*, 
 			EExecutionStrategy,
 			const TSharedPtr<const FModel>&, 
 			const FParameters* Params,
-			OP::ADDRESS At, uint32 LodMask, uint8 ExecutionOptions, int32 InImageLOD, FScheduledOp::EType);
+			OP::ADDRESS At,
+			uint32 LodMask,
+			uint8 ExecutionOptions,
+			int32 InImageLOD,
+			FScheduledOp::EType Type,
+			const TSharedPtr<FExternalResourceProvider>& ExternalResourceProvider);
 
     protected:
 		struct FProfileContext
@@ -109,9 +116,8 @@ namespace  mu
 
 		// Assertion to know when FScheduledOpData size changes. It is ok to modifiy if needed. 
 		static_assert(sizeof(FScheduledOpData) == 4*4+sizeof(TSharedPtr<FResource>), "FScheduledOpData size changed.");
-
-
-        TSharedPtr<FRangeIndex> BuildCurrentOpRangeIndex( const FScheduledOp&, const FParameters*, const FModel*, int32 ParameterIndex );
+    	
+        TSharedPtr<FRangeIndex> BuildCurrentOpRangeIndex( const FScheduledOp&, int32 ParameterIndex);
 
         void RunCode( const FScheduledOp&, const FParameters*, const TSharedPtr<const FModel>&, uint32 LodMask);
 
@@ -133,22 +139,24 @@ namespace  mu
         void RunCode_Colour(const FScheduledOp&, const FParameters*, const FModel* );
         void RunCode_Projector(const FScheduledOp&, const FParameters*, const FModel* );
         void RunCode_Matrix(const FScheduledOp&, const FParameters*, const FModel* );
+    	void RunCode_Material(const FScheduledOp&, const FParameters*, const FModel* );
 
-		void RunCodeImageDesc(const FScheduledOp&, const FParameters*, const FModel*, uint32 LodMask);
+    	void RunCodeImageDesc(const FScheduledOp&, const FParameters*);
+    
 	public:
-
 		struct FExternalResourceId
 		{
 			/** If it is an image or mesh reference. */
 			int32 ReferenceResourceId = -1;
 
 			/** If it is an image or mesh parameter.*/
-			FName ParameterId; 
+			UTexture* ImageParameter = nullptr; 
+			USkeletalMesh* MeshParameter = nullptr; 
 		};
 
 		/** Load an external image asynchronously, returns an event to wait for complition and a cleanup function that must be called once the event has completed. */
 		TTuple<UE::Tasks::FTask, TFunction<void()>> LoadExternalImageAsync(FExternalResourceId Id, uint8 MipmapsToSkip, TFunction<void(TSharedPtr<FImage>)>& ResultCallback);
- 	    mu::FExtendedImageDesc GetExternalImageDesc(FName Id);
+ 	    UE::Mutable::Private::FExtendedImageDesc GetExternalImageDesc(UTexture* Id);
 
 		/** Load an external mesh asynchronously, returns an event to wait for complition and a cleanup function that must be called once the event has completed. */
 		TTuple<UE::Tasks::FTask, TFunction<void()>> LoadExternalMeshAsync(FExternalResourceId Id, int32 LODIndex, int32 SectionIndex, TFunction<void(TSharedPtr<FMesh>)>& ResultCallback);
@@ -289,11 +297,11 @@ namespace  mu
 		class FLoadImageRomsTask : public CodeRunner::FIssuedTask
 		{
 		public:
-			FLoadImageRomsTask(const FScheduledOp& InOp, int32 InLODIndexIndex, int32 InLODIndexCount )
+			FLoadImageRomsTask(const FScheduledOp& InOp, int32 InImageIndexBegin, int32 InImageIndexEnd)
 				: FIssuedTask(InOp)
+				, ImageIndexBegin(InImageIndexBegin)
+				, ImageIndexEnd(InImageIndexEnd)
 			{
-				LODIndexIndex = InLODIndexIndex;
-				LODIndexCount = InLODIndexCount;
 			}
 
 			// FIssuedTask interface
@@ -301,8 +309,8 @@ namespace  mu
 			virtual bool Complete(CodeRunner*) override;
 
 		private:
- 			int32 LODIndexIndex = -1;
-			int32 LODIndexCount = -1;
+ 			int32 ImageIndexBegin = -1;
+			int32 ImageIndexEnd = -1;
 
 			TArray<int32> RomIndices;
 		};
@@ -460,6 +468,11 @@ namespace  mu
 			return System->WorkingMemoryManager.CurrentInstanceCache->GetMatrix(From);
 		}
 
+		inline TSharedPtr<const FMaterial> LoadMaterial(const FCacheAddress& From)
+		{
+			return System->WorkingMemoryManager.CurrentInstanceCache->GetMaterial(From);
+		}
+
 		inline TSharedPtr<const String> LoadString(const FCacheAddress& From)
 		{
 			return System->WorkingMemoryManager.CurrentInstanceCache->GetString(From);
@@ -528,6 +541,11 @@ namespace  mu
     	inline void StoreMatrix(const FCacheAddress& To, const FMatrix44f& Value)
 		{
 			System->WorkingMemoryManager.CurrentInstanceCache->SetMatrix(To, Value);
+		}
+
+		inline void StoreMaterial(const FCacheAddress& To, TSharedPtr<const FMaterial> Value)
+		{
+			System->WorkingMemoryManager.CurrentInstanceCache->SetMaterial(To, Value);
 		}
     	
 		inline void StoreProjector(const FCacheAddress& To, const FProjector& Value)
@@ -608,10 +626,7 @@ namespace  mu
 		{
 			System->WorkingMemoryManager.Release(Resource);
 		}
-
-	// TODO: protect this.
-	public:
-		
+    	
 		/** This flag is turned on when a streaming error or similar happens. Results are not usable.
 		* This should only happen in-editor.
 		*/
@@ -622,6 +637,8 @@ namespace  mu
 		const FParameters* Params = nullptr;
 		uint32 LODMask = 0;
 
+    	TSharedPtr<FExternalResourceProvider> ExternalResourceProvider;
+    
     private:
     	struct FRomLoadOps
     	{
@@ -710,10 +727,12 @@ namespace  mu
 	/** Helper function to create the memory-tracked image operator. */
 	extern FImageOperator MakeImageOperator(CodeRunner* Runner);
 
+	
+	TSharedPtr<FRangeIndex> BuildCurrentOpRangeIndex(const FScheduledOp& Item, const FParameters& Params, const FModel& InModel, FProgramCache& ProgramCache, int32 ParameterIndex);
 }
 
 #if MUTABLE_DEBUG_CODERUNNER_TASK_SCHEDULE_CALLSTACK
-namespace mu::Private
+namespace UE::Mutable::Private::Private
 {
 	FString DumpItemScheduledCallstack(const FScheduledOp& Item);
 }

@@ -15,6 +15,8 @@
 #include "Misc/RedirectCollector.h"
 #endif
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(AssetRegistryHelpers)
+
 namespace UE::AssetRegistry
 {
 
@@ -271,6 +273,74 @@ void UAssetRegistryHelpers::GetBlueprintAssets(const FARFilter& InFilter, TArray
 	AssetRegistry.EnumerateAssets(Filter, FilterLambda, UE::AssetRegistry::EEnumerateAssetsFlags::None);
 }
 
+void UAssetRegistryHelpers::GetDerivedClassAssetData(const TArray<FTopLevelAssetPath>& InBaseClasses, TArray<FAssetData>& OutDerivedClassAssetData)
+{
+	IAssetRegistry& AR = IAssetRegistry::GetChecked();
+	TSet<FTopLevelAssetPath> DerivedClassNames;
+	// For a large working set with millions of assets and thousands of entries in the 
+	// hierarchy, GetDerivedClassNames has been measured to cost about 2.5ms - more than 
+	// acceptable for editor performance:
+	AR.GetDerivedClassNames(InBaseClasses, TSet<FTopLevelAssetPath>(), DerivedClassNames);
+
+	// For the same working set this loop takes 4.5ms - more than acceptable for editor 
+	// performance but it could be optimized. My problems in the callers are greater ATM.
+	OutDerivedClassAssetData.Reserve(DerivedClassNames.Num());
+	for (const FTopLevelAssetPath& Path : DerivedClassNames)
+	{
+		const FName PackageName = Path.GetPackageName();
+
+		// we have no asset data for built in types
+		if (PackageName.ToString().StartsWith(TEXT("/Script/")))
+		{
+			continue;
+		}
+		// SKEL classes should not even be in the asset registry.. but we can easily filter
+		// them here:
+		FString AssetName = Path.GetAssetName().ToString();
+		if (AssetName.StartsWith(TEXT("SKEL_")))
+		{
+			continue;
+		}
+
+		// look for blueprint asset first, as the _C (class) object won't 
+		// reliably report itself as editor only:
+		if (AssetName.EndsWith(TEXT("_C")))
+		{
+			AssetName.RemoveFromEnd(TEXT("_C"));
+		}
+
+		const bool bIncludeOnlyOnDiskAssets = false;
+		const bool bSkipARFilteredAssets = false;
+		FAssetData AssetData = AR.GetAssetByObjectPath(
+			FSoftObjectPath{FTopLevelAssetPath{PackageName, FName(*AssetName)}, FString()}, 
+			bIncludeOnlyOnDiskAssets, 
+			bSkipARFilteredAssets);
+		if (AssetData.PackageName.IsNone())
+		{
+			// We didn't find an asset, but don't give up - look for an asset with _C - 
+			// the origin of this ambiguity is blueprints, where we have  two asset 
+			// objects (the generated class and the UBlueprint):
+			AssetName += TEXT("_C");
+			AssetData = AR.GetAssetByObjectPath(
+				FSoftObjectPath{FTopLevelAssetPath{PackageName, FName(*AssetName)}, FString()}, 
+				bIncludeOnlyOnDiskAssets, 
+				bSkipARFilteredAssets);
+
+			ensureMsgf(!AssetData.PackageName.IsNone(), 
+				TEXT("Failed to find asset data for package: %s.%s"), 
+				*PackageName.ToString(), *AssetName);
+		}
+
+		// AssetData very likely is set, no known cases where we fail to find asset data
+		// but callers will appreciate if we guarantee that all returned asset data
+		// is valid:
+		if(!AssetData.PackageName.IsNone()) 
+		{
+			OutDerivedClassAssetData.Emplace(MoveTemp(AssetData));
+		}
+	}
+}
+
 bool UAssetRegistryHelpers::IsAssetDataBlueprintOfClassSet(const FAssetData& AssetData, const TSet<FTopLevelAssetPath>& ClassNameSet)
 {
 	const FString ParentClassFromData = AssetData.GetTagValueRef<FString>(FBlueprintTags::ParentClassPath);
@@ -349,10 +419,32 @@ void UAssetRegistryHelpers::FixupRedirectedAssetPath(FName& InOutAssetPath)
 #if WITH_EDITOR
 TArray<FAssetData> UAssetRegistryHelpers::GetAssetsWithOuterForPaths(const TArray<FName>& InPackagePaths, FName InOuterPath, bool bInRecursivePaths, bool bInIncludeOnlyOnDiskAssets, bool bInExactOuter)
 {
+	EAssetsWithOuterForPathsFlags Flags = EAssetsWithOuterForPathsFlags::ScanPaths;
+	if (bInRecursivePaths)
+	{
+		Flags |= EAssetsWithOuterForPathsFlags::RecursivePaths;
+	}
+
+	if (bInIncludeOnlyOnDiskAssets)
+	{
+		Flags |= EAssetsWithOuterForPathsFlags::IncludeOnlyOnDiskAsset;
+	}
+
+	if (bInExactOuter)
+	{
+		Flags |= EAssetsWithOuterForPathsFlags::ExactOuter;
+	}
+
+	return GetAssetsWithOuterForPaths(InPackagePaths, InOuterPath, Flags);
+}
+
+
+TArray<FAssetData> UAssetRegistryHelpers::GetAssetsWithOuterForPaths(const TArray<FName>& InPackagePaths, FName InOuterPath, EAssetsWithOuterForPathsFlags InFlags)
+{
 	FARFilter Filter;
 	Filter.PackagePaths = InPackagePaths;
-	Filter.bRecursivePaths = bInRecursivePaths;
-	Filter.bIncludeOnlyOnDiskAssets = bInIncludeOnlyOnDiskAssets;
+	Filter.bRecursivePaths = EnumHasAnyFlags(InFlags, EAssetsWithOuterForPathsFlags::RecursivePaths);
+	Filter.bIncludeOnlyOnDiskAssets = EnumHasAnyFlags(InFlags, EAssetsWithOuterForPathsFlags::IncludeOnlyOnDiskAsset);
 
 	TArray<FString> PathsToScan;
 	PathsToScan.Reserve(Filter.PackagePaths.Num());
@@ -360,9 +452,13 @@ TArray<FAssetData> UAssetRegistryHelpers::GetAssetsWithOuterForPaths(const TArra
 
 	TArray<FAssetData> Assets;
 	IAssetRegistry& AssetRegistry = IAssetRegistry::GetChecked();
-	AssetRegistry.ScanSynchronous(PathsToScan, TArray<FString>());
+	if (EnumHasAnyFlags(InFlags, EAssetsWithOuterForPathsFlags::ScanPaths))
+	{
+		AssetRegistry.ScanSynchronous(PathsToScan, TArray<FString>());
+	}
 	AssetRegistry.GetAssets(Filter, Assets);
 
+	bool bInExactOuter = EnumHasAnyFlags(InFlags, EAssetsWithOuterForPathsFlags::ExactOuter);
 	Assets.SetNum(
 		Algo::RemoveIf(Assets, [InOuterPath, bInExactOuter](const FAssetData& InAssetData)
 		{

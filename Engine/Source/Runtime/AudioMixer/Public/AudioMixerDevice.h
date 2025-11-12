@@ -40,6 +40,7 @@ namespace Audio
 	class FMixerSourceVoice;
 	class FMixerSubmix;
 	class FAudioFormatSettings;
+	class FAudioRenderScheduler;
 
 	typedef TSharedPtr<FMixerSubmix, ESPMode::ThreadSafe> FMixerSubmixPtr;
 	typedef TWeakPtr<FMixerSubmix, ESPMode::ThreadSafe> FMixerSubmixWeakPtr;
@@ -133,8 +134,6 @@ namespace Audio
 		AUDIOMIXER_API virtual FAudioEffectsManager* CreateEffectsManager() override;
 		AUDIOMIXER_API virtual FSoundSource* CreateSoundSource() override;
 		AUDIOMIXER_API virtual bool HasCompressedAudioInfoClass(USoundWave* SoundWave) override;
-		AUDIOMIXER_API virtual bool SupportsRealtimeDecompression() const override;
-		AUDIOMIXER_API virtual bool DisablePCMAudioCaching() const override;
 		AUDIOMIXER_API virtual bool ValidateAPICall(const TCHAR* Function, uint32 ErrorCode) override;
 #if UE_ALLOW_EXEC_COMMANDS
 		AUDIOMIXER_API virtual bool Exec(UWorld* InWorld, const TCHAR* Cmd, FOutputDevice& Ar) override;
@@ -255,8 +254,8 @@ namespace Audio
 
 		const FAudioPlatformDeviceInfo& GetPlatformDeviceInfo() const { return PlatformInfo; };
 
-		FORCEINLINE int32 GetNumDeviceChannels() const { return PlatformInfo.NumChannels; }
-		FORCEINLINE int32 GetNumDirectOutChannels() const { return PlatformInfo.NumDirectOutChannels; }
+		inline int32 GetNumDeviceChannels() const { return PlatformInfo.NumChannels; }
+		inline int32 GetNumDirectOutChannels() const { return PlatformInfo.NumDirectOutChannels; }
 
 		int32 GetNumOutputFrames() const { return PlatformSettings.CallbackBufferFrameSize; }
 
@@ -359,6 +358,11 @@ namespace Audio
 		// Debug Commands
 		AUDIOMIXER_API void DrawSubmixes(FOutputDevice& InOutput, const TArray<FString>& InArgs) const;
 
+		FAudioRenderScheduler& GetRenderScheduler() const
+		{
+			return *RenderScheduler;
+		}
+
 	protected:
 		AUDIOMIXER_API virtual void InitSoundSubmixes() override;
 
@@ -400,7 +404,22 @@ namespace Audio
 
 		/** Updates the audio clock and the associated timing data */
 		void UpdateAudioClock();
-		
+
+#if UE_AUDIO_PROFILERTRACE_ENABLED
+		void OnTraceStarted(FTraceAuxiliary::EConnectionType TraceType, const FString& TraceDestination);
+		void SendSubmixesAlivePing();
+		void UpdateSubmixesAlivePingTime();
+
+		void RegisterSubmixEnvelopeFollowerCVars();
+		void UnregisterSubmixEnvelopeFollowerCVars();
+
+		void OnStartSubmixEnvelopeFollowerCVarChanged(IConsoleVariable* InStartSubmixEnvelopeFollowerCVar);
+		void OnStopSubmixEnvelopeFollowerCVarChanged(IConsoleVariable* InStopSubmixEnvelopeFollowerCVar);
+
+		void StartSubmixEnvelopeFollowerFromCVar(const FString& InSubmixName);
+		void StopSubmixEnvelopeFollowerFromCVar(const FString& InSubmixName);
+#endif // UE_AUDIO_PROFILERTRACE_ENABLED
+
 		TArray<USoundSubmix*> RequiredSubmixes;
 		TArray<FMixerSubmixPtr> RequiredSubmixInstances;
 
@@ -462,7 +481,10 @@ namespace Audio
 
 		TMap<uint32, TArray<FSourceEffectChainEntry>> SourceEffectChainOverrides;
 
-		/** The mixer source manager. */
+		/** Scheduler responsible for launching rendering tasks */
+		TUniquePtr<FAudioRenderScheduler> RenderScheduler;
+
+		/** The mixer source manager. Should be cleaned up before the scheduler so dependencies can be removed correctly. */
 		TUniquePtr<FMixerSourceManager> SourceManager;
 
 		/** ThreadId for the game thread (or if audio is running a separate thread, that ID) */
@@ -478,7 +500,15 @@ namespace Audio
 		TMpscQueue<TFunction<void()>> GameThreadCommandQueue;
 
 		IAudioLinkFactory* AudioLinkFactory = nullptr;
-		
+
+#if UE_AUDIO_PROFILERTRACE_ENABLED
+		IConsoleVariable* StartSubmixEnvelopeFollowerCVar = nullptr;
+		IConsoleVariable* StopSubmixEnvelopeFollowerCVar  = nullptr;
+
+		double SubmixesAlivePingTimeSec = 0.0;
+		static constexpr double SubmixesAlivePingWaitTimeSec = 1.0;
+#endif // UE_AUDIO_PROFILERTRACE_ENABLED
+
 		/** Whether or not we generate output audio to test multi-platform mixer. */
 		bool bDebugOutputEnabled;
 

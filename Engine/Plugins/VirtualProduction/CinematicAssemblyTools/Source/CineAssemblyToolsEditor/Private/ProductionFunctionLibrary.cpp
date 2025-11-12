@@ -5,6 +5,7 @@
 #include "Algo/Find.h"
 #include "CineAssembly.h"
 #include "CineAssemblyFactory.h"
+#include "CineAssemblyNamingTokens.h"
 #include "CineAssemblySchema.h"
 #include "Misc/PackageName.h"
 #include "UObject/Package.h"
@@ -85,6 +86,29 @@ void UProductionFunctionLibrary::RenameProduction(FGuid ProductionID, FString Ne
 	ProductionSettings->RenameProduction(ProductionID, NewName);
 }
 
+bool UProductionFunctionLibrary::GetProductionExtendedData(FGuid ProductionID, const UScriptStruct* DataStruct, FInstancedStruct& OutData)
+{
+	if (DataStruct == nullptr)
+	{
+		return false;
+	}
+
+	const UProductionSettings* ProductionSettings = GetDefault<UProductionSettings>();
+	if (FConstStructView FoundStruct = ProductionSettings->GetProductionExtendedData(ProductionID, *DataStruct); FoundStruct.IsValid())
+	{
+		OutData.InitializeAs(DataStruct, FoundStruct.GetMemory());
+		return true;
+	}
+
+	return false;
+}
+
+bool UProductionFunctionLibrary::SetProductionExtendedData(FGuid ProductionID, const FInstancedStruct& Data)
+{
+	UProductionSettings* ProductionSettings = GetMutableDefault<UProductionSettings>();
+	return ProductionSettings->SetProductionExtendedData(ProductionID, Data);
+}
+
 UCineAssembly* UProductionFunctionLibrary::CreateAssembly(UCineAssemblySchema* Schema, TSoftObjectPtr<UWorld> Level, TSoftObjectPtr<UCineAssembly> ParentAssembly, TMap<FString, FString> Metadata, const FString& Path, const FString& Name, bool bUseDefaultNameFromSchema)
 {
 	// If the supplied path is a virtual path, strip off the "/All" from the beginning before proceeding
@@ -134,13 +158,29 @@ void UProductionFunctionLibrary::AddMetadataToAssembly(UCineAssembly* Assembly, 
 
 	for (const TPair<FString, FString>& Pair : Metadata)
 	{
+		if (Pair.Key.IsEmpty())
+		{
+			continue;
+		}
+
 		const FAssemblyMetadataDesc* MetadataDesc = Schema ? Algo::FindBy(Schema->AssemblyMetadata, Pair.Key, &FAssemblyMetadataDesc::Key) : nullptr;
 
 		if (MetadataDesc)
 		{
 			if (MetadataDesc->Type == ECineAssemblyMetadataType::String)
 			{
-				Assembly->SetMetadataAsString(Pair.Key, Pair.Value);
+				if (MetadataDesc->bEvaluateTokens)
+				{
+					FTemplateString TemplateString;
+					TemplateString.Template = Pair.Value;
+					TemplateString.Resolved = UCineAssemblyNamingTokens::GetResolvedText(TemplateString.Template, Assembly);
+
+					Assembly->SetMetadataAsTokenString(Pair.Key, TemplateString);
+				}
+				else
+				{
+					Assembly->SetMetadataAsString(Pair.Key, Pair.Value);
+				}
 			}
 			else if (MetadataDesc->Type == ECineAssemblyMetadataType::Bool)
 			{

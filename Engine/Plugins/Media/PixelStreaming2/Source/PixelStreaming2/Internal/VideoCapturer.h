@@ -2,12 +2,11 @@
 
 #pragma once
 
-#include "Delegates/Delegate.h"
 #include "IPixelCaptureCapturerSource.h"
 #include "PixelCaptureCapturerMultiFormat.h"
 #include "VideoProducer.h"
 
-#include "epic_rtc/core/video/video_buffer.h"
+#define UE_API PIXELSTREAMING2_API
 
 namespace UE::PixelStreaming2
 {
@@ -15,27 +14,29 @@ namespace UE::PixelStreaming2
 	 * The start of PixelCapture pipeline. Frames enter the system when `OnFrameCaptured` is called.
 	 * This class creates the underlying PixelCapture `FPixelCaptureCapturer` that handles frame capture when `RequestFormat` is called.
 	 */
-	class PIXELSTREAMING2_API FVideoCapturer : public IPixelCaptureCapturerSource, public TSharedFromThis<FVideoCapturer>
+	class FVideoCapturer : public IPixelCaptureCapturerSource, public TSharedFromThis<FVideoCapturer>
 	{
 	public:
-		static TSharedPtr<FVideoCapturer> Create(TSharedPtr<FVideoProducer> VideoProducer = nullptr);
-		virtual ~FVideoCapturer();
+		static UE_API TSharedPtr<FVideoCapturer> Create(bool bIsSRGB = false);
+		UE_API virtual ~FVideoCapturer();
 
 		// Begin IPixelCaptureCapturerSource Interface
-		virtual TSharedPtr<FPixelCaptureCapturer> CreateCapturer(int32 FinalFormat, float FinalScale) override;
+		UE_API virtual TSharedPtr<FPixelCaptureCapturer> CreateCapturer(int32 FinalFormat, FIntPoint OutputResolution) override;
 		// End IPixelCaptureCapturerSource Interface
 
 		bool IsReady() const { return bReady; }
 
-		void SetVideoProducer(TSharedPtr<FVideoProducer> InVideoProducer);
+		UE_API void SetVideoProducer(TSharedPtr<IPixelStreaming2VideoProducer> InVideoProducer);
 
-		TSharedPtr<FVideoProducer> GetVideoProducer() { return VideoProducer; }
+		TSharedPtr<IPixelStreaming2VideoProducer> GetVideoProducer() { return VideoProducer; }
 
-		TSharedPtr<IPixelCaptureOutputFrame> RequestFormat(int32 Format, int32 LayerIndex = -1);
+		UE_API TSharedPtr<IPixelCaptureOutputFrame> WaitForFormat(int32 Format, TOptional<FIntPoint> Resolution = TOptional<FIntPoint>(), uint32 MaxWaitTime = 5000);
 
-		void ResetFrameCapturer();
+		UE_API TSharedPtr<IPixelCaptureOutputFrame> RequestFormat(int32 Format, TOptional<FIntPoint> Resolution = TOptional<FIntPoint>());
 
-		void OnFrame(const IPixelCaptureInputFrame& InputFrame);
+		UE_API void ResetFrameCapturer();
+
+		UE_API void OnFrame(const IPixelCaptureInputFrame& InputFrame);
 
 		/**
 		 * This is broadcast each time a frame exits the adapt process. Used to synchronize framerates with input rates.
@@ -52,14 +53,15 @@ namespace UE::PixelStreaming2
 		FOnFrameCapturerCreated OnFrameCapturerCreated;
 
 	protected:
-		FVideoCapturer(TSharedPtr<FVideoProducer> VideoProducer);
+		UE_API FVideoCapturer(bool bIsSRGB);
 
 		int32 LastFrameWidth = -1;
 		int32 LastFrameHeight = -1;
 		int32 LastFrameType = -1;
 		bool  bReady = false;
+		bool  bIsSRGB = false;
 
-		TSharedPtr<FVideoProducer>					 VideoProducer;
+		TSharedPtr<IPixelStreaming2VideoProducer>	 VideoProducer;
 		TSharedPtr<FPixelCaptureCapturerMultiFormat> FrameCapturer;
 		FDelegateHandle								 CaptureCompleteHandle;
 		FDelegateHandle								 FramePushedHandle;
@@ -68,11 +70,13 @@ namespace UE::PixelStreaming2
 		FDelegateHandle CaptureUseFenceChangedHandle;
 		FDelegateHandle UseMediaCaptureChangedHandle;
 
-		void CreateFrameCapturer();
-		void OnSimulcastEnabledChanged(IConsoleVariable* Var);
-		void OnCaptureUseFenceChanged(IConsoleVariable* Var);
-		void OnUseMediaCaptureChanged(IConsoleVariable* Var);
-		void OnCaptureComplete();
+		UE_API void CreateFrameCapturer();
+		UE_API void OnSimulcastEnabledChanged(IConsoleVariable* Var);
+		UE_API void OnCaptureUseFenceChanged(IConsoleVariable* Var);
+		UE_API void OnUseMediaCaptureChanged(IConsoleVariable* Var);
+		UE_API void OnCaptureComplete();
 	};
 
 } // namespace UE::PixelStreaming2
+
+#undef UE_API

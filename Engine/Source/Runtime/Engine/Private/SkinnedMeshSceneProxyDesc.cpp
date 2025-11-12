@@ -39,6 +39,7 @@ void FSkinnedMeshSceneProxyDesc::InitializeFromSkinnedMeshComponent(const USkinn
 	bPerBoneMotionBlur = InComponent->bPerBoneMotionBlur;
 	bCastCapsuleDirectShadow = InComponent->bCastCapsuleDirectShadow;
 	bCastCapsuleIndirectShadow = InComponent->bCastCapsuleIndirectShadow;
+	bAllowAlwaysVisible = InComponent->VisibilityBasedAnimTickOption != EVisibilityBasedAnimTickOption::OnlyTickPoseWhenRendered;
 #if UE_ENABLE_DEBUG_DRAWING
 	bDrawDebugSkeleton = InComponent->ShouldDrawDebugSkeleton();
 #endif
@@ -51,11 +52,12 @@ void FSkinnedMeshSceneProxyDesc::InitializeFromSkinnedMeshComponent(const USkinn
 #endif
 	if (GetScene())
 	{
-		MaterialRelevance = InComponent->GetMaterialRelevance(GetScene()->GetFeatureLevel());
+		MaterialRelevance = InComponent->GetMaterialRelevance(GetScene()->GetShaderPlatform());
 	}
 	StreamingDistanceMultiplier = InComponent->StreamingDistanceMultiplier;
+	NanitePixelProgrammableDistance = InComponent->NanitePixelProgrammableDistance;
 	CapsuleIndirectShadowMinVisibility = InComponent->CapsuleIndirectShadowMinVisibility;
-	OverlayMaterialMaxDrawDistance = InComponent->OverlayMaterialMaxDrawDistance;
+	OverlayMaterialMaxDrawDistance = InComponent->GetOverlayMaterialMaxDrawDistance();
 	PredictedLODLevel = InComponent->GetPredictedLODLevel();
 	MaxDistanceFactor = InComponent->MaxDistanceFactor;
 	ComponentScale = InComponent->GetComponentScale();
@@ -136,7 +138,13 @@ int32 FSkinnedMeshSceneProxyDesc::GetBoneIndex(FName BoneName) const
 	return (BoneName != NAME_None && GetSkinnedAsset()) ?  GetSkinnedAsset()->GetRefSkeleton().FindBoneIndex(BoneName) : INDEX_NONE;
 }
 
+// Deprecated in 5.7
 FMaterialRelevance FSkinnedMeshSceneProxyDesc::GetMaterialRelevance(ERHIFeatureLevel::Type InFeatureLevel) const
+{
+	return GetMaterialRelevance(GetFeatureLevelShaderPlatform_Checked(InFeatureLevel));
+}
+
+FMaterialRelevance FSkinnedMeshSceneProxyDesc::GetMaterialRelevance(EShaderPlatform InShaderPlatform) const
 {
 	return MaterialRelevance;
 }
@@ -281,12 +289,13 @@ FPrimitiveSceneProxy* FSkinnedMeshSceneProxyDesc::CreateSceneProxy(const FSkinne
 		{
 			if (MeshObject->IsNaniteMesh())
 			{
-				const FSkeletalMeshObjectNanite* NaniteMeshObject = static_cast<const FSkeletalMeshObjectNanite*>(MeshObject);
-				Result = ::new Nanite::FSkinnedSceneProxy(NaniteMeshObject->GetMaterials(), Desc, SkelMeshRenderData);
+				check(MeshObject->GetNaniteMaterials());
+				Result = ::new Nanite::FSkinnedSceneProxy(*MeshObject->GetNaniteMaterials(), Desc, SkelMeshRenderData);
 			}
 			else
 			{
-				Result = ::new FSkeletalMeshSceneProxy(Desc, SkelMeshRenderData);
+				// TODO: MinLODIndex could work for InClampedLODIndex if it's the true minimum. Otherwise we could pass another parameter. Using 0 for now to ensure meshes render.
+				Result = ::new FSkeletalMeshSceneProxy(Desc, SkelMeshRenderData, 0);
 			}
 		}
 	}
@@ -298,12 +307,12 @@ bool FSkinnedMeshSceneProxyDesc::IsSkinCacheAllowed(int32 LodIdx) const
 {
 	const bool bGlobalDefault = GetSkinCacheDefaultBehavior() == ESkinCacheDefaultBehavior::Inclusive;
 
-	if (!GEnableGPUSkinCache)
+	if (!GEnableGPUSkinCache || !Scene || !Scene->GetGPUSkinCache())
 	{
 		return false;
 	}
 
-	if (GetMeshDeformerInstance() != nullptr)
+	if (GetMeshDeformerInstanceForLOD(LodIdx) != nullptr)
 	{
 		// Disable skin cache if a mesh deformer is in use.
 		// Any animation buffers are expected to be owned by the MeshDeformer.
@@ -450,6 +459,9 @@ FSkinnedMeshSceneProxyDynamicData::FSkinnedMeshSceneProxyDynamicData(const USkin
 	, bHasLeaderPoseComponent(InLeaderPoseComponent != nullptr)
 	, bHasMeshDeformerInstance(InSkinnedMeshComponent->GetMeshDeformerInstance() != nullptr)
 	, bRenderStateRecreating(InSkinnedMeshComponent->IsRenderStateRecreating())
+	, bDrawInGame(InSkinnedMeshComponent->IsVisible())
+	, bCastsHiddenShadow(InSkinnedMeshComponent->CastShadow && InSkinnedMeshComponent->bCastHiddenShadow)
+	, bAffectIndirectLightingWhileHidden(InSkinnedMeshComponent->bAffectIndirectLightingWhileHidden)
 {
 	ensureMsgf(InLeaderPoseComponent == nullptr || InSkinnedMeshComponent->GetLeaderBoneMap().Num() == InSkinnedMeshComponent->GetSkinnedAsset()->GetRefSkeleton().GetNum(),
 		TEXT("Leader pose component skeleton doesn't match follower. LeaderPoseComponent: %s SkinnedMeshComponent: %s"),

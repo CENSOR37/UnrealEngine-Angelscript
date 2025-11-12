@@ -12,7 +12,7 @@
  * Public interface that manages Pixel Streaming specific functionality within the Unreal Editor.
  * Provides various features for controlling Pixel Streaming, such as starting and stopping the streamer.
  */
-class PIXELSTREAMING2EDITOR_API IPixelStreaming2EditorModule : public IModuleInterface
+class IPixelStreaming2EditorModule : public IModuleInterface
 {
 public:
 	/**
@@ -55,8 +55,9 @@ public:
 	/**
 	 * Stop the inbuilt C++ signalling server
 	 *
+	 * @param bForce If true, will stop the server even if there are active streamers connected. Default is true.
 	 */
-	virtual void StopSignalling() = 0;
+	virtual void StopSignalling(bool bForce = true) = 0;
 
 	/**
 	 * Get the inbuilt C++ signalling server

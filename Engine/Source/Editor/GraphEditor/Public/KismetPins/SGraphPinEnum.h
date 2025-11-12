@@ -11,16 +11,22 @@
 #include "Types/SlateEnums.h"
 #include "Widgets/DeclarativeSyntaxSupport.h"
 
+#define UE_API GRAPHEDITOR_API
+
 class SWidget;
 class UEdGraphPin;
 
-class GRAPHEDITOR_API SGraphPinEnum : public SGraphPin
+class SGraphPinEnum : public SGraphPin
 {
 public:
 	SLATE_BEGIN_ARGS(SGraphPinEnum) {}
+
+	/** The array of values to allow in the combobox. All values permitted if this array is empty. */
+	SLATE_ARGUMENT(TArray<FString>, ValidEnumValues)
+
 	SLATE_END_ARGS()
 
-	void Construct(const FArguments& InArgs, UEdGraphPin* InGraphPinObj);
+	UE_API void Construct(const FArguments& InArgs, UEdGraphPin* InGraphPinObj);
 
 protected:
 
@@ -29,7 +35,7 @@ protected:
 	 *
 	 *	@return Reference to the newly created widget object
 	 */
-	virtual TSharedRef<SWidget>	GetDefaultValueWidget() override;
+	UE_API virtual TSharedRef<SWidget>	GetDefaultValueWidget() override;
 
 private:
 
@@ -38,14 +44,14 @@ private:
 	 *
 	 *	@return currently selected string
 	 */
-	FString OnGetText() const;
+	UE_API FString OnGetText() const;
 
 	/**
 	 *	Function to generate the list of indexes from the enum object
 	 *
 	 *	@param OutComboBoxIndexes - Int array reference to store the list of indexes
 	 */
-	void GenerateComboBoxIndexes( TArray< TSharedPtr<int32> >& OutComboBoxIndexes );
+	UE_API void GenerateComboBoxIndexes( TArray< TSharedPtr<int32> >& OutComboBoxIndexes );
 
 	/**
 	 *	Function to set the newly selected index
@@ -53,21 +59,27 @@ private:
 	 * @param NewSelection The newly selected item in the combo box
 	 * @param SelectInfo Provides context on how the selection changed
 	 */
-	void ComboBoxSelectionChanged( TSharedPtr<int32> NewSelection, ESelectInfo::Type SelectInfo );
+	UE_API void ComboBoxSelectionChanged( TSharedPtr<int32> NewSelection, ESelectInfo::Type SelectInfo );
 
 	/**
 	 * Returns the friendly name of the enum at index EnumIndex
 	 *
 	 * @param EnumIndex	- The index of the enum to return the friendly name for
 	 */
-	FText OnGetFriendlyName(int32 EnumIndex);
+	UE_API FText OnGetFriendlyName(int32 EnumIndex);
 
 	/**
 	 * Returns the tooltip of the enum at index EnumIndex
 	 *
 	 * @param EnumIndex	- The index of the enum to return the tooltip for
 	 */
-	FText OnGetTooltip(int32 EnumIndex);
+	UE_API FText OnGetTooltip(int32 EnumIndex);
 
-	TSharedPtr<class SPinComboBox>	ComboBox;
+	/** The array of values to allow in the combobox. All values permitted if this array is empty. */
+	TArray<FString> ValidEnumValues;
+
+	/** Shared pointer to the combobox widget. */
+	TSharedPtr<class SPinComboBox> ComboBox;
 };
+
+#undef UE_API

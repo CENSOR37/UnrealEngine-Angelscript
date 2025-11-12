@@ -15,6 +15,7 @@ D3D12CommandContext.h: D3D12 Command Context Interfaces
 #include "D3D12StateCachePrivate.h"
 #include "D3D12Submission.h"
 #include "D3D12Texture.h"
+#include COMPILED_PLATFORM_HEADER(D3D12BarriersFactory.h)
 #include "Experimental/Containers/RobinHoodHashTable.h"
 
 #include "RHICoreShader.h"
@@ -253,19 +254,20 @@ public:
 	// The type of command lists this context records.
 	ED3D12QueueType const QueueType;
 	bool IsAsyncComputeContext() const { return QueueType == ED3D12QueueType::Async; }
+	ERHIPipeline GetRHIPipeline() const;
 
 	// True for the immediate context (@todo remove this)
 	bool const bIsDefaultContext;
 	bool IsDefaultContext() const { return bIsDefaultContext; }
 
 	bool IsOpen() const { return CommandList != nullptr; }
-	bool IsPendingCommands() const { return IsOpen() || ResourceBarrierBatcher.Num(); }
+	bool IsPendingCommands() const { return IsOpen() || Barriers->GetNumPendingBarriers(); }
 
 	FD3D12SyncPoint* GetContextSyncPoint()
 	{
 		if (!ContextSyncPoint)
 		{
-			ContextSyncPoint = FD3D12SyncPoint::Create(ED3D12SyncPointType::GPUAndCPU);
+			ContextSyncPoint = FD3D12SyncPoint::Create(ED3D12SyncPointType::GPUAndCPU, TEXT("ContextSyncPoint"));
 			BatchedSyncPoints.ToSignal.Add(ContextSyncPoint);
 		}
 
@@ -282,14 +284,16 @@ public:
 
 	void BindDiagnosticBuffer(FD3D12RootSignature const* RootSignature, ED3D12PipelineType PipelineType);
 
+	FD3D12QueryAllocator& GetTimestampQueries()
+	{
+		return TimestampQueries;
+	}
+
 private:
 	// Allocators to manage query heaps
 	FD3D12QueryAllocator TimestampQueries;
 	FD3D12QueryAllocator OcclusionQueries;
 	FD3D12QueryAllocator PipelineStatsQueries;
-
-	// Batches resource barriers together until it's explicitly flushed
-	FD3D12ResourceBarrierBatcher ResourceBarrierBatcher;
 
 	// The active D3D12 command list where recorded D3D commands are directed.
 	// This is swapped when command lists are split (e.g. when signalling a fence).
@@ -312,7 +316,6 @@ public:
 		// Nothing to do
 	}
 
-protected:
 	// Returns the current command list (or creates a new one if the command list was not open).
 	FD3D12CommandList& GetCommandList()
 	{
@@ -321,6 +324,7 @@ protected:
 		return *CommandList;
 	}
 
+protected:
 	enum class EMarkerType { In, Out };
 	void WriteMarker(D3D12_GPU_VIRTUAL_ADDRESS Address, uint32 Value, EMarkerType Type);
 
@@ -347,6 +351,9 @@ protected:
 
 	uint32 ActiveQueries = 0;
 
+	const TUniquePtr<FD3D12BarriersFactory::BarriersForContextType> Barriers;
+
+public:
 	// Open the command list if it's not already open.
 	void OpenIfNotAlready()
 	{
@@ -356,7 +363,6 @@ protected:
 		}
 	}
 
-public:
 	// Flushes any pending commands in this context to the GPU.
 	void FlushCommands(ED3D12FlushFlags FlushFlags = ED3D12FlushFlags::None);
 
@@ -418,18 +424,18 @@ public:
 #endif
 
 	// Resource transition / barrier functions. These get batched and recorded into the command list when FlushResourceBarriers() is called.
-	void AddTransitionBarrier(FD3D12Resource* pResource, D3D12_RESOURCE_STATES Before, D3D12_RESOURCE_STATES After, uint32 Subresource);
-	void AddAliasingBarrier(ID3D12Resource* InResourceBefore, ID3D12Resource* InResourceAfter);
-	void AddUAVBarrier();
+	void AddGlobalBarrier(
+		ED3D12Access InD3D12AccessBefore,
+		ED3D12Access InD3D12AccessAfter);
+
+	void AddBarrier(
+		const FD3D12Resource* pResource,
+		ED3D12Access InD3D12AccessBefore,
+		ED3D12Access InD3D12AccessAfter,
+		uint32 Subresource);
 
 	// Flushes the batched resource barriers to the current command list
 	void FlushResourceBarriers();
-
-	// Functions for transitioning a resource. The Before and After state cannot be D3D12_RESOURCE_STATE_TBD, needs be known at the time of the call
-	bool TransitionResource(FD3D12Resource* Resource, D3D12_RESOURCE_STATES Before, D3D12_RESOURCE_STATES After, uint32 Subresource);
-	
-private:
-	bool TransitionResource(FD3D12Resource* InResource, uint32 InSubresourceIndex, D3D12_RESOURCE_STATES InBeforeState, D3D12_RESOURCE_STATES InAfterState);
 };
 
 //
@@ -474,7 +480,6 @@ class FD3D12CommandContextBase : public IRHICommandContext, public FD3D12Adapter
 public:
 	FD3D12CommandContextBase(FD3D12Adapter* InParent, FRHIGPUMask InGPUMask);
 
-	void RHIBeginDrawingViewport(FRHIViewport* Viewport, FRHITexture* RenderTargetRHI) final override;
 	void RHIEndDrawingViewport(FRHIViewport* Viewport, bool bPresent, bool bLockToVsync) final override;
 
 	FRHIGPUMask GetGPUMask() const { return GPUMask; }
@@ -577,9 +582,6 @@ public:
 	D3D12_SHADING_RATE_COMBINER		VRSCombiners[D3D12_RS_SET_SHADING_RATE_COMBINER_COUNT] = { D3D12_SHADING_RATE_COMBINER_PASSTHROUGH, D3D12_SHADING_RATE_COMBINER_PASSTHROUGH };
 	D3D12_SHADING_RATE				VRSShadingRate = D3D12_SHADING_RATE_1X1;
 #endif
-
-	static D3D12_RESOURCE_STATES SkipFastClearEliminateState;
-	D3D12_RESOURCE_STATES ValidResourceStates;
 
 	/** Constant buffers for Set*ShaderParameter calls. */
 	FD3D12ConstantBuffer StageConstantBuffers[SF_NumStandardFrequencies];
@@ -736,10 +738,9 @@ public:
 	// Should be called before RHIBuildAccelerationStructures when multiple GPU support is present (for example, from FD3D12CommandContextRedirector::RHIBuildAccelerationStructures)
 	static void UnregisterAccelerationStructuresInternalMGPU(TConstArrayView<FRayTracingGeometryBuildParams> Params, FRHIGPUMask GPUMask);
 #endif
+	virtual void RHIExecuteMultiIndirectClusterOperation(const FRayTracingClusterOperationParams& Params) final override;
 	virtual void RHIBuildAccelerationStructures(TConstArrayView<FRayTracingGeometryBuildParams> Params, const FRHIBufferRange& ScratchBufferRange) final override;
 	virtual void RHIBuildAccelerationStructures(TConstArrayView<FRayTracingSceneBuildParams> Params) final override;
-	virtual void RHIClearRayTracingBindings(FRHIRayTracingScene* Scene) final override;
-	virtual void RHICommitRayTracingBindings(FRHIRayTracingScene* Scene) final override;
 	virtual void RHIClearShaderBindingTable(FRHIShaderBindingTable* SBT) final override;
 	virtual void RHICommitShaderBindingTable(FRHIShaderBindingTable* SBT, FRHIBuffer* InlineBindingDataBuffer) final override;
 
@@ -789,6 +790,11 @@ public:
 	FORCEINLINE_DEBUGGABLE FD3D12Texture* RetrieveTexture(FRHITexture* Texture)
 	{
 		return RetrieveTexture(Texture, GetGPUIndex());
+	}
+
+	FORCEINLINE_DEBUGGABLE const FD3D12Texture* RetrieveTexture(const FRHITexture* Texture)
+	{
+		return RetrieveTexture(const_cast<FRHITexture*>(Texture), GetGPUIndex());
 	}
 
 	uint32 GetFrameFenceCounter() const;
@@ -855,12 +861,6 @@ private:
 
 	void DispatchWorkGraphShaderBundle(FRHIShaderBundle* ShaderBundle, FRHIBuffer* RecordArgBuffer, TConstArrayView<FRHIShaderParameterResource> SharedBindlessParameters, TConstArrayView<FRHIShaderBundleComputeDispatch> Dispatches);
 	void DispatchWorkGraphShaderBundle(FRHIShaderBundle* ShaderBundle, FRHIBuffer* RecordArgBuffer, const FRHIShaderBundleGraphicsState& BundleState, TConstArrayView<FRHIShaderParameterResource> SharedBindlessParameters, TConstArrayView<FRHIShaderBundleGraphicsDispatch> Dispatches);
-
-	void HandleDiscardResources          (TArrayView<const FRHITransition*> Transitions, bool bIsBeginTransition);
-	void HandleResourceTransitions       (const struct FD3D12TransitionData* TransitionData, bool& bUAVBarrier);
-	void HandleTransientAliasing         (const struct FD3D12TransitionData* TransitionData);
-	void HandleResourceDiscardTransitions(const struct FD3D12TransitionData* TransitionData, TArray<struct FD3D12DiscardResource>& ResourcesToDiscard);
-	void HandleReservedResourceCommits   (const struct FD3D12TransitionData* TransitionData);
 
 	TArray<FRHIUniformBuffer*> StaticUniformBuffers;
 	const FRHIShaderBindingLayout* ShaderBindinglayout = nullptr;
@@ -1090,6 +1090,11 @@ public:
 	}
 
 #if D3D12_RHI_RAYTRACING
+	virtual void RHIExecuteMultiIndirectClusterOperation(const FRayTracingClusterOperationParams& Params) final override
+	{
+		ContextRedirect(RHIExecuteMultiIndirectClusterOperation(Params));
+	}
+
 	virtual void RHIBuildAccelerationStructures(TConstArrayView<FRayTracingGeometryBuildParams> Params, const FRHIBufferRange& ScratchBufferRange) final override
 	{
 #if WITH_MGPU
@@ -1123,11 +1128,6 @@ public:
 		ContextRedirect(RHISetBindingsOnShaderBindingTable(SBT, Pipeline, NumBindings, Bindings, BindingType));
 	}
 
-	virtual void RHIClearRayTracingBindings(FRHIRayTracingScene* Scene) final override
-	{
-		ContextRedirect(RHIClearRayTracingBindings(Scene));
-	}
-
 	virtual void RHIClearShaderBindingTable(FRHIShaderBindingTable* SBT) final override
 	{
 		ContextRedirect(RHIClearShaderBindingTable(SBT));
@@ -1141,11 +1141,6 @@ public:
 	virtual void RHICommitShaderBindingTable(FRHIShaderBindingTable* SBT, FRHIBuffer* InlineBindingDataBuffer) final override
 	{
 		ContextRedirect(RHICommitShaderBindingTable(SBT, InlineBindingDataBuffer));
-	}
-
-	virtual void RHICommitRayTracingBindings(FRHIRayTracingScene* Scene) final override
-	{
-		ContextRedirect(RHICommitRayTracingBindings(Scene));
 	}
 
 #endif // D3D12_RHI_RAYTRACING
@@ -1192,21 +1187,6 @@ public:
 
 private:
 	TStaticArray<FD3D12CommandContext*, MAX_NUM_GPUS> PhysicalContexts;
-};
-
-struct FD3D12TransitionData
-{
-	ERHIPipeline SrcPipelines, DstPipelines;
-	ERHITransitionCreateFlags CreateFlags = ERHITransitionCreateFlags::None;
-
-	TArray<FRHITransitionInfo, TInlineAllocator<4, FConcurrentLinearArrayAllocator>> TransitionInfos;
-	TArray<FRHITransientAliasingInfo, TInlineAllocator<4, FConcurrentLinearArrayAllocator>> AliasingInfos;
-	TArray<FRHITransientAliasingOverlap, TInlineAllocator<4, FConcurrentLinearArrayAllocator>> AliasingOverlaps;
-
-	TArray<TRHIPipelineArray<FD3D12SyncPointRef>, TInlineAllocator<MAX_NUM_GPUS>> SyncPoints;
-
-	bool bCrossPipeline = false;
-	bool bAsyncToAllPipelines = false;
 };
 
 class FD3D12ContextArray : public TRHIPipelineArray<FD3D12CommandContextBase*>

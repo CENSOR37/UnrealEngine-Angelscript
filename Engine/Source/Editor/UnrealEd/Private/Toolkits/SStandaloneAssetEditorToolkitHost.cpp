@@ -182,8 +182,10 @@ void SStandaloneAssetEditorToolkitHost::RestoreFromLayout( const TSharedRef<FTab
 	const TSharedRef<SDockTab> HostTab = HostTabPtr.Pin().ToSharedRef();
 	HostTab->SetOnTabClosed(SDockTab::FOnTabClosedCallback::CreateSP(this, &SStandaloneAssetEditorToolkitHost::OnTabClosed));
 
-	this->ChildSlot[SNullWidget::NullWidget];
+	// Let the manager handle some logic on the Areas before destroying
 	MyTabManager->CloseAllAreas();
+
+	this->ChildSlot[SNullWidget::NullWidget];
 
 	TSharedPtr<SWindow> ParentWindow = FSlateApplication::Get().FindWidgetWindow( HostTab );
 	TSharedPtr<SWidget> RestoredUI = MyTabManager->RestoreFrom( NewLayout, ParentWindow );
@@ -196,14 +198,7 @@ void SStandaloneAssetEditorToolkitHost::RestoreFromLayout( const TSharedRef<FTab
 		StatusBarCreationOptions = HostedAssetEditorToolkit->GetStatusBarCreationOptions();
 	}
 
-	if (UStatusBarSubsystem* StatusBarSubsystem = GEditor ? GEditor->GetEditorSubsystem<UStatusBarSubsystem>() : nullptr)
-	{
-		StatusBarWidget = StatusBarSubsystem->MakeStatusBarWidget(StatusBarName, HostTab, StatusBarCreationOptions);
-	}
-
-	this->ChildSlot
-	[
-		SNew(SVerticalBox)
+	TSharedRef<SWidget> AssetEditorContent = SNew(SVerticalBox)
 		+ SVerticalBox::Slot()
 		.Padding(FMargin(0.0f, 0.0f, 0.0f, 2.0f))
 		.AutoHeight()
@@ -213,8 +208,32 @@ void SStandaloneAssetEditorToolkitHost::RestoreFromLayout( const TSharedRef<FTab
 		.FillHeight(1.0f)
 		[
 			RestoredUI.ToSharedRef()
+		];
+
+
+	/**
+	 * The ordering is important here, otherwise the status bar won't have a summon tab in PanelDrawer widget.
+	 * The layout and panel drawer area must be restored before creating the status bar.
+	 */
+	if (TSharedPtr<SWidget> PanelDrawer = MyTabManager->RestorePanelDrawer(AssetEditorContent, ParentWindow.ToSharedRef()))
+	{
+		AssetEditorContent = PanelDrawer.ToSharedRef();
+	}
+
+	if (UStatusBarSubsystem* StatusBarSubsystem = GEditor ? GEditor->GetEditorSubsystem<UStatusBarSubsystem>() : nullptr)
+	{
+		StatusBarWidget = StatusBarSubsystem->MakeStatusBarWidget(StatusBarName, HostTab, StatusBarCreationOptions);
+	}
+
+	this->ChildSlot
+	[
+		SNew(SVerticalBox)
+		+ SVerticalBox::Slot()
+		.FillHeight(1.f)
+		[
+			AssetEditorContent
 		]
-	+ SVerticalBox::Slot()
+		+ SVerticalBox::Slot()
 		.Padding(0.0f, 2.0f, 0.0f, 0.0f)
 		.AutoHeight()
 		[

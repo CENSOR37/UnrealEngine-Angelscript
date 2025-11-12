@@ -6,7 +6,9 @@
 #include "StructUtils/StructView.h"
 #include "Templates/ValueOrError.h"
 #include "Containers/StaticArray.h"
+#include "UObject/ScriptMacros.h"
 #include "UObject/ObjectMacros.h"
+
 #include "PropertyBag.generated.h"
 
 #define UE_API COREUOBJECT_API
@@ -142,12 +144,12 @@ struct FPropertyBagContainerTypes
 
 	UE_API bool operator == (const FPropertyBagContainerTypes& Other) const;
 
-	FORCEINLINE bool operator !=(const FPropertyBagContainerTypes& Other) const
+	UE_FORCEINLINE_HINT bool operator !=(const FPropertyBagContainerTypes& Other) const
 	{
 		return !(Other == *this);
 	}
 
-	friend FORCEINLINE uint32 GetTypeHash(const FPropertyBagContainerTypes& PropertyBagContainerTypes)
+	friend UE_FORCEINLINE_HINT uint32 GetTypeHash(const FPropertyBagContainerTypes& PropertyBagContainerTypes)
 	{
 		return GetArrayHash(PropertyBagContainerTypes.Types.GetData(), PropertyBagContainerTypes.NumContainers);
 	}
@@ -214,18 +216,18 @@ struct FPropertyBagPropertyDescMetaData
 		return Key == Other.Key && Value == Other.Value;
 	}
 
-	FORCEINLINE friend FArchive& operator<<(FArchive& Ar, FPropertyBagPropertyDescMetaData& PropertyDescMetaData)
+	inline friend FArchive& operator<<(FArchive& Ar, FPropertyBagPropertyDescMetaData& PropertyDescMetaData)
 	{
 		PropertyDescMetaData.Serialize(Ar);
 		return Ar;
 	}
 
-	friend FORCEINLINE uint32 GetTypeHash(const FPropertyBagPropertyDescMetaData& PropertyDescMetaData)
+	friend UE_FORCEINLINE_HINT uint32 GetTypeHash(const FPropertyBagPropertyDescMetaData& PropertyDescMetaData)
 	{
 		return HashCombine(GetTypeHash(PropertyDescMetaData.Key), GetTypeHash(PropertyDescMetaData.Value));
 	}
 
-	friend FORCEINLINE uint32 GetTypeHash(const TArrayView<const FPropertyBagPropertyDescMetaData>& MetaData)
+	friend inline uint32 GetTypeHash(const TArrayView<const FPropertyBagPropertyDescMetaData>& MetaData)
 	{
 		uint32 Hash = GetTypeHash(MetaData.Num());
 		for (const FPropertyBagPropertyDescMetaData& PropertyDescMetaData : MetaData)
@@ -235,7 +237,7 @@ struct FPropertyBagPropertyDescMetaData
 		return Hash;
 	}
 
-	friend FORCEINLINE uint32 GetTypeHash(const TArray<FPropertyBagPropertyDescMetaData>& MetaData)
+	friend UE_FORCEINLINE_HINT uint32 GetTypeHash(const TArray<FPropertyBagPropertyDescMetaData>& MetaData)
 	{
 		return GetTypeHash(TArrayView<const FPropertyBagPropertyDescMetaData>(MetaData.GetData(), MetaData.Num()));
 	}
@@ -305,7 +307,21 @@ struct FPropertyBagPropertyDesc
 	 * @param Ar The archive to serialize from or into.
 	 * @param Desc The PropertyBagPropertyDesc to serialize.
 	 */
-	 UE_API friend FArchive& operator<<(FArchive& Ar, FPropertyBagPropertyDesc& Desc);
+	UE_API friend FArchive& operator<<(FArchive& Ar, FPropertyBagPropertyDesc& Desc);
+
+#if WITH_EDITOR
+	/** @return true if the property has a metadata specifier */
+	UE_API bool HasMetaData(FName SpecifierName) const;
+
+	/** Set the metadata specifier value. Will add the specifier if it does not exist */
+	UE_API void SetMetaData(FName SpecifierName, const FString& InValue);
+
+	/** @return retrieves the metadata specifier value */
+	UE_API FString GetMetaData(FName SpecifierName) const;
+
+	/** Remove the metadata specifier value from the property. */
+	UE_API void RemoveMetadata(FName SpecifierName);
+#endif // WITH_EDITOR
 
 	/** Pointer to object that defines the Enum, Struct, or Class. */
 	UPROPERTY(EditAnywhere, Category="Default")
@@ -427,9 +443,18 @@ struct FInstancedPropertyBag
 	/**
 	 * Copies matching property values from another bag of potentially mismatching layout.
 	 * The properties are matched between the bags based on the property ID.
-	 * @param NewDescs Reference to the bag to copy the values from
+	 * @param Other Reference to the bag to copy the values from
+	 * @param OptionalPropertyIdsSubset Optional array of property ids subset to copy from NewDescs
 	 */
-	UE_API void CopyMatchingValuesByID(const FInstancedPropertyBag& NewDescs);
+	UE_API void CopyMatchingValuesByID(const FInstancedPropertyBag& Other, TOptional<TConstArrayView<FGuid>> OptionalPropertyIdsSubset = {});
+
+	/**
+	 * Copies matching property values from another bag of potentially mismatching layout.
+	 * The properties are matched between the bags based on the property name.
+	 * @param Other Reference to the bag to copy the values from
+	 * @param OptionalPropertyNamesSubset Optional array of property names subset to copy from Other 
+	 */
+	UE_API void CopyMatchingValuesByName(const FInstancedPropertyBag& Other, TOptional<TConstArrayView<FName>> OptionalPropertyNamesSubset = {});
 
 	/** Returns number of the Properties in this Property Bag */
 	UE_API int32 GetNumPropertiesInBag() const;
@@ -485,6 +510,13 @@ struct FInstancedPropertyBag
 
 	 */
 	UE_API EPropertyBagAlterationResult AddProperty(const FName InName, const FProperty* InSourceProperty, bool bOverwrite = true);
+
+	/**
+	 * Duplicates the given property in the bag if it exists.
+	 * @param InName Name of the existing property
+	 * @param InOutNewName Name of the new property
+	 */
+	UE_API EPropertyBagAlterationResult DuplicateProperty(FName InName, FName* InOutNewName = nullptr);
 
 	/**
 	 * Clears all properties, then adds the supplied properties to the bag and sets their respective values.
@@ -578,7 +610,10 @@ struct FInstancedPropertyBag
 
 	/** @return const view to the struct that holds the values. NOTE: The returned value/view cannot be serialized, use this to access the struct only temporarily. */
 	FStructView GetMutableValue() { return Value; };
-	
+
+	/** Return Internal instanced struct to be able to take ownership on the internal memory of this instanced property bag. Internal value will be reset to invalid state. */
+	UE_API FInstancedStruct Detach();
+
 	/**
 	 * Getters
 	 * Numeric types (bool, (u)int32, (u)int64, float, double) support type conversion.
@@ -959,7 +994,7 @@ class FPropertyBagArrayRef : public FScriptArrayHelper
 	}
 
 public:	
-	FORCEINLINE FPropertyBagArrayRef(const FPropertyBagPropertyDesc& InDesc, const void* InArray)
+	inline FPropertyBagArrayRef(const FPropertyBagPropertyDesc& InDesc, const void* InArray)
 		: FScriptArrayHelper(CastField<FArrayProperty>(InDesc.CachedProperty), InArray)
 	{
 		const FArrayProperty* ArrayProperty = CastField<FArrayProperty>(InDesc.CachedProperty);
@@ -1127,7 +1162,7 @@ public:
 class FPropertyBagSetRef : private FScriptSetHelper
 {
 public:	
-	FORCEINLINE FPropertyBagSetRef(const FPropertyBagPropertyDesc& InDesc, const void* InSet)
+	inline FPropertyBagSetRef(const FPropertyBagPropertyDesc& InDesc, const void* InSet)
 		: FScriptSetHelper(CastField<FSetProperty>(InDesc.CachedProperty), InSet)
 	{
 		const FSetProperty* SetProperty = CastField<FSetProperty>(InDesc.CachedProperty);
@@ -1211,7 +1246,7 @@ public:
 	}
 
 	/** Returns number of elements in set. */
-	FORCEINLINE int32 Num() const
+	UE_FORCEINLINE_HINT int32 Num() const
 	{
 		return FScriptSetHelper::Num();
 	}
@@ -1261,7 +1296,7 @@ class UPropertyBagMissingObject : public UObject
 	GENERATED_BODY()
 };
 
-
+namespace UE::Private { struct FJsonStringifyImpl; }
 /**
  * A script struct that is used to store the value of the property bag instance.
  * References to UPropertyBag cannot be serialized, instead the array of the properties
@@ -1325,7 +1360,9 @@ protected:
 
 	std::atomic<int32> RefCount = 0;
 	
+	// both of these types need to serialize their property bag:
 	friend struct FInstancedPropertyBag;
+	friend struct ::UE::Private::FJsonStringifyImpl;
 };
 
 #undef UE_API

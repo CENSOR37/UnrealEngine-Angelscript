@@ -16,6 +16,7 @@
 
 #include "Misc/ScopeRWLock.h"
 #include "Misc/App.h"
+#include "Misc/AsciiSet.h"
 #include "Misc/CoreMisc.h"
 #include "Misc/CoreDelegates.h"
 #include "Misc/Fork.h"
@@ -82,46 +83,41 @@ namespace
 	}
 
 #if !NO_LOGGING
-	bool IsLogLevelSuppressable(EOS_ELogLevel Level)
-	{
-		return Level > EOS_ELogLevel::EOS_LOG_Off && Level < EOS_ELogLevel::EOS_LOG_Info;
-	}
-
 	void EOS_CALL EOSLogMessageReceived(const EOS_LogMessage* Message)
 	{
-#define EOSLOG(Level) UE_LOG(LogEOSSDK, Level, TEXT("%s: %s"), UTF8_TO_TCHAR(Message->Category), *MessageStr)
-#define EOSLOG_SUPPRESS(Level) if(bSuppressLogLevel) { EOSLOG(Log); } else { EOSLOG(Level); }
-
 		FString MessageStr(UTF8_TO_TCHAR(Message->Message));
 		MessageStr.TrimStartAndEndInline();
-
-		// Check if this log line is suppressed.
-		bool bSuppressLogLevel = false;
-		if (IsLogLevelSuppressable(Message->Level))
+		FString CategoryStr(UTF8_TO_TCHAR(Message->Category));
+		CategoryStr.TrimStartAndEndInline();
+		
+		EOS_ELogLevel EOSLogLevel = Message->Level;
+			
+		if (FEOSSharedModule* Module = FEOSSharedModule::Get())
 		{
-			if(FEOSSharedModule* Module = FEOSSharedModule::Get())
-			{
-				bSuppressLogLevel = Algo::AnyOf(Module->GetSuppressedLogStrings(), [&MessageStr](const FString& SuppressedLogString) { return MessageStr.Contains(SuppressedLogString); });
+			auto MessageProjection = [&MessageStr](const FString& Elem) { return MessageStr.Contains(Elem); };
+			auto CategoryProjection = [&CategoryStr](const FString& Elem) { return CategoryStr.Contains(Elem); };
 
-				// Check for suppressed categories if not already suppressed
-				if (!bSuppressLogLevel)
-				{
-					const TArray<FString>& SuppressedCategories = Module->GetSuppressedLogCategories();
-					if (SuppressedCategories.Num())
-					{
-						FString CategoryStr(UTF8_TO_TCHAR(Message->Category));
-						CategoryStr.TrimStartAndEndInline();
-						bSuppressLogLevel = Algo::AnyOf(SuppressedCategories, [&CategoryStr](const FString& SuppressedLogCategory) { return CategoryStr.Contains(SuppressedLogCategory); });
-					}
-				}
+			if (EOSLogLevel < EOS_ELogLevel::EOS_LOG_VeryVerbose
+				&& (Algo::AnyOf(Module->GetSuppressedLogStrings_VeryVerbose(), MessageProjection)
+				|| Algo::AnyOf(Module->GetSuppressedLogCategories_VeryVerbose(), CategoryProjection)))
+			{
+				EOSLogLevel = EOS_ELogLevel::EOS_LOG_VeryVerbose;
+			}
+
+			if (EOSLogLevel < EOS_ELogLevel::EOS_LOG_Info
+				&& (Algo::AnyOf(Module->GetSuppressedLogStrings_Log(), MessageProjection)
+				|| Algo::AnyOf(Module->GetSuppressedLogCategories_Log(), CategoryProjection)))
+			{
+				EOSLogLevel = EOS_ELogLevel::EOS_LOG_Info;
 			}
 		}
 
-		switch (Message->Level)
+		#define EOSLOG(Level) UE_LOG(LogEOSSDK, Level, TEXT("%s: %s"), *CategoryStr, *MessageStr)
+		switch (EOSLogLevel)
 		{
-		case EOS_ELogLevel::EOS_LOG_Fatal:			EOSLOG_SUPPRESS(Fatal); break;
-		case EOS_ELogLevel::EOS_LOG_Error:			EOSLOG_SUPPRESS(Error); break;
-		case EOS_ELogLevel::EOS_LOG_Warning:		EOSLOG_SUPPRESS(Warning); break;
+		case EOS_ELogLevel::EOS_LOG_Fatal:			EOSLOG(Fatal); break;
+		case EOS_ELogLevel::EOS_LOG_Error:			EOSLOG(Error); break;
+		case EOS_ELogLevel::EOS_LOG_Warning:		EOSLOG(Warning); break;
 		case EOS_ELogLevel::EOS_LOG_Info:			EOSLOG(Log); break;
 		case EOS_ELogLevel::EOS_LOG_Verbose:		EOSLOG(Verbose); break;
 		case EOS_ELogLevel::EOS_LOG_VeryVerbose:	EOSLOG(VeryVerbose); break;
@@ -130,8 +126,7 @@ namespace
 			// do nothing
 			break;
 		}
-#undef EOSLOG
-#undef EOSLOG_SUPPRESS
+		#undef EOSLOG
 	}
 
 	EOS_ELogLevel ConvertLogLevel(ELogVerbosity::Type UELogLevel)
@@ -260,7 +255,22 @@ EOS_EResult FEOSSDKManager::Initialize()
 	{
 		UE_LOG(LogEOSShared, Log, TEXT("%hs Initializing EOSSDK Version:%s"), __FUNCTION__, UTF8_TO_TCHAR(EOS_GetVersion()));
 
-		const FTCHARToUTF8 ProductName(*GetProductName());
+		FString ProductName = GetProductName();
+		constexpr FAsciiSet ValidProductNameChars("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._ !?&()+-:");
+		if (!FAsciiSet::HasOnly(*ProductName, ValidProductNameChars))
+		{
+			UE_LOG(LogEOSShared, Warning, TEXT("ProductName=%s contains invalid characters, please set a valid one"), *ProductName);
+
+			while (TCHAR* BadChar = const_cast<TCHAR*>(FAsciiSet::Skip(*ProductName, ValidProductNameChars)))
+			{
+				if (*BadChar == TCHAR('\0'))
+				{
+					break;
+				}
+				*BadChar = TCHAR(' ');
+			}
+		}
+		const FTCHARToUTF8 ProductNameUtf8(*ProductName);
 		const FTCHARToUTF8 ProductVersion(*GetProductVersion());
 
 		EOS_InitializeOptions InitializeOptions = {};
@@ -269,7 +279,7 @@ EOS_EResult FEOSSDKManager::Initialize()
 		InitializeOptions.AllocateMemoryFunction = &EosMalloc;
 		InitializeOptions.ReallocateMemoryFunction = &EosRealloc;
 		InitializeOptions.ReleaseMemoryFunction = &EosFree;
-		InitializeOptions.ProductName = ProductName.Get();
+		InitializeOptions.ProductName = ProductNameUtf8.Get();
 		InitializeOptions.ProductVersion = ProductVersion.Length() > 0 ? ProductVersion.Get() : nullptr;
 		InitializeOptions.Reserved = nullptr;
 		InitializeOptions.SystemInitializeOptions = nullptr;
@@ -623,10 +633,11 @@ IEOSPlatformHandlePtr FEOSSDKManager::CreatePlatform(const FString& PlatformConf
 	PlatformOptions.TaskNetworkTimeoutSeconds = nullptr;
 
 	EOS_Platform_RTCOptions PlatformRTCOptions = {};
-	PlatformRTCOptions.ApiVersion = 2;
-	UE_EOS_CHECK_API_MISMATCH(EOS_PLATFORM_RTCOPTIONS_API_LATEST, 2);
+	PlatformRTCOptions.ApiVersion = 3;
+	UE_EOS_CHECK_API_MISMATCH(EOS_PLATFORM_RTCOPTIONS_API_LATEST, 3);
 	PlatformRTCOptions.PlatformSpecificOptions = nullptr;
 	PlatformRTCOptions.BackgroundMode = PlatformConfig->RTCBackgroundMode;
+	PlatformRTCOptions.Reserved = nullptr;
 
 	PlatformOptions.RTCOptions = PlatformConfig->bEnableRTC ? &PlatformRTCOptions : nullptr;
 
@@ -783,7 +794,7 @@ void FEOSSDKManager::SetupTicker()
 
 	if (TickerHandle.IsValid())
 	{
-		FTSTicker::GetCoreTicker().RemoveTicker(TickerHandle);
+		FTSTicker::RemoveTicker(TickerHandle);
 		TickerHandle.Reset();
 	}
 
@@ -1174,6 +1185,12 @@ void FEOSSDKManager::Shutdown()
 	}
 }
 
+// TODO: Remove Windows workaround when EOS stops modifying thread priority
+#if PLATFORM_WINDOWS
+extern "C" int __stdcall GetThreadPriority(void* hThread);
+extern "C" void* __stdcall GetCurrentThread(void);
+extern "C" int __stdcall SetThreadPriority(void* hThread, int nPriority);
+#endif
 EOS_EResult FEOSSDKManager::EOSInitialize(EOS_InitializeOptions& Options)
 {
 	OnPreInitializeSDK.Broadcast(Options);
@@ -1181,7 +1198,18 @@ EOS_EResult FEOSSDKManager::EOSInitialize(EOS_InitializeOptions& Options)
 	EOS_InitializeOptions* OptionsPtr = &Options;
 	OnPreInitializeSDK2.Broadcast(OptionsPtr);
 
-	return EOS_Initialize(OptionsPtr);
+#if PLATFORM_WINDOWS
+	void* const hThread = ::GetCurrentThread();
+	const int Priority = ::GetThreadPriority(hThread);
+#endif
+	const EOS_EResult Result = EOS_Initialize(OptionsPtr);
+#if PLATFORM_WINDOWS
+	if (Priority != 0x7fffffff)
+	{
+		::SetThreadPriority(hThread, Priority);
+	}
+#endif
+	return Result;
 }
 
 bool FEOSSDKManager::Exec_Runtime(class UWorld* InWorld, const TCHAR* Cmd, FOutputDevice& Ar)

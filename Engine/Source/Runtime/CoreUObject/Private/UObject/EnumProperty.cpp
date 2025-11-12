@@ -184,10 +184,7 @@ bool TryLoadEnumValueByName(FStructuredArchive::FSlot Slot, FArchive& Underlying
 	if (Enum)
 	{
 		// Make sure enum is properly populated
-		if (Enum->HasAnyFlags(RF_NeedLoad))
-		{
-			UnderlyingArchive.Preload(Enum);
-		}
+		Enum->ConditionalPreload();
 
 		if (Enum->HasAnyEnumFlags(EEnumFlags::Flags))
 		{
@@ -488,7 +485,7 @@ bool FEnumProperty::SameType(const FProperty* Other) const
 	return Super::SameType(Other) && static_cast<const FEnumProperty*>(Other)->Enum == Enum;
 }
 
-EConvertFromTypeResult FEnumProperty::ConvertFromType(const FPropertyTag& Tag, FStructuredArchive::FSlot Slot , uint8* Data, UStruct* DefaultsStruct, const uint8* Defaults)
+EConvertFromTypeResult FEnumProperty::ConvertFromType(const FPropertyTag& Tag, FStructuredArchive::FSlot Slot , uint8* Data, const UStruct* DefaultsStruct, const uint8* Defaults)
 {
 	const EName* TagType = Tag.Type.ToEName();
 	if (!TagType || Tag.Type.GetNumber())

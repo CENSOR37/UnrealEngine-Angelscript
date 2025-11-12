@@ -88,6 +88,7 @@ public:
 public:
 	SLATE_BEGIN_ARGS(SListView<ItemType>)
 		: _ListViewStyle(&FAppStyle::Get().GetWidgetStyle<FTableViewStyle>("ListView"))
+		, _bEnableShadowBoxStyle(false)
 		, _OnGenerateRow()
 		, _OnGeneratePinnedRow()
 		, _OnRefreshRow()
@@ -126,6 +127,10 @@ public:
 		}
 
 		SLATE_STYLE_ARGUMENT( FTableViewStyle, ListViewStyle )
+		
+		SLATE_STYLE_ARGUMENT( FScrollBoxStyle, ShadowBoxStyle )
+
+		SLATE_ARGUMENT( bool, bEnableShadowBoxStyle)
 
 		SLATE_EVENT( FOnGenerateRow, OnGenerateRow )
 
@@ -272,6 +277,10 @@ public:
 
 		this->SetStyle(InArgs._ListViewStyle);
 
+		this->bShouldUseShadowBoxStyle = InArgs._bEnableShadowBoxStyle;
+
+		this->SetShadowBoxStyle(InArgs._ShadowBoxStyle);
+			
 		this->MaxPinnedItems = InArgs._MaxPinnedItems;
 		this->DefaultMaxPinnedItems = InArgs._MaxPinnedItems;
 		this->ScrollBarSlotPadding = InArgs._ScrollBarPadding;
@@ -502,6 +511,8 @@ public:
 
 	virtual FNavigationReply OnNavigation(const FGeometry& MyGeometry, const FNavigationEvent& InNavigationEvent) override
 	{
+		NavigationTypeOnScrollIntoView = EUINavigation::Invalid;
+
 		if (this->HasValidItemsSource() && this->bHandleDirectionalNavigation && (this->bHandleGamepadEvents || InNavigationEvent.GetNavigationGenesis() != ENavigationGenesis::Controller))
 		{
 			const TArrayView<const ItemType> ItemsSourceRef = this->GetItems();
@@ -1318,6 +1329,11 @@ public:
 	{
 		Style = InStyle;
 		SetBackgroundBrush( Style != nullptr ? &Style->BackgroundBrush : FStyleDefaults::GetNoBrush() );
+	}
+
+	void SetShadowBoxStyle(const FScrollBoxStyle* InScrollBoxStyle)
+	{
+		ShadowBoxStyle = InScrollBoxStyle;
 	}
 
 	/** Sets the OnEntryInitializer delegate. This delegate is invoked after initializing an entry being generated, before it may be added to the actual widget hierarchy. */
@@ -2295,7 +2311,8 @@ protected:
 				if (bNavigateOnScrollIntoView)
 				{
 					SelectorItem = NonNullItemToNotifyWhenInView;
-					NavigateToWidget(UserRequestingScrollIntoView, Widget->AsWidget());
+					NavigateToWidget(UserRequestingScrollIntoView, Widget->AsWidget(), ENavigationSource::FocusedWidget, NavigationTypeOnScrollIntoView);
+					NavigationTypeOnScrollIntoView = EUINavigation::Invalid;
 				}
 			
 				OnItemScrolledIntoView.ExecuteIfBound(NonNullItemToNotifyWhenInView, Widget);
@@ -2596,6 +2613,18 @@ protected:
 		}
 	}
 
+	/**
+	* Special handling for navigation events
+	*/
+	virtual void NavigationSelect(const ItemType& InItemToSelect, const FNavigationEvent& InNavigationEvent)
+	{
+		NavigationSelect(InItemToSelect, StaticCast<FInputEvent>(InNavigationEvent));
+
+		// If the navigation requested a scroll into view, then set navigation type
+		NavigationTypeOnScrollIntoView = bNavigateOnScrollIntoView ? InNavigationEvent.GetNavigationType() : EUINavigation::Invalid;
+	}
+
+
 protected:
 	/** A widget generator component */
 	FWidgetGenerator WidgetGenerator;
@@ -2699,6 +2728,9 @@ protected:
 
 	/** If true, the item currently slated to be scrolled into view will also be navigated to after being scrolled in */
 	bool bNavigateOnScrollIntoView = false;
+
+	/** Cached navigation direction to forward to navigate widget call */
+	EUINavigation NavigationTypeOnScrollIntoView = EUINavigation::Invalid;
 
 	/** Style resource for the list */
 	const FTableViewStyle* Style;

@@ -185,7 +185,10 @@ protected:
 	{
 		if(Context.EntriesBeingExecuted.Num() == 1)
 		{
-			Context.ExecutionReachedExit().Broadcast(Context.GetPublicData<>().GetEventName());
+			if (Context.OnExecutionReachedExitCallback)
+			{
+				Context.OnExecutionReachedExitCallback(Context.GetPublicData<>().GetEventName());
+			}
 		}
 		Context.GetPublicDataSafe<>().NumExecutions++;
 	}
@@ -537,7 +540,7 @@ protected:
 	TRigVMLazyValue<T> GetLazyValue(int32 InIndex, T& InMemory, const FProperty* InProperty, TFunction<ERigVMExecuteResult()> InLambda)
 	{
 		const FRigVMMemoryHandle& Handle = GetLazyMemoryHandle(InIndex, (uint8*)&InMemory, InProperty, InLambda);
-		return Handle.GetDataLazily<T>(false, INDEX_NONE);
+		return Handle.GetDataLazily<T>(INDEX_NONE);
 	}
 
 	UE_API void AllocateLazyMemoryHandles(int32 InCount);

@@ -11,19 +11,22 @@ namespace UnrealBuildTool.Rules
 			PublicDependencyModuleNames.AddRange(
 				new string[]
 				{
-					"Chaos",
 					"ComputeFramework",
 					"Core",
 					"CoreUObject",
 					"DeveloperSettings",
 					"Engine",
-					"Landscape",
 					"Foliage",
+					"GeometryAlgorithms",
+					"GeometryCore",
+					"GeometryFramework",
+					"Landscape",
 					"PhysicsCore",
 					"Projects",
 					"RenderCore",
 					"RHI",
 				});
+			SetupModulePhysicsSupport(Target);
 
 			PrivateDependencyModuleNames.AddRange(
 				new string[]
@@ -42,9 +45,12 @@ namespace UnrealBuildTool.Rules
 						"UnrealEd",
 						"Settings",
 						"SourceControl",
+						"InteractiveToolsFramework"
 					});
 			}
 
+			//PublicDefinitions.Add("PCG_DATA_USAGE_LOGGING"); // Generates log to help debug lifetimes of transient resources.
+			//PublicDefinitions.Add("PCG_GPU_KERNEL_PROFILING"); // Enables repeating kernel dispatches every frame to help profiling.
 		}
 	}
 }

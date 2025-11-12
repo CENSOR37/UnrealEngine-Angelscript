@@ -14,7 +14,6 @@
 #include "MassExternalSubsystemTraits.h"
 #endif // UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_6
 #include "MassRequirements.h"
-#include "MassEntityQuery.generated.h"
 
 #define UE_API MASSENTITY_API
 
@@ -48,11 +47,8 @@ struct FMassEntityManager;
  *  A query to be considered valid needs declared at least one EMassFragmentPresence::All, EMassFragmentPresence::Any 
  *  EMassFragmentPresence::Optional fragment requirement.
  */
-USTRUCT()
 struct FMassEntityQuery : public FMassFragmentRequirements, public FMassSubsystemRequirements
 {
-	GENERATED_BODY()
-	
 	static constexpr int32 ArchetypeMatchOverrideSize = MASS_ACHETYPE_OVERRIDE_MAX_SIZE;
 	static constexpr uint32 ArchetypeMatchOverrideAlignment = MASS_ACHETYPE_OVERRIDE_MAX_ALIGNMENT;
 	
@@ -91,6 +87,15 @@ public:
 
 	/** Runs ExecuteFunction on all entities matching Requirements */
 	UE_API void ForEachEntityChunk(FMassExecutionContext& ExecutionContext, const FMassExecuteFunction& ExecuteFunction);
+
+	/**
+	 * Runs ExecuteFunction on entities matching Requirements up to the EntityLimit specified in the ExecutionLimiter.
+	 * Resumes from last index set in Limiter.
+	 * Will always complete the current chunk once the limit is reached.
+	 * Does not account for changes to entity count or organization between iterations (Entities could be skipped).
+	 * Identical to the unlimited version if the Limit exceeds the number of applicable entities.
+	 */
+	UE_API void ForEachEntityChunk(FMassExecutionContext& ExecutionContext, UE::Mass::FExecutionLimiter& Limiter, const FMassExecuteFunction& ExecuteFunction);
 	
 	/** Will first verify that the archetype given with Collection matches the query's requirements, and if so will run the other, more generic ForEachEntityChunk implementation */
 	UE_API void ForEachEntityChunk(const FMassArchetypeEntityCollection& EntityCollection
@@ -122,7 +127,7 @@ public:
 		DirtyCachedData();
 	}
 
-	FORCEINLINE void DirtyCachedData()
+	inline void DirtyCachedData()
 	{
 		EntitySubsystemHash = 0;
 		LastUpdatedArchetypeDataVersion = 0;

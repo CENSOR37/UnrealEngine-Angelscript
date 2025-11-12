@@ -5,6 +5,7 @@
 #include "PCGCommon.h"
 #include "PCGCrc.h"
 #include "Data/PCGDataPtrWrapper.h"
+#include "Data/Registry/PCGDataType.h"
 #include "Metadata/PCGAttributePropertySelector.h"
 #include "Metadata/PCGMetadataCommon.h"
 
@@ -53,7 +54,13 @@ class UPCGData : public UObject
 
 public:
 	UE_API UPCGData(const FObjectInitializer& ObjectInitializer);
-	virtual EPCGDataType GetDataType() const { return EPCGDataType::None; }
+
+	// @todo_pcg To be deprecated when we switch to the new type
+	//UE_DEPRECATED(5.7, "Use the new GetDataTypeId")
+	virtual EPCGDataType GetDataType() const { return EPCGDataType::Any; }
+
+	using TypeInfo = FPCGDataTypeInfo;
+	virtual const FPCGDataTypeBaseId& GetDataTypeId() const { return FPCGDataTypeInfo::AsId(); }
 
 	/** Returns a Crc for this and any connected data. */
 	UE_API FPCGCrc GetOrComputeCrc(bool bFullDataCrc) const;
@@ -73,7 +80,14 @@ public:
 	virtual void ReleaseTransientResources(const TCHAR* InReason = nullptr) {}
 
 	/** If this data is a proxy, returns the underlying data type, otherwise returns this data type. */
-	virtual EPCGDataType GetUnderlyingDataType() const { return GetDataType(); }
+	// @todo_pcg To be deprecated when we switch to the new type
+	// UE_DEPRECATED(5.7, "Use the new GetUnderlyingDataTypeId")
+	virtual EPCGDataType GetUnderlyingDataType() const
+	{
+		return GetUnderlyingDataTypeId().AsLegacyType();
+	}
+
+	virtual FPCGDataTypeBaseId GetUnderlyingDataTypeId() const { return GetDataTypeId(); }
 
 	/** Unique ID for this object instance. */
 	UPROPERTY(Transient)
@@ -395,19 +409,19 @@ class UPCGDataFunctionLibrary : public UBlueprintFunctionLibrary
 public:
 	/** Gets all inputs of the given class type, returning matching tagged data in the OutTaggedData value too */
 	UFUNCTION(BlueprintCallable, Category = Data, meta = (ScriptMethod, DeterminesOutputType = "InDataTypeClass"))
-	static UE_API TArray<UPCGData*> GetTypedInputs(const FPCGDataCollection& InCollection, TArray<FPCGTaggedData>& OutTaggedData, TSubclassOf<UPCGData> InDataTypeClass = nullptr);
+	static UE_API TArray<UPCGData*> GetTypedInputs(const FPCGDataCollection& InCollection, TArray<FPCGTaggedData>& OutTaggedData, TSubclassOf<UPCGData> InDataTypeClass = {});
 
 	/** Gets all inputs of the given class type and on the given pin, returning matching tagged data in the OutTaggedData value too */
 	UFUNCTION(BlueprintCallable, Category = Data, meta = (ScriptMethod, DeterminesOutputType = "InDataTypeClass"))
-	static UE_API TArray<UPCGData*> GetTypedInputsByPin(const FPCGDataCollection& InCollection, const FPCGPinProperties& InPin, TArray<FPCGTaggedData>& OutTaggedData, TSubclassOf<UPCGData> InDataTypeClass = nullptr);
+	static UE_API TArray<UPCGData*> GetTypedInputsByPin(const FPCGDataCollection& InCollection, const FPCGPinProperties& InPin, TArray<FPCGTaggedData>& OutTaggedData, TSubclassOf<UPCGData> InDataTypeClass = {});
 
 	/** Gets all inputs of the given class type and on the given pin label, returning matching tagged data in the OutTaggedData value too */
 	UFUNCTION(BlueprintCallable, Category = Data, meta = (ScriptMethod, DeterminesOutputType = "InDataTypeClass"))
-	static UE_API TArray<UPCGData*> GetTypedInputsByPinLabel(const FPCGDataCollection& InCollection, FName InPinLabel, TArray<FPCGTaggedData>& OutTaggedData, TSubclassOf<UPCGData> InDataTypeClass = nullptr);
+	static UE_API TArray<UPCGData*> GetTypedInputsByPinLabel(const FPCGDataCollection& InCollection, FName InPinLabel, TArray<FPCGTaggedData>& OutTaggedData, TSubclassOf<UPCGData> InDataTypeClass = {});
 
 	/** Gets all inputs of the given class type and having the provided tag, returning matching tagged data in the OutTaggedData value too */
 	UFUNCTION(BlueprintCallable, Category = Data, meta = (ScriptMethod, DeterminesOutputType = "InDataTypeClass"))
-	static UE_API TArray<UPCGData*> GetTypedInputsByTag(const FPCGDataCollection& InCollection, const FString& InTag, TArray<FPCGTaggedData>& OutTaggedData, TSubclassOf<UPCGData> InDataTypeClass = nullptr);
+	static UE_API TArray<UPCGData*> GetTypedInputsByTag(const FPCGDataCollection& InCollection, const FString& InTag, TArray<FPCGTaggedData>& OutTaggedData, TSubclassOf<UPCGData> InDataTypeClass = {});
 
 	/** Adds a data object to a given collection, simpler usage than making a PCGTaggedData object. InTags can be empty. */
 	UFUNCTION(BlueprintCallable, Category = Data, meta = (ScriptMethod, AutoCreateRefTerm = "InTags"))

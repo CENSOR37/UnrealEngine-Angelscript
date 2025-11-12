@@ -3,7 +3,8 @@
 #pragma once
 
 #include "Core/BlendCameraNode.h"
-
+#include "Core/CameraParameters.h"
+#include "Core/CameraParameterReader.h"
 #include "SimpleBlendCameraNode.generated.h"
 
 /**
@@ -24,14 +25,18 @@ class USimpleFixedTimeBlendCameraNode : public USimpleBlendCameraNode
 	GENERATED_BODY()
 
 public:
+	/** Returns the volume of this element */
+	UE_DEPRECATED(5.7, "Now sets the default time, use SetDefaultBlendTime instead")
+	void SetBlendTime(float BlendTimeIn) { BlendTime.Value = BlendTimeIn; }
 
-	GAMEPLAYCAMERAS_API void SetBlendTime(float BlendTimeIn) { BlendTime = BlendTimeIn; }
+	void SetDefaultBlendTime(float BlendTimeIn) { BlendTime.Value = BlendTimeIn; }
 
+	float GetDefaultBlendTime() { return BlendTime.Value; }
 public:
 
 	/** Duration of the blend. */
 	UPROPERTY(EditAnywhere, Category=Blending)
-	float BlendTime = 1.f;
+	FFloatCameraParameter BlendTime = 1.f;
 };
 
 namespace UE::Cameras
@@ -84,6 +89,8 @@ protected:
 	GAMEPLAYCAMERAS_API virtual void OnBuildDebugBlocks(const FCameraDebugBlockBuildParams& Params, FCameraDebugBlockBuilder& Builder) override;
 #endif  // UE_GAMEPLAY_CAMERAS_DEBUG
 
+	TCameraParameterReader<float> BlendTimeReader;
+
 private:
 
 	float BlendFactor = 0.f;
@@ -100,6 +107,7 @@ protected:
 	// FBlendCameraNodeEvaluator interface.
 	GAMEPLAYCAMERAS_API virtual void OnInitialize(const FCameraNodeEvaluatorInitializeParams& Params, FCameraNodeEvaluationResult& OutResult) override;
 	GAMEPLAYCAMERAS_API virtual void OnRun(const FCameraNodeEvaluationParams& Params, FCameraNodeEvaluationResult& OutResult) override;
+	GAMEPLAYCAMERAS_API virtual void OnSerialize(const FCameraNodeEvaluatorSerializeParams& Params, FArchive& Ar) override;
 	GAMEPLAYCAMERAS_API virtual bool OnInitializeFromInterruption(const FCameraNodeBlendInterruptionParams& Params) override;
 
 	float GetTimeFactor() const;

@@ -227,8 +227,6 @@ DECLARE_MEMORY_STAT(TEXT("Stats Descriptions"), STAT_StatDescMemory, STATGROUP_S
 
 #if STATS
 
-#include "Stats/StatsMallocProfilerProxy.h"
-
 TStatIdData TStatId::TStatId_NAME_None;
 
 /*-----------------------------------------------------------------------------
@@ -1255,17 +1253,6 @@ void FThreadStats::CheckForCollectingStartupStats()
 		UE::Stats::DirectStatsCommand(TEXT("stat dumpsum -start"), true);
 	}
 
-#if UE_STATS_MEMORY_PROFILER_ENABLED
-	// Now we can safely enable malloc profiler.
-	if (FStatsMallocProfilerProxy::HasMemoryProfilerToken())
-	{
-		// Enable all available groups and enable malloc profiler.
-		IStatGroupEnableManager::Get().StatGroupEnableManagerCommand(TEXT("all"));
-		FStatsMallocProfilerProxy::Get()->SetState(true);
-		UE::Stats::DirectStatsCommand(TEXT("stat startfileraw"), true);
-	}
-#endif //UE_STATS_MEMORY_PROFILER_ENABLED
-
 	STAT_ADD_CUSTOMMESSAGE_NAME(STAT_NamedMarker, TEXT("CheckForCollectingStartupStats"));
 }
 
@@ -1290,6 +1277,8 @@ void FThreadStats::ExplicitFlush(bool DiscardCallstack)
 
 void FThreadStats::StartThread()
 {
+	AutoRTFM::UnreachableIfClosed("TODO: Can remove if `FEngineLoop` is marked `AUTORTFM_DISABLE`!");
+
 	FThreadStats::FrameDataIsIncomplete(); // make this non-zero
 	check(IsInGameThread());
 	check(!IsThreadingReady());

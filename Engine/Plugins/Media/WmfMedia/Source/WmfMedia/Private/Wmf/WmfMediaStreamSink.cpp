@@ -692,10 +692,8 @@ STDMETHODIMP FWmfMediaStreamSink::ProcessSample(__RPC__in_opt IMFSample* pSample
 		return MF_E_SHUTDOWN;
 	}
 
-	--NumRequestsInFlight;
-	check(NumRequestsInFlight >= 0);
-	--NumRequestsInFlightWithSystem;
-	check(NumRequestsInFlightWithSystem >= 0);
+	NumRequestsInFlight = FMath::Max(NumRequestsInFlight-1, 0);
+	NumRequestsInFlightWithSystem = FMath::Max(NumRequestsInFlightWithSystem-1, 0);
 
 	bool bIdleWaitInProgress = !!OnIdleAction;
 
@@ -860,6 +858,23 @@ void FWmfMediaStreamSink::CopyTextureAndEnqueueSample(IMFSample* pSample)
 	UINT32 DimY;
 	MFGetAttributeSize(CurrentMediaType, MF_MT_FRAME_SIZE, &DimX, &DimY);
 
+	MFVideoArea videoArea = {};
+	Result = CurrentMediaType->GetBlob(MF_MT_MINIMUM_DISPLAY_APERTURE, (UINT8*)&videoArea, sizeof(MFVideoArea), nullptr);
+	if (FAILED(Result))
+	{
+		Result = CurrentMediaType->GetBlob(MF_MT_GEOMETRIC_APERTURE, (UINT8*)&videoArea, sizeof(MFVideoArea), nullptr);
+		if (FAILED(Result))
+		{
+			videoArea.OffsetX.fract = 0;
+			videoArea.OffsetX.value = 0;
+			videoArea.OffsetY.fract = 0;
+			videoArea.OffsetY.value = 0;
+			videoArea.Area.cx = DimX;
+			videoArea.Area.cy = DimY;
+		}
+	}
+
+
 	LONGLONG SampleTime = 0;
 	LONGLONG SampleDuration = 0;
 
@@ -994,7 +1009,7 @@ void FWmfMediaStreamSink::CopyTextureAndEnqueueSample(IMFSample* pSample)
 					Owner->GetDevice(),
 					AdjustTimeStamp(FTimespan::FromMicroseconds(SampleTime / 10), EMediaTrackType::Video),
 					FTimespan::FromMicroseconds(SampleDuration / 10),
-					FIntPoint(DimX, DimY),
+					FIntPoint(videoArea.Area.cx, videoArea.Area.cy),
 					PixelFormat,
 					MediaTextureSampleFormat);
 
@@ -1007,8 +1022,8 @@ void FWmfMediaStreamSink::CopyTextureAndEnqueueSample(IMFSample* pSample)
 				SrcBox.left = 0;
 				SrcBox.top = 0;
 				SrcBox.front = 0;
-				SrcBox.right = DimX;
-				SrcBox.bottom = DimY;
+				SrcBox.right = videoArea.Area.cx;
+				SrcBox.bottom = videoArea.Area.cy;
 				SrcBox.back = 1;
 
 				UE_LOG(LogWmfMedia, VeryVerbose, TEXT("CopySubresourceRegion() ViewIndex:%d Time:%f"), dwViewIndex, FTimespan::FromMicroseconds(SampleTime / 10).GetTotalSeconds());
@@ -1056,7 +1071,7 @@ void FWmfMediaStreamSink::CopyTextureAndEnqueueSample(IMFSample* pSample)
 					}
 
 					uint32 Pitch = (DimX / GPixelFormats[PixelFormat].BlockSizeX) * GPixelFormats[PixelFormat].BlockBytes;
-					TextureSample->Initialize(Data, BufferSize, FIntPoint(DimX, SampleDimY), FIntPoint(DimX, DimY), MediaTextureSampleFormat, Pitch, AdjustTimeStamp(FTimespan::FromMicroseconds(SampleTime / 10), EMediaTrackType::Video), FTimespan::FromMicroseconds(SampleDuration / 10));
+					TextureSample->Initialize(Data, BufferSize, FIntPoint(DimX, SampleDimY), FIntPoint(videoArea.Area.cx, videoArea.Area.cy), MediaTextureSampleFormat, Pitch, AdjustTimeStamp(FTimespan::FromMicroseconds(SampleTime / 10), EMediaTrackType::Video), FTimespan::FromMicroseconds(SampleDuration / 10));
 					pBuffer->Unlock();
 
 					TextureSample->SetPixelFormat(PixelFormat);

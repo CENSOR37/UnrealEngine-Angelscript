@@ -34,17 +34,14 @@ int FOnlineServicesEOSGSModule::GetRegistryPriority()
 
 void FOnlineServicesEOSGSModule::StartupModule()
 {
-	const bool bEnableEOSSplitPlugins = FParse::Param(FCommandLine::Get(), TEXT("EnableEOSSplitPlugins"));
-	if (bEnableEOSSplitPlugins)
-	{
-		FModuleManager::Get().LoadModuleChecked(TEXT("OnlineServicesEpicGameInternal"));
-		FModuleManager::Get().LoadModuleChecked(TEXT("OnlineServicesEpicAccountInternal"));
+	FModuleManager::Get().LoadModuleChecked(TEXT("OnlineServicesInterface"));
 
-		UE_LOG(LogOnlineServices, Verbose, TEXT("EnableEOSSplitPlugins launch parameter detected. Loading OnlineServicesEpicGameInternal and OnlineServicesEpicAccountInternal modules. Skipping FOnlineServicesEOSGSModule startup."));
+	if (TEMP_ShouldUseEpicModularPlugins())
+	{
+		UE_LOG(LogOnlineServices, Verbose, TEXT("TEMP_ShouldUseEpicModularPlugins() = true, skipping FOnlineServicesEOSGSModule startup."));
 		return;
 	}
 
-	FModuleManager::Get().LoadModuleChecked(TEXT("OnlineServicesInterface"));
 	FModuleManager::Get().LoadModuleChecked(TEXT("EOSShared"));
 
 	FOnlineServicesRegistry::Get().RegisterServicesFactory(EOnlineServices::Epic, MakeUnique<FOnlineServicesFactoryEOSGS>(), GetRegistryPriority());

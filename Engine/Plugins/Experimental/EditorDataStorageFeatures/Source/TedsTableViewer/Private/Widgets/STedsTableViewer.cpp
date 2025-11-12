@@ -4,8 +4,8 @@
 
 #include "TedsTableViewerColumn.h"
 #include "Columns/SlateDelegateColumns.h"
+#include "DataStorage/Features.h"
 #include "Elements/Columns/TypedElementUIColumns.h"
-#include "Elements/Common/EditorDataStorageFeatures.h"
 #include "Elements/Framework/TypedElementAttributeBinding.h"
 #include "Elements/Framework/TypedElementDataStorageWidget.h"
 #include "Widgets/STedsTableViewerRow.h"
@@ -42,7 +42,7 @@ namespace UE::Editor::DataStorage
 			FTedsTableViewerModel::FIsItemVisible::CreateSP(this, &STedsTableViewer::IsItemVisible));
 		
 		HeaderRowWidget = SNew( SHeaderRow )
-							.CanSelectGeneratedColumn(true);
+							.CanSelectGeneratedColumn(InArgs._CanSelectGeneratedColumn);
 		
 		IUiProvider* StorageUi = Model->GetDataStorageUiProvider();
 
@@ -166,9 +166,9 @@ namespace UE::Editor::DataStorage
 		RefreshColumnWidgets();
 	}
 
-	void STedsTableViewer::AddCustomColumn(const TSharedRef<FTedsTableViewerColumn>& InColumn)
+	void STedsTableViewer::AddCustomRowWidget(const TSharedRef<FTedsTableViewerColumn>& InColumn)
 	{
-		Model->AddCustomColumn(InColumn);
+		Model->AddCustomRowWidget(InColumn);
 		RefreshColumnWidgets();
 	}
 

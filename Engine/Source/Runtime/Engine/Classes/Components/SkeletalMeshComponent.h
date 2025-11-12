@@ -17,12 +17,14 @@
 #include "SingleAnimationPlayData.h"
 #include "Animation/PoseSnapshot.h"
 #include "ClothingSystemRuntimeTypes.h"
-#include "ClothingSimulationInterface.h"
-#include "ClothingSimulationFactory.h"
 #include "Animation/AttributesRuntime.h"
 #include "Chaos/Serialization/SerializedDataBuffer.h"
 #if WITH_ENGINE
 #include "Engine/PoseWatchRenderData.h"
+#endif
+#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_7
+#include "ClothingSimulationInterface.h"
+#include "ClothingSimulationFactory.h"
 #endif
 
 #include "SkeletalMeshComponent.generated.h"
@@ -36,13 +38,15 @@ class UAnimInstance;
 class UPhysicalMaterial;
 class USkeletalMesh;
 class USkeletalMeshComponent;
+struct FClothCollisionData;
 struct FClothCollisionSource;
+struct FClothingSimulationInstance;
 struct FConstraintInstance;
 struct FConstraintProfileProperties;
 struct FNavigableGeometryExport;
 struct FCompactPose;
 
-namespace UE::AnimNext
+namespace UE::UAF
 {
 	class FDataRegistry;	// Temporary
 }
@@ -948,7 +952,8 @@ public:
 	FPlasticDeformationEventSignature OnPlasticDeformation;
 
 	/** Class of the object responsible for  */
-	UPROPERTY(EditAnywhere, Category = Clothing)
+	UE_DEPRECATED(5.7, "This property will be removed since the ClothingSimulationFactory is no longer set per component.")
+	UPROPERTY()
 	TSubclassOf<class UClothingSimulationFactory> ClothingSimulationFactory;
 
 	struct FPendingRadialForces
@@ -997,7 +1002,10 @@ public:
 	UFUNCTION(BlueprintInternalUseOnly)
 	ENGINE_API class UClass*  GetAnimClass();
 
-	/** Set the anim instance class. Clears and re-initializes the anim instance with the new class and sets animation mode to 'AnimationBlueprint' */
+	/**
+	 * Set the anim instance class. Clears and re-initializes the anim instance with the new class and sets animation mode to 'AnimationBlueprint'
+	 * This function will fail with a warning if it is called while the current anim instance is evaluating (e.g. from an anim notify).
+	 */
 	UFUNCTION(BlueprintCallable, Category = "Components|SkeletalMesh", meta = (Keywords = "AnimBlueprint", DisplayName = "Set Anim Instance Class"))
 	ENGINE_API virtual void SetAnimInstanceClass(class UClass* NewClass);
 
@@ -1539,20 +1547,39 @@ public:
 	bool IsClothBoundToMasterComponent() const { return IsClothBoundToLeaderComponent(); }
 
 	/** Get the current clothing simulation (read only) */
-	ENGINE_API const IClothingSimulation* GetClothingSimulation() const;
-	
+	UE_DEPRECATED(5.7, "Use GetClothingSimulationInstances instead.")
+	ENGINE_API const class IClothingSimulation* GetClothingSimulation() const;
+
 	/** Get the current clothing simulation (read/write) */
-	ENGINE_API IClothingSimulation* GetClothingSimulation();
+	UE_DEPRECATED(5.7, "Use GetClothingSimulationInstances instead.")
+	ENGINE_API class IClothingSimulation* GetClothingSimulation();
 
 	/** Get the current clothing simulation context (read only) */
-	ENGINE_API const IClothingSimulationContext* GetClothingSimulationContext() const;
+	UE_DEPRECATED(5.7, "Use GetClothingSimulationInstances instead.")
+	ENGINE_API const class IClothingSimulationContext* GetClothingSimulationContext() const;
 	
 	/** Get the current clothing simulation context (read/write) */
-	ENGINE_API IClothingSimulationContext* GetClothingSimulationContext();
+	ENGINE_API class IClothingSimulationContext* GetClothingSimulationContext();
 	
-	/** Get the current interactor for a clothing simulation, if the current simulation supports runtime interaction. */
-	UFUNCTION(BlueprintCallable, Category=Clothing)
-	ENGINE_API UClothingSimulationInteractor* GetClothingSimulationInteractor() const;
+	/** Get the current clothing simulation instances (read only) */
+	const TArray<FClothingSimulationInstance>& GetClothingSimulationInstances() const
+	{
+		return ClothingSimulationInstances;
+	}
+
+	/** Get the current clothing simulation instances (read/write) */
+	TArray<FClothingSimulationInstance>& GetClothingSimulationInstances()
+	{
+		return ClothingSimulationInstances;
+	}
+
+	/**
+	 * Get the interactor for a clothing simulation, if that simulation supports runtime interaction.
+	 * @param ClothingDataName the name of a clothing data that determines the simulation, or NAME_None to get the interactor of the first registered simulation if any.
+	 * @note Using NAME_None when there are clothing data of different types on the Skeletal Mesh asset will cause a warning.
+	 */
+	UFUNCTION(BlueprintCallable, Category = Clothing)
+	ENGINE_API UClothingSimulationInteractor* GetClothingSimulationInteractor(const FName ClothingAssetName = NAME_None) const;
 
 	/** Callback when the parallel clothing task finishes, copies needed data back to component for gamethread */
 	ENGINE_API void CompleteParallelClothSimulation();
@@ -1584,21 +1611,9 @@ private:
 	/** previous root body scale to compare the difference when the actor scale is updated. */
 	FVector3f PrevRootRigidBodyScale;
 
-	/** 
-	 * Clothing simulation objects.
-	 * ClothingSimulation is responsible for maintaining and siulating clothing actors
-	 * ClothingSimulationContext is a datastore for simulation data sent to the clothing thread
-	 */
-	IClothingSimulation* ClothingSimulation;
-	IClothingSimulationContext* ClothingSimulationContext;
-
-	/** 
-	 * Object responsible for interacting with the clothing simulation.
-	 * Blueprints and code can call/set data on this from the game thread and the next time
-	 * it is safe to do so the interactor will sync to the simulation context
-	 */
+	/** Clothing simulation instance. */
 	UPROPERTY(Transient)
-	TObjectPtr<UClothingSimulationInteractor> ClothingInteractor;
+	TArray<FClothingSimulationInstance> ClothingSimulationInstances;
 
 	/** Array of sources for cloth collision */
 	TArray<FClothCollisionSource> ClothCollisionSources;
@@ -1620,9 +1635,6 @@ private:
 	 * external callers to trigger writebacks
 	 */
 	ENGINE_API void WritebackClothingSimulationData();
-
-	/** Gets the factory responsible for building the clothing simulation and simulation contexts */
-	ENGINE_API UClothingSimulationFactory* GetClothingSimFactory() const;
 
 protected:
 
@@ -1679,14 +1691,10 @@ public:
 	/** Tick Clothing Animation , basically this is called inside TickComponent */
 	ENGINE_API void TickClothing(float DeltaTime, FTickFunction& ThisTickFunction);
 
-	/** Store cloth simulation data into OutClothSimData */
-	UE_DEPRECATED(5.2, "Use GetUpdateClothSimulationData_AnyThread instead.")
-	ENGINE_API void GetUpdateClothSimulationData(TMap<int32, FClothSimulData>& OutClothSimData, USkeletalMeshComponent* OverrideLocalRootComponent = nullptr);
-
 	/** Store cloth simulation data into OutClothSimulData. Override USkinnedMeshComponent. */
 	ENGINE_API virtual void GetUpdateClothSimulationData_AnyThread(TMap<int32, FClothSimulData>& OutClothSimulData, FMatrix& OutLocalToWorld, float& OutClothBlendWeight) const override;
 
-	/** Remove clothing actors from their simulation */
+	UE_DEPRECATED(5.7, "Use ReleaseAllClothingResources instead.")
 	ENGINE_API void RemoveAllClothingActors();
 
 	/** Remove all clothing actors from their simulation and clear any other necessary clothing data to leave the simulations in a clean state */
@@ -1875,6 +1883,14 @@ public:
 	ENGINE_API virtual void OnComponentCollisionSettingsChanged(bool bUpdateOverlaps=true) override;
 	ENGINE_API virtual void SetPhysMaterialOverride(UPhysicalMaterial* NewPhysMaterial) override;
 	ENGINE_API virtual bool GetSquaredDistanceToCollision(const FVector& Point, float& OutSquaredDistance, FVector& OutClosestPointOnCollision) const override;
+
+	/**
+	 *	Enables or disables per poly collision. This will recreate the physics state.
+	 *
+	 *	@param bEnablePerPolyCollision	Whether per poly collision should be enabled or disabled.
+	 */
+	UFUNCTION(BlueprintCallable, Category="Physics")
+	ENGINE_API void SetEnablePerPolyCollision(bool bInEnablePerPolyCollision);
 
 	/**
 	 *	Enables or disables gravity for the given bone.
@@ -2142,6 +2158,9 @@ public:
 
 	/** Instantiates only the bodies given a physics asset, not the constraints. The Created bodies are owned by the calling code and must be freed when necessary.*/
 	ENGINE_API void InstantiatePhysicsAssetBodies(const UPhysicsAsset& PhysAsset, TArray<FBodyInstance*>& OutBodies, FPhysScene* PhysScene = nullptr, USkeletalMeshComponent* OwningComponent = nullptr, int32 UseRootBodyIndex = INDEX_NONE, const FPhysicsAggregateHandle& UseAggregate = FPhysicsAggregateHandle()) const;
+
+	/** Instantiates only the bodies given a physics asset, not the constraints. Instead of reading the current component state, this reads the ref-pose from the reference skeleton of the mesh. Useful if trying to create bodies to be used during any evaluation work. The Created bodies are owned by the calling code and must be freed when necessary.*/
+	ENGINE_API void InstantiatePhysicsAssetBodiesRefPose(const UPhysicsAsset& PhysAsset, TArray<FBodyInstance*>& OutBodies, FPhysScene* PhysScene = nullptr, USkeletalMeshComponent* OwningComponent = nullptr, int32 UseRootBodyIndex = INDEX_NONE, const FPhysicsAggregateHandle& UseAggregate = FPhysicsAggregateHandle()) const;
 
 	/** Instantiates bodies given a physics asset like InstantiatePhysicsAsset but instead of reading the current component state, this reads the ref-pose from the reference skeleton of the mesh. Useful if trying to create bodies to be used during any evaluation work */
 	ENGINE_API void InstantiatePhysicsAssetRefPose(const UPhysicsAsset& PhysAsset, const FVector& Scale3D, TArray<FBodyInstance*>& OutBodies, TArray<FConstraintInstance*>& OutConstraints, FPhysScene* PhysScene = nullptr, USkeletalMeshComponent* OwningComponent = nullptr, int32 UseRootBodyIndex = INDEX_NONE, const FPhysicsAggregateHandle& UseAggregate = FPhysicsAggregateHandle(), bool bCreateBodiesInRefPose = false) const;
@@ -2467,7 +2486,7 @@ protected:
 	ENGINE_API void CopyChildrenClothCollisionsToParent();
 
 	/** find if this component has collisions for clothing and return the results calculated by bone transforms */
-	ENGINE_API void FindClothCollisions(FClothCollisionData& OutCollisions);
+	ENGINE_API void FindClothCollisions(FClothCollisionData& OutCollisions) const;
 
 #endif
 
@@ -2484,8 +2503,8 @@ protected:
 
 	ENGINE_API virtual bool ShouldBlendPhysicsBones() const;
 
-	/** Extract collisions for cloth from this component (given a component we want to apply the data to) */
-	static ENGINE_API void ExtractCollisionsForCloth(USkeletalMeshComponent* SourceComponent,  UPhysicsAsset* PhysicsAsset, USkeletalMeshComponent* DestClothComponent, FClothCollisionData& OutCollisions, FClothCollisionSource& ClothCollisionSource);
+	UE_DEPRECATED(5.7, "Use ClothCollisionSource::ExtractCollisions() instead.")
+	static ENGINE_API void ExtractCollisionsForCloth(USkeletalMeshComponent* SourceComponent, UPhysicsAsset* PhysicsAsset, USkeletalMeshComponent* DestClothComponent, FClothCollisionData& OutCollisions, FClothCollisionSource& ClothCollisionSource);
 
 	/** Notify called just before syncing physics update, called only if bNotifySyncComponentToRBPhysics flag is set */
 	virtual void OnSyncComponentToRBPhysics() { }
@@ -2725,7 +2744,7 @@ private:
 	/** Register/Unregister for OnLODRequiredBonesUpdate callback */
 	ENGINE_API FDelegateHandle RegisterOnLODRequiredBonesUpdate_Member(const FOnLODRequiredBonesUpdate& Delegate);
 	ENGINE_API void UnregisterOnLODRequiredBonesUpdate_Member(const FDelegateHandle& DelegateHandle);
-	friend class UE::AnimNext::FDataRegistry;
+	friend class UE::UAF::FDataRegistry;
 	
 private:
 

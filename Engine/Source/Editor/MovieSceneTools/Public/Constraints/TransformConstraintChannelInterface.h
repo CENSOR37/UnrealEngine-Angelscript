@@ -39,7 +39,7 @@ struct ITransformConstraintChannelInterface
 	/** Add an active/inactive key to the constraint channel if needed and does the transform compensation on the transform channels. */
 	virtual bool SmartConstraintKey(
 		UTickableTransformConstraint* InConstraint, const TOptional<bool>& InOptActive,
-		const FFrameNumber& InTime, const TSharedPtr<ISequencer>& InSequencer) = 0;
+		const TRange<FFrameNumber>& InTimeRange, const TSharedPtr<ISequencer>& InSequencer) = 0;
 
 	/** Add keys on the transform channels of the object that the handle wraps. */
 	virtual void AddHandleTransformKeys(
@@ -54,8 +54,7 @@ protected:
 	MOVIESCENETOOLS_API ITransformConstraintChannelInterface();
 
 	static MOVIESCENETOOLS_API bool CanAddKey(const FMovieSceneConstraintChannel& InActiveChannel, const FFrameNumber& InTime, bool& ActiveValue);
-	static MOVIESCENETOOLS_API void CleanDuplicates(FMovieSceneConstraintChannel& InOutActiveChannel,
-		const FFrameNumber& InTime, const bool InValueToClean, TArray<FFrameNumber>& OutTimesRemoved);
+	static MOVIESCENETOOLS_API void CleanDuplicates(FMovieSceneConstraintChannel& InOutActiveChannel, TArray<FFrameNumber>& OutTimesRemoved);
 
 	void Initialize();
 	void Shutdown();

@@ -4,7 +4,6 @@ using System;
 using System.IO;
 using UnrealBuildBase;
 using UnrealBuildTool;
-using AutomationScripts;
 using EpicGames.Core;
 using System.Linq;
 using Microsoft.Extensions.Logging;
@@ -225,168 +224,149 @@ namespace AutomationTool
 			}
 			return DebuggerAttached;
 		}
-	}
+	};
 
-	// Mirrors FMultiServerDefinition from the MultiServerReplication plugin
-	class MultiServerDefinition
-	{
-		public string LocalId = "0";
-		public int ListenPort = 0;
+	[Help(@"Launches multiple server processes for a project using the MultiServerReplication plugin.
 
-		public override string ToString()
-		{
-			return "MultiServerDefinition: LocalId \"" + LocalId + "\", ListenPort " + ListenPort;
-		}
-	}
+Example running 2 hosts locally with a single proxy server & client:
+	-cook -notimeouts -numservers=2 -client=proxy -proxyclientcount=1 -proxycycleprimary
 
-	// MultiServerDefinition plus additional information only used by this command
-	class MultiServerInstanceInfo
-	{
-		public MultiServerDefinition Definition = null;
-		public int GameListenPort = 0;
-
-		public MultiServerInstanceInfo(MultiServerDefinition definition)
-		{
-			Definition = definition;
-		}
-	}
-
-	[Help("Launches multiple server processes for a project using the MultiServerReplication plugin.")]
-	[Help("project=<project>", "Project to open. Will search current path and paths in ueprojectdirs.")]
-	[Help("map=<MapName>", "Map to load on startup.")]
+Example running 4 clients locally connecting to single proxy server w/ a non-local cluster of 3:
+	-cook -notimeouts -client=proxy -proxyclientcount=4 -proxycycleprimary -nonlocalservers=172.27.63.109:9001,172.27.63.109:9002,172.27.63.109:9003
+	")]
+	[Help("Project=<project>", "Project to open. Will search current path and paths in ueprojectdirs. Defaults to current project (in uShell).")]
+	[Help("Map=<MapName>", "Map to load on startup.")]
 	public class LaunchMultiServer : BuildCommand, IProjectParamsHelpers
 	{
-		private enum ProcessLaunchType
+		// We will use a convention where ServerId 1 will start at BaseGameListenPort + 1;
+		public int BaseGameListenPort = 9000;
+		public int ProxyServerBasePort = -1;
+
+		[CommandLine, Help("CustomConfig=<Section>", "Read a different section of the Project's GameConfig for default values")]
+		public string CustomConfig = "";
+
+		[CommandLine, Help("NumServers=##", "Set the fleet size of servers (default: 2)")]
+		public int NumServers = -1;
+
+		[CommandLine(ListSeparator = ','), Help("NonLocalServers=Address1:Port1,Address2:Port2,etc.", "Specify servers that are not hosted locally but belong to the same fleet")]
+		public List<string> NonLocalServers = new List<string>();
+
+		[CommandLine("-Client", ListSeparator = ','), Help("Client=<Type>", "Specify the client type to connect with (proxy or direct or proxy,direct)")]
+		public List<string> ClientType = new List<string>();
+
+		[CommandLine, Help("ProxyServerCount=##", "Specify how many proxy servers to launch in client=proxy mode")]
+		public int ProxyServerCount = 1;
+
+		[CommandLine, Help("ProxyClientCount=##", "Specify how many clients to launch PER SERVER in client=proxy mode")]
+		public int ProxyClientCount = 1;
+
+		[CommandLine, Help("ProxyBotCount=##", "Specify how many bots to launch PER SERVER in client=proxy mode")]
+		public int ProxyBotCount = 0;
+
+		[CommandLine, Help("ProxyClientPrimary=##", "Specify which game server to prefer as the initial proxy connection, as an integer or the string \"random\"")]
+		public string ProxyClientPrimary = "";
+
+		[CommandLine, Help("ProxyCyclePrimary", "Specify that each subsequent proxy client should choose a different server")]
+		public bool ProxyCyclePrimary = false;
+
+		[CommandLine, Help("NoTimeouts", "Disable timeouts (recommended for debugging)")]
+		public bool NoTimeouts = false;
+
+		[CommandLine, Help("NoConsole", "Disable launching a console (not recommended, but may improve performance)")]
+		public bool NoConsole = false;
+
+		[CommandLine, Help("NoNewConsole", "Disable launching the new style console")]
+		public bool NoNewConsole = false;
+
+		[CommandLine, Help("AttachToServers", "Force Visual Studio to attach to the servers when launched (requires VS be launched or it will hang)")]
+		public bool AttachToServers = false;
+
+		[CommandLine, Help("AttachToClients", "Force Visual Studio to attach to the clients when launched (requires VS be launched or it will hang)")]
+		public bool AttachToClients = false;
+
+		[CommandLine, Help("CommonArgs", "Specify arguments that are run by all processes")]
+		public string CommonArgs = "";
+
+		[CommandLine, Help("Matchmake", "Project will use a matchmaking service to connect servers instead of passing the -MultiServerPeers and -ProxyGameServers options to servers.")]
+		public bool Matchmake = false;
+
+		// We should only parse the commandline arguments once, since doing so multiple times will add entries to the List<> args.
+		bool bParsedCommandLineArguments = false;
+
+		protected enum ProcessLaunchType
 		{
 			Server,
 			DirectClient,
 			ProxyServer,
-			ProxyClient
+			ProxyClient,
+			ProxyBot
 		}
 
+		protected virtual void ParseCommandLineArguments()
+		{
+			if (!bParsedCommandLineArguments)
+			{
+				// We need to prepend the '-' back on to all of the Parameters for ParseArguments to work
+				UnrealBuildTool.CommandLine.ParseArguments(Params.Select(x => $"-{x}"), this);
+				bParsedCommandLineArguments = true;
+			}
+		}
+
+		/// <summary>
+		/// The entry point for the build command
+		/// </summary>
 		public override ExitCode Execute()
 		{
 			Logger.LogInformation("********** RUN MULTISERVER COMMAND STARTED **********");
 			var StartTime = DateTime.UtcNow;
 
-			// Parse server configuration from ini files
-			ConfigHierarchy ProjectGameConfig = ConfigCache.ReadHierarchy(ConfigHierarchyType.Game, DirectoryReference.FromFile(ProjectPath), UnrealTargetPlatform.Win64);
+			ParseCommandLineArguments();
+			ReadConfiguration();
+			int TotalNumServers = NumServers;
 
-			const String ServerDefConfigSection = "/Script/MultiServerConfiguration.MultiServerSettings";
-			const String ProxyConfigSection = "/Script/MultiServerConfiguration.Proxy";
+			// CommonArgs are used for all instances spawned
+			CommonArgs += (CustomConfig?.Length > 0) ? $" -CustomConfig={CustomConfig}" : "";
 
-			ProjectGameConfig.TryGetValuesGeneric(ServerDefConfigSection, "ServerDefinitions", out MultiServerDefinition[] ConfigServerDefs);
-
-			if (ConfigServerDefs != null && ConfigServerDefs.Length > 0)
+			// These are servers not on our local host
+			string[] NonLocalServerAddresses = NonLocalServers.ToArray();
+			if (NonLocalServerAddresses.Length > TotalNumServers)
 			{
-				// Use a dictionary to store ServerDefs by unqiue ID
-				Dictionary<string, MultiServerInstanceInfo> UniqueServerInfos = new Dictionary<string, MultiServerInstanceInfo>();
-
-				var GameListenPort = 7777;
-
-				// Check for duplicates and build peer list
-				string PeerList = "";
-				for (int i = 0; i < ConfigServerDefs.Length; i++)
-				{
-					if (UniqueServerInfos.TryAdd(ConfigServerDefs[i].LocalId, new MultiServerInstanceInfo(ConfigServerDefs[i])))
-					{
-						PeerList += String.Format("127.0.0.1:{0}{1}", ConfigServerDefs[i].ListenPort, i < (ConfigServerDefs.Length - 1) ? "," : "");
-						UniqueServerInfos[ConfigServerDefs[i].LocalId].GameListenPort = GameListenPort++;
-					}
-					else
-					{
-						Logger.LogInformation("MultiServer server definition with duplicate ID {0}, ignoring duplicate entry {1}", ConfigServerDefs[i].LocalId, ConfigServerDefs[i]);
-					}
-				}
-
-				StartProcessesForServerInfos(UniqueServerInfos, ProcessLaunchType.Server, " -MultiServerPeers=" + PeerList);
-
-				if (ParseParam("client"))
-				{
-					string[] ClientValues = ParseParamValue("client").Split(',');
-
-					foreach (string ClientValue in ClientValues)
-					{
-						if (ClientValue == "direct")
-						{
-							Logger.LogInformation("Starting direct client instances connecting to MultiServer instances");
-							StartProcessesForServerInfos(UniqueServerInfos, ProcessLaunchType.DirectClient, "");
-						}
-						else if (ClientValue == "proxy")
-						{
-							int ClientCountTotal = 1;
-							if (ParseParam("proxyclientcount"))
-							{
-								string ClientCountStr = ParseParamValue("proxyclientcount", null);
-								Int32.TryParse(ClientCountStr, out ClientCountTotal);
-							}
-
-							int BotCountTotal = 0;
-							if (ParseParam("proxybotcount"))
-							{
-								string ProxyBotCountStr = ParseParamValue("proxybotcount", null);
-								Int32.TryParse(ProxyBotCountStr, out BotCountTotal);
-							}
-
-							int ProxyServerCount = 1;
-							if (ParseParam("proxyservercount"))
-							{
-								string ProxyServerCountStr = ParseParamValue("proxyservercount", null);
-								Int32.TryParse(ProxyServerCountStr, out ProxyServerCount);
-							}
-
-							var FirstProxyListeningPort = 8000;
-							ProjectGameConfig.TryGetValue(ProxyConfigSection, "ListenPort", out FirstProxyListeningPort);
-
-							int TotalClientCount = 0;
-							int TotalBotCount = 0;
-
-							var ProjectName = ProjectUtils.GetShortProjectName(ProjectPath);
-
-							var ProxyListeningPort = FirstProxyListeningPort;
-							for (int ProxyServerIndex = 0; ProxyServerIndex < ProxyServerCount; ++ProxyServerIndex)
-							{
-								Logger.LogInformation("Starting proxy server on port {0} connected to MultiServer instances", ProxyListeningPort);
-								{
-									var ProxyServerAdditionalParams = String.Format(" -port={0} -ConsoleTitle=\"{1} Proxy Server {2}\" -SessionName=\"{1} Proxy Server {2}\" -log={1}ProxyServer-{2}.log ", ProxyListeningPort, ProjectName, ProxyServerIndex + 1);
-									StartProcessesForServerInfos(UniqueServerInfos, ProcessLaunchType.ProxyServer, ProxyServerAdditionalParams);
-								}
-
-								int NumClientsPerServer = ClientCountTotal / ProxyServerCount;
-								int NumExtraClients = ClientCountTotal % ProxyServerCount;
-								int NumClientsToSpawn = NumClientsPerServer + (ProxyServerIndex < NumExtraClients ? 1 : 0);
-								for (int ClientIndex = 0; ClientIndex < NumClientsToSpawn; ClientIndex++)
-								{
-									++TotalClientCount;
-									var ProxyClientAdditionalParams = String.Format("127.0.0.1:{0} -ConsoleTitle=\"{1} Proxy Client {2}\" -SessionName=\"{1} Proxy Client {2}\" -log={1}ProxyClient-{2}.log -SaveWinPos={2} ", ProxyListeningPort, ProjectName, TotalClientCount);
-					
-									StartProcessesForServerInfos(UniqueServerInfos, ProcessLaunchType.ProxyClient, ProxyClientAdditionalParams);
-								}
-								
-								int NumBotsPerServer = BotCountTotal / ProxyServerCount;
-								int NumExtraBots = BotCountTotal % ProxyServerCount;
-								int NumBotsToSpawn = NumBotsPerServer + (ProxyServerIndex < NumExtraBots ? 1 : 0);
-								for (int BotIndex = 0; BotIndex < NumBotsToSpawn; BotIndex++)
-								{
-									++TotalBotCount;
-									var BotClientAdditionalParams = String.Format("127.0.0.1:{0} -log={2}ProxyBot-{1}.log -log -nullrhi -bot -nosound -unattended -nosplash ", ProxyListeningPort, TotalBotCount, ProjectName);
-									BotClientAdditionalParams += String.Format("-ConsoleTitle=\"{0} Proxy Bot Client {1}\" -SessionName=\"{0} Proxy Bot Client {1}\" ", ProjectName, TotalBotCount);
-									if (!ParseParam("nonewconsole"))
-									{
-										BotClientAdditionalParams += " -newconsole ";
-									}
-									StartProcessesForServerInfos(UniqueServerInfos, ProcessLaunchType.ProxyClient, BotClientAdditionalParams);
-								}
-								
-								++ProxyListeningPort;
-							}
-						}
-					}
-				}
+				Logger.LogWarning($"Specified more NonLocalServers=({NonLocalServerAddresses.Length}) than NumServers={TotalNumServers}. Inferring that we want to run with no local servers and only non-local servers. Setting NumServers={NonLocalServerAddresses.Length}.");
+				TotalNumServers = NonLocalServerAddresses.Length;
 			}
-			else
+			int NumLocalServers = TotalNumServers - NonLocalServerAddresses.Length;
+
+			// Start-up the servers first
+			Logger.LogInformation($"Launching {NumLocalServers} Local Servers for {TotalNumServers} Total Servers");
+			string[] LocalGameServerAddresses = StartProcessesForDedicatedServers(NumLocalServers, NonLocalServerAddresses, CommonArgs);
+
+			// Generate all of the GameServerAddresses by merging the local & non-local servers
+			string[] AllGameServerAddresses = new string[TotalNumServers];
+			LocalGameServerAddresses.CopyTo(AllGameServerAddresses, 0);
+			NonLocalServerAddresses.CopyTo(AllGameServerAddresses, LocalGameServerAddresses.Length);
+
+			// Now start-up the clients
+			foreach (string ClientValue in ClientType)
 			{
-				Logger.LogInformation("No server configs found in {0}, not starting any servers.", ServerDefConfigSection);
+				if (ClientValue.ToLower() == "direct")
+				{
+					Logger.LogInformation("Starting direct client instances connecting to MultiServer instances");
+					StartProcessesForClients(ProcessLaunchType.DirectClient, AllGameServerAddresses, CommonArgs);
+				}
+				else if (ClientValue.ToLower() == "proxy")
+				{
+					Logger.LogInformation($"Starting {ProxyServerCount} Proxy Servers each with {ProxyClientCount} Clients and {ProxyBotCount} Bots");
+
+					string[] LocalProxyAddresses = GenerateLocalServerAddressRange(ProxyServerCount, ProxyServerBasePort);
+					StartProcessesForProxyServer(LocalProxyAddresses, AllGameServerAddresses, CommonArgs);
+
+					StartProcessesForClients(ProcessLaunchType.ProxyClient, LocalProxyAddresses, CommonArgs, ProxyClientCount);
+					StartProcessesForClients(ProcessLaunchType.ProxyBot, LocalProxyAddresses, $"{CommonArgs} -nullrhi -bot -nosound -unattended -nosplash", ProxyBotCount);
+				}
+				else
+				{
+					Logger.LogWarning($"Unknown client type specified: {ClientValue}");
+				}
 			}
 
 			Logger.LogInformation("Run command time: {0:0.00} s", (DateTime.UtcNow - StartTime).TotalMilliseconds / 1000);
@@ -395,20 +375,222 @@ namespace AutomationTool
 			return ExitCode.Success;
 		}
 
-		private void StartProcessesForServerInfos(Dictionary<string, MultiServerInstanceInfo> ServerInfos, ProcessLaunchType LaunchType, string AdditionalParameters)
+		/// <summary>
+		/// Reads the configuration from the CustomConfig specified.  If no CustomConfig was specified, then rely solely on the command-line parameters.
+		/// The command-line parameters should always take precedence.
+		/// </summary>
+		protected void ReadConfiguration()
 		{
-			const int PauseBetweenProcessMS = 500;
+			// Parse server configuration from ini files
+			ConfigHierarchy ProjectGameConfig = ConfigCache.ReadHierarchy(ConfigHierarchyType.Game, DirectoryReference.FromFile(ProjectPath), UnrealTargetPlatform.Win64, CustomConfig);
+
+			const String ServerDefConfigSection = "/Script/MultiServerConfiguration.MultiServerSettings";
+			const String ProxyConfigSection = "/Script/MultiServerConfiguration.Proxy";
+
+			if (ProxyServerBasePort > 0)
+			{
+				Logger.LogInformation($"Using specified ProxyServerBasePort {ProxyServerBasePort}");
+			}
+			else if (ProjectGameConfig.TryGetValue(ProxyConfigSection, "ListenPort", out ProxyServerBasePort))
+			{
+				Logger.LogInformation($"Found {ProxyConfigSection}.ListenPort setting ProxyServerBasePort to {ProxyServerBasePort}");
+			}
+			else
+			{
+				ProxyServerBasePort = BaseGameListenPort + 2000;
+				Logger.LogWarning($"Could not find {ProxyConfigSection}.ListenPort in Game Config File {ProjectGameConfig} Defaulting ProxyServerBasePort to {ProxyServerBasePort}");
+			}
+
+			int TotalNumServers = NumServers;
+			if (TotalNumServers < 0)
+			{
+				if (!ProjectGameConfig.TryGetValue(ServerDefConfigSection, "TotalNumServers", out TotalNumServers))
+				{
+					TotalNumServers = 2;
+					Logger.LogWarning($"Could not find {ServerDefConfigSection}.TotalNumServers in Game Config File {ProjectGameConfig} Defaulting to {TotalNumServers}");
+				}
+			}
+			NumServers = TotalNumServers;
+		}
+
+		/// <summary>
+		/// Given the number of local servers and the base port, generate the array of address:port for that range of ports
+		/// </summary>
+		/// <param name="NumLocalServers">The number of servers in the localhost range</param>
+		/// <param name="BasePort">The port to start enumerating at</param>
+		/// <returns>The address range of servers: ["127.0.0.1:BasePort+1", ..., "127.0.0.1::BasePort+NumLocalServers"]</returns>
+		string[] GenerateLocalServerAddressRange(int NumLocalServers, int BasePort)
+		{
+			string[] LocalServers = new string[NumLocalServers];
+			for (int i = 0; i < NumLocalServers; ++i)
+			{
+				// It's important to note that Unreal does not handle "localhost" properly, it needs to be the loopback address
+				LocalServers[i] = $"127.0.0.1:{BasePort + i + 1}";
+			}
+
+			return LocalServers;
+		}
+
+		/// <summary>
+		///	Starts all of the server processes that should execute on the local host.
+		/// </summary>
+		/// <param name="NumLocalServers">The number of local servers to spin-up as part of the total server cluster(the total cluster consistent of these local servers + NonLocalServers).</param>
+		/// <param name="NonLocalServers">Specify servers that are not running on the local machine but contribute to the Metaverse</param>
+		/// <param name="AdditionalServerArguments">These are extra parameters that the server processes should put on the command-line(shared between all servers)</param>
+		/// <returns>The Addresses of all of the Game Servers spun-up.</returns>
+		virtual protected string[] StartProcessesForDedicatedServers(int NumLocalServers, string[] NonLocalServers, string AdditionalServerArguments)
+		{
+			if (NumLocalServers < 1)
+			{
+				return new string[] { };
+			}
+
+			int NumTotalServers = NumLocalServers + NonLocalServers.Length;
+			string[] LocalGameServerAddresses = new string[1];
+
+			// This is optional to the multi-server process, these are in addition to the MultiServerNumPeers argument
+			string ServerCommonArgs = $" -server {AdditionalServerArguments} -NODEBUGOUTPUT";
+			ServerCommonArgs += NoTimeouts ? " -notimeouts" : "";
+			ServerCommonArgs += IsAttachingDebugger(ProcessLaunchType.Server) ? " -WaitForDebuggerNoBreak" : "";
+			ServerCommonArgs += $" -MultiServerNumServers={NumTotalServers}";
+
+			if (!Matchmake)
+			{
+				ServerCommonArgs += (NonLocalServers.Length > 0) ? $" -MultiServerPeers={string.Join(',', NonLocalServers)}" : "";
+				ServerCommonArgs += " -MultiServerLocalHost";
+			}
+
+			for (int ServerId = 1; ServerId <= NumLocalServers; ++ServerId)
+			{
+				int ServerGamePort = BaseGameListenPort + ServerId;
+
+				Logger.LogInformation("Starting Dedicated MultiServer for Game Port {0}", ServerGamePort);
+
+				string ServerArgs = ServerCommonArgs.Replace("{ServerId}", ServerId.ToString(), StringComparison.OrdinalIgnoreCase);
+				ServerArgs += String.Format(" -port={0} -log=MultiServer-{1}.log", ServerGamePort, ServerId);
+
+				string AppTitle = $"Server ID {ServerId}";
+				ExecuteApp(ProcessLaunchType.Server, AppTitle, ServerArgs);
+			}
+
+			// If there's a range of addresses, give us a range
+			if (NumLocalServers > 1)
+				LocalGameServerAddresses[0] = $"127.0.0.1:{BaseGameListenPort + 1}-{BaseGameListenPort + NumLocalServers}";
+			else
+				LocalGameServerAddresses[0] = $"127.0.0.1:{BaseGameListenPort + 1}";
+
+			return LocalGameServerAddresses;
+		}
+
+		/// <summary>
+		/// Start the Client processes
+		/// </summary>
+		/// <param name="ClientType">What type of Client we're launching which will help set the titles properly</param>
+		/// <param name="GameServerAddresses">The game servers (or proxies) that a client will connect to.  The addresses may contain a port range (e.g. IpAddress:StartPort-EndPort).</param>
+		/// <param name="AdditionalClientArguments">What additional parameters we launch the client with</param>
+		/// <param name="ClientsPerServer">The number of clients to launch per-GameServerAddress entry</param>
+		virtual protected void StartProcessesForClients(ProcessLaunchType ClientType, string[] GameServerAddresses, string AdditionalClientArguments, int ClientsPerServer = 1)
+		{
+			for (int Idx= 0; Idx < GameServerAddresses.Length; ++Idx)
+			{
+				string GameServerAddressWithPortRange = GameServerAddresses[Idx];
+				string GameServerBaseAddress;
+				int StartPort, EndPort;
+
+				bool bValidAddress = ParseAddressAndPortRange(out GameServerBaseAddress, out StartPort, out EndPort, GameServerAddressWithPortRange);
+				if (!bValidAddress)
+				{
+					Logger.LogError("Invalid Game Server Address specified {GameServerAddress} should be in the format of IpAddress:Port or IpAddress:StartPort-EndPort", GameServerAddressWithPortRange);
+					return;
+				}
+
+				for (int Port = StartPort; Port <= EndPort; ++Port)
+				{
+					string ClientArgs = $" -game {AdditionalClientArguments}";
+					ClientArgs += $" {GameServerBaseAddress}:{Port}";
+					ClientArgs += $" -log={ClientType}-{{ClientId}}.log -windowed -SaveWinPos={{ClientId}}";
+
+					// Potentially launch multiple clients per server address
+					for (int InstanceNum = 0; InstanceNum < ClientsPerServer; ++InstanceNum)
+					{
+						int ClientId = (Idx + 1 + InstanceNum);
+						string InstanceArgs = ClientArgs.Replace("{ClientId}", ClientId.ToString(), StringComparison.OrdinalIgnoreCase);
+
+						string InstanceDetails = (ClientsPerServer > 1) ? $"(Srv {Idx + 1})" : string.Empty;
+						string AppTitle = $"{ClientType} {ClientId} {InstanceDetails}";
+						ExecuteApp(ClientType, AppTitle, InstanceArgs);
+					}
+				}
+			}
+		}
+
+		virtual protected void StartProcessesForProxyServer(string[] LocalProxyServerAddresses, string[] AllGameServerAddresses, string AdditionalProxyArguments)
+		{
+			string CommonProxyServerArgs = AdditionalProxyArguments;
+			CommonProxyServerArgs += " -NetDriverOverrides=/Script/MultiServerReplication.ProxyNetDriver";
+			CommonProxyServerArgs += NoTimeouts ? " -notimeouts" : "";
+			CommonProxyServerArgs += IsAttachingDebugger(ProcessLaunchType.ProxyServer) ? " -WaitForDebuggerNoBreak" : "";
+			CommonProxyServerArgs += " -port={ProxyServerPort}"; // will be Replaced() below.
+
+			if (!Matchmake && AllGameServerAddresses.Length > 0)
+			{
+				CommonProxyServerArgs += $" -ProxyGameServers={string.Join(',', AllGameServerAddresses).TrimEnd(',')}";
+			}
+
+			if (ProxyClientPrimary.Length > 0)
+			{
+				CommonProxyServerArgs += $" -ProxyClientPrimaryGameServer={ProxyClientPrimary}";
+			}
+
+			if (ProxyCyclePrimary)
+			{
+				CommonProxyServerArgs += " -ProxyCyclePrimaryGameServer";
+			}
+
+			for (int ProxyIdx = 1; ProxyIdx <= LocalProxyServerAddresses.Length; ++ProxyIdx)
+			{
+				// Split off the port
+				string LocalProxyServerAddress = LocalProxyServerAddresses[ProxyIdx - 1];
+				string[] AddressParts = LocalProxyServerAddress.Split(':');
+
+				// Parse the port to use for the -port argument
+				int ProxyServerPort;
+				if (!int.TryParse(AddressParts.LastOrDefault(), out ProxyServerPort))
+				{
+					Logger.LogError($"Error Starting LocalProxyServer with Address {LocalProxyServerAddress} had invalid Port Specifier: {AddressParts.LastOrDefault()}");
+					continue;
+				}
+
+				string ProxyServerArgs = CommonProxyServerArgs
+					.Replace("{ProxyId}", ProxyIdx.ToString(), StringComparison.OrdinalIgnoreCase)
+					.Replace("{ProxyServerPort}", ProxyServerPort.ToString(), StringComparison.OrdinalIgnoreCase);
+
+				string AppTitle = $"ProxyServer {ProxyIdx}";
+				ExecuteApp(ProcessLaunchType.ProxyServer, AppTitle, ProxyServerArgs);
+			}
+		}
+
+
+		/// <summary>
+		/// Execute the specified LaunchType app with a particular window AppTitle and arguments
+		/// </summary>
+		/// <param name="LaunchType">The type of app to launch</param>
+		/// <param name="AppTitle">The title of the window (we will try to name the console windows & game windows this)</param>
+		/// <param name="AdditionalArguments">Any additional arguments to pass on the command-line</param>
+		/// <exception cref="AutomationException"></exception>
+		protected void ExecuteApp(ProcessLaunchType LaunchType, string AppTitle, string AdditionalArguments)
+		{
+			const int PauseBetweenProcessMS = 100;
 
 			var Params = new ProjectParams
-				(
-					Command: this,
-					RawProjectPath: ProjectPath,
-					DedicatedServer: LaunchType == ProcessLaunchType.Server || LaunchType == ProcessLaunchType.ProxyServer,
-					Client: LaunchType == ProcessLaunchType.DirectClient || LaunchType == ProcessLaunchType.ProxyClient
-				);
+			(
+				Command: this,
+				RawProjectPath: ProjectPath,
+				DedicatedServer: LaunchType == ProcessLaunchType.Server || LaunchType == ProcessLaunchType.ProxyServer,
+				Client: LaunchType == ProcessLaunchType.DirectClient || LaunchType == ProcessLaunchType.ProxyClient || LaunchType == ProcessLaunchType.ProxyBot
+			);
 
-			var DeployContexts = Project.CreateDeploymentContext(Params, LaunchType == ProcessLaunchType.Server || LaunchType == ProcessLaunchType.ProxyServer);
-
+			var DeployContexts = AutomationScripts.Project.CreateDeploymentContext(Params, Params.DedicatedServer);
 			if (DeployContexts.Count == 0)
 			{
 				throw new AutomationException("No DeployContexts for launching a process.");
@@ -423,205 +605,36 @@ namespace AutomationTool
 				App = Exes[0].FullName;
 			}
 
-			var CommonArgs = (Params.Cook ? "" : DeployContext.ProjectArgForCommandLines + " ");
-			if (LaunchType == ProcessLaunchType.Server || LaunchType == ProcessLaunchType.ProxyServer)
-			{
-				CommonArgs += Params.MapToRun + " -server -log -NODEBUGOUTPUT -SuppressConsoleOutputVerboseLogging ";
+			string Args = Params.Client ? Params.ClientCommandline : $"{Params.MapToRun} {Params.ServerCommandline}";
+			Args += " -messaging";
+			Args += (Params.Cook ? "" : " " + DeployContext.ProjectArgForCommandLines);
 
-				// Here are some examples of adding parameters for debugging purposes (note the trailing space within the quotes)
-				// CommonArgs += "-dpcvars=net.MaxConstructedPartialBunchSizeBytes=131071,dstm.SimpleCoinBots=0 ";
-				// CommonArgs += "-logcmds=\"LogActor Verbose, LogRemoteObject Verbose, LogDstmPushMigration VeryVerbose, LogRepCompares Log, LogNet Verbose\" ";
+			// Use this option when logging with VeryVerbose to avoid unusable debugging windows (too much spew)
+			// The logging will still go to the output files (and you can use a text editor like Notepad++ to auto-reload them)
+			Args += NoConsole ? " -nodebugoutput -noconsole" : " -log";
+			Args += NoNewConsole ? "" : " -newconsole ";
 
-				if (!ParseParam("nonewconsole"))
-				{
-					CommonArgs += " -newconsole ";
-				}
-
-				// Use this option when logging with VeryVerbose to avoid unusable debugging windows (too much spew)
-				// The logging will still go to the output files (and you can use a text editor like Notepad++ to auto-reload them)
-				if (ParseParam("noconsole"))
-				{
-					CommonArgs += " -nodebugoutput -noconsole ";
-				}
-				
-				var Cats = new[] { "LogDstm", "LogDstmObject", "LogDstmDemo", "LogRemoteExec", "LogRemoteObject", "LogDstmPushMigration" };
-
-				foreach (var Cat in Cats)
-				{
-					if (ParseParam("logdebug")) { CommonArgs += string.Format("-LogCmds=\"{0} Verbose\" ", Cat); }
-					else if (ParseParam("logdebugv")) { CommonArgs += string.Format("-LogCmds=\"{0} VeryVerbose\" ", Cat); }
-				}
-
-			}
-
-			CommonArgs += " -messaging ";
+			Args += String.Format(" -ConsoleTitle=\"{0} {1}\" -SessionName=\"{0} {1}\"", Params.ShortProjectName, AppTitle);
+			Args += AdditionalArguments;
+			Args = Args.Trim();
 
 			PushDir(Path.GetDirectoryName(App));
-
 			try
 			{
-				if (LaunchType == ProcessLaunchType.DirectClient || LaunchType == ProcessLaunchType.Server)
+				var NewProcess = Run(App, Args, null, ERunOptions.Default | ERunOptions.NoWaitForExit | ERunOptions.NoStdOutRedirect);
+				if (NewProcess != null)
 				{
-					int ServerNum = 0;
-					foreach (var ServerInfo in ServerInfos.Values)
-					{
-						Logger.LogInformation("Starting MultiServer instance of type {0} for LocalId {1}, beacon port {2}, and game port {3}", LaunchType, ServerInfo.Definition.LocalId, ServerInfo.Definition.ListenPort, ServerInfo.GameListenPort);
-
-						var Args = CommonArgs;
-
-						if (LaunchType == ProcessLaunchType.Server)
-						{
-							Args += String.Format("-MultiServerLocalId={0} -MultiServerListenPort={1} -port={2} -log={3}MultiServer-{0}.log ", ServerInfo.Definition.LocalId, ServerInfo.Definition.ListenPort, ServerInfo.GameListenPort, Params.ShortProjectName);
-							Args += String.Format("-ConsoleTitle=\"{0} Server ID {1}\" -SessionName=\"{0} Server ID {1}\" ", Params.ShortProjectName, ServerInfo.Definition.LocalId);
-							Args += Params.ServerCommandline + " ";
-						}
-						else if (LaunchType == ProcessLaunchType.DirectClient)
-						{
-							Args += String.Format("127.0.0.1:{0} ", ServerInfo.GameListenPort) + (Params.Cook ? "" : "-game ");
-							Args += String.Format(" -log={1}DirectClient-{0}.log", ServerInfo.Definition.LocalId, Params.ShortProjectName);
-							Args += String.Format(" -SessionName=\"{0} Direct Client | Server ID {1}\" ", Params.ShortProjectName, ServerInfo.Definition.LocalId);
-							Args += Params.ClientCommandline + " ";
-
-							// Save a separate window position for each client
-							Args += "-windowed -SaveWinPos=" + (ServerNum + 1) + " ";
-						}
-
-						if (ParseParam("notimeouts"))
-						{
-							Args += "-notimeouts ";
-						}
-
-						if (IsAttachingDebugger(LaunchType))
-						{
-							Args += "-WaitForDebuggerNoBreak ";
-						}
-
-						Args += AdditionalParameters;
-
-						var NewProcess = Run(App, Args, null, ERunOptions.Default | ERunOptions.NoWaitForExit | ERunOptions.NoStdOutRedirect);
-
-						if (NewProcess != null)
-						{
-							// Remove started process so it won't be killed on UAT exit.
-							// Essentially forces the -NoKill command-line option behavior for these.
-							ProcessManager.RemoveProcess(NewProcess);
-						}
-
-						// Pause between starting processes to enforce startup determinism.
-						System.Threading.Thread.Sleep(PauseBetweenProcessMS);
-
-						if (IsAttachingDebugger(LaunchType))
-						{
-							ProcessDebugger.DebugProcess(NewProcess.ProcessObject.Id, this, Params);
-						}
-
-						ServerNum++;
-					}
+					// Remove started process so it won't be killed on UAT exit.
+					// Essentially forces the -NoKill command-line option behavior for these.
+					ProcessManager.RemoveProcess(NewProcess);
 				}
-				else if (LaunchType == ProcessLaunchType.ProxyServer)
+
+				// Pause between starting processes to enforce startup determinism.
+				System.Threading.Thread.Sleep(PauseBetweenProcessMS);
+
+				if (IsAttachingDebugger(LaunchType))
 				{
-					var Args = CommonArgs;
-
-					Args += "-NetDriverOverrides=/Script/MultiServerReplication.ProxyNetDriver ";
-
-					if (ServerInfos.Count() > 0)
-					{
-						// Example of adding additional debug parameters for the proxy
-						// Args += "-logcmds=\"LogNetProxy VeryVerbose\" ";
-
-						if (ParseParam("notimeouts"))
-						{
-							Args += "-notimeouts ";
-						}
-
-						if (IsAttachingDebugger(LaunchType))
-						{
-							Args += "-WaitForDebuggerNoBreak ";
-						}
-
-						if (ServerInfos.Values.Count() > 0)
-						{
-							Args += "-ProxyGameServers=";
-
-							foreach (var ServerInfo in ServerInfos.Values)
-							{
-								Args += String.Format("127.0.0.1:{0},", ServerInfo.GameListenPort);
-							}
-
-							Args += " ";
-						}
-
-						if (ParseParam("proxyclientprimary"))
-						{
-							int ProxyClientPrimary = 0;
-							string ProxyClientPrimaryStr = ParseParamValue("proxyclientprimary", null);
-							Int32.TryParse(ProxyClientPrimaryStr, out ProxyClientPrimary);
-
-							Args += String.Format("-ProxyClientPrimaryGameServer={0} ", ProxyClientPrimary);
-						}
-
-						if (ParseParam("proxycycleprimary"))
-						{
-							Args += "-ProxyCyclePrimaryGameServer ";
-						}
-					}
-
-					Args += Params.ServerCommandline + " ";
-					Args += AdditionalParameters;
-
-					var NewProcess = Run(App, Args, null, ERunOptions.Default | ERunOptions.NoWaitForExit | ERunOptions.NoStdOutRedirect);
-
-					if (NewProcess != null)
-					{
-						// Remove started process so it won't be killed on UAT exit.
-						// Essentially forces the -NoKill command-line option behavior for these.
-						ProcessManager.RemoveProcess(NewProcess);
-					}
-
-					// Pause between starting processes to enforce startup determinism.
-					System.Threading.Thread.Sleep(PauseBetweenProcessMS);
-
-					if (IsAttachingDebugger(LaunchType))
-					{
-						ProcessDebugger.DebugProcess(NewProcess.ProcessObject.Id, this, Params);
-					}
-				}
-				else if (LaunchType == ProcessLaunchType.ProxyClient)
-				{
-					var Args = CommonArgs;
-
-					// The server to connect to should be provided in the AdditionalParameters (e.g. 127.0.0.1:8000).
-					Args += AdditionalParameters + " ";
-					Args += (Params.Cook ? "" : "-game ");
-					Args += Params.ClientCommandline + " ";
-					Args += "-windowed ";
-					
-					if (ParseParam("notimeouts"))
-					{
-						Args += "-notimeouts ";
-					}
-
-					if (IsAttachingDebugger(LaunchType))
-					{
-						Args += "-WaitForDebuggerNoBreak ";
-					}
-
-					var NewProcess = Run(App, Args, null, ERunOptions.Default | ERunOptions.NoWaitForExit | ERunOptions.NoStdOutRedirect);
-
-					if (NewProcess != null)
-					{
-						// Remove started process so it won't be killed on UAT exit.
-						// Essentially forces the -NoKill command-line option behavior for these.
-						ProcessManager.RemoveProcess(NewProcess);
-					}
-
-					// Pause between starting processes to enforce startup determinism.
-					System.Threading.Thread.Sleep(PauseBetweenProcessMS);
-
-					if (IsAttachingDebugger(LaunchType))
-					{
-						ProcessDebugger.DebugProcess(NewProcess.ProcessObject.Id, this, Params);
-					}
+					ProcessDebugger.DebugProcess(NewProcess.ProcessObject.Id, this, Params);
 				}
 			}
 			catch
@@ -634,10 +647,63 @@ namespace AutomationTool
 			}
 		}
 
-		private bool IsAttachingDebugger(ProcessLaunchType LaunchType)
+		/// <summary>
+		/// Helper function allows us to break-out a potential input of "address", "address:port", or "address:startPort-endPort".
+		/// </summary>
+		/// <param name="IpAddress">The base ip address of the passed-in addressToParse.</param>
+		/// <param name="StartPort">The start port of the port range in addressToParse. If no port specified, zero.</param>
+		/// <param name="EndPort">The end port of the port range in addressToParse. If none specified, return startPort.</param>
+		/// <param name="AddressToParse">The input address to parse of the form "address", "address:port", or "address:startPort-endPort"</param>
+		/// <returns>True if a successful parse is made.  False if it is somehow malformed.</returns>
+		protected bool ParseAddressAndPortRange(out string IpAddress, out int StartPort, out int EndPort, string AddressToParse)
 		{
-			return (ParseParam("attachtoservers") && (LaunchType == ProcessLaunchType.Server || LaunchType == ProcessLaunchType.ProxyServer)) ||
-				(ParseParam("attachtoclients") && (LaunchType == ProcessLaunchType.DirectClient || LaunchType == ProcessLaunchType.ProxyClient));
+			IpAddress = string.Empty;
+			StartPort = 0;
+			EndPort = 0;
+
+			if (string.IsNullOrEmpty(AddressToParse))
+				return false;
+
+			string[] AddressParts = AddressToParse.Split(':');
+			IpAddress = AddressParts[0];
+
+			// See if we've also specified a port (if not we're done, ports stay at zero)
+			if (AddressParts.Length < 2)
+				return true;
+
+			// Check for a port range (e.g. :9001-9005) or a single port (:9001)
+			string[] PortRange = AddressParts[1].Split('-');
+			if (!int.TryParse(PortRange[0], out StartPort))
+				return false;
+
+			// If we specified a port range (9001-9005) then parse the endPort
+			if (PortRange.Length > 1)
+			{
+				if (!int.TryParse(PortRange[1], out EndPort))
+				{
+					EndPort = StartPort;
+					return false;
+				}
+
+				return (EndPort > StartPort);
+			}
+			else
+			{
+				EndPort = StartPort;
+			}
+
+			return true;
+		}
+
+		/// <summary>
+		/// Are we requesting a debugger be attached to this particular process?
+		/// </summary>
+		/// <param name="LaunchType">The type of process we plan to launch</param>
+		/// <returns>true if the commandlet parameters have specified we attach a debugger to this process</returns>
+		protected bool IsAttachingDebugger(ProcessLaunchType LaunchType)
+		{
+			return (AttachToServers && (LaunchType == ProcessLaunchType.Server || LaunchType == ProcessLaunchType.ProxyServer)) ||
+				(AttachToClients && (LaunchType == ProcessLaunchType.DirectClient || LaunchType == ProcessLaunchType.ProxyClient));
 		}
 
 		private FileReference ProjectFullPath;

@@ -23,10 +23,10 @@
 #include "PerforceSourceControlRevision.h"
 #include "SourceControlHelpers.h"
 #include "SourceControlOperations.h"
+#include "DataStorage/Features.h"
 #include "Elements/Columns/TypedElementMiscColumns.h"
 #include "Elements/Columns/TypedElementPackageColumns.h"
 #include "Elements/Columns/TypedElementRevisionControlColumns.h"
-#include "Elements/Common/EditorDataStorageFeatures.h"
 #include "Elements/Interfaces/TypedElementDataStorageInterface.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 
@@ -64,6 +64,7 @@ void IPerforceSourceControlWorker::RegisterWorkers()
 	WorkersMap.Add("Sync", FGetPerforceSourceControlWorker::CreateStatic(&InstantiateWorker<FPerforceSyncWorker>));
 	WorkersMap.Add("CheckIn", FGetPerforceSourceControlWorker::CreateStatic(&InstantiateWorker<FPerforceCheckInWorker>));
 	WorkersMap.Add("GetWorkspaces", FGetPerforceSourceControlWorker::CreateStatic(&InstantiateWorker<FPerforceGetWorkspacesWorker>));
+	WorkersMap.Add("GetProjectWorkspaces", FGetPerforceSourceControlWorker::CreateStatic(&InstantiateWorker<FPerforceGetProjectWorkspacesWorker>));
 	WorkersMap.Add("Copy", FGetPerforceSourceControlWorker::CreateStatic(&InstantiateWorker<FPerforceCopyWorker>));
 	WorkersMap.Add("Resolve", FGetPerforceSourceControlWorker::CreateStatic(&InstantiateWorker<FPerforceResolveWorker>));
 	WorkersMap.Add("ChangeStatus", FGetPerforceSourceControlWorker::CreateStatic(&InstantiateWorker<FPerforceChangeStatusWorker>));
@@ -1141,7 +1142,7 @@ bool FPerforceSyncWorker::UpdateStates() const
 	return UpdateCachedStates(GetSCCProvider(), OutResults);
 }
 
-static void ParseBranchModificationResults(const FP4RecordSet& InRecords, const TArray<FText>& ErrorMessages, const FString& ContentRoot, TMap<FString, FBranchModification>& BranchModifications)
+static void ParseBranchModificationResults(const FP4RecordSet& InRecords, const TArray<FText>& ErrorMessages, const TArray<FString>& ContentRoots, TMap<FString, FBranchModification>& BranchModifications)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(FPerforce::ParseBranchModificationResults);
 
@@ -1164,11 +1165,16 @@ static void ParseBranchModificationResults(const FP4RecordSet& InRecords, const 
 		// Get the content filename and add to branch states
 		FString CurrentBranch(TEXT("*CurrentBranch"));
 		FString Branch, BranchFile;
-		if (DepotFileName.Split(ContentRoot, &Branch, &BranchFile))
+		for (const FString& ContentRoot : ContentRoots)
 		{
-			// Sanitize names
-			Branch.RemoveFromEnd(FString(TEXT("/")));
-			BranchFile.RemoveFromStart(FString(TEXT("/")));
+			if (DepotFileName.Split(ContentRoot, &Branch, &BranchFile))
+			{
+				// Sanitize names
+				Branch.RemoveFromEnd(FString(TEXT("/")));
+				BranchFile.RemoveFromStart(FString(TEXT("/")));
+
+				break;
+			}
 		}
 
 		if (!Branch.Len() || !BranchFile.Len())
@@ -1228,7 +1234,7 @@ static void ParseBranchModificationResults(const FP4RecordSet& InRecords, const 
 	}
 }
 
-static void ParseUpdateStatusResults(const FP4RecordSet& InRecords, const TArray<FText>& ErrorMessages, TArray<FPerforceSourceControlState>& OutStates, const FString& ContentRoot, TMap<FString, FBranchModification>& BranchModifications)
+static void ParseUpdateStatusResults(const FP4RecordSet& InRecords, const TArray<FText>& ErrorMessages, TArray<FPerforceSourceControlState>& OutStates, const TArray<FString>& ContentRoots, TMap<FString, FBranchModification>& BranchModifications)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(FPerforceUpdateStatusWorker::ParseUpdateStatusResults);
 
@@ -1248,16 +1254,21 @@ static void ParseUpdateStatusResults(const FP4RecordSet& InRecords, const TArray
 
 		FString Branch;
 		FString FileName(ClientFile);
-		if (DepotFileName.Split(ContentRoot, &Branch, &FileName))
+		for (const FString& ContentRoot : ContentRoots)
 		{
-			// Sanitize
-			Branch.RemoveFromEnd(FString(TEXT("/")));
-			FileName.RemoveFromStart(FString(TEXT("/")));
-
-			// Add to branch modifications if not currently recorded
-			if (FileName.Len() && !BranchModifications.Contains(FileName))
+			if (DepotFileName.Split(ContentRoot, &Branch, &FileName))
 			{
-				BranchModifications.Add(FileName, FBranchModification(Branch, FileName, FString(TEXT("none")), 0, 0));
+				// Sanitize
+				Branch.RemoveFromEnd(FString(TEXT("/")));
+				FileName.RemoveFromStart(FString(TEXT("/")));
+
+				// Add to branch modifications if not currently recorded
+				if (FileName.Len() && !BranchModifications.Contains(FileName))
+				{
+					BranchModifications.Add(FileName, FBranchModification(Branch, FileName, FString(TEXT("none")), 0, 0));
+				}
+
+				break;
 			}
 		}
 
@@ -1324,11 +1335,16 @@ static void ParseUpdateStatusResults(const FP4RecordSet& InRecords, const TArray
 		FString Branch;
 		FString BranchFile;
 
-		if (DepotFileName.Split(ContentRoot, &Branch, &BranchFile))
+		for (const FString& ContentRoot : ContentRoots)
 		{
-			// Sanitize
-			Branch.RemoveFromEnd(FString(TEXT("/")));
-			BranchFile.RemoveFromStart(FString(TEXT("/")));
+			if (DepotFileName.Split(ContentRoot, &Branch, &BranchFile))
+			{
+				// Sanitize
+				Branch.RemoveFromEnd(FString(TEXT("/")));
+				BranchFile.RemoveFromStart(FString(TEXT("/")));
+
+				break;
+			}
 		}
 
 		State.State = EPerforceState::ReadOnly;
@@ -1911,7 +1927,7 @@ bool FPerforceUpdateStatusWorker::Execute(FPerforceSourceControlCommand& InComma
 			Parameters.Add(TEXT("-Or"));
 
 			// Get the branches of interest for status updates
-			const FString& ContentRoot = InCommand.ContentRoot;
+			const TArray<FString>& ContentRoots = InCommand.ContentRoots;
 			const TArray<FString>& StatusBranches = InCommand.StatusBranchNames;
 
 			// Mandatory parameters (the list of files to stat):
@@ -1926,19 +1942,22 @@ bool FPerforceUpdateStatusWorker::Execute(FPerforceSourceControlCommand& InComma
 				{
 					for (const FString& Branch : StatusBranches)
 					{
-						// Check the status branch for updates
-						FString BranchFile;
-						if (File.Split(ContentRoot, nullptr, &BranchFile))
+						for (const FString& ContentRoot : ContentRoots)
 						{
-							// Ignore collection files when querying status branches
-							FString Ext = FPaths::GetExtension(BranchFile, true);
-							if (Ext.Compare(TEXT(".collection"), ESearchCase::IgnoreCase) == 0)
+							// Check the status branch for updates
+							FString BranchFile;
+							if (File.Split(ContentRoot, nullptr, &BranchFile))
 							{
-								continue;
+								// Ignore collection files when querying status branches
+								FString Ext = FPaths::GetExtension(BranchFile, true);
+								if (Ext.Compare(TEXT(".collection"), ESearchCase::IgnoreCase) == 0)
+								{
+									continue;
+								}
+
+								TArray<FStringFormatArg> Args = { Branch, ContentRoot, BranchFile };
+								Parameters.Add(FString::Format(TEXT("{0}/{1}{2}"), Args));
 							}
-							
-							TArray<FStringFormatArg> Args = { Branch, ContentRoot, BranchFile };
-							Parameters.Add(FString::Format(TEXT("{0}/{1}{2}"), Args));
 						}
 					}
 				}
@@ -1972,12 +1991,12 @@ bool FPerforceUpdateStatusWorker::Execute(FPerforceSourceControlCommand& InComma
 
 				FP4RecordSet RevisionRecords;
 				InCommand.bCommandSuccessful &= Connection.RunCommand(TEXT("fstat"), RevisionParameters, RevisionRecords, nullptr, InCommand.ResultInfo, FOnIsCancelled::CreateRaw(&InCommand, &FPerforceSourceControlCommand::IsCanceled), InCommand.bConnectionDropped, Flags);
-				ParseBranchModificationResults(RevisionRecords, InCommand.ResultInfo.ErrorMessages, ContentRoot, BranchModifications);
+				ParseBranchModificationResults(RevisionRecords, InCommand.ResultInfo.ErrorMessages, ContentRoots, BranchModifications);
 			}
 
 			FP4RecordSet Records;
 			InCommand.bCommandSuccessful &= Connection.RunCommand(TEXT("fstat"), Parameters, Records, nullptr, InCommand.ResultInfo, FOnIsCancelled::CreateRaw(&InCommand, &FPerforceSourceControlCommand::IsCanceled), InCommand.bConnectionDropped, Flags);
-			ParseUpdateStatusResults(Records, InCommand.ResultInfo.ErrorMessages, OutStates, ContentRoot, BranchModifications);
+			ParseUpdateStatusResults(Records, InCommand.ResultInfo.ErrorMessages, OutStates, ContentRoots, BranchModifications);
 			RemoveRedundantErrors(InCommand, TEXT(" - no such file(s)."), false);
 			RemoveRedundantErrors(InCommand, TEXT("' is not under client's root '"));
 			RemoveRedundantErrors(InCommand, TEXT(" - file(s) not in client view"), false);
@@ -2059,6 +2078,7 @@ bool FPerforceUpdateStatusWorker::UpdateStates() const
 	{
 		using namespace UE::Editor::DataStorage;
 		using namespace UE::Editor::DataStorage::Queries;
+		using namespace UE::Editor::RevisionControl;
 
 		ICoreProvider* DataStorage = GetMutableDataStorageFeature<ICoreProvider>(StorageFeatureName);
 		if (!DataStorage)
@@ -2080,12 +2100,12 @@ bool FPerforceUpdateStatusWorker::UpdateStates() const
 			Filename = FPaths::ConvertRelativePathToFull(Filename);
 			
 			FMapKey Key = FMapKey(Filename);
-			RowHandle Row = DataStorage->LookupMappedRow(Key);
+			RowHandle Row = DataStorage->LookupMappedRow(MappingDomain, Key);
 
 			if (!DataStorage->IsRowAvailable(Row))
 			{
 				Row = DataStorage->AddRow(RevisionControlTable);
-				DataStorage->MapRow(Key, Row);
+				DataStorage->MapRow(MappingDomain, Key, Row);
 			}
 			return Row;
 		};
@@ -2227,12 +2247,12 @@ bool FPerforceGetWorkspacesWorker::Execute(FPerforceSourceControlCommand& InComm
 	if (!InCommand.IsCanceled() && ScopedConnection.IsValid())
 	{
 		FPerforceConnection& Connection = ScopedConnection.GetConnection();
-		TArray<FString> ClientSpecList;
-		InCommand.bCommandSuccessful = Connection.GetWorkspaceList(InCommand.ConnectionInfo, FOnIsCancelled::CreateRaw(&InCommand, &FPerforceSourceControlCommand::IsCanceled), ClientSpecList, InCommand.ResultInfo);
+		TArray<FScWorkspaceInfo> OutWorkspaces;
+		InCommand.bCommandSuccessful = Connection.GetWorkspaces(InCommand.ConnectionInfo, FOnIsCancelled::CreateRaw(&InCommand, &FPerforceSourceControlCommand::IsCanceled), OutWorkspaces, InCommand.ResultInfo);
 
 		check(InCommand.Operation->GetName() == GetName());
 		TSharedRef<FGetWorkspaces, ESPMode::ThreadSafe> Operation = StaticCastSharedRef<FGetWorkspaces>(InCommand.Operation);
-		Operation->Results = ClientSpecList;
+		Operation->Results = MoveTemp(OutWorkspaces);
 	}
 	return InCommand.bCommandSuccessful;
 }
@@ -2242,6 +2262,33 @@ bool FPerforceGetWorkspacesWorker::UpdateStates() const
 	return false;
 }
 
+FName FPerforceGetProjectWorkspacesWorker::GetName() const
+{
+	return "GetProjectWorkspaces";
+}
+
+bool FPerforceGetProjectWorkspacesWorker::Execute(FPerforceSourceControlCommand& InCommand)
+{
+	TRACE_CPUPROFILER_EVENT_SCOPE(FPerforceGetProjectWorkspacesWorker::Execute);
+
+	FScopedPerforceConnection ScopedConnection(InCommand);
+	if (!InCommand.IsCanceled() && ScopedConnection.IsValid())
+	{
+		FPerforceConnection& Connection = ScopedConnection.GetConnection();
+		TArray<FString> ClientSpecList;
+		InCommand.bCommandSuccessful = Connection.GetProjectWorkspaces(InCommand.ConnectionInfo, FOnIsCancelled::CreateRaw(&InCommand, &FPerforceSourceControlCommand::IsCanceled), ClientSpecList, InCommand.ResultInfo);
+
+		check(InCommand.Operation->GetName() == GetName());
+		TSharedRef<FGetProjectWorkspaces, ESPMode::ThreadSafe> Operation = StaticCastSharedRef<FGetProjectWorkspaces>(InCommand.Operation);
+		Operation->Results = ClientSpecList;
+	}
+	return InCommand.bCommandSuccessful;
+}
+
+bool FPerforceGetProjectWorkspacesWorker::UpdateStates() const
+{
+	return false;
+}
 
 FName FPerforceGetPendingChangelistsWorker::GetName() const
 {
@@ -3419,11 +3466,23 @@ bool FPerforceDownloadFileWorker::Execute(FPerforceSourceControlCommand& InComma
 
 				if (InCommand.bCommandSuccessful)
 				{
-					const FString FinalTargetPath = TargetDirectory / FPaths::GetCleanFilename(TargetFilePath);
-					if (IFileManager::Get().Move(*FinalTargetPath, *TempFilePath) == false)
+					// To avoid Move() logging errors, first test if file exists
+					// This ensures we respect what's specified by the operation using ISourceControlOperation::ShouldLogErrors()
+					if (IFileManager::Get().FileExists(*TempFilePath))
+					{
+						const FString FinalTargetPath = TargetDirectory / FPaths::GetCleanFilename(TargetFilePath);
+						if (IFileManager::Get().Move(*FinalTargetPath, *TempFilePath) == false)
+						{
+							// Give error 
+							const FString ErrorMsg = FString::Printf(TEXT("Failed to move '%s' to '%s'"), *TempFilePath, *FinalTargetPath);
+							InCommand.ResultInfo.ErrorMessages.Add(FText::FromString(ErrorMsg));
+							InCommand.bCommandSuccessful = false;
+						}
+					}
+					else
 					{
 						// Give error 
-						const FString ErrorMsg = FString::Printf(TEXT("Failed to move '%s' to '%s'"), *TempFilePath, *FinalTargetPath);
+						const FString ErrorMsg = FString::Printf(TEXT("Failed to download '%s' to '%s'"), *TargetFilePath, *TempFilePath);
 						InCommand.ResultInfo.ErrorMessages.Add(FText::FromString(ErrorMsg));
 						InCommand.bCommandSuccessful = false;
 					}

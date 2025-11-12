@@ -27,6 +27,8 @@
 #include "ShowFlagMenuCommands.h"
 #include "ViewportToolbar/UnrealEdViewportToolbar.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(SCommonEditorViewportToolbarBase)
+
 #define LOCTEXT_NAMESPACE "SCommonEditorViewportToolbarBase"
 
 namespace UE::UnrealEd::Private
@@ -526,7 +528,9 @@ void SCommonEditorViewportToolbarBase::Construct(const FArguments& InArgs, TShar
 					SNew(SBox)
 					.Visibility_Lambda([]
 					{
+						PRAGMA_DISABLE_DEPRECATION_WARNINGS
 						return UE::UnrealEd::ShowNewViewportToolbars() ? EVisibility::Visible: EVisibility::Collapsed;
+						PRAGMA_ENABLE_DEPRECATION_WARNINGS
 					})
 					[
 						ToolMenuWidget
@@ -538,7 +542,9 @@ void SCommonEditorViewportToolbarBase::Construct(const FArguments& InArgs, TShar
 					SNew(SBox)
 					.Visibility_Lambda([]
 					{
+						PRAGMA_DISABLE_DEPRECATION_WARNINGS
 						return UE::UnrealEd::ShowOldViewportToolbars() ? EVisibility::Visible: EVisibility::Collapsed;
+						PRAGMA_ENABLE_DEPRECATION_WARNINGS
 					})
 					[
 						MainBox

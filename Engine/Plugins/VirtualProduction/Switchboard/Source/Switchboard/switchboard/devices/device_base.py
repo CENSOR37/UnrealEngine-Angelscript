@@ -6,6 +6,7 @@ import os
 import random
 import socket
 import threading
+import time
 import weakref
 
 from enum import IntEnum, IntFlag, auto, unique
@@ -103,8 +104,8 @@ class Device(QtCore.QObject):
                 override = kwargs[setting.attr_name]
                 setting.override_value_from_config(self.name, override)
 
-        self._project_changelist: Optional[int] = None
-        self._engine_changelist: Optional[int] = None
+        self._project_changelist: Optional[int | str] = None
+        self._engine_changelist: Optional[int | str] = None
 
         self._status = DeviceStatus.DISCONNECTED
 
@@ -119,6 +120,9 @@ class Device(QtCore.QObject):
         self.osc_client: Optional[pythonosc.udp_client.SimpleUDPClient] = None
 
         self.device_recording = None
+
+        # Runtime tracking
+        self._runtime_start_time: Optional[float] = None
 
         self.widget: DeviceWidget = None  # Constructed during init()
 
@@ -252,6 +256,13 @@ class Device(QtCore.QObject):
     def status(self, value: DeviceStatus):
         previous_status = self._status
         self._status = value
+        
+        # Track runtime when device starts/stops running
+        if value == DeviceStatus.OPEN and previous_status != DeviceStatus.OPEN:
+            self._runtime_start_time = time.time()
+        elif previous_status == DeviceStatus.OPEN and value != DeviceStatus.OPEN:
+            self._runtime_start_time = None
+            
         self.device_qt_handler.signal_device_status_changed.emit(
             self, previous_status)
 
@@ -260,12 +271,40 @@ class Device(QtCore.QObject):
         return self.status in {
             DeviceStatus.DISCONNECTED, DeviceStatus.CONNECTING}
 
+    def get_runtime_string(self) -> Optional[str]:
+        ''' Returns a string representing how long the device has been running.
+        If the device is not actually running, returns None.
+
+        Shows hours when >= 1 hour, and days when >= 24 hours.
+
+        e.g.
+                  "01:02" (1 min, 2 seconds)
+               "01:02:03" (1 hour, 2 minutes, 3 seconds)
+            "1d 02:03:04" (1 day, 2 hours, 3 minutes, 4 seconds)
+        '''
+
+        if self.status != DeviceStatus.OPEN or self._runtime_start_time is None:
+            return None
+            
+        runtime_seconds = int(time.time() - self._runtime_start_time)
+        days = runtime_seconds // 86400
+        hours = (runtime_seconds % 86400) // 3600
+        minutes = (runtime_seconds % 3600) // 60
+        seconds = runtime_seconds % 60
+        
+        if days > 0:
+            return f"{days}d {hours:02d}:{minutes:02d}:{seconds:02d}"
+        elif hours > 0:
+            return f"{hours:02d}:{minutes:02d}:{seconds:02d}"
+        else:
+            return f"{minutes:02d}:{seconds:02d}"
+
     @property
     def project_changelist(self):
         return self._project_changelist
 
     @project_changelist.setter
-    def project_changelist(self, value: Optional[int]):
+    def project_changelist(self, value: Optional[int | str]):
         self._project_changelist = value
         self.device_qt_handler.signal_device_project_changelist_changed.emit(
             self)
@@ -275,7 +314,7 @@ class Device(QtCore.QObject):
         return self._engine_changelist
 
     @engine_changelist.setter
-    def engine_changelist(self, value: Optional[int]):
+    def engine_changelist(self, value: Optional[int | str]):
         self._engine_changelist = value
         self.device_qt_handler.signal_device_engine_changelist_changed.emit(
             self)
@@ -436,6 +475,21 @@ class Device(QtCore.QObject):
         ''' Plugins can take this opportunity to add their own options to the UI
         '''
         pass
+
+    @classmethod
+    def close_all_devices(cls, devices):
+        '''
+        Handle closing all devices of this type when "Stop all" button is pressed.
+        Override this method to customize behavior for specific device types.
+        Default implementation closes each device individually.
+        '''
+        for device in devices:
+            try:
+                open_button = device.widget.open_button
+                if open_button.isEnabled() and open_button.isChecked():
+                    device.widget._close()
+            except Exception:
+                pass
 
     @classmethod
     def added_device(cls, device):

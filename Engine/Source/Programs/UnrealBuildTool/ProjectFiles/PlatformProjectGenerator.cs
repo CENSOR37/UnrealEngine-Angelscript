@@ -90,6 +90,10 @@ namespace UnrealBuildTool
 						VSCompiler = WindowsCompiler.VisualStudio2022;
 						VCVersion = "v170";
 						break;
+					case VCProjectFileFormat.VisualStudio2026:
+						VSCompiler = WindowsCompiler.VisualStudio2026;
+						VCVersion = "v180";
+						break;
 					default:
 						// Unknown VS Version
 						return false;
@@ -291,14 +295,17 @@ namespace UnrealBuildTool
 			/// <param name="bPreserveExistingValue">If true, the value of the property will be taken from existing user file, but relative order will be taken from newly generated file.</param>
 			public void PatchProperty(string PropertyName, bool bPreserveExistingValue = false)
 			{
-				if (!PropertiesToPatchContainer.Contains(PropertyName))
+				lock (PropertiesToPatchContainer)
 				{
-					PropertiesToPatchContainer.Add(PropertyName);
-				}
+					if (!PropertiesToPatchContainer.Contains(PropertyName))
+					{
+						PropertiesToPatchContainer.Add(PropertyName);
+					}
 
-				if (bPreserveExistingValue && !PropertiesToPatchOrderButPreserveValueContainer.Contains(PropertyName))
-				{
-					PropertiesToPatchOrderButPreserveValueContainer.Add(PropertyName);
+					if (bPreserveExistingValue && !PropertiesToPatchOrderButPreserveValueContainer.Contains(PropertyName))
+					{
+						PropertiesToPatchOrderButPreserveValueContainer.Add(PropertyName);
+					}
 				}
 			}
 
@@ -317,9 +324,10 @@ namespace UnrealBuildTool
 		/// <param name="ProjectFilePath">The project file path</param>
 		/// <param name="NMakeOutputPath">Output path for NMake</param>
 		/// <param name="ProjectName">The name of the project</param>
+		/// <param name="UProjectPath">Path to the project .uproject file</param>
 		/// <param name="ForeignUProjectPath">Path to foreign .uproject file, if any</param>
 		/// <returns>The string to append to the user file</returns>
-		public virtual string GetVisualStudioUserFileStrings(VisualStudioUserFileSettings VCUserFileSettings, VSSettings InVSSettings, string InConditionString, TargetRules InTargetRules, FileReference TargetRulesPath, FileReference ProjectFilePath, FileReference? NMakeOutputPath, string ProjectName, string? ForeignUProjectPath)
+		public virtual string GetVisualStudioUserFileStrings(VisualStudioUserFileSettings VCUserFileSettings, VSSettings InVSSettings, string InConditionString, TargetRules InTargetRules, FileReference TargetRulesPath, FileReference ProjectFilePath, FileReference? NMakeOutputPath, string ProjectName, string UProjectPath, string? ForeignUProjectPath)
 		{
 			return String.Empty;
 		}

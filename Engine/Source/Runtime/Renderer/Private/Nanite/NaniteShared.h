@@ -50,7 +50,7 @@ struct FPackedView
 	FVector4f	ViewSizeAndInvSize;
 	FVector4f	ClipSpaceScaleOffset;
 	FVector4f   MaterialCacheUnwrapMinAndInvSize;
-	FVector4f   MaterialCachePageAdvanceAndInvCount;
+	FVector4f   MaterialCachePageOffsetAndInvSize;
 	FVector3f	PreViewTranslationHigh;
 	float		ViewOriginHighX;
 	FVector3f	PrevPreViewTranslationHigh;
@@ -78,15 +78,14 @@ struct FPackedView
 	FIntVector4	HZBTestViewRect;	// In full resolution
 
 	FUintVector4	FirstPersonTransformRowsExceptRow2Z; // Packed into half floats
+	FVector3f		PrevPreViewTranslationHZBHigh;
 	uint32			FirstPersonTransformRow2Z;
+	FVector3f		PrevPreViewTranslationHZBLow;
+	uint32			PrevFirstPersonTransformRow2Z;
+	FUintVector4	PrevFirstPersonTransformRowsExceptRow2Z; // Packed into half floats
+	FVector2f		DynamicDepthCullRange;
 	uint32			LightingChannelMask;
 	int32			SceneRendererPrimaryViewId; // The primary view ID either refers to this view itself, OR it refers (in the case of a secondsry, shadow view mostly) to the relevant primary view.
-	uint32			Padding1;
-	FVector2f		DynamicDepthCullRange;
-	uint32			Padding2[2];
-	
-
-	
 
 	/**
 	 * Calculates the LOD scales assuming view size and projection is already set up.
@@ -175,6 +174,7 @@ struct FPackedViewParams
 	uint32 InstanceOcclusionQueryMask = 0;
 	uint32 LightingChannelMask = 0b111; // All channels are visible by default
 	bool bUseLightingChannelMask = false;
+	bool bUseCurrentPreTranslationForHZB = false;
 
 	int32 SceneRendererPrimaryViewId = -1;
 	// clip-space Far/Near extra culling range for dynamic geometry (for VSM)
@@ -190,6 +190,18 @@ void SetCullingViewOverrides(FViewInfo const* InCullingView, Nanite::FPackedView
 FPackedView CreatePackedView(const FPackedViewParams& Params);
 
 // Convenience function to pull relevant packed view parameters out of a FViewInfo
+FPackedViewParams CreateViewParamsFromViewInfo
+(
+	const FViewInfo& View,
+	FIntPoint RasterContextSize,
+	uint32 Flags,
+	uint32 StreamingPriorityCategory,
+	float MinBoundsRadius,
+	float MaxPixelsPerEdgeMultipler,
+	const FIntRect* InHZBTestViewRect
+);
+
+// Convenience function to pull relevant packed view parameters out of a FViewInfo and create a packed view
 FPackedView CreatePackedViewFromViewInfo(
 	const FViewInfo& View,
 	FIntPoint RasterContextSize,
@@ -198,7 +210,8 @@ FPackedView CreatePackedViewFromViewInfo(
 	float MinBoundsRadius = 0.0f,
 	float MaxPixelsPerEdgeMultipler = 1.0f,
 	/** Note: this rect should be in HZB space. */
-	const FIntRect* InHZBTestViewRect = nullptr
+	const FIntRect* InHZBTestViewRect = nullptr,
+	bool bUseCurrentPreTranslationForHZB = false
 );
 
 /** Whether to draw multiple FSceneView in one Nanite pass (as opposed to view by view). */
@@ -222,13 +235,6 @@ struct FBinningData
 	FRDGBufferRef IndirectArgs = nullptr;
 };
 
-struct FNodesAndClusterBatchesBuffer
-{
-	TRefCountPtr<FRDGPooledBuffer> Buffer;
-	uint32 NumNodes = 0;
-	uint32 NumClusterBatches = 0;
-};
-
 /*
  * GPU side buffers containing Nanite resource data.
  */
@@ -250,7 +256,8 @@ public:
 	int32 PickingBufferNumPending = 0;
 	TArray<TUniquePtr<FRHIGPUBufferReadback>> PickingBuffers;
 
-	FNodesAndClusterBatchesBuffer	MainAndPostNodesAndClusterBatchesBuffer;
+	TRefCountPtr<FRDGPooledBuffer>	CandidateNodesBuffer;
+	TRefCountPtr<FRDGPooledBuffer>	ClusterBatchesBuffer;
 
 public:
 	virtual void InitRHI(FRHICommandListBase& RHICmdList) override;
@@ -264,6 +271,14 @@ public:
 	static uint32 GetMaxNodes();
 	static uint32 GetMaxCandidatePatches();
 	static uint32 GetMaxVisiblePatches();
+	static uint32 GetMaxVisibleAssemblyParts();
+
+	static uint32 GetFixedFunctionBinMask();
+
+	static bool UseExtendedClusterSize();
+	static uint32 GetCandidateNodeSize(bool bPostPass);
+	static uint32 GetCandidateClusterSize();
+	static uint32 GetMaxVisibleClusterSize();
 
 	inline PassBuffers& GetMainPassBuffers() { return MainPassBuffers; }
 	inline PassBuffers& GetPostPassBuffers() { return PostPassBuffers; }
@@ -299,6 +314,7 @@ BEGIN_GLOBAL_SHADER_PARAMETER_STRUCT(FNaniteShadingUniformParameters, )
 	SHADER_PARAMETER_RDG_BUFFER_SRV(ByteAddressBuffer,		ClusterPageData)
 	SHADER_PARAMETER_RDG_BUFFER_SRV(ByteAddressBuffer,		VisibleClustersSWHW)
 	SHADER_PARAMETER_RDG_BUFFER_SRV(ByteAddressBuffer,		HierarchyBuffer)
+	SHADER_PARAMETER_RDG_BUFFER_SRV(ByteAddressBuffer,		AssemblyTransforms)
 	SHADER_PARAMETER_RDG_TEXTURE(Texture2D<uint>,			ShadingMask)
 	SHADER_PARAMETER_RDG_TEXTURE(Texture2D<UlongType>,		VisBuffer64)
 	SHADER_PARAMETER_RDG_TEXTURE(Texture2D<UlongType>,		DbgBuffer64)
@@ -335,8 +351,8 @@ BEGIN_GLOBAL_SHADER_PARAMETER_STRUCT(FNaniteRayTracingUniformParameters, RENDERE
 
 	SHADER_PARAMETER_RDG_BUFFER_SRV(ByteAddressBuffer, ClusterPageData)
 	SHADER_PARAMETER_RDG_BUFFER_SRV(ByteAddressBuffer, HierarchyBuffer)
+	SHADER_PARAMETER_RDG_BUFFER_SRV(ByteAddressBuffer, RayTracingDataBuffer)
 
-	SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<uint>, RayTracingDataBuffer)
 END_SHADER_PARAMETER_STRUCT()
 
 class FNaniteGlobalShader : public FGlobalShader
@@ -383,7 +399,7 @@ public:
 		const bool bPixelProgrammable = IsPixelProgrammable(MaterialParameters);
 		const bool bHasVertexUVs = bPixelProgrammable && (MaterialParameters.bHasVertexInterpolator || MaterialParameters.NumCustomizedUVs > 0);
 		const bool bHasTessellation = (!bHWRasterShader && MaterialParameters.bIsTessellationEnabled);
-		return MaterialParameters.bHasVertexPositionOffsetConnected || bHasVertexUVs || bHasTessellation || MaterialParameters.bSupportsMaterialCache;
+		return MaterialParameters.bHasVertexPositionOffsetConnected || bHasVertexUVs || bHasTessellation || MaterialParameters.bHasMaterialCacheOutput || MaterialParameters.bHasFirstPersonInterpolation;
 	}
 
 	static bool IsVertexProgrammable(uint32 MaterialBitFlags)
@@ -489,6 +505,7 @@ public:
 		OutEnvironment.CompilerFlags.Add(CFLAG_HLSL2021);
 		OutEnvironment.CompilerFlags.Add(CFLAG_ShaderBundle);
 		OutEnvironment.CompilerFlags.Add(CFLAG_RootConstants);
+		OutEnvironment.CompilerFlags.Add(CFLAG_SupportsMinimalBindless);
 
 		OutEnvironment.SetDefine(TEXT("VF_SUPPORTS_PRIMITIVE_SCENE_DATA"), 1);
 		OutEnvironment.SetDefine(TEXT("NANITE_MATERIAL_SHADER"), 1);
@@ -538,6 +555,7 @@ struct FNaniteRasterPipeline
 	bool bFixedDisplacementFallback : 1 = false;
 	bool bCastShadow : 1 = false;
 	bool bVertexUVs : 1 = false;
+	bool bFirstPersonLerp : 1 = false;
 
 	static FNaniteRasterPipeline GetFixedFunctionPipeline(uint8 BinMask);
 
@@ -691,7 +709,7 @@ private:
 
 	static uint16 RevertBinIndex(uint16 BinIndex)
 	{
-		return MAX_uint16 - BinIndex;
+		return NANITE_INVALID_RASTER_BIN - BinIndex - 1;
 	}
 };
 
@@ -809,7 +827,8 @@ struct FNaniteShadingPipeline
 			uint16 bIsTwoSided : 1;
 			uint16 bIsMasked : 1;
 			uint16 bNoDerivativeOps : 1;
-			uint16 bPadding : 13;
+			uint16 bVoxel : 1;
+			uint16 bPadding : 12;
 		};
 
 		uint16 ShadingFlagsHash = 0;

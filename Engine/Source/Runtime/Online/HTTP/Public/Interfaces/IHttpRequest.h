@@ -17,6 +17,19 @@ enum class EHttpRequestDelegateThreadPolicy : uint8
 	CompleteOnHttpThread,
 };
 
+/**
+ * Enumerates priority to decide how the request will be queued when max concurrent limit reached
+ * The priority will be compared through value, so it's important to keep the order from low to high
+ */
+enum class EHttpRequestPriority : uint8
+{
+	Lowest = 0,
+	Low,
+	Normal,
+	High,
+	Highest
+};
+
 class IHttpRequest;
 class IHttpResponse;
 
@@ -131,10 +144,24 @@ private:
 namespace HttpRequestOptions
 {
 	static const FName HttpVersion("HttpVersion");
+	static const FName RequestMode("RequestMode");
 #if UE_HTTP_SUPPORT_UNIX_SOCKET
 	static const FName UnixSocketPath("UnixSocketPath");
 #endif //UE_HTTP_SUPPORT_UNIX_SOCKET
 }
+
+/**
+ * Mode that can be specified through IHttpRequest::SetOption(HttpRequestOptions::RequestMode, LexToString(EHttpRequestMode::Value));
+ */
+enum class EHttpRequestMode : uint8
+{
+	/** The request will be enqueued to the http manager thread system */
+	ThreadedRequest,
+	/** The request will be immediately sent when the platform supports it */
+	ImmediateRequest
+};
+
+HTTP_API const TCHAR* LexToString(EHttpRequestMode Mode);
 
 /**
  * Interface for Http requests (created using FHttpFactory)
@@ -229,19 +256,6 @@ public:
 	virtual bool SetContentFromStream(TSharedRef<FArchive, ESPMode::ThreadSafe> Stream) = 0;
 
 	/**
-	 * Sets the content of the request to stream directly from an delegate.
-	 * NOTE: 
-	 *   - The delegate will be called from another thread other than the game thread, make sure 
-	 *     it's thread-safe in there
-	 *   - Make sure the delegate is safe to be called until receiving the process complete callback
-	 *     or after canceling the request
-	 * @param StreamDelegate - delegate from which the payload should be streamed.
-	 * @return True if the delegate can be used to stream the request. False otherwise.
-	 */
-	UE_DEPRECATED(5.5, "SetContentFromStreamDelegate has been deprecated and will not be supported because there is no seek support through delegate. Implement your own FArchive instead.")
-	bool SetContentFromStreamDelegate(FHttpRequestStreamDelegate StreamDelegate);
-
-	/**
 	 * Sets the stream to receive the response body. Make sure to handle the cleanup of stream when
 	 * Serialize generated error(Stream->GetError returns true after Stream->Serialize call), this
 	 * http request will fail and quit.
@@ -254,20 +268,6 @@ public:
 	 * @return True if the stream can be used. False otherwise.
 	 */
 	virtual bool SetResponseBodyReceiveStream(TSharedRef<FArchive> Stream) = 0;
-
-	/**
-	 * Sets the delegate to receive the response body. Make sure to handle the cleanup of received data when
-	 * failed to process the data(StreamDelegate return false), this http request will fail and quit.
-	 *
-	 * NOTE: Once set, the data will no longer be cached in response, IHttpResponse::GetContent() and
-	 * IHttpResponse::GetContentAsString() will return empty result. The delegate will be called from
-	 * another thread other than the game thread
-	 *
-	 * @param StreamDelegate - will be used to receive the response body
-	 * @return True if the delegate can be used. False otherwise.
-	 */
-	UE_DEPRECATED(5.5, "SetResponseBodyReceiveStreamDelegate has been deprecated, use SetResponseBodyReceiveStreamDelegateV2 instead")
-	HTTP_API bool SetResponseBodyReceiveStreamDelegate(FHttpRequestStreamDelegate StreamDelegate);
 
 	/**
 	 * Sets the delegate to receive the response body. Make sure to handle the cleanup of received data when
@@ -436,6 +436,20 @@ public:
 	 *   bound, make sure the bound delegate can handle the custom logic in a thread-safe way
 	 */
 	virtual void ProcessRequestUntilComplete() = 0;
+
+	/**
+	 * Set priority of the request, which will be used to decide the position in the queue when max concurrent limit reached
+	 *
+	 * @param InHttpRequestPriority - The priority to set
+	 */
+	virtual void SetPriority(EHttpRequestPriority InPriority) = 0;
+
+	/**
+	 * Get request priority, which is used to decide the position in the queue when max concurrent limit reached
+	 *
+	 * @return The request priority
+	 */
+	virtual EHttpRequestPriority GetPriority() const = 0;
 
 	/**
 	 * Destructor for overrides

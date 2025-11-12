@@ -9,16 +9,21 @@
 #include "WorldPartition/WorldPartitionActorDescInstance.h"
 #include "WorldPartition/ContentBundle/ContentBundleActivationScope.h"
 #include "WorldPartition/DataLayer/DataLayerInstance.h"
+#include "WorldPartition/HLOD/CustomHLODActor.h"
 #include "WorldPartition/HLOD/HLODActor.h"
+#include "WorldPartition/HLOD/HLODHashBuilder.h"
 #include "WorldPartition/HLOD/HLODLayer.h"
 #include "WorldPartition/HLOD/HLODModifier.h"
 #include "WorldPartition/HLOD/HLODSourceActorsFromCell.h"
 #include "WorldPartition/HLOD/HLODStats.h"
 #include "WorldPartition/HLOD/HLODInstancedStaticMeshComponent.h"
+#include "WorldPartition/HLOD/Builders/HLODBuilderCustomHLODActor.h"
 #include "WorldPartition/HLOD/Builders/HLODBuilderInstancing.h"
 #include "WorldPartition/HLOD/Builders/HLODBuilderMeshMerge.h"
 #include "WorldPartition/HLOD/Builders/HLODBuilderMeshSimplify.h"
 #include "WorldPartition/HLOD/Builders/HLODBuilderMeshApproximate.h"
+
+#include "WorldPartition/WorldPartitionHLODsBuilder.h"
 
 #include "AssetCompilingManager.h"
 #include "BodySetupEnums.h"
@@ -29,6 +34,7 @@
 #include "Engine/StaticMesh.h"
 #include "Engine/Texture.h"
 #include "Engine/World.h"
+#include "EngineUtils.h"
 #include "Materials/MaterialInstance.h"
 #include "PhysicsEngine/BodySetup.h"
 #include "ProfilingDebugging/ScopedTimers.h"
@@ -41,44 +47,66 @@
 #include "UObject/GCObjectScopeGuard.h"
 #include "ContentStreaming.h"
 
-static uint32 ComputeHLODHash(AWorldPartitionHLOD* InHLODActor, const TArray<UActorComponent*>& InSourceComponents)
-{
-	FArchiveCrc32 Ar;
+TAutoConsoleVariable<bool> CVarHLODUseLegacy32BitNameHash(
+	TEXT("wp.Editor.HLOD.UseLegacy32BitNameHash"),
+	false,
+	TEXT("Force the use of 32-bit hashing to use when generating HLOD actor names. Switching to 64-bit will result in new names/new actor files."),
+	ECVF_ReadOnly);
 
+static void ComputeHLODHash(FHLODHashBuilder& InHashBuilder, const AWorldPartitionHLOD* InHLODActor, const TArray<UActorComponent*>& InSourceComponents)
+{
 	// Base key, changing this will force a rebuild of all HLODs
-	FString HLODBaseKey = "0D33837AB1A04CC2AEEB04C5C217DE96";
-	Ar << HLODBaseKey;
+	FString HLODBaseKey = TEXT("0D33837AB1A04CC2AEEB04C5C217DE96");
+	InHashBuilder.HashField(HLODBaseKey, TEXT("HLODBaseKey"));
 
 	// HLOD Source Actors
 	if (ensure(InHLODActor->GetSourceActors()))
 	{
-		uint32 SourceActorsHash = InHLODActor->GetSourceActors()->GetHLODHash();
-		UE_LOG(LogHLODHash, VeryVerbose, TEXT(" - SourceActorsHash = %x"), SourceActorsHash);
-		Ar << SourceActorsHash;
+		InHLODActor->GetSourceActors()->ComputeHLODHash(InHashBuilder);
 	}
 	
 	// Min Visible Distance
-	double MinVisibleDistance = InHLODActor->GetMinVisibleDistance();
-	UE_LOG(LogHLODHash, VeryVerbose, TEXT(" - HLOD Min Visible Distance = %.02f"), InHLODActor->GetMinVisibleDistance());
-	Ar << MinVisibleDistance;
+	InHashBuilder.HashField(InHLODActor->GetMinVisibleDistance(), TEXT("MinVisibleDistance"));
 
 	// ISM Component Class
 	TSubclassOf<UHLODInstancedStaticMeshComponent> HLODISMComponentClass = UHLODBuilder::GetInstancedStaticMeshComponentClass();
 	if (HLODISMComponentClass != UHLODInstancedStaticMeshComponent::StaticClass())
 	{
-		UE_LOG(LogHLODHash, VeryVerbose, TEXT(" - HLOD ISM Component Class = %s"), *HLODISMComponentClass->GetName());
-		Ar << HLODISMComponentClass;
+		InHashBuilder.HashField(HLODISMComponentClass->GetPathName(), TEXT("HLODISMComponentClass"));
 	}
 
-	// Append all components CRCs
-	uint32 HLODComponentsHash = UHLODBuilder::ComputeHLODHash(InSourceComponents);
-	UE_LOG(LogHLODHash, VeryVerbose, TEXT(" - HLOD Source Components = %x"), HLODComponentsHash);
-	Ar << HLODComponentsHash;
-
-	return Ar.GetCrc();
+	// Append all components hashes
+	UHLODBuilder::ComputeHLODHash(InHashBuilder, InSourceComponents);
 }
 
-void AddSourceActor(const FStreamingGenerationActorDescView& ActorDescView, const FName WorldPackageName, TMap<FGuid, FWorldPartitionRuntimeCellObjectMapping>& SourceActors)
+struct FPerHLODLayerKey
+{
+	UHLODLayer* Layer;
+	bool bCustomHLOD;
+
+	FPerHLODLayerKey(UHLODLayer* InLayer, bool bInCustomHLOD)
+		: Layer(InLayer)
+		, bCustomHLOD(bInCustomHLOD)
+	{}
+
+	bool operator==(const FPerHLODLayerKey& Other) const
+	{
+		return Layer == Other.Layer && bCustomHLOD == Other.bCustomHLOD;
+	}
+
+	friend uint32 GetTypeHash(const FPerHLODLayerKey& Key)
+	{
+		return HashCombine(GetTypeHash(Key.Layer), GetTypeHash(Key.bCustomHLOD));
+	}
+};
+
+struct FPerHLODLayerData
+{
+	TMap<FGuid, FWorldPartitionRuntimeCellObjectMapping> SourceActors;
+	FBox Bounds = FBox(ForceInit);
+};
+
+void AddSourceActor(const FStreamingGenerationActorDescView& ActorDescView, const FName WorldPackageName, FPerHLODLayerData& PerHLODLayerData)
 {
 	const FName ActorPath = *ActorDescView.GetActorSoftPath().ToString();
 
@@ -89,8 +117,10 @@ void AddSourceActor(const FStreamingGenerationActorDescView& ActorDescView, cons
 	const FTransform ContainerTransform = ContainerInstance->GetTransform();
 	const FName ContainerPackage = ContainerInstance->GetContainerPackage();
 
+	PerHLODLayerData.Bounds += ActorDescView.GetRuntimeBounds();
+
 	FGuid ActorInstanceGuid = ContainerID.GetActorGuid(ActorDescView.GetGuid());	
-	FWorldPartitionRuntimeCellObjectMapping& ActorMapping = SourceActors.FindOrAdd(ActorInstanceGuid);
+	FWorldPartitionRuntimeCellObjectMapping& ActorMapping = PerHLODLayerData.SourceActors.FindOrAdd(ActorInstanceGuid);
 	if (!ActorMapping.ActorInstanceGuid.IsValid())
 	{
 		ActorMapping = FWorldPartitionRuntimeCellObjectMapping(
@@ -111,7 +141,7 @@ void AddSourceActor(const FStreamingGenerationActorDescView& ActorDescView, cons
 		for (const FGuid& ReferenceGuid : ActorDescView.GetReferences())
 		{
 			const FStreamingGenerationActorDescView& RefActorDescView = ActorDescViewMap.FindByGuidChecked(ReferenceGuid);
-			AddSourceActor(RefActorDescView, WorldPackageName, SourceActors);
+			AddSourceActor(RefActorDescView, WorldPackageName, PerHLODLayerData);
 		}
 
 		// Add its editor references
@@ -119,7 +149,7 @@ void AddSourceActor(const FStreamingGenerationActorDescView& ActorDescView, cons
 		{
 			const FWorldPartitionActorDescInstance& ReferenceActorDesc = ContainerInstance->GetActorDescInstanceChecked(EditorReferenceGuid);
 			FGuid EditorRefInstanceGuid = ContainerID.GetActorGuid(EditorReferenceGuid);
-			FWorldPartitionRuntimeCellObjectMapping& EditorRefMapping = SourceActors.FindOrAdd(EditorRefInstanceGuid);
+			FWorldPartitionRuntimeCellObjectMapping& EditorRefMapping = PerHLODLayerData.SourceActors.FindOrAdd(EditorRefInstanceGuid);
 			if (!EditorRefMapping.ActorInstanceGuid.IsValid())
 			{
 				EditorRefMapping = FWorldPartitionRuntimeCellObjectMapping(
@@ -140,9 +170,49 @@ void AddSourceActor(const FStreamingGenerationActorDescView& ActorDescView, cons
 	}
 }
 
+uint64 ComputeHLODActorUniqueHash(const UHLODLayer* HLODLayer, const FGuid CellGuid, bool bCustomHLOD)
+{
+	uint64 HLODActorHash = 0;
+	if (!CVarHLODUseLegacy32BitNameHash.GetValueOnGameThread())
+	{
+		const FString HLODLayerName = HLODLayer->GetName();
+		HLODActorHash = CityHash64WithSeed(reinterpret_cast<const char*>(HLODLayerName.GetCharArray().GetData()), HLODLayerName.GetCharArray().Num() * sizeof(FString::ElementType), HLODActorHash);
+		HLODActorHash = CityHash64WithSeed((char*)&CellGuid, sizeof(FGuid), HLODActorHash);
+		if (HLODLayer->GetHLODActorClass() != AWorldPartitionHLOD::StaticClass())
+		{
+			const FString HLODActorClassPathName = HLODLayer->GetHLODActorClass()->GetPathName();
+			HLODActorHash = CityHash64WithSeed(reinterpret_cast<const char*>(HLODActorClassPathName.GetCharArray().GetData()), HLODActorClassPathName.GetCharArray().Num() * sizeof(FString::ElementType), HLODActorHash);
+		}
+		if (bCustomHLOD)
+		{
+			static const FString CustomHLODText(TEXT("CustomHLOD"));
+			HLODActorHash = CityHash64WithSeed(reinterpret_cast<const char*>(CustomHLODText.GetCharArray().GetData()), CustomHLODText.GetCharArray().Num() * sizeof(FString::ElementType), HLODActorHash);
+		}
+	}
+	else
+	{
+		const uint32 HLODLayerNameHash = FCrc::StrCrc32(*HLODLayer->GetName());
+		const uint32 CellGuidHash = GetTypeHash(CellGuid);
+		uint32 HLODActorHash32 = HashCombineFast(HLODLayerNameHash, CellGuidHash);
+		if (HLODLayer->GetHLODActorClass() != AWorldPartitionHLOD::StaticClass())
+		{
+			const uint32 HLODActorClassHash = FCrc::StrCrc32(*HLODLayer->GetHLODActorClass()->GetPathName());
+			HLODActorHash32 = HashCombineFast(HLODActorHash32, HLODActorClassHash);
+		}
+		if (bCustomHLOD)
+		{
+			static const FString CustomHLODText(TEXT("CustomHLOD"));
+			const uint32 CustomHLODTextHash = GetTypeHash(CustomHLODText);
+			HLODActorHash32 = HashCombineFast(HLODActorHash32, CustomHLODTextHash);
+		}
+		HLODActorHash = HLODActorHash32;
+	}
+	return HLODActorHash;			
+}
+
 TArray<AWorldPartitionHLOD*> FWorldPartitionHLODUtilities::CreateHLODActors(FHLODCreationContext& InCreationContext, const FHLODCreationParams& InCreationParams, const TArray<IStreamingGenerationContext::FActorInstance>& InActors)
 {
-	TMap<UHLODLayer*, TMap<FGuid, FWorldPartitionRuntimeCellObjectMapping>> SourceActorsPerHLODLayer;
+	TMap<FPerHLODLayerKey, FPerHLODLayerData> PerHLODLayerDataMap;
 
 	FName WorldPackageName = InCreationParams.WorldPartition->GetWorld()->GetPackage()->GetFName();
 
@@ -160,36 +230,38 @@ TArray<AWorldPartitionHLOD*> FWorldPartitionHLODUtilities::CreateHLODActors(FHLO
 
 			if (UHLODLayer* HLODLayer = Cast<UHLODLayer>(ActorDescView.GetHLODLayer().TryLoad()))
 			{
-				TMap<FGuid, FWorldPartitionRuntimeCellObjectMapping>& SubActors = SourceActorsPerHLODLayer.FindOrAdd(HLODLayer);
-				AddSourceActor(ActorDescView, WorldPackageName, SubActors);
+				if (HLODLayer->GetLayerType() == EHLODLayerType::CustomHLODActor)
+				{
+					// Actors in the CustomHLODActor layer will be directly included in the HLOD representation, so we can use it as a source actor in the parent layer
+					// Or skip it if there's no parent layer
+					if (HLODLayer->GetParentLayer())
+					{
+						HLODLayer = HLODLayer->GetParentLayer();
+					}
+					else
+					{
+						continue;
+					}
+				}
+
+				const bool bIsCustomHLODActor = ActorDescView.GetActorNativeClass()->IsChildOf<AWorldPartitionCustomHLOD>();
+				FPerHLODLayerData& PerHLODLayerData = PerHLODLayerDataMap.FindOrAdd(FPerHLODLayerKey(HLODLayer, bIsCustomHLODActor));
+				AddSourceActor(ActorDescView, WorldPackageName, PerHLODLayerData);
 			}
 		}
 	}
 
 	TArray<AWorldPartitionHLOD*> HLODActors;
-	for (auto& Pair : SourceActorsPerHLODLayer)
+	for (auto& Pair : PerHLODLayerDataMap)
 	{
-		const UHLODLayer* HLODLayer = Pair.Key;
-		TMap<FGuid, FWorldPartitionRuntimeCellObjectMapping>& SourceActorsMap = Pair.Value;
+		const UHLODLayer* HLODLayer = Pair.Key.Layer;
+		const bool bCustomHLOD = Pair.Key.bCustomHLOD;
+		const FBox& Bounds = Pair.Value.Bounds;
+		TMap<FGuid, FWorldPartitionRuntimeCellObjectMapping>& SourceActorsMap = Pair.Value.SourceActors;
 		check(!SourceActorsMap.IsEmpty());
 
-		auto ComputeHLODActorUniqueHash = [](const UHLODLayer* HLODLayer, const FGuid CellGuid)
-		{
-			const uint32 HLODLayerNameHash = FCrc::StrCrc32(*HLODLayer->GetName());
-			const uint32 CellGuidHash = GetTypeHash(CellGuid);
-			uint32 HLODActorHash = HashCombineFast(HLODLayerNameHash, CellGuidHash);
-
-			if (HLODLayer->GetHLODActorClass() != AWorldPartitionHLOD::StaticClass())
-			{
-				const uint32 HLODActorClassHash = FCrc::StrCrc32(*HLODLayer->GetHLODActorClass()->GetPathName());
-				HLODActorHash = HashCombineFast(HLODActorHash, HLODActorClassHash);
-			}
-
-			return HLODActorHash;
-		};
-
-		uint64 HLODActorHash = ComputeHLODActorUniqueHash(HLODLayer, InCreationParams.CellGuid);
-		FName HLODActorName = *FString::Printf(TEXT("%s_%016llx"), *HLODLayer->GetName(), HLODActorHash);
+		uint64 HLODActorHash = ComputeHLODActorUniqueHash(HLODLayer, InCreationParams.CellGuid, bCustomHLOD);
+		FName HLODActorName = *FString::Printf(TEXT("%s_%016" UINT64_x_FMT), *HLODLayer->GetName(), HLODActorHash);
 
 		AWorldPartitionHLOD* HLODActor = nullptr;
 		FWorldPartitionHandle HLODActorHandle;
@@ -208,14 +280,7 @@ TArray<AWorldPartitionHLOD*> FWorldPartitionHLODUtilities::CreateHLODActors(FHLO
 			FActorSpawnParameters SpawnParams;
 			SpawnParams.Name = HLODActorName;
 			SpawnParams.NameMode = FActorSpawnParameters::ESpawnActorNameMode::Required_Fatal;
-			if (InCreationParams.bIsStandalone)
-			{
-				HLODActor = InCreationParams.TargetWorld->SpawnActor<AWorldPartitionHLOD>(HLODLayer->GetHLODActorClass(), SpawnParams);
-			}
-			else
-			{
-				HLODActor = InCreationParams.WorldPartition->GetWorld()->SpawnActor<AWorldPartitionHLOD>(HLODLayer->GetHLODActorClass(), SpawnParams);
-			}
+			HLODActor = InCreationParams.TargetWorld->SpawnActor<AWorldPartitionHLOD>(HLODLayer->GetHLODActorClass(), SpawnParams);
 
 			check(HLODActor->GetContentBundleGuid() == InCreationParams.ContentBundleGuid);
 			check(HLODActor->GetExternalDataLayerAsset() == InCreationParams.GetExternalDataLayerAsset());
@@ -272,8 +337,8 @@ TArray<AWorldPartitionHLOD*> FWorldPartitionHLODUtilities::CreateHLODActors(FHLO
 			bool bSourceActorsChanged = HLODSourceActors->GetActors().Num() != SourceActorsArray.Num();
 			if (!bSourceActorsChanged)
 			{
-				const uint32 NewHash = UWorldPartitionHLODSourceActorsFromCell::GetHLODHash(SourceActorsArray);
-				const uint32 PreviousHash = UWorldPartitionHLODSourceActorsFromCell::GetHLODHash(HLODSourceActors->GetActors());
+				const uint32 NewHash = UWorldPartitionHLODSourceActorsFromCell::GetSourceActorsHash(SourceActorsArray);
+				const uint32 PreviousHash = UWorldPartitionHLODSourceActorsFromCell::GetSourceActorsHash(HLODSourceActors->GetActors());
 				bSourceActorsChanged = NewHash != PreviousHash;
 			}
 
@@ -293,9 +358,10 @@ TArray<AWorldPartitionHLOD*> FWorldPartitionHLODUtilities::CreateHLODActors(FHLO
 		}
 
 		// Spatially loaded
-		if (HLODActor->GetIsSpatiallyLoaded() != HLODLayer->IsSpatiallyLoaded())
+		const bool bIsSpatiallyLoadedHLOD = !RuntimeGrid.IsNone();
+		if (HLODActor->GetIsSpatiallyLoaded() != bIsSpatiallyLoadedHLOD)
 		{
-			HLODActor->SetIsSpatiallyLoaded(HLODLayer->IsSpatiallyLoaded());
+			HLODActor->SetIsSpatiallyLoaded(bIsSpatiallyLoadedHLOD);
 			DirtyReason = TEXT("SpatiallyLoaded");
 		}
 
@@ -314,7 +380,7 @@ TArray<AWorldPartitionHLOD*> FWorldPartitionHLODUtilities::CreateHLODActors(FHLO
 		}
 
 		// Parent HLOD layer
-		UHLODLayer* ParentHLODLayer = HLODLayer->GetParentLayer();
+		UHLODLayer* ParentHLODLayer = bIsSpatiallyLoadedHLOD ? HLODLayer->GetParentLayer() : nullptr;
 		if (HLODActor->GetHLODLayer() != ParentHLODLayer)
 		{
 			HLODActor->SetHLODLayer(ParentHLODLayer);
@@ -322,7 +388,7 @@ TArray<AWorldPartitionHLOD*> FWorldPartitionHLODUtilities::CreateHLODActors(FHLO
 		}
 
 		// Actor label
-		const FString ActorLabel = FString::Printf(TEXT("%s/%s"), *HLODLayer->GetName(), *InCreationParams.CellName);
+		const FString ActorLabel = FString::Printf(TEXT("%s/%s%s"), *HLODLayer->GetName(), *InCreationParams.CellName, bCustomHLOD ? TEXT("_CustomHLOD") : TEXT(""));
 		if (HLODActor->GetActorLabel() != ActorLabel)
 		{
 			HLODActor->SetActorLabel(ActorLabel);
@@ -337,11 +403,11 @@ TArray<AWorldPartitionHLOD*> FWorldPartitionHLODUtilities::CreateHLODActors(FHLO
 			DirtyReason = TEXT("FolderPath");
 		}
 
-		// Cell bounds
-		if (!HLODActor->GetHLODBounds().Equals(InCreationParams.CellBounds))
+		// HLOD bounds
+		if (!HLODActor->GetHLODBounds().Equals(Bounds))
 		{
-			HLODActor->SetHLODBounds(InCreationParams.CellBounds);
-			DirtyReason = TEXT("CellBounds");
+			HLODActor->SetHLODBounds(Bounds);
+			DirtyReason = TEXT("HLODBounds");
 		}
 
 		// Minimum visible distance
@@ -361,6 +427,7 @@ TArray<AWorldPartitionHLOD*> FWorldPartitionHLODUtilities::CreateHLODActors(FHLO
 		if (DirtyReason)
 		{
 			HLODActor->MarkPackageDirty();
+			HLODActor->UpdateHLODBuildReportHeader();
 			UE_CLOG(!bNewActor, LogHLODBuilder, Log, TEXT("Marking existing HLOD actor \"%s\" dirty, reason \"%s\"."), *HLODActor->GetActorLabel(), DirtyReason);
 		}
 
@@ -389,6 +456,9 @@ TSubclassOf<UHLODBuilder> FWorldPartitionHLODUtilities::GetHLODBuilderClass(cons
 
 	case EHLODLayerType::Custom:
 		return InHLODLayer->GetHLODBuilderClass();
+
+	case EHLODLayerType::CustomHLODActor:
+		return UHLODBuilderCustomHLODActor::StaticClass();
 
 	default:
 		checkf(false, TEXT("Unsupported type"));
@@ -626,19 +696,19 @@ void GatherOutputStats(AWorldPartitionHLOD* InHLODActor)
 }
 
 // Iterate over the source actors and retrieve HLOD relevant components using GetHLODRelevantComponents()
-static TArray<UActorComponent*> GatherHLODRelevantComponents(const TArray<AActor*>& InSourceActors)
+static TArray<UActorComponent*> GatherHLODRelevantComponents(UWorld* InWorld)
 {
 	TSet<UActorComponent*> HLODRelevantComponents;
 
-	for (AActor* Actor : InSourceActors)
+	for (TActorIterator<AActor> It(InWorld); It; ++It)
 	{
-		if (!Actor || !Actor->IsHLODRelevant())
+		if (!It->IsHLODRelevant())
 		{
 			continue;
 		}
 
 		// Extract components to be used as input for the HLOD generation process
-		for (UActorComponent* HLODRelevantComponentForActor : Actor->GetHLODRelevantComponents())
+		for (UActorComponent* HLODRelevantComponentForActor : It->GetHLODRelevantComponents())
 		{
 			// Components can return proxy components to be used in their place while building HLODs
 			TArray<UActorComponent*> HLODProxyComponents = HLODRelevantComponentForActor->GetHLODProxyComponents();
@@ -658,7 +728,7 @@ static TArray<UActorComponent*> GatherHLODRelevantComponents(const TArray<AActor
 	return HLODRelevantComponents.Array();
 }
 
-ULevelStreaming* LoadSourceActors(AWorldPartitionHLOD* InHLODActor, bool& bOutIsDirty)
+bool LoadSourceActors(const AWorldPartitionHLOD* InHLODActor, UWorld* TargetWorld, bool& bOutIsDirty)
 {
 	// If we're loading actors for an HLOD > 0
 	// Ensure that async writes for source actors (which are HLODs N-1) are completed.
@@ -667,10 +737,10 @@ ULevelStreaming* LoadSourceActors(AWorldPartitionHLOD* InHLODActor, bool& bOutIs
 		UPackage::WaitForAsyncFileWrites();
 	}
 	
-	ULevelStreaming* LevelStreaming = InHLODActor->GetSourceActors()->LoadSourceActors(bOutIsDirty);
+	bool bLoadSuccess = InHLODActor->GetSourceActors()->LoadSourceActors(bOutIsDirty, TargetWorld);
 	UE_CLOG(bOutIsDirty, LogHLODBuilder, Warning, TEXT("HLOD actor \"%s\" needs to be rebuilt as it didn't succeed in loading all actors."), *InHLODActor->GetActorLabel());
 
-	if (LevelStreaming->GetLoadedLevel())
+	if (bLoadSuccess)
 	{
 		// Finish assets compilation
 		FAssetCompilingManager::Get().FinishAllCompilation();
@@ -680,16 +750,16 @@ ULevelStreaming* LoadSourceActors(AWorldPartitionHLOD* InHLODActor, bool& bOutIs
 
 		// Ensure streaming requests are completed
 		// Some requests require the main thread to be ticked in order to run to completion.
-		const double STREAMING_WAIT_DT = 0.1;
+		const float STREAMING_WAIT_DT = 0.1f;
 		while (IStreamingManager::Get().StreamAllResources(STREAMING_WAIT_DT) > 0)
 		{
 			// Application tick.
 			FTaskGraphInterface::Get().ProcessThreadUntilIdle(ENamedThreads::GameThread);
-			FTSTicker::GetCoreTicker().Tick(FApp::GetDeltaTime());
+			FTSTicker::GetCoreTicker().Tick(static_cast<float>(FApp::GetDeltaTime()));
 		}
 	}
 
-	return LevelStreaming;
+	return bLoadSuccess;
 }
 
 void UnloadSourceActors(ULevelStreaming* InLevelStreaming)
@@ -722,31 +792,47 @@ uint32 FWorldPartitionHLODUtilities::BuildHLOD(AWorldPartitionHLOD* InHLODActor)
 	
 	// Load actors relevant to HLODs
 	bool bIsDirty = false;
-	ULevelStreaming* LevelStreaming = nullptr;
+
+	const bool bInformEngineOfWorld = false;
+	const bool bAddToRoot = true;
+	UPackage* TempPackage = NewObject<UPackage>(nullptr, *MakeUniqueObjectName(nullptr, UPackage::StaticClass(), TEXT("/Temp/BuildHLODPackage")).ToString(), RF_Transient);
+	UWorld* TempWorld = UWorld::CreateWorld(EWorldType::Editor, bInformEngineOfWorld, TEXT("BuildHLODWorld"), TempPackage, bAddToRoot);
+	check(TempWorld);
+
+	ON_SCOPE_EXIT
+	{
+		TempWorld->DestroyWorld(bInformEngineOfWorld);
+	};
+
 	{
 		FAutoScopedDurationTimer LoadTimeScope;
 
-		LevelStreaming = LoadSourceActors(InHLODActor, bIsDirty);
+		bool bLoadSucceeded = LoadSourceActors(InHLODActor, TempWorld, bIsDirty);
+		if (!ensure(bLoadSucceeded))
+		{
+			UE_LOG(LogHLODBuilder, Error, TEXT("FWorldPartitionHLODUtilities::BuildHLOD() - Failed to load source actors"));
+			return 0;
+		}
 
 		LoadTimeMS = FMath::RoundToInt(LoadTimeScope.GetTime() * 1000);
 	}
 
-	ON_SCOPE_EXIT
-	{
-		UnloadSourceActors(LevelStreaming);
-	};
+	TArray<UActorComponent*> HLODRelevantComponents = GatherHLODRelevantComponents(TempWorld);
+	FHLODHashBuilder HashBuilder;
+	::ComputeHLODHash(HashBuilder, InHLODActor, HLODRelevantComponents);
 
-	TArray<UActorComponent*> HLODRelevantComponents;
-	
-	if (LevelStreaming->GetLoadedLevel())
-	{
-		HLODRelevantComponents = GatherHLODRelevantComponents(LevelStreaming->GetLoadedLevel()->Actors);
-	}
-
+	uint32 NewHLODHash = HashBuilder.GetCrc();
 	uint32 OldHLODHash = bIsDirty ? 0 : InHLODActor->GetHLODHash();
-	uint32 NewHLODHash = ComputeHLODHash(InHLODActor, HLODRelevantComponents);
 
-	if (OldHLODHash == NewHLODHash)
+	if (HLODBuildEvaluatorDelegate.IsBound())
+	{
+		bool bMustPerformBuild = HLODBuildEvaluatorDelegate.Execute(InHLODActor, OldHLODHash, NewHLODHash);
+		if (!bMustPerformBuild)
+		{
+			return OldHLODHash;
+		}
+	}
+	else if (OldHLODHash == NewHLODHash)
 	{
 		UE_LOG(LogHLODBuilder, Verbose, TEXT("HLOD actor \"%s\" doesn't need to be rebuilt."), *InHLODActor->GetActorLabel());
 		return OldHLODHash;
@@ -866,7 +952,7 @@ uint32 FWorldPartitionHLODUtilities::BuildHLOD(AWorldPartitionHLOD* InHLODActor)
 						if (StaticMesh->GetPackage() == HLODBuildContext.AssetsOuter)
 						{
 							// Set up ray tracing far fields for always loaded HLODs
-							if (!HLODLayer->IsSpatiallyLoaded() && StaticMesh->bSupportRayTracing)
+							if (!InHLODActor->GetIsSpatiallyLoaded() && StaticMesh->bSupportRayTracing)
 							{
 								StaticMeshComponent->bRayTracingFarField = true;
 							}
@@ -925,7 +1011,12 @@ uint32 FWorldPartitionHLODUtilities::BuildHLOD(AWorldPartitionHLOD* InHLODActor)
 				for (UTexture* Texture : HLODAssets.Textures)
 				{
 					// Make sure all HLOD textures are assigned to the correct LODGroup
-					Texture->LODGroup = TEXTUREGROUP_HierarchicalLOD;
+					if (Texture->LODGroup != TEXTUREGROUP_HierarchicalLOD)
+					{
+						Texture->PreEditChange(nullptr);
+						Texture->LODGroup = TEXTUREGROUP_HierarchicalLOD;
+						Texture->PostEditChange();
+					}
 				}
 			}
 
@@ -944,7 +1035,44 @@ uint32 FWorldPartitionHLODUtilities::BuildHLOD(AWorldPartitionHLOD* InHLODActor)
 	InHLODActor->SetStat(FWorldPartitionHLODStats::BuildTimeBuildMilliseconds, BuildTimeMS);
 	InHLODActor->SetStat(FWorldPartitionHLODStats::BuildTimeTotalMilliseconds, TotalTimeMS);
 
+	// Update HLOD hash and provide the detailed hash report to help future investigation into what caused HLODs to be rebuilt.
+	InHLODActor->SetHLODHash(NewHLODHash, HashBuilder.BuildHashReport());
+
 	return NewHLODHash;
+}
+
+uint32 FWorldPartitionHLODUtilities::ComputeHLODHash(const AWorldPartitionHLOD* InHLODActor)
+{
+	const bool bInformEngineOfWorld = false;
+	const bool bAddToRoot = true;
+	UPackage* TempPackage = NewObject<UPackage>(nullptr, *MakeUniqueObjectName(nullptr, UPackage::StaticClass(), TEXT("/Temp/BuildHLODPackage")).ToString(), RF_Transient);
+	UWorld* TempWorld = UWorld::CreateWorld(EWorldType::Editor, bInformEngineOfWorld, TEXT("BuildHLODWorld"), TempPackage, bAddToRoot);
+	check(TempWorld);
+
+	ON_SCOPE_EXIT
+	{
+		TempWorld->DestroyWorld(bInformEngineOfWorld);
+	};
+
+	// Load actors relevant to HLODs
+	bool bIsDirty = false;
+	bool bLoadSucceeded = LoadSourceActors(InHLODActor, TempWorld, bIsDirty);
+	if (!ensure(bLoadSucceeded))
+	{
+		UE_LOG(LogHLODBuilder, Error, TEXT("FWorldPartitionHLODUtilities::ComputeHLODHash() - Failed to load source actors"));
+		return 0;
+	}
+
+	TArray<UActorComponent*> HLODRelevantComponents = GatherHLODRelevantComponents(TempWorld);
+
+	FHLODHashBuilder HashBuilder;
+	::ComputeHLODHash(HashBuilder, InHLODActor, HLODRelevantComponents);
+	return HashBuilder.GetCrc();
+}
+
+void FWorldPartitionHLODUtilities::SetHLODBuildEvaluator(IWorldPartitionHLODUtilities::FHLODBuildEvaluator BuildEvaluatorDelegate)
+{
+	HLODBuildEvaluatorDelegate = BuildEvaluatorDelegate;
 }
 
 #endif

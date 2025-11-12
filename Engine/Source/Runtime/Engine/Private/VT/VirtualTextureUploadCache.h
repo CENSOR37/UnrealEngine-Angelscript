@@ -65,9 +65,9 @@ class FVTUploadTileAllocator
 {
 public:
 	/** Allocate a tile. Sometimes does an allocation of the backing CPU/GPU block of memory. */
-	uint32 Allocate(FRHICommandList& RHICmdList, EVTUploadType InUploadType, EPixelFormat InFormat, uint32 InTileSize);
+	uint32 Allocate(FRHICommandListBase& RHICmdList, EVTUploadType InUploadType, EPixelFormat InFormat, uint32 InTileSize);
 	/** Free a tile. Sometimes does a free of the backing CPU/GPU block of memory. */
-	void Free(FRHICommandList& RHICmdList, uint32 InHandle);
+	void Free(FRHICommandListBase& RHICmdList, uint32 InHandle);
 
 	/** Get upload buffer description from handle. */
 	FVTUploadTileBuffer GetBufferFromHandle(uint32 InHandle) const;
@@ -75,7 +75,7 @@ public:
 	FVTUploadTileBufferExt GetBufferFromHandleExt(uint32 InHandle) const;
 	
 	/** Get allocated memory in bytes. */
-	uint32 TotalAllocatedBytes() const { return NumAllocatedBytes; }
+	uint64 TotalAllocatedBytes() const { return NumAllocatedBytes; }
 
 private:
 	/** Mutex for Allocate/Free. */
@@ -87,10 +87,14 @@ private:
 		uint32 PackedValue = 0u;
 		struct
 		{
-			uint32 FormatIndex : 8;
-			uint32 StagingBufferIndex : 8;
-			uint32 TileIndex : 16;
+			uint32 FormatIndex : 5;
+			uint32 StagingBufferIndex : 14;
+			uint32 TileIndex : 13;
 		};
+
+		static const uint32 MaxFormats = 1 << 5;
+		static const uint32 MaxStagingBuffers = 1 << 14;
+		static const uint32 MaxTiles = 1 << 13;
 	};
 
 	/**
@@ -102,11 +106,12 @@ private:
 	{
 		~FStagingBuffer();
 
-		void Init(FRHICommandList& RHICmdList, EVTUploadType InUploadType, uint32 InBufferStrideBytes, uint32 InTileSizeBytes);
-		void Release(FRHICommandList* RHICmdList);
+		void Init(FRHICommandListBase& RHICmdList, EVTUploadType InUploadType, uint32 InBufferStrideBytes, uint32 InTileSizeBytes);
+		void Release(FRHICommandListBase* RHICmdList);
 
 		/** GPU buffer if used on platform. */
 		TRefCountPtr<FRHIBuffer> RHIBuffer;
+
 		/** Memory pointer to locked GPU buffer if used on platform, or to allocated CPU heap memory if not. */
 		void* Memory = nullptr;
 		uint32 TileSize = 0u;
@@ -138,7 +143,7 @@ private:
 	/** Array of staging buffers. Kept in sync with associated formats from FormatDescs. */
 	TArray<FSharedFormatBuffers> FormatBuffers;
 	/** Allocated memory counter. */
-	uint32 NumAllocatedBytes = 0;
+	uint64 NumAllocatedBytes = 0;
 };
 
 /** 
@@ -155,21 +160,21 @@ public:
 	//~ End FRenderResource Interface.
 
 	/** Get a staging upload buffer for streaming texture data into. */
-	FVTUploadTileHandle PrepareTileForUpload(FRHICommandList& RHICmdList, FVTUploadTileBuffer& OutBuffer, EPixelFormat InFormat, uint32 InTileSize);
+	FVTUploadTileHandle PrepareTileForUpload(FRHICommandListBase& RHICmdList, FVTUploadTileBuffer& OutBuffer, EPixelFormat InFormat, uint32 InTileSize);
 	/** 
 	 * Mark streamed upload data ready for upload to to the physical virtual texture.
 	 * Depending on the platform the upload might happen here, or be deferred to the Finalize() call.
 	 */
-	void SubmitTile(FRHICommandList& RHICmdList, const FVTUploadTileHandle& InHandle, const FVTProduceTargetLayer& Target, int InSkipBorderSize);
+	void SubmitTile(FRHICommandListBase& RHICmdList, const FVTUploadTileHandle& InHandle, const FVTProduceTargetLayer& Target, int InSkipBorderSize);
 	/** Cancel a tile that was already in flight. */
-	void CancelTile(FRHICommandList& RHICmdList, const FVTUploadTileHandle& InHandle);
+	void CancelTile(FRHICommandListBase& RHICmdList, const FVTUploadTileHandle& InHandle);
 
 	//~ Begin IVirtualTextureFinalizer Interface.
 	virtual void Finalize(FRDGBuilder& GraphBuilder) override;
 	//~ End IVirtualTextureFinalizer Interface.
 
 	/** Call on a tick to recycle submitted staging buffers. */
-	void UpdateFreeList(FRHICommandList& RHICmdList, bool bForceFreeAll = false);
+	void UpdateFreeList(FRHICommandListBase& RHICmdList, bool bForceFreeAll = false);
 
 	/** Returns true if underlying allocator within the budget set by r.VT.MaxUploadMemory.  */
 	uint32 IsInMemoryBudget() const;

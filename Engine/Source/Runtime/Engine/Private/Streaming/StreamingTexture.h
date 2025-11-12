@@ -9,6 +9,7 @@ StreamingTexture.h: Definitions of classes used for texture streaming.
 #include "CoreMinimal.h"
 #include "Engine/StreamableRenderAsset.h"
 #include "Engine/TextureDefines.h"
+#include "StaticMeshResources.h"
 
 struct FRenderAssetStreamingManager;
 struct FRenderAssetStreamingSettings;
@@ -30,6 +31,7 @@ struct FStreamingRenderAsset
 
 	FStreamingRenderAsset(
 		UStreamableRenderAsset* InRenderAsset,
+		TSharedPtr<int32, ESPMode::ThreadSafe>& InSimpleStreamableAssetManagerIndex,
 		const int32* NumStreamedMips,
 		int32 NumLODGroups,
 		const FRenderAssetStreamingSettings& Settings);
@@ -196,6 +198,10 @@ struct FStreamingRenderAsset
 
 	/** (1) Texture/mesh to manage. Note that this becomes null when the texture/mesh is removed. */
 	UStreamableRenderAsset*		RenderAsset;
+
+	/** (1) Index in SSAM. Note that the underlying index becomes INDEX_NONE when the texture/mesh is removed. */
+	TSharedPtr<int32, ESPMode::ThreadSafe> SimpleStreamableAssetManagerIndex;
+	
 	/** (1) The optional mip filename hash, see FRenderAssetStreamingManager::OnPakFileChanged() */
 	FIoFilenameHash OptionalFileHash = INVALID_IO_FILENAME_HASH;
 	/** (1) Cached texture/mesh LOD group. */
@@ -213,6 +219,8 @@ struct FStreamingRenderAsset
 			float LODScreenSizes[FStreamableRenderResourceState::MAX_LOD_COUNT / 2];
 		};
 	};
+	// Make sure static mesh LODs will fit in the above struct
+	static_assert(FStreamableRenderResourceState::MAX_LOD_COUNT / 2 >= MAX_STATIC_MESH_LODS);
 
 	/** (2) How much game time has elapsed since the texture was bound for rendering. Based on FApp::GetCurrentTime(). */
 	float			LastRenderTime;

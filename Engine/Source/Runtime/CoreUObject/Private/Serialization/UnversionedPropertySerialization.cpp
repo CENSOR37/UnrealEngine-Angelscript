@@ -5,6 +5,7 @@
 #include "Serialization/UnversionedPropertySerializationTest.h"
 #include "Hash/Blake3.h"
 #include "Interfaces/ITargetPlatform.h"
+#include "Misc/ConfigAccessTracking.h"
 #include "Misc/ScopeRWLock.h"
 #include "UObject/OverridableManager.h"
 #include "UObject/PropertyOptional.h"
@@ -38,11 +39,11 @@ struct FDefaultStruct
 #if CACHE_UNVERSIONED_PROPERTY_SCHEMA
 	uint32 StructSize;
 
-	FDefaultStruct(const uint8* InData, UStruct* InStruct) : Data(InData), StructSize(InData ? InStruct->GetPropertiesSize() : 0)  {}
+	FDefaultStruct(const uint8* InData, const UStruct* InStruct) : Data(InData), StructSize(InData ? InStruct->GetPropertiesSize() : 0)  {}
 #else
-	UStruct* Struct;
+	const UStruct* Struct;
 
-	FDefaultStruct(const uint8* InData, UStruct* InStruct) : Data(InData), Struct(InStruct) {}
+	FDefaultStruct(const uint8* InData, const UStruct* InStruct) : Data(InData), Struct(InStruct) {}
 #endif
 };
 
@@ -398,6 +399,14 @@ struct FUnversionedStructSchema
 	}
 
 #if WITH_EDITORONLY_DATA
+	static void AppendObjectPath(const UObject* Object, FBlake3& HashBuilder)
+	{
+		for (const UObject* Outer = Object; Outer; Outer = Outer->GetOuter())
+		{
+			AppendHash(HashBuilder, Outer->GetFName());
+		}
+	}
+
 	static void AppendClassMetaData(const UStruct* Struct, FBlake3& HashBuilder)
 	{
 		// Append the full name of the struct. To improve performance, append the FNames of its outers individually
@@ -407,6 +416,12 @@ struct FUnversionedStructSchema
 		{
 			AppendHash(HashBuilder, Outer->GetFName());
 			Outermost = Outer;
+		}
+		// Append some properties of the struct that can impact instances' serialization or errors.
+		const UClass* StructAsClass = Cast<const UClass>(Struct);
+		if (StructAsClass)
+		{
+			AppendObjectPath(StructAsClass->ClassWithin, HashBuilder);
 		}
 		// Append metadata properties of the struct since they influence builds.
 		const TMap<FName, FString>* MetaData = nullptr;
@@ -889,13 +904,13 @@ static bool CanUseUnversionedPropertySerialization()
 	return bAllow;
 }
 
-static bool CanUseUnversionedPropertySerialization(FConfigFile& TargetIni)
+static bool CanUseUnversionedPropertySerialization(const FConfigFile& TargetIni)
 {
 	bool bAllow;
 	return TargetIni.GetBool(TEXT("Core.System"), TEXT("CanUseUnversionedPropertySerialization"), /* out */ bAllow) && bAllow;
 }
 
-static bool CanUseUnversionedPropertySerializationForServerOnly(FConfigFile& TargetIni)
+static bool CanUseUnversionedPropertySerializationForServerOnly(const FConfigFile& TargetIni)
 {
 	bool bAllow;
 	return TargetIni.GetBool(TEXT("Core.System"), TEXT("CanUseUnversionedPropertySerializationForServerOnly"), /* out */ bAllow) && bAllow;
@@ -910,6 +925,8 @@ GUPSIniValueCache;
 
 bool CanUseUnversionedPropertySerialization(const ITargetPlatform* Target)
 {
+	UE::ConfigAccessTracking::FIgnoreScope IgnoreScope;
+
 	if (!Target)
 	{
 		// Use current platform settings
@@ -927,8 +944,7 @@ bool CanUseUnversionedPropertySerialization(const ITargetPlatform* Target)
 		return *CachedValue;
 	}
 
-	FConfigFile TargetIni;
-	FConfigCacheIni::LoadLocalIniFile(TargetIni, TEXT("Engine"), /* base INI */ true, *Target->IniPlatformName());
+	const FConfigFile& TargetIni = *FConfigCacheIni::ForPlatform(*Target->IniPlatformName())->FindConfigFile(GEngineIni);
 	bool bTargetValue = CanUseUnversionedPropertySerialization(TargetIni);
 	if (bIsServerOnly)
 	{
@@ -959,7 +975,7 @@ static bool SkipEditorOnlyFields(FArchive& Ar) { return Ar.IsFilterEditorOnly();
 static constexpr bool SkipEditorOnlyFields(FArchive& Ar) { return true; }
 #endif
 
-void SerializeUnversionedProperties(const UStruct* Struct, FStructuredArchive::FSlot Slot, uint8* Data, UStruct* DefaultsStruct, uint8* DefaultsData)
+void SerializeUnversionedProperties(const UStruct* Struct, FStructuredArchive::FSlot Slot, uint8* Data, const UStruct* DefaultsStruct, const uint8* DefaultsData)
 {
 	FArchive& UnderlyingArchive = Slot.GetUnderlyingArchive();
 	FStructuredArchive::FRecord StructRecord = Slot.EnterRecord();

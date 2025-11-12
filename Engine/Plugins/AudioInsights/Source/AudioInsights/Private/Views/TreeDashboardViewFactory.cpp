@@ -23,6 +23,8 @@ namespace UE::Audio::Insights
 		Data = InData;
 		Factory = InFactory;
 
+		RenderOpacity = InArgs._RenderOpacity;
+
 		FSuperRowType::FArguments Args = FSuperRowType::FArguments().Style(&FSlateStyle::Get().GetWidgetStyle<FTableRowStyle>("TreeDashboard.TableViewRow"));
 
 		SMultiColumnTableRow<TSharedPtr<IDashboardDataTreeViewEntry>>::Construct(Args, InOwnerTable);
@@ -33,6 +35,14 @@ namespace UE::Audio::Insights
 		return Factory->GenerateWidgetForColumn(StaticCastSharedRef<SRowWidget>(AsShared()), Data->AsShared(), Column);
 	}
 
+	void FTraceTreeDashboardViewFactory::SRowWidget::Tick(const FGeometry& AllottedGeometry, const double InCurrentTime, const float InDeltaTime)
+	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(FSoundDashboardViewFactory::TickRow)
+
+		SetRenderOpacity(RenderOpacity.Get());
+
+		SMultiColumnTableRow<TSharedPtr<IDashboardDataTreeViewEntry>>::Tick(AllottedGeometry, InCurrentTime, InDeltaTime);
+	}
 
 	// FTraceTreeDashboardViewFactory
 	FTraceTreeDashboardViewFactory::FTraceTreeDashboardViewFactory()
@@ -46,7 +56,7 @@ namespace UE::Audio::Insights
 
 	FTraceTreeDashboardViewFactory::~FTraceTreeDashboardViewFactory()
 	{
-		FTSTicker::GetCoreTicker().RemoveTicker(TickerHandle);
+		FTSTicker::RemoveTicker(TickerHandle);
 	}
 
 	TSharedPtr<SWidget> FTraceTreeDashboardViewFactory::GetFilterBarButtonWidget()
@@ -93,7 +103,7 @@ namespace UE::Audio::Insights
 				[
 					SNew(SVerticalBox)
 					+ SVerticalBox::Slot()
-					.MaxHeight(22.0f)
+					.MaxHeight(FSlateStyle::Get().GetSearchBoxMaxHeight())
 					.Padding(0.0f, 4.0f, 0.0f, 6.0f)
 					[
 						SAssignNew(SearchBoxWidget, SSearchBox)
@@ -133,10 +143,10 @@ namespace UE::Audio::Insights
 						{
 							OutChildren = InParent->Children;
 
-							if (FilteredEntriesListView.IsValid() && InParent->ShouldInitExpandChildren())
+							if (FilteredEntriesListView.IsValid() && !InParent->HasSetInitExpansion())
 							{
-								FilteredEntriesListView->SetItemExpansion(InParent, true);
-								InParent->ResetShouldInitExpandChildren();
+								FilteredEntriesListView->SetItemExpansion(InParent, ShouldAutoExpand(InParent));
+								InParent->ResetHasSetInitExpansion();
 							}
 						}
 					})
@@ -161,7 +171,8 @@ namespace UE::Audio::Insights
 			[](const TPair<FName, FHeaderRowColumnData>& ColumnInfo) { return ColumnInfo.Key; });
 
 		SAssignNew(HeaderRowWidget, SHeaderRow)
-		.CanSelectGeneratedColumn(true); // Allows for showing/hiding columns
+		.CanSelectGeneratedColumn(true) // Allows for showing/hiding columns
+		.OnHiddenColumnsListChanged(this, &FTraceTreeDashboardViewFactory::OnHiddenColumnsListChanged);
 
 		// This only works if header row columns are added with slots and not programmatically
 		// check in SHeaderRow::Construct: for ( FColumn* const Column : InArgs.Slots ) for more info
@@ -185,7 +196,7 @@ namespace UE::Audio::Insights
 					.Padding(ColumnData.IconName != NAME_None ? 4.0f : 0.0f, 3.0f)
 					[
 						ColumnData.IconName != NAME_None
-							? SNew(SImage).Image(FSlateStyle::Get().GetBrush(ColumnData.IconName)) 
+							? SNew(SImage).Image(FSlateStyle::Get().GetBrush(ColumnData.IconName)).ToolTipText(ColumnData.TooltipText)
 							: SNullWidget::NullWidget
 					]
 					// Text (optional)
@@ -194,7 +205,7 @@ namespace UE::Audio::Insights
 					.Padding(0.0f, 3.0f, 0.0f, 3.0f)
 					[
 						ColumnData.bShowDisplayName 
-							? SNew(STextBlock).Text(ColumnData.DisplayName) 
+							? SNew(STextBlock).Text(ColumnData.DisplayName).ToolTipText(ColumnData.TooltipText)
 							: SNullWidget::NullWidget
 					]
 				];
@@ -259,17 +270,13 @@ namespace UE::Audio::Insights
 	void FTraceTreeDashboardViewFactory::RequestSort()
 	{
 		SortTable();
-
-		if (FilteredEntriesListView.IsValid())
-		{
-			FilteredEntriesListView->RequestTreeRefresh();
-		}
+		RefreshFilteredEntriesListView();
 	}
 
 	void FTraceTreeDashboardViewFactory::OnColumnSortModeChanged(const EColumnSortPriority::Type InSortPriority, const FName& InColumnId, const EColumnSortMode::Type InSortMode)
 	{
-		// Disable sorting by the solo/mute columns
-		if (InColumnId == "Solo" || InColumnId == "Mute")
+		// Sorting can be disabled on specified columns
+		if (!IsColumnSortable(InColumnId))
 		{
 			return;
 		}
@@ -288,6 +295,29 @@ namespace UE::Audio::Insights
 		}
 
 		FilteredEntriesListView->SetItemExpansion(Item, bIsItemExpanded);
+	}
+
+	void FTraceTreeDashboardViewFactory::TransformDataRecursive(const TSharedPtr<IDashboardDataTreeViewEntry>& OriginalEntry, TFunctionRef<bool(IDashboardDataTreeViewEntry&)> FilterPredicate, const int32 DepthToDisplayFrom, const bool bParentPassedFilter /*= true*/)
+	{
+		if (!OriginalEntry.IsValid())
+		{
+			return;
+		}
+
+		const bool bPassesFilter = DepthToDisplayFrom >= 0 ? FilterPredicate(*OriginalEntry) : bParentPassedFilter;
+		const bool bIsAtValidTreeDepth = DepthToDisplayFrom == 0 || OriginalEntry->Children.IsEmpty();
+
+		if (bIsAtValidTreeDepth && bPassesFilter)
+		{
+			DataViewEntries.Add(OriginalEntry);
+		}
+		else
+		{
+			for (const TSharedPtr<IDashboardDataTreeViewEntry>& Child : OriginalEntry->Children)
+			{
+				TransformDataRecursive(Child, FilterPredicate, DepthToDisplayFrom - 1, bPassesFilter);
+			}
+		}
 	}
 
 	void FTraceTreeDashboardViewFactory::Tick(float InElapsed)

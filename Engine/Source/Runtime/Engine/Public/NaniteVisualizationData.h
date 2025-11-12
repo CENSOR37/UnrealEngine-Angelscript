@@ -3,6 +3,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "VisualizationData/VisualizationDataShared.h"
 
 class UWorld;
 class FNaniteVisualizationData
@@ -27,6 +28,8 @@ public:
 
 		// Whether or not this mode (by default) composites with regular scene depth.
 		bool      DefaultComposited;
+		bool      bDrawLegend;
+		TArray<FVisualizationDataLegendEntry> LegendEntries;
 	};
 
 	/** Mapping of FName to a visualization mode record. */
@@ -56,6 +59,9 @@ public:
 	ENGINE_API int32 GetModeID(const FName& InModeName) const;
 
 	ENGINE_API bool GetModeDefaultComposited(const FName& InModeName) const;
+
+	ENGINE_API bool ShouldDrawLegend(const FName& InModeName) const;
+	ENGINE_API TArray<FVisualizationDataLegendEntry> GetLegendEntries(const FName& InModeName) const;
 
 	/** We cache the overview mode name list from the console command here, so all dynamically created views can re-use the existing cached list of modes. */
 	void SetCurrentOverviewModeList(const FString& InNameList);
@@ -125,7 +131,9 @@ private:
 		const FText& ModeText,
 		const FModeType ModeType,
 		int32 ModeID,
-		bool DefaultComposited
+		bool DefaultComposited,
+		bool bDrawLegend = true,
+		TArray<FVisualizationDataLegendEntry>&& LegendEntries = TArray<FVisualizationDataLegendEntry>()
 	);
 
 	void SetActiveMode(int32 ModeID, const FName& ModeName, bool bDefaultComposited);
@@ -145,6 +153,9 @@ private:
 	TArray<FName, TInlineAllocator<32>> CurrentOverviewModeNames;
 	TArray<int32, TInlineAllocator<32>> CurrentOverviewModeIDs;
 	bool bOverviewListEmpty = true;
+
+	/** Current visualization mode name set from command console */
+	FString CurrentConsoleVisualizationMode;
 	
 	/** Storage for console variable documentation strings. **/
 	FString ConsoleDocumentationVisualizationMode;

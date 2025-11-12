@@ -2278,9 +2278,7 @@ UCurveLinearColorAtlasFactory::UCurveLinearColorAtlasFactory(const FObjectInitia
 	bEditAfterNew = true;
 	bEditorImport = false;
 
-	Width = 256;
-	Height = 256;
-	Format = 0;
+	Width = 64;
 }
 
 FText UCurveLinearColorAtlasFactory::GetDisplayName() const
@@ -2295,30 +2293,12 @@ uint32 UCurveLinearColorAtlasFactory::GetMenuCategories() const
 
 UObject* UCurveLinearColorAtlasFactory::FactoryCreateNew(UClass* Class, UObject* InParent, FName Name, EObjectFlags Flags, UObject* Context, FFeedbackContext* Warn)
 {
-	// Do not create a texture with bad dimensions.
-	if ((Width & (Width - 1)) || (Height & (Height - 1)))
-	{
-		return nullptr;
-	}
-
 	UCurveLinearColorAtlas* Object = NewObject<UCurveLinearColorAtlas>(InParent, Class, Name, Flags);
-	Object->Source.Init(Width, Height, 1, 1, TSF_RGBA16F);
-	const int32 TextureDataSize = IntCastChecked<int32>(Object->Source.CalcMipSize(0));
-	Object->SrcData.AddUninitialized(TextureDataSize);
-	uint32* TextureData = (uint32*)Object->Source.LockMip(0);
-	FFloat16Color InitColor(FLinearColor::White);
-	for (uint32 y = 0; y < Object->TextureSize; y++)
-	{
-		// Create base mip for the texture we created.
-		for (uint32 x = 0; x < Object->TextureSize; x++)
-		{
-			Object->SrcData[x*Object->TextureSize + y] = InitColor;
-		}
-	}
-	FMemory::Memcpy(TextureData, Object->SrcData.GetData(), TextureDataSize);
-	Object->Source.UnlockMip(0);
+	
+	Object->TextureSize = FMath::Max(Width,2);
 
-	Object->UpdateResource();
+	Object->UpdateTextures();
+
 	return Object;
 }
 
@@ -4019,36 +3999,7 @@ UObject* UTextureFactory::FactoryCreateBinary
 	}
 	
 	Texture->bPreserveBorder		= bPreserveBorder;
-
-	if ( Texture->Source.GetNumBlocks() == 1 && ! Texture->Source.IsBlockPowerOfTwo(0) )
-	{
-		// try to set some better default options for non-pow2 textures
-
-		// if Texture is not pow2 , change to TMGS_NoMipMaps (if it was default)
-		//   this used to be done by Texture2d.cpp ; it is now optional
-		//	 you can set it back to having mips if you want
-		if ( Texture->MipGenSettings == TMGS_FromTextureGroup && Texture->GetTextureClass() == ETextureClass::TwoD )
-		{
-			Texture->MipGenSettings = TMGS_NoMipmaps;		
-		}
-		
-		if ( ! Texture->Source.IsLongLatCubemap() )
-		{
-			// if Texture is not multiple of 4, change TC to EditorIcon ("UserInterface2D")
-			//	if you do not do this, you might see "Texture forced to uncompressed because size is not a multiple of 4"
-			//  this needs to match the logic in Texture.cpp : GetDefaultTextureFormatName
-			int32 SizeX = Texture->Source.GetSizeX();
-			int32 SizeY = Texture->Source.GetSizeY();
-			if ( (SizeX&3) != 0 || (SizeY&3) != 0 )
-			{
-				if ( Texture->CompressionSettings == TC_Default ) // AutoDXT/BC1
-				{
-					Texture->CompressionSettings = TC_EditorIcon; // "UserInterface2D"
-				}
-			}
-		}
-	}
-				
+					
 	if ( UE::TextureUtilitiesCommon::ShouldTextureBeVirtualByAutoImportSize(Texture) )
 	{
 		// only UTexture2D can be VT
@@ -5200,7 +5151,7 @@ UObject* UFontFileImportFactory::FactoryCreateBinary(UClass* InClass, UObject* I
 			Font->FontCacheType = EFontCacheType::Runtime;
 
 			// Add a default typeface referencing the newly created font face
-			FTypefaceEntry& DefaultTypefaceEntry = Font->CompositeFont.DefaultTypeface.Fonts[Font->CompositeFont.DefaultTypeface.Fonts.AddDefaulted()];
+			FTypefaceEntry& DefaultTypefaceEntry = Font->GetMutableInternalCompositeFont().DefaultTypeface.Fonts.AddDefaulted_GetRef();
 			DefaultTypefaceEntry.Name = "Default";
 			DefaultTypefaceEntry.Font = FFontData(FontFace);
 
@@ -5747,22 +5698,22 @@ bool UReimportFbxStaticMeshFactory::CanReimport( UObject* Obj, TArray<FString>& 
 	UStaticMesh* Mesh = Cast<UStaticMesh>(Obj);
 	if(Mesh)
 	{
-		if ( Mesh->AssetImportData )
+		if ( Mesh->GetAssetImportData() )
 		{
-			UFbxAssetImportData *FbxAssetImportData = Cast<UFbxAssetImportData>(Mesh->AssetImportData);
+			UFbxAssetImportData *FbxAssetImportData = Cast<UFbxAssetImportData>(Mesh->GetAssetImportData());
 			if (FbxAssetImportData != nullptr && FbxAssetImportData->bImportAsScene)
 			{
 				//This mesh was import with a scene import, we cannot reimport it
 				return false;
 			}
 
-			FString FileExtension = FPaths::GetExtension(Mesh->AssetImportData->GetFirstFilename());
+			FString FileExtension = FPaths::GetExtension(Mesh->GetAssetImportData()->GetFirstFilename());
 			const bool bIsValidFile = FileExtension.Equals(TEXT("fbx"), ESearchCase::IgnoreCase) || FileExtension.Equals("obj", ESearchCase::IgnoreCase);
 			if (!bIsValidFile)
 			{
 				return false;
 			}
-			OutFilenames.Add(Mesh->AssetImportData->GetFirstFilename());
+			OutFilenames.Add(Mesh->GetAssetImportData()->GetFirstFilename());
 		}
 		else
 		{
@@ -5808,7 +5759,7 @@ EReimportResult::Type UReimportFbxStaticMeshFactory::Reimport( UObject* Obj )
 	//Clean up the options
 	UnFbx::FBXImportOptions::ResetOptions(ImportOptions);
 
-	UFbxStaticMeshImportData* ImportData = Cast<UFbxStaticMeshImportData>(Mesh->AssetImportData);
+	UFbxStaticMeshImportData* ImportData = Cast<UFbxStaticMeshImportData>(Mesh->GetAssetImportData());
 	
 	UFbxImportUI* ReimportUI;
 	UFbxImportUI* OverrideImportUI = AssetImportTask ? Cast<UFbxImportUI>(AssetImportTask->Options) : nullptr;
@@ -5842,7 +5793,7 @@ EReimportResult::Type UReimportFbxStaticMeshFactory::Reimport( UObject* Obj )
 		ImportData = UFbxStaticMeshImportData::GetImportDataForStaticMesh(Mesh, ImportUI->StaticMeshImportData);
 		check( ImportData != nullptr );
 
-		Mesh->AssetImportData = ImportData;
+		Mesh->SetAssetImportData(ImportData);
 	}
 
 	//Get the re-import filename
@@ -5890,7 +5841,7 @@ EReimportResult::Type UReimportFbxStaticMeshFactory::Reimport( UObject* Obj )
 		
 		//Force the bAutoGenerateCollision to false if the Mesh Customize collision is true
 		bool bOldAutoGenerateCollision = ReimportUI->StaticMeshImportData->bAutoGenerateCollision;
-		if (Mesh->bCustomizedCollision)
+		if (Mesh->GetCustomizedCollision())
 		{
 			ReimportUI->StaticMeshImportData->bAutoGenerateCollision = false;
 		}
@@ -5906,7 +5857,7 @@ EReimportResult::Type UReimportFbxStaticMeshFactory::Reimport( UObject* Obj )
 		
 		//Put back the original bAutoGenerateCollision settings since the user cancel the re-import
 		check( ReimportUI->StaticMeshImportData != nullptr );
-		if ( bOperationCanceled && Mesh->bCustomizedCollision)
+		if ( bOperationCanceled && Mesh->GetCustomizedCollision())
 		{
 			ReimportUI->StaticMeshImportData->bAutoGenerateCollision = bOldAutoGenerateCollision;
 		}
@@ -5924,7 +5875,7 @@ EReimportResult::Type UReimportFbxStaticMeshFactory::Reimport( UObject* Obj )
 	ImportOptions->LodNumber = 0;
 	ImportOptions->MinimumLodNumber = 0;
 	//Make sure the LODGroup do not change when re-importing a mesh
-	ImportOptions->StaticMeshLODGroup = Mesh->LODGroup;
+	ImportOptions->StaticMeshLODGroup = Mesh->GetLODGroup();
 
 	if( !bOperationCanceled && ensure(ImportData) )
 	{
@@ -6003,7 +5954,7 @@ EReimportResult::Type UReimportFbxStaticMeshFactory::Reimport( UObject* Obj )
 				Mesh->SetPositiveBoundsExtension(PositiveBoundsExtension);
 				Mesh->SetNegativeBoundsExtension(NegativeBoundsExtension);
 
-				Mesh->AssetImportData->Update(Filename);
+				Mesh->GetAssetImportData()->Update(Filename);
 
 				// Try to find the outer package so we can dirty it up
 				if (Mesh->GetOuter())

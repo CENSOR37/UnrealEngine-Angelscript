@@ -80,17 +80,25 @@ void FMetalResourceViewBase::InitAsTextureBufferBacked(MTLTexturePtr Texture, FM
     Storage.Emplace<FTextureBufferBacked>(Texture, Buffer, Offset, Size, Format, bIsBuffer);
 }
 
+#if METAL_RHI_RAYTRACING
+void FMetalResourceViewBase::InitAsAccelerationStructure(FMetalAccelerationStructure* AccelerationStructure)
+{
+	check(GetMetalType() == EMetalType::Null);
+	Storage.Emplace<FMetalAccelerationStructure*>(AccelerationStructure);
+}
+#endif
+
 FMetalShaderResourceView::FMetalShaderResourceView(FMetalDevice& InDevice, FRHICommandListBase& RHICmdList, FRHIViewableResource* InResource, FRHIViewDesc const& InViewDesc)
 	: FRHIShaderResourceView(InResource, InViewDesc),
 	  FMetalResourceViewBase(InDevice)
 {
 #if PLATFORM_SUPPORTS_BINDLESS_RENDERING
-	FMetalBindlessDescriptorManager* BindlessDescriptorManager = Device.GetBindlessDescriptorManager();
-    check(BindlessDescriptorManager);
-
-	if(IsMetalBindlessEnabled())
+	if (IsMetalBindlessEnabled())
 	{
-		BindlessHandle = BindlessDescriptorManager->ReserveDescriptor(ERHIDescriptorHeapType::Standard);
+		FMetalBindlessDescriptorManager* BindlessDescriptorManager = Device.GetBindlessDescriptorManager();
+		check(BindlessDescriptorManager);
+	
+		BindlessHandle = BindlessDescriptorManager->AllocateDescriptor(ERHIDescriptorType::TextureSRV);
 	}
 	
 	SurfaceOverride = nullptr;
@@ -109,11 +117,11 @@ FMetalShaderResourceView::FMetalShaderResourceView(FMetalDevice& InDevice, FRHIC
 FMetalShaderResourceView::~FMetalShaderResourceView()
 {
 #if PLATFORM_SUPPORTS_BINDLESS_RENDERING
-	FMetalBindlessDescriptorManager* BindlessDescriptorManager = Device.GetBindlessDescriptorManager();
-	check(BindlessDescriptorManager);
-
-	if(IsMetalBindlessEnabled())
+	if (IsMetalBindlessEnabled())
 	{
+		FMetalBindlessDescriptorManager* BindlessDescriptorManager = Device.GetBindlessDescriptorManager();
+		check(BindlessDescriptorManager);
+
 		BindlessDescriptorManager->FreeDescriptor(BindlessHandle);
 	}
 #endif
@@ -215,10 +223,8 @@ void FMetalShaderResourceView::UpdateView(FMetalRHICommandContext* Context, cons
 
 		switch (Info.BufferType)
 		{
-		case FRHIViewDesc::EBufferType::Typed:
+			case FRHIViewDesc::EBufferType::Typed:
 			{
-				check(Device.SupportsFeature(EMetalFeaturesTextureBuffers));
-
 				MTL::PixelFormat Format = (MTL::PixelFormat)GMetalBufferFormats[Info.Format].LinearTextureFormat;
 				NS::UInteger Options = ((NS::UInteger)Buffer->Mode) << MTL::ResourceStorageModeShift;
 
@@ -240,19 +246,26 @@ void FMetalShaderResourceView::UpdateView(FMetalRHICommandContext* Context, cons
 				MTLTexturePtr View = NS::TransferPtr(TransferBuffer->GetMTLBuffer()->newTexture(Desc, Info.OffsetInBytes+TransferBuffer->GetOffset(), SizeInBytes));
 				
 				InitAsTextureView(View);
+				break;
 			}
-			break;
-
-		case FRHIViewDesc::EBufferType::Raw:
-		case FRHIViewDesc::EBufferType::Structured:
+			case FRHIViewDesc::EBufferType::Raw:
+			case FRHIViewDesc::EBufferType::Structured:
 			{
 				InitAsBufferView(Buffer->GetCurrentBuffer(), Info.OffsetInBytes, Info.SizeInBytes);
+				break;
 			}
-			break;
-
-		default:
-			checkNoEntry();
-			break;
+#if METAL_RHI_RAYTRACING
+			case FRHIViewDesc::EBufferType::AccelerationStructure:
+			{
+				check(Info.OffsetInBytes == 0);
+				InitAsAccelerationStructure(Buffer->AccelerationStructure);
+				break;
+			}
+#endif
+			
+			default:
+				checkNoEntry();
+				break;
 		}
 	}
 #if METAL_USE_METAL_SHADER_CONVERTER
@@ -267,9 +280,6 @@ void FMetalShaderResourceView::UpdateView(FMetalRHICommandContext* Context, cons
 	{
 		FMetalSurface* Texture = ResourceCast(GetTexture());
 		auto const Info = ViewDesc.Texture.SRV.GetViewInfo(Texture);
-
-		// Texture must have been created with view support.
-		check(Texture->Texture->usage() & MTL::TextureUsagePixelFormatView);
 
 #if PLATFORM_IOS
 		// Memoryless targets can't have texture views (SRVs or UAVs)
@@ -288,20 +298,6 @@ void FMetalShaderResourceView::UpdateView(FMetalRHICommandContext* Context, cons
                 MetalFormat = MTL::PixelFormatRGBA8Unorm;
             }
 #endif
-        }
-
-        if (Info.Format == PF_X24_G8)
-        {
-            // Stencil buffer view of a depth texture
-            check(Texture->GetDesc().Format == PF_DepthStencil);
-            switch (Texture->Texture->pixelFormat())
-            {
-            default: checkNoEntry(); break;
-#if PLATFORM_MAC
-            case MTL::PixelFormatDepth24Unorm_Stencil8: MetalFormat = MTL::PixelFormatX24_Stencil8; break;
-#endif
-            case MTL::PixelFormatDepth32Float_Stencil8: MetalFormat = MTL::PixelFormatX32_Stencil8; break;
-            }
         }
         
         bool bUseSourceTexture = Info.bAllMips && Info.bAllSlices && MetalFormat == Texture->Texture->pixelFormat() &&
@@ -330,7 +326,7 @@ void FMetalShaderResourceView::UpdateView(FMetalRHICommandContext* Context, cons
                 ArraySize = Info.ArrayRange.Num * 6;	
             }
             
-            if(TextureType != MTL::TextureType2DMultisample)
+            if(TextureType != MTL::TextureType2DMultisample && TextureType != MTL::TextureType2DMultisampleArray)
             {
                 TextureType = SRVDimensionToMetalTextureType(Device, Info.Dimension);
             }
@@ -368,13 +364,12 @@ void FMetalShaderResourceView::UpdateView(FMetalRHICommandContext* Context, cons
 	}
 	
 #if PLATFORM_SUPPORTS_BINDLESS_RENDERING
-	FMetalBindlessDescriptorManager* BindlessDescriptorManager = Device.GetBindlessDescriptorManager();
-    check(BindlessDescriptorManager);
-
-	if(IsMetalBindlessEnabled())
+	if (IsMetalBindlessEnabled())
 	{
-		BindlessDescriptorManager->BindResource(BindlessHandle, this, Context, 
-												bConstructing ? EDescriptorUpdateType_Immediate : EDescriptorUpdateType_GPU);
+		FMetalBindlessDescriptorManager* BindlessDescriptorManager = Device.GetBindlessDescriptorManager();
+		check(BindlessDescriptorManager);
+
+		BindlessDescriptorManager->UpdateDescriptor(Context, BindlessHandle, this, bConstructing ? EMetalDescriptorUpdateType::Immediate : EMetalDescriptorUpdateType::GPU);
 	}
 #endif
 }
@@ -385,12 +380,12 @@ FMetalUnorderedAccessView::FMetalUnorderedAccessView(FMetalDevice& InDevice, FRH
 	, FMetalResourceViewBase(InDevice)
 {
 #if PLATFORM_SUPPORTS_BINDLESS_RENDERING
-    FMetalBindlessDescriptorManager* BindlessDescriptorManager = Device.GetBindlessDescriptorManager();
-	check(BindlessDescriptorManager);
-
-	if(IsMetalBindlessEnabled())
+	if (IsMetalBindlessEnabled())
 	{
-		BindlessHandle = BindlessDescriptorManager->ReserveDescriptor(ERHIDescriptorHeapType::Standard);
+		FMetalBindlessDescriptorManager* BindlessDescriptorManager = Device.GetBindlessDescriptorManager();
+		check(BindlessDescriptorManager);
+
+		BindlessHandle = BindlessDescriptorManager->AllocateDescriptor(ERHIDescriptorType::TextureUAV);
 	}
 #endif
 
@@ -408,11 +403,11 @@ FMetalUnorderedAccessView::FMetalUnorderedAccessView(FMetalDevice& InDevice, FRH
 FMetalUnorderedAccessView::~FMetalUnorderedAccessView()
 {
 #if PLATFORM_SUPPORTS_BINDLESS_RENDERING
-	FMetalBindlessDescriptorManager* BindlessDescriptorManager = Device.GetBindlessDescriptorManager();
-	check(BindlessDescriptorManager);
-
 	if(IsMetalBindlessEnabled())
 	{
+		FMetalBindlessDescriptorManager* BindlessDescriptorManager = Device.GetBindlessDescriptorManager();
+		check(BindlessDescriptorManager);
+
 		BindlessDescriptorManager->FreeDescriptor(BindlessHandle);
 	}
 #endif
@@ -444,8 +439,6 @@ void FMetalUnorderedAccessView::UpdateView(FMetalRHICommandContext* Context, con
 			{
 			case FRHIViewDesc::EBufferType::Typed:
 			{
-				check(Device.SupportsFeature(EMetalFeaturesTextureBuffers));
-
 				MTL::PixelFormat Format = (MTL::PixelFormat)GMetalBufferFormats[Info.Format].LinearTextureFormat;
                 NS::UInteger Options = ((NS::UInteger)Buffer->Mode) << MTL::ResourceStorageModeShift;
 
@@ -487,9 +480,6 @@ void FMetalUnorderedAccessView::UpdateView(FMetalRHICommandContext* Context, con
 		FMetalSurface* Texture = ResourceCast(GetTexture());
 		auto const Info = ViewDesc.Texture.UAV.GetViewInfo(Texture);
 
-		// Texture must have been created with view support.
-		check(Texture->Texture->usage() & MTL::TextureUsagePixelFormatView);
-
 #if PLATFORM_IOS
 		// Memoryless targets can't have texture views (SRVs or UAVs)
 		check(Texture->Texture->storageMode() != MTL::StorageModeMemoryless);
@@ -507,20 +497,6 @@ void FMetalUnorderedAccessView::UpdateView(FMetalRHICommandContext* Context, con
                 MetalFormat = MTL::PixelFormatRGBA8Unorm;
             }
 #endif
-        }
-        
-        if (Info.Format == PF_X24_G8)
-        {
-            // Stencil buffer view of a depth texture
-            check(Texture->GetDesc().Format == PF_DepthStencil);
-            switch (Texture->Texture->pixelFormat())
-            {
-            default: checkNoEntry(); break;
-#if PLATFORM_MAC
-            case MTL::PixelFormatDepth24Unorm_Stencil8: MetalFormat = MTL::PixelFormatX24_Stencil8; break;
-#endif
-            case MTL::PixelFormatDepth32Float_Stencil8: MetalFormat = MTL::PixelFormatX32_Stencil8; break;
-            }
         }
         
         bool bUseSourceTexture = Info.bAllMips && Info.bAllSlices &&
@@ -615,13 +591,12 @@ void FMetalUnorderedAccessView::UpdateView(FMetalRHICommandContext* Context, con
         }
 	}
 #if PLATFORM_SUPPORTS_BINDLESS_RENDERING
-    FMetalBindlessDescriptorManager* BindlessDescriptorManager = Device.GetBindlessDescriptorManager();
-	check(BindlessDescriptorManager);
-
 	if(IsMetalBindlessEnabled())
 	{
-		BindlessDescriptorManager->BindResource(BindlessHandle, this, Context, 
-												bConstructing ? EDescriptorUpdateType_Immediate : EDescriptorUpdateType_GPU);
+		FMetalBindlessDescriptorManager* BindlessDescriptorManager = Device.GetBindlessDescriptorManager();
+		check(BindlessDescriptorManager);
+		
+		BindlessDescriptorManager->UpdateDescriptor(Context, BindlessHandle, this, bConstructing ? EMetalDescriptorUpdateType::Immediate : EMetalDescriptorUpdateType::GPU);
 	}
 #endif
 }

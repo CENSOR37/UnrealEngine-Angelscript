@@ -120,7 +120,7 @@ struct FWindowsPlatformMisc
 	static CORE_API EProcessDiagnosticFlags GetProcessDiagnostics();
 #endif
 
-	FORCEINLINE static void MemoryBarrier() 
+	inline static void MemoryBarrier() 
 	{
 #if PLATFORM_CPU_X86_FAMILY
 		_mm_sfence();
@@ -131,7 +131,7 @@ struct FWindowsPlatformMisc
 
 	static CORE_API void AsymmetricThreadFenceHeavy();
 
-	FORCEINLINE static void AsymmetricThreadFenceLight()
+	UE_FORCEINLINE_HINT static void AsymmetricThreadFenceLight()
 	{
 		_ReadWriteBarrier();
 	}
@@ -254,6 +254,9 @@ struct FWindowsPlatformMisc
 
 	static CORE_API FString GetCPUVendor();
 	static CORE_API FString GetCPUBrand();
+	static CORE_API uint32 GetCPUModelID();
+	static CORE_API uint32 GetCPUMicrocodeRevision();
+
 	static CORE_API FString GetPrimaryGPUBrand();
 	static CORE_API struct FGPUDriverInfo GetGPUDriverInfo(const FString& DeviceDescription, bool bVerbose = true);
 	static CORE_API void GetOSVersions( FString& out_OSVersionLabel, FString& out_OSSubVersionLabel );
@@ -330,6 +333,12 @@ struct FWindowsPlatformMisc
 	}
 
 	/**
+	 * Returns whether the device is considered an Handheld device. It's not a dynamic property, the status is cached at startup.
+	 */
+
+	static CORE_API bool IsDeviceHandheld();
+	
+	/**
 	 * Returns whether the platform is running on battery power or not. For Windows laptops this is true regardless of charging state.
 	 */
 	static CORE_API bool IsRunningOnBattery();
@@ -344,7 +353,7 @@ struct FWindowsPlatformMisc
 	 */
 	static CORE_API bool IsUsingBatterySaver();
 
-	FORCEINLINE static void ChooseHDRDeviceAndColorGamut(uint32 DeviceId, uint32 DisplayNitLevel, EDisplayOutputFormat& OutputDevice, EDisplayColorGamut& ColorGamut)
+	inline static void ChooseHDRDeviceAndColorGamut(uint32 DeviceId, uint32 DisplayNitLevel, EDisplayOutputFormat& OutputDevice, EDisplayColorGamut& ColorGamut)
 	{
 		// needs to match GRHIHDRDisplayOutputFormat chosen in FD3D12DynamicRHI::Init
 #if WITH_EDITOR
@@ -383,6 +392,6 @@ struct FWindowsPlatformMisc
 };
 
 
-#if WINDOWS_USE_FEATURE_PLATFORMMISC_CLASS
+#if defined(WINDOWS_USE_FEATURE_PLATFORMMISC_CLASS) && WINDOWS_USE_FEATURE_PLATFORMMISC_CLASS
 typedef FWindowsPlatformMisc FPlatformMisc;
 #endif

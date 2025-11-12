@@ -5,6 +5,7 @@
 #include "CoreMinimal.h"
 #include "Curves/RichCurve.h"
 #include "UObject/PackageReload.h"
+#include "Containers/AdderRef.h"
 
 /**
  * Interface you implement if you want the CurveEditor to be able to edit curves on you.
@@ -15,8 +16,11 @@ public:
 
 	virtual ~FCurveOwnerInterface() { }
 
-	/** Returns set of curves to edit. Must not release the curves while being edited. */
+	UE_DEPRECATED(5.6, "Use version taking a TAdderReserverRef")
 	virtual TArray<FRichCurveEditInfoConst> GetCurves() const = 0;
+
+	/** Returns set of curves to edit. Must not release the curves while being edited. */
+	virtual void GetCurves(TAdderReserverRef<FRichCurveEditInfoConst> Curves) const = 0;
 
 	/** Returns set of curves to query. Must not release the curves while being edited. */
 	virtual TArray<FRichCurveEditInfo> GetCurves() = 0;
@@ -35,6 +39,9 @@ public:
 
 	/** Called when any of the curves have been changed */
 	virtual void OnCurveChanged(const TArray<FRichCurveEditInfo>& ChangedCurveEditInfos) = 0;
+
+	/** Tell the curve owner that calls to OnCurveChanged are from an interactive drag **/
+	virtual void SetOnCurveChangedIsInteractive(bool bInteractive) { };
 
 	/** Whether the curve represents a linear color */
 	virtual bool IsLinearColorCurve() const

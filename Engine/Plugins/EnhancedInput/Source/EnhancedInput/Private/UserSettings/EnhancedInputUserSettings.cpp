@@ -27,6 +27,8 @@
 #include "Engine/Canvas.h"
 #endif
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(EnhancedInputUserSettings)
+
 #define LOCTEXT_NAMESPACE "EnhancedInputMappableUserSettings"
 
 namespace UE::EnhancedInput
@@ -68,6 +70,25 @@ namespace UE::EnhancedInput
 		});
 	}
 	
+	static void SetActiveKeyProfile(const TArray<FString>& Args)
+	{
+		if (!Args.IsValidIndex(0))
+		{
+			UE_LOG(LogEnhancedInput, Error, TEXT("EnhancedInput.SetActiveKeyProfile command failed - you must provide a desired key profile name! Example usage:\n\t EnhancedInput.SetActiveKeyProfile PresetA"));
+			return;
+		}
+
+		const FString& DesiredKeyProfile = Args[0];
+		
+		UEnhancedInputLibrary::ForEachSubsystem([DesiredKeyProfile](IEnhancedInputSubsystemInterface* Subsystem)
+		{
+			if (UEnhancedInputUserSettings* Settings = Subsystem->GetUserSettings())
+			{
+				Settings->SetActiveKeyProfile(DesiredKeyProfile);
+			}
+		});
+	}
+	
 	static FAutoConsoleCommand ConsoleCommandDumpProfileToLog(
 		TEXT("EnhancedInput.DumpKeyProfileToLog"),
 		TEXT(""),
@@ -77,6 +98,11 @@ namespace UE::EnhancedInput
 		TEXT("EnhancedInput.SaveKeyProfilesToSlot"),
 		TEXT("Save the user input settings object with the Save Game to slot system"),
 		FConsoleCommandWithArgsDelegate::CreateStatic(UE::EnhancedInput::SaveAllKeyProfilesToSlot));
+
+	static FAutoConsoleCommand ConsoleCommandSetKeyProfile(
+		TEXT("EnhancedInput.SetActiveKeyProfile"),
+		TEXT("Sets the current Enhanced Input user key profile to the one provided."),
+		FConsoleCommandWithArgsDelegate::CreateStatic(UE::EnhancedInput::SetActiveKeyProfile));
 }
 
 ///////////////////////////////////////////////////////////
@@ -1007,6 +1033,14 @@ void UEnhancedInputUserSettings::Serialize(FArchive& Ar)
 	// Now we can actually re-populate our runtime data with the info from the headers that we just loaded in
 	if (Ar.IsLoading())
 	{
+		// When loading, we want to empty the current saved key profile map so that it is populated with 
+		// only data from the archive.
+		//
+		// We only care about the dirty data when serializing. If other profiles currently exist here, they were added 
+		// via the Registration of IMC assets and would need to be re-registered. We will re-populate the registered IMCs
+		// after we load everything that was dirty.
+		SavedKeyProfilesMap.Empty();		
+
 		for (const UE::EnhancedInput::FMappableKeysHeader& Header : Headers)
 		{
 			if (const UClass* FoundClass = FindObject<UClass>(nullptr, *Header.ClassPath))
@@ -1031,11 +1065,9 @@ void UEnhancedInputUserSettings::Serialize(FArchive& Ar)
 					MappingRow.Mappings.Add(PlayerMapping);
 				}
 
-				// We need to populate this key profile with all the known key mappings so that it's up to date 
-				for (const TObjectPtr<const UInputMappingContext>& IMC : RegisteredMappingContexts)
-				{
-					RegisterKeyMappingsToProfile(*NewProfile, IMC);
-				}
+
+				// Note: The currently registered Input Mapping contexts will be re-registered on these
+				// newly created profiles after we are done loading all previous data.
 
 				// Ensure that the owning local player is up to date
 				if (const ULocalPlayer* LP = GetLocalPlayer())
@@ -1078,6 +1110,18 @@ void UEnhancedInputUserSettings::Serialize(FArchive& Ar)
 			break;
 		}
 #endif	// WITH_EDITOR
+	}
+
+	// Now that we have finished loading all the data that was in the archive, we should re-register all the 
+	// mapping contexts to the newly created key profiles.
+	if (Ar.IsLoading())
+	{
+		// This will re-create any profiles which may have existed before this serialize load call was initiated and ensure
+		// that each profile has its default key mappings set up for each IMC which has unique defaults for specific profiles
+		for (const TObjectPtr<const UInputMappingContext>& IMC : RegisteredMappingContexts)
+		{
+			RegisterInputMappingContextInternal(IMC);
+		}
 	}
 }
 
@@ -1140,7 +1184,7 @@ void UEnhancedInputUserSettings::MapPlayerKey(const FMapPlayerKeyArgs& InArgs, F
 		const int32 NumMappings = MappingRow->Mappings.Num();
 		if (InArgs.bCreateMatchingSlotIfNeeded && NumMappings > 0)
 		{
-			const auto ExistingMapping = MappingRow->Mappings.begin();
+			const FPlayerKeyMapping* ExistingMapping = MappingRow->Mappings.FindArbitraryElement();
 			
 			// Add a default mapping to this row
 			FPlayerKeyMapping PlayerMappingData = {};
@@ -1466,6 +1510,20 @@ const TMap<FString, TObjectPtr<UEnhancedPlayerMappableKeyProfile>>& UEnhancedInp
 	return SavedKeyProfilesMap;
 }
 
+bool UEnhancedInputUserSettings::IsKeyProfileAvailable(const FString& ProfileId) const
+{
+	return SavedKeyProfilesMap.Contains(ProfileId);
+}
+
+UEnhancedPlayerMappableKeyProfile* UEnhancedInputUserSettings::GetDefaultKeyProfile() const
+{
+	if (const TObjectPtr<UEnhancedPlayerMappableKeyProfile>* Found = SavedKeyProfilesMap.Find(UE::EnhancedInput::DefaultProfileIdentifierString))
+	{
+		return Found->Get();
+	}
+	return nullptr;
+}
+
 UEnhancedPlayerMappableKeyProfile* UEnhancedInputUserSettings::CreateNewKeyProfile(const FPlayerMappableKeyProfileCreationArgs& InArgs)
 {
 	if (!InArgs.ProfileType)
@@ -1555,7 +1613,39 @@ bool UEnhancedInputUserSettings::RegisterInputMappingContext(const UInputMapping
 	// Keep track of all the registered IMC's
 	RegisteredMappingContexts.Add(IMC);
 
+	return RegisterInputMappingContextInternal(IMC);
+}
+
+bool UEnhancedInputUserSettings::RegisterInputMappingContextInternal(const UInputMappingContext* IMC)
+{
+	if (!IMC)
+	{
+		UE_LOG(LogEnhancedInput, Error, TEXT("Attempting to register a null mapping context with the user settings!"));
+		ensure(false);
+		return false;
+	}	
+
 	bool bResult = true;
+
+	const ULocalPlayer* LP = GetLocalPlayer();
+
+	// Create any key profiles for mapping contexts which have specific overrides if we need to
+	const TArray<FString> ProfilesSpecifiedInMappingContext = IMC->GetProfilesWithOverridenMappings();
+	for (const FString& ProfileId : ProfilesSpecifiedInMappingContext)
+	{
+		if (SavedKeyProfilesMap.Contains(ProfileId))
+		{
+			continue;
+		}
+
+		FPlayerMappableKeyProfileCreationArgs Args = {};
+		Args.ProfileStringIdentifier = ProfileId;
+		Args.UserId = LP ? LP->GetPlatformUserId() : PLATFORMUSERID_NONE;
+		Args.DisplayName = UE::EnhancedInput::DefaultProfileDisplayName;
+		Args.bSetAsCurrentProfile = false;
+		
+		CreateNewKeyProfile(Args);
+	}
 
 	// Register the mappings of this IMC to every saved key profile
 	for (TPair<FString, TObjectPtr<UEnhancedPlayerMappableKeyProfile>>& Pair : SavedKeyProfilesMap)
@@ -1584,10 +1674,19 @@ bool UEnhancedInputUserSettings::RegisterKeyMappingsToProfile(UEnhancedPlayerMap
 	static TMap<FHardwareDeviceIdentifier, FSlotCountToMappingNames> MappingsPerDeviceTypes;
 	MappingsPerDeviceTypes.Reset();
 	
-	for (const FEnhancedActionKeyMapping& KeyMapping : IMC->GetMappings())
+	for (const FEnhancedActionKeyMapping& KeyMapping : IMC->GetMappingsForProfile(Profile.GetProfileIdString()))
 	{
 		// Skip over non-player mappable keys
 		if (!KeyMapping.IsPlayerMappable())
+		{
+			continue;
+		}
+
+		// Only mappings with empty profile or the current profile should be added - same as it's done by IEnhancedInputSubsystemInterface::RebuildControlMappings
+		const UPlayerMappableKeySettings* KeySettings = KeyMapping.GetPlayerMappableKeySettings();
+		
+		// If this mapping has specified a specific key profile, and the current profile isn't it, then don't add this key mapping
+		if (KeySettings && !KeySettings->SupportedKeyProfileIds.IsEmpty() && !KeySettings->SupportedKeyProfileIds.Contains(Profile.GetProfileIdString()))
 		{
 			continue;
 		}
@@ -1655,7 +1754,7 @@ bool UEnhancedInputUserSettings::RegisterKeyMappingsToProfile(UEnhancedPlayerMap
 		{
 			if (RegisteredMappingId.IsValidId())
 			{
-				OnKeyMappingRegistered(MappingRow.Mappings.Get(RegisteredMappingId), KeyMapping);
+				OnKeyMappingRegisteredToProfile(&Profile, MappingRow.Mappings.Get(RegisteredMappingId), KeyMapping);
 			}			
 		}
 
@@ -1667,9 +1766,21 @@ bool UEnhancedInputUserSettings::RegisterKeyMappingsToProfile(UEnhancedPlayerMap
 	return true;
 }
 
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 void UEnhancedInputUserSettings::OnKeyMappingRegistered(FPlayerKeyMapping& RegisteredMapping, const FEnhancedActionKeyMapping& SourceMapping)
 {
 	// Does nothing by default
+}
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
+void UEnhancedInputUserSettings::OnKeyMappingRegisteredToProfile(UEnhancedPlayerMappableKeyProfile* Profile, FPlayerKeyMapping& RegisteredMapping, const FEnhancedActionKeyMapping& SourceMapping)
+{
+	// Call the old version for back compat
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	OnKeyMappingRegistered(RegisteredMapping, SourceMapping);
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
+	// Otherwise, do nothing by default
 }
 
 FHardwareDeviceIdentifier UEnhancedInputUserSettings::DetermineHardwareDeviceForActionMapping(const FEnhancedActionKeyMapping& ActionMapping, const UInputMappingContext* IMC) const

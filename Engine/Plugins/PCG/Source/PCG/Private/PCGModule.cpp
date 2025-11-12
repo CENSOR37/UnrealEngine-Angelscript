@@ -4,9 +4,13 @@
 
 #include "PCGContext.h"
 #include "PCGElement.h"
+#include "PCGGraph.h"
+#include "Compute/PCGComputeKernel.h"
 #include "Data/PCGBasePointData.h"
 #include "Data/PCGPointData.h"
+#include "Data/PCGPolyLineData.h"
 #include "Data/PCGSplineData.h"
+#include "Data/PCGPolygon2DData.h"
 
 #include "Interfaces/IPluginManager.h"
 #include "Misc/CoreDelegates.h"
@@ -14,6 +18,8 @@
 
 #if WITH_EDITOR
 #include "Elements/PCGDifferenceElement.h"
+#include "Hash/PCGGraphHashContext.h"
+#include "Hash/PCGSettingsHashContext.h"
 #include "Tests/Determinism/PCGDeterminismNativeTests.h"
 #include "Tests/Determinism/PCGDifferenceDeterminismTest.h"
 
@@ -23,38 +29,53 @@
 #include "Misc/Paths.h"
 #endif
 
+LLM_DEFINE_TAG(PCG);
+
 #define LOCTEXT_NAMESPACE "FPCGModule"
+
+#if WITH_EDITOR
+FPCGGraphChangedDelegate FPCGModule::OnGraphChangedDelegate;
+#endif
 
 namespace PCGModule
 {
 	FPCGModule* PCGModulePtr = nullptr;
 
-#if WITH_EDITOR
-	// @todo_pcg: Temporarily copied from PCGComputeKernel.cpp to avoid changing the ABI for 5.6.1 hotfix. Should be removed in 5.7.
-	static const TStaticArray<FSoftObjectPath, 3> DefaultAdditionalSourcePaths =
-	{
-		FSoftObjectPath(TEXT("/Script/PCG.PCGComputeSource'/PCG/ComputeSources/PCGCS_ShaderUtils.PCGCS_ShaderUtils'")),
-		FSoftObjectPath(TEXT("/Script/PCG.PCGComputeSource'/PCG/ComputeSources/PCGCS_ShaderUtilsInternal.PCGCS_ShaderUtilsInternal'")),
-
-		// Note: PCGDataCollectionDataInterface.ush depends on the quaternion helpers, therefore all kernels also depend on the quaternion helpers.
-		// @todo_pcg: In the future quaternion compute source could be opt-in if the kernel does not manipulate point/attribute data.
-		FSoftObjectPath(TEXT("/Script/PCG.PCGComputeSource'/PCG/ComputeSources/PCGCS_Quaternion.PCGCS_Quaternion'"))
-	};
-#endif
+	static const TCHAR* DataTypeRegistryError = TEXT("Data type operations like compatibility or intersection can't run before the module is loaded."
+		"The logic will not function in a CDO and must be deferred until after the load.");
 }
 
 FPCGModule& FPCGModule::GetPCGModuleChecked()
 {
-	return PCGModule::PCGModulePtr ? *PCGModule::PCGModulePtr : FModuleManager::GetModuleChecked<FPCGModule>(TEXT("PCG"));
+	check(PCGModule::PCGModulePtr);
+	return *PCGModule::PCGModulePtr;
+}
+
+const FPCGDataTypeRegistry& FPCGModule::GetConstDataTypeRegistry()
+{
+	checkf(IsPCGModuleLoaded(), TEXT("%s"), PCGModule::DataTypeRegistryError);
+	return GetPCGModuleChecked().DataTypeRegistry;
+}
+
+FPCGDataTypeRegistry& FPCGModule::GetMutableDataTypeRegistry()
+{
+	checkf(IsPCGModuleLoaded(), TEXT("%s"), PCGModule::DataTypeRegistryError);
+	return GetPCGModuleChecked().DataTypeRegistry;
 }
 
 bool FPCGModule::IsPCGModuleLoaded()
 {
-	return FModuleManager::Get().IsModuleLoaded(TEXT("PCG"));
+	return PCGModule::PCGModulePtr != nullptr;
 }
 
 void FPCGModule::StartupModule()
 {
+	LLM_SCOPE_BYTAG(PCG);
+
+	// Cache for fast access
+	check(!PCGModule::PCGModulePtr);
+	PCGModule::PCGModulePtr = this;
+	
 #if WITH_EDITOR
 	PCGDeterminismTests::FNativeTestRegistry::Create();
 
@@ -65,39 +86,35 @@ void FPCGModule::StartupModule()
 	const FString PluginShaderDir = FPaths::Combine(IPluginManager::Get().FindPlugin(TEXT("PCG"))->GetBaseDir(), TEXT("Shaders"));
 	AddShaderSourceDirectoryMapping(TEXT("/Plugin/PCG"), PluginShaderDir);
 
-	// @todo_pcg: In the future, this could be done in the compute kernel CDO constructor instead, to make kernels more self-contained.
-	for (const FSoftObjectPath& AdditionalSourcePath : PCGModule::DefaultAdditionalSourcePaths)
-	{
-		const UObject* LoadedAdditionalSource = AdditionalSourcePath.TryLoad();
-
-		if (!ensure(LoadedAdditionalSource))
-		{
-			UE_LOG(LogPCG, Error, TEXT("Failed to load compute source asset '%s'."), *AdditionalSourcePath.ToString());
-		}
-	}
+	LoadAdditionalKernelSources();
 #endif // WITH_EDITOR
-
-	// Cache for fast access
-	check(!PCGModule::PCGModulePtr);
-	PCGModule::PCGModulePtr = this;
 
 	// Registering accessor methods
 	AttributeAccessorFactory.RegisterDefaultMethods();
 	AttributeAccessorFactory.RegisterMethods<UPCGBasePointData>(UPCGBasePointData::GetPointAccessorMethods());
 	// @todo_pcg: Eventually remove the UPCGPointData method registration because the UPCGBasePointData accessors are compatible
 	AttributeAccessorFactory.RegisterMethods<UPCGPointData>(UPCGPointData::GetPointAccessorMethods());
+	AttributeAccessorFactory.RegisterMethods<UPCGPolygon2DData>(UPCGPolygon2DData::GetPolygon2DAccessorMethods());
 	AttributeAccessorFactory.RegisterMethods<UPCGSplineData>(UPCGSplineData::GetSplineAccessorMethods());
+
+#if WITH_EDITOR
+	ObjectHashFactory.RegisterObjectHashContextFactory(UPCGGraphInterface::StaticClass(), FPCGOnCreateObjectHashContext::CreateStatic(&FPCGGraphHashContext::MakeInstance));
+	ObjectHashFactory.RegisterObjectHashContextFactory(UPCGSettingsInterface::StaticClass(), FPCGOnCreateObjectHashContext::CreateStatic(&FPCGSettingsHashContext::MakeInstance));
+#endif
 
 	// Register onto the PreExit, because we need the class to be still valid to remove them from the mapping
 	FCoreDelegates::OnPreExit.AddRaw(this, &FPCGModule::PreExit);
+	// Also register on post init to gather all PCG types to register them
+	FCoreDelegates::OnPostEngineInit.AddRaw(this, &FPCGModule::OnPostInitEngine);
 
 	TickDelegateHandle = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateRaw(this, &FPCGModule::Tick));
 }
 
 void FPCGModule::ShutdownModule()
 {
-	FTSTicker::GetCoreTicker().RemoveTicker(TickDelegateHandle);
+	FTSTicker::RemoveTicker(TickDelegateHandle);
 
+	FCoreDelegates::OnPostEngineInit.RemoveAll(this);
 	FCoreDelegates::OnPreExit.RemoveAll(this);
 
 	PCGModule::PCGModulePtr = nullptr;
@@ -107,15 +124,24 @@ void FPCGModule::PreExit()
 {
 	// Unregistering accessor methods
 	AttributeAccessorFactory.UnregisterMethods<UPCGSplineData>();
+	AttributeAccessorFactory.UnregisterMethods<UPCGPolygon2DData>();
 	AttributeAccessorFactory.UnregisterMethods<UPCGPointData>();
-	AttributeAccessorFactory.UnregisterDefaultMethods();
 	AttributeAccessorFactory.UnregisterMethods<UPCGBasePointData>();
+	AttributeAccessorFactory.UnregisterDefaultMethods();
+
+	DataTypeRegistry.Shutdown();
 
 #if WITH_EDITOR
 	DeregisterNativeElementDeterminismTests();
 
 	PCGDeterminismTests::FNativeTestRegistry::Destroy();
 #endif // WITH_EDITOR
+}
+
+void FPCGModule::OnPostInitEngine()
+{
+	LLM_SCOPE_BYTAG(PCG);
+	DataTypeRegistry.RegisterKnownTypes();
 }
 
 void FPCGModule::ExecuteNextTick(TFunction<void()> TickFunction)
@@ -126,6 +152,8 @@ void FPCGModule::ExecuteNextTick(TFunction<void()> TickFunction)
 
 bool FPCGModule::Tick(float DeltaTime)
 {
+	LLM_SCOPE_BYTAG(PCG);
+
 	TArray<TFunction<void()>> LocalExecuteNextTicks;
 
 	{
@@ -142,6 +170,24 @@ bool FPCGModule::Tick(float DeltaTime)
 }
 
 #if WITH_EDITOR
+// todo_pcg: Could move to editor module once PCGComputeKernel.h is publicly exposed.
+void FPCGModule::LoadAdditionalKernelSources()
+{
+	auto LoadSources = [](TConstArrayView<FSoftObjectPath> SourcePaths)
+	{
+		for (const FSoftObjectPath& SourcePath : SourcePaths)
+		{
+			if (!ensure(SourcePath.TryLoad()))
+			{
+				UE_LOG(LogPCG, Error, TEXT("Failed to load compute source asset '%s'."), *SourcePath.ToString());
+			}
+		}
+	};
+
+	// Load all additional sources needed by all kernels in PCG plugin here.
+	LoadSources(PCGComputeKernel::GetDefaultAdditionalSourcePaths());
+}
+
 void FPCGModule::RegisterNativeElementDeterminismTests()
 {
 	PCGDeterminismTests::FNativeTestRegistry::RegisterTestFunction(UPCGDifferenceSettings::StaticClass(), PCGDeterminismTests::DifferenceElement::RunTestSuite);

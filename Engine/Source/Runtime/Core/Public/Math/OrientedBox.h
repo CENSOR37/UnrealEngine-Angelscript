@@ -56,21 +56,21 @@ public:
 	 *
 	 * @param Verts The array to fill in with the vertices.
 	 */
-	FORCEINLINE void CalcVertices(FVector* Verts) const;
+	inline void CalcVertices(FVector* Verts) const;
 
 	/**
 	 * Finds the projection interval of the box when projected onto Axis.
 	 *
 	 * @param Axis The unit vector defining the axis to project the box onto.
 	 */
-	[[nodiscard]] FORCEINLINE FFloatInterval Project(const FVector& Axis) const;
+	[[nodiscard]] inline FFloatInterval Project(const FVector& Axis) const;
 };
 
 
 /* FOrientedBox inline functions
  *****************************************************************************/
 
-FORCEINLINE void FOrientedBox::CalcVertices( FVector* Verts ) const
+inline void FOrientedBox::CalcVertices( FVector* Verts ) const
 {
 	const float Signs[] = { -1.0f, 1.0f };
 
@@ -86,7 +86,7 @@ FORCEINLINE void FOrientedBox::CalcVertices( FVector* Verts ) const
 	}
 }
 
-FORCEINLINE FFloatInterval FOrientedBox::Project( const FVector& Axis ) const
+inline FFloatInterval FOrientedBox::Project( const FVector& Axis ) const
 {
 	// Consider:
 	//   max { dot(Center +- ExtentX * AxisX +- ExtentY * AxisY +- ExtentZ * AxisZ, Axis) }

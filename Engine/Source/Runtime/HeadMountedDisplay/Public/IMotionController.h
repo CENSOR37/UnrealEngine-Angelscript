@@ -116,7 +116,7 @@ public:
 	*/
 	virtual bool GetControllerOrientationAndPositionForTime(const int32 ControllerIndex, const FName MotionSource, FTimespan Time, bool& OutTimeWasUsed, FRotator& OutOrientation, FVector& OutPosition, bool& OutbProvidedLinearVelocity, FVector& OutLinearVelocity, bool& OutbProvidedAngularVelocity, FVector& OutAngularVelocityAsAxisAndLength, bool& OutbProvidedLinearAcceleration, FVector& OutLinearAcceleration, float WorldToMetersScale) const = 0;
 
-	static FORCEINLINE FRotator AngularVelocityAsAxisAndLengthToRotator(const FVector AngularVelocityAsAxisAndLength)
+	static inline FRotator AngularVelocityAsAxisAndLengthToRotator(const FVector AngularVelocityAsAxisAndLength)
 	{
 		FVector Direction;
 		double Angle;
@@ -150,19 +150,6 @@ public:
 	virtual float GetCustomParameterValue(const FName MotionSource, FName ParameterName, bool& bOutValueFound) const = 0;
 	
 	virtual bool GetHandJointPosition(const FName MotionSource, int jointIndex, FVector& OutPosition) const = 0;
-
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	/**
-	 * Add a player mappable input config to the motion controller. This allows the motion controller to support
-	 * Enhanced Input actions.
-	 *
-	 * @param InputConfig		The path to the player mappable input config asset
-	 *
-	 * @return			False if the input config can't be attached to the session, true otherwise
-	 */
-	UE_DEPRECATED(5.4, "UPlayerMappableInputConfig has been deprecated. Please use SetInputMappingContexts instead.")
-	virtual bool SetPlayerMappableInputConfig(TObjectPtr<class UPlayerMappableInputConfig> InputConfig = nullptr) { return true; };
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 	/**
 	* Add a set of enhanced input user settings to the motion controller. This allows the motion controller to support

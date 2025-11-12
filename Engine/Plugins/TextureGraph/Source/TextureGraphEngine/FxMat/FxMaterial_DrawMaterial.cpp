@@ -1,37 +1,37 @@
 // Copyright Epic Games, Inc. All Rights Reserved
 #include "FxMaterial_DrawMaterial.h"
+
+#include "ContentStreaming.h"
+#include "EngineModule.h"
 #include "SceneView.h"
+#include "VT/VirtualTextureChunkManager.h"
+#include "VT/VirtualTextureFeedbackResource.h"
 
 IMPLEMENT_MATERIAL_SHADER_TYPE(, FTextureGraphMaterialShaderVS, TEXT("/Plugin/TextureGraph/TextureGraphMaterialShader.usf"), TEXT("TextureGraphMaterialShaderVS"), SF_Vertex);
 IMPLEMENT_MATERIAL_SHADER_TYPE(, FTextureGraphMaterialShaderPS, TEXT("/Plugin/TextureGraph/TextureGraphMaterialShader.usf"), TEXT("TextureGraphMaterialShaderPS"), SF_Pixel);
 
 FName FTextureGraphMaterialShaderPS::PSCONTROL_ARG = TEXT("PSControl");
 
+static int32 GTG_VirtualTextureNumWarmupFrames = 8;
+static FAutoConsoleVariableRef CVarTGVirtualTextureNumWarmupFrames(
+	TEXT("TG.VirtualTexture.NumWarmupFrames"),
+	GTG_VirtualTextureNumWarmupFrames,
+	TEXT("Number of warmup render frames when sampling from virtual textures."),
+	ECVF_RenderThreadSafe);
 
-FSceneView* FxMaterial_DrawMaterialBase::CreateSceneView(UTextureRenderTarget2D* RenderTarget, const FIntPoint& TargetSizeXY)
+static int32 GVirtualTextureFeedbackFactor = 16;
+static FAutoConsoleVariableRef CVarVirtualTextureFeedbackFactor(
+	TEXT("TG.VirtualTexture.FeedbackFactor"),
+	GVirtualTextureFeedbackFactor,
+	TEXT("Texel size of tile used to generate one item of virtual texture feedback."),
+	ECVF_RenderThreadSafe);
+
+FSceneView* FxMaterial_DrawMaterialBase::CreateSceneView(FSceneViewFamilyContext& ViewFamily, UTextureRenderTarget2D* RenderTarget, const FIntPoint& TargetSizeXY, int32 RenderIndex)
 {
-
-	// Create a new FSceneView
-	static const FEngineShowFlags DefaultShowFlags(ESFIM_Game);
-
-	FSceneViewFamilyContext* ViewFamilyContext = new FSceneViewFamilyContext
-	(
-		FSceneViewFamily::ConstructionValues
-		(
-			RenderTarget->GetRenderTargetResource(),
-			nullptr,
-			DefaultShowFlags
-		)
-		.SetTime(FGameTime())
-		//.SetGammaCorrection(DisplayGamma)
-		.SetRealtimeUpdate(true)
-	);
-
 	FIntRect ViewRect(FIntPoint(0, 0), TargetSizeXY);
 
-	// make a temporary view
 	FSceneViewInitOptions ViewInitOptions;
-	ViewInitOptions.ViewFamily = ViewFamilyContext;
+	ViewInitOptions.ViewFamily = &ViewFamily;
 	ViewInitOptions.SetViewRectangle(ViewRect);
 	ViewInitOptions.ViewOrigin = FVector::ZeroVector;
 	ViewInitOptions.ViewRotationMatrix = FMatrix::Identity;
@@ -48,7 +48,7 @@ FSceneView* FxMaterial_DrawMaterialBase::CreateSceneView(UTextureRenderTarget2D*
 	ViewInitOptions.OverlayColor = FLinearColor::White;
 
 	FSceneView* View = new FSceneView(ViewInitOptions);
-	ViewFamilyContext->Views.Add(View);
+	ViewFamily.Views.Add(View);
 
 	{
 		// Create the view's uniform buffer.
@@ -74,6 +74,12 @@ FSceneView* FxMaterial_DrawMaterialBase::CreateSceneView(UTextureRenderTarget2D*
 
 		ViewUniformShaderParameters.MobilePreviewMode = 0.0f;
 
+		// Setup virtual texture feedback.
+		// Use RenderIndex as the frame counter to vary feedback location independent of global render frame count.
+		VirtualTexture::FFeedbackShaderParams VirtualTextureFeedbackShaderParams;
+		VirtualTexture::GetFeedbackShaderParams(RenderIndex, GVirtualTextureFeedbackFactor, VirtualTextureFeedbackShaderParams);
+		VirtualTexture::UpdateViewUniformShaderParameters(VirtualTextureFeedbackShaderParams, ViewUniformShaderParameters);
+
 		{
 			QUICK_SCOPE_CYCLE_COUNTER(STAT_Slate_CreateViewUniformBufferImmediate);
 			View->ViewUniformBuffer = TUniformBufferRef<FViewUniformShaderParameters>::CreateUniformBufferImmediate(ViewUniformShaderParameters, UniformBuffer_SingleFrame);
@@ -83,9 +89,50 @@ FSceneView* FxMaterial_DrawMaterialBase::CreateSceneView(UTextureRenderTarget2D*
 	return View;
 }
 
+bool FxMaterial_DrawMaterialBase::HasVirtualTextureFeedback(FMaterial const& RenderMaterial, EShaderPlatform ShaderPlatform) const
+{
+	// todo: Would be better if there was a bGeneratesVirtualTextureFeedback flag on the cached material data, since it
+	// is possible to have virtual texture samples that don't generate feedback.
+	return UseVirtualTexturing(ShaderPlatform) && !RenderMaterial.GetUniformVirtualTextureExpressions().IsEmpty();
+}
 
- bool FxMaterial_DrawMaterialBase::ValidateMaterialShaderMap(UMaterial * InMaterial, FShaderType* InPixelShaderType)
- {
+int32 FxMaterial_DrawMaterialBase::GetDefaultVirtualTextureWarmupFrames() const
+{
+	return FMath::Max(GTG_VirtualTextureNumWarmupFrames, 1);
+}
+
+void FxMaterial_DrawMaterialBase::VirtualTextureFeedbackBegin(FRDGBuilder& GraphBuilder, FIntPoint TargetSize, ERHIFeatureLevel::Type FeatureLevel) const
+{
+	VirtualTexture::BeginFeedback(GraphBuilder, TargetSize, GVirtualTextureFeedbackFactor, /*bInExtendFeedbackForDebug*/false, FeatureLevel);
+}
+
+void FxMaterial_DrawMaterialBase::VirtualTextureFeedbackEnd(FRDGBuilder& GraphBuilder) const
+{
+	VirtualTexture::EndFeedback(GraphBuilder);
+}
+
+void FxMaterial_DrawMaterialBase::VirtualTextureFeedbackSync(FRHICommandListImmediate& RHICmdList, ERHIFeatureLevel::Type FeatureLevel) const
+{
+	// Need a flush before we can read back the virtual texture feedback buffer.
+	GetRendererModule().SyncVirtualTextureUpdates(RHICmdList, FeatureLevel);
+	// Update virtual texture streaming to trigger release of upload buffers.
+	// todo: Remove the need to access private implementation detail requiring private header access (enabled in our build.cs file).
+	IStreamingManager::Get().GetVirtualTextureStreamingManager().UpdateResourceStreaming(0.f);
+}
+
+void FxMaterial_DrawMaterialBase::EndFrame(FRHICommandListImmediate& RHICmdList)
+{
+	// Increment frame number so that FVirtualTextureUploadCache releases upload buffers.
+	GFrameNumberRenderThread++;
+	// Tick RDG pool, so that render target memory can be recycled.
+	FRDGBuilder::TickPoolElements();
+	// EndFrame and flush to give GPU allocator opportunity to release memory.
+	RHICmdList.EndFrame();
+	RHICmdList.ImmediateFlush(EImmediateFlushType::FlushRHIThreadFlushResources);
+}
+
+bool FxMaterial_DrawMaterialBase::ValidateMaterialShaderMap(UMaterial * InMaterial, FShaderType* InPixelShaderType)
+{
 	// Pixel shader combined with Material
 	const FMaterialRenderProxy* MaterialProxy = InMaterial->GetRenderProxy();
 

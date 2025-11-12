@@ -15,43 +15,33 @@
 #include "IPropertyRowGenerator.h"
 #include "IRemoteControlModule.h"
 #include "Materials/MaterialInterface.h"
+#include "RCCategoryModel.h"
 #include "RCControllerModel.h"
 #include "RCMultiController.h"
 #include "RCVirtualProperty.h"
 #include "RCVirtualPropertyContainer.h"
 #include "RemoteControlField.h"
 #include "RemoteControlPreset.h"
-#include "SDropTarget.h"
-#include "SRCControllerItemRow.h"
-#include "SRCControllerPanel.h"
 #include "ScopedTransaction.h"
+#include "SDropTarget.h"
 #include "SlateOptMacros.h"
+#include "SRCControllerPanelCategoryRow.h"
+#include "SRCControllerPanelControllerRow.h"
+#include "SRCControllerPanel.h"
 #include "Styling/RemoteControlStyles.h"
 #include "UI/Action/SRCActionPanelList.h"
 #include "UI/BaseLogicUI/RCLogicModeBase.h"
+#include "UI/Controller/SRCControllerPanel.h"
 #include "UI/RCUIHelpers.h"
 #include "UI/RemoteControlPanelStyle.h"
 #include "UI/SRCPanelDragHandle.h"
+#include "UI/SRCPanelExposedEntitiesList.h"
 #include "UI/SRCPanelExposedEntity.h"
 #include "UI/SRemoteControlPanel.h"
 #include "Widgets/Views/SHeaderRow.h"
+#include "Widgets/Views/STreeView.h"
 
 #define LOCTEXT_NAMESPACE "SRCControllerPanelList"
-
-TArray<TSharedPtr<FRCControllerModel>> FRCControllerDragDrop::ResolveControllers() const
-{
-	TArray<TSharedPtr<FRCControllerModel>> ResolvedControllers;
-	ResolvedControllers.Reserve(ControllersWeak.Num());
-
-	for (const TWeakPtr<FRCControllerModel>& WeakController : ControllersWeak)
-	{
-		if (TSharedPtr<FRCControllerModel> ResolvedController = WeakController.Pin())
-		{
-			ResolvedControllers.Add(ResolvedController);
-		}
-	}
-	return ResolvedControllers;
-}
 
 void SRCControllerPanelList::Construct(const FArguments& InArgs, const TSharedRef<SRCControllerPanel> InControllerPanel, const TSharedRef<SRemoteControlPanel> InRemoteControlPanel)
 {
@@ -61,19 +51,25 @@ void SRCControllerPanelList::Construct(const FArguments& InArgs, const TSharedRe
 
 	RCPanelStyle = &FRemoteControlPanelStyle::Get()->GetWidgetStyle<FRCPanelStyle>("RemoteControlPanel.LogicControllersPanel");
 
-	ListView = SNew(SListView<TSharedPtr<FRCControllerModel>>)
-		.ListItemsSource(&ControllerItems)
+	TreeView = SNew(STreeView<FRCControllerPanelListItem>)
+		.TreeItemsSource(&RootItems)
+		.OnGetChildren(this, &SRCControllerPanelList::OnGetChildren)
 		.OnSelectionChanged(this, &SRCControllerPanelList::OnTreeSelectionChanged)
-		.OnGenerateRow(this, &SRCControllerPanelList::OnGenerateWidgetForList)
+		.OnGenerateRow(this, &SRCControllerPanelList::OnGenerateWidgetForTree)
 		.SelectionMode(ESelectionMode::Multi)
 		.OnContextMenuOpening(this, &SRCLogicPanelListBase::GetContextMenuWidget)
 		.HeaderRow(
 			SAssignNew(ControllersHeaderRow, SHeaderRow)
 			.Style(&RCPanelStyle->HeaderRowStyle)
 
+			+ SHeaderRow::Column(FRCControllerColumns::Wires)
+			.DefaultLabel(FText())
+			.FixedWidth(20)
+			.HeaderContentPadding(RCPanelStyle->HeaderRowPadding)
+
 			+ SHeaderRow::Column(FRCControllerColumns::TypeColor)
 			.DefaultLabel(FText())
-			.FixedWidth(15)
+			.FixedWidth(20)
 			.HeaderContentPadding(RCPanelStyle->HeaderRowPadding)
 
 			+ SHeaderRow::Column(FRCControllerColumns::ControllerId)
@@ -96,11 +92,11 @@ void SRCControllerPanelList::Construct(const FArguments& InArgs, const TSharedRe
 		SNew(SDropTarget)
 		.VerticalImage(FRemoteControlPanelStyle::Get()->GetBrush("RemoteControlPanel.VerticalDash"))
 		.HorizontalImage(FRemoteControlPanelStyle::Get()->GetBrush("RemoteControlPanel.HorizontalDash"))
-		.OnDropped_Lambda([this](const FGeometry& InGeometry, const FDragDropEvent& InDragDropEvent) { return SRCControllerPanelList::OnControllerListViewDragDrop(InDragDropEvent.GetOperation()); })
+		.OnDropped_Lambda([this](const FGeometry& InGeometry, const FDragDropEvent& InDragDropEvent) { return SRCControllerPanelList::OnControllerTreeViewDragDrop(InDragDropEvent.GetOperation()); })
 		.OnAllowDrop(this, &SRCControllerPanelList::OnAllowDrop)
 		.OnIsRecognized(this, &SRCControllerPanelList::OnAllowDrop)
 		[
-			ListView.ToSharedRef()
+			TreeView.ToSharedRef()
 		]
 	];
 
@@ -122,6 +118,11 @@ void SRCControllerPanelList::Construct(const FArguments& InArgs, const TSharedRe
 	PropertyRowGenerator = FModuleManager::GetModuleChecked<FPropertyEditorModule>("PropertyEditor").CreatePropertyRowGenerator(Args);
 
 	Reset();
+
+	if (URemoteControlPreset* Preset = GetPreset())
+	{
+		Preset->NewControllerCategory = FString();
+	}
 }
 
 bool SRCControllerPanelList::IsEmpty() const
@@ -136,7 +137,7 @@ int32 SRCControllerPanelList::Num() const
 
 int32 SRCControllerPanelList::NumSelectedLogicItems() const
 {
-	return ListView->GetNumItemsSelected();
+	return TreeView->GetNumItemsSelected();
 }
 
 void SRCControllerPanelList::Reset()
@@ -150,17 +151,21 @@ void SRCControllerPanelList::Reset()
 	}
 
 	// Cache Controller Selection
-	const TArray<TSharedPtr<FRCControllerModel>> SelectedControllers = ListView->GetSelectedItems();
+	const TArray<FRCControllerPanelListItem> SelectedItem = TreeView->GetSelectedItems();
 
 	ControllerItems.Empty();
 
 	check(ControllerPanelWeakPtr.IsValid());
 
 	TSharedPtr<SRCControllerPanel> ControllerPanel = ControllerPanelWeakPtr.Pin();
-	URemoteControlPreset* Preset = ControllerPanel->GetPreset();
 	TSharedPtr<SRemoteControlPanel> RemoteControlPanel = ControllerPanel->GetRemoteControlPanel();
-	
-	check(Preset);
+
+	URemoteControlPreset* const Preset = ControllerPanel->GetPreset();
+	if (!Preset)
+	{
+		PropertyRowGenerator->SetStructure(TSharedPtr<FStructOnScope>());
+		return;
+	}
 
 	PropertyRowGenerator->SetStructure(Preset->GetControllerContainerStructOnScope());
 	if (!PropertyRowGenerator->OnFinishedChangingProperties().IsBoundToObject(this))
@@ -180,11 +185,18 @@ void SRCControllerPanelList::Reset()
 		TArray<TSharedRef<IDetailTreeNode>> Children;
 		CategoryNode->GetChildren(Children);
 
-		ControllerItems.SetNumZeroed(Children.Num());
+		ControllerItems.Reserve(Children.Num());
 
 		for (TSharedRef<IDetailTreeNode>& Child : Children)
 		{
-			FProperty* Property = Child->CreatePropertyHandle()->GetProperty();
+			TSharedPtr<IPropertyHandle> ChildHandle = Child->CreatePropertyHandle();
+
+			if (!ChildHandle.IsValid())
+			{
+				continue;
+			}
+
+			FProperty* Property = ChildHandle->GetProperty();
 			check(Property);
 
 			if (URCVirtualPropertyBase* Controller = Preset->GetController(Property->GetFName()))
@@ -199,28 +211,25 @@ void SRCControllerPanelList::Reset()
 					// there's at least one Field Id set, let's show their column
 					bShowFieldIdsColumn = true;
 				}
-				
+
 				// MultiController Mode: only showing one Controller per Field Id
 				if (bIsInMultiControllerMode && Preset->GetControllersByFieldId(FieldId).Num() > 1)
-				{					
+				{
 					bIsMultiController = MultiControllers.TryToAddAsMultiController(Controller);
 					bIsVisible = bIsMultiController;
 				}
 
 				if (bIsVisible)
 				{
-					if (ensureAlways(ControllerItems.IsValidIndex(Controller->DisplayIndex)))
+					const TSharedRef<FRCControllerModel> ControllerModel = MakeShared<FRCControllerModel>(Controller, Child, RemoteControlPanel);
+					ControllerModel->Initialize();
+					ControllerModel->OnValueChanged.AddSP(this, &SRCControllerPanelList::OnControllerValueChanged, bIsMultiController);
+					if (bIsMultiController)
 					{
-						const TSharedRef<FRCControllerModel> ControllerModel = MakeShared<FRCControllerModel>(Controller, Child, RemoteControlPanel);
-						ControllerModel->Initialize();
-						ControllerModel->OnValueChanged.AddSP(this, &SRCControllerPanelList::OnControllerValueChanged, bIsMultiController);
-						if (bIsMultiController)
-						{
-							ControllerModel->SetMultiController(bIsMultiController);
-							ControllerModel->OnValueTypeChanged.AddSP(this, &SRCControllerPanelList::OnControllerValueTypeChanged);
-						}
-						ControllerItems[Controller->DisplayIndex] = ControllerModel;
+						ControllerModel->SetMultiController(bIsMultiController);
+						ControllerModel->OnValueTypeChanged.AddSP(this, &SRCControllerPanelList::OnControllerValueTypeChanged);
 					}
+					ControllerItems.Add(ControllerModel);
 				}
 			}
 		}
@@ -230,20 +239,64 @@ void SRCControllerPanelList::Reset()
 	if (bIsInMultiControllerMode)
 	{
 		Algo::Sort(ControllerItems, [](const TSharedPtr<FRCControllerModel>& A, const TSharedPtr<FRCControllerModel>& B)
-		{
-			if (A.IsValid() && B.IsValid())
 			{
-				const URCVirtualPropertyBase* ControllerA = A->GetVirtualProperty();
-				const URCVirtualPropertyBase* ControllerB = B->GetVirtualProperty();
-
-				if (ControllerA && ControllerB)
+				if (A.IsValid() && B.IsValid())
 				{
-					return ControllerA->FieldId.FastLess(ControllerB->FieldId);
-				}
-			}
+					const URCVirtualPropertyBase* ControllerA = A->GetVirtualProperty();
+					const URCVirtualPropertyBase* ControllerB = B->GetVirtualProperty();
 
-			return false;
-		});
+					if (ControllerA && ControllerB)
+					{
+						return ControllerA->FieldId.FastLess(ControllerB->FieldId);
+					}
+				}
+
+				return false;
+			});
+	}
+	else
+	{
+		Algo::Sort(ControllerItems, [](const TSharedPtr<FRCControllerModel>& A, const TSharedPtr<FRCControllerModel>& B)
+			{
+				if (A.IsValid() && B.IsValid())
+				{
+					const URCVirtualPropertyBase* ControllerA = A->GetVirtualProperty();
+					const URCVirtualPropertyBase* ControllerB = B->GetVirtualProperty();
+
+					if (ControllerA && ControllerB)
+					{
+						return ControllerA->DisplayIndex < ControllerB->DisplayIndex;
+					}
+				}
+
+				return B.IsValid();
+			});
+	}
+
+	using namespace UE::RemoteControl::UI::Private;
+
+	TSet<FString> ValidCategories;
+
+	CategoryItems.Empty();
+
+	if (URCVirtualPropertyContainerBase* ControllerContainer = Preset->GetControllerContainer())
+	{
+		CategoryItems.Reserve(ControllerContainer->Categories.Num());
+
+		for (const FRCVirtualPropertyCategory& Category : ControllerContainer->Categories)
+		{
+			CategoryItems.Add(MakeShared<FRCCategoryModel>(Category.Id, RemoteControlPanel));
+			CategoryItems.Last()->Initialize();
+			
+			ValidCategories.Add(Category.Id.ToString());
+		}
+
+		Algo::Sort(
+			CategoryItems, 
+			[](const TSharedPtr<FRCCategoryModel>& A, const TSharedPtr<FRCCategoryModel>& B)
+			{
+				return A->GetCategory()->DisplayIndex < B->GetCategory()->DisplayIndex;
+			});
 	}
 
 	ShowFieldIdHeaderColumn(bShowFieldIdsColumn);
@@ -266,70 +319,375 @@ void SRCControllerPanelList::Reset()
 					.FillWidth(0.2f)
 					.HeaderContentPadding(RCPanelStyle->HeaderRowPadding)
 				);
-			}			
+			}
 		}
 	}
-	
-	ListView->RebuildList();
 
-	// Restore Controller Selection
-	for (const TSharedPtr<FRCControllerModel>& ControllerModel : SelectedControllers)
+	for (const TSharedPtr<FRCControllerModel>& ControllerModel : ControllerItems)
 	{
 		if (ControllerModel.IsValid())
 		{
-			const FName SelectedControllerName = ControllerModel->GetPropertyName();
+			if (URCVirtualPropertyBase* VirtualProperty = ControllerModel->GetVirtualProperty())
+			{
+				const FString ParentCategoryName = VirtualProperty->GetMetadataValue(FRCControllerPropertyInfo::CategoryName);
 
-			const TSharedPtr<FRCControllerModel>* SelectedController = ControllerItems.FindByPredicate([&SelectedControllerName]
-				(const TSharedPtr<FRCControllerModel>& InControllerModel)
+				if (!ParentCategoryName.IsEmpty() && !ValidCategories.Contains(ParentCategoryName))
 				{
-					// Internal PropertyName is unique, so we use that
-					return InControllerModel.IsValid() && SelectedControllerName == InControllerModel->GetPropertyName();
-				});
-
-			if (SelectedController)
-			{
-				ListView->SetItemSelection(*SelectedController, true);
+					VirtualProperty->RemoveMetadataValue(FRCControllerPropertyInfo::CategoryName);
+				}
 			}
 		}
 	}
-}
 
-TSharedRef<ITableRow> SRCControllerPanelList::OnGenerateWidgetForList(TSharedPtr<FRCControllerModel> InItem, const TSharedRef<STableViewBase>& OwnerTable)
-{
-	return SNew(SRCControllerItemRow, OwnerTable, InItem.ToSharedRef(), SharedThis(this))
-		.Style(&RCPanelStyle->TableRowStyle);
-}
+	UpdateRootItems();
 
-void SRCControllerPanelList::OnTreeSelectionChanged(TSharedPtr<FRCControllerModel> InItem, ESelectInfo::Type InSelectInfo)
-{
-	if (TSharedPtr<SRCControllerPanel> ControllerPanel = ControllerPanelWeakPtr.Pin())
+	TreeView->RebuildList();
+
+	// Restore Controller Selection
+	for (const FRCControllerPanelListItem& Item : SelectedItem)
 	{
-		if (const TSharedPtr<SRemoteControlPanel> RemoteControlPanel = ControllerPanel->GetRemoteControlPanel())
+		if (Item.Type == ERCControllerPanelListItemType::Controller && ControllerItems.IsValidIndex(Item.Index))
 		{
-			// Tree selection gets updated and notifies with the first element in the selection set.
-			// Controller Behavior / Actions only support viewing one behavior at a time
-			if (InItem != SelectedControllerItemWeakPtr)
+			const TSharedPtr<FRCControllerModel> ControllerModel = ControllerItems[Item.Index];
+
+			if (ControllerModel.IsValid())
 			{
-				SelectedControllerItemWeakPtr = InItem;
-				RemoteControlPanel->OnControllerSelectionChanged.Broadcast(InItem, InSelectInfo);
-				RemoteControlPanel->OnBehaviourSelectionChanged.Broadcast(InItem.IsValid() ? InItem->GetSelectedBehaviourModel() : nullptr);
+				const FName SelectedControllerName = ControllerModel->GetPropertyName();
+
+				const TSharedPtr<FRCControllerModel>* SelectedController = ControllerItems.FindByPredicate([&SelectedControllerName]
+				(const TSharedPtr<FRCControllerModel>& InControllerModel)
+					{
+						// Internal PropertyName is unique, so we use that
+						return InControllerModel.IsValid() && SelectedControllerName == InControllerModel->GetPropertyName();
+					});
+
+				if (SelectedController)
+				{
+					TreeView->SetItemSelection(Item, true);
+				}
 			}
 		}
 	}
+
+	UpdateEntityUsage();
+}
+
+void SRCControllerPanelList::UpdateRootItems()
+{
+	using namespace UE::RemoteControl::UI::Private;
+
+	RootItems.Empty(CategoryItems.Num() + ControllerItems.Num());
+
+	for (int32 Index = 0; Index < CategoryItems.Num(); ++Index)
+	{
+		RootItems.Emplace(
+			ERCControllerPanelListItemType::Category,
+			Index
+		);
+	}
+
+	for (int32 Index = 0; Index < ControllerItems.Num(); ++Index)
+	{
+		if (ControllerItems[Index].IsValid())
+		{
+			if (URCVirtualPropertyBase* VirtualProperty = ControllerItems[Index]->GetVirtualProperty())
+			{
+				if (VirtualProperty->GetMetadataValue(FRCControllerPropertyInfo::CategoryName).IsEmpty())
+				{
+					RootItems.Emplace(
+						ERCControllerPanelListItemType::Controller,
+						Index
+					);
+				}
+			}
+		}
+	}
+
+	auto GetDisplayIndex = [this](const FRCControllerPanelListItem& InItem) -> int32
+		{
+			switch (InItem.Type)
+			{
+				default:
+					return INDEX_NONE;
+
+				case ERCControllerPanelListItemType::Category:
+					if (CategoryItems.IsValidIndex(InItem.Index) && CategoryItems[InItem.Index].IsValid())
+					{
+						if (TOptional<FRCVirtualPropertyCategory> Category = CategoryItems[InItem.Index]->GetCategory())
+						{
+							return Category->DisplayIndex;
+						}
+					}
+
+					return INDEX_NONE;
+
+				case ERCControllerPanelListItemType::Controller:
+					if (ControllerItems.IsValidIndex(InItem.Index) && ControllerItems[InItem.Index].IsValid())
+					{
+						if (URCVirtualPropertyBase* Controller = ControllerItems[InItem.Index]->GetVirtualProperty())
+						{
+							return Controller->DisplayIndex;
+						}					
+					}
+
+					return INDEX_NONE;
+			}
+		};
+
+	Algo::Sort(
+		RootItems,
+		[&GetDisplayIndex](const FRCControllerPanelListItem& A, const FRCControllerPanelListItem& B)
+		{
+			return GetDisplayIndex(A) < GetDisplayIndex(B);
+	});
+}
+
+void SRCControllerPanelList::OnItemRemoved(const FRCControllerPanelListItem& InRemovedItem)
+{
+	// Remove category and put all items into the base list
+	if (InRemovedItem.Type != ERCControllerPanelListItemType::Category)
+	{
+		return;
+	}
+
+	if (!CategoryItems.IsValidIndex(InRemovedItem.Index) || !CategoryItems[InRemovedItem.Index].IsValid())
+	{
+		return;
+	}
+
+	TOptional<FRCVirtualPropertyCategory> Category = CategoryItems[InRemovedItem.Index]->GetCategory();
+
+	if (!Category.IsSet())
+	{
+		return;
+	}
+
+	const FString CategoryPropertyName = Category->Id.ToString();
+
+	// Shift all display indices higher than the deleted index down by 1
+	for (int32 ControllerIndex = 0; ControllerIndex < ControllerItems.Num(); ControllerIndex++)
+	{
+		if (ensure(ControllerItems[ControllerIndex]))
+		{
+			if (URCVirtualPropertyBase* Controller = ControllerItems[ControllerIndex]->GetVirtualProperty())
+			{
+				using namespace UE::RemoteControl::UI::Private;
+
+				if (Controller->GetMetadataValue(FRCControllerPropertyInfo::CategoryName) == CategoryPropertyName)
+				{
+					if (GUndo)
+					{
+						Controller->Modify();
+					}
+
+					Controller->RemoveMetadataValue(FRCControllerPropertyInfo::CategoryName);
+				}
+			}
+		}
+	}
+
+	UpdateRootItems();
+}
+
+TSharedRef<ITableRow> SRCControllerPanelList::OnGenerateWidgetForTree(FRCControllerPanelListItem InItem, const TSharedRef<STableViewBase>& OwnerTable)
+{
+	switch (InItem.Type)
+	{
+		default:
+			break;
+
+		case ERCControllerPanelListItemType::Category:
+			if (CategoryItems.IsValidIndex(InItem.Index) && CategoryItems[InItem.Index].IsValid())
+			{
+				return SNew(SRCControllerPanelCategoryRow, OwnerTable, SharedThis(this), InItem)
+					.Style(&RCPanelStyle->TableRowStyle);
+			}
+			break;
+
+		case ERCControllerPanelListItemType::Controller:
+			if (ControllerItems.IsValidIndex(InItem.Index) && ControllerItems[InItem.Index].IsValid())
+			{
+				return SNew(SRCControllerPanelControllerRow, OwnerTable, SharedThis(this), InItem)
+					.Style(&RCPanelStyle->TableRowStyle);
+			}
+			break;
+	}
+
+	return SNew(STableRow<FRCControllerPanelListItem>, TreeView.ToSharedRef());
+}
+
+bool SRCControllerPanelList::IsItemCategoryExpanded(FRCControllerPanelListItem InItem) const
+{
+	using namespace UE::RemoteControl::UI::Private;
+
+	if (InItem.Type != ERCControllerPanelListItemType::Category)
+	{
+		return true;
+	}
+
+	if (TSharedPtr<ITableRow> Row = TreeView->WidgetFromItem(InItem))
+	{
+		return !Row->DoesItemHaveChildren() || Row->IsItemExpanded();
+	}
+
+	return false;
+}
+
+void SRCControllerPanelList::OnGetChildren(FRCControllerPanelListItem InItem, TArray<FRCControllerPanelListItem>& OutChildren)
+{
+	using namespace UE::RemoteControl::UI::Private;
+
+	if (InItem.Type != ERCControllerPanelListItemType::Category)
+	{
+		return;
+	}
+
+	if (!CategoryItems.IsValidIndex(InItem.Index) || !CategoryItems[InItem.Index].IsValid())
+	{
+		return;
+	}
+
+	TOptional<FRCVirtualPropertyCategory> Category = CategoryItems[InItem.Index]->GetCategory();
+
+	if (!Category.IsSet())
+	{
+		return;
+	}
+
+	const FString CategoryPropertyName = Category->Id.ToString();
+
+	for (int32 Index = 0; Index < ControllerItems.Num(); ++Index)
+	{
+		if (ControllerItems[Index].IsValid())
+		{
+			if (URCVirtualPropertyBase* VirtualProperty = ControllerItems[Index]->GetVirtualProperty())
+			{
+				if (VirtualProperty->GetMetadataValue(FRCControllerPropertyInfo::CategoryName) == CategoryPropertyName)
+				{
+					OutChildren.Emplace(
+						ERCControllerPanelListItemType::Controller,
+						Index
+					);
+				}
+			}
+		}
+	}
+}
+
+void SRCControllerPanelList::OnTreeSelectionChanged(FRCControllerPanelListItem InItem, ESelectInfo::Type InSelectInfo)
+{
+	TSharedPtr<SRCControllerPanel> ControllerPanel = ControllerPanelWeakPtr.Pin();
+
+	if (!ControllerPanel.IsValid())
+	{
+		return;
+	}
+
+	const TSharedPtr<SRemoteControlPanel> RemoteControlPanel = ControllerPanel->GetRemoteControlPanel();
+
+	if (!RemoteControlPanel.IsValid())
+	{
+		return;
+	}
+
+	TSharedPtr<FRCControllerModel> ControllerModel;
+
+	if (InItem.Type == ERCControllerPanelListItemType::Controller
+		&& ControllerItems.IsValidIndex(InItem.Index)
+		&& ControllerItems[InItem.Index].IsValid())
+	{
+		ControllerModel = ControllerItems[InItem.Index].ToSharedRef();
+	}
+
+	// Tree selection gets updated and notifies with the first element in the selection set.
+	// Controller Behavior / Actions only support viewing one behavior at a time
+	if (ControllerModel != SelectedControllerItemWeakPtr)
+	{
+		SelectedControllerItemWeakPtr = ControllerModel;
+		RemoteControlPanel->OnControllerSelectionChanged.Broadcast(ControllerModel, InSelectInfo);
+		RemoteControlPanel->OnBehaviourSelectionChanged.Broadcast(ControllerModel ? ControllerModel->GetSelectedBehaviourModel() : nullptr);
+	}
+
+	URemoteControlPreset* Preset = RemoteControlPanel->GetPreset();
+
+	if (!Preset)
+	{
+		return;
+	}
+
+	TArray<TSharedPtr<FRCLogicModeBase>> SelectedItems = GetSelectedLogicItems();
+	FString NewCategory = FString();
+
+	for (const TSharedPtr<FRCLogicModeBase>& SelectedItem : SelectedItems)
+	{
+		if (!SelectedItem.IsValid())
+		{
+			continue;
+		}
+		
+		if (SelectedItem->GetModelType() == FRCCategoryModel::CategoryModelName)
+		{
+			if (TOptional<FRCVirtualPropertyCategory> Category = StaticCastSharedPtr<FRCCategoryModel>(SelectedItem)->GetCategory())
+			{
+				// We have encountered our first category, set it.
+				if (NewCategory.IsEmpty())
+				{
+					NewCategory = Category->Id.ToString();
+				}
+				// We have more than 1 category selected, reset value.
+				else
+				{
+					NewCategory = FString();
+					break;
+				}
+			}
+		}
+		else if (SelectedItem->GetModelType() == FRCControllerModel::ControllerModelName)
+		{
+			if (URCVirtualPropertyBase* Controller = StaticCastSharedPtr<FRCControllerModel>(SelectedItem)->GetVirtualProperty())
+			{
+				using namespace UE::RemoteControl::UI::Private;
+				const FString ControllerCategory = Controller->GetMetadataValue(FRCControllerPropertyInfo::CategoryName);
+
+				// Root item selected, no default category.
+				if (ControllerCategory.IsEmpty())
+				{
+					NewCategory = FString();
+					break;
+				}
+				// A controller in a category sets the new default.
+				else if (NewCategory.IsEmpty())
+				{
+					NewCategory = ControllerCategory;
+				}
+				// If it's the same, we do nothing. However a multiple selected categories means no default.
+				else if (NewCategory != ControllerCategory)
+				{
+					NewCategory = FString();
+					break;
+				}
+			}
+		}
+	}
+
+	Preset->NewControllerCategory = NewCategory;
 }
 
 void SRCControllerPanelList::SelectController(URCController* InController)
 {
-	for (TSharedPtr<FRCControllerModel> ControllerItem : ControllerItems)
+	for (int32 Index = 0; Index < ControllerItems.Num(); ++Index)
 	{
-		if (!ensure(ControllerItem))
+		if (!ensure(ControllerItems[Index].IsValid()))
 		{
 			continue;
 		}
 
-		if (ControllerItem->GetVirtualProperty() == InController)
+		if (ControllerItems[Index]->GetVirtualProperty() == InController)
 		{
-			ListView->SetSelection(ControllerItem);
+			TreeView->SetSelection({
+				ERCControllerPanelListItemType::Controller,
+				Index
+			});
 		}
 	}
 }
@@ -426,74 +784,173 @@ URemoteControlPreset* SRCControllerPanelList::GetPreset()
 	return nullptr;	
 }
 
-int32 SRCControllerPanelList::RemoveModel(const TSharedPtr<FRCLogicModeBase> InModel)
+bool SRCControllerPanelList::IsListFocused() const
 {
-	if(ControllerPanelWeakPtr.IsValid())
+	return TreeView->HasAnyUserFocus().IsSet() || ContextMenuWidgetCached.IsValid();
+}
+
+void SRCControllerPanelList::DeleteSelectedPanelItems()
+{
+	FScopedTransaction Transaction(LOCTEXT("DeleteSelectedItems", "Delete Selected Items"));
+	TArray<FRCControllerPanelListItem> SelectedItems = TreeView->GetSelectedItems();
+
+	TArray<TSharedPtr<FRCCategoryModel>> SelectedCategories;
+	SelectedCategories.Reserve(SelectedItems.Num());
+
+	TArray<int32> SelectedCategoryIndices;
+	SelectedCategoryIndices.Reserve(SelectedItems.Num());
+
+	TArray<TSharedPtr<FRCControllerModel>> SelectedControllers;
+	SelectedControllers.Reserve(SelectedItems.Num());
+
+	TArray<int32> SelectedControllerIndices;
+	SelectedControllerIndices.Reserve(SelectedItems.Num());
+
+	TSet<FString> CategoryNames;
+
+	for (const FRCControllerPanelListItem& Item : SelectedItems)
 	{
-		if (URemoteControlPreset* Preset = ControllerPanelWeakPtr.Pin()->GetPreset())
+		switch (Item.Type)
 		{
-			if(const TSharedPtr<FRCControllerModel> SelectedController = StaticCastSharedPtr<FRCControllerModel>(InModel))
-			{
-				if(URCVirtualPropertyBase* ControllerToRemove = SelectedController->GetVirtualProperty())
+			case ERCControllerPanelListItemType::Category:
+				if (CategoryItems.IsValidIndex(Item.Index) && CategoryItems[Item.Index].IsValid())
 				{
-					const int32 DisplayIndexToRemove = ControllerToRemove->DisplayIndex;
+					SelectedCategories.Add(CategoryItems[Item.Index]);
+					SelectedCategoryIndices.Add(Item.Index);
+					CategoryNames.Add(CategoryItems[Item.Index]->GetId().ToString());
+				}
+				break;
 
-					FScopedTransaction Transaction(LOCTEXT("RemoveController", "Remove Controller"));
-					Preset->Modify();
+			case ERCControllerPanelListItemType::Controller:
+				if (ControllerItems.IsValidIndex(Item.Index) && ControllerItems[Item.Index].IsValid())
+				{
+					SelectedControllers.Add(ControllerItems[Item.Index]);
+					SelectedControllerIndices.Add(Item.Index);
+				}
+				break;
+		}
+	}
 
-					// Remove Model from Data Container
-					const bool bRemoved = Preset->RemoveController(SelectedController->GetPropertyName());
-					if (bRemoved)
+	// Also remove controllers in deleted categories.
+	for (int32 ControllerIndex = 0; ControllerIndex < ControllerItems.Num(); ++ControllerIndex)
+	{
+		if (!SelectedControllerIndices.Contains(ControllerIndex))
+		{
+			if (ControllerItems[ControllerIndex].IsValid())
+			{
+				if (URCVirtualPropertyBase* Controller = ControllerItems[ControllerIndex]->GetVirtualProperty())
+				{
+					using namespace UE::RemoteControl::UI::Private;
+					const FString Category = Controller->GetMetadataValue(FRCControllerPropertyInfo::CategoryName);
+
+					if (!Category.IsEmpty() && CategoryNames.Contains(Category))
 					{
-						// Shift all display indices higher than the deleted index down by 1
-						for (int32 ControllerIndex = 0; ControllerIndex < ControllerItems.Num(); ControllerIndex++)
-						{
-							if (ensure(ControllerItems[ControllerIndex]))
-							{
-								if (URCVirtualPropertyBase* Controller = ControllerItems[ControllerIndex]->GetVirtualProperty())
-								{
-									if (Controller->DisplayIndex > DisplayIndexToRemove)
-									{
-										Controller->Modify();
-
-										Controller->SetDisplayIndex(Controller->DisplayIndex - 1);
-									}
-								}
-							}
-						}
-
-						return 1; // Remove Count
+						SelectedControllers.Add(ControllerItems[ControllerIndex]);
+						SelectedControllerIndices.Add(ControllerIndex);
 					}
 				}
 			}
 		}
 	}
 
-	return 0;
-}
+	const bool bDeletedCategories = DeleteItemsFromLogicPanel<FRCCategoryModel>(CategoryItems, SelectedCategories);
 
-bool SRCControllerPanelList::IsListFocused() const
-{
-	return ListView->HasAnyUserFocus().IsSet() || ContextMenuWidgetCached.IsValid();
-}
+	if (bDeletedCategories)
+	{
+		 CategoryNames.Reserve(SelectedCategoryIndices.Num());
 
-void SRCControllerPanelList::DeleteSelectedPanelItems()
-{
-	FScopedTransaction Transaction(LOCTEXT("DeleteSelectedItems", "Delete Selected Items"));
-	if (!DeleteItemsFromLogicPanel<FRCControllerModel>(ControllerItems, ListView->GetSelectedItems()))
+		for (int32 SelectedIndex = 0; SelectedIndex < SelectedCategoryIndices.Num(); ++SelectedIndex)
+		{
+			OnItemRemoved({
+				ERCControllerPanelListItemType::Category,
+				SelectedCategoryIndices[SelectedIndex]
+			});
+		}
+	}
+
+	const bool bDeletedControllers = DeleteItemsFromLogicPanel<FRCControllerModel>(ControllerItems, SelectedControllers);
+
+	if (bDeletedControllers)
+	{
+		for (int32 Index = 0; Index < SelectedControllerIndices.Num(); ++Index)
+		{
+			OnItemRemoved({
+				ERCControllerPanelListItemType::Controller,
+				SelectedControllerIndices[Index]
+			});
+		}
+
+		UpdateEntityUsage();
+	}
+
+	if (!bDeletedCategories && !bDeletedControllers)
 	{
 		Transaction.Cancel();
 	}
 }
 
+TArray<FRCControllerPanelListItem> SRCControllerPanelList::GetSelectedItems() const
+{
+	return TreeView->GetSelectedItems();
+}
+
 TArray<TSharedPtr<FRCControllerModel>> SRCControllerPanelList::GetSelectedControllers() const
 {
-	return ListView->GetSelectedItems();
+	TArray<FRCControllerPanelListItem> SelectedItems = TreeView->GetSelectedItems();
+
+	TArray<TSharedPtr<FRCControllerModel>> SelectedControllers;
+	SelectedControllers.Reserve(SelectedItems.Num());
+
+	for (const FRCControllerPanelListItem& Item : SelectedItems)
+	{
+		if (Item.Type != ERCControllerPanelListItemType::Controller)
+		{
+			continue;
+		}
+
+		if (!ControllerItems.IsValidIndex(Item.Index) || !ControllerItems[Item.Index].IsValid())
+		{
+			continue;
+		}
+
+		SelectedControllers.Add(ControllerItems[Item.Index]);
+	}
+
+	return SelectedControllers;
+}
+
+TArray<TSharedPtr<FRCCategoryModel>> SRCControllerPanelList::GetSelectedCategories() const
+{
+	TArray<FRCControllerPanelListItem> SelectedItems = TreeView->GetSelectedItems();
+
+	TArray<TSharedPtr<FRCCategoryModel>> SelectedCategories;
+	SelectedCategories.Reserve(SelectedItems.Num());
+
+	for (const FRCControllerPanelListItem& Item : SelectedItems)
+	{
+		if (Item.Type != ERCControllerPanelListItemType::Category)
+		{
+			continue;
+		}
+
+		if (!CategoryItems.IsValidIndex(Item.Index) || !CategoryItems[Item.Index].IsValid())
+		{
+			continue;
+		}
+
+		SelectedCategories.Add(CategoryItems[Item.Index]);
+	}
+
+	return SelectedCategories;
 }
 
 TArray<TSharedPtr<FRCLogicModeBase>> SRCControllerPanelList::GetSelectedLogicItems()
 {
-	return TArray<TSharedPtr<FRCLogicModeBase>>(ListView->GetSelectedItems());
+	TArray<TSharedPtr<FRCLogicModeBase>> Items;
+	Items.Append(GetSelectedCategories());
+	Items.Append(GetSelectedControllers());
+
+	return Items;
 }
 
 void SRCControllerPanelList::NotifyPreChange(FEditPropertyChain* PropertyAboutToChange)
@@ -517,11 +974,52 @@ void SRCControllerPanelList::EnterRenameMode()
 	}
 }
 
+TSharedPtr<FRCCategoryModel>  SRCControllerPanelList::FindCategoryItemByListItem(const FRCControllerPanelListItem& InItem) const
+{
+	if (InItem.Type == ERCControllerPanelListItemType::Category)
+	{
+		if (CategoryItems.IsValidIndex(InItem.Index))
+		{
+			return CategoryItems[InItem.Index];
+		}
+	}
+
+	return nullptr;
+}
+
+TSharedPtr<FRCControllerModel> SRCControllerPanelList::FindControllerItemByListItem(const FRCControllerPanelListItem& InItem) const
+{
+	if (InItem.Type == ERCControllerPanelListItemType::Controller && ControllerItems.IsValidIndex(InItem.Index))
+	{
+		return ControllerItems[InItem.Index];
+	}
+
+	return nullptr;
+}
+
 TSharedPtr<FRCControllerModel> SRCControllerPanelList::FindControllerItemById(const FGuid& InId) const
 {
 	for (TSharedPtr<FRCControllerModel> ControllerItem : ControllerItems)
 	{
 		if (ControllerItem && ControllerItem->GetId() == InId)
+		{
+			return ControllerItem;
+		}
+	}
+
+	return nullptr;
+}
+
+TSharedPtr<FRCControllerModel> SRCControllerPanelList::FindControllerItemByPropertyName(const FName& InPropertyName) const
+{
+	if (InPropertyName.IsNone())
+	{
+		return nullptr;
+	}
+
+	for (TSharedPtr<FRCControllerModel> ControllerItem : ControllerItems)
+	{
+		if (ControllerItem && ControllerItem->GetPropertyName() == InPropertyName)
 		{
 			return ControllerItem;
 		}
@@ -562,65 +1060,410 @@ TArray<TSharedPtr<FRCControllerModel>> SRCControllerPanelList::FindControllerIte
 	return FoundControllerItems;
 }
 
-int32 SRCControllerPanelList::GetDropIndex(const TSharedPtr<FRCControllerModel>& InItem, EItemDropZone InDropZone) const
+FRCControllerPanelListItem SRCControllerPanelList::FindListItemByControllerItem(const TSharedRef<FRCControllerModel>& InModel) const
 {
-	int32 Index = ControllerItems.Find(InItem);
-	if (Index == INDEX_NONE)
+	URCVirtualPropertyBase* InController = InModel->GetVirtualProperty();
+
+	for (int32 Index = 0; Index < ControllerItems.Num(); ++Index)
 	{
-		return INDEX_NONE;
+		if (ControllerItems[Index].IsValid() && ControllerItems[Index]->GetVirtualProperty() == InController)
+		{
+			return {ERCControllerPanelListItemType::Controller, Index};
+		}
 	}
 
-	if (InDropZone == EItemDropZone::BelowItem)
-	{
-		++Index;
-	}
-	return Index;
+	return UE::RemoteControl::UI::Private::ControllerPanelListItem::None;
 }
 
-bool SRCControllerPanelList::ReorderControllerItems(TConstArrayView<TSharedPtr<FRCControllerModel>> InItemsToMove, int32 InTargetIndex)
+FRCControllerPanelListItem SRCControllerPanelList::FindListItemByCategoryItem(const TSharedRef<FRCCategoryModel>& InModel) const
 {
-	// Only allow valid indices and the index 1 more of the end index (i.e. index == num)
-	if (InTargetIndex == INDEX_NONE || InTargetIndex > ControllerItems.Num())
+	const FGuid InCategoryId = InModel->GetId();
+
+	for (int32 Index = 0; Index < CategoryItems.Num(); ++Index)
+	{
+		if (CategoryItems[Index].IsValid() && CategoryItems[Index]->GetId() == InCategoryId)
+		{
+			return {ERCControllerPanelListItemType::Category, Index};
+		}
+	}
+
+	return UE::RemoteControl::UI::Private::ControllerPanelListItem::None;
+}
+
+bool SRCControllerPanelList::ReorderItems(TConstArrayView<FRCControllerPanelListItem> InItemsToMove, FRCControllerPanelListItem InDroppedOnItem, EItemDropZone InDropZone)
+{
+	if (InItemsToMove.Contains(InDroppedOnItem))
 	{
 		return false;
 	}
 
-	// Remove the items to move.
-	// if these items come before the target index, the target index needs to shift to compensate for the removed items
-	for (TArray<TSharedPtr<FRCControllerModel>>::TIterator Iter(ControllerItems); Iter; ++Iter)
+	// Check we have a valid drop target
+	switch (InDroppedOnItem.Type)
 	{
-		if (InItemsToMove.Contains(*Iter))
-		{
-			if (Iter.GetIndex() < InTargetIndex)
+		case ERCControllerPanelListItemType::None:
+			return false;
+
+		case ERCControllerPanelListItemType::Category:
+			if (!CategoryItems.IsValidIndex(InDroppedOnItem.Index) || !CategoryItems[InDroppedOnItem.Index].IsValid())
 			{
-				--InTargetIndex;
+				return false;
 			}
-			Iter.RemoveCurrent();
+			break;
+
+		case ERCControllerPanelListItemType::Controller:
+			if (!ControllerItems.IsValidIndex(InDroppedOnItem.Index) || !ControllerItems[InDroppedOnItem.Index].IsValid())
+			{
+				return false;
+			}
+			break;
+	}
+
+	using namespace UE::RemoteControl::UI::Private;
+
+	// If we reorder onto a category, find the last item of the category and drop it below that.
+	if (InDroppedOnItem.Type == ERCControllerPanelListItemType::Category && InDropZone == EItemDropZone::OntoItem)
+	{
+		if (TSharedPtr<FRCCategoryModel> DroppedOnCategory = FindCategoryItemByListItem(InDroppedOnItem))
+		{
+			if (TOptional<FRCVirtualPropertyCategory> Category = DroppedOnCategory->GetCategory())
+			{
+				const FString CategoryId = Category->Id.ToString();
+				int32 MaxControllerIndex = INDEX_NONE;
+
+				for (int32 Index = 0; Index < ControllerItems.Num(); ++Index)
+				{
+					if (ControllerItems[Index].IsValid())
+					{
+						if (URCVirtualPropertyBase* Controller = ControllerItems[Index]->GetVirtualProperty())
+						{
+							const FString ControllerCategory = Controller->GetMetadataValue(FRCControllerPropertyInfo::CategoryName);
+
+							if (ControllerCategory == CategoryId)
+							{
+								MaxControllerIndex = FMath::Max(MaxControllerIndex, Index);
+							}
+						}
+					}
+				}
+
+				if (MaxControllerIndex != INDEX_NONE)
+				{
+					InDroppedOnItem = {ERCControllerPanelListItemType::Controller, MaxControllerIndex};
+					InDropZone = EItemDropZone::BelowItem;
+				}
+			}
 		}
 	}
 
-	// Update UI list. Remove all the items to move to then insert them at the desired index
-	ControllerItems.RemoveAll([&InItemsToMove](const TSharedPtr<FRCControllerModel>& InController)
-		{
-			return InItemsToMove.Contains(InController);
-		});
+	// Rebuild list assuming that everything is already in the correct display order
+	TMap<FName, TArray<FRCControllerPanelListItem>> Tree;
+	Tree.Add(NAME_None);
 
-	ControllerItems.Insert(InItemsToMove.GetData(), InItemsToMove.Num(), InTargetIndex);
-
-	// Update display indices
-	for (int32 Index = 0; Index < ControllerItems.Num(); Index++)
+	for (const TSharedPtr<FRCCategoryModel>& CategoryModel : CategoryItems)
 	{
-		if (ControllerItems[Index])
+		if (TOptional<FRCVirtualPropertyCategory> Category = CategoryModel->GetCategory())
 		{
-			if (URCVirtualPropertyBase* Controller = ControllerItems[Index]->GetVirtualProperty())
+			Tree.Add(*Category->Id.ToString());
+		}
+	}
+
+	auto AddDroppedItems = [this, &InItemsToMove, &Tree](FName InCategoryName = NAME_None)
+		{
+			for (const FRCControllerPanelListItem& DroppedItem : InItemsToMove)
 			{
-				Controller->Modify();
-				Controller->SetDisplayIndex(Index);
+				// Force categories into the root list
+				if (DroppedItem.Type == ERCControllerPanelListItemType::Category)
+				{
+					Tree[NAME_None].Add(DroppedItem);
+				}
+				else
+				{
+					if (!Tree.Contains(InCategoryName))
+					{
+						InCategoryName = NAME_None;
+					}
+
+					Tree[InCategoryName].Add(DroppedItem);
+
+					if (URCVirtualPropertyBase* Controller = ControllerItems[DroppedItem.Index]->GetVirtualProperty())
+					{
+						using namespace UE::RemoteControl::UI::Private;
+
+						if (InCategoryName.IsNone())
+						{
+							Controller->RemoveMetadataValue(FRCControllerPropertyInfo::CategoryName);
+						}
+						else
+						{
+							Controller->SetMetadataValue(FRCControllerPropertyInfo::CategoryName, InCategoryName.ToString());
+						}
+					}
+				}
+			}
+		};
+
+	int32 CategoryIndex = 0;
+	int32 ControllerIndex = 0;
+
+	auto GetNextItem = [this, &InItemsToMove, &CategoryIndex, &ControllerIndex]() -> FRCControllerPanelListItem
+		{
+			int32 NextCategoryIndex = INDEX_NONE;
+			int32 NextControllerIndex = INDEX_NONE;
+				
+			// We may possibly have invalid or missing categories
+			while (CategoryIndex < CategoryItems.Num())
+			{
+				const FRCControllerPanelListItem CategoryItem = {ERCControllerPanelListItemType::Category, CategoryIndex};
+
+				if (CategoryItems[CategoryIndex].IsValid() && !InItemsToMove.Contains(CategoryItem))
+				{
+					if (TOptional<FRCVirtualPropertyCategory> Category = CategoryItems[CategoryIndex]->GetCategory())
+					{
+						NextCategoryIndex = Category->DisplayIndex;
+						break;
+					}
+				}
+
+				++CategoryIndex;
+			}
+
+			// We may possibly have invalid or missing controllers
+			while (ControllerIndex < ControllerItems.Num())
+			{
+				const FRCControllerPanelListItem ControllerItem = {ERCControllerPanelListItemType::Controller, ControllerIndex};
+
+				if (ControllerItems[ControllerIndex].IsValid() && !InItemsToMove.Contains(ControllerItem))
+				{
+					if (URCVirtualPropertyBase* Controller = ControllerItems[ControllerIndex]->GetVirtualProperty())
+					{
+						NextControllerIndex = Controller->DisplayIndex;
+						break;
+					}
+				}
+
+				++ControllerIndex;
+			}
+
+			if (NextCategoryIndex != INDEX_NONE && NextControllerIndex != INDEX_NONE)
+			{
+				if (NextCategoryIndex <= NextControllerIndex)
+				{
+					return {ERCControllerPanelListItemType::Category, CategoryIndex++};
+				}
+				else
+				{
+					return {ERCControllerPanelListItemType::Controller, ControllerIndex++};
+				}
+			}
+			else if (NextCategoryIndex != INDEX_NONE)
+			{
+				return {ERCControllerPanelListItemType::Category, CategoryIndex++};
+			}
+			else if (NextControllerIndex != INDEX_NONE)
+			{
+				return {ERCControllerPanelListItemType::Controller, ControllerIndex++};
+			}
+			else
+			{
+				return UE::RemoteControl::UI::Private::ControllerPanelListItem::None;
+			}
+		};
+
+	FRCControllerPanelListItem NextItem = GetNextItem();
+
+	while (NextItem.Type != ERCControllerPanelListItemType::None)
+	{
+		const bool bIsDroppedOnItem = (NextItem == InDroppedOnItem);
+		FName ItemCategory = NAME_None;
+
+		if (NextItem.Type == ERCControllerPanelListItemType::Controller)
+		{
+			ItemCategory = *ControllerItems[NextItem.Index]->GetVirtualProperty()->GetMetadataValue(FRCControllerPropertyInfo::CategoryName);
+		}
+
+		// Make sure the category exists
+		TArray<FRCControllerPanelListItem>* CategoryArray = Tree.Find(ItemCategory);
+
+		if (!CategoryArray)
+		{
+			ItemCategory = NAME_None;
+			CategoryArray = Tree.Find(ItemCategory);
+		}
+
+		if (bIsDroppedOnItem && InDropZone == EItemDropZone::AboveItem)
+		{
+			AddDroppedItems(ItemCategory);
+		}
+
+		if (!InItemsToMove.Contains(NextItem))
+		{
+			CategoryArray->Add(NextItem);
+		}
+
+		if (bIsDroppedOnItem)
+		{
+			if (InDropZone == EItemDropZone::OntoItem)
+			{
+				if (NextItem.Type == ERCControllerPanelListItemType::Category)
+				{
+					AddDroppedItems(*CategoryItems[NextItem.Index]->GetCategory()->Id.ToString());
+				}
+				else
+				{
+					AddDroppedItems(ItemCategory);
+				}
+			}
+			else if (InDropZone == EItemDropZone::BelowItem)
+			{
+				AddDroppedItems(ItemCategory);
+			}
+		}
+
+		NextItem = GetNextItem();
+	}
+
+	auto GetDisplayIndex = [this](const FRCControllerPanelListItem& InItem) -> int32
+		{
+			switch (InItem.Type)
+			{
+				default:
+					break;
+
+				case ERCControllerPanelListItemType::Category:
+					if (CategoryItems.IsValidIndex(InItem.Index) && CategoryItems[InItem.Index].IsValid())
+					{
+
+					}
+					break;
+
+				case ERCControllerPanelListItemType::Controller:
+					if (ControllerItems.IsValidIndex(InItem.Index) && ControllerItems[InItem.Index].IsValid())
+					{
+						if (URCVirtualPropertyBase* Controller = ControllerItems[InItem.Index]->GetVirtualProperty())
+						{
+							return Controller->DisplayIndex;
+						}
+					}
+					break;
+			}
+
+			return INDEX_NONE;
+		};
+
+	auto SetDisplayIndex = [this](const FRCControllerPanelListItem& InItem, int32 InDisplayIndex)
+		{
+			switch (InItem.Type)
+			{
+				default:
+					return;
+
+				case ERCControllerPanelListItemType::Category:
+					if (CategoryItems.IsValidIndex(InItem.Index) && CategoryItems[InItem.Index].IsValid())
+					{
+						if (TOptional<FRCVirtualPropertyCategory> Category = CategoryItems[InItem.Index]->GetCategory())
+						{
+							// Already has Modify() called
+							CategoryItems[InItem.Index]->SetDisplayIndex(InDisplayIndex);
+						}
+					}
+					return;
+
+				case ERCControllerPanelListItemType::Controller:
+					if (ControllerItems.IsValidIndex(InItem.Index) && ControllerItems[InItem.Index].IsValid())
+					{
+						if (URCVirtualPropertyBase* Controller = ControllerItems[InItem.Index]->GetVirtualProperty())
+						{
+							if (GUndo)
+							{
+								Controller->Modify();
+							}
+
+							Controller->DisplayIndex = InDisplayIndex;
+						}
+					}
+					return;
+			}
+		};
+
+	int32 DisplayIndex = 0;
+	RootItems = Tree[NAME_None];
+	
+	for (const FRCControllerPanelListItem& RootItem : RootItems)
+	{
+		SetDisplayIndex(RootItem, DisplayIndex);
+		++DisplayIndex;
+
+		if (RootItem.Type == ERCControllerPanelListItemType::Category)
+		{
+			if (TOptional<FRCVirtualPropertyCategory> Category = CategoryItems[RootItem.Index]->GetCategory())
+			{
+				const FName CategoryName = *Category->Id.ToString();
+
+				for (const FRCControllerPanelListItem& CategoryItem : Tree[CategoryName])
+				{
+					SetDisplayIndex(CategoryItem, DisplayIndex);
+					++DisplayIndex;
+				}
 			}
 		}
 	}
 
-	ListView->RequestListRefresh();
+	Algo::Sort(
+		CategoryItems,
+		[](const TSharedPtr<FRCCategoryModel>& A, const TSharedPtr<FRCCategoryModel>& B)
+		{
+			int32 DisplayIndexA = INDEX_NONE;
+			int32 DisplayIndexB = INDEX_NONE;
+
+			if (A.IsValid())
+			{
+				if (TOptional<FRCVirtualPropertyCategory> Category = A->GetCategory())
+				{
+					DisplayIndexA = Category->DisplayIndex;
+				}
+			}
+
+			if (B.IsValid())
+			{
+				if (TOptional<FRCVirtualPropertyCategory> Category = B->GetCategory())
+				{
+					DisplayIndexB = Category->DisplayIndex;
+				}
+			}
+
+			return DisplayIndexA < DisplayIndexB;
+		}
+	);
+
+	Algo::Sort(
+		ControllerItems,
+		[](const TSharedPtr<FRCControllerModel>& A, const TSharedPtr<FRCControllerModel>& B)
+		{
+			int32 DisplayIndexA = INDEX_NONE;
+			int32 DisplayIndexB = INDEX_NONE;
+
+			if (A.IsValid())
+			{
+				if (URCVirtualPropertyBase* Controller = A->GetVirtualProperty())
+				{
+					DisplayIndexA = Controller->DisplayIndex;
+				}
+			}
+
+			if (B.IsValid())
+			{
+				if (URCVirtualPropertyBase* Controller = B->GetVirtualProperty())
+				{
+					DisplayIndexB = Controller->DisplayIndex;
+				}
+			}
+
+			return DisplayIndexA < DisplayIndexB;
+		}
+	);
+
+	Reset();
+
 	return true;
 }
 
@@ -652,7 +1495,7 @@ bool SRCControllerPanelList::IsEntitySupported(const FGuid ExposedEntityId)
 
 bool SRCControllerPanelList::OnAllowDrop(TSharedPtr<FDragDropOperation> DragDropOperation)
 {
-	if (IsListViewHovered())
+	if (IsTreeViewHovered())
 	{
 		bIsAnyControllerItemEligibleForDragDrop = false;
 	}
@@ -680,7 +1523,7 @@ bool SRCControllerPanelList::OnAllowDrop(TSharedPtr<FDragDropOperation> DragDrop
 	return false;
 }
 
-FReply SRCControllerPanelList::OnControllerListViewDragDrop(TSharedPtr<FDragDropOperation> InDragDropOperation)
+FReply SRCControllerPanelList::OnControllerTreeViewDragDrop(TSharedPtr<FDragDropOperation> InDragDropOperation)
 {
 	URemoteControlPreset* const Preset = GetPreset();
 	if (!Preset)
@@ -691,6 +1534,8 @@ FReply SRCControllerPanelList::OnControllerListViewDragDrop(TSharedPtr<FDragDrop
 	if (TSharedPtr<FExposedEntityDragDrop> DragDropOp = GetExposedEntityDragDrop(InDragDropOperation))
 	{
 		FScopedTransaction Transaction(LOCTEXT("AutoBindEntities", "Auto bind entities to controllers"));
+		const FString OldDefault = Preset->NewControllerCategory;
+		Preset->NewControllerCategory = FString();
 
 		bool bModified = false;
 		for (const FGuid& ExposedEntityId : DragDropOp->GetSelectedFieldsId())
@@ -700,6 +1545,8 @@ FReply SRCControllerPanelList::OnControllerListViewDragDrop(TSharedPtr<FDragDrop
 				bModified |= CreateAutoBindForProperty(RemoteControlProperty);
 			}
 		}
+
+		Preset->NewControllerCategory = OldDefault;
 
 		if (!bModified)
 		{
@@ -743,7 +1590,7 @@ void SRCControllerPanelList::CreateBindBehaviourAndAssignTo(URCController* Contr
 		}
 	}
 
-	for (const URCBehaviour* Behaviour : Controller->Behaviours)
+	for (const URCBehaviour* Behaviour : Controller->GetBehaviors())
 	{
 		if (Behaviour && Behaviour->IsA(URCBehaviourBind::StaticClass()))
 		{
@@ -807,9 +1654,9 @@ void SRCControllerPanelList::CreateBindBehaviourAndAssignTo(URCController* Contr
 	SelectController(Controller);
 }
 
-bool SRCControllerPanelList::IsListViewHovered()
+bool SRCControllerPanelList::IsTreeViewHovered()
 {
-	return ListView->IsDirectlyHovered();
+	return TreeView->IsDirectlyHovered();
 }
 
 void SRCControllerPanelList::ShowValueTypeHeaderColumn(bool bInShowColumn)

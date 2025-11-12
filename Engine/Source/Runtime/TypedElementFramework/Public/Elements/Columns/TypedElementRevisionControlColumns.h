@@ -2,9 +2,14 @@
 
 #pragma once
 
-#include "Elements/Common/TypedElementCommonTypes.h"
+#include "DataStorage/CommonTypes.h"
 
 #include "TypedElementRevisionControlColumns.generated.h"
+
+namespace UE::Editor::RevisionControl
+{
+	inline static const FName MappingDomain = "SourceControl";
+}
 
 USTRUCT(meta = (DisplayName = "In a changelist"))
 struct FSCCInChangelistTag final : public FEditorDataStorageTag
@@ -39,10 +44,10 @@ struct FSCCNotCurrentTag final : public FEditorDataStorageTag
 UENUM()
 enum class ESCCModification
 {
+	Conflicted,
 	Modified,
 	Added,
 	Removed,
-	Conflicted,
 };
 
 USTRUCT(meta = (DisplayName = "Revision Control Status"))

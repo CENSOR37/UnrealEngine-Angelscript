@@ -12,27 +12,29 @@ namespace UE::SequenceNavigator
 /**
  * Item in Navigation Tool representing a Motion Design Sequence.
  */
-class FNavigationToolAvaSequence : public FNavigationToolSequence
+class FNavigationToolAvaSequence
+	: public FNavigationToolSequence
 {
 public:
-	UE_NAVIGATIONTOOL_INHERITS_WITH_SUPER(FNavigationToolAvaSequence, FNavigationToolSequence);
+	UE_SEQUENCER_DECLARE_CASTABLE(FNavigationToolAvaSequence
+		, FNavigationToolSequence)
 
 	FNavigationToolAvaSequence(INavigationTool& InTool
-		, const FNavigationToolItemPtr& InParentItem
+		, const FNavigationToolViewModelPtr& InParentItem
 		, UAvaSequence* const InAvaSequence);
 
 	//~ Begin INavigationToolItem
 
 	virtual bool AddChild(const FNavigationToolAddItemParams& InAddItemParams) override;
 	virtual bool RemoveChild(const FNavigationToolRemoveItemParams& InRemoveItemParams) override;
-	virtual void FindChildren(TArray<FNavigationToolItemPtr>& OutChildren, bool bRecursive) override;
+	virtual void FindChildren(TArray<FNavigationToolViewModelWeakPtr>& OutWeakChildren, const bool bInRecursive) override;
 	virtual void GetItemProxies(TArray<TSharedPtr<FNavigationToolItemProxy>>& OutItemProxies) override;
 
 	virtual bool ShouldSort() const override { return true; }
 	virtual bool CanBeTopLevel() const override { return true; }
 
 	virtual bool CanRename() const override;
-	virtual bool Rename(const FString& InName) override;
+	virtual void Rename(const FText& InNewName) override;
 
 	virtual bool CanDelete() const override;
 	virtual bool Delete() override;

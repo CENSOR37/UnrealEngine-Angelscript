@@ -4,6 +4,7 @@
 #include "AudioInsightsDashboardAssetCommands.h"
 #include "AudioInsightsDashboardFactory.h"
 #include "AudioInsightsLog.h"
+#include "AudioInsightsStyle.h"
 #include "AudioInsightsTraceModule.h"
 #include "Features/IModularFeatures.h"
 #include "Framework/Docking/TabManager.h"
@@ -14,8 +15,13 @@
 
 #if !WITH_EDITOR
 #include "AudioInsightsComponent.h"
-#include "Views/MixerSourceDashboardViewFactory.h"
+#include "Views/AudioBusDashboardViewFactory.h"
+#include "Views/AudioEventLogDashboardViewFactory.h"
+#include "Views/AudioMetersPanelDashboardViewFactory.h"
+#include "Views/OutputMeterDashboardViewFactory.h"
 #include "Views/SoundDashboardViewFactory.h"
+#include "Views/SoundPlotsDashboardViewFactory.h"
+#include "Views/SubmixDashboardViewFactory.h"
 #include "Views/VirtualLoopDashboardViewFactory.h"
 #endif // !WITH_EDITOR
 
@@ -31,7 +37,7 @@ namespace UE::Audio::Insights
 		if (!IsRunningCommandlet())
 		{
 			TraceModule = MakeUnique<FTraceModule>();
-			RewindDebuggerExtension = MakeUnique<FRewindDebugger>();
+			RewindDebuggerExtension = MakeUnique<FRewindDebuggerAudioInsightsRuntime>();
 
 			IModularFeatures::Get().RegisterModularFeature(TraceServices::ModuleFeatureName, TraceModule.Get());
 			IModularFeatures::Get().RegisterModularFeature(IRewindDebuggerRuntimeExtension::ModularFeatureName, RewindDebuggerExtension.Get());
@@ -40,17 +46,32 @@ namespace UE::Audio::Insights
 			
 			FDashboardAssetCommands::Register();
 
+#if WITH_EDITOR
+			CacheManager = MakeUnique<FAudioInsightsCacheManager>();
+#endif // WITH_EDITOR
+
 #if !WITH_EDITOR
 			IModularFeatures::Get().RegisterModularFeature(UE::Insights::Timing::TimingViewExtenderFeatureName, &AudioInsightsTimingViewExtender);
 
-			DashboardFactory->RegisterViewFactory(MakeShared<FSoundDashboardViewFactory>());
-			DashboardFactory->RegisterViewFactory(MakeShared<FMixerSourceDashboardViewFactory>());
-			DashboardFactory->RegisterViewFactory(MakeShared<FVirtualLoopDashboardViewFactory>());
-			
 			AudioInsightsComponent = FAudioInsightsComponent::CreateInstance();
 
 			IUnrealInsightsModule& UnrealInsightsModule = FModuleManager::LoadModuleChecked<IUnrealInsightsModule>("TraceInsights");
 			UnrealInsightsModule.RegisterComponent(AudioInsightsComponent);
+
+			TSharedRef<FSoundDashboardViewFactory> SoundsDashboard = MakeShared<FSoundDashboardViewFactory>();
+			TSharedRef<FSoundPlotsDashboardViewFactory> PlotsDashboard = MakeShared<FSoundPlotsDashboardViewFactory>();
+			TSharedRef<FSubmixDashboardViewFactory> SubmixDashboard = MakeShared<FSubmixDashboardViewFactory>();
+
+			DashboardFactory->RegisterViewFactory(MakeShared<FAudioEventLogDashboardViewFactory>());
+			DashboardFactory->RegisterViewFactory(SoundsDashboard);
+			DashboardFactory->RegisterViewFactory(MakeShared<FVirtualLoopDashboardViewFactory>());
+			DashboardFactory->RegisterViewFactory(PlotsDashboard);
+			DashboardFactory->RegisterViewFactory(SubmixDashboard);
+			DashboardFactory->RegisterViewFactory(MakeShared<FAudioBusDashboardViewFactory>());
+			DashboardFactory->RegisterViewFactory(MakeShared<FAudioMetersPanelDashboardViewFactory>());
+			DashboardFactory->RegisterViewFactory(MakeShared<FOutputMeterDashboardViewFactory>(SubmixDashboard));
+
+			PlotsDashboard->InitPlots(SoundsDashboard);
 #endif // !WITH_EDITOR
 
 			FCoreDelegates::OnFEngineLoopInitComplete.AddLambda([this]
@@ -85,7 +106,14 @@ namespace UE::Audio::Insights
 			DashboardFactory.Reset();
 
 			IModularFeatures::Get().UnregisterModularFeature(TraceServices::ModuleFeatureName, TraceModule.Get());
+			TraceModule.Reset();
+
 			IModularFeatures::Get().UnregisterModularFeature(IRewindDebuggerRuntimeExtension::ModularFeatureName, RewindDebuggerExtension.Get());
+			RewindDebuggerExtension.Reset();
+
+#if WITH_EDITOR
+			CacheManager.Reset();
+#endif // WITH_EDITOR
 		}
 	}
 
@@ -133,6 +161,13 @@ namespace UE::Audio::Insights
 	{
 		return *TraceModule;
 	}
+
+#if WITH_EDITOR
+	FAudioInsightsCacheManager& FAudioInsightsModule::GetCacheManager()
+	{
+		return *CacheManager;
+	}
+#endif // WITH_EDITOR
 
 	TSharedRef<SDockTab> FAudioInsightsModule::CreateDashboardTabWidget(const FSpawnTabArgs& Args)
 	{

@@ -12,6 +12,7 @@
 #include "WorldPartition/HLOD/IWorldPartitionHLODObject.h"
 
 #if WITH_EDITOR
+#include "UObject/AssetRegistryTagsContext.h"
 #include "UObject/ObjectSaveContext.h"
 #endif // WITH_EDITOR
 
@@ -21,6 +22,45 @@ class UHLODLayer;
 class UWorldPartitionHLODSourceActors;
 
 ENGINE_API DECLARE_LOG_CATEGORY_EXTERN(LogHLODHash, Log, All);
+
+#if WITH_EDITOR
+struct FWorldPartitionHLODBuildEvent
+{
+	enum class EEventType
+	{
+		BeginBuild,
+		EndBuild
+	};
+
+	EEventType EventType;
+	TObjectPtr<AWorldPartitionHLOD> TargetHLODActor;
+};
+
+DECLARE_MULTICAST_DELEGATE_OneParam(FWorldPartitionHLODBuildEventDelegate, const FWorldPartitionHLODBuildEvent&)
+#endif
+
+UENUM(BlueprintType)
+enum class EExportHLODMeshOrigin : uint8
+{
+	Actor   UMETA(DisplayName = "Actor Origin"),		// Origin is at actor location
+	World   UMETA(DisplayName = "World Origin"),        // Origin is at world <0,0,0>
+};
+
+USTRUCT(BlueprintType)
+struct FExportHLODAssetsParams
+{
+	GENERATED_USTRUCT_BODY()
+
+#if WITH_EDITORONLY_DATA
+	UPROPERTY(EditAnywhere, Category = "Export Options")
+	EExportHLODMeshOrigin MeshOrigin = EExportHLODMeshOrigin::World;
+
+	UPROPERTY(EditAnywhere, Category = "Export Options", meta=(ContentDir))
+	FDirectoryPath ExportRootPath;
+
+	bool bTestExportOnly = false;
+#endif
+};
 
 UCLASS(NotPlaceable, MinimalAPI, HideCategories=(Rendering, Replication, Collision, Physics, Navigation, Networking, Input, Actor, LevelInstance, Cooking))
 class AWorldPartitionHLOD : public AActor, public IWorldPartitionHLODObject
@@ -47,9 +87,13 @@ public:
 	ENGINE_API virtual const FGuid& GetSourceCellGuid() const override;
 	ENGINE_API virtual bool IsStandalone() const override;
 	ENGINE_API virtual const FGuid& GetStandaloneHLODGuid() const override;
+	ENGINE_API virtual bool IsCustomHLOD() const override;
+	ENGINE_API virtual const FGuid& GetCustomHLODGuid() const override;
 	// ~End IWorldPartitionHLODObject interface
 
 #if WITH_EDITOR
+	ENGINE_API static const FName NAME_HLODHash_AssetTag;
+
 	ENGINE_API void SetHLODComponents(const TArray<UActorComponent*>& InHLODComponents);
 
 	ENGINE_API void SetSourceActors(UWorldPartitionHLODSourceActors* InSourceActors);
@@ -72,11 +116,21 @@ public:
 	void SetMinVisibleDistance(double InMinVisibleDistance) { MinVisibleDistance = InMinVisibleDistance; }
 
 	ENGINE_API void BuildHLOD(bool bForceBuild = false);
+	ENGINE_API uint32 ComputeHLODHash() const;
 	ENGINE_API uint32 GetHLODHash() const;
+	ENGINE_API void SetHLODHash(uint32 InHLODHash, const FString& InHLODBuildReportContent);
 
 	ENGINE_API int64 GetStat(FName InStatName) const;
 	void SetStat(FName InStatName, int64 InStatValue) { HLODStats.Add(InStatName, InStatValue); }
 	void ResetStats() { HLODStats.Reset(); }
+
+	ENGINE_API static FWorldPartitionHLODBuildEventDelegate& GetHLODBuildEventDelegate();
+
+	UFUNCTION(BlueprintCallable, Category = "World Partition", meta = (DevelopmentOnly))
+	ENGINE_API TArray<UObject*> ExportHLODAssets(const struct FExportHLODAssetsParams& ExportHLODAssetsParams, FString& OutErrorMessage) const;
+
+	ENGINE_API void UpdateHLODBuildReportHeader();
+	ENGINE_API void UpdateHLODBuildReportContent(const FString& InHLODBuildReportContent);
 
 private:
 	const FStats& GetStats() const { return HLODStats; }
@@ -121,12 +175,15 @@ protected:
 	virtual bool ShouldImport(FStringView ActorPropString, bool IsMovingLevel) override { return false; }
 	virtual bool IsLockLocation() const override { return true; }
 	virtual bool IsUserManaged() const override { return false; }
+	virtual bool IsActorLabelEditable() const override { return false; }
+	ENGINE_API virtual void GetAssetRegistryTags(FAssetRegistryTagsContext Context) const override;
 #endif
 	//~ End AActor Interface.
 
 private:
 #if WITH_EDITOR
 	ENGINE_API void OnWorldCleanup(UWorld* InWorld, bool bSessionEnded, bool bCleanupResources);
+	FString GenerateHLODBuildReportHeaderString() const;
 #endif
 
 #if WITH_EDITORONLY_DATA
@@ -147,6 +204,9 @@ private:
 
 	UPROPERTY()
 	TMap<FName, int64> HLODStats;
+
+	UPROPERTY()
+	FString HLODBuildReport;
 #endif
 
 	UPROPERTY()
@@ -173,6 +233,10 @@ private:
 
 	UPROPERTY()
 	TObjectPtr<const UHLODLayer> SubActorsHLODLayer_DEPRECATED;
+#endif
+
+#if WITH_EDITOR
+	static FWorldPartitionHLODBuildEventDelegate HLODBuildEventDelegate;
 #endif
 };
 

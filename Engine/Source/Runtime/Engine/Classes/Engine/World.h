@@ -33,7 +33,7 @@
 #include "Engine/WorldInitializationValues.h"
 #include "Misc/TransactionallySafeRWLock.h"
 #include "Engine/ScopedMovementUpdate.h"
-
+#include "PSOPrecacheFwd.h"
 #include "World.generated.h"
 
 #define UE_API ENGINE_API
@@ -247,12 +247,12 @@ public:
 	bool StartTravel(UWorld* InCurrentWorld, const FURL& InURL);
 
 	/** @return whether a transition is already in progress */
-	FORCEINLINE bool IsInTransition() const
+	inline bool IsInTransition() const
 	{
 		return bTransitionInProgress;
 	}
 	/** @return if current transition has switched to the default map; returns false if no transition is in progress */
-	FORCEINLINE bool HasSwitchedToDefaultMap() const
+	inline bool HasSwitchedToDefaultMap() const
 	{
 		return IsInTransition() && bSwitchedToDefaultMap;
 	}
@@ -458,9 +458,7 @@ private:
 
 	friend class UPackageMapClient;
 
-#if UE_WITH_IRIS
 	friend class UNetActorFactory;
-#endif // UE_WITH_IRIS
 
 	/* Is the actor remotely owned. This should only be set true by the package map when it is creating an actor on a client that was replicated from the server. */
 	uint8	bRemoteOwned:1;
@@ -569,11 +567,11 @@ struct FWorldAsyncTraceState
 	UE_API FWorldAsyncTraceState();
 
 	/** Get the Buffer for input Frame */
-	FORCEINLINE AsyncTraceData& GetBufferForFrame        (int32 Frame) { return DataBuffer[ Frame             % 2]; }
+	inline AsyncTraceData& GetBufferForFrame        (int32 Frame) { return DataBuffer[ Frame             % 2]; }
 	/** Get the Buffer for Current Frame */
-	FORCEINLINE AsyncTraceData& GetBufferForCurrentFrame ()            { return DataBuffer[ CurrentFrame      % 2]; }
+	inline AsyncTraceData& GetBufferForCurrentFrame ()            { return DataBuffer[ CurrentFrame      % 2]; }
 	/** Get the Buffer for Previous Frame */
-	FORCEINLINE AsyncTraceData& GetBufferForPreviousFrame()            { return DataBuffer[(CurrentFrame + 1) % 2]; }
+	inline AsyncTraceData& GetBufferForPreviousFrame()            { return DataBuffer[(CurrentFrame + 1) % 2]; }
 
 	/** Async Trace Data Buffer Array. For now we only saves 2 frames. **/
 	AsyncTraceData DataBuffer[2];
@@ -1160,6 +1158,9 @@ private:
 	/** Returns wether AddToWorld should be skipped on a given level */
 	UE_API bool CanAddLoadedLevelToWorld(ULevel* Level) const;
 
+	/** Spawn an instance of ANoPawnPlayerController and set it as the value of Connection::PlayerController. */
+	void SpawnAndSetNoPawnPlayerController(UNetConnection* Connection, uint8 NetPlayerIndex, int32 LocalPlayerIdentifier);
+
 	/** Stores whether the game world supports for a client to use "making visible" transaction requests to the server. */
 	mutable TOptional<bool> bSupportsMakingVisibleTransactionRequests;
 
@@ -1207,8 +1208,8 @@ private:
 public:
 
 	PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	FORCEINLINE ERHIFeatureLevel::Type GetFeatureLevel() const{ return FeatureLevel; }
-	FORCEINLINE void SetFeatureLevel(ERHIFeatureLevel::Type InFeatureLevel) { FeatureLevel = InFeatureLevel; }
+	inline ERHIFeatureLevel::Type GetFeatureLevel() const{ return FeatureLevel; }
+	inline void SetFeatureLevel(ERHIFeatureLevel::Type InFeatureLevel) { FeatureLevel = InFeatureLevel; }
 	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 	/** View locations rendered in the previous frame, if any. */
@@ -1598,18 +1599,57 @@ public:
 #endif
 
 private:
+	enum class EEndOfFrameUpdateLocation
+	{
+		Immediate,
+		Async
+	};
+
+	inline TArray<TObjectPtr<UActorComponent>>& GetComponentsThatNeedEndOfFrameUpdate(UActorComponent* Component)
+	{
+		return Component->IsReadyForEarlyEndOfFrameUpdate() ? ComponentsThatNeedEndOfFrameUpdate_AsyncTick : ComponentsThatNeedEndOfFrameUpdate;
+	}
+
+	inline const TArray<TObjectPtr<UActorComponent>>& GetComponentsThatNeedEndOfFrameUpdate(UActorComponent* Component) const
+	{
+		return Component->IsReadyForEarlyEndOfFrameUpdate() ? ComponentsThatNeedEndOfFrameUpdate_AsyncTick : ComponentsThatNeedEndOfFrameUpdate;
+	}
+
+	inline TSet<TObjectPtr<UActorComponent>>& GetComponentsThatNeedEndOfFrameSync(UActorComponent* Component)
+	{
+		return Component->IsReadyForEarlyEndOfFrameUpdate() ? ComponentsThatNeedPreEndOfFrameSync_AsyncTick : ComponentsThatNeedPreEndOfFrameSync;
+	}
 
 	/** Array of components that need to wait on tasks before end of frame updates */
 	UPROPERTY(Transient, NonTransactional)
 	TSet<TObjectPtr<UActorComponent>> ComponentsThatNeedPreEndOfFrameSync;
 
+	/** Array of components that need to wait on tasks before end of frame updates */
+	UPROPERTY(Transient, NonTransactional)
+	TSet<TObjectPtr<UActorComponent>> ComponentsThatNeedPreEndOfFrameSync_AsyncTick;
+
 	/** Array of components that need updates at the end of the frame */
 	UPROPERTY(Transient, NonTransactional)
 	TArray<TObjectPtr<UActorComponent>> ComponentsThatNeedEndOfFrameUpdate;
 
+	/** Array of components that need updates at the end of the frame */
+	UPROPERTY(Transient, NonTransactional)
+	TArray<TObjectPtr<UActorComponent>> ComponentsThatNeedEndOfFrameUpdate_AsyncTick;
+
 	/** Array of components that need game thread updates at the end of the frame */
 	UPROPERTY(Transient, NonTransactional)
 	TArray<TObjectPtr<UActorComponent>> ComponentsThatNeedEndOfFrameUpdate_OnGameThread;
+
+	/** Array of components that need to be marked dirty *after* updating, because it wasn't safe to do so during an update. */
+	UPROPERTY(Transient, NonTransactional)
+	TArray<TObjectPtr<UActorComponent>> ComponentsThatNeedEndOfFrameMarkRenderStateDirty;
+
+	struct FEndOfFrameUpdateContext;
+	TArray<FEndOfFrameUpdateContext*> EndOfFrameUpdateContexts;
+	TArray<UE::Tasks::FTask> EndOfFrameUpdateTasks;
+	UE::Tasks::FTask EndOfFrameUpdatePrerequisiteTask;
+
+	void SendAllEndOfFrameUpdatesInternal(EEndOfFrameUpdateLocation Location);
 
 	/** The state of async tracing - abstracted into its own object for easier reference */
 	FWorldAsyncTraceState AsyncTraceState;
@@ -1853,14 +1893,19 @@ public:
 	/** Inserts a post process volume into the world in priority order */
 	UE_API void InsertPostProcessVolume(IInterface_PostProcessVolume* InVolume);
 
-	/** Removes a post process volume from the world */
-	UE_API void RemovePostProcessVolume(IInterface_PostProcessVolume* InVolume);
+	/** Removes a post process volume from the world.  Returns true if it was successfully removed. */
+	UE_API bool RemovePostProcessVolume(IInterface_PostProcessVolume* InVolume);
 
 	/** Called when a scene view for this world needs the worlds post process settings computed */
 	UE_API void AddPostProcessingSettings(FVector ViewLocation, FSceneView* SceneView);
 
 	/** An array of post processing volumes, sorted in ascending order of priority.					*/
 	TArray< IInterface_PostProcessVolume * > PostProcessVolumes;
+
+private:
+	/** Caches the size of each volume at the time of insertion, for sort determinism in case it later changes.  One for one with PostProcessVolumes above. */
+	TArray<double> PostProcessVolumeCachedSizes;
+public:
 
 	/** Set of AudioVolumes sorted by  */
 	// TODO: Make this be property UPROPERTY(Transient)
@@ -2585,9 +2630,9 @@ private:
 public:
 
 	/** NavigationSystem getter */
-	FORCEINLINE UNavigationSystemBase* GetNavigationSystem() { return NavigationSystem; }
+	inline UNavigationSystemBase* GetNavigationSystem() { return NavigationSystem; }
 	/** NavigationSystem const getter */
-	FORCEINLINE const UNavigationSystemBase* GetNavigationSystem() const { return NavigationSystem; }
+	inline const UNavigationSystemBase* GetNavigationSystem() const { return NavigationSystem; }
 
 	/** AISystem getter. if AISystem is missing it tries to create one and returns the result.
 	 *	@NOTE the result can be NULL, for example on client games or if no AI module or AISystem class have not been specified
@@ -2595,14 +2640,14 @@ public:
 	UE_API UAISystemBase* CreateAISystem();
 
 	/** AISystem getter */
-	FORCEINLINE UAISystemBase* GetAISystem() { return AISystem; }
+	inline UAISystemBase* GetAISystem() { return AISystem; }
 	/** AISystem const getter */
-	FORCEINLINE const UAISystemBase* GetAISystem() const { return AISystem; }
+	inline const UAISystemBase* GetAISystem() const { return AISystem; }
 	
 	/** Avoidance manager getter */
-	FORCEINLINE class UAvoidanceManager* GetAvoidanceManager() { return AvoidanceManager; }
+	inline class UAvoidanceManager* GetAvoidanceManager() { return AvoidanceManager; }
 	/** Avoidance manager getter */
-	FORCEINLINE const class UAvoidanceManager* GetAvoidanceManager() const { return AvoidanceManager; }
+	inline const class UAvoidanceManager* GetAvoidanceManager() const { return AvoidanceManager; }
 
 	/** Returns an iterator for the controller list. */
 	UE_API FConstControllerIterator GetControllerIterator() const;
@@ -3268,6 +3313,13 @@ public:
 	 */
 	UE_API void RunTickGroup(ETickingGroup Group, bool bBlockTillComplete);
 
+#if UE_WITH_PSO_PRECACHING
+	/**
+	 * Informs the world that a primitive component has completed a PSO pre-cache operation.
+	 */
+	UE_API void AddPrimitiveComponentPSOPrecacheCompleted(UPrimitiveComponent* Component);
+#endif
+
 	/**
 	 * Mark a component as needing an end of frame update
 	 * @param Component - Component to update at the end of the frame
@@ -3304,6 +3356,16 @@ public:
 	 * Send all render updates to the rendering thread.
 	 */
 	UE_API void SendAllEndOfFrameUpdates();
+
+	/**
+	 * Starts an async region of sending frame updates to the render thread.
+	 */
+	UE_API void StartAsyncSendAllEndOfFrameUpdates();
+
+	/**
+	 * Waits for an async region of sending frame updates to the render thread.
+	 */
+	UE_API void FinishAsyncSendAllEndOfFrameUpdates();
 
 	/**
 	 * Flush any pending parameter collection updates to the render thrad.
@@ -3483,6 +3545,9 @@ public:
 	UE_API bool Exec( UWorld* InWorld, const TCHAR* Cmd, FOutputDevice& Ar=*GLog );
 
 private:
+	/** Internal helper to release the Scene and clear the pointer. */
+	void ReleaseScene();
+
 	/** Internal version of CleanupWorld. */
 	UE_API void CleanupWorldInternal(bool bSessionEnded, bool bCleanupResources, bool bWorldChanged);
 
@@ -3745,9 +3810,10 @@ public:
 	 * @param UniqueId - unique net ID of the player (may be zeroed if no online subsystem or not logged in, e.g. a local game or LAN match)
 	 * @param Error (out) - if set, indicates that there was an error - usually is set to a property from which the calling code can look up the actual message
 	 * @param InNetPlayerIndex (optional) - the NetPlayerIndex to set on the PlayerController
+	 * @param InLocalPlayerIdentifier (optional) - the identifier of the local player on the client associated with this player controller.
 	 * @return the PlayerController that was spawned (may fail and return NULL)
 	 */
-	UE_API APlayerController* SpawnPlayActor(class UPlayer* Player, ENetRole RemoteRole, const FURL& InURL, const FUniqueNetIdRepl& UniqueId, FString& Error, uint8 InNetPlayerIndex = 0);
+	UE_API APlayerController* SpawnPlayActor(class UPlayer* Player, ENetRole RemoteRole, const FURL& InURL, const FUniqueNetIdRepl& UniqueId, FString& Error, uint8 InNetPlayerIndex = 0, int32 InLocalPlayerIdentifier = 0);
 	
 	/**
 	 * Try to find an acceptable non-colliding location to place TestActor as close to possible to PlaceLocation. Expects PlaceLocation to be a valid location inside the level.
@@ -3833,7 +3899,7 @@ public:
 	 * Used to get a net driver object.
 	 * @return a pointer to the net driver or NULL if no driver is available.
 	 */
-	FORCEINLINE_DEBUGGABLE UNetDriver* GetNetDriver() const
+	inline UNetDriver* GetNetDriver() const
 	{
 		return NetDriver;
 	}
@@ -3983,7 +4049,8 @@ public:
 	UE_API bool IsPlayInMobilePreview() const;
 
 	/** Returns whether script is executing within a vulkan preview window */
-	UE_API bool IsPlayInVulkanPreview() const;
+	UE_DEPRECATED(5.7, "PlayInVulkanPreview is no longer supported, please use PlayInMobilePreview instead")
+	bool IsPlayInVulkanPreview() const { return false; };
 
 	/** Returns true if this world is any kind of game world (including PIE worlds) */
 	UE_API bool IsGameWorld() const;
@@ -4132,11 +4199,20 @@ public:
 	}
 
 	/**
+	 * Get a Subsystem of specified type, checked
+	 */
+	template <typename TSubsystemClass>
+	TNotNull<TSubsystemClass*> GetSubsystemChecked() const
+	{
+		return GetSubsystem<TSubsystemClass>();
+	}
+
+	/**
 	 * Get a Subsystem of specified type from the provided GameInstance
 	 * returns nullptr if the Subsystem cannot be found or the GameInstance is null
 	 */
 	template <typename TSubsystemClass>
-	static FORCEINLINE TSubsystemClass* GetSubsystem(const UWorld* World)
+	static inline TSubsystemClass* GetSubsystem(const UWorld* World)
 	{
 		if (World)
 		{
@@ -4159,27 +4235,13 @@ public:
 	 * returns false if the Subsystem cannot be found or the GameInstance is null
 	 */
 	template <typename TSubsystemClass>
-	static FORCEINLINE bool HasSubsystem(const UWorld* World)
+	static inline bool HasSubsystem(const UWorld* World)
 	{
 		return GetSubsystem<TSubsystemClass>(World) != nullptr;
 	}
 
 	/**
-	 * Get all Subsystem of specified type, this is only necessary for interfaces that can have multiple implementations instanced at a time.
-	 *
-	 * Do not hold onto this Array reference unless you are sure the lifetime is less than that of the World
-	 */
-	template <typename TSubsystemClass>
-	UE_DEPRECATED(5.4, "This function is unsafe for re-entrancy and has been deprecated. Use GetSubsystemArrayCopy or ForEachSubsystem instead")
-	const TArray<TSubsystemClass*>& GetSubsystemArray() const
-	{
-		return SubsystemCollection.GetSubsystemArray<TSubsystemClass>(TSubsystemClass::StaticClass());
-	}
-
-	/**
-	 * Get all Subsystem of specified type, this is only necessary for interfaces that can have multiple implementations instanced at a time.
-	 *
-	 * Do not hold onto this Array reference unless you are sure the lifetime is less than that of the World
+	 * Get all Subsystems of specified type, this is only necessary for interfaces that can have multiple implementations instanced at a time.
 	 */
 	template <typename TSubsystemClass>
 	TArray<TSubsystemClass*> GetSubsystemArrayCopy() const
@@ -4188,7 +4250,7 @@ public:
 	}
 
 	/**
-	 * Performs an operation on all all Subsystem of specified type, this is only necessary for interfaces that can have multiple implementations instanced at a time.
+	 * Performs an operation on all Subsystems of specified type, this is only necessary for interfaces that can have multiple implementations instanced at a time.
 	 */
 	template <typename TSubsystemClass>
 	void ForEachSubsystem(TFunctionRef<void(TSubsystemClass*)> Operation) const
@@ -4286,7 +4348,7 @@ public:
 	/** If the specified package contains a redirector to a UWorld, that UWorld is returned. Otherwise, nullptr is returned. */
 	static UE_API UWorld* FollowWorldRedirectorInPackage(UPackage* Package, UObjectRedirector** OptionalOutRedirector = nullptr);
 
-	FORCEINLINE FWorldPSCPool& GetPSCPool() { return PSCPool; }
+	inline FWorldPSCPool& GetPSCPool() { return PSCPool; }
 
 	private:
 
@@ -4466,6 +4528,9 @@ public:
 	DECLARE_MULTICAST_DELEGATE_OneParam(FGameInstanceEvent, UGameInstance* /*GameInstance*/);
 	static UE_API FGameInstanceEvent OnStartGameInstance;
 
+	DECLARE_MULTICAST_DELEGATE_ThreeParams(FGameInstanceWorldChangedEvent, UGameInstance* /*GameInstance*/, UWorld* /*OldWorld*/, UWorld* /*NewWorld*/);
+	static UE_API FGameInstanceWorldChangedEvent OnGameInstanceWorldChanged;
+
 private:
 	FWorldDelegates() {}
 };
@@ -4493,80 +4558,80 @@ private:
 //////////////////////////////////////////////////////////////////////////
 // UWorld inlines:
 
-FORCEINLINE_DEBUGGABLE double UWorld::GetTimeSeconds() const
+inline double UWorld::GetTimeSeconds() const
 {
 	return TimeSeconds;
 }
 
-FORCEINLINE_DEBUGGABLE double UWorld::GetUnpausedTimeSeconds() const
+inline double UWorld::GetUnpausedTimeSeconds() const
 {
 	return UnpausedTimeSeconds;
 }
 
-FORCEINLINE_DEBUGGABLE double UWorld::GetRealTimeSeconds() const
+inline double UWorld::GetRealTimeSeconds() const
 {
 	checkSlow(!IsInActualRenderingThread());
 	return RealTimeSeconds;
 }
 
-FORCEINLINE_DEBUGGABLE double UWorld::GetAudioTimeSeconds() const
+inline double UWorld::GetAudioTimeSeconds() const
 {
 	return AudioTimeSeconds;
 }
 
-FORCEINLINE_DEBUGGABLE float UWorld::GetDeltaSeconds() const
+inline float UWorld::GetDeltaSeconds() const
 {
 	return DeltaTimeSeconds;
 }
 
-FORCEINLINE_DEBUGGABLE FGameTime UWorld::GetTime() const
+inline FGameTime UWorld::GetTime() const
 {
 	return FGameTime::CreateDilated(
 		RealTimeSeconds, DeltaRealTimeSeconds,
 		TimeSeconds, DeltaTimeSeconds);
 }
 
-FORCEINLINE_DEBUGGABLE double UWorld::TimeSince(double Time) const
+inline double UWorld::TimeSince(double Time) const
 {
 	return GetTimeSeconds() - Time;
 }
 
-FORCEINLINE_DEBUGGABLE FConstPhysicsVolumeIterator UWorld::GetNonDefaultPhysicsVolumeIterator() const
+inline FConstPhysicsVolumeIterator UWorld::GetNonDefaultPhysicsVolumeIterator() const
 {
 	auto Result = NonDefaultPhysicsVolumeList.CreateConstIterator();
 	return (const FConstPhysicsVolumeIterator&)Result;
 }
 
-FORCEINLINE_DEBUGGABLE int32 UWorld::GetNonDefaultPhysicsVolumeCount() const
+inline int32 UWorld::GetNonDefaultPhysicsVolumeCount() const
 {
 	return NonDefaultPhysicsVolumeList.Num();
 }
 
-FORCEINLINE_DEBUGGABLE bool UWorld::ComponentOverlapMulti(TArray<struct FOverlapResult>& OutOverlaps, const class UPrimitiveComponent* PrimComp, const FVector& Pos, const FRotator& Rot, const FComponentQueryParams& Params, const FCollisionObjectQueryParams& ObjectQueryParams) const
+inline bool UWorld::ComponentOverlapMulti(TArray<struct FOverlapResult>& OutOverlaps, const class UPrimitiveComponent* PrimComp, const FVector& Pos, const FRotator& Rot, const FComponentQueryParams& Params, const FCollisionObjectQueryParams& ObjectQueryParams) const
 {
 	// Pass through to FQuat version.
 	return ComponentOverlapMulti(OutOverlaps, PrimComp, Pos, Rot.Quaternion(), Params, ObjectQueryParams);
 }
 
-FORCEINLINE_DEBUGGABLE bool UWorld::ComponentOverlapMultiByChannel(TArray<struct FOverlapResult>& OutOverlaps, const class UPrimitiveComponent* PrimComp, const FVector& Pos, const FRotator& Rot, ECollisionChannel TraceChannel, const FComponentQueryParams& Params /* = FComponentQueryParams::DefaultComponentQueryParams */, const FCollisionObjectQueryParams& ObjectQueryParams/* =FCollisionObjectQueryParams::DefaultObjectQueryParam */) const
+inline bool UWorld::ComponentOverlapMultiByChannel(TArray<struct FOverlapResult>& OutOverlaps, const class UPrimitiveComponent* PrimComp, const FVector& Pos, const FRotator& Rot, ECollisionChannel TraceChannel, const FComponentQueryParams& Params /* = FComponentQueryParams::DefaultComponentQueryParams */, const FCollisionObjectQueryParams& ObjectQueryParams/* =FCollisionObjectQueryParams::DefaultObjectQueryParam */) const
 {
 	// Pass through to FQuat version.
 	return ComponentOverlapMultiByChannel(OutOverlaps, PrimComp, Pos, Rot.Quaternion(), TraceChannel, Params, ObjectQueryParams);
 }
 
-FORCEINLINE_DEBUGGABLE bool UWorld::ComponentSweepMulti(TArray<struct FHitResult>& OutHits, class UPrimitiveComponent* PrimComp, const FVector& Start, const FVector& End, const FRotator& Rot, const FComponentQueryParams& Params) const
+inline bool UWorld::ComponentSweepMulti(TArray<struct FHitResult>& OutHits, class UPrimitiveComponent* PrimComp, const FVector& Start, const FVector& End, const FRotator& Rot, const FComponentQueryParams& Params) const
 {
 	// Pass through to FQuat version.
 	return ComponentSweepMulti(OutHits, PrimComp, Start, End, Rot.Quaternion(), Params);
 }
 
-FORCEINLINE_DEBUGGABLE bool UWorld::ComponentSweepMultiByChannel(TArray<struct FHitResult>& OutHits, class UPrimitiveComponent* PrimComp, const FVector& Start, const FVector& End, const FRotator& Rot, ECollisionChannel TraceChannel, const FComponentQueryParams& Params) const
+inline bool UWorld::ComponentSweepMultiByChannel(TArray<struct FHitResult>& OutHits, class UPrimitiveComponent* PrimComp, const FVector& Start, const FVector& End, const FRotator& Rot, ECollisionChannel TraceChannel, const FComponentQueryParams& Params) const
 {
 	// Pass through to FQuat version.
 	return ComponentSweepMultiByChannel(OutHits, PrimComp, Start, End, Rot.Quaternion(), TraceChannel, Params);
 }
 
-FORCEINLINE_DEBUGGABLE ENetMode UWorld::GetNetMode() const
+inline ENetMode UWorld::GetNetMode() const
 {
 	// IsRunningDedicatedServer() is a compile-time check in optimized non-editor builds.
 	if (IsRunningDedicatedServer())
@@ -4577,7 +4642,7 @@ FORCEINLINE_DEBUGGABLE ENetMode UWorld::GetNetMode() const
 	return InternalGetNetMode();
 }
 
-FORCEINLINE_DEBUGGABLE bool UWorld::IsNetMode(ENetMode Mode) const
+inline bool UWorld::IsNetMode(ENetMode Mode) const
 {
 #if UE_EDITOR
 	// Editor builds are special because of PIE, which can run a dedicated server without the app running with -server.

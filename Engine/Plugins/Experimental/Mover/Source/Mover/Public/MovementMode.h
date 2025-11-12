@@ -46,14 +46,20 @@ public:
 	UE_API virtual void OnRegistered(const FName ModeName);
 	UE_API virtual void OnUnregistered();
 	
+	// These functions are called immediately when the state machine switches modes
 	UE_API virtual void Activate();
 	UE_API virtual void Deactivate();
-	
-	UFUNCTION(BlueprintNativeEvent, meta = (DisplayName = "Generate Move"))
-	UE_API void GenerateMove(const FMoverTickStartData& StartState, const FMoverTimeStep& TimeStep, FProposedMove& OutProposedMove) const;
 
-	UFUNCTION(BlueprintNativeEvent, meta = (DisplayName = "Simulation Tick"))
-	UE_API void SimulationTick(const FSimulationTickParams& Params, FMoverTickEndData& OutputState);
+	// These functions are called when the sync state is changed on the game thread
+	// and a new mode is activated/deactivated
+	UE_API virtual void Activate_External();
+	UE_API virtual void Deactivate_External();
+	
+	UFUNCTION(BlueprintNativeEvent, meta = (DisplayName = "Generate Move", ForceAsFunction))
+	UE_API void GenerateMove(const FMoverTickStartData& StartState, const FMoverTimeStep& TimeStep, UPARAM(ref) FProposedMove& OutProposedMove) const;
+
+	UFUNCTION(BlueprintNativeEvent, meta = (DisplayName = "Simulation Tick", ForceAsFunction))
+	UE_API void SimulationTick(const FSimulationTickParams& Params, UPARAM(ref) FMoverTickEndData& OutputState);
 	
 	/** Gets the MoverComponent that owns this movement mode */
 	UFUNCTION(BlueprintCallable, Category=Mover, meta=(DisplayName="Get Mover Component", ScriptName = GetMoverComponent))

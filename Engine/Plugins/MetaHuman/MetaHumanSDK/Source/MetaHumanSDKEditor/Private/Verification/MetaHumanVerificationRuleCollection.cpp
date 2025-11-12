@@ -7,6 +7,9 @@
 #include "EngineAnalytics.h"
 #include "MetaHumanSDKEditor.h"
 #include "Misc/RuntimeErrors.h"
+#include "Misc/ScopedSlowTask.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(MetaHumanVerificationRuleCollection)
 
 #define LOCTEXT_NAMESPACE "MetaHumanVerificationRuleCollection"
 
@@ -18,7 +21,7 @@ void UMetaHumanVerificationRuleCollection::AddVerificationRule(UMetaHumanVerific
 	}
 }
 
-UMetaHumanAssetReport* UMetaHumanVerificationRuleCollection::ApplyAllRules(const UObject* Target, UMetaHumanAssetReport* Report, const FMetaHumansVerificationOptions& Options) const
+UMetaHumanAssetReport* UMetaHumanVerificationRuleCollection::ApplyAllRules(const UObject* Target, UMetaHumanAssetReport* Report, const FMetaHumanVerificationOptions& Options) const
 {
 	if (ensureAsRuntimeWarning(Report))
 	{
@@ -26,9 +29,13 @@ UMetaHumanAssetReport* UMetaHumanVerificationRuleCollection::ApplyAllRules(const
 		Report->SetWarningsAsErrors(Options.bTreatWarningsAsErrors);
 		if (Target)
 		{
+			FScopedSlowTask RulesTask(Rules.Num(), LOCTEXT("RulesProgressMessage", "Applying verification rules."));
+			const float Delay = 2.0f;
+			RulesTask.MakeDialogDelayed(Delay);
 			Report->SetSubject(Target->GetName());
 			for (const TObjectPtr<UMetaHumanVerificationRuleBase>& Rule : Rules)
 			{
+				RulesTask.EnterProgressFrame(1, FText::Format(LOCTEXT("RuleMessage", "Applying verification rule \"{0}\"."), Rule.GetClass()->GetDisplayNameText()));
 				Rule->Verify(Target, Report, Options);
 			}
 		}

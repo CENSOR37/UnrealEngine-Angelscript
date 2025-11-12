@@ -50,12 +50,12 @@ PXR_NAMESPACE_CLOSE_SCOPE
 template<typename UsdObjectType>
 class TUsdStore;
 
-struct USDUTILITIES_API FUsdStageInfo
+struct FUsdStageInfo
 {
 	EUsdUpAxis UpAxis = EUsdUpAxis::ZAxis;
 	double MetersPerUnit = 0.01;
 
-	explicit FUsdStageInfo(const pxr::UsdStageRefPtr& Stage);
+	USDUTILITIES_API explicit FUsdStageInfo(const pxr::UsdStageRefPtr& Stage);
 };
 
 namespace UsdToUnreal
@@ -177,6 +177,9 @@ namespace UsdUtils
 
 	USDUTILITIES_API FTransform ConvertTransformToUsdSpace(const FUsdStageInfo& StageInfo, const FTransform& TransformInUESpace);
 	USDUTILITIES_API FTransform ConvertTransformToUESpace(const FUsdStageInfo& StageInfo, const FTransform& TransformInUsdSpace);
+
+	/** Produces a transform that can be applied to a point from USD space to convert it into UE space */
+	USDUTILITIES_API FTransform GetUsdToUESpaceTransform(const FUsdStageInfo& StageInfo);
 
 	FTransform ConvertAxes(const bool bZUp, const FTransform Transform);
 }

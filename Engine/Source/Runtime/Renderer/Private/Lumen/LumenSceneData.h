@@ -64,12 +64,28 @@ BEGIN_GLOBAL_SHADER_PARAMETER_STRUCT(FLumenCardScene, )
 	SHADER_PARAMETER_RDG_TEXTURE(Texture2D, DepthAtlas)
 END_GLOBAL_SHADER_PARAMETER_STRUCT()
 
+BEGIN_SHADER_PARAMETER_STRUCT(FLumenLandscapeHeightSamplingParameters, )
+	SHADER_PARAMETER_SRV(Texture2D, HeightVirtualTexture)
+	SHADER_PARAMETER_TEXTURE(Texture2D<uint4>, HeightVirtualTexturePageTable)
+	SHADER_PARAMETER_TEXTURE(Texture2D<uint>, HeightVirtualTexturePageTableIndirection)
+	SHADER_PARAMETER(uint32, HeightVirtualTextureAdaptive)
+	SHADER_PARAMETER_SAMPLER(SamplerState, HeightVirtualTextureSampler)
+	SHADER_PARAMETER(FVector3f, HeightVirtualTextureLWCTile)
+	SHADER_PARAMETER(FMatrix44f, HeightVirtualTextureWorldToUVTransform)
+	SHADER_PARAMETER(uint32, HeightVirtualTextureEnabled)
+	SHADER_PARAMETER(FUintVector4, HeightVirtualTexturePackedUniform0)
+	SHADER_PARAMETER(FUintVector4, HeightVirtualTexturePackedUniform1)
+	SHADER_PARAMETER(FUintVector4, HeightVirtualTextureUniforms)
+END_SHADER_PARAMETER_STRUCT()
+
 namespace Lumen
 {
 	constexpr uint32 FeedbackBufferElementStride = 2;
 
 	uint32 GetFeedbackBufferSize(const FViewFamilyInfo& ViewFamily);
 	uint32 GetCompactedFeedbackBufferSize();
+
+	bool SetLandscapeHeightSamplingParameters(const FVector& LumenSceneViewOrigin, const FScene* Scene, FLumenLandscapeHeightSamplingParameters& OutParameters);
 };
 
 union FLumenCardId
@@ -268,6 +284,8 @@ public:
 	bool bHeightfield = false;
 	bool bAxisXFlipped = false;
 
+	ELumenCardDilationMode DilationMode = ELumenCardDilationMode::Disabled;
+
 	// First and last allocated mip map
 	uint8 MinAllocatedResLevel = UINT8_MAX;
 	uint8 MaxAllocatedResLevel = 0;
@@ -367,12 +385,16 @@ public:
 	Experimental::FHashElementId RayTracingGroupMapElementId;
 	float CardResolutionScale = 1.0f;
 
-	bool bValidMeshCards = false;
-	bool bFarField = false;
-	bool bHeightfield = false;
-	bool bEmissiveLightSource = false;
-	bool bOpaqueOrMasked = true;
-	uint32 LightingChannelMask = UINT32_MAX;
+	uint8 bValidMeshCards : 1 = false;
+	uint8 bFarField : 1 = false;
+	uint8 bHeightfield : 1 = false;
+	uint8 bEmissiveLightSource : 1 = false;
+	uint8 bOpaqueOrMasked : 1 = true;
+
+	/** Note that non-landscape proxies may be represented through a "heightfield"-like projection */
+	uint8 bLandscape : 1 = false;
+
+	uint8 LightingChannelMask = MAX_uint8;
 
 	bool HasMergedInstances() const;
 
@@ -941,8 +963,17 @@ struct FLumenSceneFrameTemporaries
 	FLumenSharedRT ReservoirTraceHitDistance;
 	FLumenSharedRT ReservoirTraceHitNormal;
 	FLumenSharedRT ReservoirWeights;
-	FLumenSharedRT DownsampledSceneDepth;
-	FLumenSharedRT DownsampledWorldNormal;
+	FLumenSharedRT DownsampledSceneDepth2x1;
+	FLumenSharedRT DownsampledWorldNormal2x1;
+	FLumenSharedRT DownsampledSceneDepth2x2;
+	FLumenSharedRT DownsampledWorldNormal2x2;
+
+	FLumenSharedRT LumenTileBitmask;
+	FLumenSharedRT MegaLightsTileBitmask;
+
+	FLumenSharedRT EncodedReprojectionVector;
+	FLumenSharedRT LumenPackedPixelData;
+	FLumenSharedRT MegaLightsPackedPixelData;
 
 	// Optional debug data enabled with stats visualization
 	// Contains cursor point cards information
@@ -988,7 +1019,7 @@ public:
 
 	// Primitive groups
 	FUniqueIndexList PrimitiveGroupIndicesToUpdateInBuffer;
-	TSparseSpanArray<FLumenPrimitiveGroup> PrimitiveGroups;
+	TChunkedSparseArray<FLumenPrimitiveGroup> PrimitiveGroups;
 	TRefCountPtr<FRDGPooledBuffer> PrimitiveGroupBuffer;
 	FRDGAsyncScatterUploadBuffer PrimitiveGroupUploadBuffer;
 
@@ -1104,7 +1135,7 @@ public:
 		return PendingAddOperations.Num() > 0 || PendingUpdateOperations.Num() > 0 || PendingRemoveOperations.Num() > 0;
 	}
 
-	void DumpStats(const FDistanceFieldSceneData& DistanceFieldSceneData, bool bDumpMeshDistanceFields, bool bDumpPrimitiveGroups);
+	void DumpStats(const FDistanceFieldSceneData& DistanceFieldSceneData, bool bDumpMeshDistanceFields, bool bDumpPrimitiveCullingInfos, bool bDumpPrimitiveGroups);
 	bool UpdateAtlasSize();
 	void ReleaseAtlas();
 	void RemoveAllMeshCards();

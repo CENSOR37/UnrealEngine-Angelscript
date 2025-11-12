@@ -755,6 +755,8 @@ struct FGenericPlatformMisc
 	 * @return	CPU brand string
 	 */
 	static CORE_API FString GetCPUBrand();
+	static CORE_API uint32 GetCPUModelID();
+	static CORE_API uint32 GetCPUMicrocodeRevision();
 
 	/**
 	 * Returns the CPU chipset if known
@@ -787,7 +789,13 @@ struct FGenericPlatformMisc
 	 */
 	static CORE_API FString GetOSVersion();
 
-	/** Retrieves information about the total number of bytes and number of free bytes for the specified disk path. */
+	/** 
+	 * Retrieves information about the total number of bytes and number of free bytes for the specified disk path. 
+	 *
+	 * Note that on modern file systems the concept of "free space" is a bit more loosely defined than one might historically expect due 
+	 * to features like on-demand freeing of caches and automatic content deduplication. As a result, this function can be
+	 * very slow (10s of ms), and the free space value should not be used for exact measurements.
+	*/
 	static CORE_API bool GetDiskTotalAndFreeSpace( const FString& InPath, uint64& TotalNumberOfBytes, uint64& NumberOfFreeBytes );
 
 	/**
@@ -1274,6 +1282,8 @@ public:
 
 	static CORE_API const TCHAR* GetUBTTarget();
 
+	static CORE_API const TCHAR* GetUBTArchitecture();
+
 	static CORE_API void SetUBTTargetName(const TCHAR* InTargetName);
 	static CORE_API const TCHAR* GetUBTTargetName();
 
@@ -1435,7 +1445,7 @@ public:
 #if PLATFORM_CPU_X86_FAMILY
 		_mm_prefetch(static_cast<const char*>(Ptr), _MM_HINT_T0);
 #elif PLATFORM_CPU_ARM_FAMILY
-#	if defined(_MSC_VER)
+#	if PLATFORM_COMPILER_MSVC
 		__prefetch(Ptr);
 #	else
 		__asm__ __volatile__("prfm pldl1keep, [%[ptr]]\n" ::[ptr] "r"(Ptr) : );

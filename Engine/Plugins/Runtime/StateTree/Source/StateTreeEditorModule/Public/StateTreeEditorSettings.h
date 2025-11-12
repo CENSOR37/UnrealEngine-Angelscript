@@ -5,6 +5,8 @@
 #include "Engine/DeveloperSettings.h"
 #include "StateTreeEditorSettings.generated.h"
 
+#define UE_API STATETREEEDITORMODULE_API
+
 UENUM()
 enum class EStateTreeSaveOnCompile : uint8
 {
@@ -13,23 +15,34 @@ enum class EStateTreeSaveOnCompile : uint8
 	Always UMETA(DisplayName = "Always"),
 };
 
-UCLASS(config = EditorPerProjectUserSettings)
-class STATETREEEDITORMODULE_API UStateTreeEditorSettings : public UDeveloperSettings
+UCLASS(MinimalAPI, config = EditorPerProjectUserSettings)
+class UStateTreeEditorSettings : public UDeveloperSettings
 {
 	GENERATED_UCLASS_BODY()
-public:
-	static UStateTreeEditorSettings& Get() { return *CastChecked<UStateTreeEditorSettings>(UStateTreeEditorSettings::StaticClass()->GetDefaultObject()); }
+
+	static UStateTreeEditorSettings& Get()
+	{
+		return *GetMutableDefault<UStateTreeEditorSettings>();
+	}
 
 	/** Determines when to save StateTrees post-compile */
 	UPROPERTY(EditAnywhere, config, Category = "Compiler")
 	EStateTreeSaveOnCompile SaveOnCompile = EStateTreeSaveOnCompile::Never;
 
-	/** If enabled, debugger starts recording information at the start of each PIE session. */
+	/**
+	 * If enabled, debugger window in the StateTree Asset Editor will display all widgets
+	 * related to the legacy debugger (recording controls, timelines, frame details, etc.).
+	 * Otherwise, it will display options to link to open RewindDebugger and select a given instance
+	 */
 	UPROPERTY(EditAnywhere, config, Category = "Debugger")
+	bool bEnableLegacyDebuggerWindow = false;
+
+	/** If enabled, debugger starts recording information at the start of each PIE session. */
+	UPROPERTY(EditAnywhere, config, Category = "Debugger", meta = (EditCondition = "bEnableLegacyDebuggerWindow", EditConditionHides))
 	bool bShouldDebuggerAutoRecordOnPIE = true;
 
 	/** If enabled, debugger will clear previous tracks at the start of each PIE session. */
-	UPROPERTY(EditAnywhere, config, Category = "Debugger")
+	UPROPERTY(EditAnywhere, config, Category = "Debugger", meta = (EditCondition = "bEnableLegacyDebuggerWindow", EditConditionHides))
 	bool bShouldDebuggerResetDataOnNewPIESession = false;
 
 	/**
@@ -41,9 +54,11 @@ public:
 
 protected:
 #if WITH_EDITOR
-	virtual FText GetSectionText() const override;
-	virtual FText GetSectionDescription() const override;
+	UE_API virtual FText GetSectionText() const override;
+	UE_API virtual FText GetSectionDescription() const override;
 #endif
 
-	virtual FName GetCategoryName() const override;
+	UE_API virtual FName GetCategoryName() const override;
 };
+
+#undef UE_API

@@ -68,7 +68,7 @@ bool FMediaPlayerWMFReaderNode::Process(const TSharedPtr<FPipelineData>& InPipel
 	FMetaHumanLocalLiveLinkSubject::ETimeSource ImageSampleTimeSource = FMetaHumanLocalLiveLinkSubject::ETimeSource::NotSet;
 	FMetaHumanLocalLiveLinkSubject::ETimeSource AudioSampleTimeSource = FMetaHumanLocalLiveLinkSubject::ETimeSource::NotSet;
 
-	bool bDroppedFrame = false; // Not supported for WMFReader player
+	int32 NumDropped = 0; // Not supported for WMFReader player
 
 	while (true)
 	{
@@ -77,7 +77,7 @@ bool FMediaPlayerWMFReaderNode::Process(const TSharedPtr<FPipelineData>& InPipel
 			goto done;
 		}
 
-		if (bIsFirstFrame && FPlatformTime::Seconds() > Start + SampleTimeout) // Only timeout on first frame - sample may not be delivered if game thread is blocked
+		if (bIsFirstVideoFrame && FPlatformTime::Seconds() > Start + SampleTimeout) // Only timeout on first frame - sample may not be delivered if game thread is blocked
 		{
 			InPipelineData->SetErrorNodeCode(ErrorCode::VideoTimeout);
 			InPipelineData->SetErrorNodeMessage(TEXT("Timeout sampling video"));
@@ -105,7 +105,7 @@ bool FMediaPlayerWMFReaderNode::Process(const TSharedPtr<FPipelineData>& InPipel
 		FPlatformProcess::Sleep(SampleWaitTime);
 	}
 
-	bIsFirstFrame = false;
+	bIsFirstVideoFrame = false;
 
 	Result = VideoSample->ConvertToContiguousBuffer(&Buffer);
 	if (FAILED(Result))
@@ -151,11 +151,19 @@ bool FMediaPlayerWMFReaderNode::Process(const TSharedPtr<FPipelineData>& InPipel
 
 	ConvertSample(FIntPoint(Width, Height), Stride, Format, Data, Image);
 
+	Result = Buffer->Unlock();
+	if (FAILED(Result))
+	{
+		InPipelineData->SetErrorNodeCode(ErrorCode::FailedToReleaseVideoSampleData);
+		InPipelineData->SetErrorNodeMessage(TEXT("Failed to release video sample buffer data"));
+		goto done;
+	}
+
 	InPipelineData->SetData<FUEImageDataType>(Pins[0], MoveTemp(Image));
 	InPipelineData->SetData<FAudioDataType>(Pins[1], MoveTemp(Audio));
 	InPipelineData->SetData<FQualifiedFrameTime>(Pins[2], ImageSampleTime);
 	InPipelineData->SetData<FQualifiedFrameTime>(Pins[3], AudioSampleTime);
-	InPipelineData->SetData<bool>(Pins[4], bDroppedFrame);
+	InPipelineData->SetData<int32>(Pins[4], NumDropped);
 	InPipelineData->SetData<int32>(Pins[5], static_cast<uint8>(ImageSampleTimeSource));
 	InPipelineData->SetData<int32>(Pins[6], static_cast<uint8>(AudioSampleTimeSource));
 
@@ -226,7 +234,10 @@ bool FMediaPlayerWMFReaderNode::Play(const FString& InVideoURL, int32 InVideoTra
 			goto done;
 		}
 
-		if (InVideoURL == FString("vidcap://") + DeviceLink)
+		const FString DeviceUrl = FString("vidcap://") + DeviceLink;
+		CoTaskMemFree(DeviceLink);
+
+		if (InVideoURL == DeviceUrl)
 		{
 			Result = Devices[Index]->ActivateObject(IID_PPV_ARGS(&Source));
 			if (FAILED(Result))
@@ -320,6 +331,8 @@ bool FMediaPlayerWMFReaderNode::Play(const FString& InVideoURL, int32 InVideoTra
 				goto done;
 			}
 
+			bIsFirstVideoFrame = true;
+
 			break;
 		}
 	}
@@ -347,6 +360,8 @@ done:
 bool FMediaPlayerWMFReaderNode::Close()
 {
 	SafeRelease(&Impl->Reader);
+
+	MFShutdown();
 
 	return true;
 }

@@ -113,6 +113,32 @@ namespace EpicGames.Horde.Jobs.TestData
 	}
 
 	/// <summary>
+	/// Response object containing the testdata id and the associated test
+	/// </summary>
+	public class GetJobStepTestDataIDResponse
+	{
+		/// <summary>
+		/// The unique testdata id
+		/// </summary>
+		public string TestDataId { get; set; } = String.Empty;
+
+		/// <summary>
+		/// The test key related to the testdata
+		/// </summary>
+		public string TestKey { get; set; } = String.Empty;
+
+		/// <summary>
+		/// The test name related to the testdata
+		/// </summary>
+		public string TestName { get; set; } = String.Empty;
+
+		/// <summary>
+		/// The test name reference id related to the testdata
+		/// </summary>
+		public string TestNameRef { get; set; } = String.Empty;
+	}
+
+	/// <summary>
 	/// Response object describing test results
 	/// </summary>
 	public class GetTestDataResponse
@@ -162,6 +188,11 @@ namespace EpicGames.Horde.Jobs.TestData
 			set => _commitId = value;
 		}
 		CommitIdWithOrder? _commitId;
+
+		/// <summary>
+		/// The preflight commit id if any
+		/// </summary>
+		public CommitId? PreflightCommitId { get; set; }
 
 		/// <summary>
 		/// Key used to identify the particular data
@@ -711,12 +742,17 @@ namespace EpicGames.Horde.Jobs.TestData
 		/// <summary>
 		/// The commit id associated with the test session
 		/// </summary>
-		public CommitId BuildCommitId { get; set; } = CommitId.Empty;
+		public string CommitId { get; set; } = String.Empty;
+
+		/// <summary>
+		/// The commit order associated with the test session
+		/// </summary>
+		public int CommitOrder { get; set; } = -1;
 
 		/// <summary>
 		/// The duration of the test session
 		/// </summary>
-		public TimeSpan Duration { get; set; }
+		public double Duration { get; set; }
 
 		/// <summary>
 		/// The date time at which the test session started
@@ -790,14 +826,24 @@ namespace EpicGames.Horde.Jobs.TestData
 		public string SessionId { get; set; } = String.Empty;
 
 		/// <summary>
+		/// The list of tag ids associated with the phase session
+		/// </summary>
+		public string[]? TagIds { get; set; }
+
+		/// <summary>
 		/// The commit id associated with the phase session
 		/// </summary>
-		public CommitId BuildCommitId { get; set; } = CommitId.Empty;
+		public string CommitId { get; set; } = String.Empty;
+
+		/// <summary>
+		/// The commit order associated with the phase session
+		/// </summary>
+		public int CommitOrder { get; set; } = -1;
 
 		/// <summary>
 		/// The duration of the phase session
 		/// </summary>
-		public TimeSpan Duration { get; set; }
+		public double Duration { get; set; }
 
 		/// <summary>
 		/// The date time at which the phase session started

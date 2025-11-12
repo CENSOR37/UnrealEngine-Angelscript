@@ -77,6 +77,21 @@ namespace AutomationTool.Tasks
 		/// </summary>
 		[TaskParameter(Optional = true)]
 		public string SourceFiles { get; set; }
+
+		/// <summary>
+		/// List of file path mappings to be applied during source indexing. It is needed only when using VFS (Virtual File System)
+		/// feature when compiling the binary. VFS replaces the real local paths used with standardized paths like Z:\UEVFS\...
+		/// Since these virtualized paths don't match paths used by the local workspace, we need to map them manually so that
+		/// paths in object files/symbols matched the data we have in source indexing.
+		/// It's a semicolon-separated list of path assignments e.g.
+		///      "[Root]\Samples\Games\SampleGame=Z:\UEVFS\SampleGame;[Root]=Z:\UEVFS\Root"
+		/// 
+		/// [Root] will be replaced with Unreal.RootDirectory.
+		/// You need to ensure that the mapping used here matches the conventions used by Unreal Build Tool.
+		/// We may improve it in the future but current the VFS mapping used during compilation is not available outside of UBT.
+		/// </summary>
+		[TaskParameter(Optional = true)]
+		public string VFSMapping { get; set; }
 	}
 
 	/// <summary>
@@ -108,7 +123,7 @@ namespace AutomationTool.Tasks
 		public override Task ExecuteAsync(JobContext job, HashSet<FileReference> buildProducts, Dictionary<string, HashSet<FileReference>> tagNameToFileSet)
 		{
 			// Find the matching files
-			List<FileReference> files = ResolveFilespec(Unreal.RootDirectory, _parameters.Files, tagNameToFileSet).ToList();
+			HashSet<FileReference> files = ResolveFilespec(Unreal.RootDirectory, _parameters.Files, tagNameToFileSet);
 
 			// Get the symbol store directory
 			DirectoryReference storeDir = ResolveDirectory(_parameters.StoreDir);
@@ -127,8 +142,21 @@ namespace AutomationTool.Tasks
 
 			CommandUtils.OptionallyTakeLock(targetPlatform.SymbolServerRequiresLock, storeDir, TimeSpan.FromMinutes(60), () =>
 			{
-				if (!targetPlatform.PublishSymbols(storeDir, files, _parameters.IndexSources, sourceFiles,
-					_parameters.Product, _parameters.Branch, _parameters.Change, _parameters.BuildVersion))
+				// symstore has issues with processing same file in multiple folders, so run multiple passes with only unique filenames
+				bool anyError = false;
+				while (files.Count > 0)
+				{
+					List<FileReference> publishFiles = files.DistinctBy(x => x.GetFileName().ToUpperInvariant()).ToList();
+					files = [.. files.Except(publishFiles)];
+
+					if (!targetPlatform.PublishSymbols(storeDir, publishFiles, _parameters.IndexSources, sourceFiles,
+						_parameters.Product, _parameters.Branch, _parameters.Change, _parameters.BuildVersion, _parameters.VFSMapping))
+					{
+						anyError = true;
+					}
+				}
+
+				if (anyError)
 				{
 					throw new AutomationException("Failure publishing symbol files.");
 				}

@@ -1,16 +1,21 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "Columns/NavigationToolDeactiveStateColumn.h"
-#include "Extensions/ISequenceInactivableExtension.h"
 #include "INavigationToolView.h"
-#include "Items/INavigationToolItem.h"
+#include "Items/NavigationToolItem.h"
+#include "MVVM/Extensions/IDeactivatableExtension.h"
 #include "Widgets/Columns/SNavigationToolDeactiveState.h"
-#include "Widgets/SBoxPanel.h"
+#include "Widgets/Images/SImage.h"
+#include "Widgets/SNavigationToolTreeRow.h"
+#include "Widgets/Views/SHeaderRow.h"
+#include "Widgets/SNullWidget.h"
 
 #define LOCTEXT_NAMESPACE "NavigationToolDeactiveStateColumn"
 
 namespace UE::SequenceNavigator
 {
+
+UE_SEQUENCER_DEFINE_CASTABLE(FNavigationToolDeactiveStateColumn)
 
 FText FNavigationToolDeactiveStateColumn::GetColumnDisplayNameText() const
 {
@@ -43,22 +48,16 @@ SHeaderRow::FColumn::FArguments FNavigationToolDeactiveStateColumn::ConstructHea
 		];
 }
 
-TSharedRef<SWidget> FNavigationToolDeactiveStateColumn::ConstructRowWidget(const FNavigationToolItemRef& InItem
+TSharedRef<SWidget> FNavigationToolDeactiveStateColumn::ConstructRowWidget(const FNavigationToolViewModelPtr& InItem
 	, const TSharedRef<INavigationToolView>& InView
 	, const TSharedRef<SNavigationToolTreeRow>& InRow)
 {
-	if (!InItem->IsA<ISequenceInactivableExtension>())
+	if (!InItem.AsModel()->IsA<Sequencer::IDeactivatableExtension>())
 	{
 		return SNullWidget::NullWidget;
 	}
 
-	return SNew(SHorizontalBox)
-		+ SHorizontalBox::Slot()
-		.AutoWidth()
-		.VAlign(VAlign_Center)
-		[
-			SNew(SNavigationToolDeactiveState, SharedThis(this), InItem, InView, InRow)
-		];
+	return SNew(SNavigationToolDeactiveState, SharedThis(this), InItem.ImplicitCast(), InView, InRow);
 }
 
 } // namespace UE::SequenceNavigator

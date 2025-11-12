@@ -37,6 +37,7 @@ class UInputBehavior;
 class UInteractiveTool;
 class UInteractiveToolManager;
 struct FPropertyChangedEvent;
+struct FSlateBrush;
 
 /** Passed to UInteractiveTool::Shutdown to indicate how Tool should shut itself down*/
 UENUM(BlueprintType)
@@ -50,6 +51,15 @@ enum class EToolShutdownType : uint8
 	Cancel = 2
 };
 
+/** Used in various ways by the tool manager and some optional tool interfaces to make shutdown responses configurable. */
+enum class EToolShutdownReason : uint8
+{
+	/** The reason for the shutdown was left unspecified. */
+	Unspecified = 0,
+	/** Another tool is being activated without the user having explicitly shut down this one. */
+	SwitchTool = 1
+};
+
 /**
  * FInteractiveToolInfo provides information about a tool (name, tooltip, etc)
  */
@@ -57,6 +67,10 @@ struct FInteractiveToolInfo
 {
 	/** Name of Tool. May be FText::Empty(), but will default to Tool->GetClass()->GetDisplayNameText() in InteractiveTool constructor */
 	FText ToolDisplayName = FText::GetEmpty();
+	/** Display message that can be used as a tool tip or to provide information about the tool. */
+	FText ToolDisplayMessage = FText::GetEmpty();
+	/** The icon to use for the tool ui command. */
+	const FSlateBrush* ToolIcon = nullptr;
 };
 
 
@@ -621,6 +635,22 @@ public:
 	virtual void SetToolDisplayName(const FText& NewName)
 	{
 		DefaultToolInfo.ToolDisplayName = NewName;
+	}
+
+	/**
+	 * Set the Tool's Display Message
+	 */
+	virtual void SetToolDisplayMessage(const FText& NewDisplayMessage)
+	{
+		DefaultToolInfo.ToolDisplayMessage = NewDisplayMessage;
+	}
+
+	/**
+	 * Set the Tool's Icon
+	 */
+	virtual void SetToolIcon(const FSlateBrush* NewIcon)
+	{
+		DefaultToolInfo.ToolIcon = NewIcon;
 	}
 
 private:

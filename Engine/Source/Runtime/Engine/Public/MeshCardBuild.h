@@ -8,6 +8,10 @@
 #include "RenderDeferredCleanup.h"
 #include "IAssetCompilingManager.h"
 
+#if WITH_EDITORONLY_DATA
+#include "MeshUtilities.h"
+#endif
+
 #include <atomic>
 
 class FAsyncCompilationNotification;
@@ -20,6 +24,7 @@ class FLumenCardBuildData
 public:
 	FLumenCardOBBf OBB;
 	uint8 AxisAlignedDirectionIndex;
+	ELumenCardDilationMode DilationMode = ELumenCardDilationMode::Disabled;
 
 	bool ContainsNaN() const
 	{
@@ -173,7 +178,8 @@ public:
 		UStaticMesh* GenerateSource,
 		int32 MaxLumenMeshCards,
 		bool bGenerateDistanceFieldAsIfTwoSided,
-		FSourceMeshDataForDerivedDataTask&& OptionalSourceMeshData = FSourceMeshDataForDerivedDataTask());
+		FSourceMeshDataForDerivedDataTask&& OptionalSourceMeshData = FSourceMeshDataForDerivedDataTask(),
+		TArray<FSignedDistanceFieldBuildPartData>&& OptionalPartData = TArray<FSignedDistanceFieldBuildPartData>());
 
 	UE_DEPRECATED(5.6, "Provide OptionalSourceMeshData by value (ideally using MoveTemp(...) to avoid copying the data)")
 	void CacheDerivedData(
@@ -208,7 +214,7 @@ public:
 	{
 	}
 
-	FORCEINLINE TStatId GetStatId() const
+	inline TStatId GetStatId() const
 	{
 		RETURN_QUICK_DECLARE_CYCLE_STAT(FAsyncCardRepresentationTaskWorker, STATGROUP_ThreadPoolAsyncTasks);
 	}
@@ -226,6 +232,7 @@ public:
 
 #if WITH_EDITOR
 	TArray<FSignedDistanceFieldBuildSectionData> SectionData;
+	TArray<FSignedDistanceFieldBuildPartData> PartData;
 #endif
 
 	FSourceMeshDataForDerivedDataTask SourceMeshData;
@@ -359,7 +366,8 @@ extern ENGINE_API void BeginCacheMeshCardRepresentation(
 	UStaticMesh* StaticMeshAsset,
 	class FStaticMeshRenderData& RenderData,
 	const FString& DistanceFieldKey,
-	FSourceMeshDataForDerivedDataTask&& OptionalSourceMeshData = FSourceMeshDataForDerivedDataTask());
+	FSourceMeshDataForDerivedDataTask&& OptionalSourceMeshData = FSourceMeshDataForDerivedDataTask(),
+	TArray<FSignedDistanceFieldBuildPartData>&& OptionalPartData = TArray<FSignedDistanceFieldBuildPartData>());
 
 UE_DEPRECATED(5.6, "Provide OptionalSourceMeshData by value (ideally using MoveTemp(...) to avoid copying the data)")
 inline void BeginCacheMeshCardRepresentation(

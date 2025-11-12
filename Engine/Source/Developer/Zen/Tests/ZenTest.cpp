@@ -9,6 +9,7 @@
 #include "Experimental/ZenServerInterface.h"
 #include "HAL/FileManager.h"
 #include "Misc/Paths.h"
+#include "Misc/ScopeExit.h"
 
 namespace UE
 {
@@ -22,6 +23,12 @@ TEST_CASE("Zen::ZenServerInterface", "[Zen][Basic]")
 	FString DataPathRoot = FPaths::ConvertRelativePathToFull(FPaths::Combine(FPaths::EngineSavedDir(), "ZenServerInterfaceUnitTest"));
 	FString DefaultDataPath = FPaths::ConvertRelativePathToFull(FPaths::Combine(DataPathRoot, "Default"));
 	IFileManager::Get().DeleteDirectory(*DataPathRoot, false, true);
+
+	Zen::Private::SetLocalInstallPathOverride(*DataPathRoot);
+	ON_SCOPE_EXIT
+	{
+		Zen::Private::SetLocalInstallPathOverride(TEXT(""));
+	};
 
 	SECTION("Basic AutoLaunch and Shutdown (copy)")
 	{

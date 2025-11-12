@@ -7,13 +7,15 @@
 
 namespace uba
 {
+	enum MessagePriority : u8 { NormalPriority, HasPriority };
+
 	struct NetworkMessage
 	{
-		NetworkMessage(NetworkClient& client, u8 serviceId, u8 messageType, BinaryWriter& sendWriter);
+		NetworkMessage(NetworkClient& client, u8 serviceId, u8 messageType, BinaryWriter& sendWriter, MessagePriority priority = NormalPriority);
 		NetworkMessage() {}
 		~NetworkMessage();
 
-		void Init(NetworkClient& client, u8 serviceId, u8 messageType, BinaryWriter& sendWriter);
+		void Init(NetworkClient& client, u8 serviceId, u8 messageType, BinaryWriter& sendWriter, MessagePriority priority = NormalPriority);
 
 		bool Send(BinaryReader& response);
 		bool Send(BinaryReader& response, Timer& outTimer);
@@ -39,8 +41,10 @@ namespace uba
 		u32 m_responseSize = 0;
 		u32 m_responseCapacity = 0;
 		u16 m_id = 0;
+		MessagePriority m_priority;
 		Atomic<u32> m_error;
 		NetworkClient::Connection* m_connection = nullptr;
+		Guid m_cryptoIV;
 		friend NetworkClient;
 		NetworkMessage(const NetworkMessage&) = delete;
 		NetworkMessage(NetworkMessage&&) = delete;

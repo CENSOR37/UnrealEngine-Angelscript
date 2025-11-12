@@ -2319,8 +2319,24 @@ bool UUnrealEdEngine::Exec_Actor( UWorld* InWorld, const TCHAR* Str, FOutputDevi
 		{
 			if ( FParse::Command(&Str,TEXT("STARTUP")) ) // ACTOR HIDE SELECTED STARTUP
 			{
-				const FScopedTransaction Transaction( NSLOCTEXT("UnrealEd", "HideSelectedAtStartup", "Hide Selected at Editor Startup") );
-				edactHideSelectedStartup( InWorld );
+				if (FParse::Command(&Str, TEXT("HIERARCHY")))
+				{
+					const FScopedTransaction Transaction( NSLOCTEXT("UnrealEd", "HideSelectedHierarchyAtStartup", "Hide Selected Hierarchy at Editor Startup") );
+					edactHideSelectedHierarchyStartup( InWorld );
+					return true;
+				}
+				else
+				{
+					const FScopedTransaction Transaction( NSLOCTEXT("UnrealEd", "HideSelectedAtStartup", "Hide Selected at Editor Startup") );
+					edactHideSelectedStartup( InWorld );
+					return true;
+				}
+			}
+			else if (FParse::Command(&Str, TEXT("HIERARCHY")))
+			{
+				const FScopedTransaction Transaction( NSLOCTEXT("UnrealEd", "HideSelectedHierarchy", "Hide Selected Hierarchy") );
+				edactHideSelectedHierarchy( InWorld );
+				SelectNone( true, true );
 				return true;
 			}
 			else
@@ -2360,8 +2376,23 @@ bool UUnrealEdEngine::Exec_Actor( UWorld* InWorld, const TCHAR* Str, FOutputDevi
 		{
 			if ( FParse::Command(&Str,TEXT("STARTUP")) ) // ACTOR UNHIDE SELECTED STARTUP
 			{
-				const FScopedTransaction Transaction( NSLOCTEXT("UnrealEd", "ShowSelectedAtStartup", "Show Selected at Editor Startup") );
-				edactUnHideSelectedStartup( InWorld );
+				if (FParse::Command(&Str, TEXT("HIERARCHY")))
+				{
+					const FScopedTransaction Transaction( NSLOCTEXT("UnrealEd", "ShowSelectedHierarchyAtStartup", "Show Selected Hierarchy at Editor Startup") );
+					edactUnHideSelectedHierarchyStartup( InWorld );
+					return true;
+				}
+				else
+				{
+					const FScopedTransaction Transaction( NSLOCTEXT("UnrealEd", "ShowSelectedAtStartup", "Show Selected at Editor Startup") );
+					edactUnHideSelectedStartup( InWorld );
+					return true;
+				}
+			}
+			else if (FParse::Command(&Str, TEXT("HIERARCHY")))
+			{
+				const FScopedTransaction Transaction( NSLOCTEXT("UnrealEd", "UnhideHierarchySelected", "Unhide Selected Hierarchy") );
+				edactUnhideSelectedHierarchy( InWorld );
 				return true;
 			}
 			else
@@ -2370,6 +2401,21 @@ bool UUnrealEdEngine::Exec_Actor( UWorld* InWorld, const TCHAR* Str, FOutputDevi
 				edactUnhideSelected( InWorld );
 				return true;
 			}
+		}
+	}
+	else if ( FParse::Command(&Str, TEXT("TOGGLE SELECTED VISIBILITY")) )
+	{
+		if (FParse::Command(&Str, TEXT("HIERARCHY")))
+		{
+			const FScopedTransaction Transaction( NSLOCTEXT("UnrealEd", "ToggleSelectedHierarchyVisibility", "Toggle Selected Hierarchy Visibility") );
+			edactToggleSelectedHierarchyVisibility( InWorld );
+			return true;
+		}
+		else
+		{
+			const FScopedTransaction Transaction( NSLOCTEXT("UnrealEd", "ToggleSelectedVisibility", "Toggle Selected Visibility") );
+			edactToggleSelectedVisibility( InWorld );
+			return true;
 		}
 	}
 	else if( FParse::Command(&Str, TEXT("APPLYTRANSFORM")) )
@@ -3097,11 +3143,12 @@ bool UUnrealEdEngine::Exec_Mode( const TCHAR* Str, FOutputDevice& Ar )
 	
 	if(GCurrentLevelEditingViewportClient)
 	{
-		int32 NewCameraSpeed = 1;
+		float NewCameraSpeed = 1.0f;
 		if ( FParse::Value( Str, TEXT("SPEED="), NewCameraSpeed ) )
 		{
-			NewCameraSpeed = FMath::Clamp<int32>(NewCameraSpeed, 1, FLevelEditorViewportClient::MaxCameraSpeeds);
-			GetMutableDefault<ULevelEditorViewportSettings>()->CameraSpeed = NewCameraSpeed;
+			GetMutableDefault<ULevelEditorViewportSettings>()->CameraSpeedSettings.SetCurrentSpeed(NewCameraSpeed); 
+		
+			GetMutableDefault<ULevelEditorViewportSettings>()->CameraSpeed_DEPRECATED = NewCameraSpeed;
 		}
 	}
 

@@ -149,6 +149,7 @@ void FStarshipCoreStyle::SetFocusBrush(FSlateBrush* NewBrush)
 	FSlateStyleRegistry::RegisterSlateStyle(Style.Get());
 }
 
+PRAGMA_PUSH_ATTRIBUTE_MINSIZE_FUNCTIONS
 
 TSharedRef<ISlateStyle> FStarshipCoreStyle::Create()
 {
@@ -303,6 +304,7 @@ TSharedRef<ISlateStyle> FStarshipCoreStyle::Create()
 		Style->Set("Icons.Alert", new IMAGE_BRUSH_SVG("Starship/Common/alert-triangle", Icon16x16, FStyleColors::Foreground));
 
 		Style->Set("Icons.Error", new IMAGE_BRUSH_SVG("Starship/Common/alert-triangle", Icon16x16));
+		Style->Set("Icons.Error.Red.Outlined", new IMAGE_BRUSH_SVG("Starship/Common/alert-triangle-red-outlined", Icon16x16));
 		Style->Set("Icons.Error.Large", new IMAGE_BRUSH_SVG("Starship/Common/alert-triangle-large", Icon32x32));
 		Style->Set("Icons.ErrorWithColor", new IMAGE_BRUSH_SVG("Starship/Common/alert-triangle", Icon16x16, FStyleColors::Error));
 		Style->Set("Icons.ErrorWithColor.Large", new IMAGE_BRUSH_SVG("Starship/Common/alert-triangle-large", Icon32x32, FStyleColors::Error));
@@ -347,12 +349,14 @@ TSharedRef<ISlateStyle> FStarshipCoreStyle::Create()
 		Style->Set("Icons.SaveModified", new IMAGE_BRUSH_SVG("Starship/Common/save-modified", Icon16x16));
 		Style->Set("Icons.Favorites.Small", new IMAGE_BRUSH_SVG("Starship/Common/Favorite", Icon20x20));
 
+		Style->Set("Icons.Export", new IMAGE_BRUSH_SVG("Starship/Common/export", Icon16x16));
 		Style->Set("Icons.Import", new IMAGE_BRUSH_SVG("Starship/Common/import", Icon16x16));
 		Style->Set("Icons.Reimport", new IMAGE_BRUSH_SVG("Starship/Common/reimport", Icon16x16));
 		Style->Set("Icons.Filter", new IMAGE_BRUSH_SVG("Starship/Common/filter", Icon16x16));
 		Style->Set("Icons.AutoFilter", new IMAGE_BRUSH_SVG("Starship/Common/FilterAuto", Icon16x16));
 
 		Style->Set("Icons.Tag", new IMAGE_BRUSH_SVG("Starship/Common/TagSimple_16", Icon16x16));
+		Style->Set("Icons.TagCollection", new IMAGE_BRUSH_SVG("Starship/Common/TagCollection_16", Icon16x16));
 		
 		Style->Set("Icons.Lock", new IMAGE_BRUSH_SVG("Starship/Common/lock", Icon16x16));
 		Style->Set("Icons.Unlock", new IMAGE_BRUSH_SVG("Starship/Common/lock-unlocked", Icon16x16));
@@ -436,7 +440,10 @@ TSharedRef<ISlateStyle> FStarshipCoreStyle::Create()
 
 		Style->Set("Icons.Calendar", new IMAGE_BRUSH_SVG("Starship/Common/Calendar", Icon16x16));
 
+		// Material Graph Node Icons
 		Style->Set("Icons.Preview", new IMAGE_BRUSH_SVG("Starship/Common/preview-default", Icon10x10));
+		Style->Set("Icons.DropDown", new IMAGE_BRUSH_SVG("Starship/Common/caret-down", Icon10x10));
+
 	}
 
 	// Tool panels
@@ -751,6 +758,11 @@ TSharedRef<ISlateStyle> FStarshipCoreStyle::Create()
 			.SetTopShadowBrush(BOX_BRUSH("Common/ScrollBorderShadowTop", FVector2f(16.f, 8.f), FMargin(0.5f, 1.f, 0.5f, 0.f)))
 			.SetBottomShadowBrush(BOX_BRUSH("Common/ScrollBorderShadowBottom", FVector2f(16.f, 8.f), FMargin(0.5f, 0.f, 0.5f, 1.f)))
 		);
+
+		Style->Set("ScrollBorderNoShadow", FScrollBorderStyle()
+			.SetTopShadowBrush(FSlateNoResource())
+			.SetBottomShadowBrush(FSlateNoResource())
+		);
 	}
 
 	// SWindow defaults...
@@ -1044,6 +1056,7 @@ TSharedRef<ISlateStyle> FStarshipCoreStyle::Create()
 	return Style;
 }
 
+PRAGMA_POP_ATTRIBUTE_MINSIZE_FUNCTIONS
 
 const TSharedPtr<FSlateDynamicImageBrush> FStarshipCoreStyle::GetDynamicImageBrush(FName BrushTemplate, FName TextureName, const ANSICHAR* Specifier)
 {
@@ -1430,8 +1443,9 @@ void FStarshipCoreStyle::SetupButtonStyles(TSharedRef<FStyle>& Style)
 	{
 
 		const FTextBlockStyle& NormalText = Style->GetWidgetStyle<FTextBlockStyle>("NormalText");
+		const FTextBlockStyle ButtonText = FTextBlockStyle(NormalText).SetOverflowPolicy(ETextOverflowPolicy::Ellipsis);
 
-		Style->Set("ButtonText", NormalText);
+		Style->Set("ButtonText", ButtonText);
 
 		Style->Set("PrimaryButton", PrimaryButton);
 		Style->Set("PrimaryButtonLabelAndIconNormalPadding", PrimaryButtonLabelAndIconNormalPadding);
@@ -1441,7 +1455,7 @@ void FStarshipCoreStyle::SetupButtonStyles(TSharedRef<FStyle>& Style)
 		Style->Set("SimpleButton", SimpleButtonIconOnly);
 		Style->Set("SimpleButtonLabelAndIcon", SimpleButtonLabelAndIcon);
 
-		Style->Set("PrimaryButtonText", FTextBlockStyle(NormalText).SetFont(FStyleFonts::Get().NormalBold));
+		Style->Set("PrimaryButtonText", FTextBlockStyle(ButtonText).SetFont(FStyleFonts::Get().NormalBold));
 
 		FSlateFontInfo AddFont = FStyleFonts::Get().SmallBold;
 		AddFont.LetterSpacing = 200;
@@ -1449,11 +1463,11 @@ void FStarshipCoreStyle::SetupButtonStyles(TSharedRef<FStyle>& Style)
 		Style->Set("SecondaryButton", Button);
 
 		//@todo Recolor - This is redundant with button text now. Temporarily here for backwards compat
-		Style->Set("DialogButtonText", NormalText);
+		Style->Set("DialogButtonText", ButtonText);
 
 
 		//@todo Recolor - Rename to simple button text
-		Style->Set("SmallButtonText", FTextBlockStyle(NormalText));
+		Style->Set("SmallButtonText", FTextBlockStyle(ButtonText));
 
 		// A button that only responds to clicks and displays nothing
 		const FButtonStyle InvisibleButton = FButtonStyle()
@@ -1812,7 +1826,7 @@ void FStarshipCoreStyle::SetupDockingStyles(TSharedRef<FStyle>& Style)
 		.SetNormalBrush(FSlateNoResource())
 		.SetHoveredBrush(BOX_BRUSH("/Starship/Docking/DockTab_Foreground", 4.0f / 20.0f, FStyleColors::Panel.GetSpecifiedColor().CopyWithNewOpacity(0.8))) // Panel + 20% Black
 		.SetForegroundBrush(BOX_BRUSH("/Starship/Docking/DockTab_Foreground", 4.0f / 20.0f, FStyleColors::Panel))
-		.SetColorOverlayTabBrush(FSlateNoResource())
+		.SetColorOverlayTabBrush(FSlateColorBrush(FStyleColors::Foreground))
 		.SetColorOverlayIconBrush(FSlateNoResource())
 		.SetContentAreaBrush(FSlateColorBrush(FStyleColors::Panel))
 		.SetTabWellBrush(FSlateColorBrush(FStyleColors::Background))
@@ -1838,7 +1852,7 @@ void FStarshipCoreStyle::SetupDockingStyles(TSharedRef<FStyle>& Style)
 		.SetHoveredBrush(BOX_BRUSH("/Starship/Docking/DockTab_Foreground", 4.0f / 20.0f, FStyleColors::Panel.GetSpecifiedColor().CopyWithNewOpacity(0.8))) // Panel + 20% Black
 		.SetForegroundBrush(BOX_BRUSH("/Starship/Docking/DockTab_Foreground", 4.0f / 20.0f, FStyleColors::Panel))
 
-		.SetColorOverlayTabBrush(FSlateNoResource())
+		.SetColorOverlayTabBrush(FSlateColorBrush(FStyleColors::Foreground))
 		.SetColorOverlayIconBrush(FSlateRoundedBoxBrush(FStyleColors::Foreground, 4.f))
 		.SetContentAreaBrush(FSlateColorBrush(FStyleColors::Background))
 		.SetTabWellBrush(FSlateColorBrush(FStyleColors::Background))
@@ -1960,6 +1974,14 @@ void FStarshipCoreStyle::SetupDockingStyles(TSharedRef<FStyle>& Style)
 	Style->Set("Docking.Cross.PreviewWindowTint", FLinearColor(1.0f, 0.75f, 0.5f));
 	Style->Set("Docking.Cross.Tint", FLinearColor::White);
 	Style->Set("Docking.Cross.HoveredTint", FLinearColor::White);
+
+
+	const FButtonStyle OpenTabInWindowButton = FButtonStyle()
+		.SetNormal(IMAGE_BRUSH_SVG("Starship/Docking/OpenTabInWindow", Icon12x12, FStyleColors::Foreground))
+		.SetPressed(IMAGE_BRUSH_SVG("Starship/Docking/OpenTabInWindow", Icon12x12, FStyleColors::Foreground))
+		.SetHovered(IMAGE_BRUSH_SVG("Starship/Docking/OpenTabInWindow", Icon12x12, FStyleColors::ForegroundHover));
+
+	Style->Set("Docking.OpenTabInWindow.Button", OpenTabInWindowButton);
 }
 
 void FStarshipCoreStyle::SetupColorPickerStyles(TSharedRef<FStyle>& Style)
@@ -2401,6 +2423,13 @@ void FStarshipCoreStyle::SetupMultiboxStyles(TSharedRef<FStyle>& Style)
 			SlimToolbarStyle.SetShowLabels(true);
 
 			Style->Set("CalloutToolbar", SlimToolbarStyle);
+
+			FToolBarStyle SlimToolbarStyleWidth100 = SlimToolbarStyle;
+			SlimToolbarStyleWidth100.SetButtonTextMaxWidth(100);
+			SlimToolbarStyleWidth100.SetButtonTextMinWidth(100);
+
+			Style->Set("CalloutToolbar-Width100", SlimToolbarStyleWidth100);
+
 		}
 
 	}

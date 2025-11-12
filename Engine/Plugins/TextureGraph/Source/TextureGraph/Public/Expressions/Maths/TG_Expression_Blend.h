@@ -10,17 +10,19 @@
 #include "2D/BlendModes.h"
 #include "TG_Expression_Blend.generated.h"
 
-UCLASS()
-class TEXTUREGRAPH_API UTG_Expression_Blend : public UTG_Expression
+#define UE_API TEXTUREGRAPH_API
+
+UCLASS(MinimalAPI)
+class UTG_Expression_Blend : public UTG_Expression
 {
 	GENERATED_BODY()
 public:
 	TG_DECLARE_EXPRESSION(TG_Category::Maths)
-	virtual void Evaluate(FTG_EvaluationContext* InContext) override;
+	UE_API virtual void Evaluate(FTG_EvaluationContext* InContext) override;
 
 	// Blend mode determine how inputs texture mix together.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = NoCategory, meta = (TGType = "TG_Setting"))
-	TEnumAsByte<EBlendModes> BlendMode = EBlendModes::Normal;
+	TEnumAsByte<EBlendModes::Type> BlendMode = EBlendModes::Normal;
 
 	// The opacity to be used in conjunction with the mask. The final blend value = 'Mask[RedChannel] * Opacity'
 	UPROPERTY(EditAnywhere, Category = NoCategory, meta = (TGType = "TG_Setting", UIMin = "0", ClampMin = "0", UIMax = "1", ClampMax = "1"))
@@ -52,3 +54,4 @@ public:
 	virtual FText GetTooltipText() const override { return FText::FromString(TEXT("Combines two inputs based on a chosen blend type. The second input is multiplied with the Opacity, and if available the Mask as well, before applying the blend.")); } 
 };
 
+#undef UE_API

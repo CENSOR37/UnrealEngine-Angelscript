@@ -17,6 +17,8 @@
 
 #include "LevelEditorMenuContext.generated.h"
 
+#define UE_API LEVELEDITOR_API
+
 class AActor;
 class FLevelEditorViewportClient;
 class ILevelEditor;
@@ -26,13 +28,16 @@ class SLevelViewportToolBar;
 class UActorComponent;
 class UTypedElementSelectionSet;
 struct FFrame;
+class UToolMenu;
+struct FToolMenuSection;
+struct FToolMenuContext;
 
-UCLASS()
-class LEVELEDITOR_API ULevelEditorMenuContext : public UObject
+UCLASS(MinimalAPI)
+class ULevelEditorMenuContext : public UObject
 {
 	GENERATED_BODY()
 public:
-	TWeakPtr<ILevelEditor> GetLevelEditor() const;
+	UE_API TWeakPtr<ILevelEditor> GetLevelEditor() const;
 
 	TWeakPtr<SLevelEditor> LevelEditor;
 };
@@ -50,8 +55,8 @@ enum class ELevelEditorMenuContext : uint8
 	MainMenu,
 };
 
-UCLASS()
-class LEVELEDITOR_API ULevelEditorContextMenuContext : public UObject
+UCLASS(MinimalAPI)
+class ULevelEditorContextMenuContext : public UObject
 {
 	GENERATED_BODY()
 public:
@@ -77,25 +82,45 @@ public:
 	TWeakObjectPtr<AActor> HitProxyActor = nullptr;
 
 	UFUNCTION(BlueprintCallable, Category = "LevelEditor | Menu", DisplayName="Get Hit Proxy Element", meta=(ScriptName="GetHitProxyElement"))
-	FScriptTypedElementHandle GetScriptHitProxyElement();
+	UE_API FScriptTypedElementHandle GetScriptHitProxyElement();
 };
 
-UCLASS()
-class LEVELEDITOR_API ULevelViewportToolBarContext : public UObject
+UCLASS(MinimalAPI)
+class ULevelViewportContext : public UObject
+{
+	GENERATED_BODY()
+
+public:
+	static UE_API TSharedPtr<SLevelViewport> GetLevelViewport(const UToolMenu* Menu);
+	static UE_API TSharedPtr<SLevelViewport> GetLevelViewport(const FToolMenuSection& Section);
+	static UE_API TSharedPtr<SLevelViewport> GetLevelViewport(const FToolMenuContext& Context);
+
+	TWeakPtr<SLevelViewport> LevelViewport;
+	
+	UE_API FLevelEditorViewportClient* GetLevelViewportClient() const;
+};
+
+
+UCLASS(MinimalAPI)
+class UE_DEPRECATED(5.7, "Use ULevelViewportContext instead") ULevelViewportToolBarContext : public UObject
 {
 	GENERATED_BODY()
 public:
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	TWeakPtr<SLevelViewportToolBar> LevelViewportToolBarWidget;
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
-	virtual FLevelEditorViewportClient* GetLevelViewportClient() const;
+	UE_API virtual FLevelEditorViewportClient* GetLevelViewportClient() const { return nullptr; }
 };
 
 
-UCLASS()
-class LEVELEDITOR_API UQuickActionMenuContext : public UObject
+UCLASS(MinimalAPI)
+class UQuickActionMenuContext : public UObject
 {
 	GENERATED_BODY()
 public:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category="LevelEditor|Menu")
 	TObjectPtr<const UTypedElementSelectionSet> CurrentSelection;
 };
+
+#undef UE_API

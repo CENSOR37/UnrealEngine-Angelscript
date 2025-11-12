@@ -2,6 +2,7 @@
 
 
 #include "PackageTools.h"
+#include "PackageTools_Private.h"
 #include "Algo/Transform.h"
 #include "BlueprintCompilationManager.h"
 #include "UObject/PackageReload.h"
@@ -22,6 +23,7 @@
 #include "Misc/PackageName.h"
 #include "Editor/Transactor.h"
 #include "Editor/EditorPerProjectUserSettings.h"
+#include "IAssetTools.h"
 #include "ISourceControlOperation.h"
 #include "SourceControlOperations.h"
 #include "ISourceControlProvider.h"
@@ -66,16 +68,23 @@
 #include "Subsystems/AssetEditorSubsystem.h"
 #include "Misc/AutomationTest.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(PackageTools)
+
 
 #define LOCTEXT_NAMESPACE "PackageTools"
 
 DEFINE_LOG_CATEGORY_STATIC(LogPackageTools, Log, All);
 
+namespace UE::UnrealEd
+{
 namespace PackageTools_Private
 {
-	static bool bUnloadPackagesUnloadsPrimaryAssets = true;
-	FAutoConsoleVariableRef CVarUnloadPackagesUnloadsPrimaryAssets(TEXT("PackageTools.UnloadPackagesUnloadsPrimaryAssets"), bUnloadPackagesUnloadsPrimaryAssets, TEXT("During unload packages, also unload primary assets"), ECVF_Default);
-}
+static bool bUnloadPackagesUnloadsPrimaryAssets = true;
+FAutoConsoleVariableRef CVarUnloadPackagesUnloadsPrimaryAssets(TEXT("PackageTools.UnloadPackagesUnloadsPrimaryAssets"), bUnloadPackagesUnloadsPrimaryAssets, TEXT("During unload packages, also unload primary assets"), ECVF_Default);
+
+FOnUnloadPackagesDelegate OnUnloadPackagesDelegate;
+}	 // namespace PackageTools_Private
+}	 // namespace UE::UnrealEd
 
 /** State passed to RestoreStandaloneOnReachableObjects. */
 TSet<UPackage*>* UPackageTools::PackagesBeingUnloaded = nullptr;
@@ -260,12 +269,12 @@ UPackageTools::UPackageTools(const FObjectInitializer& ObjectInitializer)
 			{	
 				// Ask user to fully load or suppress the message and just fully load
 				if(bSuppress || EAppReturnType::Yes == FMessageDialog::Open( EAppMsgType::YesNo, EAppReturnType::Yes, FText::Format(
-					NSLOCTEXT("UnrealEd", "NeedsToFullyLoadPackageF", "Package {0} is not fully loaded. Do you want to fully load it? Not doing so will abort the '{1}' operation."),
-					FText::FromString(TopLevelPackage->GetName()), OperationText ) ) )
+					NSLOCTEXT("UnrealEd", "NeedsToFullyLoadPackageF", "Asset {0} is not fully loaded. Do you want to fully load it? Not doing so will abort the '{1}' operation."),
+					FText::FromString(IAssetTools::Get().GetUserFacingLongPackageName(*TopLevelPackage)), OperationText)))
 				{
 					// Fully load package.
 					const FScopedBusyCursor BusyCursor;
-					GWarn->BeginSlowTask( NSLOCTEXT("UnrealEd", "FullyLoadingPackages", "Fully loading packages"), true );
+					GWarn->BeginSlowTask( NSLOCTEXT("UnrealEd", "FullyLoadingPackages", "Fully loading assets"), true );
 					TopLevelPackage->FullyLoad();
 					GWarn->EndSlowTask();
 					bNeedsUpdate = true;
@@ -288,10 +297,11 @@ UPackageTools::UPackageTools(const FObjectInitializer& ObjectInitializer)
 	 * Loads the specified package file (or returns an existing package if it's already loaded.)
 	 *
 	 * @param	InFilename	File name of package to load
+	 * @param	InLoadFlags	Flags controlling loading behavior, from the ELoadFlags enum
 	 *
 	 * @return	The loaded package (or NULL if something went wrong.)
 	 */
-	UPackage* UPackageTools::LoadPackage( FString InFilename )
+	UPackage* UPackageTools::LoadPackage( FString InFilename, uint32 InLoadFlags )
 	{
 		// Detach all components while loading a package.
 		// This is necessary for the cases where the load replaces existing objects which may be referenced by the attached components.
@@ -305,7 +315,7 @@ UPackageTools::UPackageTools(const FObjectInitializer& ObjectInitializer)
 		Arguments.Add(TEXT("PackageName"), FText::FromString(InFilename));
 		FMessageLog("LoadErrors").NewPage(FText::Format(LOCTEXT("LoadPackageLogPage", "Loading package: {PackageName}"), Arguments));
 
-		UPackage* Package = ::LoadPackage( NULL, *InFilename, 0 );
+		UPackage* Package = ::LoadPackage( NULL, *InFilename, InLoadFlags );
 
 		// display any load errors that happened while loading the package
 		FEditorDelegates::DisplayLoadErrors.Broadcast();
@@ -388,9 +398,9 @@ UPackageTools::UPackageTools(const FObjectInitializer& ObjectInitializer)
 		if ( DirtyPackages.Num() > 0 )
 		{
 			FString DirtyPackagesList;
-			for (UPackage* DirtyPackage : DirtyPackages)
+			for (const FString& UserFacingPath : IAssetTools::Get().GetUserFacingLongPackageNames(DirtyPackages))
 			{
-				DirtyPackagesList += FString::Printf(TEXT("\n    %s"), *(DirtyPackage->GetName()));
+				DirtyPackagesList += FString::Printf(TEXT("\n    %s"), *UserFacingPath);
 			}
 
 			FFormatNamedArguments Args;
@@ -462,12 +472,16 @@ UPackageTools::UPackageTools(const FObjectInitializer& ObjectInitializer)
 			// so that it is safe to call ::ResetLoaders
 			FlushAsyncCompilation(PackagesToUnload.Array());
 
+			// Before we clean up the assets in the packages that are about to be unloaded, we give a chance for any registered observers
+			// to clean up any state that they need to for the assets in those packages.
+			UE::UnrealEd::PackageTools_Private::OnUnloadPackagesDelegate.Broadcast(PackagesToUnload);
+
 			// Now try to clean up assets in all packages to unload.
 			bool bScriptPackageWasUnloaded = false;
 			int32 PackageIndex = 0;
 			for (UPackage* PackageBeingUnloaded : PackagesToUnload)
 			{
-				GWarn->StatusUpdate(PackageIndex++, PackagesToUnload.Num(), FText::Format(NSLOCTEXT("UnrealEd", "Unloadingf", "Unloading {0}..."), FText::FromString(PackageBeingUnloaded->GetName()) ) );
+				GWarn->StatusUpdate(PackageIndex++, PackagesToUnload.Num(), FText::Format(NSLOCTEXT("UnrealEd", "Unloadingf", "Unloading {0}..."), FText::FromString(IAssetTools::Get().GetUserFacingLongPackageName(*PackageBeingUnloaded)) ) );
 
 				// Flush all pending render commands, as unloading the package may invalidate render resources.
 				FlushRenderingCommands();
@@ -494,10 +508,11 @@ UPackageTools::UPackageTools(const FObjectInitializer& ObjectInitializer)
 
 				GetObjectsWithPackage(PackageBeingUnloaded, ObjectsInPackage, true, RF_Transient, EInternalObjectFlags::Garbage);
 				// Notify any Blueprints and other systems that are about to be unloaded, also destroy any leftover worlds.
+				FCoreDelegates::CleanupUnloadingObjects.Broadcast(ObjectsInPackage);
 				for (UObject* Obj : ObjectsInPackage)
 				{
 					// Asset manager can hold hard references to this object and prevent GC
-					if (PackageTools_Private::bUnloadPackagesUnloadsPrimaryAssets)
+					if (UE::UnrealEd::PackageTools_Private::bUnloadPackagesUnloadsPrimaryAssets)
 					{
 						const FPrimaryAssetId PrimaryAssetId = UAssetManager::Get().GetPrimaryAssetIdForObject(Obj);
 						if (PrimaryAssetId.IsValid())
@@ -701,16 +716,16 @@ UPackageTools::UPackageTools(const FObjectInitializer& ObjectInitializer)
 		if (InteractionMode == EReloadPackagesInteractionMode::Interactive)
 		{
 			FTextBuilder ReloadDirtyPackagesMsgBuilder;
-			ReloadDirtyPackagesMsgBuilder.AppendLine(NSLOCTEXT("UnrealEd", "ShouldReloadDirtyPackagesHeader", "The following packages have been modified:"));
+			ReloadDirtyPackagesMsgBuilder.AppendLine(NSLOCTEXT("UnrealEd", "ShouldReloadDirtyPackagesHeader", "The following assets have been modified:"));
 			{
 				ReloadDirtyPackagesMsgBuilder.Indent();
-				for (UPackage* DirtyPackage : Filtered.DirtyPackages)
+				for (const FString& UserFacingPath : IAssetTools::Get().GetUserFacingLongPackageNames(Filtered.DirtyPackages))
 				{
-					ReloadDirtyPackagesMsgBuilder.AppendLine(DirtyPackage->GetFName());
+					ReloadDirtyPackagesMsgBuilder.AppendLine(UserFacingPath);
 				}
 				ReloadDirtyPackagesMsgBuilder.Unindent();
 			}
-			ReloadDirtyPackagesMsgBuilder.AppendLine(NSLOCTEXT("UnrealEd", "ShouldReloadDirtyPackagesFooter", "Would you like to reload these packages? This will revert any changes you have made."));
+			ReloadDirtyPackagesMsgBuilder.AppendLine(NSLOCTEXT("UnrealEd", "ShouldReloadDirtyPackagesFooter", "Would you like to reload these assets? This will revert any changes you have made."));
 
 			ReloadDirtyPackagesResult = FMessageDialog::Open(EAppMsgType::YesNo, ReloadDirtyPackagesMsgBuilder.ToText());
 		}
@@ -742,16 +757,16 @@ UPackageTools::UPackageTools(const FObjectInitializer& ObjectInitializer)
 			ErrorMessageBuilder.AppendLine();
 		}
 
-		ErrorMessageBuilder.AppendLine(NSLOCTEXT("UnrealEd", "Error_ReloadDirtyPackagesHeader", "The following packages have been modified and cannot be reloaded:"));
+		ErrorMessageBuilder.AppendLine(NSLOCTEXT("UnrealEd", "Error_ReloadDirtyPackagesHeader", "The following assets have been modified and cannot be reloaded:"));
 		{
 			ErrorMessageBuilder.Indent();
-			for (UPackage* DirtyPackage : Filtered.DirtyPackages)
+			for (const FString& UserFacingPath : IAssetTools::Get().GetUserFacingLongPackageNames(Filtered.DirtyPackages))
 			{
-				ErrorMessageBuilder.AppendLine(DirtyPackage->GetFName());
+				ErrorMessageBuilder.AppendLine(UserFacingPath);
 			}
 			ErrorMessageBuilder.Unindent();
 		}
-		ErrorMessageBuilder.AppendLine(NSLOCTEXT("UnrealEd", "Error_ReloadDirtyPackagesFooter", "Saving these packages will allow them to be reloaded."));
+		ErrorMessageBuilder.AppendLine(NSLOCTEXT("UnrealEd", "Error_ReloadDirtyPackagesFooter", "Saving these assets will allow them to be reloaded."));
 	}
 
 	void InformUsersAboutInMemoryPackages(const FFilteredPackages& Filtered, FTextBuilder& ErrorMessageBuilder)
@@ -764,12 +779,12 @@ UPackageTools::UPackageTools(const FObjectInitializer& ObjectInitializer)
 		{
 			ErrorMessageBuilder.AppendLine();
 		}
-		ErrorMessageBuilder.AppendLine(NSLOCTEXT("UnrealEd", "Error_ReloadInMemoryPackagesHeader", "The following packages are in-memory only and cannot be reloaded:"));
+		ErrorMessageBuilder.AppendLine(NSLOCTEXT("UnrealEd", "Error_ReloadInMemoryPackagesHeader", "The following assets are in-memory only and cannot be reloaded:"));
 		{
 			ErrorMessageBuilder.Indent();
-			for (UPackage* InMemoryPackage : Filtered.InMemoryPackages)
+			for (const FString& UserFacingPath : IAssetTools::Get().GetUserFacingLongPackageNames(Filtered.InMemoryPackages))
 			{
-				ErrorMessageBuilder.AppendLine(InMemoryPackage->GetFName());
+				ErrorMessageBuilder.AppendLine(UserFacingPath);
 			}
 			ErrorMessageBuilder.Unindent();
 		}
@@ -840,6 +855,9 @@ UPackageTools::UPackageTools(const FObjectInitializer& ObjectInitializer)
 		TArray<ULevelStreaming*> RemovedStreamingLevels;
 		if (UWorld* CurrentWorldPtr = CurrentWorld.Get())
 		{
+			FScopedSlowTask UnloadingWorldSlowTask(1.f, NSLOCTEXT("UnrealEd", "UnloadingWorld", "Unloading World"));
+			UnloadingWorldSlowTask.ForceRefresh();
+		
 			// Is the current world being reloaded? If so, we just reset the current world and load it again at the end rather than let it go through ReloadPackage 
 			// (which doesn't work for the current world due to some assumptions about worlds, and their lifetimes).
 			// We also need to skip the build data package as that will also be destroyed by the transition.
@@ -950,12 +968,12 @@ UPackageTools::UPackageTools(const FObjectInitializer& ObjectInitializer)
 					ErrorMessageBuilder.AppendLine();
 				}
 
-				ErrorMessageBuilder.AppendLine(NSLOCTEXT("UnrealEd", "Error_ReloadFailedPackagesHeader", "The following packages failed to reload:"));
+				ErrorMessageBuilder.AppendLine(NSLOCTEXT("UnrealEd", "Error_ReloadFailedPackagesHeader", "The following assets failed to reload:"));
 				{
 					ErrorMessageBuilder.Indent();
-					for (UPackage* FailedPackage : FailedPackages)
+					for (const FString& UserFacingPath : IAssetTools::Get().GetUserFacingLongPackageNames(FailedPackages))
 					{
-						ErrorMessageBuilder.AppendLine(FailedPackage->GetFName());
+						ErrorMessageBuilder.AppendLine(UserFacingPath);
 					}
 					ErrorMessageBuilder.Unindent();
 				}
@@ -971,6 +989,9 @@ UPackageTools::UPackageTools(const FObjectInitializer& ObjectInitializer)
 		// Load the previous world (if needed).
 		if (!WorldNameToReload.IsNone())
 		{
+			FScopedSlowTask ReloadingWorldSlowTask(1.f, NSLOCTEXT("UnrealEd", "ReloadingWorld", "Reloading World"));
+			ReloadingWorldSlowTask.ForceRefresh();
+
 			if (GIsEditor)
 			{
 				UWorld::WorldTypePreLoadMap.FindOrAdd(CurrentWorldPackageName) = EWorldType::Editor;
@@ -1008,6 +1029,14 @@ UPackageTools::UPackageTools(const FObjectInitializer& ObjectInitializer)
 				}
 			}
 
+			CurrentWorldPtr->InvalidateModelGeometry(nullptr);
+
+			const TArray<ULevel*>& Levels = CurrentWorldPtr->GetLevels();
+			for (ULevel* Level : Levels)
+			{
+				Level->UpdateModelComponents();
+			}
+			
 			CurrentWorldPtr->PropagateLightingScenarioChange();
 		}
 
@@ -1366,7 +1395,7 @@ UPackageTools::UPackageTools(const FObjectInitializer& ObjectInitializer)
 			SourceControlProvider.Execute(ISourceControlOperation::Create<FUpdateStatus>(), Packages);
 
 			TArray<FString> TouchedPackageNames;
-			bool bCheckedSomethingOut = false;
+			TArray<FString> FailedPackageNames;
 			for( int32 PackageIndex = 0 ; PackageIndex < Packages.Num() ; ++PackageIndex )
 			{
 				UPackage* Package = Packages[PackageIndex];
@@ -1374,7 +1403,6 @@ UPackageTools::UPackageTools(const FObjectInitializer& ObjectInitializer)
 				if( SourceControlState.IsValid() && SourceControlState->CanCheckout() )
 				{
 					// The package is still available, so do the check out.
-					bCheckedSomethingOut = true;
 					TouchedPackageNames.Add(Package->GetName());
 				}
 				else
@@ -1383,13 +1411,21 @@ UPackageTools::UPackageTools(const FObjectInitializer& ObjectInitializer)
 					// Don't warn if the file isn't in the depot.
 					if (SourceControlState.IsValid() && SourceControlState->IsSourceControlled())
 					{			
-						FMessageDialog::Open( EAppMsgType::Ok, NSLOCTEXT("UnrealEd", "Error_PackageStatusChanged", "Package can't be checked out - status has changed!") );
+						FailedPackageNames.Add(Package->GetName());
 					}
 				}
 			}
 
-			// Synchronize source control state if something was checked out.
-			SourceControlProvider.Execute(ISourceControlOperation::Create<FCheckOut>(), SourceControlHelpers::PackageFilenames(TouchedPackageNames));
+			if (FailedPackageNames.Num() > 0)
+			{
+				FMessageDialog::Open(EAppMsgType::Ok, NSLOCTEXT("UnrealEd", "Error_PackageStatusChanged", "Some package(s) can't be checked out - status has changed!"));
+			}
+
+			if (TouchedPackageNames.Num() > 0)
+			{
+				// Synchronize source control state if something was checked out.
+				SourceControlProvider.Execute(ISourceControlOperation::Create<FCheckOut>(), SourceControlHelpers::PackageFilenames(TouchedPackageNames));
+			}
 		}
 	}
 
@@ -1545,7 +1581,7 @@ UPackageTools::UPackageTools(const FObjectInitializer& ObjectInitializer)
 			{
 				// Create or return the existing package
 				FString PackageNameAsString = LongPackageName.ToString();
-				Package = LoadPackage(PackageNameAsString);
+				Package = LoadPackage(PackageNameAsString, LOAD_NoWarn);
 
 				if (Package)
 				{

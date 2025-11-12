@@ -55,13 +55,13 @@ public:
 #if UE_WEAKOBJECTPTR_ZEROINIT_FIX
 	FWeakObjectPtr() = default;
 
-	FORCEINLINE FWeakObjectPtr(TYPE_OF_NULLPTR)
+	UE_FORCEINLINE_HINT FWeakObjectPtr(TYPE_OF_NULLPTR)
 		: FWeakObjectPtr()
 	{
 	}
 #else
 	/** Null constructor **/
-	FORCEINLINE FWeakObjectPtr()
+	UE_FORCEINLINE_HINT FWeakObjectPtr()
 	{
 		Reset();
 	}
@@ -70,14 +70,14 @@ public:
 	 * Construct from nullptr or something that can be implicitly converted to nullptr (eg: NULL)
 	 * @param Object object to create a weak pointer to
 	 */
-	FORCEINLINE FWeakObjectPtr(TYPE_OF_NULLPTR)
+	UE_FORCEINLINE_HINT FWeakObjectPtr(TYPE_OF_NULLPTR)
 	{
 		(*this) = nullptr;
 	}
 #endif
 
 	UE_DEPRECATED(5.6, "Constructing a FWeakObjectPtr from NULL has been deprecated - please use nullptr instead.")
-	FORCEINLINE FWeakObjectPtr(int)
+	UE_FORCEINLINE_HINT FWeakObjectPtr(int)
 	{
 		(*this) = nullptr;
 	}
@@ -86,16 +86,16 @@ public:
 	 * Construct from an object pointer or something that can be implicitly converted to an object pointer
 	 * @param Object object to create a weak pointer to
 	 */
-	FORCEINLINE FWeakObjectPtr(FObjectPtr Object)
+	UE_FORCEINLINE_HINT FWeakObjectPtr(FObjectPtr Object)
 	{
 		*this = Object;
 	}
-	FORCEINLINE FWeakObjectPtr(const UObject* Object)
+	UE_FORCEINLINE_HINT FWeakObjectPtr(const UObject* Object)
 		: FWeakObjectPtr(FObjectPtr(const_cast<UObject*>(Object)))
 	{
 	}
 	template <typename T>
-	FORCEINLINE FWeakObjectPtr(TObjectPtr<T> Object)
+	UE_FORCEINLINE_HINT FWeakObjectPtr(TObjectPtr<T> Object)
 		: FWeakObjectPtr(FObjectPtr(const_cast<UObject*>(ImplicitConv<const UObject*>(Object.Get()))))
 	{
 		// This needs to be a template instead of TObjectPtr<const UObject> because C++ does derived-to-base
@@ -126,7 +126,7 @@ public:
 	/**
 	 * Reset the weak pointer back to the null state
 	 */
-	FORCEINLINE void Reset()
+	inline void Reset()
 	{
 		using namespace UE::Core::Private;
 
@@ -142,12 +142,12 @@ public:
 	 * @param Object object to create a weak pointer to
 	 */
 	COREUOBJECT_API void operator=(FObjectPtr Object);
-	FORCEINLINE void operator=(const UObject* Object)
+	UE_FORCEINLINE_HINT void operator=(const UObject* Object)
 	{
 		*this = FObjectPtr(const_cast<UObject*>(Object));
 	}
 	template <typename T>
-	FORCEINLINE void operator=(TObjectPtr<T> Object)
+	UE_FORCEINLINE_HINT void operator=(TObjectPtr<T> Object)
 	{
 		// This needs to be a template instead of TObjectPtr<const UObject> because C++ does derived-to-base
 		// pointer conversions ('standard conversion sequences') in situations that TSmartPtr<Derived>-to-TSmartPtr<Base>
@@ -169,7 +169,7 @@ public:
 	 * If both pointers would return nullptr from Get() they count as equal even if they were not initialized to the same object.
 	 * @param Other weak pointer to compare to
 	 */
-	FORCEINLINE bool operator==(const FWeakObjectPtr& Other) const
+	inline bool operator==(const FWeakObjectPtr& Other) const
 	{
 		return 
 #if UE_WITH_REMOTE_OBJECT_HANDLE
@@ -185,7 +185,7 @@ public:
 	 * Compare weak pointers for inequality
 	 * @param Other weak pointer to compare to
 	 */
-	FORCEINLINE bool operator!=(const FWeakObjectPtr& Other) const
+	inline bool operator!=(const FWeakObjectPtr& Other) const
 	{
 		return 
 #if UE_WITH_REMOTE_OBJECT_HANDLE
@@ -201,7 +201,7 @@ public:
 	 * Returns true if two weak pointers were originally set to the same object, even if they are now stale
 	 * @param Other weak pointer to compare to
 	 */
-	FORCEINLINE bool HasSameIndexAndSerialNumber(const FWeakObjectPtr& Other) const
+	inline bool HasSameIndexAndSerialNumber(const FWeakObjectPtr& Other) const
 	{
 #if UE_WITH_REMOTE_OBJECT_HANDLE
 		return ObjectRemoteId == Other.ObjectRemoteId;
@@ -307,7 +307,7 @@ public:
 	 * Returns true if this pointer was explicitly assigned to null, was reset, or was never initialized.
 	 * If this returns true, IsValid() and IsStale() will both return false.
 	 */
-	FORCEINLINE bool IsExplicitlyNull() const
+	inline bool IsExplicitlyNull() const
 	{
 		using namespace UE::Core::Private;
 #if UE_WITH_REMOTE_OBJECT_HANDLE
@@ -325,7 +325,7 @@ public:
 	/**
 	* Returns remote Id of the object this pointer is referencing
 	*/
-	FORCEINLINE FRemoteObjectId GetRemoteId() const
+	UE_FORCEINLINE_HINT FRemoteObjectId GetRemoteId() const
 	{
 		return ObjectRemoteId;
 	}
@@ -338,19 +338,19 @@ public:
 	/**
 	* Returns true if the object this weak pointer represents is owned by another server
 	*/
-	FORCEINLINE bool IsRemote() const
+	UE_FORCEINLINE_HINT bool IsRemote() const
 	{
 		return UE::RemoteObject::Handle::IsRemote(ObjectRemoteId);
 	}
 #else
-	FORCEINLINE bool IsRemote() const
+	UE_FORCEINLINE_HINT bool IsRemote() const
 	{
 		return false;
 	}
 #endif // UE_WITH_REMOTE_OBJECT_HANDLE
 
 	/** Hash function. */
-	FORCEINLINE uint32 GetTypeHash() const
+	inline uint32 GetTypeHash() const
 	{
 #if UE_WITH_REMOTE_OBJECT_HANDLE
 		return ::GetTypeHash(ObjectRemoteId);
@@ -369,13 +369,13 @@ public:
 
 protected:
 	UE_DEPRECATED(5.1, "GetObjectIndex is now deprecated, and will be removed.")
-	FORCEINLINE int32 GetObjectIndex() const
+	UE_FORCEINLINE_HINT int32 GetObjectIndex() const
 	{
 		return ObjectIndex;
 	}
 
 private:
-	FORCEINLINE int32 GetObjectIndex_Private() const
+	inline int32 GetObjectIndex_Private() const
 	{
 #if UE_WITH_REMOTE_OBJECT_HANDLE
 		using namespace UE::Core::Private;
@@ -399,7 +399,7 @@ private:
 	 * internal function to test for serial number matches
 	 * @return true if the serial number in this matches the central table
 	 */
-	FORCEINLINE_DEBUGGABLE bool SerialNumbersMatch() const
+	inline bool SerialNumbersMatch() const
 	{
 #if UE_WITH_REMOTE_OBJECT_HANDLE
 		checkSlow(ObjectIndex >= 0); // otherwise this is a corrupted weak pointer
@@ -413,7 +413,7 @@ private:
 #endif
 	}
 
-	FORCEINLINE_DEBUGGABLE bool SerialNumbersMatch(FUObjectItem* ObjectItem) const
+	inline bool SerialNumbersMatch(FUObjectItem* ObjectItem) const
 	{
 #if UE_WITH_REMOTE_OBJECT_HANDLE
 		checkSlow(ObjectIndex >= 0); // otherwise this is a corrupted weak pointer
@@ -427,7 +427,7 @@ private:
 #endif
 	}
 
-	FORCEINLINE FUObjectItem* Internal_GetObjectItem() const
+	inline FUObjectItem* Internal_GetObjectItem() const
 	{
 		using namespace UE::Core::Private;
 
@@ -497,7 +497,7 @@ private:
 	* Private (inlined) version for internal use only. Remote object version of IsValid does not try to resolve remote objects. 
 	* WeakObjectPtr is considered valid if it points to an existing local object or to a remote object.
 	*/
-	FORCEINLINE_DEBUGGABLE bool Internal_IsValid(bool bEvenIfGarbage, bool bThreadsafeTest) const
+	inline bool Internal_IsValid(bool bEvenIfGarbage, bool bThreadsafeTest) const
 	{
 		using namespace UE::Core::Private;
 
@@ -523,7 +523,7 @@ private:
 	}
 #else
 	/** Private (inlined) version for internal use only. */
-	FORCEINLINE_DEBUGGABLE bool Internal_IsValid(bool bEvenIfGarbage, bool bThreadsafeTest) const
+	inline bool Internal_IsValid(bool bEvenIfGarbage, bool bThreadsafeTest) const
 	{
 		FUObjectItem* const ObjectItem = Internal_GetObjectItem();
 		if (bThreadsafeTest)
@@ -538,7 +538,7 @@ private:
 #endif
 
 	/** Private (inlined) version for internal use only. */
-	FORCEINLINE_DEBUGGABLE UObject* Internal_Get(bool bEvenIfGarbage) const
+	inline UObject* Internal_Get(bool bEvenIfGarbage) const
 	{
 		FUObjectItem* const ObjectItem = Internal_GetObjectItem();
 		return ((ObjectItem != nullptr) && GUObjectArray.IsValid(ObjectItem, bEvenIfGarbage)) ? (UObject*)ObjectItem->GetObject() : nullptr;
@@ -561,7 +561,7 @@ private:
 };
 
 /** Hash function. */
-FORCEINLINE uint32 GetTypeHash(const FWeakObjectPtr& WeakObjectPtr)
+UE_FORCEINLINE_HINT uint32 GetTypeHash(const FWeakObjectPtr& WeakObjectPtr)
 {
 	return WeakObjectPtr.GetTypeHash();
 }

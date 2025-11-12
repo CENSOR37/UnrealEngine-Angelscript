@@ -10,7 +10,7 @@ UControlRigSettings::UControlRigSettings(const FObjectInitializer& ObjectInitial
 {
 #if WITH_EDITORONLY_DATA
 	DefaultShapeLibrary = LoadObject<UControlRigShapeLibrary>(nullptr, TEXT("/ControlRig/Controls/DefaultGizmoLibraryNormalized.DefaultGizmoLibraryNormalized"));
-	DefaultRootModule = TEXT("/ControlRig/Modules/Root.Root");
+	DefaultRootModule = TEXT("/ControlRig/Modules/Modules56/Root.Root");
 #endif
 }
 
@@ -25,10 +25,12 @@ UControlRigEditorSettings::UControlRigEditorSettings(const FObjectInitializer& O
 	bResetControlsOnPinValueInteraction = false;
 	bResetPoseWhenTogglingEventQueue = true;
 	bEnableUndoForPoseInteraction = true;
+	bEnableFlashlightInDependencyViewer = true;
 
 	ConstructionEventBorderColor = FLinearColor::Red;
 	BackwardsSolveBorderColor = FLinearColor::Yellow;
 	BackwardsAndForwardsBorderColor = FLinearColor::Blue;
+	bShowSchematicViewInModularRig = true;
 	bShowStackedHierarchy = false;
 	MaxStackSize = 16;
 	bLeftMouseDragDoesMarquee = true;
@@ -36,6 +38,7 @@ UControlRigEditorSettings::UControlRigEditorSettings(const FObjectInitializer& O
 	bFlattenModules = false;
 	bFocusOnSelection = true;
 	ElementNameDisplayMode = EElementNameDisplayMode::AssetDefault;
+	OutlinerMultiRigDisplayMode = EMultiRigTreeDisplayMode::All;
 #endif
 }
 

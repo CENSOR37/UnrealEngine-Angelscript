@@ -73,6 +73,7 @@ static const FName SubobjectTree_ColumnName_ComponentClass("ComponentClass");
 static const FName SubobjectTree_ColumnName_Asset("Asset");
 static const FName SubobjectTree_ColumnName_Mobility("Mobility"); 
 static const FName SubobjectTree_ContextMenuName("Kismet.SubobjectEditorContextMenu");
+static const FName SubobjectEditor_ClearFocusOnDuplicate("SubobjectEditor_ClearFocusOnDuplicate");
 
 ///////////////////////////////////////////////////////////
 // Util Functions
@@ -182,7 +183,7 @@ FString FSubobjectEditorTreeNode::GetDisplayString() const
 bool FSubobjectEditorTreeNode::IsComponentNode() const
 {
 	FSubobjectData* Data = GetDataSource();
-	return Data ? Data->GetComponentTemplate() != nullptr : false;
+	return Data ? Data->IsComponent() : false;
 }
 
 bool FSubobjectEditorTreeNode::IsNativeComponent() const
@@ -760,6 +761,7 @@ TSharedRef<SWidget> SSubobject_RowWidget::GenerateWidgetForColumn(const FName& C
 			.IsReadOnly(this, &SSubobject_RowWidget::IsReadOnly);
 
 		Node->SetRenameRequestedDelegate(FSubobjectEditorTreeNode::FOnRenameRequested::CreateSP(InlineWidget.Get(), &SInlineEditableTextBlock::EnterEditingMode));
+		InlineWidget->AddMetadata<FTagMetaData>(MakeShared<FTagMetaData>(SubobjectEditor_ClearFocusOnDuplicate));
 		
 		const bool IsRootActorNode = Data->IsRootActor();
 		
@@ -907,6 +909,17 @@ const FSlateBrush* SSubobject_RowWidget::GetIconBrush() const
 	{
 		if (const FSubobjectData* Data = NodePtr->GetDataSource())
 		{
+			TSharedPtr<SSubobjectEditor> SubobjectEditorPinned = SubobjectEditor.Pin();
+			const ISCSEditorUICustomization* UICustomization = SubobjectEditorPinned ? SubobjectEditorPinned->GetUICustomization() : nullptr;
+			if (UICustomization)
+			{
+				const FSlateBrush* SubobjectIcon = UICustomization->GetIconBrush(*Data);
+				if (SubobjectIcon)
+				{
+					return SubobjectIcon;
+				}
+			}
+			
 			if (const AActor* Actor = Data->GetObject<AActor>())
 			{
 				return FClassIconFinder::FindIconForActor(Actor);
@@ -1298,7 +1311,7 @@ FReply SSubobject_RowWidget::HandleOnDragDetected(const FGeometry& MyGeometry, c
 			// Do not use the Blueprint from FirstNode, it may still be referencing the parent.
 			UBlueprint* Blueprint = SubobjectEditorPtr->GetBlueprint();
 			const FName VariableName = Data->GetVariableName();
-			UStruct* VariableScope = (Blueprint != nullptr) ? Blueprint->SkeletonGeneratedClass : nullptr;
+			UStruct* VariableScope = (Blueprint != nullptr) ? *Blueprint->SkeletonGeneratedClass : nullptr;
 
 			TSharedRef<FSubobjectRowDragDropOp> Operation = FSubobjectRowDragDropOp::New(VariableName, VariableScope, FNodeCreationAnalytic());
 			Operation->SetCtrlDrag(true); // Always put a getter
@@ -1738,6 +1751,17 @@ TSharedRef<SWidget> SSubobject_RowWidget::GetInheritedLinkWidget()
 	{
 		return SNullWidget::NullWidget;
 	}
+
+	if (TSharedPtr<SSubobjectEditor> PinnedSubobjectEditor = SubobjectEditor.Pin())
+	{
+		if (const ISCSEditorUICustomization* UICustomization = PinnedSubobjectEditor->GetUICustomization())
+		{
+			if (TSharedPtr<SWidget> ControlsWidget = UICustomization->GetControlsWidget(*Data))
+			{
+				return ControlsWidget.ToSharedRef();
+			}
+		}
+	}
 	
 	// Native components are inherited and have a gray hyperlink to their C++ class
 	if(Data->IsNativeComponent())
@@ -1843,7 +1867,7 @@ void SSubobject_RowWidget::OnEditNativeCppClicked()
 	// If the property came from a blueprint then we can get it from generated class
 	if(UBlueprint* Blueprint = Data->GetBlueprint())
 	{
-		ParentClass = Blueprint ? Blueprint->SkeletonGeneratedClass : nullptr;
+		ParentClass = Blueprint ? *Blueprint->SkeletonGeneratedClass : nullptr;
 	}
 	// Otherwise we have get the class from the outer and look for a property on it
 	else if(const FSubobjectData* ParentData = Data->GetRootSubobject().GetData())
@@ -2511,6 +2535,11 @@ void SSubobjectEditor::UpdateTree(bool bRegenerateTreeNodes /* = true */)
 
 			DataSubsystem->GatherSubobjectData(Context, SubobjectData);
 
+			if (UICustomization)
+			{
+				UICustomization->SortSubobjectData(SubobjectData);
+			}
+
 			FSubobjectEditorTreeNodePtrType SeperatorNode;
 			TMap<FSubobjectDataHandle, FSubobjectEditorTreeNodePtrType> AddedNodes;
 
@@ -2796,6 +2825,11 @@ void SSubobjectEditor::SetUICustomization(TSharedPtr<ISCSEditorUICustomization> 
 	UpdateTree(true /*bRegenerateTreeNodes*/);
 }
 
+const ISCSEditorUICustomization* SSubobjectEditor::GetUICustomization() const
+{
+	return UICustomization.Get();
+}
+
 bool SSubobjectEditor::CanCutNodes() const
 {
 	return CanCopyNodes() && CanDeleteNodes();
@@ -2854,6 +2888,25 @@ bool SSubobjectEditor::CanPasteNodes() const
 		{
 			return System->CanPasteSubobjects(SceneRoot->GetDataHandle());
 		}
+	}
+
+	return false;
+}
+
+bool SSubobjectEditor::ShouldClearFocusOnDuplicate(TSharedPtr<SWidget> InCurrentlyFocusedWidget)
+{
+	TSharedPtr<SWidget> CurrentWidget = InCurrentlyFocusedWidget;
+	while (CurrentWidget)
+	{
+		for (const TSharedRef<FTagMetaData>& TagMetaData : CurrentWidget->GetAllMetaData<FTagMetaData>())
+		{
+			if (TagMetaData->Tag == SubobjectEditor_ClearFocusOnDuplicate)
+			{
+				return true;
+			}
+		}
+
+		CurrentWidget = CurrentWidget->GetParentWidget();
 	}
 
 	return false;
@@ -2950,13 +3003,14 @@ FSubobjectDataHandle SSubobjectEditor::GetObjectContextHandle() const
 {
 	if (RootNodes.Num() > 0)
 	{
-		ensure(RootNodes[0]->GetObject() == GetObjectContext());
-		return RootNodes[0]->GetDataHandle();
+		if (RootNodes[0]->GetObject() == GetObjectContext())
+		{
+			return RootNodes[0]->GetDataHandle();
+		}
 	}
-	else
-	{
-		return FSubobjectDataHandle::InvalidHandle;
-	}
+
+	return FSubobjectDataHandle::InvalidHandle;
+	
 }
 
 UBlueprint* SSubobjectEditor::GetBlueprint() const

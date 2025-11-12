@@ -163,6 +163,9 @@ void FNiagaraSystemViewModel::Initialize(UNiagaraSystem& InSystem, FNiagaraSyste
 	SystemGraphSelectionViewModel = MakeShared<FNiagaraSystemGraphSelectionViewModel>();
 	SystemGraphSelectionViewModel->Initialize(this->AsShared());
 
+	PreviewMovieViewModel = MakeShared<FNiagaraPreviewMovieViewModel>();
+	PreviewMovieViewModel->Initialize();
+	
 	bSupportCompileForEdit = !bIsForDataProcessingOnly && (EditMode == ENiagaraSystemViewModelEditMode::SystemAsset || EditMode == ENiagaraSystemViewModelEditMode::EmitterAsset);
 	bIsCompileForEdit = false;
 	if (bSupportCompileForEdit)
@@ -629,7 +632,7 @@ TSharedPtr<FNiagaraEmitterHandleViewModel> FNiagaraSystemViewModel::AddStateless
 			StatelessEmitter->AddSpawnInfo();
 			if (UClass* TemplateClass = FindObject<UClass>(nullptr, TEXT("/Script/Niagara.NiagaraStatelessEmitterDefault")))
 			{
-				StatelessEmitter->SetEmitterTemplateClass(TemplateClass);
+				StatelessEmitter->SetEmitterTemplate(Cast<UNiagaraStatelessEmitterTemplate>(TemplateClass->GetDefaultObject()));
 			}
 			{
 				FSoftObjectPath DefaultMaterial(TEXT("Material'/Niagara/DefaultAssets/DefaultSpriteMaterial.DefaultSpriteMaterial'"));
@@ -797,7 +800,7 @@ void FNiagaraSystemViewModel::DuplicateEmitters(TArray<FEmitterHandleToDuplicate
 		}
 		
 		TSharedPtr<FNiagaraEmitterHandleViewModel> EmitterHandleViewModel = GetEmitterHandleViewModelById(Element.Key);
-		TArray<FNiagaraVariable> ReferencedUserParameters = FNiagaraEditorUtilities::GetReferencedUserParametersFromEmitter(EmitterHandleViewModel->GetEmitterViewModel());
+		TArray<FNiagaraVariable> ReferencedUserParameters = FNiagaraEditorUtilities::UserParameters::GetReferencedUserParametersFromEmitter(EmitterHandleViewModel->GetEmitterViewModel());
 
 		UNiagaraSystem* OriginalSystem = Element.Value;
 		
@@ -831,13 +834,15 @@ void FNiagaraSystemViewModel::DuplicateEmitters(TArray<FEmitterHandleToDuplicate
 					FNiagaraVariable NewUserParameter = FNiagaraVariable(UserParameter.GetType(), FNiagaraUtilities::GetUniqueName(UserParameter.GetName(), ExistingUserParameterNames));
 					TargetParameterStore.AddParameter(NewUserParameter);
 					OriginalSystem->GetExposedParameters().CopyParameterData(TargetParameterStore, UserParameter, NewUserParameter);
-					FNiagaraEditorUtilities::UserParameters::ReplaceUserParameterReferences(EmitterHandleViewModel->GetEmitterViewModel(), UserParameter, NewUserParameter);
+					FNiagaraEditorUtilities::FNiagaraActionScopeConfig Config(Element.Key);
+					FNiagaraEditorUtilities::UserParameters::ReplaceUserParameterReferences(AsShared(), UserParameter, NewUserParameter, Config);
 					RenamedUserParameters.Add(UserParameter, NewUserParameter);
 				}
 				else
 				{
 					FNiagaraVariable RenamedUserParameter = RenamedUserParameters[UserParameter];
-					FNiagaraEditorUtilities::UserParameters::ReplaceUserParameterReferences(EmitterHandleViewModel->GetEmitterViewModel(), UserParameter, RenamedUserParameter);
+					FNiagaraEditorUtilities::FNiagaraActionScopeConfig Config(Element.Key);
+					FNiagaraEditorUtilities::UserParameters::ReplaceUserParameterReferences(AsShared(), UserParameter, RenamedUserParameter, Config);
 				}
 			}
 			// if the parameter doesn't exist at all, we just add it, copy the data and we're done
@@ -1295,7 +1300,7 @@ UNiagaraEditorParametersAdapter* FNiagaraSystemViewModel::GetEditorOnlyParameter
 	}
 	/** else EditMode == ENiagaraSystemViewModelEditMode::EmitterAsset */
 	FVersionedNiagaraEmitterData* EmitterData = GetEmitterHandleViewModels()[0]->GetEmitterHandle()->GetEmitterData();
-	return CastChecked<UNiagaraEditorParametersAdapter>(EmitterData->GetEditorParameters());
+	return EmitterData ? CastChecked<UNiagaraEditorParametersAdapter>(EmitterData->GetEditorParameters()) : nullptr;
 }
 
 void FNiagaraSystemViewModel::GetOrderedScriptsForEmitterHandleId(FGuid EmitterHandleId, TArray<UNiagaraScript*>& OutScripts)
@@ -1420,10 +1425,12 @@ bool FNiagaraSystemViewModel::RenameParameter(const FNiagaraVariable TargetParam
 
 		FNiagaraVariable NewVariable = TargetParameter;
 		NewVariable.SetName(NewName);
-		for(TSharedPtr<FNiagaraEmitterHandleViewModel> EmitterHandleViewModel : GetEmitterHandleViewModels())
-		{
-			FNiagaraEditorUtilities::UserParameters::ReplaceUserParameterReferences(EmitterHandleViewModel->GetEmitterViewModel(), TargetParameter, NewVariable);
-		}
+
+		FNiagaraEditorUtilities::FNiagaraActionScopeConfig Config;
+		Config.bIncludeSystem = true;
+		Config.bIncludeEmitters = true;
+		FNiagaraEditorUtilities::UserParameters::ReplaceUserParameterReferences(AsShared(), TargetParameter, NewVariable, Config);
+		
 		bExposedParametersRename = true;
 	}
 
@@ -1497,6 +1504,28 @@ bool FNiagaraSystemViewModel::RenameParameter(const FNiagaraVariable TargetParam
 	return false;
 }
 
+bool FNiagaraSystemViewModel::DeleteParameter(const FNiagaraVariableBase Parameter)
+{
+	FScopedTransaction RenameParameterTransaction(LOCTEXT("DeleteParameter", "Delete parameter"));
+
+	System->Modify();
+
+	// Delete the parameter if it's in the parameter store for user parameters.
+	if (System->GetExposedParameters().IndexOf(Parameter) != INDEX_NONE)
+	{
+		FNiagaraEditorUtilities::FNiagaraActionScopeConfig Config;
+		Config.bIncludeSystem = true;
+		Config.bIncludeEmitters = true;
+		FNiagaraEditorUtilities::UserParameters::DeleteUserParameterReferences(AsShared(), Parameter, Config);
+		
+		System->GetExposedParameters().RemoveParameter(Parameter);
+	}
+
+	System->HandleVariableRemoved(Parameter, true);
+
+	return true;
+}
+
 TArray<UNiagaraGraph*> FNiagaraSystemViewModel::GetAllGraphs()
 {
 	TArray<UNiagaraGraph*> OutGraphs;
@@ -1520,27 +1549,26 @@ TArray<UNiagaraGraph*> FNiagaraSystemViewModel::GetAllGraphs()
 		for (const TSharedRef<FNiagaraEmitterHandleViewModel>& EmitterHandleViewModel : EmitterHandleViewModels)
 		{
 			FNiagaraEmitterHandle* EmitterHandle = EmitterHandleViewModel->GetEmitterHandle();
-			//-TODO:Stateless: Do we need stateless support here?
 			FVersionedNiagaraEmitterData* EmitterData = EmitterHandle ? EmitterHandle->GetEmitterData() : nullptr;
-			if (EmitterData == nullptr)
+			if (EmitterData && EmitterData->GraphSource)
 			{
-				continue;
-			}
-			UNiagaraGraph* Graph = Cast<UNiagaraScriptSource>(EmitterData->GraphSource)->NodeGraph;
-			if (Graph)
-			{
-				OutGraphs.Add(Graph);
+				if (UNiagaraGraph* Graph = Cast<UNiagaraScriptSource>(EmitterData->GraphSource)->NodeGraph)
+				{
+					OutGraphs.Add(Graph);
+				}
 			}
 		}
 	}
 	else
 	{
 		FNiagaraEmitterHandle* EmitterHandle = GetEmitterHandleViewModels()[0]->GetEmitterHandle();
-		//-TODO:Stateless: Do we need stateless support here?
 		FVersionedNiagaraEmitterData* EmitterData = EmitterHandle ? EmitterHandle->GetEmitterData() : nullptr;
-		if (EmitterData != nullptr)
+		if (EmitterData && EmitterData->GraphSource)
 		{
-			OutGraphs.Add(Cast<UNiagaraScriptSource>(EmitterData->GraphSource)->NodeGraph);
+			if (UNiagaraGraph* Graph = Cast<UNiagaraScriptSource>(EmitterData->GraphSource)->NodeGraph)
+			{
+				OutGraphs.Add(Graph);
+			}
 		}
 	}
 
@@ -1577,7 +1605,10 @@ TArray<UNiagaraGraph*> FNiagaraSystemViewModel::GetSelectedGraphs()
 	}
 	else
 	{
-		SelectedGraphs.Add(Cast<UNiagaraScriptSource>(GetEmitterHandleViewModels()[0]->GetEmitterHandle()->GetEmitterData()->GraphSource)->NodeGraph);
+		if (FVersionedNiagaraEmitterData* EmitterData = GetEmitterHandleViewModels()[0]->GetEmitterHandle()->GetEmitterData())
+		{
+			SelectedGraphs.Add(CastChecked<UNiagaraScriptSource>(EmitterData->GraphSource)->NodeGraph);
+		}
 	}
 
 	TArray<UNiagaraGraph*> EdGraphs = GetDocumentViewModel()->GetEditableGraphsForActiveScriptDocument();
@@ -2258,18 +2289,24 @@ void FNiagaraSystemViewModel::RefreshEmitterHandleViewModels()
 		if (bAdd)
 		{
 			ViewModel = MakeShared<FNiagaraEmitterHandleViewModel>(bIsForDataProcessingOnly);
-			ViewModel->OnPropertyChanged().AddRaw(this, &FNiagaraSystemViewModel::EmitterHandlePropertyChanged, EmitterHandle->GetId());
 			ViewModel->OnNameChanged().AddRaw(this, &FNiagaraSystemViewModel::EmitterHandleNameChanged);
 			ViewModel->GetEmitterViewModel()->OnPropertyChanged().AddRaw(this, &FNiagaraSystemViewModel::EmitterPropertyChanged);
 			ViewModel->GetEmitterViewModel()->OnScriptCompiled().AddRaw(this, &FNiagaraSystemViewModel::ScriptCompiled);
-			ViewModel->GetEmitterViewModel()->OnScriptGraphChanged().AddRaw(this, &FNiagaraSystemViewModel::EmitterScriptGraphChanged, EmitterHandle->GetId());
 			ViewModel->GetEmitterViewModel()->OnScriptParameterStoreChanged().AddRaw(this, &FNiagaraSystemViewModel::EmitterParameterStoreChanged);
 			ViewModel->GetEmitterStackViewModel()->OnStructureChanged().AddRaw(this, &FNiagaraSystemViewModel::StackViewModelStructureChanged);
 		}
 		else
 		{
 			ViewModel = OldViewModels[i];
+
+			// These delegate bindings include the emitter handle id which may have changed since we're reusing existing view models, so remove the binding here.
+			ViewModel->OnPropertyChanged().RemoveAll(this);
+			ViewModel->GetEmitterViewModel()->OnScriptGraphChanged().RemoveAll(this);
 		}
+
+		// Add delegate bindings which require the emitter handle id passed as an additional parameter.
+		ViewModel->OnPropertyChanged().AddRaw(this, &FNiagaraSystemViewModel::EmitterHandlePropertyChanged, EmitterHandle->GetId());
+		ViewModel->GetEmitterViewModel()->OnScriptGraphChanged().AddRaw(this, &FNiagaraSystemViewModel::EmitterScriptGraphChanged, EmitterHandle->GetId());
 
 		EmitterHandleViewModels.Add(ViewModel.ToSharedRef());
 		ViewModel->Initialize(this->AsShared(), i, Simulation);

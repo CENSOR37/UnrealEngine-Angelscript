@@ -51,6 +51,7 @@
 #include "Components/SceneCaptureComponent2D.h"
 #include "Sound/SoundCue.h"
 #include "Audio/ActorSoundParameterInterface.h"
+#include "Audio/AudioTraceUtil.h"
 #include "Engine/DamageEvents.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(GameplayStatics)
@@ -491,7 +492,7 @@ void UGameplayStatics::RemovePlayer(APlayerController* PlayerController, bool bD
 		{
 			if (ULocalPlayer* LocalPlayer = PlayerController->GetLocalPlayer())
 			{
-				APawn* PlayerPawn = (bDestroyPawn ? PlayerController->GetPawn() : nullptr);
+				APawn* PlayerPawn = (bDestroyPawn ? PlayerController->GetPawn().Get() : nullptr);
 				if (World->GetGameInstance()->RemoveLocalPlayer(LocalPlayer) && PlayerPawn)
 				{
 					PlayerPawn->Destroy();
@@ -1635,7 +1636,13 @@ void UGameplayStatics::PlaySound2D(const UObject* WorldContextObject, USoundBase
 		TArray<FAudioParameter> Params;
 		UActorSoundParameterInterface::Fill(ActiveSoundOwner, Params);
 
-		AudioDevice->AddNewActiveSound(NewActiveSound, &Params);
+#if UE_AUDIO_PROFILERTRACE_ENABLED
+		const FString* EventLogID = &Audio::Trace::EventLog::ID::PlayRequestSound2D;
+#else
+		const FString* EventLogID = nullptr;
+#endif // UE_AUDIO_PROFILERTRACE_ENABLED
+
+		AudioDevice->AddNewActiveSound(NewActiveSound, &Params, EventLogID);
 	}
 }
 
@@ -1718,7 +1725,7 @@ void UGameplayStatics::PlaySoundAtLocation(const UObject* WorldContextObject, cl
 		const AActor* ActiveSoundOwner = OwningActor ? OwningActor : GameplayStatics::GetActorOwnerFromWorldContextObject(WorldContextObject);
 		UActorSoundParameterInterface::Fill(ActiveSoundOwner, Params);
 
-		AudioDevice->PlaySoundAtLocation(Sound, ThisWorld, VolumeMultiplier, PitchMultiplier, StartTime, Location, Rotation, AttenuationSettings, ConcurrencySettings, &Params, ActiveSoundOwner);
+		AudioDevice->PlaySoundAtLocation(Sound, ThisWorld, VolumeMultiplier, PitchMultiplier, StartTime, Location, Rotation, AttenuationSettings, ConcurrencySettings, MoveTemp(Params), ActiveSoundOwner);
 	}
 }
 
@@ -2505,7 +2512,7 @@ void UGameplayStatics::AsyncLoadGameFromSlot(const FString& SlotName, const int3
 	{
 		FPlatformUserId PlatformUserId = FPlatformMisc::GetPlatformUserForUserIndex(UserIndex);
 
-		SaveSystem->LoadGameAsync(false, *SlotName, PlatformUserId,
+		SaveSystem->LoadGameIfExistsAsync(false, *SlotName, PlatformUserId,
 			[LoadedDelegate, UserIndex](const FString& SlotName, FPlatformUserId PlatformUserId, bool bSuccess, const TArray<uint8>& Data)
 			{
 				check(IsInGameThread());
@@ -2576,13 +2583,6 @@ double UGameplayStatics::GetAudioTimeSeconds(const UObject* WorldContextObject)
 {
 	UWorld* World = GEngine->GetWorldFromContextObject(WorldContextObject, EGetWorldErrorMode::LogAndReturnNull);
 	return World ? World->GetAudioTimeSeconds() : 0.0;
-}
-
-void UGameplayStatics::GetAccurateRealTime(int32& Seconds, float& PartialSeconds)
-{
-	double TimeSeconds = FPlatformTime::Seconds() - GStartTime;
-	Seconds = floor(TimeSeconds);
-	PartialSeconds = TimeSeconds - double(Seconds);
 }
 
 void UGameplayStatics::GetAccurateRealTime(int32& Seconds, double& PartialSeconds)

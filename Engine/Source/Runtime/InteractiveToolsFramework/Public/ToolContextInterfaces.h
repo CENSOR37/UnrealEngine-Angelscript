@@ -28,6 +28,7 @@ class FSceneView;
 class FText;
 class FToolCommandChange;
 class FViewport;
+class SWidget;
 class UActorComponent;
 class UInteractiveGizmoManager;
 class UInteractiveToolManager;
@@ -81,19 +82,21 @@ struct FToolBuilderState
 struct FViewCameraState
 {
 	/** Current camera/head position */
-	FVector Position;
+	FVector Position = FVector(EForceInit::ForceInit);
 	/** Current camera/head orientation */
-	FQuat Orientation;
+	FQuat Orientation = FQuat(EForceInit::ForceInit);
 	/** Current Horizontal Field of View Angle in Degrees. Only relevant if bIsOrthographic is false. */
-	float HorizontalFOVDegrees;
+	float HorizontalFOVDegrees = 90;
 	/** Current width of viewport in world space coordinates. Only valid if bIsOrthographic is true. */
-	float OrthoWorldCoordinateWidth;
+	float OrthoWorldCoordinateWidth = 100;
 	/** Current Aspect Ratio */
-	float AspectRatio;
+	float AspectRatio = 1;
 	/** Is current view an orthographic view */
-	bool bIsOrthographic;
+	bool bIsOrthographic = false;
 	/** Is current view a VR view */
-	bool bIsVR;
+	bool bIsVR = false;
+	/** DPI scale */
+	double DPIScale = 1.0;
 
 	/** @return "right"/horizontal direction in camera plane */
 	FVector Right() const { return Orientation.GetAxisY(); }
@@ -192,6 +195,7 @@ class UToolsContextCursorAPI : public UObject
 
 private:
 	EMouseCursor::Type CursorOverrideShape;
+	TSharedPtr<SWidget> CursorOverrideWidget;
 	bool bIsCursorOverridden;
 
 public:
@@ -199,14 +203,20 @@ public:
 	UToolsContextCursorAPI()
 	{
 		CursorOverrideShape = EMouseCursor::Default;
+		CursorOverrideWidget = nullptr;
 		bIsCursorOverridden = false;
 	}
 
-	virtual ~UToolsContextCursorAPI() {}
+	virtual ~UToolsContextCursorAPI() override = default;
 
 	virtual EMouseCursor::Type GetCurrentCursorOverride() const 
 	{
 		return CursorOverrideShape;
+	}
+
+	virtual TSharedPtr<SWidget> GetCurrentCursorOverrideWidget() const 
+	{
+		return CursorOverrideWidget;
 	}
 
 	virtual bool IsCursorOverridden() const
@@ -220,10 +230,19 @@ public:
 		CursorOverrideShape = CursorOverride;
 	}
 
+	virtual void SetCursorOverrideWidget(const TSharedRef<SWidget>& InCursorOverrideWidget)
+	{
+		bIsCursorOverridden = true;
+		CursorOverrideShape = EMouseCursor::Custom;
+		CursorOverrideWidget = InCursorOverrideWidget;
+	}
+
+	/** Clears the custom widget, if any, resets the shape to Default and resets the overridden flag. */
 	virtual void ClearCursorOverride() 
 	{
 		bIsCursorOverridden = false;
 		CursorOverrideShape = EMouseCursor::Default;
+		CursorOverrideWidget = nullptr;
 	}
 };
 

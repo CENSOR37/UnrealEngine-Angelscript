@@ -21,10 +21,12 @@ namespace UE::Insights::TimingProfiler
 // Column identifiers
 
 const FName FTimersViewColumns::NameColumnID(TEXT("Name")); // TEXT("_Hierarchy")
+const FName FTimersViewColumns::IdColumnID(TEXT("Id"));
 const FName FTimersViewColumns::MetaGroupNameColumnID(TEXT("MetaGroupName"));
 const FName FTimersViewColumns::TypeColumnID(TEXT("Type"));
 const FName FTimersViewColumns::InstanceCountColumnID(TEXT("Count"));
 const FName FTimersViewColumns::ChildInstanceCountColumnID(TEXT("ChildCount"));
+const FName FTimersViewColumns::AverageInstanceCountColumnID(TEXT("AverageCount")); 
 
 // Inclusive Time columns
 const FName FTimersViewColumns::TotalInclusiveTimeColumnID(TEXT("TotalInclTime"));
@@ -51,9 +53,11 @@ void FTimersViewColumnFactory::CreateTimersViewColumns(TArray<TSharedRef<FTableC
 	Columns.Reset();
 
 	Columns.Add(CreateNameColumn());
+	Columns.Add(CreateIdColumn());
 	Columns.Add(CreateMetaGroupNameColumn());
 	Columns.Add(CreateTypeColumn());
 	Columns.Add(CreateInstanceCountColumn());
+	Columns.Add(CreateAverageInstanceCountColumn());
 
 	Columns.Add(CreateTotalInclusiveTimeColumn());
 	Columns.Add(CreateMaxInclusiveTimeColumn());
@@ -75,6 +79,7 @@ void FTimersViewColumnFactory::CreateTimerTreeViewColumns(TArray<TSharedRef<FTab
 	Columns.Reset();
 
 	Columns.Add(CreateNameColumn());
+	Columns.Add(CreateIdColumn());
 	Columns.Add(CreateTypeColumn());
 	Columns.Add(CreateInstanceCountColumn());
 	Columns.Add(CreateChildInstanceCountColumn());
@@ -117,6 +122,61 @@ TSharedRef<FTableColumn> FTimersViewColumnFactory::CreateNameColumn()
 
 	TSharedRef<ITableCellValueSorter> Sorter = MakeShared<FSorterByName>(ColumnRef);
 	Column.SetValueSorter(Sorter);
+
+	return ColumnRef;
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+TSharedRef<FTableColumn> FTimersViewColumnFactory::CreateIdColumn()
+{
+	TSharedRef<FTimersTableColumn> ColumnRef = MakeShared<FTimersTableColumn>(FTimersViewColumns::IdColumnID);
+	FTimersTableColumn& Column = *ColumnRef;
+
+	Column.SetShortName(LOCTEXT("Id_ColumnName", "Id"));
+	Column.SetTitleName(LOCTEXT("Id_ColumnTitle", "Timer Id"));
+
+	FText Description = LOCTEXT("Id_ColumnDesc", "Temporary index/id assigned to timers during analysis");
+	Column.SetDescription(ETraceFrameType::TraceFrameType_Count, Description);
+	Column.SetDescription(ETraceFrameType::TraceFrameType_Game, Description);
+	Column.SetDescription(ETraceFrameType::TraceFrameType_Rendering, Description);
+
+	Column.SetFlags(ETableColumnFlags::CanBeHidden |
+					ETableColumnFlags::CanBeFiltered);
+
+	Column.SetHorizontalAlignment(HAlign_Right);
+	Column.SetInitialWidth(60.0f);
+
+	Column.SetDataType(ETableCellDataType::Int64);
+
+	class FIdValueGetter : public FTableCellValueGetter
+	{
+	public:
+		virtual const TOptional<FTableCellValue> GetValue(const FTableColumn& Column, const FBaseTreeNode& Node) const
+		{
+			ensure(Column.GetId() == FTimersViewColumns::IdColumnID);
+			const FTimerNode& TimerNode = static_cast<const FTimerNode&>(Node);
+			const uint32 TimerId = TimerNode.GetTimerId();
+			if (TimerId != FTimerNode::InvalidTimerId)
+			{
+				return TOptional<FTableCellValue>(FTableCellValue(static_cast<int64>(TimerId)));
+			}
+			else
+			{
+				return TOptional<FTableCellValue>();
+			}
+		}
+	};
+
+	TSharedRef<ITableCellValueGetter> Getter = MakeShared<FIdValueGetter>();
+	Column.SetValueGetter(Getter);
+
+	TSharedRef<ITableCellValueFormatter> Formatter = MakeShared<FInt64ValueFormatterAsNumber>();
+	Column.SetValueFormatter(Formatter);
+
+	TSharedRef<ITableCellValueSorter> Sorter = MakeShared<FSorterByInt64Value>(ColumnRef);
+	Column.SetValueSorter(Sorter);
+	Column.SetInitialSortMode(EColumnSortMode::Ascending);
 
 	return ColumnRef;
 }
@@ -311,6 +371,61 @@ TSharedRef<FTableColumn> FTimersViewColumnFactory::CreateChildInstanceCountColum
 
 	//TSharedRef<ITableCellValueSorter> Sorter = MakeShared<FSorterByInt64Value>(ColumnRef);
 	TSharedRef<ITableCellValueSorter> Sorter = MakeShared<FTimerNodeSortingByInstanceCount>(ColumnRef);
+	Column.SetValueSorter(Sorter);
+	Column.SetInitialSortMode(EColumnSortMode::Descending);
+
+	return ColumnRef;
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+	
+TSharedRef<FTableColumn> FTimersViewColumnFactory::CreateAverageInstanceCountColumn()
+{
+	TSharedRef<FTimersTableColumn> ColumnRef = MakeShared<FTimersTableColumn>(FTimersViewColumns::AverageInstanceCountColumnID);
+	FTimersTableColumn& Column = *ColumnRef;
+
+	Column.SetShortName(LOCTEXT("AverageInstanceCount_ColumnName", "C.Avg"));
+	Column.SetTitleName(LOCTEXT("AverageInstanceCount_ColumnTitle", "Average Instance Count"));
+	
+	Column.SetDescription(ETraceFrameType::TraceFrameType_Count,
+		LOCTEXT("AverageInstanceCount_ColumnDesc",
+			"Total number of timing event instances of the selected timer in the selected range\n"
+			"In Instance mode, this column has the same value as the Instance Count column."));
+	Column.SetDescription(ETraceFrameType::TraceFrameType_Game,
+		LOCTEXT("AverageInstanceCount_GameFrameColumnDesc",
+			"Game Frame Average Instance Count\n"
+			"Average number of timing event instances of the selected timer per-frame."));
+	Column.SetDescription(ETraceFrameType::TraceFrameType_Rendering,
+		LOCTEXT("AverageInstanceCount_RenderingFrameColumnDesc",
+			"Rendering Frame Average Instance Count\n"
+			"Average number of timing event instances of the selected timer per-frame."));
+
+	Column.SetFlags(ETableColumnFlags::CanBeHidden | ETableColumnFlags::CanBeFiltered);
+
+	Column.SetHorizontalAlignment(HAlign_Right);
+	Column.SetInitialWidth(60.0f);
+
+	Column.SetDataType(ETableCellDataType::Double);
+
+	class FAverageInstanceCountValueGetter : public FTableCellValueGetter
+	{
+	public:
+		virtual const TOptional<FTableCellValue> GetValue(const FTableColumn& Column, const FBaseTreeNode& Node) const
+		{
+			ensure(Column.GetId() == FTimersViewColumns::AverageInstanceCountColumnID);
+			const FTimerNode& TimerNode = static_cast<const FTimerNode&>(Node);
+			return TOptional<FTableCellValue>(FTableCellValue(TimerNode.GetAggregatedStats().AverageInstanceCount));
+		}
+	};
+
+	TSharedRef<ITableCellValueGetter> Getter = MakeShared<FAverageInstanceCountValueGetter>();
+	Column.SetValueGetter(Getter);
+
+	TSharedRef<FDoubleValueFormatterAsCustomNumber> Formatter = MakeShared<FDoubleValueFormatterAsCustomNumber>();
+	Formatter->GetFormattingOptions().MaximumFractionalDigits = 2;
+	Column.SetValueFormatter(Formatter);
+
+	TSharedRef<ITableCellValueSorter> Sorter = MakeShared<FSorterByDoubleValue>(ColumnRef);
 	Column.SetValueSorter(Sorter);
 	Column.SetInitialSortMode(EColumnSortMode::Descending);
 

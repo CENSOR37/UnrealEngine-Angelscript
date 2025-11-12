@@ -5,6 +5,7 @@
 #include "Editor.h"
 #include "Async/Async.h"
 #include "Misc/CString.h"
+#include "Misc/StringOutputDevice.h"
 #include "Features/IModularFeatures.h"
 
 #define LOCTEXT_NAMESPACE "FCmdLinkServerModule"
@@ -70,7 +71,7 @@ struct FCmdLinkServerModule::FTickStateMachine
 
 	~FTickStateMachine()
 	{
-		FTSTicker::GetCoreTicker().RemoveTicker(Ticker);
+		FTSTicker::RemoveTicker(Ticker);
 	}
 
 	void Emplace(int32 Key, TFunction<int32(float)>&& Task)

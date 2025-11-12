@@ -5,6 +5,8 @@
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(PCGPolyLineData)
 
+PCG_DEFINE_TYPE_INFO(FPCGDataTypeInfoPolyline, UPCGPolyLineData)
+
 FBox UPCGPolyLineData::GetBounds() const
 {
 	FBox Bounds(EForceInit::ForceInit);
@@ -30,6 +32,17 @@ FVector::FReal UPCGPolyLineData::GetLength() const
 	}
 
 	return Length;
+}
+
+int UPCGPolyLineData::GetNumVertices() const
+{
+	int NumPoints = GetNumSegments();
+	if (NumPoints > 0 && !IsClosed())
+	{
+		++NumPoints;
+	}
+	
+	return NumPoints;
 }
 
 FTransform UPCGPolyLineData::K2_GetTransformAtDistance(int SegmentIndex, double Distance, FBox& OutBounds, bool bWorldSpace) const

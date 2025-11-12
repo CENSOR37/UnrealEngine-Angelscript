@@ -136,6 +136,38 @@ namespace LowLevelTasks
 		return bIsOversubscriptionAllowed;
 	}
 
+	FORCENOINLINE void FOversubscriptionScope::TryIncrementOversubscription()
+	{
+		if (Private::FOversubscriptionTls::IsOversubscriptionAllowed())
+		{
+		#if CPUPROFILERTRACE_ENABLED
+			if (CpuChannel)
+			{
+				static uint32 OversubscriptionTraceId = FCpuProfilerTrace::OutputEventType("Oversubscription");
+				FCpuProfilerTrace::OutputBeginEvent(OversubscriptionTraceId);
+				bCpuBeginEventEmitted = true;
+			}
+		#endif
+
+			bIncrementOversubscriptionEmitted = true;
+			FScheduler::Get().IncrementOversubscription();
+		}
+	}
+
+	FORCENOINLINE void FOversubscriptionScope::DecrementOversubscription()
+	{
+		FScheduler::Get().DecrementOversubscription();
+		bIncrementOversubscriptionEmitted = false;
+
+	#if CPUPROFILERTRACE_ENABLED
+		if (bCpuBeginEventEmitted)
+		{
+			FCpuProfilerTrace::OutputEndEvent();
+			bCpuBeginEventEmitted = false;
+		}
+	#endif
+	}
+
 	FORCENOINLINE FSchedulerTls::FTlsValues& FSchedulerTls::GetTlsValuesRef()
 	{
 		return *TlsValuesHolder.TlsValues;
@@ -229,7 +261,7 @@ namespace LowLevelTasks
 		if (OldActiveWorkers == 0 && bSupportsMultithreading && ActiveWorkers.compare_exchange_strong(OldActiveWorkers, NumForegroundWorkers + NumBackgroundWorkers, std::memory_order_relaxed))
 		{
 			UE::TUniqueLock Lock(WorkerThreadsCS);
-			check(!WorkerThreads.Num());
+			check(!WorkerThreads);
 			check(!WorkerLocalQueues.Num());
 			check(!WorkerEvents.Num());
 			check(NextWorkerId == 0);
@@ -249,13 +281,13 @@ namespace LowLevelTasks
 			FSchedulerTls::GetTlsValuesRef().LocalQueue = GameThreadLocalQueue.Get();
 
 			WorkerEvents.SetNum(MaxWorkers);
-			WorkerLocalQueues.Reserve(MaxWorkers);
-			WorkerThreads.SetNum(MaxWorkers);
+			WorkerLocalQueues.SetNum(MaxWorkers);
+			WorkerThreads.Reset(new std::atomic<FThread*>[MaxWorkers]);
 
 			auto CreateThread =
 				[this, IsForkable](Private::ELocalQueueType LocalQueueType, const TCHAR* ThreadGroup, const TCHAR* Prefix, std::atomic<int32>& CreationIndex, int32 NumWorkers, int32 NumMaxWorkers, EThreadPriority Priority, uint64 Affinity)
 				{
-					UE::TUniqueLock Lock(WorkerCreationCS);
+					TRACE_CPUPROFILER_EVENT_SCOPE(CreateWorkerThread);
 					LLM_SCOPE_BYNAME(TEXT("EngineMisc/WorkerThreads"));
 
 					// Thread creation can end up waiting, we don't want to recursively oversubscribe if that happens.
@@ -276,7 +308,7 @@ namespace LowLevelTasks
 
 					uint32 WorkerId = NextWorkerId++;
 					UE::Trace::ThreadGroupBegin(ThreadGroup);
-					WorkerLocalQueues.Emplace(QueueRegistry, LocalQueueType);
+					WorkerLocalQueues[WorkerId].Init(QueueRegistry, LocalQueueType);
 					WorkerEvents[WorkerId].bIsStandby = bIsStandbyWorker;
 					WorkerThreads[WorkerId] =
 						CreateWorker(
@@ -412,7 +444,7 @@ namespace LowLevelTasks
 
 			// We wait on threads to exit, once we're done with that
 			// it means no more threads can possibly get created.
-			for (std::atomic<FThread*>& ThreadEntry : WorkerThreads)
+			for (std::atomic<FThread*>& ThreadEntry : TArrayView<std::atomic<FThread*>>(WorkerThreads.Get(), WorkerLocalQueues.Num()))
 			{
 				if (FThread* Thread = ThreadEntry.exchange(nullptr))
 				{
@@ -508,9 +540,15 @@ namespace LowLevelTasks
 			if ((bIsBackgroundTask && !bIsBackgroundWorker) || bIsStandbyWorker)
 			{
 				QueuePreference = EQueuePreference::GlobalQueuePreference;
-			}
 
-			bWakeUpWorker |= bIsStandbyWorker || CachedLocalQueue == nullptr;
+				// Always wake up a worker if we're scheduling a background task from a foreground thread
+				// since foreground threads are not allowed to process them.
+				bWakeUpWorker = true;
+			}
+			else
+			{
+				bWakeUpWorker |= CachedLocalQueue == nullptr;
+			}
 
 			// Always force local queue usage when launching from the game thread to minimize cost.
 			if (CachedLocalQueue && CachedLocalQueue == GameThreadLocalQueue.Get())
@@ -625,11 +663,6 @@ namespace LowLevelTasks
 	{
 		FTlsValues& LocalTlsValues = FSchedulerTls::GetTlsValuesRef();
 		return LocalTlsValues.WorkerType != FSchedulerTls::EWorkerType::None && LocalTlsValues.ActiveScheduler == this;
-	}
-
-	bool FSchedulerTls::IsBusyWaiting()
-	{
-		return false;
 	}
 
 	template<typename QueueType, FTask* (QueueType::*DequeueFunction)(bool), bool bIsStandbyWorker>
@@ -789,17 +822,5 @@ namespace LowLevelTasks
 		LocalTlsValues.SetStandbyWorker(false);
 		LocalTlsValues.WorkerType = FSchedulerTls::EWorkerType::None;
 		FMemory::ClearAndDisableTLSCachesOnCurrentThread();
-	}
-
-	void FScheduler::BusyWaitInternal(const FConditional& Conditional, bool ForceAllowBackgroundWork)
-	{
-		TRACE_CPUPROFILER_EVENT_SCOPE(FScheduler::BusyWaitInternal);
-		CSV_SCOPED_TIMING_STAT(Scheduler, BusyWait);
-
-		FOversubscriptionScope _;
-		while (!Conditional())
-		{
-			FPlatformProcess::YieldThread();
-		}
 	}
 }

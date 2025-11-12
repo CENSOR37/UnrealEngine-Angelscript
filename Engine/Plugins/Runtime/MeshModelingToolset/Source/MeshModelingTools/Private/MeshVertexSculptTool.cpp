@@ -10,14 +10,17 @@
 #include "Async/ParallelFor.h"
 #include "Async/Async.h"
 #include "Selections/MeshConnectedComponents.h"
+#include "Algo/Unique.h"
 
 #include "MeshWeights.h"
 #include "DynamicMesh/MeshNormals.h"
 #include "DynamicMesh/MeshIndexUtil.h"
 #include "Parameterization/MeshPlanarSymmetry.h"
 #include "Util/BufferUtil.h"
+#include "Util/UniqueIndexSet.h"
 #include "AssetUtils/Texture2DUtil.h"
 #include "ToolSetupUtil.h"
+#include "Drawing/PreviewGeometryActor.h"
 
 #include "BaseGizmos/BrushStampIndicator.h"
 #include "PreviewMesh.h"
@@ -62,6 +65,16 @@ namespace
 #endif
 }
 
+namespace MeshVertexSculptToolLocals
+{
+	const FString& OctreePointSetID(TEXT("OctreePointSet"));
+	const FString& OctreeLineSetID(TEXT("OctreeLineSet"));
+
+	static FAutoConsoleVariable EnableOctreeVisuals(TEXT("modeling.Sculpting.EnableOctreeVisuals"), false, TEXT("Enable visualizing the octree used for determining ROIs."));
+	static FAutoConsoleVariable DisableOctreeUpdates(TEXT("modeling.Sculpting.DisableOctreeUpdates"), false, TEXT("Disable updating the octree during sculpting"));
+	static FAutoConsoleVariable OctreeRootCellSizeOverride(TEXT("modeling.Sculpting.OctreeRootCellSizeOverride"), 0.0f, TEXT("If greater than 0.0, set octree root cell size to this value instead of auto-computing."));
+	static FAutoConsoleVariable OctreeTreeDepthOverride(TEXT("modeling.Sculpting.OctreeTreeDepthOverride"), 0, TEXT("If greater than 0, set octree tree depth to this value instead of auto-computing."));
+}
 
 /*
  * ToolBuilder
@@ -132,7 +145,9 @@ void UMeshVertexSculptTool::Setup()
 	InitialBoundsMaxDim = Bounds.MaxDim();
 
 	// initialize dynamic octree
-	TFuture<void> InitializeOctree = Async(VertexSculptToolAsyncExecTarget, [SculptMesh, Bounds, this]()
+	float RootCellSizeOverride = FMath::Abs(MeshVertexSculptToolLocals::OctreeRootCellSizeOverride->GetFloat());	
+	int TreeDepthOverride = FMath::Abs(MeshVertexSculptToolLocals::OctreeTreeDepthOverride->GetInt());
+	TFuture<void> InitializeOctree = Async(VertexSculptToolAsyncExecTarget, [SculptMesh, Bounds, RootCellSizeOverride, TreeDepthOverride, this]()
 	{
 		if (SculptMesh->TriangleCount() > 100000)
 		{
@@ -144,6 +159,16 @@ void UMeshVertexSculptTool::Setup()
 			Octree.RootDimension = InitialBoundsMaxDim / 2.0;
 			Octree.SetMaxTreeDepth(8);
 		}
+
+		if (!FMath::IsNearlyZero(RootCellSizeOverride))
+		{
+			Octree.RootDimension = RootCellSizeOverride;
+		}
+		if (TreeDepthOverride > 0)
+		{
+			Octree.SetMaxTreeDepth(TreeDepthOverride);
+		}
+
 		Octree.Initialize(SculptMesh);
 		//Octree.CheckValidity(EValidityCheckFailMode::Check, true, true);
 		//FDynamicMeshOctree3::FStatistics Stats;
@@ -189,6 +214,10 @@ void UMeshVertexSculptTool::Setup()
 	// initialize render decomposition
 	TFuture<void> InitializeRenderDecomp = Async(VertexSculptToolAsyncExecTarget, [SculptMesh, &MaterialSet, this]()
 	{
+		if (SculptMesh->TriangleCount() == 0)
+		{
+			return;
+		}
 		TUniquePtr<FMeshRenderDecomposition> Decomp = MakeUnique<FMeshRenderDecomposition>();
 		FMeshRenderDecomposition::BuildChunkedDecomposition(SculptMesh, &MaterialSet, *Decomp);
 		Decomp->BuildAssociations(SculptMesh);
@@ -258,7 +287,7 @@ void UMeshVertexSculptTool::Setup()
 
 	RegisterBrushes();
 
-	if (DefaultPrimaryBrushID >= 0 && ensure(SculptProperties->PrimaryBrushID < RegisteredPrimaryBrushTypes.Num()))
+	if (DefaultPrimaryBrushID >= 0 && ensure(BrushOpFactories.Contains(DefaultPrimaryBrushID)))
 	{
 		SculptProperties->PrimaryBrushID = DefaultPrimaryBrushID;
 	}
@@ -329,7 +358,7 @@ void UMeshVertexSculptTool::RegisterBrushes()
 		NewObject<UMoveBrushOpProps>(this));
 
 	RegisterBrushType((int32)EMeshVertexSculptBrushType::Offset, LOCTEXT("Offset", "SculptN"),
-		MakeUnique<FLambdaMeshSculptBrushOpFactory>([this]() { return MakeUnique<FSurfaceSculptBrushOp>(BaseMeshQueryFunc); }),
+		MakeUnique<TBasicMeshSculptBrushOpFactory<UE::Geometry::FSingleNormalSculptBrushOp>>(),
 		NewObject<UStandardSculptBrushOpProps>(this));
 
 	RegisterBrushType((int32)EMeshVertexSculptBrushType::SculptView, LOCTEXT("SculptView", "SculptV"),
@@ -337,12 +366,20 @@ void UMeshVertexSculptTool::RegisterBrushes()
 		NewObject<UViewAlignedSculptBrushOpProps>(this));
 
 	RegisterBrushType((int32)EMeshVertexSculptBrushType::SculptMax, LOCTEXT("SculptMax", "SculptMx"),
-		MakeUnique<FLambdaMeshSculptBrushOpFactory>([this]() { return MakeUnique<FSurfaceMaxSculptBrushOp>(BaseMeshQueryFunc); }),
+		MakeUnique<FLambdaMeshSculptBrushOpFactory>([this]() { return MakeUnique<UE::Geometry::FSingleNormalMaxSculptBrushOp>(BaseMeshQueryFunc); }),
 		NewObject<USculptMaxBrushOpProps>(this));
 
 	RegisterBrushType((int32)EMeshVertexSculptBrushType::Inflate, LOCTEXT("Inflate", "Inflate"),
 		MakeUnique<TBasicMeshSculptBrushOpFactory<FInflateBrushOp>>(),
 		NewObject<UInflateBrushOpProps>(this));
+
+	RegisterBrushType((int32)EMeshVertexSculptBrushType::InflateStroke, LOCTEXT("InflateStroke", "InflateSt"),
+		MakeUnique<FLambdaMeshSculptBrushOpFactory>([this]() { return MakeUnique<FSurfaceSculptBrushOp>(BaseMeshQueryFunc); }),
+		NewObject<USculptMaxBrushOpProps>(this));
+
+	RegisterBrushType((int32)EMeshVertexSculptBrushType::InflateMax, LOCTEXT("InflateMax", "InflateMax"),
+		MakeUnique<FLambdaMeshSculptBrushOpFactory>([this]() { return MakeUnique<FSurfaceMaxSculptBrushOp>(BaseMeshQueryFunc); }),
+		NewObject<USculptMaxBrushOpProps>(this));
 
 	RegisterBrushType((int32)EMeshVertexSculptBrushType::Pinch, LOCTEXT("Pinch", "Pinch"),
 		MakeUnique<TBasicMeshSculptBrushOpFactory<FPinchBrushOp>>(),
@@ -380,17 +417,11 @@ void UMeshVertexSculptTool::RegisterBrushes()
 		MakeUnique<TBasicMeshSculptBrushOpFactory<FTwistKelvinletBrushOp>>(),
 		NewObject<UTwistKelvinletBrushOpProps>(this));
 
-	if (ISceneComponentBackedTarget* SceneComponentTarget = Cast<ISceneComponentBackedTarget>(Target))
+	if (DoesTargetHaveSculptLayers())
 	{
-		if (IMeshSculptLayersManager* SculptLayersManager = Cast<IMeshSculptLayersManager>(SceneComponentTarget->GetOwnerSceneComponent()))
-		{
-			if (SculptLayersManager->HasSculptLayers())
-			{
-				RegisterBrushType((int32)EMeshVertexSculptBrushType::EraseSculptLayer, LOCTEXT("EraseSculptLayer", "EraseSculptLayer"),
-					MakeUnique<TBasicMeshSculptBrushOpFactory<FEraseSculptLayerBrushOp>>(),
-					NewObject<UEraseSculptLayerBrushOpProps>(this));
-			}
-		}
+		RegisterBrushType((int32)EMeshVertexSculptBrushType::EraseSculptLayer, LOCTEXT("EraseSculptLayer", "EraseSculptLayer"),
+			MakeUnique<TBasicMeshSculptBrushOpFactory<FEraseSculptLayerBrushOp>>(),
+			NewObject<UEraseSculptLayerBrushOpProps>(this));
 	}
 
 	// secondary brushes
@@ -407,6 +438,12 @@ FString UMeshVertexSculptTool::GetPropertyCacheIdentifier() const
 
 void UMeshVertexSculptTool::Shutdown(EToolShutdownType ShutdownType)
 {
+	if (OctreeGeometry)
+	{
+		OctreeGeometry->Disconnect();
+		OctreeGeometry = nullptr;
+	}
+
 	if (DynamicMeshComponent != nullptr)
 	{
 		DynamicMeshComponent->OnMeshChanged.Remove(OnDynamicMeshComponentChangedHandle);
@@ -437,8 +474,8 @@ void UMeshVertexSculptTool::UpdateToolMeshes(TFunctionRef<TUniquePtr<FMeshRegion
 	if (AllowToolMeshUpdates())
 	{
 		// have to wait for any outstanding stamp/undo update to finish...
-		WaitForPendingStampUpdate();
-		WaitForPendingUndoRedo();
+		WaitForPendingStampUpdateConst();
+		WaitForPendingUndoRedoUpdate();
 
 		TUniquePtr<FMeshRegionChangeBase> Change = UpdateMesh(*GetSculptMesh(), 0);
 		// A change was created -- emit it to the tool manager and update associated data structures, etc
@@ -451,7 +488,7 @@ void UMeshVertexSculptTool::UpdateToolMeshes(TFunctionRef<TUniquePtr<FMeshRegion
 			NewChange->WrappedChange = MoveTemp(Change);
 			NewChange->BeforeModify = [this](bool bRevert)
 			{
-				this->WaitForPendingUndoRedo();
+				this->WaitForPendingUndoRedoUpdate();
 			};
 			// Note this change should be in the context of a larger transaction, so the text isn't that important
 			GetToolManager()->EmitObjectChange(DynamicMeshComponent, MoveTemp(NewChange), LOCTEXT("UpdateVertexSculptMesh", "Updated Mesh"));
@@ -550,7 +587,7 @@ void UMeshVertexSculptTool::SetRegionFilterType(int32 Identifier)
 
 void UMeshVertexSculptTool::OnBeginStroke(const FRay& WorldRay)
 {
-	WaitForPendingUndoRedo();		// cannot start stroke if there is an outstanding undo/redo update
+	WaitForPendingUndoRedoUpdate();		// cannot start stroke if there is an outstanding undo/redo update
 
 	UpdateBrushPosition(WorldRay);
 
@@ -622,6 +659,8 @@ void UMeshVertexSculptTool::OnCancelStroke()
 
 	delete ActiveVertexChange;
 	ActiveVertexChange = nullptr;
+
+	LongTransactions.Close(GetToolManager());
 }
 
 // The first part of UpdateROI, which updates TriangleROIArray to be triangles
@@ -636,6 +675,9 @@ void UMeshVertexSculptTool::UpdateRangeQueryTriBuffer(const FFrame3d& LocalFrame
 	{
 		// If we're requiring connectivity, and we didn't hit a triangle to start with, then we shouldn't
 		//  move any triangles.
+		// Make sure TriangleROIArray is not in use, as we're about to clear it
+		WaitForPendingStampUpdateConst();
+		
 		VertexROI.Reset();
 		TriangleROIArray.Reset();
 		SymmetricVertexROI.Reset();
@@ -872,7 +914,8 @@ void UMeshVertexSculptTool::UpdateRangeQueryTriBuffer(const FFrame3d& LocalFrame
 				}
 			}
 		}
-
+		// Make sure TriangleROIArray is not in use, as we're about to change it
+		WaitForPendingStampUpdateConst();
 		TriangleROIBuilder.SwapValuesWith(TriangleROIArray);
 	}
 
@@ -912,6 +955,8 @@ void UMeshVertexSculptTool::UpdateRangeQueryTriBuffer(const FFrame3d& LocalFrame
 			}
 		}
 		VertexROIBuilder.SwapValuesWith(VertexROI);
+		// Make sure TriangleROIArray is not in use, as we're about to change it
+		WaitForPendingStampUpdateConst();
 		TriangleROIBuilder.SwapValuesWith(TriangleROIArray);
 	}
 #endif
@@ -1205,7 +1250,7 @@ TFuture<void> UMeshVertexSculptTool::ApplyStamp()
 
 
 
-bool UMeshVertexSculptTool::IsHitTriangleBackFacing(int32 TriangleID, const FDynamicMesh3* QueryMesh)
+bool UMeshVertexSculptTool::IsHitTriangleBackFacing(int32 TriangleID, const FDynamicMesh3* QueryMesh) const
 {
 	if (TriangleID != IndexConstants::InvalidID)
 	{
@@ -1223,10 +1268,12 @@ bool UMeshVertexSculptTool::IsHitTriangleBackFacing(int32 TriangleID, const FDyn
 }
 
 
-int32 UMeshVertexSculptTool::FindHitSculptMeshTriangle(const FRay3d& LocalRay)
+int32 UMeshVertexSculptTool::FindHitSculptMeshTriangleConst(const FRay3d& LocalRay) const
 {
-	// need this to finish before we can touch Octree
-	WaitForPendingStampUpdate();
+	// have to wait for any outstanding stamp update to finish...
+	WaitForPendingStampUpdateConst();
+	// wait for previous Undo to finish (possibly never hit because the change records do it?)
+	WaitForPendingUndoRedoUpdate();
 
 	int32 HitTID = Octree.FindNearestHitObject(LocalRay);
 	if (GetBrushCanHitBackFaces() == false && IsHitTriangleBackFacing(HitTID, GetSculptMesh()))
@@ -1236,7 +1283,7 @@ int32 UMeshVertexSculptTool::FindHitSculptMeshTriangle(const FRay3d& LocalRay)
 	return HitTID;
 }
 
-int32 UMeshVertexSculptTool::FindHitTargetMeshTriangle(const FRay3d& LocalRay)
+int32 UMeshVertexSculptTool::FindHitTargetMeshTriangleConst(const FRay3d& LocalRay) const
 {
 	int32 HitTID = BaseMeshSpatial.FindNearestHitObject(LocalRay);
 	if (GetBrushCanHitBackFaces() == false && IsHitTriangleBackFacing(HitTID, GetBaseMesh()))
@@ -1373,6 +1420,16 @@ void UMeshVertexSculptTool::DrawHUD(FCanvas* Canvas, IToolsContextRenderAPI* Ren
 	}
 }
 
+namespace VertexSculptAsyncHelpers
+{
+	template<typename CallableType, typename TGateFutureType>
+	auto ChainedAsync(TFuture<TGateFutureType>&& GateFuture,  EAsyncExecution Execution, CallableType&& Callable) -> TFuture<decltype(Forward<CallableType>(Callable)())>
+	{
+		GateFuture.Wait();
+		return Async(Execution, Callable);
+	}
+
+}
 
 void UMeshVertexSculptTool::OnTick(float DeltaTime)
 {
@@ -1384,7 +1441,7 @@ void UMeshVertexSculptTool::OnTick(float DeltaTime)
 	if (bUndoUpdatePending)
 	{
 		// wait for updates
-		WaitForPendingUndoRedo();
+		WaitForPendingUndoRedoUpdate();
 
 		// post rendering update
 		DynamicMeshComponent->FastNotifyTriangleVerticesUpdated(AccumulatedTriangleROI,
@@ -1392,7 +1449,6 @@ void UMeshVertexSculptTool::OnTick(float DeltaTime)
 		GetToolManager()->PostInvalidation();
 
 		// ignore stamp and wait for next tick to do anything else
-		bUndoUpdatePending = false;
 		return;
 	}
 
@@ -1403,104 +1459,129 @@ void UMeshVertexSculptTool::OnTick(float DeltaTime)
 		bTargetDirty = false;
 	}
 
-	if (InStroke())
-	{
-		//UE_LOG(LogTemp, Warning, TEXT("dt is %.3f, tick fps %.2f - roi size %d/%d"), DeltaTime, 1.0 / DeltaTime, VertexROI.Num(), TriangleROI.Num());
-		TRACE_CPUPROFILER_EVENT_SCOPE(VtxSculptTool_Tick_StrokeUpdate);
-		FDynamicMesh3* Mesh = GetSculptMesh();
+	FDynamicMesh3* Mesh = GetSculptMesh();
+	const FDynamicMeshNormalOverlay* Normals = Mesh->HasAttributes() ? Mesh->Attributes()->PrimaryNormals() : nullptr;
+	const bool bUsingOverlayNormalsOut = Normals != nullptr;
+	TFuture<void> AccumulateROI;
+	TFuture<void> NormalsROI;
+	TArray<TArray<int>> TriangleROIArrays;
+	FUniqueIndexSet TriangleROISet;
 
-		// update brush position
-		if (UpdateStampPosition(GetPendingStampRayWorld()) == false)
+	auto PreExecuteStampOperation = [this, Mesh, &TriangleROISet](int StampCount)
+	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(VtxSculptTool_Tick_PreStrokeUpdate);
+		// need to make sure previous stamp finished
+		WaitForPendingStampUpdateConst();
+
+		TriangleROISet.Initialize(Mesh->TriangleCount(), (Mesh->TriangleCount() * 0.1) );
+	};
+
+
+	auto ExecuteStampOperation = [this, Mesh, bUsingOverlayNormalsOut, &AccumulateROI, &NormalsROI, &TriangleROISet](int StampIndex, const FRay& StampRay)
+	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(VtxSculptTool_Tick_StrokeUpdate);
 		{
-			return;
+			TRACE_CPUPROFILER_EVENT_SCOPE(VtxSculptTool_Tick_UpdateROI);
+			// update sculpt ROI
+			UpdateROI(CurrentStamp.LocalFrame);
 		}
-		UpdateStampPendingState();
-		if (IsStampPending() == false)
+
+		// Instead of figuring out which triangles are unique here, we're going to simply accumulate the stamp ROIs in place
 		{
-			return;
+			TRACE_CPUPROFILER_EVENT_SCOPE(VtxSculptTool_Tick_AccumROIWrapper);
+			AccumulateROI = VertexSculptAsyncHelpers::ChainedAsync(MoveTemp(AccumulateROI), VertexSculptToolAsyncExecTarget, [this, StampIndex, &TriangleROISet, TriangleROIArrayCopy = TriangleROIArray]()
+				{
+					TRACE_CPUPROFILER_EVENT_SCOPE(VtxSculptTool_Tick_AccumROI);
+					for (const int& Tid : TriangleROIArrayCopy)
+					{
+						TriangleROISet.Add(Tid);
+					}
+				});
 		}
 
 		// need to make sure previous stamp finished
-		WaitForPendingStampUpdate();
+		WaitForPendingStampUpdateConst();
 
-		// update sculpt ROI
-		UpdateROI(CurrentStamp.LocalFrame);
-
-		// Append updated ROI to modified region (async). For some reason this is very expensive,
-		// maybe because of TSet? but we have a lot of time to do it.
-		TFuture<void> AccumulateROI = Async(VertexSculptToolAsyncExecTarget, [this]()
+		// Nathan - Hypothetically we can apply more than one stamp at a time, but this would require
+		// understanding which stamps do and don't overlap. Any non-overlapping stamps technically
+		// could be applied in parallel.
+		TFuture<void> UpdateChangeFuture;
 		{
-			TRACE_CPUPROFILER_EVENT_SCOPE(VtxSculptTool_Tick_AccumROI);
-			for (int32 tid : TriangleROIArray)
-			{
-				AccumulatedTriangleROI.Add(tid);
-			}
-		});
+			TRACE_CPUPROFILER_EVENT_SCOPE(VtxSculptTool_Tick_ApplyStamp);
+			UpdateChangeFuture = ApplyStamp();
+		}
 
-		// Start precomputing the normals ROI. This is currently the most expensive single thing we do next
-		// to Octree re-insertion, despite it being almost trivial. Why?!?
-		bool bUsingOverlayNormalsOut = false;
-		TFuture<void> NormalsROI = Async(VertexSculptToolAsyncExecTarget, [Mesh, &bUsingOverlayNormalsOut, this]()
 		{
-			TRACE_CPUPROFILER_EVENT_SCOPE(VtxSculptTool_Tick_NormalsROI);
+			TRACE_CPUPROFILER_EVENT_SCOPE(VtxSculptTool_Tick_ApplyStampWait);
+			UpdateChangeFuture.Wait();
+		}
+	};
 
-			//UE::SculptUtil::PrecalculateNormalsROI(Mesh, TriangleROIArray, NormalsROIBuilder, bUsingOverlayNormals, false);
-			UE::SculptUtil::PrecalculateNormalsROI(Mesh, TriangleROIArray, NormalsFlags, bUsingOverlayNormalsOut, false);
-		});
+	auto PostExecuteStampOperation = [this, Mesh, bUsingOverlayNormalsOut, &AccumulateROI, &NormalsROI,  &TriangleROISet]()
+	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(VtxSculptTool_Tick_PostStrokeUpdate);
 
 		// NOTE: you might try to speculatively do the octree remove here, to save doing it later on Reinsert().
 		// This will not improve things, as Reinsert() checks if it needs to actually re-insert, which avoids many
 		// removes, and does much of the work of Remove anyway.
-
-		// Apply the stamp. This will return a future that is updating the vertex-change record, 
-		// which can run until the end of the frame, as it is using cached information
-		TFuture<void> UpdateChangeFuture = ApplyStamp();
-
+		// 
 		// begin octree rebuild calculation
-		StampUpdateOctreeFuture = Async(VertexSculptToolAsyncExecTarget, [this]()
+		if (!MeshVertexSculptToolLocals::DisableOctreeUpdates->GetBool())
 		{
-			TRACE_CPUPROFILER_EVENT_SCOPE(VtxSculptTool_Tick_OctreeReinsert);
-			Octree.ReinsertTrianglesParallel(TriangleROIArray, OctreeUpdateTempBuffer, OctreeUpdateTempFlagBuffer);
-		});
-		bStampUpdatePending = true;
-		//TFuture<void> OctreeRebuild = Async(VertexSculptToolAsyncExecTarget, [&]()
-		//{
-		//	TRACE_CPUPROFILER_EVENT_SCOPE(VtxSculptTool_Tick_OctreeReinsert);
-		//	Octree.ReinsertTriangles(TriangleROIArray);
-		//});
+			// We've run into cases where we got to here before the previous octree future finished
+			//  executing, so make sure that the previous one is done.
+			WaitForPendingStampUpdateConst();
 
-		// TODO: first step of RecalculateROINormals() is to convert TriangleROI into vertex or element ROI.
-		// We can do this while we are computing stamp!
+			StampUpdateOctreeFuture = Async(VertexSculptToolAsyncExecTarget, [this]()
+			{
+				TRACE_CPUPROFILER_EVENT_SCOPE(VtxSculptTool_Tick_OctreeReinsert);
+				Octree.ReinsertTrianglesParallel(TriangleROIArray, OctreeUpdateTempBuffer, OctreeUpdateTempFlagBuffer);
+				bOctreeUpdated = true;
+			});
+		}
+
+		// Prepare list of triangles to process after all stamps are applied
+		AccumulateROI.Wait();
+		TArray<int> AccumulatedTriangleROIArray;
+		TriangleROISet.SwapValuesWith(AccumulatedTriangleROIArray);
 
 		// precompute dynamic mesh update info
 		TArray<int32> RenderUpdateSets; FAxisAlignedBox3d RenderUpdateBounds;
-		TFuture<bool> RenderUpdatePrecompute = DynamicMeshComponent->FastNotifyTriangleVerticesUpdated_TryPrecompute(
-				TriangleROIArray, RenderUpdateSets, RenderUpdateBounds);
+		TFuture<bool> RenderUpdatePrecompute;
+		{
+			TRACE_CPUPROFILER_EVENT_SCOPE(VtxSculptTool_Tick_PrecomputeUpdateMesh);
+			RenderUpdatePrecompute = DynamicMeshComponent->FastNotifyTriangleVerticesUpdated_TryPrecompute(
+				AccumulatedTriangleROIArray, RenderUpdateSets, RenderUpdateBounds);
+		}
 
 		// recalculate normals. This has to complete before we can update component
 		// (in fact we could do it per-chunk...)
 		{
 			TRACE_CPUPROFILER_EVENT_SCOPE(VtxSculptTool_Tick_RecalcNormals);
 			NormalsROI.Wait();
-			UE::SculptUtil::RecalculateROINormals(Mesh, NormalsFlags, bUsingOverlayNormalsOut);
-			//UE::SculptUtil::RecalculateROINormals(Mesh, NormalsROIBuilder.Indices(), bUsingOverlayNormals);
+			UE::SculptUtil::RecalculateROINormalForTriangles(Mesh, AccumulatedTriangleROIArray, bUsingOverlayNormalsOut);
 		}
 
 		{
-			TRACE_CPUPROFILER_EVENT_SCOPE(VtxSculptTool_Tick_UpdateMesh);
+			TRACE_CPUPROFILER_EVENT_SCOPE(VtxSculptTool_Tick_UpdateMesh);	
 			RenderUpdatePrecompute.Wait();
-			DynamicMeshComponent->FastNotifyTriangleVerticesUpdated_ApplyPrecompute(TriangleROIArray,
+			DynamicMeshComponent->FastNotifyTriangleVerticesUpdated_ApplyPrecompute(AccumulatedTriangleROIArray,
 				EMeshRenderAttributeFlags::Positions | EMeshRenderAttributeFlags::VertexNormals,
 				RenderUpdatePrecompute, RenderUpdateSets, RenderUpdateBounds);
 
 			GetToolManager()->PostInvalidation();
 		}
 
-		// we don't really need to wait for these to happen to end Tick()...
-		UpdateChangeFuture.Wait();
-		AccumulateROI.Wait();
-	} 
-	else if (bTargetDirty)
+		AccumulatedTriangleROI.Append(AccumulatedTriangleROIArray);
+	};
+	
+	ProcessPerTickStamps(
+		[this](const FRay& StampRay) -> bool {
+			return UpdateStampPosition(StampRay);
+		}, PreExecuteStampOperation, ExecuteStampOperation, PostExecuteStampOperation);
+
+
+	if (InStroke() == false && bTargetDirty)
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(VtxSculptTool_Tick_UpdateTarget);
 		check(InStroke() == false);
@@ -1512,16 +1593,73 @@ void UMeshVertexSculptTool::OnTick(float DeltaTime)
 		bTargetDirty = false;
 	}
 
+
+	if (MeshVertexSculptToolLocals::EnableOctreeVisuals->GetBool())
+	{
+		if (!OctreeGeometry)
+		{
+			// Set up all the components we need to visualize things.
+			OctreeGeometry = NewObject<UPreviewGeometry>();
+			OctreeGeometry->CreateInWorld(TargetWorld, FTransform());
+
+			// These visualize the current spline edges that would be extracted
+			OctreeGeometry->AddPointSet(MeshVertexSculptToolLocals::OctreePointSetID);
+			OctreeGeometry->AddLineSet(MeshVertexSculptToolLocals::OctreeLineSetID);
+		}
+
+		ULineSetComponent* OctreeLineSet = OctreeGeometry->FindLineSet(MeshVertexSculptToolLocals::OctreeLineSetID);
+
+		if (bOctreeUpdated)
+		{
+			OctreeLineSet->Clear();
+
+			if (!CutTree)
+			{
+				CutTree = MakeShared<FDynamicMeshOctree3::FTreeCutSet>(Octree.BuildLevelCutSet(0));
+			}
+			else
+			{
+				TArray<FDynamicMeshOctree3::FCellReference> NewCells;
+				Octree.UpdateLevelCutSet(*CutTree, NewCells);
+			}
+
+			int ColorSeed = 0;
+			for (const FDynamicMeshOctree3::FCellReference& CellRef : CutTree->CutCells)
+			{
+				FColor CutColor = FColor::MakeRandomSeededColor(ColorSeed++);
+				Octree.CollectTriangles(CellRef, [this, OctreeLineSet, Mesh, &CutColor](int32 Tid) {
+					FVector A, B, C;
+					Mesh->GetTriVertices(Tid, A, B, C);
+					OctreeLineSet->AddLine(A, B, CutColor, 2.0);
+					OctreeLineSet->AddLine(B, C, CutColor, 2.0);
+					OctreeLineSet->AddLine(C, A, CutColor, 2.0);
+					});
+			}
+
+			bOctreeUpdated = false;
+		}
+	}
+	else
+	{
+		if (OctreeGeometry)
+		{
+			ULineSetComponent* OctreeLineSet = OctreeGeometry->FindLineSet(MeshVertexSculptToolLocals::OctreeLineSetID);
+			if (bOctreeUpdated)
+			{
+				OctreeLineSet->Clear();
+			}
+		}
+	}
+
 }
 
 
 
-void UMeshVertexSculptTool::WaitForPendingStampUpdate()
+void UMeshVertexSculptTool::WaitForPendingStampUpdateConst() const
 {
-	if (bStampUpdatePending)
+	if (StampUpdateOctreeFuture.IsValid() && !StampUpdateOctreeFuture.IsReady())
 	{
 		StampUpdateOctreeFuture.Wait();
-		bStampUpdatePending = false;
 	}
 }
 
@@ -1697,7 +1835,7 @@ void UMeshVertexSculptTool::EndChange()
 	NewChange->WrappedChange = MoveTemp(ActiveVertexChange->Change);
 	NewChange->BeforeModify = [this](bool bRevert)
 	{
-		this->WaitForPendingUndoRedo();
+		this->WaitForPendingUndoRedoUpdate();
 	};
 
 	GetToolManager()->EmitObjectChange(DynamicMeshComponent, MoveTemp(NewChange), LOCTEXT("VertexSculptChange", "Brush Stroke"));
@@ -1720,23 +1858,17 @@ void UMeshVertexSculptTool::SetDefaultPrimaryBrushID(const int32 InPrimaryBrushI
 }
 
 
-void UMeshVertexSculptTool::WaitForPendingUndoRedo()
+void UMeshVertexSculptTool::WaitForPendingUndoRedoUpdate() const
 {
-	if (bUndoUpdatePending)
-	{
-		UndoNormalsFuture.Wait();
-		UndoUpdateOctreeFuture.Wait();
-		UndoUpdateBaseMeshFuture.Wait();
-		bUndoUpdatePending = false;
-	}
+	UndoUpdateFuture.Wait();
 }
 
 void UMeshVertexSculptTool::OnDynamicMeshComponentChanged(UDynamicMeshComponent* Component, const FMeshRegionChangeBase* Change, bool bRevert)
 {
 	// have to wait for any outstanding stamp update to finish...
-	WaitForPendingStampUpdate();
+	WaitForPendingStampUpdateConst();
 	// wait for previous Undo to finish (possibly never hit because the change records do it?)
-	WaitForPendingUndoRedo();
+	WaitForPendingUndoRedoUpdate();
 
 	FDynamicMesh3* Mesh = GetSculptMesh();
 
@@ -1746,6 +1878,9 @@ void UMeshVertexSculptTool::OnDynamicMeshComponentChanged(UDynamicMeshComponent*
 	{
 		UE::Geometry::VertexToTriangleOneRing(Mesh, Vertices, AccumulatedTriangleROI);
 	}, bRevert);
+
+	UndoUpdateFuture.Reset();
+	bUndoUpdatePending = true;
 
 	// start the normal recomputation
 	UndoNormalsFuture = Async(VertexSculptToolAsyncExecTarget, [this, Mesh]()
@@ -1758,6 +1893,7 @@ void UMeshVertexSculptTool::OnDynamicMeshComponentChanged(UDynamicMeshComponent*
 	UndoUpdateOctreeFuture = Async(VertexSculptToolAsyncExecTarget, [this, Mesh]()
 	{
 		Octree.ReinsertTriangles(AccumulatedTriangleROI);
+		bOctreeUpdated = true;
 		return true;
 	});
 
@@ -1768,8 +1904,14 @@ void UMeshVertexSculptTool::OnDynamicMeshComponentChanged(UDynamicMeshComponent*
 		return true;
 	});
 
-	// note that we have a pending update
-	bUndoUpdatePending = true;
+	UndoUpdateFuture = Async(VertexSculptToolAsyncExecTarget, [this]()
+	{
+		UndoNormalsFuture.Wait();
+		UndoUpdateOctreeFuture.Wait();
+		UndoUpdateBaseMeshFuture.Wait();
+		bUndoUpdatePending = false;
+	});
+
 }
 
 
@@ -1789,6 +1931,15 @@ void UMeshVertexSculptTool::UpdateBrushType(int32 BrushID)
 	Builder.AppendLine(BaseMessage);
 
 	SetActivePrimaryBrushType(BrushID);
+
+	// If something went wrong and we were unable to activate the given brush, make sure that we have some kind
+	//  of brush active so we don't crash.
+	if (!PrimaryBrushOp && ensure(!BrushOpFactories.IsEmpty()))
+	{
+		UE_LOG(LogGeometry, Error, TEXT("Sculpt tool was unable to activate chosen brush."));
+		SetActivePrimaryBrushType(BrushOpFactories.CreateIterator()->Key);
+		ensure(PrimaryBrushOp);
+	}
 
 	if (BrushEditBehavior.IsValid())
 	{
@@ -1816,6 +1967,7 @@ void UMeshVertexSculptTool::UpdateBrushType(int32 BrushID)
 		SculptProperties->bCanFreezeTarget = 
 			BrushID == (int32)EMeshVertexSculptBrushType::Offset
 			|| BrushID == (int32)EMeshVertexSculptBrushType::SculptMax || BrushID == (int32)EMeshVertexSculptBrushType::SculptView
+			|| BrushID == (int32)EMeshVertexSculptBrushType::InflateStroke || BrushID == (int32)EMeshVertexSculptBrushType::InflateMax
 			|| BrushID == (int32)EMeshVertexSculptBrushType::Pinch;
 	}
 
@@ -1836,6 +1988,17 @@ void UMeshVertexSculptTool::UpdateBrushType(int32 BrushID)
 	GetToolManager()->DisplayMessage(Builder.ToText(), EToolMessageLevel::UserNotification);
 }
 
+bool UMeshVertexSculptTool::DoesTargetHaveSculptLayers() const
+{
+	if (ISceneComponentBackedTarget* SceneComponentTarget = Cast<ISceneComponentBackedTarget>(Target))
+	{
+		if (IMeshSculptLayersManager* SculptLayersManager = Cast<IMeshSculptLayersManager>(SceneComponentTarget->GetOwnerSceneComponent()))
+		{
+			return SculptLayersManager->HasSculptLayers();
+		}
+	}
+	return false;
+}
 
 
 void UMeshVertexSculptTool::UndoRedo_RestoreSymmetryPossibleState(bool bSetToValue)

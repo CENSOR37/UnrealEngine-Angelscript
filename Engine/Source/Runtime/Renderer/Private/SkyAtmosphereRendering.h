@@ -198,6 +198,7 @@ private:
 	FRDGBufferRef MobileDistantSkyLightLutBuffer = nullptr;
 	FRDGTextureRef RealTimeReflectionCaptureSkyAtmosphereViewLutTexture = nullptr;
 	FRDGTextureRef RealTimeReflectionCaptureCamera360APLutTexture = nullptr;
+
 	FRDGTextureRef TransmittanceLut = nullptr;
 
 	friend class FSceneRenderer;

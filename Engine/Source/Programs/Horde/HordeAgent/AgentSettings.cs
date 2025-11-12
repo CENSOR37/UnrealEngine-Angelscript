@@ -249,6 +249,11 @@ namespace HordeAgent
 		public double CpuMultiplier { get; set; } = 1.0;
 
 		/// <summary>
+		/// Maximum available RAM in gigabytes. Defaults to available RAM.
+		/// </summary>
+		public int? RamGb { get; set; } = null;
+
+		/// <summary>
 		/// Key/value properties in addition to those set internally by the agent
 		/// </summary>
 		public Dictionary<string, string> Properties { get; } = new();
@@ -267,6 +272,11 @@ namespace HordeAgent
 		/// If all interfaces are bound with *, make sure to run process as administrator.
 		/// </summary>
 		public string[] HealthCheckEndpoints { get; set; } = [];
+
+		/// <summary>
+		/// Maximum number of temp storage exports to write in a single request
+		/// </summary>
+		public int? TempStorageMaxBatchSize { get; set; } = null;
 
 		/// <summary>
 		/// Gets the current server settings

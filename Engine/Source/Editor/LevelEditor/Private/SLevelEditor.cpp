@@ -72,6 +72,7 @@
 #include "Elements/SMInstance/SMInstanceElementId.h"
 #include "Elements/SMInstance/SMInstanceElementLevelEditorSelectionCustomization.h"
 #include "DerivedDataEditor.h"
+#include "EditorInteractiveGizmoManager.h"
 #include "ZenEditor.h"
 #include "EditorModeManager.h"
 #include "EditorViewportLayout.h"
@@ -80,10 +81,16 @@
 #include "LevelEditorOutlinerSettings.h"
 #include "IWorldHierarchy.h"
 #include "LevelViewportActions.h"
+#include "EditorDragTools/DragToolsBehaviourSource.h"
 #include "Tools/EdModeInteractiveToolsContext.h"
+#include "Framework/Commands/GenericCommands.h"
+#include "ViewportInteractions/ViewportCommandsInteraction.h"
+#include "ViewportInteractions/ViewportInteractionsBehaviorSource.h"
+#include "ViewportInteractions/ViewportInteractionsUtilities.h"
 
 #define LOCTEXT_NAMESPACE "SLevelEditor"
 
+class UViewportOrbitInteraction;
 static const FName MainFrameModuleName("MainFrame");
 static const FName LevelEditorModuleName("LevelEditor");
 static const FName WorldBrowserHierarchyTab("WorldBrowserHierarchy");
@@ -100,7 +107,20 @@ SLevelEditor::SLevelEditor()
 			SLevelEditor::GetEditorModeManager().GetInteractiveToolsContext())
 	{
 		ModeManagerInteractiveToolsContext->SetDragToolsEnabled(true);
+		ModeManagerInteractiveToolsContext->SetInputToolsEnabled(true);
+
+		RegisterViewportInteractions();
 	}
+
+	// This is used while working with both legacy and ITF interactions. Once ITF is shipped as default, it shouldn't be needed anymore
+	UE::Editor::ViewportInteractions::OnEditorViewportInteractionsActivated().AddRaw(
+		this, &SLevelEditor::RegisterViewportInteractions
+	);
+
+	UEditorInteractiveGizmoManager::OnUsesNewTRSGizmosChangedDelegate().AddLambda([this](bool bInUsesExperimentalGizmos)
+	{
+		RegisterViewportInteractions();
+	});
 }
 
 void SLevelEditor::BindCommands()
@@ -345,31 +365,12 @@ void SLevelEditor::Initialize( const TSharedRef<SDockTab>& OwnerTab, const TShar
 
 	FLevelEditorMenu::MakeLevelEditorMenu(LevelEditorCommands, SharedThis(this));
 
-	SecondaryModeToolbarWidget =
-		SNew(SBorder)
-		.Padding(0.f)
-		.BorderImage(FAppStyle::Get().GetBrush( "NoBorder" ));
-	
-	SecondaryModeToolbarWidget->SetContent(FLevelEditorToolBar::MakeLevelEditorSecondaryModeToolbar(LevelEditorCommands.ToSharedRef(), ModeUILayers));
-		
+
 	ChildSlot
 	[
 		SNew(SVerticalBox)
 		+SVerticalBox::Slot()
-		.Padding(FMargin(0.0f,0.0f,0.0f,2.0f))
-		.AutoHeight()
-		[
-			FLevelEditorToolBar::MakeLevelEditorToolBar(LevelEditorCommands.ToSharedRef(), SharedThis(this))
-		]
-		+SVerticalBox::Slot()
-		.Padding(FMargin(0.0f,0.0f,0.0f,2.0f))
-		.AutoHeight()
-		[
-			SecondaryModeToolbarWidget.ToSharedRef()
-		]
-		+SVerticalBox::Slot()
-		.Padding(4.0f, 2.f, 4.f, 2.f)
-		.FillHeight( 1.0f )
+		.FillHeight(1.0f)
 		[
 			ContentArea
 		]
@@ -473,6 +474,10 @@ SLevelEditor::~SLevelEditor()
 		GUnrealEd->GetSelectedActors()->SetElementSelectionSet(nullptr);
 		GUnrealEd->GetSelectedComponents()->SetElementSelectionSet(nullptr);
 	}
+
+	// This will be likely removed once ITF interactions become the default, and legacy ones are removed/deactivated
+	UE::Editor::ViewportInteractions::OnEditorViewportInteractionsActivated().RemoveAll(this);
+	UEditorInteractiveGizmoManager::OnUsesNewTRSGizmosChangedDelegate().RemoveAll(this);
 }
 
 FText SLevelEditor::GetTabTitle() const
@@ -763,6 +768,24 @@ void SLevelEditor::ResetMostRecentOutliner()
 
 	// No outliners are open currently
 	SceneOutlinerPtr.Reset();
+}
+
+void SLevelEditor::RegisterViewportInteractions() const
+{
+	if (UModeManagerInteractiveToolsContext* const ModeManagerInteractiveToolsContext =
+			SLevelEditor::GetEditorModeManager().GetInteractiveToolsContext())
+	{
+		if (UViewportInteractionsBehaviorSource* InputToolsSource =
+				ModeManagerInteractiveToolsContext->GetViewportInteractionsBehaviorSource())
+		{
+			InputToolsSource->Reset();
+
+			UE::Editor::ViewportInteractions::AddDefaultCameraMovementInteractions(InputToolsSource);
+
+			// make sure to register all BehaviorSources
+			InputToolsSource->RegisterBehaviorSources();
+		}
+	}
 }
 
 TSharedPtr<ISceneOutliner> SLevelEditor::GetMostRecentlyUsedSceneOutliner()
@@ -1724,7 +1747,40 @@ TSharedRef<SWidget> SLevelEditor::RestoreContentArea( const TSharedRef<SDockTab>
 		ensureMsgf(false, TEXT("Some additional testing of that layout file should be done."));
 	}
 	check(ContentAreaWidget.IsValid());
-	return ContentAreaWidget.ToSharedRef();
+
+	SecondaryModeToolbarWidget =
+		SNew(SBorder)
+		.Padding(0.f)
+		.BorderImage(FAppStyle::Get().GetBrush("NoBorder"));
+
+	SecondaryModeToolbarWidget->SetContent(FLevelEditorToolBar::MakeLevelEditorSecondaryModeToolbar(LevelEditorCommands.ToSharedRef(), ModeUILayers));
+
+	TSharedRef<SWidget> LevelEditorContent = SNew(SVerticalBox)
+		+ SVerticalBox::Slot()
+		.Padding(FMargin(0.0f, 0.0f, 0.0f, 2.0f))
+		.AutoHeight()
+		[
+			FLevelEditorToolBar::MakeLevelEditorToolBar(LevelEditorCommands.ToSharedRef(), SharedThis(this))
+		]
+		+ SVerticalBox::Slot()
+		.Padding(FMargin(0.0f, 0.0f, 0.0f, 2.0f))
+		.AutoHeight()
+		[
+			SecondaryModeToolbarWidget.ToSharedRef()
+		]
+		+ SVerticalBox::Slot()
+		.Padding(4.0f, 2.f, 4.f, 2.f)
+		.FillHeight(1.0f)
+		[
+			ContentAreaWidget.ToSharedRef()
+		];
+
+	if (TSharedPtr<SWidget> PanelDrawer = LevelEditorTabManager->RestorePanelDrawer(LevelEditorContent, OwnerWindow))
+	{
+		LevelEditorContent = PanelDrawer.ToSharedRef();
+	}
+
+	return LevelEditorContent;
 }
 
 void SLevelEditor::HandleExperimentalSettingChanged(FName PropertyName)
@@ -2174,10 +2230,10 @@ void SLevelEditor::AddStandaloneLevelViewport( const TSharedRef<SLevelViewport>&
 
 TSharedRef<SWidget> SLevelEditor::CreateActorDetails( const FName TabIdentifier )
 {
-	TSharedRef<SActorDetails> ActorDetails = SNew( SActorDetails, GetMutableElementSelectionSet(), TabIdentifier, LevelEditorCommands, GetTabManager() );
+	TSharedRef<SActorDetails> ActorDetails = SNew( SActorDetails, GetMutableElementSelectionSet(), TabIdentifier, LevelEditorCommands, GetTabManager())
+		.SCSEditorUICustomization(ActorDetailsSCSEditorUICustomization);
 
 	ActorDetails->SetActorDetailsRootCustomization(ActorDetailsObjectFilter, ActorDetailsRootCustomization);
-	ActorDetails->SetSubobjectEditorUICustomization(ActorDetailsSCSEditorUICustomization);
 
 	AllActorDetailPanels.Add( ActorDetails );
 	return ActorDetails;

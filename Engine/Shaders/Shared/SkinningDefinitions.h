@@ -40,6 +40,7 @@ struct FBankBlockHeader
 struct FBankScatterHeader
 {
 	uint BlockLocalIndex;
+	uint BlockSrcBoneMapOffset;
 	uint BlockSrcTransformOffset;
 	uint BlockDstTransformOffset;
 	uint BlockTransformCount : 8;
@@ -60,7 +61,8 @@ struct FBankScatterHeader
 #define UINT_TYPE uint
 #endif
 
-#define USE_COMPRESSED_BONE_TRANSFORM	1
+#define USE_COMPRESSED_BONE_TRANSFORM	0
+#define USE_SKINNING_SCENE_EXTENSION_FOR_NON_NANITE	0
 
 #if USE_COMPRESSED_BONE_TRANSFORM
 struct FCompressedBoneTransform
@@ -75,6 +77,23 @@ struct FCompressedBoneTransform
 #endif
 #endif
 
+#define SKINNING_BUFFER_OFFSET_BITS 22
+#define SKINNING_BUFFER_OFFSET_MAX (1 << SKINNING_BUFFER_OFFSET_BITS)
+
+#define SKINNING_BUFFER_INFLUENCE_BITS 6
+#define SKINNING_BUFFER_INFLUENCE_MAX (1 << SKINNING_BUFFER_INFLUENCE_BITS)
+
+struct FSkinningHeader
+{
+	UINT_TYPE HierarchyBufferOffset   : SKINNING_BUFFER_OFFSET_BITS;
+	UINT_TYPE TransformBufferOffset   : SKINNING_BUFFER_OFFSET_BITS;
+	UINT_TYPE ObjectSpaceBufferOffset : SKINNING_BUFFER_OFFSET_BITS;
+	UINT_TYPE MaxTransformCount       : 16;
+	UINT_TYPE MaxInfluenceCount       : SKINNING_BUFFER_INFLUENCE_BITS;
+	UINT_TYPE UniqueAnimationCount    : 7;
+	UINT_TYPE bHasScale               : 1;
+};
+
 #ifdef __cplusplus
 
 #include "Matrix3x4.h"
@@ -84,7 +103,7 @@ struct FCompressedBoneTransform
 #define ANIM_BANK_CPU_TRANSFORM_PROVIDER_GUID 0xE7D6173D, 0x246F431A, 0x912D384E, 0x156C0D2C
 #define ANIM_RUNTIME_TRANSFORM_PROVIDER_GUID 0xF1508490, 0xFCC24BB9, 0xA9F277B3, 0x1AF766F0
 
-inline void StoreCompressedBoneTransform(FCompressedBoneTransform* CompressedTransform, FMatrix44f& Transform)
+inline void StoreCompressedBoneTransform(FCompressedBoneTransform* CompressedTransform, const FMatrix44f& Transform)
 {
 #if USE_COMPRESSED_BONE_TRANSFORM
 	//TODO: Optimize

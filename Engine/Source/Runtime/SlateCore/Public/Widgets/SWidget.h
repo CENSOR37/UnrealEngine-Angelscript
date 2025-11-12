@@ -63,6 +63,15 @@ DECLARE_DWORD_ACCUMULATOR_STAT_EXTERN(TEXT("Total Widgets"), STAT_SlateTotalWidg
 DECLARE_MEMORY_STAT_EXTERN(TEXT("SWidget Total Allocated Size"), STAT_SlateSWidgetAllocSize, STATGROUP_SlateMemory, SLATECORE_API);
 
 
+/** Type Traits to cover the generic information of a Widget type **/
+template <typename WidgetType>
+struct TWidgetTypeTraits
+{
+	/** Returns true if a widget supports invalidation. **/
+	static constexpr bool SupportsInvalidation() { return false; }
+};
+
+
 enum class EAccessibleType : uint8
 {
 	Main,
@@ -679,10 +688,10 @@ public:
 	/**  */
 	virtual bool ValidatePathToChild(SWidget* InChild) { return true; }
 
-	FORCEINLINE bool IsParentValid() const { return ParentWidgetPtr.IsValid(); }
-	FORCEINLINE TSharedPtr<SWidget> GetParentWidget() const { return ParentWidgetPtr.Pin(); }
+	inline bool IsParentValid() const { return ParentWidgetPtr.IsValid(); }
+	inline TSharedPtr<SWidget> GetParentWidget() const { return ParentWidgetPtr.Pin(); }
 
-	FORCEINLINE TSharedPtr<SWidget> Advanced_GetPaintParentWidget() const { return PersistentState.PaintParent.Pin(); }
+	inline TSharedPtr<SWidget> Advanced_GetPaintParentWidget() const { return PersistentState.PaintParent.Pin(); }
 
 	/**
 	 * Calculates what if any clipping state changes need to happen when drawing this widget.
@@ -779,16 +788,24 @@ public:
 	{ 
 		return LastPaintFrame; 
 	}
+	uint32 Debug_GetLastPrepassFrame() const 
+	{ 
+		return LastPrepassFrame; 
+	}
 private:
 	void Debug_UpdateLastPaintFrame() 
 	{ 
 		LastPaintFrame = GFrameNumber; 
 	}
+	void Debug_UpdateLastPrepassFrame() 
+	{ 
+		LastPrepassFrame = GFrameNumber; 
+	}
 #endif // WITH_SLATE_DEBUGGING
 
 public:
 
-	FORCEINLINE TStatId GetStatID(bool bForDeferredUse = false) const
+	inline TStatId GetStatID(bool bForDeferredUse = false) const
 	{
 #if STATS
 		// this is done to avoid even registering stats for a disabled group (unless we plan on using it later)
@@ -928,7 +945,7 @@ public:
 	}
 
 	/** @return Whether or not this widget is enabled */
-	FORCEINLINE bool IsEnabled() const
+	inline bool IsEnabled() const
 	{
 		return EnabledStateAttribute.Get();
 	}
@@ -989,7 +1006,7 @@ public:
 	 * @return is this widget visible, hidden or collapsed.
 	 * @note this widget can be visible but if a parent is hidden or collapsed, it would not show on screen.
 	 */
-	FORCEINLINE EVisibility GetVisibility() const { return VisibilityAttribute.Get(); }
+	inline EVisibility GetVisibility() const { return VisibilityAttribute.Get(); }
 
 	/** @param InVisibility  should this widget be */
 	SLATECORE_API virtual void SetVisibility(TAttribute<EVisibility> InVisibility);
@@ -1059,20 +1076,20 @@ public:
 #endif
 
 	/** Whether or not a widget is volatile and will update every frame without being invalidated */
-	FORCEINLINE bool IsVolatile() const { return bCachedVolatile; }
+	inline bool IsVolatile() const { return bCachedVolatile; }
 
 	/**
 	 * This widget is volatile because its parent or some ancestor is volatile
 	 * @note only valid if the widget is contained by an InvalidationRoot (the proxy is valid).
 	 */
-	FORCEINLINE bool IsVolatileIndirectly() const { return bInheritedVolatility; }
+	inline bool IsVolatileIndirectly() const { return bInheritedVolatility; }
 
 	/**
 	 * Should this widget always appear as volatile for any layout caching host widget.  A volatile
 	 * widget's geometry and layout data will never be cached, and neither will any children.
 	 * @param bForce should we force the widget to be volatile?
 	 */
-	FORCEINLINE void ForceVolatile(bool bForce)
+	inline void ForceVolatile(bool bForce)
 	{
 		if (bForceVolatile != bForce)
 		{
@@ -1081,7 +1098,7 @@ public:
 		}
 	}
 
-	FORCEINLINE bool ShouldInvalidatePrepassDueToVolatility() { return bVolatilityAlwaysInvalidatesPrepass; }
+	inline bool ShouldInvalidatePrepassDueToVolatility() { return bVolatilityAlwaysInvalidatesPrepass; }
 
 	/**
 	 * Invalidates the widget from the view of a layout caching widget that may own this widget.
@@ -1093,7 +1110,7 @@ public:
 	 * Recalculates volatility of the widget and caches the result.  Should be called any time 
 	 * anything examined by your implementation of ComputeVolatility is changed.
 	 */
-	FORCEINLINE void CacheVolatility()
+	inline void CacheVolatility()
 	{
 		bCachedVolatile = bForceVolatile || ComputeVolatility();
 	}
@@ -1114,7 +1131,7 @@ protected:
 	 */
 	SLATECORE_API bool IsChildWidgetCulled(const FSlateRect& MyCullingRect, const FArrangedWidget& ArrangedChild) const;
 #else
-	FORCEINLINE bool IsChildWidgetCulled(const FSlateRect&, const FArrangedWidget&) const { return false; }
+	inline bool IsChildWidgetCulled(const FSlateRect&, const FArrangedWidget&) const { return false; }
 #endif
 
 protected:
@@ -1129,7 +1146,7 @@ protected:
 	/**
 	 * Recalculates and caches volatility and returns 'true' if the volatility changed.
 	 */
-	FORCEINLINE bool Advanced_InvalidateVolatility()
+	inline bool Advanced_InvalidateVolatility()
 	{
 		const bool bWasDirectlyVolatile = IsVolatile();
 		CacheVolatility();
@@ -1138,13 +1155,13 @@ protected:
 public:
 
 	/** @return the render opacity of the widget. */
-	FORCEINLINE float GetRenderOpacity() const
+	inline float GetRenderOpacity() const
 	{
 		return RenderOpacity;
 	}
 
 	/** @param InOpacity The opacity of the widget during rendering. */
-	FORCEINLINE void SetRenderOpacity(float InRenderOpacity)
+	inline void SetRenderOpacity(float InRenderOpacity)
 	{
 		if(RenderOpacity != InRenderOpacity)
 		{
@@ -1153,18 +1170,18 @@ public:
 		}
 	}
 
-	FORCEINLINE void SetTag(FName InTag)
+	inline void SetTag(FName InTag)
 	{
 		Tag = InTag;
 	}
 
 	/** @return the render transform of the widget. */
-	FORCEINLINE const TOptional<FSlateRenderTransform>& GetRenderTransform() const
+	inline const TOptional<FSlateRenderTransform>& GetRenderTransform() const
 	{
 		return RenderTransformAttribute.Get();
 	}
 
-	FORCEINLINE TOptional<FSlateRenderTransform> GetRenderTransformWithRespectToFlowDirection() const
+	inline TOptional<FSlateRenderTransform> GetRenderTransformWithRespectToFlowDirection() const
 	{
 		if (LIKELY(GSlateFlowDirection == EFlowDirection::LeftToRight))
 		{
@@ -1183,7 +1200,7 @@ public:
 		}
 	}
 
-	FORCEINLINE UE::Slate::FDeprecateVector2DResult GetRenderTransformPivotWithRespectToFlowDirection() const
+	inline UE::Slate::FDeprecateVector2DResult GetRenderTransformPivotWithRespectToFlowDirection() const
 	{
 		FVector2f TransformPivot = UE::Slate::CastToVector2f(RenderTransformPivotAttribute.Get());
 		if (LIKELY(GSlateFlowDirection == EFlowDirection::LeftToRight))
@@ -1199,20 +1216,20 @@ public:
 	}
 
 	/** @param InTransform the render transform to set for the widget (transforms from widget's local space). TOptional<> to allow code to skip expensive overhead if there is no render transform applied. */
-	FORCEINLINE void SetRenderTransform(TAttribute<TOptional<FSlateRenderTransform>> InTransform)
+	inline void SetRenderTransform(TAttribute<TOptional<FSlateRenderTransform>> InTransform)
 	{
 		RenderTransformAttribute.Assign(*this, MoveTemp(InTransform));
 	}
 
 	/** @return the pivot point of the render transform. */
-	FORCEINLINE UE::Slate::FDeprecateVector2DResult GetRenderTransformPivot() const
+	inline UE::Slate::FDeprecateVector2DResult GetRenderTransformPivot() const
 	{
 		FVector2f TransformPivot = UE::Slate::CastToVector2f(RenderTransformPivotAttribute.Get());
 		return TransformPivot;
 	}
 
 	/** @param InTransformPivot Sets the pivot point of the widget's render transform (in normalized local space). */
-	FORCEINLINE void SetRenderTransformPivot(TAttribute<FVector2D> InTransformPivot)
+	inline void SetRenderTransformPivot(TAttribute<FVector2D> InTransformPivot)
 	{
 		RenderTransformPivotAttribute.Assign(*this, MoveTemp(InTransformPivot));
 	}
@@ -1223,7 +1240,7 @@ public:
 	SLATECORE_API void SetClipping(EWidgetClipping InClipping);
 
 	/** @return The current clipping rules for this widget. */
-	FORCEINLINE EWidgetClipping GetClipping() const
+	inline EWidgetClipping GetClipping() const
 	{
 		return Clipping;
 	}
@@ -1234,7 +1251,7 @@ public:
 	SLATECORE_API void SetPixelSnapping(EWidgetPixelSnapping InPixelSnappingMethod);
 
 	/** @return The current pixel snapping rules for this widget. */
-	FORCEINLINE EWidgetPixelSnapping GetPixelSnapping() const
+	inline EWidgetPixelSnapping GetPixelSnapping() const
 	{
 		return PixelSnappingMethod;
 	}
@@ -1243,7 +1260,7 @@ public:
 	 * Sets an additional culling padding that is added to a widget to give more leeway when culling widgets.  Useful if 
 	 * several child widgets have rendering beyond their bounds.
 	 */
-	FORCEINLINE void SetCullingBoundsExtension(const FMargin& InCullingBoundsExtension)
+	inline void SetCullingBoundsExtension(const FMargin& InCullingBoundsExtension)
 	{
 		if (CullingBoundsExtension != InCullingBoundsExtension)
 		{
@@ -1254,7 +1271,7 @@ public:
 	}
 
 	/** @return CullingBoundsExtension */
-	FORCEINLINE FMargin GetCullingBoundsExtension() const
+	inline FMargin GetCullingBoundsExtension() const
 	{
 		return CullingBoundsExtension;
 	}
@@ -1507,8 +1524,26 @@ public:
 	virtual bool Advanced_IsInvalidationRoot() const { return false; }
 	virtual const FSlateInvalidationRoot* Advanced_AsInvalidationRoot() const { return nullptr; }
 
-protected:
 
+#if UE_SLATE_WITH_DYNAMIC_INVALIDATION
+
+	/** Returns true if this widget's class supports invalidation. */
+	SLATECORE_API bool SupportsInvalidation() const;
+
+	/**
+	 * Returns true if this widget and all of its children support invalidation.
+	 * This value is cached and reused unless bUseCachedValue is set to false.
+	 */
+	SLATECORE_API virtual bool SupportsInvalidationRecursive(bool bUseCachedValue = true) const;
+private:
+	/** Fast path to invalidate all parents when a descendant widget is not supporting invalidation.. */
+	SLATECORE_API void SetSelfAndParentAsNotSupportingInvalidationRecursive();
+;
+	/** The cached value of the last SupportsInvalidationRecursive call. */
+	mutable bool CachedSupportsInvalidationRecursive = false;
+#endif
+
+protected:
 	/**
 	 * Hidden default constructor.
 	 *
@@ -1763,6 +1798,14 @@ private:
 	/** Is the PrepassLayoutScaleMultiplier set. */
 	uint8 bPrepassLayoutScaleMultiplierSet : 1;
 
+#if UE_SLATE_WITH_DYNAMIC_INVALIDATION
+	template<class WidgetType, typename RequiredArgsPayloadType>
+	friend struct TSlateDecl;
+
+	// We need to keep this information for each widget as not all widgets have a class to store this information
+	uint8 bSupportsInvalidation : 1 = false;
+#endif
+
 protected:
 	uint8 bHasCustomPrepass : 1;
 
@@ -1860,6 +1903,8 @@ private:
 #if WITH_SLATE_DEBUGGING
 	/** The last time this widget got painted. */
 	uint32 LastPaintFrame = 0;
+	/** The last time this widget got prepassed. */
+	uint32 LastPrepassFrame = 0;
 	/** Flag to help detect when we access an invalid Widget. */
 	uint8 Debug_DestroyedTag = 0xDC;
 #endif // WITH_SLATE_DEBUGGING
@@ -1896,7 +1941,7 @@ private:
 // FGeometry Arranged Widget Inlined Functions
 //=================================================================
 
-FORCEINLINE_DEBUGGABLE FArrangedWidget FGeometry::MakeChild(const TSharedRef<SWidget>& ChildWidget, const UE::Slate::FDeprecateVector2DParameter& InLocalSize, const FSlateLayoutTransform& LayoutTransform) const
+inline FArrangedWidget FGeometry::MakeChild(const TSharedRef<SWidget>& ChildWidget, const UE::Slate::FDeprecateVector2DParameter& InLocalSize, const FSlateLayoutTransform& LayoutTransform) const
 {
 	// If there is no render transform set, use the simpler MakeChild call that doesn't bother concatenating the render transforms.
 	// This saves a significant amount of overhead since every widget does this, and most children don't have a render transform.
@@ -1912,12 +1957,12 @@ FORCEINLINE_DEBUGGABLE FArrangedWidget FGeometry::MakeChild(const TSharedRef<SWi
 	}
 }
 
-FORCEINLINE_DEBUGGABLE FArrangedWidget FGeometry::MakeChild(const TSharedRef<SWidget>& ChildWidget, const FLayoutGeometry& LayoutGeometry) const
+inline FArrangedWidget FGeometry::MakeChild(const TSharedRef<SWidget>& ChildWidget, const FLayoutGeometry& LayoutGeometry) const
 {
 	return MakeChild(ChildWidget, FVector2f(LayoutGeometry.GetSizeInLocalSpace()), LayoutGeometry.GetLocalToParentTransform());
 }
 
-FORCEINLINE_DEBUGGABLE FArrangedWidget FGeometry::MakeChild(const TSharedRef<SWidget>& ChildWidget, const UE::Slate::FDeprecateVector2DParameter& ChildOffset, const UE::Slate::FDeprecateVector2DParameter& InLocalSize, float ChildScale) const
+inline FArrangedWidget FGeometry::MakeChild(const TSharedRef<SWidget>& ChildWidget, const UE::Slate::FDeprecateVector2DParameter& ChildOffset, const UE::Slate::FDeprecateVector2DParameter& InLocalSize, float ChildScale) const
 {
 	// Since ChildOffset is given as a LocalSpaceOffset, we MUST convert this offset into the space of the parent to construct a valid layout transform.
 	// The extra TransformPoint below does this by converting the local offset to an offset in parent space.

@@ -490,9 +490,14 @@ namespace AutomationTool
 					}
 					else
 					{
-						if(File.Exists(SourceName))
+						if (File.Exists(SourceName))
 						{
 							File.Copy(SourceName, TargetName, overwrite: true);
+							if (!OperatingSystem.IsWindows())
+							{
+								// Permissions may not be the same as the source file if the umask filters it, and/or if the file is overwritten
+								File.SetUnixFileMode(TargetName, File.GetUnixFileMode(SourceName));
+							}
 						}
 						else
 						{
@@ -504,6 +509,12 @@ namespace AutomationTool
 					{
 						FileInfo SourceInfo = new FileInfo(SourceName);
 						FileInfo TargetInfo = new FileInfo(TargetName);
+						
+						if (SourceInfo.Attributes.HasFlag(FileAttributes.ReparsePoint))
+						{
+							SourceInfo = (FileInfo)SourceInfo.ResolveLinkTarget(true);
+						}
+
 						if (!bSkipSizeCheck && SourceInfo.Length != TargetInfo.Length)
 						{
 							Logger.LogInformation("Size mismatch {SourceName} = {SourceLength} to {TargetName} = {TargetLength}", SourceName, SourceInfo.Length, TargetName, TargetInfo.Length);

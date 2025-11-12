@@ -13,8 +13,11 @@
 #include "Templates/TypeHash.h"
 #include "Traits/IsCharType.h"
 #include "UObject/NameTypes.h"
+#include "UObject/StructOpsTypeTraits.h"
 
 #include <type_traits>
+
+#include "TopLevelAssetPath.generated.h"
 
 class FCbWriter;
 struct FPropertyTag;
@@ -29,10 +32,12 @@ class UObject;
  *  b) storing an empty FString for a subobject path as FSoftObjectPath allows
  * Can also be used to reference the package itself in which case the second name is NAME_None
  * and the object resolves to the string `/Path/To/Package`
- * This struct is mirrored and exposed to the UE reflection system in NoExportTypes.h
 */
+USTRUCT(BlueprintType, meta = (HasNativeMake = "/Script/Engine.KismetSystemLibrary.MakeTopLevelAssetPath", HasNativeBreak = "/Script/Engine.KismetSystemLibrary.BreakTopLevelAssetPath"))
 struct FTopLevelAssetPath
 {
+	GENERATED_BODY()
+public:
 	FTopLevelAssetPath() { }
 	FTopLevelAssetPath(TYPE_OF_NULLPTR) { }
 
@@ -187,8 +192,10 @@ private:
 	COREUOBJECT_API friend bool LoadFromCompactBinary(FCbFieldView Field, FTopLevelAssetPath& OutPath);
 
 	/** Name of the package containing the asset e.g. /Path/To/Package */
+	UPROPERTY(EditAnywhere, SaveGame, BlueprintReadWrite, Category = TopLevelAssetPath, meta = (AllowPrivateAccess = "true"))
 	FName PackageName;
 	/** Name of the asset within the package e.g. 'AssetName' */
+	UPROPERTY(EditAnywhere, SaveGame, BlueprintReadWrite, Category = TopLevelAssetPath, meta = (AllowPrivateAccess = "true"))
 	FName AssetName;
 
 	COREUOBJECT_API friend void SerializeForLog(FCbWriter& Writer, const FTopLevelAssetPath& Value);
@@ -209,7 +216,7 @@ inline FUtf8StringBuilderBase& operator<<(FUtf8StringBuilderBase& Builder, const
 /** Fast non-alphabetical order that is only stable during this process' lifetime */
 struct FTopLevelAssetPathFastLess
 {
-	FORCEINLINE bool operator()(const FTopLevelAssetPath& A, const FTopLevelAssetPath& B) const
+	UE_FORCEINLINE_HINT bool operator()(const FTopLevelAssetPath& A, const FTopLevelAssetPath& B) const
 	{
 		return A.CompareFast(B) < 0;
 	}
@@ -218,8 +225,19 @@ struct FTopLevelAssetPathFastLess
 /** Slow alphabetical order that is stable / deterministic over process runs */
 struct FTopLevelAssetPathLexicalLess
 {
-	FORCEINLINE bool operator()(const FTopLevelAssetPath& A, const FTopLevelAssetPath& B) const
+	UE_FORCEINLINE_HINT bool operator()(const FTopLevelAssetPath& A, const FTopLevelAssetPath& B) const
 	{
 		return A.Compare(B) < 0;
 	}
+};
+
+template<>
+struct TStructOpsTypeTraits<FTopLevelAssetPath> : public TStructOpsTypeTraitsBase2<FTopLevelAssetPath>
+{
+	enum
+	{
+		WithStructuredSerializeFromMismatchedTag = true,
+		WithExportTextItem = true,
+		WithImportTextItem = true,
+	};
 };

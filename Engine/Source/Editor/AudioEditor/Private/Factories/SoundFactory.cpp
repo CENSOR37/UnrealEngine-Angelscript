@@ -4,6 +4,7 @@
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "Audio.h"
 #include "AudioAnalytics.h"
+#include "AudioEditorPerProjectUserSettings.h"
 #include "Components/AudioComponent.h"
 #include "ContentBrowserModule.h"
 #include "IContentBrowserSingleton.h"
@@ -27,8 +28,11 @@
 #include "AssetToolsModule.h"
 #include "IAssetTools.h"
 #include "Math/NumericLimits.h"
+#include "Widgets/Layout/SUniformGridPanel.h"
 
 // Disable user import
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(SoundFactory)
 static int32 EnableUserSoundwaveImportCvar = 1;
 FAutoConsoleVariableRef CVarEnableUserSoundwaveImport(
 	TEXT("au.EnableUserSoundwaveImport"),
@@ -437,12 +441,7 @@ UObject* USoundFactory::CreateObject
 			Sound->CompressionQuality = TemplateSoundWave->CompressionQuality;
 			Sound->SoundAssetCompressionType = TemplateSoundWave->SoundAssetCompressionType;
 
-			// we do not want to inherit these values from the template, as the data may be incorrect
-			// rather we re-parse them from the incoming file.
-			Sound->NumChannels = 0;
-			Sound->ChannelOffsets.Reset();
-			Sound->ChannelSizes.Reset();
-			Sound->Transformations.Empty();
+			Sound->ResetInvalidTemplateArguments();
 		}
 
 		int32 SizeOfSample = (*WaveInfo.pBitsPerSample) / 8;
@@ -667,11 +666,6 @@ UObject* USoundFactory::CreateObject
 		// Store the current file path and timestamp for re-import purposes
 		Sound->AssetImportData->Update(CurrentFilename);
 
-#if WITH_EDITORONLY_DATA
-		// Setup the cue points
-		Sound->CuePointOrigin = ESoundWaveCuePointOrigin::WaveFile;
-#endif //WITH_EDITORONLY_DATA
-
 		int TotalNum = WaveInfo.WaveCues.Num() + WaveInfo.WaveSampleLoops.Num();
 		Sound->CuePoints.Reset(TotalNum);
 		TSet<int32> WaveCuePointIDs;
@@ -728,6 +722,11 @@ UObject* USoundFactory::CreateObject
 				Sound->CuePoints.Add(NewCuePoint);
 			}
 		}
+
+#if WITH_EDITORONLY_DATA
+		// Setup the cue points
+		Sound->CuePointOrigin = Sound->CuePoints.IsEmpty() ? ESoundWaveCuePointOrigin::MarkerTransformation : ESoundWaveCuePointOrigin::WaveFile;
+#endif //WITH_EDITORONLY_DATA
 
 		// fail import if we found invalid sample loops
 		// each invalid sample loop is logged
@@ -795,6 +794,89 @@ UObject* USoundFactory::CreateObject
 	return nullptr;
 }
 
+bool ShowUseTemplateDialog(const FString& SoundWaveName, bool& bOutRememberChoice)
+{
+	bool bUserChoice = false;
+	bOutRememberChoice = false;
+
+	TSharedPtr<SWindow> DialogWindow = SNew(SWindow)
+		.Title(FText::FromString("SoundWave Import Options"))
+		.SizingRule(ESizingRule::Autosized)
+		.AutoCenter(EAutoCenter::PreferredWorkArea)
+		.SupportsMinimize(false).SupportsMaximize(false);
+
+	TWeakPtr<SWindow> WeakWindow = DialogWindow;
+
+	TSharedPtr<SCheckBox> RememberCheckBox;
+
+	DialogWindow->SetContent(
+		SNew(SBorder)
+		.Padding(10)
+		[
+			SNew(SVerticalBox)
+
+				+ SVerticalBox::Slot().AutoHeight().Padding(5)
+				[
+					SNew(STextBlock)
+						.AutoWrapText(true)
+						.Text(FText::Format(
+							NSLOCTEXT("SoundFactory", "UseSoundWaveTemplate", "Use the selected Sound Wave '{0}' as a template for sound(s) being imported?"),
+							FText::FromString(SoundWaveName)))
+				]
+
+			+ SVerticalBox::Slot().AutoHeight().Padding(5)
+				[
+					SAssignNew(RememberCheckBox, SCheckBox)
+						[
+							SNew(STextBlock).Text(NSLOCTEXT("SoundFactory", "RememberChoice", "Remember my choice"))
+						]
+				]
+
+				+ SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Right).Padding(5)
+				[
+					SNew(SUniformGridPanel).SlotPadding(5)
+
+						+ SUniformGridPanel::Slot(0, 0)
+						[
+							SNew(SButton)
+								.Text(NSLOCTEXT("Generic", "Yes", "Yes"))
+								.OnClicked_Lambda([WeakWindow, &bUserChoice]() 
+									{
+										bUserChoice = true;
+
+										if (TSharedPtr<SWindow> PinnedWindow = WeakWindow.Pin())
+										{
+											FSlateApplication::Get().RequestDestroyWindow(PinnedWindow.ToSharedRef());
+										}
+										
+										return FReply::Handled();
+									})
+						]
+
+					+ SUniformGridPanel::Slot(1, 0)
+						[
+							SNew(SButton)
+								.Text(NSLOCTEXT("Generic", "No", "No"))
+								.OnClicked_Lambda([WeakWindow]()
+									{
+										if (TSharedPtr<SWindow> PinnedWindow = WeakWindow.Pin())
+										{
+											FSlateApplication::Get().RequestDestroyWindow(PinnedWindow.ToSharedRef());
+										}
+										
+										return FReply::Handled();
+									})
+						]
+				]
+		]);
+
+	FSlateApplication::Get().AddModalWindow(DialogWindow.ToSharedRef(), nullptr);
+
+	bOutRememberChoice = RememberCheckBox.IsValid() && RememberCheckBox->IsChecked();
+
+	return bUserChoice;
+}
+
 void USoundFactory::SuppressImportDialogs()
 {
 	SuppressImportDialogOptions = ESuppressImportDialog::Overwrite | ESuppressImportDialog::UseTemplate;
@@ -802,7 +884,10 @@ void USoundFactory::SuppressImportDialogs()
 
 void USoundFactory::UpdateTemplate()
 {
-	if (!IsAutomatedImport() && !TemplateSoundWave.IsValid() && !(SuppressImportDialogOptions & ESuppressImportDialog::UseTemplate))
+	EUseTemplateSoundWaveDuringAssetImport& UseTemplateSoundWaveEditorSetting = GetMutableDefault<UAudioEditorPerProjectUserSettings>()->UseTemplateSoundWaveDuringAssetImport;
+	const bool bUseTemplate = UseTemplateSoundWaveEditorSetting != EUseTemplateSoundWaveDuringAssetImport::NeverUse;
+
+	if (!IsAutomatedImport() && bUseTemplate && !TemplateSoundWave.IsValid() && !(SuppressImportDialogOptions & ESuppressImportDialog::UseTemplate))
 	{
 		SuppressImportDialogOptions |= ESuppressImportDialog::UseTemplate;
 
@@ -810,17 +895,42 @@ void USoundFactory::UpdateTemplate()
 		TArray<FAssetData> SelectedAssets;
 		ContentBrowserModule.Get().GetSelectedAssets(SelectedAssets);
 
+		// If SelectedAssets.Num() != 1, no TemplateSoundWave is used
 		if (SelectedAssets.Num() == 1)
 		{
 			if (USoundWave* SoundWave = Cast<USoundWave>(SelectedAssets[0].GetAsset()))
 			{
-				const bool bUseTemplateSoundWave = FMessageDialog::Open(EAppMsgType::YesNo, FText::Format(
-					NSLOCTEXT("SoundFactory", "UseSoundWaveTemplate", "Use the selected Sound Wave '{0}' in the Content Browser as a template for sound(s) being imported?"),
-					FText::FromString(SoundWave->GetName()))) == EAppReturnType::Yes;
+				if (UseTemplateSoundWaveEditorSetting == EUseTemplateSoundWaveDuringAssetImport::AlwaysUse)
+				{
+					TemplateSoundWave = SoundWave;
+
+					return;
+				}
+
+				check(UseTemplateSoundWaveEditorSetting == EUseTemplateSoundWaveDuringAssetImport::AlwaysPrompt)
+
+				bool bRememberSelectedChoice = false; 
+				const bool bUseTemplateSoundWave = ShowUseTemplateDialog(SoundWave->GetName(), bRememberSelectedChoice);
 
 				if (bUseTemplateSoundWave)
 				{
 					TemplateSoundWave = SoundWave;
+				}
+
+				if (bRememberSelectedChoice)
+				{
+					if (bUseTemplateSoundWave)
+					{
+						UseTemplateSoundWaveEditorSetting = EUseTemplateSoundWaveDuringAssetImport::AlwaysUse;
+					}
+					else
+					{
+						UseTemplateSoundWaveEditorSetting = EUseTemplateSoundWaveDuringAssetImport::NeverUse;
+					}
+				}
+				else
+				{
+					UseTemplateSoundWaveEditorSetting = EUseTemplateSoundWaveDuringAssetImport::AlwaysPrompt;
 				}
 			}
 		}

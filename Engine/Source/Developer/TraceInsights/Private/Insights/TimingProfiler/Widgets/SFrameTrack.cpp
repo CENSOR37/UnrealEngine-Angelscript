@@ -15,7 +15,9 @@
 #include "Widgets/Layout/SScrollBar.h"
 
 // TraceServices
+#include "Common/ProviderLock.h"
 #include "TraceServices/Model/Frames.h"
+#include "TraceServices/Model/StackSamples.h"
 #include "TraceServices/Model/TimingProfiler.h"
 
 // TraceInsightsCore
@@ -57,40 +59,23 @@ SFrameTrack::SFrameTrack()
 
 SFrameTrack::~SFrameTrack()
 {
+	UnregisterTimingViewCallbacks();
+
 	TSharedPtr<STimingProfilerWindow> ProfilerWindow = FTimingProfilerManager::Get()->GetProfilerWindow();
-
-	if (OnTrackVisibilityChangedHandle.IsValid())
-	{
-		if (ProfilerWindow.IsValid())
-		{
-			TSharedPtr<STimingView> TimingView = ProfilerWindow->GetTimingView();
-			if (TimingView.IsValid())
-			{
-				if (TimingView.Get() == RegisteredTimingView)
-				{
-					TimingView->OnTrackVisibilityChanged().Remove(OnTrackVisibilityChangedHandle);
-					TimingView->OnTrackAdded().Remove(OnTrackAddedHandle);
-					TimingView->OnTrackRemoved().Remove(OnTrackRemovedHandle);
-				}
-			}
-		}
-	}
-
 	if (ProfilerWindow.IsValid())
 	{
-		TArray<TSharedPtr<FTimerFrameStatsTrackSeries>> TimerSeries;
+		TArray<uint32> TimerIds;
 		for (TSharedPtr<FFrameTrackSeries>& Series : AllSeries)
 		{
-			if (Series.IsValid() &&
-				Series->Type == EFrameTrackSeriesType::TimerFrameStats)
+			if (Series->Is<FTimerFrameStatsTrackSeries>())
 			{
-				TimerSeries.Add(StaticCastSharedPtr<FTimerFrameStatsTrackSeries>(Series));
+				TimerIds.Add(Series->As<FTimerFrameStatsTrackSeries>().GetTimerId());
 			}
 		}
 		AllSeries.Reset();
-		for (TSharedPtr<FTimerFrameStatsTrackSeries>& Series : TimerSeries)
+		for (uint32 TimerId : TimerIds)
 		{
-			ProfilerWindow->OnTimerAddedToGraphsChanged(Series->TimerId);
+			ProfilerWindow->OnTimerAddedToGraphsChanged(TimerId);
 		}
 	}
 }
@@ -192,43 +177,68 @@ void SFrameTrack::Construct(const FArguments& InArgs)
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
+void SFrameTrack::RegisterTimingViewCallbacks()
+{
+	TSharedPtr<STimingView> TimingView = TimingViewWeak.Pin();
+	if (TimingView.IsValid())
+	{
+		auto OnTrackAddedRemovedLambda =
+			[this](const TSharedPtr<const FBaseTimingTrack> Track)
+			{
+				if (Track->Is<FThreadTimingTrack>())
+				{
+					// If there are more series than the default frame series.
+					if (AllSeries.Num() > ETraceFrameType::TraceFrameType_Count)
+					{
+						bIsStateDirty = true;
+					}
+				}
+			};
+
+		OnTrackAddedHandle = TimingView->OnTrackAdded().AddLambda(OnTrackAddedRemovedLambda);
+		OnTrackRemovedHandle = TimingView->OnTrackRemoved().AddLambda(OnTrackAddedRemovedLambda);
+
+		OnTrackVisibilityChangedHandle = TimingView->OnTrackVisibilityChanged().AddLambda(
+			[this]()
+			{
+				// If there are more series than the default frame series.
+				if (AllSeries.Num() > ETraceFrameType::TraceFrameType_Count)
+				{
+					bIsStateDirty = true;
+				}
+			});
+	}
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+void SFrameTrack::UnregisterTimingViewCallbacks()
+{
+	TSharedPtr<STimingView> TimingView = TimingViewWeak.Pin();
+	if (TimingView.IsValid())
+	{
+		TimingView->OnTrackAdded().Remove(OnTrackAddedHandle);
+		TimingView->OnTrackRemoved().Remove(OnTrackRemovedHandle);
+		TimingView->OnTrackVisibilityChanged().Remove(OnTrackVisibilityChangedHandle);
+	}
+
+	OnTrackAddedHandle.Reset();
+	OnTrackRemovedHandle.Reset();
+	OnTrackVisibilityChangedHandle.Reset();
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
 void SFrameTrack::Tick(const FGeometry& AllottedGeometry, const double InCurrentTime, const float InDeltaTime)
 {
-	TSharedPtr<STimingProfilerWindow> TimingWindow = FTimingProfilerManager::Get()->GetProfilerWindow();
-	if (TimingWindow.IsValid())
+	TSharedPtr<STimingView> OldTimingView = TimingViewWeak.Pin();
+	TSharedPtr<STimingView> NewTimingView = GetTimingView();
+	if (OldTimingView.Get() != NewTimingView.Get())
 	{
-		TSharedPtr<STimingView> TimingView = TimingWindow->GetTimingView();
-		if (TimingView.IsValid())
-		{
-			if (!OnTrackVisibilityChangedHandle.IsValid() || TimingView.Get() != RegisteredTimingView)
-			{
-				RegisteredTimingView = TimingView.Get();
-				this->bIsStateDirty = true;
-
-				auto OnTrackAddedRemovedLamda = [this](const TSharedPtr<const FBaseTimingTrack> Track)
-				{
-					if (Track->Is<FThreadTimingTrack>())
-					{
-						// If there are more series than the default frame series.
-						if (this->AllSeries.Num() > ETraceFrameType::TraceFrameType_Count)
-						{
-							this->bIsStateDirty = true;
-						}
-					}
-				};
-
-				OnTrackAddedHandle = TimingView->OnTrackAdded().AddLambda(OnTrackAddedRemovedLamda);
-				OnTrackRemovedHandle = TimingView->OnTrackRemoved().AddLambda(OnTrackAddedRemovedLamda);
-
-				OnTrackVisibilityChangedHandle = TimingView->OnTrackVisibilityChanged().AddLambda([this]()
-					{
-						if (this->AllSeries.Num() > ETraceFrameType::TraceFrameType_Count)
-						{
-							this->bIsStateDirty = true;
-						}
-					});
-			}
-		}
+		UnregisterTimingViewCallbacks();
+		TimingViewWeak = NewTimingView;
+		RegisterTimingViewCallbacks();
+		bIsStateDirty = true;
 	}
 
 	if (ThisGeometry != AllottedGeometry || bIsViewportDirty)
@@ -312,10 +322,12 @@ void SFrameTrack::Tick(const FGeometry& AllottedGeometry, const double InCurrent
 
 TSharedRef<FFrameTrackSeries> SFrameTrack::FindOrAddSeries(ETraceFrameType FrameType)
 {
-	TSharedPtr<FFrameTrackSeries>* ExistingSeries = AllSeries.FindByPredicate([FrameType](TSharedPtr<FFrameTrackSeries> Series)
+	TSharedPtr<FFrameTrackSeries>* ExistingSeries = AllSeries.FindByPredicate(
+		[FrameType]
+		(TSharedPtr<FFrameTrackSeries> Series)
 		{
-			return Series->Type == EFrameTrackSeriesType::Frame &&
-				Series->FrameType == FrameType;
+			return !Series->Is<FTimerFrameStatsTrackSeries>() &&
+				   Series->GetFrameType() == FrameType;
 		});
 
 	if (ExistingSeries != nullptr)
@@ -325,9 +337,9 @@ TSharedRef<FFrameTrackSeries> SFrameTrack::FindOrAddSeries(ETraceFrameType Frame
 
 	LLM_SCOPE_BYTAG(Insights);
 
-	TSharedRef<FFrameTrackSeries> SeriesRef = MakeShared<FFrameTrackSeries>(FrameType, EFrameTrackSeriesType::Frame);
-	SeriesRef->Color = FFrameTrackDrawHelper::GetColorByFrameType(FrameType);
-	SeriesRef->Name = FFrameTrackDrawHelper::FrameTypeToText(FrameType);
+	TSharedRef<FFrameTrackSeries> SeriesRef = MakeShared<FFrameTrackSeries>(FrameType);
+	SeriesRef->SetColor(FFrameTrackDrawHelper::GetColorByFrameType(FrameType));
+	SeriesRef->SetName(FFrameTrackDrawHelper::FrameTypeToText(FrameType));
 	AllSeries.Add(SeriesRef);
 	return SeriesRef;
 }
@@ -336,10 +348,12 @@ TSharedRef<FFrameTrackSeries> SFrameTrack::FindOrAddSeries(ETraceFrameType Frame
 
 TSharedPtr<FFrameTrackSeries> SFrameTrack::FindSeries(ETraceFrameType FrameType) const
 {
-	const TSharedPtr<FFrameTrackSeries>* ExistingSeries = AllSeries.FindByPredicate([FrameType](TSharedPtr<FFrameTrackSeries> Series)
+	const TSharedPtr<FFrameTrackSeries>* ExistingSeries = AllSeries.FindByPredicate(
+		[FrameType]
+		(TSharedPtr<FFrameTrackSeries> Series)
 		{
-			return Series->Type == EFrameTrackSeriesType::Frame &&
-				Series->FrameType == FrameType;
+			return !Series->Is<FTimerFrameStatsTrackSeries>() &&
+				   Series->GetFrameType() == FrameType;
 		});
 
 	if (ExistingSeries != nullptr)
@@ -354,11 +368,13 @@ TSharedPtr<FFrameTrackSeries> SFrameTrack::FindSeries(ETraceFrameType FrameType)
 
 TSharedPtr<FFrameTrackSeries> SFrameTrack::FindFrameStatsSeries(ETraceFrameType FrameType, uint32 TimerId) const
 {
-	const TSharedPtr<FFrameTrackSeries>* ExistingSeries = AllSeries.FindByPredicate([FrameType, TimerId](TSharedPtr<FFrameTrackSeries> Series)
+	const TSharedPtr<FFrameTrackSeries>* ExistingSeries = AllSeries.FindByPredicate(
+		[FrameType, TimerId]
+		(TSharedPtr<FFrameTrackSeries> Series)
 		{
-			return Series->Type == EFrameTrackSeriesType::TimerFrameStats &&
-				Series->FrameType == FrameType &&
-				StaticCastSharedPtr<FTimerFrameStatsTrackSeries>(Series)->TimerId == TimerId;
+			return Series->Is<FTimerFrameStatsTrackSeries>() &&
+				   Series->As<FTimerFrameStatsTrackSeries>().GetFrameType() == FrameType &&
+				   Series->As<FTimerFrameStatsTrackSeries>().GetTimerId() == TimerId;
 		});
 
 	if (ExistingSeries)
@@ -373,13 +389,15 @@ TSharedPtr<FFrameTrackSeries> SFrameTrack::FindFrameStatsSeries(ETraceFrameType 
 
 void SFrameTrack::UpdateState()
 {
+	LLM_SCOPE_BYTAG(Insights);
+
 	FStopwatch Stopwatch;
 	Stopwatch.Start();
 
 	// Reset stats.
 	for (TSharedPtr<FFrameTrackSeries> Series : AllSeries)
 	{
-		Series->NumAggregatedFrames = 0;
+		Series->SetNumAggregatedFrames(0);
 	}
 	NumUpdatedFrames = 0;
 
@@ -395,32 +413,40 @@ void SFrameTrack::UpdateState()
 		const uint64 StartIndex = static_cast<uint64>(FMath::Max(0, ViewportX.GetValueAtOffset(0.0f)));
 		const uint64 EndIndex = static_cast<uint64>(ViewportX.GetValueAtOffset(ViewportX.GetSize()));
 
+		// Frame Series
 		for (int32 FrameType = 0; FrameType < TraceFrameType_Count; ++FrameType)
 		{
 			TSharedPtr<FFrameTrackSeries> SeriesPtr = FindOrAddSeries(static_cast<ETraceFrameType>(FrameType));
 
-			LLM_SCOPE_BYTAG(Insights);
 			FFrameTrackSeriesBuilder Builder(*SeriesPtr, Viewport);
 
-			FramesProvider.EnumerateFrames(static_cast<ETraceFrameType>(FrameType), StartIndex, EndIndex, [&Builder](const TraceServices::FFrame& Frame)
-			{
-				Builder.AddFrame(Frame);
-			});
+			FramesProvider.EnumerateFrames(static_cast<ETraceFrameType>(FrameType), StartIndex, EndIndex,
+				[&Builder]
+				(const TraceServices::FFrame& Frame)
+				{
+					Builder.AddFrame(Frame);
+				});
 
 			NumUpdatedFrames += Builder.GetNumAddedFrames();
 		}
 
+		// Timer Series
 		for (int32 Index = 0; Index < AllSeries.Num(); ++Index)
 		{
 			TSharedPtr<FFrameTrackSeries> Series = AllSeries[Index];
-			if (Series->Type != EFrameTrackSeriesType::TimerFrameStats)
+			if (!Series->Is<FTimerFrameStatsTrackSeries>())
 			{
 				continue;
 			}
+			const FTimerFrameStatsTrackSeries& TimerSeries = Series->As<FTimerFrameStatsTrackSeries>();
+			const uint32 TimerId = TimerSeries.GetTimerId();
 
-			TSharedPtr<FTimerFrameStatsTrackSeries> TimerSeries = StaticCastSharedPtr<FTimerFrameStatsTrackSeries>(Series);
+			FFrameTrackSeriesBuilder Builder(*Series, Viewport);
+
 			TArray<FFrameStatsCachedEvent> Frames;
-			FramesProvider.EnumerateFrames(static_cast<ETraceFrameType>(Series->FrameType), StartIndex, EndIndex, [&Frames](const TraceServices::FFrame& Frame)
+			FramesProvider.EnumerateFrames(static_cast<ETraceFrameType>(Series->GetFrameType()), StartIndex, EndIndex,
+				[&Frames]
+				(const TraceServices::FFrame& Frame)
 				{
 					FFrameStatsCachedEvent Event;
 					Event.FrameStartTime = Frame.StartTime;
@@ -429,43 +455,57 @@ void SFrameTrack::UpdateState()
 					Frames.Add(Event);
 				});
 
-			FFrameTrackSeriesBuilder Builder(*Series, Viewport);
-
-			bool bTimingViewExists = false;
-			TSet<uint32> Timelines;
-
-			TSharedPtr<STimingProfilerWindow> TimingWindow = FTimingProfilerManager::Get()->GetProfilerWindow();
-
-			// Attempt to compute only from visible timelines.
-			if (TimingWindow.IsValid())
+			if (Frames.Num() > 0)
 			{
-				TSharedPtr<STimingView> TimingView = TimingWindow->GetTimingView();
+				TSharedPtr<STimingView> TimingView = GetTimingView();
 				if (TimingView.IsValid())
 				{
+					// Attempt to compute only from visible timelines.
+					TSet<uint32> VisibleTimelines;
+					TSet<uint32> VisibleCpuSamplingThreads;
 					TSharedPtr<FThreadTimingSharedState> ThreadSharedState = TimingView->GetThreadTimingSharedState();
 					if (ThreadSharedState.IsValid())
 					{
-						ThreadSharedState->GetVisibleTimelineIndexes(Timelines);
-						FFrameStatsHelper::ComputeFrameStatsForTimer(Frames, TimerSeries->TimerId, Timelines);
-						bTimingViewExists = true;
+						ThreadSharedState->GetVisibleTimelineIndexes(VisibleTimelines);
+						ThreadSharedState->GetVisibleCpuSamplingThreads(VisibleCpuSamplingThreads);
+					}
+
+					// CPU & GPU timelines
+					if (VisibleTimelines.Num() > 0)
+					{
+						FFrameStatsHelper::ComputeFrameStatsForTimer(Frames, TimerId, VisibleTimelines);
+					}
+
+					// CPU Sampling timelines
+					if (VisibleCpuSamplingThreads.Num() > 0)
+					{
+						const TraceServices::IStackSamplesProvider* StackSamplesProvider = TraceServices::ReadStackSamplesProvider(*Session.Get());
+						if (StackSamplesProvider)
+						{
+							for (uint32 ThreadId : VisibleCpuSamplingThreads)
+							{
+								TraceServices::FProviderReadScopeLock _(*StackSamplesProvider);
+								const TraceServices::ITimingProfilerProvider::Timeline& Timeline = *StackSamplesProvider->GetTimeline(ThreadId);
+								FFrameStatsHelper::ComputeFrameStatsForTimer(Frames, TimerId, Timeline);
+							}
+						}
 					}
 				}
-			}
+				else
+				{
+					// Compute the stats for all timelines.
+					FFrameStatsHelper::ComputeFrameStatsForTimer(Frames, TimerId);
+				}
 
-			if (!bTimingViewExists)
-			{
-				// Compute the stats for all timelines.
-				FFrameStatsHelper::ComputeFrameStatsForTimer(Frames, TimerSeries->TimerId);
-			}
-
-			uint64 CurrentIndex = StartIndex;
-			for (FFrameStatsCachedEvent& Event : Frames)
-			{
-				TraceServices::FFrame NewFrame;
-				NewFrame.StartTime = Event.FrameStartTime;
-				NewFrame.EndTime = Event.FrameStartTime + Event.Duration.load();
-				NewFrame.Index = CurrentIndex++;
-				Builder.AddFrame(NewFrame);
+				uint64 CurrentIndex = StartIndex;
+				for (FFrameStatsCachedEvent& Event : Frames)
+				{
+					TraceServices::FFrame NewFrame;
+					NewFrame.StartTime = Event.FrameStartTime;
+					NewFrame.EndTime = Event.FrameStartTime + Event.Duration.load();
+					NewFrame.Index = CurrentIndex++;
+					Builder.AddFrame(NewFrame);
+				}
 			}
 
 			NumUpdatedFrames += Builder.GetNumAddedFrames();
@@ -493,17 +533,17 @@ FFrameTrackSampleRef SFrameTrack::GetSampleAtMousePosition(double X, double Y)
 			{
 				TSharedPtr<FFrameTrackSeries> SeriesPtr = AllSeries[SeriesIndex];
 
-				if (!SeriesPtr->bIsVisible)
+				if (!SeriesPtr->IsVisible())
 				{
 					continue;
 				}
 
 				if (SeriesPtr.IsValid())
 				{
-					if (SeriesPtr->NumAggregatedFrames > 0 &&
-						SampleIndex < SeriesPtr->Samples.Num())
+					if (SeriesPtr->GetNumAggregatedFrames() > 0 &&
+						SampleIndex < SeriesPtr->GetNumSamples())
 					{
-						const FFrameTrackSample& Sample = SeriesPtr->Samples[SampleIndex];
+						const FFrameTrackSample& Sample = SeriesPtr->GetSample(SampleIndex);
 						if (Sample.NumFrames > 0)
 						{
 							const FAxisViewportDouble& ViewportY = Viewport.GetVerticalAxisViewport();
@@ -556,39 +596,35 @@ void SFrameTrack::SelectFrameAtMousePosition(double X, double Y, bool JoinCurren
 
 	if (SampleRef.IsValid())
 	{
-		TSharedPtr<STimingProfilerWindow> Window = FTimingProfilerManager::Get()->GetProfilerWindow();
-		if (Window.IsValid())
+		TSharedPtr<STimingView> TimingView = GetTimingView();
+		if (TimingView.IsValid())
 		{
-			TSharedPtr<STimingView> TimingView = Window->GetTimingView();
-			if (TimingView.IsValid())
+			double StartTime = SampleRef.Sample->LargestFrameStartTime;
+			double Duration = SampleRef.Sample->LargestFrameDuration;
+
+			if (JoinCurrentSelection)
 			{
-				double StartTime = SampleRef.Sample->LargestFrameStartTime;
-				double Duration = SampleRef.Sample->LargestFrameDuration;
-
-				if (JoinCurrentSelection)
-				{
-					double EndTime = StartTime + Duration;
-					StartTime = FMath::Min(StartTime, TimingView->GetSelectionStartTime());
-					EndTime = FMath::Max(EndTime, TimingView->GetSelectionEndTime());
-					Duration = EndTime - StartTime;
-				}
-
-				TimingView->SetAutoScroll(false);
-
-				if (bZoomTimingViewOnFrameSelection)
-				{
-					const double EndTime = FMath::Min(StartTime + Duration, TimingView->GetViewport().GetMaxValidTime());
-					const double AdjustedDuration = EndTime - StartTime;
-					TimingView->ZoomOnTimeInterval(StartTime - AdjustedDuration * 0.1, AdjustedDuration * 1.2);
-				}
-				else
-				{
-					TimingView->CenterOnTimeInterval(StartTime, Duration);
-				}
-
-				TimingView->SelectTimeInterval(StartTime, Duration);
-				FSlateApplication::Get().SetKeyboardFocus(TimingView);
+				double EndTime = StartTime + Duration;
+				StartTime = FMath::Min(StartTime, TimingView->GetSelectionStartTime());
+				EndTime = FMath::Max(EndTime, TimingView->GetSelectionEndTime());
+				Duration = EndTime - StartTime;
 			}
+
+			TimingView->SetAutoScroll(false);
+
+			if (bZoomTimingViewOnFrameSelection)
+			{
+				const double EndTime = FMath::Min(StartTime + Duration, TimingView->GetViewport().GetMaxValidTime());
+				const double AdjustedDuration = EndTime - StartTime;
+				TimingView->ZoomOnTimeInterval(StartTime - AdjustedDuration * 0.1, AdjustedDuration * 1.2);
+			}
+			else
+			{
+				TimingView->CenterOnTimeInterval(StartTime, Duration);
+			}
+
+			TimingView->SelectTimeInterval(StartTime, Duration);
+			FSlateApplication::Get().SetKeyboardFocus(TimingView);
 		}
 	}
 }
@@ -628,7 +664,7 @@ int32 SFrameTrack::OnPaint(const FPaintArgs& Args, const FGeometry& AllottedGeom
 		// Draw frames, for each visible Series.
 		for (TSharedPtr<FFrameTrackSeries> Series : AllSeries)
 		{
-			if (!Series->bIsVisible)
+			if (!Series->IsVisible())
 			{
 				continue;
 			}
@@ -644,17 +680,13 @@ int32 SFrameTrack::OnPaint(const FPaintArgs& Args, const FGeometry& AllottedGeom
 		TSharedPtr<FFrameTrackSeries> GameFrameSeries = FindSeries(ETraceFrameType::TraceFrameType_Game);
 		if (GameFrameSeries.IsValid())
 		{
-			TSharedPtr<STimingProfilerWindow> Window = FTimingProfilerManager::Get()->GetProfilerWindow();
-			if (Window)
+			TSharedPtr<STimingView> TimingView = GetTimingView();
+			if (TimingView.IsValid())
 			{
-				TSharedPtr<STimingView> TimingView = Window->GetTimingView();
-				if (TimingView)
-				{
-					// Highlight the area corresponding to viewport of Timing View.
-					const double StartTime = TimingView->GetViewport().GetStartTime();
-					const double EndTime = TimingView->GetViewport().GetEndTime();
-					Helper.DrawHighlightedInterval(*GameFrameSeries, StartTime, EndTime);
-				}
+				// Highlight the area corresponding to viewport of Timing View.
+				const double StartTime = TimingView->GetViewport().GetStartTime();
+				const double EndTime = TimingView->GetViewport().GetEndTime();
+				Helper.DrawHighlightedInterval(*GameFrameSeries, StartTime, EndTime);
 			}
 		}
 
@@ -707,7 +739,7 @@ int32 SFrameTrack::OnPaint(const FPaintArgs& Args, const FGeometry& AllottedGeom
 			// First line: "Rendering Frame 1,234"
 			TStringBuilder<512> StringBuilder;
 
-			StringBuilder.Append(HoveredSample.Series->Name.ToString());
+			StringBuilder.Append(HoveredSample.Series->GetName().ToString());
 			StringBuilder.Append(TEXT(" "));
 			StringBuilder.Append(FText::AsNumber(HoveredSample.Sample->LargestFrameIndex).ToString());
 			const FString Text1(StringBuilder);
@@ -769,9 +801,9 @@ int32 SFrameTrack::OnPaint(const FPaintArgs& Args, const FGeometry& AllottedGeom
 			DrawContext.LayerId++;
 
 			const FLinearColor TextColor1 =
-				HoveredSample.Series->FrameType == TraceFrameType_Rendering ?
+				HoveredSample.Series->GetFrameType() == TraceFrameType_Rendering ?
 					FLinearColor(0.5f, 0.1f, 0.1f, TooltipOpacity) :
-				HoveredSample.Series->FrameType == TraceFrameType_Game ?
+				HoveredSample.Series->GetFrameType() == TraceFrameType_Game ?
 					FLinearColor(0.1f, 0.1f, 0.5f, TooltipOpacity) :
 					FLinearColor(0.1f, 0.1f, 0.1f, TooltipOpacity);
 			const FLinearColor TextColor2(0.05f, 0.05f, 0.05f, TooltipOpacity);
@@ -1417,25 +1449,26 @@ void SFrameTrack::ShowContextMenu(const FPointerEvent& MouseEvent)
 
 	for (TSharedPtr<FFrameTrackSeries> Series : AllSeries)
 	{
-		if (Series->Type != EFrameTrackSeriesType::TimerFrameStats)
+		if (!Series->Is<FTimerFrameStatsTrackSeries>())
 		{
 			continue;
 		}
 
-		TSharedPtr<FTimerFrameStatsTrackSeries> FrameStatsSeries = StaticCastSharedPtr<FTimerFrameStatsTrackSeries>(Series);
-		ETraceFrameType FrameType = static_cast<ETraceFrameType>(FrameStatsSeries->FrameType);
+
+		FTimerFrameStatsTrackSeries& TimerSeries = Series->As<FTimerFrameStatsTrackSeries>();
+		ETraceFrameType FrameType = static_cast<ETraceFrameType>(TimerSeries.GetFrameType());
 		FUIAction Action_ShowFrameStatsSeries
 		(
-			FExecuteAction::CreateSP(this, &SFrameTrack::ContextMenu_ShowFrameStats_Execute, FrameType, FrameStatsSeries->TimerId),
-			FCanExecuteAction::CreateSP(this, &SFrameTrack::ContextMenu_ShowFrameStats_CanExecute, FrameType, FrameStatsSeries->TimerId),
-			FIsActionChecked::CreateSP(this, &SFrameTrack::ContextMenu_ShowFrameStats_IsChecked, FrameType, FrameStatsSeries->TimerId)
+			FExecuteAction::CreateSP(this, &SFrameTrack::ContextMenu_ShowFrameStats_Execute, FrameType, TimerSeries.GetTimerId()),
+			FCanExecuteAction::CreateSP(this, &SFrameTrack::ContextMenu_ShowFrameStats_CanExecute, FrameType, TimerSeries.GetTimerId()),
+			FIsActionChecked::CreateSP(this, &SFrameTrack::ContextMenu_ShowFrameStats_IsChecked, FrameType, TimerSeries.GetTimerId())
 		);
 		MenuBuilder.AddMenuEntry
 		(
 			Action_ShowFrameStatsSeries,
-			CreateSeriesMenuWidget(FrameStatsSeries->Color, FrameStatsSeries->Name),
+			CreateSeriesMenuWidget(TimerSeries.GetColor(), TimerSeries.GetName()),
 			NAME_None,
-			FText::Format(LOCTEXT("ContextMenu_ShowFrameStatsSeries_Desc", "Shows/hides the {0} timer series."), FrameStatsSeries->Name),
+			FText::Format(LOCTEXT("ContextMenu_ShowFrameStatsSeries_Desc", "Shows/hides the {0} timer series."), TimerSeries.GetName()),
 			EUserInterfaceActionType::ToggleButton
 		);
 	}
@@ -1849,7 +1882,7 @@ void SFrameTrack::CreateSelectedFrameMenu(FMenuBuilder& MenuBuilder)
 	if (SelectedSample.IsValid())
 	{
 		SelectedFrameSectionName = FText::Format(LOCTEXT("ContextMenu_Section_SelectedFrame_Fmt", "{0} {1}"),
-			FFrameTrackDrawHelper::FrameTypeToText(SelectedSample.Series->FrameType),
+			FFrameTrackDrawHelper::FrameTypeToText(SelectedSample.Series->GetFrameType()),
 			FText::AsNumber(SelectedSample.Sample->LargestFrameIndex));
 	}
 	else
@@ -1893,7 +1926,7 @@ void SFrameTrack::ContextMenu_ShowGameFrames_Execute()
 	TSharedPtr<FFrameTrackSeries> Series = FindSeries(ETraceFrameType::TraceFrameType_Game);
 	if (Series.IsValid())
 	{
-		Series->bIsVisible = !Series->bIsVisible;
+		Series->SetVisibility(!Series->IsVisible());
 	}
 }
 
@@ -1909,7 +1942,7 @@ bool SFrameTrack::ContextMenu_ShowGameFrames_CanExecute()
 bool SFrameTrack::ContextMenu_ShowGameFrames_IsChecked()
 {
 	TSharedPtr<FFrameTrackSeries> Series = FindSeries(ETraceFrameType::TraceFrameType_Game);
-	return Series.IsValid() ? Series->bIsVisible : false;
+	return Series.IsValid() ? Series->IsVisible() : false;
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -1919,7 +1952,7 @@ void SFrameTrack::ContextMenu_ShowRenderingFrames_Execute()
 	TSharedPtr<FFrameTrackSeries> Series = FindSeries(ETraceFrameType::TraceFrameType_Rendering);
 	if (Series.IsValid())
 	{
-		Series->bIsVisible = !Series->bIsVisible;
+		Series->SetVisibility(!Series->IsVisible());
 	}
 }
 
@@ -1935,7 +1968,7 @@ bool SFrameTrack::ContextMenu_ShowRenderingFrames_CanExecute()
 bool SFrameTrack::ContextMenu_ShowRenderingFrames_IsChecked()
 {
 	TSharedPtr<FFrameTrackSeries> Series = FindSeries(ETraceFrameType::TraceFrameType_Rendering);
-	return Series.IsValid() ? Series->bIsVisible : false;
+	return Series.IsValid() ? Series->IsVisible() : false;
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -1945,7 +1978,7 @@ void SFrameTrack::ContextMenu_ShowFrameStats_Execute(ETraceFrameType FrameType, 
 	TSharedPtr<FFrameTrackSeries> Series = FindFrameStatsSeries(FrameType, TimerId);
 	if (Series.IsValid())
 	{
-		Series->bIsVisible = !Series->bIsVisible;
+		Series->SetVisibility(!Series->IsVisible());
 	}
 }
 
@@ -1961,7 +1994,7 @@ bool SFrameTrack::ContextMenu_ShowFrameStats_CanExecute(ETraceFrameType FrameTyp
 bool SFrameTrack::ContextMenu_ShowFrameStats_IsChecked(ETraceFrameType FrameType, uint32 TimerId)
 {
 	TSharedPtr<FFrameTrackSeries> Series = FindFrameStatsSeries(FrameType, TimerId);
-	return Series.IsValid() ? Series->bIsVisible : false;
+	return Series.IsValid() ? Series->IsVisible() : false;
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -2139,9 +2172,9 @@ bool SFrameTrack::HasFrameStatSeries(ETraceFrameType FrameType, uint32 TimerId) 
 {
 	const TSharedPtr<FFrameTrackSeries>* ExistingSeries = AllSeries.FindByPredicate([FrameType, TimerId](TSharedPtr<FFrameTrackSeries> Series)
 		{
-			return Series->Type == EFrameTrackSeriesType::TimerFrameStats &&
-				Series->FrameType == FrameType &&
-				StaticCastSharedPtr<FTimerFrameStatsTrackSeries>(Series)->TimerId == TimerId;
+			return Series->Is<FTimerFrameStatsTrackSeries>() &&
+					Series->As<FTimerFrameStatsTrackSeries>().GetFrameType() == FrameType &&
+					Series->As<FTimerFrameStatsTrackSeries>().GetTimerId() == TimerId;
 		});
 
 	return ExistingSeries != nullptr;
@@ -2149,24 +2182,22 @@ bool SFrameTrack::HasFrameStatSeries(ETraceFrameType FrameType, uint32 TimerId) 
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
-TSharedPtr<FTimerFrameStatsTrackSeries> SFrameTrack::AddTimerFrameStatSeries(ETraceFrameType FrameType, uint32 TimerId, FLinearColor Color, FText Name)
+FTimerFrameStatsTrackSeries& SFrameTrack::AddTimerFrameStatSeries(ETraceFrameType FrameType, uint32 TimerId, FLinearColor Color, FText Name)
 {
 	TSharedPtr<FFrameTrackSeries> ExistingSeries = FindFrameStatsSeries(FrameType, TimerId);
 
 	if (ExistingSeries.IsValid())
 	{
-		return StaticCastSharedPtr<FTimerFrameStatsTrackSeries>(ExistingSeries);
+		return ExistingSeries->As<FTimerFrameStatsTrackSeries>();
 	}
-
 	TSharedRef<FTimerFrameStatsTrackSeries> SeriesRef = MakeShared<FTimerFrameStatsTrackSeries>(FrameType, TimerId);
-	SeriesRef->TimerId = TimerId;
-	SeriesRef->Color = Color;
-	SeriesRef->Name = Name;
+	SeriesRef->SetColor(Color);
+	SeriesRef->SetName(Name);
 	AllSeries.Add(SeriesRef);
 
 	bIsStateDirty = true;
 
-	return SeriesRef;
+	return *SeriesRef;
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -2175,9 +2206,9 @@ bool SFrameTrack::RemoveTimerFrameStatSeries(ETraceFrameType FrameType, uint32 T
 {
 	int32 NumRemoved = AllSeries.RemoveAll([FrameType, TimerId](TSharedPtr<FFrameTrackSeries> Series)
 		{
-			return Series->Type == EFrameTrackSeriesType::TimerFrameStats &&
-				Series->FrameType == FrameType &&
-				StaticCastSharedPtr<FTimerFrameStatsTrackSeries>(Series)->TimerId == TimerId;
+			return Series->Is<FTimerFrameStatsTrackSeries>() &&
+				Series->As<FTimerFrameStatsTrackSeries>().GetFrameType() == FrameType &&
+				Series->As<FTimerFrameStatsTrackSeries>().GetTimerId() == TimerId;
 		});
 
 	ensure(NumRemoved == 1);
@@ -2193,10 +2224,9 @@ bool SFrameTrack::HasAnySeriesForTimer(uint32 TimerId) const
 {
 	for (const TSharedPtr<FFrameTrackSeries>& Series : AllSeries)
 	{
-		if (Series->Type == EFrameTrackSeriesType::TimerFrameStats)
+		if (Series->Is<FTimerFrameStatsTrackSeries>())
 		{
-			const TSharedPtr<FTimerFrameStatsTrackSeries> TimerSeries = StaticCastSharedPtr<FTimerFrameStatsTrackSeries>(Series);
-			if (TimerSeries->TimerId == TimerId)
+			if (Series->As<FTimerFrameStatsTrackSeries>().GetTimerId() == TimerId)
 			{
 				return true;
 			}
@@ -2214,10 +2244,9 @@ uint32 SFrameTrack::GetNumSeriesForTimer(uint32 TimerId) const
 
 	for (const TSharedPtr<FFrameTrackSeries>& Series : AllSeries)
 	{
-		if (Series->Type == EFrameTrackSeriesType::TimerFrameStats)
+		if (Series->Is<FTimerFrameStatsTrackSeries>())
 		{
-			const TSharedPtr<FTimerFrameStatsTrackSeries> TimerSeries = StaticCastSharedPtr<FTimerFrameStatsTrackSeries>(Series);
-			if (TimerSeries->TimerId == TimerId)
+			if (Series->As<FTimerFrameStatsTrackSeries>().GetTimerId() == TimerId)
 			{
 				++NumSeries;
 			}
@@ -2225,6 +2254,14 @@ uint32 SFrameTrack::GetNumSeriesForTimer(uint32 TimerId) const
 	}
 
 	return NumSeries;
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+TSharedPtr<STimingView> SFrameTrack::GetTimingView() const
+{
+	TSharedPtr<STimingProfilerWindow> Window = FTimingProfilerManager::Get()->GetProfilerWindow();
+	return Window.IsValid() ? Window->GetTimingView() : nullptr;
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////

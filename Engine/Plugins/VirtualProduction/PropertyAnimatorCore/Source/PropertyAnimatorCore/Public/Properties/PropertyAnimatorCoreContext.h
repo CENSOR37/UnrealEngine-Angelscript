@@ -75,7 +75,7 @@ public:
 		return Mode;
 	}
 
-	PROPERTYANIMATORCORE_API void SetConverterClass(TSubclassOf<UPropertyAnimatorCoreConverterBase> InConverterClass);
+	PROPERTYANIMATORCORE_API void SetConverterClass(const TSubclassOf<UPropertyAnimatorCoreConverterBase>& InConverterClass);
 	TSubclassOf<UPropertyAnimatorCoreConverterBase> GetConverterClass() const
 	{
 		return ConverterClass;
@@ -135,7 +135,7 @@ private:
 	void OnModeChanged();
 
 	/** Sets the evaluation result for the resolved property */
-	PROPERTYANIMATORCORE_API void CommitEvaluationResult(const FPropertyAnimatorCoreData& InResolvedProperty, const FInstancedPropertyBag& InEvaluatedValues);
+	PROPERTYANIMATORCORE_API void CommitEvaluationResult(const FPropertyAnimatorCoreData& InResolvedProperty, FInstancedPropertyBag& InEvaluatedValues);
 
 	/** Use this to resolve virtual linked property */
 	PROPERTYANIMATORCORE_API TArray<FPropertyAnimatorCoreData> ResolveProperty(bool bInForEvaluation) const;

@@ -5,11 +5,16 @@
 #include "Engine/Texture2D.h"
 #include "Framework/Application/SlateApplication.h" 
 #include "InteractiveTool.h"
+#include "Logging/StructuredLog.h"
 #include "MetaHumanCharacterEditorStyle.h"
+#include "MetaHumanCharacterEditorLog.h"
 #include "PropertyHandle.h"
 #include "ScopedTransaction.h"
 #include "Styling/StyleColors.h"
+#include "Styling/StyleColors.h"
+#include "Subsystem/MetaHumanCharacterSkinMaterials.h"
 #include "UI/Widgets/SUVColorPicker.h"
+#include "UI/Widgets/SMetaHumanCharacterEditorColorPalettePicker.h"
 #include "Widgets/Input/SCheckBox.h"
 #include "Widgets/Input/SNumericEntryBox.h"
 #include "Widgets/Layout/SBox.h"
@@ -19,9 +24,19 @@
 
 #define LOCTEXT_NAMESPACE "SMetaHumanCharacterEditorToolView"
 
+namespace UE::MetaHuman::Private
+{
+	static const FName ToolViewNameID = FName(TEXT("ToolView"));
+}
+
+SLATE_IMPLEMENT_WIDGET(SMetaHumanCharacterEditorToolView)
+void SMetaHumanCharacterEditorToolView::PrivateRegisterAttributes(FSlateAttributeInitializer& InAttributeInitializer)
+{
+}
+
 void SMetaHumanCharacterEditorToolView::Construct(const FArguments& InArgs, UInteractiveTool* InTool)
 {
-	if (!ensureMsgf(InTool, TEXT("Invalid interactive tool, can't constuct the tool view correctly.")))
+	if (!ensureMsgf(InTool, TEXT("Invalid interactive tool, can't construct the tool view correctly.")))
 	{
 		return;
 	}
@@ -45,6 +60,24 @@ void SMetaHumanCharacterEditorToolView::Construct(const FArguments& InArgs, UInt
 	MakeToolView();
 }
 
+float SMetaHumanCharacterEditorToolView::GetScrollOffset() const
+{
+	return ToolViewScrollBox.IsValid() ? ToolViewScrollBox->GetScrollOffset() : 0.f;
+}
+
+void SMetaHumanCharacterEditorToolView::SetScrollOffset(float NewScrollOffset)
+{
+	if (ToolViewScrollBox.IsValid())
+	{
+		ToolViewScrollBox->SetScrollOffset(NewScrollOffset);
+	}
+}
+
+const FName& SMetaHumanCharacterEditorToolView::GetToolViewNameID() const
+{
+	return UE::MetaHuman::Private::ToolViewNameID;
+}
+
 TSharedRef<SWidget> SMetaHumanCharacterEditorToolView::CreatePropertyNumericEntry(FProperty* InProperty, void* PropertyContainerPtr, const FString& InLabelOverride, const int32 InFractionalDigits)
 {
 	if (!InProperty || !PropertyContainerPtr || !CastField<FNumericProperty>(InProperty))
@@ -56,57 +89,57 @@ TSharedRef<SWidget> SMetaHumanCharacterEditorToolView::CreatePropertyNumericEntr
 		{
 			return 
 				SNew(SNumericEntryBox<int32>)
-					.AllowSpin(true)
-					.EditableTextBoxStyle(&FCoreStyle::Get().GetWidgetStyle<FEditableTextBoxStyle>("NormalEditableTextBox"))
-					.Font(FAppStyle::GetFontStyle(TEXT("PropertyWindow.NormalFont")))
-					.MinValue(this, &SMetaHumanCharacterEditorToolView::GetIntPropertyMinValue, InProperty)
-					.MaxValue(this, &SMetaHumanCharacterEditorToolView::GetIntPropertyMaxValue, InProperty)
-					.MinSliderValue(this, &SMetaHumanCharacterEditorToolView::GetIntPropertyMinValue, InProperty)
-					.MaxSliderValue(this, &SMetaHumanCharacterEditorToolView::GetIntPropertyMaxValue, InProperty)
-					.SpinBoxStyle(&FCoreStyle::Get().GetWidgetStyle<FSpinBoxStyle>("SpinBox"))
-					.Value(this, &SMetaHumanCharacterEditorToolView::GetIntPropertyValue, InProperty, PropertyContainerPtr)
-					.OnBeginSliderMovement(this, &SMetaHumanCharacterEditorToolView::OnPreEditChangeProperty, InProperty, InLabelOverride)
-					.OnEndSliderMovement(this, &SMetaHumanCharacterEditorToolView::OnIntPropertyValueChanged, /* bIsInteractive */ false, InProperty, PropertyContainerPtr)
-					.OnValueChanged(this, &SMetaHumanCharacterEditorToolView::OnIntPropertyValueChanged, /* bIsDragging */ true, InProperty, PropertyContainerPtr)
-					.OnValueCommitted(this, &SMetaHumanCharacterEditorToolView::OnIntPropertyValueCommitted, InProperty, PropertyContainerPtr)
-					.Visibility(this, &SMetaHumanCharacterEditorToolView::GetPropertyVisibility, InProperty, PropertyContainerPtr)
-					.IsEnabled(this, &SMetaHumanCharacterEditorToolView::IsPropertyEnabled, InProperty, PropertyContainerPtr)
-					.PreventThrottling(true)
-					.LabelPadding(FMargin(3))
-					.LabelLocation(SNumericEntryBox<int32>::ELabelLocation::Inside)
-					.Label()
-					[
-						SNumericEntryBox<int32>::BuildNarrowColorLabel(FLinearColor::Transparent)
-					];
+				.AllowSpin(true)
+				.EditableTextBoxStyle(&FCoreStyle::Get().GetWidgetStyle<FEditableTextBoxStyle>("NormalEditableTextBox"))
+				.Font(FAppStyle::GetFontStyle(TEXT("PropertyWindow.NormalFont")))
+				.MinValue(this, &SMetaHumanCharacterEditorToolView::GetIntPropertyMinValue, InProperty)
+				.MaxValue(this, &SMetaHumanCharacterEditorToolView::GetIntPropertyMaxValue, InProperty)
+				.MinSliderValue(this, &SMetaHumanCharacterEditorToolView::GetIntPropertyMinValue, InProperty)
+				.MaxSliderValue(this, &SMetaHumanCharacterEditorToolView::GetIntPropertyMaxValue, InProperty)
+				.SpinBoxStyle(&FCoreStyle::Get().GetWidgetStyle<FSpinBoxStyle>("SpinBox"))
+				.Value(this, &SMetaHumanCharacterEditorToolView::GetIntPropertyValue, InProperty, PropertyContainerPtr)
+				.OnBeginSliderMovement(this, &SMetaHumanCharacterEditorToolView::OnPreEditChangeProperty, InProperty, InLabelOverride)
+				.OnEndSliderMovement(this, &SMetaHumanCharacterEditorToolView::OnIntPropertyValueChanged, /* bIsInteractive */ false, InProperty, PropertyContainerPtr)
+				.OnValueChanged(this, &SMetaHumanCharacterEditorToolView::OnIntPropertyValueChanged, /* bIsDragging */ true, InProperty, PropertyContainerPtr)
+				.OnValueCommitted(this, &SMetaHumanCharacterEditorToolView::OnIntPropertyValueCommitted, InProperty, PropertyContainerPtr)
+				.Visibility(this, &SMetaHumanCharacterEditorToolView::GetPropertyVisibility, InProperty, PropertyContainerPtr)
+				.IsEnabled(this, &SMetaHumanCharacterEditorToolView::IsPropertyEnabled, InProperty, PropertyContainerPtr)
+				.PreventThrottling(true)
+				.LabelPadding(FMargin(3))
+				.LabelLocation(SNumericEntryBox<int32>::ELabelLocation::Inside)
+				.Label()
+				[
+					SNumericEntryBox<int32>::BuildNarrowColorLabel(FLinearColor::Transparent)
+				];
 		}
 		else
 		{
 			return 
 				SNew(SNumericEntryBox<float>)
-					.AllowSpin(true)
-					.EditableTextBoxStyle(&FCoreStyle::Get().GetWidgetStyle<FEditableTextBoxStyle>("NormalEditableTextBox"))
-					.Font(FAppStyle::GetFontStyle(TEXT("PropertyWindow.NormalFont")))
-					.MinValue(this, &SMetaHumanCharacterEditorToolView::GetFloatPropertyMinValue, InProperty)
-					.MaxValue(this, &SMetaHumanCharacterEditorToolView::GetFloatPropertyMaxValue, InProperty)
-					.MinSliderValue(this, &SMetaHumanCharacterEditorToolView::GetFloatPropertyMinValue, InProperty)
-					.MaxSliderValue(this, &SMetaHumanCharacterEditorToolView::GetFloatPropertyMaxValue, InProperty)
-					.SpinBoxStyle(&FCoreStyle::Get().GetWidgetStyle<FSpinBoxStyle>("SpinBox"))
-					.Value(this, &SMetaHumanCharacterEditorToolView::GetFloatPropertyValue, InProperty, PropertyContainerPtr)
-					.OnBeginSliderMovement(this, &SMetaHumanCharacterEditorToolView::OnPreEditChangeProperty, InProperty, InLabelOverride)
-					.OnEndSliderMovement(this, &SMetaHumanCharacterEditorToolView::OnFloatPropertyValueChanged, /* bIsInteractive */ false, InProperty, PropertyContainerPtr)
-					.OnValueChanged(this, &SMetaHumanCharacterEditorToolView::OnFloatPropertyValueChanged, /* bIsDragging */ true, InProperty, PropertyContainerPtr)
-					.OnValueCommitted(this, &SMetaHumanCharacterEditorToolView::OnFloatPropertyValueCommited, InProperty, PropertyContainerPtr)
-					.Visibility(this, &SMetaHumanCharacterEditorToolView::GetPropertyVisibility, InProperty, PropertyContainerPtr)
-					.IsEnabled(this, &SMetaHumanCharacterEditorToolView::IsPropertyEnabled, InProperty, PropertyContainerPtr)
-					.PreventThrottling(true)
-					.MaxFractionalDigits(InFractionalDigits)
-					.LinearDeltaSensitivity(1.0)
-					.LabelPadding(FMargin(3))
-					.LabelLocation(SNumericEntryBox<float>::ELabelLocation::Inside)
-					.Label()
-					[
-						SNumericEntryBox<float>::BuildNarrowColorLabel(FLinearColor::Transparent)
-					];
+				.AllowSpin(true)
+				.EditableTextBoxStyle(&FCoreStyle::Get().GetWidgetStyle<FEditableTextBoxStyle>("NormalEditableTextBox"))
+				.Font(FAppStyle::GetFontStyle(TEXT("PropertyWindow.NormalFont")))
+				.MinValue(this, &SMetaHumanCharacterEditorToolView::GetFloatPropertyMinValue, InProperty)
+				.MaxValue(this, &SMetaHumanCharacterEditorToolView::GetFloatPropertyMaxValue, InProperty)
+				.MinSliderValue(this, &SMetaHumanCharacterEditorToolView::GetFloatPropertyMinValue, InProperty)
+				.MaxSliderValue(this, &SMetaHumanCharacterEditorToolView::GetFloatPropertyMaxValue, InProperty)
+				.SpinBoxStyle(&FCoreStyle::Get().GetWidgetStyle<FSpinBoxStyle>("SpinBox"))
+				.Value(this, &SMetaHumanCharacterEditorToolView::GetFloatPropertyValue, InProperty, PropertyContainerPtr)
+				.OnBeginSliderMovement(this, &SMetaHumanCharacterEditorToolView::OnPreEditChangeProperty, InProperty, InLabelOverride)
+				.OnEndSliderMovement(this, &SMetaHumanCharacterEditorToolView::OnFloatPropertyValueChanged, /* bIsInteractive */ false, InProperty, PropertyContainerPtr)
+				.OnValueChanged(this, &SMetaHumanCharacterEditorToolView::OnFloatPropertyValueChanged, /* bIsDragging */ true, InProperty, PropertyContainerPtr)
+				.OnValueCommitted(this, &SMetaHumanCharacterEditorToolView::OnFloatPropertyValueCommited, InProperty, PropertyContainerPtr)
+				.Visibility(this, &SMetaHumanCharacterEditorToolView::GetPropertyVisibility, InProperty, PropertyContainerPtr)
+				.IsEnabled(this, &SMetaHumanCharacterEditorToolView::IsPropertyEnabled, InProperty, PropertyContainerPtr)
+				.PreventThrottling(true)
+				.MaxFractionalDigits(InFractionalDigits)
+				.LinearDeltaSensitivity(1.0)
+				.LabelPadding(FMargin(3))
+				.LabelLocation(SNumericEntryBox<float>::ELabelLocation::Inside)
+				.Label()
+				[
+					SNumericEntryBox<float>::BuildNarrowColorLabel(FLinearColor::Transparent)
+				];
 		}
 }
 
@@ -145,7 +178,7 @@ TSharedRef<SWidget> SMetaHumanCharacterEditorToolView::CreatePropertyNumericEntr
 		];
 }
 
-TSharedRef<SWidget> SMetaHumanCharacterEditorToolView::CreatePropertySpinBoxWidget(const FString Label, FProperty* Property, void* PropertyContainerPtr, const int32 FractionalDigits)
+TSharedRef<SWidget> SMetaHumanCharacterEditorToolView::CreatePropertySpinBoxWidget(const FText& LabelText, FProperty* Property, void* PropertyContainerPtr, const int32 FractionalDigits)
 {
 	if (!Property || !PropertyContainerPtr)
 	{
@@ -154,6 +187,10 @@ TSharedRef<SWidget> SMetaHumanCharacterEditorToolView::CreatePropertySpinBoxWidg
 
 	return
 		SNew(SVerticalBox)
+		.ToolTipText_Lambda([Property]
+		{
+			return Property->GetToolTipText();
+		})
 
 		+SVerticalBox::Slot()
 		.AutoHeight()
@@ -168,7 +205,7 @@ TSharedRef<SWidget> SMetaHumanCharacterEditorToolView::CreatePropertySpinBoxWidg
 			.Padding(10.f, 0.f)
 			[
 				SNew(STextBlock)
-				.Text(FText::FromString(Label))
+				.Text(LabelText)
 				.Font(FAppStyle::GetFontStyle(TEXT("PropertyWindow.NormalFont")))
 				.OverflowPolicy(ETextOverflowPolicy::Ellipsis)
 			]
@@ -180,7 +217,7 @@ TSharedRef<SWidget> SMetaHumanCharacterEditorToolView::CreatePropertySpinBoxWidg
 			.FillWidth(.7f)
 			.Padding(4.f, 2.f, 40.f, 2.f)
 			[
-				CreatePropertyNumericEntry(Property, PropertyContainerPtr, Label, FractionalDigits)
+				CreatePropertyNumericEntry(Property, PropertyContainerPtr, LabelText.ToString(), FractionalDigits)
 			]
 		]
 		
@@ -192,11 +229,30 @@ TSharedRef<SWidget> SMetaHumanCharacterEditorToolView::CreatePropertySpinBoxWidg
 		];
 }
 
-TSharedRef<SWidget> SMetaHumanCharacterEditorToolView::CreatePropertySpinBoxWidgetNormalized(FProperty* InProperty, void* InPropertyContainerPtr, float InMinValue, float InMaxValue, const FText& InLabelOverride /*= FText::GetEmpty()*/)
+TSharedRef<SWidget> SMetaHumanCharacterEditorToolView::CreatePropertySpinBoxWidgetNormalized(FProperty* InProperty, void* InPropertyContainerPtr, float InMinValue, float InMaxValue, const FText& InLabelOverride)
 {
 	if (!InProperty || !InPropertyContainerPtr)
 	{
 		return SNullWidget::NullWidget;
+	}
+
+	if (InMinValue == InMaxValue)
+	{
+		const bool bHasRangeMin = InProperty->HasMetaData(TEXT("ClampMin"));
+		const bool bHasRangeMax = InProperty->HasMetaData(TEXT("ClampMax"));
+
+		if (bHasRangeMin && bHasRangeMax)
+		{
+			InMinValue = InProperty->GetFloatMetaData(TEXT("ClampMin"));
+			InMaxValue = InProperty->GetFloatMetaData(TEXT("ClampMax"));
+		}
+		else
+		{
+			UE_LOGFMT(LogMetaHumanCharacterEditor, Warning, "Property {Property} is trying to create a normalized spinbox widget but it doesn't define ClampMin and ClampMax metadata in its declaration. Default range [0,1] will be used", InProperty->GetName());
+
+			InMinValue = 0.0f;
+			InMaxValue = 1.0f;
+		}
 	}
 
 	check(InMinValue < InMaxValue);
@@ -241,7 +297,7 @@ TSharedRef<SWidget> SMetaHumanCharacterEditorToolView::CreatePropertySpinBoxWidg
 		];
 }
 
-TSharedRef<SWidget> SMetaHumanCharacterEditorToolView::CreatePropertyCheckBoxWidget(const FString Label, FProperty* Property, void* PropertyContainerPtr)
+TSharedRef<SWidget> SMetaHumanCharacterEditorToolView::CreatePropertyCheckBoxWidget(const FText& LabelText, FProperty* Property, void* PropertyContainerPtr)
 {
 	if (!Property || !PropertyContainerPtr)
 	{
@@ -267,7 +323,7 @@ TSharedRef<SWidget> SMetaHumanCharacterEditorToolView::CreatePropertyCheckBoxWid
 			.Padding(10.f, 0.f)
 			[
 				SNew(STextBlock)
-				.Text(FText::FromString(Label))
+				.Text(LabelText)
 				.Font(FAppStyle::GetFontStyle(TEXT("PropertyWindow.NormalFont")))
 				.OverflowPolicy(ETextOverflowPolicy::Ellipsis)
 			]
@@ -292,7 +348,7 @@ TSharedRef<SWidget> SMetaHumanCharacterEditorToolView::CreatePropertyCheckBoxWid
 		];
 }
 
-TSharedRef<SWidget> SMetaHumanCharacterEditorToolView::CreatePropertyColorPickerWidget(const FString Label, FProperty * Property, void* PropertyContainerPtr)
+TSharedRef<SWidget> SMetaHumanCharacterEditorToolView::CreatePropertyColorPickerWidget(const FText& LabelText, FProperty * Property, void* PropertyContainerPtr)
 {
 	if (!Property || !PropertyContainerPtr)
 	{
@@ -315,7 +371,7 @@ TSharedRef<SWidget> SMetaHumanCharacterEditorToolView::CreatePropertyColorPicker
 			.Padding(10.f, 0.f)
 			[
 				SNew(STextBlock)
-				.Text(FText::FromString(Label))
+				.Text(LabelText)
 				.Font(FAppStyle::GetFontStyle(TEXT("PropertyWindow.NormalFont")))
 			]
 
@@ -328,11 +384,85 @@ TSharedRef<SWidget> SMetaHumanCharacterEditorToolView::CreatePropertyColorPicker
 			[
 				SNew(SColorBlock)
 				.Color(this, &SMetaHumanCharacterEditorToolView::GetColorPropertyValue, Property, PropertyContainerPtr)
-				.OnMouseButtonDown(this, &SMetaHumanCharacterEditorToolView::OnColorBlockMouseButtonDown, Property, PropertyContainerPtr, Label)
+				.OnMouseButtonDown(this, &SMetaHumanCharacterEditorToolView::OnColorBlockMouseButtonDown, Property, PropertyContainerPtr, LabelText.ToString())
 				.AlphaDisplayMode(EColorBlockAlphaDisplayMode::Ignore)
 				.AlphaBackgroundBrush(FAppStyle::Get().GetBrush("ColorPicker.RoundedAlphaBackground"))
 				.ShowBackgroundForAlpha(true)
 				.CornerRadius(FVector4(2.f, 2.f, 2.f, 2.f))
+			]
+		]
+
+		+ SVerticalBox::Slot()
+		.AutoHeight()
+		[
+			SNew(SSeparator)
+			.Thickness(1.f)
+		];
+}
+
+TSharedRef<SWidget> SMetaHumanCharacterEditorToolView::CreatePropertyPalettePickerWidget(FProperty* ColorProperty,
+																						 FProperty* ColorIndexProperty,
+																						 void* PropertyContainerPtr,
+																						 int32 NumPaletteColumns,
+																						 int32 NumPaletteRows,
+																						 const FText& LabelText,
+																						 const FLinearColor& DefaultColor,
+																						 UTexture2D* CustomPickerTexture,
+																						 const FText& InULabelOverride,
+																						 const FText& InVLabelOverride)
+{
+	if (!ColorProperty || !PropertyContainerPtr)
+	{
+		return SNullWidget::NullWidget;
+	}
+
+	const FText ULabel = InULabelOverride.IsEmpty() ? LOCTEXT("ULabelOverride", "U") : InULabelOverride;
+	const FText VLabel = InVLabelOverride.IsEmpty() ? LOCTEXT("VLabelOverride", "V") : InVLabelOverride;
+
+	return
+		SNew(SVerticalBox)
+
+		+ SVerticalBox::Slot()
+		.AutoHeight()
+		[
+			SNew(SHorizontalBox)
+
+			// Color Picker Label section
+			+ SHorizontalBox::Slot()
+			.HAlign(HAlign_Left)
+			.VAlign(VAlign_Center)
+			.FillWidth(.3f)
+			.Padding(10.f, 0.f)
+			[
+				SNew(STextBlock)
+				.Text(LabelText)
+				.Font(FAppStyle::GetFontStyle(TEXT("PropertyWindow.NormalFont")))
+			]
+
+			// Color Picker block section
+			+ SHorizontalBox::Slot()
+			.HAlign(HAlign_Fill)
+			.VAlign(VAlign_Center)
+			.FillWidth(.7f)
+			.Padding(4.f, 2.f, 40.f, 2.f)
+			[
+				SNew(SMetaHumanCharacterEditorColorPalettePicker)
+				.PaletteDefaultColor(DefaultColor)
+				.SelectedColor(this, &SMetaHumanCharacterEditorToolView::GetColorPropertyValue, ColorProperty, PropertyContainerPtr)
+				.ColorPickerTexture(CustomPickerTexture)
+				.PaletteLabel(LabelText)
+				.PaletteColumns(NumPaletteColumns)
+				.PaletteRows(NumPaletteRows)
+				.ULabelOverride(ULabel)
+				.VLabelOverride(VLabel)
+				.UseSRGBInColorBlock(false)
+				.OnPaletteColorSelectionChanged_Lambda([this, ColorProperty, ColorIndexProperty, PropertyContainerPtr](FLinearColor Color, int32 TileIndex)
+														{
+															const bool bIsInteractive = false;
+															OnColorPropertyValueChanged(Color, bIsInteractive, ColorProperty, PropertyContainerPtr);
+															OnIntPropertyValueChanged(TileIndex, bIsInteractive, ColorIndexProperty, PropertyContainerPtr);
+														})
+				.OnComputeVariantColor_Static(&FMetaHumanCharacterSkinMaterials::ShiftFoundationColor)
 			]
 		]
 
@@ -408,7 +538,7 @@ TSharedRef<SWidget> SMetaHumanCharacterEditorToolView::CreatePropertyUVColorPick
 		.AutoHeight()
 		[
 			SNew(SSeparator)
-				.Thickness(1.f)
+			.Thickness(1.f)
 		];
 }
 
@@ -471,12 +601,13 @@ TOptional<int32> SMetaHumanCharacterEditorToolView::GetIntPropertyValue(FPropert
 
 TOptional<int32> SMetaHumanCharacterEditorToolView::GetIntPropertyMinValue(FProperty* Property) const
 {
+	const FName Key = TEXT("UIMin");
+
 	TOptional<int32> PropertyMinValue;
 	const FNumericProperty* NumericProperty = CastField<FNumericProperty>(Property);
-	if (NumericProperty)
+	if (NumericProperty && NumericProperty->HasMetaData(Key))
 	{
-		const FString& MinValueAsString = Property->GetMetaData(TEXT("ClampMin"));
-		PropertyMinValue = FCString::Atoi(*MinValueAsString);
+		PropertyMinValue = NumericProperty->GetIntMetaData(Key);
 	}
 
 	return PropertyMinValue;
@@ -484,12 +615,13 @@ TOptional<int32> SMetaHumanCharacterEditorToolView::GetIntPropertyMinValue(FProp
 
 TOptional<int32> SMetaHumanCharacterEditorToolView::GetIntPropertyMaxValue(FProperty* Property) const
 {
+	const FName Key = TEXT("UIMax");
+
 	TOptional<int32> PropertyMaxValue;
 	const FNumericProperty* NumericProperty = CastField<FNumericProperty>(Property);
-	if (NumericProperty)
+	if (NumericProperty && NumericProperty->HasMetaData(Key))
 	{
-		const FString& MaxValueAsString = Property->GetMetaData(TEXT("ClampMax"));
-		PropertyMaxValue = FCString::Atoi(*MaxValueAsString);
+		PropertyMaxValue = NumericProperty->GetIntMetaData(Key);
 	}
 
 	return PropertyMaxValue;
@@ -524,7 +656,7 @@ TOptional<float> SMetaHumanCharacterEditorToolView::GetFloatPropertyMinValue(FPr
 	const FNumericProperty* NumericProperty = CastField<FNumericProperty>(Property);
 	if (NumericProperty)
 	{
-		const FString& MinValueAsString = Property->GetMetaData(TEXT("ClampMin"));
+		const FString& MinValueAsString = Property->GetMetaData(TEXT("UIMin"));
 		PropertyMinValue = FCString::Atof(*MinValueAsString);
 	}
 
@@ -537,7 +669,7 @@ TOptional<float> SMetaHumanCharacterEditorToolView::GetFloatPropertyMaxValue(FPr
 	const FNumericProperty* NumericProperty = CastField<FNumericProperty>(Property);
 	if (NumericProperty)
 	{
-		const FString& MaxValueAsString = Property->GetMetaData(TEXT("ClampMax"));
+		const FString& MaxValueAsString = Property->GetMetaData(TEXT("UIMax"));
 		PropertyMaxValue = FCString::Atof(*MaxValueAsString);
 	}
 
@@ -624,7 +756,7 @@ void SMetaHumanCharacterEditorToolView::OnPostEditChangeProperty(FProperty* Prop
 	}
 }
 
-void SMetaHumanCharacterEditorToolView::OnIntPropertyValueChanged(const int32 Value, bool bIsInteractive, FProperty* Property, void* PropertyContainerPtr)
+void SMetaHumanCharacterEditorToolView::OnIntPropertyValueChanged(int32 Value, bool bIsInteractive, FProperty* Property, void* PropertyContainerPtr)
 {
 	UInteractiveToolPropertySet* ToolProperties = GetToolProperties();
 	const FNumericProperty* NumericProperty = CastField<FNumericProperty>(Property);
@@ -632,10 +764,19 @@ void SMetaHumanCharacterEditorToolView::OnIntPropertyValueChanged(const int32 Va
 	{
 		const TOptional<int32> MinValue = GetIntPropertyMinValue(Property);
 		const TOptional<int32> MaxValue = GetIntPropertyMaxValue(Property);
-		const int32 ClampedValue = FMath::Clamp(Value, MinValue.GetValue(), MaxValue.GetValue());
+
+		if (MinValue.IsSet())
+		{
+			Value = FMath::Max(Value, MinValue.GetValue());
+		}
+
+		if (MaxValue.IsSet())
+		{
+			Value = FMath::Min(Value, MaxValue.GetValue());
+		}
 
 		int32* PropertyValuePtr = NumericProperty->ContainerPtrToValuePtr<int32>(PropertyContainerPtr);
-		NumericProperty->SetIntPropertyValue(PropertyValuePtr, static_cast<int64>(ClampedValue));
+		NumericProperty->SetIntPropertyValue(PropertyValuePtr, static_cast<int64>(Value));
 
 		OnPostEditChangeProperty(Property, bIsInteractive);
 	}

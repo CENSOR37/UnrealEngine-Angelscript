@@ -3,6 +3,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Settings/EditorViewportSettings.h"
 #include "UObject/ObjectMacros.h"
 #include "UObject/Object.h"
 #include "UObject/SoftObjectPath.h"
@@ -80,6 +81,19 @@ enum class EMaterialKind : uint8
 	Normal,
 	Specular,
 	Emissive,
+};
+
+UENUM()
+enum class EMarqueeSelectionMode : uint8
+{
+	/** Selects anything the marquee touches. */
+	Crossing,
+	/** Selects only items the marquee surrounds. */
+	Window,
+	/** When dragging to the left, select anything the marquee touches. To the right, only select items the marquee surrounds. */
+	CrossLeft,
+	/** When dragging to the right, select anything the marquee touches. To the left, only select items the marquee surrounds. */
+	CrossRight
 };
 
 /**
@@ -335,13 +349,17 @@ class ULevelEditorViewportSettings
 	UPROPERTY(EditAnywhere, config, Category=LookAndFeel, meta=( DisplayName = "Enable Axis drawing for transform Edit Widget" ))
 	uint32 bAllowEditWidgetAxisDisplay:1;
 
+	/** The camera speed settings for level viewports. */
+	UPROPERTY(EditAnywhere, config, Category=Controls)
+	FEditorViewportCameraSpeedSettings CameraSpeedSettings;
+
 	/** How fast the perspective camera moves when flying through the world. */
 	UPROPERTY(config, meta=(UIMin = "1", UIMax = "8", ClampMin="1", ClampMax="8"))
-	int32 CameraSpeed;
+	int32 CameraSpeed_DEPRECATED;
 
 	/** Scalar applied to perspective camera movement to increase movement range. */
 	UPROPERTY(config, meta = (ClampMin = "1", UIMax = "128"))
-	float CameraSpeedScalar;
+	float CameraSpeedScalar_DEPRECATED;
 
 	/** How fast the perspective camera moves through the world when using mouse scroll. */
 	UPROPERTY(EditAnywhere, config, Category=Controls, meta=(UIMin = "1", UIMax = "8", ClampMin="1", ClampMax="8"))
@@ -366,6 +384,10 @@ class ULevelEditorViewportSettings
 	/** Whether or not to invert the direction of middle mouse panning in viewports */
 	UPROPERTY(EditAnywhere, config, Category=Controls)
 	bool bInvertMiddleMousePan;
+
+	/** If enabled, vertical movements of the mouse while panning with the middle mouse button will move the camera vertically in world space. Otherwise, vertical mouse movements will be camera-relative. */
+	UPROPERTY(EditAnywhere, config, Category=Controls)
+	bool bWorldSpaceVerticalPan;
 
 	/** Whether or not to invert the direction of right mouse dolly on the Y axis in orbit mode */
 	UPROPERTY(EditAnywhere, config, Category = Controls)
@@ -530,6 +552,10 @@ public:
 	/** True if viewport box selection requires objects to be fully encompassed by the selection box to be selected */
 	UPROPERTY(config)
 	uint32 bStrictBoxSelection:1;
+	
+	/** Sets how marquee selection should behave. */
+	UPROPERTY(EditAnywhere, Config, Category = Behavior)
+	EMarqueeSelectionMode MarqueeSelectionMode = EMarqueeSelectionMode::Crossing;
 
 	/** True if viewport box selection also selects occluded objects, false if only objects with visible pixels are selected */
 	UPROPERTY(config)

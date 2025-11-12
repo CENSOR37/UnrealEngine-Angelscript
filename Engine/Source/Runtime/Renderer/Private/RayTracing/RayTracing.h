@@ -13,6 +13,7 @@ enum class EDiffuseIndirectMethod;
 enum class EReflectionsMethod;
 class FRayTracingScene;
 class FRayTracingShaderBindingTable;
+class FRayTracingShaderBindingData;
 class FScene;
 class FViewInfo;
 class FViewFamilyInfo;
@@ -48,12 +49,15 @@ namespace RayTracing
 	FGatherInstancesTaskData* CreateGatherInstancesTaskData(
 		FSceneRenderingBulkObjectAllocator& InAllocator,
 		FScene& Scene,
+		uint32 NumViews);
+
+	void AddView(
+		FGatherInstancesTaskData& TaskData,
 		FViewInfo& View,
-		const FViewFamilyInfo& ViewFamily,
 		EDiffuseIndirectMethod DiffuseIndirectMethod,
 		EReflectionsMethod ReflectionsMethod);
 	
-	void BeginGatherInstances(FRDGBuilder& GraphBuilder, FGatherInstancesTaskData& TaskData, UE::Tasks::FTask FrustumCullTask);
+	void BeginGatherInstances(FGatherInstancesTaskData& TaskData, UE::Tasks::FTask FrustumCullTask);
 
 	void BeginGatherDynamicRayTracingInstances(FGatherInstancesTaskData& TaskData);
 
@@ -66,6 +70,15 @@ namespace RayTracing
 		FRayTracingShaderBindingTable& RayTracingSBT,
 		FGlobalDynamicReadBuffer& InDynamicReadBuffer,
 		FSceneRenderingBulkObjectAllocator& InBulkAllocator);
+
+	void WaitForDynamicBindings(FGatherInstancesTaskData& TaskData);
+
+	// Wait for shader bindings related tasks to complete and combine bindings from all views
+	// This function must run on render thread
+	bool FinishGatherVisibleShaderBindings(FGatherInstancesTaskData& TaskData);
+
+	// Must be called after FinishGatherVisibleShaderBindings(...) completes
+	TConstArrayView<FRayTracingShaderBindingData> GetVisibleShaderBindings(FGatherInstancesTaskData& TaskData);
 
 	bool ShouldExcludeDecals();
 }

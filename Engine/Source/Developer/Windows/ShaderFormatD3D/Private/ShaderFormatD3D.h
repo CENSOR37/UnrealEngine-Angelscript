@@ -2,6 +2,7 @@
 
 #pragma once
 
+#include "HLSLReservedSpaces.h"
 #include "Windows/WindowsHWrapper.h"
 #include "ShaderCompilerCommon.h"
 
@@ -21,6 +22,30 @@ enum class ED3DShaderModel
 inline bool DoesShaderModelRequireDXC(ED3DShaderModel ShaderModel)
 {
 	return ShaderModel >= ED3DShaderModel::SM6_0;
+}
+
+inline uint32 GetAutoBindingSpace(EShaderFrequency ShaderFrequency)
+{
+	switch (ShaderFrequency)
+	{
+	case SF_RayGen:
+		return UE_HLSL_SPACE_RAY_TRACING_GLOBAL;
+	case SF_RayMiss:
+	case SF_RayHitGroup:
+	case SF_RayCallable:
+		return UE_HLSL_SPACE_RAY_TRACING_LOCAL;
+	case SF_WorkGraphRoot:
+		return UE_HLSL_SPACE_WORK_GRAPH_GLOBAL;
+	case SF_WorkGraphComputeNode:
+		return UE_HLSL_SPACE_WORK_GRAPH_LOCAL;
+	default:
+		return UE_HLSL_SPACE_DEFAULT;
+	}
+}
+
+inline uint32 GetAutoBindingSpace(const FShaderTarget& Target)
+{
+	return GetAutoBindingSpace(Target.GetFrequency());
 }
 
 bool PreprocessD3DShader(
@@ -58,7 +83,7 @@ bool CompileAndProcessD3DShaderDXC(
 	FShaderCompilerOutput& Output);
 
 struct FD3DShaderCompileData;
-bool ValidateResourceCounts(const FD3DShaderCompileData& CompiledData, TArray<FString>& OutFilteredErrors);
+bool ValidateResourceCounts(const FD3DShaderCompileData& CompiledData, TArray<FShaderCompilerError>& OutFilteredErrors);
 
 template <typename TBlobType>
 TConstArrayView<uint8> MakeArrayViewFromBlob(const TRefCountPtr<TBlobType> Blob)

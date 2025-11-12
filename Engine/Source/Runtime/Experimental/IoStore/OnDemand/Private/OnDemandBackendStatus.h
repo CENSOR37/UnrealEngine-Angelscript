@@ -21,7 +21,6 @@ public:
 		CacheEnabled				= 1 << 0,
 		HttpEnabled					= 1 << 1,
 		HttpBulkOptionalDisabled	= 1 << 2,
-		AbandonCache				= 1 << 3,
 
 		// When adding new values here, remember to update operator<<(FStringBuilderBase& Sb, EFlags StatusFlags) in the cpp!
 	};
@@ -50,11 +49,6 @@ public:
 		return (CurrentFlags & uint8(EFlags::CacheEnabled)) && !IsHttpEnabled(CurrentFlags);
 	}
 
-	bool ShouldAbandonCache() const
-	{
-		return HasAnyFlags(EFlags::AbandonCache);
-	}
-
 	void SetHttpEnabled(bool bEnabled)
 	{
 		AddOrRemoveFlags(EFlags::HttpEnabled, bEnabled, TEXT("HTTP streaming enabled"));
@@ -69,11 +63,6 @@ public:
 	void SetCacheEnabled(bool bEnabled)
 	{
 		AddOrRemoveFlags(EFlags::CacheEnabled, bEnabled, TEXT("Cache enabled"));
-	}
-
-	void SetAbandonCache(bool bAbandon)
-	{
-		AddOrRemoveFlags(EFlags::AbandonCache, bAbandon, TEXT("Abandon cache"));
 	}
 
 	void ToString(FStringBuilderBase& Builder) const;
@@ -99,7 +88,7 @@ private:
 
 	uint8 RemoveFlags(EFlags FlagsToRemove)
 	{
-		return Flags.fetch_and(~uint8(FlagsToRemove));
+		return Flags.fetch_and(static_cast<uint8>(~uint8(FlagsToRemove)));
 	}
 
 	uint8 AddOrRemoveFlags(EFlags FlagsToAddOrRemove, bool bValue)

@@ -98,7 +98,7 @@ class FNiagaraWorldManager : public FGCObject
 
 public:
 	FNiagaraWorldManager();
-	~FNiagaraWorldManager();
+	virtual ~FNiagaraWorldManager() override;
 
 	void Init(UWorld* InWorld);
 
@@ -135,8 +135,11 @@ public:
 	void MarkSimulationForPostActorWork(FNiagaraSystemSimulation* SystemSimulation);
 	void MarkSimulationsForEndOfFrameWait(FNiagaraSystemSimulation* SystemSimulation);
 
-	/** Called at the very beginning of world ticking. */
+	/** Called at the very beginning of world ticking, even when paused. */
 	void TickStart(float DeltaSeconds);
+	
+	/** Called at the very end of world ticking, even when paused. */
+	void TickEnd(float DeltaSeconds);
 
 	void Tick(ENiagaraWorldManagerTickPass TickPass, ETickingGroup TickGroup, float DeltaSeconds, const FGraphEventRef& MyCompletionGraphEvent);
 private:
@@ -156,6 +159,11 @@ public:
 	void OnWorldBeginTearDown();
 	void OnWorldCleanup(bool bSessionEnded, bool bCleanupResources);
 	void OnPostWorldCleanup(bool bSessionEnded, bool bCleanupResources);
+	
+	//TODO: Remove - UE-347574
+	void LegacyOnWorldBeginTearDown();
+	void LegacyOnWorldCleanup(bool bSessionEnded, bool bCleanupResources);
+	void LegacyOnPostWorldCleanup(bool bSessionEnded, bool bCleanupResources);
 
 	void PreGarbageCollect();
 	void PostReachabilityAnalysis();
@@ -194,8 +202,8 @@ public:
 	// Dump details about what's inside the world manager
 	void DumpDetails(FOutputDevice& Ar, bool bDetailed);
 	
-	UWorld* GetWorld();
-	FORCEINLINE UWorld* GetWorld()const { return World; }
+	NIAGARA_API UWorld* GetWorld();
+	inline UWorld* GetWorld()const { return World; }
 
 	//Various helper functions for scalability culling.
 	
@@ -209,7 +217,7 @@ public:
 	void CalculateScalabilityState(UNiagaraSystem* System, const FNiagaraSystemScalabilitySettings& ScalabilitySettings, UNiagaraEffectType* EffectType, UNiagaraComponent* Component, bool bIsPreCull, float WorstGlobalBudgetUse, FNiagaraScalabilityState& OutState);
 	void CalculateScalabilityState(UNiagaraSystem* System, const FNiagaraSystemScalabilitySettings& ScalabilitySettings, UNiagaraEffectType* EffectType, FVector Location, bool bIsPreCull, float WorstGlobalBudgetUse, FNiagaraScalabilityState& OutState);
 
-	/*FORCEINLINE_DEBUGGABLE*/ void SortedSignificanceCull(UNiagaraEffectType* EffectType, UNiagaraComponent* Component, const FNiagaraSystemScalabilitySettings& ScalabilitySettings, float Significance, int32& EffectTypeInstCount, uint16& SystemInstCount, FNiagaraScalabilityState& OutState);
+	/*inline*/ void SortedSignificanceCull(UNiagaraEffectType* EffectType, UNiagaraComponent* Component, const FNiagaraSystemScalabilitySettings& ScalabilitySettings, float Significance, int32& EffectTypeInstCount, uint16& SystemInstCount, FNiagaraScalabilityState& OutState);
 
 #if DEBUG_SCALABILITY_STATE
 	void DumpScalabilityState();
@@ -238,6 +246,8 @@ private:
 
 	bool HasActiveWorld() const;
 
+	void CleanupTransientObjectsAndManagers();
+
 public:
 	void SetDebugPlaybackMode(ENiagaraDebugPlaybackMode Mode) { RequestedDebugPlaybackMode = Mode; }
 	ENiagaraDebugPlaybackMode GetDebugPlaybackMode() const { return DebugPlaybackMode; }
@@ -248,6 +258,8 @@ public:
 #if WITH_NIAGARA_DEBUGGER
 	class FNiagaraDebugHud* GetNiagaraDebugHud() { return NiagaraDebugHud.Get(); }
 	NIAGARA_API void AddDebugHUDMessage(FName Key, const FNiagaraDebugMessage& Message);
+	FNiagaraSystemScalabilityKillCounts& GetSystemScalabilityKillCounts(UNiagaraSystem* System) { return SystemScalabilityKillCounts.FindOrAdd(System); }
+	const TMap<TWeakObjectPtr<UNiagaraSystem>, FNiagaraSystemScalabilityKillCounts>& GetSystemScalabilityKillCounts() const{ return SystemScalabilityKillCounts; }
 #endif
 
 	class FNiagaraDeferredMethodQueue& GetDeferredMethodQueue() { return DeferredMethods; }
@@ -335,8 +347,11 @@ private:
 
 	static void OnWorldPreActorTick(UWorld* InWorld, ELevelTick InLevelTick, float InDeltaSeconds);
 
-	// Callback for when a world is ticked.
+	// Callback for when a world tick is begun.
 	static void TickWorldStart(UWorld* World, ELevelTick TickType, float DeltaSeconds);
+
+	// Callback for when a world tick is ended.
+	static void TickWorldEnd(UWorld* World, ELevelTick TickType, float DeltaSeconds);
 
 	// Callback for when a world is ticked.
 	static void TickWorld(UWorld* World, ELevelTick TickType, float DeltaSeconds);
@@ -379,6 +394,7 @@ private:
 	static FDelegateHandle OnPreWorldFinishDestroyHandle;
 	static FDelegateHandle OnWorldBeginTearDownHandle;
 	static FDelegateHandle TickWorldStartHandle;
+	static FDelegateHandle TickWorldEndHandle;
 	static FDelegateHandle TickWorldHandle;
 	static FDelegateHandle OnWorldPreActorTickHandle;
 	static FDelegateHandle OnWorldPreSendAllEndOfFrameUpdatesHandle;
@@ -421,7 +437,6 @@ private:
 	bool bScalabilityManagersLocked = false;
 #endif
 
-	UPROPERTY(transient)
 	TMap<TObjectPtr<UNiagaraEffectType>, FNiagaraScalabilityManager> ScalabilityManagers;
 
 	FNiagaraDeferredMethodQueue DeferredMethods;
@@ -442,6 +457,7 @@ private:
 
 #if WITH_NIAGARA_DEBUGGER
 	TUniquePtr<class FNiagaraDebugHud> NiagaraDebugHud;
+	TMap<TWeakObjectPtr<UNiagaraSystem>, FNiagaraSystemScalabilityKillCounts> SystemScalabilityKillCounts;
 #endif
 #if WITH_NIAGARA_LEAK_DETECTOR
 	TUniquePtr<class FNiagaraComponentLeakDetector> ComponentLeakDetector;
@@ -465,6 +481,9 @@ private:
 	using FSystemDelegateMap = TMap<TWeakObjectPtr<UNiagaraSystem>, FDelegateHandle>;
 	FSystemDelegateMap SystemPostChangeDelegateHandles;
 #endif
+
+	TSharedPtr<std::atomic<float>> LastRenderThreadUpdateTime;
+	float RenderThreadWorldTimeLag = 0.0f;
 };
 
 

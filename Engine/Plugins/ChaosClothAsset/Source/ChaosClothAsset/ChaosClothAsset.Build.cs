@@ -12,17 +12,13 @@ public class ChaosClothAsset : ModuleRules
 			new string[]
 			{
 				"Core",
+				"CoreUObject",
 				"GeometryCore",
 				"MeshConversion",
 				"ClothingSystemRuntimeCommon",
 				"RenderCore"
 			}
 		);
-		PublicDependencyModuleNames.AddRange(
-			new string[]
-			{
-				"Chaos"
-			}
-		);
+		SetupModulePhysicsSupport(Target);
 	}
 }

@@ -4,6 +4,11 @@
 #include "DataWrappers/ChaosVDDataSerializationMacros.h"
 #include "UObject/FortniteMainBranchObjectVersion.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(ChaosVDCollisionDataWrappers)
+
+FStringView FChaosVDConstraint::WrapperTypeName = TEXT("FChaosVDConstraint");
+FStringView FChaosVDParticlePairMidPhase::WrapperTypeName = TEXT("FChaosVDParticlePairMidPhase");
+FStringView FChaosVDCollisionChannelsInfoContainer::WrapperTypeName = TEXT("FChaosVDCollisionChannelsInfoContainer");
 
 bool FChaosVDContactPoint::Serialize(FArchive& Ar)
 {

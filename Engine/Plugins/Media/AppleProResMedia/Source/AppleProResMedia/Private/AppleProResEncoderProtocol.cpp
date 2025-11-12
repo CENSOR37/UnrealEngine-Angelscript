@@ -3,13 +3,10 @@
 #include "AppleProResEncoderProtocol.h"
 
 #include "AppleProResMediaModule.h"
-
 #include "Engine/RendererSettings.h"
-
 #include "HAL/FileManager.h"
-
 #include "MediaShaders.h"
-
+#include "Misc/ScopeExit.h"
 #include "MovieSceneCaptureProtocolBase.h"
 
 UAppleProResEncoderProtocol::UAppleProResEncoderProtocol(const FObjectInitializer& InObjInit)
@@ -97,12 +94,28 @@ bool UAppleProResEncoderProtocol::CreateProResFile(const FString& InFilename)
 		return false;
 	}
 
+	// Manually loading the toolbox library, on demand only.
+	if (!UE::AppleProResMedia::LoadProResToolbox())
+	{
+		UE_LOG(LogAppleProResMedia, Error, TEXT("Failed to initialize ProRes Encoder."));
+		return false;
+	}
+
 	const auto Filename = StringCast<ANSICHAR>(*FPaths::ConvertRelativePathToFull(InFilename));
 
 	Encoder = PROpenEncoder(NumberOfEncodingThreads, nullptr);
 
 	PRStatus status = 0;
 	status = ProResFileWriterCreate(Filename.Get(), &FileWriter);
+
+	ON_SCOPE_EXIT
+	{
+		// Clear any allocated resources if initialization failed.
+		if (status != 0)
+		{
+			ReleaseAndClearResources();
+		}
+	};
 
 	if (status != 0)
 	{
@@ -344,14 +357,9 @@ void UAppleProResEncoderProtocol::FinalizeImpl()
 		CurrentTime.value += FrameRate.Denominator;
 		status = ProResFileWriterEndSession(FileWriter, CurrentTime);
 		status = ProResFileWriterFinish(FileWriter);
-		PRRelease(FormatDescription);
-		if (bEmbedTimecodeTrack)
-		{
-			PRRelease(TimecodeFormatDescription);
-		}
-		PRRelease(FileWriter);
-		PRCloseEncoder(Encoder);
 	}
+
+	ReleaseAndClearResources();
 }
 
 bool UAppleProResEncoderProtocol::CanWriteToFileImpl(const TCHAR* InFilename, bool bInOverwriteExisting) const
@@ -590,5 +598,18 @@ void UAppleProResEncoderProtocol::ConvertFColorToRGBA4444(const TArray<FColor>& 
 		DestinationBuffer[6] = SourceBuffer[0]; // B
 		DestinationBuffer += 8;
 		SourceBuffer += 4;
+	}
+}
+
+void UAppleProResEncoderProtocol::ReleaseAndClearResources()
+{
+	PRReleaseAndClear(&FormatDescription);
+	PRReleaseAndClear(&TimecodeFormatDescription);
+	PRReleaseAndClear(&FileWriter);
+
+	if (Encoder)
+	{
+		PRCloseEncoder(Encoder);
+		Encoder = nullptr;
 	}
 }

@@ -21,6 +21,8 @@
 #include "UObject/ObjectSaveContext.h"
 #include "Stats/Stats.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(CustomizableObjectInstanceUsage)
+
 
 void UCustomizableObjectInstanceUsagePrivate::Callbacks()
 {
@@ -271,13 +273,13 @@ USkeletalMesh* UCustomizableObjectInstanceUsagePrivate::GetAttachedSkeletalMesh(
 }
 
 
-void UCustomizableObjectInstanceUsage::UpdateSkeletalMeshAsync(bool bNeverSkipUpdate)
+void UCustomizableObjectInstanceUsage::UpdateSkeletalMeshAsync(bool bNeverSkipUpdate, bool bIgnoreCloseDist, bool bForceHighPriority)
 {
 	UCustomizableObjectInstance* CustomizableObjectInstance = GetCustomizableObjectInstance();
 
 	if (CustomizableObjectInstance)
 	{
-		CustomizableObjectInstance->UpdateSkeletalMeshAsync(false, false);
+		CustomizableObjectInstance->UpdateSkeletalMeshAsync(bIgnoreCloseDist, bForceHighPriority);
 	}
 }
 
@@ -288,7 +290,7 @@ void UCustomizableObjectInstanceUsage::UpdateSkeletalMeshAsyncResult(FInstanceUp
 
 	if (CustomizableObjectInstance)
 	{
-		CustomizableObjectInstance->UpdateSkeletalMeshAsyncResult(Callback, false, false);
+		CustomizableObjectInstance->UpdateSkeletalMeshAsyncResult(Callback, bIgnoreCloseDist, bForceHighPriority);
 	}
 }
 

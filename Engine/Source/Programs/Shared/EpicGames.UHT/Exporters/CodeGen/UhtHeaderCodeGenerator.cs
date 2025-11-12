@@ -173,23 +173,38 @@ namespace EpicGames.UHT.Exporters.CodeGen
 				{
 					builder.Append("static ");
 				}
-				else if (isK2Override)
+				else
 				{
-					builder.Append("virtual ");
-				}
-				// if the owning class is an interface class
-				else if (isInterface)
-				{
-					builder.Append("virtual ");
-				}
-				// this is not an event, the function is not a static function and the function is not marked final
-				else if (textType != UhtPropertyTextType.EventFunctionArgOrRetVal && !function.FunctionFlags.HasAnyFlags(EFunctionFlags.Static) && !exportFlags.HasAnyFlags(UhtFunctionExportFlags.Final))
-				{
-					builder.Append("virtual ");
-				}
-				else if (exportFlags.HasAnyFlags(UhtFunctionExportFlags.Inline))
-				{
-					builder.Append("inline ");
+					bool isVirtual = false;
+					if (outerClass != null && outerClass.ClassExportFlags.HasAnyFlags(UhtClassExportFlags.Final))
+					{
+						//
+					}
+					else if (isK2Override)
+					{
+						isVirtual = true;
+					}
+					// if the owning class is an interface class
+					else if (isInterface)
+					{
+						isVirtual = true;
+					}
+					// this is not an event, the function is not a static function and the function is not marked final
+					else if (textType != UhtPropertyTextType.EventFunctionArgOrRetVal &&
+						!function.FunctionFlags.HasAnyFlags(EFunctionFlags.Static) &&
+						!exportFlags.HasAnyFlags(UhtFunctionExportFlags.Final))
+					{
+						isVirtual = true;
+					}
+
+					if (isVirtual)
+					{
+						builder.Append("virtual ");
+					}
+					else if (exportFlags.HasAnyFlags(UhtFunctionExportFlags.Inline))
+					{
+						builder.Append("inline ");
+					}
 				}
 			}
 
@@ -710,32 +725,6 @@ namespace EpicGames.UHT.Exporters.CodeGen
 		}
 
 		/// <summary>
-		/// Append just the overall return type of the verse callable function
-		/// </summary>
-		/// <param name="builder">Destination builder</param>
-		/// <param name="function">Function in question</param>
-		/// <param name="isVerseVM">If true, this is for the verse VM where the outer TOptional is stripped</param>
-		/// <returns>Builder</returns>
-		public static StringBuilder AppendVerseCallableReturnType(this StringBuilder builder, UhtFunction function, bool isVerseVM)
-		{
-			UhtProperty? returnProperty = function.ReturnProperty;
-
-			if (returnProperty == null)
-			{
-				builder.Append("void");
-			}
-			else
-			{
-				if (isVerseVM && returnProperty is UhtOptionalProperty optionalProperty)
-				{
-					returnProperty = optionalProperty.ValueProperty;
-				}
-				builder.AppendTokens(returnProperty.TypeTokens.MyTokens);
-			}
-			return builder;
-		}
-
-		/// <summary>
 		/// Append just the overall return type of the native callable verse function
 		/// </summary>
 		/// <param name="builder">Destination builder</param>
@@ -835,11 +824,10 @@ namespace EpicGames.UHT.Exporters.CodeGen
 			}
 			else
 			{
-				builder.AppendTokens(returnProperty.TypeTokens.MyTokens);
+				builder.AppendTokens(returnProperty.TypeTokens.FullDeclarationTokens);
 			}
 
-
-			builder.Append(isSuspends ? '>' : '(').AppendVerseFunctionArgs(function, false, true, property => builder.AppendTokens(property.TypeTokens.MyTokens), () => builder.Append("FDecidesContext")).Append(")>");
+			builder.Append(isSuspends ? '>' : '(').AppendVerseFunctionArgs(function, false, true, property => builder.AppendTokens(property.TypeTokens.FullDeclarationTokens), () => builder.Append("FDecidesContext")).Append(")>");
 			return builder;
 		}
 

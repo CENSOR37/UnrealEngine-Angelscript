@@ -29,10 +29,8 @@ namespace UE::Audio::Insights
 		}
 	} // namespace LogDashboardViewFactoryPrivate
 
-	FLogDashboardViewFactory::FLogDashboardViewFactory()
-	{
-		CategoryCollector.RunAsync();
-	}
+	FLogDashboardViewFactory::FLogDashboardViewFactory() = default;
+	FLogDashboardViewFactory::~FLogDashboardViewFactory() = default;
 
 	FName FLogDashboardViewFactory::GetName() const
 	{
@@ -90,17 +88,6 @@ namespace UE::Audio::Insights
 	{
 		FScopeLock CollectionLock(&CollectionCritSec);
 		return CollectedCategories;
-	}
-
-	void FLogDashboardViewFactory::FLogCategoryCollector::RunAsync()
-	{
-		FScopeLock CollectionLock(&CollectionCritSec);
-		CollectedCategories.Empty();
-
-		if (GLog)
-		{
-			GLog->SerializeBacklog(this);
-		}
 	}
 
 	void FLogDashboardViewFactory::FLogCategoryCollector::Serialize(const TCHAR* InMsg, ELogVerbosity::Type Verbosity, const FName& InCategory)

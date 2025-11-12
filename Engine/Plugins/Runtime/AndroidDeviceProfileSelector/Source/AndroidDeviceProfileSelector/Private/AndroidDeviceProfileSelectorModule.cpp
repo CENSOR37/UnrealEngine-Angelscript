@@ -15,6 +15,7 @@
 
 #endif
 #include "Misc/ConfigCacheIni.h"
+#include "Android/AndroidPlatformProperties.h"
 
 IMPLEMENT_MODULE(FAndroidDeviceProfileSelectorModule, AndroidDeviceProfileSelector);
 
@@ -57,15 +58,22 @@ void FAndroidDeviceProfileSelectorModule::ExportDeviceParametersToJson(FString& 
 		FScopeLock ExportLock(DeviceDetection->GetDeviceMapLock());
 
 		const TMap<FString, FAndroidDeviceInfo>& Devices = DeviceDetection->GetDeviceMap();
-		for (auto DeviceTuple : Devices)
+		if (Devices.Num() == 0)
 		{
-			const FAndroidDeviceInfo& DeviceInfo = DeviceTuple.Value;
-			FString DeviceName = FString::Printf(TEXT("%s_%s(OS%s)"), *DeviceInfo.DeviceBrand, *DeviceInfo.Model, *DeviceInfo.HumanAndroidVersion);
-			if (!AlreadyExported.Find(DeviceName))
+			UE_LOG(LogAndroidDPSelector, Warning, TEXT("ExportDeviceParametersToJson - No device detected. Check that $ANDROID_HOME is set and USB debugging is enabled on the device."));
+		}
+		else
+		{
+			for (auto DeviceTuple : Devices)
 			{
-				FString ExportPath = FolderLocation / (DeviceName + TEXT(".json"));
-				DeviceDetection->ExportDeviceProfile(ExportPath, DeviceTuple.Key);
-				AlreadyExported.Add(DeviceName);
+				const FAndroidDeviceInfo& DeviceInfo = DeviceTuple.Value;
+				FString DeviceName = FString::Printf(TEXT("%s_%s(OS%s)"), *DeviceInfo.DeviceBrand, *DeviceInfo.Model, *DeviceInfo.HumanAndroidVersion);
+				if (!AlreadyExported.Find(DeviceName))
+				{
+					FString ExportPath = FolderLocation / (DeviceName + TEXT(".json"));
+					DeviceDetection->ExportDeviceProfile(ExportPath, DeviceTuple.Key);
+					AlreadyExported.Add(DeviceName);
+				}
 			}
 		}
 	}
@@ -111,6 +119,7 @@ void FAndroidDeviceProfileSelectorModule::GetDeviceParametersFromJson(FString& J
 		OutDeviceParameters.Add(FName(TEXT("SRC_TotalPhysicalGB")), AndroidProperties.TotalPhysicalGB);
 		OutDeviceParameters.Add(FName(TEXT("SRC_HMDSystemName")), TEXT(""));
 		OutDeviceParameters.Add(FName(TEXT("SRC_SM5Available")), AndroidProperties.SM5Available ? "true" : "false");
+		OutDeviceParameters.Add(FName(TEXT("SRC_VKQuality")), TEXT(""));
 		OutDeviceParameters.Add(FAndroidProfileSelectorSourceProperties::SRC_ResolutionX, FString::Printf(TEXT("%d"), DeviceSpecs.ResolutionX));
 		OutDeviceParameters.Add(FAndroidProfileSelectorSourceProperties::SRC_ResolutionY, FString::Printf(TEXT("%d"), DeviceSpecs.ResolutionY));
 		OutDeviceParameters.Add(FAndroidProfileSelectorSourceProperties::SRC_InsetsLeft, FString::Printf(TEXT("%f"), DeviceSpecs.InsetsLeft));
@@ -123,7 +132,7 @@ void FAndroidDeviceProfileSelectorModule::GetDeviceParametersFromJson(FString& J
 
 const FString FAndroidDeviceProfileSelectorModule::GetDeviceProfileName()
 {
-	FString ProfileName; 
+	FString ProfileName = ANDROID_DEFAULT_DEVICE_PROFILE_NAME;
 
 	// ensure SelectorProperties does actually contain our parameters
 	check(FAndroidDeviceProfileSelector::GetSelectorProperties().Num() > 0);

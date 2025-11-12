@@ -16,6 +16,14 @@ struct FInstancedActorsSettings;
 
 namespace UE::InstancedActors
 {
+	namespace CVars
+	{
+		extern bool bFlagSharedFragmentInsteadOfNullify;
+	}
+}
+
+namespace UE::InstancedActors
+{
 struct FExemplarActorData
 {
 	~FExemplarActorData();
@@ -58,7 +66,7 @@ public:
 
 	// Called early in AInstancedActorsManager::EndPlay to reconstruct cooked data state from runtime Mass entities as best we can,
 	// then despawn all Mass entities and reset any other runtime instance data
-	UE_API void DespawnEntities();
+	UE_API void DespawnEntities(bool bIsSwitchingSubsystems = false);
 
 	// Called from the parent's AInstancedActorsManager::EndPlay. Can release the entity template and exemplar Actor from memory 
 	UE_API void Deinitialize();
@@ -120,7 +128,29 @@ public:
 		SharedSettings = InSharedSettings;
 	}
 
+	// This event virtual is public because it is called by InstancedActorsStationaryLODBatchProcessor
+	virtual void OnBulkLODChanged(EInstancedActorsBulkLOD NewBulkLOD)
+	{
+	}
+
 protected:
+
+	virtual void OnInitialize()
+	{
+	}
+
+	virtual void OnSpawnEntities()
+	{
+	}
+
+	virtual void OnDespawnEntities()
+	{
+	}
+
+	virtual void OnDeinitialize()
+	{
+	}
+
 	// Delimiting tag set to group sets of instances
 	UPROPERTY(VisibleAnywhere, Category=InstancedActors)
 	FInstancedActorsTagSet AdditionalTags;
@@ -351,9 +381,9 @@ public:
 	// Called when persistent data has been applied / restored
 	UE_API void OnPersistentDataRestored();
 
-	FORCEINLINE FInstancedActorsDeltaList& GetMutableInstanceDeltaList() { return InstanceDeltas; }
+	inline FInstancedActorsDeltaList& GetMutableInstanceDeltaList() { return InstanceDeltas; }
 
-	FORCEINLINE const FInstancedActorsDeltaList& GetInstanceDeltaList() const { return InstanceDeltas; }
+	inline const FInstancedActorsDeltaList& GetInstanceDeltaList() const { return InstanceDeltas; }
 
 	// Called by FInstancedActorsDeltaList::PostReplicatedAdd and PostReplicatedChanged on InstanceDelta replication
 	UE_API void OnRep_InstanceDeltas(TConstArrayView<int32> UpdatedInstanceDeltaIndices);
@@ -420,9 +450,7 @@ protected:
 	UE_API virtual void PostDuplicate(EDuplicateMode::Type DuplicateMode) override;
 	UE_API virtual void PostLoad() override;
 	UE_API virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
-#if UE_WITH_IRIS
 	UE_API virtual void RegisterReplicationFragments(UE::Net::FFragmentRegistrationContext& Context, UE::Net::EFragmentRegistrationFlags RegistrationFlags) override;
-#endif
 	virtual bool IsNameStableForNetworking() const override { return true; }
 	//~ End UObject Overrides
 

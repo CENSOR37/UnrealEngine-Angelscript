@@ -21,23 +21,25 @@ FTexture2DUpdateContext::FTexture2DUpdateContext(const UTexture2D* InTexture, ET
 	: Texture(InTexture)
 	, CurrentThread(InCurrentThread)
 {
-	check(InTexture);
-	checkSlow(InCurrentThread != FTexture2DUpdate::TT_Render || IsInRenderingThread());
-	Resource = Texture && Texture->GetResource() ? const_cast<UTexture2D*>(Texture)->GetResource()->GetTexture2DResource() : nullptr;
-	if (Resource)
+	if (InTexture)
 	{
-		MipsView = Resource->GetPlatformMipsView();
+		checkSlow(InCurrentThread != FTexture2DUpdate::TT_Render || IsInRenderingThread());
+		Resource = Texture->GetResource() ? const_cast<UTexture2D*>(Texture)->GetResource()->GetTexture2DResource() : nullptr;
+		if (Resource)
+		{
+			MipsView = Resource->GetPlatformMipsView();
+		}
 	}
 }
 
 FTexture2DUpdateContext::FTexture2DUpdateContext(const UStreamableRenderAsset* InTexture, EThreadType InCurrentThread)
-	: FTexture2DUpdateContext(CastChecked<UTexture2D>(InTexture), InCurrentThread)
+	: FTexture2DUpdateContext(Cast<UTexture2D>(InTexture), InCurrentThread)
 {}
 
 FTexture2DUpdate::FTexture2DUpdate(UTexture2D* InTexture) 
 	: TRenderAssetUpdate<FTexture2DUpdateContext>(InTexture)
 {
-	if (!InTexture->GetResource())
+	if (!InTexture || !InTexture->GetResource())
 	{
 		bIsCancelled = true;
 	}
@@ -86,6 +88,8 @@ void FTexture2DUpdate::DoConvertToVirtualWithNewMips(const FContext& Context)
 
 	if (!IsCancelled() && Context.Resource)
 	{
+		FRHICommandListImmediate& RHICmdList = FRHICommandListImmediate::Get();
+
 		// If the texture is not virtual, then make it virtual immediately.
 		if (!Context.Resource->IsTextureRHIPartiallyResident())
 		{
@@ -94,19 +98,25 @@ void FTexture2DUpdate::DoConvertToVirtualWithNewMips(const FContext& Context)
 			ensure(!IntermediateTextureRHI);
 
 			// Create a copy of the texture that is a virtual texture.
-			const FRHITextureCreateDesc Desc =
+			FRHITextureCreateDesc Desc =
 				FRHITextureCreateDesc::Create2D(TEXT("FTexture2DUpdate"), MipMap0.SizeX, MipMap0.SizeY, Context.Resource->GetPixelFormat())
 				.SetNumMips(ResourceState.MaxNumLODs)
-				.SetFlags(Context.Resource->GetCreationFlags() | ETextureCreateFlags::Virtual)
-				.SetBulkData(Context.Resource->ResourceMem);
+				.SetFlags(Context.Resource->GetCreationFlags() | ETextureCreateFlags::Virtual);
 
-			IntermediateTextureRHI = RHICreateTexture(Desc);
+			if (Context.Resource->ResourceMem)
+			{
+				Desc.SetInitActionBulkData(Context.Resource->ResourceMem);
+			}
 
-			RHIVirtualTextureSetFirstMipInMemory(IntermediateTextureRHI, CurrentFirstLODIdx);
-			RHIVirtualTextureSetFirstMipVisible(IntermediateTextureRHI, CurrentFirstLODIdx);
+			Desc.DetermineInititialState();
+
+			IntermediateTextureRHI = RHICmdList.CreateTexture(Desc);
+
+			RHICmdList.VirtualTextureSetFirstMipInMemory(IntermediateTextureRHI, CurrentFirstLODIdx);
+			RHICmdList.VirtualTextureSetFirstMipVisible(IntermediateTextureRHI, CurrentFirstLODIdx);
 
 			UE::RHI::CopySharedMips_AssumeSRVMaskState(
-				FRHICommandListExecutor::GetImmediateCommandList(),
+				RHICmdList,
 				Context.Resource->GetTexture2DRHI(),
 				IntermediateTextureRHI);
 		}
@@ -115,7 +125,7 @@ void FTexture2DUpdate::DoConvertToVirtualWithNewMips(const FContext& Context)
 			// Otherwise the current texture is already virtual and we can update it directly.
 			IntermediateTextureRHI = Context.Resource->GetTexture2DRHI();
 		}
-		RHIVirtualTextureSetFirstMipInMemory(IntermediateTextureRHI, PendingFirstLODIdx);
+		RHICmdList.VirtualTextureSetFirstMipInMemory(IntermediateTextureRHI, PendingFirstLODIdx);
 	}
 }
 
@@ -128,20 +138,28 @@ bool FTexture2DUpdate::DoConvertToNonVirtual(const FContext& Context)
 	{
 		if (Context.Resource->IsTextureRHIPartiallyResident())
 		{
+			FRHICommandListImmediate& RHICmdList = FRHICommandListImmediate::Get();
+
 			const FTexture2DMipMap& PendingFirstMipMap = *Context.MipsView[PendingFirstLODIdx];
 
 			ensure(!IntermediateTextureRHI);
 
-			const FRHITextureCreateDesc Desc =
+			FRHITextureCreateDesc Desc =
 				FRHITextureCreateDesc::Create2D(TEXT("FTexture2DUpdate"), PendingFirstMipMap.SizeX, PendingFirstMipMap.SizeY, Context.Resource->GetPixelFormat())
 				.SetNumMips(ResourceState.NumRequestedLODs)
-				.SetFlags(Context.Resource->GetCreationFlags())
-				.SetBulkData(Context.Resource->ResourceMem);
+				.SetFlags(Context.Resource->GetCreationFlags());
 
-			IntermediateTextureRHI = RHICreateTexture(Desc);
+			if (Context.Resource->ResourceMem)
+			{
+				Desc.SetInitActionBulkData(Context.Resource->ResourceMem);
+			}
+
+			Desc.DetermineInititialState();
+
+			IntermediateTextureRHI = RHICmdList.CreateTexture(Desc);
 
 			UE::RHI::CopySharedMips_AssumeSRVMaskState(
-				FRHICommandListExecutor::GetImmediateCommandList(),
+				RHICmdList,
 				Context.Resource->GetTexture2DRHI(),
 				IntermediateTextureRHI);
 
@@ -159,7 +177,7 @@ void FTexture2DUpdate::DoFinishUpdate(const FContext& Context)
 	{
 		if (!IsCancelled())
 		{
-			Context.Resource->FinalizeStreaming(IntermediateTextureRHI);
+			Context.Resource->FinalizeStreaming(FRHICommandListImmediate::Get(), IntermediateTextureRHI);
 			MarkAsSuccessfullyFinished();
 		}
 		IntermediateTextureRHI.SafeRelease();

@@ -15,6 +15,7 @@ class IInstallBundleSource;
 struct FAnalyticsEventAttribute;
 class IAnalyticsProviderET;
 struct FInstallBundleCacheStats;
+struct FInstallBundleChunkDownloadInfo;
 
 DECLARE_LOG_CATEGORY_EXTERN(LogDefaultInstallBundleManager, Display, All);
 
@@ -64,7 +65,7 @@ namespace InstallBundleManagerUtil
 	};
 #undef JSON_MCI_VALUE
 
-	DEFAULTINSTALLBUNDLEMANAGER_API void LogBundleRequestStats(const TCHAR* BundleName, const InstallBundleUtil::FContentRequestStats& RequestStats, ELogVerbosity::Type LogVerbosityOverride);
+	DEFAULTINSTALLBUNDLEMANAGER_API void LogBundleRequestStats(const InstallBundleUtil::FContentRequestStatsKey& Key, const InstallBundleUtil::FContentRequestStats& RequestStats, ELogVerbosity::Type LogVerbosityOverride);
 
 	class FPersistentStatContainer : public InstallBundleUtil::PersistentStats::FPersistentStatContainerBase
 	{
@@ -314,6 +315,24 @@ namespace InstallBundleManagerAnalytics
 		const FString& BundleName);
 
 	/**
+	 * @EventName InstallBundleManager.BundleRequestStartedDetailed
+	 *
+	 * @Trigger Fired when a bundle request is started, including more details from implementation
+	 *
+	 * @Type Client
+	 *
+	 * @EventParam BundleName (string) String Name of bundle being installed.
+	 * @EventParam PreviousManifest (string) Manifest version information for currently installed version
+	 * @EventParam CurrentManifest (string) Manifest version information for version we are going to patch to
+	 * @EventParam CurrentVersion (string) Content version information for version we are going to patch to
+	 *
+	 */
+	DEFAULTINSTALLBUNDLEMANAGER_API void FireEvent_BundleRequestStartedDetailed(IAnalyticsProviderET* AnalyticsProvider,
+		const FString& BundleName,
+		const FString& PreviousManifest, const FString& CurrentManifest,
+		const FString& CurrentVersion);
+
+	/**
 	 * @EventName InstallBundleManager.BundleRequestComplete
 	 *
 	 * @Trigger Fired after an install bundle request is completed
@@ -330,6 +349,36 @@ namespace InstallBundleManagerAnalytics
 		bool bDidInstall,
 		const FString& Result,
 		const InstallBundleUtil::FContentRequestStats& TimingStats);
+
+	/**
+	 * @EventName InstallBundleManager.BundleRequestCompleteDetailed
+	 *
+	 * @Trigger Fired after an install bundle request is completed, including more details from implementation
+	 *
+	 * @Type Client
+	 *
+	 * @EventParam BundleName (string) String Name of bundle being installed.
+	 * @EventParam DidInstall (bool) True if the bundle was installed successfully
+	 * @EventParam Result (string) Result of the request
+	 * @EventParam TimingStates (double) A variable number of stats based on what bundle manager steps were run. Fields end in "_Time"
+	 * @EventParam PreviousManfest (string) Manifest version information for currently installed version
+	 * @EventParam CurrentManifest (string) Manifest version information for version we are going to patch to
+	 * @EventParam PreviousVersion (string) Content version information for currently installed version
+	 * @EventParam CurrentVersion (string) Content version information for version we are going to patch to
+	 * @EventParam PreviousVersionTimeStamp (string) Timestamp of when the previous version as installed
+	 * @EventParam TotalDownloadedBytes (uint64) Total bytes downloaded
+	 * @EventParam EstimatedFullDownloadBytes (uint64) Estimated bytes that needed download
+	 * @EventParam BPTErrorCode (string) Any BPT Error
+	 * @EventParam ChunkDownloadCompleteInfos (string) Detail metrics of each chunk downloaded, if any
+	*/
+	DEFAULTINSTALLBUNDLEMANAGER_API void FireEvent_BundleRequestCompleteDetailed(IAnalyticsProviderET* AnalyticsProvider,
+		const FString& BundleName,
+		bool bDidInstall,
+		const FString& Result,
+		const InstallBundleUtil::FContentRequestStats& TimingStats,
+		const FBundleRequestCompleteInfo& RequestCompleteInfo,
+		const TArray<FInstallBundleChunkDownloadInfo>* ChunkDownloadInfos);
+
 
 	/**
 	 * @EventName InstallBundleManager.BundleReleaseRequestStarted

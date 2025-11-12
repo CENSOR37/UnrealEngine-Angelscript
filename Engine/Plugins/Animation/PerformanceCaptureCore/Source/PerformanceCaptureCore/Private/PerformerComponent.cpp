@@ -5,6 +5,8 @@
 #include "LiveLinkInstance.h"
 
 // Sets default values for this component's properties
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(PerformerComponent)
 UPerformerComponent::UPerformerComponent()
 	:bIsDirty(true)
 {
@@ -172,7 +174,10 @@ void UPerformerComponent::InitiateAnimation()
 	for (USkeletalMeshComponent* OwnerSkeletalMeshComponent : OwnerSkeletalMeshComponents)
 	{
 		//Null out the given leader pose to avoid a circular dependency.
-		OwnerSkeletalMeshComponent->SetLeaderPoseComponent(nullptr);
+		if (bForceOtherMeshesToFollowControlledMesh)
+		{
+			OwnerSkeletalMeshComponent->SetLeaderPoseComponent(nullptr);
+		}
 		OwnerSkeletalMeshComponent->InitAnim(true /*bForceReinit*/);
 		
 		//Skip any skeletal meshes that already have anim instance set that's not a LiveLinkInstance

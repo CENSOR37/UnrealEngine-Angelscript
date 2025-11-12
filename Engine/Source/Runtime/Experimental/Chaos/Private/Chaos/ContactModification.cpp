@@ -4,6 +4,8 @@
 #include "Chaos/Collision/PBDCollisionConstraint.h"
 #include "Chaos/Particle/ParticleUtilities.h"
 #include "Chaos/PBDCollisionConstraints.h"
+#include "Chaos/CollisionResolution.h"
+
 namespace Chaos
 {
 	void FContactPairModifier::Disable()
@@ -58,6 +60,17 @@ namespace Chaos
 		return DeepestIdx;
 	}
 
+	bool FContactPairModifier::GetIsInitialContact() const
+	{
+		return Constraint->IsInitialContact();
+	}
+
+	void FContactPairModifier::SetIsInitialContact(bool bIsInitialContact) const
+	{
+		Constraint->SetModifierApplied();
+
+		Constraint->SetIsInitialContact(bIsInitialContact);
+	}
 
 	const FImplicitObject* FContactPairModifier::GetContactGeometry(int32 ParticleIdx)
 	{
@@ -500,6 +513,12 @@ namespace Chaos
 		return Constraint->GetImplicit(ParticleIdx);
 	}
 
+	bool FContactPairModifier::GetIsCCD() const
+	{
+		return Constraint->GetCCDEnabled() && Constraint->GetCCDSweepEnabled();
+	}
+
+
 	bool FContactPairModifier::IsEdgeContactPoint(int32 ContactPointIdx) const
 	{
 		const FManifoldPoint& ManifoldPoint = Constraint->GetManifoldPoint(ContactPointIdx);
@@ -648,6 +667,13 @@ namespace Chaos
 	void FCollisionContactModifier::ConvertToNonProbeConstraint(FPBDCollisionConstraint& Constraint)
 	{
 		Constraint.SetModifierApplied();
+
+		const FRigidTransform3& ShapeWorldTransform0 = Constraint.GetContact().GetShapeRelativeTransform0() * FParticleUtilities::GetActorWorldTransform(FConstGenericParticleHandle(Constraint.GetParticle0()));
+		const FRigidTransform3& ShapeWorldTransform1 = Constraint.GetContact().GetShapeRelativeTransform1() * FParticleUtilities::GetActorWorldTransform(FConstGenericParticleHandle(Constraint.GetParticle1()));
+		
+		Constraint.SetShapeWorldTransforms(ShapeWorldTransform0, ShapeWorldTransform1);
+
+		Collisions::UpdateConstraint(Constraint, ShapeWorldTransform0, ShapeWorldTransform1, Dt);
 
 		Constraint.SetIsProbe(false);
 	}

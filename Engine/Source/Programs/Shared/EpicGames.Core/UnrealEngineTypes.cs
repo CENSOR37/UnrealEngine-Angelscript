@@ -159,11 +159,6 @@ namespace EpicGames.Core
 		Native = 0x00000080u,
 
 		/// <summary>
-		/// Instances of this class can migrate to another server even if loaded from disk.
-		/// </summary>
-		MigratingAsset = 0x00000100u,
-
-		/// <summary>
 		/// Do not allow users to create in the editor.
 		/// </summary>
 		NotPlaceable = 0x00000200u,
@@ -281,7 +276,7 @@ namespace EpicGames.Core
 		/// <summary>
 		/// Flags to inherit from base class
 		/// </summary>
-		Inherit = Transient | Optional | DefaultConfig | Config | PerObjectConfig | ConfigDoNotCheckDefaults | MigratingAsset | NotPlaceable | Const | HasInstancedReference |
+		Inherit = Transient | Optional | DefaultConfig | Config | PerObjectConfig | ConfigDoNotCheckDefaults | NotPlaceable | Const | HasInstancedReference |
 			Deprecated | DefaultToInstanced | GlobalUserConfig | ProjectUserConfig | NeedsDeferredDependencyLoading,
 
 		/// <summary>
@@ -302,7 +297,7 @@ namespace EpicGames.Core
 		/// <summary>
 		/// This is used as a mask for the flags put into generated code for "compiled in" classes.
 		/// </summary>
-		SaveInCompiledInClasses = Abstract | DefaultConfig | GlobalUserConfig | ProjectUserConfig | PerPlatformConfig | Config | Transient | Optional | Native | MigratingAsset | NotPlaceable | PerObjectConfig |
+		SaveInCompiledInClasses = Abstract | DefaultConfig | GlobalUserConfig | ProjectUserConfig | PerPlatformConfig | Config | Transient | Optional | Native | NotPlaceable | PerObjectConfig |
 			ConfigDoNotCheckDefaults | EditInlineNew | CollapseCategories | Interface | DefaultToInstanced | HasInstancedReference | Hidden | Deprecated |
 			HideDropDown | Intrinsic | Const | MinimalAPI | RequiredAPI | MatchedSerializers | NeedsDeferredDependencyLoading,
 	};
@@ -684,81 +679,69 @@ namespace EpicGames.Core
 		ReachabilityFlag2 = 1 << 16,
 
 		/// <summary>
-		/// Object is no longer owned by this process
+		/// Object was constructed in an AutoRTFM transaction that has been aborted
 		/// </summary>
-		Remote = 1 << 17,
-
-		/// <summary>
-		/// Object referenced by remote process
-		/// </summary>
-		RemoteReference = 1 << 18,
+		AutoRTFMConstructionAborted = 1 << 17,
 
 		/// <summary>
 		/// Object is ready to be imported by another package during loading
 		/// </summary>
-		LoaderImport = 1 << 19,
+		LoaderImport = 1 << 20,
 
 		/// <summary>
 		/// Garbage from logical point of view and should not be referenced. This flag is mirrored in EObjectFlags as RF_Garbage for performance
 		/// </summary>
-		Garbage = 1 << 20,
+		Garbage = 1 << 21,
 
 		/// <summary>
 		/// Object is being asynchronously loaded.
 		/// </summary>
-		AsyncLoadingPhase1 = 1 << 21,
+		AsyncLoadingPhase1 = 1 << 22,
 
 		/// <summary>
 		/// External reference to object in cluster exists
 		/// </summary>
-		ReachableInCluster = 1 << 22,
+		ReachableInCluster = 1 << 23,
 
 		/// <summary>
 		/// Root of a cluster
 		/// </summary>
-		ClusterRoot = 1 << 23,
+		ClusterRoot = 1 << 24,
 
 		/// <summary>
 		/// Native (UClass only).
 		/// </summary>
-		Native = 1 << 24,
+		Native = 1 << 25,
 
 		/// <summary>
 		/// Object exists only on a different thread than the game thread.
 		/// </summary>
-		Async = 1 << 25,
+		Async = 1 << 26,
 
 		/// <summary>
 		/// Object is being asynchronously loaded.
 		/// </summary>
-		AsyncLoadingPhase2 = 1 << 26,
+		AsyncLoadingPhase2 = 1 << 27,
 
 		/// <summary>
 		/// Object is not reachable on the object graph.
 		/// </summary>
-		Unreachable = 1 << 27,
+		Unreachable = 1 << 28,
 
 		/// <summary>
 		/// Object currently has ref-counts associated with it.
 		/// </summary>
-		RefCounted = 1 << 28,
+		RefCounted = 1 << 29,
 
 		/// <summary>
 		/// Object will not be garbage collected, even if unreferenced.
 		/// </summary>
-		RootSet = 1 << 29,
+		RootSet = 1 << 30,
 
 		/// <summary>
 		/// Object didn't have its class constructor called yet (only the UObjectBase one to initialize its most basic members)
 		/// </summary>
-		PendingConstruction = 1 << 30,
-
-		/// <summary>
-		/// Object was constructed in an AutoRTFM transaction that has been aborted
-		/// </summary>
-		AutoRTFMConstructionAborted = 1 << 31,
-
-		AsyncLoading = AsyncLoadingPhase1 | AsyncLoadingPhase2,
+		PendingConstruction = 1 << 31,
 	};
 
 	/// <summary>
@@ -1565,4 +1548,35 @@ namespace EpicGames.Core
 			return (InFlags & TestFlags) == MatchFlags;
 		}
 	}
+
+	/// <summary>
+	/// Extra flags for verse classes and structures
+	/// 
+	/// Keep these flags in sync with VVMVerseClassFlags.h
+	/// </summary>
+	[Flags]
+	public enum EVerseClassFlags : uint
+	{
+		None = 0x00000000,
+		NativeBound = 0x00000001,
+		UniversallyAccessible = 0x00000002,   // The class is accessible from any Verse path, and is in a package with a public scope.
+		Concrete = 0x00000004,                // The class can be instantiated without explicitly setting any properties
+		Module = 0x00000008,                  // This class represents a Verse module
+		UHTNative = 0x00000010,               // This class was created by UHT
+		Tuple = 0x00000020,                   // This class represents a tuple
+		EpicInternal = 0x00000040,            // This class is epic_internal
+		HasInstancedSemantics = 0x00000080,   // This class is using explicit instanced reference semantics (backcompat)
+		FinalSuper = 0x00000100,              // This class has a <final_super> attribute
+		Castable = 0x00000200,                // This class has a <castable> attribute
+		EpicInternalConstructor = 0x00000400, // This class' has a <castable> attribute's constructor is epic_internal
+		Persistable = 0x00000800u,            // This class has a <persistable> attribute
+		Parametric = 0x00001000u,             // This class definition is local to a function, i.e. is parametric
+		VNIEpicInternal = 0x00002000u,        // Similar to EpicInternal, but the version of the flag previously generated by VNI
+
+		// @TODO: this should be a per-function flag; a class flag is not granular enough
+		ErrInoperable = 0x40000000, // One or more of the class's functions contain mis-linked (malformed) bytecode
+		ErrIncomplete = 0x80000000, // The class layout is malformed (missing super, illformed data-member, etc.)
+
+		Err = (ErrIncomplete | ErrInoperable)
+	};
 }

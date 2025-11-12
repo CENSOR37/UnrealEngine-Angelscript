@@ -8,6 +8,7 @@ class FMenuBuilder;
 class UChaosClothComponent;
 class FPrimitiveDrawInterface;
 class FCanvas;
+class FEditorViewportClient;
 class FSceneView;
 class STextComboBox;
 class FDataflowSimulationViewportClient;
@@ -47,6 +48,12 @@ public:
 	{
 		ExtendViewportShowMenuNameSelector(MenuBuilder, MorphTargetSelection);
 	}
+	// Accessory Meshes
+	const FString* GetCurrentlySelectedAccessoryMesh() const { return AccessoryMeshSelection.CurrentlySelectedName.Get(); }
+	void ExtendViewportShowMenuAccessoryMeshSelector(FMenuBuilder& MenuBuilder)
+	{
+		ExtendViewportShowMenuNameSelector(MenuBuilder, AccessoryMeshSelection);
+	}
 	// Normals
 	void ExtendViewportShowMenuPointNormalsLength(FMenuBuilder& MenuBuilder)
 	{
@@ -60,9 +67,19 @@ public:
 	{
 		ExtendViewportShowMenuSpinBox(MenuBuilder, AerodynamicsLengthScale, 0.f, FLT_MAX, 0.f, 40.f);
 	}
+	void ExtendViewportShowMenuAccessoryMeshNormalsLength(FMenuBuilder& MenuBuilder)
+	{
+		ExtendViewportShowMenuSpinBox(MenuBuilder, AccessoryMeshNormalLength, 0.f, FLT_MAX, 0.f, 40.f);
+	}
+	void ExtendViewportShowMenuWindVelocityLength(FMenuBuilder& MenuBuilder)
+	{
+		ExtendViewportShowMenuSpinBox(MenuBuilder, WindVelocityLengthScale, 0.f, FLT_MAX, 0.f, 40.f);
+	}
 	float GetPointNormalLength() const { return PointNormalLength; }
 	float GetAnimatedNormalLength() const { return AnimatedNormalLength; }
+	float GetAccessoryMeshNormalLength() const { return AccessoryMeshNormalLength; }
 	float GetAerodynamicsLengthScale() const { return AerodynamicsLengthScale; }
+	float GetWindVelocityLengthScale() const { return WindVelocityLengthScale; }
 
 private:
 	struct FNameSelectionData
@@ -73,7 +90,7 @@ private:
 	};
 
 
-	void ExtendViewportShowMenu(FMenuBuilder& MenuBuilder, const TFunction<UChaosClothComponent*()>& GetClothComponentFunc);
+	void ExtendViewportShowMenu(FMenuBuilder& MenuBuilder, FEditorViewportClient& ViewportClient, const TFunction<UChaosClothComponent*()>& GetClothComponentFunc);
 
 	/** Return whether or not - given the current enabled options - the simulation should be disabled. */
 	bool ShouldDisableSimulation() const;
@@ -87,9 +104,12 @@ private:
 	TBitArray<> Flags;
 	FNameSelectionData WeightMapSelection;
 	FNameSelectionData MorphTargetSelection;
+	FNameSelectionData AccessoryMeshSelection;
 	float PointNormalLength = 20.f;
 	float AnimatedNormalLength = 20.f;
+	float AccessoryMeshNormalLength = 20.f;
 	float AerodynamicsLengthScale = 10.f;
+	float WindVelocityLengthScale = .1f;
 	
 };
 } // namespace UE::Chaos::ClothAsset

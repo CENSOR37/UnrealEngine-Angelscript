@@ -9,6 +9,7 @@
 #include "AutoRTFMTesting.h"
 #include "Blueprint/BlueprintExceptionInfo.h"
 #include "Delegates/IDelegateInstance.h"
+#include "Experimental/UnifiedError/CoreErrorTypes.h"
 #include "HAL/IConsoleManager.h"
 #include "HAL/MallocLeakDetection.h"
 #include "HAL/ThreadHeartBeat.h"
@@ -18,12 +19,12 @@
 #include "Internationalization/TextHistory.h"
 #include "Logging/LogMacros.h"
 #include "Logging/StructuredLog.h"
+#include "Logging/StructuredLogFormat.h"
 #include "Memory/VirtualStackAllocator.h"
 #include "Modules/ModuleManager.h"
 #include "Serialization/CustomVersion.h"
 #include "UObject/CoreRedirects.h"
 #include "UObject/DynamicallyTypedValue.h"
-#include "UObject/LinkerInstancingContext.h"
 #include "UObject/NameTypes.h"
 #include "UObject/Stack.h"
 #include "UObject/UObjectArray.h"
@@ -36,6 +37,7 @@
 #include "Misc/FileHelper.h"
 #include "Misc/PackageName.h"
 #include "Misc/ScopeRWLock.h"
+#include "Misc/StringOutputDevice.h"
 #include "StructUtils/PropertyBag.h"
 
 #include <thread>
@@ -312,7 +314,7 @@ TEST_CASE("UECore.STATIC_FUNCTION_FNAME")
 	{
 		AutoRTFM::Testing::Abort([&]()
 		{
-			Name = STATIC_FUNCTION_FNAME(TEXT("WOWWEE"));
+			Name = STATIC_FUNCTION_FNAME("WOWWEE");
 			AutoRTFM::AbortTransaction();
 		});
 
@@ -323,7 +325,7 @@ TEST_CASE("UECore.STATIC_FUNCTION_FNAME")
 	{
 		AutoRTFM::Testing::Commit([&]()
 		{
-			Name = STATIC_FUNCTION_FNAME(TEXT("WOWWEE"));
+			Name = STATIC_FUNCTION_FNAME("WOWWEE");
 		});
 	}
 }
@@ -806,6 +808,7 @@ TEST_CASE("UECore.FTextCache")
 	}
 }
 
+#if ENABLE_STATNAMEDEVENTS_UOBJECT
 TEST_CASE("UECore.FUObjectItem")
 {
 	SECTION("CreateStatID First In Open")
@@ -955,6 +958,69 @@ TEST_CASE("UECore.FUObjectItem")
 		}
 	}
 }
+#endif
+
+#if STATS
+DECLARE_STATS_GROUP(TEXT("AutoRTFM Testing"), STATGROUP_AutoRTFMTesting, STATCAT_Hidden);
+
+TEST_CASE("TStatId")
+{
+	SECTION("QUICK_SCOPE_CYCLE_COUNTER after new statid bug")
+	{
+		AutoRTFM::Testing::Commit([&]
+		{
+			FString Name = "Test"; Name.AppendInt(__LINE__);
+			FDynamicStats::CreateStatId<FStatGroup_STATGROUP_AutoRTFMTesting>(Name);
+
+			// This gets initialized in the open, which caused a bug previously with the `CreateStatId` above.
+			QUICK_SCOPE_CYCLE_COUNTER(Stat_MyThing);
+		});
+	}
+
+	SECTION("FString Construction")
+	{
+		AutoRTFM::Testing::Commit([&]
+		{
+			{
+				FString Name = "Test"; Name.AppendInt(__LINE__);
+				FDynamicStats::CreateStatId<FStatGroup_STATGROUP_AutoRTFMTesting>(Name);
+			}
+
+			{
+				FString Name = "Test"; Name.AppendInt(__LINE__);
+				FDynamicStats::CreateStatIdInt64<FStatGroup_STATGROUP_AutoRTFMTesting>(Name);
+			}
+
+
+			{
+				FString Name = "Test"; Name.AppendInt(__LINE__);
+				FDynamicStats::CreateStatIdDouble<FStatGroup_STATGROUP_AutoRTFMTesting>(Name);
+			}
+
+			{
+				FString Name = "Test"; Name.AppendInt(__LINE__);
+				FDynamicStats::CreateMemoryStatId<FStatGroup_STATGROUP_AutoRTFMTesting>(Name);
+			}
+		});
+	}
+
+	SECTION("FName Construction")
+	{
+		AutoRTFM::Testing::Commit([&]
+		{
+			{
+				FString Name = "Test"; Name.AppendInt(__LINE__);
+				FDynamicStats::CreateStatId<FStatGroup_STATGROUP_AutoRTFMTesting>(FName(Name));
+			}
+
+			{
+				FString Name = "Test"; Name.AppendInt(__LINE__);
+				FDynamicStats::CreateMemoryStatId<FStatGroup_STATGROUP_AutoRTFMTesting>(FName(Name));
+			}
+		});
+	}
+}
+#endif
 
 TEST_CASE("UECore.TScopeLock_TransactionallySafeCriticalSection")
 {
@@ -1310,7 +1376,7 @@ TEST_CASE("UECore.TQueue")
 			});
 
 			REQUIRE(!bIsEmpty);
-			
+
 			AutoRTFM::Testing::Commit([&]
 			{
 				bIsEmpty = Queue.IsEmpty();
@@ -1419,12 +1485,12 @@ TEST_CASE("UECore.FConfigFile")
 		Config.FindOrAddConfigSection(TEXT("WOW"));
 
 		REQUIRE(!Config.IsEmpty());
-	
+
 		AutoRTFM::Testing::Commit([&]
 		{
 			Config.Empty();
 		});
-		
+
 		REQUIRE(Config.IsEmpty());
 	}
 }
@@ -1660,239 +1726,6 @@ TEST_CASE("UECore.FOutputDeviceRedirector")
 	}
 }
 
-TEST_CASE("UECore.AsyncLoading")
-{
-	SECTION("LoadPackageAsync")
-	{
-		int32 RequestId = -1;
-
-		AutoRTFM::Testing::Commit([&]
-		{
-			FString Name(FString::Printf(TEXT("/AutoRTFMTestPackage%d"), __LINE__));
-			RequestId = LoadPackageAsync(Name);
-		});
-
-		FlushAsyncLoading(RequestId);
-	}
-
-	SECTION("IsAsyncLoading")
-	{
-		int32 RequestId = -1;
-
-		AutoRTFM::Testing::Commit([&]
-		{
-			REQUIRE(!IsAsyncLoading());
-
-			FString Name(FString::Printf(TEXT("/AutoRTFMTestPackage%d"), __LINE__));
-			RequestId = LoadPackageAsync(Name);
-
-			REQUIRE(IsAsyncLoading());
-		});
-
-		FlushAsyncLoading(RequestId);
-	}
-
-	SECTION("FlushAsyncLoading")
-	{
-		FString Name(FString::Printf(TEXT("/AutoRTFMTestPackage%d"), __LINE__));
-		int32 RequestId = LoadPackageAsync(Name);
-
-		AutoRTFM::Testing::Commit([&]
-		{
-			FlushAsyncLoading(RequestId);
-		});
-	}
-
-	SECTION("FlushAsyncLoading Empty")
-	{
-		FString Name(FString::Printf(TEXT("/AutoRTFMTestPackage%d"), __LINE__));
-		int32 RequestId = LoadPackageAsync(Name);
-
-		AutoRTFM::Testing::Commit([&]
-		{
-			FlushAsyncLoading();
-		});
-	}
-
-	SECTION("FlushAsyncLoading One In One Out")
-	{
-		FString Name(FString::Printf(TEXT("/AutoRTFMTestPackage%d"), __LINE__));
-		int32 RequestId1 = LoadPackageAsync(Name);
-
-		AutoRTFM::Testing::Commit([&]
-		{
-			FString Name(FString::Printf(TEXT("/AutoRTFMTestPackage%d"), __LINE__));
-			int32 RequestId2 = LoadPackageAsync(Name);
-			TArray<int32> RequestIds;
-			RequestIds.Add(RequestId1);
-			RequestIds.Add(RequestId2);
-			FlushAsyncLoading(RequestIds);
-		});
-	}
-
-	SECTION("CompletionDelegate is called closed")
-	{
-		AutoRTFM::Testing::Abort([&]
-		{
-			FString Name(FString::Printf(TEXT("/AutoRTFMTestPackage%d"), __LINE__));
-			FLoadPackageAsyncDelegate CompletionDelegate;
-			CompletionDelegate.BindLambda([&](const FName&, UPackage*, EAsyncLoadingResult::Type) { REQUIRE(AutoRTFM::IsClosed()); });
-			int RequestId = LoadPackageAsync(Name, CompletionDelegate);
-			FlushAsyncLoading(RequestId);
-			AutoRTFM::AbortTransaction();
-		});
-	}
-	
-	SECTION("CompletionDelegate aborts")
-	{
-		AutoRTFM::Testing::Abort([&]
-		{
-			FString Name(FString::Printf(TEXT("/AutoRTFMTestPackage%d"), __LINE__));
-			FLoadPackageAsyncDelegate CompletionDelegate;
-			CompletionDelegate.BindLambda([&](const FName&, UPackage*, EAsyncLoadingResult::Type) { AutoRTFM::AbortTransaction(); });
-			int RequestId = LoadPackageAsync(Name, CompletionDelegate);
-			FlushAsyncLoading(RequestId);
-			FAIL("Unreachable!");
-		});
-	}
-	
-	SECTION("FLoadPackageAsyncOptionalParams::CompletionDelegate is called closed")
-	{
-		AutoRTFM::Testing::Abort([&]
-		{
-			FString Name(FString::Printf(TEXT("/AutoRTFMTestPackage%d"), __LINE__));
-			FLoadPackageAsyncOptionalParams Params;
-			Params.CompletionDelegate.Reset(new FLoadPackageAsyncDelegate());
-			Params.CompletionDelegate->BindLambda([&](const FName&, UPackage*, EAsyncLoadingResult::Type) { REQUIRE(AutoRTFM::IsClosed()); });
-			int RequestId = LoadPackageAsync(Name, MoveTemp(Params));
-			FlushAsyncLoading(RequestId);
-			AutoRTFM::AbortTransaction();
-		});
-	}
-	
-	SECTION("FLoadPackageAsyncOptionalParams::CompletionDelegate aborts")
-	{
-		AutoRTFM::Testing::Abort([&]
-		{
-			FString Name(FString::Printf(TEXT("/AutoRTFMTestPackage%d"), __LINE__));
-			FLoadPackageAsyncOptionalParams Params;
-			Params.CompletionDelegate.Reset(new FLoadPackageAsyncDelegate());
-			Params.CompletionDelegate->BindLambda([&](const FName&, UPackage*, EAsyncLoadingResult::Type) { AutoRTFM::AbortTransaction(); });
-			int RequestId = LoadPackageAsync(Name, MoveTemp(Params));
-			FlushAsyncLoading(RequestId);
-			FAIL("Unreachable!");
-		});
-	}
-	
-	SECTION("FLoadPackageAsyncOptionalParams::CompletionDelegate creates UObject")
-	{
-		UMyAutoRTFMTestObject* OpenObject = nullptr;
-		UMyAutoRTFMTestObject* ClosedObject = nullptr;
-
-		AutoRTFM::Testing::Abort([&]
-		{
-			ClosedObject = NewObject<UMyAutoRTFMTestObject>();
-			FString Name(FString::Printf(TEXT("/AutoRTFMTestPackage%d"), __LINE__));
-			FLoadPackageAsyncOptionalParams Params;
-			Params.CompletionDelegate.Reset(new FLoadPackageAsyncDelegate());
-			Params.CompletionDelegate->BindLambda([&](const FName&, UPackage*, EAsyncLoadingResult::Type)
-			{
-				OpenObject = NewObject<UMyAutoRTFMTestObject>();
-				AutoRTFM::AbortTransaction();
-			});
-			int RequestId = LoadPackageAsync(Name, MoveTemp(Params));
-			FlushAsyncLoading(RequestId);
-			FAIL("Unreachable!");
-		});
-
-		REQUIRE(nullptr == ClosedObject);
-		REQUIRE(nullptr == OpenObject);
-	}
-	
-	SECTION("FLoadPackageAsyncOptionalParams::CompletionDelegate calls another LoadPackageAsync")
-	{
-		AutoRTFM::Testing::Abort([&]
-		{
-			FLoadPackageAsyncOptionalParams Params;
-			Params.CompletionDelegate.Reset(new FLoadPackageAsyncDelegate());
-			Params.CompletionDelegate->BindLambda([&](const FName&, UPackage*, EAsyncLoadingResult::Type)
-			{
-				int RequestId = LoadPackageAsync(FString::Printf(TEXT("/AutoRTFMTestPackage%d"), __LINE__), MoveTemp(Params));
-				AutoRTFM::AbortTransaction();
-			});
-			int RequestId = LoadPackageAsync(FString::Printf(TEXT("/AutoRTFMTestPackage%d"), __LINE__), MoveTemp(Params));
-			FlushAsyncLoading(RequestId);
-			FAIL("Unreachable!");
-		});
-	}
-
-	SECTION("Multiple retries because of multiple loads with commit")
-	{
-		AutoRTFMTestUtils::FScopedRetry Retry(AutoRTFM::ForTheRuntime::EAutoRTFMRetryTransactionState::NoRetry);
-
-		int NumCompletionCallbacks = 0;
-		AutoRTFM::Testing::Commit([&]
-		{
-			FLoadPackageAsyncDelegate CompletionDelegate;
-			CompletionDelegate.BindLambda([&](const FName&, UPackage*, EAsyncLoadingResult::Type) 
-			{
-				// Do this open so we can check how many retries occurred.
-				AutoRTFM::Open([&] { NumCompletionCallbacks++; });
-			});
-
-			TArray<int32> RequestIds;
-			RequestIds.Add(LoadPackageAsync(FString::Printf(TEXT("/AutoRTFMTestPackage%d"), __LINE__), CompletionDelegate));
-			RequestIds.Add(LoadPackageAsync(FString::Printf(TEXT("/AutoRTFMTestPackage%d"), __LINE__), CompletionDelegate));
-			RequestIds.Add(LoadPackageAsync(FString::Printf(TEXT("/AutoRTFMTestPackage%d"), __LINE__), CompletionDelegate));
-
-			FlushAsyncLoading(RequestIds);
-			REQUIRE(3 == NumCompletionCallbacks);
-		});
-	}
-
-	SECTION("Multiple retries because of multiple loads with abort")
-	{
-		AutoRTFMTestUtils::FScopedRetry Retry(AutoRTFM::ForTheRuntime::EAutoRTFMRetryTransactionState::NoRetry);
-
-		int NumCompletionCallbacks = 0;
-		AutoRTFM::Testing::Abort([&]
-		{
-			FLoadPackageAsyncDelegate CompletionDelegate;
-			CompletionDelegate.BindLambda([&](const FName&, UPackage*, EAsyncLoadingResult::Type) 
-			{
-				// Do this open so we can check how many retries occurred.
-				AutoRTFM::Open([&] { NumCompletionCallbacks++; });
-			});
-
-			TArray<int32> RequestIds;
-			RequestIds.Add(LoadPackageAsync(FString::Printf(TEXT("/AutoRTFMTestPackage%d"), __LINE__), CompletionDelegate));
-			RequestIds.Add(LoadPackageAsync(FString::Printf(TEXT("/AutoRTFMTestPackage%d"), __LINE__), CompletionDelegate));
-			RequestIds.Add(LoadPackageAsync(FString::Printf(TEXT("/AutoRTFMTestPackage%d"), __LINE__), CompletionDelegate));
-
-			FlushAsyncLoading(RequestIds);
-			REQUIRE(3 == NumCompletionCallbacks);
-
-			AutoRTFM::AbortTransaction();
-		});
-	}
-
-	SECTION("Stack Local Linker Instancing Context")
-	{
-		int32 RequestId = -1;
-
-		AutoRTFM::Testing::Commit([&]
-		{
-			FLinkerInstancingContext Context;
-			FLoadPackageAsyncOptionalParams Params;
-			Params.InstancingContext = &Context;
-			FString Name(FString::Printf(TEXT("/AutoRTFMTestPackage%d"), __LINE__));
-			RequestId = LoadPackageAsync(Name, MoveTemp(Params));
-		});
-
-		FlushAsyncLoading(RequestId);
-	}
-}
-
 TEST_CASE("UECore.CoreRedirects")
 {
 	FCoreRedirects::Initialize();
@@ -1929,7 +1762,7 @@ TEST_CASE("UECore.CoreRedirects")
 			FCoreRedirects::RemoveRedirectList(Redirects(), TEXT("AutoRTFMTests.UECore.CoreRedirects"));
 			REQUIRE(FCoreRedirects::GetRedirectedName(ECoreRedirectFlags::Type_Package, From) == From);
 		}
-		
+
 		SECTION("Abort")
 		{
 			AutoRTFM::Testing::Abort([&]
@@ -1940,11 +1773,11 @@ TEST_CASE("UECore.CoreRedirects")
 			REQUIRE(FCoreRedirects::GetRedirectedName(ECoreRedirectFlags::Type_Package, From) == From);
 		}
 	}
-	
+
 	SECTION("RemoveRedirectList")
 	{
 		FCoreRedirects::AddRedirectList(Redirects(), TEXT("AutoRTFMTests.UECore.CoreRedirects"));
-		
+
 		SECTION("Commit")
 		{
 			AutoRTFM::Testing::Commit([&]
@@ -1953,7 +1786,7 @@ TEST_CASE("UECore.CoreRedirects")
 			});
 			REQUIRE(FCoreRedirects::GetRedirectedName(ECoreRedirectFlags::Type_Package, From) == From);
 		}
-		
+
 		SECTION("Abort")
 		{
 			AutoRTFM::Testing::Abort([&]
@@ -2002,15 +1835,15 @@ public:
 	bool Truncate(int64 NewSize) override										{ unimplemented(); return false; }
 	bool Flush(const bool bFullFlush = false) override							{ return true; }
 	void ShrinkBuffers() override												{}
-	
+
 	int64 Tell() override
-	{ 
-		return Cursor; 
+	{
+		return Cursor;
 	}
 
 	int64 Size() override
-	{ 
-		return strlen(Data); 
+	{
+		return strlen(Data);
 	}
 
 	bool Seek(int64 NewPosition) override
@@ -2059,7 +1892,7 @@ public:
 	bool IterateDirectory(const TCHAR* Directory, FDirectoryVisitor& Visitor) override                    { unimplemented(); return false; }
 	bool IterateDirectoryStat(const TCHAR* Directory, FDirectoryStatVisitor& Visitor) override            { unimplemented(); return false; }
 
-	const TCHAR* GetName() const override 
+	const TCHAR* GetName() const override
 	{
 		return TEXT("FakePlatformFile");
 	}
@@ -2202,12 +2035,12 @@ TEST_CASE("BlueprintExceptionInfo.Tracepoint")
 {
 	AutoRTFM::Testing::Commit([&]
 	{
-		// We should be able to construct millions of tracepoints within a transaction without causing 
+		// We should be able to construct millions of tracepoints within a transaction without causing
 		// the task array to overflow.
 		for (int Count = 0; Count < 50'000'000; ++Count)
 		{
 			FBlueprintExceptionInfo TracepointExceptionInfo(EBlueprintExceptionType::Tracepoint);
-			
+
 			// REQUIRE is actually too slow here, as it goes into the open and back.
 			check(TracepointExceptionInfo.GetType() == EBlueprintExceptionType::Tracepoint);
 		}
@@ -2216,7 +2049,7 @@ TEST_CASE("BlueprintExceptionInfo.Tracepoint")
 
 TEST_CASE("FVirtualStackAllocator.NestedFrames")
 {
-	// This test case is loosely adapted from "Testing FVirtualStackAllocator ThreadSingleton and Macros" 
+	// This test case is loosely adapted from "Testing FVirtualStackAllocator ThreadSingleton and Macros"
 	// in VirtualStackAllocatorTests.cpp.
 	FVirtualStackAllocator Allocator(32768, EVirtualStackAllocatorDecommitMode::ExcessOnStackEmpty);
 
@@ -2260,7 +2093,7 @@ TEST_CASE("FVirtualStackAllocator.NestedFrames")
 		{
 			UE_VSTACK_MAKE_FRAME(NestedBookmark, &Allocator);
 			UE_VSTACK_ALLOC(&Allocator, 256);
-	
+
 			AutoRTFM::AbortTransaction();
 		});
 
@@ -2295,7 +2128,7 @@ TEST_CASE("FVirtualStackAllocator.PreventsOOM")
 	// `AllOnDestruction` is the decommit mode used by FBlueprintContext.
 	FVirtualStackAllocator Allocator(8*1024*1024, EVirtualStackAllocatorDecommitMode::AllOnDestruction);
 
-	// This test case takes a while with the memory validator on, because it wants to do a validation 
+	// This test case takes a while with the memory validator on, because it wants to do a validation
 	// check on every iteration through the loop. So we temporarily disable validation for efficiency.
 	AutoRTFM::EMemoryValidationLevel OriginalLevel = AutoRTFM::ForTheRuntime::GetMemoryValidationLevel();
 	AutoRTFM::ForTheRuntime::SetMemoryValidationLevel(AutoRTFM::EMemoryValidationLevel::Disabled);
@@ -2501,3 +2334,42 @@ TEST_CASE("FDynamicallyTypedValue")
 	}
 }
 
+TEST_CASE("UECore.FInlineLogTemplate")
+{
+	// Verify that we can instantiate localized log templates from within a transaction.
+	SECTION("Commit")
+	{
+		AutoRTFM::Testing::Commit([&]
+		{
+			UE::FInlineLogTemplate LogTempl(FText::FromString("Cat"));
+		});
+	}
+	SECTION("Abort")
+	{
+		AutoRTFM::Testing::Abort([&]
+		{
+			UE::FInlineLogTemplate LogTempl(FText::FromString("Dog"));
+			AutoRTFM::AbortTransaction();
+		});
+	}
+}
+
+TEST_CASE("UECore.UnifiedError")
+{
+	SECTION("Commit")
+	{
+		AutoRTFM::Testing::Commit([&]
+		{
+			UE::UnifiedError::FError Err = UE::UnifiedError::Core::CancellationError::MakeError();
+			FText Text = Err.GetErrorMessage(/*bIncludeContext*/ false);
+		});
+	}
+	SECTION("Abort")
+	{
+		AutoRTFM::Testing::Commit([&]
+		{
+			UE::UnifiedError::FError Err = UE::UnifiedError::Core::CancellationError::MakeError();
+			FText Text = Err.GetErrorMessage(/*bIncludeContext*/ false);
+		});
+	}
+}

@@ -18,10 +18,10 @@ struct FUnrealEndpointManager::FImpl
 	void Start();
 	void Stop();
 
-	TSharedPtr<FUnrealEndpoint> WaitForEndpoint(TFunction<bool(const FUnrealEndpoint&)> InPredicate, int32 InTimeoutMS);
-	TSharedPtr<FUnrealEndpoint> FindEndpointByPredicate(TFunction<bool(const FUnrealEndpoint&)> InPredicate);
-	TArray<TSharedRef<FUnrealEndpoint>> GetEndpoints();
-	TArray<TSharedRef<FUnrealEndpoint>> FindEndpointsByPredicate(TFunction<bool(const FUnrealEndpoint&)> InPredicate);
+	TOptional<TWeakPtr<FUnrealEndpoint>> WaitForEndpoint(TFunction<bool(const FUnrealEndpoint&)> InPredicate, int32 InTimeoutMS);
+	TOptional<TWeakPtr<FUnrealEndpoint>> FindEndpointByPredicate(TFunction<bool(const FUnrealEndpoint&)> InPredicate);
+	TArray<TWeakPtr<FUnrealEndpoint>> GetEndpoints();
+	TArray<TWeakPtr<FUnrealEndpoint>> FindEndpointsByPredicate(TFunction<bool(const FUnrealEndpoint&)> InPredicate);
 	int32 GetNumEndpoints() const;
 
 	TArray<TSharedRef<FUnrealEndpoint>> Endpoints;
@@ -54,22 +54,22 @@ void FUnrealEndpointManager::Stop()
 	Impl->Stop();
 }
 
-TSharedPtr<FUnrealEndpoint> FUnrealEndpointManager::WaitForEndpoint(TFunction<bool(const FUnrealEndpoint&)> InPredicate, int32 InTimeoutMS)
+TOptional<TWeakPtr<FUnrealEndpoint>> FUnrealEndpointManager::WaitForEndpoint(TFunction<bool(const FUnrealEndpoint&)> InPredicate, int32 InTimeoutMS)
 {
 	return Impl->WaitForEndpoint(MoveTemp(InPredicate), InTimeoutMS);
 }
 
-TSharedPtr<FUnrealEndpoint> FUnrealEndpointManager::FindEndpointByPredicate(TFunction<bool(const FUnrealEndpoint&)> InPredicate)
+TOptional<TWeakPtr<FUnrealEndpoint>> FUnrealEndpointManager::FindEndpointByPredicate(TFunction<bool(const FUnrealEndpoint&)> InPredicate)
 {
 	return Impl->FindEndpointByPredicate(MoveTemp(InPredicate));
 }
 
-TArray<TSharedRef<FUnrealEndpoint>> FUnrealEndpointManager::FindEndpointsByPredicate(TFunction<bool(const FUnrealEndpoint&)> InPredicate)
+TArray<TWeakPtr<FUnrealEndpoint>> FUnrealEndpointManager::FindEndpointsByPredicate(TFunction<bool(const FUnrealEndpoint&)> InPredicate)
 {
 	return Impl->FindEndpointsByPredicate(MoveTemp(InPredicate));
 }
 
-TArray<TSharedRef<FUnrealEndpoint>> FUnrealEndpointManager::GetEndpoints()
+TArray<TWeakPtr<FUnrealEndpoint>> FUnrealEndpointManager::GetEndpoints()
 {
 	return Impl->GetEndpoints();
 }
@@ -145,15 +145,20 @@ void FUnrealEndpointManager::FImpl::Start()
 		{
 			std::unique_lock<std::mutex> LockGuard(Mutex);
 
-			const int32 IndexToRemove = Endpoints.IndexOfByPredicate(
+			const TSharedRef<FUnrealEndpoint>* FoundEndpoint = Endpoints.FindByPredicate(
 				[&InEndpointId](const TSharedRef<FUnrealEndpoint>& InEndpoint)
 				{
 					return InEndpoint->GetInfo().EndpointID == InEndpointId;
 				}
 			);
 
-			if (IndexToRemove != INDEX_NONE)
+			if (FoundEndpoint)
 			{
+				const int32 IndexToRemove = static_cast<int32>(FoundEndpoint - Endpoints.GetData());
+
+				// Retire the endpoint and prevent others from using/restarting it. The manager is no longer tracking 
+				// this endpoint so we don't want the user to hold onto it or to start it back up.
+				(*FoundEndpoint)->Retire();
 				Endpoints.RemoveAt(IndexToRemove);
 			}
 
@@ -177,13 +182,18 @@ void FUnrealEndpointManager::FImpl::Stop()
 		DiscoveryRequester.Reset();
 	}
 
+	for (const TSharedRef<FUnrealEndpoint>& Endpoint : Endpoints)
+	{
+		Endpoint->StopConnection();
+	}
+
 	Endpoints.Empty();
 	bIsRunning = false;
 }
 
-TSharedPtr<FUnrealEndpoint> FUnrealEndpointManager::FImpl::WaitForEndpoint(TFunction<bool(const FUnrealEndpoint&)> InPredicate, const int32 InTimeoutMS)
+TOptional<TWeakPtr<FUnrealEndpoint>> FUnrealEndpointManager::FImpl::WaitForEndpoint(TFunction<bool(const FUnrealEndpoint&)> InPredicate, const int32 InTimeoutMS)
 {
-	TSharedPtr<FUnrealEndpoint> Endpoint;
+	TOptional<TWeakPtr<FUnrealEndpoint>> Endpoint;
 
 	std::unique_lock<std::mutex> Lock(Mutex);
 
@@ -202,52 +212,63 @@ TSharedPtr<FUnrealEndpoint> FUnrealEndpointManager::FImpl::WaitForEndpoint(TFunc
 
 			if (FoundEndpoint)
 			{
-				Endpoint = *FoundEndpoint;
+				Endpoint = FoundEndpoint->ToWeakPtr();
 			}
 
-			return Endpoint != nullptr;
+			return Endpoint.IsSet();
 		}
 	);
 
 	return Endpoint;
 }
 
-TSharedPtr<FUnrealEndpoint> FUnrealEndpointManager::FImpl::FindEndpointByPredicate(TFunction<bool(const FUnrealEndpoint&)> InPredicate)
+TOptional<TWeakPtr<FUnrealEndpoint>> FUnrealEndpointManager::FImpl::FindEndpointByPredicate(TFunction<bool(const FUnrealEndpoint&)> InPredicate)
 {
+	TOptional<TWeakPtr<FUnrealEndpoint>> Endpoint;
+
 	std::lock_guard<std::mutex> LockGuard(Mutex);
 
-	TSharedRef<FUnrealEndpoint>* Endpoint = Endpoints.FindByPredicate(
+	TSharedRef<FUnrealEndpoint>* FoundEndpoint = Endpoints.FindByPredicate(
 		[&InPredicate](const TSharedRef<FUnrealEndpoint>& InEndpoint)
 		{
 			return InPredicate(*InEndpoint);
 		}
 	);
 
-	if (Endpoint)
+	if (FoundEndpoint)
 	{
-		return (*Endpoint).ToSharedPtr();
+		Endpoint = FoundEndpoint->ToWeakPtr();
 	}
 
-	return nullptr;
+	return Endpoint;
 }
 
-TArray<TSharedRef<FUnrealEndpoint>> FUnrealEndpointManager::FImpl::GetEndpoints()
+TArray<TWeakPtr<FUnrealEndpoint>> FUnrealEndpointManager::FImpl::GetEndpoints()
 {
+	TArray<TWeakPtr<FUnrealEndpoint>> WeakEndpoints;
+
 	std::lock_guard<std::mutex> LockGuard(Mutex);
-	return Endpoints;
+	WeakEndpoints.Reserve(Endpoints.Num());
+
+	for (const TSharedRef<FUnrealEndpoint>& Endpoint : Endpoints)
+	{
+		WeakEndpoints.Emplace(Endpoint.ToWeakPtr());
+	}
+
+	return WeakEndpoints;
 }
 
-TArray<TSharedRef<FUnrealEndpoint>> FUnrealEndpointManager::FImpl::FindEndpointsByPredicate(TFunction<bool(const FUnrealEndpoint&)> InPredicate)
+TArray<TWeakPtr<FUnrealEndpoint>> FUnrealEndpointManager::FImpl::FindEndpointsByPredicate(TFunction<bool(const FUnrealEndpoint&)> InPredicate)
 {
-	std::lock_guard<std::mutex> LockGuard(Mutex);
+	TArray<TWeakPtr<FUnrealEndpoint>> FilteredEndpoints;
 
-	TArray<TSharedRef<FUnrealEndpoint>> FilteredEndpoints;
+	std::lock_guard<std::mutex> LockGuard(Mutex);
 
 	for (const TSharedRef<FUnrealEndpoint>& Endpoint : Endpoints)
 	{
 		if (InPredicate(*Endpoint))
 		{
-			FilteredEndpoints.Emplace(Endpoint);
+			FilteredEndpoints.Emplace(Endpoint.ToWeakPtr());
 		}
 	}
 

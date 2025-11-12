@@ -8,6 +8,8 @@
 #include "ViewModels/NiagaraScriptViewModel.h"
 #include "NiagaraScriptParametersHierarchyViewModel.generated.h"
 
+#define UE_API NIAGARAEDITOR_API
+
 class UNiagaraGraph;
 
 /** The refresh context is used to determine if hierarchy script variables should be removed. */
@@ -52,30 +54,30 @@ class UNiagaraHierarchyScriptCategory : public UHierarchyCategory
 /**
  * The view model that defines the script editor's hierarchy editor for input parameters.
  */
-UCLASS()
-class NIAGARAEDITOR_API UNiagaraScriptParametersHierarchyViewModel : public UDataHierarchyViewModelBase
+UCLASS(MinimalAPI)
+class UNiagaraScriptParametersHierarchyViewModel : public UDataHierarchyViewModelBase
 {
 	GENERATED_BODY()
 public:
-	void Initialize(TSharedRef<FNiagaraScriptViewModel> InScriptViewModel);
-	TSharedRef<FNiagaraScriptViewModel> GetScriptViewModel() const;
+	UE_API void Initialize(TSharedRef<FNiagaraScriptViewModel> InScriptViewModel);
+	UE_API TSharedRef<FNiagaraScriptViewModel> GetScriptViewModel() const;
 
 	/** UDataHierarchyViewModelBase */
-	virtual UHierarchyRoot* GetHierarchyRoot() const override;
+	UE_API virtual UHierarchyRoot* GetHierarchyRoot() const override;
 	/** We set the outer for the source root to the graph, so that both source & hierarchy items have the same outer. */
-	virtual UObject* GetOuterForSourceRoot() const override;
-	virtual TSubclassOf<UHierarchyCategory> GetCategoryDataClass() const override;
-	virtual TSharedPtr<FHierarchyElementViewModel> CreateCustomViewModelForElement(UHierarchyElement* Element, TSharedPtr<FHierarchyElementViewModel> Parent) override;
-	virtual void PrepareSourceItems(UHierarchyRoot* SourceRoot, TSharedPtr<FHierarchyRootViewModel> SourceRootViewModel) override;
-	virtual void SetupCommands() override;
-	virtual TSharedRef<FHierarchyDragDropOp> CreateDragDropOp(TSharedRef<FHierarchyElementViewModel> Item) override;
+	UE_API virtual UObject* GetOuterForSourceRoot() const override;
+	UE_API virtual TSubclassOf<UHierarchyCategory> GetCategoryDataClass() const override;
+	UE_API virtual TSharedPtr<FHierarchyElementViewModel> CreateCustomViewModelForElement(UHierarchyElement* Element, TSharedPtr<FHierarchyElementViewModel> Parent) override;
+	UE_API virtual void PrepareSourceItems(UHierarchyRoot* SourceRoot, TSharedPtr<FHierarchyRootViewModel> SourceRootViewModel) override;
+	UE_API virtual void SetupCommands() override;
+	UE_API virtual TSharedRef<FHierarchyDragDropOp> CreateDragDropOp(TSharedRef<FHierarchyElementViewModel> Item) override;
 	virtual bool SupportsDetailsPanel() override { return true; }
-	virtual void FinalizeInternal() override;
+	UE_API virtual void FinalizeInternal() override;
 private:
-	void OnParametersChanged(TOptional<TInstancedStruct<FNiagaraParametersChangedData>> ParametersChangedData);
+	UE_API void OnParametersChanged(TOptional<TInstancedStruct<FNiagaraParametersChangedData>> ParametersChangedData);
 
 protected:
-	virtual bool MatchesContext(const FTransactionContext& InContext, const TArray<TPair<UObject*, FTransactionObjectEvent>>& TransactionObjectContexts) const override;
+	UE_API virtual bool MatchesContext(const FTransactionContext& InContext, const TArray<TPair<UObject*, FTransactionObjectEvent>>& TransactionObjectContexts) const override;
 private:
 	TWeakPtr<FNiagaraScriptViewModel> ScriptViewModelWeak;
 };
@@ -97,8 +99,8 @@ struct FNiagaraHierarchyScriptCategoryViewModel : public FHierarchyCategoryViewM
 
 protected:
 	// We don't sort anything to allow free authoring of UI
-	virtual void SortChildrenData() const override {}
-	virtual FCanPerformActionResults CanDropOnInternal(TSharedPtr<FHierarchyElementViewModel> DraggedElement, EItemDropZone ItemDropZone) override;
+	virtual void SortChildrenData() override {}
+	virtual FResultWithUserFeedback CanDropOnInternal(TSharedPtr<FHierarchyElementViewModel> DraggedElement, EItemDropZone ItemDropZone) override;
 };
 
 struct FNiagaraHierarchyScriptParameterViewModel : public FHierarchyItemViewModel
@@ -109,15 +111,15 @@ struct FNiagaraHierarchyScriptParameterViewModel : public FHierarchyItemViewMode
 protected:
 	virtual bool RepresentsExternalData() const override { return true; }
 	virtual bool DoesExternalDataStillExist(const UHierarchyDataRefreshContext* Context) const override;
-	virtual UObject* GetDataForEditing() override { return Cast<UNiagaraHierarchyScriptParameter>(GetDataMutable())->GetScriptVariable(); }
+	virtual UObject* GetObjectForEditing() override { return Cast<UNiagaraHierarchyScriptParameter>(GetDataMutable())->GetScriptVariable(); }
 	/** We want to be able to edit in the details panel regardless of source or hierarchy item. */
 	virtual bool AllowEditingInDetailsPanel() const override { return true; }
 	virtual bool CanRenameInternal() override { return false; }
+	virtual FResultWithUserFeedback CanContainInternal(TSubclassOf<UHierarchyElement> InHierarchyElementType) override;
 	
-	virtual FCanPerformActionResults CanDropOnInternal(TSharedPtr<FHierarchyElementViewModel>, EItemDropZone ItemDropZone) override;
-	virtual void OnDroppedOnInternal(TSharedPtr<FHierarchyElementViewModel> DroppedItem, EItemDropZone ItemDropZone) override;
+	virtual FResultWithUserFeedback CanDropOnInternal(TSharedPtr<FHierarchyElementViewModel>, EItemDropZone ItemDropZone) override;
 	
-	virtual bool CanHaveChildren() const override { return bIsForHierarchy == true; }
+	virtual FResultWithUserFeedback CanHaveChildren() const override { return bIsForHierarchy == true; }
 };
 
 struct FNiagaraHierarchyScriptRootViewModel : public FHierarchyRootViewModel
@@ -127,5 +129,7 @@ struct FNiagaraHierarchyScriptRootViewModel : public FHierarchyRootViewModel
 
 protected:
 	// We don't sort anything to allow free authoring of UI
-	virtual void SortChildrenData() const override { }
+	virtual void SortChildrenData() override { }
 };
+
+#undef UE_API

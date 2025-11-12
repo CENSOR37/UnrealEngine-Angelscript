@@ -4,9 +4,11 @@
 #include "IPropertyTypeCustomization.h"
 #include "Retargeter/RetargetOps/AlignPoleVectorOp.h"
 #include "Retargeter/RetargetOps/FKChainsOp.h"
+#include "Retargeter/RetargetOps/FloorConstraintOp.h"
 #include "Retargeter/RetargetOps/IKChainsOp.h"
 #include "Retargeter/RetargetOps/RetargetPoseOp.h"
 #include "Retargeter/RetargetOps/SpeedPlantingOp.h"
+#include "Retargeter/RetargetOps/StretchChainOp.h"
 #include "RigEditor/IKRigStructViewer.h"
 #include "Templates/SharedPointer.h"
 #include "IKRetargetOpDetails.generated.h"
@@ -31,10 +33,9 @@ public:
 		const TSharedRef<IPropertyHandle>& InStructPropertyHandle,
 		const IPropertyTypeCustomizationUtils& InStructCustomizationUtils);
 
-	static void AddChildPropertyToGroup(
-		IDetailGroup& InGroup,
-		const TSharedRef<IPropertyHandle>& InParentPropertyHandle,
-		const FName& InChildPropertyName);
+	static void AddPropertyToGroup(
+		const TSharedRef<IPropertyHandle>& InPropertyHandle,
+		IDetailChildrenBuilder& ChildBuilder);
 
 	static void AddChildPropertiesToCategoryGroups(
 		const TSharedRef<IPropertyHandle>& InParentPropertyHandle,
@@ -45,6 +46,10 @@ public:
 		IDetailChildrenBuilder& InChildBuilder,
 		const FName& InCategoryName,
 		const TArray<FName>& InPropertiesToIgnore = {});
+
+	static void AddBaseOpProperties(
+		TSharedRef<IPropertyHandle> StructPropertyHandle,
+		IDetailChildrenBuilder& ChildBuilder);
 
 protected:
 
@@ -257,4 +262,62 @@ class URetargetPoseOpSettingsWrapper : public UIKRigStructWrapperBase
 public:
 	UPROPERTY(EditAnywhere, Category = "Retarget Pose Settings")
 	FIKRetargetAdditivePoseOpSettings Settings;
+};
+
+//
+// Stretch Chain Op Customization
+//
+
+class FStretchChainOpCustomization : public FIKRetargetOpBaseSettingsCustomization
+{
+public:
+	static TSharedRef<IPropertyTypeCustomization> MakeInstance()
+	{
+		return MakeShared<FStretchChainOpCustomization>();
+	}
+
+	// IPropertyTypeCustomization
+	virtual void CustomizeChildren(
+		TSharedRef<IPropertyHandle> StructPropertyHandle,
+		IDetailChildrenBuilder& ChildBuilder,
+		IPropertyTypeCustomizationUtils& StructCustomizationUtils) override;
+	// End IPropertyTypeCustomization
+};
+
+UCLASS(BlueprintType)
+class UStretchChainSettingsWrapper : public UIKRigStructWrapperBase
+{
+	GENERATED_BODY()
+public:
+	UPROPERTY(EditAnywhere, Category = "Stretch Chain Settings")
+	FRetargetStretchChainSettings Settings;
+};
+
+//
+// Floor Constraint Op Customization
+//
+
+class FFloorConstraintOpCustomization : public FIKRetargetOpBaseSettingsCustomization
+{
+public:
+	static TSharedRef<IPropertyTypeCustomization> MakeInstance()
+	{
+		return MakeShared<FFloorConstraintOpCustomization>();
+	}
+
+	// IPropertyTypeCustomization
+	virtual void CustomizeChildren(
+		TSharedRef<IPropertyHandle> StructPropertyHandle,
+		IDetailChildrenBuilder& ChildBuilder,
+		IPropertyTypeCustomizationUtils& StructCustomizationUtils) override;
+	// End IPropertyTypeCustomization
+};
+
+UCLASS(BlueprintType)
+class UFloorConstraintSettingsWrapper : public UIKRigStructWrapperBase
+{
+	GENERATED_BODY()
+public:
+	UPROPERTY(EditAnywhere, Category = "Floor Constraint Chain Settings")
+	FFloorConstraintChainSettings Settings;
 };

@@ -36,8 +36,35 @@
 #include "ProfilingDebugging/StallDetector.h"
 #include "Interfaces/IEditorMainFrameProvider.h"
 
+// HomeScreen Includes
+#include "HomeScreen/HomeScreenWeb.h"
+#include "HomeScreen/SHomeScreen.h" 
+#include "IWebBrowserSingleton.h"
+#include "IWebBrowserWindow.h"
+#include "Menus/SettingsMenu.h"
+#include "Settings/EditorStyleSettings.h"
+#include "SWebBrowser.h"
+#include "ToolMenus.h"
+#include "WebBrowserModule.h"
+#include "Widgets/Docking/SDockTab.h"
+
 DEFINE_LOG_CATEGORY(LogMainFrame);
 #define LOCTEXT_NAMESPACE "FMainFrameModule"
+
+TStrongObjectPtr<UHomeScreenWeb> FMainFrameModule::WebObject = nullptr;
+TSharedPtr<IWebBrowserWindow> FMainFrameModule::WebBrowserWindow = nullptr;
+TSharedPtr<SWebBrowser> FMainFrameModule::WebBrowser = nullptr;
+TSharedPtr<FTabManager> FMainFrameModule::HomeScreenTabManager = nullptr;
+
+namespace UE::Editor::HomeScreen
+{
+	static FAutoConsoleVariable CVarEnableHomeScreen(
+	TEXT("HomeScreen.EnableHomeScreen"),
+	true,
+	TEXT("Whether or not to enable the new Home Panel. Value can be changed in the config file"),
+	ECVF_ReadOnly
+);
+}
 
 static FAutoConsoleCommand ResizeMainFrameCommand(
 	TEXT("Editor.ResizeMainFrame"),
@@ -90,6 +117,8 @@ bool FProjectDialogProvider::IsRequestingMainFrameControl() const
 
 FMainFrameWindowOverrides FProjectDialogProvider::GetDesiredWindowConfiguration() const
 {
+	bool bIsHomeScreenEnabled = UE::Editor::HomeScreen::IsHomeScreenEnabled();
+
 	FMainFrameWindowOverrides ProjectDialogWindowConfig;
 
 	// Force tabs restored from layout that have no window (the LevelEditor tab) to use a docking area with
@@ -98,9 +127,9 @@ FMainFrameWindowOverrides FProjectDialogProvider::GetDesiredWindowConfiguration(
 	ProjectDialogWindowConfig.bEmbedTitleAreaContent = false;
 
 	// Do not maximize the window initially. Keep a small dialog feel.
-	ProjectDialogWindowConfig.bInitiallyMaximized = false;
+	ProjectDialogWindowConfig.bInitiallyMaximized = bIsHomeScreenEnabled;
 
-	ProjectDialogWindowConfig.WindowSize = FMainFrameModule::GetProjectBrowserWindowSize();
+	ProjectDialogWindowConfig.WindowSize = bIsHomeScreenEnabled ? TOptional<FVector2D>() : FMainFrameModule::GetProjectBrowserWindowSize();
 
 	ProjectDialogWindowConfig.bIsUserSizable = true;
 	ProjectDialogWindowConfig.bSupportsMaximize = true;
@@ -108,12 +137,22 @@ FMainFrameWindowOverrides FProjectDialogProvider::GetDesiredWindowConfiguration(
 	ProjectDialogWindowConfig.CenterRules = EAutoCenter::PreferredWorkArea;
 	// When opening the project dialog, show "Project Browser" in the window title
 	ProjectDialogWindowConfig.WindowTitle = LOCTEXT("ProjectBrowserDialogTitle", "Unreal Project Browser");
+	if (bIsHomeScreenEnabled)
+	{
+		const FString EngineVersionString = FEngineVersion::Current().ToString(EVersionComponent::Minor);
+		ProjectDialogWindowConfig.WindowTitle = FText::Format(LOCTEXT("HomeScreenDialogTitle", "Unreal Engine {0}"), FText::FromString(EngineVersionString));;
+	}
 
 	return ProjectDialogWindowConfig;
 }
 
 TSharedRef<SWidget> FProjectDialogProvider::CreateMainFrameContentWidget() const
 {
+	if (UE::Editor::HomeScreen::IsHomeScreenEnabled())
+	{
+		return FMainFrameModule::CreateHomeScreenWidget({});
+	}
+
 	return FGameProjectGenerationModule::Get().CreateGameProjectDialog(/*bAllowProjectOpening=*/true, /*bAllowProjectCreate=*/true);
 }
 
@@ -616,12 +655,20 @@ void FMainFrameModule::StartupModule( )
 	HotReloadModule.OnModuleCompilerFinished().AddRaw( this, &FMainFrameModule::HandleLevelEditorModuleCompileFinished );
 	FCoreUObjectDelegates::ReloadCompleteDelegate.AddRaw( this, &FMainFrameModule::HandleReloadFinished );
 
-#if WITH_EDITOR
 	ISourceCodeAccessModule& SourceCodeAccessModule = FModuleManager::LoadModuleChecked<ISourceCodeAccessModule>("SourceCodeAccess");
 	SourceCodeAccessModule.OnLaunchingCodeAccessor().AddRaw( this, &FMainFrameModule::HandleCodeAccessorLaunching );
 	SourceCodeAccessModule.OnDoneLaunchingCodeAccessor().AddRaw( this, &FMainFrameModule::HandleCodeAccessorLaunched );
 	SourceCodeAccessModule.OnOpenFileFailed().AddRaw( this, &FMainFrameModule::HandleCodeAccessorOpenFileFailed );
-#endif
+
+	// HomeScreen Registration
+	if (UE::Editor::HomeScreen::IsHomeScreenEnabled())
+	{
+		FGlobalTabmanager::Get()->RegisterTabSpawner(
+			"HomeScreen", FOnSpawnTab::CreateStatic(&FMainFrameModule::SpawnHomeScreenWindow))
+			.SetAutoGenerateMenuEntry(false)
+			.SetMenuType(ETabSpawnerMenuType::Hidden)
+			.SetDisplayName(FText::GetEmpty());
+    	}
 
 	ModuleCompileStartTime = 0.0f;
 
@@ -653,7 +700,6 @@ void FMainFrameModule::ShutdownModule( )
 		HotReloadModule.OnModuleCompilerFinished().RemoveAll( this );
 	}
 
-#if WITH_EDITOR
 	if(FModuleManager::Get().IsModuleLoaded("SourceCodeAccess"))
 	{
 		ISourceCodeAccessModule& SourceCodeAccessModule = FModuleManager::GetModuleChecked<ISourceCodeAccessModule>("SourceCodeAccess");
@@ -661,7 +707,15 @@ void FMainFrameModule::ShutdownModule( )
 		SourceCodeAccessModule.OnDoneLaunchingCodeAccessor().RemoveAll( this );
 		SourceCodeAccessModule.OnOpenFileFailed().RemoveAll( this );
 	}
-#endif
+
+	// Clean up static object/widget used for the HomeScreen Tab
+	WebObject.Reset();
+	WebBrowserWindow.Reset();
+	WebBrowser.Reset();
+	HomeScreenTabManager.Reset();
+
+	// Unregister HomeScreen tab on shutdown
+	FGlobalTabmanager::Get()->UnregisterTabSpawner(TEXT("HomeScreen"));
 
 	ProjectDialogProvider.UnRegister();
 }
@@ -864,6 +918,104 @@ void FMainFrameModule::HandleCodeAccessorLaunching()
 	CodeAccessorNotificationPtr.Pin()->SetCompletionState(SNotificationItem::CS_Pending);
 }
 
+TSharedRef<SDockTab> FMainFrameModule::SpawnHomeScreenWindow(const FSpawnTabArgs& InArgs)
+{
+	TSharedRef<SDockTab> HomeScreenTab = SNew(SDockTab)
+		.TabRole(ETabRole::MajorTab)
+		.IconColor(FStyleColors::White.GetSpecifiedColor())
+		.ContentPadding(FMargin(0));
+
+	// Always recreate the TabManager and bind it to the new HomeScreen tab, when loading layout for example the OnTabClosed is not called.
+	HomeScreenTabManager = FGlobalTabmanager::Get()->NewTabManager(HomeScreenTab);
+	HomeScreenTabManager->SetAllowWindowMenuBar(true);
+	FToolMenuContext EmptyContext;
+	FMainFrameModule::Get().MakeMainMenu(HomeScreenTabManager, "HomeScreen.MainMenu", EmptyContext);
+	HomeScreenTab->SetOnTabClosed(SDockTab::FOnTabClosedCallback::CreateStatic([] (TSharedRef<SDockTab>) { HomeScreenTabManager.Reset(); }));
+
+	HomeScreenTab->SetTabIcon(FAppStyle::Get().GetBrush("HomeScreen.Home"));
+
+	// This will create the necessary object and widgets needed for the HomeScreen and return a newly created one or NullWidget if something went wrong
+	HomeScreenTab->SetContent(FMainFrameModule::CreateHomeScreenWidget(HomeScreenTab));
+
+	return HomeScreenTab;
+}
+
+TSharedRef<SWidget> FMainFrameModule::CreateHomeScreenWidget(const TSharedPtr<SDockTab>& InParentDockTab)
+{
+	if (!WebObject.IsValid())
+	{
+		WebObject = TStrongObjectPtr(NewObject<UHomeScreenWeb>());
+	}
+
+	if (!WebBrowserWindow.IsValid())
+	{
+		IWebBrowserModule& WebBrowserModule = IWebBrowserModule::Get();
+		if (!IWebBrowserModule::IsAvailable() || !WebBrowserModule.IsWebModuleAvailable())
+		{
+			FMessageDialog::Open(EAppMsgType::Ok, LOCTEXT("WebBrowserModuleNotAvailable", "Failed to load the plugin. Please enable Web WebBrowserWindow in the plugin manager to use the Web Panels."));
+			return SNullWidget::NullWidget;
+		}
+
+		IWebBrowserSingleton* WebBrowserSingleton = WebBrowserModule.GetSingleton();
+
+		FCreateBrowserWindowSettings WindowSettings;
+		WindowSettings.InitialURL = TEXT("https://editor.unrealengine.com/en-US/recent-projects");
+		WindowSettings.bUseTransparency = true;
+		WindowSettings.BrowserFrameRate = 60;
+
+		WebBrowserWindow = WebBrowserSingleton->CreateBrowserWindow(WindowSettings);
+		if (!WebBrowserWindow.IsValid())
+		{
+			FMessageDialog::Open(EAppMsgType::Ok, LOCTEXT("WebBrowserWindowCreationIssue", "Failed to create the web browser window."));
+			return SNullWidget::NullWidget;
+		}
+		
+		if (InParentDockTab)
+		{
+			WebBrowserWindow->SetParentDockTab(InParentDockTab);
+		}
+		WebBrowserSingleton->SetDevToolsShortcutEnabled(true);
+		WebBrowserWindow->OnCreateWindow().BindLambda([](const TWeakPtr<IWebBrowserWindow>& InNewBrowserWindowWeak, const TWeakPtr<IWebBrowserPopupFeatures>& PopupFeatures)
+		{
+			if (const TSharedPtr<IWebBrowserWindow> NewBrowserWindow = InNewBrowserWindowWeak.Pin())
+			{
+				// Initialize a dialog
+				auto DialogMainWindow = SNew(SWindow)
+					.Title(FText::FromString(TEXT("Chrome Debugging Tools")))
+					.ClientSize(FVector2D(700, 700))
+					.SupportsMaximize(true)
+					.SupportsMinimize(true)
+					[
+						SNew(SVerticalBox)
+
+						+ SVerticalBox::Slot()
+						.HAlign(HAlign_Fill)
+						.VAlign(VAlign_Fill)
+						[
+							SNew(SWebBrowser, NewBrowserWindow.ToSharedRef())
+						]
+					];
+				FSlateApplication::Get().AddWindow(DialogMainWindow);
+				return true;
+			}
+			return false;
+		});
+	}
+
+	if (!WebBrowser.IsValid())
+	{
+		SAssignNew(WebBrowser, SWebBrowser, WebBrowserWindow)
+		.ShowControls(false)
+		.SupportsTransparency(true)
+		.ShowAddressBar(false);
+
+		constexpr bool bIsPermanent = true;
+		WebBrowser->BindUObject(TEXT("uebridge"), WebObject.Get(), bIsPermanent);
+		WebBrowserWindow->Reload();
+	}
+
+	return SNew(SHomeScreen, WebBrowser, TWeakObjectPtr(WebObject.Get()));
+}
 
 void FMainFrameModule::HandleCodeAccessorOpenFileFailed(const FString& Filename)
 {
@@ -872,7 +1024,134 @@ void FMainFrameModule::HandleCodeAccessorOpenFileFailed(const FString& Filename)
 	FSlateNotificationManager::Get().QueueNotification(Info);
 }
 
-#undef LOCTEXT_NAMESPACE
+void FMainFrameModule::RegisterHomeScreenFileMenu()
+{
+	UToolMenus* ToolMenus = UToolMenus::Get();
+	UToolMenu* FileMenu = ToolMenus->RegisterMenu("HomeScreen.MainMenu.File");
 
+	FToolMenuSection& ProjectSection = FileMenu->AddSection("FileProject", LOCTEXT("ProjectHeading", "Project"));
+	ProjectSection.AddMenuEntry(FMainFrameCommands::Get().NewProject);
+	ProjectSection.AddMenuEntry(FMainFrameCommands::Get().OpenProject);
+
+#if !PLATFORM_MAC // Handled by app's menu in menu bar
+	FToolMenuSection& ExitSection = FileMenu->AddSection("Exit", LOCTEXT("Exit", "Exit"), FToolMenuInsert("FileProject", EToolMenuInsertType::After));
+	ExitSection.AddSeparator("Exit");
+	ExitSection.AddMenuEntry(FMainFrameCommands::Get().Exit);
+#endif
+}
+
+void FMainFrameModule::RegisterHomeScreenEditMenu()
+{
+	UToolMenu* EditMenu = UToolMenus::Get()->RegisterMenu("HomeScreen.MainMenu.Edit");
+	FToolMenuSection& Section = EditMenu->AddSection("Configuration", LOCTEXT("ConfigurationHeading", "Configuration"));
+		if (GetDefault<UEditorStyleSettings>()->bExpandConfigurationMenus)
+		{
+			Section.AddSubMenu(
+				"EditorPreferencesSubMenu",
+				LOCTEXT("EditorPreferencesSubMenuLabel", "Editor Preferences"),
+				LOCTEXT("EditorPreferencesSubMenuToolTip", "Configure the behavior and features of this Editor"),
+				FNewToolMenuDelegate::CreateStatic(&FSettingsMenu::MakeMenu, FName("Editor")),
+				false,
+				FSlateIcon(FAppStyle::GetAppStyleSetName(), "EditorPreferences.TabIcon")
+			);
+
+			Section.AddSubMenu(
+				"ProjectSettingsSubMenu",
+				LOCTEXT("ProjectSettingsSubMenuLabel", "Project Settings"),
+				LOCTEXT("ProjectSettingsSubMenuToolTip", "Change the settings of the currently loaded project"),
+				FNewToolMenuDelegate::CreateStatic(&FSettingsMenu::MakeMenu, FName("Project")),
+				false,
+				FSlateIcon(FAppStyle::GetAppStyleSetName(), "ProjectSettings.TabIcon")
+			);
+		}
+		else
+		{
+#if !PLATFORM_MAC // Handled by app's menu in menu bar
+			{
+				IMainFrameModule& MainFrame = FModuleManager::LoadModuleChecked<IMainFrameModule>("MainFrame");
+				FName CategoryName;
+				FName SectionName;
+				MainFrame.GetEditorSettingsDefaultSelectionOverride(CategoryName, SectionName);
+
+				if (CategoryName.IsNone())
+				{
+					CategoryName = FName("General");
+				}
+				if (SectionName.IsNone())
+				{
+					SectionName = FName("Appearance");
+				}
+
+				Section.AddMenuEntry(
+					"EditorPreferencesMenu",
+					LOCTEXT("EditorPreferencesMenuLabel", "Editor Preferences..."),
+					LOCTEXT("EditorPreferencesMenuToolTip", "Configure the behavior and features of the Unreal Editor."),
+					FSlateIcon(FAppStyle::GetAppStyleSetName(), "EditorPreferences.TabIcon"),
+					FUIAction(FExecuteAction::CreateStatic(&FSettingsMenu::OpenSettings, FName("Editor"), CategoryName, SectionName))
+				);
+			}
+#endif //if !PLATFORM_MAC
+
+			Section.AddMenuEntry(
+				"ProjectSettingsMenu",
+				LOCTEXT("ProjectSettingsMenuLabel", "Project Settings..."),
+				LOCTEXT("ProjectSettingsMenuToolTip", "Change the settings of the currently loaded project."),
+				FSlateIcon(FAppStyle::GetAppStyleSetName(), "ProjectSettings.TabIcon"),
+				FUIAction(FExecuteAction::CreateStatic(&FSettingsMenu::OpenSettings, FName("Project"), FName("Project"), FName("General")))
+			);
+		}
+}
+
+void FMainFrameModule::RegisterHomeScreenHelpMenu()
+{
+	UToolMenus* ToolMenus = UToolMenus::Get();
+	ToolMenus->RegisterMenu("HomeScreen.MainMenu.Help", "MainFrame.MainMenu.Help", EMultiBoxType::Menu);
+}
+
+FDelayedAutoRegisterHelper FMainFrameModule::HomeScreenWindowMenuRegistration(EDelayedRegisterRunPhase::EndOfEngineInit, []{
+		UToolMenus::RegisterStartupCallback(FSimpleMulticastDelegate::FDelegate::CreateLambda([] ()
+			{
+			FToolMenuOwnerScoped OwnerScoped(UE_MODULE_NAME);
+			UToolMenus* ToolMenus = UToolMenus::Get();
+			static const FName HomeScreenMainMenu("HomeScreen.MainMenu");
+			if (!ToolMenus->IsMenuRegistered(HomeScreenMainMenu))
+			{
+				UToolMenu* HomeScreenMenuBar = UToolMenus::Get()->RegisterMenu(HomeScreenMainMenu, NAME_None, EMultiBoxType::MenuBar);
+
+				RegisterHomeScreenFileMenu();
+				RegisterHomeScreenEditMenu();
+				RegisterHomeScreenHelpMenu();
+
+				HomeScreenMenuBar->StyleName = FName(TEXT("WindowMenuBar"));
+
+				HomeScreenMenuBar->AddSubMenu(
+					"HomeScreen",
+					NAME_None,
+					"File",
+					LOCTEXT("FileMenu", "File"),
+					LOCTEXT("FileMenu_ToolTip", "Open the file menu")
+				);
+
+				HomeScreenMenuBar->AddSubMenu(
+					"HomeScreen",
+					NAME_None,
+					"Edit",
+					LOCTEXT("EditMenu", "Edit"),
+					LOCTEXT("EditMenu_ToolTip", "Open the edit menu")
+					);
+
+				HomeScreenMenuBar->AddSubMenu(
+					"HomeScreen",
+					NAME_None,
+					"Help",
+					LOCTEXT("HelpMenu", "Help"),
+					LOCTEXT("HelpMenu_ToolTip", "Open the help menu")
+					);
+			}
+		}));
+	}
+);
+
+#undef LOCTEXT_NAMESPACE
 
 IMPLEMENT_MODULE(FMainFrameModule, MainFrame);

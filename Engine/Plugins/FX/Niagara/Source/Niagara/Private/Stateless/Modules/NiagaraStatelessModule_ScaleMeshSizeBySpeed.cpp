@@ -4,6 +4,8 @@
 #include "Stateless/NiagaraStatelessParticleSimContext.h"
 #include "Curves/RichCurve.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(NiagaraStatelessModule_ScaleMeshSizeBySpeed)
+
 namespace NSMScaleMeshSizeBySpeedPrivate
 {
 	struct FModuleBuiltData
@@ -11,7 +13,7 @@ namespace NSMScaleMeshSizeBySpeedPrivate
 		FNiagaraStatelessRangeVector3	MinScaleFactor = FNiagaraStatelessRangeVector3(FVector3f::OneVector);
 		FNiagaraStatelessRangeVector3	MaxScaleFactor = FNiagaraStatelessRangeVector3(FVector3f::OneVector);
 		FNiagaraStatelessRangeFloat		VelocityNorm = FNiagaraStatelessRangeFloat(0.0f);
-		FUintVector2					ScaleDistribution = FUintVector2::ZeroValue;
+		FUintVector3					ScaleDistribution = FUintVector3::ZeroValue;
 
 		int32							PositionVariableOffset = INDEX_NONE;
 		int32							PreviousPositionVariableOffset = INDEX_NONE;
@@ -34,7 +36,7 @@ namespace NSMScaleMeshSizeBySpeedPrivate
 			const FVector3f Velocity = (Position - PreviousPosition) * ParticleSimulationContext.GetInvDeltaTime();
 			const float Speed = Velocity.SquaredLength();
 			const float NormSpeed = FMath::Clamp(Speed * Parameters->ScaleMeshSizeBySpeed_VelocityNorm, 0.0f, 1.0f);
-			const float Interp = ParticleSimulationContext.LerpStaticFloat<float>(Parameters->ScaleMeshSizeBySpeed_ScaleDistribution, NormSpeed);
+			const float Interp = ParticleSimulationContext.SampleDistributionValue<float>(Parameters->ScaleMeshSizeBySpeed_ScaleDistribution, i, 0, NormSpeed);
 			const FVector3f	Scale = Parameters->ScaleMeshSizeBySpeed_ScaleFactorBias + (Parameters->ScaleMeshSizeBySpeed_ScaleFactorScale * FMath::Clamp(Interp, 0.0f, 1.0f));
 
 			FVector3f ParticleScale = ParticleSimulationContext.ReadParticleVariable(ModuleBuiltData->ScaleVariableVariableOffset, i, FVector3f::OneVector);
@@ -75,24 +77,12 @@ void UNiagaraStatelessModule_ScaleMeshSizeBySpeed::BuildEmitterData(const FNiaga
 	BuiltData->MaxScaleFactor = BuildContext.ConvertDistributionToRange(MaxScaleFactor, FVector3f::OneVector);
 	if ( bSampleScaleFactorByCurve )
 	{
-		if (SampleFactorCurve.IsCurve() && SampleFactorCurve.Values.Num() > 1)
-		{
-			BuiltData->ScaleDistribution.X = BuildContext.AddStaticData(SampleFactorCurve.Values);
-			BuiltData->ScaleDistribution.Y = SampleFactorCurve.Values.Num() - 1;
-		}
-		else
-		{
-			const float Value = SampleFactorCurve.Values.Num() > 0 ? SampleFactorCurve.Values[0] : 1.0f;
-			const float Values[] = { Value, Value };
-			BuiltData->ScaleDistribution.X = BuildContext.AddStaticData(Values);
-			BuiltData->ScaleDistribution.Y = 1;
-		}
+		BuiltData->ScaleDistribution = BuildContext.AddDistribution(SampleFactorCurve);
 	}
 	else
 	{
-		const float Values[] = { 0.0f, 1.0f };
-		BuiltData->ScaleDistribution.X = BuildContext.AddStaticData(Values);
-		BuiltData->ScaleDistribution.Y = 1;
+		const FNiagaraDistributionFloat DefaultDistribution({ 0.0f, 1.0f });
+		BuiltData->ScaleDistribution = BuildContext.AddDistribution(DefaultDistribution);
 	}
 	BuildContext.AddParticleSimulationExecSimulate(&NSMScaleMeshSizeBySpeedPrivate::ParticleSimulate);
 }
@@ -120,7 +110,12 @@ void UNiagaraStatelessModule_ScaleMeshSizeBySpeed::SetShaderParameters(const FNi
 }
 
 #if WITH_EDITORONLY_DATA
-void UNiagaraStatelessModule_ScaleMeshSizeBySpeed::GetOutputVariables(TArray<FNiagaraVariableBase>& OutVariables) const
+const TCHAR* UNiagaraStatelessModule_ScaleMeshSizeBySpeed::GetShaderTemplatePath() const
+{
+	return TEXT("/Plugin/FX/Niagara/Private/Stateless/Modules/NiagaraStatelessModule_ScaleMeshSizebySpeed.ush");
+}
+
+void UNiagaraStatelessModule_ScaleMeshSizeBySpeed::GetOutputVariables(TArray<FNiagaraVariableBase>& OutVariables, EVariableFilter Filter) const
 {
 	const FNiagaraStatelessGlobals& StatelessGlobals = FNiagaraStatelessGlobals::Get();
 	OutVariables.AddUnique(StatelessGlobals.ScaleVariable);

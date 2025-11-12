@@ -20,6 +20,7 @@ UnrealEngine.cpp: Implements the UEngine class and helpers.
 #include "Engine/PendingNetGame.h"
 #include "Misc/FileHelper.h"
 #include "EngineGlobals.h"
+#include "Containers/Ticker.h"
 #include "Misc/FrameValue.h"
 #include "FramePro/FramePro.h"
 #include "Misc/BufferedOutputDevice.h"
@@ -131,10 +132,8 @@ UnrealEngine.cpp: Implements the UEngine class and helpers.
 #include "AssetCompilingManager.h"
 #include "UObject/UObjectSerializeContext.h"
 
-#if UE_WITH_IRIS
 #include "Iris/IrisConfig.h"
 #include "Iris/ReplicationSystem/NetObjectFactoryRegistry.h"
-#endif
 
 #include "IUniversalObjectLocatorModule.h"
 
@@ -239,9 +238,7 @@ UnrealEngine.cpp: Implements the UEngine class and helpers.
 #include "Streaming/StreamingManagerTexture.h"
 #endif
 
-#if UE_WITH_IRIS
 #include "Net/Iris/ReplicationSystem/NetEngineFactories.h"
-#endif
 
 #include "HAL/FileManagerGeneric.h"
 #include "UObject/ReferenceChainSearch.h"
@@ -361,13 +358,11 @@ void FEngineModule::StartupModule()
 
 	UE::Anim::FSkeletonRemappingRegistry::Init();
 
-#if UE_WITH_IRIS
 	FDelayedAutoRegisterHelper(EDelayedRegisterRunPhase::ObjectSystemReady,
 	[]
 	{
 		UE::Net::InitEngineNetObjectFactories();
 	});
-#endif
 
 	IUniversalObjectLocatorModule& UolModule = FModuleManager::Get().LoadModuleChecked<IUniversalObjectLocatorModule>("UniversalObjectLocator");
 
@@ -403,9 +398,7 @@ void FEngineModule::ShutdownModule()
 	IPrimitiveComponent::RemoveImplementer(UPrimitiveComponent::StaticClass());
 	IStaticMeshComponent::RemoveImplementer(UStaticMeshComponent::StaticClass());
 
-#if UE_WITH_IRIS
 	UE::Net::ShutdownEngineNetObjectFactories();
-#endif
 
 #if TRACE_FILTERING_ENABLED
 	FTraceFilter::Destroy();
@@ -553,6 +546,12 @@ TAutoConsoleVariable<bool> CVarCsvAlwaysShowFrameCount(
 	TEXT("csv.AlwaysShowFrameCount"),
 	false,
 	TEXT("If enabled, we show the frame count in non-shipping builds, even if screen messages are disabled")
+);
+
+TAutoConsoleVariable<bool> CVarAllowExtraDevMemoryMessageDisplayed(
+	TEXT("Debug.AllowExtraDevMemoryMessageDisplayed"),
+	true,
+	TEXT("If true, we allow the extra memory detection message to be shown in non-shipping builds")
 );
 #endif
 
@@ -1665,7 +1664,7 @@ int32 GPerformGCWhileAsyncLoading = 0;
 static FAutoConsoleVariableRef CVarPerformGCWhileAsyncLoading(
 	TEXT("gc.PerformGCWhileAsyncLoading"),
 	GPerformGCWhileAsyncLoading,
-	TEXT("Allow performing GC even if there's async loading in progress."),
+	TEXT("Allow performing GC even if there's async loading in progress. 0 - Disabled, 1 - Enabled, 2 - Enabled when low memory is detected (see gc.LowMemory.MemoryThresholdMB)"),
 	ECVF_Default
 );
 
@@ -1759,6 +1758,8 @@ void UEngine::SendWorldEndOfFrameUpdates()
 
 	for (UWorld* World : Worlds)
 	{
+		World->FinishAsyncSendAllEndOfFrameUpdates();
+
 		// Make sure deferred component updates have been sent to the rendering thread before deleting any UObjects which the rendering thread may be referencing
 		// This fixes rendering thread crashes in the following order of operations 1) UMeshComponent::SetMaterial 2) GC 3) Rendering command that dereferences the UMaterial
 		World->SendAllEndOfFrameUpdates();
@@ -2014,7 +2015,8 @@ void UEngine::PerformGarbageCollectionAndCleanupActors()
 {
 	// We don't collect garbage while there are outstanding async load requests as we would need
 	// to block on loading the remaining data.
-	if (GPerformGCWhileAsyncLoading || !IsAsyncLoading())
+	const bool bPerformGCWhileAsyncLoading = (GPerformGCWhileAsyncLoading == 1) || (GPerformGCWhileAsyncLoading == 2 && GIsLowMemory);
+	if (bPerformGCWhileAsyncLoading || !IsAsyncLoading())
 	{
 		bool bForcePurge = true;
 		for (FWorldContext& Context : WorldList)
@@ -2155,6 +2157,12 @@ void UEngine::Init(IEngineLoop* InEngineLoop)
 	if( GIsClient && !GIsEditor )
 	{
 		EnableScreenSaver( false );
+	}
+	
+	// enforce disabling screen saver when it's requested from commandline
+	if (FParse::Param(FCommandLine::Get(), TEXT("keepscreenawake")))
+	{
+		FPlatformApplicationMisc::ControlScreensaver(FPlatformApplicationMisc::EScreenSaverAction::Disable);
 	}
 
 	if (!IsRunningDedicatedServer() && !IsRunningCommandlet())
@@ -3059,6 +3067,31 @@ void LoadSpecialMaterial(const FString& MaterialName, const FString& MaterialNam
 	}
 }
 
+/**
+* Loads a special material interface and, in editor builds - verifies that it can be loaded,
+* while reporting only a log message only in non-editor builds.
+*
+* @param MaterialName Variable name of the material in the engine to identify which material can't be loaded
+* @param MaterialNamePath Fully qualified name of a material to load/find
+*/
+UMaterialInterface* LoadSpecialMaterialInterface(const FString& MaterialName, const FString& MaterialNamePath)
+{
+	UMaterialInterface* Material = nullptr;
+
+	// find or load the object
+	Material = LoadObject<UMaterialInterface>(NULL, *MaterialNamePath, NULL, LOAD_None, NULL);
+
+	if (!Material)
+	{
+#if !WITH_EDITORONLY_DATA
+		UE_LOG(LogEngine, Log, TEXT("ERROR: Failed to load special material '%s' from path '%s'. This will probably have bad consequences (depending on its use)."), *MaterialName, *MaterialNamePath);
+#else
+		UE_LOG(LogEngine, Fatal, TEXT("Failed to load special material '%s' from path '%s'."), *MaterialName, *MaterialNamePath);
+#endif
+	}
+
+	return Material;
+}
 
 template<typename ClassType>
 void LoadEngineClass(FSoftClassPath& ClassName, TSubclassOf<ClassType>& EngineClassRef)
@@ -3285,6 +3318,12 @@ void UEngine::InitializeObjectReferences()
 		LoadSpecialMaterial(TEXT("PhysicalMaterialMaskMaterialName"), PhysicalMaterialMaskMaterialName.ToString(), PhysicalMaterialMaskMaterial, false);
 		LoadSpecialMaterial(TEXT("TexturePaintingMaskMaterialName"), TexturePaintingMaskMaterialName.ToString(), TexturePaintingMaskMaterial, false);
 
+		ClayMaterial = LoadSpecialMaterialInterface(TEXT("ClayMaterialName"), ClayMaterialName.ToString());
+		LoadSpecialMaterial(TEXT("ZebraMaterialName"), ZebraMaterialName.ToString(), ZebraMaterial, false);
+		ZebraMaterialInstance = UMaterialInstanceDynamic::Create(ZebraMaterial, nullptr);
+		FrontBackFaceMaterial = LoadSpecialMaterialInterface(TEXT("FrontBackFaceMaterialName"), FrontBackFaceMaterialName.ToString());
+		RandomColorMaterial = LoadSpecialMaterialInterface(TEXT("RandomColorMaterialName"), RandomColorMaterialName.ToString());
+
 		ClothPaintMaterialInstance = UMaterialInstanceDynamic::Create(ClothPaintMaterial, nullptr);
 		ClothPaintMaterialWireframeInstance = UMaterialInstanceDynamic::Create(ClothPaintMaterialWireframe, nullptr);
 		ClothPaintOpaqueMaterialInstance = UMaterialInstanceDynamic::Create(ClothPaintOpaqueMaterial, nullptr);
@@ -3387,9 +3426,9 @@ void UEngine::InitializeObjectReferences()
 		{
 			UFont* FontPtr = NewObject<UFont>(GetTransientPackage(), InObjectName, RF_Transient);
 			FontPtr->FontCacheType = EFontCacheType::Runtime;
+			FontPtr->RuntimeFontSource = ERuntimeFontSource::CoreStyleDefault;
 			FontPtr->LegacyFontName = InLegacyFontName;
 			FontPtr->LegacyFontSize = InLegacyFontSize;
-			FontPtr->CompositeFont = *FCoreStyle::GetDefaultFont();
 			return FontPtr;
 		};
 
@@ -3401,6 +3440,16 @@ void UEngine::InitializeObjectReferences()
 				DefaultTinyFont.Reset(CreateFontObjectFromDefaultFont(FName("DefaultTinyFont"), FName("Light"), 8));
 			}
 			return DefaultTinyFont.Get();
+		};
+
+		TStrongObjectPtr<UFont> DefaultMonoFont;
+		auto GetDefaultMonoFont = [&DefaultMonoFont, &CreateFontObjectFromDefaultFont]() -> UFont*
+		{
+			if (!DefaultMonoFont)
+			{
+				DefaultMonoFont.Reset(CreateFontObjectFromDefaultFont(FName("DefaultMonoFont"), FName("Mono"), 10));
+			}
+			return DefaultMonoFont.Get();
 		};
 
 		TStrongObjectPtr<UFont> DefaultRegularFont;
@@ -3434,6 +3483,7 @@ void UEngine::InitializeObjectReferences()
 		ConditionalLoadEngineFont(static_cast<UFont*&>(MediumFont), MediumFontName.ToString(), GetDefaultRegularFont);
 		ConditionalLoadEngineFont(static_cast<UFont*&>(LargeFont), LargeFontName.ToString(), GetDefaultRegularFont);
 		ConditionalLoadEngineFont(static_cast<UFont*&>(SubtitleFont), SubtitleFontName.ToString(), GetDefaultRegularFont);
+		ConditionalLoadEngineFont(static_cast<UFont*&>(MonospaceFont), MonospaceFontName.ToString(), GetDefaultMonoFont);
 
 		// Additional fonts.
 		AdditionalFonts.Empty(AdditionalFontNames.Num());
@@ -3627,6 +3677,18 @@ void UEngine::LoadSimpleVolumeTextures()
 	}
 }
 
+void UEngine::LoadSMAATextures()
+{
+	if (SMAAAreaTexture == nullptr && SMAAAreaTextureName.IsValid())
+	{
+		LoadEngineTexture(SMAAAreaTexture, *SMAAAreaTextureName.ToString());
+	}
+	if (SMAASearchTexture == nullptr && SMAASearchTextureName.IsValid())
+	{
+		LoadEngineTexture(SMAASearchTexture, *SMAASearchTextureName.ToString());
+	}
+}
+
 void UEngine::InitializePortalServices()
 {
 	IMessagingRpcModule* MessagingRpcModule = nullptr;
@@ -3809,6 +3871,14 @@ UFont* UEngine::GetLargeFont()
 UFont* UEngine::GetSubtitleFont()
 {
 	return GEngine->SubtitleFont;
+}
+
+/**
+* Returns the engine's default monospace font
+*/
+UFont* UEngine::GetMonospaceFont()
+{
+	return GEngine->MonospaceFont;
 }
 
 /**
@@ -5869,7 +5939,7 @@ static void DumpHelp(UWorld* InWorld)
 		TEXT("A console command has no state associated with it and gets executed immediately.\n")
 		TEXT("\n")
 		TEXT("DumpCVars                   Lists all console variables\n")
-		TEXT("DumpCCmds                   Lists all registerd console commands. Not all commands are registered.\n")
+		TEXT("DumpCCmds                   Lists all registered console commands. Not all commands are registered.\n")
 		TEXT("DumpConsoleCommands         Lists all console commands, registered and unregistered\n")
 		TEXT("\n")
 		TEXT("<Console variable>          Get the console variable value and how it was last set\n")
@@ -6570,7 +6640,7 @@ bool UEngine::HandleListTexturesCommand( const TCHAR* Cmd, FOutputDevice& Ar )
 		// Use the existing texture streaming functionality to gather referenced textures. Worth noting
 		// that GetStreamingTextureInfo doesn't check whether a texture is actually streamable or not
 		// and is also implemented for skeletal meshes and such.
-		FStreamingTextureLevelContext LevelContext(EMaterialQualityLevel::Num, PrimitiveComponent);
+		FStreamingTextureLevelContext LevelContext(GetCurrentMaterialQualityLevelChecked(), PrimitiveComponent);
 		TArray<FStreamingRenderAssetPrimitiveInfo> StreamingTextures;
 		PrimitiveComponent->GetStreamingRenderAssetInfo( LevelContext, StreamingTextures );
 
@@ -7561,7 +7631,7 @@ bool UEngine::HandleRemoteTextureStatsCommand( const TCHAR* Cmd, FOutputDevice& 
 			if( UsedMaterials[ MatIndex ] )
 			{
 				UsedTextures.Reset();
-				UsedMaterials[MatIndex]->GetUsedTextures(UsedTextures, EMaterialQualityLevel::Num, false, GMaxRHIFeatureLevel, true);
+				UsedMaterials[MatIndex]->GetUsedTextures(UsedTextures, GetCurrentMaterialQualityLevelChecked());
 
 				// Increase usage count for all referenced textures
 				for( int32 TextureIndex=0; TextureIndex<UsedTextures.Num(); TextureIndex++ )
@@ -9343,7 +9413,7 @@ bool UEngine::HandleObjCommand( const TCHAR* Cmd, FOutputDevice& Ar )
 			FString ServerIdText;
 			if (FParse::Value(Cmd, TEXT("SERVERID="), ServerIdText))
 			{
-				ServerId = FRemoteServerId(ServerIdText);
+				ServerId = FRemoteServerId::FromString(ServerIdText);
 			}
 		}
 #endif
@@ -9405,6 +9475,9 @@ bool UEngine::HandleObjCommand( const TCHAR* Cmd, FOutputDevice& Ar )
 			const bool bOnlyListDefaultObjects = FParse::Param(Cmd, TEXT("DEFAULTSONLY"));
 			const bool bShowDetailedObjectInfo = FParse::Param(Cmd, TEXT("NODETAILEDINFO")) == false && bTrackDetailedObjectInfo;
 			const bool bOnlyShowDisregardGC = FParse::Param(Cmd, TEXT("GCDISREGARDONLY"));
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+			const bool bOnlyListBorrowedObjects = FParse::Param(Cmd, TEXT("BORROWED"));
+#endif
 
 			for( FThreadSafeObjectIterator It; It; ++It )
 			{
@@ -9452,10 +9525,18 @@ bool UEngine::HandleObjCommand( const TCHAR* Cmd, FOutputDevice& Ar )
 					continue;
 				}
 
-				if (bOnlyListRefCountedObjects && !It->HasAnyInternalFlags(EInternalObjectFlags::RefCounted))
+				if (bOnlyListRefCountedObjects && !It->GetRefCount())
 				{
 					continue;
 				}
+
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+				if (bOnlyListBorrowedObjects && !UE::RemoteObject::Handle::IsOwned(*It))
+				{
+					ensureAlwaysMsgf(It->HasAnyInternalFlags(EInternalObjectFlags::Borrowed), TEXT("Object %s is not owned by this server but it's not borrowed either"), *It->GetPathName());
+					continue;
+				}
+#endif
 
 				if ( CheckType && !It->IsA(CheckType) )
 				{
@@ -10101,7 +10182,31 @@ bool UEngine::HandleObjCommand( const TCHAR* Cmd, FOutputDevice& Ar )
 		LogHashMemoryOverheadStatistics(Ar, Options);
 		return true;
 	}
-#endif
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+	else if (FParse::Command(&Cmd, TEXT("REMOTE")))
+	{
+		using namespace UE::RemoteObject::Handle;
+
+		FRemoteObjectId RemoteId;
+		FString IdText;
+
+		if (FParse::Value(Cmd, TEXT("ID="), IdText))
+		{
+			RemoteId = FRemoteObjectId::FromString(IdText);
+		}
+
+		if (RemoteId.IsValid())
+		{
+			Ar.Log(*RemoteId.ToString(ERemoteIdToStringVerbosity::Max));
+		}
+		else
+		{
+			Ar.Logf(TEXT("Unable to parse remote object id '%s'"), *IdText);
+		}
+		return true;
+	}
+#endif // UE_WITH_REMOTE_OBJECT_HANDLE
+#endif // !UE_BUILD_SHIPPING
 	else
 	{
 		// OBJ command but not supported here
@@ -12120,7 +12225,7 @@ UEngine::FErrorsAndWarningsCollector::~FErrorsAndWarningsCollector()
 	if (TickerHandle.IsValid())
 	{
 		FOutputDeviceRedirector::Get()->RemoveOutputDevice(this);
-		FTSTicker::GetCoreTicker().RemoveTicker(TickerHandle);
+		FTSTicker::RemoveTicker(TickerHandle);
 	}
 }
 
@@ -13253,7 +13358,7 @@ void DrawStatsHUD( UWorld* World, FViewport* Viewport, FCanvas* Canvas, UCanvas*
 		}
 #endif // STATS
 
-		if (FPlatformMemory::IsExtraDevelopmentMemoryAvailable())
+		if (CVarAllowExtraDevMemoryMessageDisplayed.GetValueOnGameThread() && FPlatformMemory::IsExtraDevelopmentMemoryAvailable())
 		{
 			SmallTextItem.SetColor(FLinearColor(1.0f, 1.0f, 1.0f, 1.0f));
 			SmallTextItem.Text = LOCTEXT("LLMWARNING", "WARNING: Running with Debug Memory Enabled!");
@@ -13728,6 +13833,13 @@ void UEngine::GetDynamicResolutionCurrentStateInfos(FDynamicResolutionStateInfos
 			OutInfos.ResolutionFractionApproximations = DynamicResolutionState->GetResolutionFractionsApproximation();
 			OutInfos.ResolutionFractionApproximations[GDynamicPrimaryResolutionFraction] = ForceResolutionFraction;
 			OutInfos.ResolutionFractionUpperBounds = DynamicResolutionState->GetResolutionFractionsUpperBoundBudgetValue();
+
+			// If dynamic upper bound is enabled, set the upper bound to the forced resolution to properly simulate that resolution (otherwise clears/resolves may not be representative)
+			static auto LocalCVarUpperBoundQuantization = IConsoleManager::Get().FindConsoleVariable(TEXT("r.DynamicRes.UpperBoundQuantization"));
+			if (LocalCVarUpperBoundQuantization && LocalCVarUpperBoundQuantization->GetFloat() > 0.0f)
+			{
+				OutInfos.ResolutionFractionUpperBounds[GDynamicPrimaryResolutionFraction] = ForceResolutionFraction;
+			}
 		}
 		#endif
 		else if (!DynamicResolutionState->IsSupported())
@@ -14304,7 +14416,6 @@ const FIrisNetDriverConfig* UEngine::GetIrisNetDriverConfig(FName InNetDriverDef
 	 *
 	 */
 
-#if UE_WITH_IRIS
 	// Search for the exact name match
 	if (IrisConfig == nullptr)
 	{
@@ -14332,14 +14443,12 @@ const FIrisNetDriverConfig* UEngine::GetIrisNetDriverConfig(FName InNetDriverDef
 			return Config.NetDriverDefinition.IsNone() ? false : Config.NetDriverDefinition == InNetDriverDefinition;
 		});
 	}
-#endif //#if UE_WITH_IRIS
 
 	return IrisConfig;
 }
 
 bool UEngine::WillNetDriverUseIris(const FWorldContext& Context, FName InNetDriverDefinition, FName InNetDriverName) const
 {
-#if UE_WITH_IRIS
 	const FIrisNetDriverConfig* IrisConfig = GetIrisNetDriverConfig(InNetDriverDefinition, InNetDriverName);
 
 	const bool bConfigCanUseIris = IrisConfig && IrisConfig->bCanUseIris;
@@ -14411,9 +14520,6 @@ bool UEngine::WillNetDriverUseIris(const FWorldContext& Context, FName InNetDriv
 	}
 
 	return bUseIrisRepSystem;
-#else
-	return false;
-#endif //UE_WITH_IRIS
 }
 
 namespace UE::Private
@@ -14555,12 +14661,10 @@ namespace UE::Private
 				const FName DriverName = InNetDriverName.IsNone() ? ReturnVal->GetFName() : InNetDriverName;
 				const bool bInitializeWithIris = Engine->WillNetDriverUseIris(Context, NetDriverDefinition, DriverName);
 
-#if UE_WITH_IRIS
 				if (bInitializeWithIris)
 				{
 					UE::Net::FNetObjectFactoryRegistry::SetFactoryRegistrationAllowed(false);
 				}
-#endif
 
 				ReturnVal->SetNetDriverName(DriverName);
 				ReturnVal->SetNetDriverDefinition(NetDriverDefinition);
@@ -14638,7 +14742,6 @@ namespace UE::Private
 			}
 		}
 
-#if UE_WITH_IRIS
 		auto IsAnyNetDriverUsingIris = []()
 		{
 			const TIndirectArray<FWorldContext>& Worlds = GEngine->GetWorldContexts();
@@ -14659,7 +14762,6 @@ namespace UE::Private
 		{
 			UE::Net::FNetObjectFactoryRegistry::SetFactoryRegistrationAllowed(true);
 		}
-#endif // UE_WITH_IRIS
 	}
 } // end namespace UE::Private
 
@@ -15337,7 +15439,7 @@ EBrowseReturnVal::Type UEngine::Browse( FWorldContext& WorldContext, FURL URL, F
 
 		if( !WorldContext.PendingNetGame )
 		{
-			// If the inital packet sent in InitNetDriver results in a socket error, HandleDisconnect() and CancelPending() may be called, which will null the PendingNetGame.
+			// If the initial packet sent in InitNetDriver results in a socket error, HandleDisconnect() and CancelPending() may be called, which will null the PendingNetGame.
 			Error = NSLOCTEXT("Engine", "PendingNetGameInitFailure", "Error initializing the network driver.").ToString();
 			BroadcastTravelFailure(WorldContext.World(), ETravelFailure::PendingNetGameCreateFailure, Error);
 			return EBrowseReturnVal::Failure;
@@ -15468,7 +15570,7 @@ void UEngine::TickWorldTravel(FWorldContext& Context, float DeltaSeconds)
 
 	if( !Context.World()->NextURL.IsEmpty() )
 	{
-		Context.World()->NextSwitchCountdown -= DeltaSeconds;
+		Context.World()->NextSwitchCountdown -= DeltaSeconds; //-V595
 		if( Context.World()->NextSwitchCountdown <= 0.f )
 		{
 			UE_LOG(LogEngine, Log,  TEXT("Server switch level: %s"), *Context.World()->NextURL );
@@ -15478,7 +15580,7 @@ void UEngine::TickWorldTravel(FWorldContext& Context, float DeltaSeconds)
 			}
 			FString Error;
 			FString NextURL = Context.World()->NextURL;
-			EBrowseReturnVal::Type Ret = Browse( Context, FURL(&Context.LastURL,*NextURL,(ETravelType)Context.World()->NextTravelType), Error );
+			EBrowseReturnVal::Type Ret = Browse( Context, FURL(&Context.LastURL,*NextURL,(ETravelType)Context.World()->NextTravelType), Error ); //-V595
 			if (Ret != EBrowseReturnVal::Success )
 			{
 				UE_LOG(LogLoad, Warning, TEXT("UEngine::TickWorldTravel failed to Handle server travel to URL: %s. Error: %s"), *NextURL, *Error);
@@ -15506,7 +15608,7 @@ void UEngine::TickWorldTravel(FWorldContext& Context, float DeltaSeconds)
 	// Handle client traveling.
 	if( !Context.TravelURL.IsEmpty() )
 	{	
-		AGameModeBase* const GameMode = Context.World()->GetAuthGameMode();
+		AGameModeBase* const GameMode = Context.World()->GetAuthGameMode(); //-V595
 		if (GameMode)
 		{
 			GameMode->StartToLeaveMap();
@@ -16138,6 +16240,9 @@ bool UEngine::LoadMap( FWorldContext& WorldContext, FURL URL, class UPendingNetG
 
 	// calling it after InitializeActorsForPlay has been called to have all potential bounding boxed initialized
 	FNavigationSystem::AddNavigationSystemToWorld(*WorldContext.World(), FNavigationSystemRunMode::GameMode);
+
+	// Flush streaming again in case registered world subsystems streaming interfaces have some more work to do
+	WorldContext.World()->FlushLevelStreaming(EFlushLevelStreamingType::Visibility);
 
 	// Remember the URL. Put this before spawning player controllers so that
 	// a player controller can get the map name during initialization and
@@ -16889,8 +16994,8 @@ void UEngine::CheckAndHandleStaleWorldObjectReferences(FWorldContext* WorldConte
 	for( TObjectIterator<UWorld> It; It; ++It )
 	{
 		UWorld* World = *It;
-		const bool bIsPersistantWorldType = (World->WorldType == EWorldType::Inactive) || (World->WorldType == EWorldType::EditorPreview);
-		if (!bIsPersistantWorldType && !WorldHasValidContext(World))
+		const bool bIsPersistentWorldType = (World->WorldType == EWorldType::Inactive) || (World->WorldType == EWorldType::EditorPreview);
+		if (!bIsPersistentWorldType && !WorldHasValidContext(World))
 		{
 			if ((World->PersistentLevel == nullptr || !WorldHasValidContext(World->PersistentLevel->OwningWorld)) && !IsWorldDuplicate(World))
 			{
@@ -18017,7 +18122,7 @@ void UEngine::CopyPropertiesForUnrelatedObjects(UObject* OldObject, UObject* New
 				// The reason is that it implements container removal operations and might remove wrong items during the subsequent copies.
 				// So for that reason the object that enabled Overridable serialization, we are just checking if the archetype 
 				// of the subobject is a CDO which is partially what IsDefaultSubobject() does.
-				return SubObject->GetArchetype()->HasAnyFlags(RF_ClassDefaultObject);
+				return SubObject->GetArchetype()->HasAnyFlags(RF_ClassDefaultObject) && !SubObject->HasAnyFlags(RF_DefaultSubObject);
 			}
 			:
 			[](UObject* SubObject)
@@ -18354,8 +18459,20 @@ void UEngine::CopyPropertiesForUnrelatedObjects(UObject* OldObject, UObject* New
 	if (Params.bNotifyObjectReplacement && GEngine != nullptr &&
 		!OldObject->HasAnyInternalFlags(EInternalObjectFlags::Async | EInternalObjectFlags_AsyncLoading))
 	{
-		check(IsInGameThread());
-		GEngine->NotifyToolsOfObjectReplacement(ReferenceReplacementMap);
+		if (IsInGameThread())
+		{
+			GEngine->NotifyToolsOfObjectReplacement(ReferenceReplacementMap);
+		}
+		else
+		{
+			ExecuteOnGameThread(
+				TEXT("NotifyToolsOfObjectReplacement"),
+				[ReferenceReplacementMap]()
+				{
+					GEngine->NotifyToolsOfObjectReplacement(ReferenceReplacementMap);
+				}
+			);
+		}
 	}
 }
 
@@ -19662,7 +19779,24 @@ void InitThreadConfig()
 			GConfig->GetArray(TEXT("/Script/Engine.Engine"), *FString::Printf(TEXT("ThreadConfigs_%s"), *PlatformVariant), ThreadConfigEntries, GEngineIni);
 		}
 
-		if (!ThreadConfigEntries.IsEmpty())
+		auto IsCVarModified =
+			[](const TCHAR* CVarName) -> bool
+			{
+				if (IConsoleObject* ConsoleObject = IConsoleManager::Get().FindConsoleObject(CVarName))
+				{
+					return (ConsoleObject->GetFlags() & EConsoleVariableFlags::ECVF_SetByMask) != 0;
+				}
+
+				return false;
+			};
+
+		// These cvars are not read until after the initial thread setup, so we need to reapply if they are different
+		bool bRequiresRestart =
+			IsCVarModified(TEXT("TaskGraph.UseDynamicPrioritization")) ||
+			IsCVarModified(TEXT("TaskGraph.UseDynamicThreadCreation")) ||
+			IsCVarModified(TEXT("TaskGraph.OversubscriptionRatio"));
+
+		if (bRequiresRestart || !ThreadConfigEntries.IsEmpty())
 		{
 			SetupThreadConfig(ThreadConfigEntries);
 		}

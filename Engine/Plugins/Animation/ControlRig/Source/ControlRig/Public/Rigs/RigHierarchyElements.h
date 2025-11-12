@@ -879,6 +879,9 @@ protected:
 	int32 CreatedAtInstructionIndex = INDEX_NONE;
 
 	UPROPERTY(BlueprintReadOnly, Transient, Category = RigElement, meta = (AllowPrivateAccess = "true"))
+	int32 SpawnIndex = INDEX_NONE;
+
+	UPROPERTY(BlueprintReadOnly, Transient, Category = RigElement, meta = (AllowPrivateAccess = "true"))
 	bool bSelected = false;
 
 	// used for constructing / destructing the memory. typically == 1
@@ -920,6 +923,7 @@ public:
 	int32 GetSubIndex() const { return SubIndex; }
 	bool IsSelected() const { return bSelected; }
 	int32 GetCreatedAtInstructionIndex() const { return CreatedAtInstructionIndex; }
+	int32 GetSpawnIndex() const { return SpawnIndex; }
 	bool IsProcedural() const { return CreatedAtInstructionIndex != INDEX_NONE; }
 	const URigHierarchy* GetOwner() const { return Owner; }
 	URigHierarchy* GetOwner() { return Owner; }
@@ -1068,6 +1072,9 @@ struct FRigTransformElement : public FRigBaseElement
 	UE_API FRigCurrentAndInitialTransform& GetTransform();
 	UE_API const FRigCurrentAndInitialDirtyState& GetDirtyState() const;
 	UE_API FRigCurrentAndInitialDirtyState& GetDirtyState();
+
+	UE_API virtual bool IsElementDirty(ERigTransformType::Type InTransformType) const;
+	UE_API virtual void MarkElementDirty(ERigTransformType::Type InTransformType);
 
 protected:
 	
@@ -1282,6 +1289,9 @@ struct FRigMultiParentElement : public FRigTransformElement
 
 	UE_API virtual void CopyPose(FRigBaseElement* InOther, bool bCurrent, bool bInitial, bool bWeights) override;
 	
+	UE_API virtual bool IsElementDirty(ERigTransformType::Type InTransformType) const override;
+	UE_API virtual void MarkElementDirty(ERigTransformType::Type InTransformType)  override;
+
 	FRigElementParentConstraintArray ParentConstraints;
 	TMap<FRigElementKey, int32> IndexLookup;
 
@@ -1795,6 +1805,9 @@ struct FRigControlElement final : public FRigMultiParentElement
 
 	UE_API virtual void CopyPose(FRigBaseElement* InOther, bool bCurrent, bool bInitial, bool bWeights) override;
 
+	UE_API virtual bool IsElementDirty(ERigTransformType::Type InTransformType) const override;
+	UE_API virtual void MarkElementDirty(ERigTransformType::Type InTransformType) override;
+
 protected:
 
 	UE_API virtual void LinkStorage(const TArrayView<FTransform>& InTransforms, const TArrayView<bool>& InDirtyStates, const TArrayView<float>& InCurves) override;
@@ -1951,6 +1964,9 @@ struct FRigConnectorSettings
 	bool bIsArray;
 
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Connector)
+	bool bPostConstruction;
+
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Connector)
 	TArray<FRigConnectionRuleStash> Rules;
 
 	UE_API bool operator == (const FRigConnectorSettings& InOther) const;
@@ -2024,6 +2040,7 @@ struct FRigConnectorElement final : public FRigBaseElement
 	bool IsSecondary() const { return Settings.Type == EConnectorType::Secondary; }
 	bool IsOptional() const { return IsSecondary() && Settings.bOptional; }
 	bool IsArrayConnector() const { return IsSecondary() && Settings.bIsArray; }
+	bool IsPostConstructionConnector() const { return IsSecondary() && Settings.bPostConstruction; }
 
 private:
 	explicit FRigConnectorElement(URigHierarchy* InOwner)

@@ -101,7 +101,7 @@ void UPhysicsDrivenSwimmingMode::SimulationTick_Implementation(const FSimulation
 
 	const float DeltaSeconds = Params.TimeStep.StepMs * 0.001f;
 
-	if (CharacterInputs && CharacterInputs->bIsJumpJustPressed && AttemptJump(SurfaceSwimmingWaterControlSettings.JumpMultiplier*CommonLegacySettings->JumpUpwardsSpeed, OutputState))
+	if (CharacterInputs && CharacterInputs->bIsJumpJustPressed && AttemptJump(Params, SurfaceSwimmingWaterControlSettings.JumpMultiplier*CommonLegacySettings->JumpUpwardsSpeed, OutputState))
 	{
 		OutputState.MovementEndState.RemainingMs = Params.TimeStep.StepMs;
 		return;
@@ -153,11 +153,7 @@ void UPhysicsDrivenSwimmingMode::SimulationTick_Implementation(const FSimulation
 		const bool bWalkTrigger = WaterResult.WaterSplineData.ImmersionDepth < CommonLegacySettings->SwimmingStopImmersionDepth;
 		const bool bFallTrigger = FMath::Clamp((WaterResult.WaterSplineData.ImmersionDepth + TargetHeight) / (2 * TargetHeight), -2.f, 2.f) < -1.f;
 	
-		FRotator TargetOrient = StartingSyncState->GetOrientation_WorldSpace();
-		if (!UMovementUtils::IsAngularVelocityZero(ProposedMove.AngularVelocity))
-		{
-			TargetOrient += (ProposedMove.AngularVelocity * DeltaSeconds);
-		}
+		const FRotator TargetOrient = UMovementUtils::ApplyAngularVelocityToRotator(StartingSyncState->GetOrientation_WorldSpace(), ProposedMove.AngularVelocityDegrees, DeltaSeconds);
 
 		FVector TargetVel = ProposedMove.LinearVelocity;		
 		if (const APhysicsVolume* CurPhysVolume = UpdatedComponent->GetPhysicsVolume())
@@ -172,7 +168,8 @@ void UPhysicsDrivenSwimmingMode::SimulationTick_Implementation(const FSimulation
 		OutputSyncState.SetTransforms_WorldSpace(
 			TargetPos,
 			TargetOrient,
-			TargetVel);
+			TargetVel,
+			ProposedMove.AngularVelocityDegrees);
 	
 		if (bWalkTrigger && bIsWithinReach)
 		{
@@ -191,12 +188,14 @@ void UPhysicsDrivenSwimmingMode::SimulationTick_Implementation(const FSimulation
 	OutputState.MovementEndState.RemainingMs = 0.0f;
 }
 
-bool UPhysicsDrivenSwimmingMode::AttemptJump(float UpwardsSpeed, FMoverTickEndData& OutputState)
+bool UPhysicsDrivenSwimmingMode::AttemptJump(const FSimulationTickParams& Params, float UpwardsSpeed, FMoverTickEndData& OutputState)
 {
 	// TODO: This should check if a jump is even allowed
  	TSharedPtr<FJumpImpulseEffect> JumpMove = MakeShared<FJumpImpulseEffect>();
 	JumpMove->UpwardsSpeed = UpwardsSpeed;
-	GetMoverComponent()->QueueInstantMovementEffect(JumpMove);
+
+	// TODO: Use UMoverSimulation to queue instant movement effects when it is passed as part of FSimulationTickParams
+	GetMoverComponent()->QueueInstantMovementEffect_Internal(Params.TimeStep, JumpMove);
 	
 	return true;
 }

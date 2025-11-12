@@ -815,9 +815,10 @@ MaterialFloat4 ClampedPow(MaterialFloat4 X,MaterialFloat4 Y)
 
 // Pow function that will return 0 if Base is <= 0 (or small enough to yield a floating point special).
 // This is done to prevent floating point specials when compilers expands pow into exp(Exponent * log(Base)).
+// Do not add the ".f" for the 2.980233e-8 because it will convert the Base from half to float, leave Exponent as half, which cause a device lost on some mali devices on Vulkan. UE-331629
 MaterialFloat PositiveClampedPow(MaterialFloat Base, MaterialFloat Exponent)
 {
-	return (Base <= 2.980233e-8f) ? 0.0f : pow(Base, Exponent);
+	return (Base <= 2.980233e-8) ? 0.0f : pow(Base, Exponent);
 }
 MaterialFloat2 PositiveClampedPow(MaterialFloat2 Base, MaterialFloat2 Exponent)
 {
@@ -1639,8 +1640,13 @@ float2 BufferUVToViewportUV(float2 BufferUV)
 
 float2 ViewportUVToBufferUV(float2 ViewportUV)
 {
+#if INSTANCED_STEREO && !MOBILE_MULTI_VIEW
+	float2 PixelPos = ViewportUV * ResolvedView.ViewSizeAndInvSize.xy;
+	return (PixelPos + ResolvedView.ViewRectMin.xy) * View.BufferSizeAndInvSize.zw;
+#else
 	float2 PixelPos = ViewportUV * View.ViewSizeAndInvSize.xy;
 	return (PixelPos + View.ViewRectMin.xy) * View.BufferSizeAndInvSize.zw;
+#endif
 }
 
 // Maps standard viewport UV to screen position.
@@ -2037,10 +2043,21 @@ struct FScreenVertexOutput
 /** Whether HasPixelAnimation is encoded in the velocity texture. Matches VelocityEncodeHasPixelAnimation() */
 #define VELOCITY_ENCODE_HAS_PIXEL_ANIMATION VELOCITY_ENCODE_DEPTH
 
+/** Whether we use more bits to simulate temporal responsiveness **/
+#define VELOCITY_ENCODE_TEMPORAL_RESPONSIVENESS (VELOCITY_SUPPORT_TEMPORAL_RESPONSIVENESS & VELOCITY_ENCODE_HAS_PIXEL_ANIMATION)
+
+#if VELOCITY_ENCODE_TEMPORAL_RESPONSIVENESS
+	#define TEMPORAL_RESPONSIVENESS_MASK	0x3
+	#define VELOCITY_Z_LOW_MASK			0xFFFC
+#else
+	#define TEMPORAL_RESPONSIVENESS_MASK	0x1
+	#define VELOCITY_Z_LOW_MASK			0xFFFE
+#endif
+	
 // for velocity rendering, motionblur and temporal AA
 // velocity needs to support -2..2 screen space range for x and y
 // texture is 16bit 0..1 range per channel
-ENCODED_VELOCITY_TYPE EncodeVelocityToTexture(float3 V, bool bHasPixelAnimation)
+ENCODED_VELOCITY_TYPE EncodeVelocityToTexture(float3 V, uint TemporalResponsivenessMask)
 {
 	#if VELOCITY_ENCODE_GAMMA
 		V.xy = sign(V.xy) * sqrt(abs(V.xy)) * (2.0 / sqrt(2.0));
@@ -2055,7 +2072,7 @@ ENCODED_VELOCITY_TYPE EncodeVelocityToTexture(float3 V, bool bHasPixelAnimation)
 		uint Vz = asuint(V.z);
 
 		EncodedV.z = saturate(float((Vz >> 16) & 0xFFFF) * rcp(65535.0f) + (0.1 / 65535.0f));
-		EncodedV.w = saturate(float(((Vz >>  0) & 0xFFFE) | uint(bHasPixelAnimation)) * rcp(65535.0f) + (0.1 / 65535.0f));
+		EncodedV.w = saturate(float(((Vz >>  0) & VELOCITY_Z_LOW_MASK) | (TemporalResponsivenessMask & TEMPORAL_RESPONSIVENESS_MASK)) * rcp(65535.0f) + (0.1 / 65535.0f));
 	#else
 		EncodedV.zw = 0.0;
 	#endif
@@ -2067,9 +2084,23 @@ ENCODED_VELOCITY_TYPE EncodeVelocityToTexture(float3 V, bool bHasPixelAnimation)
 #endif
 }
 
+ENCODED_VELOCITY_TYPE EncodeVelocityToTexture(float3 V,  bool bHasPixelAnimation, float TemporalResponsiveness)
+{
+	uint TemporalResponsivenessMask = uint(bHasPixelAnimation);
+#if VELOCITY_ENCODE_TEMPORAL_RESPONSIVENESS
+	TemporalResponsivenessMask |= select(TemporalResponsiveness > 0.5f, 3U, uint(TemporalResponsiveness>0));
+#endif
+	return EncodeVelocityToTexture(V, TemporalResponsivenessMask);
+}
+
+ENCODED_VELOCITY_TYPE EncodeVelocityToTexture(float3 V, bool bHasPixelAnimation)
+{
+	return EncodeVelocityToTexture(V, /* TemporalResponsivenessMask = */uint(bHasPixelAnimation));
+}
+
 ENCODED_VELOCITY_TYPE EncodeVelocityToTexture(float3 V)
 {
-	return EncodeVelocityToTexture(V, /* bHasPixelAnimation = */ false);
+	return EncodeVelocityToTexture(V, /* TemporalResponsivenessMask = */ 0);
 }
 
 // see EncodeVelocityToTexture()
@@ -2086,7 +2117,7 @@ float3 DecodeVelocityFromTexture(ENCODED_VELOCITY_TYPE InEncodedV)
 	V.xy = EncodedV.xy * InvDiv - 32767.0f / 65535.0f * InvDiv;
 
 	#if VELOCITY_ENCODE_DEPTH
-		V.z = asfloat((uint(round(EncodedV.z * 65535.0f)) << 16) | (uint(round(EncodedV.w * 65535.0f)) & 0xFFFE));
+		V.z = asfloat((uint(round(EncodedV.z * 65535.0f)) << 16) | (uint(round(EncodedV.w * 65535.0f)) & VELOCITY_Z_LOW_MASK));
 	#else
 		V.z = 0.0;
 	#endif
@@ -2103,6 +2134,13 @@ float3 DecodeVelocityFromTexture(ENCODED_VELOCITY_TYPE InEncodedV)
 bool DecodeHasPixelAnimationFromVelocityTexture(ENCODED_VELOCITY_TYPE EncodedV)
 {
 	return (uint(round(EncodedV.w * 65535.0f)) & 0x1) != 0x0;
+}
+#endif
+
+#if VELOCITY_ENCODE_TEMPORAL_RESPONSIVENESS
+bool DecodeDisableAnimationAAFromVelocityTexture(ENCODED_VELOCITY_TYPE EncodedV)
+{
+	return (uint(round(EncodedV.w * 65535.0f)) & 0x2) != 0x0;
 }
 #endif
 
@@ -2135,7 +2173,7 @@ bool GetRayTracingQualitySwitch()
 #endif
 }
 
-#if !PATH_TRACING
+#if !PATH_TRACING && !PATH_TRACING_POST_PROCESS_MATERIAL
 // Default implementations for non-path traced shaders
 // The actual implementations used for the path tracer exist in PathTracingShaderUtils.h to minimize cruft in Common.ush
 bool GetPathTracingQualitySwitch() { return false;  }
@@ -2358,6 +2396,7 @@ uint DivideAndRoundUp(uint Dividend, uint Divisor, uint DivisorAsBitShift)
 	return (Dividend + Divisor - 1) >> DivisorAsBitShift;
 }
 
+#define DivideAndRoundUp2(Dividend) DivideAndRoundUp((Dividend),    2u,  1u)
 #define DivideAndRoundUp4(Dividend) DivideAndRoundUp((Dividend),    4u,  2u)
 #define DivideAndRoundUp8(Dividend) DivideAndRoundUp((Dividend),    8u,  3u)
 #define DivideAndRoundUp16(Dividend) DivideAndRoundUp((Dividend),  16u,  4u)
@@ -2379,6 +2418,11 @@ float SNorm16ToF32(uint SNorm)
 float ComputeZSliceFromDepth(float3 GridZParams, float SceneDepth)
 {
 	return log2(SceneDepth * GridZParams.x + GridZParams.y) * GridZParams.z;
+}
+
+float ComputeNormalizedZSliceFromDepth(float3 GridZParams, float InvGridSizeZ, float SceneDepth)
+{
+	return ComputeZSliceFromDepth(GridZParams, SceneDepth) * InvGridSizeZ;
 }
 
 float ComputeDepthFromZSlice(float3 GridZParams, float ZSlice)
@@ -2408,6 +2452,9 @@ struct FPixelShaderOut
 	// Explicit uint output specific to Substrate.
 	uint SubstrateOutput[3];
 	SUBSTRATE_TOP_LAYER_TYPE SubstrateTopLayerData;
+
+	// Optional SGGX distribution
+	float4 SGGX;
 
 	// Pixel Shader OutCoverage, only usable if PIXELSHADEROUTPUT_COVERAGE is 1
 	uint Coverage;

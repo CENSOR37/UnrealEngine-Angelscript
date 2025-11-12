@@ -93,7 +93,7 @@ struct FLayeredMoveBase
 
 	// The simulation time this move first ticked (< 0 means it hasn't started yet)
 	UPROPERTY(VisibleInstanceOnly, BlueprintReadOnly, Transient, Category = Mover)
-	float StartSimTimeMs;
+	double StartSimTimeMs;
 
 	// Settings related to velocity applied to the actor after a layered move has finished
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Mover)
@@ -113,9 +113,9 @@ struct FLayeredMoveBase
 	}
 	
 	// Kicks off this move, allowing any initialization to occur.
-	UE_API void StartMove(const UMoverComponent* MoverComp, UMoverBlackboard* SimBlackboard, float CurrentSimTimeMs);
+	UE_API void StartMove(const UMoverComponent* MoverComp, UMoverBlackboard* SimBlackboard, double CurrentSimTimeMs);
 	// Async version of the above
-	UE_API void StartMove_Async(UMoverBlackboard* SimBlackboard, float CurrentSimTimeMs);
+	UE_API void StartMove_Async(UMoverBlackboard* SimBlackboard, double CurrentSimTimeMs);
 
 	// Called when this layered move starts.
 	virtual void OnStart(const UMoverComponent* MoverComp, UMoverBlackboard* SimBlackboard) {}
@@ -129,17 +129,17 @@ struct FLayeredMoveBase
 	UE_API virtual bool GenerateMove_Async(const FMoverTickStartData& StartState, const FMoverTimeStep& TimeStep, UMoverBlackboard* SimBlackboard, FProposedMove& OutProposedMove);
 
 	// Runtime query whether this move is finished and can be destroyed. The default implementation is based on DurationMs.
-	UE_API virtual bool IsFinished(float CurrentSimTimeMs) const;
+	UE_API virtual bool IsFinished(double CurrentSimTimeMs) const;
 
 	// Ends this move, allowing any cleanup to occur.
-	UE_API void EndMove(const UMoverComponent* MoverComp, UMoverBlackboard* SimBlackboard, float CurrentSimTimeMs);
+	UE_API void EndMove(const UMoverComponent* MoverComp, UMoverBlackboard* SimBlackboard, double CurrentSimTimeMs);
 	// Async version of the above
-	UE_API void EndMove_Async(UMoverBlackboard* SimBlackboard, float CurrentSimTimeMs);
+	UE_API void EndMove_Async(UMoverBlackboard* SimBlackboard, double CurrentSimTimeMs);
 	
 	// Called when this layered move ends.
-	virtual void OnEnd(const UMoverComponent* MoverComp, UMoverBlackboard* SimBlackboard, float CurrentSimTimeMs) {}
+	virtual void OnEnd(const UMoverComponent* MoverComp, UMoverBlackboard* SimBlackboard, double CurrentSimTimeMs) {}
 	// Async version of the above
-	virtual void OnEnd_Async(UMoverBlackboard* SimBlackboard, float CurrentSimTimeMs) {}
+	virtual void OnEnd_Async(UMoverBlackboard* SimBlackboard, double CurrentSimTimeMs) {}
 
 	// @return newly allocated copy of this FLayeredMoveBase. Must be overridden by child classes
 	UE_API virtual FLayeredMoveBase* Clone() const;
@@ -181,6 +181,9 @@ struct FLayeredMoveGroup
 	
 	UE_API void QueueLayeredMove(TSharedPtr<FLayeredMoveBase> Move);
 
+	/** Schedule matching layered moves to be cancelled ASAP */
+	void CancelMovesByTag(FGameplayTag Tag, bool bRequireExactMatch=false);
+
 	bool HasAnyMoves() const { return (!ActiveLayeredMoves.IsEmpty() || !QueuedLayeredMoves.IsEmpty()); }
 
 	/** @return True if there is at least one layered move of MoveType that's either active or queued */
@@ -205,6 +208,9 @@ struct FLayeredMoveGroup
 
 	/** Comparison operator */
 	UE_API bool operator!=(const FLayeredMoveGroup& Other) const;
+
+	/** Checks only whether there are matching LayeredMoves, but NOT necessarily identical states of each move */
+	UE_API bool HasSameContents(const FLayeredMoveGroup& Other) const;
 
 	/** Exposes references to GC system */
 	UE_API void AddStructReferencedObjects(FReferenceCollector& Collector) const;
@@ -239,7 +245,7 @@ struct FLayeredMoveGroup
 
 protected:
 	// Clears out any finished or invalid active moves and adds any queued moves to the active moves
-	UE_API void FlushMoveArrays(const UMoverComponent* MoverComp, UMoverBlackboard* SimBlackboard, float CurrentSimTimeMs, bool bIsAsync);
+	UE_API void FlushMoveArrays(const UMoverComponent* MoverComp, UMoverBlackboard* SimBlackboard, double CurrentSimTimeMs, bool bIsAsync);
 
 	// Helper function for gathering any residual velocity settings from layered moves that just ended
 	UE_API void GatherResidualVelocitySettings(const TSharedPtr<FLayeredMoveBase>& Move, bool& bResidualVelocityOverriden, bool& bClampVelocityOverriden);
@@ -253,6 +259,8 @@ protected:
 	/** Moves that are queued to become active next sim frame */
 	TArray< TSharedPtr<FLayeredMoveBase> > QueuedLayeredMoves;
 
+	/** Used during simulation to cancel any moves that match a tag */
+	TArray<TPair<FGameplayTag, bool>> TagCancellationRequests;
 public:
 
 	/**

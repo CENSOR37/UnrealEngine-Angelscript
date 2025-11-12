@@ -19,6 +19,7 @@
 #include "TextLocalizationResourceGenerator.h"
 #include "Trace/Detail/Channel.h"
 #include "UObject/NameTypes.h"
+#include "Async/ParallelFor.h"
 
 class FArchiveEntry;
 
@@ -65,6 +66,8 @@ FLocalizationChunkDataGenerator::FLocalizationChunkDataGenerator(const int32 InC
 
 void FLocalizationChunkDataGenerator::GenerateChunkDataFiles(const int32 InChunkId, const TSet<FName>& InPackagesInChunk, const ITargetPlatform* TargetPlatform, FSandboxPlatformFile* InSandboxFile, TArray<FString>& OutChunkFilenames)
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(FLocalizationChunkDataGenerator::GenerateChunkDataFiles);
+
 	// The primary chunk doesn't gain a suffix to make it unique, as it is replacing the offline localization data that is usually staged verbatim
 	const bool bIsPrimaryChunk = InChunkId == 0;
 	
@@ -107,7 +110,8 @@ void FLocalizationChunkDataGenerator::GenerateChunkDataFiles(const int32 InChunk
 		bool bChunkHasText = false;
 		FLocTextHelper ChunkLocTextHelper(ChunkTargetMetadataRoot, FString::Printf(TEXT("%s.manifest"), *ChunkTargetName), FString::Printf(TEXT("%s.archive"), *ChunkTargetName), SourceLocTextHelper->GetNativeCulture(), SourceLocTextHelper->GetForeignCultures(), nullptr);
 		ChunkLocTextHelper.LoadAll(ELocTextHelperLoadFlags::Create); // Create the in-memory manifest and archives
-		SourceLocTextHelper->EnumerateSourceTexts([this, bIsCatchAllChunk, SourceLocTextHelper, &bChunkHasText, &ChunkLocTextHelper, &InPackagesInChunk, &AvailableCulturesToCook](TSharedRef<FManifestEntry> InManifestEntry)
+		FCriticalSection EnumerateGuard;
+		SourceLocTextHelper->EnumerateSourceTextsParallel([this, bIsCatchAllChunk, SourceLocTextHelper, &bChunkHasText, &ChunkLocTextHelper, &InPackagesInChunk, &AvailableCulturesToCook, &EnumerateGuard](TSharedRef<FManifestEntry> InManifestEntry)
 		{
 			for (const FManifestContext& ManifestContext : InManifestEntry->Contexts)
 			{
@@ -139,6 +143,8 @@ void FLocalizationChunkDataGenerator::GenerateChunkDataFiles(const int32 InChunk
 
 				if (bIncludeInChunk)
 				{
+					FScopeLock _(&EnumerateGuard);
+
 					bChunkHasText = true;
 					ChunkLocTextHelper.AddSourceText(InManifestEntry->Namespace, InManifestEntry->Source, ManifestContext);
 					for (const FString& CultureToCook : AvailableCulturesToCook)
@@ -179,6 +185,9 @@ void FLocalizationChunkDataGenerator::GenerateChunkDataFiles(const int32 InChunk
 		// Save the manifest and archives for debug purposes within the metadata folder
 		// This won't add them to the build, and we don't care if this fails as it's only for debugging
 		ChunkLocTextHelper.SaveAll();
+
+		// Sort the manifest to ensure the LocRes output is deterministic, as this was populated via a ParallelFor
+		ChunkLocTextHelper.SortManifest();
 
 		// Produce the LocMeta file for the chunk target
 		{

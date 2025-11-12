@@ -31,6 +31,12 @@ RHI_API void GetFeatureLevelName(ERHIFeatureLevel::Type InFeatureLevel, FString&
 /** Creates an FName for the given feature level. */
 RHI_API void GetFeatureLevelName(ERHIFeatureLevel::Type InFeatureLevel, FName& OutName);
 
+/** Finds a corresponding ERHIBindlessConfiguration given a string, or returns false if one could not be found. */
+RHI_API bool GetBindlessConfigurationFromString(FStringView InString, ERHIBindlessConfiguration& OutBindlessConfiguration);
+
+/** Get the string for the given BindlessConfiguration or return an empty string if invalid. */
+RHI_API const TCHAR* GetBindlessConfigurationString(ERHIBindlessConfiguration InBindlessConfiguration);
+
 /** Stringifies ERHIFeatureLevel */
 RHI_API FString LexToString(ERHIFeatureLevel::Type Level);
 
@@ -102,4 +108,15 @@ inline const TCHAR* GetShaderFrequencyString(EShaderFrequency Frequency, bool bI
 	int32 Index = bIncludePrefix ? 0 : 3;
 	String += Index;
 	return String;
+}
+
+inline const TCHAR* GetRenderQueryTypeName(ERenderQueryType QueryType)
+{
+	switch (QueryType)
+	{
+	default: checkNoEntry(); // fallthrough
+	case RQT_Undefined:		return TEXT("Undefined");
+	case RQT_Occlusion:		return TEXT("GPUOcclusion");
+	case RQT_AbsoluteTime:	return TEXT("GPUAbsoluteTime");
+	}
 }

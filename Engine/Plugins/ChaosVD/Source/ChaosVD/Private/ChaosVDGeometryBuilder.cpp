@@ -289,7 +289,7 @@ void FChaosVDGeometryBuilder::DeInitialize()
 
 	FScopedSlowTask CleaningGeometrySlowTask(MaxAmountOfWork, NSLOCTEXT("ChaosVisualDebugger", "DeInitializeGeometrybuilderSlowTask", "Deinitialiing GeometryBuilder"));
 
-	FTSTicker::GetCoreTicker().RemoveTicker(GameThreadTickDelegate);
+	FTSTicker::RemoveTicker(GameThreadTickDelegate);
 
 	int32 TasksFailedToCancelNum = 0;
 
@@ -556,10 +556,10 @@ UStaticMesh* FChaosVDGeometryBuilder::CreateAndCacheStaticMesh(const uint32 Geom
 		Params.bCommitMeshDescription = false;
 		Params.bFastBuild = true;
 
-		MainStaticMesh->NaniteSettings.bEnabled = true;
+		MainStaticMesh->GetNaniteSettings().bEnabled = true;
 		MainStaticMesh->BuildFromMeshDescriptions(LODDescriptions, Params);
 
-		MainStaticMesh->bAutoComputeLODScreenSize = true;
+		MainStaticMesh->SetAutoComputeLODScreenSize(true);
 	}
 
 	{

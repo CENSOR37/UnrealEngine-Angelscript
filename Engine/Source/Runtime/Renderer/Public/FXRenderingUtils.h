@@ -23,6 +23,7 @@ DECLARE_UNIFORM_BUFFER_STRUCT(FSceneUniformParameters, RENDERER_API)
 #if RHI_RAYTRACING
 class FRHIRayTracingScene;
 class FRayTracingShaderBindingData;
+class FRayTracingMeshCommandStorage;
 #endif
 
 namespace UE::FXRenderingUtils
@@ -69,36 +70,31 @@ namespace UE::FXRenderingUtils
 #if RHI_RAYTRACING
 	namespace RayTracing
 	{
-		RENDERER_API bool HasRayTracingScene(const FSceneInterface* Scene);
-		RENDERER_API FRHIRayTracingScene* GetRayTracingScene(const FSceneInterface* Scene);
-		RENDERER_API FRHIShaderResourceView* GetRayTracingSceneView(FRHICommandListBase& RHICmdList, const FSceneInterface* Scene);
+		RENDERER_API bool HasRayTracingScene(const FSceneInterface& Scene);
+		RENDERER_API FRHIRayTracingScene* GetRayTracingScene(const FSceneInterface& Scene, const FSceneView& View);
+		RENDERER_API FRHIShaderResourceView* GetRayTracingSceneView(FRHICommandListBase& RHICmdList, const FSceneInterface& Scene, const FSceneView& View);
+
+		UE_DEPRECATED(5.7, "Please provide Scene reference instead.")
+		inline bool HasRayTracingScene(const FSceneInterface* Scene)
+		{
+			return HasRayTracingScene(*Scene);
+		}
+
+		UE_DEPRECATED(5.7, "Please provide Scene and View reference.")
+		inline FRHIRayTracingScene* GetRayTracingScene(const FSceneInterface* Scene)
+		{
+			return nullptr;
+		}
+
+		UE_DEPRECATED(5.7, "Please provide Scene and View reference.")
+		inline FRHIShaderResourceView* GetRayTracingSceneView(FRHICommandListBase& RHICmdList, const FSceneInterface* Scene)
+		{
+			return nullptr;
+		}
 
 		RENDERER_API FShaderBindingTableRHIRef CreateShaderBindingTable(FRHICommandListBase& RHICmdList, const FSceneInterface* Scene,  uint32 LocalBindingDataSize);		
 		RENDERER_API TConstArrayView<FRayTracingShaderBindingData> GetVisibleRayTracingShaderBindings(const FSceneView& View);
-
-		UE_DEPRECATED(5.3, "GetRayTracingSceneView now requires a command list.")
-		RENDERER_API FRHIShaderResourceView* GetRayTracingSceneView(const FSceneInterface* Scene);
+		RENDERER_API const FRayTracingMeshCommandStorage* GetRayTracingMeshCommands(const FSceneInterface* Scene);
 	}
 #endif
 }
-
-/**
- * This class exposes methods required by FX rendering that must access rendering internals.
- */ 
-class FFXRenderingUtils
-{
-public:
-	FFXRenderingUtils() = delete;
-	FFXRenderingUtils(const FFXRenderingUtils&) = delete;
-	FFXRenderingUtils& operator=(const FFXRenderingUtils&) = delete;
-
-	/** Utility to determine if a material might render before the FXSystem's PostRenderOpaque is called for the view family */
-	UE_DEPRECATED(5.3, "Use UE::FXRenderingUtils::CanMaterialRenderBeforeFXPostOpaque")
-	static bool CanMaterialRenderBeforeFXPostOpaque(
-		const FSceneViewFamily& ViewFamily,
-		const FPrimitiveSceneProxy& SceneProxy,
-		const FMaterial& Material)
-	{
-		return UE::FXRenderingUtils::CanMaterialRenderBeforeFXPostOpaque(ViewFamily, SceneProxy, Material);
-	}
-};

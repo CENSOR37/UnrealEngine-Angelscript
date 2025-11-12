@@ -3,7 +3,6 @@
 /*=============================================================================
 	Canvas.cpp: Unreal canvas rendering.
 =============================================================================*/
-
 #include "Engine/Canvas.h"
 #include "CanvasBatchedElementRenderItem.h"
 #include "Internationalization/IBreakIterator.h"
@@ -19,6 +18,7 @@
 #include "Framework/Application/SlateApplication.h"
 #include "EngineFontServices.h"
 #include "Internationalization/BreakIterator.h"
+#include "Internationalization/TextChar.h"
 #include "Misc/CoreDelegates.h"
 #include "RHIStaticStates.h"
 #include "ClearQuad.h"
@@ -46,6 +46,46 @@ DEFINE_STAT(STAT_Canvas_GetBatchElementsTime);
 DEFINE_STAT(STAT_Canvas_AddTileRenderTime);
 DEFINE_STAT(STAT_Canvas_AddTriangleRenderTime);
 DEFINE_STAT(STAT_Canvas_NumBatchesCreated);
+
+namespace DisplayDebugManagerCvars
+{
+	static int32 StoredDebugMenuOffset = 0;
+	static int32 LastKnownColumnCount = 0;
+	static int32 MaxColumnsCreated = 0;
+
+	static int32 ColumnOffsetIndex = 0;
+	static FAutoConsoleVariableRef DebugManagerColumnOffsetIndex(
+		TEXT("DebugManager.ColumnOffsetIndex"),
+		ColumnOffsetIndex,
+		TEXT("")
+	);
+
+	static FAutoConsoleCommandWithWorldAndArgs CmdDebugManagerCycleToNextColumn(
+		TEXT("DebugManager.CycleToNextColumn"),
+		TEXT("Will move the text over to the next column on the debugmanager"),
+		FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& InParams, UWorld* World)
+			{
+				DisplayDebugManagerCvars::ColumnOffsetIndex++;
+				if (DisplayDebugManagerCvars::ColumnOffsetIndex > DisplayDebugManagerCvars::MaxColumnsCreated)
+				{
+					DisplayDebugManagerCvars::ColumnOffsetIndex = DisplayDebugManagerCvars::MaxColumnsCreated;
+				}
+			})
+	);
+
+	static FAutoConsoleCommandWithWorldAndArgs CmdDebugManagerCycleToPreviousColumn(
+		TEXT("DebugManager.CycleToPreviousColumn"),
+		TEXT("Will move the text over to the previous column on the debugmanager"),
+		FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& InParams, UWorld* World)
+			{
+				DisplayDebugManagerCvars::ColumnOffsetIndex--;
+				if (DisplayDebugManagerCvars::ColumnOffsetIndex < 0)
+				{
+					DisplayDebugManagerCvars::ColumnOffsetIndex = 0;
+				}
+			})
+	);
+}
 
 class FRDGCanvasRenderTarget final : public FRenderTarget
 {
@@ -165,7 +205,7 @@ bool FCanvasWordWrapper::ProcessLine(FWrappingState& WrappingState)
 			--BreakIndex;			
 		}
 
-		while (BreakIndex > 0 && FText::IsWhitespace(WrappingState.String[BreakIndex - 1]))
+		while (BreakIndex > 0 && FTextChar::IsWhitespace(WrappingState.String[BreakIndex - 1]))
 		{
 			--BreakIndex;
 		}
@@ -177,7 +217,7 @@ bool FCanvasWordWrapper::ProcessLine(FWrappingState& WrappingState)
 			bHasAddedLine = true;
 		}
 
-		while (NextStartIndex < StringLength && FText::IsWhitespace(WrappingState.String[NextStartIndex]))
+		while (NextStartIndex < StringLength && FTextChar::IsWhitespace(WrappingState.String[NextStartIndex]))
 		{
 			++NextStartIndex;
 		}
@@ -284,6 +324,7 @@ FCanvas::FCanvas(FRenderTarget* InRenderTarget, FHitProxyConsumer* InHitProxyCon
 ,	bRenderTargetDirty(false)
 ,	FeatureLevel(InFeatureLevel)
 ,	bUseInternalTexture(false)
+,	bWriteDestinationAlpha(false)
 ,	DrawMode(InDrawMode)
 ,	DPIScale(InDPIScale)
 {
@@ -306,6 +347,7 @@ FCanvas::FCanvas(FRenderTarget* InRenderTarget,FHitProxyConsumer* InHitProxyCons
 ,	Time(InTime)
 ,	FeatureLevel(InFeatureLevel)
 ,	bUseInternalTexture(false)
+,	bWriteDestinationAlpha(false)
 ,	DrawMode(CDM_DeferDrawing)
 ,	DPIScale(InDPIScale)
 {
@@ -472,7 +514,8 @@ bool FCanvasBatchedElementRenderItem::Render_GameThread(const FCanvas* Canvas, F
 
 		// current render target set for the canvas  (eg. an FSlateTextureRenderTarget2DResource)
 		const FRenderTarget* CanvasRenderTarget = Canvas->GetRenderTarget();
-		float Gamma = 1.0f / CanvasRenderTarget->GetDisplayGamma(); // GetDisplayGamma typically == 2.2
+		const float Gamma = 1.0f / CanvasRenderTarget->GetDisplayGamma(); // GetDisplayGamma typically == 2.2
+		const bool bAllowDeleteOnRender = Canvas->GetAllowedModes() & FCanvas::Allow_DeleteOnRender;
 		
 		// Render the batched elements.
 		struct FBatchedDrawParameters
@@ -482,7 +525,7 @@ bool FCanvasBatchedElementRenderItem::Render_GameThread(const FCanvas* Canvas, F
 			uint32 ViewportSizeX;
 			uint32 ViewportSizeY;
 			float DisplayGamma;
-			uint32 AllowedCanvasModes;
+			bool bAllowDeleteOnRender;
 			ERHIFeatureLevel::Type FeatureLevel;
 			EShaderPlatform ShaderPlatform;
 		};
@@ -494,7 +537,7 @@ bool FCanvasBatchedElementRenderItem::Render_GameThread(const FCanvas* Canvas, F
 			(uint32)CanvasRenderTarget->GetSizeXY().X,
 			(uint32)CanvasRenderTarget->GetSizeXY().Y,
 			Gamma,
-			Canvas->GetAllowedModes(),
+			bAllowDeleteOnRender,
 			Canvas->GetFeatureLevel(),
 			Canvas->GetShaderPlatform()
 		};
@@ -519,15 +562,16 @@ bool FCanvasBatchedElementRenderItem::Render_GameThread(const FCanvas* Canvas, F
 				DrawParameters.bHitTesting,
 				DrawParameters.DisplayGamma);
 
-			if(DrawParameters.AllowedCanvasModes & FCanvas::Allow_DeleteOnRender )
+			if (DrawParameters.bAllowDeleteOnRender)
 			{
 				delete DrawParameters.RenderData;
 			}
 		});
-	}
-	if( Canvas->GetAllowedModes() & FCanvas::Allow_DeleteOnRender )
-	{
-		Data = NULL;
+
+		if (bAllowDeleteOnRender)
+		{
+			Data = nullptr;
+		}
 	}
 	return bDirty;
 }
@@ -1057,7 +1101,20 @@ void FCanvas::Clear(const FLinearColor& ClearColor)
 
 void FCanvas::DrawTile(double X, double Y, double SizeX, double SizeY, float U, float V, float SizeU, float SizeV, const FLinearColor& Color,	const FTexture* Texture, bool AlphaBlend)
 {
-	ESimpleElementBlendMode BlendMode = AlphaBlend ? (bUseInternalTexture ? SE_BLEND_TranslucentAlphaOnlyWriteAlpha : SE_BLEND_Translucent) : SE_BLEND_Opaque;
+	ESimpleElementBlendMode BlendMode = SE_BLEND_Opaque;
+	if (AlphaBlend)
+	{
+		if (bUseInternalTexture)
+		{
+			BlendMode = SE_BLEND_TranslucentAlphaOnlyWriteAlpha;
+		}
+		else
+		{
+			// If alpha is required, and no internal texture used, replace SE_BLEND_Translucent with SE_BLEND_AlphaBlend for all tiles.
+			BlendMode = (bWriteDestinationAlpha ? SE_BLEND_AlphaBlend : SE_BLEND_Translucent);
+		}
+	}
+
 	DrawTile(X, Y, SizeX, SizeY, U, V, SizeU, SizeV, Color, Texture, BlendMode);
 }
 
@@ -2272,9 +2329,11 @@ void FDisplayDebugManager::DrawString(const FString& InDebugString, const float&
 		DebugTextItem.Scale = FVector2D(TextScale, TextScale);
 
 		DebugTextItem.Text = FText::FromString(InDebugString);
-		Canvas->DrawItem(DebugTextItem, FVector2D(CurrentPos.X + OptionalXOffset, CurrentPos.Y));
+		Canvas->DrawItem(DebugTextItem, FVector2D((CurrentPos.X + OptionalXOffset) - DisplayDebugManagerCvars::StoredDebugMenuOffset, CurrentPos.Y));
 
-		NextColumXPos = FMath::Max(NextColumXPos, CurrentPos.X + OptionalXOffset + (DebugTextItem.DrawnSize.X / Canvas->GetDPIScale()));
+		const float EndOfStringPosX = CurrentPos.X + OptionalXOffset + (DebugTextItem.DrawnSize.X / Canvas->GetDPIScale());
+
+		NextColumXPos = FMath::Max(NextColumXPos, EndOfStringPosX);
 		CurrentPos.Y += FMath::Max(GetYStep(), (DebugTextItem.DrawnSize.Y / Canvas->GetDPIScale()));
 		AddColumnIfNeeded();
 	}
@@ -2294,6 +2353,28 @@ void FDisplayDebugManager::AddColumnIfNeeded()
 		{
 			CurrentPos.Y = InitialPos.Y;
 			CurrentPos.X = NextColumXPos + YStep * 2.f;
+
+			// Checking and storing the max amount of columns created
+			if (ColumnCount == 0)
+			{
+				DisplayDebugManagerCvars::MaxColumnsCreated = DisplayDebugManagerCvars::LastKnownColumnCount;
+			}
+			ColumnCount++;
+			DisplayDebugManagerCvars::LastKnownColumnCount = ColumnCount;
+
+
+			// Storing the targeted column offset
+			if (DisplayDebugManagerCvars::ColumnOffsetIndex > 0)
+			{
+				if (ColumnCount == DisplayDebugManagerCvars::ColumnOffsetIndex)
+				{
+					DisplayDebugManagerCvars::StoredDebugMenuOffset = CurrentPos.X;
+				}
+			}
+			else
+			{
+				DisplayDebugManagerCvars::StoredDebugMenuOffset = 0;
+			}
 		}
 	}
 }

@@ -13,14 +13,15 @@ public class AssetRegistry : ModuleRules
 				"TraceLog",
 				"ApplicationCore",
 				"Projects",
-				"TelemetryUtils"
+				"TelemetryUtils",
+				"PakFile"
 			}
 			);
 
 		if (Target.bBuildEditor == true)
 		{
-			PrivateIncludePathModuleNames.AddRange(new string[] { "DirectoryWatcher" });
-			DynamicallyLoadedModuleNames.AddRange(new string[] { "DirectoryWatcher" });
+			PrivateIncludePathModuleNames.AddRange(new string[] { "DirectoryWatcher", "TargetPlatform" });
+			DynamicallyLoadedModuleNames.AddRange(new string[] { "DirectoryWatcher", "TargetPlatform" });
 		}
 
 		CppCompileWarningSettings.UnsafeTypeCastWarningLevel = WarningLevel.Error;

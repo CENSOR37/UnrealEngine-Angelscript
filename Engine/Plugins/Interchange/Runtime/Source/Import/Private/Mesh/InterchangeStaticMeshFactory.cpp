@@ -13,6 +13,7 @@
 #include "InterchangeImportLog.h"
 #include "InterchangeManager.h"
 #include "InterchangeMeshNode.h"
+#include "InterchangeSceneComponentNodes.h"
 #include "InterchangeSceneNode.h"
 #include "InterchangeSourceData.h"
 #include "InterchangeStaticMeshFactoryNode.h"
@@ -42,6 +43,27 @@
 #if WITH_EDITORONLY_DATA
 #include "EditorFramework/AssetImportData.h"
 #endif //WITH_EDITORONLY_DATA
+
+static bool GInterchangeUseHashAsGuid = true;
+static FAutoConsoleVariableRef CCvarInterchangeUseHashAsGuid(
+	TEXT("Interchange.FeatureFlags.Import.UseHashAsGuid"),
+	GInterchangeUseHashAsGuid,
+	TEXT("Whether to enable the bUseHashAsGuid option when importing Static Meshes. Useful to prevent recomputing content already in cache and improve import time."),
+	ECVF_Default);
+
+static bool GInterchangeMarkAsNotHavingNavigationData = false;
+static FAutoConsoleVariableRef CCvarInterchangeMarkAsNotHavingNavigationData(
+	TEXT("Interchange.FeatureFlags.Import.MarkAsNotHavingNavigationData"),
+	GInterchangeMarkAsNotHavingNavigationData,
+	TEXT("If true, newly imported Static Meshes will have \"Has Navigation Data\" option disabled and will be ignored during navmesh generation."),
+	ECVF_Default);
+
+static bool GInterchangeNeverNeedsCookedCollisionData = false;
+static FAutoConsoleVariableRef CCvarInterchangeNeverNeedsCookedCollisionData(
+	TEXT("Interchange.FeatureFlags.Import.NeverNeedsCookedCollisionData"),
+	GInterchangeNeverNeedsCookedCollisionData,
+	TEXT("If true, imported Static Meshes will have \"Never Needs Cooked Collision Data\" option enabled and will prevent them from having a Complex Collision. Only used if Import Collisions setting is disabled."),
+	ECVF_Default);
 
 UClass* UInterchangeStaticMeshFactory::GetFactoryClass() const
 {
@@ -115,6 +137,15 @@ void UInterchangeStaticMeshFactory::CreatePayloadTasks(const FImportAssetObjectP
 			OutMeshNode = Cast<const UInterchangeMeshNode>(Node);
 			if (OutMeshNode == nullptr)
 			{
+				if (const UInterchangeInstancedStaticMeshComponentNode* ISMComponentNode = Cast<const UInterchangeInstancedStaticMeshComponentNode>(Node))
+				{
+					FString MeshDependencyUid;
+					ISMComponentNode->GetCustomInstancedAssetUid(MeshDependencyUid);
+					OutMeshNode = Cast<UInterchangeMeshNode>(Arguments.NodeContainer->GetNode(MeshDependencyUid));
+
+					return;
+				}
+
 				// MeshUid must refer to a scene node
 				const UInterchangeSceneNode* SceneNode = Cast<const UInterchangeSceneNode>(Node);
 				if (!ensure(SceneNode))
@@ -145,7 +176,7 @@ void UInterchangeStaticMeshFactory::CreatePayloadTasks(const FImportAssetObjectP
 			}
 		};
 
-		auto AddMeshPayloads = [&Arguments, MeshTranslatorPayloadInterface, bBakeMeshes, bBakePivotMeshes, &GlobalOffsetTransform, &PayloadTasks, bAsync, &PayloadAttributes, &GetNodeAndGlobalTransform]
+		auto AddMeshPayloads = [&Arguments, MeshTranslatorPayloadInterface, bBakeMeshes, bBakePivotMeshes, &GlobalOffsetTransform, &PayloadTasks, bAsync, &PayloadAttributes, &GetNodeAndGlobalTransform, LodCount]
 			(const TArray<FString>& MeshUids, TMap<FInterchangeMeshPayLoadKey, UE::Interchange::FMeshPayload>& PayloadPerKey, const TMap<FString, FString>* ColliderToRenderUid = nullptr)
 			{
 				PayloadPerKey.Reserve(MeshUids.Num());
@@ -156,14 +187,14 @@ void UInterchangeStaticMeshFactory::CreatePayloadTasks(const FImportAssetObjectP
 
 				for (const FString& MeshUid : MeshUids)
 				{
-					FTransform GlobalMeshTransform;
+					FTransform TransformToBake;
 					const UInterchangeMeshNode* MeshNode = nullptr;
-					GetNodeAndGlobalTransform(MeshUid, bBakeTheseMeshes, bBakeThesePivotMeshes, MeshNode, GlobalMeshTransform);
+					GetNodeAndGlobalTransform(MeshUid, bBakeTheseMeshes, bBakeThesePivotMeshes, MeshNode, TransformToBake);
 
 					if (!bBakeMeshes && ColliderToRenderUid)
 					{
 						const FString& ColliderMeshUid = MeshUid;
-						const FTransform& ColliderLocalToGlobal = GlobalMeshTransform;
+						const FTransform& ColliderLocalToGlobal = TransformToBake;
 
 						if (const FString* RenderMeshUid = ColliderToRenderUid->Find(ColliderMeshUid))
 						{
@@ -171,7 +202,20 @@ void UInterchangeStaticMeshFactory::CreatePayloadTasks(const FImportAssetObjectP
 							const UInterchangeMeshNode* RenderMeshNode = nullptr;
 							GetNodeAndGlobalTransform(*RenderMeshUid, bBakeTheseMeshes, bBakeThesePivotMeshes, RenderMeshNode, RenderLocalToGlobal);
 
-							GlobalMeshTransform = ColliderLocalToGlobal * RenderLocalToGlobal.Inverse();
+							TransformToBake = ColliderLocalToGlobal * RenderLocalToGlobal.Inverse();
+						}
+					}
+					else if ((!bBakeMeshes && !bBakePivotMeshes) && LodCount > 1)
+					{
+						// If we're not fully baking the whole thing, but are still importing LODs, we need to bake the scene node transform
+						// from each LOD into the mesh, as there's otherwise no other place to put it (as each LOD may have a separate transform,
+						// and so it can't be placed on the component)
+						if (const UInterchangeSceneNode* SceneNode = Cast<UInterchangeSceneNode>(Arguments.NodeContainer->GetNode(MeshUid)))
+						{
+							FTransform SceneNodeLocalTransform;
+							SceneNode->GetCustomLocalTransform(SceneNodeLocalTransform);
+
+							TransformToBake = TransformToBake * SceneNodeLocalTransform;
 						}
 					}
 
@@ -191,15 +235,15 @@ void UInterchangeStaticMeshFactory::CreatePayloadTasks(const FImportAssetObjectP
 					FInterchangeMeshPayLoadKey& PayLoadKey = OptionalPayLoadKey.GetValue();
 					
 					FInterchangeMeshPayLoadKey GlobalPayLoadKey = PayLoadKey;
-					GlobalPayLoadKey.UniqueId += FInterchangeMeshPayLoadKey::GetTransformString(GlobalMeshTransform);
+					GlobalPayLoadKey.UniqueId += FInterchangeMeshPayLoadKey::GetTransformString(TransformToBake);
 					if (!PayloadPerKey.Contains(GlobalPayLoadKey))
 					{
 						UE::Interchange::FMeshPayload& Payload = PayloadPerKey.FindOrAdd(GlobalPayLoadKey);
-						Payload.Transform = GlobalMeshTransform;
+						Payload.Transform = TransformToBake;
 						Payload.MeshName = PayLoadKey.UniqueId;
-						PayloadAttributes.RegisterAttribute(UE::Interchange::FAttributeKey{ UE::Interchange::MeshPayload::Attributes::MeshGlobalTransform }, GlobalMeshTransform);
+						PayloadAttributes.RegisterAttribute(UE::Interchange::FAttributeKey{ UE::Interchange::MeshPayload::Attributes::MeshGlobalTransform }, TransformToBake);
 						TSharedPtr<UE::Interchange::FInterchangeTaskLambda, ESPMode::ThreadSafe> TaskGetMeshPayload = MakeShared<UE::Interchange::FInterchangeTaskLambda, ESPMode::ThreadSafe>(bAsync ? UE::Interchange::EInterchangeTaskThread::AsyncThread : UE::Interchange::EInterchangeTaskThread::GameThread
-							, [&Payload, GlobalMeshTransform, MeshTranslatorPayloadInterface, PayLoadKey, PayloadAttributes]()
+							, [&Payload, TransformToBake, MeshTranslatorPayloadInterface, PayLoadKey, PayloadAttributes]()
 							{
 								TRACE_CPUPROFILER_EVENT_SCOPE(UInterchangeStaticMeshFactory::GetMeshPayloadDataTask);
 								if (ensure(!Payload.PayloadData.IsSet()))
@@ -280,6 +324,11 @@ UInterchangeFactoryBase::FImportAssetResult UInterchangeStaticMeshFactory::Begin
 	if (!ExistingAsset)
 	{
 		StaticMesh = NewObject<UStaticMesh>(Arguments.Parent, *Arguments.AssetName, RF_Public | RF_Standalone);
+
+		if (GInterchangeMarkAsNotHavingNavigationData)
+		{
+			StaticMesh->MarkAsNotHavingNavigationData();
+		}
 	}
 	else
 	{
@@ -404,6 +453,12 @@ UInterchangeFactoryBase::FImportAssetResult UInterchangeStaticMeshFactory::Impor
 	int32 CurrentLodIndex = 0;
 	for (int32 LodIndex = 0; LodIndex < LodCount; ++LodIndex)
 	{
+		if (!PayloadsPerLodIndex.Contains(LodIndex))
+		{
+			UE_LOG(LogInterchangeImport, Error, TEXT("LOD %d do not have any valid payload to create a mesh when importing StaticMesh asset %s."), LodIndex, *Arguments.AssetName);
+			continue;
+		}
+
 		FString LodUniqueId = LodDataUniqueIds[LodIndex];
 		const UInterchangeStaticMeshLodDataNode* LodDataNode = Cast<UInterchangeStaticMeshLodDataNode>(Arguments.NodeContainer->GetNode(LodUniqueId));
 		if (!LodDataNode)
@@ -420,26 +475,17 @@ UInterchangeFactoryBase::FImportAssetResult UInterchangeStaticMeshFactory::Impor
 		{
 			AppendSettings.bMergeUVChannels[ChannelIdx] = true;
 		}
-				
+		
+		// Merge the SourceObjectName attribute, if it exists on both the target and source.
+		AppendSettings.bMergeObjectName = true;
 
-		TArray<FString> MeshUids;
-		LodDataNode->GetMeshUids(MeshUids);
-
-		FLodPayloads LodPayloads;
-		if (PayloadsPerLodIndex.Contains(LodIndex))
-		{
-			// Fill the lod mesh description using all combined mesh parts
-			LodPayloads = PayloadsPerLodIndex.FindChecked(LodIndex);
-		}
-		else
-		{
-			UE_LOG(LogInterchangeImport, Error, TEXT("LOD %d do not have any valid payload to create a mesh when importing StaticMesh asset %s."), LodIndex, *Arguments.AssetName);
-			continue;
-		}
+		// Fill the lod mesh description using all combined mesh parts
+		FLodPayloads* LodPayloads = &PayloadsPerLodIndex.FindChecked(LodIndex);
 
 		// Just move the mesh description from the first valid payload then append the rest
 		bool bFirstValidMoved = false;
-		for (TPair<FInterchangeMeshPayLoadKey, UE::Interchange::FMeshPayload>& KeyAndPayload : LodPayloads.MeshPayloadPerKey)
+
+		for (TPair<FInterchangeMeshPayLoadKey, UE::Interchange::FMeshPayload>& KeyAndPayload : LodPayloads->MeshPayloadPerKey)
 		{
 			const TOptional<UE::Interchange::FMeshPayloadData>& LodMeshPayload = KeyAndPayload.Value.PayloadData;
 			if (!LodMeshPayload.IsSet())
@@ -455,7 +501,7 @@ UInterchangeFactoryBase::FImportAssetResult UInterchangeStaticMeshFactory::Impor
 				{
 					continue;
 				}
-				LodMeshDescription = MoveTemp(MeshDescription);
+				LodMeshDescription = MoveTemp(MeshDescription); // This is emptying the mesh description inside PayloadsPerLodIndex
 				bFirstValidMoved = true;
 			}
 			else
@@ -552,10 +598,10 @@ UInterchangeFactoryBase::FImportAssetResult UInterchangeStaticMeshFactory::Impor
 				}
 
 				using namespace UE::Interchange::Private::MeshHelper;
-				bImportedCustomCollision |= ImportBoxCollision(Arguments, LodPayloads.CollisionBoxPayloadPerKey, StaticMesh, bForceGeneration);
-				bImportedCustomCollision |= ImportCapsuleCollision(Arguments, LodPayloads.CollisionCapsulePayloadPerKey, StaticMesh);
-				bImportedCustomCollision |= ImportSphereCollision(Arguments, LodPayloads.CollisionSpherePayloadPerKey, StaticMesh, bForceGeneration);
-				bImportedCustomCollision |= ImportConvexCollision(Arguments, LodPayloads.CollisionConvexPayloadPerKey, StaticMesh, LodDataNode);
+				bImportedCustomCollision |= ImportBoxCollision(Arguments, LodPayloads->CollisionBoxPayloadPerKey, StaticMesh, bForceGeneration);
+				bImportedCustomCollision |= ImportCapsuleCollision(Arguments, LodPayloads->CollisionCapsulePayloadPerKey, StaticMesh);
+				bImportedCustomCollision |= ImportSphereCollision(Arguments, LodPayloads->CollisionSpherePayloadPerKey, StaticMesh, bForceGeneration);
+				bImportedCustomCollision |= ImportConvexCollision(Arguments, LodPayloads->CollisionConvexPayloadPerKey, StaticMesh, LodDataNode);
 			}
 		}
 
@@ -613,9 +659,6 @@ UInterchangeFactoryBase::FImportAssetResult UInterchangeStaticMeshFactory::EndIm
 	{
 		return ImportAssetResult;
 	}
-
-	const UClass* StaticMeshClass = StaticMeshFactoryNode->GetObjectClass();
-	check(StaticMeshClass && StaticMeshClass->IsChildOf(GetFactoryClass()));
 
 	// create an asset if it doesn't exist
 	UObject* ExistingAsset = StaticFindObject(nullptr, Arguments.Parent, *Arguments.AssetName);
@@ -766,9 +809,8 @@ UInterchangeFactoryBase::FImportAssetResult UInterchangeStaticMeshFactory::EndIm
 		{
 			PreviousNode = InterchangeAssetImportData->GetStoredFactoryNode(InterchangeAssetImportData->NodeUniqueID);
 		}
-		UInterchangeFactoryBaseNode* CurrentNode = NewObject<UInterchangeStaticMeshFactoryNode>(GetTransientPackage());
-		UInterchangeBaseNode::CopyStorage(StaticMeshFactoryNode, CurrentNode);
-		CurrentNode->FillAllCustomAttributeFromObject(StaticMesh);
+
+		UInterchangeFactoryBaseNode* CurrentNode = UInterchangeFactoryBaseNode::DuplicateWithObject(StaticMeshFactoryNode, StaticMesh);
 		UE::Interchange::FFactoryCommon::ApplyReimportStrategyToAsset(StaticMesh, PreviousNode, CurrentNode, StaticMeshFactoryNode);
 
 		//Reorder the Hires mesh description in the same order has the lod 0 mesh description
@@ -802,9 +844,7 @@ UInterchangeFactoryBase::FImportAssetResult UInterchangeStaticMeshFactory::EndIm
 		else
 		{
 			//If there is some collision, we remove the original imported collision and add any editor generated collision
-#if WITH_EDITOR
 			ImportAssetObjectData.AggregateGeom.EmptyImportedElements();
-#endif
 
 			for (FKBoxElem& BoxElem : ImportAssetObjectData.AggregateGeom.BoxElems)
 			{
@@ -907,15 +947,22 @@ UInterchangeFactoryBase::FImportAssetResult UInterchangeStaticMeshFactory::EndIm
 				break;
 			}
 		}
-#endif // WITH_EDITOR
 #if WITH_EDITORONLY_DATA
 		else
 		{
-			StaticMesh->bCustomizedCollision = true;
+			StaticMesh->SetCustomizedCollision(true);
+		}
+#endif // WITH_EDITORONLY_DATA
+	}
+	else
+	{
+		if (GInterchangeNeverNeedsCookedCollisionData)
+		{
+			// this will prevent the complex collision mesh from being generated
+			StaticMesh->GetBodySetup()->bNeverNeedsCookedCollisionData = true;
 		}
 	}
-#endif // WITH_EDITORONLY_DATA
-#if WITH_EDITOR
+
 	//Lod group need to use the static mesh API and cannot use the apply delegate
 	if (!Arguments.ReimportObject)
 	{
@@ -928,14 +975,17 @@ UInterchangeFactoryBase::FImportAssetResult UInterchangeStaticMeshFactory::EndIm
 		}
 	}
 	FMeshBudgetProjectSettingsUtils::SetLodGroupForStaticMesh(StaticMesh);
-#endif
 
-#if WITH_EDITOR
 	if (bReimport)
 	{
 		UStaticMesh::RemoveUnusedMaterialSlots(StaticMesh);
 	}
-#endif
+
+#if WITH_EDITORONLY_DATA
+	// Clear the mesh descriptions to free memory, we don't need them anymore since all the meshes have been committed at this point.
+	StaticMesh->ClearMeshDescriptions();
+#endif // WITH_EDITORONLY_DATA
+#endif // WITH_EDITOR
 
 	ImportAssetResult.ImportedObject = StaticMesh;
 	return ImportAssetResult;
@@ -953,6 +1003,11 @@ void UInterchangeStaticMeshFactory::CommitMeshDescriptions(UStaticMesh& StaticMe
 
 	UStaticMesh::FCommitMeshDescriptionParams CommitMeshDescriptionParams;
 	CommitMeshDescriptionParams.bMarkPackageDirty = false; // Marking packages dirty isn't thread-safe
+
+	if (GInterchangeUseHashAsGuid)
+	{
+		CommitMeshDescriptionParams.bUseHashAsGuid = true;
+	}
 
 	for (int32 LodIndex = 0; LodIndex < LodMeshDescriptions.Num(); ++LodIndex)
 	{
@@ -1025,7 +1080,7 @@ void UInterchangeStaticMeshFactory::SetupSourceModelsSettings(UStaticMesh& Stati
 		{
 			bAutoComputeLODScreenSizes = true;
 		}
-		StaticMesh.bAutoComputeLODScreenSize = bAutoComputeLODScreenSizes;
+		StaticMesh.SetAutoComputeLODScreenSize(bAutoComputeLODScreenSizes);
 	}
 	
 	for (int32 LodIndex = 0; LodIndex < FinalLodCount; ++LodIndex)
@@ -1087,8 +1142,56 @@ void UInterchangeStaticMeshFactory::SetupObject_GameThread(const FSetupObjectPar
 		UE::Interchange::FFactoryCommon::FUpdateImportAssetDataParameters UpdateImportAssetDataParameters(StaticMesh, ImportDataPtr, Arguments.SourceData, Arguments.NodeUniqueID, Arguments.NodeContainer, Arguments.OriginalPipelines, Arguments.Translator);
 		ImportDataPtr = UE::Interchange::FFactoryCommon::UpdateImportAssetData(UpdateImportAssetDataParameters);
 		StaticMesh->SetAssetImportData(ImportDataPtr);
+
+#if WITH_EDITOR
+		// Create nanite assembly from all LOD0 payloads 
+		if (const UInterchangeStaticMeshFactoryNode* StaticMeshFactoryNode = Cast<const UInterchangeStaticMeshFactoryNode>(Arguments.NodeContainer->GetFactoryNode(Arguments.NodeUniqueID)))
+		{
+			auto ForEachLOD0MeshPayload = [this](TFunctionRef<void(const UE::Interchange::FMeshPayloadData* MeshPayloadData)> IterationLambda)
+				{
+					constexpr int32 LOD0 = 0;
+					if (const FLodPayloads* LodPayloads = PayloadsPerLodIndex.Find(LOD0))
+					{
+						for (const TPair<FInterchangeMeshPayLoadKey, UE::Interchange::FMeshPayload>& KeyAndPayload : LodPayloads->MeshPayloadPerKey)
+						{
+							const TOptional<UE::Interchange::FMeshPayloadData>& MeshPayload = KeyAndPayload.Value.PayloadData;
+							if (const UE::Interchange::FMeshPayloadData* MeshPayloadData = MeshPayload.GetPtrOrNull())
+							{
+								IterationLambda(MeshPayloadData);
+							}
+						}
+					}
+				};
+
+			// Two passes here to avoid Nanite assembly builder construction for the common case of zero nanite assemblies.
+
+			int32 NumActiveNaniteAssemblyPayloads = 0;
+			ForEachLOD0MeshPayload([&NumActiveNaniteAssemblyPayloads](const UE::Interchange::FMeshPayloadData* const MeshPayloadData)
+				{
+					if (MeshPayloadData->NaniteAssemblyDescription.IsSet())
+					{
+						NumActiveNaniteAssemblyPayloads++;
+					}
+				});
+
+			if (NumActiveNaniteAssemblyPayloads > 0)
+			{
+				using namespace UE::Interchange::Private::MeshHelper;
+
+				FInterchangeNaniteAssemblyBuilder Builder = FInterchangeNaniteAssemblyBuilder::Create(StaticMesh, StaticMeshFactoryNode, Arguments.NodeContainer);
+
+				ForEachLOD0MeshPayload([&Builder](const UE::Interchange::FMeshPayloadData* const MeshPayloadData)
+					{
+						Builder.AddDescription(MeshPayloadData->NaniteAssemblyDescription);
+					});
+			}
+		}
+#endif //WITH_EDITOR
+
+		// Payloads have been processed, so remove
+		PayloadsPerLodIndex.Empty();
 	}
-#endif
+#endif // WITH_EDITORONLY_DATA
 }
 
 void UInterchangeStaticMeshFactory::BuildObject_GameThread(const FSetupObjectParams& Arguments, bool& OutPostEditchangeCalled)

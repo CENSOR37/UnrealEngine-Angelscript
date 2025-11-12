@@ -136,11 +136,15 @@ EDialogReturnType FPackagesDialogModule::ShowPackagesDialog(OUT TSet<FString>& I
  */
 void FPackagesDialogModule::RemovePackagesDialog()
 {
+	const TSharedPtr<SWindow> PinnedWindow = EditorPackagesDialogWindow.Pin();
 	/** Ensure the package dialog has been created already */
-	check( EditorPackagesDialogWindow.IsValid() );
+	check( PinnedWindow.IsValid() );
 
 	/** Request to destroy the package dialog window */
-	EditorPackagesDialogWindow.Pin()->RequestDestroyWindow();
+	if (PinnedWindow)
+	{
+		PinnedWindow->RequestDestroyWindow();
+	}
 }
 
 void FPackagesDialogModule::SetMessage(const FText& InMessage)
@@ -213,28 +217,8 @@ void FPackagesDialogModule::AddPackageItem(UPackage* InPackage, ECheckBoxState I
 
 	FAssetToolsModule& AssetToolsModule = FAssetToolsModule::GetModule();
 
-	// Lookup for the first asset in the package
-	UObject* FoundAsset = nullptr;
-	ForEachObjectWithPackage(InPackage, [&FoundAsset](UObject* InnerObject)
-	{
-		if (InnerObject->IsAsset())
-		{
-			if (FAssetData::IsUAsset(InnerObject))
-			{
-				// If we found the primary asset, use it
-				FoundAsset = InnerObject;
-				return false;
-			}
-			// Otherwise, keep the first found asset but keep looking for a primary asset
-			if (!FoundAsset)
-			{
-				FoundAsset = InnerObject;
-			}
-		}
-		return true;
-	}, /*bIncludeNestedObjects*/ false);
-
-	if (FoundAsset)
+	// Lookup for the asset in the package
+	if (UObject* FoundAsset = InPackage->FindAssetInPackage())
 	{
 		TWeakPtr<IAssetTypeActions> AssetTypeActions = AssetToolsModule.Get().GetAssetTypeActionsForClass(FoundAsset->GetClass());
 		if (AssetTypeActions.IsValid())

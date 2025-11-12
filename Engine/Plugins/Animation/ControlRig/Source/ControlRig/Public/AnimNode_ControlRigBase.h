@@ -45,8 +45,8 @@ struct FAnimNode_ControlRigBase : public FAnimNode_CustomProperty
 	UE_API FAnimNode_ControlRigBase();
 
 	/* return Control Rig of current object */
-	UE_API virtual UControlRig* GetControlRig() const PURE_VIRTUAL(FAnimNode_ControlRigBase::GetControlRig, return nullptr; );
-	UE_API virtual TSubclassOf<UControlRig> GetControlRigClass() const PURE_VIRTUAL(FAnimNode_ControlRigBase::GetControlRigClass, return nullptr; );
+	virtual UControlRig* GetControlRig() const PURE_VIRTUAL(FAnimNode_ControlRigBase::GetControlRig, return nullptr; );
+	virtual TSubclassOf<UControlRig> GetControlRigClass() const PURE_VIRTUAL(FAnimNode_ControlRigBase::GetControlRigClass, return nullptr; );
 	
 	// FAnimNode_Base interface
 	UE_API virtual void OnInitializeAnimInstance(const FAnimInstanceProxy* InProxy, const UAnimInstance* InAnimInstance) override;
@@ -143,6 +143,7 @@ protected:
 	
 	// execute control rig on the input pose and outputs the result
 	UE_API void ExecuteControlRig(FPoseContext& InOutput);
+	UE_API void ExecuteConstructionIfNeeded();
 
 	UE_API void QueueControlRigDrawInstructions(UControlRig* ControlRig, FAnimInstanceProxy* Proxy) const;
 

@@ -6,6 +6,8 @@
 #include "MassEntityConcepts.h"
 #include "MassEntityHandle.h"
 #include "MassEntityTypes.h"
+#include "MassEntityRelations.h"
+#include "MassTypeManager.h"
 
 #define UE_API MASSENTITY_API
 
@@ -13,6 +15,7 @@ struct FMassEntityManager;
 
 namespace UE::Mass
 {
+	struct FTypeHandle;
 	namespace Private
 	{
 		struct FEntityBuilderHelper;
@@ -177,6 +180,36 @@ struct FEntityBuilder
 	UE_API FEntityBuilder& Add(const FInstancedStruct& ElementInstance);
 	UE_API FEntityBuilder& Add(FInstancedStruct&& ElementInstance);
 
+	/** Adds the ElementType to the target archetype's composition */
+	UE_API FEntityBuilder& Add(TNotNull<const UScriptStruct*> ElementType);
+
+	/** type used to store parameters for relations to be created once the target entity is created. */
+	struct FPendingRelationParams
+	{
+		UE::Mass::FTypeHandle RelationTypeHandle;
+		FMassEntityHandle OtherEntity;
+		Relations::ERelationRole OtherEntityRole;
+	};
+
+	/**
+	 * Adds information about a specific relation instance to be added once the entity gets created.
+	 * The function will simply store the information without any checks for validity or duplication.
+	 * If you want to override existing relation data call ForEachRelation.
+	 */
+	UE_API FEntityBuilder& AddRelation(UE::Mass::FTypeHandle RelationTypeHandle, FMassEntityHandle OtherEntity, Relations::ERelationRole InputEntityRole = Relations::ERelationRole::Object);
+
+	/** templated helper function for calling the other AddRelation function */
+	template<UE::Mass::CRelation T>
+	FEntityBuilder& AddRelation(FMassEntityHandle OtherEntity, Relations::ERelationRole InputEntityRole = Relations::ERelationRole::Object);
+
+	/**
+	 * Calls the provided Operator function for every stored pending relation data instance.
+	 * The return value of the Operator is used to determine whether the relation data instance
+	 * should be kept (meaning: return `false` for each element you want to remove).
+	 * The potential element removal is stable.
+	 */
+	UE_API void ForEachRelation(const TFunctionRef<bool(FPendingRelationParams&)>& Operator);
+
 	/**
 	 * Finds and retrieves a pointer to a fragment of type T if it exists.
 	 * @param T - The type of fragment to find.
@@ -216,9 +249,22 @@ protected:
 	UE_API void CacheArchetypeHandle();
 	UE_API void InvalidateCachedData();
 
+	struct FStructInstanceFindingPredicate
+	{
+		template<typename TInstancedStruct>
+		bool operator()(const TInstancedStruct& Instance) const
+		{
+			return Instance.GetScriptStruct() == SearchedType;
+		}
+		const UScriptStruct* SearchedType = nullptr;
+	};
+
 private:
+	template<typename TInstancedStruct>
+	FEntityBuilder& AddInternal(TInstancedStruct&& ElementInstance);
+
 	template<typename T>
-	FEntityBuilder& AddInternal(T&& ElementInstance);
+	bool HandleTypeInstance(const UScriptStruct* Type, TArray<FInstancedStruct>*& OutTargetContainer, bool& bOutAlreadyInComposition);
 
 	TSharedRef<FMassEntityManager> EntityManager;
 	mutable FMassEntityHandle EntityHandle;
@@ -265,9 +311,13 @@ private:
 
 	void CacheEntityHandle() const;
 
+	static void CreateEntityImpl(FMassEntityManager& EntityManager, FMassEntityHandle EntityHandle, const FMassArchetypeHandle& ArchetypeHandle
+		, const FMassArchetypeSharedFragmentValues& SharedFragmentValues, TConstArrayView<FInstancedStruct> Fragments, TConstArrayView<FPendingRelationParams> RelationsParams);
+
 	TArray<FInstancedStruct> Fragments;
 	TArray<FInstancedStruct> SharedFragments;
 	TArray<FInstancedStruct> ConstSharedFragments;
+	TArray<FPendingRelationParams> RelationsParams;
 
 	enum class EState : uint8
 	{
@@ -301,7 +351,7 @@ struct FScopedEntityBuilder : FEntityBuilder
 template<CTag T>
 FEntityBuilder& FEntityBuilder::Add()
 {
-	Composition.Tags.Add<T>();
+	Composition.GetTags().Add<T>();
 	State = EState::ReadyToCommit;
 	CachedArchetypeHandle = FMassArchetypeHandle();
 	return *this;
@@ -310,7 +360,7 @@ FEntityBuilder& FEntityBuilder::Add()
 template<CChunkFragment T>
 FEntityBuilder& FEntityBuilder::Add()
 {
-	Composition.ChunkFragments.Add<T>();
+	Composition.GetChunkFragments().Add<T>();
 	State = EState::ReadyToCommit;
 	CachedArchetypeHandle = FMassArchetypeHandle();
 	return *this;
@@ -338,10 +388,8 @@ T& FEntityBuilder::Add_GetRef(TArgs&&... InArgs) requires (CElement<T> && !(CTag
 		return GetInstancedStructContainerInternal<T>().Add_GetRef(FInstancedStruct::Make<T>(InArgs...)).template GetMutable<T>();
 	}
 
-	return GetInstancedStructContainerInternal<T>().FindByPredicate([](const FInstancedStruct& ExistingElement)
-		{
-			return ExistingElement.GetScriptStruct() == T::StaticStruct();
-		})->template GetMutable<T>();
+	return GetInstancedStructContainerInternal<T>().FindByPredicate(FStructInstanceFindingPredicate{T::StaticStruct()})
+		->template GetMutable<T>();
 }
 
 template<typename T, typename... TArgs>
@@ -355,10 +403,7 @@ T& FEntityBuilder::GetOrCreate(TArgs&&... InArgs) requires (CElement<T> && !(CTa
 	if (GetBitSetBuilder<FElementType>().template Contains<T>())
 	{
 		// replace
-		ElementFound = GetInstancedStructContainerInternal<T>().FindByPredicate([](const FInstancedStruct& ExistingElement)
-		{
-			return ExistingElement.GetScriptStruct() == T::StaticStruct();
-		});
+		ElementFound = GetInstancedStructContainerInternal<T>().FindByPredicate(FStructInstanceFindingPredicate{T::StaticStruct()});
 
 		checkf(ElementFound, TEXT("We expect the element to be found since we already tested the Composition"));
 		ElementFound->GetMutable<T>() = T(InArgs...);
@@ -381,16 +426,19 @@ T* FEntityBuilder::Find() requires (CElement<T> && !(CTag<T> || CChunkFragment<T
 
 	if (GetBitSetBuilder<FElementType>().template Contains<T>())
 	{
-		FInstancedStruct* ElementFound = GetInstancedStructContainerInternal<T>().FindByPredicate([](const FInstancedStruct& Element)
-		{
-			return Element.GetScriptStruct() == T::StaticStruct();
-		});
+		FInstancedStruct* ElementFound = GetInstancedStructContainerInternal<T>().FindByPredicate(FStructInstanceFindingPredicate{T::StaticStruct()});
 
 		checkf(ElementFound, TEXT("We expect the element to be found since we already tested the Composition"));
 		return ElementFound->GetMutablePtr<T>();
 	}
 
 	return nullptr;
+}
+
+template<UE::Mass::CRelation T>
+FEntityBuilder& FEntityBuilder::AddRelation(const FMassEntityHandle OtherEntity, const Relations::ERelationRole InputEntityRole)
+{
+	return AddRelation(FTypeManager::MakeTypeHandle(T::StaticStruct()), OtherEntity, InputEntityRole);
 }
 
 inline bool FEntityBuilder::IsValid() const

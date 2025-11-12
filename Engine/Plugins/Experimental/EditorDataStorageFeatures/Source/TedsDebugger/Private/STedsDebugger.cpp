@@ -3,11 +3,11 @@
 #include "STedsDebugger.h"
 
 #include "SceneOutlinerPublicTypes.h"
+#include "DataStorage/Features.h"
 #include "Elements/Columns/TypedElementLabelColumns.h"
 #include "Elements/Columns/TypedElementMiscColumns.h"
 #include "Elements/Columns/TypedElementSelectionColumns.h"
 #include "Elements/Columns/TypedElementTypeInfoColumns.h"
-#include "Elements/Common/EditorDataStorageFeatures.h"
 #include "Elements/Interfaces/TypedElementDataStorageInterface.h"
 #include "Framework/Docking/LayoutService.h"
 #include "Modules/ModuleManager.h"
@@ -35,7 +35,7 @@ STedsDebugger::~STedsDebugger()
 
 void STedsDebugger::Construct(const FArguments& InArgs, const TSharedRef<SDockTab>& ConstructUnderMajorTab, const TSharedPtr<SWindow>& ConstructUnderWindow)
 {
-	// Create the tab manager for our sub tabsa
+	// Create the tab manager for our sub tabs
 	TabManager = FGlobalTabmanager::Get()->NewTabManager(ConstructUnderMajorTab);
 	TabManager->SetAllowWindowMenuBar(true);
 

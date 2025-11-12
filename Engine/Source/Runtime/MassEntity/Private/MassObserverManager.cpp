@@ -10,6 +10,7 @@
 #include "MassEntityCollection.h"
 #include "MassProcessingContext.h"
 #include "MassObserverNotificationTypes.h"
+#include "MassObserverProcessor.h"
 #include "VisualLogger/VisualLogger.h"
 
 
@@ -34,48 +35,92 @@ namespace UE::Mass::ObserverManager
 		};
 
 		// a helper function to reduce code duplication in FMassObserverManager::Initialize
-		template<typename TBitSet, typename TPointerType>
+		template<typename TBitSet>
 		void AddRegisteredObserverProcessorInstances(FMassEntityManager& EntityManager, const EProcessorExecutionFlags WorldExecutionFlags, UObject& Owner
-			, const TMap<TPointerType, FMassProcessorClassCollection>& RegisteredObserverTypes, TBitSet& InOutObservedBitSet, FMassObserversMap& Observers)
+			, const UMassObserverRegistry::FObserverClassesMap& RegisteredObserverTypes, TBitSet& InOutObservedBitSet, FMassObserversMap& Observers
+			, TMap<const TSubclassOf<UMassProcessor>, UMassProcessor*>& InOutExistingProcessorsMap)
 		{
 			for (auto It : RegisteredObserverTypes)
 			{
-				if (It.Value.ClassCollection.Num() == 0)
+				const UObject* Type = It.Key.ResolveObjectPtr();
+				
+				if (Type == nullptr || It.Value.Num() == 0)
 				{
 					continue;
 				}
 
-				InOutObservedBitSet.Add(*It.Key);
-				FMassRuntimePipeline& Pipeline = (*Observers).FindOrAdd(It.Key);
+				const UScriptStruct* StructType = CastChecked<const UScriptStruct>(Type);
+				TArray<TObjectPtr<UMassProcessor>> ObserverProcessors;
 
-				for (const TSubclassOf<UMassProcessor>& ProcessorClass : It.Value.ClassCollection)
+				for (const FSoftClassPath& SoftProcessorClass : It.Value)
 				{
-					if (ProcessorClass->GetDefaultObject<UMassProcessor>()->ShouldExecute(WorldExecutionFlags))
+					if (TSubclassOf<UMassProcessor> ProcessorClass = SoftProcessorClass.ResolveClass())
 					{
-						Pipeline.AppendProcessor(ProcessorClass, Owner);
+						if (UMassProcessor** ExistingProcessor = InOutExistingProcessorsMap.Find(ProcessorClass))
+						{
+							ObserverProcessors.AddUnique(*ExistingProcessor);
+						}
+						else if (ProcessorClass->GetDefaultObject<UMassProcessor>()->ShouldExecute(WorldExecutionFlags))
+						{
+							UMassProcessor* ObserverInstance = NewObject<UMassProcessor>(&Owner, ProcessorClass);							
+							ObserverProcessors.Add(ObserverInstance);
+							InOutExistingProcessorsMap.Add(ProcessorClass, ObserverInstance);
+						}
 					}
 				}
-				Pipeline.Initialize(Owner, EntityManager.AsShared());
+
+				if (ObserverProcessors.Num() > 0)
+				{
+					FMassRuntimePipeline& Pipeline = (*Observers).FindOrAdd(StructType);
+					Pipeline.AppendProcessors(MoveTemp(ObserverProcessors));
+					Pipeline.SortByExecutionPriority();
+					Pipeline.Initialize(Owner, EntityManager.AsShared());
+					
+					InOutObservedBitSet.Add(*StructType);
+				}
 			}
 		};
 	} // Private
 
 	struct FDeprecationHelper
 	{
+		/** determines which observed operation type the given HandlersContainerPtr implements */
+		static EMassObservedOperation DetermineOperationType(const FMassObserversMap* HandlersContainerPtr, const FMassObserversMap* MapArray)
+		{
+			if (HandlersContainerPtr == &MapArray[static_cast<uint8>(EMassObservedOperation::AddElement)])
+			{
+				return EMassObservedOperation::AddElement;
+			}
+			if (HandlersContainerPtr == &MapArray[static_cast<uint8>(EMassObservedOperation::RemoveElement)])
+			{
+				return EMassObservedOperation::RemoveElement;
+			}
+			return EMassObservedOperation::MAX;
+		};
+
 		static void HandleSingleElement(TNotNull<FMassObserverManager*> ObserverManager, const UScriptStruct& ElementType, const FMassArchetypeEntityCollection& EntityCollection, FMassObserversMap& HandlersContainer)
 		{
-			UE::Mass::FProcessingContext ProcessingContext(ObserverManager->EntityManager);
-			ProcessingContext.AuxData.InitializeAs(&ElementType);
-			FMassObserverManager::HandleElementsImpl(ProcessingContext, { EntityCollection }, MakeArrayView((const UScriptStruct**)&ElementType, 1), HandlersContainer);
+			const bool bIsFragment = UE::Mass::IsA<FMassFragment>(&ElementType);
+			check(bIsFragment || UE::Mass::IsA<FMassTag>(&ElementType));
+
+			const EMassObservedOperation Operation = bIsFragment
+				? DetermineOperationType(&HandlersContainer, ObserverManager->EntityManager.GetObserverManager().FragmentObservers)
+				: DetermineOperationType(&HandlersContainer, ObserverManager->EntityManager.GetObserverManager().TagObservers);
+
+			HandleSingleElement(ObserverManager, ElementType, EntityCollection, Operation);
 		}
 
 		static void HandleSingleElement(TNotNull<FMassObserverManager*> ObserverManager, const UScriptStruct& ElementType, const FMassArchetypeEntityCollection& EntityCollection, const EMassObservedOperation Operation)
 		{
-			const int32 OperationIndex = int32(Operation);
+			const int32 OperationIndex = static_cast<int32>(Operation);
 			const bool bIsFragment = UE::Mass::IsA<FMassFragment>(&ElementType);
 			check(bIsFragment || UE::Mass::IsA<FMassTag>(&ElementType));
 
-			HandleSingleElement(ObserverManager, ElementType, EntityCollection
+			const UScriptStruct* ElementTypePtr = &ElementType;
+
+			UE::Mass::FProcessingContext ProcessingContext(ObserverManager->EntityManager);
+			FMassObserverManager::HandleElementsImpl(ProcessingContext, MakeArrayView(&EntityCollection, 1)
+				, {Operation, MakeArrayView(&ElementTypePtr, 1)}
 				, bIsFragment ? ObserverManager->FragmentObservers[OperationIndex] : ObserverManager->TagObservers[OperationIndex]);
 		}
 	};
@@ -88,8 +133,8 @@ namespace UE::Mass::ObserverManager
 
 	struct FBufferedNotificationExecutioner 
 	{
-		FBufferedNotificationExecutioner(FNotificationContext& InNotificationContext, const EMassObservedOperation InOpType)
-			: NotificationContext(InNotificationContext), OpType(InOpType)
+		FBufferedNotificationExecutioner(FNotificationContext& InNotificationContext)
+			: NotificationContext(InNotificationContext)
 		{}
 
 		template<typename TEntities>
@@ -100,25 +145,25 @@ namespace UE::Mass::ObserverManager
 
 		void operator()(const FMassArchetypeCompositionDescriptor& Change, const FEntityCollection& Entities)
 		{
-			if (Change.Fragments.IsEmpty() == false)
+			if (Change.GetFragments().IsEmpty() == false)
 			{
-				(*this)(Change.Fragments, Entities);
+				(*this)(Change.GetFragments(), Entities);
 			}
-			if (Change.Tags.IsEmpty() == false)
+			if (Change.GetTags().IsEmpty() == false)
 			{
-				(*this)(Change.Tags, Entities);
+				(*this)(Change.GetTags(), Entities);
 			}
 		}
 
 		void operator()(const FMassArchetypeCompositionDescriptor& Change, const FMassEntityHandle EntityHandle)
 		{
-			if (Change.Fragments.IsEmpty() == false)
+			if (Change.GetFragments().IsEmpty() == false)
 			{
-				(*this)(Change.Fragments, EntityHandle);
+				(*this)(Change.GetFragments(), EntityHandle);
 			}
-			if (Change.Tags.IsEmpty() == false)
+			if (Change.GetTags().IsEmpty() == false)
 			{
-				(*this)(Change.Tags, EntityHandle);
+				(*this)(Change.GetTags(), EntityHandle);
 			}
 		}
 
@@ -128,7 +173,7 @@ namespace UE::Mass::ObserverManager
 			Change.ExportTypes(ObservedTypesOverlap);
 			FMassObserverManager::HandleElementsImpl(NotificationContext.ProcessingContext
 				, Entities.GetUpToDatePerArchetypeCollections(NotificationContext.ObserverManager.EntityManager)
-				, ObservedTypesOverlap
+				, {OpType, ObservedTypesOverlap}
 				, NotificationContext.ObserverManager.FragmentObservers[static_cast<uint8>(OpType)]);
 		}
 
@@ -136,11 +181,13 @@ namespace UE::Mass::ObserverManager
 		{
 			ObservedTypesOverlap.Reset();
 			Change.ExportTypes(ObservedTypesOverlap);
-
+			
 			FMassArchetypeHandle ArchetypeHandle = NotificationContext.ObserverManager.GetEntityManager().GetArchetypeForEntity(EntityHandle);
-			NotificationContext.ObserverManager.HandleFragmentsImpl(NotificationContext.ProcessingContext
-				, FMassArchetypeEntityCollection(MoveTemp(ArchetypeHandle), EntityHandle)
-				, ObservedTypesOverlap
+			FMassArchetypeEntityCollection AsEntityCollection(MoveTemp(ArchetypeHandle), EntityHandle);
+
+			NotificationContext.ObserverManager.HandleElementsImpl(NotificationContext.ProcessingContext
+				, MakeArrayView(&AsEntityCollection, 1)
+				, {OpType, ObservedTypesOverlap}
 				, NotificationContext.ObserverManager.FragmentObservers[static_cast<uint8>(OpType)]);
 		}
 
@@ -150,7 +197,7 @@ namespace UE::Mass::ObserverManager
 			Change.ExportTypes(ObservedTypesOverlap);
 			FMassObserverManager::HandleElementsImpl(NotificationContext.ProcessingContext
 				, Entities.GetUpToDatePerArchetypeCollections(NotificationContext.ObserverManager.EntityManager)
-				, ObservedTypesOverlap
+				, {OpType, ObservedTypesOverlap}
 				, NotificationContext.ObserverManager.TagObservers[static_cast<uint8>(OpType)]);
 		}
 
@@ -160,9 +207,11 @@ namespace UE::Mass::ObserverManager
 			Change.ExportTypes(ObservedTypesOverlap);
 
 			FMassArchetypeHandle ArchetypeHandle = NotificationContext.ObserverManager.GetEntityManager().GetArchetypeForEntity(EntityHandle);
-			NotificationContext.ObserverManager.HandleFragmentsImpl(NotificationContext.ProcessingContext
-				, FMassArchetypeEntityCollection(MoveTemp(ArchetypeHandle), EntityHandle)
-				, ObservedTypesOverlap
+			FMassArchetypeEntityCollection AsEntityCollection(MoveTemp(ArchetypeHandle), EntityHandle);
+
+			NotificationContext.ObserverManager.HandleElementsImpl(NotificationContext.ProcessingContext
+				, MakeArrayView(&AsEntityCollection, 1)
+				, {OpType, ObservedTypesOverlap}
 				, NotificationContext.ObserverManager.TagObservers[static_cast<uint8>(OpType)]);
 		}
 
@@ -177,19 +226,42 @@ namespace UE::Mass::ObserverManager
 			: NotificationContext(InNotificationContext)
 		{}
 
-		void operator()(FEntityCollection&& Entities) const
+		void operator()(const FEntityCollection& Entities) const
 		{
 			NotificationContext.ObserverManager.OnCollectionsCreatedImpl(NotificationContext.ProcessingContext
-				, MoveTemp(Entities).ConsumeArchetypeCollections(NotificationContext.ObserverManager.EntityManager));
+				, Entities.GetUpToDatePerArchetypeCollections(NotificationContext.ObserverManager.EntityManager));
 		}
 
 		void operator()(const FMassEntityHandle EntityHandle) const
 		{
 			const FMassArchetypeHandle ArchetypeHandle = NotificationContext.ObserverManager.GetEntityManager().GetArchetypeForEntity(EntityHandle);
 			const FMassArchetypeCompositionDescriptor& ArchetypeComposition = NotificationContext.ProcessingContext.GetEntityManager()->GetArchetypeComposition(ArchetypeHandle);
-			NotificationContext.ObserverManager.OnCompositionChanged(EntityHandle, ArchetypeComposition, EMassObservedOperation::Add, &NotificationContext.ProcessingContext);
+			NotificationContext.ObserverManager.OnCompositionChanged(EntityHandle, ArchetypeComposition, EMassObservedOperation::CreateEntity, &NotificationContext.ProcessingContext);
 		}
 		FNotificationContext& NotificationContext;
+	};
+
+	/** Trivial type with a sole responsibility of initializing and incrementing FMassObserverExecutionContext.CurrentTypeIndex */
+	struct FObserverContextIterator
+	{
+		FObserverContextIterator(FMassObserverExecutionContext& InRuntimeContext)
+			: RuntimeContext(InRuntimeContext)
+		{
+			RuntimeContext.CurrentTypeIndex = 0;
+		}
+
+		int32 operator++()
+		{
+			return ++RuntimeContext.CurrentTypeIndex;
+		}
+
+		operator bool() const
+		{
+			return RuntimeContext.IsValid();
+		}
+
+	private:
+		FMassObserverExecutionContext& RuntimeContext;
 	};
 } // UE::Mass::ObserverManager
 
@@ -248,11 +320,12 @@ void FMassObserverManager::Initialize()
 	const UWorld* World = Owner->GetWorld();
 	const EProcessorExecutionFlags WorldExecutionFlags = UE::Mass::Utils::DetermineProcessorExecutionFlags(World);
 
+	TMap<const TSubclassOf<UMassProcessor>, UMassProcessor*> TransientProcessorsMap;
 	using UE::Mass::ObserverManager::Private::AddRegisteredObserverProcessorInstances;
 	for (int i = 0; i < (int)EMassObservedOperation::MAX; ++i)
 	{
-		AddRegisteredObserverProcessorInstances(EntityManager, WorldExecutionFlags, *Owner, *Registry.FragmentObservers[i], ObservedFragments[i], FragmentObservers[i]);
-		AddRegisteredObserverProcessorInstances(EntityManager, WorldExecutionFlags, *Owner, *Registry.TagObservers[i], ObservedTags[i], TagObservers[i]);
+		AddRegisteredObserverProcessorInstances(EntityManager, WorldExecutionFlags, *Owner, Registry.FragmentObserverMaps[i], ObservedFragments[i], FragmentObservers[i], TransientProcessorsMap);
+		AddRegisteredObserverProcessorInstances(EntityManager, WorldExecutionFlags, *Owner, Registry.TagObserverMaps[i], ObservedTags[i], TagObservers[i], TransientProcessorsMap);
 	}
 
 #if WITH_MASSENTITY_DEBUG
@@ -266,10 +339,21 @@ void FMassObserverManager::Initialize()
 		}
 	});
 #endif // WITH_MASSENTITY_DEBUG
+
+	if (!ModulesUnloadedHandle.IsValid())
+	{
+		ModulesUnloadedHandle = FCoreUObjectDelegates::CompiledInUObjectsRemovedDelegate.AddRaw(this, &FMassObserverManager::OnModulePackagesUnloaded);
+	}
 }
 
 void FMassObserverManager::DeInitialize()
 {
+	if (ModulesUnloadedHandle.IsValid())
+	{
+		FCoreUObjectDelegates::CompiledInUObjectsRemovedDelegate.Remove(ModulesUnloadedHandle);
+		ModulesUnloadedHandle.Reset();
+	}
+
 	for (int32 i = 0; i < (int32)EMassObservedOperation::MAX; ++i)
 	{
 		(*FragmentObservers[i]).Empty();
@@ -289,7 +373,7 @@ bool FMassObserverManager::OnPostEntitiesCreated(const FMassArchetypeEntityColle
 	}
 
 	const FMassArchetypeCompositionDescriptor& ArchetypeComposition = EntityManager.GetArchetypeComposition(EntityCollection.GetArchetype());
-	return OnCompositionChanged(EntityCollection, ArchetypeComposition, EMassObservedOperation::Add);
+	return OnCompositionChanged(EntityCollection, ArchetypeComposition, EMassObservedOperation::CreateEntity);
 }
 
 bool FMassObserverManager::OnPostEntityCreated(FMassEntityHandle EntityHandle, const FMassArchetypeCompositionDescriptor& Composition)
@@ -307,28 +391,30 @@ bool FMassObserverManager::OnPostEntityCreated(FMassEntityHandle EntityHandle, c
 	{
 		const FMassArchetypeHandle ArchetypeHandle = EntityManager.GetArchetypeForEntity(EntityHandle);
 		const FMassArchetypeCompositionDescriptor& ArchetypeComposition = EntityManager.GetArchetypeComposition(ArchetypeHandle);
-		return OnCompositionChanged(EntityHandle, ArchetypeComposition, EMassObservedOperation::Add);
+		return OnCompositionChanged(EntityHandle, ArchetypeComposition, EMassObservedOperation::CreateEntity);
 	}
 
-	return OnCompositionChanged(EntityHandle, Composition, EMassObservedOperation::Add);
+	return OnCompositionChanged(EntityHandle, Composition, EMassObservedOperation::CreateEntity);
 }
 
 bool FMassObserverManager::OnPreEntitiesDestroyed(const FMassArchetypeEntityCollection& EntityCollection)
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE_STR("OnPreEntitiesDestroyed")
 	const FMassArchetypeCompositionDescriptor& ArchetypeComposition = EntityManager.GetArchetypeComposition(EntityCollection.GetArchetype());
-	return OnCompositionChanged(EntityCollection, ArchetypeComposition, EMassObservedOperation::Remove);
+	return OnCompositionChanged(EntityCollection, ArchetypeComposition, EMassObservedOperation::DestroyEntity);
 }
 
 bool FMassObserverManager::OnPreEntitiesDestroyed(UE::Mass::FProcessingContext& ProcessingContext, const FMassArchetypeEntityCollection& EntityCollection)
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE_STR("OnPreEntitiesDestroyed")
 	const FMassArchetypeCompositionDescriptor& ArchetypeComposition = EntityManager.GetArchetypeComposition(EntityCollection.GetArchetype());	
-	return OnCompositionChanged(EntityCollection, ArchetypeComposition, EMassObservedOperation::Remove, &ProcessingContext);
+	return OnCompositionChanged(EntityCollection, ArchetypeComposition, EMassObservedOperation::DestroyEntity, &ProcessingContext);
 }
 
 bool FMassObserverManager::OnPreEntityDestroyed(const FMassArchetypeCompositionDescriptor& ArchetypeComposition, const FMassEntityHandle Entity)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE_STR("OnPreEntityDestroyed")
-	return OnCompositionChanged(Entity, ArchetypeComposition, EMassObservedOperation::Remove);
+	return OnCompositionChanged(Entity, ArchetypeComposition, EMassObservedOperation::DestroyEntity);
 }
 
 bool FMassObserverManager::OnCompositionChanged(FCollectionRefOrHandle&& EntityCollection, const FMassArchetypeCompositionDescriptor& CompositionDelta
@@ -357,14 +443,15 @@ bool FMassObserverManager::OnCompositionChanged(FCollectionRefOrHandle&& EntityC
 			CreationContext->MarkDirty();
 			return false;
 		}
-		UE_CVLOG_UELOG(Operation == EMassObservedOperation::Remove, EntityManager.GetOwner(), LogMass, Log
+		UE_CVLOG_UELOG(Operation == EMassObservedOperation::RemoveElement || Operation == EMassObservedOperation::DestroyEntity
+			, EntityManager.GetOwner(), LogMass, Log
 			, TEXT("%hs: Remove operation while observers are locked - the remove-observer will be executed after the data has already been removed."), __FUNCTION__);
 	}
 
 	const int32 OperationIndex = static_cast<int32>(Operation);
 
-	FMassFragmentBitSet FragmentOverlap = ObservedFragments[OperationIndex].GetOverlap(CompositionDelta.Fragments);
-	FMassTagBitSet TagOverlap = ObservedTags[OperationIndex].GetOverlap(CompositionDelta.Tags);
+	FMassFragmentBitSet FragmentOverlap = ObservedFragments[OperationIndex].GetOverlap(CompositionDelta.GetFragments());
+	FMassTagBitSet TagOverlap = ObservedTags[OperationIndex].GetOverlap(CompositionDelta.GetTags());
 	const bool bHasFragmentsOverlap = !FragmentOverlap.IsEmpty();
 	const bool bHasTagsOverlap = !TagOverlap.IsEmpty();
 
@@ -372,7 +459,6 @@ bool FMassObserverManager::OnCompositionChanged(FCollectionRefOrHandle&& EntityC
 	{
 		if (LocksCount > 0)
 		{
-			const UE::Mass::ObserverManager::EObservedOperationNotification NotificationType = static_cast<UE::Mass::ObserverManager::EObservedOperationNotification>(Operation);
 			TSharedRef<FObserverLock> ObserverLockRef = ActiveObserverLock.Pin().ToSharedRef();
 
 			// UE::Mass::FEntityCollection(EntityCollection) OR EntityHandle
@@ -382,13 +468,13 @@ bool FMassObserverManager::OnCompositionChanged(FCollectionRefOrHandle&& EntityC
 
 				if (EntityCollection.EntityHandle.IsSet())
 				{
-					ObserverLockRef->AddNotification(NotificationType, EntityCollection.EntityHandle
+					ObserverLockRef->AddNotification(Operation, EntityCollection.EntityHandle
 						, bHasFragmentsOverlap, MoveTemp(FragmentOverlap)
 						, bHasTagsOverlap, MoveTemp(TagOverlap));
 				}
 				else
 				{
-					ObserverLockRef->AddNotification(NotificationType, EntityCollection.EntityCollection
+					ObserverLockRef->AddNotification(Operation, EntityCollection.EntityCollection
 						, bHasFragmentsOverlap, MoveTemp(FragmentOverlap) 
 						, bHasTagsOverlap, MoveTemp(TagOverlap));
 				}
@@ -410,15 +496,15 @@ bool FMassObserverManager::OnCompositionChanged(FCollectionRefOrHandle&& EntityC
 				if (bHasFragmentsOverlap && bHasTagsOverlap)
 				{
 					FMassArchetypeCompositionDescriptor ChangedComposition(MoveTemp(FragmentOverlap), MoveTemp(TagOverlap), {}, {}, {});
-					ObserverLockRef->BufferedNotifications.Emplace(NotificationType, MoveTemp(ChangedComposition), MoveTemp(Entities));
+					ObserverLockRef->BufferedNotifications.Emplace(Operation, MoveTemp(ChangedComposition), MoveTemp(Entities));
 				}
 				else if (bHasFragmentsOverlap)
 				{
-					ObserverLockRef->BufferedNotifications.Emplace(NotificationType, MoveTemp(FragmentOverlap), MoveTemp(Entities));
+					ObserverLockRef->BufferedNotifications.Emplace(Operation, MoveTemp(FragmentOverlap), MoveTemp(Entities));
 				}
 				else // bHasTagsOverlap
 				{
-					ObserverLockRef->BufferedNotifications.Emplace(NotificationType, MoveTemp(TagOverlap), MoveTemp(Entities));
+					ObserverLockRef->BufferedNotifications.Emplace(Operation, MoveTemp(TagOverlap), MoveTemp(Entities));
 				}
 			}
 		}
@@ -437,7 +523,7 @@ bool FMassObserverManager::OnCompositionChanged(FCollectionRefOrHandle&& EntityC
 				{
 					FragmentOverlap.ExportTypes(ObservedTypesOverlap);
 
-					HandleElementsImpl(*LocalProcessingContext, {Collection}, ObservedTypesOverlap, FragmentObservers[OperationIndex]);
+					HandleElementsImpl(*LocalProcessingContext, {Collection}, {Operation, ObservedTypesOverlap}, FragmentObservers[OperationIndex]);
 				}
 
 				if (bHasTagsOverlap)
@@ -445,7 +531,7 @@ bool FMassObserverManager::OnCompositionChanged(FCollectionRefOrHandle&& EntityC
 					ObservedTypesOverlap.Reset();
 					TagOverlap.ExportTypes(ObservedTypesOverlap);
 
-					HandleElementsImpl(*LocalProcessingContext, {Collection}, ObservedTypesOverlap, TagObservers[OperationIndex]);
+					HandleElementsImpl(*LocalProcessingContext, {Collection}, {Operation, ObservedTypesOverlap}, TagObservers[OperationIndex]);
 				}
 
 				if (ProcessingContext == nullptr)
@@ -471,7 +557,7 @@ bool FMassObserverManager::OnCompositionChanged(FCollectionRefOrHandle&& EntityC
 	return false;
 }
 
-bool FMassObserverManager::OnCollectionsCreatedImpl(UE::Mass::FProcessingContext& ProcessingContext, TArray<FMassArchetypeEntityCollection>&& EntityCollections)
+bool FMassObserverManager::OnCollectionsCreatedImpl(UE::Mass::FProcessingContext& ProcessingContext, const TConstArrayView<FMassArchetypeEntityCollection> EntityCollections)
 {
 	using UE::Mass::ObserverManager::Tweakables::InlineAllocatorElementsForOverlapTypes;
 
@@ -479,7 +565,8 @@ bool FMassObserverManager::OnCollectionsCreatedImpl(UE::Mass::FProcessingContext
 
 	check(LocksCount == 0);
 
-	constexpr int32 OperationIndex = static_cast<int32>(EMassObservedOperation::Add);
+	constexpr EMassObservedOperation Operation = EMassObservedOperation::CreateEntity;
+	constexpr int32 OperationIndex = static_cast<int32>(Operation);
 
 	FMassFragmentBitSet FragmentOverlap;
 	FMassTagBitSet TagOverlap;
@@ -489,8 +576,8 @@ bool FMassObserverManager::OnCollectionsCreatedImpl(UE::Mass::FProcessingContext
 		checkfSlow(Collection.IsUpToDate(), TEXT("Out-of-date FMassArchetypeEntityCollection used. Stored information is unreliable."));
 
 		const FMassArchetypeCompositionDescriptor& ArchetypeComposition = EntityManager.GetArchetypeComposition(Collection.GetArchetype());
-		FragmentOverlap += ArchetypeComposition.Fragments;
-		TagOverlap += ArchetypeComposition.Tags;
+		FragmentOverlap += ArchetypeComposition.GetFragments();
+		TagOverlap += ArchetypeComposition.GetTags();
 	}
 	FragmentOverlap = ObservedFragments[OperationIndex].GetOverlap(FragmentOverlap);
 	TagOverlap = ObservedTags[OperationIndex].GetOverlap(TagOverlap);
@@ -504,14 +591,14 @@ bool FMassObserverManager::OnCollectionsCreatedImpl(UE::Mass::FProcessingContext
 		if (bHasFragmentsOverlap)
 		{
 			FragmentOverlap.ExportTypes(ObservedTypesOverlap);
-			HandleElementsImpl(ProcessingContext, EntityCollections, ObservedTypesOverlap, FragmentObservers[OperationIndex]);
+			HandleElementsImpl(ProcessingContext, EntityCollections, {Operation, ObservedTypesOverlap}, FragmentObservers[OperationIndex]);
 		}
 
 		if (bHasTagsOverlap)
 		{
 			ObservedTypesOverlap.Reset();
 			TagOverlap.ExportTypes(ObservedTypesOverlap);
-			HandleElementsImpl(ProcessingContext, EntityCollections, ObservedTypesOverlap, TagObservers[OperationIndex]);
+			HandleElementsImpl(ProcessingContext, EntityCollections, {Operation, ObservedTypesOverlap}, TagObservers[OperationIndex]);
 		}
 
 		return true;
@@ -520,85 +607,134 @@ bool FMassObserverManager::OnCollectionsCreatedImpl(UE::Mass::FProcessingContext
 }
 
 void FMassObserverManager::HandleElementsImpl(UE::Mass::FProcessingContext& ProcessingContext, TConstArrayView<FMassArchetypeEntityCollection> EntityCollections
-		, TArrayView<const UScriptStruct*> ObservedTypes, FMassObserversMap& HandlersContainer)
+		, FMassObserverExecutionContext&& ObserverContext, FMassObserversMap& HandlersContainer)
 {	
-	TRACE_CPUPROFILER_EVENT_SCOPE(MassObserver_HandleFragmentsImpl);
+	TRACE_CPUPROFILER_EVENT_SCOPE(MassObserver_HandleElementsImpl);
 
-	check(ObservedTypes.Num());
+	check(ObserverContext.GetTypesInOperation().Num());
 	ensureMsgf(EntityCollections.Num(), TEXT("Empty collections array is unexpected at this point. Nothing bad will happen, but it's a waste of perf."));
 
 	FMassEntityManager::FScopedProcessing ProcessingScope = ProcessingContext.EntityManager->NewProcessingScope();
 
-	for (const UScriptStruct* Type : ObservedTypes)
-	{		
-		ProcessingContext.AuxData.InitializeAs(Type);
-		FMassRuntimePipeline& Pipeline = (*HandlersContainer).FindChecked(Type);
+	// @todo maybe we could make this type configurable, so that project-specific code can extend it? 
+	FMassObserverExecutionContext& RuntimeObserverContext = ProcessingContext.AuxData.InitializeAs<FMassObserverExecutionContext>(MoveTemp(ObserverContext));
+
+	for (UE::Mass::ObserverManager::FObserverContextIterator ContextIterator(RuntimeObserverContext); ContextIterator; ++ContextIterator)
+	{
+		FMassRuntimePipeline& Pipeline = (*HandlersContainer).FindChecked(RuntimeObserverContext.GetCurrentType());
 
 		UE::Mass::Executor::RunProcessorsView(Pipeline.GetMutableProcessors(), ProcessingContext, EntityCollections);
 	}
 }
 
+void FMassObserverManager::AddObserverInstance(TNotNull<const UScriptStruct*> ElementType, const EMassObservedOperationFlags OperationFlags, TNotNull<UMassProcessor*> ObserverProcessor)
+{
+	const bool bIsFragment = UE::Mass::IsA<FMassFragment>(ElementType);
+	checkSlow(bIsFragment || UE::Mass::IsA<FMassTag>(ElementType));
+
+	FMassObserversMap* ObserversMap = bIsFragment
+		? FragmentObservers
+		: TagObservers;
+
+	bool bInitializeCalled = false;
+
+	for (uint8 OperationIndex = 0; OperationIndex < static_cast<uint8>(EMassObservedOperation::MAX); ++OperationIndex)
+	{
+		if (!!(OperationFlags & static_cast<EMassObservedOperationFlags>(1 << OperationIndex)))
+		{
+			if (bIsFragment)
+			{
+				ObservedFragments[OperationIndex].Add(*ElementType);
+			}
+			else
+			{
+				ObservedTags[OperationIndex].Add(*ElementType);
+			}
+
+			FMassRuntimePipeline& Pipeline = (*ObserversMap[OperationIndex]).FindOrAdd(ElementType);
+			if (Pipeline.AppendUniqueProcessor(*ObserverProcessor) && !bInitializeCalled)
+			{
+				if (UObject* Owner = EntityManager.GetOwner())
+				{	
+					ObserverProcessor->CallInitialize(Owner, EntityManager.AsShared());
+					bInitializeCalled = true;
+				}
+
+				Pipeline.SortByExecutionPriority();
+			}
+		}
+	}
+}
+
 void FMassObserverManager::AddObserverInstance(const UScriptStruct& ElementType, const EMassObservedOperation Operation, UMassProcessor& ObserverProcessor)
 {
-	const bool bIsFragment = UE::Mass::IsA<FMassFragment>(&ElementType);
-	checkSlow(bIsFragment || UE::Mass::IsA<FMassTag>(&ElementType));
+	ensureAlways(Operation < EMassObservedOperation::MAX);
+	check(Operation != EMassObservedOperation::MAX);
 
-	FMassRuntimePipeline* Pipeline = nullptr;
+	EMassObservedOperationFlags OperationFlag = (Operation < EMassObservedOperation::MAX)
+		? static_cast<EMassObservedOperationFlags>(1 << static_cast<uint8>(Operation))
+		: (Operation == EMassObservedOperation::Add
+			? EMassObservedOperationFlags::Add
+			: EMassObservedOperationFlags::Remove);
 
-	if (bIsFragment)
+	AddObserverInstance(&ElementType, OperationFlag, &ObserverProcessor);
+}
+
+void FMassObserverManager::AddObserverInstance(TNotNull<UMassObserverProcessor*> ObserverProcessor)
+{
+	AddObserverInstance(ObserverProcessor->GetObservedTypeChecked(), ObserverProcessor->GetObservedOperations(), ObserverProcessor);
+}
+
+void FMassObserverManager::RemoveObserverInstance(TNotNull<const UScriptStruct*> ElementType, const EMassObservedOperationFlags OperationFlags, TNotNull<UMassProcessor*> ObserverProcessor)
+{
+	const bool bIsFragment = UE::Mass::IsA<FMassFragment>(ElementType);
+
+	if (!ensure(bIsFragment || UE::Mass::IsA<FMassTag>(ElementType)))
 	{
-		Pipeline = &(*FragmentObservers[static_cast<uint8>(Operation)]).FindOrAdd(&ElementType);
-		ObservedFragments[static_cast<uint8>(Operation)].Add(ElementType);
+		return;
 	}
-	else
-	{
-		Pipeline = &(*TagObservers[static_cast<uint8>(Operation)]).FindOrAdd(&ElementType);
-		ObservedTags[static_cast<uint8>(Operation)].Add(ElementType);
-	}
 
-	// AppendUniqueProcessor will return true only if ObserverProcessor has not been a part of Pipeline yet.
-	// Otherwise, we don't need to CallInitialize.
-	if (Pipeline->AppendUniqueProcessor(ObserverProcessor))
+	FMassObserversMap* ObserversMap = bIsFragment
+		? FragmentObservers
+		: TagObservers;
+
+	for (uint8 OperationIndex = 0; OperationIndex < static_cast<uint8>(EMassObservedOperation::MAX); ++OperationIndex)
 	{
-		// calling initialize to ensure the given processor is related to the same EntityManager
-		if (UObject* Owner = EntityManager.GetOwner())
-		{	
-			ObserverProcessor.CallInitialize(Owner, EntityManager.AsShared());
+		if (!!(OperationFlags & static_cast<EMassObservedOperationFlags>(1 << OperationIndex)))
+		{
+			FMassRuntimePipeline* Pipeline = (*ObserversMap[OperationIndex]).Find(ElementType);
+			if (ensureMsgf(Pipeline, TEXT("Trying to remove an observer for a fragment/tag that does not seem to be observed.")))
+			{
+				Pipeline->RemoveProcessor(*ObserverProcessor);
+				if (Pipeline->Num() == 0)
+				{
+					(*ObserversMap[OperationIndex]).Remove(ElementType);
+					if (bIsFragment)
+					{
+						ObservedFragments[OperationIndex].Remove(*ElementType);
+					}
+					else
+					{
+						ObservedTags[OperationIndex].Remove(*ElementType);
+					}
+				}
+			}
 		}
 	}
 }
 
 void FMassObserverManager::RemoveObserverInstance(const UScriptStruct& ElementType, const EMassObservedOperation Operation, UMassProcessor& ObserverProcessor)
 {
-	const bool bIsFragmentObserver = UE::Mass::IsA<FMassFragment>(&ElementType);
+	ensureAlways(Operation < EMassObservedOperation::MAX);
+	check(Operation != EMassObservedOperation::MAX);
 
-	if (!ensure(bIsFragmentObserver || UE::Mass::IsA<FMassTag>(&ElementType)))
-	{
-		return;
-	}
+	EMassObservedOperationFlags OperationFlag = (Operation < EMassObservedOperation::MAX)
+		? static_cast<EMassObservedOperationFlags>(1 << static_cast<uint8>(Operation))
+		: (Operation == EMassObservedOperation::Add
+			? EMassObservedOperationFlags::Add
+			: EMassObservedOperationFlags::Remove);
 
-	TMap<TObjectPtr<const UScriptStruct>, FMassRuntimePipeline>& ObserversMap =
-		bIsFragmentObserver ? *FragmentObservers[(uint8)Operation] : *TagObservers[(uint8)Operation];
-
-	FMassRuntimePipeline* Pipeline = ObserversMap.Find(&ElementType);
-	if (!ensureMsgf(Pipeline, TEXT("Trying to remove an observer for a fragment/tag that does not seem to be observed.")))
-	{
-		return;
-	}
-	Pipeline->RemoveProcessor(ObserverProcessor);
-
-	if (Pipeline->Num() == 0)
-	{
-		ObserversMap.Remove(&ElementType);
-		if (bIsFragmentObserver)
-		{
-			ObservedFragments[(uint8)Operation].Remove(ElementType);
-		}
-		else
-		{
-			ObservedTags[(uint8)Operation].Remove(ElementType);
-		}
-	}
+	RemoveObserverInstance(&ElementType, OperationFlag, &ObserverProcessor);
 }
 
 TSharedRef<FMassObserverManager::FObserverLock> FMassObserverManager::GetOrMakeObserverLock()
@@ -664,6 +800,32 @@ void FMassObserverManager::OnPostFork(EForkProcessRole)
 	}
 }
 
+void FMassObserverManager::OnModulePackagesUnloaded(TConstArrayView<UPackage*> Packages)
+{
+	TRACE_CPUPROFILER_EVENT_SCOPE(FMassObserverManager::OnModulePackagesUnloaded);
+
+	const auto ProcessObserversMap = [&Packages](FMassObserversMap& ObserversMap)
+	{
+		for (auto MapIt = (*ObserversMap).CreateIterator(); MapIt; ++MapIt)
+		{
+			TObjectPtr<const UScriptStruct> ObserverClass = MapIt->Key;
+			const UPackage* ObserverPackage = ObserverClass->GetPackage();
+
+			if (Packages.Contains(ObserverPackage))
+			{
+				UE_LOG(LogMass, Verbose, TEXT("%hs: removed observer %s (%s)"), __FUNCTION__, *ObserverClass->GetName(), *ObserverPackage->GetName());
+				MapIt.RemoveCurrent();
+			}
+		}
+	};
+
+	for (int32 OperationIndex = 0; OperationIndex < static_cast<uint32>(EMassObservedOperation::MAX); ++OperationIndex)
+	{
+		ProcessObserversMap(FragmentObservers[OperationIndex]);
+		ProcessObserversMap(TagObservers[OperationIndex]);
+	}
+}
+
 void FMassObserverManager::ResumeExecution(FObserverLock& LockBeingReleased)
 {
 	using namespace UE::Mass::ObserverManager;
@@ -682,25 +844,20 @@ void FMassObserverManager::ResumeExecution(FObserverLock& LockBeingReleased)
 		UE::Mass::FProcessingContext ProcessingContext(EntityManager);
 
 		FNotificationContext NotificationContext{*this, ProcessingContext};
-		FBufferedNotificationExecutioner AddNotification(NotificationContext, EMassObservedOperation::Add);
-		FBufferedNotificationExecutioner RemoveNotification(NotificationContext, EMassObservedOperation::Remove);
+
+		FBufferedNotificationExecutioner RegularOperationNotifier(NotificationContext);
 		FBufferedCreationNotificationExecutioner CreationOpExecutioner(NotificationContext);
 
 		for (FBufferedNotification& Op : LockBeingReleased.BufferedNotifications)
 		{
-			switch (Op.Type)
+			if (Op.Type == EMassObservedOperation::CreateEntity)
 			{
-				case EObservedOperationNotification::Add:
-					Visit(AddNotification, Op.CompositionChange, Op.AffectedEntities);
-					break;
-				case EObservedOperationNotification::Remove:
-					Visit(RemoveNotification, Op.CompositionChange, Op.AffectedEntities);
-					break;
-				case EObservedOperationNotification::Create:
-					Visit(CreationOpExecutioner, MoveTemp(Op.AffectedEntities));
-					break;
-				default:
-					ensureMsgf(false, TEXT("%hs: Unhandled EObservedOperationNotification value"), __FUNCTION__);
+				Visit(CreationOpExecutioner, Op.AffectedEntities);
+			}
+			else
+			{
+				RegularOperationNotifier.OpType = Op.Type;
+				Visit(RegularOperationNotifier, Op.CompositionChange, Op.AffectedEntities);
 			}
 		}
 #if WITH_MASSENTITY_DEBUG
@@ -742,7 +899,7 @@ bool FMassObserverManager::OnPostEntitiesCreated(UE::Mass::FProcessingContext&, 
 	for (const FMassArchetypeEntityCollection& Collection : EntityCollections)
 	{
 		const FMassArchetypeCompositionDescriptor& ArchetypeComposition = EntityManager.GetArchetypeComposition(Collection.GetArchetype());
-		bReturnValue |= OnCompositionChanged(Collection, ArchetypeComposition, EMassObservedOperation::Add);
+		bReturnValue |= OnCompositionChanged(Collection, ArchetypeComposition, EMassObservedOperation::CreateEntity);
 	}
 
 	return bReturnValue;
@@ -761,12 +918,12 @@ void FMassObserverManager::HandleSingleEntityImpl(const UScriptStruct& FragmentT
 
 void FMassObserverManager::OnPostFragmentOrTagAdded(const UScriptStruct& FragmentOrTagType, const FMassArchetypeEntityCollection& EntityCollection)
 {
-	UE::Mass::ObserverManager::FDeprecationHelper::HandleSingleElement(this, FragmentOrTagType, EntityCollection, EMassObservedOperation::Add);
+	UE::Mass::ObserverManager::FDeprecationHelper::HandleSingleElement(this, FragmentOrTagType, EntityCollection, EMassObservedOperation::AddElement);
 }
 
 void FMassObserverManager::OnPreFragmentOrTagRemoved(const UScriptStruct& FragmentOrTagType, const FMassArchetypeEntityCollection& EntityCollection)
 {
-	UE::Mass::ObserverManager::FDeprecationHelper::HandleSingleElement(this, FragmentOrTagType, EntityCollection, EMassObservedOperation::Remove);
+	UE::Mass::ObserverManager::FDeprecationHelper::HandleSingleElement(this, FragmentOrTagType, EntityCollection, EMassObservedOperation::RemoveElement);
 }
 
 void FMassObserverManager::OnFragmentOrTagOperation(const UScriptStruct& FragmentOrTagType, const FMassArchetypeEntityCollection& EntityCollection, const EMassObservedOperation Operation)
@@ -805,4 +962,40 @@ const FMassArchetypeEntityCollection& FMassObserverManager::FCreationContext::Ge
 {
 	static FMassArchetypeEntityCollection DummyInstance;
 	return DummyInstance;
+}
+
+void FMassObserverManager::HandleElementsImpl(UE::Mass::FProcessingContext& ProcessingContext, TConstArrayView<FMassArchetypeEntityCollection> EntityCollections
+		, TArrayView<const UScriptStruct*> ObservedTypes, FMassObserversMap& HandlersContainer)
+{
+	if (ObservedTypes.Num() == 0 || ObservedTypes[0] == nullptr)
+	{
+		return;
+	}
+
+	// Legacy support: we need to figure out which operation this is
+	// and to do that we need to know whether we're handling fragments or tags
+	const bool bIsFragment = UE::Mass::IsA<FMassFragment>(ObservedTypes[0]);
+	check(bIsFragment || UE::Mass::IsA<FMassTag>(ObservedTypes[0]));
+
+	using UE::Mass::ObserverManager::FDeprecationHelper;
+	const EMassObservedOperation Operation = bIsFragment
+		? FDeprecationHelper::DetermineOperationType(&HandlersContainer, ProcessingContext.GetEntityManager()->GetObserverManager().FragmentObservers)
+		: FDeprecationHelper::DetermineOperationType(&HandlersContainer, ProcessingContext.GetEntityManager()->GetObserverManager().TagObservers);
+
+	checkf(Operation < EMassObservedOperation::MAX, TEXT("Unable to determine the legacy operation type"));
+
+	HandleElementsImpl(ProcessingContext, EntityCollections, {Operation, ObservedTypes}, HandlersContainer);
+}
+
+void FMassObserverManager::HandleFragmentsImpl(UE::Mass::FProcessingContext& ProcessingContext, const FMassArchetypeEntityCollection& EntityCollection
+		, TArrayView<const UScriptStruct*> ObservedTypes, FMassObserversMap& HandlersContainer)
+{
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	HandleElementsImpl(ProcessingContext, {EntityCollection}, ObservedTypes, HandlersContainer);
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+}
+
+bool FMassObserverManager::OnCollectionsCreatedImpl(UE::Mass::FProcessingContext& ProcessingContext, TArray<FMassArchetypeEntityCollection>&& EntityCollections)
+{
+	return OnCollectionsCreatedImpl(ProcessingContext, MakeArrayView(EntityCollections));
 }

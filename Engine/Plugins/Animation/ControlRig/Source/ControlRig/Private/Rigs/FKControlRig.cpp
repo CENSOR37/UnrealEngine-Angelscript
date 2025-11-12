@@ -123,7 +123,7 @@ bool UFKControlRig::Execute_Internal(const FName& InEventName)
 		{
 			Hierarchy->StorePoseForTrace(TEXT("UFKControlRig::BeginExecuteUnits"));
 		}
-		Hierarchy->bRecordTransformsAtRuntime = false;
+		Hierarchy->bRecordInstructionsAtRuntime = false;
 	}
 #endif	
 
@@ -298,7 +298,7 @@ void UFKControlRig::Initialize(bool bInitRigUnits /*= true*/)
 #if WITH_EDITOR
 	if(URigHierarchy* Hierarchy = GetHierarchy())
 	{
-		Hierarchy->bRecordTransformsAtRuntime = false;
+		Hierarchy->bRecordInstructionsAtRuntime = false;
 	}
 #endif // WITH_EDITOR
 
@@ -363,6 +363,27 @@ void UFKControlRig::CreateRigElements(const FReferenceSkeleton& InReferenceSkele
 	GetHierarchy()->Reset();
 	if (URigHierarchyController* Controller = GetHierarchy()->GetController(true))
 	{
+		// determine the max element name length
+		int32 MaxElementName = GetHierarchy()->GetMaxNameLength();
+		for (int32 Index = 0; Index < InitializationOptions.CurveNames.Num(); ++Index)
+		{
+			MaxElementName = FMath::Max<int32>(MaxElementName, InitializationOptions.CurveNames[Index].GetStringLength() + 14 ); // _CURVE_CONTROL suffix  
+		}
+		if (InSkeleton)
+		{
+			InSkeleton->ForEachCurveMetaData([&MaxElementName](const FName& InCurveName, const FCurveMetaData&)
+			{
+				MaxElementName = FMath::Max<int32>(MaxElementName, InCurveName.GetStringLength() + 14 ); // _CURVE_CONTROL suffix  
+			});
+		}
+
+		const TArray<FMeshBoneInfo> BoneInfos = InReferenceSkeleton.GetRefBoneInfo();
+		for (const FMeshBoneInfo& BoneInfo : BoneInfos)
+		{
+			MaxElementName = FMath::Max<int32>(MaxElementName, BoneInfo.Name.GetStringLength() + 8 ); // _CONTROL suffix  
+		}
+		GetHierarchy()->SetMaxNameLength(MaxElementName);
+		
 		Controller->ImportBones(InReferenceSkeleton, NAME_None, false, false, true, false);
 
 		if (InitializationOptions.bGenerateCurveControls)

@@ -13,6 +13,16 @@ template <typename T>
 struct TInPlaceType {};
 
 /**
+ * INTERNAL USE ONLY -- Do not use this type.
+ * Its internal use case is for in-place construction of non-default-constructible types during serialization.
+ */
+namespace UE::Core::Private
+{
+template <typename T>
+struct TUninitializedType {};
+}
+
+/**
  * A special tag that can be used as the first type in a TVariant parameter pack if none of the other types can be default-constructed.
  */
 struct FEmptyVariantState
@@ -30,13 +40,13 @@ struct FEmptyVariantState
  */
 template <typename T, typename... Ts>
 class TVariant final
-#if UE_TVARIANT_TRIVIAL_DESTRUCTOR_USING_CONCEPTS
+#if PLATFORM_COMPILER_SUPPORTS_CONSTRAINED_DESTRUCTORS
 	: private UE::Core::Private::TVariantStorage<T, Ts...>
 #else
 	: private std::conditional_t<!std::is_trivially_destructible_v<T> || (!std::is_trivially_destructible_v<Ts> || ...), UE::Core::Private::TDestructibleVariantStorage<T, Ts...> , UE::Core::Private::TVariantStorage<T, Ts...>>
 #endif
 {
-#if UE_TVARIANT_TRIVIAL_DESTRUCTOR_USING_CONCEPTS
+#if PLATFORM_COMPILER_SUPPORTS_CONSTRAINED_DESTRUCTORS
 	using Super = UE::Core::Private::TVariantStorage<T, Ts...>;
 #else
 	using Super = std::conditional_t<!std::is_trivially_destructible_v<T> || (!std::is_trivially_destructible_v<Ts> || ...), UE::Core::Private::TDestructibleVariantStorage<T, Ts...> , UE::Core::Private::TVariantStorage<T, Ts...>>;
@@ -108,7 +118,7 @@ public:
 		return *this;
 	}
 
-#if UE_TVARIANT_TRIVIAL_DESTRUCTOR_USING_CONCEPTS
+#if PLATFORM_COMPILER_SUPPORTS_CONSTRAINED_DESTRUCTORS
 	/** Destruct the underlying type (if appropriate) */
 	~TVariant()
 		requires(!std::is_trivially_destructible_v<T> || (!std::is_trivially_destructible_v<Ts> || ...))
@@ -223,8 +233,28 @@ public:
 		return (SIZE_T)TypeIndex;
 	}
 
+	/** 
+	 * INTERNAL USE ONLY -- Do not call this constructor, it will put the variant in a bad state.
+	 * Its internal use case is for in-place construction of non-default-constructible types during serialization.
+	 *
+	 * Construct the TVariant to store the specified uninitialized element type.
+	 * The caller must unconditionally get a pointer to the element and construct an object of the right type in that position.
+	 * This is all totally exception-unsafe.
+	 * This relies on undefined behavior by dereferencing a pointer to an object (inside Get<U>) that doesn't exist,
+	 * and then turning it back to an pointer.
+	 * Any other attempts to use or destroy the variant before an object of the right type has been constructed is completely unsafe,
+	 * it may e.g. result in trying to destroy an object that is not there.
+	 */
+	template <typename U>
+	[[nodiscard]] explicit TVariant(UE::Core::Private::TUninitializedType<U>&&)
+	{
+		constexpr SIZE_T Index = UE::Core::Private::TParameterPackTypeIndex<U, T, Ts...>::Value;
+		static_assert(Index != (SIZE_T)-1, "The TVariant is not declared to store the specified type");
+		TypeIndex = (uint8)Index;
+	}
+
 private:
-#if UE_TVARIANT_TRIVIAL_DESTRUCTOR_USING_CONCEPTS
+#if PLATFORM_COMPILER_SUPPORTS_CONSTRAINED_DESTRUCTORS
 	/** Index into the template parameter pack for the type held. */
 	uint8 TypeIndex;
 #else

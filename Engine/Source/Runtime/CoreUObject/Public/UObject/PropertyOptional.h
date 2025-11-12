@@ -13,7 +13,7 @@
 //
 struct FOptionalPropertyLayout
 {
-	explicit FOptionalPropertyLayout(FProperty* InValueProperty)
+	explicit constexpr FOptionalPropertyLayout(FProperty* InValueProperty)
 		: ValueProperty(InValueProperty)
 	{
 		check(ValueProperty);
@@ -25,14 +25,14 @@ struct FOptionalPropertyLayout
 		return ValueProperty; 
 	}
 
-	FORCEINLINE bool IsSet(const void* Data) const
+	inline bool IsSet(const void* Data) const
 	{
 		checkSlow(Data);
 		return ValueProperty->HasIntrusiveUnsetOptionalState()
 			? ValueProperty->IsIntrusiveOptionalValueSet(Data)
 			: *GetIsSetPointer(Data);
 	}
-	FORCEINLINE void* MarkSetAndGetInitializedValuePointerToReplace(void* Data) const
+	inline void* MarkSetAndGetInitializedValuePointerToReplace(void* Data) const
 	{
 		checkSlow(Data);
 		if (ValueProperty->HasIntrusiveUnsetOptionalState())
@@ -55,7 +55,7 @@ struct FOptionalPropertyLayout
 		}
 		return Data;
 	}
-	FORCEINLINE void MarkUnset(void* Data) const
+	inline void MarkUnset(void* Data) const
 	{
 		checkSlow(Data);
 		if (ValueProperty->HasIntrusiveUnsetOptionalState())
@@ -75,7 +75,7 @@ struct FOptionalPropertyLayout
 
 	// For reading the value of a set optional.
 	// Must be called on a non-null pointer to a set optional.
-	FORCEINLINE const void* GetValuePointerForRead(const void* Data) const 
+	inline const void* GetValuePointerForRead(const void* Data) const 
 	{
 		checkSlow(Data && IsSet(Data));
 		return Data; 
@@ -83,7 +83,7 @@ struct FOptionalPropertyLayout
 	
 	// For replacing the value of a set optional.
 	// Must be called on a non-null pointer to a set optional.
-	FORCEINLINE void* GetValuePointerForReplace(void* Data) const
+	inline void* GetValuePointerForReplace(void* Data) const
 	{
 		checkSlow(Data && IsSet(Data));
 		return Data;
@@ -92,7 +92,7 @@ struct FOptionalPropertyLayout
 	// For reading the value of a set optional.
 	// Must be called on a non-null pointer to an optional.
 	// If called on an unset optional, will return null.
-	FORCEINLINE const void* GetValuePointerForReadIfSet(const void* Data) const
+	inline const void* GetValuePointerForReadIfSet(const void* Data) const
 	{
 		checkSlow(Data);
 		return IsSet(Data) ? Data : nullptr;
@@ -101,7 +101,7 @@ struct FOptionalPropertyLayout
 	// For replacing the value of a set optional.
 	// Must be called on a non-null pointer to an optional.
 	// If called on an unset optional, will return null.
-	FORCEINLINE void* GetValuePointerForReplaceIfSet(void* Data) const
+	inline void* GetValuePointerForReplaceIfSet(void* Data) const
 	{
 		checkSlow(Data);
 		return IsSet(Data) ? Data : nullptr;
@@ -110,12 +110,12 @@ struct FOptionalPropertyLayout
 	// For calling from polymorphic code that doesn't know whether it needs the value pointer for
 	// read or replace, or whether it has a const pointer or not.
 	// Must be called on a non-null pointer to a set optional.
-	FORCEINLINE const void* GetValuePointerForReadOrReplace(const void* Data) const
+	inline const void* GetValuePointerForReadOrReplace(const void* Data) const
 	{
 		checkSlow(Data && IsSet(Data));
 		return Data;
 	}
-	FORCEINLINE void* GetValuePointerForReadOrReplace(void* Data) const
+	inline void* GetValuePointerForReadOrReplace(void* Data) const
 	{
 		checkSlow(Data && IsSet(Data));
 		return Data;
@@ -125,18 +125,18 @@ struct FOptionalPropertyLayout
 	// read or replace, or whether it has a const pointer or not.
 	// Must be called on a non-null pointer to an optional.
 	// If called on an unset optional, will return null.
-	FORCEINLINE const void* GetValuePointerForReadOrReplaceIfSet(const void* Data) const
+	inline const void* GetValuePointerForReadOrReplaceIfSet(const void* Data) const
 	{
 		checkSlow(Data);
 		return IsSet(Data) ? Data : nullptr;
 	}
-	FORCEINLINE void* GetValuePointerForReadOrReplaceIfSet(void* Data) const
+	inline void* GetValuePointerForReadOrReplaceIfSet(void* Data) const
 	{
 		checkSlow(Data);
 		return IsSet(Data) ? Data : nullptr;
 	}
 
-	FORCEINLINE int32 CalcSize() const
+	inline int32 CalcSize() const
 	{
 		if (ValueProperty->HasIntrusiveUnsetOptionalState())
 		{
@@ -150,12 +150,12 @@ struct FOptionalPropertyLayout
 	
 protected:
 
-	FOptionalPropertyLayout() : ValueProperty(nullptr) {}
+	constexpr FOptionalPropertyLayout() : ValueProperty(nullptr) {}
 
 	// Variables
 	FProperty* ValueProperty; // The type of the inner value
 
-	FORCEINLINE int32 CalcIsSetOffset() const
+	inline int32 CalcIsSetOffset() const
 	{
 		check(!ValueProperty->HasIntrusiveUnsetOptionalState());
 		checkfSlow(
@@ -167,11 +167,11 @@ protected:
 		return ValueProperty->GetSize();
 	}
 
-	FORCEINLINE bool* GetIsSetPointer(void* Data) const
+	UE_FORCEINLINE_HINT bool* GetIsSetPointer(void* Data) const
 	{
 		return reinterpret_cast<bool*>(reinterpret_cast<uint8*>(Data) + CalcIsSetOffset());
 	}
-	FORCEINLINE const bool* GetIsSetPointer(const void* Data) const
+	UE_FORCEINLINE_HINT const bool* GetIsSetPointer(const void* Data) const
 	{
 		return reinterpret_cast<const bool*>(reinterpret_cast<const uint8*>(Data) + CalcIsSetOffset());
 	}
@@ -189,6 +189,19 @@ public:
 
 	UE_API FOptionalProperty(FFieldVariant InOwner, const FName& InName, EObjectFlags InObjectFlags);
 	UE_API FOptionalProperty(FFieldVariant InOwner, const UECodeGen_Private::FGenericPropertyParams& Prop);
+
+#if UE_WITH_CONSTINIT_UOBJECT
+	consteval FOptionalProperty(
+		UE::CodeGen::ConstInit::FPropertyParams InBaseParams,
+		FProperty* InValueProperty
+	)
+		: Super(InBaseParams)
+		, FOptionalPropertyLayout(InValueProperty)
+	{
+		// CONSTINIT_UOBJECT_TODO: Inner property element size at compile time (currently populated during LinkInternal)
+	}
+#endif
+
 	UE_API virtual ~FOptionalProperty();
 
 	// Sets the optional property's value property.
@@ -229,7 +242,7 @@ public:
 	UE_API virtual int32 GetMinAlignment() const override;
 	UE_API virtual bool ContainsObjectReference(TArray<const FStructProperty*>& EncounteredStructProps, EPropertyObjectReferenceType InReferenceType = EPropertyObjectReferenceType::Strong) const override;
 	UE_API virtual void EmitReferenceInfo(UE::GC::FSchemaBuilder& Schema, int32 BaseOffset, TArray<const FStructProperty*>& EncounteredStructProps, UE::GC::FPropertyStack& DebugPath) override;
-	UE_API virtual EConvertFromTypeResult ConvertFromType(const FPropertyTag& Tag, FStructuredArchive::FSlot Slot, uint8* Data, UStruct* DefaultsStruct, const uint8* Defaults) override;
+	UE_API virtual EConvertFromTypeResult ConvertFromType(const FPropertyTag& Tag, FStructuredArchive::FSlot Slot, uint8* Data, const UStruct* DefaultsStruct, const uint8* Defaults) override;
 	UE_API virtual uint32 GetValueTypeHashInternal(const void* Src) const override;
 	UE_API virtual void AddReferencedObjects(FReferenceCollector& Collector) override;
 	UE_API virtual bool UseBinaryOrNativeSerialization(const FArchive& Ar) const override;

@@ -6,6 +6,9 @@
 
 #include "UObject/FortniteSeasonBranchObjectVersion.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(ChaosVDAccelerationStructureDataWrappers)
+
+FStringView FChaosVDAABBTreeDataWrapper::WrapperTypeName = TEXT("FChaosVDAABBTreeDataWrapper");
 
 bool FChaosVDBVCellElementDataWrapper::Serialize(FArchive& Ar)
 {

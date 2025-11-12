@@ -8,8 +8,7 @@
 #include "Containers/Map.h"
 
 #include "Delegates/IDelegateInstance.h"
-
-#include "UObject/WeakObjectPtr.h"
+#include "UObject/ObjectKey.h"
 
 #define UE_API CONSTRAINTS_API
 
@@ -25,7 +24,7 @@ namespace UE::TransformConstraintUtil
 /**
  * FConstraintsInteractionCache is designed to minimize the number of requests made to the ConstraintManager and thus improve performance.
  * it is particularly useful for interface components that need to be updated frequently.
- * note that PerHandleConstraints is reset when the constraint graph is updated, to keep it synchronized.
+ * note that PerHandleConstraints and PerTargetConstraints are reset when the constraint graph is updated, to keep it synchronized.
  */
 	
 struct FConstraintsInteractionCache
@@ -36,17 +35,25 @@ public:
 	UE_API const TArray< TWeakObjectPtr<UTickableConstraint> >& Get(const UObject* InObject, const FName& InAttachmentName);
 	UE_API bool HasAnyActiveConstraint(const UObject* InObject, const FName& InAttachmentName);
 	UE_API TOptional<FTransform> GetParentTransform(const UObject* InObject, const FName& InAttachmentName);
-	
+
 	UE_API const TArray< TWeakObjectPtr<UTickableConstraint> >& Get(const uint32 InHandleHash, UWorld* InWorld);
 	UE_API bool HasAnyActiveConstraint(const uint32 InHandleHash, UWorld* InWorld);
 	UE_API TOptional<FTransform> GetParentTransform(const uint32 InHandleHash, UWorld* InWorld);
 
-	UE_API void RegisterNotifications(UWorld* InWorld);
-	UE_API void UnregisterNotifications(UWorld* InWorld);
+	UE_API const TArray< TWeakObjectPtr<UTickableConstraint> >& Get(UObject* InTarget, UWorld* InWorld = nullptr);
+	UE_API bool HasAnyActiveConstraint(UObject* InTarget, UWorld* InWorld = nullptr);
+
+	UE_API bool HasAnyDependency(UObject* InChild, UObject* InParent, UWorld* InWorld);
+	
+	UE_API void RegisterNotifications();
+	UE_API void UnregisterNotifications();
 
 private:
+
+	bool HasAnyDependencyInternal(UObject* InChild, UObject* InParent, UWorld* InWorld, TSet< UObject* >& Visited);
 	
 	TMap<uint32, TArray< TWeakObjectPtr<UTickableConstraint> >> PerHandleConstraints;
+	TMap<TObjectKey<UObject>, TArray< TWeakObjectPtr<UTickableConstraint> >> PerTargetConstraints;
 	FDelegateHandle ConstraintsNotificationHandle;
 };
 
@@ -80,7 +87,8 @@ namespace UE::TransformConstraintUtil
 		UObject* InChild, const FName& InChildSocketName,
 		const ETransformConstraintType InType,
 		const bool bMaintainOffset = true,
-		const bool bUseDefault = false);
+		const bool bUseDefault = false,
+		const TFunction<void()>& InValidDependencyFunction = nullptr);
 
 	/** Registers a new transform constraint within the constraints manager. */	
 	CONSTRAINTS_API bool AddConstraint(
@@ -120,6 +128,8 @@ namespace UE::TransformConstraintUtil
 	/** Adjust the transform on a scene component so it's effected by the constraint*/
 	CONSTRAINTS_API void UpdateTransformBasedOnConstraint(FTransform& InOutCurrentTransform, const USceneComponent* InSceneComponent);
 
+	/** Returns the configuration constraint instance for a specific constraint class if it exists */
+	CONSTRAINTS_API UTickableTransformConstraint* GetConfig(const UClass* InConstraintClass);
 }
 
 #undef UE_API

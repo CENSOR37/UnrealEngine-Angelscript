@@ -6,6 +6,7 @@
 #include "HAL/RunnableThread.h"
 #include "IRenderCaptureProvider.h"
 #include "Stats/ThreadIdleStats.h"
+#include "ProfilingDebugging/AssetMetadataTrace.h"
 
 #ifndef D3D12_PLATFORM_SUPPORTS_BLOCKING_FENCES
 #define D3D12_PLATFORM_SUPPORTS_BLOCKING_FENCES 1
@@ -429,9 +430,11 @@ FD3D12DynamicRHI::FProcessResult FD3D12DynamicRHI::ProcessSubmissionQueue()
 			while (true)
 			{
 				{
-					FD3D12Payload* Payload = CurrentQueue.PendingSubmission.Peek();
-					if (!Payload)
+					FD3D12Payload** PayloadPtr = CurrentQueue.PendingSubmission.Peek();
+					if (!PayloadPtr)
 						return;
+
+					FD3D12Payload* Payload = *PayloadPtr;
 
 					// Accumulate the list of fences to await, and their maximum values
 					while (Payload->SyncPointsToWait.Index < Payload->SyncPointsToWait.Num())
@@ -459,7 +462,7 @@ FD3D12DynamicRHI::FProcessResult FD3D12DynamicRHI::ProcessSubmissionQueue()
 				
 					// All necessary sync points have been resolved.
 					Payload->SyncPointsToWait = {};
-					CurrentQueue.PendingSubmission.Pop();
+					CurrentQueue.PendingSubmission.Dequeue();
 					bProgress = true;
 
 					check(!CurrentQueue.PayloadToSubmit);
@@ -966,6 +969,10 @@ void FD3D12PayloadBase::AddQueueFenceWait(FD3D12Fence& InFence, uint64 InValue)
 	QueueFencesToWait.Add({ InFence, InValue });
 }
 
+UE_TRACE_EVENT_BEGIN(Cpu, SyncPoint_Wait, NoSync)
+	UE_TRACE_EVENT_FIELD(UE::Trace::WideString, WaitingForName )
+UE_TRACE_EVENT_END()
+
 void FD3D12SyncPoint::Wait() const
 {
 	checkf(GraphEvent, TEXT("This sync point was not created with a CPU event. Cannot wait for completion on the CPU."));
@@ -973,7 +980,11 @@ void FD3D12SyncPoint::Wait() const
 	if (!GraphEvent->IsComplete())
 	{
 		// Block the calling thread until the graph event is signaled by the interrupt thread.
-		SCOPED_NAMED_EVENT_TEXT("SyncPoint_Wait", FColor::Turquoise);
+#if CPUPROFILERTRACE_ENABLED
+		UE_TRACE_LOG_SCOPED_T(Cpu, SyncPoint_Wait, CpuChannel)
+			<< SyncPoint_Wait.WaitingForName(GetDebugName());
+#endif // CPUPROFILERTRACE_ENABLED
+
 		FD3D12DynamicRHI::GetD3DRHI()->ProcessInterruptQueueUntil(GraphEvent);
 	}
 
@@ -1129,8 +1140,10 @@ FD3D12DynamicRHI::FProcessResult FD3D12DynamicRHI::ProcessInterruptQueue()
 	FProcessResult Result;
 	ForEachQueue([&](FD3D12Queue& CurrentQueue)
 	{
-		while (FD3D12Payload* Payload = CurrentQueue.PendingInterrupt.Peek())
+		while (FD3D12Payload** PayloadPtr = CurrentQueue.PendingInterrupt.Peek())
 		{
+			FD3D12Payload* Payload = *PayloadPtr;
+
 			if (!Payload->bSubmitted)
 				break;
 
@@ -1198,7 +1211,7 @@ FD3D12DynamicRHI::FProcessResult FD3D12DynamicRHI::ProcessInterruptQueue()
 
 			// At this point, the current command list has completed on the GPU.
 			CurrentQueue.Fence.bInterruptAwaited = false;
-			CurrentQueue.PendingInterrupt.Pop();
+			CurrentQueue.PendingInterrupt.Dequeue();
 			Result.Status |= EQueueStatus::Processed;
 
 			// Resolve query results

@@ -558,7 +558,7 @@ void UPathFollowingComponent::ResumeMove(FAIRequestID RequestID)
 bool UPathFollowingComponent::ShouldCheckPathOnResume() const
 {
 	bool bCheckPath = true;
-	if (NavMovementInterface != NULL)
+	if (NavMovementInterface != nullptr)
 	{
 		float AgentRadius = 0.0f, AgentHalfHeight = 0.0f;
 		NavMovementInterface->GetSimpleCollisionCylinder(AgentRadius, AgentHalfHeight);
@@ -980,13 +980,14 @@ void UPathFollowingComponent::UpdatePathSegment()
 	DEBUG_bMovingDirectlyToGoal = false;
 #endif // !UE_BUILD_SHIPPING
 
-	if ((Path.IsValid() == false) || (NavMovementInterface == nullptr))
+	if ((Path.IsValid() == false) || !NavMovementInterface.IsValid())
 	{
 		UE_CVLOG(Path.IsValid() == false, this, LogPathFollowing, Log, TEXT("Aborting move due to not having a valid path object"));
 		OnPathFinished(EPathFollowingResult::Aborted, FPathFollowingResultFlags::InvalidPath);
 		return;
 	}
 
+	checkf(NavMovementInterface.IsValid() , TEXT("Temporary comment: if you hit this, check other threads to see what could stump the NavMovementInterface."));
 	const FVector CurrentLocation = NavMovementInterface->GetFeetLocation();
 	const bool bCanUpdateState = HasMovementAuthority();
 
@@ -1102,7 +1103,7 @@ void UPathFollowingComponent::UpdatePathSegment()
 			}
 			else
 			{
-				if ((GetOwner() != NULL) && (NavMovementInterface != NULL))
+				if ((GetOwner() != nullptr) && (NavMovementInterface != nullptr))
 				{
 					UE_VLOG(GetOwner(), LogPathFollowing, Verbose, TEXT("Path blocked, but move segment indices are not valid: start %d, end %d of %d"), MoveSegmentStartIndex, MoveSegmentEndIndex, Path->GetPathPoints().Num());
 				}
@@ -1147,7 +1148,7 @@ void UPathFollowingComponent::FollowPathSegment(float DeltaTime)
 		PostProcessMove.ExecuteIfBound(this, CurrentMoveInput);
 		NavMovementInterface->RequestPathMove(CurrentMoveInput);
 	}
-	else
+	else if (DeltaTime != 0.f)
 	{
 		FVector MoveVelocity = (CurrentTarget - CurrentLocation) / DeltaTime;
 
@@ -1910,6 +1911,11 @@ FString UPathFollowingComponent::GetDebugString() const
 	}
 
 	return Desc;
+}
+
+bool UPathFollowingComponent::IsFollowingNavLink() const
+{
+	return IsCurrentSegmentNavigationLink();
 }
 
 bool UPathFollowingComponent::IsPathFollowingAllowed() const

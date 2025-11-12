@@ -305,6 +305,7 @@ bool FWindowsPlatformFile::FileJournalIterateDirectory(const TCHAR* Directory,
 				FileData.bIsValid = true;
 				FileData.bIsDirectory = !!(Info->FileAttributes & FILE_ATTRIBUTE_DIRECTORY);
 				FileData.bIsReparsePoint = !!(Info->FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT);
+				FileData.bIsReadOnly = !!(Info->FileAttributes & FILE_ATTRIBUTE_READONLY);
 				FileData.JournalHandle = ToFileHandle(Info->FileId);
 
 				if (!Visitor(*LocalAbsPath, FileData))
@@ -410,6 +411,7 @@ FFileJournalData FWindowsPlatformFile::FileJournalGetFileData(const TCHAR* Filen
 
 	OutResult.bIsDirectory = !!(Info->FileAttributes & FILE_ATTRIBUTE_DIRECTORY);
 	OutResult.bIsReparsePoint = !!(Info->FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT);
+	OutResult.bIsReadOnly = !!(Info->FileAttributes & FILE_ATTRIBUTE_READONLY);
 	FILETIME LastWriteTime;
 	LastWriteTime.dwLowDateTime = Info->LastWriteTime.LowPart;
 	LastWriteTime.dwHighDateTime = Info->LastWriteTime.HighPart;
@@ -436,12 +438,8 @@ EFileJournalResult FWindowsPlatformFile::FileJournalReadModified(const TCHAR* Vo
 	EFileJournalResult Result;
 	OutNextJournalEntry = StartingJournalEntry;
 
-	uint8 ReadBuffer[4096];
-	DWORD ReadBufferSize = UE_ARRAY_COUNT(ReadBuffer);
-	// For detection of when we have reached the end of the journal, we need buffer size large enough to read more
-	// records at once than we expect can be written in the time it takes us to call it twice in a row.
-	// sizeof(USN_RECORD_V3) == 80
-	static_assert(sizeof(ReadBuffer) > 10 * sizeof(USN_RECORD_V3), "ReadBuffer too small");
+	// Records are expected to be aligned to a 64-bit boundary. The USN taking the first 64-bits.
+	alignas(sizeof(uint64)) uint8 ReadBuffer[4096];
 
 	HANDLE JournalWindowsHandle = NULL;
 	TStringBuilder<16> NormalizedVolumeName;
@@ -477,8 +475,9 @@ EFileJournalResult FWindowsPlatformFile::FileJournalReadModified(const TCHAR* Vo
 	// it returns no results and reports the input StartUsn as the next USN to read. We want this to be an error
 	// condition similar to wrapping the journal. StartUSn == NextUSN is valid, but StartUSN > NextUSN is not.
 	// Return a wrap code for that case.
-	USN CurrentJournalUSN = static_cast<USN>(OutNextJournalEntry);
-	if (CurrentJournalUSN > JournalDescriptor.NextUsn)
+	const USN LastJournalUSN = JournalDescriptor.NextUsn;
+	USN CurrentJournalUSN = static_cast<USN>(StartingJournalEntry);
+	if (CurrentJournalUSN > LastJournalUSN)
 	{
 		if (OutError)
 		{
@@ -519,14 +518,13 @@ EFileJournalResult FWindowsPlatformFile::FileJournalReadModified(const TCHAR* Vo
 	bool bShowFilenames = bTryShowFilenames;
 	bool bTriedAndFailedShowFilenames = false;
 	bool bFirstCall = true;
-	for (;;)
+	do
 	{
 		// FSCTL_READ_UNPRIVILEGED_USN_JOURNAL can read without elevation but does not show filenames.
 		// FCSTL_READ_USN_JOURNAL requires elevation and shows filenames
 		DWORD dwIoControlCode = bShowFilenames ? FSCTL_READ_USN_JOURNAL : FSCTL_READ_UNPRIVILEGED_USN_JOURNAL;
 		bool bWasFirstCall = bFirstCall;
 		bFirstCall = false;
-		CurrentJournalUSN = static_cast<USN>(OutNextJournalEntry);
 		ReadJournalRequest.StartUsn = CurrentJournalUSN;
 
 		BOOL ReadJournalResult = ::DeviceIoControl(
@@ -572,15 +570,12 @@ EFileJournalResult FWindowsPlatformFile::FileJournalReadModified(const TCHAR* Vo
 				}
 			}
 		}
-		if (ReadBufferResultsSize < sizeof(USN))
+		if (ReadBufferResultsSize <= sizeof(USN))
 		{
-			if (OutError)
-			{
-				*OutError = FString::Printf(
-					TEXT("FSCTL_READ_UNPRIVILEGED_USN_JOURNAL returned an unexpected value; ReadBufferResultsSize == %u, and the minimum expected is %zu."),
-					(uint32)ReadBufferResultsSize, sizeof(USN));
-			}
-			return EFileJournalResult::JournalInternalError;
+			// There are no more USN entries or Journal Records left
+			// Note, we check for <=. While theoretically we can read a USN, if there are no bytes for 
+			// the records we must be out of data to read, so return without error.
+			return EFileJournalResult::Success;
 		}
 		if (bTriedAndFailedShowFilenames)
 		{
@@ -606,10 +601,28 @@ EFileJournalResult FWindowsPlatformFile::FileJournalReadModified(const TCHAR* Vo
 				return EFileJournalResult::UnhandledJournalVersion;
 			}
 
+			FFileJournalFileHandle TargetJournalHandle = ToFileHandle(Record->FileReferenceNumber);
+			FString* TargetPathName = KnownDirectories.Find(TargetJournalHandle);
+			if (TargetPathName)
+			{
+				// If the TargetPath is one of our tracked directories itself, mark it as modified
+				// because we might need to update its FileReferenceNumber.
+				OutModifiedDirectories.Add(*TargetPathName);
+
+				if (bShowFilenames)
+				{
+					FStringView Filename = GetFileName(Record);
+					UE_LOG(LogWindows, Display, TEXT("FileJournalReadModified: TargetDirectory %s"),
+						*TargetJournalHandle.ToString());
+				}
+			}
 			FFileJournalFileHandle ParentJournalHandle = ToFileHandle(Record->ParentFileReferenceNumber);
 			FString* ParentDirectoryName = KnownDirectories.Find(ParentJournalHandle);
 			if (ParentDirectoryName)
 			{
+				// If a file or directory that is a child under one of our tracked directories has changed,
+				// then mark the tracked directory as modified because we need to rescan it to refresh its
+				// list of existing child paths.
 				OutModifiedDirectories.Add(*ParentDirectoryName);
 
 				if (bShowFilenames)
@@ -622,14 +635,7 @@ EFileJournalResult FWindowsPlatformFile::FileJournalReadModified(const TCHAR* Vo
 
 			RecordBytes += Record->RecordLength;
 		}
-		static_assert(sizeof(uint64) >= sizeof(USN), "We are storing USNs as uint64");
-		OutNextJournalEntry = static_cast<uint64>(NextJournalUSN);
 
-		// Keep going until we reach the end, which we detect by Journal did not have enough results to fill the buffer
-		if (RecordBytesEnd <= ReadBuffer + ReadBufferSize / 2)
-		{
-			break;
-		}
 		// Prevent a possible journal bug from causing an infinite loop
 		if (NextJournalUSN <= CurrentJournalUSN)
 		{
@@ -642,7 +648,11 @@ EFileJournalResult FWindowsPlatformFile::FileJournalReadModified(const TCHAR* Vo
 			}
 			return EFileJournalResult::JournalInternalError;
 		}
-	}
+
+		static_assert(sizeof(uint64) >= sizeof(USN), "We are storing USNs as uint64");
+		OutNextJournalEntry = static_cast<uint64>(NextJournalUSN);
+		CurrentJournalUSN = NextJournalUSN;
+	} while (CurrentJournalUSN < LastJournalUSN);
 	return EFileJournalResult::Success;
 }
 

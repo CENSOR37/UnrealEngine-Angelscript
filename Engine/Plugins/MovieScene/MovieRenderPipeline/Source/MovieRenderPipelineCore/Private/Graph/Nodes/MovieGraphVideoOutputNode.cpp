@@ -54,6 +54,10 @@ void UMovieGraphVideoOutputNode::OnAllShotFramesSubmittedImpl(UMovieGraphPipelin
 
 void UMovieGraphVideoOutputNode::OnReceiveImageDataImpl(UMovieGraphPipeline* InPipeline, UE::MovieGraph::FMovieGraphOutputMergerFrame* InRawFrameData, const TSet<FMovieGraphRenderDataIdentifier>& InMask)
 {
+	// ------------------------
+	// This method is called on the CDO!
+	// ------------------------
+
 	// Don't continue processing if there was an error
 	if (bHasError)
 	{
@@ -65,8 +69,20 @@ void UMovieGraphVideoOutputNode::OnReceiveImageDataImpl(UMovieGraphPipeline* InP
 	// Gather the composited passes (eg, Burn Ins and Widget Renderer) 
 	TArray<FMovieGraphPassData> CompositedPasses = GetCompositedPasses(InRawFrameData);
 
+	// Do a first pass to determine which layers/payloads should actually be written by this output node. This needs to be done upfront so we can
+	// provide a list of payloads output to this node to the filename disambiguation logic.
+	TMap<const UMovieGraphFileOutputNode*, TArray<UE::MovieGraph::FMovieGraphSampleState*>> PayloadsToWrite;
 	for (FMovieGraphPassData& RenderPassData : InRawFrameData->ImageOutputData)
 	{
+		FImagePixelData* RawRenderPassData = RenderPassData.Value.Get();
+		UE::MovieGraph::FMovieGraphSampleState* Payload = RawRenderPassData->GetPayload<UE::MovieGraph::FMovieGraphSampleState>();
+
+		// This payload may have opted out of being written by this output type.
+		if (!Payload->OutputTypeRestrictions.IsEmpty() && !Payload->OutputTypeRestrictions.Contains(FSoftClassPath(GetClass())))
+		{
+			continue;
+		}
+		
 		// Don't write out a composited pass in this loop, as it will be composited by the encoder and not written separately. 
 		if (CompositedPasses.ContainsByPredicate([&RenderPassData](const FMovieGraphPassData& CompositedPass)
 			{
@@ -82,16 +98,52 @@ void UMovieGraphVideoOutputNode::OnReceiveImageDataImpl(UMovieGraphPipeline* InP
 			continue;
 		}
 
-		// GetOrCreateOutputWriter() can set bHasError, so even if a writer was created, don't continue if there was an error initializing it
-		const FMovieGraphCodecWriterWithPromise* OutputWriter = GetOrCreateOutputWriter(InPipeline, InRawFrameData, RenderPassData, CompositedPasses);
-		if (!OutputWriter || bHasError)
+		constexpr bool bIncludeCDOs = false;
+		constexpr bool bExactMatch = true;
+		const UMovieGraphVideoOutputNode* ParentNode = Cast<UMovieGraphVideoOutputNode>(
+			InRawFrameData->EvaluatedConfig->GetSettingForBranch(GetClass(), RenderPassData.Key.RootBranchName, bIncludeCDOs, bExactMatch));
+		checkf(ParentNode, TEXT("Video output should not exist without a parent node in the graph."));
+
+		PayloadsToWrite.FindOrAdd(ParentNode).Add(Payload);
+	}
+	
+	// NodeInstanceToPayloads needs to be populated before the loop below; it's used in filename disambiguation
+	InRawFrameData->NodeInstanceToPayloads.Append(PayloadsToWrite);
+
+	for (FMovieGraphPassData& RenderPassData : InRawFrameData->ImageOutputData)
+	{
+		constexpr bool bIncludeCDOs = false;
+		constexpr bool bExactMatch = true;
+		const UMovieGraphVideoOutputNode* ParentNode = Cast<UMovieGraphVideoOutputNode>(
+			InRawFrameData->EvaluatedConfig->GetSettingForBranch(GetClass(), RenderPassData.Key.RootBranchName, bIncludeCDOs, bExactMatch));
+		if (!IsValid(ParentNode))
 		{
 			continue;
 		}
 
-		FImagePixelData* RawRenderPassData = RenderPassData.Value.Get();
-		const UE::MovieGraph::FMovieGraphSampleState* Payload = RawRenderPassData->GetPayload<UE::MovieGraph::FMovieGraphSampleState>();
+		TArray<UE::MovieGraph::FMovieGraphSampleState*>* EligiblePayloads = PayloadsToWrite.Find(ParentNode);
+		if (!EligiblePayloads)
+		{
+			continue;
+		}
 
+		// Only write payloads that have been vetted by the prior loop and placed in NodeInstanceToPayloads.
+		FImagePixelData* RawRenderPassData = RenderPassData.Value.Get();
+		UE::MovieGraph::FMovieGraphSampleState* Payload = RawRenderPassData->GetPayload<UE::MovieGraph::FMovieGraphSampleState>();
+		if (!EligiblePayloads->Contains(Payload))
+		{
+			continue;
+		}
+
+		// GetOrCreateOutputWriter() can set bHasError, so even if a writer was created, don't continue if there was an error initializing it
+		const FMovieGraphCodecWriterWithPromise* OutputWriter = GetOrCreateOutputWriter(InPipeline, InRawFrameData, RenderPassData, CompositedPasses);
+		if (!OutputWriter || bHasError)
+		{
+			// This payload is no longer being written, so remove it from NodeInstanceToPayloads
+			InRawFrameData->NodeInstanceToPayloads.Find(ParentNode)->Remove(Payload);
+			continue;
+		}
+		
 		// We can have multiple shots in one file, so we find/add the shot in case this is a new shot, and the counter will start over at zero.
 		MovieRenderGraph::IVideoCodecWriter::FLightweightSourceData& LightweightData = OutputWriter->CodecWriter->LightweightSourceData.FindOrAdd(Payload->TraversalContext.ShotIndex);
 		LightweightData.SubmittedFrameCount++;
@@ -133,13 +185,21 @@ void UMovieGraphVideoOutputNode::OnReceiveImageDataImpl(UMovieGraphPipeline* InP
 		}
 		
 		// Write this frame's beauty pass, and pass along other passes so the encoder can composite them
-		if (RenderPassData.Key.SubResourceName == TEXT("beauty"))
+		if (Payload->bIsBeautyPass)
 		{
 			TArray<FMovieGraphPassData> CompositesForThisCamera;
 			for (FMovieGraphPassData& CompositePass : CompositedPasses)
 			{
 				// This pass may not allow other passes to be composited on it 
 				if (!Payload->bAllowsCompositing)
+				{
+					continue;
+				}
+
+				UE::MovieGraph::FMovieGraphSampleState* CompositePayload = CompositePass.Value->GetPayload<UE::MovieGraph::FMovieGraphSampleState>();
+
+				// This composite may have opted out of being written by this output type.
+				if (!CompositePayload->OutputTypeRestrictions.IsEmpty() && !CompositePayload->OutputTypeRestrictions.Contains(FSoftClassPath(GetClass())))
 				{
 					continue;
 				}
@@ -252,8 +312,13 @@ void UMovieGraphVideoOutputNode::GetOutputFilePaths(const UMovieGraphPipeline* I
 	UMovieGraphGlobalOutputSettingNode* OutputSettingsNode =
 		EvaluatedConfig->GetSettingForBranch<UMovieGraphGlobalOutputSettingNode>(GlobalsPinName, bIncludeCDOs, bExactMatch);
 
-	UMovieGraphVideoOutputNode* EvaluatedNode = Cast<UMovieGraphVideoOutputNode>(
+	const UMovieGraphVideoOutputNode* EvaluatedNode = Cast<UMovieGraphVideoOutputNode>(
 		EvaluatedConfig->GetSettingForBranch(GetClass(), InRenderPassData.Key.RootBranchName, bIncludeCDOs, bExactMatch));
+
+	const UE::MovieGraph::FMovieGraphSampleState* Payload = InRenderPassData.Value->GetPayload<UE::MovieGraph::FMovieGraphSampleState>();
+
+	// The file name format usually comes from the output node directly, but the payload has a chance to override it.
+	FString FileNameFormatString = !Payload->FilenameFormatOverride.IsEmpty() ? Payload->FilenameFormatOverride : EvaluatedNode->FileNameFormat;
 
 	const TMap<FString, FString> FileNameFormatOverrides =  {
 		{TEXT("camera_name"), InRenderPassData.Key.CameraName},
@@ -262,20 +327,19 @@ void UMovieGraphVideoOutputNode::GetOutputFilePaths(const UMovieGraphPipeline* I
 	};
 	FMovieGraphFilenameResolveParams ResolveParams =
 		FMovieGraphFilenameResolveParams::MakeResolveParams(InRenderPassData.Key, InPipeline, EvaluatedConfig, InRawFrameData->TraversalContext, FileNameFormatOverrides);
-	ResolveParams.FileNameOverride = EvaluatedNode->FileNameFormat;
+	ResolveParams.FileNameOverride = FileNameFormatString;
 	ResolveParams.Version = Shot ? Shot->ShotInfo.VersionNumber : UMovieGraphBlueprintLibrary::ResolveVersionNumber(ResolveParams);
 	
 	FMovieGraphResolveArgs FinalFormatArgs;
-	FString FileNameFormatString = EvaluatedNode->FileNameFormat;
 	
-	// Insert tokens like {layer_name} as appropriate to make sure outputs don't clash with each other.
-	DisambiguateFilename(FileNameFormatString, InRawFrameData, EvaluatedNode->GetFName(), InRenderPassData);
-
 	// Strip any frame number tags so we don't get one video file per frame.
 	UE::MoviePipeline::RemoveFrameNumberFormatStrings(FileNameFormatString, true);
 
 	const FString OutputDirectory = OutputSettingsNode->OutputDirectory.Path;
-	const FString FullFilepathFormatString = OutputDirectory / FileNameFormatString;
+	FString FullFilepathFormatString = OutputDirectory / FileNameFormatString;
+
+	// Insert tokens like {layer_name} as appropriate to make sure outputs don't clash with each other.
+	DisambiguateFilename(FullFilepathFormatString, InRawFrameData, EvaluatedNode, InRenderPassData);
 
 	// This is a bit crummy but we don't have a good way to implement bOverwriteFiles = False for video files. When you don't have the
 	// override file flag set, we need to increment the number by 1, and write to that. This works fine for image sequences as image

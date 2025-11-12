@@ -17,6 +17,7 @@ namespace uba
 	class SessionServer;
 	class Scheduler;
 	class StorageServer;
+	class Trace;
 	enum ProcessExitedResponse : uba::u8;
 	struct CacheResult;
 	struct ProcessStartInfo;
@@ -44,9 +45,10 @@ namespace uba
 extern "C"
 {
 	// LogWriter
-	UBA_API uba::LogWriter* GetDefaultLogWriter();
-	UBA_API uba::LogWriter* CreateCallbackLogWriter(uba::CallbackLogWriter::BeginScopeCallback begin, uba::CallbackLogWriter::EndScopeCallback end, uba::CallbackLogWriter::LogCallback log);
-	UBA_API void DestroyCallbackLogWriter(uba::LogWriter* writer);
+	UBA_API uba::LogWriter* LogWriter_GetDefault();
+	UBA_API uba::LogWriter* LogWriter_GetNull();
+	UBA_API uba::LogWriter* LogWriter_CreateCallback(uba::CallbackLogWriter::BeginScopeCallback begin, uba::CallbackLogWriter::EndScopeCallback end, uba::CallbackLogWriter::LogCallback log);
+	UBA_API void LogWriter_DestroyCallback(uba::LogWriter* writer);
 
 	// Config
 	UBA_API uba::Config* Config_Load(const uba::tchar* configFile);
@@ -71,6 +73,7 @@ extern "C"
 	// StorageServer
 	UBA_API uba::StorageServer* StorageServer_Create(uba::NetworkServer& server, const uba::tchar* rootDir, uba::u64 casCapacityBytes, bool storeCompressed, uba::LogWriter& writer = uba::g_consoleLogWriter, const uba::tchar* zone = TC(""));
 	UBA_API uba::StorageServer* StorageServer_Create2(uba::NetworkServer& server, const uba::Config& config, uba::LogWriter& writer = uba::g_consoleLogWriter);
+	UBA_API void StorageServer_PreloadCasTable(uba::StorageServer* storageServer);
 	UBA_API void StorageServer_Destroy(uba::StorageServer* storageServer);
 	UBA_API void StorageServer_SaveCasTable(uba::StorageServer* storageServer);
 	UBA_API void StorageServer_RegisterDisallowedPath(uba::StorageServer* storageServer, const uba::tchar* path);
@@ -94,6 +97,7 @@ extern "C"
 	UBA_API uba::u64 ProcessHandle_GetHash(const uba::ProcessHandle* handle);
 	UBA_API uba::u64 ProcessHandle_GetTotalProcessorTime(const uba::ProcessHandle* handle);
 	UBA_API uba::u64 ProcessHandle_GetTotalWallTime(const uba::ProcessHandle* handle);
+	UBA_API uba::u64 ProcessHandle_GetPeakMemory(const uba::ProcessHandle* handle);
 	UBA_API void ProcessHandle_TraverseOutputFiles(const uba::ProcessHandle* handle, ProcessHandle_OutputFileCallback* callback, void* userData);
 	UBA_API bool ProcessHandle_WaitForExit(const uba::ProcessHandle* handle, uba::u32 millisecondsTimeout);
 	UBA_API void ProcessHandle_Cancel(const uba::ProcessHandle* handle, bool terminate);
@@ -119,7 +123,7 @@ extern "C"
 	UBA_API void SessionServer_RegisterDeleteFile(uba::SessionServer* server, const uba::tchar* filePath);
 	UBA_API bool SessionServer_RegisterNewDirectory(uba::SessionServer* server, const uba::tchar* directoryPath);
 	UBA_API bool SessionServer_RegisterVirtualFile(uba::SessionServer* server, const uba::tchar* filename, const uba::tchar* sourceFile, uba::u64 sourceOffset, uba::u64 sourceSize);
-	UBA_API bool SessionServer_CreateVirtualFile(uba::SessionServer* server, const uba::tchar* filename, const void* memory, uba::u64 memorySize);
+	UBA_API bool SessionServer_CreateVirtualFile(uba::SessionServer* server, const uba::tchar* filename, const void* memory, uba::u64 memorySize, bool transient);
 	UBA_API bool SessionServer_DeleteVirtualFile(uba::SessionServer* server, const uba::tchar* filename);
 
 	UBA_API bool SessionServer_GetOutputFileSize(uba::SessionServer* server, uba::u64& outSize, const uba::tchar* filename);
@@ -144,6 +148,11 @@ extern "C"
 	UBA_API void SessionServer_RegisterCustomService(uba::SessionServer* server, SessionServer_CustomServiceFunction* function, void* userData = nullptr);
 	UBA_API void SessionServer_RegisterCrossArchitectureMapping(uba::SessionServer* server, const uba::tchar* from, const uba::tchar* to);
 	UBA_API void SessionServer_SaveSnapshotOfTrace(uba::SessionServer* server);
+	UBA_API void SessionServer_AddInfo(uba::SessionServer* server, const uba::tchar* info);
+	UBA_API uba::Trace* SessionServer_GetTrace(uba::SessionServer* server);
+	UBA_API uba::u32 SessionServer_TaskBegin(uba::SessionServer* server, const uba::tchar* description, const uba::tchar* details, uba::u32 color);
+	UBA_API void SessionServer_TaskHint(uba::SessionServer* server, uba::u32 taskId, const uba::tchar* hint);
+	UBA_API void SessionServer_TaskEnd(uba::SessionServer* server, uba::u32 taskId, bool success);
 	UBA_API void SessionServer_Destroy(uba::SessionServer* server);
 
 	// Scheduler
@@ -153,6 +162,7 @@ extern "C"
 	UBA_API void Scheduler_Start(uba::Scheduler* scheduler);
 	UBA_API uba::u32 Scheduler_EnqueueProcess(uba::Scheduler* scheduler, const uba::ProcessStartInfo& info, float weight = 1.0f, const void* knownInputs = nullptr, uba::u32 knownInputsBytes = 0, uba::u32 knownInputsCount = 0);
 	UBA_API uba::u32 Scheduler_EnqueueProcess2(uba::Scheduler* scheduler, const uba::ProcessStartInfo& info, float weight, bool canDetour, bool canExecuteRemotely, const uba::u32* dependencies, uba::u32 dependencyCount, const void* knownInputs, uba::u32 knownInputsBytes, uba::u32 knownInputsCount, uba::u32 cacheBucket);
+	UBA_API uba::u32 Scheduler_EnqueueProcess3(uba::Scheduler* scheduler, const uba::ProcessStartInfo& info, float weight, bool canDetour, bool canExecuteRemotely, const uba::u32* dependencies, uba::u32 dependencyCount, const void* knownInputs, uba::u32 knownInputsBytes, uba::u32 knownInputsCount, uba::u32 cacheBucket, uba::u32 memoryGroup, uba::u64 predictedMemoryUsage);
 	UBA_API void Scheduler_SetMaxLocalProcessors(uba::Scheduler* scheduler, uba::u32 maxLocalProcessors);
 	UBA_API void Scheduler_Stop(uba::Scheduler* scheduler);
 	UBA_API void Scheduler_Cancel(uba::Scheduler* scheduler);
@@ -170,10 +180,20 @@ extern "C"
 	UBA_API bool CacheClient_WriteToCache2(uba::CacheClient* cacheClient, uba::u32 bucket, const uba::ProcessHandle* process, const uba::u8* inputs, uba::u32 inputsSize, const uba::u8* outputs, uba::u32 outputsSize);
 	UBA_API uba::CacheResult* CacheClient_FetchFromCache3(uba::CacheClient* cacheClient, uba::u64 rootsHandle, uba::u32 bucket, const uba::ProcessStartInfo& info);
 	UBA_API void CacheClient_RequestServerShutdown(uba::CacheClient* cacheClient, const uba::tchar* reason);
+	UBA_API void CacheClient_Disconnect(uba::CacheClient* cacheClient);
 	UBA_API void CacheClient_Destroy(uba::CacheClient* cacheClient);
 	UBA_API const uba::tchar* CacheResult_GetLogLine(uba::CacheResult* result, uba::u32 index);
 	UBA_API uba::u32 CacheResult_GetLogLineType(uba::CacheResult* result, uba::u32 index);
 	UBA_API void CacheResult_Delete(uba::CacheResult* result);
+
+	// Trace (automatically created by session if not provided)
+	UBA_API uba::Trace* Trace_Create(const uba::tchar* name, const uba::tchar* channel = TC("Default"));
+	UBA_API uba::u32 Trace_TaskBegin(uba::Trace* trace, const uba::tchar* description, const uba::tchar* details, uba::u32 color);
+	UBA_API void Trace_TaskHint(uba::Trace* trace, uba::u32 taskId, const uba::tchar* hint);
+	UBA_API void Trace_TaskEnd(uba::Trace* trace, uba::u32 taskId, bool success);
+	UBA_API void Trace_UpdateStatus(uba::Trace* trace, uba::u32 statusRow, uba::u32 statusColumn, const uba::tchar* statusText, uba::LogEntryType statusType, const uba::tchar* statusLink);
+	UBA_API void Trace_Destroy(uba::Trace* trace, const uba::tchar* writeFile);
+	UBA_API void Trace_SetGlobal(uba::Trace* trace);
 
 	// Misc
 	using Uba_CustomAssertHandler = void(const uba::tchar* text);
@@ -192,6 +212,8 @@ extern "C"
 
 
 	// DEPRECATED, don't use
+	UBA_API uba::LogWriter* CreateCallbackLogWriter(uba::CallbackLogWriter::BeginScopeCallback begin, uba::CallbackLogWriter::EndScopeCallback end, uba::CallbackLogWriter::LogCallback log);
+	UBA_API void DestroyCallbackLogWriter(uba::LogWriter* writer);
 	UBA_API void DestroyProcessHandle(const uba::ProcessHandle* handle);
 	UBA_API uba::RootPaths* RootPaths_Create(uba::LogWriter& writer);
 	UBA_API bool RootPaths_RegisterRoot(uba::RootPaths* rootPaths, const uba::tchar* path, bool includeInKey, uba::u8 id = 0);

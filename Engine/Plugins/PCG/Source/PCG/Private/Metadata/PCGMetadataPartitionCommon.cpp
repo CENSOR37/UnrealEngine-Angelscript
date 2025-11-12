@@ -466,6 +466,11 @@ namespace PCGMetadataPartitionCommon
 
 		for (TArray<int32>& Indices : Partition)
 		{
+			if (Indices.IsEmpty())
+			{
+				continue;
+			}
+
 			IndicesToCopy.Add(Indices[0]);
 		}
 
@@ -531,7 +536,7 @@ namespace PCGMetadataPartitionCommon
 			else
 			{
 				UPCGParamData* NewData = FPCGContext::NewObject_AnyThread<UPCGParamData>(InOptionalContext);
-				NewData->Metadata->AddAttributes(OriginalMetadata);
+				PCGMetadataHelpers::InitializeMetadataWithDataDomainCopyAndElementsNoCopy(InData, NewData);
 				NewMetadata = NewData->Metadata;
 				PartitionedData.Add(NewData);
 			}
@@ -603,7 +608,7 @@ namespace PCGMetadataPartitionCommon
 				else
 				{
 					UPCGParamData* NewData = FPCGContext::NewObject_AnyThread<UPCGParamData>(InOptionalContext);
-					NewData->Metadata->AddAttributes(OriginalMetadata);
+					PCGMetadataHelpers::InitializeMetadataWithDataDomainCopyAndElementsNoCopy(InData, NewData);
 					OutputData = NewData;
 					OutMetadata = NewData->Metadata;
 				}

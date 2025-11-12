@@ -6,6 +6,7 @@
 
 #include "Engine/NetConnection.h"
 #include "Engine/ReplicationDriver.h"
+#include "Engine/GameInstance.h"
 #include "EngineStats.h"
 #include "Net/Core/Trace/Private/NetTraceInternal.h"
 #include "UObject/Package.h"
@@ -44,13 +45,11 @@
 #include "Net/NetSubObjectRegistryGetter.h"
 #include "Net/RepLayout.h"
 #include "Net/Subsystems/NetworkSubsystem.h"
-#if UE_WITH_IRIS
 #include "Iris/IrisConfig.h"
 #include "Iris/ReplicationSystem/ReplicationSystem.h"
 #include "Iris/ReplicationSystem/Filtering/NetObjectFilter.h"
 #include "Net/Iris/ReplicationSystem/EngineReplicationBridge.h"
 #include "Iris/ReplicationSystem/NetTokenStore.h"
-#endif // UE_WITH_IRIS
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(NetConnection)
 
@@ -114,6 +113,13 @@ static bool GCVarLogAllConnectionCleanup = false;
 static FAutoConsoleVariableRef CVarLogAllConnectionCleanup(TEXT("net.Connection.LogAllCleanup"), GCVarLogAllConnectionCleanup, TEXT("When true log every connection CleanUp even when it was a normal socket closure."));
 
 static TAutoConsoleVariable<bool> CVarSkipMissingLevelDisconnect( TEXT("net.SkipMissingLevelDisconnect"), false, TEXT("If true skip disconnecting a player if they have a level that doesn't exist on server"));
+
+int32 BufferBloatCooldownTimeInMS = 1000;
+static FAutoConsoleVariableRef CVarBufferBloatCooldownTimeInMS(
+	TEXT("netEmulation.BufferBloatCooldownTimeInMS"),
+	BufferBloatCooldownTimeInMS,
+	TEXT("Cooldown time in milliseconds during which buffer bloat won't be active."),
+	ECVF_Default);
 
 extern int32 GNetDormancyValidate;
 extern bool GbNetReuseReplicatorsForDormantObjects;
@@ -566,14 +572,11 @@ void UNetConnection::InitBase(UNetDriver* InDriver,class FSocket* InSocket, cons
 		CurrentNetSpeed = FMath::Max<int32>(CurrentNetSpeed, 1800);
 	}
 
-	// For now, NetToken are only enabled if we compile with iris.
-#if UE_WITH_IRIS
 	// Init RemoteNetTokenState.
 	if (Driver->GetNetTokenStore())
 	{
 		Driver->GetNetTokenStore()->InitRemoteNetTokenStoreState(GetConnectionHandle().GetParentConnectionId());
 	}
-#endif
 
 	// Create package map.
 	UPackageMapClient* PackageMapClient = NewObject<UPackageMapClient>(this, PackageMapClass);
@@ -617,13 +620,11 @@ void UNetConnection::InitBase(UNetDriver* InDriver,class FSocket* InSocket, cons
 	UE_NET_TRACE_CONNECTION_CREATED(NetTraceId, GetConnectionHandle().GetParentConnectionId());
 	UE_NET_TRACE_CONNECTION_STATE_UPDATED(NetTraceId, GetConnectionHandle().GetParentConnectionId(), static_cast<uint8>(GetConnectionState()));
 
-#if UE_WITH_IRIS
 	if (UReplicationSystem* ReplicationSystem = Driver->GetReplicationSystem())
 	{
 		ReplicationSystem->AddConnection(GetConnectionHandle().GetParentConnectionId());
 		ReplicationSystem->SetConnectionUserData(GetConnectionHandle().GetParentConnectionId(), this);
 	}
-#endif // UE_WITH_IRIS
 }
 
 /**
@@ -1152,12 +1153,10 @@ void UNetConnection::GracefulClose(FNetResult&& CloseReason)
 			SetConnectionState(EConnectionState::USOCK_Closing);
 			GracefulCloseTimeoutDeadline = Driver->GetElapsedTime() + Driver->GracefulCloseConnectionTimeout;
 
-#if UE_WITH_IRIS
 			if (UReplicationSystem* ReplicationSystem = Driver->GetReplicationSystem())
 			{
 				ReplicationSystem->SetConnectionGracefullyClosing(ConnectionHandle.GetParentConnectionId());
 			}
-#endif
 
 			// Might as well try to close immediately in case there isn't any pending reliable data.
 			TryClosePendingGracefulClose();
@@ -1429,12 +1428,10 @@ void UNetConnection::CleanUp()
 		// Otherwise we'd be able to do the appropriate logic in Add/Remove Client/ServerConnection
 		if (ConnectionHandle.IsParentConnection())
 		{
-#if UE_WITH_IRIS
 			if (UReplicationSystem* ReplicationSystem = Driver->GetReplicationSystem())
 			{
 				ReplicationSystem->RemoveConnection(ConnectionHandle.GetParentConnectionId());
 			}
-#endif // UE_WITH_IRIS
 			Driver->FreeConnectionId(ConnectionHandle.GetParentConnectionId());
 		}
 	}
@@ -1511,6 +1508,61 @@ void UChildConnection::CleanUp()
 	}
 	PackageMap = NULL;
 	Driver = NULL;
+}
+
+void UChildConnection::CloseAndRemoveChild(UE::Net::ECloseChildFlags Flags)
+{
+	UE_LOG(LogNet, Log, TEXT("[%s:%s] Closing child connection %s."), *GetNameSafe(GetDriver()), *GetNameSafe(Parent), *GetName());
+	
+	if (EnumHasAnyFlags(Flags, UE::Net::ECloseChildFlags::SendCloseMessage))
+	{
+		if (PlayerController)
+		{
+			int32 NetPlayerIndexParam = static_cast<int32>(PlayerController->NetPlayerIndex);
+			FNetControlMessage<NMT_CloseChildConnection>::Send(Parent, NetPlayerIndexParam);
+
+			UE_LOG(LogNet, Log, TEXT("[%s:%s] Sending NMT_CloseChildConnection with NetPlayerIndex %d."), 
+				   *GetNameSafe(GetDriver()), *GetNameSafe(Parent), NetPlayerIndexParam);
+		}
+		else
+		{
+			UE_LOG(LogNet, Warning, TEXT("[%s:%s] Cannot send NMT_CloseChildConnection because there's no valid player controller."), 
+				   *GetNameSafe(GetDriver()), *GetNameSafe(Parent));
+		}
+	}
+
+	if (PlayerController)
+	{
+		if (ULocalPlayer* LocalPlayer = PlayerController->GetLocalPlayer())
+		{
+			if (UWorld* World = GetWorld())
+			{
+				if (UGameInstance* GameInstance = World->GetGameInstance())
+				{
+					// A local player may be removed from the game before the proxy driver is cleaned up in the case where the
+					// game is shutting down or closing.
+					const bool bIsRegisteredLocalPlayer = GameInstance->GetLocalPlayers().Find(LocalPlayer) != INDEX_NONE;
+
+					if (bIsRegisteredLocalPlayer)
+					{
+						UE_LOG(LogNet, Log, TEXT("[%s:%s] Remove local player %s."), *GetNameSafe(GetDriver()), *GetNameSafe(Parent), *GetNameSafe(LocalPlayer));
+
+						GameInstance->RemoveLocalPlayer(LocalPlayer);
+					}
+				}
+			}
+		}
+	}
+
+	if (Parent)
+	{
+		Parent->RemoveChild(this);
+		
+		if (EnumHasAnyFlags(Flags, UE::Net::ECloseChildFlags::DestroyActors))
+		{
+			CleanUp();
+		}
+	}
 }
 
 void UChildConnection::InitChildConnection(UNetDriver* InDriver, UNetConnection* InParent)
@@ -1651,12 +1703,11 @@ FNetLevelVisibilityTransactionId UNetConnection::UpdateLevelStreamStatusChangedT
 	{
 		ClientVisibleLevelNames.Remove(PackageName);
 		ClientMakingVisibleLevelNames.Remove(PackageName);
-#if UE_WITH_IRIS
 		if (UReplicationSystem* ReplicationSystem = Driver->GetReplicationSystem())
 		{
 			if (const ULevel* Level = LevelObject->GetLoadedLevel())
 			{
-				const UReplicationBridge* ReplicationBridge = ReplicationSystem->GetReplicationBridge();
+				const UObjectReplicationBridge* ReplicationBridge = ReplicationSystem->GetReplicationBridge();
 				if (UE::Net::FNetObjectGroupHandle GroupHandle = ReplicationBridge->GetLevelGroup(Level); GroupHandle.IsValid())
 				{
 					ReplicationSystem->SetGroupFilterStatus(GroupHandle, GetConnectionHandle().GetParentConnectionId(), UE::Net::ENetFilterStatus::Disallow);
@@ -1664,7 +1715,6 @@ FNetLevelVisibilityTransactionId UNetConnection::UpdateLevelStreamStatusChangedT
 			}
 		}
 		else
-#endif
 		{
 			UpdateCachedLevelVisibility(PackageName);
 		}
@@ -1804,7 +1854,6 @@ void UNetConnection::UpdateLevelVisibilityInternal(const FUpdateLevelVisibilityL
 			// when the streaming level is loaded, so mark them active for this connection
 			UWorld* LevelWorld = nullptr;
 
-#if UE_WITH_IRIS
 			if (UReplicationSystem* ReplicationSystem = Driver->GetReplicationSystem())
 			{
 				// We need to be careful here if the server would load a level after the client, 
@@ -1812,7 +1861,7 @@ void UNetConnection::UpdateLevelVisibilityInternal(const FUpdateLevelVisibilityL
 				const ULevel* Level = VisibilityResult.StreamingLevel ? VisibilityResult.StreamingLevel->GetLoadedLevel() : nullptr;
 				if (Level)
 				{
-					const UReplicationBridge* ReplicationBridge = ReplicationSystem->GetReplicationBridge();
+					const UObjectReplicationBridge* ReplicationBridge = ReplicationSystem->GetReplicationBridge();
 					if (UE::Net::FNetObjectGroupHandle GroupHandle = ReplicationBridge->GetLevelGroup(Level); GroupHandle.IsValid())
 					{
 						ReplicationSystem->SetGroupFilterStatus(GroupHandle, GetConnectionHandle().GetParentConnectionId(), UE::Net::ENetFilterStatus::Allow);
@@ -1820,7 +1869,6 @@ void UNetConnection::UpdateLevelVisibilityInternal(const FUpdateLevelVisibilityL
 				}
 			}
 			else 
-#endif // UE_WITH_IRIS
 			{
 				LevelWorld = VisibilityResult.Package ? (UWorld*)FindObjectWithOuter(VisibilityResult.Package, UWorld::StaticClass()) : nullptr;
 
@@ -1899,7 +1947,6 @@ void UNetConnection::UpdateLevelVisibilityInternal(const FUpdateLevelVisibilityL
 			ReplicationConnectionDriver->NotifyClientVisibleLevelNamesRemove(LevelVisibility.PackageName);
 		}
 
-#if UE_WITH_IRIS
 		if (UReplicationSystem* ReplicationSystem = Driver->GetReplicationSystem())
 		{
 			// See if the level is loaded, if it is disable filtering, if not filter should already be removed
@@ -1910,7 +1957,7 @@ void UNetConnection::UpdateLevelVisibilityInternal(const FUpdateLevelVisibilityL
 					// $IRIS: $TODO: Implement forced scope-update for a group/connection to ensure that we treat replicated objects as destroyed if the filter status of a level is disabled/enabled on the same frame
 					// The reason for this is that the client currently destroys the instances rather then managing this through the replication system
 					// If we implement a way to re-instantiate instances on the client we might be able to persist the state
-					const UReplicationBridge* ReplicationBridge = ReplicationSystem->GetReplicationBridge();
+					const UObjectReplicationBridge* ReplicationBridge = ReplicationSystem->GetReplicationBridge();
 					if (UE::Net::FNetObjectGroupHandle GroupHandle = ReplicationBridge->GetLevelGroup(Level); GroupHandle.IsValid())
 					{
 						ReplicationSystem->SetGroupFilterStatus(GroupHandle, GetConnectionHandle().GetParentConnectionId(), UE::Net::ENetFilterStatus::Disallow);
@@ -1918,7 +1965,6 @@ void UNetConnection::UpdateLevelVisibilityInternal(const FUpdateLevelVisibilityL
 				}
 			}
 		}
-#endif // UE_WITH_IRIS
 
 		QUICK_SCOPE_CYCLE_COUNTER(STAT_NetUpdateLevelVisibility_LevelUnloadChannelClose);
 
@@ -1931,6 +1977,7 @@ void UNetConnection::UpdateLevelVisibilityInternal(const FUpdateLevelVisibilityL
 
 			if (Channel->Actor && Channel->Actor->GetLevel() && Channel->Actor->GetLevel()->GetOutermost()->GetFName() == LevelVisibility.PackageName)
 			{
+				It.RemoveCurrent(); // Remove safely here since Channel->Close will remove unsafely
 				Channel->Close(EChannelCloseReason::LevelUnloaded);
 			}
 		}
@@ -1963,7 +2010,14 @@ void UNetConnection::SetClientWorldPackageName(FName NewClientWorldPackageName)
 {
 	ClientWorldPackageName = NewClientWorldPackageName;
 	
-	UpdateAllCachedLevelVisibility();
+	if (Driver->IsUsingIrisReplication())
+	{
+		Driver->UpdateGroupFilterStatusForAllLevelsForConnection(GetConnectionHandle());
+	}
+	else
+	{
+		UpdateAllCachedLevelVisibility();
+	}
 }
 
 void UNetConnection::ValidateSendBuffer()
@@ -2185,6 +2239,9 @@ void UNetConnection::PostTickDispatch()
 
 		FlushPacketOrderCache(/*bFlushWholeCache=*/true);
 		PacketAnalytics.Tick();
+
+		// Make sure to clear the AckPacketId for the next frame
+		OutFirstAckPacketId = -1;
 	}
 
 	if (RPCDoS.IsValid() && bIsServer && !IsReplay())
@@ -2364,14 +2421,13 @@ void UNetConnection::FlushNet(bool bIgnoreSimulation)
 
 		// Send now.
 #if DO_ENABLE_NET_TEST
-
 		bool bWasPacketEmulated(false);
 
 		// if the connection is closing/being destroyed/etc we need to send immediately regardless of settings
 		// because we won't be around to send it delayed
 		if (GetConnectionState() != USOCK_Closed && !IsGarbageCollecting() && !bIgnoreSimulation && !IsInternalAck())
 		{
-			bWasPacketEmulated = CheckOutgoingPacketEmulation(Traits);
+			bWasPacketEmulated = CheckOutgoingPacketEmulation(PacketSentTimeInS, Traits);
 		}
 
 		if (!bWasPacketEmulated)
@@ -2463,16 +2519,26 @@ void UNetConnection::FlushNet(bool bIgnoreSimulation)
 }
 
 #if DO_ENABLE_NET_TEST
-bool UNetConnection::CheckOutgoingPacketEmulation(FOutPacketTraits& Traits)
+bool UNetConnection::CheckOutgoingPacketEmulation(double CurrentTimeInS, FOutPacketTraits& Traits)
 {
 	if (ShouldDropOutgoingPacketForLossSimulation(SendBuffer.GetNumBits()))
 	{
-		UE_LOG(LogNet, VeryVerbose, TEXT("Dropping outgoing packet at %f"), FPlatformTime::Seconds());
+		UE_LOG(LogNet, VeryVerbose, TEXT("Dropping outgoing packet at %f"), CurrentTimeInS);
 		return true;
 	}
-	else if (PacketSimulationSettings.PktOrder)
+
+	if (PacketSimulationSettings.PktFrameDelay > 0)
 	{
-		FDelayedPacket& B = *(new(Delayed)FDelayedPacket(SendBuffer.GetData(), SendBuffer.GetNumBits(), Traits));
+		FDelayedPacket& DelayedPacket = Delayed.Emplace_GetRef(FDelayedPacket(SendBuffer.GetData(), SendBuffer.GetNumBits(), Traits));
+		DelayedPacket.DelayFrameCount = PacketSimulationSettings.PktFrameDelay;
+
+		// No more emulation applied
+		return true;
+	}
+
+	if (PacketSimulationSettings.PktOrder)
+	{
+		Delayed.Emplace(SendBuffer.GetData(), SendBuffer.GetNumBits(), Traits);
 
 		for (int32 i = Delayed.Num() - 1; i >= 0; i--)
 		{
@@ -2490,11 +2556,14 @@ bool UNetConnection::CheckOutgoingPacketEmulation(FOutPacketTraits& Traits)
 
 		return true;
 	}
-	else if (PacketSimulationSettings.PktJitter != 0)
+
+	FDelayedPacket* DelayedPacket = nullptr;
+
+	if (PacketSimulationSettings.PktJitter != 0)
 	{
 		bSendDelayedPacketsOutofOrder = true;
 
-		FDelayedPacket& B = *(new(Delayed)FDelayedPacket(SendBuffer.GetData(), SendBuffer.GetNumBits(), Traits));
+		DelayedPacket = &(Delayed.Emplace_GetRef(FDelayedPacket(SendBuffer.GetData(), SendBuffer.GetNumBits(), Traits)));
 
 		// In order to cause jitter, send one packet at min latency and the next packet at high latency
 		bool bIsLowLatency = (OutPacketId % 2) == 0;
@@ -2504,48 +2573,55 @@ bool UNetConnection::CheckOutgoingPacketEmulation(FOutPacketTraits& Traits)
 			// ExtraLag goes from [PktLagMin, PktLagMin+PktLagVariance]
 			const double LagVariance = 2.0f * (FMath::FRand() - 0.5f) * double(PacketSimulationSettings.PktLagVariance);
 			const double ExtraLag = (double(PacketSimulationSettings.PktLagMin) + LagVariance) / 1000.f;
-			B.SendTime = FPlatformTime::Seconds() + ExtraLag;
+			DelayedPacket->SendTime = CurrentTimeInS + ExtraLag;
 		}
 		else
 		{
 			// ExtraLag goes from [PktLagMin+PktJitter, PktLagMin+PktJitter+PktLagVariance]
 			const double LagVariance = 2.0f * (FMath::FRand() - 0.5f) * double(PacketSimulationSettings.PktLagVariance);
 			const double ExtraLag = (double(PacketSimulationSettings.PktLagMin + PacketSimulationSettings.PktJitter) + LagVariance) / 1000.f;
-			B.SendTime = FPlatformTime::Seconds() + ExtraLag;
+			DelayedPacket->SendTime = CurrentTimeInS + ExtraLag;
 		}
 	}
 	else if (PacketSimulationSettings.PktLag)
 	{
-		FDelayedPacket& B = *(new(Delayed)FDelayedPacket(SendBuffer.GetData(), SendBuffer.GetNumBits(), Traits));
+		DelayedPacket = &(Delayed.Emplace_GetRef(FDelayedPacket(SendBuffer.GetData(), SendBuffer.GetNumBits(), Traits)));
 
 		// ExtraLag goes from PktLag + [-PktLagVariance, PktLagVariance]
 		const double LagVariance = 2.0f * (FMath::FRand() - 0.5f) * double(PacketSimulationSettings.PktLagVariance);
 		const double ExtraLag = (double(PacketSimulationSettings.PktLag) + LagVariance) / 1000.f;
-		B.SendTime = FPlatformTime::Seconds() + ExtraLag;
-
-		return true;
-
+		DelayedPacket->SendTime = CurrentTimeInS + ExtraLag;
 	}
 	else if (PacketSimulationSettings.PktLagMin > 0 || PacketSimulationSettings.PktLagMax > 0)
 	{
-		FDelayedPacket& B = *(new(Delayed)FDelayedPacket(SendBuffer.GetData(), SendBuffer.GetNumBits(), Traits));
+		DelayedPacket = &(Delayed.Emplace_GetRef(FDelayedPacket(SendBuffer.GetData(), SendBuffer.GetNumBits(), Traits)));
 
 		// ExtraLag goes from [PktLagMin, PktLagMax]
 		const double LagVariance = FMath::FRand() * double(PacketSimulationSettings.PktLagMax - PacketSimulationSettings.PktLagMin);
 		const double ExtraLag = (double(PacketSimulationSettings.PktLagMin) + LagVariance) / 1000.f;
-		B.SendTime = FPlatformTime::Seconds() + ExtraLag;
-		
-		return true;
-	}
-	else if (PacketSimulationSettings.PktFrameDelay > 0)
-	{
-		FDelayedPacket& B = *(new(Delayed)FDelayedPacket(SendBuffer.GetData(), SendBuffer.GetNumBits(), Traits));
-		B.DelayFrameCount = PacketSimulationSettings.PktFrameDelay;
-		
-		return true;
+		DelayedPacket->SendTime = CurrentTimeInS + ExtraLag;
 	}
 
-	return false;
+	// Delay the packet until the next buffer flush or later
+	if (PacketSimulationSettings.PktBufferBloatInMS > 0)
+	{
+		if (!DelayedPacket)
+		{
+			DelayedPacket = &(Delayed.Emplace_GetRef(FDelayedPacket(SendBuffer.GetData(), SendBuffer.GetNumBits(), Traits)));
+		}
+
+		if (NextBufferBloatFlushOut < CurrentTimeInS && CurrentTimeInS >= NextBufferBloatActiveTimeOut)
+		{
+			// Find the time at which we flush all delayed packets, and the next time we restart the buffer bloat accumulation
+			NextBufferBloatFlushOut = CurrentTimeInS + (PacketSimulationSettings.PktBufferBloatInMS/ 1000.0);
+			NextBufferBloatActiveTimeOut = NextBufferBloatFlushOut + (BufferBloatCooldownTimeInMS / 1000.0);
+		}
+
+		// Only keep the latest delayed time
+		DelayedPacket->SendTime = FMath::Max(NextBufferBloatFlushOut, DelayedPacket->SendTime);
+	}
+	
+	return DelayedPacket != nullptr;
 }
 #endif
 
@@ -2611,12 +2687,24 @@ void UNetConnection::ReceivedAck(int32 AckPacketId, FChannelsToClose& OutChannel
 	// Advance OutAckPacketId
 	OutAckPacketId = AckPacketId;
 
+	// Store the first Ack we received in the packet
+	if (OutFirstAckPacketId == -1)
+	{
+		OutFirstAckPacketId = AckPacketId;
+
+		// On the first ACK of the first packet of a frame, reset the RawPing
+		if (InPacketsThisFrame == 1)
+		{
+			RawPingInSeconds = 0.0;
+		}
+	}
+
 	// Process the bunch.
 	LastRecvAckTimestamp = Driver->GetElapsedTime();
 
 	PacketAnalytics.TrackAck(AckPacketId);
 
-	if (PackageMap != NULL)
+	if (PackageMap)
 	{
 		PackageMap->ReceivedAck( AckPacketId );
 	}
@@ -2877,48 +2965,62 @@ bool UNetConnection::ReadPacketInfo(FBitReader& Reader, bool bHasPacketInfoPaylo
 		return false;
 	}
 
-	// Update ping
-	// At this time we have updated OutAckPacketId to the latest received ack.
-	const int32 Index = OutAckPacketId & (UE_ARRAY_COUNT(OutLagPacketId)-1);
-
-	if ( OutLagPacketId[Index] == OutAckPacketId )
+	if (OutFirstAckPacketId == -1)
 	{
-		OutLagPacketId[Index] = -1;		// Only use the ack once
+		// This means we received a packet without new ACKs in it.
+		// Continue reading it but we don't need to update the Ping.
+		return true;
+	}
 
-#if !UE_BUILD_SHIPPING
-		if ( CVarPingDisplayServerTime.GetValueOnAnyThread() > 0 )
+	// Find the received time of the packet
+	double PacketReceiveTime = 0.0;
+	FTimespan& RecvTimespan = LastOSReceiveTime.Timestamp;
+
+	if (!RecvTimespan.IsZero() && Driver != nullptr && CVarPingUsePacketRecvTime.GetValueOnAnyThread())
+	{
+		if (bIsOSReceiveTimeLocal)
 		{
-			UE_LOG( LogNetTraffic, Warning, TEXT( "ServerFrameTime: %2.2f" ), ServerFrameTime * 1000.0f );
+			PacketReceiveTime = RecvTimespan.GetTotalSeconds();
 		}
-#endif
-
-		double PacketReceiveTime = 0.0;
-		FTimespan& RecvTimespan = LastOSReceiveTime.Timestamp;
-
-		if (!RecvTimespan.IsZero() && Driver != nullptr && CVarPingUsePacketRecvTime.GetValueOnAnyThread())
+		else if (ISocketSubsystem* SocketSubsystem = Driver->GetSocketSubsystem())
 		{
-			if (bIsOSReceiveTimeLocal)
-			{
-				PacketReceiveTime = RecvTimespan.GetTotalSeconds();
-			}
-			else if (ISocketSubsystem* SocketSubsystem = Driver->GetSocketSubsystem())
-			{
-				PacketReceiveTime = SocketSubsystem->TranslatePacketTimestamp(LastOSReceiveTime);
-			}
+			PacketReceiveTime = SocketSubsystem->TranslatePacketTimestamp(LastOSReceiveTime);
+		}
+	}
+
+	// Use the driver's LastTickDispatchRealtime because it is set closer to the beginning of the frame - we don't care about the time so far of the current frame to process the packet
+	// This time needs to be a realtime value based on FPlatformTime::Seconds so that it's compatible with the packet send time.
+	const double CurrentTime = (PacketReceiveTime != 0.0 ? PacketReceiveTime : Driver->LastTickDispatchRealtime);
+
+	// Update ping
+
+	const bool bExcludeFrameTime = !!CVarPingExcludeFrameTime.GetValueOnAnyThread();
+
+	// Go trought all the ACKs we received
+	for (int32 AckId = OutFirstAckPacketId; AckId <= OutAckPacketId; ++AckId)
+	{
+		// Map the Id to the Index(0-255) storing the sent time 
+		const int32 AckIndex = AckId & (UE_ARRAY_COUNT(OutLagPacketId) - 1);
+		
+		if (OutLagPacketId[AckIndex] != AckId)
+		{
+			// The Ids were already processed, nothing more to do here
+			return true;
 		}
 
+		// Clear the id to tell it was processed.
+		OutLagPacketId[AckIndex] = -1;
 
-		// Use FApp's time because it is set closer to the beginning of the frame - we don't care about the time so far of the current frame to process the packet
-		const bool bExcludeFrameTime = !!CVarPingExcludeFrameTime.GetValueOnAnyThread();
-		const double CurrentTime	= (PacketReceiveTime != 0.0 ? PacketReceiveTime : FApp::GetCurrentTime());
-		const double RTT			= (CurrentTime - OutLagTime[Index]);
+		const double PacketSendTime = OutLagTime[AckIndex];
+		const double RTT			= (CurrentTime - PacketSendTime);
 		const double RTTExclFrame	= RTT - (bExcludeFrameTime ? ServerFrameTime : 0.0);
-		const double NewLag			= FMath::Max(RTTExclFrame, 0.0);
+		const double PacketPing		= FMath::Max(RTTExclFrame, 0.0);
 
-		//UE_LOG( LogNet, Warning, TEXT( "Out: %i, InRemote: %i, Saturation: %f" ), OutBytesPerSecondHistory[Index], RemoteInKBytesPerSecond, RemoteSaturation );
-
-		LagAcc += NewLag;
+		LagAcc += PacketPing;
 		LagCount++;
+
+		// Keep the highest ping as the RawPing value for this frame
+		RawPingInSeconds = FMath::Max(RawPingInSeconds, PacketPing);
 
 		if (PlayerController)
 		{
@@ -2926,13 +3028,13 @@ bool UNetConnection::ReadPacketInfo(FBitReader& Reader, bool bHasPacketInfoPaylo
 			UE_CLOG(PlayerController.IsRemote(), LogNet, Warning, TEXT("%hs: PlayerController is unexpectedly a RemoteObject"), __func__);
 			if (!PlayerController.IsRemote())
 			{
-				PlayerController->UpdatePing(NewLag);
+				PlayerController->UpdatePing(PacketPing);
 			}
 		}
 
 		if (NetPing.IsValid())
 		{
-			NetPing->UpdatePing(EPingType::RoundTrip, CurrentTime, NewLag);
+			NetPing->UpdatePing(EPingType::RoundTrip, CurrentTime, PacketPing);
 			NetPing->UpdatePing(EPingType::RoundTripExclFrame, CurrentTime, FMath::Max(RTT, 0.0));
 		}
 
@@ -2941,6 +3043,8 @@ bool UNetConnection::ReadPacketInfo(FBitReader& Reader, bool bHasPacketInfoPaylo
 			NetworkCongestionControl.GetValue().OnAck({ CurrentTime, OutAckPacketId });
 		}
 	}
+
+	OutFirstAckPacketId = -1;
 
 	return true;
 }
@@ -2973,6 +3077,69 @@ FNetworkGUID UNetConnection::GetActorGUIDFromOpenBunch(FInBunch& Bunch)
 	return ActorGUID;
 }
 
+#if DO_ENABLE_NET_TEST
+bool UNetConnection::CheckIncomingPacketEmulation(double CurrentTimeInS, FBitReader& Reader)
+{
+	if (PacketSimulationSettings.PktIncomingLoss)
+	{
+		if (FMath::FRand() * 100.f < PacketSimulationSettings.PktIncomingLoss)
+		{
+			UE_LOG(LogNet, VeryVerbose, TEXT("Dropped incoming packet at %f"), CurrentTimeInS);
+			return true;
+		}
+	}
+
+	FDelayedIncomingPacket* DelayedPacket = nullptr;
+
+	if (PacketSimulationSettings.PktIncomingLagMin > 0 || PacketSimulationSettings.PktIncomingLagMax > 0)
+	{
+		// ExtraLagInSec goes from [PktIncomingLagMin, PktIncomingLagMax]
+		const double LagVarianceInMS = FMath::FRand() * double(PacketSimulationSettings.PktIncomingLagMax - PacketSimulationSettings.PktIncomingLagMin);
+		const double ExtraLagInSec = (double(PacketSimulationSettings.PktIncomingLagMin) + LagVarianceInMS) / 1000.f;
+
+		DelayedPacket = &(DelayedIncomingPackets.AddDefaulted_GetRef());
+
+		DelayedPacket->PacketData = MakeUnique<FBitReader>(Reader);
+		DelayedPacket->ReinjectionTime = CurrentTimeInS + ExtraLagInSec;
+
+		UE_LOG(LogNet, VeryVerbose, TEXT("Delaying incoming packet for %f seconds"), ExtraLagInSec);
+	}
+	else if (PacketSimulationSettings.PktIncomingFrameDelay)
+	{
+		DelayedPacket = &(DelayedIncomingPackets.AddDefaulted_GetRef());
+
+		DelayedPacket->PacketData = MakeUnique<FBitReader>(Reader);
+		DelayedPacket->ReinjectionFrameCount = PacketSimulationSettings.PktIncomingFrameDelay;
+
+		UE_LOG(LogNet, VeryVerbose, TEXT("Delaying incoming packet for %u frames"), PacketSimulationSettings.PktIncomingFrameDelay);
+
+		// Not compatible with BufferBloat
+		return true;
+	}
+
+	if (PacketSimulationSettings.PktIncomingBufferBloatInMS > 0)
+	{
+		if (!DelayedPacket)
+		{
+			DelayedPacket = &(DelayedIncomingPackets.AddDefaulted_GetRef());
+			DelayedPacket->PacketData = MakeUnique<FBitReader>(Reader);
+		}
+
+		if (NextBufferBloatFlushIn < CurrentTimeInS && CurrentTimeInS >= NextBufferBloatActiveTimeIn)
+		{
+			NextBufferBloatFlushIn = CurrentTimeInS + (PacketSimulationSettings.PktIncomingBufferBloatInMS / 1000.f);
+			NextBufferBloatActiveTimeIn = NextBufferBloatFlushIn + (BufferBloatCooldownTimeInMS / 1000.0);
+		}
+
+		// Only keep the latest delayed time
+		DelayedPacket->ReinjectionTime = FMath::Max(NextBufferBloatFlushIn, DelayedPacket->ReinjectionTime);
+	}
+
+	return DelayedPacket != nullptr;
+
+}
+#endif //DO_ENABLE_NET_TEST
+
 void UNetConnection::ReceivedPacket( FBitReader& Reader, bool bIsReinjectedPacket, bool bDispatchPacket )
 {
 	using namespace UE::Net;
@@ -2987,42 +3154,17 @@ void UNetConnection::ReceivedPacket( FBitReader& Reader, bool bIsReinjectedPacke
 		return;
 	}
 
+	// Record the packet time to the histogram
+	const double CurrentReceiveTimeInS = FPlatformTime::Seconds();
+
 #if DO_ENABLE_NET_TEST
 	if (!IsInternalAck() && !bIsReinjectingDelayedPackets)
 	{
-		if (PacketSimulationSettings.PktIncomingLoss)
+		const bool bIsPackedEmulated = CheckIncomingPacketEmulation(CurrentReceiveTimeInS, Reader);
+
+		if (bIsPackedEmulated)
 		{
-			if (FMath::FRand() * 100.f < PacketSimulationSettings.PktIncomingLoss)
-			{
-				UE_LOG(LogNet, VeryVerbose, TEXT("Dropped incoming packet at %f"), FPlatformTime::Seconds());
-				return;
-			}
-
-		}
-		if (PacketSimulationSettings.PktIncomingLagMin > 0 || PacketSimulationSettings.PktIncomingLagMax > 0)
-		{
-			// ExtraLagInSec goes from [PktIncomingLagMin, PktIncomingLagMax]
-			const double LagVarianceInMS = FMath::FRand() * double(PacketSimulationSettings.PktIncomingLagMax - PacketSimulationSettings.PktIncomingLagMin);
-			const double ExtraLagInSec = (double(PacketSimulationSettings.PktIncomingLagMin) + LagVarianceInMS) / 1000.f;
-
-			FDelayedIncomingPacket DelayedPacket;
-			DelayedPacket.PacketData = MakeUnique<FBitReader>(Reader);
-			DelayedPacket.ReinjectionTime = FPlatformTime::Seconds() + ExtraLagInSec;
-
-			DelayedIncomingPackets.Emplace(MoveTemp(DelayedPacket));
-
-			UE_LOG(LogNet, VeryVerbose, TEXT("Delaying incoming packet for %f seconds"), ExtraLagInSec);
-			return;
-		}
-		else if (PacketSimulationSettings.PktIncomingFrameDelay)
-		{
-			FDelayedIncomingPacket DelayedPacket;
-			DelayedPacket.PacketData = MakeUnique<FBitReader>(Reader);
-			DelayedPacket.ReinjectionFrameCount = PacketSimulationSettings.PktIncomingFrameDelay;
-
-			DelayedIncomingPackets.Emplace(MoveTemp(DelayedPacket));
-
-			UE_LOG(LogNet, VeryVerbose, TEXT("Delaying incoming packet for %u frames"), PacketSimulationSettings.PktIncomingFrameDelay);
+			// Packet was delayed or dropped, nothing to do here anymore
 			return;
 		}
 	}
@@ -3032,9 +3174,6 @@ void UNetConnection::ReceivedPacket( FBitReader& Reader, bool bIsReinjectedPacke
 	FBitReaderMark ResetReaderMark(Reader);
 
 	ValidateSendBuffer();
-
-	// Record the packet time to the histogram
-	const double CurrentReceiveTimeInS = FPlatformTime::Seconds();
 
 	if (!bIsReinjectedPacket)
 	{
@@ -3107,6 +3246,7 @@ void UNetConnection::ReceivedPacket( FBitReader& Reader, bool bIsReinjectedPacke
 
 		const int32 PacketSequenceDelta = PacketNotify.GetSequenceDelta(Header);
 
+		// If the packetID is higher then the last one
 		if (PacketSequenceDelta > 0)
 		{
 			const bool bPacketOrderCacheActive = !bFlushingPacketOrderCache && PacketOrderCache.IsSet();
@@ -3116,7 +3256,7 @@ void UNetConnection::ReceivedPacket( FBitReader& Reader, bool bIsReinjectedPacke
 
 			const int32 MissingPacketCount = PacketSequenceDelta - 1;
 
-			// Cache the packet if we are already caching, and begin caching if we just encountered a missing sequence, within range
+			// If there is a gap in the Id sequence, cache the packet so they can be processed in the right order
 			if (bFillingPacketOrderCache || (bCheckForMissingSequence && MissingPacketCount > 0 && MissingPacketCount <= MaxMissingPackets))
 			{
 				int32 LinearCacheIdx = PacketSequenceDelta - 1;
@@ -3202,11 +3342,6 @@ void UNetConnection::ReceivedPacket( FBitReader& Reader, bool bIsReinjectedPacke
 				return;
 			}
 
-			if (MissingPacketCount > 10)
-			{
-				UE_LOG(LogNetTraffic, Verbose, TEXT("High single frame packet loss. PacketsLost: %i %s" ), MissingPacketCount, *Describe());
-			}
-
 			InPacketsLost += MissingPacketCount;
 			InTotalPacketsLost += MissingPacketCount;
 			Driver->InPacketsLost += MissingPacketCount;
@@ -3217,6 +3352,7 @@ void UNetConnection::ReceivedPacket( FBitReader& Reader, bool bIsReinjectedPacke
 
 			PacketAnalytics.TrackInPacket(InPacketId, MissingPacketCount);
 		}
+		// PacketID was earlier then a previously read packet, drop it entirely because it is now obsolete
 		else
 		{
 			TotalOutOfOrderPacketsLost++;
@@ -3329,9 +3465,12 @@ void UNetConnection::ReceivedPacket( FBitReader& Reader, bool bIsReinjectedPacke
 			++Driver->OutTotalAcks;
 		}
 
-		// We do want to let the other side know about the ack, so even if there are no other outgoing data when we tick the connection we will send an ackpacket.
-		TimeSensitive = 1;
-		++HasDirtyAcks;
+		if (Driver->IsSendingImmediateAcks())
+		{
+			// If enabled, we want to let the other side know about the ack, so even if there are no other outgoing data when we tick the connection we will send an ackpacket.
+			TimeSensitive = 1;
+			++HasDirtyAcks;
+		}
 	}
 
 	// Flush trace content collector
@@ -3950,7 +4089,6 @@ void UNetConnection::DispatchPacket( FBitReader& Reader, int32 PacketId, bool& b
 				else
 				{
 					UE_LOG(LogNetTraffic, Error, TEXT("Received corrupted packet data with SequenceId: %d from server %s"), PacketId, *LowLevelGetRemoteAddress());
-#if UE_WITH_IRIS
 					// If Iris reports errors they are unrecoverable.
 					if (Driver->GetReplicationSystem() != nullptr)
 					{
@@ -3958,7 +4096,6 @@ void UNetConnection::DispatchPacket( FBitReader& Reader, int32 PacketId, bool& b
 						Close(AddToAndConsumeChainResultPtr(Bunch.ExtendedError, ENetCloseResult::CorruptData));
 						return;
 					}
-#endif
 				}
 			}
 			// In replay, if the bunch generated an error but the channel isn't actually open, clean it up so the channel index remains free
@@ -4988,7 +5125,6 @@ void UNetConnection::HandleClientPlayer( APlayerController *PC, UNetConnection* 
 	PlayerController = PC;
 	OwningActor = PC;
 
-#if UE_WITH_IRIS
 	{
 		// Enable replication
 		if (UReplicationSystem* ReplicationSystem = Driver->GetReplicationSystem())
@@ -4996,7 +5132,6 @@ void UNetConnection::HandleClientPlayer( APlayerController *PC, UNetConnection* 
 			ReplicationSystem->SetReplicationEnabledForConnection(GetConnectionHandle().GetParentConnectionId(), true);
 		}
 	}
-#endif // UE_WITH_IRIS
 
 	UWorld* World = PlayerController->GetWorld();
 	// if we have already loaded some sublevels, tell the server about them
@@ -5037,6 +5172,112 @@ void UNetConnection::HandleClientPlayer( APlayerController *PC, UNetConnection* 
 	NotifyConnectionUpdated();
 }
 
+UChildConnection* UNetConnection::GetChildConnectionWithNetPlayerIndex(const int32 NetPlayerIndex)
+{
+	TObjectPtr<UChildConnection>* ChildConnectionPtr = ChildrenLookup.Find(NetPlayerIndex);
+	if (!ChildConnectionPtr)
+	{
+		return nullptr;
+	}
+
+	UChildConnection* ChildConnection = *ChildConnectionPtr;
+
+	ensure(!ChildConnection->PlayerController || (ChildConnection->PlayerController && ChildConnection->PlayerController->NetPlayerIndex == NetPlayerIndex));
+	return ChildConnection;
+}
+
+bool UNetConnection::GetNetPlayerIndex(UChildConnection* ChildConnection, int32* OutNetPlayerIndex)
+{
+	if (OutNetPlayerIndex == nullptr)
+	{
+		return false;
+	}
+
+	for (TPair<int32, TObjectPtr<UChildConnection>>& Pair : ChildrenLookup)
+	{
+		if (Pair.Value == ChildConnection)
+		{
+			*OutNetPlayerIndex = Pair.Key;
+			return true;
+		}
+	}
+
+	return false;
+}
+
+UChildConnection* UNetConnection::CreateChild(int32* OutNetPlayerIndex)
+{
+	const int32 NetPlayerIndex = NextServerNetPlayerIndex;
+	NextServerNetPlayerIndex++;
+
+	UE_LOG(LogNet, Log, TEXT("[%s:%s] Assigning NetPlayerIndex %d to a new child connection."), *GetNameSafe(GetDriver()), *GetName(), NetPlayerIndex);
+
+	UChildConnection* ChildConnection = CreateChildWithNetPlayerIndex(NetPlayerIndex);
+
+	if (OutNetPlayerIndex)
+	{
+		*OutNetPlayerIndex = NetPlayerIndex;
+	}
+
+	return ChildConnection;
+}
+
+UChildConnection* UNetConnection::CreateChildWithNetPlayerIndex(int32 NetPlayerIndex)
+{
+	// A NetPlayerIndex of 0 is reserved for the parent connection so the NetPlayerIndex for
+	// child connections should always begin at 1.
+	ensure(NetPlayerIndex > 0);
+
+	UChildConnection* ChildConnection = NewObject<UChildConnection>(GetTransientPackage(), GetDriver()->ChildNetConnectionClass);
+	ChildConnection->InitChildConnection(GetDriver(), this);
+	
+	UE_LOG(LogNet, Log, TEXT("[%s:%s] Creating child connection %s NetPlayerIndex %d"), *GetNameSafe(GetDriver()), *GetName(), *GetNameSafe(ChildConnection), NetPlayerIndex);
+	
+	ensure(Children.Find(ChildConnection) == INDEX_NONE);
+	Children.Add(ChildConnection);
+
+	ensure(!ChildrenLookup.Contains(NetPlayerIndex));
+	ChildrenLookup.Add(NetPlayerIndex, ChildConnection);
+
+	return ChildConnection;
+}
+
+void UNetConnection::RemoveChild(UChildConnection* ChildConnection)
+{
+	ensure(Children.Find(ChildConnection) != INDEX_NONE);
+
+	Children.Remove(ChildConnection);
+		
+	int32 NetPlayerIndexToRemove = -1;
+
+	if (PlayerController && ChildConnection->PlayerController)
+	{
+		NetPlayerIndexToRemove = ChildConnection->PlayerController->NetPlayerIndex;
+	}
+	else
+	{
+		for (TPair<int32, TObjectPtr<UChildConnection>>& Pair : ChildrenLookup)
+		{
+			if (Pair.Value == ChildConnection)
+			{
+				NetPlayerIndexToRemove = Pair.Key;
+				break;
+			}
+		}
+	}
+	
+	UE_LOG(LogNet, Log, TEXT("Removing child connection %s from parent connection %s using NetPlayerIndex %d."), *GetNameSafe(ChildConnection), *GetNameSafe(this), NetPlayerIndexToRemove);
+
+	if (NetPlayerIndexToRemove >= 0)
+	{
+		// A NetPlayerIndex of 0 is reserved for the parent connection so it should never be found in the lookup table.
+		ensure(NetPlayerIndexToRemove > 0);
+
+		ensure(ChildrenLookup.Contains(NetPlayerIndexToRemove) && *ChildrenLookup.Find(NetPlayerIndexToRemove) == ChildConnection);
+		ChildrenLookup.Remove(NetPlayerIndexToRemove);
+	}
+}
+
 void UChildConnection::HandleClientPlayer(APlayerController* PC, UNetConnection* NetConnection)
 {
 	ULocalPlayer* NewPlayer = NULL;
@@ -5046,11 +5287,11 @@ void UChildConnection::HandleClientPlayer(APlayerController* PC, UNetConnection*
 	}
 	else
 	{
-		// find the first player that doesn't already have a connection
-		uint8 CurrentIndex = 0;
-		for (FLocalPlayerIterator It(GEngine, Driver->GetWorld()); It; ++It, CurrentIndex++)
+		// Find the local player with the same split screen identifier as the new player controller.
+		for (FLocalPlayerIterator It(GEngine, Driver->GetWorld()); It; ++It)
 		{
-			if (CurrentIndex == PC->NetPlayerIndex)
+			ULocalPlayer* LocalPlayer = *It;
+			if (PC->GetLocalPlayerConnectionIdentifier() == LocalPlayer->GetConnectionIdentifier())
 			{
 				NewPlayer = *It;
 				break;
@@ -5428,7 +5669,6 @@ void UNetConnection::SetClientLoginState( const EClientLoginState::Type NewState
 				TEXT("UNetConnection::SetClientLoginState: State changing from %s to %s"),
 				EClientLoginState::ToString(ClientLoginState), EClientLoginState::ToString(NewState));
 
-#if UE_WITH_IRIS
 	if (UReplicationSystem* ReplicationSystem = Driver->GetReplicationSystem())
 	{
 		if (NewState == EClientLoginState::ReceivedJoin)
@@ -5437,7 +5677,6 @@ void UNetConnection::SetClientLoginState( const EClientLoginState::Type NewState
 			ReplicationSystem->SetReplicationEnabledForConnection(GetConnectionHandle().GetParentConnectionId(), true);
 		}
 	}
-#endif // UE_WITH_IRIS
 
 	ClientLoginState = NewState;
 }

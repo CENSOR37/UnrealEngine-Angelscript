@@ -118,7 +118,7 @@ namespace ELogTimes
 	};
 }
 
-/** Generic axis enum (mirrored for native use in Axis.h). */
+/** Generic axis enum (mirrored for native use in Engine/Source/Runtime/Core/Public/Axis.h). */
 UENUM(BlueprintType, meta=(ScriptName="AxisType"))
 namespace EAxis
 {
@@ -131,7 +131,7 @@ namespace EAxis
 	};
 }
 
-/** Generic axis list enum (mirrored for native use in Axis.h). */
+/** Generic axis list enum (mirrored for native use in Engine/Source/Runtime/Core/Public/Axis.h). */
 UENUM()
 namespace EAxisList
 {
@@ -166,7 +166,7 @@ namespace EAxisList
 	};
 }
 
-/** Describes shape of an interpolation curve (mirrored from InterpCurvePoint.h). */
+/** Describes shape of an interpolation curve (mirrored from Engine/Source/Runtime/Core/Public/Math/InterpCurvePoint.h). */
 UENUM()
 enum EInterpCurveMode : int
 {
@@ -193,6 +193,7 @@ enum EInterpCurveMode : int
 
 /**
  * Describes the format of a each pixel in a graphics buffer.
+ * Mirrored from Engine/Source/Runtime/Core/Public/PixelFormat.h
  * @warning: When you update this, you must add an entry to GPixelFormats(see RenderUtils.cpp)
  * @warning: When you update this, you must add an entries to PixelFormat.h, usually just copy the generated section on the header into EPixelFormat
  * @warning: The *Tools DLLs will also need to be recompiled if the ordering is changed, but should not need code changes.
@@ -317,7 +318,7 @@ enum EPixelFormat : int
 	PF_MAX,
 };
 
-/** Mouse cursor types (mirrored from ICursor.h) */
+/** Mouse cursor types (mirrored from Engine/Source/Runtime/ApplicationCore/Public/GenericPlatform/ICursor.h) */
 UENUM()
 namespace EMouseCursor
 {
@@ -370,7 +371,7 @@ namespace EMouseCursor
 	};
 }
 
-/** A set of numerical unit types supported by the engine. Mirrored from UnitConversion.h */
+/** A set of numerical unit types supported by the engine. Mirrored from Engine/Source/Runtime/Core/Public/Math/UnitConversion.h */
 UENUM(BlueprintType)
 enum class EUnit : uint8
 {
@@ -451,23 +452,8 @@ enum class EUnit : uint8
 };
 
 /**
- * Enum controlling when to emit property change notifications when setting a property value.
- * @note Mirrored from PropertyAccessUtil.h
- */
-UENUM(BlueprintType)
-enum class EPropertyAccessChangeNotifyMode : uint8
-{
-	/** Notify only when a value change has actually occurred */
-	Default,
-	/** Never notify that a value change has occurred */
-	Never,
-	/** Always notify that a value change has occurred, even if the value is unchanged */
-	Always,
-};
-
-/**
  * Enumerates supported message dialog category types.
- * @note Mirrored from GenericPlatformMisc.h
+ * @note Mirrored from Engine/Source/Runtime/Core/Public/GenericPlatform/GenericPlatformMisc.h
  */
 UENUM(BlueprintType)
 enum class EAppMsgCategory : uint8
@@ -480,7 +466,7 @@ enum class EAppMsgCategory : uint8
 
 /**
 * Enum denoting message dialog return types.
-* @note Mirrored from GenericPlatformMisc.h
+* @note Mirrored from Engine/Source/Runtime/Core/Public/GenericPlatform/GenericPlatformMisc.h
 */
 UENUM(BlueprintType)
 namespace EAppReturnType
@@ -500,7 +486,7 @@ namespace EAppReturnType
 
 /**
 * Enum denoting message dialog button choices. Used in combination with EAppReturnType.
-* @note Mirrored from GenericPlatformMisc.h
+* @note Mirrored from Engine/Source/Runtime/Core/Public/GenericPlatform/GenericPlatformMisc.h
 */
 UENUM(BlueprintType)
 namespace EAppMsgType
@@ -523,13 +509,14 @@ namespace EAppMsgType
 
 /**
  * A struct used as stub for deleted ones. 
+ * Mirrored from Engine/Source/Runtime/Core/Public/Misc/FallbackStruct.h
  */
 USTRUCT(noexport, IsAlwaysAccessible, HasDefaults)
 struct FFallbackStruct
 {
 };
 
-/** A globally unique identifier (mirrored from Guid.h) */
+/** A globally unique identifier (mirrored from Engine/Source/Runtime/Core/Public/Misc/Guid.h) */
 USTRUCT(immutable, noexport, BlueprintType, IsAlwaysAccessible, HasDefaults)
 struct FGuid
 {
@@ -703,7 +690,7 @@ struct FVector2D
 	FLargeWorldCoordinatesReal Y;
 };
 
-/** A pair of 3D vectors (mirrored from TwoVectors.h). */
+/** A pair of 3D vectors (mirrored from Engine/Source/Runtime/Core/Public/Math/TwoVectors.h). */
 USTRUCT(immutable, BlueprintType, noexport, IsAlwaysAccessible, HasDefaults)
 struct FTwoVectors
 {
@@ -1025,6 +1012,9 @@ struct FIntPoint
 	int32 Y;
 };
 
+/**
+ * @note The full C++ class is located here: Engine\Source\Runtime\Core\Public\Math\IntPoint.h
+ */
 USTRUCT(immutable, noexport, IsAlwaysAccessible, HasDefaults, HasNoOpConstructor, IsCoreType)
 struct FInt32Point
 {
@@ -1035,6 +1025,9 @@ struct FInt32Point
 	int32 Y;
 };
 
+/**
+ * @note The full C++ class is located here: Engine\Source\Runtime\Core\Public\Math\IntPoint.h
+ */
 USTRUCT(immutable, noexport, IsAlwaysAccessible, HasDefaults, HasNoOpConstructor, IsCoreType)
 struct FInt64Point
 {
@@ -1059,6 +1052,9 @@ struct FUintPoint
 	int32 Y;
 };
 
+/**
+ * @note The full C++ class is located here: Engine\Source\Runtime\Core\Public\Math\IntPoint.h
+ */
 USTRUCT(immutable, noexport, IsAlwaysAccessible, HasDefaults, HasNoOpConstructor, IsCoreType)
 struct FUint32Point
 {
@@ -1069,6 +1065,9 @@ struct FUint32Point
 	int32 Y;
 };
 
+/**
+ * @note The full C++ class is located here: Engine\Source\Runtime\Core\Public\Math\IntPoint.h
+ */
 USTRUCT(immutable, noexport, IsAlwaysAccessible, HasDefaults, HasNoOpConstructor, IsCoreType)
 struct FUint64Point
 {
@@ -1093,6 +1092,10 @@ struct FIntRect
 	FIntPoint Max;
 };
 
+/**
+ * An integer rectangle in 2D space.
+ * @note The full C++ class is located here: Engine\Source\Runtime\Core\Public\Math\IntRect.h
+ */
 USTRUCT(immutable, noexport, IsAlwaysAccessible, HasDefaults, HasNoOpConstructor, IsCoreType)
 struct FInt32Rect
 {
@@ -1103,6 +1106,10 @@ struct FInt32Rect
 	FInt32Point Max;	
 };
 
+/**
+ * An integer rectangle in 2D space.
+ * @note The full C++ class is located here: Engine\Source\Runtime\Core\Public\Math\IntRect.h
+ */
 USTRUCT(immutable, noexport, IsAlwaysAccessible, HasDefaults, HasNoOpConstructor, IsCoreType)
 struct FInt64Rect
 {
@@ -1127,6 +1134,10 @@ struct FUintRect
 	FUintPoint Max;
 };
 
+/**
+ * An integer rectangle in 2D space.
+ * @note The full C++ class is located here: Engine\Source\Runtime\Core\Public\Math\IntRect.h
+ */
 USTRUCT(immutable, noexport, IsAlwaysAccessible, HasDefaults, HasNoOpConstructor, IsCoreType)
 struct FUint32Rect
 {
@@ -1137,6 +1148,10 @@ struct FUint32Rect
 	FUint32Point Max;
 };
 
+/**
+ * An integer rectangle in 2D space.
+ * @note The full C++ class is located here: Engine\Source\Runtime\Core\Public\Math\IntRect.h
+ */
 USTRUCT(immutable, noexport, IsAlwaysAccessible, HasDefaults, HasNoOpConstructor, IsCoreType)
 struct FUint64Rect
 {
@@ -1667,35 +1682,35 @@ struct FBoxSphereBounds
  * Structure for arbitrarily oriented boxes (i.e. not necessarily axis-aligned).
  * @note The full C++ class is located here: Engine\Source\Runtime\Core\Public\Math\OrientedBox.h
  */
-USTRUCT(immutable, noexport, IsAlwaysAccessible, HasDefaults)
+USTRUCT(immutable, noexport, BlueprintType, IsAlwaysAccessible, HasDefaults, meta = (HasNativeMake = "/Script/Engine.KismetMathLibrary.MakeOrientedBox"))
 struct FOrientedBox
 {
 	/** Holds the center of the box. */
-	UPROPERTY(EditAnywhere, Category=OrientedBox, SaveGame)
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category=OrientedBox, SaveGame)
 	FVector Center;
 
 	/** Holds the x-axis vector of the box. Must be a unit vector. */
-	UPROPERTY(EditAnywhere, Category=OrientedBox, SaveGame)
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category=OrientedBox, SaveGame)
 	FVector AxisX;
 	
 	/** Holds the y-axis vector of the box. Must be a unit vector. */
-	UPROPERTY(EditAnywhere, Category=OrientedBox, SaveGame)
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category=OrientedBox, SaveGame)
 	FVector AxisY;
 	
 	/** Holds the z-axis vector of the box. Must be a unit vector. */
-	UPROPERTY(EditAnywhere, Category=OrientedBox, SaveGame)
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category=OrientedBox, SaveGame)
 	FVector AxisZ;
 
 	/** Holds the extent of the box along its x-axis. */
-	UPROPERTY(EditAnywhere, Category=OrientedBox, SaveGame)
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category=OrientedBox, SaveGame)
 	FLargeWorldCoordinatesReal ExtentX;
 	
 	/** Holds the extent of the box along its y-axis. */
-	UPROPERTY(EditAnywhere, Category=OrientedBox, SaveGame)
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category=OrientedBox, SaveGame)
 	FLargeWorldCoordinatesReal ExtentY;
 
 	/** Holds the extent of the box along its z-axis. */
-	UPROPERTY(EditAnywhere, Category=OrientedBox, SaveGame)
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category=OrientedBox, SaveGame)
 	FLargeWorldCoordinatesReal ExtentZ;
 };
 
@@ -1764,7 +1779,7 @@ struct FMatrix
 
 /** 
  * Describes one specific point on an interpolation curve.
- * @note This is a mirror of TInterpCurvePoint<float>, defined in InterpCurvePoint.h
+ * @note This is a mirror of TInterpCurvePoint<float>, defined in Engine/Source/Runtime/Core/Public/Math/InterpCurvePoint.h
  */
 USTRUCT(noexport, BlueprintType, IsAlwaysAccessible, HasDefaults, HasNoOpConstructor)
 struct FInterpCurvePointFloat
@@ -1793,7 +1808,7 @@ struct FInterpCurvePointFloat
 
 /** 
  * Describes an entire curve that is used to compute a float output value from a float input.
- * @note This is a mirror of TInterpCurve<float>, defined in InterpCurve.h
+ * @note This is a mirror of TInterpCurve<float>, defined in Engine/Source/Runtime/Core/Public/Math/InterpCurve.h
  */
 USTRUCT(noexport, BlueprintType)
 struct FInterpCurveFloat
@@ -1813,7 +1828,7 @@ struct FInterpCurveFloat
 
 /** 
  * Describes one specific point on an interpolation curve.
- * @note This is a mirror of TInterpCurvePoint<FVector2D>, defined in InterpCurvePoint.h
+ * @note This is a mirror of TInterpCurvePoint<FVector2D>, defined in Engine/Source/Runtime/Core/Public/Math/InterpCurvePoint.h
  */
 USTRUCT(noexport, BlueprintType, IsAlwaysAccessible, HasDefaults, HasNoOpConstructor)
 struct FInterpCurvePointVector2D
@@ -1841,7 +1856,7 @@ struct FInterpCurvePointVector2D
 
 /** 
  * Describes an entire curve that is used to compute a 2D vector output value from a float input.
- * @note This is a mirror of TInterpCurve<FVector2D>, defined in InterpCurve.h
+ * @note This is a mirror of TInterpCurve<FVector2D>, defined in Engine/Source/Runtime/Core/Public/Math/InterpCurve.h
  */
 USTRUCT(noexport, BlueprintType)
 struct FInterpCurveVector2D
@@ -1861,7 +1876,7 @@ struct FInterpCurveVector2D
 
 /** 
  * Describes one specific point on an interpolation curve.
- * @note This is a mirror of TInterpCurvePoint<FVector>, defined in InterpCurvePoint.h
+ * @note This is a mirror of TInterpCurvePoint<FVector>, defined in Engine/Source/Runtime/Core/Public/Math/InterpCurvePoint.h
  */
 USTRUCT(noexport, BlueprintType, IsAlwaysAccessible, HasDefaults, HasNoOpConstructor)
 struct FInterpCurvePointVector
@@ -1889,7 +1904,7 @@ struct FInterpCurvePointVector
 
 /** 
  * Describes an entire curve that is used to compute a 3D vector output value from a float input.
- * @note This is a mirror of TInterpCurve<FVector>, defined in InterpCurve.h
+ * @note This is a mirror of TInterpCurve<FVector>, defined in Engine/Source/Runtime/Core/Public/Math/InterpCurve.h
  */
 USTRUCT(noexport, BlueprintType)
 struct FInterpCurveVector
@@ -1909,7 +1924,7 @@ struct FInterpCurveVector
 
 /**
  * Describes one specific point on an interpolation curve.
- * @note This is a mirror of TInterpCurvePoint<FQuat>, defined in InterpCurvePoint.h
+ * @note This is a mirror of TInterpCurvePoint<FQuat>, defined in Engine/Source/Runtime/Core/Public/Math/InterpCurvePoint.h
  */
 USTRUCT(noexport, BlueprintType, IsAlwaysAccessible, HasDefaults, HasNoOpConstructor)
 struct FInterpCurvePointQuat
@@ -1937,7 +1952,7 @@ struct FInterpCurvePointQuat
 
 /**
  * Describes an entire curve that is used to compute a quaternion output value from a float input.
- * @note This is a mirror of TInterpCurve<FQuat>, defined in InterpCurve.h
+ * @note This is a mirror of TInterpCurve<FQuat>, defined in Engine/Source/Runtime/Core/Public/Math/InterpCurve.h
  */
 USTRUCT(noexport, BlueprintType)
 struct FInterpCurveQuat
@@ -1957,7 +1972,7 @@ struct FInterpCurveQuat
 
 /**
  * Describes one specific point on an interpolation curve.
- * @note This is a mirror of TInterpCurvePoint<FTwoVectors>, defined in InterpCurvePoint.h
+ * @note This is a mirror of TInterpCurvePoint<FTwoVectors>, defined in Engine/Source/Runtime/Core/Public/Math/InterpCurvePoint.h
  */
 USTRUCT(noexport, BlueprintType, IsAlwaysAccessible, HasDefaults, HasNoOpConstructor)
 struct FInterpCurvePointTwoVectors
@@ -1985,7 +2000,7 @@ struct FInterpCurvePointTwoVectors
 
 /**
  * Describes an entire curve that is used to compute two 3D vector values from a float input.
- * @note This is a mirror of TInterpCurve<FTwoVectors>, defined in InterpCurve.h
+ * @note This is a mirror of TInterpCurve<FTwoVectors>, defined in Engine/Source/Runtime/Core/Public/Math/InterpCurve.h
  */
 USTRUCT(noexport, BlueprintType)
 struct FInterpCurveTwoVectors
@@ -2005,7 +2020,7 @@ struct FInterpCurveTwoVectors
 
 /**
  * Describes one specific point on an interpolation curve.
- * @note This is a mirror of TInterpCurvePoint<FLinearColor>, defined in InterpCurvePoint.h
+ * @note This is a mirror of TInterpCurvePoint<FLinearColor>, defined in Engine/Source/Runtime/Core/Public/Math/InterpCurvePoint.h
  */
 USTRUCT(noexport, BlueprintType, IsAlwaysAccessible, HasDefaults, HasNoOpConstructor)
 struct FInterpCurvePointLinearColor
@@ -2033,7 +2048,7 @@ struct FInterpCurvePointLinearColor
 
 /**
  * Describes an entire curve that is used to compute a color output value from a float input.
- * @note This is a mirror of TInterpCurve<FLinearColor>, defined in InterpCurve.h
+ * @note This is a mirror of TInterpCurve<FLinearColor>, defined in Engine/Source/Runtime/Core/Public/Math/InterpCurve.h
  */
 USTRUCT(noexport, BlueprintType)
 struct FInterpCurveLinearColor
@@ -2053,7 +2068,7 @@ struct FInterpCurveLinearColor
 
 /**
  * Transform composed of Quat/Translation/Scale.
- * @note This is implemented in either TransformVectorized.h or TransformNonVectorized.h depending on the platform.
+ * @note This is implemented in either Engine/Source/Runtime/Core/Public/Math/TransformVectorized.h or TransformNonVectorized.h depending on the platform.
  */
 USTRUCT(immutable, noexport, BlueprintType, BlueprintInternalUseOnly, IsAlwaysAccessible, HasDefaults, IsCoreType, meta = (ScriptDefaultMake, ScriptDefaultBreak, HasNativeMake = "/Script/Engine.KismetMathLibrary.MakeTransform", HasNativeBreak = "/Script/Engine.KismetMathLibrary.BreakTransform"))
 struct FTransform3f
@@ -2073,7 +2088,7 @@ struct FTransform3f
 
 /**
  * Transform composed of Quat/Translation/Scale.
- * @note This is implemented in either TransformVectorized.h or TransformNonVectorized.h depending on the platform.
+ * @note This is implemented in either Engine/Source/Runtime/Core/Public/Math/TransformVectorized.h or TransformNonVectorized.h depending on the platform.
  */
 USTRUCT(immutable, noexport, IsAlwaysAccessible, HasDefaults, IsCoreType)
 struct FTransform3d
@@ -2093,7 +2108,7 @@ struct FTransform3d
 
 /**
  * Transform composed of Quat/Translation/Scale.
- * @note This is implemented in either TransformVectorized.h or TransformNonVectorized.h depending on the platform.
+ * @note This is implemented in either Engine/Source/Runtime/Core/Public/Math/TransformVectorized.h or TransformNonVectorized.h depending on the platform.
  */
 USTRUCT(noexport, BlueprintType, IsAlwaysAccessible, HasDefaults, IsCoreType, meta=(HasNativeMake="/Script/Engine.KismetMathLibrary.MakeTransform", HasNativeBreak="/Script/Engine.KismetMathLibrary.BreakTransform"))
 struct FTransform
@@ -2242,7 +2257,7 @@ struct FTimespan
  * Represents a time by a context-free musical bar/beat. 
  * @note The full C++ class is located here: Engine\Source\Runtime\Core\Public\Misc\MusicalTime.h
  */
-USTRUCT(noexport)
+USTRUCT(noexport, BlueprintType)
 struct FMusicalTime
 {
 	/** 0-based Bar Index */
@@ -2260,76 +2275,7 @@ struct FMusicalTime
 	int32 TicksPerBeat;
 };
 
-/**
- * A struct that can reference a top level asset such as '/Path/To/Package.AssetName'
- * @note The full C++ class is located here: Engine\Source\Runtime\CoreUObject\Public\UObject\TopLevelAssetPath.h
- */
-USTRUCT(noexport, BlueprintType, meta = (HasNativeMake = "/Script/Engine.KismetSystemLibrary.MakeTopLevelAssetPath", HasNativeBreak = "/Script/Engine.KismetSystemLibrary.BreakTopLevelAssetPath"))
-struct FTopLevelAssetPath
-{
-private:
-	/** Name of the package containing the asset e.g. /Path/To/Package */
-	UPROPERTY(EditAnywhere, SaveGame, BlueprintReadWrite, Category = TopLevelAssetPath, meta = (AllowPrivateAccess = "true"))
-	FName PackageName;
-	/** Name of the asset within the package e.g. 'AssetName' */
-	UPROPERTY(EditAnywhere, SaveGame, BlueprintReadWrite, Category = TopLevelAssetPath, meta = (AllowPrivateAccess = "true"))
-	FName AssetName;
-};
-
-/** 
- * A struct that contains a string reference to an object, either a top level asset or a subobject.
- * @note The full C++ class is located here: Engine\Source\Runtime\CoreUObject\Public\UObject\SoftObjectPath.h
- */
-USTRUCT(noexport, BlueprintType, IsAlwaysAccessible, HasDefaults, meta=(HasNativeMake="/Script/Engine.KismetSystemLibrary.MakeSoftObjectPath", HasNativeBreak="/Script/Engine.KismetSystemLibrary.BreakSoftObjectPath"))
-struct FSoftObjectPath
-{
-	/** Asset path, patch to a top level object in a package */
-	UPROPERTY()
-	FTopLevelAssetPath AssetPath;
-
-	/** Optional FString for subobject within an asset */
-	UPROPERTY()
-	FUtf8String SubPathString;
-};
-
-/** 
- * A struct that contains a string reference to a class, can be used to make soft references to classes.
- * @note The full C++ class is located here: Engine\Source\Runtime\CoreUObject\Public\UObject\SoftObjectPath.h
- */
-USTRUCT(noexport, BlueprintType, IsAlwaysAccessible, HasDefaults, meta=(HasNativeMake="/Script/Engine.KismetSystemLibrary.MakeSoftClassPath", HasNativeBreak="/Script/Engine.KismetSystemLibrary.BreakSoftClassPath"))
-struct FSoftClassPath : public FSoftObjectPath
-{
-};
-
-/** 
- * A type of primary asset, used by the Asset Manager system.
- * @note The full C++ class is located here: Engine\Source\Runtime\CoreUObject\Public\UObject\PrimaryAssetId.h
- */
-USTRUCT(noexport, BlueprintType, IsAlwaysAccessible, HasDefaults)
-struct FPrimaryAssetType
-{
-	/** The Type of this object, by default its base class's name */
-	UPROPERTY(EditAnywhere, SaveGame, BlueprintReadWrite, Category = PrimaryAssetType)
-	FName Name;
-};
-
-/** 
- * This identifies an object as a "primary" asset that can be searched for by the AssetManager and used in various tools
- * @note The full C++ class is located here: Engine\Source\Runtime\CoreUObject\Public\UObject\PrimaryAssetId.h
- */
-USTRUCT(noexport, BlueprintType, IsAlwaysAccessible, HasDefaults)
-struct FPrimaryAssetId
-{
-	/** The Type of this object, by default its base class's name */
-	UPROPERTY(EditAnywhere, SaveGame, BlueprintReadWrite, Category = PrimaryAssetId)
-	FPrimaryAssetType PrimaryAssetType;
-
-	/** The Name of this object, by default its short name */
-	UPROPERTY(EditAnywhere, SaveGame, BlueprintReadWrite, Category = PrimaryAssetId)
-	FName PrimaryAssetName;
-};
-
-/** Enumerates the valid types of range bounds (mirrored from RangeBound.h) */
+/** Enumerates the valid types of range bounds (mirrored from Engine/Source/Runtime/Core/Public/Math/RangeBound.h) */
 UENUM(BlueprintType)
 namespace ERangeBoundTypes
 {
@@ -2354,7 +2300,7 @@ namespace ERangeBoundTypes
 
 /**
  * Defines a single bound for a range of values.
- * @note This is a mirror of TRangeBound<float>, defined in RangeBound.h
+ * @note This is a mirror of TRangeBound<float>, defined in Engine/Source/Runtime/Core/Public/Math/RangeBound.h
  * @note Fields are private to match the C++ declaration in the header above.
  */
 USTRUCT(noexport, BlueprintType)
@@ -2372,7 +2318,7 @@ private:
 
 /**
  * A contiguous set of floats described by lower and upper bound values.
- * @note This is a mirror of TRange<float>, defined in Range.h
+ * @note This is a mirror of TRange<float>, defined in Engine/Source/Runtime/Core/Public/Math/Range.h
  * @note Fields are private to match the C++ declaration in the header above.
  */
 USTRUCT(noexport, BlueprintType)
@@ -2391,7 +2337,7 @@ private:
 
 /**
  * Defines a single bound for a range of values.
- * @note This is a mirror of TRangeBound<double>, defined in RangeBound.h
+ * @note This is a mirror of TRangeBound<double>, defined in Engine/Source/Runtime/Core/Public/Math/RangeBound.h
  * @note Fields are private to match the C++ declaration in the header above.
  */
 USTRUCT(noexport, BlueprintType)
@@ -2409,7 +2355,7 @@ private:
 
 /**
  * A contiguous set of doubles described by lower and upper bound values.
- * @note This is a mirror of TRange<double>, defined in Range.h
+ * @note This is a mirror of TRange<double>, defined in Engine/Source/Runtime/Core/Public/Math/Range.h
  * @note Fields are private to match the C++ declaration in the header above.
  */
 USTRUCT(noexport, BlueprintType)
@@ -2427,7 +2373,7 @@ private:
 
 /**
  * Defines a single bound for a range of values.
- * @note This is a mirror of TRangeBound<int32>, defined in RangeBound.h
+ * @note This is a mirror of TRangeBound<int32>, defined in Engine/Source/Runtime/Core/Public/Math/RangeBound.h
  * @note Fields are private to match the C++ declaration in the header above.
  */
 USTRUCT(noexport, BlueprintType)
@@ -2445,7 +2391,7 @@ private:
 
 /**
  * A contiguous set of floats described by lower and upper bound values.
- * @note This is a mirror of TRange<int32>, defined in Range.h
+ * @note This is a mirror of TRange<int32>, defined in Engine/Source/Runtime/Core/Public/Math/Range.h
  * @note Fields are private to match the C++ declaration in the header above.
  */
 USTRUCT(noexport, BlueprintType)
@@ -2463,7 +2409,7 @@ private:
 
 /**
  * Defines a single bound for a range of frame numbers.
- * @note This is a mirror of TRangeBound<FFrameNumber>, defined in RangeBound.h
+ * @note This is a mirror of TRangeBound<FFrameNumber>, defined in Engine/Source/Runtime/Core/Public/Math/RangeBound.h
  * @note Fields are private to match the C++ declaration in the header above.
  */
 USTRUCT(noexport, BlueprintType)
@@ -2479,7 +2425,7 @@ private:
 
 /**
  * A contiguous set of frame numbers described by lower and upper bound values.
- * @note This is a mirror of TRange<FFrameNumber>, defined in Range.h
+ * @note This is a mirror of TRange<FFrameNumber>, defined in Engine/Source/Runtime/Core/Public/Math/Range.h
  * @note Fields are private to match the C++ declaration in the header above.
  */
 USTRUCT(noexport, BlueprintType)
@@ -2495,7 +2441,7 @@ private:
 
 /**
  * An interval of floats, defined by inclusive min and max values
- * @note This is a mirror of TInterval<float>, defined in Interval.h
+ * @note This is a mirror of TInterval<float>, defined in Engine/Source/Runtime/Core/Public/Math/Interval.h
  */
 USTRUCT(noexport, BlueprintType)
 struct FFloatInterval
@@ -2511,7 +2457,7 @@ struct FFloatInterval
 
 /**
  * An interval of integers, defined by inclusive min and max values
- * @note This is a mirror of TInterval<int32>, defined in Interval.h
+ * @note This is a mirror of TInterval<int32>, defined in Engine/Source/Runtime/Core/Public/Math/Interval.h
  */
 USTRUCT(noexport, BlueprintType)
 struct FInt32Interval
@@ -2525,7 +2471,7 @@ struct FInt32Interval
 	int32 Max;
 };
 
-/** Categories of localized text (mirrored in LocalizedTextSourceTypes.h */
+/** Categories of localized text (mirrored in Engine/Source/Runtime/Core/Public/Internationalization/LocalizedTextSourceTypes.h */
 UENUM(BlueprintType)
 enum class ELocalizedTextSourceCategory : uint8
 {
@@ -2536,7 +2482,7 @@ enum class ELocalizedTextSourceCategory : uint8
 
 /**
  * Polyglot data that may be registered to the text localization manager at runtime.
- * @note This struct is mirrored in PolyglotTextData.h
+ * @note This struct is mirrored in Engine/Source/Runtime/Core/Public/Internationalization/Internationalization.h
  */
 USTRUCT(noexport, BlueprintType)
 struct FPolyglotTextData
@@ -2597,7 +2543,7 @@ struct FPolyglotTextData
 	FText CachedText;
 };
 
-/** Report level of automation events (mirrored in AutomationEvent.h). */
+/** Report level of automation events (mirrored in Engine/Source/Runtime/Core/Public/Misc/AutomationEvent.h). */
 UENUM()
 enum class EAutomationEventType : uint8
 {
@@ -2606,7 +2552,7 @@ enum class EAutomationEventType : uint8
 	Error
 };
 
-/** Event emitted by automation system (mirrored in AutomationEvent.h). */
+/** Event emitted by automation system (mirrored in Engine/Source/Runtime/Core/Public/Misc/AutomationEvent.h). */
 USTRUCT(noexport)
 struct FAutomationEvent
 {
@@ -2623,7 +2569,7 @@ struct FAutomationEvent
 	FGuid Artifact;
 };
 
-/** Information about the execution of an automation task (mirrored in AutomationEvent.h). */
+/** Information about the execution of an automation task (mirrored in Engine/Source/Runtime/Core/Public/Misc/AutomationEvent.h). */
 USTRUCT(noexport)
 struct FAutomationExecutionEntry
 {
@@ -2646,7 +2592,7 @@ struct FAutomationExecutionEntry
  *
  * Has a globally unique identifier.
  * 
- * Opaque struct for the FInputDeviceId struct defined in CoreMiscDefines.h
+ * Opaque struct for the FInputDeviceId struct defined in Engine/Source/Runtime/Core/Public/Misc/CoreMiscDefines.h
  */
 USTRUCT(noexport, BlueprintType)
 struct FInputDeviceId
@@ -2663,7 +2609,7 @@ private:
  * This used to be just a typedef int32 that was used interchangeably as ControllerId and LocalUserIndex.
  * Moving forward these will be allocated by the platform application layer.
  *
- * Opaque struct for the FPlatformUserId struct defined in CoreMiscDefines.h
+ * Opaque struct for the FPlatformUserId struct defined in Engine/Source/Runtime/Core/Public/Misc/CoreMiscDefines.h
  */
 USTRUCT(noexport, BlueprintType)
 struct FPlatformUserId
@@ -2677,6 +2623,7 @@ private:
 
 /**
  * Represents the connection status of a given FInputDeviceId
+ * @note Mirrored from Engine/Source/Runtime/Core/Public/Misc/CoreMiscDefines.h
  */
 UENUM(BlueprintType)
 enum class EInputDeviceConnectionState : uint8
@@ -2701,6 +2648,8 @@ enum class EInputDeviceConnectionState : uint8
  *
  * This policy is only in affect on platforms which do NOT have a managed user login
  * or some kind of dedicated input mapping OS functionality (consoles). 
+ *
+ * @note Mirrored from Engine/Source/Runtime/ApplicationCore/Public/GenericPlatform/InputDeviceMappingPolicy.h
  */
 UENUM()
 enum class EInputDeviceMappingPolicy : int32
@@ -2758,7 +2707,7 @@ enum class EInputDeviceMappingPolicy : int32
 /**
  * Represents input device triggers that are available
  *
- * NOTE: Make sure to keep this type in sync with the reflected version in IInputInterface.h!
+ * NOTE: Make sure to keep this type in sync with the reflected version in Engine/Source/Runtime/ApplicationCore/Public/GenericPlatform/IInputInterface.h!
  */
 UENUM(BlueprintType)
 enum class EInputDeviceTriggerMask : uint8
@@ -2772,7 +2721,7 @@ enum class EInputDeviceTriggerMask : uint8
 /**
  * Represents input device analog sticks that are available
  *
- * NOTE: Make sure to keep this type in sync with the reflected version in IInputInterface.h!
+ * NOTE: Make sure to keep this type in sync with the reflected version in Engine/Source/Runtime/ApplicationCore/Public/GenericPlatform/IInputInterface.h!
  */
 UENUM(BlueprintType)
 enum class EInputDeviceAnalogStickMask : uint8
@@ -2784,6 +2733,7 @@ enum class EInputDeviceAnalogStickMask : uint8
 
 /**
  * Data about an input device's current state
+ * @note Mirrored from Engine/Source/Runtime/ApplicationCore/Public/GenericPlatform/InputDeviceMappingPolicy.h
  */
 USTRUCT(noexport, BlueprintType)
 struct FPlatformInputDeviceState
@@ -2799,7 +2749,10 @@ struct FPlatformInputDeviceState
 	EInputDeviceConnectionState ConnectionState = EInputDeviceConnectionState::Invalid;
 };
 
-/** Enum used by DataValidation plugin to see if an asset has been validated for correctness (mirrored in UObjectGlobals.h)*/
+/** 
+ * Enum used by DataValidation plugin to see if an asset has been validated for correctness 
+ * @note Mirrored from Engine/Source/Runtime/CoreUObject/Public/UObject/InputDeviceMappingPolicy.h
+ */
 UENUM(BlueprintType)
 enum class EDataValidationResult : uint8
 {
@@ -2811,597 +2764,9 @@ enum class EDataValidationResult : uint8
 	NotValidated
 };
 
-/**
- * A struct to serve as a filter for Asset Registry queries. (mirrored in ARFilter.h)
+/** 
+ * @note The full C++ class is located here: Engine\Source\Runtime\CoreUObject\Public\UObject\RemoteObjectTypes.h
  */
-USTRUCT(noexport, BlueprintType, IsAlwaysAccessible, HasDefaults, meta = (HasNativeMake = "/Script/Engine.KismetSystemLibrary.MakeARFilter", HasNativeBreak = "/Script/Engine.KismetSystemLibrary.BreakARFilter"))
-struct FARFilter
-{
-	/** The filter component for package names */
-	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = AssetRegistry)
-	TArray<FName> PackageNames;
-
-	/** The filter component for package paths */
-	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = AssetRegistry)
-	TArray<FName> PackagePaths;
-
-#if WITH_EDITORONLY_DATA
-	/** The filter component containing specific object paths. Deprecated. */
-	UPROPERTY()
-	TArray<FName> ObjectPaths;
-#endif
-
-	/** The filter component containing specific object paths */
-	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = AssetRegistry)
-	TArray<FSoftObjectPath> SoftObjectPaths;
-
-	/** [DEPRECATED] - Class names are now represented by path names. Please use ClassPaths instead. */
-	UPROPERTY(BlueprintReadWrite, Category = AssetRegistry, meta=(DeprecatedProperty, DeprecationMessage="Short asset class names must be converted to full asset pathnames. Use ClassPaths instead."))
-	TArray<FName> ClassNames;
-
-	/** The filter component for class path names. Instances of the specified classes, but not subclasses (by default), will be included. Derived classes will be included only if bRecursiveClasses is true. */
-	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = AssetRegistry)
-	TArray<FTopLevelAssetPath> ClassPaths;
-
-	/** The filter component for properties marked with the AssetRegistrySearchable flag */
-	TMultiMap<FName, TOptional<FString>> TagsAndValues;
-
-	/** [DEPRECATED] - Class names are now represented by path names. Please use RecursiveClassPathsExclusionSet instead. */
-	UPROPERTY(BlueprintReadWrite, Category = AssetRegistry, meta=(DeprecatedProperty, DeprecationMessage="Short asset class names must be converted to full asset pathnames. Use RecursiveClassPathsExclusionSet instead."))
-	TSet<FName> RecursiveClassesExclusionSet;
-
-	/** Only if bRecursiveClasses is true, the results will exclude classes (and subclasses) in this list */
-	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = AssetRegistry)
-	TSet<FTopLevelAssetPath> RecursiveClassPathsExclusionSet;
-
-	/** If true, PackagePath components will be recursive */
-	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = AssetRegistry)
-	bool bRecursivePaths = false;
-
-	/** If true, subclasses of ClassNames will also be included and RecursiveClassesExclusionSet will be excluded. */
-	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = AssetRegistry)
-	bool bRecursiveClasses = false;
-
-	/** If true, only on-disk assets will be returned. Be warned that this is rarely what you want and should only be used for performance reasons */
-	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = AssetRegistry)
-	bool bIncludeOnlyOnDiskAssets = false;
-
-	/** The exclusive filter component for package flags. Only assets without any of the specified flags will be returned. */
-	uint32 WithoutPackageFlags = 0;
-
-	/** The inclusive filter component for package flags. Only assets with all of the specified flags will be returned. */
-	uint32 WithPackageFlags = 0;
-};
-
-USTRUCT(noexport)
-struct FAssetBundleEntry
-{
-	/** Specific name of this bundle */
-	UPROPERTY()
-	FName BundleName;
-
-#if WITH_EDITORONLY_DATA
-	/** List of string assets contained in this bundle */
-	UPROPERTY(meta=(DeprecatedProperty, DeprecationMessage="Asset bundles may only contain top level asset paths which are referenced through the AssetPaths property."))
-	TArray<FSoftObjectPath> BundleAssets;
-#endif
-
-	UPROPERTY()
-	TArray<FTopLevelAssetPath> AssetPaths;
-};
-
-/** A struct with a list of asset bundle entries. If one of these is inside a UObject it will get automatically exported as the asset registry tag AssetBundleData */
-USTRUCT(noexport, IsAlwaysAccessible, HasDefaults)
-struct FAssetBundleData
-{
-	/** List of bundles defined */
-	UPROPERTY()
-	TArray<FAssetBundleEntry> Bundles;
-};
-
-/**
- * A struct to hold important information about an assets found by the Asset Registry
- * This struct is transient and should never be serialized
- */
-USTRUCT(noexport, BlueprintType, IsAlwaysAccessible, HasDefaults)
-struct FAssetData
-{
-#if WITH_EDITORONLY_DATA
-	UPROPERTY()
-	FName ObjectPath;
-#endif
-	/** The name of the package in which the asset is found, this is the full long package name such as /Game/Path/Package */
-	UPROPERTY(BlueprintReadOnly, Category = AssetData, transient)
-	FName PackageName;
-	/** The path to the package in which the asset is found, this is /Game/Path with the Package stripped off */
-	UPROPERTY(BlueprintReadOnly, Category = AssetData, transient)
-	FName PackagePath;
-	/** The name of the asset without the package */
-	UPROPERTY(BlueprintReadOnly, Category = AssetData, transient)
-	FName AssetName;
-	/** The name of the asset's class */
-	UPROPERTY(BlueprintReadOnly, Category = AssetData, transient, meta=(DeprecatedProperty, DeprecationMessage="Short asset class name must be converted to full asset pathname. Use AssetClassPath instead."))
-	FName AssetClass;
-	/** The path name of the asset's class */
-	UPROPERTY(BlueprintReadOnly, Category = AssetData, transient)
-	FTopLevelAssetPath AssetClassPath;
-
-	/** Asset package flags */
-	uint32 PackageFlags = 0;
-	
-#if WITH_EDITORONLY_DATA
-	/** If the outer of this object is not PackageName, it is the object specified by this path. Not exposed to blueprints except through 'To Soft Object Path'. */
-	FName OptionalOuterPath;
-#endif
-
-	/** The map of values for properties that were marked AssetRegistrySearchable or added by GetAssetRegistryTags */
-	FAssetDataTagMapSharedView TagsAndValues;
-	TSharedPtr<FAssetBundleData, ESPMode::ThreadSafe> TaggedAssetBundles;
-	/** The IDs of the pakchunks this asset is located in for streaming install.  Empty if not assigned to a chunk */
-	TArray<int32, TInlineAllocator<2>> ChunkIDs;
-};
-
-USTRUCT(noexport, IsAlwaysAccessible, HasDefaults)
-struct FTestUninitializedScriptStructMembersTest
-{
-	UPROPERTY(Transient)
-	TObjectPtr<UObject> UninitializedObjectReference;
-
-	UPROPERTY(Transient)
-	TObjectPtr<UObject> InitializedObjectReference;
-
-	UPROPERTY(Transient)
-	float UnusedValue;
-};
-
-USTRUCT(noexport, IsAlwaysAccessible, HasDefaults)
-struct FTestUndeclaredScriptStructObjectReferencesTest
-{
-	UPROPERTY(Transient)
-	TObjectPtr<UObject> StrongObjectPointer;
-
-	UPROPERTY(Transient)
-	TSoftObjectPtr<UObject> SoftObjectPointer;
-
-	UPROPERTY(Transient)
-	FSoftObjectPath SoftObjectPath;
-	
-	UPROPERTY(Transient)
-	TWeakObjectPtr<UObject> WeakObjectPointer;
-};
-
-/**
- * Direct base class for all UE objects
- * @note The full C++ class is located here: Engine\Source\Runtime\CoreUObject\Public\UObject\Object.h
- */
-UCLASS(abstract, noexport, MatchedSerializers)
-class UObject
-{
-	GENERATED_BODY()
-public:
-
-	UObject(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get());
-	UObject(FVTableHelper& Helper);
-	~UObject();
-	
-	/**
-	 * Executes some portion of the ubergraph.
-	 *
-	 * @param	EntryPoint	The entry point to start code execution at.
-	 */
-	UFUNCTION(BlueprintImplementableEvent, meta=(BlueprintInternalUseOnly = "true"))
-	void ExecuteUbergraph(int32 EntryPoint);
-};
-
-/**
- * @note The full C++ class is located here: Engine\Source\Runtime\CoreUObject\Public\UObject\Class.h
- */
-
-UCLASS(abstract, noexport, intrinsic, Config = Engine)
-class UField : public UObject
-{
-	GENERATED_BODY()
-public:
-	UField(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get());
-};
-
-UCLASS(noexport, intrinsic, Config = Engine)
-class UEnum : public UField
-{
-	GENERATED_BODY()
-public:
-	UEnum(const FObjectInitializer& ObjectInitialzer);
-};
-
-UCLASS(noexport, intrinsic, MatchedSerializers, Config = Engine)
-class UStruct : public UField
-{
-	GENERATED_BODY()
-public:
-	UStruct(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get());
-};
-
-UCLASS(noexport, intrinsic, MatchedSerializers, Config = Engine)
-class UScriptStruct : public UStruct
-{
-	GENERATED_BODY()
-public:
-	UScriptStruct(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get());
-};
-
-UCLASS(noexport, intrinsic, Config = Engine)
-class UFunction : public UStruct
-{
-	GENERATED_BODY()
-public:
-	UFunction(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get());
-};
-
-UCLASS(noexport, intrinsic, within=Package, Config = Engine)
-class UClass : public UStruct
-{
-	GENERATED_BODY()
-public:
-	UClass(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get());
-};
-
-/**
- * @note The full C++ class is located here: Engine\Source\Runtime\CoreUObject\Public\UObject\Interface.h
- */
-
-UCLASS(abstract, noexport, intrinsic, interface, Config = Engine)
-class UInterface : public UObject
-{
-	GENERATED_BODY()
-public:
-	UInterface(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get());
-};
-
-class IInterface
-{
-	GENERATED_BODY()
-};
-
-
-/**
- * @note The full C++ class is located here: Engine\Source\Runtime\CoreUObject\Public\UObject\Package.h
- */
-
-UCLASS(noexport, intrinsic, Config = Engine)
-class UPackage : public UObject
-{
-	GENERATED_BODY()
-};
-
-/**
- * @note The full C++ class is located here: Engine\Source\Runtime\CoreUObject\Public\UObject\CoreNet.h
- */
-
-UCLASS(noexport, intrinsic, abstract, transient, Config = Engine)
-class UPackageMap : public UObject
-{
-	GENERATED_BODY()
-public:
-	UPackageMap(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get());
-};
-
-/**
- * @note The full C++ class is located here: Engine\Source\Runtime\CoreUObject\Public\UObject\UnrealTypePrivate.h
- */
-
-UCLASS(noexport, intrinsic, abstract, Config = Engine)
-class UProperty : public UField
-{
-	GENERATED_BODY()
-public:
-	UProperty(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get());
-};
-
-UCLASS(noexport, intrinsic, Config = Engine)
-class UStructProperty : public UProperty
-{
-	GENERATED_BODY()
-public:
-	UStructProperty(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get());
-};
-
-UCLASS(noexport, intrinsic, Config = Engine)
-class UEnumProperty : public UProperty
-{
-	GENERATED_BODY()
-public:
-	UEnumProperty(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get());
-};
-
-UCLASS(noexport, intrinsic, Config = Engine)
-class UBoolProperty : public UProperty
-{
-	GENERATED_BODY()
-public:
-	UBoolProperty(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get());
-};
-
-UCLASS(abstract, noexport, intrinsic, Config = Engine)
-class UNumericProperty : public UProperty
-{
-	GENERATED_BODY()
-public:
-	UNumericProperty(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get());
-};
-
-UCLASS(noexport, intrinsic, Config = Engine)
-class UIntProperty : public UNumericProperty
-{
-	GENERATED_BODY()
-public:
-	UIntProperty(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get());
-};
-
-UCLASS(noexport, intrinsic, Config = Engine)
-class UInt8Property : public UNumericProperty
-{
-	GENERATED_BODY()
-public:
-	UInt8Property(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get());
-};
-
-UCLASS(noexport, intrinsic, Config = Engine)
-class UInt16Property : public UNumericProperty
-{
-	GENERATED_BODY()
-public:
-	UInt16Property(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get());
-};
-
-UCLASS(noexport, intrinsic, Config = Engine)
-class UInt64Property : public UNumericProperty
-{
-	GENERATED_BODY()
-public:
-	UInt64Property(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get());
-};
-
-UCLASS(noexport, intrinsic, Config = Engine)
-class UByteProperty : public UNumericProperty
-{
-	GENERATED_BODY()
-public:
-	UByteProperty(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get());
-};
-
-UCLASS(noexport, intrinsic, Config = Engine)
-class UUint16Property : public UNumericProperty
-{
-	GENERATED_BODY()
-public:
-	UUint16Property(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get());
-};
-
-UCLASS(noexport, intrinsic, Config = Engine)
-class UUint32Property : public UNumericProperty
-{
-	GENERATED_BODY()
-public:
-	UUint32Property(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get());
-};
-
-UCLASS(noexport, intrinsic, Config = Engine)
-class UUint64Property : public UNumericProperty
-{
-	GENERATED_BODY()
-public:
-	UUint64Property(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get());
-};
-
-UCLASS(noexport, intrinsic, Config = Engine)
-class UFloatProperty : public UNumericProperty
-{
-	GENERATED_BODY()
-public:
-	UFloatProperty(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get());
-};
-
-UCLASS(noexport, intrinsic, Config = Engine)
-class UDoubleProperty : public UNumericProperty
-{
-	GENERATED_BODY()
-public:
-	UDoubleProperty(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get());
-};
-
-UCLASS(abstract, noexport, intrinsic, Config = Engine)
-class UObjectPropertyBase : public UProperty
-{
-	GENERATED_BODY()
-public:
-	UObjectPropertyBase(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get());
-};
-
-UCLASS(noexport, intrinsic, Config = Engine)
-class UObjectProperty : public UObjectPropertyBase
-{
-	GENERATED_BODY()
-public:
-	UObjectProperty(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get());
-};
-
-UCLASS(noexport, intrinsic, Config = Engine)
-class UClassProperty : public UObjectProperty
-{
-	GENERATED_BODY()
-public:
-	UClassProperty(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get());
-};
-
-UCLASS(noexport, intrinsic, Config = Engine)
-class USoftObjectProperty : public UObjectPropertyBase
-{
-	GENERATED_BODY()
-public:
-	USoftObjectProperty(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get());
-};
-
-UCLASS(noexport, intrinsic, Config = Engine)
-class USoftClassProperty : public USoftObjectProperty
-{
-	GENERATED_BODY()
-public:
-	USoftClassProperty(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get());
-};
-
-UCLASS(noexport, intrinsic, Config = Engine)
-class UWeakObjectProperty : public UObjectPropertyBase
-{
-	GENERATED_BODY()
-public:
-	UWeakObjectProperty(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get());
-};
-
-UCLASS(noexport, intrinsic, Config = Engine)
-class ULazyObjectProperty : public UObjectPropertyBase
-{
-	GENERATED_BODY()
-public:
-	ULazyObjectProperty(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get());
-};
-
-UCLASS(noexport, intrinsic, Config = Engine)
-class UInterfaceProperty : public UProperty
-{
-	GENERATED_BODY()
-public:
-	UInterfaceProperty(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get());
-};
-
-UCLASS(noexport, intrinsic, Config = Engine)
-class UDelegateProperty : public UProperty
-{
-	GENERATED_BODY()
-public:
-	UDelegateProperty(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get());
-};
-
-UCLASS(abstract, noexport, intrinsic, Config = Engine)
-class UMulticastDelegateProperty : public UProperty
-{
-	GENERATED_BODY()
-public:
-	UMulticastDelegateProperty(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get());
-};
-
-UCLASS(noexport, intrinsic, Config = Engine)
-class UMulticastInlineDelegateProperty : public UMulticastDelegateProperty
-{
-	GENERATED_BODY()
-public:
-	UMulticastInlineDelegateProperty(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get());
-};
-
-UCLASS(noexport, intrinsic, Config = Engine)
-class UMulticastSparseDelegateProperty : public UMulticastDelegateProperty
-{
-	GENERATED_BODY()
-public:
-	UMulticastSparseDelegateProperty(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get());
-};
-
-UCLASS(noexport, intrinsic, Config = Engine)
-class UNameProperty : public UProperty
-{
-	GENERATED_BODY()
-public:
-	UNameProperty(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get());
-};
-
-UCLASS(noexport, intrinsic, Config = Engine)
-class UStrProperty : public UProperty
-{
-	GENERATED_BODY()
-public:
-	UStrProperty(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get());
-};
-
-UCLASS(noexport, intrinsic, Config = Engine)
-class UTextProperty : public UProperty
-{
-	GENERATED_BODY()
-public:
-	UTextProperty(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get());
-};
-
-UCLASS(noexport, intrinsic, Config = Engine)
-class UArrayProperty : public UProperty
-{
-	GENERATED_BODY()
-public:
-	UArrayProperty(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get());
-};
-
-UCLASS(noexport, intrinsic, Config = Engine)
-class USetProperty : public UProperty
-{
-	GENERATED_BODY()
-public:
-	USetProperty(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get());
-};
-
-UCLASS(noexport, intrinsic, Config = Engine)
-class UMapProperty : public UProperty
-{
-	GENERATED_BODY()
-public:
-	UMapProperty(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get());
-};
-
-/**
- * @note The full C++ class is located here: Engine\Source\Runtime\CoreUObject\Public\UObject\SoftObjectPath.h
- */
-
-/** Structure for file paths that are displayed in the editor with a picker UI. */
-USTRUCT(noexport, BlueprintType)
-struct FFilePath
-{
-	GENERATED_BODY()
-
-	/**
-	* The path to the file.
-	*/
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = FilePath)
-	FString FilePath;
-};
-
-/** Structure for directory paths that are displayed in the editor with a picker UI. */
-USTRUCT(noexport, BlueprintType)
-struct FDirectoryPath
-{
-	GENERATED_BODY()
-
-	/**
-	* The path to the directory.
-	*/
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Path)
-	FString Path;
-};
-
-/** Structure for templated strings that are displayed in the editor with a allowed args. */
-USTRUCT(noexport, BlueprintType)
-struct FTemplateString
-{
-	GENERATED_BODY()
-
-	/**
-	* The format string.
-	*/
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Template)
-	FString Template;
-	
-	/**
-	* The resolved (localizable) string.
-	*/
-	UPROPERTY(VisibleAnywhere, BlueprintReadWrite, Category = Template)
-	FText Resolved;
-};
-
 USTRUCT(noexport, BlueprintType)
 struct FRemoteObjectId
 {
@@ -3411,6 +2776,9 @@ struct FRemoteObjectId
 	uint64 Id;
 };
 
+/** 
+ * @note The full C++ class is located here: Engine\Source\Runtime\CoreUObject\Public\UObject\RemoteObjectPathName.h
+ */
 USTRUCT(noexport, BlueprintType)
 struct FPackedRemoteObjectPathName
 {
@@ -3423,6 +2791,9 @@ struct FPackedRemoteObjectPathName
 	TArray<uint16> Names;
 };
 
+/** 
+ * @note The full C++ class is located here: Engine\Source\Runtime\CoreUObject\Public\UObject\RemoteObjectTransfer.h
+ */
 USTRUCT(noexport, BlueprintType)
 struct FRemoteObjectBytes
 {
@@ -3430,6 +2801,9 @@ struct FRemoteObjectBytes
 	TArray<uint8> Bytes;
 };
 
+/** 
+ * @note The full C++ class is located here: Engine\Source\Runtime\CoreUObject\Public\UObject\RemoteObjectPathName.h
+ */
 USTRUCT(noexport, BlueprintType)
 struct FRemoteObjectTables
 {
@@ -3440,12 +2814,18 @@ struct FRemoteObjectTables
 	TArray<FRemoteObjectId> RemoteIds;
 };
 
+/** 
+ * @note The full C++ class is located here: Engine\Source\Runtime\CoreUObject\Public\UObject\RemoteObjectPathName.h
+ */
 USTRUCT(noexport)
 struct FRemoteObjectPathName : public FRemoteObjectTables
 {
 	GENERATED_BODY()
 };
 
+/** 
+ * @note The full C++ class is located here: Engine\Source\Runtime\CoreUObject\Public\UObject\RemoteObjectTransfer.h
+ */
 USTRUCT(noexport, BlueprintType)
 struct FRemoteObjectData
 {
@@ -3461,6 +2841,9 @@ struct FRemoteObjectData
 	TArray<FRemoteObjectBytes> Bytes;
 };
 
+/** 
+ * @note The full C++ class is located here: Engine\Source\Runtime\CoreUObject\Public\UObject\RemoteObjectTypes.h
+ */
 USTRUCT(noexport, BlueprintType)
 struct FRemoteServerId
 {
@@ -3470,6 +2853,9 @@ struct FRemoteServerId
 	uint32 Id;
 };
 
+/** 
+ * @note The full C++ class is located here: Engine\Source\Runtime\CoreUObject\Public\UObject\RemoteExecutor.h
+ */
 USTRUCT(noexport, BlueprintType)
 struct FRemoteWorkPriority
 {
@@ -3479,6 +2865,9 @@ struct FRemoteWorkPriority
 	uint64 PackedData;
 };
 
+/** 
+ * @note The full C++ class is located here: Engine\Source\Runtime\CoreUObject\Public\UObject\RemoteObjectTransfer.h
+ */
 USTRUCT(noexport, BlueprintType)
 struct FRemoteObjectReference
 {
@@ -3491,6 +2880,9 @@ struct FRemoteObjectReference
 	FRemoteServerId ServerId;
 };
 
+/** 
+ * @note The full C++ class is located here: Engine\Source\Runtime\CoreUObject\Public\UObject\RemoteExecutor.h
+ */
 USTRUCT(noexport, BlueprintType)
 struct FRemoteTransactionId
 {

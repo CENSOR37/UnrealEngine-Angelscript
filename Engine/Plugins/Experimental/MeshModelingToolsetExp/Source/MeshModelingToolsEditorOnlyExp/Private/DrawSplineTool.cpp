@@ -28,6 +28,8 @@
 #include "ToolBuilderUtil.h"
 #include "UnrealEdGlobals.h" // GUnrealEd
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(DrawSplineTool)
+
 #define LOCTEXT_NAMESPACE "UDrawSplineTool"
 
 using namespace UE::Geometry;
@@ -1003,8 +1005,6 @@ void UDrawSplineTool::OnTerminateDragSequence()
 	{
 	case EDrawSplineDrawMode::ClickAutoTangent:
 	{
-		WorkingSpline->GetLocationAtSplinePoint(NumSplinePoints-1, ESplineCoordinateSpace::World);
-		WorkingSpline->GetUpVectorAtSplinePoint(NumSplinePoints - 1, ESplineCoordinateSpace::World);
 		GetToolManager()->EmitObjectChange(this,
 			MakeUnique<FSimplePointInsertionChange>(
 				WorkingSpline->GetLocationAtSplinePoint(NumSplinePoints - 1, ESplineCoordinateSpace::World),

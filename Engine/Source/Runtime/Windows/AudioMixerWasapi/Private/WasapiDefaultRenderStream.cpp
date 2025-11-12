@@ -11,16 +11,8 @@ namespace Audio
 	{
 		if (FAudioMixerWasapiRenderStream::InitializeHardware(InParams))
 		{
-			NumPartialBuffersToWrite = 1;
-			const uint32 MinBufferSize = GetMinimumBufferSize(InParams.SampleRate);			
-			if (MinBufferSize > InParams.NumFrames)
-			{
-				NumPartialBuffersToWrite = FMath::DivideAndRoundUp(MinBufferSize, InParams.NumFrames);
-			}
-
-			WriteNumFrames = NumPartialBuffersToWrite * InParams.NumFrames;
-			AudioBufferTotalBytes = WriteNumFrames * AudioFormat.GetFrameSizeInBytes();
-			PartialBufferNumBytes = InParams.NumFrames * AudioFormat.GetFrameSizeInBytes();
+			EngineBufferNumFrames = InParams.NumFrames;
+			EngineBufferNumBytes = EngineBufferNumFrames * AudioFormat.GetFrameSizeInBytes();
 
 			return true;
 		}
@@ -39,7 +31,8 @@ namespace Audio
 	{
 		SCOPED_NAMED_EVENT(FWasapiDefaultRenderStream_DeviceRenderCallback, FColor::Blue);
 
-		if (bIsInitialized)
+		const EAudioOutputStreamState::Type CurrStreamState = StreamState.load(std::memory_order_acquire);
+		if (CurrStreamState == EAudioOutputStreamState::Running)
 		{
 			uint32 NumFramesPadding = 0;
 			AudioClient->GetCurrentPadding(&NumFramesPadding);
@@ -48,21 +41,28 @@ namespace Audio
 			// be at least the amount requested. For example, if we request a 1024 frame buffer, WASAPI
 			// might allocate a 1056 frame buffer. The padding is subtracted from the allocated amount
 			// to determine how much space is available currently in the buffer.
-			const int32 NumFramesAvailable = NumFramesPerDeviceBuffer - NumFramesPadding;
+			const int32 OutputSpaceAvailable = NumFramesPerDeviceBuffer - NumFramesPadding;
 			
-			if (NumFramesAvailable >= WriteNumFrames)
+			if (OutputSpaceAvailable >= EngineBufferNumFrames)
 			{
 				check(RenderBufferView.IsEmpty());
 
+				// The number engine buffers that can fit in the space available in the output buffer
+				const int32 NumEngineBuffersNeeded = OutputSpaceAvailable / EngineBufferNumFrames;
+				// The total number of frames that will be placed in the output buffer
+				const int32 TotalFrames = NumEngineBuffersNeeded * EngineBufferNumFrames;
+				// The total number of bytes that will be placed in the output buffer
+				const int32 TotalBytes = TotalFrames * AudioFormat.GetFrameSizeInBytes();
+
 				uint8* BufferStartPtr = nullptr;
-				if (SUCCEEDED(RenderClient->GetBuffer(WriteNumFrames, &BufferStartPtr)))
+				if (SUCCEEDED(RenderClient->GetBuffer(TotalFrames, &BufferStartPtr)))
 				{
-					TArrayView<uint8> BufferStartView(BufferStartPtr, AudioBufferTotalBytes);
+					TArrayView<uint8> BufferStartView(BufferStartPtr, TotalBytes);
 					
-					for (int32 i = 0; i < NumPartialBuffersToWrite; ++i)
+					for (int32 i = 0; i < NumEngineBuffersNeeded; ++i)
 					{
-						const SIZE_T ByteOffset = i * PartialBufferNumBytes;
-						RenderBufferView = BufferStartView.Slice(ByteOffset, AudioBufferTotalBytes - ByteOffset);
+						const SIZE_T ByteOffset = i * EngineBufferNumBytes;
+						RenderBufferView = BufferStartView.Slice(ByteOffset, TotalBytes - ByteOffset);
 						
 						if (!ReadNextBufferDelegate.ExecuteIfBound())
 						{
@@ -70,7 +70,7 @@ namespace Audio
 						}
 					}
 
-					HRESULT Result = RenderClient->ReleaseBuffer(WriteNumFrames, 0 /* flags */);
+					HRESULT Result = RenderClient->ReleaseBuffer(TotalFrames, 0 /* flags */);
 					if (FAILED(Result))
 					{
 						++CallbackBufferErrors;
@@ -88,12 +88,31 @@ namespace Audio
 
 	void FWasapiDefaultRenderStream::SubmitBuffer(const uint8* InBuffer, const SIZE_T InNumFrames)
 	{
-		if (RenderBufferView.Num() >= InNumFrames)
+		const EAudioOutputStreamState::Type CurrStreamState = StreamState.load(std::memory_order_acquire);
+		if (CurrStreamState == EAudioOutputStreamState::Running && InBuffer && RenderBufferView.Num() >= InNumFrames)
 		{
-			check(InNumFrames == RenderStreamParams.NumFrames);
+			checkf(InNumFrames == RenderStreamParams.NumFrames, TEXT("InNumFrames = %d, RenderStreamParams.NumFrames = %d"), InNumFrames, RenderStreamParams.NumFrames);
 			const SIZE_T NumBytes = InNumFrames * AudioFormat.GetFrameSizeInBytes();
 
-			FMemory::Memcpy(RenderBufferView.GetData(), InBuffer, NumBytes);
+			if (uint8* RenderBufferPtr = RenderBufferView.GetData())
+			{
+				// HardwareDeviceInfo is somewhat of a misnomer, HardwareDeviceInfo.NumChannels is the number of channels
+				// that the AudioMixer is requesting. AudioFormat is fetched from the hardware and represents the 
+				// actual number of output channels on the hardware device.
+				// Another misnomer, "DownmixBuffer" will also upmix if requested.
+				const int32 InputNumChannels = RenderStreamParams.HardwareDeviceInfo.NumChannels;
+				const int32 OutputNumChannels = AudioFormat.GetNumChannels();
+
+				if (OutputNumChannels != InputNumChannels)
+				{
+					DownmixBuffer(InputNumChannels, OutputNumChannels, reinterpret_cast<const float*>(InBuffer), DownmixScratchBuffer.GetData(), InNumFrames, MixdownGainsMap.GetData());
+					FMemory::Memcpy(RenderBufferPtr, DownmixScratchBuffer.GetData(), NumBytes);
+				}
+				else
+				{
+					FMemory::Memcpy(RenderBufferPtr, InBuffer, NumBytes);
+				}
+			}
 		}
 	}
 }

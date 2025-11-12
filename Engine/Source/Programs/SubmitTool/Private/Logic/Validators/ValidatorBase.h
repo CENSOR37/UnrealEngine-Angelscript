@@ -21,10 +21,9 @@ struct FAnalyticsEventAttribute;
 
 namespace SubmitToolParseConstants
 {
-	const FString BranchStateValidator = TEXT("BranchStateValidator");
-	const FString ContentValidator = TEXT("ContentValidator");
 	const FString TagValidator = TEXT("TagValidator");
 	const FString UBTValidator = TEXT("UBTValidator");
+	const FString EditorValidator = TEXT("EditorValidator");
 	const FString ShaderValidator = TEXT("ShaderValidator");
 	const FString CustomValidator = TEXT("CustomValidator");
 	const FString CrossChangelistValidator = TEXT("CrossChangelistValidator");
@@ -33,6 +32,7 @@ namespace SubmitToolParseConstants
 	const FString JsonValidator = TEXT("JsonValidator");
 	const FString InvalidateNode = TEXT("Invalidated");
 	const FString VirtualizationToolOp = TEXT("VirtualizationTool");
+	const FString CoreRedirectsValidator = TEXT("CoreRedirectsValidator");
 };
 
 UENUM()
@@ -45,7 +45,8 @@ enum class EValidationStates : uint8
 	Valid,
 	Failed,
 	Timeout,
-	Queued
+	Queued,
+	Disabled
 };
 
 template<class T>
@@ -76,10 +77,17 @@ public:
 		return ValidatorName;
 	}
 
-	void StartValidation();
+	virtual void StartValidation();
+
+	virtual void ToggleEnabled();
 
 	void Invalidate(bool bForce = false)
 	{
+		if (State == EValidationStates::Disabled)
+		{
+			return;
+		}
+
 		if(State == EValidationStates::Running)
 		{
 			CancelValidation();
@@ -92,7 +100,7 @@ public:
 
 	bool GetHasPassed() const
 	{
-		return State == EValidationStates::Valid || State == EValidationStates::Skipped || State == EValidationStates::Not_Applicable;
+		return State == EValidationStates::Valid || State == EValidationStates::Skipped || State == EValidationStates::Not_Applicable || State == EValidationStates::Disabled;
 	}
 
 	bool GetIsRunningOrQueued() const
@@ -124,6 +132,11 @@ public:
 
 	virtual void CancelValidation(bool InbAsFailed = false)
 	{
+		if (State == EValidationStates::Disabled)
+		{
+			return;
+		}
+
 		if(State == EValidationStates::Running)
 		{
 			StopInternalValidations();
@@ -248,6 +261,8 @@ protected:
 private:
 	EValidationStates State = EValidationStates::Not_Run;
 
+
+	mutable TMap<uint32, bool> FileHashes;
 	mutable FCriticalSection Mutex;
 };
 

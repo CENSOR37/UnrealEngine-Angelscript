@@ -112,6 +112,7 @@ public:
 	virtual bool Delete(const FString& PackageName) const =0;
 	virtual bool Delete(UPackage* Package) const =0;
 	virtual bool Save(UPackage* Package) const =0;
+	virtual bool Copy(const FString& SrcFilePath, const FString& DstFilePath) const =0;
 };
 #endif
 
@@ -152,7 +153,7 @@ class UWorldPartition final : public UObject, public FActorDescContainerInstance
 
 public:
 #if WITH_EDITOR
-	static ENGINE_API UWorldPartition* CreateOrRepairWorldPartition(AWorldSettings* WorldSettings, TSubclassOf<UWorldPartitionEditorHash> EditorHashClass = nullptr, TSubclassOf<UWorldPartitionRuntimeHash> RuntimeHashClass = nullptr);
+	static ENGINE_API UWorldPartition* CreateOrRepairWorldPartition(AWorldSettings* WorldSettings, TSubclassOf<UWorldPartitionEditorHash> EditorHashClass = {}, TSubclassOf<UWorldPartitionRuntimeHash> RuntimeHashClass = {});
 	static ENGINE_API bool RemoveWorldPartition(AWorldSettings* WorldSettings);
 #endif
 
@@ -203,7 +204,7 @@ public:
 	ENGINE_API const FTransform& GetInstanceTransform() const;
 	//~ End UActorDescContainer Interface
 
-	FORCEINLINE bool HasInstanceTransform() const { return InstanceTransform.IsSet(); }
+	inline bool HasInstanceTransform() const { return InstanceTransform.IsSet(); }
 
 	//~ Begin UObject Interface
 #if WITH_EDITOR
@@ -340,6 +341,8 @@ public:
 	ENGINE_API FBox GetRuntimeWorldBounds() const;
 
 	ENGINE_API void ApplyRuntimeCellsTransformerStack(ULevel* InLevel);
+	ENGINE_API bool HasRuntimeCellTransformerOfType(const UClass* InCellTransformerClass);
+	ENGINE_API void AddRuntimeCellTransformerOfType(TSubclassOf<UWorldPartitionRuntimeCellTransformer> InCellTransformerClass, int32 PositionToInsert = -1);
 	
 	UHLODLayer* GetDefaultHLODLayer() const { return DefaultHLODLayer; }
 	void SetDefaultHLODLayer(UHLODLayer* InDefaultHLODLayer) { DefaultHLODLayer = InDefaultHLODLayer; }
@@ -405,7 +408,7 @@ public:
 	static ENGINE_API void CheckForErrors(const FCheckForErrorsParams& Params);
 
 	using FStreamingGenerationErrorHandlerOverride = TFunction<IStreamingGenerationErrorHandler*(IStreamingGenerationErrorHandler* InErrorHandler)>;
-	ENGINE_API inline static TOptional<FStreamingGenerationErrorHandlerOverride> StreamingGenerationErrorHandlerOverride;
+	ENGINE_API static TOptional<FStreamingGenerationErrorHandlerOverride> StreamingGenerationErrorHandlerOverride;
 
 	ENGINE_API void AppendAssetRegistryTags(FAssetRegistryTagsContext Context) const;
 	UE_DEPRECATED(5.4, "Implement the version that takes FAssetRegistryTagsContext instead.")

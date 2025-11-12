@@ -2,6 +2,9 @@
 
 #pragma once
 
+#include "Delegates/DelegateCombinations.h"
+
+// TraceInsights
 #include "Insights/IUnrealInsightsModule.h"
 
 namespace Insights
@@ -10,7 +13,7 @@ namespace Insights
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
 /** Interface for an Insights manager. */
-class TRACEINSIGHTS_API IInsightsManager : public IInsightsComponent
+class IInsightsManager : public IInsightsComponent
 {
 public:
 	/** The event to execute when the session has changed. */

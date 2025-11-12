@@ -58,7 +58,7 @@ const FStateTreeIndex8 FStateTreeIndex8::Invalid = FStateTreeIndex8();
 
 
 //////////////////////////////////////////////////////////////////////////
-// FStateTreeStateLink
+// FStateTreeStateHandle
 
 EStateTreeRunStatus FStateTreeStateHandle::ToCompletionStatus() const
 {
@@ -115,27 +115,68 @@ FString FStateTreeStateHandle::Describe() const
 	}
 }
 
+//////////////////////////////////////////////////////////////////////////
+// FStateTreeStateLink
+
 bool FStateTreeStateLink::Serialize(FStructuredArchive::FSlot Slot)
 {
-	Slot.GetUnderlyingArchive().UsingCustomVersion(FStateTreeCustomVersion::GUID);
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	const FGuid StateTreeCustomVersionID = FStateTreeCustomVersion::GUID;
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
+	Slot.GetUnderlyingArchive().UsingCustomVersion(StateTreeCustomVersionID);
 	return false; // Let the default serializer handle serializing.
 }
 
 void FStateTreeStateLink::PostSerialize(const FArchive& Ar)
 {
 #if WITH_EDITORONLY_DATA
-	const int32 CurrentVersion = Ar.CustomVer(FStateTreeCustomVersion::GUID);
-	if (CurrentVersion < FStateTreeCustomVersion::AddedExternalTransitions)
-	{
 PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	const int32 CurrentStateTreeCustomVersion = Ar.CustomVer(FStateTreeCustomVersion::GUID);
+	constexpr int32 AddedExternalTransitionsVersion = FStateTreeCustomVersion::AddedExternalTransitions;
+
+	if (CurrentStateTreeCustomVersion < AddedExternalTransitionsVersion)
+	{
 		LinkType = Type_DEPRECATED;
 		if (LinkType == EStateTreeTransitionType::NotSet)
 		{
 			LinkType = EStateTreeTransitionType::None;
 		}
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
 	}
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 #endif // WITH_EDITORONLY_DATA
+}
+
+//////////////////////////////////////////////////////////////////////////
+// FStateTreeDataHandle
+
+bool FStateTreeDataHandle::IsObjectSource() const
+{
+	return Source == EStateTreeDataSourceType::GlobalInstanceDataObject
+		|| Source == EStateTreeDataSourceType::ActiveInstanceDataObject
+		|| Source == EStateTreeDataSourceType::SharedInstanceDataObject
+		|| Source == EStateTreeDataSourceType::EvaluationScopeInstanceDataObject
+		|| Source == EStateTreeDataSourceType::ExecutionRuntimeDataObject;
+}
+
+FStateTreeDataHandle FStateTreeDataHandle::ToObjectSource() const
+{
+	switch (Source)
+	{
+	case EStateTreeDataSourceType::GlobalInstanceData:
+		return FStateTreeDataHandle(EStateTreeDataSourceType::GlobalInstanceDataObject, Index, StateHandle);
+	case EStateTreeDataSourceType::ActiveInstanceData:
+		return FStateTreeDataHandle(EStateTreeDataSourceType::ActiveInstanceDataObject, Index, StateHandle);
+	case EStateTreeDataSourceType::SharedInstanceData:
+		return FStateTreeDataHandle(EStateTreeDataSourceType::SharedInstanceDataObject, Index, StateHandle);
+	case EStateTreeDataSourceType::EvaluationScopeInstanceData:
+		return FStateTreeDataHandle(EStateTreeDataSourceType::EvaluationScopeInstanceDataObject, Index, StateHandle);
+	case EStateTreeDataSourceType::ExecutionRuntimeData:
+		return FStateTreeDataHandle(EStateTreeDataSourceType::ExecutionRuntimeDataObject, Index, StateHandle);
+	default:
+		return *this;
+	}
 }
 
 FString FStateTreeDataHandle::Describe() const
@@ -147,15 +188,23 @@ FString FStateTreeDataHandle::Describe() const
 	case EStateTreeDataSourceType::GlobalInstanceData:
 		return FString::Printf(TEXT("Global[%d]"), Index);
 	case EStateTreeDataSourceType::GlobalInstanceDataObject:
-		return FString::Printf(TEXT("GlobalO[%d]"), Index);
+		return FString::Printf(TEXT("GlobalObj[%d]"), Index);
 	case EStateTreeDataSourceType::ActiveInstanceData:
 		return FString::Printf(TEXT("Active[%d]"), Index);
 	case EStateTreeDataSourceType::ActiveInstanceDataObject:
-		return FString::Printf(TEXT("ActiveO[%d]"), Index);
+		return FString::Printf(TEXT("ActiveObj[%d]"), Index);
 	case EStateTreeDataSourceType::SharedInstanceData:
 		return FString::Printf(TEXT("Shared[%d]"), Index);
 	case EStateTreeDataSourceType::SharedInstanceDataObject:
-		return FString::Printf(TEXT("SharedO[%d]"), Index);
+		return FString::Printf(TEXT("SharedObj[%d]"), Index);
+	case EStateTreeDataSourceType::EvaluationScopeInstanceData:
+		return FString::Printf(TEXT("EvalScope[%d]"), Index);
+	case EStateTreeDataSourceType::EvaluationScopeInstanceDataObject:
+		return FString::Printf(TEXT("EvalScopeObj[%d]"), Index);
+	case EStateTreeDataSourceType::ExecutionRuntimeData:
+		return FString::Printf(TEXT("ExecRun[%d]"), Index);
+	case EStateTreeDataSourceType::ExecutionRuntimeDataObject:
+		return FString::Printf(TEXT("ExecRunObj[%d]"), Index);
 	case EStateTreeDataSourceType::ContextData:
 		return FString::Printf(TEXT("Context[%d]"), Index);
 	case EStateTreeDataSourceType::GlobalParameterData:
@@ -170,6 +219,9 @@ FString FStateTreeDataHandle::Describe() const
 		return TEXT("---");
 	}
 }
+
+//////////////////////////////////////////////////////////////////////////
+// FCompactEventDesc
 
 bool FCompactEventDesc::DoesEventMatchDesc(const FStateTreeEvent& Event) const
 {

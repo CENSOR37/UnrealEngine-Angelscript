@@ -40,23 +40,25 @@ struct FShallowWaterCollisionContext
 	FShallowWaterCollisionContext() {};
 	FShallowWaterCollisionContext(EShallowWaterCollisionContextType InType, USkeletalMeshComponent* InComponent)
 		: Type(InType)
-		, Component(InComponent)
+		, WeakComponent(InComponent)
 	{
 		if(InComponent == nullptr)
 		{
 			ensureMsgf(false, TEXT("FShallowWaterCollisionContext constructor was given nullptr component as input"));
 			return;
 		}
-		UniqueID = Component->GetUniqueID();
+		UniqueID = InComponent->GetUniqueID();
 	}
+
 	EShallowWaterCollisionContextType Type = EShallowWaterCollisionContextType::Pawn;
+
 	UPROPERTY()
-	TObjectPtr<USkeletalMeshComponent> Component = nullptr;
+	TWeakObjectPtr<USkeletalMeshComponent> WeakComponent = nullptr;
 
 	// #todo Theoretically not enough as unique identification since Component->GetUniqueID() is "reused so it is only unique while the object is alive"
 	uint32 UniqueID = 0;
 
-	bool IsValidAndAlive() const { return Component != nullptr && !Component->IsBeingDestroyed(); }
+	bool IsValidAndAlive() const { return WeakComponent.Get() != nullptr; }
 
 	bool operator==(const FShallowWaterCollisionContext& Other) const
 	{
@@ -228,12 +230,14 @@ protected:
 	/*
 	 * WaterBody
 	 */
+	UE_API void SetSimParametersForWaterZone(AWaterZone* WaterZone);
+	UE_API bool TryGetOrWaitForWaterInfoTextureFromWaterBody(AWaterBody* CurrentWaterBody);
 	UE_API void TryGetOrWaitForWaterInfoTextureFromWaterBodies(TSet<AWaterBody*> CurrentWaterBodies);
 	UFUNCTION()
 	UE_API void OnWaterInfoTextureArrayCreated(const UTextureRenderTarget2DArray* WaterInfoTexture);
 
 	UPROPERTY(BlueprintReadOnly, VisibleAnywhere, Category="Shallow Water")
-	TObjectPtr<const UTextureRenderTarget2DArray> WaterInfoTexture;
+	TWeakObjectPtr<const UTextureRenderTarget2DArray> WaterInfoTexture;
 	UPROPERTY(BlueprintReadOnly, VisibleAnywhere, Category="Shallow Water")
 	TObjectPtr<UTextureRenderTarget2D> NormalRT;
 
@@ -253,6 +257,7 @@ protected:
 	bool bTickCacheValid = false;
 	APawn* CachedCursorPawn = nullptr;
 	TArray<APawn*> CachedPawnsInRange;
+	TWeakObjectPtr<AWaterBody> BestWaterBody;
 
 private:
 	float LastTimeOverlappingAnyWaterBody = -FLT_MAX;

@@ -34,7 +34,7 @@ public:
 
 	/** Finds the widget in the tree by name and casts the return to the desired type. */
 	template <typename WidgetT>
-	FORCEINLINE WidgetT* FindWidget(const FName& Name) const
+	inline WidgetT* FindWidget(const FName& Name) const
 	{
 		return Cast<WidgetT>(FindWidget(Name));
 	}
@@ -86,9 +86,20 @@ public:
 	 */
 	static UMG_API void ForWidgetAndChildren(UWidget* Widget, TFunctionRef<void(UWidget*)> Predicate);
 
+	/**
+	 * Iterates widgets according to ForEachWidget until Predicate returns false.
+	 */
+	void ForEachWidgetUntil(TFunctionRef<bool(UWidget*)> Predicate) const;
+
+	/**
+	 * Iterates widgets according to ForWidgetAndChildren until Predicate returns false.
+	 */
+	static UMG_API bool ForEachWidgetAndChildrenUntil(UWidget* Widget, TFunctionRef<bool(UWidget*)> Predicate);
+
+
 	/** Constructs the widget, and adds it to the tree. */
 	template <typename WidgetT>
-	[[nodiscard]] FORCEINLINE_DEBUGGABLE WidgetT* ConstructWidget(TSubclassOf<WidgetT> WidgetClass = WidgetT::StaticClass(), FName WidgetName = NAME_None)
+	[[nodiscard]] inline WidgetT* ConstructWidget(TSubclassOf<WidgetT> WidgetClass = WidgetT::StaticClass(), FName WidgetName = NAME_None)
 	{
 		if(WidgetClass != nullptr)
 		{

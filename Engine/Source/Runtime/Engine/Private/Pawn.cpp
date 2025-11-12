@@ -656,10 +656,8 @@ void APawn::PossessedBy(AController* NewController)
 	SetController(NewController);
 	ForceNetUpdate();
 
-#if UE_WITH_IRIS
 	// The owning connection depends on the Controller having the new value.
 	UpdateOwningNetConnection();
-#endif
 
 	if (GetController()->PlayerState != nullptr)
 	{
@@ -701,10 +699,8 @@ void APawn::UnPossessed()
 	SetOwner(nullptr);
 	SetController(nullptr);
 
-#if UE_WITH_IRIS
 	// The owning connection depends on the Controller having the new value.
 	UpdateOwningNetConnection();
-#endif
 
 	// Unregister input component if we created one
 	DestroyPlayerInputComponent();
@@ -892,11 +888,6 @@ void APawn::Restart()
 	}
 	ConsumeMovementInputVector();
 	RecalculateBaseEyeHeight();
-}
-
-APhysicsVolume* APawn::GetPawnPhysicsVolume() const
-{
-	return GetPhysicsVolume();
 }
 
 APhysicsVolume* APawn::GetPhysicsVolume() const

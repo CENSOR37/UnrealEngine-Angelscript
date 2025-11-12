@@ -36,6 +36,8 @@
 #include "SPositiveActionButton.h"
 #include "SWarningOrErrorBox.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(SMVVMViewModelPanel)
+
 #define LOCTEXT_NAMESPACE "ViewModelPanel"
 
 
@@ -200,6 +202,13 @@ void SMVVMViewModelPanel::Construct(const FArguments& InArgs, TSharedPtr<FWidget
 	UWidgetBlueprint* WidgetBlueprint = WidgetBlueprintEditor->GetWidgetBlueprintObj();
 	check(WidgetBlueprint);
 	UMVVMBlueprintView* CurrentBlueprintView = GEditor->GetEditorSubsystem<UMVVMEditorSubsystem>()->GetView(WidgetBlueprint);
+
+	const UMVVMDeveloperProjectSettings* MVVMSettings = GetDefault<UMVVMDeveloperProjectSettings>();
+	const bool NeedToRequestView = MVVMSettings->bAllowBindingEditingWithoutViewModel;
+	if (NeedToRequestView)
+	{	//Make a view available from start without waiting for a view model to be added.
+		CurrentBlueprintView = GEditor->GetEditorSubsystem<UMVVMEditorSubsystem>()->RequestView(WidgetBlueprint);
+	}
 
 	WeakBlueprintEditor = WidgetBlueprintEditor;
 	WeakBlueprintView = CurrentBlueprintView;

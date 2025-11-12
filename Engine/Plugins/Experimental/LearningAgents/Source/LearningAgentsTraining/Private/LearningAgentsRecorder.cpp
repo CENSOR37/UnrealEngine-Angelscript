@@ -17,6 +17,8 @@
 #include "Serialization/JsonSerializer.h"
 #include "Serialization/JsonWriter.h"
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(LearningAgentsRecorder)
+
 FLearningAgentsRecorderPathSettings::FLearningAgentsRecorderPathSettings()
 {
 	IntermediateRelativePath.Path = FPaths::ProjectIntermediateDir();
@@ -24,9 +26,19 @@ FLearningAgentsRecorderPathSettings::FLearningAgentsRecorderPathSettings()
 
 ULearningAgentsRecorder::FAgentRecordBuffer::FAgentRecordBuffer() = default;
 
-ULearningAgentsRecorder::FAgentRecordBuffer::FAgentRecordBuffer(const int32 InObservationCompatibilityHash, const int32 InActionCompatibilityHash) 
+ULearningAgentsRecorder::FAgentRecordBuffer::FAgentRecordBuffer(
+	const int32 InObservationCompatibilityHash,
+	const int32 InActionCompatibilityHash,
+	const UE::Learning::Observation::FSchema InObservationSchema,
+	const UE::Learning::Observation::FSchemaElement InObservationSchemaElement,
+	const UE::Learning::Action::FSchema InActionSchema,
+	const UE::Learning::Action::FSchemaElement InActionSchemaElement)
 	: ObservationCompatibilityHash(InObservationCompatibilityHash)
-	, ActionCompatibilityHash(InActionCompatibilityHash) {};
+	, ActionCompatibilityHash(InActionCompatibilityHash)
+	, ObservationSchema(InObservationSchema)
+	, ObservationSchemaElement(InObservationSchemaElement)
+	, ActionSchema(InActionSchema)
+	, ActionSchemaElement(InActionSchemaElement) {};
 
 TLearningArrayView<1, float> ULearningAgentsRecorder::FAgentRecordBuffer::GetObservation(const int32 SampleIdx)
 {
@@ -209,7 +221,13 @@ void ULearningAgentsRecorder::SetupRecorder(
 	RecordBuffers.Empty(Manager->GetMaxAgentNum());
 	for (int32 RecordBufferIdx = 0; RecordBufferIdx < Manager->GetMaxAgentNum(); RecordBufferIdx++)
 	{
-		RecordBuffers.Emplace(ObservationCompatibilityHash, ActionCompatibilityHash);
+		RecordBuffers.Emplace(
+			ObservationCompatibilityHash,
+			ActionCompatibilityHash,
+			Interactor->GetObservationSchema()->ObservationSchema,
+			Interactor->GetObservationSchemaElement().SchemaElement,
+			Interactor->GetActionSchema()->ActionSchema,
+			Interactor->GetActionSchemaElement().SchemaElement);
 	}
 
 	SaveSchemaConfig();
@@ -380,6 +398,11 @@ const ULearningAgentsRecording* ULearningAgentsRecorder::GetRecordingAsset() con
 	}
 
 	return Recording;
+}
+
+ULearningAgentsInteractor* ULearningAgentsRecorder::GetInteractor() const
+{
+	return Interactor;
 }
 
 void ULearningAgentsRecorder::SaveSchemaConfig()

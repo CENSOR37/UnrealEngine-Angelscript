@@ -104,7 +104,8 @@ public:
 
 	~FPointerToUberGraphFrame()
 	{
-		check(!RawPointer);
+		// check(!RawPointer);
+		// We don't want to check here because partially loaded blueprint classes may not be cleaned up properly. Re-enable if you are looking for specific ubergraph issues
 	}
 };
 
@@ -636,7 +637,6 @@ protected:
 	ENGINE_API virtual FName FindPropertyNameFromGuid(const FGuid& PropertyGuid) const override;
 	ENGINE_API virtual FGuid FindPropertyGuidFromName(const FName InName) const override;
 	ENGINE_API virtual bool ArePropertyGuidsAvailable() const override;
-	ENGINE_API virtual bool SupportsDynamicInstancedReference() const override;
 	//~ End UClass interface
 
 	/**

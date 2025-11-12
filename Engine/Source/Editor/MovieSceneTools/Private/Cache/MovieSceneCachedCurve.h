@@ -219,6 +219,9 @@ namespace UE::MovieSceneTools
 		/** Cached curve draw params */
 		FCurveDrawParams CachedDrawParams;
 
+		/** If true inverts interpolating points on the Y-axis, useful to draw LUF in UEFN */
+		bool bInvertInterpolatingPointsY = false;
+
 		/** Handle to the actual draw params we're drawing to */
 		UE::CurveEditor::FCurveDrawParamsHandle DrawParamsHandle;
 
@@ -249,6 +252,7 @@ namespace UE::MovieSceneTools
 	void FMovieSceneCachedCurve<ChannelType>::UpdateCachedCurve(const FMovieSceneUpdateCachedCurveData<ChannelType>& UpdateData, const UE::CurveEditor::FCurveDrawParamsHandle& CurveDrawParamsHandle)
 	{
 		DrawParamsHandle = CurveDrawParamsHandle;
+		bInvertInterpolatingPointsY = UpdateData.bInvertInterpolatingPointsY;
 
 		CachedDrawParams.Color = UpdateData.CurveModel.GetColor();
 		CachedDrawParams.Thickness = UpdateData.CurveModel.GetThickness();
@@ -399,16 +403,13 @@ namespace UE::MovieSceneTools
 		// Values
 		if (Values != UpdateData.Values)
 		{
-			Values = TArray<const ChannelValueType>(UpdateData.Values.GetData(), UpdateData.Values.Num());
+			Values = UpdateData.Values;
 
 			Flags.store(Flags.load() | EMovieSceneCurveCacheChangeFlags::ChangedCurveData);
 		}
 
 		// Key Handles
-		TArray<FKeyHandle> NewKeyHandles;
-		NewKeyHandles.Reserve(Times.Num());
-
-		UpdateData.CurveModel.GetKeys(TNumericLimits<double>::Lowest(), TNumericLimits<double>::Max(), TNumericLimits<double>::Lowest(), TNumericLimits<double>::Max(), NewKeyHandles);
+		TArray<FKeyHandle> NewKeyHandles = UpdateData.CurveModel.GetAllKeys();
 		if (KeyHandles != NewKeyHandles)
 		{
 			KeyHandles = NewKeyHandles;
@@ -494,14 +495,15 @@ namespace UE::MovieSceneTools
 				const FKeyAttributes* KeyAttributesPtr = nullptr;
 				if (KeyAttributes.IsValidIndex(DataIndex))
 				{
-					if (TangentVisibility == ECurveEditorTangentVisibility::SelectedKeys)
-					{
-						if (Selection.Contains(KeyHandle, ECurvePointType::Any))
-						{
-							KeyAttributesPtr = &KeyAttributes[DataIndex];
-						}
-					}
-					else if (TangentVisibility == ECurveEditorTangentVisibility::AllTangents)
+					static_assert(static_cast<int32>(ECurveEditorTangentVisibility::Num) == 4, "Update drawing algorithm");
+					const bool bSelectedKeys = TangentVisibility == ECurveEditorTangentVisibility::SelectedKeys
+						&& Selection.Contains(KeyHandle, ECurvePointType::Any);
+					const bool bUserTangents = TangentVisibility == ECurveEditorTangentVisibility::UserTangents
+						&& KeyAttributes[DataIndex].HasTangentMode()
+						&& (KeyAttributes[DataIndex].GetTangentMode() == RCTM_User || KeyAttributes[DataIndex].GetTangentMode() == RCTM_Break);
+					const bool bAllTangents = TangentVisibility == ECurveEditorTangentVisibility::AllTangents;
+					
+					if (bSelectedKeys || bUserTangents || bAllTangents)
 					{
 						KeyAttributesPtr = &KeyAttributes[DataIndex];
 					}
@@ -563,13 +565,15 @@ namespace UE::MovieSceneTools
 		}
 		else if (Times.Num() == 1 || Values.Num() == 1)
 		{
+			const double Sign = bInvertInterpolatingPointsY ? -1.0 : 1.0;
+
 			FullRangeInterpolation.KeyOffsets = { 0 };
 
 			FullRangeInterpolation.Points.Reset();
-			FullRangeInterpolation.Points.Emplace(Times[0].Value, Values[0].Value);
+			FullRangeInterpolation.Points.Emplace(Times[0].Value, Sign * Values[0].Value);
 
 			const int32 X = Times[0].Value;
-			const int32 Y = FMath::RoundToInt32(Values[0].Value);
+			const int32 Y = FMath::RoundToInt32(Sign * Values[0].Value);
 			FullRangeInterpolation.Hash = HashCombine(X, Y);
 
 			return;
@@ -588,13 +592,15 @@ namespace UE::MovieSceneTools
 		CachedDrawParams.InterpolatingPoints.Reserve(InteractiveInterpolatingPoints.Num());
 
 		// Convert the interpolating points to screen space
+		const double Sign = bInvertInterpolatingPointsY ? -1.0 : 1.0;
 		for (const TTuple<double, double>& Point : InteractiveInterpolatingPoints)
 		{
 			CachedDrawParams.InterpolatingPoints.Emplace(
 				ScreenSpace.SecondsToScreen(Point.Get<0>() + InputDisplayOffset),
-				ScreenSpace.ValueToScreen(Point.Get<1>())
+				ScreenSpace.ValueToScreen(Sign * Point.Get<1>())
 			);
 		}
+
 
 		DrawKeys();
 		ApplyDrawParams();
@@ -604,6 +610,7 @@ namespace UE::MovieSceneTools
 		// Create a draw task to draw interpolating points for the full range of the curve
 		const TSharedRef<FMovieSceneInterpolatingPointsDrawTask<ChannelType>> Task = MakeShared<FMovieSceneInterpolatingPointsDrawTask<ChannelType>>(
 			SharedThis(this),
+			bInvertInterpolatingPointsY,
 			[WeakThis = AsWeak(), this](TArray<FVector2D> NewInterpolatingPoints, TArray<int32> NewKeyOffsets)
 			{
 				if (!WeakThis.IsValid())
@@ -865,6 +872,8 @@ namespace UE::MovieSceneTools
 	template <typename ChannelType>
 	bool FMovieSceneCachedCurve<ChannelType>::TryDrawPreInfinityExtentFast()
 	{
+		const double Sign = bInvertInterpolatingPointsY ? -1.0 : 1.0;
+
 		if (Times.IsEmpty() || Values.IsEmpty())
 		{
 			CachedDrawParams.InterpolatingPoints.Emplace(
@@ -875,7 +884,7 @@ namespace UE::MovieSceneTools
 		}
 		else if (Times.Num() == 1 || Values.Num() == 1)
 		{
-			const double SingleValue = Values[0].Value;
+			const double SingleValue = Sign * Values[0].Value;
 			CachedDrawParams.InterpolatingPoints.Emplace(
 				ScreenSpace.SecondsToScreen(ScreenSpace.GetInputMin()), 
 				ScreenSpace.ValueToScreen(SingleValue));
@@ -884,30 +893,80 @@ namespace UE::MovieSceneTools
 		}
 		else
 		{
-			const bool bPreinfinityVisible = Times[0].Value > ScreenSpace.GetInputMin() * TickResolution;
-			const bool bLinearWithoutArriveTangent =
-				FullRangeInterpolation.PreInfinityExtrapolation == ERichCurveExtrapolation::RCCE_Linear &&
-				(KeyAttributes.IsEmpty() || !KeyAttributes[0].HasArriveTangent());
-
-			if (bPreinfinityVisible &&
-				(FullRangeInterpolation.PreInfinityExtrapolation == ERichCurveExtrapolation::RCCE_None ||
-				FullRangeInterpolation.PreInfinityExtrapolation == ERichCurveExtrapolation::RCCE_Constant ||
-				bLinearWithoutArriveTangent))
+			const double FirstKeyTime = Times[0] / TickResolution;
+			const bool bPreinfinityVisible = FirstKeyTime > ScreenSpace.GetInputMin();
+			if (!bPreinfinityVisible)
 			{
-				const double ExtentValue = Values[0].Value;
+				return true;
+			}
+
+			const bool bOnlyPreInfinityVisible = FirstKeyTime > ScreenSpace.GetInputMax();
+			if (bOnlyPreInfinityVisible)
+			{
+				// Handle cases where the last key is not visible by adding it to draw params.
+				// This will form a line between the first key and the pre-infinity extent.
+				const double FirstKeyValue = Sign * Values[0].Value;
+				CachedDrawParams.InterpolatingPoints.Emplace(
+					ScreenSpace.SecondsToScreen(FirstKeyTime),
+					ScreenSpace.ValueToScreen(FirstKeyValue));
+			}
+			
+			const bool bFirstKeyCanUseLinearInterpMode = 
+				!KeyAttributes.IsEmpty() && 
+				KeyAttributes[0].HasInterpMode() && 
+				KeyAttributes[0].GetInterpMode() != ERichCurveInterpMode::RCIM_Constant &&
+				KeyAttributes[0].GetInterpMode() != ERichCurveInterpMode::RCIM_None;
+
+			if ((FullRangeInterpolation.PreInfinityExtrapolation == ERichCurveExtrapolation::RCCE_None ||
+				FullRangeInterpolation.PreInfinityExtrapolation == ERichCurveExtrapolation::RCCE_Constant ||
+				!bFirstKeyCanUseLinearInterpMode))
+			{
+				const double ExtentValue = Sign * Values[0].Value;
 				CachedDrawParams.InterpolatingPoints.Emplace(
 					ScreenSpace.SecondsToScreen(ScreenSpace.GetInputMin()),
 					ScreenSpace.ValueToScreen(ExtentValue));
 
 				return true;
 			}
-			else if (bPreinfinityVisible &&
-				FullRangeInterpolation.PreInfinityExtrapolation == ERichCurveExtrapolation::RCCE_Linear)
+			else if (FullRangeInterpolation.PreInfinityExtrapolation == ERichCurveExtrapolation::RCCE_Linear)
 			{
-				const double ExtentValue = Values[0].Value + KeyAttributes[0].GetArriveTangent() * (ScreenSpace.GetInputMin() - Times[0] / TickResolution);
-				CachedDrawParams.InterpolatingPoints.Emplace(
-					ScreenSpace.SecondsToScreen(ScreenSpace.GetInputMin()),
-					ScreenSpace.ValueToScreen(ExtentValue));
+				const double MinTime = ScreenSpace.GetInputMin();
+
+				if (KeyAttributes[0].HasInterpMode() &&
+					KeyAttributes[0].GetInterpMode() == ERichCurveInterpMode::RCIM_Linear)
+				{
+					// Draw a line in direction of the first two keys
+					const double X1 = Times[1] / TickResolution;
+					const double Y1 = Values[1].Value;
+
+					const double X2 = Times[0] / TickResolution;
+					const double Y2 = Values[0].Value;
+
+					if (X2 == X1) 
+					{
+						const double ExtentValue = Y1 > Y2 ? ScreenSpace.GetOutputMin() : ScreenSpace.GetOutputMax();
+
+						CachedDrawParams.InterpolatingPoints.Emplace(
+							ScreenSpace.SecondsToScreen(X2),
+							ScreenSpace.ValueToScreen(ExtentValue));
+					}
+					else
+					{
+						const double ExtentValue = Y1 + (Y2 - Y1) * (MinTime - X1) / (X2 - X1);
+
+						CachedDrawParams.InterpolatingPoints.Emplace(
+							ScreenSpace.SecondsToScreen(MinTime),
+							ScreenSpace.ValueToScreen(ExtentValue));
+					}
+				}
+				else
+				{
+					// Draw a line in direction of the tangent
+					const double ExtentValue = Sign * Values[0].Value + KeyAttributes[0].GetArriveTangent() * (MinTime - Times[0] / TickResolution);
+					CachedDrawParams.InterpolatingPoints.Emplace(
+						ScreenSpace.SecondsToScreen(MinTime),
+						ScreenSpace.ValueToScreen(ExtentValue));
+				}
 
 				return true;
 			}
@@ -919,6 +978,8 @@ namespace UE::MovieSceneTools
 	template <typename ChannelType>
 	bool FMovieSceneCachedCurve<ChannelType>::TryDrawPostInfinityExtentFast()
 	{
+		const double Sign = bInvertInterpolatingPointsY ? -1.0 : 1.0;
+
 		if (Times.IsEmpty() || Values.IsEmpty())
 		{
 			CachedDrawParams.InterpolatingPoints.Emplace(
@@ -929,7 +990,7 @@ namespace UE::MovieSceneTools
 		}
 		else if (Times.Num() == 1 || Values.Num() == 1)
 		{
-			const double SingleValue = Values[0].Value;
+			const double SingleValue = Sign * Values[0].Value;
 			CachedDrawParams.InterpolatingPoints.Emplace(
 				ScreenSpace.SecondsToScreen(ScreenSpace.GetInputMax()),
 				ScreenSpace.ValueToScreen(SingleValue));
@@ -938,30 +999,82 @@ namespace UE::MovieSceneTools
 		}
 		else
 		{
-			const bool bPostinfinityVisible = Times.Last().Value < ScreenSpace.GetInputMax() * TickResolution;
-			const bool bLinearWithoutLeaveTangent =
-				FullRangeInterpolation.PostInfinityExtrapolation == ERichCurveExtrapolation::RCCE_Linear &&
-				(KeyAttributes.IsEmpty() || !KeyAttributes.Last().HasLeaveTangent());
-
-			if (bPostinfinityVisible &&
-				(FullRangeInterpolation.PostInfinityExtrapolation == ERichCurveExtrapolation::RCCE_None ||
-				FullRangeInterpolation.PostInfinityExtrapolation == ERichCurveExtrapolation::RCCE_Constant ||
-				bLinearWithoutLeaveTangent))
+			const double LastKeyTime = Times.Last() / TickResolution;
+			const bool bPostinfinityVisible = LastKeyTime < ScreenSpace.GetInputMax();
+			if (!bPostinfinityVisible)
 			{
-				const double ExtentValue = Values.Last().Value;
+				return true;
+			}
+
+			const bool bOnlyPostInfinityVisible = LastKeyTime < ScreenSpace.GetInputMin();
+			if (bOnlyPostInfinityVisible)
+			{
+				// Handle cases where the last key is not visible by adding it to draw params.
+				// This will form a line between the last key and the post-infinity extent.
+				const double LastKeyValue = Sign * Values.Last().Value;
+				CachedDrawParams.InterpolatingPoints.Emplace(
+					ScreenSpace.SecondsToScreen(LastKeyTime),
+					ScreenSpace.ValueToScreen(LastKeyValue));
+			}
+
+			const bool bLastKeyCanUseLinearInterpMode = 
+				!KeyAttributes.IsEmpty() && 
+				KeyAttributes[0].HasInterpMode() && 
+				KeyAttributes.Last().GetInterpMode() != ERichCurveInterpMode::RCIM_Constant &&
+				KeyAttributes.Last().GetInterpMode() != ERichCurveInterpMode::RCIM_None;
+
+			if (FullRangeInterpolation.PostInfinityExtrapolation == ERichCurveExtrapolation::RCCE_None ||
+				FullRangeInterpolation.PostInfinityExtrapolation == ERichCurveExtrapolation::RCCE_Constant ||
+				!bLastKeyCanUseLinearInterpMode)
+			{
+				const double ExtentValue = Sign * Values.Last().Value;
 				CachedDrawParams.InterpolatingPoints.Emplace(
 					ScreenSpace.SecondsToScreen(ScreenSpace.GetInputMax()), 
 					ScreenSpace.ValueToScreen(ExtentValue));
 
 				return true;
 			}
-			else if (bPostinfinityVisible &&
-				FullRangeInterpolation.PostInfinityExtrapolation == ERichCurveExtrapolation::RCCE_Linear)
+			else if (FullRangeInterpolation.PostInfinityExtrapolation == ERichCurveExtrapolation::RCCE_Linear)
 			{
-				const double ExtentValue = Values.Last().Value + KeyAttributes.Last().GetLeaveTangent() * (ScreenSpace.GetInputMax() - Times.Last() / TickResolution);
-				CachedDrawParams.InterpolatingPoints.Emplace(
-					ScreenSpace.SecondsToScreen(ScreenSpace.GetInputMax()),
-					ScreenSpace.ValueToScreen(ExtentValue));
+				const double MaxTime = ScreenSpace.GetInputMax();
+
+				if (KeyAttributes.Last().HasInterpMode() &&
+					KeyAttributes.Last().GetInterpMode() == ERichCurveInterpMode::RCIM_Linear)
+				{					
+					// Draw a line in direction of the last two keys
+					const int32 NumKeys = Times.Num();
+
+					const double X1 = Times[NumKeys - 2] / TickResolution;
+					const double Y1 = Values[NumKeys - 2].Value;
+
+					const double X2 = Times[NumKeys - 1] / TickResolution;
+					const double Y2 = Values[NumKeys - 1].Value;
+
+					if (X2 == X1)
+					{
+						const double ExtentValue = Y1 > Y2 ? ScreenSpace.GetOutputMin() : ScreenSpace.GetOutputMax();
+
+						CachedDrawParams.InterpolatingPoints.Emplace(
+							ScreenSpace.SecondsToScreen(X2),
+							ScreenSpace.ValueToScreen(ExtentValue));
+					}
+					else
+					{
+						const double ExtentValue = Y1 + (Y2 - Y1) * (MaxTime - X1) / (X2 - X1);
+
+						CachedDrawParams.InterpolatingPoints.Emplace(
+							ScreenSpace.SecondsToScreen(MaxTime),
+							ScreenSpace.ValueToScreen(ExtentValue));
+					}
+				}
+				else
+				{
+					// Draw a line in direction of the tangent
+					const double ExtentValue = Sign * Values.Last().Value + KeyAttributes.Last().GetLeaveTangent() * (ScreenSpace.GetInputMax() - Times.Last() / TickResolution);
+					CachedDrawParams.InterpolatingPoints.Emplace(
+						ScreenSpace.SecondsToScreen(MaxTime),
+						ScreenSpace.ValueToScreen(ExtentValue));
+				}
 
 				return true;
 			}
@@ -991,6 +1104,8 @@ namespace UE::MovieSceneTools
 		const int32 DataSize = EndingIndex - StartingIndex + 1;
 		CachedDrawParams.Points.Reset(DataSize);
 
+		const double Sign = bInvertInterpolatingPointsY ? -1.0 : 1.0;
+
 		for (int32 DataIndex = StartingIndex; DataIndex <= EndingIndex; DataIndex++)
 		{
 			const FKeyHandle& KeyHandle = KeyHandles[DataIndex];
@@ -1003,7 +1118,7 @@ namespace UE::MovieSceneTools
 			CurvePointInfo.LayerBias = 2;
 
 			CurvePointInfo.ScreenPosition.X = ScreenSpace.SecondsToScreen(Times[DataIndex] / TickResolution + InputDisplayOffset);
-			CurvePointInfo.ScreenPosition.Y = ScreenSpace.ValueToScreen(Values[DataIndex].Value);
+			CurvePointInfo.ScreenPosition.Y = ScreenSpace.ValueToScreen(Sign * Values[DataIndex].Value);
 			CurvePointInfo.DrawInfo = KeyDrawInfos[DataIndex].template Get<0>();
 			CurvePointInfo.LineDelta = FVector2D::ZeroVector;
 

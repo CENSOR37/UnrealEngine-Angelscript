@@ -5,6 +5,7 @@
 #include "HeadMountedDisplayTypes.h"
 #include "Editor.h"
 #include "GameFramework/GameModeBase.h"
+#include "GameFramework/InputSettings.h"
 #include "HAL/PlatformApplicationMisc.h"
 #include "Settings/LevelEditorPlaySettings.h"
 #include "DataDrivenShaderPlatformInfo.h"
@@ -160,6 +161,20 @@ void UEditorEngine::LaunchNewProcess(const FRequestPlaySessionParams& InParams, 
 		// ToDo: Should this be on all multi-client launches?
 		CommandLine += TEXT(" -MultiprocessSaveConfig");
 	}
+	// If we are not launching a mobile preview, them we need to check the editor/project settings for using mouse touch as well.
+	else
+	{
+#if WITH_EDITOR
+		const bool bUseMouseForTouch = GetDefault<ULevelEditorPlaySettings>()->UseMouseForTouch || GetDefault<UInputSettings>()->bUseMouseForTouch;
+#else
+		const bool bUseMouseForTouch = GetDefault<UInputSettings>()->bUseMouseForTouch;
+#endif
+
+		if (bUseMouseForTouch)
+		{
+			CommandLine += TEXT(" -faketouches");
+		}
+	}
 
 	// In order for the previewer to adjust its safe zone according to the device profile specified in the editor play settings,
 	// we need to pass the PIESafeZoneOverride's values as command line variables to the new process that we are about to launch.
@@ -172,12 +187,6 @@ void UEditorEngine::LaunchNewProcess(const FRequestPlaySessionParams& InParams, 
 			PIESafeZoneOverride.Top,
 			PIESafeZoneOverride.Bottom
 		);
-	}
-
-	if (InParams.SessionPreviewTypeOverride.Get(EPlaySessionPreviewType::NoPreview) == EPlaySessionPreviewType::VulkanPreview)
-	{
-		// Vulkan only supports a sub-set
-		CommandLine += TEXT(" -vulkan -faketouches -featureleveles31");
 	}
 
 	// VRPreview handling

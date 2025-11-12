@@ -2,7 +2,6 @@
 
 #pragma once
 
-#include "Compute/PCGDataForGPU.h"
 #include "Compute/DataInterfaces/PCGComputeDataInterface.h"
 
 #include "RenderGraphResources.h"
@@ -11,10 +10,18 @@
 #include "PCGDataCollectionDataInterface.generated.h"
 
 struct FPCGComputeGraphContext;
+struct FPCGDataCollectionDesc;
 class FPCGDataCollectionDataInterfaceParameters;
+class FPCGDataUploadAdaptor;
 class UPCGDataBinding;
 
-/** Compute Framework Data Interface for reading PCG data. */
+/**
+* Compute Framework Data Interface for PCG data types that support being packed into data collections, which means they are composed of:
+* - One or more data items
+* - One or more elements
+* - Elements can have system attributes (like point transform, bounds, etc)
+* - Elements can have user-added attributes
+*/
 UCLASS(ClassGroup = (Procedural))
 class UPCGDataCollectionDataInterface : public UPCGExportableDataInterface
 {
@@ -34,27 +41,23 @@ public:
 	void GetShaderHash(FString& InOutKey) const override;
 	void GetHLSL(FString& OutHLSL, FString const& InDataInterfaceName) const override;
 	void GetDefines(FComputeKernelDefinitionSet& OutDefinitionSet) const override;
-	// This data interface only uses the CF readback functionality for the element counters.
-	bool GetRequiresReadback() const override { return bExposeElementCounters; }
 	UComputeDataProvider* CreateDataProvider() const override;
 	//~ End UComputeDataInterface Interface
 
+	/** Set whether entire buffer needs to be initialized to 0 on the GPU, if not only the header is initialized for efficiency. */
 	void SetRequiresZeroInitialization(bool bInZeroInit) { bRequiresZeroInitialization = bInZeroInit; }
 
+	/** Apply multiplier to all element counts (only used for kernel output data). */
 	void SetElementCountMultiplier(uint32 InElementCountMultiplier) { ElementCountMultiplier = InElementCountMultiplier; }
-
-	void SetExposeElementCounters(bool bInExposeElementCounters) { bExposeElementCounters = bInExposeElementCounters; }
 
 public:
 	/** Whether to perform full 0-initialization of the buffer. */
 	UPROPERTY()
 	bool bRequiresZeroInitialization = false;
 
+	/** Multiplier applied to all element counts (only used for kernel output data). */
 	UPROPERTY()
 	uint32 ElementCountMultiplier = 0;
-
-	UPROPERTY()
-	bool bExposeElementCounters = false;
 
 protected:
 	static TCHAR const* TemplateFilePath;
@@ -69,6 +72,7 @@ class UPCGDataCollectionDataProvider : public UPCGExportableDataProvider
 public:
 	//~ Begin UPCGComputeDataProvider Interface
 	virtual bool PrepareForExecute_GameThread(UPCGDataBinding* InBinding) override;
+	virtual void ReleaseTransientResources(const TCHAR* InReason) override;
 	//~ End UPCGComputeDataProvider Interface
 
 	//~ Begin UComputeDataProvider Interface
@@ -77,58 +81,61 @@ public:
 	virtual void Reset() override;
 	//~ End UComputeDataProvider Interface
 
-	DECLARE_EVENT(UPCGDataCollectionDataProvider, FOnCountersReadBack);
-	FOnCountersReadBack& OnCountersReadBack_GameThread() { return OnCountersReadBack; }
-
 public:
-	UPROPERTY()
 	uint32 ElementCountMultiplier = 0;
 
-	UPROPERTY()
 	bool bRequiresZeroInitialization = false;
 
-	UPROPERTY()
-	bool bExposeElementCounters = false;
+protected:
+	uint64 SizeBytes = 0;
 
-private:
-	FOnCountersReadBack OnCountersReadBack;
+	bool bIsBufferSizeValid = false;
 
-	std::atomic<bool> bReadbackComplete = false;
+	bool bBufferSizeValidated = false;
 
-	TArray<uint32> ReadbackCounters;
+	TSharedPtr<FPCGDataUploadAdaptor> DataAdaptor;
 };
 
 class FPCGDataCollectionDataProviderProxy : public FComputeDataProviderRenderProxy
 {
 public:
-	FPCGDataCollectionDataProviderProxy(
-		TWeakObjectPtr<UPCGDataCollectionDataProvider> InDataProvider,
-		const FPCGDataCollectionDesc* InPinDesc,
-		EPCGExportMode InExportMode,
-		bool bInZeroInitialize,
-		uint32 InElementCountMultiplier,
-		bool bInExposeElementCounters,
-		FName InOutputPinLabel,
-		FName InOutputPinLabelAlias);
+	struct FSetupParams
+	{
+		// Weak pointer useful for passing back buffer handles. Do not access this directly from the render thread.
+		TWeakObjectPtr<UPCGDataCollectionDataProvider> DataProvider;
+		TSharedPtr<const FPCGDataCollectionDesc> PinDesc = nullptr;
+		uint64 SizeBytes = 0;
+		bool bIsBufferSizeValid = false;
+		EPCGExportMode ExportMode = EPCGExportMode::NoExport;
+		bool bZeroInitialize = false;
+		uint32 ElementCountMultiplier = 0;
+		FName OutputPinLabel;
+		FName OutputPinLabelAlias;
+		bool bProducedByCPU = false;
+		TSharedPtr<FPCGDataUploadAdaptor> DataAdaptor;
+	};
+
+	FPCGDataCollectionDataProviderProxy(const FSetupParams& InParams);
 
 	//~ Begin FComputeDataProviderRenderProxy Interface
 	bool IsValid(FValidationData const& InValidationData) const override;
 	void GatherDispatchData(FDispatchData const& InDispatchData) override;
 	void AllocateResources(FRDGBuilder& GraphBuilder, FAllocationData const& InAllocationData) override;
-	void GetReadbackData(TArray<FReadbackData>& OutReadbackData) const override;
 	//~ End FComputeDataProviderRenderProxy Interface
 
 protected:
-	virtual FRDGBufferSRVRef GetBufferToGraphStringKeySRV(FRDGBuilder& GraphBuilder, int32& OutNumRemappedStringKeys) const;
+	FRDGBufferSRVRef GetAttributeIdRemapBufferSRV(FRDGBuilder& GraphBuilder, int32& OutFirstRemappedAttributeId) const;
+
+	FRDGBufferSRVRef GetBufferToGraphStringKeySRV(FRDGBuilder& GraphBuilder, int32& OutNumRemappedStringKeys) const;
 
 public:
-	FReadbackCallback AsyncReadbackCallback_RenderThread;
-
 	/** Generation count of the data provider when the proxy was created. */
 	uint64 OriginatingGenerationCount = 0;
 
 protected:
-	uint32 SizeBytes = 0;
+	uint64 SizeBytes = 0;
+
+	bool bIsBufferSizeValid = false;
 
 	EPCGExportMode ExportMode = EPCGExportMode::NoExport;
 
@@ -136,17 +143,12 @@ protected:
 
 	uint32 ElementCountMultiplier = 0;
 
-	bool bExposeElementCounters = false;
-
 	using FParameters = FPCGDataCollectionDataInterfaceParameters;
 
-	FPCGDataCollectionDesc PinDesc;
+	TSharedPtr<const FPCGDataCollectionDesc> PinDesc = nullptr;
 
 	FRDGBufferRef Buffer = nullptr;
 	FRDGBufferUAVRef BufferUAV = nullptr;
-
-	FRDGBufferRef Counters = nullptr;
-	FRDGBufferUAVRef CountersUAV = nullptr;
 
 	// Weak pointer useful for passing back buffer handles. Do not access this directly from the render thread.
 	TWeakObjectPtr<UPCGDataCollectionDataProvider> DataProviderWeakPtr;
@@ -154,7 +156,17 @@ protected:
 	FName OutputPinLabel;
 	FName OutputPinLabelAlias;
 
+	FRDGBufferSRVRef AttributeIdRemapSRV = nullptr;
+
+	int32 FirstRemappedAttributeId = INDEX_NONE;
+
 	FRDGBufferSRVRef BufferToGraphStringKeySRV = nullptr;
 
 	int32 NumRemappedStringKeys = INDEX_NONE;
+
+	int32 LargestAttributeIndex = INDEX_NONE;
+
+	bool bProducedByCPU = false;
+
+	TSharedPtr<FPCGDataUploadAdaptor> DataAdaptor;
 };

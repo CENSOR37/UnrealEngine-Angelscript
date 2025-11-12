@@ -14,10 +14,8 @@ static void OnUrlOpened(UIApplication* application, NSURL* url, NSString* source
 
 FIOSEOSSDKManager::FIOSEOSSDKManager()
 {
-	FCoreDelegates::ApplicationHasEnteredForegroundDelegate.AddRaw(this, &FIOSEOSSDKManager::OnApplicationStatusChanged, EOS_EApplicationStatus::EOS_AS_Foreground);
-	FCoreDelegates::ApplicationWillEnterBackgroundDelegate.AddRaw(this, &FIOSEOSSDKManager::OnApplicationStatusChanged, EOS_EApplicationStatus::EOS_AS_BackgroundSuspended);
-	FCoreDelegates::AudioInterruptionDelegate.AddRaw(this, &FIOSEOSSDKManager::OnAudioInterruptedNotification);
-	FCoreDelegates::ApplicationHasReactivatedDelegate.AddRaw(this, &FIOSEOSSDKManager::OnApplicationStatusChanged, EOS_EApplicationStatus::EOS_AS_Foreground);
+	FCoreDelegates::ApplicationHasEnteredForegroundDelegate.AddRaw(this, &FIOSEOSSDKManager::OnApplicationForegroundChanged, false);
+	FCoreDelegates::ApplicationWillEnterBackgroundDelegate.AddRaw(this, &FIOSEOSSDKManager::OnApplicationForegroundChanged, true);
 	FIOSCoreDelegates::OnOpenURL.AddStatic(&OnUrlOpened);
 }
 
@@ -25,8 +23,6 @@ FIOSEOSSDKManager::~FIOSEOSSDKManager()
 {	
 	FCoreDelegates::ApplicationHasEnteredForegroundDelegate.RemoveAll(this);
 	FCoreDelegates::ApplicationWillEnterBackgroundDelegate.RemoveAll(this);
-	FCoreDelegates::AudioInterruptionDelegate.RemoveAll(this);
-	FCoreDelegates::ApplicationHasReactivatedDelegate.RemoveAll(this);
 }
 
 FString FIOSEOSSDKManager::GetCacheDirBase() const
@@ -39,11 +35,13 @@ FString FIOSEOSSDKManager::GetCacheDirBase() const
 	return FString(UTF8_TO_TCHAR(CStrCacheDirectory));
 };
 
-void FIOSEOSSDKManager::OnAudioInterruptedNotification(bool bInterrupted)
+void FIOSEOSSDKManager::OnApplicationForegroundChanged(bool bWillBeOnBackground)
 {
-	if (bInterrupted)
+	EOS_EApplicationStatus NewStatus = bWillBeOnBackground ? EOS_EApplicationStatus::EOS_AS_BackgroundSuspended : EOS_EApplicationStatus::EOS_AS_Foreground;
+	OnApplicationStatusChanged(NewStatus);
+	if (bWillBeOnBackground)
 	{
-		OnApplicationStatusChanged(EOS_EApplicationStatus::EOS_AS_BackgroundSuspended);
+		Tick(0.f);
 	}
 }
 

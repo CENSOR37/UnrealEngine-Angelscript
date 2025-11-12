@@ -1,10 +1,12 @@
-﻿// Copyright Epic Games, Inc. All Rights Reserved.
+// Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "Retargeter/RetargetOps/RunIKRigOp.h"
 
 #include "IKRigDebugRendering.h"
 #include "Retargeter/IKRetargetProcessor.h"
 #include "Engine/SkeletalMesh.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(RunIKRigOp)
 
 #define LOCTEXT_NAMESPACE "RunIKRigSolversOp"
 
@@ -49,6 +51,17 @@ bool FIKRetargetRunIKRigOp::Initialize(
 		InLog.LogWarning( FText::Format(
 			LOCTEXT("CouldNotInitializeIKRig", "Run IK Rig Op: unable to initialize the IK Rig, {0} for the Skeletal Mesh {1}. See previous warnings."),
 			FText::FromString(Settings.IKRigAsset->GetName()), FText::FromString(InTargetSkeleton.SkeletalMesh->GetName())));
+	}
+
+	// cache goal bone indices
+	GoalBoneIndicesMap.Reset();
+	for (UIKRigEffectorGoal* Goal : Settings.IKRigAsset->GetGoalArray())
+	{
+		const int32 BoneIndex = InTargetSkeleton.FindBoneIndexByName(Goal->BoneName);
+		if (BoneIndex != INDEX_NONE)
+		{
+			GoalBoneIndicesMap.Add(Goal->BoneName, BoneIndex);
+		}
 	}
 	
 	bIsInitialized = IKRigProcessor.IsInitialized();
@@ -104,6 +117,28 @@ void FIKRetargetRunIKRigOp::Run(
 #endif
 }
 
+void FIKRetargetRunIKRigOp::InitializeBeforeChildren(
+	FIKRetargetProcessor& InProcessor,
+	const FRetargetSkeleton& InSourceSkeleton,
+	const FTargetSkeleton& InTargetSkeleton,
+	FIKRigLogger& Log)
+{
+	// reset the goal container for this IK Rig
+	FIKRigGoalContainer& GoalContainer = InProcessor.GetIKRigGoalContainer();
+	ResetGoalContainer(InTargetSkeleton.RetargetPoses.GetGlobalRetargetPose(), GoalContainer);
+}
+
+void FIKRetargetRunIKRigOp::RunBeforeChildren(
+	FIKRetargetProcessor& InProcessor,
+	const double InDeltaTime,
+	const TArray<FTransform>& InSourceGlobalPose,
+	TArray<FTransform>& OutTargetGlobalPose)
+{
+	// reset the goal container for this IK Rig
+	FIKRigGoalContainer& GoalContainer = InProcessor.GetIKRigGoalContainer();
+	ResetGoalContainer(OutTargetGlobalPose, GoalContainer);
+}
+
 void FIKRetargetRunIKRigOp::OnAddedToStack(const UIKRetargeter* InRetargetAsset, const FIKRetargetOpBase* InParentOp)
 {
 	// load the target IK Rig asset to execute
@@ -112,6 +147,20 @@ void FIKRetargetRunIKRigOp::OnAddedToStack(const UIKRetargeter* InRetargetAsset,
 	// initialize the chain mapping
 	ChainMapping.ReinitializeWithIKRigs(InRetargetAsset->GetIKRig(ERetargetSourceOrTarget::Source), Settings.IKRigAsset);
 	static bool bForceRemap = true;
+	ChainMapping.AutoMapChains(EAutoMapChainType::Fuzzy, bForceRemap);
+}
+
+void FIKRetargetRunIKRigOp::OnAssignIKRig(
+	const ERetargetSourceOrTarget SourceOrTarget,
+	const UIKRigDefinition* InIKRig,
+	const FIKRetargetOpBase* InParentOp)
+{
+	const bool bAssignedTarget = SourceOrTarget == ERetargetSourceOrTarget::Target;
+	Settings.IKRigAsset = bAssignedTarget ? InIKRig : ChainMapping.GetIKRig(ERetargetSourceOrTarget::Target);
+
+	// re-initialize the chain mapping
+	ChainMapping.ReinitializeWithIKRigs(ChainMapping.GetIKRig(ERetargetSourceOrTarget::Source), Settings.IKRigAsset);
+	static bool bForceRemap = false; // don't force mapping, keeps existing mappings
 	ChainMapping.AutoMapChains(EAutoMapChainType::Fuzzy, bForceRemap);
 }
 
@@ -151,6 +200,7 @@ FCriticalSection FIKRetargetRunIKRigOp::DebugDataMutex;
 
 void FIKRetargetRunIKRigOp::DebugDraw(
 	FPrimitiveDrawInterface* InPDI,
+	const FTransform& InSourceTransform,
 	const FTransform& InComponentTransform,
 	const double InComponentScale,
 	const FIKRetargetDebugDrawState& InEditorState) const
@@ -279,6 +329,41 @@ TArray<FName> FIKRetargetRunIKRigOp::GetRequiredTargetChains() const
 	}
 	
 	return MoveTemp(RequiredTargetChains);
+}
+
+void FIKRetargetRunIKRigOp::ResetGoalContainer(
+	const TArray<FTransform>& InTargetGlobalPose,
+	FIKRigGoalContainer& InOutGoalContainer)
+{
+	// if no IK Rig assigned, leave container empty
+	if (!Settings.IKRigAsset)
+	{
+		InOutGoalContainer.Empty();
+		return;
+	}
+
+	// add all the goals from the IK Rig (empties and refills)
+	InOutGoalContainer.FillWithGoalArray(Settings.IKRigAsset->GetGoalArray());
+
+	// set all goals to the input pose in component space
+	for (FIKRigGoal& Goal : InOutGoalContainer.GetGoalArray())
+	{
+		const int32* BoneIndexPtr = GoalBoneIndicesMap.Find(Goal.BoneName);
+		if (BoneIndexPtr && InTargetGlobalPose.IsValidIndex(*BoneIndexPtr))
+		{
+			Goal.PositionSpace = EIKRigGoalSpace::Component;
+			Goal.RotationSpace = EIKRigGoalSpace::Component;
+			Goal.Position = InTargetGlobalPose[*BoneIndexPtr].GetLocation();
+			Goal.Rotation = InTargetGlobalPose[*BoneIndexPtr].GetRotation().Rotator();
+		}
+		else
+		{
+			Goal.PositionSpace = EIKRigGoalSpace::Additive;
+			Goal.RotationSpace = EIKRigGoalSpace::Additive;
+			Goal.Position = FVector::ZeroVector;
+			Goal.Rotation = FRotator::ZeroRotator;
+		}
+	}
 }
 
 FIKRetargetRunIKRigOpSettings UIKRetargetRunIKRigController::GetSettings()

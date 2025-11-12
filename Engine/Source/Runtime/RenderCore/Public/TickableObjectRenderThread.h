@@ -1,13 +1,11 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
-/*=============================================================================
-	TickableObjectRenderThread.h: Rendering thread tickable object definition.
-=============================================================================*/
-
 #pragma once
 
 #include "CoreMinimal.h"
 #include "Stats/Stats.h"
+
+class FRHICommandListImmediate;
 
 /**
  * This class provides common registration for render thread tickable objects. It is an
@@ -43,9 +41,8 @@ public:
 	 *
 	 * @param bRegisterImmediately true if the object should be registered immediately.
 	 */
-	FTickableObjectRenderThread(bool bRegisterImmediately=true, bool bInHighFrequency=false) :
-		bRegistered(false),
-		bHighFrequency(bInHighFrequency)
+	FTickableObjectRenderThread(bool bRegisterImmediately=true, bool bInHighFrequency=false)
+		: bHighFrequency(bInHighFrequency)
 	{
 		if(bRegisterImmediately)
 		{
@@ -78,9 +75,8 @@ public:
 
 	/**
 	 * Registers the object for ticking.
-	 * @param bIsRenderingThreadObject true if this object is owned by the rendering thread.
 	 */
-	void Register(bool bIsRenderingThreadObject = false)
+	void Register()
 	{
 		// make sure that only the rendering thread is attempting to add items to the RenderingThreadTickableObjects list
 		checkf(IsInRenderingThread(), TEXT("Game thread attempted to register an object in the RenderingThreadTickableObjects array."));
@@ -98,14 +94,19 @@ public:
 		bRegistered = true;
 	}
 
+	UE_DEPRECATED(5.7, "bIsRenderingThreadObject argument is no longer needed")
+	void Register(bool bIsRenderingThreadObject)
+	{
+		Register();
+	}
+
 	/**
 	 * Pure virtual that must be overloaded by the inheriting class. It will
-	 * be called from within LevelTick.cpp after ticking all actors or from
-	 * the rendering thread (depending on bIsRenderingThreadObject)
+	 * be called from the rendering thread.
 	 *
 	 * @param DeltaTime	Game time passed since the last call.
 	 */
-	virtual void Tick( float DeltaTime ) = 0;
+	virtual void Tick(FRHICommandListImmediate& RHICmdList, float DeltaTime) = 0;
 
 	/** return the stat id to use for this tickable **/
 	virtual TStatId GetStatId() const = 0;
@@ -132,7 +133,11 @@ public:
 	}
 
 private:
-	bool bRegistered;
-	bool bHighFrequency;
+	bool bRegistered = false;
+	const bool bHighFrequency;
 };
 
+extern RENDERCORE_API void TickRenderingTickables(FRHICommandListImmediate& RHICmdList);
+
+UE_DEPRECATED(5.7, "TickRenderingTickables needs a command list")
+extern RENDERCORE_API void TickRenderingTickables();

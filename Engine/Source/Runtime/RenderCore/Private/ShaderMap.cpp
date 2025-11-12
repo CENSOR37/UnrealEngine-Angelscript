@@ -52,13 +52,19 @@ FAutoConsoleCommandWithArgsAndOutputDevice GListShaderCmd(
 				UE_LOG(LogShaders, Warning, TEXT("Enable r.TrackShaderMaps in ini config to enable the functionality"));
 				return;
 			}
-			Out.Logf(TEXT("FriendlyName,OwnerName,VertexFactoryName,ShaderTypeName,ShaderPermutation,UncompressedSizeKb,Hash,UsedForRenderingRHIPtr"));
+			Out.Logf(TEXT("FriendlyName,OwnerName,ShaderMapHash,VertexFactoryName,ShaderTypeName,ShaderPermutation,UncompressedSizeKb,Hash,UsedForRenderingRHIPtr"));
 			FScopeLock SMAccess(&GAllShaderMapsGuard);
 			for (FShaderMapBase* ShaderMap : GAllShaderMaps)
 			{
+				TCHAR ShaderMapHash[FSHAHash::GetStringLen()+1] = {0};
+				if (ShaderMap->GetResource())
+				{
+					ShaderMap->GetResource()->GetShaderMapHash().ToString(ShaderMapHash, true);
+				}
+
 				FShaderListReport Report;
 				Report.BindLambda(
-					[&Out](
+					[&Out, &ShaderMapHash](
 						const TCHAR* FriendlyName,
 						const TCHAR* OwnerName,
 						const TCHAR* VertexFactory,
@@ -68,7 +74,7 @@ FAutoConsoleCommandWithArgsAndOutputDevice GListShaderCmd(
 						const TCHAR* Hash,
 						void* Ptr)
 					{
-						Out.Logf(TEXT("%s,%s,%s,%s,%d,%.2f,%s,%p"), FriendlyName, OwnerName, VertexFactory, ShaderType, Permutation, Bytes / 1024.f, Hash, Ptr);
+						Out.Logf(TEXT("%s,%s,%s,%s,%s,%d,%.2f,%s,%p"), FriendlyName, OwnerName, ShaderMapHash, VertexFactory, ShaderType, Permutation, Bytes / 1024.f, Hash, Ptr);
 					}
 				);
 				ShaderMap->DumpShaderList(Report);
@@ -105,9 +111,12 @@ FAutoConsoleCommandWithArgsAndOutputDevice GListShaderMapsCmd(
 				}
 
 				TMap<FHashedName, TShaderRef<FShader>> Shaders;
-				ShaderMap->GetShaderList(Shaders);
 				TArray<FShaderPipelineRef> Pipelines;
-				ShaderMap->GetShaderPipelineList(Pipelines);
+				if (ShaderMap->GetContent())
+				{
+					ShaderMap->GetShaderList(Shaders);
+					ShaderMap->GetShaderPipelineList(Pipelines);
+				}
 
 				// Editor doesn't have the size baked, so grab it from shaders themselves.
 				if (CodeSize == 0)
@@ -209,13 +218,13 @@ void FShaderMapBase::AssignCopy(const FShaderMapBase& Source)
 	INC_DWORD_STAT_BY(STAT_Shaders_ShaderMemory, Content.FrozenSize);
 	INC_DWORD_STAT_BY(STAT_Shaders_NumShadersLoaded, NumFrozenShaders);
 
-#if (CSV_PROFILER_STATS && !UE_BUILD_SHIPPING) 
-	TCsvPersistentCustomStat<float>* CsvStatShaderMemoryMB = FCsvProfiler::Get()->GetOrCreatePersistentCustomStatFloat(TEXT("ShaderMemoryMB"), CSV_CATEGORY_INDEX(Shaders));
-	TCsvPersistentCustomStat<int>* CsvStatNumShadersLoaded = FCsvProfiler::Get()->GetOrCreatePersistentCustomStatInt(TEXT("NumShadersLoaded"), CSV_CATEGORY_INDEX(Shaders));
+#if CSV_PROFILER_STATS
+	static TCsvPersistentCustomStat<float>* CsvStatShaderMemoryMB = FCsvProfiler::Get()->GetOrCreatePersistentCustomStatFloat(TEXT("ShaderMemoryMB"), CSV_CATEGORY_INDEX(Shaders));
+	static TCsvPersistentCustomStat<int>* CsvStatNumShadersLoaded = FCsvProfiler::Get()->GetOrCreatePersistentCustomStatInt(TEXT("NumShadersLoaded"), CSV_CATEGORY_INDEX(Shaders));
 
 	CsvStatShaderMemoryMB->Add(float(Content.FrozenSize) / (1024.0f * 1024.f));
 	CsvStatNumShadersLoaded->Add(NumFrozenShaders);
-#endif
+#endif // CSV_PROFILER_STATS
 
 	Code = new FShaderMapResourceCode(*Source.Code);
 	InitResource();
@@ -241,13 +250,13 @@ void FShaderMapBase::FinalizeContent()
 		INC_DWORD_STAT_BY(STAT_Shaders_ShaderMemory, Content.FrozenSize);
 		INC_DWORD_STAT_BY(STAT_Shaders_NumShadersLoaded, NumFrozenShaders);
 
-#if (CSV_PROFILER_STATS && !UE_BUILD_SHIPPING) 
-		TCsvPersistentCustomStat<float>* CsvStatShaderMemoryMB = FCsvProfiler::Get()->GetOrCreatePersistentCustomStatFloat(TEXT("ShaderMemoryMB"), CSV_CATEGORY_INDEX(Shaders));
-		TCsvPersistentCustomStat<int>* CsvStatNumShadersLoaded = FCsvProfiler::Get()->GetOrCreatePersistentCustomStatInt(TEXT("NumShadersLoaded"), CSV_CATEGORY_INDEX(Shaders));
+#if CSV_PROFILER_STATS
+		static TCsvPersistentCustomStat<float>* CsvStatShaderMemoryMB = FCsvProfiler::Get()->GetOrCreatePersistentCustomStatFloat(TEXT("ShaderMemoryMB"), CSV_CATEGORY_INDEX(Shaders));
+		static TCsvPersistentCustomStat<int>* CsvStatNumShadersLoaded = FCsvProfiler::Get()->GetOrCreatePersistentCustomStatInt(TEXT("NumShadersLoaded"), CSV_CATEGORY_INDEX(Shaders));
 
 		CsvStatShaderMemoryMB->Add(float(Content.FrozenSize) / (1024.0f * 1024.f));
 		CsvStatNumShadersLoaded->Add(NumFrozenShaders);
-#endif
+#endif // CSV_PROFILER_STATS
 	}
 	InitResource();
 }
@@ -257,27 +266,19 @@ void FShaderMapBase::UnfreezeContent()
 	DEC_DWORD_STAT_BY(STAT_Shaders_ShaderMemory, Content.FrozenSize);
 	DEC_DWORD_STAT_BY(STAT_Shaders_NumShadersLoaded, NumFrozenShaders);
 
-#if (CSV_PROFILER_STATS && !UE_BUILD_SHIPPING) 
-	TCsvPersistentCustomStat<float>* CsvStatShaderMemoryMB = FCsvProfiler::Get()->GetOrCreatePersistentCustomStatFloat(TEXT("ShaderMemoryMB"), CSV_CATEGORY_INDEX(Shaders));
-	TCsvPersistentCustomStat<int>* CsvStatNumShadersLoaded = FCsvProfiler::Get()->GetOrCreatePersistentCustomStatInt(TEXT("NumShadersLoaded"), CSV_CATEGORY_INDEX(Shaders));
+#if CSV_PROFILER_STATS
+	static TCsvPersistentCustomStat<float>* CsvStatShaderMemoryMB = FCsvProfiler::Get()->GetOrCreatePersistentCustomStatFloat(TEXT("ShaderMemoryMB"), CSV_CATEGORY_INDEX(Shaders));
+	static TCsvPersistentCustomStat<int>* CsvStatNumShadersLoaded = FCsvProfiler::Get()->GetOrCreatePersistentCustomStatInt(TEXT("NumShadersLoaded"), CSV_CATEGORY_INDEX(Shaders));
 
 	CsvStatShaderMemoryMB->Sub(float(Content.FrozenSize) / (1024.0f * 1024.f));
 	CsvStatNumShadersLoaded->Sub(NumFrozenShaders);
-#endif
+#endif // CSV_PROFILER_STATS
 
 	Content.Unfreeze(PointerTable);
 	NumFrozenShaders = 0u;
 }
 
 #define CHECK_SHADERMAP_DEPENDENCIES (WITH_EDITOR || !(UE_BUILD_SHIPPING || UE_BUILD_TEST))
-
-bool FShaderMapBase::Serialize(FArchive& Ar, bool bInlineShaderResources, bool bLoadingCooked, bool bInlineShaderCode, const FName& SerializingAsset)
-{
-	FShaderSerializeContext Ctx(Ar);
-	Ctx.bLoadingCooked = bLoadingCooked;
-	Ctx.SerializingAsset = SerializingAsset;
-	return Serialize(Ctx);
-}
 
 bool FShaderMapBase::Serialize(FShaderSerializeContext& Ctx)
 {
@@ -387,13 +388,13 @@ bool FShaderMapBase::Serialize(FShaderSerializeContext& Ctx)
 			INC_DWORD_STAT_BY(STAT_Shaders_ShaderMemory, Content.FrozenSize);
 			INC_DWORD_STAT_BY(STAT_Shaders_NumShadersLoaded, NumFrozenShaders);
 
-#if (CSV_PROFILER_STATS && !UE_BUILD_SHIPPING) 
-			TCsvPersistentCustomStat<float>* CsvStatShaderMemoryMB = FCsvProfiler::Get()->GetOrCreatePersistentCustomStatFloat(TEXT("ShaderMemoryMB"), CSV_CATEGORY_INDEX(Shaders));
-			TCsvPersistentCustomStat<int>* CsvStatNumShadersLoaded = FCsvProfiler::Get()->GetOrCreatePersistentCustomStatInt(TEXT("NumShadersLoaded"), CSV_CATEGORY_INDEX(Shaders));
+#if CSV_PROFILER_STATS
+			static TCsvPersistentCustomStat<float>* CsvStatShaderMemoryMB = FCsvProfiler::Get()->GetOrCreatePersistentCustomStatFloat(TEXT("ShaderMemoryMB"), CSV_CATEGORY_INDEX(Shaders));
+			static TCsvPersistentCustomStat<int>* CsvStatNumShadersLoaded = FCsvProfiler::Get()->GetOrCreatePersistentCustomStatInt(TEXT("NumShadersLoaded"), CSV_CATEGORY_INDEX(Shaders));
 
 			CsvStatShaderMemoryMB->Add(float(Content.FrozenSize) / (1024.0f * 1024.f));
 			CsvStatNumShadersLoaded->Add(NumFrozenShaders);
-#endif
+#endif // CSV_PROFILER_STATS
 
 			BeginInitResource(Resource);
 			INC_DWORD_STAT_BY(STAT_Shaders_ShaderResourceMemory, Resource->GetSizeBytes());
@@ -488,13 +489,13 @@ void FShaderMapBase::DestroyContent()
 	DEC_DWORD_STAT_BY(STAT_Shaders_ShaderMemory, Content.FrozenSize);
 	DEC_DWORD_STAT_BY(STAT_Shaders_NumShadersLoaded, NumFrozenShaders);
 
-#if (CSV_PROFILER_STATS && !UE_BUILD_SHIPPING) 
-	TCsvPersistentCustomStat<float>* CsvStatShaderMemoryMB = FCsvProfiler::Get()->GetOrCreatePersistentCustomStatFloat(TEXT("ShaderMemoryMB"), CSV_CATEGORY_INDEX(Shaders));
-	TCsvPersistentCustomStat<int>* CsvStatNumShadersLoaded = FCsvProfiler::Get()->GetOrCreatePersistentCustomStatInt(TEXT("NumShadersLoaded"), CSV_CATEGORY_INDEX(Shaders));
+#if CSV_PROFILER_STATS
+	static TCsvPersistentCustomStat<float>* CsvStatShaderMemoryMB = FCsvProfiler::Get()->GetOrCreatePersistentCustomStatFloat(TEXT("ShaderMemoryMB"), CSV_CATEGORY_INDEX(Shaders));
+	static TCsvPersistentCustomStat<int>* CsvStatNumShadersLoaded = FCsvProfiler::Get()->GetOrCreatePersistentCustomStatInt(TEXT("NumShadersLoaded"), CSV_CATEGORY_INDEX(Shaders));
 
 	CsvStatShaderMemoryMB->Sub(float(Content.FrozenSize) / (1024.0f * 1024.f));
 	CsvStatNumShadersLoaded->Sub(NumFrozenShaders);
-#endif
+#endif // CSV_PROFILER_STATS
 
 	Content.Destroy(PointerTable);
 	NumFrozenShaders = 0u;
@@ -653,6 +654,21 @@ void FShaderMapContent::RemoveShaderPipelineType(const FShaderPipelineType* Shad
 }
 
 #if !UE_BUILD_SHIPPING
+
+static void RetrieveShaderInfo(uint32& OutShaderCodeSizeBytes, FRHIShader*& OutRHIShader, FString& OutHash, FShaderMapResource* Resource, FShader* Shader)
+{
+	if (Resource)
+	{
+		if (Resource->HasShader(Shader->GetResourceIndex()))
+		{
+			OutRHIShader = Resource->GetShader(Shader->GetResourceIndex());
+		}
+		const uint32 Index = Shader->GetResourceIndex();
+		OutShaderCodeSizeBytes = Resource->GetShaderSizeBytes(Index);
+		OutHash = Resource->GetShaderHash(Index).ToString();
+	}
+}
+
 void FShaderMapContent::DumpShaderList(const FShaderMapBase& InShaderMap, FShaderListReport& Out) const
 {
 	FString FriendlyName;
@@ -669,16 +685,7 @@ void FShaderMapContent::DumpShaderList(const FShaderMapBase& InShaderMap, FShade
 		uint32 ShaderCodeSizeBytes = 0;
 		FRHIShader* RHIShader = nullptr;
 		FString Hash;
-		if (Resource)
-		{
-			if (Resource->HasShader(Shader->GetResourceIndex()))
-			{
-				RHIShader = Resource->GetShader(Shader->GetResourceIndex());
-			}
-			const uint32 Index = Shader->GetResourceIndex();
-			ShaderCodeSizeBytes = Resource->GetShaderSizeBytes(Index);
-			Hash = Resource->GetShaderHash(Index).ToString();
-		}
+		RetrieveShaderInfo(ShaderCodeSizeBytes, RHIShader, Hash, Resource, Shader);
 
 		Out.ExecuteIfBound(
 			*FriendlyName, 
@@ -691,6 +698,33 @@ void FShaderMapContent::DumpShaderList(const FShaderMapBase& InShaderMap, FShade
 			RHIShader
 		);
 	}	
+
+	for (const FShaderPipeline* ShaderPipeline : ShaderPipelines)
+	{
+		for (uint32 Frequency = 0u; Frequency < SF_NumGraphicsFrequencies; ++Frequency)
+		{
+			FShader* Shader = ShaderPipeline->Shaders[Frequency].Get();
+			if (Shader)
+			{
+				uint32 ShaderCodeSizeBytes = 0;
+				FRHIShader* RHIShader = nullptr;
+				FString Hash;
+
+				RetrieveShaderInfo(ShaderCodeSizeBytes, RHIShader, Hash, Resource, Shader);
+
+				Out.ExecuteIfBound(
+					*FriendlyName, 
+					*OwnerName,
+					Shader->GetVertexFactoryType(InShaderMap.GetPointerTable()) ? Shader->GetVertexFactoryType(InShaderMap.GetPointerTable())->GetName() : TEXT(""),
+					Shader->GetType(InShaderMap.GetPointerTable()) ? Shader->GetType(InShaderMap.GetPointerTable())->GetName() : TEXT(""),
+					ShaderPipeline->PermutationIds[Frequency],
+					ShaderCodeSizeBytes,
+					*Hash,
+					RHIShader
+				);
+			}
+		}
+	}
 }
 #endif // !UE_BUILD_SHIPPING
 

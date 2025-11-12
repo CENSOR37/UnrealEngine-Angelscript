@@ -2,6 +2,7 @@
 
 #include "SAudioOscilloscopePanelWidget.h"
 
+#include "AudioDefines.h"
 #include "AudioWidgetsLog.h"
 #include "DSP/Dsp.h"
 #include "FixedSampledSequenceGridData.h"
@@ -14,6 +15,8 @@
 #if WITH_EDITOR
 #include "Editor.h"
 #endif
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(SAudioOscilloscopePanelWidget)
 
 #define LOCTEXT_NAMESPACE "SOscilloscopePanelWidget"
 
@@ -30,14 +33,12 @@ namespace AudioOscilloscopePanelWidgetPrivate
 
 	TFunction<FText(const double)> YAxisValueGeneratorDb = [](const double InLabelValue)
 	{
-		constexpr float MinDecibelNumericLimit = -160.0f;
-
 		const float AbsAmplitude  = FMath::Abs(InLabelValue * 2.0f - 1.0f);
 		const float GridLineValue = Audio::ConvertToDecibels(AbsAmplitude);
 
 		const FNumberFormattingOptions Formatting = FNumberFormattingOptions().SetMaximumFractionalDigits(1);
 
-		const FText GridLineValueText = (GridLineValue <= MinDecibelNumericLimit) ? FText::FromString("-inf") : FText::AsNumber(GridLineValue, &Formatting);
+		const FText GridLineValueText = (GridLineValue <= MIN_VOLUME_DECIBELS) ? FText::FromString("-inf") : FText::AsNumber(GridLineValue, &Formatting);
 
 		return GridLineValueText;
 	};

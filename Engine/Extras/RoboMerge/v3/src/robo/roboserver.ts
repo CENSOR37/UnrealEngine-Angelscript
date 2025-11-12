@@ -47,6 +47,11 @@ let ENVIRONMENT: {[param: string]: any}
 			env: 'ROBO_USE_AUTH_IN_DEV',
 			dflt: false
 		},
+		helpPageURL: {
+			match: /^(-helpPageURL)$/,
+			env: 'HELP_PAGE_URL',
+			dflt: '/help'
+		},
 		oktaSignIn: {
 			match: /^(-oktaSignIn)$/,
 			parse: str => str === "false" ? false : true,
@@ -436,6 +441,11 @@ class RoboWebApp implements AppInterface {
 		return signIn;
 	}
 
+	@Handler('GET', '/helpPageURL')
+	async helpPageURL() {
+		return ENVIRONMENT.helpPageURL
+	}
+
 	@SecureHandler('PUT', '/api/control/verbose/*')
 	async setVerbose(onOff: string): Promise<OperationReturnType> {
 		if (!this.authData) {
@@ -454,13 +464,13 @@ class RoboWebApp implements AppInterface {
 		return await this.sendMessage('setVerbosity', [level.toLowerCase()])
 	}
 
-	@SecureHandler('GET', '/api/user/workspaces')
-	async getWorkspaces(): Promise<OperationReturnType> {
+	@SecureHandler('GET', '/api/user/*/workspaces')
+	async getWorkspaces(serverID: string): Promise<OperationReturnType> {
 		if (!this.authData) {
 			throw new Error('Secure call but no auth data?')
 		}
 
-		return await this.sendMessage('getWorkspaces', [this.authData.user])
+		return await this.sendMessage('getWorkspaces', [this.authData.user, serverID])
 	}
 
 	@SecureHandler('GET', '/api/branches')

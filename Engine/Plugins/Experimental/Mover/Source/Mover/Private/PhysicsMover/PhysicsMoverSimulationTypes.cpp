@@ -9,6 +9,8 @@
 //////////////////////////////////////////////////////////////////////////
 // Debug
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(PhysicsMoverSimulationTypes)
+
 FPhysicsDrivenMotionDebugParams GPhysicsDrivenMotionDebugParams;
 
 FAutoConsoleVariableRef CVarPhysicsDrivenMotionEnableMultithreading(TEXT("p.mover.physics.EnableMultithreading"),
@@ -94,7 +96,7 @@ void FMovementSettingsInputs::Merge(const FMoverDataStructBase& From)
 {
 }
 
-static float MovementSettingsInputsDecayAmountMultiplier = 0.25f;
+static float MovementSettingsInputsDecayAmountMultiplier = 1.f;
 FAutoConsoleVariableRef CVarMovementSettingsInputsDecayAmountMultiplier(
 	TEXT("Mover.Input.MovementSettingsInputsDecayAmountMultiplier"),
 	MovementSettingsInputsDecayAmountMultiplier,
